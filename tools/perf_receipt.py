@@ -384,7 +384,7 @@ def receipt_only_after(measured_sha, pr_head, repo="."):
         if subprocess.run(git + ["merge-base", "--is-ancestor", measured_sha, pr_head],
                           capture_output=True).returncode != 0:
             return False
-        out = subprocess.run(git + ["diff", "--name-only", measured_sha, pr_head],
+        out = subprocess.run(git + ["diff", "--name-only", "--no-renames", measured_sha, pr_head],
                              capture_output=True, text=True, check=True).stdout.split()
     except (OSError, subprocess.CalledProcessError):
         return False

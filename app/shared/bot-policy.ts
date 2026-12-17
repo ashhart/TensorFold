@@ -40,7 +40,7 @@ export function normalizeAgentPresets(value: unknown, strict = false): AgentPres
     }
     const valid = typeof raw.id === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(raw.id) && !seen.has(raw.id)
       && typeof raw.name === 'string' && typeof raw.role === 'string' && typeof raw.providerId === 'string'
-      && typeof raw.model === 'string' && lanes.has(String(raw.lane))
+      && typeof raw.model === 'string' && typeof raw.lane === 'string' && lanes.has(raw.lane)
       && (raw.providerAccountId == null || typeof raw.providerAccountId === 'string')
       && (raw.instructions === undefined || typeof raw.instructions === 'string')
       && (raw.approvalScope === undefined || raw.approvalScope === 'readonly' || raw.approvalScope === 'review')

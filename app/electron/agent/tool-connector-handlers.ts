@@ -89,7 +89,8 @@ export async function executeConnectorTool(name: string, args: Record<string, an
           const thread = await readEmailThread(ctx.emailSettings, input.threadKey || input.inReplyTo || '')
           sources = thread.messages.map(emailSourceRef)
           input.threadKey = `email:${thread.root.id}`
-          input.inReplyTo = thread.root.id
+          // In-Reply-To and References need the RFC Message-ID; thread.root.id is the connector's own item id.
+          input.inReplyTo = thread.root.messageId || undefined
         }
         const event = ctx.recordEmailDraft ? await ctx.recordEmailDraft(input, sources) : emailDraftEvent(input, Date.now(), sources)
         const sourceLines = event.sources?.length ? `\n\nSources:\n${event.sources.map((source) => `- ${source.id} | ${source.title}`).join('\n')}` : ''

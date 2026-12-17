@@ -43,8 +43,8 @@ def _site(netloc: str, scheme: str) -> tuple[str, int] | None:
     netloc = netloc.strip().lower()
     if not netloc:
         return None
-    parts = urlsplit(f"//{netloc}")
     try:
+        parts = urlsplit(f"//{netloc}")
         port = parts.port
     except ValueError:
         return None

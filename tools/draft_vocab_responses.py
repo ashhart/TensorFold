@@ -5,6 +5,7 @@ import argparse
 import collections
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import struct
@@ -12,10 +13,11 @@ import tempfile
 
 SPLITS = ("calibration", "selection", "heldout")
 MAX_BYTES = 16 << 20
+_MAX_JSON_DEPTH = 128
 
 
 def canonical(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode()
 
 
 def sha(value):
@@ -23,8 +25,10 @@ def sha(value):
 
 
 def ids_sha(ids):
+    require(not isinstance(ids, (str, bytes, bytearray)), "invalid ID list")
     h = hashlib.sha256()
     for token in ids:
+        uint(token)
         h.update(struct.pack("<I", token))
     return h.hexdigest()
 
@@ -90,10 +94,11 @@ def plan(manifest):
     require(manifest["mandatory_source"] == manifest["identity"]["recipe"]["name"], "mandatory recipe mismatch")
     token_ids(manifest["mandatory_ids"], manifest["identity"]["vocab"], ordered=True)
     buckets = manifest["buckets"]
-    require(type(buckets) is list and 0 < len(buckets) <= 1000 and len(set(buckets)) == len(buckets), "invalid buckets")
+    require(type(buckets) is list and 0 < len(buckets) <= 1000, "invalid buckets")
     for bucket in buckets:
         text(bucket)
         require(bucket != "*", "reserved total bucket")
+    require(len(set(buckets)) == len(buckets), "invalid buckets")
     records = manifest["records"]
     require(type(records) is list and 0 < len(records) <= 100000, "invalid record plan")
     by_id, groups, cells = {}, {}, set()
@@ -175,7 +180,37 @@ def construct(manifest, receipts, size):
 
 
 def encoded(value):
-    return (json.dumps(value, sort_keys=True, indent=2, ensure_ascii=True) + "\n").encode()
+    return (json.dumps(value, sort_keys=True, indent=2, ensure_ascii=True, allow_nan=False) + "\n").encode()
+
+
+def _check_json_depth(raw_text, limit=_MAX_JSON_DEPTH):
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in raw_text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "[{":
+            depth += 1
+            if depth > limit:
+                raise ValueError("JSON nesting exceeds depth limit")
+        elif ch in "]}":
+            if depth > 0:
+                depth -= 1
+
+
+def _finite_float(token):
+    value = float(token)
+    require(math.isfinite(value), "nonfinite JSON number")
+    return value
 
 
 def unique_pairs(pairs):
@@ -189,7 +224,14 @@ def unique_pairs(pairs):
 def loads(data):
     def bad_constant(_):
         raise ValueError("nonfinite JSON number")
-    return json.loads(data, object_pairs_hook=unique_pairs, parse_constant=bad_constant)
+    if isinstance(data, (bytes, bytearray)):
+        raw_text = data.decode("utf-8")
+    elif isinstance(data, str):
+        raw_text = data
+    else:
+        raise ValueError("invalid JSON input type")
+    _check_json_depth(raw_text)
+    return json.loads(raw_text, object_pairs_hook=unique_pairs, parse_constant=bad_constant, parse_float=_finite_float)
 
 
 def read_manifest(path):
@@ -214,11 +256,12 @@ def read_receipts(path):
 
 def write_artifact(path, artifact):
     path = Path(path)
+    payload = encoded(artifact)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".proposal-vocab-", delete=False) as handle:
             temporary = handle.name
-            handle.write(encoded(artifact))
+            handle.write(payload)
         os.replace(temporary, path)
         temporary = None
     finally:
@@ -240,7 +283,8 @@ def main(argv=None):
         parser.error(str(error))
     print(json.dumps(dict(candidate_size=artifact["candidate_size"], ids_sha256=artifact["ids_sha256"],
                           artifact_sha256=hashlib.sha256(encoded(artifact)).hexdigest(),
-                          ranking_split="calibration", coverage=artifact["coverage"]), sort_keys=True))
+                          ranking_split="calibration", coverage=artifact["coverage"]),
+                     sort_keys=True, allow_nan=False))
 
 
 if __name__ == "__main__":

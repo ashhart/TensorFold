@@ -48,7 +48,7 @@ pub const Drafter = struct {
     step_ms: f64 = 0,
     use_embed_norm: bool = true,
 
-    pub fn init(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, target: *const Model, drafter_dir: []const u8) !*Drafter {
+    pub fn initForTarget(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, target: *const Model, target_dir: ?[]const u8, drafter_dir: []const u8) !*Drafter {
         if (target.config.quant != .modelopt_nvfp4) return error.UnsupportedDFlash2TargetQuant;
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
@@ -57,7 +57,7 @@ pub const Drafter = struct {
         d.* = .{
             .gpa = gpa,
             .target = target,
-            .loaded = try w.load(gpa, io, target, drafter_dir),
+            .loaded = try w.loadForTarget(gpa, io, target, target_dir, drafter_dir),
             .pipelines = undefined,
             .scratch = undefined,
         };
@@ -71,6 +71,10 @@ pub const Drafter = struct {
             drafter_dir, d.loaded.config.block, d.loaded.config.top_k, d.step_ms * 7.0,
         });
         return d;
+    }
+
+    pub fn init(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, target: *const Model, drafter_dir: []const u8) !*Drafter {
+        return initForTarget(gpa, io, device, target, null, drafter_dir);
     }
 
     pub fn deinit(d: *Drafter) void {

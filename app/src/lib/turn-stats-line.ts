@@ -6,7 +6,7 @@ import { authoredText } from './preferences/language-packs'
 import { normalizeLanguage } from '../../shared/languages'
 import type { AssistantTurnStats, Provider } from './types'
 
-const FORMAT_SUFFIX = /(?:-(?:mlx|gguf|bf16|fp16|fp8|nvfp4|awq|gptq|q\d\w*|\d+bit))+$/i
+const FORMAT_SUFFIX = /(?:-(?:mlx|gguf|bf16|fp16|fp8|nvfp4|awq|gptq|mtp|q\d\w*|\d+bit))+$/i
 
 /** A readable name for a Hugging Face style repo id: "TensorFold/Qwen3.8-27B-MLX-4bit" to "Qwen3.8 27B". */
 export function repoDisplayName(repo: string): string {

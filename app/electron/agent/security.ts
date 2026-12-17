@@ -348,7 +348,8 @@ function redactAuditPreviewText(input: string): string {
     // presumed checksum, so it must be caught by its key name instead.
     .replace(/([?&](?:[A-Za-z0-9_-]*[Ss]ignature|[Xx]-[Aa]mz-[Ss]ignature|[Aa]uth|[Kk]ey|[Tt]oken)=)[A-Za-z0-9%._~+/=-]{8,}/g, `$1${SECRET_MASK}`)
     .replace(/\b(?:ghp|gho|ghu|ghs|ghr|github_pat|sk|xox[baprs]|slack|discord|telegram|whatsapp|npm)_[A-Za-z0-9_=-]{12,}\b/g, SECRET_MASK)
-    .replace(/(?:[A-Za-z0-9]*[_-])?(?:api[_-]?key|secret|token|password|passwd|pwd|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key)\b\s*['"]?\s*[=:]\s*['"]?[^\s'",;)}\]]{6,}/gi, (match) => {
+    // A quoted value is masked up to its closing quote, so a passphrase with spaces is not left half visible.
+    .replace(/(?:[A-Za-z0-9]*[_-])?(?:api[_-]?key|secret|token|password|passwd|pwd|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key)\b\s*['"]?\s*[=:]\s*(?:"(?:[^"\\]|\\.){6,}"|'(?:[^'\\]|\\.){6,}'|['"]?[^\s'",;)}\]]{6,})/gi, (match) => {
       const sep = match.search(/[=:]/)
       return sep >= 0 ? `${match.slice(0, sep + 1)}${SECRET_MASK}` : SECRET_MASK
     })

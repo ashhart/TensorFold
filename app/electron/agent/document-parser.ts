@@ -329,9 +329,9 @@ export function parseXlsxSharedStrings(xml: string): string[] {
 
 function parseXlsxSheetRows(xml: string, sharedStrings: string[]): string[][] {
   const rows: string[][] = []
-  for (const [, rowBody] of xmlElements(xml, 'row')) {
+  for (const [, rowBody] of sheetElements(xml, 'row')) {
     const row: string[] = []
-    for (const [attrs, body] of xmlElements(rowBody, 'c')) {
+    for (const [attrs, body] of sheetElements(rowBody, 'c')) {
       const ref = xmlAttr(attrs, 'r')
       const col = ref ? xlsxColumnIndex(ref) : row.length
       row[col] = xlsxCellValue(attrs, body, sharedStrings)
@@ -341,6 +341,28 @@ function parseXlsxSheetRows(xml: string, sharedStrings: string[]): string[][] {
   return rows
 }
 
+// Like xmlElements, but a self-closing `<c r="B1" s="2"/>` or `<row r="2"/>` is empty, not the next one's start
+function* sheetElements(xml: string, tag: string): Generator<[attrs: string, body: string]> {
+  const open = `<${tag}`
+  const close = `</${tag}>`
+  for (let at = 0; ; ) {
+    let start = xml.indexOf(open, at)
+    while (start >= 0 && /\w/.test(xml[start + open.length] ?? '')) start = xml.indexOf(open, start + 1)
+    if (start < 0) return
+    const gt = xml.indexOf('>', start + open.length)
+    if (gt < 0) return
+    if (xml[gt - 1] === '/') {
+      yield [xml.slice(start + open.length, gt - 1), '']
+      at = gt + 1
+      continue
+    }
+    const end = xml.indexOf(close, gt + 1)
+    if (end < 0) return
+    yield [xml.slice(start + open.length, gt), xml.slice(gt + 1, end)]
+    at = end + close.length
+  }
+}
+
 export function xlsxCellValue(attrs: string, body: string, sharedStrings: string[]): string {
   const type = xmlAttr(attrs, 't')
   if (type === 'inlineStr') {
@@ -348,7 +370,8 @@ export function xlsxCellValue(attrs: string, body: string, sharedStrings: string
   }
   const raw = xmlElements(body, 'v').next().value?.[1] ?? ''
   const value = xmlDecode(raw)
-  if (type === 's') return sharedStrings[Number(value)] ?? ''
+  // A missing or empty <v> is an empty cell; Number('') would read it as shared string 0.
+  if (type === 's') return value.trim() ? sharedStrings[Number(value)] ?? '' : ''
   if (type === 'b') return value === '1' ? 'TRUE' : value === '0' ? 'FALSE' : value
   return value
 }

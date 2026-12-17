@@ -5,9 +5,11 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
 import ek_prompts
 from ek_campaign import make_manifest
@@ -114,9 +116,65 @@ class Children:
 
 
 def save(out, manifest):
-    temporary = out / ".campaign.json"
-    temporary.write_text(json.dumps(manifest, indent=1) + "\n")
-    temporary.replace(out / "campaign.json")
+    payload = json.dumps(manifest, indent=1, allow_nan=False) + "\n"
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=out, prefix=".campaign-", delete=False) as stream:
+            temporary = stream.name
+            stream.write(payload)
+        os.replace(temporary, out / "campaign.json")
+        temporary = None
+    finally:
+        if temporary is not None:
+            os.unlink(temporary)
+
+
+def _valid_port(raw):
+    if type(raw) is not str or not re.fullmatch(r"[1-9][0-9]*", raw):
+        raise Refused("port must be an integer in 1..65535")
+    port = int(raw)
+    if not 1 <= port <= 65535:
+        raise Refused("port must be an integer in 1..65535")
+    return raw
+
+
+def _valid_long(value):
+    if type(value) is not int or value <= 0:
+        raise Refused("--long must be a positive integer")
+    return value
+
+
+def _valid_contexts(raw):
+    if type(raw) is not str or not raw:
+        raise Refused("contexts must be positive integers")
+    values = []
+    for part in raw.split(","):
+        if not re.fullmatch(r"[1-9][0-9]*", part):
+            raise Refused("contexts must be positive integers")
+        values.append(int(part))
+    return values
+
+
+def _plan_uses_dflash2(plan_text):
+    if type(plan_text) is not str:
+        return False
+    for line in plan_text.splitlines():
+        words = shlex.split(line)
+        if len(words) >= 5 and words[0] == "SERVER" and words[4] == "dflash2":
+            return True
+    return False
+
+
+def _require_drafter_text(plan_text, drafter):
+    if _plan_uses_dflash2(plan_text):
+        if type(drafter) is not str or not drafter.strip():
+            raise Refused("--drafter is required when the plan uses dflash2")
+
+
+def _require_drafter(plan, drafter):
+    if any(s.get("requested_drafter") == "dflash2" for s in plan.get("servers", [])):
+        if type(drafter) is not str or not drafter.strip():
+            raise Refused("--drafter is required when the plan uses dflash2")
 
 
 def startup_status(text):
@@ -132,7 +190,7 @@ def run(a, children):
     def server_start(server):
         name, par, ctx, drafter = (server[k] for k in ("name", "parallel", "context", "requested_drafter"))
         log = out / f"{name}.log"
-        args = [a.bin, "serve", a.model, "--name", WIRE_MODEL, "--host", "127.0.0.1", "--port", a.port,
+        args = [a.bin, "serve", a.model, "--name", WIRE_MODEL, "--host", "127.0.0.1", "--port", port,
                 "--context", str(ctx), "--no-update-check", "--prompt-cache-gib", "2" if any(c["server"] == name and c["mode"] == "gate" for c in plan["cells"]) else "0"]
         if par != "auto":
             args += ["--parallel", str(par)]
@@ -157,10 +215,14 @@ def run(a, children):
                 server["exit_code"] = p.returncode
                 break
             health = out / ".health"
-            with health.open("w") as stream:
-                children.command(["curl", "--max-time", "2", "-s", "-o", os.devnull, "-w", "%{http_code}",
-                                  f"http://127.0.0.1:{a.port}/health"], stdout=stream)
-            if health.read_text().strip() == "200" and p.poll() is None:
+            try:
+                with health.open("w") as stream:
+                    curl_code = children.command(["curl", "--max-time", "2", "-s", "-o", os.devnull, "-w", "%{http_code}",
+                                                  f"http://127.0.0.1:{port}/health"], stdout=stream)
+                healthy = curl_code == 0 and health.read_text().strip() == "200"
+            finally:
+                health.unlink(missing_ok=True)
+            if healthy and p.poll() is None:
                 status = "ready"
                 break
             time.sleep(.1)
@@ -174,8 +236,15 @@ def run(a, children):
         (out / "plan.txt").write_text(a.plan_text + "\n")
         for name in ("rows.jsonl", "servers.tsv", "index.tsv"):
             (out / name).touch()
+        port = _valid_port(a.port)
+        long_ctx = _valid_long(a.long)
+        parsed_contexts = _valid_contexts(a.contexts)
+        if not Path(a.model).is_dir():
+            raise Refused("model directory does not exist")
+        _require_drafter_text(a.plan_text, a.drafter)
         if a.prompts:
-            plan = make_manifest(a.plan_text, ek_prompts.load(a.prompts), a.long)
+            plan = make_manifest(a.plan_text, ek_prompts.load(a.prompts), long_ctx)
+            _require_drafter(plan, a.drafter)
         save(out, plan)
         head, source = engine_head(getattr(a, "engine_src", None))
         device = os.environ.get("EK_GPU", "0")
@@ -184,7 +253,7 @@ def run(a, children):
         expert_bytes = sum(p.stat().st_size for p in Path(a.model).glob("moe_L*.tffp6"))
         meta = dict(head=head, head_source=source, binary_sha256=hashlib.sha256(Path(a.bin).read_bytes()).hexdigest(),
                     expert_bytes=expert_bytes, model=WIRE_MODEL, device=device)
-        (out / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")
+        (out / "meta.json").write_text(json.dumps(meta, indent=1, allow_nan=False) + "\n")
         if head is None:
             raise Refused("engine head missing: set EK_HEAD to the engine's full commit or pass --engine-src")
         for args in (["nvidia-smi", "-L"], ["nvidia-smi", "--query-gpu=driver_version,memory.total", "--format=csv,noheader"]):
@@ -197,15 +266,16 @@ def run(a, children):
             processes = server_start(pin)
             if pin["status"] != "ready":
                 raise ValueError("pinning server did not start")
-            contexts = sorted(set([4096, a.long, *map(int, a.contexts.split(","))]))
+            contexts = sorted(set([4096, long_ctx, *parsed_contexts]))
             code = children.command(["python3", "-B", str(HERE / "ek_cells.py"), "pin", "--base",
-                                     f"http://127.0.0.1:{a.port}", "--contexts", ",".join(map(str, contexts)),
+                                     f"http://127.0.0.1:{port}", "--contexts", ",".join(map(str, contexts)),
                                      "--generate", "256", "--out", str(out / "prompts.json")])
             children.stop(processes)
             if code:
                 raise ValueError("prompt pinning failed")
             a.prompts = out / "prompts.json"
-            plan = make_manifest(a.plan_text, ek_prompts.load(a.prompts), a.long)
+            plan = make_manifest(a.plan_text, ek_prompts.load(a.prompts), long_ctx)
+            _require_drafter(plan, a.drafter)
         elif Path(a.prompts).resolve() != out / "prompts.json":
             shutil.copyfile(a.prompts, out / "prompts.json")
         (out / "prompts.sha256").write_text(hashlib.sha256((out / "prompts.json").read_bytes()).hexdigest() + "\n")
@@ -223,7 +293,7 @@ def run(a, children):
                 cell["status"] = "running"
                 save(out, plan)
                 code = children.command(["python3", "-B", str(HERE / "ek_cells.py"), cell["mode"], "--base",
-                                         f"http://127.0.0.1:{a.port}", "--prompts", str(out / "prompts.json"),
+                                         f"http://127.0.0.1:{port}", "--prompts", str(out / "prompts.json"),
                                          "--out", str(out / "rows.jsonl"), "--cell-id", cell["id"], *cell["args"]])
                 cell.update(exit_code=code, status="complete" if code == 0 else "failed")
                 if processes[0].poll() is not None:
@@ -244,7 +314,9 @@ def run(a, children):
         return children.command(command)
     except Cancelled:
         plan.update(status="cancelled", signal=children.cancelled)
-        (out / "summary.json").write_text(json.dumps(dict(status="incomplete", gate_passed=False, reason="cancelled")) + "\n")
+        (out / "summary.json").write_text(
+            json.dumps(dict(status="incomplete", gate_passed=False, reason="cancelled"), allow_nan=False) + "\n"
+        )
         for cell in plan["cells"]:
             if cell["status"] == "running":
                 cell.update(status="cancelled", exit_code=128 + children.cancelled)
@@ -252,7 +324,9 @@ def run(a, children):
         return 128 + children.cancelled
     except Exception as exc:
         plan.update(status="failed", error=str(exc) if isinstance(exc, Refused) else diagnostic(exc, "campaign inputs"))
-        (out / "summary.json").write_text(json.dumps(dict(status="incomplete", gate_passed=False, reason=plan["error"])) + "\n")
+        (out / "summary.json").write_text(
+            json.dumps(dict(status="incomplete", gate_passed=False, reason=plan["error"]), allow_nan=False) + "\n"
+        )
         save(out, plan)
         print(plan["error"])
         return 1

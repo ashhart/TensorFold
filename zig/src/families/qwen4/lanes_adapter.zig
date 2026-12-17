@@ -167,15 +167,21 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         /// One prompt-pass chunk of the engine's own window. `_: u32` keeps that window's grid.
         fn step(p: *anyopaque, s: *L.Stream, _: u32) !bool {
             const l = self(p);
-            const lane = l.find(s) catch try l.acquire(s);
-            if (s.isCancelled()) {
-                if (s.readout == null) s.keepInterruptedPrefill(@intCast(lane.filled));
-                return error.Cancelled;
-            }
-            if (s.yields()) {
-                if (s.readout == null) s.keepInterruptedPrefill(@intCast(lane.filled));
-                return error.Yielded;
-            }
+            const lane = if (l.find(s)) |existing| blk: {
+                if (s.isCancelled()) {
+                    if (s.readout == null) s.keepInterruptedPrefill(@intCast(existing.filled));
+                    return error.Cancelled;
+                }
+                if (s.yields()) {
+                    if (s.readout == null) s.keepInterruptedPrefill(@intCast(existing.filled));
+                    return error.Yielded;
+                }
+                break :blk existing;
+            } else |_| blk: {
+                if (s.isCancelled()) return error.Cancelled;
+                if (s.yields()) return error.Yielded;
+                break :blk try l.acquire(s);
+            };
             if (lane.filled == s.prompt_len) return true;
             const step_win = if (s.images.len > 0) @min(@as(usize, 256), @import("prompt_rows.zig").rows(l.e)) else @import("prompt_rows.zig").rows(l.e);
             var end = @min(s.prompt_len, lane.filled + step_win);

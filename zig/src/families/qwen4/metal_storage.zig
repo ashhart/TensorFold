@@ -7,6 +7,8 @@ pub fn Backend(comptime metal: type) type {
         device: metal.Device,
         queue: metal.Queue,
         commands: ?*metal.CommandSession = null,
+        /// Qwen4's Metal 4 kernel set, never selected (metal4_kernels.zig): Metal 3's kernels run on either queue.
+        metal4_kernels: bool = false,
         /// Staging for host uploads, reused once each stage's blit completed (metal_stages.zig).
         stages: @import("metal_stages.zig").Stages(metal) = .{},
         pub fn allocationBytes(n: usize) !u64 {

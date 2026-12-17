@@ -216,6 +216,10 @@ export class SshManager {
     // clean up exactly these entries — never another in-flight attempt's pending resolver.
     const trustPromptIds = new Set<string>()
     const secretPromptIds = new Set<string>()
+    // A failed attempt's late close must not drop a retry's session; a live attempt reports only its own drops.
+    let failed = false
+    let attemptSession: SshSession | null = null
+    const ownsHostState = (state: SshConnectionState) => !failed && (!attemptSession || this.sessions.get(hostId)?.session === attemptSession)
 
     const connDeps: SshConnectionDeps = {
       clientFactory: this.deps.clientFactory ?? createSsh2Client,
@@ -270,7 +274,7 @@ export class SshManager {
       }),
       expandPath: (p) => expandTilde(p, this.home()),
       agentSock: this.deps.agentSock ? this.deps.agentSock() : process.env.SSH_AUTH_SOCK,
-      emitState: (state) => { if (current()) this.setState(state) },
+      emitState: (state) => { if (current() && ownsHostState(state)) this.setState(state) },
       now: () => this.now(),
       interactivePrompts: this.deps.interactivePrompts ? this.deps.interactivePrompts() : true,
     }
@@ -279,6 +283,7 @@ export class SshManager {
     try {
       session = await connectSsh(host, connDeps)
     } catch (err) {
+      failed = true
       // The transport can fail (socket drop/timeout/auth error) while a trust prompt OR a
       // passphrase/password prompt registered above is still awaiting the renderer's answer.
       // connectSsh never resolves those prompts itself in this case, so without this cleanup the
@@ -305,6 +310,7 @@ export class SshManager {
     const state: SshConnectionState = { hostId, phase: 'connected', connectedAt: this.now() }
     this.sessions.set(hostId, { session, backend, state })
     this.states.set(hostId, state)
+    attemptSession = session
     return backend
   }
 

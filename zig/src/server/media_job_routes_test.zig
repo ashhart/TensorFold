@@ -419,3 +419,25 @@ test "media jobs: workers reload parked engines and hold both leases through fai
     try t.expectEqual(@as(u32, 1), reload.replacements.load(.acquire));
     try t.expectEqual(@as(usize, 2), stub.calls);
 }
+
+test "media jobs: the collection's own /cancel names no job and answers unknown path instead of crashing" {
+    const routes = @import("media_job_routes.zig");
+    const id = "media-0123456789abcdef0123456789abcdef";
+    try t.expectEqualStrings(id, routes.cancelPath("/v1/images/jobs/" ++ id ++ "/cancel").?);
+    try t.expect(routes.cancelPath("/v1/images/jobs/cancel") == null);
+    try t.expect(routes.cancelPath("/v1/images/jobs//cancel") == null);
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_]bool{ false, true }) |configured| {
+        var stub: h.Stub = .{};
+        const srv = try makeServer(&stub, if (configured) try tempRoot(a, &tmp) else null);
+        defer srv.deinit();
+        const reply = try ask(a, srv, &stub, "POST", "/v1/images/jobs/cancel", "", owner(1));
+        try t.expectEqual(@as(u16, 404), reply.status);
+        try t.expect(std.mem.indexOf(u8, reply.body, "unknown path /v1/images/jobs/cancel") != null);
+        try t.expectEqual(@as(usize, 0), stub.calls);
+    }
+}

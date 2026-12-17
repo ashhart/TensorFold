@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import json
 import math
 import statistics
 import threading
@@ -14,6 +15,48 @@ import psutil
 
 from . import bench, power
 from .engine import parse_metrics
+
+_MAX_JSON_DEPTH = 128
+
+
+def _check_json_depth(text: str) -> None:
+    depth = 0
+    quoted = escaped = False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_JSON_DEPTH:
+                raise ValueError("JSON nesting exceeds 128 levels")
+        elif char in "]}":
+            depth -= 1
+
+
+def _json_object(content: bytes) -> dict:
+    try:
+        text = content.decode(json.detect_encoding(content))
+        _check_json_depth(text)
+        value = json.loads(text)
+        return value if isinstance(value, dict) else {}
+    except (ValueError, UnicodeError):
+        return {}
+
+
+def _memory_bytes(value: object) -> int | None:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        return int(value) if math.isfinite(value) and value >= 1 else None
+    except OverflowError:
+        return None
 
 
 class Sampler:
@@ -149,26 +192,35 @@ def engine_memory(client: httpx.Client, base: str, headers: dict) -> int | None:
 
     try:
         r = client.get(base + "/health", headers=headers)
-        mem = (r.json() or {}).get("memory") or {} if r.status_code == 200 else {}
-        for k in ("peak", "active", "footprint"):
-            if isinstance(mem.get(k), (int, float)) and mem[k] > 0:
-                return int(mem[k])
+        mem = _json_object(r.content).get("memory") if r.status_code == 200 else None
+        if isinstance(mem, dict):
+            for k in ("peak", "active", "footprint"):
+                value = _memory_bytes(mem.get(k))
+                if value is not None:
+                    return value
         r = client.get(base + "/metrics", headers=headers)
         if r.status_code == 200:
-            v = parse_metrics(r.text).get("process_footprint_bytes")
-            if v:
-                return int(v)
+            value = _memory_bytes(parse_metrics(r.text).get("process_footprint_bytes"))
+            if value is not None:
+                return value
         r = client.get(base + "/api/ps", headers=headers)          # Ollama: the loaded models and their size
         if r.status_code == 200:
-            sizes = [m.get("size") for m in (r.json() or {}).get("models") or [] if isinstance(m.get("size"), int)]
-            return sum(sizes) or None
+            models = _json_object(r.content).get("models")
+            if isinstance(models, list):
+                sizes = [_memory_bytes(m.get("size")) for m in models if isinstance(m, dict)]
+                return sum(size for size in sizes if size is not None) or None
     except (httpx.HTTPError, ValueError, AttributeError):
         return None
     return None
 
 
 def _valid_rate(x: object) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and x > 0
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        return False
+    try:
+        return math.isfinite(x) and x > 0
+    except OverflowError:
+        return False
 
 
 def _modes_confirmed(a: dict, b: dict) -> bool:
@@ -242,11 +294,12 @@ def summarize(results: list[dict]) -> dict:
             rows = [r for r in load if r["concurrency"] == c]
             ok = [r for r in rows if not r.get("error")]
             waves = {}
-            for r in ok:
+            for r in rows:
                 waves.setdefault(r["wave"], []).append(r)
             # a wave's total only when the engine counted every reply in it: stream events are not tokens
             totals = [sum(x["m"]["tokens"] for x in w) / w[0]["wave_s"] for w in waves.values()
-                      if w[0]["wave_s"] and all(x["m"]["tokens"] is not None for x in w)]
+                      if len(w) == c and w[0]["wave_s"]
+                      and all(not x.get("error") and x["m"]["tokens"] is not None for x in w)]
             waits = [r["m"].get("ttft_client") for r in ok if r["m"].get("ttft_client") is not None]
             levels.append({"concurrency": c, "requests": len(rows), "errors": len(rows) - len(ok),
                            "total_tps": med(totals), "per_request_tps": med([r["m"]["tps"] for r in ok]),
@@ -275,7 +328,7 @@ def on_this_machine(host: str) -> bool:
     for family, _type, _proto, _name, addr in infos:
         try:
             with socket.socket(family, socket.SOCK_STREAM) as sock:
-                sock.bind((addr[0], 0))          # only an address of this machine can be bound
+                sock.bind((addr[0], 0, *addr[2:]))
             return True
         except OSError:
             continue

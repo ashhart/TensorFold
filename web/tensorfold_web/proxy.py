@@ -59,8 +59,7 @@ class Proxy:
         except httpx.InvalidURL as exc:  # InvalidURL is not an HTTPError.
             return JSONResponse({"error": {"message": f"not a path the relay can send: {exc}"}}, status_code=400)
         except httpx.HTTPError as exc:
-            return Response(content=f'{{"error":{{"message":"engine unreachable: {exc}"}}}}', status_code=502,
-                            media_type="application/json")
+            return JSONResponse({"error": {"message": f"engine unreachable: {exc}"}}, status_code=502)
         out_headers = {k: v for k, v in resp.headers.items() if k.lower() not in HOP}
 
         async def body_iter():

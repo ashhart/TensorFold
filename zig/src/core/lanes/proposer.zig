@@ -33,6 +33,8 @@ pub const Proposer = struct {
         priced: bool = false,
         /// Every non-forced round of the stream, whatever drafted it: the window's rows and its drafts kept.
         round: ?*const fn (ptr: *anyopaque, rows: u32, kept: u32) void = null,
+        /// Whether the current copy can bypass neural chain generation; null retains the ordinary copy policy.
+        skip_chain: ?*const fn (ptr: *anyopaque, count: usize) bool = null,
     };
 
     /// Tokens valid until the next `propose`.
@@ -79,6 +81,7 @@ pub const max_ngram = 8;
 const Key = [max_ngram]u32;
 
 pub const Params = struct {
+    indexed_suffix: bool = false,
     ngram: usize = 3,
     min_match: i64 = 6,
     vote_below: i64 = 0,
@@ -100,6 +103,7 @@ pub const Params = struct {
 pub const SuffixLookup = struct {
     gpa: Allocator,
     params: Params,
+    suffix: ?@import("suffix_index.zig").Index = null,
     index: std.AutoHashMapUnmanaged(Key, std.ArrayList(u32)) = .empty,
     head: std.AutoHashMapUnmanaged(Key, u32) = .empty, // chain: each n-gram's newest position
     prev: std.ArrayList(u32) = .empty, // chain: a position's previous position of the same n-gram (none: maxInt)
@@ -127,10 +131,11 @@ pub const SuffixLookup = struct {
         if (params.min_match < @as(i64, @intCast(params.ngram))) return error.MinMatchBelowNgram;
         var p = params;
         p.window = @max(1, p.window);
-        return .{ .gpa = gpa, .params = p, .json = .init(gpa) };
+        return .{ .gpa = gpa, .params = p, .json = .init(gpa), .suffix = if (p.indexed_suffix) try .init(gpa, 8192) else null };
     }
 
     pub fn deinit(s: *SuffixLookup) void {
+        if (s.suffix) |*x| x.deinit();
         s.json.deinit();
         s.clearIndex();
         s.index.deinit(s.gpa);
@@ -141,6 +146,7 @@ pub const SuffixLookup = struct {
     }
 
     pub fn proposer(s: *SuffixLookup) Proposer {
+        if (s.suffix != null) return .{ .ptr = s, .vtable = &indexed_vtable };
         return .{ .ptr = s, .vtable = if (s.params.vote_below > 0) &vtable else &inactive_vtable };
     }
 
@@ -150,6 +156,28 @@ pub const SuffixLookup = struct {
         result.voted = null;
         break :blk result;
     };
+    const indexed_vtable: Proposer.VTable = blk: {
+        var result = inactive_vtable;
+        result.skip_chain = skipChain;
+        result.round = indexedRound;
+        result.voted = corroborated;
+        break :blk result;
+    };
+
+    fn skipChain(ptr: *anyopaque, count: usize) bool {
+        const s: *SuffixLookup = @ptrCast(@alignCast(ptr));
+        return s.last_match == 10 and count >= 6;
+    }
+
+    fn corroborated(ptr: *anyopaque) bool {
+        const s: *SuffixLookup = @ptrCast(@alignCast(ptr));
+        return s.last_match >= 3;
+    }
+
+    fn indexedRound(ptr: *anyopaque, _: u32, _: u32) void {
+        const s: *SuffixLookup = @ptrCast(@alignCast(ptr));
+        s.suffix.?.round();
+    }
 
     fn proposeFn(ptr: *anyopaque, context: []const u32, max_draft: i64) anyerror![]const u32 {
         const s: *SuffixLookup = @ptrCast(@alignCast(ptr));
@@ -279,6 +307,12 @@ pub const SuffixLookup = struct {
 
     /// Match history followed by a drafted tail; only history supplies candidates and copied tokens.
     pub fn proposeAfter(s: *SuffixLookup, history: []const u32, tail: []const u32, max_draft: i64) ![]const u32 {
+        if (s.suffix) |*x| {
+            const got = x.propose(history, tail, @intCast(@max(0, max_draft)));
+            s.last_match = @intCast(x.matched);
+            s.last_end = x.at;
+            return got;
+        }
         const n = s.params.ngram;
         s.out.clearRetainingCapacity();
         s.last_match = 0;
@@ -376,6 +410,10 @@ pub const SuffixLookup = struct {
         s.judged_tokens += proposed;
         s.accepted_tokens += accepted;
         if (proposed <= 0) return;
+        if (s.suffix) |*x| {
+            x.observe(@intCast(proposed), @intCast(@max(0, accepted)));
+            return;
+        }
         if (s.last_source == .vote) {
             s.voted_tokens +|= @intCast(proposed);
             s.voted_accepted +|= @intCast(accepted);

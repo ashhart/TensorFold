@@ -7,7 +7,6 @@ import io
 import os
 from pathlib import Path, PurePosixPath
 import re
-import shutil
 import stat
 import struct
 import subprocess
@@ -15,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+import zlib
 
 PLATFORMS = {
     "windows-x86_64-vulkan": ("vulkan_tf", "bin/vulkan_tf.exe", ".zip"),
@@ -28,6 +28,40 @@ PINS = {
     "provenance.json": "4dd2585c73d0ee8b1640dd6c6524cb9265ca2b0f8a30d3726173df7f5dc861a1",
 }
 LEGAL = ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "LICENSES/MIT.txt", "LICENSES/Apache-2.0.txt")
+MAX_MEMBER_BYTES = 1 << 30
+MAX_TOTAL_BYTES = 2 << 30
+MAX_MEMBERS = 4096
+MAX_TAR_OVERHEAD_BYTES = 8 << 20
+_READ_CHUNK = 65536
+
+
+class _StrictTarInfo(tarfile.TarInfo):
+    def _proc_member(self, tarfile_obj):
+        if self.type not in (tarfile.REGTYPE, tarfile.AREGTYPE):
+            raise ValueError("nonregular or extended tar member")
+        return super()._proc_member(tarfile_obj)
+
+
+class _BoundedStream:
+    def __init__(self, stream, limit):
+        self._stream = stream
+        self._limit = limit
+        self._read = 0
+
+    def read(self, size=-1):
+        if size == 0:
+            return b""
+        remaining = self._limit - self._read
+        if size < 0 or size > remaining + 1:
+            size = remaining + 1
+        try:
+            chunk = self._stream.read(size)
+        except (EOFError, zlib.error) as exc:
+            raise tarfile.ReadError(str(exc)) from None
+        self._read += len(chunk)
+        if self._read > self._limit:
+            raise ValueError("archive extracted size exceeds budget")
+        return chunk
 
 
 def digest(data):
@@ -35,7 +69,7 @@ def digest(data):
 
 
 def valid_version(version):
-    if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
+    if not isinstance(version, str) or not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
         raise ValueError("version must be MAJOR.MINOR.PATCH")
     if any(int(part) > 0xFFFFFFFF for part in version.split(".")):
         raise ValueError("version component overflow")
@@ -52,7 +86,7 @@ def binary_shape(data, platform):
         if len(data) < 64 or data[:2] != b"MZ":
             raise ValueError("expected an x86_64 Windows executable")
         offset = struct.unpack_from("<I", data, 60)[0]
-        if offset + 26 > len(data) or data[offset:offset + 4] != b"PE\0\0":
+        if offset < 64 or offset + 26 > len(data) or data[offset:offset + 4] != b"PE\0\0":
             raise ValueError("missing PE header")
         if struct.unpack_from("<H", data, offset + 4)[0] != 0x8664 or struct.unpack_from("<H", data, offset + 24)[0] != 0x20B:
             raise ValueError("expected x86_64 PE32+")
@@ -98,22 +132,72 @@ def write_archive(stage, archive, extension):
                     output.addfile(item, io.BytesIO(path.read_bytes()))
 
 
+def _read_bounded(stream, declared_size, remaining_budget):
+    buf = bytearray()
+    while True:
+        chunk = stream.read(_READ_CHUNK)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if len(buf) > MAX_MEMBER_BYTES:
+            raise ValueError("oversized archive member")
+        if len(buf) > remaining_budget:
+            raise ValueError("archive extracted size exceeds budget")
+    if len(buf) != declared_size:
+        raise ValueError("archive member size mismatch")
+    return bytes(buf)
+
+
+def _reject_symlink_path(root, target):
+    cur = root
+    if cur.is_symlink():
+        raise ValueError("symlink extraction target")
+    for part in target.relative_to(root).parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError("symlink extraction target")
+
+
 def members(archive, extension):
+    count = 0
+    total_bytes = 0
     if extension == ".zip":
         with zipfile.ZipFile(archive) as source:
             for item in source.infolist():
+                count += 1
+                if count > MAX_MEMBERS:
+                    raise ValueError("too many archive members")
                 mode = item.external_attr >> 16
                 if item.is_dir() or stat.S_ISLNK(mode) or (stat.S_IFMT(mode) not in (0, stat.S_IFREG)):
                     raise ValueError("nonregular ZIP member")
-                if item.file_size > 1 << 30:
+                if item.file_size < 0 or item.file_size > MAX_MEMBER_BYTES:
                     raise ValueError("oversized archive member")
-                yield item.filename, source.read(item), mode & 0o777
+                if total_bytes + item.file_size > MAX_TOTAL_BYTES:
+                    raise ValueError("archive extracted size exceeds budget")
+                with source.open(item) as stream:
+                    data = _read_bounded(stream, item.file_size, MAX_TOTAL_BYTES - total_bytes)
+                total_bytes += len(data)
+                yield item.filename, data, mode & 0o777
     else:
-        with tarfile.open(archive, "r:gz") as source:
-            for item in source:
-                if not item.isfile() or item.size > 1 << 30:
-                    raise ValueError("nonregular or oversized tar member")
-                yield item.name, source.extractfile(item).read(), item.mode
+        stream_limit = MAX_TOTAL_BYTES + min(MAX_TAR_OVERHEAD_BYTES, (MAX_MEMBERS + 2) * 1024)
+        with gzip.open(archive, "rb") as raw:
+            bounded = _BoundedStream(raw, stream_limit)
+            with tarfile.open(fileobj=bounded, mode="r|", bufsize=tarfile.BLOCKSIZE, tarinfo=_StrictTarInfo) as source:
+                for item in source:
+                    count += 1
+                    if count > MAX_MEMBERS:
+                        raise ValueError("too many archive members")
+                    if not item.isfile() or item.size < 0 or item.size > MAX_MEMBER_BYTES:
+                        raise ValueError("nonregular or oversized tar member")
+                    if total_bytes + item.size > MAX_TOTAL_BYTES:
+                        raise ValueError("archive extracted size exceeds budget")
+                    stream = source.extractfile(item)
+                    if stream is None:
+                        raise ValueError("unreadable tar member")
+                    with stream:
+                        data = _read_bounded(stream, item.size, MAX_TOTAL_BYTES - total_bytes)
+                    total_bytes += len(data)
+                    yield item.name, data, item.mode
 
 
 def unpack_checked(archive, version, platform, destination, companion=True):
@@ -122,15 +206,18 @@ def unpack_checked(archive, version, platform, destination, companion=True):
     name = f"tensorfold-{version}-{platform}"
     if archive.name != name + extension:
         raise ValueError("archive name does not match version and platform")
+    archive_bytes = regular(archive)
     if companion:
         expected = regular(archive.with_name(archive.name + ".sha256")).decode().splitlines()
-        if expected != [digest(regular(archive)) + "  " + archive.name]:
+        if expected != [digest(archive_bytes) + "  " + archive.name]:
             raise ValueError("archive companion checksum mismatch")
     files = {}
     modes = {}
     for member, data, mode in members(archive, extension):
         path = PurePosixPath(member)
-        if "\\" in member or path.is_absolute() or ".." in path.parts or ":" in member or len(path.parts) < 2 or path.parts[0] != name:
+        if (any(ord(ch) < 32 or ord(ch) == 127 for ch in member)
+                or "\\" in member or path.is_absolute() or ".." in path.parts or ":" in member
+                or len(path.parts) < 2 or path.parts[0] != name):
             raise ValueError("nonrelative or unexpected archive member")
         relative = "/".join(path.parts[1:])
         if relative in files or str(path) != member:
@@ -158,26 +245,38 @@ def unpack_checked(archive, version, platform, destination, companion=True):
     binary_shape(files[binary], platform)
     if not platform.startswith("windows") and modes[binary] & 0o111 != 0o111:
         raise ValueError("binary executable mode missing")
+    if destination.is_symlink():
+        raise ValueError("symlink extraction destination")
+    root = destination / name
+    if root.is_symlink():
+        raise ValueError("symlink extraction target")
     for path, data in files.items():
-        target = destination / name / path
+        target = root / path
+        _reject_symlink_path(root, target)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
-        target.chmod(modes[path] & 0o777)
-    return destination / name, engine, binary
+        mode = modes[path] & 0o777
+        target.chmod(mode if mode else (0o755 if path == binary else 0o644))
+    return root, engine, binary
 
 
 def package(args):
     valid_version(args.version)
     _, binary, extension = PLATFORMS[args.platform]
+    if args.output.is_symlink():
+        raise ValueError("symlink output directory")
     args.output.mkdir(parents=True, exist_ok=True)
     name = f"tensorfold-{args.version}-{args.platform}"
     with tempfile.TemporaryDirectory(prefix=".standalone-stage-", dir=args.output.parent) as scratch:
         scratch = Path(scratch)
         stage = scratch / name
         stage.mkdir()
-        binary_shape(regular(args.binary), args.platform)
-        copy_input(args.binary, stage / binary)
-        (stage / binary).chmod(0o755)
+        binary_bytes = regular(args.binary)
+        binary_shape(binary_bytes, args.platform)
+        binary_target = stage / binary
+        binary_target.parent.mkdir(parents=True, exist_ok=True)
+        binary_target.write_bytes(binary_bytes)
+        binary_target.chmod(0o755)
         for legal in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
             copy_input(args.source / legal, stage / legal)
         licenses = args.source / "LICENSES"
@@ -212,7 +311,7 @@ def qualify(args):
     if sys.platform != expected_host:
         raise ValueError("run executable qualification on the archive's operating system")
     scratch = Path(tempfile.mkdtemp(prefix="tensorfold-standalone-qualify-"))
-    root, engine, binary = unpack_checked(args.archive.resolve(), args.version, args.platform, scratch / "unpacked")
+    root, engine, binary = unpack_checked(args.archive, args.version, args.platform, scratch / "unpacked")
     cwd = scratch / "empty"
     home = scratch / "home"
     cwd.mkdir()
@@ -231,7 +330,7 @@ def qualify(args):
     print(f"PASS {args.archive.name}: hashes, VERSION, version/help from empty cwd; receipt {scratch}")
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     pack = commands.add_parser("package")
@@ -242,7 +341,7 @@ def main():
     for name in ("binary", "source", "tokenizer", "output", "path-checker", "build-root"):
         pack.add_argument("--" + name, type=Path, required=True)
     check.add_argument("--archive", type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         (package if args.command == "package" else qualify)(args)
     except (ValueError, OSError, KeyError, UnicodeError, tarfile.TarError, zipfile.BadZipFile, subprocess.SubprocessError) as error:

@@ -392,7 +392,9 @@ export function resolveProjectProvider(project?: Project | null, accountId?: str
     allowed.find((p) => p.id === store.settings.activeProviderId) ??
     allowed[0]
   if (!baseProvider) throw new Error(project?.localOnly ? 'Configure a local provider before running this local-only project.' : 'Configure a provider and model first.')
-  const requestedAccountId = accountId !== undefined ? accountId : (project?.defaultProviderAccountId ?? ambientProviderAccountId(baseProvider))
+  // A project's account belongs to the project's provider; a fallback provider keeps its own default account.
+  const projectAccountId = baseProvider.id === project?.defaultProviderId ? project?.defaultProviderAccountId : null
+  const requestedAccountId = accountId !== undefined ? accountId : (projectAccountId ?? ambientProviderAccountId(baseProvider))
   const providerAccountId = selectedProviderAccountId(baseProvider, requestedAccountId)
   const activeModel = store.settings.activeProviderId === baseProvider.id ? store.settings.activeModel : null
   const model = resolveProviderModel(baseProvider, providerAccountId, modelOverride, project?.defaultModel, activeModel)

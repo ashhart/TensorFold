@@ -148,6 +148,9 @@ export async function* streamGeminiCli(params: GeminiCliParams): AsyncGenerator<
 
   let stdout = ''
   let stderr = ''
+  // Decode as one UTF-8 stream so a character split across two pipe chunks is not turned into U+FFFD.
+  proc.stdout.setEncoding('utf8')
+  proc.stderr.setEncoding('utf8')
   proc.stdout.on('data', (d) => { stdout += String(d) })
   proc.stderr.on('data', (d) => { stderr = (stderr + String(d)).slice(-4000) })
 

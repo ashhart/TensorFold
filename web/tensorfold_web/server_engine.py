@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Query, Request
 from fastapi.responses import (
     JSONResponse,
     StreamingResponse,
@@ -121,8 +121,8 @@ def install(_start_held, app, bind_host, cat, checker, dl, eng, friendly_name, g
         return eng.info()
 
     @app.get("/api/engine/logs")
-    def engine_logs(lines: int = 200):
-        return {"lines": list(eng.log)[-lines:]}
+    def engine_logs(lines: int = Query(200, ge=0)):
+        return {"lines": list(eng.log)[-lines:] if lines else []}  # [-0:] would be the whole log
 
     @app.post("/api/engine/logs/session")
     def engine_logs_session(request: Request):

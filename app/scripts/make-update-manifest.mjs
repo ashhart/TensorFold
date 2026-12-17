@@ -114,7 +114,8 @@ function assertPublicHttpsUrl(raw, label) {
 function isUnsafeUpdateHost(hostname) {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '')
   if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true
-  const v4 = host.startsWith('::ffff:') ? host.slice(7) : host
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host) // URL writes ::ffff:a.b.c.d in hex groups
+  const v4 = mapped ? mapped.slice(1).flatMap((group) => [parseInt(group, 16) >> 8, parseInt(group, 16) & 255]).join('.') : host
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(v4)) {
     const [a, b] = v4.split('.').map(Number)
     if (a === 0 || a === 10 || a === 127 || a >= 224) return true

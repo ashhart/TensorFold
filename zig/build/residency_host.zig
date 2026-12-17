@@ -29,6 +29,9 @@ pub fn steps(b: *std.Build) void {
     const timeline_module = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal4_timeline.zig"), .target = b.graph.host, .link_libc = true });
     const timeline = b.addRunArtifact(b.addTest(.{ .root_module = timeline_module, .filters = &.{ "timeline stage records:", "timeline rounds:", "timeline init:", "timeline kernels:", "timeline labels:" } }));
     b.step("test-metal-timeline-host", "Metal 4 timeline allocation failure boundaries without a device").dependOn(&timeline.step);
+    const wait_sys = b.createModule(.{ .root_source_file = b.path("zig/src/platform/sys.zig"), .target = b.graph.host, .link_libc = true });
+    const wait_mod = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal4_wait.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "sys", .module = wait_sys }} });
+    b.step("test-metal4-wait-host", "Metal 4 opt-in event spin-wait bounds without a device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = wait_mod })).step);
     const recording = b.createModule(.{ .root_source_file = b.path("zig/residency_recording_metal.zig"), .target = b.graph.host });
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .link_libc = true });
     // the prompt cache's budget over the same residency limits, so its no-footprint branch runs off macOS too

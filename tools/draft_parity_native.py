@@ -2,12 +2,16 @@
 import hashlib
 import http.client
 import json
+import math
+import os
 from pathlib import Path
 import re
 import socket
 import subprocess
+import tempfile
 import time
 import urllib.error
+from urllib.parse import urlsplit
 import urllib.request
 
 
@@ -24,17 +28,78 @@ def unique_object(pairs):
     return out
 
 
+def _positive_timeout(value, label):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be a positive finite number")
+    try:
+        parsed = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{label} must be a positive finite number") from exc
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise ValueError(f"{label} must be a positive finite number")
+    return parsed
+
+
+def _valid_port(value, allow_zero=False):
+    minimum = 0 if allow_zero else 1
+    require(type(value) is int and minimum <= value <= 65535, "invalid TCP port")
+    return value
+
+
+def _valid_http_url(url):
+    require(isinstance(url, str) and bool(url), "invalid HTTP URL")
+    parsed = urlsplit(url)
+    require(parsed.scheme in ("http", "https") and bool(parsed.hostname), "only HTTP(S) URLs are allowed")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("invalid HTTP URL port") from exc
+    require(port != 0, "invalid HTTP URL port")
+
+
+MAX_DEPTH = 64
+
+
 def read_json(text):
     def invalid(value):
         raise ValueError(f"nonfinite JSON number: {value}")
-    return json.loads(text, object_pairs_hook=unique_object, parse_constant=invalid)
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="strict")
+    elif not isinstance(text, str):
+        raise ValueError("JSON input must be str or bytes")
+    try:
+        parsed = json.loads(text, object_pairs_hook=unique_object, parse_constant=invalid)
+    except RecursionError as exc:
+        raise ValueError("JSON nesting limit exceeded") from exc
+    stack = [(parsed, 0)]
+    while stack:
+        item, depth = stack.pop()
+        if depth > MAX_DEPTH:
+            raise ValueError("JSON nesting limit exceeded")
+        if isinstance(item, float) and not math.isfinite(item):
+            raise ValueError("nonfinite JSON number")
+        if isinstance(item, dict):
+            stack.extend((v, depth + 1) for v in item.values())
+        elif isinstance(item, list):
+            stack.extend((v, depth + 1) for v in item)
+    return parsed
 
 
 def save_json(path, value):
     path = Path(path)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    payload = json.dumps(value, indent=2, allow_nan=False) + "\n"
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=f".{path.name}.", suffix=".tmp", delete=False) as handle:
+            temporary = Path(handle.name)
+            handle.write(payload)
+            handle.flush()
+        os.replace(temporary, path)
+        temporary = None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def sha256(path):
@@ -60,6 +125,7 @@ def checkpoint_identity(path):
 
 
 def unused_port(requested):
+    _valid_port(requested, allow_zero=True)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.bind(("127.0.0.1", requested))
         return probe.getsockname()[1]
@@ -71,15 +137,20 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def fetch(opener, url, body, timeout):
+    _valid_http_url(url)
+    timeout = _positive_timeout(timeout, "timeout")
     data = None if body is None else json.dumps(body, allow_nan=False).encode("utf-8")
     headers = {} if data is None else {"Content-Type": "application/json"}
     request = urllib.request.Request(url, data=data, headers=headers)
     try:
         with opener.open(request, timeout=timeout) as response:
             data = response.read((16 << 20) + 1)
+            remaining = getattr(response, "length", None)
     except http.client.HTTPException as exc:
         raise OSError(f"native HTTP response incomplete or invalid: {exc}") from exc
     require(len(data) <= 16 << 20, "native response exceeds 16 MiB")
+    if type(remaining) is int and remaining > 0:
+        raise OSError("native HTTP response incomplete or truncated")
     return read_json(data)
 
 
@@ -92,9 +163,14 @@ def startup_drafts(path):
 
 class NativeServer:
     def __init__(self, command, model_name, port, directory, environ, startup_timeout, request_timeout):
-        self.command, self.model_name, self.port = command, model_name, port
+        require(isinstance(command, (list, tuple)) and bool(command) and all(isinstance(part, str) and bool(part) for part in command),
+                "server command must be a non-empty sequence of strings")
+        require(isinstance(model_name, str) and bool(model_name), "model_name must be a non-empty string")
+        _valid_port(port, allow_zero=False)
+        self.command, self.model_name, self.port = list(command), model_name, port
         self.directory, self.environ = Path(directory), environ
-        self.startup_timeout, self.request_timeout = startup_timeout, request_timeout
+        self.startup_timeout = _positive_timeout(startup_timeout, "startup_timeout")
+        self.request_timeout = _positive_timeout(request_timeout, "request_timeout")
         self.log_path = self.directory / "server.log"
         self.process = self.log = None
         self.health = None
@@ -103,6 +179,8 @@ class NativeServer:
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
     def alive(self):
+        if self.process is None:
+            raise RuntimeError("native server is not running")
         code = self.process.poll()
         if code is not None:
             raise RuntimeError(f"native server exited {code}; see {self.log_path.name}")
@@ -133,6 +211,7 @@ class NativeServer:
             raise
 
     def request(self, body):
+        require(isinstance(body, dict), "request body must be a JSON object")
         self.alive()
         result = fetch(self.opener, f"http://127.0.0.1:{self.port}/v1/" + ("chat/completions" if "messages" in body else "completions"),
                        body, self.request_timeout)
@@ -155,7 +234,7 @@ class NativeServer:
                             raise TimeoutError("owned native process did not exit after kill") from exc
                 self.returncode = self.process.poll()
         finally:
-            if self.log is not None:
+            if self.log is not None and not self.log.closed:
                 self.log.close()
 
     def draft_label(self):

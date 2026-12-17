@@ -99,7 +99,7 @@ class HiveDaemon:
 
     def tick(self, *, force_sync: bool = False) -> dict[str, Any]:
         """Executes one startup/idle Hive cycle with strict rolling thermal budget."""
-        from .myelin_hive import OFF, normalize_backend, normalize_chip, target_matches_live
+        from .myelin_hive import OFF, normalize_backend, normalize_chip, proof_gain, target_matches_live
 
         if not self._hive.enabled():
             return {"ok": False, "error": OFF}
@@ -142,7 +142,7 @@ class HiveDaemon:
             budget_cap = float(cfg.get("thermal_budget_ms_per_min", 5000.0))
             with self._hive._lock:
                 candidates = list(self._hive._genomes.values())
-            candidates.sort(key=lambda g: float((g.get("proof") or {}).get("gain_pct", 0.0)), reverse=True)
+            candidates.sort(key=lambda g: proof_gain(g) or 0.0, reverse=True)
             for g in candidates:
                 gid = str(g.get("genome_id") or "")
                 if not gid or target_matches_live(g, live) is None or (model_key, gid) in self._attempted:

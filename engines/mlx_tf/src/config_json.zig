@@ -566,7 +566,7 @@ pub const Methods = struct {
             if (cfg.eos_count == 0) addEos(&cfg, 2);
         } else if (is_gemma) {
             if (cfg.eos_count == 0) addEos(&cfg, 1);
-            if (cfg.vocab_size > 106) addEos(&cfg, 106); // Gemma <end_of_turn>
+            if (cfg.vocab_size > 107 or !is_gemma2 and cfg.vocab_size > 106) addEos(&cfg, if (is_gemma2) 107 else 106);
         } else if (is_deepseek_v2 or is_deepseek_v3) {
             if (cfg.eos_count == 0) addEos(&cfg, 1);
         } else if (is_glm) {

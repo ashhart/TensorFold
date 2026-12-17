@@ -4,6 +4,1028 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- deepseek_v41: enable zero-contention idle warm_turns with O(1) deferred yield unwind (#9919)
+
+- hip: probe mapped host memory visibility before admitting kv=host (#9918; refs #7974)
+
+- dsv41(metal): add opt-in Metal 4 NAX CSA2 prompt attention kernel (#9902)
+
+- qwen4(cuda): unlock wide prefill window ladder for ModelOpt NVFP4 MoE (#9916; refs #8040)
+
+- deepseek_v41: agree on rank 0 packed split-KV selection and unwind init scratch (#9914; carries #9434, refs #8506). Thanks to @abliter8-ai.
+
+- core,qwen4: enforce idle-only warm admission and yield before acquire (#9912)
+
+- **Opt-in Vulkan fast-norm subgroup reduction (`TF_VULKAN_NORM_SUBGROUP`, Fixes #7305, carries #7307):** Adds default-off explicit subgroup-coordinate norm reduction while keeping default shaders byte-identical. Thanks to `@joshuaswarren`.
+
+- Added opt-in Qwen4 CUDA PLE host residency bound with safe load rollback (Refs #6570).
+
+- Add opt-in strict draft-vs-target metadata validation at load time (`TF_STRICT_DRAFTER_METADATA_CHECK`).
+
+- server: enforce loopback-vs-network startup auth policy and --require-api-key
+
+- dsv41(metal): parallelize long-context topk512 and indexer decode (#9905; carries #8402). Thanks to @EugeneClaw.
+
+- metal4: add opt-in bounded event spin-wait (TF_METAL4_SPIN_US) (#9897)
+
+- sessions: keep failed-restore cleanup by logical identity and rollback/protect slot pool growth reservations (#9830, fixes #9826). Thanks to @Agent-Mirak.
+
+- **Unbounded core stream concurrency (`--parallel 0|auto|unlimited`):** Replaces hardcoded small-stream ceilings in core CLI, auto-fit, KV pool ownership, and lane admission with dynamic memory-bounded stream scaling.
+
+- **Qwen4 Metal4 exact kernel selection & cumulative MTP budget accounting:** Keeps `TF_METAL4=1` on exact Metal 3 Qwen4 kernels by default (fixing greedy `token_sha` drift) and accounts for cumulative per-lane MTP state budgets during memory admission.
+
+
+
+- app: wire AgentConnectCard live into Models API panel and first-run onboarding (#9900)
+
+- web: wire live /api/hardware/estimator routes and presets (#9899)
+
+- tools: enforce guarded SSE JSON depth and input bounds in bench_prompt16_smallm_tokens (#9892)
+
+- tools: enforce atomic exclusive output and JSON depth guards in bench_trace_compare (#9890)
+
+- docs: put V=1.4.4 on its own line in README install snippet for release_version_test (#9889)
+
+- web: harden storage metadata JSON depth and size guards (#9887)
+
+- web: harden history store JSON depth and corrupt-file recovery (#9886)
+
+- web: harden benchmark store startup and legacy recovery (#9885)
+
+- web: harden access code and token input validation (#9883)
+
+- cli: add leaf live telemetry HUD module for tensorfold top
+
+- web: validate engine identification inputs (#9880)
+
+- docs: enforce serve flag arity and chat mode exclusions in quickstart doc validator
+
+- web,app: add hardware capacity estimator and Desktop agent connect card
+
+- tools: add cross-backend exactness release receipt generator and verifier (#9875)
+
+- Added opt-in compensated-TwoSum fast decode for 1-8 row EXL3 on DeepSeek-V4.1 Metal (carries #7958). Thanks to @EugeneClaw.
+
+- tools: harden bench_trace_run SSE and HTTP error JSON depth, timing jitter, and offset guards
+
+- app: use example.com placeholder domains in agent unit tests
+
+- cli: reject invalid ports and unreadable token text before startup
+
+- bench: validate tokenization metadata before building prompts
+
+- bench: validate run options and bound suite JSON nesting
+
+- bench: validate memory readings and bound telemetry JSON
+
+- tools/bench_burst_client: guard SSE/HTTP JSON depth, endpoints, uint32 tokens, and usage types
+
+- tools/bench_burst_test: guard SSE frame JSON depth, finite numbers, and fixture bounds
+
+- tools/bench_agent_trace: guard JSON depth, URL/path inputs, bounds, and fixture shapes
+
+- tools/bench_prose_loss: guard JSON depth, uint32 token IDs, exact finite summaries, and atomic writes
+
+- tools: harden bench_trace_slo limits, identity, token overflow, and workload key guards
+
+- tools: harden bench_timing error, token overflow, and piece payload guards
+
+- packaging: isolate KFD device probe in installer tests and honor --backend cuda on ROCm hosts
+
+- cli: add two-command cluster join wizard and mutual handshake protocol
+
+- core(agent_loop): add adaptive draft controller and fair SPF scheduler
+
+- web: bound benchmark stream and error JSON nesting
+
+- web: bound AMD telemetry JSON before searching sensors
+
+- web: bound tool evaluation progress and result JSON nesting
+
+- web: bound lesson event nesting before JSON decoding
+
+- cli: add hardware-aware bit-exact model fit recommender
+
+- cli(setup): polish coding-agent setup recovery, backup rollback, and durable state sync
+
+- cli: add USB4/Thunderbolt/RDMA cluster link recovery planner
+
+- server: add GPU sleep/wake lifecycle state machine and NVMe spill guard
+
+- server: add zero-config multi-model auto-router and LRU eviction policy
+
+- Exclude unusable replay rates from speed comparisons
+
+- Reject invalid engine log probabilities
+
+- Keep corrupt comparison metadata from blocking cleanup
+
+- Validate cached copy file hashes before reuse
+
+- Recover malformed saved check sets
+
+- Recover unreadable saved comparisons
+
+- web: keep invalid numeric readings out of monitor history
+
+- web: bound saved usage state before decoding
+
+- web: recover bounded catalog size cache before decoding
+
+- web: recover bounded brand state before decoding
+
+- web: contain invalid hostname encoding in diagnostics
+
+- web: bound registry JSON depth before decoding
+
+DeepSeek-V4.1: await deferred mHC coefficients before ced_stash in encoderEnd (fixes #9459). Thanks to @wojo.
+
+- packaging: add release manifest renderer and verified CUDA container
+
+- core(agent_loop): add in-flight prefix sharing and partial-resume planner
+
+- packaging: add cross-OS one-line installers and local-only verification suite
+
+FSR now keeps more concurrent Darwin reads in flight via io_macos.readManyWide. Thanks to @ThinkOffApp.
+
+- native: add hardware-first bit-exact auto-serve defaults planner
+
+- tools/bench_prose: guard HTTP/SSE JSON depth, URLs, response shapes, and atomic output writes
+
+- web: bound JSON depth in engine discovery responses
+
+- web: ignore invalid discrete GPU memory telemetry
+
+- web: reject invalid empty preset field types
+
+- web: bound saved refusal JSON depth before schema recovery
+
+- cli: add tensorfold doctor diagnostic engine
+
+- cli: add model reference resolver and high-level tensorfold run command
+
+- cli: add actionable smart refusal hints
+
+- web: bound saved fleet JSON depth before schema recovery
+
+- tools/bench_thinking: guard discovery/comparison JSON depth, URLs, non-finite keys, and input types
+
+- tools/bench_tail_turns: guard comparison JSON depth, int/median overflow, cycles, URLs, and atomic writes
+
+- tools/bench_long_decode: guard comparison JSON depth, median overflow, URLs, and atomic writes
+
+- tools/bench_cache_contention: guard all SSE data payloads, token types, timings, and CLI inputs
+
+- tools: add byte-by-byte streamed tool-call and parallel call-ID conformance harness
+
+CLI adds a pure-Zig self-update planner with SemVer comparison, install-method detection, and strict HTTPS/SHA-256 verification.
+
+- tools/bench: harden qwen_bytehinge fixture depth, SSE decoder, timing, and token-ID guards
+
+- tools: harden exact_restarts JSON depth, URL, token-ID, and atomic write guards
+
+- tools: harden bench_profile_qualify JSON depth, URL, snapshot, and file guards
+
+- tools: harden bench_fill JSON depth, overflow, URL, and atomic write guards
+
+- tools: harden bench_agent_compare JSON depth, tree validation, and CLI guards
+
+Lanes preemption now guards against all-paused full-pool livelocks and counts only committed work as progress.
+
+- web: refuse symlinked instance lock files
+
+- tools/bench_concurrent: guard prompt JSON depth, numeric spans, URLs, and atomic writes
+
+- web: skip release versions with oversized numeric components
+
+- web: tolerate unusable health numbers
+
+- tools/lfm3/synthetic_image: guard JSON depth, uint32 encoding, pin validation, and atomic writes
+
+- tools/bench_cache_fanout: guard reply shapes, overflow-safe medians, token counts, and CLI inputs
+
+- tools/bench/mtp2485/bench_openai_ordered: guard JSON depth, numeric types, URLs, and atomic writes
+
+- tools/boxq/ek_run: guard preflight CLI inputs, dflash2 drafter, health probe, and campaign saves
+
+- web: bound request JSON nesting before framework decoding
+
+- web: treat malformed bracketed HTTP authorities as absent
+
+- web: omit oversized integer rates from benchmark summaries
+
+- tools/release: harden standalone archive budgets, symlinks, and header guards
+
+- tools/living_weights_v2: harden ledger JSON depth, input types, and query filtering
+
+- tools: harden cuda_round_device JSON depth, trace, overflow, and CLI guards
+
+DeepSeek-V4.1 Metal SSD macro plans now enforce ceiling_bytes on every enabled plan.
+
+Server prompt checkpoint boundaries now avoid splitting multi-byte UTF-8 sequences across token boundaries.
+
+DeepSeek-V4.1: add opt-in 2-bit latent KV cache quantization (default off).
+
+Qwen4 Metal: allow 256-row opt-in TFQ prefill via TF_QWEN4_TFP6_PREFILL_ROWS (refs #6671).
+
+- fabric: validate pulled frame byte counts and pin active KV exports (#9710).
+
+- inkling2: refuse moe_L*.tffp6 TFQ expert packs by name, not as a missing w13 (#9677).
+
+- lanes(copy_index): add verify-outcome backoff to skip-chain proposals (#9646).
+
+- tools/qwen27/record_oracle: guard /health HTTP parsing, token_ids, and atomic oracle writes (#9760).
+
+- tools/clef_serving: guard URLs, JSON depth, worker errors, judge bounds, and report writes (#9758).
+
+- tools/bench_qwen4_tfq_ultra: guard fixture JSON depth, URLs, typed checks, and atomic writes (#9757).
+
+- tools/eval_hx_entu: guard HTTP URLs, JSON depth, error redaction, and atomic output writes (#9759).
+
+- web: encode upstream relay failures as valid JSON (#9756).
+
+- web: reject malformed served context windows without breaking discovery (#9755).
+
+- web: recover usage history from malformed state values (#9754).
+
+- web: bound saved settings nesting before JSON decoding (#9753).
+
+- web: find executable files and skip unsupported symlink fixtures (#9752).
+
+- web: reject non-finite sensor values and overflowing GPU totals (#9751).
+
+- fix: tolerate unsupported optional suite summaries during migration (#9748).
+
+- fix: require integral tensor dimensions and dispatch identifiers (#9747).
+
+- fix: skip non-object learning event payloads (#9746).
+
+- fix: validate model list and identifier shapes during health discovery (#9744).
+
+- fix: preserve benchmark replies with unsupported usage breakdowns (#9743).
+
+- tools/looped_serial: harden serial_compare JSON depth, duplicate-key, and uint32 guards (#9739).
+
+- tools/boxq: harden ek_stream JSON depth, speculative, and row guards (#9738).
+
+Web UI adds a hardware-aware quick-start model picker with shipped CLI copy-paste commands.
+
+- tools/boxq: harden ek_stream JSON depth, speculative, and row guards (#9738).
+
+Web UI adds a hardware-aware quick-start model picker with shipped CLI copy-paste commands.
+
+Desktop onboarding now highlights a hardware-matched quick-start model with direct download and setup.
+
+- web: reject non-finite and overflowing storage cleanup ages (#9733).
+
+- web: validate falsey non-text system messages in custom suites (#9732).
+
+- web: reject relay ports outside the usable TCP range (#9731).
+
+- web: refuse HTTP work cancelled before it starts (#9730).
+
+- tools/draft_vocab_responses: guard JSON depth, float overflow, bucket types, and encoding (#9721).
+
+- fix: preserve string types in OMP YAML recipes (#9717).
+
+- fix: reject out-of-range settings before float conversion (#9716).
+
+- tools/clef_e2e: guard probability types, HTTP URLs, JSON depth, and compare shapes (#9720).
+
+- fix: bound conversation metadata depth before serialization (#9719).
+
+- fix: preserve IPv6 scope when detecting local engines (#9718).
+
+- fix: remove only matching outer quotes from service variables (#9725).
+
+- tools/release/check_archive: guard empty archives, duplicate paths, size budgets, and truncation (#9723).
+
+- tools/evidence_capabilities: guard JSON depth, float overflow, legacy family keys, and chips (#9722).
+
+- mlx_tf: guard long-context KV cache geometry and forward bounds (#9709).
+
+- vulkan_tf: refuse a MoE router bias that is not one value per expert (#9706).
+
+- mlx_tf: render DeepSeek system prompts as the model's own template does (#9704).
+
+- main: keep a Watch task running when only a notice is awaiting (#9703).
+
+- vulkan_tf: cache no next token after a sampled C API run (#9705).
+
+- server: hold incomplete UTF-8 tails across streamed tool-call argument chunks (#9644).
+
+- server: refuse non-finite logprobs before JSON serialization (#9636).
+
+- app: keep streamed events when a thread write is refused (#9702).
+
+- app: read only the selected account's cooldown in the route pill (#9701).
+
+- main: do not post a room seat's streamed tokens to webhooks (#9700).
+
+- main: let a raised local model threshold apply above 24k (#9699).
+
+- inkling2: CUDA FP8 KV pages and image tower scratch and launch plan (#9625).
+
+- tools/draft_parity_native: harden JSON bounds, atomic saves, and server lifecycle (#9680).
+
+- tools/comfyui_runtime: validate build timeouts, log bounds, and source paths (#9679).
+
+- tools/bulk_json: guard deep nesting, strict origins, and payload redaction (#9678).
+
+- Require indexed weight shards before marking a model installed (#9686).
+
+- Ignore non-finite samples in engine metrics scrapes (#9685).
+
+- Read hourly usage independently of the daily window (#9684).
+
+- Withhold per-token energy when measured requests fail (#9683).
+
+- Keep effective stop sequences in replay request records (#9682).
+
+- tools/quality_receipt: guard oversized logprobs, threshold types, and malformed arm shapes (#9676).
+
+- tools/bench_trace_run: preserve HTTP/stream errors, completion state, and concurrency bounds (#9675).
+
+- tools/bench_prose_loss: guard logprob overflow, rank precedence, and malformed dumps (#9674).
+
+- fix(thread): focus the composer from Adjust request in every language (#9671).
+
+- fix(run-recovery): do not record reviews for Orchestrator chats (#9670).
+
+- fix(rooms): do not add a second agent with an existing name (#9669).
+
+- fix(memory): do not manage memory for Orchestrator projects here (#9668).
+
+- fix(clusters): offer deployment Reconcile only when it needs review (#9667).
+
+- tools/cuda_trace_http: bound JSON nesting depth before parsing (#9666).
+
+Tools: fail closed on incomplete filtered restart checks in exact_restarts. Thanks to @garvrao80.
+
+- deepseek_v41: HotBP dual-plane expert plan and charge, opt-in
+
+- Reused the shared digest cache for DeepSeek V4.1 prepared pack identity (Fixes #8510). Thanks to @Haki0x.
+
+- threads: a run that fails before the agent loop settles as failed (#9659).
+
+- rooms: start the ticket an ASSIGN names when its title contains another (#9658).
+
+- incidents: keep a deleted incident gone when its scan finishes (#9656).
+
+- Resume Monitor history collection after an application lifecycle restart (#9652).
+
+- Reject custom suite text that cannot be encoded for engine requests (#9651).
+
+- Keep prefill overhead probes on the measured draft policy (#9650).
+
+- Read native startup metrics for served model names containing spaces (#9649).
+
+- Hash current checkpoint bytes when saving a living version (#9648).
+
+- Mark configuration comparisons failed when the original engine cannot be restored (#9647).
+
+- web: answer a Hive registry publish or vote that is not JSON with 400 (#9634).
+
+- web: list only text model ids when identifying another engine (#9633).
+
+- web: pass over an unreadable Myelin row instead of failing Hive status (#9632).
+
+- vulkan_tf: decode base64 data URIs with or without padding (#9631).
+
+- flashnext cuda: free shorter idle KV blocks before a Parts.kvs miss (Fixes #8984) (#9146)
+
+- mlx_tf: decode base64 data URIs with or without padding (#9629).
+
+- **GLM CUDA warm-turn handling fix (Fixes #6628):** Fixes GLM CUDA warm-turn snapshot/cache reuse with host snapshot regression coverage.
+
+- platform: match chip bandwidth rows only as whole words.
+
+- server/compact: saturate the prompt plus reply sum in over().
+
+- tools/cuda_prefill_ledger: refuse --reps below 1 (#9619).
+
+- tools/bulk_openai: refuse bad HTTP bounds before creating the output (#9618).
+
+- electron: give plain-string sub-agent tasks the batch agent preset (#9617).
+
+- electron: expand %h and %% in an ssh config HostName (#9616).
+
+- electron: probe the typed local port when discovering Ollama or LM Studio (#9615).
+
+- electron: read the first page for an empty Google page token (#9614).
+
+- electron: fail a Claude CLI run whose process was killed by a signal (#9613).
+
+- electron: launch the benchmark on the pinned model revision (#9612).
+
+- observer hooks: keep emoji whole when a payload string is cut
+
+- fix(vulkan_tf): stop Qwen4 chat at added-only <|im_end|>
+
+- fix(vulkan_tf): render DeepSeek system prompts as the chat
+
+- matrix: keep emoji whole in message snippets and event
+
+- google: keep the event description when an update leaves it
+
+- security: mask a quoted secret value whole in audit previews
+
+- session recall: use the default count for a null or zero
+
+- fix(mlx_tf): frame in-limit requests the same however their
+
+- fix(sidebar): show a failed source sync in the Assistant rows
+
+- tools: evidence_index keeps stdout JSON-only without --output
+
+- fix(google): show why a reviewed Google action failed
+
+- fix(composer): disable Guide on queued follow-ups while one
+
+- tools: perf_receipt sees code moved into docs/receipts as a
+
+- fix(phone): disable Back for iPhone connections
+
+- tools: perf_receipt record-group survives a stream without
+
+- fix(settings): wait for the phone to disconnect before
+
+- tools/exl3_quant: drop an earlier conversion's shards from
+
+- fix(thread): explain message edits the host always refuses
+
+- tools/bench_cache_pool: guard reply shapes, integer token
+
+- tools/bench_cache_agents: guard History deltas, stream
+
+- tools/bench_burst: guard typed comparisons, usage counters,
+
+- tools/bench_agent_trace: guard URLs, JSON decoding, fixture
+
+- tools/bench_adaptive: guard receipt shapes, finite
+
+- core(tests): let ctime leave its tick in the same-size digest rewrite test.
+
+- tools: bench_trace creates its output after the client
+
+- tools: bench_prompt16 leads each prompt with a word, not a
+
+- web: refuse a Hive genome whose gain is no number
+
+- web: a preview question "did the user" turns to "did I", not
+
+- web: refuse a conversation holding a number JSON cannot carry
+
+- thread-title: keep an automatic title off a surrogate pair
+
+- electron: read zero failure tallies as passing local PR
+
+- electron: keep every Codex agent message, not only the first
+
+- tools/glm_prefill_trace: enforce strict integer, JSON and
+
+- tools/boxq/ek_prompts: harden prompt loading, bisection and
+
+- tools/boxq/ek_campaign: guard decode overlap, typed coverage
+
+- tools/cuda_trace_http: guard empty credentials, timeout
+
+- tools/conformance_lifecycle: guard HTTPS stream cuts, census
+
+- fix(web): preserve empty unrelated question selections
+
+- spine: page a first-run baseline to the head of the spine
+
+- rooms: leave archived tickets out of the room supervisor's
+
+- clusters: keep a job cancelled before any remote step
+
+- rooms: refuse a claim_ticket on a completed ticket
+
+- electron: parse every timeout option spelling in the command
+
+- electron: keep a skill's description when its review leaves
+
+- electron: gate a room's FINAL on the message its transcript
+
+- fix(web): clear usage state when no readings remain
+
+- vulkan_tf: name Inkling 2 tool results after the nearest
+
+- mlx_tf: JSON-escape the model name in /health and /v1/models
+
+- fix(web): isolate invalid fleet probe responses
+
+- fix(web): reset preemption findings when counters decrease
+
+- fix(web): propagate cancellation through KL comparisons
+
+- vulkan_tf: stream whole UTF-8 characters from
+
+- vulkan_tf: report failures inside a started stream as SSE,
+
+- deepseek_v41: opt-in HeadK4, a calibrated 4-bit DSpark Markov head (host contract) (Refs #7504) (#9100)
+
+- tool-disclosure: let tool_search match queries in any script
+
+- tools/ci_scope: count a moved file under its old path too
+
+- mattermost: do not double /api/v4 in a pasted API URL
+
+- discord: keep emoji whole in message snippets and event
+
+- codex-cli: treat a CLI killed by a signal as a failed run
+
+- tools/quality_receipt: refuse a --paths entry named twice up
+
+- tools/drama3_codec_bytes: refuse a refusals REV git cannot
+
+- tools/draft_vocab: refuse a --size larger than the vocabulary
+
+- tools/exl3_quant: resume a Qwen4 experts shard only at this
+
+- web: offer the stable release to users running its prerelease
+
+- web: use only the selected engine key for tool evaluation
+
+- web: recognize a detected HIP backend in diagnostics
+
+- web: retain client latency when the engine reports null
+
+- web: withhold total GPU power when a card has no reading
+
+- fix(command-centre): show no time limit for the Unbounded run
+
+- fix(command-centre): create a mission once per Create click
+
+- fix(thread-panel): do not offer Hand off for bot chats
+
+- fix(thread-panel): disable the OMP engine option for bot
+
+- fix(assistant): keep message counts on attention rows
+
+- web: refuse true and fractions as a Myelin Hive kernel id
+
+- web: fail a recipe check, not the whole test, on an answer of
+
+- web: answer 502 when a fleet peer's living answer is not an
+
+- tools: guard quality_receipt math against overflow, NaN, and
+
+- electron: read empty XLSX cells as empty
+
+- electron: keep iMessage email handles distinct in the contact
+
+- electron: do not resend a connector POST that may have been
+
+- web: read a download's status without adding it to the
+
+- web: refuse checks for a living copy that does not exist
+
+- electron: reply to an email with its Message-ID, not the item
+
+- electron: treat calendar DTEND as exclusive when filtering a
+
+- tools: harden cuda_round_attribution JSON, type, and header
+
+- tools: enforce integer dimensions and bounded layout reads in
+
+- tools: validate SSE chunk shapes, non-finite JSON, and
+
+- tools: guard TTFT sum overflow, strict scalar types, and deep
+
+- server/media_job_routes: answer /v1/images/jobs/cancel instead of crashing.
+
+- electron: apply the read policy to SSH workspace listings and stats.
+
+- sandbox: keep every name of a shared system directory on Linux.
+
+- attachments: do not cut an emoji in half in attachment names.
+
+- electron: fall back when skill front matter has an empty name.
+
+- electron: show contact names for 1:1 iMessage chats.
+
+- electron: decode Gemini CLI output as one UTF-8 stream.
+
+- electron: show calendar event times in outbound approval previews.
+
+- tool-labels: do not cut an emoji in half on approval cards and labels.
+
+- rooms: keep room memory cuts within their caps and off emoji halves.
+
+- engine: name a proxy set without a scheme correctly in pull errors.
+
+- server/tool_json_cut: keep a cut call with an empty member value as text.
+
+- Validate token digests before qualifying receipt equality.
+
+- Require valid token evidence before claiming Recall parity.
+
+- Require first-turn token evidence for resumed exactness receipts.
+
+- Parse quoted GPU process names as CSV.
+
+- tools: harden runtime_release archive extraction and package verification.
+
+- tools: harden qwen27 pair_accept reply, health, and cold-cache checks.
+
+- tools/comfyui_runtime: clean up partial downloads and guard network errors.
+
+- electron: keep a stalled mission waiting while approvals are pending.
+
+- vulkan_tf: end a Gemma 2 turn at <end_of_turn>, not <start_of_turn>.
+
+- mlx_tf: resolve the Qwen4 turn end through added tokens.
+
+- mlx_tf: end a Gemma 2 turn at <end_of_turn>, not <start_of_turn>.
+
+- mlx: one-row RMSNorm past 8192 wide falls back to rms_norm_sums.
+
+- mlx: refuse configs past the fixed-shape Metal kernels at load.
+
+- fix(web): exclude incomplete replay turns from speed votes.
+
+- fix(web): match actual prompts in load comparisons.
+
+- fix(web): require complete load waves for total throughput.
+
+- fix(web): read timestamped Prometheus samples.
+
+- electron: match omp resume paths at a folder boundary.
+
+- electron: keep the Google Chat space id's case in token sends.
+
+- electron: refresh renderer settings after enabling Controller.
+
+- electron: syntax-check apply_patch updates that also move the file.
+
+- tools: use exact integer ceiling and guard rate divisions in fsr_profile.
+
+- tools: harden response shape, counter types, and HTTP handling in exact_receipt.
+
+- tools: guard large-int logits, integer margins, null error, URL ports, and HTTP errors in draft_divergence.
+
+- tools: guard gap/rate overflows and malformed run shapes in bench_metrics.
+
+- tools: prevent vacuous reuse qualification and type coercion in bench_cache.
+
+- electron: accept a leading byte order mark in the JSON edit gate.
+
+- electron: keep git hygiene fixes to the values the scan reported.
+
+- electron: do not cancel a model comparison that is restoring.
+
+- electron: serialize queued ACP prompts and let cancel reach them.
+
+- main: a project whose provider is gone runs on the fallback's account.
+
+- app: end a Preview URL at CJK punctuation, keeping URL data.
+
+- tickets: a passing node:test run is not judged failed by its summary.
+
+- automations: a run that ends after its delete does not publish it again.
+
+- app: read Codex rate-limit reset times as seconds.
+
+- app: email as an automation's subject does not set email delivery.
+
+- tools: guard bench_thinking discovery, configure, and comparison.
+
+- electron: propose new memory after known facts fill the cap.
+
+- electron: apply tool-call limits to JSON provider replies.
+
+- electron: bind the Google Chat access token to its API host on save.
+
+- electron: include patch move targets in the apply_patch approval key.
+
+- Rename tools/comfyui_runtime/tests/test_archive.py to test_comfyui_archive.py to resolve pytest module collection collision.
+
+- Add opt-in Metal idle residency hold controller and startup guards (`TF_METAL_IDLE_RESIDENCY_HOLD`).
+
+- settings: keep the Telegram token removal message.
+
+- settings: keep an appearance change when saving a settings draft.
+
+- rooms: keep the provider key a project chose for new seats.
+
+- models: hide a preview failure only after a confirmed cancel.
+
+- thread-panel: list files changed by apply_patch as outputs.
+
+- composer: start one mission per /mission send.
+
+- tool-paths: let a workspace at the filesystem root resolve its paths.
+
+- phone: refuse model taps on Login and Sign-in buttons.
+
+- persona: keep persona and profile cuts off a surrogate pair.
+
+- orchestration-journal: start a new line after a torn last line.
+
+- host-digest: list dead-lettered jobs under Needs attention.
+
+- tools: harden comfyui installer archive extraction and verification.
+
+- tools: guard bench_trace_slo against integer overflow and bad rows.
+
+- tools: guard bench_timing against overflow and malformed run shapes.
+
+- fix(vulkan_tf): skip dotfile packs when listing TFQ shards.
+
+- fix(mlx_tf): tie split-MLA affine codes and scales to the config's rows.
+
+- fix(mlx_tf): keep a non-streamed reply valid UTF-8 when max_tokens cuts a character.
+
+- Qwen3.5 CUDA: validate dense FITQ projection and embedding layouts in the dry-run host contract (Refs #7489).
+
+- fix(mlx_tf): refuse vision patch-embed weights whose shape disagrees with the config.
+
+- web: answer a page path with a name too long for the file system.
+
+- app: turn Telegram remote access off without saving draft edits.
+
+- app: report a failed Slack export read in Settings.
+
+- web: keep the hive registry listing when a genome's gain is no number.
+
+- web: refuse Myelin Hive publish and activate when the engine gives no answer.
+
+- web: match approved facts whose verb ends in -es or -ies.
+
+- app: keep unsaved interface preference edits when other settings change.
+
+- app: let a Google event cancellation be prepared again for guests.
+
+- app: keep the reason a draft approval was refused in the Assistant.
+
+- app: keep Hugging Face search cleared when a late search answers.
+
+- dsv41: test that a window's peers change neither its reply nor its row program (Refs #8506) (#9112)
+
+- telegram-remote: do not cut a long reply inside a surrogate pair.
+
+- rooms: accept a colon after the action verb.
+
+- connector-sync: inject reply context into "In reply to ..." messages.
+
+- google-workspace: drop cleared CC and BCC when a draft is saved again.
+
+- compaction: do not cut transcripts inside a surrogate pair.
+
+- app: settle a ticket run that throws as failed.
+
+- app: read generated tickets when the reply has braces in its prose.
+
+- app: keep a retried SSH session when a failed attempt closes.
+
+- app: keep a forked task's home-folder boundary.
+
+- **Shared Metal pocket kernels (refs #6895):** Consolidate GLM, DeepSeek-V4.1, and Qwen3.5 Living Weights pocket Metal kernels onto `core/pocket.metal` with token-identical SHA-256 verification.
+
+- app: refuse IPv4-mapped loopback and private update hosts.
+
+- tools: accept named MTP heads and draft KV labels in --require-mtp.
+
+- tools: replay recorded DFlash order with root-first path costs.
+
+- app: refuse the app folder itself as memory qualification evidence.
+
+- tools: read ledger backends from standalone letters, once each.
+
+- tools/ernie5_5: refuse a cut folder inside the source checkpoint.
+
+- core: NVFP4 W4A16 gate/up prefill contract for Qwen3.8-27B (slice 1) (Refs #7431) (#8946)
+
+- feat(core): add bounded indexed suffix copy drafting (Fixes #8045) (#8798)
+
+- tools: guard large ints, strict types, and ratio overflow in adaptive_protocol.
+
+- whatsapp-media-ingest: treat an empty string mediaKey as missing.
+
+- telegram-remote: do not cut a target label inside a surrogate pair.
+
+- bounded-file-read: do not cut a long line inside a surrogate pair.
+
+- provider-credential-privacy: hold back a split lower-case escape.
+
+- vulkan_tf: cache the EOS that ends a run as its next token, not token 0.
+
+- vulkan_tf: decode percent escapes and localhost in file:// image URIs.
+
+- mlx_tf: decode percent escapes and localhost in file:// image URIs.
+
+- mlx_tf: check DFlash drafter tensors against the fixed geometry before copying.
+
+- electron: keep saved SSH hosts when the renderer saves settings.
+
+- electron: create a room worktree inside an enclosing repository.
+
+- electron: count learned suggestions in local memory records.
+
+- electron: let a crashed renderer close without a draft flush ack.
+
+- electron: keep revoked approval rules revoked on a failed rule write.
+
+- google: select the first account once its sign-in completes.
+
+- models: clear a status-check error once the comparison finishes.
+
+- bots: stop saying Checking this VM after the status check fails.
+
+- assistant: keep approvals as their own attention rows.
+
+- assistant: show approval errors after a reviewed approval leaves.
+
+- tools: harden JSON, phase, and pairing validation in startup_receipt_format.
+
+- tools: guard large ints, boolean metrics, and ratio overflow in bench_trace_compare.
+
+- tools: guard strict types, compare-file validation, and large ints in bench_long_decode.
+
+- **Qwen4 barrier-free HC & in-frame MTP foundation (`qwen4-godmode` slice):** Adds modular `<=600L` barrier-free HC encoder and in-frame MTP helpers with `test-qwen4-inframe-mtp-host` coverage and zero default serving changes.
+
+- Count SSE event and stream limits in UTF-8 bytes.
+
+- Reject inherited property names as personal routine kinds.
+
+- Reject non-string draft surface and attachment enums.
+
+- Reject non-string bot responsibility lanes.
+
+- app: read theme colours that carry an alpha byte.
+
+- app: find a tag's colour when its saved spacing differs.
+
+- app: flag a live Slack workspace that has no bot token.
+
+- app: keep the local default folder after a remote launch.
+
+- app: read identifiers with underscores as separate words.
+
+- tools: harden image_cache_turns SSE parsing, flags, and cache checks.
+
+- app: clear a cluster read error once a later poll succeeds.
+
+- app: keep a failed backup access check visible after a mode switch.
+
+- web: a start that fails leaves the saved settings as they were.
+
+- web: a restore that fails serves the living copy again.
+
+- web: a comparison cancelled in its last configuration is cancelled.
+
+- web: opening a fleet machine without a link code is a 502, not a 500.
+
+- web: engine log lines=0 gives no lines, not the whole log.
+
+- app: clear a processing poll error once a later poll succeeds.
+
+- app: clear a failed delete error when its confirmation is cancelled.
+
+- app: do not report a cancelled helper job as a model failure.
+
+- Reject checkpoint shards with unindexed tensor data.
+
+- plugin-runtime: advertise a nested tool schema's description and params.
+
+- Normalize whitespace before checking negated recall answers.
+
+- Include experiment tests in the generated test command.
+
+- opencode-engine: fail a turn whose event stream ends before it finishes.
+
+- cursor-agent-cli: fail a run whose CLI was killed by a signal.
+
+- fix(tools): retain failures across shared-prefix SSE error frames.
+
+- fix(app): validate deep ticket dependency graphs without recursion.
+
+- fix(app): retain Hub failure categories through serialized error wrappers.
+
+- fix(app): preserve automatic context limits on partial settings saves.
+
+- Reject conflicting positive and near-miss lesson probes.
+
+- fix(vulkan_tf): refuse Qwen vision head dims the 2D RoPE tables leave partly unset.
+
+- fix(vulkan_tf): refuse GGUF norms whose length is not hidden_size.
+
+- fix(vulkan_tf): keep cached greedy continuations exact after EOS and sampled runs.
+
+- fix(mlx_tf): refuse a Nemotron-H final norm the BF16 norm kernel would misread.
+
+- fix(mlx_tf): refuse the prefix cache for LFM2, whose short-conv history no slot restores.
+
+- web: say so when a quality run graded nothing.
+
+- tools/release/standalone: default zero ZIP Unix mode instead of chmod 000 (#9093)
+
+- tools/lfm3/inspect_checkpoint: guard non-object metadata, HTTP errors, and null quantization (#9092)
+
+- web: count every try in the prefill sweep's time limit.
+
+- eval_sandbox: bound small-limit output and reap interrupted runs.
+
+- web: apply nothing from a refused Myelin synthesizer config.
+
+- web: refuse SVG logos with a handler after a slash or a quote.
+
+- app: count unambiguous multi-file patch identities in sidebar stats.
+
+- web: keep a blank suite system message as none.
+
+- app: split multi-file patch diffs only for unambiguous paths.
+
+- fix(vulkan_tf): keep split characters whole in streamed thought text.
+
+- fix(vulkan_tf): replace ill-formed UTF-8 in JSON reply strings.
+
+- fix(vulkan_tf): refuse Ergo TFQ MoE shards that disagree with config.
+
+- fix(mlx_tf): refuse request bodies cut short of Content-Length.
+
+- App: connectors: learn WhatsApp names only from a user JID with a pushName.
+
+- fix(mlx_tf): refuse Ergo norms and router tensors that overrun buffers.
+
+- App: webhooks: keep an approval valid when a delivery is recorded during its DNS check.
+
+- App: missions: abort the running pass when a mission is marked failed.
+
+- App: imessage: apply the chat allowlist to imessage:read.
+
+- App: handoff: give a non-active target provider its own default account.
+
+- App: clusters: re-check the deployment is ready before using its endpoint.
+
+- release: refuse a smoke-tested archive that lacks a legal file (#9160)
+
+- tools: validate quality_receipt prompt packs and bound needle fitting.
+
+- tools: guard bench_warm_turns streaming, comparison hashes, and delays.
+
+- tools: validate bench_tail_turns compare files upfront and harden qualify.
+
+- App: handle unclosed bracket expressions safely in the highlight matcher.
+
+- desktop: count unpinned local threads before stopping the model.
+
+- sessions: give an imported CLI session its provider's own default account.
+
+- phone: resolve an unpinned chat through its chat route before granting access.
+
+- googlechat: keep a stored access token bound to its API host.
+
+- clusters: accept the node's full job list in jobs().
+
+- settings: reset the active account only when its own provider dropped it.
+
+- App: drop a rate-limit window that reset after its snapshot.
+
+- App: drop the -MTP tag from a model's display name.
+
+- App: stop a reset rate-limit window from degrading its node card.
+
+- App: draw the seven icons components ask for but the set lacks.
+
+- App: keep Orchestrator records when restoring an archived item.
+
+- App: clear the checking indicator in KokoroVoiceCard when the initial availability check fails.
+
+- vulkan: refuse LFM2 conv caches past 8 taps and MLA heads past 1024.
+
+- settings: show Set up after a Google account is disconnected.
+
+- command-centre: drop completed urgent tickets from attention.
+
+- vulkan: refuse DFlash drafter geometry its kernels index past.
+
+- assistant: keep focus inside the outbound review dialog.
+
+- composer: say No matches when a project search finds nothing.
+
+- tools/quality_suite: guard malformed replies, HTTP disconnects, and timeout.
+
+- tools/lfm3/serve_check: handle compact SSE DONE and null stream fields.
+
+- tools/compare_cache_pool: enforce strict types and non-finite receipt checks.
+
+- tools/bench_xpu_context: guard non-finite metrics, bool counts, and short runs.
+
+- tools/bench_fill: guard empty pieces, thread errors, and CLI numeric bounds.
+
+- App: web-fetch-vetting: drop sentence punctuation after a typed link.
+
+- App: bounded-response: end a byte-capped prefix on a whole character.
+
+- App: pi-cli: decode stdout as a UTF-8 stream.
+
+- App: local-providers: match OpenRouter by host, not by name suffix.
+
+- App: model-gateway: detect Vercel's gateway, not any "AI Gateway".
+
 - App: clear the preview error when a listed candidate is chosen.
 
 - App: show one delivery status on a sent message card.

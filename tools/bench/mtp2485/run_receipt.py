@@ -393,7 +393,7 @@ def token_equal(a: dict, b: dict) -> bool | None:
     if not a.get('complete') or not b.get('complete') or a.get('error') or b.get('error'):
         return None
     ah, bh = a.get('token_sha256'), b.get('token_sha256')
-    return ah == bh if ah and bh else None
+    return ah == bh if all(isinstance(h, str) and re.fullmatch(r'[0-9a-f]{64}', h) for h in (ah, bh)) else None
 
 
 def cross_compare(base_file: Path, plain_file: Path, mtp_file: Path,

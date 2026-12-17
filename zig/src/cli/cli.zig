@@ -23,10 +23,13 @@ pub const start = @import("start.zig");
 /// `tensorfold fit` and the source `serve --auto-fit` shares with it: one non-loading fit contract.
 pub const fit = @import("fit.zig");
 pub const fit_source = @import("fit_source.zig");
+pub const model_ref = @import("model_ref.zig");
+pub const run_cmd = @import("run_cmd.zig");
 
 const usage =
     \\usage: tensorfold models [--all] [--json]
     \\       tensorfold start [--yes] [--check] [--startup-timeout SECONDS]
+    \\       tensorfold run [MODEL] [--serve] [--host HOST] [--port PORT] [--context N] [--parallel N|auto] [--check] [--dry-run] [--json]
     \\       tensorfold info MODEL [--context N] [--parallel N|auto]
     \\       tensorfold info --hexagon FILE.gguf|DIR
     \\       tensorfold rm REPO[@REVISION] [--yes] [--dry-run]
@@ -59,6 +62,7 @@ pub const memory = info.memory;
 pub fn wants(args: []const []const u8) bool {
     if (args.len == 0) return false;
     const cmd = args[0];
+    if (std.mem.eql(u8, cmd, "run")) return !run_cmd.isLowLevelRunnerArgs(args[1..]);
     return std.mem.eql(u8, cmd, "models") or std.mem.eql(u8, cmd, "info") or std.mem.eql(u8, cmd, "pull") or std.mem.eql(u8, cmd, "merge") or std.mem.eql(u8, cmd, "plan") or std.mem.eql(u8, cmd, "fit") or std.mem.eql(u8, cmd, "rm") or std.mem.eql(u8, cmd, "tfq3") or std.mem.eql(u8, cmd, "exl3") or std.mem.eql(u8, cmd, "log") or std.mem.eql(u8, cmd, "setup") or std.mem.eql(u8, cmd, "tune") or std.mem.eql(u8, cmd, "verify");
 }
 
@@ -164,6 +168,9 @@ pub fn main(init: std.process.Init, argv: []const [:0]const u8) !u8 {
     if (std.mem.eql(u8, args[0], "setup")) {
         return setup_agents.run(args[1..], &out.interface, &err.interface);
     }
+    if (std.mem.eql(u8, args[0], "run")) {
+        return run_cmd.run(a, init.io, &out.interface, &err.interface, env, args[1..]);
+    }
     const info_start = if (args.len >= 2) info.parseStart(args[2..]) else null;
     if (info_start == null) {
         try err.interface.writeAll(usage);
@@ -185,9 +192,13 @@ test "wants only the checkpoint subcommands" {
     try std.testing.expect(wants(&.{"tune"}) and wants(&.{ "tune", "--catalog" }));
     try std.testing.expect(wants(&.{"verify"}) and wants(&.{ "verify", "--model", "demo" }));
     try std.testing.expect(wants(&.{ "fit", "Org/Flash", "--json" }));
-    try std.testing.expect(!wants(&.{"run"}) and !wants(&.{}) and !wants(&.{"serve"}));
+    try std.testing.expect(wants(&.{"run"}) and wants(&.{ "run", "qwen4-35b", "--serve" }));
+    try std.testing.expect(!wants(&.{ "run", "model", "--tokens", "1,2,3" }) and !wants(&.{ "run", "model", "--tokens-file", "ids.txt" }) and !wants(&.{}) and !wants(&.{"serve"}));
 }
 
 test {
     _ = @import("pipeline_admission_test.zig");
+    _ = @import("model_ref_test.zig");
+    _ = @import("run_check_test.zig");
+    _ = @import("run_cmd_test.zig");
 }

@@ -255,6 +255,8 @@ fn checkNemotronSources(c: ModelConfig, ckpt: *const st.Checkpoint, keep_bf16: b
         const vh = std.math.mul(usize, c.vocab_size, c.hidden_size) catch return error.InvalidCheckpoint;
         try requireElems(try ckpt.get("backbone.embeddings.weight"), true, vh);
     }
+    // add_rms_norm_sums reads `hidden` BF16 weights from final_norm, which is copied raw.
+    try requireElems(try ckpt.get("backbone.norm_f.weight"), true, c.hidden_size);
     const conv_w = std.math.mul(usize, c.mambaConvDim(), c.conv_kernel) catch return error.InvalidCheckpoint;
     const gate_w = std.math.mul(usize, c.n_routed_experts, c.hidden_size) catch return error.InvalidCheckpoint;
     var nb: [160]u8 = undefined;
@@ -344,4 +346,16 @@ test "checkNemotronSources accepts matching sources, and any embed dtype when th
     try checkNemotronSources(c, &ck, false);
     try putTest(&ck, "backbone.embeddings.weight", .f32, &.{ 4, 8 });
     try checkNemotronSources(c, &ck, true);
+}
+
+test "checkNemotronSources refuses a final norm the BF16 norm kernel would misread" {
+    var ck: st.Checkpoint = .{ .a = std.testing.allocator };
+    defer ck.tensors.deinit(ck.a);
+    const Bad = struct { dt: st.DType, shape: []const usize };
+    // F32 bytes read as BF16 pairs; 4 of 8 weights leaves the kernel reading the next layer's norm.
+    for ([_]Bad{ .{ .dt = .f32, .shape = &.{8} }, .{ .dt = .bf16, .shape = &.{4} } }) |b| {
+        const c = try putTestModel(&ck);
+        try putTest(&ck, "backbone.norm_f.weight", b.dt, b.shape);
+        for ([_]bool{ false, true }) |keep| try std.testing.expectError(error.InvalidCheckpoint, checkNemotronSources(c, &ck, keep));
+    }
 }

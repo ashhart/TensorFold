@@ -2,6 +2,9 @@ import type { quickComplete } from '../../agent/openai'
 import type { AgentEvent, Provider, Thread } from '../../agent/types'
 import { ensureTensorFoldStudioStylePrompt } from '../../agent/prompt-style'
 
+// A 48-unit cut can split an emoji; a lone high surrogate is not valid text, so drop it.
+const cutTitle = (text: string): string => text.slice(0, 48).replace(/[\uD800-\uDBFF]$/, '')
+
 export function createThreadTitleGenerator(deps: {
   completeTitle: typeof quickComplete
   reserveOperation(): { release(): void }
@@ -17,7 +20,7 @@ export function createThreadTitleGenerator(deps: {
       const initialTitle = thread.title
       if (!deps.isCurrentThread(thread) || !['New task', 'New chat'].includes(initialTitle)) return
       if (provider?.transport === 'codex-cli' || provider?.transport === 'claude-cli') {
-        const clean = userText.replace(/\s+/g, ' ').trim().split(/\s+/).slice(0, 5).join(' ').slice(0, 48)
+        const clean = cutTitle(userText.replace(/\s+/g, ' ').trim().split(/\s+/).slice(0, 5).join(' '))
         if (clean) {
           thread.title = clean
           deps.persistThreads()
@@ -34,7 +37,7 @@ export function createThreadTitleGenerator(deps: {
         approvalMode: 'readonly',
         assertRequestAllowed: () => { if (thread.googleLocalOnly) throw new Error('Google account chats do not use automatic title models.') },
       })
-      const clean = title.replace(/^["']|["'.]+$/g, '').slice(0, 48)
+      const clean = cutTitle(title.replace(/^["']|["'.]+$/g, ''))
       if (clean && !thread.googleLocalOnly && deps.isCurrentThread(thread) && thread.title === initialTitle) {
         thread.title = clean
         deps.persistThreads()

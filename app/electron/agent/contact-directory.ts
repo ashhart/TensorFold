@@ -112,6 +112,8 @@ export function normalizeHandle(platform: ContactPlatform, raw: string | null | 
     // full international number (country code first), so treat it as E.164 by forcing a
     // leading '+' before normalizing; a plain handle is normalized as-is.
     if (s.includes('@')) {
+      // An iMessage handle can be an Apple ID email; only a JID's numeric user part is a phone number.
+      if (/[a-z]/i.test(s.split('@')[0])) return s.replace(/^mailto:/i, '').trim().toLowerCase()
       const userPart = s.split('@')[0].replace(/[^\d]/g, '')
       return userPart ? normalizePhone(`+${userPart}`) : ''
     }
