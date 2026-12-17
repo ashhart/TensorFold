@@ -114,10 +114,13 @@ pub const Opened = struct {
         const shape = try state.Shape.init(&t, &o.loaded.text.p, context);
         const mem = try o.ctx.gpu.memory();
         const fit = shape.slotsFit(mem.size, o.loaded.arena, headroom);
-        o.streams = @min(wanted, fit);
+        // past the streams and the kept states, one slot stays free for scoring (scoreIds takes a slot of its own)
+        const cap: u32 = @intCast(@min(fit, state.max_slots));
+        if (cap < 2) return error.NoRoomForASlot;
+        o.streams = @min(wanted, cap - 1);
         if (o.streams == 0) return error.NoRoomForASlot;
-        const spare: u32 = @intCast(@min(cache_bytes / shape.slotBytes(), @min(fit, state.max_slots) - o.streams));
-        o.slots = o.streams + spare;
+        const spare: u32 = @intCast(@min(cache_bytes / shape.slotBytes(), cap - 1 - o.streams));
+        o.slots = o.streams + spare + 1;
         o.pool = try S.init(gpa, .{ .ctx = &o.ctx, .stream = o.stream }, shape, o.slots);
         o.made = 8;
         o.view = try forward_state.view(gpa, &o.pool);
