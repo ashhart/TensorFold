@@ -21,8 +21,7 @@ pub const k_block = 16;
 /// The widest head the score and value loops take, and the scratch bytes a score chunk may hold.
 pub const max_head_dim = 128;
 pub const score_bytes: usize = 256 << 20;
-/// The one image layout the host's patches and tables are built for (image.zig, vision_tables.zig): 20-pixel
-/// patches, merged 2 x 2, on a 32 x 32 position table.
+/// The one image layout the host's patches and tables take (image.zig): 20-pixel patches, 2 x 2, a 32 x 32 table.
 pub const image_patch = 20;
 pub const image_merge = 2;
 pub const image_grid = 32;
@@ -65,8 +64,7 @@ pub const Geometry = struct {
         return @floatCast(1.0 / @sqrt(@as(f64, @floatFromInt(g.headDim()))));
     }
 
-    /// Queries a score chunk takes so its bf16 scores (heads x chunk x rows) fit `score_bytes`, a multiple of 64;
-    /// refuses no rows, and a sequence whose 64 queries already pass the scratch.
+    /// Queries a score chunk takes so its bf16 scores fit `score_bytes`, a multiple of 64; past 64 queries, refused.
     pub fn queryChunk(g: Geometry, rows: u32) error{Inkling2Geometry}!u32 {
         if (rows == 0) return error.Inkling2Geometry;
         const per_query = @as(usize, g.heads) * rows * 2;
@@ -81,7 +79,14 @@ fn cdiv(a: u32, b: u32) u32 {
 }
 
 fn groups(n: u32) [3]u32 {
-    return .{ cdiv(n, group_items), 1, 1 };
+    return .{ @intCast((@as(u64, n) + group_items - 1) / group_items), 1, 1 };
+}
+
+/// A launch's item count, the product of its sizes: refused when it would not fit the kernels' 32-bit counts.
+fn items(factors: []const u32) error{Inkling2Geometry}!u32 {
+    var n: u32 = 1;
+    for (factors) |f| n = std.math.mul(u32, n, f) catch return error.Inkling2Geometry;
+    return n;
 }
 
 /// Dev: Context, Module, Kernel, Stream; load, unload, kernel, deinit, dispatch(kernel, stream, grid, args).
@@ -155,7 +160,7 @@ pub fn Vision(comptime Dev: type) type {
 
         /// Rows of the sequence: row 0 the class row, then each patch's pe row plus its four position taps.
         pub fn embed(k: *const Kernels, s: Dev.Stream, pe: Ptr, table: Ptr, taps: Ptr, weights: Ptr, cls: Ptr, cls_pos: Ptr, x: Ptr, patches: u32, width: u32) !void {
-            const n = (patches + 1) * width;
+            const n = try items(&.{ patches + 1, width });
             try Dev.dispatch(k.embed, s, groups(n), .{ pe, table, taps, weights, cls, cls_pos, x, width, n });
         }
 
@@ -167,23 +172,24 @@ pub fn Vision(comptime Dev: type) type {
 
         /// The fp32 q, k, v sums of `m` rows from row `r0` of a sequence of `rows`.
         pub fn qkv(k: *const Kernels, s: Dev.Stream, acc: Ptr, bias: [3]Ptr, cs: Ptr, sn: Ptr, qkv_out: [3]Ptr, rows: u32, m: u32, r0: u32, g: Geometry) !void {
-            const n = m * 3 * g.hidden;
+            const n = try items(&.{ m, 3, g.hidden });
             try Dev.dispatch(k.qkv, s, groups(n), .{ acc, bias[0], bias[1], bias[2], cs, sn, qkv_out[0], qkv_out[1], qkv_out[2], rows, g.heads, g.headDim(), r0, n });
         }
 
         /// One chunk of `qn` queries from row `q0`: scores, softmax in place, and the heads' outputs into `att`.
         pub fn attend(k: *const Kernels, s: Dev.Stream, q: Ptr, kk: Ptr, v: Ptr, scores: Ptr, att: Ptr, rows: u32, qn: u32, q0: u32, g: Geometry) !void {
+            if (rows == 0 or qn == 0) return error.Inkling2Geometry;
             const d = g.headDim();
-            const n_scores = g.heads * qn * rows;
+            const n_scores = try items(&.{ g.heads, qn, rows });
             try Dev.dispatch(k.score, s, groups(n_scores), .{ q, kk, scores, rows, qn, q0, g.heads, d, g.scale(), n_scores });
             try Dev.dispatch(k.softmax, s, .{ g.heads * qn, 1, 1 }, .{ scores, rows });
-            const n_out = qn * g.hidden;
+            const n_out = try items(&.{ qn, g.hidden });
             try Dev.dispatch(k.pv, s, groups(n_out), .{ scores, v, att, rows, qn, q0, g.heads, d, n_out });
         }
 
         /// y = bf16(gelu(bf16(acc + b))) over `rows` rows of `width`.
         pub fn biasGelu(k: *const Kernels, s: Dev.Stream, acc: Ptr, b: Ptr, y: Ptr, rows: u32, width: u32) !void {
-            const n = rows * width;
+            const n = try items(&.{ rows, width });
             try Dev.dispatch(k.bias_gelu, s, groups(n), .{ acc, b, y, width, n });
         }
 
@@ -194,7 +200,7 @@ pub fn Vision(comptime Dev: type) type {
 
         /// x += lambda * (acc + b), each product and sum rounded to bf16, over `rows` rows of `width`.
         pub fn residual(k: *const Kernels, s: Dev.Stream, acc: Ptr, b: Ptr, lambda: Ptr, x: Ptr, rows: u32, width: u32) !void {
-            const n = rows * width;
+            const n = try items(&.{ rows, width });
             try Dev.dispatch(k.residual, s, groups(n), .{ acc, b, lambda, x, width, n });
         }
     };
@@ -240,4 +246,10 @@ test "query chunks keep the scores within the scratch and are whole 64s; no rows
     try std.testing.expectEqual(@as(u32, 64), try g.queryChunk(131072));
     try std.testing.expectError(error.Inkling2Geometry, g.queryChunk(131073));
     try std.testing.expectError(error.Inkling2Geometry, g.queryChunk(0));
+}
+
+test "a launch whose item count passes 32 bits is refused, and its groups round up past the last whole one" {
+    try std.testing.expectEqual(@as(u32, 16 * 4096 * 64), try items(&.{ 16, 4096, 64 }));
+    try std.testing.expectError(error.Inkling2Geometry, items(&.{ 16, 131073, 4096 }));
+    try std.testing.expectEqual([3]u32{ 1 << 24, 1, 1 }, groups(std.math.maxInt(u32)));
 }
