@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Added a byte-split-invariant streamed tool-call parser and bounded JSON-Schema argument guard.
+
 - Added exactness-sealed autotune knob dispatch with canonical blacklist identity and per-bucket idle scheduler winner tracking.
 
 - core: add split TTFT telemetry and 3-tier residency HUD formatter (#10107)
