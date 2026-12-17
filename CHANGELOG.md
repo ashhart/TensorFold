@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- app: scope computer-use actions to per-app user grants (#10023)
+
 - engines: enforce cross-origin Host/CORS refusal, socket timeouts, and parser bounds (#10022)
 
 - deepseek_v41(cuda): add opt-in TFQ MoE cp.async, down_a8_64, and expert top-p dispatch (#10004)
