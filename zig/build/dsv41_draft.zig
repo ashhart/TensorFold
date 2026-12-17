@@ -84,7 +84,11 @@ pub fn serverOn(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     build_options.addOption([]const u8, "version", @import("../../build.zig.zon").version);
     build_options.addOption(bool, "is_release", false);
     build_options.addOption(bool, "slide_test_hooks", false);
-    const name = "tensorfold-dsv41";
+    return serverWith(b, target, optimize, engine, build_options, false);
+}
+
+/// Root module for tensorfold-dsv41 with caller `build_options` (`-Dversion`, `is_release`) and optional `strip`.
+pub fn serverModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, engine: *std.Build.Module, build_options: *std.Build.Step.Options, strip: bool) *std.Build.Module {
     const api = engine.import_table.get("engine_api").?;
     const tokenizer = engine.import_table.get("tokenizer").?;
     const template = b.createModule(.{ .root_source_file = b.path("zig/src/core/template/template.zig"), .target = target, .optimize = optimize, .link_libc = true });
@@ -94,6 +98,7 @@ pub fn serverOn(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
         .target = target,
         .optimize = optimize,
         .link_libc = true,
+        .strip = if (strip) true else null,
         .imports = &.{ .{ .name = "core", .module = engine.import_table.get("core").? }, .{ .name = "engine_api", .module = api }, .{ .name = "tokenizer", .module = tokenizer }, .{ .name = "template", .module = template }, .{ .name = "native_engines", .module = engine }, .{ .name = "checkpoint_cli", .module = cli } },
     });
     m.addImport("lanes", engine.import_table.get("lanes").?);
@@ -110,7 +115,12 @@ pub fn serverOn(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     m.addImport("drama_prompt", b.createModule(.{ .root_source_file = b.path("zig/src/families/drama3/prompt.zig"), .target = target, .optimize = optimize }));
     // likewise ZONOS3's request side, which tells its release folder by its files
     m.addImport("zonos_request", b.createModule(.{ .root_source_file = b.path("zig/src/families/zonos3/request.zig"), .target = target, .optimize = optimize }));
-    const exe = b.addExecutable(.{ .name = name, .root_module = m });
+    return m;
+}
+
+/// Release-ready tensorfold-dsv41 executable using caller `build_options` and optional debug stripping.
+pub fn serverWith(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, engine: *std.Build.Module, build_options: *std.Build.Step.Options, strip: bool) *std.Build.Step.Compile {
+    const exe = b.addExecutable(.{ .name = "tensorfold-dsv41", .root_module = serverModule(b, target, optimize, engine, build_options, strip) });
     _ = exe.getEmittedBin();
     return exe;
 }
