@@ -187,6 +187,9 @@ const StubRanks = struct {
     pub fn next(_: *StubRanks) !?[]const u32 {
         return error.Clef2RanksNeedLinux;
     }
+    pub fn fail(_: *StubRanks, _: []const u8, err: anyerror) anyerror {
+        return err;
+    }
     pub fn gather(_: ?*anyopaque, _: [*]const ?*anyopaque, _: [*]const u64, _: ?*anyopaque) callconv(.c) c_int {
         return -1;
     }
@@ -205,6 +208,8 @@ const LinuxRanks = struct {
         if (o.world != 2 and o.world != 4) return error.BadWorld;
         if (o.rank >= o.world) return error.BadRank;
         var cfg = try tp.Config.fromEnvFor(o.world, o.rank);
+        // Fail-fast carries a rank's failure to every rank (`fail`); without it a peer could wait in a gather forever.
+        if (!cfg.failfast) return error.Clef2RanksNeedFailFast;
         cfg.device = o.device;
         if (o.master.len > 0) cfg.master = o.master;
         if (sys.environment.rawText("TF_TP_PORT") == null) {
@@ -253,6 +258,13 @@ const LinuxRanks = struct {
             std.log.err("Clef-2: rank {d}'s {t} differs from rank {d}'s ({s} vs {s}); every rank refuses", .{ r, f, s.rank, x.show(f, &theirs), mine.show(f, &ours) });
             return error.Clef2RankIdentityMismatch;
         };
+    }
+
+    /// A rank-local failure inside the split: every rank goes down (fail-fast's exit), so none waits in an exchange.
+    pub fn fail(s: *LinuxRanks, where: []const u8, err: anyerror) anyerror {
+        std.log.err("Clef-2 rank {d}: {s} failed ({t}); ending every rank", .{ s.rank, where, err });
+        s.inner.fatal(where, err);
+        return err;
     }
 
     /// Rank 0: a record's ids, sent before its own forward starts (words: 1, then the ids).

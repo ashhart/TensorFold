@@ -15,6 +15,8 @@
 
 namespace clef {
 using B = __nv_bfloat16;
+// A record every rank refuses at the same point of its exchanges (its ids, its router scores): the ranks skip it alike.
+struct Refused : std::runtime_error {using std::runtime_error::runtime_error;};
 struct Entry {
     const void *ptr;
     bool packed=false;
