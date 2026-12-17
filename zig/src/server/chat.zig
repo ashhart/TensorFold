@@ -503,12 +503,12 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
     const id = srv.next_id.fetchAdd(1, .monotonic);
     if (srv.keepalive) |k| k.begin(); // the GPU is busy: the idle ticker holds its commits
     defer if (srv.keepalive) |k| k.end();
-    const gate = if (srv.chunks.anchor and input.prompt != null and input.workspace == null)
-        srv.suffix_gate.enter(io, &request)
+    var gate = if (srv.chunks.anchor and input.prompt != null and input.workspace == null)
+        srv.suffix_gate.lease(io, &request)
     else
-        @import("suffix_gate.zig").Decision.ordinary;
-    defer if (gate == .lead) srv.suffix_gate.leave(io);
-    if (gate == .skip) request.chunks = try srv.chunks.starts(a, request.prompt);
+        @import("suffix_gate.zig").Lease.ordinary;
+    defer gate.release();
+    if (gate.decision == .skip) request.chunks = try srv.chunks.starts(a, request.prompt);
     const bound = if (input.execution_witness and srv.witness != null) try witness_reply.admit(srv, a, &request, stops_opt.strings) else null;
     srv.engine.submit(id, &request, .{ .ctx = &box, .event = Mailbox.onEvent }) catch |e| return switch (e) {
         error.Busy => refusals.count(srv, .engine_busy, cx.wait(wait.engine_busy, "the engine is busy; retry shortly", .{})),

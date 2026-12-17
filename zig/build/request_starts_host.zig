@@ -2,6 +2,7 @@
 const std = @import("std");
 pub fn steps(b: *std.Build, native: *std.Build.Module, server: *std.Build.Module) void {
     @import("server_seed_host.zig").steps(b, server);
+    @import("server_suffix_wait_host.zig").steps(b);
     const api = native.import_table.get("engine_api").?;
     const core = native.import_table.get("core").?;
     const copies = b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_snaps.zig"), .target = b.graph.host, .optimize = .debug, .imports = &.{ .{ .name = "engine_api", .module = api }, .{ .name = "core", .module = core } } });
