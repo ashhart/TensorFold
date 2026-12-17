@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- loop: keep verification tails off a surrogate pair (#9691).
+
 - loop: keep phase summaries off a surrogate pair (#9690).
 
 - clusters: report a Linux discovery that could not browse (#9654).
