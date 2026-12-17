@@ -47,7 +47,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             base: u32 = 0,
             first: u32 = 0,
             first_row: ?logrow.Row = null, // the prompt's last row, with `logprobs`
-            first_raw: ?[]u16 = null, // the prompt's last logits row, kept under a grammar for first_masked
+            first_raw: ?[]f32 = null, // the prompt's last capped logits row, kept under a grammar for first_masked
             rows: std.ArrayList(u32) = .empty,
         };
 
@@ -114,29 +114,21 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             try b.p.stream.synchronize();
         }
 
-        /// The row's draw: the device's best id when greedy, else the keyed draw over the row's logits.
+        /// The row's draw: the device's best id when greedy, else the keyed draw over the row's capped logits.
         fn draw(b: *Self, s: *const lanes.Stream, row: u32, best: u32, position: u64, mask: []const u32) !u32 {
-            if (mask.len != 0) {
-                const raw = try b.gpa.alloc(u16, b.p.unpadded);
-                defer b.gpa.free(raw);
-                try b.rawRow(row, raw);
-                return maskm.pick(b.gpa, raw, s.sampling, position, mask);
+            if (mask.len == 0) {
+                const sampling = s.sampling orelse return best;
+                if (sampling.temperature <= 0) return best;
             }
-            const sampling = s.sampling orelse return best;
-            if (sampling.temperature <= 0) return best;
-            const raw = try b.gpa.alloc(u16, b.p.unpadded);
-            defer b.gpa.free(raw);
             const logits = try b.gpa.alloc(f32, b.p.unpadded);
             defer b.gpa.free(logits);
-            try Dev.copy(b.p.stream, raw.ptr, glue.at(b.p.x.logits, @as(usize, row) * b.p.vocab * 2), 2 * raw.len);
-            try b.p.stream.synchronize();
-            for (logits, raw) |*o, w| o.* = @bitCast(@as(u32, w) << 16);
-            return maskm.drawHost(b.gpa, logits, sampling, position, &.{});
+            try b.cappedRow(row, logits);
+            return maskm.pick(b.gpa, logits, s.sampling, position, mask);
         }
 
-        /// Row `row` of the last call's logits as the bf16 words of the tokens a row can draw.
-        fn rawRow(b: *Self, row: u32, raw: []u16) !void {
-            try Dev.copy(b.p.stream, raw.ptr, glue.at(b.p.x.logits, @as(usize, row) * b.p.vocab * 2), 2 * raw.len);
+        /// Row `row` of the last call's capped logits (ink2_softcap's f32 rows, the greedy pick's), drawable tokens.
+        fn cappedRow(b: *Self, row: u32, out: []f32) !void {
+            try Dev.copy(b.p.stream, out.ptr, glue.at(b.p.x.capped, @as(usize, row) * b.p.unpadded * 4), 4 * out.len);
             try b.p.stream.synchronize();
         }
 
@@ -204,9 +196,9 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
                 if (l.first_raw) |old| b.gpa.free(old);
                 l.first_raw = null;
                 if (s.logprobs != null or s.grammar != null) {
-                    const raw = try b.gpa.alloc(u16, b.p.unpadded);
+                    const raw = try b.gpa.alloc(f32, b.p.unpadded);
                     errdefer b.gpa.free(raw);
-                    try b.rawRow(0, raw);
+                    try b.cappedRow(0, raw);
                     if (s.logprobs) |k| l.first_row = logrow.row(raw, l.first, k);
                     if (s.grammar != null) l.first_raw = raw else b.gpa.free(raw);
                 }
@@ -302,10 +294,10 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
                 if (o.rows.len != 0) {
                     const k = w.stream.logprobs orelse return error.LogprobRowsMismatch;
                     if (o.rows.len != n) return error.LogprobRowsMismatch;
-                    const raw = try b.gpa.alloc(u16, b.p.unpadded);
+                    const raw = try b.gpa.alloc(f32, b.p.unpadded);
                     defer b.gpa.free(raw);
                     for (o.rows, 0..) |*r, i| {
-                        try b.rawRow(at + @as(u32, @intCast(i)), raw);
+                        try b.cappedRow(at + @as(u32, @intCast(i)), raw);
                         r.* = logrow.row(raw, o.sampled[i], k);
                     }
                 }
@@ -377,9 +369,9 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
                 b.p.pool.pos[slot] = @intCast(end);
                 at = end;
             }
-            const raw = try b.gpa.alloc(u16, b.p.unpadded);
+            const raw = try b.gpa.alloc(f32, b.p.unpadded);
             defer b.gpa.free(raw);
-            try b.rawRow(0, raw);
+            try b.cappedRow(0, raw);
             return logrow.labels(raw, wanted, logits, mass);
         }
 
