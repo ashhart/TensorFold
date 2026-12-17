@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add canonical stored-form KV and sparse-indexer read invariant (#10061)
+
 - core(csa2_prune): add Higham-certified 0-ULP sub-page pruning core for long-context sparse indexing (#9993)
 
 - Lanes: strip consecutive tool line-number prefixes in the lazy JSON copy shadow index while keeping full target verification. Thanks @npushkarev!
