@@ -150,6 +150,7 @@ pub const kv_pool = @import("kv_pool.zig");
 pub const kv_defrag = @import("kv_defrag/root.zig");
 pub const kv_brain_store = @import("kv_brain_store/root.zig");
 pub const adaptive_effort = @import("adaptive_effort/root.zig");
+pub const kv_ring_window = @import("kv_ring_window/root.zig");
 pub const loop_order = @import("loop_order.zig");
 pub const nanbeige43 = @import("nanbeige43.zig");
 pub const draft_metadata = @import("draft_metadata.zig");
