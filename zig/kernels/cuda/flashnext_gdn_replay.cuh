@@ -178,7 +178,7 @@ extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows_late(
     gdn_rows_late(qn, log, ctl, log_rows, store_above, state_in, state_out, rows, ys_out);
 }
 
-// 2-rows/warp ReplaySSM chain: grid (NV, DV/8), half state regs (2x occupancy), bit-exact to fn_gdn_rows_late.
+// 2-rows/warp ReplaySSM chain: grid (NV, DV/8), half state regs, bit-exact to fn_gdn_rows_late.
 static __device__ __forceinline__ void gdn_rows_late_2(
         const float* qn, const float* log, const unsigned* ctl, int log_rows,
         int store_above, float* state_in, float* state_out, int rows, float* ys_out) {
