@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add PCIe TP preflight doctor, occupied VRAM cap planner, and bounded autotune scratch arena (#10101)
+
 - core: add SPF prefill scheduler, runtime concurrency cap, and committed-work preemption (#10097)
 
 - core: add concurrency-aware adaptive spec horizon controller and prefix checkpoint planner (#10096)
