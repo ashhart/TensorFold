@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- test(server,metal): add regression tests for HTTP spill framing and Metal safety guards (#10052)
+
 - web,hive: enforce owner auth on settings changes and harden worker signing objects (#10040)
 
 - core(autotune): add SHA-256 exactness-sealed self-tuning kernel engine core and idle governor (#10000)
