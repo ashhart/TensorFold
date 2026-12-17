@@ -156,6 +156,8 @@ pub const rope_words = @import("rope_words.zig");
 pub const kv_prompts = @import("kv_prompts.zig");
 pub const prefix_index = @import("prefix_index/root.zig");
 pub const state_walk = @import("state_walk.zig");
+/// Shared prefix KV pages, prefill coalescing and copy-on-write branches: see cow_prefix_tree/root.zig.
+pub const cow_prefix_tree = @import("cow_prefix_tree/root.zig");
 pub const resource_limits = @import("resource_limits");
 pub const scale_pairs = @import("scale_pairs.zig");
 pub const cuda_vmm_sleep = @import("cuda_vmm_sleep.zig");
@@ -274,6 +276,7 @@ test {
     _ = kv_prompts;
     _ = prefix_index;
     _ = state_walk;
+    _ = cow_prefix_tree;
     _ = vision_embed_cache;
     _ = kv_brain;
 }
