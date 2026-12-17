@@ -34,6 +34,7 @@ pub const checkpoint_identity = @import("checkpoint_identity.zig");
 pub const disk_checkpoint_identity = @import("disk_checkpoint_identity.zig");
 pub const artifact_resolution = @import("artifact_resolution.zig");
 pub const deployment_fit = @import("deployment_fit.zig");
+pub const tier_residency = @import("tier_residency/root.zig");
 pub const low_memory_plan = @import("low_memory_plan.zig");
 pub const low_memory_plan_bridge = @import("low_memory_plan_bridge.zig");
 pub const fit_request = @import("fit_request.zig");
@@ -236,6 +237,7 @@ test {
     _ = checkpoint_identity;
     _ = artifact_resolution;
     _ = deployment_fit;
+    _ = tier_residency;
     _ = low_memory_plan;
     _ = parallel;
     _ = hetero_tp_plan;
