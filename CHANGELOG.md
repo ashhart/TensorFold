@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add canonical stored-form KV and sparse-indexer read invariant (#10061)
+
 
 
 - Prompt cache: retain and reuse an earlier affordable message-start state when recent candidates exceed budget. Thanks @Haki0x!
