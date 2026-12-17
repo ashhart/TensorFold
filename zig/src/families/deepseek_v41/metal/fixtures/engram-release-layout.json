@@ -1,0 +1,306 @@
+{
+  "releases": [
+    "TensorFold/DeepSeek-V4.1-Flash-1214-TFQ-Micro-1.00bpw",
+    "TensorFold/DeepSeek-V4.1-Flash-1214-TFQ-Micro-1.15bpw",
+    "TensorFold/DeepSeek-V4.1-Flash-1214-TFQ-Pro-4.00bpw",
+    "TensorFold/DeepSeek-V4.1-Flash-1214-TFQ-Ultra-4.60bpw"
+  ],
+  "layout": {
+    "config_engram": {
+      "architectures": [
+        "DeepseekV41ForCausalLM"
+      ],
+      "model_type": "deepseek_v41"
+    },
+    "engram_weight_map": {
+      "layers.1.engram.embed.scale": "model-00047-of-00048.safetensors",
+      "layers.1.engram.embed.weight": "model-00047-of-00048.safetensors",
+      "layers.1.engram.k_weight": "model-00047-of-00048.safetensors",
+      "layers.1.engram.q_weight": "model-00047-of-00048.safetensors",
+      "layers.1.engram.wkv.scale": "model-00047-of-00048.safetensors",
+      "layers.1.engram.wkv.weight": "model-00047-of-00048.safetensors",
+      "layers.14.engram.embed.scale": "model-00048-of-00048.safetensors",
+      "layers.14.engram.embed.weight": "model-00048-of-00048.safetensors",
+      "layers.14.engram.k_weight": "model-00048-of-00048.safetensors",
+      "layers.14.engram.q_weight": "model-00048-of-00048.safetensors",
+      "layers.14.engram.wkv.scale": "model-00048-of-00048.safetensors",
+      "layers.14.engram.wkv.weight": "model-00048-of-00048.safetensors"
+    },
+    "shard_headers": {
+      "model-00047-of-00048.safetensors": {
+        "layers.1.engram.embed.scale": {
+          "dtype": "F8_E8M0",
+          "offsets": [
+            98305579008,
+            101377628352
+          ],
+          "shape": [
+            384006168,
+            8
+          ]
+        },
+        "layers.1.engram.embed.weight": {
+          "dtype": "F8_E4M3",
+          "offsets": [
+            0,
+            98305579008
+          ],
+          "shape": [
+            384006168,
+            256
+          ]
+        },
+        "layers.1.engram.k_weight": {
+          "dtype": "BF16",
+          "offsets": [
+            101377669312,
+            101377710272
+          ],
+          "shape": [
+            4,
+            5120
+          ]
+        },
+        "layers.1.engram.q_weight": {
+          "dtype": "BF16",
+          "offsets": [
+            101377628352,
+            101377669312
+          ],
+          "shape": [
+            4,
+            5120
+          ]
+        },
+        "layers.1.engram.wkv.scale": {
+          "dtype": "F8_E8M0",
+          "offsets": [
+            101534996672,
+            101535150272
+          ],
+          "shape": [
+            800,
+            192
+          ]
+        },
+        "layers.1.engram.wkv.weight": {
+          "dtype": "F8_E4M3",
+          "offsets": [
+            101377710272,
+            101534996672
+          ],
+          "shape": [
+            25600,
+            6144
+          ]
+        }
+      },
+      "model-00048-of-00048.safetensors": {
+        "layers.14.engram.embed.scale": {
+          "dtype": "F8_E8M0",
+          "offsets": [
+            98308270592,
+            101380404048
+          ],
+          "shape": [
+            384016682,
+            8
+          ]
+        },
+        "layers.14.engram.embed.weight": {
+          "dtype": "F8_E4M3",
+          "offsets": [
+            0,
+            98308270592
+          ],
+          "shape": [
+            384016682,
+            256
+          ]
+        },
+        "layers.14.engram.k_weight": {
+          "dtype": "BF16",
+          "offsets": [
+            101380445008,
+            101380485968
+          ],
+          "shape": [
+            4,
+            5120
+          ]
+        },
+        "layers.14.engram.q_weight": {
+          "dtype": "BF16",
+          "offsets": [
+            101380404048,
+            101380445008
+          ],
+          "shape": [
+            4,
+            5120
+          ]
+        },
+        "layers.14.engram.wkv.scale": {
+          "dtype": "F8_E8M0",
+          "offsets": [
+            101537772368,
+            101537925968
+          ],
+          "shape": [
+            800,
+            192
+          ]
+        },
+        "layers.14.engram.wkv.weight": {
+          "dtype": "F8_E4M3",
+          "offsets": [
+            101380485968,
+            101537772368
+          ],
+          "shape": [
+            25600,
+            6144
+          ]
+        }
+      }
+    },
+    "token_map_head_hex": "4453454e4752303100f901001483010002000000040000000800000002000000",
+    "token_map_meta": {
+      "compressed_vocab": 99092,
+      "config_sha256": "8be45ce0476004a3f529fd896115a4a2e800a129ad2d3ec05b16050f52e21879",
+      "heads": 8,
+      "layers": [
+        {
+          "layer_id": 1,
+          "multipliers": [
+            76632096046245,
+            4839876093313,
+            35959672319349,
+            73987337458391
+          ],
+          "offsets": [
+            0,
+            16000057,
+            32000136,
+            48000217,
+            64000314,
+            80000435,
+            96000564,
+            112000697,
+            128000880,
+            144001069,
+            160001276,
+            176001487,
+            192001740,
+            208002017,
+            224002306,
+            240002613,
+            256002934,
+            272003273,
+            288003654,
+            304004047,
+            320004446,
+            336004849,
+            352005258,
+            368005705
+          ],
+          "primes": [
+            16000057,
+            16000079,
+            16000081,
+            16000097,
+            16000121,
+            16000129,
+            16000133,
+            16000183,
+            16000189,
+            16000207,
+            16000211,
+            16000253,
+            16000277,
+            16000289,
+            16000307,
+            16000321,
+            16000339,
+            16000381,
+            16000393,
+            16000399,
+            16000403,
+            16000409,
+            16000447,
+            16000463
+          ],
+          "rows": 384006168
+        },
+        {
+          "layer_id": 14,
+          "multipliers": [
+            67716810739261,
+            51510806800915,
+            30921347202721,
+            82619226485591
+          ],
+          "offsets": [
+            0,
+            16000477,
+            32000964,
+            48001463,
+            64001970,
+            80002481,
+            96003054,
+            112003663,
+            128004290,
+            144004957,
+            160005626,
+            176006319,
+            192007016,
+            208007727,
+            224008456,
+            240009215,
+            256009984,
+            272010765,
+            288011564,
+            304012377,
+            320013196,
+            336014037,
+            352014914,
+            368015793
+          ],
+          "primes": [
+            16000477,
+            16000487,
+            16000499,
+            16000507,
+            16000511,
+            16000573,
+            16000609,
+            16000627,
+            16000667,
+            16000669,
+            16000693,
+            16000697,
+            16000711,
+            16000729,
+            16000759,
+            16000769,
+            16000781,
+            16000799,
+            16000813,
+            16000819,
+            16000841,
+            16000877,
+            16000879,
+            16000889
+          ],
+          "rows": 384016682
+        }
+      ],
+      "order": 4,
+      "packed_sha256": "b9a7cf9d341f5daf8fc435dbc36153bf4b28c1b8075be20de30d0556fb910511",
+      "pad": 2,
+      "raw_vocab": 129280,
+      "source": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/2cba9e42aa026125f3ed06c6d98c1db82f7ca027/inference/engram.py",
+      "tokenizer_sha256": "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b"
+    }
+  }
+}
