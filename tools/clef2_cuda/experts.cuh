@@ -69,12 +69,8 @@ __global__ void normalize_warp(const float* h, const B* scale, float* inv_out, B
     }
 }
 
-// residual::inject of the block before, folded into normalize_warp: h receives the same values and the reduction
-// the same products in the same order, so the result is bit-identical to running the two kernels in turn.
-// Without x there is nothing to inject. With inject_w (fast tier) the block also makes the mix's four inject
-// coefficients from its projected rows, in place of the separate rank-4 GEMM: FP32 sums of the same BF16 products,
-// in a fixed order that differs from cuBLAS's, rounded to BF16.
-template<class T>
+// The prior block's residual::inject, folded in: same values into h, same products in the same order, bit-identical.
+template<class T>  // without x there is nothing to inject
 __global__ void inject_normalize(float* h, const T* x, const B* coeff, bool first_inject, const B* scale,
                                  float* inv_out, B* projected, int items, const B* inject_w = nullptr,
                                  B* inject_out = nullptr) {
@@ -127,8 +123,9 @@ __global__ void inject_normalize(float* h, const T* x, const B* coeff, bool firs
             }
         }
     }
+    // inject_w (fast tier): the mix's four inject coefficients, replacing the rank-4 GEMM: FP32 sums of these products
     if (!inject_w) return;
-    __shared__ float part[8][4];
+    __shared__ float part[8][4];  // in a fixed order that differs from cuBLAS's, then rounded to BF16
     #pragma unroll
     for (int o = 0; o < 4; ++o) {
         float d = dot[o];
@@ -305,8 +302,7 @@ inline void mix(Ctx& c,const Weights& w,float* h,Out* out,B* inject,int n,
     namespace ex=expert_detail;
     // From four rows a warp per item reduces bit for bit, and combine recomputes the normalised values.
     const bool fused=n>=4;
-    // The fast tier (from four rows) runs the mix as mix_fast's two passes over h. Mixes that write FP32 rows run
-    // only when tracing, which never takes the fast tier.
+    // Fast tier (n >= 4): mix_fast's two passes over h. FP32-row mixes run only when tracing, which never takes it.
     if constexpr(std::is_same_v<Out,B>) if(fast && fused){
         auto* inv=c.alloc<float>(n*4);
         auto* low=c.alloc<B>(n*256);
