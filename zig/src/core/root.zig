@@ -80,6 +80,8 @@ pub const tune_runner = @import("tune_runner.zig");
 pub const norms_ref = @import("norms_ref.zig");
 pub const l2_ref = @import("l2_ref.zig");
 pub const act_ref = @import("act_ref.zig");
+/// Byte-split-proof streaming parser for thinking, prose and tool calls: see stream_tool/root.zig.
+pub const stream_tool = @import("stream_tool/root.zig");
 pub const bf16_round = @import("bf16_round");
 pub const joint_schema = @import("joint_schema/joint_schema.zig");
 pub const rope_yarn = @import("rope_yarn.zig");
@@ -232,6 +234,7 @@ test {
     _ = picture;
     _ = qwen_vl;
     _ = image_rows;
+    _ = stream_tool;
     _ = @import("nvfp4_fixture_test.zig");
     _ = @import("drafter_release_test.zig");
     _ = @import("drafter_published.zig");

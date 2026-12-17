@@ -294,5 +294,6 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
         }
     }
     @import("mcp_host.zig").add(b, server_tests, native_modules.engines, @import("cuda.zig").checkpointCli(b, host, .debug, false, native_modules.engines, mods.core), step);
+    @import("stream_tool_host.zig").serving(b, server_tests);
     return .{ template, server_tests };
 }

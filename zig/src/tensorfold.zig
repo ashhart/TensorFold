@@ -221,6 +221,7 @@ test {
 
 pub const lane_projection = @import("core/lane_projection.zig");
 pub const myelin = @import("core/myelin/root.zig");
+pub const stream_tool = @import("core/stream_tool/root.zig");
 
 pub const recurrent_forks = @import("core/recurrent_forks.zig");
 
