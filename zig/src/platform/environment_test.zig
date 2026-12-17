@@ -44,6 +44,10 @@ const valid = @import("environment_peer_fabric_valid.zig").cases(@TypeOf(valid_c
     .{ .name = "TF_QWEN35_CUDA_TAIL", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN4_METAL_PROJECTION", .raw = "scalar", .n = 0 },
     .{ .name = "TENSORFOLD_GEMMA_CACHE_POOL", .raw = "/tmp/tf-cache", .n = 0 },
+    .{ .name = "TF_IDEOGRAM46_PRECISION", .raw = "nvfp4", .n = 3 },
+    .{ .name = "TF_QWEN_IMAGE_PRECISION", .raw = "nvfp4-hybrid", .n = 2 },
+    .{ .name = "TF_QWEN_IMAGE_LORA", .raw = "lora.safetensors", .n = 0 },
+    .{ .name = "TF_QWEN_IMAGE_LORA_SCALE", .raw = "0.75", .n = @bitCast(@as(f64, 0.75)) },
 };
 
 /// An environment whose carveout flag and source are set by the test, for the settings a source owns.
