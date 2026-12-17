@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add full-step compiled decode graph replay contract (#10063)
+
 - core: add canonical stored-form KV and sparse-indexer read invariant (#10061)
 
 - core: wire in-flight prefix sharing, edited-prompt partial resume, adaptive draft cuts, and SPF admission (#9991)
