@@ -36,10 +36,23 @@ pub fn Gpu(comptime M: type) type {
         const Clef = if (has_clef) decision.Kernels(M) else void;
         pub const decision_window = if (has_clef and decision.tiled) decision.tile_rows else 0;
         pub const decision_workspace = if (decision_window != 0) decision.tile_scratch + @import("metal_clef_record.zig").bytes(8192) else 0;
+        fn loadBf16(g: *Self) !void {
+            const b = g.backend;
+            g.bf16 = try Bf16.load(b.device, true);
+            const pn_rows = @min(@as(usize, 8192), g.c.context);
+            if (b.device.buffer(pn_rows * g.c.wide() * 2, M.ResourceOptions.private)) |pn| {
+                g.pre_normed = pn;
+                g.pre_normed_rows = pn_rows;
+            } else |_| {}
+        }
         pub fn enableClef(g: *Self) !void {
             if (!has_clef or g.bf16_moe == null or g.q8 != null or g.loop4hc != null or g.hc_cascade != null)
                 return error.Clef2MetalRequiresBf16;
             try @import("metal_clef.zig").check(g.c);
+            // Match GB10 router and HC reductions independently of the queue.
+            if (comptime Bf16 != void) {
+                if (g.bf16 == null and g.backend.device.tensorUnits()) try g.loadBf16();
+            }
             if (g.clef == null) g.clef = try Clef.load(g.backend.device);
             if (comptime has_clef and @hasDecl(Attention, "enableClef")) {
                 if (g.attention) |*attention| try attention.enableClef();
@@ -117,18 +130,8 @@ pub fn Gpu(comptime M: type) type {
             defer a.free(projection_text);
             const wide_text = try Projection.source(a, body, @embedFile("../../../kernels/metal/core/weight_only_wide.h"), @embedFile("../../../kernels/metal/core/weight_only_wide.metal"), false);
             defer a.free(wide_text);
-            out.projection = try Projection.Kernels.loadPolicy(b.device, projection_text, wide_text, false, wo_policy);
-            if (comptime @hasDecl(M.Device, "tensorUnits")) {
-                out.packed_wide = try @import("sys").environment.read(bool, "TF_QWEN4_METAL_PACKED_WIDE", false) and !b.device.tensorUnits();
-            }
-            if (comptime Bf16 != void) if (metal4) {
-                out.bf16 = try Bf16.load(b.device, true);
-                const pn_rows = @min(@as(usize, 8192), c.context);
-                if (b.device.buffer(pn_rows * c.wide() * 2, M.ResourceOptions.private)) |pn| {
-                    out.pre_normed = pn;
-                    out.pre_normed_rows = pn_rows;
-                } else |_| {}
-            };
+            out.projection = try Projection.Kernels.load(b.device, projection_text, wide_text, false);
+            if (comptime Bf16 != void) if (metal4) try out.loadBf16();
             const activation_text = try Activation.source(a, body, hc_body, @embedFile("../../../kernels/metal/core/hc_activation.metal"), false);
             defer a.free(activation_text);
             out.activation = try Activation.Kernels.load(b.device, activation_text, false);
