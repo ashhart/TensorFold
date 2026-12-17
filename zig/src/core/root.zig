@@ -133,6 +133,7 @@ pub const tfq6_moe_layout = @import("tfq3_format").tfq6_moe_layout;
 pub const audio = @import("audio.zig");
 pub const mel = @import("mel.zig");
 pub const kv_pool = @import("kv_pool.zig");
+pub const kv_defrag = @import("kv_defrag/root.zig");
 pub const loop_order = @import("loop_order.zig");
 pub const nanbeige43 = @import("nanbeige43.zig");
 pub const draft_metadata = @import("draft_metadata.zig");
@@ -247,6 +248,7 @@ test {
     _ = @import("drafter_release_test.zig");
     _ = @import("drafter_published.zig");
     _ = kv_pool;
+    _ = kv_defrag;
     _ = kv_prompts;
     _ = state_walk;
     _ = vision_embed_cache;
