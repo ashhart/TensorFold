@@ -237,7 +237,7 @@ pub const Store = struct {
         for (s.entries.items) |e| if (e.saved == saved and !e.expired and e.borrowers > 0) return true;
         return false;
     }
-
+    pub const forgetPrefix = @import("prompt_forget.zig").forget;
     pub const expired = lifetime.expired;
     pub const collectExpired = lifetime.collect;
     pub const release = lifetime.release;
