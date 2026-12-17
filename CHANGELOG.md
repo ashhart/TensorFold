@@ -4,9 +4,13 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext(cuda): harden long-context multi-stream draft bounds and graph upload ownership (#9924; refs #8067)
+
 - cli,server,docs: transparently hand off deepseek_v41 serve to tensorfold-dsv41 and document 96 GB Metal recipe (#10015)
 
 - core(engram_io): add draft-time fork prefetch scheduler and NVMe APST keepalive governor (#9989)
+
+
 
 - dist: bundle tensorfold-dsv41 in macOS arm64 release archives (#10027)
 
