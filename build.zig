@@ -168,6 +168,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/qwen4_hc_cascade_host.zig").steps(b, test_step);
     @import("zig/build/qwen4_ssd_sparse_state_host.zig").steps(b, test_step);
     @import("zig/build/qwen4_metal_sf_plan_host.zig").steps(b, optimize, test_step);
+    @import("zig/build/qwen4_fused_router_host.zig").steps(b, optimize, test_step);
     @import("zig/build/qwen4_hc_cascade_metal.zig").steps(b);
     @import("zig/build/mlx_qwen4.zig").steps(b, optimize, test_step);
     @import("zig/build/fsr.zig").steps(b, test_step);
