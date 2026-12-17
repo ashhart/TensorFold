@@ -292,6 +292,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 };
                 configureMtp(h.mtp.?, facts, o.mtp_drafts, E.Gpu.kind);
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.mtp.?.drafter());
+                if (comptime E.Gpu.kind == .cuda) h.wrap.defer_prompt_tail = h.mtp.?.fp8 != null;
                 h.wrap_ready = true;
                 facts = h.wrap.facts(facts);
                 backend = h.wrap.backend();
