@@ -19,6 +19,15 @@ CLEF_SHARES_API int clef_flash_cut(int n) {
     return t * 16 < whole ? t * 16 : whole;
 }
 
+// Token split: rank `rank` owns rows [*row, *row + *rows) of `*shard` a rank; 1 when every rank owns four or more.
+CLEF_SHARES_API int clef_token_shard(int n, int rank, int world, int* shard, int* row, int* rows) {
+    *shard = (n + world - 1) / world;
+    *row = rank * *shard;
+    const int left = n - *row;
+    *rows = left < 0 ? 0 : left < *shard ? left : *shard;
+    return world > 1 && n - (world - 1) * *shard >= 4;
+}
+
 // Fast attention's rank share: KV group rank % 2, query rows [*lo, *hi); at four ranks, ranks 0 and 1 start at the cut.
 CLEF_SHARES_API void clef_query_share(int n, int rank, int world, int* lo, int* hi) {
     const int cut = world == 4 ? clef_flash_cut(n) : 0;

@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <vector>
 #include <type_traits>
+#include "shares.h"
 
 #define CUDA_TRY(expr) do { cudaError_t err_=(expr); if (err_!=cudaSuccess) throw std::runtime_error(std::string(#expr ": ")+cudaGetErrorString(err_)); } while(0)
 #define BLAS_TRY(expr) do { cublasStatus_t err_=(expr); if (err_!=CUBLAS_STATUS_SUCCESS) throw std::runtime_error(std::string(#expr ": ")+cublasGetStatusString(err_)); } while(0)
@@ -118,14 +119,11 @@ struct Split {
 struct Tokens {
     bool on=false;
     int shard=0, row=0, rows=0, padded=0;
-    // From layer 1 on, when every rank owns at least four rows (a mix needs four to fold its inject).
+    // From layer 1 on, when every rank owns at least four rows (clef_token_shard).
     static Tokens of(int n,int rank,int world){
         Tokens t;
-        t.shard=(n+world-1)/world;
-        t.row=rank*t.shard;
-        t.rows=std::max(0,std::min(t.shard,n-t.row));
-        t.padded=world*t.shard;
-        t.on=world>1 && n-(world-1)*t.shard>=4;
+        t.on=clef_token_shard(n,rank,world,&t.shard,&t.row,&t.rows);
+        t.padded=world*t.shard;  // all-gathered buffers' rows; the last rank's past n are padding
         return t;
     }
 };

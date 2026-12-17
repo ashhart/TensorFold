@@ -3,6 +3,7 @@ const std = @import("std");
 
 extern fn clef_flash_cut(n: c_int) c_int;
 extern fn clef_query_share(n: c_int, rank: c_int, world: c_int, lo: *c_int, hi: *c_int) void;
+extern fn clef_token_shard(n: c_int, rank: c_int, world: c_int, shard: *c_int, row: *c_int, rows: *c_int) c_int;
 
 /// The cut before short records were clamped (it returned 32 at n = 17), which every length past 32 still matches.
 fn unclamped(n: c_int) c_int {
@@ -57,4 +58,35 @@ test "Clef-2 query shares cover each KV group's rows once, inside the record, at
             try std.testing.expectEqual(n, at);
         }
     };
+}
+
+test "Clef-2 token shards cover a record's rows once, at least four a rank whenever the token split runs" {
+    var n: c_int = 1;
+    while (n <= 8192) : (n += 1) for ([_]c_int{ 2, 4 }) |world| {
+        var at: c_int = 0;
+        var fewest: c_int = std.math.maxInt(c_int);
+        var on: [4]c_int = undefined;
+        var r: c_int = 0;
+        while (r < world) : (r += 1) {
+            var shard: c_int = -1;
+            var row: c_int = -1;
+            var rows: c_int = -1;
+            on[@intCast(r)] = clef_token_shard(n, r, world, &shard, &row, &rows);
+            try std.testing.expect(shard >= 1 and world * shard >= n and world * shard < n + world);
+            try std.testing.expectEqual(r * shard, row);
+            try std.testing.expect(rows >= 0 and rows <= shard);
+            if (rows > 0) try std.testing.expectEqual(at, row);
+            at += rows;
+            fewest = @min(fewest, rows);
+        }
+        try std.testing.expectEqual(n, at);
+        for (on[0..@intCast(world)]) |x| try std.testing.expectEqual(on[0], x);
+        try std.testing.expectEqual(@as(c_int, @intFromBool(fewest >= 4)), on[0]);
+    };
+    var shard: c_int = 0;
+    var row: c_int = 0;
+    var rows: c_int = 0;
+    try std.testing.expectEqual(@as(c_int, 1), clef_token_shard(20, 3, 4, &shard, &row, &rows));
+    try std.testing.expectEqual([3]c_int{ 5, 15, 5 }, [3]c_int{ shard, row, rows });
+    for ([_]c_int{ 1, 13, 15, 17, 18 }) |short| try std.testing.expectEqual(@as(c_int, 0), clef_token_shard(short, 0, 4, &shard, &row, &rows));
 }
