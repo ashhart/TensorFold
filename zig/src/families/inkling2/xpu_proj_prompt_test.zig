@@ -80,7 +80,7 @@ test "inkling2 xpu proj prompt: any number of rows in one launch, 64 rows and 16
     try t.expectEqual(@as(usize, 0), Mock.live);
 }
 
-test "inkling2 xpu proj prompt: no rows, a width that is not a multiple of 256, no tiles and no image are refused" {
+test "inkling2 xpu proj prompt: no rows or too many, a width that is not a multiple of 256, no tiles and no image are refused" {
     const ctx: u8 = 0;
     var k = try pp.Prompt(Mock).load(&ctx, "image");
     defer k.unload();
@@ -89,6 +89,7 @@ test "inkling2 xpu proj prompt: no rows, a width that is not a multiple of 256, 
     const x: [3]pp.Ptr = .{ null, null, null };
     Mock.count = 0;
     try t.expectError(error.Inkling2Rows, k.project(0, w, x, null, 2304, 0, &one));
+    try t.expectError(error.Inkling2Rows, k.project(0, w, x, null, 2304, pp.max_rows + 1, &one));
     try t.expectError(error.Inkling2ProjShape, k.project(0, w, x, null, 2300, 4, &one));
     try t.expectError(error.Inkling2ProjShape, k.project(0, .{ .w = null, .tiles = null, .n_tiles = 0 }, x, null, 2304, 4, &one));
     // runs that do not tile the weight from 0 to its end
