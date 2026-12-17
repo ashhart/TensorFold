@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(engram_io): add draft-time fork prefetch scheduler and NVMe APST keepalive governor (#9989)
+
 - core(lanes): add exact drafter shortlist selection and target-row rescoring contract (Refs #3627) (#9980)
 
 - metal(core): add WSP readout shader, source-registry wiring, and host contract (Refs #7698) (#9982)
