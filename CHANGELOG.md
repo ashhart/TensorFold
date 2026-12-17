@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal: add FP32-metadata GGUF row projection for group sizes 16 and 32 (#9950). Thanks to @Haki0x.
+
 - dsv41/metal: support TFQ A8 Hadamard activations and 0.5/1.0 bpw low rates (#10080)
 
 - cli: wire run, setup, doctor, estimate, and cluster join wizard into live subcommand dispatch (#9935)
