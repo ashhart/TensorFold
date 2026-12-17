@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- HIP (Flash Next): match serial reciprocal-first GDN rounding across split-ring, fused anchor, and one-row paths. Thanks @AbrahamCete!
+
 - cli(info): update 16 GiB Metal working-set test for scaled 2.0 GiB margin (#8026, thanks @karthikodes)
 
 - **Host CI build list fix:** drop three undeclared step names from `zig/build/host_ci.zig` so `zig build test-host` passes cleanly on `main`.
