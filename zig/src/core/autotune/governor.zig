@@ -180,6 +180,7 @@ fn measureConfig(
             const verdict = gate.receiptVerdict(want, trial.receipt);
             if (verdict != .exact) return if (reference == null) error.ReferenceUnstable else .{ .drift = verdict };
         }
+        if (trial.latency_ns == 0) return error.TrialFailed;
         if (first == null) first = trial.receipt;
         latencies[i] = trial.latency_ns;
     }
@@ -196,7 +197,8 @@ pub fn skipReason(
     const id = cfg.id() catch return .invalid;
     if (cfg.domain != reference.domain) return .other_domain;
     if (!cfg.dispatch.runsOn(backend)) return .wrong_backend;
-    if (cfg.eql(reference)) return .is_reference;
+    if (cfg.backend_knobs) |b| if (!b.kernel.runsOn(backend)) return .wrong_backend;
+    if (id.sameAssignment(reference.id() catch return .invalid)) return .is_reference;
     if (profile.isBlacklisted(id)) return .blacklisted;
     return null;
 }
