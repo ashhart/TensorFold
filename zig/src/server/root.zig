@@ -529,6 +529,9 @@ test {
 test {
     _ = @import("slide_usage_live_test.zig");
     _ = @import("copy_codec.zig");
+    _ = @import("tool_boilerplate_draft_test.zig");
+    _ = @import("anthropic_tool_controls_test.zig");
+    _ = @import("tool_loop_guard_test.zig");
 }
 
 test {
