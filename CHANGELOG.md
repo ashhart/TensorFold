@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Added a deterministic SoloSpec forge planner and strict fail-closed bit-exact logit/token receipt verifier under core/solospec_forge.
+
 - Added a deterministic cross-vendor swarm router with exactness-seal pinning, safe lease cleanup, and strict cache-bypass audit header parsing.
 
 - Added a byte-split-invariant streamed tool-call parser and bounded JSON-Schema argument guard.
