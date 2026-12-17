@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- clusters: report a Linux discovery that could not browse (#9654).
+
 - audit: write the next record on its own line after a torn tail (#9653).
 
 - tools/leaderboard_verify: list each signed receipt once (#9622).
