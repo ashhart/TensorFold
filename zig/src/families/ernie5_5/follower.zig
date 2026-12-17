@@ -14,7 +14,7 @@ fn refused(e: anyerror) bool {
     };
 }
 
-/// `chain`: this rank's half of a DSpark block's head and picks (TF_ERNIE55_DRAFT_HALVES), agreed on rank 0's first.
+/// `chain`: rank's half of a DSpark block's head and picks (TF_ERNIE55_DRAFT_HALVES), agreed on rank 0.
 pub fn loop(gpa: std.mem.Allocator, m: *model.Model, link: *tp.Session, chain: ?*const draft_halves.Chain) !void {
     var halved: ?bool = null;
     var streams: std.AutoHashMapUnmanaged(u64, model.Stream) = .empty;

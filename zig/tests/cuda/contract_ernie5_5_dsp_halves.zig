@@ -11,7 +11,7 @@ const c = contract.spec;
 const g = contract.gates;
 const mm = ernie.multimax;
 
-/// The kernel under the contract: a half's pick (joined by the release's join) or the join (of the release's halves).
+/// Contract kernel: a half's pick (joined by release join) or the join (of release halves).
 pub const Kind = enum { half, join };
 
 /// A planted fault: a half's ties taken to its higher index, its Markov bias not added, or the join's ties high.
@@ -49,7 +49,7 @@ pub fn control(e: Entry) ?g.Gate {
     return if (e.fault == .none) null else .shapes;
 }
 
-/// The host's pick over the whole vocabulary: the lowest index of the greatest output, or null when one is not finite.
+/// Host pick over full vocab: lowest index of greatest output, or null when any value is non-finite.
 fn want(z: []const f32, e: []const f32) ?usize {
     var best: usize = 0;
     var most = -std.math.inf(f32);
