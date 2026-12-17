@@ -4,6 +4,7 @@ const qsa = @import("cuda_attention.zig");
 const generation = @import("metal_attention_source.zig");
 const batch_qsa = @import("metal_attention_batch.zig");
 const stage = @import("metal_attention_stage.zig");
+const splitk = @import("metal_qsa_splitk.zig");
 const Plan = @import("attention_plan.zig").Plan;
 const wo = @import("core").weight_only;
 pub const source = generation.source;
@@ -13,9 +14,26 @@ const SparseArgs = extern struct { rows: u32, heads: u32, kv: u32, proj_w: u32, 
 const IdxScoresArgs = extern struct { rows: u32, nb: u32, widest: u32, top: u32 };
 pub const Sizes = struct { bytes: [18]usize, score_stride: usize };
 pub fn sizes(g: qsa.Geometry, p: qsa.Call) !Sizes {
+    return sizesWithAdapt(g, p, try splitk.requested());
+}
+pub fn sizesWithAdapt(g: qsa.Geometry, p: qsa.Call, adapt: bool) !Sizes {
+    if (!adapt) return sizesForParts(g, p, generation.parts);
     try generation.validate(g);
     const z = try qsa.capacitySizes(g, p);
-    const part = try std.math.mul(usize, try std.math.mul(usize, p.rows, g.heads), generation.parts);
+    const base_slots = try std.math.mul(usize, p.rows, generation.parts);
+    const adapt_slots = try std.math.mul(usize, @min(p.rows, splitk.max_adapt_rows), splitk.canonical_slots);
+    const part = try std.math.mul(usize, @max(base_slots, adapt_slots), g.heads);
+    return .{ .score_stride = z.score_stride, .bytes = .{
+        z.bytes[0],  1024,                                                                1024,        g.index_dim * 4,                        g.index_dim * 4,                      (3 + g.rotary / 2) * 4,
+        z.bytes[7],  try std.math.mul(usize, try std.math.mul(usize, p.rows, g.kv), 512), z.bytes[8],  z.bytes[9],                             z.bytes[10],                          z.bytes[11],
+        z.bytes[12], z.bytes[13],                                                         z.bytes[14], try std.math.mul(usize, part, 256 * 4), try std.math.mul(usize, part, 2 * 4), z.bytes[20],
+    } };
+}
+pub fn sizesForParts(g: qsa.Geometry, p: qsa.Call, parts: usize) !Sizes {
+    if (parts == 0 or parts > splitk.canonical_slots) return error.Qwen4AttentionShape;
+    try generation.validate(g);
+    const z = try qsa.capacitySizes(g, p);
+    const part = try std.math.mul(usize, try std.math.mul(usize, p.rows, g.heads), parts);
     return .{ .score_stride = z.score_stride, .bytes = .{
         z.bytes[0],  1024,                                                                1024,        g.index_dim * 4,                        g.index_dim * 4,                      (3 + g.rotary / 2) * 4,
         z.bytes[7],  try std.math.mul(usize, try std.math.mul(usize, p.rows, g.kv), 512), z.bytes[8],  z.bytes[9],                             z.bytes[10],                          z.bytes[11],
@@ -40,6 +58,9 @@ pub fn Kernels(comptime metal: type) type {
         batch_h1: ?metal.Pipeline = null,
         /// TF_Q4_ROWPAR_QKN: prep that also writes the cache rows; null unless the switch is set.
         stage_pipe: ?metal.Pipeline = null,
+        /// TF_QWEN4_QSA_SPLITK_ADAPT: adaptive exact-BF16 32/64 split-K pipelines; null unless opted in.
+        splitk_adapt: ?splitk.Pipes(metal) = null,
+        gpu_profile: splitk.GpuProfile = .unknown,
         count: usize = 0,
         mrope_count: usize = 0,
         pub fn load(a: std.mem.Allocator, device: metal.Device, g: qsa.Geometry) !Self {
@@ -85,6 +106,7 @@ pub fn Kernels(comptime metal: type) type {
                 } else |_| {}
             }
             if (try stage.chosen()) try out.loadStage(a, g);
+            if (try splitk.requested()) try out.loadSplitkAdapt();
             if (metal4) if (comptime @hasDecl(metal.Device, "tensorUnits") and @hasDecl(metal.Library, "fromSourceNoLog") and @hasDecl(metal.Pipeline, "initOptional")) {
                 if (device.tensorUnits()) {
                     if (metal.Library.fromSourceNoLog(device, flash_nax_source, metal.CompileOptions.mlx())) |flib| {
@@ -116,8 +138,14 @@ pub fn Kernels(comptime metal: type) type {
             }
             k.stage_pipe = p;
         }
+        /// Compiles opt-in adaptive exact-BF16 split-K (32/64 splits) kernels for long selected KV tails.
+        pub fn loadSplitkAdapt(k: *Self) !void {
+            k.gpu_profile = splitk.GpuProfile.detect(k.device);
+            k.splitk_adapt = try splitk.Pipes(metal).load(k.device);
+        }
         /// The owner drains its inference session before releasing pipelines referenced by earlier encoders.
         pub fn deinit(k: *Self) void {
+            if (k.splitk_adapt) |*sp| sp.deinit();
             if (k.stage_pipe) |p| p.deinit();
             if (k.batch_h1) |p| p.deinit();
             if (k.batch_p16) |p| p.deinit();
@@ -181,7 +209,7 @@ pub fn Kernels(comptime metal: type) type {
             mrope: ?Mrope,
         ) !void {
             const g = k.geometry;
-            const z = try sizes(g, p);
+            const z = try sizesForParts(g, p, generation.parts);
             const plan = try Plan.init(g, p);
             // All range, context and alias admission precedes the first encoder or cache write.
             if (session.queue.deviceId() != k.device.id) return error.Qwen4AttentionContext;
@@ -385,6 +413,46 @@ pub fn Kernels(comptime metal: type) type {
                 }
                 e.barrier();
                 return;
+            };
+            if (k.splitk_adapt) |*sp| if (!need_scores and p.rows <= splitk.max_adapt_rows) {
+                var max_keys: u32 = 0;
+                for (plan.keys[0..p.rows]) |nk| if (nk > 0) {
+                    max_keys = @max(max_keys, @as(u32, @intCast(nk)));
+                };
+                if (splitk.SplitkPlan.init(.{
+                    .enabled = true,
+                    .kv_format = .bf16,
+                    .gpu = k.gpu_profile,
+                    .rows = @intCast(p.rows),
+                    .heads = @intCast(g.heads),
+                    .kv = @intCast(g.kv),
+                    .max_keys = max_keys,
+                    .ids_stride = @intCast(try g.ids()),
+                    .capacity = @intCast(p.capacity),
+                    .proj_w = @intCast(g.projectionWidth()),
+                    .round_mid = round_mid != 0,
+                    .scale = 0.0625,
+                    .apply_gate = gated_out != null,
+                    .max_po_bytes = v[15].len,
+                    .max_pm_bytes = v[16].len,
+                })) |sp_plan| {
+                    if (sp_plan.scratch_layout == .canonical_128 and sp_plan.parts > generation.parts) {
+                        e.setPipeline(sp.parts_pipe);
+                        bind(e, &.{ v[6], v[8], v[9], v[14], v[15], v[16] }, &.{ 0, 1, 2, 3, 6, 7 });
+                        try intsSlot(meta, p.rows, e, 3, plan.keys[0..p.rows], 4);
+                        try intsSlot(meta, p.rows, e, 4, plan.sparse[0..p.rows], 5);
+                        e.setBytes(std.mem.asBytes(&sp_plan.args), 8);
+                        e.dispatchGroups(metal.Size.of(g.heads, p.rows, sp_plan.parts), metal.Size.of(sp_plan.parts_tg_threads, 1, 1));
+                        e.barrier();
+                        const dst = gated_out orelse v[17];
+                        e.setPipeline(sp.merge_pipe);
+                        bind(e, &.{ v[15], v[16], v[0], dst }, &.{ 0, 1, 2, 3 });
+                        e.setBytes(std.mem.asBytes(&sp_plan.args), 4);
+                        e.dispatchGroups(metal.Size.of(g.heads, p.rows, 1), metal.Size.of(splitk.merge_threads, 1, 1));
+                        e.barrier();
+                        return;
+                    }
+                } else |_| {}
             };
             e.setPipeline(k.pipes[4]);
             bind(e, &.{ v[6], v[8], v[9], v[14], v[15], v[16] }, &.{ 0, 1, 3, 4, 9, 10 });
