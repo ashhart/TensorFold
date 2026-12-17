@@ -82,7 +82,8 @@ pub const Plan = struct {
         if (o.streams == 0 or o.streams > 128) return p.reject("--parallel");
         const rows = try maxBatchRows(o);
         const call_rows = @min(@max(o.window, prefillWindow(o)), o.capacity);
-        const logit_rows = if (backend == .cuda) rows else try verifyRows(o);
+        // Wide passes keep last-only state and at most one logit row; all-row heads use the verify window.
+        const logit_rows = try verifyRows(o);
         const scratch = try std.math.add(usize, extra_scratch, try scratchBytes(c, g, backend, .{ .rows = rows, .call_rows = call_rows, .logit_rows = logit_rows, .streams = o.streams, .capacity = o.capacity }));
         const layout = layout_opt orelse try @import("state_layout.zig").Layout.of(c, o.capacity);
         const state = try layout.deviceBytes(o.window);
