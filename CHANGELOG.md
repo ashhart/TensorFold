@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(kv_brain): add cross-restart content-addressed NVMe KV brain with exact edit-prefix preservation (#9996)
+
 - test(server,metal): add regression tests for HTTP spill framing and Metal safety guards (#10052)
 
 - core: add checksummed KV transfer lease and epoch-fenced mesh contract (#10073)
