@@ -32,6 +32,8 @@ pub const metal_exl3_nax = @import("metal_exl3_nax.zig");
 pub const metal_bf16 = @import("metal_bf16.zig");
 pub const metal_q8 = @import("metal_q8.zig");
 pub const metal_bf16_moe = @import("metal_bf16_moe.zig");
+pub const metal_fused_router = @import("metal_fused_router.zig");
+pub const metal_lm_head_argmax = @import("metal_lm_head_argmax.zig");
 pub const moe_metal = @import("moe_metal.zig");
 pub const metal_experts = @import("metal_experts.zig");
 pub const metal_gpu = @import("metal_gpu.zig");
@@ -235,6 +237,7 @@ test {
     _ = @import("cuda_wide_prefill_test.zig");
     _ = @import("metal_q8_test.zig");
     _ = @import("metal_nax_q8_test.zig");
+    _ = @import("metal_wi28_s2a_test.zig");
     _ = @import("hybrid_ngram");
 }
 pub const moe_quant = @import("moe_quant.zig");

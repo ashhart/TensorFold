@@ -4,6 +4,7 @@ const cfg = @import("config.zig");
 const moe_quant = @import("moe_quant.zig");
 const arena = @import("arena.zig");
 const r1_mod = @import("metal_exl3_nax_r1.zig");
+const fused_router_mod = @import("metal_fused_router.zig");
 const st = @import("core").safetensors;
 const Reader = @import("reader.zig").Reader;
 
@@ -166,6 +167,7 @@ pub fn Experts(comptime M: type) type {
         down_matmul: M.Pipeline,
         rot_out_combine: M.Pipeline,
         nax: ?NaxPipes = null,
+        fused_router: ?fused_router_mod.Pipes(M) = null,
         scratch: M.Buffer,
         r1_cnt: M.Buffer,
         max_rows: usize,
@@ -204,6 +206,8 @@ pub fn Experts(comptime M: type) type {
 
             const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4");
             const metal4 = if (has_m4) g.backend.metal4_kernels else false;
+            var nax = NaxPipes.load(device, nax_source, metal4);
+            errdefer if (nax) |*n| n.deinit();
             var out: Self = .{
                 .a = a,
                 .route = route,
@@ -213,12 +217,13 @@ pub fn Experts(comptime M: type) type {
                 .swiglu_rot_in = swiglu_rot_in,
                 .down_matmul = down_matmul,
                 .rot_out_combine = rot_out_combine,
-                .nax = NaxPipes.load(device, nax_source, metal4),
+                .nax = nax,
+                .fused_router = if (try fused_router_mod.requested()) try fused_router_mod.Pipes(M).load(device) else null,
                 .scratch = scratch,
                 .r1_cnt = r1_cnt,
                 .max_rows = rows,
             };
-            errdefer if (out.nax) |*n| n.deinit();
+            errdefer if (out.fused_router) |*fr| fr.deinit();
             errdefer out.dropLayers(g.backend);
             try out.layers.ensureTotalCapacity(a, g.c.layers);
             const pre = reader.namespace.prefix();
@@ -321,6 +326,7 @@ pub fn Experts(comptime M: type) type {
             s.dropLayers(b);
             b.release(s.r1_cnt);
             b.release(s.scratch);
+            if (s.fused_router) |*fr| fr.deinit();
             if (s.nax) |*n| n.deinit();
             inline for (.{ s.rot_out_combine, s.down_matmul, s.swiglu_rot_in, s.gu_matmul, s.route_rot_gu_r1, s.rot_gu_in, s.route }) |pipe| pipe.deinit();
         }
@@ -344,6 +350,15 @@ pub fn Experts(comptime M: type) type {
         fn usesSorted(s: *const Self, layer: usize, rows: usize) bool {
             return s.nax != null and s.layers.items[layer].nax_cb != 0 and rows >= 32;
         }
+        pub fn canFusedRouter(s: *const Self, g: anytype, rows: usize, x_off: usize, rw_off: usize, srw_off: usize) bool {
+            return s.fused_router != null and fused_router_mod.canHandle(rows, g.c.hidden, g.c.experts, g.c.top_k, true, x_off, rw_off, srw_off);
+        }
+
+        pub fn encodeFusedRouterTopk(s: *const Self, enc: M.ComputeEncoder, g: anytype, x: anytype, router_w: anytype, shared_router_w: anytype, picks: anytype, weights: anytype, shared_gate: anytype, with_barrier: bool) void {
+            const p = fused_router_mod.plan(x.rows, g.c.hidden, g.c.experts, g.c.top_k, true, x.offset, 0, 0) catch unreachable;
+            s.fused_router.?.encode(enc, p, x.buffer, x.offset, router_w.weight, 0, shared_router_w.weight, 0, picks.buffer, picks.offset, weights.buffer, weights.offset, shared_gate.buffer, shared_gate.offset, with_barrier);
+        }
+
         pub fn canRouteBucket(s: *const Self, g: anytype, layer: usize, rows: usize) bool {
             return s.nax != null and s.layers.items[layer].nax_cb != 0 and rows > 1 and rows <= 64 and g.c.experts <= 256 and g.c.top_k > 0 and g.c.top_k <= 8 and rows * g.c.top_k <= 512 and g.c.experts >= g.c.top_k;
         }

@@ -2,6 +2,7 @@
 const std = @import("std");
 const wo = @import("core").weight_only;
 const Q8 = @import("metal_q8.zig").Cache;
+const lm_head_argmax = @import("metal_lm_head_argmax.zig");
 
 pub const source: []const u8 = @embedFile("../../../kernels/metal/qwen4/bf16_proj.metal") ++
     @embedFile("../../../kernels/metal/qwen4/bf16_proj_fused.metal");
@@ -402,6 +403,44 @@ pub fn Kernels(comptime M: type) type {
             enc.setBytes(std.mem.asBytes(&args), 5);
             enc.dispatchGroups(M.Size.of(streams, rows, 1), M.Size.of(256, 1, 1));
             enc.barrier();
+        }
+    };
+}
+
+/// Installs the family encoder in the shared serving adapter after the GPU's ordinary pipelines are loaded.
+pub fn configureArgmax(gpu: anytype) !void {
+    if (comptime @hasField(@TypeOf(gpu.*), "projection") and @hasDecl(@TypeOf(gpu.*), "Metal")) {
+        if (gpu.projection) |*projection| try Argmax(@import("core").weight_only, @TypeOf(gpu.*).Metal).install(&projection.scalar);
+    }
+}
+
+/// Only BF16 weights can bind the bfloat-only head shader; all other formats retain the raw adapter.
+pub fn usePipelinedArgmax(enabled: bool, format: anytype) bool {
+    return enabled and format == .bf16;
+}
+
+pub fn Argmax(comptime W: type, comptime M: type) type {
+    const Raw = @import("core").weight_only_metal_adapter(W, M);
+    return struct {
+        pub fn install(k: *Raw.Kernels) !void {
+            if (!try lm_head_argmax.requested() or k.argmax_override != null) return;
+            if (k.argmax_count != Raw.argmax_names.len) return error.WeightOnlyArgmaxUnavailable;
+            const pipes = try lm_head_argmax.Pipes(M).load(k.device);
+            k.argmax_extra = .{ pipes.part, pipes.join };
+            k.argmax_override = &encodeArgmax;
+        }
+
+        pub fn encodeArgmax(k: *const Raw.Kernels, enc: M.ComputeEncoder, p: W.Params, x: Raw.View, w: Raw.View, parts: Raw.View, out: Raw.View) !void {
+            if (!usePipelinedArgmax(k.argmax_extra != null, p.format)) return k.encodeArgmaxRaw(enc, p, x, w, parts, out);
+            if (enc.deviceId() != k.device.id) return error.WeightOnlyContext;
+            const rx = try x.range(k.device);
+            const rw = try w.range(k.device);
+            const raw_plan = try W.argmaxPlan(p, rx, rw);
+            const plan = try lm_head_argmax.plan(@intCast(p.rows), @intCast(p.n), @intCast(p.k), rx.address, rw.address, @intCast(raw_plan.meta.cols_per_tg));
+            try W.argmaxBuffers(p, rx, rw, try parts.range(k.device), try out.range(k.device), plan.parts_bytes, 4);
+            const pipelines = k.argmax_extra.?;
+            const pipes: lm_head_argmax.Pipes(M) = .{ .part = pipelines[0], .join = pipelines[1] };
+            pipes.encode(enc, plan, x.buffer, x.offset, w.buffer, w.offset, parts.buffer, parts.offset, out.buffer, out.offset);
         }
     };
 }

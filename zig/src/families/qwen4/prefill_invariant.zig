@@ -13,6 +13,7 @@ const gdn_fields = [_][]const u8{"chunk_nax"};
 
 /// Pins a loaded Metal GPU's kernels when TF_QWEN4_PREFILL_INVARIANT=1 (exactly 0 or 1; unset is 0).
 pub fn apply(gpu: anytype) !void {
+    try @import("metal_bf16.zig").configureArgmax(gpu);
     if (try @import("sys").environment.read(bool, env_name, false)) pin(gpu);
 }
 

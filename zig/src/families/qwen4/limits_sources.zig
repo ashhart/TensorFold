@@ -28,6 +28,8 @@ pub fn source(a: std.mem.Allocator, label: []const u8) ![]u8 {
     if (std.mem.startsWith(u8, label, "qwen4-native exl3 ")) return a.dupe(u8, @import("metal_exl3_nax.zig").source);
     if (std.mem.startsWith(u8, label, "qwen4-native exl3-bucket ")) return a.dupe(u8, @import("metal_exl3_nax.zig").nax_source);
     if (std.mem.startsWith(u8, label, "qwen4-native nax exl3 ")) return a.dupe(u8, @import("metal_exl3_nax.zig").nax_source);
+    if (std.mem.startsWith(u8, label, "qwen4-native exl3-router-fused ")) return a.dupe(u8, @import("metal_fused_router.zig").source);
+    if (std.mem.startsWith(u8, label, "qwen4-native lm-head-argmax-p2 ")) return a.dupe(u8, @import("metal_lm_head_argmax.zig").source);
     if (std.mem.startsWith(u8, label, "qwen4-native draw ")) return a.dupe(u8, @import("metal_draw.zig").fast_argmax_source);
     if (std.mem.startsWith(u8, label, "qwen4-native moe ")) return moe(a, @backingInt(control));
     const tfq6 = @import("metal_tfq6_sources.zig");
