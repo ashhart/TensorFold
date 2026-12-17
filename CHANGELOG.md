@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add slow-disk diagnostic and revision-verified warm weight pool contract (#10079)
+
 - core: add canonical stored-form KV and sparse-indexer read invariant (#10061)
 
 - core(csa2_prune): add Higham-certified 0-ULP sub-page pruning core for long-context sparse indexing (#9993)
