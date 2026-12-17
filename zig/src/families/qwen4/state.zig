@@ -133,7 +133,7 @@ pub fn State(comptime B: type) type {
             s.base_valid = false;
             s.poison();
             if (supports_flip and s.cursor.enabled) {
-                // The rows take a run of frames beside the committed one; only a run too long for either side moves it.
+                // Take a run of frames beside the committed one; move it only if neither side fits.
                 const n = if (last_only) 1 else rows;
                 if (n <= s.window + 1 - s.cursor.at) {
                     s.cursor.first = s.cursor.at + 1;
