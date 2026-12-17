@@ -21,7 +21,7 @@ pub const context_limit = "This server's maximum context length is"; // OpenAI's
 
 pub const Refused = error{ Refused, OutOfMemory };
 
-/// Whether a stream's context refusal before its headers is an SSE error event, not HTTP 400 (TF_CONTEXT_LENGTH_HTTP).
+/// If a stream's context refusal before its headers is an SSE error event, not HTTP 400 (TF_CONTEXT_LENGTH_HTTP).
 pub fn contextStreamed(http_default: bool) bool {
     return !(@import("sys").environment.read(bool, "TF_CONTEXT_LENGTH_HTTP", http_default) catch http_default);
 }
@@ -35,6 +35,7 @@ pub const Cx = struct {
     message: []const u8 = "",
     /// The bounded wait code a retryable refusal carries (wait_reason.zig); null on a request refusal.
     code: ?[]const u8 = null,
+    retry_after_s: ?u32 = null,
     /// The request field a refusal names (a Responses socket's error event reads it; no HTTP reply does).
     param: ?[]const u8 = null,
     /// The request's ``chat_template_kwargs.clear_thinking``, over the server's (GLM-5.3 templates only).

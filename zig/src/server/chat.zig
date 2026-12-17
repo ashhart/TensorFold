@@ -34,7 +34,7 @@ pub const Input = struct {
     explicit_off: bool = false,
     learns: bool = false, // automatic learning may take this turn (auth_scope.learnsFrom): set by the route
     trace: ?*@import("request_trace.zig").Trace = null, // the request's journal records; null when the journal is off
-    /// The server's own request (a compaction summary, a lesson's wordings): it never takes --instruct-sampling's set.
+    /// server's own request (a compaction summary, a lesson's wordings): it never takes --instruct-sampling's set.
     own: bool = false,
     messages: Value = .{ .array = &.{} },
     tools: []const Value = &.{},
@@ -52,25 +52,25 @@ pub const Input = struct {
     scope: u64 = 0,
     /// The reply's id as its client gets it, so the server's lines for the request carry the same id.
     id: []const u8 = "",
-    /// POST /v1/requests/{id}/cancel's ask for the client's request (cancel_ids.zig); a server-made request has none.
+    /// POST /v1/requests/{id}/cancel's ask for client's request (cancel_ids.zig); a server-made request has none.
     cancel: ?*const std.atomic.Value(bool) = null,
     /// ``logprobs: true`` with this many ``top_logprobs``; null: not asked.
     logprobs: ?u8 = null,
     /// ``/v1/completions``' ``prompt_logprobs``: rows for the prompt with this many alternatives; null: not asked.
     prompt_logprobs: ?u8 = null,
-    /// The prompt cache's salt (cache_salt.zig): a hash, 0 for none; states kept under one salt serve only that salt.
+    /// prompt cache's salt (cache_salt.zig): a hash, 0 for none; states kept under one salt serve only that salt.
     cache_salt: u64 = 0,
     /// ``keep_seconds`` under --confidential-keep-seconds: seconds this request's kept states live; 0: no keep.
     keep_seconds: u32 = 0,
     /// ``echo: true`` on ``/v1/completions``: the reply's text and legacy logprobs start with the prompt's own.
     echo: bool = false,
-    /// ``echo`` with ``max_tokens: 0``: the engine draws one token the reply drops, so the reply is the prompt alone.
+    /// `echo` with `max_tokens: 0`: the engine draws one token the reply drops, so the reply is the prompt alone.
     prompt_only: bool = false,
-    /// ``kept_probs``: each logprob entry also gives the sampler's kept set and its probabilities (kept_probs.zig).
+    /// `kept_probs`: each logprob entry also gives the sampler's kept set and its probabilities (kept_probs.zig).
     kept_probs: bool = false,
     /// The reply's end tokens when they are not only the model's: a FIM reply also ends at its FIM end tokens.
     eos: ?[]const u32 = null,
-    /// The client's own name for the grammar field (text.format, output_config.format); null on chat and completions.
+    /// client's own name for the grammar field (text.format, output_config.format); null on chat and completions.
     format: ?[]const u8 = null,
     /// Route-specific encoded image byte override (OCR); null uses the server's configured vision limits.
     image_bytes: ?images.ByteLimits = null,
@@ -80,7 +80,7 @@ pub const Input = struct {
     fill_room: bool = false,
     /// ``"execution_witness": true``: the reply binds the witness, its prompt, resolved request and tokens.
     execution_witness: bool = false,
-    /// The reply continues the final assistant message (continue_final_message, or a Messages prefill): prefill.zig.
+    /// reply continues the final assistant message (continue_final_message, or a Messages prefill): prefill.zig.
     prefill: bool = false,
 
     /// The prompt rows the engine computes: ``prompt_logprobs``' alternatives, or echo's ``logprobs`` when more.
@@ -98,7 +98,7 @@ pub const Sink = struct {
     /// Called only after admission, with cancellation and mailbox draining already guarded.
     begin: ?*const fn (ctx: *anyopaque, prompt_len: usize) error{Closed}!void = null,
     tokens: ?*const fn (ctx: *anyopaque, offset: usize, ids: []const u32) error{Closed}!void = null,
-    /// A prompt's progress, for ``return_progress`` requests; null: the stream shows none, and the engine sends none.
+    /// A prompt's progress, for `return_progress` requests; null: the stream shows none, and engine sends none.
     progress: ?*const fn (ctx: *anyopaque, p: api.Progress) error{Closed}!void = null,
 };
 
@@ -138,7 +138,7 @@ pub const Reply = struct {
     decode_tps: f64 = 0,
     /// ``choices[0].prompt_logprobs`` (vLLM's form) for a request that asked; null otherwise.
     prompt_logprobs: ?Value = null,
-    /// The engine's prompt rows, one a prompt token after the first, for a request that asked (completion_echo.zig).
+    /// The engine's prompt rows, one a prompt token after first, for a request that asked (completion_echo.zig).
     prompt_rows: ?[]const api.LogprobRow = null,
     loop_stop: ?u32 = null, // the loop period when --loop-guard-stop ended the reply in its reasoning
     reasoning_recovered: bool = false, // ended at its end token in an unclosed think block: content repeats it
@@ -516,7 +516,10 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
         error.InvalidSpans => refusals.count(srv, .invalid_request, cx.fail(.request, "the prompt span layout is invalid", .{})),
         error.InvalidRequest => refusals.count(srv, .invalid_request, if (request.handoff != null) cx.fail(.request, "kv_transfer_params.mcdma_handoff: refused (the server exports states only with --mcdma-produce, for text prompts of 2 tokens or more)", .{}) else cx.fail(.request, "the request does not match the loaded model", .{})),
         error.Stale => refusals.failure(srv, .engine_stale, cx.fail(.server, "{s}", .{api.stale_message})),
-        error.MemoryPressure => refusals.count(srv, .memory_pressure, cx.wait(wait.memory_pressure, "{s}", .{api.pressure_message})),
+        error.MemoryPressure => blk: {
+            if (srv.info.governorBudget() > 0) cx.retry_after_s = 1;
+            break :blk refusals.count(srv, .memory_pressure, cx.wait(wait.memory_pressure, "{s}", .{api.pressure_message}));
+        },
     };
     srv.release(preparing, null); // a background request waits only while a foreground one prepares
     preparing = false;

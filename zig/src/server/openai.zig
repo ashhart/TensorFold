@@ -46,7 +46,6 @@ pub const Out = struct {
         progress: ?*const fn (ctx: *anyopaque, p: @import("engine_api").Progress) error{Closed}!void = null,
     };
 };
-
 /// POST /v1/chat/completions or /v1/completions, read from the client and answered to it.
 pub fn post(srv: *Server, conn: *Conn, a: Allocator, is_chat: bool) void {
     const startup_at = @import("core").startup_receipt.offset();
@@ -72,10 +71,11 @@ pub fn errorBody(a: Allocator, cx: *const Cx, param: ?[]const u8) Allocator.Erro
     if (cx.kind == .context_length) try o.put(a, "param", if (param) |p| .{ .string = p } else .null);
     const code: ?[]const u8 = cx.code orelse if (cx.kind == .context_length) "context_length_exceeded" else null;
     if (code) |c| try o.put(a, "code", .{ .string = c });
+    if (cx.retry_after_s) |seconds| try o.put(a, "retry_after", try json.intValue(a, seconds));
     return .{ .object = o };
 }
 
-/// The status a refused run sends (`Run.fail`, serve --check-request): the request's own, or 500 for a server kind.
+/// The status a refused run sends (`Run.fail`, serve --check-request): request's own, or 500 for a server kind.
 pub fn failStatus(cx: *const Cx) u16 {
     return if (cx.kind != .other and cx.kind != .server) cx.status() else 500;
 }
@@ -204,7 +204,7 @@ pub fn run(srv: *Server, a: Allocator, out: Out, gone: Gone, is_chat: bool, raw:
     runNamed(srv, a, out, gone, is_chat, raw, null, true, false, true);
 }
 
-/// ``run`` for a route whose client named the grammar field (Responses' text.format, Messages' output_config.format).
+/// `run` for a route whose client named grammar field (Responses' text.format, Messages' output_config.format).
 pub fn runNamed(srv: *Server, a: Allocator, out: Out, gone: Gone, is_chat: bool, raw: Value, format: ?[]const u8, client_thinking: bool, skip_request_log: bool, openai_route: bool) void {
     const field: []const u8 = if (is_chat) "messages" else "prompt";
     const id = ids.make(a, if (is_chat) "chatcmpl-" else "cmpl-", 32) catch return;
@@ -354,7 +354,7 @@ pub const Run = struct {
         }
     }
 
-    /// A context refusal before headers: HTTP 400 on OpenAI routes, else streamed (TF_CONTEXT_LENGTH_HTTP overrides).
+    /// Context refusal before headers: HTTP 400 on OpenAI, else streamed (TF_CONTEXT_LENGTH_HTTP overrides).
     fn contextRefusal(r: *Run, cx: *Cx, tools: bool, field: []const u8) void {
         if (!errors.contextStreamed(r.plan.context_http and r.turn == null)) return r.unsent(cx, error.Refused, field);
         const a = r.a;
@@ -440,7 +440,7 @@ pub const Run = struct {
             s.pending.clearRetainingCapacity();
         }
 
-        /// A prompt's progress (``return_progress``) as a chunk with no choices, which a client reading choices skips.
+        /// prompt's progress (`return_progress`) as a chunk with no choices, which a client reading choices skips.
         fn progress(ctx: *anyopaque, p: @import("engine_api").Progress) error{Closed}!void {
             const s: *StreamSink = @ptrCast(@alignCast(ctx));
             if (!s.opened) return; // nothing goes before the stream's head

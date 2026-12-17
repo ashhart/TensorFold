@@ -80,6 +80,7 @@ pub fn grow(h: *LaneHost, job: *Job, prompt_len: usize) bool {
     const bytes = l.cost(l.ctx, std.math.cast(u32, prompt_len) orelse return false, job.request.max_tokens);
     h.lock();
     defer h.unlock();
+    if (!@import("lane_host_mem_governor.zig").growing(h, job, bytes)) return false;
     h.kv.?.grow(&job.lease, bytes) catch return false;
     return true;
 }

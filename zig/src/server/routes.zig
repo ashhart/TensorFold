@@ -119,6 +119,13 @@ fn consumeBody(conn: *Conn, a: Allocator) bool {
 /// Python's ``json.dumps(payload)`` sent as a JSON reply.
 pub fn sendValue(conn: *Conn, a: Allocator, code: u16, payload: json.Value) void {
     const body = json.stringify(a, payload, .{}) catch return;
+    if (code == 503) if (payload.get("error")) |err| if (err.get("retry_after")) |retry| {
+        if (retry.int64()) |seconds| if (seconds > 0) {
+            var text: [24]u8 = undefined;
+            const value = std.fmt.bufPrint(&text, "{d}", .{seconds}) catch return;
+            return conn.sendJsonWith(code, body, &.{.{ "Retry-After", value }});
+        };
+    };
     conn.sendJson(code, body);
 }
 

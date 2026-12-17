@@ -32,6 +32,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     b.step("test-stream-context-http-host", "A chat or completion stream over the window: HTTP 400 before its head").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "context http:", "--check-request refuses a 5-image", "context gate: pre-prepare" } })).step);
     // the server tests compile the real server's module, build_options included, so a route's release analyzes too
     server_tests.addOptions("build_options", build_options);
+    b.step("test-mem-governor-http-host", "Governor admission reaches real whole/stream HTTP 503 with Retry-After").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"wait reasons HTTP: memory governor"} })).step);
     const lifecycle_tests = b.createModule(.{
         .root_source_file = b.path("zig/src/server/root.zig"),
         .target = host,
@@ -275,7 +276,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     }
     step.dependOn(&json_test.step);
     server_step.dependOn(&json_test.step);
-    // the server goldens and Cortheon's fuzz step here when the target is not macOS, whose Metal build defines them
+    // server goldens and Cortheon's fuzz step here when the target is not macOS, whose Metal build defines them
     if (server_steps) {
         golden_build.step(b, host, server_tests, native_modules.api, mods.tokenizer, template, native_modules.engines);
         @import("cortheon_fuzz.zig").add(b, host, native_modules.api, mods.tokenizer, template, mods.core, build_options);
