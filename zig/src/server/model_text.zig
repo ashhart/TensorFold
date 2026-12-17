@@ -169,6 +169,8 @@ pub const Text = struct {
     positional_without_tools: bool = false,
     /// As positional_without_tools, for a request offering tools: a --chat-template may render the two differently.
     positional_with_tools: bool = false,
+    /// ``token_bytes`` gives every id its own exact bytes, whatever its neighbours: a token-local decoder.
+    exact_token_bytes: bool = false,
     ctx: *anyopaque,
     vtable: *const VTable,
 

@@ -536,3 +536,10 @@ test {
     _ = @import("clamp_max_tokens_test.zig");
     _ = @import("sleep_wake_wiring_test.zig");
 }
+
+test {
+    _ = @import("stream_tool_endpoint_test.zig");
+    _ = @import("stream_tool_wire_test.zig");
+    _ = @import("stream_tool_order_test.zig");
+    _ = @import("stream_tool_capability_test.zig");
+}
