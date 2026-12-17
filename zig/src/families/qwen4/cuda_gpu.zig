@@ -275,30 +275,7 @@ pub fn Gpu(comptime C: type) type {
         }
         /// Regroup each matrix on its first wide pass.
         fn regroupedFor(g: *Self, w: *const Model.Matrix, p: core.weight_only.Params) !?*const C.DeviceBuffer {
-            const k = &g.projection.?;
-            if (@as(usize, @intCast(p.rows)) <= @import("native_admission.zig").serving_window or !k.hasWide4()) return null;
-            const key: usize = @intCast(w.weight.ptr);
-            if (g.regrouped.getPtr(key)) |copy| return copy;
-            const a = g.regrouped_a orelse return null;
-            if (g.regrouped_full or !k.takesWide(p, raw(Projection.View, &w.weight))) return null;
-            const bytes = core.weight_only.regroupedBytes(p) orelse return null;
-            if (bytes > g.projection_memory.cache - g.regrouped_bytes) return null;
-            g.regrouped.ensureUnusedCapacity(a, 1) catch {
-                g.regrouped_full = true;
-                return null;
-            };
-            const copy = C.DeviceBuffer.alloc(g.backend.driver, bytes) catch {
-                g.regrouped_full = true;
-                return null;
-            };
-            errdefer g.backend.release(copy);
-            if (!try k.encodeRegroup(g.backend.stream, p, raw(Projection.View, &w.weight), raw(Projection.View, &copy))) {
-                g.backend.release(copy);
-                return null;
-            }
-            g.regrouped.putAssumeCapacity(key, copy);
-            g.regrouped_bytes += bytes;
-            return g.regrouped.getPtr(key);
+            return @import("cuda_projection_memory.zig").regroupedFor(C, Projection.View, g, &w.weight, p);
         }
         pub fn project(g: *Self, w: Model.Matrix, x: Tensor, y: Tensor) !void {
             var p = w.params;
