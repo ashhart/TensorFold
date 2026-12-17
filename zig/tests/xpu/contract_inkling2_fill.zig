@@ -153,16 +153,17 @@ pub const Data = struct {
             // raw, pre-sigmoid
             for (d.gate[rh * D ..][0..D]) |*o| o.* = ref.bits(if (stress) 32 else rng.floatNorm(f64) * 2);
         }
-        if (fill == .nonfinite) d.plantNonfinite(ring, geo.heads);
+        if (fill == .nonfinite) d.plantNonfinite(ring, geo.heads, geo.kv);
     }
 
     /// No infinity in the cache: NaN q and key, +inf sink, gate infinities, a non-finite value row as prep leaves it.
-    fn plantNonfinite(d: *Data, ring: usize, hn: usize) void {
+    fn plantNonfinite(d: *Data, ring: usize, hn: usize, kvn: usize) void {
+        // the heads below are Mini's; on Mini-tiny's 4 query and 2 KV heads each folds onto one it has
         const nan = c.toBf16(std.math.nan(f32));
         const inf = c.toBf16(std.math.inf(f32));
         if (d.pos.len > 3) {
-            d.sink[3 * hn + 4] = nan;
-            d.gate[(3 * hn + 5) * D + 7] = nan;
+            d.sink[3 * hn + 4 % hn] = nan;
+            d.gate[(3 * hn + 5 % hn) * D + 7] = nan;
         }
         const rows = d.pos.len;
         const p0 = d.pos[0];
@@ -171,19 +172,19 @@ pub const Data = struct {
                 return (kvh * r + slot) * D;
             }
         }.f;
-        d.q[(0 * hn + 1) * D + 5] = nan;
-        if (rows > 1) d.sink[1 * hn + 2] = inf;
+        d.q[(0 * hn + 1 % hn) * D + 5] = nan;
+        if (rows > 1) d.sink[1 * hn + 2 % hn] = inf;
         if (rows > 2) {
-            d.gate[(2 * hn + 3) * D + 0] = inf;
-            d.gate[(2 * hn + 3) * D + 1] = inf | 0x8000;
+            d.gate[(2 * hn + 3 % hn) * D + 0] = inf;
+            d.gate[(2 * hn + 3 % hn) * D + 1] = inf | 0x8000;
         }
-        const key = d.kc[at(2, p0 % ring, ring)..][0..D];
+        const key = d.kc[at(2 % kvn, p0 % ring, ring)..][0..D];
         @memset(key, 0);
         key[7] = nan; // an infinite key head: its infinite value times a zero clip factor
         for ([_]usize{ p0 % ring, (p0 + ring - 1) % ring }, 0..) |slot, i| {
             if (i == 1 and p0 == 0) break;
-            @memset(d.kc[at(1, slot, ring)..][0..D], nan); // a non-finite value row makes its key NaN
-            @memset(d.vc[at(1, slot, ring)..][0..D], 0); // and is stored as zeros
+            @memset(d.kc[at(1 % kvn, slot, ring)..][0..D], nan); // a non-finite value row makes its key NaN
+            @memset(d.vc[at(1 % kvn, slot, ring)..][0..D], 0); // and is stored as zeros
         }
     }
 };
