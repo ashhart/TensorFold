@@ -243,8 +243,8 @@ pub const Drafter = struct {
         errdefer d.contexts.deinit(gpa);
         try d.reserve(1);
         errdefer for (&d.lanes) |*lane| if (lane.*) |*l| l.deinit();
-        try d.warm();
-        try d.priceLone();
+        try @import("cuda_pack.zig").callPaused(Drafter.warm, .{d});
+        try @import("cuda_pack.zig").callPaused(Drafter.priceLone, .{d});
         std.log.info("inkling2 CUDA DFlash2: loaded {s} (layers={d}, block={d}, top_k={d}, block_ms={d:.2})", .{ dir, c.layers, c.block, c.top_k, d.step_ms * @as(f64, @floatFromInt(c.block - 1)) });
         return d;
     }
@@ -270,7 +270,7 @@ pub const Drafter = struct {
             d.lanes[i] = try Lane.init(d.target.d, d.s, d.config.layers);
             d.reserved += 1;
         }
-        if (streams >= 2 and d.n_shared == 0) try d.price(streams);
+        if (streams >= 2 and d.n_shared == 0) try @import("cuda_pack.zig").callPaused(Drafter.price, .{ d, streams });
     }
 
     /// Shared rounds' prices once the target holds `streams` slots: its verify forwards and one held block.
