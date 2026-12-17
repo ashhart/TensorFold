@@ -7,6 +7,30 @@ const Model = model.Model;
 const weights = @import("weights.zig");
 const init = @import("work_rows.zig").init;
 
+test "work rows: TFQ v6 A8 reserves X ahead exactly for batch_a8 at every release chunk size" {
+    var problem: config.Problem = .{};
+    const c = try config.parse(std.testing.allocator, @import("config_edit.zig").release_json, &problem);
+    const m = c.moe;
+    const l: cuda.tfq6.MoeLayer = .{
+        .words = 0,
+        .scales = 0,
+        .su_sv = 0,
+        .metas = 0,
+        .dims = m.latent,
+        .inter = m.inter,
+        .experts = m.experts,
+        .prefers_a8 = true,
+    };
+    const fp32 = @import("forward.zig").routed_act_fp32;
+    try std.testing.expect(@max(l.dims, l.inter) <= cuda.tfq6.moe_rt.xq_max_width);
+    for (1..model.prompt_rows + 1) |take| {
+        const act_bytes = take * m.topk * m.inter * (if (fp32) @as(usize, 4) else 2);
+        const kind = cuda.tfq6.moe_rt.planMoeDispatch(l, take, m.topk, act_bytes, fp32, true).kind;
+        errdefer std.debug.print("take={d}, act_fp32={}, dispatch={s}\n", .{ take, fp32, @tagName(kind) });
+        try std.testing.expectEqual(!fp32, kind == .batch_a8);
+    }
+}
+
 // Record the length as a device address. The host test only inspects the allocation requests.
 const Sizes = struct {
     fn alloc(p: *cuda.abi.DevicePtr, len: usize) callconv(.c) cuda.abi.Result {
