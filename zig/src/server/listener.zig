@@ -99,6 +99,16 @@ pub const Listener = struct {
         return .{ .fd = fd, .inherited = true, .parent = parentPid() };
     }
 
+    /// Clears FD_CLOEXEC on an inherited socket, right before the exec whose replacement serves it by number.
+    pub fn keepAcrossExec(l: Listener) void {
+        if (!l.inherited) return;
+        if (comptime platform.windows) return;
+        const c = platform.c;
+        const flags = c.fcntl(l.fd, c.F.GETFD);
+        if (flags < 0) return;
+        _ = c.fcntl(l.fd, c.F.SETFD, flags & ~@as(c_int, c.FD_CLOEXEC));
+    }
+
     /// Whether the process that passed an inherited socket lives: its exit reparents this one, so getppid changes.
     pub fn parentAlive(l: Listener) bool {
         return parentPid() == l.parent;
