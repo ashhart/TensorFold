@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add 3-tier adaptive residency, Engram SSD, auto-HW probe, and hetero cluster planner (Slice 01) (#10028)
+
 - core: add SiOQ v0.9 indexed L0 container reader (#8404). Thanks to @Haki0x.
 
 - Qwen4 Metal: add exact safetensors routed-MoE dispatch tile planner and FP64 verification oracle (Refs #7695).
