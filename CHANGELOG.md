@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add 0-ULP certified proxy lm_head screener with outward-rounded Cauchy-Schwarz bounds (#10102)
+
 - core: add PCIe TP preflight doctor, occupied VRAM cap planner, and bounded autotune scratch arena (#10101)
 
 - core: add SPF prefill scheduler, runtime concurrency cap, and committed-work preemption (#10097)
@@ -19,6 +21,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - core: add tool-call boilerplate prewarm planner and bounded loop guard (#10056)
 
 - metal: add FP32-metadata GGUF row projection for group sizes 16 and 32 (#9950). Thanks to @Haki0x.
+
+
 
 
 
