@@ -221,3 +221,120 @@ test "flashnext message starts: malformed starts and cache off plan no state and
     const again = try off.beginUser(a, prompt, 5000, 0, 0, &.{}, &.{}, null, &.{});
     try t.expectEqual(@as(u32, 0), again.from);
 }
+
+test "flashnext message starts: environment counts preserve defaults and stay within their own family" {
+    const sys = @import("sys");
+    const names = [_][:0]const u8{ "TF_FLASHNEXT_MESSAGE_STARTS", "TF_PROMPT_MESSAGE_STARTS_HEAD" };
+    var previous: [names.len]?[:0]u8 = @splat(null);
+    for (names, &previous) |name, *old| if (sys.getenv(name)) |v| {
+        old.* = try t.allocator.dupeSentinel(u8, v, 0);
+    };
+    defer for (names, previous) |name, old| if (old) |v| {
+        _ = sys.env.setenv(name, v, 1);
+        t.allocator.free(v);
+    } else {
+        _ = sys.env.unsetenv(name);
+    };
+    for ([_]?[:0]const u8{ null, "", "0", "1", "2", "8", "255", "256", "18446744073709551616", "bad" }) |raw| {
+        for (names) |name| try t.expectEqual(@as(c_int, 0), if (raw) |v| sys.env.setenv(name, v, 1) else sys.env.unsetenv(name));
+        const n = if (raw) |v| std.fmt.parseInt(u8, v, 10) catch null else null;
+        try t.expectEqual(n orelse 4, rules().message_starts);
+        try t.expectEqual(n orelse 4, snaps.cacheRules(flash.native).message_starts);
+        try t.expectEqual(n orelse 4, @import("snap_rules.zig").cacheRules(flash.native).message_starts);
+        const Other = struct {
+            pub const model_type = "fixture";
+            pub const snap_message_starts: u8 = 7;
+        };
+        try t.expectEqual(@as(u8, 7), snaps.passRules(Other, 4096).message_starts);
+        try t.expectEqual(@as(u8, 7), @import("snap_rules.zig").cacheRules(Other).message_starts);
+        var f: Fake = .{ .gpa = t.allocator };
+        var s = pc.Store.init(t.allocator, f.snapshots(), rules(), 1 << 30);
+        defer s.deinit();
+        try t.expectEqual(n orelse 0, s.rules.head_message_starts);
+        try t.expectEqual(n orelse 4, s.rules.message_starts);
+    }
+}
+
+const SharedFake = struct {
+    pool: @import("core").kv_pool.Pool,
+    prompts: ?@import("core").kv_prompts.Prompts = null,
+
+    pub const model_type = flash.native.model_type;
+    pub const snap_message_starts = flash.native.snap_message_starts;
+    pub fn share_pool(ptr: *anyopaque) ?*@import("core").kv_pool.Pool {
+        return &of(ptr).pool;
+    }
+    pub fn share_attach(ptr: *anyopaque, prompts: ?@import("core").kv_prompts.Prompts) void {
+        of(ptr).prompts = prompts;
+    }
+    pub fn snap_bytes(_: *anyopaque, _: u32) u64 {
+        return 1;
+    }
+    pub fn snap_save(ptr: *anyopaque, _: ?*anyopaque, _: u32) anyerror!pc.Saved {
+        return ptr;
+    }
+    pub fn snap_restore(_: *anyopaque, _: ?*anyopaque, _: pc.Saved) anyerror!void {}
+    pub fn snap_drop(_: *anyopaque, _: pc.Saved) void {}
+    fn of(ptr: *anyopaque) *SharedFake {
+        return @ptrCast(@alignCast(ptr));
+    }
+};
+
+test "flashnext message starts: total override reaches copied and shared-page stores" {
+    const sys = @import("sys");
+    const hooks = @import("core").kv_prompts;
+    const names = [_][:0]const u8{ "TF_FLASHNEXT_MESSAGE_STARTS", "TF_PROMPT_MESSAGE_STARTS_HEAD" };
+    var previous: [names.len]?[:0]u8 = @splat(null);
+    for (names, &previous) |name, *old| if (sys.getenv(name)) |v| {
+        old.* = try t.allocator.dupeSentinel(u8, v, 0);
+    };
+    defer for (names, previous) |name, old| if (old) |v| {
+        _ = sys.env.setenv(name, v, 1);
+        t.allocator.free(v);
+    } else {
+        _ = sys.env.unsetenv(name);
+    };
+    const messages = [_]u32{ 512, 1024, 1536, 2048, 2560, 3072, 3584, 4096 };
+    const cases = [_]struct { raw: ?[:0]const u8, total: u8, tail: []const u32, mixed: []const u32 }{
+        .{ .raw = null, .total = 4, .tail = &.{ 2560, 3072, 3584, 4096 }, .mixed = &.{ 512, 1024, 3584, 4096 } },
+        .{ .raw = "", .total = 4, .tail = &.{ 2560, 3072, 3584, 4096 }, .mixed = &.{ 512, 1024, 3584, 4096 } },
+        .{ .raw = "0", .total = 0, .tail = &.{}, .mixed = &.{} },
+        .{ .raw = "1", .total = 1, .tail = &.{4096}, .mixed = &.{512} },
+        .{ .raw = "2", .total = 2, .tail = &.{ 3584, 4096 }, .mixed = &.{ 512, 1024 } },
+        .{ .raw = "8", .total = 8, .tail = &messages, .mixed = &messages },
+        .{ .raw = "255", .total = 255, .tail = &messages, .mixed = &messages },
+    };
+    for (cases) |c| for ([_]?[:0]const u8{ null, "2", "255" }) |head_raw| {
+        try t.expectEqual(@as(c_int, 0), if (c.raw) |v| sys.env.setenv(names[0], v, 1) else sys.env.unsetenv(names[0]));
+        try t.expectEqual(@as(c_int, 0), if (head_raw) |v| sys.env.setenv(names[1], v, 1) else sys.env.unsetenv(names[1]));
+        const head = if (head_raw) |v| try std.fmt.parseInt(u8, v, 10) else 0;
+        const want = if (head == 0) c.tail else if (head == 2) c.mixed else messages[0..@min(c.total, messages.len)];
+        var arena: std.heap.ArenaAllocator = .init(t.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const prompt = try tokens(a, 6144, 13);
+        var f: Fake = .{ .gpa = t.allocator };
+        var copied = pc.Store.init(t.allocator, f.snapshots(), snaps.storeRules(flash.native, 1, 4096), 1 << 30);
+        defer copied.deinit();
+        copied.message_starts = &messages;
+        const cp = try copied.beginUser(a, prompt, 5120, 0, 0, &.{}, &.{}, null, &.{});
+        try t.expectEqual(c.total, copied.rules.message_starts);
+        try t.expectEqual(head, copied.rules.head_message_starts);
+        try t.expectEqualSlices(u32, want, try startsOf(a, cp.marks, &messages));
+        var shared: SharedFake = .{ .pool = try @import("core").kv_pool.Pool.init(t.allocator, 64, 1) };
+        defer shared.pool.deinit();
+        const adapter = (try @import("cuda_prompt_pages.zig").Adapter.open(SharedFake, t.allocator, &shared, 128, 16)).?;
+        defer adapter.close();
+        try t.expectEqual(c.total, adapter.store.rules.message_starts);
+        try t.expectEqual(head, adapter.store.rules.head_message_starts);
+        var q: hooks.Query = .of(prompt);
+        q.message_starts = &messages;
+        var owner: u8 = 0;
+        var adopt: std.ArrayList(u32) = .empty;
+        defer adopt.deinit(t.allocator);
+        const sp = try shared.prompts.?.begin(q, 5120, &.{}, &owner, &adopt);
+        defer shared.prompts.?.free(sp.marks);
+        try t.expectEqualSlices(u32, want, try startsOf(a, sp.marks, &messages));
+        try t.expectEqual(@as(usize, 0), adopt.items.len);
+    };
+}

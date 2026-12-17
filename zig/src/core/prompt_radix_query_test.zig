@@ -392,3 +392,27 @@ test "a shared cut planned in one namespace never flags another namespace's stat
     try testing.expect(s.keep(ns2, 8, null, &mine, &path).held);
     try testing.expect(!s.find(ns2).?.entry().shared); // namespace 2's state is its own conversation's
 }
+
+test "head message starts: paged stores read the shared opt-in and keep early and latest page boundaries" {
+    const sys = @import("sys");
+    const name = "TF_PROMPT_MESSAGE_STARTS_HEAD";
+    const old = if (sys.getenv(name)) |v| try testing.allocator.dupeSentinel(u8, v, 0) else null;
+    defer if (old) |v| {
+        _ = sys.env.setenv(name, v, 1);
+        testing.allocator.free(v);
+    } else {
+        _ = sys.env.unsetenv(name);
+    };
+    try testing.expectEqual(@as(c_int, 0), sys.env.setenv(name, "2", 1));
+    var f: Fake = .{};
+    const rules: radix.Rules = .{ .page = 4, .min_gap = 1, .min_prompt = 0, .message_starts = 4 };
+    var s = try radix.Store.init(testing.allocator, f.family(), f.pages(), rules);
+    defer s.deinit();
+    try testing.expectEqual(@as(u8, 2), s.rules.head_message_starts);
+    const prompt = seq(40);
+    var q: radix.Query = .of(&prompt);
+    q.message_starts = &.{ 10, 14, 18, 22, 26, 30 };
+    const marks = try s.marks(testing.allocator, q, 0, 38, &.{}, &.{});
+    defer testing.allocator.free(marks);
+    try testing.expectEqualSlices(u32, &.{ 8, 12, 24, 28, 36 }, marks);
+}
