@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext(cuda): batch TP=2 MTP rollbacks and coalesce multi-row sharded lm_head gather (Refs #7090) (#9941)
+
 - deepseek_v41: add GPU split Gumbel-Max proposal path with host-authoritative exact sampling (#9937; carries #9805). Thanks to @micachi.
 
 - tools(perf_receipt): redirect child server output to temp log with bounded tail and startup cleanup to prevent pipe deadlocks (Refs #7489) (#9956)
