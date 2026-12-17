@@ -29,8 +29,11 @@ test "model_ref classifies local directory paths including relative, absolute, t
     defer arena.deinit();
     const a = arena.allocator();
 
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home_dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
     var env: std.process.Environ.Map = .init(a);
-    try env.put("HOME", "/var/tmp/tf-home");
+    try env.put("HOME", home_dir);
 
     const rel = try model_ref.resolve(a, "./weights/demo", .{ .env = &env });
     try std.testing.expectEqual(model_ref.SourceKind.local_dir, rel.resolved.kind);
@@ -44,10 +47,9 @@ test "model_ref classifies local directory paths including relative, absolute, t
 
     const tilde = try model_ref.resolve(a, "~/models/my-ckpt", .{ .env = &env });
     try std.testing.expectEqual(model_ref.SourceKind.local_dir, tilde.resolved.kind);
-    try std.testing.expectEqualStrings("/var/tmp/tf-home/models/my-ckpt", tilde.resolved.target);
+    const expected_tilde = try std.fs.path.join(a, &.{ home_dir, "models/my-ckpt" });
+    try std.testing.expectEqualStrings(expected_tilde, tilde.resolved.target);
 
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
     try tmp.dir.createDirPath(std.testing.io, "local-ckpt");
     const disk_path = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/local-ckpt", .{tmp.sub_path});
     const on_disk = try model_ref.resolve(a, disk_path, .{ .io = std.testing.io });
