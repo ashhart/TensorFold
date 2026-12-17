@@ -6,6 +6,8 @@ pub const pack = @import("xpu_experts_pack.zig");
 pub const max_rows = 8;
 /// Most picks (rows x top-k) ink2_grp_rows lists: one work-group of 64, an item a pick.
 pub const max_picks = 64;
+/// Most picks of one row ink2_grp lists: one work-group of 16, an item a pick.
+pub const max_topk = 16;
 /// The words of the group list (experts.cl GRP_N, GRP_MAP)
 pub const group_words = 129 + max_picks;
 /// The softcaps of the activation (experts_common.h): the kernels carry them as literals.
@@ -24,7 +26,7 @@ pub const Geometry = struct {
     /// A matrix's input width is a multiple of 128 (4 tiles a step, two steps in flight
     pub fn check(g: Geometry) error{Inkling2Geometry}!void {
         if (g.hidden == 0 or g.inter == 0 or g.hidden % 128 != 0 or g.inter % 128 != 0) return error.Inkling2Geometry;
-        if (g.topk == 0 or g.topk > g.experts or g.topk > max_picks) return error.Inkling2Geometry;
+        if (g.topk == 0 or g.topk > g.experts or g.topk > max_topk) return error.Inkling2Geometry;
     }
 
     /// Stored rows of w13 an expert (gate and up interleaved) and of w2.
