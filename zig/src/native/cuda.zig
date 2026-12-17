@@ -200,7 +200,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = F.ranks_refusal; // a family that serves only at its own --tp, and no other family took this one
         return null;
     };
-    problem.* = try std.fmt.allocPrint(a, "the native CUDA engine has no backend for {s} checkpoints yet", .{o.model_type});
+    if (std.mem.eql(u8, o.model_type, "minicpm5_moe")) problem.* = try @import("no_backend.zig").refusal(a, io, o.model_type, o.dir) else problem.* = try std.fmt.allocPrint(a, "the native CUDA engine has no backend for {s} checkpoints yet", .{o.model_type});
     return null;
 }
 fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: api.Open, problem: *[]const u8) !?api.Opened {

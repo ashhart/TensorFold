@@ -699,3 +699,9 @@ GLM-5.3 License, which users accept when they obtain them.
 [CohereLabs/cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) as published on
 2026-12-07, unchanged. Both model cards declare the Apache License 2.0; see [the license text](LICENSES/Apache-2.0.txt).
 TensorFold ships no weight file of either checkpoint.
+
+## MiniCPM5 MoE checkpoint fixtures
+
+`zig/src/families/minicpm5_moe/fixtures/config.json` and `model.safetensors.index.json` are the `config.json` and
+`model.safetensors.index.json` of `TensorFold/MiniCPM5-15B-A2.5B-TFQ-4.50`, unchanged (SHA-256 `01f8b06b0f6a...` and
+`63e70f1cd6b5...`). They record configuration and tensor names only. TensorFold ships no weight file of the checkpoint.
