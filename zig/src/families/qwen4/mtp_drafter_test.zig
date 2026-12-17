@@ -140,7 +140,7 @@ fn cachedReply(cut: u32, stepped: bool, absorb_rows: usize, early: bool) !void {
     const head = try M.load(a, e, &adapter, 3, absorb_rows, std.math.maxInt(u64), &p);
     defer head.deinitDrained();
     var wrap = try L.drafted.Drafted.init(a, adapter.backend(), head.drafter());
-    wrap.defer_prompt_tail = early;
+    if (early) wrap.defer_prompt_rows = e.o.window;
     defer wrap.deinit();
     var config = try L.Config.init(a, wrap.facts(adapter.facts()), 8, 7);
     defer config.deinit(a);
@@ -169,7 +169,7 @@ fn cachedReply(cut: u32, stepped: bool, absorb_rows: usize, early: bool) !void {
     try t.expect(cold.drafted > 0 and cold.accepted > 0);
     try t.expect(std.mem.indexOfScalar(u32, cold.emitted(), 9) != null);
     for (0..2) |_| {
-        var resumed = try L.Stream.init(a, .{ .id = "resumed", .prompt = &prompt, .max_new = 20, .reuse = .{ .saved = saved, .at = cut } });
+        var resumed = try L.Stream.init(a, .{ .id = "resumed", .prompt = &prompt, .max_new = 20, .reuse = .{ .saved = saved, .at = cut, .marks = if (cut == 7) &.{9} else &.{} } });
         defer resumed.deinit(a);
         if (stepped) {
             var first = true;
