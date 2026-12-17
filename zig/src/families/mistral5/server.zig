@@ -1,10 +1,4 @@
-//! OpenAI-compatible HTTP/1.1 inference server for Mistral 5 (NemoChonk) on NVIDIA GB10.
-//! Endpoints:
-//!   GET  /health
-//!   GET  /v1/models
-//!   POST /tokenize
-//!   POST /v1/completions          (stream: true/false)
-//!   POST /v1/chat/completions     (stream: true/false, [THINK] -> reasoning_content)
+//! OpenAI-compatible HTTP/1.1 inference server for Mistral 5 on CUDA.
 const std = @import("std");
 const engine_mod = @import("cuda_engine.zig");
 const chat_mod = @import("chat.zig");
@@ -23,22 +17,23 @@ pub fn main(init: std.process.Init) !void {
     defer args.deinit();
     _ = args.next();
 
-    const model_dir = args.next() orelse "/opt/nemochonk/models/NemoChonk-Nano-95B-A7B-Preview";
-    const cubin_path = args.next() orelse "/opt/tensorfold-dev/mistral5_ops.cubin";
+    const model_dir = args.next() orelse return error.MissingModelDir;
+    const cubin_path = args.next() orelse "mistral5_ops.cubin";
     const port: u16 = if (args.next()) |s| try std.fmt.parseInt(u16, s, 10) else 30000;
-    const max_seq: u32 = if (args.next()) |s| try std.fmt.parseInt(u32, s, 10) else 32768;
+    const max_seq: u32 = if (args.next()) |s| try std.fmt.parseInt(u32, s, 10) else 524288;
+    const num_slots: u32 = if (args.next()) |s| try std.fmt.parseInt(u32, s, 10) else 8;
 
     std.debug.print("Loading Tekken v15 tokenizer from {s}...\n", .{model_dir});
     var tk = try tekken.Tekken.load(io, a, model_dir);
     defer tk.deinit();
 
-    std.debug.print("Loading Mistral 5 CUDA engine (max_seq={d})...\n", .{max_seq});
+    std.debug.print("Loading Mistral 5 CUDA engine (max_seq={d}, slots={d}, FP8 KV)...\n", .{ max_seq, num_slots });
     const t0 = std.Io.Clock.awake.now(io);
-    var eng = try engine_mod.Engine.load(io, a, model_dir, cubin_path, max_seq);
+    var eng = try engine_mod.Engine.loadWithSlots(io, a, model_dir, cubin_path, max_seq, num_slots);
     defer eng.deinit();
     const t1 = std.Io.Clock.awake.now(io);
     const load_s = @as(f64, @floatFromInt(t1.nanoseconds - t0.nanoseconds)) / 1e9;
-    std.debug.print("Mistral 5 ready in {d:.2}s! Listening on 0.0.0.0:{d}\n", .{ load_s, port });
+    std.debug.print("Mistral 5 ready in {d:.2}s on port {d} (max_seq={d}, slots={d})\n", .{ load_s, port, max_seq, num_slots });
 
     const listen_fd = c.socket(posix.AF.INET, posix.SOCK.STREAM, 0);
     if (listen_fd < 0) return error.SocketFailed;
@@ -55,21 +50,71 @@ pub fn main(init: std.process.Init) !void {
     if (c.bind(listen_fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.in)) < 0) return error.BindFailed;
     if (c.listen(listen_fd, 64) < 0) return error.ListenFailed;
 
-    var rng = std.Random.DefaultPrng.init(0x5eed1234abcd5678);
-    var req_counter: u64 = 1;
+    var shared = try SharedState.init(a, io, &eng, &tk, num_slots);
+    defer shared.deinit();
 
+    var req_counter: u64 = 1;
     while (true) {
         const fd = c.accept(listen_fd, null, null);
         if (fd < 0) continue;
-        defer _ = c.close(fd);
         var nodelay: c_int = 1;
         _ = c.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.NODELAY, @ptrCast(&nodelay), @sizeOf(c_int));
 
-        handleConn(a, io, fd, &eng, &tk, &rng, req_counter) catch |err| {
-            std.debug.print("Request #{d} error: {s}\n", .{ req_counter, @errorName(err) });
-        };
+        const id = req_counter;
         req_counter += 1;
+        const th = std.Thread.spawn(.{}, workerEntry, .{ &shared, fd, id }) catch {
+            _ = c.close(fd);
+            continue;
+        };
+        th.detach();
     }
+}
+
+const SharedState = struct {
+    a: Allocator,
+    io: std.Io,
+    eng: *engine_mod.Engine,
+    tk: *const tekken.Tekken,
+    gpu_mu: std.Io.Mutex = .init,
+    slot_mu: std.Io.Mutex = .init,
+    slot_busy: []bool,
+
+    fn init(a: Allocator, io: std.Io, eng: *engine_mod.Engine, tk: *const tekken.Tekken, num_slots: u32) !SharedState {
+        const busy = try a.alloc(bool, num_slots);
+        @memset(busy, false);
+        return .{ .a = a, .io = io, .eng = eng, .tk = tk, .slot_busy = busy };
+    }
+
+    fn deinit(self: *SharedState) void {
+        self.a.free(self.slot_busy);
+    }
+
+    fn acquireSlot(self: *SharedState) ?usize {
+        self.slot_mu.lockUncancelable(self.io);
+        defer self.slot_mu.unlock(self.io);
+        for (self.slot_busy, 0..) |*b, i| {
+            if (!b.*) {
+                b.* = true;
+                return i;
+            }
+        }
+        return null;
+    }
+
+    fn releaseSlot(self: *SharedState, slot: usize) void {
+        self.slot_mu.lockUncancelable(self.io);
+        defer self.slot_mu.unlock(self.io);
+        self.slot_busy[slot] = false;
+    }
+};
+
+fn workerEntry(shared: *SharedState, fd: c_int, req_id: u64) void {
+    defer _ = c.close(fd);
+    _ = shared.eng.cuda.cuCtxSetCurrent(shared.eng.cuda.ctx);
+    var rng = std.Random.DefaultPrng.init(0x5eed1234abcd5678 ^ req_id);
+    handleConn(shared, fd, &rng, req_id) catch |err| {
+        std.debug.print("Request #{d} error: {s}\n", .{ req_id, @errorName(err) });
+    };
 }
 
 fn writeAll(fd: c_int, data: []const u8) !void {
@@ -156,14 +201,12 @@ fn appendJsonEscaped(a: Allocator, out: *std.ArrayList(u8), s: []const u8) !void
 }
 
 fn handleConn(
-    a: Allocator,
-    io: std.Io,
+    shared: *SharedState,
     fd: c_int,
-    eng: *engine_mod.Engine,
-    tk: *const tekken.Tekken,
     rng: *std.Random.DefaultPrng,
     req_id: u64,
 ) !void {
+    const a = shared.a;
     const raw = try readHttpRequest(a, fd);
     defer a.free(raw);
     if (raw.len == 0) return;
@@ -185,19 +228,19 @@ fn handleConn(
         const resp = try std.fmt.allocPrint(
             a,
             "{{\"object\":\"list\",\"data\":[{{\"id\":\"{s}\",\"object\":\"model\",\"owned_by\":\"mistralai\",\"max_model_len\":{d}}}]}}",
-            .{ MODEL_ID, eng.max_seq },
+            .{ MODEL_ID, shared.eng.max_seq },
         );
         defer a.free(resp);
         return sendJson(a, fd, "200 OK", resp);
     }
     if (std.mem.eql(u8, method, "POST") and std.mem.eql(u8, path, "/tokenize")) {
-        return handleTokenize(a, fd, tk, body);
+        return handleTokenize(a, fd, shared.tk, body);
     }
     if (std.mem.eql(u8, method, "POST") and std.mem.eql(u8, path, "/v1/completions")) {
-        return handleCompletions(a, io, fd, eng, tk, rng, req_id, body, false);
+        return handleCompletions(shared, fd, rng, req_id, body, false);
     }
     if (std.mem.eql(u8, method, "POST") and std.mem.eql(u8, path, "/v1/chat/completions")) {
-        return handleCompletions(a, io, fd, eng, tk, rng, req_id, body, true);
+        return handleCompletions(shared, fd, rng, req_id, body, true);
     }
     return sendJson(a, fd, "404 Not Found", "{\"error\":\"not found\"}");
 }
@@ -251,16 +294,22 @@ fn getJsonBool(o: std.json.ObjectMap, key: []const u8, default: bool) bool {
 }
 
 fn handleCompletions(
-    a: Allocator,
-    io: std.Io,
+    shared: *SharedState,
     fd: c_int,
-    eng: *engine_mod.Engine,
-    tk: *const tekken.Tekken,
     rng: *std.Random.DefaultPrng,
     req_id: u64,
     body: []const u8,
     is_chat: bool,
 ) !void {
+    const a = shared.a;
+    const io = shared.io;
+    const eng = shared.eng;
+    const tk = shared.tk;
+
+    const slot = shared.acquireSlot() orelse {
+        return sendJson(a, fd, "503 Service Unavailable", "{\"error\":\"all 8 slots busy, retry shortly\"}");
+    };
+    defer shared.releaseSlot(slot);
     const parsed = std.json.parseFromSlice(std.json.Value, a, body, .{}) catch {
         return sendJson(a, fd, "400 Bad Request", "{\"error\":\"invalid json\"}");
     };
@@ -315,14 +364,20 @@ fn handleCompletions(
         return sendJson(a, fd, "400 Bad Request", "{\"error\":\"prompt exceeds max_seq\"}");
     }
 
-    // Reset state and prefill
+    // Reset slot state and prefill (acquiring GPU lock per token so up to 8 slots interleave smoothly!)
     const t0 = std.Io.Clock.awake.now(io);
-    try eng.resetState();
+    {
+        shared.gpu_mu.lockUncancelable(io);
+        defer shared.gpu_mu.unlock(io);
+        try eng.resetSlot(slot);
+    }
     var pos: u32 = 0;
     var next_tok: u32 = 0;
     for (in_ids, 0..) |tid, i| {
         const is_last = (i + 1 == in_ids.len);
-        next_tok = try eng.forwardTokenSample(tid, pos, is_last, temperature, top_p, rng);
+        shared.gpu_mu.lockUncancelable(io);
+        defer shared.gpu_mu.unlock(io);
+        next_tok = try eng.forwardTokenSlot(slot, tid, pos, is_last, temperature, top_p, rng);
         pos += 1;
     }
 
@@ -393,7 +448,9 @@ fn handleCompletions(
         }
 
         if (step + 1 < max_tokens and pos < eng.max_seq) {
-            next_tok = try eng.forwardTokenSample(tok, pos, true, temperature, top_p, rng);
+            shared.gpu_mu.lockUncancelable(io);
+            defer shared.gpu_mu.unlock(io);
+            next_tok = try eng.forwardTokenSlot(slot, tok, pos, true, temperature, top_p, rng);
             pos += 1;
         }
     }

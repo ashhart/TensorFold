@@ -10,7 +10,7 @@ pub fn main(init: std.process.Init) !void {
     defer args.deinit();
     _ = args.next();
     const model_dir = args.next() orelse return error.MissingModelDir;
-    const cubin_path = args.next() orelse "/opt/tensorfold-dev/mistral5_ops.cubin";
+    const cubin_path = args.next() orelse "mistral5_ops.cubin";
     const max_new: usize = if (args.next()) |s| try std.fmt.parseInt(usize, s, 10) else 16;
 
     var tk = try tekken.Tekken.load(io, a, model_dir);

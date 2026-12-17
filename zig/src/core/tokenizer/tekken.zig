@@ -1,5 +1,4 @@
-//! Mistral Tekken (v15) BPE tokenizer: parses tekken.json (special_tokens + base64 vocab ranks),
-//! splits with the Tekken v15 regex by hand, and encodes/decodes matching mistral_common.
+//! Mistral Tekken v15 BPE tokenizer (tekken.json special_tokens, base64 vocab ranks, Tekken split rules).
 const std = @import("std");
 const unicode = @import("unicode.zig");
 const Allocator = std.mem.Allocator;
@@ -57,11 +56,7 @@ const Text = struct {
     }
 };
 
-/// Hand-coded Tekken v15 split pattern:
-/// [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+
-/// | [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*
-/// | \p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N})) | \p{N}{1,2}
-/// |  ?[^\s\p{L}\p{N}]+[\r\n/]* | \s*[\r\n]+ | \s+(?!\S) | \s+
+/// Returns end byte offset of the next Tekken v15 split piece starting at `i`.
 pub fn nextPiece(s: []const u8, i: usize) ?usize {
     const t = Text{ .s = s };
     if (i >= s.len) return null;

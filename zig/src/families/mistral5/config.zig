@@ -196,9 +196,7 @@ pub const Config = struct {
     }
 };
 
-/// Groups Mistral's flat hybrid_layer_pattern (e.g. "M-M-M*EMEM...") into checkpoint layers:
-/// Only a mixer ('M' or '*') immediately followed by Shortcut MoE ('E') fuses into one layer
-/// under the mixer's pattern index (`layers.{idx}.*`). Dense FFN ('-') stays a standalone layer.
+/// Groups Mistral's hybrid_layer_pattern into checkpoint layers (fusing mixer + Shortcut MoE).
 pub fn decodePattern(a: Allocator, pattern: []const u8) ![]LayerSpec {
     var out: std.ArrayList(LayerSpec) = .empty;
     errdefer out.deinit(a);

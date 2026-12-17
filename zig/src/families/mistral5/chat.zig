@@ -19,8 +19,7 @@ pub const Message = struct {
     content: []const u8,
 };
 
-/// Encodes OpenAI-format chat messages into Tekken v15 token IDs:
-///   <s> [SYSTEM_PROMPT] ... [/SYSTEM_PROMPT] [INST] user [/INST] assistant </s> [INST] user [/INST]
+/// Encodes OpenAI-format chat messages into Tekken v15 token IDs.
 pub fn formatMessages(a: Allocator, tk: *const tekken.Tekken, messages: []const Message) ![]u32 {
     var ids: std.ArrayList(u32) = .empty;
     errdefer ids.deinit(a);
