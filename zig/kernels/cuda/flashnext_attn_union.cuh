@@ -1,4 +1,4 @@
-// Multi-row (UQ=4) union sparse QSA prompt attention for G<=8 (256t, 2 CTAs/SM, 48,640 B dyn SMEM, 0 spills).
+// Multi-row (UQ=4) union sparse QSA prompt attention for G<=8 (256t, 48,640 B dyn SMEM).
 #pragma once
 
 namespace fn_attn_union {
