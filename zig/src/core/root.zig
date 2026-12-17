@@ -52,6 +52,8 @@ pub const direct_gather = @import("direct_gather.zig");
 pub const Checkpoint = checkpoint.Checkpoint;
 pub const checkpoint_host = checkpoint; // the name the engine module (tensorfold.zig) also gives it
 pub const draft_depth = @import("draft_depth.zig");
+/// SoloSpec adapter forge: training plan and the exactness receipt that gates publication.
+pub const solospec_forge = @import("solospec_forge/root.zig");
 pub const prompt_tail = @import("prompt_tail.zig");
 pub const CopyIndex = @import("copy_index.zig").CopyIndex;
 pub const recurrent_workspace = @import("recurrent_workspace.zig");
@@ -231,6 +233,7 @@ test {
     _ = direct_gather;
     _ = frame_rounds;
     _ = draft_depth;
+    _ = solospec_forge;
     _ = prompt_tail;
     _ = @import("copy_index.zig");
     _ = ids_json;
