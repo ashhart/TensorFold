@@ -1,4 +1,4 @@
-//! The indexer's top-512 of long rows on Metal: chunk bounds over the row, then one group a row over the candidates.
+//! Indexer top-512 of long rows on Metal: chunk bounds over the row, then one group a row over candidates.
 const std = @import("std");
 const mtl = @import("metal");
 const sources = @import("kernel_sources");
@@ -42,7 +42,7 @@ pub fn chunksOf(width: u32) u32 {
     return @intCast((@as(u64, width) + chunk - 1) / chunk);
 }
 
-/// tf_topk512's selected [rows][512] of scores [rows][width], visible[row] keys a row; bounds [rows][chunksOf(width)].
+/// tf_topk512's selected [rows][512] of scores [rows][width], visible[row] keys; bounds [rows][chunksOf(width)].
 pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, scores: Ref, visible: Ref, selected: Ref, bounds: Ref, rows: u32, width: u32) void {
     const chunks = chunksOf(width);
     e.setPipeline(p.bounds);
