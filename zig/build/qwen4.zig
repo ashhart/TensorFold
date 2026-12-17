@@ -113,6 +113,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     mtp_startup.dependOn(&refusal_run.step);
     mtp_startup.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 native host: a pack's MTP head"} })).step);
     const step = b.step("test-qwen4-host", "Qwen4 explicit config admission and synthetic graph contracts");
+    @import("qwen4_dflash2_noise_host.zig").wire(b, core, step);
     step.dependOn(&refusal_run.step);
     const policy = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/shared_mtp_policy_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     const policy_step = b.step("test-qwen4-shared-mtp-policy-host", "Default-off shared MTP policy snapshots without devices or tables on disk");
