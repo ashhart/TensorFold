@@ -144,6 +144,7 @@ routes still require when keys are on. Without the flag no reply carries a CORS 
 | `POST /v1/decisions` | Choice, score, and yes/no probabilities from the next-token logits; no text is generated |
 | `POST /v1/imprint/resume` | How much of a chat body's conversation resumes, and from where ([on disk](#conversations-on-disk)) |
 | `POST /v1/imprint/load` | A chat body's conversation state read from disk into RAM now |
+| `POST /v1/imprint/forget` | Forget one token prefix in RAM and on disk, preserving other conversations |
 | `DELETE /v1/imprint` | This model's conversation states on disk forgotten |
 | `/v1/imprint/handover`, `/export`, `/import` | Hand a conversation's prompt state to another server ([handover](handover.md)) |
 
@@ -2015,8 +2016,8 @@ engine closes, at a planned stop (SIGTERM or SIGINT) or an idle unload, it saves
 within the same disk cap and 20-second stop budget. While other streams run, a queued request whose state is on disk has
 it read ahead on an I/O thread, as described above.
 
-Three routes let a client such as the Mac app ask about a conversation. Each takes the body of a chat completion
-(`messages`, `tools`, `chat_template_kwargs`), renders it as that request would be rendered, and answers on the engine's
+The imprint routes let a client such as the Mac app ask about a conversation. The POST routes take a chat completion body
+(`messages`, `tools`, `chat_template_kwargs`), render it as that request would be rendered, and answer on the engine's
 thread between rounds. A server started without `--prompt-cache-disk DIR` or `--learn-conversations` answers each
 with 404 and the error message
 "saved conversations are off: start the server with --prompt-cache-disk DIR (or --learn-conversations)";
@@ -2030,6 +2031,20 @@ an engine that keeps no prompt states answers 501.
 - `POST /v1/imprint/load` reads the conversation's disk state into RAM now, so opening an old chat makes its next send
   fast. It answers as `/v1/imprint/resume` does after the read, with `loaded_tokens` and `load_seconds` added (0 when
   RAM already held as much, or a prompt pass would be quicker than the read).
+- `POST /v1/imprint/forget` forgets saved states whose keys begin with the selected conversation prefix, in RAM and
+  in the conversation row store on disk. Send a chat body, rendered through the same preparation as inference, or
+  `{"prefix":[101,202,303]}` with a nonempty array of token IDs from the beginning of the rendered prompt. Do not
+  combine `prefix` and `messages`. Use the same `cache_salt` and API key as the conversation when salting is enabled;
+  explicit token IDs are unsalted input, and the server applies the salt. Choose a prefix before the saved marks
+  you want removed and after the conversation diverges from its siblings. Shorter shared ancestors and different
+  branches remain available, so those shared ancestors may still resume. A prefix matching no state succeeds with
+  zero counts; an empty or invalid token prefix receives 400. The reply has `object: "imprint.forget"`, `states`
+  (RAM states invalidated), `ram_bytes` (their budgeted bytes), `disk_states` and `freed_bytes` (state and orphaned
+  block bytes removed), and `disk`. Blocks referenced by surviving states stay. Queued matching saves are cancelled;
+  already staged writes settle before their states and unreferenced blocks are removed. The operation waits for
+  requests in flight to finish, holding new admissions meanwhile, so active replies finish unchanged. With keys,
+  this route needs an admin or unscoped key; without keys, only a direct loopback caller without proxy headers may
+  use it. Engines whose disk tier cannot identify token prefixes answer 501 without dropping RAM states.
 - `DELETE /v1/imprint` forgets every conversation state this server's model and build keep on disk: it deletes the
   store's state and row files and answers `freed_bytes`. What stays holds no conversation data: the store's folder with
   its `used` stamp, and the `written` and `clock` files at the top of the `--learn-dir` folder (the bytes written today,
@@ -2328,7 +2343,7 @@ request loads it).
 Who may flush is decided as for [cancelling a request](#cancel-a-request). With API keys it is an admin route: a full
 or `[admin]` key may flush from any address, a scoped key gets 403 `insufficient_scope` and a missing key 401. Without
 keys only a caller whose socket is on the loopback address (127.0.0.0/8 or ::1) may flush, and only when the request
-carries none of the proxy headers listed there; anyone else gets 403 `loopback_only`. Without keys the routes that wipe or rewrite stored state follow the same rule: DELETE `/v1/imprint`, DELETE `/v1/slide/graph`, `/v1/slide/facts` and `/v1/slide/fact/ID`, POST `/v1/slide/consolidate`, DELETE `/v1/recall`, and DELETE `/v1/voices/NAME` under `--manage-voices`; with keys they keep their scope rules. DELETE `/v1/responses/ID` deletes a client's own stored response and is not one of them.
+carries none of the proxy headers listed there; anyone else gets 403 `loopback_only`. Without keys the routes that wipe or rewrite stored state follow the same rule: POST `/v1/imprint/forget`, DELETE `/v1/imprint`, DELETE `/v1/slide/graph`, `/v1/slide/facts` and `/v1/slide/fact/ID`, POST `/v1/slide/consolidate`, DELETE `/v1/recall`, and DELETE `/v1/voices/NAME` under `--manage-voices`; with keys they keep their scope rules. DELETE `/v1/responses/ID` deletes a client's own stored response and is not one of them.
 
 ## The Responses API
 

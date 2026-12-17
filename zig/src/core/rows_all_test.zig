@@ -1,6 +1,7 @@
 //! Row-store host regressions, kept separate from the storage owner.
 
 test {
+    _ = @import("rows_forget_test.zig");
     _ = @import("handover_stores.zig");
     _ = @import("handover_bundle.zig");
     _ = @import("handover_bundle_test.zig");
