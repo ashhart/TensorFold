@@ -200,6 +200,10 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
         if (rest.len != 0) return error.Qwen4DeviceArguments;
         return @import("contract_weight_only_suite.zig").exl3(gpu);
     }
+    if (std.mem.eql(u8, cmd, "qwen4-mtp-fp8")) {
+        if (rest.len != 1) return error.Qwen4DeviceArguments;
+        return @import("qwen4_mtp_fp8.zig").run(gpu, rest[0]);
+    }
     if (std.mem.eql(u8, cmd, "qwen4-exl3-logits")) {
         if (rest.len != 2) return error.Qwen4DeviceArguments;
         return @import("qwen4_exl3_logits.zig").run(gpu, rest[0], rest[1]);

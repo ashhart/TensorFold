@@ -7,6 +7,8 @@ const host = @import("mtp_host.zig");
 pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
     const dr = L.drafter;
     const G = E.Gpu;
+    const Block = @import("mtp_block.zig");
+    const MtpLayer = if (@hasDecl(G, "MtpLayer")) G.MtpLayer else void;
     const B = E.Storage;
     const Model = @import("model.zig").Model(B);
     const Placed = @import("device_weights.zig").Placed(B);
@@ -30,6 +32,8 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         c: cfg.Config, // the target's geometry as a one-layer indexed graph
         weights: Placed,
         head: Model.Mtp,
+        fp8: ?MtpLayer = null,
+        proposed: bool = false,
         view: Model,
         layers: [1]Model.Layer,
         lanes: []Lane,
@@ -49,7 +53,11 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         pub fn load(a: std.mem.Allocator, e: *E, adapter: *A, depth: u32, absorb_rows: usize, budget: u64, why: *cfg.Problem) !*Self {
             if (@import("mtp_config.zig").refusal(&e.c)) |reason| return why.reject(reason);
             if (depth == 0 or depth > max_depth) return why.reject("MTP draft depth");
-            try @import("weights.zig").admitMtp(a, &e.c, e.reader.header, why);
+            const split = MtpLayer != void and Block.splitFp8(&e.c, &e.reader);
+            const part: Placed.Part = if (split) .mtp_fp8 else .mtp;
+            const schema = @import("weights.zig");
+            if (split) try e.reader.checkMtpExtents(why);
+            if (split) try schema.admitMtpFp8(a, &e.c, e.reader.header, why) else try schema.admitMtp(a, &e.c, e.reader.header, why);
             const d = try a.create(Self);
             errdefer a.destroy(d);
             const rows = @max(e.o.window, @min(absorb_rows, prompt_rows, e.o.capacity));
@@ -59,12 +67,21 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             d.c.kinds[0] = .indexed_attention;
             d.c.ple[0] = false;
             d.c.ple_count = 0;
-            const weight_bytes = try Placed.measurePart(a, &e.reader, &e.c, .mtp, why);
+            const common = try Placed.measurePart(a, &e.reader, &e.c, part, why);
+            const extra = if (split) try @import("cuda_safetensors_experts.zig").mtpFp8Bytes(&e.c) else 0;
+            const weight_bytes = try std.math.add(u64, common, extra);
             if (weight_bytes > budget) return error.Qwen4PathDoesNotFit;
-            d.weights = try Placed.openPart(a, e.backend, &e.reader, &e.c, .mtp, weight_bytes, why);
+            const scratch_bytes = if (rows > e.o.window) try d.scratchBytes(rows, why) else 0;
+            if (split) {
+                const layout = try @import("state_layout.zig").Layout.of(&d.c, e.o.capacity);
+                try Block.checkBudget(budget - weight_bytes, scratch_bytes, e.slots.len, try layout.deviceBytes(rows), d.c.wide() * 2);
+            }
+            d.weights = try Placed.openPart(a, e.backend, &e.reader, &e.c, part, common, why);
             errdefer d.weights.deinitDrained();
             d.head = try Model.mtp(a, &d.weights, why);
             errdefer d.head.deinit();
+            if (MtpLayer != void and split) d.fp8 = try e.gpu.loadMtpLayer(a, &e.reader, why);
+            errdefer if (MtpLayer != void) if (d.fp8) |*layer| layer.deinit();
             d.layers = .{d.head.layer};
             d.view = .{ .storage = undefined, .weights = &d.weights, .c = &d.c, .layers = &d.layers, .readout = d.head.readout, .head = e.model.head, .embedding = e.model.embedding };
             const lanes = try a.alloc(Lane, e.slots.len);
@@ -73,7 +90,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             errdefer for (lanes[0..made]) |*l| d.dropLane(l);
             var state_budget = budget - weight_bytes;
             if (rows > e.o.window) {
-                const bytes = try d.scratchBytes(rows, why);
+                const bytes = scratch_bytes;
                 if (bytes > state_budget) return error.Qwen4PathDoesNotFit;
                 d.scratch = try Scratch.open(e.backend, bytes, bytes);
                 state_budget -= bytes;
@@ -90,6 +107,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             d.lanes = lanes;
             e.absorb_rows = rows;
             adapter.mtp_attached = true;
+            if (split) std.log.info("Qwen4 CUDA MTP block-FP8 attached, expert_bytes={d} lanes={d} depth_cap={d} absorb_rows={d}", .{ extra, lanes.len, depth, rows });
             return d;
         }
         fn dropLane(d: *Self, l: *Lane) void {
@@ -115,6 +133,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             if (d.scratch) |x| d.e.backend.release(x.buffer);
             for (d.lanes) |*l| d.dropLane(l);
             d.a.free(d.lanes);
+            if (MtpLayer != void) if (d.fp8) |*layer| layer.deinit();
             d.head.deinit();
             d.weights.deinitDrained();
             d.a.destroy(d);
@@ -218,10 +237,14 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
                 }
                 const depth = @min(item.depth, max_depth);
                 for (0..depth) |j| {
-                    x.lane.held[j] = try d.readout(x.lane);
+                    x.lane.held[j] = try d.readout(x.lane, null);
                     if (j + 1 < depth) try d.pass(x.lane, .last, x.lane.held[j .. j + 1], x.lane.state.pos, true);
                 }
                 x.lane.count = depth;
+                if (d.fp8 != null and depth != 0 and !d.proposed) {
+                    d.proposed = true;
+                    std.log.info("Qwen4 CUDA MTP block-FP8 first head proposal, drafts={d}", .{depth});
+                }
             }
         }
         fn held(p: *anyopaque, streams: []const *L.Stream, out: []const []u32) !void {
@@ -240,7 +263,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             try d.e.backend.read(t.buffer, t.offset, std.mem.sliceAsBytes(out));
         }
         /// The greedy draft after the lane's last row: the head's readout mixer and the target's lm_head.
-        fn readout(d: *Self, lane: *Lane) !u32 {
+        fn readout(d: *Self, lane: *Lane, full: ?[]u16) !u32 {
             const c = &d.c;
             try d.e.gpu.begin();
             errdefer d.e.gpu.discard();
@@ -252,7 +275,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             const low = try o.hcActivate(try o.hcProject(0, .readout, hybrid.Projection.down, normed), c.streams);
             const mixed = try o.hcMix(try o.hcProject(0, .readout, hybrid.Projection.up, low), normed, c.streams);
             if (comptime @hasDecl(G, "projectArgmax")) {
-                if (d.e.canFusedArgmax()) {
+                if (full == null and d.e.canFusedArgmax()) {
                     const out = try d.arena().take(1, 1, .i32);
                     try d.e.gpu.projectArgmax(d.arena(), d.view.head, mixed, out.buffer, out.offset);
                     try d.e.gpu.submit();
@@ -263,10 +286,19 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             }
             const logits = try o.project(d.view.head, mixed);
             try d.e.gpu.submit();
-            const row = try d.a.alloc(u16, c.vocab);
-            defer d.a.free(row);
+            const row = full orelse try d.a.alloc(u16, c.vocab);
+            defer if (full == null) d.a.free(row);
             try d.read(logits, row);
             return host.argmax(row);
+        }
+        /// Replay one fixed hidden state at position zero and return all proposal logits to the contract runner.
+        pub fn checkRow(d: *Self, hidden: []const u16, token: u32, logits: []u16) !void {
+            if (hidden.len != d.c.wide() or token >= d.c.vocab or logits.len != d.c.vocab) return error.Qwen4MtpCheckShape;
+            const lane = &d.lanes[0];
+            try lane.state.reset();
+            try d.e.backend.write(lane.last, 0, std.mem.sliceAsBytes(hidden));
+            try d.pass(lane, .last, &.{token}, 0, true);
+            _ = try d.readout(lane, logits);
         }
         /// The head's layer over `tokens` at cache rows [start, start + n); `finish`: its last row goes to `lane.last`.
         fn pass(d: *Self, lane: *Lane, src: Source, tokens: []const u32, start: usize, finish: bool) !void {
@@ -338,13 +370,17 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             lane.absorbed = finish; // a hold drafts only from a finished row
             if (!finish) d.prompt_skips += 1;
         }
-        /// The routed MLP of the head's last row: host routing, each picked expert's own projections, host combine.
+        /// Only the last row reaches readout. Packed experts keep routing and mixing on device.
         fn experts(d: *Self, o: *Ops, x: T) !T {
             const c = &d.c;
             const l = d.head.layer;
             const y = try d.arena().take(x.rows, c.hidden, .bf16);
-            try d.e.backend.zero(y.buffer, y.offset, try y.bytes());
+            if (MtpLayer != void) if (d.fp8) |*layer| {
+                try Block.routeLast(d.e.backend, o, layer, x, y);
+                return y;
+            };
             const last = try x.row(x.rows - 1);
+            try d.e.backend.zero(y.buffer, y.offset, try y.bytes());
             const logits = try o.project(l.router.?, last);
             const gate = try o.project(l.shared_router.?, last);
             const dense = l.dense.?;

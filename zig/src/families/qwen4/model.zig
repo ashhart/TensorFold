@@ -74,7 +74,7 @@ pub fn Model(comptime B: type) type {
             embedding_norm: []const f32, // host multipliers: the drafter norms the looked-up embedding row on the host
             hidden_norm: Norm,
             layer: Layer,
-            experts: []const Expert,
+            experts: []const Expert, // Empty when the packed FP8 layer owns the routed experts.
             readout: Hc,
             pub fn deinit(m: *Mtp) void {
                 m.storage.deinit();
@@ -87,7 +87,7 @@ pub fn Model(comptime B: type) type {
             var l: Loader = .{ .a = arena.allocator(), .w = w, .p = p };
             const c = w.c;
             const stem = "mtp.layers.0";
-            const experts = try l.a.alloc(Expert, c.experts);
+            const experts = try l.a.alloc(Expert, if (w.mtp_fp8) 0 else c.experts);
             for (experts, 0..) |*e, i| e.* = .{
                 .gate = try l.matrix(try l.name(stem ++ ".mlp.experts.gate_up_proj.{d}", .{i}), "gate", c.intermediate, c.hidden),
                 .up = try l.matrix(try l.name(stem ++ ".mlp.experts.gate_up_proj.{d}", .{i}), "up", c.intermediate, c.hidden),

@@ -63,15 +63,17 @@ pub fn Placed(comptime B: type) type {
         dummy: B.Buffer = undefined,
         bytes: u64 = 0,
         dry: bool = true,
+        mtp_fp8: bool = false,
         input: embed.Held(B) = .{},
         embedding_bytes: embed.Bytes = .{},
         /// The text model, or the MTP draft head (whose tensors plain decoding never places).
-        pub const Part = enum { model, mtp };
+        pub const Part = enum { model, mtp, mtp_fp8 };
         fn walk(self: *Self, part: Part, problem: *cfg.Problem) !void {
             const r = self.reader;
             return switch (part) {
                 .model => schema.walkLayoutK(self.c, r.namespace, r.stats.packed_ple, r.stats.shared_expert, self, problem, r.ngram_k),
                 .mtp => schema.walkMtp(self.c, self, problem),
+                .mtp_fp8 => schema.walkMtpFp8(self.c, self, problem),
             };
         }
         pub fn measure(a: std.mem.Allocator, reader: *Reader, c: *const cfg.Config, problem: *cfg.Problem) !u64 {
@@ -102,6 +104,7 @@ pub fn Placed(comptime B: type) type {
         fn openPartFor(a: std.mem.Allocator, backend: *B, reader: *Reader, c: *const cfg.Config, part: Part, budget: u64, mode: embed.Residency, problem: *cfg.Problem) !Self {
             var out: Self = .{ .a = a, .storage = .init(a), .backend = backend, .reader = reader, .c = c };
             errdefer out.drop();
+            out.mtp_fp8 = part == .mtp_fp8;
             if (part == .model) {
                 out.embedding_bytes = try embed.measure(B, reader, c, mode, problem);
                 if (comptime !@hasDecl(B, "Mapped")) if (mode == .host) return problem.reject("--embedding-residency host: backend has no mapped-host storage");

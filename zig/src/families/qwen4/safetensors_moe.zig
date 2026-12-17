@@ -107,22 +107,7 @@ pub fn admit(c: *const cfg.Config, ns_prefix: []const u8, fmt: Format, map: st.H
                     sink.stats.matrices += 1;
                 };
             },
-            .fp8_block128 => {
-                if (c.hidden % 128 != 0 or c.intermediate % 128 != 0) return p.reject(pre);
-                for (0..c.experts) |ei| inline for (projections, 0..) |proj, j| {
-                    const n = if (j == 2) c.hidden else c.intermediate;
-                    const k = if (j == 2) c.intermediate else c.hidden;
-                    const w_name = try std.fmt.bufPrint(&b, "{s}.{d}.{s}.weight", .{ pre, ei, proj });
-                    const w = map.get(w_name) orelse return p.reject(w_name);
-                    if (!same(w, .f8_e4m3, &.{ n, k })) return p.reject(w_name);
-                    try sink.mark(w_name);
-                    const s_name = try std.fmt.bufPrint(&b, "{s}.{d}.{s}.weight_scale_inv", .{ pre, ei, proj });
-                    const s = map.get(s_name) orelse return p.reject(s_name);
-                    if (!same(s, .f32, &.{ n / 128, k / 128 }) and !same(s, .bf16, &.{ n / 128, k / 128 })) return p.reject(s_name);
-                    try sink.mark(s_name);
-                    sink.stats.matrices += 1;
-                };
-            },
+            .fp8_block128 => try admitFp8Block128(c, pre, map, sink, p),
             .nvfp4 => {
                 if (c.hidden % 32 != 0 or c.intermediate % 32 != 0) return p.reject(pre);
                 const first_name = try std.fmt.bufPrint(&b, "{s}.0.gate_proj.weight", .{pre});
@@ -155,6 +140,25 @@ pub fn admit(c: *const cfg.Config, ns_prefix: []const u8, fmt: Format, map: st.H
             },
         }
     }
+}
+
+/// One split routed layer, shared by the text model and the MTP head.
+pub fn admitFp8Block128(c: *const cfg.Config, pre: []const u8, map: st.Header, sink: anytype, p: *cfg.Problem) !void {
+    var b: [320]u8 = undefined;
+    if (c.hidden % 128 != 0 or c.intermediate % 128 != 0) return p.reject(pre);
+    for (0..c.experts) |ei| inline for (projections, 0..) |proj, j| {
+        const n = if (j == 2) c.hidden else c.intermediate;
+        const k = if (j == 2) c.intermediate else c.hidden;
+        const w_name = try std.fmt.bufPrint(&b, "{s}.{d}.{s}.weight", .{ pre, ei, proj });
+        const w = map.get(w_name) orelse return p.reject(w_name);
+        if (!same(w, .f8_e4m3, &.{ n, k })) return p.reject(w_name);
+        try sink.mark(w_name);
+        const s_name = try std.fmt.bufPrint(&b, "{s}.{d}.{s}.weight_scale_inv", .{ pre, ei, proj });
+        const s = map.get(s_name) orelse return p.reject(s_name);
+        if (!same(s, .f32, &.{ n / 128, k / 128 }) and !same(s, .bf16, &.{ n / 128, k / 128 })) return p.reject(s_name);
+        try sink.mark(s_name);
+        sink.stats.matrices += 1;
+    };
 }
 
 fn hasFile(io: std.Io, dir: []const u8, rel: []const u8) bool {
