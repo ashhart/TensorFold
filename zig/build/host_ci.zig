@@ -86,6 +86,7 @@ const linux_deepseek = [_][]const u8{
 
 const linux_fast = [_][]const u8{
     "test-spec-grammar-tree-host",
+    "test-kv-transfer-host",
     "compile-checkpoint-identity",
     "compile-cluster-header-host",
     "compile-digest-cache",
