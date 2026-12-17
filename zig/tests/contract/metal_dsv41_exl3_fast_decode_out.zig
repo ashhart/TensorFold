@@ -186,10 +186,10 @@ test "dsv41 exl3 suite: encodeWave batches two and eight projections exactly and
     }
 }
 
-test "dsv41 exl3 suite: fused decode default-off allocates nothing and leaves the lane exact" {
+test "dsv41 exl3 suite: fused decode explicit 0 allocates nothing and leaves the lane exact" {
     const device = try mtl.Device.init();
     defer device.deinit();
-    var p = try tf.dsv41_metal.exl3_lane.Pipes.loadWith(device, .{});
+    var p = try tf.dsv41_metal.exl3_lane.Pipes.loadWith(device, .{ .fast_decode = false });
     defer p.deinit();
     try std.testing.expect(p.fast_decode == null and p.fast == null);
     try std.testing.expect(p.proj.split_k == 0);
@@ -271,7 +271,7 @@ test "dsv41 exl3 suite: fast decode env parsing and tensorops dispatch parity" {
     for (xs) |*v| v.* = @bitCast(@as(f16, @floatCast(prng.random().float(f32) * 2.0 - 1.0)));
     const x = try rig.input(std.mem.sliceAsBytes(xs));
     const scr = try rig.scratch(try ex.scratchBytes(k, n, 16));
-    var base = try lane.Pipes.loadWith(device, .{});
+    var base = try lane.Pipes.loadWith(device, .{ .fast_decode = false });
     defer base.deinit();
     const row_counts = [_]u32{ 1, 8, 16 };
     var exact: [3][]u8 = undefined;
@@ -288,8 +288,8 @@ test "dsv41 exl3 suite: fast decode env parsing and tensorops dispatch parity" {
     var have_tensor16 = false;
     const raw_modes = [3]?[]const u8{ null, "0", "1" };
     for (raw_modes) |raw| {
-        const fast = try env.value(bool, "TF_EXL3_FAST_DECODE", raw, false);
-        try std.testing.expectEqual(raw != null and std.mem.eql(u8, raw.?, "1"), fast);
+        const fast = try env.value(bool, "TF_EXL3_FAST_DECODE", raw, true);
+        try std.testing.expectEqual(raw == null or std.mem.eql(u8, raw.?, "1"), fast);
         for ([2]bool{ false, true }) |pt| {
             var p = try lane.Pipes.loadWith(device, .{ .prefill_tensorops = pt, .fast_decode = fast });
             defer p.deinit();
@@ -323,17 +323,11 @@ test "dsv41 exl3 suite: fast decode env parsing and tensorops dispatch parity" {
                     try std.testing.expectEqual(@as(u64, 1), d1);
                     try std.testing.expectEqual(@as(u64, 1), d2);
                     try std.testing.expectEqual(@as(u64, 2), d3);
-                    if (!fast) {
-                        if (!have_tensor16) {
-                            @memcpy(&tensor16[0], rig.bytes(yp, rows * n * 2));
-                            @memcpy(&tensor16[1], rig.bytes(yw, rows * n * 2));
-                            @memcpy(&tensor16[2], rig.bytes(yb0, rows * n * 2));
-                            have_tensor16 = true;
-                        } else {
-                            try std.testing.expectEqualSlices(u8, &tensor16[0], rig.bytes(yp, rows * n * 2));
-                            try std.testing.expectEqualSlices(u8, &tensor16[1], rig.bytes(yw, rows * n * 2));
-                            try std.testing.expectEqualSlices(u8, &tensor16[2], rig.bytes(yb0, rows * n * 2));
-                        }
+                    if (!have_tensor16) {
+                        @memcpy(&tensor16[0], rig.bytes(yp, rows * n * 2));
+                        @memcpy(&tensor16[1], rig.bytes(yw, rows * n * 2));
+                        @memcpy(&tensor16[2], rig.bytes(yb0, rows * n * 2));
+                        have_tensor16 = true;
                     } else {
                         try std.testing.expectEqualSlices(u8, &tensor16[0], rig.bytes(yp, rows * n * 2));
                         try std.testing.expectEqualSlices(u8, &tensor16[1], rig.bytes(yw, rows * n * 2));
