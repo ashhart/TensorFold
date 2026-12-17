@@ -228,9 +228,9 @@ def _object(r: httpx.Response) -> dict:
     """A peer's JSON answer, which must be an object to be read as a TensorFold Web's."""
 
     got = r.json()
-    if not isinstance(got, dict):
-        raise ValueError("the answer is not a JSON object")
-    return got
+    if isinstance(got, dict):
+        return got
+    raise ValueError("the answer is not a JSON object")
 
 
 def test(url: str, token: str | None, *, own_hostname: str, own_version: str,
