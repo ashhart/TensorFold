@@ -69,6 +69,7 @@ pub const FastDecodeProj = struct {
     svh: []u16 = &.{},
     wq: []f16 = &.{},
     xh: []u16 = &.{},
+    bias_h: []u16 = &.{},
     m: ex.Matrix = undefined,
     x: rig_.Ref = undefined,
     y: rig_.Ref = undefined,
@@ -96,21 +97,23 @@ pub const FastDecodeProj = struct {
         p.rig.deinit();
     }
 
-    fn drop(p: *FastDecodeProj) void {
+    pub fn drop(p: *FastDecodeProj) void {
         p.a.free(p.words);
         p.a.free(p.suh);
         p.a.free(p.svh);
         p.a.free(p.wq);
         p.a.free(p.xh);
+        p.a.free(p.bias_h);
         p.words = &.{};
         p.suh = &.{};
         p.svh = &.{};
         p.wq = &.{};
         p.xh = &.{};
+        p.bias_h = &.{};
         p.rig.reset();
     }
 
-    fn scale(p: *FastDecodeProj, i: usize) f32 {
+    pub fn scale(p: *FastDecodeProj, i: usize) f32 {
         if (!p.v.signs) return @floatCast(@as(f16, @bitCast(p.suh[i])));
         return if (((p.suh[i >> 4] >> @intCast(i & 15)) & 1) != 0) -1.0 else 1.0;
     }
@@ -155,10 +158,9 @@ pub const FastDecodeProj = struct {
         const tr = try p.rig.input(std.mem.sliceAsBytes(p.words));
         const su = try p.rig.input(std.mem.sliceAsBytes(p.suh));
         const sv = try p.rig.input(std.mem.sliceAsBytes(p.svh));
-        const bias_h = try p.a.alloc(u16, shape.n);
-        defer p.a.free(bias_h);
-        for (bias_h) |*b| b.* = @bitCast(@as(f16, @floatCast(rng.float(f32) * 2.0 - 1.0)));
-        const bi = if (p.with_bias) try p.rig.input(std.mem.sliceAsBytes(bias_h)) else sv;
+        p.bias_h = try p.a.alloc(u16, shape.n);
+        for (p.bias_h) |*b| b.* = @bitCast(@as(f16, @floatCast(rng.float(f32) * 2.0 - 1.0)));
+        const bi = if (p.with_bias) try p.rig.input(std.mem.sliceAsBytes(p.bias_h)) else sv;
         p.m = .{
             .trellis = view(tr),
             .suh = view(su),
@@ -244,6 +246,7 @@ pub const FastDecodeProj = struct {
                 for (0..128) |i| {
                     const sv: f64 = @floatCast(@as(f16, @bitCast(p.svh[nb + i])));
                     want[r * s.n + nb + i] = (h[i] * 0.08838834764831845) * sv;
+                    if (p.with_bias) want[r * s.n + nb + i] += @as(f64, @floatCast(@as(f16, @bitCast(p.bias_h[nb + i]))));
                     if (mag) |mg| mg[r * s.n + nb + i] = @abs(sv) * blk_abs * 0.08838834764831845;
                 }
             }
@@ -577,10 +580,10 @@ test "dsv41 exl3 suite: fast decode planted controls are red" {
     }
 }
 
-test "dsv41 exl3 suite: fast decode default-off leaves the exact lane untouched" {
+test "dsv41 exl3 suite: fast decode explicit 0 leaves the exact lane untouched" {
     const device = try mtl.Device.init();
     defer device.deinit();
-    var p = try tf.dsv41_metal.exl3_lane.Pipes.loadWith(device, .{});
+    var p = try tf.dsv41_metal.exl3_lane.Pipes.loadWith(device, .{ .fast_decode = false });
     defer p.deinit();
     try std.testing.expect(p.fast == null);
     try std.testing.expect(p.fast_decode == null);
