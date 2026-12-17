@@ -109,7 +109,8 @@ pub const Boot = struct {
         const blocks = try blocksOf(c.dspark_block);
         c.dspark_block = blocks.wide;
         admission.checkDrafts(c, o.drafts) catch |err| {
-            std.log.err("dsv41 metal: DSpark drafts run on the release's FP8 blocks only; serve an EXL3 pack with --no-drafts", .{});
+            std.log.err("dsv41 metal: DSpark drafts need mtp blocks with targets, routed experts and a block of 1-16;", .{});
+            std.log.err("dsv41 metal: this {s} pack does not carry them: serve it with --no-drafts", .{@tagName(c.format)});
             return err;
         };
         const default_ctx: u64 = if (tail) 131072 else 262144;
