@@ -82,21 +82,7 @@ pub fn Gpu(comptime C: type) type {
             _ = try @import("native_admission.zig").check(c, .cuda, p);
             var out: Self = .{ .backend = b, .c = c, .rounding = rounding, .regrouped_a = a };
             errdefer out.drop();
-            out.projection_memory = b.projection orelse .{ .fast = try core.weight_only.fastProjEnabled() };
-            out.projection = try Projection.Kernels.loadWithOptions(b.driver, images.projection, false, .{
-                .fast = out.projection_memory.fast,
-                .fused_argmax = try core.weight_only.fusedArgmaxEnabled(),
-            });
-            if (out.projection.?.hasWide() and out.projection_memory.wide_x > 0)
-                out.wide_x = try C.DeviceBuffer.alloc(b.driver, out.projection_memory.wide_x);
-            if (out.projection.?.hasSplit() and out.projection_memory.split_sums > 0)
-                out.split_sums = try C.DeviceBuffer.alloc(b.driver, out.projection_memory.split_sums);
-            if (out.projection.?.fast_enabled) {
-                out.pack_columns = try out.projection.?.optionalFunction("tf_qwen4_pack_columns");
-                if (out.pack_columns) |f| if (try f.attribute(.max_threads_per_block) < 256) {
-                    out.pack_columns = null;
-                };
-            }
+            try @import("cuda_fast_projection.zig").loadKernels(C, Projection, b, &out, images.projection);
             out.activation = try Activation.Kernels.load(b.driver, images.hc_scalar, false);
             if (out.activation.?.module.function("tf_qwen4_gdn_save_conv") catch null) |f| {
                 if ((f.attribute(.max_threads_per_block) catch 0) >= 1024) out.gdn_save = f;
@@ -168,14 +154,7 @@ pub fn Gpu(comptime C: type) type {
         pub fn loadSafetensorsMoe(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, rows: usize, p: *cfg.Problem) !void {
             if (SafetensorsMoe == void) return error.Qwen4RoutedLayer;
             g.safetensors_moe = try SafetensorsMoe.load(a, reader, g, rows, p);
-            const projection = &g.projection.?;
-            if (projection.auto_bf16 != .pending or reader.stats.routed != .fp8_block128) return;
-            const ctx = g.backend.context orelse return;
-            if (!try @import("cuda_fast_projection.zig").qualified(g.c, ctx)) return;
-            const ready = try projection.prepareBf16Decode();
-            std.log.info("Qwen4 CUDA FAST_PROJ auto GB10 FP8 BF16 verify M=2..8 {s}", .{if (projection.verifyFastReady()) "enabled" else "scalar (fast image unavailable)"});
-            std.log.info("Qwen4 CUDA FAST_PROJ auto GB10 FP8 BF16 verify M=9..16 {s}", .{if (projection.verifyM16Ready()) "enabled" else "scalar (fast image unavailable)"});
-            std.log.info("Qwen4 CUDA FAST_PROJ auto GB10 FP8 BF16 M=1 {s}", .{if (ready) "enabled" else "scalar (fast image unavailable)"});
+            try @import("cuda_fast_projection.zig").prepareAuto(g, reader);
         }
         pub fn setVerifyProjection(g: *@This(), enabled: bool) void {
             g.verify_projection = enabled;
