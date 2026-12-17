@@ -38,6 +38,8 @@ pub const cuda_after = @import("registry_media.zig").cuda ++
     @import("ernie5_5_records.zig").cuda ++
     @import("gigachat4_records.zig").cuda ++
     @import("moss_image_cuda_records.zig").cuda ++
+    @import("qwen_image_cuda_records.zig").cuda ++
+    @import("ideogram46_cuda_records.zig").cuda ++
     @import("nemo_audio_cuda_records.zig").cuda ++
     @import("idol_cuda_sets.zig").cuda ++
     @import("qwen3_asr_cuda_records.zig").cuda ++

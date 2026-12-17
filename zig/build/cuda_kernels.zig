@@ -170,6 +170,14 @@ pub const kernels = [_]Kernel{
     .{ .name = "lfm3", .flags = glue }, // ours: LFM3's 7-tap Liquid conv and commit (liquid_conv.cuh)
     .{ .name = "vit", .flags = glue }, // ours: vision towers' LayerNorm, Linear epilogues, activations, unshuffle
     .{ .name = "moss_image", .flags = glue }, // ours: MOSS-Image's modulated norm, q/k rotary, situ, gated add
+    .{ .name = "qwen_image", .flags = glue, .min_sm = 80 }, // ours: Qwen-Image-2.1 DiT/TE glue, causal prefill, BF16 FA2
+    .{ .name = "qwen_image_vae", .flags = glue }, // ours: Wan2.2 64ch VAE im2col, RMSNorm, SiLU and resampling
+    // ours: Qwen-Image NVFP4 activations, fused SwiGLU and pre-packed MXFP8 FA2
+    .{ .name = "qwen_image_nvfp4", .flags = &.{"-O3"}, .arch_specific = true, .min_sm = 120 },
+    .{ .name = "ideogram46", .flags = glue, .min_sm = 80 }, // ours: Ideogram 4.6 DiT/TE norms, MRoPE D=256 and BF16 FA2
+    .{ .name = "ideogram46_vae", .flags = glue }, // ours: Ideogram 4.6 Flux2 2D VAE GroupNorm32, im2col, softmax
+    // ours: Ideogram 4.6 NVFP4 activation quantization and D=256 MXFP8 FA2
+    .{ .name = "ideogram46_nvfp4", .flags = &.{"-O3"}, .arch_specific = true, .min_sm = 120 },
     .{ .name = "nemo_audio", .flags = glue }, // ours: Nemotron Transcribe's audio encoder glue and head-64 attention
     .{ .name = "moss_image_decoder", .flags = glue }, // ours: MOSS-Image's fp32 decoder (unpack, convolutions, norms)
     .{ .name = "moss_image_encoder", .flags = glue }, // ours: MOSS-Image's prompt encoder (Qwen3.5 norms, rotary, delta rule)
