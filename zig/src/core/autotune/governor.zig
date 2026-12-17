@@ -8,6 +8,11 @@ const profile_mod = @import("profile.zig");
 const Backend = @import("fingerprint.zig").Backend;
 const CandidateConfig = knobs.CandidateConfig;
 
+pub const Scheduler = @import("idle_scheduler.zig").Scheduler;
+pub const Budget = @import("idle_scheduler.zig").Budget;
+pub const Signals = @import("idle_scheduler.zig").Signals;
+pub const Clock = @import("idle_scheduler.zig").Clock;
+
 /// One measured run: its wall time and the exact outputs, borrowed from the runner until its next call.
 pub const Trial = struct {
     latency_ns: u64,
@@ -31,6 +36,7 @@ pub const TrialRunner = struct {
         should_yield: *const fn (ptr: *anyopaque) bool,
         start: *const fn (ptr: *anyopaque, cfg: CandidateConfig, work: Work, budget_ns: u64) TrialError!void,
         poll: *const fn (ptr: *anyopaque, budget_ns: u64) TrialError!Step,
+        /// Scheduler admission may cancel on its own thread; ownership excludes every other runner call.
         cancel: *const fn (ptr: *anyopaque) void,
     };
 
