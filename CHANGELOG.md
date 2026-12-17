@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server,cli: wire multi-model auto-router, GPU sleep/wake LRU eviction, and cluster link recovery (#10013)
+
 - app: neutralize terminal OSC links and restrict remote workspace actions (#10025)
 
 - app: tighten agent sandbox network isolation and credential-read approval gates (#10024)
