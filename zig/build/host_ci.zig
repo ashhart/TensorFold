@@ -89,6 +89,7 @@ const linux_fast = [_][]const u8{
     "test-spec-grammar-tree-host",
     "test-kv-transfer-host",
     "test-verify-seal-host",
+    "test-cold-start-host",
     "compile-checkpoint-identity",
     "compile-cluster-header-host",
     "compile-digest-cache",
