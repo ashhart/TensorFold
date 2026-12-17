@@ -63,6 +63,8 @@ pub const Drafter = struct {
     proposal_head: ?*const @import("proposal_head.zig").Service = null,
     lazy: bool = false, // it owes rows (Facts.lazy_rows): the wrapper hands out the first token before a draft
     fresh_only: bool = false, // its state does not survive a prompt-cache restore: a restored stream holds nothing
+    /// Proposals reuse target state, so accepted cache paths must be kept before drafting.
+    borrow_target: bool = false,
     ptr: *anyopaque,
     vtable: *const VTable,
 

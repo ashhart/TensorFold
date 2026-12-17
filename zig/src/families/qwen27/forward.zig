@@ -235,10 +235,11 @@ pub const Stages = struct {
             e.barrier();
             out_in = f.get(.mixed);
         }
-        const out_sums = if (outSums(m, s.reduce)) sums(f, .sums, s.rows) else null;
+        const out_sums = if (outSums(m, s.reduce) and !(m.solospec != null and m.solospec.?.active_draft_rows > 0)) sums(f, .sums, s.rows) else null;
         const product = if (split_attention) s.reduce.?.next() else null;
         if (product) |sm| try m.kernels.quant(lane.enc, out, out_in, out_sums, f.get(.dims), sm.ref, s.rows) else try m.kernels.quant(lane.enc, out, out_in, out_sums, t.dims, t.at(f.get(.output), h), t.n);
         lane.enc.barrier();
+        if (product == null) if (m.solospec) |sd| sd.encodeLayer(lane.enc, index, out_in, t.at(f.get(.output), h), t.n);
         if (product) |sm| {
             s.reduce.?.rowsOut(&e, sm, f.get(.output), s.rows, out.n, h);
             lane.enc = e;

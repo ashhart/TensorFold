@@ -120,6 +120,7 @@ pub fn close(e: *Engine, round: *const Open, comptime independent: bool, comptim
     for (ids, heads.items) |*id, i| id.* = str(plans[i].stream.id);
     try trail.event(e, &.{ f("ev", str("budgets")), f("streams", .{ .list = ids }), f("depths", .{ .i64s = budgets }) });
     const held = try a.dupe(i64, budgets); // the depths the holds took once resolved (serial drafts below)
+    if (e.backend.draft_after_keep) try e.backend.keep(windows, paths);
     if (heads.items.len > 0 and e.cfg.draft_streams) {
         // every stream's head in one batch (the backend drafts a depth for all of them at once)
         const requests = try a.alloc(be.DraftRequest, heads.items.len);
@@ -153,7 +154,7 @@ pub fn close(e: *Engine, round: *const Open, comptime independent: bool, comptim
             h.* = 0;
         };
     };
-    try e.backend.keep(windows, paths);
+    if (!e.backend.draft_after_keep) try e.backend.keep(windows, paths);
     if (timed and e.cfg.timed) {
         // the drafts budgets priced past each stream's first are no part of the round's overhead
         var steps: i64 = 0;

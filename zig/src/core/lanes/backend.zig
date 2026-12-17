@@ -102,6 +102,8 @@ pub const Backend = struct {
     defer_lone_draft: bool = false,
     /// Commit a fully accepted lone chain; Inkling 2 Mini needs this transaction commit.
     keep_full_lone: bool = false,
+    /// A drafter borrowing target state must see authoritative keeps before shared-round proposals.
+    draft_after_keep: bool = false,
     /// Every draw (first, queue and verify rows) takes `Stream.penalties` from the reply's tokens; wrappers copy it.
     penalties: bool = false,
     /// Prompt fill gives the same tokens at any chunk cut, so --decode-share may cap its chunk rows; wrappers copy it.

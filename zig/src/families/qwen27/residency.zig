@@ -151,7 +151,11 @@ const Any = @import("drafter.zig").Any;
 
 /// The drafter's lazy buffers (frame pool, prepared and tiled weights) follow the set: DFlash2's backend or DSpine.
 fn setDrafter(model: anytype, hook: ?mtl.ResidencySet.Follow) void {
-    if (dflashOf(model)) |m| m.backend.setResident(hook) else if (@TypeOf(model) == Any) model.dspine.setResident(hook);
+    if (dflashOf(model)) |m| m.backend.setResident(hook) else if (@TypeOf(model) == Any) switch (model) {
+        .dflash2 => unreachable,
+        .dspine => |m| m.setResident(hook),
+        .solospec => |m| m.setResident(hook),
+    };
 }
 
 /// A host's drafter as DFlash2's model (null: DSpine), whether the host holds the drafter union or the model.
@@ -188,7 +192,11 @@ pub fn hold(h: anytype, io: std.Io) !void {
         for (m.checkpoint.shards.items) |s| try list.append(h.gpa, s.buffer);
         try list.append(h.gpa, m.pending);
         try appendDraft(&m.backend, h.gpa, &list);
-    } else if (@TypeOf(d.model) == Any) try d.model.dspine.buffers(&list, h.gpa);
+    } else if (@TypeOf(d.model) == Any) switch (d.model) {
+        .dflash2 => unreachable,
+        .dspine => |m| try m.buffers(&list, h.gpa),
+        .solospec => |m| try m.buffers(&list, h.gpa),
+    };
     if (@hasField(@TypeOf(h.*), "mtp")) if (h.mtp) |m| try appendMtp(m, h.gpa, &list);
     if (@hasField(@TypeOf(h.*), "sn_mtp")) if (h.sn_mtp) |m| try m.appendBuffers(h.gpa, &list);
     if (h.back.vision) |v| {

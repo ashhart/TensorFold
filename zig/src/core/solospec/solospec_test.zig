@@ -399,3 +399,21 @@ test "SoloSpec bundle load, tree head selection, carry boost, and OOM unwind" {
     }
     try t.expect(detect_completed);
 }
+
+test "SoloSpec detect: absent adapter ignores legacy config I/O errors and non-SoloSpec overlap" {
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", t.allocator);
+    defer t.allocator.free(root);
+    try tmp.dir.createDir(io, "bad_cfg", .default_dir);
+    try tmp.dir.createDir(io, "bad_cfg/config.json", .default_dir);
+    try tmp.dir.createDir(io, "legacy_mix", .default_dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "legacy_mix/config.json", .data = "{\"dflash_config\":{}}" });
+    try writeSafetensors(tmp.dir, io, "legacy_mix/mtp.safetensors", "{}", "");
+    for ([_][]const u8{ "bad_cfg", "legacy_mix" }) |sub| {
+        const path = try std.fs.path.join(t.allocator, &.{ root, sub });
+        defer t.allocator.free(path);
+        try t.expectEqual(false, try cfg.detect(t.allocator, io, path));
+    }
+}

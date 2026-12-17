@@ -125,6 +125,7 @@ pub const Engine = struct {
     final_norm: u64,
     mhc: @import("cuda_mhc.zig").Runtime,
     lp: ?@import("cuda_looped.zig").State,
+    solospec: ?*@import("cuda_solospec.zig").State = null,
     layers: []Layer,
     steps: []@import("loop_schedule.zig").Step,
     // scratch, scratch_capacity rows each
@@ -253,6 +254,7 @@ pub const Engine = struct {
         e.g = g;
         e.mhc = .{};
         e.lp = looped_state;
+        e.solospec = null;
         looped_state = null; // the engine owns the steps from here
         errdefer looped.close(e);
         e.geo = .{ .hid = @intCast(g.hidden), .nk = @intCast(g.k_heads), .nv = @intCast(g.v_heads), .qh = @intCast(g.q_heads), .kvh = @intCast(g.kv_heads), .nl = @intCast(g.deltas()) };
@@ -489,7 +491,7 @@ pub const Engine = struct {
         @memcpy(std.mem.bytesAsSlice(u32, st[ids_at..][0 .. total * 4]), ids);
         @memset(st[ids_at + total * 4 .. ids_at + max_rows * 4], 0); // a bucket's padding rows read token 0
         const segs = std.mem.bytesAsSlice(Seg, st[segs_at..][0 .. parts.len * @sizeOf(Seg)]);
-        const slot_peak = try Round.build(st, parts, record);
+        const slot_peak = if (e.solospec) |sd| try sd.patchRoundTables(st, parts, record) else try Round.build(st, parts, record);
         for (parts) |p| {
             try p.cache.settle(e);
             // pending kept rows ride in a recorded slot scan; any other pass reads the state as written
@@ -539,7 +541,7 @@ pub const Engine = struct {
         shape.paged = @import("cuda_attention.zig").hasPages(segs);
         shape.join = shape.paged and caches.anyShares(parts);
         @import("cuda_shapes.zig").useTiles(&shape, e.mt2, e.kv8, !record, total, parts.len, parts[0].cache.len);
-        if (e.learning != null or e.pockets.any()) {
+        if (e.learning != null or e.pockets.any() or (e.solospec != null and e.solospec.?.active_draft_rows > 0)) {
             shape.total = @intCast(total);
             shape.nseg = @intCast(parts.len); // the exact path: uncaptured at the live counts
         }

@@ -139,6 +139,23 @@ pub fn declared(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
     return doc.value == .object and doc.value.object.get("dflash_config") != null;
 }
 
+/// Classify absent configs separately from allocation, read and JSON allocation errors.
+pub fn declaredChecked(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !bool {
+    const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
+    defer gpa.free(path);
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20)) catch |err| switch (err) {
+        error.FileNotFound, error.NotDir => return false,
+        else => return err,
+    };
+    defer gpa.free(bytes);
+    const doc = std.json.parseFromSlice(std.json.Value, gpa, bytes, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return false,
+    };
+    defer doc.deinit();
+    return doc.value == .object and doc.value.object.get("dflash_config") != null;
+}
+
 /// A size, count or divisor: positive, so a zero can't reach a remainder or an empty allocation.
 pub fn int(o: std.json.ObjectMap, key: []const u8) !usize {
     const v = try whole(o, key);

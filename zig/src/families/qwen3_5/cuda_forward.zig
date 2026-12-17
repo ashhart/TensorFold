@@ -129,6 +129,7 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                 } else try e.deltaScan(record, shape.slots, nseg, total, layer);
                 try e.runPdl(e.fns.gdn_post, .{ 1, g.v_heads, total }, .{ 32, 1, 1 }, .{ geo, e.y, e.z, m.norm, g.eps, e.mix, t_params, sums });
                 try e.projAgain(m.out, e.mix, e.r, total, prompt);
+                if (e.solospec) |sd| try sd.applyLayer(e, i, .linear_out, e.mix, g.valueWidth(), e.r, g.hidden, total);
                 if (e.lp) |*lp| try looped.add(e, lp.steps[si], .fourth, e.mix, g.valueWidth(), e.r, g.hidden, g.hidden, total, t_params);
             },
             .attention => |m| {
@@ -187,6 +188,7 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                 try launchPdl(e, e.fns.attn_gate, sig.attn_gate, gate_grid, .{ 256, 1, 1 }, gate_args);
                 if (e.learning) |k| try k.gated(i, e.mix, total);
                 try e.projAgain(m.o, mix0, e.r + t0 * g.hidden * 2, rows, prompt);
+                if (e.solospec) |sd| try sd.applyLayer(e, i, .attn_o, mix0, aw, e.r + t0 * g.hidden * 2, g.hidden, rows);
                 if (e.lp) |*lp| try looped.add(e, lp.steps[si], .fourth, mix0, aw, e.r, g.hidden, g.hidden, total, t_params);
             },
         }

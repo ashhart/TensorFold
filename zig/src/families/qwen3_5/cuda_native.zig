@@ -296,6 +296,7 @@ pub const Lanes = struct {
     draft: ?*Draft = null,
     /// The MTP drafter, when attached: its ring and state go into the pool lanes' runs.
     mtp: ?*Mtp = null,
+    solospec: ?*@import("cuda_solospec_drafter.zig").SoloSpecDrafter = null,
     mtp_drafts: ?u32 = null,
     room: ?Room = null,
     /// A drafter's bytes a stream outside the lanes' runs (pagedLayout).
@@ -515,6 +516,7 @@ pub const Lanes = struct {
             }
         }
         if (self.ring) |r| return ring_mod.verify(self, r, windows, out);
+        if (windows.len == 1) if (self.solospec) |d| if (try @import("cuda_solospec_onepass.zig").verify(d, windows[0], out[0])) return;
         var at: usize = 0;
         while (at < windows.len) {
             var parts: [E.max_segs]E.Part = undefined;
@@ -573,7 +575,7 @@ pub const Lanes = struct {
         return record_readback.prepareFeatures(cast(ptr), taps);
     }
     fn featuresFn(ptr: *anyopaque, stream: *lanes.Stream, taps: []const u32, start: u64, count: u32) !be.Features {
-        return record_readback.features(cast(ptr), stream, taps, start, count);
+        return @import("cuda_native_features.zig").rows(cast(ptr), stream, taps, start, count);
     }
     fn releaseFn(ptr: *anyopaque, stream: *lanes.Stream) void {
         const self = cast(ptr);

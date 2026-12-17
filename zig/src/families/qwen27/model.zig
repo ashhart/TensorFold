@@ -42,6 +42,7 @@ pub const Model = struct {
     share_pending: bool = false,
     /// The control vector in force, when one was loaded at open; null: the model runs unsteered.
     steer: ?*steer.Plan = null,
+    solospec: ?*@import("solospec/runtime.zig").Model = null,
     /// widths.Widths.tag: 0 for a uniform 4-bit g64 checkpoint.
     widths_tag: u64 = 0,
     /// An EXLR8 folder storing several widths: the chosen manifest's fingerprint, bound into disk state keys.

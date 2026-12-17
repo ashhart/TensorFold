@@ -145,7 +145,7 @@ __device__ __forceinline__ int seen_row(Ancestor anc, int n) {
 
 // A row's t, h and w: an image chunk reads them from M (three axes a row); other rows are text.
 __device__ __forceinline__ void row_positions(const Seg& sg, Ancestor anc, size_t m, const int* M, int pos[3]) {
-    const int text = sg.len + rows_seen(anc) - 1 + sg.delta;
+    const int text = sg.len + (int)anc.depth + sg.delta;
     for (int a = 0; a < MROPE; a++) pos[a] = M != nullptr ? M[m * MROPE + a] : text;
 }
 
