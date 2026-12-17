@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- deepseek_v41(cuda): add world=1 zero-copy wo_b/MoE, ATTN_SPLIT=4 ticket sizing, and 3840-row replay prefill (#9984)
+
 - qwen4(cuda): fix FP8 MTP/DFlash2 acceptance and preserve NVFP4 batch arithmetic (Refs #7472) (#9948)
 
 - deepseek_v41(metal): add opt-in Metal 4 NAX TFQ MoE kernel library and dispatch (#9940)
