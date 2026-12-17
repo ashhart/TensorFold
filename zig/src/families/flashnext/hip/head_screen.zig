@@ -193,7 +193,7 @@ pub fn stageK(e: anytype, reqs: anytype) void {
         if (sk == null) {
             e.drawer.full_round = true;
             all_greedy = false;
-        } else if (sk.? != 1) {
+        } else if (!r.isGreedy()) {
             all_greedy = false;
         }
     }

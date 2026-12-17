@@ -36,6 +36,11 @@ pub const Request = struct {
         return s.top_k;
     }
 
+    /// Whether `draw` consumes this row purely via argmax rather than whole-row host logic or sampled top-k.
+    pub fn isGreedy(r: Request) bool {
+        return !whole(r) and greedy(r.sampling);
+    }
+
     /// Whether this draw needs exact full-vocabulary logits beyond what exact `head_screen` certifies.
     pub fn needsFullLogits(r: Request) bool {
         return r.screenK() == null;
@@ -64,7 +69,7 @@ fn view(comptime T: type, bytes: []u8) []T {
 
 /// The same rows draw() submits to argmax; whole-row processors retain their host path.
 pub fn needsArgmax(reqs: []const Request) bool {
-    for (reqs) |r| if (!whole(r) and greedy(r.sampling)) return true;
+    for (reqs) |r| if (r.isGreedy()) return true;
     return false;
 }
 
@@ -80,7 +85,7 @@ pub const Drawer = struct {
     row: hip.HostBuffer,
     /// The next round needs full logits (head_screen.stageK); its screen is skipped.
     full_round: bool = false,
-    /// Every row in the next screened round is greedy-only (`screenK == 1`), so pruned `y` writes can be skipped.
+    /// Every row in the next screened round is greedy (`Request.isGreedy`), so pruned `y` writes can be skipped.
     greedy_round: bool = false,
     /// The current round computed exact certified argmax into `argmaxAt()`.
     screen_argmaxed: bool = false,
@@ -243,14 +248,28 @@ test "repetition keeps FP32 ranking and counts prompt tokens once, OpenAI penalt
 test "Request.screenK certifies greedy and bounded top_k draws and falls back for masks, penalties and top_k 0" {
     const greedy_req: Request = .{ .sampling = null, .position = 0 };
     try std.testing.expectEqual(@as(?u32, 1), greedy_req.screenK());
+    try std.testing.expect(greedy_req.isGreedy());
     try std.testing.expect(!greedy_req.needsFullLogits());
+    const zero_temp: Request = .{ .sampling = .{ .seed = 1, .temperature = 0.0, .top_k = 1 }, .position = 0 };
+    try std.testing.expectEqual(@as(?u32, 1), zero_temp.screenK());
+    try std.testing.expect(zero_temp.isGreedy());
+    const neg_temp: Request = .{ .sampling = .{ .seed = 1, .temperature = -0.5, .top_k = 1 }, .position = 0 };
+    try std.testing.expect(neg_temp.isGreedy());
+    const sampled_k1: Request = .{ .sampling = .{ .seed = 1, .temperature = 0.7, .top_k = 1 }, .position = 0 };
+    try std.testing.expectEqual(@as(?u32, 1), sampled_k1.screenK());
+    try std.testing.expect(!sampled_k1.isGreedy());
+    const nan_temp: Request = .{ .sampling = .{ .seed = 1, .temperature = std.math.nan(f64), .top_k = 1 }, .position = 0 };
+    try std.testing.expect(!nan_temp.isGreedy());
     const topk_req: Request = .{ .sampling = .{ .seed = 1, .temperature = 0.7, .top_k = 20 }, .position = 0 };
     try std.testing.expectEqual(@as(?u32, 20), topk_req.screenK());
+    try std.testing.expect(!topk_req.isGreedy());
     const wide_req: Request = .{ .sampling = .{ .seed = 1, .temperature = 0.7, .top_k = 0 }, .position = 0 };
     try std.testing.expectEqual(@as(?u32, null), wide_req.screenK());
     try std.testing.expect(wide_req.needsFullLogits());
     const masked_req: Request = .{ .sampling = null, .position = 0, .mask = &.{1} };
     try std.testing.expectEqual(@as(?u32, null), masked_req.screenK());
+    try std.testing.expect(!masked_req.isGreedy());
     const pen_req: Request = .{ .sampling = null, .position = 0, .repetition = 1.1 };
     try std.testing.expectEqual(@as(?u32, null), pen_req.screenK());
+    try std.testing.expect(!pen_req.isGreedy());
 }
