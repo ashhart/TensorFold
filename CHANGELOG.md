@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(tools): guard bulk_store bounds, append validation, and resume integrity (#9638).
+
 - tools: harden fp64 reference oracle verification and bounds (Refs #6905) (#9966)
 
 - glm_dsa,cli: refuse split TFQ checkpoints on Metal and report TFQ in info (Refs #5795) (#9954)
