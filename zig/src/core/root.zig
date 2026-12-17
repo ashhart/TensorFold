@@ -58,6 +58,7 @@ pub const proposal_rows = @import("proposal_rows.zig");
 pub const torch_pth = @import("torch_pth.zig"); // torch.save archives read without Python: Drama 3's codec and ZONOS3's checkpoints
 pub const wav = @import("wav.zig"); // reference clips in, speech out
 pub const y4m = @import("y4m.zig"); // BT.709 YUV4MPEG2 out, beside the decoders that read clips in
+pub const gpu_preflight = @import("gpu_preflight/root.zig");
 pub const proposal_vocab = @import("proposal_vocab.zig");
 pub const ids_json = @import("ids_json.zig");
 pub const affine4_host = @import("affine4_host.zig");
@@ -190,6 +191,7 @@ test {
     _ = embed_ref;
     _ = contract;
     _ = tree_round;
+    _ = gpu_preflight;
     _ = attention_ref;
     _ = attention_range;
     _ = gdn_prep_ref;
