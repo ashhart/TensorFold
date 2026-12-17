@@ -18,7 +18,7 @@ test "the decode feedback switch refuses MOSS-Image and every token family by na
     defer moss.cleanup();
     try moss.dir.writeFile(t.io, .{ .sub_path = "model_index.json", .data = "{\"_class_name\":\"MOSSImagePipeline\"}" });
     const image = try moss.dir.realPathFileAlloc(t.io, ".", a);
-    try t.expect(pipeline.detect(a, t.io, image).moss_image);
+    try t.expect(pipeline.detect(a, t.io, image).image_host == .moss_image);
     _ = env.setenv("TF_X_DECODE_FEEDBACK", "1", 1);
     defer _ = env.unsetenv("TF_X_DECODE_FEEDBACK");
     const missing = "/missing-decode-feedback-checkpoint";

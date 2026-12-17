@@ -43,7 +43,15 @@ test "pipeline registry: MOSS-Image is native and every named video class is reg
         try std.testing.expect(!p.backend_ready);
         try std.testing.expect(std.mem.indexOf(u8, p.backend_note, "not served") != null);
     }
-    try std.testing.expect(registry.find("QwenImage21Pipeline") == null);
+    const id46 = registry.find("Ideogram46Pipeline") orelse return error.NotRegistered;
+    try std.testing.expect(registry.isIdeogram46(id46));
+    try std.testing.expectEqual(registry.Kind.image, id46.kind);
+    try std.testing.expect(id46.backend_ready);
+    const qi21 = registry.find("QwenImage21Pipeline") orelse return error.NotRegistered;
+    try std.testing.expect(registry.isQwenImage21(qi21));
+    try std.testing.expectEqual(registry.Kind.image, qi21.kind);
+    try std.testing.expect(qi21.backend_ready);
+    try std.testing.expect(registry.find("UnregisteredImagePipeline") == null);
     try std.testing.expect(registry.find("MOSSImagePipeline2") == null);
     try std.testing.expect(registry.find("") == null);
 }
