@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add epoch-stamped workspace suffix drafter cache and verify-outcome backoff (#10077)
+
 - core(autotune): add idle-only micro-bench governor and tune plan contract (#10075)
 
 - core: add full-step compiled decode graph replay contract (#10063)
