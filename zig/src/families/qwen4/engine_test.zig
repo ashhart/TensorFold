@@ -9,6 +9,7 @@ pub const B = struct {
     held: usize = 0,
     allocs: usize = 0,
     fail_drain: bool = false,
+    last_only_supported: bool = false,
     fail_alloc: usize = 0, // tests: the allocation that would be number `fail_alloc` fails (0: none)
     copies: usize = 0,
     writes: usize = 0,
@@ -85,6 +86,9 @@ pub fn RecordingGpu(comptime backend: @import("native_admission.zig").Backend) t
         cut_count: usize = 0,
         clock: f64 = 0,
         flushes: usize = 0,
+        pub fn supportsLastStateOnly(g: *const @This()) bool {
+            return g.b.last_only_supported;
+        }
         /// Each queued operation folds its kind into an order hash, so a split forward must repeat the same sequence.
         fn op(g: *@This(), id: u64) void {
             g.ops += 1;

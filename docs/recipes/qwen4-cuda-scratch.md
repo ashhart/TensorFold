@@ -117,9 +117,15 @@ with selected logits or argmax parts. QSA's reservation includes trace retention
 normal QSA execution uses its smaller phase plan. These conservative reservation
 intervals can be longer than the exact consumer intervals above.
 
-CUDA admission reserves logits for all admitted rows, covering the public all-row
-head and trace paths as well as selected-row serving. The previous broad scratch
-allowance covered these implicitly; the smaller plan includes them explicitly.
+CUDA admission reserves logits for the verification window, at most 128 rows.
+`Engine.forwardRowsFull` enables a wide last-only batch only for `.last` or `.none`
+heads, one segment, a capable GPU, no trace, no loop and an eligible cascade phase.
+Those heads produce one logit row or none. All-row, interior-window and traced
+calls retain the ordinary batch limit of 16 rows per segment, and each owned
+state also enforces its configured window. Their total cannot exceed
+`min(128, window * streams)`, the bound charged by `verifyRows`.
+Charging every wide prompt row for logits could force the existing admission
+ladder to choose smaller chunks at the same memory budget. Refs #8040.
 
 When an MTP head is present, admission also retains its previous one-window scratch
 floor because that head can borrow the target arena. Separately allocated MTP
@@ -138,7 +144,9 @@ is released through its existing upload custody. No kernel or arithmetic changes
 are required. Smaller reservations can admit a wider existing CUDA prefill window
 at the same device-memory budget. Expert formats retain their existing row limits.
 
-Run `zig build test-qwen4-scratch-host test-qwen4-host -j2` for host proofs. The
+Run `zig build test-qwen4-cuda-prefill-plan-host test-qwen4-cuda-prefill-plan-safe-host -j2`
+for Debug and ReleaseSafe admission, forward-bound and allocation proofs.
+Run `zig build test-qwen4-scratch-host test-qwen4-host -j2` for broader host proofs. The
 focused tests print reservation and QSA workspace bytes for M=16,64,256,512,2048
 at C=32768, test all live bytes and guards, exercise the actual encoder with a
 launch recorder, and reject planted live aliases, alignment errors and overflow.
