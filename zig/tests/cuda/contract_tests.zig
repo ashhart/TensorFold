@@ -579,7 +579,7 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer mtp_rows.destroy();
     const weight_only = try @import("contract_weight_only_suite.zig").Suite.create(a, gpu, s, &kernels);
     defer weight_only.destroy(a);
-    const q4wide = try @import("contract_q4wide.zig").Suite.create(gpu, s, mods[6], kk.q4wide_fp8, &kernels);
+    const q4wide = try @import("contract_q4wide.zig").Suite.create(gpu, s, mods[6], try @import("contract_limits.zig").image("q4wide_fp8"), &kernels);
     defer q4wide.destroy();
     var ink2_dflash2: @import("contract_inkling2_dflash2_set.zig").Set = undefined;
     try ink2_dflash2.init(gpu, s, &mods[5], &kernels);

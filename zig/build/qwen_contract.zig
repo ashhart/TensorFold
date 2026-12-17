@@ -34,8 +34,19 @@ pub fn host(b: *std.Build, core: *std.Build.Module, all: *std.Build.Step) void {
     imageTests(b, core, all);
 }
 
+pub fn q4wide(b: *std.Build, consumer: *std.Build.Module, images_module: *std.Build.Module) void {
+    const owner = b.createModule(.{ .root_source_file = b.path("zig/src/cuda/q4wide_kernels.zig") });
+    const name = "fatbin_q4wide_fp8";
+    if (images_module.import_table.get(name)) |image|
+        owner.addImport(name, image)
+    else
+        owner.addAnonymousImport(name, .{ .root_source_file = b.addWriteFiles().add("q4wide_fp8.fatbin", "") });
+    consumer.addImport("q4wide_kernels", owner);
+}
+
 pub fn images(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Build.LazyPath, volta_controls: ?std.Build.LazyPath, h3: ?std.Build.LazyPath, h3_image: [2]?std.Build.LazyPath, kernels: anytype, files: []const ?std.Build.LazyPath) *std.Build.Step {
     const install = @import("kernel_contract.zig").cuda(b, runner, controls, volta_controls, h3, h3_image);
+    q4wide(b, runner.root_module, runner.root_module.import_table.get("cuda").?);
     for (kernels, files) |k, file| {
         if (std.mem.eql(u8, k.name, "moe") or std.mem.eql(u8, k.name, "experts") or std.mem.eql(u8, k.name, "qwen36_mtp") or std.mem.eql(u8, k.name, "sample") or std.mem.eql(u8, k.name, "glm_glue")) {
             if (file) |image| install.dependOn(&b.addInstallFile(image, b.fmt("fatbin/{s}.fatbin", .{k.name})).step);
@@ -58,6 +69,7 @@ fn imageTests(b: *std.Build, core: *std.Build.Module, all: *std.Build.Step) void
         .target = b.graph.host,
         .imports = &.{ .{ .name = "cuda", .module = facade }, .{ .name = "core", .module = core } },
     });
+    q4wide(b, tests, kernels);
     @import("cuda_contract_deepseek.zig").inert(b, tests);
     const opts = b.addOptions();
     opts.addOption(bool, "controls", true);

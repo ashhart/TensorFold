@@ -42,6 +42,7 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "window_rows")) return kk.window_rows;
     if (std.mem.eql(u8, name, "joint_schema")) return kk.joint_schema;
     if (std.mem.eql(u8, name, "fp8_experts")) return kk.fp8_experts;
+    if (std.mem.eql(u8, name, "q4wide_fp8")) return @import("q4wide_kernels").q4wide_fp8;
     if (std.mem.eql(u8, name, "mla")) return kk.mla;
     if (std.mem.eql(u8, name, "ricursive_tp2")) return kk.ricursive_tp2;
     if (std.mem.eql(u8, name, "ricursive_tp2_draft")) return kk.ricursive_tp2_draft;
