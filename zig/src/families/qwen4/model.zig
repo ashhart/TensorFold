@@ -135,6 +135,7 @@ pub fn Model(comptime B: type) type {
             for (norm, 0..) |*v, i| {
                 const x: f32 = switch (t.dtype) {
                     .bf16 => @bitCast(@as(u32, std.mem.readInt(u16, t.bytes[2 * i ..][0..2], .little)) << 16),
+                    .f16 => @as(f16, @bitCast(std.mem.readInt(u16, t.bytes[2 * i ..][0..2], .little))),
                     .f32 => @bitCast(std.mem.readInt(u32, t.bytes[4 * i ..][0..4], .little)),
                     else => return error.Qwen4VectorStorage,
                 };

@@ -57,13 +57,21 @@ test "Qwen4 MTP weights: the head's 31 tensors are admitted; a missing or re-enc
 }
 
 test "Qwen4 MTP weights: placement keeps every expert's gate, up and down bytes and the host embedding norm" {
+    try checkPlacement(false);
+}
+
+test "Qwen4 EXL3 MTP weights: the host widens the FP16 hidden norm and applies gamma once" {
+    try checkPlacement(true);
+}
+
+fn checkPlacement(half_hidden: bool) !void {
     var c = try routed();
     defer c.deinit();
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();
-    try @import("reader_fixture.zig").writeMtp(tmp.dir, t.io, arena.allocator(), &c);
+    try @import("reader_fixture.zig").writeMtp(tmp.dir, t.io, arena.allocator(), &c, half_hidden);
     const path = try std.fmt.allocPrint(arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
     const ck = try @import("core").checkpoint.Checkpoint.openModel(a, t.io, path);
     var r: @import("reader.zig").Reader = .{ .a = a, .checkpoint = ck, .header = .empty, .namespace = .causal, .stats = .{} };
@@ -94,6 +102,10 @@ test "Qwen4 MTP weights: placement keeps every expert's gate, up and down bytes 
     for (m.embedding_norm, 0..) |v, i| {
         const stored: f32 = @bitCast(@as(u32, std.mem.readInt(u16, norm[2 * i ..][0..2], .little)) << 16);
         try t.expectEqual(1 + stored, v);
+    }
+    if (half_hidden) {
+        try t.expectEqual(c.wide(), m.hidden_norm_host.len);
+        for (m.hidden_norm_host, 0..) |v, i| try t.expectEqual(@as(f32, if (i % 2 == 0) 0.5 else 1.25), v);
     }
     try t.expect(m.hidden_norm.centered and m.readout.inject == null and m.layer.attention.inject != null);
 }
