@@ -92,34 +92,65 @@ fn send(fd: posix.socket_t, bytes: []const u8) bool {
 /// The reply head's status and framing.
 pub const Head = struct { status: u16, length: ?u64 = null, chunked: bool = false, close: bool = false };
 
+fn parseContentLength(value: []const u8) ?u64 {
+    if (value.len == 0) return null;
+    for (value) |b| if (!std.ascii.isDigit(b)) return null;
+    return std.fmt.parseInt(u64, value, 10) catch null;
+}
+
+fn parseTransferEncoding(value: []const u8, chunked: *bool) bool {
+    var it = std.mem.splitScalar(u8, value, ',');
+    var any = false;
+    while (it.next()) |part| {
+        const token = std.mem.trim(u8, part, " \t");
+        if (token.len == 0) continue;
+        if (chunked.*) return false;
+        any = true;
+        if (std.ascii.eqlIgnoreCase(token, "chunked")) chunked.* = true;
+    }
+    return any;
+}
+
 /// A reply head through its blank line; null when it is not an HTTP status line with valid framing.
 pub fn parseHead(head: []const u8) ?Head {
     var lines = std.mem.splitSequence(u8, head, "\r\n");
     const first = lines.next() orelse return null;
-    if (!std.mem.startsWith(u8, first, "HTTP/1.")) return null;
+    if (!std.mem.startsWith(u8, first, "HTTP/1.1 ") and !std.mem.startsWith(u8, first, "HTTP/1.0 ")) return null;
     var words = std.mem.tokenizeScalar(u8, first, ' ');
-    _ = words.next();
+    const ver = words.next() orelse return null;
     const code = words.next() orelse return null;
-    var out: Head = .{ .status = std.fmt.parseInt(u16, code, 10) catch return null, .close = std.mem.startsWith(u8, first, "HTTP/1.0") };
+    if (code.len != 3) return null;
+    for (code) |b| if (!std.ascii.isDigit(b)) return null;
+    const status = std.fmt.parseInt(u16, code, 10) catch return null;
+    if (status < 100 or status > 599) return null;
+    var out: Head = .{ .status = status, .close = std.mem.eql(u8, ver, "HTTP/1.0") };
+    var saw_te = false;
     while (lines.next()) |line| {
-        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+        if (line.len == 0) break;
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse return null;
         const name = line[0..colon];
+        if (name.len == 0) return null;
+        for (name) |b| if (b == ' ' or b == '\t') return null;
         const value = std.mem.trim(u8, line[colon + 1 ..], " \t");
         if (std.ascii.eqlIgnoreCase(name, "content-length")) {
-            out.length = std.fmt.parseInt(u64, value, 10) catch return null;
+            const n = parseContentLength(value) orelse return null;
+            if (out.length) |prev| if (prev != n) return null;
+            out.length = n;
         } else if (std.ascii.eqlIgnoreCase(name, "transfer-encoding")) {
-            out.chunked = hasToken(value, "chunked");
+            saw_te = true;
+            if (!parseTransferEncoding(value, &out.chunked)) return null;
         } else if (std.ascii.eqlIgnoreCase(name, "connection")) {
             if (hasToken(value, "close")) out.close = true;
             if (hasToken(value, "keep-alive")) out.close = false;
         }
     }
+    if (saw_te and out.length != null) return null;
     return out;
 }
 
 /// Where a chunked body ends, read as it passes: the relayed bytes are never decoded or changed.
 pub const Chunked = struct {
-    phase: enum { size, extension, data, data_end, trailer, done } = .size,
+    phase: enum { size, size_ws, extension, size_lf, data, data_cr, data_lf, trailer, trailer_lf, done } = .size,
     size: u64 = 0,
     digits: u8 = 0,
     left: u64 = 0,
@@ -134,7 +165,7 @@ pub const Chunked = struct {
                 const take: usize = @intCast(@min(c.left, bytes.len - i));
                 c.left -= take;
                 i += take;
-                if (c.left == 0) c.phase = .data_end;
+                if (c.left == 0) c.phase = .data_cr;
                 continue;
             }
             const b = bytes[i];
@@ -142,22 +173,65 @@ pub const Chunked = struct {
             switch (c.phase) {
                 .size => if (std.fmt.charToDigit(b, 16)) |d| {
                     c.digits += 1;
-                    if (c.digits > 15) c.stopBad();
+                    if (c.digits > 15) {
+                        c.stopBad();
+                        continue;
+                    }
                     c.size = c.size * 16 + d;
                 } else |_| {
-                    if (b == '\n') c.sized() else if (b != '\r') c.phase = .extension;
+                    if (c.digits == 0) {
+                        c.stopBad();
+                    } else if (b == '\r') {
+                        c.phase = .size_lf;
+                    } else if (b == ';') {
+                        c.phase = .extension;
+                    } else if (b == ' ' or b == '\t') {
+                        c.phase = .size_ws;
+                    } else {
+                        c.stopBad();
+                    }
                 },
-                .extension => if (b == '\n') c.sized(),
-                .data_end => if (b == '\n') {
+                .size_ws => if (b == '\r') {
+                    c.phase = .size_lf;
+                } else if (b == ';') {
+                    c.phase = .extension;
+                } else if (b == ' ' or b == '\t') {} else {
+                    c.stopBad();
+                },
+                .extension => if (b == '\r') {
+                    c.phase = .size_lf;
+                } else if (b == '\n') {
+                    c.stopBad();
+                },
+                .size_lf => if (b == '\n') c.sized() else c.stopBad(),
+                .data_cr => if (b == '\r') {
+                    c.phase = .data_lf;
+                } else {
+                    c.stopBad();
+                },
+                .data_lf => if (b == '\n') {
                     c.phase = .size;
                     c.size = 0;
                     c.digits = 0;
+                } else {
+                    c.stopBad();
                 },
-                .trailer => if (b == '\n') {
-                    if (c.line == 0) c.phase = .done;
-                    c.line = 0;
-                } else if (b != '\r') {
+                .trailer => if (b == '\r') {
+                    c.phase = .trailer_lf;
+                } else if (b == '\n') {
+                    c.stopBad();
+                } else {
                     c.line += 1;
+                },
+                .trailer_lf => if (b == '\n') {
+                    if (c.line == 0) {
+                        c.phase = .done;
+                    } else {
+                        c.line = 0;
+                        c.phase = .trailer;
+                    }
+                } else {
+                    c.stopBad();
                 },
                 .data, .done => unreachable,
             }
@@ -299,4 +373,49 @@ test "serve --router: a reply head gives its status and framing" {
     try std.testing.expect(parseHead("HTTP/1.0 200 OK\r\n\r\n").?.close);
     try std.testing.expect(parseHead("SSH-2.0\r\n\r\n") == null);
     try std.testing.expect(parseHead("HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n") == null);
+}
+
+test "serve --router: parseHead rejects ambiguous or malformed framing and status lines" {
+    const same_cl = parseHead("HTTP/1.1 200 OK\r\nContent-Length: 12\r\nContent-Length: 12\r\n\r\n").?;
+    try std.testing.expectEqual(@as(?u64, 12), same_cl.length);
+    const split_te = parseHead("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n").?;
+    try std.testing.expect(split_te.chunked and split_te.length == null);
+    const bad_heads = [_][]const u8{
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: +5\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length : 5\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nMalformedHeaderWithoutColon\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, gzip\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: gzip\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, chunked\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: \r\n\r\n",
+        "HTTP/1.1 9999 OK\r\n\r\n",
+        "HTTP/1.1 99 OK\r\n\r\n",
+        "HTTP/1.9 200 OK\r\n\r\n",
+    };
+    for (bad_heads) |h| try std.testing.expect(parseHead(h) == null);
+}
+
+test "serve --router: chunked framing rejects malformed delimiters and accepts valid OWS" {
+    for ([_][]const u8{ "4 \r\nWiki\r\n0\r\n\r\n", "4 ;x=1\r\nWiki\r\n0\r\n\r\n" }) |valid| {
+        var ok: Chunked = .{};
+        try std.testing.expectEqual(valid.len, ok.feed(valid));
+        try std.testing.expect(ok.phase == .done and !ok.bad);
+    }
+    const bad_bodies = [_][]const u8{
+        "4xyz\r\nWiki\r\n0\r\n\r\n",
+        "4;x\ny\r\nWiki\r\n0\r\n\r\n",
+        "4\nWiki\r\n0\r\n\r\n",
+        "4\r\nWikiEXTRA\r\n0\r\n\r\n",
+        "4\r\nWiki\n0\r\n\r\n",
+        "0\r\nX-T: 1\n\r\n",
+        "0\r\n\rX\r\n",
+    };
+    for (bad_bodies) |body| {
+        var bad: Chunked = .{};
+        _ = bad.feed(body);
+        try std.testing.expect(bad.bad);
+    }
 }
