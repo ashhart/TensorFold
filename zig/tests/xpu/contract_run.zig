@@ -19,6 +19,14 @@ const flashnext_gdn = @import("contract_flashnext_gdn.zig");
 const flashnext_fp8 = @import("contract_flashnext_fp8.zig");
 const rows_k = @import("contract_inkling2_rows.zig");
 const prep_k = @import("contract_inkling2_prep.zig");
+const glue_k = @import("contract_inkling2_glue.zig");
+const experts_k = @import("contract_inkling2_experts.zig");
+const pipe_k = @import("contract_inkling2_experts_pipe.zig");
+const act_k = @import("contract_inkling2_experts_act.zig");
+const prompt_k = @import("contract_inkling2_experts_prompt.zig");
+const loop_k = @import("contract_inkling2_loop.zig");
+const dspark_k = @import("contract_inkling2_dspark.zig");
+const vision_k = @import("contract_inkling2_vision.zig");
 
 const g = core.gates;
 
@@ -150,6 +158,41 @@ pub fn main(init: std.process.Init) !u8 {
         made_preps += 1;
         try kernels.append(a, preps[made_preps - 1].kernel());
     }
+    var experts: [experts_k.registrations.len]experts_k.Matrix = undefined;
+    var made_experts: usize = 0;
+    defer for (experts[0..made_experts]) |*x| x.deinit();
+    for (experts_k.registrations) |o| {
+        experts[made_experts] = try experts_k.Matrix.init(a, &dev, o);
+        made_experts += 1;
+        try kernels.append(a, experts[made_experts - 1].kernel());
+    }
+    var pipes: [pipe_k.pipe_registrations.len]pipe_k.Pipe = undefined;
+    var made_pipes: usize = 0;
+    defer for (pipes[0..made_pipes]) |*x| x.deinit();
+    for (pipe_k.pipe_registrations) |o| {
+        pipes[made_pipes] = try pipe_k.Pipe.init(a, &dev, o);
+        made_pipes += 1;
+        try kernels.append(a, pipes[made_pipes - 1].kernel());
+    }
+    var prompts: [prompt_k.registrations.len]prompt_k.Prompt = undefined;
+    var made_prompts: usize = 0;
+    defer for (prompts[0..made_prompts]) |*x| x.deinit();
+    for (prompt_k.registrations) |o| {
+        prompts[made_prompts] = try prompt_k.Prompt.init(a, &dev, o);
+        made_prompts += 1;
+        try kernels.append(a, prompts[made_prompts - 1].kernel());
+    }
+    var sweep = try act_k.Sweep.init(a, &dev);
+    defer sweep.deinit();
+    try kernels.append(a, sweep.kernel());
+    var combines: [2]act_k.Combine = undefined;
+    var made_combines: usize = 0;
+    defer for (combines[0..made_combines]) |*x| x.deinit();
+    for ([_]bool{ false, true }) |plant| {
+        combines[made_combines] = try act_k.Combine.init(a, &dev, plant);
+        made_combines += 1;
+        try kernels.append(a, combines[made_combines - 1].kernel());
+    }
     var tables: [3]prep_k.Table = undefined;
     var made_tables: usize = 0;
     defer for (tables[0..made_tables]) |*x| x.deinit();
@@ -183,6 +226,38 @@ pub fn main(init: std.process.Init) !u8 {
     var gdn_control = try flashnext_gdn_prefill.Gdn.init(a, &dev, true);
     defer gdn_control.deinit();
     try kernels.append(a, gdn_control.kernel());
+    var glues: [glue_k.registrations.len]glue_k.Case = undefined;
+    var made_glues: usize = 0;
+    defer for (glues[0..made_glues]) |*x| x.deinit();
+    for (glue_k.registrations) |o| {
+        glues[made_glues] = try glue_k.Case.init(a, &dev, o);
+        made_glues += 1;
+        try kernels.append(a, glue_k.kernel(&glues[made_glues - 1], made_glues - 1));
+    }
+    var loops: [loop_k.registrations.len]loop_k.Case = undefined;
+    var made_loops: usize = 0;
+    defer for (loops[0..made_loops]) |*x| x.deinit();
+    for (loop_k.registrations) |o| {
+        loops[made_loops] = try loop_k.Case.init(a, &dev, o);
+        made_loops += 1;
+        try kernels.append(a, loop_k.kernel(&loops[made_loops - 1], made_loops - 1));
+    }
+    var dsparks: [dspark_k.registrations.len]dspark_k.Case = undefined;
+    var made_dsparks: usize = 0;
+    defer for (dsparks[0..made_dsparks]) |*x| x.deinit();
+    for (dspark_k.registrations) |o| {
+        dsparks[made_dsparks] = try dspark_k.Case.init(a, &dev, o);
+        made_dsparks += 1;
+        try kernels.append(a, dspark_k.kernel(&dsparks[made_dsparks - 1], made_dsparks - 1));
+    }
+    var visions: [vision_k.registrations.len]vision_k.Case = undefined;
+    var made_visions: usize = 0;
+    defer for (visions[0..made_visions]) |*x| x.deinit();
+    for (vision_k.registrations) |o| {
+        visions[made_visions] = try vision_k.Case.init(a, &dev, o);
+        made_visions += 1;
+        try kernels.append(a, vision_k.kernel(&visions[made_visions - 1], made_visions - 1));
+    }
     var controls: [std.enums.values(controls_k.Which).len]controls_k.Control = undefined;
     for (&controls, std.enums.values(controls_k.Which)) |*x, w| x.* = try controls_k.Control.init(a, &dev, w);
     defer for (&controls) |*x| x.deinit();
