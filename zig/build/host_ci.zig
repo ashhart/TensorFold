@@ -88,6 +88,7 @@ const linux_deepseek = [_][]const u8{
 
 const linux_fast = [_][]const u8{
     "test-cow-prefix-host",
+    "test-weight-readout-host",
     "test-spec-grammar-tree-host",
     "test-roofline-banner-host",
     "test-kv-transfer-host",
@@ -370,6 +371,7 @@ const macos_deepseek = [_][]const u8{
 
 const macos_fast = [_][]const u8{
     "test-cow-prefix-host",
+    "test-weight-readout-host",
     "test-spec-grammar-tree-host",
     "test-spec-horizon-host",
     "test-proxy-lm-head-host",
