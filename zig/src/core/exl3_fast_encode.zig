@@ -119,7 +119,7 @@ fn encodeRotateOutReduce(p: *const Pipelines, e: mtl.ComputeEncoder, partials: V
     e.barrier();
 }
 
-/// Fast dense EXL3 projection: 128-col fused / 16-col narrow Split-K for `rows <= 8`, SGMM 16/32/64 for `rows >= 9`.
+/// Fast dense EXL3: fused 128-col or narrow 16-col Split-K for rows <= 8; SGMM 16/32/64 for rows >= 9.
 pub fn encodeDense(p: *const Pipelines, e: mtl.ComputeEncoder, m: Matrix, x: View, y: View, scratch: View, r: Rows, opts: Options) !void {
     try m.validate();
     if (r.grouped) return error.InvalidExl3GroupedRows;
