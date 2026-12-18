@@ -4,5 +4,11 @@
   "Search match opened.": "已開啟搜尋結果。",
   "Conversation unavailable": "對話無法使用",
   "This conversation was archived or deleted, or it has not loaded yet.": "此對話已歸檔或刪除，或尚未載入。",
-  "Back to Home": "返回主頁"
+  "Back to Home": "返回主頁",
+  "This provider owns a separate session history. Start a new chat with an API model to edit messages safely.": "此供應商管理獨立的工作階段歷史記錄。請使用 API 模型開始新對話以安全編輯訊息。",
+  "An agent named {value0} is already in this room.": "名為 {value0} 的代理已在此房間中。",
+  "Review this outcome on the Orchestrator that ran it; this Mac cannot record it.": "請在執行此任務的 Orchestrator 上檢視該結果；此 Mac 無法記錄。",
+  "Saved on remote host": "已儲存在遠端主機",
+  "{value0} on remote host": "遠端主機上的 {value0}",
+  "Workspace tools run on the Orchestrator host.": "工作區工具在 Orchestrator 主機上執行。"
 }

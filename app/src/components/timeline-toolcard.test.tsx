@@ -37,6 +37,8 @@ function loadToolCard(stateRef: { current: any }): (props: any) => any {
     '../lib/artifact-preview': { telemetryFromStats: () => null },
     './reading/artifact-telemetry': { ArtifactTelemetryContext: { Provider: ({ children }: { children?: unknown }) => children } },
     './AttachmentChips': { AttachmentChips: () => null },
+    './RenderErrorBoundary': { RenderErrorBoundary: ({ children }: { children?: unknown }) => children },
+    './ApprovalCard': { formatApprovalSubjectForDisplay: (value: string) => value },
     '../lib/run-recovery': { runRecovery: () => null },
   }
   const module = { exports: {} as any }
@@ -47,7 +49,13 @@ function loadToolCard(stateRef: { current: any }): (props: any) => any {
   return module.exports.ToolCard
 }
 
-const stateRef = {
+const stateRef: {
+  current: {
+    resolveAppAction: () => Promise<void>
+    view: { name: string; id?: string }
+    threads: Array<{ id: string; orchestratorHostId?: string }>
+  }
+} = {
   current: {
     resolveAppAction: async () => {},
     view: { name: 'thread', id: 'local' },

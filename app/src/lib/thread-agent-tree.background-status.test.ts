@@ -24,7 +24,7 @@ function launched(patch: Record<string, unknown>): Item {
     state: 'ok',
     output: 'Started in the background.',
     ...patch,
-  } as Item
+  } as unknown as Item
 }
 
 // While the background agent works, its launch snapshot and its own status agree: running.

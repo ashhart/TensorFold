@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { defaultSettings } from '../../electron/store/defaults'
-import type { RunExportBundle } from '../lib/types'
+import type { ExportImportResult, RunExportBundle } from '../lib/types'
 import { find, harness, jsx, load, settle, text } from './reading/reading-test-harness'
 
 const globals = globalThis as Record<string, unknown>
@@ -109,12 +109,12 @@ await oldLaunch
 assert.match(text(render()), /Explain why five is odd/)
 assert.equal(button('Replay as new task').props.disabled, false, 'an old success leaves the reopened replay usable')
 function deferImport() {
-  let resolve!: (value: { bundle?: RunExportBundle; error?: string }) => void
+  let resolve!: (value: ExportImportResult) => void
   let reject!: (error: unknown) => void
-  const promise = new Promise<{ bundle?: RunExportBundle; error?: string }>((done, fail) => { resolve = done; reject = fail })
+  const promise = new Promise<ExportImportResult>((done, fail) => { resolve = done; reject = fail })
   return { promise, resolve, reject }
 }
-const fixtureBundle = (title: string) => ({ bundle: { mode: 'full', thread: { title }, messages: [{ role: 'user', content: `${title} prompt` }] } as RunExportBundle })
+const fixtureBundle = (title: string): ExportImportResult => ({ bundle: { mode: 'full', thread: { title }, messages: [{ role: 'user', content: `${title} prompt` }] } as RunExportBundle })
 const reopen = () => events.dispatchEvent(new Event('vontra:replay'))
 const escape = () => events.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }))
 const launches = starts.length

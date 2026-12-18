@@ -14,7 +14,8 @@ function mount(verify: (id: string) => Promise<unknown>) {
     './ConnectorStatusChip': { ConnectorStatusChip: 'status-chip' },
   })
   const render = () => { const tree = hooks.render(() => MatrixConnector({ ctx: { ...ctx, draft } })); hooks.flush(); return tree }
-  const card = (id: string) => find(render(), (node) => node.key === id)
+  const hasKey = (node: any, key: string) => node.key === key || node.key === `.$${key}` || String(node.key ?? '').endsWith(`:$${key}`)
+  const card = (id: string) => find(render(), (node) => hasKey(node, id))
   const verifyButton = (id: string) => find(card(id), (node) => node.type === 'ui-button' && node.props.icon === 'shield')
   const field = (id: string, type: string) => find(card(id), (node) => node.type === 'ui-input' && (type === 'password' ? node.props.type === 'password' : node.props.value === draft.matrix.sources.find((s: any) => s.id === id).baseUrl))
   const check = async (id: string) => { await verifyButton(id).props.onClick(); await settle(); render() }

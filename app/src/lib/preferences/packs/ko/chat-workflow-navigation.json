@@ -4,5 +4,11 @@
   "Search match opened.": "검색 결과를 열었습니다.",
   "Conversation unavailable": "대화를 사용할 수 없습니다",
   "This conversation was archived or deleted, or it has not loaded yet.": "이 대화는 보관되거나 삭제되었거나, 아직 로드되지 않았습니다.",
-  "Back to Home": "홈으로 돌아가기"
+  "Back to Home": "홈으로 돌아가기",
+  "This provider owns a separate session history. Start a new chat with an API model to edit messages safely.": "이 공급자는 별도의 세션 기록을 관리합니다. 메시지를 안전하게 편집하려면 API 모델로 새 채팅을 시작하세요.",
+  "An agent named {value0} is already in this room.": "{value0} 이름의 에이전트가 이미 이 방에 있습니다.",
+  "Review this outcome on the Orchestrator that ran it; this Mac cannot record it.": "이 결과는 실행한 Orchestrator에서 검토하세요. 이 Mac에서는 기록할 수 없습니다.",
+  "Saved on remote host": "원격 호스트에 저장됨",
+  "{value0} on remote host": "원격 호스트의 {value0}",
+  "Workspace tools run on the Orchestrator host.": "작업 공간 도구는 Orchestrator 호스트에서 실행됩니다."
 }

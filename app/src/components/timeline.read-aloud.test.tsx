@@ -45,7 +45,10 @@ const { AssistantMessage } = load('src/components/timeline.tsx', {
   '../lib/turn-blocks': { isEstimatedThroughputMeta: () => false, shortToolMeta: (meta?: string) => meta || '' },
   '../lib/artifact-preview': { telemetryFromStats: () => null },
   './reading/artifact-telemetry': { ArtifactTelemetryContext: { Provider: ({ children }: { children?: unknown }) => children } },
-  './AttachmentChips': { AttachmentChips: () => null }, '../lib/run-recovery': { runRecovery: () => null },
+  './AttachmentChips': { AttachmentChips: () => null },
+  './RenderErrorBoundary': { RenderErrorBoundary: ({ children }: { children?: unknown }) => children },
+  './ApprovalCard': { formatApprovalSubjectForDisplay: (value: string) => value },
+  '../lib/run-recovery': { runRecovery: () => null },
 })
 
 
