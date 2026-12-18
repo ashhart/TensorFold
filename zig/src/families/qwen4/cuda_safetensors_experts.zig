@@ -20,10 +20,8 @@ pub const prompt_rows: usize = 64;
 
 pub fn selectTile(rows: usize, format: anytype, prompt_kernel_tile: usize) usize {
     // Only FP8 and BF16 prompt kernels preserve the decode accumulation and rounding sequence.
-    return switch (format) {
-        .fp8g, .bf16 => if (rows >= prompt_rows) prompt_kernel_tile else tile,
-        else => tile,
-    };
+    if ((format == .fp8g or format == .bf16) and rows >= prompt_rows) return prompt_kernel_tile;
+    return tile;
 }
 
 pub const PlanLayout = struct {
@@ -84,6 +82,14 @@ fn fp8LayerBytes(c: *const cfg.Config) !struct { up: usize, down: usize, up_scal
     const us_b = try std.math.mul(usize, try std.math.mul(usize, c.experts, 2 * blks), 4);
     const ds_b = try std.math.mul(usize, try std.math.mul(usize, c.experts, blks), 4);
     return .{ .up = up_b, .down = dn_b, .up_scale = us_b, .down_scale = ds_b };
+}
+
+/// One resident FP8 layer, including widened scales. MTP borrows the target's routing plan.
+pub fn mtpFp8Bytes(c: *const cfg.Config) !usize {
+    try moe.geometry(c);
+    if (c.hidden == 0 or c.intermediate == 0) return error.Qwen4RouterGeometry;
+    const l = try fp8LayerBytes(c);
+    return std.math.add(usize, try std.math.add(usize, l.up, l.down), try std.math.add(usize, l.up_scale, l.down_scale));
 }
 
 fn bf16LayerBytes(c: *const cfg.Config) !struct { up: usize, down: usize } {
@@ -157,17 +163,29 @@ fn readFp8Scales(t: st.Tensor, dst: []f32, name: []const u8, p: *cfg.Problem) !v
     }
 }
 
+fn fp8Projection(r: *Reader, pre: []const u8, expert: usize, comptime proj: []const u8, n: usize, k: usize, scales: []f32, p: *cfg.Problem) ![]const u8 {
+    var buf: [320]u8 = undefined;
+    const name = try std.fmt.bufPrint(&buf, "{s}.{d}." ++ proj ++ ".weight", .{ pre, expert });
+    const w = try r.get(name);
+    if (!w.is(.f8_e4m3, &.{ n, k }) or w.bytes.len != n * k) return p.reject(name);
+    const scale_name = try std.fmt.bufPrint(&buf, "{s}.{d}." ++ proj ++ ".weight_scale_inv", .{ pre, expert });
+    const scale = try r.get(scale_name);
+    if (scale.rank != 2 or scale.shape[0] != n / 128 or scale.shape[1] != k / 128) return p.reject(scale_name);
+    try readFp8Scales(scale, scales, scale_name, p);
+    return w.bytes;
+}
+
 pub fn Experts(comptime C: type) type {
     return struct {
         const Self = @This();
-        const LayerBuffers = struct {
+        pub const LayerBuffers = struct {
             up: C.DeviceBuffer,
             down: C.DeviceBuffer,
             up_scale: C.DeviceBuffer,
             down_scale: C.DeviceBuffer,
             view: C.experts.Layer,
 
-            fn deinit(self: *LayerBuffers) void {
+            pub fn deinit(self: *LayerBuffers) void {
                 self.down_scale.free();
                 self.up_scale.free();
                 self.down.free();
@@ -223,11 +241,9 @@ pub fn Experts(comptime C: type) type {
             const stream = g.backend.stream;
             const ctx = g.backend.context orelse return error.Qwen4ContextMissing;
             const sms: usize = @max(1, @as(usize, @intCast(try ctx.attribute(.multiprocessor_count))));
-
             var router_mod = try C.Module.load(driver, C.kernels.experts);
             errdefer router_mod.unload();
             const router = try C.grouped.Router.resolve(router_mod);
-
             var kernels: Kernels = switch (fmt) {
                 .none => unreachable,
                 .nvfp4 => .{ .nvfp4 = try C.experts.Nvfp4Experts.load(driver, sms) },
@@ -235,18 +251,10 @@ pub fn Experts(comptime C: type) type {
                 .bf16_stacked, .bf16_stacked_weight, .bf16_per_expert => .{ .bf16 = try C.experts.Bf16Experts.load(driver, sms) },
             };
             errdefer kernels.unload();
-
             const pl = try planLayout(rows, c.experts, C.grouped.small);
             var plan_buf = try C.DeviceBuffer.alloc(driver, pl.total);
             errdefer plan_buf.free();
-            const plan: C.grouped.Plan = .{
-                .members = try plan_buf.at(pl.members),
-                .items = try plan_buf.at(pl.items),
-                .counts = try plan_buf.at(pl.counts),
-                .rank = if (pl.wide) try plan_buf.at(pl.rank) else 0,
-                .hist = if (pl.wide) try plan_buf.at(pl.hist) else 0,
-            };
-
+            const plan: C.grouped.Plan = .{ .members = try plan_buf.at(pl.members), .items = try plan_buf.at(pl.items), .counts = try plan_buf.at(pl.counts), .rank = if (pl.wide) try plan_buf.at(pl.rank) else 0, .hist = if (pl.wide) try plan_buf.at(pl.hist) else 0 };
             const layers = try a.alloc(LayerBuffers, c.layers);
             errdefer a.free(layers);
             var loaded: usize = 0;
@@ -254,30 +262,14 @@ pub fn Experts(comptime C: type) type {
                 g.backend.drain() catch {};
                 for (layers[0..loaded]) |*l| l.deinit();
             }
-
             switch (fmt) {
                 .none => unreachable,
                 .nvfp4 => try loadNvfp4Layers(a, driver, stream, r, c, layers, &loaded, p),
-                .fp8_block128 => try loadFp8Layers(a, driver, r, c, layers, &loaded, p),
+                .fp8_block128 => try loadFp8Layers(a, driver, r, c, r.namespace.prefix(), layers, &loaded, p),
                 .bf16_stacked, .bf16_stacked_weight, .bf16_per_expert => try loadBf16Layers(a, driver, stream, &kernels.bf16, r, c, fmt, layers, &loaded, p),
             }
             try g.backend.drain();
-
-            return .{
-                .a = a,
-                .router_mod = router_mod,
-                .router = router,
-                .kernels = kernels,
-                .plan_buf = plan_buf,
-                .plan = plan,
-                .route_fn = try g.activation.?.module.function("q4_route_ranked"),
-                .mix_fn = try g.activation.?.module.function("q4_mix"),
-                .layers = layers,
-                .max_rows = rows,
-                .experts = c.experts,
-                .hidden = c.hidden,
-                .intermediate = c.intermediate,
-            };
+            return .{ .a = a, .router_mod = router_mod, .router = router, .kernels = kernels, .plan_buf = plan_buf, .plan = plan, .route_fn = try g.activation.?.module.function("q4_route_ranked"), .mix_fn = try g.activation.?.module.function("q4_mix"), .layers = layers, .max_rows = rows, .experts = c.experts, .hidden = c.hidden, .intermediate = c.intermediate };
         }
 
         fn loadNvfp4Layers(a: std.mem.Allocator, driver: *const C.Driver, stream: C.Stream, r: *Reader, c: *const cfg.Config, layers: []LayerBuffers, loaded: *usize, p: *cfg.Problem) !void {
@@ -371,7 +363,18 @@ pub fn Experts(comptime C: type) type {
             }
         }
 
-        fn loadFp8Layers(a: std.mem.Allocator, driver: *const C.Driver, r: *Reader, c: *const cfg.Config, layers: []LayerBuffers, loaded: *usize, p: *cfg.Problem) !void {
+        pub fn loadMtpFp8(self: *const Self, a: std.mem.Allocator, driver: *const C.Driver, r: *Reader, c: *const cfg.Config, p: *cfg.Problem) !LayerBuffers {
+            if (self.kernels != .fp8g) return error.Qwen4RoutedLayer;
+            if (self.experts != c.experts or self.hidden != c.hidden or self.intermediate != c.intermediate)
+                return error.Qwen4RouterGeometry;
+            _ = try mtpFp8Bytes(c);
+            var layer: [1]LayerBuffers = undefined;
+            var loaded: usize = 0;
+            try loadFp8Layers(a, driver, r, c, "mtp.", &layer, &loaded, p);
+            return layer[0];
+        }
+
+        fn loadFp8Layers(a: std.mem.Allocator, driver: *const C.Driver, r: *Reader, c: *const cfg.Config, prefix: []const u8, layers: []LayerBuffers, loaded: *usize, p: *cfg.Problem) !void {
             const lb = try fp8LayerBytes(c);
             const up_words_one = (c.intermediate * c.hidden) / 2;
             const dn_words_one = (c.intermediate * c.hidden) / 4;
@@ -386,34 +389,24 @@ pub fn Experts(comptime C: type) type {
             defer a.free(dn_scales);
 
             var lb_buf: [256]u8 = undefined;
-            var name_buf: [320]u8 = undefined;
             for (layers, 0..) |*slot, layer| {
-                const pre = try std.fmt.bufPrint(&lb_buf, "{s}layers.{d}.mlp.experts", .{ r.namespace.prefix(), layer });
+                const pre = try std.fmt.bufPrint(&lb_buf, "{s}layers.{d}.mlp.experts", .{ prefix, layer });
                 var up = try C.DeviceBuffer.alloc(driver, lb.up);
                 errdefer up.free();
                 var down = try C.DeviceBuffer.alloc(driver, lb.down);
                 errdefer down.free();
 
                 for (0..c.experts) |ei| {
-                    const g_name = try std.fmt.bufPrint(&name_buf, "{s}.{d}.gate_proj.weight", .{ pre, ei });
-                    const g_w = try r.get(g_name);
-                    const gs_name = try std.fmt.bufPrint(&name_buf, "{s}.{d}.gate_proj.weight_scale_inv", .{ pre, ei });
-                    try readFp8Scales(try r.get(gs_name), up_scales[ei * 2 * blks ..][0..blks], gs_name, p);
-
-                    const u_name = try std.fmt.bufPrint(&name_buf, "{s}.{d}.up_proj.weight", .{ pre, ei });
-                    const u_w = try r.get(u_name);
-                    const us_name = try std.fmt.bufPrint(&name_buf, "{s}.{d}.up_proj.weight_scale_inv", .{ pre, ei });
-                    try readFp8Scales(try r.get(us_name), up_scales[(ei * 2 + 1) * blks ..][0..blks], us_name, p);
-
-                    try C.experts.Fp8Experts.packGateUp(a, up_words, g_w.bytes, u_w.bytes, c.intermediate, c.hidden);
+                    // Release each expert's lazy mappings after synchronous uploads, including on error.
+                    const mark = if (r.lazy) r.checkpoint.lazyMark() else 0;
+                    defer if (r.lazy) r.checkpoint.unmapLazy(mark);
+                    const gate = try fp8Projection(r, pre, ei, "gate_proj", c.intermediate, c.hidden, up_scales[ei * 2 * blks ..][0..blks], p);
+                    const value = try fp8Projection(r, pre, ei, "up_proj", c.intermediate, c.hidden, up_scales[(ei * 2 + 1) * blks ..][0..blks], p);
+                    try C.experts.Fp8Experts.packGateUp(a, up_words, gate, value, c.intermediate, c.hidden);
                     try up.upload(ei * up_words_one * 4, std.mem.sliceAsBytes(up_words));
 
-                    const d_name = try std.fmt.bufPrint(&name_buf, "{s}.{d}.down_proj.weight", .{ pre, ei });
-                    const d_w = try r.get(d_name);
-                    const ds_name = try std.fmt.bufPrint(&name_buf, "{s}.{d}.down_proj.weight_scale_inv", .{ pre, ei });
-                    try readFp8Scales(try r.get(ds_name), dn_scales[ei * blks ..][0..blks], ds_name, p);
-
-                    C.experts.Fp8Experts.packOne(dn_words, d_w.bytes, c.hidden, c.intermediate);
+                    const down_weight = try fp8Projection(r, pre, ei, "down_proj", c.hidden, c.intermediate, dn_scales[ei * blks ..][0..blks], p);
+                    C.experts.Fp8Experts.packOne(dn_words, down_weight, c.hidden, c.intermediate);
                     try down.upload(ei * dn_words_one * 4, std.mem.sliceAsBytes(dn_words));
                 }
 
@@ -537,8 +530,22 @@ pub fn Experts(comptime C: type) type {
         }
 
         pub fn forward(self: *const Self, g: anytype, layer: usize, x: anytype, logits: anytype, shared_gate: anytype, shared: anytype, picks: anytype, weights: anytype, acts: anytype, expert_out: anytype, y: anytype) !void {
+            if (layer >= self.layers.len) return error.Qwen4RouterShape;
+            return self.forwardLayer(g, self.layers[layer].view, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+        }
+
+        pub fn forwardMtp(self: *const Self, g: anytype, buffers: *const LayerBuffers, x: anytype, logits: anytype, shared_gate: anytype, shared: anytype, picks: anytype, weights: anytype, acts: anytype, expert_out: anytype, y: anytype) !void {
+            if (x.rows != 1) return error.Qwen4RouterShape;
+            const view = buffers.view;
+            if (self.kernels != .fp8g or view.format != .fp8g) return error.Qwen4RoutedLayer;
+            if (view.experts != self.experts or view.dims != self.hidden or view.width != self.intermediate)
+                return error.Qwen4RouterGeometry;
+            return self.forwardLayer(g, view, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+        }
+
+        fn forwardLayer(self: *const Self, g: anytype, view: C.experts.Layer, x: anytype, logits: anytype, shared_gate: anytype, shared: anytype, picks: anytype, weights: anytype, acts: anytype, expert_out: anytype, y: anytype) !void {
             const rows = x.rows;
-            if (rows == 0 or rows > self.max_rows or layer >= self.layers.len) return error.Qwen4RouterShape;
+            if (rows == 0 or rows > self.max_rows) return error.Qwen4RouterShape;
             const width = self.hidden;
             const top = moe.top;
             const pairs = try std.math.mul(usize, rows, top);
@@ -552,10 +559,11 @@ pub fn Experts(comptime C: type) type {
             const out_experts = try routing.bind(expert_out, rows, try std.math.mul(usize, top, width), .bf16);
             const out = try routing.bind(y, rows, width, .bf16);
             const stream = g.backend.stream;
-            const view = self.layers[layer].view;
             const last_only = (@hasField(@TypeOf(g.*), "last_state_only")) and g.last_state_only;
-            const fact_up = (comptime @hasDecl(C.experts.Nvfp4Experts, "runFact")) and useFactUp(self.kernels == .nvfp4, last_only, rows);
-            const active_tile = selectTile(rows, view.format, C.experts.promptTile(view.format));
+            const has_fact = comptime @typeInfo(C.experts.Nvfp4Experts) == .@"struct" and @hasDecl(C.experts.Nvfp4Experts, "runFact");
+            const fact_up = has_fact and useFactUp(self.kernels == .nvfp4, last_only, rows);
+            const prompt_k = if (comptime @hasDecl(C.experts, "promptTile")) C.experts.promptTile(view.format) else tile;
+            const active_tile = selectTile(rows, view.format, prompt_k);
             const use_prompt = active_tile != tile;
             const route_tile: usize = if (fact_up) prompt_tile else active_tile;
             const items = C.grouped.maxItems(pairs, self.experts, route_tile);
@@ -563,18 +571,15 @@ pub fn Experts(comptime C: type) type {
             const dn_in: C.experts.Rows = .{ .x = scratch.addr, .stride = self.intermediate, .slots = 0 };
             try routing.dispatchRoute(C, self.route_fn, stream, scores, ids, w, rows);
             try self.router.route(stream, ids.addr, pairs, self.experts, route_tile, self.plan);
-            if (use_prompt) {
+            const has_prompt = comptime @hasDecl(C.experts.Grouped, "prompt");
+            if (has_prompt and use_prompt) {
                 try self.grouped().prompt(stream, .up, up_in, view, self.plan, scratch.addr, items, pairs, route_tile, -1);
-            } else if (comptime @hasDecl(C.experts.Nvfp4Experts, "runFact")) {
-                if (fact_up) {
-                    try self.kernels.nvfp4.runFact(stream, .up, up_in, view, self.plan, scratch.addr, items, -1);
-                } else {
-                    try self.grouped().decode(stream, .up, up_in, view, self.plan, scratch.addr, items, pairs, route_tile, -1);
-                }
+            } else if (has_fact and fact_up) {
+                try self.kernels.nvfp4.runFact(stream, .up, up_in, view, self.plan, scratch.addr, items, -1);
             } else {
                 try self.grouped().decode(stream, .up, up_in, view, self.plan, scratch.addr, items, pairs, route_tile, -1);
             }
-            if (use_prompt) {
+            if (has_prompt and use_prompt) {
                 try self.grouped().prompt(stream, .down_bf16, dn_in, view, self.plan, out_experts.addr, items, pairs, route_tile, -1);
             } else {
                 try self.grouped().decode(stream, .down_bf16, dn_in, view, self.plan, out_experts.addr, items, pairs, route_tile, -1);

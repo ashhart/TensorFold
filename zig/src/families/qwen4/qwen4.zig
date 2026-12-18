@@ -15,6 +15,8 @@ pub const limits_sources = @import("limits_sources.zig");
 pub const native_host = @import("native_host.zig");
 pub const serve_context = @import("serve_context.zig");
 pub const lane_snapshots = @import("lane_snapshots.zig");
+pub const mtp_drafter = @import("mtp_drafter.zig");
+pub const mtp_host = @import("mtp_host.zig");
 pub const lanes_adapter = @import("lanes_adapter.zig");
 pub const engine = @import("engine.zig");
 pub const profile = @import("profile.zig");
@@ -171,6 +173,8 @@ test {
     _ = @import("profile_test.zig");
     _ = @import("mtp_config.zig");
     _ = @import("mtp_weights_test.zig");
+    _ = @import("mtp_block.zig");
+    _ = @import("cuda_mtp_fp8_test.zig");
     _ = @import("drafted_lanes_test.zig");
     _ = @import("mtp_host.zig");
     _ = @import("mtp_drafter_test.zig");

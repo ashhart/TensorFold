@@ -11,7 +11,10 @@ pub const Loader = struct {
     pub const node_reference = @import("qwen4").family.node_gate.cuda_reference;
     pub const node_profile = "CUDA scalar nodes and BF16 unnormalized exponentials";
     pub fn load(_: @This(), a: std.mem.Allocator, b: *B, c: *const F.Config, p: *F.Problem) !G {
-        return G.load(a, b, c, p, .{ .projection = C.kernels.qwen4_projection, .hc_scalar = C.kernels.qwen4_hc, .hc = C.kernels.flashnext_hc, .gdn = C.kernels.qwen4_gdn, .attention = C.kernels.flashnext_attn, .batch = C.kernels.flashnext_batch, .ple = C.kernels.qwen4_ple }, .hf);
+        return loadGpu(G, a, b, c, p);
+    }
+    pub fn loadGpu(comptime Device: type, a: std.mem.Allocator, b: *B, c: *const F.Config, p: *F.Problem) !Device {
+        return Device.load(a, b, c, p, .{ .projection = C.kernels.qwen4_projection, .hc_scalar = C.kernels.qwen4_hc, .hc = C.kernels.flashnext_hc, .gdn = C.kernels.qwen4_gdn, .attention = C.kernels.flashnext_attn, .batch = C.kernels.flashnext_batch, .ple = C.kernels.qwen4_ple }, .hf);
     }
 };
 fn read(_: *B, buffer: B.Buffer, out: []u8) !void {
