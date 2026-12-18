@@ -114,6 +114,7 @@ pub const rules = [_]Rule{
     .{ .name = "FZ_BATCH_MTP_SERIAL", .scope = .flashnext, .kind = .flag, .blank_default = false, .forms = "0 or 1 (1 gives each stream its own draft buffers; default 0)" },
     .{ .name = "FZ_VERIFY_OVERLAP", .scope = .flashnext, .kind = .flag, .blank_default = false, .forms = "0 or 1 (0 verifies on a serial encoder; default 1)" },
     .{ .name = "FZ_SETTLE_SYNC", .scope = .flashnext, .kind = .flag, .blank_default = false, .forms = "0 or 1 (set drops the cross-round fence; default unset)" },
+    .{ .name = "TF_QWEN4_AGG_PREFILL", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; bounded cross-session aggregate Qwen4 CUDA text prefill up to 8192 tokens)" },
     .{ .name = "TF_QWEN4_DFLASH_SHARED_2", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 drafts a Qwen4 DFlash2 round of exactly two readers in one shared pass of 8 rows, 4 a reader)" },
     .{ .name = "TF_QWEN4_PREFILL_INVARIANT", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 runs Qwen4 Metal prompt chunks on the per-row kernels so any cut gives the same bits, and sizes wide prompt windows by chip tier)" },
     .{ .name = "TF_QWEN4_TFP6_PREFILL_ROWS", .scope = .metal, .kind = .u32, .only = &.{ 0, 32, 64, 128, 256 }, .blank_default = false, .forms = "0, 32, 64, 128 or 256 (default 0: TFQ Qwen4 Metal prompt passes keep 16 rows; 32-256 widen them; not bit-exact on Metal 4 tensor units)" },
