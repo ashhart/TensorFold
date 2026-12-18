@@ -69,6 +69,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
         .imports = &.{
             .{ .name = "diffusion_cuda", .module = diff_mod },
             .{ .name = "cuda", .module = cuda },
+            .{ .name = "core", .module = mods.core },
             .{ .name = "qwen_image", .module = qi_host },
             .{ .name = "ideogram46", .module = id46_host },
         },
