@@ -1,4 +1,4 @@
-// Inkling 2 attention on Xe2: prep, bias table, DPAS partials, ordered merge and the prompt fold (attention_common.h).
+// Inkling 2 attention on Xe2: prep, bias table, DPAS partials, ordered merge and prompt fold (attention_common.h).
 #include "attention_common.h"
 
 // Prep a row and head: q, rel = clip(x * scale) (* tau on global layers), k = clip(k), v = rms(v); k, v go to the ring.

@@ -331,7 +331,7 @@ pub const Attn = struct {
         return .{ .rows = @intCast(self.shape.rows), .pos = d.pos, .seg_of = null, .segs = d.segs, .tiles = d.tiles, .n_tiles = d.n_tiles, .last_pos = @intCast(self.shape.k - 1), .streams = @intCast(self.lay.streams), .row0 = 0 };
     }
 
-    /// The plan as the forward calls it, on the kernels the options name (a control swaps the decode or prompt one).
+    /// The plan as the forward calls it on the selected kernels (a control swaps the decode or prompt kernel).
     pub fn run(self: *Attn) !void {
         const d = self.dev;
         var k = self.kern;
