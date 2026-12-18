@@ -41,7 +41,8 @@ pub fn isQwen4(a: Allocator, io: std.Io, o: api.Open) bool {
 /// Whether `special` opens `o` outside the CUDA registry table (so registry default-spill must not apply).
 pub fn isSpecial(a: Allocator, io: std.Io, o: api.Open) bool {
     return std.mem.eql(u8, o.model_type, "fish_omni") or std.mem.eql(u8, o.model_type, "zonos3") or
-        isQwen4(a, io, o) or std.mem.eql(u8, o.model_type, @import("lfm2.zig").family.model_type);
+        isQwen4(a, io, o) or std.mem.eql(u8, o.model_type, @import("lfm2.zig").family.model_type) or
+        @import("nemotron_decision.zig").claims(a, io, o);
 }
 
 /// Drama's, ZONOS3's, Qwen4's and LFM2's own engines, by the model type each serves.
@@ -50,6 +51,7 @@ pub fn special(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *
     if (std.mem.eql(u8, o.model_type, "zonos3")) return .{ .opened = try @import("zonos_open.zig").open(a, gpa, io, o, problem) };
     if (isQwen4(gpa, io, o))
         return .{ .opened = try @import("qwen4_cuda.zig").open(a, gpa, io, o, problem) };
+    if (@import("nemotron_decision.zig").claims(a, io, o)) return .{ .opened = try @import("nemotron_decision.zig").open(a, gpa, io, o, problem) };
     const lfm2 = @import("lfm2.zig");
     if (!std.mem.eql(u8, o.model_type, lfm2.family.model_type)) return .not_mine;
     if (refusals.lfm2(o)) |why| {
