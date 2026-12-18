@@ -20,8 +20,8 @@ constexpr int C_S = C + 4;
 
 // High-occupancy prompt GDN chain: 32x4 = 128 blocks x 512 threads (2 state rows/warp), smem-staged k/q/v, exact bits.
 extern "C" __global__ void __launch_bounds__(512, 1) fn_gdn_rows_prompt(
-        const float* __restrict__ qn, const float* __restrict__ kn, const float* __restrict__ v,
-        const float* __restrict__ gb, const float* state_in, float* state_out, int rows, float* __restrict__ ys_out) {
+        const float* qn, const float* kn, const float* v,
+        const float* gb, const float* state_in, float* state_out, int rows, float* ys_out) { flashnext_pdl::enter();
     using namespace fn_gdn;
     constexpr int STEPS = 16;
     __shared__ float sk[STEPS][DK];
@@ -87,8 +87,8 @@ extern "C" __global__ void __launch_bounds__(512, 1) fn_gdn_rows_prompt(
 
 // Stage 1 of C=32 chunkwise WY GDN (8 warps): computes A=(I+M)^-1, W=A(beta*exp(gamma)*K), U=A(beta*V), gamma.
 extern "C" __global__ void __launch_bounds__(256) fn_gdn_wy_prep(
-        const float* __restrict__ kn, const float* __restrict__ v, const float* __restrict__ gb,
-        int rows, float* __restrict__ W_out, float* __restrict__ U_out, float* __restrict__ G_out) {
+        const float* kn, const float* v, const float* gb,
+        int rows, float* W_out, float* U_out, float* G_out) { flashnext_pdl::enter();
     using namespace fn_gdn_prompt;
     __shared__ float sk[C][KD_S];
     __shared__ float sv[C][KD_S];
@@ -204,9 +204,9 @@ extern "C" __global__ void __launch_bounds__(256) fn_gdn_wy_prep(
 
 // Stage 2 of C=32 chunkwise WY GDN (8 warps): 32x4 = 128 blocks, 1 warp per 16x8 tile, __expf, zero register spill.
 extern "C" __global__ void __launch_bounds__(256) fn_gdn_wy_recur(
-        const float* __restrict__ qn, const float* __restrict__ kn,
-        const float* __restrict__ W_in, const float* __restrict__ U_in, const float* __restrict__ G_in,
-        const float* state_in, float* state_out, int rows, float* __restrict__ ys_out) {
+        const float* qn, const float* kn,
+        const float* W_in, const float* U_in, const float* G_in,
+        const float* state_in, float* state_out, int rows, float* ys_out) { flashnext_pdl::enter();
     using namespace fn_gdn_prompt;
     extern __shared__ __align__(16) unsigned char smem_raw[];
     float (*ss)[KD_S] = reinterpret_cast<float (*)[KD_S]>(smem_raw);
