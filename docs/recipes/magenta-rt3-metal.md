@@ -4,7 +4,7 @@
 
 TensorFold implements the full stack natively in Zig and Metal with zero Python, TensorFlow, or LiteRT runtime dependencies:
 
-- **Depthformer (2.307B params, BF16 on Metal):** 14-layer sliding-window encoder + 24-layer temporal decoder (self-attention with inference-time `DistanceAwareDropout` + cross-attention, both with prepended sink tokens) + 6-layer depth transformer autoregressively sampling 12 RVQ codebooks per frame — all encoded into a single Metal command buffer per 40 ms step.
+- **Depthformer (2.307B params, BF16 on Metal):** 14-layer sliding-window encoder + 24-layer temporal decoder (self-attention with inference-time `DistanceAwareDropout` + cross-attention, both with prepended sink tokens) + 6-layer depth transformer autoregressively sampling 12 RVQ codebooks per frame, all encoded into a single Metal command buffer per 40 ms step.
 - **SpectroStream (61.7M params, FP32 on Metal):** Causal 48 kHz stereo STFT/iSTFT (`N=960`, `hop=480`), 7-stage stereo-grouped causal Conv2D encoder + 8-level RVQ (`1 CB`) and 12-level RVQ + 7-stage Conv2DTranspose decoder (`1 CB`).
 - **MusicCoCa Style Embedder + Flow Mapper (pure Zig CPU):** Native SentencePiece Unigram protobuf parser (`spm.model`), 12-layer bidirectional Transformer + attentional pooler (`text_encoder.tflite`), 1-step 8-layer DiT audio-space flow mapper (`mapper.tflite`), weighted multi-prompt blending in 768-D L2-normalized space, and 12-level RVQ (`pretrained_vector_quantizer.tflite`).
 - **CLI & Live Jam Studio Server:** `magenta-rt3-generate` for batch generation, prompt schedules, and benchmarks; `magenta-rt3-server` for warm-resident HTTP + RFC 6455 WebSocket 25 Hz full-duplex streaming with an embedded browser Live Jam Studio UI.
@@ -88,7 +88,7 @@ Supported `--role` values: `masked` (default, free generation), `bass`, `drums`,
 | `--prompt TEXT` | none | Plain text prompt or weighted blend `"a:0.7, b:0.3"` |
 | `--schedule SPEC` | none | Semicolon-separated timeline `"0s:prompt1;4s:prompt2"` |
 | `--no-mapper` / `--mapper-seed N` | mapper on / `0` | Disable `mapper.tflite` audio-space flow mapper, or set its noise seed |
-| `--style-rvq N` | `6` | Active MusicCoCa RVQ levels (1–12; upstream eval default is 6) |
+| `--style-rvq N` | `6` | Active MusicCoCa RVQ levels (1-12; upstream eval default is 6) |
 | `--input-audio IN.wav` | none | Input audio track for full-duplex accompaniment (auto-resampled to 48 kHz) |
 | `--input-gain-db F` | `0.0` | Pre-encode input gain in dB |
 | `--forced-silence-sec F` | `0.0` | Force silent SpectroStream tokens for the opening N seconds |
@@ -143,7 +143,7 @@ curl -sS http://127.0.0.1:8090/v1/audio/music \
 - **Exact checkpoint schema validation:** [names.zig](../../zig/src/families/magenta_rt3/names.zig) validates all 510 tensor names and shapes against the real `mrt3_base.safetensors` header fixture and refuses missing, extra, or mismatched tensors.
 - **Primer-hybrid RMSNorm & LayerNorm:** Encoder, temporal decoder, and depth transformer blocks apply `x + post_norm(sublayer(pre_norm(x)))` with plain multiplicative gamma (`eps = 1e-6`, FP32 variance reduction). `encoder_ln` and `depth_body/final_ln` run in FP32.
 - **Attention:** NeoX half-split RoPE (`theta = 10000`), sliding-window ring KV cache (`W = 500`), prepended `sink_scalars` with legacy numerics, and inference-time `DistanceAwareDropout` (`rate = 0.999`, `alpha = 0.9`, unrenormalized) on temporal self-attention only.
-- **SpectroStream parity:** 2 stereo channel groups split across blocks 0–5 and recombined at block 6 (`5` freq bins), `semicausal` encoder resample history length `kt - st`, spatially flipped `Conv2DTranspose` kernels `(kt-1-dt, kf-1-df)`, and GPU-side stereo split/concat (1 CB encode, 1 CB decode).
+- **SpectroStream parity:** 2 stereo channel groups split across blocks 0-5 and recombined at block 6 (`5` freq bins), `semicausal` encoder resample history length `kt - st`, spatially flipped `Conv2DTranspose` kernels `(kt-1-dt, kf-1-df)`, and GPU-side stereo split/concat (1 CB encode, 1 CB decode).
 
 ## Measured Performance & Kernel Contract Receipts
 
@@ -153,8 +153,8 @@ Measured on **Apple M5 Ultra** (`applegpu_g17`, 512 GB unified memory, macOS, Zi
 | --- | --- | --- |
 | Depthformer BF16 only (`--no-codec`) | `17.19 ms/frame` | `2.33x` realtime |
 | SpectroStream FP32 round-trip (`--codec-roundtrip`) | `7.20 ms/frame` | `5.55x` realtime |
-| Full-duplex Depthformer + SpectroStream (`mrt3_base.safetensors`) | `21.54–24.48 ms/frame` | `1.63–1.85x` realtime |
-| MusicCoCa text + `mapper.tflite` + 12-level RVQ (CPU, per prompt change) | `~290–350 ms` | one-time per prompt edit |
+| Full-duplex Depthformer + SpectroStream (`mrt3_base.safetensors`) | `21.54-24.48 ms/frame` | `1.63-1.85x` realtime |
+| MusicCoCa text + `mapper.tflite` + 12-level RVQ (CPU, per prompt change) | `~290-350 ms` | one-time per prompt edit |
 
 ### Verification Commands & Receipts
 
@@ -181,6 +181,6 @@ SUMMARY magenta_rt3: 2 kernels (2 passed, 0 failed, 0 known), 1 controls (1 caug
 
 ## Scope & Known Limits
 
-- **Measured hardware:** Apple M5 Ultra (`applegpu_g17`) only. Other Apple Silicon chips (M1–M4) use standard Metal compute (no M5-only tensor units required) and are expected to run, but throughput on M1–M4 is unmeasured. CUDA, HIP, and XPU backends are not implemented yet.
+- **Measured hardware:** Apple M5 Ultra (`applegpu_g17`) only. Other Apple Silicon chips (M1-M4) use standard Metal compute (no M5-only tensor units required) and are expected to run, but throughput on M1-M4 is unmeasured. CUDA, HIP, and XPU backends are not implemented yet.
 - **Audio-clip style prompting:** MusicCoCa text prompting (`text_encoder.tflite` + `mapper.tflite` + RVQ) and full-duplex audio-to-audio accompaniment (SpectroStream encoder) are implemented natively; `audio_preprocessor.tflite` + `music_encoder.tflite` (extracting a MusicCoCa style vector from a reference audio clip) are not yet ported.
 - **Single active Metal session:** `magenta-rt3-server` holds one warm streaming `Engine` instance and serializes client sessions cleanly.

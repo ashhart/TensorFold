@@ -252,3 +252,36 @@ pub const Gemv = struct {
         return self.d.?.simulate(acc, order, out);
     }
 };
+
+pub const Suite = struct {
+    a: std.mem.Allocator,
+    norm: ?Norm = null,
+    gemv: ?Gemv = null,
+    gemv_ctrl: ?Gemv = null,
+
+    pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, out: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {
+        const s = try a.create(Suite);
+        s.* = .{ .a = a };
+        errdefer s.destroy();
+        if (only == null or std.mem.indexOf(u8, spec().name, only.?) != null) {
+            s.norm = try Norm.init(a, device, queue);
+            try out.append(a, s.norm.?.kernel());
+        }
+        if (only == null or std.mem.indexOf(u8, gemvSpec(false).name, only.?) != null) {
+            s.gemv = try Gemv.init(a, device, queue, false);
+            try out.append(a, s.gemv.?.kernel());
+        }
+        if (only == null or std.mem.indexOf(u8, gemvSpec(true).name, only.?) != null) {
+            s.gemv_ctrl = try Gemv.init(a, device, queue, true);
+            try out.append(a, s.gemv_ctrl.?.kernel());
+        }
+        return s;
+    }
+
+    pub fn destroy(s: *Suite) void {
+        if (s.gemv_ctrl) |*m| m.deinit();
+        if (s.gemv) |*m| m.deinit();
+        if (s.norm) |*n| n.deinit();
+        s.a.destroy(s);
+    }
+};
