@@ -14,6 +14,10 @@ pub const cuda = [_]registry.CudaRecord{
     glue("tf_nd_rope_table", .{ 22, 22, 22, 22, 22 }, 0),
     glue("tf_nd_silu_mul", .{ 19, 22, 22, 20, 20 }, 0),
     glue("tf_nd_readout", .{ 40, 40, 40, 38, 38 }, 32),
+    glue("tf_nd_quant_fp8", .{ 12, 12, 10, 10, 10 }, 0),
+    glue("tf_nd_quant_nvfp4", .{ 34, 34, 35, 35, 35 }, 0),
+    glue("tf_nd_silu_quant", .{ 34, 35, 34, 34, 35 }, 0),
+    glue("tf_nd_add_rms_quant", .{ 45, 45, 45, 42, 42 }, 32),
     .{ .launch = .{ .name = "nemotron_decision tf_nd16_attn", .symbol = "tf_nd16_attn", .image = "nemotron_decision", .threads = 256, .dynamic = 65536, .opt_in = true }, .usage = .{ .{ .regs = 207, .static = 0, .bound = 256 }, .{ .regs = 207, .static = 0, .bound = 256 }, .{ .regs = 207, .static = 0, .bound = 256 }, .{ .regs = 254, .static = 0, .bound = 256 }, .{ .regs = 254, .static = 0, .bound = 256 } } },
 };
 

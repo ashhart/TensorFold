@@ -1,4 +1,4 @@
-//! Shared launches and block sums for the Nemotron 3.5 Decision contract fixtures.
+//! Shared launches, block sums and FP8/FP4 codes for the Nemotron 3.5 Decision contract fixtures.
 const std = @import("std");
 const cuda = @import("cuda");
 const c = @import("core").contract.spec;
@@ -106,6 +106,69 @@ pub fn rmsScale(ss: f32, width: usize, e: f32) f32 {
     return 1.0 / @sqrt(ss / @as(f32, @floatFromInt(width)) + e);
 }
 
+/// e4m3 with satfinite, round to nearest even (cvt.rn.satfinite.e4m3x2.f32); NaN is 0x7f.
+pub fn e4m3(x: f32) u8 {
+    if (std.math.isNan(x)) return 0x7f;
+    const sign: u8 = if (std.math.signbit(x)) 0x80 else 0;
+    const a = @abs(x);
+    if (a >= 448) return sign | 0x7e;
+    var best: u8 = 0;
+    var dist: f64 = std.math.inf(f64);
+    for (0..0x7f) |code| {
+        const d = @abs(@as(f64, e4m3Value(@intCast(code))) - a);
+        if (d < dist or (d == dist and code % 2 == 0)) {
+            best = @intCast(code);
+            dist = d;
+        }
+    }
+    return sign | best;
+}
+
+/// An e4m3 code's value (0x7f and 0xff: NaN).
+pub fn e4m3Value(code: u8) f32 {
+    const e: i32 = (code >> 3) & 0xf;
+    const m: f32 = @floatFromInt(code & 7);
+    if (code & 0x7f == 0x7f) return std.math.nan(f32);
+    const v = if (e == 0) m * 0x1p-9 else (1 + m / 8) * std.math.pow(f32, 2, @floatFromInt(e - 7));
+    return if (code & 0x80 != 0) -v else v;
+}
+
+/// The kernel's e2m1: nearest of 0, .5, 1, 1.5, 2, 3, 4, 6, ties to the even code, saturating; NaN reads as 6.
+pub fn e2m1(v: f32) u8 {
+    const a = @abs(v);
+    const code: u8 = if (a <= 0.25) 0 else if (a < 0.75) 1 else if (a <= 1.25) 2 else if (a < 1.75) 3 else if (a <= 2.5) 4 else if (a < 3.5) 5 else if (a <= 5.0) 6 else 7;
+    return code | (if (v < 0 and code != 0) @as(u8, 8) else 0);
+}
+
+/// One 16-value NVFP4 block as quant16 writes it: the two code words and the e4m3 scale byte.
+pub fn quant16(x: *const [16]f32, gs: f32) struct { codes: [8]u8, sf: u8 } {
+    var amax: f32 = 0;
+    for (x) |v| amax = fmaxf(amax, @abs(v));
+    const sf = e4m3(gs * (amax / 6.0));
+    const sv = e4m3Value(sf);
+    const os: f32 = if (sv == 0) 0 else 1.0 / (sv * (1.0 / gs));
+    var out: [8]u8 = @splat(0);
+    for (x, 0..) |v, j| out[j / 2] |= e2m1(v * os) << @intCast(4 * (j % 2));
+    return .{ .codes = out, .sf = sf };
+}
+
+/// CUDA's fmaxf: a NaN operand gives the other one.
+pub fn fmaxf(a: f32, b: f32) f32 {
+    if (std.math.isNan(a)) return b;
+    if (std.math.isNan(b)) return a;
+    return @max(a, b);
+}
+
+/// Byte offset of NVFP4 block scale (r, c) in the 128x4-tiled layout with `cp` (a multiple of 4) columns.
+pub fn sfAt(r: usize, col: usize, cp: usize) usize {
+    return (r / 128 * (cp / 4) + col / 4) * 512 + (r % 32) * 16 + (r % 128) / 32 * 4 + col % 4;
+}
+
+/// Bytes of the tiled scales for `rows` rows of `cp` columns.
+pub fn sfBytes(rows: usize, cp: usize) usize {
+    return (rows + 127) / 128 * 128 * cp;
+}
+
 /// Compare a run's bytes with the emulation's, NaN payloads aside, and name the first difference.
 pub fn same(got: []const u8, want: []const u8, elem: c.Elem, msg: []u8) !?[]const u8 {
     if (got.len != want.len) return "output size differs";
@@ -122,4 +185,20 @@ pub fn same(got: []const u8, want: []const u8, elem: c.Elem, msg: []u8) !?[]cons
         return try std.fmt.bufPrint(msg, "byte {d} is 0x{x:0>2} where the kernel's steps give 0x{x:0>2}", .{ i, got[i], want[i] });
     }
     return null;
+}
+
+test "e4m3 codes round to nearest even and saturate" {
+    try std.testing.expectEqual(@as(u8, 0x38), e4m3(1.0));
+    try std.testing.expectEqual(@as(u8, 0x7e), e4m3(1e6));
+    try std.testing.expectEqual(@as(u8, 0xfe), e4m3(-std.math.inf(f32)));
+    try std.testing.expectEqual(@as(u8, 0x7f), e4m3(std.math.nan(f32)));
+    try std.testing.expectEqual(@as(u8, 0x38), e4m3(1.0625)); // halfway to 1.125: the even code
+    for (0..0x7f) |code| try std.testing.expectEqual(@as(u8, @intCast(code)), e4m3(e4m3Value(@intCast(code))));
+}
+
+test "e2m1 is the kernel's comparator ladder" {
+    try std.testing.expectEqual(@as(u8, 0), e2m1(0.25));
+    try std.testing.expectEqual(@as(u8, 2), e2m1(1.25));
+    try std.testing.expectEqual(@as(u8, 0xf), e2m1(-100));
+    try std.testing.expectEqual(@as(u8, 7), e2m1(std.math.nan(f32)));
 }
