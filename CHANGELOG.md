@@ -4,9 +4,29 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: add deterministic MoE expert hot-set prefetch and residency planner.
+
+- Core: add deterministic 3-state multi-model warm pool and sleep/wake VRAM residency planner.
+
+- Core: add deterministic 2Q/TinyLFU prefix-cache hot-tier pinning and exactness-sealed session affinity routing.
+
+- Core: add zero-overhead opt-in read-only weight-space readout probe interface and SHA-256 telemetry digest (Refs #7698).
+
+- Core: add silicon-ceiling roofline calculator, multi-GPU aggregate bandwidth model, cold-start storage warnings, and exactness-sealed HUD banner.
+
+- Added an opt-in cross-backend auto reasoning budget controller and two-stage soft thinking landing contract under core/adaptive_effort (Refs #7696).
+
+- Added a cross-restart content-addressed NVMe KV block store with crash-safe accounting and exact prefix preservation.
+
+- core: add hybrid CPU/GPU MoE cold-expert planner and exact-order FP32 merge (#10106)
+
+- core: add SPF prefill scheduler, runtime concurrency cap, and committed-work preemption (#10097)
+
 - core: add concurrency-aware adaptive spec horizon controller and prefix checkpoint planner (#10096)
 
 - core: add slow-disk diagnostic and revision-verified warm weight pool contract (#10079)
+
+
 
 
 
