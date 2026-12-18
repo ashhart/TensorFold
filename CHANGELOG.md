@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Cap idle Flash Next CUDA `Parts.kvs` retention to release oversized long-context KV buffers cleanly after turns complete (fixes #10311).
+
 Add native 100% bit-exact Mistral 5 Nano BF16/MXFP4 inference support to the standalone Vulkan engine (`engines/vulkan_tf`).
 
 - dsv41(metal): prune top-512 decode index keys past 16,384 via exact chunk bounds (#5110, thanks @BlivionIaG)
