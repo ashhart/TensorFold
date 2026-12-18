@@ -125,6 +125,11 @@ pub fn x3ldEpi(get: Get) !bool {
     return @import("sys").environment.value(bool, "TF_DSV41_X3LD_EPI", get("TF_DSV41_X3LD_EPI"), false);
 }
 
+/// TF_DSV41_CUDA_FUSE_DEC (0 / unset off, 1 on): opt-in native CUDA Engram _fuse_dec epilogue.
+pub fn cudaFuseDec(get: Get) !bool {
+    return @import("sys").environment.value(bool, "TF_DSV41_CUDA_FUSE_DEC", get("TF_DSV41_CUDA_FUSE_DEC"), false);
+}
+
 /// The decode R1 set (ATTN_SPLIT=4 and seven switches at 1), or TF_DSV41_R1 (wins): R1 runs whole or not at all.
 pub fn r1(get: Get) !bool {
     if (get("TF_DSV41_R1")) |v| return @import("sys").environment.value(bool, "TF_DSV41_R1", v, false);
