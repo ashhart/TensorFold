@@ -9,7 +9,7 @@ const TestClient = @import("pull_test_client.zig").Client;
 pub const FakeHub = @import("pull_fake_hub.zig").FakeHub;
 const exlr8 = @import("exlr8");
 
-fn testEnv(a: Allocator, endpoint_url: []const u8) !std.process.Environ.Map {
+pub fn testEnv(a: Allocator, endpoint_url: []const u8) !std.process.Environ.Map {
     var env: std.process.Environ.Map = .{ .array_hash_map = .empty, .allocator = a };
     try env.put("HF_ENDPOINT", endpoint_url);
     return env;
