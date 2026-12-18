@@ -245,7 +245,7 @@ pub const qwen_image = @embedFile("prefill/attention_nax.metal") ++ vision_helpe
 /// Idol's denoiser: the prefill GEMM template, then its own steps and head-64 attention.
 pub const idol = @embedFile("prefill/gemm_nax.metal") ++ vision_helpers ++ @embedFile("idol.metal") ++ @embedFile("idol_attention.metal");
 /// MOSS-Image: prefill attention template, then transformer and encoder steps (gemms: core_qwen_vision).
-pub const moss_image = @embedFile("prefill/attention_nax.metal") ++ vision_helpers ++ @embedFile("moss_image.metal") ++ @embedFile("moss_image_encoder.metal");
+pub const moss_image = @embedFile("prefill/attention_nax.metal") ++ vision_helpers ++ @embedFile("moss_image.metal") ++ @embedFile("moss_image_attention.metal") ++ @embedFile("moss_image_encoder.metal");
 /// Unlimited-OCR-2: its image encoder's and decoder's own steps (projections: core_qwen_vision).
 pub const uocr = vision_helpers ++ @embedFile("uocr/vision.metal");
 pub const uocr_decoder = vision_helpers ++ @embedFile("uocr/decoder.metal");

@@ -97,7 +97,7 @@ fn vision(s: *Set) !void {
     try s.fragments("idol", "idol_decoder", ks.idol_decoder);
     try s.raw("idol", "idol_vae", ks.idol_vae);
     try s.raw("idol", "idol_birefnet", ks.idol_birefnet);
-    try s.fragments("moss-image", "moss_image", ks.moss_image);
+    if (s.units) try s.fragments("moss-image", "moss_image", ks.moss_image);
     try s.fragments("moss-image", "moss_image_decoder", ks.moss_image_decoder);
 }
 
