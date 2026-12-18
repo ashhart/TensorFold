@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - core(graph_tp): add CUDA-graph-safe fixed-order TP AllReduce protocol and C1 pipeline planner (#10001)
 
+
+
 core(verify): add 262K-1M full-window exactness qualification matrix and canonical receipt contract
 
 tools(release): add Hugging Face pack-pin integrity and release provenance metadata verifier
