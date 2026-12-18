@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next: admit MLX affine PLE shards even when a layer-level shared `weight_scale` tensor is present while keeping per-shard ambiguity refused (fixes #10285).
+
 - dsv41(metal): prune top-512 decode index keys past 16,384 via exact chunk bounds (#5110, thanks @BlivionIaG)
 
 - server(router): enforce witnessDenial for scoped keys on completions routes (#10221, thanks @Coinupbtc)
