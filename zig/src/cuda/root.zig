@@ -101,6 +101,7 @@ pub const sparse_index = @import("sparse_index.zig");
 pub const sparse_rows = @import("sparse_rows.zig");
 pub const sparse_pool = @import("sparse_pool.zig");
 pub const window_attention = @import("window_attention.zig");
+pub const window_vonly = @import("window_vonly.zig");
 pub const moe_glue = @import("moe_glue.zig");
 pub const mla = @import("mla.zig");
 pub const dense_rows = @import("dense_rows.zig");
@@ -218,6 +219,7 @@ test {
     _ = @import("sparse_rows.zig");
     _ = @import("sparse_pool.zig");
     _ = @import("window_attention.zig");
+    _ = @import("window_vonly.zig");
     _ = @import("moe_glue.zig");
     _ = @import("mla.zig");
     _ = @import("dense_rows.zig");
