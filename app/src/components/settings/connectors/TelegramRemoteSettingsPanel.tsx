@@ -7,9 +7,16 @@ import { Button, Toggle } from '../../ui'
 import type { SettingsSectionContext } from '../shared'
 import type { TelegramRemotePublicStatus } from '../../../../shared/telegram-remote'
 
+// Turn-off sends only saved targets the draft keeps and the host still accepts, so stale ones cannot block it.
+function turnOffInput(host: TelegramRemotePublicStatus, draft: TelegramRemotePublicStatus) {
+  const keep = (saved: string[], selected: string[], eligible: { id: string }[]) => saved.filter((id) => selected.includes(id) && eligible.some((item) => item.id === id))
+  return { enabled: false, scope: host.scope, threadIds: keep(host.threadIds, draft.threadIds, host.eligibleThreads), roomIds: keep(host.roomIds, draft.roomIds, host.eligibleRooms) }
+}
+
 export function TelegramRemoteSettingsPanel({ ctx: _ctx, connected }: { ctx: SettingsSectionContext; connected: boolean }) {
   const tx = useAuthoredText()
   const [remote, setRemote] = useState<TelegramRemotePublicStatus | null>(null)
+  const [saved, setSaved] = useState<TelegramRemotePublicStatus | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
@@ -17,12 +24,12 @@ export function TelegramRemoteSettingsPanel({ ctx: _ctx, connected }: { ctx: Set
   useEffect(() => {
     let current = true
     setBusy(true)
-    void api.listTelegramRemoteTargets().then((result) => { if (current) { setRemote(result); setError('') } }).catch(() => { if (current) setError(tx("Could not load remote access settings; retry to see which chats and rooms can be shared.")) }).finally(() => { if (current) setBusy(false) })
+    void api.listTelegramRemoteTargets().then((result) => { if (current) { setRemote(result); setSaved(result); setError('') } }).catch(() => { if (current) setError(tx("Could not load remote access settings; retry to see which chats and rooms can be shared.")) }).finally(() => { if (current) setBusy(false) })
     return () => { current = false }
   }, [])
   const refresh = async () => {
     setBusy(true); setError(''); setMessage('')
-    try { setRemote(await api.listTelegramRemoteTargets()); setDirty(false) }
+    try { const next = await api.listTelegramRemoteTargets(); setRemote(next); setSaved(next); setDirty(false) }
     catch { setError(tx("Could not refresh remote access settings; check the host connection and retry.")) }
     finally { setBusy(false) }
   }
@@ -34,8 +41,8 @@ export function TelegramRemoteSettingsPanel({ ctx: _ctx, connected }: { ctx: Set
     if (!remote) return
     setBusy(true); setError(''); setMessage('')
     try {
-      const next = await api.configureTelegramRemote({ enabled: disable ? false : remote.enabled, scope: remote.scope, threadIds: remote.threadIds, roomIds: remote.roomIds })
-      setRemote(next); setDirty(false)
+      const next = await api.configureTelegramRemote(disable ? turnOffInput(await api.listTelegramRemoteTargets(), remote) : { enabled: remote.enabled, scope: remote.scope, threadIds: remote.threadIds, roomIds: remote.roomIds })
+      setRemote(next); setSaved(next); setDirty(false)
       setMessage(next.enabled ? tx("Remote access saved; only this scope is available in your private bot chat.") : tx("Remote access is off; existing remote sessions were revoked."))
     } catch { setError(tx("Could not save remote access; the previous host settings remain in effect, so retry or turn access off.")) }
     finally { setBusy(false) }
@@ -61,7 +68,7 @@ export function TelegramRemoteSettingsPanel({ ctx: _ctx, connected }: { ctx: Set
       {remote.scope === 'selected' && !remote.threadIds.length && !remote.roomIds.length && <p className="text-[12px] text-warn">{tx("No chats or rooms selected; the chief of staff will have no conversation access.")}</p>}
       <div className="rounded-lg border border-line bg-card-2 p-3 text-[12px] leading-relaxed text-ink-3"><p><code>/chief</code> {tx("returns to the chief of staff; ")}<code>/rooms</code> {tx("and ")}<code>/chats</code> {tx("list the shared targets; ")}<code>/room id</code> {tx("and ")}<code>/chat id</code> {tx("switch to one target.")}</p><p className="mt-1">{tx("Only allowlisted private senders can issue commands; message content never changes these permissions.")}</p></div>
       {dirty && <p role="status" className="text-[12px] text-warn">{tx("Unsaved remote access changes; the previous host permissions remain active until you save.")}</p>}
-      <div className="flex flex-wrap gap-2"><Button size="sm" variant="primary" disabled={busy || !dirty || (remote.enabled && !connected)} onClick={() => save()}>{tx("Save remote access")}</Button><Button size="sm" disabled={busy} onClick={refresh}>{dirty ? tx("Discard changes and refresh") : tx("Refresh chats and rooms")}</Button><Button size="sm" disabled={busy || !remote.enabled} onClick={() => save(true)}>{tx("Turn remote access off")}</Button></div>
+      <div className="flex flex-wrap gap-2"><Button size="sm" variant="primary" disabled={busy || !dirty || (remote.enabled && !connected)} onClick={() => save()}>{tx("Save remote access")}</Button><Button size="sm" disabled={busy} onClick={refresh}>{dirty ? tx("Discard changes and refresh") : tx("Refresh chats and rooms")}</Button><Button size="sm" disabled={busy || !saved?.enabled} onClick={() => save(true)}>{tx("Turn remote access off")}</Button></div>
     </div>}
     {!remote && !busy && <Button className="mt-3" size="sm" onClick={refresh}>{tx("Retry loading access")}</Button>}
     {error && <p role="alert" className="mt-2 text-[13px] text-danger">{<OriginalDiagnostic>{error}</OriginalDiagnostic>}</p>}

@@ -197,12 +197,17 @@ export function formatRoomMemory(room: Pick<Room, 'memory' | 'memorySummary'>, m
     room.memorySummary?.trim() ? `Running summary:\n${room.memorySummary.trim()}` : '',
     entries.length ? `Recent durable entries:\n${entries.join('\n')}` : '',
   ].filter(Boolean)
-  return parts.join('\n\n').slice(0, 5000)
+  return head(parts.join('\n\n'), 5000)
+}
+
+// A cut never keeps half of a surrogate pair.
+function head(text: string, limit: number): string {
+  return text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '')
 }
 
 function trimText(text: string, limit: number): string {
   const clean = text.replace(/\s+/g, ' ').trim()
-  return clean.length <= limit ? clean : clean.slice(0, limit - 1).trimEnd() + '...'
+  return clean.length <= limit ? clean : head(clean, limit - 3).trimEnd() + '...'
 }
 
 function unique<T>(items: T[]): T[] {
@@ -276,5 +281,5 @@ export function updateRoomMemorySummary(previous: string | undefined, entry: Roo
   if (!entry) return previous ?? ''
   const prior = (previous ?? '').trim()
   const next = `- ${entry.text.trim()}`
-  return [next, prior].filter(Boolean).join('\n').slice(0, 5000)
+  return head([next, prior].filter(Boolean).join('\n'), 5000)
 }

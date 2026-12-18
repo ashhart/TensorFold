@@ -9,7 +9,7 @@ const GdnBatchScanParams = owner_mod.GdnBatchScanParams;
 const GdnNormParams = owner_mod.GdnNormParams;
 const MlpActParams = owner_mod.MlpActParams;
 const NormParams = owner_mod.NormParams;
-const max_streams = owner_mod.max_streams;
+
 const std = owner_mod.std;
 
 pub const Methods = struct {
@@ -23,7 +23,8 @@ pub const Methods = struct {
         const m = self.m;
         const c = m.c;
         const rows: u32 = @intCast(active_sids.len);
-        std.debug.assert(rows > 0 and rows <= max_streams);
+        if (rows == 0 or rows > @min(@as(u32, 16), m.max_rows)) return error.InvalidBatchSize;
+        try @import("owner_lifecycle.zig").admitStaging(m);
 
         const tok_dst = m.tokens_buf.slice(u32, rows);
         const pos_dst = m.positions_buf.slice(u32, rows);

@@ -15,6 +15,8 @@ pub const csa2_attn = segs_h ++ @embedFile("csa2_attn.metal");
 pub const csa2_attn_dec = csa2_attn ++ @embedFile("csa2_attn_dec.metal");
 /// DeepSeek V4.1 CSA2 sparse attention on pure Metal 3.2 simdgroup_matrix (M1-M5, single-pass and Split-K).
 pub const csa2_sgmm = segs_h ++ @embedFile("csa2_sgmm.metal");
+/// DeepSeek V4.1 opt-in Metal 4 NAX CSA2 prompt attention.
+pub const csa2_nax = @embedFile("csa2_attn_nax.metal");
 /// DeepSeek V4.1 DSpark bidirectional block attention sharing KV loads across block rows.
 pub const dspark_attn = @embedFile("dspark_attn.metal");
 /// DeepSeek V4.1's copy of Kimi's expert plan, chains and combine: the E8M0 scale over its full range.
@@ -23,11 +25,15 @@ pub const experts_kimi = @embedFile("experts_kimi.metal");
 pub const experts = @embedFile("experts.metal");
 /// DeepSeek V4.1's routed experts over EXL3 trellises: the slots' dots and the gate/up epilogue (after core EXL3).
 pub const experts_exl3 = @embedFile("experts_exl3.metal");
+/// DeepSeek V4.1's opt-in register-lean EXL3 slots (TF_DSV41_EXL3_REGLEAN), appended after experts_exl3.
+pub const experts_exl3_lean = @embedFile("experts_exl3_lean.metal");
 pub const xmma = @embedFile("experts_mma.metal");
 /// DeepSeek V4.1's prompt experts on M5 tensor units, appended to xmma: exact groups there, the rest by decode fmas.
 pub const xunits = @embedFile("experts_units.metal");
 /// DeepSeek-V4.1 sparse-attention indexer top-512 over fp32 score rows.
 pub const topk512 = @embedFile("topk512.metal");
+/// The same top-512 of long rows, appended to topk512: chunk bounds, then the keys at or above the 512th bound.
+pub const topk512_bounded = topk512 ++ @embedFile("topk512_bounded.metal");
 pub const glue = @embedFile("glue.metal");
 /// DeepSeek V4.1 decode launches that split or fuse the phase-1 glue at the same bits (deepseek_v41/fused.metal).
 pub const fused = segs_h ++ @embedFile("fused.metal");
@@ -62,5 +68,12 @@ pub const markov = @embedFile("markov.metal") ++ "\n" ++ @embedFile("markov_topk
 pub const keyed = @embedFile("keyed.metal");
 /// DeepSeek V4.1's vision tower: epilogues, RoPE, attention, SwiGLU, the aligner's unshuffle and the stream merge.
 pub const vision = @embedFile("vision.metal");
-/// DeepSeek V4.1 Living Weights shared-expert SwiGLU pocket kernels (#1569).
-pub const pocket = @embedFile("pocket.metal");
+/// DeepSeek V4.1 Living Weights shared-expert SwiGLU pocket kernels (#1569), named over core/pocket.metal.
+pub const pocket = "#define TF_POCKET_IN tf_dsv41_pocket_in\n#define TF_POCKET_OUT tf_dsv41_pocket_out\n" ++
+    @embedFile("../core/pocket.metal");
+/// DeepSeek V4.1 native Metal 4 TFQ routed MoE kernels (decode and NAX grouped prefill).
+pub const tfq6 = @embedFile("tfq6_common.metal") ++ "\n" ++
+    @embedFile("tfq6_dec_1sg.metal") ++ "\n" ++
+    @embedFile("tfq6_dec_merged.metal") ++ "\n" ++
+    @embedFile("tfq6_dec_split.metal") ++ "\n" ++
+    @embedFile("tfq6_pf_nax.metal");

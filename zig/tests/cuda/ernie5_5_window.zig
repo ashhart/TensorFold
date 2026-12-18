@@ -66,7 +66,7 @@ fn rolled(a: std.mem.Allocator, m: *ernie.model.Model, prompt: []const u32, next
     return window(a, m, &st, other);
 }
 
-/// A stream saved after `prompt` and closed, a new one restored from it, then a window of `next`: its rows' logits.
+/// A stream saved after `prompt` and closed, one opened for its positions restored from it, then a window of `next`.
 fn restored(a: std.mem.Allocator, m: *ernie.model.Model, prompt: []const u32, next: []const u32) ![]f32 {
     const k = blk: {
         var st = try m.open();
@@ -74,7 +74,7 @@ fn restored(a: std.mem.Allocator, m: *ernie.model.Model, prompt: []const u32, ne
         try m.feed(&st, prompt);
         break :blk try ernie.snap.save(a, m, &st, prompt.len);
     };
-    var st = try m.open();
+    var st = try m.openFor(prompt.len + next.len);
     defer m.close(&st);
     try ernie.snap.restore(a, m, &st, k);
     return window(a, m, &st, next);
@@ -145,5 +145,5 @@ pub fn run(gpu: check.Gpu) !void {
     try check.expect(bad_snap == 0, "ernie5_5-window: {d} of {d} restored streams differ from the stream fed whole", .{ bad_snap, kept_at.len * models.len });
     try check.expect(control_same == 0, "ernie5_5-window: control: {d} of {d} streams that kept their rejected rows equal the rolled-back ones", .{ control_same, edges.len });
     try check.expect(mp.paging.?.pool.idle(), "ernie5_5-window: the pool is not idle after its streams closed", .{});
-    check.pass("ernie5_5-window: layers [128, 128, -2], MoE in layers 1 and 2, vocab {d}, decisive: windows of 1 to {d} rows in one call give each row's logits as fed a row at a time, and a full window rolled back to {d} rows then another window gives the logits of the stream fed without its rejected rows, byte for byte; the rejected rows straddle a block's end and the window's edge, the HCA rings' wrap, a pool page's end and DSA's first choosing row, the second window ends at the stream's last position; a stream saved at 127, 128, 383, 384, 511, 512, 2,175 or 2,176 positions and restored into a new one takes the same window; unsplit, on two virtual ranks and on shuffled pool pages; control: the rejected rows left in place differ", .{ w.config.vocab, W, kept });
+    check.pass("ernie5_5-window: layers [128, 128, -2], MoE in layers 1 and 2, vocab {d}, decisive: windows of 1 to {d} rows in one call give each row's logits as fed a row at a time, and a full window rolled back to {d} rows then another window gives the logits of the stream fed without its rejected rows, byte for byte; the rejected rows straddle a block's end and the window's edge, the HCA rings' wrap, a pool page's end and DSA's first choosing row, the second window ends at the stream's last position; a stream saved at 127, 128, 383, 384, 511, 512, 2,175 or 2,176 positions and restored into a new one opened for its positions (its rings as wide as those below 383) takes the same window; unsplit, on two virtual ranks and on shuffled pool pages; control: the rejected rows left in place differ", .{ w.config.vocab, W, kept });
 }

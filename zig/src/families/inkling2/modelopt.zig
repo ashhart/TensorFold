@@ -48,6 +48,7 @@ pub const Kernels = struct {
     prompt: cuda.Function,
     act: cuda.Function,
     combine: cuda.Function,
+    combine_v2: cuda.Function,
     resident: usize,
 
     pub fn load(d: *const cuda.Driver, sms: usize) !Kernels {
@@ -61,6 +62,7 @@ pub const Kernels = struct {
             .prompt = try mod.function("tf_ink2moe_prompt_up"),
             .act = try mod.function("tf_ink2moe_act"),
             .combine = try mod.function("tf_ink2moe_combine"),
+            .combine_v2 = try mod.function("tf_ink2moe_combine_v2"),
             .resident = @max(1, try decode.occupancy(128, 0)) * sms,
         };
     }
@@ -194,12 +196,21 @@ pub fn run(k: *const Kernels, s: cuda.Stream, l: Layer, caps: experts.Caps, x: u
     try combine(k, s, pick, weights, b.down, out, rows, hidden, slots, l.experts);
 }
 
+/// Decode combine uses 1 warp / 64 cols (4x CTA count on SM120) when rows <= 32 and hidden is even.
+pub fn useCombineV2(rows: usize, hidden: usize) bool {
+    return rows <= 32 and hidden % 2 == 0;
+}
+
 /// Weighted sum over per-expert BF16 outputs in ascending expert-ID order (A12), rounding once to BF16.
 pub fn combine(k: *const Kernels, s: cuda.Stream, pick: u64, weights: u64, down: u64, out: u64, rows: usize, hidden: usize, slots: usize, expert_count: usize) !void {
     if (rows == 0 or rows > max_rows or slots == 0 or slots > max_slots or expert_count == 0 or expert_count > max_experts) return error.BadExperts;
     var ca: cuda.Args = .{};
     for ([_]u64{ pick, weights, down, out }) |v| ca.add(v);
     for ([_]i32{ i32d(rows), i32d(hidden), i32d(slots), i32d(expert_count) }) |v| ca.add(v);
+    if (useCombineV2(rows, hidden)) {
+        const cols: u32 = @intCast((hidden / 2 + 31) / 32);
+        return cuda.launch.launch(k.combine_v2, .{ .grid = .{ .x = @intCast(rows), .y = cols, .z = 1 }, .block = .{ .x = 32 } }, s, &ca);
+    }
     const count = rows * hidden;
     try cuda.launch.launch(k.combine, .{ .grid = .{ .x = @intCast((count + 255) / 256), .y = 1, .z = 1 }, .block = .{ .x = 256 } }, s, &ca);
 }
@@ -467,4 +478,80 @@ const FragmentHostProbe = struct {
 
 test "one token: m16n8k16 fragment pipeline matches independent BF16 dequantization" {
     try FragmentHostProbe.check();
+}
+
+test "combine_v2 dispatch selects decode shapes and preserves ascending-expert bit equality" {
+    const t = std.testing;
+    try t.expect(useCombineV2(1, 2304));
+    try t.expect(useCombineV2(7, 2304));
+    try t.expect(useCombineV2(32, 2304));
+    try t.expect(!useCombineV2(33, 2304));
+    try t.expect(!useCombineV2(1, 2305));
+    const slots = 4;
+    const hidden = 8;
+    const experts_n: i32 = 8;
+    const pick = [_]i32{ 5, -1, 2, 5 };
+    const wts = [_]f32{ 0.375, 1.0, -0.625, 0.25 };
+    var ey: [slots * hidden]u16 = undefined;
+    for (&ey, 0..) |*v, i| v.* = core.bf16_round.bits(@as(f32, @floatFromInt(@as(i32, @intCast(i % 11)) - 5)) / 16.0);
+    var ref: [hidden]u16 = undefined;
+    for (0..hidden) |h| {
+        var total: f32 = 0;
+        var seen: u32 = 0;
+        for (0..slots) |_| {
+            var best: i32 = -1;
+            var id: i32 = 0;
+            for (0..slots) |s_idx| {
+                if ((seen & (@as(u32, 1) << @intCast(s_idx))) != 0) continue;
+                const ex = pick[s_idx];
+                if (ex < 0 or ex >= experts_n) continue;
+                if (best < 0 or ex < id) {
+                    best = @intCast(s_idx);
+                    id = ex;
+                }
+            }
+            if (best < 0) break;
+            seen |= @as(u32, 1) << @intCast(best);
+            const bu: usize = @intCast(best);
+            total += wts[bu] * @as(f32, @bitCast(@as(u32, ey[bu * hidden + h]) << 16));
+        }
+        ref[h] = core.bf16_round.bits(total);
+    }
+    var order: [slots]usize = undefined;
+    var wt_ord: [slots]f32 = undefined;
+    var seen: u32 = 0;
+    var n_out: usize = 0;
+    for (0..slots) |_| {
+        var best: i32 = -1;
+        var id: i32 = 0;
+        for (0..slots) |s_idx| {
+            if ((seen & (@as(u32, 1) << @intCast(s_idx))) != 0) continue;
+            const ex = pick[s_idx];
+            if (ex < 0 or ex >= experts_n) continue;
+            if (best < 0 or ex < id) {
+                best = @intCast(s_idx);
+                id = ex;
+            }
+        }
+        if (best < 0) break;
+        seen |= @as(u32, 1) << @intCast(best);
+        const bu: usize = @intCast(best);
+        order[n_out] = bu;
+        wt_ord[n_out] = wts[bu];
+        n_out += 1;
+    }
+    var got: [hidden]u16 = undefined;
+    var h0: usize = 0;
+    while (h0 < hidden) : (h0 += 2) {
+        var total0: f32 = 0;
+        var total1: f32 = 0;
+        for (0..n_out) |k| {
+            const base = order[k] * hidden + h0;
+            total0 += wt_ord[k] * @as(f32, @bitCast(@as(u32, ey[base]) << 16));
+            total1 += wt_ord[k] * @as(f32, @bitCast(@as(u32, ey[base + 1]) << 16));
+        }
+        got[h0] = core.bf16_round.bits(total0);
+        got[h0 + 1] = core.bf16_round.bits(total1);
+    }
+    try t.expectEqualSlices(u16, &ref, &got);
 }

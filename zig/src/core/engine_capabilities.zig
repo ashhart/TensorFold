@@ -16,6 +16,7 @@ pub const Capability = enum {
     repetition_penalty,
     prompt_logprobs,
     prompt_cache,
+    prefill_anchor,
     cache_salt,
     confidential_keep,
     warm_turns,

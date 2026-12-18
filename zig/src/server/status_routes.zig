@@ -220,6 +220,7 @@ pub fn dashboard(srv: *Server, conn: *Conn, a: Allocator) void {
     if (!srv.config.dashboard) return routes.unknown(conn, a);
     conn.startResponse(200, null) catch return;
     conn.addHeader("Content-Type", "text/html; charset=utf-8") catch return;
+    @import("page_headers.zig").add(conn, "frame-ancestors 'none'") catch return;
     var len: [24]u8 = undefined;
     conn.addHeader("Content-Length", std.fmt.bufPrint(&len, "{d}", .{dashboard_page.len}) catch return) catch return;
     conn.finish(dashboard_page) catch {};
@@ -463,12 +464,12 @@ test "model discovery keeps an unquoted reasoning effort that the actual rendere
     }
 }
 
-test "model discovery exposes engine capability booleans for every served name" {
+test "model discovery exposes flags and omits a disabled anchor for every served name" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const info: api.Info = .{ .structures = true, .greedy_only = true, .logprobs = false, .penalties = false };
-    for ([_][]const u8{ "primary", "alias" }) |id| {
+    for ([_]bool{ false, true }) |anchor| for ([_][]const u8{ "primary", "alias" }) |id| {
+        const info: api.Info = .{ .structures = true, .greedy_only = true, .logprobs = false, .penalties = false, .prefill_anchor = anchor };
         const entry = try modelValue(a, id, info, 0, null, .{});
         const flags = entry.get("capabilities") orelse return error.TestExpectedCapabilities;
         try std.testing.expect(flags.get("structures").?.bool);
@@ -477,9 +478,11 @@ test "model discovery exposes engine capability booleans for every served name" 
         try std.testing.expect(!flags.get("penalties").?.bool);
         try std.testing.expect(!flags.get("vision").?.bool);
         inline for (@typeInfo(api.Info).@"struct".field_names) |name| if (@FieldType(api.Info, name) == bool) {
-            try std.testing.expectEqual(@field(info, name), flags.get(name).?.bool);
+            if (comptime std.mem.eql(u8, name, "prefill_anchor")) {
+                if (anchor) try std.testing.expect(flags.get(name).?.bool) else try std.testing.expect(flags.get(name) == null);
+            } else try std.testing.expectEqual(@field(info, name), flags.get(name).?.bool);
         };
-    }
+    };
 }
 
 test "model discovery capability and logprob admission use one loaded flag" {
@@ -507,19 +510,24 @@ test "model discovery publishes the thinking facts last in its one capabilities 
     defer arena.deinit();
     const a = arena.allocator();
     const entry_keys = [_][]const u8{ "id", "object", "created", "owned_by", "capabilities", "context_length", "max_model_len", "input_types" };
-    for ([_][2]bool{ .{ false, false }, .{ true, false }, .{ false, true }, .{ true, true } }) |facts| {
-        const info: api.Info = .{ .context_window = 8, .thinking_switch = facts[0], .thinking_applicable = facts[1] };
+    for ([_]bool{ false, true }) |anchor| for ([_][2]bool{ .{ false, false }, .{ true, false }, .{ false, true }, .{ true, true } }) |facts| {
+        const info: api.Info = .{ .context_window = 8, .thinking_switch = facts[0], .thinking_applicable = facts[1], .prefill_anchor = anchor };
         const entry = try modelValue(a, "model", info, 0, null, .{});
         try std.testing.expectEqual(entry_keys.len, entry.object.count());
         for (entry_keys, entry.object.keys()) |want, got| try std.testing.expectEqualStrings(want, got);
         const flags = entry.get("capabilities").?.object;
         const names = @typeInfo(api.Info.Capability).@"enum".field_names;
-        try std.testing.expectEqual(names.len, flags.count());
-        for (names, flags.keys()) |want, got| try std.testing.expectEqualStrings(want, got);
-        try std.testing.expectEqualStrings("rerank", flags.keys()[names.len - 3]);
-        try std.testing.expectEqualStrings("thinking_switch", flags.keys()[names.len - 2]);
-        try std.testing.expectEqualStrings("thinking_applicable", flags.keys()[names.len - 1]);
+        try std.testing.expectEqual(names.len - @intFromBool(!anchor), flags.count());
+        var at: usize = 0;
+        for (names) |want| {
+            if (!anchor and std.mem.eql(u8, want, "prefill_anchor")) continue;
+            try std.testing.expectEqualStrings(want, flags.keys()[at]);
+            at += 1;
+        }
+        try std.testing.expectEqualStrings("rerank", flags.keys()[flags.count() - 3]);
+        try std.testing.expectEqualStrings("thinking_switch", flags.keys()[flags.count() - 2]);
+        try std.testing.expectEqualStrings("thinking_applicable", flags.keys()[flags.count() - 1]);
         try std.testing.expectEqual(info.capability(.thinking_switch), flags.get("thinking_switch").?.bool);
         try std.testing.expectEqual(info.capability(.thinking_applicable), flags.get("thinking_applicable").?.bool);
-    }
+    };
 }

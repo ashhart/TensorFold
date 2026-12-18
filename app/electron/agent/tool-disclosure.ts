@@ -143,8 +143,10 @@ function scoreTool(tool: DeferredToolCatalogEntry, terms: string[]): number {
   return score
 }
 
+// Letters, marks and digits of any script form terms, so a query in Japanese, Russian or French still matches.
 function queryTerms(query: string): string[] {
-  return [...new Set(String(query ?? '').toLowerCase().split(/[^a-z0-9_/-]+/).map((term) => term.trim()).filter((term) => term.length >= 2))]
+  const terms = String(query ?? '').toLowerCase().split(/[^\p{L}\p{M}\p{N}_/-]+/u)
+  return [...new Set(terms.map((term) => term.trim()).filter((term) => term.length >= 2))]
 }
 
 function clampLimit(value: unknown, fallback: number, min: number, max: number): number {

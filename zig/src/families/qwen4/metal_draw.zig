@@ -1,6 +1,7 @@
 //! Sampling and greedy picks reuse the maintained Metal kernels; metadata copies follow the inference queue.
 const std = @import("std");
 const edit = @import("../flashnext/geometry_source.zig");
+const coupled = @import("metal_coupled_verify.zig");
 pub const penalty_source =
     \\#include <metal_stdlib>
     \\using namespace metal;
@@ -110,8 +111,16 @@ pub fn Drawer(comptime M: type, comptime L: type, comptime B: type) type {
         pen_rows: ?B.Buffer = null,
         pen_toks: ?B.Buffer = null,
         pen_subs: ?B.Buffer = null,
+        coupled_verify: bool = false,
+        coupled_pipes: [3]?M.Pipeline = @splat(null),
+        coupled_rows: ?B.Buffer = null,
+        coupled_pens: ?B.Buffer = null,
+        coupled_drafts: ?B.Buffer = null,
+        coupled_wins: ?B.Buffer = null,
+        coupled_res: ?B.Buffer = null,
         buffers: usize = 0,
-        pub const bytes = drawBytes;
+        pub const MaskSlice = struct { row_offset: usize, rows: usize, bits: []const u32 };
+        pub const bytes = requestedBytes;
         pub fn load(a: std.mem.Allocator, b: *B, vocab: usize, rows: usize, streams: usize) !Self {
             if (b.commands == null) return error.Qwen4CommandSessionMissing;
             _ = try bytes(vocab, rows, streams);
@@ -125,8 +134,8 @@ pub fn Drawer(comptime M: type, comptime L: type, comptime B: type) type {
                 defer lib.deinit();
                 out.pipes[i] = try M.Pipeline.init(b.device, lib, name, false);
                 if (out.pipes[i].?.maxThreads() < @as(usize, if (i < 2) 1024 else 256) or out.pipes[i].?.simdWidth() != 32) return error.Qwen4DrawThreads;
-                const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4") and @hasDecl(M, "Device") and @hasDecl(M.Device, "tensorUnits") and @hasField(B, "queue");
-                const metal4 = if (has_m4) b.queue.isMetal4() and b.device.tensorUnits() else false;
+                const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4") and @hasDecl(M, "Device") and @hasDecl(M.Device, "tensorUnits") and @hasField(B, "metal4_kernels");
+                const metal4 = if (has_m4) b.metal4_kernels and b.device.tensorUnits() else false;
                 if (i == 1 and metal4) {
                     if (M.Pipeline.init(b.device, lib, "qwen4_argmax_p1", false)) |p1| {
                         if (p1.maxThreads() >= 256) {
@@ -150,6 +159,7 @@ pub fn Drawer(comptime M: type, comptime L: type, comptime B: type) type {
             return out;
         }
         pub fn deinitDrained(d: *Self) void {
+            d.deinitCoupledDrained();
             if (d.pen_subs) |b| d.backend.release(b);
             if (d.pen_toks) |b| d.backend.release(b);
             if (d.pen_rows) |b| d.backend.release(b);
@@ -158,6 +168,119 @@ pub fn Drawer(comptime M: type, comptime L: type, comptime B: type) type {
             if (d.buffers > 0) d.backend.release(d.meta);
             for (d.pipes) |mp| if (mp) |pipe| pipe.deinit();
             d.* = undefined;
+        }
+        fn deinitCoupledDrained(d: *Self) void {
+            if (d.coupled_res) |b| d.backend.release(b);
+            if (d.coupled_wins) |b| d.backend.release(b);
+            if (d.coupled_drafts) |b| d.backend.release(b);
+            if (d.coupled_pens) |b| d.backend.release(b);
+            if (d.coupled_rows) |b| d.backend.release(b);
+            d.coupled_res = null;
+            d.coupled_wins = null;
+            d.coupled_drafts = null;
+            d.coupled_pens = null;
+            d.coupled_rows = null;
+            for (&d.coupled_pipes) |*mp| {
+                if (mp.*) |pipe| pipe.deinit();
+                mp.* = null;
+            }
+            d.coupled_verify = false;
+        }
+        pub fn enableCoupledVerify(d: *Self) !void {
+            if (d.coupled_verify) return;
+            errdefer d.deinitCoupledDrained();
+            const lib = try M.Library.fromSource(d.backend.device, coupled.source, M.CompileOptions.mlx());
+            defer lib.deinit();
+            const names = [_][]const u8{ coupled.kernel_penalties, coupled.kernel_sample, coupled.kernel_accept };
+            const min_threads = [_]usize{ coupled.tg_size, coupled.tg_size, 32 };
+            for (names, min_threads, 0..) |name, need, i| {
+                const pipe = try M.Pipeline.init(d.backend.device, lib, name, false);
+                errdefer pipe.deinit();
+                if (pipe.maxThreads() < need or pipe.simdWidth() != 32) return error.Qwen4DrawThreads;
+                d.coupled_pipes[i] = pipe;
+            }
+            d.coupled_rows = try d.backend.allocate(d.rows * @sizeOf(coupled.RowParams));
+            d.coupled_drafts = try d.backend.allocate(d.rows * 4);
+            d.coupled_wins = try d.backend.allocate(d.rows * @sizeOf(coupled.VerifyWindow));
+            d.coupled_res = try d.backend.allocate(d.rows * @sizeOf(coupled.VerifyResult));
+            d.coupled_verify = true;
+        }
+        pub fn applyCoupledPenalties(d: *Self, logits: Tensor, entries: []const coupled.PenaltyEntry) !void {
+            if (entries.len == 0) return;
+            if (!d.coupled_verify) return error.Qwen4DrawShape;
+            if (logits.width != d.vocab or logits.kind != .bf16) return error.Qwen4DrawShape;
+            const pens_b = try d.stagePenaltyBuf(&d.coupled_pens, std.mem.sliceAsBytes(entries));
+            const e = try d.backend.commands.?.encoder();
+            const dims = [2]u32{ @intCast(d.vocab), @intCast(entries.len) };
+            e.setPipeline(d.coupled_pipes[0].?);
+            e.setBuffer(logits.buffer, logits.offset, 0);
+            e.setBuffer(pens_b, 0, 1);
+            e.setBytes(std.mem.asBytes(&dims), 2);
+            e.dispatchThreads(M.Size.of(entries.len, 1, 1), M.Size.of(coupled.tg_size, 1, 1));
+            e.barrier();
+        }
+        pub fn drawCoupledVerify(
+            d: *Self,
+            logits: Tensor,
+            row_params: []const coupled.RowParams,
+            windows: []const coupled.VerifyWindow,
+            drafts: []const u32,
+            penalties: []const coupled.PenaltyEntry,
+            masks: []const MaskSlice,
+        ) !void {
+            if (!d.coupled_verify) return error.Qwen4DrawShape;
+            const n = row_params.len;
+            if (n == 0 or n > d.rows or logits.rows != n or logits.width != d.vocab or logits.kind != .bf16) return error.Qwen4DrawShape;
+            if (windows.len == 0 or windows.len > d.rows or drafts.len > d.rows) return error.Qwen4DrawShape;
+            const input = try logits.bytes();
+            if (logits.buffer.deviceId() != d.backend.device.id or logits.offset > logits.buffer.length() or input > logits.buffer.length() - logits.offset) return error.Qwen4DrawBuffer;
+            if (penalties.len > 0) try d.applyCoupledPenalties(logits, penalties);
+            for (masks) |ms| {
+                if (ms.bits.len == 0) continue;
+                if (ms.bits.len != ms.rows * d.words) return error.Qwen4DrawMask;
+                const sub = try logits.subRows(ms.row_offset, ms.rows);
+                try d.backend.write(d.meta, d.rows * 4, std.mem.sliceAsBytes(ms.bits));
+                const e = try d.backend.commands.?.encoder();
+                e.setPipeline(d.pipes[2].?);
+                e.setBuffer(sub.buffer, sub.offset, 0);
+                e.setBuffer(d.meta, d.rows * 4, 1);
+                const dims = [_]u32{ @intCast(d.vocab), @intCast(d.words), @intCast(ms.rows), 0 };
+                e.setBytes(std.mem.asBytes(&dims), 2);
+                e.dispatchThreads(M.Size.of(d.words, ms.rows, 1), M.Size.of(256, 1, 1));
+                e.barrier();
+            }
+            const v: u32 = @intCast(d.vocab);
+            try d.backend.write(d.coupled_rows.?, 0, std.mem.sliceAsBytes(row_params));
+            if (drafts.len > 0) try d.backend.write(d.coupled_drafts.?, 0, std.mem.sliceAsBytes(drafts));
+            try d.backend.write(d.coupled_wins.?, 0, std.mem.sliceAsBytes(windows));
+            const e = try d.backend.commands.?.encoder();
+            e.setPipeline(d.coupled_pipes[1].?);
+            e.setBuffer(logits.buffer, logits.offset, 0);
+            e.setBuffer(d.coupled_rows.?, 0, 1);
+            e.setBuffer(d.output, 0, 2);
+            e.setBytes(std.mem.asBytes(&v), 3);
+            e.dispatchGroups(M.Size.of(n, 1, 1), M.Size.of(coupled.tg_size, 1, 1));
+            e.barrier();
+            e.setPipeline(d.coupled_pipes[2].?);
+            e.setBuffer(d.output, 0, 0);
+            e.setBuffer(d.coupled_drafts.?, 0, 1);
+            e.setBuffer(d.coupled_wins.?, 0, 2);
+            e.setBuffer(d.coupled_res.?, 0, 3);
+            e.setBytes(std.mem.asBytes(&v), 4);
+            e.dispatchGroups(M.Size.of(windows.len, 1, 1), M.Size.of(32, 1, 1));
+            e.barrier();
+        }
+        pub fn readVerifyResults(d: *Self, out: []coupled.VerifyResult) !void {
+            if (!d.coupled_verify) return error.Qwen4DrawShape;
+            const res_b = d.coupled_res orelse return error.Qwen4DrawBuffer;
+            const byte_len = out.len * @sizeOf(coupled.VerifyResult);
+            if (byte_len > res_b.length()) return error.Qwen4DrawBuffer;
+            try d.backend.drain();
+            @memcpy(std.mem.sliceAsBytes(out), res_b.contents()[0..byte_len]);
+            for (out) |res| {
+                if (res.status != 0 or res.committed_count == 0 or res.committed_count > coupled.max_window_tokens) return error.Qwen4DrawToken;
+                for (res.committed_tokens[0..res.committed_count]) |tok| if (tok >= d.vocab) return error.Qwen4DrawToken;
+            }
         }
         fn stagePenaltyBuf(d: *Self, slot: *?B.Buffer, raw: []const u8) !B.Buffer {
             if (slot.* == null or slot.*.?.length() < raw.len) {
@@ -226,6 +349,20 @@ pub fn Drawer(comptime M: type, comptime L: type, comptime B: type) type {
             }
             const active = if (sampling) |s| s.temperature > 0 else false;
             const v: u32 = @intCast(d.vocab);
+            if (d.coupled_verify) {
+                var row_params: [128]coupled.RowParams = undefined;
+                for (0..n) |i| row_params[i] = coupled.RowParams.fromSampling(sampling, 0, pos[i]);
+                try d.backend.write(d.coupled_rows.?, 0, std.mem.sliceAsBytes(row_params[0..n]));
+                const e = try d.backend.commands.?.encoder();
+                e.setPipeline(d.coupled_pipes[1].?);
+                e.setBuffer(logits.buffer, logits.offset, 0);
+                e.setBuffer(d.coupled_rows.?, 0, 1);
+                e.setBuffer(d.output, offset, 2);
+                e.setBytes(std.mem.asBytes(&v), 3);
+                e.dispatchGroups(M.Size.of(n, 1, 1), M.Size.of(coupled.tg_size, 1, 1));
+                e.barrier();
+                return;
+            }
             if (!active and d.pipes[3] != null and d.pipes[4] != null and d.vocab >= 8192 and (d.vocab & 3) == 0 and (logits.offset & 7) == 0) {
                 const chunks: u32 = 40;
                 const pv_bytes: usize = n * chunks * 4;
@@ -287,4 +424,16 @@ pub fn Drawer(comptime M: type, comptime L: type, comptime B: type) type {
 pub fn drawBytes(vocab: usize, rows: usize, streams: usize) !usize {
     if (vocab == 0 or rows == 0 or rows > 128 or streams == 0 or streams > 128 or rows > std.math.maxInt(u32) / vocab) return error.Qwen4DrawShape;
     return std.math.mul(usize, try std.math.add(usize, try std.math.mul(usize, rows, 1 + (vocab + 31) / 32), try std.math.add(usize, rows, streams)), 4);
+}
+
+/// Draw bytes plus, on the opt-in coupled-verify path, its fixed row buffers; staged penalties grow on demand.
+pub fn drawBytesWith(vocab: usize, rows: usize, streams: usize, coupled_verify: bool) !usize {
+    const base = try drawBytes(vocab, rows, streams);
+    if (!coupled_verify) return base;
+    return std.math.add(usize, base, try std.math.mul(usize, rows, coupled.row_bytes));
+}
+
+/// The bytes this process's drawer holds: the default path is exactly `drawBytes`.
+pub fn requestedBytes(vocab: usize, rows: usize, streams: usize) !usize {
+    return drawBytesWith(vocab, rows, streams, try coupled.requested());
 }

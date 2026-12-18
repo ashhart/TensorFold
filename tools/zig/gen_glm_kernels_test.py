@@ -51,6 +51,37 @@ class GLMGenerationTest(unittest.TestCase):
                 glm.rendered(glm_spec(header))
 
 
+
+    def test_qmv_template_unifies_bfloat16_and_float_outputs(self):
+        body = "  if (lane == 0) OUT[r * N + row0 + j] = bfloat(v);\n"
+        inp = [Arg("X", "bfloat16", 64, 2), Arg("W", "uint32", 64, 2), Arg("S", "bfloat16", 64, 2), Arg("B", "bfloat16", 64, 2)]
+        qmv_s = glm.Spec("qmv_4096_24896", "tf_glm5_qmv_rows64_x", body, inp, [Arg("OUT", "bfloat16", 64, 2)],
+                         template=[("K", 4096), ("N", 24896), ("RPS", 4)], shares="qmv")
+        pbody = "  if (lane == 0) OUT[r * N + row0 + j] = v;\n"
+        qmvp_s = glm.Spec("qmvp_4096_4096", "tf_glm5_qmv_rows64_partial_y", pbody, inp, [Arg("OUT", "float32", 64, 2)],
+                          template=[("K", 4096), ("N", 4096), ("RPS", 4)], shares="qmv")
+        fn0, txt0 = glm.rendered(qmv_s)
+        fn1, txt1 = glm.rendered(qmvp_s)
+        tpl = glm.qmv_template(txt0)
+        self.assertEqual(tpl, glm.qmv_template(txt1))
+        self.assertTrue(tpl.startswith(glm.QMV_HEADER))
+        self.assertNotIn(glm.GENERATED_HEADER, tpl)
+        self.assertIn("typename OUT_T", tpl)
+        committed_header = glm.OUT.joinpath("qmv.metal").read_text().splitlines(keepends=True)[0]
+        self.assertEqual(tpl.splitlines(keepends=True)[0], committed_header)
+        self.assertEqual(glm.qmv_instantiation(qmv_s, fn0), f'qmv("qmv_4096_24896", "{fn0}", "<4096, 24896, 4, bfloat16_t>")')
+        self.assertEqual(glm.qmv_instantiation(qmvp_s, fn1), f'qmv("qmvp_4096_4096", "{fn1}", "<4096, 4096, 4, float>")')
+        reg = glm.names_zig([(qmv_s, fn0), (qmvp_s, fn1)])
+        committed_lines = glm.NAMES.read_text().splitlines()
+        self.assertEqual(reg.splitlines()[:8], committed_lines[:8])
+        self.assertIn('host_name(\\"" ++ name ++', reg)
+        self.assertIn(f'    qmv("qmv_4096_24896", "{fn0}", "<4096, 24896, 4, bfloat16_t>"),\n', reg)
+        self.assertIn(f'    qmv("qmvp_4096_4096", "{fn1}", "<4096, 4096, 4, float>"),\n', reg)
+        self.assertNotIn('.key = "qmv', reg)
+        self.assertEqual(sum(line.startswith('    qmv("qmv') for line in committed_lines), 15)
+        self.assertFalse(any('.key = "qmv' in line for line in committed_lines))
+
+
 class PrefillGenerationTest(unittest.TestCase):
     def text(self, header, threads=128):
         # Only file expansion is replaced: Variant.text and reserve_threads remain the production path.

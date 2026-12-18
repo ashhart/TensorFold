@@ -1,3 +1,5 @@
+import type { TierResidencyStatus } from './tierResidency'
+
 // Types and calls for TensorFold Web's own API and the engine relay.
 
 import type { CustomBrand } from './brand'
@@ -41,6 +43,9 @@ export type Model = {
   engine_info: { family?: string; format?: string; context?: number; weights_bytes?: number | null; floor_bytes?: number | null } | null
 }
 
+// a newer TensorFold engine release on GitHub, present only with --release-notice and its Settings switch on
+export type Release = { running: string; latest: string; url: string; checked_at: number | null }
+
 export type Machine = {
   os: string
   os_version: string
@@ -50,11 +55,12 @@ export type Machine = {
   ram_available_bytes: number
   unified_memory: boolean
   gpus: { name: string; memory_bytes: number | null; compute_capability: string | null }[]
-  backend: 'mlx' | 'cuda' | 'none'
+  backend: 'mlx' | 'cuda' | 'hip' | 'none'
   backend_note: string
   tensorfold_version: string | null
   hostname: string
   studio_version: string
+  release?: Release | null
   budget: { default_fraction: number; raised_fraction: number; current_fraction: number; reserve_bytes: number; ceiling_bytes: number | null; capacity_bytes: number | null; basis: string }
 }
 
@@ -85,7 +91,8 @@ export type EngineInfo = {
   preemptions: number | null           // requests set aside to free memory since the engine started
   prompt_cache: { restored: number; prompt: number } | null   // prompt tokens restored from kept states (1.0.5)
   last_served?: { t: number; model: string } | null   // from TensorFold Web's usage history
-  machine_memory?: { total: number; available: number; engine: number | null; headroom: 'ok' | 'tight' | 'low' }
+  machine_memory?: { total: number; available: number; engine: number | null; headroom: 'ok' | 'tight' | 'low'; card?: { name: string; total: number; used: number; engine: number | null } }
+  tier_residency?: TierResidencyStatus | null
   findings?: { id: string; level: 'bad' | 'warn' | 'info'; title: string; evidence: string; hint: string }[]
   context_length: number | null
   capabilities?: { thinking_budget?: boolean; [k: string]: unknown } | null
@@ -123,6 +130,7 @@ export type Settings = {
   api_key_set: boolean
   theme: 'system' | 'light' | 'dark'
   setup_hidden: boolean
+  release_notice?: boolean
 }
 
 // a recipe: how a tool reaches the engine, its settings, the checks its test makes, where it was checked for real

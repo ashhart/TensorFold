@@ -66,13 +66,18 @@ export function parseSkillSections(body: string): { instructions: string; sectio
   const instructions: string[] = []
   let current: SkillSectionName | null = null
   let bucket: string[] = []
+  let fence = ''
   const flush = () => {
     if (current) sections[current] = [...(sections[current] ? [sections[current]] : []), bucket.join('\n').trim()].filter(Boolean).join('\n')
     else instructions.push(bucket.join('\n'))
     bucket = []
   }
   for (const line of lines) {
-    const heading = /^\s{0,3}#{2,6}\s+(.+?)\s*#*\s*$/.exec(line)
+    // A `#` line inside a ``` or ~~~ code fence is code, not a heading; a one-line ```span``` opens no fence.
+    const mark = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    if (mark && !fence && !(mark[1][0] === '`' && mark[2].includes('`'))) fence = mark[1]
+    else if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = ''
+    const heading = fence ? null : /^\s{0,3}#{2,6}\s+(.+?)\s*#*\s*$/.exec(line)
     if (heading) {
       const key = heading[1].trim().toLowerCase()
       const section = SECTION_HEADINGS[key]

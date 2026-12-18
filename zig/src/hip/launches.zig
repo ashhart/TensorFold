@@ -9,6 +9,7 @@ const Function = @import("module.zig").Function;
 const Stream = @import("stream.zig").Stream;
 const caps = @import("caps.zig");
 const affine = @import("launches/affine.zig");
+const tuning = @import("tuning/tuning.zig");
 const nvfp4 = @import("launches/nvfp4.zig");
 const fp8 = @import("launches/fp8.zig");
 pub const dense = @import("launches/dense.zig");
@@ -44,6 +45,9 @@ const elementwise = @import("launches/elementwise.zig");
 const draw = @import("launches/draw.zig");
 const tp = @import("launches/tp.zig");
 const flashnext = @import("launches/flashnext.zig");
+pub const flashnext_tree = @import("launches/flashnext_tree.zig");
+pub const flashnext_decode = @import("launches/flashnext_decode.zig");
+pub const anchor = @import("launches/anchor.zig");
 const mamba = @import("launches/mamba.zig");
 const nemotron_moe = @import("launches/nemotron_moe.zig");
 const columns = @import("launches/columns.zig");
@@ -62,6 +66,11 @@ pub const score_rows = plan.score_rows;
 /// Rows of one slot a block of the shared-row values kernels takes.
 pub const apply_rows = plan.apply_rows;
 pub const PlanKeep = plan.Keep;
+pub const GdnConvPlan1Args = plan.GdnConvPlan1Args;
+pub const AnchorSlot = anchor.AnchorSlot;
+pub const AnchorRound = anchor.AnchorRound;
+pub const ConvRingArgs = anchor.ConvRingArgs;
+pub const GdnConvAnchorArgs = anchor.GdnConvAnchorArgs;
 /// The stream tile's columns a lane, for launches that copy its geometry.
 pub const stream_pick = @import("launches/stream_pick.zig");
 
@@ -118,6 +127,10 @@ pub const Launcher = struct {
     fp8: fp8.Kernels,
     /// Flash Next's kernels: its residual streams, n-gram rows, indexer and sparse attention.
     fnx: flashnext.Fns,
+    /// Flash Next's tree-speculative kernels (in the flashnext code object).
+    fnx_tree: flashnext_tree.Fns,
+    /// Flash Next decode/batch QSA, fast indexer, and PLE batch/shift kernels + arrival flags.
+    fnx_dec: flashnext_decode.Fns,
     /// Nemotron's Mamba-2 mixer kernels.
     mamba: mamba.Fns,
     /// Nemotron-H's MoE pick and relu^2 (nemotron_moe.hpp).
@@ -155,7 +168,14 @@ pub const Launcher = struct {
         keep: Function,
         gather: Function,
         gdn: [2]Function, // dk 128, 16
+        gdn1: Function,
+        gdn_conv1: Function,
+        gdn_conv1_b1: Function,
         gdn_replay: [2]Function, // dk 128, 16
+        gdn_anchor: Function,
+        gdn_anchor_flush: Function,
+        gdn_conv_anchor: Function,
+        gdn_conv_anchor_m8: Function,
         page_write: Function,
         page_gather: Function,
     };
@@ -169,6 +189,9 @@ pub const Launcher = struct {
         rms2: Function,
         gnorm_out: Function,
         select: Function,
+        select_route: Function,
+        conv_split_ring: Function,
+        conv_flush_ring: Function,
     };
 
     const Ops = struct {
@@ -188,6 +211,7 @@ pub const Launcher = struct {
         argmax_part: Function,
         argmax_join: Function,
         topk: Function,
+        topk_merge_tail: Function,
         conv_prefill: Function,
         gdn_prompt_prep: Function,
         gdn_gate_prefill: Function,
@@ -208,8 +232,8 @@ pub const Launcher = struct {
     /// The prompt tile keeps main's sums and needs the edge pass after it: dot2 here ignores a zero's sign.
     pub const edge_pass = if (caps.Caps.of(kernels.arch)) |c| !c.dot2_signed_zero else true;
 
-    /// Which kernels a run takes where two give the same bits; every one defaults on.
-    pub const Choices = struct { fuse: bool = true, wide: bool = true, products: affine.Choices = .{} };
+    /// Which kernels a run takes where two give the same bits, plus opt-in non-exact paths (default off).
+    pub const Choices = struct { fuse: bool = true, wide: bool = true, idx_wmma: bool = false, products: affine.Choices = .{} };
 
     /// Loads the code objects on the current device and resolves every kernel the launchers use.
     pub fn load(r: *const runtime.Runtime, choices: Choices, images: [kernels.group_count][]align(8) const u8) Error!Launcher {
@@ -232,7 +256,7 @@ pub const Launcher = struct {
         l.fuse = choices.fuse;
         l.wide = choices.wide;
         l.edge = edge_pass;
-        l.dec = .{ .router = .{ try dec.function("tf_router_decode_f16"), try dec.function("tf_router_decode_bf16") }, .router_bf16 = .{ try dec.function("tf_router_bf16_f16"), try dec.function("tf_router_bf16") }, .tail = try dec.function("tf_tail"), .conv_split = try dec.function("tf_conv_split"), .rms2 = try dec.function("tf_rms2"), .gnorm_out = try dec.function("tf_gnorm_out"), .select = try dec.function("tf_select_decode") };
+        l.dec = .{ .router = .{ try dec.function("tf_router_decode_f16"), try dec.function("tf_router_decode_bf16") }, .router_bf16 = .{ try dec.function("tf_router_bf16_f16"), try dec.function("tf_router_bf16") }, .tail = try dec.function("tf_tail"), .conv_split = try dec.function("tf_conv_split"), .rms2 = try dec.function("tf_rms2"), .gnorm_out = try dec.function("tf_gnorm_out"), .select = try dec.function("tf_select_decode"), .select_route = try dec.function("tf_moe_select_route"), .conv_split_ring = try dec.function("tf_conv_split_ring"), .conv_flush_ring = try dec.function("tf_conv_flush_ring") };
         l.plan = .{
             .kv_write = try pl.function("tf_plan_kv_write"),
             .kv_write_act = try pl.function("tf_plan_kv_write_act"),
@@ -254,7 +278,14 @@ pub const Launcher = struct {
             .keep = try pl.function("tf_plan_keep"),
             .gather = try pl.function("tf_plan_gather"),
             .gdn = .{ try gd.function("tf_gdn_plan_128"), try gd.function("tf_gdn_plan_16") },
+            .gdn1 = try gd.function("tf_gdn_plan1_128"),
+            .gdn_conv1 = try gd.function("tf_gdn_conv_plan1_128"),
+            .gdn_conv1_b1 = try gd.function("tf_gdn_conv_plan1_128_b1"),
             .gdn_replay = .{ try gd.function("tf_gdn_replay_128"), try gd.function("tf_gdn_replay_16") },
+            .gdn_anchor = try gd.function("tf_gdn_anchor_128"),
+            .gdn_anchor_flush = try gd.function("tf_gdn_anchor_flush_128"),
+            .gdn_conv_anchor = try gd.function("tf_gdn_conv_anchor_128"),
+            .gdn_conv_anchor_m8 = try gd.function("tf_gdn_conv_anchor_128_m8"),
             .page_write = try pl.function("tf_page_write"),
             .page_gather = try pl.function("tf_page_gather"),
         };
@@ -282,6 +313,7 @@ pub const Launcher = struct {
             .argmax_part = try ops.function("tf_argmax_part"),
             .argmax_join = try ops.function("tf_argmax_join"),
             .topk = try ops.function("tf_topk"),
+            .topk_merge_tail = try ops.function("tf_topk_merge_tail"),
             .conv_prefill = try ops.function("tf_conv_prefill"),
             .gdn_prompt_prep = try ops.function("tf_gdn_prompt_prep"),
             .gdn_gate_prefill = try ops.function("tf_gdn_gate_prefill"),
@@ -366,19 +398,26 @@ pub const Launcher = struct {
         l.dsv41 = try dsv41.Fns.load(l.mods[@backingInt(kernels.Group.dsv41)], l.mods[@backingInt(kernels.Group.dsv41_route)]);
         const chip = caps.Caps.of(kernels.arch) orelse return error.Invalid;
         l.tfq6 = try tfq6.Fns.load(l.mods[@backingInt(kernels.Group.tfq6)]);
-        l.tfq6.has_wmma = chip.matrix != .none and choices.products.matrix != .off;
+        l.tfq6.configureWmma(chip, choices.products.matrix != .off);
         const tiles = l.mods[@backingInt(kernels.Group.affine_tiles)];
         const dot2 = l.mods[@backingInt(kernels.Group.affine_dot2)];
         l.affine = try affine.Kernels.load(tiles, dot2, chip, choices.products);
         l.dense = try dense.Kernels.load(tiles, chip.act == .bf16, chip.matrix == .wmma12, choices.products.matrix);
+        l.dense.dot2_shapes = tuning.denseDot2Shapes(kernels.arch);
         l.nvfp4 = try nvfp4.Kernels.load(tiles);
         l.fp8 = try fp8.Kernels.load(tiles);
         try l.affine.fillByteLut(r, dot2);
-        l.fnx = try flashnext.Fns.load(l.mods[@backingInt(kernels.Group.flashnext)]);
+        const fnx_mod = l.mods[@backingInt(kernels.Group.flashnext)];
+        l.fnx = try flashnext.Fns.load(fnx_mod);
+        l.fnx_tree = try flashnext_tree.Fns.load(fnx_mod);
+        l.fnx_tree.has_wmma = @import("launches/flashnext_wmma.zig").enabled(choices.idx_wmma, chip.matrix, choices.products.matrix);
+        l.fnx_dec = try flashnext_decode.Fns.load(fnx_mod);
+        try l.fnx_dec.initFlags(r);
         return l;
     }
 
     pub fn unload(l: *Launcher) void {
+        l.fnx_dec.deinitFlags(l.r);
         for (&l.mods) |*m| m.unload();
     }
 
@@ -401,6 +440,7 @@ pub const Launcher = struct {
     pub const routerWindow = moe.routerWindow;
     pub const tf_moe_router = moe.tf_moe_router;
     pub const tf_moe_select = moe.tf_moe_select;
+    pub const tf_moe_select_route = moe.tf_moe_select_route;
     pub const tf_moe_act = moe.tf_moe_act;
     pub const tf_moe_combine = moe.tf_moe_combine;
     pub const tf_moe_combine_gate = moe.tf_moe_combine_gate;
@@ -413,6 +453,7 @@ pub const Launcher = struct {
     pub const tf_argmax_rows = draw.tf_argmax_rows;
     pub const tf_argmax_parts = draw.tf_argmax_parts;
     pub const tf_topk_rows = draw.tf_topk_rows;
+    pub const tf_topk_merge_tail = draw.tf_topk_merge_tail;
     pub const tf_add_wide = tp.tf_add_wide;
     pub const tf_moe_localize = tp.tf_moe_localize;
     pub const tf_moe_foreign_items = tp.tf_moe_foreign_items;
@@ -433,6 +474,13 @@ pub const Launcher = struct {
     pub const planGatedDelta = plan.planGatedDelta;
     pub const planKeep = plan.planKeep;
     pub const planGdnReplay = plan.planGdnReplay;
+    pub const planGdnSingle = plan.planGdnSingle;
+    pub const planGdnConvSingle = plan.planGdnConvSingle;
+    pub const convSplitRing = anchor.convSplitRing;
+    pub const convFlushRing = anchor.convFlushRing;
+    pub const planGdnAnchor = anchor.planGdnAnchor;
+    pub const planGdnAnchorFlush = anchor.planGdnAnchorFlush;
+    pub const planGdnConvAnchor = anchor.planGdnConvAnchor;
     pub const pagesWrite = plan.pagesWrite;
     pub const pagesGather = plan.pagesGather;
     pub const planGather = plan.planGather;
@@ -458,9 +506,25 @@ pub const Launcher = struct {
     pub const fn_idx_pool = flashnext.idxPool;
     pub const fn_idx_pool_at = flashnext.idxPoolAt;
     pub const fn_idx_scores = flashnext.idxScores;
+    pub const fn_idx_scores_bf16 = flashnext_tree.idxScoresBf16;
     pub const fn_idx_select = flashnext.idxSelect;
+    pub const fn_idx_select_work = flashnext_decode.idxSelectWork;
+    pub const fn_ple_shift = flashnext_decode.pleShift;
     pub const fn_sparse_attention = flashnext.sparseAttention;
     pub const fn_sparse_attention_scalar = flashnext.sparseAttentionScalar;
+    pub const fn_qk_rope_slot = flashnext_tree.qkRopeSlot;
+    pub const fn_ple_conv_tree = flashnext_tree.pleConvTree;
+    pub const fn_idx_pool_tree = flashnext_tree.idxPoolTree;
+    pub const fn_idx_scores_tree = flashnext_tree.idxScoresTree;
+    pub const fn_idx_scores_tree_bf16 = flashnext_tree.idxScoresTreeBf16;
+    pub const fn_sparse_attention_tree = flashnext_tree.sparseAttentionTree;
+    pub const fn_conv_split_tree = flashnext_tree.convSplitTree;
+    pub const fn_gdn_tree = flashnext_tree.gdnTree;
+    pub const fn_gdn_replay_tree = flashnext_tree.gdnReplayTree;
+    pub const fn_tree_kv_keep = flashnext_tree.treeKvKeep;
+    pub const fn_tree_tail_keep = flashnext_tree.treeTailKeep;
+    pub const fn_tree_linear_keep = flashnext_tree.treeLinearKeep;
+    pub const FnTreePath = flashnext_tree.TreePath;
     pub const tf_mamba_conv = mamba.tf_mamba_conv;
     pub const tf_mamba_dt = mamba.tf_mamba_dt;
     pub const tf_mamba_scan = mamba.tf_mamba_scan;

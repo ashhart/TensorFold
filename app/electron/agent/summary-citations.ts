@@ -14,13 +14,22 @@ export function ensureSummaryCitations<T extends SourceCitedSummary>(result: T):
       summary: hasSourcesSection(summary) ? summary : `${summary}\n\nSources: none.`,
     }
   }
-  const missing = sources.filter((source) => !summary.includes(source.id))
+  const missing = sources.filter((source) => !citesSource(summary, source.id))
   if (!missing.length && hasSourcesSection(summary)) return { ...result, summary }
   const lines = missing.length ? missing.map(formatSourceLine) : sources.map(formatSourceLine)
   return {
     ...result,
     summary: `${summary}\n\n${hasSourcesSection(summary) ? 'Additional sources:' : 'Sources:'}\n${lines.join('\n')}`,
   }
+}
+
+// An id cites a source only where it ends: `email:a:INBOX:12` inside `email:a:INBOX:123` names another message.
+function citesSource(summary: string, id: string): boolean {
+  if (!id) return true
+  for (let at = summary.indexOf(id); at >= 0; at = summary.indexOf(id, at + 1)) {
+    if (!/^(?:[\w-]|[.:/][\w-])/.test(summary.slice(at + id.length, at + id.length + 2))) return true
+  }
+  return false
 }
 
 function hasSourcesSection(summary: string): boolean {

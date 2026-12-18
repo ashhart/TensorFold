@@ -1,6 +1,6 @@
 # Verified copies on CUDA lane hosts
 
-Gemma 4, MiniMax M3, Kolibri-1, Spark and Dory can opt into the lane core's root and context copies with a four-token match, as Nemotron does. The existing verification widths and model arithmetic are unchanged. Copies come from request history, then the ordinary target verifies them; a mismatched token stops the accepted prefix.
+Gemma 4, MiniMax M3, Bienenelfe-1, Spark and Dory can opt into the lane core's root and context copies with a four-token match, as Nemotron does. The existing verification widths and model arithmetic are unchanged. Copies come from request history, then the ordinary target verifies them; a mismatched token stops the accepted prefix.
 
 The default retains each family's existing suffix-copy policy and eight-token match. Set the matching load-time option to 1 to try root and context copies: `TF_GEMMA4_COPIES`, `TF_MINIMAX_COPIES`, `TF_KOLIBRI_COPIES`, `TF_SPARK_COPIES` or `TF_DORY_COPIES`. Unset or 0 keeps the existing policy. Other values refuse startup by name. Keep MiniMax at its default policy until a runnable CUDA checkpoint has a qualifying cell.
 

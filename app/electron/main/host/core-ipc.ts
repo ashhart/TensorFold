@@ -291,6 +291,9 @@ handle('settings:save', async (_e, s: Settings) => {
     merged.engineModelProfiles = current.engineModelProfiles
     merged.engineModelProfilesRecovery = current.engineModelProfilesRecovery
     merged.engineModelProfilesProblem = current.engineModelProfilesProblem
+    // SSH hosts and trusted host keys change only through their own IPC, which never refreshes the renderer.
+    merged.sshHosts = current.sshHosts
+    merged.trustedSshHostKeys = current.trustedSshHostKeys
     merged.agentPresets = normalizeAgentPresets(merged.agentPresets ?? [], true)
     // Renderer snapshots never own approval rules. Merge masks against the live
     // configuration only once this transaction reaches the head of the queue.

@@ -6,7 +6,7 @@
 // Strip ANSI escape sequences (colour, cursor moves, OSC) so the reference reads as plain
 // text — the model doesn't need the terminal's rendering codes, and they bloat the context.
 // eslint-disable-next-line no-control-regex
-const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g
+const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[ -/]*[0-~]/g
 
 export function stripAnsi(text: string): string {
   return text.replace(ANSI, '')
@@ -40,5 +40,8 @@ export function buildTerminalReference(label: string, raw: string, options: Term
   const name = (label || 'terminal').trim()
   const tail = terminalTail(raw, options)
   if (!tail) return `Regarding the “${name}” terminal (no recent output captured): `
-  return `Regarding recent output from the “${name}” terminal:\n\n\`\`\`\n${tail}\n\`\`\`\n\n`
+  // Output like `cat README.md` can hold its own ``` lines, so the fence outruns every backtick run in it.
+  const longestRun = Math.max(0, ...(tail.match(/`+/g) ?? []).map((run) => run.length))
+  const fence = '`'.repeat(Math.max(3, longestRun + 1))
+  return `Regarding recent output from the “${name}” terminal:\n\n${fence}\n${tail}\n${fence}\n\n`
 }

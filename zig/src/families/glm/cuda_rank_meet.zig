@@ -3,8 +3,8 @@ const std = @import("std");
 const cuda = @import("cuda");
 
 /// `world` ranks' communicator, met as cuda_start.open meets them: the key proof, then rank 0's NCCL id, then NCCL.
-pub fn open(io: std.Io, lib: *const cuda.nccl.Library, rank: usize, world: usize) !cuda.nccl.Comm {
-    return meet(cuda.nccl.Comm, io, rank, world, Nccl{ .io = io, .lib = lib, .rank = rank, .world = world }, Nccl.open);
+pub fn open(io: std.Io, d: *const cuda.Driver, lib: *const cuda.nccl.Library, rank: usize, world: usize) !cuda.nccl.Comm {
+    return meet(cuda.nccl.Comm, io, rank, world, Nccl{ .io = io, .d = d, .lib = lib, .rank = rank, .world = world }, Nccl.open);
 }
 
 /// The serving start's rank key proof, then `opener(ctx)`: nothing of NCCL is reached before the proof passes.
@@ -16,6 +16,7 @@ pub fn meet(comptime T: type, io: std.Io, rank: usize, world: usize, ctx: anytyp
 
 const Nccl = struct {
     io: std.Io,
+    d: *const cuda.Driver,
     lib: *const cuda.nccl.Library,
     rank: usize,
     world: usize,
@@ -29,6 +30,7 @@ const Nccl = struct {
         } else id.internal = try cuda.tp_watch.takeId(n.io);
         var comm: cuda.nccl.Comm = null;
         try n.lib.check(n.lib.api.ncclCommInitRank(&comm, @intCast(n.world), id, @intCast(n.rank)), "ncclCommInitRank");
+        _ = try cuda.peer_fabric_nccl.verify(n.d, n.lib, comm, n.rank, n.world);
         return comm;
     }
 };
@@ -114,6 +116,14 @@ test "GLM graphs: glm-graph-check's ranks refuse a missing or different rank key
     }
     const ours = try a.dupeSentinel(u8, try tmp.dir.realPathFileAlloc(io, "ours.key", a), 0);
     const theirs = try auth.Secret.fromFile(try a.dupeSentinel(u8, try tmp.dir.realPathFileAlloc(io, "theirs.key", a), 0));
+    // the rank with no key file makes its account's own key: that stays inside the fixture folder
+    const before = if (std.c.getenv("HOME")) |v| try a.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    try std.testing.expectEqual(@as(c_int, 0), sys.env.setenv("HOME", try a.dupeSentinel(u8, std.fs.path.dirname(ours).?, 0), 1));
+    defer if (before) |v| {
+        _ = sys.env.setenv("HOME", v, 1);
+    } else {
+        _ = sys.env.unsetenv("HOME");
+    };
     var opened: usize = 0;
     // a different key, then none at all: rank 1 is refused on the line, and NCCL's setup is never reached
     try std.testing.expectError(error.RankAuthWrongKey, meetAsRankOne(ours, theirs, &opened));

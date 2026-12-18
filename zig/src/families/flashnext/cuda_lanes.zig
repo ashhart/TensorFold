@@ -22,6 +22,9 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
         const snap = @import("cuda_snap.zig").NS(S);
         const ranks = @import("cuda_rank_engine.zig").NS(S);
         const Glue = @import("cuda_glue.zig").NS(S).Glue;
+        comptime {
+            if (!@import("cuda_glue.zig").NS(S).launchedBy(Tri)) @compileError("Flash Next lanes: Tri launches another shape's glue");
+        }
         const slide_mod = @import("cuda_slide.zig").NS(S);
         const bytes = @import("cuda_lanes_bytes.zig").NS(S);
         const kvl = @import("cuda_kv_lanes.zig").NS(S);
@@ -131,7 +134,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
         }
         pub fn benchmark(ptr: *anyopaque) struct { ranks: ?u32, group: ?[]const u8 } {
             const r = of(ptr).ranks;
-            return .{ .ranks = if (r != null) 2 else 1, .group = if (r) |s| s.benchmark_group else null };
+            return .{ .ranks = if (r) |s| @intCast(s.world) else 1, .group = if (r) |s| s.benchmark_group else null };
         }
         pub fn rankRoom(ptr: *anyopaque, local: u64) !u64 {
             if (of(ptr).ranks) |r| return r.room(local);
@@ -153,8 +156,9 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             filled: ?usize = 0,
             /// Where its caches came from: the pool's lanes, or its own (the one a pool leaves beside it).
             from: kvl.From = .none,
-            /// Its sequence's and draft's fixed-size buffers' blocks (Parts), given back when it drops.
+            /// Its sequence's, KV's and draft's buffers' blocks (Parts), given back when it drops.
             part_seq: ?cuda.DeviceBuffer = null,
+            part_kv: ?cuda.DeviceBuffer = null,
             part_draft: ?cuda.DeviceBuffer = null,
             /// Kept states its current prompt chunk fills on the way, until the cache takes them
             prepared: [prompt.batch.max_marks]?*snap.Snap = .{ null, null },
@@ -299,15 +303,14 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
                 // a window's rows past the reply's last token (its drafts) still need cache slots
                 const cap = @min(ids.len + s.max_new + (if (drafting) mtp.bufferRows() else 0), prompt.max_tokens);
                 const from = self.kv.choose();
-                // a contiguous lane's fixed-size buffers from the parts kept from an earlier stream
+                // a contiguous lane's fixed-size and KV buffers from the parts kept from earlier streams
                 var part_seq: ?cuda.DeviceBuffer = null;
-                if (self.parts.on and self.ranks == null and from != .pool) part_seq = Parts.take(&self.parts.seqs, self.engine.driver, seq_parts.seqPartsBytes(self.engine.heads)) catch null;
+                var part_kv: ?cuda.DeviceBuffer = null;
                 if (from == .pool) begun.handed(); // the open below holds the adopted pages from here
-                gop.value_ptr.* = .{ .seq = (if (self.ranks) |r| r.create(cap) else if (from == .pool) self.kv.pool.?.openWith(cap, begun.pages()) else if (part_seq) |b| seq_parts.newSeqIn(self.engine, cap, b) else self.engine.newSeq(cap)) catch |err| {
-                    if (part_seq) |b| Parts.give(&self.parts.seqs, self.gpa, b);
+                gop.value_ptr.* = .{ .seq = (if (self.ranks) |r| r.create(cap) else if (from == .pool) self.kv.pool.?.openWith(cap, begun.pages()) else seq_parts.openPooled(self.engine, self.gpa, &self.parts, cap, &part_seq, &part_kv)) catch |err| {
                     self.lanes.removeByPtr(gop.key_ptr);
                     return err;
-                }, .from = from, .part_seq = part_seq };
+                }, .from = from, .part_seq = part_seq, .part_kv = part_kv };
                 self.kv.opened(from);
                 const l = gop.value_ptr;
                 l.shared = begun.take();
@@ -325,15 +328,14 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
                     if (self.engine.loop) |lp| try d.attachLoop(self.engine.driver, self.stream, lp);
                 }
                 s.cached = 0;
-                // one rank restores first so a kept state's images skip the tower; ranks send every image's rows unfed
-                if (self.ranks == null) try snaps.resumeKept(self, s, l, ids.len, &begun);
+                // every rank restores first, so a kept state's images skip the tower; peers take the rows past it
+                try snaps.resumeKept(self, s, l, ids.len, &begun);
                 if (s.images.len != 0) {
                     const v = self.vision orelse return error.VisionNotEnabled;
-                    l.seq.media = try v.state(ids, s.images, if (self.ranks == null) l.filled.? else 0);
+                    l.seq.media = try v.state(ids, s.images, l.filled.?);
                     if (self.ranks) |r| try r.setMedia(&l.seq);
                 }
                 if (l.draft) |*d| d.media = if (l.seq.media) |*m| m.view() else null;
-                if (self.ranks != null) try snaps.resumeKept(self, s, l, ids.len, &begun);
                 return l;
             }
             /// One prompt chunk, rows picked as it starts (busy for a warm pass), cut at an unkept mark; true at last.
@@ -407,10 +409,9 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             if (l.draft) |*d| d.deinit();
             if (self.ranks) |r| r.drop(&l.seq) else if (!self.kv.close(l.from, &l.seq)) l.seq.deinit(self.gpa);
             // the blocks after both: a state / spare swap may have left views of each in the other
-            if (l.part_draft) |b| Parts.give(&self.parts.drafts, self.gpa, b);
-            if (l.part_seq) |b| Parts.give(&self.parts.seqs, self.gpa, b);
-            l.part_draft = null;
-            l.part_seq = null;
+            Parts.giveOpt(&self.parts.drafts, self.gpa, &l.part_draft);
+            Parts.giveOpt(&self.parts.kvs, self.gpa, &l.part_kv);
+            Parts.giveOpt(&self.parts.seqs, self.gpa, &l.part_seq);
         }
 
         fn of(ptr: *anyopaque) *Cuda {
@@ -532,24 +533,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             if (lanes_draft.batchHeads() and requests.len > 1 and requests.len <= mtp_ops.max_lanes) try lanes_draft.batched(self, requests, &batched);
             for (requests, 0..) |r, ri| {
                 if (ri < batched.len and batched[ri]) continue;
-                if (r.lanes != null) return error.TreesNotBuilt;
-                const l = try self.lane(r.stream);
-                const d = if (l.draft) |*x| x else return error.NoDraftHead;
-                // the window's kept rows: rollback is idempotent, so a later keep finds it done
-                if (r.rows) |path| try self.ops().rollback(&l.seq, d, path.len) else {
-                    if (d.open) try self.ops().rollback(&l.seq, d, d.rows);
-                }
-                if (r.position != l.seq.fed + 1) return error.PositionMismatch;
-                // the window's rows past the cache's room cannot run: fewer drafts there
-                const count = @min(@min(r.depth, mtp.depthFor(r.stream.sampling, self.depth, rule.greedy)), l.seq.cap - l.seq.fed - 1);
-                if (r.rows) |path| {
-                    for (path, 0..) |row, i| if (row != i) return error.TreesNotBuilt;
-                    if (r.follow.len < path.len) return error.PositionMismatch;
-                    try self.ops().draft(d, r.follow[0..path.len], d.streams.ptr, r.position, count, r.stream.sampling, lanes_draft.stopFor(self, rule, r.stream.sampling), &l.chain);
-                } else {
-                    const first = self.value(r.first orelse return error.NoFirstToken);
-                    try self.ops().draft(d, &.{first}, d.prompt_last, r.position, count, r.stream.sampling, lanes_draft.stopFor(self, rule, r.stream.sampling), &l.chain);
-                }
+                try lanes_draft.single(self, r, rule);
             }
         }
 

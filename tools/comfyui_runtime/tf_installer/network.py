@@ -1,4 +1,6 @@
+import http.client
 import json
+import math
 import re
 import time
 import urllib.error
@@ -17,7 +19,9 @@ VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 def checked_url(url):
     try:
         parts = urllib.parse.urlsplit(url)
-        if parts.scheme != "https" or parts.hostname not in ALLOWED_HOSTS or parts.username or parts.password or parts.port not in (None, 443) or parts.fragment:
+        if (parts.scheme != "https" or parts.hostname not in ALLOWED_HOSTS
+                or parts.username is not None or parts.password is not None or "@" in parts.netloc
+                or parts.port not in (None, 443) or parts.fragment):
             raise InstallError("Download URL is outside the official HTTPS hosts.")
     except ValueError as error:
         raise InstallError("Malformed download URL.") from error
@@ -34,34 +38,45 @@ class OfficialRedirects(urllib.request.HTTPRedirectHandler):
 
 def download(url, path, limit, timeout=300, opener=None):
     checked_url(url)
+    if type(limit) is not int or limit < 0:
+        raise InstallError("Download size limit is invalid.")
+    if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
+        raise InstallError("Download timeout is invalid.")
     media_type = "application/vnd.github+json" if urllib.parse.urlsplit(url).hostname == "api.github.com" else "application/octet-stream"
     request = urllib.request.Request(url, headers={"User-Agent": "TensorFold-ComfyUI-installer/1", "Accept": media_type})
     opener = opener or urllib.request.build_opener(OfficialRedirects())
     deadline = time.monotonic() + timeout
     path = Path(path)
+    created = False
     try:
-        with opener.open(request, timeout=min(30, timeout)) as response, path.open("xb") as output:
+        with opener.open(request, timeout=min(30, timeout)) as response:
             checked_url(response.geturl())
             if response.status != 200:
                 raise InstallError(f"Download returned HTTP {response.status}.")
             raw_length = response.headers.get("Content-Length")
-            if raw_length is not None and (not raw_length.isdigit() or int(raw_length) > limit):
+            if raw_length is not None and (not (raw_length.isascii() and raw_length.isdigit()) or int(raw_length) > limit):
                 raise InstallError("Download Content-Length exceeds its limit or is malformed.")
-            size = 0
-            while True:
-                if time.monotonic() > deadline:
-                    raise InstallError("Download exceeded its time budget.")
-                block = response.read1(min(1024 * 1024, limit - size + 1))
-                if not block:
-                    break
-                size += len(block)
-                if size > limit:
-                    raise InstallError("Download exceeds its size limit.")
-                output.write(block)
-            if raw_length is not None and size != int(raw_length):
-                raise InstallError("Download ended before its declared Content-Length.")
-    except (OSError, urllib.error.URLError, ValueError) as error:
-        raise InstallError(f"Download failed: {error}") from error
+            with path.open("xb") as output:
+                created = True
+                size = 0
+                while True:
+                    if time.monotonic() > deadline:
+                        raise InstallError("Download exceeded its time budget.")
+                    block = response.read1(min(1024 * 1024, limit - size + 1))
+                    if not block:
+                        break
+                    size += len(block)
+                    if size > limit:
+                        raise InstallError("Download exceeds its size limit.")
+                    output.write(block)
+                if raw_length is not None and size != int(raw_length):
+                    raise InstallError("Download ended before its declared Content-Length.")
+    except BaseException as error:
+        if created:
+            path.unlink(missing_ok=True)
+        if isinstance(error, (OSError, urllib.error.URLError, http.client.HTTPException, ValueError)):
+            raise InstallError(f"Download failed: {error}") from error
+        raise
     return path
 
 
@@ -113,7 +128,10 @@ def fetch_release(work, release, fetch=download):
     archive_asset = release["assets"][filename]
     checksum_asset = release["assets"][filename + ".sha256"]
     checksum_path = fetch(checksum_asset["browser_download_url"], work / "release.sha256", 65536)
-    sums = parse_sums(checksum_path.read_text(encoding="ascii"))
+    try:
+        sums = parse_sums(checksum_path.read_text(encoding="ascii"))
+    except UnicodeError as error:
+        raise InstallError("Companion checksum is not valid ASCII.") from error
     if set(sums) != {filename}:
         raise InstallError("Companion checksum must name exactly this archive.")
     digest = sums[filename]

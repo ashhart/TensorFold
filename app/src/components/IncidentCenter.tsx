@@ -85,7 +85,7 @@ export function IncidentCenter() {
           {creating ? (
             <NewIncidentForm onCancel={() => setCreating(false)} onCreated={(inc) => { upsert(inc); setSelId(inc.id); setCreating(false) }} />
           ) : selected ? (
-            <IncidentDetail key={selected.id} incident={selected} onChange={upsert} onDelete={(id) => { setIncidents((l) => l.filter((i) => i.id !== id)); setSelId(null) }} />
+            <IncidentDetail key={selected.id} incident={selected} onChange={upsert} onDelete={(id) => { setIncidents((l) => l.filter((i) => i.id !== id)); setSelId((cur) => (cur === id ? null : cur)) }} />
           ) : (
             <div className="flex h-full flex-col items-center justify-center gap-2 text-ink-3">
               <Icon name="shield" size={26} className="text-ink-4" />
@@ -153,6 +153,7 @@ function IncidentDetail({ incident, onChange, onDelete }: { incident: Incident; 
   const [mitText, setMitText] = useState('')
   const [mitRationale, setMitRationale] = useState('')
   const [err, setErr] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState(false)
 
   const scanning2 = scanning || incident.scan.status === 'running'
   const sortedTimeline = useMemo(() => [...incident.timeline].sort((a, b) => b.at - a.at), [incident.timeline, tx])
@@ -169,6 +170,12 @@ function IncidentDetail({ incident, onChange, onDelete }: { incident: Incident; 
   const propose = () => { if (!mitText.trim()) return; const t = mitText.trim(); const r = mitRationale.trim() || undefined; setMitText(''); setMitRationale(''); guard(api.proposeMitigation(incident.id, t, r)) }
   const decide = (mid: string, decision: IncidentMitigation['status']) => guard(api.decideMitigation(incident.id, mid, decision))
   const execute = (mid: string) => guard(api.executeMitigation(incident.id, mid))
+  // The host owns the incident list, so a deletion only leaves this view once the host has removed it.
+  const remove = async () => {
+    if (deleting) return
+    setDeleting(true); setErr(null)
+    try { await api.deleteIncident(incident.id); onDelete(incident.id) } catch (e: any) { setErr(String(e?.message ?? e)) } finally { setDeleting(false) }
+  }
 
   return (
     <div className="flex h-full flex-col">
@@ -187,7 +194,7 @@ function IncidentDetail({ incident, onChange, onDelete }: { incident: Incident; 
             <span className="text-[12px] text-ink-4">{tx("opened ")}{rel(incident.createdAt)}</span>
           </div>
         </div>
-        <button onClick={() => onDelete(incident.id)} className="shrink-0 rounded-md p-1.5 text-ink-4 hover:text-danger" title={tx("Delete incident")}><Icon name="trash" size={14} /></button>
+        <button onClick={() => void remove()} disabled={deleting} className="shrink-0 rounded-md p-1.5 text-ink-4 hover:text-danger disabled:opacity-50" title={tx("Delete incident")}><Icon name="trash" size={14} /></button>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto scroll-thin p-5">

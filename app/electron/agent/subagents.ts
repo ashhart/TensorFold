@@ -305,7 +305,7 @@ export function appendSubAgentMessage(
   now = Date.now(),
   idFactory: IdFactory = randomUUID,
 ): { agents: SubAgent[]; agent: SubAgent | null; message: SubAgentMessage | null } {
-  const text = cleanText(input.text).slice(0, 16_000)
+  const text = cutText(input.text, 16_000)
   if (!text) return { agents, agent: agents.find((agent) => agent.id === id) ?? null, message: null }
   const message: SubAgentMessage = {
     id: idFactory(),
@@ -433,13 +433,13 @@ export function summarizeSubAgentTimeline(timeline: TimelineItem[], maxEvents = 
     if (item.kind === 'tool') {
       const label = [item.tool || 'tool', item.path || item.title || ''].filter(Boolean).join(' ')
       const state = item.state ? `${item.state}: ` : ''
-      const output = cleanText(item.output).slice(0, 900)
+      const output = cutText(item.output, 900)
       summaries.push({
         kind: item.state === 'error' || item.state === 'denied' ? 'error' : 'progress',
         text: cleanText(`${state}${label}${output ? ` — ${output}` : ''}`),
       })
     } else if (item.kind === 'error') {
-      summaries.push({ kind: 'error', text: cleanText(item.text).slice(0, 900) })
+      summaries.push({ kind: 'error', text: cutText(item.text, 900) })
     }
   }
   return summaries.filter((summary) => summary.text).slice(-Math.max(1, maxEvents))
@@ -491,7 +491,7 @@ function normalizeMessages(input: unknown, now: number): SubAgentMessage[] {
       sender: isMessageSender(item.sender) ? item.sender : 'system',
       audience: isMessageAudience(item.audience) ? item.audience : defaultMessageAudience(isMessageSender(item.sender) ? item.sender : 'system'),
       kind: isMessageKind(item.kind) ? item.kind : 'message',
-      text: cleanText(item.text).slice(0, 16_000),
+      text: cutText(item.text, 16_000),
       replyToId: cleanText(item.replyToId) || null,
       createdAt: finiteNumber(item.createdAt, now),
       readByParentAt: nullableFiniteNumber(item.readByParentAt),
@@ -530,6 +530,11 @@ function messageReadAt(message: SubAgentMessage, audience: Exclude<SubAgentMessa
 
 function cleanText(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
+}
+
+// A cut inside a surrogate pair would leave its high half, which strict JSON readers on the provider side refuse
+function cutText(value: unknown, max: number): string {
+  return cleanText(value).slice(0, max).replace(/[\uD800-\uDBFF]$/, '')
 }
 
 function finiteNumber(value: unknown, fallback: number): number {

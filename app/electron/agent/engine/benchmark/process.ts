@@ -13,6 +13,7 @@ export interface BenchmarkProcessOptions {
   receiptPath: string
   workingDirectory: string
   env: NodeJS.ProcessEnv
+  hub?: string
   progress(value: ModelBenchmarkProgress): void
   spawnImpl?: typeof spawn
   timeoutMs?: number
@@ -74,7 +75,7 @@ export function startBenchmarkProcess(options: BenchmarkProcessOptions): Benchma
       resolve({ code, cancelled, overflow, failed: failed || !cleaned, cleanupFailed: !cleaned })
     }
     try {
-      child = (options.spawnImpl ?? spawn)(options.binary.command, argv, { env: benchmarkEnvironment(options.env), cwd: options.workingDirectory, detached: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+      child = (options.spawnImpl ?? spawn)(options.binary.command, argv, { env: benchmarkEnvironment(options.hub ? { ...options.env, HF_HUB_CACHE: options.hub } : options.env), cwd: options.workingDirectory, detached: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
       child.stdout?.on('data', chunk => consume(chunk, 'stdout'))
       child.stderr?.on('data', chunk => consume(chunk, 'stderr'))
       child.once('error', () => { void finish(null, true) })

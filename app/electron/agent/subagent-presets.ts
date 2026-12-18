@@ -45,7 +45,7 @@ export const SUBAGENT_PRESETS: Record<SubAgentPresetId, SubAgentPreset> = {
 }
 
 export function normalizeSubAgentPreset(value: unknown): SubAgentPreset | null {
-  return typeof value === 'string' && value in SUBAGENT_PRESETS ? SUBAGENT_PRESETS[value as SubAgentPresetId] : null
+  return typeof value === 'string' && Object.hasOwn(SUBAGENT_PRESETS, value) ? SUBAGENT_PRESETS[value as SubAgentPresetId] : null
 }
 
 export function applySubAgentPreset(preset: SubAgentPreset | null, task: string): string {

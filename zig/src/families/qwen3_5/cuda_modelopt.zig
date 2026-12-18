@@ -38,7 +38,8 @@ const Ignored = struct {
     fn read(gpa: std.mem.Allocator, config: []const u8) !Ignored {
         const doc = try std.json.parseFromSlice(std.json.Value, gpa, config, .{});
         errdefer doc.deinit();
-        const q = if (doc.value.object.get("quantization_config")) |v| v.object else return error.UnsupportedQwenQuantization;
+        const qv = if (doc.value == .object) doc.value.object.get("quantization_config") else null;
+        const q = if (qv != null and qv.? == .object) qv.?.object else return error.UnsupportedQwenQuantization;
         const list = q.get("ignore") orelse q.get("exclude_modules") orelse return .{ .doc = doc, .names = &.{} };
         if (list != .array) return error.UnsupportedQwenQuantization;
         return .{ .doc = doc, .names = list.array.items };
@@ -182,7 +183,7 @@ fn moeIgnored(ig: Ignored, g: Geometry) !void {
 fn compressedTensors(gpa: std.mem.Allocator, config: []const u8) !bool {
     const doc = try std.json.parseFromSlice(std.json.Value, gpa, config, .{});
     defer doc.deinit();
-    const q = (doc.value.object.get("quantization_config") orelse return false);
+    const q = if (doc.value == .object) (doc.value.object.get("quantization_config") orelse return false) else return false;
     if (q != .object) return false;
     const m = q.object.get("quant_method") orelse return false;
     return m == .string and std.mem.eql(u8, m.string, "compressed-tensors");
@@ -284,6 +285,8 @@ pub const Kernels = struct {
     lane: cuda.qmmf.Lane,
     sk1: ?cuda.qmmf.sk1.Set = null,
     prompt: cuda.nvfp4.Prompt,
+    prefill_v2: ?cuda.nvfp4_prefill.Set = null,
+    thor: ?*cuda.nvfp4.thor.Plan = null,
     pack: cuda.modelopt.Packer,
     embed: cuda.embed_rows.EmbedRows,
     bytehinge: ?@import("cuda_bytehinge.zig").Storage = null,
@@ -300,15 +303,17 @@ pub const Kernels = struct {
         const sk1 = try cuda.qmmf.sk1.apply(&lane, capability);
         var prompt = try cuda.nvfp4.Prompt.load(d);
         errdefer prompt.unload();
+        const prefill_v2 = try cuda.nvfp4_prefill.apply(&prompt, moe);
         var pack = try cuda.modelopt.Packer.load(d);
         errdefer pack.unload();
         var experts: ?cuda.experts.Nvfp4Experts = if (moe) try cuda.experts.Nvfp4Experts.load(d, sms) else null;
         errdefer if (experts) |*x| x.unload();
         const group = try @import("cuda_group_proj.zig").load(&lane);
-        return .{ .lane = lane, .sk1 = sk1, .prompt = prompt, .pack = pack, .embed = try cuda.embed_rows.EmbedRows.load(d), .experts = experts, .group = group };
+        return .{ .lane = lane, .sk1 = sk1, .prompt = prompt, .prefill_v2 = prefill_v2, .pack = pack, .embed = try cuda.embed_rows.EmbedRows.load(d), .experts = experts, .group = group };
     }
 
     pub fn unload(k: *Kernels) void {
+        if (k.thor) |p| p.deinit();
         if (k.part) |*p| p.free();
         if (k.experts) |*x| x.unload();
         k.embed.unload();
@@ -325,6 +330,7 @@ pub const Kernels = struct {
     pub fn reserveParts(k: *Kernels, e: *const Engine) !void {
         const most = reservePartsBytes(e.g, k.lane.clusters);
         if (most > 0) k.part = try DeviceBuffer.alloc(e.d, most);
+        k.thor = try @import("cuda_modelopt_prompt.zig").reserveThor(k, e);
     }
 };
 
@@ -335,19 +341,13 @@ pub fn project(e: *Engine, w: Weight, x: u64, out: u64, rows: usize, prompt: boo
         if (try cuda.qmmf.sk1.matmul(k.sk1, k.lane, e.stream, x, w.nvfp4.k, rows, w.nvfp4, out, .bf16)) return;
     const l = k.linear();
     const in: cuda.qlinear.Rows = .{ .x = x, .part = if (k.part) |p| p.ptr else 0 };
+    if (prompt and w == .nvfp4 and try cuda.nvfp4_prefill.matmul(k.prefill_v2, e.stream, x, w.nvfp4.k, rows, w.nvfp4, out, .bf16)) return;
     if (prompt and rows > 16) return l.prompt(e.stream, w, in, out, rows);
     if (rows >= cuda.qmmf.fused_rows) return error.WindowTooWide; // the fused tile sums its slices in another order
     return l.decode(e.stream, w, in, out, rows);
 }
 
-/// NVFP4 prompt gate and up in one lean pair launch into `act`, the bytes of main's path; false: not taken.
-pub fn swiglu(e: *Engine, gate: Proj, up: Proj, x: u64, act: u64, rows: usize, prompt: bool, rows_at: u64) !bool {
-    if (!prompt or rows <= 16 or gate != .ql or up != .ql or gate.ql != .nvfp4 or up.ql != .nvfp4) return false;
-    const k = if (e.mo) |*m| m else return false;
-    if (!cuda.nvfp4.Prompt.pairs(gate.ql.nvfp4, up.ql.nvfp4)) return false;
-    try k.prompt.swiglu(e.stream, x, gate.ql.nvfp4.k, rows, gate.ql.nvfp4, up.ql.nvfp4, act, rows_at);
-    return true;
-}
+pub const swiglu = @import("cuda_modelopt_prompt.zig").swiglu;
 
 /// An fp32 tensor of one element.
 pub fn scalar(ck: *core.Checkpoint, name: []const u8) !f32 {

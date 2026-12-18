@@ -13,7 +13,6 @@ const Ring = q.tap_ring.Ring;
 const Context = q.dflash.runtime_model.Context;
 const slot_context = @import("qwen27_slots_context.zig");
 pub const slotResumeEnv = @import("qwen27_slot_rules.zig").slotResumeEnv;
-pub const adaptiveBlockEnv = @import("qwen27_slot_rules.zig").adaptiveBlockEnv;
 
 /// A prompt pass under way in `slot`: where its next chunk starts, where its restore ended, and its encoded images.
 pub const Fill = struct { slot: u32, at: usize, from: usize, images: ?q.image_rows.Images, checkpoint: u32 = 0, rewind: u32 = 0 }; // rewind: slot 0's point
@@ -36,6 +35,7 @@ pub fn opening(b: *Metal, s: *lanes.Stream, slot: u32) !Fill {
     if (slot == 0 and s.yield_check != null and s.max_new == 0 and
         b.standing.warmYields(standing.keepsEnd(s), standing.resumable(b, s, 0), standing.resumable(b, s, kept_at))) return error.Yielded;
     if (b.vision != null and s.images.len > 0 and b.image_fill != null and b.image_fill != s) return error.LaneMemory;
+    if (b.link) |l| try l.begin(slot); // before the first chunk: rank 1 opens where rank 0 does (glm_dsa order)
     try recover(b, s);
     b.runner.rope[slot] = try images.layout(b.vision, s);
     const d = b.drafter(slot);
@@ -72,9 +72,9 @@ pub fn closing(b: *Metal, s: *const lanes.Stream) void {
     if (b.image_fill == s) b.image_fill = null;
 }
 
-/// With TF_Q27_PROFILE on, the target's passes since `before` count whole toward `s`'s reply (`gpu_seconds`).
+/// The target's passes since `before` count whole toward `s`'s reply (`gpu_seconds`).
 pub fn charge(b: *const Metal, s: *lanes.Stream, before: f64) void {
-    if (b.runner.trace != null) s.chargeGpu(b.runner.gpu_seconds - before);
+    s.chargeGpu(b.runner.gpu_seconds - before);
 }
 
 /// The pass's next chunk, its drafter's absorb before its marks; true once the prompt is in. `_: u32` keeps its grid.
@@ -134,6 +134,8 @@ pub fn chunk(b: *Metal, s: *lanes.Stream, f: *Fill, _: u32) !bool {
     const part = ids[at..end];
     const last = end == ids.len;
     const before = b.runner.gpu_seconds;
+    if (b.link) |l| try l.chunk(slot, part, last, decoded); // rank 0 sends before running it here (glm_dsa order): the send carries the pass's boundary.
+    errdefer if (b.link) |l| l.abandon(slot) catch {}; // a pass that fails after the send names the round abandoned; the next begin restores both halves
     if (d) |x| {
         if (decoded) try x.decodeChunk(part, last) else try x.promptChunk(part, last);
     } else {
@@ -185,6 +187,7 @@ fn promiseRows(b: *const Metal, s: *const lanes.Stream) u32 {
 /// One chunk of `s`'s prompt pass a call (the lane host's prefill_step), the others' rounds kept first.
 pub fn prefillStep(ptr: *anyopaque, s: *lanes.Stream, _: u32) anyerror!bool {
     const b: *Metal = @ptrCast(@alignCast(ptr));
+    try @import("qwen27_pair.zig").refuseRequest(b.link, s); // the chunked prefill bypasses prefillFn: the same guards
     b.settle() catch {};
     b.dropRound();
     promoteDue(b);
@@ -435,6 +438,7 @@ const Copies = struct {
 
 /// A lone greedy stream on the DFlash2 serial loop in slot 0 until it ends (false) or the lane core adopts it (true).
 pub fn lone(b: *Metal, s: *lanes.Stream, hooks: @import("engine_api").LoneHooks) !bool {
+    try @import("qwen27_pair.zig").refuseFollower(b.link); // the serial draft loop bypasses prefillFn's refusals
     const d = b.draft orelse return error.DraftNotAttached;
     if (s.sampling != null) return error.GreedyDraftsOnly;
     if (b.owners[0] != null) return error.StreamBusy;

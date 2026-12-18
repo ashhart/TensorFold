@@ -111,6 +111,23 @@ test "videos_generations_test. a queued job cancels before submit_video, a runni
     try t.expectEqual(@as(usize, 0), srv.video_jobs.stats(srv.io).bytes);
 }
 
+test "videos_generations_test. repeated complete-then-DELETE cycles leave no charged bytes when the reply returns" {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var stub: h.Stub = .{};
+    const srv = try h.start(&stub, h.defaults());
+    defer srv.deinit();
+    for (0..64) |_| {
+        const id = try h.idOf(try h.ask(srv, null, h.create_route, h.body, a), a);
+        try h.waitFor(srv, null, id, "completed", 4, a);
+        try t.expectEqual(@as(u16, 204), (try h.ask(srv, null, try h.routeLine(a, "DELETE", id, ""), "", a)).code());
+        const stats = srv.video_jobs.stats(srv.io);
+        try t.expectEqual(@as(usize, 0), stats.bytes);
+        try t.expectEqual(@as(usize, 0), stats.retained);
+    }
+}
+
 test "videos_generations_test. cancelling a running clip discards its partial bytes and is idempotent" {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();

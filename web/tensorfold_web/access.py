@@ -18,7 +18,7 @@ LINK_SECONDS = 300
 
 
 def token_path() -> Path:
-    """Where `tensorfold-web service install` keeps the token (and where a TensorFold Web started by hand can keep it)."""
+    """Token location for `tensorfold-web service install` or a manually started server."""
 
     return settings_mod.config_dir() / "web-token"
 
@@ -41,12 +41,14 @@ class Links:
     def spend(self, code: str) -> bool:
         """The code is good once, before its time is up."""
 
+        if not isinstance(code, str) or not code.isascii():
+            return False
         with self._lock:
             now = time.time()
             for known, until in list(self._codes.items()):
                 if until <= now:
                     del self._codes[known]
-                elif code.isascii() and hmac.compare_digest(known, code):
+                elif hmac.compare_digest(known, code):
                     del self._codes[known]
                     return True
         return False
@@ -83,7 +85,10 @@ def main(argv: list[str]) -> int:
         print(f"No token file at {path}. A TensorFold Web started without --token needs none and answers this machine only; "
               "`tensorfold-web service install` makes one, or start it with --token-file.")
         return 1
-    token = path.read_text().strip()
+    try:
+        token = path.read_text().strip()
+    except (OSError, UnicodeError) as exc:
+        p.error(f"cannot read token file: {exc}")
     if args.copy:
         if _copy(token):
             print(f"The token from {path} is on the clipboard.")

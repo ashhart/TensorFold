@@ -220,3 +220,13 @@ test "Day-0 reads MLX codes, scales and biases and expert banks at the config's 
     };
     for (refused) |r| try t.expect(try admit.tensor(a, c, r[0], r[1], r[2]) != null);
 }
+
+test "Day-0 refuses an encoder-decoder speech checkpoint (Cohere ASR v2) by its encoder_config" {
+    // cohere-transcribe-2.0's top level as released: Day-0 runs decoder-only text models, not a Conformer encoder
+    try expectRefused(
+        \\{"architectures": ["CohereAsrV2ForConditionalGeneration"], "model_type": "cohere_asr_v2", "dtype": "bfloat16",
+        \\ "encoder_config": {"model_type": "cohere_asr_v2_encoder", "hidden_size": 1280, "num_hidden_layers": 48},
+        \\ "decoder_config": {"model_type": "cohere_asr_v2_decoder", "vocab_size": 16384, "hidden_size": 1024},
+        \\ "vocab_size": 16384, "tie_word_embeddings": true, "is_encoder_decoder": true, "decoder_start_token_id": 13764}
+    , "\"encoder_config\"");
+}

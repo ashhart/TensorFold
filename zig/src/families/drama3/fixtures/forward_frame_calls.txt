@@ -1,0 +1,670 @@
+headLinear s0 w.cand_head hlast 2048 4097 cand_logits
+argmax s0 cand_logits 4097 w.cand_ids frame 1000 4096
+towerMix s0 frame 11 1 cur_input true T0.table w.cb_emb hlast T0.enorm T0.hnorm mix 2048 1000 5095 4096 0.000001 1
+linear s0 T0.eh mix 4096 4096 2048 mixed 2048 1
+rmsnorm s0 mixed 2048 T0.attn_norm t_xn 2048 1 2048 0.000001 true
+linear s0 T0.qkv t_xn 2048 2048 9216 t_proj 9216 1
+attention s0 t_proj t_q t_y pos 1 0 lay(0,256,8192,8704,4096,256) T0.q_norm T0.k_norm kv_tw.0.k kv_tw.0.v true
+linear s0 T0.wo t_y 4096 4096 2048 t_tmp 2048 1
+addRmsnorm s0 mixed t_tmp 2048 T0.ffn_norm t_xn 1 2048 0.000001
+linear s0 T0.w13 t_xn 2048 2048 12288 t_proj 12288 1
+swiglu s0 t_proj 12288 0 6144 6144 act 1
+linear s0 T0.w2 act 6144 6144 2048 t_tmp 2048 1
+addRmsnorm s0 mixed t_tmp 2048 T0.final_norm th.0 1 2048 0.000001
+towerMix s0 frame 11 1 cur_input false T1.table w.cb_emb th.0 T1.enorm T1.hnorm mix 2048 1000 5095 4096 0.000001 1
+linear s0 T1.eh mix 4096 4096 2048 mixed 2048 1
+rmsnorm s0 mixed 2048 T1.attn_norm t_xn 2048 1 2048 0.000001 true
+linear s0 T1.qkv t_xn 2048 2048 9216 t_proj 9216 1
+attention s0 t_proj t_q t_y pos 1 0 lay(0,256,8192,8704,4096,256) T1.q_norm T1.k_norm kv_tw.1.k kv_tw.1.v true
+linear s0 T1.wo t_y 4096 4096 2048 t_tmp 2048 1
+addRmsnorm s0 mixed t_tmp 2048 T1.ffn_norm t_xn 1 2048 0.000001
+linear s0 T1.w13 t_xn 2048 2048 12288 t_proj 12288 1
+swiglu s0 t_proj 12288 0 6144 6144 act 1
+linear s0 T1.w2 act 6144 6144 2048 t_tmp 2048 1
+addRmsnorm s0 mixed t_tmp 2048 T1.final_norm th.1 1 2048 0.000001
+towerMix s0 frame 11 1 cur_input false T2.table w.cb_emb th.1 T2.enorm T2.hnorm mix 2048 1000 5095 4096 0.000001 1
+linear s0 T2.eh mix 4096 4096 2048 mixed 2048 1
+rmsnorm s0 mixed 2048 T2.attn_norm t_xn 2048 1 2048 0.000001 true
+linear s0 T2.qkv t_xn 2048 2048 9216 t_proj 9216 1
+attention s0 t_proj t_q t_y pos 1 0 lay(0,256,8192,8704,4096,256) T2.q_norm T2.k_norm kv_tw.2.k kv_tw.2.v true
+linear s0 T2.wo t_y 4096 4096 2048 t_tmp 2048 1
+addRmsnorm s0 mixed t_tmp 2048 T2.ffn_norm t_xn 1 2048 0.000001
+linear s0 T2.w13 t_xn 2048 2048 12288 t_proj 12288 1
+swiglu s0 t_proj 12288 0 6144 6144 act 1
+linear s0 T2.w2 act 6144 6144 2048 t_tmp 2048 1
+addRmsnorm s0 mixed t_tmp 2048 T2.final_norm th.0 1 2048 0.000001
+towerMix s0 frame 11 1 cur_input false T3.table w.cb_emb th.0 T3.enorm T3.hnorm mix 2048 1000 5095 4096 0.000001 1
+linear s0 T3.eh mix 4096 4096 2048 mixed 2048 1
+rmsnorm s0 mixed 2048 T3.attn_norm t_xn 2048 1 2048 0.000001 true
+linear s0 T3.qkv t_xn 2048 2048 9216 t_proj 9216 1
+attention s0 t_proj t_q t_y pos 1 0 lay(0,256,8192,8704,4096,256) T3.q_norm T3.k_norm kv_tw.3.k kv_tw.3.v true
+linear s0 T3.wo t_y 4096 4096 2048 t_tmp 2048 1
+addRmsnorm s0 mixed t_tmp 2048 T3.ffn_norm t_xn 1 2048 0.000001
+linear s0 T3.w13 t_xn 2048 2048 12288 t_proj 12288 1
+swiglu s0 t_proj 12288 0 6144 6144 act 1
+linear s0 T3.w2 act 6144 6144 2048 t_tmp 2048 1
+addRmsnorm s0 mixed t_tmp 2048 T3.final_norm th.1 1 2048 0.000001
+towerMix s0 frame 11 1 cur_input false T4.table w.cb_emb th.1 T4.enorm T4.hnorm mix 2048 1000 5095 4096 0.000001 1
+linear s0 T4.eh mix 4096 4096 2048 mixed 2048 1
+rmsnorm s0 mixed 2048 T4.attn_norm t_xn 2048 1 2048 0.000001 true
+linear s0 T4.qkv t_xn 2048 2048 9216 t_proj 9216 1
+attention s0 t_proj t_q t_y pos 1 0 lay(0,256,8192,8704,4096,256) T4.q_norm T4.k_norm kv_tw.4.k kv_tw.4.v true
+linear s0 T4.wo t_y 4096 4096 2048 t_tmp 2048 1
+addRmsnorm s0 mixed t_tmp 2048 T4.ffn_norm t_xn 1 2048 0.000001
+linear s0 T4.w13 t_xn 2048 2048 12288 t_proj 12288 1
+swiglu s0 t_proj 12288 0 6144 6144 act 1
+linear s0 T4.w2 act 6144 6144 2048 t_tmp 2048 1
+addRmsnorm s0 mixed t_tmp 2048 T4.final_norm th.0 1 2048 0.000001
+headLinear s0 w.head.0 th.0 2048 4096 code_logits
+argmax s0 code_logits 4096 0 frame+8 0 0
+nextInput s0 frame bb_input pos pos_bb
+forkTowerTail s0 s0 true
+towerMix s1 frame 11 2 cur_input false T5.table w.cb_emb th.0 T5.enorm T5.hnorm mix 2048 1000 5095 4096 0.000001 1
+linear s1 T5.eh mix 4096 4096 2048 mixed 2048 1
+rmsnorm s1 mixed 2048 T5.attn_norm t_xn 2048 1 2048 0.000001 true
+linear s1 T5.qkv t_xn 2048 2048 9216 t_proj 9216 1
+attention s1 t_proj t_q t_y pos 1 0 lay(0,256,8192,8704,4096,256) T5.q_norm T5.k_norm kv_tw.5.k kv_tw.5.v true
+linear s1 T5.wo t_y 4096 4096 2048 t_tmp 2048 1
+addRmsnorm s1 mixed t_tmp 2048 T5.ffn_norm t_xn 1 2048 0.000001
+linear s1 T5.w13 t_xn 2048 2048 12288 t_proj 12288 1
+swiglu s1 t_proj 12288 0 6144 6144 act 1
+linear s1 T5.w2 act 6144 6144 2048 t_tmp 2048 1
+addRmsnorm s1 mixed t_tmp 2048 T5.final_norm th.1 1 2048 0.000001
+headLinear s1 w.head.1 th.1 2048 4096 code_logits
+argmax s1 code_logits 4096 0 frame+12 0 0
+towerMix s1 frame 11 3 cur_input false T6.table w.cb_emb th.1 T6.enorm T6.hnorm mix 2048 1000 5095 4096 0.000001 1
+linear s1 T6.eh mix 4096 4096 2048 mixed 2048 1
+rmsnorm s1 mixed 2048 T6.attn_norm t_xn 2048 1 2048 0.000001 true
+linear s1 T6.qkv t_xn 2048 2048 9216 t_proj 9216 1
+attention s1 t_proj t_q t_y pos 1 0 lay(0,256,8192,8704,4096,256) T6.q_norm T6.k_norm kv_tw.6.k kv_tw.6.v true
+linear s1 T6.wo t_y 4096 4096 2048 t_tmp 2048 1
+addRmsnorm s1 mixed t_tmp 2048 T6.ffn_norm t_xn 1 2048 0.000001
+linear s1 T6.w13 t_xn 2048 2048 12288 t_proj 12288 1
+swiglu s1 t_proj 12288 0 6144 6144 act 1
+linear s1 T6.w2 act 6144 6144 2048 t_tmp 2048 1
+addRmsnorm s1 mixed t_tmp 2048 T6.final_norm th.0 1 2048 0.000001
+headLinear s1 w.head.2 th.0 2048 4096 code_logits
+argmax s1 code_logits 4096 0 frame+16 0 0
+towerMix s1 frame 11 4 cur_input false T7.table w.cb_emb th.0 T7.enorm T7.hnorm mix 2048 1000 5095 4096 0.000001 1
+linear s1 T7.eh mix 4096 4096 2048 mixed 2048 1
+rmsnorm s1 mixed 2048 T7.attn_norm t_xn 2048 1 2048 0.000001 true
+linear s1 T7.qkv t_xn 2048 2048 9216 t_proj 9216 1
+attention s1 t_proj t_q t_y pos 1 0 lay(0,256,8192,8704,4096,256) T7.q_norm T7.k_norm kv_tw.7.k kv_tw.7.v true
+linear s1 T7.wo t_y 4096 4096 2048 t_tmp 2048 1
+addRmsnorm s1 mixed t_tmp 2048 T7.ffn_norm t_xn 1 2048 0.000001
+linear s1 T7.w13 t_xn 2048 2048 12288 t_proj 12288 1
+swiglu s1 t_proj 12288 0 6144 6144 act 1
+linear s1 T7.w2 act 6144 6144 2048 t_tmp 2048 1
+addRmsnorm s1 mixed t_tmp 2048 T7.final_norm th.1 1 2048 0.000001
+headLinear s1 w.head.3 th.1 2048 4096 code_logits
+argmax s1 code_logits 4096 0 frame+20 0 0
+towerMix s1 frame 11 5 cur_input false T8.table w.cb_emb th.1 T8.enorm T8.hnorm mix 2048 1000 5095 4096 0.000001 1
+linear s1 T8.eh mix 4096 4096 2048 mixed 2048 1
+rmsnorm s1 mixed 2048 T8.attn_norm t_xn 2048 1 2048 0.000001 true
+linear s1 T8.qkv t_xn 2048 2048 9216 t_proj 9216 1
+attention s1 t_proj t_q t_y pos 1 0 lay(0,256,8192,8704,4096,256) T8.q_norm T8.k_norm kv_tw.8.k kv_tw.8.v true
+linear s1 T8.wo t_y 4096 4096 2048 t_tmp 2048 1
+addRmsnorm s1 mixed t_tmp 2048 T8.ffn_norm t_xn 1 2048 0.000001
+linear s1 T8.w13 t_xn 2048 2048 12288 t_proj 12288 1
+swiglu s1 t_proj 12288 0 6144 6144 act 1
+linear s1 T8.w2 act 6144 6144 2048 t_tmp 2048 1
+addRmsnorm s1 mixed t_tmp 2048 T8.final_norm th.0 1 2048 0.000001
+headLinear s1 w.head.4 th.0 2048 4096 code_logits
+argmax s1 code_logits 4096 0 frame+24 0 0
+towerMix s1 frame 11 6 cur_input false T9.table w.cb_emb th.0 T9.enorm T9.hnorm mix 2048 1000 5095 4096 0.000001 1
+linear s1 T9.eh mix 4096 4096 2048 mixed 2048 1
+rmsnorm s1 mixed 2048 T9.attn_norm t_xn 2048 1 2048 0.000001 true
+linear s1 T9.qkv t_xn 2048 2048 9216 t_proj 9216 1
+attention s1 t_proj t_q t_y pos 1 0 lay(0,256,8192,8704,4096,256) T9.q_norm T9.k_norm kv_tw.9.k kv_tw.9.v true
+linear s1 T9.wo t_y 4096 4096 2048 t_tmp 2048 1
+addRmsnorm s1 mixed t_tmp 2048 T9.ffn_norm t_xn 1 2048 0.000001
+linear s1 T9.w13 t_xn 2048 2048 12288 t_proj 12288 1
+swiglu s1 t_proj 12288 0 6144 6144 act 1
+linear s1 T9.w2 act 6144 6144 2048 t_tmp 2048 1
+addRmsnorm s1 mixed t_tmp 2048 T9.final_norm th.1 1 2048 0.000001
+headLinear s1 w.head.5 th.1 2048 4096 code_logits
+argmax s1 code_logits 4096 0 frame+28 0 0
+towerMix s1 frame 11 7 cur_input false T10.table w.cb_emb th.1 T10.enorm T10.hnorm mix 2048 1000 5095 4096 0.000001 1
+linear s1 T10.eh mix 4096 4096 2048 mixed 2048 1
+rmsnorm s1 mixed 2048 T10.attn_norm t_xn 2048 1 2048 0.000001 true
+linear s1 T10.qkv t_xn 2048 2048 9216 t_proj 9216 1
+attention s1 t_proj t_q t_y pos 1 0 lay(0,256,8192,8704,4096,256) T10.q_norm T10.k_norm kv_tw.10.k kv_tw.10.v true
+linear s1 T10.wo t_y 4096 4096 2048 t_tmp 2048 1
+addRmsnorm s1 mixed t_tmp 2048 T10.ffn_norm t_xn 1 2048 0.000001
+linear s1 T10.w13 t_xn 2048 2048 12288 t_proj 12288 1
+swiglu s1 t_proj 12288 0 6144 6144 act 1
+linear s1 T10.w2 act 6144 6144 2048 t_tmp 2048 1
+addRmsnorm s1 mixed t_tmp 2048 T10.final_norm th.0 1 2048 0.000001
+headLinear s1 w.head.6 th.0 2048 4096 code_logits
+argmax s1 code_logits 4096 0 frame+32 0 0
+towerMix s1 frame 11 8 cur_input false T11.table w.cb_emb th.0 T11.enorm T11.hnorm mix 2048 1000 5095 4096 0.000001 1
+linear s1 T11.eh mix 4096 4096 2048 mixed 2048 1
+rmsnorm s1 mixed 2048 T11.attn_norm t_xn 2048 1 2048 0.000001 true
+linear s1 T11.qkv t_xn 2048 2048 9216 t_proj 9216 1
+attention s1 t_proj t_q t_y pos 1 0 lay(0,256,8192,8704,4096,256) T11.q_norm T11.k_norm kv_tw.11.k kv_tw.11.v true
+linear s1 T11.wo t_y 4096 4096 2048 t_tmp 2048 1
+addRmsnorm s1 mixed t_tmp 2048 T11.ffn_norm t_xn 1 2048 0.000001
+linear s1 T11.w13 t_xn 2048 2048 12288 t_proj 12288 1
+swiglu s1 t_proj 12288 0 6144 6144 act 1
+linear s1 T11.w2 act 6144 6144 2048 t_tmp 2048 1
+addRmsnorm s1 mixed t_tmp 2048 T11.final_norm th.1 1 2048 0.000001
+headLinear s1 w.head.7 th.1 2048 4096 code_logits
+argmax s1 code_logits 4096 0 frame+36 0 0
+towerMix s1 frame 11 9 cur_input false T12.table w.cb_emb th.1 T12.enorm T12.hnorm mix 2048 1000 5095 4096 0.000001 1
+linear s1 T12.eh mix 4096 4096 2048 mixed 2048 1
+rmsnorm s1 mixed 2048 T12.attn_norm t_xn 2048 1 2048 0.000001 true
+linear s1 T12.qkv t_xn 2048 2048 9216 t_proj 9216 1
+attention s1 t_proj t_q t_y pos 1 0 lay(0,256,8192,8704,4096,256) T12.q_norm T12.k_norm kv_tw.12.k kv_tw.12.v true
+linear s1 T12.wo t_y 4096 4096 2048 t_tmp 2048 1
+addRmsnorm s1 mixed t_tmp 2048 T12.ffn_norm t_xn 1 2048 0.000001
+linear s1 T12.w13 t_xn 2048 2048 12288 t_proj 12288 1
+swiglu s1 t_proj 12288 0 6144 6144 act 1
+linear s1 T12.w2 act 6144 6144 2048 t_tmp 2048 1
+addRmsnorm s1 mixed t_tmp 2048 T12.final_norm th.0 1 2048 0.000001
+headLinear s1 w.head.8 th.0 2048 4096 code_logits
+argmax s1 code_logits 4096 0 frame+40 0 0
+recordTowerTailDone s1 true
+embedBackbone s0 bb_input w.embed w.cb_emb x 1 2048 1000 5095 4096
+rmsnorm s0 x 2048 L0.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L0.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L0.gdn.conv conv.0 conv_out 8192
+gdn s0 conv_out proj 12352 1 L0.gdn.a_log L0.gdn.dt_bias gstate.0 o32
+gatedNorm s0 o32 proj 12352 L0.gdn.norm y 1 0.000001
+linear s0 L0.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L0.post_norm xn 1 2048 0.000001
+linear s0 L0.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 0 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L0.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 0 1
+moeCombine s0 0 1
+rmsnorm s0 x 2048 L1.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L1.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L1.gdn.conv conv.1 conv_out 8192
+gdn s0 conv_out proj 12352 1 L1.gdn.a_log L1.gdn.dt_bias gstate.1 o32
+gatedNorm s0 o32 proj 12352 L1.gdn.norm y 1 0.000001
+linear s0 L1.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L1.post_norm xn 1 2048 0.000001
+linear s0 L1.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 1 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L1.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 1 1
+moeCombine s0 1 1
+rmsnorm s0 x 2048 L2.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L2.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L2.gdn.conv conv.2 conv_out 8192
+gdn s0 conv_out proj 12352 1 L2.gdn.a_log L2.gdn.dt_bias gstate.2 o32
+gatedNorm s0 o32 proj 12352 L2.gdn.norm y 1 0.000001
+linear s0 L2.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L2.post_norm xn 1 2048 0.000001
+linear s0 L2.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 2 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L2.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 2 1
+moeCombine s0 2 1
+rmsnorm s0 x 2048 L3.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L3.attn.qkv xn 2048 2048 9216 proj 9216 1
+attention s0 proj q y pos_bb 1 0 lay(0,512,8192,8704,256,512) L3.attn.q_norm L3.attn.k_norm kv_bb.3.k kv_bb.3.v false
+linear s0 L3.attn.o y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L3.post_norm xn 1 2048 0.000001
+linear s0 L3.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 3 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L3.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 3 1
+moeCombine s0 3 1
+rmsnorm s0 x 2048 L4.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L4.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L4.gdn.conv conv.4 conv_out 8192
+gdn s0 conv_out proj 12352 1 L4.gdn.a_log L4.gdn.dt_bias gstate.4 o32
+gatedNorm s0 o32 proj 12352 L4.gdn.norm y 1 0.000001
+linear s0 L4.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L4.post_norm xn 1 2048 0.000001
+linear s0 L4.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 4 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L4.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 4 1
+moeCombine s0 4 1
+rmsnorm s0 x 2048 L5.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L5.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L5.gdn.conv conv.5 conv_out 8192
+gdn s0 conv_out proj 12352 1 L5.gdn.a_log L5.gdn.dt_bias gstate.5 o32
+gatedNorm s0 o32 proj 12352 L5.gdn.norm y 1 0.000001
+linear s0 L5.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L5.post_norm xn 1 2048 0.000001
+linear s0 L5.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 5 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L5.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 5 1
+moeCombine s0 5 1
+rmsnorm s0 x 2048 L6.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L6.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L6.gdn.conv conv.6 conv_out 8192
+gdn s0 conv_out proj 12352 1 L6.gdn.a_log L6.gdn.dt_bias gstate.6 o32
+gatedNorm s0 o32 proj 12352 L6.gdn.norm y 1 0.000001
+linear s0 L6.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L6.post_norm xn 1 2048 0.000001
+linear s0 L6.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 6 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L6.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 6 1
+moeCombine s0 6 1
+rmsnorm s0 x 2048 L7.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L7.attn.qkv xn 2048 2048 9216 proj 9216 1
+attention s0 proj q y pos_bb 1 0 lay(0,512,8192,8704,256,512) L7.attn.q_norm L7.attn.k_norm kv_bb.7.k kv_bb.7.v false
+linear s0 L7.attn.o y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L7.post_norm xn 1 2048 0.000001
+linear s0 L7.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 7 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L7.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 7 1
+moeCombine s0 7 1
+rmsnorm s0 x 2048 L8.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L8.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L8.gdn.conv conv.8 conv_out 8192
+gdn s0 conv_out proj 12352 1 L8.gdn.a_log L8.gdn.dt_bias gstate.8 o32
+gatedNorm s0 o32 proj 12352 L8.gdn.norm y 1 0.000001
+linear s0 L8.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L8.post_norm xn 1 2048 0.000001
+linear s0 L8.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 8 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L8.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 8 1
+moeCombine s0 8 1
+rmsnorm s0 x 2048 L9.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L9.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L9.gdn.conv conv.9 conv_out 8192
+gdn s0 conv_out proj 12352 1 L9.gdn.a_log L9.gdn.dt_bias gstate.9 o32
+gatedNorm s0 o32 proj 12352 L9.gdn.norm y 1 0.000001
+linear s0 L9.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L9.post_norm xn 1 2048 0.000001
+linear s0 L9.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 9 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L9.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 9 1
+moeCombine s0 9 1
+rmsnorm s0 x 2048 L10.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L10.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L10.gdn.conv conv.10 conv_out 8192
+gdn s0 conv_out proj 12352 1 L10.gdn.a_log L10.gdn.dt_bias gstate.10 o32
+gatedNorm s0 o32 proj 12352 L10.gdn.norm y 1 0.000001
+linear s0 L10.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L10.post_norm xn 1 2048 0.000001
+linear s0 L10.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 10 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L10.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 10 1
+moeCombine s0 10 1
+rmsnorm s0 x 2048 L11.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L11.attn.qkv xn 2048 2048 9216 proj 9216 1
+attention s0 proj q y pos_bb 1 0 lay(0,512,8192,8704,256,512) L11.attn.q_norm L11.attn.k_norm kv_bb.11.k kv_bb.11.v false
+linear s0 L11.attn.o y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L11.post_norm xn 1 2048 0.000001
+linear s0 L11.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 11 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L11.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 11 1
+moeCombine s0 11 1
+rmsnorm s0 x 2048 L12.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L12.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L12.gdn.conv conv.12 conv_out 8192
+gdn s0 conv_out proj 12352 1 L12.gdn.a_log L12.gdn.dt_bias gstate.12 o32
+gatedNorm s0 o32 proj 12352 L12.gdn.norm y 1 0.000001
+linear s0 L12.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L12.post_norm xn 1 2048 0.000001
+linear s0 L12.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 12 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L12.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 12 1
+moeCombine s0 12 1
+rmsnorm s0 x 2048 L13.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L13.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L13.gdn.conv conv.13 conv_out 8192
+gdn s0 conv_out proj 12352 1 L13.gdn.a_log L13.gdn.dt_bias gstate.13 o32
+gatedNorm s0 o32 proj 12352 L13.gdn.norm y 1 0.000001
+linear s0 L13.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L13.post_norm xn 1 2048 0.000001
+linear s0 L13.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 13 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L13.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 13 1
+moeCombine s0 13 1
+rmsnorm s0 x 2048 L14.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L14.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L14.gdn.conv conv.14 conv_out 8192
+gdn s0 conv_out proj 12352 1 L14.gdn.a_log L14.gdn.dt_bias gstate.14 o32
+gatedNorm s0 o32 proj 12352 L14.gdn.norm y 1 0.000001
+linear s0 L14.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L14.post_norm xn 1 2048 0.000001
+linear s0 L14.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 14 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L14.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 14 1
+moeCombine s0 14 1
+rmsnorm s0 x 2048 L15.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L15.attn.qkv xn 2048 2048 9216 proj 9216 1
+attention s0 proj q y pos_bb 1 0 lay(0,512,8192,8704,256,512) L15.attn.q_norm L15.attn.k_norm kv_bb.15.k kv_bb.15.v false
+linear s0 L15.attn.o y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L15.post_norm xn 1 2048 0.000001
+linear s0 L15.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 15 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L15.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 15 1
+moeCombine s0 15 1
+rmsnorm s0 x 2048 L16.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L16.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L16.gdn.conv conv.16 conv_out 8192
+gdn s0 conv_out proj 12352 1 L16.gdn.a_log L16.gdn.dt_bias gstate.16 o32
+gatedNorm s0 o32 proj 12352 L16.gdn.norm y 1 0.000001
+linear s0 L16.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L16.post_norm xn 1 2048 0.000001
+linear s0 L16.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 16 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L16.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 16 1
+moeCombine s0 16 1
+rmsnorm s0 x 2048 L17.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L17.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L17.gdn.conv conv.17 conv_out 8192
+gdn s0 conv_out proj 12352 1 L17.gdn.a_log L17.gdn.dt_bias gstate.17 o32
+gatedNorm s0 o32 proj 12352 L17.gdn.norm y 1 0.000001
+linear s0 L17.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L17.post_norm xn 1 2048 0.000001
+linear s0 L17.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 17 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L17.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 17 1
+moeCombine s0 17 1
+rmsnorm s0 x 2048 L18.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L18.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L18.gdn.conv conv.18 conv_out 8192
+gdn s0 conv_out proj 12352 1 L18.gdn.a_log L18.gdn.dt_bias gstate.18 o32
+gatedNorm s0 o32 proj 12352 L18.gdn.norm y 1 0.000001
+linear s0 L18.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L18.post_norm xn 1 2048 0.000001
+linear s0 L18.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 18 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L18.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 18 1
+moeCombine s0 18 1
+rmsnorm s0 x 2048 L19.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L19.attn.qkv xn 2048 2048 9216 proj 9216 1
+attention s0 proj q y pos_bb 1 0 lay(0,512,8192,8704,256,512) L19.attn.q_norm L19.attn.k_norm kv_bb.19.k kv_bb.19.v false
+linear s0 L19.attn.o y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L19.post_norm xn 1 2048 0.000001
+linear s0 L19.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 19 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L19.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 19 1
+moeCombine s0 19 1
+rmsnorm s0 x 2048 L20.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L20.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L20.gdn.conv conv.20 conv_out 8192
+gdn s0 conv_out proj 12352 1 L20.gdn.a_log L20.gdn.dt_bias gstate.20 o32
+gatedNorm s0 o32 proj 12352 L20.gdn.norm y 1 0.000001
+linear s0 L20.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L20.post_norm xn 1 2048 0.000001
+linear s0 L20.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 20 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L20.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 20 1
+moeCombine s0 20 1
+rmsnorm s0 x 2048 L21.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L21.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L21.gdn.conv conv.21 conv_out 8192
+gdn s0 conv_out proj 12352 1 L21.gdn.a_log L21.gdn.dt_bias gstate.21 o32
+gatedNorm s0 o32 proj 12352 L21.gdn.norm y 1 0.000001
+linear s0 L21.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L21.post_norm xn 1 2048 0.000001
+linear s0 L21.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 21 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L21.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 21 1
+moeCombine s0 21 1
+rmsnorm s0 x 2048 L22.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L22.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L22.gdn.conv conv.22 conv_out 8192
+gdn s0 conv_out proj 12352 1 L22.gdn.a_log L22.gdn.dt_bias gstate.22 o32
+gatedNorm s0 o32 proj 12352 L22.gdn.norm y 1 0.000001
+linear s0 L22.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L22.post_norm xn 1 2048 0.000001
+linear s0 L22.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 22 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L22.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 22 1
+moeCombine s0 22 1
+rmsnorm s0 x 2048 L23.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L23.attn.qkv xn 2048 2048 9216 proj 9216 1
+attention s0 proj q y pos_bb 1 0 lay(0,512,8192,8704,256,512) L23.attn.q_norm L23.attn.k_norm kv_bb.23.k kv_bb.23.v false
+linear s0 L23.attn.o y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L23.post_norm xn 1 2048 0.000001
+linear s0 L23.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 23 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L23.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 23 1
+moeCombine s0 23 1
+rmsnorm s0 x 2048 L24.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L24.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L24.gdn.conv conv.24 conv_out 8192
+gdn s0 conv_out proj 12352 1 L24.gdn.a_log L24.gdn.dt_bias gstate.24 o32
+gatedNorm s0 o32 proj 12352 L24.gdn.norm y 1 0.000001
+linear s0 L24.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L24.post_norm xn 1 2048 0.000001
+linear s0 L24.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 24 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L24.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 24 1
+moeCombine s0 24 1
+rmsnorm s0 x 2048 L25.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L25.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L25.gdn.conv conv.25 conv_out 8192
+gdn s0 conv_out proj 12352 1 L25.gdn.a_log L25.gdn.dt_bias gstate.25 o32
+gatedNorm s0 o32 proj 12352 L25.gdn.norm y 1 0.000001
+linear s0 L25.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L25.post_norm xn 1 2048 0.000001
+linear s0 L25.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 25 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L25.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 25 1
+moeCombine s0 25 1
+rmsnorm s0 x 2048 L26.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L26.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L26.gdn.conv conv.26 conv_out 8192
+gdn s0 conv_out proj 12352 1 L26.gdn.a_log L26.gdn.dt_bias gstate.26 o32
+gatedNorm s0 o32 proj 12352 L26.gdn.norm y 1 0.000001
+linear s0 L26.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L26.post_norm xn 1 2048 0.000001
+linear s0 L26.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 26 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L26.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 26 1
+moeCombine s0 26 1
+rmsnorm s0 x 2048 L27.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L27.attn.qkv xn 2048 2048 9216 proj 9216 1
+attention s0 proj q y pos_bb 1 0 lay(0,512,8192,8704,256,512) L27.attn.q_norm L27.attn.k_norm kv_bb.27.k kv_bb.27.v false
+linear s0 L27.attn.o y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L27.post_norm xn 1 2048 0.000001
+linear s0 L27.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 27 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L27.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 27 1
+moeCombine s0 27 1
+rmsnorm s0 x 2048 L28.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L28.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L28.gdn.conv conv.28 conv_out 8192
+gdn s0 conv_out proj 12352 1 L28.gdn.a_log L28.gdn.dt_bias gstate.28 o32
+gatedNorm s0 o32 proj 12352 L28.gdn.norm y 1 0.000001
+linear s0 L28.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L28.post_norm xn 1 2048 0.000001
+linear s0 L28.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 28 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L28.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 28 1
+moeCombine s0 28 1
+rmsnorm s0 x 2048 L29.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L29.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L29.gdn.conv conv.29 conv_out 8192
+gdn s0 conv_out proj 12352 1 L29.gdn.a_log L29.gdn.dt_bias gstate.29 o32
+gatedNorm s0 o32 proj 12352 L29.gdn.norm y 1 0.000001
+linear s0 L29.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L29.post_norm xn 1 2048 0.000001
+linear s0 L29.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 29 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L29.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 29 1
+moeCombine s0 29 1
+rmsnorm s0 x 2048 L30.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L30.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L30.gdn.conv conv.30 conv_out 8192
+gdn s0 conv_out proj 12352 1 L30.gdn.a_log L30.gdn.dt_bias gstate.30 o32
+gatedNorm s0 o32 proj 12352 L30.gdn.norm y 1 0.000001
+linear s0 L30.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L30.post_norm xn 1 2048 0.000001
+linear s0 L30.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 30 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L30.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 30 1
+moeCombine s0 30 1
+rmsnorm s0 x 2048 L31.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L31.attn.qkv xn 2048 2048 9216 proj 9216 1
+attention s0 proj q y pos_bb 1 0 lay(0,512,8192,8704,256,512) L31.attn.q_norm L31.attn.k_norm kv_bb.31.k kv_bb.31.v false
+linear s0 L31.attn.o y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L31.post_norm xn 1 2048 0.000001
+linear s0 L31.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 31 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L31.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 31 1
+moeCombine s0 31 1
+rmsnorm s0 x 2048 L32.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L32.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L32.gdn.conv conv.32 conv_out 8192
+gdn s0 conv_out proj 12352 1 L32.gdn.a_log L32.gdn.dt_bias gstate.32 o32
+gatedNorm s0 o32 proj 12352 L32.gdn.norm y 1 0.000001
+linear s0 L32.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L32.post_norm xn 1 2048 0.000001
+linear s0 L32.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 32 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L32.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 32 1
+moeCombine s0 32 1
+rmsnorm s0 x 2048 L33.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L33.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L33.gdn.conv conv.33 conv_out 8192
+gdn s0 conv_out proj 12352 1 L33.gdn.a_log L33.gdn.dt_bias gstate.33 o32
+gatedNorm s0 o32 proj 12352 L33.gdn.norm y 1 0.000001
+linear s0 L33.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L33.post_norm xn 1 2048 0.000001
+linear s0 L33.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 33 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L33.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 33 1
+moeCombine s0 33 1
+rmsnorm s0 x 2048 L34.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L34.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L34.gdn.conv conv.34 conv_out 8192
+gdn s0 conv_out proj 12352 1 L34.gdn.a_log L34.gdn.dt_bias gstate.34 o32
+gatedNorm s0 o32 proj 12352 L34.gdn.norm y 1 0.000001
+linear s0 L34.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L34.post_norm xn 1 2048 0.000001
+linear s0 L34.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 34 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L34.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 34 1
+moeCombine s0 34 1
+rmsnorm s0 x 2048 L35.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L35.attn.qkv xn 2048 2048 9216 proj 9216 1
+attention s0 proj q y pos_bb 1 0 lay(0,512,8192,8704,256,512) L35.attn.q_norm L35.attn.k_norm kv_bb.35.k kv_bb.35.v false
+linear s0 L35.attn.o y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L35.post_norm xn 1 2048 0.000001
+linear s0 L35.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 35 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L35.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 35 1
+moeCombine s0 35 1
+rmsnorm s0 x 2048 L36.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L36.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L36.gdn.conv conv.36 conv_out 8192
+gdn s0 conv_out proj 12352 1 L36.gdn.a_log L36.gdn.dt_bias gstate.36 o32
+gatedNorm s0 o32 proj 12352 L36.gdn.norm y 1 0.000001
+linear s0 L36.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L36.post_norm xn 1 2048 0.000001
+linear s0 L36.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 36 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L36.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 36 1
+moeCombine s0 36 1
+rmsnorm s0 x 2048 L37.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L37.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L37.gdn.conv conv.37 conv_out 8192
+gdn s0 conv_out proj 12352 1 L37.gdn.a_log L37.gdn.dt_bias gstate.37 o32
+gatedNorm s0 o32 proj 12352 L37.gdn.norm y 1 0.000001
+linear s0 L37.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L37.post_norm xn 1 2048 0.000001
+linear s0 L37.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 37 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L37.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 37 1
+moeCombine s0 37 1
+rmsnorm s0 x 2048 L38.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L38.gdn.proj xn 2048 2048 12352 proj 12352 1
+convSilu s0 proj 12352 1 L38.gdn.conv conv.38 conv_out 8192
+gdn s0 conv_out proj 12352 1 L38.gdn.a_log L38.gdn.dt_bias gstate.38 o32
+gatedNorm s0 o32 proj 12352 L38.gdn.norm y 1 0.000001
+linear s0 L38.gdn.out y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L38.post_norm xn 1 2048 0.000001
+linear s0 L38.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 38 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L38.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 38 1
+moeCombine s0 38 1
+rmsnorm s0 x 2048 L39.in_norm xn 2048 1 2048 0.000001 true
+linear s0 L39.attn.qkv xn 2048 2048 9216 proj 9216 1
+attention s0 proj q y pos_bb 1 0 lay(0,512,8192,8704,256,512) L39.attn.q_norm L39.attn.k_norm kv_bb.39.k kv_bb.39.v false
+linear s0 L39.attn.o y 4096 4096 2048 tmp 2048 1
+addRmsnorm s0 x tmp 2048 L39.post_norm xn 1 2048 0.000001
+linear s0 L39.moe_in xn 2048 2048 1288 sp 1288 1
+route s0 39 sp 1288 1024 picks rw 1
+swiglu s0 sp 1288 0 512 512 sact 1
+linear s0 L39.shared_down sact 512 512 2048 shout 2048 1
+routedExperts s0 39 1
+moeCombine s0 39 1
+rmsnorm s0 x 2048 w.final_norm hlast 2048 1 2048 0.000001 true
+joinTowerTail s0 true
+finishFrame s0 frame frames_out cur_input window pos step count

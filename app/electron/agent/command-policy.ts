@@ -150,6 +150,11 @@ export function decodeAnsiCEscapes(input: string): string {
       if (oct) { out += String.fromCharCode(parseInt(oct[0], 8)); i += oct[0].length; continue }
       out += '0'; continue
     }
+    // Inside $'...' zsh and bash also read `\NNN` (one to three octal digits) as a byte: `$'\162\155'` runs rm.
+    if (next >= '1' && next <= '7') {
+      const oct = input.slice(i, i + 3).match(/^[0-7]{1,3}/)
+      if (oct) { out += String.fromCharCode(parseInt(oct[0], 8) & 0xff); i += oct[0].length - 1; continue }
+    }
     if (next === 'c' && i + 1 < input.length) {
       const ctrl = input[i + 1]
       if (/[a-zA-Z]/.test(ctrl)) { out += String.fromCharCode(ctrl.toUpperCase().charCodeAt(0) & 0x1f); i++; continue }
@@ -245,6 +250,25 @@ const WRAPPER_OPTION_OPERANDS: Record<string, number> = {
   'xargs:--arg-file': 1, 'xargs:--delimiter': 1, 'xargs:--eof': 1, 'xargs:--exit': 1, 'xargs:--max-args': 1,
   'xargs:--max-lines': 1, 'xargs:--max-procs': 1, 'xargs:--replace': 1, 'xargs:--size': 1,
 }
+// GNU timeout also accepts bundled short flags (-vk 2) and unique long abbreviations (--sig KILL) before a value.
+const TIMEOUT_LONG_OPTIONS = ['foreground', 'help', 'kill-after', 'preserve-status', 'signal', 'verbose', 'version']
+const TIMEOUT_VALUE_OPTIONS = new Set(['k', 's', 'kill-after', 'signal'])
+
+function timeoutOptionOperands(option: string): number {
+  if (option.startsWith('--')) {
+    const name = option.slice(2)
+    if (!name || name.includes('=')) return 0
+    const matches = TIMEOUT_LONG_OPTIONS.filter((long) => long.startsWith(name))
+    const resolved = matches.includes(name) ? name : (matches.length === 1 ? matches[0] : '')
+    return TIMEOUT_VALUE_OPTIONS.has(resolved) ? 1 : 0
+  }
+  for (let i = 1; i < option.length; i++) {
+    if (TIMEOUT_VALUE_OPTIONS.has(option[i])) return i === option.length - 1 ? 1 : 0
+    if (!'fpv'.includes(option[i])) return 0
+  }
+  return 0
+}
+
 const RECURSIVE_WRAPPER_OPTIONS = new Set(['env:-S', 'env:--split-string', 'sh:-c', 'bash:-c', 'zsh:-c'])
 const LOCAL_ONLY_EXECUTABLES = new Set([
   'awk', 'basename', 'cat', 'cd', 'chmod', 'command', 'cp', 'cut', 'date', 'dirname', 'echo', 'env',
@@ -299,7 +323,8 @@ function normalizedCommandTokens(input: string, invocations?: CommandInvocation[
       out.push(token.text)
       continue
     }
-    if (state.wrapperOperands > 0) {
+    // A wrapper's own options come before its operand: timeout -v 5 curl still times curl, not a command named 5.
+    if (state.wrapperOperands > 0 && !(state.wrapper && token.text.startsWith('-'))) {
       state.wrapperOperands--
       out.push(token.text)
       continue
@@ -307,7 +332,9 @@ function normalizedCommandTokens(input: string, invocations?: CommandInvocation[
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token.text)) { out.push(token.text); continue }
     if (state.wrapper && token.text.startsWith('-')) {
       const lookup = `${state.wrapper}:${token.text}`
-      state.optionOperands = token.text.includes('=') ? 0 : (WRAPPER_OPTION_OPERANDS[lookup] ?? 0)
+      state.optionOperands = state.wrapper === 'timeout'
+        ? timeoutOptionOperands(token.text)
+        : (token.text.includes('=') ? 0 : (WRAPPER_OPTION_OPERANDS[lookup] ?? 0))
       if (RECURSIVE_WRAPPER_OPTIONS.has(lookup)) state.recurse = true
       out.push(token.text)
       continue
@@ -429,9 +456,17 @@ export function blockedCommandReason(command: string): string | null {
   return null
 }
 
+export function commandCredentialApprovalReason(command: string): string | null {
+  const classified = classifyCommandTokens(String(command || '').trim())
+  if (!classified) return null
+  for (const { re, reason } of APPROVAL_COMMAND_PATTERNS) {
+    if (re.test(classified)) return reason
+  }
+  return null
+}
+
 export function commandApprovalReason(command: string): string | null {
   const normalized = String(command || '').trim()
-  const classified = classifyCommandTokens(normalized)
   const networkReason = commandNetworkReason(normalized)
   if (networkReason) {
     if (networkReason === 'network fetch command') return 'network fetch commands require explicit approval'
@@ -440,12 +475,7 @@ export function commandApprovalReason(command: string): string | null {
     if (networkReason === 'shell network redirection') return 'shell network redirection requires explicit approval'
     if (networkReason === 'inline interpreter network access') return 'inline interpreter network access requires explicit approval'
   }
-  for (const candidate of [classified]) {
-    for (const { re, reason } of APPROVAL_COMMAND_PATTERNS) {
-      if (re.test(candidate)) return reason
-    }
-  }
-  return null
+  return commandCredentialApprovalReason(normalized)
 }
 
 /** Network-bearing shell syntax used by capability-scoped workers (including SSH backends). */
@@ -453,6 +483,18 @@ function unrecognizedUnsandboxedCommand(command: string): boolean {
   const invocations: CommandInvocation[] = []
   normalizedCommandTokens(command, invocations)
   return invocations.length === 0 || invocations.some(({ name }) => !LOCAL_ONLY_EXECUTABLES.has(name))
+}
+
+export function isStandalonePackageInstallCommand(command: string): boolean {
+  const normalized = String(command || '').trim()
+  if (!normalized) return false
+  if (shellPolicyTokens(normalized).some((token) => token.kind !== 'word')) return false
+  const invocations: CommandInvocation[] = []
+  normalizedCommandTokens(normalized, invocations)
+  if (invocations.length !== 1 || invocations[0].start !== 0) return false
+  const text = invocations[0].text ?? invocations[0].name
+  return /^(?:npm|pnpm|yarn|bun)\s+(?:i|install|add|dlx|exec|create)\b/i.test(text)
+    || /^(?:pip|pip3|python3?\s+-m\s+pip)\s+install\b/i.test(text)
 }
 
 export function commandNetworkReason(command: string, failClosedUnsandboxed = false): string | null {

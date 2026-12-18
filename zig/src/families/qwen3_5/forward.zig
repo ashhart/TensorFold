@@ -103,7 +103,7 @@ pub fn run(m: *Model, s: *st.Scratch, segments: []const Segment, tokens: []const
         enc.sync();
         switch (block.mixer) {
             .delta => |d| delta(enc, s, d, i, segments, record, total),
-            .attention => |a| attention(enc, s, a, i, segments, total),
+            .attention => |a| attention(enc, s, a, i, segments, total, !record and head == .last),
         }
         enc.norm(s.h, s.r, block.post_norm, s.x, total);
         enc.sync();
@@ -128,7 +128,7 @@ pub fn run(m: *Model, s: *st.Scratch, segments: []const Segment, tokens: []const
             base += seg.rows;
         }
     }
-    e.end();
+    publish(m, cb, e, s, segments, record);
     cb.commit();
     cb.wait();
     if (cb.failure()) |msg| {
@@ -141,9 +141,24 @@ pub fn run(m: *Model, s: *st.Scratch, segments: []const Segment, tokens: []const
         const logit_row = if (head == .all) base + seg.rows - 1 else 0;
         if (!(fast and gpu_picks.len > 0 and gpu_picks[i]))
             @memcpy(seg.cache.logits.contents()[0 .. c.vocab * 2], (s.logits.contents() + logit_row * c.vocab * 2)[0 .. c.vocab * 2]);
-        seg.cache.commit(s, base, seg.rows, record);
+        seg.cache.commit(base, seg.rows, record);
         base += seg.rows;
     }
+}
+
+/// Ends the pass's kernels, then copies each segment's newest states into its cache on the GPU, after them.
+fn publish(m: *Model, cb: mtl.CommandBuffer, e: mtl.ComputeEncoder, s: *st.Scratch, segments: []const Segment, record: bool) void {
+    // runPartial's tap waits on its first buffer; ANE handoffs open each encoder behind the last: covers kernels
+    e.updateFence(m.fence.id);
+    e.end();
+    const bl = cb.blit();
+    bl.waitForFence(m.fence.id);
+    var base: usize = 0;
+    for (segments) |seg| {
+        seg.cache.publish(s, bl, base, seg.rows, record);
+        base += seg.rows;
+    }
+    bl.end();
 }
 
 /// Partial forward to `layer_sem`; residuals at `layer_lex` -> `tap_lex`, at `layer_sem` -> `s.h` (bf16).
@@ -202,13 +217,13 @@ pub fn runPartial(
         if (i == layer_sem + 1) break;
         switch (block.mixer) {
             .delta => |d| delta(enc, s, d, i, &segs, false, total),
-            .attention => |a| attention(enc, s, a, i, &segs, total),
+            .attention => |a| attention(enc, s, a, i, &segs, total, false),
         }
         enc.norm(s.h, s.r, block.post_norm, s.x, total);
         enc.sync();
         try mlp(&enc, &cb, s, block, i, total);
     }
-    enc.e.end();
+    publish(m, cb, enc.e, s, &segs, false);
     cb.commit();
     cb.wait();
     if (cb.failure()) |msg| {
@@ -216,7 +231,7 @@ pub fn runPartial(
         return error.GpuFailed;
     }
     if (m.ane) |sh| try sh.drain();
-    cache.commit(s, 0, total, false);
+    cache.commit(0, total, false);
 }
 
 fn deltaProjection(enc: Encoder, s: *st.Scratch, d: wts.Delta, total: usize) void {
@@ -452,7 +467,13 @@ fn delta(enc: Encoder, s: *st.Scratch, d: wts.Delta, layer: usize, segments: []c
     enc.sync();
 }
 
-fn attention(enc: Encoder, s: *st.Scratch, a: wts.Attention, layer: usize, segments: []const Segment, total: usize) void {
+/// Paired heads serve long contiguous prompt passes only; decode, verify, extraction and short work keep attn_partial.
+pub fn pairs(prompt: bool, paged: bool, len: usize, rows: usize) bool {
+    return prompt and !paged and rows >= 8 and len + rows >= pair_context;
+}
+pub const pair_context = 2048; // attended positions from which a prompt segment counts as long
+
+fn attention(enc: Encoder, s: *st.Scratch, a: wts.Attention, layer: usize, segments: []const Segment, total: usize, prompt: bool) void {
     const e = enc.e;
     if (enc.fast) attentionProjection(enc, s, a, total) else {
         enc.projection(a.q, s.x, 0, s.qraw, 0, total);
@@ -497,7 +518,8 @@ fn attention(enc: Encoder, s: *st.Scratch, a: wts.Attention, layer: usize, segme
         enc.sync();
         const nch = (seg.cache.len + seg.rows + 127) / 128;
         const dims = [8]i32{ @intCast(seg.cache.len), @intCast(seg.rows), @intCast(seg.cache.capacity), @intCast(nch), 0, @intCast(total), @intCast(base), 0 };
-        if (seg.cache.paged != null) enc.pipe("qwen35_attn_partial_paged") else enc.pipe("attn_partial");
+        const pair = if (pairs(prompt, seg.cache.paged != null, seg.cache.len, seg.rows)) enc.m.head_pair else null;
+        if (pair) |p| e.setPipeline(p) else if (seg.cache.paged != null) enc.pipe("qwen35_attn_partial_paged") else enc.pipe("attn_partial");
         e.setBuffer(s.queries, 0, 0);
         e.setBuffer(cache.keys, part[0], 1);
         e.setBuffer(cache.values, part[1], 2);
@@ -507,7 +529,9 @@ fn attention(enc: Encoder, s: *st.Scratch, a: wts.Attention, layer: usize, segme
         e.setBuffer(s.pl, 0, 6);
         e.setBuffer(s.po, 0, 7);
         if (seg.cache.paged) |p| paging(e, p, 8);
-        enc.run(.{ 512, nch, c.kv_heads * seg.rows }, .{ 512, 1, 1 });
+        if (pair != null) {
+            enc.run(.{ 128, seg.rows, (c.query_heads / 2) * nch }, .{ 128, 1, 1 });
+        } else enc.run(.{ 512, nch, c.kv_heads * seg.rows }, .{ 512, 1, 1 });
         enc.sync();
         enc.pipe("attn_merge");
         e.setBuffer(s.pm, 0, 0);

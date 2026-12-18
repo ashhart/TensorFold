@@ -4,6 +4,7 @@ import plistlib
 import uuid
 import os
 from pathlib import Path
+import signal
 import socket
 import shutil
 import subprocess
@@ -83,6 +84,12 @@ class Limits(unittest.TestCase):
         self.assertIn("characters cut", result["text"])
         self.assertTrue(result["text"].startswith("aaa"))
         self.assertIn("[exit status 1]", result["text"])
+
+    def test_long_output_keeps_its_real_last_line(self):
+        result = sandbox(output_chars=1000).run("print('a' * 20000)\nprint('FINAL ANSWER 42')\n")
+        self.assertEqual(len(result["stdout"]), 20000 + len("\nFINAL ANSWER 42\n"))
+        self.assertTrue(result["text"].endswith("FINAL ANSWER 42"))
+        self.assertIn(f"[... {20016 - 1000} characters cut ...]", result["text"])
 
     def test_environment_holds_only_path_and_each_run_gets_a_new_directory(self):
         box = sandbox()
@@ -176,6 +183,60 @@ class Isolation(unittest.TestCase):
             finally:
                 subprocess.run(["/bin/launchctl", "remove", label], capture_output=True, timeout=10, check=False)
 
+    @unittest.skipUnless(sys.platform == "darwin", "sandbox-exec signal and preference rules require macOS")
+    def test_sandbox_blocks_outside_signals_and_preference_writes(self):
+        # Baseline: outside the sandbox, the parent can signal its own spawned child and write a probe domain.
+        baseline_child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+        try:
+            os.kill(baseline_child.pid, signal.SIGTERM)
+            self.assertEqual(baseline_child.wait(timeout=5), -signal.SIGTERM)
+        finally:
+            if baseline_child.poll() is None:
+                baseline_child.terminate()
+                baseline_child.wait(timeout=5)
+
+        outside_child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+        try:
+            res = self.box.run(f"import os, signal\nos.kill({outside_child.pid}, signal.SIGTERM)\n")
+            self.assertTrue(res["error"], res)
+            self.assertIn("PermissionError", res["stderr"])
+            time.sleep(0.1)
+            self.assertIsNone(outside_child.poll(), "sandboxed code must not signal an outside process")
+        finally:
+            if outside_child.poll() is None:
+                outside_child.terminate()
+                outside_child.wait(timeout=5)
+
+        # Signaling a child spawned inside the same sandbox still works.
+        inner = self.box.run(
+            "import os, signal, subprocess, sys\n"
+            "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(10)'])\n"
+            "os.kill(p.pid, signal.SIGTERM)\n"
+            "print(p.wait(timeout=5))\n"
+        )
+        self.assertFalse(inner["error"], inner)
+        self.assertEqual(inner["stdout"].strip(), str(-signal.SIGTERM))
+
+        domain = "dev.tensorfold.sandbox-pref-probe-" + uuid.uuid4().hex
+        try:
+            base_write = subprocess.run(["/usr/bin/defaults", "write", domain, "probe", "baseline"],
+                                        capture_output=True, text=True, timeout=10, check=False)
+            self.assertEqual(base_write.returncode, 0, base_write.stderr)
+            base_read = subprocess.run(["/usr/bin/defaults", "read", domain, "probe"],
+                                       capture_output=True, text=True, timeout=10, check=False)
+            self.assertEqual(base_read.returncode, 0, base_read.stderr)
+            self.assertEqual(base_read.stdout.strip(), "baseline")
+            subprocess.run(["/usr/bin/defaults", "delete", domain], capture_output=True, timeout=10, check=False)
+            self.box.run(
+                "import subprocess\n"
+                f"subprocess.run(['/usr/bin/defaults', 'write', {domain!r}, 'probe', 'blocked'], check=False)\n"
+            )
+            check = subprocess.run(["/usr/bin/defaults", "read", domain, "probe"],
+                                   capture_output=True, text=True, timeout=10, check=False)
+            self.assertNotEqual(check.returncode, 0)
+        finally:
+            subprocess.run(["/usr/bin/defaults", "delete", domain], capture_output=True, timeout=10, check=False)
+
 
 class Detection(unittest.TestCase):
     def test_no_sandbox_warns_then_refuses_unless_unsafe(self):
@@ -217,7 +278,13 @@ class Detection(unittest.TestCase):
         for command in ("/usr/bin/open", "/usr/bin/osascript", "/bin/launchctl", "/usr/bin/crontab", "/usr/bin/at"):
             self.assertIn(f'(literal "{command}")', profile)
         self.assertIn("(deny appleevent-send)", profile)
-        for prefix in ("com.apple.coreservices.", "com.apple.lsd.", "com.apple.runningboard", "com.apple.launchservices"):
+        self.assertIn("(deny user-preference-write)", profile)
+        self.assertIn("(deny user-preference-read)", profile)
+        self.assertIn("(deny job-creation)", profile)
+        self.assertIn("(deny signal)", profile)
+        self.assertIn("(allow signal (target same-sandbox))", profile)
+        for prefix in ("com.apple.coreservices.", "com.apple.lsd.", "com.apple.runningboard",
+                       "com.apple.launchservices", "com.apple.pasteboard."):
             self.assertIn(f'(global-name-prefix "{prefix}")', profile)
         self.assertIn("Listeners|tmux-", profile)
 
@@ -226,6 +293,40 @@ class Detection(unittest.TestCase):
         text = eval_sandbox.cut("h" * 50 + "t" * 50, 30)
         self.assertTrue(text.startswith("h" * 20) and text.endswith("t" * 10))
         self.assertIn("70 characters cut", text)
+
+    def test_cut_handles_small_and_nonpositive_limits(self):
+        self.assertEqual(eval_sandbox.cut("abcdef", 2), "ab\n[... 4 characters cut ...]")
+        self.assertEqual(eval_sandbox.cut("abcdef", 1), "a\n[... 5 characters cut ...]")
+        self.assertEqual(eval_sandbox.cut("abcdef", 0), "[... 6 characters cut ...]")
+        self.assertEqual(eval_sandbox.cut("abcdef", -3), "[... 6 characters cut ...]")
+        self.assertEqual(eval_sandbox.cut("", 0), "")
+
+    @unittest.skipUnless(UNIX, "process groups require Unix")
+    def test_interrupted_run_stops_the_process_group(self):
+        box = sandbox(timeout_s=10)
+        observed = []
+
+        def interrupt(proc, _start):
+            observed.append(proc)
+            self.assertIsNone(proc.poll())
+            raise KeyboardInterrupt
+
+        try:
+            with patch.object(box, "watch", side_effect=interrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    box.run("import time\ntime.sleep(60)\n")
+            self.assertEqual(len(observed), 1)
+            proc = observed[0]
+            self.assertEqual(proc.returncode, -eval_sandbox.signal.SIGKILL)
+            with self.assertRaises(ProcessLookupError):
+                os.killpg(proc.pid, 0)
+            with self.assertRaises(ChildProcessError):
+                os.waitpid(proc.pid, os.WNOHANG)
+        finally:
+            for proc in observed:
+                with eval_sandbox.contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, eval_sandbox.signal.SIGKILL)
+                proc.wait(timeout=5)
 
 
 if __name__ == "__main__":

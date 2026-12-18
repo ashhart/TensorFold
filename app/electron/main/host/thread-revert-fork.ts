@@ -1,6 +1,7 @@
 import { captureThreadMemoryPolicy } from '../../../shared/thread-memory-policy'
 import { randomUUID } from 'node:crypto'
 import { spineEligible } from '../../agent/incognito'
+import { closeCodexAppServerSession } from '../../agent/codex-app-server'
 import type { EventSpineHost } from '../../agent/event-spine-host'
 import type { ConversationState } from '../../agent/conversation-checkpoints'
 import type { TurnFork } from '../../agent/turn-checkpoints'
@@ -55,6 +56,14 @@ export function createThreadRevertApply(deps: ThreadRevertForkDeps): (threadId: 
     thread.goal = typeof conversation.goal === 'string' && conversation.goal ? conversation.goal : undefined
     thread.goalStatus = (conversation.goalStatus as Thread['goalStatus']) || undefined
     thread.plan = Array.isArray(conversation.plan) ? (conversation.plan as Thread['plan']) : undefined
+    // An engine session still holds the removed turns; like a fork, start over from the restored messages.
+    thread.codexResumeCursor = null
+    thread.claudeResumeCursor = null
+    thread.openCodeResumeCursor = null
+    thread.piResumeCursor = null
+    thread.cursorResumeCursor = null
+    thread.ompResumeCursor = null
+    closeCodexAppServerSession(thread.id)
     // This push is an authoritative replacement, not a potentially-stale persistence
     // snapshot racing live deltas. Bump the epoch so renderer projections accept the
     // shorter timeline/apiMessages produced by a revert exactly once.
@@ -97,6 +106,8 @@ export function createThreadForkFactory(deps: ThreadRevertForkDeps): (sourceThre
       // fork drops the SSH workspace binding — the worktree is local by construction.
       cwd: overrides?.cwd ?? source.cwd,
       workspace: overrides?.cwd ? null : source.workspace ?? null,
+      // A task paired from a phone stays confined to the home folder and out of input history, like its edits.
+      ...(source.workspaceBoundary ? { workspaceBoundary: source.workspaceBoundary } : {}),
       parentId: source.id,
       forkedAt: now,
       orchestratorHostId: source.orchestratorHostId,

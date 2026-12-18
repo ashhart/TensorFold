@@ -15,7 +15,16 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
         .target = target,
         .imports = &.{.{ .name = "core", .module = weights }},
     });
+    avx2Body(b, cpu, target);
     const cpu_run = b.addRunArtifact(b.addTest(.{ .root_module = cpu }));
+    const sme2_run = b.addRunArtifact(b.addTest(.{ .root_module = cpu, .filters = &.{"SME2 CPU"} }));
+    b.step("test-ling-sme2-host", "SME2 admission, exact portable contract and real GGUF pre-open refusals").dependOn(&sme2_run.step);
+    const arm = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .linux, .abi = .gnu });
+    const arm_weights = b.createModule(.{ .root_source_file = b.path("zig/src/core/cpu_weights.zig"), .target = arm });
+    const arm_cpu = b.createModule(.{ .root_source_file = b.path("zig/src/families/ling/cpu.zig"), .target = arm, .imports = &.{.{ .name = "core", .module = arm_weights }} });
+    const arm_tests = b.addTest(.{ .root_module = arm_cpu, .filters = &.{"SME2 CPU"}, .emit_object = true });
+    _ = arm_tests.getEmittedBin();
+    b.step("compile-ling-sme2-aarch64", "Compile the baseline aarch64 Linux capability and projection entry without execution").dependOn(&arm_tests.step);
     b.step("test-ling-cpu-host", "Ling CPU GGUF reader: names, views, metadata refusals, exact Q4_K/Q6_K/Q5_0 decode and projections").dependOn(&cpu_run.step);
     test_step.dependOn(&cpu_run.step);
     const release_weights = b.createModule(.{ .root_source_file = b.path("zig/src/core/cpu_weights.zig"), .target = target, .optimize = .ReleaseSafe });
@@ -25,6 +34,7 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
         .optimize = .ReleaseSafe,
         .imports = &.{.{ .name = "core", .module = release_weights }},
     });
+    avx2Body(b, release_cpu, target);
     const decode = b.addExecutable(.{ .name = "ling-cpu-decode", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/ling_cpu_decode.zig"),
         .target = target,
@@ -33,4 +43,10 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     }) });
     b.step("tf-ling-cpu-decode", "Greedy Ling-3.0-tiny decode on the CPU from the Q4_K_M GGUF and prompt token IDs")
         .dependOn(&b.addInstallArtifact(decode, .{}).step);
+}
+
+fn avx2Body(b: *std.Build, module: *std.Build.Module, target: std.Build.ResolvedTarget) void {
+    if (target.result.cpu.arch != .x86_64 or target.result.os.tag != .linux) return;
+    module.link_libc = true;
+    module.addCSourceFile(.{ .file = b.path("zig/src/families/ling/cpu_rows_avx2_dot.c"), .flags = &.{ "-std=c11", "-O2", "-fno-fast-math", "-ffp-contract=off" } });
 }

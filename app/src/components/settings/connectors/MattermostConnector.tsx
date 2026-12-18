@@ -1,7 +1,7 @@
 import { currentIntlLocale } from '../../../lib/preferences/current-locale'
 import { OriginalDiagnostic } from '../../OriginalDiagnostic'
 import { useAuthoredText } from '../../../lib/preferences/useAuthoredText'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import clsx from 'clsx'
 import { api } from '../../../lib/ipc'
 import { BrandIcon } from '../../../lib/brand'
@@ -17,12 +17,19 @@ export function MattermostConnector({ ctx }: { ctx: SettingsSectionContext }) {
   const connectorStatusMap = connectorStatus ?? {}
 
   const [mattermostBusy, setMattermostBusy] = useState('')
-  const [mattermostVerify, setMattermostVerify] = useState<{ ok: boolean; user?: string; error?: string } | null>(null)
+  // A verification result belongs to the source and credentials it checked, never to every listed server.
+  const [mattermostVerify, setMattermostVerify] = useState<{ id: string; ok: boolean; user?: string; error?: string } | null>(null)
+  const verifyRuns = useRef<Record<string, number>>({})
+  const forgetVerify = (id: string) => {
+    verifyRuns.current[id] = (verifyRuns.current[id] ?? 0) + 1
+    setMattermostVerify((current) => current?.id === id ? null : current)
+  }
   const addMattermostSource = async () => {
     const next = await api.addMattermostSource('Mattermost server')
     setDraft((d) => ({ ...d, mattermost: next }))
   }
   const removeMattermostSource = async (id: string) => {
+    forgetVerify(id)
     const next = await api.removeMattermostSource(id)
     setDraft((d) => ({ ...d, mattermost: next }))
   }
@@ -33,7 +40,13 @@ export function MattermostConnector({ ctx }: { ctx: SettingsSectionContext }) {
   }
   const verifyMattermostSource = async (id: string) => {
     setMattermostBusy('verify-' + id)
-    try { setMattermostVerify(await api.verifyMattermost(id).catch(() => ({ ok: false, error: 'Verification failed' }))) }
+    const run = (verifyRuns.current[id] ?? 0) + 1
+    verifyRuns.current[id] = run
+    try {
+      const result = await api.verifyMattermost(id).catch(() => ({ ok: false, error: 'Verification failed' }))
+      // Editing or removing this server mid-check means its reply describes credentials no longer shown.
+      if (verifyRuns.current[id] === run) setMattermostVerify({ ...result, id })
+    }
     finally { setMattermostBusy('') }
   }
 
@@ -65,21 +78,21 @@ export function MattermostConnector({ ctx }: { ctx: SettingsSectionContext }) {
               <button onClick={() => void removeMattermostSource(source.id)} className="flex h-8 w-8 items-center justify-center rounded-lg text-ink-3 transition-colors hover:bg-danger/10 hover:text-danger" aria-label={tx("Remove Mattermost source")}><Icon name="trash" size={15} /></button>
             </div>
             <div className="mt-3 space-y-2.5">
-              <Field label={tx("Server URL")} hint={tx("required")}><Input value={source.baseUrl} onChange={(e) => setDraft((d) => ({ ...d, mattermost: { ...d.mattermost, sources: d.mattermost.sources.map((s) => s.id === source.id ? { ...s, baseUrl: e.target.value } : s) } }))} onBlur={() => commit(draft)} placeholder="https://mm.example.com" className="h-8" spellCheck={false} /></Field>
+              <Field label={tx("Server URL")} hint={tx("required")}><Input value={source.baseUrl} onChange={(e) => { forgetVerify(source.id); setDraft((d) => ({ ...d, mattermost: { ...d.mattermost, sources: d.mattermost.sources.map((s) => s.id === source.id ? { ...s, baseUrl: e.target.value } : s) } })) }} onBlur={() => commit(draft)} placeholder="https://mm.example.com" className="h-8" spellCheck={false} /></Field>
               <Field label={tx("Private network")} hint={source.allowPrivateNetwork ? tx("Allowed") : tx("Blocked")}>
                 <div className="flex items-center gap-3 rounded-lg border border-line bg-card-2 px-3 py-2">
                   <span className="flex-1 text-[13px] leading-snug text-ink-3">{tx("Allow an intentional self-hosted RFC1918 or loopback server. Cloud metadata and link-local addresses stay blocked.")}</span>
                   <Toggle label={tx("Allow private network for {value0}", { value0: source.label || tx("Mattermost source") })} checked={source.allowPrivateNetwork === true} onChange={(allowPrivateNetwork) => commitMattermostSourcePatch(source.id, { allowPrivateNetwork })} />
                 </div>
               </Field>
-              <Field label={tx("Access token")} hint={tx("secret")}><Input type="password" value={source.token} onChange={(e) => setDraft((d) => ({ ...d, mattermost: { ...d.mattermost, sources: d.mattermost.sources.map((s) => s.id === source.id ? { ...s, token: e.target.value } : s) } }))} onBlur={() => commit(draft)} placeholder={tx("Personal Access or bot token")} className="h-8" spellCheck={false} /></Field>
+              <Field label={tx("Access token")} hint={tx("secret")}><Input type="password" value={source.token} onChange={(e) => { forgetVerify(source.id); setDraft((d) => ({ ...d, mattermost: { ...d.mattermost, sources: d.mattermost.sources.map((s) => s.id === source.id ? { ...s, token: e.target.value } : s) } })) }} onBlur={() => commit(draft)} placeholder={tx("Personal Access or bot token")} className="h-8" spellCheck={false} /></Field>
               <Field label={tx("Allowed channels")} hint={tx("optional")}><Input value={source.allowedChannels} onChange={(e) => setDraft((d) => ({ ...d, mattermost: { ...d.mattermost, sources: d.mattermost.sources.map((s) => s.id === source.id ? { ...s, allowedChannels: e.target.value } : s) } }))} onBlur={() => commit(draft)} placeholder={tx("channel slug, channel id (blank = all)")} className="h-8" spellCheck={false} /></Field>
               <Field label={tx("Channel prompt")} hint={tx("optional")}><Input value={source.channelPrompt ?? ''} onChange={(e) => setDraft((d) => ({ ...d, mattermost: { ...d.mattermost, sources: d.mattermost.sources.map((s) => s.id === source.id ? { ...s, channelPrompt: e.target.value } : s) } }))} onBlur={() => commit(draft)} placeholder={tx("Extra guidance applied only to this Mattermost source (ephemeral)")} className="h-8" spellCheck={false} /></Field>
               <div className="flex gap-2">
                 <Button variant="default" size="sm" icon="shield" onClick={() => void verifyMattermostSource(source.id)} disabled={!!mattermostBusy}>{mattermostBusy === 'verify-' + source.id ? tx("Verifying") : tx("Verify token")}</Button>
                 <Button variant="primary" size="sm" icon="message" onClick={async () => { setMattermostBusy('sync-' + source.id); try { await api.syncMattermost(source.id) } finally { setMattermostBusy('') } }} disabled={!!mattermostBusy}>{mattermostBusy === 'sync-' + source.id ? tx("Syncing") : tx("Sync Mattermost")}</Button>
               </div>
-              {mattermostVerify && <div className={clsx('text-[13px]', mattermostVerify.ok ? 'text-positive' : 'text-danger')}>{mattermostVerify.ok ? tx("Connected as {value0}", { value0: mattermostVerify.user }) : mattermostVerify.error}</div>}
+              {mattermostVerify?.id === source.id && <div className={clsx('text-[13px]', mattermostVerify.ok ? 'text-positive' : 'text-danger')}>{mattermostVerify.ok ? tx("Connected as {value0}", { value0: mattermostVerify.user }) : mattermostVerify.error}</div>}
             </div>
           </div>
         ))}

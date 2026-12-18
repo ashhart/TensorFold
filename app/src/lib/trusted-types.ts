@@ -7,6 +7,25 @@ type TrustedPolicyFactory = {
   getPolicyNames?(): string[]
 }
 
+export type VontraHtmlPolicy = { createHTML(value: string): unknown }
+
+const vontraPolicyByFactory = new WeakMap<object, VontraHtmlPolicy | null>()
+
+// Lazily create and cache the allow-listed vontra HTML policy per TrustedTypes factory.
+export function getVontraHtmlPolicy(scope: any = globalThis): VontraHtmlPolicy | null | undefined {
+  const factory = scope?.trustedTypes as TrustedPolicyFactory | undefined
+  if (!factory?.createPolicy) return undefined
+  if (vontraPolicyByFactory.has(factory)) return vontraPolicyByFactory.get(factory) ?? null
+  try {
+    const policy = factory.createPolicy('vontra', { createHTML: (html) => html }) as VontraHtmlPolicy
+    vontraPolicyByFactory.set(factory, policy)
+    return policy
+  } catch {
+    vontraPolicyByFactory.set(factory, null)
+    return null
+  }
+}
+
 // Fail closed at the Trusted Types boundary. The CSP enforces TT for script sinks
 // and nothing in the app assigns HTML through them, so the default policy must not
 // "sanitize": a regex blocklist is bypassable (e.g. `java\tscript:` slips past URL
@@ -28,7 +47,9 @@ export function installDefaultTrustedTypesPolicy(scope: any = globalThis): boole
       const base = String(scope.location?.href ?? 'file:///')
       const url = new URL(value, base)
       const current = new URL(base)
-      if (url.protocol === 'blob:' || url.origin === current.origin || (url.protocol === 'file:' && current.protocol === 'file:')) return url.href
+      // Opaque origins (data:, javascript:, about: and file: itself) all read "null" and never match each other.
+      const sameOrigin = url.origin !== 'null' && url.origin === current.origin
+      if (url.protocol === 'blob:' || sameOrigin || (url.protocol === 'file:' && current.protocol === 'file:')) return url.href
       throw new TypeError('Cross-origin script URLs are not allowed.')
     },
   })

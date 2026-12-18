@@ -10,4 +10,5 @@ pub fn startup() !void {
         _ = environment.read(usize, "TF_FLASHNEXT_LOAD_THREADS", 8) catch return error.BadLoadThreads;
         return err;
     };
+    try @import("head_mxfp8.zig").startup();
 }

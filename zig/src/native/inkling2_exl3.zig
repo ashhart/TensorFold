@@ -165,7 +165,7 @@ fn hostRamBytes() u64 {
     var ram: u64 = 0;
     if (comptime @import("builtin").os.tag.isDarwin()) {
         var len: usize = @sizeOf(u64);
-        if (std.c.sysctlbyname("hw.memsize", &ram, &len, null, 0) != 0) ram = 0;
+        if (@import("sys").sysctlByName("hw.memsize", &ram, &len, null, 0) != 0) ram = 0;
     }
     return ram;
 }

@@ -23,6 +23,10 @@ pub const records = [_]Record{
         .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 28672, .sub_group = 16, .grf = 256 }},
     },
     .{
+        .launch = .{ .name = "inkling2 ink2_attn_pf", .symbol = "ink2_attn_pf", .image = "inkling2_attention", .format = native, .threads = .{ 128, 1, 1 }, .slm = 7168, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 7168, .sub_group = 16, .grf = 256 }},
+    },
+    .{
         .launch = .{ .name = "inkling2 ink2_merge", .symbol = "ink2_merge", .image = "inkling2_attention", .format = native, .threads = .{ 128, 1, 1 }, .sub_group = 16, .grf = 256 },
         .usage = .{.{ .threads = .{ 128, 1, 1 }, .sub_group = 16, .grf = 256 }},
     },
@@ -53,6 +57,30 @@ pub const records = [_]Record{
     .{
         .launch = .{ .name = "inkling2 planted ink2_attn summing a tile's 16-key blocks last to first", .symbol = "tf_ctl_ink2_attn_kblock", .image = "contract_inkling2_controls", .format = native, .threads = .{ 128, 1, 1 }, .slm = 6144, .sub_group = 16, .grf = 256 },
         .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 6144, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 planted ink2_attn_pf folded last to first", .symbol = "tf_ctl_ink2_attn_pf_chunks", .image = "contract_inkling2_controls", .format = native, .threads = .{ 128, 1, 1 }, .slm = 7168, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 7168, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 planted ink2_attn_pf folding without their last chunk", .symbol = "tf_ctl_ink2_attn_pf_chunk", .image = "contract_inkling2_controls", .format = native, .threads = .{ 128, 1, 1 }, .slm = 7168, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 7168, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 planted ink2_attn_pf summing a tile's 16-key blocks last to first in a prompt fold", .symbol = "tf_ctl_ink2_attn_pf_kblock", .image = "contract_inkling2_controls", .format = native, .threads = .{ 128, 1, 1 }, .slm = 7168, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 7168, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 planted ink2_attn_pf folding without the sink", .symbol = "tf_ctl_ink2_attn_pf_sink", .image = "contract_inkling2_controls", .format = native, .threads = .{ 128, 1, 1 }, .slm = 7168, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 7168, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 planted ink2_attn_pf folding without the gate", .symbol = "tf_ctl_ink2_attn_pf_gate", .image = "contract_inkling2_controls", .format = native, .threads = .{ 128, 1, 1 }, .slm = 7168, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 7168, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 planted ink2_attn_pf skipping a pass that has live slots", .symbol = "tf_ctl_ink2_attn_pf_dead", .image = "contract_inkling2_controls", .format = native, .threads = .{ 128, 1, 1 }, .slm = 7168, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 7168, .sub_group = 16, .grf = 256 }},
     },
 
     .{

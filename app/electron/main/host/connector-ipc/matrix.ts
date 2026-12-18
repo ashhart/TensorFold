@@ -54,7 +54,12 @@ export function registerMatrixIpc(deps: ConnectorIpcDeps): void {
     requireSecurityRole('owner', 'verify a Matrix token')
     const source = store.settings.matrix.sources.find((s) => s.id === id)
     if (!source?.token || !source.baseUrl) throw new Error('Matrix source not found or missing homeserver URL/token.')
-    return verifyMatrixConnection(source.baseUrl, source.token, source.allowPrivateNetwork)
+    const result = await verifyMatrixConnection(source.baseUrl, source.token, source.allowPrivateNetwork)
+    const current = store.settings.matrix.sources.find((candidate) => candidate.id === id)
+    if (!current || current.token !== source.token || current.baseUrl !== source.baseUrl || current.allowPrivateNetwork !== source.allowPrivateNetwork) {
+      throw new Error('Matrix credentials changed during verification; verify the current connection again.')
+    }
+    return result
   })
   handle('matrix:listChannels', async (_e, { id }: { id: string }) => {
     requireSecurityRole('operator', 'list Matrix rooms')

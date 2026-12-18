@@ -138,6 +138,11 @@ export async function integrateMissionAttemptWinner(
       30_000,
     )
     commit = (await shStrict(`git -C ${qq(winner.cwd)} rev-parse HEAD`, winner.cwd, 10_000)).trim()
+  } else {
+    // An attempt that committed its own work leaves a clean status; its branch still holds the winning changes.
+    const head = (await shStrict(`git -C ${qq(winner.cwd)} rev-parse --verify HEAD`, winner.cwd, 10_000)).trim()
+    const ahead = (await shStrict(`git -C ${qq(winner.cwd)} rev-list --count ${qq(`${batch.baseCommit}..${head}`)}`, winner.cwd, 10_000)).trim()
+    if (Number(ahead) > 0) commit = head
   }
 
   try {

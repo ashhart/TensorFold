@@ -317,6 +317,106 @@ test "packed == dedup == dense == replicated, history union: 1 / 6 / 16 rows x K
     try tp.host.runWith(2, .{ .var_refuse = 1 }, &PCtx{ .seed = 3, .refuse = 1 }, packedRank);
 }
 
+// -- packed exchange, ranks whose top-k selections differ at a tie -----------------------------------------------
+
+/// Rank me's own selection: rank 0's, but for entries that a rank above 0 moves one page on (another owner).
+fn tieSel(sel: []i32, rows: u32, fpsh: u32, me: u32, every: usize) void {
+    if (me == 0) return;
+    for (sel, 0..) |*t, i| {
+        if (i % every != 3 or t.* < 0) continue;
+        const moved = @as(u32, @intCast(t.*)) + (@as(u32, 1) << @intCast(fpsh));
+        if (moved < rows) t.* = @intCast(moved);
+    }
+}
+
+const ACtx = struct { agree: bool };
+
+fn tieRank(comm: tp.Collective, me: u32, ctx: *const ACtx) anyerror!void {
+    const gpa = testing.allocator;
+    const W = comm.world();
+    var pool = try sessions.Pool.init(gpa, .{ .families = &pfams, .page = page }, 96 * page, W, me);
+    defer pool.deinit();
+    var host = try sessions.HostPool.init(gpa, &pool);
+    defer host.deinit();
+    const lens = [_]u64{ 11 * page + 5, 3 * page, 17 * page + 40 };
+    var slots: [3]*sessions.Slot = undefined;
+    for (&slots, lens) |*s, n| {
+        s.* = try pool.newSlot(24 * page);
+        try s.*.ensure(n);
+    }
+    const per: u32 = page / pfams[0].ratio;
+    const fpsh: u32 = std.math.log2_int(u32, per);
+    for (slots, 0..) |s, si| for (s.mapped(), 0..) |pg, k| {
+        if (!pool.owns(pg)) continue;
+        const v = host.pageOf(0, pool.localPage(pg));
+        for (0..per) |r| for (0..rb) |i| {
+            v[r * rb + i] = pvalue(0, si, k * per + r, i);
+        };
+    };
+    const pts = 24;
+    var tables: [3 * pts]i32 = undefined;
+    for (slots, 0..) |s, si| for (0..pts) |k| {
+        tables[si * pts + k] = @intCast(s.localTableAt(@intCast(k)));
+    };
+    var prng = std.Random.DefaultPrng.init(7);
+    const rnd = prng.random();
+    const R = 6;
+    const K = 512;
+    const n = R * K;
+    var rslot: [R]i32 = undefined;
+    for (&rslot, 0..) |*s, r| s.* = @intCast(r % 3);
+    const want = try gpa.alloc(i32, n); // rank 0's selection
+    defer gpa.free(want);
+    for (want, 0..) |*t, i| {
+        const rows: u32 = @intCast(lens[@intCast(rslot[i / K])] / pfams[0].ratio);
+        t.* = if (rnd.uintLessThan(u32, 8) == 0) -1 else @intCast(rnd.uintLessThan(u32, rows));
+    }
+    const own = try gpa.dupe(i32, want);
+    defer gpa.free(own);
+    for (0..R) |r| tieSel(own[r * K ..][0..K], @intCast(lens[@intCast(rslot[r])] / pfams[0].ratio), fpsh, me, 37);
+    const g = try gpa.alloc(i32, W * n);
+    defer gpa.free(g);
+    const send = try gpa.alloc(u8, n * rb);
+    defer gpa.free(send);
+    const recv = try gpa.alloc(u8, W * n * rb);
+    defer gpa.free(recv);
+    @memset(recv, 0xEE);
+    const tok = try gpa.alloc(i32, n);
+    defer gpa.free(tok);
+    var plens: [split.max_world]i32 = @splat(-7);
+    var hk: split.HostKernels = .{};
+    var x = try split.Exchange.init(comm, hk.kernels(), .force);
+    if (ctx.agree) x.agree = .{ .buf = @intFromPtr(g.ptr), .entries = n };
+    const da: split.DenseArgs = .{ .sel = @intFromPtr(own.ptr), .rows = R, .k = K, .table = @intFromPtr(&tables), .pts = pts, .rslot = @intFromPtr(&rslot), .psh = fpsh, .base = @intFromPtr(host.tensors[0].ptr), .row_bytes = rb, .world = W, .send = @intFromPtr(send.ptr), .tok = @intFromPtr(tok.ptr) };
+    const pa = split.PackArgs.of(da, me, @intFromPtr(&plens));
+    // Planted fault: each rank packs its own selection; the host refuses unequal lengths, RoCE accepts them.
+    if (!ctx.agree) {
+        x.window(pa, @intFromPtr(recv.ptr), null) catch |e| return testing.expect(e == error.Invalid or e == error.Aborted);
+        return error.TestUnexpectedResult;
+    }
+    try x.window(pa, @intFromPtr(recv.ptr), null);
+    var count: [split.max_world]u32 = @splat(0);
+    for (want, tok, 0..) |t, o, i| {
+        if (t < 0) {
+            try testing.expectEqual(@as(i32, -1), o);
+            continue;
+        }
+        const ow = split.ownerOf(@intCast(t), fpsh, W);
+        try testing.expectEqual(@as(i32, @intCast(ow * n + count[ow])), o);
+        count[ow] += 1;
+        const row = recv[@as(usize, @intCast(o)) * rb ..][0..rb];
+        for (row, 0..) |b, j| try testing.expectEqual(pvalue(0, @intCast(rslot[i / K]), @intCast(t), j), b);
+    }
+    for (0..W) |o| try testing.expectEqual(@as(i32, @intCast(count[o] * rb)), plens[o]);
+}
+
+test "packed exchange: ranks whose selections differ read rank 0's rows; packing their own, the lengths differ" {
+    for ([_]u32{ 2, 3 }) |w| {
+        try tp.host.run(w, &ACtx{ .agree = true }, tieRank);
+        try tp.host.run(w, &ACtx{ .agree = false }, tieRank);
+    }
+}
+
 test "TF_DSV41_KV_SPLIT_COMPACT values" {
     try testing.expectEqual(split.Compact.off, try split.parseCompact(""));
     try testing.expectEqual(split.Compact.off, try split.parseCompact("0"));

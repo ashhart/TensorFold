@@ -14,7 +14,9 @@ export function PreferencesPanel({ blocked = false }: { blocked?: boolean }) {
   const pending = useRef(false), mounted = useRef(true)
   const tx = (source: string) => authoredText(draft.locale, source)
   const t = (key: Parameters<typeof translate>[1], params?: Parameters<typeof translate>[2]) => translate(draft.locale, key, params)
-  useEffect(() => { setDraft(normalizeUiPreferences(settings?.uiPreferences)); setNotice(null) }, [settings])
+  const savedKey = JSON.stringify(saved)
+  // Only a change to the saved preferences resets the draft; other settings writes keep the unsaved edits.
+  useEffect(() => { setDraft(normalizeUiPreferences(settings?.uiPreferences)); setNotice(null) }, [savedKey])
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const edit = <K extends keyof UiPreferences>(key: K, value: UiPreferences[K]) => { setNotice(null); setDraft((previous) => normalizeUiPreferences({ ...previous, [key]: value })) }
   const save = async () => {

@@ -486,3 +486,62 @@ test "tokenizer.json malformed shapes refuse instead of panicking" {
         try std.testing.expectError(error.InvalidTokenizer, Tokenizer.load(a, dir));
     }
 }
+
+test {
+    _ = @import("tokenizer_gguf_test.zig");
+}
+
+fn loadAddedTokensWithFailures(a: std.mem.Allocator, dir: []const u8) !void {
+    var tok = try Tokenizer.load(a, dir);
+    defer tok.deinit();
+    try std.testing.expectEqualStrings("<s>", tok.decodeToken(0));
+    try std.testing.expectEqualStrings("<|im_end|>", tok.decodeToken(3));
+    const ids = try tok.encode(a, "ab<|im_end|>");
+    defer a.free(ids);
+    try std.testing.expectEqualSlices(u32, &.{ 2, 3 }, ids);
+}
+
+test "tokenizer.json added-token ownership survives every allocation failure" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "tokenizer.json",
+        .data = "{\"model\":{\"vocab\":{\"a\":0,\"b\":1,\"ab\":2},\"merges\":[\"a b\"]}," ++
+            "\"added_tokens\":[{\"id\":0,\"content\":\"<s>\"},{\"id\":3,\"content\":\"<|im_end|>\"}]}",
+    });
+    try std.testing.checkAllAllocationFailures(a, loadAddedTokensWithFailures, .{dir});
+}
+
+test {
+    _ = @import("tokenizer_scratch_test.zig");
+}
+
+test "DeepSeek chat puts its system prompt right after BOS with no separator before the first turn" {
+    const a = std.testing.allocator;
+    var tok = Tokenizer{ .a = a, .vocab_size = 0, .chat_style = .deepseek, .id_to_bytes = try a.alloc([]u8, 0) };
+    defer tok.deinit();
+    const bos = "<\xEF\xBD\x9Cbegin\xE2\x96\x81of\xE2\x96\x81sentence\xEF\xBD\x9C>";
+    const user = "<\xEF\xBD\x9CUser\xEF\xBD\x9C>";
+    const asst = "<\xEF\xBD\x9CAssistant\xEF\xBD\x9C>";
+    const eos = "<\xEF\xBD\x9Cend\xE2\x96\x81of\xE2\x96\x81sentence\xEF\xBD\x9C>";
+    const cases = [_]struct { msgs: []const Tokenizer.ChatMessage, want: []const u8 }{
+        .{ .msgs = &.{ .{ .role = "system", .content = "Be brief." }, .{ .role = "user", .content = "Hi" } }, .want = bos ++ "Be brief." ++ user ++ "Hi" ++ asst },
+        .{ .msgs = &.{
+            .{ .role = "system", .content = "Be brief." },
+            .{ .role = "user", .content = "Hi" },
+            .{ .role = "assistant", .content = "Hello" },
+            .{ .role = "system", .content = "Use English." },
+            .{ .role = "user", .content = "Bye" },
+        }, .want = bos ++ "Be brief.\n\nUse English." ++ user ++ "Hi" ++ asst ++ "Hello" ++ eos ++ user ++ "Bye" ++ asst },
+        .{ .msgs = &.{.{ .role = "user", .content = "Hi" }}, .want = bos ++ user ++ "Hi" ++ asst },
+    };
+    for (cases) |c| {
+        const out = try tok.formatChatStyleMessages(a, c.msgs, true, false);
+        defer a.free(out);
+        try std.testing.expectEqualStrings(c.want, out);
+    }
+}

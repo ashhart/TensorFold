@@ -25,6 +25,24 @@ fn status(srv: *@import("server.zig").Server, id: []const u8, a: std.mem.Allocat
     return srv.video_jobs.poll(srv.io, a, id, null) orelse error.NotFound;
 }
 
+/// The stub's engine has entered submit, where it holds until a cancel; one sent before that never reaches it.
+fn waitSubmitting(stub: *h.Stub) !void {
+    for (0..2000) |_| {
+        if (stub.calls.load(.acquire) > 0) return;
+        std.Io.sleep(t.io, .fromMilliseconds(5), .awake) catch {};
+    }
+    return error.SubmitNotReached;
+}
+
+/// The worker has submitted the job, so a cancel or delete now reaches the engine rather than the queue.
+fn waitRunning(srv: *@import("server.zig").Server) !void {
+    for (0..2000) |_| {
+        if (srv.video_jobs.stats(srv.io).running != 0) return;
+        std.Io.sleep(t.io, .fromMilliseconds(5), .awake) catch {};
+    }
+    return error.JobNotRunning;
+}
+
 test "video_jobs_test. setLimits refuses zero and overflowing budgets" {
     var m: jobs.Manager = .{};
     var cfg = h.defaults();
@@ -41,6 +59,55 @@ test "video_jobs_test. setLimits refuses zero and overflowing budgets" {
     cfg = h.defaults();
     cfg.video_queue_depth = 0;
     try t.expectError(error.InvalidLimits, m.setLimits(cfg));
+}
+
+/// The finished job once its worker has left run and gone idle.
+fn settled(srv: *@import("server.zig").Server, id: []const u8) !*@import("video_job.zig").Job {
+    const m = &srv.video_jobs;
+    for (0..2000) |_| {
+        const found = blk: {
+            m.mutex.lockUncancelable(srv.io);
+            defer m.mutex.unlock(srv.io);
+            for (m.jobs.items) |j| if (std.mem.eql(u8, j.id, id) and j.ended and !j.worker_active) break :blk j;
+            break :blk null;
+        };
+        if (found) |j| return j;
+        std.Io.sleep(t.io, .fromMilliseconds(5), .awake) catch {};
+    }
+    return error.WorkerStillActive;
+}
+
+test "video_jobs_test. DELETE between finish and the worker's return uncharges the clip before replying" {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var stub: h.Stub = .{};
+    const srv = try h.start(&stub, h.defaults());
+    defer srv.deinit();
+    const m = &srv.video_jobs;
+    const id = try create(srv, a);
+    const j = try settled(srv, id);
+    try t.expectEqual(@as(usize, 32), m.stats(srv.io).bytes);
+    // Reopen the window a loaded worker leaves: finish has run, the worker has not yet relocked the store.
+    m.mutex.lockUncancelable(srv.io);
+    j.worker_active = true;
+    m.mutex.unlock(srv.io);
+    errdefer {
+        m.mutex.lockUncancelable(srv.io);
+        j.worker_active = false;
+        m.mutex.unlock(srv.io);
+    }
+    try t.expectEqual(jobs.Deleted.deleted, m.remove(srv, id, null));
+    try t.expectEqual(@as(usize, 0), m.stats(srv.io).bytes);
+    try t.expectEqual(@as(usize, 0), m.stats(srv.io).retained);
+    try t.expectEqual(@as(?json.Value, null), m.poll(srv.io, a, id, null));
+    // The worker's own tail then finds the job unlisted and only frees it.
+    m.mutex.lockUncancelable(srv.io);
+    j.worker_active = false;
+    const unlisted = j.deleted and !j.listed;
+    m.mutex.unlock(srv.io);
+    try t.expect(unlisted);
+    j.deinit();
 }
 
 test "video_jobs_test. an empty clip fails and keeps no bytes" {
@@ -122,6 +189,7 @@ test "video_jobs_test. shutdown joins a deleted in-flight job beside a retained 
     const a = arena.allocator();
     var stub: h.Stub = .{ .clip_len = 8 };
     const srv = try h.start(&stub, h.defaults());
+    errdefer srv.deinit(); // a failed step must still join the worker before `stub` leaves scope
     const first = try create(srv, a);
     h.waitRetained(srv, 1);
     const first_job = try status(srv, first, a);
@@ -130,7 +198,7 @@ test "video_jobs_test. shutdown joins a deleted in-flight job beside a retained 
     stub.gate_frame = 2;
     const running = try create(srv, a);
     var reached = false;
-    for (0..200) |_| {
+    for (0..2000) |_| {
         const job = srv.video_jobs.poll(srv.io, a, running, null) orelse return error.NotFound;
         if (std.mem.eql(u8, job.get("status").?.str().?, "in_progress") and (job.get("progress_frames").?.int64() orelse 0) >= 2) {
             reached = true;
@@ -148,17 +216,14 @@ test "video_jobs_test. a cancel during submit registration is re-issued once sub
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    var stub: h.Stub = .{ .register_gate = true, .drop_early_cancel = true, .async = true };
+    var stub: h.Stub = .{ .register_gate = true, .drop_early_cancel = true, .async = true, .hold_until_cancel = true };
     const srv = try h.start(&stub, h.defaults());
     defer srv.deinit();
     const id = try create(srv, a);
-    for (0..200) |_| {
-        if (stub.calls.load(.acquire) > 0) break;
-        std.Io.sleep(t.io, .fromMilliseconds(5), .awake) catch {};
-    }
+    try waitSubmitting(&stub);
     const job = srv.video_jobs.cancel(srv, a, id, null) orelse return error.NotFound;
     try t.expectEqualStrings("cancelled", job.get("status").?.str().?);
-    try t.expect(stub.cancels.load(.acquire) >= 2);
+    try t.expectEqual(@as(u32, 2), stub.cancels.load(.acquire));
     try t.expectEqual(@as(usize, 0), srv.video_jobs.stats(srv.io).bytes);
 }
 
@@ -172,10 +237,7 @@ test "video_jobs_test. DELETE on a running no-progress job stops it through engi
     const srv = try h.start(&stub, h.defaults());
     defer srv.deinit();
     const id = try create(srv, a);
-    for (0..200) |_| {
-        if (srv.video_jobs.stats(srv.io).running != 0) break;
-        std.Io.sleep(t.io, .fromMilliseconds(5), .awake) catch {};
-    }
+    try waitRunning(srv);
     try t.expectEqual(jobs.Deleted.deleted, srv.video_jobs.remove(srv, id, null));
     h.waitIdle(srv);
     try t.expect(stub.cancels.load(.acquire) >= 1);
@@ -190,10 +252,7 @@ test "video_jobs_test. a late engine completion after cancel still ends cancelle
     const srv = try h.start(&stub, h.defaults());
     defer srv.deinit();
     const id = try create(srv, a);
-    for (0..200) |_| {
-        if (srv.video_jobs.stats(srv.io).running != 0) break;
-        std.Io.sleep(t.io, .fromMilliseconds(5), .awake) catch {};
-    }
+    try waitRunning(srv);
     const job = srv.video_jobs.cancel(srv, a, id, null) orelse return error.NotFound;
     try t.expectEqualStrings("cancelled", job.get("status").?.str().?);
     try t.expectEqual(@as(usize, 0), srv.video_jobs.stats(srv.io).bytes);
@@ -209,10 +268,7 @@ test "video_jobs_test. a synchronous no-progress backend stops via the cancel ob
     const srv = try h.start(&stub, h.defaults());
     defer srv.deinit();
     const id = try create(srv, a);
-    for (0..200) |_| {
-        if (stub.calls.load(.acquire) > 0) break;
-        std.Io.sleep(t.io, .fromMilliseconds(5), .awake) catch {};
-    }
+    try waitSubmitting(&stub);
     const job = srv.video_jobs.cancel(srv, a, id, null) orelse return error.NotFound;
     try t.expectEqualStrings("cancelled", job.get("status").?.str().?);
     try t.expectEqual(@as(usize, 0), srv.video_jobs.stats(srv.io).bytes);

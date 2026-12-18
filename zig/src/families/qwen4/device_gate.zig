@@ -28,7 +28,7 @@ pub fn Gate(comptime G: type, comptime D: type, comptime L: type, comptime read:
                 try s.d.draw(x, 0, positions[0..at], null, &.{});
             }
         };
-        fn run(s: *Self, items: []const E.Segment) !Output {
+        pub fn run(s: *Self, items: []const E.Segment) !Output {
             var count: usize = 0;
             for (items) |item| count += item.tokens.len;
             const logits = try s.a.alloc(u16, count * s.e.c.vocab);
@@ -40,14 +40,14 @@ pub fn Gate(comptime G: type, comptime D: type, comptime L: type, comptime read:
             try s.d.read(0, picks);
             return .{ .logits = logits, .picks = picks };
         }
-        fn one(s: *Self, slot: *E.Slot, tokens: []const u32) !Output {
+        pub fn one(s: *Self, slot: *E.Slot, tokens: []const u32) !Output {
             return s.run(&.{.{ .state = &slot.state, .tokens = tokens }});
         }
-        fn equal(name: []const u8, want: Output, got: Output) !void {
+        pub fn equal(name: []const u8, want: Output, got: Output) !void {
             try fixture.same(u16, name, want.logits, got.logits);
             try fixture.same(u32, name, want.picks, got.picks);
         }
-        fn slice(s: *const Self, out: Output, start: usize, end: usize) Output {
+        pub fn slice(s: *const Self, out: Output, start: usize, end: usize) Output {
             return .{ .logits = out.logits[start * s.e.c.vocab .. end * s.e.c.vocab], .picks = out.picks[start..end] };
         }
         pub fn runAll(a: std.mem.Allocator, io: std.Io, b: *B, loader: anytype, d: *D) !void {

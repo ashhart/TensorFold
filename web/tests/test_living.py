@@ -250,3 +250,19 @@ def test_why_missed_reads_a_reason_many_lines_back():
     lines += ["[tensorfold] slide: round 5: 5 steps (14.3 s learning, 6.9 s checking); the held-out answers do not come " +
               "back token for token, and do not come back when asked"]
     assert "never came back when asked" in living.why_missed(lines, "I have a dog named Boogie.")
+
+
+def test_unknown_copy_reads_return_404_without_creating_metadata(home):
+    s = settings_mod.Settings(engine_url="http://127.0.0.1:9", remote=True)
+    cat = Catalog()
+    cat.refresh_sizes_async = lambda: None
+    c = TestClient(create_app(settings=s, engine=Engine(s), catalog=cat))
+    for path in (
+        "/api/living/copies/nosuchcopy/checks",
+        "/api/living/copies/nosuchcopy/versions",
+        "/api/living/copies/nosuchcopy/runs",
+        "/api/living/copies/nosuchcopy/manifest",
+        "/api/living/copies/nosuchcopy/file?rel=config.json",
+    ):
+        assert c.get(path).status_code == 404, path
+    assert not (living.root() / ".studio" / "nosuchcopy").exists()

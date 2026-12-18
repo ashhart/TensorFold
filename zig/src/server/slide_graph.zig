@@ -158,14 +158,15 @@ pub const Graph = struct {
         if (g.next < min_next) g.next = min_next;
     }
 
-    /// A newly taught fact, queued; returns its id (0 when memory ran out).
+    /// A newly taught fact, queued; returns its id (0 when memory ran out, or when no id is left).
     pub fn add(g: *Graph, text: []const u8, source: []const u8, at: i64) u32 {
         g.mutex.lockUncancelable(g.io);
         defer g.mutex.unlock(g.io);
+        const after = std.math.add(u32, g.next, 1) catch return 0;
         const a = g.arena.allocator();
         const fact: Fact = .{ .id = g.next, .text = a.dupe(u8, text) catch return 0, .source = a.dupe(u8, source) catch return 0, .at = at, .state = .queued };
         g.facts.append(g.gpa, fact) catch return 0;
-        g.next += 1;
+        g.next = after;
         g.save();
         return fact.id;
     }

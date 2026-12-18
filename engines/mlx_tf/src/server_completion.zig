@@ -1,5 +1,6 @@
 //! A completion request (chat or text): parse, generate, and stream or return the reply.
 const server = @import("server.zig");
+const origin = @import("server_origin.zig");
 const samp_mod = @import("sampler.zig");
 const spec_mod = @import("speculate.zig");
 const std = @import("std");
@@ -15,9 +16,38 @@ const sendError = server.sendError;
 const sendJson = server.sendJson;
 const writeAll = server.writeAll;
 const qwen4 = @import("server_qwen4.zig");
+const SseCtx = @import("server_sse.zig").SseCtx(Tokenizer, writeAll);
 const shape = @import("server_request_shape.zig");
 
 pub const handleCompletion = Methods.handleCompletion;
+
+pub fn collectTextParts(a: std.mem.Allocator, strings: *std.ArrayList([]u8), parts: []const std.json.Value) ![]const u8 {
+    var text: std.ArrayList(u8) = .empty;
+    errdefer text.deinit(a);
+    for (parts) |part| {
+        if (part == .object) {
+            if (part.object.get("text")) |value| {
+                if (value == .string) try text.appendSlice(a, value.string);
+            }
+        }
+    }
+    const owned = try text.toOwnedSlice(a);
+    errdefer a.free(owned);
+    try strings.append(a, owned);
+    return owned;
+}
+
+/// The longest prefix of `text` that does not end inside a UTF-8 sequence (server_sse.zig's rule).
+fn wholeUtf8Len(text: []const u8) usize {
+    var back: usize = 1;
+    while (back <= @min(text.len, 3)) : (back += 1) {
+        const b = text[text.len - back];
+        if (b & 0xC0 == 0x80) continue;
+        const need = std.unicode.utf8ByteSequenceLength(b) catch return text.len;
+        return if (need > back) text.len - back else text.len;
+    }
+    return text.len;
+}
 
 pub const Methods = struct {
     pub fn handleCompletion(self: *ServerEngine, fd: c_int, body: []const u8, is_chat: bool) !void {
@@ -110,18 +140,7 @@ pub const Methods = struct {
                         if (cv == .string) {
                             content = cv.string;
                         } else if (cv == .array) {
-                            var txt_acc: std.ArrayList(u8) = .empty;
-                            errdefer txt_acc.deinit(self.a);
-                            for (cv.array.items) |part| {
-                                if (part == .object) {
-                                    if (part.object.get("text")) |tv| {
-                                        if (tv == .string) try txt_acc.appendSlice(self.a, tv.string);
-                                    }
-                                }
-                            }
-                            const owned = try txt_acc.toOwnedSlice(self.a);
-                            try tmp_strs.append(self.a, owned);
-                            content = owned;
+                            content = try collectTextParts(self.a, &tmp_strs, cv.array.items);
                         }
                     }
                     msgs[i] = .{ .role = role, .content = content };
@@ -164,19 +183,9 @@ pub const Methods = struct {
                             const po = part.object;
                             const pt = if (po.get("type")) |tv| (if (tv == .string) tv.string else "") else "";
                             if (std.mem.eql(u8, pt, "image_url") or std.mem.eql(u8, pt, "image")) {
-                                var url_opt: ?[]const u8 = null;
-                                if (po.get("image_url")) |iu| {
-                                    if (iu == .object) {
-                                        if (iu.object.get("url")) |uv| if (uv == .string) {
-                                            url_opt = uv.string;
-                                        };
-                                    } else if (iu == .string) {
-                                        url_opt = iu.string;
-                                    }
-                                } else if (po.get("image")) |iv| {
-                                    if (iv == .string) url_opt = iv.string;
-                                }
+                                const url_opt = shape.imageSource(po);
                                 if (url_opt) |url| {
+                                    if (!shape.inlineImage(url)) return error.InvalidImageSource;
                                     const enc_img = try ve.encodeImage(self.a, url);
                                     defer enc_img.deinit(self.a);
                                     try all_vis_embs.appendSlice(self.a, enc_img.embs);
@@ -228,76 +237,11 @@ pub const Methods = struct {
         const avail_tokens: usize = @as(usize, self.maxContext()) - prompt_ids.len;
         const max_tokens_clamped: usize = @min(max_tokens, avail_tokens);
 
-        const SseCtx = struct {
-            a: std.mem.Allocator,
-            fd: c_int,
-            tok: *Tokenizer,
-            model_name: []const u8,
-            is_chat: bool,
-            stops: StopMatcher,
-            pending: std.ArrayList(u8) = .empty,
-            hit_stop: bool = false,
-
-            fn deinit(s: *@This()) void {
-                s.pending.deinit(s.a);
-            }
-
-            fn writeDelta(s: *@This(), text: []const u8) void {
-                if (text.len == 0) return;
-                var buf: std.ArrayList(u8) = .empty;
-                defer buf.deinit(s.a);
-                if (s.is_chat) {
-                    buf.appendSlice(s.a, "data: {\"id\":\"mlx_tf\",\"object\":\"chat.completion.chunk\",\"model\":\"") catch return;
-                    appendJsonEscaped(s.a, &buf, s.model_name) catch return;
-                    buf.appendSlice(s.a, "\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"") catch return;
-                    appendJsonEscaped(s.a, &buf, text) catch return;
-                    buf.appendSlice(s.a, "\"},\"finish_reason\":null}]}\n\n") catch return;
-                } else {
-                    buf.appendSlice(s.a, "data: {\"id\":\"mlx_tf\",\"object\":\"text_completion\",\"model\":\"") catch return;
-                    appendJsonEscaped(s.a, &buf, s.model_name) catch return;
-                    buf.appendSlice(s.a, "\",\"choices\":[{\"index\":0,\"text\":\"") catch return;
-                    appendJsonEscaped(s.a, &buf, text) catch return;
-                    buf.appendSlice(s.a, "\",\"finish_reason\":null}]}\n\n") catch return;
-                }
-                if (!writeAll(s.fd, buf.items)) s.hit_stop = true;
-            }
-
-            fn emit(raw: ?*anyopaque, tok_id: u32) void {
-                const s: *@This() = @ptrCast(@alignCast(raw.?));
-                if (s.hit_stop) return;
-                const piece = s.tok.decodeToken(tok_id);
-                if (s.stops.count == 0) {
-                    s.writeDelta(piece);
-                    return;
-                }
-                s.pending.appendSlice(s.a, piece) catch return;
-                if (s.stops.findEarliest(s.pending.items)) |pos| {
-                    s.writeDelta(s.pending.items[0..pos]);
-                    s.pending.clearRetainingCapacity();
-                    s.hit_stop = true;
-                    return;
-                }
-                const hold = s.stops.max_len - 1;
-                if (s.pending.items.len > hold) {
-                    const flush_n = s.pending.items.len - hold;
-                    s.writeDelta(s.pending.items[0..flush_n]);
-                    std.mem.copyForwards(u8, s.pending.items[0..hold], s.pending.items[flush_n..]);
-                    s.pending.items.len = hold;
-                }
-            }
-
-            fn flushRemainder(s: *@This()) void {
-                if (!s.hit_stop and s.pending.items.len > 0) {
-                    s.writeDelta(s.pending.items);
-                    s.pending.clearRetainingCapacity();
-                }
-            }
-        };
-
         var sse_ctx = SseCtx{ .a = self.a, .fd = fd, .tok = self.tok, .model_name = self.model_name, .is_chat = is_chat, .stops = stop_matcher };
         defer sse_ctx.deinit();
         if (stream) {
-            _ = writeAll(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+            var stream_head: [origin.head_max]u8 = undefined;
+            _ = writeAll(fd, origin.eventStreamHead(&stream_head));
         }
 
         var out_ids: std.ArrayList(u32) = .empty;
@@ -308,13 +252,20 @@ pub const Methods = struct {
         var cached_tokens: usize = 0;
         var hit_stop_seq = false;
 
-        // Use token-by-token loop whenever images, stop sequences, penalties, Nemotron-H, or sampling without cross-draft are active
+        // Use direct decoding for images, stops, penalties, recurrent models, or sampling without cross-draft.
         const use_direct_loop = self.qwen4 == null and (has_images or (self.model.?.c.arch == .nemotron_h) or (self.model.?.c.arch == .ergo) or has_penalties or (stop_matcher.count > 0) or
             (sampling.temperature > 1e-6 and self.cross_dec == null));
 
         if (self.qwen4) |q| {
+            var at_stop: Qwen4Stop(Tokenizer, SseCtx) = .{ .a = self.a, .tok = self.tok, .stops = stop_matcher, .sse = if (stream) &sse_ctx else null };
+            defer at_stop.text.deinit(self.a);
             var sink: qwen4.Sink = .{ .a = self.a, .out = &out_ids, .emit = cb, .ctx = &sse_ctx };
+            if (stop_matcher.count > 0) sink.stop = @TypeOf(at_stop).reached;
+            sink.stop_ctx = &at_stop;
             stats = try q.generate(q.ctx, prompt_ids, max_tokens_clamped, &sink);
+            hit_stop_seq = at_stop.hit;
+            // The backend does not count the id its sink refused, which the direct loop counts as generated.
+            if (hit_stop_seq) stats.tokens_generated = out_ids.items.len;
         } else if (!use_direct_loop and sampling.temperature <= 1e-6) {
             if (self.dflash_dec) |dd| {
                 if (self.prefix_cache) |*pc| pc.invalidate();
@@ -328,7 +279,7 @@ pub const Methods = struct {
                 stats = try self.copy_dec.generateFromPrefilled(self.model.?, prompt_ids, pr.next_tok, max_tokens_clamped, true, &out_ids, self.a, cb, &sse_ctx);
                 try pc.commitGenerated(out_ids.items, 0);
             } else {
-                self.model.?.reset();
+                try self.model.?.resetChecked();
                 stats = try self.copy_dec.generate(self.model.?, prompt_ids, max_tokens_clamped, true, &out_ids, self.a, cb, &sse_ctx);
             }
         } else if (!use_direct_loop and self.cross_dec != null) {
@@ -350,14 +301,14 @@ pub const Methods = struct {
             var next_tok: u32 = 0;
             if (has_images) {
                 if (self.prefix_cache) |*pc| pc.invalidate();
-                self.model.?.reset();
+                try self.model.?.resetChecked();
                 next_tok = try self.model.?.prefillWithEmbeddings(prompt_ids, all_vis_embs.items, self.vision.?.c.image_token_id, 128);
             } else if (self.prefix_cache) |*pc| {
                 const pr = try pc.prefillCached(prompt_ids, 128, need_logits);
                 cached_tokens = pr.cached_tokens;
                 next_tok = pr.next_tok;
             } else {
-                self.model.?.reset();
+                try self.model.?.resetChecked();
                 next_tok = try self.model.?.prefill(prompt_ids, if (self.model.?.c.arch == .nemotron_h or self.model.?.c.arch == .ergo) 64 else 128);
             }
             if (need_logits) {
@@ -382,8 +333,9 @@ pub const Methods = struct {
                     break;
                 }
                 if (!stream and stop_matcher.count > 0) {
+                    const old_len = running_text.items.len;
                     try running_text.appendSlice(self.a, self.tok.decodeToken(next_tok));
-                    if (stop_matcher.findEarliest(running_text.items) != null) {
+                    if (stop_matcher.endsAfter(running_text.items, old_len)) {
                         hit_stop_seq = true;
                         break;
                     }
@@ -437,6 +389,13 @@ pub const Methods = struct {
         if (stop_matcher.count > 0) {
             if (stop_matcher.findEarliest(final_text)) |pos| final_text = final_text[0..pos];
         }
+        // A reply cut inside a character ends in U+FFFD, as the streamed reply's final flush does.
+        const whole = wholeUtf8Len(final_text);
+        if (whole < final_text.len) {
+            text_buf.shrinkRetainingCapacity(whole);
+            try text_buf.appendSlice(self.a, "\xEF\xBF\xBD");
+            final_text = text_buf.items;
+        }
 
         var json_buf: std.ArrayList(u8) = .empty;
         defer json_buf.deinit(self.a);
@@ -465,3 +424,137 @@ pub const Methods = struct {
         sendJson(fd, 200, json_buf.items);
     }
 };
+
+/// A Qwen4 reply's stop check: the stream's match when streaming, else its decoded text's, as in the direct loop.
+fn Qwen4Stop(comptime Tok: type, comptime Stream: type) type {
+    return struct {
+        a: std.mem.Allocator,
+        tok: *Tok,
+        stops: StopMatcher,
+        sse: ?*Stream,
+        text: std.ArrayList(u8) = .empty,
+        hit: bool = false,
+
+        fn reached(raw: ?*anyopaque, id: u32) anyerror!bool {
+            const s: *@This() = @ptrCast(@alignCast(raw.?));
+            if (s.sse) |sse| {
+                s.hit = sse.hit_stop;
+            } else {
+                const old_len = s.text.items.len;
+                try s.text.appendSlice(s.a, s.tok.decodeToken(id));
+                s.hit = s.stops.endsAfter(s.text.items, old_len);
+            }
+            return s.hit;
+        }
+    };
+}
+
+const CutReply = struct {
+    var bytes = [_][]u8{ @constCast("x"), @constCast("ok"), @constCast("\xE2\x82"), @constCast("\xAC") };
+    extern "c" fn pipe(fds: *[2]c_int) c_int;
+    extern "c" fn read(fd: c_int, buf: [*]u8, n: usize) isize;
+    extern "c" fn close(fd: c_int) c_int;
+
+    fn available(_: *anyopaque) bool {
+        return true;
+    }
+    fn encode(_: *anyopaque, a: std.mem.Allocator, _: qwen4.Prompt) anyerror![]u32 {
+        return a.dupe(u32, &.{0});
+    }
+    // Emits "ok", then the euro sign split over two tokens (E2 82 | AC); a refused id ends it uncounted.
+    fn generate(_: *anyopaque, _: []const u32, max_tokens: usize, sink: *qwen4.Sink) anyerror!spec_mod.SpecStats {
+        var n: usize = 0;
+        for ([_]u32{ 1, 2, 3 }) |id| {
+            if (n == max_tokens) break;
+            if (!try sink.token(id)) break;
+            n += 1;
+        }
+        return .{ .tokens_generated = n, .rounds = n };
+    }
+
+    /// The HTTP body a non-streamed text completion of `max_tokens` answers.
+    fn reply(a: std.mem.Allocator, out: *std.ArrayList(u8), max_tokens: usize) !void {
+        var tok: Tokenizer = .{ .a = a, .vocab_size = bytes.len, .id_to_bytes = &bytes };
+        var dummy: u8 = 0;
+        var srv = try ServerEngine.initQwen4(a, .{ .ctx = &dummy, .device = "host", .context = 64, .available = available, .encode = encode, .generate = generate }, &tok, "m", false);
+        defer srv.deinit();
+        var fds: [2]c_int = undefined;
+        try std.testing.expectEqual(@as(c_int, 0), pipe(&fds));
+        defer _ = close(fds[0]);
+        const body = try std.fmt.allocPrint(a, "{{\"prompt\":\"x\",\"max_tokens\":{d}}}", .{max_tokens});
+        defer a.free(body);
+        srv.handleCompletion(fds[1], body, false) catch |err| {
+            _ = close(fds[1]);
+            return err;
+        };
+        _ = close(fds[1]);
+        var buf: [4096]u8 = undefined;
+        while (true) {
+            const n = read(fds[0], &buf, buf.len);
+            if (n <= 0) break;
+            try out.appendSlice(a, buf[0..@intCast(n)]);
+        }
+        const sep = std.mem.indexOf(u8, out.items, "\r\n\r\n") orelse return error.NoBody;
+        std.mem.copyForwards(u8, out.items, out.items[sep + 4 ..]);
+        out.shrinkRetainingCapacity(out.items.len - sep - 4);
+    }
+};
+
+test "completion: a reply cut inside a character by max_tokens is still valid UTF-8 JSON" {
+    if (!@import("builtin").link_libc) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    for ([_]usize{ 2, 3 }, [_][]const u8{ "ok\xEF\xBF\xBD", "ok\xE2\x82\xAC" }) |max_tokens, want| {
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(a);
+        try CutReply.reply(a, &out, max_tokens);
+        try std.testing.expect(std.unicode.utf8ValidateSlice(out.items));
+        const parsed = try std.json.parseFromSlice(std.json.Value, a, out.items, .{});
+        defer parsed.deinit();
+        const choice = parsed.value.object.get("choices").?.array.items[0].object;
+        try std.testing.expectEqualStrings(want, choice.get("text").?.string);
+        try std.testing.expectEqualStrings("length", choice.get("finish_reason").?.string);
+    }
+}
+
+test "completion: a Qwen4 stop sequence ends the reply at the id that completes it, streamed or not" {
+    const a = std.testing.allocator;
+    const Tok = struct {
+        fn decodeToken(_: *const @This(), id: u32) []const u8 {
+            return CutReply.bytes[id];
+        }
+    };
+    const Stream = struct {
+        hit_stop: bool = false,
+        fn emit(raw: ?*anyopaque, id: u32) void {
+            const sse: *@This() = @ptrCast(@alignCast(raw.?));
+            if (id == 2) sse.hit_stop = true;
+        }
+    };
+    const Stop = Qwen4Stop(Tok, Stream);
+    var tok: Tok = .{};
+    var dummy: u8 = 0;
+    for ([_][]const u8{ "ok", "\u{20ac}", "" }, [_]usize{ 0, 2, 3 }) |stop, counted| {
+        var stops: StopMatcher = .{};
+        stops.stops[0] = stop;
+        stops.count = @intFromBool(stop.len > 0);
+        stops.max_len = stop.len;
+        var at_stop: Stop = .{ .a = a, .tok = &tok, .stops = stops, .sse = null };
+        defer at_stop.text.deinit(a);
+        var out: std.ArrayList(u32) = .empty;
+        defer out.deinit(a);
+        var sink: qwen4.Sink = .{ .a = a, .out = &out, .emit = null, .ctx = null, .stop = Stop.reached, .stop_ctx = &at_stop };
+        const stats = try CutReply.generate(&dummy, &.{}, 3, &sink);
+        try std.testing.expectEqual(counted, stats.tokens_generated);
+        try std.testing.expectEqualSlices(u32, (&[_]u32{ 1, 2, 3 })[0..@min(counted + 1, 3)], out.items);
+        try std.testing.expectEqual(stop.len > 0, at_stop.hit);
+    }
+    var sse: Stream = .{};
+    var at_stop: Stop = .{ .a = a, .tok = &tok, .stops = .{}, .sse = &sse };
+    var out: std.ArrayList(u32) = .empty;
+    defer out.deinit(a);
+    var sink: qwen4.Sink = .{ .a = a, .out = &out, .emit = Stream.emit, .ctx = &sse, .stop = Stop.reached, .stop_ctx = &at_stop };
+    const stats = try CutReply.generate(&dummy, &.{}, 3, &sink);
+    try std.testing.expectEqual(@as(usize, 1), stats.tokens_generated);
+    try std.testing.expectEqualSlices(u32, &.{ 1, 2 }, out.items);
+    try std.testing.expect(at_stop.hit);
+}

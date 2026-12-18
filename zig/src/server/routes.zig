@@ -276,7 +276,9 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     const local = @import("keyless_local.zig");
     if (is_slide_consolidate and !local.allows(srv, conn)) return local.refuse(conn, a, "consolidate the learned facts", true);
     const is_pin = std.mem.startsWith(u8, route, @import("slide_pin.zig").prefix) and std.mem.endsWith(u8, route, "/pin");
-    const imprint_op: ?api.ImprintOp = if (std.mem.eql(u8, route, "/v1/imprint/resume")) .where else if (std.mem.eql(u8, route, "/v1/imprint/load")) .load else null;
+    const forgetting = std.mem.eql(u8, route, "/v1/imprint/forget");
+    if (forgetting and !local.allows(srv, conn)) return local.refuse(conn, a, "forget a saved conversation", true);
+    const imprint_op: ?api.ImprintOp = if (forgetting) .forget_one else if (std.mem.eql(u8, route, "/v1/imprint/resume")) .where else if (std.mem.eql(u8, route, "/v1/imprint/load")) .load else null;
     const is_chat = std.mem.endsWith(u8, route, "/chat/completions");
     const handover_post = if (srv.config.handover) handover_routes.postRoute(route) else null;
     const is_rerank = @import("score_routes.zig").route(route);
@@ -301,7 +303,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
         if (srv.config.confidential) return videos.refuseConfidential(conn, a);
         if (srv.info.video == null) return videos.refuseNotSupported(conn, a);
     }
-    var entered = request_gate.enter(srv, a, conn.key_digest, group, kind);
+    var entered = request_gate.enterConn(srv, conn, a, conn.key_digest, group, kind);
     defer entered.held.release();
     conn.lease = if (entered.held.lease) |*lease| lease else null; // n choices count each against the caps
     defer conn.lease = null;

@@ -1,5 +1,11 @@
 //! Inkling 2 Small and Mini shapes from config.json, refusing every layout the engine does not run.
 const std = @import("std");
+const mini_base = @import("base_eos.zig");
+
+pub const Variant = enum { instruct, base };
+pub const max_eos = mini_base.max_eos;
+pub const base_eos_token = mini_base.base_eos_token;
+pub const instruct_eos_token = mini_base.instruct_eos_token;
 
 /// The most backbone layers the plan tables hold (Inkling 2 Small has 48).
 pub const max_layers = 128;
@@ -136,6 +142,14 @@ pub const Config = struct {
     eos: u32,
     image_token: u32,
     quant: Quant = .modelopt_nvfp4,
+    has_vision: bool = true,
+    variant: Variant = .instruct,
+    eos_ids: [max_eos]u32 = @splat(0),
+    eos_count: u8 = 0,
+
+    pub fn eosSlice(c: *const Config) []const u32 {
+        return c.eos_ids[0..c.eos_count];
+    }
 };
 
 fn get(o: std.json.ObjectMap, key: []const u8, why: *Why) !std.json.Value {
@@ -512,14 +526,18 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
     const arch_name: []const u8 = if (arch_ok) arch.?.array.items[0].string else "";
     const model_name = text(o, "model_type") orelse "";
     const small = std.mem.eql(u8, arch_name, "Inkling2ForConditionalGeneration") and std.mem.eql(u8, model_name, "inkling2");
-    const looped = std.mem.eql(u8, arch_name, "Inkling2LoopForConditionalGeneration") and std.mem.eql(u8, model_name, "inkling2_loop");
+    const looped_vlm = std.mem.eql(u8, arch_name, "Inkling2LoopForConditionalGeneration") and std.mem.eql(u8, model_name, "inkling2_loop");
+    const looped_causal = std.mem.eql(u8, arch_name, "Inkling2LoopForCausalLM") and
+        (std.mem.eql(u8, model_name, "inkling2_loop") or std.mem.eql(u8, model_name, "inkling2_loop_text"));
+    const looped = looped_vlm or looped_causal;
     if (!small and !looped) {
         why.set("not an Inkling 2 checkpoint: Small or Mini model_type and architectures must match", .{});
         return error.NotInkling2;
     }
     try fixed(o, "tie_word_embeddings", false, why);
     const quant = try quantization(o, small, why);
-    const t = try parseText(try object(o, "text_config", why), why);
+    const text_obj = if (looped_causal and o.get("text_config") == null) o else try object(o, "text_config", why);
+    const t = try parseText(text_obj, why);
     if (looped and t.loop == null) {
         why.set("inkling2_loop requires text_config.loop_config", .{});
         return error.BadConfig;
@@ -528,19 +546,23 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
         why.set("loop_config requires the inkling2_loop model and architecture", .{});
         return error.Unsupported;
     }
-    const eos = try int(o, "eos_token_id", why);
-    if (eos >= t.vocab) {
-        why.set("eos_token_id is not a token of the {d}-token vocabulary", .{t.vocab});
-        return error.BadConfig;
-    }
+    const eos_list = try mini_base.parseEos(o, text_obj, t.vocab, why);
     const mtp = if (o.get("mtp_config") != null) try parseMtp(try object(o, "mtp_config", why), &t, why) else null;
     const image = if (o.get("image_token_id") != null) try int(o, "image_token_id", why) else default_image_token;
+    const vision_val = o.get("vision_config");
+    const has_vision = if (looped_causal) (vision_val != null and vision_val.? != .null) else true;
+    const vision_cfg = if (has_vision) try parseVision(try object(o, "vision_config", why), t.hidden, why) else std.mem.zeroes(Vision);
+    const variant: Variant = if (looped_causal or (looped and eos_list.primary == base_eos_token)) .base else .instruct;
     return .{
         .text = t,
-        .vision = try parseVision(try object(o, "vision_config", why), t.hidden, why),
+        .vision = vision_cfg,
         .mtp = mtp,
-        .eos = eos,
+        .eos = eos_list.primary,
         .image_token = image,
         .quant = quant,
+        .has_vision = has_vision,
+        .variant = variant,
+        .eos_ids = eos_list.ids,
+        .eos_count = eos_list.len,
     };
 }

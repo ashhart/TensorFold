@@ -22,7 +22,7 @@ const ROUTINES = {
 
 /** A small original recipe over the existing scheduler, never a second bot runtime. */
 export function buildPersonalRoutine(input: PersonalRoutineInput): Partial<Automation> {
-  const recipe = ROUTINES[input.kind]
+  const recipe = typeof input.kind === 'string' && Object.hasOwn(ROUTINES, input.kind) ? ROUTINES[input.kind] : undefined
   if (!recipe || !input.botId?.trim() || !input.providerId?.trim() || !input.model?.trim()) throw new Error('Choose a bot with a saved model before creating a routine.')
   if (!Array.isArray(input.sourceScope) || input.sourceScope.length > 32) throw new Error('Choose at most 32 exact connected sources.')
   const timeZone = normalizeAutomationTimeZone(input.timeZone)

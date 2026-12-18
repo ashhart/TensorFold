@@ -19,10 +19,12 @@ pub const Model = struct {
     gpa: std.mem.Allocator,
     device: mtl.Device,
     queue: mtl.Queue,
+    fence: mtl.Fence, // a pass's kernels to its state copies: the buffers are untracked
     config: cfg.Config,
     checkpoint: ckpt.Checkpoint,
     weights: weights.Weights,
     kernels: kernels.Kernels,
+    head_pair: ?mtl.Pipeline = null,
     twins: ?twin.Twins = null, // 1-2 row projections where core's scalar twin gives the tiles' bits
     /// The Neural Engine's prompt-row share, when TF_ANE_COLUMNS selects it and the chip answers.
     ane: ?*ane_share.Share,
@@ -37,6 +39,8 @@ pub const Model = struct {
         errdefer m.device.deinit();
         m.queue = try m.device.queue();
         errdefer m.queue.deinit();
+        m.fence = try m.device.fence();
+        errdefer m.fence.deinit();
         m.checkpoint = ckpt.Checkpoint.init(gpa);
         errdefer m.checkpoint.deinit();
         const files = try shards.shardFiles(gpa, io, dir);
@@ -47,6 +51,13 @@ pub const Model = struct {
         errdefer m.kernels.deinit();
         // The override is refused before the twin loads, so a bad value needs no unwind of its pipelines.
         const ane_columns = try ane_policy.columns((@import("sys").environment.Process{}).get("TF_ANE_COLUMNS"));
+        m.head_pair = null;
+        if (try @import("sys").environment.read(bool, "TF_QWEN35_HEAD_PAIR", false)) {
+            const lib = try mtl.Library.fromSource(m.device, @import("kernel_sources").qwen35_head_pair, kernels.options());
+            defer lib.deinit();
+            m.head_pair = try mtl.Pipeline.init(m.device, lib, "qwen35_head_pair", false);
+        }
+        errdefer if (m.head_pair) |p| p.deinit();
         m.twins = try twin.load(m.device, &m.kernels, &m.weights);
         m.ane = null;
         if (ane_policy.requested(ane_columns) and mtl.ane.available()) {
@@ -66,10 +77,12 @@ pub const Model = struct {
     }
 
     pub fn deinit(m: *Model) void {
+        if (m.head_pair) |p| p.deinit();
         if (m.twins) |*t| t.deinit();
         if (m.ane) |share| share.deinit();
         m.kernels.deinit();
         m.checkpoint.deinit();
+        m.fence.deinit();
         m.queue.deinit();
         m.device.deinit();
         m.gpa.destroy(m);

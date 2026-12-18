@@ -16,7 +16,7 @@ const P = struct {
         return F.metal_dflash2_kernels.device_bytes;
     }
     pub fn draftExtraBytes(p: *const Self, vocab: usize, hidden: usize) usize {
-        if (!p.storage.queue.isMetal4()) return 0;
+        if (!p.storage.metal4_kernels) return 0;
         return F.metal_dflash2_nax.headBudgetBytes(vocab, hidden, p.storage.device.tensorUnits());
     }
     pub fn draftKernels(p: *Self, a: std.mem.Allocator) !*DraftKernels {
@@ -65,6 +65,7 @@ const P = struct {
             if (profileEvery()) |every| g.profile = .{ .every = every };
             g.ple_readahead = pleReadahead();
             if (want_q8) g.enableQ8(a);
+            if (try @import("sys").environment.read(?u32, "TF_QWEN4_METAL_PROJECTION", null) != null) g.projection_body = .scalar;
             return g;
         }
     };
@@ -72,7 +73,12 @@ const P = struct {
         return .{};
     }
     pub fn drawer(p: *Self, a: std.mem.Allocator, vocab: usize, rows: usize, streams: usize) !Drawer {
-        return Drawer.load(a, &p.storage, vocab, rows, streams);
+        var d = try Drawer.load(a, &p.storage, vocab, rows, streams);
+        errdefer d.deinitDrained();
+        if (try @import("sys").environment.read(bool, F.metal_coupled_verify.switch_name, false)) {
+            try d.enableCoupledVerify();
+        }
+        return d;
     }
     pub fn visionBytes(_: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, hidden: usize, slots: usize, vo: Api.VisionOpen, prob: *F.Problem) !u64 {
         return Vision.planBytes(a, io, dir, hidden, slots, vo, prob);
@@ -84,10 +90,11 @@ const P = struct {
         return true;
     }
     pub fn isMetal4(p: *const Self) bool {
-        return p.storage.queue.isMetal4();
+        return p.storage.metal4_kernels;
     }
     pub fn close(p: *Self) !void {
         try p.commands.deinit();
+        p.storage.deinit();
         p.storage.queue.deinit();
         p.storage.device.deinit();
         const a = p.a;
@@ -115,6 +122,10 @@ fn profileEvery() ?u64 {
     return F.profile.every(@import("sys").environment.read(u64, "TF_QWEN4_PROFILE", 0) catch return null);
 }
 pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Open, problem: *[]const u8) !?Api.Opened {
+    if (try F.ssd_sparse_state.liveRefusalProcess(a)) |why| {
+        problem.* = why;
+        return null;
+    }
     if (try o.slideRefusal(a, "Macs")) |why| {
         problem.* = why;
         return null;

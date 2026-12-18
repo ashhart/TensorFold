@@ -1,0 +1,28 @@
+SERVER m-b1-c4096-mtp 1 4096 mtp TF_ROUND_PROFILE=1
+CELL m-b1-c4096-mtp batch --batch 1 --context 4096 --sampler greedy --draft off --label m-mtp
+CELL m-b1-c4096-mtp batch --batch 1 --context 4096 --sampler greedy --draft on --label m-mtp
+CELL m-b1-c4096-mtp batch --batch 1 --context 4096 --sampler seeded --draft off --label m-mtp
+CELL m-b1-c4096-mtp batch --batch 1 --context 4096 --sampler seeded --draft on --label m-mtp
+SERVER m-b4-c4096-mtp 4 4096 mtp TF_ROUND_PROFILE=1
+CELL m-b4-c4096-mtp batch --batch 4 --context 4096 --sampler greedy --draft off --label m-mtp
+CELL m-b4-c4096-mtp batch --batch 4 --context 4096 --sampler greedy --draft on --label m-mtp
+CELL m-b4-c4096-mtp batch --batch 4 --context 4096 --sampler seeded --draft off --label m-mtp
+CELL m-b4-c4096-mtp batch --batch 4 --context 4096 --sampler seeded --draft on --label m-mtp
+SERVER admit 4 32768 mtp TF_ROUND_PROFILE=1
+CELL admit admit --context 32768 --draft off --label admit
+CELL admit admit --context 32768 --draft on --label admit
+SERVER solo-admit 1 32768 mtp TF_ROUND_PROFILE=1
+CELL solo-admit oracle --batch 1 --context 32768 --of admit --draft off --label admit-oracle
+SERVER solo-c4096 1 4096 mtp TF_ROUND_PROFILE=1
+CELL solo-c4096 gate --batch 1 --context 4096 --draft off --label solo-plain
+CELL solo-c4096 gate --batch 1 --context 4096 --draft on --label solo-draft
+CELL solo-c4096 oracle --batch 1 --context 4096 --of batch --seeds 4 --draft off --label solo-oracle
+SERVER batched 4 4096 mtp TF_ROUND_PROFILE=1
+CELL batched gate --batch 4 --context 4096 --draft off --label batched-plain
+CELL batched gate --batch 4 --context 4096 --draft on --label batched-draft
+SERVER budget 4 4096 mtp TENSORFOLD_PREFILL_BUDGET=16 TENSORFOLD_PREFILL_SHARE=0.25
+CELL budget gate --batch 4 --context 4096 --draft off --label budget-plain
+SERVER roomy auto 4096 mtp
+CELL roomy gate --batch 1 --context 4096 --draft off --label roomy-plain
+SERVER capped auto 4096 mtp TENSORFOLD_CUDA_MEMORY_LIMIT_GB=auto
+CELL capped gate --batch 1 --context 4096 --draft off --label capped-plain

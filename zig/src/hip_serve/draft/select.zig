@@ -5,6 +5,9 @@ const config = @import("config.zig");
 
 pub const Candidates = walker.Candidates;
 pub const chain = walker.chain;
+pub const grow = walker.grow;
+pub const Landing = walker.Landing;
+pub const nodes = walker.nodes;
 
 comptime {
     // a row's candidates fit the walker's arrays
@@ -27,7 +30,7 @@ test "a chain takes each row's best logit when the selector is silent, ties to t
         .successor = &zero,
     };
     var out: [2]u32 = undefined;
-    chain(c, 0, &out);
+    try chain(c, 0, &out);
     try std.testing.expectEqualSlices(u32, &.{ 1, 0 }, &out);
 }
 
@@ -45,9 +48,9 @@ test "the selector's edge after the previous draft can overturn a row's unary or
         .successor = &succ,
     };
     var out: [1]u32 = undefined;
-    chain(c, 3, &out);
+    try chain(c, 3, &out);
     try std.testing.expectEqual(@as(u32, 2), out[0]);
-    chain(c, 0, &out);
+    try chain(c, 0, &out);
     try std.testing.expectEqual(@as(u32, 1), out[0]);
 }
 
@@ -64,18 +67,18 @@ test "temperature 0 keeps the logits' order over the noise; a sampled rule is a 
         .sampling = .{ .seed = 5, .temperature = 0 },
     };
     var out: [1]u32 = undefined;
-    chain(c, 0, &out);
+    try chain(c, 0, &out);
     try std.testing.expectEqual(@as(u32, 7), out[0]);
     c.sampling = .{ .seed = 5, .temperature = 1.0 };
     c.position = 40;
-    chain(c, 0, &out);
+    try chain(c, 0, &out);
     const first = out[0];
-    chain(c, 0, &out);
+    try chain(c, 0, &out);
     try std.testing.expectEqual(first, out[0]);
     var seen = false;
     for (0..64) |p| {
         c.position = p;
-        chain(c, 0, &out);
+        try chain(c, 0, &out);
         seen = seen or out[0] != 7;
     }
     try std.testing.expect(seen);
@@ -115,11 +118,11 @@ test "fixed rows pick a fixed chain, greedy and sampled" {
         .successor = &succ,
     };
     var out: [rows]u32 = undefined;
-    chain(c, 5, &out);
+    try chain(c, 5, &out);
     try std.testing.expectEqualSlices(u32, &.{ 4, 58, 9, 58, 24, 46, 15 }, &out);
     c.sampling = .{ .seed = 11, .temperature = 0.7 };
     c.position = 100;
-    chain(c, 5, &out);
+    try chain(c, 5, &out);
     try std.testing.expectEqualSlices(u32, &.{ 4, 37, 52, 58, 46, 54, 61 }, &out);
 }
 
@@ -137,6 +140,6 @@ test "a selector projection between bf16 steps keeps its f32 value (an f16 targe
         .successor = &succ,
     };
     var out: [1]u32 = undefined;
-    chain(c, 0, &out);
+    try chain(c, 0, &out);
     try std.testing.expectEqual(@as(u32, 0), out[0]);
 }

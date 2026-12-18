@@ -80,6 +80,8 @@ fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout: u64) !bool
         .prefill_recur_bf16 = &shaders.prefill_recur_bf16,
         .gated_delta_decode_bf16 = &shaders.gated_delta_decode_bf16,
         .fast_norm_gated_bf16 = &shaders.fast_norm_gated_bf16,
+        .fast_norm_gated_bf16_sg = &shaders.fast_norm_gated_bf16_sg,
+        .fast_norm_gated_f32_sg = &shaders.fast_norm_gated_f32_sg,
         .copy_u16 = &shaders.copy_u16,
         .conv_dw1d_f32 = &shaders.conv_dw1d_f32,
         .gdn_split_f32 = &shaders.gdn_split_f32,

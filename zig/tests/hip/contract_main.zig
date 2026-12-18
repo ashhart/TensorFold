@@ -24,6 +24,7 @@ const kv_k = @import("contract_kv_write.zig");
 const tap_k = @import("contract_tap.zig");
 const draft_k = @import("contract_draft.zig");
 const exl3_k = @import("contract_exl3.zig");
+const exl3_routed_k = @import("contract_exl3_routed.zig");
 const topk512_k = @import("contract_dsv41_topk512.zig");
 const dsv41_route_k = @import("contract_dsv41_route.zig");
 const argmax_k = @import("contract_argmax.zig");
@@ -113,7 +114,7 @@ fn image(a: std.mem.Allocator, io: std.Io, group_name: []const u8, profile_name:
     defer ctx.deinit();
     var arch_buffer: [256]u8 = undefined;
     const arch = try hip.Device.archName(&r, 0, &arch_buffer);
-    if (!std.mem.eql(u8, arch, hip.kernels.arch)) {
+    if (!select.runsOn(hip.kernels.arch, arch)) {
         const say = "FAIL image {s}: this GPU is {s}, the kernels are built for {s}\n";
         std.debug.print(say, .{ group_name, arch, hip.kernels.arch });
         return 1;
@@ -147,14 +148,14 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     defer ctx.deinit();
     var arch_buffer: [256]u8 = undefined;
     const arch = try hip.Device.archName(&r, 0, &arch_buffer);
-    if (!std.mem.eql(u8, arch, hip.kernels.arch)) {
+    if (!select.runsOn(hip.kernels.arch, arch)) {
         const say = "FAIL kernel-contract: this GPU is {s}, the kernels are built for {s}\n";
         std.debug.print(say, .{ arch, hip.kernels.arch });
         return 1;
     }
     var s = try hip.Stream.init(&r);
     defer s.deinit();
-    var l = try hip.Launcher.load(&r, .{ .products = .{ .gfx12 = true } }, hip.kernels.images);
+    var l = try hip.Launcher.load(&r, .{ .idx_wmma = true, .products = .{ .gfx12 = true } }, hip.kernels.images);
     defer l.unload();
     var ctl = try hip.Module.load(&r, &controls.bytes);
     defer ctl.unload();
@@ -292,6 +293,10 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     for (&exl3s, exl3_k.registrations) |*m, reg| m.* = .init(a, &r, s, &l, reg);
     defer for (&exl3s) |*m| m.deinit();
     for (&exl3s) |*m| try kernels.append(a, m.kernel());
+    var exl3_routed: [exl3_routed_k.registrations.len]exl3_routed_k.Case = undefined;
+    for (&exl3_routed, exl3_routed_k.registrations) |*m, reg| m.* = .init(a, &r, s, &l, reg);
+    defer for (&exl3_routed) |*m| m.deinit();
+    for (&exl3_routed) |*m| try kernels.append(a, m.kernel());
     var topk512s: [topk512_k.registrations.len]topk512_k.TopK = undefined;
     for (&topk512s, topk512_k.registrations) |*m, reg| m.* = .init(a, &r, s, &l, reg.fault);
     defer for (&topk512s) |*m| m.deinit();
@@ -427,10 +432,27 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     };
     defer for (&sparse) |*x| x.deinit();
     for (&sparse) |*x| try kernels.append(a, x.kernel());
-    var idx_scores: [2]idx_k.IdxScores = undefined;
+    var idx_scores: [std.enums.values(idx_k.Fault).len]idx_k.IdxScores = undefined;
     for (&idx_scores, std.enums.values(idx_k.Fault)) |*x, fault| x.* = .init(a, &r, s, &l, fault);
     defer for (&idx_scores) |*x| x.deinit();
-    for (&idx_scores) |*x| try kernels.append(a, x.kernel());
+    for (&idx_scores) |*x| {
+        try x.bindBaseline(ctl);
+        try kernels.append(a, x.kernel());
+    }
+    var idx_tree: [std.enums.values(idx_k.Fault).len]idx_k.IdxScores = undefined;
+    for (&idx_tree, std.enums.values(idx_k.Fault)) |*x, fault| x.* = .initMode(a, &r, s, &l, .fp32_tree, fault);
+    defer for (&idx_tree) |*x| x.deinit();
+    for (&idx_tree) |*x| {
+        try x.bindBaseline(ctl);
+        try kernels.append(a, x.kernel());
+    }
+    var idx_scores_wmma: [4]idx_k.IdxScores = undefined;
+    idx_scores_wmma[0] = .initMode(a, &r, s, &l, .wmma_bf16, .none);
+    idx_scores_wmma[1] = .initMode(a, &r, s, &l, .wmma_bf16, .one_head_short);
+    idx_scores_wmma[2] = .initMode(a, &r, s, &l, .wmma_bf16_tree, .none);
+    idx_scores_wmma[3] = .initMode(a, &r, s, &l, .wmma_bf16_tree, .one_head_short);
+    defer for (&idx_scores_wmma) |*x| x.deinit();
+    if (matrix or wmma12) for (&idx_scores_wmma) |*x| try kernels.append(a, x.kernel());
     var skews: [skew_k.cases.len]skew_k.Skew = undefined;
     for (&skews, 0..) |*x, i| x.* = .init(a, &r, s, &l, i);
     defer for (&skews) |*x| x.deinit();

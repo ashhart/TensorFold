@@ -17,16 +17,9 @@ pub fn feed(self: anytype, cache: *st.Cache, ids: []const u32, stream: ?*lanes.S
 pub fn feedChunk(self: anytype, cache: *st.Cache, ids: []const u32, stream: ?*lanes.Stream, pictures: ?*img.Rows, cap: u32) !usize {
     const base = cache.len;
     if (stream) |sm| std.debug.assert(sm.prompt().len >= base + ids.len);
-    var end: usize = @min(ids.len, if (cap > 0) @min(self.prefill_rows, cap) else self.prefill_rows);
-    if (stream) |sm| {
-        if (sm.isCancelled()) return error.Cancelled;
-        for (sm.chunks) |x| if (x > base and x < base + end) {
-            end = x - base;
-        };
-        for (sm.reuse.marks) |x| if (x > base and x < base + end) {
-            end = x - base;
-        };
-    }
+    if (stream) |sm| if (sm.isCancelled()) return error.Cancelled;
+    const stops: [2][]const u32 = if (stream) |sm| .{ sm.chunks, sm.reuse.marks } else .{ &.{}, &.{} };
+    const end = st.prefill_rows.cut(base, ids.len, self.prefill_rows, cap, &stops);
     const s = if (end > st.batch_rows) &self.prompt else &self.scratch;
     if (s == &self.scratch) _ = self.nextVerifyGeneration();
     const capture = self.prepared and stream != null;
@@ -125,10 +118,7 @@ pub fn step(self: anytype, stream: *lanes.Stream, max_rows: u32) !bool {
     const cache = self.caches.get(stream) orelse try opening(self, stream);
     errdefer drop(self, stream);
     const ids = stream.prompt();
-    // Beside other streams a chunk is at most 256 rows, so their rounds wait no longer than a short chunk.
-    const busy: u32 = if (self.caches.count() > 1) 256 else 0;
-    const cap = if (max_rows > 0 and busy > 0) @min(max_rows, busy) else @max(max_rows, busy);
-    _ = try feedChunk(self, cache, ids[cache.len..], stream, null, cap);
+    _ = try feedChunk(self, cache, ids[cache.len..], stream, null, st.prefill_rows.stepCap(max_rows, self.caches.count()));
     return cache.len == ids.len;
 }
 

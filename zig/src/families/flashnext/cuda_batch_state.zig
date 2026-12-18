@@ -142,8 +142,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// A caller's view into the pass. Without any, the pass is the server's prompt pass.
         pub const Hooks = struct {
             logits: Logits = .last,
-            /// Device [rows, vocab] bf16 for `.all` (else the pass's own buffer for the last row).
-            logits_out: u64 = 0,
+            logits_out: u64 = 0, // Device [rows, vocab] bf16 for `.all` (else pass's own buffer for last row).
+            greedy_best: ?@import("cuda_head_screen.zig").NS(S).GreedyBestOut = null, // Greedy [rows, 4] fp32.
             keep: ?*Keep = null,
             streams: u64 = 0, // Device [rows, wide] bf16: rows' streams after last write-back; 0: none.
             taps: Taps = .{}, // target hidden-state taps for an external drafter (e.g. DFlash2); count 0: none
@@ -399,10 +399,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 n += fused_rows * (idw + 2) * 4 + lanes_bytes;
                 n += cap * (experts_n + 1) * 4 + pairs * 4 * 2 + pairs * 4 + items * 3 * 4 + 8 + pairs * 4 + nblk * (experts_n + 1) * 4 + pairs * 4;
                 n += cap * z.shared * 6 + cap * dims * 4;
-                n += sizes.moeActBytes(cap, z.slots) + (if (z.exl3) sizes.exl3Bytes(cap, z.slots) else 0) + (pairs + z.slots) * dims * 4 + cap * dims * 2;
+                n += sizes.moeActBytes(cap, z.slots) + (if (z.exl3) sizes.exl3Bytes(cap, z.slots) else 0) + (pairs + sizes.extraMoeRows(z.tp) * z.slots) * dims * 4 + cap * dims * 2;
                 n += cap * dims * 2 + cap * (dims / 32) * 4 + cap * wide * 2 + cap * dims * 2 + 4 * cap * dims * 4;
                 n += cap * wide * 2 * 2 + cap * streams * 4 + vocab * 2 + head_rows * vocab + half * 4 + 4096;
-                n += (cap + 1) * dims * 4 + cap * pocket_stride * 4;
+                n += (cap + sizes.extraMoeRows(z.tp)) * dims * 4 + cap * pocket_stride * 4;
                 n += cap * out_k * 4 + cap * dims * 6;
                 return n;
             }
@@ -475,9 +475,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 s.shared_out = try s.add(gpa, d, cap * dims * 4);
                 s.moe_act = try s.add(gpa, d, sizes.moeActBytes(cap, z.slots));
                 if (z.exl3) s.exl3_scratch = try s.add(gpa, d, sizes.exl3Bytes(cap, z.slots));
-                s.y = try s.add(gpa, d, (pairs + z.slots) * dims * 4); // a spare row: the exchange's odd-row pad
+                s.y = try s.add(gpa, d, (pairs + sizes.extraMoeRows(z.tp) * z.slots) * dims * 4); // exchange pad rows
                 s.branch = try s.add(gpa, d, cap * dims * 2);
-                s.moe_f32 = try s.add(gpa, d, (cap + 1) * dims * 4);
+                s.moe_f32 = try s.add(gpa, d, (cap + sizes.extraMoeRows(z.tp)) * dims * 4);
                 s.pocket_act = try s.add(gpa, d, cap * pocket_stride * 4);
                 s.ple_emb = try s.add(gpa, d, cap * dims * 2);
                 s.ple_xs = try s.add(gpa, d, cap * (dims / 32) * 4);
@@ -553,6 +553,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             layers: []const Layer,
             mixer: HcW,
             head: Q4,
+            screen: ?*const @import("cuda_head_screen.zig").NS(S).Screen = null, // TF_FLASHNEXT_HEAD_SCREEN
             ngram: *const ple.Ngram,
             /// The engine's own adds to the MoE outputs: a taught folder's pockets (null: none).
             pocket: ?MoeAdd = null,

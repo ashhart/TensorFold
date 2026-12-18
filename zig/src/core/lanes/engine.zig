@@ -17,6 +17,8 @@ const lone_costs = @import("lone_costs.zig");
 const open = @import("open.zig");
 const handover = @import("handover.zig");
 const trim = @import("trim.zig");
+const stage_rounds = @import("stage_rounds.zig");
+const land = @import("land.zig").land;
 const Stream = sm.Stream;
 const Feed = be.Feed;
 const LogRow = @import("logprob.zig").Row;
@@ -43,6 +45,7 @@ pub const Engine = struct {
     trim: ?trim.Trim = null, // a family's row policy in place of the built-in allocation (lanes/trim.zig)
     rule: depth.Rule,
     live: std.ArrayList(*Stream) = .empty, // admitted streams in admission order (Python `_live`)
+    admitted: u32 = 0, // the streams its host serves at once (LaneHost.init; 0: none known), Config.streamsAtOnce
     drafted: u64 = 0,
     accepted: u64 = 0,
     shared_rounds: u64 = 0,
@@ -60,6 +63,7 @@ pub const Engine = struct {
     unread: std.ArrayList(Unread) = .empty, // queued draws the log reads at the step's end
     price_log: ?bool = null, // TF_SHARED_PRICE_LOG, read at the first priced shared round (lanes/price_log.zig)
     preempt: @import("preempt.zig").State = .{},
+    stage: stage_rounds.State = .{}, // pipelined shared rounds in flight (stage_rounds.zig)
     pub fn init(gpa: Allocator, cfg: *const Config, backend: be.Backend, clock: be.Clock) Engine {
         return .{
             .gpa = gpa,
@@ -97,6 +101,7 @@ pub const Engine = struct {
         e.unread.deinit(e.gpa);
         e.rule.deinit();
         for (&e.lone_kept) |*mode| for (mode) |*k| if (k.*) |*x| x.deinit(e.gpa);
+        e.stage.deinit(e.gpa);
         e.arena.deinit();
     }
 
@@ -110,7 +115,6 @@ pub const Engine = struct {
     pub const addStreamCommitted = open.addCommitted;
     pub const addStreams = open.addStreams;
     pub const batchable = open.batchable;
-    pub const max_together = open.max_together;
 
     /// Whether the backend prefills several prompts in one pass (addStreams batches them).
     pub fn batchesPrompts(e: *const Engine) bool {
@@ -131,6 +135,8 @@ pub const Engine = struct {
         const a = e.arena.allocator();
         try trail.event(e, &.{ f("ev", str("step")), f("index", int(e.steps)) });
         e.steps += 1;
+        e.preempt.step_committed = 0;
+        try e.stage.take(); // a settle between steps that failed fails this round
         try @import("preempt.zig").readmit(e);
         var live: std.ArrayList(*Stream) = .empty;
         for (e.live.items) |s| {
@@ -152,11 +158,10 @@ pub const Engine = struct {
             s.shared_round = true;
         };
         if (live.items.len > 1 and e.cfg.family_streams) {
-            const chosen = try e.takeTurns(live.items);
-            e.shared_rounds += 1;
-            for (chosen) |s| s.served = e.shared_rounds;
-            try e.roundStreams(chosen);
+            const k = try e.backend.stageRounds();
+            if (k > 0) try stage_rounds.shared(e, live.items, k, Engine.askDrafts) else try e.roundStreams(try e.turns(live.items, e.cfg.streamsAtOnce(e.admitted)));
         } else {
+            if (e.stage.count > 0) try e.settle(); // a lone round runs with no shared round in flight
             for (live.items) |s| {
                 if (s.finished or s.paused) continue;
                 // logprobs and grammars take verify windows: rows' logits are read, or bits made, before a forward
@@ -165,13 +170,22 @@ pub const Engine = struct {
                 if (r.rows > 0) s.min_rows = if (s.min_rows == 0) r.rows else @min(s.min_rows, r.rows);
             }
         }
+        if (e.preempt.step_committed > 0) e.preempt.committed_rounds += 1;
         try trail.resolve(e);
         try e.sweep();
         try trail.state(e);
     }
 
-    /// Least recently served streams within the stream and row limits, never cutting pending or forced rows.
-    fn takeTurns(e: *Engine, live: []*Stream) ![]*Stream {
+    /// The next shared round's streams, each marked served by it.
+    pub fn turns(e: *Engine, live: []*Stream, most: usize) ![]*Stream {
+        const chosen = try e.takeTurns(live, most);
+        e.shared_rounds += 1;
+        for (chosen) |s| s.served = e.shared_rounds;
+        return chosen;
+    }
+
+    /// Least recently served streams within the stream (`most`) and row limits, never cutting pending or forced rows.
+    fn takeTurns(e: *Engine, live: []*Stream, most: usize) ![]*Stream {
         const a = e.arena.allocator();
         const order = try a.alloc(usize, live.len);
         for (order, 0..) |*o, i| o.* = i;
@@ -192,7 +206,7 @@ pub const Engine = struct {
         for (order) |i| {
             const s = live[i];
             const need: u64 = if (s.drafts) @min(@min(e.cfg.base_width, e.cfg.batch_rows), 1 + s.force.items.len) else 1;
-            if (chosen.items.len == e.cfg.batch_streams) break;
+            if (chosen.items.len == most) break;
             if (chosen.items.len > 0 and rows + need > e.cfg.batch_rows) continue;
             try chosen.append(a, i);
             rows += need;
@@ -222,6 +236,7 @@ pub const Engine = struct {
         var plans = [_]Plan{try win.plan(e, s, copied)};
         if (plans[0].kind == .head and (e.cfg.node_probabilities or e.trim != null or lone_costs.enabled(e, plans[0]))) try win.allocate(e, &plans);
         try win.constrain(e, &plans[0]);
+        try @import("window_cut.zig").applyDraftBudget(a, s, &plans[0]);
         const plan = plans[0];
         const early = e.cfg.family_mtp and s.drafts and plan.kind != .forced and e.cfg.speculate_early and plan.parents == null and s.grammar == null;
         const windows = [_]be.Window{try win.build(e, plan, early)};
@@ -243,7 +258,7 @@ pub const Engine = struct {
                 try e.askDrafts(&.{.{ .stream = s, .follow = o.follow, .rows = o.path, .start = plan.position, .position = s.cache_len + 1, .depth = d, .early = true }});
             } else {
                 if (early) if (e.backend.vtable.unspeculate) |undo| try undo(e.backend.ptr, s);
-                try e.draftLate(s, plan.position, o.follow, o.path, null);
+                _ = try e.draftLate(s, plan.position, o.follow, o.path, null);
             }
             if (e.cfg.timed and (plan.kind == .head or (plan.kind == .none and e.cfg.plain_guard))) {
                 const ms = e.clock.elapsedMs(.cost);
@@ -300,6 +315,7 @@ pub const Engine = struct {
             for (path[1..]) |r| try committed.append(a, accept.targetPick(sampled, parents, r));
             try committed.append(a, sampled[path[path.len - 1]]);
             if (s.proposer) |pr| pr.round(@intCast(rows), @intCast(path.len - 1));
+            if (s.draft_budget) |b| b.observe(b.ctx, @intCast(rows - 1), @intCast(path.len - 1));
             if (rows > 1) {
                 const kept = path.len - 1;
                 e.drafted += rows - 1;
@@ -389,6 +405,7 @@ pub const Engine = struct {
             for (committed_rows, committed.items, path[0..committed.items.len]) |*r, t, row| r.* = rows_lp[row].forToken(t);
         }
         const landed = try s.commit(e.gpa, committed.items, committed_rows);
+        e.preempt.step_committed += landed;
         const got = committed.items[0..landed];
         if (s.finished and got.len < path.len) path = path[0 .. got.len + 1];
         const keep = path.len;
@@ -408,12 +425,13 @@ pub const Engine = struct {
         return .{ .got = got, .path = path, .cut = cut, .follow = committed.items[0..keep] };
     }
 
-    /// Read the kept rows with their following tokens and ask the head for the next round's drafts.
-    pub fn draftLate(e: *Engine, s: *Stream, start: u64, follow: []const u32, path: []const u32, budget: ?i64) !void {
+    /// Ask the head for the next round's drafts; returns the resolved depth (0: a copy ahead under copy_first).
+    pub fn draftLate(e: *Engine, s: *Stream, start: u64, follow: []const u32, path: []const u32, budget: ?i64) !u32 {
         var w = win.who(s);
         const d: u32 = @intCast(try e.rule.headDepth(&w, budget, win.probe(e)));
         const request: be.DraftRequest = .{ .stream = s, .follow = follow, .rows = path, .start = start, .position = s.cache_len + 1, .depth = d };
         if (!e.late.put(e.backend.defer_lone_draft and e.alone, request)) try e.askDrafts(&.{request});
+        return d;
     }
 
     pub const testing = if (@import("builtin").is_test) struct {
@@ -489,19 +507,11 @@ pub const Engine = struct {
             try trail.pipe(e, s, before, result.got);
             return result;
         }
-        var current: Feed = .{ .handle = s.inflight.? };
-        s.inflight = null;
-        if (try e.forcedNext(s)) |t| current = .{ .value = t };
-        var token: u32 = undefined;
-        if (mode == .drain) {
-            token = try e.readFeed(current); // the last queued step: no new one
-            s.mode = .verify;
-        } else {
-            try e.queueNext(s, current); // the GPU starts the next step first
-            token = try e.readFeed(current);
-        }
+        const token = try land(e, s, mode != .drain); // the GPU starts the next step first; a drain queues none
+        if (mode == .drain) s.mode = .verify;
         s.rounds += 1;
         const landed = try s.commit(e.gpa, &.{token}, &.{});
+        e.preempt.step_committed += landed;
         s.pending = token;
         if (s.recall) |r| r.noteHead(1); // a step lands one token: the bar a copy must beat
         if (e.cfg.root_copies) s.root_copy_miss = false;
@@ -515,12 +525,10 @@ pub const Engine = struct {
 
     /// Land the queued token without queuing another (a shared round is synchronous).
     pub fn landInflight(e: *Engine, s: *Stream) !void {
-        var current: Feed = .{ .handle = s.inflight.? };
-        s.inflight = null;
-        if (try e.forcedNext(s)) |t| current = .{ .value = t };
-        const token = try e.readFeed(current);
+        const token = try land(e, s, false);
         s.rounds += 1;
         const landed = try s.commit(e.gpa, &.{token}, &.{});
+        e.preempt.step_committed += landed;
         s.pending = token;
         s.mode = .verify;
         try trail.event(e, &.{ f("ev", str("land")), f("stream", str(s.id)), f("got", .{ .u32s = s.emitted()[s.emitted().len - landed ..] }) });
@@ -559,7 +567,20 @@ pub const Engine = struct {
         };
     }
 
+    /// Every pipelined round in flight concluded, oldest first: before prompt work, cancels and releases.
+    pub fn settle(e: *Engine) !void {
+        return stage_rounds.drain(e, Engine.askDrafts);
+    }
+
+    /// `settle` where no error can return: a failure is kept, and the next step returns it.
+    pub fn settleOrKeep(e: *Engine) void {
+        e.settle() catch |err| {
+            e.stage.failed = e.stage.failed orelse err;
+        };
+    }
+
     pub fn release(e: *Engine, s: *Stream) void {
+        e.settleOrKeep();
         @import("window_price.zig").release(e, s);
         e.preempt.dropStream(e.backend, s);
         e.late.cancel(s);

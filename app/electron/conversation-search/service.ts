@@ -118,7 +118,8 @@ export function createConversationSearchService(deps: ConversationSearchDependen
           projectId: thread.projectId ?? null, updatedAt: thread.updatedAt || thread.createdAt || 0,
           itemId, source: messageIndex !== undefined ? 'history' : itemId === null ? 'title' : 'timeline',
           ...(messageIndex !== undefined ? { messageIndex } : {}),
-          ...searchExcerpt(bounded, terms), score: terms.length + (phrase ? 4 : 0) + (itemId === null ? 1 : 0), order,
+          // Excerpt the text conversationSearchMatchIsCurrent re-reads, not the scan-budget slice.
+          ...searchExcerpt(text.slice(0, MAX_ITEM_CHARS), terms), score: terms.length + (phrase ? 4 : 0) + (itemId === null ? 1 : 0), order,
         })
       }
       scan: for (const thread of visible) {

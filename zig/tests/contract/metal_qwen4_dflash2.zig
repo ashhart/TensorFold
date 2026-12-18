@@ -1,5 +1,7 @@
-//! The native Metal draft wrappers against the serial host kernels: exact words, repeats, guards and unchanged inputs.
+//! Metal arithmetic matches the serial host by NaN class; other words, repeats, copies and top-k stay exact.
 const std = @import("std");
+const bits = @import("qwen4").family.dflash2_bits;
+const equal = bits.exact;
 const M = @import("metal");
 const F = @import("qwen4").family;
 const tf = @import("tensorfold");
@@ -19,7 +21,12 @@ const Host = struct {
     }
 };
 const HT = F.arena.Arena(Host).Tensor;
-const Part = enum { norm, rope, conv, attention };
+pub const Part = enum { norm, rope, conv, attention };
+pub fn outputEqual(part: Part, want: []const u8, got: []const u8) !void {
+    switch (part) {
+        .norm, .rope, .conv, .attention => try bits.arithmetic(want, got),
+    }
+}
 fn view(r: Ref, rows: usize, width: usize) T {
     return .{ .buffer = r.buf, .offset = r.off, .rows = rows, .width = width, .kind = .bf16 };
 }
@@ -38,9 +45,6 @@ fn input(r: *Rig, rows: usize, width: usize, seed: u64, nonfinite: bool) !T {
     }
     return view(try r.input(std.mem.sliceAsBytes(words)), rows, width);
 }
-fn equal(want: []const u8, got: []const u8) !void {
-    if (!std.mem.eql(u8, want, got)) return error.DFlash2MetalBits;
-}
 fn check(a: std.mem.Allocator, device: M.Device, queue: M.Queue, part: Part, rows: usize, secondary: usize, nonfinite: bool, window: u32) !void {
     var rig: Rig = .{ .a = a, .device = device, .queue = queue };
     defer rig.deinit();
@@ -55,6 +59,8 @@ fn check(a: std.mem.Allocator, device: M.Device, queue: M.Queue, part: Part, row
     const y = view(try rig.output(rows * 2048 * 2), rows, 2048);
     const expected = try a.alloc(u8, rows * 2048 * 2);
     defer a.free(expected);
+    const first = try a.alloc(u8, expected.len);
+    defer a.free(first);
     const hy: HT = .{ .buffer = expected, .offset = 0, .rows = rows, .width = 2048, .kind = .bf16 };
     var gain: T = undefined;
     var dynamic: T = undefined;
@@ -92,7 +98,7 @@ fn check(a: std.mem.Allocator, device: M.Device, queue: M.Queue, part: Part, row
     }
     const original = try a.dupe(u8, try rig.inputBytes());
     defer a.free(original);
-    for (0..5) |_| {
+    for (0..5) |repeat| {
         try session.begin();
         errdefer session.discard();
         switch (part) {
@@ -103,7 +109,9 @@ fn check(a: std.mem.Allocator, device: M.Device, queue: M.Queue, part: Part, row
         }
         try session.submit();
         try b.drain();
-        try equal(expected, try rig.outputBytes());
+        const actual = try rig.outputBytes();
+        try outputEqual(part, expected, actual);
+        if (repeat == 0) @memcpy(first, actual) else try equal(first, actual);
         try equal(original, try rig.inputBytes());
         if (!try rig.intact()) return error.DFlash2MetalGuard;
     }
@@ -136,8 +144,13 @@ fn topk(a: std.mem.Allocator, device: M.Device, queue: M.Queue) !void {
     std.mem.writeInt(u16, x.buffer.contents()[x.offset..][0..2], 0x7fc1, .little);
     if (k.topk(x, 16, &ids, &values)) |_| return error.DFlash2MetalNonfinite else |err| if (err != error.DraftLatticeFinite) return err;
 }
-/// A byte-exact probe supplements gates 1-4; it does not claim compile-limit or whole-checkpoint qualification.
+/// An arithmetic probe supplements gates 1-4; it does not claim compile-limit or whole-checkpoint qualification.
 pub fn run(a: std.mem.Allocator, device: M.Device, queue: M.Queue, only: ?[]const u8) !void {
+    if (only) |needle| if (std.mem.eql(u8, needle, "qwen4-dflash2-rope")) {
+        for ([_]usize{ 8, 128 }) |rows| for ([_]bool{ false, true }) |nf| try check(a, device, queue, .rope, rows, 128, nf, 0);
+        std.debug.print("QWEN4_DFLASH2 metal rope exact: cases=4 repeats=5 PASS; arithmetic NaNs by class; checkpoint tokens unchecked\n", .{});
+        return;
+    };
     if (only) |needle| if (std.mem.indexOf(u8, "qwen4 dflash2 metal exact", needle) == null) return;
     var cases: usize = 0;
     for ([_]usize{ 8, 128 }) |rows| {
@@ -149,10 +162,10 @@ pub fn run(a: std.mem.Allocator, device: M.Device, queue: M.Queue, only: ?[]cons
             try check(a, device, queue, .rope, rows, 128, nf, 0);
             cases += 1;
         }
-        for (0..2) |branch| {
-            try check(a, device, queue, .conv, rows, branch, false, 0);
+        for (0..2) |branch| for ([_]bool{ false, true }) |nf| {
+            try check(a, device, queue, .conv, rows, branch, nf, 0);
             cases += 1;
-        }
+        };
     }
     // 2048 is the declared window; serving passes 2047 (the window less the query's own row)
     for ([_]u32{ 2048, 2047 }) |window| for ([_]usize{ 0, 40, 2047 }) |kept| for ([_]bool{ false, true }) |nf| {
@@ -161,5 +174,5 @@ pub fn run(a: std.mem.Allocator, device: M.Device, queue: M.Queue, only: ?[]cons
     };
     try topk(a, device, queue);
     cases += 1;
-    std.debug.print("QWEN4_DFLASH2 metal exact: cases={d} repeats=5 PASS; compile limits and checkpoint tokens unchecked\n", .{cases});
+    std.debug.print("QWEN4_DFLASH2 metal exact: cases={d} repeats=5 PASS; arithmetic NaNs by class; compile limits and checkpoint tokens unchecked\n", .{cases});
 }

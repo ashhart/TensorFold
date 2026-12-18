@@ -59,7 +59,8 @@ export function createBenchmarkController(port: BenchmarkPort, changed: (state: 
     acting = true; epoch++; publish({ action: kind, error: '', notice: '' })
     try { await work() }
     catch { if (alive) publish({ error: kind === 'start' ? 'The benchmark could not start; finish local chat/API work, check the cached model and engine, then refresh and retry.' : 'This benchmark action failed; refresh its saved status before trying again.' }) }
-    finally { acting = false; if (alive) publish({ action: null }) }
+    // The action's epoch bump drops any pending read, so that read can no longer clear its own loading state.
+    finally { acting = false; if (alive) publish({ action: null, loading: false }) }
   }
   return {
     snapshot: () => state,

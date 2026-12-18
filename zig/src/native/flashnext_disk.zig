@@ -172,10 +172,46 @@ pub fn identity(gpa: Allocator, io: std.Io, dir: []const u8, eng: *fx.Engine) !?
     @import("disk_identity.zig").profile(&h, .{ .family = "qwen4_exp", .backend = "metal" });
     const id = servingKey(h.final(), gpa, io, dir, eng.r) catch |err| {
         if (err != error.UnverifiedPersistence) return err;
-        std.log.info("flash next: persisted state stays cold until input content digests are verified", .{});
+        const root = tf.digest_cache.environmentRoot(gpa) catch null; // a diagnostic never fails the load
+        defer if (root) |p| gpa.free(p);
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        coldLine(&out.writer, root, dir, eng.supplied_pack) catch {};
+        std.log.warn("{s}", .{out.written()});
         return null;
     };
     return .{ .id = id, .rate = 4143.0 / (@as(f64, @floatFromInt(@max(ns, 1))) / 1e9) };
+}
+
+/// The cold disk tier's cause and fix: only the managed cache rebuilds a deleted pack; a supplied one is regenerated.
+fn coldLine(w: *std.Io.Writer, digest_root: ?[]const u8, model_dir: []const u8, supplied: ?[]const u8) std.Io.Writer.Error!void {
+    try w.writeAll("flash next: persisted state stays cold because no verified digest records the loaded inputs");
+    if (digest_root) |root| {
+        try w.writeAll(" in ");
+        try quoted(w, root);
+    } else try w.writeAll(" and the digest cache root is unavailable (HOME is unset or not absolute), so verification cannot be recorded");
+    if (supplied) |pack_dir| {
+        try w.writeAll("; a load never rebuilds the supplied pack in ");
+        try quoted(w, pack_dir);
+        try w.writeAll(" (TF_FLASHNEXT_DUMP) or records its inputs: ");
+        if (digest_root == null) try w.writeAll("set HOME to an absolute writable path, then ");
+        try w.writeAll("regenerate it with: tf-flashnext-pack ");
+        try quoted(w, model_dir);
+        try w.writeByte(' ');
+        try quoted(w, pack_dir);
+        try w.writeAll(" --draft-vocab 'zig/src/families/flashnext/draft_vocab_default.txt', which verifies the inputs into the digest root, and reload");
+    } else if (digest_root != null) {
+        try w.writeAll("; delete the converted checkpoint pack once so the managed pack cache rebuilds it, re-reading the inputs, and the next load restores the disk tier");
+    } else try w.writeAll("; set HOME to an absolute writable path and reload");
+}
+
+/// A POSIX single-quoted path, so cache roots with spaces or quotes stay one unambiguous argument.
+fn quoted(w: *std.Io.Writer, path: []const u8) std.Io.Writer.Error!void {
+    try w.writeByte('\'');
+    for (path) |ch| {
+        if (ch == '\'') try w.writeAll("'\\''") else try w.writeByte(ch);
+    }
+    try w.writeByte('\'');
 }
 
 fn servingKey(legacy: u64, a: Allocator, io: std.Io, dir: []const u8, run: anytype) !u64 {
@@ -271,4 +307,51 @@ test "Flash Next disk: the served window sizes the eviction allowance past the d
     try std.testing.expect(whole > 1 << 30);
     try std.testing.expectEqual(@as(u64, 1 << 30), r.staging_bytes); // the sliced cap stays bounded
     try std.testing.expectEqual(@max(1 << 30, @min(whole, store.budget)), rows.write.slice.evictionAllowance(r));
+}
+
+fn coldText(buf: []u8, digest_root: ?[]const u8, supplied: ?[]const u8) ![]const u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    try coldLine(&w, digest_root, "/models/flash next", supplied);
+    return w.buffered();
+}
+
+fn has(text: []const u8, part: []const u8) bool {
+    return std.mem.indexOf(u8, text, part) != null;
+}
+
+test "Flash Next disk: the cold tier names the unverified cause and the way out" {
+    var buf: [1024]u8 = undefined;
+    const managed = try coldText(&buf, "/var/cache/tensorfold/file-digests/v1", null);
+    for ([_][]const u8{ "persisted state stays cold", "no verified digest records the loaded inputs in '/var/cache/tensorfold/file-digests/v1'", "delete the converted checkpoint pack once", "managed pack cache rebuilds it", "restores the disk tier" }) |text|
+        try std.testing.expect(has(managed, text));
+    try std.testing.expect(!has(managed, "tf-flashnext-pack") and !has(managed, "supplied"));
+
+    var bare_buf: [1024]u8 = undefined;
+    const bare = try coldText(&bare_buf, null, null);
+    for ([_][]const u8{ "digest cache root is unavailable", "verification cannot be recorded", "set HOME to an absolute writable path and reload" }) |text|
+        try std.testing.expect(has(bare, text));
+    try std.testing.expect(!has(bare, "delete")); // no deletion can restore an unavailable root
+}
+
+test "Flash Next disk: a supplied pack with missing digests is regenerated through the pack tool, never deleted" {
+    const command = "tf-flashnext-pack '/models/flash next' '/packs/a b'\\''c' --draft-vocab 'zig/src/families/flashnext/draft_vocab_default.txt'";
+    var buf: [1024]u8 = undefined;
+    const rooted = try coldText(&buf, "/srv/tf/.cache/tensorfold/file-digests/v1", "/packs/a b'c");
+    for ([_][]const u8{ "in '/srv/tf/.cache/tensorfold/file-digests/v1'", "a load never rebuilds the supplied pack in '/packs/a b'\\''c' (TF_FLASHNEXT_DUMP)", "regenerate it with: ", command, "verifies the inputs into the digest root, and reload" }) |text|
+        try std.testing.expect(has(rooted, text));
+    try std.testing.expect(!has(rooted, "set HOME")); // the root is already there: HOME alone backfills nothing
+
+    var bare_buf: [1024]u8 = undefined;
+    const bare = try coldText(&bare_buf, null, "/packs/a b'c");
+    for ([_][]const u8{ "digest cache root is unavailable", "set HOME to an absolute writable path, then regenerate it with: ", command }) |text|
+        try std.testing.expect(has(bare, text));
+    try std.testing.expect(std.mem.endsWith(u8, bare, ", and reload"));
+    for ([_][]const u8{ rooted, bare }) |text| for ([_][]const u8{ "delete", "Delete", "remove", "rm " }) |word| try std.testing.expect(!has(text, word));
+}
+
+test "Flash Next disk: quoted cache roots survive spaces and quotes" {
+    var buf: [64]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try quoted(&w, "/tmp/a b'c");
+    try std.testing.expectEqualStrings("'/tmp/a b'\\''c'", w.buffered());
 }

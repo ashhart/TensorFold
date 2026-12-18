@@ -67,11 +67,18 @@ export function geminiSpawnEnv(provider: Provider, inherited: NodeJS.ProcessEnv 
 export function parseGeminiOutput(stdout: string): { response: string; errorMessage: string | null } {
   const text = stdout.trim()
   if (!text) return { response: '', errorMessage: null }
-  // The object may be preceded by stray non-JSON warnings; take the first '{' onward.
-  const start = text.indexOf('{')
-  if (start < 0) return { response: '', errorMessage: null }
-  try {
-    const parsed = JSON.parse(text.slice(start))
+  // Stray warnings may precede the object and hold braces too: try the first '{', then each line-start '{'.
+  const starts = new Set<number>([text.indexOf('{')])
+  const lineStart = /^[ \t]*\{/gm
+  while (lineStart.exec(text)) starts.add(lineStart.lastIndex - 1)
+  starts.delete(-1)
+  for (const start of starts) {
+    let parsed: any
+    try {
+      parsed = JSON.parse(text.slice(start))
+    } catch {
+      continue
+    }
     const response = typeof parsed?.response === 'string' ? parsed.response : ''
     let errorMessage: string | null = null
     if (parsed?.error) {
@@ -81,9 +88,8 @@ export function parseGeminiOutput(stdout: string): { response: string; errorMess
         : JSON.stringify(err).slice(0, 300)
     }
     return { response, errorMessage }
-  } catch {
-    return { response: '', errorMessage: null }
   }
+  return { response: '', errorMessage: null }
 }
 
 export function geminiFailureMessage(opts: { exitCode: number; stderr: string; errorMessage: string | null }): string | null {
@@ -142,6 +148,9 @@ export async function* streamGeminiCli(params: GeminiCliParams): AsyncGenerator<
 
   let stdout = ''
   let stderr = ''
+  // Decode as one UTF-8 stream so a character split across two pipe chunks is not turned into U+FFFD.
+  proc.stdout.setEncoding('utf8')
+  proc.stderr.setEncoding('utf8')
   proc.stdout.on('data', (d) => { stdout += String(d) })
   proc.stderr.on('data', (d) => { stderr = (stderr + String(d)).slice(-4000) })
 

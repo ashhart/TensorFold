@@ -43,7 +43,7 @@ pub fn check(srv: *Server, a: Allocator, is_chat: bool, raw: Value) Allocator.Er
             const context = run_cx.kind == .context_length;
             if (context and srv.config.compact_at != null and p.input.messages == .array and srv.info.context_window > 0) return .compacts;
             if (run_cx.kind == .other) run_cx.kind = .server;
-            return refused(a, run_cx, field, context and p.stream);
+            return refused(a, run_cx, field, context and p.stream and @import("errors.zig").contextStreamed(true));
         },
     };
     defer srv.release(prepared.preparing, prepared.request);

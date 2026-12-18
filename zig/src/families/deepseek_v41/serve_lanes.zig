@@ -132,8 +132,8 @@ pub const Served = struct {
         s.backend = backend;
         s.nd = .{};
         const dspark_on = backend.pass(backend.ptr) != null;
-        const limit: i64 = @intCast(backend.limit);
-        const window: u64 = @intCast(@min(context orelse limit, limit));
+        const limit: i64 = std.math.cast(i64, backend.limit) orelse return error.ContextTooLarge;
+        const window: u64 = @intCast(@max(@min(context orelse limit, limit), 0));
         // draft pricing: the cached calibration and depth knobs (TF_DSV41_CALIB=measure: timed now, stored)
         const knobs = backend.calib orelse calib_env.Knobs.fromEnv();
         const want: calib_env.Shape = .{ .slots = backend.slots, .world = backend.world, .dspark = dspark_on, .context = window, .id = backend.calib_id };
@@ -166,7 +166,7 @@ pub const Served = struct {
         const trees = if (dspark_on) backend.trees orelse try tree.Settings.fromEnv() else tree.Settings{};
         s.x = try ln.Lanes.init(gpa, tgt, pass, s.costs, .{ .shape = backend.shape, .slots = backend.slots, .siblings = trees.siblings, .sib_rows = trees.sib_rows, .dup = trees.dup, .depth = try calib_env.depthSettingsFor(&calib_env.env, backend.shape.block), .spec = if (dspark_on) try spec.Settings.fromEnvOr2(backend.spec_default, backend.spec_nucleus_default) else .{}, .plain_streams_default = 3, .steps = backend.steps, .step_rows = backend.prefill_step });
         s.arena = std.heap.ArenaAllocator.init(gpa);
-        s.cfg = try lanes.Config.init(gpa, try s.x.model(s.arena.allocator(), 64), 16, 15);
+        s.cfg = try lanes.Config.init(gpa, try s.x.model(s.arena.allocator(), 64), backend.forward_rows, @min(15, backend.forward_rows - 1));
         s.x.policy.depth.forward_rows = backend.forward_rows;
         // drafts sized from cost tables, not the wall clock, so HTTP == CLI replay (TF_DSV41_DRAFT_TIMED=1: measured)
         s.cfg.timed = try @import("sys").environment.read(bool, "TF_DSV41_DRAFT_TIMED", false);
@@ -176,10 +176,13 @@ pub const Served = struct {
         s.clock = .{ .io = io };
         s.core = lanes.Engine.init(gpa, &s.cfg, s.x.backend(), s.clock.clock());
         s.x.attach(&s.core);
-        s.host = api.LaneHost.init(gpa, io, &s.core, .{ .name = backend.name, .draft_kv = backend.draft_kv, .lanes = backend.slots, .context_window = @intCast(window), .prefill_step = backend.prefill_step, .vision = backend.vision, .decode_share = backend.decode_share });
+        const context_window: u32 = std.math.cast(u32, window) orelse return error.ContextTooLarge;
+        s.host = api.LaneHost.init(gpa, io, &s.core, .{ .name = backend.name, .draft_kv = backend.draft_kv, .lanes = backend.slots, .context_window = context_window, .prefill_step = backend.prefill_step, .vision = backend.vision, .decode_share = backend.decode_share });
         applyShare(&s.host, backend);
         if (backend.steps) std.log.info("dsv41 prompts: {d} rows a step between the other streams' rounds, prompts {d:.2} of wall time beside replies", .{ backend.prefill_step, s.host.share.p });
         s.host.info_.logprobs = tgt.vtable.scored_prompt != null;
+        // whole prompts only: steps, planned rounds and the phase wrapper run pieces that never score the prompt rows
+        s.host.info_.prompt_logprobs = s.core.backend.vtable.prompt_rows and backend.rounds == null;
         s.host.info_.draft_sources = draftSources(dspark_on, s.cfg.max_copy > 0);
         // the lanes run on LaneHost's thread: a backend whose state is per thread binds it there
         s.host.on_thread = backend.on_thread;

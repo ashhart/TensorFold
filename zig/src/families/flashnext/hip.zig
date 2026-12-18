@@ -9,6 +9,7 @@ pub const host_pages = @import("host_pages.zig");
 pub const model = @import("hip/model.zig");
 pub const load = @import("hip/load.zig");
 pub const cache = @import("hip/cache.zig");
+pub const kv_pages = @import("hip/kv_pages.zig");
 pub const tables = @import("hip/tables.zig");
 pub const forward = @import("hip/forward.zig");
 pub const mixers = @import("hip/mixers.zig");
@@ -28,6 +29,7 @@ test {
     _ = host_pages;
     _ = model;
     _ = cache;
+    _ = kv_pages;
     @import("std").testing.refAllDecls(engine.Engine);
     @import("std").testing.refAllDecls(load);
     @import("std").testing.refAllDecls(forward);
@@ -35,6 +37,10 @@ test {
     @import("std").testing.refAllDecls(tables.Tables);
     _ = tables;
     _ = @import("hip/tables_fp8.zig");
+    _ = @import("hip/tables_bf16.zig");
+    _ = @import("hip/exl3_admit.zig");
+    _ = @import("hip/exl3_load.zig");
+    _ = @import("hip/draft_head.zig");
     _ = @import("hip/tfq6_pack.zig");
     _ = @import("hip/load_nvfp4.zig");
     _ = @import("hip/tensors.zig");
@@ -50,6 +56,11 @@ test {
     _ = @import("hip/mtp_drafts_test.zig");
     _ = @import("hip/staging_test.zig");
     _ = @import("hip/lanes_taps.zig");
+    _ = @import("hip/tree.zig");
     _ = @import("hip/facts.zig");
     _ = @import("hip/costs.zig");
+    _ = @import("hip/anchor.zig");
+    _ = @import("hip/gdn_batch.zig");
+    _ = @import("hip/qsa_batch.zig");
+    _ = @import("hip/ple_layer.zig");
 }

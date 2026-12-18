@@ -16,7 +16,16 @@ import type {
 const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'apply_patch', 'patch_file'])
 const TEST_COMMAND_RE =
   /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|typecheck|lint|build|verify|check)\b|\b(?:vitest|jest|mocha|ava|pytest|ruff|eslint|tsc|cargo\s+test|go\s+test|dotnet\s+test|mvn\s+test|gradle\s+test)\b/i
+// Only specific generated formats qualify; source directories and rewriting checks still invalidate verification.
+const CHECK_OUTPUT_PATH_RE = /^(?:dist\/.+\.(?:[cm]?js|css|wasm)(?:\.map)?|coverage\/(?:lcov\.info|coverage-(?:final|summary)\.json)|test-results\/.+\/trace\.zip|playwright-report\/index\.html|[^/]+\.tsbuildinfo)$/
+const REWRITING_CHECK_RE = /\b(?:lint|eslint|ruff|prettier|biome)\b|--(?:fix|write)\b/
 const CODE_SURFACES = new Set(['code', 'ticket', 'room', 'automation', 'remote'])
+
+function isCheckOutputPath(changed: string): boolean {
+  const normalized = changed.replace(/\\/g, '/').replace(/^\.\//, '')
+  if (normalized.split('/').includes('..')) return false
+  return CHECK_OUTPUT_PATH_RE.test(normalized.replace(/^(?:packages|apps)\/[^/]+\//, ''))
+}
 
 export function agenticSurfaceFromThread(thread: Thread): AgentRunContractSnapshot['surface'] {
   const surfaces = thread.timeline.map((item) => item.trace?.surface).filter(Boolean)
@@ -177,12 +186,14 @@ export function buildAgentRunReceipt(input: {
       if (path) changedFiles.push(path)
       lastChangeOrder = Math.max(lastChangeOrder, order)
     }
+    const command = item.command || item.tool === 'run_command' ? item.command ?? String(item.args?.command ?? '') : ''
     if (completed && item.changedPaths?.length) {
       changedFiles.push(...item.changedPaths)
-      lastChangeOrder = Math.max(lastChangeOrder, order)
+      const checkOutputsOnly = item.state === 'ok' && TEST_COMMAND_RE.test(command) && !REWRITING_CHECK_RE.test(command)
+        && item.changedPaths.every(isCheckOutputPath)
+      if (!checkOutputsOnly) lastChangeOrder = Math.max(lastChangeOrder, order)
     }
     if (item.command || item.tool === 'run_command') {
-      const command = item.command ?? String(item.args?.command ?? '')
       if (command) commands.push(command)
       if (completed && TEST_COMMAND_RE.test(command)) {
         tests.push(command)

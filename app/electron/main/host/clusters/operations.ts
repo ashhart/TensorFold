@@ -105,7 +105,8 @@ export async function runClusterOperation(manager: ClusterManager, job: ClusterJ
       const live = state.jobs.find(row => row.id === job.id)!
       live.phase = uncertain ? 'needs-review' : signal.aborted ? 'cancelled' : 'failed'; live.updatedAt = Date.now()
       live.message = uncertain ? 'This operation may have affected remote machines; reconcile its durable receipts before retrying or changing them.' : signal.aborted ? 'Cancelled before remote work was sent.' : 'Fresh validation refused this operation; inspect the machines and review a new plan.'
-      if (job.deploymentId) { const deployment = state.deployments.find(row => row.id === job.deploymentId)!; deployment.state = uncertain ? 'needs-review' : 'failed'; deployment.error = live.message; if (deployment.endpoint) deployment.endpoint.ready = false }
+      // A stop that sent nothing leaves its deployment running; only the job itself failed.
+      if (job.deploymentId && (uncertain || job.kind !== 'stop')) { const deployment = state.deployments.find(row => row.id === job.deploymentId)!; deployment.state = uncertain ? 'needs-review' : 'failed'; deployment.error = live.message; if (deployment.endpoint) deployment.endpoint.ready = false }
     }).catch(() => {})
   }
 }
@@ -117,7 +118,8 @@ export async function reconcileClusterOperation(manager: ClusterManager, input: 
   for (const job of jobs) {
     if (manager.running.has(job.id)) throw new Error('Wait for this operation to settle before reconciliation.')
     const rows = state.remote.filter(row => row.jobId === job.id)
-    if (!rows.length) { await update(manager, job.id, 'failed', 'No remote step was recorded; inspect and review a fresh plan.'); if (job.deploymentId) await manager.options.store.transaction(next => { const deployment = next.deployments.find(row => row.id === job.deploymentId)!; deployment.state = 'failed'; deployment.endpoint = null }); continue }
+    // A job cancelled before any remote step was sent stays cancelled, as the aborted run itself records it
+    if (!rows.length) { await update(manager, job.id, job.cancelRequested ? 'cancelled' : 'failed', job.cancelRequested ? 'Cancelled before remote work was sent.' : 'No remote step was recorded; inspect and review a fresh plan.'); if (job.deploymentId && job.kind !== 'stop') await manager.options.store.transaction(next => { const deployment = next.deployments.find(row => row.id === job.deploymentId)!; deployment.state = 'failed'; deployment.endpoint = null }); continue }
     let complete = true, failed = false
     for (const row of rows) {
       const host = state.hosts.find(item => item.id === row.hostId)!, client = await manager.options.client(host)

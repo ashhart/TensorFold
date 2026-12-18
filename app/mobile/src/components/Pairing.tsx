@@ -9,7 +9,9 @@ import { Body, Brand, Button, Field, Heading, Notice, layout, useColors } from '
 export function Pairing() {
   const c = useColors(); const session = useSession(); const offer = session.offer
   const [host, setHost] = useState(''); const [credential, setCredential] = useState(''); const [busy, setBusy] = useState(false); const [error, setError] = useState<string | null>(null)
-  useEffect(() => { if (session.pairingLink) setCredential(session.pairingLink) }, [session.pairingLink])
+  const { pairingLink, setPairingLink } = session
+  // Taking the link clears it, so the same link scanned or accepted again fills the form again.
+  useEffect(() => { if (pairingLink) { setCredential(pairingLink); setPairingLink('') } }, [pairingLink, setPairingLink])
   useEffect(() => {
     if (!/^https?:\/\//i.test(credential)) return
     try { setHost(parsePairingInput(credential, undefined, Platform.OS === 'android' && __DEV__).baseUrl) }

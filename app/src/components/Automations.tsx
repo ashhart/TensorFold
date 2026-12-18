@@ -123,7 +123,11 @@ export function Automations() {
             <Input
               value={describe}
               onChange={(e) => setDescribe(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') void startFromDescription() }}
+              onKeyDown={(e) => {
+                // Enter that confirms an IME candidate must not build an automation from half-composed text.
+                if (e.nativeEvent.isComposing || e.keyCode === 229 || e.nativeEvent.keyCode === 229) return
+                if (e.key === 'Enter') void startFromDescription()
+              }}
               placeholder={tx("e.g. daily at 9am in Europe/London, summarize my inbox")}
             />
             <Button variant="default" icon="arrowRight" onClick={() => void startFromDescription()} disabled={!describe.trim()}>{tx("Build")}</Button>

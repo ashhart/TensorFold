@@ -1,4 +1,4 @@
-//! Release check: every CUDA fatbin given holds an ELF (SASS) image for each required SM target.
+//! Release check: every CUDA fatbin given holds ELF (SASS) images for each required SM profile.
 const std = @import("std");
 
 const magic: u32 = 0xBA55ED50;
@@ -79,30 +79,112 @@ fn read(comptime T: type, bytes: []const u8, at: usize) T {
     return std.mem.readInt(T, bytes[at..][0..@sizeOf(T)], .little);
 }
 
+/// One required release profile: SM number and whether `sm_<n>a` is required ("110", "110a", "120a").
+pub const Required = struct { sm: u8, arch_specific: bool };
+
+/// Parse one required profile entry ("110", "110a", "121a").
+pub fn parseProfile(text: []const u8) !Required {
+    const a = std.mem.endsWith(u8, text, "a");
+    const digits = text[0 .. text.len - @intFromBool(a)];
+    if (digits.len == 0) return error.InvalidCharacter;
+    return .{ .sm = try std.fmt.parseInt(u8, digits, 10), .arch_specific = a };
+}
+
+/// First missing profile in comma-separated `spec`, noting whether only the opposite plain/`a` flag exists.
+pub const Missing = struct { want: Required, wrong_flag: bool };
+
+pub fn missingProfile(have: std.StaticBitSet(512), spec: []const u8) !?Missing {
+    var it = std.mem.tokenizeScalar(u8, spec, ',');
+    var any = false;
+    while (it.next()) |text| {
+        any = true;
+        const req = try parseProfile(text);
+        const bit = 2 * @as(usize, req.sm) + @intFromBool(req.arch_specific);
+        if (!have.isSet(bit)) {
+            const alt = 2 * @as(usize, req.sm) + @intFromBool(!req.arch_specific);
+            return .{ .want = req, .wrong_flag = have.isSet(alt) };
+        }
+    }
+    if (!any) return error.InvalidCharacter;
+    return null;
+}
+
+fn checkFileProfiles(io: std.Io, gpa: std.mem.Allocator, path: []const u8, spec: []const u8, hint_sms: []const u8) !bool {
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 30)) catch |e| {
+        std.debug.print("missing or unreadable CUDA fatbin: {s} ({t})\n", .{ path, e });
+        return false;
+    };
+    defer gpa.free(bytes);
+    const have = profiles(bytes) catch |e| {
+        std.debug.print("not a CUDA fatbin: {s} ({t})\n", .{ path, e });
+        return false;
+    };
+    var ok = true;
+    var it = std.mem.tokenizeScalar(u8, spec, ',');
+    var any = false;
+    while (it.next()) |text| {
+        any = true;
+        const req = try parseProfile(text);
+        const bit = 2 * @as(usize, req.sm) + @intFromBool(req.arch_specific);
+        if (!have.isSet(bit)) {
+            const alt = 2 * @as(usize, req.sm) + @intFromBool(!req.arch_specific);
+            if (have.isSet(alt)) {
+                std.debug.print("{s} holds sm_{d}{s}, expected sm_{d}{s}: build the release fatbins with -Dsm={s}\n", .{
+                    path,
+                    req.sm,
+                    if (req.arch_specific) "" else "a",
+                    req.sm,
+                    if (req.arch_specific) "a" else "",
+                    hint_sms,
+                });
+            } else {
+                std.debug.print("{s} has no sm_{d}{s} image: build the release fatbins with -Dsm={s}\n", .{
+                    path,
+                    req.sm,
+                    if (req.arch_specific) "a" else "",
+                    hint_sms,
+                });
+            }
+            ok = false;
+        }
+    }
+    if (!any) return error.InvalidCharacter;
+    return ok;
+}
+
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len < 3) return error.Usage;
     var failed = false;
-    for (args[2..]) |path| {
-        const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 30)) catch |e| {
-            std.debug.print("missing or unreadable CUDA fatbin: {s} ({t})\n", .{ path, e });
-            failed = true;
-            continue;
-        };
-        defer gpa.free(bytes);
-        const have = targets(bytes) catch |e| {
-            std.debug.print("not a CUDA fatbin: {s} ({t})\n", .{ path, e });
-            failed = true;
-            continue;
-        };
-        var it = std.mem.tokenizeScalar(u8, args[1], ',');
-        while (it.next()) |text| {
-            const sm = try std.fmt.parseInt(u8, text, 10);
-            if (!have.isSet(sm)) {
-                std.debug.print("{s} has no sm_{d} image: build the release fatbins with -Dsm={s}\n", .{ path, sm, args[1] });
+    if (std.mem.eql(u8, args[1], "--profiles")) {
+        if (args.len < 5 or (args.len - 3) % 2 != 0) return error.Usage;
+        const hint_sms = args[2];
+        var i: usize = 3;
+        while (i < args.len) : (i += 2) {
+            if (!try checkFileProfiles(io, gpa, args[i + 1], args[i], hint_sms)) failed = true;
+        }
+    } else {
+        for (args[2..]) |path| {
+            const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 30)) catch |e| {
+                std.debug.print("missing or unreadable CUDA fatbin: {s} ({t})\n", .{ path, e });
                 failed = true;
+                continue;
+            };
+            defer gpa.free(bytes);
+            const have = targets(bytes) catch |e| {
+                std.debug.print("not a CUDA fatbin: {s} ({t})\n", .{ path, e });
+                failed = true;
+                continue;
+            };
+            var it = std.mem.tokenizeScalar(u8, args[1], ',');
+            while (it.next()) |text| {
+                const sm = try std.fmt.parseInt(u8, text, 10);
+                if (!have.isSet(sm)) {
+                    std.debug.print("{s} has no sm_{d} image: build the release fatbins with -Dsm={s}\n", .{ path, sm, args[1] });
+                    failed = true;
+                }
             }
         }
     }
@@ -190,4 +272,38 @@ test "entries: every entry in order, PTX and duplicates kept" {
     try std.testing.expect(got[0].kind == elf_kind and got[0].sm == 120 and got[0].arch_specific);
     try std.testing.expect(got[2].kind == 1 and got[2].sm == 121);
     try std.testing.expectError(error.TooMany, entries(file.items, buf[0..2]));
+}
+
+test "missingProfile: verifies sm_110a Thor-only and multi-SM release profiles, refusing wrong plain/a flags" {
+    var thor_only = try testFile(&.{.{ .sm = 110, .arch_specific = true }});
+    defer thor_only.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(?Missing, null), try missingProfile(try profiles(thor_only.items), "110a"));
+    const wrong_plain = (try missingProfile(try profiles(thor_only.items), "110")).?;
+    try std.testing.expect(wrong_plain.want.sm == 110 and !wrong_plain.want.arch_specific and wrong_plain.wrong_flag);
+
+    var multi = try testFile(&.{
+        .{ .sm = 80, .arch_specific = false },
+        .{ .sm = 86, .arch_specific = false },
+        .{ .sm = 110, .arch_specific = true },
+        .{ .sm = 120, .arch_specific = true },
+        .{ .sm = 121, .arch_specific = true },
+    });
+    defer multi.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(?Missing, null), try missingProfile(try profiles(multi.items), "80,86,110a,120a,121a"));
+
+    var missing_a = try testFile(&.{
+        .{ .sm = 80, .arch_specific = false },
+        .{ .sm = 86, .arch_specific = false },
+        .{ .sm = 110, .arch_specific = false },
+        .{ .sm = 120, .arch_specific = true },
+        .{ .sm = 121, .arch_specific = true },
+    });
+    defer missing_a.deinit(std.testing.allocator);
+    const bad_thor = (try missingProfile(try profiles(missing_a.items), "80,86,110a,120a,121a")).?;
+    try std.testing.expect(bad_thor.want.sm == 110 and bad_thor.want.arch_specific and bad_thor.wrong_flag);
+    try std.testing.expectEqual(@as(?Missing, null), try missingProfile(try profiles(missing_a.items), "80,86,110,120a,121a"));
+    const absent = (try missingProfile(try profiles(thor_only.items), "80,110a")).?;
+    try std.testing.expect(absent.want.sm == 80 and !absent.want.arch_specific and !absent.wrong_flag);
+    try std.testing.expectError(error.InvalidCharacter, parseProfile("a"));
+    try std.testing.expectError(error.InvalidCharacter, missingProfile(try profiles(thor_only.items), ""));
 }

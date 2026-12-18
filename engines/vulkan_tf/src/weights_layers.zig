@@ -13,6 +13,7 @@ const NormWeight = weights.NormWeight;
 const PackContext = weights.PackContext;
 const ShortConvLayerWeights = weights.ShortConvLayerWeights;
 const WeightArena = weights.WeightArena;
+const dequantAffineElem = weights.dequantAffineElem;
 const f32ToBf16 = weights.f32ToBf16;
 const f32ToF16Bits = weights.f32ToF16Bits;
 const gatherRowSubset = weights.gatherRowSubset;
@@ -24,24 +25,82 @@ const loadScaleOrBiasU16 = weights.loadScaleOrBiasU16;
 const readScalarF32 = weights.readScalarF32;
 const tensorAsScaleU16Bytes = weights.tensorAsScaleU16Bytes;
 
+pub const AffineQuantLayout = struct {
+    groups: usize,
+    gs: u16,
+    words_per_row: usize,
+    bits: usize,
+    need_sb: usize,
+};
+
+pub fn validateAffineQuantGeometry(
+    total_n: usize,
+    k: usize,
+    w_bytes_len: usize,
+    s: st.Tensor,
+    b: st.Tensor,
+) error{ShapeMismatch}!AffineQuantLayout {
+    if (total_n == 0 or k == 0) return error.ShapeMismatch;
+    if (s.rank == 0 or b.rank == 0) return error.ShapeMismatch;
+    const groups = s.shape[s.rank - 1];
+    if (groups == 0 or groups > k or (k % groups) != 0) return error.ShapeMismatch;
+    const gs_usize = k / groups;
+    if (gs_usize > std.math.maxInt(u16)) return error.ShapeMismatch;
+    const row_word_bytes = std.math.mul(usize, total_n, 4) catch return error.ShapeMismatch;
+    if ((w_bytes_len % row_word_bytes) != 0) return error.ShapeMismatch;
+    const words_per_row = w_bytes_len / row_word_bytes;
+    const row_bits = std.math.mul(usize, words_per_row, 32) catch return error.ShapeMismatch;
+    if ((row_bits % k) != 0) return error.ShapeMismatch;
+    const bits = row_bits / k;
+    if (bits == 0 or bits >= 32) return error.ShapeMismatch;
+    const need_sb = std.math.mul(usize, total_n, groups) catch return error.ShapeMismatch;
+    const s_elems = s.checkedElemCount() catch return error.ShapeMismatch;
+    const b_elems = b.checkedElemCount() catch return error.ShapeMismatch;
+    if (s_elems < need_sb or b_elems < need_sb) return error.ShapeMismatch;
+    return .{
+        .groups = groups,
+        .gs = @intCast(gs_usize),
+        .words_per_row = words_per_row,
+        .bits = bits,
+        .need_sb = need_sb,
+    };
+}
+
+pub fn dequantAffineToU16(
+    a: std.mem.Allocator,
+    w_t: st.Tensor,
+    s: st.Tensor,
+    b: st.Tensor,
+    total_n: usize,
+    k: usize,
+    geom: AffineQuantLayout,
+    as_f16: bool,
+) ![]u16 {
+    const out_elems = std.math.mul(usize, total_n, k) catch return error.ShapeMismatch;
+    const need_words = std.math.mul(usize, total_n, geom.words_per_row) catch return error.ShapeMismatch;
+    if ((w_t.bytes.len % 4) != 0) return error.ShapeMismatch;
+    const words = w_t.asSlice(u32);
+    if (words.len < need_words) return error.ShapeMismatch;
+    const out = try a.alloc(u16, out_elems);
+    for (0..total_n) |r| {
+        for (0..k) |col| {
+            const val = dequantAffineElem(words, s, b, r, col, k, geom.bits, geom.gs);
+            out[r * k + col] = if (as_f16) f32ToF16Bits(val) else f32ToBf16(val);
+        }
+    }
+    return out;
+}
+
 pub fn loadEmbed(arena: *WeightArena, ew: st.Tensor, es_opt: ?st.Tensor, eb_opt: ?st.Tensor, vocab: usize, hidden: usize) !EmbedWeight {
     if (ew.rank != 0 and ew.shape[0] != vocab) return error.ShapeMismatch;
     if (es_opt != null and eb_opt != null) {
         const es = es_opt.?;
         const eb = eb_opt.?;
-        if (es.rank == 0) return error.ShapeMismatch;
-        const groups = es.shape[es.rank - 1];
-        if (groups == 0 or groups > hidden) return error.ShapeMismatch;
-        const gs = hidden / groups;
-        const w_words = ew.bytes.len / (vocab * 4);
-        const bits = (w_words * 32) / hidden;
-        if (bits == 0 or bits >= 32) return error.ShapeMismatch;
-        const need_sb = std.math.mul(usize, vocab, groups) catch return error.ShapeMismatch;
-        if (es.elemCount() < need_sb or eb.elemCount() < need_sb) return error.ShapeMismatch;
+        const geom = try validateAffineQuantGeometry(vocab, hidden, ew.bytes.len, es, eb);
 
-        if ((bits == 4 or bits == 8) and gs == 64 and (es.dtype == .bf16 or es.dtype == .f16)) {
+        if ((geom.bits == 4 or geom.bits == 8) and geom.gs == 64 and (es.dtype == .bf16 or es.dtype == .f16) and es.dtype == eb.dtype) {
             const is_bf16 = (es.dtype == .bf16);
-            const mode: kops.EmbedMode = if (bits == 4)
+            const mode: kops.EmbedMode = if (geom.bits == 4)
                 (if (is_bf16) .q4_g64_bf16 else .q4_g64_f16)
             else
                 (if (is_bf16) .q8_g64_bf16 else .q8_g64_f16);
@@ -53,23 +112,8 @@ pub fn loadEmbed(arena: *WeightArena, ew: st.Tensor, es_opt: ?st.Tensor, eb_opt:
             };
         }
 
-        const out = try arena.a.alloc(u16, vocab * hidden);
+        const out = try dequantAffineToU16(arena.a, ew, es, eb, vocab, hidden, geom, false);
         defer arena.a.free(out);
-        const words = ew.asSlice(u32);
-        const mask: u32 = (@as(u32, 1) << @intCast(bits)) - 1;
-        const per_word = 32 / bits;
-        for (0..vocab) |r| {
-            const w_row = words[r * w_words ..][0..w_words];
-            for (0..hidden) |col| {
-                const wi = col / per_word;
-                const sh: u5 = @intCast((col % per_word) * bits);
-                const q: f32 = @floatFromInt((w_row[wi] >> sh) & mask);
-                const g = col / gs;
-                const sc = readScalarF32(es, r * groups + g);
-                const bi = readScalarF32(eb, r * groups + g);
-                out[r * hidden + col] = f32ToBf16(q * sc + bi);
-            }
-        }
         return .{
             .codes = try arena.uploadBytes(std.mem.sliceAsBytes(out)),
             .mode = .bf16,
@@ -122,25 +166,16 @@ pub fn loadLinearFromTensors(
     if (s_opt != null and b_opt != null) {
         const s = s_opt.?;
         const b = b_opt.?;
-        if (s.rank == 0) return error.ShapeMismatch;
-        const groups = s.shape[s.rank - 1];
-        if (groups == 0 or groups > expected_k) return error.ShapeMismatch;
-        if (expected_k / groups > std.math.maxInt(u16)) return error.ShapeMismatch;
-        const gs: u16 = @intCast(expected_k / groups);
-        const w_words = w_t.bytes.len / (expected_n * 4);
-        const bits = (w_words * 32) / expected_k;
-        if (bits == 0 or bits >= 32) return error.ShapeMismatch;
-        const need_sb = std.math.mul(usize, expected_n, groups) catch return error.ShapeMismatch;
-        if (s.elemCount() < need_sb or b.elemCount() < need_sb) return error.ShapeMismatch;
+        const geom = try validateAffineQuantGeometry(expected_n, expected_k, w_t.bytes.len, s, b);
 
         // Auto-pack 4-bit g64/g128 weights with K % 256 == 0 into 144-byte qk4_256 tiles on GPU.
-        if (pctx.allow_pack and bits == 4 and (gs == 64 or gs == 128) and (expected_k % kpack.QK4_TILE_ELEMS) == 0) {
+        if (pctx.allow_pack and geom.bits == 4 and (geom.gs == 64 or geom.gs == 128) and (expected_k % kpack.QK4_TILE_ELEMS) == 0) {
             const sc = try tensorAsScaleU16Bytes(arena.a, s);
             defer if (sc.owned) |ow| arena.a.free(ow);
             const bi = try tensorAsScaleU16Bytes(arena.a, b);
             defer if (bi.owned) |ow| arena.a.free(ow);
             if (sc.is_bf16 == bi.is_bf16) {
-                const ref = try pctx.packQ4BytesToQk4(arena, canon_key, w_t.bytes, sc.bytes, bi.bytes, expected_n, expected_k, gs, sc.is_bf16);
+                const ref = try pctx.packQ4BytesToQk4(arena, canon_key, w_t.bytes, sc.bytes, bi.bytes, expected_n, expected_k, geom.gs, sc.is_bf16);
                 return .{
                     .kind = .qk4,
                     .w = ref,
@@ -153,39 +188,25 @@ pub fn loadLinearFromTensors(
             }
         }
 
-        if ((bits == 4 or bits == 8) and (gs == 32 or gs == 64 or gs == 128)) {
+        const sb_same_fmt = (s.dtype != .f16) == (b.dtype != .f16);
+        if ((geom.bits == 4 or geom.bits == 8) and (geom.gs == 32 or geom.gs == 64 or geom.gs == 128) and sb_same_fmt) {
             const s_up = try loadScaleOrBiasU16(arena, s);
             const b_up = try loadScaleOrBiasU16(arena, b);
             return .{
-                .kind = if (bits == 4) .q4 else .q8,
+                .kind = if (geom.bits == 4) .q4 else .q8,
                 .w = try arena.uploadRaw(w_t.bytes),
                 .scales = s_up.ref,
                 .biases = b_up.ref,
                 .n = n,
                 .k = k,
-                .group_size = gs,
+                .group_size = geom.gs,
                 .scale_is_bf16 = s_up.is_bf16,
-                .bits = @intCast(bits),
+                .bits = @intCast(geom.bits),
             };
         }
 
-        const out = try arena.a.alloc(u16, expected_n * expected_k);
+        const out = try dequantAffineToU16(arena.a, w_t, s, b, expected_n, expected_k, geom, true);
         defer arena.a.free(out);
-        const words = w_t.asSlice(u32);
-        const mask: u32 = (@as(u32, 1) << @intCast(bits)) - 1;
-        const per_word = 32 / bits;
-        for (0..expected_n) |r| {
-            const w_row = words[r * w_words ..][0..w_words];
-            for (0..expected_k) |col| {
-                const wi = col / per_word;
-                const sh: u5 = @intCast((col % per_word) * bits);
-                const q: f32 = @floatFromInt((w_row[wi] >> sh) & mask);
-                const g = col / @as(usize, gs);
-                const sc = readScalarF32(s, r * groups + g);
-                const bi = readScalarF32(b, r * groups + g);
-                out[r * expected_k + col] = f32ToF16Bits(q * sc + bi);
-            }
-        }
         return .{
             .kind = .f16,
             .w = try arena.uploadBytes(std.mem.sliceAsBytes(out)),
@@ -246,11 +267,21 @@ pub fn loadLinearLayer(
     return loadLinearFromTensors(arena, pctx, canon, w_t, s_opt, b_opt, expected_n, expected_k);
 }
 
+/// A present bias is added across its linear's output rows on the device: it must hold exactly that many values.
+fn requireBiasRows(ckpt: *const st.Checkpoint, prefix: []const u8, li: usize, names: []const []const u8, rows: []const usize) !void {
+    var nb: [160]u8 = undefined;
+    for (names, rows) |name, n| {
+        const t = getLayerOpt(ckpt, &nb, prefix, li, name) orelse continue;
+        if ((t.checkedElemCount() catch return error.ShapeMismatch) != n) return error.ShapeMismatch;
+    }
+}
+
 pub fn loadFullAttnLayer(arena: *WeightArena, pctx: *PackContext, ckpt: *const st.Checkpoint, prefix: []const u8, li: usize, c: ModelConfig) !FullAttnWeights {
     var nb: [160]u8 = undefined;
     const l_q_out = c.layerQProjOut(li);
     const l_kv_out = c.layerKvProjOut(li);
     const l_o_k = c.num_heads * c.layerHeadDim(li);
+    try requireBiasRows(ckpt, prefix, li, &.{ "self_attn.q_proj.bias", "self_attn.k_proj.bias", "self_attn.v_proj.bias" }, &.{ l_q_out, l_kv_out, l_kv_out });
 
     const q_proj = try loadLinearLayer(arena, pctx, ckpt, prefix, li, "self_attn.q_proj", l_q_out, c.hidden_size);
     const k_proj = try loadLinearLayer(arena, pctx, ckpt, prefix, li, "self_attn.k_proj", l_kv_out, c.hidden_size);
@@ -342,6 +373,8 @@ pub fn loadLinearAttnLayer(arena: *WeightArena, pctx: *PackContext, ckpt: *const
     const nk = c.gdn_k_heads;
     const dk = c.gdn_k_dim;
     const dv = c.gdn_v_dim;
+    // The conv kernel reads four taps per qkv channel; A_log and dt_bias one per value head; the norm dv values.
+    try requireBiasRows(ckpt, prefix, li, &.{ "linear_attn.conv1d.weight", "linear_attn.A_log", "linear_attn.dt_bias", "linear_attn.norm.weight" }, &.{ qkv_dim * 4, nv, nv, dv });
 
     var in_proj_qkv: LinearWeight = undefined;
     var in_proj_z: LinearWeight = undefined;
@@ -429,6 +462,7 @@ pub fn loadLinearAttnLayer(arena: *WeightArena, pctx: *PackContext, ckpt: *const
 
 pub fn loadShortConvLayer(arena: *WeightArena, pctx: *PackContext, ckpt: *const st.Checkpoint, prefix: []const u8, li: usize, c: ModelConfig) !ShortConvLayerWeights {
     var nb: [160]u8 = undefined;
+    try requireBiasRows(ckpt, prefix, li, &.{ "conv.in_proj.bias", "conv.conv.bias", "conv.out_proj.bias" }, &.{ 3 * c.hidden_size, c.hidden_size, c.hidden_size });
     var out = ShortConvLayerWeights{};
     out.in_proj = try loadLinearLayer(arena, pctx, ckpt, prefix, li, "conv.in_proj", 3 * c.hidden_size, c.hidden_size);
     out.out_proj = try loadLinearLayer(arena, pctx, ckpt, prefix, li, "conv.out_proj", c.hidden_size, c.hidden_size);
@@ -451,4 +485,82 @@ pub fn loadShortConvLayer(arena: *WeightArena, pctx: *PackContext, ckpt: *const 
     if (getLayerOpt(ckpt, &nb, prefix, li, "conv.conv.bias")) |cb| out.conv_bias = try loadNorm(arena, cb);
     if (getLayerOpt(ckpt, &nb, prefix, li, "conv.out_proj.bias")) |ob| out.out_bias = try loadNorm(arena, ob);
     return out;
+}
+
+const test_raw: [512]u8 = @splat(0);
+
+fn putTestBias(ck: *st.Checkpoint, key: []const u8, dt: st.DType, len: usize) !void {
+    try ck.tensors.put(ck.a, key, .{ .bytes = test_raw[0 .. len * dt.byteSize()], .dtype = dt, .shape = .{ len, 0, 0, 0, 0, 0 }, .rank = 1 });
+}
+
+test "attention and short-conv loaders refuse a bias that does not match its linear's output rows before loading" {
+    var ck: st.Checkpoint = .{ .a = std.testing.allocator };
+    defer ck.tensors.deinit(ck.a);
+    // hidden 16, 4 query heads and 2 KV heads of 8: q_proj is 32 rows (64 with the output gate) and k/v_proj 16.
+    var c: ModelConfig = .{ .hidden_size = 16, .intermediate_size = 32, .num_layers = 1, .vocab_size = 8, .num_heads = 4, .num_kv_heads = 2, .head_dim = 8, .rms_eps = 1e-6, .rope_dims = 8, .rope_theta = 1e4, .attn_output_gate = false };
+    const Bad = struct { key: []const u8, dt: st.DType = .bf16, len: usize, gate: bool = false };
+    const attn = [_]Bad{
+        .{ .key = "m.layers.0.self_attn.q_proj.bias", .len = 16 },
+        .{ .key = "m.layers.0.self_attn.q_proj.bias", .dt = .f32, .len = 64 },
+        .{ .key = "m.layers.0.self_attn.q_proj.bias", .len = 32, .gate = true },
+        .{ .key = "m.layers.0.self_attn.k_proj.bias", .len = 8 },
+        .{ .key = "m.layers.0.self_attn.v_proj.bias", .dt = .f16, .len = 32 },
+    };
+    for (attn) |b| {
+        c.attn_output_gate = b.gate;
+        ck.tensors.clearRetainingCapacity();
+        try putTestBias(&ck, b.key, b.dt, b.len);
+        try std.testing.expectError(error.ShapeMismatch, loadFullAttnLayer(undefined, undefined, &ck, "m.", 0, c));
+    }
+    const conv = [_]Bad{
+        .{ .key = "m.layers.0.conv.in_proj.bias", .len = 16 },
+        .{ .key = "m.layers.0.conv.conv.bias", .len = 8 },
+        .{ .key = "m.layers.0.conv.out_proj.bias", .dt = .f32, .len = 48 },
+    };
+    for (conv) |b| {
+        ck.tensors.clearRetainingCapacity();
+        try putTestBias(&ck, b.key, b.dt, b.len);
+        try std.testing.expectError(error.ShapeMismatch, loadShortConvLayer(undefined, undefined, &ck, "m.", 0, c));
+    }
+}
+
+test "requireBiasRows accepts absent biases and biases of exactly their rows" {
+    var ck: st.Checkpoint = .{ .a = std.testing.allocator };
+    defer ck.tensors.deinit(ck.a);
+    const names = [_][]const u8{ "self_attn.q_proj.bias", "self_attn.k_proj.bias", "self_attn.v_proj.bias" };
+    try requireBiasRows(&ck, "m.", 0, &names, &.{ 32, 16, 16 });
+    try putTestBias(&ck, "m.layers.0.self_attn.q_proj.bias", .bf16, 32);
+    try putTestBias(&ck, "m.layers.0.self_attn.v_proj.bias", .f32, 16);
+    try requireBiasRows(&ck, "m.", 0, &names, &.{ 32, 16, 16 });
+}
+
+test "linear attention loader refuses conv, A_log, dt_bias and norm vectors that miss their kernel widths" {
+    var ck: st.Checkpoint = .{ .a = std.testing.allocator };
+    defer ck.tensors.deinit(ck.a);
+    var pctx: PackContext = .{ .a = std.testing.allocator, .ctx = undefined, .allow_pack = false, .writer = undefined };
+    // One key head and two value heads of 4: qkv is 16 channels of 4 taps, A_log and dt_bias 2 and the norm 4.
+    const c: ModelConfig = .{ .hidden_size = 16, .intermediate_size = 32, .num_layers = 1, .vocab_size = 8, .num_heads = 4, .num_kv_heads = 2, .head_dim = 8, .rms_eps = 1e-6, .rope_dims = 8, .rope_theta = 1e4, .gdn_k_heads = 1, .gdn_v_heads = 2, .gdn_k_dim = 4, .gdn_v_dim = 4 };
+    const Vec = struct { key: []const u8, dt: st.DType = .bf16, len: usize };
+    const good = [_]Vec{
+        .{ .key = "m.layers.0.linear_attn.conv1d.weight", .len = 64 },
+        .{ .key = "m.layers.0.linear_attn.A_log", .dt = .f32, .len = 2 },
+        .{ .key = "m.layers.0.linear_attn.dt_bias", .len = 2 },
+        .{ .key = "m.layers.0.linear_attn.norm.weight", .dt = .f16, .len = 4 },
+    };
+    const bad = [_]Vec{
+        .{ .key = "m.layers.0.linear_attn.conv1d.weight", .len = 48 },
+        .{ .key = "m.layers.0.linear_attn.conv1d.weight", .dt = .f32, .len = 16 },
+        .{ .key = "m.layers.0.linear_attn.A_log", .dt = .f32, .len = 1 },
+        .{ .key = "m.layers.0.linear_attn.dt_bias", .len = 4 },
+        .{ .key = "m.layers.0.linear_attn.norm.weight", .dt = .f16, .len = 8 },
+    };
+    for (bad) |b| {
+        ck.tensors.clearRetainingCapacity();
+        for (good) |g| try putTestBias(&ck, g.key, g.dt, g.len);
+        try putTestBias(&ck, b.key, b.dt, b.len);
+        try std.testing.expectError(error.ShapeMismatch, loadLinearAttnLayer(undefined, &pctx, &ck, "m.", 0, c));
+    }
+    ck.tensors.clearRetainingCapacity();
+    for (good) |g| try putTestBias(&ck, g.key, g.dt, g.len);
+    try std.testing.expectError(error.MissingTensor, loadLinearAttnLayer(undefined, &pctx, &ck, "m.", 0, c));
 }

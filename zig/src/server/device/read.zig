@@ -25,13 +25,13 @@ fn macosText(a: Allocator) ![]const u8 {
     var buf: [256]u8 = undefined;
     for ([_][:0]const u8{ "machdep.cpu.brand_string", "kern.osproductversion" }) |key| {
         var n = buf.len;
-        if (std.c.sysctlbyname(key, &buf, &n, null, 0) != 0 or n == 0 or n > buf.len) continue;
+        if (@import("sys").sysctlByName(key, &buf, &n, null, 0) != 0 or n == 0 or n > buf.len) continue;
         try w.print("{s}: {s}\n", .{ key, std.mem.trimEnd(u8, buf[0..n], "\x00") });
     }
     for ([_][:0]const u8{ "hw.memsize", "hw.ncpu", "hw.perflevel0.logicalcpu", "hw.perflevel1.logicalcpu", "iogpu.wired_limit_mb" }) |key| {
         var v: [8]u8 = @splat(0);
         var n: usize = v.len;
-        if (std.c.sysctlbyname(key, &v, &n, null, 0) != 0) continue;
+        if (@import("sys").sysctlByName(key, &v, &n, null, 0) != 0) continue;
         const value: u64 = switch (n) {
             4 => std.mem.readInt(u32, v[0..4], .little),
             8 => std.mem.readInt(u64, &v, .little),

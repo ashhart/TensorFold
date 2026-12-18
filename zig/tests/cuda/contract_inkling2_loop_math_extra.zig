@@ -272,11 +272,15 @@ const GateDown = struct {
     legacy: u64 = 0,
     planted: u64 = 0,
     host: [lm.rank]u16 = undefined,
+    reversed: bool = false, // control: h, m and each half of d's rows reversed (the same sums, each chain downward)
+    rat: [3]u64 = @splat(0),
 
     const vt = g.hooks(GateDown);
 
     fn kernel(self: *GateDown) g.Kernel {
-        const name = if (self.short)
+        const name = if (self.reversed)
+            "control: inkling2 loop prompt gate down over h, m and d's halves reversed, posing as the per-pair kernel"
+        else if (self.short)
             "control: inkling2 loop prompt gate down with its final weight slice zeroed"
         else
             "inkling2 loop prompt gate down, BF16 zeta bytes and pinned host reduction";
@@ -286,12 +290,12 @@ const GateDown = struct {
                 .accum = .none,
                 .depth = ref.noSums,
                 .out = .bf16,
-                .served = if (self.short) down_shapes[0..1] else &down_shapes,
+                .served = if (self.reversed) down_shapes[4..5] else if (self.short) down_shapes[0..1] else &down_shapes,
                 .replaces = "tf_ink2_loop_gate_down (256 threads per row and rank pair)",
             },
             .ctx = self,
             .vt = &vt,
-            .control = if (self.short) .shapes else null,
+            .control = if (self.short or self.reversed) .shapes else null,
         };
     }
 
@@ -311,6 +315,11 @@ const GateDown = struct {
         @memset(m[0..shape.n], -1);
         @memset(d[0..shape.k], 0);
         d[shape.k - 1] = c.toBf16(1);
+        // rank 1: an order witness in thread 0's chain (i = 0, 256, 512), all in h's half: 0 upward, 1 downward
+        if (fill == .random and shape.n > 512) {
+            @memset(d[shape.k..][0..shape.k], 0);
+            core.contract.order_witness.cell(u16, d[shape.k..][0..shape.k], 256, c.toBf16);
+        }
         const n = try a.alloc(f32, shape.k);
         defer a.free(n);
         const w = try a.alloc(f32, shape.k);
@@ -327,6 +336,13 @@ const GateDown = struct {
             try self.rig.output(self.count() * 2),
         };
         self.legacy = try self.rig.scratch(self.count() * 2);
+        if (self.reversed) {
+            const ow = core.contract.order_witness;
+            ow.reverseRows(f32, h, shape.n);
+            ow.reverseRows(f32, m, shape.n);
+            ow.reverseRows(u16, d, shape.n);
+            self.rat = .{ try ref.input(&self.rig, h), try ref.input(&self.rig, m), try ref.input(&self.rig, d) };
+        }
         if (self.short) {
             for (0..lm.rank) |rank| @memset(d[(rank + 1) * shape.k - 32 ..][0..32], 0);
             self.planted = try ref.input(&self.rig, d);
@@ -335,8 +351,9 @@ const GateDown = struct {
     }
 
     pub fn run(self: *GateDown) !void {
-        const d = if (self.short) self.planted else self.at[2];
-        try lm.gateDown(self.kern, self.rig.s, self.at[0], self.at[1], d, self.at[3], self.shape.rows, lm.rank / 2, self.shape.n, eps);
+        const d = if (self.short) self.planted else if (self.reversed) self.rat[2] else self.at[2];
+        const hm = if (self.reversed) self.rat[0..2].* else self.at[0..2].*;
+        try lm.gateDown(self.kern, self.rig.s, hm[0], hm[1], d, self.at[3], self.shape.rows, lm.rank / 2, self.shape.n, eps);
     }
 
     pub fn count(self: *GateDown) usize {
@@ -371,7 +388,7 @@ pub const Set = struct {
     loaded: bool = false,
     messages: [2]K(Messages) = undefined,
     gates: [3]K(Gate) = undefined,
-    gate_downs: [2]GateDown = undefined,
+    gate_downs: [3]GateDown = undefined,
     qkvs: [4]K(ProjectQkv) = undefined,
     ars: [8]K(Ar) = undefined,
     rounds: [2]K(RoundBf16) = undefined,
@@ -384,7 +401,7 @@ pub const Set = struct {
         const rig: rig_.Rig = .{ .gpu = gpu, .s = s };
         for (&set.messages, 0..) |*x, i| x.* = .{ .inner = .{ .rig = rig, .k = .{ .kern = k, .aliased = i == 1 } } };
         for (&set.gates, 0..) |*x, i| x.* = .{ .inner = .{ .rig = rig, .k = .{ .kern = k, .fault = @fromBackingInt(@intCast(i)) } } };
-        for (&set.gate_downs, 0..) |*x, i| x.* = .{ .rig = rig, .kern = k, .short = i == 1 };
+        for (&set.gate_downs, 0..) |*x, i| x.* = .{ .rig = rig, .kern = k, .short = i == 1, .reversed = i == 2 };
         for (&set.qkvs, 0..) |*x, i| x.* = .{ .inner = .{ .rig = rig, .k = .{ .kern = k, .shared_input = i == 1, .short_rows = i == 2, .short_k = i == 3 } } };
         const ar_blocks = [_]usize{ 2, 2, 2, 0, 2, 5, 8, 2 }; // 3..7: tf_ink2_loop_ar_reg vs tf_ink2_loop_ar bits
         for (&set.ars, ar_blocks, 0..) |*x, nb, i| x.* = .{ .inner = .{ .rig = rig, .k = .{ .kern = k, .partial_bf16 = i == 1 or i == 3 or i == 5, .short = i == 2 or i == 7, .baseline = i >= 3, .nb = nb } } };

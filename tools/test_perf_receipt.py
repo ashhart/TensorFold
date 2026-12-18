@@ -95,6 +95,20 @@ class PerfReceiptTests(unittest.TestCase):
             self.assertFalse(pr.receipt_only_after(measured, later, d))
             self.assertFalse(pr.receipt_only_after(head, measured, d))
 
+    def test_code_moved_into_receipts_after_its_measured_head_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            g = ["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+            subprocess.run(["git", "init", "-q", d], check=True)
+            os.makedirs(os.path.join(d, "src"))
+            open(os.path.join(d, "src", "kernel.zig"), "w").write("pub fn k() void {}\n" * 20)
+            subprocess.run(g + ["add", "-A"], check=True); subprocess.run(g + ["commit", "-qm", "code"], check=True)
+            measured = subprocess.run(g + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+            os.makedirs(os.path.join(d, "docs", "receipts", "x"))
+            subprocess.run(g + ["mv", "src/kernel.zig", "docs/receipts/x/kernel.zig"], check=True)
+            subprocess.run(g + ["commit", "-qm", "move"], check=True)
+            head = subprocess.run(g + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+            self.assertFalse(pr.receipt_only_after(measured, head, d))
+
     def test_vacuous_negative_control_fails(self):
         rec = make_valid_receipt()
         rec["control"]["alt_token_sha256"] = rec["control"]["base_token_sha256"]

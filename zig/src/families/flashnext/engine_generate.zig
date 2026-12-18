@@ -52,7 +52,7 @@ const DecodePlan = struct {
             .adaptive = adaptive,
             .arm = arm,
             .depth = if (adaptive) @import("drafts_cost.zig").SsdDepth.depth(arm) else requested,
-            .started = if (adaptive) platform.c.mach_absolute_time() else 0,
+            .started = if (adaptive) platform.machAbsoluteTime() else 0,
         };
     }
 
@@ -61,7 +61,7 @@ const DecodePlan = struct {
     }
 
     fn observe(p: DecodePlan, e: *Engine, emitted: usize) void {
-        if (p.adaptive) e.ssd_depth.observe(p.arm, platform.c.mach_absolute_time() - p.started, emitted);
+        if (p.adaptive) e.ssd_depth.observe(p.arm, platform.machAbsoluteTime() - p.started, emitted);
     }
 };
 
@@ -86,8 +86,8 @@ pub fn generateFrom(e: *Engine, prompt: []const u32, from: usize, marks: []const
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     if (r.tp) |tp| if (tp.rank == 0) { // served speed-up mode: rank 1 runs the same request (follow)
-        const t0 = platform.c.mach_absolute_time();
-        defer e.handoff_ns = @intCast((platform.c.mach_absolute_time() - t0) * 125 / 3); // mach ticks are 125/3 ns on Apple silicon
+        const t0 = platform.machAbsoluteTime();
+        defer e.handoff_ns = @intCast((platform.machAbsoluteTime() - t0) * 125 / 3);
         try follow_mod.send(e, tp, prompt, from, marks, max_tokens, eos, depth, budget);
         if (!try tp.waitAck()) return error.PeerNotResumed;
     };
@@ -106,7 +106,7 @@ pub fn generateFrom(e: *Engine, prompt: []const u32, from: usize, marks: []const
     var calls: CallLog = .{};
     while (at < prompt.len) {
         if (try e.agree(out.cancelled(out.ctx))) return .{ .reason = .cancelled };
-        const t_call = platform.c.mach_absolute_time();
+        const t_call = platform.machAbsoluteTime();
         const g_call = m.gpu_seconds;
         if (r.tp) |tp| { // speed-up mode: the call's rows split across the two Macs, running on past up to MARKS marks
             const pair_taps = e.mark_taps and m.marks != null;

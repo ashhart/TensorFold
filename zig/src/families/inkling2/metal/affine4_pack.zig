@@ -280,6 +280,7 @@ pub fn admitHeaders(c: anytype, config: *const cfg.Config, wp: *const layer_plan
             if (std.mem.startsWith(u8, name, "model.vision_tower.")) has_vision = true;
             if (std.mem.endsWith(u8, name, ".scales") or std.mem.endsWith(u8, name, ".biases")) seen_companions += 1;
         }
+        if (has_vision and !config.has_vision) return error.UnexpectedVisionWeights;
         if (has_vision) try checkVisionGeometry(config.vision);
     }
 

@@ -7,6 +7,7 @@ import { defaultSettings, saveThreads, loadTurnCheckpoints, saveTurnCheckpoints,
 import { store } from './main/state'
 import { handle } from './main/host/ipc'
 import { reviewedRunOutcome } from './agent/run-outcome-review'
+import { surfaceModelOverride } from './agent/provider-accounts'
 import type { RunOutcomeReviewInput } from '../shared/run-recovery-api'
 import { registerComposerDraftIpc, requestRendererDraftFlush, observeComposerDraftRenderer } from './main/host/ipc/composer-draft-ipc'
 import { registerConversationSearchRuntime } from './main/host/conversation-search-runtime'
@@ -18,6 +19,7 @@ import { registerRequestLogView } from './main/host/request-log-ipc'
 import { createAttachmentTextService } from './main/host/attachment-text'
 import { computerHelperPath } from './main/host/computer-use-host'
 import { createAppWindowRuntime } from './main/host/app-window'
+import { createArtifactPreviewStore, registerArtifactPreviewIpc, registerArtifactPreviewProtocol } from './main/host/artifact-preview-protocol'
 import { openExternalSafely } from './main/host/external'
 import { installNativeTextEditing, ensureApplicationEditMenu } from './main/host/native-text-editing'
 import { createDesktopModeRuntime, type DesktopTarget } from './main/host/desktop-mode'
@@ -161,13 +163,16 @@ registerRequestLogView({ defaultPath: () => engineService()?.requestLogPath() })
 const attachmentTextService = createAttachmentTextService({ helperPath: computerHelperPath })
 handle('attachments:textCapability', () => { requireSecurityRole('operator', 'check local text extraction'); return attachmentTextService.getCapability() })
 handle('attachments:extractText', (_event, input) => { requireSecurityRole('operator', 'read text from a selected file'); return attachmentTextService.extract(input) })
+const artifactPreviewStore = createArtifactPreviewStore()
+registerArtifactPreviewIpc({ handle, requireSecurityRole, previewStore: artifactPreviewStore })
 const appWindowRuntime = createAppWindowRuntime({
   BrowserWindow,
   baseDir: __dirname,
   packaged: app.isPackaged,
   openExternalSafely,
   session,
-  onWindowClosed: () => sshManager.cancelPendingPrompts(),
+  installPreviewProtocol: (targetSession) => registerArtifactPreviewProtocol(targetSession, artifactPreviewStore),
+  onWindowClosed: () => { artifactPreviewStore.clear(); sshManager.cancelPendingPrompts() },
   onWindowCreated: (win) => { observeComposerDraftRenderer(win.webContents); desktopModeRuntime.attachWindow(win) },
   shouldShowWindow: () => desktopModeRuntime.shouldShowWindow(),
   installTextEditing: (win) => { ensureApplicationEditMenu(Menu, (options) => new MenuItem(options), store.settings?.uiPreferences?.locale); installNativeTextEditing(win, Menu, () => store.settings?.uiPreferences?.locale) },
@@ -212,7 +217,11 @@ const desktopModeRuntime = createDesktopModeRuntime({
     const reservation = workspaceMutationGuard.reserveStart({ workspaceKeys: ['engine:local'] })
     try { return await engineService()?.unload() } finally { reservation.release() }
   },
-  activeLocalRuns: () => store.threads.filter((thread) => thread.providerId === 'tensorfold' && !thread.orchestratorHostId && thread.workspace?.kind !== 'ssh' && (thread.status === 'running' || aborters.has(thread.id))).length,
+  activeLocalRuns: () => store.threads.filter((thread) => {
+    // An unpinned thread runs on its surface route or the active provider, as in the benchmark and compare guards.
+    const providerId = thread.providerId ?? surfaceModelOverride(store.settings, thread.kind === 'chat' ? 'chat' : 'code')?.providerId ?? store.settings.activeProviderId
+    return providerId === 'tensorfold' && !thread.orchestratorHostId && thread.workspace?.kind !== 'ssh' && (thread.status === 'running' || aborters.has(thread.id))
+  }).length,
   learningBusy: () => engineService()?.isLearningBusy() ?? false,
   navigate: (target) => { sendToRenderer('desktop:navigate', { target }) },
   quit: () => app.quit(),

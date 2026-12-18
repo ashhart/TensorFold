@@ -42,8 +42,13 @@ pub fn walkPacked(c: *const cfg.Config, ns: Namespace, packed_ple: PackedPle, si
 }
 
 pub fn walkLayout(c: *const cfg.Config, ns: Namespace, packed_ple: PackedPle, shared_expert: SharedExpert, sink: anytype, p: *cfg.Problem) !void {
+    return walkLayoutK(c, ns, packed_ple, shared_expert, sink, p, 8);
+}
+
+/// `ngram_k` is the trellis width of an EXL3 n-gram sidecar (its "K" metadata); 8 for everything else.
+pub fn walkLayoutK(c: *const cfg.Config, ns: Namespace, packed_ple: PackedPle, shared_expert: SharedExpert, sink: anytype, p: *cfg.Problem, ngram_k: u8) !void {
     if (shared_expert == .tfp6 and c.experts == 0) return p.reject("TFP6 shared expert requires routed layers");
-    var w = Walker(@TypeOf(sink)){ .c = c, .sink = sink, .p = p, .packed_ple = packed_ple, .tfp6 = shared_expert == .tfp6 };
+    var w = Walker(@TypeOf(sink)){ .c = c, .sink = sink, .p = p, .packed_ple = packed_ple, .tfp6 = shared_expert == .tfp6, .ngram_k = ngram_k };
     const pre = ns.prefix();
     var b: [256]u8 = undefined;
     try w.matrix(try std.fmt.bufPrint(&b, "{s}embed_tokens", .{pre}), c.vocab, c.hidden, .embedding);
@@ -121,6 +126,7 @@ fn Walker(comptime Sink: type) type {
         p: *cfg.Problem,
         packed_ple: PackedPle,
         tfp6: bool,
+        ngram_k: u8 = 8,
         ple_ordinal: usize = 0,
         fn exl3Experts(w: *W, layer: []const u8) !void {
             const c = w.c;
@@ -211,7 +217,7 @@ fn Walker(comptime Sink: type) type {
                 try w.exl3Ngram(pre, table ++ ".head_bias", .ngram_bias, heads, width);
                 for (0..c.ngram_parts) |i| {
                     var tail: [96]u8 = undefined;
-                    try w.exl3Ngram(pre, try std.fmt.bufPrint(&tail, table ++ ".shard_{d}.trellis", .{i}), .ngram_codes, shard_rows, 1 + width / 2);
+                    try w.exl3Ngram(pre, try std.fmt.bufPrint(&tail, table ++ ".shard_{d}.trellis", .{i}), .ngram_codes, shard_rows, 1 + width * w.ngram_k / 16);
                 }
                 return;
             }
@@ -328,13 +334,18 @@ pub fn admit(a: std.mem.Allocator, c: *const cfg.Config, ns: Namespace, map: st.
 }
 
 pub fn admitLayout(a: std.mem.Allocator, c: *const cfg.Config, ns: Namespace, map: st.Header, shared_expert: SharedExpert, p: *cfg.Problem) !Stats {
+    return admitLayoutK(a, c, ns, map, shared_expert, p, 8);
+}
+
+/// admitLayout with the sidecar's trellis width; K8 where there is no sidecar.
+pub fn admitLayoutK(a: std.mem.Allocator, c: *const cfg.Config, ns: Namespace, map: st.Header, shared_expert: SharedExpert, p: *cfg.Problem, ngram_k: u8) !Stats {
     const safetensors_moe = @import("safetensors_moe.zig");
     const packed_ple = try packedPleOf(c, ns, map, p);
     const routed = try safetensors_moe.detect(c, ns.prefix(), map, p);
     var sink = HeaderSink{ .a = a, .map = map, .p = p, .stats = .{ .packed_ple = packed_ple, .shared_expert = shared_expert, .routed = routed } };
     defer sink.used.deinit(a);
     defer sink.projections.deinit(a);
-    try walkLayout(c, ns, packed_ple, shared_expert, &sink, p);
+    try walkLayoutK(c, ns, packed_ple, shared_expert, &sink, p, ngram_k);
     try safetensors_moe.admit(c, ns.prefix(), routed, map, &sink, p);
     try c.quant.validateUsed(sink.projections, p);
     for (map.keys()) |name| if (!sink.used.contains(name) and !unread(c, ns, name)) return p.reject(name);

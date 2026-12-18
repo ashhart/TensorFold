@@ -54,6 +54,10 @@ above. Claude Code limits a call with `MCP_TOOL_TIMEOUT`, and one that reports n
 | `serve` | `model`, `context` (optional), `drafter` (optional) | Starts `tensorfold serve` for a cached model and answers once the server does. |
 | `stop` | `id` | Stops a server this session started. |
 | `status` | none | The servers this session started, with each one's id, model, served name, base URL and whether it still runs. A server that exited on its own shows its last log lines. |
+| `tune_catalog` | `backend` (optional: `all`, `cuda`, `metal` or `hip`), `all` (optional boolean) | The `TF_*` knobs `tensorfold tune` may set, with their candidates and exactness class. Its text is `tensorfold tune --catalog --json`'s output, byte for byte, and its structured content is the same document. Order-affecting knobs are listed only with `all` true. |
+| `tune_show` | `device`, `checkpoint` | One saved tune profile under this home, as `tensorfold tune --show --json` prints it. |
+| `tune_verify` | `path` | `tensorfold tune --verify-profile --json`'s verdict (`valid`, `detail`, `path`) for a profile file. A profile that fails the check is an answer with `valid` false, not a tool error. |
+| `tune_reset` | `confirm`, `device` (optional), `checkpoint` (optional) | Deletes saved tune profiles as `tensorfold tune --reset` does: one checkpoint's, one device's, or all of them. It deletes nothing unless `confirm` is true, and `checkpoint` needs `device`. |
 
 Every result is plain text for the assistant and the same facts as structured content. A tool that cannot do what it
 was asked returns a tool error that says why, so the assistant can correct the call. Nothing a client sends crashes
@@ -87,7 +91,9 @@ other tools work there.
 
 ## What the tools accept
 
-No tool deletes anything. `pull` takes a Hugging Face repo id, `owner/name`, and an optional branch, tag or commit.
+Only `tune_reset` deletes anything, only saved tune profiles under this home, and only when `confirm` is true; its
+annotations mark it destructive. `tune_show` and `tune_reset` take a device fingerprint and checkpoint id as single path
+segments, and `tune_verify` an absolute path without `..`. `pull` takes a Hugging Face repo id, `owner/name`, and an optional branch, tag or commit.
 It never takes a path. `info`, `serve` and `drafter` take a repo id already in the cache, or the absolute path of an
 existing checkpoint directory, one that holds `config.json`. The tools refuse relative paths, `~` and any `..`,
 because the assistant does not choose the server's working directory. Each tool checks its arguments against its JSON

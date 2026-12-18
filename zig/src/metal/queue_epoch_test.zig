@@ -294,3 +294,21 @@ test "queue epoch: healthy recovery refuses without discarding active work" {
     try T.expect(s.active != null);
     try T.expectEqual(@as(u64, 0), s.currentEpoch());
 }
+
+test "queue epoch: lastBuffer names the buffer a copy went into, open or just committed" {
+    Fake.reset();
+    var s = Session.init(a, .{ .id = 0 });
+    defer s.deinit() catch unreachable;
+    try T.expect(s.lastBuffer() == null);
+    try s.copy(.{}, 0, .{}, 0, 16); // no open buffer: the copy commits its own
+    try T.expectEqual(@as(usize, 0), s.lastBuffer().?.index);
+    try s.begin();
+    try s.copy(.{}, 0, .{}, 0, 16);
+    try T.expectEqual(@as(usize, 1), s.lastBuffer().?.index);
+    try s.submit();
+    try T.expectEqual(@as(usize, 1), s.lastBuffer().?.index);
+    Fake.st.done[0] = true;
+    Fake.st.done[1] = true;
+    try s.drain();
+    try T.expect(s.lastBuffer() == null);
+}

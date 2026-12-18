@@ -85,7 +85,7 @@ export function gateAction(output: string): Action {
   if (!actionLine) return { verb: 'SPEAK', text: prose || raw, raw }
   const body = actionLine.trim().slice(actionLine.trim().indexOf(':') + 1).trim()
   const parts = body.split(/\s+/)
-  const verb = (parts[0] || '').toUpperCase()
+  const verb = (parts[0] || '').replace(/:+$/, '').toUpperCase()
   const text = parts.slice(1).join(' ').trim()
   if (!VERBS.has(verb)) return { verb: 'SPEAK', text: prose || raw, raw }
   if (!text && verb !== 'YIELD') return { verb: 'YIELD', text: '', raw }

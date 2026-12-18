@@ -77,6 +77,9 @@ WRAPPERS = (
                                                    ("zig/src/platform/environment.zig", r"(?<![\w.])environment\.get\(", 0),
                                                    ("*", r"\bProcess\s*\{\s*\}\s*\)\.get\(", 0))),
     ("zig/src/platform/sys.zig", "getenv", 0, "public"),
+    ("zig/src/platform/environment_verify_sink.zig", "lookup", 1,
+     (("zig/src/platform/environment_verify_sink.zig", r"(?<![\w.])lookup\(", 1),
+      ("zig/src/platform/environment_verify_sink.zig", r"(?<![\w.])env\.get\(", 0))),
     ("zig/src/platform/sys.zig", "variable", 0, (("zig/src/platform/mac_library.zig", r"(?<![\w.])Api\.variable\(", 0),)),
     ("zig/src/platform/win_c.zig", "getenv", 0, "public"),
     ("zig/src/server/hub.zig", "f", 1, (("zig/src/server/hub.zig", r"(?<![\w.])get\(", 1),)),
@@ -90,7 +93,7 @@ VALUES = (("value", 1), ("parse", 0), ("path", 0), ("check", 0), ("range", 0))
 NAMED: dict[tuple[str, str], tuple[str, ...] | str] = {
     ("zig/src/cli/pull_auth.zig", "environment.path(name,hub.envValue(env,name))"): ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"),
     ("zig/src/cli/pull_auth.zig", "hub.envValue(env,name)"): ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"),
-    ("zig/src/core/lane_host_env.zig", "get(name)"): ("TENSORFOLD_PREFILL_TOKENS", "TENSORFOLD_PREFILL_BUDGET"),
+    ("zig/src/core/lane_host_env.zig", "get(name)"): ("TENSORFOLD_PREFILL_TOKENS", "TENSORFOLD_PREFILL_BUDGET", "TENSORFOLD_PREFILL_BETWEEN"),
     ("zig/src/core/profile.zig", "std.c.getenv(entry(id).name())"): "profile",
     ("zig/src/cuda/p2p_nccl_log.zig", "env.get(v)"): "list:vars",
     ("zig/src/cuda/p2p_report.zig", "f.env.get(s)"): "list:settings",
@@ -131,6 +134,9 @@ NAMED: dict[tuple[str, str], tuple[str, ...] | str] = {
     ("zig/src/families/qwen3_5/cuda_draft_trace.zig", "platform.environment.rawText(name)"): ("TF_Q35_DFLASH_TRACE",),
     ("zig/src/families/liquid/cuda_native.zig", "@import(\"profile\").lookup(F.pages_env)"):
         ("TENSORFOLD_LFM2_KV_PAGES", "TENSORFOLD_LFM3_KV_PAGES"),
+    ("zig/src/native/cuda_host_store.zig", ".environment.read(bool,F.raw_tail_switch,false)"): ("TF_QWEN35_CUDA_TAIL",),
+    ("zig/src/families/qwen3_5/cuda_inline_anchor.zig", ".profile.lookup(key)"):
+        ("TF_QWEN35_CUDA_INLINE", "TF_QWEN35_CUDA_ANCHOR", "TF_QWEN_REQUEST_STARTS", "TF_QWEN35_CUDA_TAIL"),
     ("zig/src/native/snap_rules.zig", ".profile.lookup(F.snap_tail)"): ("TF_GLM_PROMPT_TAIL",),
     ("zig/src/native/snap_rules.zig", "@import(\"profile\").lookup(F.request_starts_switch)"):
         ("TF_GLM_REQUEST_STARTS", "TF_QWEN_REQUEST_STARTS"),
@@ -151,6 +157,8 @@ NAMED: dict[tuple[str, str], tuple[str, ...] | str] = {
 
 # Whole literals shaped like a variable name that no lookup reads, and why: env_names.py reports any other.
 NOT_READ: dict[str, str] = {
+    **{n: "set by CUDA's verified-host policy for NCCL to consume, not read by the engine" for n in (
+        "NCCL_NET", "NCCL_NVLS_ENABLE", "NCCL_COLLNET_ENABLE", "NCCL_MNNVL_ENABLE")},
     **{n: "a forced-path CLI selector label; no environment lookup reads it" for n in (
         "INKLING2_ATTENTION_PATH", "INKLING2_ATTENTION_SEGMENT_PATH", "INKLING2_CONVOLUTION_HISTORY",
         "INKLING2_CONVOLUTION_STATE", "INKLING2_CUDA_ATTENTION_PARTIALS", "INKLING2_DRAFTER_KIND",
@@ -191,6 +199,7 @@ NOT_READ: dict[str, str] = {
         "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL", "TENSORFOLD_BASE_URL")},
     "HF_HUB_OFFLINE": "set for benchmark child servers, not read",
     "TENSORFOLD_NO_UPDATE_CHECK": "set for benchmark child servers, not read",
+    "TF_QWEN4_KV_PAGES": "the opt-in Qwen4 KV page switch: parsed and refused by name in tests; no serving path reads it until the paged-KV integration lands",
     "TENSORFOLD_BIN": "set for the web app's child process, not read",
     "MECT_B2": "a ZONOS3 speaker encoder backbone_type registry value",
     "MCDMA_FABRIC_QOS": "set for the MCDMA library, which reads it",

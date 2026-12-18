@@ -3,12 +3,15 @@ pub const recipe = @import("recipe.zig");
 pub const pages = @import("pages.zig");
 pub const rope = @import("rope.zig");
 pub const kernels = @import("kernels.zig");
+pub const bf16_weights = @import("bf16_weights.zig");
 pub const model = @import("model.zig");
 pub const pass = @import("pass.zig");
 pub const images = @import("images.zig");
 pub const draws = @import("draws.zig");
 pub const backend = @import("backend.zig");
 pub const native = @import("native.zig");
+pub const dflash2 = @import("dflash2.zig");
+pub const dflash2_ops = @import("dflash2_ops.zig");
 
 pub const Native = native.Native;
 pub const Pass = pass.Pass;
@@ -26,6 +29,8 @@ test {
     _ = draws;
     _ = backend;
     _ = native;
+    _ = dflash2;
+    _ = dflash2_ops;
     _ = @import("native_test.zig");
     _ = @import("put_test.zig");
     _ = @import("device_fail_test.zig");

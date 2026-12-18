@@ -43,7 +43,9 @@ export function normalizeControllerActionInput(input: Record<string, unknown>, o
   }
 
   if (action === 'keystroke') {
-    normalized.keystroke = cleanText(input.keystroke, 16)
+    const raw = String(input.keystroke ?? '')
+    // A lone space or tab is a real key (Command+Space, Shift+Tab) that cleanText would trim away.
+    normalized.keystroke = raw === ' ' || raw === '\t' ? raw : cleanText(raw, 16)
     if (!normalized.keystroke) throw new Error('controller_action keystroke requires keystroke.')
     normalized.modifiers = normalizeModifiers(input.modifiers)
   }
@@ -105,7 +107,7 @@ function menuReference(path: string[]): string {
   return parent
 }
 
-function normalizeModifiers(value: unknown): ControllerModifier[] {
+export function normalizeModifiers(value: unknown): ControllerModifier[] {
   const raw = Array.isArray(value)
     ? value
     : typeof value === 'string'

@@ -181,7 +181,7 @@ pub const IngestBuf = struct {
 
 /// A key of rows (a block's or main rows): wkv, kv_norm, RoPE, act_quant of `hq` [rows][hidden], into pool rows `dest`.
 pub fn keys(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, hq: Ref, ring: mtl.Buffer, pos: Ref, dest: Ref) !void {
-    try x.proj(e, hq, w.wkv, x.s.kv, false);
+    try x.lin(e, hq, w, .wkv, x.s.kv);
     e.barrier();
     try keyStore(x, e, w, ring, pos, dest);
 }
@@ -199,8 +199,12 @@ fn keyStore(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, ring:
 pub fn mainRows(x: *const Ctx, e: mtl.ComputeEncoder, d: *const dw.Weights, taps: Ref, quant: Ref) !void {
     const c = x.c;
     const s = x.s;
-    try cl.actqRows(x.p, e, taps, quant, x.rows, d.main_proj.k);
-    try x.proj(e, quant, d.main_proj, s.h, false);
+    try cl.actqRows(x.p, e, taps, quant, x.rows, d.mainProjK());
+    if (d.main_proj_x3) |m| {
+        try x.x3Proj(e, m, quant, s.h, false);
+    } else {
+        try x.proj(e, quant, d.main_proj, s.h, false);
+    }
     try cl.normq(x.p, e, s.h, d.main_norm, s.hn, s.hq, x.rows, c.hidden, c.eps);
 }
 
@@ -219,19 +223,32 @@ fn projIngest(x: *const Ctx, e: mtl.ComputeEncoder, in: Ref, w: weights.Fp8, out
     return x.proj(e, in, w, out, false);
 }
 
+/// A stage's wkv for ingest: its EXL3 trellis, else the FP8 projection above (EXL3 encodes trail a barrier).
+fn projIngestLayer(x: *const Ctx, e: mtl.ComputeEncoder, in: Ref, w: *const weights.Layer, comptime f: ctx_.Lin, out: Ref) !void {
+    if (w.x3) |*m| {
+        const mat = ctx_.exl3Of(m, f) orelse return error.MissingProjection;
+        return x.x3Proj(e, mat, in, out, false);
+    }
+    return projIngest(x, e, in, ctx_.fp8Of(w, f) orelse return error.MissingProjection, out);
+}
+
 /// Concurrent batched ingest (1..window rows): mainRows, parallel stages' wkv, then parallel stages' keyStore.
 pub fn ingestConcurrent(x: *const Ctx, e: mtl.ComputeEncoder, d: *const dw.Weights, ib: *const IngestBuf, taps: Ref, rings: []const mtl.Buffer, pos: Ref, dest: Ref) !void {
     const c = x.c;
     const f = pipelines.fused;
     const cv = ctx_.cv;
-    try cl.actqRows(x.p, e, taps, ib.quant, x.rows, d.main_proj.k);
+    try cl.actqRows(x.p, e, taps, ib.quant, x.rows, d.mainProjK());
     e.barrier();
-    try projIngest(x, e, ib.quant, d.main_proj, ib.h);
+    if (d.main_proj_x3) |m| {
+        try x.x3Proj(e, m, ib.quant, ib.h, false);
+    } else {
+        try projIngest(x, e, ib.quant, d.main_proj, ib.h);
+    }
     e.barrier();
     try cl.normq(x.p, e, ib.h, d.main_norm, ib.hn, ib.hq, x.rows, c.hidden, c.eps);
     e.barrier();
     for (d.stages, 0..) |*w, i| {
-        try projIngest(x, e, ib.hq, w.wkv, ib.stageRef(ib.kv, i));
+        try projIngestLayer(x, e, ib.hq, w, .wkv, ib.stageRef(ib.kv, i));
     }
     e.barrier();
     for (d.stages, rings, 0..) |*w, ring, i| {
@@ -287,13 +304,13 @@ fn attention(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, ring
     const D = c.head_dim;
     const table = x.table(w.layer);
     // wq_a and the key's wkv both read hq; q_norm beside the key's norm, RoPE and ring write
-    try x.proj(e, s.hq, w.wq_a, s.qa, false);
-    try x.proj(e, s.hq, w.wkv, s.kv, false);
+    try x.lin(e, s.hq, w, .wq_a, s.qa);
+    try x.lin(e, s.hq, w, .wkv, s.kv);
     e.barrier();
     try cl.normq(x.p, e, s.qa, w.q_norm, s.qr, s.qrq, R, c.q_lora, c.eps);
     try keyStore(x, e, w, ring, rows.pos, rows.dest);
     e.barrier();
-    try x.proj(e, s.qrq, w.wq_b, s.q, false);
+    try x.lin(e, s.qrq, w, .wq_b, s.q);
     e.barrier();
     try g.rope(gp, e, s.q, s.qrope, rows.pos, table, R, c.heads, D, @intCast(x.tables.positions));
     e.barrier();
@@ -352,5 +369,8 @@ pub fn head(x: *const Ctx, e: mtl.ComputeEncoder, top: *const weights.Top, d: *c
     g.rmsnorm(gp, e, b.hf, d.norm, b.hfn, x.rows, c.hidden, c.eps);
     e.barrier();
     if (d.head) |h| return x.proj(e, b.hfn, h.fp8, b.logits, true);
+    // an EXL3 pack's head is the target's shared trellis group; its `top.head` is a stub, never read
+    if (top.head_x3) |m| return x.x3Proj(e, m, b.hfn, b.logits, true);
+    if (c.format == .exl3) return error.MissingProjection;
     try g.mv(gp, e, b.hfn, top.head, b.logits, x.rows, c.hidden, c.vocab, true);
 }

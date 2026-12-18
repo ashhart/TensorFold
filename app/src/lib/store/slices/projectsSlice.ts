@@ -90,6 +90,8 @@ export const projectsSlice: Slice = (set, get) => ({
   applyProjectUpdate(p) {
     const existingProject = get().projects.find((project) => project.id === p.id)
     if (existingProject && !projectionOriginsMatch(projectedProjectHostId(existingProject), projectedProjectHostId(p))) {
+      // Moving a project off a host archives the old copy after the switch; that tombstone removes nothing here.
+      if (p.archivedAt) return
       const message = quarantineProjectionCollision('project', p.id, projectedProjectHostId(existingProject), projectedProjectHostId(p))
       if (message) set({ notice: { kind: 'error', message } })
       return

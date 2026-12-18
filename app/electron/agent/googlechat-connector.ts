@@ -204,7 +204,9 @@ export async function postGoogleChatMessage(
       params.set('messageReplyOption', 'REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD')
     }
     const qs = params.toString()
-    const url = `${apiBase(source)}/v1/${normalizeSpace(spaceName)}/messages${qs ? `?${qs}` : ''}`
+    // Space ids are case-sensitive: the request keeps the caller's id; only the allowlist match is lower-cased.
+    const spacePath = `spaces/${spaceName.trim().replace(/^spaces\//i, '').trim()}`
+    const url = `${apiBase(source)}/v1/${spacePath}/messages${qs ? `?${qs}` : ''}`
     const res = await googleChatApiFetch(source, url, {
       method: 'POST',
       headers: { ...bearerHeaders(source.accessToken!), 'Content-Type': 'application/json' },

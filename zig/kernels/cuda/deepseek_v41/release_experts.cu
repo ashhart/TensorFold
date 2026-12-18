@@ -145,3 +145,40 @@ extern "C" __global__ void __launch_bounds__(256) tf_dsv41_rel_swiglu_actq(RelSw
         rel::actq32(v, lane, p.codes + at, p.scales + row * per + (col >> 5), nullptr);
     }
 }
+
+// Weighted combine of TFQ routed expert outputs ey [m, topk, n] bf16 with wts + optional shared [m, n].
+struct RelTfq6Combine {
+    const __nv_bfloat16* ey;
+    const float* wts;
+    long long wts_ld;
+    const __nv_bfloat16* shared;
+    long long shared_ld;
+    void* y;
+    long long y_ld;
+    long long y_col;
+    int m;
+    int n;
+    int topk;
+    int f32;
+};
+
+extern "C" __global__ void __launch_bounds__(256) tf_dsv41_rel_tfq6_combine(RelTfq6Combine p) {
+    const long long mn = (long long)p.m * p.n;
+    for (long long i = (long long)blockIdx.x * 256 + threadIdx.x; i < mn; i += (long long)gridDim.x * 256) {
+        const long long row = i / p.n;
+        const int col = (int)(i % p.n);
+        float r = 0.0f;
+        const __nv_bfloat16* er = p.ey + row * (long long)p.topk * p.n + col;
+        const float* wr = p.wts + row * p.wts_ld;
+        for (int k = 0; k < p.topk; ++k) {
+            r = fmaf(wr[k], __bfloat162float(er[(long long)k * p.n]), r);
+        }
+        if (p.shared) r += __bfloat162float(p.shared[row * p.shared_ld + col]);
+        const long long at = row * p.y_ld + p.y_col + col;
+        if (p.f32) {
+            static_cast<float*>(p.y)[at] = r;
+        } else {
+            static_cast<__nv_bfloat16*>(p.y)[at] = __float2bfloat16_rn(r);
+        }
+    }
+}

@@ -5,7 +5,7 @@ const std = @import("std");
 pub const State = enum { unloaded, loading, ready, stopping };
 
 /// What the decision reads of one slot.
-pub const View = struct { state: State, in_flight: u32 = 0, waiters: u32 = 0, used_ns: i96 = 0, floor: ?u64 = null };
+pub const View = struct { state: State, in_flight: u32 = 0, waiters: u32 = 0, used_ns: i96 = 0, floor: ?u64 = null, pinned: bool = false };
 
 /// Start now; stop that idle child first; wait for a busy one; or never, as the model needs more than the machine.
 pub const Room = union(enum) { fits, stop: usize, wait, never };
@@ -36,7 +36,7 @@ pub fn decide(views: []const View, want: usize, max_loaded: u32, capacity: u64) 
 
 /// A ready child with no request in flight and none waiting for it.
 pub fn isIdle(v: View) bool {
-    return v.state == .ready and v.in_flight == 0 and v.waiters == 0;
+    return v.state == .ready and v.in_flight == 0 and v.waiters == 0 and !v.pinned;
 }
 
 fn fits(held: u64, need: ?u64, capacity: u64) bool {

@@ -94,6 +94,7 @@ const win = struct {
     extern "kernel32" fn GetStdHandle(nStdHandle: DWORD) callconv(.winapi) ?HANDLE;
     extern "kernel32" fn GetSystemInfo(lpSystemInfo: *SYSTEM_INFO) callconv(.winapi) void;
     extern "kernel32" fn CreateDirectoryA(lpPathName: [*:0]const u8, lpSecurityAttributes: ?*anyopaque) callconv(.winapi) BOOL;
+    extern "kernel32" fn GetFileAttributesA(lpFileName: [*:0]const u8) callconv(.winapi) DWORD;
 };
 
 // POSIX/Linux libc and libdl declarations.
@@ -128,6 +129,8 @@ const posix = struct {
     extern "c" fn munmap(addr: *anyopaque, len: usize) c_int;
     extern "c" fn sysconf(name: c_int) c_long;
     extern "c" fn mkdir(path: [*:0]const u8, mode: c_uint) c_int;
+    extern "c" fn opendir(path: [*:0]const u8) ?*anyopaque;
+    extern "c" fn closedir(dir: *anyopaque) c_int;
 };
 
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
@@ -295,22 +298,47 @@ pub fn readFileAlloc(a: std.mem.Allocator, path: []const u8) Error![]u8 {
         if (fd < 0) return error.FileNotFound;
         defer _ = posix.close(fd);
 
+        // The size is only a capacity hint: procfs does not seek to its end, and sysfs reports 4096 bytes.
         const size = posix.lseek(fd, 0, posix.SEEK_END);
-        if (size < 0) return error.IoFailed;
-        if (posix.lseek(fd, 0, posix.SEEK_SET) < 0) return error.IoFailed;
+        if (size > 0 and posix.lseek(fd, 0, posix.SEEK_SET) < 0) return error.IoFailed;
 
-        const total: usize = @intCast(size);
-        const buf = try a.alloc(u8, total);
-        errdefer a.free(buf);
-
-        var off: usize = 0;
-        while (off < total) {
-            const n = posix.read(fd, buf.ptr + off, total - off);
-            if (n <= 0) return error.IoFailed;
-            off += @intCast(n);
+        var out: std.ArrayList(u8) = try .initCapacity(a, @as(usize, @intCast(@max(size, 0))) +| 1);
+        errdefer out.deinit(a);
+        while (true) {
+            try out.ensureUnusedCapacity(a, 1);
+            const spare = out.unusedCapacitySlice();
+            const n = posix.read(fd, spare.ptr, spare.len);
+            if (n < 0) return error.IoFailed;
+            if (n == 0) return out.toOwnedSlice(a);
+            out.items.len += @intCast(n);
         }
-        return buf;
     }
+}
+
+test "readFileAlloc reads procfs and sysfs files to EOF, whatever size they report" {
+    if (comptime is_windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const stat = readFileAlloc(a, "/proc/self/stat") catch |err| return if (err == error.FileNotFound) error.SkipZigTest else err;
+    defer a.free(stat);
+    try std.testing.expect(stat.len > 0 and stat[stat.len - 1] == '\n');
+    const mtu = readFileAlloc(a, "/sys/class/net/lo/mtu") catch |err| return if (err == error.FileNotFound) {} else err;
+    defer a.free(mtu);
+    try std.testing.expect(mtu.len > 1 and mtu.len < 4096 and mtu[mtu.len - 1] == '\n');
+}
+
+test "readFileAlloc returns a regular file's bytes exactly" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data = "{\"hidden_size\": 8}\n";
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = data });
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(dir);
+    const path = try std.fs.path.join(a, &.{ dir, "config.json" });
+    defer a.free(path);
+    const got = try readFileAlloc(a, path);
+    defer a.free(got);
+    try std.testing.expectEqualStrings(data, got);
 }
 
 pub fn writeFile(a: std.mem.Allocator, path: []const u8, data: []const u8) Error!void {
@@ -408,8 +436,13 @@ pub fn pageSize() usize {
 }
 
 pub fn ensureDir(a: std.mem.Allocator, path: []const u8) void {
+    makeDirs(a, path) catch {};
+}
+
+/// Creates `path` and its missing parents; error.DirUnavailable when `path` is not a directory afterwards.
+pub fn makeDirs(a: std.mem.Allocator, path: []const u8) (std.mem.Allocator.Error || error{DirUnavailable})!void {
     if (path.len == 0) return;
-    const buf = a.alloc(u8, path.len + 1) catch return;
+    const buf = try a.alloc(u8, path.len + 1);
     defer a.free(buf);
     @memcpy(buf[0..path.len], path);
     buf[path.len] = 0;
@@ -426,7 +459,7 @@ pub fn ensureDir(a: std.mem.Allocator, path: []const u8) void {
             if (comptime is_windows) {
                 _ = win.CreateDirectoryA(z, null);
             } else {
-                _ = posix.mkdir(z, 0o755);
+                _ = posix.mkdir(z, 0o700);
             }
             buf[i] = saved;
         }
@@ -434,29 +467,70 @@ pub fn ensureDir(a: std.mem.Allocator, path: []const u8) void {
     const full_z: [*:0]const u8 = @ptrCast(buf.ptr);
     if (comptime is_windows) {
         _ = win.CreateDirectoryA(full_z, null);
+        const attrs = win.GetFileAttributesA(full_z);
+        if (attrs == std.math.maxInt(win.DWORD) or attrs & 0x10 == 0) return error.DirUnavailable;
     } else {
-        _ = posix.mkdir(full_z, 0o755);
+        _ = posix.mkdir(full_z, 0o700);
+        const dir = posix.opendir(full_z) orelse return error.DirUnavailable;
+        _ = posix.closedir(dir);
     }
 }
 
-pub fn getCacheDir(a: std.mem.Allocator) std.mem.Allocator.Error![]u8 {
+pub fn fdModeAndUid(fd: std.c.fd_t) ?struct { mode: u32, uid: u32 } {
+    if (comptime builtin.os.tag == .linux) {
+        var sx: std.os.linux.Statx = undefined;
+        if (std.c.statx(fd, "", 0x1000, .{ .TYPE = true, .MODE = true, .UID = true }, &sx) != 0) return null;
+        return .{ .mode = sx.mode, .uid = sx.uid };
+    }
+    var st: std.c.Stat = undefined;
+    if (std.c.fstat(fd, &st) != 0) return null;
+    return .{ .mode = @intCast(st.mode), .uid = @intCast(st.uid) };
+}
+
+/// Whether `path` is a directory owned by the current effective UID (always true on Windows).
+pub fn isOwnedDir(a: std.mem.Allocator, path: []const u8) bool {
+    if (comptime is_windows) return true;
+    const z = a.dupeSentinel(u8, path, 0) catch return false;
+    defer a.free(z);
+    const fd = std.c.open(z.ptr, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true });
+    if (fd < 0) return false;
+    defer _ = std.c.close(fd);
+    const info = fdModeAndUid(fd) orelse return false;
+    return (info.mode & 0o170000) == 0o040000 and info.uid == std.c.geteuid();
+}
+
+/// Whether `path` is a non-symlink regular file owned by the current effective UID (always true on Windows).
+pub fn isOwnedFile(a: std.mem.Allocator, path: []const u8) bool {
+    if (comptime is_windows) return true;
+    const z = a.dupeSentinel(u8, path, 0) catch return false;
+    defer a.free(z);
+    const fd = std.c.open(z.ptr, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .NONBLOCK = true, .CLOEXEC = true });
+    if (fd < 0) return false;
+    defer _ = std.c.close(fd);
+    const info = fdModeAndUid(fd) orelse return false;
+    return (info.mode & 0o170000) == 0o100000 and info.uid == std.c.geteuid();
+}
+
+pub fn getCacheDir(a: std.mem.Allocator) (std.mem.Allocator.Error || error{ NoHomeDir, DirUnavailable })![]u8 {
     const dir = if (comptime is_windows) blk: {
         if (getEnv("LOCALAPPDATA")) |base| {
-            break :blk try std.fmt.allocPrint(a, "{s}\\vulkan_tf", .{base});
+            if (base.len > 0) break :blk try std.fmt.allocPrint(a, "{s}\\vulkan_tf", .{base});
         }
         if (getEnv("TEMP")) |base| {
-            break :blk try std.fmt.allocPrint(a, "{s}\\vulkan_tf", .{base});
+            if (base.len > 0) break :blk try std.fmt.allocPrint(a, "{s}\\vulkan_tf", .{base});
         }
-        break :blk try a.dupe(u8, ".\\vulkan_tf_cache");
+        return error.NoHomeDir;
     } else blk: {
         if (getEnv("XDG_CACHE_HOME")) |base| {
-            break :blk try std.fmt.allocPrint(a, "{s}/vulkan_tf", .{base});
+            if (base.len > 0) break :blk try std.fmt.allocPrint(a, "{s}/vulkan_tf", .{base});
         }
         if (getEnv("HOME")) |base| {
-            break :blk try std.fmt.allocPrint(a, "{s}/.cache/vulkan_tf", .{base});
+            if (base.len > 0) break :blk try std.fmt.allocPrint(a, "{s}/.cache/vulkan_tf", .{base});
         }
-        break :blk try a.dupe(u8, "/tmp/vulkan_tf");
+        return error.NoHomeDir;
     };
-    ensureDir(a, dir);
+    errdefer a.free(dir);
+    try makeDirs(a, dir);
+    if (!isOwnedDir(a, dir)) return error.DirUnavailable;
     return dir;
 }

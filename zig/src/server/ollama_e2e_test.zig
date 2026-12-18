@@ -396,7 +396,7 @@ test "ollama HTTP: GET /api/show with a body drops it once and leaves the next r
         "GET /api/version HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
     const reply = try h.exchange(a, raw);
     try t.expectEqual(@as(usize, 2), std.mem.count(u8, reply, "HTTP/1.1 200"));
-    try t.expect(std.mem.indexOf(u8, reply, "501") == null);
+    try t.expect(std.mem.indexOf(u8, reply, "HTTP/1.1 501") == null); // a status line: a random id may hold the digits
     try t.expect(std.mem.indexOf(u8, reply, "\"version\"") != null);
 }
 

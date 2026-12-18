@@ -19,11 +19,19 @@ pub const Stub = struct {
     fail_at: ?usize = null,
     cancel_at: ?usize = null,
     hold_at: ?usize = null,
+    held: std.atomic.Value(bool) = .init(false),
     leave_at: ?usize = null,
     pending: ?struct { id: api.Id, request: *const api.ImageRequest, sink: api.Sink } = null,
 
     pub fn engine(s: *Stub) api.Engine {
         return .{ .ctx = s, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory, .submit_image = image } };
+    }
+    pub fn waitHeld(s: *Stub) !void {
+        const deadline = std.Io.Clock.awake.now(std.testing.io).addDuration(.fromSeconds(10));
+        while (!s.held.load(.acquire)) {
+            if (std.Io.Clock.awake.now(std.testing.io).nanoseconds >= deadline.nanoseconds) return error.ImageHoldTimeout;
+            std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+        }
     }
     fn cast(ctx: *anyopaque) *Stub {
         return @ptrCast(@alignCast(ctx));
@@ -62,6 +70,7 @@ pub const Stub = struct {
         s.maximum_active = @max(s.maximum_active, s.active);
         if (s.hold_at == s.calls) {
             s.pending = .{ .id = id, .request = request, .sink = sink };
+            s.held.store(true, .release);
             return;
         }
         var hash: std.crypto.hash.sha2.Sha256 = .init(.{});

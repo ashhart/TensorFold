@@ -78,7 +78,7 @@ export function whatsappMediaDescriptor(content: MessageContent): WhatsAppMediaD
     const node = inner[contentKey]
     if (!node || typeof node !== 'object') continue
     // Without a mediaKey there is nothing to decrypt — not a download candidate.
-    if (node.mediaKey == null || (typeof node.mediaKey !== 'string' && (node.mediaKey as { length?: number }).length === 0)) continue
+    if (node.mediaKey == null || (node.mediaKey as { length?: number }).length === 0) continue
     return {
       mediaType,
       contentKey,

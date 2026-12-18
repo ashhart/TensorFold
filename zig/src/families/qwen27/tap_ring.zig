@@ -24,7 +24,7 @@ pub const Ring = struct {
         if (rows == 0 or data.len != @as(usize, rows) * r.stride) return error.BadCommittedTaps;
         const end = try std.math.add(u64, r.end.*, rows);
         const buf = if (r.grow) |g| try g.run(g.ctx, @intCast(@min(end, r.window))) else r.buf;
-        var first: usize = 0;
+        var first: usize = if (rows > r.window) rows - r.window else 0;
         while (first < rows) {
             const slot: usize = @intCast((r.end.* + first) % r.window);
             const count = @min(rows - first, r.window - slot);

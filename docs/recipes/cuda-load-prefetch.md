@@ -7,7 +7,7 @@
 | Nemotron and Bolt | The configured backbone scope, including the vision model's language_model prefix |
 | GLM | The rank's ordered model.language_model layer list |
 | MiniMax M3 | language_model.model layers |
-| Kolibri-1 and Spark 2.5 | model layers |
+| Bienenelfe-1 and Spark 2.5 | model layers |
 | DeepSeek-V4.1 | Planned backbone and MTP layers in the EXL3 pack |
 
 GLM retains `TF_GLM_LOAD_PREFETCH` when the universal option is unset. An explicit `TF_LOAD_PREFETCH` takes precedence, including 0. The default with both options unset is 16. For a no-reader comparison against an older GLM build, set its existing `TF_GLM_LOAD_PREFETCH=0`; that build's unset option starts readers.

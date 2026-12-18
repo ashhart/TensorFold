@@ -242,6 +242,15 @@ fn noneNeeded(_: *anyopaque, _: *const pc.Entry) bool {
     return false;
 }
 
+fn fillOtherStates(a: std.mem.Allocator, f: *Fake, s: *pc.Store) !void {
+    for (0..3) |i| {
+        const other = try tokens(a, 4939, @intCast(1000 + i));
+        f.at = 4939;
+        f.sum = fresh(other);
+        try std.testing.expect(s.keep(other, 4939, null, &.{}, &.{}));
+    }
+}
+
 /// The client asked before: its rewind prefix is among the recent lookups'.
 fn askedBefore(s: *pc.Store, prompt: []const u32, at: u32) void {
     s.recent_rewinds[0] = pc.Store.sharedKey(prompt[0 .. at + s.rules.lookahead]);
@@ -264,12 +273,7 @@ test "a full guarded store makes room for the last user start beside the endpoin
         var s = pc.Store.init(gpa, f.snapshots(), rules, 3 * (100 + 4939) + 50);
         defer s.deinit();
         // Other conversations' one-off states fill the store.
-        for (0..3) |i| {
-            const other = try tokens(a, 4939, @intCast(1000 + i));
-            f.at = 4939;
-            f.sum = fresh(other);
-            try std.testing.expect(s.keep(other, 4939, null, &.{}, &.{}));
-        }
+        try fillOtherStates(a, &f, &s);
         try std.testing.expectEqual(@as(usize, 3), s.entries.items.len);
         s.message_starts = if (count > 0) &starts else &.{};
         askedBefore(&s, prompt, 4907);
@@ -298,12 +302,7 @@ test "the rewind state never evicts a state a queued job needs; it is trimmed in
     var f: Fake = .{ .gpa = gpa };
     var s = pc.Store.init(gpa, f.snapshots(), metal, 3 * (100 + 4939) + 50);
     defer s.deinit();
-    for (0..3) |i| {
-        const other = try tokens(a, 4939, @intCast(1000 + i));
-        f.at = 4939;
-        f.sum = fresh(other);
-        try std.testing.expect(s.keep(other, 4939, null, &.{}, &.{}));
-    }
+    try fillOtherStates(a, &f, &s);
     s.message_starts = &starts;
     askedBefore(&s, prompt, 4907);
     s.reservation_guard = .{ .ctx = &f, .needed = firstTwoNeeded };
@@ -327,12 +326,7 @@ test "the rewind state never evicts another conversation's rewind state, so clie
     var f: Fake = .{ .gpa = gpa };
     var s = pc.Store.init(gpa, f.snapshots(), metal, 3 * (100 + 4939) + 50);
     defer s.deinit();
-    for (0..3) |i| {
-        const other = try tokens(a, 4939, @intCast(1000 + i));
-        f.at = 4939;
-        f.sum = fresh(other);
-        try std.testing.expect(s.keep(other, 4939, null, &.{}, &.{}));
-    }
+    try fillOtherStates(a, &f, &s);
     // The two newer states are other clients' rewind states.
     for (s.entries.items) |e| if (e.tokens[0] != 1000) {
         e.rewind = true;
@@ -359,12 +353,7 @@ test "a first-time prompt's rewind state takes only free room, so one-off conver
     var f: Fake = .{ .gpa = gpa };
     var s = pc.Store.init(gpa, f.snapshots(), metal, 3 * (100 + 4939) + 50);
     defer s.deinit();
-    for (0..3) |i| {
-        const other = try tokens(a, 4939, @intCast(1000 + i));
-        f.at = 4939;
-        f.sum = fresh(other);
-        try std.testing.expect(s.keep(other, 4939, null, &.{}, &.{}));
-    }
+    try fillOtherStates(a, &f, &s);
     s.message_starts = &starts;
     s.reservation_guard = .{ .ctx = &f, .needed = noneNeeded };
     defer s.reservation_guard = null;
@@ -402,4 +391,201 @@ test "a client that keeps asking stays a repeat while fewer than 16 other prompt
     s.active_rewind_key = 0;
     s.noteRewind();
     try std.testing.expect(!s.active_rewind_repeat);
+}
+
+test "an earlier affordable start is kept when the recent four cost too much" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = try tokens(a, len_32k, 3);
+    const change = try edited(a, prompt, 13000);
+    var f: Fake = .{ .gpa = gpa };
+    var s = pc.Store.init(gpa, f.snapshots(), metal, 45900);
+    defer s.deinit();
+    s.message_starts = &starts_32k;
+    const p = try s.beginUser(a, prompt, history_32k, 0, 0, &.{}, &.{}, null, &.{});
+    try std.testing.expectEqualSlices(u32, &.{ 13000, history_32k }, p.marks);
+    try std.testing.expectEqual(fresh(prompt), f.pass(&s, prompt, p));
+    try std.testing.expectEqual(@as(usize, 2), s.entries.items.len);
+    try std.testing.expectEqual(@as(u32, history_32k), s.find(prompt, &.{}, &.{}).?.at);
+    try std.testing.expectEqual(@as(u64, 45900), s.held);
+    try std.testing.expectEqual(@as(u64, 0), s.spare());
+    try std.testing.expectEqual(@as(u64, 0), s.counts.evicted);
+    var early: ?*pc.Entry = null;
+    for (s.entries.items) |e| if (e.at == 13000) {
+        early = e;
+    };
+    try std.testing.expect(early != null);
+    try std.testing.expectEqual(@as(u32, 13000), early.?.at);
+    try std.testing.expectEqual(@as(usize, 13000), early.?.tokens.len);
+    try std.testing.expectEqual(@as(u64, 13100), early.?.bytes);
+    try std.testing.expectEqualSlices(u32, prompt[0..13000], early.?.tokens);
+    const q = try s.beginUser(a, change, history_32k, 0, 0, &.{}, &.{}, null, &.{});
+    try std.testing.expectEqual(@as(u32, 13000), q.from);
+    try std.testing.expectEqual(@as(u32, 13000), f.at);
+    try std.testing.expectEqual(fresh(change[0..13000]), f.sum);
+    for (q.marks) |at| try std.testing.expect(at > q.from);
+    try std.testing.expectEqual(fresh(change), f.pass(&s, change, q));
+    for ([_]usize{ 13111, 12999 }) |at| {
+        const changed = try edited(a, prompt, at);
+        var g: Fake = .{ .gpa = gpa };
+        var t = pc.Store.init(gpa, g.snapshots(), metal, 45900);
+        defer t.deinit();
+        t.message_starts = &starts_32k;
+        const first = try t.beginUser(a, prompt, history_32k, 0, 0, &.{}, &.{}, null, &.{});
+        try std.testing.expectEqual(fresh(prompt), g.pass(&t, prompt, first));
+        const next = try t.beginUser(a, changed, history_32k, 0, 0, &.{}, &.{}, null, &.{});
+        const want: u32 = if (at >= 13000) 13000 else 0;
+        try std.testing.expectEqual(want, next.from);
+        if (want > 0) {
+            try std.testing.expectEqual(want, g.at);
+            try std.testing.expectEqual(fresh(changed[0..want]), g.sum);
+        }
+        try std.testing.expectEqual(fresh(changed), g.pass(&t, changed, next));
+    }
+}
+
+test "an earlier affordable start fills each exact residual under the recent four" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = try tokens(a, len_32k, 5);
+    const endpoint: u64 = 100 + history_32k;
+    const cases = [_]struct { residual: u64, want: ?u32 }{
+        .{ .residual = 0, .want = null },
+        .{ .residual = 1099, .want = null },
+        .{ .residual = 1100, .want = 1000 },
+        .{ .residual = 13099, .want = 9000 },
+        .{ .residual = 13100, .want = 13000 },
+        .{ .residual = 17099, .want = 13000 },
+        .{ .residual = 17100, .want = 17000 },
+        .{ .residual = 29099, .want = 25000 },
+        .{ .residual = 29100, .want = 29000 },
+    };
+    for (cases) |c| {
+        var f: Fake = .{ .gpa = gpa };
+        var s = pc.Store.init(gpa, f.snapshots(), metal, endpoint + c.residual);
+        defer s.deinit();
+        s.message_starts = &starts_32k;
+        const p = try s.beginUser(a, prompt, history_32k, 0, 0, &.{}, &.{}, null, &.{});
+        if (c.want) |at| {
+            try std.testing.expectEqualSlices(u32, &.{ at, history_32k }, p.marks);
+        } else {
+            try std.testing.expectEqualSlices(u32, &.{history_32k}, p.marks);
+        }
+        try std.testing.expect(has(p.marks, history_32k));
+        try std.testing.expectEqual(fresh(prompt), f.pass(&s, prompt, p));
+        try std.testing.expect(s.held + s.spare() <= s.budget);
+    }
+    var f: Fake = .{ .gpa = gpa };
+    var s = pc.Store.init(gpa, f.snapshots(), metal, 1 << 22);
+    defer s.deinit();
+    s.message_starts = &starts_32k;
+    const p = try s.beginUser(a, prompt, history_32k, 0, 0, &.{}, &.{}, null, &.{});
+    try std.testing.expectEqualSlices(u32, &.{ 17000, 21000, 25000, 29000, history_32k }, p.marks);
+    try std.testing.expectEqual(fresh(prompt), f.pass(&s, prompt, p));
+    try std.testing.expect(s.held + s.spare() <= s.budget);
+}
+
+test "an earlier affordable start keeps metadata, slot, chunk and hold gates" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = try tokens(a, len_32k, 7);
+    const endpoint: u64 = 100 + history_32k;
+    const recent = [_]u32{ 17000, 21000, 25000, 29000 };
+    const cases = [_]struct { rules: pc.Rules = metal, starts: []const u32 = &starts_32k, most: usize = std.math.maxInt(usize), hold: bool = false, want: []const u32 }{
+        .{ .rules = .{ .warm = .on, .chunk = 2048, .chunk_marks = false, .message_starts = 0 }, .want = &.{history_32k} },
+        .{ .starts = &.{}, .want = &.{history_32k} },
+        .{ .rules = .{ .warm = .on, .chunk = 2048, .message_starts = 4 }, .want = &.{history_32k} },
+        .{ .most = 1, .want = &.{history_32k} },
+        .{ .hold = true, .want = &.{} },
+        .{ .starts = &recent, .want = &.{history_32k} },
+    };
+    for (cases) |c| {
+        var f: Fake = .{ .gpa = gpa };
+        var s = pc.Store.init(gpa, f.snapshots(), c.rules, endpoint + 13100);
+        defer s.deinit();
+        s.message_starts = c.starts;
+        s.most = c.most;
+        s.hold = c.hold;
+        const p = try s.beginUser(a, prompt, history_32k, 0, 0, &.{}, &.{}, null, &.{});
+        try std.testing.expectEqualSlices(u32, c.want, p.marks);
+        if (!c.hold) {
+            try std.testing.expectEqual(fresh(prompt), f.pass(&s, prompt, p));
+            try std.testing.expect(s.held + s.spare() <= s.budget);
+        }
+    }
+}
+
+test "an earlier affordable start respects promised slots, bytes and spacing" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = try tokens(a, len_32k, 9);
+    const endpoint: u64 = 100 + history_32k;
+    const budget = endpoint + 13100;
+    const Case = struct { most: usize = std.math.maxInt(usize), promised: @import("prompt_cache_reserve.zig").Room = .{}, shared: []const u32 = &.{}, room: u64 = budget, want: []const u32 };
+    const cases = [_]Case{
+        .{ .most = 2, .promised = .{ .slots = 1 }, .want = &.{history_32k} },
+        .{ .most = 2, .promised = .{ .bytes = 1 }, .want = &.{ 9000, history_32k } },
+        .{ .most = 2, .want = &.{ 13000, history_32k } },
+        .{ .shared = &.{13100}, .room = endpoint + (100 + 13100) + 13100, .want = &.{ 9000, 13100, history_32k } },
+    };
+    for (cases) |c| {
+        var f: Fake = .{ .gpa = gpa };
+        var s = pc.Store.init(gpa, f.snapshots(), metal, c.room);
+        defer s.deinit();
+        s.message_starts = &starts_32k;
+        s.most = c.most;
+        s.reservation_guard = .{ .ctx = &f, .needed = noneNeeded, .promised = c.promised };
+        defer s.reservation_guard = null;
+        const p = try s.beginUser(a, prompt, history_32k, 0, 0, c.shared, &.{}, null, &.{});
+        try std.testing.expectEqualSlices(u32, c.want, p.marks);
+        try std.testing.expect(has(p.marks, history_32k));
+        try std.testing.expectEqual(@as(u64, 0), s.counts.evicted);
+        try std.testing.expectEqual(fresh(prompt), f.pass(&s, prompt, p));
+        try std.testing.expect(s.held + s.spare() <= s.budget);
+        try std.testing.expectEqual(@as(u64, 0), s.counts.evicted);
+        try std.testing.expectEqual(history_32k, s.find(prompt, &.{}, &.{}).?.at);
+        try std.testing.expectEqual(c.want.len, s.entries.items.len);
+    }
+}
+
+fn expectChunkedEarlier(messages: []const u32) !void {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = try tokens(a, len_32k, 3);
+    const change = try edited(a, prompt, 13000);
+    const chunks = [_]u32{
+        2048,  4096,  6144,  8192,  10240, 12288, 13000, 15048,
+        17096, 19144, 21192, 23240, 25288, 27336, 29384, 31432,
+    };
+    var f: Fake = .{ .gpa = gpa };
+    var s = pc.Store.init(gpa, f.snapshots(), metal, 45900);
+    defer s.deinit();
+    s.message_starts = messages;
+    s.reservation_guard = .{ .ctx = &f, .needed = noneNeeded };
+    defer s.reservation_guard = null;
+    const p = try s.beginUser(a, prompt, history_32k, 0, 0, &.{}, &chunks, null, &.{});
+    try std.testing.expectEqualSlices(u32, &.{ 13000, history_32k }, p.marks);
+    try std.testing.expectEqual(fresh(prompt), f.pass(&s, prompt, p));
+    const q = try s.beginUser(a, change, history_32k, 0, 0, &.{}, &chunks, null, &.{});
+    try std.testing.expectEqual(@as(u32, 13000), q.from);
+    try std.testing.expectEqual(@as(u32, 13000), f.at);
+    try std.testing.expectEqual(fresh(change), f.pass(&s, change, q));
+}
+
+test "an earlier affordable start at a physical chunk boundary outranks a cheaper start" {
+    try expectChunkedEarlier(&starts_32k);
+}
+
+test "an earlier affordable start at a physical chunk boundary is the only affordable start" {
+    try expectChunkedEarlier(starts_32k[3..]);
 }

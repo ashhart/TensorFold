@@ -5,6 +5,7 @@ const Self = @This();
 pub const Size = real.Size;
 pub const ResourceOptions = real.ResourceOptions;
 pub const objc = struct {
+    pub const Id = @import("real_metal").objc.Id;
     pub const Pool = struct {
         pub fn push() @This() {
             return .{};
@@ -29,6 +30,9 @@ pub const CompileOptions = struct {
 };
 pub const Record = struct {
     libraries: usize = 0,
+    host_storage: bool = false,
+    buffer_attempts: usize = 0,
+    fail_buffer_at: ?usize = null,
     pipelines: usize = 0,
     released: usize = 0,
     live_bytes: usize = 0,
@@ -60,18 +64,20 @@ pub const Record = struct {
 pub const Buffer = struct {
     r: *Record,
     bytes: usize,
+    data: ?[]align(16) u8 = null,
     owned: bool = false,
     id: usize = 0,
     pub fn length(b: Buffer) usize {
         return b.bytes;
     }
-    pub fn contents(_: Buffer) [*]u8 {
-        @panic("recording buffer cannot be read");
+    pub fn contents(b: Buffer) [*]u8 {
+        return if (b.data) |data| data.ptr else @panic("recording buffer cannot be read");
     }
     pub fn slice(b: Buffer, comptime T: type, n: usize) []T {
         return @as([*]T, @ptrCast(@alignCast(b.contents())))[0..n];
     }
     pub fn deinit(b: Buffer) void {
+        if (b.data) |data| std.testing.allocator.free(data);
         if (b.owned) b.r.live_bytes -= b.bytes;
     }
 };
@@ -88,8 +94,12 @@ pub const Device = struct {
         return ""; // no chip the cutover table lists: its generation's cutover, as before the per-chip key
     }
     pub fn buffer(d: Device, bytes: usize, _: usize) !Buffer {
+        const at = d.r.buffer_attempts;
+        d.r.buffer_attempts += 1;
+        if (d.r.fail_buffer_at == at) return error.OutOfMemory;
+        const data = if (d.r.host_storage) try std.testing.allocator.alignedAlloc(u8, .fromByteUnits(16), bytes) else null;
         d.r.live_bytes += bytes;
-        return .{ .r = d.r, .bytes = bytes, .owned = true };
+        return .{ .r = d.r, .bytes = bytes, .owned = true, .data = data };
     }
     pub fn queue(_: Device) !Queue {
         return .{};

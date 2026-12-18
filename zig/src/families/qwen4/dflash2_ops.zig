@@ -5,16 +5,18 @@ const dw = @import("qwen27_dflash").weights;
 const dcfg = @import("qwen27_dflash").config;
 const ck = @import("qwen27_dflash").checkpoint;
 const cfg = @import("config.zig");
+const gather = @import("dflash2_tap_gather.zig");
+const batch_ops = @import("dflash2_ops_batch.zig");
 
 /// Rows one absorb pass takes; the drafter appends longer spans in pieces of this size.
 pub const absorb_rows = 128;
 
-/// Device bytes a pass needs past the weights: a 128-row absorb pass, or a block with its gathered context.
+/// Device bytes a pass needs past the weights: a 128-row absorb pass, or up to 4 batched blocks with their context.
 pub fn scratchBytes(c: dcfg.Config) usize {
     const rows: usize = absorb_rows;
     const row = 10 * @as(usize, c.hidden) + 4 * c.dynamicWidth() + 6 * c.qWidth() + 8 * c.kvWidth() + 3 * @as(usize, c.intermediate);
     const context = 4 * (@as(usize, c.span()) + rows) * c.kvWidth();
-    const logits = @as(usize, c.block) * (@as(usize, c.vocab) + c.rank);
+    const logits = 4 * @as(usize, c.block) * (@as(usize, c.vocab) + c.rank);
     return 2 * (rows * row * c.layers + context * c.layers + logits + rows * c.tapWidth()) + (1 << 20);
 }
 /// Device bytes the drafter takes beside the engine: its tensors as uploaded (norms as f32), caches, scratch and taps.
@@ -60,11 +62,14 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         c: dcfg.Config,
         scratch: Scratch,
         taps: T,
+        pending_taps: ?struct { source: B.Buffer, params: gather.Params } = null,
         weights: std.AutoHashMapUnmanaged(usize, Weight) = .empty,
         owned: std.ArrayList(B.Buffer) = .empty,
         caches: []Cache,
         cap: usize,
         views: std.ArrayList(T) = .empty,
+        batch_caches: [8]u64 = @splat(0),
+        batch_count: usize = 0,
         frame: u64 = 0,
         submitted: bool = true,
         done: u64 = 0, // the last frame submitted without error
@@ -223,18 +228,45 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             x.staged = null;
             return index + 1;
         }
-        fn cacheOf(o: *Self, handle: u64) !*Cache {
+        pub fn cacheOf(o: *Self, handle: u64) !*Cache {
             if (handle == 0 or handle > o.caches.len or !o.caches[handle - 1].open) return error.BadDraftContext;
             return &o.caches[handle - 1];
         }
         /// `count` tapped rows from `start` out of the engine's ring, as the absorb pass's input view.
         pub fn tapView(o: *Self, slot: *const E.Slot, start: u64, count: u32) !op.View {
+            return o.tapViewRows(slot, start, count, null);
+        }
+        /// Optional row selection is copied into owned arguments; no caller slice outlives this call.
+        pub fn tapViewRows(o: *Self, slot: *const E.Slot, start: u64, count: u32, rows: ?[]const u32) !op.View {
+            if (!o.submitted) return error.DFlash2FrameOpen;
+            o.pending_taps = null;
             if (count == 0 or count > absorb_rows) return error.DFlash2AbsorbRows;
             if (o.e.featureRowBytes() != @as(usize, o.c.tapWidth()) * 2) return error.DFlash2TapWidth;
-            try o.e.copyTaps(slot, start, count, o.taps.buffer, 0);
+            const first = std.math.cast(usize, start) orelse return error.Qwen4FeatureRows;
+            if (rows) |rs| {
+                if (rs.len != count or rs.len > 16) return error.DFlash2AbsorbRows;
+                for (rs) |r| _ = try o.e.featureRow(slot, std.math.add(usize, first, r) catch return error.Qwen4FeatureRows);
+            } else {
+                _ = try o.e.featureRow(slot, first);
+                _ = try o.e.featureRow(slot, std.math.add(usize, first, count - 1) catch return error.Qwen4FeatureRows);
+            }
+            if (comptime @hasDecl(K, "hasGatherTaps") and @hasDecl(K, "gatherTapsRows")) {
+                if (o.k.hasGatherTaps() and slot.rows != null and o.e.c.hidden % 8 == 0) {
+                    o.pending_taps = .{ .source = slot.rows.?, .params = try gather.plan(first, count, rows, o.e.tap_count, o.e.featureRows(), o.e.c.hidden) };
+                }
+            }
+            if (o.pending_taps == null) {
+                if (rows) |rs| {
+                    for (rs, 0..) |r, i| try o.e.copyTaps(slot, first + r, 1, o.taps.buffer, i * o.e.featureRowBytes());
+                } else try o.e.copyTaps(slot, first, count, o.taps.buffer, 0);
+            }
             return .{ .handle = 1, .rows = count, .width = o.c.tapWidth(), .stride = o.c.tapWidth(), .dtype = .bf16 };
         }
-        fn get(o: *Self, v: op.View) !T {
+        /// Multiple streams' tapped spans packed contiguously into `o.taps` for a single batched absorb pass.
+        pub fn tapViewStacked(o: *Self, slots: []const *const E.Slot, starts: []const u64, counts: []const u32) !op.View {
+            return batch_ops.tapViewStacked(o, absorb_rows, slots, starts, counts);
+        }
+        pub fn get(o: *Self, v: op.View) !T {
             if (v.handle == 1) {
                 if (v.rows == 0 or v.rows > absorb_rows or v.width != o.c.tapWidth()) return error.DraftOperatorShape;
                 var t = o.taps;
@@ -246,11 +278,11 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             if (t.rows != v.rows or t.width != v.width) return error.DraftOperatorShape;
             return t;
         }
-        fn view(o: *Self, t: T) !op.View {
+        pub fn view(o: *Self, t: T) !op.View {
             try o.views.append(o.a, t);
             return .{ .handle = o.views.items.len + 1, .rows = @intCast(t.rows), .width = @intCast(t.width), .stride = @intCast(t.width), .dtype = if (t.kind == .bf16) .bf16 else .f32 };
         }
-        fn take(o: *Self, rows: usize, width: usize) !T {
+        pub fn take(o: *Self, rows: usize, width: usize) !T {
             return o.scratch.take(rows, width, .bf16);
         }
         fn gops(o: *Self) GOps {
@@ -269,12 +301,21 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             if (!o.submitted) return error.DFlash2FrameOpen;
             try o.e.gpu.begin();
             o.submitted = false;
+            errdefer {
+                o.e.gpu.discard();
+                o.submitted = true;
+            }
+            if (comptime @hasDecl(K, "gatherTapsRows")) if (o.pending_taps) |pending| {
+                o.pending_taps = null;
+                try o.k.gatherTapsRows(pending.source, o.taps.buffer, pending.params);
+            };
             o.views.clearRetainingCapacity();
+            o.batch_count = 0;
             try o.scratch.rewind(0);
             o.frame += 1;
             return o.frame;
         }
-        fn submit(o: *Self) !void {
+        pub fn submit(o: *Self) !void {
             if (o.submitted) return;
             o.submitted = true;
             o.e.gpu.submit() catch |err| {
@@ -342,18 +383,19 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             try o.k.rope(in, r.positions, r.heads, r.dim, r.theta, y);
             return o.view(y);
         }
-        /// Each row sees its window's kept rows (Metal's mask), then block rows (causal: its own and earlier).
+        /// Each row sees its window's kept rows, then the full draft block bidirectionally (matching Flash Next).
         fn attention(p: *anyopaque, _: u64, s: op.Attention) !op.View {
             const o = of(p);
             const c = o.c;
-            if (s.streams.len != 0 or s.layer >= c.layers or s.mask != .all_slots) return error.BadDraftContext;
+            if (s.layer >= c.layers or s.mask != .all_slots) return error.BadDraftContext;
+            if (s.streams.len > 0) return batch_ops.attentionStreams(o, s);
             const x = try o.cacheOf(s.context.cache);
             const window = c.layerWindow(s.layer);
             const begin_ = @max(s.context.begin, s.context.end -| (@as(u64, window) - 1));
             if (x.end != s.context.end or begin_ < x.begin) return error.BadDraftContext;
             const q = try o.get(s.query);
             const y = try o.take(q.rows, c.qWidth());
-            try o.k.attend(.{ .q = q, .k = try o.get(s.keys), .v = try o.get(s.values), .keys = x.keys[s.layer], .values = x.values[s.layer], .cap = o.cap, .begin = begin_, .end = s.context.end, .heads = c.heads, .kv_heads = c.kv_heads, .dim = c.head_dim, .window = window - 1, .causal = c.causal, .scale = 1.0 / @sqrt(@as(f32, @floatFromInt(c.head_dim))) }, &o.scratch, y);
+            try o.k.attend(.{ .q = q, .k = try o.get(s.keys), .v = try o.get(s.values), .keys = x.keys[s.layer], .values = x.values[s.layer], .cap = o.cap, .begin = begin_, .end = s.context.end, .heads = c.heads, .kv_heads = c.kv_heads, .dim = c.head_dim, .window = window - 1, .causal = false, .scale = 1.0 / @sqrt(@as(f32, @floatFromInt(c.head_dim))) }, &o.scratch, y);
             return o.view(y);
         }
         fn swiglu(p: *anyopaque, _: u64, gate: op.View, up: op.View) !op.View {
@@ -406,11 +448,13 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             o.digest = hash.final();
             return out;
         }
-        fn lattices(_: *anyopaque, _: u64, _: op.Head, _: op.View, _: dcfg.Config, _: u32, _: []op.Lattice) !void {
-            return error.DFlash2NotBatched;
+        fn lattices(p: *anyopaque, _: u64, h: op.Head, projected: op.View, c: dcfg.Config, block: u32, out: []op.Lattice) !void {
+            return batch_ops.lattices(of(p), has_quant, fused_head_handle, h, projected, c, block, out);
         }
-        fn streamAppend(_: *anyopaque, _: u64, _: u32, _: u32, _: op.View, _: op.View, _: []const u64) !void {
-            return error.DFlash2NotBatched;
+        fn streamAppend(p: *anyopaque, frame: u64, stream: u32, layer: u32, keys: op.View, values: op.View, positions: []const u64) !void {
+            const o = of(p);
+            if (stream >= o.batch_count) return error.BadDraftContext;
+            return contextAppend(p, o.batch_caches[stream], frame, layer, keys, values, positions);
         }
         fn contextBegin(p: *anyopaque, context: op.Context) !u64 {
             const o = of(p);
@@ -421,6 +465,10 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             if (x.begin == x.end and context.begin == context.end) x.* = .{ .keys = x.keys, .values = x.values, .begin = context.end, .end = context.end, .open = true };
             if (x.end != context.end or x.begin > context.begin) return error.BadDraftContext;
             x.pending = true;
+            if (o.batch_count < o.batch_caches.len) {
+                o.batch_caches[o.batch_count] = context.cache;
+                o.batch_count += 1;
+            }
             return context.cache;
         }
         /// Rows at `positions` into the layer's ring; a committed context names which of them are kept.
@@ -494,6 +542,13 @@ pub fn Bound(comptime O: type, comptime A: type, comptime L: type) type {
             const b = of(p);
             return b.ops.tapView(try b.slot(s), start, count);
         }
+        fn tapsStacked(p: *anyopaque, streams: []const *L.Stream, starts: []const u64, counts: []const u32) !op.View {
+            const b = of(p);
+            if (streams.len == 0 or streams.len > 8) return error.DFlash2AbsorbRows;
+            var slots: [8]*const O.Slot = undefined;
+            for (streams, 0..) |s, i| slots[i] = try b.slot(s);
+            return b.ops.tapViewStacked(slots[0..streams.len], starts, counts);
+        }
         fn cache(p: *anyopaque, s: *L.Stream) !u64 {
             const b = of(p);
             const at = try b.slot(s);
@@ -501,7 +556,7 @@ pub fn Bound(comptime O: type, comptime A: type, comptime L: type) type {
             return b.ops.reset((@intFromPtr(at) - @intFromPtr(slots.ptr)) / @sizeOf(O.Slot));
         }
         pub fn source(b: *Self) @import("dflash2_drafter.zig").Source(L) {
-            return .{ .ptr = b, .taps = taps, .cache = cache };
+            return .{ .ptr = b, .taps = taps, .cache = cache, .taps_stacked = tapsStacked };
         }
     };
 }

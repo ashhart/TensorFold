@@ -2,12 +2,59 @@
 const std = @import("std");
 const shape_mod = @import("shape.zig");
 pub const trained = 262144;
-pub const D = 2560;
-pub const WIDE = 4 * D;
+/// The 125B hidden width only; code that runs at another shape reads Run.shape (MTP drafts: `Mtp.of`).
+pub const D = shape_mod.flashnext_125b.hidden;
+/// The 125B row of the four hyper-connection streams only.
+pub const WIDE = shape_mod.flashnext_125b.wide();
 pub const PLE_TAIL = 9;
 pub const PMAX = 8192;
-pub const CS_ROW = 3 * WIDE * 2;
+/// The 125B DeltaNet conv state row (bytes) only.
+pub const CS_ROW = shape_mod.flashnext_125b.csRowBytes();
 const R: u64 = PMAX;
+
+/// The MTP draft head's host widths (elements) and per-row strides (bytes) at one shape.
+pub const Mtp = struct {
+    /// Attention partial-sum slices a row (`q4_attn_parts`' grid z).
+    pub const parts = 16;
+
+    hidden: usize,
+    wide: usize,
+    attn: usize,
+    proj: usize,
+    kv: usize,
+    stream_row: usize,
+    attn_row: usize,
+    proj_row: usize,
+    q_row: usize,
+    kout_row: usize,
+    iq_row: usize,
+    po_row: usize,
+    pm_row: usize,
+    inj_row: usize,
+    key_row: usize,
+    raw_row: usize,
+
+    pub fn of(s: shape_mod.Shape) Mtp {
+        return .{
+            .hidden = s.hidden,
+            .wide = s.wide(),
+            .attn = s.attnWidth(),
+            .proj = s.attnProjWidth(),
+            .kv = s.kvWidth(),
+            .stream_row = s.wide() * 2,
+            .attn_row = s.attnWidth() * 2,
+            .proj_row = s.attnProjWidth() * 2,
+            .q_row = s.heads * s.head_dim * 2,
+            .kout_row = s.kvWidth() * 2,
+            .iq_row = s.index_heads * s.index_dim * 2,
+            .po_row = s.heads * parts * s.head_dim * 4,
+            .pm_row = s.heads * parts * 2 * 4,
+            .inj_row = s.hc_count * 2,
+            .key_row = s.head_dim * 2,
+            .raw_row = s.index_kv_heads * s.index_dim * 2,
+        };
+    }
+};
 
 pub const Sizes = struct {
     ids: u64,
@@ -157,4 +204,70 @@ pub fn bytesFor(s: shape_mod.Shape) u64 {
 
 pub fn bytes() u64 {
     return bytesFor(shape_mod.flashnext_125b);
+}
+
+test "Flash Next MTP widths: the 125B draft widths and strides are the former constants exactly" {
+    const w = Mtp.of(shape_mod.flashnext_125b);
+    try std.testing.expectEqual(@as(usize, 2560), D);
+    try std.testing.expectEqual(@as(usize, 4 * 2560), WIDE);
+    try std.testing.expectEqual(@as(usize, 3 * 4 * 2560 * 2), CS_ROW);
+    try std.testing.expectEqual(Mtp{
+        .hidden = 2560,
+        .wide = 10240,
+        .attn = 6144,
+        .proj = 13952,
+        .kv = 512,
+        .stream_row = 10240 * 2,
+        .attn_row = 6144 * 2,
+        .proj_row = 13952 * 2,
+        .q_row = 24 * 256 * 2,
+        .kout_row = 2 * 256 * 2,
+        .iq_row = 4 * 128 * 2,
+        .po_row = 24 * 16 * 256 * 4,
+        .pm_row = 24 * 16 * 2 * 4,
+        .inj_row = 4 * 2,
+        .key_row = 512,
+        .raw_row = 256,
+    }, w);
+}
+
+test "Flash Next MTP widths: Qwen4-35B-A3B drafts take its own widths and strides" {
+    try std.testing.expectEqual(Mtp{
+        .hidden = 2048,
+        .wide = 8192,
+        .attn = 4096,
+        .proj = 9856,
+        .kv = 512,
+        .stream_row = 8192 * 2,
+        .attn_row = 4096 * 2,
+        .proj_row = 9856 * 2,
+        .q_row = 16 * 256 * 2,
+        .kout_row = 2 * 256 * 2,
+        .iq_row = 4 * 128 * 2,
+        .po_row = 16 * 16 * 256 * 4,
+        .pm_row = 16 * 16 * 2 * 4,
+        .inj_row = 4 * 2,
+        .key_row = 512,
+        .raw_row = 256,
+    }, Mtp.of(shape_mod.qwen4_35b));
+}
+
+test "Flash Next MTP widths: every packed stream's last row ends inside the decode temporaries at each shape" {
+    const maxr = 16; // the decode window's rows (replay.MAXR), as engine_load sizes Tmp
+    for (shape_mod.all) |s| {
+        const w = Mtp.of(s);
+        const last = maxr - 1;
+        try std.testing.expect(last * w.q_row + w.q_row <= maxr * s.heads * s.head_dim * 2);
+        try std.testing.expect(last * w.po_row + w.po_row <= maxr * s.heads * 16 * s.head_dim * 4);
+        try std.testing.expect(last * w.pm_row + w.pm_row <= maxr * s.heads * 16 * 2 * 4);
+        try std.testing.expect(last * w.proj_row + w.proj_row <= maxr * @max(s.gdnProjWidth(), s.attnProjWidth()) * 2);
+        try std.testing.expect(last * w.attn_row + w.attn_row <= maxr * s.attnWidth() * 2);
+        try std.testing.expect(last * w.stream_row + w.stream_row <= maxr * s.wide() * 2);
+        // fz_kv_write lays a row's threads out as i >> 9: two 256-wide heads at every supported shape
+        try std.testing.expectEqual(@as(usize, 512), w.kv);
+    }
+    const s35 = shape_mod.qwen4_35b;
+    const old = Mtp.of(shape_mod.flashnext_125b);
+    try std.testing.expect(15 * old.q_row + old.q_row > 16 * s35.heads * s35.head_dim * 2);
+    try std.testing.expect(15 * old.po_row + old.po_row > 16 * s35.heads * 16 * s35.head_dim * 4);
 }

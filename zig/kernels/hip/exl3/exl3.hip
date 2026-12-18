@@ -92,7 +92,11 @@ __device__ __forceinline__ float dot2(uint32_t a, uint32_t b, float c) {
 
 __device__ __forceinline__ float partner(float x) {
     const uint32_t u = __builtin_bit_cast(uint32_t, x);
+    #if defined(__gfx942__)
+    return __builtin_bit_cast(float, __shfl_xor(u, 16, 32));
+#else
     return __builtin_bit_cast(float, __builtin_amdgcn_permlanex16(u, u, 0x76543210u, 0xfedcba98u, false, false));
+#endif
 }
 
 __device__ __forceinline__ void lds_fence() {
@@ -295,6 +299,23 @@ __device__ __forceinline__ void linear_body(const __half* xh_, const uint32_t* T
     }
 }
 
+// A lane's 4 values of one 128-wide block: x at `from` times suh at `k`, rotated, to xh at `to` as fp16 once.
+__device__ __forceinline__ void rot_block(const void* x, int x_kind, long long from, const __half* suh, long long k,
+                                          __half* xh, long long to, int lane) {
+    float v[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) v[j] = load(x, x_kind, from + j) * __half2float(suh[k + j]);
+    fwht128(v, lane);
+#pragma unroll
+    for (int j = 0; j < 4; ++j) xh[to + j] = __float2half_rn(opaque(v[j] * kHadScale));
+}
+
+// Pair p's expert: ids[p], or expert 0 without ids; -1 for an id past the stack (another rank's, the shared slot).
+__device__ __forceinline__ int pair_expert(const int* ids, int experts, int p) {
+    const int e = ids ? ids[p] : 0;
+    return (e < 0 || e >= experts) ? -1 : e;
+}
+
 }  // namespace
 
 // xh = fp16((x * suh) H / sqrt(128)) a 128-wide block a wave, four a workgroup, a row a grid row (CUDA's rot_in).
@@ -303,12 +324,68 @@ tf_exl3_rot_in(const void* x, int x_kind, const __half* suh, __half* xh, int K) 
     const int blk = blockIdx.x * 4 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
     if (blk * 128 >= K) return;
     const long long k = blk * 128 + 4 * lane, at = (long long)blockIdx.y * K + k;
-    float v[4];
+    rot_block(x, x_kind, at, suh, k, xh, at, lane);
+}
+
+// rot_in for a pair a grid row: input row p / x_div, its expert's suh (row e of [experts, K]); no expert: zeros.
+extern "C" __global__ void __launch_bounds__(128)
+tf_exl3_rot_in_routed(const void* x, int x_kind, int x_div, const __half* suh, const int* ids, int experts,
+                      __half* xh, int K) {
+    const int blk = blockIdx.x * 4 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
+    if (blk * 128 >= K) return;
+    const int p = blockIdx.y, e = pair_expert(ids, experts, p);
+    const long long k = blk * 128 + 4 * lane, to = (long long)p * K + k;
+    if (e < 0) {
 #pragma unroll
-    for (int j = 0; j < 4; ++j) v[j] = load(x, x_kind, at + j) * __half2float(suh[k + j]);
-    fwht128(v, lane);
+        for (int j = 0; j < 4; ++j) xh[to + j] = __float2half_rn(0.f);
+        return;
+    }
+    rot_block(x, x_kind, (long long)(p / x_div) * K + k, suh + (long long)e * K, k, xh, to, lane);
+}
+
+// The linear for a pair a grid row, one row each: expert e's tiles, svh row and the pair's xh row; no expert: zeros.
+template <int K2>
+__device__ __forceinline__ void linear_routed_body(const __half* xh, const uint32_t* T, long long expert_words,
+                                                   long long stride_k, long long stride_nb, const __half* svh,
+                                                   const int* ids, int experts, void* y, int y_kind,
+                                                   long long y_stride, int K, int N) {
+    const int p = blockIdx.y, e = pair_expert(ids, experts, p);
+    char* row = static_cast<char*>(y) + p * y_stride * (y_kind == 0 ? 4 : 2);
+    if (e < 0) {
+        for (int c = threadIdx.x; c < 128; c += blockDim.x) store(row, y_kind, blockIdx.x * 128 + c, 0.f);
+        return;
+    }
+    linear_body<K2, 4>(xh + (long long)p * K, T + e * expert_words, stride_k, stride_nb, svh + (long long)e * N, row,
+                       y_kind, 1, K, N);
+}
+
+#define TF_EXL3_LINEAR_ROUTED(K2_)                                                                                     \
+    extern "C" __global__ void __launch_bounds__(128) tf_exl3_linear_routed_k##K2_(                                    \
+        const __half* xh, const uint32_t* T, long long expert_words, long long stride_k, long long stride_nb,          \
+        const __half* svh, const int* ids, int experts, void* y, int y_kind, long long y_stride, int K, int N) {      \
+        linear_routed_body<K2_>(xh, T, expert_words, stride_k, stride_nb, svh, ids, experts, y, y_kind, y_stride, K,   \
+                                N);                                                                                    \
+    }
+TF_EXL3_LINEAR_ROUTED(4)
+TF_EXL3_LINEAR_ROUTED(6)
+TF_EXL3_LINEAR_ROUTED(8)
+TF_EXL3_LINEAR_ROUTED(10)
+TF_EXL3_LINEAR_ROUTED(12)
+TF_EXL3_LINEAR_ROUTED(16)
+#undef TF_EXL3_LINEAR_ROUTED
+
+// y [rows, n] = x [rows, k] . w [n, k] over a checkpoint's unquantized fp16 linears: a wave a value, fp32 sums.
+extern "C" __global__ void __launch_bounds__(256)
+tf_exl3_plain(const void* x, int x_kind, const __half* w, void* y, int y_kind, int rows, int n, int k) {
+    const int col = blockIdx.x * 8 + (threadIdx.x >> 5), lane = threadIdx.x & 31, r = blockIdx.y;
+    if (col >= n || r >= rows) return;
+    const long long xr = (long long)r * k;
+    const __half* wr = w + (long long)col * k;
+    float acc = 0.f;
+    for (int i = lane; i < k; i += 32) acc = fmaf(load(x, x_kind, xr + i), __half2float(wr[i]), acc);
 #pragma unroll
-    for (int j = 0; j < 4; ++j) xh[at + j] = __float2half_rn(opaque(v[j] * kHadScale));
+    for (int off = 16; off > 0; off >>= 1) acc += __shfl_xor(acc, off, 32);
+    if (lane == 0) store(y, y_kind, (long long)r * n + col, acc);
 }
 
 #define TF_EXL3_LINEAR(K2_, WK_)                                                                                       \

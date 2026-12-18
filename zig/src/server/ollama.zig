@@ -391,7 +391,7 @@ pub fn generate(srv: *Server, conn: *Conn, a: Allocator) void {
 
 fn serve(srv: *Server, conn: *Conn, a: Allocator, is_generate: bool) void {
     var cx: Cx = .{ .a = a };
-    const raw = http_body.readJson(conn, &cx) catch {
+    const raw = http_body.readJsonMax(conn, &cx, srv.requestBodyLimit(http_body.limit)) catch {
         const err = openai.errorBody(a, &cx, "messages") catch return;
         return routes.sendValue(conn, a, cx.status(), openai.wrapError(a, err) catch return);
     };
@@ -418,7 +418,7 @@ fn serve(srv: *Server, conn: *Conn, a: Allocator, is_generate: bool) void {
     conn.addHeader("Content-Type", "application/x-ndjson") catch return;
     conn.addHeader("Connection", "close") catch return;
     conn.finish("") catch return;
-    openai.runNamed(srv, a, wire.out(), .{ .conn = conn }, true, translated, null, true, false);
+    openai.runNamed(srv, a, wire.out(), .{ .conn = conn }, true, translated, null, true, false, false);
 }
 
 pub fn embed(srv: *Server, conn: *Conn, a: Allocator) void {

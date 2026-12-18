@@ -31,6 +31,26 @@ pub fn flags(o: *api.Open, root: []const u8, s: Shape) void {
     if (s == .spilled) o.spill = .evicted;
 }
 
+/// #7447: the line a serve logs when the default root is on tmpfs or ramfs, whose "disk" is RAM.
+pub fn ramLine(v: volume.Volume) []const u8 {
+    return switch (v) {
+        .ramfs => ram_note ++ "ramfs" ++ ram_hint,
+        else => ram_note ++ "tmpfs" ++ ram_hint,
+    };
+}
+
+const ram_note = "serve: the default disk spill is off: $HOME/.cache/tensorfold/spilled is on ";
+const ram_hint = ", which keeps its files in RAM; --prompt-cache-disk DIR names a disk for it (#7447)";
+
+/// The default on a root whose volume is `v`: the flags, or on a RAM-backed volume none and the line saying so.
+pub fn take(o: *api.Open, root: []const u8, s: Shape, v: volume.Volume) ?[]const u8 {
+    if (volume.ram(v)) return ramLine(v);
+    flags(o, root, s);
+    return null;
+}
+
+pub const volume = @import("spill_volume.zig");
+
 fn matches(comptime F: type, model_type: []const u8) bool {
     if (std.mem.eql(u8, model_type, F.model_type)) return true;
     if (@hasDecl(F, "cuda_also_model_types")) inline for (F.cuda_also_model_types) |t| {

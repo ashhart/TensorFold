@@ -25,6 +25,7 @@ pub fn steps(
         .imports = &.{
             .{ .name = "qwen35_vulkan", .module = m.qwen35_vulkan },
             .{ .name = "qwen35_shaders", .module = m.qwen35_shaders },
+            .{ .name = "vulkan", .module = m.qwen35_vulkan.import_table.get("vulkan").? },
             .{ .name = "core", .module = m.core },
         },
     }) });
@@ -67,6 +68,7 @@ pub fn steps(
             .{ .name = "lanes", .module = h.engine_api.import_table.get("lanes").? },
             .{ .name = "qwen35_vulkan", .module = h.qwen35_vulkan },
             .{ .name = "qwen35_shaders", .module = h.qwen35_shaders },
+            .{ .name = "vulkan", .module = h.qwen35_vulkan.import_table.get("vulkan").? },
         },
     }) });
     all.dependOn(&b.addRunArtifact(native_tests).step);
@@ -91,6 +93,7 @@ pub fn steps(
         .imports = &.{
             .{ .name = "qwen35_vulkan", .module = h.qwen35_vulkan },
             .{ .name = "qwen35_shaders", .module = h.qwen35_shaders },
+            .{ .name = "vulkan", .module = h.qwen35_vulkan.import_table.get("vulkan").? },
             .{ .name = "core", .module = h.core },
         },
     }) });

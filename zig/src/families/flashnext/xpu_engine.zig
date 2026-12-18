@@ -5,7 +5,9 @@ pub const ld = @import("xpu_load.zig");
 pub const host_cache = @import("xpu_host_cache.zig");
 pub const fwd = @import("xpu_forward.zig");
 pub const mtp_weights = @import("mtp_weights.zig");
+pub const head_mxfp8 = @import("head_mxfp8.zig");
 const df2_async = @import("xpu_df2_async.zig");
+const ple_async = @import("xpu_ple_async.zig");
 
 pub fn nowNs() u64 {
     var ts: std.c.timespec = undefined;
@@ -31,6 +33,8 @@ pub const Options = struct {
     mtp_drafts: u32 = 6,
     mtp_conf: f64 = -0.4,
     host_cache: bool = false,
+    /// XPU_HOST_CACHE_FAST=1: parallel double-buffered async DMA host-cache save/restore; off by default.
+    host_cache_fast: bool = false,
     /// --drafter / XPU_DRAFTER: a DFlash2 drafter folder; it drafts instead of the MTP head (TP 1, 2 or 4).
     drafter: ?[]const u8 = null,
     /// XPU_DFLASH2_TAP_MODE: true (mixed, default) taps the next layer's attention input; false (mean) the streams.
@@ -47,6 +51,12 @@ pub const Options = struct {
     tp_spin: bool = false,
     /// XPU_TP_HC_FUSE=1: fuse TP=2 spin AllReduce with HC writeback and RMSNorm (needs XPU_TP_SPIN=1).
     tp_hc_fuse: bool = false,
+    /// XPU_GDN_CHUNK=1: chunked-WY DPAS3 GDN prefill + 128-GRF fast front/norm for rows >= 64; off by default.
+    gdn_chunk: bool = false,
+    /// XPU_TP_SP_HC=1: TP=2 sequence-parallel HC sublayers with bit-exact FP32 ReduceScatter; default off.
+    tp_sp_hc: bool = false,
+    /// XPU_PLE_ASYNC=1: overlap host PLE staging with GPU execution via double-buffered slabs; off by default.
+    ple_async: bool = false,
 };
 
 pub const Engine = struct {
@@ -71,7 +81,8 @@ pub const Engine = struct {
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);
         const cap_in = @max(@as(usize, o.busy_rows), @as(usize, o.solo_rows));
-        const runner = try fwd.Runner.initTp(gpa, io, dir, o.context, o.tp, o.mtp and o.drafter == null, cap_in, o.host_cache, o.ctrl_fast);
+        const runner = try fwd.Runner.initTp(gpa, io, dir, o.context, o.tp, o.mtp and o.drafter == null, cap_in, o.host_cache, o.ctrl_fast, o.tp_sp_hc);
+        try host_cache.configureFast(runner, o.host_cache_fast);
         if (o.drafter) |dd| runner.loadDrafter(dd, o.dflash2_tap_mixed, o.df2_shortlist, o.df2_tp_topk, o.df2_async) catch |err| {
             std.log.err("the DFlash2 drafter in {s} did not load: {s}", .{ dd, @errorName(err) });
             runner.deinit();
@@ -83,6 +94,20 @@ pub const Engine = struct {
             return err;
         };
         if (o.tp_hc_fuse) runner.loadTpHcFuse();
+        if (o.gdn_chunk) runner.loadGdnChunk() catch |err| {
+            std.log.err("XPU_GDN_CHUNK failed to initialize: {s}", .{@errorName(err)});
+            runner.deinit();
+            return err;
+        };
+        if (o.tp_sp_hc) runner.loadTpSpHc() catch |err| {
+            std.log.err("XPU_TP_SP_HC failed to initialize: {s}", .{@errorName(err)});
+            runner.deinit();
+            return err;
+        };
+        if (o.ple_async) ple_async.load(runner) catch |err| {
+            runner.deinit();
+            return err;
+        };
         e.* = .{
             .gpa = gpa,
             .r = runner,
@@ -103,7 +128,8 @@ pub const Engine = struct {
     }
 
     pub fn cacheName(e: *const Engine) []const u8 {
-        return if (e.r.host_cache) "host" else "vram";
+        if (!e.r.host_cache) return "vram";
+        return if (host_cache.fast.enabled(e.r)) "host-fast" else "host";
     }
 
     pub fn maxDrafts(e: *const Engine) u32 {
@@ -197,6 +223,7 @@ pub const Engine = struct {
 
     pub fn freeSeq(e: *Engine, s: *Sequence) void {
         if (s == &e.own) return;
+        if (e.r.ple_async) |pa| pa.discardPending();
         if (e.r.cur == s) e.bind(&e.own);
         if (s.slot < e.seqs.len and e.seqs[s.slot] == s) e.seqs[s.slot] = null;
         e.r.freeSeq(s);
@@ -213,6 +240,7 @@ pub const Engine = struct {
     }
 
     pub fn reset(e: *Engine) !void {
+        if (e.r.ple_async) |pa| pa.discardPending();
         try e.r.resetSeq(e.r.cur);
         e.m.pos = 0;
     }
@@ -276,6 +304,8 @@ pub const Engine = struct {
         var t: usize = 0;
         while (t < head_ids.len) {
             const n = @min(step, head_ids.len - t);
+            e.r.ple_next_tokens = ple_async.nextLookahead(head_ids, t + n, head_ids.len, step);
+            defer e.r.ple_next_tokens = null;
             try e.r.forwardPass(head_ids[t .. t + n], true, .none, null);
             e.m.pos = e.r.cur.pos;
             t += n;
@@ -293,6 +323,8 @@ pub const Engine = struct {
         var t: usize = from;
         while (t < to) {
             const n = @min(step, to - t);
+            e.r.ple_next_tokens = ple_async.nextLookahead(prompt, t + n, to, step);
+            defer e.r.ple_next_tokens = null;
             const last = (t + n == prompt.len);
             try e.r.forwardPass(prompt[t .. t + n], true, if (last) .last else .none, if (e.r.has_mtp) save_dsts else null);
             e.m.pos = e.r.cur.pos;
@@ -379,6 +411,7 @@ pub const Engine = struct {
     }
 
     pub fn snapRestore(e: *Engine, sn: *const Snapshot) !void {
+        if (e.r.ple_async) |pa| pa.discardPending();
         try e.r.snapRestore(sn);
         e.m.pos = e.r.cur.pos;
     }
@@ -479,51 +512,6 @@ test "flashnext xpu: PLE n-gram hash resets across EOS boundary" {
     try std.testing.expectEqualSlices(i64, &b, &a);
 }
 
-test "flashnext xpu: PackJob packs 16-column coalesced DPAS tiles and zero-pads partial tail columns" {
-    const n: usize = 19;
-    const groups: usize = 2;
-    const nb_total: usize = 2;
-    var w_in: [n * groups * 4]u32 = undefined;
-    var s_in: [n * groups]u16 = undefined;
-    var b_in: [n * groups]u16 = undefined;
-    for (0..n) |col| for (0..groups) |g| {
-        s_in[col * groups + g] = @intCast(col * 10 + g + 1);
-        b_in[col * groups + g] = @intCast(col * 20 + g + 3);
-        for (0..4) |q| w_in[(col * groups + g) * 4 + q] = @intCast((col + 1) * 1000 + g * 100 + q);
-    };
-    var w_out: [nb_total * groups * 64]u32 = @splat(0xdeadbeef);
-    var s_out: [nb_total * groups * 16]u16 = @splat(0xffff);
-    var b_out: [nb_total * groups * 16]u16 = @splat(0xffff);
-    const job: ld.PackJob = .{
-        .w_in = std.mem.sliceAsBytes(&w_in),
-        .s_in = std.mem.sliceAsBytes(&s_in),
-        .b_in = std.mem.sliceAsBytes(&b_in),
-        .w_out = &w_out,
-        .s_out = &s_out,
-        .b_out = &b_out,
-        .n = n,
-        .groups = groups,
-        .nb_total = nb_total,
-        .per = 1,
-    };
-    job.packRange(0, nb_total);
-    for (0..nb_total) |nb| for (0..groups) |g| {
-        const tg = nb * groups + g;
-        for (0..16) |lane| {
-            const col = nb * 16 + lane;
-            if (col < n) {
-                try std.testing.expectEqual(@as(u16, @intCast(col * 10 + g + 1)), s_out[tg * 16 + lane]);
-                try std.testing.expectEqual(@as(u16, @intCast(col * 20 + g + 3)), b_out[tg * 16 + lane]);
-                for (0..4) |q| try std.testing.expectEqual(@as(u32, @intCast((col + 1) * 1000 + g * 100 + q)), w_out[tg * 64 + q * 16 + lane]);
-            } else {
-                try std.testing.expectEqual(@as(u16, 0), s_out[tg * 16 + lane]);
-                try std.testing.expectEqual(@as(u16, 0), b_out[tg * 16 + lane]);
-                for (0..4) |q| try std.testing.expectEqual(@as(u32, 0), w_out[tg * 64 + q * 16 + lane]);
-            }
-        }
-    };
-}
-
 test "Qwen4 FP8 rank geometry" {
     const model = ld.geometry.qwen4_fp8;
     try std.testing.expectError(error.Qwen4Fp8RequiresTp2Or4, ld.TpShape.forModel(model, 1));
@@ -553,13 +541,18 @@ test {
     _ = @import("xpu_shape_test.zig");
     _ = @import("xpu_checkpoint_test.zig");
     _ = @import("xpu_host_cache_test.zig");
+    _ = @import("xpu_host_cache_dma_test.zig");
     _ = @import("xpu_gdn_exact_test.zig");
+    _ = @import("xpu_gdn_chunk_test.zig");
     _ = @import("xpu_ctrl_fast_test.zig");
     _ = @import("xpu_q4fast_test.zig");
     _ = @import("xpu_prefill_test.zig");
     _ = @import("xpu_arena.zig");
     _ = @import("xpu_ple.zig");
+    _ = @import("xpu_ple_async_test.zig");
+    _ = @import("xpu_pack_test.zig");
     _ = @import("xpu_tp_hc_fuse_test.zig");
+    _ = @import("xpu_tp_sphc_test.zig");
 }
 
 test "Qwen4 Ultra partitions whole experts and vocabulary while preserving the dense reduction order" {

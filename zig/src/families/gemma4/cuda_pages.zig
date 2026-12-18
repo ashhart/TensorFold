@@ -2,7 +2,7 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const kv = @import("core").kv_pool;
-const cfg = @import("cuda_config.zig");
+const cfg = @import("config_base.zig").WithWidths(@import("cuda_widths.zig"));
 
 pub const tokens = cuda.window_attention.page_unit;
 

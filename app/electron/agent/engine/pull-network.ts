@@ -13,7 +13,7 @@ export function setPullProxyResolver(resolve: PullProxyResolver): void {
 
 function proxyAddress(value: string): string {
   try {
-    const url = new URL(value)
+    const url = new URL(value.includes('://') ? value : `http://${value}`)
     const port = url.port || (url.protocol === 'https:' ? '443' : url.protocol.startsWith('socks') ? '1080' : '80')
     return `${url.protocol}//${url.hostname}:${port}`
   } catch { return '[configured proxy]' }

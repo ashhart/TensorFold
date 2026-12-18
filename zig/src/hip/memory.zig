@@ -19,6 +19,11 @@ pub fn usage(reset_peak: bool) Usage {
     return .{ .device = device_bytes, .host = host_bytes, .peak = peak_bytes };
 }
 
+/// Device bytes held or freed outside DeviceBuffer (virtual memory's physical pages), in the same counts.
+pub fn account(held: usize, freed: usize) void {
+    count(true, held, freed);
+}
+
 fn count(device: bool, held: usize, freed: usize) void {
     lock();
     defer counts_lock.unlock();
@@ -59,6 +64,14 @@ pub const DeviceBuffer = struct {
         if (self.ptr != null) _ = self.r.api.hipFree(self.ptr);
         count(true, 0, self.len);
         self.* = undefined;
+    }
+
+    /// Keep the buffer and accounting intact when the driver cannot confirm its release.
+    pub fn freeChecked(self: *DeviceBuffer) runtime.Error!void {
+        if (self.ptr != null) try runtime.check(self.r.api.hipFree(self.ptr));
+        count(true, 0, self.len);
+        self.ptr = null;
+        self.len = 0;
     }
 
     /// The device address of the first byte, as kernel arguments take it.
@@ -160,9 +173,15 @@ pub const HostBuffer = struct {
         return allocFlags(r, len, 0);
     }
 
-    /// Pinned bytes mapped into the device's address space: kernels read and write them with no copy.
+    /// Pinned bytes mapped for GPU reads/writes, validated by a bounded roundtrip before return.
     pub fn allocMapped(r: *const runtime.Runtime, len: usize) runtime.Error!HostBuffer {
-        return allocFlags(r, len, abi.host_malloc_portable | abi.host_malloc_mapped);
+        var host = try allocFlags(r, len, abi.host_malloc_portable | abi.host_malloc_mapped);
+        errdefer host.free();
+        @import("mapped_host.zig").probe(host) catch |err| {
+            std.debug.print("[tensorfold] {s} ({s})\n", .{ @import("mapped_host.zig").refusal, @errorName(err) });
+            return error.MappedHostProbeFailed;
+        };
+        return host;
     }
 
     fn allocFlags(r: *const runtime.Runtime, len: usize, flags: c_uint) runtime.Error!HostBuffer {
@@ -349,4 +368,41 @@ test "usage counts held bytes and the device peak" {
     count(true, 0, 40);
     count(false, 0, 7);
     try std.testing.expectEqual(before.device, usage(true).peak);
+}
+
+test "large discrete buffers preserve allocation copy length and offsets above32 bits" {
+    const Mock = struct {
+        var allocation: usize = 0;
+        var copied: usize = 0;
+        var destination: usize = 0;
+        fn alloc(out: *abi.DevicePtr, n: usize) callconv(.c) abi.Result {
+            allocation = n;
+            out.* = @ptrFromInt(4096);
+            return 0;
+        }
+        fn sync(_: abi.Stream) callconv(.c) abi.Result {
+            return 0;
+        }
+        fn free(_: abi.DevicePtr) callconv(.c) abi.Result {
+            return 0;
+        }
+        fn copy(dst: abi.DevicePtr, _: abi.DevicePtr, n: usize) callconv(.c) abi.Result {
+            destination = @intFromPtr(dst);
+            copied = n;
+            return 0;
+        }
+    };
+    var r: runtime.Runtime = undefined;
+    r.api.hipMalloc = Mock.alloc;
+    r.api.hipFree = Mock.free;
+    r.api.hipMemcpyDtoD = Mock.copy;
+    r.api.hipStreamSynchronize = Mock.sync;
+    const g: usize = 1 << 30;
+    var buffer = try DeviceBuffer.alloc(&r, 192 * g);
+    defer buffer.free();
+    try std.testing.expectEqual(192 * g, Mock.allocation);
+    try buffer.copyFrom(5 * g, 8192, 6 * g + 17);
+    try std.testing.expectEqual(4096 + 5 * g, Mock.destination);
+    try std.testing.expectEqual(6 * g + 17, Mock.copied);
+    try std.testing.expectEqual(@as(u64, 4096 + 191 * g), try buffer.address(191 * g));
 }

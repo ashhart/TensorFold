@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import sqlite3
 import stat
@@ -11,9 +12,98 @@ from typing import Iterator
 
 from .schema import Fact, normalized
 
+_MAX_JSON_DEPTH = 128
+_FACT_STR_FIELDS = ("subject", "relation", "answer", "text", "evidence")
+_FACT_KEYS = set(_FACT_STR_FIELDS) | {"questions", "near_misses"}
+
 
 class LedgerError(RuntimeError):
     pass
+
+
+def _check_json_depth(text: str, limit: int = _MAX_JSON_DEPTH) -> None:
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+            if depth > limit:
+                raise ValueError("JSON nesting depth exceeded")
+        elif ch in "}]":
+            depth -= 1
+
+
+def _finite_float(raw: str) -> float:
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError("non-finite JSON float")
+    return value
+
+
+def _reject_constant(token: str):
+    raise ValueError(f"non-finite JSON constant: {token}")
+
+
+def _loads_json_object(raw: str, label: str) -> dict:
+    if not isinstance(raw, str):
+        raise LedgerError(f"corrupt {label}: expected JSON string")
+    try:
+        _check_json_depth(raw)
+        obj = json.loads(raw, parse_float=_finite_float, parse_constant=_reject_constant)
+    except ValueError as exc:
+        raise LedgerError(f"corrupt {label}: {exc}") from None
+    if not isinstance(obj, dict):
+        raise LedgerError(f"corrupt {label}: expected JSON object")
+    return obj
+
+
+def _check_object_depth(obj: object, limit: int = _MAX_JSON_DEPTH) -> None:
+    stack: list[tuple[object, int]] = [(obj, 0)]
+    while stack:
+        current, depth = stack.pop()
+        if isinstance(current, dict):
+            next_depth = depth + 1
+            if next_depth > limit:
+                raise ValueError("JSON nesting depth exceeded")
+            for value in current.values():
+                if isinstance(value, (dict, list, tuple)):
+                    stack.append((value, next_depth))
+        elif isinstance(current, (list, tuple)):
+            next_depth = depth + 1
+            if next_depth > limit:
+                raise ValueError("JSON nesting depth exceeded")
+            for item in current:
+                if isinstance(item, (dict, list, tuple)):
+                    stack.append((item, next_depth))
+
+
+def _dumps_json_object(obj: dict, label: str, *, sort_keys: bool = False) -> str:
+    if not isinstance(obj, dict):
+        raise LedgerError(f"{label} must be a dict")
+    try:
+        _check_object_depth(obj)
+        text = json.dumps(obj, sort_keys=sort_keys, ensure_ascii=False, allow_nan=False)
+        _check_json_depth(text)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise LedgerError(f"invalid {label}: {exc}") from None
+    return text
+
+
+def _nonempty_str(value: object, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise LedgerError(f"{name} must be a nonempty string")
+    return value
 
 
 def _private(st: os.stat_result, kind) -> bool:
@@ -101,13 +191,17 @@ def exclusive_file(path: Path) -> Iterator[None]:
     except ImportError as exc:
         raise LedgerError("exclusive locking requires a POSIX host") from exc
     private_dir(path.parent)
-    descriptor = os.open(str(path), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
-        import fcntl
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        descriptor = os.open(str(path), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    except OSError as exc:
+        raise LedgerError(f"{path} must be a regular file you own with mode 600, not a link") from exc
+    try:
+        _check_file(path, os.fstat(descriptor))
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise LedgerError("another Living Weights v2 writer is active") from exc
         yield
-    except BlockingIOError as exc:
-        raise LedgerError("another Living Weights v2 writer is active") from exc
     finally:
         os.close(descriptor)
 
@@ -166,33 +260,48 @@ class Ledger:
         entries = self.db.execute("SELECT fact_json FROM entries WHERE model=? AND state='committed' ORDER BY id", (model,)).fetchall()
         result = []
         for row in entries:
-            value = json.loads(row["fact_json"])
-            value["questions"] = tuple(value["questions"])
-            value["near_misses"] = tuple(value["near_misses"])
+            value = _loads_json_object(row["fact_json"], "fact_json")
+            if value.keys() != _FACT_KEYS or not all(isinstance(value[k], str) for k in _FACT_STR_FIELDS):
+                raise LedgerError("corrupt fact_json: missing or invalid fields")
+            for seq_key in ("questions", "near_misses"):
+                items = value[seq_key]
+                if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+                    raise LedgerError(f"corrupt fact_json: {seq_key} must be a list of strings")
+                value[seq_key] = tuple(items)
             result.append(Fact(**value))
         return tuple(result)
 
     def begin(self, model: str, manifest_digest: str, fact: Fact) -> int:
+        _nonempty_str(model, "model")
+        _nonempty_str(manifest_digest, "manifest_digest")
+        if not isinstance(fact, Fact):
+            raise LedgerError("fact must be a Fact instance")
+        fact_json = _dumps_json_object(asdict(fact), "fact_json")
         self.require_safe(model, fact)
         with self.db:
             cursor = self.db.execute("INSERT INTO entries(model, fact_digest, subject_key, answer, fact_json, manifest_digest, state) VALUES(?,?,?,?,?,?,?)", (
-                model, fact.digest, fact.key, fact.answer, json.dumps(asdict(fact), ensure_ascii=False), manifest_digest, "inflight",
+                model, fact.digest, fact.key, fact.answer, fact_json, manifest_digest, "inflight",
             ))
         return int(cursor.lastrowid)
 
     def finish(self, entry_id: int, state: str, receipt: dict) -> None:
+        if type(entry_id) is not int or entry_id <= 0:
+            raise LedgerError("entry_id must be a positive integer")
         if state not in {"committed", "skipped", "rejected", "rolled_back", "needs_recovery"}:
             raise LedgerError("invalid final state")
+        receipt_json = _dumps_json_object(receipt, "receipt", sort_keys=True)
         with self.db:
             cursor = self.db.execute("UPDATE entries SET state=?, receipt_json=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND state='inflight'", (
-                state, json.dumps(receipt, sort_keys=True, ensure_ascii=False), entry_id,
+                state, receipt_json, entry_id,
             ))
             if cursor.rowcount != 1:
                 raise LedgerError("no matching inflight entry")
 
     def history(self, model: str | None = None) -> list[dict]:
-        if model:
+        if model is not None:
+            if not isinstance(model, str):
+                raise LedgerError("model filter must be a string")
             rows = self.db.execute("SELECT id, model, subject_key, state, receipt_json, created_at FROM entries WHERE model=? ORDER BY id", (model,))
         else:
             rows = self.db.execute("SELECT id, model, subject_key, state, receipt_json, created_at FROM entries ORDER BY id")
-        return [{**dict(row), "receipt": json.loads(row["receipt_json"])} for row in rows]
+        return [{**dict(row), "receipt": _loads_json_object(row["receipt_json"], "receipt_json")} for row in rows]

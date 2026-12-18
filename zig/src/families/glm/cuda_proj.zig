@@ -54,6 +54,13 @@ pub fn matmul(set: glue.Set, stream: cuda.Stream, w: Proj, x: u64, x_stride: usi
             if (p[0].n + p[1].n != n or p[0].k != k or p[1].k != k) return error.ShapeMismatch;
             const tk = set.tfq3 orelse return error.FormatNotLoaded;
             const elem: usize = if (wide) 4 else 2;
+            if (set.tfq3_grouped) {
+                const outs = [_]cuda.tfq3.DenseOut{
+                    .{ .w = p[0], .out = out, .ldo = n, .out_f32 = wide },
+                    .{ .w = p[1], .out = out + p[0].n * elem, .ldo = n, .out_f32 = wide },
+                };
+                return if (set.prompt and m > 16) tk.densePromptMany(stream, &outs, x, x_stride, m) else tk.denseMany(stream, &outs, x, x_stride, m);
+            }
             if (set.prompt and m > 16) {
                 try tk.densePrompt(stream, p[0], x, x_stride, out, n, m, wide);
                 return tk.densePrompt(stream, p[1], x, x_stride, out + p[0].n * elem, n, m, wide);

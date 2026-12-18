@@ -1,6 +1,7 @@
 //! A prefill segment's attention: rope, the KV stores, the compressor, CSA2's core over the selected blocks.
 
 const calls = @import("block_calls.zig");
+const moe = @import("block_moe.zig");
 const prefill = @import("block_prefill.zig");
 const E = prefill.E;
 const Arg = calls.Arg;
@@ -21,11 +22,11 @@ pub fn pos(e: *E) !Arg {
 }
 
 fn rope(e: *E, x: Arg, heads: i64, dim: i64) !void {
-    return ropeAt(e, x, heads, dim, "w.pos64");
+    return ropeAt(e, x, heads, dim, "w.pos64", false);
 }
 
 /// `rope` reading each row's position from `positions` (a multi-segment run: every segment's, "w.mpos64").
-fn ropeAt(e: *E, x: Arg, heads: i64, dim: i64, positions: []const u8) !void {
+fn ropeAt(e: *E, x: Arg, heads: i64, dim: i64, positions: []const u8, pdl: bool) !void {
     const n = e.n;
     const xv = try e.view(x.t.role, .bf16, &.{ n, heads, dim }, &.{ heads * dim, dim, 1 }, 0);
     try e.triton("_rope", .{ n, @divExact(heads, 4), 1 }, &.{
@@ -37,7 +38,7 @@ fn ropeAt(e: *E, x: Arg, heads: i64, dim: i64, positions: []const u8) !void {
         .{ .name = "NOPE", .arg = .{ .i = dim - 64 } },                         .{ .name = "NB", .arg = .{ .i = 64 } },
         .{ .name = "HALF", .arg = .{ .i = 32 } },                               .{ .name = "BH", .arg = .{ .i = 4 } },
         .{ .name = "INV", .arg = .{ .b = false } },                             .{ .name = "COPY", .arg = .{ .b = false } },
-        .{ .name = "PDL", .arg = .{ .b = false } },
+        .{ .name = "PDL", .arg = .{ .b = pdl } },
     });
 }
 
@@ -75,7 +76,7 @@ pub fn kvStore(s: *Seg, lat: Arg, rows: [2]Arg, ratio: i64) !void {
         .{ .name = "RING", .arg = .{ .i = if (ratio == 0) s.ring else 1 } }, .{ .name = "PT", .arg = pg.pt },
         .{ .name = "PSH", .arg = .{ .i = pg.psh } },                         .{ .name = "SL", .arg = .none },
         .{ .name = "PTS", .arg = .{ .i = 0 } },                              .{ .name = "ROWS", .arg = .{ .b = false } },
-        .{ .name = "PDL", .arg = .{ .b = false } },
+        .{ .name = "PDL", .arg = .{ .b = s.pdlEnabled() } },
     });
 }
 
@@ -86,6 +87,7 @@ pub fn compress(s: *Seg, L: u32, projection: Arg) !void {
     const hd: i64 = e.cfg.head_dim;
     const ID: i64 = e.cfg.index_dim;
     const ratio: i64 = e.cfg.compressRatio(L);
+    const pdl = s.pdlEnabled();
     // ratio 2: [the slot's carry (position start - 1) | the rows]
     const buf = if (ratio == 2) try e.buf("L.cbuf", .{}, .f32, &.{ n + 1, 2 * hd }) else projection;
     if (ratio == 2) try e.glue("proj_carry", &.{ try e.buf("s.L{d}.carry", .{L}, .f32, &.{ 1, 2 * hd }), projection, buf });
@@ -98,7 +100,7 @@ pub fn compress(s: *Seg, L: u32, projection: Arg) !void {
         .{ .name = "EPS", .arg = .{ .f = E.dec(e.cfg.eps) } },                            .{ .name = "RATIO", .arg = .{ .i = ratio } },
         .{ .name = "SL", .arg = .none },                                                  .{ .name = "PREV", .arg = .none },
         .{ .name = "OFF", .arg = .{ .i = 0 } },                                           .{ .name = "ROWS", .arg = .{ .b = false } },
-        .{ .name = "PDL", .arg = .{ .b = false } },                                       .{ .name = "CARRY", .arg = .none },
+        .{ .name = "PDL", .arg = .{ .b = pdl } },                                         .{ .name = "CARRY", .arg = .none },
         .{ .name = "c_stride", .arg = .{ .i = 0 } },                                      .{ .name = "SPLIT", .arg = .{ .b = false } },
     });
     try s.kvStore(lat, try pool(e, L), ratio);
@@ -113,7 +115,7 @@ pub fn compress(s: *Seg, L: u32, projection: Arg) !void {
         .{ .name = "RATIO", .arg = .{ .i = ratio } },                                    .{ .name = "PT", .arg = kpg.pt },
         .{ .name = "PSH", .arg = .{ .i = kpg.psh } },                                    .{ .name = "KFP8", .arg = .{ .b = true } },
         .{ .name = "SL", .arg = .none },                                                 .{ .name = "PTS", .arg = .{ .i = 0 } },
-        .{ .name = "ROWS", .arg = .{ .b = false } },                                     .{ .name = "PDL", .arg = .{ .b = false } },
+        .{ .name = "ROWS", .arg = .{ .b = false } },                                     .{ .name = "PDL", .arg = .{ .b = pdl } },
     });
 }
 
@@ -153,6 +155,7 @@ pub fn encoderEnd(s: *Seg, L: u32) !void {
     const p = try s.compProj(L);
     const segs = s.multi orelse {
         try s.compress(L, p);
+        moe.awaitCoefs(e);
         return e.glue("ced_stash", &try stashArgs(e));
     };
     // blocks.compress_rows: the projection over every row, then each segment's compressor and stash (replay.encode)
@@ -160,6 +163,7 @@ pub fn encoderEnd(s: *Seg, L: u32) !void {
     for (segs, 0..) |sp, j| {
         try s.enter(sp, j);
         try s.compress(L, try rowsOf(e, p, .f32, e.row0, e.n, p.t.stride[0]));
+        moe.awaitCoefs(e);
         try e.glue("ced_stash", &try stashArgs(e));
     }
     try s.leave(total);
@@ -186,6 +190,7 @@ pub fn attention(s: *Seg, L: u32) !void {
     const cproj: Arg = if (own_kv) try s.compProj(L) else undefined;
     const qn = try e.buf("L.qn", .{}, .bf16, &.{ n, e.cfg.q_lora });
     const kv = try e.buf("L.kv", .{}, .bf16, &.{ n, hd });
+    const pdl = s.pdlEnabled();
     try e.triton("_rms2", .{ n, 2, 1 }, &.{
         .{ .name = "XA", .arg = qa },                                                             .{ .name = "xa_rs", .arg = .{ .i = e.cfg.q_lora } },
         .{ .name = "WA", .arg = try e.weight("L{d}.attn.q_norm", .{L}, .f32, &.{e.cfg.q_lora}) }, .{ .name = "OA", .arg = qn },
@@ -195,7 +200,7 @@ pub fn attention(s: *Seg, L: u32) !void {
         .{ .name = "OB", .arg = kv },                                                             .{ .name = "ob_rs", .arg = .{ .i = hd } },
         .{ .name = "KB", .arg = .{ .i = hd } },                                                   .{ .name = "inv_kb", .arg = .{ .f = 1.0 / @as(f64, @floatFromInt(hd)) } },
         .{ .name = "eps", .arg = .{ .f = E.dec(e.cfg.eps) } },                                    .{ .name = "BK", .arg = .{ .i = 512 } },
-        .{ .name = "NARROW", .arg = .{ .b = true } },                                             .{ .name = "PDL", .arg = .{ .b = false } },
+        .{ .name = "NARROW", .arg = .{ .b = true } },                                             .{ .name = "PDL", .arg = .{ .b = pdl } },
     });
     const q = try e.buf("L.q", .{}, .bf16, &.{ n, H * hd });
     try s.proj(try e.fmt("L{d}.attn.wq_b", .{L}), .lanes, qn, e.cfg.q_lora, H * hd, q);
@@ -203,9 +208,9 @@ pub fn attention(s: *Seg, L: u32) !void {
     if (indexer) try s.proj(try e.fmt("L{d}.attn.ix_wq_b", .{L}), .lanes, qn, e.cfg.q_lora, IH * ID, qi);
     if (s.short) try e.prefetchO(L);
     const positions = if (s.multi != null) "w.mpos64" else "w.pos64";
-    try ropeAt(e, q, H, hd, positions);
+    try ropeAt(e, q, H, hd, positions, pdl);
     if (indexer) {
-        try ropeAt(e, qi, IH, ID, positions);
+        try ropeAt(e, qi, IH, ID, positions, pdl);
         // the head weights: `_plain`'s fp64 sums, cast to bf16 then fp32 by torch
         const w64 = try e.buf("L.ix_w64", .{}, .f64, &.{ n, IH });
         try e.triton("_plain", .{ n, IH, 1 }, &.{
@@ -213,7 +218,7 @@ pub fn attention(s: *Seg, L: u32) !void {
             .{ .name = "W", .arg = try e.weight("L{d}.attn.ix_wp", .{L}, .f32, &.{ IH, D }) }, .{ .name = "w_rs", .arg = .{ .i = D } },
             .{ .name = "OUT", .arg = w64 },                                                    .{ .name = "K", .arg = .{ .i = D } },
             .{ .name = "N", .arg = .{ .i = IH } },                                             .{ .name = "BK", .arg = .{ .i = 256 } },
-            .{ .name = "PDL", .arg = .{ .b = false } },                                        .{ .name = "BF16", .arg = .{ .b = false } },
+            .{ .name = "PDL", .arg = .{ .b = pdl } },                                          .{ .name = "BF16", .arg = .{ .b = false } },
         });
         try e.glue("ix_w", &.{ w64, try e.buf("L.ix_w", .{}, .f32, &.{ n, IH }) });
     }
@@ -355,4 +360,25 @@ pub fn core(s: *Seg, L: u32, q: Arg, kv: Arg, cproj: Arg, own_kv: bool, indexer:
     });
     if (pad) try pf_heads.extract(e, out_view, try e.view(o.t.role, .bf16, &.{ groups, n, hg * hd }, &.{ total * hg * hd, hg * hd, 1 }, e.row0 * hg * hd * 2));
     if (s.staged) try e.glue("stage_out", &.{ slot[0], slot[1], .{ .i = ring0 }, rows[0], rows[1], .{ .i = s.ring }, .{ .i = @max(0, e.end() - W) }, .{ .i = e.end() } });
+}
+
+test "prefill attention Triton kernels propagate opt-in PDL flag" {
+    const std = @import("std");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const cfg: @import("config.zig").Config = .{};
+    var w: @import("block.zig").Widths = .{};
+    for ([_]bool{ false, true }) |want_pdl| {
+        var e: E = .{ .a = arena.allocator(), .cfg = &cfg, .w = &w, .o = .{}, .n = 32, .start = 0 };
+        var seg: Seg = .{ .e = &e, .staged = false, .ring = 256, .pdl = want_pdl };
+        const lat = try e.buf("L.kv", .{}, .bf16, &.{ 32, cfg.head_dim });
+        try seg.kvStore(lat, try seg.swa(0), 0);
+        const call = e.out.items[e.out.items.len - 1];
+        var saw = false;
+        for (call.args) |named| if (std.mem.eql(u8, named.name, "PDL")) {
+            try std.testing.expectEqual(want_pdl, named.arg.b);
+            saw = true;
+        };
+        try std.testing.expect(saw);
+    }
 }

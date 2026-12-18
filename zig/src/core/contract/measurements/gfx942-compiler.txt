@@ -1,0 +1,4 @@
+HIP version: 7.17.26434-0000000
+AMD clang version 24.0.0git (https://github.com/ROCm/llvm-project.git bdc35841c97ff51400273b91d7bc05c96e19c2d9)
+Target: x86_64-unknown-linux-gnu
+Thread model: posix

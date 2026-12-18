@@ -1,4 +1,4 @@
-//! qwen4_dflash2.cu compiled for the CPU against the host kernels: conv and gather bit for bit, RoPE within an ulp.
+//! qwen4_dflash2.cu compiled for the CPU against the host kernels: conv, gather and RoPE bit for bit.
 const std = @import("std");
 const t = std.testing;
 const a = t.allocator;
@@ -69,7 +69,7 @@ test "Qwen4 DFlash2 CUDA gather on CPU: a wrapped ring's rows land head-major fo
     };
 }
 
-test "Qwen4 DFlash2 CUDA RoPE on CPU is the host RoPE within an ulp (sine and cosine are the platform's)" {
+test "Qwen4 DFlash2 CUDA RoPE on CPU equals the host RoPE bits with uploaded trig words" {
     var b: n.B = .{};
     var k: K = .{ .a = a, .b = &b };
     const rows = 8;
@@ -79,8 +79,8 @@ test "Qwen4 DFlash2 CUDA RoPE on CPU is the host RoPE within an ulp (sine and co
     const positions = [_]u64{ 0, 1, 7, 100, 2047, 4000, 70000, 1 << 20 };
     var pos: [rows]i32 = undefined;
     for (&pos, positions) |*p, q| p.* = @intCast(q);
-    var inv: [64]f32 = undefined;
-    for (&inv, 0..) |*v, i| v.* = hk.inverse(1e7, 128, i);
+    const table = try hk.rope_table.build(a, &positions, 128, 1e7);
+    defer a.free(table);
     var want: [x.len]u16 = undefined;
     var got: [x.len]u16 = undefined;
     const xt = try tensor(&b, &x, rows, heads * 128);
@@ -89,7 +89,7 @@ test "Qwen4 DFlash2 CUDA RoPE on CPU is the host RoPE within an ulp (sine and co
     defer b.release(yt.buffer);
     try k.rope(xt, &positions, heads, 128, 1e7, yt);
     try b.read(yt.buffer, 0, std.mem.sliceAsBytes(&want));
-    tf_q4d2_cpu_rope(&x, &pos, &inv, rows, heads, 128, &got);
-    for (want, got) |w, g| try t.expectApproxEqAbs(hk.f(w), hk.f(g), @max(@abs(hk.f(w)), @abs(hk.f(g))) / 128 + 1e-6);
+    tf_q4d2_cpu_rope(&x, &pos, table.ptr, rows, heads, 128, &got);
+    try t.expectEqualSlices(u16, &want, &got);
     try t.expectEqualSlices(u16, x[0 .. heads * 128], got[0 .. heads * 128]); // position 0 turns nothing
 }

@@ -16,6 +16,7 @@ pub const Matcher = struct {
     memo: std.AutoHashMap(Key, Result),
     states: std.ArrayList(usize) = .empty,
     next: std.ArrayList(usize) = .empty,
+    next_seen: std.AutoHashMapUnmanaged(usize, void) = .empty,
 
     const Key = struct { at: usize, byte: u8 };
     const Result = struct {
@@ -34,6 +35,12 @@ pub const Matcher = struct {
     const Ends = struct {
         first: ?usize = null,
         rest: std.ArrayList(usize) = .empty,
+        seen: std.AutoHashMapUnmanaged(usize, void) = .empty,
+
+        fn deinit(e: *Ends, a: Allocator) void {
+            e.rest.deinit(a);
+            e.seen.deinit(a);
+        }
 
         fn len(e: Ends) usize {
             return @as(usize, @intFromBool(e.first != null)) + e.rest.items.len;
@@ -64,6 +71,7 @@ pub const Matcher = struct {
         m.memo.deinit();
         m.states.deinit(m.a);
         m.next.deinit(m.a);
+        m.next_seen.deinit(m.a);
     }
 
     /// The longest full key or decoded-prefix match; an unfinished later encoding holds the suffix.
@@ -103,6 +111,7 @@ pub const Matcher = struct {
         var hold = false;
         for (secret, 0..) |wanted, matched_len| {
             next.clearRetainingCapacity();
+            m.next_seen.clearRetainingCapacity();
             var partial_byte = false;
             for (states.items) |at| {
                 if (at == m.text.len) {
@@ -110,13 +119,13 @@ pub const Matcher = struct {
                     continue;
                 }
                 if (m.text[at] != '%') {
-                    if (m.text[at] == wanted) try appendUnique(m.a, next, at + 1);
+                    if (m.text[at] == wanted) try appendUnique(m.a, next, &m.next_seen, at + 1);
                     continue;
                 }
                 const decoded = try m.decode(at, wanted);
                 partial_byte = partial_byte or decoded.partial;
                 hold = hold or decoded.partial;
-                for (0..decoded.len()) |index| try appendUnique(m.a, next, decoded.at(index));
+                for (0..decoded.len()) |index| try appendUnique(m.a, next, &m.next_seen, decoded.at(index));
             }
             if (next.items.len == 0) {
                 // Unfinished decoding and a hex high nibble are partial; a non-hex continuation is not.
@@ -137,7 +146,7 @@ pub const Matcher = struct {
         if (m.memo.get(wanted)) |cached| return cached;
         var work: std.ArrayList(Frame) = .empty;
         defer {
-            for (work.items) |*frame| frame.ends.rest.deinit(m.a);
+            for (work.items) |*frame| frame.ends.deinit(m.a);
             work.deinit(m.a);
         }
         try work.append(m.a, newFrame(m.text, wanted));
@@ -180,14 +189,20 @@ pub const Matcher = struct {
                     const high = digits[top.key.byte >> 4];
                     const low = digits[top.key.byte & 15];
                     while (state.pair < 4) {
+                        const hi = if (state.pair & 1 == 0) high else std.ascii.toLower(high);
+                        const lo = if (state.pair & 2 == 0) low else std.ascii.toLower(low);
+                        if (((state.pair & 1) != 0 and hi == high) or ((state.pair & 2) != 0 and lo == low)) {
+                            state.pair += 1;
+                            state.percent_index = 0;
+                            state.high_index = 0;
+                            continue;
+                        }
                         if (state.percent_index == percent.len()) {
                             state.pair += 1;
                             state.percent_index = 0;
                             state.high_index = 0;
                             continue;
                         }
-                        const hi = if (state.pair & 1 == 0) high else std.ascii.toLower(high);
-                        const lo = if (state.pair & 2 == 0) low else std.ascii.toLower(low);
                         const high_key: Key = .{ .at = percent.at(state.percent_index), .byte = hi };
                         const high_result = m.memo.get(high_key) orelse {
                             try work.append(m.a, newFrame(m.text, high_key));
@@ -211,6 +226,8 @@ pub const Matcher = struct {
                     top.state = .finished;
                 },
                 .finished => {
+                    top.ends.seen.deinit(m.a);
+                    top.ends.seen = .empty;
                     const rest = if (top.ends.rest.items.len == 0) &.{} else try top.ends.rest.toOwnedSlice(m.a);
                     const result: Result = .{ .first = top.ends.first, .rest = rest, .partial = top.partial };
                     errdefer if (rest.len > 0) m.a.free(rest);
@@ -240,13 +257,33 @@ fn add(a: Allocator, ends: *Matcher.Ends, end: usize) Allocator.Error!void {
         return;
     }
     if (ends.first.? == end) return;
+    if (ends.seen.count() > 0) {
+        const gop = try ends.seen.getOrPut(a, end);
+        if (gop.found_existing) return;
+        try ends.rest.append(a, end);
+        return;
+    }
     for (ends.rest.items) |present| if (present == end) return;
     try ends.rest.append(a, end);
+    if (ends.rest.items.len >= 16) {
+        try ends.seen.ensureTotalCapacity(a, @intCast(ends.rest.items.len * 2));
+        for (ends.rest.items) |present| ends.seen.putAssumeCapacity(present, {});
+    }
 }
 
-fn appendUnique(a: Allocator, ends: *std.ArrayList(usize), end: usize) Allocator.Error!void {
+fn appendUnique(a: Allocator, ends: *std.ArrayList(usize), seen: *std.AutoHashMapUnmanaged(usize, void), end: usize) Allocator.Error!void {
+    if (seen.count() > 0) {
+        const gop = try seen.getOrPut(a, end);
+        if (gop.found_existing) return;
+        try ends.append(a, end);
+        return;
+    }
     for (ends.items) |present| if (present == end) return;
     try ends.append(a, end);
+    if (ends.items.len >= 16) {
+        try seen.ensureTotalCapacity(a, @intCast(ends.items.len * 2));
+        for (ends.items) |present| seen.putAssumeCapacity(present, {});
+    }
 }
 
 /// A possible first matcher byte; percent can begin any literal or nested encoding.
@@ -260,28 +297,32 @@ fn prefixStart(text: []const u8, secrets: []const []const u8) bool {
 /// Original bytes forming a decoded credential prefix of at least ``min_prefix`` bytes before a disambiguating suffix.
 pub fn sensitivePrefix(a: Allocator, text: []const u8, secrets: []const []const u8) Allocator.Error!usize {
     if (!prefixStart(text, secrets)) return 0;
+    var full_matcher = Matcher.init(a, text);
+    defer full_matcher.deinit();
     var sensitive: usize = 0;
     // Hold and prefix length belong to one secret; combining them across secrets can consume a safe suffix.
     for (secrets) |secret| {
         if (secret.len == 0) continue;
-        var own: usize = 0;
-        for (1..text.len + 1) |end| {
-            var matcher = Matcher.init(a, text[0..end]);
+        const full = try full_matcher.matchSecret(0, secret);
+        if (full.prefix_len < min_prefix) continue;
+        if (full.hold) {
+            sensitive = @max(sensitive, text.len);
+            continue;
+        }
+        // hold(end) is monotone true..false; binary search finds the first disambiguating byte.
+        var lo: usize = 1;
+        var hi: usize = text.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            var matcher = Matcher.init(a, text[0..mid]);
             defer matcher.deinit();
             const found = try matcher.matchSecret(0, secret);
-            if (found.hold) {
-                if (found.prefix_len >= min_prefix) own = @max(own, end);
-                continue;
-            }
-            if (found.prefix_len >= min_prefix) {
-                own = end - 1;
-                break;
-            }
-            // A disproved escape below the real decoded prefix minimum is safe.
-            own = 0;
-            break;
+            if (found.hold) lo = mid + 1 else hi = mid;
         }
-        sensitive = @max(sensitive, own);
+        var matcher = Matcher.init(a, text[0..lo]);
+        defer matcher.deinit();
+        const at_lo = try matcher.matchSecret(0, secret);
+        if (!at_lo.hold and at_lo.prefix_len >= min_prefix) sensitive = @max(sensitive, lo - 1);
     }
     return sensitive;
 }
@@ -292,8 +333,8 @@ pub fn contains(a: Allocator, text: []const u8, secrets: []const []const u8) All
     defer matcher.deinit();
     var i: usize = 0;
     while (i < text.len) : (i += 1) {
-        if ((try matcher.secretAt(i, secrets)).consumed > 0) return true;
-        if (try sensitivePrefix(a, text[i..], secrets) > 0) return true;
+        const found = try matcher.secretAt(i, secrets);
+        if (found.consumed > 0 or found.prefix_len >= min_prefix) return true;
     }
     return false;
 }
@@ -316,4 +357,20 @@ test "credential matcher: 1024 nested encodings use bounded call depth" {
     const span = (try matcher.spanFrom(0, "a/b")).?;
     try std.testing.expectEqual(@as(usize, 0), span.start);
     try std.testing.expectEqual(encoded.items.len, span.end);
+}
+
+test "credential matcher: long percent chains stay linear in contains and sensitivePrefix" {
+    const a = std.testing.allocator;
+    const chain = try a.alloc(u8, 1 + 2 * 50_000);
+    defer a.free(chain);
+    chain[0] = '%';
+    for (0..50_000) |k| {
+        chain[1 + 2 * k] = '2';
+        chain[2 + 2 * k] = '5';
+    }
+    try std.testing.expect(!try contains(a, chain, &.{"fixture-unit-token"}));
+    try std.testing.expectEqual(@as(usize, 0), try sensitivePrefix(a, chain, &.{"fixture-unit-token"}));
+    try std.testing.expectEqual(@as(usize, 4), try sensitivePrefix(a, "fixt-other", &.{"fixture-unit-token"}));
+    try std.testing.expectEqual(@as(usize, 6), try sensitivePrefix(a, "fix%74-other", &.{"fixture-unit-token"}));
+    try std.testing.expectEqual(@as(usize, 0), try sensitivePrefix(a, "fix%ZZ", &.{"fixture-unit-token"}));
 }

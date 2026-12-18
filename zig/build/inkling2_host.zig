@@ -69,6 +69,10 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     const owners = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .debug, "zig/inkling2_source_owners_host.zig") }));
     b.step("test-inkling2-source-owners-host", "Family and legacy Metal exports share one checked source owner without an SDK").dependOn(&owners.step);
     test_step.dependOn(&owners.step);
+    const steps_root = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal_exl3/prefill_steps.zig"), .target = b.graph.host });
+    const steps_run = b.addRunArtifact(b.addTest(.{ .root_module = steps_root }));
+    b.step("test-inkling2-prefill-steps-host", "Inkling 2 EXL3 prefill chunk ends: progress, exact cuts and marks found by search").dependOn(&steps_run.step);
+    test_step.dependOn(&steps_run.step);
     const run = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .Debug, "zig/src/families/inkling2/host_test.zig") }));
     b.step("test-inkling2-host", "Inkling 2 family package: config, weight map, layer plan, chat template and tokenizer").dependOn(&run.step);
     test_step.dependOn(&run.step);
@@ -103,6 +107,9 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     const forced_step = b.step("test-inkling2-forced-path-host", "Inkling 2 path selectors and seeded two-layer output bytes without GPU execution");
     forced_step.dependOn(&forced_run.step);
     test_step.dependOn(forced_step);
+    const kv8_step = b.step("test-inkling2-metal-kv8-host", "Inkling 2 Mini Metal opt-in 8-bit global KV layout, budget, codec and admission (Debug, ReleaseSafe)");
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |mode| kv8_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, mode, "zig/src/inkling2_metal_kv8_host_test.zig") })).step);
+    test_step.dependOn(kv8_step);
 
     // The metal module reaches Darwin-only std.c, so these tests run on macOS only, like main's Metal steps.
     if (target.result.os.tag == .macos) {
@@ -126,4 +133,23 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     _ = native.getEmittedBin();
     b.step("compile-inkling2-native-host", "Analyze the actual Inkling 2 Mini native opener without shaders or devices").dependOn(&native.step);
     test_step.dependOn(&native.step);
+    const wide_step = b.step("test-inkling2-prefill1024-host", "TF_INK2_PREFILL_1024 readiness: cut nesting, launch-shape classes, buffer bounds, auto-selection (Debug, ReleaseSafe)");
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |mode| {
+        const owner = module(b, target, mode, "zig/src/tensorfold.zig");
+        owner.addImport("core", owner);
+        const root = b.createModule(.{ .root_source_file = b.path("zig/src/inkling2_prefill1024_host_test.zig"), .target = target, .optimize = mode, .link_libc = true });
+        root.addImport("tensorfold", owner);
+        wide_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"inkling2 prefill"} })).step);
+        const arithmetic = module(b, target, mode, "zig/src/inkling2_prefill1024_arithmetic_host_test.zig");
+        wide_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = arithmetic, .filters = &.{"inkling2 prefill"} })).step);
+    }
+    test_step.dependOn(wide_step);
+    const exl3 = "zig/src/families/inkling2/metal_exl3/";
+    const fake_metal = b.createModule(.{ .root_source_file = b.path(exl3 ++ "mv_fake_metal.zig"), .target = target, .optimize = .debug });
+    const mv_sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = target, .optimize = .debug });
+    const mv = b.createModule(.{ .root_source_file = b.path(exl3 ++ "mv.zig"), .target = target, .optimize = .debug, .imports = &.{ .{ .name = "metal", .module = fake_metal }, .{ .name = "kernel_sources", .module = mv_sources } } });
+    const mv_root = b.createModule(.{ .root_source_file = b.path(exl3 ++ "mv_test.zig"), .target = target, .optimize = .debug, .imports = &.{ .{ .name = "mv", .module = mv }, .{ .name = "metal", .module = fake_metal } } });
+    const mv_run = b.addRunArtifact(b.addTest(.{ .root_module = mv_root }));
+    b.step("test-inkling2-exl3-mv-host", "EXL3 mv pipeline loading releases what it made when a later pipeline fails").dependOn(&mv_run.step);
+    test_step.dependOn(&mv_run.step);
 }

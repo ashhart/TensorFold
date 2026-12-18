@@ -1,3 +1,4 @@
+import { posix, win32 } from 'node:path'
 import type {
   ConnectorAttentionItem,
   ConnectorBriefing,
@@ -219,14 +220,19 @@ function eventPaths(event: ConnectorEvent): string[] {
   return unique([...paths, ...(payloadPath ? [payloadPath] : [])])
 }
 
+// The folder picks one path flavor for both sides: POSIX names keep their case and any literal backslash.
 function isPathInside(candidate: string, cwd: string): boolean {
-  const root = trimTrailingSlash(cwd)
-  const value = trimTrailingSlash(candidate)
-  return value === root || value.startsWith(`${root}/`)
-}
-
-function trimTrailingSlash(value: string): string {
-  return value.trim().replace(/\/+$/, '')
+  const folder = cwd.trim()
+  if (!folder) return false
+  const windows = /^(?:[A-Za-z]:(?:[\\/]|$)|\\\\[^\\/])/.test(folder)
+  const flavor = windows ? win32 : posix
+  const comparable = (value: string) => {
+    const normalized = flavor.normalize(value.trim()).replace(windows ? /[\\/]+$/ : /\/+$/, '')
+    return windows ? normalized.toLowerCase() : normalized
+  }
+  const root = comparable(folder)
+  const value = comparable(candidate)
+  return value === root || value.startsWith(`${root}${flavor.sep}`)
 }
 
 function isMemoryWorthy(event: ConnectorEvent, byPath: boolean): boolean {

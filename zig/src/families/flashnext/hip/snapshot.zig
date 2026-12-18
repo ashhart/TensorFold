@@ -180,6 +180,7 @@ fn restore(
 ) !void {
     try s.synchronize();
     if (saved.at + 1 > c.layout.cap) return error.SnapshotTooLong;
+    try c.prepareWrite(0, saved.at);
     try copyIn(x, c, saved.at, ratio, saved.main, gpa);
     if (head) |h| try copyIn(x, h, saved.at, ratio, saved.head, gpa);
     c.len = saved.at;

@@ -1,20 +1,13 @@
 //! Zero-Copy Hybrid KV + GDN Multi-Turn Prefix Cache.
-//!
-//! Solves one of the hardest serving problems for Hybrid Recurrent + Attention models
-//! (Qwen3.5 / Qwen3.8 Gated DeltaNet + GQA):
-//!   - Full-attention KV slots [0..prefix_len) are reused in-place with ZERO bytes copied.
-//!   - Recurrent GDN state + 3-tap conv history are checkpointed into fast GPU buffers
-//!     and restored in a single `copy_u4` command buffer (< 0.5 ms on 0.8B/2B, < 2 ms on 27B).
-//!   - Automatically inserts a boundary checkpoint after `<|im_end|>` system/context blocks
-//!     so both multi-turn follow-ups AND different user queries sharing a system prompt
-//!     get instant prefix cache hits with 100% bit-exact parity.
 const std = @import("std");
 const mtl = @import("metal4.zig");
 const model_mod = @import("model.zig");
+const state_mod = @import("prefix_cache_state.zig");
 
 const Model = model_mod.Model;
 const Buffer = mtl.Buffer;
 const nowMs = model_mod.nowMs;
+const PrefixCacheState = state_mod.PrefixCacheState;
 
 const CopyParams = extern struct { count: u32 };
 
@@ -26,10 +19,7 @@ pub const PrefillResult = struct {
     prefill_ms: f64,
 };
 
-const Checkpoint = struct {
-    valid: bool = false,
-    prefix_len: u32 = 0,
-    next_tok: u32 = 0,
+const SlotBuffers = struct {
     state_buf: Buffer,
     hist_buf: Buffer,
 };
@@ -37,21 +27,24 @@ const Checkpoint = struct {
 pub const HybridPrefixCache = struct {
     a: std.mem.Allocator,
     m: *Model,
-    checkpoints: []Checkpoint,
-    live_tokens: std.ArrayList(u32) = .empty,
-    im_end_id: u32,
+    slots: []SlotBuffers,
+    state: PrefixCacheState,
 
     /// Allocate `max_slots` GPU GDN+conv checkpoint slots (e.g. 4 on 27B, 8 on 0.8B/2B).
     pub fn init(a: std.mem.Allocator, m: *Model, max_slots: usize, im_end_id: u32) !HybridPrefixCache {
+        if (m.c.is_lfm) return error.UnsupportedModel; // a slot holds GDN state, not the LFM2 short-conv history
         const cap = @max(2, max_slots);
-        const cps = try a.alloc(Checkpoint, cap);
+        var state = try PrefixCacheState.init(a, cap, im_end_id);
+        errdefer state.deinit();
+
+        const slots = try a.alloc(SlotBuffers, cap);
         var created: usize = 0;
         errdefer {
             for (0..created) |i| {
-                cps[i].state_buf.deinit();
-                cps[i].hist_buf.deinit();
+                slots[i].state_buf.deinit();
+                slots[i].hist_buf.deinit();
             }
-            a.free(cps);
+            a.free(slots);
         }
 
         const sb = m.gdn_state_buf.len;
@@ -60,7 +53,7 @@ pub const HybridPrefixCache = struct {
             const st = try m.ctx.allocBuffer(sb);
             errdefer st.deinit();
             const hi = try m.ctx.allocBuffer(hb);
-            cps[i] = .{ .state_buf = st, .hist_buf = hi };
+            slots[i] = .{ .state_buf = st, .hist_buf = hi };
             created += 1;
         }
         m.ctx.commitResidency();
@@ -68,36 +61,34 @@ pub const HybridPrefixCache = struct {
         return .{
             .a = a,
             .m = m,
-            .checkpoints = cps,
-            .im_end_id = im_end_id,
+            .slots = slots,
+            .state = state,
         };
     }
 
     pub fn deinit(self: *HybridPrefixCache) void {
-        self.live_tokens.deinit(self.a);
-        for (self.checkpoints) |*cp| {
-            cp.state_buf.deinit();
-            cp.hist_buf.deinit();
+        self.state.deinit();
+        for (self.slots) |*sb| {
+            sb.state_buf.deinit();
+            sb.hist_buf.deinit();
         }
-        self.a.free(self.checkpoints);
+        self.a.free(self.slots);
     }
 
     /// Invalidate all checkpoints (e.g., after an out-of-band `m.reset()` or multi-stream wave).
     pub fn invalidate(self: *HybridPrefixCache) void {
-        self.live_tokens.clearRetainingCapacity();
-        for (self.checkpoints) |*cp| cp.valid = false;
+        self.state.invalidate();
     }
 
-    /// Notify the cache that generation appended `gen_tokens` after the prompt so the
-    /// live KV/GDN state now represents `live_tokens ++ gen_tokens`, and save a checkpoint
-    /// at the end of the turn so the next multi-turn follow-up hits the entire conversation!
+    /// Commit stepped generated tokens matching `m.pos` and save a turn-end checkpoint.
     pub fn commitGenerated(self: *HybridPrefixCache, gen_tokens: []const u32, last_next_tok: u32) !void {
         if (gen_tokens.len == 0) return;
-        try self.live_tokens.appendSlice(self.a, gen_tokens);
-        // Only save if model position matches live_tokens length
-        if (self.m.pos == self.live_tokens.items.len) {
-            try self.saveCheckpoint(self.m.pos, last_next_tok);
-        }
+        const next_opt: ?u32 = if (last_next_tok == 0) null else last_next_tok;
+        const slot = (try self.state.commitGenerated(self.m.pos, gen_tokens, next_opt)) orelse return;
+        copyState(self.m, self.m.gdn_state_buf, self.slots[slot].state_buf, self.m.gdn_hist_buf, self.slots[slot].hist_buf) catch |err| {
+            self.state.checkpoints[slot].valid = false;
+            return err;
+        };
     }
 
     fn copyState(m: *Model, src_s: Buffer, dst_s: Buffer, src_h: Buffer, dst_h: Buffer) !void {
@@ -122,137 +113,75 @@ pub const HybridPrefixCache = struct {
         try m.ctx.waitIdle();
     }
 
-    fn saveCheckpoint(self: *HybridPrefixCache, prefix_len: u32, next_tok: u32) !void {
-        if (prefix_len == 0) return;
-        // Overwrite existing checkpoint at same prefix_len, or pick an empty slot, or evict deepest/middle slot (preserving shortest system prompt slot 0!).
-        var slot: ?usize = null;
-        for (self.checkpoints, 0..) |cp, i| {
-            if (cp.valid and cp.prefix_len == prefix_len) {
-                slot = i;
-                break;
-            }
-        }
-        if (slot == null) {
-            for (self.checkpoints, 0..) |cp, i| {
-                if (!cp.valid) {
-                    slot = i;
-                    break;
-                }
-            }
-        }
-        if (slot == null) {
-            // Keep index 0 (typically the shortest shared system prompt checkpoint), evict the oldest/smallest other slot > 0
-            var best_idx: usize = 1;
-            var best_len: u32 = self.checkpoints[1].prefix_len;
-            for (1..self.checkpoints.len) |i| {
-                if (self.checkpoints[i].prefix_len < best_len) {
-                    best_len = self.checkpoints[i].prefix_len;
-                    best_idx = i;
-                }
-            }
-            slot = best_idx;
-        }
-        const idx = slot.?;
-        try copyState(self.m, self.m.gdn_state_buf, self.checkpoints[idx].state_buf, self.m.gdn_hist_buf, self.checkpoints[idx].hist_buf);
-        self.checkpoints[idx].valid = true;
-        self.checkpoints[idx].prefix_len = prefix_len;
-        self.checkpoints[idx].next_tok = next_tok;
+    fn saveCheckpoint(self: *HybridPrefixCache, prefix_len: u32, next_tok: u32, has_next_tok: bool) !void {
+        const idx = self.state.chooseSaveSlot(prefix_len) orelse return;
+        try copyState(self.m, self.m.gdn_state_buf, self.slots[idx].state_buf, self.m.gdn_hist_buf, self.slots[idx].hist_buf);
+        self.state.recordCheckpoint(idx, prefix_len, next_tok, has_next_tok);
     }
 
-    /// Prefill `prompt` using the deepest valid GPU GDN+conv checkpoint + zero-copy KV cache reuse.
-    /// When `need_logits_buf` is true (e.g. `temperature > 0` sampling), ensures at least 1 final token
-    /// is evaluated so `m.logits_buf[0]` is freshly populated.
+    /// Prefill `prompt` using the deepest valid GPU GDN+conv checkpoint and zero-copy KV cache reuse.
     pub fn prefillCached(self: *HybridPrefixCache, prompt: []const u32, chunk_size: u32, need_logits_buf: bool) !PrefillResult {
-        if (prompt.len == 0) return error.EmptyPrompt;
+        const plan = try self.state.planPrefill(prompt, need_logits_buf);
         const m = self.m;
-
-        // 1. Compute longest common prefix with live KV buffer
-        var lcp: usize = 0;
-        const max_lcp = @min(prompt.len, self.live_tokens.items.len);
-        while (lcp < max_lcp and prompt[lcp] == self.live_tokens.items[lcp]) : (lcp += 1) {}
-
-        // If we need full logits for sampling, we must run at least the final prompt token
-        const max_reusable: usize = if (need_logits_buf and lcp == prompt.len and lcp > 0) lcp - 1 else lcp;
-
-        // 2. Find deepest valid checkpoint <= max_reusable
-        var hit_idx: ?usize = null;
-        var hit_len: u32 = 0;
-        for (self.checkpoints, 0..) |cp, i| {
-            if (cp.valid and cp.prefix_len <= max_reusable and cp.prefix_len > hit_len) {
-                hit_len = cp.prefix_len;
-                hit_idx = i;
-            }
-        }
+        try @import("owner_lifecycle.zig").admitStaging(m);
 
         const t_rest0 = nowMs();
-        if (hit_idx) |hi| {
-            // Invalidate any checkpoints strictly deeper than hit_len (their KV slots are about to be overwritten)
-            for (self.checkpoints) |*cp| {
-                if (cp.valid and cp.prefix_len > hit_len) cp.valid = false;
-            }
-            try copyState(m, self.checkpoints[hi].state_buf, m.gdn_state_buf, self.checkpoints[hi].hist_buf, m.gdn_hist_buf);
-            m.pos = hit_len;
+        if (plan.hit_idx) |hi| {
+            copyState(m, self.slots[hi].state_buf, m.gdn_state_buf, self.slots[hi].hist_buf, m.gdn_hist_buf) catch |err| {
+                self.invalidate();
+                return err;
+            };
+            m.pos = self.state.applyRestore(hi);
         } else {
-            // Complete miss: reset KV/GDN and invalidate all checkpoints
-            self.invalidate();
-            m.reset();
-            hit_len = 0;
+            _ = self.state.applyRestore(null);
+            try m.resetChecked();
         }
         const restore_ms = nowMs() - t_rest0;
 
-        // Exact full-prompt cache hit for greedy decoding!
-        if (hit_len == prompt.len) {
+        if (plan.exact_next_tok) |exact_tok| {
             return .{
-                .next_tok = self.checkpoints[hit_idx.?].next_tok,
-                .cached_tokens = hit_len,
+                .next_tok = exact_tok,
+                .cached_tokens = plan.hit_len,
                 .prefilled_tokens = 0,
                 .restore_ms = restore_ms,
                 .prefill_ms = 0,
             };
         }
 
-        // Update live_tokens to match the new prompt
-        self.live_tokens.clearRetainingCapacity();
-        try self.live_tokens.appendSlice(self.a, prompt);
+        // Invalidate cache metadata if GPU prefill fails partway so live_tokens never outruns KV state.
+        errdefer self.invalidate();
 
-        // 3. Auto-detect a natural system/context turn boundary (`<|im_end|>` + optional `\n`) inside the
-        //    uncached delta so sibling requests sharing the same system prompt hit immediately!
-        const suffix = prompt[hit_len..];
-        var split_rel: ?usize = null;
-        if (self.im_end_id != 0 and suffix.len >= 32) {
-            // Find the FIRST `<|im_end|>` in the uncached suffix that leaves >= 4 tokens remaining
-            for (0..suffix.len - 4) |k| {
-                if (suffix[k] == self.im_end_id) {
-                    const boundary = k + 1;
-                    if (boundary >= 16) {
-                        split_rel = boundary;
-                        break;
-                    }
-                }
-            }
-        }
-
+        const suffix = prompt[plan.hit_len..];
         const t_pp0 = nowMs();
         var next_tok: u32 = 0;
-        if (split_rel) |sr| {
-            // Prefill up to system/turn boundary, save checkpoint, then prefill remainder
+        if (plan.split_rel) |sr| {
             const tok_mid = try m.prefill(suffix[0..sr], chunk_size);
-            try self.saveCheckpoint(m.pos, tok_mid);
+            try self.state.commitPrefilled(suffix[0..sr]);
+            try self.saveCheckpoint(m.pos, tok_mid, true);
             next_tok = try m.prefill(suffix[sr..], chunk_size);
+            try self.state.commitPrefilled(suffix[sr..]);
         } else {
             next_tok = try m.prefill(suffix, chunk_size);
+            try self.state.commitPrefilled(suffix);
         }
         const prefill_ms = nowMs() - t_pp0;
 
-        // Save checkpoint at the end of this prompt (for exact repeats & multi-turn continuation)
-        try self.saveCheckpoint(m.pos, next_tok);
+        try self.saveCheckpoint(m.pos, next_tok, true);
 
         return .{
             .next_tok = next_tok,
-            .cached_tokens = hit_len,
+            .cached_tokens = plan.hit_len,
             .prefilled_tokens = suffix.len,
             .restore_ms = restore_ms,
             .prefill_ms = prefill_ms,
         };
     }
 };
+
+test "prefix cache refuses LFM2 before allocating: no slot keeps the short-conv history that a hit resumes from" {
+    var m: Model = undefined;
+    m.c.is_lfm = true;
+    try std.testing.expectError(error.UnsupportedModel, HybridPrefixCache.init(std.testing.failing_allocator, &m, 4, 7));
+    m.c.is_lfm = false;
+    try std.testing.expectError(error.OutOfMemory, HybridPrefixCache.init(std.testing.failing_allocator, &m, 4, 7));
+}

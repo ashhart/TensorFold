@@ -55,14 +55,24 @@ export function formatDuration(ms: number): string {
   return rm ? `${h}h ${rm}m` : `${h}h`
 }
 
+// A drive-letter or UNC path: its backslashes are separators, unlike a POSIX filename's.
+const WINDOWS_PATH = /^(?:[A-Za-z]:[\\/]|\\\\)/
+
 export function basename(p: string): string {
   if (!p) return ''
-  const parts = p.replace(/\/+$/, '').split('/')
+  const path = WINDOWS_PATH.test(p) ? p.replace(/\\/g, '/') : p
+  const parts = path.replace(/\/+$/, '').split('/')
   return parts[parts.length - 1] || p
 }
 
 export function shortPath(p: string, max = 2): string {
   if (!p) return ''
+  // Drive-letter and UNC paths split on either slash and keep their own separator, without a leading "/".
+  if (WINDOWS_PATH.test(p)) {
+    const sep = p.includes('\\') ? '\\' : '/'
+    const parts = p.split(/[\\/]+/).filter(Boolean)
+    return parts.length <= max + 1 ? p : `…${sep}${parts.slice(-max).join(sep)}`
+  }
   const home = (p.match(/^\/Users\/[^/]+/) || [])[0]
   let s = home ? p.replace(home, '~') : p
   const parts = s.split('/').filter(Boolean)

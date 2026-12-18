@@ -408,12 +408,18 @@ export async function runRoom(deps: RoomRunDeps): Promise<void> {
           continue
         }
 
+        // Deliver the model's reasoning to peers (the prose), not only the ACTION-line summary.
+        const roomText = action.prose && action.prose !== action.text
+          ? (action.text ? `${action.prose}\n${action.text}` : action.prose)
+          : (action.text || action.raw)
+
         if (action.verb === 'FINAL') {
           const blockers = deps.finalGate?.() ?? []
           // Outcome gate (VST-019): a moded room may not FINAL without its expected
           // artifact — the missing pieces are named so the seat can fix the final.
           if (outcome) {
-            const gate = roomOutcomeGate(outcome.id, { finalText: action.text })
+            // The ACTION line is one line, so the gate reads the same final message the room transcript keeps.
+            const gate = roomOutcomeGate(outcome.id, { finalText: roomText })
             for (const item of gate.missing) blockers.push(`${outcome.label} outcome incomplete — the final is missing ${item}.`)
           }
           // BUG #53: do not let the room finalize while a teammate is stalled.
@@ -436,21 +442,15 @@ export async function runRoom(deps: RoomRunDeps): Promise<void> {
           }
         }
 
-        // Deliver the model's reasoning to peers (the prose), not only the ACTION-line summary.
-        const roomText = action.prose && action.prose !== action.text
-          ? (action.text ? `${action.prose}\n${action.text}` : action.prose)
-          : (action.text || action.raw)
         const item: RoomEventItem = { id: randomUUID(), tick: ++tick, kind: action.verb.toLowerCase(), seat: seat.name, target: 'all', text: roomText, createdAt: Date.now() }
+        // Any verb's trailing "RE: #<id>" (uppercase RE:, unique id prefix) links to the ask/assign it answers.
+        const replyMatch = action.text.match(/\sRE:\s*#([\w-]{4,})\s*$/)
+        if (replyMatch) {
+          const token = replyMatch[1]
+          const candidates = room.events.filter((e) => e.id === token || e.id.startsWith(token))
+          if (candidates.length === 1) item.replyTo = candidates[0].id
+        }
         if (action.verb === 'ASK' || action.verb === 'ASSIGN') {
-          // Optional reply correlation: a trailing "RE: #<id>" cites the ask/assign
-          // item being answered. The # prefix and uppercase RE: are required so prose
-          // like "re: testing" does not correlate; only a unique id prefix resolves.
-          const replyMatch = action.text.match(/\sRE:\s*#([\w-]{4,})\s*$/)
-          if (replyMatch) {
-            const token = replyMatch[1]
-            const candidates = room.events.filter((e) => e.id === token || e.id.startsWith(token))
-            if (candidates.length === 1) item.replyTo = candidates[0].id
-          }
           // The word right after the verb is the addressee; only when it is not a seat
           // name do we fall back to scanning the body for seat mentions (so
           // "ASSIGN Alice ... since Bob is busy" targets Alice, not Bob).

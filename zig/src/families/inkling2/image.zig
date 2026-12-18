@@ -99,7 +99,7 @@ pub fn patches(a: std.mem.Allocator, img: picture.Rgb) !Prepared {
 
 /// Bytes to patches: decode, then patches; refuses pictures over `max_tokens`.
 pub fn prepare(io: std.Io, a: std.mem.Allocator, bytes: []const u8, max_tokens: u32) !Prepared {
-    var img = try decode(io, a, bytes, .{});
+    var img = try decode(io, a, bytes, picture.effectiveLimits());
     defer img.deinit(a);
     if (tokensFor(img.width, img.height) > max_tokens) return error.ImageTooLarge;
     return patches(a, img);
@@ -244,4 +244,26 @@ test "the alpha turns with the colours: orient4 places pixels as picture.finish 
         try std.testing.expectEqual(want.width, size.w);
         for (0..size.w * size.h) |i| try std.testing.expectEqualSlices(u8, want.pixels[i * 3 ..][0..3], got[i * 4 ..][0..3]);
     }
+}
+
+test "inkling2 image.prepare honors scoped lower, default and raised decoded image limits" {
+    const a = std.testing.allocator;
+    const pl = @import("sys").picture_limits;
+    const small = try picture.test_png.solid(a, 512, 512);
+    defer a.free(small);
+    {
+        const tight = pl.enter(.{ .side = 256, .pixels = picture.max_pixels, .side_set = true });
+        defer tight.deinit();
+        try std.testing.expectError(error.Oversized, prepare(std.testing.io, a, small, 4096));
+    }
+    var ok = try prepare(std.testing.io, a, small, 4096);
+    defer ok.deinit(a);
+    try std.testing.expectEqual(@as(u32, 13), ok.rows);
+    try std.testing.expectEqual(@as(u32, 13), ok.cols);
+    const big = try picture.test_png.solid(a, 4576, 3900);
+    defer a.free(big);
+    try std.testing.expectError(error.Oversized, prepare(std.testing.io, a, big, 12000));
+    const raised = pl.enter(.{ .side = 8192, .pixels = 20_000_000, .pixels_set = true });
+    defer raised.deinit();
+    try std.testing.expectError(error.ImageTooLarge, prepare(std.testing.io, a, big, 100));
 }

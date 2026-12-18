@@ -204,7 +204,7 @@ export function buildLocalPrLoopSummary(thread: Thread, context: LocalPrLoopSumm
       label: command.command,
       command: command.command,
       state: command.state,
-      passed: command.state === 'ok' && !commandLooksFailed(`${command.command}\n${command.output ?? ''}\n${command.meta ?? ''}`),
+      passed: command.state === 'ok' && !commandLooksFailed(`${command.output ?? ''}\n${command.meta ?? ''}`),
       meta: clean(command.meta),
     }))
     .slice(-8)
@@ -397,8 +397,11 @@ function isCheckCommand(command: string): boolean {
   return /\b(test|typecheck|tsc|lint|vitest|jest|playwright|npm run test|pnpm test|yarn test|cargo test|go test)\b/i.test(command)
 }
 
+// Passing runs print zero tallies (cargo "0 failed", tsc "Found 0 errors", JUnit "Failures: 0"): not failures.
+const ZERO_FAILURE_TALLY = /\b(?:0|no|zero)\s+(?:tests?\s+)?(?:failed|failures?|errors?)\b|\b(?:failed|failures?|errors?)\s*[:=]\s*0(?![\d.])/gi
+
 function commandLooksFailed(text: string): boolean {
-  return /\b(exit\s+[1-9]|failed|failure|not ok|error:|errors?)\b/i.test(text)
+  return /\b(exit\s+[1-9]|failed|failures?|not ok|error:|errors?)\b/i.test(text.replace(ZERO_FAILURE_TALLY, ''))
 }
 
 function unique(values: string[]): string[] {
@@ -414,12 +417,14 @@ function unique(values: string[]): string[] {
 }
 
 function isExplicitApproval(text: string): boolean {
+  // "Not approved" contains "approved"; like the latest pass, a pass with blocking language is no approval.
+  if (hasReviewBlockingLanguage(text)) return false
   const lower = text.toLowerCase()
   return /\b(approved|approval:\s*approved|lgtm|looks good to me|ready to merge|ready for merge|ship it)\b/.test(lower)
 }
 
 function hasReviewBlockingLanguage(text: string): boolean {
-  return /\b(changes requested|not approved|blocker|blocking|must fix|needs? changes?|do not merge|cannot approve)\b/i.test(text)
+  return /\b(changes requested|not (?:yet )?(?:approved|ready (?:to|for) merge)|blocker|blocking|must fix|needs? changes?|do not merge|cannot approve)\b/i.test(text)
 }
 
 function actionableReviewLines(text: string): string[] {

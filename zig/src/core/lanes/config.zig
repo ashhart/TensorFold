@@ -7,9 +7,14 @@ const Constants = @import("depth.zig").Constants;
 
 pub const Cost = alloc.Cost;
 
+/// A shared forward's streams when neither the backend nor its host names a count (and the floor when the host does).
+pub const legacy_streams: u32 = 32;
+
+pub const SharedPricePolicy = enum { require_table, flashnext_cuda_mtp };
+
 pub const DraftKv = struct {
     bytes: u64,
-    dtype: enum { bf16, f16, fp8, fp8_bf16 },
+    dtype: enum { bf16, f16, fp8, fp8_bf16, f32 },
     scope: enum { stream, stream_limit, rank } = .stream,
 };
 
@@ -18,6 +23,7 @@ pub const default_prior = [_]f64{ 0.85, 0.75, 0.7, 0.65, 0.6, 0.55, 0.5, 0.5, 0.
 
 /// What a backend reports about its loaded model: the attributes the Python engine reads at setup.
 pub const Model = struct {
+    shared_price_policy: SharedPricePolicy = .require_table,
     draft_kv: ?DraftKv = null,
     priced_windows: bool = false, // post-block chain calibration and surplus pricing; false keeps existing policies
     fixed_draft_block: bool = false, // a positive draft depth runs one fixed block pass
@@ -44,9 +50,11 @@ pub const Model = struct {
     floor_rates: bool = false, // Constants.floor_rates: a head whose steps cost more than the floor's cut saves
     drafts: u32 = 1, // head drafts a round at most
     window_costs: []const Cost = &.{}, // forward ms by exact window width (timed at load)
+    opening_costs: []const Cost = &.{}, // opening prices for streams outside a shared forward
     window_costs_lone: bool = false, // window_costs price a lone stream only; shared forwards use shared_costs
     shared_drafts: u32 = 0, // allocate_shared_drafts: a shared round's most head drafts a stream (0: drafts)
     shared_mtp_cap: u32 = 0, // most head drafts a stream chains in a shared round; a lone one chains `drafts` (0: off)
+    pair_drafts: u32 = 0, // most head drafts a reader in a shared round of exactly two drafting readers (0: off)
     mtp_step_ms: f64 = 0.0, // one chained head step (timed at load)
     shared_step_ms: ?f64 = null, // a separate shared head step; null keeps mtp_step_ms
     draft_step_ms: f64 = 0.0, // a shared round's draft past a stream's first, as the backend's head runs it (0: priced free)
@@ -54,12 +62,13 @@ pub const Model = struct {
     plain_share: bool = false, // width-one streams may share a forward without a wider per-stream window
     hidden_rows: bool = false, // the backend runs several streams' windows in one forward
     batch_rows: u32 = 0, // a shared forward's rows at most (0: 32)
-    max_streams: u32 = 0, // a shared forward's streams at most (0: 32)
+    max_streams: u32 = 0, // a shared forward's streams at most (0: 32, or the host's count by Config.streamsAtOnce)
     shared_costs: []const Cost = &.{}, // shared forwards' ms by total rows (timed at load)
     draft_probabilities: bool = false, // the head gives each drafted node's chance of landing
     granted_depth: bool = false, // with draft_probabilities: every stream drafts its last grant plus a slack
     draft_slack: u32 = 0, // drafts past a stream's last grant, short or not (0: the Constants' own)
     draft_streams: bool = false, // the head drafts every stream of a shared round in one batch
+    zero_streams: bool = false, // draft() takes a shared round's heads granted no drafts in one call
     plain_streams: u32 = 0, // a shared round with this many streams or more drafts none (0: off)
     copy_first: bool = false, // a copy ahead takes the round: the head holds no drafts for it (a drafter's own pass)
     hold_costs: []const @import("hold_price.zig").HoldCost = &.{}, // a drafter's own hold pass, timed at load
@@ -74,16 +83,31 @@ pub const Model = struct {
     context_copies: bool = false, // a lone head window shares its agreeing copy path and appends the rest
     copy_match: i64 = 8, // matching history tokens a copy needs
     lone_copies: bool = true, // a lone stream proposes copies (false: only streams in shared rounds do)
+
+    /// Served facts: untimed CUDA MTP needs one rank and lanes != 1, else shared heads stay off.
+    pub fn servedBy(m: Model, ranks: usize, lanes: usize) Model {
+        if (m.shared_price_policy != .flashnext_cuda_mtp or (ranks == 1 and lanes != 1)) return m;
+        var out = m;
+        out.shared_heads = false;
+        out.shared_price_policy = .require_table;
+        return out;
+    }
 };
 
 pub const Config = struct {
+    shared_price_policy: SharedPricePolicy = .require_table,
     draft_kv: ?DraftKv = null,
     priced_windows: bool = false,
     allocate_shared_drafts: bool = false, // reserve useful shared head rows before a proposal pass
     limit_shared_drafts: bool = false, // retain the cost rule's depth cap before reserving shared rows
     shared_heads: bool = true, // Model.shared_heads
     root_copies: bool = false,
+    edit_cache: bool = false,
+    suffix_vote: bool = false,
+    indexed_suffix: bool = false,
     copy_cap: ?usize = null, // TF_X3_COPY_CAP: unset keeps the complete copied continuation
+    shared_grammar: bool = false,
+    grammar_history: bool = false,
     family_width: u32,
     max_copy: u32,
     own_copy_rates: bool = false, // Model.own_copy_rates
@@ -100,6 +124,7 @@ pub const Config = struct {
     family_streams: bool,
     batch_rows: u32,
     batch_streams: u32,
+    host_streams: bool = false, // the backend named no count: `streamsAtOnce` may widen to the host's admitted streams
     node_probabilities: bool,
     granted_depth: bool = false, // Model.granted_depth
     plain_streams: u32 = 0, // Model.plain_streams
@@ -107,6 +132,7 @@ pub const Config = struct {
     fill_match: u32 = 8, // context tokens a suffix-match branch must match (shorter ones are coincidental phrases)
     fill_floor: f64 = 0.35, // the share of grafted rows a stream must keep to go on reading its chain back every round
     draft_streams: bool,
+    zero_streams: bool,
     head_trees: bool,
     /// a prompt in pieces leaves its last token as the pending row of its first shared round's window
     join_tail: bool = false,
@@ -122,12 +148,14 @@ pub const Config = struct {
     timed: bool = true, // false: rounds priced from the cost tables alone, no wall clock (a request drafts the same whatever the load or the requests before it)
     depth_prior: []f64,
     family_costs: Table,
+    opening_costs: Table = .{},
     shared_costs: Table,
     lane_costs: Table, // window ms by rows to 64 (lanes/plan_lanes.zig)
     mtp_step_ms: f64,
     draft_step_ms: f64 = 0, // Model.draft_step_ms
     shared_drafts: u32 = 0, // Model.shared_drafts
     shared_mtp_cap: u32 = 0, // Model.shared_mtp_cap
+    pair_drafts: u32 = 0, // Model.pair_drafts
     lone_cost_tile: u32 = 0, // Model.lone_cost_tile
     context_copies: bool = false, // Model.context_copies, within the existing verification width
     enter_match: i64 = 8, // matching tokens a copy needs (rejects coincidental indentation)
@@ -137,6 +165,10 @@ pub const Config = struct {
 
     pub fn init(gpa: Allocator, m: Model, max_rows: u32, max_draft: u32) !Config {
         if (max_rows < 1) return error.BadMaxRows;
+        const adaptive_depth = try @import("sys").environment.read(bool, "TF_ADAPTIVE_DEPTH", false);
+        const edit_cache = try @import("sys").environment.read(bool, "TF_EDIT_CACHE", false);
+        const suffix_vote = try @import("sys").environment.read(bool, "TF_SUFFIX_VOTE", false);
+        const indexed_suffix = try @import("sys").environment.read(bool, "TF_INDEXED_SUFFIX", false);
         const copy_cap = try @import("sys").environment.read(?usize, "TF_X3_COPY_CAP", null);
         const width: u32 = @max(1, @min(@max(m.exact_width, 1), max_rows));
         if (m.draft_confidence) |floor| if (!(floor >= 0 and floor <= 1)) return error.InvalidDraftConfidence;
@@ -147,11 +179,10 @@ pub const Config = struct {
         const prior = if (m.draft_prior.len > 0) m.draft_prior else &default_prior;
         const streams = (width >= 2 or m.plain_share) and m.streams_exact and m.hidden_rows;
         const batch_rows: u32 = if (m.batch_rows != 0) m.batch_rows else 32;
-        var family_costs: Table = .{};
+        var family_costs = try windowTable(gpa, m.window_costs, width);
         errdefer family_costs.deinit(gpa);
-        for (m.window_costs) |c| {
-            if (c.width >= 1 and c.width <= width) try family_costs.put(gpa, c.width, c.ms);
-        }
+        var opening_costs = try windowTable(gpa, m.opening_costs, width);
+        errdefer opening_costs.deinit(gpa);
         // shared forwards: window costs then timed shared rows (a later table overrides), extended to batch_rows
         var timed: std.ArrayList(Cost) = .empty;
         defer timed.deinit(gpa);
@@ -174,8 +205,12 @@ pub const Config = struct {
             .allocate_shared_drafts = m.allocate_shared_drafts,
             .limit_shared_drafts = m.limit_shared_drafts,
             .shared_heads = m.shared_heads,
-            .root_copies = m.root_copies and m.copy_drafts,
+            .shared_price_policy = m.shared_price_policy,
+            .root_copies = (m.root_copies or indexed_suffix) and m.copy_drafts,
+            .indexed_suffix = indexed_suffix and m.copy_drafts,
+            .edit_cache = edit_cache,
             .copy_cap = copy_cap,
+            .suffix_vote = suffix_vote,
             .context_copies = m.context_copies and m.copy_drafts,
             .enter_match = @max(1, m.copy_match),
             .lone_copies = m.lone_copies,
@@ -187,7 +222,7 @@ pub const Config = struct {
             .shared_copy_ramp = m.shared_copy_ramp and streams,
             .base_width = @min(width, first_copy + 1),
             .family_mtp = m.mtp and width >= 2 and m.speculate,
-            .speculate_early = m.speculate_early and !(m.root_copies and m.copy_drafts),
+            .speculate_early = m.speculate_early and !((m.root_copies or indexed_suffix) and m.copy_drafts),
             .pipelined = m.gpu_tokens,
             .plain_guard = m.plain_guard,
             .copy_guard = m.copy_guard,
@@ -195,11 +230,13 @@ pub const Config = struct {
             .draft_confidence = m.draft_confidence,
             .family_streams = streams,
             .batch_rows = batch_rows,
-            .batch_streams = if (streams) (if (m.max_streams != 0) m.max_streams else 32) else 1,
+            .batch_streams = if (streams) (if (m.max_streams != 0) m.max_streams else legacy_streams) else 1,
+            .host_streams = streams and m.max_streams == 0,
             .node_probabilities = m.draft_probabilities or m.draft_confidence != null,
             .granted_depth = m.granted_depth and m.draft_probabilities,
             .plain_streams = m.plain_streams,
             .draft_streams = m.draft_streams,
+            .zero_streams = m.zero_streams,
             .head_trees = m.head_trees,
             .join_tail = m.join_tail,
             .piece_runs = m.piece_runs,
@@ -207,12 +244,14 @@ pub const Config = struct {
             .replay_runs = m.replay_runs,
             .depth_prior = depth_prior,
             .family_costs = family_costs,
+            .opening_costs = opening_costs,
             .shared_costs = try alloc.extendCosts(gpa, timed.items, batch_rows),
             .lane_costs = try alloc.extendCosts(gpa, m.lane_costs, 64),
             .mtp_step_ms = m.mtp_step_ms,
             .k = .{
                 .fixed_draft_block = m.fixed_draft_block,
                 .shared_step_ms = m.shared_step_ms,
+                .adaptive_depth = adaptive_depth,
                 .depth_rate = if (m.depth_rate > 0) m.depth_rate else (Constants{}).depth_rate,
                 .learn_rows = m.learn_row_costs,
                 .draft_slack = if (m.draft_slack > 0) m.draft_slack else (Constants{}).draft_slack,
@@ -226,14 +265,44 @@ pub const Config = struct {
             .draft_step_ms = m.draft_step_ms,
             .shared_drafts = m.shared_drafts,
             .shared_mtp_cap = m.shared_mtp_cap,
+            .pair_drafts = m.pair_drafts,
         };
+    }
+
+    fn windowTable(gpa: Allocator, costs: []const Cost, width: u32) !Table {
+        var table: Table = .{};
+        errdefer table.deinit(gpa);
+        for (costs) |c| {
+            if (c.width >= 1 and c.width <= width) try table.put(gpa, c.width, c.ms);
+        }
+        return table;
     }
 
     pub fn deinit(c: *Config, gpa: Allocator) void {
         gpa.free(c.depth_prior);
         c.family_costs.deinit(gpa);
+        c.opening_costs.deinit(gpa);
         c.shared_costs.deinit(gpa);
         c.lane_costs.deinit(gpa);
+    }
+
+    /// A shared forward's streams: the backend's count, else the host's admitted streams within its rows (32 at least).
+    pub fn streamsAtOnce(c: *const Config, admitted: u32) u32 {
+        if (!c.host_streams) return c.batch_streams;
+        return @max(c.batch_streams, @min(admitted, c.batch_rows)); // up to 32 streams round as before
+    }
+
+    /// Shared heads need measured prices unless the loader explicitly selects the untimed CUDA MTP profile.
+    pub fn checkSharedPrices(c: *const Config) error{UnpricedSharedDrafts}!void {
+        if (!c.family_mtp or !c.shared_heads or !c.family_streams or c.most_drafts == 0) return;
+        if (!c.shared_costs.empty()) return;
+        if (c.shared_price_policy == .flashnext_cuda_mtp and c.node_probabilities and
+            !c.allocate_shared_drafts and !c.granted_depth and c.draft_confidence == null)
+        {
+            std.log.info("flashnext: shared CUDA MTP uses node chances without a price table", .{});
+            return;
+        }
+        return error.UnpricedSharedDrafts;
     }
 };
 
@@ -249,6 +318,33 @@ test "setup derives widths like Python" {
     var steady = try Config.init(gpa, .{ .exact_width = 16, .mtp = true, .speculate = true, .drafts = 4, .depth_rate = 0.08 }, 16, 15);
     defer steady.deinit(gpa);
     try std.testing.expectEqual(@as(f64, 0.08), steady.k.depth_rate);
+}
+
+test "checkSharedPrices: an unpriced shared-drafting setup is refused, every other shape passes" {
+    const a = std.testing.allocator;
+    const shared = [_]Cost{ .{ .width = 1, .ms = 2 }, .{ .width = 32, .ms = 4 } };
+    const drafting: Model = .{ .exact_width = 32, .mtp = true, .speculate = true, .drafts = 4, .hidden_rows = true, .batch_rows = 128 };
+    var unpriced = try Config.init(a, drafting, 32, 15);
+    defer unpriced.deinit(a);
+    try std.testing.expectError(error.UnpricedSharedDrafts, unpriced.checkSharedPrices());
+    var priced = try Config.init(a, .{ .exact_width = 32, .mtp = true, .speculate = true, .drafts = 4, .hidden_rows = true, .batch_rows = 128, .shared_costs = &shared }, 32, 15);
+    defer priced.deinit(a);
+    try priced.checkSharedPrices();
+    var timed_windows = try Config.init(a, .{ .exact_width = 32, .mtp = true, .speculate = true, .drafts = 4, .hidden_rows = true, .batch_rows = 128, .window_costs = &shared }, 32, 15);
+    defer timed_windows.deinit(a);
+    try timed_windows.checkSharedPrices();
+    var lone_only = try Config.init(a, .{ .exact_width = 32, .mtp = true, .speculate = true, .drafts = 4, .hidden_rows = true, .batch_rows = 128, .shared_heads = false }, 32, 15);
+    defer lone_only.deinit(a);
+    try lone_only.checkSharedPrices();
+    var copies_only = try Config.init(a, .{ .exact_width = 32, .hidden_rows = true, .batch_rows = 128 }, 32, 15);
+    defer copies_only.deinit(a);
+    try copies_only.checkSharedPrices();
+    var no_sharing = try Config.init(a, .{ .exact_width = 32, .mtp = true, .speculate = true, .drafts = 4 }, 32, 15);
+    defer no_sharing.deinit(a);
+    try no_sharing.checkSharedPrices();
+    var no_drafts = try Config.init(a, .{ .exact_width = 32, .mtp = true, .speculate = true, .drafts = 0, .hidden_rows = true, .batch_rows = 128 }, 32, 15);
+    defer no_drafts.deinit(a);
+    try no_drafts.checkSharedPrices();
 }
 
 test "shared cost consumer: lone measured windows stay out of shared MTP prices" {

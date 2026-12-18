@@ -5,6 +5,7 @@
 #include <hip/hip_fp16.h>
 
 #include "common/arch.hpp"
+#include "common/bf16_pair.hpp"
 
 namespace tf {
 namespace rocm {
@@ -32,7 +33,7 @@ struct DotF16 {
     // On RDNA2 the DPP form of v_dot2c_f32_f16 does it in one instruction at full rate (row_share would halve it).
     template <int I>
     __device__ static float quad(uint32_t x, uint32_t w, float acc) {
-#if !TF_DOT2_BF16
+#if !TF_DOT2_BF16 && !defined(__gfx942__)
         asm("v_dot2c_f32_f16_dpp %0, %1, %2 quad_perm:[%3,%3,%3,%3] row_mask:0xf bank_mask:0xf"
             : "+v"(acc)
             : "v"(x), "v"(w), "n"(I));
@@ -43,7 +44,7 @@ struct DotF16 {
     }
 };
 
-// BF16 v_dot2_f32_bf16 (gfx11 / gfx12).
+// BF16 pairs: native RDNA dot2, or the CDNA ordered FP32 pair baseline.
 struct DotBF16 {
     using elem = __bf16;
     using pair = bf16x2;
@@ -55,6 +56,8 @@ struct DotBF16 {
     __device__ static float dot(pair x, pair q, float acc) {
 #if TF_DEVICE_BF16_DOT2
         return __builtin_amdgcn_fdot2_f32_bf16(x, q, acc, false);
+#elif defined(__gfx942__)
+        return tf_bf16_pair(lo(x), hi(x), lo(q), hi(q), acc);
 #else
         __builtin_trap();
         return acc;

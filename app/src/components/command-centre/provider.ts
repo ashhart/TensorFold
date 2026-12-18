@@ -153,14 +153,16 @@ export function providerHealthSignal(provider: Provider, model: string | null, a
   const account = accountId ? provider.accounts?.find((candidate) => candidate.id === accountId) : null
   if (account && account.enabled === false) return { label: 'Health', value: 'Disabled', detail: 'Account is disabled', tone: 'critical' }
   if (!model) return { label: 'Health', value: 'No model', detail: 'Model list is empty', tone: 'high' }
-  if (provider.kind !== 'local' && provider.transport !== 'codex-cli' && provider.transport !== 'claude-cli') {
+  // Every CLI transport (Codex, Pi, Cursor Agent, Gemini) signs in through its CLI, not a key in settings.
+  const cliLogin = provider.transport?.endsWith('-cli') === true
+  if (provider.kind !== 'local' && !cliLogin) {
     const hasKey = !!(account?.apiKey || provider.apiKey)
     if (!hasKey) return { label: 'Health', value: 'Needs key', detail: 'No API key configured', tone: 'critical' }
   }
   if (provider.kind === 'local') {
     return { label: 'Health', value: provider.models.length ? 'Configured' : 'No models', detail: 'Endpoint not pinged', tone: provider.models.length ? 'normal' : 'high' }
   }
-  if (provider.transport === 'codex-cli' || provider.transport === 'claude-cli') {
+  if (cliLogin) {
     return { label: 'Health', value: 'Configured', detail: 'CLI not probed here', tone: 'normal' }
   }
   return { label: 'Health', value: 'Configured', detail: 'Key present, no live probe', tone: 'normal' }

@@ -277,11 +277,11 @@ pub const Matrix = struct {
     }
 };
 
-/// Rows [row, row + n) of a tensor along its first dimension, clipped at its end.
+/// Rows [row, row + n) of a tensor along its first dimension, both ends clipped to its rows.
 fn rowBytes(t: st.Tensor, row: usize, n: usize) []const u8 {
     const stride = t.bytes.len / t.dim(0);
     const end = @min(row + n, t.dim(0));
-    return t.bytes[row * stride .. end * stride];
+    return t.bytes[@min(row, end) * stride .. end * stride];
 }
 
 /// Tensors stored as shipped (norms, biases, router corrections): every name no matrix owns, in header order.
@@ -381,4 +381,27 @@ fn checkWrapped() !void {
 // In a child: if check's trellis width `out * 16 * k` is unchecked, a safe build panics and only this test fails
 test "a trellis record whose row width wraps past 2^64 is refused, not compared at the wrapped width" {
     try std.testing.expectEqual(@import("sys").isolate.Outcome.passed, try @import("sys").isolate.run(checkWrapped, .{}));
+}
+
+/// An fp32 record sharded by input, 300 inputs over one output row: checksum blocks 1 and 2 start past that row.
+fn verifyPastRows() !void {
+    var vals: [300]f32 = undefined;
+    for (&vals, 0..) |*v, i| v.* = @floatFromInt(i);
+    const data = std.mem.sliceAsBytes(&vals);
+    var rec: [64]u8 = undefined;
+    for ([8]i64{ 7, 1, 300, 0, 2, 0, 0, 0 }, 0..) |v, i| std.mem.writeInt(i64, rec[8 * i ..][0..8], v, .little);
+    var sums: [24]u8 = @splat(0);
+    std.mem.writeInt(u64, sums[0..8], xxh.hash(0, data), .little);
+    const m: Matrix = .{
+        .record = try Record.parse(.{ .dtype = .i64, .rank = 1, .shape = .{ 8, 1, 1, 1, 1 }, .bytes = &rec }),
+        .data = .{ .{ .dtype = .f32, .rank = 2, .shape = .{ 1, 300, 1, 1, 1 }, .bytes = data }, undefined, undefined },
+        .checksum = .{ .dtype = .u64, .rank = 1, .shape = .{ 3, 1, 1, 1, 1 }, .bytes = &sums },
+    };
+    try m.check();
+    try std.testing.expect(!try m.verify());
+}
+
+// In a child: if a block's first row is not clipped to the tensor, a safe build panics and only this test fails
+test "an input-sharded row-major matrix wider than it is tall hashes nothing past its rows and does not verify" {
+    try std.testing.expectEqual(@import("sys").isolate.Outcome.passed, try @import("sys").isolate.run(verifyPastRows, .{}));
 }

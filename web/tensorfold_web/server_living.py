@@ -51,10 +51,11 @@ def install(app, bench_go, cat, chore, copy_name, creating, eng, engine_get, gat
                 "peers": [{"id": p["id"], "name": p["name"]} for p in peers.all()]}
 
     @app.get("/api/living/copies/{name}/runs")
+    @probes
     def living_runs(name: str):
         """The Bench runs made on this copy, newest first, with the facts it held then."""
 
-        copy_name(name)
+        copy_name(name, must_exist=True)
         out = []
         for r in runner.store.runs(200):
             doc = runner.store.run(r["id"]) or {}
@@ -82,9 +83,12 @@ def install(app, bench_go, cat, chore, copy_name, creating, eng, engine_get, gat
             with fleet.client() as c:
                 h = {fleet.TOKEN_HEADER: peer["token"]} if peer.get("token") else {}
                 info = c.get(peer["url"] + "/api/engine", headers=h).raise_for_status().json()
-                key = c.get(peer["url"] + "/api/connect", headers=h).raise_for_status().json().get("api_key")
+                connect = c.get(peer["url"] + "/api/connect", headers=h).raise_for_status().json()
         except (httpx.HTTPError, ValueError) as exc:
             raise HTTPException(502, f"{peer['name']} did not answer: {exc}") from exc
+        if not isinstance(info, dict) or not isinstance(connect, dict):      # a list or null is no TensorFold Web
+            raise HTTPException(502, f"{peer['name']} did not answer with its engine and connection")
+        key = connect.get("api_key")
         model = info.get("model")
         if info.get("status") != "running" or not model:
             raise HTTPException(409, f"{peer['name']} serves nothing now; serve the untaught model there")
@@ -176,10 +180,11 @@ def install(app, bench_go, cat, chore, copy_name, creating, eng, engine_get, gat
                         headers={"Content-Disposition": f'attachment; filename="{name}-model-card.md"'})
 
     @app.get("/api/living/copies/{name}/manifest")
+    @probes
     def living_manifest(name: str):
         """For another machine of the fleet fetching this copy: each file's hash and size, and its record."""
 
-        copy_name(name)
+        copy_name(name, must_exist=True)
         settled(name)
         try:
             return living_versions.current(name)
@@ -187,8 +192,9 @@ def install(app, bench_go, cat, chore, copy_name, creating, eng, engine_get, gat
             raise HTTPException(404, f"no living copy named {name}") from exc
 
     @app.get("/api/living/copies/{name}/file")
+    @probes
     def living_file(name: str, rel: str):
-        copy_name(name)
+        copy_name(name, must_exist=True)
         settled(name)
         if not living_versions.safe_rel(rel):
             raise HTTPException(404, "no such file in the copy")
@@ -234,8 +240,11 @@ def install(app, bench_go, cat, chore, copy_name, creating, eng, engine_get, gat
                 v = c.get(peer["url"] + "/api/living", headers=h).raise_for_status().json()
         except (httpx.HTTPError, ValueError) as exc:
             raise HTTPException(502, f"{peer['name']} did not answer: {exc}") from exc
+        copies = (v.get("copies") if isinstance(v, dict) else None) or []
+        if not isinstance(v, dict) or not isinstance(copies, list):
+            raise HTTPException(502, f"{peer['name']} did not answer with its living copies")
         return {"copies": [{"name": x.get("name"), "base": x.get("base"), "bytes": x.get("bytes") or 0,
-                            "taught": x.get("taught") or 0} for x in v.get("copies") or [] if x.get("name")]}
+                            "taught": x.get("taught") or 0} for x in copies if isinstance(x, dict) and x.get("name")]}
 
     @app.post(VIEW + "/session")
     def living_view_session(request: Request):

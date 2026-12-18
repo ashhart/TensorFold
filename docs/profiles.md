@@ -47,7 +47,7 @@ Coverage includes:
   `TF_GLM_PAIR_EXPERTS` (off unless `1`) and `TF_GLM_PDL`,
   `TF_GLM_PROMPT_STEPS`, `TF_GLM_SHARED` (on unless `0`).
 - Nemotron and Nemotron Omni on CUDA: `TF_KV_PAGES`, with their existing default-on parser.
-- Gemma 4, Kolibri-1, Spark2.5, Dory and GLM on the core CUDA page adapter: `TF_KV_SHARE`, where the adapter is served.
+- Gemma 4, Bienenelfe-1, Spark2.5, Dory and GLM on the core CUDA page adapter: `TF_KV_SHARE`, where the adapter is served.
   Dory's `TF_KV_SHARE` also puts its full-attention caches in pool pages, as `TENSORFOLD_DORY_KV_PAGES=1` does;
   with `TENSORFOLD_DORY_KV_PAGES=0` it refuses to load, by both names. With the switch unset, the startup line
   shows `TENSORFOLD_DORY_KV_PAGES=1 (arithmetic, TF_KV_SHARE)` and kept states carry the same identity as `=1`.
@@ -56,7 +56,7 @@ Coverage includes:
   `TF_FLASHNEXT_KV_PAGES`, at `--tp` above 1, or with `TF_FLASHNEXT_KEEP_INPASS=1` (its states keep at a pass's marks),
   it refuses to load by name; `--prompt-cache-gib 0` leaves it off, and the startup line names no prompt cache.
 - Every CUDA family whose host prompt cache the CUDA host builds (Nemotron, Nemotron Omni, GLM, MiniMax M3, Qwen3.5
-  dense/MoE, Flash Next, Kolibri-1, Gemma 4, Spark2.5, Dory, LFM2.5-24B-A2B, Muse Spark Open, Ripple,
+  dense/MoE, Flash Next, Bienenelfe-1, Gemma 4, Spark2.5, Dory, LFM2.5-24B-A2B, Muse Spark Open, Ripple,
   Inkling 2 Mini):
   `TENSORFOLD_PROMPT_CACHE_KEEP_OTHERS`, exact `1` only.
 - Flash Next on CUDA: `TF_FLASHNEXT_KV_PAGES`, `TF_FLASHNEXT_KV_PAGES_ALL`.
@@ -65,7 +65,7 @@ Coverage includes:
 - Flash Next on CUDA with `--loop-adapter` at two passes or more: `TF_FLASHNEXT_LOOP_GRAPHS`, verify, shared-window
   and rollback CUDA graphs, and `TF_FLASHNEXT_LOOP_LATE`, a pending-row log per extra DeltaNet slot; both on by
   default, where exact `0` runs the windows eagerly or replays a partial keep.
-- Kolibri-1 and Kolibri-1.1 on CUDA: `TENSORFOLD_KOLIBRI_GRAPHS`, decode steps and multi-row rounds as CUDA graphs
+- Bienenelfe-1 and 1.1 on CUDA: `TENSORFOLD_KOLIBRI_GRAPHS`, decode steps and multi-row rounds as CUDA graphs
   by default, where exact `0` runs them eagerly.
 - Dory on CUDA: `TENSORFOLD_DORY_GRAPHS`, decode forwards as CUDA graphs by default, where exact `0` runs them eagerly.
 - Gemma 4 and Gemma 4 Unified on CUDA: `TENSORFOLD_GEMMA4_GRAPHS`, decode forwards as CUDA graphs by default, where
@@ -100,6 +100,12 @@ Coverage includes:
   and the residency hold off.
 - Qwen4 on Metal and CUDA: `TF_QWEN4_FAST_PROJ`, `TF_QWEN4_FUSED_ARGMAX` and `TF_QWEN4_LAZY_MAPS`, exact-1
   identical switches scoped to `qwen4`/`qwen4_text` on both backends and `qwen4_moe`/`qwen4_moe_text` on Metal only.
+- Qwen3.5 on CUDA (`qwen3_5` and `qwen3_5_moe`): `TF_MTP_TREES` and `TF_NO_TREES`, where exactly `1` turns tree
+  drafting on or keeps chains only, and `TF_MTP_BATCH`, batched draft forwards by default where exact `0` keeps one
+  stream at a time. `TF_MTP_BATCH` also applies to `sensenova_loop` on CUDA; tree switches do not. Drafted tokens
+  still verify, so the emitted text is unchanged.
+- SenseNova-Loop on Metal: `TF_MTP_PLAIN_GUARD`, a plain-round fallback alongside MTP on by default, where exact
+  `0` drops it.
 - DeepSeek V4.1 on CUDA: the settings below, with no stable fallback.
 
 `identical` records the existing switch's token-preserving design and linked evidence; it is not a claim that the

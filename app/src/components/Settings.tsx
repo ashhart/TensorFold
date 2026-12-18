@@ -108,8 +108,9 @@ export function Settings({ onClose, initialSection, onDraftDirtyChange }: { onCl
   })
   useEffect(() => registerUpdatePreparationBlocker(() => dirtyRef.current ? 'Save or discard your settings draft before installing and restarting.' : null), [])
   useEffect(() => {
-    if (dirtyRef.current) return
-    setDraft(settings)
+    if (!dirtyRef.current) { setDraft(settings); return }
+    // Appearance saves at once and is never edited in this draft; carry it so saving the edits cannot revert it.
+    setDraft((current) => ({ ...current, theme: settings.theme, preset: settings.preset, light: settings.light, dark: settings.dark }))
   }, [settings])
 
   // Latest-draft ref so long-lived effect handlers (e.g. the WhatsApp status push) can

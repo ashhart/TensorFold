@@ -87,3 +87,17 @@ test "affineSpecOf refuses short scales or biases" {
     try expectRefused(.{ .w = t2(&w4, .u32, 2, 8), .s = short, .b = s1, .n = 2 }, 64);
     try expectRefused(.{ .w = t2(&w4, .u32, 2, 8), .s = s1, .b = short, .n = 2 }, 64);
 }
+
+test "affineSpecOf refuses missing weight, zero rows, and overflowing shapes" {
+    const s1 = t2(sb[0..4], .bf16, 2, 1);
+    try expectRefused(.{ .w = null, .s = s1, .b = s1, .n = 2 }, 64);
+    try expectRefused(.{ .w = t2(&w4, .u32, 2, 8), .s = s1, .b = s1, .n = 0 }, 64);
+    try expectRefused(.{ .w = t2(&w4, .u32, 2, 8), .s = s1, .b = s1, .n = std.math.maxInt(usize) / 2 }, 64);
+
+    const ovf_s = st.Tensor{ .bytes = sb[0..4], .dtype = .bf16, .shape = .{ std.math.maxInt(usize), 2, 1, 0, 0, 0 }, .rank = 3 };
+    try expectRefused(.{ .w = t2(&w4, .u32, 2, 8), .s = ovf_s, .b = s1, .n = 2 }, 64);
+    try expectRefused(.{ .w = t2(&w4, .u32, 2, 8), .s = s1, .b = ovf_s, .n = 2 }, 64);
+
+    const bad_rank = st.Tensor{ .bytes = sb[0..4], .dtype = .bf16, .shape = .{ 2, 1, 0, 0, 0, 0 }, .rank = 7 };
+    try expectRefused(.{ .w = t2(&w4, .u32, 2, 8), .s = bad_rank, .b = s1, .n = 2 }, 64);
+}

@@ -5,11 +5,35 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import json
+import math
 import platform
 import shutil
 import struct
 import subprocess
 from dataclasses import dataclass
+
+_MAX_JSON_DEPTH = 128
+
+
+def _check_json_depth(text: str) -> None:
+    depth = 0
+    quoted = escaped = False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_JSON_DEPTH:
+                raise ValueError("JSON nesting exceeds the supported depth")
+        elif char in "]}":
+            depth -= 1
 
 
 @dataclass
@@ -208,7 +232,8 @@ class MacSMC(Source):
 
 def _number(text: str) -> float | None:
     try:
-        return float(str(text).strip().split()[0])
+        value = float(str(text).strip().split()[0])
+        return value if math.isfinite(value) else None
     except (ValueError, IndexError):
         return None
 
@@ -246,7 +271,7 @@ class NvidiaSmi(Source):
             return None
         if not rows:
             return None
-        watts = [w for w in (_number(r[0]) for r in rows) if w is not None]
+        watts = [_number(r[0]) for r in rows]
         temps = [t for t in (_number(r[1]) for r in rows) if t is not None]
         throttled, reasons = None, set()
         if self._fields[0] is not None:
@@ -254,7 +279,10 @@ class NvidiaSmi(Source):
             if masks:
                 reasons = {name for m in masks for bit, name in NVIDIA_SLOWDOWN.items() if m & bit}
                 throttled = bool(reasons)
-        return Reading(watts=sum(watts) if watts else None, gpu_c=max(temps) if temps else None,
+        total = sum(watts) if all(w is not None for w in watts) else None
+        if total is not None and not math.isfinite(total):
+            total = None
+        return Reading(watts=total, gpu_c=max(temps) if temps else None,
                        throttled=throttled, reasons=tuple(sorted(reasons)))
 
 
@@ -307,6 +335,7 @@ class AmdSmi(Source):
     def _metric(self, *flags: str) -> object:
         out = subprocess.run(["amd-smi", "metric", *flags, "--json"], capture_output=True, text=True, timeout=5,
                              check=False).stdout
+        _check_json_depth(out)
         return json.loads(out)
 
     def read(self) -> Reading | None:
@@ -324,8 +353,9 @@ class AmdSmi(Source):
                 self._throttle = False
             else:
                 throttled = status.lower() not in ("unthrottled", "false", "0", "no")
+        hot = _find(data, ("hotspot",))                     # amd-smi lists the cooler edge sensor first
         return Reading(watts=_find(data, ("socket_power", "current_socket_power", "average_socket_power")),
-                       gpu_c=_find(data, ("hotspot", "edge")), throttled=throttled,
+                       gpu_c=hot if hot is not None else _find(data, ("edge",)), throttled=throttled,
                        reasons=("amd-smi throttle status",) if throttled else ())
 
 

@@ -271,7 +271,7 @@ pub fn encodeIndexed(p: *const Pipelines, e: mtl.ComputeEncoder, experts: Expert
             e.setValue(a, 3);
             e.dispatchGroups(.{ .width = 1 }, .{ .width = 32 });
             e.barrier();
-            inline for (0..5) |bi| {
+            inline for (0..6) |bi| {
                 e.setPipeline(p.moe128_buckets[bi]);
                 bind(e, rot_in, 0);
                 bind(e, experts.descriptors, 1);
@@ -291,7 +291,7 @@ pub fn encodeIndexed(p: *const Pipelines, e: mtl.ComputeEncoder, experts: Expert
             e.setValue(a, 3);
             e.dispatchGroups(.{ .width = 1 }, .{ .width = 32 });
             e.barrier();
-            inline for (0..5) |bi| {
+            inline for (0..6) |bi| {
                 e.setPipeline(p.moe_buckets[bi]);
                 bind(e, rot_in, 0);
                 bind(e, experts.descriptors, 1);

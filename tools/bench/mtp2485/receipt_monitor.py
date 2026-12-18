@@ -1,5 +1,6 @@
 """GPU process discovery and memory sampling for the local receipt runners."""
 from __future__ import annotations
+import csv
 import json
 import subprocess
 import threading
@@ -19,8 +20,8 @@ def compute_apps() -> list[dict]:
     raw = nvidia('--query-compute-apps=pid,process_name,used_memory',
                  '--format=csv,noheader,nounits')
     apps = []
-    for line in raw.splitlines():
-        fields = [x.strip() for x in line.split(',')]
+    for row in csv.reader(raw.splitlines(), skipinitialspace=True):
+        fields = [x.strip() for x in row]
         if len(fields) < 3:
             continue
         try:

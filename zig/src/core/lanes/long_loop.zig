@@ -7,6 +7,113 @@ pub const gram = 32;
 pub const min_period = 9;
 /// The repeat that fires: a whole period, and at least this many tokens, each equal to the one a period before.
 pub const min_repeat = 1024;
+pub const loop_max_period: usize = 8;
+pub const loop_min_run: usize = 256;
+pub const loop_warm_in: usize = 64;
+/// Answer-phase loop thresholds: avoid normal code boilerplate while terminating runaway repetition cycles cleanly.
+pub const answer_short_min_run: usize = 512;
+pub const answer_warm_in: usize = 64;
+pub const answer_long_min_repeat: usize = 1024;
+
+/// Return the shortest exact cycle at the end of a combined token prefix with configurable run/warm-in thresholds.
+fn shortCycleWith(head: []const u32, tail: []const u32, n: usize, min_run: usize, warm_in: usize) ?u32 {
+    if (n < min_run + 1) return null;
+    for (1..loop_max_period + 1) |period| {
+        if (n < min_run + period) break;
+        if (n - min_run - period < warm_in) break;
+        var matches = true;
+        for (1..min_run + 1) |k| {
+            const right = n - k;
+            const left = right - period;
+            const right_token = if (right < head.len) head[right] else tail[right - head.len];
+            const left_token = if (left < head.len) head[left] else tail[left - head.len];
+            if (right_token != left_token) {
+                matches = false;
+                break;
+            }
+        }
+        if (matches) return @intCast(period);
+    }
+    return null;
+}
+
+/// Return the shortest exact cycle at the end of a combined token prefix (thinking phase).
+pub fn shortCycleAt(head: []const u32, tail: []const u32, n: usize) ?u32 {
+    return shortCycleWith(head, tail, n, loop_min_run, loop_warm_in);
+}
+
+/// Return the shortest exact cycle at the end of an answer-phase token prefix.
+pub fn answerShortCycleAt(head: []const u32, tail: []const u32, n: usize) ?u32 {
+    return shortCycleWith(head, tail, n, answer_short_min_run, answer_warm_in);
+}
+
+/// Return the first token index in a candidate batch that would fire the thinking or answer loop guard.
+pub fn loopCut(s: anytype, tokens: []const u32) ?usize {
+    if (!s.loop_guard) return null;
+    const emitted = s.emitted();
+    var think_open = s.think_open;
+    var answer_from = s.answer_from;
+    for (tokens, 0..) |token, i| {
+        const em_len = emitted.len + i + 1;
+        if (@as(i64, token) == s.think_end) {
+            think_open = false;
+            if (answer_from == null) answer_from = em_len;
+            continue;
+        }
+        if (think_open) {
+            if (s.think_end >= 0 and s.loop_period == null) {
+                if (shortCycleAt(emitted, tokens, em_len) != null or s.long_loop.cycleAt(emitted, tokens, em_len) != null) return i;
+            }
+        } else if (s.answer_loop_period == null and s.force.items.len == 0) {
+            const ans_start: usize = answer_from orelse 0;
+            if (em_len > ans_start) {
+                const ans_n = em_len - ans_start;
+                const ans_head = if (emitted.len >= ans_start) emitted[ans_start..] else &.{};
+                const tail_off = if (ans_start > emitted.len) ans_start - emitted.len else 0;
+                const ans_tail = tokens[tail_off..];
+                const long_hit = if (ans_start <= emitted.len) s.answer_long_loop.cycleAtMin(ans_head, ans_tail, ans_n, answer_long_min_repeat) else null;
+                if (answerShortCycleAt(ans_head, ans_tail, ans_n) != null or long_hit != null) return i;
+            }
+        }
+    }
+    return null;
+}
+
+/// Reserve force and loop indices for `tokens` before publishing, preserving commit atomicity.
+pub fn reserveBatch(s: anytype, gpa: Allocator, tokens: []const u32) !void {
+    if (!s.loop_guard) return;
+    var sim_think = s.think_open;
+    var sim_ans_from = s.answer_from;
+    var max_think_len: usize = 0;
+    var max_ans_len: usize = 0;
+    for (tokens, 0..) |t, i| {
+        const em_len = s.emitted().len + i + 1;
+        if (@as(i64, t) == s.think_end) {
+            sim_think = false;
+            if (sim_ans_from == null) sim_ans_from = em_len;
+            continue;
+        }
+        if (sim_think) {
+            if (s.think_end >= 0 and s.loop_period == null) max_think_len = em_len;
+        } else if (s.answer_loop_period == null and s.force.items.len == 0) {
+            const ans_start = sim_ans_from orelse 0;
+            if (em_len > ans_start) max_ans_len = @max(max_ans_len, em_len - ans_start);
+        }
+    }
+    if (s.think_open) try s.force.ensureTotalCapacity(gpa, s.think_close.len);
+    if (max_think_len > 0) try s.long_loop.reserve(gpa, max_think_len);
+    if (max_ans_len > 0) try s.answer_long_loop.reserve(gpa, max_ans_len);
+}
+
+/// Return the detected period at the end of committed thinking tokens, or null.
+pub fn detectLoop(emitted: []const u32) ?u32 {
+    return shortCycleAt(emitted, &.{}, emitted.len);
+}
+
+/// Return the detected period at the end of committed answer-phase tokens, or null.
+pub fn detectAnswerLoop(answer_emitted: []const u32) ?u32 {
+    return answerShortCycleAt(answer_emitted, &.{}, answer_emitted.len);
+}
 
 /// Each indexed run's end (an emitted() position) chained to the previous end with the same hash.
 pub const Index = struct {
@@ -17,6 +124,12 @@ pub const Index = struct {
     pub fn deinit(x: *Index, gpa: Allocator) void {
         x.last.deinit(gpa);
         x.prev.deinit(gpa);
+    }
+
+    pub fn reset(x: *Index) void {
+        x.last.clearRetainingCapacity();
+        x.prev.clearRetainingCapacity();
+        x.upto = 0;
     }
 
     /// Reserve every possible new run before publishing tokens or changing the index's logical state.
@@ -47,12 +160,17 @@ pub const Index = struct {
 
     /// The period back to the run's latest end `min_period`+ back, if max(period, min_repeat) tokens repeat it.
     pub fn cycleAt(x: *const Index, head: []const u32, tail: []const u32, n: usize) ?u32 {
+        return x.cycleAtMin(head, tail, n, min_repeat);
+    }
+
+    /// Same as cycleAt with an explicit minimum repeated-token threshold `min_rep`.
+    pub fn cycleAtMin(x: *const Index, head: []const u32, tail: []const u32, n: usize, min_rep: usize) ?u32 {
         if (n < gram + min_period) return null;
         var q: u32 = x.last.get(hash(head, tail, n)) orelse return null;
         while (q > 0 and q + min_period > n) q = x.prev.items[q - 1];
         if (q == 0) return null;
         const p = n - q;
-        const need = @max(p, min_repeat);
+        const need = @max(p, min_rep);
         if (n < need + p) return null;
         for (1..need + 1) |k| if (at(head, tail, n - k) != at(head, tail, n - k - p)) return null;
         return @intCast(p);

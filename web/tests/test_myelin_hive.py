@@ -92,6 +92,8 @@ def test_canonical_encoding_is_the_workers() -> None:
     # hive-server/worker.js encodes this exact string: a change here must change both (signatures cross them)
     assert canonical({"b": [1, 2.5, True, None], "a": "é"}) == (
         "{s61:sc3a9,s62:[d3ff0000000000000,d4004000000000000,t,n]}")
+    assert canonical({"__proto__": 1, "a": 2}) == (
+        "{s5f5f70726f746f5f5f:d3ff0000000000000,s61:d4000000000000000}")
     assert canonical(48) == canonical(48.0)        # a JSON number is a double to the Worker
     for bad in (float("nan"), float("inf"), {1: "x"}, b"raw"):
         try:
@@ -119,6 +121,9 @@ def test_signature_covers_id_shape_dispatch_source_and_key() -> None:
     swapped["payload"]["source"] = src
     swapped["payload"]["code_sha256"] = hashlib.sha256(src.encode()).hexdigest()
     assert verify_pckg(swapped, trusted, FakeCrypto)[1] == "Ed25519 signature does not verify"
+    proto_added = _signed()
+    proto_added["__proto__"] = {"x": 1}
+    assert verify_pckg(proto_added, trusted, FakeCrypto)[1] == "Ed25519 signature does not verify"
 
 
 def test_unsigned_unpinned_and_unexact_genomes_are_refused() -> None:
@@ -447,7 +452,8 @@ def test_a_signed_genome_that_names_no_chip_or_backend_is_refused_and_matches_no
         g["hardware"] = hw
         g = _resigned(g)                                                    # a pinned publisher signed it as it is
         ok, why = verify_pckg(g, trusted, FakeCrypto)
-        assert not ok and "chip_norm" in why and "backend" in why, (hw, why)
+        expected = ("chip_norm" in why and "backend" in why) or (isinstance(hw, str) and "must be objects" in why)
+        assert not ok and expected, (hw, why)
         assert target_matches_live(g, live) is None, hw                      # before: any Metal chip matched
         assert target_matches_live(g, {**live, "chip": "Apple M5 Max"}) is None, hw
     g = _genome()

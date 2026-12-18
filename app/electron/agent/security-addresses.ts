@@ -33,6 +33,7 @@ export function isPrivateHost(hostname: string): boolean {
   const cgnat = /^100\.(\d+)\./.exec(host)
   if (!!cgnat && Number(cgnat[1]) >= 64 && Number(cgnat[1]) <= 127) return true
   // IPv6 unique-local and link-local literals are private too.
+  if (isIP(host) !== 6) return false
   if (host.startsWith('fc') || host.startsWith('fd')) return true
   return host.startsWith('fe8') || host.startsWith('fe9') || host.startsWith('fea') || host.startsWith('feb')
 }
@@ -140,9 +141,9 @@ export function isLinkLocalOrMetadataHost(hostname: string): boolean {
     const [a, b] = v4.split('.').map(Number)
     return a === 0 || (a === 169 && b === 254)
   }
-  return host === '::' ||
+  return isIP(host) === 6 && (host === '::' ||
     host.startsWith('fe8') ||
     host.startsWith('fe9') ||
     host.startsWith('fea') ||
-    host.startsWith('feb')
+    host.startsWith('feb'))
 }

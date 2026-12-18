@@ -180,3 +180,40 @@ fn seenFrom(e: *Eng, from: usize, needle: []const u8) bool {
     for (e.prompts.items[from..]) |p| if (std.mem.indexOf(u8, p, needle) != null) return true;
     return false;
 }
+
+test "--compact-at: a reply limit near the i64 maximum compacts like any limit past the window, without overflowing" {
+    const huge = std.math.maxInt(i64);
+    try std.testing.expect(compact.over(10, huge, 32768, .auto));
+    try std.testing.expect(compact.over(1 << 20, huge, 32768, .{ .fraction = 0.5 }));
+    for ([_]i64{ 8192, 32768, 200000 }) |window| for ([_]usize{ 1, 100, 7000 }) |prompt| {
+        try std.testing.expectEqual(compact.over(prompt, 1 << 40, window, .auto), compact.over(prompt, huge, window, .auto));
+    };
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings(try outcome(a, true, 32, 1 << 40), try outcome(a, true, 32, huge));
+    try std.testing.expectEqualStrings(try outcome(a, false, 1 << 40, null), try outcome(a, false, huge, null));
+}
+
+/// A short chat's reply or refusal, its compaction and engine submissions, under a clamp and a default limit.
+fn outcome(a: Allocator, clamp: bool, default_max: i64, max: ?i64) ![]const u8 {
+    var eng: Eng = .{ .window = 8192 };
+    var text: Text = .{};
+    defer freePrompts(&eng);
+    const srv = try server_mod.Server.init(gpa, io, eng.engine(), text.text(), .{
+        .served_name = "m",
+        .model_ids = &.{"m"},
+        .enable_thinking = false,
+        .use_drafts = true,
+        .default_max_tokens = default_max,
+        .clamp_max_tokens = clamp,
+        .compact_at = .auto,
+    }, null);
+    defer srv.deinit();
+    var cx: errors.Cx = .{ .a = a };
+    const msgs = try a.dupe(Value, &.{try userMsg(a, "hello")});
+    const input: chat.Input = .{ .messages = .{ .array = msgs }, .fields = .{ .object = try json.newObject(a) }, .max_tokens = max, .temperature = 0 };
+    const reply = chat.run(srv, &cx, input, null, Stay{}) catch |e| return std.fmt.allocPrint(a, "{s} {s} {d}", .{ @errorName(e), cx.message, eng.prompts.items.len });
+    const compacted = @intFromBool(reply.runtime.get("compaction") != null);
+    return std.fmt.allocPrint(a, "{s} {d} {d}", .{ reply.content, compacted, eng.prompts.items.len });
+}

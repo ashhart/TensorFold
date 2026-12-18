@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const costs_mod = @import("costs.zig");
 const depth = @import("depth.zig");
 const joint = @import("joint.zig");
+const hybrid_spark = @import("hybrid_spark.zig");
 const measure_mod = @import("calib_measure.zig");
 const Costs = costs_mod.Costs;
 
@@ -214,8 +215,11 @@ pub fn depthSettings(get: *const fn ([*:0]const u8) ?[]const u8) !depth.Settings
     var s: depth.Settings = .{};
     s.code_accept = try @import("sys").environment.value(bool, "TF_DSV41_CODE_ACCEPT", get("TF_DSV41_CODE_ACCEPT"), s.code_accept);
     if (s.code_accept) s.context_bucket = try @import("sys").environment.value(u64, "TF_DSV41_GRAPH_BUCKET", get("TF_DSV41_GRAPH_BUCKET"), s.context_bucket);
+    s.hybrid = try hybrid_spark.Settings.parse(get);
     s.mode = @fromBackingInt(@intCast(try @import("sys").environment.value(u8, "TF_DSV41_DEPTH", get("TF_DSV41_DEPTH"), 0)));
-    s.cap = try @import("sys").environment.value(usize, "TF_DSV41_DRAFT_DEPTH", get("TF_DSV41_DRAFT_DEPTH"), if (s.mode == .cost) 5 else 3);
+    const default_cap: usize = if (s.mode == .cost) (if (s.hybrid.enabled) s.hybrid.max_rows - 1 else 5) else 3;
+    s.cap = try @import("sys").environment.value(usize, "TF_DSV41_DRAFT_DEPTH", get("TF_DSV41_DRAFT_DEPTH"), default_cap);
+    if (s.cap >= s.hybrid.max_rows) return if (s.hybrid.enabled) error.DraftDepthExceedsRows else error.InvalidEnvironment;
     s.skip = try @import("sys").environment.value(bool, "TF_DSV41_DRAFT_SKIP", get("TF_DSV41_DRAFT_SKIP"), s.skip);
     s.joint = try @import("sys").environment.value(u2, "TF_DSV41_DEPTH_JOINT", get("TF_DSV41_DEPTH_JOINT"), s.joint);
     s.fair = try @import("sys").environment.value(f64, "TF_DSV41_DEPTH_FAIR", get("TF_DSV41_DEPTH_FAIR"), joint.fair);
@@ -224,6 +228,15 @@ pub fn depthSettings(get: *const fn ([*:0]const u8) ?[]const u8) !depth.Settings
         s.max_rows = @max(1, @min(v, costs_mod.max_rows));
     s.plain_streams = try @import("sys").environment.value(usize, "TF_DSV41_DRAFT_PLAIN_STREAMS", get("TF_DSV41_DRAFT_PLAIN_STREAMS"), s.plain_streams);
     s.sampled_cal = try @import("sys").environment.value(bool, "TF_DSV41_SAMPLED_CAL", get("TF_DSV41_SAMPLED_CAL"), s.sampled_cal);
+    s.forespark = try @import("sys").environment.value(bool, "TF_DSV41_FORESPARK", get("TF_DSV41_FORESPARK"), s.forespark);
+    return s;
+}
+
+/// Parse once and validate against the loaded row runner and selected graph settings before lane allocation.
+pub fn bootDepthSettings(get: *const fn ([*:0]const u8) ?[]const u8, forward_rows: usize, graph_rows: usize, graphs_on: bool, siblings: usize) !depth.Settings {
+    const s = try depthSettings(get);
+    try s.hybrid.validateBoot(graph_rows, graphs_on, siblings);
+    if (s.hybrid.enabled and s.hybrid.max_rows > forward_rows) return error.HybridForwardRowsTooSmall;
     return s;
 }
 

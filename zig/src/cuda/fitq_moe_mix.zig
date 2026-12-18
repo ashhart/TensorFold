@@ -266,6 +266,13 @@ fn verifyMix10(e: *const moe.Experts, s: Stream, down_: bool, p: moe.PlanArgs, s
     try launch.launch(e.mix10v_fns[j], .{ .grid = .{ .x = ctas, .y = 1, .z = 1 }, .block = .{ .x = moe.gx_threads }, .shared = moe.gx_shared }, s, &a);
 }
 
+/// Size `PlanArgs.nitems` for `runTok16` (self-plan builds tile-16 segments directly; table mode reads caller plan).
+pub fn tok16TabPlan(p: moe.PlanArgs, nseg_t16: u32, self_plan: bool) moe.PlanArgs {
+    var out = p;
+    if (self_plan) out.nitems = @intCast(nseg_t16);
+    return out;
+}
+
 /// Unified TOK=16 direct-from-sW MoE path for uniform and mixed layers (M=2..320).
 pub fn runTok16(e: *const moe.Experts, k: *const Kernels, s: Stream, l: moe.Layer, m_opt: ?moe.Mix, w: *const moe.Work, c: moe.Call, p: moe.PlanArgs, gu: moe.Side, dn: moe.Side, xin: host.Rows, xdn: host.Rows, self_plan: bool) !void {
     if (c.y % 16 != 0 or c.ldy % 4 != 0 or c.ldy < l.dims or c.plan.members == 0) return error.FitqShape;
@@ -277,7 +284,7 @@ pub fn runTok16(e: *const moe.Experts, k: *const Kernels, s: Stream, l: moe.Laye
     const dn_sc: i32 = if (m_opt) |m| (if (m.ndn == 1) @backingInt(m.dn[0]) else -1) else @backingInt(l.dn.code);
 
     var atab: launch.Args = .{};
-    atab.add(p);
+    atab.add(tok16TabPlan(p, nseg_t16, self_plan));
     atab.add(gu);
     atab.add(dn);
     atab.add(mx_gu);

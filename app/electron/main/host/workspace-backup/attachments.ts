@@ -29,7 +29,9 @@ export function captureManagedAttachments(threads: Thread[], existing: ManagedAt
         const current = descriptors.get(id)
         const original = imageBytes(value.dataUrl)
         const parsed = value.text ? Buffer.from(value.text, 'utf8') : null
-        descriptors.set(id, { id, name: (value.name || 'Attachment.bin').replace(/[\\/:\u0000-\u001f\u007f]/gu, '_').slice(0, 240), mediaType: value.mime || 'application/octet-stream',
+        // Keep the stored data URL type: a large picked image is re-encoded as JPEG under its file mime.
+        const storedType = original ? /^data:([^;]+)/u.exec(value.dataUrl as string)?.[1] : current?.originalBlobId ? current.mediaType : undefined
+        descriptors.set(id, { id, name: (value.name || 'Attachment.bin').replace(/[\\/:\u0000-\u001f\u007f]/gu, '_').slice(0, 240), mediaType: storedType || value.mime || 'application/octet-stream',
           originalBlobId: original ? retain(original) : current?.originalBlobId ?? null,
           parsedBlobId: parsed ? retain(parsed) : current?.parsedBlobId ?? null })
         if (value.dataUrl && original) images.set(value.dataUrl, id)

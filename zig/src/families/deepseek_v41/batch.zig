@@ -23,6 +23,7 @@ const sessions_gpu = @import("sessions_gpu.zig");
 const batch_engram = @import("batch_engram.zig");
 const batch_graph = @import("batch_graph.zig");
 const batch_target = @import("batch_target.zig");
+const batch_tree = @import("batch_tree.zig");
 const batch_prof = @import("batch_prof.zig");
 
 pub const Error = error{ BadWindow, NotAChain, RowsCap, BadPlan, TreeWindow, Sampling, Slots };
@@ -84,6 +85,7 @@ pub const Batch = struct {
     prof: ?*WinProf = null, // TF_DSV41_WIN_PROF=1: host ns per runRows step, logged at deinit; null: no clock reads
     /// the session store (model.zig): each slot's kept rows are its committed ids
     sess: ?*sessions_gpu.Sessions = null,
+    tree: batch_tree.State = .{},
 
     /// After Runner.bind and SlotSet.bindBases (the stacked roles have addresses): the table, the Engram stages.
     pub fn init(gpa: std.mem.Allocator, f: *fwd.Forward, ss: *slots_mod.SlotSet, cap: u32) !*Batch {
@@ -153,6 +155,9 @@ pub const Batch = struct {
         for (b.stages.items) |*st| try st.drain();
     }
     pub fn deinit(b: *Batch) void {
+        if (b.tree.stats.parallel > 0 or b.tree.stats.fallbacks > 0) {
+            std.log.scoped(.dsv41).info("row tree: {d} parallel ({d} main wins, {d} sibling wins), {d} fallbacks", .{ b.tree.stats.parallel, b.tree.stats.main_wins, b.tree.stats.sib_wins, b.tree.stats.fallbacks });
+        }
         if (b.prof) |p| {
             p.log(b.f.comm.rank());
             b.gpa.destroy(p);
@@ -188,7 +193,8 @@ pub const Batch = struct {
     }
 
     /// The slot's rows of the last window's taps (draft/iface.zig Taps); a stashed window's from the taps stash.
-    pub fn tapsOf(b: *const Batch, slot: u32) ?struct { address: u64, rows: u32 } {
+    pub fn tapsOf(b: *const Batch, slot: u32) ?struct { address: u64, rows: u32, map: ?[]const u32 = null } {
+        if (batch_tree.tapsOf(b, slot)) |tp| return .{ .address = tp.address, .rows = tp.rows, .map = tp.map };
         const p = b.pend[slot] orelse return null;
         const row = tapsBytes(b.f);
         if (p.stashed) {
@@ -203,6 +209,7 @@ pub const Batch = struct {
 
     /// Every pending window kept whole before a one-slot operation or a new round; the leader sends op_rows_keep.
     pub fn settle(b: *Batch) !void {
+        try batch_tree.cleanupPendingShadows(b);
         for (b.pend, 0..) |p, s| if (p) |x| try b.keep(@intCast(s), x.n - 1);
     }
 
@@ -371,12 +378,13 @@ pub const Batch = struct {
     /// The slot's pending window dropped on every rank with no row committed (op_rows_drop): it stays put.
     pub fn drop(b: *Batch, slot: u32) !void {
         if (slot >= b.ss.n) return error.Slots;
+        try batch_tree.cleanupSlotShadows(b, slot);
         if (b.pend[slot] == null) return;
         if (b.ss.leads()) try b.f.link.?.send(&.{ slots_mod.op_rows_drop, slot });
         try b.dropPending(slot);
     }
 
-    fn dropPending(b: *Batch, slot: u32) !void {
+    pub fn dropPending(b: *Batch, slot: u32) !void {
         if (slot >= b.ss.n) return error.Slots;
         const tx = b.ss.transaction(slot);
         if (tx.state.pending != null) try tx.rollback();
@@ -384,9 +392,15 @@ pub const Batch = struct {
         b.ss.state(slot).pending = null;
     }
 
-    fn stashOf(b: *Batch, L: u32) ?*Stash {
+    fn stashOf(b: *const Batch, L: u32) ?*const Stash {
         for (b.stash.items) |*x| if (x.layer == L) return x;
         return null;
+    }
+
+    pub fn stashAddr(b: *const Batch, L: u32, slot: u32) ?u64 {
+        const x = b.stashOf(L) orelse return null;
+        const w = 2 * @as(usize, b.f.cfg.head_dim);
+        return x.buf.ptr + 2 * w * rowtab.seg_max * slot;
     }
 
     /// The pending windows' ratio-2 projection rows copied aside on every rank, before a later forward overwrites them.
@@ -411,6 +425,8 @@ pub const Batch = struct {
     /// A slot leaves (every rank, the leader's order): its pending window dropped, then Forward.release on it.
     pub fn release(b: *Batch, slot: u32) !void {
         if (slot >= b.ss.n) return error.Slots;
+        try batch_tree.cleanupSlotShadows(b, slot);
+        b.tree.clearSlot(slot);
         if (b.ss.leads()) try b.f.link.?.send(&.{ slots_mod.op_rows_drop, slot });
         try b.dropPending(slot);
         try b.ss.activate(slot);
@@ -420,6 +436,8 @@ pub const Batch = struct {
     /// A slot leaves as a session turn: pending window kept, slot activated, entry saved, slot emptied (every rank).
     pub fn saveTurn(b: *Batch, slot: u32, ss: *sessions_gpu.Sessions) !void {
         if (slot >= b.ss.n) return error.Slots;
+        try batch_tree.cleanupSlotShadows(b, slot);
+        b.tree.clearSlot(slot);
         if (b.pend[slot]) |p| try b.keep(slot, p.n - 1);
         try b.ss.activate(slot);
         _ = try ss.save();
@@ -452,6 +470,9 @@ pub const Batch = struct {
             slots_mod.op_select => try b.ss.activate(@intCast(msg[1])),
             slots_mod.op_rows_keep => try b.keep(@intCast(msg[1]), @intCast(msg[2])),
             slots_mod.op_rows_drop => try b.dropPending(@intCast(msg[1])),
+            slots_mod.op_rows_fork => try batch_tree.forkShadowLocal(b, @intCast(msg[1]), @intCast(msg[2]), @intCast(msg[3])),
+            slots_mod.op_rows_take => try batch_tree.takeShadowLocal(b, @intCast(msg[1]), @intCast(msg[2]), @intCast(msg[3]), @intCast(msg[4])),
+            slots_mod.op_rows_unfork => try batch_tree.unforkShadowLocal(b, @intCast(msg[1])),
             op_engram_warm => {
                 var asks: [max_warm]iface.Warm = undefined;
                 var ids: [max_warm * max_warm_ids]u32 = undefined;
@@ -506,7 +527,7 @@ pub fn rowOptions(f: *const fwd.Forward) block.Options {
     return o;
 }
 
-fn tapsBytes(f: *const fwd.Forward) usize {
+pub fn tapsBytes(f: *const fwd.Forward) usize {
     return 2 * f.cfg.dspark_targets.items().len * @as(usize, f.cfg.hidden);
 }
 
@@ -516,7 +537,7 @@ fn engramCols(f: *const fwd.Forward, h: *const eh.Host) usize {
 }
 
 /// Engram's tail after committing `ids`: (tail + ids)[-keep_n:].
-fn tailAfter(st: *fwd.Slot, keep_n: usize, ids: []const u32) void {
+pub fn tailAfter(st: *fwd.Slot, keep_n: usize, ids: []const u32) void {
     st.tail_len = eh.tailAfter(&st.tail, st.tail_len, keep_n, ids);
 }
 

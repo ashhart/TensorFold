@@ -31,6 +31,27 @@ const LOADER: Record<string, 'ts' | 'tsx' | 'js' | 'jsx' | 'json'> = {
 // path, and a megabyte-plus source file is not the case this gate is protecting.
 const MAX_GATED_BYTES = 1_000_000
 
+// TypeScript, VS Code and dev container configs are JSON with comments and trailing commas (JSONC).
+const JSONC_PATH = /(?:^|[\\/])(?:[tj]sconfig(?:\.[^\\/]*)?\.json|\.?devcontainer\.json|\.vscode[\\/][^\\/]+\.json)$/i
+
+// Remove comments and value-following trailing commas, leaving JSON.parse to validate the remaining syntax.
+function jsoncToJson(text: string): string {
+  const tokens = text.match(/"(?:[^"\\]|\\(?:[\s\S]|$))*(?:"|$)|\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|[{}\[\],:]|[^\s{}\[\],:"/]+|\s+|./g) ?? []
+  const output: string[] = []
+  let followsValue = false
+  let trailingComma = -1
+  for (const token of tokens) {
+    if (token.startsWith('//') || token.startsWith('/*')) { output.push(' '); continue }
+    if (/^\s+$/.test(token)) { output.push(token); continue }
+    if ((token === '}' || token === ']') && trailingComma >= 0) output[trailingComma] = ''
+    trailingComma = token === ',' && followsValue ? output.length : -1
+    followsValue = token[0] === '"' || token === '}' || token === ']'
+      || /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)$/.test(token)
+    output.push(token)
+  }
+  return output.join('')
+}
+
 /** True when a path has an extension the syntax gate knows how to parse. */
 export function isGatedCodePath(path: string): boolean {
   return extname(String(path || '').toLowerCase()) in LOADER
@@ -51,7 +72,9 @@ export async function checkEditedSyntax(path: string, content: string): Promise<
   if (text.length > MAX_GATED_BYTES) return { checked: false, ok: true }
 
   if (loader === 'json') {
-    try { JSON.parse(text); return { checked: true, ok: true } }
+    // JSON.parse rejects a leading byte order mark that some editors save; Node's own JSON loader skips it.
+    const json = text.replace(/^\uFEFF/, '')
+    try { JSON.parse(JSONC_PATH.test(String(path || '')) ? jsoncToJson(json) : json); return { checked: true, ok: true } }
     catch (e: any) { return { checked: true, ok: false, error: `JSON parse error: ${e?.message ?? e}` } }
   }
 

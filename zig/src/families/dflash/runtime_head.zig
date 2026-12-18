@@ -2,8 +2,9 @@
 const std = @import("std");
 const mtl = @import("metal");
 const projection = @import("core").dflash_projection;
-pub const spans = [_][2]u32{ .{ 0, 98304 }, .{ 248032, 248320 } };
-pub const width = 98592;
+pub const policy = @import("pruned_vocab.zig");
+pub const spans = policy.stock;
+pub const width = policy.stock_width;
 const options = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
 pub const Head = struct {
     allocator: std.mem.Allocator,
@@ -11,50 +12,59 @@ pub const Head = struct {
     ids: ?mtl.Buffer = null,
     owned: std.ArrayList(mtl.Buffer) = .empty,
     pub fn init(a: std.mem.Allocator, device: mtl.Device, source: projection.Linear) !Head {
+        return initWithCap(a, device, source, 0);
+    }
+    pub fn initWithCap(a: std.mem.Allocator, device: mtl.Device, source: projection.Linear, cap: u32) !Head {
         var head = Head{ .allocator = a, .linear = source };
         errdefer head.deinit();
-        if (source.n != 248320) return head;
+        const can_pack = source.exl3 == null and source.sn == null and source.tile == 32 and source.group != 0 and source.k % source.group == 0 and source.runs.len == 0;
+        var requested = if (can_pack) cap else 0;
+        if (comptime projection.Exlr8Weight != void) if (source.exlr8) |stored| {
+            if (stored == .bf16) requested = cap;
+        };
+        const plan = policy.select(source.n, requested) orelse return head;
+        const selected_width = plan.width;
         if (comptime projection.Exlr8Weight != void) if (source.exlr8) |stored| {
             if (stored != .bf16) return error.BadDraftHead;
             const matrix = stored.bf16;
             const row = @as(usize, matrix.k) * 2;
-            const words = try head.allocate(device, width * row);
+            const words = try head.allocate(device, selected_width * row);
             var destination: usize = 0;
-            for (spans) |span| {
+            for (plan.spans) |span| {
                 const bytes = @as(usize, span[1] - span[0]) * row;
                 const first = matrix.off + @as(usize, span[0]) * row;
                 @memcpy(words.contents()[destination * row ..][0..bytes], matrix.buf.contents()[first..][0..bytes]);
                 destination += span[1] - span[0];
             }
-            head.linear.n = width;
+            head.linear.n = selected_width;
             head.linear.words = .{ .buffer = words };
             head.linear.pairs = .{ .buffer = words };
-            head.linear.exlr8 = .{ .bf16 = .{ .buf = words, .n = width, .k = matrix.k } };
-            try head.makeIds(device);
+            head.linear.exlr8 = .{ .bf16 = .{ .buf = words, .n = selected_width, .k = matrix.k } };
+            try head.makeIds(device, plan);
             return head;
         };
         if (source.exl3 != null or source.sn != null) return head;
-        if (source.tile != 32 or source.k % source.group != 0 or source.runs.len > 0) return error.BadDraftHead;
+        if (source.tile != 32 or source.group == 0 or source.k % source.group != 0 or source.runs.len > 0) return error.BadDraftHead;
         const k: usize = source.k;
         const row = k * source.bits / 8; // whole 32-row tiles in the lane layout, rows in the raw one
         const input_words = if (source.raw) |raw| raw.w else source.words.buffer;
         const input_offset = if (source.raw) |raw| raw.w_off else source.words.offset;
         const groups = k / source.group;
-        const words = try head.allocate(device, width * row);
+        const words = try head.allocate(device, selected_width * row);
         var destination: usize = 0;
-        for (spans) |span| {
+        for (plan.spans) |span| {
             const rows = span[1] - span[0];
             const first = input_offset + @as(usize, span[0]) * row;
             @memcpy(words.contents()[destination * row ..][0 .. @as(usize, rows) * row], input_words.contents()[first..][0 .. @as(usize, rows) * row]);
             destination += rows;
         }
-        head.linear.n = width;
+        head.linear.n = selected_width;
         head.linear.words = .{ .buffer = words };
         if (source.raw) |raw| {
-            const scales = try head.allocate(device, width * groups * 2);
-            const biases = try head.allocate(device, width * groups * 2);
+            const scales = try head.allocate(device, selected_width * groups * 2);
+            const biases = try head.allocate(device, selected_width * groups * 2);
             destination = 0;
-            for (spans) |span| {
+            for (plan.spans) |span| {
                 const bytes = @as(usize, span[1] - span[0]) * groups * 2;
                 const first = @as(usize, span[0]) * groups * 2;
                 @memcpy(scales.contents()[destination * groups * 2 ..][0..bytes], raw.scales.contents()[raw.s_off + first ..][0..bytes]);
@@ -68,31 +78,32 @@ pub const Head = struct {
             selected.w_off = 0;
             selected.s_off = 0;
             selected.b_off = 0;
-            selected.n = width;
+            selected.n = selected_width;
             try selected.validate();
             head.linear.raw = selected;
             head.linear.pairs = .{ .buffer = scales };
         } else {
-            const pairs = try head.allocate(device, width * groups * 4);
+            const pairs = try head.allocate(device, selected_width * groups * 4);
             for (0..groups) |g| {
                 destination = 0;
-                for (spans) |span| {
+                for (plan.spans) |span| {
                     const bytes = @as(usize, span[1] - span[0]) * 4;
                     const first = source.pairs.offset + (g * source.n + span[0]) * 4;
-                    @memcpy(pairs.contents()[(g * width + destination) * 4 ..][0..bytes], source.pairs.buffer.contents()[first..][0..bytes]);
+                    @memcpy(pairs.contents()[(g * selected_width + destination) * 4 ..][0..bytes], source.pairs.buffer.contents()[first..][0..bytes]);
                     destination += span[1] - span[0];
                 }
             }
             head.linear.pairs = .{ .buffer = pairs };
         }
-        try head.makeIds(device);
+        try head.makeIds(device, plan);
         return head;
     }
-    fn makeIds(head: *Head, device: mtl.Device) !void {
-        head.ids = try head.allocate(device, width * 4);
-        const ids = head.ids.?.slice(u32, width);
+    fn makeIds(head: *Head, device: mtl.Device, plan: policy.Plan) !void {
+        const selected_width = plan.width;
+        head.ids = try head.allocate(device, selected_width * 4);
+        const ids = head.ids.?.slice(u32, selected_width);
         var destination: usize = 0;
-        for (spans) |span| for (span[0]..span[1]) |id| {
+        for (plan.spans) |span| for (span[0]..span[1]) |id| {
             ids[destination] = @intCast(id);
             destination += 1;
         };

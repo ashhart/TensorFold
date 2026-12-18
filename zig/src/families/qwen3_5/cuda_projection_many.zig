@@ -67,6 +67,7 @@ fn report(path: explain.Projection, ls: []const Proj, rows: usize, prompt: bool)
         .x8 => .exlr8,
         .tfq3 => .tfq3,
         .tfq5 => .tfq5,
+        .fq => .fitq,
         .bf => .bf16,
         .a4 => .affine4,
         .an => .affine_n,

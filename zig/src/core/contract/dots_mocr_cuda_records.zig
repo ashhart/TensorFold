@@ -11,6 +11,20 @@ pub const cuda = [_]R{
     .{ .launch = .{ .name = "lfm2 tf_lfm2_silu_mul", .image = "lfm2", .symbol = "tf_lfm2_silu_mul", .threads = 256 }, .usage = .{ .{ .regs = 19, .static = 0, .bound = 256 }, .{ .regs = 22, .static = 0, .bound = 256 }, .{ .regs = 22, .static = 0, .bound = 256 }, .{ .regs = 20, .static = 0, .bound = 256 }, .{ .regs = 20, .static = 0, .bound = 256 } } },
 };
 
+pub const pending = [_]R{
+    .{
+        .launch = .{
+            .name = "nanbeige43 tf_dense_qkv_rope_128",
+            .image = "dots_mocr",
+            .symbol = "tf_dense_qkv_rope_128",
+            .threads = 64,
+            .min_sm = 121,
+            .max_sm = 121,
+        },
+        .usage = registry.none,
+    },
+};
+
 test "dots.mocr records: every launch fits every SM by its measured record" {
     for (cuda) |r| try std.testing.expectEqual(@as(usize, 0), try registry.checkCuda(std.testing.allocator, &.{r}, true));
 }

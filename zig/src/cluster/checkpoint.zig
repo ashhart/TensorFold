@@ -102,12 +102,10 @@ pub fn parseHeaderInFile(a: Allocator, file: u32, bytes: []const u8, file_len: u
 /// The index's weight_map: tensor name to file name.
 pub fn parseIndex(a: Allocator, text: []const u8) !std.StringArrayHashMapUnmanaged([]const u8) {
     const root = std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}) catch return error.BadIndex;
-    if (root != .object) return error.BadIndex;
-    const map = root.object.get("weight_map") orelse return error.BadIndex;
-    if (map != .object) return error.BadIndex;
+    const map = try safetensors.index.weightMap(root);
     var out: std.StringArrayHashMapUnmanaged([]const u8) = .empty;
-    var it = map.object.iterator();
-    while (it.next()) |kv| try out.put(a, kv.key_ptr.*, str(kv.value_ptr.*) orelse return error.BadIndex);
+    var it = map.iterator();
+    while (it.next()) |kv| try out.put(a, kv.key_ptr.*, kv.value_ptr.*.string);
     return out;
 }
 
@@ -116,7 +114,7 @@ pub fn load(io: std.Io, a: Allocator, dir: []const u8) !Checkpoint {
     const cwd = std.Io.Dir.cwd();
     var names: std.ArrayList([]const u8) = .empty;
     const index_path = try std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" });
-    if (cwd.readFileAlloc(io, index_path, a, .limited(1 << 30))) |text| {
+    if (cwd.readFileAlloc(io, index_path, a, .limited(safetensors.index.max_bytes))) |text| {
         const map = try parseIndex(a, text);
         for (map.values()) |f| {
             for (names.items) |seen| {
@@ -149,11 +147,6 @@ pub fn load(io: std.Io, a: Allocator, dir: []const u8) !Checkpoint {
 
 fn lessStr(_: void, x: []const u8, y: []const u8) bool {
     return std.mem.order(u8, x, y) == .lt;
-}
-
-fn str(v: ?std.json.Value) ?[]const u8 {
-    const x = v orelse return null;
-    return if (x == .string) x.string else null;
 }
 
 /// Build a safetensors file image in memory (tests and the loader's fixtures); tensors are laid out in the order given.
@@ -293,4 +286,26 @@ test "an index maps tensors to files" {
     const map = try parseIndex(arena.allocator(), "{\"metadata\":{\"total_size\":3},\"weight_map\":{\"a.weight\":\"model-00001-of-00002.safetensors\",\"b\":\"model-00002-of-00002.safetensors\"}}");
     try std.testing.expectEqualStrings("model-00002-of-00002.safetensors", map.get("b").?);
     try std.testing.expectError(error.BadIndex, parseIndex(arena.allocator(), "{\"weight_map\":3}"));
+}
+
+test "cluster checkpoint index refuses traversal and hidden paths while allowing sub-folder shards" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    for ([_][]const u8{ "../x.safetensors", "/abs/x.safetensors", "sub/../x.safetensors", ".hid/x.safetensors" }) |bad| {
+        const json = try std.fmt.allocPrint(a, "{{\"weight_map\":{{\"w\":\"{s}\"}}}}", .{bad});
+        try std.testing.expectError(error.BadIndex, parseIndex(a, json));
+    }
+    const ok = try parseIndex(a, "{\"weight_map\":{\"w\":\"sub/x.safetensors\"}}");
+    try std.testing.expectEqualStrings("sub/x.safetensors", ok.get("w").?);
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "model");
+    try tmp.dir.writeFile(io, .{ .sub_path = "outside.safetensors", .data = try twoTensors(a) });
+    try tmp.dir.writeFile(io, .{ .sub_path = "model/model.safetensors.index.json", .data = "{\"weight_map\":{\"w\":\"../outside.safetensors\"}}" });
+    const dir = try tmp.dir.realPathFileAlloc(io, "model", a);
+    try std.testing.expectError(error.BadIndex, load(io, a, dir));
 }

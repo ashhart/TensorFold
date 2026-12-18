@@ -422,3 +422,76 @@ tf_gdn_prompt_128(const float* q, const float* k, const float* v, const float* g
                   float* y, int length, int key_heads, int value_heads) {
     tf::rocm::gated_delta_prompt_body<4>(q, k, v, gate, beta, state, y, length, key_heads, value_heads);
 }
+
+// Single-token (length == 1) multi-slot DeltaNet step for DK = 128: 0 LDS, 0 barriers, non-temporal state streaming.
+extern "C" __global__ void __launch_bounds__(256)
+tf_gdn_plan1_128(const float* __restrict__ q, const float* __restrict__ k, const float* __restrict__ v,
+                 const float* __restrict__ gate, const float* __restrict__ beta, float* __restrict__ y, int key_heads,
+                 int value_heads, int dv, PlanArgs plan, int layer) {
+    const int slot = blockIdx.z;
+    if (plan.count[slot] == 0) return;
+    const long long row0 = plan.first[slot];
+    float* __restrict__ state = reinterpret_cast<float*>(plan_desc(plan, slot)[plan_second(layer)]);
+    const int lane = threadIdx.x;
+    const int local = threadIdx.y;
+    const int row = blockIdx.x * 8 + local;
+    const int head = blockIdx.y;
+    const int key_head = head / (value_heads / key_heads);
+    const size_t state_row = (static_cast<size_t>(head) * dv + row) * 128;
+    const size_t key_at = (static_cast<size_t>(row0) * key_heads + key_head) * 128;
+    const size_t step = static_cast<size_t>(row0) * value_heads + head;
+    const float decay = gate[step];
+    const float step_beta = beta[step];
+    const float value = v[step * dv + row];
+
+    __attribute__((address_space(1))) float* gstate =
+        (__attribute__((address_space(1))) float*)(state + state_row);
+    float s[4], kv[4], qv[4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int idx = lane + i * 32;
+        s[i] = __builtin_nontemporal_load(gstate + idx);
+        kv[i] = k[key_at + idx];
+        qv[i] = q[key_at + idx];
+    }
+    float remembered = 0.f;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        s[i] = s[i] * decay;
+        remembered = remembered + s[i] * kv[i];
+    }
+    const float delta = (value - tf::rocm::lane0_sum(remembered)) * step_beta;
+    float readout = 0.f;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        s[i] = s[i] + kv[i] * delta;
+        __builtin_nontemporal_store(s[i], gstate + lane + i * 32);
+        readout = readout + s[i] * qv[i];
+    }
+    readout = tf::rocm::lane0_sum(readout);
+    if (lane == 0) y[step * dv + row] = readout;
+}
+
+#include "recurrence/gdn_anchor.hpp"
+#include "recurrence/gdn_conv_plan1.hpp"
+#include "recurrence/gdn_conv_anchor.hpp"
+
+extern "C" __global__ void __launch_bounds__(256)
+tf_gdn_conv_plan1_128(tf::rocm::GdnConvPlan1Args a) {
+    tf::rocm::gdn_conv_plan1_128_body<32>(a);
+}
+
+extern "C" __global__ void __launch_bounds__(256)
+tf_gdn_conv_plan1_128_b1(tf::rocm::GdnConvPlan1Args a) {
+    tf::rocm::gdn_conv_plan1_128_body<128>(a);
+}
+
+extern "C" __global__ void __launch_bounds__(256)
+tf_gdn_conv_anchor_128(tf::rocm::GdnConvAnchorArgs a) {
+    tf::rocm::gdn_conv_anchor_128_body<32>(a);
+}
+
+extern "C" __global__ void __launch_bounds__(256, 3)
+tf_gdn_conv_anchor_128_m8(tf::rocm::GdnConvAnchorArgs a) {
+    tf::rocm::gdn_conv_anchor_128_body<32, 8>(a);
+}

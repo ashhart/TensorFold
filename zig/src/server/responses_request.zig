@@ -16,7 +16,7 @@ pub const Request = struct { body: Value, t: translate_mod.Request };
 
 /// A POST body read, held to its key's scope and translated as the chat request it runs as; null once refused.
 pub fn request(srv: *Server, conn: *Conn, a: Allocator, cx: *Cx) ?Request {
-    const raw = switch (http_body.read(conn, a, http_body.limit) catch return null) {
+    const raw = switch (http_body.read(conn, a, srv.requestBodyLimit(http_body.limit)) catch return null) {
         .ok => |b| b,
         .refused => |m| return untranslated(conn, a, m),
     };

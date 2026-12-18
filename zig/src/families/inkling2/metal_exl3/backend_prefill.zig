@@ -58,7 +58,7 @@ pub fn feed(self: *Metal, cache: *st.Cache, ids: []const u32, stream: ?*lanes.St
             break :blk if (tail > base + at) @min(rows - 1, tail - (base + at)) else 0;
         } else 0;
         const is_last = end == ids.len;
-        const has_mark = if (stream) |sm| std.mem.indexOfScalar(u32, sm.reuse.marks, @intCast(cache.len + rows)) != null else false;
+        const has_mark = if (stream) |sm| prefill_steps.hasMark(sm.reuse.marks, cache.len + rows) else false;
         const need_logits = is_last or self.model.tail_hash;
         const async_chain = !is_last and !capture and !has_mark and !self.model.tail_hash and !(self.model.stage_ms and self.model.stage_ms_prefill) and rows > st.batch_rows;
         const rows_of: []const fwd.ImageRows = if (pictures) |p| p.chunk(base + at, base + end) else &.{};
@@ -170,6 +170,35 @@ pub fn warm(self: *Metal) !void {
         self.costs[rows - 1] = .{ .width = @intCast(rows), .ms = ms };
     }
     self.timed = st.window_rows;
+    self.shared_timed = 0;
+    if (self.options.streams > 1) {
+        var caches: [4]st.Cache = undefined;
+        var made: usize = 0;
+        defer for (caches[0..made]) |*c| c.deinit();
+        for (&caches) |*c| {
+            c.* = try st.Cache.initForRing(self.model.device, 64, &self.model.weight_plan, self.model.slidingRing());
+            made += 1;
+        }
+        for (be_base.shared_widths) |rows| {
+            if (rows > st.batch_rows) continue;
+            const seg_rows = rows / 4;
+            const segs = [_]fwd.Segment{
+                .{ .cache = &caches[0], .rows = seg_rows },
+                .{ .cache = &caches[1], .rows = seg_rows },
+                .{ .cache = &caches[2], .rows = seg_rows },
+                .{ .cache = &caches[3], .rows = seg_rows },
+            };
+            var ms: f64 = 0;
+            for (0..2) |attempt| {
+                for (&caches) |*c| c.len = 0;
+                const t0 = now();
+                try fwd.runShared(self.model, &self.scratch, &segs, ids[0..rows], .{ .all = true });
+                if (attempt == 1) ms = now() - t0;
+            }
+            self.shared[self.shared_timed] = .{ .width = @intCast(rows), .ms = ms };
+            self.shared_timed += 1;
+        }
+    }
 }
 
 pub fn now() f64 {

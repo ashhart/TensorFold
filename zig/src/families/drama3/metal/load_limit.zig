@@ -34,7 +34,7 @@ pub fn limitFor(ram: u64, working_set: u64, text: ?[]const u8) error{BadLoadLimi
 pub fn loadLimit(device: mtl.Device) error{BadLoadLimit}!Limit {
     var mem: u64 = 0;
     var len: usize = @sizeOf(u64);
-    if (std.c.sysctlbyname("hw.memsize", &mem, &len, null, 0) != 0) mem = 0; // RAM unknown: a zero limit refuses every load
+    if (@import("sys").sysctlByName("hw.memsize", &mem, &len, null, 0) != 0) mem = 0;
     const text: ?[]const u8 = if (std.c.getenv("DRAMA_LOAD_LIMIT_GB")) |v| std.mem.span(v) else null;
     const l = limitFor(mem, device.maxWorkingSet(), text) catch |err| {
         std.log.err("drama3: DRAMA_LOAD_LIMIT_GB={s} is not a load limit: give a number of GB above 0, or unset it for 70% of RAM", .{text.?});

@@ -79,13 +79,14 @@ pub fn startModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
     });
 }
 
-/// Attach a server's shared JSON module (tests run apart), and Living Weights' families where the build gave none.
+/// Attach the server's shared core, JSON and family modules where the build supplied none.
 pub fn addTo(
     b: *std.Build,
     m: *std.Build.Module,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
 ) *std.Build.Module {
+    if (!m.import_table.contains("core")) m.addImport("core", b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .optimize = optimize, .link_libc = true }));
     if (!m.import_table.contains("living")) m.addImport("living", b.createModule(.{ .root_source_file = b.path("zig/src/living/living.zig"), .target = target, .optimize = optimize, .link_libc = true }));
     const j = json(b, target, optimize);
     m.addImport("json", j);
@@ -97,7 +98,7 @@ pub fn addTo(
     }));
     m.addImport("uocr_chat", b.createModule(.{ .root_source_file = b.path("zig/src/families/uocr/chat.zig"), .target = target, .optimize = optimize }));
     m.addImport("ernie5_5_chat", b.createModule(.{ .root_source_file = b.path("zig/src/families/ernie5_5/chat.zig"), .target = target, .optimize = optimize }));
-    // the engines' own ZONOS3 family when the build has one (a file belongs to one module), else its host half alone
+    // Use the engines' ZONOS3 family when built (one module per file), else its host half alone.
     if (if (m.import_table.get("native_engines")) |engines| engines.import_table.get("zonos3") else null) |zonos3| {
         const source = b.addWriteFiles().add("zonos_request.zig",
             \\const r = @import("zonos3").request;
@@ -149,7 +150,7 @@ pub fn addTo(
     return j;
 }
 
-/// Qwen4's release identity: the engines' qwen4 when the build has one (a file has one module), else the file alone.
+/// Qwen4's release identity: use the engines' qwen4 when built (one module per file), else the file alone.
 pub fn qwen4Release(b: *std.Build, m: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
     const alone = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/tfq_release.zig"), .target = target, .optimize = optimize });
     const engines = m.import_table.get("native_engines") orelse return alone;
@@ -162,13 +163,38 @@ pub fn qwen4Release(b: *std.Build, m: *std.Build.Module, target: std.Build.Resol
     return b.createModule(.{ .root_source_file = source, .target = target, .optimize = optimize, .imports = &.{.{ .name = "qwen4", .module = family }} });
 }
 
-/// Isolated server tests share the pure family limits; native servers keep the family's existing file owner.
+/// Isolated server tests share family limits and checkpoint CLI over the test root's existing core owner.
 pub fn testImports(b: *std.Build, m: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
     m.addImport("nemotron_limits", b.createModule(.{ .root_source_file = b.path("zig/src/families/nemotron/limits.zig"), .target = target, .optimize = optimize }));
+    if (!m.import_table.contains("glm_ocr_processor")) if (m.import_table.get("core")) |core| {
+        m.addImport("glm_ocr_processor", b.createModule(.{ .root_source_file = b.path("zig/src/families/glm_ocr/processor.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} }));
+    };
+    if (!m.import_table.contains("checkpoint_cli")) if (m.import_table.get("core")) |core| {
+        const api = m.import_table.get("engine_api").?;
+        const engines = m.import_table.get("native_engines") orelse b.createModule(.{ .root_source_file = b.path("zig/src/native/none.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "engine_api", .module = api }} });
+        m.addImport("checkpoint_cli", @import("cuda.zig").checkpointCli(b, target, optimize, null, engines, core));
+    };
+}
+
+/// Ling 3.2's chat tests in a module of their own: they compile without the rest of the server's tests.
+fn lingChat(b: *std.Build, server: *std.Build.Module) *std.Build.Module {
+    const m = b.createModule(.{
+        .root_source_file = b.path("zig/src/server/ling_reply_test.zig"),
+        .target = server.resolved_target,
+        .optimize = server.optimize,
+        .link_libc = true,
+    });
+    var it = server.import_table.iterator();
+    while (it.next()) |e| m.addImport(e.key_ptr.*, e.value_ptr.*);
+    return m;
 }
 
 /// Tool parsing and actual chat visibility checks share the aggregate's real modules.
 pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Build.Module, all: *std.Build.Step) void {
+    @import("host_ci.zig").toolGuards(b, server, all);
+    const media = b.step("test-media-prefix-host", "Full media cache identities and literal template markers without devices");
+    media.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "media prefix:", "image_key.", "images_video_marker_test.", "audio." } })).step);
+    media.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server.import_table.get("engine_api").?, .filters = &.{ "media prefix:", "queued cache:" } })).step);
     b.step("test-qwen4-release-assets-host", "Pinned Qwen4 release tokenizer assets and named refusals").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"Qwen4 release assets:"} })).step);
     const pool_after_warmup = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "CUDA pool after warmup:", "profile line:", "stable profile:", "capability audit: environment" } }));
     pool_after_warmup.has_side_effects = true;
@@ -199,6 +225,9 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     b.step("test-keepalive-host", "Silent-stream keepalives: comments, pings and the opt-in empty content delta").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"keepalive"} })).step);
     b.step("test-token-stream-host", "Native token streams, semantic anchors and cancellation without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"token stream:"} })).step);
     b.step("test-thinking-tail-host", "Finished calls before a think close, whole and streamed without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"thinking tail:"} })).step);
+    const ling_chat = b.addTest(.{ .root_module = lingChat(b, server), .filters = &.{"Ling chat:"} });
+    b.step("test-ling-chat-host", "Ling 3.2 reasoning and tool calls through the chat route, no devices")
+        .dependOn(&b.addRunArtifact(ling_chat).step);
     b.step("test-ernie5_5-chat-host", "ERNIE 5.5's built-in chat template against the release's encoder, no devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"ERNIE 5.5 chat:"} })).step);
     const background = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"background Responses:"} }));
     b.step("test-responses-background-host", "Background response completion, cancellation and ownership without sockets").dependOn(&background.step);
@@ -262,6 +291,8 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     const run = b.addRunArtifact(b.addTest(.{ .root_module = parser }));
     all.dependOn(&run.step);
     b.step("test-tool-parse-host", "Tool parser visibility, schemas and single-call limits without devices").dependOn(&run.step);
+    const normalized = b.addRunArtifact(b.addTest(.{ .root_module = parser, .filters = &.{"schema normalization:"} }));
+    b.step("test-tool-schema-normalize-host", "Opt-in lossless schema conversion, refusal budgets and streaming/family parity").dependOn(&normalized.step);
     const http = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"tool visibility HTTP:"} }));
     http.has_side_effects = true;
     b.step("test-tool-visibility-http-host", "Rejected tool envelopes survive actual chat JSON and SSE replies").dependOn(&http.step);
@@ -293,7 +324,7 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     b.step("test-quoted-markers-host", "Quoted added-token spellings through the chat route with TF_TOKENIZER_DIRS' tokenizers").dependOn(&quoted.step);
 }
 
-/// The server tree's module rooted at `root` over no native engines: the fake server's, or a test among its sources.
+/// The server module rooted at `root` without native engines: the fake server or a test among its sources.
 pub fn plain(b: *std.Build, root: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, lanes: *std.Build.Module) *std.Build.Module {
     const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
     const tokenizer = b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = target, .optimize = optimize });

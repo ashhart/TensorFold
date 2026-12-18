@@ -4,10 +4,7 @@ const glm = @import("glm");
 const cuda = @import("cuda");
 const q4 = glm.q4;
 
-const c_env = struct {
-    extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
-    extern "c" fn unsetenv(name: [*:0]const u8) c_int;
-};
+const c_env = @import("sys").env;
 
 const Seen = struct {
     var plain: usize = 0;

@@ -32,6 +32,18 @@ Shared helpers that hold the cross-family parts:
 Flash Next CUDA sampled reductions: one check in top-k and batched verify/draft completions prepared (#2920);
 CUDA candidate bytes, parity and served/speed qualification are pending.
 
+Qwen3.8-27B on Thor has an experimental cuBLASLt path for 4,096-row NVFP4 gate/up prefill ([#7431](https://github.com/ashhart/TensorFold/issues/7431)).
+Operator byte equality and timing were measured on Thor. Served token identity and prompt latency are pending.
+
+Qwen4 CUDA ranks all 256 expert logits per row in parallel, then normalizes the eight selected logits in order.
+
+Qwen4 CUDA can fuse the two hyper-connection projection stages for 1–16 rows with `TF_QWEN4_FAST_PROJ=1`.
+
+Qwen4 CUDA EXL3 can batch selected expert pairs in groups of 16 during prefill. [#7520](https://github.com/ashhart/TensorFold/pull/7520)
+
+Qwen4 CUDA can save a GDN layer's three convolution taps across all rows with one launch. GB10 byte checks passed.
+Served throughput and full model exactness remain pending.
+
 Four B70 ranks share selected Qwen4 FP8 sparse attention indices on long prompt chunks. [#6432](https://github.com/ashhart/TensorFold/pull/6432)
 
 Inkling 2, Spark2.5, Llama and Ricursive Metal have prepared one-row BF16 output sharing. OUT=4 is the default;
@@ -59,18 +71,18 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | --- | --- | --- | --- | --- | --- |
 | 1. Prompt tail | done [#2229] | yes | yes | done [#2432] | done [#2432] |
 | 2. Paged KV | done C[#1750] M[#1294]; M tensor-unit causal prompt bounds prepared (#2912) | done [#1169] | done [#1163] | done [#1619] | done C[#935] M[#1537] |
-| 3. Prompt store | done [#1357] | yes (host store) | done [#1732] | done [#1883] | yes C open M[#1850] |
+| 3. Prompt store | done [#1357] | yes (host store) | done [#1732] | done [#1883] | yes C, done M[#1850] |
 | 4. iGPU states | done [#2113] | done¹ | yes | done¹ | done¹ |
-| 5. State walk | open C[#2392] | open C[#2392] | done [#2215] | open C[#2392] | open C[#2392] |
+| 5. State walk | done C[#2392] | done C[#2392] | done [#2215] | done C[#2392] | done C[#2392] |
 | 6. KV ledger | done [#2127] | done [#2127] | done [#2127] | done [#2127] | done [#2127] |
-| 7. Host KV tier | yes | open [#1501] | done [#1795] | yes | yes |
-| 8. Disk cache | done C[#1358] | done C[#1359] M[#519] | done M¹ open C[#1411] | done C[#3135] | done C[#1413] M¹ |
+| 7. Host KV tier | yes | open [#1522] (core tier done [#1501]) | done [#1795] | yes | yes |
+| 8. Disk cache | done C[#1358] | done C[#1359] M[#519] | done C[#1411] M¹ | done C[#3135] | done C[#1413] M¹ |
 | 9. FP8 KV | done [#886] | yes | done¹ | yes | yes |
 | 10. FP4/FP8 decode | yes | yes | yes | no (affine) | yes |
 | 11. Fused proj. | done [#1783] | done¹ | done¹ | done [#1783] | done [#1783] |
 | 12. Add + norm | done H[#2099] | no (bound <1 %) | yes | done¹ | done [#796] |
-| 13. MoE grouped | done [#605] | done [#1351] M[#2784] | done [#864]; paired C prompt experiment | no (dense) | done [#558] |
-| 14. CUDA graphs | done¹ | done [#1786] | open [#2279] | done [#1174] | done [#615] |
+| 13. MoE grouped | done [#605] | done [#1351] M[#2784] | done [#864]; paired C prompt experiment; routed TFQ3 C prefill open | no (dense) | done [#558] |
+| 14. CUDA graphs | done¹ | done [#1786] | done [#2279] (opt-in) | done [#1174] | done [#615] |
 | 15. MTP | done [#1562]; dense C done [#3582] | done [#1925] | done [#1585]; wide C done [#2257] | done [#1385] | done [#997] |
 | 16. DFlash(2) | done [#1465] | yes | done C[#979] (prompt taps only), open M[#3152] | done C¹ M[#879] | yes |
 | 17. DSpark | yes | yes | yes | yes | yes |
@@ -95,16 +107,16 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | 36. Qwen normalization and head | failed C[#3741] | ? | ? | ? | ? |
 | 37. Text metadata uploads | failed C[#3741] | ? | ? | ? | ? |
 | 38. Greedy readback | ? | ? | ? | ? | ? |
-| 39. Drafted rows share the walk | open H[#4673] | ? | ? | ? | ? |
+| 39. Drafted rows share the walk | done H[#4754] (carries [#4673]) | ? | ? | ? | ? |
 | Lossless BF16 device embeddings | open C [Qwen NVFP4](https://github.com/ashhart/TensorFold/issues/6073) | ? | ? | ? | ? |
 | 40. Mapped host embeddings | yes | ? | ? | ? | ? |
 | 41. Optional sampler probability output | ? | ? | yes C [#3711] | ? | ? |
-| 42. Small-row FP8 prompt tile | open [#5244] | no (no NVFP4 prompt) | open [#5244] | no (no NVFP4 prompt) | open [#5244] |
+| 42. Small-row FP8 prompt tile | done [#5244] (opt-in) | no (no NVFP4 prompt) | done [#5244] (opt-in) | no (no NVFP4 prompt) | done [#5244] (opt-in) |
 
 Flash Next Metal's SSD expert forecast, rolling reads and reply-level draft-depth selection are under review
 ([#5879], Refs [#3667]); the matched one-stream M6 comparison is in [the draft receipt](receipts/flashnext-ssd-3667/README.md).
 This is inference-time SSD read-ahead, separate from row 21's checkpoint load read-ahead.
-| 42. Parallel routing | ? | open M[#5471] | ? | ? | ? |
+| 42. Parallel routing | ? | done M[#5506] | ? | ? | ? |
 
 | Optimization | kol1 | spk25 | dory | mm3 | dsv41 |
 | --- | --- | --- | --- | --- | --- |
@@ -129,7 +141,7 @@ This is inference-time SSD read-ahead, separate from row 21's checkpoint load re
 | 19. Shared drafts | no (copies) | no (copies) | no (copies) | done [#1426] | done¹ (opt-in) |
 | 20. Solo chunks | yes | yes | yes | yes | done M[#2950] |
 | 21. Read-ahead | done [#2033] | done [#2033] | yes | done [#2033] | done [#2033] |
-| 22. Direct load | yes | done [#2449] | done [#2449] | yes | open [#1924] |
+| 22. Direct load | yes | done [#2449] | done [#2449] | yes | done [#1924] |
 | 23. Page drop | done [#1884] | done [#1884] | done [#1884] | done [#1884] | done [#1884] |
 | 24. L2 prefetch | yes | yes | yes | yes | done¹ |
 | 25. TP ranks | yes | no (4B) | yes | done [#1388] | done¹ |
@@ -150,7 +162,7 @@ This is inference-time SSD read-ahead, separate from row 21's checkpoint load re
 | 40. Mapped host embeddings | ? | ? | ? | ? | ? |
 | 41. Optional sampler probability output | ? | ? | ? | yes C [#3711] | ? |
 | 42. Parallel routing | ? | ? | ? | ? | ? |
-| 43. Small-row FP8 prompt tile | no | no | open [#5244] | no | no |
+| 43. Small-row FP8 prompt tile | no | no | done [#5244] (opt-in) | no | no |
 
 | Optimization | lfm2m | lfm3 | qwen4 | ling |
 | --- | --- | --- | --- | --- |
@@ -197,7 +209,7 @@ This is inference-time SSD read-ahead, separate from row 21's checkpoint load re
 | 41. Mapped host embeddings | ? | ? | ? | ? |
 | 42. Optional sampler probability output | ? | ? | ? | ? |
 | 42. Parallel routing | ? | ? | ? | ? |
-| 43. Small-row FP8 prompt tile | no | open [#5244] | no | no |
+| 43. Small-row FP8 prompt tile | no | done [#5244] (opt-in) | no | no |
 
 q3.5 `qwen3_5` (C, M, H, X), fnext `flashnext` (C, M, H), glm `glm` (C, M), gem4 `gemma4` (C, M, X),
 nemo `nemotron` (C, M, H, X), kol1 `kolibri1` (C), spk25 `spark25` (C, M),
@@ -232,10 +244,10 @@ ling `ling` (host package only, no engine yet; CUDA plan in [#850]).
 | 23. Page drop | done M[#1885] | done [#1884] | done M[#1885] | done M[#1885] |
 | 24. L2 prefetch | no (Metal) | no (scores) | no (Metal) | no (Metal) |
 | 25. TP ranks | open [#1434] | no (small) | yes | yes |
-| 26. Pipeline | open M[#2375] | no (small) | yes | yes |
+| 26. Pipeline | done M[#2375] | no (small) | yes | yes |
 | 27. Profiles | yes | yes | yes | yes |
 | 28. Scale index | ? | ? | ? | ? |
-| 29. DSpine | open M[#2634] | no (scores) | no (no drafter) | no (no drafter) |
+| 29. DSpine | done M[#2634] | no (scores) | no (no drafter) | no (no drafter) |
 | 30. Small-kernel fusion | ? | ? | ? | ? |
 | 31. Stream-tile prefetch | ? | ? | ? | ? |
 | 32. Filled-item prompt grid | ? | ? | ? | ? |
@@ -249,7 +261,7 @@ ling `ling` (host package only, no engine yet; CUDA plan in [#850]).
 | 40. Mapped host embeddings | ? | ? | ? | ? |
 | 41. Optional sampler probability output | ? | ? | ? | ? |
 | 42. Parallel routing | ? | ? | ? | ? |
-| 43. Small-row FP8 prompt tile | open [#5244] | no | no | no |
+| 43. Small-row FP8 prompt tile | no (Metal; the 27B on CUDA is q3.5's path) | no | no | no |
 
 | Optimization | gdsa | kimi | qwen3 | snloop |
 | --- | --- | --- | --- | --- |
@@ -263,8 +275,8 @@ ling `ling` (host package only, no engine yet; CUDA plan in [#850]).
 | 8. Disk cache | yes | yes | no (prompt) | done¹ |
 | 9. FP8 KV | yes | yes | no (prompt) | yes |
 | 10. FP4/FP8 decode | no (Metal) | no (Metal) | no (bf16) | no (Metal) |
-| 11. Fused proj. | yes | yes | yes | open M[#3859] |
-| 12. Add + norm | done¹ | done M¹ | yes | open M[#3859] |
+| 11. Fused proj. | yes | yes | yes | done M[#3868] |
+| 12. Add + norm | done¹ | done M¹ | yes | done M[#3868] |
 | 13. MoE grouped | done¹ | done¹ | no (dense) | no (dense) |
 | 14. CUDA graphs | no (Metal) | no (Metal) | no (prompt) | no (Metal) |
 | 15. MTP | done¹ | no (DSpark) | no (prompt) | open M |
@@ -472,6 +484,12 @@ below; these are estimates for planning a port, not results.
     Flash Next on Metal before tensor units groups a decode window's 4-bit experts from five rows up, each
     (row, expert) pair keeping the per-row kernels' sums ([#2784], plan in [#2764]); its shared rounds do not yet.
 
+    Qwen4 CUDA shares Inkling 2's EXL3 group launcher for the shared expert's gate and up projections.
+    At 1–16 rows, compatible 4-, 5- and 6-bit pairs use two launches instead of four. Other widths and
+    tracing keep the separate projections. With TF_QWEN4_CUDA_EXL3_OVERLAP=1, eligible pairs can
+    run alongside routed experts on a second CUDA stream. The mix waits for both streams, with
+    the same per-expert kernels and accumulation order.
+
     The paired-expert prompt path adds an opt-in GLM CUDA experiment: two paired prompt chunks share one grouped route and 128-pair
     block-16 NVFP4 items, with separate per-chunk activations and slot rows (`TF_GLM_PAIR_EXPERTS=1`). Each pair
     keeps its own K loop and epilogue; shared prefixes and slot combines retain the original piece and slot order.
@@ -512,12 +530,14 @@ below; these are estimates for planning a port, not results.
 
     Those 12 Nov measurements predate the 13 Nov rebase onto main (`223da7659b2f1ec7a6fe666cb064d839382d6fce`); rerun the cold-prompt gate on the rebased candidate before treating them as current qualification evidence.
 
-    Flash Next CUDA has an opt-in `TF_FLASHNEXT_PREFILL_MTP_LEAN=1` prompt-head path. It retains the KV and indexer
+    Flash Next CUDA has a `TF_FLASHNEXT_PREFILL_MTP_LEAN` cache-only prompt-head path. It retains the KV and indexer
     caches, skips proposal attention, experts, last-row outputs, scores and graph capture, and bounds pieces by 3,072
     rows and one quarter of the admitted scratch capacity. #5332 uses that bound to keep the native `fc_h` lane's two
     four-stream `part` slices in the existing allocation while retaining pieces wider than 256 when capacity permits.
-    The default is off and its `cap / 2`, 256-row plan is unchanged. Host checks cover cache bytes, poisoned outputs and
-    scratch plans at one- and five-stream capacities; device byte-equality, memory and timing qualification remain required.
+    The default is off on both shapes, so the full-head `cap / 2`, 256-row plan is unchanged; `1` selects the cache-only
+    quarter-capacity pieces on either shape. A Qwen4-35B-A3B default (#7534, carrying #7382) waits for device
+    byte-equality, memory and timing qualification. Host checks cover cache bytes, poisoned outputs, scratch plans at
+    one- and five-stream capacities and each shape's default and overrides.
 
 16. **DFlash and DFlash2 drafters.** An external block drafter reads the target's hidden taps and drafts a block (or a
     tree) a step. It needs a trained drafter for each target; see [training a drafter](recipes/training-a-drafter.md).
@@ -933,3 +953,8 @@ below; these are estimates for planning a port, not results.
 [#5879]: https://github.com/ashhart/TensorFold/pull/5879
 [#5471]: https://github.com/ashhart/TensorFold/issues/5471
 [#4951]: https://github.com/ashhart/TensorFold/issues/4951
+[#1522]: https://github.com/ashhart/TensorFold/pull/1522
+[#3868]: https://github.com/ashhart/TensorFold/pull/3868
+[#4754]: https://github.com/ashhart/TensorFold/pull/4754
+[#5244]: https://github.com/ashhart/TensorFold/pull/5244
+[#5506]: https://github.com/ashhart/TensorFold/pull/5506

@@ -121,7 +121,7 @@ export interface RoomOutcomeGateResult {
 const ENUMERATED_STEP = /^\s*(?:\d+[.)]|[-*•])\s+\S/m
 const VERDICT = /\b(approved?|lgtm|ship it|changes requested|request(?:ing)? changes|blocked|rejected?)\b/i
 const VERIFICATION = /\b(test(s|ed)?|check(s|ed)?|verif(y|ied|ication)|lint(ed)?|typecheck(ed)?|build (passed|succeeded|green)|npm run|pytest|cargo test)\b/i
-const CHANGE_EVIDENCE = /\b(implement(ed)?|changed?|created?|updated?|wrote|added|edited|patch(ed)?|diff)\b/i
+const CHANGE_EVIDENCE = /\b(implement(ed)?|chang(e|ed|es)|created?|updated?|wrote|added|edited|patch(ed)?|diff|modif(y|ied|ies)|fixed|removed|deleted|renamed|moved|replaced|refactor(ed)?)\b/i
 const ROOT_CAUSE = /\b(root cause|caused by|the (bug|failure|crash|leak) (is|was)|because)\b/i
 const FIX_OR_NEXT = /\b(fix(ed)?|patch(ed)?|resolv(e|ed)|workaround|next (step|diagnostic)|will (change|update))\b/i
 const MITIGATION = /\b(mitigat(e|ed|ion)|stabiliz(e|ed)|contained|rolled back|restored|recovered)\b/i

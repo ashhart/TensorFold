@@ -196,6 +196,42 @@ class ReplayTests(unittest.TestCase):
         last = json.loads(self.path.read_text().splitlines()[-1])
         self.assertEqual((last['kind'], last['fingerprint']), ('clear', FP))
 
+    def test_null_tool_calls_do_not_crash_output_of(self):
+        reply_a = json.dumps({
+            'id': 'chatcmpl-1',
+            'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'hi', 'tool_calls': None},
+                         'finish_reason': 'stop'}],
+            'tensorfold': {'token_sha256': TOKENS},
+        }).encode()
+        reply_b = json.dumps({
+            'id': 'chatcmpl-2',
+            'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'hi', 'tool_calls': None},
+                         'finish_reason': 'stop'}],
+            'tensorfold': {'token_sha256': TOKENS},
+        }).encode()
+        self.assertEqual(r.output_of(reply_a, False), r.output_of(reply_b, False))
+        stream_frames = [
+            {'choices': [{'index': 0, 'delta': {'role': 'assistant', 'tool_calls': None}}]},
+            {'choices': [{'index': 0, 'delta': {'tool_calls': [{'index': 0, 'function': {'name': 'ping', 'arguments': '{}'}}]},
+                          'finish_reason': 'tool_calls'}]},
+        ]
+        raw_stream = b''.join(b'data: ' + json.dumps(f).encode() + b'\n\n' for f in stream_frames) + b'data: [DONE]\n\n'
+        parsed = json.loads(r.output_of(raw_stream, True))
+        self.assertEqual(parsed['choices']['0']['tool_calls']['0']['function']['name'], 'ping')
+
+    def test_crlf_sse_streams_parse_and_compare_cleanly(self):
+        sse_lf = streamed(['o', 'k'], reply_id='chatcmpl-1')
+        sse_crlf = streamed(['ok'], reply_id='chatcmpl-2').replace(b'\n', b'\r\n')
+        entry = self.journal(sse_lf, stream=True)
+        res, _ = r.replay(entry, 'http://example.test', FakeServer(sse_crlf).send)
+        self.assertTrue(res['equal'])
+        self.assertEqual(res['comparison'], 'output')
+
+        entry_tokens = self.journal(sse_lf, stream=True, kept=False)
+        res_tok, _ = r.replay(entry_tokens, 'http://example.test', FakeServer(sse_crlf).send)
+        self.assertTrue(res_tok['equal'])
+        self.assertEqual(res_tok['comparison'], 'tokens')
+
 
 if __name__ == '__main__':
     unittest.main()

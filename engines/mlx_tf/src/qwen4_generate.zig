@@ -88,7 +88,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, dir: []const u8, flags: []const [:0
     var reply: std.ArrayList(u32) = .empty;
     defer reply.deinit(a);
     var p: Ultra.Problem = .{};
-    const print: Print = .{ .tokenizer = &decoder, .ids = &reply, .a = a, .chat_end = decoder.piece_to_id.get(decoder.turnEndToken()) };
+    const print: Print = .{ .tokenizer = &decoder, .ids = &reply, .a = a, .chat_end = decoder.turnEndId() };
     Ultra.generate(a, io, dir, ids, .{ .context = context }, max_tokens, &p, print) catch |err| {
         if (p.len != 0) std.log.err("Qwen4 Metal refused {s}", .{p.name()});
         return err;

@@ -6,8 +6,8 @@ const checkpoint_config = @import("checkpoint_config");
 
 pub const Kind = enum { linear_attention, sparse_attention };
 pub const Gate = enum { sigmoid, silu };
-/// Checkpoint quantization family: MLX group affine (all backends) or HF ModelOpt NVFP4 (HIP).
-pub const QuantFormat = enum { mlx, modelopt_nvfp4 };
+/// Checkpoint quantization family: MLX group affine (all backends), HF ModelOpt NVFP4 (HIP), or EXL3 (HIP).
+pub const QuantFormat = enum { mlx, modelopt_nvfp4, exl3 };
 pub const max_layers = 512;
 pub const Mtp = struct { layers: usize = 0, kinds: [16]Kind = @splat(.sparse_attention), hybrid: bool = false, dedicated_embeddings: bool = false, source_layer: ?usize = null, rope_theta: f64 = 10_000_000 };
 
@@ -283,12 +283,17 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) !Config {
     return parseWith(gpa, bytes, false);
 }
 
-/// Parses `config.json` allowing HIP-supported ModelOpt NVFP4 quantization configs in addition to MLX affine.
+/// Parses `config.json` allowing HIP-supported ModelOpt NVFP4 and EXL3 configs in addition to MLX affine.
 pub fn parseHip(gpa: std.mem.Allocator, bytes: []const u8) !Config {
     return parseWith(gpa, bytes, true);
 }
 
-fn parseWith(gpa: std.mem.Allocator, bytes: []const u8, allow_modelopt: bool) !Config {
+fn isExl3(quant: std.json.ObjectMap) bool {
+    const method = quant.get("quant_method") orelse return false;
+    return method == .string and std.mem.eql(u8, method.string, "exl3");
+}
+
+fn parseWith(gpa: std.mem.Allocator, bytes: []const u8, allow_hip: bool) !Config {
     var parsed = try std.json.parseFromSlice(std.json.Value, gpa, bytes, .{});
     errdefer parsed.deinit();
     const root = try object(parsed.value);
@@ -298,8 +303,9 @@ fn parseWith(gpa: std.mem.Allocator, bytes: []const u8, allow_modelopt: bool) !C
     // transformers' qwen4_moe is qwen4_exp renamed: the same classes and weight names
     if (!std.mem.eql(u8, checkpoint_config.canonicalModelType(tag.string), "qwen4_exp")) return error.NotFlashNext;
     const quant = try quantBlock(root, text);
-    const modelopt = allow_modelopt and isModeloptNvfp4(quant);
-    if (!modelopt) {
+    const modelopt = allow_hip and isModeloptNvfp4(quant);
+    const exl3 = allow_hip and isExl3(quant);
+    if (!modelopt and !exl3) {
         if (quant.get("quant_method")) |v| if (v != .null and (v != .string or (!std.mem.eql(u8, v.string, "mlx") and !std.mem.eql(u8, v.string, "affine")))) return error.UnsupportedAffineMode;
     }
     const rope = (rope_config.params(text) catch return error.InvalidFlashConfig) orelse std.json.ObjectMap.empty;
@@ -357,8 +363,8 @@ fn parseWith(gpa: std.mem.Allocator, bytes: []const u8, allow_modelopt: bool) !C
         .mtp = try mtpConfig(text),
         .mrope_interleaved = try boolean(rope, "mrope_interleaved", true),
         .mrope_section = .{ 11, 11, 10 },
-        .global_affine = if (modelopt) .{ .bits = 4, .group = 16 } else try spec(quant, null),
-        .quant_format = if (modelopt) .modelopt_nvfp4 else .mlx,
+        .global_affine = if (modelopt) .{ .bits = 4, .group = 16 } else if (exl3) try affine.Spec.init(4, 32) else try spec(quant, null),
+        .quant_format = if (modelopt) .modelopt_nvfp4 else if (exl3) .exl3 else .mlx,
     };
     if (c.max_pos == 0) return error.InvalidFlashShape;
     if (c.layers > max_layers or c.heads % c.kv_heads != 0 or c.value_heads % c.key_heads != 0 or c.topk > c.experts) return error.InvalidFlashShape;

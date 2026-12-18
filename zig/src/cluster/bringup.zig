@@ -321,6 +321,7 @@ pub fn onHost(gpa: Allocator, s: mcdma_link.Spec, inv: node.Inventory, plan: u64
 
 fn reasonFor(o: *mcdma_link.Open, s: mcdma_link.Spec, diag: *Diag) void {
     const rank = mcdma_link.rankOf(s.names, diag.culprit.name.str()) orelse return;
+    _ = o.recordPeerFlapByRank(rank, words.nowNs() / std.time.ns_per_ms);
     diag.reason = o.ep.peerStatus(rank, &diag.buf) orelse "";
 }
 

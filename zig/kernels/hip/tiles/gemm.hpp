@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/arch.hpp"
 // Dot2 prefill GEMM (m >= 64), 128 x 128 a block: bit for bit affine_dot2_block's per-group dot2 chain and fma fold.
 
 #include <type_traits>
@@ -72,7 +73,7 @@ __device__ __forceinline__ void gemm_tile(typename Dec::Args& a) {
     const int xrow = tid >> 1;
     const int xhalf = tid & 1;
     // Rows past the end are not loaded, stored or summed: a stager wave has 16 rows, a summer 32: whole waves skip.
-    const int wave = __builtin_amdgcn_readfirstlane(tid >> 5);
+    const int wave = tf::subwave_id(tid);
     const bool xlive = wave * 16 < a.m - m0;
     const bool sxlive = (line & ~31) < a.m - m0;
     const int row_s = m0 + xrow < a.m ? m0 + xrow : 0;

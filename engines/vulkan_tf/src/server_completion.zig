@@ -11,16 +11,53 @@ const getJsonBool = @import("server_request.zig").getJsonBool;
 const getJsonF32 = @import("server_request.zig").getJsonF32;
 const getJsonU32 = @import("server_request.zig").getJsonU32;
 const getJsonUsize = @import("server_request.zig").getJsonUsize;
+const image_mod = @import("image.zig");
 const model_mod = @import("model.zig");
 const net = @import("server_net.zig").net;
+const origin = @import("server_origin.zig");
+const nextAfterFed = @import("prefix_cache.zig").nextAfterFed;
 const qwen4 = @import("server_qwen4.zig");
 const os = @import("os.zig");
 const runInkling2GenerateEx = @import("server_inkling.zig").runInkling2GenerateEx;
 const samp_mod = @import("sampler.zig");
 const sendError = @import("server_http.zig").sendError;
+const sendFailure = @import("server_http.zig").sendFailure;
 const sendJson = @import("server_http.zig").sendJson;
 const std = @import("std");
 const vision_mod = @import("vision.zig");
+
+/// Joins a message's text parts into one string owned by `owned` and queues the parts' image sources.
+fn flattenContentParts(
+    a: std.mem.Allocator,
+    parts: []const std.json.Value,
+    image_sources: *std.ArrayList([]const u8),
+    owned: *std.ArrayList([]u8),
+) ![]const u8 {
+    var txt_acc: std.ArrayList(u8) = .empty;
+    defer txt_acc.deinit(a);
+    for (parts) |part| {
+        if (part != .object) continue;
+        const po = part.object;
+        if (po.get("image_url")) |iu| {
+            if (iu == .string and iu.string.len > 0) {
+                try image_sources.append(a, iu.string);
+            } else if (iu == .object) {
+                if (iu.object.get("url")) |uv| {
+                    if (uv == .string and uv.string.len > 0) try image_sources.append(a, uv.string);
+                }
+            }
+        } else if (po.get("image")) |imv| {
+            if (imv == .string and imv.string.len > 0) try image_sources.append(a, imv.string);
+        }
+        if (po.get("text")) |tv| {
+            if (tv == .string) try txt_acc.appendSlice(a, tv.string);
+        }
+    }
+    try owned.ensureUnusedCapacity(a, 1);
+    const text = try txt_acc.toOwnedSlice(a);
+    owned.appendAssumeCapacity(text);
+    return text;
+}
 
 pub const Methods = struct {
     pub fn handleCompletion(self: *ServerEngine, sock: net.Socket, body: []const u8, is_chat: bool) !void {
@@ -146,29 +183,7 @@ pub const Methods = struct {
                     if (cv == .string) {
                         content = cv.string;
                     } else if (cv == .array) {
-                        var txt_acc: std.ArrayList(u8) = .empty;
-                        errdefer txt_acc.deinit(self.a);
-                        for (cv.array.items) |part| {
-                            if (part != .object) continue;
-                            const po = part.object;
-                            if (po.get("image_url")) |iu| {
-                                if (iu == .string and iu.string.len > 0) {
-                                    try image_sources.append(self.a, iu.string);
-                                } else if (iu == .object) {
-                                    if (iu.object.get("url")) |uv| {
-                                        if (uv == .string and uv.string.len > 0) try image_sources.append(self.a, uv.string);
-                                    }
-                                }
-                            } else if (po.get("image")) |imv| {
-                                if (imv == .string and imv.string.len > 0) try image_sources.append(self.a, imv.string);
-                            }
-                            if (po.get("text")) |tv| {
-                                if (tv == .string) try txt_acc.appendSlice(self.a, tv.string);
-                            }
-                        }
-                        const owned = try txt_acc.toOwnedSlice(self.a);
-                        try tmp_strs.append(self.a, owned);
-                        content = owned;
+                        content = try flattenContentParts(self.a, cv.array.items, &image_sources, &tmp_strs);
                     }
                 }
                 if (content.len > 0) {
@@ -218,6 +233,10 @@ pub const Methods = struct {
         defer if (vis_prompt_ids) |vp| self.a.free(vp);
         var vis_img_tok_id: u32 = 0;
 
+        if (!image_mod.allInline(image_sources.items)) {
+            sendError(sock, 400, "invalid_request_error", "images must be data: URIs");
+            return;
+        }
         if (image_sources.items.len > 0) {
             const vis = self.vision orelse {
                 sendError(sock, 400, "invalid_request_error", "model does not include a vision encoder");
@@ -283,7 +302,8 @@ pub const Methods = struct {
 
         if (stream) {
             self.stream_started = true;
-            _ = net.sendAll(sock, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+            var stream_head: [origin.head_max]u8 = undefined;
+            _ = net.sendAll(sock, origin.eventStreamHead(&stream_head));
         }
 
         const has_penalties = (sampling.repetition_penalty != 1.0 and sampling.repetition_penalty > 0.0) or
@@ -327,7 +347,7 @@ pub const Methods = struct {
                     );
                     if (m.pos > prompt_ids.len and gen_toks.items.len > 0) {
                         const fed = @min(gen_toks.items.len, @as(usize, m.pos) - prompt_ids.len);
-                        const last_next = if (fed < gen_toks.items.len) gen_toks.items[fed] else 0;
+                        const last_next = nextAfterFed(m.c.eos_ids[0..m.c.eos_count], gen_toks.items, fed, is_greedy);
                         pc.commitGenerated(gen_toks.items[0..fed], last_next) catch {};
                     }
                 } else {
@@ -345,7 +365,7 @@ pub const Methods = struct {
                     };
                     prev_tokens = self.activateSlot(prompt_ids, session_id) catch |err| switch (err) {
                         error.SlotsExhausted => {
-                            sendError(sock, 503, "engine_unavailable", "all context slots are bound to other sessions");
+                            sendFailure(sock, stream, 503, "engine_unavailable", "all context slots are bound to other sessions");
                             return;
                         },
                         else => return err,
@@ -471,3 +491,38 @@ pub const Methods = struct {
         sendJson(sock, 200, json_buf.items);
     }
 };
+
+fn flattenUnderFailures(a: std.mem.Allocator, parts: []const std.json.Value) !void {
+    var images: std.ArrayList([]const u8) = .empty;
+    defer images.deinit(a);
+    var owned: std.ArrayList([]u8) = .empty;
+    defer {
+        for (owned.items) |s| a.free(s);
+        owned.deinit(a);
+    }
+    const text = try flattenContentParts(a, parts, &images, &owned);
+    try std.testing.expectEqualStrings("hi there", text);
+    try std.testing.expectEqual(@as(usize, 1), owned.items.len);
+    try std.testing.expectEqual(@as(usize, 2), images.items.len);
+    try std.testing.expectEqualStrings("a.png", images.items[0]);
+    try std.testing.expectEqualStrings("b.png", images.items[1]);
+}
+
+test "chat content parts hand their joined text to the request at every allocation failure" {
+    const body =
+        \\[{"type":"text","text":"hi"},{"image_url":{"url":"a.png"}},7,{"image":"b.png","text":" there"}]
+    ;
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, body, .{});
+    defer parsed.deinit();
+    try flattenUnderFailures(std.testing.allocator, parsed.value.array.items);
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index });
+        flattenUnderFailures(failing.allocator(), parsed.value.array.items) catch |err| switch (err) {
+            error.OutOfMemory => continue,
+            else => return err,
+        };
+        if (!failing.has_induced_failure) break;
+    }
+    try std.testing.expect(fail_index > 3);
+}

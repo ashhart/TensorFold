@@ -57,6 +57,14 @@ export function ExportPanel() {
     return () => { active = false }
   }, [selection])
 
+  useEffect(() => {
+    if (!selection) return
+    // The header's esc button promises keyboard dismissal; an Escape that cancels IME input stays with the input.
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) choose(null) }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [selection, choose])
+
   if (!selection) return null
   const { threadId, mode, redact } = selection
   const currentPreview = preview?.selection === selection ? preview : null

@@ -195,6 +195,38 @@ fn candidate(rt: *const Runtime, pd: c.VkPhysicalDevice, want: Features, props: 
     return .{ .kind = props.deviceType, .family = family orelse 0, .refusal = refusal(props.apiVersion, props.deviceType, family, lacking), .lacking = lacking, .available = available };
 }
 
+fn writeVersion(w: *std.Io.Writer, v: u32) std.Io.Writer.Error!void {
+    if (v == 0) return w.writeAll("unknown");
+    const major = (v >> 22) & 0x7f;
+    const minor = (v >> 12) & 0x3ff;
+    const patch = v & 0xfff;
+    if (patch == 0) return w.print("{d}.{d}", .{ major, minor });
+    try w.print("{d}.{d}.{d}", .{ major, minor, patch });
+}
+
+/// One enumerated device row in a failed selection's diagnostic log.
+const DeviceLine = struct {
+    index: usize,
+    candidate: Candidate,
+    props: *const c.VkPhysicalDeviceProperties,
+
+    pub fn format(self: DeviceLine, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const why = if (self.candidate.refusal) |r| @errorName(r) else "eligible";
+        try w.print("vulkan device {d} {s}: {s}", .{ self.index, std.mem.sliceTo(&self.props.deviceName, 0), why });
+        if (self.candidate.refusal) |r| {
+            if (r == error.VulkanVersion) {
+                try w.writeAll(" (requires Vulkan ");
+                try writeVersion(w, runtime.api_1_3);
+                try w.writeAll(", found ");
+                try writeVersion(w, self.props.apiVersion);
+                try w.writeByte(')');
+                return;
+            }
+        }
+        try w.print(" {s}", .{self.candidate.lacking orelse ""});
+    }
+};
+
 pub const Options = struct { index: ?u32 = null, features: Features = .{}, preferred: Features = .{} };
 
 fn enabledFeatures(required: Features, preferred: Features, available: Features) Features {
@@ -238,9 +270,8 @@ pub const Device = struct {
         for (handles[0..n], cands[0..n], props[0..n]) |pd, *cand, *p| cand.* = candidate(rt, pd, options.features, p);
         const i = choose(cands[0..n], options.index) catch |e| {
             std.log.err("vulkan: no device chosen ({s}) among {d}", .{ @errorName(e), n });
-            for (cands[0..n], props[0..n], 0..) |cand, p, k| {
-                const why = if (cand.refusal) |r| @errorName(r) else "eligible";
-                std.log.err("vulkan device {d} {s}: {s} {s}", .{ k, std.mem.sliceTo(&p.deviceName, 0), why, cand.lacking orelse "" });
+            for (cands[0..n], props[0..n], 0..) |cand, *p, k| {
+                std.log.err("{f}", .{DeviceLine{ .index = k, .candidate = cand, .props = p }});
             }
             return e;
         };
@@ -305,6 +336,18 @@ fn queues(flags: c.VkQueueFlags, count: u32) c.VkQueueFamilyProperties {
     return .{ .queueFlags = flags, .queueCount = count };
 }
 
+fn testProps(name: []const u8, api_version: u32, kind: c.VkPhysicalDeviceType) c.VkPhysicalDeviceProperties {
+    var props: c.VkPhysicalDeviceProperties = std.mem.zeroes(c.VkPhysicalDeviceProperties);
+    @memcpy(props.deviceName[0..name.len], name);
+    props.apiVersion = api_version;
+    props.deviceType = kind;
+    return props;
+}
+
+fn testLine(index: usize, entry: Candidate, props: *const c.VkPhysicalDeviceProperties, buf: []u8) ![]const u8 {
+    return std.fmt.bufPrint(buf, "{f}", .{DeviceLine{ .index = index, .candidate = entry, .props = props }});
+}
+
 test "the compute queue prefers a dedicated family and refuses none" {
     const both = c.VK_QUEUE_GRAPHICS_BIT | c.VK_QUEUE_COMPUTE_BIT;
     try std.testing.expectEqual(@as(?u32, 1), computeFamily(&.{ queues(both, 1), queues(c.VK_QUEUE_COMPUTE_BIT, 2) }));
@@ -366,4 +409,76 @@ test "preferred features are enabled only when the chosen device has them" {
     }, .{ .storage16 = true, .subgroup_size_control = true });
     try std.testing.expect(enabled.storage16 and enabled.subgroup_size_control);
     try std.testing.expect(!enabled.compute_full_subgroups);
+}
+
+test "VulkanVersion names the required and physical device API versions" {
+    const gpu = c.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    const igpu = c.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    const cases = [_]struct { kind: c.VkPhysicalDeviceType, version: u32, expected: []const u8 }{
+        .{ .kind = gpu, .version = (1 << 22) | (2 << 12) | 155, .expected = "vulkan device 0 GeForce GTX 980M: VulkanVersion (requires Vulkan 1.3, found 1.2.155)" },
+        .{ .kind = igpu, .version = (1 << 22) | (2 << 12), .expected = "vulkan device 0 GeForce GTX 980M: VulkanVersion (requires Vulkan 1.3, found 1.2)" },
+        .{ .kind = gpu, .version = (1 << 29) | (1 << 22) | (2 << 12) | 155, .expected = "vulkan device 0 GeForce GTX 980M: VulkanVersion (requires Vulkan 1.3, found 1.2.155)" },
+        .{ .kind = igpu, .version = 0, .expected = "vulkan device 0 GeForce GTX 980M: VulkanVersion (requires Vulkan 1.3, found unknown)" },
+        .{ .kind = gpu, .version = (1 << 22) | (1 << 12) | 7, .expected = "vulkan device 0 GeForce GTX 980M: VulkanVersion (requires Vulkan 1.3, found 1.1.7)" },
+    };
+    for (cases) |case| {
+        const props = testProps("GeForce GTX 980M", case.version, case.kind);
+        const why = refusal(props.apiVersion, props.deviceType, 0, null);
+        try std.testing.expectEqual(@as(?Error, error.VulkanVersion), why);
+        const entry: Candidate = .{ .kind = props.deviceType, .family = 0, .refusal = why };
+        var buf: [128]u8 = undefined;
+        try std.testing.expectEqualStrings(case.expected, try testLine(0, entry, &props, &buf));
+    }
+}
+
+test "serve and probe selection preserve per-device version refusals" {
+    const gpu = c.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    const old = testProps("GeForce GTX 980M", (1 << 22) | (2 << 12) | 155, gpu);
+    const row = "vulkan device 0 GeForce GTX 980M: VulkanVersion (requires Vulkan 1.3, found 1.2.155)";
+    for ([_]Features{ .{}, .{ .storage16 = true, .int16 = true } }) |want| {
+        var lacking: ?[]const u8 = null;
+        if (runtime.atLeast13(old.apiVersion)) lacking = missing(want, .{});
+        const entry: Candidate = .{ .kind = old.deviceType, .family = 0, .refusal = refusal(old.apiVersion, old.deviceType, 0, lacking), .lacking = lacking };
+        try std.testing.expectEqual(@as(?Error, error.VulkanVersion), entry.refusal);
+        try std.testing.expectEqual(@as(?[]const u8, null), entry.lacking);
+        const single = [_]Candidate{entry};
+        try std.testing.expectError(error.NoDevice, choose(&single, null));
+        var buf: [128]u8 = undefined;
+        try std.testing.expectEqualStrings(row, try testLine(0, entry, &old, &buf));
+    }
+    const second = testProps("Old Integrated GPU", (1 << 22) | (1 << 12) | 7, c.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
+    const peer = testProps("RTX 4090", runtime.api_1_3, gpu);
+    const old_cand: Candidate = .{ .kind = old.deviceType, .family = 0, .refusal = refusal(old.apiVersion, old.deviceType, 0, null) };
+    const second_cand: Candidate = .{ .kind = second.deviceType, .family = 0, .refusal = refusal(second.apiVersion, second.deviceType, 0, null) };
+    const peer_cand: Candidate = .{ .kind = peer.deviceType, .family = 0, .refusal = refusal(peer.apiVersion, peer.deviceType, 0, null) };
+    try std.testing.expectEqual(@as(?Error, null), peer_cand.refusal);
+    const cands = [_]Candidate{ old_cand, second_cand, peer_cand };
+    try std.testing.expectError(error.NoDevice, choose(cands[0..2], null));
+    var buf: [128]u8 = undefined;
+    try std.testing.expectEqualStrings(row, try testLine(0, cands[0], &old, &buf));
+    try std.testing.expectEqualStrings("vulkan device 1 Old Integrated GPU: VulkanVersion (requires Vulkan 1.3, found 1.1.7)", try testLine(1, cands[1], &second, &buf));
+    try std.testing.expectEqual(@as(usize, 2), try choose(&cands, null));
+    try std.testing.expectEqual(@as(usize, 2), try choose(&cands, 2));
+    try std.testing.expectError(error.VulkanVersion, choose(&cands, 0));
+    try std.testing.expectError(error.NoDevice, choose(&cands, 3));
+    try std.testing.expectEqualStrings(row, try testLine(0, cands[0], &old, &buf));
+}
+
+test "non-version device diagnostics keep their reason and feature" {
+    const gpu = c.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    const cases = [_]struct { name: []const u8, kind: c.VkPhysicalDeviceType, family: ?u32, lacking: ?[]const u8, expected: []const u8 }{
+        .{ .name = "Capable GPU", .kind = gpu, .family = 0, .lacking = null, .expected = "vulkan device 0 Capable GPU: eligible " },
+        .{ .name = "No Int16 GPU", .kind = gpu, .family = 0, .lacking = "int16", .expected = "vulkan device 0 No Int16 GPU: MissingFeature int16" },
+        .{ .name = "CPU Vulkan", .kind = c.VK_PHYSICAL_DEVICE_TYPE_CPU, .family = 0, .lacking = null, .expected = "vulkan device 0 CPU Vulkan: SoftwareDevice " },
+        .{ .name = "No Queue GPU", .kind = gpu, .family = null, .lacking = null, .expected = "vulkan device 0 No Queue GPU: NoComputeQueue " },
+    };
+    for (cases) |case| {
+        const props = testProps(case.name, runtime.api_1_3, case.kind);
+        const why = refusal(props.apiVersion, props.deviceType, case.family, case.lacking);
+        const entry: Candidate = .{ .kind = props.deviceType, .family = case.family orelse 0, .refusal = why, .lacking = case.lacking };
+        var buf: [128]u8 = undefined;
+        try std.testing.expectEqualStrings(case.expected, try testLine(0, entry, &props, &buf));
+    }
+    const newer = testProps("Capable GPU", (1 << 22) | (4 << 12), gpu);
+    try std.testing.expectEqual(@as(?Error, null), refusal(newer.apiVersion, newer.deviceType, 0, null));
 }

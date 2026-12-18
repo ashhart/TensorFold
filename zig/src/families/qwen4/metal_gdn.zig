@@ -6,7 +6,9 @@ pub const Control = @import("gdn_control_source.zig").Control;
 pub fn source(a: std.mem.Allocator, keys: usize, values: usize, gate: gdn.Gate) ![]u8 {
     return @import("../flashnext/hybrid_sources.zig").Gdn.metal(a, @embedFile("../../../kernels/metal/decode/fn_gdn.metal"), @embedFile("../../../kernels/metal/flashnext/q4_gdn_step_af87f500308a9afb.metal"), keys, values, gate == .sigmoid);
 }
-pub const fast_source: []const u8 = @embedFile("../../../kernels/metal/qwen4/gdn_fast.metal");
+pub const fast_source: []const u8 = @embedFile("../../../kernels/metal/qwen4/gdn_fast.metal") ++
+    @embedFile("../../../kernels/metal/qwen4/gdn_batch.metal");
+pub const BatchSlot = extern struct { cs: u64, s: u64, cso: u64, so: u64, row0: u32, rows: u32 };
 pub const chunk_nax_source: []const u8 = @embedFile("../../../kernels/metal/qwen4/gdn_chunk_nax.metal") ++
     @embedFile("../../../kernels/metal/qwen4/gdn_chunk_nax_recur.metal");
 const ChunkNaxArgs = extern struct {
@@ -29,7 +31,7 @@ const ChunkNaxArgs = extern struct {
     off_beta: u64,
     off_gend: u64,
 };
-const FastArgs = extern struct {
+pub const FastArgs = extern struct {
     nk: u32,
     nv: u32,
     rows: u32,
@@ -75,7 +77,7 @@ pub fn Kernels(comptime metal: type) type {
                 }
                 return null;
             }
-            fn deinit(cn: *ChunkNax) void {
+            pub fn deinit(cn: *ChunkNax) void {
                 if (comptime @hasDecl(metal.Buffer, "deinit")) cn.scratch.deinit();
                 cn.recur.deinit();
                 cn.wy.deinit();
@@ -88,6 +90,8 @@ pub fn Kernels(comptime metal: type) type {
         fast_step: ?metal.Pipeline = null,
         fast_norm: ?metal.Pipeline = null,
         fast_norm_b4: ?metal.Pipeline = null,
+        fast_batch_r1: ?metal.Pipeline = null,
+        fast_batch_step: ?metal.Pipeline = null,
         chunk_nax: ?ChunkNax = null,
         keys: usize,
         values: usize,
@@ -116,7 +120,11 @@ pub fn Kernels(comptime metal: type) type {
             var fast_step: ?metal.Pipeline = null;
             var fast_norm: ?metal.Pipeline = null;
             var fast_norm_b4: ?metal.Pipeline = null;
+            var fast_batch_r1: ?metal.Pipeline = null;
+            var fast_batch_step: ?metal.Pipeline = null;
             errdefer {
+                if (fast_batch_step) |p| p.deinit();
+                if (fast_batch_r1) |p| p.deinit();
                 if (fast_norm_b4) |p| p.deinit();
                 if (fast_norm) |p| p.deinit();
                 if (fast_step) |p| p.deinit();
@@ -132,11 +140,17 @@ pub fn Kernels(comptime metal: type) type {
                             if (metal.Pipeline.init(device, flib, "qwen4_gdn_norm_gate", false)) |fn_p| {
                                 errdefer fn_p.deinit();
                                 if (metal.Pipeline.init(device, flib, "qwen4_gdn_norm_gate_b4", false)) |fn_b4| {
-                                    if (fr1.maxThreads() >= 256 and fs.maxThreads() >= 256 and fn_p.maxThreads() >= 32 and fn_b4.maxThreads() >= 128) {
+                                    if (fr1.maxThreads() >= 512 and fs.maxThreads() >= 256 and fn_p.maxThreads() >= 32 and fn_b4.maxThreads() >= 128) {
                                         fast_r1 = fr1;
                                         fast_step = fs;
                                         fast_norm = fn_p;
                                         fast_norm_b4 = fn_b4;
+                                        if (metal.Pipeline.init(device, flib, "qwen4_gdn_batch_r1_split", false)) |p| {
+                                            if (p.maxThreads() >= 512) fast_batch_r1 = p else p.deinit();
+                                        } else |_| {}
+                                        if (metal.Pipeline.init(device, flib, "qwen4_gdn_step_batch", false)) |p| {
+                                            if (p.maxThreads() >= 256) fast_batch_step = p else p.deinit();
+                                        } else |_| {}
                                     } else {
                                         fn_b4.deinit();
                                         fn_p.deinit();
@@ -157,7 +171,7 @@ pub fn Kernels(comptime metal: type) type {
                 } else |_| {}
             };
             const chunk_nax = if (control == .production) ChunkNax.load(device, values, metal4) else null;
-            return .{ .device = device, .pipe = pipe, .fast_r1 = fast_r1, .fast_step = fast_step, .fast_norm = fast_norm, .fast_norm_b4 = fast_norm_b4, .chunk_nax = chunk_nax, .keys = keys, .values = values, .gate = gate, .control = control };
+            return .{ .device = device, .pipe = pipe, .fast_r1 = fast_r1, .fast_step = fast_step, .fast_norm = fast_norm, .fast_norm_b4 = fast_norm_b4, .fast_batch_r1 = fast_batch_r1, .fast_batch_step = fast_batch_step, .chunk_nax = chunk_nax, .keys = keys, .values = values, .gate = gate, .control = control };
         }
         pub fn supportsLastOnly(self: *const Self) bool {
             return self.fast_step != null and self.fast_norm != null;
@@ -165,12 +179,67 @@ pub fn Kernels(comptime metal: type) type {
         /// The owner drains its queue before releasing a recurrence used by queued work.
         pub fn deinit(self: *Self) void {
             if (self.chunk_nax) |*cn| cn.deinit();
+            if (self.fast_batch_step) |p| p.deinit();
+            if (self.fast_batch_r1) |p| p.deinit();
             if (self.fast_norm_b4) |p| p.deinit();
             if (self.fast_norm) |p| p.deinit();
             if (self.fast_step) |p| p.deinit();
             if (self.fast_r1) |p| p.deinit();
             self.pipe.deinit();
             self.* = undefined;
+        }
+        /// Batched multi-stream GDN recurrence + RMSNorm/gate in 2 dispatches (2..64 streams, 0-ULP exact).
+        pub fn encodeBatch(
+            self: *const Self,
+            encoder: metal.ComputeEncoder,
+            p: gdn.Params,
+            views: [6]View,
+            slots: []const BatchSlot,
+            res_ids: anytype,
+            all_single: bool,
+        ) !bool {
+            if (comptime !(@hasDecl(metal.ComputeEncoder, "useResources") and @hasField(metal.Buffer, "id"))) return false;
+            if (self.control != .production or slots.len < 2 or slots.len > 64 or p.rows == 0) return false;
+            if (p.weight_flags & 3 != 3 or p.keys != self.keys or p.values != self.values or p.gate != self.gate) return false;
+            if (encoder.deviceId() != self.device.id) return false;
+            const pipe = (if (all_single) self.fast_batch_r1 else self.fast_batch_step) orelse return false;
+            const fn_p = self.fast_norm orelse return false;
+            const args: FastArgs = .{
+                .nk = @intCast(self.keys),
+                .nv = @intCast(self.values),
+                .rows = @intCast(p.rows),
+                .is_sigmoid = @intFromBool(self.gate == .sigmoid),
+                .norm_round = if (p.weight_flags & 4 == 0) 1 else 0,
+                .conv_round = @intFromBool(p.weight_flags & 8 != 0),
+                .eps = p.eps,
+                .last_only = 0,
+                .state_stride = @intCast(p.row_stride),
+            };
+            if (res_ids.len != 0) encoder.useResources(res_ids, metal.ResourceUsage.read | metal.ResourceUsage.write);
+            encoder.setPipeline(pipe);
+            for ([_]usize{ 0, 1, 2, 3, 5 }, 0..) |vi, bi| encoder.setBuffer(views[vi].buffer, views[vi].offset, bi);
+            encoder.setBytes(std.mem.sliceAsBytes(slots), 5);
+            encoder.setBytes(std.mem.asBytes(&args), 6);
+            const thr: usize = if (all_single) 512 else 256;
+            encoder.dispatchGroups(metal.Size.of(self.values, 4, slots.len), metal.Size.of(thr, 1, 1));
+            encoder.barrier();
+            if (self.fast_norm_b4) |fn_b4| {
+                encoder.setPipeline(fn_b4);
+                encoder.setBuffer(views[0].buffer, views[0].offset, 0);
+                encoder.setBuffer(views[4].buffer, views[4].offset, 1);
+                encoder.setBuffer(views[5].buffer, views[5].offset, 2);
+                encoder.setBytes(std.mem.asBytes(&args), 3);
+                encoder.dispatchGroups(metal.Size.of(self.values, (p.rows + 3) / 4, 1), metal.Size.of(128, 1, 1));
+            } else {
+                encoder.setPipeline(fn_p);
+                encoder.setBuffer(views[0].buffer, views[0].offset, 0);
+                encoder.setBuffer(views[4].buffer, views[4].offset, 1);
+                encoder.setBuffer(views[5].buffer, views[5].offset, 2);
+                encoder.setBytes(std.mem.asBytes(&args), 3);
+                encoder.dispatchGroups(metal.Size.of(self.values, p.rows, 1), metal.Size.of(32, 1, 1));
+            }
+            encoder.barrier();
+            return true;
         }
         pub fn encode(self: *Self, encoder: metal.ComputeEncoder, p: gdn.Params, views: [10]View) !void {
             return self.encodeMode(encoder, p, views, 0, false);
@@ -231,7 +300,7 @@ pub fn Kernels(comptime metal: type) type {
                     encoder.setBuffer(views[vi].buffer, views[vi].offset, bi);
                 }
                 encoder.setBytes(std.mem.asBytes(&args), 9);
-                encoder.dispatchGroups(metal.Size.of(p.values, 4, 1), metal.Size.of(256, 1, 1));
+                encoder.dispatchGroups(metal.Size.of(p.values, 4, 1), metal.Size.of(512, 1, 1));
                 encoder.barrier();
                 encoder.setPipeline(fn_p);
                 encoder.setBuffer(views[0].buffer, views[0].offset, 0);

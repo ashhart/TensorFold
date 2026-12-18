@@ -257,7 +257,7 @@ pub const Strict = struct {
 };
 
 pub const Mode = enum { plain, wrapped, wrapped_early };
-pub const Case = struct { root_copies: bool = false, copy_cap: ?usize = null, prompt: []const u32, max_new: u32 = 40, sampling: ?Sampling = null, drafts: bool = true, restored: u32 = 0, grammar: ?*grammar.Constraint = null };
+pub const Case = struct { adaptive: bool = false, suffix_vote: bool = false, root_copies: bool = false, copy_cap: ?usize = null, prompt: []const u32, max_new: u32 = 40, sampling: ?Sampling = null, drafts: bool = true, restored: u32 = 0, grammar: ?*grammar.Constraint = null, plain_streams: u32 = 0, zero_off: bool = false };
 pub const Out = struct {
     tokens: [][]u32,
     drafted: u64 = 0,
@@ -266,19 +266,17 @@ pub const Out = struct {
     head: FakeDrafter,
     rounds: u64,
 };
-
 var costs: [16]Cost = undefined;
-
 pub fn base() Model {
     for (&costs, 1..) |*c, w| c.* = .{ .width = @intCast(w), .ms = 5.0 + 0.8 * @as(f64, @floatFromInt(w)) };
     return .{ .exact_width = 16, .gpu_tokens = true, .window_costs = &costs, .hidden_rows = true, .batch_rows = 32, .max_streams = 8 };
 }
-
 pub var lazy_rows: u32 = 0; // Facts.lazy_rows of run's drafter (drafted_lazy_test sets it)
+pub var log: ?*@import("events.zig").Log = null; // run's decision log (drafted_lazy_test reads the budgets)
 pub fn run(cases: []const Case, mode: Mode, batched: bool) !Out {
     var target: fake.Fake = .{ .gpa = gpa };
     defer target.deinit();
-    var head: FakeDrafter = .{ .facts_ = .{ .depth = 6, .step_ms = 0.5, .batched = batched, .lazy_rows = lazy_rows } };
+    var head: FakeDrafter = .{ .facts_ = .{ .depth = 6, .step_ms = 0.5, .batched = batched, .lazy_rows = lazy_rows, .zero_streams = !cases[0].zero_off } };
     var strict: Strict = .{ .inner = target.backend() };
     defer strict.deinit();
     var target_backend = strict.backend();
@@ -290,11 +288,15 @@ pub fn run(cases: []const Case, mode: Mode, batched: bool) !Out {
     try std.testing.expectEqual(mode == .wrapped_early, wrapped.backend().penalties);
     var m = base();
     m.root_copies = cases[0].root_copies;
+    m.plain_streams = cases[0].plain_streams; // with no shared allocation: rounds of this many streams draft none
     var cfg = try Config.init(gpa, if (mode != .plain) wrapped.facts(m) else m, 16, 15);
     defer cfg.deinit(gpa);
     cfg.copy_cap = cases[0].copy_cap;
+    if (cases[0].adaptive) cfg.k.adaptive_depth = true;
+    cfg.allocate_shared_drafts = cfg.allocate_shared_drafts and cases[0].plain_streams == 0;
     var clock: fake.FixedClock = .{};
     var engine = Engine.init(gpa, &cfg, if (mode != .plain) wrapped.backend() else target.backend(), clock.clock());
+    engine.log = log;
     defer engine.deinit();
     const streams = try gpa.alloc(sm.Stream, cases.len);
     defer gpa.free(streams);
@@ -313,7 +315,7 @@ pub fn run(cases: []const Case, mode: Mode, batched: bool) !Out {
             k.* = try target.save(&early, c.restored);
             b.release(&early);
         }
-        p.* = try SuffixLookup.init(gpa, .{ .min_match = 4 });
+        p.* = try SuffixLookup.init(gpa, .{ .min_match = 4, .vote_below = if (c.suffix_vote) cfg.enter_match else 0 });
         s.* = try sm.Stream.init(gpa, .{ .id = "s", .prompt = c.prompt, .max_new = c.max_new, .eos = &.{96}, .sampling = c.sampling, .drafts = c.drafts, .proposer = p.proposer(), .reuse = .{ .saved = k.*, .at = c.restored }, .grammar = c.grammar });
     }
     defer for (streams, proposers) |*s, *p| {

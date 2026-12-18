@@ -8,6 +8,7 @@
 #include <algorithm>
 
 #include "../exl3_decode.cuh"
+#include "common/cp_async.cuh"
 
 using namespace tf_exl3;
 
@@ -76,14 +77,14 @@ __device__ __forceinline__ void load_step(const uint32_t* step, int lane, uint32
     constexpr int TW = tile_words<K2>(), LW = lane_words<K2>();
     if constexpr (step_shuffled<K2>()) {
 #pragma unroll
-        for (int c = 0; c < step_regs<K2>(); ++c) raw[c] = __ldg(step + c * 32 + lane);
+        for (int c = 0; c < step_regs<K2>(); ++c) raw[c] = tf_common::ld_nc_evict_first32(step + c * 32 + lane);
     } else {
         int word, offset;
         lane_start<K2>(lane, word, offset);
 #pragma unroll
         for (int j = 0; j < 8; ++j)
 #pragma unroll
-            for (int q = 0; q < LW; ++q) raw[j * LW + q] = __ldg(step + j * TW + (word + q) % TW);
+            for (int q = 0; q < LW; ++q) raw[j * LW + q] = tf_common::ld_nc_evict_first32(step + j * TW + (word + q) % TW);
     }
 }
 

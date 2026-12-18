@@ -133,7 +133,8 @@ export function awayItemToRow(item: AwayBriefItem, deps: AwayBriefRowDeps): Away
 export function ticketNeedsAttention(ticket: Ticket) {
   return ticket.status === 'review'
     || ticket.status === 'needs_clarification'
-    || ticket.priority === 'urgent'
+    // A completed urgent ticket is done; keeping it would show a critical Dispatch row for finished work.
+    || (ticket.priority === 'urgent' && ticket.status !== 'completed')
     || (ticket.priority === 'high' && ['ready', 'in_progress'].includes(ticket.status))
 }
 

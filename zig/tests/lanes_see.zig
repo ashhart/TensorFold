@@ -114,12 +114,14 @@ fn run(device: mtl.Device, queue: mtl.Queue, n: usize, prompt: usize, dims: [3]u
     defer a.free(prompt_v);
     var last: kv.Round = undefined;
     for (0..3) |round| {
-        const active = if (round == 1 and n > 1) c.shape.activeMask() & ~@as(u16, 2) else c.shape.activeMask();
+        var active = try c.shape.mask(a, true);
+        defer active.deinit(a);
+        if (round == 1 and n > 1) active.unset(1);
         const ticket = try c.begin(active);
         var slots: [16]u32 = undefined;
         var owners: [16]usize = undefined;
         var used: usize = 0;
-        for (0..n) |lane| if (active & (@as(u16, 1) << @intCast(lane)) != 0) {
+        for (0..n) |lane| if (active.isSet(lane)) {
             owners[used] = lane;
             slots[used] = @intCast(try c.slot(ticket, lane));
             for (0..width) |d| {

@@ -20,3 +20,10 @@ pub fn Sink(comptime B: type) type {
 pub fn label(buffer: []u8, layer: ?usize, scope: []const u8, node: []const u8) ![]const u8 {
     return if (layer) |l| std.fmt.bufPrint(buffer, "model.layers.{d}.{s}.{s}", .{ l, scope, node }) else if (scope.len == 0) std.fmt.bufPrint(buffer, "{s}", .{node}) else std.fmt.bufPrint(buffer, "{s}.{s}", .{ scope, node });
 }
+pub fn hcScope(b: @import("hybrid_graph").Boundary) []const u8 {
+    return switch (b) {
+        .readout => "model.hyper_connection_mixer",
+        .attention => "attn_hyper_connection",
+        .mlp => "mlp_hyper_connection",
+    };
+}

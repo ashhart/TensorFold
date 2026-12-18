@@ -33,6 +33,7 @@ from . import (
     living_checks,
     living_versions,
     quality,
+    release,
     replay,
     series,
     server_bench,
@@ -85,7 +86,8 @@ from .server_http import (
 
 def create_app(*, settings: settings_mod.Settings | None = None, engine: Engine | None = None,
                catalog: Catalog | None = None, token: str | None = None, bench_store: bench.Store | None = None,
-               bind_host: str = "127.0.0.1", allowed_hosts: list[str] | None = None) -> FastAPI:
+               bind_host: str = "127.0.0.1", allowed_hosts: list[str] | None = None,
+               release_notice: bool = False) -> FastAPI:
     s = settings or settings_mod.load()
 
     settings_mod.secure_config_dir()                 # conversations and the engine's log are this user's alone
@@ -523,15 +525,18 @@ def create_app(*, settings: settings_mod.Settings | None = None, engine: Engine 
             time.sleep(2)
         raise RuntimeError("the copy did not serve in time")
 
-    def copy_name(name: str) -> str:
+    def copy_name(name: str, *, must_exist: bool = False) -> str:
         try:
-            living.folder(name)
+            exists = living.has_copy(name)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+        if must_exist and not exists:
+            raise HTTPException(404, f"no living copy named {name}")
         return name
 
     server_security.install(_engine_key_given, allowed_hosts, app, logs_cookie, token, view_cookie, LOOPBACK_NAMES)
-    machine = server_system.install(app, cat, kept, s, used, eng)
+    app.state.release = release.Notice(lambda: release_notice and s.release_notice)
+    machine = server_system.install(app, cat, kept, s, used, eng, app.state.release)
     engine_info = server_engine.install(_start_held, app, bind_host, cat, checker, dl, eng, friendly_name, gate, held_in_thread, links, logs_cookie, s, signals, start_lock, token, used, LOOPBACK_NAMES)
     server_bench.install(_two, app, bench_go, comparisons, concurrency, engine_named, quality_info, runner, s, served_name)
     server_settings.install(app, eng, gate, s, save_settings, user_settings)
@@ -539,14 +544,7 @@ def create_app(*, settings: settings_mod.Settings | None = None, engine: Engine 
     server_connect.install(app, eng, s, token)
     server_fleet.install(app, eng, engine_info, fleet_body, machine, peers, run_checks, s, token, used)
     server_storage.install(app, catalog_repos, gate, in_use)
-    def _myelin_key_ok(request: Request) -> bool:
-        if request.headers.get("x-studio-token") or "token" in request.query_params:
-            return False
-        auth = request.headers.get("authorization") or ""
-        given = auth[7:] if auth.lower().startswith("bearer ") else request.headers.get("x-api-key") or ""
-        return eng.key_has_install_scope(given)
-
-    server_relay.install(app, proxy, _myelin_key_ok)
+    server_relay.install(app, proxy)
     server_myelin_synth.install(app, s, eng)
     server_myelin_hive.install(app, s, eng, peers)
     server_living.install(app, bench_go, cat, chore, copy_name, creating, eng, engine_get, gate, launch, looked_for_base, no_store, peers, run_chore, runner, served_copy, served_name, settled, teacher, view_cookie, wait_running)

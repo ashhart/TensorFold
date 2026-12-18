@@ -7,6 +7,7 @@ const hl = @import("../launch.zig");
 const Module = @import("../module.zig").Module;
 const Function = @import("../module.zig").Function;
 const affine = @import("affine.zig");
+const tuning = @import("../tuning/tuning.zig");
 const util = @import("util.zig");
 
 const Error = runtime.Error;
@@ -106,6 +107,8 @@ pub const Kernels = struct {
     wmma12: bool,
     /// The tile served products run on: WMMA on gfx12 when the policy says matrix=on, else dot2.
     serve: Tile = .dot2,
+    /// Table exceptions are exact products, with the existing policy everywhere else.
+    dot2_shapes: []const tuning.DenseDot2Shape = &.{},
 
     /// `tiles` is dot2_tiles.hip's module, where every build keeps both symbols.
     pub fn load(tiles: Module, bf16: bool, wmma12: bool, matrix: affine.Matrix) Error!Kernels {
@@ -121,6 +124,14 @@ pub const Kernels = struct {
         return if (bf16 and wmma12 and matrix == .on) .wmma12 else .dot2;
     }
 
+    pub fn selectedShape(k: *const Kernels, tile: Tile, m: c_int, n: c_int, kk: c_int) Shape {
+        const ordinary = shapeOf(tile, m, n, kk);
+        if (tile == .dot2 and ordinary == .dot2_dec4) {
+            for (k.dot2_shapes) |shape| if (m == shape.m and n == shape.n and kk == shape.k) return .dot2;
+        }
+        return ordinary;
+    }
+
     /// The product's refusal, or null: a BF16 build (gfx12 for WMMA), K in whole groups, 16-byte rows and bases.
     pub fn refusal(k: *const Kernels, tile: Tile, x: u64, w: u64, m: c_int, n: c_int, kk: c_int) ?[]const u8 {
         if (!k.bf16) return "the BF16 dense GEMM needs a BF16 build";
@@ -133,7 +144,7 @@ pub const Kernels = struct {
 
     /// y = x . W^T for `m` BF16 rows of x and the [n, k] BF16 weights on `tile`: fp32 into `out`, or BF16 into `out16`.
     pub fn gemm(k: *const Kernels, r: *const runtime.Runtime, tile: Tile, x: u64, w: u64, out: u64, out16: u64, m: c_int, n: c_int, kk: c_int, s: abi.Stream) Error!void {
-        return k.gemmOn(r, tile, shapeOf(tile, m, n, kk), x, w, out, out16, m, n, kk, s);
+        return k.gemmOn(r, tile, k.selectedShape(tile, m, n, kk), x, w, out, out16, m, n, kk, s);
     }
 
     /// act (m, n / 2) = silu(gate) x up of a packed gate/up weight (n, k): the plain product then tf_silu_mul's bytes.

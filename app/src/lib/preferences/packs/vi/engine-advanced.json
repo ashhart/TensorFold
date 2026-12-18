@@ -29,5 +29,14 @@
  "Strength scales the added direction. Large values can degrade replies.": "Cường độ thay đổi độ lớn của hướng được cộng vào. Giá trị lớn có thể làm giảm chất lượng câu trả lời.",
  "The strength must be above 0 and at most {value0}.": "Cường độ phải lớn hơn 0 và không quá {value0}.",
  "This build's TensorFold engine does not offer control vectors yet, so the engine in use cannot take one.": "Bản dựng này của động cơ TensorFold chưa có véc-tơ điều khiển, nên động cơ đang dùng không nhận được.",
- "With a control vector in force, replies are steered toward the style or topic the file encodes. Only add-style vectors are supported; the engine refuses project vectors and files it cannot validate.": "Khi véc-tơ điều khiển có hiệu lực, câu trả lời được dẫn hướng theo phong cách hoặc chủ đề mà tệp mã hóa. Chỉ hỗ trợ véc-tơ kiểu cộng (add); động cơ từ chối véc-tơ project và các tệp mà nó không thể xác thực."
+ "With a control vector in force, replies are steered toward the style or topic the file encodes. Only add-style vectors are supported; the engine refuses project vectors and files it cannot validate.": "Khi véc-tơ điều khiển có hiệu lực, câu trả lời được dẫn hướng theo phong cách hoặc chủ đề mà tệp mã hóa. Chỉ hỗ trợ véc-tơ kiểu cộng (add); động cơ từ chối véc-tơ project và các tệp mà nó không thể xác thực.",
+ "Day-0 Hugging Face fallback": "Dự phòng Day-0 Hugging Face",
+ "Runs unsupported Day-0 Hugging Face architectures through local Python transformers when native TensorFold has no kernel for the model type. Native TensorFold models always stay on the native engine and are never downgraded.": "Chạy các kiến trúc Day-0 Hugging Face chưa được hỗ trợ thông qua Python transformers cục bộ khi TensorFold gốc chưa có kernel cho loại mô hình đó. Các mô hình TensorFold gốc luôn chạy trên động cơ gốc và không bao giờ bị hạ cấp.",
+ "This build's TensorFold engine does not offer Day-0 Hugging Face fallback yet.": "Động cơ TensorFold trong bản dựng này chưa hỗ trợ dự phòng Day-0 Hugging Face.",
+ "Enable Day-0 Hugging Face Transformers fallback": "Bật dự phòng Day-0 Hugging Face Transformers",
+ "In force in the loaded engine (--hf-fallback).": "Đang có hiệu lực trong động cơ đã tải (--hf-fallback).",
+ "Enabled · Passes --hf-fallback at the next engine launch.": "Đã bật · Truyền --hf-fallback trong lần khởi chạy động cơ tiếp theo.",
+ "Off by default · Only native TensorFold models run.": "Mặc định tắt · Chỉ chạy các mô hình TensorFold gốc.",
+ "Device mode": "Chế độ thiết bị",
+ "Auto-detected by the local transformers runtime ({value0}).": "Tự động phát hiện bởi môi trường chạy transformers cục bộ ({value0})."
 }

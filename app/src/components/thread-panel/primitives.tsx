@@ -37,6 +37,8 @@ export function deriveActivity(thread: Thread) {
     if (it.state && it.state !== 'ok') continue
     if (it.tool === 'write_file' && it.path) { if (!outputs.has(it.path)) outputs.set(it.path, 'Created') }
     else if (it.tool === 'edit_file' && it.path) { if (outputs.get(it.path) !== 'Created') outputs.set(it.path, 'Edited') }
+    // A patch's path is only a label (`workspace` for several files); the files it changed are in changedPaths.
+    else if (it.tool === 'apply_patch') { for (const path of it.changedPaths ?? []) if (outputs.get(path) !== 'Created') outputs.set(path, 'Edited') }
     else if (it.tool === 'read_file' && it.path) { if (!outputs.has(it.path)) sources.add(it.path) }
     else if (it.tool === 'run_command') commands++
   }

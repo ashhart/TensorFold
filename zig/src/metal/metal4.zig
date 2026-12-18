@@ -28,8 +28,8 @@ const flush_device: usize = 1;
 
 /// Command buffers a queue keeps; a slot is begun again once its last commit has completed.
 pub const ring = 64;
-const page_bytes: usize = 256 << 10;
-const max_pages = 32;
+pub const page_bytes: usize = 256 << 10;
+pub const max_pages = 32;
 const max_events = 4;
 /// Feedback kept a slot, by commit: a reader is never more than one commit behind.
 const history = 4;
@@ -343,6 +343,7 @@ pub const State = struct {
 
     /// A Metal 4 queue on `device` with its slots and its residency set, or null where Metal 4 is missing.
     pub fn open(device: Id, timeline_rounds: u32) ?*State {
+        if (comptime !darwin) return null;
         const queue = objc.msg(?Id, device, "newMTL4CommandQueue", .{}) orelse return null;
         const q = heap.create(State) catch @panic("metal 4: out of memory");
         q.* = .{
@@ -443,7 +444,7 @@ pub const State = struct {
 
     /// Blocks until the queue's event reaches `v`, or `ms` ran out (false).
     fn reach(q: *State, v: u64, ms: u64) bool {
-        if (objc.msg(u64, q.event, "signaledValue", .{}) >= v) return true;
+        if (@import("metal4_wait.zig").spinReach(q.event, v)) return true;
         var seconds: u64 = 0;
         while (!objc.msg(bool, q.event, "waitUntilSignaledValue:timeoutMS:", .{ v, @as(u64, 1000) })) {
             seconds += 1;

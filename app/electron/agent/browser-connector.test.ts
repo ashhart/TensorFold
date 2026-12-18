@@ -154,6 +154,42 @@ console.log('browser connector tests:')
   }
 }
 
+{
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vontra-browser-shape-'))
+  try {
+    const historyPath = path.join(root, 'history.json')
+    const scanOne = async (body: unknown, extra: BrowserConnectorSettings['sources'] = []) => {
+      await fs.writeFile(historyPath, JSON.stringify(body), 'utf8')
+      const source = { ...makeBrowserHistorySource(historyPath, 100), lastSyncAt: 123, lastError: 'Previous source issue' }
+      const result = await scanBrowserItems({ sources: [source, ...extra], maxItems: 20, lastSyncAt: null })
+      assert.equal(source.lastSyncAt, 123)
+      assert.equal(source.lastError, 'Previous source issue')
+      return { ...result, history: result.sources[0] }
+    }
+    for (const body of [42, {}, { items: {} }, { history: 'legacy-format' }]) {
+      const { items, history } = await scanOne(body)
+      assert.deepEqual(items, [])
+      assert.match(history.lastError ?? '', /JSON array|items\/history\/visits/)
+      assert.equal(history.lastSyncAt, 123)
+    }
+    for (const body of [[], { items: [] }, { history: [] }, { visits: [] }]) {
+      const { items, history } = await scanOne(body)
+      assert.deepEqual(items, [])
+      assert.equal(history.lastError, null)
+      assert.notEqual(history.lastSyncAt, null)
+      assert.notEqual(history.lastSyncAt, 123)
+    }
+    const tab = makeBrowserCurrentTabSource({ url: 'https://example.test/current', title: 'Good tab' }, 200)
+    const mixed = await scanOne({ history: 'legacy-format' }, [tab])
+    assert.deepEqual(mixed.items.map((item) => item.title), ['Good tab'])
+    assert.match(mixed.history.lastError ?? '', /items\/history\/visits/)
+    assert.equal(mixed.sources[1].lastError, null)
+    ok('unsupported history export roots keep a source error; valid empty exports still sync')
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+}
+
 console.log(`\n${passed} checks passed.`)
 }
 

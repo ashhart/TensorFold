@@ -12,14 +12,12 @@ const Exl3Run = if (@hasDecl(@import("core"), "exl3_projection")) @import("exl3.
 const Ref = projection.Ref;
 const Linear = projection.Linear;
 pub const Tensor = cp.Tensor;
-
 pub const Gdn = struct { qkv: Linear, zba: Linear, out: Linear, conv: Tensor, a_log: Tensor, dt: Tensor, norm: Tensor };
 pub const Attention = struct { q: Linear, kv: Linear, out: Linear, q_norm: Tensor, k_norm: Tensor };
 /// The routed block: the router (experts, shared gate, zero rows), the stacked experts, the shared expert's matrices.
 pub const Moe = struct { router: row_gpu.Weights, gate: row_gpu.Experts, up: row_gpu.Experts, down: row_gpu.Experts, shared_gate: row_gpu.Weights, shared_up: row_gpu.Weights, shared_down: row_gpu.Weights };
 /// With experts, `gu` and `down` are the shared expert's.
 pub const Layer = struct { norm: Tensor, post_norm: Tensor, gu: Linear, down: Linear, moe: ?Moe = null, mixer: union(@import("config.zig").Kind) { linear: Gdn, attention: Attention } };
-
 /// The 27B's MTP draft head (`mtp-4bit.safetensors` beside the checkpoint); its norms hold 1 + w, as the 35B's do.
 pub const Mtp = struct { norm_embed: Tensor, norm_hidden: Tensor, fc: Linear, layer: Layer, norm: Tensor };
 
@@ -90,7 +88,7 @@ pub fn repacked(name: []const u8, _: usize) bool {
     return false;
 }
 
-const Builder = struct {
+pub const Builder = struct {
     allocator: std.mem.Allocator,
     device: mtl.Device,
     checkpoint: *const cp.Checkpoint,
@@ -185,7 +183,7 @@ const Builder = struct {
     }
 
     /// Parts at their widths and K windows, all staged before any is viewed: the stage is one reused buffer.
-    fn linear(b: Builder, parts: []const Part, k: usize) !Linear {
+    pub fn linear(b: Builder, parts: []const Part, k: usize) !Linear {
         var arena = std.heap.ArenaAllocator.init(b.allocator);
         defer arena.deinit();
         if (parts.len > 3) return error.BadProjectionShape;
@@ -551,7 +549,8 @@ pub fn regJobs(a: std.mem.Allocator, jobs: *std.ArrayList(lane.Order), p: Linear
 fn weightsOf(t: projection.Triple, n: usize, k: usize) row_gpu.Weights {
     return .{ .w = t.weight.buffer, .w_off = t.weight.offset, .scales = t.scales.buffer, .s_off = t.scales.offset, .biases = t.biases.buffer, .b_off = t.biases.offset, .n = n, .k = k, .group = t.group, .bits = t.bits };
 }
-
+pub const FullHead = @import("gpu_weights_full_head.zig").FullHead;
+pub const fullHead = @import("gpu_weights_full_head.zig").fullHead;
 pub fn ref(t: Tensor) Ref {
     return .{ .buffer = t.buffer, .offset = t.offset };
 }

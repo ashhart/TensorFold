@@ -45,17 +45,19 @@ export const modelRouter = new ModelRouter({
   setState: (state) => { store.modelRouteState = state },
 })
 
+// The globally selected account belongs to the active provider only; any other provider keeps its own default.
+function ambientProviderAccountId(provider: Provider): string | null {
+  const active = provider.id === store.settings.activeProviderId ? store.settings.activeProviderAccountId : null
+  return active ?? provider.defaultAccountId ?? null
+}
+
 export function selectedProviderAccountId(provider: Provider, accountId?: string | null): string | null {
-  const effectiveAccountId = accountId === undefined
-    ? (store.settings.activeProviderAccountId ?? provider.defaultAccountId ?? null)
-    : accountId
+  const effectiveAccountId = accountId === undefined ? ambientProviderAccountId(provider) : accountId
   return selectProviderAccount(provider, effectiveAccountId)?.id ?? null
 }
 
 export function runtimeProvider(provider: Provider, accountId?: string | null): Provider {
-  const effectiveAccountId = accountId === undefined
-    ? (store.settings.activeProviderAccountId ?? provider.defaultAccountId ?? null)
-    : accountId
+  const effectiveAccountId = accountId === undefined ? ambientProviderAccountId(provider) : accountId
   return providerWithAccount(provider, effectiveAccountId)
 }
 
@@ -390,7 +392,9 @@ export function resolveProjectProvider(project?: Project | null, accountId?: str
     allowed.find((p) => p.id === store.settings.activeProviderId) ??
     allowed[0]
   if (!baseProvider) throw new Error(project?.localOnly ? 'Configure a local provider before running this local-only project.' : 'Configure a provider and model first.')
-  const requestedAccountId = accountId !== undefined ? accountId : (project?.defaultProviderAccountId ?? store.settings.activeProviderAccountId ?? baseProvider.defaultAccountId ?? null)
+  // A project's account belongs to the project's provider; a fallback provider keeps its own default account.
+  const projectAccountId = baseProvider.id === project?.defaultProviderId ? project?.defaultProviderAccountId : null
+  const requestedAccountId = accountId !== undefined ? accountId : (projectAccountId ?? ambientProviderAccountId(baseProvider))
   const providerAccountId = selectedProviderAccountId(baseProvider, requestedAccountId)
   const activeModel = store.settings.activeProviderId === baseProvider.id ? store.settings.activeModel : null
   const model = resolveProviderModel(baseProvider, providerAccountId, modelOverride, project?.defaultModel, activeModel)

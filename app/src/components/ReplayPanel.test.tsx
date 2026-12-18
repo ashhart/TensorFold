@@ -108,5 +108,63 @@ completeOld()
 await oldLaunch
 assert.match(text(render()), /Explain why five is odd/)
 assert.equal(button('Replay as new task').props.disabled, false, 'an old success leaves the reopened replay usable')
+function deferImport() {
+  let resolve!: (value: { bundle?: RunExportBundle; error?: string }) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<{ bundle?: RunExportBundle; error?: string }>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
+}
+const fixtureBundle = (title: string) => ({ bundle: { mode: 'full', thread: { title }, messages: [{ role: 'user', content: `${title} prompt` }] } as RunExportBundle })
+const reopen = () => events.dispatchEvent(new Event('vontra:replay'))
+const escape = () => events.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }))
+const launches = starts.length
+
+{
+  const older = deferImport()
+  const current = deferImport()
+  const pending = [older, current]
+  api.importBundle = () => pending.shift()!.promise
+  reopen()
+  const olderChoice = button('Choose bundle…').props.onClick()
+  button('Close').props.onClick()
+  assert.equal(render(), null)
+  reopen()
+  assert.doesNotMatch(text(render()), /Opening…/, 'the reopened chooser is not held by the old import')
+  assert.equal(button('Choose bundle…').props.disabled, false)
+  assert.doesNotMatch(text(render()), /Original prompt/)
+  const currentChoice = button('Choose bundle…').props.onClick()
+  older.resolve(fixtureBundle('Older fixture'))
+  await olderChoice
+  assert.equal(button('Opening…').props.disabled, true, 'an old completion leaves the current import busy')
+  assert.doesNotMatch(text(render()), /Older fixture/)
+  assert.equal(button('Replay as new task').props.disabled, true)
+  current.resolve(fixtureBundle('Current fixture'))
+  await currentChoice
+  assert.match(text(render()), /Current fixture prompt/)
+  assert.doesNotMatch(text(render()), /Older fixture/)
+  assert.equal(button('Replay as new task').props.disabled, false)
+  assert.equal(starts.length, launches, 'no task is launched')
+}
+
+for (const leave of [() => button('Close').props.onClick(), escape]) {
+  const older = deferImport()
+  api.importBundle = () => older.promise
+  reopen()
+  const olderChoice = button('Choose bundle…').props.onClick()
+  leave()
+  assert.equal(render(), null)
+  reopen()
+  older.reject(new Error('Older fixture import failed'))
+  await olderChoice
+  assert.doesNotMatch(text(render()), /Older fixture import failed/, 'an old rejection is not shown in the new dialog')
+  assert.equal(button('Choose bundle…').props.disabled, false)
+}
+
+api.importBundle = async () => { throw new Error('Current fixture import failed') }
+await button('Choose bundle…').props.onClick()
+assert.match(text(render()), /Current fixture import failed/, 'the current import still reports its error')
+assert.equal(button('Choose bundle…').props.disabled, false)
+assert.equal(starts.length, launches)
 hooks.cleanup()
 console.log('Replay starts one task, permits retries after failures, and leaves a reopened panel usable')
+console.log('Replay ignores imports from a closed dialog')

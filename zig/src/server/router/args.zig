@@ -4,7 +4,7 @@ const cli = @import("../cli.zig");
 const Allocator = std.mem.Allocator;
 
 pub const usage_line = "usage: tensorfold serve --router [-h] [--router-config FILE.toml] [--max-loaded N] [--idle-unload SECONDS]" ++
-    " [--host HOST] [--port PORT] [--api-key API_KEY] [--api-key-file API_KEY_FILE] [--allowed-host NAME] [--allowed-origin ORIGIN]\n";
+    " [--host HOST] [--port PORT] [--api-key API_KEY] [--api-key-file API_KEY_FILE] [--require-api-key] [--allowed-host NAME] [--allowed-origin ORIGIN]\n";
 
 /// The most children ``--max-loaded`` allows at once.
 pub const max_loaded_limit = 64;
@@ -18,12 +18,13 @@ pub const Settings = struct {
     port: u16 = 8080,
     api_keys: []const []const u8 = &.{},
     api_key_file: ?[]const u8 = null,
+    require_api_key: bool = false,
     allowed_hosts: []const []const u8 = &.{},
     allowed_origins: []const []const u8 = &.{},
 };
 
 /// The serve flags the router reads as ``tensorfold serve`` does, with serve's own checks and messages.
-const shared = [_][]const u8{ "--host", "--port", "--api-key", "--api-key-file", "--idle-unload", "--allowed-host", "--allowed-origin" };
+const shared = [_][]const u8{ "--host", "--port", "--api-key", "--api-key-file", "--require-api-key", "--idle-unload", "--allowed-host", "--allowed-origin" };
 
 /// Whether a serve command line asks for the router.
 pub fn wanted(argv: []const []const u8) bool {
@@ -65,6 +66,11 @@ pub fn parse(a: Allocator, argv: []const []const u8, u: *cli.Usage) error{ Usage
             if (flag != null) return cli.fail(u, a, "argument {s}: a model's serve flag; with --router, set it on the model in --router-config FILE.toml", .{name});
             return cli.fail(u, a, "unrecognized arguments: {s}", .{token});
         }
+        if (flag != null and flag.?.kind == .store_true) {
+            if (eq) |e| return cli.fail(u, a, "argument {s}: ignored explicit argument '{s}'", .{ name, token[e + 1 ..] });
+            try cli.one(a, &scratch, &repeated, flag.?, "", u);
+            continue;
+        }
         const value = if (eq) |e| token[e + 1 ..] else blk: {
             i += 1;
             if (i >= argv.len) return cli.fail(u, a, "argument {s}: expected one argument", .{name});
@@ -86,6 +92,7 @@ pub fn parse(a: Allocator, argv: []const []const u8, u: *cli.Usage) error{ Usage
     out.port = scratch.port;
     out.api_keys = repeated.keys.items;
     out.api_key_file = scratch.api_key_file;
+    out.require_api_key = scratch.require_api_key;
     out.allowed_hosts = repeated.hosts.items;
     out.allowed_origins = repeated.origins.items;
     return out;

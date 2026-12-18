@@ -21,6 +21,7 @@ const model_util = @import("model_util.zig");
 pub const buildSpliceEmbeddingsF32 = model_util.buildSpliceEmbeddingsF32;
 pub const transferToComputeBarrier = model_util.transferToComputeBarrier;
 pub const zeroBuffer = model_util.zeroBuffer;
+pub const zeroBuffers = model_util.zeroBuffers;
 
 pub const ModelConfig = cfg_mod.ModelConfig;
 pub const ModelWeights = w_mod.ModelWeights;
@@ -353,16 +354,21 @@ pub const Model = struct {
     }
 
     pub fn reset(self: *Model) !void {
-        if (self.gdn_conv_buf.len > 0) try zeroBuffer(self.a, self.ctx, self.gdn_conv_buf);
-        if (self.gdn_state_buf.len > 0) try zeroBuffer(self.a, self.ctx, self.gdn_state_buf);
-        if (self.mamba_conv_state_buf.len > 0) try zeroBuffer(self.a, self.ctx, self.mamba_conv_state_buf);
-        if (self.mamba_ssm_state_buf.len > 0) try zeroBuffer(self.a, self.ctx, self.mamba_ssm_state_buf);
-        if (self.short_conv_state_buf.len > 0) try zeroBuffer(self.a, self.ctx, self.short_conv_state_buf);
+        try zeroBuffers(self.a, self.ctx, &.{
+            self.gdn_conv_buf,
+            self.gdn_state_buf,
+            self.mamba_conv_state_buf,
+            self.mamba_ssm_state_buf,
+            self.short_conv_state_buf,
+        });
         self.pos = 0;
     }
 
     pub fn enableTaps(self: *Model, tap_layers: []const u32) !void {
-        const n = @min(tap_layers.len, max_tap_layers);
+        // A dropped or unmatched tap leaves its taps_buf slice unwritten, and the drafter reads it as garbage.
+        if (tap_layers.len > max_tap_layers) return error.TooManyTapLayers;
+        for (tap_layers) |l| if (l >= self.c.num_layers) return error.InvalidTapLayer;
+        const n = tap_layers.len;
         self.num_tap_layers = n;
         for (0..n) |i| self.tap_layers[i] = tap_layers[i];
         if (n == 0) return;
@@ -490,7 +496,7 @@ pub const Model = struct {
         enc.setAddr(if (mat.isPerRowblkRate()) mat.rowblk_rates_u8.gpu_addr else 0, 7);
         enc.setAddr(if (mat.isPerRowblkRate()) mat.rowblk_word_offs_u64.gpu_addr else 0, 8);
         enc.setValue(gp, 9);
-        enc.dispatchGroups(mat.R / 128, rows, 1);
+        enc.dispatchGroups(ceilDiv(mat.R, 128), rows, 1);
     }
 
     pub const dispatchLinear = @import("model_linear.zig").dispatchLinear;
@@ -541,7 +547,6 @@ pub const Model = struct {
                 enc.setBuffer(tb, ti * self.taps_layer_stride, 1);
                 enc.setU32Pair(count, 0, 2);
                 enc.dispatchGroups(ceilDiv(count, kpack.CAST_WG_SIZE), 1, 1);
-                enc.barrier();
             }
         }
     }
@@ -562,4 +567,17 @@ pub fn chooseSplitK(k: u32, n: u32, rows: u32, buf_len: usize) u32 {
 
 pub fn align256(n: usize) usize {
     return (n + 255) & ~@as(usize, 255);
+}
+
+test "taps: more tap layers than the buffer holds or ids past the last layer refuse" {
+    var m: Model = undefined;
+    m.c.num_layers = 36;
+    m.num_tap_layers = 0;
+    try std.testing.expectError(error.InvalidTapLayer, m.enableTaps(&.{ 5, 19, 33, 47, 61 }));
+    try std.testing.expectError(error.InvalidTapLayer, m.enableTaps(&.{36}));
+    m.c.num_layers = 64;
+    try std.testing.expectError(error.TooManyTapLayers, m.enableTaps(&.{ 1, 2, 3, 4, 5, 6, 7, 8, 9 }));
+    try std.testing.expectEqual(@as(usize, 0), m.num_tap_layers);
+    try m.enableTaps(&.{});
+    try std.testing.expectEqual(@as(usize, 0), m.num_tap_layers);
 }

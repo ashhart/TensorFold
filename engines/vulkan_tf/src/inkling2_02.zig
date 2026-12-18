@@ -277,6 +277,7 @@ pub const win = struct {
     pub const BOOL = i32;
     pub const DWORD = u32;
     pub const GENERIC_WRITE: DWORD = 0x40000000;
+    pub const CREATE_NEW: DWORD = 1;
     pub const CREATE_ALWAYS: DWORD = 2;
     pub const FILE_ATTRIBUTE_NORMAL: DWORD = 0x00000080;
     pub const MOVEFILE_REPLACE_EXISTING: DWORD = 0x00000001;

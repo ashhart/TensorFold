@@ -15,7 +15,7 @@ pub fn hosts(b: *Build, test_step: *Build.Step, target: Build.ResolvedTarget, op
     table_step.dependOn(&table_run.step);
     test_step.dependOn(table_step);
 
-    const orchestrator = b.addSystemCommand(&.{ "python3", "-m", "unittest", "-v", "forced_path_switches_test", "forced_path_serve_test", "forced_path_cache_test" });
+    const orchestrator = b.addSystemCommand(&.{ "python3", "-m", "unittest", "-v", "forced_path_switches_test", "forced_path_serve_test", "forced_path_cache_test", "forced_path_tail_test" });
     orchestrator.setCwd(b.path("tools/zig"));
     orchestrator.setEnvironmentVariable("PYTHONDONTWRITEBYTECODE", "1");
     orchestrator.has_side_effects = true;

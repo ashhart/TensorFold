@@ -1,7 +1,7 @@
 //! Actual rotary entry points against the frozen main formulas, without a model or GPU.
 const std = @import("std");
 const cfg = @import("src/families/gemma4/config.zig");
-const cuda_cfg = @import("src/families/gemma4/cuda_config.zig");
+const cuda_cfg = cfg.For(.cuda);
 const qwen = @import("src/vision/qwen_cuda.zig");
 const freq = @import("rope_freq");
 

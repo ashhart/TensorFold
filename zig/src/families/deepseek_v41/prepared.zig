@@ -3,11 +3,13 @@ const std = @import("std");
 const quiet = @import("builtin").is_test; // a test's stderr is the build runner's channel
 const named = @import("named.zig");
 const pack_mod = @import("pack.zig");
+const digests = @import("core").digest_cache;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
 const magic = "TFDSV41P";
-const version: u32 = 2;
+// the image layout; the pack identity's v3 framing moves every key's folder, so old folders are never read
+pub const version: u32 = 2;
 const page: u64 = 4096;
 
 /// What the images depend on besides the pack's bytes.
@@ -43,6 +45,13 @@ test "a serving key carries the release format and its rank's cuts; EXL3 keys ke
 /// The builders' source, so a change to how images are made never reads an old folder.
 const sources = [_][]const u8{ @embedFile("named.zig"), @embedFile("plan.zig"), @embedFile("partition.zig"), @embedFile("stage.zig"), @embedFile("pack.zig"), @embedFile("pack_read.zig"), @embedFile("projection.zig"), @embedFile("names.zig"), @embedFile("plan_release.zig"), @embedFile("stage_release.zig"), @embedFile("release_shard.zig"), @import("core").exl3_layout.source_bytes, @import("prepare.zig").source_bytes };
 
+pub fn sourcesDigest() [32]u8 {
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    for (sources) |s| h.update(s);
+    for ([_][]const u8{ @embedFile("prepared_only.zig"), @embedFile("prepared_geometry.zig"), @embedFile("prepared_json.zig"), @embedFile("config.zig") }) |s| h.update(s);
+    return h.finalResult();
+}
+
 pub const Stats = struct { hits: u32 = 0, misses: u32 = 0, written: u32 = 0, read_bytes: u64 = 0, read_ns: u64 = 0, write_ns: u64 = 0 };
 
 pub const Cache = struct {
@@ -52,14 +61,20 @@ pub const Cache = struct {
     root: []u8,
     write: bool,
     verify: bool,
-    /// The pack's content identity the key holds, for the other owners that need it (``packDigest`` reads every byte)
+    only: bool = false,
+    /// The pack's content identity the key holds for other owners (``packDigest`` reuses verified digests)
     pack_digest: [32]u8,
     stats: Stats = .{},
 
     /// The cache TF_DSV41_PREPARED names, or null when unset.
     pub fn fromEnv(gpa: Allocator, io: Io, p: *const pack_mod.Pack, key: Key) !?Cache {
         const dir = (try @import("sys").environment.path("TF_DSV41_PREPARED", @import("sys").environment.Process.get(.{}, "TF_DSV41_PREPARED"))) orelse return null;
-        return try open(gpa, io, dir, try packDigest(io, p), key, try @import("sys").environment.read(bool, "TF_DSV41_PREPARED_WRITE", false), try @import("sys").environment.read(bool, "TF_DSV41_PREPARED_VERIFY", false));
+        var c = try open(gpa, io, dir, try packDigest(io, p), key, try @import("sys").environment.read(bool, "TF_DSV41_PREPARED_WRITE", false), try @import("sys").environment.read(bool, "TF_DSV41_PREPARED_VERIFY", false));
+        errdefer c.deinit();
+        @import("prepared_only.zig").write(&c, p, key) catch |err| {
+            if (!quiet) std.log.warn("dsv41 prepared: manifest publication failed ({t}); checkpoint loading continues", .{err});
+        };
+        return c;
     }
 
     pub fn open(gpa: Allocator, io: Io, dir: []const u8, pack_digest: [32]u8, key: Key, write: bool, verify: bool) !Cache {
@@ -111,12 +126,14 @@ pub const Cache = struct {
         var pbuf: [std.fs.max_path_bytes]u8 = undefined;
         const t0 = Io.Clock.awake.now(c.io).toNanoseconds();
         const file = Io.Dir.cwd().openFile(c.io, try c.path(&pbuf, tag, ""), .{}) catch {
+            if (c.only) return @import("prepared_only.zig").entryFailure(tag);
             c.stats.misses += 1;
             return false;
         };
         defer file.close(c.io);
         defer @import("core").checkpoint.cache.drop(file);
-        const got = readInto(b.gpa, c.io, file, b, c.verify, expected) catch |e| {
+        const got = readInto(b.gpa, c.io, file, b, c.verify or c.only, expected) catch |e| {
+            if (c.only) return @import("prepared_only.zig").entryFailure(tag);
             if (!quiet) std.log.warn("dsv41 prepared: {s} unusable ({t}); building it from the pack", .{ pbuf[0 .. c.root.len + tag.len + 5], e });
             c.stats.misses += 1;
             return false;
@@ -147,35 +164,56 @@ pub const Cache = struct {
     }
 };
 
-/// Content identity includes shard names, lengths, headers and all tensor bytes. Stat equality is insufficient.
+/// Content identity through the shared per-file digest cache: names, lengths, verified headers and tensor bytes.
 pub fn packDigest(io: Io, p: *const pack_mod.Pack) ![32]u8 {
+    const a = p.arena.child_allocator;
+    const root = try digests.environmentRoot(a);
+    defer if (root) |r| a.free(r);
+    return packDigestWithCache(io, p, .{ .root = root }, ShardReader{ .io = io });
+}
+
+fn packDigestWithCache(io: Io, p: *const pack_mod.Pack, cache: digests.Cache, reader: anytype) ![32]u8 {
+    const a = p.arena.child_allocator;
     var h = std.crypto.hash.sha2.Sha256.init(.{});
-    var path: [std.fs.max_path_bytes]u8 = undefined;
-    var chunk: [65536]u8 = undefined;
-    for (p.files.items) |name| {
-        const file = try Io.Dir.cwd().openFile(io, try std.fmt.bufPrint(&path, "{s}/{s}", .{ p.dir, name }), .{});
-        defer file.close(io);
-        defer @import("core").checkpoint.cache.drop(file);
-        const stat = try file.stat(io);
-        h.update(std.mem.asBytes(&@as(u64, name.len)));
+    h.update("TensorFold dsv41 pack v3");
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var size_buf: [8]u8 = undefined;
+    for (p.files.items, 0..) |name, i| {
+        const path = try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ p.dir, name });
+        const result = try cache.get(a, io, path, false, reader);
+        if (i < p.handles.items.len) {
+            const held = try digests.Key.of(p.handles.items[i], io);
+            if (!result.key.equal(held)) return error.CheckpointChanged;
+        }
+        std.mem.writeInt(u64, &size_buf, @intCast(name.len), .little);
+        h.update(&size_buf);
         h.update(name);
-        h.update(std.mem.asBytes(&stat.size));
+        std.mem.writeInt(u64, &size_buf, result.key.size, .little);
+        h.update(&size_buf);
+        h.update(&result.value.sha256);
+    }
+    return h.finalResult();
+}
+
+const ShardReader = struct {
+    io: Io,
+
+    pub fn read(r: @This(), file: Io.File, size: u64) !digests.Value {
+        defer @import("core").checkpoint.cache.drop(file);
+        var h = std.crypto.hash.sha2.Sha256.init(.{});
+        var chunk: [65536]u8 = undefined;
         var off: u64 = 0;
-        while (off < stat.size) {
-            const want: usize = @intCast(@min(chunk.len, stat.size - off));
-            if (try file.readPositionalAll(io, chunk[0..want], off) != want) return error.ShortRead;
+        while (off < size) {
+            const want: usize = @intCast(@min(chunk.len, size - off));
+            if (try file.readPositionalAll(r.io, chunk[0..want], off) != want) return error.ShortRead;
             h.update(chunk[0..want]);
             off += want;
         }
-        const after = try file.stat(io);
-        if (after.size != stat.size or !std.meta.eql(after.mtime, stat.mtime)) return error.CheckpointChanged;
+        return .{ .sha256 = h.finalResult() };
     }
-    var digest: [32]u8 = undefined;
-    h.final(&digest);
-    return digest;
-}
+};
 
-/// The pack's content digest: an open cache's, else read here (``packDigest`` reads every byte).
+/// The pack's content digest: an open cache's, else reuse verified per-file digests here.
 pub fn packIdentity(io: Io, p: *const pack_mod.Pack, cache: ?*const Cache) ![32]u8 {
     if (cache) |c| return c.pack_digest;
     return packDigest(io, p);
@@ -465,42 +503,64 @@ test "prepared metadata corruption is a clean miss with no partial publication" 
     }
 }
 
-test "Pack identity: a boot with the prepared cache reads the pack's bytes once, not again for sessions" {
+test "prepared digest: cold reads every shard and warm reads none" {
+    try @import("prepared_digest_test.zig").reuse(packDigestWithCache, ShardReader);
+}
+
+test "prepared digest: restored mtime invalidates only the rewritten shard" {
+    try @import("prepared_digest_test.zig").invalidate(packDigestWithCache, ShardReader);
+}
+
+test "prepared digest: disabled cache rehashes and broken indexes fail closed" {
+    try @import("prepared_digest_test.zig").disabled(packDigestWithCache, ShardReader);
+}
+
+test "prepared digest: v3 identity moves the folder and images keep their version 2 bytes" {
     const a = std.testing.allocator;
     const io = std.testing.io;
+    try std.testing.expectEqual(@as(u32, 2), version);
+    try @import("prepared_digest_test.zig").identity(packDigestWithCache, ShardReader, sources);
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);
     defer a.free(root);
-    var pack = pack_mod.Pack.init(a);
-    defer pack.deinit();
-    pack.dir = "/nonexistent-dsv41-pack";
-    try pack.files.append(pack.arena.allocator(), "absent.safetensors");
+    var p = pack_mod.Pack.init(a);
+    defer p.deinit();
     const key: Key = .{ .rank = 0, .world = 1, .o_groups = 1, .blocks = &.{}, .dspark = false };
-    var cache = try Cache.open(a, io, root, @splat(7), key, false, false);
-    defer cache.deinit();
-    const want: [32]u8 = @splat(7);
-    try std.testing.expectEqualSlices(u8, &want, &try packIdentity(io, &pack, &cache));
-    try std.testing.expectError(error.FileNotFound, packIdentity(io, &pack, null));
+    var c = try Cache.open(a, io, root, @splat(1), key, true, false);
+    defer c.deinit();
+    var b: named.Builder = .{ .gpa = a, .io = io, .pack = &p };
+    defer b.deinit();
+    const bytes = try a.alignedAlloc(u8, .@"16", 2);
+    @memset(bytes, 9);
+    try b.out.append(a, .{ .name = try a.dupe(u8, "q"), .kind = .bf16, .shape = .{ 1, 1, 1, 1 }, .rank = 1, .bytes = bytes });
+    try c.put(&b, "L0");
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try c.path(&pbuf, "L0", "");
+    var v: [4]u8 = undefined;
+    {
+        const f = try Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write });
+        defer f.close(io);
+        try std.testing.expectEqual(@as(usize, 4), try f.readPositionalAll(io, &v, 8));
+        try std.testing.expectEqual(@as(u32, 2), std.mem.readInt(u32, &v, .little));
+        std.mem.writeInt(u32, &v, 3, .little);
+        try f.writePositionalAll(io, &v, 8);
+    }
+    var back: named.Builder = .{ .gpa = a, .io = io, .pack = &p };
+    defer back.deinit();
+    {
+        const f = try Io.Dir.cwd().openFile(io, path, .{});
+        defer f.close(io);
+        try std.testing.expectError(error.BadVersion, readInto(a, io, f, &back, false, b.out.items));
+    }
+    try std.testing.expectEqual(@as(usize, 0), back.out.items.len);
+    c.verify = false;
+    var miss: named.Builder = .{ .gpa = a, .io = io, .pack = &p };
+    defer miss.deinit();
+    try std.testing.expect(!try c.get(&miss, "L0", b.out.items));
+    try std.testing.expectEqual(@as(usize, 0), miss.out.items.len);
 }
 
-test "prepared: a release key moves with its resolved cuts, even at the same shape" {
-    const gpa = std.testing.allocator;
-    const io = std.testing.io;
-    var c: @import("config.zig").Config = .{};
-    c.format = .release_fp8;
-    const cuts = try @import("release_shard.zig").Cuts.of(&c, 1, 4);
-    var moved = cuts;
-    moved.width.lo += 64;
-    const digest: [32]u8 = @splat(7);
-    var roots: [3][]const u8 = undefined;
-    for ([_]?@import("release_shard.zig").Cuts{ cuts, moved, cuts }, &roots) |k, *r| {
-        const key: Key = .{ .rank = 1, .world = 4, .o_groups = 8, .blocks = &.{ 0, 1 }, .dspark = false, .format = .release_fp8, .cuts = k };
-        var cache = try Cache.open(gpa, io, "/nonexistent-prepared", digest, key, false, false);
-        r.* = try gpa.dupe(u8, cache.root);
-        cache.deinit();
-    }
-    defer for (roots) |r| gpa.free(r);
-    try std.testing.expect(!std.mem.eql(u8, roots[0], roots[1]));
-    try std.testing.expectEqualStrings(roots[0], roots[2]);
+test {
+    _ = @import("prepared_only_test.zig");
 }

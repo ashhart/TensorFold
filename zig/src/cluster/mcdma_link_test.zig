@@ -1,6 +1,7 @@
 //! A model's MCDMA ranks and each node's half of every link from the file alone; refusals by name before opening.
 const std = @import("std");
 const fabric = @import("fabric");
+const fabric_link = @import("fabric_link.zig");
 const config = @import("config.zig");
 const mcdma_link = @import("mcdma_link.zig");
 const example = @import("config_test.zig").example;
@@ -219,4 +220,146 @@ test "the declared links among a model's ranks are its fake bring-up's cables, p
     try std.testing.expect(es[0].up and es[0].kind == .cx5);
     const k3 = c.model("kimi-k3").?;
     try std.testing.expectEqual(@as(usize, 0), (try mcdma_link.cables(a, c, try mcdma_link.ranks(a, k3))).len);
+}
+test "mcdma_link production spec guards validate ASCII devices, TB5/ConnectX MTUs, and flap quarantine" {
+    const names = [_][]const u8{ "mac0", "mac1" };
+    const good_links = [_]fabric.mcdma.Link{
+        .{ .peer = 1, .device = "en5", .via = "en5", .port = 0, .peer_port = 0, .name = "tb", .gid = 0, .mtu = 4096, .kind = .tb5 },
+    };
+    const good_spec: mcdma_link.Spec = .{
+        .names = &names,
+        .rank = 0,
+        .library = "/nonexistent.so",
+        .links = &good_links,
+        .layout = fabric_link.Layout.init(2, 4096, 4096),
+        .config = .{ .rank = 0, .ranks = 2, .links = &good_links, .window_bytes = 4096, .staging_bytes = 4096, .connect_timeout_ns = 1, .timeout_ns = 1 },
+    };
+    try std.testing.expectEqual(@as(?fabric.link_recovery.IdentityRejection, null), mcdma_link.validateSpecIdentities(good_spec));
+    const ids = try mcdma_link.identitiesFromSpec(std.testing.allocator, good_spec);
+    defer std.testing.allocator.free(ids);
+    try std.testing.expectEqual(fabric.link_recovery.TransportKind.thunderbolt_rdma, ids[0].transport);
+
+    var bad_tb_links = good_links;
+    bad_tb_links[0].mtu = 1500;
+    var bad_mtu_spec = good_spec;
+    bad_mtu_spec.links = &bad_tb_links;
+    try std.testing.expectEqual(@as(?fabric.link_recovery.IdentityRejection, .mtu_too_small), mcdma_link.validateSpecIdentities(bad_mtu_spec));
+
+    var cx_links = good_links;
+    cx_links[0].kind = .cx5;
+    cx_links[0].mtu = 1024;
+    var cx_spec = good_spec;
+    cx_spec.links = &cx_links;
+    try std.testing.expectEqual(@as(?fabric.link_recovery.IdentityRejection, null), mcdma_link.validateSpecIdentities(cx_spec));
+
+    var bad_dev_links = good_links;
+    bad_dev_links[0].device = "en5\xff";
+    var bad_dev_spec = good_spec;
+    bad_dev_spec.links = &bad_dev_links;
+    try std.testing.expectEqual(@as(?fabric.link_recovery.IdentityRejection, .invalid_iface), mcdma_link.validateSpecIdentities(bad_dev_spec));
+    try std.testing.expectError(error.InvalidLinkIdentity, mcdma_link.Open.init(std.testing.allocator, bad_dev_spec));
+}
+
+test "mcdma_link GuardedRdma records live transport flaps, enforces quarantine, and admits verified recovery" {
+    const FakeFaultRdma = struct {
+        inner: fabric.Rdma,
+        fail_writes: u32 = 0,
+        writes_seen: u32 = 0,
+
+        const vt: fabric.Rdma.VTable = .{
+            .rank = rankFn,
+            .size = sizeFn,
+            .window = windowFn,
+            .write = writeFn,
+            .signal = signalFn,
+            .fetch_add = fetchAddFn,
+            .read = readFn,
+            .flush = flushFn,
+            .link = linkFn,
+        };
+        fn rdma(self: *@This()) fabric.Rdma {
+            return .{ .ptr = self, .vtable = &vt };
+        }
+        fn me(ptr: *anyopaque) *@This() {
+            return @ptrCast(@alignCast(ptr));
+        }
+        fn rankFn(ptr: *anyopaque) u32 {
+            return me(ptr).inner.rank();
+        }
+        fn sizeFn(ptr: *anyopaque) u32 {
+            return me(ptr).inner.size();
+        }
+        fn windowFn(ptr: *anyopaque) []align(fabric.rdma.page) u8 {
+            return me(ptr).inner.window();
+        }
+        fn writeFn(ptr: *anyopaque, peer: u32, off: usize, bytes: []const u8) fabric.rdma.Error!void {
+            const self = me(ptr);
+            self.writes_seen += 1;
+            if (self.fail_writes > 0) {
+                self.fail_writes -= 1;
+                return error.Timeout;
+            }
+            return self.inner.write(peer, off, bytes);
+        }
+        fn signalFn(ptr: *anyopaque, peer: u32, off: usize, val: u64) fabric.rdma.Error!void {
+            return me(ptr).inner.signal(peer, off, val);
+        }
+        fn fetchAddFn(ptr: *anyopaque, peer: u32, off: usize, add: u64) fabric.rdma.Error!u64 {
+            return me(ptr).inner.fetchAdd(peer, off, add);
+        }
+        fn readFn(ptr: *anyopaque, peer: u32, off: usize, out: []u8) fabric.rdma.Error!void {
+            return me(ptr).inner.read(peer, off, out);
+        }
+        fn flushFn(ptr: *anyopaque) fabric.rdma.Error!void {
+            return me(ptr).inner.flush();
+        }
+        fn linkFn(ptr: *anyopaque, peer: u32) fabric.rdma.LinkKind {
+            return me(ptr).inner.link(peer);
+        }
+    };
+    const Clock = struct {
+        fn nowMs() u64 {
+            return 10_000;
+        }
+    };
+
+    const layout = fabric_link.Layout.init(2, 4096, 4096);
+    const fab = try fabric.fake.Cluster.init(std.testing.allocator, 2, layout.total, .immediate, null);
+    defer fab.deinit();
+    var fault: FakeFaultRdma = .{ .inner = fab.endpoint(0), .fail_writes = 2 };
+    const id: fabric.link_recovery.EndpointIdentity = .{
+        .iface = "en5",
+        .transport = .thunderbolt_rdma,
+        .peer_id = 0x99,
+        .subnet_hash = 0x77,
+        .local_mtu = 4096,
+        .peer_mtu = 4096,
+    };
+    const peers = [_]u32{1};
+    var guards = [_]fabric.link_recovery.Controller{
+        fabric.link_recovery.Controller.init(id, .{ .max_flaps_in_window = 2, .flap_window_ms = 5_000 }),
+    };
+    var guarded: mcdma_link.GuardedRdma = .{
+        .inner = fault.rdma(),
+        .peers = &peers,
+        .guards = &guards,
+        .clock_ms = Clock.nowMs,
+    };
+
+    // Two transport timeouts accumulate live flaps and trip peer quarantine.
+    try std.testing.expectError(error.Timeout, guarded.rdma().write(1, 0, "pkt1"));
+    try std.testing.expectEqual(@as(u64, 1), guards[0].stats.flaps_detected);
+    try std.testing.expectError(error.Timeout, guarded.rdma().write(1, 0, "pkt2"));
+    try std.testing.expectEqual(fabric.link_recovery.LinkState.quarantined, guards[0].state);
+
+    // Quarantined peer is refused BEFORE touching the underlying endpoint.
+    const seen_before = fault.writes_seen;
+    try std.testing.expectError(error.PeerDown, guarded.rdma().write(1, 0, "blocked"));
+    try std.testing.expectEqual(seen_before, fault.writes_seen);
+
+    // Verified identity reset restores live traffic cleanly.
+    guards[0].resetQuarantine();
+    try std.testing.expectEqual(@as(?fabric.link_recovery.IdentityRejection, null), guards[0].admitReconnect(id));
+    try guarded.rdma().write(1, 0, "ok-after-reset");
+    try std.testing.expectEqual(seen_before + 1, fault.writes_seen);
 }

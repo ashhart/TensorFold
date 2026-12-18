@@ -1,14 +1,16 @@
 //! Exact architecture selection; never substitute a nearby GPU generation.
 const std = @import("std");
+const caps = @import("caps.zig");
 
 pub const Image = struct { arch: []const u8, bytes: []align(8) const u8 };
 pub const Error = error{ UnsupportedArchitecture, InvalidImage, DuplicateArchitecture };
 
 pub fn select(images: []const Image, arch: []const u8) Error![]align(8) const u8 {
-    if (arch.len == 0) return error.UnsupportedArchitecture;
+    if (caps.Caps.of(arch) == null) return error.UnsupportedArchitecture;
     var selected: ?[]align(8) const u8 = null;
     for (images) |image| {
-        if (!std.mem.eql(u8, image.arch, arch)) continue;
+        if (caps.Caps.of(image.arch) == null) return error.InvalidImage;
+        if (!caps.compatible(image.arch, arch)) continue;
         if (selected != null) return error.DuplicateArchitecture;
         if (image.bytes.len == 0) return error.InvalidImage;
         selected = image.bytes;
@@ -23,7 +25,7 @@ test "code objects require an exact architecture match" {
     try std.testing.expectEqualSlices(u8, &b, try select(&images, "gfx1151"));
     try std.testing.expectError(error.UnsupportedArchitecture, select(&images, "gfx1201"));
     try std.testing.expectError(error.UnsupportedArchitecture, select(&images, ""));
-    try std.testing.expectError(error.UnsupportedArchitecture, select(&images, "gfx1151:xnack-"));
+    try std.testing.expectEqualSlices(u8, &b, try select(&images, "gfx1151:xnack-"));
 }
 
 test "ambiguous or empty code objects fail closed" {

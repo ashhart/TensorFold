@@ -2,24 +2,34 @@
 const std = @import("std");
 const pc = @import("prompt_cache.zig");
 
+pub const Eligibility = struct {
+    ctx: *const anyopaque,
+    allows: *const fn (*const anyopaque, *const pc.Entry) bool,
+};
+
 pub fn victimBut(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32) ?usize {
     return victimIn(s, skip, prompt, born, false);
 }
 
 /// `victimBut`'s order over every state, or with `own_only` over the prompt's own conversation's states alone.
 pub fn victimIn(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, own_only: bool) ?usize {
-    const native = mainIn(s, skip, prompt, born, own_only) orelse return null;
+    return victimEligible(s, skip, prompt, born, own_only, null);
+}
+
+/// Preserve policy order within the subset admitted by the caller, without changing the store or live references.
+pub fn victimEligible(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, own_only: bool, eligibility: ?Eligibility) ?usize {
+    const native = mainIn(s, skip, prompt, born, own_only, eligibility) orelse return null;
     return if (s.eviction == .decayed_resume)
-        @import("prompt_cache_decay.zig").victim(s, skip, prompt, born, own_only, native)
+        @import("prompt_cache_decay.zig").victimEligible(s, skip, prompt, born, own_only, native, eligibility)
     else
         native;
 }
 
 pub fn victimMain(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32) ?usize {
-    return mainIn(s, skip, prompt, born, false);
+    return mainIn(s, skip, prompt, born, false, null);
 }
 
-fn mainIn(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, own_only: bool) ?usize {
+fn mainIn(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, own_only: bool, eligibility: ?Eligibility) ?usize {
     var best: ?usize = null;
     var rung: ?usize = null; // a superseded ladder checkpoint: after every other redundant copy, before any newest state
     var oldest: ?usize = null;
@@ -28,6 +38,7 @@ fn mainIn(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, 
         if (e.borrowers > 0 or e.spill_pins > 0 or e == skip) continue;
         if (s.reservation_guard) |g| if (g.protects(s, e)) continue;
         if (own_only and !own(e, skip, prompt)) continue;
+        if (eligibility) |filter| if (!filter.allows(filter.ctx, e)) continue;
         const on = e.tokens.len <= prompt.len and std.mem.eql(u32, prompt[0..e.tokens.len], e.tokens);
         const rewind = !e.expired and e.at == s.active_rewind_at and on; // the active rewind state goes last
         if (e.borrowers == 0 and e != skip and (oldest == null or (if (rewind != oldest_rewind) oldest_rewind else e.used < s.entries.items[oldest.?].used))) {

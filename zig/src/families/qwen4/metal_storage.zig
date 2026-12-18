@@ -7,6 +7,10 @@ pub fn Backend(comptime metal: type) type {
         device: metal.Device,
         queue: metal.Queue,
         commands: ?*metal.CommandSession = null,
+        /// Qwen4's Metal 4 kernel set, never selected (metal4_kernels.zig): Metal 3's kernels run on either queue.
+        metal4_kernels: bool = false,
+        /// Staging for host uploads, reused once each stage's blit completed (metal_stages.zig).
+        stages: @import("metal_stages.zig").Stages(metal) = .{},
         pub fn allocationBytes(n: usize) !u64 {
             return n;
         }
@@ -55,25 +59,28 @@ pub fn Backend(comptime metal: type) type {
             @memcpy(buffer.contents()[0..bytes.len], bytes);
             return buffer;
         }
-        /// A retained command buffer owns the immutable staging buffer after its blit has been encoded.
+        /// The bytes go through a stage that is reused only after this blit's command buffer completed.
         pub fn write(self: *Self, to: Buffer, offset: usize, bytes: []const u8) !void {
             try self.span(to, offset, bytes.len);
-            const commands = self.commands orelse return error.Qwen4CommandSessionMissing;
+            if (self.commands == null) return error.Qwen4CommandSessionMissing;
             if (bytes.len == 0) return;
-            const staging = try self.upload(bytes);
-            defer self.release(staging);
-            try commands.copy(to, offset, staging, 0, bytes.len);
+            const staging = try self.beginStage(bytes.len);
+            @memcpy(staging.contents()[0..bytes.len], bytes);
+            return self.commitStage(to, offset, staging, bytes.len);
         }
+        /// A shared stage whose first `n` bytes are zero, for the caller to fill and pass to commitStage.
         pub fn beginStage(self: *Self, n: usize) !Buffer {
             try self.check();
-            return self.device.buffer(@max(n, 1), metal.ResourceOptions.shared);
+            return self.stages.take(self.device, n);
         }
         pub fn commitStage(self: *Self, to: Buffer, offset: usize, staging: Buffer, n: usize) !void {
-            defer self.release(staging);
+            errdefer self.release(staging);
             try self.span(to, offset, n);
             const commands = self.commands orelse return error.Qwen4CommandSessionMissing;
-            if (n == 0) return;
+            if (n == 0) return self.stages.put(staging, null);
             try commands.copy(to, offset, staging, 0, n);
+            // the stage waits on the buffer its blit went into; with none known it is released as before
+            if (commands.lastBuffer()) |reader| self.stages.put(staging, reader) else self.release(staging);
         }
         /// Waits for every queued command, then copies device bytes to the host (shared storage).
         pub fn read(self: *Self, from: Buffer, offset: usize, out: []u8) !void {
@@ -83,6 +90,10 @@ pub fn Backend(comptime metal: type) type {
         }
         pub fn release(_: *Self, buffer: Buffer) void {
             buffer.deinit();
+        }
+        /// After the command session finished: the held stages go.
+        pub fn deinit(self: *Self) void {
+            self.stages.deinit();
         }
         pub fn drain(self: *Self) !void {
             try self.check();

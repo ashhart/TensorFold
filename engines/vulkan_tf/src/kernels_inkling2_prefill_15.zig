@@ -1,6 +1,7 @@
 //! Part 15 of 34 of kernels_inkling2_prefill.zig: checkSsaDominance to spirvValSupportsCoopMatKhr.
 const spv = @import("spv.zig");
 const buildInk2GemmWmma64x64F16Nt = @import("kernels_inkling2_prefill_10.zig").buildInk2GemmWmma64x64F16Nt;
+const spirv_tmp = @import("kernels_inkling2_write_spirv_tmp_file.zig");
 const std = @import("kernels_inkling2_prefill_01.zig").std;
 
 pub fn checkSsaDominance(c: anytype) !void {
@@ -168,13 +169,7 @@ pub fn checkSsaDominance(c: anytype) !void {
 }
 
 pub const c_io = struct {
-    const FILE = anyopaque;
-    extern "c" fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*FILE;
-    extern "c" fn fwrite(ptr: *const anyopaque, size: usize, nmemb: usize, stream: *FILE) usize;
-    extern "c" fn fclose(stream: *FILE) c_int;
-    extern "c" fn remove(path: [*:0]const u8) c_int;
     extern "c" fn access(path: [*:0]const u8, mode: c_int) c_int;
-    extern "c" fn system(command: [*:0]const u8) c_int;
 };
 
 pub fn findSpirvValPath(a: std.mem.Allocator) !?[]u8 {
@@ -210,41 +205,11 @@ pub fn findSpirvValPath(a: std.mem.Allocator) !?[]u8 {
 }
 
 pub fn validateWithKhronosSpirvVal(a: std.mem.Allocator, tool: []const u8, name: []const u8, words: []const u32) !void {
-    const spv_path = try std.fmt.allocPrintSentinel(a, "/tmp/vktf_ink2_prefill_{s}.spv", .{name}, 0);
-    defer {
-        _ = c_io.remove(spv_path.ptr);
-        a.free(spv_path);
-    }
-
-    const fp = c_io.fopen(spv_path.ptr, "wb") orelse return error.TempFileOpenFailed;
-    const raw = std.mem.sliceAsBytes(words);
-    const written = c_io.fwrite(raw.ptr, 1, raw.len, fp);
-    _ = c_io.fclose(fp);
-    if (written != raw.len) return error.TempFileWriteFailed;
-
-    const envs = [_][]const u8{ "vulkan1.2", "vulkan1.3" };
-    for (envs) |env| {
-        const cmd = try std.fmt.allocPrintSentinel(a, "{s} --target-env {s} --scalar-block-layout {s}", .{ tool, env, spv_path }, 0);
-        defer a.free(cmd);
-        const rc = c_io.system(cmd.ptr);
-        if (rc != 0) return error.SpirvValFailed;
-    }
+    try spirv_tmp.validateWithKhronosSpirvValPrefixed(a, tool, "prefill", name, words);
 }
 
 pub fn spirvValSupportsCoopMatKhr(a: std.mem.Allocator, tool: []const u8) !bool {
     const words = try buildInk2GemmWmma64x64F16Nt(a);
     defer a.free(words);
-    const spv_path = try std.fmt.allocPrintSentinel(a, "/tmp/vktf_ink2_prefill_probe_cm.spv", .{}, 0);
-    defer {
-        _ = c_io.remove(spv_path.ptr);
-        a.free(spv_path);
-    }
-    const fp = c_io.fopen(spv_path.ptr, "wb") orelse return error.TempFileOpenFailed;
-    const raw = std.mem.sliceAsBytes(words);
-    const written = c_io.fwrite(raw.ptr, 1, raw.len, fp);
-    _ = c_io.fclose(fp);
-    if (written != raw.len) return error.TempFileWriteFailed;
-    const cmd = try std.fmt.allocPrintSentinel(a, "{s} --target-env vulkan1.3 --scalar-block-layout {s} >/dev/null 2>&1", .{ tool, spv_path }, 0);
-    defer a.free(cmd);
-    return c_io.system(cmd.ptr) == 0;
+    return try spirv_tmp.runOnTmpFile(a, tool, "prefill_probe_cm", words, "--target-env vulkan1.3 --scalar-block-layout", " >/dev/null 2>&1") == 0;
 }

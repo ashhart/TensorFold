@@ -47,6 +47,9 @@ export function NewProjectModal() {
   const [remoteBrowseError, setRemoteBrowseError] = useState('')
   const [remoteCheck, setRemoteCheck] = useState<RemoteOrchestratorSnapshotResult | null>(null)
   const [remoteCheckBusy, setRemoteCheckBusy] = useState(false)
+  // Only the local folder on screen may receive a Git result; a late one for another folder is dropped.
+  const gitTarget = useRef('')
+  gitTarget.current = open && executionTarget === 'local' ? cwd : ''
   const orchestrators = (settings.remoteOrchestrators ?? []).filter((h) => h.enabled)
   const selectedOrchestrator = orchestrators.find((host) => host.id === orchestratorId) ?? orchestrators[0] ?? null
   const tagColors = { ...(settings.tagColors ?? {}), ...pendingTagColors }
@@ -209,14 +212,16 @@ export function NewProjectModal() {
 
   const initializeGit = async () => {
     if (!cwd || gitInitBusy) return
+    const target = cwd
     setGitInitBusy(true)
     setError('')
     try {
-      const state = await api.initGitRepository(cwd)
+      const state = await api.initGitRepository(target)
+      if (gitTarget.current !== target) return
       setGitState(state)
       setGitPromptDismissed(false)
     } catch (e: any) {
-      setError(e?.message ?? tx("Could not initialize Git."))
+      if (gitTarget.current === target) setError(e?.message ?? tx("Could not initialize Git."))
     } finally {
       setGitInitBusy(false)
     }

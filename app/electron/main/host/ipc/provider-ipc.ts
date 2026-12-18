@@ -85,6 +85,7 @@ handle('provider:discoverLocal', async (_e, payload: ProviderDiscoveryKind | { k
 })
 
 handle('provider:discoverOmlx', async () => {
+  requireSecurityRole('operator', 'discover local providers')
   const discovered = await discoverLocalProvider('omlx')
   await auditEvent('provider.discover_omlx', {
     found: discovered.found,

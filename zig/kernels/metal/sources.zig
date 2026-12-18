@@ -30,6 +30,7 @@ pub const qwen27_paged = @import("qwen27/paged.zig");
 pub const qwen27_dspine = @embedFile("qwen27/dspine.metal");
 
 pub const qwen35 = @import("qwen3_5/kernels.zig");
+pub const qwen35_head_pair = @embedFile("qwen3_5/head_pair.metal");
 pub const qwen35_layout = @embedFile("qwen3_5/layout.metal");
 pub const qwen35_fused = @embedFile("qwen3_5/fused.metal");
 /// The core KV pool's page address (core/metal_kv_pages.zig checks its page size).
@@ -80,13 +81,21 @@ fn rowProjection(comptime text: []const u8) []const u8 {
     const helpers = inlined(text, "row_projection_helpers.metal", @embedFile("core/row_projection_helpers.metal"));
     return inlined(helpers, "row_projection_tail.metal", @embedFile("core/row_projection_tail.metal"));
 }
+pub const core_gguf_row_projection = inlined(@embedFile("core/gguf_row_projection.metal"), "row_projection_helpers.metal", @embedFile("core/row_projection_helpers.metal"));
 pub const core_binned_projection = @embedFile("core/binned_projection.metal");
 pub const core_tile_qmm = @embedFile("core/tile_qmm.metal") ++ @embedFile("core/tile_qmv.metal") ++
     @embedFile("core/tile_qmv_rows.metal");
 pub const core_exl3_projection = @embedFile("core/exl3_projection.metal");
 pub const core_exl3_nax = @embedFile("core/exl3_nax.metal");
+/// Metal 4 tensor-unit dense prefill over the stored trellis, the opt-in TF_EXL3_PREFILL_TENSOROPS path.
+pub const core_exl3_tensorops_dense = @embedFile("core/exl3_tensorops_dense.metal");
+/// Metal 4 tensor-unit grouped MoE over disk-native expert descriptors, the same opt-in path.
+pub const core_exl3_tensorops_moe = @embedFile("core/exl3_tensorops_moe.metal");
 /// The EXL3 projection with its 2-16 row bodies and the gate/up pair's SwiGLU (`core/exl3_rows.metal`).
 pub const core_exl3_rows = core_exl3_projection ++ @embedFile("core/exl3_rows.metal");
+pub const core_exl3_small_m = core_exl3_rows ++ @embedFile("core/exl3_small_m.metal");
+/// Optional split-K walk library; never compiled by the default row or gate/up loader.
+pub const core_exl3_walk = core_exl3_projection ++ @embedFile("core/exl3_row_walk.metal");
 /// Pure Metal 3.2 EXL3 fast dense, indirect-bucketed MoE (16-col W=8 and 128-col), SGMM, and fused MoE epilogues.
 pub const core_exl3_fast = @embedFile("core/exl3_fast_common.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_dense.metal") ++
@@ -94,6 +103,8 @@ pub const core_exl3_fast = @embedFile("core/exl3_fast_common.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_moe128.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_sgmm.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_epilogue.metal");
+/// Opt-in compensated-TwoSum mul1 SWAR one-to-eight-row decode; standalone so the default libraries never include it.
+pub const core_exl3_fast_decode = @embedFile("core/exl3_fast_decode.metal");
 /// Native EXL3 quantizer Metal kernels (FWHT, factored 65,536-state Viterbi, LDLQ update).
 pub const exl3_quant = @import("exl3_quant/sources.zig");
 pub const core_exlr8_projection = @embedFile("core/exlr8_codebooks.h") ++ @embedFile("core/exlr8_projection.metal");
@@ -115,7 +126,7 @@ pub const core_grammar_mask = @embedFile("core/grammar_mask.metal");
 pub const counter_probe = @embedFile("core/counter_probe.metal");
 
 /// Routed experts with an expert's member rows two or four at a time (each row's sums unchanged).
-pub const nemotron_experts = @embedFile("nemotron_experts.metal");
+pub const nemotron_experts = @embedFile("nemotron/rowdot.h") ++ "\n" ++ @embedFile("nemotron_experts.metal");
 
 /// Tree windows: Mamba by parent, attention by logical key position, KV compaction, row gathers, draft top-k.
 pub const nemotron_tree = @embedFile("nemotron_tree.metal");
@@ -207,6 +218,12 @@ pub const glm = @import("glm/kernels.zig");
 pub const glm_glue = core_copy_u32 ++ @embedFile("glm_glue.metal");
 /// Fused MTP embedding+enorm+hnorm prep and fused 4-bit/64 greedy LM head+top1 kernels.
 pub const glm_mtp_opt = @embedFile("glm_mtp_opt.metal");
+/// GLM-5.3-Flash opt-in float32 activation kernels: linear, hyper-connections, KDA, MLA and draw.
+pub const glm32_linear = @embedFile("glm32_linear.metal");
+pub const glm32_hc = @embedFile("glm32_hc.metal");
+pub const glm32_kda = @embedFile("glm32_kda.metal");
+pub const glm32_mla = @embedFile("glm32_mla.metal");
+pub const glm32_draw = @embedFile("glm32_draw.metal");
 /// Its products at the widths the generated kernels do not read, after core_row_projection (glm/wide.zig).
 pub const glm_rows = @embedFile("glm_rows.metal");
 pub const glm_gather = @embedFile("glm_gather.metal");
@@ -215,7 +232,7 @@ pub const glm_attn = @embedFile("glm_attn.metal");
 /// A window's rows' dense-attention softmaxes in one launch, appended to ops/softmax.metal (tf_softmax_row).
 pub const glm_softmax_rows = @embedFile("glm_softmax_rows.metal");
 /// GLM-5.3-Flash's image tower: the prefill GEMM template's projections and attention products, then its own steps.
-pub const glm_vision = vision_glue ++ @embedFile("glm_vision.metal");
+pub const glm_vision = vision_head_glue ++ @embedFile("glm_vision.metal");
 /// The Qwen-VL image tower (core/qwen_vl): the prefill GEMM template's products, then its own steps.
 pub const core_qwen_vision = vision_glue ++ @embedFile("core/qwen_vision.metal");
 /// Qwen-Image-2.1's transformer: the prefill attention template, then its own steps (projections: core_qwen_vision).
@@ -259,8 +276,9 @@ pub const glm_index_nax = @embedFile("glm_index_nax.metal");
 pub const glm_select = @embedFile("glm_select.metal");
 /// A prompt chunk's MLA absorb on the tensor units (nax.h inlined at load).
 pub const glm_absorb_nax = @embedFile("glm_absorb_nax.metal");
-/// GLM-5.3-Flash Living Weights shared-expert SwiGLU pocket kernels (#1567).
-pub const glm_pocket = @embedFile("glm_pocket.metal");
+/// GLM-5.3-Flash Living Weights shared-expert SwiGLU pocket kernels (#1567), named over core/pocket.metal.
+pub const glm_pocket = "#define TF_POCKET_IN tf_glm_pocket_in\n#define TF_POCKET_OUT tf_glm_pocket_out\n" ++
+    @embedFile("core/pocket.metal");
 /// A MoE layer's route in two launches (core/moe_route.zig): router logits, then the top-k and the expert groups.
 pub const core_moe_route = @embedFile("core/moe_route.metal");
 pub const core_tree_round = @embedFile("core/tree_round.metal");
@@ -300,8 +318,17 @@ pub const core_deltanet = @embedFile("core/deltanet.metal") ++ "\n" ++ @embedFil
 pub const core_sensenova_mhc = @embedFile("core/sensenova_mhc.metal");
 /// SenseNova-Loop BF16 row matvec and nax.h prefill GEMM kernels.
 pub const qwen27_bf16_linear = @embedFile("qwen27/bf16_linear.metal");
-/// Qwen3.6-35B-A3B (qwen3_5_moe) Living Weights gated shared-expert pocket kernels (#1802).
-pub const qwen3_5_moe_pocket = @embedFile("qwen3_5/moe_pocket.metal");
+/// Qwen3.6-35B-A3B (qwen3_5_moe) Living Weights gated pocket input (#1802), then core/pocket.metal's output kernel.
+pub const qwen3_5_moe_pocket = @embedFile("qwen3_5/moe_pocket.metal") ++
+    "\n#define TF_POCKET_OUT tf_q35_moe_pocket_out\n" ++ pocketBody(@embedFile("core/pocket.metal"));
+
+/// A pocket source after its stdlib prelude, for appending to a translation unit that already opened with it.
+fn pocketBody(comptime text: []const u8) []const u8 {
+    const prelude = "#include <metal_stdlib>\nusing namespace metal;\n";
+    if (!std.mem.startsWith(u8, text, prelude)) @compileError("pocket source lacks the metal_stdlib prelude");
+    return text[prelude.len..];
+}
+
 /// SenseNova-Loop AWQ W4A16 g128 lossless FP32-metadata M5 and M3 kernels.
 pub const qwen27_awq_w4a16 = @embedFile("qwen27/awq_w4a16.metal") ++ "\n" ++ @embedFile("qwen27/awq_m5_fast.metal");
 /// 4-bit projections on simdgroup-matrix tiles before the M5 (core/simd_qmm.zig).
@@ -329,7 +356,7 @@ pub const minimax_m3_index_nax = @embedFile("minimax_m3/index_nax.metal");
 /// Flint's glue at the reference's rounding points: embed, norms, q/k rotation, SwiGLU, residual and MoE adds.
 pub const flint_glue = @embedFile("flint/glue.metal");
 /// Flint's attention on the tensor units: prompt tiles, decode partials and their merge, with sinks.
-pub const flint_attention_nax = @embedFile("flint/attention_nax.metal");
+pub const flint_attention_nax = "#define TF_PROMPT_ATTENTION fl_prompt_attention\n#define TF_SINKS 1\n" ++ prompt_attention_nax;
 /// Step-5's sparse indexer (summaries, scores, top-k) and its sliding, sparse and dense attention.
 pub const step5_sparse = @embedFile("step5/sparse.metal");
 /// Step-5's prompt attention on the tensor units (a KV group's 16 heads one operand; nax.h inlined at load).
@@ -356,7 +383,7 @@ pub const ricursive_glue = @embedFile("ricursive/glue.metal");
 pub const ricursive_fp4 = @embedFile("ricursive/fp4.metal");
 pub const ricursive_fp4_gemm = gemm_nax ++ @embedFile("ricursive/fp4_gemm.metal");
 /// Ripple's prompt attention on the tensor units (llama's kernel over a window, keys in a ring; nax.h inlined at load).
-pub const ricursive_attention_nax = @embedFile("ricursive/attention_nax.metal");
+pub const ricursive_attention_nax = "#define TF_PROMPT_ATTENTION rc_prompt_attention\n#define TF_RUNTIME_WINDOW 1\n" ++ prompt_attention_nax;
 /// Ripple's DFlash2 drafter (norms, head prep, K-tap block convolution, block attention, selector) and its taps.
 pub const ricursive_dflash2 = df_norm ++ @embedFile("ricursive/dflash2.metal");
 /// The kernel contract's planted controls: one kernel breaking each gate (zig/tests/contract/).
@@ -396,6 +423,8 @@ pub const drama3 = struct {
 
 pub const core_weight_only_body = @embedFile("core/weight_only.h");
 pub const core_weight_only = (@embedFile("core/weight_only.metal") ++ @embedFile("core/weight_only_fast_math.metal") ++ @embedFile("core/weight_only_fast.metal") ++ @embedFile("core/weight_only_argmax.metal"));
+pub const core_weight_only_wide_body = @embedFile("core/weight_only_wide.h");
+pub const core_weight_only_wide = @embedFile("core/weight_only_wide.metal");
 pub const core_hc_activation_body = @embedFile("core/hc_activation.h");
 pub const core_hc_activation = @embedFile("core/hc_activation.metal");
 pub const core_hc_pointwise = @embedFile("core/hc_pointwise.metal");
@@ -455,3 +484,10 @@ pub const dory_fp8_head_nax = dory_src.fp8_head_nax;
 pub const dory_exl3_pre_m5 = dory_src.exl3_pre_m5;
 /// Dory 1.0 128x128 OCP E4M3FN Block-FP8 LM head Metal 3 simdgroup_matrix kernels for pre-M5 Apple GPUs.
 pub const dory_fp8_pre_m5 = dory_src.fp8_pre_m5;
+
+pub const core_w4a8_nax = @embedFile("core/w4a8_nax.metal");
+/// Opt-in readout_only weight-space probe (WSP) Metal kernels (core/wsp_metal.zig).
+pub const core_wsp_readout = @embedFile("core/wsp_readout.metal");
+
+pub const core_fitq_dequant = @embedFile("core/fitq_dequant.metal");
+pub const core_fitq_rot_gemv = core_fitq_dequant ++ @embedFile("core/fitq_rot_gemv.metal");

@@ -19,8 +19,9 @@ __global__ void __launch_bounds__(WM * WN * 32, 1) prompt_lean(
         const int* __restrict__ P) {
     using T = Tile<MODE, BM, BN, WM, WN, STAGES>;
     constexpr bool F32 = OUT == LEAN_F32, PAIR = OUT == LEAN_SWIGLU;
+    constexpr bool V2 = MODE == FP4 && BM == 64 && WM == 1 && STAGES == 2;
     constexpr int TN = PAIR ? BN / 2 : BN;  // output columns a tile: a pair's 128 features (gate's and up's blocks)
-    static_assert(!PAIR || (MODE == FP4 && BN == 256 && WN == 8), "the pair tile is the FP4 128 x 256 lean tile");
+    static_assert(!PAIR || (MODE == FP4 && BN == 256 && WN == 8), "the pair tile is FP4 with 256 columns and eight warps");
     extern __shared__ __align__(128) unsigned char buf[];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int wm = warp / WN, wn = warp % WN;
@@ -115,6 +116,7 @@ __global__ void __launch_bounds__(WM * WN * 32, 1) prompt_lean(
                 for (int e = 0; e < 4; ++e) acc[i][j][e] = 0.0f;
         for (int g = 0; g < KG; ++g, ++used) {
             mbar_wait(&full[used % STAGES], (used / STAGES) & 1);
+            if constexpr (V2) if (lt < tiles) load();
             const unsigned char* p = stage(used % STAGES);
             const unsigned char* pw = p + T::X;
             const uint8_t* ps = p + T::X + T::W;
@@ -145,32 +147,52 @@ __global__ void __launch_bounds__(WM * WN * 32, 1) prompt_lean(
             }
 #pragma unroll
             for (int kt = 0; kt < GS / 16; ++kt) {
-                uint32_t a[T::MT][4];
+                if constexpr (V2) {
+                    // Keep one A fragment live; every output still visits (g, kt) in the original order.
+                    uint32_t b[T::NT][2];
 #pragma unroll
-                for (int i = 0; i < T::MT; ++i) {
-                    const int r = wm * (BM / WM) + i * 16 + (lane & 7) + ((lane >> 3) & 1) * 8;
-                    const int ch = kt * 2 + (lane >> 4);
-                    ldmatrix4(a[i], p + r * T::ROW + swz<T::CHUNKS>(r, ch) * 16);
-                }
-#pragma unroll
-                for (int j = 0; j < T::NT; ++j) {
-                    uint32_t b0, b1;
-                    if constexpr (MODE == FP4) {
-                        e2m1_pairs(kt < 2 ? wq[j].x : wq[j].y, kt & 1, b0, b1);
-                        b0 = mul2(b0, sv[j][kt]);
-                        b1 = mul2(b1, sv[j][kt]);
-                    } else {
-                        const uint32_t word = comp(wq[j], kt);
-                        b0 = tf_common::fp8pair_unit(word & 0xFFFFu, 0x7B807B80u);
-                        b1 = tf_common::fp8pair_unit(word >> 16, 0x7B807B80u);
+                    for (int j = 0; j < T::NT; ++j) {
+                        e2m1_pairs(kt < 2 ? wq[j].x : wq[j].y, kt & 1, b[j][0], b[j][1]);
+                        b[j][0] = mul2(b[j][0], sv[j][kt]);
+                        b[j][1] = mul2(b[j][1], sv[j][kt]);
                     }
 #pragma unroll
-                    for (int i = 0; i < T::MT; ++i) mma(acc[i][j], a[i], b0, b1);
+                    for (int i = 0; i < T::MT; ++i) {
+                        uint32_t a[4];
+                        const int r = i * 16 + (lane & 7) + ((lane >> 3) & 1) * 8;
+                        const int ch = kt * 2 + (lane >> 4);
+                        ldmatrix4(a, p + r * T::ROW + swz<T::CHUNKS>(r, ch) * 16);
+#pragma unroll
+                        for (int j = 0; j < T::NT; ++j) mma(acc[i][j], a, b[j][0], b[j][1]);
+                    }
+                } else {
+                    uint32_t a[T::MT][4];
+#pragma unroll
+                    for (int i = 0; i < T::MT; ++i) {
+                        const int r = wm * (BM / WM) + i * 16 + (lane & 7) + ((lane >> 3) & 1) * 8;
+                        const int ch = kt * 2 + (lane >> 4);
+                        ldmatrix4(a[i], p + r * T::ROW + swz<T::CHUNKS>(r, ch) * 16);
+                    }
+#pragma unroll
+                    for (int j = 0; j < T::NT; ++j) {
+                        uint32_t b0, b1;
+                        if constexpr (MODE == FP4) {
+                            e2m1_pairs(kt < 2 ? wq[j].x : wq[j].y, kt & 1, b0, b1);
+                            b0 = mul2(b0, sv[j][kt]);
+                            b1 = mul2(b1, sv[j][kt]);
+                        } else {
+                            const uint32_t word = comp(wq[j], kt);
+                            b0 = tf_common::fp8pair_unit(word & 0xFFFFu, 0x7B807B80u);
+                            b1 = tf_common::fp8pair_unit(word >> 16, 0x7B807B80u);
+                        }
+#pragma unroll
+                        for (int i = 0; i < T::MT; ++i) mma(acc[i][j], a[i], b0, b1);
+                    }
                 }
             }
             __syncwarp();
             if (lane == 0) mbar_arrive(&empty[used % STAGES]);
-            if (lt < tiles) load();
+            if constexpr (!V2) if (lt < tiles) load();
         }
         if constexpr (PAIR) {
             const int rows = P != nullptr ? P[2] : M;  // tf_q35_mlp_act's rows: the device count when there is one

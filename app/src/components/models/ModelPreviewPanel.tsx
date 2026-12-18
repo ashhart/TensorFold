@@ -13,7 +13,7 @@ export function ModelPreviewPanel({ models, activeModel, locked, fixedModel, loc
   const [result, setResult] = useState<EngineModelPreviewResult | null>(null)
   const [notice, setNotice] = useState('')
   const ownsPreview = useRef(false), ownsUse = useRef(false), mounted = useRef(true)
-  const generation = useRef(0)
+  const generation = useRef(0), stopping = useRef<{ stopped: Promise<boolean> } | null>(null)
   const target = fixedModel ?? selected
   const available = models.find((model) => model.repo === target)
   useEffect(() => { onBusyChange?.(busy || using); return () => onBusyChange?.(false) }, [busy, using, onBusyChange])
@@ -33,12 +33,19 @@ export function ModelPreviewPanel({ models, activeModel, locked, fixedModel, loc
   const trial = async () => {
     if (ownsPreview.current || ownsUse.current || locked || !available || available.fitsMemory === false) return
     const startedGeneration = generation.current
-    ownsPreview.current = true; setBusy(true); setError(''); setNotice(''); setResult(null)
+    const run = { stopped: Promise.resolve(false) }
+    ownsPreview.current = true; stopping.current = run; setBusy(true); setError(''); setNotice(''); setResult(null)
     try { const measured = await api.engineTryModel(target); if (mounted.current && generation.current === startedGeneration) setResult(measured) }
-    catch (failure) { if (mounted.current && generation.current === startedGeneration) setError((failure as Error).message.replace(/^Error invoking remote method '[^']*':\s*(Error:\s*)?/, '')) }
+    catch (failure) { const stopped = await run.stopped; if (mounted.current && generation.current === startedGeneration && !stopped) setError((failure as Error).message.replace(/^Error invoking remote method '[^']*':\s*(Error:\s*)?/, '')) }
     finally { if (generation.current === startedGeneration) { ownsPreview.current = false; if (mounted.current) setBusy(false) } }
   }
-  const cancel = async () => { const startedGeneration = generation.current; try { await api.engineCancelTryModel() } catch (failure) { if (mounted.current && generation.current === startedGeneration) setError((failure as Error).message) } }
+  // Only a cancel the host confirmed with true hides this preview's abort; false or a refusal keeps real failures.
+  const cancel = async () => {
+    const startedGeneration = generation.current, run = stopping.current
+    const stopped = api.engineCancelTryModel().then((done) => done === true, (failure) => { if (mounted.current && generation.current === startedGeneration) setError((failure as Error).message); return false })
+    if (run) { const earlier = run.stopped; run.stopped = Promise.all([earlier, stopped]).then(([before, now]) => before || now) }
+    await stopped
+  }
   const useModel = async () => {
     if (!result || ownsUse.current || ownsPreview.current || locked || result.model !== target || !available || available.fitsMemory === false) return
     const startedGeneration = generation.current

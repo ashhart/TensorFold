@@ -8,8 +8,18 @@
 # The pass rule (proposed): per bucket mean KL <= 1e-4 and max KL <= 1e-2; a top-choice disagreement passes only when
 # both rank the same two options first and second and both top-two gaps are <= 0.02. Standard library plus the
 # reference's torch for `reference`.
-import argparse, importlib.util, json, math, os, random, sys, time, urllib.request
+import argparse
+import importlib.util
+import json
+import math
+import random
+import sys
+import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
+
+_MAX_JSON_DEPTH = 128
 
 SOURCES = {
     "torch": "2.15.0a0+rocm10.1.0a20260822",
@@ -19,6 +29,77 @@ SOURCES = {
 BUCKETS = [(245, 1024), (1025, 4096), (4097, 10240), (10241, 16384)]
 SEED = 1952
 MEAN_KL, MAX_KL, GAP = 1e-4, 1e-2, 0.02
+
+
+def _is_int(value):
+    return type(value) is int
+
+
+def _check_json_depth(text, where, limit=_MAX_JSON_DEPTH):
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "[{":
+            depth += 1
+            if depth > limit:
+                sys.exit(f"{where}: JSON nesting depth exceeds {limit}")
+        elif ch in "]}":
+            if depth > 0:
+                depth -= 1
+
+
+def _reject_constant(token):
+    raise ValueError(f"non-finite JSON constant: {token}")
+
+
+def _finite_float(token):
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError(f"non-finite JSON float: {token}")
+    return value
+
+
+def _load_json(raw, where):
+    if isinstance(raw, (bytes, bytearray)):
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            sys.exit(f"{where}: invalid UTF-8 JSON ({exc})")
+    elif isinstance(raw, str):
+        text = raw
+    else:
+        sys.exit(f"{where}: expected JSON text or bytes")
+    _check_json_depth(text, where)
+    try:
+        return json.loads(text, parse_constant=_reject_constant, parse_float=_finite_float)
+    except ValueError as exc:
+        sys.exit(f"{where}: invalid JSON ({exc})")
+
+
+def _safe_name(name, where):
+    if type(name) is not str or not name or name in (".", "..") or "/" in name or "\\" in name or "\0" in name:
+        sys.exit(f"{where}: invalid record name {name!r}")
+    return name
+
+
+def _valid_http_url(url):
+    if type(url) is not str or not url or any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        sys.exit(f"invalid URL: {url!r}")
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.query or parsed.fragment:
+        sys.exit(f"URL must use http:// or https:// with a host: {url!r}")
+    return url.rstrip("/")
 
 
 def load(path, name):
@@ -38,7 +119,8 @@ def questions(rng, words):
     out = {}
     for i in range(rng.randint(2, 5)):
         kind = rng.choice(["noul", "choice", "score"])
-        say = lambda n: " ".join(rng.choice(words) for _ in range(n))
+        def say(n):
+            return " ".join(rng.choice(words) for _ in range(n))
         q = {"type": kind, "instructions": f"Decide whether the {say(2)} is {say(3)}."}
         if kind == "noul" and rng.random() < 0.3:
             q["criteria"] = {"true": f"The {say(2)} holds.", "false": f"No {say(2)}."}
@@ -94,8 +176,8 @@ def cmd_reference(a):
         with torch.inference_mode():
             enc = jsm.encode_record(processor.tokenizer, req, max_length=16384, processor=processor)
             logits = model(jsm.collate_records([enc], processor.tokenizer.pad_token_id, a.device))[0]
-            probs = {q.question_id: {"options": list(q.option_ids), "probs": l.float().softmax(-1).tolist()}
-                     for q, l in zip(enc.questions, logits)}
+            probs = {q.question_id: {"options": list(q.option_ids), "probs": row.float().softmax(-1).tolist()}
+                     for q, row in zip(enc.questions, logits)}
         # the reference's own answer shape over the same probabilities (its `systemone` without a second pass)
         answers = {qid: jsm.systemone_answer(req["questions"][qid], dict(zip(v["options"], v["probs"]))) for qid, v in probs.items()}
         answer = {"model": req["model"], "answers": answers, "usage": {"input_tokens": len(enc.input_ids), "output_tokens": 0}}
@@ -105,18 +187,32 @@ def cmd_reference(a):
 
 
 def cmd_native(a):
+    base = _valid_http_url(a.url)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    for r in json.loads((Path(a.records) / "index.json").read_text())["records"]:
-        req = json.loads((Path(a.records) / f"{r['name']}.json").read_text())
+    index_doc = _load_json((Path(a.records) / "index.json").read_bytes(), "index.json")
+    if not isinstance(index_doc, dict) or not isinstance(index_doc.get("records"), list):
+        sys.exit("index.json: expected an object with a records list")
+    for r in index_doc["records"]:
+        if not isinstance(r, dict):
+            sys.exit("index.json: each record entry must be an object")
+        name = _safe_name(r.get("name"), "index.json")
+        req = _load_json((Path(a.records) / f"{name}.json").read_bytes(), f"{name}.json")
+        if not isinstance(req, dict):
+            sys.exit(f"{name}.json: expected a request object")
         req["raw"] = True
-        data = json.dumps(req).encode()
+        data = json.dumps(req, allow_nan=False).encode()
         t0 = time.time()
-        http = urllib.request.Request(a.url.rstrip("/") + "/v1/systemone", data=data, headers={"Content-Type": "application/json"})
+        http = urllib.request.Request(base + "/v1/systemone", data=data, headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(http, timeout=600) as resp:
-            body = json.loads(resp.read())
-        (out / f"{r['name']}.json").write_text(json.dumps(body))
-        print(f"{r['name']}: {body['usage']['input_tokens']} tokens in {time.time() - t0:.2f} s", flush=True)
+            body = _load_json(resp.read(), f"{name} native response")
+        if not isinstance(body, dict):
+            sys.exit(f"{name}: native response is not a JSON object")
+        usage = body.get("usage")
+        if not isinstance(usage, dict) or not _is_int(usage.get("input_tokens")) or usage["input_tokens"] < 0:
+            sys.exit(f"{name}: native response missing valid usage.input_tokens")
+        (out / f"{name}.json").write_text(json.dumps(body, allow_nan=False))
+        print(f"{name}: {usage['input_tokens']} tokens in {time.time() - t0:.2f} s", flush=True)
 
 
 def kl(p, q):
@@ -131,13 +227,21 @@ def kl(p, q):
     return total
 
 
+def _is_prob(value):
+    if type(value) is int:
+        return 0 <= value <= 1
+    if type(value) is float:
+        return math.isfinite(value) and 0.0 <= value <= 1.0
+    return False
+
+
 def probabilities(where, v):
     """A probability vector or the run is void: finite values in [0, 1] summing to 1 within 1e-3."""
-    if not isinstance(v, list) or not v or not all(isinstance(x, (int, float)) and math.isfinite(x) and 0 <= x <= 1 for x in v):
+    if not isinstance(v, list) or not v or not all(_is_prob(x) for x in v):
         sys.exit(f"{where}: not a probability vector; it voids the run")
-    if abs(sum(v) - 1) > 1e-3:
-        sys.exit(f"{where}: probabilities sum to {sum(v)}; it voids the run")
-    total = sum(v)
+    total = math.fsum(v)
+    if abs(total - 1.0) > 1e-3:
+        sys.exit(f"{where}: probabilities sum to {total}; it voids the run")
     return [x / total for x in v]  # normalized, so rounding drift cannot make a KL negative
 
 
@@ -146,24 +250,47 @@ def top2(probs):
     return order[:2], (probs[order[0]] - probs[order[1]]) if len(order) > 1 else 1.0
 
 
+def _raw_entry(where, entry):
+    if not isinstance(entry, dict):
+        sys.exit(f"{where}: raw entry must be an object")
+    options, probs = entry.get("options"), entry.get("probs")
+    if not isinstance(options, list) or not options or not all(type(o) is str and o for o in options):
+        sys.exit(f"{where}: raw options must be a non-empty list of strings")
+    if len(set(options)) != len(options):
+        sys.exit(f"{where}: duplicate raw option names")
+    if not isinstance(probs, list) or len(probs) != len(options):
+        sys.exit(f"{where}: raw options and probabilities count mismatch")
+    return options, probs
+
+
 def cmd_compare(a):
     jsm = load(Path(a.model) / "joint_schema_model.py", "joint_schema_model")
-    index = json.loads((Path(a.records) / "index.json").read_text())["records"]
+    index_doc = _load_json((Path(a.records) / "index.json").read_bytes(), "index.json")
+    if not isinstance(index_doc, dict) or not isinstance(index_doc.get("records"), list):
+        sys.exit("index.json: expected an object with a records list")
+    index = index_doc["records"]
     if not index:
         sys.exit("no records: gate 4 needs every record")
     # coverage: the planned ten a bucket, no bucket outside the gate's, every record inside its bucket, no stray file
     targets = [n for sizes in rows_tool().lengths() for n in sizes]
-    for r, n in zip(index, targets, strict=True):
+    if len(index) != len(targets):
+        sys.exit(f"index holds {len(index)} records, expected {len(targets)}")
+    for r, n in zip(index, targets):
+        if not isinstance(r, dict):
+            sys.exit("index.json: each record entry must be an object")
+        _safe_name(r.get("name"), "index.json")
         r.setdefault("target", n)
+    for r in index:
+        bucket = r.get("bucket")
+        if not _is_int(bucket) or bucket not in range(len(BUCKETS)):
+            sys.exit(f"{r['name']}: bucket {bucket!r} is not one of the gate's")
+        lo, hi = BUCKETS[bucket]
+        tokens = r.get("tokens")
+        if not _is_int(tokens) or not lo <= tokens <= hi:
+            sys.exit(f"{r['name']}: {r['target']} target, {tokens!r} actual, outside bucket {lo}-{hi}")
     for b in range(len(BUCKETS)):
         if sum(1 for r in index if r["bucket"] == b) != 10:
             sys.exit(f"bucket {b} holds {sum(1 for r in index if r['bucket'] == b)} records, not 10")
-    for r in index:
-        if r["bucket"] not in range(len(BUCKETS)):
-            sys.exit(f"{r['name']}: bucket {r['bucket']} is not one of the gate's")
-        lo, hi = BUCKETS[r["bucket"]]
-        if not lo <= r["tokens"] <= hi:
-            sys.exit(f"{r['name']}: {r['target']} target, {r['tokens']} actual, outside bucket {lo}-{hi}")
     names = {r["name"] for r in index}
     if len(names) != len(index):
         sys.exit(f"the index names {len(names)} distinct records in {len(index)} entries; each must be one record")
@@ -179,34 +306,46 @@ def cmd_compare(a):
     for b, (lo, hi) in enumerate(BUCKETS):
         kls, agree, nq, recs = [], 0, 0, [r for r in index if r["bucket"] == b]
         for r in recs:
-            ref = json.loads((Path(a.reference) / f"{r['name']}.json").read_text())
-            nat = json.loads((Path(a.native) / f"{r['name']}.json").read_text())
+            ref = _load_json((Path(a.reference) / f"{r['name']}.json").read_bytes(), f"{r['name']} reference")
+            nat = _load_json((Path(a.native) / f"{r['name']}.json").read_bytes(), f"{r['name']} native")
+            rec_doc = _load_json((Path(a.records) / f"{r['name']}.json").read_bytes(), f"{r['name']} record")
+            if not isinstance(ref, dict) or not isinstance(ref.get("answer"), dict):
+                sys.exit(f"{r['name']}: reference file must be an object with an answer object")
+            if not isinstance(nat, dict):
+                sys.exit(f"{r['name']}: native file must be an object")
+            if not isinstance(rec_doc, dict) or not isinstance(rec_doc.get("questions"), dict):
+                sys.exit(f"{r['name']}: record file must contain a questions object")
             native_answers = {k: v for k, v in nat.items() if k != "raw"}
             report["answers_equal"] += native_answers == ref["answer"]
             # the request's questions, each in both answers and both raw probabilities, none missing and none extra
-            asked = json.loads((Path(a.records) / f"{r['name']}.json").read_text())["questions"]
+            asked = rec_doc["questions"]
             want_ids = set(asked)
             for side, raw, answers in (("reference", ref.get("raw"), ref["answer"].get("answers")), ("native", nat.get("raw"), nat.get("answers"))):
-                if set(raw or {}) != want_ids or set(answers or {}) != want_ids:
-                    sys.exit(f"{r['name']}: {side} questions {sorted(answers or {})} / raw {sorted(raw or {})} vs requested {sorted(want_ids)}")
+                if not isinstance(raw, dict) or not isinstance(answers, dict) or set(raw) != want_ids or set(answers) != want_ids:
+                    sys.exit(f"{r['name']}: {side} questions/raw do not match requested {sorted(want_ids)}")
             # both sides read the record's real length
             for side, usage in (("reference", ref["answer"].get("usage")), ("native", nat.get("usage"))):
-                if not isinstance(usage, dict) or usage.get("input_tokens") != r["tokens"]:
+                if not isinstance(usage, dict) or not _is_int(usage.get("input_tokens")) or usage["input_tokens"] != r["tokens"]:
                     sys.exit(f"{r['name']}: {side} usage {usage} vs the record's {r['tokens']} tokens")
             # each native answer is the reference's answer function over the native raw probabilities, of the asked type
             for qid, question in asked.items():
+                if not isinstance(question, dict) or type(question.get("type")) is not str:
+                    sys.exit(f"{r['name']} {qid}: invalid question schema")
                 got, want = nat["answers"][qid], ref["answer"]["answers"][qid]
                 if not isinstance(got, dict) or not isinstance(want, dict) or not got.get("type") == want.get("type") == question["type"]:
                     sys.exit(f"{r['name']} {qid}: native answer {got} vs a reference answer of type {question['type']}")
-                same = jsm.systemone_answer(question, dict(zip(nat["raw"][qid]["options"], nat["raw"][qid]["probs"])))
+                nat_opts, nat_probs = _raw_entry(f"{r['name']} {qid} native", nat["raw"][qid])
+                probabilities(f"{r['name']} {qid} native", nat_probs)
+                same = jsm.systemone_answer(question, dict(zip(nat_opts, nat_probs, strict=True)))
                 if got != same:
                     sys.exit(f"{r['name']} {qid}: native answer {got}, its raw probabilities give {same}")
             for qid, want in ref["raw"].items():
-                got = nat["raw"][qid]
-                if got["options"] != want["options"]:
-                    sys.exit(f"{r['name']} {qid}: option order {got['options']} vs {want['options']}")
-                p = probabilities(f"{r['name']} {qid} reference", want["probs"])
-                q = probabilities(f"{r['name']} {qid} native", got["probs"])
+                want_opts, want_probs = _raw_entry(f"{r['name']} {qid} reference", want)
+                got_opts, got_probs = _raw_entry(f"{r['name']} {qid} native", nat["raw"][qid])
+                if got_opts != want_opts:
+                    sys.exit(f"{r['name']} {qid}: option order {got_opts} vs {want_opts}")
+                p = probabilities(f"{r['name']} {qid} reference", want_probs)
+                q = probabilities(f"{r['name']} {qid} native", got_probs)
                 if len(p) != len(q) or len(p) != len(want["options"]):
                     sys.exit(f"{r['name']} {qid}: {len(p)} reference and {len(q)} native probabilities for {len(want['options'])} options")
                 kls.append(kl(p, q))

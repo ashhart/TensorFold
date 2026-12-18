@@ -48,6 +48,11 @@ pub const Cluster = struct {
     fab: ?*fabric.fake.Cluster = null,
     links: []fabric_link.Link = &.{},
     sr: ?*fabric.sendrecv_fake.Cluster = null,
+    next_sr: ?*fabric.sendrecv_fake.Cluster = null,
+    ctrl_sr: ?*fabric.sendrecv_fake.Cluster = null,
+    rec_ctx: []ToyRecCtx = &.{},
+    rec_data: []fabric.link_recovery.RecoveringLink = &.{},
+    rec_ctrl: []fabric.link_recovery.RecoveringLink = &.{},
     sides: []fabric_link.TwoSided = &.{},
     pump: ?std.Thread = null,
     stop: std.atomic.Value(bool) = .init(false),
@@ -71,8 +76,19 @@ pub const Cluster = struct {
         }
         if (v.two_sided) {
             c.sr = try fabric.sendrecv_fake.Cluster.init(gpa, n, true);
+            c.ctrl_sr = try fabric.sendrecv_fake.Cluster.init(gpa, n, false);
+            c.rec_ctx = try gpa.alloc(ToyRecCtx, n);
+            c.rec_data = try gpa.alloc(fabric.link_recovery.RecoveringLink, n);
+            c.rec_ctrl = try gpa.alloc(fabric.link_recovery.RecoveringLink, n);
             c.sides = try gpa.alloc(fabric_link.TwoSided, n);
-            for (c.sides, 0..) |*t, i| t.* = fabric_link.TwoSided.init(c.sr.?.link(@intCast(i)), c.sr.?.link(@intCast(i)));
+            for (0..n) |i| {
+                const id = toyIdentity(@intCast(i));
+                c.rec_ctx[i] = .{ .cluster = c, .rank = @intCast(i) };
+                const hooks = c.rec_ctx[i].hooks();
+                c.rec_data[i] = fabric.link_recovery.RecoveringLink.init(c.sr.?.link(@intCast(i)), id, .{ .initial_ms = 1, .max_ms = 5 }, hooks);
+                c.rec_ctrl[i] = fabric.link_recovery.RecoveringLink.initMode(c.ctrl_sr.?.link(@intCast(i)), id, .{}, hooks, .point_to_point);
+                c.sides[i] = fabric_link.TwoSided.initRecovering(&c.rec_data[i], &c.rec_ctrl[i]);
+            }
             c.pump = try std.Thread.spawn(.{}, fabric.sendrecv_fake.Cluster.pump, .{ c.sr.?, &c.stop });
         }
         c.ranks = try gpa.alloc(toy.Rank, n);
@@ -111,8 +127,42 @@ pub const Cluster = struct {
             c.stop.store(true, .release);
             c.pump.?.join();
             gpa.free(c.sides);
+            gpa.free(c.rec_data);
+            gpa.free(c.rec_ctrl);
+            gpa.free(c.rec_ctx);
+            if (c.next_sr) |nf| nf.deinit();
+            if (c.ctrl_sr) |cf| cf.deinit();
             f.deinit();
         }
         gpa.destroy(c);
     }
+};
+
+fn toyIdentity(rank: u32) fabric.link_recovery.EndpointIdentity {
+    return .{
+        .iface = "tb0",
+        .transport = .thunderbolt_rdma,
+        .peer_id = @as(u64, rank) + 1,
+        .subnet_hash = 0x74_6f_79_32,
+        .local_mtu = 4096,
+        .peer_mtu = 4096,
+    };
+}
+
+const ToyRecCtx = struct {
+    cluster: *Cluster,
+    rank: u32,
+
+    fn hooks(self: *ToyRecCtx) fabric.link_recovery.ReconnectHooks {
+        return .{ .ctx = self, .reconnect = reconnectFn, .now_ms = nowMsFn, .sleep_ms = sleepMsFn };
+    }
+    fn reconnectFn(ctx: *anyopaque, _: u32) fabric.sendrecv.Error!fabric.link_recovery.Reconnected {
+        const self: *ToyRecCtx = @ptrCast(@alignCast(ctx));
+        const fresh = self.cluster.next_sr orelse return error.PeerDown;
+        return .{ .link = fresh.link(self.rank), .identity = toyIdentity(self.rank) };
+    }
+    fn nowMsFn(_: *anyopaque) u64 {
+        return fabric.words.nowNs() / std.time.ns_per_ms;
+    }
+    fn sleepMsFn(_: *anyopaque, _: u64) void {}
 };

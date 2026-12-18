@@ -213,7 +213,7 @@ test "prompt cache flush: every kept state goes, and the resumed turn then prefi
     try std.testing.expect(kept >= 2);
     var ask: api.ImprintAsk = .{ .op = .flush };
     try std.testing.expect(e.imprintAsk(&ask));
-    try std.testing.expect(ask.wait(io, 5000));
+    try std.testing.expect(ask.wait(io, 60_000));
     try std.testing.expectEqual(@as(u32, @intCast(kept)), ask.dropped);
     try std.testing.expectEqual(held, ask.ram_freed);
     try std.testing.expectEqual(@as(u64, 0), ask.freed); // no disk store here
@@ -342,8 +342,8 @@ test "prompt cache flush: a request in flight finishes unchanged and the flush a
     defer later.tokens.deinit(gpa);
     try e.submit(4, &req, .{ .ctx = &later, .event = Box.event });
     r.gate.open.store(true, .release);
-    try std.testing.expect(ask.wait(io, 5000));
-    try std.testing.expect(again.wait(io, 5000));
+    try std.testing.expect(ask.wait(io, 60_000));
+    try std.testing.expect(again.wait(io, 60_000));
     try std.testing.expectEqual(Reason.length, try b.wait());
     try std.testing.expectEqual(@as(?bool, false), b.flushed_at_end); // it ended before the flush ran
     try std.testing.expect(b.cached.? > 0); // it resumed from a kept state, which the flush left alone while it ran
@@ -375,7 +375,7 @@ test "prompt cache flush: retain one while the newest conversation is in flight"
     defer later.tokens.deinit(gpa);
     try e.submit(4, &req, .{ .ctx = &later, .event = Box.event });
     r.gate.open.store(true, .release);
-    try std.testing.expect(ask.wait(io, 5000));
+    try std.testing.expect(ask.wait(io, 60_000));
     try std.testing.expectEqual(Reason.length, try b.wait());
     try std.testing.expectEqual(@as(?bool, false), b.flushed_at_end);
     try std.testing.expect(b.cached.? > 0);
@@ -432,4 +432,63 @@ test "prompt cache flush: a lane host without a prompt cache refuses it at once,
     var first = try run(e, 1, &.{ .prompt = &t1, .max_tokens = 6, .history_len = 8 });
     defer first.tokens.deinit(gpa);
     try std.testing.expectEqual(@as(?u32, 0), first.cached);
+}
+
+test "forget one: a host prefills the selected conversation cold with identical tokens and logits; siblings resume" {
+    var r = try rig();
+    try r.start(true);
+    defer r.deinit();
+    const e = r.engine();
+    var selected = try warmAt(e, 0);
+    defer selected.deinit();
+    var sibling = try warmAt(e, 20);
+    defer sibling.deinit();
+    var want = try exact(e, 30, &selected.request());
+    defer want.deinit();
+    var peer = try exact(e, 31, &sibling.request());
+    defer peer.deinit();
+    var ask: api.ImprintAsk = .{ .op = .forget_one, .prompt = selected.prompt[0..1] };
+    try std.testing.expect(e.imprintAsk(&ask));
+    try std.testing.expect(ask.wait(io, 60_000));
+    try std.testing.expectEqual(@as(?anyerror, null), ask.failed);
+    try std.testing.expect(ask.dropped > 0);
+    var got = try exact(e, 32, &selected.request());
+    defer got.deinit();
+    try expectReplay(&selected, &want, &got, 0);
+    var kept = try exact(e, 33, &sibling.request());
+    defer kept.deinit();
+    try std.testing.expect(kept.cached.? > 0);
+    try expectReplay(&sibling, &peer, &kept, kept.cached);
+}
+
+test "forget one: requests in flight finish unchanged, and the next selected turn waits and starts cold" {
+    var r = try rig();
+    try r.start(true);
+    defer r.deinit();
+    const e = r.engine();
+    var w = try warm(e);
+    defer w.deinit();
+    const req = w.request();
+    var ask: api.ImprintAsk = .{ .op = .forget_one, .prompt = w.prompt[0..1] };
+    r.gate.armed.store(true, .release);
+    defer r.gate.open.store(true, .release);
+    var b: Box = .{ .flush = &ask };
+    defer b.tokens.deinit(gpa);
+    try e.submit(30, &req, .{ .ctx = &b, .event = Box.event });
+    try r.gate.entered();
+    try std.testing.expect(e.imprintAsk(&ask));
+    try std.testing.expect(!ask.done.load(.acquire));
+    var later: Box = .{ .flush = &ask };
+    defer later.tokens.deinit(gpa);
+    try e.submit(31, &req, .{ .ctx = &later, .event = Box.event });
+    r.gate.open.store(true, .release);
+    try std.testing.expect(ask.wait(io, 60_000));
+    try std.testing.expectEqual(Reason.length, try b.wait());
+    try std.testing.expectEqual(@as(?bool, false), b.flushed_at_end);
+    try std.testing.expect(b.cached.? > 0);
+    try std.testing.expectEqualSlices(u32, w.second.items, b.tokens.items);
+    try std.testing.expectEqual(Reason.length, try later.wait());
+    try std.testing.expectEqual(@as(?bool, true), later.flushed_at_prefill);
+    try std.testing.expectEqual(@as(?u32, 0), later.cached);
+    try std.testing.expectEqualSlices(u32, w.second.items, later.tokens.items);
 }

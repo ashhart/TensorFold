@@ -3,7 +3,7 @@ import { authoredText } from '../lib/preferences/language-packs'
 import { useStore as useLocaleStore } from '../lib/store'
 import { useAuthoredText } from '../lib/preferences/useAuthoredText'
 import { inspectThreadMemoryPolicy } from '../../shared/thread-memory-policy'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { useStore } from '../lib/store'
 import { api } from '../lib/ipc'
@@ -24,6 +24,12 @@ function itemPayload(item: Thread['timeline'][number]): string {
   return [item.text, item.output, item.command, item.path, item.tool, item.title, item.meta, item.args ? JSON.stringify(item.args) : ''].filter(Boolean).join('\n')
 }
 
+// One visit to a project: memory loaded for an older visit is neither shown nor allowed to publish.
+type MemoryVisit = { projectId: string | null }
+type Owned<T> = { visit: MemoryVisit | null; value: T }
+const NO_ENTRIES: ProjectMemoryEntry[] = []
+const NO_CANDIDATES: ProjectMemoryCandidate[] = []
+
 type ContextBucket = {
   id: string
   label: string
@@ -41,8 +47,8 @@ export function ContextPreviewSection({ thread }: { thread: Thread }) {
   const tx = useAuthoredText()
   const [graph, setGraph] = useState<ResolvedInstructionGraph | null>(null)
   const [instructionUnavailable, setInstructionUnavailable] = useState<string | null>(null)
-  const [memoryEntries, setMemoryEntries] = useState<ProjectMemoryEntry[]>([])
-  const [candidates, setCandidates] = useState<ProjectMemoryCandidate[]>([])
+  const [ownedEntries, setOwnedEntries] = useState<Owned<ProjectMemoryEntry[]>>({ visit: null, value: NO_ENTRIES })
+  const [ownedCandidates, setOwnedCandidates] = useState<Owned<ProjectMemoryCandidate[]>>({ visit: null, value: NO_CANDIDATES })
   const [skills, setSkills] = useState<Skill[]>([])
   const [commands, setCommands] = useState<Command[]>([])
   const [open, setOpen] = useState(false)
@@ -53,6 +59,15 @@ export function ContextPreviewSection({ thread }: { thread: Thread }) {
   const memoryAllowed = memoryState.policy?.useExisting === true
   const memoryInjected = memoryAllowed && thread.kind !== 'chat' && thread.bot?.executionTarget !== 'vm'
   const previewCwd = effectiveThreadCwd(thread, project)
+  const memoryVisit = useRef<MemoryVisit>({ projectId: thread.projectId ?? null })
+  if (memoryVisit.current.projectId !== (thread.projectId ?? null)) memoryVisit.current = { projectId: thread.projectId ?? null }
+  const visit = memoryVisit.current
+  const mounted = useRef(false)
+  const candidateRead = useRef(0)
+  const memoryEntries = ownedEntries.visit === visit ? ownedEntries.value : NO_ENTRIES
+  const candidates = ownedCandidates.visit === visit ? ownedCandidates.value : NO_CANDIDATES
+  const owns = (owner: MemoryVisit) => mounted.current && memoryVisit.current === owner
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
 
   useEffect(() => {
     let live = true
@@ -65,18 +80,26 @@ export function ContextPreviewSection({ thread }: { thread: Thread }) {
     // Graph is a pure function of cwd + providerId — don't re-resolve on every timeline tick (thread.updatedAt).
   }, [thread.id, thread.cwd, thread.providerId, thread.workspace?.kind, thread.workspace?.hostId, thread.workspace?.path, project?.cwd, project?.workspace?.kind, project?.workspace?.hostId, project?.workspace?.path])
 
+  const loadCandidates = (owner: MemoryVisit) => {
+    if (!owner.projectId) return
+    const read = ++candidateRead.current
+    api.getProjectMemoryCandidates(owner.projectId).then((next) => { if (owns(owner) && read === candidateRead.current) setOwnedCandidates({ visit: owner, value: next }) }).catch(() => {})
+  }
+
   useEffect(() => {
     let live = true
-    if (!thread.projectId) { setMemoryEntries([]); setCandidates([]); return () => { live = false } }
-    api.getProjectMemory(thread.projectId).then((entries) => { if (live) setMemoryEntries(entries) }).catch(() => {})
-    api.getProjectMemoryCandidates(thread.projectId).then((next) => { if (live) setCandidates(next) }).catch(() => {})
+    const owner = visit
+    if (!owner.projectId) return () => { live = false }
+    api.getProjectMemory(owner.projectId).then((entries) => { if (live && owns(owner)) setOwnedEntries({ visit: owner, value: entries }) }).catch(() => {})
+    loadCandidates(owner)
     return () => { live = false }
     // Re-run on compaction count too: harvest mints candidates when the middle is folded.
-  }, [thread.projectId, thread.compactions?.length])
+  }, [visit, thread.compactions?.length])
 
-  const reloadCandidates = () => {
-    if (!thread.projectId) return
-    api.getProjectMemoryCandidates(thread.projectId).then(setCandidates).catch(() => {})
+  const decideCandidate = (candidate: ProjectMemoryCandidate, approve: boolean) => {
+    const owner = visit
+    const decision: Promise<unknown> = approve ? api.approveProjectMemoryCandidate(candidate.id) : api.rejectProjectMemoryCandidate(candidate.id)
+    decision.then(() => { if (owns(owner)) loadCandidates(owner) }).catch(() => {})
   }
 
   useEffect(() => {
@@ -265,8 +288,8 @@ export function ContextPreviewSection({ thread }: { thread: Thread }) {
                   <span className="block text-ink-2">{candidate.text}</span>
                   <span className="mt-0.5 block truncate text-[11px] text-ink-4">{candidate.sourceType}{candidate.reason ? ` · ${candidate.reason}` : ''}</span>
                 </div>
-                <button onClick={() => api.approveProjectMemoryCandidate(candidate.id).then(reloadCandidates).catch(() => {})} className="shrink-0 rounded-md bg-positive/15 px-2 py-1 text-[12px] font-medium text-positive hover:bg-positive/25">{tx("Approve")}</button>
-                <button onClick={() => api.rejectProjectMemoryCandidate(candidate.id).then(reloadCandidates).catch(() => {})} className="shrink-0 rounded-md border border-line px-2 py-1 text-[12px] text-ink-3 hover:text-danger">{tx("Reject")}</button>
+                <button onClick={() => decideCandidate(candidate, true)} className="shrink-0 rounded-md bg-positive/15 px-2 py-1 text-[12px] font-medium text-positive hover:bg-positive/25">{tx("Approve")}</button>
+                <button onClick={() => decideCandidate(candidate, false)} className="shrink-0 rounded-md border border-line px-2 py-1 text-[12px] text-ink-3 hover:text-danger">{tx("Reject")}</button>
               </div>
             ))}
           </div>

@@ -221,6 +221,9 @@ SITE = re.compile(r"error\.\w+|std\.debug\.assert\(.*\)(?=;)|@panic\(.*\)(?=;)|u
 def refusals(root, rev):
     """Each backend's codec refusals (error names, asserts, panics): the backend files plus the shared schedule."""
     fam = "zig/src/families/drama3/"
+    probe = ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"]
+    if subprocess.run(probe, capture_output=True).returncode != 0:
+        sys.exit(f"{root}: {rev} is not a commit git can read there")
     out = {}
     for be in ("cuda", "metal"):
         sites = []

@@ -16,6 +16,7 @@ const loopFlags = @import("cuda_loop_refusal.zig").check;
 /// Flags refused whatever the family; null when `o` may open.
 pub fn backend(o: api.Open) ?[]const u8 {
     if (loopFlags(o)) |why| return why;
+    if (o.record_lens != null and o.record == null) return "--record-lens needs --record";
     if (o.hcCascadeRefusal()) |why| return why;
     if (std.mem.eql(u8, o.model_type, "sensenova_loop")) {
         if (o.loops) |count| if (count < 1 or count > 4) return "--loops: SenseNova Loop accepts a count from 1 to 4";
@@ -119,6 +120,7 @@ pub fn family(comptime F: type, o: api.Open) ?[]const u8 {
     if (o.kv8 and !(@hasDecl(F, "Options") and @hasField(F.Options, "kv8"))) return "--kv-cache fp8: this CUDA family keeps bf16 caches; serve without it";
     if (o.prompt_int8 and !(@hasDecl(F, "Options") and @hasField(F.Options, "prompt_int8"))) return "--prompt-precision int8: this CUDA family's prompt matmuls take bf16 inputs; serve without it";
     if (@import("cuda_looped_refusal.zig").qwen27(F, o)) |why| return why;
+    if (o.loops != null and @hasDecl(F, "loops_refusal")) return F.loops_refusal; // a fixed published count
     if (o.loops != null and !(@hasDecl(F, "Options") and @hasField(F.Options, "loops"))) return "--loops sets a looped model's recurrent passes (Dory's): this CUDA family has none; serve without it";
     if ((o.prompt_cache_gib orelse 0) > 0 and @import("cuda_kv_pool.zig").keepsNoPrompts(F)) return no_prompts;
     if (o.loop_adapter != null and !(@hasDecl(F, "Options") and @hasField(F.Options, "loop_adapter"))) return "--loop-adapter loads a Looped Qwen3.8-Flash-Next overlay: this CUDA family is not Flash Next; serve without it";
@@ -493,10 +495,39 @@ test "the CUDA server's startup check covers the Flash Next table only for a Fla
     try std.testing.expect(try settings.refusal(std.testing.allocator, TopkFixture{}, startupFlags(other)) == null);
 }
 
+const SinkAudit = struct {
+    raw: []const u8,
+    pub fn get(f: @This(), key: []const u8) ?[]const u8 {
+        return if (std.mem.eql(u8, key, "TF_VERIFY_SINK_AUDIT")) f.raw else null;
+    }
+};
+
+test "verify sink startup: the native CUDA start refuses TF_VERIFY_SINK_AUDIT by name, malformed or unwired" {
+    const gpa = std.testing.allocator;
+    for ([_][]const u8{ "nemotron_h", @import("flashnext").native.model_type }) |model_type| {
+        const o: api.Open = .{ .dir = "d", .model_type = model_type };
+        var problem: []const u8 = "";
+        try std.testing.expect(!try startupWith(gpa, SinkAudit{ .raw = "0" }, o, &problem));
+        for ([_][]const u8{ "", "2", "true", "1" }) |raw| {
+            try std.testing.expect(try startupWith(gpa, SinkAudit{ .raw = raw }, o, &problem));
+            defer gpa.free(problem);
+            try std.testing.expectStringStartsWith(problem, "TF_VERIFY_SINK_AUDIT");
+        }
+    }
+}
+
 /// Validate CUDA settings and residency support before checkpoint or driver work at direct entry points.
 pub fn startup(a: std.mem.Allocator, o: api.Open, problem: *[]const u8) !bool {
-    const settings = @import("sys").environment;
-    if (try settings.refusal(a, settings.Process{}, startupFlags(o))) |why| {
+    return startupWith(a, @import("sys").environment.Process{}, o, problem);
+}
+
+/// `startup` over an injected environment, so its refusals run against host fixtures.
+fn startupWith(a: std.mem.Allocator, env: anytype, o: api.Open, problem: *[]const u8) !bool {
+    if (try @import("sys").verify_sink.startup(a, env, startupFlags(o))) |why| {
+        problem.* = why;
+        return true;
+    }
+    if (@import("sys").metal_idle_hold.refusal(env.get("TF_METAL_IDLE_RESIDENCY_HOLD"), .non_metal)) |why| {
         problem.* = why;
         return true;
     }
@@ -504,7 +535,15 @@ pub fn startup(a: std.mem.Allocator, o: api.Open, problem: *[]const u8) !bool {
         problem.* = why;
         return true;
     }
+    if (try @import("cuda_decode_feedback_refusal.zig").refusal()) |why| {
+        problem.* = why;
+        return true;
+    }
     return false;
+}
+
+test "metal idle hold startup: native CUDA uses the injected environment" {
+    try @import("metal_idle_hold_startup_test.zig").check(startupWith);
 }
 
 test "a rank outside its world and a world the family does not serve refuse by name before admission" {

@@ -194,7 +194,8 @@ export function mergeSettingsSecrets(next: Settings, current: Settings): Setting
         return {
           ...src,
           webhookUrl: src.webhookUrl && isSecretMask(src.webhookUrl) ? (existing?.webhookUrl ?? '') : src.webhookUrl,
-          accessToken: src.accessToken && isSecretMask(src.accessToken) ? (existing?.accessToken ?? '') : src.accessToken,
+          // Like googlechat:updateSource, a kept access token is never sent to a changed API host.
+          accessToken: boundSecret(src.accessToken, existing?.accessToken, !!existing && sameEndpoint(src.baseUrl, existing.baseUrl)),
         }
       }),
     },

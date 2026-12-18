@@ -284,10 +284,12 @@ function AddSeat({ room, running, onAdd, onCancel }: { room: Room; running: bool
     if (models.length && !models.includes(model)) setModel(models[0])
   }, [provider?.id, providerAccountId, model, pickerProviders.length]) // eslint-disable-line
 
+  const seatName = (name.trim() || role.toLowerCase()).replace(/\s+/g, '-')
+  // Room tools find seats by name, ignoring case, so a second seat with this name would take the first one's work.
+  const duplicate = room.seats.some((seat) => seat.name.trim().toLowerCase() === seatName.toLowerCase())
   const add = () => {
-    if (running || !provider || !model) return
-    const n = (name.trim() || role.toLowerCase()).replace(/\s+/g, '-')
-    onAdd({ id: crypto.randomUUID(), name: n, role: role.trim() || 'Agent', lane, roleProfileId, fanOutBudget, providerId: provider.id, providerAccountId: providerAccountId ?? null, model, reasoningEffort })
+    if (running || !provider || !model || duplicate) return
+    onAdd({ id: crypto.randomUUID(), name: seatName, role: role.trim() || 'Agent', lane, roleProfileId, fanOutBudget, providerId: provider.id, providerAccountId: providerAccountId ?? null, model, reasoningEffort })
   }
   const pickModel = (value: string) => {
     const picked = parseModelChoice(value)
@@ -374,8 +376,9 @@ function AddSeat({ room, running, onAdd, onCancel }: { room: Room; running: bool
         <ReasoningEffortSelect provider={provider} model={model} value={reasoningEffort}
           defaultEffort={settings.reasoningEffort} disabled={running} onChange={setReasoningEffort} />
       </div>
+      {duplicate && <div role="alert" className="mb-2 text-[13px] text-warn">{tx("An agent named {value0} is already in this room.", { value0: seatName })}</div>}
       <div className="flex gap-2">
-        <Button variant="primary" size="sm" className="flex-1 justify-center" onClick={add} disabled={noAllowedProviders || !model}>{tx("Add agent")}</Button>
+        <Button variant="primary" size="sm" className="flex-1 justify-center" onClick={add} disabled={noAllowedProviders || !model || duplicate}>{tx("Add agent")}</Button>
         <Button variant="ghost" size="sm" onClick={onCancel}>{tx("Cancel")}</Button>
       </div>
     </fieldset>

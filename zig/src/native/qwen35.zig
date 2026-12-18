@@ -194,11 +194,12 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         };
         h.host.info_.prompt_cache_plan = plan;
         if (plan.budget_bytes > 0) {
+            const reuse = !o.slide and !paged and try @import("sys").environment.read(bool, "TF_QWEN35_FORK_PREFILL", false);
             const S = q.backend.Snaps;
             h.cache = api.prompt_cache.Store.init(gpa, .{
                 .ptr = h.metal,
                 .vtable = &.{ .bytes = S.bytes, .save = S.save, .restore = S.restore, .drop = S.drop },
-            }, .{ .planned = true, .grid = chunk_u32, .chunk = chunk_u32, .warm_usable = true }, plan.budget_bytes);
+            }, .{ .planned = true, .grid = chunk_u32, .chunk = chunk_u32, .warm = .waits, .warm_usable = true, .tail = reuse }, plan.budget_bytes);
             h.host.cache = &h.cache.?;
         }
     }

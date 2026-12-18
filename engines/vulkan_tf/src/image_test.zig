@@ -225,3 +225,145 @@ test "crafted pnm headers and patch dims refuse instead of panicking" {
     // Resize targets that overflow the output buffer size refuse.
     try std.testing.expectError(error.InvalidImage, resizeBilinear(a, tiny, 3000000000, 3000000000));
 }
+
+fn buildSyntheticPng(a: std.mem.Allocator, w: u32, h: u32, bit_depth: u8, color_type: u8, interlace: u8, raw: []const u8) ![]u8 {
+    const zbuf = try buildStoredZlib(a, raw);
+    defer a.free(zbuf);
+    var png_buf: std.ArrayList(u8) = .empty;
+    errdefer png_buf.deinit(a);
+    try png_buf.appendSlice(a, &png_sig);
+    var ihdr: [13]u8 = undefined;
+    std.mem.writeInt(u32, ihdr[0..4], w, .big);
+    std.mem.writeInt(u32, ihdr[4..8], h, .big);
+    ihdr[8] = bit_depth;
+    ihdr[9] = color_type;
+    ihdr[10] = 0;
+    ihdr[11] = 0;
+    ihdr[12] = interlace;
+    try appendPngChunk(&png_buf, a, "IHDR", &ihdr);
+    try appendPngChunk(&png_buf, a, "IDAT", zbuf);
+    try appendPngChunk(&png_buf, a, "IEND", &.{});
+    return png_buf.toOwnedSlice(a);
+}
+
+test "png rejects invalid color_type/bit_depth pairs and dimension overflows" {
+    const a = std.testing.allocator;
+    const raw_sub = [_]u8{1};
+    const p_zero_sub = try buildSyntheticPng(a, 1, 1, 0, 2, 0, &raw_sub);
+    defer a.free(p_zero_sub);
+    try std.testing.expectError(error.InvalidPng, decode(a, p_zero_sub));
+
+    const raw_zero = [_]u8{0};
+    const p_zero_gray = try buildSyntheticPng(a, 1, 1, 0, 0, 0, &raw_zero);
+    defer a.free(p_zero_gray);
+    try std.testing.expectError(error.InvalidPng, decode(a, p_zero_gray));
+
+    const raw_rgb4 = [_]u8{ 0, 0x12, 0x34 };
+    const p_rgb4 = try buildSyntheticPng(a, 1, 1, 4, 2, 0, &raw_rgb4);
+    defer a.free(p_rgb4);
+    try std.testing.expectError(error.InvalidPng, decode(a, p_rgb4));
+
+    const raw_rgba1 = [_]u8{ 0, 0xFF };
+    const p_rgba1 = try buildSyntheticPng(a, 1, 1, 1, 6, 0, &raw_rgba1);
+    defer a.free(p_rgba1);
+    try std.testing.expectError(error.InvalidPng, decode(a, p_rgba1));
+
+    const raw_gray3 = [_]u8{ 0, 0xFF, 0xFF };
+    const p_gray3 = try buildSyntheticPng(a, 5, 1, 3, 0, 0, &raw_gray3);
+    defer a.free(p_gray3);
+    try std.testing.expectError(error.InvalidPng, decode(a, p_gray3));
+
+    const p_idx16 = try buildSyntheticPng(a, 1, 1, 16, 3, 0, &.{ 0, 0, 0 });
+    defer a.free(p_idx16);
+    try std.testing.expectError(error.InvalidPng, decode(a, p_idx16));
+
+    const p_overflow = try buildSyntheticPng(a, 0xFFFF_FFFF, 0xFFFF_FFFF, 8, 2, 0, &raw_zero);
+    defer a.free(p_overflow);
+    try std.testing.expectError(error.InvalidPng, decode(a, p_overflow));
+
+    const p_huge_short = try buildSyntheticPng(a, 100_000, 100_000, 8, 2, 0, &raw_zero);
+    defer a.free(p_huge_short);
+    try std.testing.expectError(error.InvalidPng, decode(a, p_huge_short));
+
+    try std.testing.expectError(error.InvalidPng, owner.unfilterPngScanline(1, &.{}, null, 1));
+}
+
+test "bmp and tga reject invalid bpp, overflow, and truncated payloads before alloc" {
+    const a = std.testing.allocator;
+    var bmp: [54]u8 = @splat(0);
+    bmp[0] = 'B';
+    bmp[1] = 'M';
+    std.mem.writeInt(u32, bmp[10..14], 54, .little);
+    std.mem.writeInt(u32, bmp[14..18], 40, .little);
+    std.mem.writeInt(i32, bmp[18..22], 100_000, .little);
+    std.mem.writeInt(i32, bmp[22..26], 100_000, .little);
+    std.mem.writeInt(u16, bmp[28..30], 24, .little);
+    try std.testing.expectError(error.InvalidBmp, decode(a, &bmp));
+
+    std.mem.writeInt(i32, bmp[18..22], std.math.maxInt(i32), .little);
+    std.mem.writeInt(i32, bmp[22..26], std.math.maxInt(i32), .little);
+    std.mem.writeInt(u16, bmp[28..30], 65535, .little);
+    try std.testing.expectError(error.InvalidBmp, decode(a, &bmp));
+
+    const tga_bad_bpp = [_]u8{ 0, 1, 1, 0, 0, 1, 0, 24, 0, 0, 0, 0, 1, 0, 1, 0, 9, 0x20, 1, 2, 3, 0 };
+    try std.testing.expectError(error.InvalidTga, owner.decodeTga(a, &tga_bad_bpp));
+
+    const tga_trunc_huge = [_]u8{ 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 24, 0x20 };
+    try std.testing.expectError(error.InvalidTga, decode(a, &tga_trunc_huge));
+}
+
+test "resize, smartResizeQwen, patch packing, and clean base64 URI guards" {
+    const a = std.testing.allocator;
+    var short_px: [12]u8 = @splat(0);
+    const bad_rgb = RgbImage{ .width = 4, .height = 4, .pixels = &short_px };
+    try std.testing.expectError(error.InvalidImage, resizeBilinear(a, bad_rgb, 2, 2));
+    try std.testing.expectError(error.InvalidImage, packQwenPatchesF32(a, bad_rgb, 2, 2));
+    try std.testing.expectError(error.InvalidImage, packSiglipPatchesF32(a, bad_rgb, 2));
+
+    var unaligned_px: [6 * 6 * 3]u8 = @splat(0);
+    const unaligned = RgbImage{ .width = 6, .height = 6, .pixels = &unaligned_px };
+    try std.testing.expectError(error.InvalidImage, packQwenPatchesF32(a, unaligned, 2, 2));
+
+    try std.testing.expectEqual([2]u32{ 0, 0 }, smartResizeQwen(64, 64, 0, 64, 1024));
+    try std.testing.expectEqual([2]u32{ 0, 0 }, smartResizeQwen(0, 64, 28, 64, 1024));
+    try std.testing.expectEqual([2]u32{ 0, 0 }, smartResizeQwen(64, 0, 28, 64, 1024));
+
+    const CountingAlloc = struct {
+        inner: std.mem.Allocator,
+        allocs: usize = 0,
+        fn allocator(self: *@This()) std.mem.Allocator {
+            return .{ .ptr = self, .vtable = &.{
+                .alloc = allocFn,
+                .resize = resizeFn,
+                .remap = remapFn,
+                .free = freeFn,
+            } };
+        }
+        fn allocFn(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.allocs += 1;
+            return self.inner.rawAlloc(len, alignment, ret_addr);
+        }
+        fn resizeFn(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            return self.inner.rawResize(memory, alignment, new_len, ret_addr);
+        }
+        fn remapFn(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            return self.inner.rawRemap(memory, alignment, new_len, ret_addr);
+        }
+        fn freeFn(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.inner.rawFree(memory, alignment, ret_addr);
+        }
+    };
+    var ca = CountingAlloc{ .inner = a };
+    const clean_bytes = try loadImageSource(ca.allocator(), "data:image/png;base64,SGVsbG8=");
+    defer ca.allocator().free(clean_bytes);
+    try std.testing.expectEqualStrings("Hello", clean_bytes);
+    try std.testing.expectEqual(@as(usize, 1), ca.allocs);
+
+    const ws_bytes = try loadImageSource(a, "data:image/png;base64,SGVs\n bG8=");
+    defer a.free(ws_bytes);
+    try std.testing.expectEqualStrings("Hello", ws_bytes);
+}

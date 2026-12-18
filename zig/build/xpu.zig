@@ -1,5 +1,6 @@
 //! XPU (Intel Xe2 over Level Zero): opt-in steps for the Qwen3.8-27B runner (`xpu-qwen27`) and Nemotron (`-Dxpu`).
 const std = @import("std");
+const nb = @import("xpu_nanbeige43.zig");
 const exlr8_build = @import("exlr8.zig");
 const xpu_contract = @import("xpu_contract.zig");
 const inkling2_xpu = @import("inkling2_xpu.zig");
@@ -43,6 +44,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         .{ "flashnext35_fusefast", "zig/kernels/xpu/flashnext/fn_fuse_fast.cl", " -DFN_SHAPE_35" },
         .{ "flashnext_prefillfast", "zig/kernels/xpu/flashnext/fn_prefill_fast.cl", "" },
         .{ "flashnext35_prefillfast", "zig/kernels/xpu/flashnext/fn_prefill_fast.cl", " -DFN_SHAPE_35" },
+        .{ "flashnext_gdnchunk", "zig/kernels/xpu/flashnext/fn_gdn_chunk.cl", "" },
         .{ "glue_g4s", "zig/kernels/xpu/gemma4/glue_g4.cl", " -I zig/kernels/xpu/gemma4" },
         .{ "glue_g4g", "zig/kernels/xpu/gemma4/glue_g4.cl", " -DHD=512 -I zig/kernels/xpu/gemma4" },
         .{ "rows_g4s", "zig/kernels/xpu/gemma4/glue_g4.cl", " -I zig/kernels/xpu/gemma4" },
@@ -50,10 +52,10 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     }) |k| {
         const c = b.addSystemCommand(&.{ ocloc, "compile", "-q", "-file" });
         c.addFileArg(b.path(k[1]));
-        c.addArgs(&.{ "-device", device, "-options", b.fmt("{s}{s} -I zig/kernels/xpu/qwen27", .{ if (std.mem.startsWith(u8, k[0], "rows_") or (std.mem.startsWith(u8, k[0], "flashnext") and !std.mem.endsWith(u8, k[0], "_prefillfast"))) opts_rows else opts, k[2] }), "-output_no_suffix", "-output", k[0], "-out_dir" });
+        c.addArgs(&.{ "-device", device, "-options", b.fmt("{s}{s} -I zig/kernels/xpu/qwen27", .{ if (std.mem.startsWith(u8, k[0], "rows_") or (std.mem.startsWith(u8, k[0], "flashnext") and !std.mem.endsWith(u8, k[0], "_prefillfast") and !std.mem.endsWith(u8, k[0], "_gdnchunk"))) opts_rows else opts, k[2] }), "-output_no_suffix", "-output", k[0], "-out_dir" });
         c.setCwd(b.path("."));
         c.addFileInput(b.path("zig/kernels/xpu/gemma4/attn_rows_g4.cl"));
-        for ([_][]const u8{ "flashnext.cl", "fn_dpas.cl", "fn_mixers.cl", "fn_qsa.cl", "fn_moe_head.cl", "fn_dflash2.cl" }) |part| c.addFileInput(b.path(b.fmt("zig/kernels/xpu/flashnext/{s}", .{part})));
+        for ([_][]const u8{ "flashnext.cl", "fn_dpas.cl", "fn_mixers.cl", "fn_qsa.cl", "fn_moe_head.cl", "fn_dflash2.cl", "fn_gdn_chunk.cl" }) |part| c.addFileInput(b.path(b.fmt("zig/kernels/xpu/flashnext/{s}", .{part})));
         for ([_][]const u8{ "glue.cl", "glue_attn.cl", "glue_quant.cl", "decode_prefix.cl", "shape.h" }) |part| c.addFileInput(b.path(b.fmt("zig/kernels/xpu/qwen27/{s}", .{part})));
         const dir = c.addOutputDirectoryArg(b.fmt("ocloc-{s}", .{k[0]}));
         _ = files.addCopyFile(dir.path(b, b.fmt("{s}.bin", .{k[0]})), b.fmt("{s}.bin", .{k[0]}));
@@ -143,6 +145,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         \\pub const flashnext35_fusefast align(8) = @embedFile("flashnext35_fusefast.bin").*;
         \\pub const flashnext_prefillfast align(8) = @embedFile("flashnext_prefillfast.bin").*;
         \\pub const flashnext35_prefillfast align(8) = @embedFile("flashnext35_prefillfast.bin").*;
+        \\pub const flashnext_gdnchunk align(8) = @embedFile("flashnext_gdnchunk.bin").*;
         \\{s}
         \\pub const check_qsa_indices = {};
         \\pub const tp align(8) = @embedFile("tp.bin").*;
@@ -249,7 +252,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .optimize = optimize, .link_libc = true });
     const nem = nemotronModules(b, target, optimize, ocloc, device, dpas, ze_mod, core, lanes);
     const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
-    const engines = b.createModule(.{ .root_source_file = b.path("zig/src/native/xpu.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = api }, .{ .name = "lanes", .module = lanes }, .{ .name = "xpu", .module = nem.xpu }, .{ .name = "nemotron_xpu", .module = nem.nemotron }, .{ .name = "lfm3_xpu", .module = lfm3Module(b, target, optimize, nem.xpu) }, .{ .name = "inkling2_xpu", .module = inkling2_xpu.module(b, target, optimize) } } });
+    const engines = b.createModule(.{ .root_source_file = b.path("zig/src/native/xpu.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = api }, .{ .name = "lanes", .module = lanes }, .{ .name = "xpu", .module = nem.xpu }, .{ .name = "nemotron_xpu", .module = nem.nemotron }, .{ .name = "lfm3_xpu", .module = lfm3Module(b, target, optimize, nem.xpu) }, .{ .name = "nanbeige43_xpu", .module = nb.module(b, target, optimize, nem.xpu) }, .{ .name = "inkling2_xpu", .module = inkling2_xpu.module(b, target, optimize) } } });
     // the Qwen3.8-27B runner and Gemma 4 E4B (DPAS, nGEN) only with DPAS: a Gen12LP server serves Nemotron and LFM3
     const engine_options = b.addOptions();
     engine_options.addOption(bool, "qwen27", dpas);
@@ -324,6 +327,8 @@ const kernels = [_]Kernel{
     .{ .name = "lfm3", .options = cl3 },
     .{ .name = "lfm3_mv", .options = cl3 },
     .{ .name = "lfm3_gq2", .src = "lfm3", .options = cl3 ++ " -DGQ=2" },
+    .{ .name = "lfm3_gq6", .src = "lfm3", .options = cl3 ++ " -DGQ=6" },
+    .{ .name = "nanbeige43", .options = cl3 },
     .{ .name = "qwen3_asr", .options = cl3 },
     .{ .name = "qwen3_asr_mv", .options = cl3 },
 };
@@ -391,16 +396,7 @@ fn hasDpas(device: []const u8) bool {
     return true;
 }
 
-/// LFM3's forward and engine on the runtime module `xpu`.
-pub fn lfm3Module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, xpu: *std.Build.Module) *std.Build.Module {
-    const m = b.createModule(.{ .root_source_file = b.path("zig/src/families/lfm3/xpu.zig"), .target = target, .optimize = optimize, .link_libc = true });
-    m.addImport("xpu", xpu);
-    const core = xpu.import_table.get("core") orelse @panic("lfm3Module: the xpu module imports core");
-    const wf = b.addWriteFiles();
-    const rope = wf.add("rope_freq.zig", "const r = @import(\"core\").rope_freq;\npub const inverseFrequencies = r.inverseFrequencies;\npub const proportional = r.proportional;\npub const Legacy = r.Legacy;\npub const selected = r.selected;\n");
-    m.addImport("rope_freq", b.createModule(.{ .root_source_file = rope, .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} }));
-    return m;
-}
+pub const lfm3Module = @import("xpu_lfm3.zig").module;
 
 /// The standalone op and model tests, each its own program `tf-xpu-<name>-test` (step `xpu-tests`).
 const test_programs = [_][]const u8{
@@ -431,6 +427,7 @@ fn nemotronSteps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.
         tests_step.dependOn(&b.addInstallArtifact(b.addExecutable(.{ .name = b.fmt("tf-xpu-{s}-test", .{name}), .root_module = mod }), .{}).step);
     }
     @import("xpu_qwen3_asr_contract.zig").program(b, target, optimize, xpu, mods.core, tests_step, cl);
+    nb.deviceTests(b, target, optimize, xpu, mods.core, tests_step, cl);
 }
 
 /// How the SPIR-V images are built: the compiler, its device and whether DPAS fallbacks are off.
@@ -447,7 +444,7 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     const ze = xpu.import_table.get("ze").?;
     const tp_host = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/tp.zig"), .target = host, .optimize = .debug, .link_libc = true });
     tp_host.addImport("ze", ze);
-    const empty = b.createModule(.{ .root_source_file = b.addWriteFiles().add("draft_xpu_images.zig", "pub const drafter = [_]u8{};\npub const glue_g = [_]u8{};\npub const glue = [_]u8{};\npub const glue_tp2 = [_]u8{};\npub const glue_tp4 = [_]u8{};\npub const rows = [_]u8{};\npub const rows_g = [_]u8{};\npub const decode = [_]u8{};\npub const decode_tp2 = [_]u8{};\npub const decode_tp4 = [_]u8{};\npub const gemm = [_]u8{};\npub const gdn = [_]u8{};\npub const tp = [_]u8{};\npub const flashnext = [_]u8{};\npub const flashnext35 = [_]u8{};\npub const flashnext_fp8 = [_]u8{};\npub const flashnext_gdnexact = [_]u8{};\npub const flashnext35_gdnexact = [_]u8{};\npub const flashnext_dflash2 = [_]u8{};\npub const flashnext_ctrlfast = [_]u8{};\npub const flashnext35_ctrlfast = [_]u8{};\npub const flashnext_q4fast = [_]u8{};\npub const flashnext35_q4fast = [_]u8{};\npub const flashnext_fusefast = [_]u8{};\npub const flashnext35_fusefast = [_]u8{};\npub const flashnext_prefillfast = [_]u8{};\npub const flashnext35_prefillfast = [_]u8{};\npub const ngen_wide = [_]u8{};\npub const ngen_narrow = [_]u8{};\npub const gemm128 = [_]u8{};\npub const ngen_wide128 = [_]u8{};\npub const ngen_narrow128 = [_]u8{};\npub const ngen_swiglu = [_]u8{};\npub const ngen_swiglu128 = [_]u8{};\npub const ngen_a8 = [_]u8{};\npub const ngen_a8_swiglu = [_]u8{};\npub const ngen_a4 = [_]u8{};\npub const ngen_geglu = [_]u8{};\n") });
+    const empty = b.createModule(.{ .root_source_file = b.addWriteFiles().add("draft_xpu_images.zig", "pub const drafter = [_]u8{};\npub const glue_g = [_]u8{};\npub const glue = [_]u8{};\npub const glue_tp2 = [_]u8{};\npub const glue_tp4 = [_]u8{};\npub const rows = [_]u8{};\npub const rows_g = [_]u8{};\npub const decode = [_]u8{};\npub const decode_tp2 = [_]u8{};\npub const decode_tp4 = [_]u8{};\npub const gemm = [_]u8{};\npub const gdn = [_]u8{};\npub const tp = [_]u8{};\npub const flashnext = [_]u8{};\npub const flashnext35 = [_]u8{};\npub const flashnext_fp8 = [_]u8{};\npub const flashnext_gdnexact = [_]u8{};\npub const flashnext35_gdnexact = [_]u8{};\npub const flashnext_dflash2 = [_]u8{};\npub const flashnext_ctrlfast = [_]u8{};\npub const flashnext35_ctrlfast = [_]u8{};\npub const flashnext_q4fast = [_]u8{};\npub const flashnext35_q4fast = [_]u8{};\npub const flashnext_fusefast = [_]u8{};\npub const flashnext35_fusefast = [_]u8{};\npub const flashnext_prefillfast = [_]u8{};\npub const flashnext35_prefillfast = [_]u8{};\npub const flashnext_gdnchunk = [_]u8{};\npub const ngen_wide = [_]u8{};\npub const ngen_narrow = [_]u8{};\npub const gemm128 = [_]u8{};\npub const ngen_wide128 = [_]u8{};\npub const ngen_narrow128 = [_]u8{};\npub const ngen_swiglu = [_]u8{};\npub const ngen_swiglu128 = [_]u8{};\npub const ngen_a8 = [_]u8{};\npub const ngen_a8_swiglu = [_]u8{};\npub const ngen_a4 = [_]u8{};\npub const ngen_geglu = [_]u8{};\n") });
     // Shared selection for Qwen27, Flash Next and the TP benchmark: its fake opener needs no device
     const device = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/device_id.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "ze", .module = ze }} });
     const qwen = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/qwen27.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "ze", .module = ze }, .{ .name = "xpu_tp", .module = tp_host }, .{ .name = "core", .module = core }, .{ .name = "xpu_qwen27_kernels", .module = empty }, .{ .name = "device_id", .module = device } } });
@@ -460,6 +457,7 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     gemma_native.addImport("xpu_gemma4_kernels", empty);
     sources.addImport("gemma4_xpu", gemma_native);
     sources.addImport("lfm3_xpu", lfm3Module(b, b.graph.host, .debug, xpu));
+    sources.addImport("nanbeige43_xpu", nb.module(b, b.graph.host, .debug, xpu));
     sources.addImport("inkling2_xpu", inkling2_xpu.module(b, b.graph.host, .debug));
     // the host test checks every family's admission, so it builds with both DPAS engines
     const source_options = b.addOptions();
@@ -486,7 +484,11 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
         b.step("test-flashnext-xpu-drafter-refusal-host", "The XPU open refuses an external drafter for Flash Next before checkpoint or device access").dependOn(&fn_refusal.step);
         step.dependOn(&fn_refusal.step);
         b.step("test-slide-xpu-host", "Unsupported XPU learning refuses before device or checkpoint access").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sources, .filters = &.{"slide admission:"} })).step);
+        const sink_refusal = b.addRunArtifact(b.addTest(.{ .root_module = sources, .filters = &.{"verify sink startup:"} }));
+        b.step("test-verify-sink-xpu-refusal-host", "The direct XPU open refuses TF_VERIFY_SINK_AUDIT by name, malformed or unwired, without devices").dependOn(&sink_refusal.step);
+        step.dependOn(&sink_refusal.step);
     }
+    if (host.result.os.tag != .windows) nb.hostTests(b, step, sources, xpu);
     if (host.result.os.tag != .windows) {
         const inkling2_refusal = b.addRunArtifact(b.addTest(.{ .root_module = sources, .filters = &.{"inkling2 refusal:"} }));
         b.step("test-inkling2-xpu-refusal-host", "The XPU open refuses Inkling 2 Mini by name until its engine exists, without devices").dependOn(&inkling2_refusal.step);
@@ -562,16 +564,13 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     const qwen4_check = b.addExecutable(.{ .name = "tf-qwen4-dflash2-inspect", .root_module = qwen4_inspect });
     b.step("qwen4-dflash2-inspect", "Validate Qwen4 FP8 and causal DFlash2 checkpoint headers on the host")
         .dependOn(&b.addInstallArtifact(qwen4_check, .{}).step);
-    fn_host.addAnonymousImport("qwen4_fp8_config", .{ .root_source_file = b.path("zig/tests/fixtures/qwen4_fp8/config.json") });
-    fn_host.addAnonymousImport("qwen4_fp8_facts", .{ .root_source_file = b.path("zig/tests/fixtures/qwen4_fp8/facts.json") });
-    // the fast kernels' sources and this file, for the test that pins their contraction pragma and compile options
-    for ([_][2][]const u8{ .{ "fn_q4_fast_cl", "zig/kernels/xpu/flashnext/fn_q4_fast.cl" }, .{ "fn_fuse_fast_cl", "zig/kernels/xpu/flashnext/fn_fuse_fast.cl" }, .{ "xpu_build_zig", "zig/build/xpu.zig" } }) |s| fn_host.addAnonymousImport(s[0], .{ .root_source_file = b.path(s[1]) });
-    for ([_][2][]const u8{ .{ "fn_prefill_fast_cl", "zig/kernels/xpu/flashnext/fn_prefill_fast.cl" }, .{ "xpu_build_zig", "zig/build/xpu.zig" } }) |s| fn_host.addAnonymousImport(s[0], .{ .root_source_file = b.path(s[1]) });
+    for ([_][2][]const u8{ .{ "qwen4_fp8_config", "zig/tests/fixtures/qwen4_fp8/config.json" }, .{ "qwen4_fp8_facts", "zig/tests/fixtures/qwen4_fp8/facts.json" }, .{ "fn_q4_fast_cl", "zig/kernels/xpu/flashnext/fn_q4_fast.cl" }, .{ "fn_fuse_fast_cl", "zig/kernels/xpu/flashnext/fn_fuse_fast.cl" }, .{ "fn_prefill_fast_cl", "zig/kernels/xpu/flashnext/fn_prefill_fast.cl" }, .{ "fn_gdn_chunk_cl", "zig/kernels/xpu/flashnext/fn_gdn_chunk.cl" }, .{ "fn_mixers_cl", "zig/kernels/xpu/flashnext/fn_mixers.cl" }, .{ "xpu_build_zig", "zig/build/xpu.zig" } }) |s| fn_host.addAnonymousImport(s[0], .{ .root_source_file = b.path(s[1]) });
     const fn_runner_host = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/xpu_main.zig"), .target = host, .optimize = .debug, .link_libc = true });
     var fn_imports = fn_host.import_table.iterator();
     while (fn_imports.next()) |entry| fn_runner_host.addImport(entry.key_ptr.*, entry.value_ptr.*);
     const fn_compile = b.addExecutable(.{ .name = "xpu-flashnext-host", .root_module = fn_runner_host });
     b.step("compile-flashnext-xpu-host", "Compile the Flash Next XPU runner and DFlash2 load/propose path without kernel images or devices").dependOn(&fn_compile.step);
+    @import("xpu_cache_host.zig").tests(b, step, fn_host);
     const fn_tests = b.addRunArtifact(b.addTest(.{ .root_module = fn_host }));
     // the Flash Next geometry gate's own tests (xpu_shape.zig): the official Qwen4 FP8 config and its refusals
     const fn_shape = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/xpu_shape_test.zig"), .target = host, .optimize = .debug });
@@ -593,7 +592,7 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     const ze_linux = zeModule(b, linux, .ReleaseFast);
     const tp_linux = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/tp.zig"), .target = linux, .optimize = .ReleaseFast, .link_libc = true });
     tp_linux.addImport("ze", ze_linux);
-    const empty_linux = b.createModule(.{ .root_source_file = b.addWriteFiles().add("draft_xpu_images.zig", "pub const drafter = [_]u8{};\npub const glue_g = [_]u8{};\npub const glue = [_]u8{};\npub const glue_tp2 = [_]u8{};\npub const glue_tp4 = [_]u8{};\npub const rows = [_]u8{};\npub const rows_g = [_]u8{};\npub const decode = [_]u8{};\npub const decode_tp2 = [_]u8{};\npub const decode_tp4 = [_]u8{};\npub const gemm = [_]u8{};\npub const gdn = [_]u8{};\npub const tp = [_]u8{};\npub const flashnext = [_]u8{};\npub const flashnext35 = [_]u8{};\npub const flashnext_fp8 = [_]u8{};\npub const flashnext_gdnexact = [_]u8{};\npub const flashnext35_gdnexact = [_]u8{};\npub const flashnext_dflash2 = [_]u8{};\npub const flashnext_ctrlfast = [_]u8{};\npub const flashnext35_ctrlfast = [_]u8{};\npub const flashnext_q4fast = [_]u8{};\npub const flashnext35_q4fast = [_]u8{};\npub const flashnext_fusefast = [_]u8{};\npub const flashnext35_fusefast = [_]u8{};\npub const flashnext_prefillfast = [_]u8{};\npub const flashnext35_prefillfast = [_]u8{};\npub const ngen_wide = [_]u8{};\npub const ngen_narrow = [_]u8{};\npub const gemm128 = [_]u8{};\npub const ngen_wide128 = [_]u8{};\npub const ngen_narrow128 = [_]u8{};\npub const ngen_swiglu = [_]u8{};\npub const ngen_swiglu128 = [_]u8{};\npub const ngen_a8 = [_]u8{};\npub const ngen_a8_swiglu = [_]u8{};\npub const ngen_a4 = [_]u8{};\npub const ngen_geglu = [_]u8{};\n"), .target = linux });
+    const empty_linux = b.createModule(.{ .root_source_file = b.addWriteFiles().add("draft_xpu_images.zig", "pub const drafter = [_]u8{};\npub const glue_g = [_]u8{};\npub const glue = [_]u8{};\npub const glue_tp2 = [_]u8{};\npub const glue_tp4 = [_]u8{};\npub const rows = [_]u8{};\npub const rows_g = [_]u8{};\npub const decode = [_]u8{};\npub const decode_tp2 = [_]u8{};\npub const decode_tp4 = [_]u8{};\npub const gemm = [_]u8{};\npub const gdn = [_]u8{};\npub const tp = [_]u8{};\npub const flashnext = [_]u8{};\npub const flashnext35 = [_]u8{};\npub const flashnext_fp8 = [_]u8{};\npub const flashnext_gdnexact = [_]u8{};\npub const flashnext35_gdnexact = [_]u8{};\npub const flashnext_dflash2 = [_]u8{};\npub const flashnext_ctrlfast = [_]u8{};\npub const flashnext35_ctrlfast = [_]u8{};\npub const flashnext_q4fast = [_]u8{};\npub const flashnext35_q4fast = [_]u8{};\npub const flashnext_fusefast = [_]u8{};\npub const flashnext35_fusefast = [_]u8{};\npub const flashnext_prefillfast = [_]u8{};\npub const flashnext35_prefillfast = [_]u8{};\npub const flashnext_gdnchunk = [_]u8{};\npub const ngen_wide = [_]u8{};\npub const ngen_narrow = [_]u8{};\npub const gemm128 = [_]u8{};\npub const ngen_wide128 = [_]u8{};\npub const ngen_narrow128 = [_]u8{};\npub const ngen_swiglu = [_]u8{};\npub const ngen_swiglu128 = [_]u8{};\npub const ngen_a8 = [_]u8{};\npub const ngen_a8_swiglu = [_]u8{};\npub const ngen_a4 = [_]u8{};\npub const ngen_geglu = [_]u8{};\n"), .target = linux });
     const device_linux = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/device_id.zig"), .target = linux, .optimize = .ReleaseFast, .link_libc = true, .imports = &.{.{ .name = "ze", .module = ze_linux }} });
     const tail_linux = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/tail_test.zig"), .target = linux, .optimize = .ReleaseFast, .link_libc = true, .imports = &.{ .{ .name = "ze", .module = ze_linux }, .{ .name = "xpu_tp", .module = tp_linux }, .{ .name = "core", .module = core_linux }, .{ .name = "xpu_qwen27_kernels", .module = empty_linux }, .{ .name = "device_id", .module = device_linux } } });
     b.step("compile-xpu-qwen27-tail-linux", "Cross-compile the XPU 27B prompt-tail device check for Linux").dependOn(&b.addExecutable(.{ .name = "tf-xpu-qwen27-tail-test", .root_module = tail_linux }).step);

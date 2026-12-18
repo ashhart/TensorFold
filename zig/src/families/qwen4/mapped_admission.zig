@@ -67,7 +67,7 @@ fn attempt(c: *const cfg.Config, backend: admission.Backend, weights: Weights, b
     o.streams = streams;
     o.capacity = capacity;
     o.mapped = null;
-    const draw_bytes = try draw.drawBytes(c.vocab, try admission.verifyRows(o), streams);
+    const draw_bytes = try draw.requestedBytes(c.vocab, try admission.verifyRows(o), streams);
     if (cache > limit or draw_bytes > limit - cache) return null;
     o.budget = limit - cache - draw_bytes;
     const plan = admission.Plan.make(c, backend, try weights.atRows(try admission.maxBatchRows(o)), o, p) catch |err| {
@@ -125,7 +125,7 @@ pub fn select(c: *const cfg.Config, backend: admission.Backend, weights: Weights
     if (chosen == null and !r.cache_fixed) {
         if (try attempt(c, .metal, weights, o, least_streams, o.capacity, 0, limit, p)) |zero| {
             var s = zero;
-            const draw_bytes = try draw.drawBytes(c.vocab, s.plan.rows, least_streams);
+            const draw_bytes = try draw.requestedBytes(c.vocab, try admission.verifyRows(s.options), least_streams);
             s.cache = @min(r.cache, limit - s.plan.device - draw_bytes);
             s.options.budget -= s.cache;
             chosen = s;

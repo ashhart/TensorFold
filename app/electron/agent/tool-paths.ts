@@ -1,11 +1,16 @@
 import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 
+// True when target is root or inside it; a filesystem root such as / already ends in the separator.
+function within(root: string, target: string): boolean {
+  return target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep)
+}
+
 export function safeResolve(cwd: string, relPath: string | undefined): string {
   const root = path.resolve(cwd)
   const realRoot = realpathSync.native(root)
   const target = path.resolve(root, relPath || '.')
-  if (target !== root && !target.startsWith(root + path.sep)) {
+  if (!within(root, target)) {
     throw new Error(`Path "${relPath}" escapes the workspace.`)
   }
   let probe = target
@@ -15,7 +20,7 @@ export function safeResolve(cwd: string, relPath: string | undefined): string {
     probe = parent
   }
   const realProbe = realpathSync.native(probe)
-  if (realProbe !== realRoot && !realProbe.startsWith(realRoot + path.sep)) {
+  if (!within(realRoot, realProbe)) {
     throw new Error(`Path "${relPath}" escapes the workspace through a symlink.`)
   }
   // The ancestor-walk only validates the nearest EXISTING ancestor. A symlink at the FINAL
@@ -28,7 +33,7 @@ export function safeResolve(cwd: string, relPath: string | undefined): string {
   if (finalStat?.isSymbolicLink()) {
     let linkReal: string | null = null
     try { linkReal = realpathSync.native(target) } catch { linkReal = null } // dangling link
-    if (linkReal === null || (linkReal !== realRoot && !linkReal.startsWith(realRoot + path.sep))) {
+    if (linkReal === null || !within(realRoot, linkReal)) {
       throw new Error(`Path "${relPath}" escapes the workspace through a symlink.`)
     }
   }

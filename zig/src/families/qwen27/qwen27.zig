@@ -6,10 +6,12 @@ pub const loop_affine = @import("loop_affine.zig");
 pub const dspine = @import("dspine/root.zig");
 pub const gguf = @import("gguf.zig");
 pub const config = @import("config.zig");
+pub const start_charge = @import("start_charge.zig");
 pub const tied_head = @import("tied_head.zig");
 pub const affine = @import("affine.zig");
 pub const widths = @import("widths.zig");
 pub const checkpoint = @import("checkpoint.zig");
+pub const checkpoint_identity = @import("core").checkpoint_identity;
 pub const weights = @import("weights.zig");
 pub const attention = @import("attention.zig");
 pub const attention_plan = @import("attention_plan.zig");
@@ -61,6 +63,8 @@ pub const disk = @import("disk.zig");
 pub const taps = @import("taps.zig");
 pub const tap_gather = @import("tap_gather.zig");
 pub const tap_ring = @import("tap_ring.zig");
+/// The lens's own planes: the operator's layers, reduced on the host once the pass has run.
+pub const lens = @import("lens.zig");
 /// Staged references: a round's stage rows copied to their planes (tf-qwen27-run --stages).
 pub const stage_planes = @import("stage_planes.zig");
 pub const sn_mtp = @import("sn_mtp.zig");

@@ -69,6 +69,7 @@ Every alternative uses the default or its declared matched reference. `different
 | qwen35 | `TF_CUDA_TEST_ATTN_MT2` | unset | cuda | host sm120_test_override.enabled plus cuda_mt2.shape; SM120 kernel on CUDA | `0` (equal); `1` (equal) | `zig/src/cuda/sm120_test_override.zig:26` |
 | qwen35 | `TF_CUDA_TEST_MLP128` | unset | cuda | host sm120_test_override.enabled plus mlp128_rows; SM120 recording and device tile | `0` (equal); `1` (equal) | `zig/src/cuda/affine4_kernels.zig:64` |
 | qwen35 | `TF_CUDA_VOLTA_FP16` | `0` | cuda | device-only: Volta sm_70 FP16 target math opt-in (refused on sm_70 when 0, ignored on newer SMs) | `1` (different: Volta sm_70 rounds activations and attention probabilities to FP16) | `zig/src/families/qwen3_5/cuda_sm70_modes.zig:24` |
+| qwen35 | `TF_DFLASH2_PRUNED_VOCAB` | `0` | metal | host: test-dflash-pruned-vocab-host; real head copy/map, acquisition failure and target-only acceptance oracle | `65536` (equal); `98304` (equal); `131072` (equal) | `zig/src/families/qwen27/dflash/runtime_backend.zig:85` |
 | qwen35 | `TF_DFLASH_GRAPH` | `0` | cuda | host strict value and existing CUDA graph recording harness; traced/learning/pocket ineligibility preserved | `1` (equal) | `zig/src/families/qwen3_5/cuda_draft_graphs.zig:8` |
 | qwen35 | `TF_DFLASH_QL_SPAN` | `0` | cuda | host enabled plus production span views; ModelOpt device execution | `1` (equal) | `zig/src/families/qwen3_5/cuda_draft_ql_span.zig:8` |
 | qwen35 | `TF_DRAFT_NODES` | `15` | cuda | host raw nodes reader clipped by the real window and tree walker | `0` (equal); `63` (equal) | `zig/src/core/lanes/draft_tree.zig:83` |
@@ -95,6 +96,11 @@ Every alternative uses the default or its declared matched reference. `different
 | qwen35 | `TF_Q27_KV_GROW` | `0` | metal | host kv_grow.parse, rows Held and pages capacity arithmetic | `16` (equal); `256` (equal) | `zig/src/families/qwen27/kv_grow.zig:6` |
 | qwen35 | `TF_Q27_METAL4` | `0` | metal | host flag; real verify queue on Metal when set | `1` (equal) | `zig/src/families/qwen27/model.zig:288` |
 | qwen35 | `TF_Q27_MTP_GPU_PICK` | `0` | metal | host strict flag plus production mtp_pick.fused recording and chance decision | `1` (equal) | `zig/src/families/qwen27/mtp_pick.zig:1` |
+| qwen35 | `TF_Q27_PATH_AUDIT` | `0` | metal | device-only: digests of live Metal buffers, logged at each round and release; it also keeps rounds off the async queue | `1` (equal) | `zig/src/native/path_b_setup.zig:31` |
+| qwen35 | `TF_Q27_PATH_B` | `0` | metal | device-only: bit 0 reuses block 0's Metal projections; host covers bit 1's history proposer and shared admission | `1` (equal); `2` (equal); `3` (equal) | `zig/src/native/path_b_setup.zig:28` |
+| qwen35 | `TF_Q27_PATH_BOUND` | `0` | metal | host sampling_row_topk drawBounded equals draw (token, null and error) and bf16_bound skip tests | `1` (equal) | `zig/src/native/path_b_setup.zig:10` |
+| qwen35 | `TF_Q27_PATH_ROWS` | `0` | metal | device-only: compact and constant-group tf_qk pipelines compile and run on Metal; host checks only their source and cache | `1` (equal); `2` (equal); `3` (equal) | `zig/src/native/path_b_setup.zig:7` |
+| qwen35 | `TF_Q27_PATH_SHARE` | `0` | metal | host shared_copy admit keeps a minority copy only at the startup match; path_b_history widths and pauses | `8` (equal); `64` (equal) | `zig/src/native/path_b_setup.zig:39` |
 | qwen35 | `TF_Q27_QK` | unset | metal | device-only: runtime Metal shader compilation chooses qk versus tf_lane_reg; no portable compiler/recording entrypoint | `0` (equal); `1` (equal) | `zig/src/families/qwen27/gpu_weights.zig:450` |
 | qwen35 | `TF_Q27_STACK_ROWS` | `0` | metal | device-only: batches mixed-stack prompt rows on Metal | `1` (equal) | `zig/src/families/qwen27/model.zig:207` |
 | qwen35 | `TF_Q35_ACTIVE_TABLES` | `0` | cuda | device-only: uploads only active recorded-verify table spans on CUDA | `1` (equal) | `zig/src/families/qwen3_5/cuda_lever7.zig:13` |
@@ -116,7 +122,14 @@ Every alternative uses the default or its declared matched reference. `different
 | qwen35 | `TF_QWEN35_ATTN_ALL_ROWS` | `0` | cuda | host parseAllRows plus rowsOnly; kernel execution on CUDA | `1` (equal) | `zig/src/families/qwen3_5/cuda_attention.zig:5` |
 | qwen35 | `TF_QWEN35_CHUNK` | `128` | metal | host strict chunk value, served-context bound and chunk planning | `1` (equal); `256` (equal) | `zig/src/native/qwen35.zig:59` |
 | qwen35 | `TF_QWEN35_CHUNK_SOLO` | unset | cuda | host rowsOf exact 4096/8192 selector plus scratchRows/passRows planning | `4096` (equal); `8192` (equal) | `zig/src/families/qwen3_5/cuda_solo.zig:16` |
+| qwen35 | `TF_QWEN35_CUDA_ANCHOR` | `0` | cuda | host suffix_cut aligned plan, chunk_plan default-plan equality and cuda_snaps planned in-memory tail gate | `1` (equal) | `zig/src/native/cuda_snaps.zig:49` |
+| qwen35 | `TF_QWEN35_CUDA_INLINE` | `0` | cuda | host cuda_inline_anchor cut and workspace bounds plus cuda_spares_test borrowed checkpoint view | `1` (equal) | `zig/src/families/qwen3_5/cuda_inline_anchor.zig:7` |
+| qwen35 | `TF_QWEN35_CUDA_NVFP4_PREFILL_V2` | `0` | cuda | test-nvfp4-prefill-host: strict flag, optional loader and recording-driver ABI; device replacement and FP64 gates remain pending | `1` (equal) | `zig/src/cuda/nvfp4_prefill.zig:matmul/swiglu` |
+| qwen35 | `TF_QWEN35_CUDA_TAIL` | `0` | cuda | host prompt_cache_tail_test natural-cut marks; cuda_host_store keeps it to one device without slide, drafters or confidential keep | `1` (equal) | `zig/src/native/cuda_host_store.zig:20` |
+| qwen35 | `TF_QWEN35_CUDA_THOR_W4A16` | unset | cuda | host strict flag and shape admission; Thor device contract compares Plan.projectPair and the MLP activation | `0` (equal); `1` (equal) | `zig/src/cuda/nvfp4_thor.zig:requested/projectPair` |
+| qwen35 | `TF_QWEN35_FORK_PREFILL` | `0` | metal | host strict flag plus planned-store raw tail marks on the Qwen chunk grid and salted suffix lookups; Metal snapshots on device | `1` (equal) | `zig/src/native/qwen35.zig:197` |
 | qwen35 | `TF_QWEN35_GPU_ACCEPT` | `0` | cuda | device-only: accepts Qwen drafted verify windows on the CUDA GPU tree round | `1` (equal) | `zig/src/families/qwen3_5/cuda_gpu_accept.zig:4` |
+| qwen35 | `TF_QWEN35_HEAD_PAIR` | `0` | metal | host strict flag plus recorded production forward: paired dispatch only for long contiguous prompt passes; Metal kernel bytes on device | `1` (equal) | `zig/src/families/qwen3_5/model.zig:52` |
 | qwen35 | `TF_QWEN35_METAL_KV_PAGES` | `0` | metal | host strict flag and KV-page configuration reader; Metal model execution | `1` (equal) | `zig/src/native/qwen35.zig:51` |
 | qwen35 | `TF_QWEN_BYTEHINGE_EMBED` | `0` | cuda | device-only: the packed BF16 input embedding is built and row-verified on the GPU at load; dense Qwen3.8-27B ModelOpt NVFP4 only | `1` (equal) | `zig/src/families/qwen3_5/cuda_host_embed.zig:65` |
 | qwen35 | `TF_QWEN_DECODE_W2` | `0` | cuda | attention-shape | `1` (equal) | `zig/src/families/qwen3_5/cuda_shapes.zig:51; zig/src/families/qwen3_5/cuda_mt2.zig:17` |
@@ -157,7 +170,7 @@ zig build -Dhip=true device-inkling2-hip -- /models/Inkling2
 zig build -Dvulkan=true device-qwen35-vulkan -- /models/Qwen3.5
 ```
 
-Each matched receipt compares token ids, SHA-256 and any checked operation-output digest. A mismatch prints `DIFFERENT` and the first differing token index and values; a documented difference must actually differ. Sampling arms use the same rule and seed in their host reference; cache-policy arms require admitted six-turn histories and observed eviction. Compile without execution with the corresponding `compile-FAMILY-forced-path-BACKEND` step.
+Each matched receipt compares token ids, SHA-256 and any checked operation-output digest. A mismatch prints `DIFFERENT` and the first differing token index and values; a documented difference must actually differ. Sampling arms use the same rule and seed in their host reference; cache-policy arms require admitted six-turn histories and observed eviction. Raw-tail arms send fresh, repeated, suffix-edited and prefix-edited raw prompts across one natural 4096-token cut and compare all four replies; a `tail-retained` alternative must resume the suffix edit from that cut. Compile without execution with the corresponding `compile-FAMILY-forced-path-BACKEND` step.
 
 Standalone Metal semantic compilation without an Apple SDK link: `zig build -Dtarget=aarch64-macos compile-forced-path-metal-host`. The separate `compile-exl3-host` step compiles the actual EXL3 test roots and needs the Apple SDK.
 
@@ -181,6 +194,7 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | inkling2 | `TF_INKLING2_EXL3_ALT_DIR` | Alternative EXL3 source/shard-layout fixture path used only by small_forward_test.zig for equality tests |
 | inkling2 | `TF_INKLING2_EXL3_DIR` | Test-only checkpoint path consumed by small_oracle_test.zig; it selects fixture weights and never selects production kernel arithmetic or dispatch |
 | inkling2 | `TF_INKLING2_METAL_DIR` | Metal checkpoint/test fixture directory; it locates model data rather than forcing kernel arithmetic |
+| inkling2 | `TF_INKLING2_PROMPT_ROWS` | caps CUDA Inkling-2-Mini prefill pass rows for 32 GB VRAM budgets without selecting an alternate kernel path |
 | inkling2 | `TF_INKLING2_REAL` | Real Mini checkpoint directory consumed by names_test.zig header comparisons, not an execution selector |
 | inkling2 | `TF_INKLING2_TINY` | Tiny model/header fixture directory used by names_test.zig, not an execution-path switch |
 | inkling2 | `TF_INK_DF2_CHANCES` | Records DFlash2 draft token probabilities for diagnostics. |
@@ -218,6 +232,7 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | qwen35 | `TF_GLM_RANK` | GLM distributed-rank configuration, not a Qwen path. |
 | qwen35 | `TF_GLM_WORLD` | GLM distributed-world configuration, not a Qwen path. |
 | qwen35 | `TF_LOAD_DIRECT` | Shared checkpoint I/O prefetch policy/performance setting, not a Qwen execution selector. |
+| qwen35 | `TF_METAL_IDLE_RESIDENCY_HOLD` | Startup gate only: unset or 0 keeps the default path, and the server and both CUDA starts refuse a nonzero hold window by name until live Metal serving is wired; residency never changes weight bytes or tokens. |
 | qwen35 | `TF_MINIMAX_RANK` | MiniMax distributed-rank configuration, not a Qwen path. |
 | qwen35 | `TF_MINIMAX_WORLD` | MiniMax distributed-world configuration, not a Qwen path. |
 | qwen35 | `TF_NEMOTRON_WORLD` | Nemotron distributed-world configuration, not a Qwen path. |
@@ -245,4 +260,5 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | qwen35 | `TF_SLIDE_POCKET_KEY` | Learning/pocket identity key, not a serving execution selector. |
 | qwen35 | `TF_STAGE_RANK` | Starts this process as one rank of a stage ring (RFC #2005); the ring's tokens equal one engine's, and unset keeps one engine as before. |
 | qwen35 | `TF_TIMING` | Wall-clock timing and logging only; no execution-path or model semantics selector. |
+| qwen35 | `TF_X_DECODE_FEEDBACK` | CUDA decode feedback switch, refused by name at startup while no CUDA family decodes through it; not a Qwen3.5 path. |
 | qwen35 | `TF_X_DRAFT_CACHE_DIR` | Optional directory override for the CUDA drafter quant cache, not an execution-path selector. |

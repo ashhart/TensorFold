@@ -8,6 +8,7 @@ const kernels = @import("kernels.zig");
 const abi = @import("abi.zig");
 const qmmf = @import("qmmf.zig");
 const sys = @import("sys");
+pub const thor = @import("nvfp4_thor.zig");
 
 const Driver = driver.Driver;
 const Module = module.Module;
@@ -234,11 +235,11 @@ pub const Prompt = struct {
         return .{ .bm = lean_bm, .bn = columns, .threads = lean_threads, .shared = leanSharedBytes(), .blocks = p.sms, .lean = true };
     }
 
-    const Shape = struct { bm: usize, bn: usize, threads: u32, shared: u32, blocks: usize = std.math.maxInt(usize), lean: bool = false };
+    pub const Shape = struct { bm: usize, bn: usize, threads: u32, shared: u32, blocks: usize = std.math.maxInt(usize), lean: bool = false };
     /// The lean pair's second weight and the device row count (prompt_lean's trailing arguments).
-    const Pair = struct { w: qmmf.Weight, rows: u64 };
+    pub const Pair = struct { w: qmmf.Weight, rows: u64 };
 
-    fn run(s: Stream, x: u64, ldx: usize, m: usize, w: qmmf.Weight, y: u64, f: Function, t: Shape, pair: ?Pair) !void {
+    pub fn run(s: Stream, x: u64, ldx: usize, m: usize, w: qmmf.Weight, y: u64, f: Function, t: Shape, pair: ?Pair) !void {
         const rows_t = (m + t.bm - 1) / t.bm;
         const band = @max(1, @min(rows_t, (12 << 20) / (t.bm * w.k * 2)));
         var args: launch_.Args = .{};

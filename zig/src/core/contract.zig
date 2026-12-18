@@ -11,6 +11,8 @@ pub const register = @import("contract/register.zig").register;
 pub const textPair = @import("contract/text_pair.zig").textPair;
 pub const attention_pv = @import("contract/attention_pv.zig");
 pub const rows = @import("contract/rows.zig");
+/// A cell whose fp32 sum depends on its order, and a planted reversal: see contract/order_witness.zig.
+pub const order_witness = @import("contract/order_witness.zig");
 pub const reference_threads = @import("contract/reference_threads.zig");
 pub const affine = @import("contract/affine.zig");
 pub const steer = @import("contract/steer.zig");
@@ -43,6 +45,7 @@ pub const vulkan_records = @import("contract/vulkan_records.zig");
 pub const xpu_limits = @import("contract/xpu_limits.zig");
 pub const xpu_records = @import("contract/xpu_records.zig");
 pub const qwen3_asr_xpu_records = @import("contract/qwen3_asr_xpu_records.zig");
+pub const nanbeige43_xpu_records = @import("contract/nanbeige43_xpu_records.zig");
 pub const xpu_ref = @import("contract/xpu_ref.zig");
 pub const xe2_dpas = @import("contract/xe2_dpas.zig");
 pub const xe2_dpas_cases = @import("contract/xe2_dpas_cases.zig");
@@ -55,6 +58,7 @@ test {
 test {
     _ = xpu_records;
     _ = qwen3_asr_xpu_records;
+    _ = nanbeige43_xpu_records;
 }
 test {
     _ = xpu_ref;
@@ -91,6 +95,7 @@ test {
     _ = spec;
     _ = gates;
     _ = rows;
+    _ = order_witness;
     _ = attention_pv;
     _ = affine;
     _ = reference_threads;
@@ -115,8 +120,11 @@ test {
 }
 
 pub const q27_stack_sums = @import("contract/q27_stack_sums.zig");
+/// TFQ sym-int8 QSA block selection: certified dropped-mass bound or exact fallback (see contract/sym_int8_qsa.zig).
+pub const sym_int8_qsa = @import("contract/sym_int8_qsa.zig");
 test {
     _ = @import("contract/register.zig");
     _ = @import("contract/text_pair.zig");
     _ = q27_stack_sums;
+    _ = sym_int8_qsa;
 }

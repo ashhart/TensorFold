@@ -1,4 +1,5 @@
 import { isManagedComputeProvider, isLoopbackUrl } from '../../shared/provider-trust'
+import { ARTIFACT_PREVIEW_ORIGIN } from '../../shared/artifact-preview'
 import type { Provider, SecurityRole } from './types'
 import { resolvePinnedHost, type PinnedHost, type PinnedHostResolver } from './pinned-fetch'
 import { ipv4MappedToDotted, isLoopbackHost, isPrivateHost, isPrivateIp, isKnownMetadataIp, isGloballyRoutableIp, isLoopbackIp, isAlwaysForbiddenConnectorIp, isLinkLocalOrMetadataHost } from './security-addresses'
@@ -25,10 +26,13 @@ export function securityRoleForLaunch(
   return opts.headless ? 'operator' : 'owner'
 }
 
-const PREVIEW_FRAME_SOURCES = [3000, 4173, 5173].flatMap((port) => [
-  `http://localhost:${port}`, `http://127.0.0.1:${port}`, `http://[::1]:${port}`,
-  `https://localhost:${port}`, `https://127.0.0.1:${port}`, `https://[::1]:${port}`,
-])
+const PREVIEW_FRAME_SOURCES = [
+  ...[3000, 4173, 5173].flatMap((port) => [
+    `http://localhost:${port}`, `http://127.0.0.1:${port}`, `http://[::1]:${port}`,
+    `https://localhost:${port}`, `https://127.0.0.1:${port}`, `https://[::1]:${port}`,
+  ]),
+  ARTIFACT_PREVIEW_ORIGIN,
+]
 
 export function buildSessionCsp(opts: { trustedTypes?: boolean; connectSources?: string[]; frameSources?: string[]; dev?: boolean } = {}): string {
   // Renderer network access is same-origin only in production. Main-process provider and
@@ -348,7 +352,8 @@ function redactAuditPreviewText(input: string): string {
     // presumed checksum, so it must be caught by its key name instead.
     .replace(/([?&](?:[A-Za-z0-9_-]*[Ss]ignature|[Xx]-[Aa]mz-[Ss]ignature|[Aa]uth|[Kk]ey|[Tt]oken)=)[A-Za-z0-9%._~+/=-]{8,}/g, `$1${SECRET_MASK}`)
     .replace(/\b(?:ghp|gho|ghu|ghs|ghr|github_pat|sk|xox[baprs]|slack|discord|telegram|whatsapp|npm)_[A-Za-z0-9_=-]{12,}\b/g, SECRET_MASK)
-    .replace(/(?:[A-Za-z0-9]*[_-])?(?:api[_-]?key|secret|token|password|passwd|pwd|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key)\b\s*['"]?\s*[=:]\s*['"]?[^\s'",;)}\]]{6,}/gi, (match) => {
+    // A quoted value is masked up to its closing quote, so a passphrase with spaces is not left half visible.
+    .replace(/(?:[A-Za-z0-9]*[_-])?(?:api[_-]?key|secret|token|password|passwd|pwd|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key)\b\s*['"]?\s*[=:]\s*(?:"(?:[^"\\]|\\.){6,}"|'(?:[^'\\]|\\.){6,}'|['"]?[^\s'",;)}\]]{6,})/gi, (match) => {
       const sep = match.search(/[=:]/)
       return sep >= 0 ? `${match.slice(0, sep + 1)}${SECRET_MASK}` : SECRET_MASK
     })

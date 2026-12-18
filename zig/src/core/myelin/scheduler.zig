@@ -46,7 +46,7 @@ pub fn pickNextCandidate(
                     cached_tried[ci] = true;
                     _ = s.visited.insert(entry.genome);
                     s.state = .compiling;
-                    return .{ .shape_idx = idx, .key = s.key, .genome = entry.genome, .origin = .cache };
+                    return .{ .shape_idx = idx, .key = s.key, .genome = entry.genome, .origin = if (entry.suggestion) .transfer else .cache };
                 }
             }
         }

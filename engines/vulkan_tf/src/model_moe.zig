@@ -68,7 +68,26 @@ pub fn dispatchMoeBlock(self: *const Model, enc: *gpu.Encoder, mw: MoeWeights, r
     const top_k: u32 = @intCast(c.num_experts_per_tok);
     const moe_inter: u32 = @intCast(c.moe_intermediate_size);
 
-    _ = self.dispatchLinear(enc, self.normed_buf.view(0), mw.gate_proj, self.moe_logits_buf.view(0), rows, false);
+    var init_projs: [4]Model.LinearProj = undefined;
+    var n_init: usize = 0;
+    init_projs[n_init] = .{ .lw = mw.gate_proj, .y_ref = self.moe_logits_buf.view(0) };
+    n_init += 1;
+    if (mw.has_shared) {
+        if (mw.shared_gate) |sg| {
+            init_projs[n_init] = .{ .lw = sg, .y_ref = self.mlp_gate_buf.view(0) };
+            n_init += 1;
+            init_projs[n_init] = .{ .lw = mw.shared_up.?, .y_ref = self.mlp_up_buf.view(0) };
+            n_init += 1;
+        } else if (mw.shared_up) |su| {
+            init_projs[n_init] = .{ .lw = su, .y_ref = self.mlp_gate_buf.view(0) };
+            n_init += 1;
+        }
+        if (mw.shared_gate_vec) |sgv| {
+            init_projs[n_init] = .{ .lw = sgv, .y_ref = self.moe_shared_gate_buf.view(0) };
+            n_init += 1;
+        }
+    }
+    self.dispatchLinearGroup(enc, self.normed_buf.view(0), init_projs[0..n_init], rows);
     enc.barrier();
 
     var r_flags: u32 = 0;
@@ -91,13 +110,40 @@ pub fn dispatchMoeBlock(self: *const Model, enc: *gpu.Encoder, mw: MoeWeights, r
     enc.setBuffer(self.moe_weights_buf, 0, 3);
     enc.setValue(rp, 4);
     enc.dispatchGroups(rows, 1, 1);
+
+    // Overlap independent shared-expert activation with router top-k selection.
+    if (mw.has_shared) {
+        if (mw.shared_gate) |sg| {
+            const sh_elems = rows * sg.n;
+            enc.setPipeline(self.p.mlp_act);
+            enc.setBuffer(self.mlp_gate_buf, 0, 0);
+            enc.setBuffer(self.mlp_up_buf, 0, 1);
+            enc.setBuffer(self.act_buf, 0, 2);
+            enc.setU32Pair(sh_elems, 0, 3);
+            enc.dispatchGroups(ceilDiv(sh_elems, kops.vec_wg_size), 1, 1);
+        } else if (mw.shared_up) |su| {
+            const sh_elems = rows * su.n;
+            enc.setPipeline(self.p.moe_act_mul.?);
+            enc.setBuffer(self.mlp_gate_buf, 0, 0);
+            enc.setAddr(0, 1);
+            enc.setBuffer(self.act_buf, 0, 2);
+            enc.setU32Pair(sh_elems, kmoe.MOE_ACT_RELU2, 3);
+            enc.dispatchGroups(ceilDiv(sh_elems, kmoe.VEC_WG_SIZE), 1, 1);
+        }
+    }
     enc.barrier();
 
     self.dispatchMoeExpert(enc, self.normed_buf.view(0), mw.fc1_or_gate, self.moe_ids_buf.view(0), self.moe_gate_buf.view(0), rows, top_k, 0);
     if (mw.up) |up_e| {
         self.dispatchMoeExpert(enc, self.normed_buf.view(0), up_e, self.moe_ids_buf.view(0), self.moe_up_buf.view(0), rows, top_k, 0);
     }
-    enc.barrier();
+
+    // Overlap shared_down with routed fc1/up (or its GEMM stage with routed act_mul when casting to F16).
+    var sd_used_f16 = false;
+    if (mw.has_shared and (mw.shared_gate != null or mw.shared_up != null)) {
+        sd_used_f16 = self.dispatchLinear(enc, self.act_buf.view(0), mw.shared_down.?, self.moe_shared_out_buf.view(0), rows, false);
+    }
+    if (!sd_used_f16) enc.barrier();
 
     const act_elems = rows * top_k * moe_inter;
     const act_mode: u32 = if (mw.is_relu2) kmoe.MOE_ACT_RELU2 else if (c.use_geglu) kmoe.MOE_ACT_GEGLU else kmoe.MOE_ACT_SWIGLU;
@@ -111,47 +157,6 @@ pub fn dispatchMoeBlock(self: *const Model, enc: *gpu.Encoder, mw: MoeWeights, r
 
     self.dispatchMoeExpert(enc, self.moe_act_buf.view(0), mw.down, self.moe_ids_buf.view(0), self.moe_out_buf.view(0), rows, top_k, kmoe.MOE_GEMV_FLAG_PER_SLOT_X);
     enc.barrier();
-
-    if (mw.has_shared) {
-        var sd_used_f16 = false;
-        if (mw.shared_gate) |sg| {
-            const su = mw.shared_up.?;
-            const sd = mw.shared_down.?;
-            const sh_i = sg.n;
-            self.dispatchLinearGroup(enc, self.normed_buf.view(0), &.{
-                .{ .lw = sg, .y_ref = self.mlp_gate_buf.view(0) },
-                .{ .lw = su, .y_ref = self.mlp_up_buf.view(0) },
-            }, rows);
-            enc.barrier();
-            const sh_elems = rows * sh_i;
-            enc.setPipeline(self.p.mlp_act);
-            enc.setBuffer(self.mlp_gate_buf, 0, 0);
-            enc.setBuffer(self.mlp_up_buf, 0, 1);
-            enc.setBuffer(self.act_buf, 0, 2);
-            enc.setU32Pair(sh_elems, 0, 3);
-            enc.dispatchGroups(ceilDiv(sh_elems, kops.vec_wg_size), 1, 1);
-            enc.barrier();
-            sd_used_f16 = self.dispatchLinear(enc, self.act_buf.view(0), sd, self.moe_shared_out_buf.view(0), rows, false);
-        } else if (mw.shared_up) |su| {
-            const sd = mw.shared_down.?;
-            _ = self.dispatchLinear(enc, self.normed_buf.view(0), su, self.mlp_gate_buf.view(0), rows, false);
-            enc.barrier();
-            const sh_elems = rows * su.n;
-            enc.setPipeline(self.p.moe_act_mul.?);
-            enc.setBuffer(self.mlp_gate_buf, 0, 0);
-            enc.setAddr(0, 1);
-            enc.setBuffer(self.act_buf, 0, 2);
-            enc.setU32Pair(sh_elems, kmoe.MOE_ACT_RELU2, 3);
-            enc.dispatchGroups(ceilDiv(sh_elems, kmoe.VEC_WG_SIZE), 1, 1);
-            enc.barrier();
-            sd_used_f16 = self.dispatchLinear(enc, self.act_buf.view(0), sd, self.moe_shared_out_buf.view(0), rows, false);
-        }
-        if (mw.shared_gate_vec) |sgv| {
-            if (sd_used_f16) enc.barrier();
-            _ = self.dispatchLinear(enc, self.normed_buf.view(0), sgv, self.moe_shared_gate_buf.view(0), rows, false);
-        }
-        enc.barrier();
-    }
 
     enc.setPipeline(self.p.moe_weighted_combine.?);
     enc.setBuffer(self.moe_out_buf, 0, 0);

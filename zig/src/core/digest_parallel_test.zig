@@ -66,13 +66,16 @@ test "digest parallel: distinct persistent loaders overlap and publication retai
         try t.expect(job.result != null and !job.result.?.hit);
     }
     try t.expect(gate.peak.load(.acquire) >= 2);
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ index, "index.bin" }), a, .limited(cache.max_bytes));
+    const own = try @import("digest_fixture.zig").indexRoot(a, t.io, index, jobs[0].path);
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ own, "index.bin" }), a, .limited(cache.max_bytes));
     var records = try cache.decode(a, bytes);
     defer records.deinit(a);
     try t.expectEqual(jobs.len, records.items.len);
     for (jobs) |job| {
         var found = false;
-        for (records.items) |record| if (record.key.equal(job.result.?.key)) {
+        var want = job.result.?.key;
+        if (!std.mem.eql(u8, own, index)) want.device = 0;
+        for (records.items) |record| if (record.key.equal(want)) {
             try t.expectEqual(job.result.?.value.sha256, record.value.sha256);
             found = true;
         };
@@ -131,5 +134,6 @@ test "digest parallel: pathname replacement after hashing refuses the unchanged 
     const root = try std.fs.path.join(a, &.{ path, "cache" });
     const file = try std.fs.path.join(a, &.{ path, "file" });
     try t.expectError(error.DigestFileChanged, (cache.Cache{ .root = root }).get(a, t.io, file, false, Reader{ .dir = tmp.dir }));
-    try t.expectError(error.FileNotFound, std.Io.Dir.cwd().openFile(t.io, try std.fs.path.join(a, &.{ root, "index.bin" }), .{}));
+    const own = try @import("digest_fixture.zig").indexRoot(a, t.io, root, file);
+    try t.expectError(error.FileNotFound, std.Io.Dir.cwd().openFile(t.io, try std.fs.path.join(a, &.{ own, "index.bin" }), .{}));
 }

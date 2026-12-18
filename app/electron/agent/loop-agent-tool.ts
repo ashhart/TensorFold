@@ -241,7 +241,8 @@ export async function executeRequestedCall(context: LoopAgentContext, turn: Loop
             const kind: 'command' | 'connector' | 'tool' = call.function.name === 'run_command' ? 'command'
               : approvalPolicy.scope === 'connector' ? 'connector' : 'tool'
             const risk = riskBandForClassification(approvalPolicy.classification, kind)
-            if (!approvalReason && fullAccessAutoAllows(kind, call.function.name, risk.band)) {
+            // An unvetted web_fetch leaves the sandbox with network access, so it takes the prompt path as well.
+            if (!approvalReason && !unvettedFetch && fullAccessAutoAllows(kind, call.function.name, risk.band)) {
               decision = 'allow'
               approvalOutput = `Ran under Full access (${risk.reason}).`
             } else {

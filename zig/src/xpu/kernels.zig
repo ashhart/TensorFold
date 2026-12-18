@@ -31,6 +31,10 @@ pub const lfm3: []const u8 = if (available) &Blob("spv_lfm3").bytes else &.{};
 pub const lfm3_mv: []const u8 = if (available) &Blob("spv_lfm3_mv").bytes else &.{};
 /// lfm3.cl at 2 query heads a KV head (Qwen3-0.6B, 16 on 8): its norms, SwiGLU and attention for Qwen3-ASR.
 pub const lfm3_gq2: []const u8 = if (available) &Blob("spv_lfm3_gq2").bytes else &.{};
+/// lfm3.cl at 6 query heads a KV head (Nanbeige4.3-3B, 48 on 8): its attention partials and SwiGLU.
+pub const lfm3_gq6: []const u8 = if (available) &Blob("spv_lfm3_gq6").bytes else &.{};
+/// Nanbeige4.3-3B's own ops: packed int4/int8 projections and the bf16 head, norms, RoPE, the ungated merge.
+pub const nanbeige43: []const u8 = if (available) &Blob("spv_nanbeige43").bytes else &.{};
 /// Qwen3-ASR's own ops: bf16 Linear and conv, LayerNorm, GELU, the tower's attention, Qwen3 QK norm and RoPE.
 pub const qwen3_asr: []const u8 = if (available) &Blob("spv_qwen3_asr").bytes else &.{};
 /// Qwen3-ASR's one-row Linear, asr_gemm's bits at one row, in its own image.

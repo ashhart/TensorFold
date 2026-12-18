@@ -6,6 +6,9 @@ pub const Decision = struct {
     trunk: []const u32,
     at: usize = 0,
     pictures: []const []const u8 = &.{}, // data URLs, in prompt order
+    max_image_bytes: usize = 10 << 20,
+    max_request_bytes: usize = 20 << 20,
+    max_request_pixels: u64 = 32 << 20,
     branches: []const []const u32 = &.{},
     counts: []const usize = &.{},
     labels: []const u32 = &.{},

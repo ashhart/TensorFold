@@ -12,6 +12,7 @@ pub const env = if (windows) @import("win_c.zig") else struct {
     pub extern "c" fn unsetenv(name: [*:0]const u8) c_int;
 };
 pub const environment = @import("environment.zig");
+pub const verify_sink = @import("environment_verify_sink.zig");
 pub const tune_catalog = @import("tune_catalog.zig");
 pub const atomic_file = @import("atomic_file.zig");
 pub const folder_lock = @import("folder_lock.zig");
@@ -30,9 +31,12 @@ pub const load_policy = @import("load_policy.zig");
 pub const experimental = @import("experimental.zig");
 pub const process_resident = @import("process_resident.zig");
 pub const memory_policy = @import("memory_policy.zig");
+/// TF_METAL_IDLE_RESIDENCY_HOLD's startup gate, shared by the server and the native and direct CUDA starts.
+pub const metal_idle_hold = @import("environment_metal_idle_hold_rules.zig");
 pub const machine = @import("machine.zig");
 pub const working_set = @import("working_set.zig");
 pub const optional_libraries = @import("optional_libraries.zig");
+pub const picture_limits = @import("picture_limits.zig");
 
 /// An environment variable's value, through libc (std.process.Environ.getPosix does not build on Windows).
 pub fn getenv(name: [*:0]const u8) ?[:0]const u8 {
@@ -164,3 +168,49 @@ const WinDynLib = struct {
 pub const file_identity = @import("file_identity.zig");
 /// Tests only: a body run in a forked child, so code that panics fails its test without ending the binary.
 pub const isolate = @import("isolate.zig");
+
+/// Mach timebase fraction converting ticks to nanoseconds.
+pub const MachTimebaseInfo = extern struct { numer: u32, denom: u32 };
+
+/// Monotonic tick counter matching Apple Silicon's 24 MHz Mach timebase on Linux.
+pub fn machAbsoluteTime() u64 {
+    if (comptime builtin.os.tag.isDarwin()) return std.c.mach_absolute_time();
+    if (comptime builtin.os.tag == .linux) {
+        var ts: std.c.timespec = undefined;
+        _ = std.c.clock_gettime(.MONOTONIC, &ts);
+        const ns: u64 = @as(u64, @intCast(ts.sec)) * 1_000_000_000 + @as(u64, @intCast(ts.nsec));
+        return ns * 3 / 125;
+    }
+    return 0;
+}
+
+/// Fill the tick-to-nanosecond ratio for machAbsoluteTime().
+pub fn machTimebaseInfo(info: *MachTimebaseInfo) c_int {
+    if (comptime builtin.os.tag.isDarwin()) {
+        var raw: std.c.mach_timebase_info_data = undefined;
+        const r = std.c.mach_timebase_info(&raw);
+        info.* = .{ .numer = raw.numer, .denom = raw.denom };
+        return r;
+    }
+    info.* = .{ .numer = 125, .denom = 3 };
+    return 0;
+}
+
+/// Native Darwin sysctlbyname; unsupported targets return -1.
+pub fn sysctlByName(name: [*:0]const u8, oldp: ?*anyopaque, oldlenp: ?*usize, newp: ?*anyopaque, newlen: usize) c_int {
+    if (comptime builtin.os.tag.isDarwin()) return std.c.sysctlbyname(name, oldp, oldlenp, newp, newlen);
+    return -1;
+}
+
+test "platform clock: ticks advance across real elapsed time" {
+    if (comptime !builtin.os.tag.isDarwin() and builtin.os.tag != .linux) return error.SkipZigTest;
+    var info: MachTimebaseInfo = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), machTimebaseInfo(&info));
+    try std.testing.expect(info.numer > 0 and info.denom > 0);
+    const t0 = machAbsoluteTime();
+    try std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake);
+    const t1 = machAbsoluteTime();
+    try std.testing.expect(t0 > 0 and t1 > t0);
+    const elapsed_ns = @as(u128, t1 - t0) * info.numer / info.denom;
+    try std.testing.expect(elapsed_ns > 0);
+}

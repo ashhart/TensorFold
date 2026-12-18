@@ -17,6 +17,7 @@ pub const contract = host.contract;
 pub const weight_only_contract = host.weight_only_contract;
 pub const weight_only_cuda_adapter = host.weight_only_cuda_adapter;
 pub const weight_only_metal_adapter = host.weight_only_metal_adapter;
+pub const weight_only_wide = host.weight_only_wide;
 pub const hc_activation = host.hc_activation;
 pub const hc_activation_contract = host.hc_activation_contract;
 pub const hc_activation_cuda_adapter = host.hc_activation_cuda_adapter;
@@ -32,3 +33,4 @@ pub const tfq6_moe_layout = host.tfq6_moe_layout;
 // The same files the native engine's core names as tfq5_metal and tfq5_metal_store.
 pub const tfq5_metal = @import("src/core/tfq5_metal.zig");
 pub const tfq5_store = @import("src/core/tfq5_metal_store.zig");
+pub const draft_metadata = host.draft_metadata;

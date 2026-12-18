@@ -3,6 +3,9 @@ import { streamChat } from '../../agent/openai'
 import { ensureTensorFoldStudioStylePrompt } from '../../agent/prompt-style'
 import type { Automation, AutomationRun, Provider, ReasoningEffortSetting } from '../../agent/types'
 
+// The evaluator must answer with one verdict; prose that merely mentions a verdict word is malformed and needs review.
+const EXACT_VERDICTS: Record<string, CompletionVerdict> = { complete: 'complete', continue: 'continue', needs_review: 'needs_review', 'needs review': 'needs_review' }
+
 function completionPolicyOf(a: Automation): CompletionPolicy {
   const p = a.completionPolicy
   if (!p) return { type: 'none', version: 0 }
@@ -32,8 +35,8 @@ export async function evaluateRunCompletion(a: Automation, run: AutomationRun, p
       })) {
         if (ch.type === 'content') out += ch.text
       }
-      const word = out.toLowerCase().match(/\b(complete|continue|needs_review|needs review)\b/)?.[1]
-      aiVerdict = word === 'complete' ? 'complete' : word === 'continue' ? 'continue' : word ? 'needs_review' : undefined
+      const answer = out.trim().toLowerCase().replace(/\s+/g, ' ')
+      aiVerdict = Object.hasOwn(EXACT_VERDICTS, answer) ? EXACT_VERDICTS[answer] : undefined
     } catch {
       aiVerdict = undefined // fall through to the kernel, which yields needs_review below
     }

@@ -303,7 +303,7 @@ def html_report(run: dict) -> str:
             f"<details><summary>{_e(names.get(r['suite'], r['suite']))}: {_e(r['prompt'])} · "
             f"{report._n((r.get('m') or {}).get('tokens'))} tokens, {report._tps((r.get('m') or {}).get('tps'))} tok/s</summary>"
             f"<pre>{_e(r.get('error') or r.get('text') or '')}</pre></details>" for r in replies) + "</section>")
-    data = json.dumps(bench.receipt(run), ensure_ascii=False).replace("</", "<\\/")
+    data = json.dumps(bench.receipt(run), ensure_ascii=False).replace("<", "\\u003c")   # no markup in script data
     logo = _logo()
     img = f'<img src="{logo}" alt="">' if logo else ""
     return (

@@ -301,6 +301,12 @@ async function resolveDisplayName(baseUrl: string, token: string, userId: string
   return userId
 }
 
+// Cut at a UTF-16 limit without keeping the high half of a surrogate pair split by the cut.
+function cutText(text: string, max: number): string {
+  const head = text.slice(0, max)
+  return /[\uD800-\uDBFF]$/.test(head) ? head.slice(0, -1) : head
+}
+
 async function toMatrixMessage(
   source: MatrixSource,
   room: MatrixRoom,
@@ -343,7 +349,7 @@ async function toMatrixMessage(
     isSelf: !!selfId && senderId === selfId,
     date: typeof ev?.origin_server_ts === 'number' ? ev.origin_server_ts : Date.now(),
     text,
-    snippet: text.replace(/\s+/g, ' ').trim().slice(0, 200),
+    snippet: cutText(text.replace(/\s+/g, ' ').trim(), 200),
     threadRootId,
     replyTo,
     replyToAuthor,
@@ -404,7 +410,7 @@ function mxcToHttp(mxc: string, baseUrl: string): string | null {
 // threaded conversation onto its root event; reply context (resolved within the batch) is
 // folded into the summary so the assistant sees what's being replied to.
 export function matrixEventFromMessage(message: MatrixReadResult, now = Date.now()): ConnectorEvent {
-  const baseSummary = message.text.slice(0, 220)
+  const baseSummary = cutText(message.text, 220)
   const reply = message.replyTo
     ? makeReplyContext({ id: message.replyTo, author: message.replyToAuthor ?? null, text: message.replyToText ?? null }) ?? undefined
     : undefined

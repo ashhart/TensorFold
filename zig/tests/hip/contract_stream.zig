@@ -35,8 +35,8 @@ pub const Stream = struct {
     arg: Arg = undefined,
 
     pub fn init(a: std.mem.Allocator, rt: *const hip.Runtime, s: hip.Stream, l: *const hip.Launcher, i: usize) Stream {
-        const caps = hip.Caps.of(hip.kernels.arch);
-        return .{ .rig = .{ .a = a, .r = rt, .s = s }, .l = l, .arena = .init(a), .index = i, .fp16 = if (caps) |v| v.act != .bf16 else false };
+        const act = @import("contract_kit.zig").actFor(hip.kernels.arch) catch @panic("unknown HIP contract architecture");
+        return .{ .rig = .{ .a = a, .r = rt, .s = s }, .l = l, .arena = .init(a), .index = i, .fp16 = act == .f16 };
     }
 
     pub fn deinit(self: *Stream) void {

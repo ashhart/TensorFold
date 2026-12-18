@@ -69,6 +69,80 @@ inline fn bf16ToF32(bits: u16) f32 {
     return @bitCast(@as(u32, bits) << 16);
 }
 
+pub const Error = error{
+    InvalidRewindConfig,
+    InvalidRewindRange,
+    TapeOverflow,
+    MissingRewindPipeline,
+    BufferTooSmall,
+    OutOfMemory,
+};
+
+pub const TapeLayout = struct {
+    k_ls: usize,
+    v_ls: usize,
+    d_ls: usize,
+    m_ls: usize,
+    c_ls: usize,
+    q_ls: usize,
+    k_bytes: usize,
+    v_bytes: usize,
+    d_bytes: usize,
+    m_bytes: usize,
+    c_bytes: usize,
+    q_bytes: usize,
+    head_bytes: usize,
+};
+
+pub fn align256Checked(n: usize) ?usize {
+    const bumped = std.math.add(usize, n, 255) catch return null;
+    return bumped & ~@as(usize, 255);
+}
+
+pub fn computeTapeLayout(n_lin: usize, max_tape: u32, nk: usize, nv: usize, qkv_dim: usize) Error!TapeLayout {
+    if (n_lin == 0 or max_tape == 0 or nk == 0 or nv == 0 or qkv_dim == 0) return error.InvalidRewindConfig;
+    const mt: usize = max_tape;
+    const k_row = std.math.mul(usize, nk, 128 * 2) catch return error.InvalidRewindConfig;
+    const v_row = std.math.mul(usize, nv, 128 * 2) catch return error.InvalidRewindConfig;
+    const d_row = std.math.mul(usize, nv, 4) catch return error.InvalidRewindConfig;
+    const m_row = std.math.mul(usize, nv, 2) catch return error.InvalidRewindConfig;
+    const c_row = std.math.mul(usize, nv, 128 * 4) catch return error.InvalidRewindConfig;
+    const q_row = std.math.mul(usize, qkv_dim, 2) catch return error.InvalidRewindConfig;
+
+    const k_ls = align256Checked(std.math.mul(usize, mt, k_row) catch return error.InvalidRewindConfig) orelse return error.InvalidRewindConfig;
+    const v_ls = align256Checked(std.math.mul(usize, mt, v_row) catch return error.InvalidRewindConfig) orelse return error.InvalidRewindConfig;
+    const d_ls = align256Checked(std.math.mul(usize, mt, d_row) catch return error.InvalidRewindConfig) orelse return error.InvalidRewindConfig;
+    const m_ls = align256Checked(std.math.mul(usize, mt, m_row) catch return error.InvalidRewindConfig) orelse return error.InvalidRewindConfig;
+    const c_ls = align256Checked(std.math.mul(usize, mt, c_row) catch return error.InvalidRewindConfig) orelse return error.InvalidRewindConfig;
+    const q_ls = align256Checked(std.math.mul(usize, mt, q_row) catch return error.InvalidRewindConfig) orelse return error.InvalidRewindConfig;
+
+    const total_heads = std.math.mul(usize, n_lin, nv) catch return error.InvalidRewindConfig;
+    const head_raw = std.math.mul(usize, total_heads, 4) catch return error.InvalidRewindConfig;
+    const head_bytes = align256Checked(head_raw) orelse return error.InvalidRewindConfig;
+
+    return .{
+        .k_ls = k_ls,
+        .v_ls = v_ls,
+        .d_ls = d_ls,
+        .m_ls = m_ls,
+        .c_ls = c_ls,
+        .q_ls = q_ls,
+        .k_bytes = std.math.mul(usize, n_lin, k_ls) catch return error.InvalidRewindConfig,
+        .v_bytes = std.math.mul(usize, n_lin, v_ls) catch return error.InvalidRewindConfig,
+        .d_bytes = std.math.mul(usize, n_lin, d_ls) catch return error.InvalidRewindConfig,
+        .m_bytes = std.math.mul(usize, n_lin, m_ls) catch return error.InvalidRewindConfig,
+        .c_bytes = std.math.mul(usize, n_lin, c_ls) catch return error.InvalidRewindConfig,
+        .q_bytes = std.math.mul(usize, n_lin, q_ls) catch return error.InvalidRewindConfig,
+        .head_bytes = head_bytes,
+    };
+}
+
+pub fn checkedCaptureRange(start_pos: u32, rows: u32, max_tape: u32) Error!u32 {
+    const end_pos = std.math.add(u32, start_pos, rows) catch return error.TapeOverflow;
+    if (end_pos > max_tape) return error.TapeOverflow;
+    return end_pos;
+}
+
 pub const DualRewindEngine = struct {
     a: std.mem.Allocator,
     m: *Model,
@@ -107,35 +181,29 @@ pub const DualRewindEngine = struct {
 
     pub fn init(a: std.mem.Allocator, m: *Model, max_tape: u32) !DualRewindEngine {
         const n_lin = m.c.numLinearLayers();
-        std.debug.assert(n_lin > 0);
         const nk = m.c.gdn_k_heads;
         const nv = m.c.gdn_v_heads;
         const qkv_dim = m.c.gdnQkvDim();
+        const lay = try computeTapeLayout(n_lin, max_tape, nk, nv, qkv_dim);
+        if (m.gdn_state_buf.len == 0) return error.InvalidRewindConfig;
 
-        const k_ls = align256(@as(usize, max_tape) * nk * 128 * 2);
-        const v_ls = align256(@as(usize, max_tape) * nv * 128 * 2);
-        const d_ls = align256(@as(usize, max_tape) * nv * 4);
-        const m_ls = align256(@as(usize, max_tape) * nv * 2);
-        const c_ls = align256(@as(usize, max_tape) * nv * 128 * 4);
-        const q_ls = align256(@as(usize, max_tape) * qkv_dim * 2);
-
-        const tk = try m.ctx.allocBuffer(n_lin * k_ls);
+        const tk = try m.ctx.allocBuffer(lay.k_bytes);
         errdefer tk.deinit();
-        const tv = try m.ctx.allocBuffer(n_lin * v_ls);
+        const tv = try m.ctx.allocBuffer(lay.v_bytes);
         errdefer tv.deinit();
-        const td = try m.ctx.allocBuffer(n_lin * d_ls);
+        const td = try m.ctx.allocBuffer(lay.d_bytes);
         errdefer td.deinit();
-        const tm = try m.ctx.allocBuffer(n_lin * m_ls);
+        const tm = try m.ctx.allocBuffer(lay.m_bytes);
         errdefer tm.deinit();
-        const tc = try m.ctx.allocBuffer(n_lin * c_ls);
+        const tc = try m.ctx.allocBuffer(lay.c_bytes);
         errdefer tc.deinit();
-        const tq = try m.ctx.allocBuffer(n_lin * q_ls);
+        const tq = try m.ctx.allocBuffer(lay.q_bytes);
         errdefer tq.deinit();
-        const hm = try m.ctx.allocBuffer(align256(n_lin * nv * 4));
+        const hm = try m.ctx.allocBuffer(lay.head_bytes);
         errdefer hm.deinit();
-        const hs = try m.ctx.allocBuffer(align256(n_lin * nv * 4));
+        const hs = try m.ctx.allocBuffer(lay.head_bytes);
         errdefer hs.deinit();
-        const anc = try m.ctx.allocBuffer(m.gdn_state_buf.len); // used only when benchmarking ReplaySSM anchor baseline
+        const anc = try m.ctx.allocBuffer(m.gdn_state_buf.len);
         errdefer anc.deinit();
 
         m.ctx.commitResidency();
@@ -157,12 +225,12 @@ pub const DualRewindEngine = struct {
             .head_mode_buf = hm,
             .head_start_buf = hs,
             .anchor_state_buf = anc,
-            .k_layer_stride = k_ls,
-            .v_layer_stride = v_ls,
-            .dec_layer_stride = d_ls,
-            .mix_layer_stride = m_ls,
-            .corr_layer_stride = c_ls,
-            .qkv_layer_stride = q_ls,
+            .k_layer_stride = lay.k_ls,
+            .v_layer_stride = lay.v_ls,
+            .dec_layer_stride = lay.d_ls,
+            .mix_layer_stride = lay.m_ls,
+            .corr_layer_stride = lay.c_ls,
+            .qkv_layer_stride = lay.q_ls,
         };
     }
 
@@ -203,7 +271,8 @@ pub const DualRewindEngine = struct {
         self.has_anchor = true;
     }
 
-    fn captureFromVerifyBuf(self: *DualRewindEngine, start_pos: u32, rows: u32) void {
+    fn captureFromVerifyBuf(self: *DualRewindEngine, start_pos: u32, rows: u32) Error!void {
+        const end_pos = try checkedCaptureRange(start_pos, rows, self.max_tape);
         const m = self.m;
         const k_row_bytes = self.nk * 128 * 2;
         const v_row_bytes = self.nv * 128 * 2;
@@ -243,7 +312,7 @@ pub const DualRewindEngine = struct {
                 vb[vbase + m.gdn_vl.qkv_off ..][0 .. ur * qkv_row_bytes],
             );
         }
-        self.tape_len = start_pos + rows;
+        self.tape_len = end_pos;
     }
 
     pub fn prefillRecorded(self: *DualRewindEngine, tokens: []const u32, chunk_size: u32) !u32 {
@@ -252,15 +321,16 @@ pub const DualRewindEngine = struct {
         m.tape_capture = true;
         defer m.tape_capture = prev_tc;
 
-        const cap = @min(chunk_size, m.max_rows);
+        const cap = @min(chunk_size, m.verify_rows);
+        if (tokens.len > 0 and cap == 0) return error.InvalidRewindRange;
         var offset: usize = 0;
         var next_tok: u32 = 0;
         while (offset < tokens.len) {
             const n: u32 = @intCast(@min(tokens.len - offset, cap));
             const start_pos = m.pos;
-            std.debug.assert(start_pos + n <= self.max_tape);
+            _ = try checkedCaptureRange(start_pos, n, self.max_tape);
             next_tok = try m.prefill(tokens[offset..][0..n], n);
-            self.captureFromVerifyBuf(start_pos, n);
+            try self.captureFromVerifyBuf(start_pos, n);
             offset += n;
         }
         return next_tok;
@@ -268,6 +338,7 @@ pub const DualRewindEngine = struct {
 
     pub fn printSpectrumStats(self: *const DualRewindEngine, start_t: usize, end_t: usize) void {
         const total_heads = self.n_lin * self.nv;
+        if (total_heads == 0 or start_t >= end_t or end_t > self.tape_len) return;
         var slow_alpha: usize = 0;
         var med_alpha: usize = 0;
         var fast_alpha: usize = 0;
@@ -342,51 +413,73 @@ pub const DualRewindEngine = struct {
 
     pub fn evaluateStateAccuracy(self: *const DualRewindEngine, ref_state: []const f32, rep: *RewindReport) !void {
         const got_state = self.m.gdn_state_buf.slice(f32, self.m.gdn_state_buf.len / 4);
-        const total_heads = self.n_lin * self.nv;
-        const head_elems: usize = 128 * 128;
         const stride_f32 = self.m.gdn_state_stride / 4;
-
-        var errs = try self.a.alloc(f64, total_heads);
-        defer self.a.free(errs);
-
-        var idx: usize = 0;
-        var e1e3: usize = 0;
-        var e1e2: usize = 0;
-        for (0..self.n_lin) |li| {
-            const base = li * stride_f32;
-            for (0..self.nv) |h| {
-                const off = base + h * head_elems;
-                var diff_sq: f64 = 0.0;
-                var ref_sq: f64 = 0.0;
-                for (0..head_elems) |k| {
-                    const r: f64 = ref_state[off + k];
-                    const g: f64 = got_state[off + k];
-                    const d = g - r;
-                    diff_sq += d * d;
-                    ref_sq += r * r;
-                }
-                const rel = if (ref_sq > 1e-24) @sqrt(diff_sq / ref_sq) else @sqrt(diff_sq);
-                errs[idx] = if (std.math.isFinite(rel)) rel else 1e9;
-                if (errs[idx] < 1e-3) e1e3 += 1;
-                if (errs[idx] < 1e-2) e1e2 += 1;
-                idx += 1;
-            }
-        }
-
-        std.mem.sort(f64, errs, {}, std.sort.asc(f64));
-        rep.median_rel_err = errs[total_heads / 2];
-        rep.p90_rel_err = errs[(total_heads * 9) / 10];
-        rep.max_rel_err = errs[total_heads - 1];
-        rep.exact_1e3_heads = e1e3;
-        rep.exact_1e2_heads = e1e2;
+        return computeStateAccuracy(self.a, self.n_lin, self.nv, stride_f32, ref_state, got_state, rep);
     }
 };
 
+pub fn computeStateAccuracy(
+    a: std.mem.Allocator,
+    n_lin: usize,
+    nv: usize,
+    stride_f32: usize,
+    ref_state: []const f32,
+    got_state: []const f32,
+    rep: *RewindReport,
+) Error!void {
+    if (n_lin == 0 or nv == 0) return error.InvalidRewindConfig;
+    const total_heads = std.math.mul(usize, n_lin, nv) catch return error.InvalidRewindConfig;
+    const head_elems: usize = 128 * 128;
+    const layer_elems = std.math.mul(usize, nv, head_elems) catch return error.InvalidRewindConfig;
+    if (stride_f32 < layer_elems) return error.BufferTooSmall;
+    const last_base = std.math.mul(usize, n_lin - 1, stride_f32) catch return error.BufferTooSmall;
+    const need_elems = std.math.add(usize, last_base, layer_elems) catch return error.BufferTooSmall;
+    if (ref_state.len < need_elems or got_state.len < need_elems) return error.BufferTooSmall;
+
+    var errs = try a.alloc(f64, total_heads);
+    defer a.free(errs);
+
+    var idx: usize = 0;
+    var e1e3: usize = 0;
+    var e1e2: usize = 0;
+    for (0..n_lin) |li| {
+        const base = li * stride_f32;
+        for (0..nv) |h| {
+            const off = base + h * head_elems;
+            var diff_sq: f64 = 0.0;
+            var ref_sq: f64 = 0.0;
+            for (0..head_elems) |k| {
+                const r: f64 = ref_state[off + k];
+                const g: f64 = got_state[off + k];
+                const d = g - r;
+                diff_sq += d * d;
+                ref_sq += r * r;
+            }
+            const rel = if (ref_sq > 1e-24) @sqrt(diff_sq / ref_sq) else @sqrt(diff_sq);
+            errs[idx] = if (std.math.isFinite(rel)) rel else 1e9;
+            if (errs[idx] < 1e-3) e1e3 += 1;
+            if (errs[idx] < 1e-2) e1e2 += 1;
+            idx += 1;
+        }
+    }
+
+    std.mem.sort(f64, errs, {}, std.sort.asc(f64));
+    rep.median_rel_err = errs[total_heads / 2];
+    rep.p90_rel_err = errs[(total_heads * 9) / 10];
+    rep.max_rel_err = errs[total_heads - 1];
+    rep.exact_1e3_heads = e1e3;
+    rep.exact_1e2_heads = e1e2;
+}
+
 pub fn compareLogits(ref_bf16: []const u16, got_bf16: []const u16) struct { max_err: f64, kl: f64 } {
+    const n = @min(ref_bf16.len, got_bf16.len);
+    if (n == 0) return .{ .max_err = 0.0, .kl = 0.0 };
+    const r_slice = ref_bf16[0..n];
+    const g_slice = got_bf16[0..n];
     var max_ref: f64 = -std.math.inf(f64);
     var max_got: f64 = -std.math.inf(f64);
     var max_err: f64 = 0.0;
-    for (ref_bf16, got_bf16) |rb, gb| {
+    for (r_slice, g_slice) |rb, gb| {
         const r: f64 = bf16ToF32(rb);
         const g: f64 = bf16ToF32(gb);
         if (r > max_ref) max_ref = r;
@@ -396,7 +489,7 @@ pub fn compareLogits(ref_bf16: []const u16, got_bf16: []const u16) struct { max_
     }
     var zr: f64 = 0.0;
     var zg: f64 = 0.0;
-    for (ref_bf16, got_bf16) |rb, gb| {
+    for (r_slice, g_slice) |rb, gb| {
         const r: f64 = bf16ToF32(rb);
         const g: f64 = bf16ToF32(gb);
         if (r - max_ref > -40.0) zr += @exp(r - max_ref);
@@ -405,7 +498,7 @@ pub fn compareLogits(ref_bf16: []const u16, got_bf16: []const u16) struct { max_
     const log_zr = @log(zr) + max_ref;
     const log_zg = @log(zg) + max_got;
     var kl: f64 = 0.0;
-    for (ref_bf16, got_bf16) |rb, gb| {
+    for (r_slice, g_slice) |rb, gb| {
         const r: f64 = bf16ToF32(rb);
         const g: f64 = bf16ToF32(gb);
         if (r - max_ref > -30.0) {
@@ -415,8 +508,4 @@ pub fn compareLogits(ref_bf16: []const u16, got_bf16: []const u16) struct { max_
         }
     }
     return .{ .max_err = max_err, .kl = @max(0.0, kl) };
-}
-
-fn align256(n: usize) usize {
-    return (n + 255) & ~@as(usize, 255);
 }

@@ -99,6 +99,8 @@ pub fn parseTfp5Bytes(bytes: []const u8, verify_checksums: bool) Error!ParsedTfp
         if ((m.flags & flag_per_rowblk_rate) != 0) {
             if (m.rate_x2 != 0) return error.Tfq5BadRate;
             if (m.block_meta_off < hdr.off_su_sv or m.block_meta_off >= hdr.off_weights) return error.Tfq5BadRowblkMeta;
+            // Kernels read the row-block word offsets as 8-byte aligned u64s; the writer aligns blocks to 8.
+            if ((m.block_meta_off & 7) != 0) return error.Tfq5BadRowblkMeta;
             const bm_off: usize = @intCast(m.block_meta_off);
             const bm_need: usize = @intCast(rowblkMetaBytes(nbr));
             if (bm_off > off_weights or bm_need > off_weights - bm_off) return error.Tfq5BadRowblkMeta;
@@ -172,9 +174,9 @@ pub fn writeTfp5ShardBytes(
             m.block_meta_off = 0;
         }
         if (m.weight_xxh64 == 0 and m.word_count > 0) {
-            const ws: usize = @intCast(m.word_off);
-            const wc: usize = @intCast(m.word_count);
-            if (ws + wc > words.len) return error.Tfq5BadBounds;
+            const ws = std.math.cast(usize, m.word_off) orelse return error.Tfq5BadBounds;
+            const wc = std.math.cast(usize, m.word_count) orelse return error.Tfq5BadBounds;
+            if (ws > words.len or wc > words.len - ws) return error.Tfq5BadBounds;
             m.weight_xxh64 = xxh64(std.mem.sliceAsBytes(words[ws .. ws + wc]));
         }
     }
@@ -255,7 +257,9 @@ pub fn parseMoeShardMetas(a: std.mem.Allocator, parsed: ParsedTfp5Shard) !Parsed
     }
     if (max_eid == null or !any_up or !any_down) return error.Tfq5InvalidMoeLayout;
 
-    const num_experts: u32 = max_eid.? + 1;
+    const num_experts = std.math.add(u32, max_eid.?, 1) catch return error.Tfq5InvalidMoeLayout;
+    const min_tensors = std.math.mul(usize, @as(usize, num_experts), if (any_gate) @as(usize, 3) else @as(usize, 2)) catch return error.Tfq5InvalidMoeLayout;
+    if (parsed.metas.len < min_tensors) return error.Tfq5InvalidMoeLayout;
     const metas = try a.alloc(Tfq5ExpertMeta, num_experts);
     errdefer a.free(metas);
     for (metas) |*em| em.* = .{ .flags = if (any_gate) expert_flag_has_gate else 0 };
@@ -283,7 +287,7 @@ pub fn parseMoeShardMetas(a: std.mem.Allocator, parsed: ParsedTfp5Shard) !Parsed
                     hidden_size = m.C;
                     orig_inter = m.orig_R;
                     orig_hidden = m.orig_C;
-                } else if (m.R != moe_inter or m.C != hidden_size) {
+                } else if (m.R != moe_inter or m.C != hidden_size or m.orig_R != orig_inter or m.orig_C != orig_hidden) {
                     return error.Tfq5InvalidMoeLayout;
                 }
                 em.gate_rate_x2 = m.rate_x2;
@@ -300,7 +304,7 @@ pub fn parseMoeShardMetas(a: std.mem.Allocator, parsed: ParsedTfp5Shard) !Parsed
                     hidden_size = m.C;
                     orig_inter = m.orig_R;
                     orig_hidden = m.orig_C;
-                } else if (m.R != moe_inter or m.C != hidden_size) {
+                } else if (m.R != moe_inter or m.C != hidden_size or m.orig_R != orig_inter or m.orig_C != orig_hidden) {
                     return error.Tfq5InvalidMoeLayout;
                 }
                 em.up_rate_x2 = m.rate_x2;
@@ -317,7 +321,7 @@ pub fn parseMoeShardMetas(a: std.mem.Allocator, parsed: ParsedTfp5Shard) !Parsed
                     moe_inter = m.C;
                     orig_hidden = m.orig_R;
                     orig_inter = m.orig_C;
-                } else if (m.R != hidden_size or m.C != moe_inter) {
+                } else if (m.R != hidden_size or m.C != moe_inter or m.orig_R != orig_hidden or m.orig_C != orig_inter) {
                     return error.Tfq5InvalidMoeLayout;
                 }
                 em.down_rate_x2 = m.rate_x2;
@@ -347,4 +351,79 @@ pub fn parseMoeShardMetas(a: std.mem.Allocator, parsed: ParsedTfp5Shard) !Parsed
 
 test {
     _ = @import("tfq5_shard_test.zig");
+}
+
+fn readMoeTestShard(a: std.mem.Allocator, metas: []const Tfp5TensorMeta) !void {
+    const words: [3 * 1536]u32 = @splat(0);
+    const bytes = try writeTfp5ShardBytes(a, metas, &.{ 0, 0, 0 }, &.{}, &words, &.{}, &.{});
+    defer a.free(bytes);
+    const parsed = try parseTfp5Bytes(bytes, true);
+    const layout = try parseMoeShardMetas(a, parsed);
+    defer a.free(layout.metas);
+}
+
+test "MoE projections agree on original dimensions" {
+    const a = std.testing.allocator;
+    var metas: [3]Tfp5TensorMeta = undefined;
+    for (&metas, 0..) |*m, i| {
+        m.* = .{
+            .R = 128,
+            .C = 128,
+            .orig_R = if (i == 2) 64 else 96,
+            .orig_C = if (i == 2) 96 else 64,
+            .rate_x2 = 6,
+            .word_off = i * 1536,
+            .word_count = 1536,
+            .sc_off = @intCast(i),
+        };
+    }
+    try metas[0].setName("e0.gate");
+    try metas[1].setName("e0.up");
+    try metas[2].setName("e0.down");
+    try readMoeTestShard(a, &metas);
+    for (0..metas.len) |i| {
+        var wrong_rows = metas;
+        wrong_rows[i].orig_R -= 1;
+        try std.testing.expectError(error.Tfq5InvalidMoeLayout, readMoeTestShard(a, &wrong_rows));
+        var wrong_cols = metas;
+        wrong_cols[i].orig_C -= 1;
+        try std.testing.expectError(error.Tfq5InvalidMoeLayout, readMoeTestShard(a, &wrong_cols));
+    }
+    var rev = [3]Tfp5TensorMeta{ metas[2], metas[1], metas[0] };
+    rev[2].orig_R -= 1;
+    try std.testing.expectError(error.Tfq5InvalidMoeLayout, readMoeTestShard(a, &rev));
+    rev = .{ metas[2], metas[1], metas[0] };
+    rev[2].orig_C -= 1;
+    try std.testing.expectError(error.Tfq5InvalidMoeLayout, readMoeTestShard(a, &rev));
+}
+
+fn rowblkPairShard(a: std.mem.Allocator, second_rel: u64) ![]u8 {
+    const writeRowblkMeta = @import("tfq5_format.zig").writeRowblkMeta;
+    var bm: [64]u8 = @splat(0);
+    _ = try writeRowblkMeta(&.{6}, 1, bm[0..24]);
+    _ = try writeRowblkMeta(&.{6}, 1, bm[@intCast(second_rel)..][0..24]);
+    var metas: [2]Tfp5TensorMeta = undefined;
+    for (&metas, 0..) |*m, i| {
+        m.* = .{ .R = 128, .C = 128, .orig_R = 128, .orig_C = 128, .rate_x2 = 0, .flags = flag_per_rowblk_rate, .sc_off = @intCast(i), .word_off = i * 1536, .word_count = 1536 };
+    }
+    try metas[0].setName("layers.0.mlp.up_proj");
+    try metas[1].setName("layers.0.mlp.down_proj");
+    const words: [2 * 1536]u32 = @splat(0x5a5a5a5a);
+    return writeTfp5ShardBytes(a, &metas, &.{ 0x3c00, 0x3c00 }, &.{}, &words, bm[0 .. second_rel + 24], &.{ 0, second_rel });
+}
+
+test "row-block metadata the kernels would read with misaligned u64 loads is refused" {
+    const a = std.testing.allocator;
+    for ([_]u64{ 24, 32 }) |rel| {
+        const ok = try rowblkPairShard(a, rel);
+        defer a.free(ok);
+        const parsed = try parseTfp5Bytes(ok, true);
+        try std.testing.expectEqual(@as(u64, 0), (parsed.metas[1].block_meta_off - parsed.metas[0].block_meta_off) % 8);
+    }
+    // 28 bytes after the first: the GPU copy starts at the first block, so the second u64 table is off by 4.
+    for ([_]u64{ 25, 28, 31 }) |rel| {
+        const bad = try rowblkPairShard(a, rel);
+        defer a.free(bad);
+        try std.testing.expectError(error.Tfq5BadRowblkMeta, parseTfp5Bytes(bad, true));
+    }
 }

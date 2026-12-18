@@ -4,13 +4,61 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import threading
 import time
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from fastapi import FastAPI, Request  # module level: the routes' annotations are strings, read from here
+from fastapi.responses import JSONResponse
+
 from .myelin_hive import SCHEMA, normalize_backend, normalize_chip, pinned_keys, verify_pckg, vote_message
+
+_MAX_JSON_DEPTH = 128
+
+NOT_JSON = (400, {"ok": False, "error": "the body is not JSON"})
+
+
+async def _body(request: Request) -> dict[str, Any] | None:
+    """The JSON object sent ({} for other JSON), or None for an empty body or one that is not JSON or not UTF-8."""
+    try:
+        raw = await request.body()
+        text = raw.decode(json.detect_encoding(raw))
+        depth, quoted, escaped = 0, False, False
+        for char in text:
+            if quoted:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    quoted = False
+            elif char == '"':
+                quoted = True
+            elif char in "[{":
+                depth += 1
+                if depth > _MAX_JSON_DEPTH:
+                    return None
+            elif char in "]}":
+                depth -= 1
+        body = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    return body if isinstance(body, dict) else {}
+
+
+def _gain(g: dict[str, Any]) -> float | None:
+    """A genome's proof gain as a finite number; None for null, text, a bool, 1e400 or NaN."""
+    v = (g.get("proof") or {}).get("gain_pct", 0.0)
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    try:
+        f = float(v)
+    except OverflowError:
+        return None
+    return f if math.isfinite(f) else None
 
 
 class HiveRegistryStore:
@@ -64,7 +112,7 @@ class HiveRegistryStore:
             items = [g for g in items if str((g.get("target") or {}).get("arch") or "").lower() == al]
         if bn:
             items = [g for g in items if normalize_backend(str((g.get("hardware") or {}).get("backend") or "")) == bn]
-        items.sort(key=lambda g: float((g.get("proof") or {}).get("gain_pct", 0.0)), reverse=True)
+        items.sort(key=lambda g: _gain(g) or 0.0, reverse=True)   # a stored gain that is no number sorts as none
         return items
 
     def stats(self) -> dict[str, Any]:
@@ -82,6 +130,8 @@ class HiveRegistryStore:
         ok, why = verify_pckg(pckg, self._publishers, self._crypto())
         if not ok:
             return 400, {"ok": False, "error": why}
+        if _gain(pckg) is None:
+            return 400, {"ok": False, "error": "proof.gain_pct must be a finite number"}
         gid = str(pckg["genome_id"])
         pub = str(pckg["publisher_pubkey"]).lower()
         with self._lock:
@@ -130,9 +180,6 @@ class HiveRegistryStore:
 
 
 def create_registry_app(store_path: Path | None = None, publishers: Iterable[str] = (), crypto: Any = None):
-    from fastapi import FastAPI, Request
-    from fastapi.responses import JSONResponse
-
     app = FastAPI(title="TensorFold Myelin Hive Registry")
     store = HiveRegistryStore(store_path, publishers, crypto)
     app.state.store = store
@@ -152,14 +199,14 @@ def create_registry_app(store_path: Path | None = None, publishers: Iterable[str
 
     @app.post("/v1/genomes")
     async def publish(request: Request) -> JSONResponse:
-        body = await request.json()
-        code, payload = store.publish(body if isinstance(body, dict) else {})
+        body = await _body(request)
+        code, payload = NOT_JSON if body is None else store.publish(body)
         return JSONResponse(payload, status_code=code)
 
     @app.post("/v1/votes")
     async def vote(request: Request) -> JSONResponse:
-        body = await request.json()
-        code, payload = store.vote(body if isinstance(body, dict) else {})
+        body = await _body(request)
+        code, payload = NOT_JSON if body is None else store.vote(body)
         return JSONResponse(payload, status_code=code)
 
     return app

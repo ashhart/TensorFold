@@ -45,7 +45,7 @@ export function parseBotRecipe(text: unknown): BotRecipe {
   if (raw.format !== 'tensorfold.bot-recipe' || raw.version !== 1) throw new Error('This recipe format or version is not supported. TensorFold accepts version 1.')
   const bot = recipeObject(raw.bot, ['name', 'role', 'instructions', 'lane'])
   const name = textField(bot.name, 80, 'name', true).trim()
-  if (/[/\\\r\n]/.test(name) || name.includes('..')) throw new Error('Use a bot name without path separators or traversal segments.')
+  if (/[/\\\r\n]/.test(name) || name === '..') throw new Error('Use a bot name without path separators or traversal segments.')
   const role = textField(bot.role, 240, 'responsibility')
   const instructions = textField(bot.instructions, 16_000, 'instructions')
   if (typeof bot.lane !== 'string' || !lanes.has(bot.lane)) throw new Error('Choose a supported recipe responsibility type.')

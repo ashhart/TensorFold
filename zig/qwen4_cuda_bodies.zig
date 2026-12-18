@@ -327,3 +327,8 @@ export fn qwen4CudaFastProjectionChecks(gpu: *const @import("tests/cuda/check.zi
     @import("tests/cuda/contract_weight_only_fast.zig").run(gpu.*) catch return false;
     return true;
 }
+
+export fn qwen4CudaDflash2RopeProbe(gpu: *const @import("tests/cuda/check.zig").Gpu) bool {
+    @import("tests/cuda/qwen4_dflash2_rope.zig").execute(gpu.*) catch return false;
+    return true;
+}

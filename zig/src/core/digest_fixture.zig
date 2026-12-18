@@ -34,11 +34,20 @@ pub fn write(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, files: usize, pa
     try dir.writeFile(io, .{ .sub_path = "tensorfold-export-manifest.json", .data = manifest.written() });
 }
 
-pub fn equalRecords(a: std.mem.Allocator, io: std.Io, first: []const u8, second: []const u8, count: usize) !void {
+/// The index a file's records publish under: its volume's own index, or the shared one.
+pub fn indexRoot(a: std.mem.Allocator, io: std.Io, root: []const u8, near: []const u8) ![]u8 {
+    const file = try std.Io.Dir.cwd().openFile(io, near, .{});
+    defer file.close(io);
+    return if (try @import("digest_key.zig").volume(file)) |id| cache.volumeRoot(a, root, id) else a.dupe(u8, root);
+}
+
+pub fn equalRecords(a: std.mem.Allocator, io: std.Io, first: []const u8, second: []const u8, near: []const u8, count: usize) !void {
     var sets: [2]std.ArrayList(cache.Record) = undefined;
     for ([_][]const u8{ first, second }, &sets, 0..) |root, *set, i| {
         errdefer for (sets[0..i]) |*done| done.deinit(a);
-        const path = try std.fs.path.join(a, &.{ root, "index.bin" });
+        const index = try indexRoot(a, io, root, near);
+        defer a.free(index);
+        const path = try std.fs.path.join(a, &.{ index, "index.bin" });
         defer a.free(path);
         const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(cache.max_bytes));
         defer a.free(bytes);

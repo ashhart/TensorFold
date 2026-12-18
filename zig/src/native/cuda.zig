@@ -13,6 +13,7 @@ const lfm2 = @import("lfm2.zig");
 const qwen35 = @import("qwen35");
 const Allocator = std.mem.Allocator;
 pub const budget = @import("cuda_memory.zig");
+pub const fit = @import("fit_cuda.zig");
 /// The #4816 non-loading plan and the process-owned ledger a switch and an idle park are gated by.
 const cuda_plan = @import("cuda_plan.zig");
 pub const plan = cuda_plan.plan;
@@ -34,6 +35,11 @@ pub const records = true; // --record opens here (engines.zig refuses it for a b
 pub const backends: []const []const u8 = &.{"cuda"};
 pub const serves: []const []const u8 = &.{ "--tp", "--mtp-drafts", "--mtp-confidence", "--embedding-residency", "--policy", "--checkpoint-slots", "--spill-gib", "--mcdma-produce" };
 pub const families = cuda_families.families;
+/// The exact backend supplying masked first draws determines the server's structured-output offer.
+pub fn offersStructures(comptime F: type, loaded: anytype, served: anytype) bool {
+    return if (comptime std.mem.eql(u8, F.model_type, "ricursive")) loaded.backend.vtable.first_masked != null else served.backend.vtable.first_masked != null;
+}
+
 /// `tensorfold device`: the SMs this build's kernels are for, and every GPU the driver lists (cuda_device.zig).
 pub const kernel_sms = cuda_device.kernel_sms;
 pub const listGpus = cuda_device.list;
@@ -158,6 +164,7 @@ pub const Host = struct { // One loaded model behind the lane host: everything t
     }
 };
 pub const refusals = @import("cuda_refusal.zig");
+pub const decode_feedback = @import("cuda_decode_feedback_refusal.zig"); // the direct CLI refuses by the same name
 pub const metal_spill = @import("metal_spill.zig");
 const open_family = @import("cuda_open.zig");
 pub const isSpecial = open_family.isSpecial;
@@ -167,6 +174,10 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     const report = platform.optional_libraries.atBoundary();
     defer report.deinit();
     if (try refusals.startup(a, o, problem)) return null;
+    if (try @import("core").cuda_vmm_sleep.refusal(a, platform.environment.Process{})) |why| {
+        problem.* = why;
+        return null;
+    }
     if (@import("save_admission.zig").refused(io, o.dir, problem)) return null;
     // a model_index.json decides before any family's flags: MOSS-Image serves, registered video classes refuse
     const targets: refusals.Targets = .{ .built_sm = cuda.kernels.built_sm, .sms = cuda.kernels.target_sms, .with_kernels = cuda.kernels.available };
@@ -331,13 +342,11 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     }
     const share = try prompt_pages.wanted(F, loaded); // TF_KV_SHARE: the cache is pool pages, kept by the family's store
     if (!@import("cuda_glm_page_disk.zig").accepts(F, share, o, problem) or !prompt_pages.learnAccepts(share, o.learn_conversations, problem)) return null;
-    const taps = record.taps(loaded); // --record is refused before the host is made, so a refusal holds nothing
-    if (o.record) |dir| if (try record.refusal(a, io, o.model_type, dir, taps)) |why| {
-        problem.* = why;
-        return null;
-    };
+    var rec = (try record.resolve(a, gpa, io, o, loaded, problem)) orelse return null;
+    defer if (!opened) rec.deinit(gpa);
     var served = try drafted.wrap(F, a, gpa, io, loaded, o, problem) orelse return null;
     defer if (!opened) served.close(gpa);
+    if (!try record.arm(a, loaded, &served, rec, problem)) return null;
     const model = cuda.usage(false).device - held0;
     const after = try family_memory.poolCached(a, io, &g.ctx, weights, problem) orelse return null;
     family_memory.noteParked(after, "the CUDA memory budget");
@@ -421,7 +430,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         gpa.free(h.dir);
     };
     if (o.record) |dir| {
-        const r = try record.open(gpa, io, dir, taps, served.backend);
+        const r = try record.open(gpa, io, dir, &rec, loaded, served.backend);
         h.recording = r;
         h.inner = r.recorded.backend();
         h.lone = null; // every token through the lane rounds, where the recorder sees it
@@ -442,6 +451,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         .context_window = @intCast(window),
         .prefill_step = snaps.requestStep(F),
         .prefill_min_chunk = snaps.requestMinimum(F),
+        .prefill_anchor = o.vision == null and !o.remote_prefill.on() and o.remote_prefill.produce == null and snaps.suffixAnchor(F, h.store),
         .startup = h.startup,
         .cuda_pool_after_warmup = pool_sizing,
         .policy = if (@hasField(@TypeOf(loaded), "policy")) loaded.policy else "",
@@ -454,7 +464,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         .prompt_logprobs = served.backend.vtable.prompt_rows,
         .penalties = served.backend.penalties,
         .repetition_penalty = if (F == @import("glm_cuda").native) loaded.target.local.len == 0 else false,
-        .structures = if (comptime std.mem.eql(u8, F.model_type, "ricursive")) loaded.backend.vtable.first_masked != null else served.backend.vtable.first_masked != null,
+        .structures = offersStructures(F, loaded, served),
         .vision = if (@hasField(@TypeOf(loaded), "vision")) vision_offer.offer(loaded.vision, o.vision) else null,
         .audio = if (@hasField(@TypeOf(loaded), "audio")) vision_offer.audio(loaded.audio) else null,
         .admit = admit,
@@ -464,7 +474,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         .readouts = readouts,
         .text_generation = readouts == null, // a readout engine answers its readouts only (Clef's /v1/systemone)
         .witness = cuda_witness.source(h.witness),
-    }), .{ .ctx = loaded.ctx, .text = F.explain }, snaps.warmQuiet(F));
+    }), .{ .ctx = loaded.ctx, .text = F.explain }, snaps.warmQuietAt(F, o.tp));
     opened = true;
     if (h.witness) |w| w.adopted = true;
     kv_pages.warnCapacity(cache_capacity, o.keep == 0 or o.prompt_cache_gib == 0 or share, if (paged) |p| p.taken else 0, std.log); // TF_KV_SHARE: no copied rows
@@ -526,6 +536,8 @@ test "Flash Next takes --vision at family admission" {
     try @import("cuda_flashnext_refusal_test.zig").vision();
 }
 test {
+    _ = @import("cuda_decode_feedback_refusal.zig");
+    _ = @import("cuda_decode_feedback_test.zig");
     _ = @import("cuda_health_test.zig");
     _ = @import("uocr_cuda.zig"); // test-uocr-cuda's "Unlimited-OCR-2 on CUDA" open tests
     _ = @import("cuda_ceiling_test.zig");
@@ -540,6 +552,7 @@ test {
     _ = @import("cuda_glm_disk.zig");
     _ = @import("cuda_disk_identity_test.zig");
     _ = cuda_witness;
+    _ = record;
     _ = @import("cuda_pool_after_warmup.zig");
 }
 test "Learner ownership: actual native close drains Nemotron before any source, trainer or parent free" {
@@ -563,7 +576,10 @@ test "qwen3 on CUDA refuses the flags it does not serve by name, before any chec
 }
 test {
     _ = @import("copy_drafts_cuda_test.zig");
+    _ = @import("glm_mtp_depth_cuda_test.zig");
     _ = cuda_families;
+    _ = lfm2;
+    _ = @import("inkling2_cuda_grammar_test.zig");
     _ = @import("cuda_slide_audit_test.zig"); // every model type learns or refuses --slide by name
     _ = @import("cuda_lifecycle_test.zig");
 }

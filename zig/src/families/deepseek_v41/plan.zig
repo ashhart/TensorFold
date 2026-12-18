@@ -81,8 +81,11 @@ pub const Mx4Experts = struct {
     }
 };
 
+/// TFQ routed experts loaded from shard files directly into CUDA TFQ storage.
+pub const Tfq6Experts = struct { count: u32, n: u32, k: u32 };
+
 /// How a routed projection's experts are stored.
-pub const ExpertsForm = union(enum) { exl3: Exl3Experts, mxfp4: Mx4Experts };
+pub const ExpertsForm = union(enum) { exl3: Exl3Experts, mxfp4: Mx4Experts, tfq6: Tfq6Experts };
 
 /// One routed projection of the rank.
 pub const ExpertsPlan = struct {
@@ -106,6 +109,7 @@ pub const LayerPlan = struct {
         for (l.experts) |e| n += switch (e.form) {
             .exl3 => |x| x.layout.trellisBytes(),
             .mxfp4 => |x| x.bytes(),
+            .tfq6 => 0,
         };
         for (l.groups) |*g| switch (g.proj) {
             .shared_w1, .shared_w2, .shared_w3 => n += switch (g.form) {
@@ -128,6 +132,7 @@ pub const LayerPlan = struct {
                 for (x.parts) |p| n += p.suh.bytes() + p.svh.bytes();
             },
             .mxfp4 => |x| n += x.bytes(),
+            .tfq6 => {},
         };
         return n;
     }
@@ -193,7 +198,10 @@ pub const Builder = struct {
     buf: [256]u8 = undefined,
 
     pub fn mark(b: *Builder, name: []const u8) !void {
-        try b.used.put(b.a, b.pack.names.getKey(name) orelse return error.MissingTensor, {});
+        try b.used.put(b.a, b.pack.names.getKey(name) orelse {
+            if (!quiet) log.warn("pack has no tensor {s}", .{name});
+            return error.MissingTensor;
+        }, {});
     }
 
     pub fn dupe(b: *Builder, s: []const u8) ![]const u8 {
@@ -338,7 +346,10 @@ pub const Builder = struct {
         const natives = try b.a.alloc(NativePlan, specs.len);
         for (specs.items(), natives) |s, *v| {
             const stem = s.suffix[0 .. s.suffix.len - ".weight".len];
-            const base = (try b.findDspark(stem, &fb)) orelse return error.MissingTensor;
+            const base = (try b.findDspark(stem, &fb)) orelse {
+                if (!quiet) log.warn("no mtp block holds {s}", .{stem});
+                return error.MissingTensor;
+            };
             var nb: [160]u8 = undefined;
             v.* = try b.native(try std.fmt.bufPrint(&nb, "{s}.weight", .{base}), s);
         }

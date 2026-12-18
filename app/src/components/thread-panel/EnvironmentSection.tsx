@@ -2,7 +2,7 @@ import { useAuthoredText } from '../../lib/preferences/useAuthoredText'
 import clsx from 'clsx'
 import { useStore } from '../../lib/store'
 import { Icon } from '../../lib/icons'
-import { effectiveThreadWorkspace } from '../../lib/thread-workspace'
+import { effectiveThreadWorkspace, threadOrchestratorHostId } from '../../lib/thread-workspace'
 import type { Thread } from '../../lib/types'
 import { PanelSection } from './primitives'
 
@@ -14,15 +14,16 @@ export function EnvironmentSection({ thread }: { thread: Thread }) {
   const setView = useStore((s) => s.setView)
   const project = useStore((s) => thread.projectId ? s.projects.find((candidate) => candidate.id === thread.projectId) ?? null : null)
   const workspace = effectiveThreadWorkspace(thread, project)
-  const host = thread.orchestratorHostId
-    ? (settings?.remoteOrchestrators ?? []).find((h) => h.id === thread.orchestratorHostId)
+  const orchestratorHostId = threadOrchestratorHostId(thread, project)
+  const host = orchestratorHostId
+    ? (settings?.remoteOrchestrators ?? []).find((h) => h.id === orchestratorHostId)
     : null
   const sshName = workspace?.kind === 'ssh'
     ? (settings?.sshHosts ?? []).find((h) => h.id === workspace.hostId)?.label ?? 'SSH host'
     : null
   const target = sshName
     ? { label: `SSH · ${sshName}`, ok: true }
-    : thread.orchestratorHostId
+    : orchestratorHostId
       ? { label: host?.name ?? 'Orchestrator', ok: !!host?.enabled }
       : { label: tx("Local"), ok: true }
   const provider = settings?.providers.find((p) => p.id === (thread.providerId ?? settings?.activeProviderId))
@@ -38,6 +39,9 @@ export function EnvironmentSection({ thread }: { thread: Thread }) {
           <span className="min-w-0 flex-1 truncate">{target.label}</span>
           <span className={clsx('size-[6px] shrink-0 rounded-full', target.ok ? 'bg-positive' : 'bg-danger')} />
         </div>
+        {orchestratorHostId && (
+          <div className="px-1.5 pb-1 text-[12px] text-ink-3">{tx("Workspace tools run on this host.")}</div>
+        )}
         {model && (
           <div className="flex h-7 items-center gap-2 rounded-lg px-1.5 text-[13px] text-ink/85">
             <Icon name="spark" size={14} className="shrink-0 text-ink-3" />

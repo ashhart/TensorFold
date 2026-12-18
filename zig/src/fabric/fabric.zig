@@ -22,6 +22,7 @@ pub const verbs_qp = @import("verbs_qp.zig");
 pub const verbs_link = @import("verbs_link.zig");
 pub const sendrecv = @import("sendrecv.zig");
 pub const sendrecv_fake = @import("sendrecv_fake.zig");
+pub const link_recovery = @import("link_recovery.zig");
 pub const prefill_source = @import("prefill_source.zig");
 pub const hybrid_state = @import("hybrid_state.zig");
 pub const hybrid_export = @import("hybrid_export.zig");

@@ -27,6 +27,11 @@ function trimTrailingSlash(url: string): string {
   return url.replace(/\/+$/, '')
 }
 
+// OpenAI-style clients take a base ending in /v1; the local paths below add /v1 themselves.
+function localTtsBase(baseUrl: string): string {
+  return trimTrailingSlash(baseUrl.trim() || LOCAL_TTS_DEFAULT_BASE_URL).replace(/\/v1$/i, '')
+}
+
 export function voiceApiBaseUrl(cfg: VoiceSettings): string {
   return trimTrailingSlash((cfg.apiBaseUrl || '').trim() || OPENAI_VOICE_DEFAULT_BASE_URL)
 }
@@ -83,7 +88,7 @@ export function buildElevenLabsRequest(text: string, cfg: VoiceSettings, apiKey:
 // through so an engine that supports expressive presets (e.g. Kokoro emotion tags) can use
 // them; engines that ignore unknown fields still synthesise plainly.
 export function buildLocalTtsRequest(text: string, cfg: VoiceSettings): VoiceHttpRequest {
-  const base = trimTrailingSlash((cfg.localTtsBaseUrl || '').trim() || LOCAL_TTS_DEFAULT_BASE_URL)
+  const base = localTtsBase(cfg.localTtsBaseUrl || '')
   const voice = (cfg.localTtsVoice || '').trim() || LOCAL_TTS_DEFAULT_VOICE
   const emotion = (cfg.localTtsEmotion || '').trim()
   const speed = Number.isFinite(cfg.rate) ? Math.min(3, Math.max(0.5, cfg.rate)) : 1
@@ -104,7 +109,7 @@ export function buildLocalTtsRequest(text: string, cfg: VoiceSettings): VoiceHtt
 // The local engine's models/voices endpoint (OpenAI-compatible). Used by discovery to both
 // prove reachability and surface installable expressive voices.
 export function localTtsModelsUrl(baseUrl: string): string {
-  return `${trimTrailingSlash(baseUrl || LOCAL_TTS_DEFAULT_BASE_URL)}/v1/models`
+  return `${localTtsBase(baseUrl || '')}/v1/models`
 }
 
 // Redact any secret-looking token from a string before it reaches a log sink. ElevenLabs

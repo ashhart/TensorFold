@@ -169,3 +169,14 @@ test "speech sampling: parseFrom keeps a caller's defaults and refuses top_k pas
     try std.testing.expectError(error.Refused, sampling.parse(&cx, (try @import("json").parse(a, "{\"top_k\":65}")).ok));
     try std.testing.expectEqualStrings("top_k must be an integer from 1 through 64", cx.message);
 }
+
+test "security: an edit's takes after a seed of the last u64 wrap to the first seeds and do not end the process" {
+    const Options = @import("speech_sampling.zig").Options;
+    const last = std.math.maxInt(u64);
+    try std.testing.expectEqual(@as(u64, 41), Options.takeSeed(41, 0));
+    try std.testing.expectEqual(@as(u64, 44), Options.takeSeed(41, 3));
+    try std.testing.expectEqual(@as(u64, last), Options.takeSeed(last, 0));
+    try std.testing.expectEqual(@as(u64, 0), Options.takeSeed(last, 1));
+    try std.testing.expectEqual(@as(u64, 2), Options.takeSeed(last, 3));
+    try std.testing.expectEqual(Options.seedFor(.{ .seed = last }, &.{}, 0, 3), Options.takeSeed(last, 3));
+}

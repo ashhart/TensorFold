@@ -9,7 +9,7 @@ const labels: Record<DocumentJobState, string> = { queued: 'Queued', processing:
 export function DocumentProcessingPanel({ client, refreshKey, disabled, onChanged }: { client: DocumentLibraryApi; refreshKey: string; disabled: boolean; onChanged: () => void | Promise<void> }) {
   const tx = useAuthoredText()
   const [queue, setQueue] = useState<DocumentProcessingSnapshot | null>(null), [error, setError] = useState(''), [pending, setPending] = useState(false)
-  const epoch = useRef(0), changing = useRef(false), latestChanged = useRef(onChanged), previousRunning = useRef(false), requestEpoch = useRef(0)
+  const epoch = useRef(0), changing = useRef(false), latestChanged = useRef(onChanged), previousRunning = useRef(false), requestEpoch = useRef(0), pollFailed = useRef(false)
   latestChanged.current = onChanged
   const refresh = useCallback(async () => {
     const own = epoch.current, request = ++requestEpoch.current
@@ -17,18 +17,21 @@ export function DocumentProcessingPanel({ client, refreshKey, disabled, onChange
       const value = await client.documentLibraryProcessing()
       if (own !== epoch.current || request !== requestEpoch.current) return
       setQueue(value)
+      // A successful poll clears the error an earlier poll reported; a failed queue action keeps its own error.
+      if (pollFailed.current) { pollFailed.current = false; setError('') }
       if (previousRunning.current && !value.running) void latestChanged.current()
       previousRunning.current = value.running
-    } catch (caught) { if (own === epoch.current) setError(String((caught as Error)?.message ?? caught)) }
+    } catch (caught) { if (own === epoch.current && request === requestEpoch.current) { pollFailed.current = true; setError(String((caught as Error)?.message ?? caught)) } }
   }, [client])
   useEffect(() => { epoch.current++; setQueue(null); setError(''); previousRunning.current = false; void refresh(); return () => { epoch.current++ } }, [refreshKey, refresh])
   useEffect(() => { if (!queue?.running && !queue?.jobs.some(job => job.state === 'queued' || job.state === 'processing')) return; const timer = setInterval(() => void refresh(), 800); return () => clearInterval(timer) }, [queue, refresh])
   const control = async (request: DocumentProcessingRequest) => {
     if (changing.current || disabled) return
-    const own = epoch.current; requestEpoch.current++; changing.current = true; setPending(true); setError('')
+    const own = epoch.current; requestEpoch.current++; pollFailed.current = false; changing.current = true; setPending(true); setError('')
     try { const value = await client.documentLibraryProcess(request); if (own === epoch.current) { setQueue(value); void latestChanged.current() } }
-    catch (caught) { if (own === epoch.current) setError(String((caught as Error)?.message ?? caught)) }
-    finally { changing.current = false; if (own === epoch.current) setPending(false) }
+    catch (caught) { if (own === epoch.current) { pollFailed.current = false; setError(String((caught as Error)?.message ?? caught)) } }
+    // Polls that overlapped the action are stale once it settles, so they cannot replace or claim its error.
+    finally { changing.current = false; if (own === epoch.current) { requestEpoch.current++; setPending(false) } }
   }
   const active = queue?.jobs.some(job => ['queued', 'processing', 'paused'].includes(job.state)) ?? false
   const completed = queue?.jobs.filter(job => job.state === 'ready').length ?? 0

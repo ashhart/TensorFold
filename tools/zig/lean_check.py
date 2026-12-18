@@ -28,9 +28,41 @@ HIDDEN_GETENV = re.compile(r'(?<!fn )\bgetenv\(\s*[^"\s)]')
 # The parser, the registry's resolver and the platform shims read the names they are given.
 NAME_READERS = ("zig/src/platform/environment.zig", "zig/src/core/profile.zig", "zig/src/platform/sys.zig",
                 "zig/src/platform/win_c.zig")
+# A registry table whose length is a written number: two changes that each add a row then merge into a build break.
+TABLE_LENGTH = re.compile(r"^pub fn \w+\(comptime (\w+): type\) \[\d+\]\1\b"
+                          r"|^(?:pub )?const \w+(?: = |: )\[\d+\](?:Record|Rule|Case|Override)\b")
+TABLE_DECL = re.compile(r"^(?:pub )?const (\w+)\s*(?:=|:)\s*\[([^\]]+)\](.*)")
+TABLE_RETURN = re.compile(r"^(?:pub )?fn \w+\(([^{};]*?)\)\s*\[([^\]]+)\]([^\n{]+)", re.M)
+TABLE_TYPES = re.compile(r"(?:Record|Rule|Case|Override|Flag|Kind|Variant)\b|\*?std\.Build\.Module\b")
+ZIG_TEXT = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|//[^\n]*|\\\\[^\n]*''')
+TABLE_TREES = ("zig/src/", "zig/build/")
 # A `test` block's opening line; its closing brace sits alone at the same indent, as zig fmt writes it.
 TEST_BLOCK = re.compile(r"^(\s*)test\b.*\{\s*$")
 SWITCH_NAME = re.compile(r"`((?:TF|TENSORFOLD)_[A-Za-z0-9_]+)")
+
+
+def table_lines(text: str) -> set[int]:
+    """Appendable top-level tables and generic/import returns; fixed row widths and local scratch are schemas."""
+    code = ZIG_TEXT.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), text)
+    found = set()
+    for i, line in enumerate(code.splitlines()):
+        if TABLE_LENGTH.match(line):
+            found.add(i)
+        if m := TABLE_DECL.match(line):
+            name, count, typ = m.groups()
+            if fixed_count(count) and (TABLE_TYPES.match(typ) or re.fullmatch(r"(?:\w+_)?(?:kinds|symbols)", name)):
+                found.add(i)
+    for m in TABLE_RETURN.finditer(code):
+        params, count, typ = m.groups()
+        generic = typ.strip() in re.findall(r"\bcomptime\s+(\w+)\s*:\s*type\b", params) and "[" not in params
+        if fixed_count(count) and (generic or typ.strip().startswith(("std.Build.Module", "*std.Build.Module"))):
+            found.add(code.count("\n", 0, m.start()))
+    return found
+
+
+def fixed_count(count: str) -> bool:
+    """A literal or held count, including formulas; row-derived lengths and inferred arrays are accepted."""
+    return count.strip() not in ("", "_", "*") and ".len" not in count and "@typeInfo" not in count
 
 
 def lenient_switches(text: str) -> set[str]:
@@ -71,6 +103,7 @@ def problems(path: Path) -> list[str]:
     comment = COMMENT[path.suffix]
     settings = path.suffix == ".zig" and not test_only(rel.as_posix())
     names_given = rel.as_posix() in NAME_READERS
+    tables = table_lines("\n".join(lines)) if path.suffix == ".zig" and rel.as_posix().startswith(TABLE_TREES) else set()
     before, doc_quote, test_indent = "", None, None
     for i, line in enumerate(lines):
         if doc_quote is not None:
@@ -83,6 +116,8 @@ def problems(path: Path) -> list[str]:
             found.append(f"{rel}:{i + 1}: multi-line comment")
         if comment.match(line) and len(line) > MAX_COLUMNS:
             found.append(f"{rel}:{i + 1}: comment past {MAX_COLUMNS} columns")
+        if i in tables:
+            found.append(f"{rel}:{i + 1}: table length written as a number (derive it from the rows: [_]T or .len)")
         if path.suffix != ".py" and BLOCK.search(line):
             found.append(f"{rel}:{i + 1}: block comment")
         if settings and test_indent is None and (block := TEST_BLOCK.match(line)):

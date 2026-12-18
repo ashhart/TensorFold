@@ -205,3 +205,87 @@ test "FSR rolling IO reads exact fixture bytes through uncached macOS descriptor
     try std.testing.expectEqual(@as(u64, 72), stats.bytes);
     for (memory, 0..) |bytes, i| try std.testing.expectEqualStrings(Mock.data[(i % 9) * 4 ..][0..4], &bytes);
 }
+
+fn spread(comptime n: usize, memory: *[n][4]u8) [n]reader.Request {
+    var out: [n]reader.Request = undefined;
+    for (&out, memory, 0..) |*request, *dst, i|
+        request.* = .{ .span = .{ .file = 0, .offset = (i % 9) * 4, .length = 4 }, .destination = dst };
+    return out;
+}
+
+test "FSR wide IO keeps its own width in flight where group keeps reader.width, with the same reads and bytes" {
+    const files = @as([]const Mock.File, &.{Mock.File{}});
+    var memory: [64][4]u8 = undefined;
+    const work = spread(64, &memory);
+    Mock.reset();
+    var narrow: reader.Stats = .{};
+    try io.group(Mock, files, &work, &narrow);
+    try std.testing.expectEqual(reader.width, Mock.peak);
+    @memset(std.mem.sliceAsBytes(&memory), 0);
+    Mock.reset();
+    Mock.reverse_completion = true;
+    var stats: reader.Stats = .{};
+    try io.groupOf(Mock, 64, files, &work, &stats);
+    try std.testing.expectEqual(@as(usize, 64), Mock.peak);
+    try std.testing.expectEqual(work.len, Mock.finished);
+    try std.testing.expectEqual(@as(usize, 0), Mock.active);
+    try std.testing.expectEqual(narrow.calls, stats.calls);
+    try std.testing.expectEqual(narrow.bytes, stats.bytes);
+    for (memory, 0..) |bytes, i| try std.testing.expectEqualStrings(Mock.data[(i % 9) * 4 ..][0..4], &bytes);
+}
+
+test "FSR wide IO takes up to the larger of its width and the batch width, and refuses more before any read" {
+    const files = @as([]const Mock.File, &.{Mock.File{}});
+    var memory: [reader.batch_width + 24][4]u8 = undefined;
+    const work = spread(memory.len, &memory);
+    Mock.reset();
+    var stats: reader.Stats = .{};
+    try std.testing.expectError(error.InvalidExpertComponents, io.groupOf(Mock, 64, files, work[0 .. reader.batch_width + 1], &stats));
+    try std.testing.expectError(error.InvalidExpertComponents, io.group(Mock, files, work[0 .. reader.batch_width + 1], &stats));
+    try std.testing.expectEqual(@as(usize, 0), Mock.submitted);
+    try io.groupOf(Mock, reader.batch_width + 24, files, &work, &stats);
+    try std.testing.expectEqual(work.len, Mock.peak);
+    try std.testing.expectEqual(@as(u64, work.len * 4), stats.bytes);
+}
+
+test "FSR wide IO drains every submitted read before its fallback or failure returns" {
+    const files = @as([]const Mock.File, &.{Mock.File{}});
+    var memory: [64][4]u8 = undefined;
+    const work = spread(64, &memory);
+    Mock.reset();
+    Mock.fail_submit = 20; // the system refuses the 21st queued read
+    Mock.require_drained = true;
+    var stats: reader.Stats = .{};
+    try io.groupOf(Mock, 64, files, &work, &stats);
+    try std.testing.expectEqual(@as(usize, 20), Mock.finished);
+    try std.testing.expectEqual(@as(usize, 44), Mock.fallback);
+    try std.testing.expectEqual(@as(u64, 64 * 4), stats.bytes);
+    for (memory, 0..) |bytes, i| try std.testing.expectEqualStrings(Mock.data[(i % 9) * 4 ..][0..4], &bytes);
+    Mock.reset();
+    Mock.reverse_completion = true;
+    Mock.fail_result = 12;
+    stats = .{};
+    try std.testing.expectError(error.ReadFailed, io.groupOf(Mock, 64, files, &work, &stats));
+    try std.testing.expectEqual(Mock.submitted, Mock.finished);
+    try std.testing.expectEqual(@as(usize, 0), Mock.active);
+}
+
+test "FSR wide IO reads exact fixture bytes through uncached macOS descriptors" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    const File = @import("file.zig").File;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "weights", .data = Mock.data });
+    const path = try tmp.dir.realPathFileAlloc(std.testing.io, "weights", std.testing.allocator);
+    defer std.testing.allocator.free(path);
+    const z = try std.fmt.allocPrintSentinel(std.testing.allocator, "{s}", .{path}, 0);
+    defer std.testing.allocator.free(z);
+    const file = try File.open(z);
+    defer file.close();
+    var memory: [64][4]u8 = undefined;
+    const work = spread(64, &memory);
+    var stats: reader.Stats = .{};
+    try io.readManyWide(64, @as([]const File, &.{file}), &work, &stats);
+    try std.testing.expectEqual(@as(u64, 64 * 4), stats.bytes);
+    for (memory, 0..) |bytes, i| try std.testing.expectEqualStrings(Mock.data[(i % 9) * 4 ..][0..4], &bytes);
+}

@@ -31,13 +31,18 @@ export function computeAugmentedPath(...lists: Array<string | null | undefined>)
   return out.join(':')
 }
 
+const PATH_MARK = '__CLI_PATH_MARK__'
+
 /** Capture the PATH a login+interactive shell would have (picks up brew shellenv in ~/.zprofile etc). */
 export function loginShellPath(): string {
   if (process.platform === 'win32') return ''
   const shell = process.env.SHELL || '/bin/zsh'
   try {
-    const res = spawnSync(shell, ['-lic', 'printf "%s" "$PATH"'], { encoding: 'utf8', timeout: 5000 })
-    return res.status === 0 && typeof res.stdout === 'string' ? res.stdout.trim() : ''
+    // Markers keep text that rc files print (greetings, fortune, prompts) out of the captured PATH.
+    const res = spawnSync(shell, ['-lic', `printf "%s%s%s" "${PATH_MARK}" "$PATH" "${PATH_MARK}"`], { encoding: 'utf8', timeout: 5000 })
+    if (res.status !== 0 || typeof res.stdout !== 'string') return ''
+    const marked = res.stdout.split(PATH_MARK)
+    return marked.length >= 3 ? marked[marked.length - 2].trim() : ''
   } catch {
     return ''
   }

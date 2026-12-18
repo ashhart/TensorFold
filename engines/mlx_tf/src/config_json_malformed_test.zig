@@ -132,3 +132,21 @@ test "non-object sub-objects are ignored instead of dereferenced" {
     _ = try parseM("qwen3", "\"quantization\":\"x\"");
     _ = try parseM("qwen3", "\"quantization_config\":[1,2]");
 }
+
+test "a rotary factor past 0..1 falls back to full rotation: rope_dims stays within head_dim, Gemma 4's to 1" {
+    const a = std.testing.allocator;
+    for ([_][]const u8{ "1.5", "1e300" }) |f| {
+        const text = try std.fmt.allocPrint(a, "\"partial_rotary_factor\":{s}", .{f});
+        defer a.free(text);
+        const c = try parseM("qwen3", text);
+        try std.testing.expectEqual(c.head_dim, c.rope_dims);
+    }
+    for ([_][]const u8{ "-0.5", "1.5", "1e300" }) |f| {
+        const full = try std.fmt.allocPrint(a, "\"rope_parameters\":{{\"full_attention\":{{\"partial_rotary_factor\":{s}}}}}", .{f});
+        defer a.free(full);
+        try std.testing.expectEqual(@as(f64, 1.0), (try parseM("gemma4", full)).global_partial_rotary);
+    }
+    try std.testing.expectEqual(@as(usize, 0), (try parseM("qwen3", "\"partial_rotary_factor\":0")).rope_dims);
+    const c = try parseM("gemma4", "\"rope_parameters\":{\"full_attention\":{\"partial_rotary_factor\":0.25}}");
+    try std.testing.expectEqual(@as(f64, 0.25), c.global_partial_rotary);
+}

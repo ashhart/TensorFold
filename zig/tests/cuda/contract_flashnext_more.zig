@@ -30,8 +30,10 @@ pub const Set = struct {
     hcn: *hcn_k.Set,
     topk: topk_k.TopK,
     loop: *loop_k.Set,
+    vsplit: *@import("contract_gdn_vsplit.zig").Set,
+    head_screen: *@import("contract_flashnext_head_screen.zig").Set,
 
-    pub fn init(gpu: tc.Gpu, s: cuda.Stream, a: std.mem.Allocator, kernels: *std.ArrayList(g.Kernel)) !*Set {
+    pub fn init(gpu: tc.Gpu, s: cuda.Stream, a: std.mem.Allocator, kernels: *std.ArrayList(g.Kernel), controls: cuda.Module) !*Set {
         const self = try a.create(Set);
         errdefer a.destroy(self);
         self.a = a;
@@ -58,6 +60,10 @@ pub const Set = struct {
         self.topk = .{ .rig = .{ .gpu = gpu, .s = s }, .f = try self.mtp.function("fn_row_topk") };
         try kernels.append(a, self.topk.kernel());
         self.loop = try loop_k.Set.init(gpu, s, a, kernels);
+        errdefer self.loop.deinit();
+        self.vsplit = try @import("contract_gdn_vsplit.zig").Set.init(gpu, s, a, kernels, controls);
+        errdefer self.vsplit.deinit();
+        self.head_screen = try @import("contract_flashnext_head_screen.zig").Set.init(gpu, s, a, self.mtp, kernels);
         return self;
     }
 
@@ -69,6 +75,8 @@ pub const Set = struct {
         self.hcn.deinit();
         self.topk.deinit();
         self.loop.deinit();
+        self.head_screen.deinit();
+        self.vsplit.deinit();
         self.mtp.unload();
         self.glue.deinit();
         self.batch.unload();

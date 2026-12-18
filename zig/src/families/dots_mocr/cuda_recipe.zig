@@ -91,15 +91,7 @@ pub fn explain(err: anyerror) ?[]const u8 {
 }
 
 /// Transformers' own float32 inv_freq for theta 1e6 at head dim 128 (fixtures/README.md): Torch's CPU pow, bit for bit.
-const hf_inv_freq: [64]f32 = blk: {
-    @setEvalBranchQuota(20_000);
-    const text = @embedFile("fixtures/rope_inv_freq.txt");
-    var out: [64]f32 = undefined;
-    var it = std.mem.tokenizeAny(u8, text, ", \n");
-    for (&out) |*v| v.* = @bitCast(std.fmt.parseInt(u32, it.next().?, 0) catch unreachable);
-    if (it.next() != null) @compileError("fixtures/rope_inv_freq.txt holds more than 64 values");
-    break :blk out;
-};
+const hf_inv_freq = dense.rope.referenceWords(64, @embedFile("fixtures/rope_inv_freq.txt"));
 
 test "dots' rotary frequencies are Transformers' own: the correctly rounded pow differs at entry 37 only" {
     var mine: [64]f32 = undefined;

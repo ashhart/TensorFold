@@ -13,6 +13,7 @@ import urllib.error
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import bench_auth
 import bench_concurrent
 import bench_openai
 
@@ -107,6 +108,13 @@ class AuthTests(unittest.TestCase):
                 self.assertIn("[REDACTED]", report)
                 if module is bench_openai:
                     self.assertTrue(json.loads(report)[0]["sample"].startswith("x" * 150 + "[REDACTED]"))
+
+    def test_redacted_names_keep_every_report_entry(self):
+        report = {"[REDACTED]": 1, KEY: 2, "[REDACTED]#2": 3, "cell": {KEY: [KEY], "[REDACTED]": "kept"}}
+        public = bench_auth.redact(report, KEY)
+        self.assertEqual(sorted(public.values(), key=str), sorted([1, 2, 3, public["cell"]], key=str))
+        self.assertEqual(public["cell"], {"[REDACTED]": ["[REDACTED]"], "[REDACTED]#2": "kept"})
+        self.assertNotIn(KEY, json.dumps(public))
 
     def test_missing_empty_and_invalid_keys_fail_before_requests(self):
         for module in MODULES:

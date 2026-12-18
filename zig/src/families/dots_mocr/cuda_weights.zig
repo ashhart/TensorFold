@@ -2,6 +2,8 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
+const bf16 = @import("cuda_dense").bf16_weights;
+const Tensor = core.checkpoint_host.Tensor;
 const cfg = @import("config.zig");
 const inventory = @import("weights.zig");
 
@@ -24,23 +26,15 @@ pub const Layer = struct {
 pub const Weights = struct {
     gpa: std.mem.Allocator,
     config: cfg.Config,
-    buffers: std.ArrayList(DeviceBuffer) = .empty,
+    buffers: bf16.Buffers = .{},
     layers: []Layer = &.{},
     embed: u64 = 0, // bf16 [vocab, hidden]
     norm: u64 = 0, // bf16 [hidden]: model.norm
     head: Weight = undefined, // the untied lm_head
 
     pub fn deinit(w: *Weights) void {
-        for (w.buffers.items) |*b| b.free();
         w.buffers.deinit(w.gpa);
         w.gpa.free(w.layers);
-    }
-
-    fn alloc(w: *Weights, d: *const cuda.Driver, bytes: usize) !DeviceBuffer {
-        try w.buffers.ensureUnusedCapacity(w.gpa, 1);
-        const b = try DeviceBuffer.alloc(d, bytes);
-        w.buffers.appendAssumeCapacity(b);
-        return b;
     }
 };
 
@@ -61,7 +55,6 @@ pub fn textBytes(gpa: std.mem.Allocator, c: cfg.Config) !u64 {
 const Loader = struct {
     w: *Weights,
     ck: *core.Checkpoint,
-    d: *const cuda.Driver,
     s: cuda.Stream,
     pack: *const cuda.modelopt.Packer,
     stage: DeviceBuffer,
@@ -71,40 +64,32 @@ const Loader = struct {
         return l.joined(&.{name}, &.{shape[0]}, if (shape.len == 2) shape[1] else 1);
     }
 
-    /// bf16 tensors [rows[i], k] one after another in a buffer of their own.
-    fn joined(l: *Loader, names: []const []const u8, rows: []const usize, k: usize) !u64 {
-        var n: usize = 0;
-        for (rows) |r| n += r;
-        const b = try l.w.alloc(l.d, n * k * 2);
-        var at: usize = 0;
-        for (names, rows) |name, r| {
-            const t = try l.ck.expect(name, .bf16, if (k == 1) &.{r} else &.{ r, k });
-            try b.upload(at, t.bytes);
-            at += t.bytes.len;
+    fn tensors(l: *const Loader, names: []const []const u8, rows: []const usize, k: usize, out: []Tensor) !void {
+        for (names, rows, out) |name, r, *t| {
+            t.* = try l.ck.expect(name, .bf16, if (k == 1) &.{r} else &.{ r, k });
         }
-        return b.ptr;
     }
 
-    /// bf16 projections [rows[i], k] stacked into one [sum rows, k] lane weight, packed on the device.
-    fn lane(l: *Loader, names: []const []const u8, rows: []const usize, k: usize) !Weight {
-        var n: usize = 0;
-        var at: usize = 0;
-        for (names, rows) |name, r| {
-            const t = try l.ck.expect(name, .bf16, &.{ r, k });
-            try l.stage.upload(at, t.bytes);
-            at += t.bytes.len;
-            n += r;
-        }
-        const b = try l.w.alloc(l.d, cuda.modelopt.padded(n) * k * 2);
-        try l.pack.bf16Lane(l.s, l.stage.ptr, b.ptr, n, k);
-        try l.s.synchronize(); // the next projection's upload reuses the stage
-        return cuda.modelopt.bf16Weight(b.ptr, n, k);
+    fn shared(l: *const Loader) bf16.Loader {
+        return .{ .a = l.w.gpa, .buffers = &l.w.buffers, .s = l.s, .pack = l.pack, .stage = l.stage };
     }
 
-    /// A failed load's work proved complete (the packing stream, then the uploads' null stream) before buffers go.
+    fn joined(l: *const Loader, names: []const []const u8, rows: []const usize, k: usize) !u64 {
+        var ts: [3]Tensor = undefined;
+        const part = ts[0..names.len];
+        try l.tensors(names, rows, k, part);
+        return l.shared().raw(part);
+    }
+
+    fn lane(l: *const Loader, names: []const []const u8, rows: []const usize, k: usize) !Weight {
+        var ts: [3]Tensor = undefined;
+        const part = ts[0..names.len];
+        try l.tensors(names, rows, k, part);
+        return l.shared().lane(part, k);
+    }
+
     fn settle(l: *const Loader) void {
-        cuda.completion.drain(l.d, l.s, "a dots.mocr weight load did not drain before its buffers were freed");
-        cuda.completion.drain(l.d, .{ .d = l.d, .handle = null }, "dots.mocr weight uploads did not drain before their buffers were freed");
+        l.shared().settle();
     }
 };
 
@@ -124,7 +109,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.S
     const m: usize = c.intermediate;
     var stage = try DeviceBuffer.alloc(d, @as(usize, c.vocab) * h * 2);
     defer stage.free();
-    var l: Loader = .{ .w = &w, .ck = &ck, .d = d, .s = s, .pack = &pack, .stage = stage };
+    var l: Loader = .{ .w = &w, .ck = &ck, .s = s, .pack = &pack, .stage = stage };
     errdefer l.settle(); // runs first on failure: the stage, the weights and the packer go after it
     w.embed = try l.raw("model.embed_tokens.weight", &.{ c.vocab, h });
     w.norm = try l.raw("model.norm.weight", &.{h});
@@ -218,7 +203,7 @@ test "a failed pack wait proves completion by the context before the stage or an
     pack.bf16_lane = .{ .d = &d, .handle = @ptrFromInt(1) };
     var w: Weights = .{ .gpa = a, .config = undefined };
     var stage = try DeviceBuffer.alloc(&d, 256);
-    const l: Loader = .{ .w = &w, .ck = &ck, .d = &d, .s = .{ .d = &d, .handle = Fake.queue }, .pack = &pack, .stage = stage };
+    const l: Loader = .{ .w = &w, .ck = &ck, .s = .{ .d = &d, .handle = Fake.queue }, .pack = &pack, .stage = stage };
     var run = l;
     try std.testing.expectError(error.NotReady, run.lane(&.{"x.weight"}, &.{2}, 64));
     try std.testing.expect(Fake.pending and Fake.live == 2);

@@ -50,6 +50,7 @@ pub fn setFlatGlue(on: bool) void {
     @import("core").tree_round_gpu.chunked_picks = on;
 }
 pub const Runner = struct {
+    path_b: ?*@import("path_b.zig").State = null,
     allocator: std.mem.Allocator,
     residency: ?mtl.ResidencySet.Follow = null,
     model: *Model,
@@ -86,7 +87,7 @@ pub const Runner = struct {
     /// Verify passes take the model's Metal 4 context when it has one; an A/B tool turns it off for one runner.
     metal4: bool = true,
     span: ?forward.StageSpan = null, // a pipeline stage's layers and boundary hop (RFC #2005); null: the whole model
-    gpu_seconds: f64 = 0, // with a trace attached: every pass's GPU-busy seconds, its spans' and share's buffers too
+    gpu_seconds: f64 = 0, // every pass's GPU-busy seconds; a trace adds its spans' buffers to the count
     trace: ?*@import("core").gpu_profile.Trace = null, // TF_Q27_PROFILE's: each pass run while it is enabled is a round
     current_round: ?*const Round = null,
     current_gdn: ?*const GdnPlan = null,
@@ -106,6 +107,14 @@ pub const Runner = struct {
     /// The pair's head-seam picks (one u32 a row), required with `reduce`: unexchanged halves make the ranks diverge.
     picks: ?Ref = null,
     myelin: ?MyelinRound = null,
+
+    pub fn enablePath(r: *Runner, memo: bool, audit: bool) !void {
+        try @import("path_b.zig").State.enable(r, memo, audit);
+    }
+
+    pub fn auditSlot(r: *Runner, slot: u32) !void {
+        if (r.path_b) |p| if (p.audit != null) try @import("path_b_audit.zig").state(r, slot);
+    }
 
     pub fn init(a: std.mem.Allocator, m: *Model, slots: u32, capacity: u32) !Runner {
         return initReady(a, m, slots, capacity, slots);
@@ -253,6 +262,7 @@ pub const Runner = struct {
     pub fn deinit(r: *Runner) void {
         for (0..r.slots) |slot| r.settleSlot(@intCast(slot));
         r.setResident(null);
+        if (r.path_b) |p| p.destroy(r.allocator);
         r.taps.deinit();
         r.gdn.deinit();
         r.attention.deinit();
@@ -504,11 +514,16 @@ pub const Runner = struct {
     pub fn gdnForward(ptr: *anyopaque, e: mtl.ComputeEncoder, block: usize, weights: wts.Gdn, frame: *Frame, rows: u32) !void {
         const r: *Runner = @ptrCast(@alignCast(ptr));
         var hook = GdnHook{ .pool = &r.gdn, .quant = &r.model.kernels, .glue = r.model.glue, .plan = r.current_gdn orelse return error.RoundNotReady, .linear_index = r.linear_index, .accepted_chain = r.accepted_chain, .skip_upload = r.async_staged, .out_sums = if (forward.outSums(r.model, r.reduce)) forward.sums(frame, .sums, rows) else null };
+        if (r.path_b) |p| {
+            try p.capture(r.model.glue, e, block, frame.get(.input));
+            if (block == 0 and rows == 1) hook.entry = p.entry;
+        }
         try GdnHook.forward(&hook, e, block, weights, frame, rows);
     }
 
     pub fn attentionForward(ptr: *anyopaque, e: mtl.ComputeEncoder, block: usize, weights: wts.Attention, f: *Frame, rows: u32) !void {
         const r: *Runner = @ptrCast(@alignCast(ptr));
+        if (r.path_b) |p| try p.capture(r.model.glue, e, block, f.get(.input));
         return @import("decode_attention.zig").forward(r, e, block, weights, f, rows);
     }
 

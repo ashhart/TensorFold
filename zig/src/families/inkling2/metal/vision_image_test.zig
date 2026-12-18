@@ -238,3 +238,25 @@ test "a picture's rows are logged as the lowercase SHA-256 of their BF16 bytes" 
     try t.expectEqualStrings("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", &images.digestHex("abc"));
     try t.expectEqualStrings("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", &images.digestHex(""));
 }
+
+test "inkling2 metal vision_image.prepare honors lower, default and raised picture limits" {
+    const pl = @import("sys").picture_limits;
+    const pic = @import("core").picture;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const small = try pic.test_png.solid(a, 512, 512);
+    {
+        const tight = pl.enter(.{ .side = 256, .pixels = pic.max_pixels, .side_set = true });
+        defer tight.deinit();
+        try t.expectError(error.Oversized, image.prepare(t.io, a, small, 64));
+    }
+    const ok_small = try image.prepare(t.io, a, small, 64);
+    try t.expect(ok_small.tokens > 0 and ok_small.tokens <= 64);
+    const big = try pic.test_png.solid(a, 4576, 3900);
+    try t.expectError(error.Oversized, image.prepare(t.io, a, big, 64));
+    const raised = pl.enter(.{ .side = 8192, .pixels = 20_000_000, .pixels_set = true });
+    defer raised.deinit();
+    const ok_big = try image.prepare(t.io, a, big, 64);
+    try t.expect(ok_big.tokens > 0 and ok_big.tokens <= 64);
+}

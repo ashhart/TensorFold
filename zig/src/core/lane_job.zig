@@ -19,6 +19,7 @@ pub const Job = struct {
     recall: recalls.Slot = .{}, // its reads of Recall's record (lane_host_recall.zig)
     /// the family's proposer (LaneHost.proposers), in place of `proposer`
     custom: ?lanes.proposer.Proposer = null,
+    patterns: ?*lanes.proposer.Pair = null,
     delivered: usize = 0,
     started: bool = false,
     prefill_sent: bool = false, // a lone driver's prefilled event went out
@@ -38,6 +39,7 @@ pub const Job = struct {
     cache_promise: @import("prompt_cache_reserve.zig").Room = .{}, // net room for this pass, until kept or ended
     scoped: ?*@import("handover_stores.zig").Slot = null, // #2349: its handover scope's store, held while it runs
     handover_refused: bool = false, // #2349: its handed-over state failed to restore; nothing of a fresh prefill goes out
+    fork_mark: bool = false,
     marks: []const u32 = &.{}, // where the pass keeps states (gpa-owned)
     frame: u32 = 0, // exact family frame, before its compact cache-word hash
     key: []u32 = &.{}, // the request's cache key with its image frame in the first word (gpa-owned); empty: its own
@@ -62,6 +64,30 @@ pub const Job = struct {
     remote_looked: bool = false, // queued, it was weighed for a remote fill once
     exported: bool = false, // a handoff request's state went to the exporter (or its failure did)
     cut: [1]u32 = .{0}, // a handoff request's one chunk start: its prompt's last token
+    adaptive_draft: ?@import("agent_loop/runtime_wiring.zig").AdaptiveDraftAdapter = null,
+    spf_wait_ticks: u64 = 0,
+
+    /// Enables the opt-in adaptive speculative draft-length controller on this job's stream.
+    pub fn enableAdaptiveDraft(job: *Job, cfg: @import("agent_loop/adaptive_draft.zig").Config, hint: @import("agent_loop/adaptive_draft.zig").ShapeHint) !void {
+        job.adaptive_draft = try @import("agent_loop/runtime_wiring.zig").AdaptiveDraftAdapter.init(cfg, hint);
+        job.stream.draft_budget = job.adaptive_draft.?.draftBudget();
+    }
+
+    pub fn adaptiveStats(job: *const Job) ?api.Stats.Adaptive {
+        const cfg = job.host.core.cfg;
+        const edit_cache = if (job.promptStore()) |cache| cache.rules.edit_cache orelse cfg.edit_cache else false;
+        const depth = cfg.k.adaptive_depth; // #8034: TF_ADAPTIVE_DEPTH alone reports too
+        if (!cfg.edit_cache and !cfg.suffix_vote and !edit_cache and !depth) return null;
+        const votes = cfg.suffix_vote and job.started and job.custom == null;
+        return .{
+            .edit_cache = edit_cache,
+            .suffix_vote = cfg.suffix_vote,
+            .adaptive_depth = depth,
+            .voted_tokens = if (votes) job.proposer.voted_tokens else 0,
+            .voted_accepted = if (votes) job.proposer.voted_accepted else 0,
+            .adjusted_estimates = if (depth and job.started) job.stream.adjustedEstimates() else 0,
+        };
+    }
 
     /// Record first admission once (a family planner's too, a yielding background pass's kept) and clear its wait.
     pub fn noteAdmission(job: *Job) void {
@@ -117,6 +143,9 @@ pub const Job = struct {
         const previous_remote = store.keep_remote;
         store.keep_remote = s.reuse.remote and !s.reuse_failed;
         defer store.keep_remote = previous_remote;
+        const previous_spliced = store.keep_spliced;
+        store.keep_spliced = s.reuse.spliced and !s.reuse_failed;
+        defer store.keep_spliced = previous_spliced;
         const cache = @import("lane_cache_queue.zig");
         if (cancelled) cache.interrupted(job.host, job, s, at) else cache.keep(job.host, job, s, at);
     }
@@ -127,6 +156,9 @@ pub const Job = struct {
         if (s.reuse.remote and !s.reuse_failed and !job.host.handoff.keep_remote) return; // TF_PREFILL_KEEP=0
         store.keep_remote = s.reuse.remote and !s.reuse_failed; // on another machine's prefix (a refused copy prefilled here)
         defer store.keep_remote = false;
+        const previous_spliced = store.keep_spliced;
+        store.keep_spliced = s.reuse.spliced and !s.reuse_failed;
+        defer store.keep_spliced = previous_spliced;
         _ = store.keepBornFrame(job.cacheKey(), job.request.bornLen(), at, s, job.request.chunks, job.host.spans(job.request), job.request.images, job.frame);
     }
 
@@ -143,7 +175,7 @@ pub const Job = struct {
         if (job.stream.reuse_failed or ok) store.resumedWithReason(e, job.cacheKey(), if (ok) null else job.stream.reuse_error orelse error.RestoreRejected) else store.release(e);
     }
 
-    /// Into the fill queue: its kept state goes back to the store until its first call, so none is pinned meanwhile.
+    /// Queue for filling: return its kept state to the store until its first call, leaving none pinned.
     pub fn lending(job: *Job) *Job {
         if (job.request.scope != 0) return job; // #2349: a scoped job keeps its borrow, so no lookup again finds a shorter state
         const e = job.entry orelse return job;
@@ -155,7 +187,7 @@ pub const Job = struct {
         return job;
     }
 
-    /// Its first call: the kept state borrowed again; evicted while it waited, the pass fills from the start (exact).
+    /// First call: borrow the kept state again; if evicted while waiting, fill from the start (exact).
     pub fn reborrow(job: *Job) void {
         const serial = job.lent orelse return;
         job.lent = null;

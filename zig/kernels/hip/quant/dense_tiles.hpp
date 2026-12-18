@@ -11,10 +11,10 @@
 namespace tf {
 namespace rocm {
 
-// y = x . W^T for BF16 x and BF16 W at any row count; a build without the BF16 dot2 keeps the symbol and traps.
+// y = x . W^T for BF16 x and BF16 W at any row count; a target without a BF16 pair implementation keeps the symbol and traps.
 template <typename T, int RT>
 __global__ void __launch_bounds__(256) dense_gemm_block(Affine a) {
-#if TF_DEVICE_BF16_DOT2
+#if TF_DEVICE_BF16_DOT2 || defined(__gfx942__)
     gemm_tile<Bf16Decoder, IdentityAct<T>, T, GemmOut<T>, RT>(a);
 #else
     (void)a;
@@ -44,7 +44,7 @@ __device__ __forceinline__ void dense_lds_fence() {
 // Lanes 0..7 each evaluate one full 128-element group in exact dot2 order, then lane 0 folds groups 0..7 in order.
 template <typename T, int R, bool Fold64 = false>
 __device__ __forceinline__ void dense_decode_wave_impl(Affine a) {
-#if TF_DEVICE_BF16_DOT2
+#if TF_DEVICE_BF16_DOT2 || defined(__gfx942__)
     static_assert(R == 1 || R == 4, "dense_decode_wave specializes 1 or 4 rows");
     if (a.route.items != nullptr) return;
     if (a.group != 128 || a.k <= 0 || a.k % 128 != 0) __builtin_trap();

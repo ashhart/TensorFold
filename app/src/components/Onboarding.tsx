@@ -8,26 +8,8 @@ import { api } from '../lib/ipc'
 import { Icon, type IconName } from '../lib/icons'
 import { BrandIcon, providerBrand } from '../lib/brand'
 import { Button, Input } from './ui'
-import {
-  CLOUD_PROVIDER_PRESETS,
-  LOCAL_RUNTIME_PRESETS,
-  newProviderId,
-  providerPresetNeedsApiKey,
-  type CloudProviderPreset,
-  type LocalRuntimePreset,
-} from './settings/shared'
-import {
-  onboardingPreviouslyCompleted,
-  readOnboardingDraft,
-  saveOnboardingDraft,
-  ONBOARDING_STEPS,
-  nextOnboardingStep,
-  onboardingStepIndex,
-  previousOnboardingStep,
-  onboardingProviderVisible,
-  type OnboardingStepId,
-  type OnboardingDesktopMode,
-} from './onboarding-model'
+import { CLOUD_PROVIDER_PRESETS, LOCAL_RUNTIME_PRESETS, newProviderId, providerPresetNeedsApiKey, type CloudProviderPreset, type LocalRuntimePreset } from './settings/shared'
+import { onboardingPreviouslyCompleted, readOnboardingDraft, saveOnboardingDraft, ONBOARDING_STEPS, nextOnboardingStep, onboardingStepIndex, previousOnboardingStep, onboardingProviderVisible, type OnboardingStepId, type OnboardingDesktopMode } from './onboarding-model'
 export { ONBOARDED_KEY, ONBOARDING_STEPS, nextOnboardingStep, onboardingStepIndex, previousOnboardingStep, shouldShowOnboarding } from './onboarding-model'
 import type { Provider, ProviderDiscoveryKind, Readiness } from '../lib/types'
 import { EngineChoice } from './models/EngineChoice'
@@ -37,6 +19,9 @@ import { fullLayoutPreferenceReadable, savedFullWorkspaceLayout } from '../lib/f
 import { finishOnboardingLanding } from '../lib/onboarding-landing'
 import { FirstAnswerStep } from './onboarding/first-answer/FirstAnswerStep'
 import { Field } from './onboarding/Field'
+import { QuickStartCard } from './onboarding/QuickStartCard'
+import { AgentConnectCard } from './onboarding/AgentConnectCard'
+import { engineBaseUrl } from '../lib/engine-workspace'
 import { MinimalSetupGuide } from './onboarding/first-answer/MinimalSetupGuide'
 import { firstAnswerNextAction, readFirstAnswerStarter, saveFirstAnswerStarter, type FirstAnswerStarterId, type FirstAnswerReadiness } from './onboarding/first-answer/model'
 import { openFirstAnswerDraft } from './onboarding/first-answer/transition'
@@ -108,6 +93,13 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   const currentStep = ONBOARDING_STEPS[onboardingStepIndex(tourStep)]
   const currentStepIndex = onboardingStepIndex(tourStep)
   const selectedModel = desktopMode === 'minimal' && activeProvider?.id !== ENGINE_PROVIDER_ID ? engine?.status.model ?? null : activeModel
+  const engineEndpoint = engineBaseUrl(engine?.status)
+  const runningEngineModel = engineEndpoint ? engine?.status.model ?? null : null
+  const chosenLocalModel = activeProvider?.id === ENGINE_PROVIDER_ID || desktopMode === 'minimal' ? selectedModel : null
+  const agentEndpointReady = Boolean(engineEndpoint && runningEngineModel && (!chosenLocalModel || chosenLocalModel === runningEngineModel))
+  const agentBaseUrl = agentEndpointReady ? engineEndpoint : null
+  const agentModel = agentEndpointReady ? runningEngineModel : chosenLocalModel
+  const copyAgentText = async (value: string): Promise<boolean> => { try { return typeof api.writeClipboard === 'function' ? Boolean((await api.writeClipboard(value))?.ok) : false } catch { return false } }
   const selectedModelLabel = selectedModel && (desktopMode === 'minimal' || activeProvider?.id === ENGINE_PROVIDER_ID)
     ? engine?.installed.find((model) => model.repo === selectedModel)?.title || selectedModel
     : selectedModel
@@ -174,6 +166,18 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
     } catch (e: any) { setError(e?.message ?? t("setup.selectFailed")) }
     finally { setBusy(false) }
   }
+  // One-click Quick Start saves the model and completes setup into an idle chat draft without sending.
+  const startQuickStartModel = async (repo: string) => {
+    if (!settings || busy || finishing) return
+    setBusy(true)
+    setError('')
+    try {
+      await saveSettings({ ...settings, activeProviderId: ENGINE_PROVIDER_ID, activeProviderAccountId: null, activeModel: repo }, { silent: true })
+      setConnectedProviderName('TensorFold (built in)')
+      await complete()
+    } catch (e: any) { setError(e?.message ?? t("setup.selectFailed")) }
+    finally { setBusy(false) }
+  }
   const goToStep = (step: OnboardingStepId) => {
     if (busy || finishing) return
     setTourStep(step)
@@ -203,19 +207,20 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   const pickLocal = (p: LocalRuntimePreset) => {
     setPreset(p)
     setMode('local')
+    setApiKey('')
     setFoundModels(null)
     setError('')
     setProviderStep('configure')
-    if (p.source && DISCOVERY_SOURCES.includes(p.source as ProviderDiscoveryKind)) void detect(p.source as ProviderDiscoveryKind)
+    if (p.source && DISCOVERY_SOURCES.includes(p.source as ProviderDiscoveryKind)) void detect(p.source as ProviderDiscoveryKind, '')
   }
 
-  const detect = async (kind: ProviderDiscoveryKind) => {
+  const detect = async (kind: ProviderDiscoveryKind, key = apiKey) => {
     setBusy(true)
     setError('')
     setFoundModels(null)
     try {
       // Pass the typed address so a provider on another machine is probed, not just localhost.
-      const result = await api.discoverLocalProvider(kind, localPath.trim() || undefined, apiKey.trim() || undefined)
+      const result = await api.discoverLocalProvider(kind, localPath.trim() || undefined, key.trim() || undefined)
       if (result.found && result.models.length) setFoundModels(result.models)
       else setError(result.message || t("setup.noServer"))
     } catch (e: any) {
@@ -340,11 +345,15 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
           {tourStep === 'connect' && <>
             {engine?.status.hardware && <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-surface px-3 py-2 text-[12px] text-ink-2"><Icon name="monitor" size={14} /><span>{engine.status.hardware.chip || t("setup.thisMac")}</span><span>{t("setup.memory", { size: formatBytes(engine.status.totalMemoryBytes) })}</span><span>{t("setup.modelChecks")}</span></div>}
             {desktopMode === 'full' && <p role="status" data-testid="onboarding-model-status" className="mb-3 break-words text-[12px] text-ink-2">{statusText}</p>}
+            {providerStep === 'choice' && <QuickStartCard engine={engine} busy={busy || finishing} minimal={desktopMode === 'minimal'} modelReady={Boolean(connectedLabel)} onDownload={async (repo, revision) => { await api.enginePull(repo, revision) }} onCancelDownload={async (repo) => { await api.engineCancelPull(repo) }} onStartModel={startQuickStartModel} onBrowseModels={openModels} />}
             <fieldset disabled={busy} className="min-w-0"><ConnectStep providerStep={providerStep} setProviderStep={setProviderStep} mode={mode} preset={preset} apiKey={apiKey} localPath={localPath} busy={busy} error={error} foundModels={foundModels} cliAuth={cliAuth} connectedLabel={connectedLabel} desktopMode={desktopMode} onPickCloud={pickCloud} onPickLocal={pickLocal} onDetect={detect} onConnect={() => void connect()} onApiKeyChange={setApiKey} onLocalPathChange={setLocalPath} onOpenModels={() => openSettings('models')} onOpenEngineModels={openModels} onUseEngineModel={(repo) => void chooseEngineModel(repo)} onContinue={goNext} onInlineContinueFocus={(focused) => { inlineContinueFocused.current = focused }} /></fieldset>
             <div className="mt-4 rounded-xl border border-line px-4 py-3 text-[13px] leading-relaxed text-ink-2"><span className="font-medium text-ink">{t("setup.downloaded")}</span>{' '}{t("setup.scanFolders")}{' '}<button type="button" disabled={busy} className="text-accent underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40" onClick={() => openSettings('library')}>{t("setup.modelFolders")}</button>. {t("setup.originalFiles")}</div>
           </>}
 
-          {tourStep === 'guide' && (desktopMode === 'minimal' ? <MinimalSetupGuide model={selectedModelLabel} /> : <FirstAnswerStep starter={starter} onStarter={(id) => { setStarter(id); saveFirstAnswerStarter(id) }} model={selectedModelLabel} readiness={firstAnswerReadiness} disabled={finishing} />)}
+          {tourStep === 'guide' && <div className="space-y-4">
+            {desktopMode === 'minimal' ? <MinimalSetupGuide model={selectedModelLabel} /> : <FirstAnswerStep starter={starter} onStarter={(id) => { setStarter(id); saveFirstAnswerStarter(id) }} model={selectedModelLabel} readiness={firstAnswerReadiness} disabled={finishing} />}
+            <AgentConnectCard baseUrl={agentBaseUrl} model={agentModel} serverReady={agentEndpointReady} busy={busy || finishing} onCopyCommand={copyAgentText} />
+          </div>}
           {error && !(tourStep === 'connect' && providerStep === 'configure') && <div role="alert" className="mt-4 rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 text-[13px] text-danger"><span>{t("setup.error")} </span>{!known(error) && <span>{t("common.diagnostic")}: </span>}{authored(error)}</div>}
 
           <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
@@ -568,23 +577,7 @@ function ChoiceCard({ icon, title, desc, onClick, testId }: { icon: ReactNode; t
   )
 }
 
-function PresetRow({
-  icon,
-  brand,
-  title,
-  desc,
-  badge,
-  onClick,
-  testId,
-}: {
-  icon?: IconName
-  brand?: Parameters<typeof BrandIcon>[0]['brand']
-  title: string
-  desc: string
-  badge?: string
-  onClick: () => void
-  testId?: string
-}) {
+function PresetRow({ icon, brand, title, desc, badge, onClick, testId }: { icon?: IconName; brand?: Parameters<typeof BrandIcon>[0]['brand']; title: string; desc: string; badge?: string; onClick: () => void; testId?: string }) {
   return (
     <button type="button" data-testid={testId} onClick={onClick} className="group flex w-full items-center gap-3 rounded-xl border border-line bg-card px-3.5 py-3 text-left shadow-card transition-colors hover:border-line-strong">
       {brand ? <BrandIcon brand={brand} size={32} /> : <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-surface text-ink-3"><Icon name={icon!} size={16} /></span>}

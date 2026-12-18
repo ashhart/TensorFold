@@ -74,10 +74,30 @@ pub const Methods = struct {
         enc.dispatchGroups(.{ .width = (self.c.hidden_size + 31) / 32, .height = rows, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
     }
 
-    pub fn tapRowBf16(self: *const Model, tap_idx: usize, row: usize) []const u16 {
-        const tb = self.taps_buf orelse unreachable;
-        const off = tap_idx * self.taps_layer_stride + row * self.c.hidden_size * 2;
-        const ptr: [*]const u16 = @ptrCast(@alignCast(tb.ptr + off));
-        return ptr[0..self.c.hidden_size];
+    pub fn tapRowBf16(self: *const Model, tap_idx: usize, row: usize) ?[]const u16 {
+        const tb = self.taps_buf orelse return null;
+        return sliceTapRowBf16(tb.ptr[0..tb.len], self.taps_layer_stride, self.c.hidden_size, tap_idx, row);
     }
 };
+
+/// Bounds-checked BF16 tap-row view; returns null when taps are disabled, misaligned, or out of range.
+pub fn sliceTapRowBf16(
+    taps_bytes: ?[]const u8,
+    layer_stride: usize,
+    hidden_size: usize,
+    tap_idx: usize,
+    row: usize,
+) ?[]const u16 {
+    const bytes = taps_bytes orelse return null;
+    if (hidden_size == 0) return null;
+    const row_bytes = std.math.mul(usize, hidden_size, 2) catch return null;
+    const row_off = std.math.mul(usize, row, row_bytes) catch return null;
+    if (row_off > layer_stride or row_bytes > layer_stride - row_off) return null;
+    const layer_off = std.math.mul(usize, tap_idx, layer_stride) catch return null;
+    const off = std.math.add(usize, layer_off, row_off) catch return null;
+    if (off > bytes.len or row_bytes > bytes.len - off) return null;
+    const raw_ptr = bytes.ptr + off;
+    if ((@intFromPtr(raw_ptr) & 1) != 0) return null;
+    const ptr: [*]const u16 = @ptrCast(@alignCast(raw_ptr));
+    return ptr[0..hidden_size];
+}

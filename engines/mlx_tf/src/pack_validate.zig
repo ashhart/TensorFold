@@ -11,12 +11,23 @@ pub const Src = struct {
 
 /// Refuse missing weights, short payloads and row totals that cannot cover the requested pack.
 pub fn validate(srcs: []const Src, rows_needed: usize, groups: usize, k: usize) !void {
+    if (rows_needed > 0 and k == 0) return error.InvalidCheckpoint;
     var rows_seen: usize = 0;
     for (srcs) |src| {
         rows_seen = std.math.add(usize, rows_seen, src.n) catch return error.InvalidCheckpoint;
         const w = src.w orelse return error.InvalidCheckpoint;
+        if ((src.s == null) != (src.b == null)) return error.InvalidCheckpoint;
         if (src.s != null and src.b != null) {
-            const need_w = std.math.mul(usize, src.n, k / 2) catch return error.InvalidCheckpoint;
+            if (k % 2 != 0) return error.InvalidCheckpoint;
+            if (src.n > 0 and groups == 0) return error.InvalidCheckpoint;
+            const row_bytes = k / 2;
+            const need_rows = std.math.mul(usize, src.n, row_bytes) catch return error.InvalidCheckpoint;
+            const need_span = if (src.n > 0 and groups > 0) blk: {
+                const tail_off = std.math.mul(usize, src.n - 1, row_bytes) catch return error.InvalidCheckpoint;
+                const grp_bytes = std.math.mul(usize, groups, 32) catch return error.InvalidCheckpoint;
+                break :blk std.math.add(usize, tail_off, grp_bytes) catch return error.InvalidCheckpoint;
+            } else 0;
+            const need_w = @max(need_rows, need_span);
             if (w.bytes.len < need_w) return error.InvalidCheckpoint;
             const need_sb = std.math.mul(usize, src.n, groups) catch return error.InvalidCheckpoint;
             try halfCapacity(src.s.?, need_sb);
@@ -114,4 +125,28 @@ test "published Qwen3.5 2B affine geometry accepts honest capacities" {
         defer a.free(raw);
         try validate(&.{.{ .w = tensor(raw), .s = null, .b = null, .n = n }}, n, k / 64, k);
     }
+}
+
+test "validate refuses unpaired scales/bias, odd quantized k, short group span, and zero k/groups" {
+    const a = std.testing.allocator;
+    const w_big = try a.alloc(u8, 64 * 64 * 2);
+    defer a.free(w_big);
+    const sb = try a.alloc(u8, 64 * 2 * 2);
+    defer a.free(sb);
+
+    // Unpaired scales or biases must never silently fall through to the raw BF16 branch.
+    try std.testing.expectError(error.InvalidCheckpoint, validate(&.{.{ .w = tensor(w_big), .s = tensor(sb), .b = null, .n = 64 }}, 64, 2, 64));
+    try std.testing.expectError(error.InvalidCheckpoint, validate(&.{.{ .w = tensor(w_big), .s = null, .b = tensor(sb), .n = 64 }}, 64, 2, 64));
+
+    // Odd k in quantized 4-bit mode must refuse instead of truncating k / 2 to zero.
+    try std.testing.expectError(error.InvalidCheckpoint, validate(&.{.{ .w = tensor(&.{}), .s = tensor(sb), .b = tensor(sb), .n = 1 }}, 1, 1, 1));
+
+    // Quantized worker reads (n - 1) * (k / 2) + groups * 32 bytes; 32 bytes cannot cover 2 groups.
+    const w_32 = try a.alloc(u8, 32);
+    defer a.free(w_32);
+    try std.testing.expectError(error.InvalidCheckpoint, validate(&.{.{ .w = tensor(w_32), .s = tensor(sb), .b = tensor(sb), .n = 1 }}, 1, 2, 64));
+
+    // Non-empty rows require non-zero k, and quantized sources require non-zero groups.
+    try std.testing.expectError(error.InvalidCheckpoint, validate(&.{.{ .w = tensor(&.{}), .s = null, .b = null, .n = 1 }}, 1, 0, 0));
+    try std.testing.expectError(error.InvalidCheckpoint, validate(&.{.{ .w = tensor(w_big), .s = tensor(&.{}), .b = tensor(&.{}), .n = 1 }}, 1, 0, 64));
 }

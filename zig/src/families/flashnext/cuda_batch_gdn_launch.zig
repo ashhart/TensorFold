@@ -5,6 +5,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         //! The batched pass's DeltaNet launches over a block of rows: fn_gdn_front, then fn_gdn_rows or its forms.
         const cuda = @import("cuda");
         const gdn = @import("cuda_gdn.zig").NS(S);
+        const gdn_fused = @import("cuda_gdn_fused.zig").NS(S);
         const parts = @import("cuda_batch_state.zig").NS(S);
         const Gdn = @import("cuda_batch_kernels.zig").NS(S).Gdn;
         const Heads = @import("cuda_heads.zig").NS(S).Heads;
@@ -48,6 +49,28 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             a.add(cint(rows));
             a.add(ys);
             try cuda.launch.launch(if (form == .chain_to) g.chain_to else g.chain, .{ .pdl = self.k.pdl, .grid = .{ .x = h.nv, .y = gdn.dv / 16 }, .block = .{ .x = 128 } }, self.stream, &a);
+        }
+
+        /// Parallel-V bit-exact GDN prefill chain (`fn_gdn_chain_v8`, grid 32x8x1 = 256 blocks).
+        pub fn vsplit(self: anytype, gq: u64, gk: u64, gv: u64, ggb: u64, state: u64, state_out: u64, rows: usize, ys: u64, cuts: [parts.max_marks]gdn_fused.Cut) !void {
+            const vs_mod = @import("cuda_gdn_vsplit.zig");
+            const vs = &self.k.gdn_vsplit.?;
+            const dst_state: u64 = if (state_out != 0) state_out else state;
+            const gr = vs_mod.grid();
+            var a: cuda.Args = .{};
+            a.add(gq);
+            a.add(gk);
+            a.add(gv);
+            a.add(ggb);
+            a.add(state);
+            a.add(dst_state);
+            a.add(cint(rows));
+            a.add(ys);
+            a.add(@as(c_int, @intCast(cuts[0].row)));
+            a.add(cuts[0].state);
+            a.add(@as(c_int, @intCast(cuts[1].row)));
+            a.add(cuts[1].state);
+            try cuda.launch.launch(vs.chain_v8, .{ .pdl = self.k.pdl, .grid = .{ .x = gr[0], .y = gr[1], .z = gr[2] }, .block = .{ .x = vs_mod.threads }, .shared = vs_mod.smem_bytes }, self.stream, &a);
         }
     };
 }

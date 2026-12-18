@@ -113,6 +113,7 @@ def build(cat, eng, gate, s, save_settings):
         except Exception as exc:
             for k, v in previous.items():                   # a start that did not happen changes nothing
                 setattr(s, k, v)
+            save_settings()                                 # a living copy's key saved the start's values
             if isinstance(exc, RuntimeError):
                 raise HTTPException(409, str(exc)) from exc
             raise HTTPException(500, f"could not launch the engine: {exc}") from exc

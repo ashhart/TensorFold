@@ -5,7 +5,6 @@ const dr = @import("lanes").drafter;
 const lanes = @import("lanes");
 const draft = @import("cuda_draft.zig");
 const engine = @import("cuda_engine.zig");
-const tree = @import("cuda_draft_tree.zig");
 const layers = @import("cuda_layers.zig");
 const sig = @import("cuda_signatures.zig");
 pub const ql_span = @import("cuda_draft_ql_span.zig");
@@ -30,12 +29,13 @@ pub fn stagedLen(rank: usize) usize {
 pub fn segments(st: []u8) []Segment {
     return @alignCast(std.mem.bytesAsSlice(Segment, st[segments_at..words_at]));
 }
-pub fn stage(c: draft.Config, items: []const dr.Hold, contexts: []const *draft.Ctx, st: []u8) !void {
+/// `nodes`: the drafter's grown-tree budget, read once at init (tree.nodes()), not again each round.
+pub fn stage(c: draft.Config, nodes: usize, items: []const dr.Hold, contexts: []const *draft.Ctx, st: []u8) !void {
     if (items.len == 0 or items.len > max_streams or contexts.len != items.len or (c.block != 8 and c.block != 16) or st.len < try stagedBytes(c.rank) or @intFromPtr(st.ptr) % 8 != 0) return error.BadDraftFrame;
     for (items, contexts, 0..) |it, ctx, index| {
         if (it.position == 0 or it.position > std.math.maxInt(i64) - c.block or ctx.end != it.position - 1 or ctx.begin > ctx.end) return error.DraftContextBehind;
-        // a chain drafts a row a depth; a grown tree's depth is its node budget (tree.nodes(), up to the window)
-        const most = if (c.block == 16 and it.lanes == null) @max(c.block - 1, try tree.nodes()) else c.block - 1;
+        // a chain drafts a row a depth; a grown tree's depth is its node budget (up to the window)
+        const most = if (c.block == 16 and it.lanes == null) @max(c.block - 1, nodes) else c.block - 1;
         if (it.pending >= c.vocab or it.depth > most) return error.BadDraftFrame;
         for (contexts[0..index]) |prior| if (ctx == prior or ctx.ring.ptr == prior.ring.ptr) return error.OverlappingDraftContexts;
         if (it.lanes) |shape| {
@@ -157,7 +157,7 @@ pub fn forward(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx)
     const e = d.e;
     const B = items.len * c.block;
     const st = d.staged.bytes;
-    try stage(c, items, contexts, st);
+    try stage(c, d.tree_nodes, items, contexts, st);
     for (contexts) |ctx| {
         ctx.held_n = 0;
         ctx.grown = 0;
@@ -176,7 +176,7 @@ pub fn forward(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx)
         for (0..per_stream) |r| {
             const row = i * per_stream + r;
             const w = std.mem.bytesAsSlice(u32, st[words_at + row * lp_words * 4 ..][0 .. lp_words * 4]);
-            for (w[2..][0..c.topk]) |*id| id.* = columnId(id.*);
+            for (w[2..][0..c.topk]) |*id| id.* = try checkedColumnId(id.*);
         }
     };
     try publishRows(d, items, contexts, per_stream);
@@ -268,7 +268,7 @@ pub fn mixedHeadEligible(h: layers.Proj, contexts: []const *draft.Ctx) bool {
     const supported = switch (h) {
         .a4 => |q| q.n == spans[1][1] and q.k % 64 == 0,
         .x3 => |q| q.n == spans[1][1] and q.k % 128 == 0,
-        .an, .ql, .x8, .tfq3, .tfq5, .bf => false,
+        .an, .ql, .x8, .tfq3, .tfq5, .fq, .bf => false,
     };
     if (!supported) return false;
     var wide = false;
@@ -473,6 +473,12 @@ pub fn columnId(column: u32) u32 {
     return if (column >= spans[0][1]) column + @as(u32, @intCast(spans[1][0] - spans[0][1])) else column;
 }
 
+/// A top-k column's token id, refusing out-of-range or non-finite sentinel columns before mapping.
+pub fn checkedColumnId(column: u32) !u32 {
+    if (column >= span_width) return error.ProposalNonfinite;
+    return columnId(column);
+}
+
 /// The column split and id shift a kernel maps spanned columns with (0: the whole head, ids are columns).
 pub fn split(spanned: bool) [2]c_int {
     return if (spanned) .{ @intCast(spans[0][1]), @intCast(spans[1][0] - spans[0][1]) } else .{ 0, 0 };
@@ -537,7 +543,7 @@ fn head(d: anytype, x: u64, logits: u64, rows: usize) !?u64 {
             const tail_w = q.sliceRows(tfq5_tail_at, @intCast(spans[1][1] - tfq5_tail_at)) catch return full(d, x, logits, rows);
             break :blk .{ .{ .tfq5 = first_w }, .{ .tfq5 = tail_w }, tfq5_tail_at };
         },
-        .x8, .an, .bf => return full(d, x, logits, rows),
+        .x8, .an, .fq, .bf => return full(d, x, logits, rows),
     };
     const tail_n = spans[1][1] - tail_at;
     const a = logits; // rows x 98,304, then rows x the tail's columns, then the packed rows x 98,592

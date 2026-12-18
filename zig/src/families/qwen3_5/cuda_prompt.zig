@@ -151,8 +151,25 @@ pub fn delta(e: *E.Engine, layer: usize, rows: usize) !void {
     const g = e.g;
     const sg = std.mem.bytesToValue(Seg, e.staged.bytes[E.Engine.segs_at..][0..@sizeOf(Seg)]);
     const state = sg.rec + layer * g.v_heads * geometry.dk * geometry.dk * 4;
+    const capture = e.checkpoint orelse return chain(e, 0, rows, state, state);
+    if (capture.layers != layer or capture.prefix >= rows or layer >= g.deltas()) return error.InvalidCheckpoint;
+    const buf = capture.state.ptr;
+    const middle = buf + layer * g.recBytes();
+    try chain(e, 0, capture.prefix, state, middle);
+    try chain(e, capture.prefix, rows - capture.prefix, middle, state);
+    const tail = buf + g.deltas() * g.recBytes() + layer * g.convBytes();
+    const src = e.qkv + capture.prefix * g.convWidth() * 2 - g.convBytes();
+    try e.d.check(e.d.api.cuMemcpyDtoDAsync_v2(tail, src, g.convBytes(), e.stream.handle), "cuMemcpyDtoDAsync");
+    capture.layers += 1;
+}
+
+fn chain(e: *E.Engine, start: usize, rows: usize, state: u64, last: u64) !void {
+    const g = e.g;
+    const k = start * g.k_heads * geometry.dk * 2;
+    const heads = start * g.v_heads;
+    const v_off = heads * geometry.dk * 2;
     var a: cuda.Args = .{};
-    for ([_]u64{ e.q, e.k, e.v, e.g_, e.beta, state, state, e.y }) |v| a.add(v);
+    for ([_]u64{ e.q + k, e.k + k, e.v + v_off, e.g_ + heads * 4, e.beta + heads * 2, state, last, e.y + v_off }) |v| a.add(v);
     for ([_]usize{ rows, g.k_heads, g.v_heads }) |v| a.add(@as(c_int, @intCast(v)));
     const cfg: cuda.Config = .{ .grid = .{ .x = @intCast(g.v_heads), .y = @intCast(geometry.dk / chain_rows) }, .block = .{ .x = 2 * chain_rows } };
     try cuda.launch.launch(e.prompt_attn.chain, cfg, e.stream, &a);

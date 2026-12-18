@@ -103,7 +103,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, dir: []const u8, flags: []const [:0
         return err;
     };
     defer session.close();
-    var ctx: Context = .{ .session = session, .text = &text, .chat_end = decoder.piece_to_id.get(decoder.turnEndToken()) };
+    var ctx: Context = .{ .session = session, .text = &text, .chat_end = decoder.tokenId(decoder.turnEndToken()) };
     var listener = server.ServerEngine.initQwen4(a, .{
         .ctx = &ctx,
         .device = session.name(),

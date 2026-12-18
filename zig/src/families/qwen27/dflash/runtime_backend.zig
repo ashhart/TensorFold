@@ -82,6 +82,7 @@ pub const Backend = struct {
     }
     pub fn initBound(a: std.mem.Allocator, target: Target, checkpoint: *core.checkpoint_metal.Checkpoint, c: cfg.Config) !Backend {
         try c.check();
+        const cap = if (c.variant == .dflash2) try @import("sys").environment.read(u32, "TF_DFLASH2_PRUNED_VOCAB", 0) else 0;
         const primitives = try core.draft_ops.Ops.init(target.device);
         errdefer primitives.deinit();
         const attention = try core.shared_attention.Attention.init(a, target.device, .{ .query_heads = c.heads, .kv_heads = c.kv_heads, .head_dim = c.head_dim, .capacity = c.window + 16, .output = .bf16 });
@@ -90,7 +91,23 @@ pub const Backend = struct {
         errdefer if (attention_full) |x| x.deinit();
         const topk = try core.bf16_topk_gpu.Ops.init(target.device);
         errdefer topk.deinit();
-        var head = try @import("dflash").runtime_head.Head.init(a, target.device, target.weights.head);
+        // A pair rank's own head holds only its shard's rows; the drafter re-prepares the whole lm_head.
+        var whole: ?@import("../gpu_weights.zig").FullHead = null;
+        defer if (whole) |*h| {
+            for (h.owned.items) |*buf| buf.deinit();
+            h.owned.deinit(a);
+        };
+        if (target.shard) |*sh| if (sh.ranks > 1) {
+            // the whole head rides beside this rank's split rows: an out-of-memory must name the re-preparation
+            whole = @import("../gpu_weights.zig").fullHead(a, target.device, checkpoint, sh, target.head_width) catch |err| switch (err) {
+                error.OutOfMemory => {
+                    std.log.err("qwen27 dflash: the drafter's whole lm_head re-preparation does not fit on this pair rank: it needs the full vocabulary head beside the rank's own split head rows", .{});
+                    return err;
+                },
+                else => return err,
+            };
+        };
+        var head = try @import("dflash").runtime_head.Head.initWithCap(a, target.device, if (whole) |h| h.linear else target.weights.head, if (cap >= c.topk) cap else 0);
         errdefer head.deinit();
         // the trimmed head's shape is the drafter's own: compile its pipeline here, not in the first draft round
         try target.kernels.prepareDecode(head.linear);

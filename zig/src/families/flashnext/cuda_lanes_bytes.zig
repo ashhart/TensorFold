@@ -18,7 +18,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         pub fn placementWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, world: usize, rank: usize, drafts: bool) !u64 {
-            if ((world != 1 and world != 2) or rank >= world) return error.BadRank;
+            if (!@import("cuda_tp_plan.zig").NS(S).isSupportedWorld(world) or rank >= world) return error.BadRank;
             const mode = try config.mode(gpa, io, dir);
             if (mode == .tfq3) {
                 return @import("cuda_tfq3.zig").NS(S).deviceWeightBytesRank(gpa, io, dir, world, rank, drafts);
@@ -73,9 +73,20 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// The worlds Flash Next serves on CUDA; `native/cuda_refusal.place` refuses others by name before admission.
         pub const worlds = struct {
-            pub const ids = [_]u32{ 1, 2 };
-            pub const refusal = "Flash Next on CUDA runs on one GPU or at --tp 2 (two ranks): serve with --tp 1 or --tp 2";
+            pub const ids = [_]u32{ 1, 2, 4 };
+            pub const refusal = "Flash Next on CUDA runs on 1, 2 or 4 GPUs (--tp 1, --tp 2 or --tp 4): serve with --tp 1, --tp 2 or --tp 4";
         };
+
+        /// Whether a lane loads the MTP head: one GPU, or rank zero of a multi-rank world.
+        pub fn ownsHead(drafts: bool, world: usize, rank: usize) bool {
+            return drafts and (world == 1 or rank == 0);
+        }
+
+        /// Stream bytes a lane holds for drafts: its own head's chain, or one verification window on every follower.
+        pub fn draftStreamBytes(drafts: bool, world: usize, head_n: ?usize, cap: usize, rows: usize, h: @import("cuda_heads.zig").NS(S).Heads) usize {
+            if (head_n) |n| return mtp.Draft.bytes(cap, n, rows, h);
+            return if (drafts and world > 1) mtp.Draft.bytes(cap, 1, rows, h) else 0;
+        }
 
         /// The tower's weights and one call's scratch, which rank zero holds beside the text weights with --vision.
         pub fn visionBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, rank: u32, _: u32) !u64 {

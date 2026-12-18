@@ -292,6 +292,7 @@ class BitBudgetPlanner:
         # Greedily upgrade the free layer with largest marginal distortion drop per extra bit.
         step_index = {i: 0 for i in free_idx}
         num_widths = len(self.allowed)
+        bit_tol = 1e-9 * max(1.0, target_total_bits)
         while True:
             best_i = -1
             best_next_idx = -1
@@ -309,7 +310,7 @@ class BitBudgetPlanner:
                 for nxt_idx in range(cur_idx + 1, num_widths):
                     nxt_w = self.allowed[nxt_idx]
                     delta_bits = (nxt_w - cur_w) * layer.padded_numel
-                    if delta_bits > remaining + 1e-9:
+                    if delta_bits > remaining + bit_tol:
                         continue
                     gain = max(cur_d - _layer_distortion(layer, nxt_w), 0.0) * layer.padded_numel
                     score = gain / delta_bits

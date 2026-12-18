@@ -69,8 +69,8 @@ def main(argv=None):
         validate(plan)
         offsets = schedule(plan.count, args.arrival, args.rate, args.seed,
                            read_small(args.arrivals) if args.arrivals else None)
-        output = args.output.open("xb")
         client = Client(base, key, timeout=args.timeout, max_bytes=args.max_response_bytes)
+        output = args.output.open("xb")
         stop = threading.Event()
         for sig in (signal.SIGINT, signal.SIGTERM):
             old_handlers[sig] = signal.signal(sig, lambda *_: stop.set())

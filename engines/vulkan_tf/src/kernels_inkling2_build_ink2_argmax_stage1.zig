@@ -5,13 +5,23 @@ const ARGMAX_STAGE0_GROUPS = module_owner.ARGMAX_STAGE0_GROUPS;
 const Builder = module_owner.Builder;
 const VEC_WG_SIZE = module_owner.VEC_WG_SIZE;
 const reduceWave32 = module_owner.reduceWave32;
+const argmaxWave32 = @import("kernels_inkling2_argmax_wave32.zig").argmaxWave32;
 pub fn buildInk2ArgmaxStage1(a: std.mem.Allocator) ![]u32 {
+    return argmaxStage1(a, false);
+}
+
+pub fn buildInk2ArgmaxStage1Wave32(a: std.mem.Allocator) ![]u32 {
+    return argmaxStage1(a, true);
+}
+
+fn argmaxStage1(a: std.mem.Allocator, comptime wave32: bool) ![]u32 {
     var b = Builder.init(a, ARGMAX_STAGE0_GROUPS, 1, 1);
     defer b.deinit();
     const tu32 = b.typeU32();
     const tf32 = b.typeF32();
-    const shared_val = b.declareWorkgroupArray(tf32, ARGMAX_STAGE0_GROUPS);
-    const shared_idx = b.declareWorkgroupArray(tu32, ARGMAX_STAGE0_GROUPS);
+    const lds_rows = if (wave32) ARGMAX_STAGE0_GROUPS / 32 else ARGMAX_STAGE0_GROUPS;
+    const shared_val = b.declareWorkgroupArray(tf32, lds_rows);
+    const shared_idx = b.declareWorkgroupArray(tu32, lds_rows);
     const stage_vals_base = b.loadSlot(0);
     const stage_idxs_base = b.loadSlot(1);
     const out_tok_base = b.loadSlot(2);
@@ -37,6 +47,13 @@ pub fn buildInk2ArgmaxStage1(a: std.mem.Allocator) ![]u32 {
     b.storeVar(init_v, b.select(tf32, valid_in, lv, neg_max));
     b.storeVar(init_i, b.select(tu32, valid_in, li, sentinel));
     b.ifEnd(if_in);
+    if (wave32) {
+        const best = argmaxWave32(&b, b.loadVar(init_v, tf32), b.loadVar(init_i, tu32), lds_rows, shared_val, shared_idx);
+        const if_lid0 = b.ifBegin(b.iEqual(lid, b.constU32(0)));
+        b.storeU32(b.addrU32(out_tok_base, row), b.select(tu32, b.iEqual(best.i, sentinel), b.constU32(0), best.i));
+        b.ifEnd(if_lid0);
+        return try b.finish();
+    }
     b.storeWorkgroup(shared_val, lid, b.loadVar(init_v, tf32));
     b.storeWorkgroup(shared_idx, lid, b.loadVar(init_i, tu32));
     b.workgroupBarrier();

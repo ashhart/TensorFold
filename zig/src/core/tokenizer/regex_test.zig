@@ -140,6 +140,15 @@ test "security: a pattern nested, repeated or quantified past the compiler's lim
     // quantifiers on one element: eight compile, a ninth does not
     _ = try Regex.compile(a, "a{1}{1}{1}{1}{1}{1}{1}{1}");
     try std.testing.expectError(error.UnsupportedRegex, Regex.compile(a, "a{1}{1}{1}{1}{1}{1}{1}{1}{1}"));
+    // empty groups beside one instruction multiply the compiler's work and not its program: refused at the work limit
+    const empties = try a.alloc(u8, 2 * 64);
+    for (0..64) |i| @memcpy(empties[2 * i ..][0..2], "()");
+    try std.testing.expectError(error.UnsupportedRegex, Regex.compile(a, try std.mem.concat(a, u8, &.{ "(?:", empties, "a){1000}{60}" })));
+    _ = try Regex.compile(a, try std.mem.concat(a, u8, &.{ "(?:", empties, "a){100}{60}" }));
+    // a body that compiles to nothing is emitted once whatever its counts: 1000^8 repeats of it add no instruction
+    const stacked = try std.mem.concat(a, u8, &.{ "(?:", empties, "){1000}{1000}{1000}" });
+    for ([_][]const u8{ "(){1000}{1000}{1000}{1000}{1000}{1000}{1000}{1000}", "(?:a{0}){1000}{1000}{1000}{1000}{1000}{1000}{1000}", stacked }) |nothing|
+        try std.testing.expectEqual(@as(usize, 1), (try Regex.compile(a, nothing)).prog.len);
 }
 
 test "the split patterns checkpoints ship use a small part of their allowance on long runs" {

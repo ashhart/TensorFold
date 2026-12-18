@@ -14,6 +14,10 @@ logit row, the top two values' bits and the runner-up's id.
 logit row are equal.
 `TF_LOOPED_SERIAL_FAULT=skip_entry|skip_mixer|skip_lora` plants a fault in the reference; `serial_compare.py --expect-mismatch`
 must then exit 0, which shows the comparison sees it.
+A capture that is incomplete exits 2 in either mode before anything is compared: each file needs one record a prompt, in
+order from prompt 0, with at least one new token and exactly one 64-hex logit hash a token, and both files the same
+prompts and step counts. A broken capture is no planted fault.
+`python3 -m pytest tools/looped_serial` checks the comparator on saved captures.
 
 `PROMPTS.txt` holds token ids, one comma-separated line a prompt. `prompts.json` is the 16 prompts' text and
 `prompts-token-ids.txt` their ids from the base model's tokenizer.

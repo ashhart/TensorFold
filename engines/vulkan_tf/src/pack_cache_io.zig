@@ -12,6 +12,7 @@ pub const win = struct {
     const GENERIC_READ: DWORD = 0x80000000;
     const GENERIC_WRITE: DWORD = 0x40000000;
     const FILE_SHARE_READ: DWORD = 0x00000001;
+    const CREATE_NEW: DWORD = 1;
     const CREATE_ALWAYS: DWORD = 2;
     const OPEN_EXISTING: DWORD = 3;
     const FILE_ATTRIBUTE_NORMAL: DWORD = 0x00000080;
@@ -136,11 +137,11 @@ pub const StreamFile = struct {
         const zpath = try a.dupeSentinel(u8, path, 0);
         defer a.free(zpath);
         if (comptime is_windows) {
-            const h = win.CreateFileA(zpath.ptr, win.GENERIC_WRITE, 0, null, win.CREATE_ALWAYS, win.FILE_ATTRIBUTE_NORMAL, null);
+            const h = win.CreateFileA(zpath.ptr, win.GENERIC_WRITE, 0, null, win.CREATE_NEW, win.FILE_ATTRIBUTE_NORMAL, null);
             if (@intFromPtr(h) == win.INVALID_HANDLE_VALUE) return error.CacheWriteFailed;
             return .{ .win_h = h };
         } else {
-            const fd = posix.open(zpath.ptr, posix.O_WRONLY | posix.O_CREAT | posix.O_TRUNC, @as(c_uint, 0o644));
+            const fd = std.c.open(zpath.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true }, @as(std.c.mode_t, 0o600));
             if (fd < 0) return error.CacheWriteFailed;
             return .{ .fd = fd };
         }
@@ -167,15 +168,21 @@ pub const StreamFile = struct {
 
     pub fn close(self: *StreamFile) void {
         if (comptime is_windows) {
-            _ = win.CloseHandle(self.win_h);
+            if (@intFromPtr(self.win_h) != win.INVALID_HANDLE_VALUE) {
+                _ = win.CloseHandle(self.win_h);
+                self.win_h = @ptrFromInt(win.INVALID_HANDLE_VALUE);
+            }
         } else {
-            _ = posix.close(self.fd);
+            if (self.fd >= 0) {
+                _ = posix.close(self.fd);
+                self.fd = -1;
+            }
         }
     }
 };
 
 pub const ReadStreamFile = struct {
-    win_h: if (is_windows) win.HANDLE else void = if (is_windows) undefined else {},
+    win_h: if (is_windows) win.HANDLE else void = if (is_windows) @ptrFromInt(win.INVALID_HANDLE_VALUE) else {},
     fd: if (is_windows) void else c_int = if (is_windows) {} else -1,
     total_size: u64 = 0,
 
@@ -212,6 +219,7 @@ pub const ReadStreamFile = struct {
     }
 
     pub fn seek(self: *ReadStreamFile, offset: u64) bool {
+        if (offset > std.math.maxInt(i64)) return false;
         if (comptime is_windows) {
             return win.SetFilePointerEx(self.win_h, @intCast(offset), null, win.FILE_BEGIN) != 0;
         } else {
@@ -239,9 +247,48 @@ pub const ReadStreamFile = struct {
 
     pub fn close(self: *ReadStreamFile) void {
         if (comptime is_windows) {
-            _ = win.CloseHandle(self.win_h);
+            if (@intFromPtr(self.win_h) != win.INVALID_HANDLE_VALUE) {
+                _ = win.CloseHandle(self.win_h);
+                self.win_h = @ptrFromInt(win.INVALID_HANDLE_VALUE);
+            }
         } else {
-            _ = posix.close(self.fd);
+            if (self.fd >= 0) {
+                _ = posix.close(self.fd);
+                self.fd = -1;
+            }
         }
     }
 };
+
+test {
+    _ = @import("cache_seek_test.zig");
+}
+
+test "ReadStreamFile.close is idempotent and does not close recycled descriptors" {
+    const a = std.testing.allocator;
+    const p1 = try std.fmt.allocPrint(a, "/tmp/tf-pack-cache-io-a-{d}.bin", .{currentPid()});
+    defer a.free(p1);
+    defer removeFile(a, p1);
+    const p2 = try std.fmt.allocPrint(a, "/tmp/tf-pack-cache-io-b-{d}.bin", .{currentPid()});
+    defer a.free(p2);
+    defer removeFile(a, p2);
+
+    var w1 = try StreamFile.create(a, p1);
+    try w1.writeAll("ALPHA123");
+    w1.close();
+    var w2 = try StreamFile.create(a, p2);
+    try w2.writeAll("BRAVO456");
+    w2.close();
+
+    var rf1 = ReadStreamFile.open(a, p1) orelse return error.TestUnexpectedResult;
+    rf1.close();
+    if (comptime !is_windows) try std.testing.expectEqual(@as(c_int, -1), rf1.fd);
+
+    var rf2 = ReadStreamFile.open(a, p2) orelse return error.TestUnexpectedResult;
+    defer rf2.close();
+    rf1.close();
+
+    var buf: [8]u8 = undefined;
+    try std.testing.expect(rf2.readExact(&buf));
+    try std.testing.expectEqualStrings("BRAVO456", &buf);
+}

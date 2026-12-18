@@ -1,5 +1,6 @@
 //! A sparse Qwen4-35B-A3B FP8 checkpoint for the XPU checker's host tests, laid out from the published facts.
 const std = @import("std");
+const builtin = @import("builtin");
 const ple = @import("xpu_ple.zig");
 const checkpoint = @import("xpu_checkpoint.zig");
 
@@ -149,6 +150,7 @@ pub const Fixture = struct {
         const io = std.testing.io;
         const out = try f.tmp.dir.createFile(io, file, .{ .read = true });
         defer out.close(io);
+        markSparse(out);
         const start: u64 = 8 + text.len;
         try out.writePositionalAll(io, &std.mem.toBytes(std.mem.nativeToLittle(u64, text.len)), 0);
         try out.writePositionalAll(io, text, 8);
@@ -192,4 +194,27 @@ fn fill(a: std.mem.Allocator, template: []const u8, subs: []const struct { []con
         text = try std.mem.replaceOwned(u8, a, text, s[0], try std.fmt.bufPrint(&buf, "{d}", .{s[1]}));
     }
     return text;
+}
+
+// Windows requires an explicit sparse attribute before extending a file across unwritten checkpoint ranges.
+fn markSparse(file: std.Io.File) void {
+    if (builtin.os.tag == .windows) {
+        const w = std.os.windows;
+        const api = struct {
+            extern "kernel32" fn DeviceIoControl(
+                handle: w.HANDLE,
+                control: w.DWORD,
+                input: ?*const anyopaque,
+                input_bytes: w.DWORD,
+                output: ?*anyopaque,
+                output_bytes: w.DWORD,
+                returned_bytes: *w.DWORD,
+                overlapped: ?*anyopaque,
+            ) callconv(.winapi) w.BOOL;
+        };
+        const FSCTL_SET_SPARSE: w.DWORD = 0x000900c4;
+        var returned: w.DWORD = 0;
+        // FSCTL_SET_SPARSE is optional on filesystems without sparse-file support.
+        _ = api.DeviceIoControl(file.handle, FSCTL_SET_SPARSE, null, 0, null, 0, &returned, null);
+    }
 }

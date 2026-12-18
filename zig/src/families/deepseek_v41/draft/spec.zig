@@ -71,15 +71,19 @@ pub const Stats = struct {
 };
 
 /// A DSpark window of the round, as the speculation sees it.
+pub const max_path = 64;
+
 pub const Candidate = struct {
     slot: u32,
     start: u64, // the window's start (its pending row's position)
     accepted: u32, // drafts the window's choices accept
     bonus: u32, // the choice after them: the next pending token
     sampling: ?lanes.Sampling,
+    temp_scale: ?f64 = null,
+    path: ?[]const u32 = null,
 };
 
-const Win = struct { start: u64, accepted: u32, ask: iface.Ask, gen: u64, matched: ?bool = null };
+const Win = struct { start: u64, accepted: u32, ask: iface.Ask, gen: u64, matched: ?bool = null, path: [max_path]u32 = undefined, path_len: u8 = 0 };
 
 pub const Spec = struct {
     gpa: Allocator,
@@ -182,9 +186,21 @@ pub const Spec = struct {
         if (s.live) s.drop(.unused);
     }
 
-    /// Whether the round's windows may speculate at all (not tree rounds; nucleus rows only with the knob).
+    /// Whether the round's windows may device-arm speculation (not tree rounds; nucleus rows only with the knob).
     pub fn roundAllowed(s: *const Spec, tree_round: bool, any_nucleus: bool) bool {
         return !tree_round and (!any_nucleus or s.settings.nucleus);
+    }
+
+    /// Whether host post-verify speculation may run (allows tree rounds once choices determine the winning path).
+    pub fn speculateAllowed(s: *const Spec, any_nucleus: bool) bool {
+        return !any_nucleus or s.settings.nucleus;
+    }
+
+    /// The stored winning row path for a launched slot, or null.
+    pub fn winPath(s: *const Spec, slot: u32) ?[]const u32 {
+        if (!s.live or slot >= s.wins.len) return null;
+        const w = &(s.wins[slot] orelse return null);
+        return w.path[0..w.path_len];
     }
 
     // -- launch (after the window) -----------------------------------------------------------------------------------
@@ -196,9 +212,20 @@ pub const Spec = struct {
             if (!s.wanted(c.slot)) continue;
             if (s.wins[c.slot] != null) continue; // one window a slot
             const next = c.start + c.accepted + 1;
-            const ask: iface.Ask = .{ .slot = c.slot, .anchor = c.bonus, .start = next, .params = dspark.Params.ofScaled(c.sampling, next, s.settings.draft_temp_scale) };
+            const ask: iface.Ask = .{ .slot = c.slot, .anchor = c.bonus, .start = next, .params = dspark.Params.ofScaled(c.sampling, next, c.temp_scale orelse s.settings.draft_temp_scale) };
+            var w: Win = .{ .start = c.start, .accepted = c.accepted, .ask = ask, .gen = s.gen[c.slot] };
+            if (c.path) |cp| {
+                if (cp.len > max_path) continue;
+                @memcpy(w.path[0..cp.len], cp);
+                w.path_len = @intCast(cp.len);
+            } else {
+                const plen: usize = @intCast(c.accepted + 1);
+                if (plen > max_path) continue;
+                for (0..plen) |i| w.path[i] = @intCast(i);
+                w.path_len = @intCast(plen);
+            }
             s.asks[s.n] = ask;
-            s.wins[c.slot] = .{ .start = c.start, .accepted = c.accepted, .ask = ask, .gen = s.gen[c.slot] };
+            s.wins[c.slot] = w;
             s.n += 1;
         }
         if (s.n == 0) return &.{};
@@ -250,9 +277,9 @@ pub const Spec = struct {
         if (!s.live) return false;
         const w = &(s.wins[slot] orelse return false);
         if (w.start != start or w.gen != s.gen[slot]) return false;
-        var ok = path.len == w.accepted + 1;
-        if (ok) for (path, 0..) |r, i| {
-            if (r != i) ok = false;
+        var ok = path.len == w.path_len;
+        if (ok) for (path, w.path[0..w.path_len]) |r, e| {
+            if (r != e) ok = false;
         };
         w.matched = ok;
         if (ok) s.stats.ingests_skipped += 1 else s.stats.commit_differs += 1;
@@ -271,6 +298,7 @@ pub const Spec = struct {
         if (!s.live) return false;
         const why: ?Why = check: {
             if (asks.len != s.n) break :check .slots;
+            for (out) |o| if ((o.cand != null or o.base != null) and !s.trees) break :check .inputs;
             for (asks) |a| if (a.slot >= s.wins.len or s.wins[a.slot] == null) break :check .slots;
             for (asks) |a| {
                 const w = s.wins[a.slot].?;

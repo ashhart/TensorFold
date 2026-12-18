@@ -14,6 +14,25 @@ def require(ok, why):
         raise ValueError(why)
 
 
+def _whole(value):
+    return type(value) is int and value >= 0
+
+
+def _whole_list(values):
+    return isinstance(values, list) and all(_whole(value) for value in values)
+
+
+def _load_object(raw):
+    def reject(_):
+        raise ValueError('nonfinite JSON number')
+    try:
+        data = json.loads(raw, parse_constant=reject)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError('invalid JSON object') from exc
+    require(isinstance(data, dict), 'expected a JSON object')
+    return data
+
+
 def launch(args):
     env = os.environ.copy()
     env.pop('TF_GLM_PREFILL_TRACE', None)
@@ -54,63 +73,80 @@ def measure(args):
     result.pop('text', None)
     result.pop('pieces', None)
     result['input_ids_sha256'] = hashlib.sha256(json.dumps(ids, separators=(',', ':')).encode()).hexdigest()
-    Path(args.output).write_text(json.dumps(result, indent=2) + '\n')
+    Path(args.output).write_text(json.dumps(result, indent=2, allow_nan=False) + '\n')
 
 
 def partition(view, rows, classes):
     require(isinstance(view, dict), 'missing additive partition')
     total = view.get('total_ns')
-    require(type(total) is int and total >= 0 and view.get('accounted_ns') == total, 'nonconserving partition')
+    require(_whole(total) and _whole(view.get('accounted_ns')) and view['accounted_ns'] == total,
+            'nonconserving partition')
     exclusive = view.get('exclusive_by_row_ns')
-    require(isinstance(exclusive, list) and len(exclusive) == len(rows), 'wrong exclusive row count')
+    require(_whole_list(exclusive) and len(exclusive) == len(rows), 'wrong exclusive row count')
+    segments = view.get('segments')
+    require(isinstance(segments, list), 'invalid partition segments')
     sums = [0] * len(rows)
     buckets = dict.fromkeys(('stage', 'parent_self', 'overlap', 'gap'), 0)
     cursor = 0
-    for seg in view.get('segments', []):
-        end = seg.get('end_ns')
-        require(seg.get('begin_ns') == cursor and type(end) is int and cursor < end <= total,
+    for seg in segments:
+        require(isinstance(seg, dict), 'invalid partition segment')
+        begin, end = seg.get('begin_ns'), seg.get('end_ns')
+        require(_whole(begin) and begin == cursor and _whole(end) and cursor < end <= total,
                 'partition gap, overlap or invalid endpoint')
         bucket, row = seg.get('bucket'), seg.get('row')
-        require(bucket in buckets, 'unknown partition bucket')
+        require(isinstance(bucket, str) and bucket in buckets, 'unknown partition bucket')
         buckets[bucket] += end - cursor
         if bucket in ('stage', 'parent_self'):
-            require(type(row) is int and 0 <= row < len(rows), 'invalid selected row')
+            require(_whole(row) and row < len(rows), 'invalid selected row')
             sums[row] += end - cursor
         else:
             require(row is None, 'overlap/gap must not invent a selected row')
         cursor = end
     require(cursor == total and sums == exclusive, 'partition does not cover request or match row totals')
     for bucket in ('parent_self', 'overlap', 'gap'):
-        require(view.get(bucket + '_ns') == buckets[bucket], 'wrong bucket total: ' + bucket)
+        actual = view.get(bucket + '_ns')
+        require(_whole(actual) and actual == buckets[bucket], 'wrong bucket total: ' + bucket)
     require(buckets['gap'] == 0, 'unaccounted request interval')
     class_ns = [0] * len(classes)
     for row, ns in zip(rows, exclusive):
-        require(row.get('class') in classes, 'unknown stage class')
-        class_ns[classes.index(row['class'])] += ns
-    require(view.get('class_ns') == class_ns and sum(class_ns) + buckets['overlap'] == total,
+        stage_class = row.get('class')
+        require(isinstance(stage_class, str) and stage_class in classes, 'unknown stage class')
+        class_ns[classes.index(stage_class)] += ns
+    reported_classes = view.get('class_ns')
+    require(_whole_list(reported_classes) and reported_classes == class_ns
+            and sum(class_ns) + buckets['overlap'] == total,
             'class totals double count or omit time')
 
 
 def read_ledgers(args):
     ranks, receipts = set(), []
     for path in args.ledgers:
-        data = json.loads(Path(path).read_text())
-        require(data.get('schema') == 'tf-glm-prefill-v2' and data.get('world') == 2, 'wrong ledger schema/world')
-        require(data.get('complete') is True and data.get('dropped_stages') == 0, 'incomplete ledger')
+        data = _load_object(Path(path).read_text(encoding='utf-8'))
+        require(data.get('schema') == 'tf-glm-prefill-v2'
+                and type(data.get('world')) is int and data['world'] == 2, 'wrong ledger schema/world')
+        require(data.get('complete') is True
+                and type(data.get('dropped_stages')) is int and data['dropped_stages'] == 0, 'incomplete ledger')
         rows = data.get('rows')
-        require(data.get('prompt_tokens') == args.tokens and isinstance(rows, list) and rows, 'wrong or empty ledger')
-        require(data['rank'] in (0, 1) and data['rank'] not in ranks, 'wrong or duplicate rank')
-        ranks.add(data['rank'])
+        require(type(data.get('prompt_tokens')) is int and data['prompt_tokens'] == args.tokens
+                and isinstance(rows, list) and rows, 'wrong or empty ledger')
+        rank = data.get('rank')
+        require(type(rank) is int and rank in (0, 1) and rank not in ranks, 'wrong or duplicate rank')
+        ranks.add(rank)
+        stages = set()
         for index, row in enumerate(rows):
-            require(row.get('sequence') == index and row.get('event_status') == 'complete', 'incomplete row')
+            require(isinstance(row, dict), 'invalid row')
+            require(type(row.get('sequence')) is int and row['sequence'] == index
+                    and row.get('event_status') == 'complete', 'incomplete row')
+            stage = row.get('stage')
+            require(isinstance(stage, str) and bool(stage), 'invalid stage')
+            stages.add(stage)
             parent = row.get('parent')
-            require((index == 0 and parent is None and row.get('stage') == 'request') or
+            require((index == 0 and parent is None and stage == 'request') or
                     (index > 0 and type(parent) is int and 0 <= parent < index), 'invalid parent')
             for name in ('cuda_event_ns', 'cuda_begin_ns', 'cuda_end_ns', 'wall_begin_ns', 'wall_end_ns'):
-                require(type(row.get(name)) is int and row[name] >= 0, 'unavailable timing: ' + name)
+                require(_whole(row.get(name)), 'unavailable timing: ' + name)
             require(row['cuda_end_ns'] >= row['cuda_begin_ns'] and row['wall_end_ns'] >= row['wall_begin_ns'],
                     'backwards interval')
-        stages = {row['stage'] for row in rows}
         required = {'request', 'chunk', 'head', 'experts', 'dense_gemm', 'norms', 'all_gather'}
         if getattr(args, 'paired', False):
             required |= {'paired_prefill', 'ffn', 'shared_expert', 'output_projection', 'commit'}
@@ -122,7 +158,9 @@ def read_ledgers(args):
             required |= {'image_splice'}
         require(required <= stages, 'missing required GLM stages: ' + ','.join(sorted(required - stages)))
         classes = data.get('class_order')
-        require(isinstance(classes, list) and classes and len(set(classes)) == len(classes), 'invalid class order')
+        require(isinstance(classes, list) and classes
+                and all(isinstance(name, str) and bool(name) for name in classes)
+                and len(set(classes)) == len(classes), 'invalid class order')
         for axis in ('gpu', 'wall'):
             view = data.get(axis + '_accounting')
             partition(view, rows, classes)
@@ -144,16 +182,26 @@ def collect(args):
 
 
 def verify(args):
-    off, on = (json.loads(Path(p).read_text()) for p in (args.off, args.on))
+    off, on = (_load_object(Path(p).read_text(encoding='utf-8')) for p in (args.off, args.on))
     for receipt in (off, on):
-        require(receipt.get('complete') and receipt.get('cached_tokens') == 0, 'not a complete cold receipt')
-        require(receipt.get('prompt_tokens') == args.tokens and receipt.get('tokens') == 64, 'wrong token count')
-        require(re.fullmatch('[0-9a-f]{64}', receipt.get('token_sha256') or ''), 'missing token-id hash')
+        require(receipt.get('complete') is True
+                and type(receipt.get('cached_tokens')) is int and receipt['cached_tokens'] == 0,
+                'not a complete cold receipt')
+        require(type(receipt.get('prompt_tokens')) is int and receipt['prompt_tokens'] == args.tokens
+                and type(receipt.get('tokens')) is int and receipt['tokens'] == 64, 'wrong token count')
+        token_sha = receipt.get('token_sha256')
+        require(isinstance(token_sha, str) and re.fullmatch('[0-9a-f]{64}', token_sha), 'missing token-id hash')
+        input_sha = receipt.get('input_ids_sha256')
+        require(isinstance(input_sha, str) and bool(input_sha), 'missing input_ids_sha256')
     for field in ('input_ids_sha256', 'token_sha256', 'prompt_tokens', 'cached_tokens', 'tokens'):
-        require(off.get(field) is not None and off[field] == on.get(field), 'mismatch: ' + field)
+        require(off.get(field) is not None and type(off[field]) is type(on.get(field))
+                and off[field] == on.get(field), 'mismatch: ' + field)
+    off_spec, on_spec = off.get('speculative'), on.get('speculative')
+    require(isinstance(off_spec, dict) and isinstance(on_spec, dict), 'missing speculative counters')
     for name in ('rounds', 'drafted', 'accepted'):
-        left, right = off.get('speculative', {}).get(name), on.get('speculative', {}).get(name)
-        require(type(left) is int and type(right) is int and left == right, 'missing/mismatched counter: ' + name)
+        left, right = off_spec.get(name), on_spec.get(name)
+        require(_whole(left) and _whole(right) and left == right, 'missing/mismatched counter: ' + name)
+    require(off_spec['accepted'] <= off_spec['drafted'], 'accepted exceeds drafted')
     read_ledgers(args)
     print('PASS: both complete rank ledgers; exact input/output token hashes, cold counts and draft counters')
 
@@ -191,7 +239,7 @@ def main():
     args = parser.parse_args()
     try:
         globals()[args.mode](args)
-    except (ValueError, OSError, KeyError) as error:
+    except (ValueError, OSError, KeyError, TypeError, RecursionError) as error:
         parser.exit(1, str(error) + '\n')
 
 

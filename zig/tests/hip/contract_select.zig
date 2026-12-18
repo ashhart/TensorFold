@@ -45,6 +45,11 @@ pub fn resolve(
     return .{ .entry = entry, .records = try out.toOwnedSlice(a) };
 }
 
+/// Whether a GPU named `device` ("gfx942:sramecc+:xnack-") runs kernels built for `built`: base and required features.
+pub fn runsOn(built: []const u8, device: []const u8) bool {
+    return hip.caps.compatible(built, device);
+}
+
 /// The exit status: 1 when a kernel failed, a control was missed, gate 5 found a problem or no kernel ran, else 0.
 pub fn verdict(t: Tally, gate5_problems: usize) u8 {
     return if (t.problems() > 0 or gate5_problems > 0 or t.kernels == 0) 1 else 0;
@@ -208,4 +213,18 @@ test "contract select: the full run validates every entry first; an empty regist
     const missing = [_]Entry{.{ .group = .ops, .records = &.{"misspelt"}, .run = cleanRun }};
     try std.testing.expectError(error.MissingRecord, validateAll(std.testing.allocator, &missing, &fixture, &bad));
     try std.testing.expectEqualStrings("misspelt", bad);
+}
+
+test "contract select: a GPU reported with feature suffixes runs kernels built for its base name" {
+    try std.testing.expect(runsOn("gfx942", "gfx942:sramecc+:xnack-"));
+    try std.testing.expect(runsOn("gfx942", "gfx942"));
+    try std.testing.expect(runsOn("gfx1151", "gfx1151"));
+    try std.testing.expect(runsOn("gfx942:sramecc+:xnack-", "gfx942:xnack-:sramecc+"));
+    try std.testing.expect(!runsOn("gfx1151", "gfx942:sramecc+:xnack-"));
+    try std.testing.expect(!runsOn("gfx942", "gfx1151"));
+    try std.testing.expect(!runsOn("gfx940", "gfx942"));
+    try std.testing.expect(!runsOn("gfx942", "gfx940"));
+    try std.testing.expect(!runsOn("gfx942:xnack+", "gfx942:sramecc+:xnack-"));
+    try std.testing.expect(!runsOn("gfx942:sramecc+", "gfx942"));
+    try std.testing.expect(!runsOn("gfx942", "gfx942:bad+"));
 }

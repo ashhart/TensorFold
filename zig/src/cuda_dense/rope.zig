@@ -1,5 +1,6 @@
 //! 1-D rotary inverse frequencies as HF's default rope computes them in float32; angles and cos/sin are device work.
 const std = @import("std");
+const cuda = @import("cuda");
 
 /// Frequencies a head of `dim` dims takes: one a rotated pair.
 pub fn count(dim: usize) usize {
@@ -15,6 +16,24 @@ pub fn inverse(theta: f64, dim: usize, out: []f32) void {
         const pw: f32 = @floatCast(std.math.pow(f64, base, e));
         v.* = @as(f32, 1.0) / pw;
     }
+}
+
+/// Parse the publisher reference's frozen FP32 rotary frequencies (core's, shared with the Metal path).
+pub const referenceWords = @import("core").rope_words.referenceWords;
+
+/// Shared launch ABI for the biased and biasless instantiations of the rounded head-128 rotary.
+pub fn qkv128(kernel: cuda.Function, s: cuda.Stream, acc: u64, bias: ?u64, inv: u64, pos: u64, q: u64, kv: u64, rows: usize, h: usize, hk: usize) !void {
+    if (rows == 0) return;
+    var args: cuda.Args = .{};
+    args.add(acc);
+    if (bias) |b| args.add(b);
+    for ([_]u64{ inv, pos, q, kv }) |v| args.add(v);
+    args.add(@as(c_int, @intCast(h)));
+    args.add(@as(c_int, @intCast(hk)));
+    try cuda.launch.launch(kernel, .{
+        .grid = .{ .x = @intCast(rows), .y = @intCast(h + 2 * hk), .z = 1 },
+        .block = .{ .x = 64 },
+    }, s, &args);
 }
 
 test "dots' inverse frequencies (theta 1e6, head dim 128) in float32" {

@@ -7,6 +7,7 @@
     "zig/src/families/qwen27/*.zig",
     "zig/src/families/qwen27/dflash/*.zig",
     "zig/src/native/qwen35.zig",
+    "zig/src/families/qwen3_5/model.zig",
     "zig/src/native/qwen27*.zig",
     "zig/src/native/cuda.zig",
     "zig/src/native/cuda_snaps.zig",
@@ -18,7 +19,9 @@
     "zig/src/cuda/affine4_kernels.zig",
     "zig/src/cuda/experts.zig",
     "zig/src/cuda/qmmf_half.zig",
-    "zig/src/cuda/sm120_test_override.zig"
+    "zig/src/cuda/sm120_test_override.zig",
+    "zig/src/cuda/nvfp4_prefill.zig",
+    "zig/src/cuda/nvfp4_thor.zig"
   ],
   "switches": [
     {
@@ -796,6 +799,38 @@
       ]
     },
     {
+      "name": "TF_QWEN35_FORK_PREFILL",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host strict flag plus planned-store raw tail marks on the Qwen chunk grid and salted suffix lookups; Metal snapshots on device",
+      "selector": "zig/src/native/qwen35.zig:197",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_QWEN35_HEAD_PAIR",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host strict flag plus recorded production forward: paired dispatch only for long contiguous prompt passes; Metal kernel bytes on device",
+      "selector": "zig/src/families/qwen3_5/model.zig:52",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
       "name": "TF_QWEN27_METAL_KV_PAGES",
       "kind": "environment",
       "backends": [
@@ -1013,6 +1048,106 @@
         },
         {
           "value": "16",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_Q27_PATH_AUDIT",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only: digests of live Metal buffers, logged at each round and release; it also keeps rounds off the async queue",
+      "selector": "zig/src/native/path_b_setup.zig:31",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_Q27_PATH_B",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only: bit 0 reuses block 0's Metal projections; host covers bit 1's history proposer and shared admission",
+      "selector": "zig/src/native/path_b_setup.zig:28",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        },
+        {
+          "value": "2",
+          "expect": "equal"
+        },
+        {
+          "value": "3",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_Q27_PATH_BOUND",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host sampling_row_topk drawBounded equals draw (token, null and error) and bf16_bound skip tests",
+      "selector": "zig/src/native/path_b_setup.zig:10",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_Q27_PATH_ROWS",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only: compact and constant-group tf_qk pipelines compile and run on Metal; host checks only their source and cache",
+      "selector": "zig/src/native/path_b_setup.zig:7",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        },
+        {
+          "value": "2",
+          "expect": "equal"
+        },
+        {
+          "value": "3",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_Q27_PATH_SHARE",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host shared_copy admit keeps a minority copy only at the startup match; path_b_history widths and pauses",
+      "selector": "zig/src/native/path_b_setup.zig:39",
+      "alternatives": [
+        {
+          "value": "8",
+          "expect": "equal"
+        },
+        {
+          "value": "64",
           "expect": "equal"
         }
       ]
@@ -1723,6 +1858,136 @@
           "expect": "equal"
         }
       ]
+    },
+    {
+      "name": "TF_QWEN35_CUDA_NVFP4_PREFILL_V2",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "test-nvfp4-prefill-host: strict flag, optional loader and recording-driver ABI; device replacement and FP64 gates remain pending",
+      "selector": "zig/src/cuda/nvfp4_prefill.zig:matmul/swiglu",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_QWEN35_CUDA_THOR_W4A16",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": null,
+      "host": "host strict flag and shape admission; Thor device contract compares Plan.projectPair and the MLP activation",
+      "selector": "zig/src/cuda/nvfp4_thor.zig:requested/projectPair",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "requires": {
+        "scenario": "raw-tail"
+      }
+    },
+    {
+      "name": "TF_DFLASH2_PRUNED_VOCAB",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host: test-dflash-pruned-vocab-host; real head copy/map, acquisition failure and target-only acceptance oracle",
+      "selector": "zig/src/families/qwen27/dflash/runtime_backend.zig:85",
+      "alternatives": [
+        {
+          "value": "65536",
+          "expect": "equal"
+        },
+        {
+          "value": "98304",
+          "expect": "equal"
+        },
+        {
+          "value": "131072",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_QWEN35_CUDA_TAIL",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host prompt_cache_tail_test natural-cut marks; cuda_host_store keeps it to one device without slide, drafters or confidential keep",
+      "selector": "zig/src/native/cuda_host_store.zig:20",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal",
+          "witness": "tail-retained"
+        }
+      ],
+      "requires": {
+        "scenario": "raw-tail"
+      }
+    },
+    {
+      "name": "TF_QWEN35_CUDA_ANCHOR",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host suffix_cut aligned plan, chunk_plan default-plan equality and cuda_snaps planned in-memory tail gate",
+      "selector": "zig/src/native/cuda_snaps.zig:49",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "requires": {
+        "scenario": "raw-tail",
+        "env": {
+          "TF_QWEN_REQUEST_STARTS": "1",
+          "TF_QWEN35_CUDA_TAIL": "1"
+        }
+      }
+    },
+    {
+      "name": "TF_QWEN35_CUDA_INLINE",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host cuda_inline_anchor cut and workspace bounds plus cuda_spares_test borrowed checkpoint view",
+      "selector": "zig/src/families/qwen3_5/cuda_inline_anchor.zig:7",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "requires": {
+        "scenario": "raw-tail",
+        "env": {
+          "TF_QWEN_REQUEST_STARTS": "1",
+          "TF_QWEN35_CUDA_TAIL": "1",
+          "TF_QWEN35_CUDA_ANCHOR": "1"
+        }
+      }
     }
   ],
   "non_selectors": [
@@ -2000,6 +2265,16 @@
       "name": "TF_STAGE_RANK",
       "kind": "environment",
       "reason": "Starts this process as one rank of a stage ring (RFC #2005); the ring's tokens equal one engine's, and unset keeps one engine as before."
+    },
+    {
+      "name": "TF_X_DECODE_FEEDBACK",
+      "kind": "environment",
+      "reason": "CUDA decode feedback switch, refused by name at startup while no CUDA family decodes through it; not a Qwen3.5 path."
+    },
+    {
+      "name": "TF_METAL_IDLE_RESIDENCY_HOLD",
+      "kind": "environment",
+      "reason": "Startup gate only: unset or 0 keeps the default path, and the server and both CUDA starts refuse a nonzero hold window by name until live Metal serving is wired; residency never changes weight bytes or tokens."
     }
   ]
 }

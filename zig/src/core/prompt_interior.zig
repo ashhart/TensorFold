@@ -12,7 +12,10 @@ pub const MIN_MESSAGE_TOKENS: u32 = 8192;
 /// Latest existing cold cut; supplied turn cuts win only where the family already cuts its cold pass there.
 pub fn cut(r: pc.Rules, len: usize, from: u32, end: u32, user: u32, starts: []const u32, spans: []const modes.Span, marks: []const u32) u32 {
     if (user == 0 or end > len or end <= user or end - user < MIN_MESSAGE_TOKENS) return 0;
-    const limit = end -| QUESTION_TOKENS -| r.lookahead;
+    return boundary(r, len, from, user, starts, spans, marks, end -| QUESTION_TOKENS -| r.lookahead);
+}
+
+fn boundary(r: pc.Rules, len: usize, from: u32, user: u32, starts: []const u32, spans: []const modes.Span, marks: []const u32, limit: u32) u32 {
     var at: u32 = 0;
     if (r.planned) {
         at = if (starts.len == 0 and r.grid > 0) limit - limit % r.grid else cuts.floorStart(starts, limit);
@@ -26,7 +29,7 @@ pub fn cut(r: pc.Rules, len: usize, from: u32, end: u32, user: u32, starts: []co
         };
         at = cuts.chunkEnd(r.chunk, anchor, limit, len, if (r.chunk_starts) starts else &.{}, if (r.chunk_starts) spans else &.{});
     }
-    return if (at > user and at > from and at < end and at <= limit) at else 0;
+    return if (at > user and at > from and at < len and at <= limit) at else 0;
 }
 
 pub fn same(s: *const pc.Store, e: *const pc.Entry, prompt: []const u32, at: u32, lookahead: u32, spans: []const modes.Span) bool {
@@ -37,8 +40,15 @@ pub fn same(s: *const pc.Store, e: *const pc.Entry, prompt: []const u32, at: u32
 
 /// Takes ownership of marks only on success. Endpoint, rewind, other marks and outstanding borrows have priority.
 pub fn add(s: *pc.Store, a: std.mem.Allocator, prompt: []const u32, from: u32, end: u32, user: u32, starts: []const u32, spans: []const modes.Span, marks: []const u32, endpoint: u32, endpoint_bytes: u64, restored: ?*pc.Entry) ![]const u32 {
-    const at = cut(s.rules, prompt.len, from, end, user, starts, spans, marks);
-    if (at == 0 or s.hold or std.mem.indexOfScalar(u32, marks, at) != null) return marks;
+    var at = cut(s.rules, prompt.len, from, end, user, starts, spans, marks);
+    if (at == 0 or s.hold) return marks;
+    if (s.rules.edit_cache orelse false) {
+        if (editLimit(s, prompt, from, user, at, spans)) |limit| {
+            const earlier = boundary(s.rules, prompt.len, from, user, starts, spans, marks, limit);
+            if (earlier > 0 and s.usable(earlier, starts) and wellSpaced(s.rules.min_gap, earlier, from, marks)) at = earlier;
+        }
+    }
+    if (std.mem.indexOfScalar(u32, marks, at) != null) return marks;
     var required: std.ArrayList(u32) = .empty;
     defer required.deinit(a);
     try required.appendSlice(a, marks);
@@ -75,4 +85,27 @@ pub fn add(s: *pc.Store, a: std.mem.Allocator, prompt: []const u32, from: u32, e
     std.mem.sort(u32, out, {}, std.sort.asc(u32));
     a.free(marks);
     return out;
+}
+
+// An earlier edit guides placement only. The store still checks every token and the full state identity on restore.
+fn editLimit(s: *const pc.Store, prompt: []const u32, from: u32, user: u32, at: u32, spans: []const modes.Span) ?u32 {
+    const n = @as(usize, at) + s.rules.lookahead;
+    var remaining: usize = 8;
+    var best: ?u32 = null;
+    for (s.by_position.items) |e| {
+        if (e.at < at or remaining == 0) break;
+        if (e.expired or e.salt != s.salt or e.tokens.len < n or !@import("cache_images.zig").matches(s, e)) continue;
+        remaining -= 1;
+        const diff = std.mem.indexOfDiff(u32, e.tokens[0..n], prompt[0..n]) orelse return null;
+        const limit: u32 = @intCast(diff -| s.rules.lookahead);
+        if (limit <= @max(from, user) or !modes.equal(e.decode_spans, spans, limit)) continue;
+        best = @max(best orelse 0, limit);
+    }
+    return best;
+}
+
+fn wellSpaced(gap: u32, at: u32, from: u32, marks: []const u32) bool {
+    if (at -| from < gap) return false;
+    for (marks) |m| if (@max(at, m) - @min(at, m) < @max(1, gap)) return false;
+    return true;
 }

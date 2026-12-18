@@ -13,14 +13,16 @@ For agent-assisted contributions, read the [TensorFold contributor skill](SKILL.
 | LightOnOCR-3 | [Native HIP OCR, BF16, 0.8B, 1B and 4B; native CUDA, 0.8B and 4B](lighton-ocr.md) |
 | Cosmos3 | [Host operator groundwork: typed geometry and FP64 spatial projector](cosmos3.md) |
 | GigaChat 4 | [Host admission only: config, weight map, layer plan](gigachat4.md) |
+| Cohere Transcribe 2.0 | [Host only: config and tensor admission, the BF16 forward at torch's rounding points](cohere-asr-v2.md) |
 | Kimi K3 / K3.1 | [Native Metal bring-up, synthetic only, resident budget refusal](kimi-k3-metal.md) |
 | Nemotron 3.5 Lightning | [MLX](nemotron-3.5.md), [Intel Arc, experimental](xpu-arc.md) |
 | Nemotron 3.5 Parse | [Native HIP OCR, validation and qualification limits](nemotron-parse.md) |
 | Nemotron 3.5 Super VL | [Native CUDA on one or two GB10s, images](nemotron-3.5-super-vl.md) |
 | Nemotron 3.5 Transcribe | [Native CUDA on one GB10, the bf16 release, audio input](nemotron-3.5-transcribe.md) |
-| Qwen3.8-27B | [MLX, quantization and CUDA](qwen3.8-27b.md) |
+| Qwen3.8-27B | [MLX, quantization and CUDA](qwen3.8-27b.md), [two Macs over Thunderbolt](qwen3.8-27b-pair.md) |
 | Qwen3-Embedding | [Native Metal](qwen3-embedding-metal.md), [HIP](qwen3-embedding-hip.md) |
 | Qwen3.5-2B | [Native Metal preview and CUDA, tied affine 4-bit](qwen3.5-2b-native.md) |
+| Inkling 2 Mini Derisked | [Native Metal, NVFP4](inkling-2-mini-metal.md) |
 | Qwen3.8 Flash Next | [MLX prefill and CUDA](qwen3.8-flash-next.md), [native CUDA](flash-next-cuda.md), [native HIP](flash-next-hip.md), [CUDA images](flash-next-vision.md), [exact SSD residency on Metal](fluid-subgraph-residency.md) |
 | Qwen4 dense | [Native preparation, device qualification pending](qwen4-dense.md) |
 | Ternary Bonsai 2 27B | [MLX](ternary-bonsai-2.md) |
@@ -30,12 +32,13 @@ For agent-assisted contributions, read the [TensorFold contributor skill](SKILL.
 | Gemma 4 26B-A4B | [MLX, fused one-row decode](gemma-4.md) |
 | Gemma 4 31B | [Native Metal and CUDA, affine 4-bit](gemma-4-native.md) |
 | Gemma 4 12B | [Native Metal, affine 4-bit, MTP assistant](gemma-4-12b-native.md) |
+| DeepSeek-V4.1 | [Native Metal via `tensorfold-dsv41`, TFQ/FP8/EXL3 packs (experimental)](deepseek-v41-metal.md), [native CUDA asset preparation and serving (experimental)](deepseek-v41-cuda.md) |
 | DeepSeek-V4-Flash | [MLX on a 256 GB Mac, DSpark and MTP drafts](deepseek-v4-flash.md) |
 | DeepSeek-V4-Pro-Qwen3.5-9B on a DGX Spark | [MLX 4-bit on one GB10, thinking and drafts off](deepseek-v4-pro-qwen35-9b-cuda.md) |
 | Qwen3.6-35B-A3B | [MLX with MTP drafts, one-GPU CUDA](qwen3.6-moe.md) |
 | Step-5-Preview | [Native Metal on one 256 GB Mac: 2-bit experts, MTP drafts, images](step-5-preview.md) |
 | MiniMax-M3.1-Flash | [Native Metal on one 256 GB Mac: affine 3/4-bit experts, exact bf16 cache, DFlash2 drafts, images](minimax-m3.1-flash.md) |
-| Kolibri-1 | [Native CUDA, block FP8, research checkpoint](kolibri-1.md) |
+| Bienenelfe-1 (formerly Kolibri-1) | [Native CUDA, block FP8, research checkpoint](kolibri-1.md) |
 | LFM2.5-24B-A2B | [Native Metal, MLX 4-bit, shared rounds](lfm2.5-24b-a2b.md) |
 | Spark-X2.6-4B | [Native CUDA](spark-x2.6-4b-cuda.md), [native Metal, the bf16 release, contexts to 1M](spark-x2.6-4b-metal.md) |
 | Nanbeige4.3-33B | [Native Metal, the bf16 and INT4 releases, the Llama family](nanbeige-4.3-33b-metal.md) |
@@ -45,6 +48,7 @@ For agent-assisted contributions, read the [TensorFold contributor skill](SKILL.
 | Ripple-65B-Preview | [Native CUDA, the publisher's NVFP4 release](ripple-65b-cuda.md), [native CUDA, the 5.0 bpw EXL3 pack](ripple-65b-cuda.md#exl3-pack), [native Metal, the publisher's NVFP4 and bf16 releases](ripple-65b-metal.md) |
 | Ling-3.0-tiny | [Native CPU on aarch64 Linux, the Q4_K_M GGUF, exact greedy decode from token IDs](ling-3.0-tiny-cpu.md) |
 | SenseNova-Loop-9B | [Native Metal with BF16/AWQ and images; CUDA BF16 text with opt-in MTP](sensenova-loop-9b.md) |
+| Qwen4-35B-A3B | [Which CUDA build serves `qwen4_moe`, measured on one GB10](qwen4-35b-a3b-cuda.md) |
 
 [Persisted serving-state identities](persisted-serving-keys.md) lists the disk owners, their compatibility keys and stale-state host checks.
 
@@ -86,7 +90,7 @@ one gained, and which code owns it. For the Python engine, frozen at 0.6.6, the 
 [adding an MLX family](adding-a-family.md), [adding a CUDA family](adding-a-cuda-family.md) and
 [CUDA implementation rules](cuda.md).
 [Training a drafter](training-a-drafter.md) takes a target's `--record` output to a learned block drafter, with
-what each step gained on Kolibri-1.
+what each step gained on Kolibri-1 (now Bienenelfe-1).
 [EXL3 weights](exl3.md) and [universal EXL3 experts](exl3-universal-experts.md) describe the shared EXL3
 module @vcruz305 wrote for the Python engine's CUDA families in [#42](https://github.com/ashhart/TensorFold/pull/42):
 any codebook, any width per tensor, one grouped launch per MoE projection.
@@ -154,3 +158,5 @@ streams at different lengths. After changing a kernel or runtime, regenerate ser
 
 Measure dependent operations and complete requests. Independent microbenchmarks can hide launch cost,
 weight-cache effects and lost overlap with other work.
+
+For provisional backend bringup, see the [CDNA3 gfx942 HIP foundation](amd-cdna3-hip.md).

@@ -2,6 +2,7 @@
 const std = @import("std");
 const json = @import("json");
 const model_text = @import("model_text.zig");
+const normalize = @import("tool_schema_normalize.zig");
 const native_reply = @import("native_reply.zig");
 const tool_specs = @import("tool_specs.zig");
 const Allocator = std.mem.Allocator;
@@ -130,7 +131,7 @@ fn finishTool(a: Allocator, payload: []const u8, tools: []const Value, calls: *s
         rejected.* += 1;
         return;
     };
-    const arguments = document.get("args") orelse {
+    var arguments = document.get("args") orelse {
         rejected.* += 1;
         return;
     };
@@ -143,6 +144,10 @@ fn finishTool(a: Allocator, payload: []const u8, tools: []const Value, calls: *s
     for (tools) |tool| {
         if (std.mem.eql(u8, name, try tool_specs.toolName(a, tool))) {
             offered = true;
+            const definition = tool.get("function") orelse tool;
+            if (normalize.enabled(definition)) if (definition.get("parameters")) |schema| {
+                arguments = try normalize.normalize(a, arguments, schema);
+            };
             break;
         }
     }
@@ -227,6 +232,8 @@ pub const Stream = struct {
     track_raw: bool = false,
     raw_ok: bool = true, // every token has token-local bytes; false: the raw text cannot place a stop
     decoded: RawText = .{}, // `raw` as the lossy decode reads it: stops are found there, then placed in `raw`
+    stop_scanned: usize = 0, // decoded bytes already ruled out as the start of a stop
+    payload_ascii: usize = 0, // consecutive ASCII bytes in payload tokens since the last control
 
     pub fn init(a: Allocator, text: model_text.Text) Allocator.Error!Stream {
         return .{ .a = a, .text = text, .resolved = try resolve(a, text) };
@@ -292,9 +299,31 @@ pub const Stream = struct {
     fn keepRaw(s: *Stream, ids: []const u32) Allocator.Error!void {
         for (ids) |id| {
             if (!s.raw_ok) return;
-            if (try s.text.tokenBytes(s.a, id)) |bytes| try s.raw.appendSlice(s.a, bytes) else s.raw_ok = false;
+            const bytes = (try s.text.tokenBytes(s.a, id)) orelse {
+                s.raw_ok = false;
+                return;
+            };
+            try s.raw.appendSlice(s.a, bytes);
+            if (s.payload(id)) {
+                for (bytes) |b| s.payload_ascii = if (b < 128) s.payload_ascii + 1 else 0;
+            } else s.payload_ascii = 0;
         }
         if (s.raw_ok) try s.decoded.add(s.a, s.raw.items);
+    }
+
+    /// Hide a possible stop at the end of a single payload without rebuilding the parser.
+    pub fn hideTail(s: *const Stream, result_: *Result, n: usize) bool {
+        // Keep one ASCII byte before the cut so an earlier UTF-8 lead byte stays settled.
+        if (n >= s.payload_ascii) return false;
+        switch (s.state) {
+            .thinking => result_.reasoning = result_.reasoning[0 .. result_.reasoning.len - n],
+            .content => result_.content = result_.content[0 .. result_.content.len - n],
+            .none => if (s.bare()) {
+                result_.content = result_.content[0 .. result_.content.len - n];
+            },
+            .tool_json, .foreign => {}, // no visible payload or call closes within the tail
+        }
+        return true;
     }
 
     /// Consume only the new suffix; ids is a monotonically growing full prefix, and EOS stripping must never shrink it.

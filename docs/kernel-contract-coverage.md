@@ -130,6 +130,15 @@ lower bound, a decode seeing the key before its window, a prompt attention seein
 wrap 64 slots early, nibbles read high first, a scale's exponent bias off by one, the global applied after the sum
 rounds, a dequantization leaving out a block's scale, and a GEMM never taking the global. Their launches are in
 `ricursive_records.zig`.
+Metal also checks mlx_tf's fused Ergo down-projection, `tfq5_moe_down_rmsnorm_sum_bf16` (`metal_tfq5_moe.zig`), at
+uniform and mixed TFQ5 rates. Without the residual add, and with a residual of zeros, it must equal the bytes of the
+two kernels serving runs, `tfq5_moe_down_f32` then `ergo_expert_rmsnorm_weighted_sum_f32`, each compiled as its loader
+compiles it. Those kernels take no residual, so a random residual is checked twice: against float64 in place, and for
+bytes against a test-only copy of the second kernel whose store adds its fp32 sum onto the residual before rounding to
+bf16. Seven controls go red at `shapes`: one drops the slot accumulation, one the cross-lane RMS sum, two the residual
+add, one rounds the sum to bf16 before adding the residual, and two flip a bit of the two kernels' bytes at K = 4,096.
+Seeds 15 and 29 at 2 x 8,192 x 256 are pinned, with a control that restores the unqualified `rsqrt` and must differ on
+both (`metal_tfq5_moe_checks.zig`).
 CUDA: the RMS norm rows (16-byte form and the fp32-out tree), the bf16 residual's norm tails (MLX's rounded rows and
 the once-rounded ones, each checked on its residual and its output, with four controls each dropping a rounding point), Nemotron's router logits (and their 128-row tiles,
 bit-equal to them) and top-k, the latent top-k's decode form (bit-equal to `tf_super_topk`), the latent combine and
@@ -192,7 +201,7 @@ rows by id (FP32 in prompt row order) and their means, step 5's option summary, 
 the scorer's input rows) and their gate, each within float64's bound at the head's BF16 points. Two controls: a layer
 norm summed in bf16 and a softmax that skips non-finite scores.
 CUDA checks the same head (`joint_schema.cu`, `zig/tests/cuda/contract_js_*.zig`) with the same cases, plus the
-lexical sums read from the engine's packed BF16 lm_head (`tf_js_lex_sums`) and the head's residual add and broadcast.
+lexical sums read from the engine's packed or row-major BF16 lm_head (`tf_js_lex_sums_v2`) and the head's residual add and broadcast.
 Every kernel has a planted control (`contract_js_controls.cuh`), each naming the gate that catches it.
 
 HIP also checks the router over the rows a checkpoint already holds in bf16 (`tf_router_bf16`, and its fp16-activation

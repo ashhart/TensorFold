@@ -9,7 +9,7 @@ const Group = cuda.tp_group.Group;
 /// Every rank opens the wire and lends it to `g` once every probe matched NCCL; one rank failing leaves all on NCCL.
 pub fn open(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, g: *Group, on: bool) !void {
     if (comptime builtin.os.tag != .linux) return; // fabric/tp's sockets and verbs
-    if (!on) return;
+    if (!on or try cuda.peer_fabric_policy.forceHost()) return;
     if (g.world < 3) {
         if (g.rank == 0) std.log.info("TF_GLM_ROCE_MULTI=1 takes three ranks or more; {d} keep their own route", .{g.world});
         return;
@@ -23,6 +23,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, g: *Group
         return;
     };
     g.multi = .{ .ctx = w, .fits = fits, .gather = gather, .check = check, .abort = abort, .deinit = deinit };
+    try g.verifyWire(d);
 }
 
 /// Whether NCCL keeps the small gathers after `err`: no gather of the probe's entered yet, or every rank's verdict.
@@ -61,7 +62,7 @@ fn borrow(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, g: *const G
 
 /// The wire settings used by borrow, kept separate from device setup so the host can check the exact options.
 fn wireOptions(cfg: tp.Config, hcas: []const tp.roce_verbs.HcaSpec) tp.roce_multi.Options {
-    return .{ .relay = cfg.roce_relay, .relay_max_bytes = cfg.roce_relay_max_bytes, .wire = if (cfg.roce_wire == .shm) .shm else .verbs, .hcas = hcas, .traffic_class = cfg.roce_tc, .cpu = cfg.roce_cpu, .max_bytes = cfg.mailbox_max_bytes, .timeout_ns = cfg.mailbox_timeout_ns, .fast = cfg.roce_fast, .blocks = cfg.roce_blocks };
+    return .{ .relay = cfg.roce_relay, .relay_max_bytes = cfg.roce_relay_max_bytes, .wire = if (cfg.roce_wire == .shm) .shm else .verbs, .hcas = hcas, .traffic_class = cfg.roce_tc, .cpu = cfg.resolvedRoceCpu(), .max_bytes = cfg.mailbox_max_bytes, .timeout_ns = cfg.mailbox_timeout_ns, .fast = cfg.roce_fast, .blocks = cfg.roce_blocks };
 }
 
 /// Called before startup or weight loading, using the family's already checked rank/world.

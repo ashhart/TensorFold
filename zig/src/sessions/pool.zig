@@ -130,16 +130,19 @@ pub const Slot = struct {
         const w = p.world;
         var before: [max_world]u32 = undefined;
         s.reservedSpan(&before);
+        var extra_over: u32 = 0;
         if (s.quota) |q| if (need > q) {
             // past the reservation: only pages nobody else reserved, residue by residue
             var extra: [max_world]u32 = undefined;
             span(@max(q, s.len), need, w, &extra);
             for (0..w) |r| if (extra[r] > p.free[r].count() -| (p.reserved[r] - before[r])) return error.PoolExhausted;
-            s.over += need - @max(q, s.len);
+            extra_over = need - @max(q, s.len);
         };
         var want: [max_world]u32 = undefined;
         span(s.len, need, w, &want);
-        for (0..w) |r| if (want[r] > p.free[r].count()) return error.PoolExhausted;
+        // this slot's own unmapped quota is free to it; other slots' reservations are not
+        for (0..w) |r| if (want[r] > p.free[r].count() -| (p.reserved[r] - before[r])) return error.PoolExhausted;
+        s.over += extra_over;
         const lo = s.len;
         for (lo..need) |k| {
             const pg = p.takeAt(@intCast(k)) catch unreachable; // counted above
@@ -473,6 +476,34 @@ test "residues, holders, quotas and the device tables" {
     try c.push(try p.takeAt(2));
     try std.testing.expectEqual(@as(u16, 3), p.holders(b.pages[0]));
     try std.testing.expectEqual(@as(u32, 0), c.pages[2] % 2);
+}
+
+test "refused growth leaves overage unchanged and respects another slot's reservation" {
+    const gpa = std.testing.allocator;
+    var p = try Pool.init(gpa, .{ .families = &.{}, .page = 16 }, 32 * 16, 1, 0);
+    defer p.deinit();
+    const bulk = try p.newSlot(32 * 16);
+    const admitted = try p.newSlot(32 * 16);
+    const other = try p.newSlot(32 * 16);
+    try bulk.ensure(22 * 16); // 10 pages free
+    admitted.reserve(8);
+    // Past its quota the extra check passes but the full map does not: overage must stay unchanged.
+    try std.testing.expectError(error.PoolExhausted, admitted.ensure(14 * 16));
+    try std.testing.expectEqual(@as(u32, 0), admitted.len);
+    try std.testing.expectEqual(@as(u32, 0), admitted.over);
+    try std.testing.expectEqual(@as(?u32, 8), admitted.quota);
+    // Another slot's reservation is not available to this slot even inside its own quota.
+    other.reserve(4);
+    try std.testing.expectError(error.PoolExhausted, admitted.ensure(8 * 16));
+    try std.testing.expectEqual(@as(u32, 0), admitted.len);
+    try std.testing.expectEqual(@as(u32, 0), admitted.over);
+    // After the other reservation is gone, the admitted slot maps its quota from the free pages.
+    other.reserve(null);
+    try admitted.ensure(8 * 16);
+    try std.testing.expectEqual(@as(u32, 8), admitted.len);
+    try std.testing.expectEqual(@as(u32, 0), admitted.over);
+    _ = try admitted.releaseAll();
+    _ = try bulk.releaseAll();
 }
 
 test "admission without a capacity still reserves prompt, reply and slack pages" {

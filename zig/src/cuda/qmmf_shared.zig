@@ -2,8 +2,8 @@
 const q = @import("qmmf.zig");
 const launch = @import("launch.zig");
 const Stream = @import("stream.zig").Stream;
-pub const symbols = [4][:0]const u8{ "tf_qmmf_shared16_half", "tf_qmmf_shared16", "tf_qmmf_shared32", "tf_qmmf_shared64" };
-pub const fp4_symbols = [4][:0]const u8{ "tf_qmmf_shared16_fp4_half", "tf_qmmf_shared16_fp4", "tf_qmmf_shared32_fp4", "tf_qmmf_shared64_fp4" };
+pub const symbols = [_][:0]const u8{ "tf_qmmf_shared16_half", "tf_qmmf_shared16", "tf_qmmf_shared32", "tf_qmmf_shared64" };
+pub const fp4_symbols = [_][:0]const u8{ "tf_qmmf_shared16_fp4_half", "tf_qmmf_shared16_fp4", "tf_qmmf_shared32_fp4", "tf_qmmf_shared64_fp4" };
 
 /// Eligible when BF16 or FP4, one K slice, and aligned strides (`ldx`, `ldy`); else fall back.
 pub fn eligible(l: q.Lane, m: usize, w: q.Weight, ldx: usize, ldy: usize) bool {

@@ -35,7 +35,7 @@ const credential_names = [_][]const u8{"BRAVE_SEARCH_API_KEY"};
 /// The first flag that keeps request content on disk, sends it to another process or fetches its URLs; null: none.
 pub fn kept(args: cli.Args) ?[]const u8 {
     const checks = [_]struct { []const u8, bool }{
-        .{ "--record", args.record != null },
+        .{ "--record", args.record != null or args.record_lens != null },
         .{ "--prompt-cache-gib", (args.prompt_cache_gib orelse 0) > 0 },
         .{ "--checkpoint-slots", (args.checkpoint_slots orelse 0) > 0 },
         .{ "--prompt-cache-disk or --learn-conversations", args.learn_conversations },
@@ -53,6 +53,10 @@ pub fn kept(args: cli.Args) ?[]const u8 {
         .{ "--vision-pdf", args.vision_pdf }, // a request's PDF parsed in a child process, which no deny-attach covers
         .{ "--manage-voices", args.voice.manage }, // a request's reference audio and transcript kept in the catalog
         .{ "--vision", args.vision }, // image, video and PDF input: their codecs are found outside the engine's folder
+        .{ "--workspace or --workspace-state", args.workspace != null or args.workspace_state != null }, // token ids
+        .{ "--media-jobs-dir", args.media_jobs_dir != null }, // a job's request and its result kept in the folder
+        .{ "--prefill-from or --mcdma-link", args.remote_prefill.on() }, // the prompt goes to the other host
+        .{ "--mcdma-produce", args.remote_prefill.produce != null }, // sends hand-off prompt state over link
     };
     for (checks) |c| if (c[1]) return c[0];
     return null;
@@ -137,7 +141,7 @@ pub const native_ops = struct {
     pub fn swapUsage() !SwapUsage {
         var usage: SwapUsage = undefined;
         var len: usize = @sizeOf(SwapUsage);
-        if (std.c.sysctlbyname("vm.swapusage", &usage, &len, null, 0) != 0 or len != @sizeOf(SwapUsage)) return error.SwapUnreadable;
+        if (@import("sys").sysctlByName("vm.swapusage", &usage, &len, null, 0) != 0 or len != @sizeOf(SwapUsage)) return error.SwapUnreadable;
         return usage;
     }
 };

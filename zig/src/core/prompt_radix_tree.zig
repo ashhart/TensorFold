@@ -452,6 +452,63 @@ pub const Tree = struct {
         t.evictAt(f);
     }
 
+    /// Drops `f` without pruning its node, so page-only callers can preserve shorter shared prefixes.
+    pub fn dropState(t: *Tree, f: Found, reason: why.Reason) void {
+        const before = t.removal_reason;
+        t.removal_reason = reason;
+        defer t.removal_reason = before;
+        if (f.tail) |i| {
+            std.debug.assert(f.node.pins == 0);
+            return t.dropTail(f.node, i);
+        }
+        const e = f.node.entry orelse return;
+        std.debug.assert(f.node.pins == 0);
+        why.removed(t, f, reason);
+        t.dropEntry(e);
+        f.node.entry = null;
+        t.snaps -= 1;
+        t.counts.evicted += 1;
+    }
+
+    /// Removes one empty unpinned leaf without walking up into shorter ancestors.
+    pub fn dropLeaf(t: *Tree, n: *Node, reason: why.Reason) void {
+        const parent = n.parent orelse return;
+        if (n.kids.items.len > 0 or n.entry != null or n.tails.items.len > 0 or n.pins > 0) return;
+        const before = t.removal_reason;
+        t.removal_reason = reason;
+        defer t.removal_reason = before;
+        const slot = std.mem.indexOfScalar(*Node, parent.kids.items, n).?;
+        why.pruned(t, n);
+        _ = parent.kids.swapRemove(slot);
+        t.drop(n);
+    }
+
+    /// Trims an empty unpinned leaf to its first `keep` whole pages, dropping only the removed suffix.
+    pub fn truncateLeaf(t: *Tree, n: *Node, keep: usize, reason: why.Reason) !void {
+        const parent = n.parent orelse return;
+        if (n.kids.items.len > 0 or n.entry != null or n.tails.items.len > 0 or n.pins > 0) return;
+        if (keep == 0) return t.dropLeaf(n, reason);
+        if (keep >= t.npages(n)) return;
+        const cut = parent.end + keep * t.page;
+        const head_tokens = try t.gpa.dupe(u32, n.tokens[0 .. keep * t.page + t.ahead]);
+        errdefer t.gpa.free(head_tokens);
+        const head_pages = try t.gpa.dupe(u32, n.pages[0 .. keep * t.per]);
+        errdefer t.gpa.free(head_pages);
+        const head_images = try t.gpa.dupe(Identity, overlapping(n.images, parent.end, cut + t.ahead));
+        const before = t.removal_reason;
+        t.removal_reason = reason;
+        defer t.removal_reason = before;
+        why.pruned(t, n);
+        for (n.pages[keep * t.per ..]) |id| t.holds.drop(t.pages, id);
+        t.gpa.free(n.tokens);
+        t.gpa.free(n.pages);
+        t.gpa.free(n.images);
+        n.tokens = head_tokens;
+        n.pages = head_pages;
+        n.images = head_images;
+        n.end = @intCast(cut);
+    }
+
     fn dropTail(t: *Tree, n: *Node, i: usize) void {
         why.removed(t, @as(Found, .{ .node = n, .tail = i }), t.removal_reason);
         t.dropEntry(n.tails.orderedRemove(i));

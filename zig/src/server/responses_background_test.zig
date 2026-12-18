@@ -571,7 +571,7 @@ test "background Responses: replay reports a queued turn before any visible gene
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var lane: Lane = .{ .io = t.io, .arena = .init(t.allocator) };
+    var lane: Lane = .{ .io = t.io, .arena = .init(t.allocator), .hold_first = true };
     try lane.start();
     defer lane.deinit();
     const srv = try serve(&lane);

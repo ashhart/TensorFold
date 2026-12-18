@@ -73,7 +73,7 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     const count = std.mem.endsWith(u8, auth.routePath(conn.path), "/count_tokens");
     var cx: Cx = .{ .a = a };
     const prepared = blk: {
-        const raw = switch (http_body.read(conn, a, http_body.limit) catch return) {
+        const raw = switch (http_body.read(conn, a, srv.requestBodyLimit(http_body.limit)) catch return) {
             .ok => |b| b,
             .refused => |m| return sendError(conn, a, m, 400),
         };
@@ -94,7 +94,7 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     reply.init() catch return;
     var wire: Wire = .{ .reply = &reply };
     const format_name = translate_mod.formatName(prepared[1]);
-    openai.runNamed(srv, a, wire.out(), .{ .conn = conn }, true, prepared[0], format_name, translate_mod.thinkingSent(prepared[1]), false);
+    openai.runNamed(srv, a, wire.out(), .{ .conn = conn }, true, prepared[0], format_name, translate_mod.thinkingSent(prepared[1]), false, false);
     if (wire.opened or wire.status == null or conn.broken) return;
     const payload = wire.payload;
     if (wire.status.? != 200) {
@@ -116,7 +116,12 @@ const Wire = struct {
     payload: Value = .null,
 
     fn out(w: *Wire) openai.Out {
-        return .{ .ctx = w, .vt = &.{ .open = open, .event = event, .reply = whole, .keepalive = ping } };
+        return .{ .ctx = w, .vt = &.{ .incremental = true, .stream_event = streamEvent, .open = open, .event = event, .reply = whole, .keepalive = ping } };
+    }
+
+    fn streamEvent(ctx: *anyopaque, event_: @import("core").stream_tool.StreamEvent, id: []const u8) error{Closed}!void {
+        const w: *Wire = @ptrCast(@alignCast(ctx));
+        return @import("stream_tool_anthropic.zig").emit(w.reply, event_, id);
     }
 
     fn open(ctx: *anyopaque, prompt_len: usize) error{Closed}!void {
@@ -151,7 +156,7 @@ const Call = struct { id: []const u8 = "", name: []const u8 = "", arguments: []c
 const Pending = struct { kind: []const u8, text: []const u8 };
 
 /// Typed Messages events from chat chunks, each delta on a block of its own type.
-const Reply = struct {
+pub const Reply = struct {
     a: Allocator,
     conn: *Conn,
     model: []const u8,
@@ -183,17 +188,17 @@ const Reply = struct {
         try r.base.put(a, "usage", r.tokens);
     }
 
-    fn send(r: *Reply, kind: []const u8, payload: *json.Object) E!void {
+    pub fn send(r: *Reply, kind: []const u8, payload: *json.Object) E!void {
         return sse.event(r.conn, r.a, kind, .{ .object = payload });
     }
 
-    fn obj(r: *Reply, kind: []const u8) E!*json.Object {
+    pub fn obj(r: *Reply, kind: []const u8) E!*json.Object {
         const o = json.newObject(r.a) catch return error.Closed;
         o.put(r.a, "type", .{ .string = kind }) catch return error.Closed;
         return o;
     }
 
-    fn put(r: *Reply, o: *json.Object, k: []const u8, v: Value) E!void {
+    pub fn put(r: *Reply, o: *json.Object, k: []const u8, v: Value) E!void {
         o.put(r.a, k, v) catch return error.Closed;
     }
 
@@ -203,7 +208,7 @@ const Reply = struct {
         try r.send("message_start", o);
     }
 
-    fn close(r: *Reply) E!void {
+    pub fn close(r: *Reply) E!void {
         const kind = r.kind orelse return;
         if (std.mem.eql(u8, kind, "thinking")) {
             const d = try r.obj("signature_delta");
@@ -219,7 +224,7 @@ const Reply = struct {
         r.kind = null;
     }
 
-    fn text(r: *Reply, kind: []const u8, value: []const u8) E!void {
+    pub fn text(r: *Reply, kind: []const u8, value: []const u8) E!void {
         if (value.len == 0) return;
         if (r.active != null) {
             r.pending.append(r.a, .{ .kind = kind, .text = value }) catch return error.Closed;

@@ -94,6 +94,10 @@ pub const Switch = enum {
     TF_QWEN4_FAST_PROJ,
     TF_QWEN4_FUSED_ARGMAX,
     TF_QWEN4_LAZY_MAPS,
+    TF_MTP_TREES,
+    TF_MTP_BATCH,
+    TF_NO_TREES,
+    TF_MTP_PLAIN_GUARD,
     TF_LFM3_PARALLEL_REPAIR,
     slide_learn_mode,
     TF_DSV41_EXPERT_TOPP,
@@ -117,6 +121,8 @@ pub const Switch = enum {
     TF_DSV41_ROWS_CAP,
     TF_DSV41_TOOL_GRAMMAR,
     TF_DSV41_COPY_DRAFTER,
+    TF_QWEN35_CUDA_ANCHOR,
+    TF_QWEN35_CUDA_INLINE,
 };
 pub const Syntax = enum { count, one, auto, present, not_zero };
 pub const Scope = struct { backend: []const u8, families: []const []const u8 };
@@ -204,7 +210,7 @@ const qwen4_scopes: []const Scope = &.{ .{ .backend = "cuda", .families = qwen4_
 /// GLM-5.3-Flash and full GLM-5.3 on the one GLM CUDA engine.
 const glm: []const []const u8 = &.{ "glm5_next", "glm_moe_dsa" };
 /// The CUDA families whose host prompt cache the generic CUDA host builds (cuda_keep_others_test.zig checks the list).
-pub const cuda_cache: []const []const u8 = &.{ "nemotron_h", "nemotron_h_omni", "nemo_speechlm", "glm5_next", "glm_moe_dsa", "minimax_m3_vl", "qwen3_5", "qwen3_5_moe", "sensenova_loop", "qwen4_exp", "kolibri1", "gemma4", "gemma4_unified", "spark2_5", "dory", "lfm2_moe", "muse_spark", "hy_v4_flash", "ricursive", "inkling2_loop", "lfm3", "ernie5_5_moe" };
+pub const cuda_cache: []const []const u8 = &.{ "nemotron_h", "nemotron_h_omni", "nemo_speechlm", "glm5_next", "glm_moe_dsa", "minimax_m3_vl", "qwen3_5", "qwen3_5_moe", "sensenova_loop", "qwen4_exp", "kolibri1", "gemma4", "gemma4_unified", "spark2_5", "dory", "lfm2_moe", "muse_spark", "hy_v4_flash", "ricursive", "inkling2_loop", "lfm3", "ernie5_5_moe", "nanbeige" };
 
 pub const entries = [_]Entry{
     .{ .id = .TF_CUDA_ROUND_TRACE, .families = &.{"qwen3_5"}, .class = .debug, .syntax = .one, .report_values = &.{"1"}, .effect = "Record complete CUDA round attribution in an instrumentation build", .evidence = "Default compiled out; device measurement pending" },
@@ -296,6 +302,10 @@ pub const entries = [_]Entry{
     .{ .id = .TF_QWEN4_FAST_PROJ, .families = qwen4_families, .backend = "multiple", .scopes = qwen4_scopes, .class = .identical, .report_values = &.{"1"}, .effect = "Exact 1 runs the vectorized weight-only projections; unset keeps the plain ones", .evidence = "documented bit-for-bit arithmetic order on Metal and CUDA" },
     .{ .id = .TF_QWEN4_FUSED_ARGMAX, .families = qwen4_families, .backend = "multiple", .scopes = qwen4_scopes, .class = .identical, .report_values = &.{"1"}, .effect = "Exact 1 fuses the BF16 LM head with exact greedy argmax; unset keeps the separate launches", .evidence = "documented exact argmax; full logits never written" },
     .{ .id = .TF_QWEN4_LAZY_MAPS, .families = qwen4_families, .backend = "multiple", .scopes = qwen4_scopes, .class = .identical, .report_values = &.{"1"}, .effect = "Exact 1 maps each checkpoint tensor on first use; unset maps every shard whole (iOS defaults on)", .evidence = "mapping strategy only; documented same rows, weights and tokens" },
+    .{ .id = .TF_MTP_TREES, .families = &.{ "qwen3_5", "qwen3_5_moe" }, .backend = "cuda", .class = .identical, .syntax = .one, .report_values = &.{"1"}, .effect = "Only exact 1 drafts as a verified tree instead of one chain; unset keeps chains", .evidence = "every drafted token still verifies against the target" },
+    .{ .id = .TF_MTP_BATCH, .families = &.{ "qwen3_5", "qwen3_5_moe", "sensenova_loop" }, .backend = "cuda", .class = .identical, .report_values = &.{"0"}, .effect = "Draft forwards batch across streams by default; exact 0 keeps one stream at a time", .evidence = "batching shares launches; verified output is unchanged" },
+    .{ .id = .TF_NO_TREES, .families = &.{ "qwen3_5", "qwen3_5_moe" }, .backend = "cuda", .class = .identical, .syntax = .one, .report_values = &.{"1"}, .effect = "Only exact 1 keeps the CUDA drafter to chains for comparison; retains precedence over TF_DRAFT_NODES", .evidence = "comparison knob; verified output is unchanged" },
+    .{ .id = .TF_MTP_PLAIN_GUARD, .families = &.{"sensenova_loop"}, .backend = "metal", .class = .identical, .report_values = &.{"0"}, .effect = "A plain-round fallback runs alongside MTP by default; exact 0 drops it", .evidence = "fallback scheduling only; emitted tokens still verify" },
     .{ .id = .TF_LFM3_PARALLEL_REPAIR, .families = &.{"lfm3"}, .backend = "metal", .class = .identical, .syntax = .one, .effect = "Only exact 1 parallelizes LFM3's exact range repair; unset keeps inline replay", .evidence = "KF14; default off; Metal two-path byte gate required" },
     .{ .id = .TF_DSV41_EXPERT_TOPP, .families = &.{"deepseek_v41"}, .class = .experimental, .syntax = .present, .effect = "Expert top-p routing mass", .evidence = "#2370" },
     .{ .id = .TF_DSV41_NUCLEUS, .families = &.{"deepseek_v41"}, .class = .arithmetic, .syntax = .present, .effect = "Nucleus candidate count", .evidence = "#2370" },
@@ -318,10 +328,12 @@ pub const entries = [_]Entry{
     .{ .id = .TF_DSV41_ROWS_CAP, .families = &.{"deepseek_v41"}, .class = .arithmetic, .syntax = .present, .effect = "Rows in each forward bucket", .evidence = "#2370" },
     .{ .id = .TF_DSV41_TOOL_GRAMMAR, .families = &.{"deepseek_v41"}, .class = .experimental, .syntax = .present, .effect = "Legacy alias of the server-wide auto-tool grammar policy", .evidence = "#2370" },
     .{ .id = .TF_DSV41_COPY_DRAFTER, .families = &.{"deepseek_v41"}, .class = .experimental, .syntax = .present, .effect = "Adaptive suffix copy drafting in the lookup planner", .evidence = "#2638" },
+    .{ .id = .TF_QWEN35_CUDA_ANCHOR, .families = qwen, .class = .arithmetic, .syntax = .one, .effect = "One aligned suffix checkpoint on eligible in-memory CUDA prompts", .evidence = "Experimental; disabled by default; requires request starts and tail retention" },
+    .{ .id = .TF_QWEN35_CUDA_INLINE, .families = qwen, .class = .arithmetic, .syntax = .one, .effect = "Keep a CUDA suffix checkpoint within a single ModelOpt prefill", .evidence = "Experimental and disabled by default. Requires aligned suffix checkpoints" },
 };
 
 comptime {
-    @setEvalBranchQuota(20000);
+    @setEvalBranchQuota(40000);
     for (std.enums.values(Switch)) |id| {
         var found = false;
         for (entries) |e| if (e.id == id) {

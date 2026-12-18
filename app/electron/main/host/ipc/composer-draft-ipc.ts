@@ -10,14 +10,14 @@ import { assistantDraftScope, assistantSourceConfiguration, isAssistantOverviewD
 import { connectorSourceBinding } from '../../../agent/connector-source-binding'
 
 const pending = new Map<string, { sender: WebContents; resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
-const rendererLifecycle = new WeakMap<WebContents, { everLoaded: boolean }>()
+const rendererLifecycle = new WeakMap<WebContents, { everLoaded: boolean; gone: boolean }>()
 
 function isInitialBlankUrl(url: string): boolean { return url === '' || url === 'about:blank' }
 
 /** Register immediately after allocating the app window, before any load/navigation. */
 export function observeComposerDraftRenderer(sender: WebContents): void {
   if (rendererLifecycle.has(sender)) return
-  const lifecycle = { everLoaded: false }
+  const lifecycle = { everLoaded: false, gone: false }
   rendererLifecycle.set(sender, lifecycle)
   const inspect = () => {
     try { if (!isInitialBlankUrl(sender.getURL())) lifecycle.everLoaded = true }
@@ -26,9 +26,20 @@ export function observeComposerDraftRenderer(sender: WebContents): void {
   inspect()
   // Once a document was admitted, a later blank URL must not bypass the ACK fence.
   sender.on('did-start-navigation', (_event, url, _inPlace, isMainFrame) => {
+    if (isMainFrame) lifecycle.gone = false
     if (isMainFrame && !isInitialBlankUrl(url)) lifecycle.everLoaded = true
   })
   sender.on('did-finish-load', inspect)
+  // A crashed renderer can never acknowledge a flush, and the unsaved text it held is already lost.
+  sender.on('render-process-gone', () => {
+    lifecycle.gone = true
+    for (const [requestId, waiting] of pending) {
+      if (waiting.sender !== sender) continue
+      pending.delete(requestId)
+      clearTimeout(waiting.timer)
+      waiting.resolve()
+    }
+  })
 }
 
 function rendererNeverLoaded(sender: WebContents): boolean {
@@ -90,7 +101,7 @@ export function registerComposerDraftIpc(): void {
 
 /** Call from an awaited close/quit guard before destroying the renderer or its IPC bridge. */
 export async function requestRendererDraftFlush(sender: WebContents | null, timeoutMs = 15_000): Promise<void> {
-  if (sender && !sender.isDestroyed() && !rendererNeverLoaded(sender)) {
+  if (sender && !sender.isDestroyed() && rendererLifecycle.get(sender)?.gone !== true && !rendererNeverLoaded(sender)) {
     const requestId = randomUUID()
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {

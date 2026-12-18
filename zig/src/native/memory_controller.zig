@@ -98,7 +98,7 @@ pub const Holder = struct {
                 };
                 return .{
                     .units = @intCast(b.units.items.len),
-                    .affected = b.maxParentId() + 1,
+                    .affected = std.math.add(u32, b.maxParentId(), 1) catch return .{ .err = "ParentIdsExhausted" },
                     .bytes = b.last_bytes,
                 };
             },

@@ -4,6 +4,7 @@ const q35v = @import("qwen35_vulkan");
 const engine_mod = q35v.engine;
 const pinned = q35v.config;
 const q35s = @import("qwen35_shaders");
+const vk_api = @import("vulkan");
 const sys = @import("sys");
 
 const receipt = @import("qwen35_model_receipt.zig");
@@ -198,7 +199,7 @@ fn readOracleMeta(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, oracle_dir:
 }
 
 // The bundle: qwen35_shaders SPIR-V per ShaderBundle field, shared by the probe and the load test.
-fn bundle() engine_mod.ShaderBundle {
+fn bundle(opt_in: bool) engine_mod.ShaderBundle {
     return .{
         .ops = .{
             .qmm_bf16 = &q35s.qmm_bf16,
@@ -218,6 +219,7 @@ fn bundle() engine_mod.ShaderBundle {
         },
         .norm = .{
             .norm_bf16 = &q35s.norm_bf16,
+            .norm_bf16_sg = &q35s.norm_bf16_sg,
             .add_bf16 = &q35s.add_bf16,
             .add_preserve_bf16 = &q35s.add_preserve_bf16,
             .add_fix_bf16 = &q35s.add_fix_bf16,
@@ -225,6 +227,9 @@ fn bundle() engine_mod.ShaderBundle {
             .swiglu_bf16 = &q35s.swiglu_bf16,
             .norm_f32 = &q35s.norm_f32,
             .norm_f32_in = &q35s.norm_f32_in,
+            .norm_f32_sg = &q35s.norm_f32_sg,
+            .norm_f32_in_sg = &q35s.norm_f32_in_sg,
+            .norm_bf16_in_sg = &q35s.norm_bf16_in_sg,
             .norm_bf16_in = &q35s.norm_bf16_in,
             .add_f32 = &q35s.add_f32,
             .add_wide_bf16 = &q35s.add_wide_bf16,
@@ -247,6 +252,8 @@ fn bundle() engine_mod.ShaderBundle {
             .prefill_recur_bf16 = &q35s.prefill_recur_bf16,
             .gated_delta_decode_bf16 = &q35s.gated_delta_decode_bf16,
             .fast_norm_gated_bf16 = &q35s.fast_norm_gated_bf16,
+            .fast_norm_gated_bf16_sg = &q35s.fast_norm_gated_bf16_sg,
+            .fast_norm_gated_f32_sg = &q35s.fast_norm_gated_f32_sg,
             .copy_u16 = &q35s.copy_u16,
             .conv_dw1d_f32 = &q35s.conv_dw1d_f32,
             .gdn_split_f32 = &q35s.gdn_split_f32,
@@ -254,7 +261,7 @@ fn bundle() engine_mod.ShaderBundle {
             .fast_norm_gated_f32 = &q35s.fast_norm_gated_f32,
             .copy_u32 = &q35s.gdn_copy_u32,
         },
-        .greedy = .{ .finite_logits = &q35s.finite_logits, .argreduce_chunk = &q35s.argreduce_chunk, .argreduce_combine = &q35s.argreduce_combine },
+        .greedy = .{ .finite_logits = &q35s.finite_logits, .finite_logits_sg = vk_api.greedy.bundleScan(&q35s.finite_logits_sg, opt_in), .argreduce_chunk = &q35s.argreduce_chunk, .argreduce_chunk_sg = vk_api.greedy.bundleScan(&q35s.argreduce_chunk_sg, vk_api.greedy.argreduceOptInProcess()), .argreduce_combine = &q35s.argreduce_combine, .argreduce_combine_sg = vk_api.greedy.bundleScan(&q35s.argreduce_combine_sg, vk_api.greedy.argreduceOptInProcess()) },
     };
 }
 
@@ -354,7 +361,7 @@ pub fn main(init: std.process.Init) !u8 {
     defer out.close(io);
 
     var got_vendor: u32 = 0;
-    const engine = Engine.initWithVendor(a, io, bundle(), opts.positional[0], opts.context, opts.timeout_ms * std.time.ns_per_ms, opts.vendor, &got_vendor) catch |e| {
+    const engine = Engine.initWithVendor(a, io, bundle(vk_api.greedy.scanOptInProcess()), opts.positional[0], opts.context, opts.timeout_ms * std.time.ns_per_ms, opts.vendor, &got_vendor) catch |e| {
         if (e == error.WrongVendor) {
             std.debug.print("FAIL device: vendor 0x{x:0>4} is not the requested 0x{x:0>4}\n", .{ got_vendor, opts.vendor.? });
             return 1;
@@ -584,7 +591,7 @@ test "prompt ids decode little-endian words without an alignment assumption" {
 test "the real engine load (TF_VULKAN_LOAD_DIR): device gates, pinned admission, every layer's uploads and state, then teardown; no forward" {
     const dir = sys.getenv("TF_VULKAN_LOAD_DIR") orelse return error.SkipZigTest;
     // init here: every device gate passed, the pinned-model admission read the real config, the zeroed state exists.
-    const engine = try Engine.init(testing.allocator, testing.io, bundle(), dir, 256, 60 * std.time.ns_per_s);
+    const engine = try Engine.init(testing.allocator, testing.io, bundle(vk_api.greedy.scanOptInProcess()), dir, 256, 60 * std.time.ns_per_s);
     defer engine.deinit();
     try testing.expectEqual(@as(usize, pinned.layers), engine.model.layers.len);
     try testing.expectEqual(@as(u64, 0), engine.visible());

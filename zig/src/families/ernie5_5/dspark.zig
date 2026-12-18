@@ -8,6 +8,8 @@ const state = @import("state.zig");
 const hca = @import("hca.zig");
 const hca_cuda = @import("cuda_hca.zig");
 const multimax = @import("multimax.zig");
+const draft_halves = @import("draft_halves.zig");
+const tp = @import("tp.zig");
 
 const DeviceBuffer = cuda.DeviceBuffer;
 
@@ -51,7 +53,7 @@ pub const Draft = struct {
     kvn: u64,
     tok: u64, // i32 [rows][window + rows]: every block row's keys (the context's, then the block's), counts in cnt
     cnt: u64,
-    parts: cuda.mla.Partials,
+    hb: forward.HcaBufs,
     ev: u64, // bf16 [rank]: the previous token's Markov row
     bias: u64, // fp32 [vocab]: its bias on the next token's logits
     picks: u64, // i32 [2][rows]: each row's draft, then its fault (1: an output not finite)
@@ -60,8 +62,12 @@ pub const Draft = struct {
     cnt_host: []i32,
     picks_host: []i32,
     head: []u16, // bf16 [rows][hidden]: the block's head rows before the norm (for the float64 reference)
+    chain: ?draft_halves.Chain = null, // two ranks: the head and picks on each rank's half of the vocabulary
+    link: ?*tp.Session = null, // rank 0's: it asks the other rank for its half of each block
+    halved: ?bool = null, // whether the other rank holds its half (agreed on the first block that asks)
+    words: std.ArrayList(i64) = .empty,
 
-    fn buf(x: *Draft, len: usize) !u64 {
+    pub fn buf(x: *Draft, len: usize) !u64 {
         return x.keep(try DeviceBuffer.alloc(x.m.d, @max(len, 4)));
     }
 
@@ -85,7 +91,7 @@ pub const Draft = struct {
         const v: usize = c.vocab;
         const width = window + rows;
         const nch = (width + hca_cuda.hca.chunk - 1) / hca_cuda.hca.chunk;
-        var x: Draft = .{ .gpa = gpa, .m = m, .w = w, .rows = rows, .part = 0, .fold_scale = 0, .proj = 0, .mx = 0, .kv = 0, .kvn = 0, .tok = 0, .cnt = 0, .parts = undefined, .ev = 0, .bias = 0, .picks = 0, .tok_host = &.{}, .cnt_host = &.{}, .picks_host = &.{}, .head = &.{} };
+        var x: Draft = .{ .gpa = gpa, .m = m, .w = w, .rows = rows, .part = 0, .fold_scale = 0, .proj = 0, .mx = 0, .kv = 0, .kvn = 0, .tok = 0, .cnt = 0, .hb = m.hb, .ev = 0, .bias = 0, .picks = 0, .tok_host = &.{}, .cnt_host = &.{}, .picks_host = &.{}, .head = &.{} };
         errdefer x.deinit();
         x.fold_scale = try x.keep(try DeviceBuffer.fromHost(m.d, std.mem.asBytes(&w.fold_scale)));
         const lane = &m.k.lane;
@@ -104,7 +110,8 @@ pub const Draft = struct {
         x.tok = try x.buf(rows * width * 4);
         x.cnt = try x.buf(rows * 4);
         const part = nch * rows * @as(usize, c.hca.heads);
-        x.parts = .{ .po = try x.buf(part * hca.head_dim * 4), .pm = try x.buf(part * 4), .pl = try x.buf(part * 4) };
+        if (m.split) try @import("work_rows.zig").fullHca(&x, &x.hb, c, rows);
+        x.hb.parts = .{ .po = try x.buf(part * hca.head_dim * 4), .pm = try x.buf(part * 4), .pl = try x.buf(part * 4) };
         x.ev = try x.buf(@as(usize, c.dspark.rank) * 2);
         x.bias = try x.buf(v * 4);
         x.picks = try x.buf(2 * rows * 4);
@@ -122,6 +129,8 @@ pub const Draft = struct {
         x.gpa.free(x.cnt_host);
         x.gpa.free(x.picks_host);
         x.gpa.free(x.head);
+        if (x.chain) |*c| c.deinit();
+        x.words.deinit(x.gpa);
     }
 
     /// The context's store row base of draft layer i.
@@ -181,6 +190,7 @@ pub const Draft = struct {
             if (id >= v) return error.TokenOutOfVocab;
             try k.copy2d(s, m.w.embed + id * hidden * 2, hidden * 2, m.e + r * hidden * 2, hidden * 2, hidden * 2, 1);
         }
+        const halved = try x.ask(pending);
         // every row's keys: the context's last window (ring rows), then the block's rows (non-causal)
         const seen = q0 - ctx.from;
         for (0..n) |r| {
@@ -201,8 +211,8 @@ pub const Draft = struct {
                 try forward.mhcPre(k, s, c, wl.hyper[0], m.mix, m.res[cur], m.h, n);
             }
             const a = &wl.attention.hca;
-            var b = m.hb;
-            b.store, b.pos, b.tok, b.cnt, b.freq, b.parts = .{ x.store(ctx, i), m.posv + q0 * 4, x.tok, x.cnt, m.inv, x.parts };
+            var b = x.hb;
+            b.store, b.pos, b.tok, b.cnt, b.freq = .{ x.store(ctx, i), m.posv + q0 * 4, x.tok, x.cnt, m.inv };
             // q's and kv's down projections and norms; the block's keys at its rows after the window's, turned
             try k.mm(s, m.h, hidden, n, a.q_down, b.qr, .bf16);
             try k.mm(s, m.h, hidden, n, a.kv, b.kv, .bf16);
@@ -222,19 +232,38 @@ pub const Draft = struct {
         // the draft's fold and norm, the target's head (fp32); then each draft on the device, read back once
         try m.k.mhc.head(s, m.res[cur], x.w.fold_fnw, x.fold_scale, x.w.fold_base, m.row, .{ .rows = n }, eps, @floatCast(c.hc.eps));
         try m.k.norms.rms(s, m.row, .bf16, x.w.norm, m.rown, .bf16, n, hidden, eps);
-        try m.k.lane.matmulOut(s, m.rown, hidden, n, m.w.head, m.logits, .f32, k.part);
-        const coeffs = multimax.Coeffs.fromBf16(m.w.ranges, m.w.ts);
-        const rank: usize = c.dspark.rank;
-        try k.copy2d(s, x.w.w1 + @as(usize, pending) * rank * 2, rank * 2, x.ev, rank * 2, rank * 2, 1);
-        for (0..n) |i| {
-            try m.k.lane.matmulOut(s, x.ev, rank, 1, x.w.w2, x.bias, .f32, k.part);
-            try m.k.head.pick(s, .{ .logits = m.logits + i * v * 4, .bias = x.bias, .vocab = v, .k = coeffs, .w1 = x.w.w1, .rank = rank, .ev = x.ev, .out = x.picks + i * 4, .fault = x.picks + (n + i) * 4 });
+        var picks = x.picks;
+        if (halved) {
+            const ch = &x.chain.?;
+            try ch.lift(m);
+            try ch.run(m, pending);
+            picks = ch.picks;
+        } else {
+            try m.k.lane.matmulOut(s, m.rown, hidden, n, m.w.head, m.logits, .f32, k.part);
+            const coeffs = multimax.Coeffs.fromBf16(m.w.ranges, m.w.ts);
+            const rank: usize = c.dspark.rank;
+            try k.copy2d(s, x.w.w1 + @as(usize, pending) * rank * 2, rank * 2, x.ev, rank * 2, rank * 2, 1);
+            for (0..n) |i| {
+                try m.k.lane.matmulOut(s, x.ev, rank, 1, x.w.w2, x.bias, .f32, k.part);
+                try m.k.head.pick(s, .{ .logits = m.logits + i * v * 4, .bias = x.bias, .vocab = v, .k = coeffs, .w1 = x.w.w1, .rank = rank, .ev = x.ev, .out = x.picks + i * 4, .fault = x.picks + (n + i) * 4 });
+            }
         }
         try s.synchronize();
+        if (halved) try m.checkPeer();
         try (DeviceBuffer{ .d = m.d, .ptr = m.row, .len = n * hidden * 2, .borrowed = true }).download(0, std.mem.sliceAsBytes(x.head));
-        try (DeviceBuffer{ .d = m.d, .ptr = x.picks, .len = 2 * n * 4, .borrowed = true }).download(0, std.mem.sliceAsBytes(x.picks_host));
+        try (DeviceBuffer{ .d = m.d, .ptr = picks, .len = 2 * n * 4, .borrowed = true }).download(0, std.mem.sliceAsBytes(x.picks_host));
         for (x.picks_host[n..]) |f| if (f != 0) return error.NonFiniteLogits;
         for (out, x.picks_host[0..n]) |*o, p| o.* = @intCast(p);
+    }
+
+    /// Whether this block halves head and picks: rank 0 sends peer its pending token (agreeing once).
+    fn ask(x: *Draft, pending: u32) !bool {
+        if (x.chain == null or !(x.halved orelse true)) return false;
+        const l = x.link orelse return true;
+        try tp.encode(x.gpa, .{ .draft = .{ .pending = pending } }, &x.words);
+        try l.send(x.words.items);
+        if (x.halved == null) x.halved = try l.agree(x.m.s, true);
+        return x.halved.?;
     }
 
     /// The last block's drafts replayed on the host from its head logits, a token at a time (the tests' reference).

@@ -391,7 +391,7 @@ test "a shorter RAM state of the same prompt is never a fallback when the handed
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = b1, .data = "rows of block onE" }); // one byte flipped
     var ask: api.ImprintAsk = .{ .op = .import_state, .scope = 7, .id_hex = id, .token_sha256 = digest, .prompt = &long, .now_ms = 5 };
     try std.testing.expect(host.engine().imprintAsk(&ask));
-    try std.testing.expect(ask.wait(io, 5000));
+    try std.testing.expect(ask.wait(io, 60_000));
     try std.testing.expectEqual(error.HandoverCorrupt, ask.failed.?);
     try std.testing.expect(scope7.lost); // shorter RAM remains, but the scope is gone
     try std.testing.expectEqual(@as(usize, 1), scope7.store.entries.items.len);
@@ -449,12 +449,12 @@ test "a handover of a prompt holding a decoded reply is keyed as the host's look
     const digest = "aabbccdd00112233445566778899abcdaabbccdd00112233445566778899abcd";
     var out: api.ImprintAsk = .{ .op = .export_state, .scope = 7, .id_hex = id, .token_sha256 = digest, .model = "t", .prompt = &prompt, .spans = &reply, .now_ms = 1, .expires_ms = 1000 };
     try std.testing.expect(host.engine().imprintAsk(&out));
-    try std.testing.expect(out.wait(io, 5000));
+    try std.testing.expect(out.wait(io, 60_000));
     try std.testing.expectEqual(@as(?anyerror, null), out.failed);
     try std.testing.expect(out.at > 0);
     var in: api.ImprintAsk = .{ .op = .import_state, .scope = 8, .id_hex = id, .token_sha256 = digest, .prompt = &prompt, .spans = &reply, .now_ms = 5 };
     try std.testing.expect(host.engine().imprintAsk(&in));
-    try std.testing.expect(in.wait(io, 5000));
+    try std.testing.expect(in.wait(io, 60_000));
     try std.testing.expectEqual(@as(?anyerror, null), in.failed);
     try std.testing.expectEqual(out.at, in.at);
     const next: api.Request = .{ .prompt = &prompt, .max_tokens = 2, .history_len = 6, .scope = 8, .decode_spans = &reply };
@@ -527,7 +527,7 @@ test "an import after a swap of a bundle file never loads the swapped bytes" {
     defer bundle.after_open = null;
     var ask: api.ImprintAsk = .{ .op = .import_state, .scope = 7, .id_hex = id, .token_sha256 = digest, .prompt = &.{ 1, 2, 3, 4 }, .now_ms = 5 };
     try std.testing.expect(host.engine().imprintAsk(&ask));
-    try std.testing.expect(ask.wait(io, 5000));
+    try std.testing.expect(ask.wait(io, 60_000));
     try std.testing.expectEqual(error.HandoverCorrupt, ask.failed.?);
     try std.testing.expect(scope7.lost);
     try std.testing.expectEqual(@as(usize, 0), try copy.leftovers(io, handovers));

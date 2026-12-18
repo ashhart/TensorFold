@@ -16,28 +16,29 @@ pub fn finishDraft(
     copyWords: anytype,
 ) void {
     const D: usize = e.c.hidden;
+    const A: usize = e.c.actBytes();
     if (direct and drafting == 1 and x.q_normed) {
         const last = first_seg.row0 + first_seg.rows - 1;
-        const at = @as(usize, last) * D * 2;
+        const at = @as(usize, last) * D * A;
         var scratch = x.sc.*;
-        scratch.qr = scratch.qr.at(@as(usize, last) * x.c.q_lora * 2);
-        scratch.iw = scratch.iw.at(@as(usize, last) * x.c.i_heads * 2);
+        scratch.qr = scratch.qr.at(@as(usize, last) * x.c.q_lora * A);
+        scratch.iw = scratch.iw.at(@as(usize, last) * x.c.i_heads * A);
         var one = x.*;
         one.sc = &scratch;
         one.q_normed = true;
         mtp.finish(&one, pass, e.sc.m_x.at(at), e.sc.m_xn.at(at), 1, last_pos, false);
-    } else if (drafting == 1 and e.c.xProj() % 2 == 0 and e.c.i_heads % 2 == 0 and e.c.q_lora % 2 == 0) {
+    } else if (drafting == 1 and (e.c.isF32() or (e.c.xProj() % 2 == 0 and e.c.i_heads % 2 == 0 and e.c.q_lora % 2 == 0))) {
         if (solo_row == 0) {
             mtp.finish(x, pass, e.sc.m_x, e.sc.m_xn, 1, 0, false);
         } else {
-            const iw_row = @as(usize, solo_row) * e.c.i_heads * 2;
-            copyWords(x, pass.enc, e.sc.iw.at(iw_row), e.sc.iw, @intCast(e.c.i_heads / 2));
+            const iw_row = @as(usize, solo_row) * e.c.i_heads * A;
+            copyWords(x, pass.enc, e.sc.iw.at(iw_row), e.sc.iw, e.c.actWords(e.c.i_heads));
             if (x.q_normed) {
-                const qr_row = @as(usize, solo_row) * e.c.q_lora * 2;
-                copyWords(x, pass.enc, e.sc.qr.at(qr_row), e.sc.qr, @intCast(e.c.q_lora / 2));
+                const qr_row = @as(usize, solo_row) * e.c.q_lora * A;
+                copyWords(x, pass.enc, e.sc.qr.at(qr_row), e.sc.qr, e.c.actWords(e.c.q_lora));
             } else {
-                const xp_row = @as(usize, solo_row) * e.c.xProj() * 2;
-                copyWords(x, pass.enc, e.sc.xp.at(xp_row), e.sc.xp, @intCast(e.c.xProj() / 2));
+                const xp_row = @as(usize, solo_row) * e.c.xProj() * A;
+                copyWords(x, pass.enc, e.sc.xp.at(xp_row), e.sc.xp, e.c.actWords(e.c.xProj()));
             }
             mtp.finish(x, pass, sl_lasts, sl_rows, 1, 0, false);
         }

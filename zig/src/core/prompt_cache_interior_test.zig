@@ -248,3 +248,52 @@ test "interior state requires a known long user span, not a long tool or reply t
     const legacy = try s.beginRewind(a, prompt, 13000, 16, &.{}, &.{}, null, &.{});
     try std.testing.expectEqualSlices(u32, &.{ 16, 13000 }, legacy.marks);
 }
+
+test "interior edit: a second rewrite before the normal mark reuses the observed stable prefix" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]bool{ false, true }) |enabled| for ([_]bool{ false, true }) |planned| {
+        var f: Fake = .{ .gpa = gpa };
+        const rules: pc.Rules = .{ .edit_cache = enabled, .planned = planned, .grid = 2048, .chunk = 2048, .lookahead = 1 };
+        var s = pc.Store.init(gpa, f.snapshots(), rules, 1 << 22);
+        defer s.deinit();
+        const prompt = try a.alloc(u32, 13008);
+        @memset(prompt, 1);
+        for (0..3) |turn| {
+            prompt[9300] = @intCast(2 + turn);
+            const plan = try s.beginUser(a, prompt, 13000, 16, 13000, &.{}, &.{}, null, &.{});
+            if (turn == 2) {
+                if (enabled) try std.testing.expectEqual(@as(u32, if (planned) 8192 else 8207), plan.from) else try std.testing.expect(plan.from < 8192);
+            }
+            try std.testing.expectEqual(fresh(prompt), f.pass(&s, prompt, plan));
+            try std.testing.expect(s.held + s.spare() <= s.budget);
+        }
+    };
+}
+
+test "interior edit: foreign cache salts cannot teach a different placement" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f: Fake = .{ .gpa = gpa };
+    var s = pc.Store.init(gpa, f.snapshots(), .{ .edit_cache = true, .planned = true, .grid = 2048 }, 1 << 22);
+    defer s.deinit();
+    const prompt = try a.alloc(u32, 13008);
+    @memset(prompt, 1);
+    s.salt = 7;
+    const first = try s.beginUser(a, prompt, 13000, 16, 13000, &.{}, &.{}, null, &.{});
+    try std.testing.expectEqual(fresh(prompt), f.pass(&s, prompt, first));
+    prompt[9300] = 2;
+    s.salt = 8;
+    const other = try s.beginUser(a, prompt, 13000, 16, 13000, &.{}, &.{}, null, &.{});
+    try std.testing.expectEqual(@as(u32, 0), other.from);
+    try std.testing.expectEqualSlices(u32, first.marks, other.marks);
+    try std.testing.expectEqual(fresh(prompt), f.pass(&s, prompt, other));
+    s.salt = 7;
+    const again = try s.beginUser(a, prompt, 13000, 16, 13000, &.{}, &.{}, null, &.{});
+    try std.testing.expect(std.mem.indexOfScalar(u32, again.marks, 8192) != null);
+    try std.testing.expectEqual(fresh(prompt), f.pass(&s, prompt, again));
+}

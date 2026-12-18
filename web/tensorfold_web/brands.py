@@ -8,6 +8,8 @@ import re
 import threading
 from pathlib import Path
 
+_MAX_JSON_DEPTH = 128
+
 KINDS = ("model", "hardware")
 MAX_BRANDS = 100
 MAX_WORDS = 12
@@ -15,9 +17,30 @@ WORD_CHARS = 40
 LABEL_CHARS = 40
 LOGO_BYTES = 150 * 1024
 LOGO_TYPES = ("image/png", "image/jpeg", "image/webp", "image/svg+xml")
-ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
-# an SVG shown as an image runs no script, but one carrying any is refused all the same
-SVG_ACTIVE = re.compile(rb"<script|javascript:|\son[a-z]+\s*=|<foreignobject", re.IGNORECASE)
+ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}\Z")                 # \Z: "$" would let a final newline in
+# an SVG shown as an image runs no script, but one carrying any is refused all the same (`<svg/onload=` too)
+SVG_ACTIVE = re.compile(rb"<script|javascript:|[\s/\"']on[a-z]+\s*=|<foreignobject", re.IGNORECASE)
+
+
+def _json_depth_ok(text: str) -> bool:
+    depth, quoted, escaped = 0, False, False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_JSON_DEPTH:
+                return False
+        elif char in "]}":
+            depth -= 1
+    return True
 
 
 class Invalid(ValueError):
@@ -89,10 +112,16 @@ class Brands:
             key = (st.st_mtime_ns, st.st_size)
             if self._cached and self._cached[0] == key:
                 return [dict(b) for b in self._cached[1]]
-            data = json.loads(self.path.read_text())
-        except (OSError, ValueError):
+            text = self.path.read_text()
+            if not _json_depth_ok(text):
+                return []
+            data = json.loads(text)
+        except (OSError, ValueError, RecursionError):
             return []
-        out = [b for b in data.get("brands", []) if isinstance(b, dict) and ID.match(str(b.get("id", "")))]
+        rows = data.get("brands") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            rows = []
+        out = [b for b in rows if isinstance(b, dict) and isinstance(b.get("id"), str) and ID.match(b["id"])]
         self._cached = (key, out)
         return [dict(b) for b in out]
 

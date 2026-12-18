@@ -2,6 +2,7 @@ import type { BrowserWindow as BrowserWindowType, session as sessionType } from 
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { auditPreview, buildSessionCsp } from '../../agent/security'
+import { ARTIFACT_PREVIEW_CSP, isArtifactPreviewUrl } from '../../../shared/artifact-preview'
 import { store } from '../state'
 import { clearTrustedRenderer, configureTrustedRenderer, isTrustedRendererUrl, validateSender } from './ipc'
 
@@ -10,6 +11,7 @@ interface AppWindowRuntimeDeps {
   baseDir: string
   openExternalSafely(url: string, opts?: { allowHttpLocalhost?: boolean }): Promise<void>
   session: typeof sessionType
+  installPreviewProtocol?(session: typeof sessionType): void
   /** `app.isPackaged`. Left out, the build counts as packaged, which ignores the dev-server URL. */
   packaged?: boolean
   onWindowClosed?(): void
@@ -70,8 +72,10 @@ export function createAppWindowRuntime(deps: AppWindowRuntimeDeps) {
     }
     const csp = buildSessionCsp({ dev: !!devUrl, connectSources })
     session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
-      callback({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [csp], 'Referrer-Policy': ['no-referrer'] } })
+      const policy = isArtifactPreviewUrl(details.url ?? '') ? ARTIFACT_PREVIEW_CSP : csp
+      callback({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [policy], 'Referrer-Policy': ['no-referrer'] } })
     })
+    deps.installPreviewProtocol?.(session)
     const entryUrl = rendererEntryUrl()
     session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
       const senderTrusted = validateSender(contents.mainFrame, contents)

@@ -38,6 +38,7 @@ fn router(t: *Rig, rng: *rig.Rng, rows: usize, d: usize, experts: usize) !void {
                 y += term;
                 norm += @abs(term);
             }
+            try std.testing.expect(std.math.isFinite(got[r * experts + e]) and std.math.isFinite(y));
             max_err[v] = @max(max_err[v], @abs(@as(f64, got[r * experts + e]) - y) / norm);
         };
     }

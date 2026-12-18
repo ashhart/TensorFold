@@ -52,6 +52,7 @@ pub fn vtable(comptime H: type, v: be.Backend.VTable) be.Backend.VTable {
             }
         }.f else null,
         .many_rows = v.many_rows,
+        .many_streams = v.many_streams,
         .first = struct {
             fn f(p: *anyopaque, s: *lanes.Stream, position: u64) anyerror!u64 {
                 const x = H.bind(p);

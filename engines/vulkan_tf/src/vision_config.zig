@@ -33,6 +33,89 @@ pub const VisionConfig = struct {
         return self.hidden_size / self.num_heads;
     }
 
+    /// Checks grid bounds, family divisibility, patch budget and u32/byte-size limits before GPU upload.
+    pub fn validatePatchShape(self: VisionConfig, patches_len: usize, grid_h: u32, grid_w: u32) error{InvalidPatchShape}!usize {
+        if (self.kind == .none or grid_h == 0 or grid_w == 0) return error.InvalidPatchShape;
+        if (self.patch_size == 0 or self.hidden_size == 0 or self.intermediate_size == 0 or self.out_hidden_size == 0) {
+            return error.InvalidPatchShape;
+        }
+        if (self.num_heads == 0 or self.headDim() == 0) return error.InvalidPatchShape;
+        const n_patches = std.math.mul(usize, @as(usize, grid_h), @as(usize, grid_w)) catch return error.InvalidPatchShape;
+        const p2 = std.math.mul(usize, self.patch_size, self.patch_size) catch return error.InvalidPatchShape;
+        const patch_k = std.math.mul(usize, 3, p2) catch return error.InvalidPatchShape;
+        const expected = std.math.mul(usize, n_patches, patch_k) catch return error.InvalidPatchShape;
+        if (patches_len != expected) return error.InvalidPatchShape;
+        if (std.math.cast(u32, n_patches) == null or std.math.cast(u32, patch_k) == null) return error.InvalidPatchShape;
+        if (std.math.cast(u32, self.intermediate_size) == null or std.math.cast(u32, self.out_hidden_size) == null) {
+            return error.InvalidPatchShape;
+        }
+        const total_x = std.math.mul(usize, n_patches, self.hidden_size) catch return error.InvalidPatchShape;
+        if (std.math.cast(u32, total_x) == null) return error.InvalidPatchShape;
+        _ = std.math.mul(usize, total_x, 12) catch return error.InvalidPatchShape;
+        const total_mlp = std.math.mul(usize, n_patches, self.intermediate_size) catch return error.InvalidPatchShape;
+        _ = std.math.mul(usize, total_mlp, 4) catch return error.InvalidPatchShape;
+        _ = std.math.mul(usize, expected, 4) catch return error.InvalidPatchShape;
+        switch (self.kind) {
+            .qwen35_vl => {
+                if (self.spatial_merge_size == 0) return error.InvalidPatchShape;
+                if (@as(usize, grid_h) % self.spatial_merge_size != 0 or @as(usize, grid_w) % self.spatial_merge_size != 0) {
+                    return error.InvalidPatchShape;
+                }
+                if (self.max_pixels > 0 and n_patches > self.max_pixels / p2) return error.InvalidPatchShape;
+                const merge_sq = std.math.mul(usize, self.spatial_merge_size, self.spatial_merge_size) catch return error.InvalidPatchShape;
+                const out_tokens = n_patches / merge_sq;
+                if (out_tokens == 0 or std.math.cast(u32, out_tokens) == null) return error.InvalidPatchShape;
+                const merged_dim = std.math.mul(usize, self.hidden_size, merge_sq) catch return error.InvalidPatchShape;
+                _ = std.math.mul(usize, out_tokens, merged_dim) catch return error.InvalidPatchShape;
+                _ = std.math.mul(usize, out_tokens, self.out_hidden_size) catch return error.InvalidPatchShape;
+            },
+            .gemma3_siglip => {
+                if (self.image_size == 0 or self.image_size % self.patch_size != 0) return error.InvalidPatchShape;
+                const side = self.image_size / self.patch_size;
+                if (@as(usize, grid_h) != side or @as(usize, grid_w) != side) return error.InvalidPatchShape;
+                if (self.mm_tokens_per_image == 0 or std.math.cast(u32, self.mm_tokens_per_image) == null) {
+                    return error.InvalidPatchShape;
+                }
+                _ = std.math.mul(usize, self.mm_tokens_per_image, self.out_hidden_size) catch return error.InvalidPatchShape;
+            },
+            .none => return error.InvalidPatchShape,
+        }
+        return n_patches;
+    }
+
+    /// Refuses zero denominators, non-square grids, misaligned pooling, and u32/patch-size overflows.
+    pub fn hasValidGeometry(self: VisionConfig) bool {
+        if (self.kind == .none) return false;
+        if (self.hidden_size == 0 or self.intermediate_size == 0 or self.out_hidden_size == 0 or self.depth == 0) return false;
+        if (self.num_heads == 0 or self.patch_size == 0 or self.headDim() == 0) return false;
+        if (self.hidden_size % self.num_heads != 0) return false;
+        if (!std.math.isFinite(self.layer_norm_eps) or self.layer_norm_eps < 0.0) return false;
+        if (std.math.cast(u32, self.patch_size) == null) return false;
+        const p2 = std.math.mul(usize, self.patch_size, self.patch_size) catch return false;
+        _ = std.math.mul(usize, 3, p2) catch return false;
+
+        return switch (self.kind) {
+            .qwen35_vl => blk: {
+                if (self.temporal_patch_size == 0 or self.spatial_merge_size == 0) break :blk false;
+                // The 2D RoPE tables fill head_dim / 4 height and width pairs: any remainder is left unwritten.
+                if (self.headDim() % 4 != 0) break :blk false;
+                const factor = std.math.mul(usize, self.patch_size, self.spatial_merge_size) catch break :blk false;
+                if (std.math.cast(u32, factor) == null) break :blk false;
+                const side = exactSquareRoot(self.num_position_embeddings) orelse break :blk false;
+                break :blk side > 0;
+            },
+            .gemma3_siglip => blk: {
+                if (self.image_size == 0 or std.math.cast(u32, self.image_size) == null) break :blk false;
+                if (self.image_size < self.patch_size or self.image_size % self.patch_size != 0) break :blk false;
+                const in_grid = self.image_size / self.patch_size;
+                const out_grid = exactSquareRoot(self.mm_tokens_per_image) orelse break :blk false;
+                if (out_grid == 0 or out_grid > in_grid or in_grid % out_grid != 0) break :blk false;
+                break :blk true;
+            },
+            .none => false,
+        };
+    }
+
     pub fn load(a: std.mem.Allocator, model_dir: []const u8) !?VisionConfig {
         const cfg_path = try std.fs.path.join(a, &.{ model_dir, "config.json" });
         defer a.free(cfg_path);
@@ -112,11 +195,18 @@ pub const VisionConfig = struct {
             if (std.math.cast(u32, getUsize(root, "eoi_token_index", out.vision_end_token_id))) |id| out.vision_end_token_id = id;
         }
 
-        if (out.num_heads == 0 or out.patch_size == 0) return null;
+        if (!out.hasValidGeometry()) return null;
 
         return out;
     }
 };
+
+fn exactSquareRoot(n: usize) ?usize {
+    if (n == 0) return null;
+    const s = std.math.sqrt(n);
+    const sq = std.math.mul(usize, s, s) catch return null;
+    return if (sq == n) s else null;
+}
 
 fn getUsize(obj: std.json.ObjectMap, key: []const u8, default: usize) usize {
     const v = obj.get(key) orelse return default;
@@ -243,4 +333,87 @@ test "the published Gemma-3-4b-it config parses to the pinned geometry" {
     try std.testing.expectEqual(@as(u32, 262144), cfg.image_token_id);
     try std.testing.expectEqual(@as(u32, 255999), cfg.vision_start_token_id);
     try std.testing.expectEqual(@as(u32, 256000), cfg.vision_end_token_id);
+}
+
+test "vision config refuses a negative or non-finite layer norm epsilon" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const Case = struct { eps: []const u8, accepted: bool };
+    const cases = [_]Case{
+        .{ .eps = "-1", .accepted = false },
+        .{ .eps = "-1e-6", .accepted = false },
+        .{ .eps = "1e300", .accepted = false },
+        .{ .eps = "-1e300", .accepted = false },
+        .{ .eps = "0", .accepted = true },
+        .{ .eps = "0.000001", .accepted = true },
+    };
+    for ([_][]const u8{ "qwen3_vl", "gemma3" }) |model_type| for (cases) |c| {
+        const fmt = "{{\"model_type\":\"{s}\",\"vision_config\":{{\"layer_norm_eps\":{s}}}}}";
+        const body = try std.fmt.allocPrint(a, fmt, .{ model_type, c.eps });
+        defer a.free(body);
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = body });
+        try std.testing.expectEqual(c.accepted, (try VisionConfig.load(a, dir)) != null);
+    };
+}
+
+test "vision config refuses invalid head partitioning, zero dims, patch overflow, and Gemma3 grid mismatches" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+
+    const rejected = [_][]const u8{
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"hidden_size\":25,\"num_heads\":3}}",
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"hidden_size\":0}}",
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"depth\":0}}",
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"intermediate_size\":0}}",
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"out_hidden_size\":0}}",
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"patch_size\":4294967296}}",
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"patch_size\":65536,\"spatial_merge_size\":65536}}",
+        "{\"model_type\":\"gemma3\",\"vision_config\":{\"model_type\":\"siglip\",\"hidden_size\":25,\"num_attention_heads\":3}}",
+        "{\"model_type\":\"gemma3\",\"vision_config\":{\"model_type\":\"siglip\",\"image_size\":0}}",
+        "{\"model_type\":\"gemma3\",\"vision_config\":{\"model_type\":\"siglip\",\"image_size\":15,\"patch_size\":14}}",
+        "{\"model_type\":\"gemma3\",\"mm_tokens_per_image\":0,\"vision_config\":{\"model_type\":\"siglip\"}}",
+        "{\"model_type\":\"gemma3\",\"mm_tokens_per_image\":12,\"vision_config\":{\"model_type\":\"siglip\"}}",
+        "{\"model_type\":\"gemma3\",\"mm_tokens_per_image\":9,\"vision_config\":{\"model_type\":\"siglip\"}}",
+    };
+    for (rejected) |body| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = body });
+        try std.testing.expect((try VisionConfig.load(a, dir)) == null);
+    }
+
+    const accepted = [_][]const u8{
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"hidden_size\":24,\"num_heads\":3}}",
+        "{\"model_type\":\"gemma3\",\"mm_tokens_per_image\":256,\"vision_config\":{\"model_type\":\"siglip\",\"hidden_size\":24,\"num_attention_heads\":3,\"image_size\":896,\"patch_size\":14}}",
+    };
+    for (accepted) |body| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = body });
+        const cfg = (try VisionConfig.load(a, dir)).?;
+        try std.testing.expectEqual(@as(usize, 8), cfg.headDim());
+    }
+}
+
+test "Qwen vision config refuses a head_dim the 2D RoPE tables cannot fill" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(dir);
+    // head_dim 98, 6 and 7: [h | w] quarters leave cos/sin[half_d - 1] unwritten in every row.
+    for ([_][]const u8{ "1176,\"num_heads\":12", "18,\"num_heads\":3", "21,\"num_heads\":3", "1280,\"num_heads\":16" }, [_]bool{ false, false, false, true }) |geom, ok| {
+        const body = try std.fmt.allocPrint(a, "{{\"model_type\":\"qwen3_vl\",\"vision_config\":{{\"model_type\":\"qwen3_vl\",\"hidden_size\":{s}}}}}", .{geom});
+        defer a.free(body);
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = body });
+        try std.testing.expectEqual(ok, (try VisionConfig.load(a, dir)) != null);
+    }
+}
+
+test {
+    _ = @import("vision_config_shape_test.zig");
 }

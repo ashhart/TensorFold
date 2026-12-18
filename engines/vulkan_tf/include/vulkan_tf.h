@@ -126,6 +126,7 @@ int32_t vktf_generate_with_images(
     VkTfStats *out_stats
 );
 
+// Returns -7 (WaveStatsOverflow) before model mutation if out_stats is requested and u32 aggregates would overflow.
 int32_t vktf_stream_parallel(
     VkTfEngine *eng,
     const char *shared_ptr,

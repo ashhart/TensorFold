@@ -5,6 +5,7 @@ const LaneHost = @import("lane_host.zig").LaneHost;
 pub fn complete(h: *LaneHost, job: *LaneHost.Job) bool {
     const batch = job.request.embedding.?;
     const backend = h.core.backend;
+    h.core.settleOrKeep(); // no prompt-only work beside a pipelined round in flight
     var failure: ?anyerror = null;
     if (job.stream.isCancelled()) {
         failure = error.Cancelled;

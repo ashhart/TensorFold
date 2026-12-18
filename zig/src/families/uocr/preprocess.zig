@@ -104,10 +104,11 @@ pub fn With(comptime picture: type) type {
 
         /// A PNG, JPEG or WebP file's page, taken as the publisher's Image.open(...).convert('RGB') takes it.
         pub fn decode(io: std.Io, a: std.mem.Allocator, bytes: []const u8) picture.Error!Page {
+            const limits = picture.effectiveLimits();
             const s = switch (picture.sniff(bytes)) {
-                .png => try picture.png.decodeWithLimits(a, bytes, .{}),
-                .jpeg => try picture.jpeg.decodeWithLimits(io, a, bytes, .{}),
-                .webp => try picture.webp.decodeWithLimits(io, a, bytes, .{}),
+                .png => try picture.png.decodeWithLimits(a, bytes, limits),
+                .jpeg => try picture.jpeg.decodeWithLimits(io, a, bytes, limits),
+                .webp => try picture.webp.decodeWithLimits(io, a, bytes, limits),
                 .unknown => return error.Invalid,
             };
             defer a.free(s.data);

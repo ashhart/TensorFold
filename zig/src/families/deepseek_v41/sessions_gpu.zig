@@ -490,10 +490,7 @@ pub const Sessions = struct {
             s.hist[s.cur()].clearRetainingCapacity();
             s.ds_valid[s.cur()] = 0;
             // a cache miss from here: the entry out of RAM and its file deleted, on every rank alike
-            if (s.store.index.has(id)) {
-                if (s.store.entry(id).ram) try s.store.drop(id);
-                if (s.store.entry(id).live) try s.store.forget(id);
-            }
+            try s.store.forgetDamaged(id, want);
             s.stats.damaged += 1;
             if (!quiet) std.log.scoped(.dsv41).warn("sessions: slot {d}: the entry of {d} tokens did not come back; its prompt prefills from 0", .{ s.cur(), pos });
             return false;

@@ -49,7 +49,9 @@ pub fn puzzle(c: *Config, blocks: []const std.json.Value, why: *cfg.Why) !void {
     c.expert_width = 0;
     for (blocks, 0..) |b, i| {
         if (b != .object) return error.BadConfig;
-        c.kinds[i] = try cfg.kindOf((b.object.get("block_type") orelse return error.BadConfig).string);
+        const bt = b.object.get("block_type") orelse return error.BadConfig;
+        if (bt != .string) return error.BadConfig;
+        c.kinds[i] = try cfg.kindOf(bt.string);
         if (c.kinds[i] != .moe) continue;
         const m: cfg.Moe = .{ .experts = try cfg.int(b.object, "n_routed_experts"), .width = try cfg.int(b.object, "moe_intermediate_size") };
         const k = try cfg.int(b.object, "num_experts_per_tok");

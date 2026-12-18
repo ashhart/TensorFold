@@ -36,6 +36,11 @@ function allowsExact(raw: unknown, identity: string, normalize: (value: string) 
   const entries = grantEntries(raw)
   return Boolean(identity) && (!entries.length || entries.map(normalize).includes(normalize(identity)))
 }
+// Slack and Discord read a blank channel grant as no channel and a standalone * as every channel.
+function allowsChannelGrant(raw: unknown, channel: string): boolean {
+  if (typeof raw !== 'string' || !raw.trim()) return false
+  return raw.trim() === '*' || grantEntries(raw).includes(channel.toLowerCase())
+}
 
 function isSelectedLocalPath(root: unknown, candidate: unknown, directory: boolean): boolean {
   if (typeof root !== 'string' || typeof candidate !== 'string' || !path.isAbsolute(root) || !path.isAbsolute(candidate) || root.includes('\0') || candidate.includes('\0')) return false
@@ -93,7 +98,11 @@ export function isRoutineEventInCurrentSourceScope(event: ConnectorEvent, scope:
     const valid = scope.connectorId === 'slack' ? tail.startsWith(`${channel}:`)
       : scope.connectorId === 'discord' ? tail === (thread ?? channel)
       : tail === channel || Boolean(thread && tail === `${channel}:${thread}`)
-    return valid && (scope.connectorId === 'slack' || typeof source.allowedChannels === 'string') && allowsExact(scope.connectorId === 'slack' ? source.channels : source.allowedChannels, channel)
+    const grant = scope.connectorId === 'slack' ? source.channels : source.allowedChannels
+    const allowed = scope.connectorId === 'mattermost' ? typeof grant === 'string' && allowsExact(grant, channel)
+      : scope.connectorId === 'slack' && source.kind !== 'api_token' ? allowsExact(grant, channel)
+      : allowsChannelGrant(grant, channel)
+    return valid && allowed
   }
   const references = event.sources?.filter(ref => ref.connectorId === scope.connectorId && ref.sourceId === scope.sourceId) ?? []
   if (!references.length) return false

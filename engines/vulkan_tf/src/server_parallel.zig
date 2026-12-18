@@ -1,6 +1,7 @@
 //! Parallel-stream request handling for the Vulkan server.
 const ServerEngine = @import("server.zig").ServerEngine;
 const Tokenizer = @import("tokenizer.zig").Tokenizer;
+const WaveEmit = @import("server_parallel_emit.zig").WaveEmit(Tokenizer, net.Socket, net.sendAll);
 const appendJsonEscaped = @import("server_request.zig").appendJsonEscaped;
 const batch_mod = @import("batch.zig");
 const getJsonBool = @import("server_request.zig").getJsonBool;
@@ -8,6 +9,7 @@ const getJsonF32 = @import("server_request.zig").getJsonF32;
 const getJsonU32 = @import("server_request.zig").getJsonU32;
 const getJsonUsize = @import("server_request.zig").getJsonUsize;
 const net = @import("server_net.zig").net;
+const origin = @import("server_origin.zig");
 const os = @import("os.zig");
 const runInkling2Generate = @import("server_inkling.zig").runInkling2Generate;
 const sendError = @import("server_http.zig").sendError;
@@ -104,10 +106,10 @@ pub const Methods = struct {
         }
 
         const n_streams = raw_deltas.items.len;
-        if (n_streams == 0 or n_streams > batch_mod.max_streams) {
-            sendError(sock, 400, "invalid_request_error", "stream count must be between 1 and 16");
+        batch_mod.host.admit(0, n_streams) catch {
+            sendError(sock, 400, "invalid_request_error", "stream count must be a positive uint32");
             return;
-        }
+        };
 
         if (obj.get("max_tokens")) |mv| {
             if (mv == .array) {
@@ -137,13 +139,18 @@ pub const Methods = struct {
         }
 
         var shared_ids: []const u32 = &.{};
-        var delta_slices: [batch_mod.max_streams][]const u32 = undefined;
+        const delta_slices = try self.a.alloc([]const u32, n_streams);
+        defer self.a.free(delta_slices);
 
         if (use_full_prompts) {
-            var full_slices: [batch_mod.max_streams][]const u32 = undefined;
+            const full_slices = try self.a.alloc([]const u32, n_streams);
+            defer self.a.free(full_slices);
             for (0..n_streams) |i| {
                 const enc = try self.tok.encode(self.a, raw_deltas.items[i]);
-                try owned_tok_lists.append(self.a, enc);
+                owned_tok_lists.append(self.a, enc) catch |err| {
+                    self.a.free(enc);
+                    return err;
+                };
                 full_slices[i] = enc;
             }
             const lcp = batch_mod.longestCommonPrefix(full_slices[0..n_streams]);
@@ -152,13 +159,19 @@ pub const Methods = struct {
         } else {
             if (shared_str.len > 0) {
                 const enc_s = try self.tok.encode(self.a, shared_str);
-                try owned_tok_lists.append(self.a, enc_s);
+                owned_tok_lists.append(self.a, enc_s) catch |err| {
+                    self.a.free(enc_s);
+                    return err;
+                };
                 shared_ids = enc_s;
             }
             for (0..n_streams) |i| {
                 if (raw_deltas.items[i].len > 0) {
                     const enc_d = try self.tok.encode(self.a, raw_deltas.items[i]);
-                    try owned_tok_lists.append(self.a, enc_d);
+                    owned_tok_lists.append(self.a, enc_d) catch |err| {
+                        self.a.free(enc_d);
+                        return err;
+                    };
                     delta_slices[i] = enc_d;
                 } else {
                     delta_slices[i] = &.{};
@@ -167,7 +180,8 @@ pub const Methods = struct {
         }
 
         const max_ctx = self.maxContext();
-        var specs: [batch_mod.max_streams]batch_mod.StreamSpec = undefined;
+        const specs = try self.a.alloc(batch_mod.StreamSpec, n_streams);
+        defer self.a.free(specs);
         for (0..n_streams) |i| {
             const total_in = shared_ids.len + delta_slices[i].len;
             if (total_in == 0 or total_in >= max_ctx) {
@@ -185,64 +199,24 @@ pub const Methods = struct {
             };
         }
 
-        const WaveEmit = struct {
-            a: std.mem.Allocator,
-            sock: net.Socket,
-            tok: *Tokenizer,
-            stream: bool,
-            texts: [batch_mod.max_streams]std.ArrayList(u8) = @splat(.empty),
-            counts: [batch_mod.max_streams]usize = @splat(0),
-            dead: bool = false,
+        var emit = try WaveEmit.init(self.a, sock, self.tok, stream, n_streams);
+        defer emit.deinit();
 
-            fn deinit(w: *@This(), n: usize) void {
-                for (0..n) |i| w.texts[i].deinit(w.a);
-            }
-
-            fn onWaveTok(raw: ?*anyopaque, sid: usize, tok_id: u32) bool {
-                const w: *@This() = @ptrCast(@alignCast(raw.?));
-                if (w.dead) return false;
-                const piece = w.tok.decodeToken(tok_id);
-                w.counts[sid] += 1;
-                if (!w.stream) {
-                    w.texts[sid].appendSlice(w.a, piece) catch return false;
-                    return true;
-                }
-                var buf: std.ArrayList(u8) = .empty;
-                defer buf.deinit(w.a);
-                var hdr: [96]u8 = undefined;
-                const hs = std.fmt.bufPrint(&hdr, "data: {{\"stream\":{d},\"token_id\":{d},\"text\":\"", .{ sid, tok_id }) catch return false;
-                buf.appendSlice(w.a, hs) catch return false;
-                appendJsonEscaped(w.a, &buf, piece) catch return false;
-                buf.appendSlice(w.a, "\"}\n\n") catch return false;
-                if (!net.sendAll(w.sock, buf.items)) {
-                    w.dead = true;
-                    return false;
-                }
-                return true;
-            }
-        };
-
-        var emit = WaveEmit{
-            .a = self.a,
-            .sock = sock,
-            .tok = self.tok,
-            .stream = stream,
-        };
-        defer emit.deinit(n_streams);
-
+        const runner = try self.ensureWaveRunner(n_streams);
         if (stream) {
             self.stream_started = true;
-            _ = net.sendAll(sock, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+            var stream_head: [origin.head_max]u8 = undefined;
+            _ = net.sendAll(sock, origin.eventStreamHead(&stream_head));
         }
 
-        var wstats: batch_mod.WaveStats = .{
-            .num_streams = n_streams,
-            .prefix_tokens = shared_ids.len,
-        };
-
-        if (self.ensureWaveRunner()) |wr| {
+        var wstats: batch_mod.WaveStats = .{};
+        defer wstats.deinit(self.a);
+        if (runner) |wr| {
             wstats = try wr.streamParallel(shared_ids, specs[0..n_streams], WaveEmit.onWaveTok, &emit);
         } else {
+            wstats.num_streams = n_streams;
+            wstats.prefix_tokens = shared_ids.len;
+            wstats.per_stream_tokens = try batch_mod.host.zeroed(usize, self.a, n_streams);
             const t_all = os.nowMs();
             var full_ids: std.ArrayList(u32) = .empty;
             defer full_ids.deinit(self.a);
@@ -291,6 +265,7 @@ pub const Methods = struct {
         }
 
         if (stream) {
+            emit.finish();
             const done = try std.fmt.allocPrint(self.a, "data: {{\"done\":true,\"usage\":{{\"prefix_tokens\":{d},\"cached_tokens\":{d},\"total_generated\":{d},\"tok_per_sec\":{d:.1}}}}}\n\ndata: [DONE]\n\n", .{
                 wstats.prefix_tokens, wstats.cached_tokens, wstats.total_generated, wstats.decodeTokPerSec(),
             });

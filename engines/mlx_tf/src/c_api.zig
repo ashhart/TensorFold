@@ -1,6 +1,3 @@
-//! TensorFold `mlx_tf` C ABI exported by `libmlxtf.dylib`.
-//! Allows Python, Swift, Rust, and C applications to drive bare-Metal LLM inference directly
-//! with zero IPC and zero Apple MLX dependency.
 const std = @import("std");
 const mtl = @import("metal4.zig");
 const model_mod = @import("model.zig");
@@ -90,7 +87,7 @@ fn cSliceOpt(ptr: ?[*:0]const u8) ?[]const u8 {
 }
 
 pub export fn mlxtf_load(
-    model_dir_c: [*:0]const u8,
+    model_dir_c: ?[*:0]const u8,
     dflash_dir_c: ?[*:0]const u8,
     cross_draft_dir_c: ?[*:0]const u8,
     max_context: u32,
@@ -100,7 +97,7 @@ pub export fn mlxtf_load(
 }
 
 pub export fn mlxtf_load_ex(
-    model_dir_c: [*:0]const u8,
+    model_dir_c: ?[*:0]const u8,
     dflash_dir_c: ?[*:0]const u8,
     cross_draft_dir_c: ?[*:0]const u8,
     max_context: u32,
@@ -109,7 +106,7 @@ pub export fn mlxtf_load_ex(
     keep_bf16: u8,
 ) callconv(.c) ?*MlxTfEngine {
     const a = std.heap.smp_allocator;
-    const model_dir = std.mem.span(model_dir_c);
+    const model_dir = std.mem.span(model_dir_c orelse return null);
     const dflash_dir = cSliceOpt(dflash_dir_c);
     const cross_dir = cSliceOpt(cross_draft_dir_c);
 
@@ -143,7 +140,7 @@ pub export fn mlxtf_load_ex(
         .tok = undefined,
         .model = undefined,
         .copy_dec = undefined,
-        .max_streams = @max(1, @min(@as(usize, if (max_streams == 0) 16 else max_streams), batch_mod.max_streams)),
+        .max_streams = max_streams,
     };
     errdefer eng.ctx.deinit();
 
@@ -188,18 +185,7 @@ pub export fn mlxtf_load_ex(
 
 pub export fn mlxtf_free(eng: ?*MlxTfEngine) callconv(.c) void {
     const e = eng orelse return;
-    if (e.vision) |*v| v.deinit();
-    if (e.fork_engine) |*fe| fe.deinit();
-    if (e.dflash_dec) |*dd| dd.deinit();
-    if (e.dflash) |*d| d.deinit();
-    if (e.ergo_dspark) |*ed| ed.deinit();
-    if (e.cross_dec) |*cd| cd.deinit();
-    if (e.cross_model) |*cm| cm.deinit();
-    e.copy_dec.deinit();
-    e.model.deinit();
-    e.tok.deinit();
-    e.ctx.deinit();
-    e.a.destroy(e);
+    _ = @import("owner_lifecycle.zig").deinitEngine(e, 30_000);
 }
 
 pub export fn mlxtf_device_name(eng: ?*MlxTfEngine) callconv(.c) [*:0]const u8 {
@@ -224,7 +210,7 @@ pub export fn mlxtf_has_vision(eng: ?*MlxTfEngine) callconv(.c) u8 {
 
 pub export fn mlxtf_encode_image(
     eng: ?*MlxTfEngine,
-    path_c: [*:0]const u8,
+    path_c: ?[*:0]const u8,
     out_f32: ?[*]f32,
     max_elems: usize,
     out_num_tokens: ?*u32,
@@ -232,7 +218,7 @@ pub export fn mlxtf_encode_image(
 ) callconv(.c) i32 {
     const e = eng orelse return -1;
     const ve = if (e.vision) |*v| v else return -2;
-    const enc = ve.encodeImage(e.a, std.mem.span(path_c)) catch return -3;
+    const enc = ve.encodeImage(e.a, std.mem.span(path_c orelse return -3)) catch return -3;
     defer enc.deinit(e.a);
     if (out_num_tokens) |p| p.* = enc.num_tokens;
     if (out_hidden) |p| p.* = enc.hidden_size;
@@ -245,7 +231,7 @@ pub export fn mlxtf_encode_image(
 
 pub export fn mlxtf_encode_patches(
     eng: ?*MlxTfEngine,
-    patches_bf16: [*]const u16,
+    patches_bf16: ?[*]const u16,
     num_elems: usize,
     grid_h: u32,
     grid_w: u32,
@@ -256,7 +242,11 @@ pub export fn mlxtf_encode_patches(
 ) callconv(.c) i32 {
     const e = eng orelse return -1;
     const ve = if (e.vision) |*v| v else return -2;
-    const enc = ve.encodePatches(e.a, patches_bf16[0..num_elems], grid_h, grid_w) catch return -3;
+    if (num_elems == 0) return -5;
+    const patches: []const u16 = (patches_bf16 orelse return -3)[0..num_elems];
+    const enc = ve.encodePatches(e.a, patches, grid_h, grid_w) catch |err| {
+        return if (err == error.InvalidVisionGeometry) -5 else -3;
+    };
     defer enc.deinit(e.a);
     if (out_num_tokens) |p| p.* = enc.num_tokens;
     if (out_hidden) |p| p.* = enc.hidden_size;
@@ -281,17 +271,22 @@ pub export fn mlxtf_stream_parallel(
     out_stats: ?*MlxTfStats,
 ) callconv(.c) i32 {
     const e = eng orelse return -1;
-    if (n_streams == 0 or n_streams > e.max_streams) return -2;
+    batch_mod.host.admit(e.max_streams, n_streams) catch return -2;
     const t_all0 = nowMs();
 
-    if (e.fork_engine == null) {
-        e.fork_engine = batch_mod.ForkBatchEngine.init(e.a, &e.model, e.max_streams, 2048) catch return -3;
-    }
-
+    const n: usize = n_streams;
     const shared_ids = e.tok.encode(e.a, shared_ptr[0..shared_len]) catch return -4;
     defer e.a.free(shared_ids);
+    if (out_stats != null) {
+        batch_mod.host.checkCStatsBudget(shared_ids.len, n, max_tokens_arr[0..n]) catch return -7;
+    }
 
-    const n: usize = n_streams;
+    if (e.fork_engine == null) {
+        e.fork_engine = batch_mod.ForkBatchEngine.init(e.a, &e.model, n_streams, 2048) catch return -3;
+    }
+
+    e.fork_engine.?.ensureCapacity(n_streams) catch return -3;
+
     const specs = e.a.alloc(batch_mod.StreamSpec, n) catch return -5;
     defer e.a.free(specs);
     const delta_bufs = e.a.alloc([]u32, n) catch return -5;
@@ -326,16 +321,18 @@ pub export fn mlxtf_stream_parallel(
     var wb = WaveBridge{ .tok = &e.tok, .cb = cb, .ud = user_data };
     const zig_cb: ?batch_mod.StreamTokenCallback = if (cb != null) WaveBridge.onTok else null;
 
-    const ws = e.fork_engine.?.runWave(shared_ids, specs, null, e.a, zig_cb, &wb) catch return -6;
+    var ws = e.fork_engine.?.runWave(shared_ids, specs, null, e.a, zig_cb, &wb) catch return -6;
+    defer ws.deinit(e.a);
 
     if (out_stats) |os| {
+        const counts = batch_mod.host.checkedCStatsCounts(ws) catch return -7;
         os.* = .{
-            .prompt_tokens = @intCast(ws.prefix_tokens),
-            .completion_tokens = @intCast(ws.total_generated),
-            .rounds = @intCast(ws.decode_steps),
+            .prompt_tokens = counts.prompt_tokens,
+            .completion_tokens = counts.completion_tokens,
+            .rounds = counts.rounds,
             .drafts_accepted = 0,
             .drafts_proposed = 0,
-            .cached_tokens = @intCast(ws.cached_tokens),
+            .cached_tokens = counts.cached_tokens,
             .decode_ms = ws.decode_ms,
             .total_ms = nowMs() - t_all0,
             .tok_per_sec = ws.decodeTokPerSec(),
@@ -363,14 +360,14 @@ pub export fn mlxtf_serve_host(eng: ?*MlxTfEngine, host_c: ?[*:0]const u8, port:
 }
 
 pub export fn mlxtf_convert(
-    src_dir_c: [*:0]const u8,
-    dst_dir_c: [*:0]const u8,
+    src_dir_c: ?[*:0]const u8,
+    dst_dir_c: ?[*:0]const u8,
     bits: u32,
     group_size: u32,
 ) callconv(.c) i32 {
     const a = std.heap.smp_allocator;
-    const src_dir = std.mem.span(src_dir_c);
-    const dst_dir = std.mem.span(dst_dir_c);
+    const src_dir = std.mem.span(src_dir_c orelse return -1);
+    const dst_dir = std.mem.span(dst_dir_c orelse return -1);
     const stats = conv_mod.convertModel(a, src_dir, dst_dir, .{
         .bits = if (bits == 0) 4 else bits,
         .group_size = if (group_size == 0) 64 else group_size,
@@ -387,16 +384,16 @@ pub export fn mlxtf_convert(
 }
 
 pub export fn mlxtf_convert_tfq3(
-    src_dir_c: [*:0]const u8,
-    dst_dir_c: [*:0]const u8,
+    src_dir_c: ?[*:0]const u8,
+    dst_dir_c: ?[*:0]const u8,
     bits: u32,
     profile_c: ?[*:0]const u8,
     head_bits: u32,
     quantize_head: u8,
 ) callconv(.c) i32 {
     const a = std.heap.smp_allocator;
-    const src_dir = std.mem.span(src_dir_c);
-    const dst_dir = std.mem.span(dst_dir_c);
+    const src_dir = std.mem.span(src_dir_c orelse return -1);
+    const dst_dir = std.mem.span(dst_dir_c orelse return -1);
     const profile = cSliceOpt(profile_c) orelse "";
     const stats = tfq3_conv.convertModelTfq3(a, src_dir, dst_dir, .{
         .bits = if (bits == 0) 4 else bits,

@@ -122,6 +122,11 @@ fn planWith(comptime F: type, a: Allocator, io: std.Io, asked: api.Open, problem
         return null;
     };
     defer view.deinit();
+    // a family that serves one device and window refuses others here, before a switch starts an open
+    if (comptime @hasDecl(F, "admitDevice")) F.admitDevice(&view.ctx, @intCast(r.window)) catch |e| {
+        problem.* = F.explain(null, e) orelse @errorName(e);
+        return null;
+    };
     const w = (try weigh(F, a, io, &view.ctx, open, false, problem)) orelse return null;
     return shape(.{ .open = open, .window = r.window }, w);
 }

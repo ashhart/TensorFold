@@ -71,3 +71,85 @@ test "Ergo tokenizer omits dummy prefix (#6924), splits whitespace-run added tok
     try std.testing.expectEqualStrings("   ", tok.decodeToken(15));
     try std.testing.expectEqualStrings("<ctrl0>", tok.decodeToken(10));
 }
+
+test "Tokenizer.load cleans up without double-free or leaks across OOM sweep" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(dir);
+
+    const json_text =
+        \\{
+        \\  "added_tokens": [
+        \\    {"id": 1, "content": "<override>", "special": true},
+        \\    {"id": 3, "content": "<eos>", "special": true}
+        \\  ],
+        \\  "model": {
+        \\    "type": "BPE",
+        \\    "vocab": {"a": 0, "b": 1, "c": 2},
+        \\    "merges": [["a", "b"]]
+        \\  }
+        \\}
+    ;
+    try writeFixture(dir, json_text);
+
+    var fail_idx: usize = 0;
+    var succeeded = false;
+    while (fail_idx < 128) : (fail_idx += 1) {
+        var fa = std.testing.FailingAllocator.init(a, .{ .fail_index = fail_idx });
+        var tok = tok_mod.Tokenizer.load(fa.allocator(), dir) catch |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            continue;
+        };
+        defer tok.deinit();
+        try std.testing.expectEqualStrings("<override>", tok.decodeToken(1));
+        try std.testing.expectEqualStrings("<eos>", tok.decodeToken(3));
+        succeeded = true;
+        break;
+    }
+    try std.testing.expect(succeeded);
+}
+
+test "Tokenizer.load replaces duplicate vocab IDs without leaking previous decoded bytes" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(dir);
+
+    const json_text =
+        \\{
+        \\  "model": {
+        \\    "type": "BPE",
+        \\    "vocab": {"hello": 0, "world": 0},
+        \\    "merges": []
+        \\  }
+        \\}
+    ;
+    try writeFixture(dir, json_text);
+    var tok = try tok_mod.Tokenizer.load(a, dir);
+    defer tok.deinit();
+    try std.testing.expectEqual(@as(usize, 2), tok.vocab_size);
+}
+
+test "Tokenizer.load rejects added_tokens IDs exceeding u32 range as InvalidTokenizer" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(dir);
+
+    const json_text =
+        \\{
+        \\  "added_tokens": [{"id": 4294967296, "content": "<wide>", "special": true}],
+        \\  "model": {
+        \\    "type": "BPE",
+        \\    "vocab": {"a": 0},
+        \\    "merges": []
+        \\  }
+        \\}
+    ;
+    try writeFixture(dir, json_text);
+    try std.testing.expectError(error.InvalidTokenizer, tok_mod.Tokenizer.load(a, dir));
+}

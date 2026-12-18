@@ -112,13 +112,18 @@ fn measure(
         for (pr[0..s.top_k], 0..) |p, k| {
             const sc = score[@intCast(p)];
             want[d + k] = (if (s.norm) sc / total else sc) * s.scaling;
+            if (!std.math.isFinite(wr[k])) return error.TestUnexpectedResult;
             errs.weight = @max(errs.weight, @abs(wr[k] - want[d + k]) / s.scaling);
         }
         if (!full) continue;
         try l.output(xr, pr[0..s.top_k], want[d..][0..s.top_k], want[0..d]);
         var top: f64 = 0;
         for (want[0..d]) |v| top = @max(top, @abs(v));
-        for (0..d) |c| errs.out = @max(errs.out, @abs(t.value(got[r * d + c]) - want[c]) / top);
+        for (0..d) |c| {
+            const value = t.value(got[r * d + c]);
+            if (!std.math.isFinite(value) or !std.math.isFinite(want[c])) return error.TestUnexpectedResult;
+            errs.out = @max(errs.out, @abs(value - want[c]) / top);
+        }
     }
     return errs;
 }
@@ -373,7 +378,11 @@ test "two ranks' fp32 shares of the Nemotron MoE, half the experts each and the 
             try l.output(xr, pr, &w, &want);
             var top: f64 = 0;
             for (want) |v| top = @max(top, @abs(v));
-            for (0..d) |c| worst = @max(worst, @abs(@as(f64, a[r * d + c] + b[r * d + c]) - want[c]) / top);
+            for (0..d) |c| {
+                const value: f64 = a[r * d + c] + b[r * d + c];
+                if (!std.math.isFinite(value) or !std.math.isFinite(want[c])) return error.TestUnexpectedResult;
+                worst = @max(worst, @abs(value - want[c]) / top);
+            }
         }
     };
     std.debug.print("  nemotron moe two ranks: worst {e:.2} of the row's largest\n", .{worst});

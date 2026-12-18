@@ -19,7 +19,8 @@ export function createWatchCommandProjection(deps: {activeThreadIds?: () => read
       if (!thread) return []
       const item = [...thread.timeline].reverse().find(entry => entry.kind === 'assistant')
       const running = active.has(thread.id)
-      const state: WatchJob['state'] = running ? thread.timeline.some(entry => entry.state === 'awaiting' || entry.state === 'pending' && String(entry.kind) === 'approval') ? 'waiting' : 'running'
+      // A notice's 'awaiting' (a receipt that needs review, verify-on-stop) does not hold the run for the user.
+      const state: WatchJob['state'] = running ? thread.timeline.some(entry => entry.state === 'awaiting' && entry.kind !== 'notice' || entry.state === 'pending' && String(entry.kind) === 'approval') ? 'waiting' : 'running'
         : thread.status === 'error' ? 'failed' : item ? 'finished' : 'idle'
       return [{id: thread.id.slice(0, 256), title: thread.title.slice(0, 100), state, updatedAt: thread.updatedAt,
         canReply: previous.canReply && (running ? caps.taskGuide : caps.taskStart),

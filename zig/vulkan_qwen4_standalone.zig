@@ -10,7 +10,7 @@ pub const Text = @import("vulkan_qwen4_text.zig").Text;
 const images: native.Images = .{
     .dense = &image.dense,
     .hc = .init(.{ .sum = &image.hc_sum, .norm = &image.hc_norm, .mix = &image.hc_mix, .activation = &image.hc_activation, .writeback = &image.hc_writeback, .swiglu = &image.hc_swiglu }),
-    .ple = .{ .gate = &image.ple_gate, .conv = &image.ple_conv },
+    .ple = .{ .gate = &image.ple_gate, .gate_shuffle = &image.ple_gate_shuffle, .conv = &image.ple_conv },
     .gdn = .{ .prepare = &image.gdn_prepare, .recurrence = &image.gdn_recurrence, .output = &image.gdn_output },
     .qsa = .init(.{ .prepare = &image.qsa_prepare, .pool = &image.qsa_pool, .score = &image.qsa_score, .select = &image.qsa_select, .parts = &image.qsa_parts, .merge = &image.qsa_merge }),
     .experts = .{

@@ -2,8 +2,65 @@
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
+    const host_safe = b.option(bool, "host-release-safe", "Run drafter, sparse KV and vision shape host checks in ReleaseSafe") orelse false;
+    const dynamic = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/batch_dynamic_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    }) }));
+    b.step("test-dynamic-streams-host", "Dynamic scheduler and stream admission without a GPU").dependOn(&dynamic.step);
+
+    const server_http_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/server_http_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    }), .filters = &.{ "server_http_test", "server_receive_test", "server_request", "server origin" } }));
+    b.step("test-server-http-host", "Check HTTP reception, framing, JSON guards and response wire bytes without a GPU").dependOn(&server_http_test.step);
+
+    const sampler_safety_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/sampler_safety_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    }), .filters = &.{"sampler safety:"} }));
+    b.step("test-sampler-safety-host", "Verify sampler empty-distribution and non-finite parameter safety without a GPU").dependOn(&sampler_safety_test.step);
+
+    const image_safety_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/image_safety_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    }), .filters = &.{"image safety:"} }));
+    b.step("test-image-safety-host", "Verify image pixel caps and bounded zlib inflate against oversized headers and bombs").dependOn(&image_safety_test.step);
+    const gguf_count_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/gguf_count_test.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+    }), .filters = &.{"GGUF count:"} }));
+    b.step("test-gguf-count-host", "Verify GGUF tensor counts the file cannot hold refuse before the table is allocated").dependOn(&gguf_count_test.step);
+
+    const tokenizer_safety_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/tokenizer_safety_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    }), .filters = &.{"tokenizer safety:"} }));
+    b.step("test-tokenizer-safety-host", "Verify tokenizer.json id bounds, duplicate-id ownership, and OOM cleanup without a GPU").dependOn(&tokenizer_safety_test.step);
     const target = b.standardTargetOptions(.{});
-    const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseFast });
+    const optimize = if (host_safe) std.builtin.OptimizeMode.ReleaseSafe else b.standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseFast });
+
+    const weights_moe_safety_mod = b.createModule(.{
+        .root_source_file = b.path("src/weights_moe_safety_test.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    linkPlatformLibs(weights_moe_safety_mod, b.graph.host.result.os.tag);
+    const weights_moe_safety_run = b.addRunArtifact(b.addTest(.{ .root_module = weights_moe_safety_mod }));
+    b.step("test-weights-moe-safety-host", "Verify quantized weight geometry, MoE loaders, shard map ownership, and scratch layout without a GPU").dependOn(&weights_moe_safety_run.step);
 
     const exe_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -54,6 +111,25 @@ pub fn build(b: *std.Build) void {
     vision_step.dependOn(&vision_tests.step);
     vision_step.dependOn(&vision_guards.step);
 
+    const vision_spv_mod = b.createModule(.{
+        .root_source_file = b.path("src/vision_spv_barrier_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    });
+    const vision_spv_run = b.addRunArtifact(b.addTest(.{ .root_module = vision_spv_mod }));
+    b.step("test-vision-spv-barrier-host", "Verify vision_spirv barrier reduction, LDS bounds, and 0-ULP parity").dependOn(&vision_spv_run.step);
+
+    const vision_safety_mod = b.createModule(.{
+        .root_source_file = b.path("src/vision_safety_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    });
+    linkPlatformLibs(vision_safety_mod, b.graph.host.result.os.tag);
+    const vision_safety_run = b.addRunArtifact(b.addTest(.{ .root_module = vision_safety_mod, .filters = &.{"vision safety:"} }));
+    b.step("test-vision-safety-host", "Verify vision encoder pipeline ownership, quantized weight bounds, and patch/RoPE safety without a GPU").dependOn(&vision_safety_run.step);
+
     const bounds_mod = b.createModule(.{
         .root_source_file = b.path("src/tfq5_shard.zig"),
         .target = b.graph.host,
@@ -63,6 +139,16 @@ pub fn build(b: *std.Build) void {
     const bounds_test = b.addTest(.{ .root_module = bounds_mod, .filters = &.{"TFP5 header:"} });
     const bounds_step = b.step("test-tfq5-bounds-host", "Run TFQ header and shard bounds tests without a GPU");
     bounds_step.dependOn(&b.addRunArtifact(bounds_test).step);
+
+    const tfq5_barrier_mod = b.createModule(.{
+        .root_source_file = b.path("src/tfq5_barrier_spv_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    });
+    const tfq5_barrier_run = b.addRunArtifact(b.addTest(.{ .root_module = tfq5_barrier_mod }));
+    const tfq5_barrier_step = b.step("test-tfq5-barrier-spv-host", "Verify TFQ5 FWHT-128 and 256-sum barrier reductions and 0-ULP parity");
+    tfq5_barrier_step.dependOn(&tfq5_barrier_run.step);
 
     const mla_fixture = b.createModule(.{ .root_source_file = b.path("../../zig/mla_published_fixture.zig") });
     const mla_tests = b.addTest(.{ .root_module = b.createModule(.{
@@ -87,6 +173,57 @@ pub fn build(b: *std.Build) void {
     const shard_bounds = b.addTest(.{ .root_module = tests_mod, .filters = &.{ "TFPN shard bounds", "TFP5 shard bounds" } });
     bounds_step.dependOn(&b.addRunArtifact(shard_bounds).step);
     const test_step = b.step("test", "Run host tests without creating a Vulkan device");
+    const vision_shape = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/vision_config_shape_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    }), .filters = &.{"vision geometry:"} }));
+    b.step("test-vision-shape-host", "Refuse unsafe Qwen vision divisors and position grids before loading weights").dependOn(&vision_shape.step);
+    test_step.dependOn(&vision_shape.step);
+    const sampler_topk = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/sampler_topk_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+    }) }));
+    b.step("test-sampler-topk-host", "Compare bounded top-k with receiving-base probability bits and RNG state").dependOn(&sampler_topk.step);
+    test_step.dependOn(&sampler_topk.step);
+    const drafter_shape = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/drafter_quant_shape_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    }), .filters = &.{"drafter shape:"} }));
+    b.step("test-drafter-shape-host", "Reject incomplete drafter quantizer rows before allocating or reading").dependOn(&drafter_shape.step);
+    test_step.dependOn(&drafter_shape.step);
+    const sparse_shape = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/paged_kv_shape_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    }), .filters = &.{"sparse KV shape:"} }));
+    b.step("test-sparse-kv-shape-host", "Refuse invalid sparse KV geometry before allocation or Vulkan calls").dependOn(&sparse_shape.step);
+    test_step.dependOn(&sparse_shape.step);
+    const config_json_safety = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/config_json_safety_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    }) }));
+    b.step("test-config-json-safety-host", "Verify config.json head, GQA, MLA, float finiteness, and family geometry guards without a GPU").dependOn(&config_json_safety.step);
+    test_step.dependOn(&config_json_safety.step);
+    const speculate_safety = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/speculate_safety_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    }), .filters = &.{"speculate safety:"} }));
+    b.step("test-speculate-safety-host", "Verify speculative chain/tree slice bounds and lookahead clamping without a GPU").dependOn(&speculate_safety.step);
+    test_step.dependOn(&speculate_safety.step);
+    test_step.dependOn(&dynamic.step);
+    test_step.dependOn(&sampler_safety_test.step);
+    test_step.dependOn(&weights_moe_safety_run.step);
+    test_step.dependOn(&server_http_test.step);
     test_step.dependOn(&tests.step);
     test_step.dependOn(vision_step);
     const round_mod = b.createModule(.{ .root_source_file = b.path("src/ergo_round_test.zig"), .target = target, .optimize = optimize, .link_libc = true });
@@ -137,6 +274,22 @@ pub fn build(b: *std.Build) void {
         previous_compile = &compiled.step;
         test_step.dependOn(&b.addRunArtifact(compiled).step);
     }
+    const gdn_mod = b.createModule(.{ .root_source_file = b.path("src/gdn_chunk_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
+    const gdn_run = b.addRunArtifact(b.addTest(.{ .root_module = gdn_mod }));
+    b.step("test-gdn-chunk-host", "Chunked Gated DeltaNet scan: 0-ULP host parity, planted faults and shared SPIR-V arithmetic").dependOn(&gdn_run.step);
+    const owner_mod = b.createModule(.{ .root_source_file = b.path("src/pipeline_owner_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
+    const owner_run = b.addRunArtifact(b.addTest(.{ .root_module = owner_mod }));
+    b.step("test-pipeline-owner-host", "Single-owner pipeline cleanup and transfer fault-injection tests without a device").dependOn(&owner_run.step);
+    const drafter_topk_mod = b.createModule(.{ .root_source_file = b.path("src/drafter_topk_spv_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
+    const drafter_topk_run = b.addRunArtifact(b.addTest(.{ .root_module = drafter_topk_mod }));
+    b.step("test-drafter-topk-spv-host", "DFlash2 top-k16 SPIR-V subgroup reduction structural and exactness checks without a device").dependOn(&drafter_topk_run.step);
+    const drafter_spv_mod = b.createModule(.{ .root_source_file = b.path("src/drafter_spv_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
+    const drafter_spv_run = b.addRunArtifact(b.addTest(.{ .root_module = drafter_spv_mod }));
+    b.step("test-drafter-spv-host", "Drafter SPIR-V workgroup sum fast-path and exactness checks without a device").dependOn(&drafter_spv_run.step);
+    const argmax_spv_mod = b.createModule(.{ .root_source_file = b.path("src/argmax_spv_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
+    linkPlatformLibs(argmax_spv_mod, b.graph.host.result.os.tag);
+    const argmax_spv_run = b.addRunArtifact(b.addTest(.{ .root_module = argmax_spv_mod }));
+    b.step("test-argmax-spv-host", "Argmax SPIR-V 1-barrier subgroup reduction structural and exactness checks without a device").dependOn(&argmax_spv_run.step);
     const regression_mod = b.createModule(.{ .root_source_file = b.path("src/inkling2_request_test.zig"), .target = target, .optimize = optimize, .link_libc = true });
     linkPlatformLibs(regression_mod, target.result.os.tag);
     const regression = b.addRunArtifact(b.addTest(.{ .root_module = regression_mod, .filters = &.{"Inkling memory:"} }));

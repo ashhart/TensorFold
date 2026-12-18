@@ -19,7 +19,7 @@ fn runWith(comptime roce: type, cfg: tp.Config, gpa: std.mem.Allocator) !u8 {
     var specs: [rv.max_hcas]rv.HcaSpec = undefined;
     var n: usize = 0;
     if (cfg.roce_wire == .verbs) n = try tp.roce_pick.resolve(cfg, &b, &specs);
-    const r = try roce.Roce.init(null, &b, "", .{ .wire = if (cfg.roce_wire == .shm) .shm else .verbs, .hcas = specs[0..n], .traffic_class = cfg.roce_tc, .cpu = cfg.roce_cpu, .max_bytes = max_bytes, .timeout_ns = 10 * std.time.ns_per_s });
+    const r = try roce.Roce.init(null, &b, "", .{ .wire = if (cfg.roce_wire == .shm) .shm else .verbs, .hcas = specs[0..n], .traffic_class = cfg.roce_tc, .cpu = cfg.resolvedRoceCpu(), .max_bytes = max_bytes, .timeout_ns = 10 * std.time.ns_per_s });
     defer r.deinit();
     const in = try gpa.alloc(u8, max_bytes);
     defer gpa.free(in);

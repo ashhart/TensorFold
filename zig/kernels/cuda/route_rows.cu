@@ -573,3 +573,4 @@ extern "C" __global__ void __launch_bounds__(NT) tf_route_topk_warp_ep(
 }
 
 #include "route_fused_v2.cuh"
+#include "route_sm121a.cuh"

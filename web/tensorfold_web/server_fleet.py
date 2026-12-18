@@ -90,8 +90,11 @@ def install(app, eng, engine_info, fleet_body, machine, peers, run_checks, s, to
                                              "served under another name; add this machine with the address its page "
                                              "opens at, or start it with --allow-host")
                 r.raise_for_status()
-                code = r.json()["code"]
-        except (httpx.HTTPError, ValueError, KeyError) as exc:
+                body = r.json()
+                code = body.get("code") if isinstance(body, dict) else None
+                if not isinstance(code, str) or not code:   # a list, null or a code that is not text: no link
+                    raise ValueError("its answer holds no one-time code")
+        except (httpx.HTTPError, ValueError) as exc:
             raise HTTPException(502, f"{peer['name']} did not make a link: {exc}") from exc
         return {"url": f"{peer['url']}/?code={code}", "signed_in": True}
 

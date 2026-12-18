@@ -1,7 +1,19 @@
 //! Host checks no per-PR job runs, in nightly shards. Fast candidates await timing on the CI runner class.
 const std = @import("std");
 
+pub fn toolGuards(b: *std.Build, server: *std.Build.Module, all: *std.Build.Step) void {
+    for ([_][]const u8{ "tool-boilerplate", "tool-loop-guard", "anthropic-tool-controls" }) |name| {
+        const run = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{b.fmt("{s}:", .{name})} }));
+        b.step(b.fmt("test-{s}-host", .{name}), "Tool controls, schema drafts and completed-call boundaries").dependOn(&run.step);
+        all.dependOn(&run.step);
+    }
+}
+
 pub fn steps(b: *std.Build) void {
+    const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
+    const spec = b.createModule(.{ .root_source_file = b.path("zig/src/server/spec_grammar_tree_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
+    b.step("test-spec-grammar-tree-host", "Exact tree and ranked-chain grammar checkpoints without devices")
+        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = spec })).step);
     switch (b.graph.host.result.os.tag) {
         .linux => {
             wire(b, "test-host-ci-linux-fast", "Nightly host checks without a GPU or shader compiler", &linux_fast);
@@ -73,11 +85,42 @@ const linux_deepseek = [_][]const u8{
     "test-dsv41-device-host",
     "test-dsv41-exl3-experts-host",
     "test-dsv41-forward",
+    "test-dsv41-invariance-host",
+    "test-dsv41-metal-mv-host",
+    "test-dsv41-ssd-macro-host",
+    "test-dsv41-shared-nax-funnel-host",
+    "test-dsv41-engram-safetensors-host",
     "test-dsv41-wait-reasons-host",
     "test-sessions-writes-host",
 };
 
 const linux_fast = [_][]const u8{
+    "test-cow-prefix-host",
+    "test-bos-sink-guard-host",
+    "test-inflight-prefix-host",
+    "test-hetero-tp-plan-host",
+    "test-draft-tree-budget-host",
+    "test-slot-compactor-host",
+    "test-prefill-sched-host",
+    "test-moe-hetero-host",
+    "test-weight-readout-host",
+    "test-kv-compress-lossless-host",
+    "test-kv-ring-window-host",
+    "test-spec-grammar-tree-host",
+    "test-tier-hud-host",
+    "test-kv-defrag-host",
+    "test-prefix-index-host",
+    "test-kv-transfer-host",
+    "test-kv-brain-store-host",
+    "test-verify-seal-host",
+    "test-proxy-lm-head-host",
+    "test-stream-tool-host",
+    "test-tool-boilerplate-host",
+    "test-tool-loop-guard-host",
+    "test-anthropic-tool-controls-host",
+    "test-cold-start-host",
+    "test-spec-horizon-host",
+    "test-adaptive-effort-host",
     "compile-checkpoint-identity",
     "compile-cluster-header-host",
     "compile-digest-cache",
@@ -88,14 +131,22 @@ const linux_fast = [_][]const u8{
     "test-cluster-membership-host",
     "test-cuda-startup-costs-host",
     "test-diffusion-host",
+    "test-gpu-preflight-host",
     "test-glm-prompt-arena-host",
     "test-grammar-error-host",
+    "test-solospec-forge-host",
     "test-info-config",
     "test-native-options-host",
+    "test-stream-tool-guard-host",
     "test-template-limits-host",
     "test-originals-host",
     "test-model-helpers-host",
+    "test-qwen4-metal-sf-plan-host",
+    "test-metal-vm-host",
+    "test-metal-fitq-host",
     "test-tokenizer-host",
+    "test-workspace-draft-host",
+    "test-moe-expert-prefetch-host",
 };
 
 const linux_hip = [_][]const u8{
@@ -135,6 +186,7 @@ const linux_hip = [_][]const u8{
 };
 
 const linux_host = [_][]const u8{
+    "test-autotune-governor-host",
     "test-bolt-load-host",
     "test-cache-fit-host",
     "test-checkpoint-io-fast",
@@ -152,9 +204,12 @@ const linux_host = [_][]const u8{
     "test-dsv41-direct-host",
     "test-dsv41-engram-alloc",
     "test-dsv41-env-host",
+    "test-dsv41-headk4-host",
     "test-dsv41-kv",
     "test-dsv41-serve-host",
     "test-dsv41-serve-line-host",
+    "test-dsv41-coal4-host",
+    "test-dsv41-drem-host",
     "test-dsv41-shared",
     "test-dsv41-sm-host",
     "test-dsv41-state",
@@ -233,6 +288,7 @@ const linux_host = [_][]const u8{
     "test-qwen27-bank-host",
     "test-qwen27-keep-host",
     "test-qwen27-masks-host",
+    "test-qwen27-pair-start-host",
     "test-qwen27-pass-host",
     "test-qwen27-pass-metrics-host",
     "test-qwen27-plans-host",
@@ -251,7 +307,9 @@ const linux_host = [_][]const u8{
     "test-qwen35-stack-symbols-host",
     "test-qwen35-verify-contract-host",
     "test-qwen35-verify-host",
+    "test-qwen4-inframe-mtp-host",
     "test-qwen4-prefill-widths-host",
+    "test-qwen4-mtp-qsa-host",
     "test-recurrent-workspace-host",
     "test-release-directory-host",
     "test-release-paths-command-host",
@@ -332,11 +390,35 @@ const macos_deepseek = [_][]const u8{
     "test-dsv41-device-host",
     "test-dsv41-draft",
     "test-dsv41-forward",
+    "test-dsv41-invariance-host",
+    "test-dsv41-metal-mv-host",
+    "test-dsv41-ssd-macro-host",
+    "test-dsv41-shared-nax-funnel-host",
+    "test-dsv41-engram-safetensors-host",
     "test-dsv41-wait-reasons-host",
     "test-sessions-writes-host",
 };
 
 const macos_fast = [_][]const u8{
+    "test-cow-prefix-host",
+    "test-bos-sink-guard-host",
+    "test-inflight-prefix-host",
+    "test-hetero-tp-plan-host",
+    "test-draft-tree-budget-host",
+    "test-slot-compactor-host",
+    "test-prefill-sched-host",
+    "test-moe-hetero-host",
+    "test-weight-readout-host",
+    "test-kv-compress-lossless-host",
+    "test-kv-ring-window-host",
+    "test-spec-grammar-tree-host",
+    "test-kv-brain-store-host",
+    "test-proxy-lm-head-host",
+    "test-tier-hud-host",
+    "test-kv-defrag-host",
+    "test-prefix-index-host",
+    "test-spec-horizon-host",
+    "test-adaptive-effort-host",
     "test-flashnext-load-admission",
     "test-flashnext-ssd-budget-host",
     "test-flashnext-ssd-review-host",
@@ -344,11 +426,14 @@ const macos_fast = [_][]const u8{
     "test-qwen27-metal4-host",
     "test-cluster-membership-host",
     "test-diffusion-host",
+    "test-gpu-preflight-host",
     "test-glm-disk-charge-host",
     "test-living-metal-host",
     "test-metal-formats-host",
+    "test-solospec-forge-host",
     "test-originals-host",
     "test-persistence-identity-host",
+    "test-stream-tool-guard-host",
     "test-qwen27-bank-boundary-host",
     "test-qwen27-outgrown-host",
     "test-qwen27-prompt-floor-host",
@@ -356,7 +441,11 @@ const macos_fast = [_][]const u8{
     "test-qwen27-startup-host",
     "test-template-limits-host",
     "test-model-helpers-host",
+    "test-qwen4-metal-sf-plan-host",
+    "test-metal-vm-host",
+    "test-metal-fitq-host",
     "test-tokenizer-host",
+    "test-moe-expert-prefetch-host",
 };
 
 const macos_lanes = [_][]const u8{

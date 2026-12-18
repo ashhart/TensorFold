@@ -39,8 +39,13 @@ kernel void tf_qk(const device bfloat* X [[buffer(0)]],
   const int first_row = int(tg.y) * TF_ROWS;
   const int end_row = min(first_row + TF_ROWS, p.rows);
   const int last_row = p.rows - 1;  // sums past it are read here, never used
-  const int first = p.groups * int(slice) / TF_SK, last = p.groups * (int(slice) + 1) / TF_SK;
-  const device uchar* blocks = W + (size_t)tile * p.groups * QK_CODES;
+#if TF_QK_GROUPS > 0
+  constexpr int group_count = TF_QK_GROUPS;
+#else
+  const int group_count = p.groups;
+#endif
+  const int first = group_count * int(slice) / TF_SK, last = group_count * (int(slice) + 1) / TF_SK;
+  const device uchar* blocks = W + (size_t)tile * group_count * QK_CODES;
 
   constexpr auto desc = matmul2d_descriptor(TF_ROWS < 16 ? TF_ROWS : 16, QK_NT, QK_GS, false, true, false, matmul2d_descriptor::mode::multiply);
   matmul2d<desc, execution_simdgroup> op;
@@ -102,7 +107,23 @@ kernel void tf_qk(const device bfloat* X [[buffer(0)]],
 #endif
   }
 
-#if TF_SK > 1
+#if TF_SK > 1 && TF_QK_COMPACT
+  threadgroup float kept[(TF_SK - 1) * QK_NT];
+  if (slice > 0 && r0 == 0) {
+    TF_QK_EACH for (int s = 0; s < QK_SETS; s++) {
+      const int start = (slice - 1) * QK_NT + c0 + 16 * s;
+      TF_QK_EACH for (int j = 0; j < 4; j++) kept[start + j] = C[tf_qk_kept(0, s, j)];
+    }
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (slice > 0 || r0 != 0) return;
+  TF_QK_EACH for (int part = 0; part < TF_SK - 1; part++) {
+    TF_QK_EACH for (int s = 0; s < QK_SETS; s++) {
+      const int start = part * QK_NT + c0 + 16 * s;
+      TF_QK_EACH for (int j = 0; j < 4; j++) C[tf_qk_kept(0, s, j)] += kept[start + j];
+    }
+  }
+#elif TF_SK > 1
   // Slices add up through threadgroup memory in slice order, as tf_lane_reg's do: no partial reaches device memory.
   threadgroup float part_sums[(TF_SK - 1) * QK_VALUES * 32];
   if (slice > 0) {

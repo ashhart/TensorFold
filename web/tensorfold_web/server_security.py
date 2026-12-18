@@ -39,8 +39,11 @@ def install(_engine_key_given, allowed_hosts, app, logs_cookie, token, view_cook
     @app.middleware("http")
     async def _gate(request: Request, call_next):
 
-        p = request.url.path
-        host = _host_of(request.headers.get("host", ""))
+        p = request.scope["path"]
+        raw_host = request.headers.get("host", "")
+        host = _host_of(raw_host)
+        if raw_host and not host:
+            return JSONResponse({"detail": "invalid Host header"}, status_code=400)
         # Without a token, accept only local host names to prevent a hostile site's DNS rebinding.
         if not token and host and host not in LOOPBACK_NAMES | {_host_of(h) for h in allowed_hosts or []}:
             return JSONResponse({"detail": f"this TensorFold Web answers on localhost only, not as {host!r}; start it with "

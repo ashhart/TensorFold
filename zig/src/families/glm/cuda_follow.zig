@@ -445,10 +445,7 @@ pub fn follow(e: *Engine, link: *Link) !void {
                 const from: ?engine.Resume = if (h.a != 0) .{ .id = h.a, .at = h.seed } else null;
                 e.index_split = indexSplit(h);
                 e.cap_rows = h.flags >> 2;
-                _ = e.prefillChunk(ids, h.depth, h.top_k, from, null, null) catch |err| switch (err) {
-                    error.Cancelled => {},
-                    else => return err,
-                };
+                _ = e.prefillChunk(ids, h.depth, h.top_k, from, null, null) catch |err| if (!refusedBeforeWork(err)) return err;
             },
             .verify => try e.verify(step.ids, sampled[0..step.ids.len], 0),
             .redraw => _ = try e.redrawFirst(@intCast(h.a), 0),
@@ -547,4 +544,17 @@ pub fn linkCapacity(cap: usize, media: ?images_mod.Limits) !usize {
 
 test {
     _ = @import("cuda_follow_test.zig");
+}
+
+/// A prompt step every rank refuses before device work: rank 0 ends that request alone, so a follower skips it too.
+pub fn refusedBeforeWork(err: anyerror) bool {
+    return switch (err) {
+        error.Cancelled, error.BadChunk, error.BadResume, error.PromptTooLong => true,
+        else => false,
+    };
+}
+
+test "a follower skips a prompt step every rank refused before any device work, and stops on anything else" {
+    for ([_]anyerror{ error.Cancelled, error.BadChunk, error.BadResume, error.PromptTooLong }) |err| try std.testing.expect(refusedBeforeWork(err));
+    for ([_]anyerror{ error.OutOfMemory, error.PeerGone, error.CudaError, error.TokenOutsideVocabulary }) |err| try std.testing.expect(!refusedBeforeWork(err));
 }

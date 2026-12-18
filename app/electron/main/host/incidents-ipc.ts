@@ -34,6 +34,11 @@ function findIncident(id: string): Incident {
   return inc
 }
 
+// A scan or postmortem outlives its incident when it is deleted or purged; emitting it would bring it back.
+function assertIncidentKept(inc: Incident) {
+  if (!store.incidents.includes(inc)) throw new Error('Incident not found.')
+}
+
 function touchIncident(inc: Incident, emitIncident: (incident: Incident) => void) {
   inc.updatedAt = Date.now()
   persistIncidents()
@@ -181,10 +186,14 @@ Make the SMALLEST change that implements the mitigation; do no unrelated work. A
           const cur = store.incidents.find((i) => i.id === id)
           if (!cur) return
           const mm = cur.mitigations.find((x) => x.id === mitigationId)
-          if (!mm) return
+          if (!mm || mm.missionId !== started.id || mm.status === 'applied') return
           const fin = deps.getMission(started.id)
           if (fin.status === 'completed') { mm.status = 'applied'; cur.timeline.push({ id: newIncidentEventId(), kind: 'mitigation', text: `Mitigation applied via mission ${started.id}.`, at: Date.now(), source: 'agent' }) }
-          else { cur.timeline.push({ id: newIncidentEventId(), kind: 'mitigation', text: `Mitigation mission ${fin.status}.`, at: Date.now(), source: 'agent' }) }
+          else {
+            // A failed or cancelled mission frees the mitigation to run again, as a restart already does.
+            if ((fin.status === 'failed' || fin.status === 'cancelled') && mm.missionId === started.id) mm.missionId = undefined
+            cur.timeline.push({ id: newIncidentEventId(), kind: 'mitigation', text: `Mitigation mission ${fin.status}.`, at: Date.now(), source: 'agent' })
+          }
           touchIncident(cur, deps.emitIncident)
         } catch { /* mission record gone */ }
       })
@@ -213,6 +222,7 @@ Make the SMALLEST change that implements the mitigation; do no unrelated work. A
       inc.scan = { status: 'error', error: String(e?.message ?? e), ranAt: Date.now() }
       await auditEvent('incident.scan', { id: inc.id, ok: false })
     }
+    assertIncidentKept(inc)
     touchIncident(inc, deps.emitIncident)
     return inc
   })
@@ -235,6 +245,7 @@ ${mitigationsText}
 
 Sections: Summary, Impact, Timeline, Root cause, Resolution, Action items (each with an [owner] placeholder), Lessons learned.`
     const postmortem = await runReadonlyAgentScan(deps, inc.cwd, prompt, { maxSteps: 8, timeoutMs: 3 * 60_000 })
+    assertIncidentKept(inc)
     inc.postmortem = postmortem
     inc.postmortemAt = Date.now()
     if (inc.status === 'resolved') inc.status = 'closed'

@@ -20,6 +20,38 @@ STOP = {"the", "a", "an", "is", "are", "was", "were", "of", "in", "on", "at", "t
 THINK_TOKENS = 1500
 
 
+_MAX_JSON_DEPTH = 128
+
+
+def _saved_document(raw: object) -> dict | None:
+    try:
+        if isinstance(raw, (bytes, bytearray)):
+            raw = raw.decode(json.detect_encoding(raw), "surrogatepass")
+        if not isinstance(raw, str):
+            return None
+        depth, quoted, escaped = 0, False, False
+        for char in raw:
+            if quoted:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    quoted = False
+            elif char == '"':
+                quoted = True
+            elif char in "[{":
+                depth += 1
+                if depth > _MAX_JSON_DEPTH:
+                    return None
+            elif char in "]}":
+                depth -= 1
+        doc = json.loads(raw)
+        return doc if isinstance(doc, dict) else None
+    except (ValueError, RecursionError):
+        return None
+
+
 def _words(text: str) -> set[str]:
     return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in STOP and (len(w) > 1 or w.isdigit())}
 
@@ -55,7 +87,27 @@ def undone(name: str, before: list[dict], after: list[dict]) -> None:
 def check_set(name: str) -> dict:
     """The facts kept (from the record), the user's own questions, and the unrelated ones."""
 
-    own = json.loads(_set_path(name).read_text()) if _set_path(name).is_file() else {"questions": []}
+    try:
+        own = _saved_document(_set_path(name).read_text()) or {}
+    except (OSError, UnicodeError):
+        own = {}
+    questions = own.get("questions")
+    questions = questions if isinstance(questions, list) else []
+    clean = []
+    for row in questions:
+        if not isinstance(row, dict) or not isinstance(row.get("q"), str) or not row["q"].strip():
+            continue
+        kind = row.get("kind", "own")
+        if kind not in ("own", "near", "undone"):
+            continue
+        if kind == "undone" and (not isinstance(row.get("fact"), str)
+                                 or not isinstance(row.get("expect"), list)
+                                 or not all(isinstance(word, str) for word in row["expect"])):
+            continue
+        clean.append({**row, "kind": kind})
+    unrelated = own.get("unrelated", UNRELATED)
+    unrelated = ([q for q in unrelated if isinstance(q, str) and q.strip()]
+                 if isinstance(unrelated, list) else UNRELATED)
     facts, seen = [], set()
     for x in living.lessons(name):
         if x.get("outcome") in living.KEPT and x.get("question") and x["fact"] not in seen:
@@ -64,8 +116,8 @@ def check_set(name: str) -> dict:
                           "expect": answer_words(x["fact"], x["question"])})
     # a fact taken out and taught again since is a fact again, not an undone one
     taught = {f["fact"] for f in facts}
-    own_now = [o for o in own["questions"] if not (o.get("kind") == "undone" and o.get("fact") in taught)]
-    return {"facts": facts, "own": own_now, "unrelated": own.get("unrelated", UNRELATED)}
+    own_now = [o for o in clean if not (o.get("kind") == "undone" and o.get("fact") in taught)]
+    return {"facts": facts, "own": own_now, "unrelated": unrelated}
 
 
 def set_own(name: str, questions: list[dict], unrelated: list[str] | None = None) -> dict:
@@ -73,10 +125,13 @@ def set_own(name: str, questions: list[dict], unrelated: list[str] | None = None
         kind = q.get("kind") if q.get("kind") in ("near", "undone") else "own"
         out = {"q": " ".join(str(q.get("q", "")).split())[:300], "kind": kind}
         if kind == "undone":                              # a fact a restore took out: it must not come back
-            out |= {"fact": str(q.get("fact") or ""), "expect": [str(w) for w in q.get("expect") or []][:12]}
+            words = q.get("expect")                       # one word given alone is that word, never its letters
+            words = [words] if isinstance(words, str) else words if isinstance(words, list) else []
+            out |= {"fact": str(q.get("fact") or ""), "expect": [str(w) for w in words if str(w).strip()][:12]}
         return out
     clean = [one(q) for q in questions if isinstance(q, dict) and str(q.get("q", "")).strip()][:60]
-    doc = {"questions": clean, "unrelated": [u for u in (unrelated or UNRELATED) if u.strip()][:30]}
+    unrelated = [u for u in (UNRELATED if unrelated is None else unrelated) if isinstance(u, str) and u.strip()]
+    doc = {"questions": clean, "unrelated": unrelated[:30]}
     from .settings import write_private
 
     write_private(_set_path(name), json.dumps(doc, indent=1, ensure_ascii=False))

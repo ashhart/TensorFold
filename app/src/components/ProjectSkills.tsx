@@ -5,7 +5,7 @@ import { useAuthoredText } from '../lib/preferences/useAuthoredText'
 // `.vontra/skills/` are listed with their review state. Untrusted and changed-since-review
 // skills never reach a run until the user trusts the CURRENT content — repo content is not
 // implicitly trusted.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../lib/ipc'
 import { Icon } from '../lib/icons'
 import type { ProjectSkillView } from '../lib/types'
@@ -25,19 +25,23 @@ export function ProjectSkills({ projectId }: { projectId: string }) {
   const tx = useAuthoredText()
   const [views, setViews] = useState<ProjectSkillView[]>([])
   const [busy, setBusy] = useState<string | null>(null)
+  // Each mutation returns a full list, so one trust change (and its recovery read) runs at a time.
+  const inFlight = useRef(false)
 
-  const reload = () => { api.getProjectSkills(projectId).then(setViews).catch(() => setViews([])) }
-  useEffect(reload, [projectId])
+  const reload = () => api.getProjectSkills(projectId).then(setViews).catch(() => setViews([]))
+  useEffect(() => { void reload() }, [projectId])
 
   const setTrust = async (view: ProjectSkillView, trusted: boolean) => {
+    if (inFlight.current) return
     const bare = view.skill.id.replace(`ps_${projectId}_`, '')
     if (trusted && !confirm(tx("Trust \"{value0}\"?\n\nThis skill lives in the repo — anyone who can commit can change it. Trusting it lets agents in THIS project follow its instructions until the content changes again.", { value0: view.skill.name }))) return
+    inFlight.current = true
     setBusy(view.skill.id)
     try {
       const next = await api.trustProjectSkill({ projectId, skillId: bare, trusted })
       setViews(next)
-    } catch { reload() }
-    finally { setBusy(null) }
+    } catch { await reload() }
+    finally { inFlight.current = false; setBusy(null) }
   }
 
   if (views.length === 0) return null
@@ -63,14 +67,14 @@ export function ProjectSkills({ projectId }: { projectId: string }) {
             {view.trust === 'trusted' ? (
               <button
                 onClick={() => void setTrust(view, false)}
-                disabled={busy === view.skill.id}
+                disabled={busy !== null}
                 className="shrink-0 rounded-md border border-line px-2 py-1 text-[12px] text-ink-3 hover:text-danger disabled:opacity-45"
               >
                 {tx("Revoke")}</button>
             ) : (
               <button
                 onClick={() => void setTrust(view, true)}
-                disabled={busy === view.skill.id}
+                disabled={busy !== null}
                 className="shrink-0 rounded-md bg-positive/15 px-2 py-1 text-[12px] font-medium text-positive hover:bg-positive/25 disabled:opacity-45"
               >
                 {view.trust === 'changed' ? tx("Re-trust") : tx("Trust")}

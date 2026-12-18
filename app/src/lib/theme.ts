@@ -4,6 +4,8 @@ interface RGB { r: number; g: number; b: number }
 
 function hexToRgb(hex: string): RGB {
   let h = hex.replace('#', '').trim()
+  // CSS #RGBA and #RRGGBBAA put alpha last; the derived surfaces are opaque, so only the colour digits are read.
+  if (h.length === 4 || h.length === 8) h = h.slice(0, (h.length / 4) * 3)
   if (h.length === 3) h = h.split('').map((c) => c + c).join('')
   const n = parseInt(h || '000000', 16)
   return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 }

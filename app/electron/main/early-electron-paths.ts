@@ -1,4 +1,5 @@
-import { app } from 'electron'
+import { app, protocol } from 'electron'
+import { ARTIFACT_PREVIEW_PRIVILEGED_SCHEME } from './host/artifact-preview-protocol'
 import { applyIsolatedElectronPathPlan, planIsolatedElectronPaths } from './host/electron-paths'
 import { privateUpdateRelaunchProfile } from './host/update-profile'
 import { configureAppIdentity } from './host/app-identity'
@@ -11,6 +12,7 @@ export const HEADLESS_MODE = process.argv.includes('--headless-server') || proce
 const updateProfile = privateUpdateRelaunchProfile(process.execPath, !process.env.VONTRA_HOME)
 export const isolatedElectronPathPlan = planIsolatedElectronPaths(process.env.VONTRA_HOME || updateProfile?.root)
 configureAppIdentity(app, Boolean(isolatedElectronPathPlan))
+protocol.registerSchemesAsPrivileged?.([ARTIFACT_PREVIEW_PRIVILEGED_SCHEME])
 // Wayland cannot present Vulkan surfaces; disable only that feature before Electron starts GPU init.
 applyLinuxGraphics(app)
 if (isolatedElectronPathPlan) {

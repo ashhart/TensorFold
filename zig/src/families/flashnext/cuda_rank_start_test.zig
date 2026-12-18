@@ -12,9 +12,17 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         // The first collective's first call records when it came and is refused, so the test stops there.
         const Fake = struct {
             var entered: ?u64 = null;
-            fn count(_: nccl.Comm, _: *c_int) callconv(.c) c_int {
+            /// When set, the communicator answers its shape: two ranks, this one reported as `other_rank`.
+            var other_rank: ?c_int = null;
+            fn count(_: nccl.Comm, n: *c_int) callconv(.c) c_int {
                 entered = wire.now();
-                return 1;
+                if (other_rank == null) return 1;
+                n.* = 2;
+                return 0;
+            }
+            fn userRank(_: nccl.Comm, r: *c_int) callconv(.c) c_int {
+                r.* = other_rank.?;
+                return 0;
             }
             fn abort(_: nccl.Comm) callconv(.c) c_int {
                 return 0;
@@ -52,10 +60,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             s.collective.failed = false;
             s.collective.round_graph = null;
             s.collective.roce = null;
+            s.collective.world = 2;
+            s.collective.extra_count = 0;
             s.collective.comm = @ptrFromInt(0x1000);
             s.collective.link = .{ .fd = pair[0] };
             s.collective.timeout_ms = 50;
             s.collective.lib.api.ncclCommCount = Fake.count;
+            s.collective.lib.api.ncclCommUserRank = Fake.userRank;
             s.collective.api.ncclCommAbort = Fake.abort;
             return s;
         }
@@ -93,6 +104,22 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try std.testing.expect(run.waited < 1100 * std.time.ns_per_ms);
                 try std.testing.expect(Fake.entered == null);
                 try std.testing.expect(run.s.stopped and run.s.collective.failed and run.s.collective.comm == null);
+            }
+        }
+
+        test "rank start: a communicator reporting another rank is refused after the wait, before any fabric transfer" {
+            defer Fake.other_rank = null;
+            for (0..2) |rank| {
+                Fake.other_rank = @intCast(1 - rank);
+                const run = try afterPeer(rank, 100, false);
+                try std.testing.expectError(error.BadRank, run.result);
+                try std.testing.expect(Fake.entered.? >= run.peer.sent);
+            }
+            const engine = @embedFile("cuda_rank_engine.zig");
+            const at = std.mem.indexOf(u8, engine, "pub fn afterLoad(") orelse return error.TestUnexpectedResult;
+            var last = at;
+            for ([_][]const u8{ "try s.room(", "try s.collective.benchmarkShape();", "if (comm.rank != s.rank) return error.BadRank;", "peer_fabric_nccl.verify(ctx.d, &s.collective.lib, s.collective.comm, comm.rank, comm.world);", "s.benchmark_group = try" }) |step| {
+                last = std.mem.indexOfPos(u8, engine, last, step) orelse return error.TestUnexpectedResult;
             }
         }
 

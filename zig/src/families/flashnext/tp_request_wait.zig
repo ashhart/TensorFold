@@ -20,14 +20,15 @@ pub fn wait(t: anytype, flag: usize, data: usize) !?Request {
 pub fn waitWith(comptime C: type, t: anytype, flag: usize, data: usize) !?Request {
     t.live.idle();
     t.req += 1;
+    const first: poll.Backoff = if (napping(t)) poll.Backoff.napping(.{}) else .{};
     if (t.sync.event != null) {
-        host_wait.wait(word(t, flag), t.req, failure.state(t, host_wait.State), 300 * std.time.ns_per_s) catch |err| {
+        host_wait.waitBacked(word(t, flag), t.req, failure.state(t, host_wait.State), 300 * std.time.ns_per_s, first) catch |err| {
             if (err == error.TpStopping) return null;
             t.sync.failure = err;
             failure.note(t, err);
             return err;
         };
-    } else if (try until(C, t, word(t, flag), .request, .{}, null) == null) return null;
+    } else if (try until(C, t, word(t, flag), .request, first, null) == null) return null;
     t.live.busy();
     return .{ .head = @ptrCast(t.win.ptr + data), .tokens = @ptrCast(@alignCast(t.win.ptr + data + 64)) };
 }
@@ -39,7 +40,7 @@ pub fn ack(t: anytype, flag: usize) !bool {
 
 /// Polls briefly, then sleeps between polls, as the short host handoffs do; a peer-down notice ends it by name.
 pub fn ackWith(comptime C: type, t: anytype, flag: usize, timeout_ns: u64) !bool {
-    const v = (try until(C, t, word(t, flag), .ack, .{}, timeout_ns)).?;
+    const v = (try until(C, t, word(t, flag), .ack, if (napping(t)) poll.Backoff.napping(.{}) else .{}, timeout_ns)).?;
     return v >> 1 == t.req and v & 1 != 0;
 }
 
@@ -48,9 +49,15 @@ pub fn control(t: anytype, flag: usize) !u64 {
     return controlWith(Clock, t, flag, 10 * std.time.ns_per_s);
 }
 
-/// It runs at every step, so it spins through a normal step's skew before it sleeps: decode never waits on a sleep.
+/// It runs at every step, so it spins through a normal step's skew (TF_FLASHNEXT_TP_HOST_NAP=1: 1 ms) before it sleeps.
 pub fn controlWith(comptime C: type, t: anytype, flag: usize, timeout_ns: u64) !u64 {
-    return (try until(C, t, word(t, flag), .control, .{ .limit_ns = poll.step_spin_ns, .limit_polls = poll.step_spin_polls }, timeout_ns)).?;
+    const spin: u64 = if (napping(t)) poll.nap_step_spin_ns else poll.step_spin_ns;
+    return (try until(C, t, word(t, flag), .control, .{ .limit_ns = spin, .limit_polls = poll.step_spin_polls }, timeout_ns)).?;
+}
+
+/// TF_FLASHNEXT_TP_HOST_NAP=1, read once at the pair's start; a pair without the field keeps the existing waits.
+pub fn napping(t: anytype) bool {
+    return if (comptime @hasField(@TypeOf(t.*), "host_nap")) t.host_nap else false;
 }
 
 /// Until the word at `w` answers: the quarantine every poll, the transport at most once a millisecond, then the bound.

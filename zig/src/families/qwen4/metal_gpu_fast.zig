@@ -6,7 +6,7 @@ const Bf16Mod = @import("metal_bf16.zig");
 fn enabled(g: anytype) bool {
     const M = @TypeOf(g.*).Metal;
     const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4") and @hasDecl(M, "Device") and @hasDecl(M.Device, "tensorUnits");
-    return if (has_m4) g.backend.queue.isMetal4() and g.backend.device.tensorUnits() else false;
+    return if (has_m4) g.backend.metal4_kernels and g.backend.device.tensorUnits() else false;
 }
 
 pub fn projectPair(g: anytype, w0: anytype, w1: anytype, x: anytype, y0: anytype, y1: anytype) !bool {
@@ -188,6 +188,12 @@ pub fn routedFused(
         fast.encode(enc, srp, x.buffer, x.offset, shared_router_w.weight, shared_gate.buffer, shared_gate.offset, shared_gate.width, 0, true);
         ex.encodeRouteRotGuR1(enc, g, layer, x, logits, picks, weights, false);
         fast.encodeGuSwiglu(enc, gp, x.buffer, x.offset, dense.gate.weight, dense.up.weight, shared_act.buffer, shared_act.offset, true);
+        if (ex.canFusedR1(g, layer, 1)) {
+            ex.encodeGuSwigluR1(enc, g, layer, picks, false);
+            fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
+            ex.encodeDownCombR1(enc, g, layer, shared_gate, shared, picks, weights, y, true);
+            return true;
+        }
         ex.encodeGu(enc, g, layer, x, picks, true);
         ex.encodeSwigluRot(enc, g, layer, x.rows, picks, false);
         fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
@@ -201,7 +207,7 @@ pub fn routedFused(
     if (ex.canRouteBucket(g, layer, x.rows)) {
         ex.encodeRouteBucket(enc, g, x.rows, logits, picks, weights, false);
         fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
-        ex.encodeRotGuIn(enc, g, layer, x, picks, true);
+        if (!ex.canGuFused(layer, x.rows)) ex.encodeRotGuIn(enc, g, layer, x, picks, true);
         ex.encodeGu(enc, g, layer, x, picks, true);
     } else {
         ex.encodeRoute(enc, g, x.rows, logits, picks, weights, false);
@@ -213,4 +219,14 @@ pub fn routedFused(
     ex.encodeDown(enc, g, layer, x.rows, picks, true);
     ex.encodeCombine(enc, g, layer, x.rows, shared_gate, shared, picks, weights, y);
     return true;
+}
+
+pub fn enableQ8(comptime Bf16: type, comptime Q8: type, g: anytype, a: std.mem.Allocator) void {
+    if (comptime Bf16 != void) if (g.bf16) |*b| {
+        b.enableQ8(a, g.backend.device);
+        return;
+    };
+    if (comptime Q8 != void) if (g.q8 == null) {
+        g.q8 = Q8.load(a, g.backend.device);
+    };
 }

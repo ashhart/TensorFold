@@ -3,6 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const host = @import("dsv41");
 const weights = @import("weights.zig");
+const x3w = @import("weights_exl3.zig");
 const dspark_head = @import("dspark_head.zig");
 const admission = @import("load_admission.zig");
 
@@ -17,6 +18,8 @@ pub const Weights = struct {
     stages: []weights.Layer,
     arena: mtl.Buffer,
     main_proj: weights.Fp8,
+    /// an EXL3 pack's `main_proj` trellis group; null when the release keeps it as FP8
+    main_proj_x3: ?weights.X3Matrix = null,
     /// fp32, as every norm on the device
     main_norm: Ref,
     norm: Ref,
@@ -36,6 +39,12 @@ pub const Weights = struct {
         w.a.free(w.markov_head);
         if (w.conf) |v| w.a.free(v);
         if (w.head) |*h| h.deinit();
+    }
+
+    /// `main_proj`'s K: the trellis group's when an EXL3 pack holds it, else the FP8 projection's.
+    pub fn mainProjK(w: *const Weights) u32 {
+        if (w.main_proj_x3) |m| return @intCast(m.k);
+        return w.main_proj.k;
     }
 
     /// The host half of the heads as the family's chain takes them.
@@ -73,6 +82,15 @@ fn readHalf(a: std.mem.Allocator, io: std.Io, pack: *const Pack, name: []const u
     return out;
 }
 
+/// The Markov head table `{bl}.markov_head.{name}.weight`, else its `{alias}` sibling, as bf16 bits.
+fn readMarkov(a: std.mem.Allocator, io: std.Io, pack: *const Pack, bl: []const u8, name: []const u8, alias: []const u8, dims: []const usize) ![]u16 {
+    var buf: [128]u8 = undefined;
+    const primary = try std.fmt.bufPrint(&buf, "{s}.markov_head.{s}.weight", .{ bl, name });
+    if (pack.has(primary)) return readHalf(a, io, pack, primary, dims);
+    const fallback = try std.fmt.bufPrint(&buf, "{s}.markov_head.{s}.weight", .{ bl, alias });
+    return readHalf(a, io, pack, fallback, dims);
+}
+
 /// The confidence head's projection as fp32 (bf16, fp16 or fp32 in the release), null when absent.
 fn readConf(a: std.mem.Allocator, io: std.Io, pack: *const Pack, name: []const u8, n: usize) !?[]f32 {
     const info = pack.get(name) orelse return null;
@@ -100,6 +118,7 @@ pub fn load(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const P
     try admission.checkDrafts(c, true);
     var w: Weights = undefined;
     w.a = a;
+    w.main_proj_x3 = null;
     w.stages = try a.alloc(weights.Layer, c.mtp_layers);
     errdefer a.free(w.stages);
     var made: usize = 0;
@@ -112,23 +131,38 @@ pub fn load(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const P
     defer l.items.deinit(a);
     var first: [32]u8 = undefined;
     var last: [32]u8 = undefined;
+    var mb: [96]u8 = undefined;
     const b0 = try blockOf(0, &first);
     const bl = try blockOf(c.mtp_layers - 1, &last);
-    const proj = try l.fp8(b0, host.names.dspark_main_proj, @as(u32, @intCast(c.dspark_targets.len)) * c.hidden, c.hidden);
+    const main_k = @as(u32, @intCast(c.dspark_targets.len)) * c.hidden;
+    // an EXL3 pack keeps main_proj as a trellis group; the release keeps it as an FP8 projection
+    var proj: weights.Fp8Place = undefined;
+    var proj3: ?x3w.Placed = null;
+    if (c.format == .exl3) {
+        proj3 = try x3w.group(&l, try std.fmt.bufPrint(&mb, "{s}.{s}", .{ b0, host.names.dspark_main_proj }), main_k, c.hidden);
+    } else {
+        proj = try l.fp8(b0, host.names.dspark_main_proj, main_k, c.hidden);
+    }
     const mn = try l.native(b0, try spec(c, "main_norm.weight"));
     const nn = try l.native(bl, try spec(c, "norm.weight"));
     const arena = try device.buffer(@max(l.size, 256), mtl.ResourceOptions.shared);
     errdefer arena.deinit();
     try l.fill(io, arena.contents()[0..l.size]);
     w.arena = arena;
-    w.main_proj = weights.fix(arena, proj);
+    if (proj3) |p| {
+        try x3w.checkMarker(p, arena.contents()[0..l.size]);
+        w.main_proj_x3 = x3w.matrix(p, arena);
+        w.main_proj = .{ .w = .{ .buf = arena }, .s = .{ .buf = arena }, .k = 0, .n = 0 };
+    } else {
+        w.main_proj = weights.fix(arena, proj);
+    }
     w.main_norm = mn.ref(arena);
     w.norm = nn.ref(arena);
     var nb: [96]u8 = undefined;
     const dims = [2]usize{ c.vocab, c.dspark_markov_rank };
-    w.markov_embed = try readHalf(a, io, pack, try std.fmt.bufPrint(&nb, "{s}.markov_head.embed.weight", .{bl}), &dims);
+    w.markov_embed = try readMarkov(a, io, pack, bl, "embed", "markov_w1", &dims);
     errdefer a.free(w.markov_embed);
-    w.markov_head = try readHalf(a, io, pack, try std.fmt.bufPrint(&nb, "{s}.markov_head.head.weight", .{bl}), &dims);
+    w.markov_head = try readMarkov(a, io, pack, bl, "head", "markov_w2", &dims);
     errdefer a.free(w.markov_head);
     w.conf = try readConf(a, io, pack, try std.fmt.bufPrint(&nb, "{s}.{s}", .{ bl, host.names.dspark_confidence }), c.hidden + c.dspark_markov_rank);
     errdefer if (w.conf) |v| a.free(v);
@@ -136,6 +170,53 @@ pub fn load(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const P
     return w;
 }
 
+fn markovPack(a: std.mem.Allocator, tmp: *std.testing.TmpDir, names: [2][]const u8, dtype: []const u8, bits: [4]u16) !Pack {
+    const specs = [_]host.pack.Spec{
+        .{ .name = names[0], .dtype = dtype, .shape = &.{ 2, 2 } },
+        .{ .name = names[1], .dtype = dtype, .shape = &.{ 2, 2 } },
+    };
+    const img = try host.pack.image(a, &specs);
+    const data = 8 + @as(usize, @intCast(std.mem.readInt(u64, img[0..8], .little)));
+    for (0..2) |t| for (bits, 0..) |b, i| std.mem.writeInt(u16, img[data + t * 8 + 2 * i ..][0..2], b, .little);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "model.safetensors", .data = img });
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(dir);
+    return Pack.open(a, std.testing.io, dir);
+}
+
+test "markov heads: embed/head names and markov_w1/w2 aliases, with f16 rounded to bf16" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dims = [2]usize{ 2, 2 };
+    const raw = [4]u16{ 0x3f80, 0xbf80, 0x4040, 0xc000 };
+    {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var p = try markovPack(a, &tmp, .{ "mtp.0.markov_head.embed.weight", "mtp.0.markov_head.head.weight" }, "BF16", raw);
+        defer p.deinit();
+        const e = try readMarkov(a, std.testing.io, &p, "mtp.0", "embed", "markov_w1", &dims);
+        const h = try readMarkov(a, std.testing.io, &p, "mtp.0", "head", "markov_w2", &dims);
+        try std.testing.expectEqualSlices(u16, &raw, e);
+        try std.testing.expectEqualSlices(u16, &raw, h);
+    }
+    {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const half = [4]u16{ 0x3c00, 0xbc00, 0x3e00, 0x3800 };
+        var p = try markovPack(a, &tmp, .{ "mtp.0.markov_head.markov_w1.weight", "mtp.0.markov_head.markov_w2.weight" }, "F16", half);
+        defer p.deinit();
+        const e = try readMarkov(a, std.testing.io, &p, "mtp.0", "embed", "markov_w1", &dims);
+        const h = try readMarkov(a, std.testing.io, &p, "mtp.0", "head", "markov_w2", &dims);
+        for (half, 0..) |bits, i| {
+            const want = weights.bf16Round(@floatCast(@as(f16, @bitCast(bits))));
+            try std.testing.expectEqual(want, e[i]);
+            try std.testing.expectEqual(want, h[i]);
+        }
+    }
+}
+
 test {
     _ = dspark_head;
+    _ = @import("dspark_exl3_test.zig");
 }

@@ -96,5 +96,24 @@ class DirectGetenv(unittest.TestCase):
         self.assertNotIn("TENSORFOLD_NO_UPDATE_CHECK", lean_check.lenient())
 
 
+class TableLength(unittest.TestCase):
+    def finds(self, name, text):
+        return [f for f in lean_check.problems(Text(name, text)) if "table length" in f]
+
+    def test_a_written_registry_length_is_a_finding(self):
+        text = ("pub fn rules(comptime Rule: type) [129]Rule {\n    return .{};\n}\n"
+                "pub const records = [27]Record{\n};\nconst cases: [2]Case = .{};\n")
+        source = Path("zig/src/platform/a.zig")
+        hint = "table length written as a number (derive it from the rows: [_]T or .len)"
+        self.assertEqual(self.finds(source.as_posix(), text), [f"{source}:1: {hint}", f"{source}:4: {hint}", f"{source}:6: {hint}"])
+
+    def test_derived_lengths_fixed_shapes_and_other_trees_are_not_findings(self):
+        clean = ("pub fn rules(comptime Rule: type) @TypeOf(Rules(Rule).all) {\n"
+                 "pub const records = [_]Record{\n};\nconst K = [64]u32{\n};\n"
+                 "fn usage(regs: [5]u32) [5]limits.Usage {\n    const local = [2]Record{ a, b };\n")
+        self.assertEqual(self.finds("zig/src/a.zig", clean), [])
+        self.assertEqual(self.finds("zig/tests/a.zig", "pub fn cases(comptime Cfg: type) [96]Cfg {\n"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

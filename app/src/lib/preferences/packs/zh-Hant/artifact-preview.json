@@ -1,0 +1,16 @@
+{
+  "Canvas Preview": "畫布預覽",
+  "Copy HTML": "複製 HTML",
+  "Copy failed.": "複製失敗。",
+  "HTML Preview": "HTML 預覽",
+  "HTML copied to clipboard.": "已將 HTML 複製到剪貼簿。",
+  "HTML saved.": "已儲存 HTML。",
+  "Isolated sandbox (scripts only, no app or network access)": "隔離沙盒（僅允許指令碼，無應用程式或網路存取權限）",
+  "Live preview": "即時預覽",
+  "Preview HTML/SVG artifact": "預覽 HTML/SVG 產物",
+  "Reload": "重新載入",
+  "SVG Preview": "SVG 預覽",
+  "Sandboxed preview": "沙盒預覽",
+  "Save HTML…": "儲存 HTML…",
+  "Save failed.": "儲存失敗。"
+}

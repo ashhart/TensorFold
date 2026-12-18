@@ -25,6 +25,7 @@ const qos: u32 = 21;
 
 /// True when the private runtime loads and reports a Neural Engine (checked once).
 pub fn available() bool {
+    if (comptime @import("builtin").os.tag != .macos) return false;
     const Once = struct {
         var checked = false;
         var ok = false;
@@ -56,6 +57,7 @@ pub const Surface = struct {
     buffer: Buffer,
 
     pub fn init(device: Device, bytes: usize) !Surface {
+        if (comptime @import("builtin").os.tag != .macos) return error.NoNeuralEngine;
         const pool = objc.Pool.push();
         defer pool.pop();
         const len = std.mem.alignForward(usize, bytes, 16384);
@@ -70,6 +72,7 @@ pub const Surface = struct {
     }
 
     pub fn deinit(s: Surface) void {
+        if (comptime @import("builtin").os.tag != .macos) return;
         objc.release(s.object);
         s.buffer.deinit();
         CFRelease(s.ref);

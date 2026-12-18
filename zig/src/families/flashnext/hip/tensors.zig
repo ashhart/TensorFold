@@ -51,6 +51,14 @@ pub const Prefix = struct {
     }
 };
 
+/// Transformers' `model.language_model.` prefix, which EXL3 checkpoints keep.
+pub const transformers: Prefix = .{ .model = "model.language_model.", .head = "lm_head" };
+
+/// A layer's routed expert `e` (`mlp.experts.E`, one matrix each) and its projection `which`.
+pub fn expert(buf: []u8, layer_stem: []const u8, e: usize, which: []const u8) ![]const u8 {
+    return std.fmt.bufPrint(buf, "{s}.mlp.experts.{d}.{s}", .{ layer_stem, e, which });
+}
+
 /// The MTP head's tensors (one decoder layer, `layer0`) as suffixes under the root `index.mtpRoot` names.
 pub const mtp = struct {
     pub const layer0 = "layers.0";

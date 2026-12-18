@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const sources = @import("kernel_sources");
 const shape = @import("../attn_shape.zig"); // complete head pairs, refused by config.zig and launched here
 pub const sgmm = @import("csa2_sgmm.zig");
+pub const nax = @import("csa2_nax.zig");
 
 pub const head_dim = 512;
 pub const window = 128;
@@ -55,6 +56,7 @@ pub const Pipelines = struct {
     dspark: ?mtl.Pipeline = null,
     /// opt-in pure Metal 3.2 simdgroup_matrix sparse CSA2 attention (TF_DSV41_CSA2_SGMM=1)
     sgmm_pipes: ?sgmm.Pipelines = null,
+    nax_pipes: ?nax.Pipelines = null,
 
     pub fn load(device: mtl.Device) !Pipelines {
         return loadSource(device, sources.dsv41.csa2_attn_dec);
@@ -90,12 +92,17 @@ pub const Pipelines = struct {
         p.segs_2sg = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_dec_segs_2sg_pf_bf16", false);
         p.dspark = null;
         p.sgmm_pipes = null;
+        p.nax_pipes = null;
         return p;
     }
 
     /// Enable the opt-in pure Metal 3.2 simdgroup_matrix CSA2 kernels on this pipeline bundle.
     pub fn enableSgmm(p: *Pipelines, device: mtl.Device) !void {
         if (p.sgmm_pipes == null) p.sgmm_pipes = try sgmm.Pipelines.load(device);
+    }
+
+    pub fn enableNax(p: *Pipelines, device: mtl.Device) !void {
+        if (p.nax_pipes == null and nax.available(device)) p.nax_pipes = try nax.Pipelines.load(device);
     }
 
     pub fn deinit(p: *Pipelines) void {
@@ -109,6 +116,7 @@ pub const Pipelines = struct {
         p.segs_2sg.deinit();
         if (p.dspark) |d| d.deinit();
         if (p.sgmm_pipes) |*s| s.deinit();
+        if (p.nax_pipes) |*n| n.deinit();
     }
 };
 
@@ -138,6 +146,23 @@ pub fn sgmmBind(b: Bind) sgmm.Bind {
 }
 
 pub fn sgmmCall(c: Call) sgmm.Call {
+    return .{ .rows = c.rows, .heads = c.heads, .out = if (c.out == .f32) .f32 else .bf16 };
+}
+
+pub fn naxBind(b: Bind) nax.Bind {
+    return .{
+        .q = .{ .buf = b.q.buf, .off = b.q.off },
+        .w = .{ .buf = b.w.buf, .off = b.w.off },
+        .c = .{ .buf = b.c.buf, .off = b.c.off },
+        .i = .{ .buf = b.i.buf, .off = b.i.off },
+        .m = .{ .buf = b.m.buf, .off = b.m.off },
+        .sk = .{ .buf = b.sk.buf, .off = b.sk.off },
+        .cs = .{ .buf = b.cs.buf, .off = b.cs.off },
+        .o = .{ .buf = b.o.buf, .off = b.o.off },
+    };
+}
+
+pub fn naxCall(c: Call) nax.Call {
     return .{ .rows = c.rows, .heads = c.heads, .out = if (c.out == .f32) .f32 else .bf16 };
 }
 

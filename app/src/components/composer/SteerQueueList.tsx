@@ -19,8 +19,8 @@ export interface SteerQueueListProps {
   onEditingChange?: (id: string | null) => void
 }
 
-type QueueRowProps = Omit<SteerQueueListProps, 'queued'> & { q: Steer }
-export function QueuedFollowUpRow({ q, liveSteering, running = true, onGuide, onRemove, onEdit, onEditingChange }: QueueRowProps) {
+type QueueRowProps = Omit<SteerQueueListProps, 'queued'> & { q: Steer; guideBlocked?: boolean }
+export function QueuedFollowUpRow({ q, liveSteering, running = true, guideBlocked = false, onGuide, onRemove, onEdit, onEditingChange }: QueueRowProps) {
   const tx = useAuthoredText()
   const [editing, setEditing] = useState(false), [text, setText] = useState(q.text), [saving, setSaving] = useState(false), [problem, setProblem] = useState(false)
   const expected = useRef(q.text), pending = useRef(false), mounted = useRef(true), current = useRef(q), isEditing = useRef(false)
@@ -56,7 +56,7 @@ export function QueuedFollowUpRow({ q, liveSteering, running = true, onGuide, on
     <div className="flex shrink-0 flex-wrap items-center gap-1">
       {q.status === 'queued' && !editing && <>
         {onEdit && <button type="button" onClick={begin} aria-label={tx('Edit queued follow-up')} title={tx('Edit queued follow-up')} className="flex h-6 w-6 items-center justify-center rounded-lg text-ink-3 hover:bg-ink-5 hover:text-ink"><Icon name="edit" size={13} /></button>}
-        <button type="button" onClick={() => onGuide(q.id, q.text)} title={!running ? tx('Send this queued follow-up as the next turn') : liveSteering ? tx('Send into the running task now — steers the turn live') : tx("Send now — this engine can't take mid-turn input, so it applies when the current engine turn finishes")} className="flex items-center gap-1 rounded-lg border border-line bg-card px-2 py-1 text-[13px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:bg-card-2 hover:text-ink"><Icon name="spark" size={12} className="text-accent" />{running ? tx('Guide') : tx('Send follow-up')}</button>
+        <button type="button" disabled={guideBlocked} onClick={() => onGuide(q.id, q.text)} title={!running ? tx('Send this queued follow-up as the next turn') : liveSteering ? tx('Send into the running task now — steers the turn live') : tx("Send now — this engine can't take mid-turn input, so it applies when the current engine turn finishes")} className="flex items-center gap-1 rounded-lg border border-line bg-card px-2 py-1 text-[13px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:bg-card-2 hover:text-ink disabled:opacity-40"><Icon name="spark" size={12} className="text-accent" />{running ? tx('Guide') : tx('Send follow-up')}</button>
       </>}
       {q.status === 'guiding' && <span className="flex items-center gap-1 px-2 py-1 text-[13px] font-medium text-ink-3"><Icon name="refresh" size={12} className="animate-spin" />{tx('Sending')}</span>}
       {q.status !== 'guiding' && <button type="button" disabled={saving} onClick={() => onRemove(q.id)} aria-label={tx('Remove from queue')} title={tx('Remove')} className="flex h-6 w-6 items-center justify-center rounded-lg text-ink-3 hover:bg-ink-5 hover:text-ink disabled:opacity-40"><Icon name="x" size={13} /></button>}
@@ -64,10 +64,12 @@ export function QueuedFollowUpRow({ q, liveSteering, running = true, onGuide, on
   </div>
 }
 
-export function SteerQueueList({ queued, ...props }: SteerQueueListProps) {
+export function SteerQueueList({ queued, onEditingChange, ...props }: SteerQueueListProps) {
   const tx = useAuthoredText()
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const editingChange = (id: string | null) => { setEditingId(id); onEditingChange?.(id) }
   return <div className="mb-2 space-y-1.5">
     {props.onEdit && <p className="px-1 text-[11px] leading-relaxed text-ink-3">{tx('Queued follow-ups are session-only. Stop clears the queue; unfinished composer text stays saved separately.')}</p>}
-    {queued.map(q => <QueuedFollowUpRow key={q.id} q={q} {...props} />)}
+    {queued.map(q => <QueuedFollowUpRow key={q.id} q={q} {...props} onEditingChange={editingChange} guideBlocked={editingId !== null && editingId !== q.id} />)}
   </div>
 }

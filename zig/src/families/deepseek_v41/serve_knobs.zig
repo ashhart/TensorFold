@@ -49,8 +49,8 @@ pub fn prefillRows(get: Get) !?u32 {
     var rows: ?u32 = null;
     for ([_][:0]const u8{ "TF_DSV41_PREFILL_CHUNK", "TF_DSV41_PREFILL_ROWS" }) |name| {
         const v = (try @import("sys").environment.value(?u64, name, get(name), null)) orelse continue;
-        if ((big and v != pf4k_rows) or v < 32 or (v > 2048 and !big) or v % 16 != 0) {
-            if (!quiet) std.log.warn("{s}={d}: expected multiples of 16 in 32..2048, or exactly 4096 with TF_DSV41_PF_4K=1", .{ name, v });
+        if ((big and v != pf4k_rows) or v < 32 or (v > 3840 and !big) or v % 16 != 0) {
+            if (!quiet) std.log.warn("{s}={d}: expected multiples of 16 in 32..3840, or exactly 4096 with TF_DSV41_PF_4K=1", .{ name, v });
             return error.InvalidEnvironment;
         }
         rows = if (rows) |r| @min(r, @as(u32, @intCast(v))) else @intCast(v);

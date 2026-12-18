@@ -35,7 +35,7 @@ pub fn save(sl: *Slots, i: u32, at: u32, id: u32, home: bool) !*snapshot.Snap {
     errdefer buf.deinit();
     const snap = try sl.gpa.create(snapshot.Snap);
     errdefer sl.gpa.destroy(snap);
-    snap.* = .{ .id = if (id != 0) id else sl.next_snap, .at = at, .buf = buf, .bytes = n, .home = if (home) i else null, .used = stamp(sl) };
+    snap.* = .{ .id = if (id != 0) id else sl.next_snap, .at = at, .buf = buf, .bytes = n, .home = if (home) i else null, .used = stamp(sl), .activation = sl.e.c.activation };
     try copySnap(sl, slot, snap, true);
     try sl.snaps.put(sl.gpa, snap.id, snap);
     sl.next_snap = @max(sl.next_snap, snap.id + 1);
@@ -47,6 +47,7 @@ pub fn save(sl: *Slots, i: u32, at: u32, id: u32, home: bool) !*snapshot.Snap {
 pub fn restore(sl: *Slots, i: u32, id: u32) !void {
     const slot = try sl.slotAt(i);
     const snap = sl.snaps.get(id) orelse return error.SnapshotOutOfStep;
+    if (snap.activation != sl.e.c.activation) return error.SnapshotDtypeMismatch;
     if (slot.s.pos != 0 or snap.at >= slot.prompt_len or snap.stale) return error.SnapshotOutOfStep;
     if (snap.home != i) overwrite(sl, i, 0); // another slot's prefixes, the pool's held blocks or a whole state's, copied over every one of this slot's
     try copySnap(sl, slot, snap, false);
@@ -157,7 +158,7 @@ pub fn readSnap(sl: *Slots, id: u32, at: u32, file: [:0]const u8) !*snapshot.Sna
     errdefer buf.deinit();
     const snap = try sl.gpa.create(snapshot.Snap);
     errdefer sl.gpa.destroy(snap);
-    snap.* = .{ .id = id, .at = at, .buf = buf, .bytes = n };
+    snap.* = .{ .id = id, .at = at, .buf = buf, .bytes = n, .activation = sl.e.c.activation };
     try snapshot.readFile(snap, file);
     try sl.snaps.put(sl.gpa, id, snap);
     sl.next_snap = @max(sl.next_snap, id + 1);
@@ -172,7 +173,7 @@ pub fn blank(sl: *Slots, at: u32) !*snapshot.Snap {
     errdefer buf.deinit();
     const snap = try sl.gpa.create(snapshot.Snap);
     errdefer sl.gpa.destroy(snap);
-    snap.* = .{ .id = sl.next_snap, .at = at, .buf = buf, .bytes = n };
+    snap.* = .{ .id = sl.next_snap, .at = at, .buf = buf, .bytes = n, .activation = sl.e.c.activation };
     try sl.snaps.put(sl.gpa, snap.id, snap);
     sl.next_snap += 1;
     enroll(sl, snap);
@@ -199,6 +200,7 @@ fn enroll(sl: *Slots, snap: *snapshot.Snap) void {
 }
 
 fn copySnap(sl: *Slots, slot: *Slot, snap: *snapshot.Snap, into: bool) !void {
+    if (snap.activation != sl.e.c.activation) return error.SnapshotDtypeMismatch;
     try sl.flush();
     const pool = mtl.objc.Pool.push();
     defer pool.pop();

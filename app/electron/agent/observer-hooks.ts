@@ -73,7 +73,9 @@ function sanitizeValue(value: unknown, depth: number): unknown {
   if (typeof value === 'string') {
     // Redact secret/PII shapes, then bound the length — observers get labels, not bodies.
     const redacted = redactText(value).text
-    return redacted.length > MAX_STRING ? `${redacted.slice(0, MAX_STRING)}…` : redacted
+    if (redacted.length <= MAX_STRING) return redacted
+    const head = redacted.slice(0, MAX_STRING)
+    return `${/[\uD800-\uDBFF]$/.test(head) ? head.slice(0, -1) : head}…`
   }
   if (typeof value === 'number' || typeof value === 'boolean') return value
   if (Array.isArray(value)) {

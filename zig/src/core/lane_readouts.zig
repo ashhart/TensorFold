@@ -10,6 +10,7 @@ pub fn complete(h: *LaneHost, job: *LaneHost.Job, ok: ?*bool) bool {
     const spec = job.request.readout.?;
     const t0 = if (h.trace) |t| t.now() else 0;
     const backend = h.core.backend;
+    h.core.settleOrKeep(); // no prompt-only work beside a pipelined round in flight
     var failure: ?anyerror = null;
     if (job.stream.isCancelled()) {
         failure = error.Cancelled;

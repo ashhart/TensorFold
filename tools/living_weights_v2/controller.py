@@ -152,6 +152,7 @@ class Controller:
             owned = _owns_new_fact(new_ids, events, after_graph, fact)
             receipt["new_fact_attributed"] = owned
             if errors or not saved or len(learned) != 1 or learned[0].data.get("recalled") is not True:
+                receipt["reason"] = "native learner did not confirm exactly one recalled and saved fact"
                 if not new_ids:
                     state = "rejected"
                 elif owned and self._restore(new_ids):
@@ -159,7 +160,6 @@ class Controller:
                         state = "rolled_back"
                     else:
                         receipt["reason"] = "deletion completed but baseline output was not recovered"
-                receipt["reason"] = "native learner did not confirm exactly one recalled and saved fact"
             elif not owned:
                 receipt["reason"] = "cannot prove graph entry belongs to this request"
             else:

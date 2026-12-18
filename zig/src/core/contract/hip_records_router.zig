@@ -28,7 +28,7 @@ const plan: Record = .{
 };
 
 /// The same launch in bf16, whose weights are the wider activation's rows; then the route plan the picks feed.
-pub const records = [3]Record{
+pub const records = [_]Record{
     routeTile("router tf_router_bf16_f16", "tf_router_bf16_f16"),
     .{
         .launch = .{ .name = "router tf_router_bf16", .symbol = "tf_router_bf16", .image = "decode", .threads = 128 },

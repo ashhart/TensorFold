@@ -20,7 +20,9 @@ const EXT: Record<string, { label: string; cls: string }> = {
 }
 
 export function FileGlyph({ path, size = 16 }: { path: string; size?: number }) {
-  const ext = path.split('.').pop()?.toLowerCase() || ''
+  // Callers pass full paths, so take the extension from the file name: "src/Makefile" must not read as "SR".
+  const name = path.split(/[\\/]/).pop() ?? ''
+  const ext = name.split('.').pop()?.toLowerCase() || ''
   const def = EXT[ext] || { label: (ext.slice(0, 2) || '··').toUpperCase(), cls: 'bg-ink-5 text-ink-3' }
   return (
     <span

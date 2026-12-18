@@ -18,7 +18,7 @@ export function registerBotVmIpc(host: BotVmHost, options: { authorizeBot(botId:
   guarded('botVm:provision', async (_event, id) => host.provision(startBot(id)))
   guarded('botVm:start', async (_event, id) => host.start(startBot(id)))
   handle('botVm:stop', async (_event, id) => { owner(); const botId = bot(id); options.cancelBotRuns?.(botId); return host.stop(botId) })
-  guarded('botVm:rebuild', async (_event, id) => { const botId = bot(id); options.cancelBotRuns?.(botId); return host.rebuild(botId) })
+  guarded('botVm:rebuild', async (_event, id) => { const botId = startBot(id); options.cancelBotRuns?.(botId); return host.rebuild(botId) })
   guarded('botVm:startRuntime', async () => host.startRuntime())
   guarded('botVm:pickRuntime', async (event) => {
     const parent = BrowserWindow.fromWebContents(event.sender)

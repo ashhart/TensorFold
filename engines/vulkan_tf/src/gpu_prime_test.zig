@@ -77,6 +77,9 @@ test "primeCommandPool lifecycle and Encoder failed-state dispatch guard" {
     var dummy_cbs: [Context.max_cmd_buffers]u8 = @splat(0);
 
     var ctx: Context = undefined;
+    ctx.a = std.testing.allocator;
+    ctx.dma_buffers = .empty;
+    ctx.uncertain_submission = false;
     ctx.device = @ptrCast(&dummy_dev);
     ctx.compute_queue = @ptrCast(&dummy_q);
     ctx.cmd_pool = 0x1111;

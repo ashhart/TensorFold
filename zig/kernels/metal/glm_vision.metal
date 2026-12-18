@@ -117,8 +117,7 @@ struct GlmvQkv {
 // O [16, rows, 64] (fp32, one chunk's attention) into rows [r0, r0 + rows) of out [L, 1024] (bf16, heads side by side)
 [[kernel]] void glmv_heads(const device float* O [[buffer(0)]], device bfloat* out [[buffer(1)]],
                            constant uint2& p [[buffer(2)]], uint2 at [[thread_position_in_grid]]) {
-  const uint rows = p.x, r0 = p.y, h = at.x / 64, d = at.x % 64, r = at.y;
-  out[ulong(r0 + r) * 1024 + at.x] = bfloat(O[(ulong(h) * rows + r) * 64 + d]);
+  tf_vis_pack_heads<64, 1024, false>(O, out, p, at);
 }
 
 // The vision MLP's and merger's gate: silu(min(g, limit)) * clip(u, -limit, limit), each op rounded as MLX does.

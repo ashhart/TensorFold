@@ -88,17 +88,11 @@ test "Qwen wide group: NVFP4 verification launches once per pair and controls st
             return null;
         }
         fn check(actual: Parts, want: Parts) !void {
-            try std.testing.expectEqual(want.count, actual.count);
+            if (want.count != actual.count) return error.GroupMemberMismatch;
             var offset: usize = 0;
             for (want.p[0..@intCast(want.count)], 0..) |member, i| {
                 const part = actual.p[i];
-                try std.testing.expectEqual(member.codes, part.codes);
-                try std.testing.expectEqual(member.scales, part.scales);
-                try std.testing.expectEqual(member.out, part.out);
-                try std.testing.expectEqual(member.scale, part.scale);
-                try std.testing.expectEqual(member.n, part.n);
-                try std.testing.expectEqual(member.npad, part.npad);
-                try std.testing.expectEqual(member.tiles, part.tiles);
+                if (!std.meta.eql(member, part)) return error.GroupMemberMismatch;
                 const count: usize = @intCast(member.tiles);
                 const first = locate(actual, offset);
                 try std.testing.expectEqual(true, first != null);
@@ -174,14 +168,14 @@ test "Qwen wide group: NVFP4 verification launches once per pair and controls st
     try Oracle.check(good48, expected48);
     var swapped = good48;
     std.mem.swap(Part, &swapped.p[0], &swapped.p[1]);
-    // Planted swapped member must be red.
-    try std.testing.expectError(error.TestExpectedEqual, Oracle.check(swapped, expected48));
+    // Caught expectEqual errors printed misleading CI failures for these deliberate corruptions.
+    try std.testing.expectError(error.GroupMemberMismatch, Oracle.check(swapped, expected48));
     var shifted = good48;
     shifted.p[0].tiles += 1;
     shifted.p[1].tiles -= 1;
     // Planted off-by-one member tile offset must be red.
-    try std.testing.expectError(error.TestExpectedEqual, Oracle.check(shifted, expected48));
+    try std.testing.expectError(error.GroupMemberMismatch, Oracle.check(shifted, expected48));
     var zero = good48;
     zero.p[1].tiles = 0;
-    try std.testing.expectError(error.TestExpectedEqual, Oracle.check(zero, expected48)); // planted tiles=0 must be red
+    try std.testing.expectError(error.GroupMemberMismatch, Oracle.check(zero, expected48)); // planted tiles=0 must be red
 }

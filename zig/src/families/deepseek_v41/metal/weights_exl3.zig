@@ -42,8 +42,11 @@ pub fn Dense(comptime T: type) type {
 /// A layer's EXL3 half: its dense linears, and gate, up and down descriptors of the routed experts in its table.
 pub const Layer = struct { m: Dense(Matrix), experts: xe.Tables };
 
-/// What `place` queued: the dense groups, and the gate (w1), up (w3) and down (w2) of each routed expert.
-pub const Places = struct { dense: Dense(Placed), experts: [][3]Placed };
+/// Dense bf16 optional projections of a layer whose pack keeps no trellis group for them.
+pub const DenseHalfPlaces = struct { comp_wkv: ?Place = null, comp_wgate: ?Place = null, ix_wk: ?Place = null, engram_wkv: ?Place = null };
+
+/// What `place` queued: the dense groups, the routed experts, and the optional dense bf16 projections.
+pub const Places = struct { dense: Dense(Placed), experts: [][3]Placed, half: DenseHalfPlaces = .{} };
 
 /// `prefix`'s trellis group, refused unless it is one of K x N in a width and codebook the kernels decode.
 pub fn group(l: *Loader, prefix: []const u8, k: u32, n: u32) !Placed {
@@ -74,6 +77,25 @@ fn named(l: *Loader, buf: []u8, block: []const u8, suffix: []const u8, k: u32, n
     return group(l, try std.fmt.bufPrint(buf, "{s}.{s}", .{ block, suffix }), k, n);
 }
 
+/// An optional projection: its trellis group when the pack has one, else its dense bf16/f16 weight.
+const Placement = union(enum) { x3: Placed, half: Place };
+
+fn namedOrHalf(l: *Loader, block: []const u8, suffix: []const u8, k: u32, n: u32) !Placement {
+    var prefix_buf: [160]u8 = undefined;
+    const prefix = try std.fmt.bufPrint(&prefix_buf, "{s}.{s}", .{ block, suffix });
+    var name_buf: [192]u8 = undefined;
+    if (l.pack.has(try std.fmt.bufPrint(&name_buf, "{s}.trellis", .{prefix}))) return .{ .x3 = try group(l, prefix, k, n) };
+    if (l.pack.has(try std.fmt.bufPrint(&name_buf, "{s}.weight", .{prefix}))) {
+        for ([_][]const u8{ "suh", "svh", "su", "sv" }) |scale| {
+            if (l.pack.has(try std.fmt.bufPrint(&name_buf, "{s}.{s}", .{ prefix, scale })))
+                return error.UnsupportedDenseProjection;
+        }
+        if (l.pack.has(try std.fmt.bufPrint(&name_buf, "{s}.bias", .{prefix}))) return error.UnsupportedBias;
+        return .{ .half = try l.half(block, suffix, k, n) };
+    }
+    return error.MissingTensor;
+}
+
 /// Layer `layer`'s trellis groups under `block`, each against the config's K x N; `experts` is the caller's to free.
 pub fn place(l: *Loader, a: std.mem.Allocator, block: []const u8, c: *const Config, layer: u32) !Places {
     if (c.o_groups > lane.max_groups) return error.UnsupportedShape;
@@ -98,13 +120,26 @@ pub fn place(l: *Loader, a: std.mem.Allocator, block: []const u8, c: *const Conf
         .engram_wkv = null,
     };
     for (d.wo_a[0..c.o_groups], 0..) |*g, gi| g.* = try group(l, try std.fmt.bufPrint(&nb, "{s}.attn.wo_a.slice.{d}", .{ block, gi }), kg, c.o_lora);
+    var half: DenseHalfPlaces = .{};
     if (c.isKvSource(layer)) {
-        d.comp_wkv = try named(l, &nb, block, "attn.compressor.wkv", c.hidden, c.head_dim);
-        if (c.compressRatio(layer) > 1) d.comp_wgate = try named(l, &nb, block, "attn.compressor.wgate", c.hidden, c.head_dim);
-        d.ix_wk = try named(l, &nb, block, "attn.indexer.wk", c.head_dim, c.index_dim);
+        switch (try namedOrHalf(l, block, "attn.compressor.wkv", c.hidden, c.head_dim)) {
+            .x3 => |g| d.comp_wkv = g,
+            .half => |p| half.comp_wkv = p,
+        }
+        if (c.compressRatio(layer) > 1) switch (try namedOrHalf(l, block, "attn.compressor.wgate", c.hidden, c.head_dim)) {
+            .x3 => |g| d.comp_wgate = g,
+            .half => |p| half.comp_wgate = p,
+        };
+        switch (try namedOrHalf(l, block, "attn.indexer.wk", c.head_dim, c.index_dim)) {
+            .x3 => |g| d.ix_wk = g,
+            .half => |p| half.ix_wk = p,
+        }
     }
     if (c.isIndexSource(layer)) d.ix_wq_b = try named(l, &nb, block, "attn.indexer.wq_b", c.q_lora, c.index_heads * c.index_dim);
-    if (c.isEngram(layer)) d.engram_wkv = try named(l, &nb, block, "engram.wkv", c.hashCols() * c.engram_head_dim, (c.hc_mult + 1) * c.hidden);
+    if (c.isEngram(layer)) switch (try namedOrHalf(l, block, "engram.wkv", c.hashCols() * c.engram_head_dim, (c.hc_mult + 1) * c.hidden)) {
+        .x3 => |g| d.engram_wkv = g,
+        .half => |p| half.engram_wkv = p,
+    };
     const ex = try a.alloc([3]Placed, c.expertsOf(layer).count);
     errdefer a.free(ex);
     for (ex, 0..) |*e, i| {
@@ -112,7 +147,7 @@ pub fn place(l: *Loader, a: std.mem.Allocator, block: []const u8, c: *const Conf
         const pre = try std.fmt.bufPrint(&pb, "{s}.ffn.experts.{d}", .{ block, i });
         e.* = .{ try named(l, &nb, pre, "w1", c.hidden, W), try named(l, &nb, pre, "w3", c.hidden, W), try named(l, &nb, pre, "w2", W, c.hidden) };
     }
-    return .{ .dense = d, .experts = ex };
+    return .{ .dense = d, .experts = ex, .half = half };
 }
 
 /// The stored value of each codebook's marker: its multiplier (format.py's MARKERS).
@@ -209,7 +244,19 @@ pub fn load(w: *weights.Layer, l: *Loader, a: std.mem.Allocator, io: std.Io, dev
     inline for (.{ "wq_a", "wkv", "wq_b", "wo_a", "wo_b" }) |f| @field(w, f) = none;
     w.shared = @splat(none);
     inline for (.{ "ix_wq_b", "comp_wkv", "comp_wgate", "ix_wk", "comp_norm", "ix_k_norm", "ix_wp" }) |f| @field(w, f) = null;
-    w.engram = if (c.isEngram(layer)) .{ .wkv = none, .q = undefined, .k = undefined } else null;
+    w.comp_wkv = if (p.half.comp_wkv) |v| v.ref(arena) else null;
+    w.comp_wgate = if (p.half.comp_wgate) |v| v.ref(arena) else null;
+    w.ix_wk = if (p.half.ix_wk) |v| v.ref(arena) else null;
+    w.engram = if (c.isEngram(layer)) .{
+        .wkv = none,
+        .wkv_bf16 = if (p.half.engram_wkv) |h| .{
+            .w = h.ref(arena),
+            .k = c.hashCols() * c.engram_head_dim,
+            .n = (c.hc_mult + 1) * c.hidden,
+        } else null,
+        .q = undefined,
+        .k = undefined,
+    } else null;
 }
 
 test {

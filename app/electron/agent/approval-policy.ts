@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { classifyCommandTokens } from './command-policy'
+import { controllerActionTarget, normalizeControllerActionInput, normalizeModifiers } from './controller-actions'
 import { webFetchHost } from './web-fetch-vetting'
 
 export interface ApprovalPolicyScope {
@@ -189,7 +190,7 @@ function connectorName(connectorId: string): string {
 }
 
 function commandPolicyScope(tool: string, args: Record<string, unknown>): ApprovalPolicyScope {
-  const command = cleanString(args.command)
+  const command = typeof args.command === 'string' ? args.command.trim() : ''
   const cwd = cleanString(args.cwd)
   const klass = commandClass(command)
   const hash = shortHash({ command, cwd, klass })
@@ -223,7 +224,8 @@ function applyPatchTargets(args: Record<string, unknown>): string[] {
     paths.add(topPath)
   }
   const patch = typeof args.patch === 'string' ? args.patch : ''
-  for (const m of patch.matchAll(/\*\*\*\s+(?:Update|Add|Delete) File:\s*(.+)/gi)) {
+  // `*** Move to:` names the file the patch really writes (tool-patch.ts), so it belongs in the key too.
+  for (const m of patch.matchAll(/\*\*\*\s+(?:(?:Update|Add|Delete) File|Move to):\s*(.+)/gi)) {
     const p = m[1].trim()
     if (p) paths.add(p)
   }
@@ -313,15 +315,18 @@ function emailPolicyScope(tool: string, args: Record<string, unknown>): Approval
 
 function browserAutomationPolicyScope(tool: string, args: Record<string, unknown>): ApprovalPolicyScope {
   const action = cleanString(args.action) || 'automation'
-  const target = cleanString(args.url)
-    || cleanString(args.selector)
-    || cleanString(args.ref)
-    || cleanString(args.tabId)
-    || '<current tab>'
+  const url = cleanString(args.url)
+  const selector = cleanString(args.selector)
+  const ref = cleanString(args.ref)
+  const tabId = cleanString(args.tabId)
+  const sessionId = cleanString(args.sessionId)
+  const textHash = args.text !== undefined ? shortHash(args.text) : ''
+  const fieldsHash = args.fields !== undefined ? shortHash(args.fields) : ''
+  const target = url || selector || ref || tabId || '<current tab>'
   const classification = browserAutomationClass(action)
   return {
     scope: 'tool',
-    key: `${tool}:${classification}:${shortHash({ action, target, sessionId: cleanString(args.sessionId) })}`,
+    key: `${tool}:${classification}:${shortHash({ action, url, selector, ref, tabId, sessionId, textHash, fieldsHash })}`,
     label: `Browser ${action} · ${target.slice(0, 48)}`,
     classification,
     explanation: `Allows Browser ${action} for ${target}, not arbitrary browser automation.`,
@@ -338,15 +343,31 @@ function browserAutomationClass(action: string): string {
 }
 
 function controllerActionPolicyScope(tool: string, args: Record<string, unknown>): ApprovalPolicyScope {
-  const action = cleanString(args.action) || 'action'
-  const appName = cleanString(args.appName) || '<app>'
-  const target = cleanString(args.keystroke)
-    || (Array.isArray(args.menuPath) ? args.menuPath.map(cleanString).filter(Boolean).join(' > ') : cleanString(args.menuPath))
-    || appName
+  let action = cleanString(args.action) || 'action'
+  let appName = cleanString(args.appName) || '<app>'
+  let keystroke = cleanString(args.keystroke).slice(0, 16)
+  let modifiers = normalizeModifiers(args.modifiers).sort()
+  let menuPath = Array.isArray(args.menuPath)
+    ? args.menuPath.map(cleanString).filter(Boolean)
+    : (cleanString(args.menuPath) ? [cleanString(args.menuPath)] : [])
+  let target = keystroke
+    ? (modifiers.length ? `${modifiers.join('+')}+${keystroke}` : keystroke)
+    : (menuPath.join(' > ') || appName)
+  try {
+    const normalized = normalizeControllerActionInput(args)
+    action = normalized.action
+    appName = normalized.appName
+    keystroke = normalized.keystroke ?? ''
+    modifiers = [...(normalized.modifiers ?? [])].sort()
+    menuPath = normalized.menuPath ?? []
+    target = controllerActionTarget({ ...normalized, modifiers })
+  } catch {
+    // Malformed or partial inputs still get a bounded deterministic scope key.
+  }
   const classification = controllerActionClass(action)
   return {
     scope: 'tool',
-    key: `${tool}:${classification}:${shortHash({ action, appName, target })}`,
+    key: `${tool}:${classification}:${shortHash({ action, appName, keystroke, modifiers, menuPath })}`,
     label: `Controller ${action} · ${appName} · ${target.slice(0, 48)}`,
     classification,
     explanation: `Allows Controller ${action} for ${appName} (${target}), not arbitrary Mac app control.`,
@@ -478,7 +499,10 @@ export function isReadOnlyShellCommand(command: string): boolean {
   if (!text || hasShellControlSyntax(text)) return false
   if (/\b(tee|xargs|sh|bash|zsh|python|node|perl|ruby)\b/i.test(text)) return false
   if (!/^(pwd|ls|cat|grep|rg|sed|awk|head|tail|less|more|find|wc|git\s+(status|diff|log|show|branch|rev-parse|ls-files))\b/i.test(text)) return false
-  if (/^find\b/i.test(text) && /-(?:delete|exec|execdir|ok|okdir|fprintf|fls)\b/i.test(text)) return false
+  if (/^find\b/i.test(text) && /-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)\b/i.test(text)) return false
+  // In-place editing writes files: sed -i / -Ei / --in-place, and gawk's -i inplace extension.
+  if (/^sed\b/i.test(text) && /(?:^|\s)(?:-[a-z]*i|--in-place)/i.test(text)) return false
+  if (/^awk\b/i.test(text) && /(?:^|\s)(?:-i\s*|--include[=\s]+)['"]?inplace\b/i.test(text)) return false
   return true
 }
 

@@ -39,6 +39,8 @@ template <> struct Tfq6RateTraits<R> { \
     static constexpr uint32_t unit_u32 = UNIT_HEX; \
 };
 
+TFQ6_DEF_RATE(1u,  2u, 0u, 1u, 0u, 98u,  4u,  4u, 0x3D99999Au)
+TFQ6_DEF_RATE(2u,  4u, 0u, 1u, 0u, 98u,  8u,  8u, 0x3DC28F5Cu)
 TFQ6_DEF_RATE(3u,  6u, 0u, 1u, 0u, 98u, 12u, 12u, 0x3DD1EB85u)
 TFQ6_DEF_RATE(4u,  8u, 0u, 1u, 0u, 98u, 16u, 16u, 0x3DE56042u)
 TFQ6_DEF_RATE(5u,  6u, 1u, 1u, 6u, 92u, 12u, 20u, 0x3DC7AE14u)
@@ -76,16 +78,16 @@ __device__ __forceinline__ uint32_t tfq6_shfl_w(uint32_t w0, uint32_t w1, uint32
 }
 
 __device__ __forceinline__ Tfq6LaneDesc tfq6_make_lane_desc(uint32_t r2, uint32_t lane) {
-    static constexpr uint8_t kA[13] = { 0, 0, 0, 1, 1, 1, 1, 1, 2, 3, 3, 3, 3 };
+    static constexpr uint8_t kA[13] = { 0, 1, 1, 1, 1, 1, 1, 1, 2, 3, 3, 3, 3 };
     static constexpr uint8_t kB[13] = { 0, 0, 0, 0, 0, 6, 5, 3, 5, 5, 5, 2, 2 };
-    static constexpr uint8_t kBias[13] = { 0, 0, 0, 98, 98, 92, 93, 89, 53, 3, 3, 8, 8 };
+    static constexpr uint8_t kBias[13] = { 0, 98, 98, 98, 98, 92, 93, 89, 53, 3, 3, 8, 8 };
     static constexpr uint32_t kUnit[13] = {
-        0u, 0u, 0u, 0x3DD1EB85u, 0x3DE56042u, 0x3DC7AE14u, 0x3DD91687u, 0x3DCCCCCDu,
+        0u, 0x3D99999Au, 0x3DC28F5Cu, 0x3DD1EB85u, 0x3DE56042u, 0x3DC7AE14u, 0x3DD91687u, 0x3DCCCCCDu,
         0x3D54FDF4u, 0x3CFDF3B6u, 0x3CFDF3B6u, 0x3D1374BCu, 0x3D16BB99u
     };
-    uint32_t ks = (r2 & 1u) ? 6u : 8u;
-    uint32_t fb = (r2 - 3u) >> 1;
-    uint32_t wc = (r2 & 1u) ? 12u : 16u;
+    uint32_t ks = (r2 <= 2u) ? (r2 << 1u) : ((r2 & 1u) ? 6u : 8u);
+    uint32_t fb = (r2 <= 2u) ? 0u : ((r2 - 3u) >> 1);
+    uint32_t wc = ks << 1u;
     uint32_t b_lo = 14u + (lane + 1u) * ks;
     uint32_t fi_lo = wc, fi_hi = wc, f_sh = 0u, f_mask = 0u;
     if (fb == 1u) { fi_lo = wc + (lane >> 3); fi_hi = fi_lo + 4u; f_sh = lane & 7u; f_mask = 0x01010101u; }

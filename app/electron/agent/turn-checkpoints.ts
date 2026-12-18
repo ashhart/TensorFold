@@ -75,6 +75,8 @@ export interface TurnFork {
 // conversation checkpoints so revert/fork can compose the conversation module directly.
 export class TurnCheckpointLedger {
   private entries = new Map<number, { turn: TurnCheckpoint; conversation: ConversationCheckpoint }>()
+  // Branch names already handed to forks: the turn entries only know the branch each turn was recorded on.
+  private forkBranches = new Set<string>()
   private readonly deps: CheckpointDeps
 
   constructor(deps: Partial<CheckpointDeps> = {}) {
@@ -125,8 +127,9 @@ export class TurnCheckpointLedger {
   forkFrom(turn: number, options: { branch?: string; label?: string } = {}): TurnFork {
     const entry = this.entries.get(turn)
     if (!entry) throw new Error(`No turn checkpoint for turn ${turn}`)
-    const existing = this.list().map((cp) => cp.branch)
+    const existing = [...this.list().map((cp) => cp.branch), ...this.forkBranches]
     const fork = forkConversationCheckpoint(this.deps, entry.conversation, existing, { branch: options.branch, label: options.label })
+    this.forkBranches.add(fork.branch)
     return {
       turn,
       branch: fork.branch,
@@ -152,6 +155,7 @@ export class TurnCheckpointLedger {
     return {
       version: 1,
       entries: kept.map((turn) => ({ turn: { ...turn }, conversation: this.entries.get(turn.turn)!.conversation })),
+      ...(this.forkBranches.size > 0 ? { forks: [...this.forkBranches] } : {}),
     }
   }
 
@@ -164,6 +168,8 @@ export class TurnCheckpointLedger {
     if (!blob || typeof blob !== 'object') return 0
     const entries = (blob as { entries?: unknown }).entries
     if (!Array.isArray(entries)) return 0
+    const forks = (blob as { forks?: unknown }).forks
+    if (Array.isArray(forks)) for (const branch of forks) if (typeof branch === 'string' && branch) this.forkBranches.add(branch)
     let restored = 0
     for (const raw of entries) {
       const entry = raw as { turn?: Partial<TurnCheckpoint> | null; conversation?: (Partial<ConversationCheckpoint> & { id?: unknown }) | null }
@@ -210,6 +216,7 @@ export class TurnCheckpointLedger {
 export interface SerializedTurnLedger {
   version: 1
   entries: Array<{ turn: TurnCheckpoint; conversation: ConversationCheckpoint }>
+  forks?: string[]
 }
 
 /** The on-disk shape for a host's turn-checkpoint state: per-thread ledgers + plan lineage. */

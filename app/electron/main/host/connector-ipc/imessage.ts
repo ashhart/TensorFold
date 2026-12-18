@@ -1,4 +1,4 @@
-import { imessageAccessState, imessageEventDedupKey, readIMessageMessage, scanIMessageMessages, sendIMessage, syncIMessageConnector } from '../../../agent/imessage-connector'
+import { imessageAccessState, imessageEventDedupKey, isAllowedMessage, readIMessageMessage, scanIMessageMessages, sendIMessage, syncIMessageConnector } from '../../../agent/imessage-connector'
 import { enrichContacts } from '../connector-enrich'
 import { saveSettings } from '../../../store'
 import { persistContacts } from '../persistence'
@@ -45,7 +45,7 @@ export function registerIMessageIpc(deps: ConnectorIpcDeps): void {
         const error = String(e?.message ?? e)
         store.settings = { ...store.settings, imessage: { ...store.settings.imessage, lastError: error } }
         await saveSettings(store.settings)
-        return { events: [], messages: 0, syncedAt: Date.now(), error }
+        throw e
       }
     })
   })
@@ -57,7 +57,10 @@ export function registerIMessageIpc(deps: ConnectorIpcDeps): void {
 
   handle('imessage:read', async (_e, id: string) => {
     requireSecurityRole('operator', 'read iMessage messages')
-    return readIMessageMessage(id)
+    const message = await readIMessageMessage(id)
+    // The single-row lookup spans all of chat.db, so apply the same allowlist that list and sync use.
+    const allowed = new Set(String(store.settings.imessage.allowedChatIds ?? '').split(/[\s,;]+/).filter(Boolean))
+    return message && isAllowedMessage(message, allowed) ? message : null
   })
 
   handle('imessage:send', async (_e, { to, text }: { to: string; text: string }) => {

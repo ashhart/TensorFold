@@ -1,5 +1,6 @@
 """The quality suite runner against a stand-in server: the Bench's scoring, thinking off, and the receipt's counts."""
 import contextlib
+import http.client
 import http.server
 import io
 import json
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import quality_suite
@@ -91,6 +93,55 @@ class QualitySuite(unittest.TestCase):
         self.assertEqual(receipt["quality"]["categories"]["mmlu"]["passed"], 0)
         self.assertEqual(receipt["protocol"]["thinking"], "model default")
         self.assertTrue(all("chat_template_kwargs" not in r for r in seen))
+
+    def test_ask_records_unscored_error_on_malformed_payloads_and_disconnect(self):
+        item = {"category": "mmlu", "id": "q1", "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 16, "item": {"answer": "A"}}
+        bad_payloads = (
+            None,
+            {"error": "backend failed"},
+            {"choices": None},
+            {"choices": [None]},
+            {"choices": [{"message": None}]},
+            {"choices": [{"message": {"content": 123}}]},
+        )
+        for payload in bad_payloads:
+            with self.subTest(payload=payload), mock.patch.object(quality_suite, "call", return_value=payload):
+                row = quality_suite.ask("http://127.0.0.1:1", "m", item, {}, 5.0)
+            self.assertIsNone(row["passed"])
+            self.assertTrue(row["read"].startswith("error: "))
+
+        with mock.patch.object(quality_suite, "call", side_effect=http.client.RemoteDisconnected("closed")):
+            row = quality_suite.ask("http://127.0.0.1:1", "m", item, {}, 5.0)
+        self.assertIsNone(row["passed"])
+        self.assertTrue(row["read"].startswith("error: "))
+
+        empty = {"choices": [{"message": {"content": None}, "finish_reason": "stop"}]}
+        with mock.patch.object(quality_suite, "call", return_value=empty):
+            row = quality_suite.ask("http://127.0.0.1:1", "m", item, {}, 5.0)
+        self.assertFalse(row["passed"])
+
+    def test_main_rejects_nonpositive_and_nonfinite_timeout(self):
+        for bad in ("0", "-1", "nan", "inf"):
+            with self.subTest(timeout=bad), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as ctx:
+                    quality_suite.main(["http://127.0.0.1:1", "out.json", "--timeout", bad])
+                self.assertEqual(ctx.exception.code, 2)
+
+    def test_main_tolerates_non_dict_capabilities_on_model_entry(self):
+        def fake_call(url, body=None, timeout=30):
+            if url.endswith("/v1/models"):
+                return {"data": [{"id": "stand-in", "capabilities": ["thinking_switch"]}]}
+            return {"choices": [{"message": {"content": "no"}, "finish_reason": "stop"}]}
+
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "receipt.json"
+            with mock.patch.object(quality_suite, "call", side_effect=fake_call), \
+                    contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                code = quality_suite.main(["http://127.0.0.1:1", str(out)])
+            receipt = json.loads(out.read_text())
+        self.assertEqual(code, 0)
+        self.assertEqual(receipt["protocol"]["thinking"], "model default")
 
 
 if __name__ == "__main__":

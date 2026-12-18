@@ -14,11 +14,15 @@ pub const Sink = struct {
     out: *std.ArrayList(u32),
     emit: ?*const fn (?*anyopaque, u32) void,
     ctx: ?*anyopaque,
+    /// Asked after each kept id; true ends the reply there, as a matched stop sequence does.
+    stop: ?*const fn (?*anyopaque, u32) anyerror!bool = null,
+    stop_ctx: ?*anyopaque = null,
 
     pub fn token(s: *Sink, id: u32) !bool {
         try s.out.append(s.a, id);
         if (s.emit) |f| f(s.ctx, id);
-        return true;
+        const f = s.stop orelse return true;
+        return !try f(s.stop_ctx, id);
     }
 };
 
@@ -38,6 +42,7 @@ fn numeric(obj: std.json.ObjectMap, field: []const u8, want: f64) bool {
     return switch (v) {
         .integer => @as(f64, @floatFromInt(v.integer)) == want,
         .float => v.float == want,
+        .null => true,
         else => false,
     };
 }
@@ -146,4 +151,11 @@ test "mlx_tf Qwen4 HTTP: the sink keeps every id and streams each one" {
     for ([_]u32{ 7, 0, 248044 }) |id| try t.expect(try sink.token(id));
     try t.expectEqualSlices(u32, &.{ 7, 0, 248044 }, out.items);
     try t.expectEqualSlices(u32, out.items, seen.items);
+}
+
+test "mlx_tf Qwen4 HTTP: a null sampling field means its default, as an absent one does" {
+    try t.expect(try checked(
+        \\{"temperature":null,"n":null,"top_p":null,"top_k":null,"min_p":null,"repetition_penalty":null,"frequency_penalty":null,"presence_penalty":null,"prompt":"x"}
+    , false) == null);
+    try t.expectEqual(@as(u16, 400), (try checked("{\"temperature\":null,\"top_p\":0.9,\"prompt\":\"x\"}", false)).?.status);
 }

@@ -1,6 +1,6 @@
 //! The DFlash drafter's config parse on hostile values: errors, never a trap.
 const std = @import("std");
-const cfg = @import("cuda_config.zig");
+const cfg = @import("config_base.zig").WithWidths(@import("cuda_widths.zig"));
 const dfl = @import("cuda_dflash.zig");
 const core = @import("core");
 

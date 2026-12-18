@@ -71,18 +71,22 @@ function imageHeader(bytes: Buffer): { format: ImageFormat; width: number; heigh
   return null
 }
 
+// A cut never keeps half of a surrogate pair.
+function head(text: string, max: number): string {
+  return text.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')
+}
+
 function cleanString(value: unknown, max: number): string {
-  return typeof value === 'string' ? value.replace(/[\r\n\0]/g, ' ').trim().slice(0, max) : ''
+  return typeof value === 'string' ? head(value.replace(/[\r\n\0]/g, ' ').trim(), max) : ''
 }
 
 function cleanFilename(value: unknown, fallback: string): string {
   if (typeof value !== 'string') return fallback
   const leaf = value.normalize('NFKC').split(/[\\/]/).at(-1) ?? ''
-  const cleaned = leaf
+  const cleaned = head(leaf
     .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069:]/g, ' ')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 240)
+    .trim(), 240)
   return cleaned && cleaned !== '.' && cleaned !== '..' ? cleaned : fallback
 }
 
@@ -119,7 +123,7 @@ function normalizeAcceptedExtraction(raw: unknown, text: string): AttachmentText
   const confidence = typeof value.confidence === 'number' && Number.isFinite(value.confidence) && value.confidence >= 0 && value.confidence <= 1 ? value.confidence : null
   const pageCount = Number.isSafeInteger(value.pageCount) && Number(value.pageCount) >= 1 ? Number(value.pageCount) : 1
   const processedPages = Number.isSafeInteger(value.processedPages) && Number(value.processedPages) >= 1 && Number(value.processedPages) <= Math.min(8, pageCount) ? Number(value.processedPages) : 1
-  const warnings = Array.isArray(value.warnings) ? value.warnings.filter((item): item is string => typeof item === 'string').slice(0, 20).map((item) => item.slice(0, 500)) : []
+  const warnings = Array.isArray(value.warnings) ? value.warnings.filter((item): item is string => typeof item === 'string').slice(0, 20).map((item) => head(item, 500)) : []
   return { method: 'apple-vision', state: 'accepted', text: value.text, confidence, warnings, pageCount, processedPages, truncated: value.truncated === true }
 }
 
@@ -149,7 +153,7 @@ export function normalizeAttachments(input: unknown): Attachment[] | undefined {
       payloadBytes += bytes
       if (payloadBytes > HOST_MAX_ATTACHMENT_PAYLOAD_BYTES) rejectAttachment('Attachments exceed the aggregate host payload limit.')
       const extraction = normalizeAcceptedExtraction(item.extraction, item.text)
-      const warnings = Array.isArray(item.warnings) ? item.warnings.filter((value): value is string => typeof value === 'string').slice(0, 20).map((value) => value.slice(0, 500)) : undefined
+      const warnings = Array.isArray(item.warnings) ? item.warnings.filter((value): value is string => typeof value === 'string').slice(0, 20).map((value) => head(value, 500)) : undefined
       output.push({ id, kind: 'document', name, mime: cleanDocumentMime(item.mime), text: item.text, bytes, ...(extraction ? { extraction } : {}), ...(warnings?.length ? { warnings } : {}) })
       continue
     }

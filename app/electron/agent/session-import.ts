@@ -82,6 +82,8 @@ export function parseCodexRollout(text: string): ImportableSession | null {
     const payload = obj?.payload
 
     if (type === 'session_meta' && payload) {
+      // A subagent's rollout carries its parent's session_id; it is part of that session, not one to import.
+      if (payload.source?.subagent) return null
       sessionId = String(payload.session_id ?? payload.id ?? sessionId)
       if (typeof payload.cwd === 'string') cwd = payload.cwd
       createdAt = isoToEpoch(payload.timestamp) ?? createdAt

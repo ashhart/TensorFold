@@ -99,8 +99,9 @@ const TRANSIENT_MSG =
 const AUTH_MSG =
   /\b(unauthorized|forbidden|invalid[_\s-]?api[_\s-]?key|invalid[_\s-]?token|authentication|api key|expired (?:key|token|credential)|permission denied|access denied)\b/i
 
+// llama.cpp: "exceeds the available context size"; Gemini: "exceeds the maximum number of tokens allowed".
 const CONTEXT_MSG =
-  /\b(context[_\s-]?length[_\s-]?exceeded|context window|maximum context|context length|too many tokens|token limit|reduce the length|input too large|payload too large|request too large|prompt is too long|maximum (?:input|prompt) length)\b/i
+  /\b(context[_\s-]?length[_\s-]?exceeded|context window|maximum context|context length|too many tokens|token limit|reduce the length|input too large|payload too large|request too large|prompt is too long|maximum (?:input|prompt) length|exceeds? the available context size|exceed_context_size_error|maximum number of tokens allowed)\b/i
 
 // A chat template that refuses the request's shape (llama.cpp answers HTTP 500): the same body fails every time (#884).
 const TEMPLATE_MSG =

@@ -24,7 +24,9 @@ export function TelegramConnector({ ctx }: { ctx: SettingsSectionContext }) {
   useEffect(() => {
     if (credentialVersion.current === telegram.secretRotations?.botToken) return
     credentialVersion.current = telegram.secretRotations?.botToken
-    if (actions.snapshot().phase !== 'verifying') actions.invalidate()
+    // Idle holds no verification to drop; keep the message of the save that rotated the token, e.g. Remove token.
+    const phase = actions.snapshot().phase
+    if (phase !== 'verifying' && phase !== 'idle') actions.invalidate()
   }, [actions, telegram.secretRotations?.botToken])
   const busy = ['verifying', 'saving', 'syncing', 'loading'].includes(state.phase)
   const accessError = telegramAccessError(telegram.allowedChatIds, telegram.allowedUserIds)

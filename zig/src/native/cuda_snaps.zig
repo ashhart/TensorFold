@@ -31,16 +31,36 @@ pub fn passRules(comptime F: type, prompt_rows: u32) api.prompt_cache.Rules {
     return rules;
 }
 
+/// The wait a server at `tp` ranks gets: on one rank, a family whose request-start opt-in is off warms on `warm_quiet`.
+pub fn warmQuietAt(comptime F: type, tp: u32) u64 {
+    const shared = warmQuiet(F);
+    if (tp != 1 or shared > 0 or !@hasDecl(F, "warm_quiet")) return shared;
+    return F.warm_quiet;
+}
+
 /// Final native-store rules: only a family's opt-in cross-rank request-start implementation warms across TP.
 pub fn storeRules(comptime F: type, tp: u32, prompt_rows: u32) api.prompt_cache.Rules {
     var rules = passRules(F, prompt_rows);
     if (tp != 1 and !@hasDecl(F, "request_starts_warm_quiet")) rules.warm = .off;
+    if (tp != 1) rules.any_endpoint = false;
+    if (warmQuietAt(F, tp) != warmQuiet(F)) { // one rank's own warm pass, on the family's grid
+        rules.warm = .waits;
+        if (@hasDecl(F, "warm_usable")) rules.warm_usable = F.warm_usable;
+    }
     return rules;
 }
 
 const snapInvariant = snap_rules.snapInvariant;
 pub const requestStep = snap_rules.requestStep;
 pub const requestStepFor = snap_rules.requestStepFor;
+
+pub fn suffixAnchor(comptime F: type, store: ?*const api.prompt_cache.Store) bool {
+    if (!@hasDecl(F, "raw_tail_switch") or requestStep(F) == 0) return false;
+    const s = store orelse return false;
+    if (!s.rules.planned or !s.rules.tail or s.disk != null or s.confidential_keep) return false;
+    const raw = @import("profile").lookup("TF_QWEN35_CUDA_ANCHOR") orelse return false;
+    return std.mem.eql(u8, raw, "1");
+}
 
 /// An invariant family keeps every message start (1); an opted-in family keeps each or its `request_min_chunk` apart.
 pub fn requestMinimum(comptime F: type) u32 {
@@ -282,4 +302,38 @@ test "request starts: opt in is explicit, eligible and independent of cache rule
     _ = requestStepFor(Qwen, "1");
     try std.testing.expectEqualDeep(before, cacheRules(Qwen));
     try std.testing.expectEqual(@import("profile").Class.arithmetic, @import("profile").entry(.TF_QWEN_REQUEST_STARTS).class);
+}
+
+test "request starts: a suffix anchor needs a planned in-memory Qwen tail" {
+    const Family = struct {
+        pub const raw_tail_switch = "TF_QWEN35_CUDA_TAIL";
+        pub const snap_grid = 4096;
+        pub const snap_cut_invariant = true;
+    };
+    const env = @import("sys").env;
+    const key = "TF_QWEN35_CUDA_ANCHOR";
+    const t = std.testing;
+    const previous = if (std.c.getenv(key)) |v| try t.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer if (previous) |old| {
+        _ = env.setenv(key, old, 1);
+        t.allocator.free(old);
+    } else {
+        _ = env.unsetenv(key);
+    };
+    var store: api.prompt_cache.Store = undefined;
+    store.rules = .{ .planned = true, .grid = 4096, .tail = true };
+    store.disk = null;
+    store.confidential_keep = false;
+    try t.expectEqual(0, env.unsetenv(key));
+    try t.expect(!suffixAnchor(Family, &store));
+    try t.expectEqual(0, env.setenv(key, "1", 1));
+    try t.expect(suffixAnchor(Family, &store));
+    try t.expect(!suffixAnchor(Family, null));
+    try t.expect(!suffixAnchor(struct {}, &store));
+    store.confidential_keep = true;
+    try t.expect(!suffixAnchor(Family, &store));
+    store.confidential_keep = false;
+    store.rules.tail = false;
+    try t.expect(!suffixAnchor(Family, &store));
+    try t.expectEqual(@import("profile").Class.arithmetic, @import("profile").entry(.TF_QWEN35_CUDA_ANCHOR).class);
 }

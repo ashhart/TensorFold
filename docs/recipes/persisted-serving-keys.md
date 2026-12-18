@@ -18,7 +18,7 @@ Old files remain in their original namespace and follow the existing cache budge
 
 Other native family adapters have no attached cross-process serving-state tier. Their snapshots remain owned by one
 open model. This includes the other Metal families (Qwen4, Fish, Qwen MoE, LFM2, EXLR8 GLM, Gemma, Step, Spark,
-MiniMax and Llama), other CUDA families (Omni, GLM, MiniMax, Kolibri, Gemma, Spark, Dory, LFM2, Fish and Qwen4),
+MiniMax and Llama), other CUDA families (Omni, GLM, MiniMax, Bienenelfe, Gemma, Spark, Dory, LFM2, Fish and Qwen4),
 and the HIP and XPU adapters. A family name or a RAM snapshot alone does not imply persistent disk reuse.
 
 Tokenizer and chat-template bytes are covered through the canonical numeric token prefix that the store actually
@@ -45,6 +45,13 @@ source-content attestations. Builders hash each source shard before retaining co
 local digest-cache warmth. Namespaces and pack-cache directories use stable metadata; admissions separately compare
 any locally verified content. Descriptor stamps live only in the local digest cache. An unknown copied source admits
 under the metadata-only policy; a locally verified inode whose stamps changed needs verification, not a silent fallback.
+On macOS a local APFS volume's UUID scopes its digest records under `volumes/<uuid>`, so a remount that renumbers
+`st_dev` keeps them; there `st_dev` only compares descriptors within one process. The shared index holds older records
+and those of other file systems, such as HFS+ or exFAT volumes and Linux, or of a volume whose root this user may not
+open; it still needs the same `st_dev`. Any other failure to read the UUID is an error, like a failed stat. A file whose
+UUID was read never writes to it, and a hit there is not copied into the volume's index, so an older record stops
+answering after the next renumber until its file is verified again. A written digest that contradicts an exact record
+in either index is refused. Each volume index keeps its own record bound, and volume indexes are not pruned.
 Old identity formats rebuild through the existing path; an explicit refused pack names its rebuild command.
 
 Flash Next Metal persisted state requires verified content for every checkpoint shard and actual opened weight file.

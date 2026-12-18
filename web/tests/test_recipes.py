@@ -137,6 +137,86 @@ def test_connect_probe_needs_a_successful_stream(monkeypatch, case):
             content = content.replace(b"\n", b"\r")
         return httpx.Response(200, content=content, headers={"Content-Type": "text/event-stream"})
 
+    result = _connect_test(monkeypatch, "python", respond)
+    assert result["ok"] is result["checks"][1]["ok"] is (case in ("done", "finish-reason", "bare-cr"))
+    assert detail in result["checks"][1]["detail"]
+
+
+@pytest.mark.parametrize("reply, ok, detail", [
+    ({"status": "failed", "error": {"code": "server_error", "message": "decode stopped"}}, False, "failed (server_error)"),
+    ({"status": "cancelled"}, False, "cancelled"),
+    ({"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}, False, "max_output_tokens"),
+    ({"status": "in_progress", "output_text": "partial"}, False, "in_progress"),
+    ({}, False, "missing status"),
+    ({"status": "failed", "error": None}, False, "failed"),
+    ({"status": "completed"}, True, "5 characters"),
+    ({"status": "completed", "output_text": "ready!", "output": []}, True, "6 characters"),
+    ({"status": "completed", "output_text": " ", "output": []}, False, "no output text"),
+])
+def test_codex_probe_requires_completed_output(monkeypatch, reply, ok, detail):
+    def respond(request):
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "fixture", "context_length": 65536}]})
+        assert request.url.path == "/v1/responses"
+        body = json.loads(request.content)
+        assert body["store"] is False and body["include"] == ["reasoning.encrypted_content"]
+        text = "ready" if reply.get("status") == "completed" else "rea"
+        output = [{"type": "message", "content": [{"type": "output_text", "text": text}]}]
+        return httpx.Response(200, json={"output": output, **reply})
+
+    result = _connect_test(monkeypatch, "codex", respond)
+    assert result["ok"] is result["checks"][1]["ok"] is ok
+    assert detail in result["checks"][1]["detail"]
+
+
+@pytest.mark.parametrize("recipe, arguments, ok", [
+    ("opencode", '{"city":"Paris"}', True),
+    ("opencode", '{"city":"Paris","units":"C"}', True),
+    ("opencode", '{"city":', False),
+    ("opencode", {"city": "Paris"}, False),
+    ("opencode", "null", False),
+    ("opencode", "{}", False),
+    ("opencode", '{"city":12}', False),
+    ("claude-code", {"city": "Paris"}, True),
+    ("claude-code", {"city": "Paris", "units": "C"}, True),
+    ("claude-code", '{"city":"Paris"}', False),
+    ("claude-code", None, False),
+    ("claude-code", {}, False),
+    ("claude-code", {"city": 12}, False),
+])
+def test_connect_requires_weather_arguments_in_the_protocol_format(monkeypatch, recipe, arguments, ok):
+    def respond(request):
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "fixture", "context_length": 65536}]})
+        body = json.loads(request.content)
+        if body.get("stream"):
+            if recipe == "opencode":
+                stream = _event({"choices": [{"delta": {"content": "ready"}, "finish_reason": "stop"}]})
+            else:
+                delta = _event({"type": "content_block_delta", "delta": {"text": "ready"}})
+                stream = b"event: message_start\n\n" + delta + b"event: message_stop\n\n"
+            return httpx.Response(200, content=stream, headers={"Content-Type": "text/event-stream"})
+        if recipe == "opencode":
+            assert request.url.path == "/v1/chat/completions"
+            call = {"type": "function", "function": {"name": "get_weather", "arguments": arguments}}
+            return httpx.Response(200, json={"choices": [{"message": {"tool_calls": [call]}}]})
+        assert request.url.path == "/v1/messages"
+        use = {"type": "tool_use", "name": "get_weather", "input": arguments}
+        return httpx.Response(200, json={"content": [{"type": "text", "text": "Checking"}, use]})
+
+    result = _connect_test(monkeypatch, recipe, respond)
+    tool = next(c for c in result["checks"] if c["id"] in ("tool_call", "anthropic_tools"))
+    assert all(c["ok"] for c in result["checks"] if c is not tool)
+    assert result["ok"] is tool["ok"] is ok
+    assert "get_weather" in tool["detail"]
+    if ok:
+        expected = arguments if recipe == "opencode" else json.dumps(arguments)
+        assert tool["detail"] == f"get_weather({expected})"
+    else:
+        assert "city" in tool["detail"] or "JSON" in tool["detail"]
+
+
+def _connect_test(monkeypatch, recipe, respond):
     client_type = httpx.Client
     monkeypatch.setattr(recipes, "httpx", SimpleNamespace(
         Client=lambda **kwargs: client_type(transport=httpx.MockTransport(respond), **kwargs),
@@ -147,9 +227,8 @@ def test_connect_probe_needs_a_successful_stream(monkeypatch, case):
     engine = SimpleNamespace(status=lambda: SimpleNamespace(status="running", model="fixture"), key_in_use=lambda: None)
     server_connect.install(app, engine, SimpleNamespace(engine_url="http://fixture.test"), None)
     with TestClient(app) as client:
-        response = client.post("/api/connect/test", json={"recipe": "python"})
+        response = client.post("/api/connect/test", json={"recipe": recipe})
     assert response.status_code == 200
     result = response.json()
     assert result["checks"][0]["ok"]
-    assert result["ok"] is result["checks"][1]["ok"] is (case in ("done", "finish-reason", "bare-cr"))
-    assert detail in result["checks"][1]["detail"]
+    return result

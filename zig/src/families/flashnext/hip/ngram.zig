@@ -36,6 +36,32 @@ pub const Hasher = struct {
             std.mem.copyForwards(i64, seq[0..context], seq[1 .. context + 1]);
         }
     }
+
+    /// Row ids [tokens.len][heads] for a tree window: each row hashes along its ancestor path from `history`.
+    pub fn idsTree(h: *const Hasher, history: [context]i64, tokens: []const u32, parents: []const i32, out: [][heads]u32) void {
+        var hist: [16][context]i64 = undefined;
+        var runs: [16]usize = undefined;
+        var init_run: usize = 0;
+        for (history) |t| init_run = if (t == h.ref.eos) 0 else @min(init_run + 1, context);
+        for (tokens, parents, out, 0..) |tok, p, *row, r| {
+            const base_hist = if (p < 0) history else hist[@intCast(p)];
+            const run = if (p < 0) init_run else runs[@intCast(p)];
+            var seq: [context + 1]i64 = undefined;
+            @memcpy(seq[0..context], &base_hist);
+            seq[context] = tok;
+            for (row, 0..) |*id, head| {
+                var mixed: u64 = 0;
+                for (0..2 + head / h.per) |q| {
+                    const t = if (run >= q) seq[context - q] else h.ref.eos;
+                    const term = @as(u64, @bitCast(t)) *% @as(u64, @bitCast(h.ref.multipliers[q]));
+                    mixed = if (q == 0) term else mixed ^ term;
+                }
+                id.* = @intCast(@mod(@as(i64, @bitCast(mixed)), h.ref.sizes[head]) + h.ref.offsets[head]);
+            }
+            runs[r] = if (tok == h.ref.eos) 0 else @min(run + 1, context);
+            @memcpy(&hist[r], seq[1 .. context + 1]);
+        }
+    }
 };
 
 /// The history after `tokens`: their last `context` tokens, the older history before them.
@@ -44,6 +70,16 @@ pub fn after(history: [context]i64, tokens: []const u32) [context]i64 {
     for (tokens) |t| {
         std.mem.copyForwards(i64, out[0 .. context - 1], out[1..context]);
         out[context - 1] = t;
+    }
+    return out;
+}
+
+/// The history after keeping `path` rows from a tree window's `tokens`.
+pub fn afterPath(history: [context]i64, tokens: []const u32, path: []const u32) [context]i64 {
+    var out = history;
+    for (path) |r| {
+        std.mem.copyForwards(i64, out[0 .. context - 1], out[1..context]);
+        out[context - 1] = tokens[r];
     }
     return out;
 }

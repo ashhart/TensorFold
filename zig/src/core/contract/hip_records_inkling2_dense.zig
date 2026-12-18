@@ -8,7 +8,7 @@ fn launch(comptime symbol: []const u8, threads: u32) limits.HipLaunch {
     return .{ .name = "inkling2_dense " ++ symbol, .symbol = symbol, .image = "inkling2_dense", .threads = threads };
 }
 
-pub const records = [8]Record{
+pub const records = [_]Record{
     .{ .launch = launch("tf_ink2_dense", 256), .usage = .{ .{ .vgprs = 123, .sgprs = 28, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 119, .sgprs = 28, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 119, .sgprs = 28, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 119, .sgprs = 32, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
     .{ .launch = launch("tf_ink2_dense_ctl_w32", 256), .usage = .{ .{ .vgprs = 59, .sgprs = 50, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 58, .sgprs = 50, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 58, .sgprs = 50, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 58, .sgprs = 52, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
     .{ .launch = launch("tf_ink2_dense_ctl_serial", 256), .usage = .{ .{ .vgprs = 26, .sgprs = 24, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 25, .sgprs = 26, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 25, .sgprs = 25, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 25, .sgprs = 24, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
@@ -20,6 +20,5 @@ pub const records = [8]Record{
 };
 
 test "Inkling 2 HIP dense launch records cover HIP-DOT-Q4's kernel and its controls on all served chips" {
-    try std.testing.expectEqual(@as(usize, 8), records.len);
     try std.testing.expectEqual(@as(usize, 0), try hip_records.check(std.testing.allocator, &records, false));
 }

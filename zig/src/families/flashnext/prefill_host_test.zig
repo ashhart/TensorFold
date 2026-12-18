@@ -55,7 +55,7 @@ fn finished(box: *const Box) !void {
     }
 }
 fn config() !lanes.Config {
-    return lanes.Config.init(a, .{ .exact_width = 2, .mtp = true, .speculate = true, .drafts = 1, .hidden_rows = true, .streams_exact = true, .batch_rows = 4, .max_streams = 2, .draft_streams = true }, 2, 1);
+    return lanes.Config.init(a, .{ .exact_width = 2, .mtp = true, .shared_costs = &.{ .{ .width = 1, .ms = 1 }, .{ .width = 32, .ms = 32 } }, .speculate = true, .drafts = 1, .hidden_rows = true, .streams_exact = true, .batch_rows = 4, .max_streams = 2, .draft_streams = true }, 2, 1);
 }
 
 fn run(drafts: bool, sampled: bool, concurrent: bool) !Box {
@@ -288,7 +288,7 @@ test "flashnext prefill: long-first handoff keeps complete sampled and greedy dr
 fn shortRun(drafts: bool, sampled: bool, thinking: bool, batched: bool) !Box {
     var f: Fake = .{};
     defer f.deinit();
-    var cfg = try lanes.Config.init(a, .{ .exact_width = 2, .mtp = true, .speculate = true, .drafts = 1, .hidden_rows = true, .streams_exact = true, .batch_rows = 4, .max_streams = 2, .draft_streams = batched }, 2, 1);
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 2, .mtp = true, .shared_costs = &.{ .{ .width = 1, .ms = 1 }, .{ .width = 32, .ms = 32 } }, .speculate = true, .drafts = 1, .hidden_rows = true, .streams_exact = true, .batch_rows = 4, .max_streams = 2, .draft_streams = batched }, 2, 1);
     defer cfg.deinit(a);
     var clock: lanes.fake.FixedClock = .{};
     var core = lanes.Engine.init(a, &cfg, f.backend(), clock.clock());

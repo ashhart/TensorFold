@@ -3,9 +3,10 @@ const std = @import("std");
 
 pub fn prefix(c: anytype, base: anytype, from: u32, to: u32, at: u32) void {
     if (from == to) return;
+    const A: usize = c.actBytes();
     for (base) |m| {
         const refs = .{ m.keys, m.ik, m.ig, m.pool };
-        const strides = [_]usize{ c.kv_lora * 2, c.i_dim * 2, c.i_dim * 2, c.i_dim * 2 };
+        const strides = [_]usize{ c.kv_lora * A, c.i_dim * A, c.i_dim * A, c.i_dim * A };
         inline for (refs, strides, 0..) |r, stride, k| {
             const divisor: usize = if (k == 3) c.kpool else 1;
             const src = @as(usize, from) * 256 / divisor * stride;

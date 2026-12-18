@@ -201,3 +201,32 @@ test "FITQ moe: TOK=16 eligibility bounds, plain8 guard, and sm_86 SMEM fit" {
     try t.expect(!rules.tok16SelfPlanFits(16, 8, 512, false, 2048, 256));
     try t.expect(!rules.tok16SelfPlanFits(4, 8, 256, false, 512, 128));
 }
+
+test "fitq moe: runTok16 self-plan raises quarter-tile nitems to tile-16 bound" {
+    const t = std.testing;
+    const mix = @import("fitq_moe_mix.zig");
+    const nseg_q64: u32 = @intCast(grouped.maxItems(80 * 9, 128 + 1, moe.quarter_tile));
+    const nseg_t16: u32 = @intCast(grouped.maxItems(80 * 9, 128 + 1, moe.tile));
+    try t.expect(nseg_t16 > nseg_q64);
+
+    const p_in: moe.PlanArgs = .{
+        .items = 0x1000,
+        .counts = 0x2000,
+        .members = 0x3000,
+        .nitems = @intCast(nseg_q64),
+        .slots = 9,
+        .experts = 128,
+        .tok = 0x4000,
+        .sidx = 0x5000,
+        .picks = 0x6000,
+        .npairs = 80 * 9,
+    };
+
+    const p_self = mix.tok16TabPlan(p_in, nseg_t16, true);
+    try t.expectEqual(@as(i32, @intCast(nseg_t16)), p_self.nitems);
+    try t.expectEqual(p_in.picks, p_self.picks);
+    try t.expectEqual(p_in.npairs, p_self.npairs);
+
+    const p_table = mix.tok16TabPlan(p_in, nseg_t16, false);
+    try t.expectEqual(@as(i32, @intCast(nseg_q64)), p_table.nitems);
+}

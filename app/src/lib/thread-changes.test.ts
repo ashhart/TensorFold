@@ -83,6 +83,34 @@ const git: GitStatus = {
 }
 
 {
+  const cwd = String.raw`C:\work\demo`
+  const absolute = String.raw`C:\work\demo\src\main.ts`
+  assert.equal(relativeToCwd(absolute, cwd), 'src/main.ts')
+  assert.equal(relativeToCwd(String.raw`src\main.ts`, cwd), 'src/main.ts')
+  assert.equal(relativeToCwd(String.raw`.\src\main.ts`, cwd), 'src/main.ts')
+  assert.equal(relativeToCwd('C:/work/demo/src/main.ts', 'C:/work/demo'), 'src/main.ts')
+  assert.equal(relativeToCwd(absolute, `${cwd}\\`), 'src/main.ts')
+  assert.equal(relativeToCwd(String.raw`\\host\share\demo\src\main.ts`, String.raw`\\host\share\demo`), 'src/main.ts')
+  assert.equal(relativeToCwd(String.raw`C:\work\demo-other\src\main.ts`, cwd), 'C:/work/demo-other/src/main.ts')
+  assert.equal(relativeToCwd(String.raw`/repo/odd\name.ts`, '/repo'), String.raw`odd\name.ts`)
+  const status: GitStatus = {
+    branch: 'main',
+    files: [{ path: 'src/main.ts', status: 'M', additions: 3, deletions: 1 }],
+    additions: 3,
+    deletions: 1,
+  }
+  const timeline = [
+    item({ kind: 'user', text: 'Change the fixture' }),
+    item({ tool: 'edit_file', path: absolute, state: 'ok', diff: [{ type: 'add', text: 'One edited line' }] }),
+  ]
+  const turns = threadChangeTurns({ timeline }, status, cwd)
+  assert.deepEqual(turns.map((turn) => turn.files.map((file) => file.path)), [['src/main.ts']])
+  assert.equal(turns[0].files[0].status, 'M')
+  assert.deepEqual(changeTotals(turns), { files: 1, additions: 3, deletions: 1 })
+  ok('windows tool paths join one git change; POSIX backslash filenames stay literal')
+}
+
+{
   const text = [
     'diff --git a/src/App.tsx b/src/App.tsx',
     'index 1..2 100644',

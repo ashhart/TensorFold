@@ -8,6 +8,7 @@ pub const Pins = struct {
     config: []const u8 = "14f1a7430d1af641c545ad54bff3c0541994dc5a8061cd58245ff6f484a0b1ba",
     tokenizer_config: []const u8 = "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15",
     ranks: []const u8 = "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315",
+    fp8_ranks: []const u8 = "8dde380a6405e935f5de16a99eb61c824f3f814dd1ed298784c72babb7a03cdd",
     tokenizer: []const u8 = "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e",
     template: []const u8 = "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0",
 };
@@ -42,6 +43,7 @@ const Paths = struct {
     ranks: []const u8,
     json: []const u8,
     jinja: []const u8,
+    own_compat: bool,
 };
 
 fn present(io: std.Io, path: []const u8) !bool {
@@ -56,10 +58,14 @@ fn matches(bytes: []const u8, hex: []const u8) bool {
 }
 
 fn checked(a: Allocator, io: std.Io, path: []const u8, expected: []const u8, limit: usize, why: *Why) ![]u8 {
+    return checkedAny(a, io, path, expected, "", limit, why);
+}
+
+fn checkedAny(a: Allocator, io: std.Io, path: []const u8, expected: []const u8, alt: []const u8, limit: usize, why: *Why) ![]u8 {
     why.* = .{ .path = path, .pin = expected };
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(limit));
     errdefer a.free(bytes);
-    if (!matches(bytes, expected)) return error.Qwen4TokenizerDigest;
+    if (!matches(bytes, expected) and !(alt.len > 0 and matches(bytes, alt))) return error.Qwen4TokenizerDigest;
     why.* = .{};
     return bytes;
 }
@@ -85,11 +91,14 @@ fn paths(a: Allocator, io: std.Io, model_dir: []const u8, exe: ?[]const u8, conf
     const root = std.fs.path.dirname(bin) orelse return error.MissingReleaseLocation;
     const own_json = try std.fs.path.join(a, &.{ model_dir, "tokenizer-compat", "tokenizer.json" });
     const own_jinja = try std.fs.path.join(a, &.{ model_dir, "tokenizer-compat", "chat_template.jinja" });
+    const has_json = try present(io, own_json);
+    const has_jinja = try present(io, own_jinja);
     return .{
         .tokenizer_config = try std.fs.path.join(a, &.{ model_dir, "tokenizer_config.json" }),
         .ranks = try std.fs.path.join(a, &.{ model_dir, "tiktoken.model" }),
-        .json = if (try present(io, own_json)) own_json else try std.fs.path.join(a, &.{ root, "share", "tensorfold", "tokenizers", "qwen4-ultra", "tokenizer.json" }),
-        .jinja = if (try present(io, own_jinja)) own_jinja else try std.fs.path.join(a, &.{ root, "share", "tensorfold", "tokenizers", "qwen4-ultra", "chat_template.jinja" }),
+        .json = if (has_json) own_json else try std.fs.path.join(a, &.{ root, "share", "tensorfold", "tokenizers", "qwen4-ultra", "tokenizer.json" }),
+        .jinja = if (has_jinja) own_jinja else try std.fs.path.join(a, &.{ root, "share", "tensorfold", "tokenizers", "qwen4-ultra", "chat_template.jinja" }),
+        .own_compat = has_json and has_jinja,
     };
 }
 
@@ -97,7 +106,8 @@ fn paths(a: Allocator, io: std.Io, model_dir: []const u8, exe: ?[]const u8, conf
 pub fn loadAt(a: Allocator, io: std.Io, model_dir: []const u8, exe: ?[]const u8, pins: Pins, why: *Why) !?Bundle {
     const p = (try paths(a, io, model_dir, exe, pins.config)) orelse return null;
     a.free(try checked(a, io, p.tokenizer_config, pins.tokenizer_config, 64 << 10, why));
-    a.free(try checked(a, io, p.ranks, pins.ranks, 8 << 20, why));
+    const alt_ranks = if (p.own_compat) pins.fp8_ranks else "";
+    a.free(try checkedAny(a, io, p.ranks, pins.ranks, alt_ranks, 8 << 20, why));
     return .{
         .json = try checked(a, io, p.json, pins.tokenizer, 24 << 20, why),
         .jinja = try checked(a, io, p.jinja, pins.template, 64 << 10, why),
@@ -160,4 +170,31 @@ test "Qwen4 release assets: old Ultra and V2b select the same digest-checked bun
     try std.testing.expectEqualStrings(want_jinja, quant_selected.jinja);
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"text_config\":{\"vocab_size\":248320,\"hidden_size\":2560}}" });
     try std.testing.expect((try paths(mem, io, dir, "release/bin/tensorfold-native", (Pins{}).config)) == null);
+    // Official Qwen4-35B-A3B-FP8 ships pinned tokenizer-compat/ files beside its alternate tiktoken.model digest.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"text_config\":{\"vocab_size\":248320,\"hidden_size\":2048}}" });
+    try tmp.dir.createDirPath(io, "tokenizer-compat");
+    var d_tc: [32]u8 = undefined;
+    var d_alt: [32]u8 = undefined;
+    var d_json: [32]u8 = undefined;
+    var d_jinja: [32]u8 = undefined;
+    Sha256.hash("tc", &d_tc, .{});
+    Sha256.hash("fp8-ranks", &d_alt, .{});
+    Sha256.hash("tok-json", &d_json, .{});
+    Sha256.hash("tpl-jinja", &d_jinja, .{});
+    const p_tc = std.fmt.bytesToHex(d_tc, .lower);
+    const p_alt = std.fmt.bytesToHex(d_alt, .lower);
+    const p_json = std.fmt.bytesToHex(d_json, .lower);
+    const p_jinja = std.fmt.bytesToHex(d_jinja, .lower);
+    try tmp.dir.writeFile(io, .{ .sub_path = "tokenizer_config.json", .data = "tc" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "tiktoken.model", .data = "fp8-ranks" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "tokenizer-compat/tokenizer.json", .data = "tok-json" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "tokenizer-compat/chat_template.jinja", .data = "tpl-jinja" });
+    var why: Why = .{};
+    const custom: Pins = .{ .tokenizer_config = &p_tc, .fp8_ranks = &p_alt, .tokenizer = &p_json, .template = &p_jinja };
+    const bundle = (try loadAt(mem, io, dir, "release/bin/tensorfold-native", custom, &why)).?;
+    try std.testing.expectEqualStrings("tok-json", bundle.json);
+    try std.testing.expectEqualStrings("tpl-jinja", bundle.jinja);
+    // Without tokenizer-compat/, the alternate FP8 ranks digest is not accepted.
+    try tmp.dir.deleteFile(io, "tokenizer-compat/tokenizer.json");
+    try std.testing.expectError(error.Qwen4TokenizerDigest, loadAt(mem, io, dir, "release/bin/tensorfold-native", custom, &why));
 }

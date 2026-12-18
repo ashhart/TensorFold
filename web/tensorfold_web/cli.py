@@ -47,13 +47,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--token-file", default=None, help="read the token from this file instead (keeps it out of the process list)")
     p.add_argument("--allow-host", action="append", default=[], metavar="NAME",
                    help="another name TensorFold Web may be reached under without a token (repeatable)")
+    p.add_argument("--release-notice", action="store_true",
+                   help="with its Settings switch on, show a notice when GitHub lists a newer TensorFold release "
+                   "(checks every 6 hours; never downloads anything)")
     p.add_argument("--version", action="version", version=f"tensorfold-web {__version__}")
     args = p.parse_args(argv)
+    if not 1 <= args.port <= 65535:
+        p.error("--port must be from 1 to 65535")
+    if not 0 <= args.mock_port <= 65535:
+        p.error("--mock-port must be from 0 to 65535")
 
     if args.token_file:
         try:
             args.token = Path(args.token_file).read_text().strip() or None
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             p.error(f"cannot read --token-file: {exc}")
     loopback = args.host in ("127.0.0.1", "localhost", "::1")
     if not loopback and not args.token:
@@ -92,7 +99,8 @@ def main(argv: list[str] | None = None) -> int:
         port = server.server_address[1]
         s.engine_url, s.remote = f"http://127.0.0.1:{port}", True
         print(f"[web] mock engine on {s.engine_url}")
-    app = create_app(settings=s, engine=eng, token=args.token, bind_host=args.host, allowed_hosts=args.allow_host)
+    app = create_app(settings=s, engine=eng, token=args.token, bind_host=args.host, allowed_hosts=args.allow_host,
+                     release_notice=args.release_notice)
     shown = f"[{args.host}]" if ":" in args.host else args.host       # an IPv6 address needs its brackets in a URL
     url = f"http://{shown}:{args.port}/"
     # The one-time browser code expires and is POST-redeemed by the renderer.

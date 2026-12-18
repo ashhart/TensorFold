@@ -21,17 +21,22 @@ pub const Methods = struct {
         // 1. Patch embed Conv3d weight -> collapsed still-image [V_H, 3 * P * P] in [C, Ph, Pw] order
         const pw_name = try std.fmt.bufPrint(&nb, "{s}.patch_embed.proj.weight", .{vp});
         const pw_t = try ckpt.get(pw_name);
+        const t_dim = c.temporal_patch_size;
+        const ps = c.patch_size;
+        // HF [out, C, T, Ph, Pw] vs MLX [out, T, Ph, Pw, C]; a still-image [out, C * Ph * Pw] is copied as is.
+        const is_hf = switch (pw_t.rank) {
+            5 => try patchLayoutIsHf(pw_t, &.{ c.hidden_size, 3, t_dim, ps, ps }, &.{ c.hidden_size, t_dim, ps, ps, 3 }),
+            2 => try patchLayoutIsHf(pw_t, &.{ c.hidden_size, k_dim }, &.{ c.hidden_size, k_dim }),
+            else => return error.InvalidCheckpoint,
+        };
         const pw_raw = try dequantOrConvertToBf16(self.a, ckpt, pw_name, pw_t);
         defer self.a.free(pw_raw);
+        try requirePatchLen(pw_raw, c.hidden_size, k_dim, if (pw_t.rank == 5) t_dim else 1);
 
         const collapsed = try self.a.alloc(u16, c.hidden_size * k_dim);
         defer self.a.free(collapsed);
 
         if (pw_t.rank == 5) {
-            // Detect HF [out, C, T, Ph, Pw] vs MLX [out, T, Ph, Pw, C]
-            const is_hf = (pw_t.shape[1] == 3 and pw_t.shape[2] == c.temporal_patch_size);
-            const t_dim = c.temporal_patch_size;
-            const ps = c.patch_size;
             for (0..c.hidden_size) |o| {
                 for (0..3) |ch| {
                     for (0..ps) |ph| {
@@ -49,10 +54,8 @@ pub const Methods = struct {
                     }
                 }
             }
-        } else if (pw_t.rank == 2) {
-            @memcpy(collapsed, pw_raw[0 .. c.hidden_size * k_dim]);
         } else {
-            return error.InvalidCheckpoint;
+            @memcpy(collapsed, pw_raw);
         }
         self.patch_w = try self.allocUploadBf16(collapsed);
 
@@ -108,15 +111,20 @@ pub const Methods = struct {
         // 1. Patch embed Conv2d weight -> [V_H, 3 * P * P] in [C, Ph, Pw] order
         const pw_name = try std.fmt.bufPrint(&nb, "{s}.embeddings.patch_embedding.weight", .{vp});
         const pw_t = try ckpt.get(pw_name);
+        const ps = c.patch_size;
+        // HF: [out, C, Ph, Pw]; MLX: [out, Ph, Pw, C]; a flat [out, C * Ph * Pw] is copied as is.
+        const is_hf = switch (pw_t.rank) {
+            4 => try patchLayoutIsHf(pw_t, &.{ c.hidden_size, 3, ps, ps }, &.{ c.hidden_size, ps, ps, 3 }),
+            2 => try patchLayoutIsHf(pw_t, &.{ c.hidden_size, k_dim }, &.{ c.hidden_size, k_dim }),
+            else => return error.InvalidCheckpoint,
+        };
         const pw_raw = try dequantOrConvertToBf16(self.a, ckpt, pw_name, pw_t);
         defer self.a.free(pw_raw);
+        try requirePatchLen(pw_raw, c.hidden_size, k_dim, 1);
 
         const patch_out = try self.a.alloc(u16, c.hidden_size * k_dim);
         defer self.a.free(patch_out);
         if (pw_t.rank == 4) {
-            // HF: [out, C, Ph, Pw]; MLX: [out, Ph, Pw, C]
-            const is_hf = (pw_t.shape[1] == 3 and pw_t.shape[2] == c.patch_size);
-            const ps = c.patch_size;
             for (0..c.hidden_size) |o| {
                 for (0..3) |ch| {
                     for (0..ps) |ph| {
@@ -131,7 +139,7 @@ pub const Methods = struct {
                 }
             }
         } else {
-            @memcpy(patch_out, pw_raw[0 .. c.hidden_size * k_dim]);
+            @memcpy(patch_out, pw_raw);
         }
         self.patch_w = try self.allocUploadBf16(patch_out);
         const pb_name = try std.fmt.bufPrint(&nb, "{s}.embeddings.patch_embedding.bias", .{vp});
@@ -155,9 +163,9 @@ pub const Methods = struct {
             defer self.a.free(kw);
             const vw = try self.loadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.self_attn.v_proj.weight", .{ vp, li }));
             defer self.a.free(vw);
-            @memcpy(qkv_w_tmp[0..mat_elems], qw);
-            @memcpy(qkv_w_tmp[mat_elems .. 2 * mat_elems], kw);
-            @memcpy(qkv_w_tmp[2 * mat_elems .. 3 * mat_elems], vw);
+            try copyVisionBf16(qkv_w_tmp[0..mat_elems], qw);
+            try copyVisionBf16(qkv_w_tmp[mat_elems .. 2 * mat_elems], kw);
+            try copyVisionBf16(qkv_w_tmp[2 * mat_elems .. 3 * mat_elems], vw);
 
             @memset(qkv_b_tmp, 0);
             inline for (.{ "q_proj", "k_proj", "v_proj" }, 0..) |proj_n, pi| {
@@ -165,7 +173,7 @@ pub const Methods = struct {
                 if (ckpt.getOptional(bn)) |bt| {
                     const bv = try dequantOrConvertToBf16(self.a, ckpt, bn, bt);
                     defer self.a.free(bv);
-                    @memcpy(qkv_b_tmp[pi * c.hidden_size ..][0..c.hidden_size], bv);
+                    try copyVisionBf16(qkv_b_tmp[pi * c.hidden_size ..][0..c.hidden_size], bv);
                 }
             }
 
@@ -218,3 +226,93 @@ pub const Methods = struct {
         }
     }
 };
+
+/// The patch loops index the config's `[out, C, (T,) P, P]` values; a packed U32 `[out, words]` is length-checked.
+fn patchLayoutIsHf(t: st.Tensor, hf: []const usize, mlx: []const usize) error{InvalidCheckpoint}!bool {
+    if (t.rank != hf.len or t.rank > t.shape.len) return error.InvalidCheckpoint;
+    if (t.dtype == .u32 and t.rank == 2 and t.shape[0] == hf[0]) return false;
+    if (std.mem.eql(usize, t.shape[0..t.rank], hf)) return true;
+    if (std.mem.eql(usize, t.shape[0..t.rank], mlx)) return false;
+    return error.InvalidCheckpoint;
+}
+
+fn requirePatchLen(vals: []const u16, hidden: usize, k_dim: usize, t_dim: usize) error{InvalidCheckpoint}!void {
+    const per_out = std.math.mul(usize, k_dim, t_dim) catch return error.InvalidCheckpoint;
+    const want = std.math.mul(usize, hidden, per_out) catch return error.InvalidCheckpoint;
+    if (vals.len != want) return error.InvalidCheckpoint;
+}
+
+fn copyVisionBf16(dst: []u16, src: []const u16) error{InvalidCheckpoint}!void {
+    if (dst.len != src.len) return error.InvalidCheckpoint;
+    @memcpy(dst, src);
+}
+
+test "vision QKV copies refuse unequal lengths without writing" {
+    const t = std.testing;
+    var dst = [_]u16{ 0x1111, 0x2222, 0x3333, 0x4444 };
+    const original = dst;
+    try t.expectError(error.InvalidCheckpoint, copyVisionBf16(dst[1..3], &.{0x3f80}));
+    try t.expectEqualSlices(u16, &original, &dst);
+    try t.expectError(error.InvalidCheckpoint, copyVisionBf16(dst[1..3], &.{ 1, 2, 3 }));
+    try t.expectEqualSlices(u16, &original, &dst);
+    try copyVisionBf16(dst[1..3], &.{ 0x3f80, 0xbf80 });
+    try t.expectEqualSlices(u16, &.{ 0x1111, 0x3f80, 0xbf80, 0x4444 }, &dst);
+    try copyVisionBf16(dst[0..0], &.{});
+}
+
+test "vision patch-embed weights whose shape disagrees with the config refuse before any read" {
+    const t = std.testing;
+    const a = t.allocator;
+    const raw: [512]u8 = @splat(0);
+    var ck: st.Checkpoint = .{ .a = a };
+    defer ck.tensors.deinit(a);
+    // failing_allocator: a refused shape returns InvalidCheckpoint, an admitted one reaches the first allocation.
+    var enc: VisionEncoder = undefined;
+    enc.a = t.failing_allocator;
+    const Case = struct { shape: []const usize, ok: bool };
+    const qwen = [_]Case{
+        .{ .shape = &.{ 4, 3, 2, 2, 2 }, .ok = true },
+        .{ .shape = &.{ 4, 2, 2, 2, 3 }, .ok = true },
+        .{ .shape = &.{ 4, 12 }, .ok = true },
+        .{ .shape = &.{ 4, 3, 2, 1, 2 }, .ok = false },
+        .{ .shape = &.{ 4, 1, 4, 2, 3 }, .ok = false },
+        .{ .shape = &.{ 4, 6 }, .ok = false },
+        .{ .shape = &.{ 2, 24 }, .ok = false },
+        .{ .shape = &.{ 4, 3, 4 }, .ok = false },
+    };
+    enc.c = .{ .kind = .qwen35_vl, .hidden_size = 4, .num_heads = 1, .patch_size = 2, .temporal_patch_size = 2 };
+    for (qwen) |cs| {
+        var tn: st.Tensor = .{ .bytes = undefined, .dtype = .bf16, .rank = cs.shape.len };
+        var n: usize = 1;
+        for (cs.shape, 0..) |d, i| {
+            tn.shape[i] = d;
+            n *= d;
+        }
+        tn.bytes = raw[0 .. 2 * n];
+        try ck.tensors.put(a, "v.patch_embed.proj.weight", tn);
+        const want: anyerror = if (cs.ok) error.OutOfMemory else error.InvalidCheckpoint;
+        try t.expectError(want, enc.loadQwenWeights(&ck, "v"));
+    }
+    const gemma = [_]Case{
+        .{ .shape = &.{ 4, 3, 2, 2 }, .ok = true },
+        .{ .shape = &.{ 4, 2, 2, 3 }, .ok = true },
+        .{ .shape = &.{ 4, 12 }, .ok = true },
+        .{ .shape = &.{ 4, 3, 1, 2 }, .ok = false },
+        .{ .shape = &.{ 4, 1, 4, 3 }, .ok = false },
+        .{ .shape = &.{ 4, 6 }, .ok = false },
+        .{ .shape = &.{48}, .ok = false },
+    };
+    enc.c = .{ .kind = .gemma3_siglip, .hidden_size = 4, .num_heads = 1, .patch_size = 2 };
+    for (gemma) |cs| {
+        var tn: st.Tensor = .{ .bytes = undefined, .dtype = .f32, .rank = cs.shape.len };
+        var n: usize = 1;
+        for (cs.shape, 0..) |d, i| {
+            tn.shape[i] = d;
+            n *= d;
+        }
+        tn.bytes = raw[0 .. 4 * n];
+        try ck.tensors.put(a, "v.embeddings.patch_embedding.weight", tn);
+        const want: anyerror = if (cs.ok) error.OutOfMemory else error.InvalidCheckpoint;
+        try t.expectError(want, enc.loadGemma3Weights(&ck, "v", "m"));
+    }
+}

@@ -229,7 +229,7 @@ extern "C" __global__ __launch_bounds__(32) void tf_tfq5_moe_finish_grouped(
         tfq5m_activate(vg.z, vu.z, act_mode, param0, param1),
         tfq5m_activate(vg.w, vu.w, act_mode, param0, param1)
     );
-    tfq5_store4_y(act, static_cast<uint64_t>(slot_flat) * inter + col, va, 1u);
+    tfq5_store4_y(act, static_cast<uint64_t>(slot_flat) * inter + col, va, (flags >> 2) & 1u);
 }
 
 // Grouped down: each pair's activations act[slot][inter] -> sums -> inv-FWHT -> sv -> ey[row, slot, dims].
@@ -258,7 +258,7 @@ extern "C" __global__ __launch_bounds__(256) void tf_tfq5_moe_down_grouped(
     const uint16_t* row_sc = scales + em.down_sc_off + static_cast<uint64_t>(br) * nbc;
 
     float lo[kTfq5gRows], hi[kTfq5gRows];
-    tfq5g_span(act, inter, s_slot, nb, 0u, nbc, su_sv, em.down_su_off, d_has_su, 1u, em.down_rate_x2, row_w,
+    tfq5g_span(act, inter, s_slot, nb, 0u, nbc, su_sv, em.down_su_off, d_has_su, (flags >> 2) & 1u, em.down_rate_x2, row_w,
                row_sc, s_lut, s_x, warp, lane, lo, hi);
     uint32_t g = lane >> 2, t = lane & 3u;
     if (t == 0u) {

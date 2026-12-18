@@ -92,12 +92,10 @@ pub fn isDisabled() bool {
 pub const computeFingerprint = @import("pack_cache_fingerprint.zig").computeFingerprint;
 pub const computeGgufFingerprint = @import("pack_cache_fingerprint.zig").computeGgufFingerprint;
 pub const cacheFilePath = @import("pack_cache_fingerprint.zig").cacheFilePath;
-pub fn validateMapped(bytes: []const u8, expected_fingerprint: ?u64) Error!struct {
-    hdr: FileHeader,
-    entries: []align(1) const TensorEntry,
-} {
-    if (bytes.len < @sizeOf(FileHeader)) return error.InvalidHeader;
-    const hdr = std.mem.bytesToValue(FileHeader, bytes[0..@sizeOf(FileHeader)]);
+pub const packCachePath = @import("pack_cache_fingerprint.zig").packCachePath;
+pub const cacheFileIn = @import("pack_cache_fingerprint.zig").fileIn;
+
+pub fn validateHeader(hdr: FileHeader, total_size: u64, expected_fingerprint: ?u64) Error!usize {
     if (!std.mem.eql(u8, &hdr.magic, &cache_magic)) return error.InvalidHeader;
     if (hdr.version != cache_version) return error.InvalidHeader;
     if (hdr.tile_elems != kpack.QK4_TILE_ELEMS or hdr.tile_bytes != kpack.QK4_TILE_BYTES) return error.InvalidHeader;
@@ -105,19 +103,37 @@ pub fn validateMapped(bytes: []const u8, expected_fingerprint: ?u64) Error!struc
         if (hdr.fingerprint != fp) return error.InvalidHeader;
     }
     if (hdr.data_offset % page_size != 0 or hdr.data_bytes % page_size != 0) return error.InvalidHeader;
-    if (hdr.total_file_bytes > bytes.len) return error.InvalidHeader;
-    if (hdr.data_offset > bytes.len or hdr.data_bytes > bytes.len - hdr.data_offset) return error.InvalidHeader;
+    if (hdr.total_file_bytes > total_size) return error.InvalidHeader;
+    if (hdr.data_offset > total_size or hdr.data_bytes > total_size - hdr.data_offset) return error.InvalidHeader;
+    if (hdr.data_bytes > std.math.maxInt(usize)) return error.InvalidHeader;
 
-    const entries_off: usize = @sizeOf(FileHeader);
-    const entries_bytes: usize = @as(usize, hdr.num_entries) * @sizeOf(TensorEntry);
-    if (entries_off + entries_bytes > hdr.data_offset) return error.InvalidHeader;
+    const entries_bytes = std.math.mul(usize, @as(usize, hdr.num_entries), @sizeOf(TensorEntry)) catch return error.InvalidHeader;
+    const entries_end = std.math.add(usize, @sizeOf(FileHeader), entries_bytes) catch return error.InvalidHeader;
+    if (entries_end > hdr.data_offset) return error.InvalidHeader;
+    return entries_bytes;
+}
 
-    const entries = std.mem.bytesAsSlice(TensorEntry, bytes[entries_off .. entries_off + entries_bytes]);
+pub fn validateEntries(hdr: FileHeader, entries: []align(1) const TensorEntry) Error!void {
+    var prev_off: u64 = 0;
     for (entries) |*e| {
         if (e.data_off % page_size != 0) return error.InvalidEntry;
+        if (e.data_off < prev_off) return error.InvalidEntry;
         if (e.data_off > hdr.data_bytes or e.byte_len > hdr.data_bytes - e.data_off) return error.InvalidEntry;
         if (e.nameSlice().len == 0) return error.InvalidEntry;
+        prev_off = e.data_off;
     }
+}
+
+pub fn validateMapped(bytes: []const u8, expected_fingerprint: ?u64) Error!struct {
+    hdr: FileHeader,
+    entries: []align(1) const TensorEntry,
+} {
+    if (bytes.len < @sizeOf(FileHeader)) return error.InvalidHeader;
+    const hdr = std.mem.bytesToValue(FileHeader, bytes[0..@sizeOf(FileHeader)]);
+    const entries_bytes = try validateHeader(hdr, bytes.len, expected_fingerprint);
+    const entries_off: usize = @sizeOf(FileHeader);
+    const entries = std.mem.bytesAsSlice(TensorEntry, bytes[entries_off .. entries_off + entries_bytes]);
+    try validateEntries(hdr, entries);
     return .{ .hdr = hdr, .entries = entries };
 }
 
@@ -156,6 +172,18 @@ pub const PackCache = struct {
 
     pub fn count(self: *const PackCache) usize {
         return self.entries.count();
+    }
+
+    pub fn putEntry(self: *PackCache, name: []const u8, val: CachedTensor) !void {
+        if (self.entries.getPtr(name)) |existing| {
+            existing.* = val;
+            return;
+        }
+        const key = try self.a.dupe(u8, name);
+        self.entries.putNoClobber(self.a, key, val) catch |err| {
+            self.a.free(key);
+            return err;
+        };
     }
 
     pub fn deinit(self: *PackCache) void {

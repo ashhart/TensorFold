@@ -19,22 +19,23 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
         pub const Attend_ = hk.Attend(T, B.Buffer);
         a: std.mem.Allocator,
         b: *B,
-        pipes: [5]M.Pipeline,
+        pipes: [6]M.Pipeline,
         conv_ops: Draft.Ops,
         top: Top.Ops,
         inverse: B.Buffer,
         result: B.Buffer,
         scores: B.Buffer,
+        rope_table: hk.rope_table.DeviceTable(B) = .{},
         quant: if (Q != void) ?Q else void = if (Q != void) null else {},
         pub fn load(a: std.mem.Allocator, b: *B) !*Self {
             const k = try a.create(Self);
             errdefer a.destroy(k);
             const lib = try M.Library.fromSource(b.device, source.text, .{ .language = M.CompileOptions.mlx().language, .math_functions = .precise });
             defer lib.deinit();
-            var pipes: [5]M.Pipeline = undefined;
+            var pipes: [6]M.Pipeline = undefined;
             var count: usize = 0;
             errdefer for (pipes[0..count]) |p| p.deinit();
-            for (&pipes, [_][]const u8{ "tf_q4d2_rms_sum", "tf_q4d2_rms", "tf_q4d2_rope", "tf_q4d2_scores", "tf_q4d2_attention" }) |*p, name| {
+            for (&pipes, [_][]const u8{ "tf_q4d2_rms_sum", "tf_q4d2_rms", "tf_q4d2_rope", "tf_q4d2_scores", "tf_q4d2_attention", "tf_q4d2_gather_taps" }) |*p, name| {
                 p.* = try M.Pipeline.init(b.device, lib, name, false);
                 count += 1;
             }
@@ -48,7 +49,7 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
             errdefer b.release(result);
             const scores = try b.allocate(source.score_bytes);
             const quant: if (Q != void) ?Q else void = if (comptime Q != void)
-                if (b.queue.isMetal4()) Q.load(a, b) catch null else null
+                if (b.metal4_kernels) Q.load(a, b) catch null else null
             else {};
             k.* = .{ .scores = scores, .a = a, .b = b, .pipes = pipes, .conv_ops = conv_ops, .top = top, .inverse = inverse, .result = result, .quant = quant };
             return k;
@@ -56,6 +57,7 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
         pub fn deinit(k: *Self) void {
             k.b.drain() catch {};
             if (comptime Q != void) if (k.quant) |*q| q.deinit();
+            k.rope_table.deinit(k.b);
             k.b.release(k.scores);
             k.b.release(k.result);
             k.b.release(k.inverse);
@@ -68,6 +70,13 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
             const e = try (k.b.commands orelse return error.Qwen4CommandSessionMissing).encoder();
             e.setPipeline(k.pipes[pipe]);
             return e;
+        }
+        pub fn hasGatherTaps(_: *const Self) bool {
+            return true;
+        }
+        pub fn gatherTapsRows(k: *Self, src: B.Buffer, dst: B.Buffer, p: source.gather.Params) !void {
+            const e = try (k.b.commands orelse return error.Qwen4CommandSessionMissing).encoder();
+            try source.gather.encode(M, e, k.pipes[5], src, dst, p);
         }
         fn dispatch(e: M.ComputeEncoder, n: usize) void {
             e.dispatchThreads(M.Size.of(n, 1, 1), M.Size.of(128, 1, 1));
@@ -108,12 +117,13 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
             if (heads == 0 or dim == 0 or dim % 2 != 0 or dim > 512 or x.width != @as(usize, heads) * dim or positions.len != x.rows or positions.len > 128 or !std.math.isFinite(theta) or theta <= 0) return error.DraftOperatorShape;
             var pos: [128]i32 = undefined;
             for (pos[0..positions.len], positions) |*p, value| p.* = std.math.cast(i32, value) orelse return error.DraftOperatorShape;
-            var inv: [256]f32 = undefined;
-            for (inv[0 .. dim / 2], 0..) |*v, i| v.* = hk.inverse(theta, dim, i);
+            const words = try hk.rope_table.build(k.a, positions, dim, theta);
+            defer k.a.free(words);
+            const table = try k.rope_table.write(k.b, words);
             const e = try k.encoder(2);
             bind(e, x, 0);
             e.setBytes(std.mem.sliceAsBytes(pos[0..positions.len]), 1);
-            e.setBytes(std.mem.sliceAsBytes(inv[0 .. dim / 2]), 2);
+            e.setBuffer(table, 0, 2);
             e.setValue(source.Rope{ .rows = @intCast(x.rows), .heads = heads, .dim = dim }, 3);
             bind(e, y, 4);
             dispatch(e, x.rows * heads * (dim / 2));
@@ -155,25 +165,51 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
             dispatch(e, y.rows * y.width);
         }
         pub fn topk(k: *Self, logits: T, kk: u32, ids: []u32, values: []f32) !void {
-            try check(logits);
-            if (logits.rows > 16 or logits.width > std.math.maxInt(u32)) return error.DraftOperatorShape;
-            if (ids.len != logits.rows * kk or values.len != ids.len or logits.kind != .bf16) return error.DraftOperatorShape;
-            const p: Top.contract.Params = .{ .rows = @intCast(logits.rows), .vocab = @intCast(logits.width), .k = kk, .stride = @intCast(logits.width) };
+            return k.topkBatch(&.{logits}, kk, &.{ids}, &.{values});
+        }
+        pub fn topkBatch(k: *Self, logits_list: []const T, kk: u32, ids_list: []const []u32, vals_list: []const []f32) !void {
+            if (logits_list.len != ids_list.len or logits_list.len != vals_list.len) return error.DraftOperatorShape;
             const commands = k.b.commands orelse return error.Qwen4CommandSessionMissing;
-            try Top.contract.check(p);
-            try commands.begin();
-            errdefer commands.discard();
-            try k.top.encode(try commands.encoder(), .{ .buf = logits.buffer, .off = logits.offset }, .{ .buf = k.result }, p);
-            // The caller submits its frame before top-k; this readback owns the short selection frame.
-            try commands.submit();
-            try k.b.drain();
-            const rows = k.result.slice(Top.contract.Row, logits.rows);
-            for (rows, 0..) |*row, r| {
-                const entries = Top.contract.decode(row, p) catch return error.DraftLatticeFinite;
-                for (entries, 0..) |entry, j| {
-                    ids[r * kk + j] = entry.token;
-                    values[r * kk + j] = entry.score;
+            var start: usize = 0;
+            while (start < logits_list.len) {
+                var end: usize = start;
+                var total_rows: usize = 0;
+                while (end < logits_list.len) {
+                    const l = logits_list[end];
+                    try check(l);
+                    if (l.rows == 0 or l.rows > 16 or l.width > std.math.maxInt(u32) or l.kind != .bf16) return error.DraftOperatorShape;
+                    if (ids_list[end].len != l.rows * kk or vals_list[end].len != ids_list[end].len) return error.DraftOperatorShape;
+                    if (total_rows > 0 and total_rows + l.rows > 16) break;
+                    total_rows += l.rows;
+                    end += 1;
                 }
+                try commands.begin();
+                errdefer commands.discard();
+                const enc = try commands.encoder();
+                var row_off: usize = 0;
+                for (logits_list[start..end]) |l| {
+                    const p: Top.contract.Params = .{ .rows = @intCast(l.rows), .vocab = @intCast(l.width), .k = kk, .stride = @intCast(l.width) };
+                    try Top.contract.check(p);
+                    try k.top.encode(enc, .{ .buf = l.buffer, .off = l.offset }, .{ .buf = k.result, .off = row_off * @sizeOf(Top.contract.Row) }, p);
+                    row_off += l.rows;
+                }
+                // The caller submits its frame before top-k; this readback owns the short selection frame.
+                try commands.submit();
+                try k.b.drain();
+                const all_rows = k.result.slice(Top.contract.Row, total_rows);
+                row_off = 0;
+                for (logits_list[start..end], ids_list[start..end], vals_list[start..end]) |l, ids, values| {
+                    const p: Top.contract.Params = .{ .rows = @intCast(l.rows), .vocab = @intCast(l.width), .k = kk, .stride = @intCast(l.width) };
+                    for (all_rows[row_off..][0..l.rows], 0..) |*row, r| {
+                        const entries = Top.contract.decode(row, p) catch return error.DraftLatticeFinite;
+                        for (entries, 0..) |entry, j| {
+                            ids[r * kk + j] = entry.token;
+                            values[r * kk + j] = entry.score;
+                        }
+                    }
+                    row_off += l.rows;
+                }
+                start = end;
             }
         }
         pub fn quantActive(k: *const Self) bool {

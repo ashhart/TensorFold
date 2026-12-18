@@ -854,54 +854,19 @@
   ],
   "non_selectors": [
     {
-      "name": "TF_INKLING2_EXL3_DIR",
-      "reason": "Test-only checkpoint path consumed by small_oracle_test.zig; it selects fixture weights and never selects production kernel arithmetic or dispatch",
-      "kind": "environment"
-    },
-    {
-      "name": "TF_INKLING2_EXL3_ALT_DIR",
-      "kind": "lenient",
-      "reason": "Alternative EXL3 source/shard-layout fixture path used only by small_forward_test.zig for equality tests"
-    },
-    {
-      "name": "TF_INKLING2_CKPT",
-      "kind": "lenient",
-      "reason": "Real checkpoint manifest fixture path used to exercise single-directory and split Small layouts, not kernel dispatch"
-    },
-    {
-      "name": "TF_INKLING2_DIR",
-      "kind": "lenient",
-      "reason": "Real Small reference model directory used by model and forward tests, not a production arithmetic selector"
-    },
-    {
-      "name": "TF_INKLING2_TINY",
-      "kind": "lenient",
-      "reason": "Tiny model/header fixture directory used by names_test.zig, not an execution-path switch"
-    },
-    {
       "name": "INKLING2_LOAD_LIMIT_GB",
       "kind": "lenient",
       "reason": "Operational residency and context memory cap in native/inkling2.zig; changes admission and budgets, never kernel arithmetic"
     },
     {
-      "name": "TF_INKLING2_REAL",
-      "kind": "lenient",
-      "reason": "Real Mini checkpoint directory consumed by names_test.zig header comparisons, not an execution selector"
-    },
-    {
-      "name": "TF_INKLING2_METAL_DIR",
-      "kind": "lenient",
-      "reason": "Metal checkpoint/test fixture directory; it locates model data rather than forcing kernel arithmetic"
-    },
-    {
-      "name": "TF_INKLING2_DSPARK_DIR",
-      "kind": "lenient",
-      "reason": "DSpark checkpoint fixture directory used by native admission tests; drafter selection is covered separately"
-    },
-    {
       "name": "TENSORFOLD_CUDA_KERNELS",
       "kind": "environment",
       "reason": "Global CUDA kernel-source override rejected by the Inkling native engine, not an Inkling family path selector"
+    },
+    {
+      "name": "TF_EXL3_DISP",
+      "kind": "environment",
+      "reason": "Logs EXL3 dispatch and barrier totals; execution path unchanged."
     },
     {
       "name": "TF_EXPLAIN",
@@ -914,9 +879,49 @@
       "reason": "Decode stage timings and host counts; profiling splits command buffers at stage boundaries but selects no kernel or path."
     },
     {
-      "name": "TF_EXL3_DISP",
-      "kind": "environment",
-      "reason": "Logs EXL3 dispatch and barrier totals; execution path unchanged."
+      "name": "TF_INKLING2_CKPT",
+      "kind": "lenient",
+      "reason": "Real checkpoint manifest fixture path used to exercise single-directory and split Small layouts, not kernel dispatch"
+    },
+    {
+      "name": "TF_INKLING2_DIR",
+      "kind": "lenient",
+      "reason": "Real Small reference model directory used by model and forward tests, not a production arithmetic selector"
+    },
+    {
+      "name": "TF_INKLING2_DSPARK_DIR",
+      "kind": "lenient",
+      "reason": "DSpark checkpoint fixture directory used by native admission tests; drafter selection is covered separately"
+    },
+    {
+      "name": "TF_INKLING2_EXL3_ALT_DIR",
+      "kind": "lenient",
+      "reason": "Alternative EXL3 source/shard-layout fixture path used only by small_forward_test.zig for equality tests"
+    },
+    {
+      "name": "TF_INKLING2_EXL3_DIR",
+      "reason": "Test-only checkpoint path consumed by small_oracle_test.zig; it selects fixture weights and never selects production kernel arithmetic or dispatch",
+      "kind": "environment"
+    },
+    {
+      "name": "TF_INKLING2_METAL_DIR",
+      "kind": "lenient",
+      "reason": "Metal checkpoint/test fixture directory; it locates model data rather than forcing kernel arithmetic"
+    },
+    {
+      "name": "TF_INKLING2_PROMPT_ROWS",
+      "reason": "caps CUDA Inkling-2-Mini prefill pass rows for 32 GB VRAM budgets without selecting an alternate kernel path",
+      "kind": "environment"
+    },
+    {
+      "name": "TF_INKLING2_REAL",
+      "kind": "lenient",
+      "reason": "Real Mini checkpoint directory consumed by names_test.zig header comparisons, not an execution selector"
+    },
+    {
+      "name": "TF_INKLING2_TINY",
+      "kind": "lenient",
+      "reason": "Tiny model/header fixture directory used by names_test.zig, not an execution-path switch"
     },
     {
       "name": "TF_INK_DF2_CHANCES",

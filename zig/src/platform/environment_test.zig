@@ -3,7 +3,7 @@ const std = @import("std");
 const e = @import("environment.zig");
 const t = std.testing;
 const a = t.allocator;
-const all: e.Flags = .{ .cuda = true, .metal = true, .xpu = true, .cpu = true, .slide = true, .hooks = true, .dsv41 = true, .gemma4 = true, .drama3 = true, .glm = true, .flashnext = true, .nemotron = true, .minimax_m3 = true, .chat = true, .hub = true, .model_switch = true, .stage = true };
+const all: e.Flags = .{ .cuda = true, .hip = true, .metal = true, .xpu = true, .cpu = true, .slide = true, .hooks = true, .dsv41 = true, .gemma4 = true, .drama3 = true, .glm = true, .flashnext = true, .nemotron = true, .minimax_m3 = true, .chat = true, .hub = true, .model_switch = true, .stage = true };
 const Env = struct {
     name: []const u8,
     raw: ?[]const u8,
@@ -36,7 +36,15 @@ test "environment: every strict reader refuses bad text before opening a model, 
     }
 }
 
-const valid = @import("environment_valid_cases.zig").valid;
+const valid_cases = @import("environment_valid_cases.zig").valid;
+const valid = @import("environment_peer_fabric_valid.zig").cases(@TypeOf(valid_cases[0])) ++ valid_cases ++ @import("environment_qwen35_fork_prefill_valid.zig").cases(@TypeOf(valid_cases[0])) ++ @import("environment_qwen35_head_pair_valid.zig").cases(@TypeOf(valid_cases[0])) ++ [_]@TypeOf(valid_cases[0]){
+    .{ .name = "TF_GEMMA4_FORK_PREFILL", .raw = "1", .n = 1 },
+    .{ .name = "TF_GEMMA4_GRAMMAR_HISTORY", .raw = "1", .n = 1 },
+    .{ .name = "TF_GEMMA4_SHARED_GRAMMAR", .raw = "1", .n = 1 },
+    .{ .name = "TF_QWEN35_CUDA_TAIL", .raw = "1", .n = 1 },
+    .{ .name = "TF_QWEN4_METAL_PROJECTION", .raw = "scalar", .n = 0 },
+    .{ .name = "TENSORFOLD_GEMMA_CACHE_POOL", .raw = "/tmp/tf-cache", .n = 0 },
+};
 
 /// An environment whose carveout flag and source are set by the test, for the settings a source owns.
 const CarveEnv = struct {
@@ -134,6 +142,7 @@ test "environment: range, enum, whitespace and native prompt geometry refusals a
         .{ "TF_Q27_GEMM", "wide" },                               .{ "TF_Q27_GEMM", "NARROW" },
         .{ "TF_QWEN4_CUDA_EXL3", "2" },                           .{ "TF_QWEN4_CUDA_EXL3", "true" },
         .{ "TF_Q27_TAIL", "on" },                                 .{ "TF_Q27_TAIL", "OFF" },
+        .{ "TF_QWEN4_METAL_PROJECTION", "wide" },                 .{ "TF_QWEN4_METAL_PROJECTION", "SCALAR" },
         .{ "TF_Q27_POCKET_OFF", "no\ncontrol" },                  .{ "TF_QWEN_KEEP_LATE", "2" },
         .{ "TF_TIMING", "2" },                                    .{ "TF_NO_TREES", "true" },
         .{ "TF_GEMMA4_ARGMAX_GRAPH", "2" },                       .{ "TF_GEMMA4_ARGMAX_GRAPH", "on" },
@@ -498,9 +507,51 @@ test "environment: Qwen27 stack rows is a separate strict default-off opt-in" {
 test "environment: the CPU engine's settings are refused only by a build that serves the CPU engine" {
     for ([_][]const u8{ "TF_QWEN35_CPU_THREADS", "TF_QWEN35_CPU_WINDOWS", "TF_QWEN35_CPU_TRACE" }) |name| {
         const bad = Env{ .name = name, .raw = "typo" };
-        for ([_]e.Flags{ .{ .cuda = true }, .{ .metal = true }, .{ .xpu = true } }) |gpu| try t.expect(try e.refusal(a, bad, gpu) == null);
+        for ([_]e.Flags{ .{ .cuda = true }, .{ .hip = true }, .{ .metal = true }, .{ .xpu = true } }) |gpu| try t.expect(try e.refusal(a, bad, gpu) == null);
         const why = (try e.refusal(a, bad, .{ .cpu = true })).?;
         defer a.free(why);
         try t.expect(std.mem.startsWith(u8, why, name));
+    }
+}
+
+test "environment: EXL3 split count accepts the default boundaries and refuses 33" {
+    const name = "TF_EXL3_ROW_SPLIT_K";
+    try t.expectEqual(@as(?u64, null), try e.parse(name, null));
+    for ([_]u64{ 0, 1, 2, 3, 16, 32 }) |n| {
+        var buf: [8]u8 = undefined;
+        const raw = try std.fmt.bufPrint(&buf, "{d}", .{n});
+        try t.expectEqual(@as(?u64, n), try e.parse(name, raw));
+    }
+    try t.expectError(error.InvalidEnvironment, e.parse(name, "33"));
+}
+
+test "environment: Qwen4 CUDA EXL3 item batching defaults off and accepts only 16 as the opt-in" {
+    const name = "TF_QWEN4_CUDA_EXL3_ITEMS";
+    try std.testing.expectEqual(@as(u64, 0), try e.value(u64, name, null, 0));
+    try std.testing.expectEqual(@as(u64, 16), try e.value(u64, name, "16", 0));
+    try std.testing.expectError(error.InvalidEnvironment, e.value(u64, name, "32", 0));
+}
+
+test "environment: Gemma cache pool is strictly default-off and paths retain named validation" {
+    const name = "TENSORFOLD_GEMMA_CACHE_POOL";
+    for ([_]?[]const u8{ null, "", " \t\r\n" }) |raw|
+        try std.testing.expect(try e.path(name, raw) == null);
+    try std.testing.expectEqualStrings("/tmp/tf-cache", (try e.path(name, " \t/tmp/tf-cache \r\n")).?);
+    try std.testing.expectError(error.InvalidEnvironment, e.path(name, "/tmp/a\nb"));
+}
+
+test "environment: the Qwen CUDA anchor and inline switches are exactly 0 or 1 and refuse blank text at startup" {
+    for ([_][:0]const u8{ "TF_QWEN35_CUDA_ANCHOR", "TF_QWEN35_CUDA_INLINE" }) |name| {
+        try t.expectEqual(@as(?u64, 0), try e.parse(name, "0"));
+        try t.expectEqual(@as(?u64, 1), try e.parse(name, "1"));
+        try t.expect(!try e.value(bool, name, null, false));
+        for ([_][]const u8{ "", " ", "\t", " \t\r\n", "2", "on" }) |raw| {
+            try t.expectError(error.InvalidEnvironment, e.parse(name, raw));
+            try t.expectError(error.InvalidEnvironment, e.value(bool, name, raw, false));
+            try t.expectError(error.InvalidEnvironment, e.checkScope(.cuda, Env{ .name = name, .raw = raw }));
+            const why = (try e.refusal(a, Env{ .name = name, .raw = raw }, all)).?;
+            defer a.free(why);
+            try t.expect(std.mem.startsWith(u8, why, name));
+        }
     }
 }

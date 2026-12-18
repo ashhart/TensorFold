@@ -10,6 +10,7 @@ const bg = @import("block_graph.zig");
 const Allocator = std.mem.Allocator;
 
 pub const max_shapes = 48;
+pub const cache_capacity = max_shapes + @import("transfer.zig").cap;
 pub const max_events = 128;
 pub const max_speed_points = 120;
 pub const max_prefill_points = 48;
@@ -476,7 +477,11 @@ pub const State = struct {
     pub fn loadCache(st: *State, out: []fg.CacheEntry, policy_out: *?fg.PolicyCache) usize {
         policy_out.* = null;
         const path = st.cache_path orelse return 0;
-        const data = std.Io.Dir.cwd().readFileAlloc(st.io, path, st.gpa, .limited(2 << 20)) catch return 0;
+        const suggestions = @import("transfer.zig");
+        const data = std.Io.Dir.cwd().readFileAlloc(st.io, path, st.gpa, .limited(2 << 20)) catch |err| switch (err) {
+            error.FileNotFound => return suggestions.load(st.gpa, st.io, path, out, 0),
+            else => return 0,
+        };
         defer st.gpa.free(data);
         var count: usize = 0;
         var lines = std.mem.splitScalar(u8, data, '\n');
@@ -485,7 +490,7 @@ pub const State = struct {
                 policy_out.* = p;
                 continue;
             }
-            if (count >= out.len) continue;
+            if (count >= @min(max_shapes, out.len)) continue;
             if (fg.parseCacheLine(line)) |entry| {
                 if (entry.genome.isValid(entry.key, st.policy.allow_sk)) {
                     out[count] = entry;
@@ -493,7 +498,7 @@ pub const State = struct {
                 }
             }
         }
-        return count;
+        return suggestions.load(st.gpa, st.io, path, out, count);
     }
 
     pub fn deleteCacheFile(st: *State) void {

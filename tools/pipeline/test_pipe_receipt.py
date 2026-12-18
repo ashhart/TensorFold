@@ -1,8 +1,15 @@
 """Host tests for pipe_receipt.py: parsers, token comparison, the table and the peer's command line; no GPU, no ssh."""
+import base64
+import contextlib
+import io
+import os
+import stat
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pipe_receipt as pr  # noqa: E402
@@ -89,10 +96,11 @@ class Report(unittest.TestCase):
 
 class Commands(unittest.TestCase):
     def runner(self, **kw):
-        a = types.SimpleNamespace(out="/tmp/x", prompt=512, addr="link-a.example", peer_addr="link-b.example",
-                                  port=29600, loopback=False, peer_secret="/tmp/tf-pipe-secret", layout="0:32,32:64",
-                                  model="/m/Qwen3.8-27B-MLX-4bit", kv="bf16", peer_root="/r/TensorFold", **kw)
-        return pr.Runner(a)
+        opts = dict(out="/tmp/x", prompt=512, addr="link-a.example", peer_addr="link-b.example",
+                    port=29600, loopback=False, peer_secret="/tmp/tf-pipe-secret", layout="0:32,32:64",
+                    model="/m/Qwen3.8-27B-MLX-4bit", kv="bf16", peer_root="/r/TensorFold")
+        opts.update(kw)
+        return pr.Runner(types.SimpleNamespace(**opts))
 
     def test_ring_env_names_both_link_addresses(self):
         r = self.runner()
@@ -116,6 +124,129 @@ class Commands(unittest.TestCase):
         r = self.runner()
         r.a.kv = "fp8"
         self.assertEqual("fp8", r.argv("b", "o")[-1])
+
+    def test_remote_whole_separates_pipe_summary_from_base64_tokens(self):
+        with tempfile.TemporaryDirectory() as td:
+            a = types.SimpleNamespace(
+                out=td, prompt=512, addr="link-a.example", peer_addr="link-b.example",
+                peer_ssh="peer.example", peer_root="/r/TensorFold", peer_bin="/r/bin/tf",
+                peer_out="/tmp/peer", port=29600, loopback=False, peer_secret="/tmp/tf-pipe-secret",
+                layout="0:32,32:64", model="/m/model", kv="bf16", drop_caches=False, drop_cmd="",
+            )
+            r = pr.Runner(a)
+            raw_tokens = u32(11, 22, 33, 44)
+            seen_cmds = []
+
+            def fake_run(cmd, **_kw):
+                seen_cmds.append(cmd[-1])
+                if "1>&2" in cmd[-1]:
+                    return types.SimpleNamespace(
+                        returncode=0,
+                        stdout=base64.b64encode(raw_tokens).decode("ascii"),
+                        stderr='pipe whole: {"streams": 2, "k": 0, "tok_s": 42.12}\n',
+                    )
+                return types.SimpleNamespace(
+                    returncode=0,
+                    stdout='pipe whole: {"streams": 2, "k": 0, "tok_s": 42.12}\n'
+                           + base64.b64encode(raw_tokens).decode("ascii"),
+                    stderr="",
+                )
+
+            with patch.object(pr.subprocess, "run", side_effect=fake_run), contextlib.redirect_stdout(io.StringIO()):
+                rec = r.whole({"streams": 2, "k": 0, "tokens": 2}, where="b")
+            self.assertIn("1>&2", seen_cmds[0])
+            self.assertTrue(rec["ok"])
+            self.assertEqual(rec["_data"], raw_tokens)
+            self.assertEqual(rec["summary"]["tok_s"], 42.12)
+
+    def test_compare_prefix_and_checks_reject_empty_tokens_and_failed_reference(self):
+        self.assertFalse(pr.compare(b"", b"", 4, 64)["equal"])
+        self.assertFalse(pr.compare(u32(1, 2), u32(1, 2), 2, 2)["equal"])
+        self.assertFalse(pr.prefix_equal(b"", b"", 64))
+        self.assertFalse(pr.prefix_equal(u32(1), u32(1, 2), 2))
+
+        class StubRunner:
+            def __init__(self):
+                self.calls = 0
+
+            def whole(self, set_):
+                self.calls += 1
+                if self.calls == 1:
+                    return {"name": "ref", "ok": False, "summary": None, "_data": b""}
+                return {"name": f"w{self.calls}", "ok": True, "summary": {"tok_s": 1.0}, "_data": b""}
+
+            def ring(self, set_):
+                self.calls += 1
+                return {"name": f"r{self.calls}", "ok": True, "summary": {"tok_s": 1.0}, "_data": b""}
+
+        args = types.SimpleNamespace(check_streams=2, check_tokens=4, draft=0)
+        res = pr.checks(StubRunner(), args)
+        self.assertFalse(res["pass"])
+
+
+    def test_share_secret_creates_mode_600_without_chmod_and_reuses_safe_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = self.runner(out=d, loopback=True)
+            old_umask = os.umask(0o022)
+            try:
+                with patch.object(Path, "chmod", side_effect=AssertionError("chmod must not be relied on")):
+                    r.share_secret()
+            finally:
+                os.umask(old_umask)
+            st = os.lstat(r.secret)
+            self.assertTrue(stat.S_ISREG(st.st_mode))
+            self.assertEqual(0, st.st_mode & 0o077)
+            first = r.secret.read_bytes()
+            self.assertEqual(96, len(first))
+            # Safe existing 0600 file is reused on rerun.
+            r.share_secret()
+            self.assertEqual(first, r.secret.read_bytes())
+
+    def test_share_secret_refuses_group_readable_symlink_or_foreign_owner(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = self.runner(out=d, loopback=True)
+            r.secret.write_bytes(b"k" * 96)
+            os.chmod(r.secret, 0o640)
+            with self.assertRaises(SystemExit):
+                r.share_secret()
+
+            r.secret.unlink()
+            target = Path(d) / "target"
+            target.write_bytes(b"k" * 96)
+            os.chmod(target, 0o600)
+            os.symlink(target, r.secret)
+            with self.assertRaises(SystemExit):
+                r.share_secret()
+
+            r.secret.unlink()
+            r.secret.write_bytes(b"k" * 96)
+            os.chmod(r.secret, 0o600)
+            real_st = os.lstat(r.secret)
+            fake_st = types.SimpleNamespace(st_mode=real_st.st_mode, st_uid=os.getuid() + 1)
+            with patch.object(pr.os, "lstat", return_value=fake_st):
+                with self.assertRaises(SystemExit):
+                    r.share_secret()
+
+    def test_peer_secret_command_uses_exclusive_noclobber_over_stdin(self):
+        cmd = pr.peer_secret_command("/tmp/tf-pipe-secret")
+        self.assertIn("umask 077", cmd)
+        self.assertIn('rm -f -- "$1"', cmd)
+        self.assertIn("set -C", cmd)
+        self.assertIn('cat > "$1"', cmd)
+        with tempfile.TemporaryDirectory() as d:
+            r = self.runner(out=d, loopback=False, peer_ssh="peer.example")
+            seen = {}
+
+            def fake_run(argv, stdin=None, capture_output=False):
+                seen["argv"] = argv
+                seen["stdin"] = stdin.read()
+                return types.SimpleNamespace(returncode=0, stderr=b"")
+
+            with patch.object(pr.subprocess, "run", side_effect=fake_run):
+                r.share_secret()
+            self.assertEqual(cmd, seen["argv"][-1])
+            self.assertEqual(r.secret.read_bytes(), seen["stdin"])
+            self.assertNotIn(seen["stdin"].decode(), " ".join(seen["argv"]))
 
 
 if __name__ == "__main__":

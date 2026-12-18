@@ -30,7 +30,7 @@ export default function SettingsScreen({ machine, engine, settings, saveSettings
   if (!settings || !machine) return <section><div className="head"><div><h1>Settings</h1></div></div></section>
   const engineVersion = displayEngineVersion(machine.tensorfold_version, flags?.version)
   const cap = machine.budget.capacity_bytes ?? machine.ram_bytes          // what the engine's backend can draw on
-  const memoryName = machine.backend === 'cuda' && !machine.unified_memory ? "the card's memory" : machine.unified_memory ? 'unified memory' : 'RAM'
+  const memoryName = (machine.backend === 'cuda' || machine.backend === 'hip') && !machine.unified_memory ? "the card's memory" : machine.unified_memory ? 'unified memory' : 'RAM'
   const limitVar = machine.backend === 'cuda' ? 'TENSORFOLD_CUDA_MEMORY_LIMIT_GB' : 'TENSORFOLD_MEMORY_LIMIT_GB'
   const fraction = settings.budget_fraction ?? machine.budget.default_fraction
   // Offer a budget slider only when the backend admits an adjustable range.
@@ -106,6 +106,8 @@ export default function SettingsScreen({ machine, engine, settings, saveSettings
         <div className="section" hidden={page !== 'engine'}>
           <h2>Engine</h2>
           <div className="srow"><div className="l"><b>TensorFold {engineVersion}</b><span>{machine.tensorfold_version ? (machine.tensorfold_version.includes('Python') ? `Frozen Python engine · ${machine.backend_note}` : `Native engine · ${machine.backend_note}`) : <>Install it with <code>{INSTALL}</code> (Apple Silicon Mac or NVIDIA Linux), or connect a remote engine below.</>}</span></div></div>
+          <div className="srow"><div className="l"><b>Release notice</b><span>Show a notice when a newer TensorFold release exists. Asks GitHub every 6 hours, only when TensorFold Web was also started with <code>--release-notice</code>; it never downloads or installs anything.</span></div>
+            <div className="r"><label className="toggle"><input type="checkbox" aria-label="Release notice" checked={!!settings.release_notice} onChange={(e) => save({ release_notice: e.target.checked }, e.target.checked ? 'Release notice on' : 'Release notice off')} /></label></div></div>
           {flags?.flags['--myelin'] && <div className="srow"><div className="l"><b>Myelin kernel search (--myelin)</b><span>Looks for faster Metal kernels while the engine is idle. A kernel is installed only if its output bytes equal the kernel it replaces on the check's test inputs. Installing a kernel from outside (the editor, the synthesizer, the Hive) also needs the engine's API key, and that kernel runs inside the engine's process.</span></div>
             <div className="r"><label className="toggle"><input type="checkbox" aria-label="Myelin kernel search" checked={!!settings.myelin} onChange={(e) => save({ myelin: e.target.checked }, e.target.checked ? 'Myelin on at the next start' : 'Myelin off at the next start')} /></label></div></div>}
           {flags?.flags['--myelin'] && <div className="srow"><div className="l" style={{ flex: 1 }}><b>Myelin Hive</b><span>Shares and pulls signed kernel genomes. Off: no key file and no network. Only genomes signed by the publisher keys listed here are accepted (64 hex digits each, comma-separated).</span>

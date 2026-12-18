@@ -4,6 +4,10 @@
 
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#ifdef SUBGROUP_FOLD
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#endif
 
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 
@@ -82,7 +86,9 @@ vec2 oracle_gate(float a_in, float b_in, float a_log, float dt_in) {
   return vec2(g, beta);
 }
 
+#ifndef SUBGROUP_FOLD
 shared float row_reduce[32];
+#endif
 
 void main() {
   const uint C = params.lhs_size;
@@ -107,6 +113,16 @@ void main() {
   if (isq || isk) {
     float ss = 0.0f;
     for (uint j = 0u; j < 4u; ++j) ss += vals[j] * vals[j];
+#ifdef SUBGROUP_FOLD
+    // The 32-lane workgroup is one subgroup: the xor butterfly pairs the same lanes the
+    // tree's stride levels did, in the same order, so every lane leaves with row_reduce[0].
+    precise float rs = ss;
+    for (uint span = 16u; span > 0u; span >>= 1u) {
+      precise float pair = rs + subgroupShuffleXor(rs, span);
+      rs = pair;
+    }
+    float inv = inversesqrt(rs / 128.0f + (1e-6f / 128.0f));
+#else
     row_reduce[lane] = ss;
     barrier();
     for (uint stride = 16u; stride > 0u; stride >>= 1u) {
@@ -116,6 +132,7 @@ void main() {
       barrier();
     }
     float inv = inversesqrt(row_reduce[0] / 128.0f + (1e-6f / 128.0f));
+#endif
     float scale = SPLIT_RND(isq ? (1.0f / 128.0f) : inversesqrt(128.0f));
     uint dst = section + out_head_row * 128u + lane * 4u;
     for (uint j = 0u; j < 4u; ++j) {

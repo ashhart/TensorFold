@@ -1,21 +1,61 @@
-//! Text to audio on one GPU: frames generated in bursts, each checked burst decoded by the codec while the next runs.
+//! Text to audio on one GPU: binds `../tts.zig` with overlapped burst decode and CUDA stream ownership.
 const std = @import("std");
-const model = @import("../model.zig");
 const cuda = @import("cuda");
 const eng = @import("engine.zig");
 const codec_ = @import("codec.zig");
-const wav = @import("core").wav;
 const cfg = @import("../config.zig");
 const kern = @import("kernels.zig");
 const completion = @import("../completion.zig");
-const common = @import("../common.zig");
+const sched = @import("../tts.zig");
 
-pub const Sink = common.Sink;
-pub const StreamOptions = common.StreamOptions;
-pub const Stats = common.Stats;
-const ms = common.ms;
+pub const Sink = sched.Sink;
+pub const StreamOptions = sched.StreamOptions;
+pub const Stats = sched.Stats;
 
 const W = cfg.frame_width;
+
+const Binding = struct {
+    t: *Tts,
+
+    pub fn encodeResampled(b: Binding, x: []const f32) ![][10]i32 {
+        return b.t.c.encode(b.t.cs, x);
+    }
+
+    pub fn decodeToSink(b: Binding, at: usize, n: usize, sink: Sink) !void {
+        const t = b.t;
+        try t.c.decode(t.cs, t.e.frames_out + at * W * 4, n, t.audio_dev.ptr);
+        const out = t.audio_host[0 .. n * codec_.samples_per_frame];
+        try t.audio_dev.downloadAsync(0, std.mem.sliceAsBytes(out), t.cs.handle);
+        try t.cs.synchronize();
+        try sink.audio(sink.ctx, out);
+    }
+
+    pub fn prepare(b: Binding, rows: []const [W]i32) !void {
+        try b.t.e.prefill(rows, null);
+        try b.t.c.reset(b.t.cs);
+    }
+
+    pub fn frameStep(b: Binding, smp: eng.Sampling) !void {
+        try b.t.e.frameStep(smp, true, null);
+    }
+
+    pub fn downloadFrames(b: Binding, made: usize, dst: [][W]i32) !void {
+        try b.t.e.download(b.t.e.frames_out + made * W * 4, std.mem.sliceAsBytes(dst));
+    }
+
+    pub fn maxFrames(b: Binding) usize {
+        return b.t.e.o.max_frames;
+    }
+    pub fn maxCtx(b: Binding) usize {
+        return b.t.e.o.max_ctx;
+    }
+    pub fn maxChunk(b: Binding) usize {
+        return b.t.max_chunk;
+    }
+    pub fn eosId(b: Binding) i32 {
+        return b.t.e.c.ids.eos;
+    }
+};
 
 pub const Tts = struct {
     gpa: std.mem.Allocator,
@@ -107,17 +147,11 @@ pub const Tts = struct {
 
     /// Codes [frames, 10] of a voice reference: WAV bytes (any rate, resampled as torchaudio does), or samples.
     pub fn encodeWav(t: *Tts, bytes: []const u8) ![][10]i32 {
-        if (bytes.len > 16 << 20) return error.BadReference;
-        const a = try wav.parse(t.gpa, bytes);
-        defer a.deinit(t.gpa);
-        return t.encodeSamples(a.samples, a.rate);
+        return sched.encodeWav(Binding{ .t = t }, t.gpa, bytes);
     }
 
     pub fn encodeSamples(t: *Tts, samples: []const f32, rate: u32) ![][10]i32 {
-        try model.reference(samples, rate);
-        const x = try wav.resample(t.gpa, samples, rate, codec_.sample_rate);
-        defer t.gpa.free(x);
-        return t.c.encode(t.cs, x);
+        return sched.encodeSamples(Binding{ .t = t }, t.gpa, samples, rate);
     }
 
     /// Decode frames [n, 11] (host) to samples [n * 2048] (host), from a fresh codec state.
@@ -138,72 +172,13 @@ pub const Tts = struct {
 
     /// Decode frames_out rows [from, to) of the current request on the codec stream and hand the samples to the sink.
     pub fn flush(t: *Tts, from: usize, to: usize, sink: Sink) !void {
-        var at = from;
-        while (at < to) {
-            const n = @min(t.max_chunk, to - at);
-            try t.c.decode(t.cs, t.e.frames_out + at * W * 4, n, t.audio_dev.ptr);
-            const out = t.audio_host[0 .. n * codec_.samples_per_frame];
-            try t.audio_dev.downloadAsync(0, std.mem.sliceAsBytes(out), t.cs.handle);
-            try t.cs.synchronize();
-            try sink.audio(sink.ctx, out);
-            at += n;
-        }
+        return sched.flush(Binding{ .t = t }, t.max_chunk, from, to, sink);
     }
 
     /// Generate and stream: returns the frames (caller frees) and the stats.
     pub fn speak(t: *Tts, io: std.Io, rows: []const [W]i32, smp: eng.Sampling, max_frames: usize, so: StreamOptions, sink: Sink) !struct { frames: [][W]i32, stats: Stats } {
-        const e = t.e;
-        const t0 = eng.nowNs(io);
-        try e.prefill(rows, null);
-        try t.c.reset(t.cs);
-        const t1 = eng.nowNs(io);
-        const limit = @min(max_frames, e.o.max_frames, e.o.max_ctx - rows.len - 1);
-        const host = try t.gpa.alloc([W]i32, limit);
-        errdefer t.gpa.free(host);
-        var made: usize = 0; // frames generated and checked
-        var decoded: usize = 0; // frames handed to the codec
-        var eos = false;
-        var first_audio: f64 = 0;
-        const chunk = @max(1, @min(so.chunk, t.max_chunk));
-        var next: usize = @max(1, @min(so.first_chunk, chunk));
-        while (made < limit and !eos) {
-            const burst = @min(next, limit - made);
-            next = @min(chunk, next + @max(1, next / 4));
-            for (0..burst) |_| try e.frameStep(smp, true, null);
-            // the frames checked so far decode while this burst generates
-            if (decoded < made) {
-                try t.flush(decoded, made, sink);
-                if (decoded == 0) first_audio = ms(t0, eng.nowNs(io));
-                decoded = made;
-            }
-            try e.download(e.frames_out + made * W * 4, std.mem.sliceAsBytes(host[made .. made + burst]));
-            var good = made + burst;
-            for (host[made .. made + burst], made..) |f, i| if (f[0] == e.c.ids.eos) {
-                eos = true;
-                good = i;
-                break;
-            };
-            made = good;
-            if (decoded == 0 and made > 0) { // the first audio as soon as the first burst is checked
-                try t.flush(0, made, sink);
-                first_audio = ms(t0, eng.nowNs(io));
-                decoded = made;
-            }
-        }
-        if (decoded < made) {
-            try t.flush(decoded, made, sink);
-            if (decoded == 0) first_audio = ms(t0, eng.nowNs(io));
-        }
-        const t2 = eng.nowNs(io);
-        return .{ .frames = try model.finishFrames(t.gpa, host, made), .stats = .{
-            .frames = made,
-            .eos = eos,
-            .prompt_rows = rows.len,
-            .prefill_ms = ms(t0, t1),
-            .first_audio_ms = first_audio,
-            .total_ms = ms(t0, t2),
-            .audio_s = @as(f64, @floatFromInt(made * codec_.samples_per_frame)) / codec_.sample_rate,
-        } };
+        const r = try sched.speak(Binding{ .t = t }, .overlap_next_burst, t.gpa, io, rows, smp, max_frames, so, sink);
+        return .{ .frames = r.frames, .stats = r.stats };
     }
 };
 

@@ -38,8 +38,9 @@ export function modelCapabilityLabel(value: string, text: Text): string {
 export function modelChoiceDetail(value: string, text: Text): string {
   if (currentUiLanguage() === 'en') return value
   for (const prefix of ['On this Mac', 'Planning only']) if (value.startsWith(prefix + ' · ')) return text(prefix) + value.slice(prefix.length)
-  const parts = value.split(' · ')
-  if (parts.length > 0 && parts.every(part => /(?:^(?:mlx|gguf)$| (?:context|memory)$)/i.test(part))) return parts.map(part => part.endsWith(' context') ? text('{value} context', { value: part.slice(0, -8) }) : part.endsWith(' memory') ? text('{value} memory', { value: part.slice(0, -7) }) : part).join(' · ')
+  const parts = value.split(' · '), fact = (part: string) => / (?:context|memory)$/i.test(part)
+  // The engine reports formats such as "6-bit, group 32", so the first part is kept verbatim ahead of the facts.
+  if (parts.some(fact) && parts.every((part, index) => index === 0 || fact(part))) return parts.map(part => part.endsWith(' context') ? text('{value} context', { value: part.slice(0, -8) }) : part.endsWith(' memory') ? text('{value} memory', { value: part.slice(0, -7) }) : part).join(' · ')
   return text(value)
 }
 export function currentAuthoredText(source: string, params?: UiTextParameters): string { return authoredText(currentUiLanguage(), source, params) }

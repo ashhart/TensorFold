@@ -46,8 +46,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return @import("sys").environment.read(bool, "TF_FLASHNEXT_LANE_PRICES", false) catch false;
         }
 
-        /// Model facts; with `priced_on` and valid measured prices they price rounds, else node-chance rule.
+        /// The loader's facts: the base facts, with the untimed MTP profile when the sweep was off (sharedMtp).
         pub fn facts(drafting: bool, priced_on: bool, measured: ?*const Costs, depth: usize, greedy: usize, batched: bool) lanes.Model {
+            var m = baseFacts(drafting, priced_on, measured, depth, greedy, batched);
+            sharedMtp(&m, priced_on, 1); // native host keeps it for one rank and >1 streams (Model.servedBy)
+            return m;
+        }
+
+        /// Model facts; with `priced_on` and valid measured prices they price rounds, else node-chance rule.
+        pub fn baseFacts(drafting: bool, priced_on: bool, measured: ?*const Costs, depth: usize, greedy: usize, batched: bool) lanes.Model {
             const priced: ?*const Costs = if (drafting and priced_on) (if (measured) |m| (if (valid(m)) m else null) else null) else null;
             return .{
                 .exact_width = if (drafting) @intCast(mtp.window()) else 2,
@@ -68,11 +75,19 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .window_costs = if (priced) |m| m.window[0..m.windows] else &.{},
                 .window_costs_lone = priced != null,
                 .shared_costs = if (priced) |m| m.shared[0..m.shareds] else &.{},
-                .shared_heads = priced != null, // no shared table: lone rounds alone draft
+                .shared_heads = priced != null, // facts() may opt in to untimed MTP below
                 .mtp_step_ms = if (priced) |m| m.step_ms else 0,
                 // one batched head pass drafts every stream's chain: a later draft costs one more row's step
                 .draft_step_ms = if (priced != null and batched) priced.?.step_ms else 0,
             };
+        }
+
+        /// Keep Flash Next's served node-chance policy only when the single-rank MTP sweep was deliberately off.
+        pub fn sharedMtp(m: *lanes.Model, requested: bool, ranks: usize) void {
+            if (!std.meta.eql(S, flashnext_geom.flashnext) or requested or ranks != 1) return;
+            if (!m.mtp or !m.draft_probabilities or m.shared_costs.len != 0) return;
+            m.shared_heads = true;
+            m.shared_price_policy = .flashnext_cuda_mtp;
         }
 
         /// Whether every used entry was timed: in row order, positive and finite, ascending, step > 0.
@@ -258,6 +273,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return @as(f64, @floatFromInt(@max(0, nowNs(io) - start))) / 1e6;
         }
 
+        /// Drains `stream` (or its context) before clearing graphs; skips clearing when neither completes.
+        pub fn drainGraphs(stream: cuda.Stream, graphs: anytype, gpa: std.mem.Allocator) cuda.keyed_graph.Drain {
+            const d = cuda.keyed_graph.drain(stream);
+            if (d.drained) graphs.clear(gpa);
+            return d;
+        }
+
         /// One scratch stream pair the load times on: a prefix prompt, forward windows, and one chained draft's step.
         pub fn Scratch(comptime Tri: type) type {
             return struct {
@@ -274,6 +296,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 post: usize,
                 rows_cap: usize,
                 chain: mtp.Chain = .{},
+                drained: bool = false,
+                finish_err: ?anyerror = null,
 
                 const Self = @This();
                 /// Rows the scratch holds: the prefix, one window, a chain, and slack for the sweeps' positions.
@@ -290,22 +314,23 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const o: mtp.Ops(Tri) = .{ .e = e, .tri = tri, .h = h };
                     const prefix = scratchPrefix(avail);
                     var first = try e.newSeq(cap_rows);
-                    errdefer first.deinit(gpa);
-                    var d0 = try mtp.Draft.init(gpa, driver, stream.*, cap_rows, h.ids.len, cap_rows, e.heads);
-                    errdefer d0.deinit();
+                    var d0 = mtp.Draft.init(gpa, driver, stream.*, cap_rows, h.ids.len, cap_rows, e.heads) catch |err| {
+                        first.deinit(gpa);
+                        return err;
+                    };
                     // head pending-row log serves rollbacks this scratch never makes; zeroing saves VRAM
                     if (d0.log) |*b| {
                         b.free();
                         d0.log = null;
                     }
                     var second: ?prompt.Seq = null;
-                    errdefer if (second) |*q| q.deinit(gpa);
                     var lane1: ?cuda.DeviceBuffer = null;
-                    errdefer if (lane1) |*b| b.free();
-                    errdefer {
-                        e.stream.synchronize() catch {};
-                        e.graphs.clear(gpa); // before any buffer it named is freed
-                    }
+                    errdefer if (drainGraphs(e.stream.*, &e.graphs, gpa).drained) {
+                        if (lane1) |*b| b.free();
+                        if (second) |*q| q.deinit(gpa);
+                        d0.deinit();
+                        first.deinit(gpa);
+                    };
                     try o.prefill(&first, &d0, ids[0..prefix]);
                     std.debug.assert(d0.len == headAfterPrefill(prefix));
                     if (shared_on) {
@@ -317,6 +342,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
 
                 pub fn deinit(s: *Self, gpa: std.mem.Allocator) void {
+                    if (!s.drained) return;
                     if (s.lane1) |*b| b.free();
                     if (s.second) |*q| q.deinit(gpa);
                     s.d0.deinit();
@@ -375,8 +401,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
                 /// Drains the scratch's work, then drops every graph exec that named its buffers.
                 pub fn finish(s: *Self) void {
-                    s.e.stream.synchronize() catch {};
-                    s.e.graphs.clear(s.gpa);
+                    const d = drainGraphs(s.e.stream.*, &s.e.graphs, s.gpa);
+                    s.drained = d.drained;
+                    s.finish_err = d.err;
                 }
             };
         }
@@ -439,6 +466,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             defer s.deinit(gpa);
             var out: Costs = .{};
             try measure(&s, &out);
+            if (s.finish_err) |err| return err;
             if (key) |k| cache.saveAt(Record, gpa, io, k, record(&out), null);
             return out;
         }

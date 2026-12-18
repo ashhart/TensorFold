@@ -1,7 +1,7 @@
 //! widths.zig for CUDA builds, line for line: MLX affine widths per module (core.quant.mlx imported by name).
 const std = @import("std");
 const mlx = @import("core").quant.mlx;
-const cfg = @import("cuda_config.zig");
+const cfg = @import("config_base.zig");
 
 pub const Width = mlx.Width;
 

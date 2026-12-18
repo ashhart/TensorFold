@@ -7,7 +7,7 @@
 #define TF_TOPK512_K 512u
 #define TF_TOPK512_BINS 2048u
 
-static_assert(TF_WAVE == 32, "the scans below are wave32's");
+static_assert(TF_WAVE == 32 || TF_WAVE == 64, "the scans below are wave32's");
 
 // An fp32's bits as a key that sorts like the number, NaN as -inf (a control: as +inf) and -0 as +0.
 __device__ __forceinline__ uint32_t tf_topk512_key(uint32_t u, int fault) {

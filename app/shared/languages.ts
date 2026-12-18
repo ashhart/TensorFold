@@ -25,8 +25,13 @@ export function normalizeLanguage(value: unknown): LanguageId {
   if (exact) return exact
   if (/^zh-(?:hant|tw|hk|mo)(?:-|$)/.test(tag)) return 'zh-Hant'
   if (tag === 'zh' || /^zh-(?:hans|cn|sg)(?:-|$)/.test(tag)) return 'zh-Hans'
-  if (/^es-(?:mx|ar|bo|cl|co|cr|cu|do|ec|gt|hn|ni|pa|pe|pr|py|sv|uy|ve)(?:-|$)/.test(tag)) return 'es-419'
+  if (/^es-(?:latn-)?(?:419|mx|ar|bo|br|bz|cl|co|cr|cu|do|ec|gt|hn|ni|pa|pe|pr|py|sv|us|uy|ve)(?:-|$)/.test(tag)) return 'es-419'
+  if (/^zh(?:-[a-z0-9]{1,8})+$/.test(tag)) return chineseScript(tag)
   return identifiers.get(tag.split('-')[0]) ?? 'en'
+}
+// Other Chinese regions stay Chinese, in the script CLDR expects there: zh-MY is Simplified and zh-US Traditional.
+function chineseScript(tag: string): LanguageId {
+  try { return new Intl.Locale(tag).maximize().script === 'Hant' ? 'zh-Hant' : 'zh-Hans' } catch { return 'zh-Hans' }
 }
 export function languageDirection(locale: unknown): 'ltr' | 'rtl' {
   return LANGUAGES.find(language => language.id === normalizeLanguage(locale))?.direction ?? 'ltr'

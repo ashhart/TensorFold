@@ -4,6 +4,3419 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41(metal): prune top-512 decode index keys past 16,384 via exact chunk bounds (#5110, thanks @BlivionIaG)
+
+- server(router): enforce witnessDenial for scoped keys on completions routes (#10221, thanks @Coinupbtc)
+
+- metal(nemotron): merge expert_up and expert_down into shared template and rowdot header (#9926, thanks @lxman)
+
+- dsv41(metal): overlap independent prompt attention and MoE waves on concurrent encoder (#3670, thanks @gilby)
+
+- qwen4(metal): add opt-in zero-sync MTP chain and adaptive QSA split-K (#10062)
+
+- qwen4(cuda): fuse hyper-connection projections across decode and verify rows (#7816, thanks @aakaash9)
+
+
+
+- qwen,cuda: wire Jacobian lens recording with safe ring and media ownership (#10098, refs #3788)
+
+- CUDA: support row-major BF16 lexical weights in the joint schema head via versioned `tf_js_lex_sums_v2` ABI. Thanks @aakaash9!
+
+- Core: add deterministic exact sliding-window and sink-token KV ring manager.
+
+- Core: add 100% bit-exact lossless BF16/FP16 KV page compression codec.
+
+- Core: add deterministic MoE expert hot-set prefetch and residency planner.
+
+- Core: add deterministic 3-state multi-model warm pool and sleep/wake VRAM residency planner.
+
+- Core: add deterministic 2Q/TinyLFU prefix-cache hot-tier pinning and exactness-sealed session affinity routing.
+
+- Core: add zero-overhead opt-in read-only weight-space readout probe interface and SHA-256 telemetry digest (Refs #7698).
+
+- Core: add silicon-ceiling roofline calculator, multi-GPU aggregate bandwidth model, cold-start storage warnings, and exactness-sealed HUD banner.
+
+- Added an opt-in cross-backend auto reasoning budget controller and two-stage soft thinking landing contract under core/adaptive_effort (Refs #7696).
+
+- Added a cross-restart content-addressed NVMe KV block store with crash-safe accounting and exact prefix preservation.
+
+- core: add hybrid CPU/GPU MoE cold-expert planner and exact-order FP32 merge (#10106)
+
+- core: add SPF prefill scheduler, runtime concurrency cap, and committed-work preemption (#10097)
+
+- core: add concurrency-aware adaptive spec horizon controller and prefix checkpoint planner (#10096)
+
+- core: add slow-disk diagnostic and revision-verified warm weight pool contract (#10079)
+
+
+
+
+
+
+
+- server(router): enforce strict HTTP/1.1 response and chunked framing in relay (carry #10216) (#10300).
+
+build(release): validate ELF section layouts and contain release-paths heuristic exemptions to validated executable/signature spans
+
+- ernie5_5: split two-rank DSpark head and Markov picks across vocabulary halves (#8618, thanks @Bizuayeu)
+
+build(release): validate ELF section layouts and contain release-paths heuristic exemptions to validated executable/signature spans
+
+- ernie5_5: split two-rank DSpark head and Markov picks across vocabulary halves (#8618, thanks @Bizuayeu)
+
+
+
+metal(fitq): add native Metal 3.2 FITQ 1.0 dequant/Hadamard GEMV kernels, host oracle, and checked contracts
+
+- Core: add bounded-memory 512K-context SHA-256 exact prefix-block radix index with collision-proof verification.
+
+- Core: add deterministic speculative draft-tree topology pruner, ancestor masks, and concurrency-aware budget allocator.
+
+- Added a deterministic cross-vendor swarm router with exactness-seal pinning, safe lease cleanup, and strict cache-bypass audit header parsing.
+
+
+
+- core: add tool-call boilerplate prewarm planner and bounded loop guard (#10056)
+
+- core(graph_tp): add CUDA-graph-safe fixed-order TP AllReduce protocol and C1 pipeline planner (#10001)
+
+
+
+core(verify): add 262K-1M full-window exactness qualification matrix and canonical receipt contract
+
+tools(release): add Hugging Face pack-pin integrity and release provenance metadata verifier
+
+- qwen4(cuda): add opt-in tiled prefill projections with bounded buffer reuse (#7612, thanks @aakaash9)
+
+- Inkling 2 Mini XPU: add exact glue kernels (embed, mix, conv), launch plan, and kernel-contract coverage (X2). Thanks @Mirrdhyn!
+
+- Core: add deterministic heterogeneous multi-GPU and mixed-fabric TP/PP split planner with exactness-seal gating.
+
+- Core: add zero-loss deterministic KV-pool physical page compactor and defragmenter with active-lease safety.
+
+
+
+tools: validate draft and acceptance counts per reply in conformance checks
+
+- lanes: respect shared_heads before shared draft budgets and add Flash Next CUDA untimed MTP policy (#8072, thanks @jschmied)
+
+- qwen3.5(metal): publish pass delta states on GPU with stage-accurate Metal 4 blit fence (#6327, thanks @karthikodes)
+
+- server,core: support selective single-prefix prompt cache forget (#10095, fixes #3197)
+
+- core(solospec): add opt-in SoloSpec adapter loader and LiteTree verification contract (Slice 01) (#10029)
+
+- nanbeige43(cuda): add DFlash2 speculative drafter with exact target verification (#7673, thanks @jschmied)
+
+- perf(hip): tile exact Flash Next scores and stripe selection on gfx1151 (#8057, thanks @AbrahamCete)
+
+- GLM CUDA: price sampled MTP prefixes by observed agreement at each depth without extra copies. Thanks @Bizuayeu!
+
+- GLM CUDA: gate q4 cluster split-K on `sm_90+` GPUs so Ampere (`sm_80`) paths do not dispatch unsupported cluster kernels. Thanks @Analyst4m456!
+
+- Server: harden suffix-gate lead release with idempotent leases and pace prompt-only wait cancellation retries.
+
+- Qwen4 CUDA: bound native prefill admission logit VRAM reservation to verified rows instead of all prefill rows (Refs #8040).
+
+- qwen4(cuda): rank all 256 expert logits in parallel before ordered softmax (#7814, thanks @aakaash9)
+
+
+
+- Flash Next CUDA: add opt-in certified-lossless 4-bit shadow LM-head screening for batched greedy decoding (`>=17` rows) with exact BF16 rescore. Thanks @jayleaton!
+
+- Added a byte-split-invariant streamed tool-call parser and bounded JSON-Schema argument guard.
+
+- ernie5_5(cuda): skip zero-fill of unowned rank slots in MoE combine while preserving exact FMA order (#7860, thanks @Bizuayeu)
+
+- Added a deterministic SoloSpec forge planner and strict fail-closed bit-exact logit/token receipt verifier under core/solospec_forge.
+
+- ernie5_5(cuda): skip zero-fill of unowned rank slots in MoE combine while preserving exact FMA order (#7860, thanks @Bizuayeu)
+
+
+
+app(settings): add opt-in Day-0 Hugging Face Transformers fallback toggle under Advanced Engine Settings
+
+- core(metal_vm): add macOS NSProcessInfo latency-critical guard and page-aligned tail VM eviction (#10011)
+
+- Added exactness-sealed autotune knob dispatch with canonical blacklist identity and per-bucket idle scheduler winner tracking.
+
+- core: add split TTFT telemetry and 3-tier residency HUD formatter (#10107)
+
+
+
+- core: add canonical stored-form KV and sparse-indexer read invariant (#10061)
+
+
+
+- Prompt cache: retain and reuse an earlier affordable message-start state when recent candidates exceed budget. Thanks @Haki0x!
+
+- core: add SiOQ v0.9 indexed L0 container reader (#8404). Thanks to @Haki0x.
+
+- core(csa2_prune): add Higham-certified 0-ULP sub-page pruning core for long-context sparse indexing (#9993)
+
+- Lanes: strip consecutive tool line-number prefixes in the lazy JSON copy shadow index while keeping full target verification. Thanks @npushkarev!
+
+- **JSON shadow copy-drafter numbered-line stripping:** Strips consecutive tool line-number prefixes (`\t`, `→`, `: `, `|`) inside lazy `JsonCopy` shadow indexing so multi-line JSON file edits copy across line boundaries.
+- core(inflight_prefix): add non-identical in-flight prefix prefill coalescing and audit bypass (#10093)
+
+- core(bos_sink_guard): add opt-in digest-keyed BOS-sink MoE router guard (#10092)
+
+
+
+- qwen4(metal): add Metal 4 NAX uint8 dense, SwiGLU, HC up-mix, and TFQ MoE shaders and contracts (#9947)
+
+- qwen4(cuda): save GDN convolution frames in one launch per layer (#7818, thanks @aakaash9)
+
+- dsv41(metal): enable native DSpark speculative decode on EXL3 packs (#10081, thanks @EugeneClaw)
+
+- ernie5_5(cuda): allocate rank-local attention and dense scratch for split half-weight runs (#7967, thanks @Bizuayeu)
+
+
+
+- contract: skip host sum of sparse pool blocks with no active rows (#8988, thanks @ajensenwaud)
+
+- TP (RoCE): support `TF_TP_ROCE_CPU=auto` for hybrid P-core proxy CPU selection without colliding with PlanLink. Thanks @npushkarev!
+
+- cuda: admit switchless ring of one-GPU nodes via TF_CUDA_PEER_RING (#9775, thanks @cswenor)
+
+- server: add byte-split-proof incremental streaming tool-call and thinking parser (#10068)
+
+- Metal: share residency inventory helper across Flint, Llama, Step5, and MiniMax-M3 adapters. Thanks @Haki0x!
+
+- DeepSeek-V4.1 TP (RoCE): synchronize ranks before boot collectives and propagate sticky RoCE transport failures. Thanks @npushkarev!
+
+- HIP (gfx1151): reuse TFQ6 WMMA weights across prompt panels without altering arithmetic order. Thanks @AbrahamCete!
+
+- HIP (Flash Next): match serial reciprocal-first GDN rounding across split-ring, fused anchor, and one-row paths. Thanks @AbrahamCete!
+
+- cli(info): update 16 GiB Metal working-set test for scaled 2.0 GiB margin (#8026, thanks @karthikodes)
+
+- **Host CI build list fix:** drop three undeclared step names from `zig/build/host_ci.zig` so `zig build test-host` passes cleanly on `main`.
+
+- Web UI: require owner access atomically under lock for API-key rotation and share-key minting while Myelin Hive is enabled (carries #10117). Thanks @Coinupbtc!
+
+- **Standalone engine hardening:** `mlx_tf`: use checked overflow-safe byte-length and alignment arithmetic in Ergo weight loading.
+
+- Web UI: validate `get_weather` tool arguments (`city` string) in OpenAI and Anthropic Connect checks. Thanks @garvrao80!
+
+- Bench: require observed warm-turn readiness before qualifying `--phase ready` runs. Thanks @garvrao80!
+
+- Web UI: treat `--myelin-*` serve flags as managed in `extra_args` validation and launch sanitization. Thanks @Coinupbtc!
+
+- Bench: retain observed prompt/cached token counts and cache states across solo and concurrent comparison summaries. Thanks @garvrao80!
+
+- Qwen4 Metal: add exact safetensors routed-MoE dispatch tile planner and FP64 verification oracle (Refs #7695).
+
+- Fixed Qwen4 sampled DFlash2 chain selector Gumbel noise_weight (0.7 -> 1.0) to match target unit keyed Gumbel noise (Refs #7472).
+
+## 1.4.5
+
+- core: add 0-ULP certified proxy lm_head screener with outward-rounded Cauchy-Schwarz bounds (#10102)
+
+- core: add PCIe TP preflight doctor, occupied VRAM cap planner, and bounded autotune scratch arena (#10101)
+
+- core(cow_prefix): add zero-copy CoW agent prefix KV tree and pin-safe page pool (#10089)
+
+- metal: add FP32-metadata GGUF row projection for group sizes 16 and 32 (#9950). Thanks to @Haki0x.
+
+- dsv41/metal: add direct safetensors Engram fallback when engram-manifest.json is absent (#10091)
+
+- core(kv_brain): add cross-restart content-addressed NVMe KV brain with exact edit-prefix preservation (#9996)
+
+- core: add SHA-256 cross-backend exactness seal and live speed HUD contract (#10078)
+
+- Added an opt-in DeepSeek-V4.1 batch-invariance policy and per-stream solo-versus-cohort invariance runner (Refs #8506).
+
+- Fixed wall-clock preemption test flakes in autotune host tests by asserting deterministic post-arrival yield bounds.
+
+- deepseek_v41: add opt-in prepared-only serving without raw checkpoint directory (#9925; closes #8510)
+
+- core: add epoch-stamped workspace suffix drafter cache and verify-outcome backoff (#10077)
+
+- dsv41/metal: support TFQ A8 Hadamard activations and 0.5/1.0 bpw low rates (#10080)
+
+- cli: wire run, setup, doctor, estimate, and cluster join wizard into live subcommand dispatch (#9935)
+
+- MLX engine: validate speculative verification-tree node bounds, root invariants, and acyclicity before staging tree steps.
+
+- Hardened mlx_tf drafter context, backlog, and proposal bounds checks against underflow and narrowing overflow.
+
+- web: add live 3-tier residency HUD, plain-English fit cards, and heterogeneous multi-GPU monitor (#9992)
+
+- app: add sandboxed live HTML/Canvas/SVG artifact preview and live tok/s pill (#10108)
+
+- core: wire in-flight prefix sharing, edited-prompt partial resume, adaptive draft cuts, and SPF admission (#9991)
+
+- core(autotune): add idle-only micro-bench governor and tune plan contract (#10075)
+
+- core: add full-step compiled decode graph replay contract (#10063)
+
+- test(server,metal): add regression tests for HTTP spill framing and Metal safety guards (#10052)
+
+- core: add checksummed KV transfer lease and epoch-fenced mesh contract (#10073)
+
+- core: add exact multi-stream speculative decoding roofline and batch-verify contract (#10071)
+
+- cli(pull): harden APFS case-folding snapshot paths and EXLR8 unit run bounds (#10046)
+
+- server: add bit-exact tree and ranked speculative grammar verification (#10045)
+
+- tools,ci: verify perf receipts from trusted git objects and bind docs example to loopback (#10032)
+
+- web,hive: enforce owner auth on settings changes and harden worker signing objects (#10040)
+
+- families: enforce strict JSON types and integer bounds in model config loaders (#10049)
+
+- server: enforce Cortheon tool-URL allowlist and shared shard-index hardening (#10035)
+
+- qwen4(cuda): fuse wide-prefill PLE history and preserve PLE on fused greedy forwards (Refs #6558, #8040) (#9979)
+
+- core(ue8m0_codec): add lossless hybrid 1-bit/2-bit UE8M0 expert scale packing codec (#9995)
+
+- core(lanes): add exact drafter shortlist selection and target-row rescoring contract (Refs #3627) (#9980)
+
+- core(autotune): add SHA-256 exactness-sealed self-tuning kernel engine core and idle governor (#10000)
+
+- qwen4(cuda): partition wide-prefill scratch by phase lifetime unlocking 2x wider prompt chunks (Refs #6568, #8040) (#9981)
+
+- web: sync desktop theme receipt, satisfy ruff TRY004, and restore web pytest CI (#10047)
+
+- fabric: enforce rank peer account proof and stage-ring connector authentication (#10043)
+
+- draft(deepseek_v41): add opt-in adaptive speculative draft autoskip controller (#10041)
+
+- flashnext(cuda): harden long-context multi-stream draft bounds and graph upload ownership (#9924; refs #8067)
+
+- cli,server,docs: transparently hand off deepseek_v41 serve to tensorfold-dsv41 and document 96 GB Metal recipe (#10015)
+
+- dist: bundle tensorfold-dsv41 in macOS arm64 release archives (#10027)
+
+- engines(tests): give mlx and vulkan sdk lookup pytest modules unique basenames (#10038)
+
+- server,cli: wire multi-model auto-router, GPU sleep/wake LRU eviction, and cluster link recovery (#10013)
+
+- metal(glm): share GLM vision attention head packing (carries #9627) (#9962). Thanks to @Haki0x.
+
+- exl3(metal): stage3a v2 TensorOps prefill tiling and h5 2.5 bpw MoE support (#9933; carries #9920). Thanks to @EugeneClaw.
+
+- app: neutralize terminal OSC links and restrict remote workspace actions (#10025)
+
+- app: tighten agent sandbox network isolation and credential-read approval gates (#10024)
+
+- app: scope computer-use actions to per-app user grants (#10023)
+
+- engines: enforce cross-origin Host/CORS refusal, socket timeouts, and parser bounds (#10022)
+
+- deepseek_v41(cuda): add opt-in TFQ MoE cp.async, down_a8_64, and expert top-p dispatch (#10004)
+
+- metal(core): add WSP readout shader, source-registry wiring, and host contract (Refs #7698) (#9982)
+
+- metal(tfq): share common decoders and prefill tile helpers between GLM and FlashNext (#9930). Thanks to @lxman.
+
+- deepseek_v41(cuda): add opt-in MXFP4 dense/grouped and lm_head kernels (#9985)
+
+- deepseek_v41(cuda): add world=1 zero-copy wo_b/MoE, ATTN_SPLIT=4 ticket sizing, and 3840-row replay prefill (#9984)
+
+- qwen4(cuda): fix FP8 MTP/DFlash2 acceptance and preserve NVFP4 batch arithmetic (Refs #7472) (#9948)
+
+- deepseek_v41(metal): add opt-in Metal 4 NAX TFQ MoE kernel library and dispatch (#9940)
+
+- fix(tools): harden replay_request journal skipping, output parsing, and origin validation (#9641).
+
+- deepseek_v41: wait for warm pass dequeue before foreground submit in warm_turns_test (#9964)
+
+- fix(tools): harden startup_receipt checkpoint, timeout, stream drain, and HTTP checks (#9642).
+
+- fix(tools): guard ek_cells request validation, barrier aborts, timings, and failed resumes (#9639).
+
+- fix(tools): guard bulk_store bounds, append validation, and resume integrity (#9638).
+
+- subagents: keep mailbox text and summaries off a surrogate pair (#9693).
+
+- loop: keep verification tails off a surrogate pair (#9691).
+
+- loop: keep phase summaries off a surrogate pair (#9690).
+
+- deepseek_v41(metal): load 1214 EXL3 dense f16/bf16 siblings, markov aliases, and ENGRAM_DIR token map (#9932; carries #9911). Thanks to @EugeneClaw.
+
+- helper: keep search passages off a surrogate pair (#9689).
+
+- clusters: report a Linux discovery that could not browse (#9654).
+
+- audit: write the next record on its own line after a torn tail (#9653).
+
+- flashnext(cuda): batch TP=2 MTP rollbacks and coalesce multi-row sharded lm_head gather (Refs #7090) (#9941)
+
+- handoff: keep run-plan prompts off a surrogate pair (#9692).
+
+- imessage: report a failed sync instead of resolving it (#9655).
+
+- tools/shared_prefix_load: refuse --concurrency below 1 and negative --first (#9623).
+
+- tools/leaderboard_verify: list each signed receipt once (#9622).
+
+- tools/exl3_quant: refuse half-bit widths for the mcg codebook in convert_qwen35_27b (#9621).
+
+- tools/ernie5_5: report --layers 0 as zero layers (#9620).
+
+- tools: harden fp64 reference oracle verification and bounds (Refs #6905) (#9966)
+
+- glm_dsa,cli: refuse split TFQ checkpoints on Metal and report TFQ in info (Refs #5795) (#9954)
+
+- deepseek_v41: add GPU split Gumbel-Max proposal path with host-authoritative exact sampling (#9937; carries #9805). Thanks to @micachi.
+
+- tools(perf_receipt): redirect child server output to temp log with bounded tail and startup cleanup to prevent pipe deadlocks (Refs #7489) (#9956)
+
+- deepseek_v41(cuda): add lossless TFQ MoE SMEM/dedup 4-CTA/SM and prefill A8 MMA kernels (#9942)
+
+- tools: add standalone readout for Jacobian-lens recorded taps with <=128 JSON nesting depth guard (carries #9727) (#9951). Thanks to @Haki0x.
+
+- server,core,qwen3_5: barrier-verified EOS warm prefix reuse and cold-cut-safe warm tuning (#9921)
+
+- deepseek_v41: enable zero-contention idle warm_turns with O(1) deferred yield unwind (#9919)
+
+- hip: probe mapped host memory visibility before admitting kv=host (#9918; refs #7974)
+
+- dsv41(metal): add opt-in Metal 4 NAX CSA2 prompt attention kernel (#9902)
+
+- qwen4(cuda): unlock wide prefill window ladder for ModelOpt NVFP4 MoE (#9916; refs #8040)
+
+- deepseek_v41: agree on rank 0 packed split-KV selection and unwind init scratch (#9914; carries #9434, refs #8506). Thanks to @abliter8-ai.
+
+- core,qwen4: enforce idle-only warm admission and yield before acquire (#9912)
+
+- **Opt-in Vulkan fast-norm subgroup reduction (`TF_VULKAN_NORM_SUBGROUP`, Fixes #7305, carries #7307):** Adds default-off explicit subgroup-coordinate norm reduction while keeping default shaders byte-identical. Thanks to `@joshuaswarren`.
+
+- Added opt-in Qwen4 CUDA PLE host residency bound with safe load rollback (Refs #6570).
+
+- Add opt-in strict draft-vs-target metadata validation at load time (`TF_STRICT_DRAFTER_METADATA_CHECK`).
+
+- server: enforce loopback-vs-network startup auth policy and --require-api-key
+
+- dsv41(metal): parallelize long-context topk512 and indexer decode (#9905; carries #8402). Thanks to @EugeneClaw.
+
+- metal4: add opt-in bounded event spin-wait (TF_METAL4_SPIN_US) (#9897)
+
+- sessions: keep failed-restore cleanup by logical identity and rollback/protect slot pool growth reservations (#9830, fixes #9826). Thanks to @Agent-Mirak.
+
+- **Unbounded core stream concurrency (`--parallel 0|auto|unlimited`):** Replaces hardcoded small-stream ceilings in core CLI, auto-fit, KV pool ownership, and lane admission with dynamic memory-bounded stream scaling.
+
+- **Qwen4 Metal4 exact kernel selection & cumulative MTP budget accounting:** Keeps `TF_METAL4=1` on exact Metal 3 Qwen4 kernels by default (fixing greedy `token_sha` drift) and accounts for cumulative per-lane MTP state budgets during memory admission.
+
+- app: wire AgentConnectCard live into Models API panel and first-run onboarding (#9900)
+
+- web: wire live /api/hardware/estimator routes and presets (#9899)
+
+- tools: enforce guarded SSE JSON depth and input bounds in bench_prompt16_smallm_tokens (#9892)
+
+- tools: enforce atomic exclusive output and JSON depth guards in bench_trace_compare (#9890)
+
+- docs: put V=1.4.4 on its own line in README install snippet for release_version_test (#9889)
+
+- web: harden storage metadata JSON depth and size guards (#9887)
+
+- web: harden history store JSON depth and corrupt-file recovery (#9886)
+
+- web: harden benchmark store startup and legacy recovery (#9885)
+
+- web: harden access code and token input validation (#9883)
+
+- cli: add leaf live telemetry HUD module for tensorfold top
+
+- web: validate engine identification inputs (#9880)
+
+- docs: enforce serve flag arity and chat mode exclusions in quickstart doc validator
+
+- web,app: add hardware capacity estimator and Desktop agent connect card
+
+- tools: add cross-backend exactness release receipt generator and verifier (#9875)
+
+- Added opt-in compensated-TwoSum fast decode for 1-8 row EXL3 on DeepSeek-V4.1 Metal (carries #7958). Thanks to @EugeneClaw.
+
+- tools: harden bench_trace_run SSE and HTTP error JSON depth, timing jitter, and offset guards
+
+- app: use example.com placeholder domains in agent unit tests
+
+- cli: reject invalid ports and unreadable token text before startup
+
+- bench: validate tokenization metadata before building prompts
+
+- bench: validate run options and bound suite JSON nesting
+
+- bench: validate memory readings and bound telemetry JSON
+
+- tools/bench_burst_client: guard SSE/HTTP JSON depth, endpoints, uint32 tokens, and usage types
+
+- tools/bench_burst_test: guard SSE frame JSON depth, finite numbers, and fixture bounds
+
+- tools/bench_agent_trace: guard JSON depth, URL/path inputs, bounds, and fixture shapes
+
+- tools/bench_prose_loss: guard JSON depth, uint32 token IDs, exact finite summaries, and atomic writes
+
+- tools: harden bench_trace_slo limits, identity, token overflow, and workload key guards
+
+- tools: harden bench_timing error, token overflow, and piece payload guards
+
+- packaging: isolate KFD device probe in installer tests and honor --backend cuda on ROCm hosts
+
+- cli: add two-command cluster join wizard and mutual handshake protocol
+
+- core(agent_loop): add adaptive draft controller and fair SPF scheduler
+
+- web: bound benchmark stream and error JSON nesting
+
+- web: bound AMD telemetry JSON before searching sensors
+
+- web: bound tool evaluation progress and result JSON nesting
+
+- web: bound lesson event nesting before JSON decoding
+
+- cli: add hardware-aware bit-exact model fit recommender
+
+- cli(setup): polish coding-agent setup recovery, backup rollback, and durable state sync
+
+- cli: add USB4/Thunderbolt/RDMA cluster link recovery planner
+
+- server: add GPU sleep/wake lifecycle state machine and NVMe spill guard
+
+- server: add zero-config multi-model auto-router and LRU eviction policy
+
+- Exclude unusable replay rates from speed comparisons
+
+- Reject invalid engine log probabilities
+
+- Keep corrupt comparison metadata from blocking cleanup
+
+- Validate cached copy file hashes before reuse
+
+- Recover malformed saved check sets
+
+- Recover unreadable saved comparisons
+
+- web: keep invalid numeric readings out of monitor history
+
+- web: bound saved usage state before decoding
+
+- web: recover bounded catalog size cache before decoding
+
+- web: recover bounded brand state before decoding
+
+- web: contain invalid hostname encoding in diagnostics
+
+- web: bound registry JSON depth before decoding
+
+DeepSeek-V4.1: await deferred mHC coefficients before ced_stash in encoderEnd (fixes #9459). Thanks to @wojo.
+
+- packaging: add release manifest renderer and verified CUDA container
+
+- core(agent_loop): add in-flight prefix sharing and partial-resume planner
+
+- packaging: add cross-OS one-line installers and local-only verification suite
+
+FSR now keeps more concurrent Darwin reads in flight via io_macos.readManyWide. Thanks to @ThinkOffApp.
+
+- native: add hardware-first bit-exact auto-serve defaults planner
+
+- tools/bench_prose: guard HTTP/SSE JSON depth, URLs, response shapes, and atomic output writes
+
+- web: bound JSON depth in engine discovery responses
+
+- web: ignore invalid discrete GPU memory telemetry
+
+- web: reject invalid empty preset field types
+
+- web: bound saved refusal JSON depth before schema recovery
+
+- cli: add tensorfold doctor diagnostic engine
+
+- cli: add model reference resolver and high-level tensorfold run command
+
+- cli: add actionable smart refusal hints
+
+- web: bound saved fleet JSON depth before schema recovery
+
+- tools/bench_thinking: guard discovery/comparison JSON depth, URLs, non-finite keys, and input types
+
+- tools/bench_tail_turns: guard comparison JSON depth, int/median overflow, cycles, URLs, and atomic writes
+
+- tools/bench_long_decode: guard comparison JSON depth, median overflow, URLs, and atomic writes
+
+- tools/bench_cache_contention: guard all SSE data payloads, token types, timings, and CLI inputs
+
+- tools: add byte-by-byte streamed tool-call and parallel call-ID conformance harness
+
+CLI adds a pure-Zig self-update planner with SemVer comparison, install-method detection, and strict HTTPS/SHA-256 verification.
+
+- tools/bench: harden qwen_bytehinge fixture depth, SSE decoder, timing, and token-ID guards
+
+- tools: harden exact_restarts JSON depth, URL, token-ID, and atomic write guards
+
+- tools: harden bench_profile_qualify JSON depth, URL, snapshot, and file guards
+
+- tools: harden bench_fill JSON depth, overflow, URL, and atomic write guards
+
+- tools: harden bench_agent_compare JSON depth, tree validation, and CLI guards
+
+Lanes preemption now guards against all-paused full-pool livelocks and counts only committed work as progress.
+
+- web: refuse symlinked instance lock files
+
+- tools/bench_concurrent: guard prompt JSON depth, numeric spans, URLs, and atomic writes
+
+- web: skip release versions with oversized numeric components
+
+- web: tolerate unusable health numbers
+
+- tools/lfm3/synthetic_image: guard JSON depth, uint32 encoding, pin validation, and atomic writes
+
+- tools/bench_cache_fanout: guard reply shapes, overflow-safe medians, token counts, and CLI inputs
+
+- tools/bench/mtp2485/bench_openai_ordered: guard JSON depth, numeric types, URLs, and atomic writes
+
+- tools/boxq/ek_run: guard preflight CLI inputs, dflash2 drafter, health probe, and campaign saves
+
+- web: bound request JSON nesting before framework decoding
+
+- web: treat malformed bracketed HTTP authorities as absent
+
+- web: omit oversized integer rates from benchmark summaries
+
+- tools/release: harden standalone archive budgets, symlinks, and header guards
+
+- tools/living_weights_v2: harden ledger JSON depth, input types, and query filtering
+
+- tools: harden cuda_round_device JSON depth, trace, overflow, and CLI guards
+
+DeepSeek-V4.1 Metal SSD macro plans now enforce ceiling_bytes on every enabled plan.
+
+Server prompt checkpoint boundaries now avoid splitting multi-byte UTF-8 sequences across token boundaries.
+
+DeepSeek-V4.1: add opt-in 2-bit latent KV cache quantization (default off).
+
+Qwen4 Metal: allow 256-row opt-in TFQ prefill via TF_QWEN4_TFP6_PREFILL_ROWS (refs #6671).
+
+- fabric: validate pulled frame byte counts and pin active KV exports (#9710).
+
+- inkling2: refuse moe_L*.tffp6 TFQ expert packs by name, not as a missing w13 (#9677).
+
+- lanes(copy_index): add verify-outcome backoff to skip-chain proposals (#9646).
+
+- tools/qwen27/record_oracle: guard /health HTTP parsing, token_ids, and atomic oracle writes (#9760).
+
+- tools/clef_serving: guard URLs, JSON depth, worker errors, judge bounds, and report writes (#9758).
+
+- tools/bench_qwen4_tfq_ultra: guard fixture JSON depth, URLs, typed checks, and atomic writes (#9757).
+
+- tools/eval_hx_entu: guard HTTP URLs, JSON depth, error redaction, and atomic output writes (#9759).
+
+- web: encode upstream relay failures as valid JSON (#9756).
+
+- web: reject malformed served context windows without breaking discovery (#9755).
+
+- web: recover usage history from malformed state values (#9754).
+
+- web: bound saved settings nesting before JSON decoding (#9753).
+
+- web: find executable files and skip unsupported symlink fixtures (#9752).
+
+- web: reject non-finite sensor values and overflowing GPU totals (#9751).
+
+- fix: tolerate unsupported optional suite summaries during migration (#9748).
+
+- fix: require integral tensor dimensions and dispatch identifiers (#9747).
+
+- fix: skip non-object learning event payloads (#9746).
+
+- fix: validate model list and identifier shapes during health discovery (#9744).
+
+- fix: preserve benchmark replies with unsupported usage breakdowns (#9743).
+
+- tools/looped_serial: harden serial_compare JSON depth, duplicate-key, and uint32 guards (#9739).
+
+- tools/boxq: harden ek_stream JSON depth, speculative, and row guards (#9738).
+
+Web UI adds a hardware-aware quick-start model picker with shipped CLI copy-paste commands.
+
+Web UI adds a hardware-aware quick-start model picker with shipped CLI copy-paste commands.
+
+Desktop onboarding now highlights a hardware-matched quick-start model with direct download and setup.
+
+- web: reject non-finite and overflowing storage cleanup ages (#9733).
+
+- web: validate falsey non-text system messages in custom suites (#9732).
+
+- web: reject relay ports outside the usable TCP range (#9731).
+
+- web: refuse HTTP work cancelled before it starts (#9730).
+
+- tools/draft_vocab_responses: guard JSON depth, float overflow, bucket types, and encoding (#9721).
+
+- fix: preserve string types in OMP YAML recipes (#9717).
+
+- fix: reject out-of-range settings before float conversion (#9716).
+
+- tools/clef_e2e: guard probability types, HTTP URLs, JSON depth, and compare shapes (#9720).
+
+- fix: bound conversation metadata depth before serialization (#9719).
+
+- fix: preserve IPv6 scope when detecting local engines (#9718).
+
+- fix: remove only matching outer quotes from service variables (#9725).
+
+- tools/release/check_archive: guard empty archives, duplicate paths, size budgets, and truncation (#9723).
+
+- tools/evidence_capabilities: guard JSON depth, float overflow, legacy family keys, and chips (#9722).
+
+- mlx_tf: guard long-context KV cache geometry and forward bounds (#9709).
+
+- vulkan_tf: refuse a MoE router bias that is not one value per expert (#9706).
+
+- mlx_tf: render DeepSeek system prompts as the model's own template does (#9704).
+
+- main: keep a Watch task running when only a notice is awaiting (#9703).
+
+- vulkan_tf: cache no next token after a sampled C API run (#9705).
+
+- server: hold incomplete UTF-8 tails across streamed tool-call argument chunks (#9644).
+
+- server: refuse non-finite logprobs before JSON serialization (#9636).
+
+- app: keep streamed events when a thread write is refused (#9702).
+
+- app: read only the selected account's cooldown in the route pill (#9701).
+
+- main: do not post a room seat's streamed tokens to webhooks (#9700).
+
+- main: let a raised local model threshold apply above 24k (#9699).
+
+- inkling2: CUDA FP8 KV pages and image tower scratch and launch plan (#9625).
+
+- tools/draft_parity_native: harden JSON bounds, atomic saves, and server lifecycle (#9680).
+
+- tools/comfyui_runtime: validate build timeouts, log bounds, and source paths (#9679).
+
+- tools/bulk_json: guard deep nesting, strict origins, and payload redaction (#9678).
+
+- Require indexed weight shards before marking a model installed (#9686).
+
+- Ignore non-finite samples in engine metrics scrapes (#9685).
+
+- Read hourly usage independently of the daily window (#9684).
+
+- Withhold per-token energy when measured requests fail (#9683).
+
+- Keep effective stop sequences in replay request records (#9682).
+
+- tools/quality_receipt: guard oversized logprobs, threshold types, and malformed arm shapes (#9676).
+
+- tools/bench_trace_run: preserve HTTP/stream errors, completion state, and concurrency bounds (#9675).
+
+- tools/bench_prose_loss: guard logprob overflow, rank precedence, and malformed dumps (#9674).
+
+- fix(thread): focus the composer from Adjust request in every language (#9671).
+
+- fix(run-recovery): do not record reviews for Orchestrator chats (#9670).
+
+- fix(rooms): do not add a second agent with an existing name (#9669).
+
+- fix(memory): do not manage memory for Orchestrator projects here (#9668).
+
+- fix(clusters): offer deployment Reconcile only when it needs review (#9667).
+
+- tools/cuda_trace_http: bound JSON nesting depth before parsing (#9666).
+
+Tools: fail closed on incomplete filtered restart checks in exact_restarts. Thanks to @garvrao80.
+
+- deepseek_v41: HotBP dual-plane expert plan and charge, opt-in
+
+- Reused the shared digest cache for DeepSeek V4.1 prepared pack identity (Fixes #8510). Thanks to @Haki0x.
+
+- threads: a run that fails before the agent loop settles as failed (#9659).
+
+- rooms: start the ticket an ASSIGN names when its title contains another (#9658).
+
+- incidents: keep a deleted incident gone when its scan finishes (#9656).
+
+- Resume Monitor history collection after an application lifecycle restart (#9652).
+
+- Reject custom suite text that cannot be encoded for engine requests (#9651).
+
+- Keep prefill overhead probes on the measured draft policy (#9650).
+
+- Read native startup metrics for served model names containing spaces (#9649).
+
+- Hash current checkpoint bytes when saving a living version (#9648).
+
+- Mark configuration comparisons failed when the original engine cannot be restored (#9647).
+
+- web: answer a Hive registry publish or vote that is not JSON with 400 (#9634).
+
+- web: list only text model ids when identifying another engine (#9633).
+
+- web: pass over an unreadable Myelin row instead of failing Hive status (#9632).
+
+- vulkan_tf: decode base64 data URIs with or without padding (#9631).
+
+- flashnext cuda: free shorter idle KV blocks before a Parts.kvs miss (Fixes #8984) (#9146)
+
+- mlx_tf: decode base64 data URIs with or without padding (#9629).
+
+- **GLM CUDA warm-turn handling fix (Fixes #6628):** Fixes GLM CUDA warm-turn snapshot/cache reuse with host snapshot regression coverage.
+
+- platform: match chip bandwidth rows only as whole words.
+
+- server/compact: saturate the prompt plus reply sum in over().
+
+- tools/cuda_prefill_ledger: refuse --reps below 1 (#9619).
+
+- tools/bulk_openai: refuse bad HTTP bounds before creating the output (#9618).
+
+- electron: give plain-string sub-agent tasks the batch agent preset (#9617).
+
+- electron: expand %h and %% in an ssh config HostName (#9616).
+
+- electron: probe the typed local port when discovering Ollama or LM Studio (#9615).
+
+- electron: read the first page for an empty Google page token (#9614).
+
+- electron: fail a Claude CLI run whose process was killed by a signal (#9613).
+
+- electron: launch the benchmark on the pinned model revision (#9612).
+
+- observer hooks: keep emoji whole when a payload string is cut
+
+- fix(vulkan_tf): stop Qwen4 chat at added-only <|im_end|>
+
+- fix(vulkan_tf): render DeepSeek system prompts as the chat
+
+- matrix: keep emoji whole in message snippets and event
+
+- google: keep the event description when an update leaves it
+
+- security: mask a quoted secret value whole in audit previews
+
+- session recall: use the default count for a null or zero
+
+- fix(mlx_tf): frame in-limit requests the same however their
+
+- fix(sidebar): show a failed source sync in the Assistant rows
+
+- tools: evidence_index keeps stdout JSON-only without --output
+
+- fix(google): show why a reviewed Google action failed
+
+- fix(composer): disable Guide on queued follow-ups while one
+
+- tools: perf_receipt sees code moved into docs/receipts as a
+
+- fix(phone): disable Back for iPhone connections
+
+- tools: perf_receipt record-group survives a stream without
+
+- fix(settings): wait for the phone to disconnect before
+
+- tools/exl3_quant: drop an earlier conversion's shards from
+
+- fix(thread): explain message edits the host always refuses
+
+- tools/bench_cache_pool: guard reply shapes, integer token
+
+- tools/bench_cache_agents: guard History deltas, stream
+
+- tools/bench_burst: guard typed comparisons, usage counters,
+
+- tools/bench_agent_trace: guard URLs, JSON decoding, fixture
+
+- tools/bench_adaptive: guard receipt shapes, finite
+
+- core(tests): let ctime leave its tick in the same-size digest rewrite test.
+
+- tools: bench_trace creates its output after the client
+
+- tools: bench_prompt16 leads each prompt with a word, not a
+
+- web: refuse a Hive genome whose gain is no number
+
+- web: a preview question "did the user" turns to "did I", not
+
+- web: refuse a conversation holding a number JSON cannot carry
+
+- thread-title: keep an automatic title off a surrogate pair
+
+- electron: read zero failure tallies as passing local PR
+
+- electron: keep every Codex agent message, not only the first
+
+- tools/glm_prefill_trace: enforce strict integer, JSON and
+
+- tools/boxq/ek_prompts: harden prompt loading, bisection and
+
+- tools/boxq/ek_campaign: guard decode overlap, typed coverage
+
+- tools/cuda_trace_http: guard empty credentials, timeout
+
+- tools/conformance_lifecycle: guard HTTPS stream cuts, census
+
+- fix(web): preserve empty unrelated question selections
+
+- spine: page a first-run baseline to the head of the spine
+
+- rooms: leave archived tickets out of the room supervisor's
+
+- clusters: keep a job cancelled before any remote step
+
+- rooms: refuse a claim_ticket on a completed ticket
+
+- electron: parse every timeout option spelling in the command
+
+- electron: keep a skill's description when its review leaves
+
+- electron: gate a room's FINAL on the message its transcript
+
+- fix(web): clear usage state when no readings remain
+
+- vulkan_tf: name Inkling 2 tool results after the nearest
+
+- mlx_tf: JSON-escape the model name in /health and /v1/models
+
+- fix(web): isolate invalid fleet probe responses
+
+- fix(web): reset preemption findings when counters decrease
+
+- fix(web): propagate cancellation through KL comparisons
+
+- vulkan_tf: stream whole UTF-8 characters from
+
+- vulkan_tf: report failures inside a started stream as SSE,
+
+- deepseek_v41: opt-in HeadK4, a calibrated 4-bit DSpark Markov head (host contract) (Refs #7504) (#9100)
+
+- tool-disclosure: let tool_search match queries in any script
+
+- tools/ci_scope: count a moved file under its old path too
+
+- mattermost: do not double /api/v4 in a pasted API URL
+
+- discord: keep emoji whole in message snippets and event
+
+- codex-cli: treat a CLI killed by a signal as a failed run
+
+- tools/quality_receipt: refuse a --paths entry named twice up
+
+- tools/drama3_codec_bytes: refuse a refusals REV git cannot
+
+- tools/draft_vocab: refuse a --size larger than the vocabulary
+
+- tools/exl3_quant: resume a Qwen4 experts shard only at this
+
+- web: offer the stable release to users running its prerelease
+
+- web: use only the selected engine key for tool evaluation
+
+- web: recognize a detected HIP backend in diagnostics
+
+- web: retain client latency when the engine reports null
+
+- web: withhold total GPU power when a card has no reading
+
+- fix(command-centre): show no time limit for the Unbounded run
+
+- fix(command-centre): create a mission once per Create click
+
+- fix(thread-panel): do not offer Hand off for bot chats
+
+- fix(thread-panel): disable the OMP engine option for bot
+
+- fix(assistant): keep message counts on attention rows
+
+- web: refuse true and fractions as a Myelin Hive kernel id
+
+- web: fail a recipe check, not the whole test, on an answer of
+
+- web: answer 502 when a fleet peer's living answer is not an
+
+- tools: guard quality_receipt math against overflow, NaN, and
+
+- electron: read empty XLSX cells as empty
+
+- electron: keep iMessage email handles distinct in the contact
+
+- electron: do not resend a connector POST that may have been
+
+- web: read a download's status without adding it to the
+
+- web: refuse checks for a living copy that does not exist
+
+- electron: reply to an email with its Message-ID, not the item
+
+- electron: treat calendar DTEND as exclusive when filtering a
+
+- tools: harden cuda_round_attribution JSON, type, and header
+
+- tools: enforce integer dimensions and bounded layout reads in
+
+- tools: validate SSE chunk shapes, non-finite JSON, and
+
+- tools: guard TTFT sum overflow, strict scalar types, and deep
+
+- server/media_job_routes: answer /v1/images/jobs/cancel instead of crashing.
+
+- electron: apply the read policy to SSH workspace listings and stats.
+
+- sandbox: keep every name of a shared system directory on Linux.
+
+- attachments: do not cut an emoji in half in attachment names.
+
+- electron: fall back when skill front matter has an empty name.
+
+- electron: show contact names for 1:1 iMessage chats.
+
+- electron: decode Gemini CLI output as one UTF-8 stream.
+
+- electron: show calendar event times in outbound approval previews.
+
+- tool-labels: do not cut an emoji in half on approval cards and labels.
+
+- rooms: keep room memory cuts within their caps and off emoji halves.
+
+- engine: name a proxy set without a scheme correctly in pull errors.
+
+- server/tool_json_cut: keep a cut call with an empty member value as text.
+
+- Validate token digests before qualifying receipt equality.
+
+- Require valid token evidence before claiming Recall parity.
+
+- Require first-turn token evidence for resumed exactness receipts.
+
+- Parse quoted GPU process names as CSV.
+
+- tools: harden runtime_release archive extraction and package verification.
+
+- tools: harden qwen27 pair_accept reply, health, and cold-cache checks.
+
+- tools/comfyui_runtime: clean up partial downloads and guard network errors.
+
+- electron: keep a stalled mission waiting while approvals are pending.
+
+- vulkan_tf: end a Gemma 2 turn at <end_of_turn>, not <start_of_turn>.
+
+- mlx_tf: resolve the Qwen4 turn end through added tokens.
+
+- mlx_tf: end a Gemma 2 turn at <end_of_turn>, not <start_of_turn>.
+
+- mlx: one-row RMSNorm past 8192 wide falls back to rms_norm_sums.
+
+- mlx: refuse configs past the fixed-shape Metal kernels at load.
+
+- fix(web): exclude incomplete replay turns from speed votes.
+
+- fix(web): match actual prompts in load comparisons.
+
+- fix(web): require complete load waves for total throughput.
+
+- fix(web): read timestamped Prometheus samples.
+
+- electron: match omp resume paths at a folder boundary.
+
+- electron: keep the Google Chat space id's case in token sends.
+
+- electron: refresh renderer settings after enabling Controller.
+
+- electron: syntax-check apply_patch updates that also move the file.
+
+- tools: use exact integer ceiling and guard rate divisions in fsr_profile.
+
+- tools: harden response shape, counter types, and HTTP handling in exact_receipt.
+
+- tools: guard large-int logits, integer margins, null error, URL ports, and HTTP errors in draft_divergence.
+
+- tools: guard gap/rate overflows and malformed run shapes in bench_metrics.
+
+- tools: prevent vacuous reuse qualification and type coercion in bench_cache.
+
+- electron: accept a leading byte order mark in the JSON edit gate.
+
+- electron: keep git hygiene fixes to the values the scan reported.
+
+- electron: do not cancel a model comparison that is restoring.
+
+- electron: serialize queued ACP prompts and let cancel reach them.
+
+- main: a project whose provider is gone runs on the fallback's account.
+
+- app: end a Preview URL at CJK punctuation, keeping URL data.
+
+- tickets: a passing node:test run is not judged failed by its summary.
+
+- automations: a run that ends after its delete does not publish it again.
+
+- app: read Codex rate-limit reset times as seconds.
+
+- app: email as an automation's subject does not set email delivery.
+
+- tools: guard bench_thinking discovery, configure, and comparison.
+
+- electron: propose new memory after known facts fill the cap.
+
+- electron: apply tool-call limits to JSON provider replies.
+
+- electron: bind the Google Chat access token to its API host on save.
+
+- electron: include patch move targets in the apply_patch approval key.
+
+- Rename tools/comfyui_runtime/tests/test_archive.py to test_comfyui_archive.py to resolve pytest module collection collision.
+
+- Add opt-in Metal idle residency hold controller and startup guards (`TF_METAL_IDLE_RESIDENCY_HOLD`).
+
+- settings: keep the Telegram token removal message.
+
+- settings: keep an appearance change when saving a settings draft.
+
+- rooms: keep the provider key a project chose for new seats.
+
+- models: hide a preview failure only after a confirmed cancel.
+
+- thread-panel: list files changed by apply_patch as outputs.
+
+- composer: start one mission per /mission send.
+
+- tool-paths: let a workspace at the filesystem root resolve its paths.
+
+- phone: refuse model taps on Login and Sign-in buttons.
+
+- persona: keep persona and profile cuts off a surrogate pair.
+
+- orchestration-journal: start a new line after a torn last line.
+
+- host-digest: list dead-lettered jobs under Needs attention.
+
+- tools: harden comfyui installer archive extraction and verification.
+
+- tools: guard bench_trace_slo against integer overflow and bad rows.
+
+- tools: guard bench_timing against overflow and malformed run shapes.
+
+- fix(vulkan_tf): skip dotfile packs when listing TFQ shards.
+
+- fix(mlx_tf): tie split-MLA affine codes and scales to the config's rows.
+
+- fix(mlx_tf): keep a non-streamed reply valid UTF-8 when max_tokens cuts a character.
+
+- Qwen3.5 CUDA: validate dense FITQ projection and embedding layouts in the dry-run host contract (Refs #7489).
+
+- fix(mlx_tf): refuse vision patch-embed weights whose shape disagrees with the config.
+
+- web: answer a page path with a name too long for the file system.
+
+- app: turn Telegram remote access off without saving draft edits.
+
+- app: report a failed Slack export read in Settings.
+
+- web: keep the hive registry listing when a genome's gain is no number.
+
+- web: refuse Myelin Hive publish and activate when the engine gives no answer.
+
+- web: match approved facts whose verb ends in -es or -ies.
+
+- app: keep unsaved interface preference edits when other settings change.
+
+- app: let a Google event cancellation be prepared again for guests.
+
+- app: keep the reason a draft approval was refused in the Assistant.
+
+- app: keep Hugging Face search cleared when a late search answers.
+
+- dsv41: test that a window's peers change neither its reply nor its row program (Refs #8506) (#9112)
+
+- telegram-remote: do not cut a long reply inside a surrogate pair.
+
+- rooms: accept a colon after the action verb.
+
+- connector-sync: inject reply context into "In reply to ..." messages.
+
+- google-workspace: drop cleared CC and BCC when a draft is saved again.
+
+- compaction: do not cut transcripts inside a surrogate pair.
+
+- app: settle a ticket run that throws as failed.
+
+- app: read generated tickets when the reply has braces in its prose.
+
+- app: keep a retried SSH session when a failed attempt closes.
+
+- app: keep a forked task's home-folder boundary.
+
+- **Shared Metal pocket kernels (refs #6895):** Consolidate GLM, DeepSeek-V4.1, and Qwen3.5 Living Weights pocket Metal kernels onto `core/pocket.metal` with token-identical SHA-256 verification.
+
+- app: refuse IPv4-mapped loopback and private update hosts.
+
+- tools: accept named MTP heads and draft KV labels in --require-mtp.
+
+- tools: replay recorded DFlash order with root-first path costs.
+
+- app: refuse the app folder itself as memory qualification evidence.
+
+- tools: read ledger backends from standalone letters, once each.
+
+- tools/ernie5_5: refuse a cut folder inside the source checkpoint.
+
+- core: NVFP4 W4A16 gate/up prefill contract for Qwen3.8-27B (slice 1) (Refs #7431) (#8946)
+
+- feat(core): add bounded indexed suffix copy drafting (Fixes #8045) (#8798)
+
+- tools: guard large ints, strict types, and ratio overflow in adaptive_protocol.
+
+- whatsapp-media-ingest: treat an empty string mediaKey as missing.
+
+- telegram-remote: do not cut a target label inside a surrogate pair.
+
+- bounded-file-read: do not cut a long line inside a surrogate pair.
+
+- provider-credential-privacy: hold back a split lower-case escape.
+
+- vulkan_tf: cache the EOS that ends a run as its next token, not token 0.
+
+- vulkan_tf: decode percent escapes and localhost in file:// image URIs.
+
+- mlx_tf: decode percent escapes and localhost in file:// image URIs.
+
+- mlx_tf: check DFlash drafter tensors against the fixed geometry before copying.
+
+- electron: keep saved SSH hosts when the renderer saves settings.
+
+- electron: create a room worktree inside an enclosing repository.
+
+- electron: count learned suggestions in local memory records.
+
+- electron: let a crashed renderer close without a draft flush ack.
+
+- electron: keep revoked approval rules revoked on a failed rule write.
+
+- google: select the first account once its sign-in completes.
+
+- models: clear a status-check error once the comparison finishes.
+
+- bots: stop saying Checking this VM after the status check fails.
+
+- assistant: keep approvals as their own attention rows.
+
+- assistant: show approval errors after a reviewed approval leaves.
+
+- tools: harden JSON, phase, and pairing validation in startup_receipt_format.
+
+- tools: guard large ints, boolean metrics, and ratio overflow in bench_trace_compare.
+
+- tools: guard strict types, compare-file validation, and large ints in bench_long_decode.
+
+- **Qwen4 barrier-free HC & in-frame MTP foundation (`qwen4-godmode` slice):** Adds modular `<=600L` barrier-free HC encoder and in-frame MTP helpers with `test-qwen4-inframe-mtp-host` coverage and zero default serving changes.
+
+- Count SSE event and stream limits in UTF-8 bytes.
+
+- Reject inherited property names as personal routine kinds.
+
+- Reject non-string draft surface and attachment enums.
+
+- Reject non-string bot responsibility lanes.
+
+- app: read theme colours that carry an alpha byte.
+
+- app: find a tag's colour when its saved spacing differs.
+
+- app: flag a live Slack workspace that has no bot token.
+
+- app: keep the local default folder after a remote launch.
+
+- app: read identifiers with underscores as separate words.
+
+- tools: harden image_cache_turns SSE parsing, flags, and cache checks.
+
+- app: clear a cluster read error once a later poll succeeds.
+
+- app: keep a failed backup access check visible after a mode switch.
+
+- web: a start that fails leaves the saved settings as they were.
+
+- web: a restore that fails serves the living copy again.
+
+- web: a comparison cancelled in its last configuration is cancelled.
+
+- web: opening a fleet machine without a link code is a 502, not a 500.
+
+- web: engine log lines=0 gives no lines, not the whole log.
+
+- app: clear a processing poll error once a later poll succeeds.
+
+- app: clear a failed delete error when its confirmation is cancelled.
+
+- app: do not report a cancelled helper job as a model failure.
+
+- Reject checkpoint shards with unindexed tensor data.
+
+- plugin-runtime: advertise a nested tool schema's description and params.
+
+- Normalize whitespace before checking negated recall answers.
+
+- Include experiment tests in the generated test command.
+
+- opencode-engine: fail a turn whose event stream ends before it finishes.
+
+- cursor-agent-cli: fail a run whose CLI was killed by a signal.
+
+- fix(tools): retain failures across shared-prefix SSE error frames.
+
+- fix(app): validate deep ticket dependency graphs without recursion.
+
+- fix(app): retain Hub failure categories through serialized error wrappers.
+
+- fix(app): preserve automatic context limits on partial settings saves.
+
+- Reject conflicting positive and near-miss lesson probes.
+
+- fix(vulkan_tf): refuse Qwen vision head dims the 2D RoPE tables leave partly unset.
+
+- fix(vulkan_tf): refuse GGUF norms whose length is not hidden_size.
+
+- fix(vulkan_tf): keep cached greedy continuations exact after EOS and sampled runs.
+
+- fix(mlx_tf): refuse a Nemotron-H final norm the BF16 norm kernel would misread.
+
+- fix(mlx_tf): refuse the prefix cache for LFM2, whose short-conv history no slot restores.
+
+- web: say so when a quality run graded nothing.
+
+- tools/release/standalone: default zero ZIP Unix mode instead of chmod 000 (#9093)
+
+- tools/lfm3/inspect_checkpoint: guard non-object metadata, HTTP errors, and null quantization (#9092)
+
+- web: count every try in the prefill sweep's time limit.
+
+- eval_sandbox: bound small-limit output and reap interrupted runs.
+
+- web: apply nothing from a refused Myelin synthesizer config.
+
+- web: refuse SVG logos with a handler after a slash or a quote.
+
+- app: count unambiguous multi-file patch identities in sidebar stats.
+
+- web: keep a blank suite system message as none.
+
+- app: split multi-file patch diffs only for unambiguous paths.
+
+- fix(vulkan_tf): keep split characters whole in streamed thought text.
+
+- fix(vulkan_tf): replace ill-formed UTF-8 in JSON reply strings.
+
+- fix(vulkan_tf): refuse Ergo TFQ MoE shards that disagree with config.
+
+- fix(mlx_tf): refuse request bodies cut short of Content-Length.
+
+- App: connectors: learn WhatsApp names only from a user JID with a pushName.
+
+- fix(mlx_tf): refuse Ergo norms and router tensors that overrun buffers.
+
+- App: webhooks: keep an approval valid when a delivery is recorded during its DNS check.
+
+- App: missions: abort the running pass when a mission is marked failed.
+
+- App: imessage: apply the chat allowlist to imessage:read.
+
+- App: handoff: give a non-active target provider its own default account.
+
+- App: clusters: re-check the deployment is ready before using its endpoint.
+
+- release: refuse a smoke-tested archive that lacks a legal file (#9160)
+
+- tools: validate quality_receipt prompt packs and bound needle fitting.
+
+- tools: guard bench_warm_turns streaming, comparison hashes, and delays.
+
+- tools: validate bench_tail_turns compare files upfront and harden qualify.
+
+- App: handle unclosed bracket expressions safely in the highlight matcher.
+
+- desktop: count unpinned local threads before stopping the model.
+
+- sessions: give an imported CLI session its provider's own default account.
+
+- phone: resolve an unpinned chat through its chat route before granting access.
+
+- googlechat: keep a stored access token bound to its API host.
+
+- clusters: accept the node's full job list in jobs().
+
+- settings: reset the active account only when its own provider dropped it.
+
+- App: drop a rate-limit window that reset after its snapshot.
+
+- App: drop the -MTP tag from a model's display name.
+
+- App: stop a reset rate-limit window from degrading its node card.
+
+- App: draw the seven icons components ask for but the set lacks.
+
+- App: keep Orchestrator records when restoring an archived item.
+
+- App: clear the checking indicator in KokoroVoiceCard when the initial availability check fails.
+
+- vulkan: refuse LFM2 conv caches past 8 taps and MLA heads past 1024.
+
+- settings: show Set up after a Google account is disconnected.
+
+- command-centre: drop completed urgent tickets from attention.
+
+- vulkan: refuse DFlash drafter geometry its kernels index past.
+
+- assistant: keep focus inside the outbound review dialog.
+
+- composer: say No matches when a project search finds nothing.
+
+- tools/quality_suite: guard malformed replies, HTTP disconnects, and timeout.
+
+- tools/lfm3/serve_check: handle compact SSE DONE and null stream fields.
+
+- tools/compare_cache_pool: enforce strict types and non-finite receipt checks.
+
+- tools/bench_xpu_context: guard non-finite metrics, bool counts, and short runs.
+
+- tools/bench_fill: guard empty pieces, thread errors, and CLI numeric bounds.
+
+- App: web-fetch-vetting: drop sentence punctuation after a typed link.
+
+- App: bounded-response: end a byte-capped prefix on a whole character.
+
+- App: pi-cli: decode stdout as a UTF-8 stream.
+
+- App: local-providers: match OpenRouter by host, not by name suffix.
+
+- App: model-gateway: detect Vercel's gateway, not any "AI Gateway".
+
+- App: clear the preview error when a listed candidate is chosen.
+
+- App: show one delivery status on a sent message card.
+
+- App: judge email connector freshness by its last sync.
+
+- **CUDA:** Add opt-in Thor W4A16 gate/up prefill for dense Qwen3.8-27B NVFP4, expanding one packed weight matrix at a time and running the two BF16 GEMMs via cuBLASLt with FP32 accumulation. Thanks to @yguanrong.
+
+- App: stop flagging CLI-login providers as needing an API key.
+
+- App: drop a capability's setup check when it is toggled.
+
+- App: fence a terminal reference past the backticks in its output.
+
+- App: list a room created on an Orchestrator once.
+
+- App: a rate-limited pairing says to wait, not to check the code.
+
+- App: read the OpenAI o-series from the model id, not the provider id.
+
+- App: hide embeddinggemma and numbered embed models from chat models.
+
+- App: refuse binary attachments whose MIME type starts like a text type.
+
+- Desktop app prices single-stream (`--parallel 1`) Qwen memory floor when the automatic multi-stream estimate exceeds the app budget, fixing #8452. Thanks to @jamesadcock.
+
+- fix(tools): harden rank-group assembly and verification checks in perf_receipt_multi (#9224)
+
+- fix(tools): guard SSE null error, malformed payloads, and pack schema in bench_suite (#9220)
+
+- threads: re-check the project after the folder check on create (#9219)
+
+- fix(tools): validate receipt PID types and reap child processes on capture errors (#9223)
+
+- fix(tools): catch HTTP exceptions and validate models and SSE event kinds in living_weights_v2 transport (#9222)
+
+- fix(tools): reject non-finite timeouts and harden reply parsing in eval_hx_entu (#9221)
+
+- web: keep GET /api/bench/runs limit in range (#9211)
+
+- web: fleet test fails a check when a peer answers JSON that is not an object (#9210)
+
+- Check the effective ignore-scripts setting in npmrc (#9209)
+
+- Infer update artifact architecture from its basename (#9208)
+
+- whatsapp: ingest text from disappearing-message chats (#9206)
+
+- web: escape every < in the JSON embedded in Bench reports (#9205)
+
+- tools/pipeline/pipe_receipt: isolate remote base64 stream and reject empty tokens (#9016)
+
+- deepseek_v41: DREM draft-row masking contract, opt-in and off by default (Refs #7504) (#9004)
+
+- visualize: leave null grid slots to the automatic layout (#9204)
+
+- Require observed reasoning for helpers that request it (#9203)
+
+- web: KL lower bound leaves room for Q's mass off P's list (#9202)
+
+- skills: treat _ and a $ prefix as the same name in suggestions (#9201)
+
+- Rebuild a cached computer helper without owner execute permission (#9200)
+
+- channels: let a CJK sentence end at the cap close the chunk (#9199)
+
+- app: name an older open handoff as the room plan's next action (#9198)
+
+- artifacts: do not end a capped text prefix in a split character (#9197)
+
+- app: clear the strength error when the live value is re-entered (#9196)
+
+- artifacts: size inline content in UTF-8 bytes (#9195)
+
+- app: do not report removed collections when loading failed (#9194)
+
+- app: let the channel filter match channels as they are shown (#9193)
+
+- app: fall back when git gives a file diff with no hunks (#9192)
+
+- app: base the 80-match tool note on the searched MCP tools (#9191)
+
+- vulkan_tf/model_init: refuse GDN and Mamba geometry the scan kernels ignore (#9186)
+
+- vulkan_tf/model_pipelines: refuse MoE routing the router kernel clamps (#9185)
+
+- quality_receipt: guard malformed replies in qr_collect (#9184)
+
+- vulkan_tf/ergo: release each base pipeline once when a TFQ pipeline fails (#9183)
+
+- fsr_profile: enforce strict JSON, window, resident_tps, and SSD guards (#9182)
+
+- vulkan_tf/config: refuse full-attention heads wider than the kernels hold (#9181)
+
+- exact_restarts: fail closed on missing compare prompts and null JSON fields (#9179)
+
+- tickets: file generated tickets only into a still active project (#9178)
+
+- bench_profile_exactness: reject duplicate gates and int/bool key collisions (#9176)
+
+- projects: refuse a disabled provider account as a project route (#9175)
+
+- email: bind a kept IMAP password to its server in updateSource (#9174)
+
+- bot VMs: check that a bot may start before rebuilding its VM (#9173)
+
+- workspace-backup: keep a bot chat's captured reasoning effort (#9172)
+
+- artifacts: redact into the record's current slot after the file read (#9171)
+
+- rooms: link RE: #<id> replies for every verb (#9169)
+
+- flashnext(cuda): stage the TF_FLASHNEXT_HEAD_MXFP8 lm_head loader (Refs #7383) (#8900)
+
+- inkling2: CUDA FP8 KV row addresses and image tile framing contract (Refs #7448) (#8920)
+
+- **Qwen4 Metal MTP prompt-cache resume (Fixes #7212):** Preserves MTP head rows across prompt-cache snapshots so MTP drafting stays active after cache resumes, with clean preflight/catch-up failure separation.
+
+- bench_burst_client: handle compact SSE framing and null optional fields (#9187)
+
+- Fixed shared-row reciprocal overflow in Flash Next CUDA FP8 KV quantization (Refs #7688).
+
+- Hardened server speech-edit seed continuation, schema-aware regex nesting checks, and `--confidential` startup enforcement.
+
+- Validated Hy4-flash `engram_pad_id` against vocabulary and `u32` bounds before narrowing.
+
+- Fixed aarch64-linux host test compilation in grouped CUDA host oracle and speech encode C-varargs tests.
+
+- google-workspace: ignore inherited keys when naming OAuth errors (#9168)
+
+- loop-blockers: do not treat 'Unexpected token' as a missing secret (#9167)
+
+- document-connector: cut search excerpts from the normalized text (#9166)
+
+- connector-spine: sent-message records need no approval (#9165)
+
+- session-import: skip Codex subagent rollouts (#9164)
+
+- tickets: reject remaining plural failures after zero counts (#9162)
+
+- agent: support root SSH workspaces through canonical containment (#9161)
+
+- fix(vulkan_tf): refuse Nemotron-H vectors the kernels read at another length (#9159)
+
+- fix(vulkan_tf): check linear attention vector lengths before upload (#9157)
+
+- fix(vulkan_tf): JSON-escape model and device names in health and models (#9156)
+
+- fix(mlx_tf): refuse a listen host the server cannot parse (#9155)
+
+- app: roll relative reset times over to the next unit (#9154)
+
+- app: shorten Windows drive and UNC paths by their own segments (#9153)
+
+- app: let a check that writes only build outputs verify the run (#9152)
+
+- app: keep a provider's saved models when discovery lists none (#9151)
+
+- app: roll byte sizes over to the next unit (#9150)
+
+- app: keep "email", "message" and "text" in an automation's instruction (#9149)
+
+- tools/bench_profile_qualify: fail closed on JSON null receipt files (#9147)
+
+- tools/boxq/ek_stream: guard malformed types, huge ints, and bool timestamps in row_errors (#9141)
+
+- tools/bench_image_session: handle compact SSE DONE and null error/choices fields (#9140)
+
+- tools/quality_receipt/qr_receipt: validate row ids, list fields, and unique paths (#9145)
+
+- tools/living_weights_v2/ledger: narrow flock BlockingIOError and verify lock file (#9143)
+
+- tools/evidence_index: match source commit labels separated by colons (#9142)
+
+- web: date the Usage card's "kept since" from the first hour kept (#9138)
+
+- web: refuse an infinite or NaN preset number with its range (#9137)
+
+- web: answer 404 to a page path with a NUL byte (#9136)
+
+- web: read past a Hive source or engine status that is not JSON (#9135)
+
+- web: skip a Hive tick whose engine status is no JSON object (#9134)
+
+- app: refuse a cleared daily time when saving a bot routine (#9133)
+
+- app: colour diff lines starting with --- or +++ as changes (#9132)
+
+- app: preserve later-page calendar selections on reload (#9131)
+
+- app: drop a cloud API key typed before choosing a local runtime (#9130)
+
+- web: return 502 when engine flag discovery times out (#9129)
+
+- app: accept spaces around sequence diagram arrows (#9128)
+
+- web: return 400 for an invalid relay path (#9127)
+
+- app: show Needs you when any bot chat awaits approval (#9126)
+
+- cluster node: remove a credential file whose write failed (#9125)
+
+- connectors: refuse a Mattermost verify result after its credentials change (#9124)
+
+- thread runs: skip known facts in compaction memory proposals (#9123)
+
+- compute: keep the cluster runtime consistent across concurrent switches (#9122)
+
+- connectors: withdraw an in-channel approval prompt that cannot be audited (#9121)
+
+- tools/startup_receipt: preserve interrupted status and exit 130 in main (#9094)
+
+- fix(vulkan_tf): read 32-bit BMP bitfield pixels as opaque without an alpha mask (#9084)
+
+- app: leave the workspace label out of the thread recap's changed files (#9083)
+
+- tools/bench_profile_guards: fail closed when compare_rows has empty stable list (#9091)
+
+- tools/bench_evidence: validate full token_sha against token_sha256 (#9090)
+
+- tools/bench_agent_compare: guard truncated token_exact and huge int seconds (#9089)
+
+- fix(vulkan_tf): convert timestamps below the first tick without trapping (#9088)
+
+- fix(vulkan_tf): bound the memory heap and type scans by their arrays (#9087)
+
+- fix(vulkan_tf): scale Gemma 3 27B GGUF queries by hidden / heads (#9086)
+
+- fix(vulkan_tf): refuse a DFlash drafter whose hidden width is not the target's (#9085)
+
+- browser automation: open one window for tab_new (#9120)
+
+- mobile: remove the native pinning check's scratch folder (#9117)
+
+- mobile: redact Android QA log output by line and keep its tail (#9115)
+
+- cli: shorten the home folder only where a path segment ends (#9114)
+
+- skills: keep headings inside code fences in their section (#9113)
+
+- loop: read the critic verdict when prose around it has braces (#9111)
+
+- phone: accept only fc00::/7 IPv6 for iOS Wi-Fi endpoints (#9110)
+
+- agent: drop the bracketed trunk 0 from international phone numbers (#9105)
+
+- agent: do not read a BEL that ends an OSC sequence as a terminal bell (#9104)
+
+- tools/bench_metrics: reject non-finite and boolean timing values (#9109)
+
+- google-workspace: accept calendar ids that contain '#' (#9107)
+
+- agent: find the Gemini CLI output object after braced warnings (#9106)
+
+- app: recheck update downloads with interoperable test imports (#9102)
+
+- app: preserve literal arrows in patch file paths (#9101)
+
+- app: settle restored mitigation missions on terminal updates (#9099)
+
+- app: verify the audit suffix before accepting a lagging anchor (#9098)
+
+- app: label a run of patches as patches, not as its first file (#9082)
+
+- mlx_tf: guard vision tensor alignment and bf16 upload byte overflow (#9078)
+
+- mlx_tf: validate dense TFQ per-rowblock metas before sizing their tables (#9077)
+
+- app: keep paired-session spine and terminal-restore failures quiet (#9081)
+
+- app: offer the conversation-too-large recovery for llama.cpp and Gemini (#9080)
+
+- vulkan_tf: check GGUF attention bias lengths before loading (#9079)
+
+- Eliminated duplicated Qwen4 CUDA expert activation scratch allocation (Fixes #6571).
+
+- Added standalone certified symmetric INT8 QSA contract module and host tests.
+
+- Added opt-in lossless host vision embedding LRU cache foundation.
+
+- app: leave reservation notes out of room ticket evidence counts (#8976)
+
+- app: keep "all" out of grouped final-gate block targets (#8975)
+
+- app: stop showing failed unverifiable live jobs as active (#8974)
+
+- app: keep engine variables edited while a save is in flight (#8973)
+
+- app: keep the edited-files review closed after its diff loads (#8972)
+
+- app: carry download estimates into the next unit instead of 60 (#8971)
+
+- app: follow a durable job's current thread in the work activity list (#8970)
+
+- app: mark refused and failed room delegations as failed (#8969)
+
+- app: show the OpenCode mark for OpenCode server providers (#8968)
+
+- app: take a file badge's extension from the file name (#8967)
+
+- app: leave an open thread or room when archiving its project (#8966)
+
+- tools: fail an untimed XPU context run instead of crashing (#8955)
+
+- tools: keep the unrecovered-deletion reason in living-weights receipts (#8954)
+
+- tools: refuse password-only and empty credentials in living-weights URLs (#8953)
+
+- tools: compare the exact receipt's main plain cell with its partners (#8952)
+
+- tools: keep the end of long sandbox output for the model (#8951)
+
+- tools: keep every report entry when redaction renames a key (#8950)
+
+- shared: United States, Belize and Brazil Spanish select es-419 (#9074)
+
+- app: show release-note labels ending in a colon as section titles (#9068)
+
+- app: keep leading decimals in Command Centre brief lines (#9067)
+
+- **Verbatim-suffix copy index (refs #8045):** Add fixed-capacity verbatim-suffix lookup library and host oracle tests for future copy-drafting.
+
+- **Flash Next `qwen4_moe` opt-in FP8 KV cache contract (refs #8042):** Adds pre-open admission and host contract validation for opt-in `e4m3` attention KV caches without altering default serving.
+
+- shared: a bot name with dots can be exported as a recipe (#9073)
+
+- app: validate JSONC trailing commas after complete values (#9072)
+
+- app: preserve escaped line endings in highlighted strings (#9071)
+
+- app: keep settings changed while a Telegram poll runs (#9070)
+
+- app: label the chat summary quick action as Summarize (#9069)
+
+- app: restore a thread's title when the host refuses the rename (#9044)
+
+- tools/bench_trace_slo: reject boolean/non-numeric elapsed and non-finite ttft_ms (#9039)
+
+- app: give Latin callers a time when they ask for one (#9038)
+
+- tools/leaderboard_verify: reject overflowing JSON integers without crashing (#9043)
+
+- app: ignore the old host's tombstone when moving a project off it (#9042)
+
+- app: translate built-in model details that start with the engine format (#9040)
+
+- app: explain a failed API key copy as a missing connection (#9066)
+
+- whatsapp: shred plaintext left by an interrupted credential migration (#9065)
+
+- thread-runtime: file no post-run memory proposals for phone chats (#9064)
+
+- connectors: refuse a Matrix verify result after its credentials change (#9063)
+
+- message-edit: let unapplied guidance stop blocking history edits (#9062)
+
+- workspace-backup: keep a restored image's stored data URL type (#9061)
+
+- workspace-backup: accept a bot chat's captured reasoning effort (#9060)
+
+- core: readout_only WSP taps with cosine and projection reads and a bounded sink (Refs #7698) (#8805)
+
+- mlx_tf: enforce u32 affine codes and checked tensor spans in weights_pack (#8841)
+
+- web: skip Bench stream events whose JSON is not a chunk (#9058)
+
+- web: name a refused key only for an HTTP 401 in a failed Bench run (#9057)
+
+- web: answer a Myelin synthesizer body it cannot read with a 400 (#9056)
+
+- web: answer extra flags an engine cannot describe with a 502 (#9055)
+
+- controller: allow a space or tab keystroke (#9054)
+
+- codex: do not stream a reasoning item as the answer (#9053)
+
+- phone: accept only fc00::/7 IPv6 for Android wireless debugging (#9052)
+
+- tools/quality_receipt: require --pack for collect and fill subcommands (#9045)
+
+- tools/boxq/ek_parse: guard null or missing token_ids in gate() (#9041)
+
+- tools/exl3_quant/budget: scale bit-budget tolerance to total model bits (#9015)
+
+- tools/replay_request: handle null tool_calls and CRLF SSE streams (#9017)
+
+- web: answer a Myelin Hive body it cannot read with a refusal (#9009)
+
+- web: keep the digest of each load-sweep reply for Compare (#9008)
+
+- tools/bulk_store: treat null error field in HTTP 200 body as success (#9014)
+
+- tools/bench_prose_loss: stabilize underflowing KL terms and align book split (#9013)
+
+- web: keep each fact and version to one row of the model card (#9012)
+
+- web: post to /v1/chat/completions once for a /v1 synthesizer endpoint (#9011)
+
+- web: answer a Connect relay with a broken bracketed name with 400 (#9010)
+
+- tools/bench_stream: handle compact SSE [DONE], null choices, and null error (#9037)
+
+- app: keep an automation pinned to a removed account as its own option (#9036)
+
+- app: stop outbound webhook retries when the endpoint changes (#9035)
+
+- app: rank only searchable threads in the session index (#9034)
+
+- app: cancel a Kokoro download whose partial file cannot be created (#9033)
+
+- app: a refused document commit no longer strands the scan's queue (#9032)
+
+- app: drop waiting threads that turn private from the dock badge (#9031)
+
+- mlx_tf: validate batch attention and MLP geometry before allocation (#9027)
+
+- mobile: refill the pairing form when the same link arrives again (#9023)
+
+- mobile: keep the HTTP status of error responses that are not JSON (#9022)
+
+- app: keep build output artifacts from invalidating run receipt checks (#9026)
+
+- app: isolate recovered login PATH from shell startup output (#9025)
+
+- mobile: read native QA host commands line by line (#9024)
+
+- **Qwen4 Metal PLE explicit BF16 rounding (fixes #7371):** Replaces implicit `bfloat(...)` casts in Qwen4 Metal PLE shaders with an explicit nearest-even `q4_bf16` helper to prevent A20 Pro GPU divergence while preserving exact M-series rounding.
+
+- **Cross-backend `reasoning_effort="auto"` admission (refs #7696):** Adds validated `reasoning_effort="auto"` request support while preserving existing explicit effort defaults unchanged.
+
+- mobile: resolve the watch build output folder before the source check (#9021)
+
+- mlx_tf: refuse verify rows whose token id is past the target vocab (#9020)
+
+- mlx_tf: refuse ergo checkpoints whose attention head is not 128 wide (#9019)
+
+- app: preserve read-aloud controls when a replacement cannot start (#9018)
+
+- app: cancel voice responses refused for their content type (#8986)
+
+- app: register one backup teardown listener per window (#8985)
+
+- app: warn only for lost or needed backup attachment content (#8983)
+
+- app: count each discovered cluster node once toward the Avahi cap (#8982)
+
+- summary-citations: do not count a longer source id as citing a prefix id (#8981)
+
+- slack: parse export markup before decoding HTML entities (#8980)
+
+- rooms: count changes/fixed/modified finals as implement change evidence (#8979)
+
+- command-policy: decode \NNN octal escapes inside $'...' (#8978)
+
+- workspace: create missing write parents with the umask mode, not 0700 (#8977)
+
+- fix(vulkan_tf): treat a null Qwen4 sampling field as its default (#8961)
+
+- fix(mlx_tf): treat a null Qwen4 sampling field as its default (#8960)
+
+- fix(mlx_tf): skip a pack cache whose layer kinds differ from the config (#8959)
+
+- app: keep a clean fragment after scrubbing a pairing credential (#8958)
+
+- app: hide tagged embedding models from chat model lists (#8957)
+
+- app: count only writes that ran as changed files in the run receipt (#8956)
+
+- fix(vulkan_tf): handle null rope_parameters and reject invalid rope objects (#8949)
+
+- fix(mlx_tf): guard Qwen vision patch_k and merged_dim overflows (#8948)
+
+- fix(mlx_tf): reject commitGenerated when live prefix state is empty (#8947)
+
+- shared: bound search highlights after ordering matches by position (#8938)
+
+- shared: refuse model profile saves that exceed storage capacity (#8937)
+
+- shared: preserve Latin American Spanish in extended locale tags (#8936)
+
+- voice: cancel pending model checks when the service is disposed (#8935)
+
+- main: stop a run_each catch-up batch once it is cancelled (#8934)
+
+- app: typeset a formula that follows a currency amount (#8933)
+
+- app: keep unplaced flow nodes off explicitly placed rows (#8932)
+
+- app: close the export panel on Escape (#8931)
+
+- app: keep typed spaces in provider tool binary paths (#8930)
+
+- **Qwen4 Metal TFQ prefill:** Add opt-in wider TFQ prompt passes with host plan and runtime coverage.
+
+- Added Day-0 contract and parser foundation for FLUX.3 Klein and Qwen Image 2.1 text-to-image models.
+
+- Fixed CUDA NVFP4 rounding bounds handling with host regression coverage.
+
+- Hardened checkpoint format parsing and `config.json` nesting depth checks.
+
+- app: a 4k or 8k in a known model's name caps its context window (#8942)
+
+- app: a plain /approve answers the newest approval in its thread (#8940)
+
+- app: llama.cpp and Gemini context overflows compact instead of failing (#8939)
+
+- app: give every checkpoint fork of a thread its own branch name (#8941)
+
+- app: clear benchmark loading when an action supersedes a refresh (#8929)
+
+- threads: a start that fails after its turn is added is not left running (#8928)
+
+- store: an empty state write keeps its place in the write queue (#8927)
+
+- threads: reverting a turn starts a fresh engine session (#8926)
+
+- incidents: a failed or cancelled mitigation can be run again (#8925)
+
+- missions: an archive waits for a mission a pause already aborted (#8924)
+
+- power: respawn keep-alive after an outside SIGTERM (#8923)
+
+- fix(mlx_tf): refuse roofline flags the warmup and decode timing cannot hold (#8911)
+
+- web: accept only ASCII letters as a currency code (#8903)
+
+- fix(mlx_tf): give the generate cross-draft model the target's context (#8910)
+
+- fix(mlx_tf): refuse empty and malformed references in verify and golden (#8909)
+
+- web: refuse a copy name or maker id that ends in a newline (#8908)
+
+- web: open Connect for an engine that lists no model (#8907)
+
+- web: keep a copy's check questions whole when their types are off (#8906)
+
+- web: let the self-hosted Hive registry accept publishes and votes (#8904)
+
+- app: tool output excerpts keep an error after a long log line (#8901)
+
+- web: refuse a saved chat message without text (#8890)
+
+- web: refuse a fleet address whose port is not a port (#8889)
+
+- fix(vulkan_tf): refuse non-finite GGUF block scales before QK repacking (#8886)
+
+- fix(vulkan_tf): refuse a DFlash mask token id past the target vocabulary (#8885)
+
+- fix(vulkan_tf): match the added-token reference to encode at every byte (#8884)
+
+- fix(mlx_tf): refuse a TFQ head width with no encoder (#8883)
+
+- main: read Slack and Discord routine grants as the connectors do (#8882)
+
+- main: apply the selected account only to the active provider (#8881)
+
+- main: settle a cluster setup receipt cancelled at its start write (#8880)
+
+- main: refuse a restore that overfills managed attachments (#8879)
+
+- main: keep a live run's job lease across a tool approval (#8878)
+
+- app: wait for IME composition in the SSH folder field (#8874)
+
+- app: leave IME Escape to the model settings profile name (#8873)
+
+- app: keep model drawers open while Escape cancels IME input (#8872)
+
+- app: ignore IME-settling keys in the model picker search (#8871)
+
+- app: show a Google Chat verification only under its space (#8870)
+
+- app: ignore IME-settling keys in the command palette query (#8869)
+
+- fix(vulkan_tf): refuse tap layers the target cannot capture (#8868)
+
+- fix(mlx_tf): sample empty-delta stream first tokens with their settings (#8867)
+
+- app: skill front matter reads ">-" and "|-" block scalars (#8899)
+
+- app: git hygiene fixes keep a file's CRLF line endings (#8898)
+
+- app: IMAP email conversations get their source's channel prompt (#8897)
+
+- app: in-channel approval falls back to the app when the prompt send throws (#8896)
+
+- app: list only completed edits in the thread recap (#8895)
+
+- app: let footnote links in chat scroll to their note (#8894)
+
+- app: show a finished background sub-agent's own status in the agent tree (#8893)
+
+- web: give a shared IPv6 loopback engine by this machine's name in Connect (#8892)
+
+- web: write small energy costs as decimals in Bench reports (#8891)
+
+- app: keep skill review verdicts outside failed JSON candidates (#8919)
+
+- app: keep Mattermost verification tied to source credentials (#8918)
+
+- app: preserve successful library purges across failed refreshes (#8917)
+
+- app: reflect exhausted Codex windows on CLI nodes (#8916)
+
+- fix(vulkan_tf): refuse a stream wave with no shared prefix and an empty delta (#8915)
+
+- fix(mlx_tf): refuse tf-rewind --gen 0 before sizing the token buffer (#8912)
+
+- fix(mlx_tf): refuse drafter head widths past u32 before loading (#8866)
+
+- mlx_tf: safetensors maps nothing on Windows, so its tests link there (#8865)
+
+- mobile: let the QR scanner accept the Android emulator host (#8826)
+
+- mobile: refuse an empty certificate pin in pairing links (#8825)
+
+- search filters: end a DST-gap day at the next midnight (#8824)
+
+- main: roll back path reservations when a room worker launch fails (#8822)
+
+- main: never let a room ASSIGN restart a completed ticket (#8821)
+
+- main: keep a deployment running when its stop never reached a machine (#8820)
+
+- cluster-node: report a revision without config.json as not staged (#8819)
+
+- app: web fetch decodes HTML entities once and keeps emoji (#8816)
+
+- app: event spine keeps its sequence after a purge and restart (#8815)
+
+- app: in-place sed, awk and find -fprint are not read-only commands (#8814)
+
+- app: a "Not approved" review pass no longer counts as an approval (#8813)
+
+- app: resolving one approval keeps a paused mission paused (#8812)
+
+- app: post-run memory dedup compares whole words (#8811)
+
+- fix(vulkan_tf): refuse stream delta ids past the vocabulary before staging (#8810)
+
+- fix(vulkan_tf): refuse a NULL prompt with a length in vktf_generate (#8809)
+
+- fix(vulkan_tf): refuse token ids past the vocabulary before the forward (#8808)
+
+- fix(mlx_tf): refuse sliding windows past u32 when a layer slides (#8807)
+
+- fix(mlx_tf): keep Qwen smart resize within max_pixels at extreme aspect ratios (#8806)
+
+- fix(vulkan_tf): accept only decimal digits in IPv4 listen hosts (#8862)
+
+- fix(vulkan_tf): refuse non-float tensors in the BF16 and F32 converters (#8861)
+
+- fix(mlx_tf): refuse vision patches that do not fill their grid (#8860)
+
+- fix(mlx_tf): refuse small-buffer tensors that overrun their budget (#8859)
+
+- document library: read self-closing workbook cells and rows (#8858)
+
+- app: terminal backlog cap does not cut inside colon or private CSI codes (#8850)
+
+- app: the event spine restores the first append after a crash (#8848)
+
+- vulkan_tf: validate full vision geometry and Gemma3 grid divisibility (#8844)
+
+- vulkan_tf: keep earliest duplicate BPE merge rank and preserve UTF-8 tails (#8843)
+
+- vulkan_tf: validate Llama3 and YaRN RoPE scaling divisors in config parser (#8842)
+
+- app: an empty export message names attachments only when it had some (#8840)
+
+- app: keep a menu open while Escape cancels IME composition (#8836)
+
+- cluster-node: a cancelled stop that stopped the process completes (#8854)
+
+- checkpoints: revert a turn whose file snapshot was undone (#8853)
+
+- tickets: judge a test run by its output, not its command text (#8857)
+
+- threads: a failover that cannot start leaves the run failed (#8856)
+
+- rooms: parking a room never revives its finished job (#8855)
+
+- app: end a read aloud when a newer read or Stop replaces it (#8833)
+
+- app: name Windows drive and UNC paths by their last segment (#8831)
+
+- app: only treat a whole-word "me" after "send" as email delivery (#8830)
+
+- app: round decode seconds before choosing their precision (#8832)
+
+- app: keep the transcript review open while Escape cancels IME input (#8838)
+
+- app: merge a provider Connect result into the latest draft (#8837)
+
+- app: show a local TTS check only for the endpoint it probed (#8835)
+
+- app: wait for IME composition in the project tag field (#8802)
+
+- app: report only the newest CLI detection result (#8801)
+
+- app: wait for IME composition in the automation builder (#8800)
+
+- fix(vulkan_tf): guard WeightArena slab, external view, and cache byte overflows (#8796)
+
+- fix(vulkan_tf): keep TFQ row-block metadata outputs atomic on error (#8795)
+
+- fix(vulkan_tf): bound device heap scan and handle short OOM response buffers (#8794)
+
+- fix(vulkan_tf): preserve NaN payloads in image BF16 conversion (#8793)
+
+- fix(mlx_tf): validate rope_scaling numerics and clamp EOS slice bounds (#8792)
+
+- app: a refused update check no longer stays on "Checking" (#8791)
+
+- fix(vulkan_tf): require vision biases to hold the length the encoder reads (#8775)
+
+- fix(vulkan_tf): check MLA q_a/kv_a norm and bias widths before loading (#8774)
+
+- fix(vulkan_tf): check attention and short-conv bias lengths before loading (#8773)
+
+- fix(mlx_tf): require vision biases to hold the length the encoder reads (#8772)
+
+- fix(mlx_tf): check Nemotron-H embed and small tensors before loading (#8771)
+
+- fix(mlx_tf): check routed expert sources against their slots (#8770)
+
+- settings: commit remote test results onto the newest draft (#8769)
+
+- settings: show Matrix verification only under its account (#8768)
+
+- incidents: delete incidents on the host, not only in the list (#8767)
+
+- app: a terminal hyperlink split after its ESC is still stripped (#8766)
+
+- ssh: keep a disconnect made while a host is still connecting (#8765)
+
+- app: strip common terminal escapes from composer terminal references (#8790)
+
+- app: a remote room start keeps its Orchestrator origin (#8789)
+
+- app: stop Markdown delimiters from joining local preview URLs (#8788)
+
+- app: a Codex window just under its limit is not shown as exhausted (#8787)
+
+- app: attach a plain Dockerfile or Makefile as text (#8786)
+
+- **Inkling 2 EXL3 prefill chunk-mark binary search:** Replaces quadratic chunk/reuse-mark scans in `prefill_steps` with exact binary search while preserving identical chunk boundaries.
+
+- **Indexed verbatim-suffix copy-drafter helper (refs #8045):** Adds O(1) hash-indexed verbatim-suffix copy matching and skip-chain eligibility reproducing `drafts.copyDrafts` byte-for-byte.
+
+- store: keep a CLI default that only another provider dropped (#8782)
+
+- document-library: skip dot-files in folder scans (#8781)
+
+- rooms: report a refused room merge as an error, not a conflict (#8780)
+
+- project skills: keep a revoke made while a trust rescans (#8779)
+
+- remote control: keep Google-local chats out of the doctor count (#8778)
+
+- **CUDA keyed_graph (#8071):** Synchronize the active CUDA stream before cuGraphExecDestroy in clear, refresh, and failed first-launch teardown, failing closed when synchronization fails. Thanks to @jayleaton.
+
+- **Inkling 2 Metal EXL3 partial-init leak fix:** Unwinds initialized pipeline prefixes cleanly when `Pipelines.loadSource` fails mid-load, with 24-slot host failure tests.
+
+- **Opt-in aarch64 Linux SME2 CPU projection contract (`TF_CPU_AARCH64_SME2`, refs #7459):** Adds strict capability-admission scaffolding and conflict checks for Ling F32 CPU projections while keeping default execution and portable arithmetic bit-identical.
+
+- app: search finds a boundary match that overlaps a rejected infix (#8760)
+
+- app: a padded model name cannot skip the profile revision check (#8759)
+
+- app: Chinese language tags from other regions stay Chinese (#8758)
+
+- app: Kokoro streaming does not time out while a chunk is playing (#8757)
+
+- app: a match in a partly scanned message no longer fails as changed (#8756)
+
+- app: a dropped plan step is not counted as open or unfinished work (#8755)
+
+- app: wait for IME composition in the custom terminal command (#8754)
+
+- app: keep Orchestrator list edits made during a host test (#8753)
+
+- app: let an IME composition keep Escape inside a dialog (#8752)
+
+- app: stop Controller capture after its prompt is cancelled (#8751)
+
+- app: a tool array argument sent as JSON text is decoded, not wrapped (#8763)
+
+- app: a plan step without text is dropped, not shown as [object Object] (#8762)
+
+- app: the first thread journal append after a crash keeps its own line (#8761)
+
+- app: round readiness ages before choosing their unit (#8747)
+
+- app: keep a configured provider's settings when discovery finds it again (#8746)
+
+- cluster-node: decode native CLI output across pipe chunk boundaries (#8745)
+
+- app: roll context token labels over to the next unit (#8744)
+
+- vulkan_tf: guard SPIR-V word count overflow and OOM atomicity (#8743)
+
+- vulkan_tf: cap partial KV prefix match and prefer exact ties (#8742)
+
+- vulkan_tf: make ReadStreamFile.close idempotent on recycled fds (#8741)
+
+- mlx_tf: validate block size in rowScale before scale ceiling check (#8739)
+
+- mlx_tf: reject zero-length and overflowing ConstPages reservations (#8738)
+
+- fix(vulkan_tf): refuse sliding windows wider than u32 on sliding layers (#8737)
+
+- fix(vulkan_tf): keep Qwen smart resize within max_pixels at extreme aspect ratios (#8736)
+
+- fix(vulkan_tf): refuse short PNM and RLE TGA payloads before allocating the image (#8735)
+
+- fix(mlx_tf): refuse token ids past the vocabulary before staging a chain (#8734)
+
+- fix(mlx_tf): refuse an Ergo-dspark mask token outside the target vocabulary (#8733)
+
+- fix(mlx_tf): check the DFlash target geometry before copying its LM head (#8732)
+
+- app: reject opaque-origin script URLs in the default Trusted Types policy (#8748)
+
+- Fixed desktop cluster applying preview transitions and state handling.
+
+- Fixed desktop cluster plan peer proof validation to enforce strict verification.
+
+- Fixed desktop fanout winner selection when the winning branch is already committed locally.
+
+- Fixed desktop safe-segment validator to accept benign filenames containing internal dots while blocking traversal.
+
+- Fixed desktop board generation so resolving an earlier request does not overwrite newer idea input.
+
+- Fixed desktop new-project modal so late git-init results only update the currently selected folder.
+
+- Fixed desktop inline rename inputs to ignore Enter and Escape during IME composition.
+
+- Fixed vulkan_tf Ergo weight loader to enforce embedding row and count validation on the raw FP32 bypass.
+
+- Fixed vulkan_tf TFQ shard loader to reject unaligned row-block metadata before GPU upload.
+
+- Fixed mlx_tf Ergo weight loader to validate linear tensor rank and dimensions before allocation and copy.
+
+- Fixed desktop attachment text extraction to allow retrying capability checks after transient failures.
+
+- Fixed desktop remote static server to validate canonical parent directories against the canonical renderer root.
+
+- Fixed desktop project tags normalization to preserve saved tag variants consistently.
+
+- Fixed desktop engine state refresh so stale snapshot responses do not overwrite newer push events.
+
+- Fixed desktop tray menu to reflect live engine availability accurately.
+
+- Fixed desktop SSH workspace key normalization to handle trailing slashes consistently.
+
+- Fixed desktop cluster-node systemd unit generation to quote WorkingDirectory paths safely.
+
+- Fixed desktop memory source validation to accept safe filenames containing double dots.
+
+- Fixed desktop CSV parser to handle mid-field quotes literally without corrupting fields.
+
+- Fixed vulkan_tf SPIR-V builder to emit Int8 storage capability and extension for u8 runtime arrays.
+
+- Fixed desktop connector action previews to preserve omitted recipient counts within the 200-character budget.
+
+- Fixed desktop address guard so public DNS hostnames starting with hex prefixes are not misclassified as IPv6 literals.
+
+- Fixed desktop model pull progress formatter so incomplete downloads never display 100%.
+
+- Fixed desktop usage window ETA formatter to avoid 60-minute/60-second rollover artifacts.
+
+- Fixed desktop usage token formatter to roll over K/M unit boundaries cleanly after rounding.
+
+- Fixed desktop OMP RPC client to immediately close when given an already-aborted signal and prevent late stdout from rearming its silence timer.
+
+- Fixed desktop workspace Git status parser to decode C-quoted paths.
+
+- Fixed desktop automation provider selection to resolve the default account consistently.
+
+- Fixed desktop automation completion parser to match exact verdict markers.
+
+- Fixed desktop thread agent tree to preserve nested subagent failure state.
+
+- Preserved concurrent desktop settings edits when async connector sync commits complete.
+
+- Fixed desktop question-card race where stale async status checks reopened settled forms.
+
+- Validated persisted desktop sidebar collapsed-project preferences before creating Set.
+
+- Fixed vulkan_tf host memory allocation to check alignment overflow and destroy buffers before freeing memory on error.
+
+- Fixed vulkan_tf GPU memory type loops, flush/invalidate alignment, and transfer span bounds against overflow.
+
+- Fixed mlx_tf TFQ metadata validation and writer to reject inverted offsets, zero dimensions, and invalid rates before writing.
+
+- Fixed mlx_tf linear verify-tree path to require a sequential parent chain before staging.
+
+- **Lanes drafter gate cleanup:** Release the one-stream drafter gate when an undrafted prompt pass fails.
+
+- Refused paired expert CUDA grids exceeding 2^31 - 1 blocks with host regression coverage.
+
+- **Inkling 2 Metal 8-bit global KV contract:** Add dormant E4M3 global-layer KV cache layout and fail-closed admission tests.
+
+- **Day-0 Cohere ASR v2 contract:** Add dormant `cohere_asr_v2` detection, front-end contract, weight-map index, recipe doc, and host tests.
+
+- **Core execution graph IR contract:** Add dormant graph IR, full-payload cache digest, and exact multi-row/head interpreter with host tests.
+
+- **Exactness-gated recipe selector:** Add `core/tune_select.zig` per-device recipe selection contract with exhaustive verification tests.
+
+- **Realtime voice WebSocket foundation:** Add realtime voice WebSocket protocol framing and session adapter with host tests.
+
+- **Flash Next CUDA MXFP8 lm_head contract (refs #7383):** Add dormant MXFP8 lm_head encoding contract and host regression tests.
+
+- Fixed Vulkan argreduce_combine to stride across >256 partials while preserving exact tie-breaking.
+
+- **DeepSeek-V4.1 Metal Apple10 register-lean decode:** Add opt-in register-lean EXL3 Metal kernels with exact TwoSum reduction order.
+
+- **GLM Metal explicit F32 activations (carries #7946):** Adds explicit F32 activation plumbing cleanly on current main while keeping default execution byte-identical.
+
+- Fixed desktop diff utility to short-circuit large identical text inputs cleanly.
+
+- Fixed desktop context preview so switching projects clears prior memory entries and rejects stale reloads.
+
+- Fixed desktop conversation search keyboard navigation to ignore IME composition events.
+
+- Fixed desktop project skills trust controls to serialize mutations across awaited recovery reads.
+
+- Fixed desktop model folders settings to ignore out-of-order library reads and recover initial state on cancelled pickers.
+
+- Fixed desktop Git tools so remote and SSH workspaces do not call the local worktree setter.
+
+- Fixed desktop webhook settings so completing a save only closes the submitted draft object.
+
+- Fixed desktop browser connector to reject unsupported JSON export roots cleanly.
+
+- Cleaned up abort event listeners after completed desktop retry waits.
+
+- Fixed vulkan_tf GGUF reader to reject non-finite F32/F16/BF16 scalar batches before quantizer dispatch.
+
+- Preserved quiet BF16 NaN encodings in the MLX engine TFQ converter.
+
+- Rejected invalid normalization epsilon values in Vulkan engine vision config loading.
+
+- Fixed mlx_tf weight packer to validate raw tensor rank, shape, scalar dtype, and payload byte size.
+
+- Fixed vulkan_tf timestamp range read to guard out-of-pool start indices against underflow.
+
+- Fixed vulkan_tf drafter config parser to reject non-finite or non-positive eps and theta values.
+
+- Fixed mlx_tf vision weight loader to validate QKV projection and bias span lengths before copying.
+
+- Fixed mlx_tf MLA affine weight loader to refuse non-U32 storage before reading packed words.
+
+- Preserved OutOfMemory error mapping in Vulkan engine parallel stream setup.
+
+- Fixed Vulkan engine HTTP listener to refuse unparseable bind hosts cleanly.
+
+- Fixed desktop timeline-toolcard unit test CommonJS default-import mocks under esModuleInterop.
+
+- Added checked bounds validation to Vulkan engine TFQ reference helper.
+
+- Fixed MLX engine residual add-and-norm selection for biased short convolution layers.
+
+- Fixed MLX engine speculative draft backoff clamp and saturating subtraction.
+
+- Fixed Vulkan engine pack cache writer to serialize structs without unaligned casts.
+
+- Fixed Vulkan engine SPIR-V validator to require two-word OpLabel instructions.
+
+- Fixed desktop file explorer to clear stale folder rows when switching folders fails.
+
+- Fixed desktop pinned-message jump to expand and scroll unmounted transcript pages.
+
+- Fixed desktop replay panel to discard stale async bundle imports across close/reopen.
+
+- Fixed desktop phone status race where completed replies overwrote final idle snapshots.
+
+- Fixed desktop SSH config parser to strip unquoted inline comments cleanly.
+
+- Excluded explicitly denied edit tool calls from desktop thread change recaps.
+
+- Preserved representable negative-tail router probabilities in the Vulkan Ergo reference.
+
+- Preserved existing skill ID and enabled state when opening a suggestion edit in desktop Skills.
+
+- Aligned Vulkan Ergo RoPE64 shader quadrant conversion with host behavior outside u32.
+
+- Validated image embedding rows against placeholder token counts in MLX engine prefill.
+
+- Added explicit empty prompt validation in MLX engine wave prefill.
+
+- Preserved OutOfMemory error mapping in Vulkan engine C API image encoding.
+
+- Validated image embedding rows against placeholder token counts in Vulkan engine prefill.
+
+- Fixed Vulkan engine SSE UTF-8 streaming flush and sink failure latching.
+
+- Replaced unsupported window.prompt in desktop Git tools with an inline commit message form.
+
+- Fixed desktop work pane resize drag cleanup on cancel, blur, or unmount.
+
+- Fixed desktop artifact preview race on rapid selection, close, or thread switches.
+
+- Fixed Vulkan engine BF16 vision conversion to preserve NaN values without rounding to infinity.
+
+- Fixed Vulkan engine dense TFQ store publication ordering on OOM.
+
+- Fixed Vulkan engine deflate decoder to reject oversubscribed Huffman code lengths.
+
+- Fixed MLX engine TFQ converter cleanup on OOM during tensor collection.
+
+- Fixed MLX engine scratch buffer cleanup on allocation ownership append OOM.
+
+- Fixed MLX engine vision RoPE table ownership order on sine allocation OOM.
+
+- Preserved newly typed desktop loop goal text when an earlier start request resolves.
+
+- Fixed desktop terminal input handler to respect active IME composition.
+
+- Fixed desktop weekly token usage Monday boundary calculation across DST transitions.
+
+- Hardened chat template evaluation and HuggingFace tokenizer regex/post-processor bounds.
+
+- Reused a single scratch buffer for discarded PNG text chunks to cap memory usage.
+
+- Flushed pending debounced notepad edits on desktop panel unmount or navigation.
+
+- Preserved newest timestamps when deduplicating desktop prompt input history.
+
+- Normalized split CRLF delimiters across chunk boundaries in remote SSE parsing.
+
+- Stopped active desktop audio playback cleanly when starting browser speech synthesis.
+
+- Prevented desktop remote pairing from reporting success when session token storage fails.
+
+- Preserved active login cancellation handles when an earlier cancelled login completes.
+
+- Rejected partial hidden-row truncation in MLX engine embedding prefill staging.
+
+- Preserved decoding entries for sparse vocabulary IDs in the Vulkan engine tokenizer.
+
+- Matched non-punctuation added tokens across all scan positions in the Vulkan engine tokenizer.
+
+- Validated original MoE projection dimensions across TFQ shards in the Vulkan engine.
+
+- Included shard content digests in Vulkan engine drafter cache fingerprints.
+
+- Handled incomplete trailing UTF-8 sequences cleanly on MLX engine SSE stream close.
+
+- Escaped tensor names and shard filenames in MLX engine converter JSON output.
+
+- Computed local calendar day windows using next local midnight across DST boundaries.
+
+- Isolated throwing retry observer callbacks so transient-error recovery completes.
+
+- Filtered malformed and null persisted recent-model entries in the desktop model picker.
+
+- Rejected invalid explicit clock times in the desktop automation schedule parser.
+
+- Preserved desktop automation rows when a deletion request fails.
+
+- Fixed server listener and speech-stream aborts on reset/pre-closed client connections.
+
+- Removed `trust_remote_code=True` from EXL3 quantizer tokenizer loading.
+
+- **DeepSeek-V4.1 Metal shared NAX funnel planner:** Add shared NAX window planner and checked host oracle with overflow-safe sizing.
+
+- Guarded Vulkan engine ISA decimal parsing against integer overflow.
+
+- Fixed 16-bit RGB PNG tRNS transparency matching in the Vulkan engine.
+
+- Fixed BMP RGB565 bitfield mask handling in the Vulkan engine image loader.
+
+- Fixed half-way tie rounding consistency in Vulkan engine image resizing.
+
+- Preserved quiet NaN encodings in MLX engine FP32-to-BF16 weight conversion.
+
+- Fixed filename OOM leak when enumerating TFQ shards in the MLX engine.
+
+- Hardened desktop agent sandbox reads with rooted `openat(2)` traversal and gated unvetted `web_fetch` under Full access.
+
+- **Parallel TFQ layer quantization planner:** Add a bounded-memory layer queue with checked reservation math and 128-padded output sizing.
+
+- **Adaptive reasoning effort (refs #7696):** Add opt-in `reasoning_effort=auto` and two-stage thinking budget controller in core lanes.
+
+- **SealKV Phase 2 trellis host codec (Fixes #7928):** Adds the SealKV Phase 2 bitshift-trellis host reference codec and host test coverage while keeping default serving unchanged.
+
+- fix(vulkan_tf): reject fractional packed bit widths in MLA affineLayout.
+
+- fix(vulkan_tf): handle empty symbol slice in mergeByScore.
+
+- fix(vulkan_tf): report element count 1 for scalar safetensors.
+
+- fix(mlx_tf): preserve quiet BF16 NaNs in vision f32ToBf16.
+
+- fix(mlx_tf): defer target tap schedule update until Ergo drafter init succeeds.
+
+- fix(mlx_tf): reserve list capacity before duplicating TFQ filenames.
+
+- Restricted web relay Myelin kernel changes to owner-only access (rejecting admin engine keys with 403).
+
+- Bounded the Inkling wave 22 Vulkan host dispatch recorder count to its array capacity.
+
+- **Inkling 2 Metal 1024-row prefill readiness:** Add differential prompt chunking and 1024-row readiness contract with host tests.
+
+- **Fused epilogue contract:** Add bit-exact fused softcap and clamped-SwiGLU reference contract with host tests.
+
+- Blocked automatic local application of remote projected actions in the desktop renderer.
+
+- Hardened paired-device room projection with an explicit allowlist and replaced backtracking workbook/PDF text regexes with linear-time scanners.
+
+- Validated GGUF config parameters before allocation in `vulkan_tf`.
+
+- Cleaned up optional ISA outputs on `vulkan_tf` pipeline creation error paths.
+
+- Validated vision head divisibility during `mlx_tf` model initialization.
+
+- Fixed stale prefix-cache slot invalidation in `vulkan_tf`.
+
+- Rolled back partially created drafter pipeline resources on `vulkan_tf` init failure.
+
+- Bounded `vulkan_tf` Inkling host dispatch recorder count to array capacity.
+
+- Validated looped serial capture completeness and hash counts in `tools/looped_serial/serial_compare.py` (exit 2 on invalid captures).
+
+- Rejected zero-sized DFlash2 drafter buffer allocations cleanly in `vulkan_tf`.
+
+- **DeepSeek-V4.1 Metal SSD macro-prefill contract:** Add opt-in layer-major SSD prompt planner and bit-exact host oracle.
+
+- Hardened `mlx_tf` and `vulkan_tf` HTTP servers to refuse non-`data:` chat image sources.
+
+- **Qwen4 Metal 4 NAX Q8 HC & fused `o_proj` foundation:** Adds standalone strict opt-in Metal 4 NAX Q8 HC and fused `o_proj` kernels with N32 pack-to-consumer host coverage while keeping default serving unchanged.
+
+- Prevented splitting multi-byte UTF-8 characters across SSE streaming chunks in `mlx_tf`.
+
+- Fixed shared-memory variance sum race in `vulkan_tf` vision LayerNorm.
+
+- Clamped out-of-domain rotary factors within `head_dim` in `mlx_tf` config parsing.
+
+- Widened BMP palette offset arithmetic before adding the DIB header size in `vulkan_tf`.
+
+- Drained pending GPU work before reading `out_tok_buf` in `mlx_tf` `model_io`.
+
+- Added explicit DFS stack bounds checking in `mlx_tf` `tree_steps`.
+
+- Fixed `Host.round` tie-to-even rounding for negative half-integers in `vulkan_tf`.
+
+- **Vulkan greedy negative-control subgroup fold:** Adds a capability-gated 1-barrier subgroup reduction variant for `contract_controls_greedy.comp` while keeping production finite scanning unchanged.
+
+- **DeepSeek V4.1 Metal EXL3 fast decode (#7958):** Add opt-in compensated-TwoSum fast decode (`TF_EXL3_FAST_DECODE=1`) for 1-8 row EXL3 with bit-identical greedy outputs. Thanks to @EugeneClaw.
+
+- **SealKV Phase 2 trellis codec (refs #7928):** Add dormant trellis quantization host contract and exhaustive unit verification suite.
+
+- **Streamed pre-head context refusal HTTP 400 JSON (Fixes #7279):** `/v1/chat/completions` and `/v1/completions` now return a proper HTTP 400 JSON error when a streamed request exceeds context before SSE headers are written.
+
+- **DeepSeek-V4.1 MLA chunk-split keys contract:** Add additive bit-exact chunk-split keys contract and host parity suite.
+
+- **CUDA unit SASS tool:** Build units in `cuda_unit_sass` matching `zig/build/cuda_fatbin.zig` with guarded `max_sm`. Thanks to @Bizuayeu.
+
+- **Vulkan GDN split subgroup reduction (Fixes #8082):** Fold `gdn_split`'s row-norm tree per subgroup and remove the 11-barrier shared tree. Thanks to @joshuaswarren.
+
+- **DeepSeek V4.1 Metal 4x1M KV pool admission & Engram cleanup (carries #8063):** Harden 4x1M KV pool admission, weight residency limits, and Engram table cleanup while preserving fixed `--parallel` precedence over `TF_DSV41_SLOTS`. Thanks to @EugeneClaw.
+
+- **`vulkan_tf` request float parsing:** Fall back safely on non-finite `getJsonF32` values in `server_request.zig`.
+
+- **`mlx_tf` server stop bounds:** Clamp active stop count and guard zero-span tail subtraction in non-streamed completion stop matching.
+
+- **`mlx_tf` vision position geometry guards:** Refuse malformed merge/grid/head dimensions and clamp interpolation indices before writing position or RoPE tables.
+
+- **`mlx_tf` SSE UTF-8 framing:** Buffer trailing incomplete UTF-8 byte sequences across SSE chunk boundaries without breaking stop-window matching or write-error latching.
+
+- **MCP tune tools:** Add `tune_catalog`, `tune_show`, `tune_verify`, and `tune_reset` MCP server tools with host tests.
+
+- **vulkan_tf C API image bounds:** Cap per-request image embeddings and fix encoder cleanup on error paths.
+
+- **vulkan_tf HTTP error/header safety:** Reject embedded NUL bytes in HTTP header values and JSON-escape error response payloads.
+
+- **mlx_tf wave SSE bounds:** Guard null emit context and out-of-range stream indices in wave SSE streaming.
+
+- Add opt-in CUDA VMM sleep/wake region scaffolding with fail-closed recovery and startup guards (`TF_CUDA_VMM_SLEEP_WAKE`).
+
+- **vulkan_tf parallel C ABI null guards:** Match the nullable `vktf_stream_parallel` C ABI and verify null-list/null-entry refusal through the exported symbol.
+
+- **mlx_tf checked layout arithmetic:** Prevent `usize` overflow in prefill, GDN, and MoE scratch layout sizing.
+
+- **vulkan_tf TGA palette stride:** Read 15-bit TGA color-map entries at their exact 2-byte stride.
+
+- **Flash Next CUDA TP=2 verify:** Add opt-in shared draws across TP=2 verify groups with host tests.
+
+- **MLX Engine vision resize exactness:** Use round-half-to-even in `smartResizeQwen` (`engines/mlx_tf/src/image.zig`).
+
+- **`vulkan_tf` exact bounded-heap top-k sampling:** Replaces full vocabulary sorting for small `top_k` in standalone `engines/vulkan_tf` with an exact worst-first heap preserving identical order and draws.
+
+- **Inkling 2 Mini CUDA vision admission contract (refs #7448):** Adds checked CUDA vision tower shape, grid-ceiling, and byte-budget admission contracts with host regressions.
+
+- **Ernie 5.5 CUDA (#8313):** Fit verify widths per stream opening depth. Thanks to @Bizuayeu.
+
+- **Vulkan Engine Windows SPIR-V helper:** Fix Windows PID formatting and POSIX symlink test guards in `engines/vulkan_tf`.
+
+- **MLX Engine SSE safety:** Latch SSE stop/failure state and prevent zero-`max_len` underflow in `engines/mlx_tf`.
+
+- **MLX Engine dual-rewind validation:** Clamp non-finite rewind decays and validate rewind bounds in `engines/mlx_tf`.
+
+- **Vulkan Engine O(N log N) Metaspace tokenizer:** Speed up score-ranked Metaspace symbol merges in `engines/vulkan_tf` with bit-exact host tests.
+
+- **SealKV bounded budget controller:** Add progressive bounded-memory SealKV middle-block budget controller with host verification tests.
+
+- **Metal TFQ shared routed `moe_mv` helpers (carries #8229):** Consolidates routed TFQ MoE matrix-vector helpers cleanly while preserving exact default serving outputs.
+
+- **Vulkan Engine completion OOM ownership:** Fix chat content text leak on hand-off failure in `engines/vulkan_tf`.
+
+- **MLX Engine weight-pack bounds:** Refuse affine metadata whose spans overrun packed buffers in `engines/mlx_tf`.
+
+- **Metal NAX prompt core consolidation (carries #7995):** Folds flint and ricursive NAX prompt attention helpers into shared core without changing default arithmetic.
+
+- **MLX Engine Ergo-dspark bounds:** Refuse out-of-range `u32` Ergo-dspark fields in `engines/mlx_tf` with host regression coverage.
+
+- **mlx_tf TFQ store hardening:** mlx_tf: guard TFQ store section spans, rowblock resize, open.
+
+- **mlx_tf hardening:** mlx_tf: refuse commitKeep rows the last verify cannot hold.
+
+- **vulkan_tf BF16 NaN and buffer alignment:** Preserve quiet NaNs in `f32ToBf16` and free `u16` weight buffers with `align(2)`.
+
+- **mlx_tf TFQ loader hardening:** Guard fusion arithmetic overflows, table bounds/alignment, shard spans, and OOM mmap cleanup.
+
+- **vulkan_tf server slots hardening:** Guard `SlotTable` OOM bind, LRU eviction, prefix rollback, and invalid slot bounds.
+
+- **vulkan_tf GGUF head geometry:** Reject GGUF key/value head counts that exceed or do not divide query heads.
+
+- **Qwen4 CUDA multi-row verify `fast_proj`/`fused_argmax` optimization (refs #8040):** Vectorizes `mlx8` multi-row loads and improves multi-row BF16 fused-argmax column parallelism with exact arithmetic order preserved.
+
+- **Standalone Vulkan engine hardening:** Release TFQ shard mappings and enumerated names cleanly on load failure.
+
+- **Standalone MLX engine hardening:** Guard empty sampler draws and non-finite probability normalization.
+
+- **Standalone Vulkan engine hardening:** Guard paged_kv bind overflow, snapshot deinit cleanup, and index bounds.
+
+- **Flash Next cold-tier warning recovery guidance (carries #7961):** Adds concrete cause and recovery advice to Flash Next cold-tier disk warnings.
+
+- **ERNIE 5.5 `prompt_logprobs` with chunk-boundary vocab guard (carries #8168):** Scores ERNIE 5.5 prompt tokens through the head and MultiMax at rank 0 with explicit `TokenOutOfVocab` bounds checks at chunk edges.
+
+- **DeepSeek V4.1 CUDA opt-in Coal4 path (refs #7504):** Adds opt-in coalesced 4-column CUDA kernel path with bounded row-count guards while preserving exact defaults.
+
+- **Server `X-Cfg-Gamma` formatting buffer & pipelined head-budget tests:** Widens `X-Cfg-Gamma` formatting buffer to 64 bytes (covering all `f32` bit patterns without panic/UB) and pins pipelined HTTP head-budget isolation.
+
+- **GLM Metal QMV template consolidation (carries #7930):** Collapses 15 BF16/F32 QMV specializations into a shared typed Metal template with exact symbol and registry preservation.
+
+- **Qwen4 Vulkan QSA partition barrier contract (refs #7260):** Pins aligned (28-barrier) and tail-inclusive (35-barrier) sparse partition geometry and gap-free tiling against the embedded `qwen4_qsa` shader.
+
+- **Standalone engine hardening/speedup:** mlx_tf: search each request read only for a header terminator.
+
+- **Standalone engine hardening/speedup:** mlx_tf: guard pipeline ledger capacity before acquisition.
+
+- **Standalone engine hardening/speedup:** vulkan_tf: publish optional transfer resources after.
+
+- **Standalone engine hardening:** mlx_tf: free the TFQ grid on allocation failure and escape.
+
+- **Standalone engine hardening:** vulkan_tf: refuse unknown-dtype tensors whose element count.
+
+- **Standalone engine hardening:** mlx_tf: reject zero-layer mapped caches.
+
+- **Standalone engine hardening:** vulkan_tf: validate row-block metadata before writing.
+
+- **Standalone engine hardening:** mlx_tf: guard prefix cache eviction tie-break, restore.
+
+- **Standalone engine hardening:** vulkan_tf: guard drafter quantizer finite weights, span.
+
+- **Standalone engine hardening:** vulkan_tf: refuse GGUF tensor counts the file cannot hold.
+
+## 1.4.4
+
+- **`engines/mlx_tf` TFP5 per-rowblock metadata validation:** mlx_tf: validate TFP5 per-rowblock metas before sizing their.
+
+- **MLX engine Ergo router and RoPE runtime bounds:** mlx_tf: bound Ergo reference router selection and RoPE table
+
+- **MLX engine exact affine bit-width divisibility:** mlx_tf: reject fractional affine row bit widths
+
+- **Vulkan engine cache ABI dimension checks:** vulkan_tf: check cache record dimensions before narrowing
+
+- **Vulkan engine VRAM reserve overflow guard:** vulkan_tf: saturate overflowing memory reserve conversions
+
+- **MLX engine WsRuns bounds/fast-exit and single-alloc chat formatting:** perf(mlx_tf): add O(1) WsRuns fast-exit/bounds and
+
+- **Vulkan engine speculative chain/tree bounds hardening:** fix(vulkan_tf): guard speculate verifier slice bounds, tree
+
+- **Vulkan engine device-memory bounds & overflow hardening:** vulkan_tf: guard device_memory alignment overflow, bounds,
+
+- **MLX engine `ConstPages` lifetime and overflow guards:** mlx_tf: reset ConstPages state on deinit and bound reserve
+
+- **CUDA bulk RoCE bounds validation:** Hardens bulk RoCE transfer shape and MoE combine parameter admission with host regression coverage.
+
+- **GLM-5.3 EXLR8 home manifest derivation (Fixes #7375):** Derives a verified EXLR8 home manifest from experts indexes when `exlr8-manifest-home.json` is absent, with named refusals for ambiguous or incomplete indexes.
+
+- **GLM CUDA scratch wait-before-free & Metal image preflight:** Proves CUDA context completion before freeing old scratch buffers on growth and validates GLM Metal images before clearing spans.
+
+- **Flash Next Metal MTP 35B width derivation (Fixes #8225):** Derives Metal MTP tensor widths, strides, and grids from `Run.shape` instead of hardcoded 125B constants, fixing 35B Metal MTP acceptance while keeping 125B strides identical.
+
+- **CUDA `experts_pair` geometry bounds guard:** Refuses mismatched `b` stride/slots or unaligned `split` before kernel launch with host regression tests.
+
+- **CUDA contract (#8167):** fix K32 control registration and refresh sm_121 records so the kernel contract passes on GB10 with CUDA 13.0. Thanks to @jschmied.
+
+- **DeepSeek V4.1 Metal EXL3 `errdefer` cleanup:** Releases partially initialized EXL3 matrix-vector buffers on error paths without changing default math.
+
+- **DeepSeek V4.1 CUDA shadow-slot tree with segment geometry validation (carries #8021):** Adds shadow-slot tree verification and validates token/parent/draw slice lengths before allocation or indexing.
+
+- **Vulkan engine drafter cache overflow guard:** vulkan_tf: check drafter cache budget additions
+
+- **MLX engine exactness & bounds hardening:** mlx_tf: check every safetensors dtype's shape against its
+
+- **MLX TF Metal 4 staging drain & QK64 drafter dispatch:** Gates Metal 4 lifecycle drains on persistent capability, hardens splice-buffer staging checks, and aligns 49–64-row drafter QK dispatch.
+
+- **Vulkan TF DMA lifetime safety:** Holds deferred-free DMA buffers across uncertain queue submissions, skips `VK_NULL_HANDLE`, and preserves full buffer ownership metadata.
+
+- **Vulkan TF exact O(N log N) BPE heap merge & short-chunk stack scratch:** Replaces quadratic BPE scans with a rank/left-index heap and zero-alloc no-merge fast exit over #8316's ByteLevel scratch.
+
+- **`engines/mlx_tf` (mlx_tf: check non-streamed stop sequences on the new tail):** Hardens standalone `engines/mlx_tf` validation/indexing while preserving exact valid outputs.
+
+- **`engines/mlx_tf` (mlx_tf: invalidate prefix metadata on generation bookkeeping):** Hardens standalone `engines/mlx_tf` validation/indexing while preserving exact valid outputs.
+
+- **`engines/vulkan_tf` (vulkan_tf: check MLA dimension sums during validation):** Hardens standalone `engines/vulkan_tf` validation/indexing while preserving exact valid outputs.
+
+- **`engines/vulkan_tf` (vulkan_tf: match added tokens by hash, and never match an):** Hardens standalone `engines/vulkan_tf` validation/indexing while preserving exact valid outputs.
+
+- **Inkling 2 Metal EXL3 shared warmup & head drafting (carries #8100):** Times Metal EXL3 shared widths and enables priced shared-head drafting with partial-allocation cleanup. Thanks to `@mrv777`.
+
+- **Nemotron Metal template consolidation (carries #8109, refs #6895):** Collapses Nemotron `xsum` and `sample` Metal kernel variants into shared parameterized templates with identical kernel symbols.
+
+- **Qwen27 Lens residual-stream probe data-plane scaffold (refs #6708):** Adds isolated BF16 residual-probe recording/read scaffold and `test-lens-host` (`10/10`) with zero default serving changes.
+
+- **Isolated Metal TB5 MCDMA SP planner & channel helpers:** Adds deterministic sequence-parallel planning, checked bounds, and fake-transport contract tests while keeping default serving untouched.
+
+- **DFlash selector parent-weight hoist (`qwen4-godmode` slice):** Hoists invariant `pred * proj` weights once per parent in `dflash/selector.zig` with bit-identical strict `f64` oracle and NaN-refusal host tests.
+
+- **MLX TF exact special-token index & empty-token loop fix:** Replaces linear special-token scanning with an exact descending-length hash index and excludes empty special tokens to prevent infinite loops.
+
+- **MLX TF `VisionConfig.load` geometry hardening:** Rejects zero/non-square/overflowing Qwen-VL and Gemma3 SigLIP vision config geometries before loading while keeping valid models bit-exact.
+
+- **MLX TF vision position bounds hardening:** Validates vision position grid geometry cleanly before allocation or indexing while preserving exact valid outputs.
+
+- **Vulkan TF bounded image decode & zlib-bomb output cap:** Caps decoded image area at `2^26` pixels before allocation and bounds `inflateZlib` output to the exact expected scanline size.
+
+- **MLX TF safetensors packed-embedding rank bounds:** Bounds `scales` and `biases` ranks against fixed shape arrays before slicing or indexing.
+
+- **Vulkan TF GGUF reader declared-EOF preflight guard:** Rejects reads exceeding remaining declared file bytes before mutating destination buffer or reader state.
+
+- **MLX TF `compileTreeSteps` atomic error output preservation:** Stages tree schedule words locally so `TooManyBranchSlots` errors leave caller output untouched.
+
+- **Vulkan TF `ReadStreamFile.seek` signed-offset guard:** Rejects offsets above `maxInt(i64)` cleanly before POSIX/Windows seek calls without panicking.
+
+- **Isolated Metal NAX FP8/W4A8/W8A8 prefill sources:** Adds Metal NAX prefill primitives and coverage registration while keeping default serving untouched.
+
+- **Inkling 2 Mini CUDA FP8 KV layout & refusal contract (refs #7448):** Adds E4M3 FP8 KV geometry helpers and clean pre-open `--kv-cache fp8` refusal while keeping default BF16 serving untouched.
+
+- **SealKV Phase 1 per-channel offset subtraction (Fixes #7904, carries #7905):** Adds the deterministic host reference codec and unit tests for SealKV Phase 1.
+
+- **MLX TF empty-rank-map BPE fast path:** Avoids node/heap scratch allocation when a BPE tokenizer has an empty merge rank map while preserving exact token IDs.
+
+- **Vulkan TF GGUF read geometry admission:** Rejects non-whole-block and mismatched-size GGUF tensors before output allocation or file access.
+
+- **`mlx_tf` bounded tokenizer vocab/added-token validation:** Enforces checked vocab and added-token ID bounds during tokenizer initialization in standalone `engines/mlx_tf`.
+
+- **`vulkan_tf` reusable SSE emitter & JSON finish fix:** Reuses a per-request chunk buffer, places `finish_reason` cleanly inside the choice object, and fixes Windows socket-type compatibility in `server_emit_test.zig`.
+
+- **Flash Next CUDA long-context draft room & select-form graph keys (refs #8067):** Keys decode graphs by select-kernel form past 131k positions and bounds draft room with saturating arithmetic across batched, DFlash2, and per-stream draft paths.
+
+- **`mlx_tf` exact compute/buffer hardening:** mlx_tf: keep small Metaspace BPE scratch on the stack.
+
+- **`vulkan_tf` exact compute/buffer hardening:** vulkan_tf: keep short ByteLevel BPE scratch on the stack.
+
+- **Initial draw drain and Metal completion fence:** Drains replaced/failed initial draw handles cleanly in `core/lanes/open.zig` and adds an acquire memory fence after observed Metal command completion in GLM `finish_boundary.zig`.
+
+- Add opt-in Qwen4 Metal GPU-resident keyed-noise coupled sampled verification (`TF_QWEN4_COUPLED_VERIFY`, default off) with kernel contracts and opt-in admission accounting.
+
+- **Opt-in `readout_only` request contract (refs #7698):** Adds strict validation and fail-closed HTTP 400 refusal for `readout_only` requests while keeping default requests byte-identical.
+
+- **Day-0 `minicpm5_moe` format, TFQ sidecar validator, and host reference:** Adds `MiniCPM5-15B-A2.5B-TFQ-4.50` config/sidecar validation, fit planning, host reference/oracle, and structured admission diagnostics.
+
+- Add per-pool reserved verify sink rows and opt-in `TF_VERIFY_SINK_AUDIT` NaN/Inf canary and SHA-256 live-page audit with strict startup refusal while unwired.
+
+- **`mlx_tf` `/v1/stream-parallel` `WaveSseCtx` hardening:** Extracts the parallel-wave SSE emitter with clean `defer deinit` cleanup and broken-stream suppression in standalone `engines/mlx_tf`.
+
+- **`vulkan_tf` HTTP framing validation:** Rejects duplicate `Content-Length`, unsupported transfer encoding, and truncated/oversized bodies before dispatch in standalone `engines/vulkan_tf`.
+
+- **`vulkan_tf` config geometry & numeric hardening:** Validates finite config numbers, head/GQA/MLA geometry, and partial-rotary bounds before loading in standalone `engines/vulkan_tf`.
+
+- **`mlx_tf` reusable-buffer SSE chunk writer:** Reuses a per-request chunk buffer in standalone `engines/mlx_tf` streaming completions with exact wire parity and clean failure stop handling.
+
+- **`mlx_tf` exact bounded-heap top-k sampling:** Replaces full vocabulary sorting for small `top_k` in standalone `engines/mlx_tf` with an exact worst-first heap preserving identical order and draws.
+
+- **`mlx_tf` Metal 4.1 NAX acceleration across all models:** Adds Metal 4.1 NAX SwiGLU MoE, raw 6/8-bit/BF16 linear, NAX FlashAttention-2 prefill, zero-barrier `qk_64_nosplit`, and coalesced 6/8-bit decode + fused argmax (2.87× LFM2.5 prefill, +23–36% decode, 1.24× Qwen3.5-2B prefill, bit-exact).
+
+- **`mlx_tf` drafter backlog and sample-path hardening:** Tightens bounds and state cleanup in standalone `engines/mlx_tf` drafter backlog and model sample helpers.
+
+- **`mlx_tf` owned request-head lifetime hardening:** Eliminates borrowed `RequestHead` lifetime risk and hardens request handling in standalone `engines/mlx_tf`.
+
+- **Opt-in GLM Metal mixed-width g64 NAX prefill (`TF_GLM_MIXED_NAX`, refs #7955):** Adds default-off mixed-width group-64 NAX routed MoE prefill dispatch on Metal with isolated persistence policy and strict admission tests.
+
+- web: require a completed response in the Codex CLI connection check (#8284). Thanks to @garvrao80.
+
+- **`vulkan_tf` vision config validation:** vulkan_tf: refuse unsafe Qwen vision geometry before loading.
+
+- **`mlx_tf` pack-cache span & disjointness hardening:** Rejects out-of-range QK/MoE descriptors, overlapping cache buffers, and unowned save references in standalone `engines/mlx_tf`.
+
+- **Inkling 2 (#8140):** avoid replaying native replies at streaming stop prefixes. Thanks to @Droptops.
+
+- **Vulkan TF (#8145):** collapse buildArgmaxF32 9-barrier tree to 1-barrier subgroup reduction.
+
+- **`vulkan_tf` hardening:** fix(vulkan_tf): guard empty SparseDist sampling and.
+
+- **`vulkan_tf` hardening:** fix(vulkan_tf): eliminate vision pipeline double-destroy and.
+
+- **`vulkan_tf` hardening:** vulkan_tf: validate sparse KV layout before resource.
+
+- **`mlx_tf` P0 tree-bounds, const-page & reset hardening:** Bounds draft-tree verification and drafter absorption, hardens const-page ownership, and propagates `Model.reset` refusals cleanly.
+
+- **Metal 4 `metal_lint.py` cooperative-tensor & `tensor<threadgroup>` view support:** Recognizes `get_capacity`/`is_valid_element` and non-allocating `tensor<threadgroup ...>` helper views while preserving strict `threadgroup-scope` checks.
+
+- **`mlx_tf` ownership & safety hardening:** mlx_tf: release vision buffers when ownership tracking fails.
+
+- **Inkling 2 CUDA DSpark `Drafter.reserve` host coverage (refs #7156):** Adds caller-side host regression tests for DSpark stream reservation growth, cap refusal, and rollback.
+
+- **`engines/vulkan_tf` deterministic hardening:** vulkan_tf: validate drafter quantizer shapes before reading.
+
+- **`mlx_tf` deterministic edge-case & cleanup hardening:** mlx_tf: release chat text when ownership registration fails.
+
+- **Ling x86 AVX2 four-way multi-thread test coverage (refs #7616):** Adds `1/2/3/4/8`-thread byte-parity regression coverage for the opt-in Ling AVX2 expert projection pool.
+
+- **`vulkan_tf` tokenizer added-token bounds & duplicate-ID ownership hardening:** Bounds added-token IDs before decode-table allocation, fixes duplicate-ID/OOM ownership on failure, and adds `test-tokenizer-safety-host` coverage.
+
+- **`mlx_tf` prefill layout ceiling group-count & shared-expert scratch sizing:** Rounds prefill group counts upward and accounts for loaded shared-expert widths before allocating prefill scratch, with 4 host regression tests.
+
+- **`mlx_tf` `batch_wave.runWave` overflow leak fix:** Validates `checkedCachedTokens` before allocating `per_stream_tokens` so overflow refusals never leak memory, with host regression coverage.
+
+- **Opt-in Vulkan argreduce subgroup fold (`TF_VULKAN_ARGREDUCE_SG`):** Reduces `argreduce_chunk` and `argreduce_combine` barriers from 9 to 1 under explicit opt-in and subgroup capability checks while preserving tie-breaking.
+
+- **`vulkan_tf` standalone bounds & dispatch hardening:** vulkan_tf: fix shard map UAF, affine quant unpacking/bounds,.
+
+- **DeepSeek V4.1 Metal `prompt_logprobs` (carries #8123):** Enables `prompt_logprobs` on DeepSeek V4.1 lane host and Metal target with exact token ranking and combined-field scoring. Thanks to `@EugeneClaw`.
+
+- **`mlx_tf` `dual_rewind` bounds, restore planning, and host tests:** Hardens tape/capture range checks, extracts `dual_rewind_restore.zig` with validated conv-history restoration, and wires `test-dual-rewind-host` into default tests.
+
+- vulkan_tf: refuse NULL C API pointers and harden sampler edge cases (#8213).
+
+- mlx_tf: harden pack_validate and quant_geom bounds and overflow checks (#8208).
+
+- **mlx_tf (#8205):** Fix tokenizer OOM double-free and duplicate-ID ownership; allocate replacement bytes before freeing prior slots.
+
+- **Standalone `engines/vulkan_tf` native-32 exact vision norm barrier reduction (#8191):** vulkan_tf: preserve native wave32 vision norm topology
+
+- mlx_tf: harden image bounds/OOM guards and wire test-image-host into default test (#8222).
+
+- vulkan_tf: harden pack cache entry validation, duplicate-key ownership, and StreamFile close (#8218).
+
+- vulkan_tf: split GGUF modules (<=600L) and fix duplicate-key UAF and OOM leaks (#8215).
+
+- mlx_tf: refuse NULL C API paths/buffers and harden sampler edge cases (#8214).
+
+- **mlx_tf: fix TFQ/TFQ store double-frees, MoE max_eid (#8190):** Standalone engines/mlx_tf exactness, bounds, and allocation hardening with host regression tests.
+
+- **vulkan_tf: fix safetensors duplicate-key UAF/double-free and (#8189):** Standalone engines/vulkan_tf exactness, bounds, and allocation hardening with host regression tests.
+
+- **Standalone `engines/mlx_tf` exact optimization (#8177):** mlx_tf: validate RGB backing and merge alignment in vision
+
+- **MLX TF batched drafter backlog flush:** Removes per-chunk `waitIdle` serialization during drafter context-backlog flushing in standalone `engines/mlx_tf`.
+
+- **MLX TF chunked `absorbContiguous` bounds hardening:** Chunks contiguous tap absorption in slices of `<=128` rows with exact offset order in standalone `engines/mlx_tf`.
+
+- **MLX TF exact BPE tokenizer optimization:** Accelerates BPE merging in standalone `engines/mlx_tf` with strict sentinel handling and exact token-ID parity.
+
+- **Vulkan TF cache-dir error hardening:** Propagates and tests cache directory creation errors cleanly in standalone `engines/vulkan_tf`.
+
+- **TFQ8R Hadamard-rotated int8 weight codec (Fixes #7931, carries #7932):** Adds the standalone `engines/mlx_tf` TFQ8R codec with subnormal refusal and unit test suite. Thanks to `@joshuaswarren`.
+
+- **MLX TF perf (#8147):** Replace per-vocab penalty hash lookups with an O(|seen|) bitset in the MLX sampler, keeping outputs bit-identical.
+
+- vulkan_tf: make SuffixIndex.reset O(1) via epoch-stamped buckets (#8200).
+
+- **vulkan_tf: keep KV growth copy buffers past unconfirmed (#8188):** Hardens standalone engines/vulkan_tf KV growth copy operand lifetime, SPIR-V temp cleanup, DMA collect pinning, and shared-path fixture ownership (closes 845-S-T1).
+
+- **GLM Metal queued-round completion fence:** Hardens queued-round completion fencing on Metal without changing default arithmetic or serving pins.
+
+- Add opt-in Qwen4 Metal row-parallel verifier QK-norm + RoPE with fused KV-ring staging (`TF_Q4_ROWPAR_QKN`, default off) and launch-record/numerical contracts.
+
+- vulkan_tf: keep added-token ownership valid on allocation failure (#8202).
+
+- mlx_tf: coalesce HTTP sendJson into single write and guard Content-Length overflow (#8201).
+
+- **mlx_tf: validate pack_cache descriptors/layer kinds and fix (#8197):** Standalone engines/mlx_tf exactness, bounds, and allocation hardening with host regression tests.
+
+- **vulkan_tf: fix TFQ MoE overflow/sparse-alloc DoS and TFQ (#8196):** Standalone engines/vulkan_tf exactness, bounds, and allocation hardening with host regression tests.
+
+- **mlx_tf (#8206):** Free trained centroids when TFQ conversion scratch allocation fails, via errdefer cleanup.
+
+- **MLX TF draft-tree bounds and 8-slot hardening:** Validates draft-tree parent bounds, output capacity, and 8-slot exhaustion in standalone `engines/mlx_tf`.
+
+- **Opt-in Flash Next TP=2 adaptive host wait (`TF_FLASHNEXT_TP_NAP`, refs #7090):** Adds default-off bounded backoff for TP request/answer/step waits while keeping unset cadence and math unchanged.
+
+- **Vulkan TF perf (#8151):** Cut TFQ FWHT-128 and 256-sum LDS barrier stages up to 50% while preserving bit-exact FP32 outputs.
+
+- Add opt-in fail-closed CUDA peer-fabric round-trip verification scaffolding (`TF_CUDA_PEER_FABRIC_ROUNDTRIP_VERIFY`).
+
+- **Metal EXL3 partial pipeline unwind:** Releases already-built EXL3 matvec pipelines on mid-initialization failure instead of leaking Metal pipeline objects.
+
+- **Standalone `engines/mlx_tf` safetensors & quantization bounds hardening (#8182):** mlx_tf: fix safetensors key/mmap leaks and checked shape
+
+- **vulkan_tf: harden PNG/BMP/TGA/resize image bounds and (#8181):** Standalone engines/vulkan_tf image decoder bounds/unfilter/base64 exactness hardening.
+
+- **vulkan_tf: render long JSON numbers in tool arguments without (#8180):** Standalone engines/vulkan_tf exact JSON/runtime optimization with host unit tests.
+
+- **Inkling 2 CUDA grammar masks & strict tools (fixes #8060):** Wires `first_masked` and constrained grammar masks across Inkling 2 CUDA verify/draft/sampled paths so strict tools, `tool_choice` required/named, and `json_schema` work without 400 refusals.
+
+- **Vulkan TF single-write HTTP JSON responses:** Coalesces HTTP header and JSON body sends in standalone `engines/vulkan_tf` with exact wire-byte parity.
+
+- **MLX TF exact suffix-index epoch stamps:** Replaces repeated suffix-index clears in `engines/mlx_tf` with epoch stamping while preserving exact draft proposals.
+
+- **tools/tests: pace the qualify live run past CPU-load stalls (#8179):** Stabilizes tools/tests/test_bench_profile_qualify.py LiveRunTests against host CPU-load timing jitter.
+
+- **Adaptive-depth telemetry reporting (fixes #8034):** Reports effective `TF_ADAPTIVE_DEPTH` state in `speculative.adaptive` telemetry and updates adaptive-serving documentation with host regression coverage.
+
+- **Vulkan TF exact barrier reduction:** Eliminates redundant shared-memory barriers in standalone `engines/vulkan_tf` while preserving bit-exact results.
+
+- **Web AMD/HIP (#8146):** Detect discrete AMD cards (HIP) for the machine card, fit planner, and memory panel. Thanks to @router0mail.
+
+- **`mlx_tf` constant-page recycle generation guard:** Tracks page-object identity and recycle generation in `EncoderCache` so recycled pages never serve stale constant-dedup hits.
+
+- **`vulkan_tf` `drafter_spv` exact single-subgroup fast path:** Eliminates LDS traffic and workgroup barriers when `sg_size >= wg_size` while keeping multi-subgroup default reduction order bit-identical.
+
+- **Parallel tool-result ordering fix across `/v1/chat/completions` and `/v1/responses`:** Prevents swapped tool results when parallel calls return out of order, verified with both null and nonempty tool lists.
+
+- **QTIP 3.25-bpw bitshift-trellis host reference (Fixes #7907):** Carries #7908 adding the bounded `qtip325` host reference codec and `test-qtip325-host` suite (thanks to @joshuaswarren).
+
+- Add opt-in Qwen4 sparse-index state framing (`TF_QWEN4_SSD_SPARSE_STATE`) for exact SSD prompt cache images with strict tag/CRC/SHA-256 validation.
+
+- **CUDA EXL3 decode (#8050):** Add Hopper+ L2 eviction hints to EXL3 decode GEMM/GEMV loads so single-use trellis weight streams do not pollute L2 while reused activations stay resident. Thanks to @micachi.
+
+- **DFlash2 draft-tree crash hardening (addresses #7688):** Guards `draft_tree.zig` against NaN/-Inf/extreme log-chances and short output slices so non-finite scores cannot trigger undefined casts or out-of-bounds writes, preserving exact finite math.
+
+- **Qwen4 Metal residency (#8065):** Replace O(N) slot ownership scans, repeated gpuAddress queries, and O(N^2) per-layer resource dedup with O(1) slot validation, cached GPU addresses, and generation-tagged per-encoder tracking. Thanks to @jayleaton.
+
+- **`mlx_tf` prefix-cache state hardening:** Hardens prefix-cache state ownership, lifecycle cleanup, and exact matching in standalone `engines/mlx_tf`.
+
+- **`vulkan_tf` DFlash2 Top-K16 1-barrier subgroup reduction:** Cuts dynamic workgroup barriers per DFlash2 drafting step from 321 to 65 (-79.8%) in `drafter_attn_kernels.zig` while preserving bit-exact tie and signed-zero semantics.
+
+- **Opt-in bit-exact `vulkan_tf` chunked GDN scan (`VULKAN_TF_GDN_CHUNK_SCAN`):** Adds default-off chunked GDN scan parity and single-owner Vulkan pipeline teardown cleanup.
+
+- **Vulkan Qwen4 BF16 projection ordered slice reduction (Fixes #7253):** Eliminates redundant barriers in `qwen4_bf16_projection.comp` while preserving exact ordered accumulation.
+
+- web: opt-in notice when a newer TensorFold release exists (#7878). Thanks to @router0mail.
+
+- **GLM Metal working-set residency bound (fixes #7159):** Caps GLM's Metal residency set and later joins against the GPU's recommended working set with an 8 GiB submission reserve so large checkpoints do not stall submissions under default residency.
+
+- **Tmpfs/ramfs guard for default disk spill (fixes #7447):** Probes the default spill directory's Linux filesystem type and disables implicit disk spill on `tmpfs`/`ramfs` so servers with RAM-backed `$HOME` do not OOM, while keeping explicit overrides working.
+
+- vulkan: name required and found API versions on device refusal (#8064). Thanks to @Haki0x.
+
+- **Qwen4-35B-A3B CUDA Flash Next build docs (#8041):** Documents the Flash Next build recipe for Qwen4-35B-A3B on CUDA across the recipe guides.
+
+- **Unbounded concurrency for `engines/mlx_tf` & `engines/vulkan_tf`:** Admits prefix-forked parallel streams by available memory rather than hardcoded small caps, with pre-mutation checked `u32` wave-stat overflow refusal (`-7`).
+
+- **GLM Metal forced-close ring handle drain (fixes #8073):** Reads replaced queued draw handles when `thinking_budget` or `--loop-guard` injects a forced close token, preventing HTTP 500 `HandleOutOfStep` ~64 tokens after the cut.
+
+- **Flash Next CUDA contiguous KV cache pooling (#8066):** Packs per-layer KV, indexer-key, and pooled-key caches into a single 256-byte-aligned block managed by a best-fit `Parts.kvs` pool, eliminating repeated `cuMemAlloc`/`cuMemFree` overhead on warm lane reuse (verified bit-exact on GB10, +1.1%–1.8% decode at 16K).
+
+- core(lane_host): batch per-round decoded status delivery (#8062). Thanks to @jayleaton.
+
+- Add opt-in lazily-loaded CUDA TFQ grouped 64-row MoE prefill and fused SwiGLU kernel image while preserving all default shipped TFQ kernels byte-identically.
+
+- metal(nemotron): collapse 36 packed coop and up_relu2 kernels into three Metal templates and one AOT translation unit (Refs #6895, #7922)
+- Add exact Inkling 2 Mini Base variant support on Metal via the shared Inkling 2 Metal engine.
+
+- Add opt-in CUDA device-resident token feedback and 2-slot decode input ring scaffolding (`TF_X_DECODE_FEEDBACK`, default off, strict refusal while unwired).
+
+- Server: a tensor a pack or a checkpoint index does not hold, a projection with no scales and an MTP block with no base tensor are named in the log where the load fails with `MissingTensor`, instead of failing without saying which tensor. DeepSeek-V4.1's plan and projections and Living Weights' shard reads report them; the messages are unchanged.
+
+## 1.4.3
+
+- **Inkling 2 Mini Metal EXL3 drafted startup (#8055, @jschmied):** Draft attached heads on lone rounds only when shared-round target timings are absent, restoring drafted startup across `--parallel` widths while preserving shared copy verification and the unpriced shared-draft guard (#8032).
+- **Qwen4 DFlash2 & Inkling 2 CUDA DSpark startup:** Keep unpriced Qwen4 Metal/CUDA DFlash2 and Inkling 2 CUDA DSpark drafters in lone rounds by default while preserving `TF_QWEN4_DFLASH_SHARED_2=1`, shared copy rounds, and explicit `--mtp-drafts` startup refusal.
+
+- cuda tfq6: the batched A8 MoE kernels quantize X once a projection and read the next block's words ahead (#7965). Thanks to @Bizuayeu.
+
+- Add Flash Next CUDA TP=4 world, collective, and per-rank follower MTP memory accounting support (TP=1/TP=2 defaults unchanged).
+
+- Cap Qwen4 Metal upload stages with a combined 64-stage free+waiting limit and pass init-cached node budgets into CUDA DFlash/DSpine staging.
+
+- Drama 3: share engine orchestration across CUDA and Metal bindings with binding-contract checks (#6051, part of #4860). Thanks to @lxman.
+
+- cuda(fitq): guard fused activation lookup for 8192-point rotations (#7962). Thanks to @rluisr.
+
+- Add opt-in CUDA Blackwell SwiGLU/L2/PDL prefill controls, zero-sync W4A8 staging, and fail-closed bulk RoCE collectives.
+
+- metal(qwen3_5): collapse 7 qmm kernels into one shared Metal template (Refs #6895, #7979)
+
+- qwen4(metal): add opt-in chunk-invariant prefill mode (TF_QWEN4_PREFILL_INVARIANT, default off)
+
+- inkling2 cuda: DFlash2 prices lone depths from a timed one-slot verify; shared rounds charge a fixed block's real hold (#7866). Thanks to @jschmied.
+
+- drama3: share forward schedule across CUDA and Metal bindings (#4860 D1) (#5941). Thanks to @lxman.
+
+- cache: enforce media-content-keyed audio prefix boundaries and literal placeholder shielding
+
+- Add Day-0 host architecture, weight binding, and Myelin admission support for Cohere ASR v2 (`cohere_asr_v2`).
+
+- Add bounded paged constant caching (`ConstPages`) and opt-in exact Metal encode caching in `engines/mlx_tf`.
+
+- Grow `engines/vulkan_tf` Inkling-2 global KV with OOM-fallback slack (+25%/1024-row steps, exact <32) and cache dispatch env reads at init.
+
+- Add `tensorfold verify` CLI command for sealed bit-exact token and logprob equivalence verification across runs.
+
+- Add opt-in exact prefill kernels (`qk_64_nosplit`, batched MoE SwiGLU) and shared scratch sizing to `engines/mlx_tf` (default off).
+
+- Add overflow-safe Metal sequence-parallel prefill planners (`sp_plan`, `mcdma_sp`) and qualification-gated DeepSeek v4.1 NAX FP8 MMA contract kernels (default SIMD path unchanged).
+
+- Add exact push/uniform caching, overlap barriers, and async DMA/reset lifetime safety to `engines/vulkan_tf` with unchanged shader arithmetic.
+
+- Enroll `TF_QWEN_MERGE_WIDE`, `TF_QWEN_MLP_SEG`, `TF_QWEN_STARTS_MERGE`, and `TF_QWEN4_FAST_PROJ` in `tune_catalog` with enrollment guard tests (defaults unchanged).
+
+- HIP TFQ6 A8 gathers use staged LDS loads while preserving the scalar reference and exact host contract records (#7884).
+
+- qwen3_5(cuda): load and serve dense FITQ checkpoints
+
+- server: uncharge a deleted video clip before DELETE replies (fixes loaded-CI accounting race)
+
+- lanes: add opt-in Path B shared-throughput and proposer controls (default off)
+
+- vulkan_tf: honor verified non-thinking GGUF tokenizer.chat_template for Qwen models (#7913). Thanks to @Gavinbombay.
+
+- vulkan: use subgroup-shuffle orderedSum in qwen4_ple gate
+
+- hip: split GDN anchor-flush and replay launches past 65535 grid-z limit
+
+- metal(qwen27): add opt-in bounded top-k and one-row qk path (default off)
+
+- HIP (gfx1151): vectorize TFQ6 WMMA activation staging with zero-scale tail padding and early weight scale fetches, cutting 16K/128K TTFT while preserving bit-exact output. Thanks to @AbrahamCete.
+
+- tests: add restart regression coverage for st_dev digest-cache persistence
+
+- Server: make vision image decode and byte limits configurable (@Haki0x).
+
+- HIP (CDNA3): update `hip_gfx942_records_host.zig` record count to 474 after #7903.
+
+- Qwen4 DFlash2: add opt-in shared two-reader proposal execution (`TF_QWEN4_DFLASH_SHARED_2=1`, off by default, Metal and CUDA; rounds of exactly two drafting readers in one 8-row pass, 4 rows each) while keeping independent attention, sampling, and default-off exactness.
+
+- DeepSeek-V4.1 Metal: support `scored_prompt` and window logprobs from host `f32` logits (@EugeneClaw).
+
+- Tools: add fail-closed profile qualification tooling and receipt verifier (@Haki0x).
+
+- GLM CUDA adds TFQ3 MoE prompt tiles with contract and host test coverage. Thanks @jschmied and @aakaash9.
+
+- HIP (gfx942): add compiler-bound CDNA3 resource rows and unserved-trap classifications for the 25 Flash Next decode kernels, restoring full Gate 5 limits coverage.
+
+- DeepSeek-V4.1 Metal: support decode-only logprobs with raw-logit ID ranking and f64 normalization while keeping tail scoring explicitly refused.
+
+- Qwen4: capture normalized readout streams alongside draft taps with explicit Metal refusal. Thanks to @aakaash9.
+
+- Tests: hold the first background Responses turn while replaying a queued turn to eliminate a parallel CI timing flake.
+
+- Flash Next HIP: transpose exact index-score reductions with isolated four-head replacement controls. Thanks to @AbrahamCete.
+
+- qwen3_5(cuda): add opt-in TAIL, ANCHOR, and INLINE prompt checkpoint edges (default off)
+
+- lanes: refuse unpriced shared-MTP startup unconditionally with isolated host coverage
+
+- EXL3 Metal: add opt-in Metal 4 TensorOps prefill for dense and grouped MoE projections (carries #7626). Thanks to @EugeneClaw.
+
+- Flash Next HIP: add batched decode/verify QSA, GDN, and MoE fusions with wave64 portability guards. Thanks to @jayleaton.
+
+- qwen4(metal): add batched QSA, PLE, GDN, C=32/64 route+bucket, and 1x-W dense EXL3 decode. Thanks to @jayleaton.
+
+- build: add -Dmetal-lib option for Linux arm64 Metal builds
+
+- pull: reject unsupported EXLR8 node profiles before bulk downloads
+
+- dflash2: add opt-in compact draft vocabulary head (TF_DFLASH2_PRUNED_VOCAB, default off)
+
+- vulkan_tf: skip host-ptr zero-copy safetensors import on Intel UMA by default
+
+- hip(contract): add compiler-bound gfx942 CDNA3 wave64 resource records and live limits gate
+
+- flashnext(hip): load and serve EXL3 checkpoints behind strict opt-in TF_FLASHNEXT_HIP_EXL3 (thanks @jayleaton)
+
+- metal core: export artifact_resolution and drafter_release so Mac CLI tests compile (thanks @karthikodes)
+
+- Qwen4 CUDA: opt-in EXL3 routed-expert and grouped shared-projection overlap with strict startup flag validation and fail-closed side-stream completion checks (off by default). Thanks to @aakaash9.
+
+- Qwen27 Metal: expose reply gpu_seconds without TF_Q27_PROFILE
+
+- flashnext/cuda: add opt-in bit-exact parallel-V GDN prefill kernel with CUDA contract tests and controls.
+
+- Nanbeige4.3-3B INT4 on Intel Gen12LP (Iris Xe): packed INT4/INT8 weights, single-stream serving up to 2K context, and startup admission guards. Thanks to @jschmied.
+
+- Flash Next HIP: paged device KV cache on a shared HIP VMM pool with checked retirement, cross-slot flush ordering, and failure ownership retention. Thanks to @jayleaton.
+
+- DeepSeek-V4.1: opt-in `TF_DSV41_HYBRID_SPARK` 32/64-row post-MTP copy tail and concave verify cap with strict startup validation (off by default). Thanks to @micachi.
+
+- Metal: opt-in `TF_EXL3_METAL_SMALL_M=1` shares decoded EXL3 weights across 2..32 rows in small-M Metal tiles, preserving the solo-row FP32 TwoSum chain.
+
+- Server: opt-in `x-tensorfold-normalize-arguments: true` tool annotation normalizes schema-typed tool-call arguments across JSON and XML streaming reply parsers while leaving legacy behavior unchanged when omitted or false.
+
+- Metal: add opt-in paired query heads for long contiguous Qwen3.5 prefill with TF_QWEN35_HEAD_PAIR=1; keep the default attention path unchanged.
+
+- HIP: `tf-hip-kernel-contract` runs on GPUs that report target-feature suffixes, such as MI300X's `gfx942:sramecc+:xnack-`, with kernels built for `gfx942`; a different base or a feature the build requires still fails.
+
+- MOSS-Image shares transformer schedule and weight names across CUDA and Metal while preserving each backend's scratch and capability gates. Thanks @lxman.
+
+- cuda(qwen3.5): add default-off NVFP4 prompt projection tiles and refresh forced-path coverage.
+
+- XPU refuses disk prompt caching by name for LFM3 and Nemotron and serves LFM3 replies that exactly fill the context window. Thanks @jschmied.
+
+- Metal TFQ5: use precise reciprocal square root in the fused expert down/RMSNorm operator and add replacement-byte contracts. Thanks @davesecops.
+
+- Drama 3 shares TTS burst scheduling and WAV encoding across CUDA and Metal while preserving each backend's audio flush order. Thanks @lxman.
+
+- HIP: remove gfx942 minimum-occupancy preferences from sparse tree, sparse-lane and Inkling expert declarations while retaining thread limits and other targets.
+
+- Gemma4 Metal: add opt-in elastic shared prompt-cache pool and conversation snapshot recovery.
+
+- Auto-fit: price Llama and Qwen3.8-27B Metal startup from native admission, including selected Qwen prompt-stage scratch and named unpriced-component refusals.
+
+- CUDA Inkling 2 Mini: combine decode MoE outputs two columns per lane with one warp per 64 columns, preserving ascending expert-order rounding. Thanks @lotar.
+
+- exl3/metal: fuse rotate-in into the opt-in row walk when staging fits, retaining the default and fallback paths (#7746).
+
+- qwen35(metal): add opt-in TF_QWEN35_FORK_PREFILL=1 raw prompt tail checkpoint retention
+
+- inkling2/metal: stream image-prefill feature chunks to the DFlash2 drafter without retaining whole-prompt taps.
+
+- tests: mark Windows XPU checkpoint-fixture shards sparse before writes and extension; preserve unsupported-filesystem fallback.
+
+- hip(exl3): add routed expert-stack rot_in/linear and fp16 plain linear kernels
+
+- fit: wire runtime hardware probes, Qwen4 planning, and native Metal low-memory planner export for tensorfold fit and serve --auto-fit.
+
+- cuda: group native Qwen4 TFQ5 prefill rows by expert with budgeted scratch
+
+- cuda: add sm_121a fused MoE router top-k kernel and host contract coverage
+
+- qwen4(metal): add GDN fast_split contract oracle and R1 loader cleanup
+
+- mlx_tf: order tfq5_moe_down_rmsnorm_sum_bf16 y_tmp scratch with device memory barriers
+
+- lanes: guard markTrimmed when a grant starts past the stream length
+
+- Prompt cache: add a disabled-by-default, backend-agnostic interface for delete-only copy-on-write KV splices.
+
+- flashnext(cuda): add bit-exact small-M MXFP8 HC readout kernels with 2-warp SK=8 down+act and 128-CTA up+mix
+
+- inkling2(cuda): stop paying the DFlash2 drafter during prompt passes and multi-row steps
+
+- CLI: list the pinned Inkling 2 Mini NVFP4 checkpoint with a plain Metal recipe and context-aware memory caveats.
+
+- HIP (Flash Next): add BF16 WMMA indexer scores and 256K held-key selection.
+
+- cuda: size Qwen3.5 disk-reuse startup probe window to lane capacity so 4K context windows start cleanly
+
+- cuda: add opt-in fouroversix_mae adaptive NVFP4 block scaling helpers and C++17 reference proof
+
+- Nanbeige4.3-3B CUDA: serve INT4 release on GB10 through shared pack-quantized reader (#7736)
+
+- vulkan: fold finite_logits flag and min scan per subgroup
+
+- Populate measured CDNA3 (gfx942) BF16 affine and dense HIP dispatch tables
+
+- GLM CUDA: follower skips a prompt step every rank refused before device work (#7756)
+
+- lanes: opt-in parallel grammar verification with per-stream history isolation and conservative mixed-batch gate (off by default)
+
+- EXL3 core: add device matrix descriptor, N-block byte packer, and mul24 codebook helper (#7766)
+
+- changelog: remove duplicate #7658 entry under Unreleased
+
+- Inkling2 Metal: snapshot unabsorbed fill_tap rows and keep DFlash2 prompt absorb idempotent (#7686)
+
+- lanes: refuse non-finite and out-of-bounds candidates in draft_tree before selection (#7740). Thanks to @jsarv32.
+
+- GLM CUDA MTP: bound MTP head depth with TF_GLM_COPIES=1 and --mtp-confidence (#7667)
+
+- cuda experts: read MXFP4 prompt entry weights through shared memory (#7658). Thanks to @Bizuayeu.
+
+- qwen4: skip out-of-window DFlash2 prefill taps and trailing-jump tap_ring writes (#7737). Thanks to @jayleaton.
+
+- gemma4: opt-in shared-prefix prefill reuse across concurrent streams on text-only Metal servers without `--drafter` or `--vision` (`TF_GEMMA4_FORK_PREFILL=1`, off by default) reducing shared-prefix wall time while preserving exact outputs
+
+- lanes: pin same-turn pre-reply KV anchor when history_len is zero (#7684). Thanks to @lotar.
+
+- lanes: extend --loop-guard detection to the answer phase after thinking ends (#7682). Thanks to @lotar.
+
+- qwen4: optimize PLE embedding window lookup with per-batch row selection (#7750).
+
+- ernie5_5: split a prompt chunk's indexer rows across two ranks (#7712). Thanks to @Bizuayeu.
+
+- hip: support host callback graph splits with owned context cleanup (#7734). Thanks to @jayleaton.
+
+- Tests: insert tools directory onto sys.path in test_bench_suite.py for standalone pytest runs (#TBD)
+
+- cli: add non-loading tensorfold fit command and serve --auto-fit planning contract (#7735).
+
+- Wire keyed-Gumbel noise and temperature into Qwen4 DFlash2 selector (#7700). Thanks to @lotar.
+
+- cuda: fix Qwen3.5 disk-reuse startup probe stream allocator mismatch and teardown leak
+
+- Scale multi-decoder longStep fill share when TENSORFOLD_PREFILL_BETWEEN is off (#7702). Thanks to @lotar.
+
+- Add opt-in TF_INKLING2_PROMPT_ROWS prefill pass-row cap for CUDA Inkling-2-Mini (#7707). Thanks to @lotar.
+
+- metal: refresh host check registry and import expectations (#7755).
+
+- hip: enable CDNA3 (`gfx942`) BF16 activation storage with ordered FP32 pair helpers and target tuning table
+
+- gemma: add opt-in persistent text prompt-cache restart recovery (#7747).
+
+- metal: serve Nanbeige4.3-3B BF16 on any Apple GPU through the Llama forward (#7678). Thanks to @jschmied.
+
+- lanes: add opt-in interactive streaming continuity scheduling (#7743).
+
+- hip: add provisional CDNA3 (gfx942) wave64 bringup foundation (#7739).
+
+- cuda: Qwen4 opt-in KV pages get an exact paged attention-score kernel (same arithmetic and order as the unpaged one) in its own image; nothing loads it by default.
+
+- Lanes: add default-off adaptive draft depth from per-stream verified outcomes, retaining target verification and existing cost bounds (`TF_ADAPTIVE_DEPTH`).
+
+- qwen4: reuse verifier graph plan geometry and stack-stage up to 128 tokens with secure zero cleanup on release (#7730).
+
+- Batch shared-round Qwen4 Metal DFlash2 and MTP drafting with multi-stream keep (#7704). Thanks to @lotar.
+
+- Batch Inkling-2-Mini Metal DFlash2 hold and keepKv/keepConv for concurrent streams (#7705). Thanks to @lotar.
+
+- core: add bounded low-memory admission recovery API (`Admission.recover`) preserving active leases and discarding failed stages; no serving path calls it yet (#7727).
+
+- cache: retry a pressured snapshot save once after trimming idle pool storage (#7725).
+
+- lanes: opt-in request-local replay drafting (`draft_token_ids`, 1-8,192 in-vocab tokens) and `speculative.adaptive` telemetry (`TF_EDIT_CACHE=1` or `TF_SUFFIX_VOTE=1`) with offline paired capture verification (`tools/bench_adaptive.py`) (#7722).
+
+- Emit finite 0.0 logprob for forced budget tokens absent from top-k (#7692). Thanks to @lotar.
+
+- server: keep Responses logprob rows in one append-only buffer (#7721). Thanks to @joshuaswarren.
+
+- Keep Qwen4 MTP drafting active after KV-cache prompt resumes (#7681). Thanks to @lotar.
+
+- Wire core SuffixLookup prompt-copy drafting into CUDA Inkling-2-Mini (#7709). Thanks to @lotar.
+
+- Flash Next: the Qwen4-35B-A3B shape keeps only the prompt-only MTP head's caches by default (`TF_FLASHNEXT_PREFILL_MTP_LEAN`; `0` opts out) (#7382). Thanks to @philip-pentatonic.
+
+- qwen4: DFlash2 draft RoPE reads host-built cos/sin words on Metal and CUDA, so every backend matches the reference bit for bit.
+
+- Accept Qwen4-35B-A3B-FP8 tiktoken.model digest when tokenizer-compat matches (#7693). Thanks to @lotar.
+
+- fix(metal): identify unsupported GLM-5.3 TFQ v6 checkpoints (#7466). Thanks to @garvrao80.
+
+- DeepSeek-V4.1: default-off `TF_DSV41_FORESPARK` bucket-aware joint depth allocator for all-DSpark rounds; mixed rounds keep the baseline allocator (#7468). Thanks to @micachi.
+
+- GLM Metal: refresh detached residency sets one at a time (#7181). Thanks to @heitke.
+
+- Myelin: portable schedule suggestions enter local compilation and qualification without importing measurements or policies.
+
+- Core: add shared sparse BF16 KV reads with per-query accumulation order and isolated lane tails, covered by host tests.
+
+- fitq_moe: size runTok16 self-plan nitems for tile=16 instead of quarter_tile (#7634). Thanks to @shanedertrain.
+
+- Batch Qwen4 CUDA EXL3 routed experts after top-k selection (#7520). Thanks to @aakaash9.
+
+- Server: a streamed reply whose output stays hidden for a long time (a long thinking phase) now gets its SSE keepalives even while the engine keeps sending tokens; visible output, reasoning, finish reasons and usage are unchanged. Fixes #7533.
+
+- inkling2 cuda: one conv launch a site over every decoding stream, same bits (#7647). Thanks to @jschmied.
+
+- fitq: support mixed-code Inkling core groups in fitq_multi (#7633). Thanks to @shanedertrain.
+
+- Lanes: opt-in `TF_SUFFIX_VOTE=1` (off by default) drafts a short continuation when at least three recent suffix matches agree on it; the target verifies every drafted token, so replies stay exact. Unset, `0` and the default path are unchanged.
+
+- Metal: `TF_LOAD_DIRECT=1` reads copied checkpoint shards past the macOS file cache (`F_NOCACHE`); off by default, so unset or `0` loads as before, and blank or other text stops a Metal start by name. Other backends read the setting as before (#7654). Thanks to @joshuaswarren.
+
+- perf(hip): reduce LDS and vectorize Flash Next sparse_lanes attention (#7556). Thanks to @AbrahamCete.
+
+- qwen4: EXL3 n-gram embeddings with a general trellis width K (K4 tables alongside K8), qualified on paired synthetic checkpoints (#7563). Thanks to @0xWhiteMage.
+
+- cuda ranks: every record after the key proof crosses the liveness lines sealed, and a failed gather wipes and frees its buffers (#3102).
+
+- flashnext cuda: at `--tp 2` a resumed prompt sends only the images past its kept state through the tower, as one rank does since #3133; every rank restores first (#7629).
+
+- xpu: LFM3 KV grown on demand at the default context, Qwen3-ASR checkpoint unmapped tensor by tensor; same bits (#7551). Thanks to @jschmied.
+
+- perf(hip): add Qwen4 DFlash2 shortlist lm_head, topk tail merge, and frame graph capture (#7550). Thanks to @AbrahamCete.
+
+- inkling2 cuda: generalize DFlash2 drafter to block_size <= 16 and layers <= 8 (#7643). Thanks to @shanedertrain.
+
+- Qwen4: the Metal Q8 setup helper moved to the fast-path module without changing its branch order or cache loads; a frozen-main comparison test covers the move (an exact piece of #7505).
+
+- Added opt-in recurring-edit prompt checkpoint placement (`TF_EDIT_CACHE`, off by default) (#7636).
+
+- Tests: remove timing races in video_jobs_test cancel-during-submit and delete tests
+
+- Ling CPU: validate the default-off `TF_LING_AVX2` flag during GGUF setup and select portable or approximate four-chain FMA rows once. The explicit mode requires AVX2/FMA and OS YMM state, can change tokens, and is not model quality or speed qualified (Refs #7616, #7621). Thanks to @joshuaswarren.
+
+- Qwen4 Metal: default to 128-bit wide-load weight-only projection kernels for aligned launches (`TF_QWEN4_METAL_PROJECTION=scalar` keeps the scalar fallback), delivering up to 1.76x faster chat decode and 1.14x–1.17x faster prefill on Apple M5 Ultra with bit-identical outputs (#6547).
+
+- accel: dual-ANE round-robin dispatch pool (#7458). Thanks to @joshuaswarren.
+
+- perf(hip): coalesce TFQ6 MoE A8 decode weights through LDS with overlapped prefetch (#7603). Thanks to @AbrahamCete.
+
+- Qwen4 on Metal: draft tap rows are gathered inside the existing draft frame, keeping the raw BF16 words and the target arithmetic unchanged (from #7508).
+
+- Nanbeige4.3-3B on CUDA: the BF16 checkpoint on the GB10 with prompt-cache resume (#7437 slice 1) (#7562). Thanks to @jschmied.
+
+- Qwen4 Metal: default-off `TF_QWEN4_TFP6_TIGHT_TILES=1` omits guaranteed-empty expert groups at 1–16 rows, keeping the existing kernels and arithmetic (the exact part of #7506).
+
+- Tools: `tools/quality_receipt` pinned prompt pack, CLI (`pin`/`collect`/`fill`/`compare`/`run`) and documentation for measuring output-changing opt-ins against a pinned reference (part 3 of 3, #N).
+
+- EXL3 on Metal: add default-off `TF_EXL3_ROW_SPLIT_K=2..32` for compensated split-K decode. Counts 0 and 1 keep the default path; see [split-K eligibility and qualification](docs/environment.md#exl3-split-k-on-metal) (#7461). Thanks to @EugeneClaw.
+
+- EXL3 on Metal: isolate optional split-K walk libraries from default loads, retain two-pass fallback, and check observed dispatches and exact bytes at 7, 16 and 24 slices (#7515, thanks @EugeneClaw)
+
+- dsv41: opt-in Engram gate staging layer by layer, batched io_uring reaps (TF_DSV41_ENGRAM_REAP_BATCH) and skipping clean table syncs (TF_DSV41_KV_SKIP_CLEAN_SYNC); all off by default (#7547). Thanks to @micachi.
+
+- qwen4: the replay-frames state is kept apart from served state, with tests that default construction is unchanged (first piece of the opt-in replay frames experiment).
+
+- tp ranks: every byte after the key proof crosses the bootstrap, fate and plan links in sealed records, and an incomplete gather reports its reason (#3101).
+
+- perf(hip): single-group K=64 gfx11 WMMA prefill fast path for MLX group=64 (#7566). Thanks to @AbrahamCete.
+
+- Tests: wait for video jobs to complete in `videos_auth_test` and raise `host_tests_test.py` timeout to 300s to eliminate two recurring CI flakes (#7624)
+
+- cuda: portable trailing-zero count so fitq_rot.cuh builds under an MSVC host (#7567). Thanks to @devopsfortunato.
+
+- docs: Aleph Alpha renamed Kolibri to Bienenelfe; the catalog, recipes and diagnostics use the new name (#7565, thanks @jschmied).
+
+- CUDA EXL3 Flash Next: expert-parallel TP=2 with the same tokens as TP=1, and MTP drafts (#1442). Thanks to @BlivionIaG.
+
+- qwen4: segmented MTP absorption, rollback and an independent oracle (inactive) (#7553).
+
+- tools/quality_receipt: collect an arm along the reference continuation (part 2 of 3): launches the server on a private socket, stops it on any interrupt, and records hashed model IDs.
+
+- server: the Ollama GET /api/show test looks for a 501 status line, not the digits anywhere in the reply, so a random id can no longer fail it.
+
+- tests: the lane host and row cadence tests wait up to 60 s for a reply, so a busy build host no longer fails them (test-only).
+
+- DeepSeek-V4.1: default-off `TF_DSV41_DRAFT_TEMP_ADAPT` scales DSpark proposal temperature by a per-stream confidence EMA; the target still verifies with the request's own sampling (#7467). Thanks to @micachi.
+
+- qwen27: two Macs serve one Qwen3.8-27B pair with a 128-row seam cap, named refusals for requests a pair cannot keep, and both ranks stopping when the link dies (#1434). Thanks to @akol1.
+
+- ernie5_5: a prompt chunk of 1,024 rows, the indexer's scores 256 rows a turn, HCA rings as wide as a stream's positions (#7538). Thanks to @Bizuayeu.
+
+- core/lanes: pipelined shared rounds behind an optional verify_issue / verify_complete backend pair; each round keeps its turn list and grammar masks in its own arena and drains before prompt, cancel or release. No serving backend supplies the pair yet, so served output is unchanged (#7531, RFC #2005 v3 step 2, thanks @jschmied).
+
+- contract: bf16 replacement rows get an order witness, so a changed summation order is caught even when random inputs round to the same bits (#7557, thanks @jschmied).
+
+- Tools: `tools/quality_receipt` compares a reference arm with an opt-in arm (KL, top-1 agreement, tool-call margins, long-context recall) for opt-ins that are not bit-exact (part 1 of 3).
+
+- DeepSeek-V4.1 EXL3 on Metal: use larger dense/shared prefill batches while keeping the vocabulary head and exact routed expert calls capped at 16 rows (#7561). Thanks to @EugeneClaw.
+
+- tools/boxq/ek_matrix.sh measures Qwen4 CUDA decode, prefill, time to first token, token gaps and memory across concurrency and context length, and checks that every configuration produces the same tokens.
+
+- DeepSeek-V4.1 EXL3 on Metal: expand planner capacity while preserving default prompt chunking and generic H=4 arithmetic, retain full-width expert IDs, and check exact routed outputs (#7558). Thanks to @EugeneClaw.
+
+- Docs: the PR guide now states CONTRIBUTING's opt-in rule for modes that change output tokens (default path token-equal; default-off opt-in with receipts).
+
+- flashnext: the XPU cache isolation test's fake GPU skips off Linux x86_64, so the Windows build compiles again.
+
+- docs: the optimization ledger marks 21 cells done or opt-in whose PRs have merged, with the missing PR links (#7564, thanks @jschmied).
+
+- Kernel contract: refreshed the stale sm_121 register records for DeepSeek x3ld and Qwen4 EXLR8 jobs to the values measured on GB10 (records only).
+
+- Serving: opt-in `TENSORFOLD_PREFILL_BETWEEN=N` feeds a long prompt in whole prefill steps of at most N rows between decode rounds, within the prefill budget, so live streams keep decoding; off by default, tokens unchanged.
+
+- Kernel contract: the Qwen4 DFlash2 Metal norm check compares NaNs by class like the other Metal contracts, so it passes on M5 Ultra; finite values still compared bit for bit.
+
+- Qwen4 (opt-in elastic KV, step 2): KV page runs claimed and released whole across slots; not yet wired to serving.
+
+- Qwen4: host-only groundwork for shared MTP drafting rounds (input ownership, slot generations, bounded absorption waves, with tests); nothing in serving uses it yet and default behaviour is unchanged.
+
+- Intel XPU Flash Next: opt-in `XPU_HOST_CACHE_FAST=1` copies the host cache with parallel double-buffered async DMA; the default layout and path are unchanged (#7481). Thanks to @tolewis.
+
+- DeepSeek-V4.1 Metal: split prompt command buffers before the Metal 4 constants limit, so long prompts no longer fail on that cap (#7486). Thanks to @EugeneClaw.
+
+- Build: fixed-count tables now take their length from their rows, and the lint flags the remaining literal-count forms, so two changes that each add a row no longer collide; values unchanged.
+
+- Qwen4: host-only MTP round evidence reducer for a future drafting policy (not yet called; served output unchanged).
+
+- Qwen4 on CUDA: host-only groundwork for an opt-in paged KV cache (page layout and paged plan, with tests); nothing in serving uses it yet and default behaviour is unchanged.
+
+- Qwen4 on CUDA: host-only groundwork for an opt-in concurrency-aware MTP drafting policy (policy snapshots, precedence and caps, with tests); nothing in serving uses it yet and default behaviour is unchanged.
+
+- Hexagon: opt-in standalone Gemma 4 E4B layer 0 value-normalization and KV-cache diagnostic for the CDSP runner; served paths unchanged (#7523). Thanks to @tgerighty.
+
+- Intel XPU Flash Next: opt-in `XPU_PLE_ASYNC=1` overlaps host PLE staging with GPU work through two double-buffered slabs (off by default) (#7482). Thanks to @tolewis.
+
+- Hexagon Gemma 4 E4B: layer 0 query and key RoPE are checked byte for byte against an ordered binary32 reference (#7474). Thanks to @tgerighty.
+
+- Intel XPU Flash Next: opt-in `XPU_TP_SP_HC=1` splits the HC sublayers across two cards by sequence for prompt chunks of 64 rows or more (off by default) (#7485). Thanks to @tolewis.
+
+- Windows pull treats a locally dropped keep-alive connection as a disconnect, and the tool-call parser test checks linear work by counting searched bytes instead of timing.
+
+- Intel XPU Flash Next: opt-in `XPU_GDN_CHUNK=1` runs GDN prefill as chunked WY with DPAS3 kernels for prompts of 64 rows or more (off by default; changes some tokens when on) (#7483). Thanks to @tolewis.
+
+- Intel XPU Flash Next: faster kernels for the opt-in fast-prefill path's HC upmix, router and MoE combine (`TF_XPU_FAST_PREFILL`, off by default) (#7484). Thanks to @tolewis.
+
+- Intel XPU Flash Next: the MoE head kernel waits for every work-item to finish reading an expert group count before any increments it (#7480). Thanks to @tolewis.
+
+- Tables whose length had to match their rows (environment settings, kernel-contract records) now take it from their rows, so two pull requests that each add a row no longer break the build together.
+
+- Release builds: fatbin checks validate each CUDA kernel against its plain or architecture-specific `sm_<n>a` profile, and the mixed Thor/release audit reports success correctly (#7494). Thanks to @mcclanahanaman.
+
+- DeepSeek-V4.1 on CUDA: the server advertises the prompt cache when the native session store is open (#7493). Thanks to @mcclanahanaman.
+
+- Tests: Windows host tests build and pass again (portable environment setters in the GLM and Q4 PDL tests, an XPU preflight test that no longer pulls in POSIX startup, a race-free image cancellation test) (#7491)
+
+- Inkling 2 on CUDA: DFlash2 prices shared drafting rounds from timed verify forwards and served acceptance rates, and a drafter no longer keeps shared heads the target refused (#7462)
+
+- macOS: digest-cache records for files on local APFS volumes are kept per volume, so a remount that changes the device number keeps verified files warm (#7476)
+
+- HIP: tree-speculative DFlash2 verification for Flash Next, with strict `TF_NO_TREES` and `TF_DRAFT_NODES` validation at startup (#7434)
+
+- HIP: unify the TFQ6 MoE gate+up decode loop and trim VGPR pressure (gfx1151 `gu_a16` 164→121, `down_a8` 174→115 VGPRs, 0 spills/scratch, bit-identical) (#7456)
+
+- HIP: TFQ6 MoE prefill fuses pre-quantized A8 activations with 2x8 WMMA wave tiling, with a monotonic scratch floor (#7454)
+
+- Profile: the startup line reports the four MTP draft switches (#7384)
+
+- Gemma 4: unify `gemma4/cuda_config.zig` into parameterized `gemma4/config.zig` (`WidthPolicy` / `WithWidths`) with identical validation and width rules (#6895).
+
+- Nemotron Metal: reserve prompt-cache and margin headroom when sizing `--parallel auto` streams (`cache_fit.automaticStreamRoom`), preventing 64-stream automatic admission from zeroing the default prompt cache on 48–64 GB Macs and breaking exact-repeat cache hits (#7470)
+
+- HIP: add bit-exact vectorized BF16 Flash Next `hc_norm` (256-thread, 2k/4k) and 2D-grid `hc_mix` fast paths with guarded scalar fallback (#7460)
+
+- CUDA EXL3: add mul1 4-bit prompt GEMMs, fused `rot_in` and fixed-K grouped tiles for EXL3 experts (RTX 5090 `+3.26%`, token-equal; 0 spills on sm_80..121) (#7366)
+
 - Qwen4: add the opt-in HC-Cascade v4.0 standalone adapter on host and Metal (`TF_HC_CASCADE_*`, Apple M5 Ultra 6/6 parity, picks unchanged) (#7451)
 
 - Hexagon: load the pinned Gemma 4 E4B IT Q4_0 GGUF from a file or a checkpoint directory through the shared Gemma loader (#7415)
@@ -89,6 +3502,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Profile: report GLM-5.3-Flash Metal engine switches (`GLM_ROUTE`, `GLM_POOL`, `GLM_COPY`, `GLM_DRY`, `GLM_LAYERS`) on the startup profile line (#7387). Thanks to @joshuaswarren.
 
 - Inkling 2 CUDA contract harness: fix ReleaseSafe out-of-bounds index on `Form.message` in `contract_inkling2_ops_mix.zig` (#7373). Thanks to @mcclanahanaman.
+
+- Diffusion host primitives: promote MOSS-Image's PyTorch CPU latents into `core/diffusion` and add the shared FP32 FlowMatchEuler and UniPC flow-sigma schedulers, standard and dual-expert CFG, and CFG rescale with Diffusers-parity fixtures (#6719). Thanks to @devopsfortunato.
 
 ## 1.4.2
 
@@ -327,8 +3742,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Inkling 2 on Metal: load and serve 4-bit MLX affine quantized (mlx-q4g64) checkpoints with exact dequant/pair-sum Metal kernels verified 0-ULP across 8 planted controls (@gilby, #5208).
 
 - Windows CI: guard POSIX mode/mmap/setenv helpers and path separators in host tests so `zig-windows` compiles and runs cleanly (#7185).
-
-- Diffusion host primitives: promote MOSS-Image's PyTorch CPU latents into `core/diffusion` and add the shared FP32 FlowMatchEuler and UniPC flow-sigma schedulers, standard and dual-expert CFG, and CFG rescale with Diffusers-parity fixtures (#6719).
 
 ## 1.4.1
 

@@ -145,6 +145,13 @@ pub fn leastArena(gpa: std.mem.Allocator, c: *const cfg.Config, cap: u32, chunke
     return dry.bytes + @as(usize, cap) * 4 + 256 + chunk;
 }
 
+/// Whether weights, caches and vision tower stay within the one-Mac load limit.
+pub fn fitsLoadLimit(plan_bytes: usize, arena_bytes: usize, tower: usize, limit: usize) bool {
+    const a = std.math.add(usize, plan_bytes, arena_bytes) catch return false;
+    const total = std.math.add(usize, a, tower) catch return false;
+    return total <= limit;
+}
+
 /// The tallest prompt chunk whose buffers fit under `limit` beside `used` bytes (expert parallel: one exchange's rows).
 pub fn chunkHeight(gpa: std.mem.Allocator, c: *const cfg.Config, sc: *const st.Scratch, cap: u32, used: usize, limit: usize, ep: bool) u32 {
     for (prompt_mod.heights) |h| {
@@ -182,7 +189,7 @@ pub fn limitFor(ram: u64, working_set: u64, text: ?[]const u8) error{BadLoadLimi
 pub fn loadLimit(device: mtl.Device) error{BadLoadLimit}!Limit {
     var mem: u64 = 0;
     var len: usize = @sizeOf(u64);
-    if (platform.c.sysctlbyname("hw.memsize", &mem, &len, null, 0) != 0) mem = 0; // RAM unknown: a zero limit refuses every load
+    if (platform.sysctlByName("hw.memsize", &mem, &len, null, 0) != 0) mem = 0;
     const text: ?[]const u8 = if (platform.c.getenv("GLM_LOAD_LIMIT_GB")) |v| std.mem.span(v) else null;
     const l = limitFor(mem, device.maxWorkingSet(), text) catch |err| {
         std.log.err("glm: GLM_LOAD_LIMIT_GB={s} is not a load limit: give a number of GB above 0, or unset it for 70% of RAM", .{text.?});

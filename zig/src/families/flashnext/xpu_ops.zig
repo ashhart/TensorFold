@@ -151,6 +151,8 @@ pub fn gdnRank(r: *Runner, rk: usize, lw: *const LayerW, li: usize, rs: *RankSeq
                 proj_dst, rs.conv[li], lw.cw.?, lw.a_log.?, lw.dt.?, lw.norm.?, rs.state[li], st_out, a.gout, eps, r_i, ip_i, nk_i, nv_i,
             });
         }
+    } else if (try @import("xpu_gdn_chunk.zig").run(d, a, shp, lw, proj_dst, rs.conv[li], rs.state[li], st_out, eps, rows, inplace)) {
+        // Handled by XPU_GDN_CHUNK=1 fast front + chunked-WY DPAS3 prep/scan + fast norm.
     } else {
         try d.launch(d.k.gdn_front, .{ .x = @intCast(rows), .y = @intCast(shp.nk + shp.nv) }, .{
             proj_dst, rs.conv[li], lw.cw.?, lw.a_log.?, lw.dt.?, a.gq, a.gk, a.gv, a.ggb, nk_i, nv_i,

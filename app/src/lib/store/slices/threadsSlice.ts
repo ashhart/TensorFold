@@ -11,6 +11,13 @@ import type { RunStatus } from '../types'
 import type { AgentEvent, Attachment, Thread, WorkspaceLocation } from '../../types'
 import type { GetState, SetState, Slice, View } from '../types'
 
+// A refused write undoes only the fields it set, where they still hold its value; items streamed meanwhile stay.
+function undoFields(thread: Thread, applied: Partial<Thread>, prior: Thread): Thread {
+  const next: Record<string, unknown> = { ...thread }
+  for (const key of Object.keys(applied) as (keyof Thread)[]) if (thread[key] === applied[key]) next[key] = prior[key]
+  return next as unknown as Thread
+}
+
 export const threadsSlice: Slice = (set, get) => ({
   threads: [] as Thread[],
   status: {} as Record<string, RunStatus>,
@@ -73,17 +80,14 @@ export const threadsSlice: Slice = (set, get) => ({
     const project = projectId ? get().projects.find((p) => p.id === projectId) ?? null : null
     const defaults = projectDefaults(project)
     const prev = get().threads.find((t) => t.id === threadId)
+    const applied: Partial<Thread> = { projectId, ...(project ? { cwd: defaults.cwd, workspace: defaults.workspace } : {}) }
     set((st) => ({
-      threads: st.threads.map((t) => (t.id === threadId ? {
-        ...t,
-        projectId,
-        ...(project ? { cwd: defaults.cwd, workspace: defaults.workspace } : {}),
-      } : t)),
+      threads: st.threads.map((t) => (t.id === threadId ? { ...t, ...applied } : t)),
     }))
     try {
       await api.setThreadProject(threadId, projectId)
     } catch (e) {
-      if (prev) set((st) => ({ threads: st.threads.map((t) => (t.id === threadId ? prev : t)) }))
+      if (prev) set((st) => ({ threads: st.threads.map((t) => (t.id === threadId ? undoFields(t, applied, prev) : t)) }))
       throw e
     }
   },
@@ -103,7 +107,9 @@ export const threadsSlice: Slice = (set, get) => ({
     const remoteHostId = remoteHostIdForProject(get(), project)
     const requestedMemory = parseThreadMemoryPolicy(memoryPolicy)
     assertThreadMemoryTransport({ memoryPolicy: requestedMemory, incognito, orchestratorHostId: remoteHostId }, provider)
-    if (s && persistActiveModel) await get().saveSettings({ ...s, activeProviderId: providerId, activeProviderAccountId: accountId, activeModel: safeModel, defaultCwd: cwd, approvalMode }, { silent: true })
+    // The default folder is a local path: an SSH or Orchestrator launch's folder lives on another machine.
+    const defaultCwd = (remoteHostId || workspace?.kind === 'ssh') ? s?.defaultCwd ?? null : cwd
+    if (s && persistActiveModel) await get().saveSettings({ ...s, activeProviderId: providerId, activeProviderAccountId: accountId, activeModel: safeModel, defaultCwd, approvalMode }, { silent: true })
     const { thread: t } = await createThreadForProject(get, cwd, 'task', projectId, incognito)
     if (!remoteHostId) await api.configureThread(t.id, providerId, safeModel, accountId)
     if (!remoteHostId) {
@@ -140,7 +146,7 @@ export const threadsSlice: Slice = (set, get) => ({
       const updated = await api.setThreadWorkspace(threadId, workspace, targetCwd)
       set((st) => ({ threads: st.threads.map((t) => (t.id === threadId ? updated : t)) }))
     } catch (error) {
-      if (prior) set((st) => ({ threads: st.threads.map((t) => (t.id === threadId ? prior : t)) }))
+      if (prior) set((st) => ({ threads: st.threads.map((t) => (t.id === threadId ? undoFields(t, { workspace, cwd: targetCwd }, prior) : t)) }))
       throw error
     }
   },
@@ -226,7 +232,7 @@ export const threadsSlice: Slice = (set, get) => ({
     try {
       await api.patchThread(id, patch)
     } catch (e) {
-      if (prev) set((st) => ({ threads: st.threads.map((t) => (t.id === id ? prev : t)) }))
+      if (prev) set((st) => ({ threads: st.threads.map((t) => (t.id === id ? undoFields(t, patch, prev) : t)) }))
       throw e
     }
   },
@@ -242,8 +248,15 @@ export const threadsSlice: Slice = (set, get) => ({
   },
   async renameThread(id, title) {
     const finalTitle = title.trim() || 'Untitled'
+    const previousTitle = get().threads.find((t) => t.id === id)?.title
     set((st) => ({ threads: st.threads.map((t) => (t.id === id ? { ...t, title: finalTitle } : t)) }))
-    await api.renameThread(id, finalTitle)
+    try {
+      await api.renameThread(id, finalTitle)
+    } catch (error) {
+      // The host refuses archived threads and non-operators and sends no update, so put the saved title back.
+      if (previousTitle !== undefined) set((st) => ({ threads: st.threads.map((t) => (t.id === id && t.title === finalTitle ? { ...t, title: previousTitle } : t)) }))
+      throw error
+    }
   },
   async setThreadEngine(id, engine) {
     const previousEngine = get().threads.find((thread) => thread.id === id)?.engine
@@ -378,7 +391,9 @@ export const threadsSlice: Slice = (set, get) => ({
     // persisted timeline replaying on reload never re-runs an action.
     const action = e.type === 'item_add' ? e.item.appAction : e.type === 'item_update' ? (e.patch as any)?.appAction : null
     const actionItemId = e.type === 'item_add' ? e.item.id : e.type === 'item_update' ? e.id : null
-    if (action && actionItemId && !isAppActionApplied(actionItemId) && !isInflightAppAction(actionItemId) && action.kind !== 'change_setting' && action.state !== 'applied' && action.state !== 'dismissed') {
+    // A remote Orchestrator's projected thread shows that host's agent; never run its app actions locally.
+    const projectedHere = projectedHostId(targetThread) !== null || (e.orchestratorHostId ?? null) !== null
+    if (!projectedHere && action && actionItemId && !isAppActionApplied(actionItemId) && !isInflightAppAction(actionItemId) && action.kind !== 'change_setting' && action.state !== 'applied' && action.state !== 'dismissed') {
       addInflightAppAction(actionItemId)
       const s = get()
       const v = s.view
@@ -413,9 +428,11 @@ export const threadsSlice: Slice = (set, get) => ({
   },
   async resolveAppAction(threadId, itemId, decision) {
     const s = get()
-    const item = s.threads.find((t) => t.id === threadId)?.timeline.find((i) => i.id === itemId)
+    const thread = s.threads.find((t) => t.id === threadId)
+    const item = thread?.timeline.find((i) => i.id === itemId)
     const action = item?.appAction
-    if (!action || action.kind !== 'change_setting') return
+    if (!thread || !action || action.kind !== 'change_setting') return
+    if (decision === 'apply' && projectedHostId(thread) !== null) return // remote agent cannot change local settings
     if (decision === 'apply' && s.settings) {
       const key = String(action.payload?.key), value = action.payload?.value
       const next: any = { ...s.settings }

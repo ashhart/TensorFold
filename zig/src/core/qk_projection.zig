@@ -38,10 +38,19 @@ pub fn encodeOwnSums(p: lane.Projection, e: mtl.ComputeEncoder, x: lane.Ref, row
     return .{ .ref = .{ .buf = p.sums_buffer.? }, .stride = stride };
 }
 
+/// tf_qk's source for a split, a row block and the one-row options; with none it is the shared pipeline's text.
+pub fn source(a: std.mem.Allocator, sk: u32, block: u32, compact: bool, groups: u32) ![]u8 {
+    if (!compact and groups == 0) return std.fmt.allocPrint(a, "#define TF_SK {d}\n#define TF_ROWS {d}\n{s}", .{ sk, block, ks.core_qk });
+    const head = "#define TF_SK {d}\n#define TF_ROWS {d}\n#define TF_QK_COMPACT {d}\n#define TF_QK_GROUPS {d}\n{s}";
+    return std.fmt.allocPrint(a, head, .{ sk, block, @intFromBool(compact), groups, ks.core_qk });
+}
+
 pub const Pipelines = struct {
     allocator: std.mem.Allocator,
     device: mtl.Device,
-    cache: std.AutoHashMapUnmanaged([2]u32, mtl.Pipeline) = .empty,
+    /// One-row dispatch options, 0 off: bit 0 sums K slices for the live row only, bit 1 compiles in the group count.
+    single: u2 = 0,
+    cache: std.AutoHashMapUnmanaged([4]u32, mtl.Pipeline) = .empty,
 
     pub fn init(allocator: std.mem.Allocator, device: mtl.Device) Pipelines {
         return .{ .allocator = allocator, .device = device };
@@ -55,11 +64,18 @@ pub const Pipelines = struct {
 
     /// The pipeline of a K split and a block of rows, compiled the first time it is asked for.
     pub fn get(q: *Pipelines, sk: u32, block: u32) !mtl.Pipeline {
+        return q.specialized(sk, block, 0, 0);
+    }
+
+    /// `mode` is `single`'s bits for a one-row dispatch of a matrix with `groups` K groups, 0 otherwise.
+    pub fn specialized(q: *Pipelines, sk: u32, block: u32, mode: u2, groups: u32) !mtl.Pipeline {
         if (sk == 0 or sk > max_split or block == 0 or block % 8 != 0 or block > 48 or threadgroupBytes(block, sk) > 32768) return error.InvalidSchedule;
-        const key = [2]u32{ sk, block };
+        const compact = mode & 1 != 0 and sk > 1;
+        const fixed = if (mode & 2 != 0) groups else 0;
+        const key = [4]u32{ sk, block, @intFromBool(compact), fixed };
         if (q.cache.get(key)) |p| return p;
         if (!q.device.tensorUnits()) return error.TensorUnitsRequired;
-        const text = try std.fmt.allocPrint(q.allocator, "#define TF_SK {d}\n#define TF_ROWS {d}\n{s}", .{ sk, block, ks.core_qk });
+        const text = try source(q.allocator, sk, block, compact, fixed);
         defer q.allocator.free(text);
         const lib = try mtl.Library.fromSource(q.device, text, mtl.CompileOptions.mlx());
         defer lib.deinit();
@@ -81,7 +97,8 @@ pub const Pipelines = struct {
         try checkRef(sums.ref, ((groups - 1) * @as(usize, sums.stride) + rows) * 4, 4);
         try checkRef(y, @as(usize, rows) * n * 2, 8);
         const block = blockRows(rows, sk);
-        e.setPipeline(try q.get(sk, block));
+        const mode = if (rows == 1) q.single else 0;
+        e.setPipeline(try q.specialized(sk, block, mode, @intCast(groups)));
         e.setBuffer(x.buf, x.off, 0);
         e.setBuffer(w.buf, w.off, 1);
         e.setBuffer(sb.buf, sb.off, 2);

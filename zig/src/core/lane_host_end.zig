@@ -5,6 +5,7 @@ const lane_halt = @import("lane_halt.zig");
 const lane_stream = @import("lane_stream.zig");
 const recalls = @import("lane_host_recall.zig");
 const load = @import("lane_host_load.zig");
+const status = @import("lane_host_status.zig");
 const LaneHost = @import("lane_host.zig").LaneHost;
 const Job = LaneHost.Job;
 
@@ -31,6 +32,7 @@ pub fn takeCancels(h: *LaneHost) void {
         h.unlock();
         if (found) |job| {
             if (job.fill_began and job.prefilled == null and !job.stream.finished) if (h.core.backend.vtable.cancel_prefill) |keep_prefix| {
+                h.core.settleOrKeep(); // a partial prompt is kept with no pipelined round in flight
                 @import("lane_host_load.zig").calling(h, job);
                 keep_prefix(h.core.backend.ptr, &job.stream) catch |err| {
                     _ = dropFailed(h, job, err);
@@ -61,15 +63,75 @@ pub fn dropFailed(h: *LaneHost, job: *Job, err: anyerror) bool {
     return h.drop(job, h.words(err));
 }
 
+/// Hands a stream the tokens its rounds committed since the last delivery (their logprob rows first).
+pub fn send(h: *LaneHost, job: *Job) void {
+    var total: usize = 0;
+    var firsts: usize = 0;
+    sendAccum(h, job, &total, &firsts);
+    status.noteDecodedBatch(h, total, firsts);
+}
+
+/// Emits pending tokens without publishing status; caller batches `status.noteDecodedBatch`.
+fn sendAccum(h: *LaneHost, job: *Job, total: *usize, firsts: *usize) void {
+    const emitted = job.stream.emitted();
+    if (emitted.len > job.delivered) {
+        if (job.stream.logprobs != null) LaneHost.emit(job, .{ .logprobs = job.stream.rows.items[job.delivered..emitted.len] });
+        LaneHost.emit(job, .{ .tokens = emitted[job.delivered..] });
+        status.traceDecoded(h, job, emitted.len);
+        total.* += emitted.len - job.delivered;
+        if (job.delivered == 0) firsts.* += 1;
+        job.delivered = emitted.len;
+    }
+}
+
+/// Sends a stream's new tokens; true once it has finished and left the lists a status read walks.
+pub fn deliver(h: *LaneHost, job: *Job) bool {
+    var total: usize = 0;
+    var firsts: usize = 0;
+    sendAccum(h, job, &total, &firsts);
+    if (!job.stream.finished) {
+        status.noteDecodedBatch(h, total, firsts);
+        return false;
+    }
+    return finishDone(h, job, &total, &firsts);
+}
+
+/// Batched deliver for a round: accumulates decoded counts for one status publish per round.
+fn deliverBatched(h: *LaneHost, job: *Job, total: *usize, firsts: *usize) bool {
+    sendAccum(h, job, total, firsts);
+    if (!job.stream.finished) return false;
+    return finishDone(h, job, total, firsts);
+}
+
+/// Removes a finished job, publishes its exit with any pending decoded counts, then emits `.finished`.
+fn finishDone(h: *LaneHost, job: *Job, total: *usize, firsts: *usize) bool {
+    h.remove(job);
+    if (total.* > 0) {
+        status.noteDecodedBatch(h, total.*, firsts.*);
+        total.* = 0;
+        firsts.* = 0;
+    } else status.publish(h); // the job left the list before the event
+    h.finish(job, switch (job.stream.reason) {
+        .length => .length,
+        .cancelled => .cancelled,
+        .@"error" => .failed,
+        else => .stop,
+    }, job.stream.problem);
+    return true;
+}
+
 /// Sends replies and finishes jobs only after the core has reaped terminal streams.
 pub fn deliverPending(h: *LaneHost) void {
+    var total: usize = 0;
+    var firsts: usize = 0;
     var i: usize = 0;
     while (i < h.admitted.items.len) {
         const job = h.admitted.items[i];
         if (h.srpt.on and job.stream.finished) h.srpt.seen(&job.stream);
-        if (h.deliver(job)) continue;
+        if (deliverBatched(h, job, &total, &firsts)) continue;
         i += 1;
     }
+    status.noteDecodedBatch(h, total, firsts);
 }
 
 /// A failed round takes the live streams (paused among them) and its unrun finals' prompts; the rest keep their places.
@@ -149,7 +211,7 @@ pub fn closeAll(h: *LaneHost) void {
     h.admitted = .empty;
     h.filling.clearRetainingCapacity();
     h.unlock();
-    @import("lane_host_status.zig").noteLive(h); // empty before any terminal job or stream is deinitialized
+    status.noteLive(h); // empty before any terminal job or stream is deinitialized
     defer queued.deinit(h.gpa);
     defer admitted.deinit(h.gpa);
     for (admitted.items) |job| {
@@ -201,7 +263,7 @@ fn again(h: *LaneHost, job: *Job, always: bool) bool {
         return true;
     }
     job.fill_on.store(false, .release); // off the lists before the teardown a status reader could have walked into
-    @import("lane_host_status.zig").publish(h); // the fill ends here
+    status.publish(h); // the fill ends here
     job.reported();
     if (job.stream.grammar) |g| g.deinit(h.gpa); // the next admission compiles its own
     job.stream.deinit(h.gpa);
@@ -210,6 +272,7 @@ fn again(h: *LaneHost, job: *Job, always: bool) bool {
     job.started = false;
     job.fill_began = false;
     job.reached = 0;
+    job.fork_mark = false;
     job.cache_promise = .{};
     job.entry = null; // looked up again at its next admission
     job.lent = null;

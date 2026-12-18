@@ -14,6 +14,7 @@ const Config = @import("config.zig").Config;
 test {
     _ = @import("branches_test.zig"); // TF_DSV41_BRANCHES / MHC_DEFER on the same emitter
     _ = @import("kx_early_test.zig"); // TF_DSV41_KV_SPLIT_EARLY on the same emitter
+    _ = @import("rows_peer_test.zig"); // what a window's peers change in its program (#8506)
     _ = rowtab;
     _ = rowmode;
     _ = @import("aot_needs.zig");

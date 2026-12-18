@@ -220,7 +220,8 @@ test "admission: nested 35B mlx-q4g64 fixture is admitted on one GPU; bad layout
         const t1 = try std.mem.replaceOwned(u8, a, raw_125, try std.fmt.bufPrint(&ps, "ngram_embedding.shard_{d}.scales", .{s}), try std.fmt.bufPrint(&rs, "ngram_other.s_{d}", .{s}));
         raw_125 = try std.mem.replaceOwned(u8, a, t1, try std.fmt.bufPrint(&pb, "ngram_embedding.shard_{d}.biases", .{s}), try std.fmt.bufPrint(&rb, "ngram_other.b_{d}", .{s}));
     }
-    const v125 = try admitWithTfq6(a, gpa, &c125_64, raw_125, 1, 0, 4096, 96 * gib, 40 * gib, true, &problem);
+    const cdna_bf16 = @import("hip").caps.Caps.of("gfx942:sramecc+:xnack-").?.act == .bf16;
+    const v125 = try admitWithTfq6(a, gpa, &c125_64, raw_125, 1, 0, 4096, 96 * gib, 40 * gib, cdna_bf16, &problem);
     try std.testing.expect(v125.fits and !v125.has_mtp);
     // Raw BF16 PLE still requires ple_dim % group == 0 for quantized key_proj/value_proj
     c125_64.ple_dim = 2064;

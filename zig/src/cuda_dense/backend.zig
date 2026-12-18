@@ -7,6 +7,7 @@ const pass = @import("pass.zig");
 const mdl = @import("model.zig");
 const kern = @import("kernels.zig");
 const pages = @import("pages.zig");
+const snapshot = @import("snapshot.zig");
 const draws_ = @import("draws.zig");
 const recipe = @import("recipe.zig");
 const Held = @import("images.zig").Held;
@@ -201,8 +202,9 @@ pub fn Dense(comptime R: type) type {
             return x.tap_layers.len * x.m.g.hidden * 2;
         }
 
+        /// A drafted stream's first token goes out before the drafter's first block (no drafter: nothing changes).
         pub fn backend(x: *D) be.Backend {
-            return .{ .ptr = x, .vtable = &vtable };
+            return .{ .ptr = x, .vtable = &vtable, .first_before_draft = true };
         }
 
         const vtable: be.Backend.VTable = .{ .prefill = prefill, .prefill_step = prefillStep, .prefill_features = prefillFeatures, .cancel_prefill = cancelPrefill, .prepare_features = prepareFeatures, .features = featuresFn, .first = first, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .release = release, .reports_fill = true };
@@ -266,7 +268,7 @@ pub fn Dense(comptime R: type) type {
             return slot;
         }
 
-        /// A prompt pass begins: a slot, its pages, the stream's rule; no prompt cache, so its first chunk starts at 0.
+        /// A prompt pass begins: a slot, its pages, the stream's rule and any saved prefix.
         fn opening(x: *D, s: *Stream) !*Lane {
             const p = s.prompt();
             if (p.len == 0) return error.EmptyPrompt;
@@ -283,11 +285,9 @@ pub fn Dense(comptime R: type) type {
                 got.value_ptr.* = .{ .slot = slot, .last = x.slot_bufs[2 * slot].ptr, .rule = x.slot_bufs[2 * slot + 1].ptr, .lease = lease };
             }
             const l = got.value_ptr;
+            errdefer x.dropLane(s);
             try x.reach(l, p.len);
-            if (s.images.len > 0) {
-                errdefer x.dropLane(s);
-                try x.encodeImages(s, l);
-            }
+            if (s.images.len > 0) try x.encodeImages(s, l);
             l.sampled = false;
             if (s.sampling) |sp| if (sp.temperature > 0) {
                 const r = cuda.sample.Rule.from(lanes.gpu_rule.rule(sp));
@@ -295,11 +295,26 @@ pub fn Dense(comptime R: type) type {
                 l.sampled = true;
             };
             s.cached = 0;
-            if (s.reuse.saved != null) s.reuse_failed = true; // no prompt cache: every pass starts at 0
-            l.fill = 0;
-            s.fill_at.store(0, .monotonic);
+            l.fill = try x.resumeAt(s, l.slot, p.len);
+            s.fill_at.store(@intCast(l.fill.?), .monotonic);
             return l;
         }
+
+        fn resumeAt(x: *D, s: *Stream, slot: usize, prompt_len: usize) !usize {
+            const raw = s.reuse.saved orelse return 0;
+            if (@hasDecl(R, "keeps_copied_prefixes") and R.keeps_copied_prefixes) {
+                const state: *const snapshot.Saved = @ptrCast(@alignCast(raw));
+                if (state.at == s.reuse.at and state.at > 0 and state.at < prompt_len) {
+                    try snapshot.restore(x.m, x.e.s, slot, state);
+                    s.cached = state.at;
+                    return state.at;
+                }
+            }
+            s.reuse_failed = true;
+            return 0;
+        }
+
+        pub const Snapshots = snapshot.Hooks(D);
 
         /// Images for a recipe with a tower served with --vision, their spans inside the prompt and the budget.
         fn admitImages(x: *const D, images: []const recipe.Image, p: []const u32) !void {

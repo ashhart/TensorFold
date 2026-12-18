@@ -1,6 +1,13 @@
-// DeepSeek V4.1 dense FP8 prompt rows on simdgroup MMA: 32-wide K groups in fp32, one fixed group tree.
+// DeepSeek V4.1 dense FP8 prompt rows: M5+ NAX BF16xBF16->FP32 matmul2d, with TF_SIMD_FRAGS exact fallback.
 #include <metal_stdlib>
 using namespace metal;
+
+#if defined(TF_DSV41_NAX_QUALIFIED) && !defined(TF_SIMD_FRAGS) && __METAL_VERSION__ >= 400
+#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+#define TF_DSV41_NAX 1
+#else
+#define TF_DSV41_NAX 0
+#endif
 
 #ifndef TF_CTL
 #define TF_CTL 0
@@ -39,13 +46,9 @@ struct TfDsv41Fp8MmaArgs {
 };
 
 #ifndef TF_RS
-#define TF_RS 4   // simdgroups a threadgroup, 8 rows each: they share the decoded 32x32 weight blocks of two K groups
+#define TF_RS 4
 #endif
 #define TF_T (TF_RS * 32)
-#define TF_CPT (1024 / TF_T)  // weight codes a thread stages a group
-#define TF_LV 9
-#define TF_LD 36  // threadgroup row stride of a decoded weight block (floats)
-#define TF_BLK (2 * 32 * TF_LD)  // one buffer: two groups' decoded blocks
 
 inline float tf_dsv41_mma_e4m3(uint code) {
   const float v = float(as_type<half>(ushort((code & 0x7Fu) << 7))) * 256.0f;
@@ -57,6 +60,197 @@ inline float tf_dsv41_mma_e8m0(uint code) {
   if (code == 255u) return NAN;
   return as_type<float>(code == 0u ? 0x00400000u : code << 23);
 }
+
+// Two codes of a word (bytes b, b + 2) as a half2 holding value / 256, sign included.
+inline half2 tf_dsv41_mma_h2(uint word) {
+  return as_type<half2>(((word & 0x007F007Fu) << 7) | ((word & 0x00800080u) << 8));
+}
+
+#if TF_DSV41_NAX
+
+// E4M3 (3 mantissa bits) x power-of-two UE8M0 fits bit-exactly in bfloat (7 mantissa bits, 8 exponent bits).
+inline void tf_dsv41_nax_stage16(threadgroup bfloat* dst, uint4 w, uint scode) {
+  const uint4 mag = w & 0x7F7F7F7Fu;
+  if (scode > 246u || any(((mag + 0x01010101u) & 0x80808080u) != 0u)) {
+    const float sc = tf_dsv41_mma_e8m0(scode);
+    for (uint j = 0; j < 4; ++j) {
+      bfloat4 v;
+      for (uint b = 0; b < 4; ++b) v[b] = bfloat(tf_dsv41_mma_e4m3((w[j] >> (8 * b)) & 0xFFu) * sc);
+      *(threadgroup bfloat4*)(dst + 4 * j) = v;
+    }
+    return;
+  }
+  const float x256 = tf_dsv41_mma_e8m0(scode) * 256.0f;
+  _Pragma("clang loop unroll(full)") for (uint j = 0; j < 4; ++j) {
+    const half2 p = tf_dsv41_mma_h2(w[j]), q = tf_dsv41_mma_h2(w[j] >> 8);
+    *(threadgroup bfloat4*)(dst + 4 * j) = bfloat4(float4(p.x, q.x, p.y, q.y) * x256);
+  }
+}
+
+inline void tf_dsv41_nax_zero16(threadgroup bfloat* dst) {
+  _Pragma("clang loop unroll(full)") for (uint j = 0; j < 16; j += 4) *(threadgroup bfloat4*)(dst + j) = bfloat4(0);
+}
+
+// Group 8-row strips across N so active X strips and W tiles stay SLC-resident.
+inline uint2 tf_dsv41_nax_swizzle(uint2 tg, uint2 grid) {
+  const uint sw = 8u;
+  const uint id = tg.y * grid.x + tg.x;
+  const uint band = id / (grid.x * sw);
+  const uint rem = id % (grid.x * sw);
+  const uint rows_in_band = min(sw, grid.y - band * sw);
+  return uint2(rem / rows_in_band, band * sw + rem % rows_in_band);
+}
+
+// Stage 16 BF16 activations per thread into a 64x32 threadgroup block for partial row tiles or TF_CTL == 1.
+inline void tf_dsv41_nax_stage_x(threadgroup bfloat* dst, const device ushort* X, uint r0, uint g, uint K, uint R,
+                                 uint tid) {
+  const uint xr = tid >> 1, xc = (tid & 1u) * 16u;
+  threadgroup bfloat* out = dst + xr * 32u + xc;
+  if (r0 + xr >= R) {
+    tf_dsv41_nax_zero16(out);
+    return;
+  }
+  const uint4 raw = *(const device uint4*)(X + ulong(r0 + xr) * K + g * 32u + xc);
+  _Pragma("clang loop unroll(full)") for (uint j = 0; j < 4; ++j) {
+    bfloat2 p = as_type<bfloat2>(raw[j]);
+    if (TF_CTL == 1) {
+      if (!isfinite(float(p.x))) p.x = bfloat(0.0f);
+      if (!isfinite(float(p.y))) p.y = bfloat(0.0f);
+    }
+    *(threadgroup bfloat2*)(out + 2 * j) = p;
+  }
+  const uint4 raw2 = *(const device uint4*)(X + ulong(r0 + xr) * K + g * 32u + xc + 8u);
+  _Pragma("clang loop unroll(full)") for (uint j = 0; j < 4; ++j) {
+    bfloat2 p = as_type<bfloat2>(raw2[j]);
+    if (TF_CTL == 1) {
+      if (!isfinite(float(p.x))) p.x = bfloat(0.0f);
+      if (!isfinite(float(p.y))) p.y = bfloat(0.0f);
+    }
+    *(threadgroup bfloat2*)(out + 8u + 2 * j) = p;
+  }
+}
+
+// M5+ NAX 64x64x32 tile on 4 simdgroups (128 threads, 8192 B TG memory): 8-group blocked FP32 sums.
+template <typename T>
+[[kernel, max_total_threads_per_threadgroup(TF_T)]] void tf_dsv41_fp8_mma(
+    const device ushort* X [[buffer(0)]], const device uchar* W [[buffer(1)]],
+    const device uchar* S [[buffer(2)]], device T* Y [[buffer(3)]],
+    constant TfDsv41Fp8MmaArgs& a [[buffer(4)]],
+    uint2 tg_raw [[threadgroup_position_in_grid]], uint2 grid [[threadgroups_per_grid]],
+    uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint tid [[thread_index_in_threadgroup]]) {
+  using namespace mpp::tensor_ops;
+  (void)lane;
+  (void)sg;
+  threadgroup bfloat wt[2][64 * 32];
+  const uint2 tg = tf_dsv41_nax_swizzle(tg_raw, grid);
+  const uint n0 = tg.x * 64u, r0 = tg.y * 64u, groups = a.K / 32u;
+  const uint e0 = tid * 16u, wrow = e0 / 32u, wcol = e0 % 32u;
+  const bool wlive = n0 + wrow < a.N;
+  const device uchar* Wt = W + ulong(min(n0 + wrow, a.N - 1u)) * a.K + wcol;
+  const device uchar* Sn = S + ulong(min(tg.x * 2u + (wrow >> 5), a.N / 32u - 1u)) * groups;
+  constexpr auto d_mul = matmul2d_descriptor(64, 64, 32, false, true, false, matmul2d_descriptor::mode::multiply);
+  constexpr auto d_mac =
+      matmul2d_descriptor(64, 64, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+  matmul2d<d_mul, execution_simdgroups<4>> op_mul;
+  matmul2d<d_mac, execution_simdgroups<4>> op_mac;
+  tensor<threadgroup bfloat, dextents<int32_t, 2>, tensor_inline> tb0(wt[0], dextents<int32_t, 2>(32, 64));
+  auto tot = op_mac.template get_destination_cooperative_tensor<
+      tensor<threadgroup bfloat, dextents<int32_t, 2>, tensor_inline>,
+      metal::remove_addrspace_t<decltype(tb0)>, float>();
+  auto blk = op_mac.template get_destination_cooperative_tensor<
+      tensor<threadgroup bfloat, dextents<int32_t, 2>, tensor_inline>,
+      metal::remove_addrspace_t<decltype(tb0)>, float>();
+  _Pragma("clang loop unroll(full)") for (int i = 0; i < 32; ++i) tot[i] = 0.0f;
+
+  if (r0 + 64u <= a.R && TF_CTL != 1) {
+    uint4 wnx = wlive ? *(const device uint4*)(Wt) : uint4(0);
+    uint snx = wlive ? Sn[0] : 127u;
+    if (wlive) tf_dsv41_nax_stage16(wt[0] + e0, wnx, snx);
+    else tf_dsv41_nax_zero16(wt[0] + e0);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> xt((device bfloat*)(X + ulong(r0) * a.K),
+                                                                  dextents<int32_t, 2>(int(a.K), 64));
+    for (uint g = 0; g < groups; ++g) {
+      const bool more = g + 1u < groups;
+      if (more && wlive) {
+        wnx = *(const device uint4*)(Wt + (g + 1u) * 32u);
+        snx = Sn[g + 1u];
+      }
+      auto xg = xt.slice<32, 64>(int(g * 32u), 0);
+      tensor<threadgroup bfloat, dextents<int32_t, 2>, tensor_inline> tb(wt[g & 1u], dextents<int32_t, 2>(32, 64));
+      if (TF_CTL == 3) {
+        op_mul.run(xg, tb, blk);
+        _Pragma("clang loop unroll(full)") for (int i = 0; i < 32; ++i) tot[i] += float(half(blk[i]));
+      } else {
+        if ((g & 7u) == 0u) op_mul.run(xg, tb, blk);
+        else op_mac.run(xg, tb, blk);
+        if (TF_CTL == 2 && g == 0u) {
+          _Pragma("clang loop unroll(full)") for (int i = 0; i < 32; ++i) tot[i] += blk[i];
+        }
+        if ((g & 7u) == 7u || !more) {
+          _Pragma("clang loop unroll(full)") for (int i = 0; i < 32; ++i) tot[i] += blk[i];
+        }
+      }
+      if (more) {
+        if (wlive) tf_dsv41_nax_stage16(wt[(g + 1u) & 1u] + e0, wnx, snx);
+        else tf_dsv41_nax_zero16(wt[(g + 1u) & 1u] + e0);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+      }
+    }
+  } else {
+    // Partial row tile or TF_CTL == 1: reuse wt[1] for staged X to stay at 8192 B TG memory with zero OOB reads.
+    for (uint g = 0; g < groups; ++g) {
+      if (wlive) tf_dsv41_nax_stage16(wt[0] + e0, *(const device uint4*)(Wt + g * 32u), Sn[g]);
+      else tf_dsv41_nax_zero16(wt[0] + e0);
+      tf_dsv41_nax_stage_x(wt[1], X, r0, g, a.K, a.R, tid);
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+      tensor<threadgroup bfloat, dextents<int32_t, 2>, tensor_inline> xs(wt[1], dextents<int32_t, 2>(32, 64));
+      if (TF_CTL == 3) {
+        op_mul.run(xs, tb0, blk);
+        _Pragma("clang loop unroll(full)") for (int i = 0; i < 32; ++i) tot[i] += float(half(blk[i]));
+      } else {
+        if ((g & 7u) == 0u) op_mul.run(xs, tb0, blk);
+        else op_mac.run(xs, tb0, blk);
+        if (TF_CTL == 2 && g == 0u) {
+          _Pragma("clang loop unroll(full)") for (int i = 0; i < 32; ++i) tot[i] += blk[i];
+        }
+        if ((g & 7u) == 7u || g + 1u == groups) {
+          _Pragma("clang loop unroll(full)") for (int i = 0; i < 32; ++i) tot[i] += blk[i];
+        }
+      }
+      if (g + 1u < groups) threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+  }
+
+  if (r0 + 64u <= a.R && n0 + 64u <= a.N) {
+    tensor<device T, dextents<int32_t, 2>, tensor_inline> yt(Y + ulong(r0) * a.N + n0,
+                                                             dextents<int32_t, 2>(int(a.N), 64));
+    if constexpr (is_same_v<T, float>) {
+      tot.store(yt);
+    } else {
+      auto out_bf = op_mac.template get_destination_cooperative_tensor<
+          tensor<threadgroup bfloat, dextents<int32_t, 2>, tensor_inline>,
+          metal::remove_addrspace_t<decltype(tb0)>, bfloat>();
+      _Pragma("clang loop unroll(full)") for (int i = 0; i < 32; ++i) out_bf[i] = bfloat(tot[i]);
+      out_bf.store(yt);
+    }
+  } else {
+    _Pragma("clang loop unroll(full)") for (int i = 0; i < 32; ++i) {
+      auto idx = tot.get_multidimensional_index(i);
+      const uint rr = r0 + uint(idx[1]), cc = n0 + uint(idx[0]);
+      if (rr < a.R && cc < a.N) Y[ulong(rr) * a.N + cc] = T(tot[i]);
+    }
+  }
+  if (TF_CTL == 4 && tg_raw.x == 0u && tg_raw.y == 0u && tid == 0u) Y[ulong(a.R) * a.N] = T(1.0f);
+}
+
+#else
+
+#define TF_CPT (1024 / TF_T)
+#define TF_LV 12
+#define TF_LD 36
+#define TF_BLK (2 * 32 * TF_LD)
 
 // A bf16 already in a float's high half.
 inline float tf_dsv41_mma_x(uint bits) {
@@ -95,21 +289,14 @@ inline void tf_dsv41_mma_fetch(thread TfDsv41MmaLoad& l, thread const TfDsv41Mma
   }
 }
 
-// Two codes of a word (bytes b, b + 2) as a half2 holding value / 256, sign included.
-inline half2 tf_dsv41_mma_h2(uint word) {
-  return as_type<half2>(((word & 0x007F007Fu) << 7) | ((word & 0x00800080u) << 8));
-}
-
 // One group's weight codes, decoded and scaled, into its block wt[column][k] at this thread's slot.
 inline void tf_dsv41_mma_stage1(threadgroup float* blk, uint2 w, uint scode) {
   float v[8];
   const uint2 mag = w & 0x7F7F7F7Fu;
-  // a NaN code or a scale whose 256 multiple overflows takes the per-code path
   if (scode > 246u || any(((mag + 0x01010101u) & 0x80808080u) != 0u)) {
     const float sc = tf_dsv41_mma_e8m0(scode);
     for (uint b = 0; b < TF_CPT; ++b) v[b] = tf_dsv41_mma_e4m3(((b < 4 ? w.x : w.y) >> (8 * (b % 4))) & 0xFFu) * sc;
   } else {
-    // no NaN code and a finite 256 multiple of the scale: the same values two codes at a time
     const float x256 = tf_dsv41_mma_e8m0(scode) * 256.0f;
     for (uint j = 0; j < TF_CPT / 4; ++j) {
       const uint word = j == 0 ? w.x : w.y;
@@ -224,7 +411,6 @@ template <typename T>
   TfDsv41MmaTree t;
   float4 up[TF_LV][2];
   float4 chain[2] = {float4(0.0f), float4(0.0f)};
-  // four groups a pass, the two pairs swapping read registers; their roots close levels 0 and 1 in place
   for (uint g0 = 0, q = 0; g0 < groups; g0 += 4, ++q) {
     float4 cur[2];
     tf_dsv41_mma_pair(t.s0, cur, ld, nx, wt, p, g0, 2 * q);
@@ -252,6 +438,8 @@ template <typename T>
       for (uint d = 0; d < 2; ++d) Y[ulong(r) * a.N + n0 + 8 * j + fn + d] = T(out[j / 2][(j % 2) * 2 + d]);
   if (TF_CTL == 4 && tg.x == 0 && tg.y == 0 && tid == 0) Y[ulong(a.R) * a.N] = T(1.0f);
 }
+
+#endif
 
 template [[host_name("tf_dsv41_fp8_mma_f32")]] [[kernel]] decltype(tf_dsv41_fp8_mma<float>) tf_dsv41_fp8_mma<float>;
 template [[host_name("tf_dsv41_fp8_mma_bf16")]] [[kernel]] decltype(tf_dsv41_fp8_mma<bfloat>) tf_dsv41_fp8_mma<bfloat>;

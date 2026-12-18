@@ -6,6 +6,7 @@ test {
     _ = @import("affine.zig");
     _ = @import("args.zig");
     _ = @import("caps.zig");
+    _ = @import("gfx942_host_test.zig");
     _ = @import("code_object.zig");
     _ = @import("abi.zig");
     _ = @import("runtime.zig");
@@ -13,11 +14,15 @@ test {
     _ = @import("graph.zig");
     _ = @import("arena.zig");
     _ = @import("launches.zig");
+    _ = @import("launches/planes.zig");
+    _ = @import("launches/planes_test.zig");
     _ = @import("launches/tfq6.zig");
+    _ = @import("launches/flashnext_wmma.zig");
     _ = @import("ops/ops.zig");
     _ = @import("context.zig").Context.init;
     _ = @import("stream.zig").Stream.init;
     _ = @import("memory.zig").DeviceBuffer.alloc;
+    _ = @import("mapped_host_test.zig");
     _ = @import("module.zig").Module.load;
     _ = @import("module.zig").Module.loadForArchitecture;
     _ = @import("launch.zig").launch;

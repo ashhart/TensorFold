@@ -22,8 +22,9 @@ from .settings import engine_root
 
 def install(app, cat, chore, chore_cancel, chore_lock, copy_name, creating, eng, gate, launch, lesson_target, run_chore, s, served_copy, teacher, wait_running) -> None:
     @app.get("/api/living/copies/{name}/versions")
+    @probes
     def living_versions_list(name: str):
-        copy_name(name)
+        copy_name(name, must_exist=True)
         return {"versions": [living_versions.public(m) for m in living_versions.manifests(name)],
                 "store_bytes": living_versions.store_bytes(name)}
 
@@ -43,9 +44,15 @@ def install(app, cat, chore, chore_cancel, chore_lock, copy_name, creating, eng,
                 was_served = eng.owned and living.name_of(eng.model) == name
                 if was_served:
                     eng.stop()
-                before = living.lessons(name)
-                out = living_versions.restore(name, vid)
-                living_checks.undone(name, before, living.lessons(name))
+                try:
+                    before = living.lessons(name)
+                    out = living_versions.restore(name, vid)
+                    living_checks.undone(name, before, living.lessons(name))
+                except Exception:
+                    if was_served:                 # a failed restore still gives the copy back to serving
+                        launch(living.PREFIX + name, None)
+                        wait_running()
+                    raise
                 if was_served:                             # it goes back to serving, as the version left it
                     launch(living.PREFIX + name, None)
                     wait_running()
@@ -85,13 +92,16 @@ def install(app, cat, chore, chore_cancel, chore_lock, copy_name, creating, eng,
                 raise HTTPException(404, "no such version") from exc
 
     @app.get("/api/living/copies/{name}/checks")
+    @probes
     def living_checks_view(name: str):
-        copy_name(name)
+        copy_name(name, must_exist=True)
         return {"set": living_checks.check_set(name), "runs": living_checks.runs(name)}
 
     @app.put("/api/living/copies/{name}/checks")
     def living_checks_set(name: str, body: dict[str, Any]):
         copy_name(name)
+        if not living.folder(name).is_dir():           # kept for no copy, they would greet one made later
+            raise HTTPException(404, f"no living copy named {name}")
         qs = body.get("questions")
         if not isinstance(qs, list):
             raise HTTPException(400, "questions must be a list of {q, kind}")
@@ -122,8 +132,9 @@ def install(app, cat, chore, chore_cancel, chore_lock, copy_name, creating, eng,
         return run_chore("checks", name, work)
 
     @app.get("/api/living/copies/{name}/checks/{rid}")
+    @probes
     def living_checks_get(name: str, rid: str, against: str | None = None):
-        copy_name(name)
+        copy_name(name, must_exist=True)
         try:
             doc = living_checks.get(name, rid)
             if against:
@@ -237,10 +248,7 @@ def install(app, cat, chore, chore_cancel, chore_lock, copy_name, creating, eng,
     @app.get("/api/living/copies/{name}/facts")
     @probes
     def living_facts(name: str):
-        try:
-            living.folder(name)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
+        copy_name(name, must_exist=True)
         graph: dict = {}
         if served_copy() == name:
             try:

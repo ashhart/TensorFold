@@ -333,6 +333,7 @@ pub fn mtpHipSupported(map: std.json.ObjectMap, quant_format: @import("config.zi
     const supported = switch (quant_format) {
         .mlx => std.fmt.bufPrint(&buf, "{s}.layers.0.mlp.switch_mlp.gate_proj.weight", .{root}) catch return false,
         .modelopt_nvfp4 => std.fmt.bufPrint(&buf, "{s}.layers.0.mlp.experts.0.gate_proj.weight", .{root}) catch return false,
+        .exl3 => std.fmt.bufPrint(&buf, "{s}.layers.0.mlp.experts.0.gate_proj.trellis", .{root}) catch return false,
     };
     return map.get(supported) != null;
 }

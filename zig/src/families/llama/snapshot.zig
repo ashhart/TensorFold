@@ -21,9 +21,9 @@ pub const Snap = struct {
     }
 };
 
-/// Bytes a state after `at` prompt tokens takes: the keys and values of `at` positions in every layer.
+/// Bytes a state after `at` prompt tokens takes: the keys and values of `at` positions in every layer each pass.
 pub fn bytes(c: *const cfg.Config, at: usize) u64 {
-    return @as(u64, c.layers) * st.kvBytes(c) * at;
+    return @as(u64, c.slots()) * st.kvBytes(c) * at;
 }
 
 /// Copy `cache`'s state at its length into a new snapshot.

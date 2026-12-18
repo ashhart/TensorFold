@@ -253,5 +253,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectEqualSlices(u8, &poison, &out);
             try std.testing.expectEqualSlices(u8, &poison, &dlogits);
         }
+
+        test {
+            _ = @import("cuda_mtp_lean_test.zig");
+        }
     };
 }

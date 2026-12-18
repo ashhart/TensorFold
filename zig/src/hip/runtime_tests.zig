@@ -80,7 +80,7 @@ fn fillConfig(n: u32) launch.Config {
     return .{ .grid = .{ .x = (n + 255) / 256 }, .block = .{ .x = 256 } };
 }
 
-test "device copies, word fills, mapped host memory, a module global and wave32" {
+test "device copies, word fills, mapped host memory, a module global and native wave size" {
     var r = try Runtime.open();
     defer r.close();
     var ctx = try Context.init(&r, 0);
@@ -141,7 +141,8 @@ test "device copies, word fills, mapped host memory, a module global and wave32"
     try stream.synchronize();
     var wave: i32 = 0;
     try b.download(0, std.mem.asBytes(&wave));
-    try std.testing.expectEqual(@as(i32, 32), wave);
+    const native = @import("caps.zig").Caps.of(codeobject.arch).?;
+    try std.testing.expect(@import("caps.zig").waveAgrees(native, wave, try ctx.attribute(.warp_size)));
 }
 
 const runtime_check = @import("runtime.zig").check;
@@ -272,7 +273,8 @@ test "a cooperative grid of one block a compute unit, and the device's attribute
     defer stream.deinit();
     var name_buf: [256]u8 = undefined;
     try std.testing.expect((try ctx.name(&name_buf)).len > 0);
-    try std.testing.expectEqual(@as(c_int, 32), try ctx.attribute(.warp_size));
+    const native = @import("caps.zig").Caps.of(codeobject.arch).?;
+    try std.testing.expectEqual(@as(c_int, native.wave), try ctx.attribute(.warp_size));
     // Windows HIP has no cooperative launch support (ROCm/HIP#3640), so the grid runs plain there.
     const cooperative = (try ctx.attribute(.cooperative_launch)) != 0;
     const cus: u32 = @intCast(try ctx.attribute(.multiprocessor_count));
@@ -369,6 +371,51 @@ test "memory info sees a new allocation" {
     const after = try ctx.memInfo();
     try std.testing.expectEqual(before.total, after.total);
     try std.testing.expect(after.free + len <= before.free);
+}
+
+test "VMM reserves a range, maps physical pages, flushes TLB on remap, and accounts device bytes" {
+    const vmm = @import("vmm.zig");
+    const memory = @import("memory.zig");
+    var r = try Runtime.open();
+    defer r.close();
+    var ctx = try Context.init(&r, 0);
+    defer ctx.deinit();
+    const v = vmm.Vmm.open(&r, 0) orelse return error.SkipZigTest;
+    try std.testing.expect(v.page >= vmm.page_bytes and v.page % vmm.page_bytes == 0);
+    const before = memory.usage(false).device;
+    var hs: [2]vmm.Handle = undefined;
+    try v.create(&hs);
+    defer {
+        v.release(&hs) catch unreachable;
+        std.testing.expectEqual(before, memory.usage(false).device) catch unreachable;
+    }
+    try std.testing.expectEqual(before + 2 * v.page, memory.usage(false).device);
+    const base = try v.reserve(2 * v.page);
+    defer v.free(base, 2 * v.page) catch unreachable;
+    try v.map(base, hs[0]);
+    var mapped0 = true;
+    defer if (mapped0) v.unmap(base) catch unreachable;
+    try @import("runtime.zig").check(r.api.hipMemsetD32Async(@ptrFromInt(base), 0x11223344, v.page / 4, null));
+    try ctx.synchronize();
+    var word: u32 = 0;
+    try @import("runtime.zig").check(r.api.hipMemcpyDtoH(std.mem.asBytes(&word).ptr, @ptrFromInt(base), @sizeOf(u32)));
+    try std.testing.expectEqual(@as(u32, 0x11223344), word);
+    try v.unmap(base);
+    mapped0 = false;
+    var flush = try DeviceBuffer.alloc(&r, vmm.page_bytes);
+    try flush.fill32(0);
+    flush.free();
+    try ctx.synchronize();
+    try v.map(base, hs[1]);
+    defer v.unmap(base) catch unreachable;
+    try @import("runtime.zig").check(r.api.hipMemsetD32Async(@ptrFromInt(base), 0x55667788, v.page / 4, null));
+    try ctx.synchronize();
+    try @import("runtime.zig").check(r.api.hipMemcpyDtoH(std.mem.asBytes(&word).ptr, @ptrFromInt(base), @sizeOf(u32)));
+    try std.testing.expectEqual(@as(u32, 0x55667788), word);
+    try v.map(base + v.page, hs[0]);
+    defer v.unmap(base + v.page) catch unreachable;
+    try @import("runtime.zig").check(r.api.hipMemcpyDtoH(std.mem.asBytes(&word).ptr, @ptrFromInt(base + v.page), @sizeOf(u32)));
+    try std.testing.expectEqual(@as(u32, 0x11223344), word);
 }
 
 test {

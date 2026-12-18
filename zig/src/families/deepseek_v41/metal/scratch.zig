@@ -30,6 +30,7 @@ pub const Scratch = struct {
     buf: mtl.Buffer = undefined,
     keys: u32 = 0,
     blocks: u32 = 0,
+    chunks: u32 = 0,
     h: Ref = undefined,
     hn: Ref = undefined,
     hq: Ref = undefined,
@@ -58,6 +59,8 @@ pub const Scratch = struct {
     scores: Ref = undefined,
     bscore: Ref = undefined,
     cmask: Ref = undefined,
+    /// each row's chunk bounds of its index scores [rows][chunks] u32 (topk_bounded.zig)
+    bounds: Ref = undefined,
     sel: Ref = undefined,
     o: Ref = undefined,
     oq: Ref = undefined,
@@ -102,6 +105,9 @@ pub const Scratch = struct {
     sgmm_parts: Ref = undefined,
     /// an EXL3 pack's launch scratch (rotated rows, then fp32 sums), last so a launch past it fails its bounds check
     x3: Ref = undefined,
+    /// optional native TFQ routed scratch buffer, allocated only when .tffp6 shards are loaded
+    tfq6_buf: ?mtl.Buffer = null,
+    tfq6: pipelines.tfq6.ScratchRefs = undefined,
 
     /// Buffers for up to 16 rows of one stream; `limit` positions bound the index scores' width.
     pub fn init(device: mtl.Device, c: *const Config, limit: u32) !Scratch {
@@ -115,7 +121,19 @@ pub const Scratch = struct {
         return s;
     }
 
+    pub fn initTfq6(s: *Scratch, device: mtl.Device, c: *const Config) !void {
+        if (s.tfq6_buf != null) return;
+        var size: usize = 0;
+        _ = pipelines.tfq6.layoutScratch(s.buf, &size, R, c.topk, c.hidden, c.expert_width);
+        const buf = try device.buffer(@max(size, 256), mtl.ResourceOptions.shared);
+        @memset(buf.contents()[0..@max(size, 256)], 0);
+        var off: usize = 0;
+        s.tfq6 = pipelines.tfq6.layoutScratch(buf, &off, R, c.topk, c.hidden, c.expert_width);
+        s.tfq6_buf = buf;
+    }
+
     pub fn deinit(s: *Scratch) void {
+        if (s.tfq6_buf) |b| b.deinit();
         s.buf.deinit();
     }
 
@@ -137,6 +155,7 @@ pub const Scratch = struct {
         const P: usize = R * c.topk;
         s.keys = limit;
         s.blocks = std.mem.alignForward(u32, (limit + 7) / 8, 4);
+        s.chunks = pipelines.topk_bounded.chunksOf(limit);
         inline for (.{ "h", "hn", "hq", "aout", "h2", "hn2", "hq2", "sout", "mout" }) |f| @field(s, f) = L.take(s, &off, R * H * 2);
         inline for (.{ "qa", "qr", "qrq" }) |f| @field(s, f) = L.take(s, &off, R * QL * 2);
         inline for (.{ "q", "qrope", "o", "oq" }) |f| @field(s, f) = L.take(s, &off, R * QH * 2);
@@ -150,6 +169,7 @@ pub const Scratch = struct {
         s.scores = L.take(s, &off, R * @as(usize, s.keys) * 4);
         s.bscore = L.take(s, &off, R * @as(usize, s.blocks) * 4);
         s.cmask = L.take(s, &off, R * @as(usize, s.blocks));
+        s.bounds = L.take(s, &off, R * @as(usize, s.chunks) * 4);
         s.sel = L.take(s, &off, R * attn.max_selected * 4);
         s.oa = L.take(s, &off, R * @as(usize, c.o_groups) * c.o_lora * 2);
         s.ob = L.take(s, &off, R * @as(usize, c.o_groups) * c.o_lora * 2);

@@ -6,6 +6,8 @@ const glue = @import("glue.zig");
 const experts = @import("experts.zig");
 const mapped = @import("mapped.zig");
 const x3w = @import("weights_exl3.zig");
+const tfq6w = @import("weights_tfq6.zig");
+pub const Tfq6Desc = tfq6w.ExpertDesc;
 
 const Config = host.config.Config;
 const Pack = host.pack.Pack;
@@ -29,11 +31,14 @@ pub const max_shard_backing = max_backing - 1;
 /// A dense FP8 projection: E4M3 codes [n][k] and E8M0 scales [n/32][k/32].
 pub const Fp8 = struct { w: Ref, s: Ref, k: u32, n: u32 };
 
+/// A dense bf16 projection `{block}.{suffix}.weight` [n][k], its f16 source rounded once at fill.
+pub const DenseHalf = struct { w: Ref, k: u32, n: u32 };
+
 /// A named dense FP8 projection of one layer for timing runs.
 pub const NamedFp8 = struct { name: []const u8, w: Fp8 };
 
-/// An Engram layer's GPU half: wkv [(hc + 1) * hidden][cols * 256] FP8, q_weight and k_weight [hc][hidden] bf16.
-pub const Engram = struct { wkv: Fp8, q: Ref, k: Ref };
+/// An Engram layer's GPU half: wkv FP8 or a dense bf16 fallback, q_weight and k_weight [hc][hidden] bf16.
+pub const Engram = struct { wkv: Fp8, wkv_bf16: ?DenseHalf = null, q: Ref, k: Ref };
 
 /// How a tensor is stored: as read, widened to fp32, rounded to bf16, or narrowed to bf16 only where no bit is lost.
 pub const Into = enum { raw, f32, bf16, bf16_exact };
@@ -93,6 +98,8 @@ pub const Layer = struct {
     engram: ?Engram = null,
     /// an EXL3 pack's trellises, read in place of the FP8 fields above (left empty); null for the release's format
     x3: ?x3w.Layer = null,
+    /// optional zero-copy TFQ (`moe_L{ll}.tffp6`) routed expert shard replacing MXFP4 on backbone layers
+    tfq6: ?tfq6w.Layer = null,
 
     /// the arena, then each mapped shard buffer a tensor of this layer lives in
     back: [max_backing]mtl.Buffer = undefined,
@@ -100,6 +107,7 @@ pub const Layer = struct {
 
     /// The arena and table are the layer's own; mapped shards belong to their `Map`.
     pub fn deinit(l: *Layer) void {
+        if (l.tfq6) |*t| t.deinit();
         l.arena.deinit();
         l.table.deinit();
     }
@@ -208,12 +216,13 @@ pub const Loader = struct {
         return .{ .w = try l.add(f.weight, .raw, align_fp8), .s = try l.add(f.scale, .raw, align_raw), .k = k, .n = n };
     }
 
-    /// A bf16 projection kept as stored: `{block}.{suffix}.weight` [n][k].
+    /// A BF16/F16 projection [n][k], kept as BF16 only when every source value is exact.
     pub fn half(l: *Loader, block: []const u8, suffix: []const u8, k: u32, n: u32) !Place {
         const name = try std.fmt.bufPrint(&l.buf, "{s}.{s}.weight", .{ block, suffix });
         const info = try l.pack.need(name);
-        if (!info.is(.bf16, &.{ n, k })) return error.BadProjectionShape;
-        return l.add(info, .raw, align_fp8);
+        if (info.is(.bf16, &.{ n, k })) return l.add(info, .raw, align_fp8);
+        if (info.is(.f16, &.{ n, k })) return l.add(info, .bf16_exact, align_fp8);
+        return error.BadProjectionShape;
     }
 
     pub fn mxfp4(l: *Loader, block: []const u8, e: u32, p: names.ExpertProj, c: *const Config) ![2]Place {
@@ -275,7 +284,7 @@ pub fn load(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const P
 }
 
 /// The release's FP8 projections and MXFP4 experts of a layer: queued in `l`, filled into `w`'s arena and table.
-fn loadFp8(w: *Layer, l: *Loader, a: std.mem.Allocator, io: std.Io, device: mtl.Device, block: []const u8, c: *const Config, layer: u32) !void {
+fn loadFp8(w: *Layer, l: *Loader, a: std.mem.Allocator, io: std.Io, device: mtl.Device, block: []const u8, c: *const Config, layer: u32, use_tfq6: bool) !void {
     const ex = c.expertsOf(layer);
     const per_group_k = c.heads / c.o_groups * c.head_dim;
     const wq_a = try l.fp8(block, "attn.wq_a", c.hidden, c.q_lora);
@@ -300,21 +309,28 @@ fn loadFp8(w: *Layer, l: *Loader, a: std.mem.Allocator, io: std.Io, device: mtl.
     };
     var eng_wkv: ?Fp8Place = null;
     if (c.isEngram(layer)) eng_wkv = try l.fp8(block, "engram.wkv", c.hashCols() * c.engram_head_dim, (c.hc_mult + 1) * c.hidden);
-    const ptrs = try a.alloc([6]Place, ex.count);
-    defer a.free(ptrs);
-    for (ptrs, 0..) |*p, e| {
-        const w1 = try l.mxfp4(block, @intCast(e), .w1, c);
-        const w3 = try l.mxfp4(block, @intCast(e), .w3, c);
-        const w2 = try l.mxfp4(block, @intCast(e), .w2, c);
-        p.* = .{ w1[0], w1[1], w3[0], w3[1], w2[0], w2[1] };
+    if (use_tfq6 and l.pack.bound != null) return error.BoundTfq6Unsupported;
+    const ptrs: [][6]Place = if (use_tfq6) &.{} else try a.alloc([6]Place, ex.count);
+    defer if (!use_tfq6) a.free(ptrs);
+    if (!use_tfq6) {
+        for (ptrs, 0..) |*p, e| {
+            const w1 = try l.mxfp4(block, @intCast(e), .w1, c);
+            const w3 = try l.mxfp4(block, @intCast(e), .w3, c);
+            const w2 = try l.mxfp4(block, @intCast(e), .w2, c);
+            p.* = .{ w1[0], w1[1], w3[0], w3[1], w2[0], w2[1] };
+        }
     }
     const arena = try device.buffer(@max(l.size, 256), mtl.ResourceOptions.shared);
     errdefer arena.deinit();
     try l.fill(io, arena.contents()[0..l.size]);
-    const table = try device.buffer(ex.count * @sizeOf(experts.ExpertPtrs), mtl.ResourceOptions.shared);
+    const table = try device.buffer(if (use_tfq6) 256 else ex.count * @sizeOf(experts.ExpertPtrs), mtl.ResourceOptions.shared);
     errdefer table.deinit();
-    for (table.slice(experts.ExpertPtrs, ex.count), ptrs) |*t, p| {
-        t.* = .{ .w1p = p[0].addr(arena), .w1s = p[1].addr(arena), .w3p = p[2].addr(arena), .w3s = p[3].addr(arena), .w2p = p[4].addr(arena), .w2s = p[5].addr(arena) };
+    if (use_tfq6) {
+        w.tfq6 = try tfq6w.load(a, device, l.pack.dir, c, layer);
+    } else {
+        for (table.slice(experts.ExpertPtrs, ex.count), ptrs) |*t, p| {
+            t.* = .{ .w1p = p[0].addr(arena), .w1s = p[1].addr(arena), .w3p = p[2].addr(arena), .w3s = p[3].addr(arena), .w2p = p[4].addr(arena), .w2s = p[5].addr(arena) };
+        }
     }
     w.arena = arena;
     w.table = table;
@@ -337,6 +353,13 @@ fn loadFp8(w: *Layer, l: *Loader, a: std.mem.Allocator, io: std.Io, device: mtl.
 
 /// As `load`, with raw tensors wrapped in `map`'s shard buffers where their file offsets allow, the rest copied.
 pub fn loadFrom(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const Pack, c: *const Config, layer: u32, map: ?*Map) !Layer {
+    const use_tfq6 = if (c.format == .release_fp8 and layer < c.layers) try tfq6w.shardExists(io, pack.dir, layer) else false;
+    if (use_tfq6 and pack.bound != null) return error.BoundTfq6Unsupported;
+    return loadFromWith(a, io, device, pack, c, layer, map, use_tfq6);
+}
+
+/// As `loadFrom`, using the caller's validated TFQ sidecar decision.
+pub fn loadFromWith(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const Pack, c: *const Config, layer: u32, map: ?*Map, use_tfq6: bool) !Layer {
     var l: Loader = .{ .a = a, .pack = pack, .map = map };
     defer l.items.deinit(a);
     var block_buf: [32]u8 = undefined;
@@ -348,9 +371,10 @@ pub fn loadFrom(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *con
     w.layer = layer;
     w.gate_bvl = null;
     w.x3 = null;
+    w.tfq6 = null;
     // the checkpoint's format picks the projections: the release's FP8 and MXFP4, or an EXL3 pack's trellises
     switch (c.format) {
-        .release_fp8 => try loadFp8(&w, &l, a, io, device, block, c, layer),
+        .release_fp8 => try loadFp8(&w, &l, a, io, device, block, c, layer, use_tfq6),
         .exl3 => try x3w.load(&w, &l, a, io, device, block, c, layer),
     }
     for (nat.items(), 0..) |spec, i| {

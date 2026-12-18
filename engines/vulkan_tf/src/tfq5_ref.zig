@@ -153,12 +153,29 @@ pub fn dequantizeMatrixMixed(
     sv_f16: ?[]const u16,
 ) ![]f32 {
     if ((R & 127) != 0 or (C & 127) != 0) return error.Tfq5BadTensorMeta;
-    const nbr = R / 128;
-    const nbc = C / 128;
+    const nbr: usize = R / 128;
+    const nbc: usize = C / 128;
     if (rowblk_rates.len != nbr or rowblk_word_offs.len != nbr + 1) return error.Tfq5BadRowblkMeta;
-    if (scales_f16.len != @as(usize, nbr) * @as(usize, nbc)) return error.Tfq5BadBounds;
+    const expected_scales = std.math.mul(usize, nbr, nbc) catch return error.Tfq5BadBounds;
+    if (scales_f16.len != expected_scales) return error.Tfq5BadBounds;
+    if (su_f16) |su| {
+        if (su.len < C) return error.Tfq5BadBounds;
+    }
+    if (sv_f16) |sv| {
+        if (sv.len < R) return error.Tfq5BadBounds;
+    }
+    for (0..nbr) |br| {
+        const r2: u32 = rowblk_rates[br];
+        if (!validRateX2(r2)) return error.Tfq5BadRate;
+        const rb_off = std.math.cast(usize, rowblk_word_offs[br]) orelse return error.Tfq5BadBounds;
+        const blk_words = std.math.mul(usize, 64, tileU32Words(r2)) catch return error.Tfq5BadBounds;
+        const row_words = std.math.mul(usize, nbc, blk_words) catch return error.Tfq5BadBounds;
+        const row_end = std.math.add(usize, rb_off, row_words) catch return error.Tfq5BadBounds;
+        if (row_end > words.len) return error.Tfq5BadBounds;
+    }
 
-    const out = try a.alloc(f32, @as(usize, R) * @as(usize, C));
+    const out_len = std.math.mul(usize, R, C) catch return error.Tfq5BadBounds;
+    const out = try a.alloc(f32, out_len);
     errdefer a.free(out);
 
     var q_blk: [128 * 128]f64 = undefined;
@@ -238,9 +255,20 @@ pub fn matvecRef(
 ) Error!void {
     if ((R & 127) != 0 or (C & 127) != 0 or !validRateX2(rate_x2)) return error.Tfq5BadTensorMeta;
     if (x_f32.len < C or y_out.len < R) return error.Tfq5BadBounds;
-    const nbr = R / 128;
-    const nbc = C / 128;
-    const tw = tileU32Words(rate_x2);
+    if (su_f16) |su| {
+        if (su.len < C) return error.Tfq5BadBounds;
+    }
+    if (sv_f16) |sv| {
+        if (sv.len < R) return error.Tfq5BadBounds;
+    }
+    const nbr: usize = R / 128;
+    const nbc: usize = C / 128;
+    const tw: usize = tileU32Words(rate_x2);
+    const n_blocks = std.math.mul(usize, nbr, nbc) catch return error.Tfq5BadBounds;
+    if (scales_f16.len < n_blocks) return error.Tfq5BadBounds;
+    const blk_words = std.math.mul(usize, 64, tw) catch return error.Tfq5BadBounds;
+    const need_words = std.math.mul(usize, n_blocks, blk_words) catch return error.Tfq5BadBounds;
+    if (words.len < need_words) return error.Tfq5BadBounds;
 
     var x_blk: [128]f64 = undefined;
     var y_blk: [128]f64 = undefined;
@@ -278,4 +306,46 @@ pub fn matvecRef(
             y_out[rg] = @floatCast(y_blk[r_loc] * sv_v);
         }
     }
+}
+
+test "TFQ reference dequantizeMatrixMixed and matvecRef reject short slices and overflowing offsets" {
+    const a = std.testing.allocator;
+    const lut: [2048]u16 = @splat(0);
+    const scales = [_]u16{0x3c00};
+    const rates = [_]u8{4};
+    const good_words: [64 * 16]u32 = @splat(0);
+    const short_vec: [64]u16 = @splat(0x3c00);
+    const good_vec: [128]u16 = @splat(0x3c00);
+    const good_offs = [_]u64{ 0, good_words.len };
+    const overflow_offs = [_]u64{ std.math.maxInt(u64), 0 };
+
+    try std.testing.expectError(
+        error.Tfq5BadBounds,
+        dequantizeMatrixMixed(a, &.{}, &scales, 128, 128, &rates, &good_offs, &lut, null, null),
+    );
+    try std.testing.expectError(
+        error.Tfq5BadBounds,
+        dequantizeMatrixMixed(a, &good_words, &scales, 128, 128, &rates, &good_offs, &lut, &short_vec, null),
+    );
+    try std.testing.expectError(
+        error.Tfq5BadBounds,
+        dequantizeMatrixMixed(a, &good_words, &scales, 128, 128, &rates, &good_offs, &lut, null, &short_vec),
+    );
+    try std.testing.expectError(
+        error.Tfq5BadBounds,
+        dequantizeMatrixMixed(a, &good_words, &scales, 128, 128, &rates, &overflow_offs, &lut, null, null),
+    );
+
+    const x: [128]f32 = @splat(1.0);
+    var y: [128]f32 = @splat(0.0);
+    try std.testing.expectError(error.Tfq5BadBounds, matvecRef(&.{}, &scales, 128, 128, 4, &lut, null, null, &x, &y));
+    try std.testing.expectError(error.Tfq5BadBounds, matvecRef(&good_words, &.{}, 128, 128, 4, &lut, null, null, &x, &y));
+    try std.testing.expectError(error.Tfq5BadBounds, matvecRef(&good_words, &scales, 128, 128, 4, &lut, &short_vec, null, &x, &y));
+    try std.testing.expectError(error.Tfq5BadBounds, matvecRef(&good_words, &scales, 128, 128, 4, &lut, null, &short_vec, &x, &y));
+
+    const mat = try dequantizeMatrixMixed(a, &good_words, &scales, 128, 128, &rates, &good_offs, &lut, &good_vec, &good_vec);
+    defer a.free(mat);
+    try matvecRef(&good_words, &scales, 128, 128, 4, &lut, &good_vec, &good_vec, &x, &y);
+    try std.testing.expectEqual(@as(usize, 128 * 128), mat.len);
+    try std.testing.expectEqual(@as(f32, 0.0), y[0]);
 }

@@ -112,7 +112,7 @@ export function validateAndroidEndpoint(endpoint: string): string {
   }
   // ULA IPv6 literals need no interface scope or name resolution. Link-local
   // IPv6 requires a platform-specific scope and is intentionally not guessed.
-  if (isIP(host) === 6 && /^f[cd]/i.test(host)) return `[${host.toLowerCase()}]:${port}`
+  if (isIP(host) === 6 && /^f[cd][0-9a-f]{2}:/i.test(host)) return `[${host.toLowerCase()}]:${port}`
   fail('invalid-input', 'Use a private IPv4 or unique-local IPv6 address from Wireless debugging.')
 }
 

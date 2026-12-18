@@ -90,7 +90,7 @@ pub fn diagnose(s: *const pc.Store, prompt: []const u32, starts: []const u32, sp
         if (k.at <= from) break;
         const m = @min(k.tokens.len, prompt.len);
         if (k.expired or k.salt != s.salt or m == 0 or k.tokens[m - 1] != prompt[m - 1] or !std.mem.eql(u32, k.tokens[0..m], prompt[0..m])) continue;
-        w.reason = if (k.at >= prompt.len or k.tokens.len > prompt.len) .ends_inside else if (!s.usable(k.at, starts)) .off_grid else if (!modes.equal(k.decode_spans, spans, k.at))
+        w.reason = if (k.at >= prompt.len or k.tokens.len > prompt.len) .ends_inside else if (!@import("prompt_cache_splice.zig").usableEntry(s, k, starts)) .off_grid else if (!modes.equal(k.decode_spans, spans, k.at))
             .rows_changed
         else if (k.image_frame != s.image_frame) .frame_changed else if (!images.equal(k.images, s.image_query orelse &.{}, @intCast(k.tokens.len))) .image_changed else continue;
         w.shared = @intCast(@min(k.at, prompt.len));

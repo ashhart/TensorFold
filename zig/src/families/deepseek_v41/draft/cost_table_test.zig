@@ -223,6 +223,31 @@ test "a stored table is read back only for the device and weights that stored it
     try t_.expectEqual(@as(f64, 20.0), unnamed.costs.draft);
 }
 
+test "ForeSpark keeps baseline allocations for mixed plain and copy windows in both joint modes" {
+    var verify = [_]f64{ 8, 10, 14 };
+    const costs: costs_mod.Costs = .{ .verify = &verify, .draft = 1, .slot = 0 };
+    const Mixed = struct { rows: u64, windows: usize, cap: u64, confidence: f64 };
+    const mixes = [_]Mixed{
+        .{ .rows = 1, .windows = 1, .cap = 3, .confidence = 0.5 }, // one plain window
+        .{ .rows = 4, .windows = 2, .cap = 8, .confidence = 0.05 }, // a three-row copy and one plain window
+    };
+    for (mixes) |mix| for ([_]u2{ 1, 2 }) |mode| {
+        const conf = [_]f64{mix.confidence};
+        const asks = [_]depth.Depth.Ask{.{ .slot = 0, .conf = &conf, .most = 1, .first = 7, .position = 100 }};
+        var off = try depth.Depth.init(gpa, costs, 1, .{ .joint = mode, .skip = true, .max_rows = mix.cap });
+        defer off.deinit();
+        var on = try depth.Depth.init(gpa, costs, 1, .{ .joint = mode, .skip = true, .max_rows = mix.cap, .forespark = true });
+        defer on.deinit();
+        var baseline: [1]usize = undefined;
+        var enabled: [1]usize = undefined;
+        try off.chooseJoint(&asks, mix.rows, mix.windows, null, &baseline);
+        try on.chooseJoint(&asks, mix.rows, mix.windows, null, &enabled);
+        try t_.expectEqual(@as(usize, if (mode == 1) 1 else 0), baseline[0]);
+        try t_.expectEqualSlices(usize, &baseline, &enabled);
+        try t_.expectEqualSlices(u64, &off.stats.joint, &on.stats.joint);
+    };
+}
+
 /// Tokens a lone stream drafting `k` of chain chance `p` commits a round, on average.
 fn committed(p: f64, k: usize) f64 {
     var run: f64 = 1.0;

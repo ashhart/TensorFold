@@ -85,16 +85,18 @@ export async function executeAgentTool(name: string, args: Record<string, any>, 
         if (!ctx.launchSubAgent) return { ok: false, output: 'Sub-agent launcher is not available in this run.' }
         const launchSubAgent = ctx.launchSubAgent
         const rawTasks = Array.isArray(args.tasks) ? args.tasks : []
+        const batchAgent = typeof args.agent === 'string' ? args.agent.trim() : ''
         const tasks = rawTasks
+          // A plain-string task has no fields of its own, so it takes the batch agent preset too.
           .map((item) => typeof item === 'string'
-            ? { task: item, name: '', model: '', providerId: '', accountId: '', agent: '', background: undefined as boolean | undefined }
+            ? { task: item.trim(), name: '', model: '', providerId: '', accountId: '', agent: batchAgent, background: undefined as boolean | undefined }
             : {
               task: String(item?.task ?? '').trim(),
               name: String(item?.name ?? '').trim(),
               model: String(item?.model ?? '').trim(),
               providerId: String(item?.providerId ?? '').trim(),
               accountId: String(item?.accountId ?? '').trim(),
-              agent: typeof item?.agent === 'string' ? item.agent.trim() : (typeof args.agent === 'string' ? args.agent.trim() : ''),
+              agent: typeof item?.agent === 'string' ? item.agent.trim() : batchAgent,
               background: typeof item?.background === 'boolean' ? item.background : undefined,
             })
           .filter((item) => item.task)
@@ -250,9 +252,8 @@ export async function executeAgentTool(name: string, args: Record<string, any>, 
         const result = await runSandboxedCommand(command, {
           cwd: ctx.cwd,
           profile,
-          // Only a command already classified as network-bearing can use the task
-          // network toggle. Opaque build/interpreter profiles remain network-denied.
-          allowNetwork: taskSandboxNetworkOverride(profile, ctx.allowSandboxNetwork),
+          // Only standalone installs or fetches get network; compound installs and opaque profiles stay denied.
+          allowNetwork: taskSandboxNetworkOverride(profile, ctx.allowSandboxNetwork, command),
           timeoutMs: 120_000,
           maxBuffer: 8 * 1024 * 1024,
           signal: ctx.signal,

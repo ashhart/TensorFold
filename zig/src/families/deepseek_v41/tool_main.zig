@@ -106,6 +106,11 @@ pub fn main(init: std.process.Init) !u8 {
             return 1;
         };
     }
+    if (args.len == 4 and std.mem.eql(u8, args[1], "slot-trees"))
+        return @import("slot_trees_cli.zig").main(init.gpa, init.io, args[2], args[3]) catch |e| {
+            std.debug.print("FAIL tf-dsv41 slot-trees: {t}\n", .{e});
+            return 1;
+        };
     if (args.len >= 5 and std.mem.eql(u8, args[1], "slot-drafts")) {
         // TRACE...: the several-slot drafting check
         const traces = try init.arena.allocator().alloc([]const u8, args.len - 4);

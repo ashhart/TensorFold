@@ -16,7 +16,7 @@ export class GoogleDrafts {
       if (id && !previous) throw new Error('This draft does not belong to the selected Google account.')
       if (!previous && state.drafts.length >= 100) throw new Error('Remove an unused local draft before creating another.')
       const draft: GoogleWorkspaceLocalDraft = { ...content, id: previous?.id ?? randomUUID(), accountId, updatedAt: this.now(), localOnly: true }
-      if (previous) Object.assign(previous, draft)
+      if (previous) state.drafts[state.drafts.indexOf(previous)] = draft
       else state.drafts.push(draft)
       return structuredClone(draft)
     }, assertAllowed)

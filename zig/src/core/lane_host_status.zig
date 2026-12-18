@@ -104,6 +104,7 @@ pub fn freeSlots(h: *LaneHost) void {
     h.st.live_tokens.deinit(h.gpa);
     for (&h.st.live_slots) |*slot| slot.deinit(h.gpa);
     for (&h.st.decode_slots) |*slot| slot.deinit(h.gpa);
+    h.prefix.deinit();
     h.st.snap = .{};
     h.st.seq.store(h.st.seq.load(.monotonic) +% 1, .release); // a late reader sees the empty terminal snapshot
 }
@@ -188,11 +189,26 @@ fn fillTotals(h: *LaneHost, out: *api.Status) void {
     out.fill_run = if (run == 0) 1 else run;
 }
 
+/// Writes one decode trace line when `TF_LANE_TRACE` is open (no-op otherwise).
+pub fn traceDecoded(h: *LaneHost, job: *const LaneHost.Job, emitted: usize) void {
+    if (h.trace) |t| {
+        const now = t.now();
+        t.line(.{ .t0_ns = now, .t1_ns = now, .kind = .decode, .id = job.id, .stream = job.seq, .rows_from = job.delivered, .rows_to = emitted });
+    }
+}
+
 /// `job` has delivered through `emitted` rows now; marks older than the window drop.
 pub fn noteDecoded(h: *LaneHost, job: *LaneHost.Job, emitted: usize) void {
+    const n = emitted - job.delivered;
+    traceDecoded(h, job, emitted);
+    noteDecodedBatch(h, n, @intFromBool(job.delivered == 0 and n > 0));
+}
+
+/// `total` tokens delivered across a round (`firsts` of them a stream's first token); publishes once.
+pub fn noteDecodedBatch(h: *LaneHost, total: usize, firsts: usize) void {
+    if (total == 0) return;
     {
         const now = std.Io.Clock.awake.now(h.io).toNanoseconds();
-        if (h.trace) |t| t.line(.{ .t0_ns = now, .t1_ns = now, .kind = .decode, .id = job.id, .stream = job.seq, .rows_from = job.delivered, .rows_to = emitted });
         h.mutex.lockUncancelable(h.io);
         defer h.mutex.unlock(h.io);
         var keep: usize = 0;
@@ -202,9 +218,8 @@ pub fn noteDecoded(h: *LaneHost, job: *LaneHost.Job, emitted: usize) void {
             keep += 1;
         }
         h.decoded.shrinkRetainingCapacity(keep);
-        const n = emitted - job.delivered;
-        h.decoded.append(h.gpa, .{ .at = now, .tokens = n }) catch {};
-        @import("lane_host_load.zig").decoded(h, n, job.delivered == 0);
+        h.decoded.append(h.gpa, .{ .at = now, .tokens = total }) catch {};
+        h.load.decode += total -| firsts;
     }
     publish(h);
 }

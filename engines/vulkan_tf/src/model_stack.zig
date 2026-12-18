@@ -31,28 +31,6 @@ pub fn forwardStackLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want
 
             const ml = lw.mla;
             const q_rank: u32 = @intCast(c.q_lora_rank);
-            if (ml.has_q_lora) {
-                self.dispatchLinearGroup(enc, self.normed_buf.view(0), &.{
-                    .{ .lw = ml.q_a_proj, .y_ref = self.mla_q_raw_buf.view(0) },
-                    .{ .lw = ml.kv_a_proj, .y_ref = self.mla_kv_a_buf.view(0) },
-                }, rows);
-                enc.barrier();
-                if (ml.q_a_bias) |qb| {
-                    self.dispatchBiasAdd(enc, self.mla_q_raw_buf.view(0), qb, q_rank, rows);
-                    enc.barrier();
-                }
-                self.dispatchRmsNorm(enc, self.mla_q_raw_buf.view(0), ml.q_a_norm, self.mla_q_norm_buf.view(0), q_rank, rows, false);
-                enc.barrier();
-                _ = self.dispatchLinear(enc, self.mla_q_norm_buf.view(0), ml.q_b_proj, self.q_buf.view(0), rows, false);
-                enc.barrier();
-            } else {
-                self.dispatchLinearGroup(enc, self.normed_buf.view(0), &.{
-                    .{ .lw = ml.q_proj, .y_ref = self.q_buf.view(0) },
-                    .{ .lw = ml.kv_a_proj, .y_ref = self.mla_kv_a_buf.view(0) },
-                }, rows);
-                enc.barrier();
-            }
-
             const mp = kmoe.MlaParams{
                 .n_heads = @intCast(c.num_heads),
                 .qk_nope_dim = @intCast(c.qk_nope_head_dim),
@@ -68,36 +46,115 @@ pub fn forwardStackLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want
                 .rope_mscale = c.rope_mscale,
             };
 
-            enc.setPipeline(self.p.mla_q_rope.?);
-            enc.setBuffer(self.q_buf, 0, 0);
-            enc.setRef(self.w.inv_freq, 1);
-            enc.setValue(mp, 2);
-            enc.dispatchGroups(@intCast(c.num_heads), rows, 1);
+            if (ml.has_q_lora) {
+                self.dispatchLinearGroup(enc, self.normed_buf.view(0), &.{
+                    .{ .lw = ml.q_a_proj, .y_ref = self.mla_q_raw_buf.view(0) },
+                    .{ .lw = ml.kv_a_proj, .y_ref = self.mla_kv_a_buf.view(0) },
+                }, rows);
+                enc.barrier();
 
-            enc.setPipeline(self.p.mla_kv_prep.?);
-            enc.setBuffer(self.mla_kv_a_buf, 0, 0);
-            enc.setAddr(if (ml.kv_a_bias) |kb| kb.ref.gpu_addr else 0, 1);
-            enc.setRef(ml.kv_a_norm.ref, 2);
-            enc.setRef(self.w.inv_freq, 3);
-            enc.setBuffer(self.mla_kv_lat_buf, 0, 4);
-            enc.setBuffer(self.mla_kpe_buf, 0, 5);
-            enc.setAddr(0, 6);
-            enc.setF32U32(c.rms_eps, @backingInt(ml.kv_a_norm.dtype), 7);
-            enc.setValue(mp, 8);
-            enc.dispatchGroups(rows, 1, 1);
-            enc.barrier();
+                // Overlap independent mla_kv_prep with q_a_bias (or q_a_norm when unbiased).
+                enc.setPipeline(self.p.mla_kv_prep.?);
+                enc.setBuffer(self.mla_kv_a_buf, 0, 0);
+                enc.setAddr(if (ml.kv_a_bias) |kb| kb.ref.gpu_addr else 0, 1);
+                enc.setRef(ml.kv_a_norm.ref, 2);
+                enc.setRef(self.w.inv_freq, 3);
+                enc.setBuffer(self.mla_kv_lat_buf, 0, 4);
+                enc.setBuffer(self.mla_kpe_buf, 0, 5);
+                enc.setAddr(0, 6);
+                enc.setF32U32(c.rms_eps, @backingInt(ml.kv_a_norm.dtype), 7);
+                enc.setValue(mp, 8);
+                enc.dispatchGroups(rows, 1, 1);
 
-            _ = self.dispatchLinear(enc, self.mla_kv_lat_buf.view(0), ml.kv_b_proj, self.mla_kv_b_buf.view(0), rows, false);
-            enc.barrier();
+                if (ml.q_a_bias) |qb| {
+                    self.dispatchBiasAdd(enc, self.mla_q_raw_buf.view(0), qb, q_rank, rows);
+                    enc.barrier();
+                    self.dispatchRmsNorm(enc, self.mla_q_raw_buf.view(0), ml.q_a_norm, self.mla_q_norm_buf.view(0), q_rank, rows, false);
+                    enc.barrier();
+                } else {
+                    self.dispatchRmsNorm(enc, self.mla_q_raw_buf.view(0), ml.q_a_norm, self.mla_q_norm_buf.view(0), q_rank, rows, false);
+                    enc.barrier();
+                }
 
-            enc.setPipeline(self.p.mla_kv_scatter.?);
-            enc.setBuffer(self.mla_kv_b_buf, 0, 0);
-            enc.setBuffer(self.mla_kpe_buf, 0, 1);
-            enc.setRef(k_cache_ref, 2);
-            enc.setRef(v_cache_ref, 3);
-            enc.setValue(mp, 4);
-            enc.dispatchGroups(@intCast(c.num_heads), rows, 1);
-            enc.barrier();
+                if (rows == 1) {
+                    _ = self.dispatchLinear(enc, self.mla_q_norm_buf.view(0), ml.q_b_proj, self.q_buf.view(0), 1, false);
+                    _ = self.dispatchLinear(enc, self.mla_kv_lat_buf.view(0), ml.kv_b_proj, self.mla_kv_b_buf.view(0), 1, false);
+                    enc.barrier();
+
+                    enc.setPipeline(self.p.mla_q_rope.?);
+                    enc.setBuffer(self.q_buf, 0, 0);
+                    enc.setRef(self.w.inv_freq, 1);
+                    enc.setValue(mp, 2);
+                    enc.dispatchGroups(@intCast(c.num_heads), 1, 1);
+
+                    enc.setPipeline(self.p.mla_kv_scatter.?);
+                    enc.setBuffer(self.mla_kv_b_buf, 0, 0);
+                    enc.setBuffer(self.mla_kpe_buf, 0, 1);
+                    enc.setRef(k_cache_ref, 2);
+                    enc.setRef(v_cache_ref, 3);
+                    enc.setValue(mp, 4);
+                    enc.dispatchGroups(@intCast(c.num_heads), 1, 1);
+                    enc.barrier();
+                } else {
+                    _ = self.dispatchLinear(enc, self.mla_q_norm_buf.view(0), ml.q_b_proj, self.q_buf.view(0), rows, false);
+                    enc.barrier();
+
+                    enc.setPipeline(self.p.mla_q_rope.?);
+                    enc.setBuffer(self.q_buf, 0, 0);
+                    enc.setRef(self.w.inv_freq, 1);
+                    enc.setValue(mp, 2);
+                    enc.dispatchGroups(@intCast(c.num_heads), rows, 1);
+
+                    _ = self.dispatchLinear(enc, self.mla_kv_lat_buf.view(0), ml.kv_b_proj, self.mla_kv_b_buf.view(0), rows, false);
+                    enc.barrier();
+
+                    enc.setPipeline(self.p.mla_kv_scatter.?);
+                    enc.setBuffer(self.mla_kv_b_buf, 0, 0);
+                    enc.setBuffer(self.mla_kpe_buf, 0, 1);
+                    enc.setRef(k_cache_ref, 2);
+                    enc.setRef(v_cache_ref, 3);
+                    enc.setValue(mp, 4);
+                    enc.dispatchGroups(@intCast(c.num_heads), rows, 1);
+                    enc.barrier();
+                }
+            } else {
+                self.dispatchLinearGroup(enc, self.normed_buf.view(0), &.{
+                    .{ .lw = ml.q_proj, .y_ref = self.q_buf.view(0) },
+                    .{ .lw = ml.kv_a_proj, .y_ref = self.mla_kv_a_buf.view(0) },
+                }, rows);
+                enc.barrier();
+
+                enc.setPipeline(self.p.mla_q_rope.?);
+                enc.setBuffer(self.q_buf, 0, 0);
+                enc.setRef(self.w.inv_freq, 1);
+                enc.setValue(mp, 2);
+                enc.dispatchGroups(@intCast(c.num_heads), rows, 1);
+
+                enc.setPipeline(self.p.mla_kv_prep.?);
+                enc.setBuffer(self.mla_kv_a_buf, 0, 0);
+                enc.setAddr(if (ml.kv_a_bias) |kb| kb.ref.gpu_addr else 0, 1);
+                enc.setRef(ml.kv_a_norm.ref, 2);
+                enc.setRef(self.w.inv_freq, 3);
+                enc.setBuffer(self.mla_kv_lat_buf, 0, 4);
+                enc.setBuffer(self.mla_kpe_buf, 0, 5);
+                enc.setAddr(0, 6);
+                enc.setF32U32(c.rms_eps, @backingInt(ml.kv_a_norm.dtype), 7);
+                enc.setValue(mp, 8);
+                enc.dispatchGroups(rows, 1, 1);
+                enc.barrier();
+
+                _ = self.dispatchLinear(enc, self.mla_kv_lat_buf.view(0), ml.kv_b_proj, self.mla_kv_b_buf.view(0), rows, false);
+                enc.barrier();
+
+                enc.setPipeline(self.p.mla_kv_scatter.?);
+                enc.setBuffer(self.mla_kv_b_buf, 0, 0);
+                enc.setBuffer(self.mla_kpe_buf, 0, 1);
+                enc.setRef(k_cache_ref, 2);
+                enc.setRef(v_cache_ref, 3);
+                enc.setValue(mp, 4);
+                enc.dispatchGroups(@intCast(c.num_heads), rows, 1);
+                enc.barrier();
+            }
 
             enc.setPipeline(self.p.mla_decode_attn.?);
             enc.setBuffer(self.q_buf, 0, 0);

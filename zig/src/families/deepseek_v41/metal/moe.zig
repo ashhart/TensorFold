@@ -27,6 +27,7 @@ pub fn encodeWith(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer,
     const c = x.c;
     if (sh.plan != null) try checkPlanTopk(sh.topk, c.topk);
     if (w.x3) |*m| return @import("moe_exl3.zig").encode(x, e, w, m, sh, j, fin);
+    if (w.tfq6) |*m| return @import("moe_tfq6.zig").encode(x, e, w, m, sh, j, fin);
     const s = x.s;
     const gp = &x.p.glue;
     const R = x.rows;
@@ -87,7 +88,7 @@ pub fn join(x: *const Ctx, e: mtl.ComputeEncoder, sh: Shape, j: Join, call: ex.C
 }
 
 /// The shared expert's w1 and w3 on one input: one dispatch of two launches when both live in the same buffers.
-fn sharedUp(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, in: ctx_.Ref) !void {
+pub fn sharedUp(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, in: ctx_.Ref) !void {
     const s = x.s;
     const w1 = w.shared[0];
     const w3 = w.shared[2];

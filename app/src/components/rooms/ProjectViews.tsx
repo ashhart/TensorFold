@@ -194,7 +194,11 @@ function ProjectTagEditor({ project }: { project: Project }) {
             autoFocus
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') commit(); else if (e.key === 'Escape') { setAdding(false); setDraft('') } }}
+            onKeyDown={(e) => {
+              // Enter confirms and Escape dismisses an IME candidate; neither may add or drop the tag.
+              if (e.nativeEvent.isComposing || e.keyCode === 229 || e.nativeEvent.keyCode === 229) return
+              if (e.key === 'Enter') commit(); else if (e.key === 'Escape') { setAdding(false); setDraft('') }
+            }}
             placeholder={tx("tag name")}
             className="h-5 w-24 bg-transparent text-[12px] text-ink outline-none placeholder:text-ink-4"
           />

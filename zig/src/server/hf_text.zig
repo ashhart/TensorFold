@@ -56,6 +56,8 @@ pub const HfText = struct {
     release_tokenizer_json: ?[]const u8 = null,
     native_deepseek: bool = false,
     native_inkling2: bool = false,
+    positional_without_tools: bool = false, // Flash Next's model_type (qwen4_moe is renamed to it): see model_text.Text
+    positional_with_tools: bool = false, // the same for a request that offers tools, judged on its own for an override
     schema_prompt: bool = true, // TF_DSV41_SCHEMA_PROMPT: response_format's schema as the encoder's ``## Response Format``
     overridden: bool = false, // the chat template is --chat-template's file
     unread_template: bool = false, // a native DeepSeek checkpoint's own Jinja, which its encoder replaces
@@ -120,7 +122,10 @@ pub const HfText = struct {
         if (model_config == .object) if (model_config.object.get("model_type")) |kind| {
             // Inkling 2's model types (families/inkling2/config.zig): an override keeps the model's reply blocks
             t.native_inkling2 = kind == .string and
-                (std.mem.eql(u8, kind.string, "inkling2") or std.mem.eql(u8, kind.string, "inkling2_loop"));
+                (std.mem.eql(u8, kind.string, "inkling2") or std.mem.eql(u8, kind.string, "inkling2_loop") or std.mem.eql(u8, kind.string, "inkling2_loop_text"));
+            const canonical = if (kind == .string) @import("checkpoint_config").canonicalModelType(kind.string) else "";
+            t.positional_without_tools = std.mem.eql(u8, canonical, "qwen4_exp");
+            t.positional_with_tools = t.positional_without_tools;
             t.native_deepseek = template_override == null and kind == .string and
                 (std.mem.eql(u8, kind.string, "deepseek_v4") or std.mem.eql(u8, kind.string, "deepseek_v41"));
             const glm = kind == .string and (std.mem.eql(u8, kind.string, "glm5_next") or std.mem.eql(u8, kind.string, "glm_moe_dsa"));
@@ -169,7 +174,11 @@ pub const HfText = struct {
             problem.* = try std.fmt.allocPrint(pa, "invalid checkpoint EOS ({s})", .{@errorName(e)});
             return error.Load;
         };
-        try t.readPostProcessor(io, a, dir);
+        t.readPostProcessor(io, a, dir) catch |e| {
+            if (e == error.OutOfMemory) return e;
+            problem.* = "tokenizer.json post_processor names a token id the tokenizer lacks, or nests Sequence processors too deep";
+            return error.Load;
+        };
         if (t.source.len > 0) {
             var diag: template.Diag = .{};
             defer if (diag.msg.len > 0) gpa.free(diag.msg);
@@ -179,6 +188,12 @@ pub const HfText = struct {
             };
         }
         if (t.tool_source.len > 0) t.tool_compiled = template.compile(gpa, t.tool_source, null) catch null;
+        // an override rendering each result by its call ID keeps the client's order, per mode (tool_result_order.zig)
+        if (t.overridden and t.positional_without_tools) {
+            const modes = try @import("tool_result_order.zig").modes(gpa, t.text());
+            t.positional_without_tools = modes.without_tools;
+            t.positional_with_tools = modes.with_tools;
+        }
         return t;
     }
 
@@ -202,58 +217,19 @@ pub const HfText = struct {
         return eosIdsFor(a, &t.tok, model, generation, config, vocab);
     }
 
-    /// The tokens ``add_special_tokens`` adds: TemplateProcessing's single template, or Bert and Roberta's cls and sep.
+    /// The tokens ``add_special_tokens`` adds, each an id this tokenizer has (hf_post_processor.zig).
     fn readPostProcessor(t: *HfText, io: std.Io, a: Allocator, dir: []const u8) !void {
         const doc = readJson(io, a, dir, "tokenizer.json");
         if (doc != .object) return;
         const pp = doc.object.get("post_processor") orelse return;
-        var prefix: std.ArrayList(u32) = .empty;
-        var suffix: std.ArrayList(u32) = .empty;
-        try addProcessor(a, pp, &prefix, &suffix);
-        t.prefix = prefix.items;
-        t.suffix = suffix.items;
-    }
-
-    fn addProcessor(a: Allocator, pp: std.json.Value, prefix: *std.ArrayList(u32), suffix: *std.ArrayList(u32)) !void {
-        if (pp != .object) return;
-        const kind = pp.object.get("type") orelse return;
-        if (kind != .string) return;
-        if (std.mem.eql(u8, kind.string, "Sequence")) {
-            const list = pp.object.get("processors") orelse return;
-            if (list == .array) for (list.array.items) |p| try addProcessor(a, p, prefix, suffix);
-            return;
-        }
-        if (std.mem.eql(u8, kind.string, "BertProcessing") or std.mem.eql(u8, kind.string, "RobertaProcessing")) {
-            if (pp.object.get("cls")) |c| if (c == .array and c.array.items.len == 2 and c.array.items[1] == .integer) try prefix.append(a, @intCast(c.array.items[1].integer));
-            if (pp.object.get("sep")) |s| if (s == .array and s.array.items.len == 2 and s.array.items[1] == .integer) try suffix.append(a, @intCast(s.array.items[1].integer));
-            return;
-        }
-        if (!std.mem.eql(u8, kind.string, "TemplateProcessing")) return;
-        const single = pp.object.get("single") orelse return;
-        const specials = pp.object.get("special_tokens") orelse return;
-        if (single != .array or specials != .object) return;
-        var after = false;
-        for (single.array.items) |piece| {
-            if (piece != .object) continue;
-            if (piece.object.get("Sequence") != null) {
-                after = true;
-                continue;
-            }
-            const st = piece.object.get("SpecialToken") orelse continue;
-            if (st != .object) continue;
-            const id = st.object.get("id") orelse continue;
-            if (id != .string) continue;
-            const entry = specials.object.get(id.string) orelse continue;
-            if (entry != .object) continue;
-            const ids = entry.object.get("ids") orelse continue;
-            if (ids != .array) continue;
-            for (ids.array.items) |x| if (x == .integer) try (if (after) suffix else prefix).append(a, @intCast(x.integer));
-        }
+        const around = try @import("hf_post_processor.zig").read(a, pp, t.tok.id_to_token.tokens.items.len);
+        t.prefix = around.prefix.items;
+        t.suffix = around.suffix.items;
     }
 
     pub fn text(t: *HfText) model_text.Text {
         if (t.native_kimi) |kimi| return kimi.text();
-        return .{ .native_deepseek = t.native_deepseek and t.compiled == null, .native_inkling2 = t.native_inkling2, .native_ernie = @import("hf_marks.zig").ernieActive(&t.tok), .deferred_native = @import("deferred_tools.zig").native(if (t.tool_source.len > 0) t.tool_source else t.source), .ctx = t, .vtable = &.{
+        return .{ .exact_token_bytes = if (t.tok.decoder) |*d| d.tokenLocal() else false, .native_deepseek = t.native_deepseek and t.compiled == null, .native_inkling2 = t.native_inkling2 and (t.compiled != null or t.tool_compiled != null), .positional_without_tools = t.positional_without_tools, .positional_with_tools = t.positional_with_tools, .native_ernie = @import("hf_marks.zig").ernieActive(&t.tok), .deferred_native = @import("deferred_tools.zig").native(if (t.tool_source.len > 0) t.tool_source else t.source), .ctx = t, .vtable = &.{
             .encode = encodeFn,
             .decode = decodeFn,
             .token_id = tokenIdFn,
@@ -269,6 +245,8 @@ pub const HfText = struct {
             .token_piece = tokenPieceFn,
             .encode_plain = encodePlainFn,
             .encode_masked = encodeMaskedFn,
+            .encode_suffix = encodeSuffixFn,
+            .can_split = canSplitFn,
         } };
     }
 
@@ -312,6 +290,22 @@ pub const HfText = struct {
             };
             return error.Template;
         };
+    }
+
+    fn encodeSuffixFn(ctx: *anyopaque, a: Allocator, s: []const u8, spans: []const model_text.Span, cut: usize, prefix_ids: []const u32, problem: *[]const u8) model_text.Error!?[]u32 {
+        const t = self(ctx);
+        if (@import("hf_marks.zig").ernieActive(&t.tok) or @import("hf_hy4.zig").active(&t.tok)) return null;
+        return tokenizer.split_barrier.encodeMaskedSuffix(&t.tok, a, s, spans, cut, prefix_ids) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            problem.* = "the tokenizer cannot encode this prompt suffix with request byte provenance";
+            return error.Template;
+        };
+    }
+
+    fn canSplitFn(ctx: *anyopaque, s: []const u8, spans: []const model_text.Span, cut: usize, last_prefix_id: u32) bool {
+        const t = self(ctx);
+        if (@import("hf_marks.zig").ernieActive(&t.tok) or @import("hf_hy4.zig").active(&t.tok)) return false;
+        return tokenizer.split_barrier.canSplitMasked(&t.tok, s, spans, cut, last_prefix_id);
     }
 
     fn decodeFn(ctx: *anyopaque, a: Allocator, ids: []const u32) Allocator.Error![]u8 {
@@ -575,6 +569,7 @@ test {
     _ = @import("hf_hidden_tools_test.zig");
     _ = @import("hf_eos_test.zig");
     _ = @import("hf_text_regex_test.zig");
+    _ = @import("hf_post_processor_test.zig");
     _ = @import("dory_chat_test.zig");
     _ = @import("deepseek_chat_test.zig");
 }

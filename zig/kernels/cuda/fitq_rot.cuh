@@ -6,6 +6,15 @@
 
 namespace tf_fitq {
 
+__host__ __device__ constexpr int rot_ctz(unsigned v) {
+    int n = 0;
+    while (v && !(v & 1u)) {
+        v >>= 1;
+        ++n;
+    }
+    return n;
+}
+
 FQ_DEV float warp_max(float v) {
 #pragma unroll
     for (int o = 16; o; o >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, o));
@@ -21,6 +30,8 @@ FQ_DEV int warp_isum(int v) {
 FQ_DEV void rbar(int nt) { asm volatile("bar.sync 1, %0;" ::"r"(nt) : "memory"); }
 
 template <int E, int BS> __host__ __device__ constexpr bool rot_tx() { return BS == 32 * E && E >= 64; }
+static_assert(rot_tx<64, 2048>() && rot_ctz(64) == 6);
+static_assert(rot_tx<128, 4096>() && rot_ctz(128) == 7);
 // A block of 32 E E values on 32 E threads (E 8: 2048 on 256): fwht_hi runs its stages past 32 E in one exchange.
 template <int E, int BS> __host__ __device__ constexpr bool rot_hx() { return BS == 32 * E * E && E < 64; }
 // 2048-value block on 4 warps (E=16, 128 threads): stages h=512,1024 in one float4 exchange.
@@ -34,7 +45,7 @@ __host__ __device__ constexpr int rot_smem(int D, int BS, int E) {
 // Stages h < E in-thread, < 32 E by SHFL, wider by shared memory or a warp transpose: same a +- b in every path.
 template <int E, int BS> FQ_DEV void fwht_cta(float (&x)[E], int tid, int nt, int lane, float* sm) {
     if constexpr (rot_tx<E, BS>()) {
-        constexpr int LE = __builtin_ctz(E), C = LE - 5, NB = 1 << C, ROW = E + 4;
+        constexpr int LE = rot_ctz(E), C = LE - 5, NB = 1 << C, ROW = E + 4;
 #pragma unroll
         for (int h = 1; h < E; h <<= 1)
 #pragma unroll
@@ -211,7 +222,7 @@ FQ_DEV void rot_row(size_t row, int tid, int nt, const uint16_t* in, int ldi, in
     const float s = amax > 0.f && !bad ? fdiv(127.f, amax) : 0.f;
     int sum = 0;
     if constexpr (TX) {
-        constexpr int LE = __builtin_ctz(E), NB = E / 32;
+        constexpr int LE = rot_ctz(E), NB = E / 32;
         int8_t* dst = xq + row * ldq + w * BS + lane * NB;
 #pragma unroll
         for (int r = 0; r < 32; ++r) {

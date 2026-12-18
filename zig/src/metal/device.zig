@@ -1,5 +1,6 @@
 //! The GPU device: queues, buffers (zero-copy over mmap too), events and residency sets.
 const std = @import("std");
+const builtin = @import("builtin");
 const platform = @import("sys");
 const objc = @import("objc.zig");
 const types = @import("types.zig");
@@ -13,10 +14,11 @@ const Id = objc.Id;
 
 extern "c" fn MTLCreateSystemDefaultDevice() ?Id;
 
-pub const Error = error{ NoDevice, NoQueue, NoBuffer, NoEvent, NoResidencySet, Unsupported };
+pub const Error = error{ NoDevice, NoQueue, NoBuffer, NoEvent, NoFence, NoResidencySet, Unsupported };
 
 pub const Buffer = struct {
     id: Id,
+    gpu_addr: u64 = 0,
 
     pub fn contents(self: Buffer) [*]u8 {
         return objc.msg([*]u8, self.id, "contents", .{});
@@ -24,6 +26,11 @@ pub const Buffer = struct {
 
     pub fn length(self: Buffer) usize {
         return objc.msg(usize, self.id, "length", .{});
+    }
+
+    /// Notify Metal that CPU writes populated the full buffer range.
+    pub fn didModifyAll(self: Buffer) void {
+        objc.msg(void, self.id, "didModifyRange:", .{types.Range{ .location = 0, .length = self.length() }});
     }
 
     /// Let the OS discard this shared buffer's physical contents until the owner restores them (Volatile).
@@ -47,7 +54,7 @@ pub const Buffer = struct {
     }
 
     pub fn gpuAddress(self: Buffer) u64 {
-        return objc.msg(u64, self.id, "gpuAddress", .{});
+        return if (self.gpu_addr != 0) self.gpu_addr else objc.msg(u64, self.id, "gpuAddress", .{});
     }
 
     pub fn deinit(self: Buffer) void {
@@ -69,6 +76,27 @@ pub const Device = struct {
 
     pub fn name(self: Device) [*:0]const u8 {
         return objc.utf8(objc.msg(Id, self.id, "name", .{}));
+    }
+
+    pub fn registryId(self: Device) u64 {
+        return if (self.responds("registryID")) objc.msg(u64, self.id, "registryID", .{}) else 0;
+    }
+
+    /// Apple Silicon GPU core count from IORegistry (`AGXAccelerator` `gpu-core-count`), or 0 when unavailable.
+    pub fn gpuCores(self: Device) u32 {
+        if (comptime builtin.os.tag != .macos) return 0;
+        const reg_id = self.registryId();
+        var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+        defer arena.deinit();
+        const io = std.Io.Threaded.global_single_threaded.io();
+        const r = std.process.run(arena.allocator(), io, .{
+            .argv = &.{ "/usr/sbin/ioreg", "-r", "-c", "AGXAccelerator", "-d", "1" },
+            .stdout_limit = .limited(4 << 20),
+            .stderr_limit = .limited(64 << 10),
+            .timeout = .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } },
+        }) catch return 0;
+        if (!r.term.success()) return 0;
+        return gpuCoresForRegistry(r.stdout, reg_id);
     }
 
     /// The N of the GPU's applegpu_gN architecture (M1 is 13, M5 17), 0 when it names none.
@@ -122,14 +150,14 @@ pub const Device = struct {
     /// A new buffer of `len` bytes; `options` from types.ResourceOptions (shared storage by default).
     pub fn buffer(self: Device, len: usize, options: usize) Error!Buffer {
         @import("pass_metrics.zig").buffer();
-        const id = objc.msg(?Id, self.id, "newBufferWithLength:options:", .{ len, options });
-        return .{ .id = id orelse return error.NoBuffer };
+        const id = objc.msg(?Id, self.id, "newBufferWithLength:options:", .{ len, options }) orelse return error.NoBuffer;
+        return .{ .id = id, .gpu_addr = objc.msg(u64, id, "gpuAddress", .{}) };
     }
 
     /// A buffer over caller memory with no copy: `ptr` page-aligned, `len` a whole number of pages.
     pub fn bufferNoCopy(self: Device, ptr: *anyopaque, len: usize, options: usize) Error!Buffer {
-        const id = objc.msg(?Id, self.id, "newBufferWithBytesNoCopy:length:options:deallocator:", .{ ptr, len, options, @as(?*anyopaque, null) });
-        return .{ .id = id orelse return error.NoBuffer };
+        const id = objc.msg(?Id, self.id, "newBufferWithBytesNoCopy:length:options:deallocator:", .{ ptr, len, options, @as(?*anyopaque, null) }) orelse return error.NoBuffer;
+        return .{ .id = id, .gpu_addr = objc.msg(u64, id, "gpuAddress", .{}) };
     }
 
     pub fn sharedEvent(self: Device) Error!sync.SharedEvent {
@@ -138,6 +166,10 @@ pub const Device = struct {
 
     pub fn event(self: Device) Error!sync.Event {
         return .{ .id = objc.msg(?Id, self.id, "newEvent", .{}) orelse return error.NoEvent };
+    }
+
+    pub fn fence(self: Device) Error!sync.Fence {
+        return .{ .id = objc.msg(?Id, self.id, "newFence", .{}) orelse return error.NoFence };
     }
 
     /// A residency set (macOS 15+), or error.Unsupported.
@@ -164,12 +196,82 @@ pub fn generationOf(arch: []const u8) u32 {
     return std.fmt.parseInt(u32, arch[prefix.len..end], 10) catch 0;
 }
 
+/// Parses `"gpu-core-count"` for `reg_id` from `ioreg -r -c AGXAccelerator -d 1` output, or sole entry if 0.
+pub fn gpuCoresForRegistry(text: []const u8, reg_id: u64) u32 {
+    var entries: usize = 0;
+    var only_cores: u32 = 0;
+    var pos: usize = 0;
+    while (std.mem.indexOfPos(u8, text, pos, "+-o ")) |start| {
+        const next = std.mem.indexOfPos(u8, text, start + 4, "+-o ") orelse text.len;
+        const block = text[start..next];
+        pos = next;
+        entries += 1;
+        const cores = platform.machine.gpuCores(block);
+        if (reg_id != 0) {
+            if (entryRegistryId(block)) |bid| if (bid == reg_id) return cores;
+        } else if (entries == 1) {
+            only_cores = cores;
+        }
+    }
+    if (reg_id != 0) return 0;
+    if (entries == 1) return only_cores;
+    return if (entries == 0) platform.machine.gpuCores(text) else 0;
+}
+
+fn entryRegistryId(block: []const u8) ?u64 {
+    const line_end = std.mem.indexOfScalar(u8, block, '\n') orelse block.len;
+    const header = block[0..line_end];
+    const key = "id 0x";
+    const at = std.mem.indexOf(u8, header, key) orelse return null;
+    const rest = header[at + key.len ..];
+    var end: usize = 0;
+    while (end < rest.len and std.ascii.isHex(rest[end])) end += 1;
+    if (end == 0) return null;
+    return std.fmt.parseInt(u64, rest[0..end], 16) catch null;
+}
+
 test "GPU generations from architecture names" {
     try std.testing.expectEqual(@as(u32, 15), generationOf("applegpu_g15d"));
     try std.testing.expectEqual(@as(u32, 17), generationOf("applegpu_g17s"));
     try std.testing.expectEqual(@as(u32, 13), generationOf("applegpu_g13g"));
     try std.testing.expectEqual(@as(u32, 0), generationOf("air64_v27"));
     try std.testing.expectEqual(@as(u32, 0), generationOf("applegpu_g"));
+}
+
+test "GPU core count from IORegistry matches exact registry ID or sole accelerator" {
+    const one = "+-o AGXAcceleratorG17S  <class AGXAcceleratorG17S, id 0x10000043d, registered>\n  | | \"gpu-core-count\" = 32\n";
+    try std.testing.expectEqual(@as(u32, 32), gpuCoresForRegistry(one, 0x10000043d));
+    try std.testing.expectEqual(@as(u32, 32), gpuCoresForRegistry(one, 0));
+    try std.testing.expectEqual(@as(u32, 0), gpuCoresForRegistry(one, 0x100000999));
+    const two =
+        "+-o AGXAcceleratorA  <class AGXAccelerator, id 0x100000100, registered>\n  \"gpu-core-count\" = 30\n" ++
+        "+-o AGXAcceleratorB  <class AGXAccelerator, id 0x100000200, registered>\n  \"gpu-core-count\" = 80\n";
+    try std.testing.expectEqual(@as(u32, 30), gpuCoresForRegistry(two, 0x100000100));
+    try std.testing.expectEqual(@as(u32, 80), gpuCoresForRegistry(two, 0x100000200));
+    try std.testing.expectEqual(@as(u32, 0), gpuCoresForRegistry(two, 0x100000999));
+    try std.testing.expectEqual(@as(u32, 0), gpuCoresForRegistry(two, 0));
+    const missing_first =
+        "+-o AGXAcceleratorA  <class AGXAccelerator, id 0x100000100, registered>\n  \"model\" = \"Apple\"\n" ++
+        "+-o AGXAcceleratorB  <class AGXAccelerator, id 0x100000200, registered>\n  \"gpu-core-count\" = 32\n";
+    try std.testing.expectEqual(@as(u32, 0), gpuCoresForRegistry(missing_first, 0));
+    try std.testing.expectEqual(@as(u32, 0), gpuCoresForRegistry(missing_first, 0x100000100));
+    try std.testing.expectEqual(@as(u32, 32), gpuCoresForRegistry(missing_first, 0x100000200));
+    try std.testing.expectEqual(@as(u32, 0), gpuCoresForRegistry(missing_first, 0x100000999));
+    const malformed_second =
+        "+-o AGXAcceleratorA  <class AGXAccelerator, id 0x100000100, registered>\n  \"gpu-core-count\" = 32\n" ++
+        "+-o AGXAcceleratorB  <class AGXAccelerator, id 0x100000200, registered>\n  \"gpu-core-count\" = bad\n";
+    try std.testing.expectEqual(@as(u32, 0), gpuCoresForRegistry(malformed_second, 0));
+    try std.testing.expectEqual(@as(u32, 32), gpuCoresForRegistry(malformed_second, 0x100000100));
+    try std.testing.expectEqual(@as(u32, 0), gpuCoresForRegistry(malformed_second, 0x100000200));
+    try std.testing.expectEqual(@as(u32, 0), gpuCoresForRegistry("no accelerator", 0));
+    try std.testing.expectEqual(@as(u32, 0), gpuCoresForRegistry("no accelerator", 0x100000100));
+    try std.testing.expectEqual(@as(u32, 32), gpuCoresForRegistry("\"gpu-core-count\" = 32\n", 0));
+    try std.testing.expectEqual(@as(u32, 0), gpuCoresForRegistry("\"gpu-core-count\" = 32\n", 0x100000100));
+}
+
+test "Metal Buffer returns cached GPU address without Objective-C dispatch" {
+    const fake: Buffer = .{ .id = @ptrFromInt(0x1000), .gpu_addr = 0x1234_5678_9000 };
+    try std.testing.expectEqual(@as(u64, 0x1234_5678_9000), fake.gpuAddress());
 }
 
 /// A read-only file mapped at a page boundary, its length rounded up to whole pages (the tail reads zero).

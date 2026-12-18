@@ -17,7 +17,7 @@ const Fixture = struct {
 
     fn init(f: *Fixture) !void {
         const device: mtl.Device = .{ .allocations = &f.allocations };
-        f.model = .{ .gpa = a, .device = device, .queue = .{ .recorder = &f.recorder }, .ane = null, .config = undefined, .checkpoint = undefined, .kernels = undefined, .weights = undefined };
+        f.model = .{ .gpa = a, .device = device, .queue = .{ .recorder = &f.recorder }, .ane = null, .fence = .{}, .config = undefined, .checkpoint = undefined, .kernels = undefined, .weights = undefined };
         f.model.kernels = try family.kernels.load(device);
         f.model.weights.embedding = try f.linear(c.vocab, c.hidden);
         f.model.weights.separate_head = null;
@@ -124,9 +124,14 @@ test "Qwen Metal schedule: fused concurrent launches, serial opt-out, piecewise 
     const picks = [_]bool{ true, false };
 
     reset(&f, &caches, null);
+    // the second stream's last row: its state is what that stream's cache must hold after the pass
+    @memset(s.snapshots[0].?.recurrence.contents()[4 * st.delta_bytes ..][0..st.delta_bytes], 7);
     try fwd.run(&f.model, &s, &segments, &ids, true, .all, true, &picks);
     if (f.recorder.bad_event) |bad| std.debug.print("first hazard: {s} -> {s}\n", .{ f.recorder.events[f.recorder.bad_previous].name, f.recorder.events[bad].name });
     try std.testing.expectEqual(@as(usize, 0), f.recorder.unsafe);
+    // each delta layer's recurrence and conv window, for both streams, copied on the GPU after the fenced kernels
+    try std.testing.expectEqual(2 * 2 * (c.layers - st.attention_layers), count(&f, "blit_copy"));
+    try std.testing.expect(std.mem.allEqual(u8, caches[1].blocks[0].delta.recurrence.contents()[0..st.delta_bytes], 7));
     try std.testing.expect(f.recorder.concurrent);
     try std.testing.expectEqual(@as(usize, 2), caches[0].len);
     try std.testing.expectEqual(@as(usize, 3), caches[1].len);
@@ -162,6 +167,12 @@ test "Qwen Metal schedule: fused concurrent launches, serial opt-out, piecewise 
     reset(&f, &caches, missing);
     try fwd.run(&f.model, &s, &segments, &ids, true, .all, true, &picks);
     try std.testing.expect(f.recorder.unsafe > 0);
+
+    reset(&f, &caches, null);
+    f.recorder.drop_fence = true; // planted: the state copies no longer wait for the kernels
+    defer f.recorder.drop_fence = false;
+    try fwd.run(&f.model, &s, &segments, &ids, true, .all, true, &picks);
+    try std.testing.expectEqual(2 * 2 * (c.layers - st.attention_layers), f.recorder.unsafe);
 }
 
 fn scalars(f: *Fixture) usize {
@@ -258,4 +269,46 @@ test "Qwen Metal twin: every output allocation failure releases earlier buffers"
     for (outs) |out| out.deinit();
     try std.testing.expectEqual(@as(usize, 0), allocations.live);
     try std.testing.expectEqual(@as(usize, 0), allocations.bytes);
+}
+
+test "Qwen Metal head pair: only a long contiguous prompt pass dispatches it; decode, verify, extraction and short keep attn_partial" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    var s = try f.scratch(16);
+    defer s.deinit();
+    var caches: [2]st.Cache = undefined;
+    for (&caches) |*cache| cache.* = try st.Cache.init(a, f.model.device, fwd.pair_context + 16);
+    defer for (&caches) |*cache| cache.deinit();
+    const tap = try f.model.device.buffer(16 * c.hidden * 2, 0);
+    defer tap.deinit();
+    const ids: [16]u32 = @splat(3);
+    const layers = c.layers / 4; // full-attention layers
+    const Pass = enum { prompt, verify, decode, partial };
+    const Case = struct { on: bool, pass: Pass, len: usize, rows: usize, paired: bool };
+    for ([_]Case{
+        .{ .on = true, .pass = .prompt, .len = fwd.pair_context - 8, .rows = 8, .paired = true },
+        .{ .on = false, .pass = .prompt, .len = fwd.pair_context - 8, .rows = 8, .paired = false }, // unset or 0
+        .{ .on = true, .pass = .prompt, .len = fwd.pair_context - 9, .rows = 8, .paired = false }, // short context
+        .{ .on = true, .pass = .prompt, .len = fwd.pair_context, .rows = 7, .paired = false }, // short segment
+        .{ .on = true, .pass = .verify, .len = fwd.pair_context, .rows = 16, .paired = false },
+        .{ .on = true, .pass = .decode, .len = fwd.pair_context, .rows = 1, .paired = false },
+        .{ .on = true, .pass = .partial, .len = fwd.pair_context, .rows = 16, .paired = false },
+    }) |case| {
+        f.model.head_pair = if (case.on) try mtl.Pipeline.init(f.model.device, try mtl.Library.fromSource(f.model.device, "", family.kernels.options()), "qwen35_head_pair", false) else null;
+        reset(&f, &caches, null);
+        caches[0].len = case.len;
+        const seg = [_]fwd.Segment{.{ .cache = &caches[0], .rows = case.rows }};
+        switch (case.pass) {
+            .prompt => try fwd.run(&f.model, &s, &seg, ids[0..case.rows], false, .last, true, &.{}),
+            .verify => try fwd.run(&f.model, &s, &seg, ids[0..case.rows], true, .all, true, &.{}),
+            .decode => try fwd.run(&f.model, &s, &seg, ids[0..case.rows], false, .all, true, &.{}),
+            .partial => try fwd.runPartial(&f.model, &s, &caches[0], ids[0..case.rows], 2, 7, tap, true),
+        }
+        try std.testing.expectEqual(@as(usize, 0), f.recorder.unsafe);
+        try std.testing.expectEqual(@as(usize, if (case.paired) layers else 0), count(&f, "qwen35_head_pair"));
+        try std.testing.expectEqual(@as(usize, if (case.paired) 0 else if (case.pass == .partial) 2 else layers), count(&f, "custom_kernel_qwen35_attn_partial_bfloat16_t_bfloat16_t_bfloat16_t_floatc_int32_t_float_float_float"));
+    }
+    try std.testing.expect(!fwd.pairs(true, true, fwd.pair_context, 16)); // a paged cache keeps the paged kernel
+    try std.testing.expect(fwd.pairs(true, false, fwd.pair_context, 16));
 }

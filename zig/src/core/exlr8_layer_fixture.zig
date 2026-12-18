@@ -129,6 +129,97 @@ pub fn layerFormat(a: std.mem.Allocator, dir: std.Io.Dir, hidden: usize, interme
     try index.write(dir, "experts/exlr8-layer-000.index.safetensors");
 }
 
+/// One MoE layer's routed experts and shared expert, each at its own trellis width and units.
+pub const Split = struct {
+    hidden: usize,
+    experts: usize,
+    routed: Group,
+    shared: Group,
+    /// One index entry written absent (offset -1, no bytes), as a pack that lost that expert-half.
+    missing: ?Missing = null,
+
+    pub const Group = struct { intermediate: usize, trellis: codec.Trellis, widths: []const u8 };
+    pub const Missing = struct { shared: bool, expert: usize = 0, proj: usize, unit: usize };
+};
+
+/// One layer at one trellis width, its routed experts and its shared expert, as `Manifest.loadHome` reads them.
+pub fn layerShared(a: std.mem.Allocator, dir: std.Io.Dir, hidden: usize, intermediate: usize, experts: usize, t: codec.Trellis, widths_text: []const u8) !void {
+    const g: Split.Group = .{ .intermediate = intermediate, .trellis = t, .widths = widths_text };
+    return layerSplit(a, dir, .{ .hidden = hidden, .experts = experts, .routed = g, .shared = g });
+}
+
+/// Layer 3's index and weights files; the shared expert's tensors share the routed file when both widths match.
+pub fn layerSplit(a: std.mem.Allocator, dir: std.Io.Dir, s: Split) !void {
+    try dir.createDirPath(io, "experts");
+    if (s.routed.trellis.book != .mcg or s.shared.trellis.book != .mcg) return error.FixtureCodebook;
+    const wm = try std.json.Stringify.valueAlloc(a, .{ .format = "exlr8-v2", .contents = "trellis", .codebook = "mcg 0xCBAC1FED, E4M3 rounding", .pad_halves = "false" }, .{});
+    var routed_weights = try Builder.init(a, wm);
+    var own_shared_weights = try Builder.init(a, wm);
+    const same = s.routed.trellis.halves == s.shared.trellis.halves;
+    const shared_weights = if (same) &routed_weights else &own_shared_weights;
+    const im = try std.fmt.allocPrint(a, "{{\"format\":\"exlr8-v2\",\"contents\":\"index\",\"widths\":\"{s}\",\"shared_widths\":\"{s}\"}}", .{ s.routed.widths, s.shared.widths });
+    var index = try Builder.init(a, im);
+    const signs = try a.alloc(u8, s.hidden);
+    @memset(signs, 1);
+    _ = try index.add("signs.in", "I8", &.{s.hidden}, signs, s.hidden);
+    _ = try index.add("signs.out", "I8", &.{s.hidden}, signs, s.hidden);
+    const routed_width = try group(a, &index, &routed_weights, s, false);
+    const shared_width = try group(a, &index, shared_weights, s, true);
+    try routed_weights.write(dir, try std.fmt.allocPrint(a, "experts/exlr8-layer-003.{s}.safetensors", .{routed_width}));
+    if (!same) try own_shared_weights.write(dir, try std.fmt.allocPrint(a, "experts/exlr8-layer-003.{s}.safetensors", .{shared_width}));
+    try index.write(dir, "experts/exlr8-layer-003.index.safetensors");
+}
+
+/// One expert group's weights and index tensors (`shared.` names for the shared expert); returns its width's name.
+fn group(a: std.mem.Allocator, index: *Builder, weights: *Builder, s: Split, shared: bool) ![]const u8 {
+    const g = if (shared) s.shared else s.routed;
+    const experts: usize = if (shared) 1 else s.experts;
+    const prefix = if (shared) "shared." else "";
+    var key: [16]u8 = undefined;
+    const store: meta.Store = .{ .trellis = g.trellis.halves };
+    const width = try a.dupe(u8, try store.name(&key));
+    const unit_bytes = try store.unitBytes(s.hidden);
+    const units = g.intermediate / 128;
+    const total = experts * units * unit_bytes;
+    const seed = try a.alloc(u8, unit_bytes);
+    for (seed, 0..) |*byte, i| byte.* = @truncate(37 * i + 11);
+    var offsets: [3]usize = undefined;
+    for ([_][]const u8{ "gate", "up", "down" }, 0..) |proj, p| {
+        offsets[p] = try weights.add(try std.fmt.allocPrint(a, "{s}trellis.{s}", .{ prefix, proj }), "U8", &.{total}, null, total);
+        try weights.chunks.append(a, .{ .at = offsets[p] - 65536, .bytes = seed });
+    }
+    const chan = try a.alloc(f16, experts * g.intermediate);
+    const block = try a.alloc(f16, experts * s.hidden / 128);
+    @memset(chan, 1);
+    @memset(block, 1);
+    var h = xxh.Hasher.init(0);
+    h.update(seed);
+    h.update(std.mem.sliceAsBytes(chan[0..128]));
+    h.update(std.mem.sliceAsBytes(block[0 .. s.hidden / 128]));
+    const check = h.final();
+    const pairs = try a.alloc(u8, experts * 3 * units * 16);
+    const sums = try a.alloc(u8, experts * 3 * units * 8);
+    for (0..experts) |e| for (0..3) |p| for (0..units) |u| {
+        const at = (e * 3 + p) * units + u;
+        std.mem.writeInt(u64, pairs[at * 16 ..][0..8], offsets[p] + (e * units + u) * unit_bytes, .little);
+        std.mem.writeInt(u64, pairs[at * 16 + 8 ..][0..8], unit_bytes, .little);
+        std.mem.writeInt(u64, sums[at * 8 ..][0..8], check, .little);
+    };
+    if (s.missing) |m| if (m.shared == shared) {
+        const at = (m.expert * 3 + m.proj) * units + m.unit;
+        std.mem.writeInt(i64, pairs[at * 16 ..][0..8], -1, .little);
+        std.mem.writeInt(i64, pairs[at * 16 + 8 ..][0..8], 0, .little);
+    };
+    _ = try index.add(try std.fmt.allocPrint(a, "{s}{s}.index", .{ prefix, width }), "I64", &.{ experts, 3, units, 2 }, pairs, pairs.len);
+    _ = try index.add(try std.fmt.allocPrint(a, "{s}{s}.checksum", .{ prefix, width }), "U64", &.{ experts, 3, units }, sums, sums.len);
+    for ([_][]const u8{ "gate", "up", "down" }) |proj| {
+        const down = std.mem.eql(u8, proj, "down");
+        _ = try index.add(try std.fmt.allocPrint(a, "{s}{s}.{s}.{s}", .{ prefix, width, proj, if (down) "suh" else "svh" }), "F16", &.{ experts, g.intermediate }, std.mem.sliceAsBytes(chan), chan.len * 2);
+        _ = try index.add(try std.fmt.allocPrint(a, "{s}{s}.{s}.{s}", .{ prefix, width, proj, if (down) "sv_block" else "su_block" }), "F16", &.{ experts, s.hidden / 128 }, std.mem.sliceAsBytes(block), block.len * 2);
+    }
+    return width;
+}
+
 pub fn native(a: std.mem.Allocator, dir: std.Io.Dir, store: meta.Store) !void {
     try dir.createDirPath(io, "experts");
     const bytes = try a.alloc(u8, try store.unitBytes(128));

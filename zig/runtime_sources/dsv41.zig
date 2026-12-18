@@ -5,7 +5,7 @@ const ks = @import("kernel_sources").dsv41;
 const Set = @import("set.zig").Set;
 const xm = @import("../src/families/deepseek_v41/metal/experts_mma.zig");
 pub fn add(s: *Set, device: mtl.Device) !void {
-    inline for (.{ "fp8_mma", "fp8_rows", "fp8_tile", "csa2_attn_dec", "csa2_sgmm", "dspark_attn", "topk512", "glue", "glue_tmp", "fused", "fold", "compress", "mv", "gate_fast", "cand", "index", "engram", "hc", "pocket" }) |name| {
+    inline for (.{ "fp8_mma", "fp8_rows", "fp8_tile", "csa2_attn_dec", "csa2_sgmm", "dspark_attn", "topk512", "topk512_bounded", "glue", "glue_tmp", "fused", "fold", "compress", "mv", "gate_fast", "cand", "index", "engram", "hc", "pocket" }) |name| {
         const text = @field(ks, name);
         if (comptime std.mem.eql(u8, name, "csa2_attn_dec"))
             try s.rawFrom("deepseek-v41", "csa2_attn", &.{ ks.segs_h, ks.csa2_attn, text }, text)
@@ -17,6 +17,8 @@ pub fn add(s: *Set, device: mtl.Device) !void {
     try s.rawFrom("deepseek-v41", "experts", &.{ ks.experts_kimi, ks.experts }, try @import("../src/families/deepseek_v41/metal/experts.zig").source(s.a, "", &.{}));
     try s.rawFrom("deepseek-v41", "expert-mma", &.{ ks.experts_kimi, ks.experts, ks.xmma }, try xm.source(s.a, "", &.{}, false));
     if (expertUnits(device)) try s.rawFrom("deepseek-v41", "expert-mma-units", &.{ ks.experts_kimi, ks.experts, ks.xmma, ks.xunits }, try xm.source(s.a, "", &.{}, true));
+    if (device.tensorUnits()) try s.raw("deepseek-v41", "csa2_nax", ks.csa2_nax);
+    try s.raw("deepseek-v41", "tfq6", ks.tfq6);
     for ([_][2]u32{ .{ 256, 8 }, .{ 128, 4 } }) |shape|
         try s.rawFrom("deepseek-v41", "route", &.{ks.route}, try @import("../src/families/deepseek_v41/metal/pipelines.zig").routeSource(s.a, shape[0], shape[1]));
 }

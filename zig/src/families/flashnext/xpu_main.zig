@@ -26,6 +26,7 @@ pub fn main(init: std.process.Init) !void {
     const mtp_depth: u32 = try env.read(u32, "XPU_MTP_DEPTH", 6);
     const mtp_conf: f64 = try env.read(f64, "XPU_MTP_CONF", -0.4);
     const host_cache: bool = try env.read(bool, "XPU_HOST_CACHE", false);
+    const host_cache_fast: bool = try env.read(bool, "XPU_HOST_CACHE_FAST", false);
     const drafter: ?[]const u8 = try env.path("XPU_DRAFTER", @import("sys").getenv("XPU_DRAFTER"));
     const tap_mixed = (try env.read(u32, "XPU_DFLASH2_TAP_MODE", 1)) == 1;
     const df2_shortlist: bool = try env.read(bool, "XPU_DF2_SHORTLIST", false);
@@ -34,6 +35,9 @@ pub fn main(init: std.process.Init) !void {
     const ctrl_fast: bool = try env.read(bool, "XPU_CTRL_FAST", false);
     const tp_spin: bool = try env.read(bool, "XPU_TP_SPIN", false);
     const tp_hc_fuse: bool = try env.read(bool, "XPU_TP_HC_FUSE", false);
+    const gdn_chunk: bool = try env.read(bool, "XPU_GDN_CHUNK", false);
+    const tp_sp_hc: bool = try env.read(bool, "XPU_TP_SP_HC", false);
+    const ple_async: bool = try env.read(bool, "XPU_PLE_ASYNC", false);
 
     var bench_lens: std.ArrayList(usize) = .empty;
     defer bench_lens.deinit(gpa);
@@ -63,6 +67,7 @@ pub fn main(init: std.process.Init) !void {
         .mtp_drafts = mtp_depth,
         .mtp_conf = mtp_conf,
         .host_cache = host_cache,
+        .host_cache_fast = host_cache_fast,
         .drafter = drafter,
         .dflash2_tap_mixed = tap_mixed,
         .df2_shortlist = df2_shortlist,
@@ -71,6 +76,9 @@ pub fn main(init: std.process.Init) !void {
         .ctrl_fast = ctrl_fast,
         .tp_spin = tp_spin,
         .tp_hc_fuse = tp_hc_fuse,
+        .gdn_chunk = gdn_chunk,
+        .tp_sp_hc = tp_sp_hc,
+        .ple_async = ple_async,
     });
     defer e.deinit();
     e.r.ngram.waitWarm();

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import importlib.metadata
+import os
 import platform
+import re
 import shutil
 import subprocess
 from dataclasses import asdict, dataclass, field
@@ -15,6 +17,7 @@ GIB = 1024**3
 CUDA_FLOOR = (8, 9)          # the frozen Python line and the aarch64 native archive: Ada and newer
 # the native engine's Linux x86_64 archive adds Ampere (8.6: RTX 30, A6000, A10, A40), tested on an RTX 3090 (1.0.5)
 CUDA_FLOOR_X86_NATIVE = (8, 6)
+SYSFS = Path("/sys")         # where discrete AMD cards are read from (tests point it at a fake tree)
 
 
 def cuda_floor(arch: str) -> tuple[int, int]:
@@ -38,7 +41,7 @@ class Machine:
     ram_available_bytes: int
     unified_memory: bool
     gpus: list[Gpu] = field(default_factory=list)
-    backend: str = "none"        # "mlx", "cuda" or "none"
+    backend: str = "none"        # "mlx", "cuda", "hip" (a discrete AMD card) or "none"
     backend_note: str = ""
     tensorfold_version: str | None = None
     hostname: str = ""
@@ -65,6 +68,96 @@ def _query(cmd: list[str]) -> tuple[str, str | None]:
         said = (out.stderr or out.stdout).strip().splitlines()
         return "", f"{cmd[0]} exit code {out.returncode}" + (f": {said[-1].strip()}" if said else "")
     return out.stdout.strip(), None
+
+
+def card_memory(m: Machine) -> dict | None:
+    """A discrete card's own memory (the first, largest card): {name, total, used}; None if unified or no card."""
+
+    if not m.gpus or m.unified_memory or m.backend not in ("cuda", "hip"):
+        return None
+    if m.backend == "hip":
+        cards = _amd_cards()
+        if not cards:
+            return None
+        dev = cards[0][0]
+        try:
+            total, used = (int((dev / f"mem_info_vram_{k}").read_text()) for k in ("total", "used"))
+        except (OSError, ValueError):
+            return None
+        return {"name": m.gpus[0].name, "total": total, "used": used}
+    out = _run(["nvidia-smi", "--query-gpu=memory.total,memory.used", "--format=csv,noheader,nounits", "-i", "0"])
+    try:
+        total, used = (int(float(x)) * 1024**2 for x in out.split(","))
+    except (ValueError, OverflowError):
+        return None
+    if total <= 0 or not 0 <= used <= total:
+        return None
+    return {"name": m.gpus[0].name, "total": total, "used": used}
+
+
+def with_card(mem: dict, proc: object | None, origin: str | None = None) -> dict:
+    """Card row: the engine-reported metric (origin "metric"), else unknown; host RSS fills only the RAM row."""
+
+    card = card_memory(detect())
+    if card is None:
+        return mem
+    card["engine"] = mem["engine"] if origin == "metric" else None
+    host = mem["engine"] if origin == "rss" else None
+    if host is None and proc is not None:
+        try:
+            host = psutil.Process(proc.pid).memory_info().rss
+        except (psutil.Error, AttributeError):
+            pass
+    return {**mem, "engine": host, "card": card}
+
+
+def _amd_cards() -> list[tuple[Path, Gpu]]:
+    """Discrete AMD cards from sysfs, largest VRAM first; compute_capability holds the gfx target from KFD."""
+
+    gfx: dict[int, str] = {}
+    for node in (SYSFS / "class/kfd/kfd/topology/nodes").glob("*"):
+        try:
+            lines = (node / "properties").read_text().splitlines()
+            props = dict(line.split(None, 1) for line in lines if " " in line)
+            ver, loc = int(props.get("gfx_target_version", "0")), int(props.get("location_id", "0"))
+        except (OSError, ValueError):
+            continue
+        if ver:
+            gfx[loc] = f"gfx{ver // 10000}{(ver // 100) % 100:x}{ver % 100:x}"
+    found = []
+    for dev in sorted((SYSFS / "bus/pci/devices").glob("*")):
+        try:
+            if (dev / "vendor").read_text().strip() != "0x1002":
+                continue
+            vram = int((dev / "mem_info_vram_total").read_text())
+            bus, slot, fn = int(dev.name[5:7], 16), int(dev.name[8:10], 16), int(dev.name[11], 16)
+        except (OSError, ValueError, IndexError):
+            continue
+        if vram < 4 * GIB:                         # integrated graphics and their small carve-outs
+            continue
+        try:
+            name = (dev / "product_name").read_text().strip()
+        except OSError:
+            name = ""
+        if not name:
+            brackets = re.findall(r"\[([^\]]+)\]", _run(["lspci", "-s", dev.name]))
+            name = "AMD " + brackets[-1] if brackets else "AMD GPU"
+        found.append((dev, Gpu(name, vram, gfx.get((bus << 8) | (slot << 3) | fn))))
+    return sorted(found, key=lambda c: -(c[1].memory_bytes or 0))
+
+
+def _use_amd(m: Machine) -> bool:
+    """Describe the machine by its largest discrete AMD card, when it has one."""
+
+    cards = _amd_cards()
+    if not cards:
+        return False
+    m.gpus = [g for _, g in cards]
+    best = m.gpus[0]
+    m.chip, m.backend = best.name, "hip"
+    m.backend_note = (f"{best.name} ({best.compute_capability or 'AMD'}): TensorFold's HIP engine runs here; "
+                      "build it from source and connect it in Settings.")
+    return True
 
 
 def _mac_chip() -> str:
@@ -169,6 +262,8 @@ def _probe() -> tuple[Machine, bool]:
         m.backend_note = "Apple Silicon: TensorFold runs on the GPU through MLX."
         m.gpu_ceiling_bytes = _gpu_ceiling()
         return m, True
+    if os.environ.get("TENSORFOLD_WEB_GPU", "").lower() == "amd" and _use_amd(m):
+        return m, True                             # a machine with both vendors whose engine runs on the AMD card
     m.gpus, smi_error = _nvidia_gpus()
     if m.gpus:
         best = m.gpus[0]
@@ -189,9 +284,11 @@ def _probe() -> tuple[Machine, bool]:
             m.backend_note = (f"{best.name} is compute capability {best.compute_capability}; TensorFold needs {floor[0]}.{floor[1]} or newer "
                               + ("(RTX 30 and newer, A6000, A10, A40)." if floor == CUDA_FLOOR_X86_NATIVE else
                                  "(RTX 40, RTX 50, RTX PRO, DGX Spark)."))
+    elif _use_amd(m):
+        pass
     elif smi_error:
         m.backend_note = f"nvidia-smi gave no answer ({smi_error}); it is asked again at the next request."
         return m, False
     else:
-        m.backend_note = "No Apple Silicon GPU and no NVIDIA GPU found. You can still drive a TensorFold running on another machine."
+        m.backend_note = "No Apple Silicon GPU, no NVIDIA GPU and no AMD GPU found. You can still drive a TensorFold running on another machine."
     return m, True

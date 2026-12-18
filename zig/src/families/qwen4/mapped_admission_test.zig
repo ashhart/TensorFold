@@ -51,7 +51,7 @@ fn options(r: fit.Request) admission.Options {
     return .{ .capacity = 262144, .streams = 8, .budget = r.room };
 }
 fn held(c: *const cfg.Config, s: fit.Selection) !u64 {
-    return s.plan.device + s.cache + try draw.drawBytes(c.vocab, s.plan.rows, s.options.streams);
+    return s.plan.device + s.cache + try draw.drawBytes(c.vocab, try admission.verifyRows(s.options), s.options.streams);
 }
 fn expectReserve(c: *const cfg.Config, s: fit.Selection, r: fit.Request) !void {
     try t.expect(try held(c, s) <= r.physical.ram - r.physical.margin - fit.reserve(mapped));
@@ -175,4 +175,105 @@ test "Qwen4 mapped admission: absent tables unknown RAM and CUDA retain their or
     try t.expectEqual(4 * GiB, fit.reserve(4 * GiB));
     try t.expectEqual(8 * GiB, fit.reserve(10 * GiB));
     try t.expectEqual(@as(u64, std.math.maxInt(u64) - std.math.maxInt(u64) / 3), fit.reserve(std.math.maxInt(u64)));
+}
+test "Qwen4 mapped admission: a 256-row prefill keeps its rows and 16-row drawer while automatic retention shrinks" {
+    var c = try ultra();
+    defer c.deinit();
+    var p: cfg.Problem = .{};
+    var r = request(64 * GiB);
+    r.parallel_fixed = true;
+    r.context_fixed = true;
+    var o = options(r);
+    o.streams = 1;
+    o.prefill_window = 256;
+    const old = try fit.legacy(&c, weights, o, r, &p);
+    try t.expectEqual(@as(usize, 256), old.plan.rows);
+    try t.expectEqual(@as(usize, 16), try admission.verifyRows(old.options));
+    // the drawer is sized from verify rows; it has no 256-row shape
+    try t.expectError(error.Qwen4DrawShape, draw.drawBytes(c.vocab, old.plan.rows, 1));
+    const zero = old.plan.device + try draw.drawBytes(c.vocab, 16, 1);
+    try t.expect(r.cache > 0 and zero + r.cache < r.room);
+    r.physical.ram = zero + r.cache / 2 + r.physical.margin + fit.reserve(mapped);
+    const s = try fit.select(&c, .metal, weights, o, r, mapped, &p);
+    try t.expectEqual(@as(usize, 256), s.plan.rows);
+    try t.expectEqual(@as(usize, 256), s.options.prefill_window);
+    try t.expectEqual(@as(usize, 16), try admission.verifyRows(s.options));
+    try t.expectEqual(o.streams, s.options.streams);
+    try t.expectEqual(o.capacity, s.options.capacity);
+    try t.expectEqual(r.cache / 2, s.cache);
+    try t.expect(s.cache > 0 and s.cache < r.cache);
+    try t.expectEqual(fit.room(r, mapped), try held(&c, s));
+    try t.expectEqual(s.options.budget, fit.room(r, mapped) - s.cache - try draw.drawBytes(c.vocab, 16, 1));
+    try t.expect(s.reduced and !s.reserve_unmet);
+    try expectReserve(&c, s, r);
+    r.physical.ram = zero + r.physical.margin + fit.reserve(mapped);
+    const bare = try fit.select(&c, .metal, weights, o, r, mapped, &p);
+    try t.expectEqual(@as(usize, 256), bare.plan.rows);
+    try t.expectEqual(@as(u64, 0), bare.cache);
+    try t.expect(!bare.reserve_unmet);
+    r.physical.ram -= 1;
+    const unmet = try fit.select(&c, .metal, weights, o, r, mapped, &p);
+    try t.expectEqualDeep(old.plan, unmet.plan);
+    try t.expectEqualDeep(old.values(), unmet.values());
+    try t.expect(unmet.reserve_unmet);
+    r.physical.ram = zero + r.cache + r.physical.margin + fit.reserve(mapped);
+    const full = try fit.select(&c, .metal, weights, o, r, mapped, &p);
+    try t.expectEqualDeep(old.plan, full.plan);
+    try t.expectEqual(r.cache, full.cache);
+    try t.expect(!full.reduced and !full.reserve_unmet);
+}
+const B = @import("engine_test.zig").B;
+const Metal = struct {
+    pub const Storage = B;
+    pub const kind: admission.Backend = .metal;
+    pub fn deinitDrained(_: Metal) void {}
+};
+const MetalLoader = struct {
+    pub fn load(_: MetalLoader, _: std.mem.Allocator, _: *B, _: *const cfg.Config, _: *cfg.Problem) !Metal {
+        return .{};
+    }
+};
+test "Qwen4 mapped admission: a native open with a 256-row prefill shrinks automatic retention instead of failing" {
+    const a = t.allocator;
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    const fixture = @embedFile("fixtures/native-dense.json");
+    const anchor = "\"max_position_embeddings\": 64";
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, fixture, anchor));
+    const text = try std.mem.replaceOwned(u8, mem, fixture, anchor, "\"max_position_embeddings\": 256");
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, text, &p);
+    defer c.deinit();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = text });
+    try @import("reader_fixture.zig").write(tmp, mem, &c, false);
+    const path = try std.fmt.allocPrint(mem, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var b: B = .{};
+    const E = @import("engine.zig").Engine(Metal);
+    var o: admission.Options = .{ .capacity = 256, .prefill_window = 256, .budget = 1 << 30 };
+    const old = try E.open(a, t.io, path, &b, o, &p, MetalLoader{});
+    const old_plan = old.plan;
+    const tables = try @import("core").safetensors.mapped_tables.bytes(old.reader.header);
+    try old.close();
+    try t.expectEqual(@as(usize, 256), old_plan.rows);
+    const zero = old_plan.device + try draw.drawBytes(c.vocab, 16, 1);
+    const cache: u64 = 1 << 20;
+    try t.expect(zero + cache < o.budget);
+    o.mapped = .{ .physical = .{ .ram = zero + cache / 2 + fit.reserve(tables), .margin = 0 }, .room = o.budget, .cache = cache, .parallel_fixed = true, .context_fixed = true };
+    {
+        const e = try E.open(a, t.io, path, &b, o, &p, MetalLoader{});
+        defer e.close() catch unreachable;
+        const s = e.mapped_selection.?;
+        try t.expectEqualDeep(old_plan, e.plan);
+        try t.expectEqual(@as(usize, 256), e.o.prefill_window);
+        try t.expectEqual(@as(usize, 16), try admission.verifyRows(e.o));
+        try t.expectEqual(@as(usize, 1), e.slots.len);
+        try t.expectEqual(@as(usize, 256), e.slots[0].state.layout.capacity);
+        try t.expectEqual(cache / 2, s.cache);
+        try t.expect(s.reduced and !s.reserve_unmet);
+        try t.expectEqual(zero + cache / 2, e.plan.device + s.cache + try draw.drawBytes(c.vocab, try admission.verifyRows(e.o), e.o.streams));
+    }
+    try t.expectEqual(@as(usize, 0), b.held);
 }

@@ -352,7 +352,9 @@ export async function startWhatsAppBridge(
           const fromMe = m?.key?.fromMe === true
           if (!jid || !selectedConversation(currentSource(), session, jid, fromMe)) continue
           const media = whatsappMediaDescriptor(m.message)
-          const text = m.message?.conversation ?? m.message?.extendedTextMessage?.text ?? (media ? whatsappMediaCaption(m.message) : '')
+          // Disappearing-message chats wrap the text in ephemeralMessage, which the media lookup already unwraps.
+          const content = m.message?.ephemeralMessage?.message ?? m.message
+          const text = content?.conversation ?? content?.extendedTextMessage?.text ?? (media ? whatsappMediaCaption(m.message) : '')
           if (typeof text !== 'string' || (!text && !media)) continue
           const dedupId = m.key.id || `syn:${jid}:${m.messageTimestamp ?? ''}:${(text || media?.contentKey || '').length}`
           if (session.outbound.has(dedupId) || !markWhatsAppSeen(session, dedupId)) continue

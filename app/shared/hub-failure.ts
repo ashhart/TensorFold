@@ -10,7 +10,7 @@ function errorMessage(error: unknown): string {
 }
 
 export function decodeHubFailure(error: unknown): HubFailure {
-  const text = errorMessage(error).replace(/^Error invoking remote method '[^']*':\s*/, '').replace(/^(?:Error:\s*)+/, '')
+  const text = errorMessage(error).replace(/^(?:Error:\s*|Error invoking remote method '[^']*':\s*)+/, '')
   const match = CODE.exec(text)
   return { category: match ? match[1].toLowerCase() as HubFailureCategory : 'check', message: match ? text.slice(match[0].length) : text, coded: !!match }
 }

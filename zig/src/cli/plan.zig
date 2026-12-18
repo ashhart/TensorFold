@@ -159,7 +159,7 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.proce
             const text = if (env) |map| map.get("TENSORFOLD_PARALLEL") else null;
             if (try @import("sys").environment.parallel(null, text)) |value| {
                 if (!effective.start.parse("--parallel", value)) {
-                    try out.writeAll("plan: Qwen4 Metal --parallel must be 1 through 128 or auto\n");
+                    try out.writeAll("plan: Qwen4 Metal --parallel must be 1 through 128, auto, unlimited or 0\n");
                     return 1;
                 }
             }

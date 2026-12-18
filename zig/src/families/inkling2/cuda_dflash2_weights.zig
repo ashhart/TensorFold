@@ -5,6 +5,10 @@ const cuda = @import("cuda");
 const cfg = @import("cuda_dflash2_config.zig");
 pub const tensor_count = 6 + 15 * cfg.layers_n;
 
+pub fn tensorCount(n_layers: usize) usize {
+    return 6 + 15 * n_layers;
+}
+
 pub const Conv = struct { base: u64 = 0, proj: u64 = 0 };
 
 pub const Layer = struct {
@@ -32,7 +36,12 @@ pub const Weights = struct {
     hidden_proj: u64 = 0,
     pred_cb: u64 = 0,
     succ_cb: u64 = 0,
-    layers: [cfg.layers_n]Layer = @splat(.{}),
+    layers: [cfg.max_layers]Layer = @splat(.{}),
+    n_layers: usize = cfg.layers_n,
+
+    pub fn activeLayers(w: *const Weights) []const Layer {
+        return w.layers[0..w.n_layers];
+    }
 
     pub fn deinit(w: *Weights) void {
         w.arena.free();
@@ -69,9 +78,10 @@ pub const Weights = struct {
         return total;
     }
 
-    pub fn load(d: *const cuda.Driver, ck: *core.Checkpoint) !Weights {
+    pub fn load(d: *const cuda.Driver, ck: *core.Checkpoint, n_layers: usize) !Weights {
+        if (n_layers == 0 or n_layers > cfg.max_layers) return error.UnsupportedDFlash2Config;
         const total = try checkpointBytes(ck);
-        var w: Weights = .{ .arena = try cuda.DeviceBuffer.alloc(d, @max(total, 256)) };
+        var w: Weights = .{ .arena = try cuda.DeviceBuffer.alloc(d, @max(total, 256)), .n_layers = n_layers };
         errdefer w.deinit();
         w.fc = try w.tensor(ck, "fc.weight", .{}, &.{ cfg.hidden, 4 * cfg.hidden });
         w.hidden_norm = try w.tensor(ck, "hidden_norm.weight", .{}, &.{cfg.hidden});
@@ -79,7 +89,7 @@ pub const Weights = struct {
         w.hidden_proj = try w.tensor(ck, "candidate_selector.hidden_projection.weight", .{}, &.{ cfg.rank, cfg.hidden });
         w.pred_cb = try w.tensor(ck, "candidate_selector.predecessor_codebook", .{}, &.{ cfg.padded_vocab, cfg.rank });
         w.succ_cb = try w.tensor(ck, "candidate_selector.successor_codebook", .{}, &.{ cfg.padded_vocab, cfg.rank });
-        for (&w.layers, 0..) |*layer, i| {
+        for (w.layers[0..n_layers], 0..) |*layer, i| {
             layer.in_norm = try w.tensor(ck, "layers.{d}.input_layernorm.weight", .{i}, &.{cfg.hidden});
             layer.post_norm = try w.tensor(ck, "layers.{d}.post_attention_layernorm.weight", .{i}, &.{cfg.hidden});
             layer.q_norm = try w.tensor(ck, "layers.{d}.self_attn.q_norm.weight", .{i}, &.{cfg.head_dim});

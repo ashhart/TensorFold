@@ -17,14 +17,117 @@ pub const max_nesting = 128;
 
 /// Reject recursive-descent inputs before they reach xgrammar's fixed-size compile-thread stack.
 pub fn checkNesting(cx: *Cx, kind: Kind, text_value: []const u8, field: []const u8) errors.Refused!void {
-    if (kind != .grammar and kind != .regex) return;
+    const deep = if (kind == .grammar or kind == .regex)
+        tooNested(kind == .regex, text_value)
+    else if (kind == .json_schema) switch (try json.parseText(cx.a, text_value)) {
+        .ok => |schema| schemaTooNested(schema),
+        else => false,
+    } else if (kind == .structural_tag) switch (try json.parseText(cx.a, text_value)) {
+        .ok => |tag| structuralTagTooNested(cx.a, tag),
+        else => false,
+    } else false;
+    if (deep) return cx.fail(.request, "{s}: nesting exceeds the {d}-level limit", .{ field, max_nesting });
+}
+
+fn isSchemaMapKeyword(k: []const u8) bool {
+    return std.mem.eql(u8, k, "properties") or std.mem.eql(u8, k, "$defs") or std.mem.eql(u8, k, "definitions") or
+        std.mem.eql(u8, k, "dependentSchemas") or std.mem.eql(u8, k, "dependencies");
+}
+
+fn isSingleSchemaKeyword(k: []const u8) bool {
+    return std.mem.eql(u8, k, "items") or std.mem.eql(u8, k, "additionalItems") or std.mem.eql(u8, k, "prefixItems") or
+        std.mem.eql(u8, k, "contains") or std.mem.eql(u8, k, "additionalProperties") or std.mem.eql(u8, k, "unevaluatedProperties") or
+        std.mem.eql(u8, k, "unevaluatedItems") or std.mem.eql(u8, k, "propertyNames") or std.mem.eql(u8, k, "not") or
+        std.mem.eql(u8, k, "if") or std.mem.eql(u8, k, "then") or std.mem.eql(u8, k, "else") or std.mem.eql(u8, k, "contentSchema");
+}
+
+fn isSchemaListKeyword(k: []const u8) bool {
+    return std.mem.eql(u8, k, "allOf") or std.mem.eql(u8, k, "anyOf") or std.mem.eql(u8, k, "oneOf");
+}
+
+/// Checks schema-recognized regex and subschema positions, skipping literal data under const/enum/default/examples.
+fn schemaTooNested(v: Value) bool {
+    if (v != .object) return false;
+    const o = v.object;
+    for (o.keys(), o.values()) |k, item| {
+        if (std.mem.eql(u8, k, "pattern")) {
+            if (item == .string and tooNested(true, item.string)) return true;
+        } else if (std.mem.eql(u8, k, "patternProperties")) {
+            if (item == .object) for (item.object.keys(), item.object.values()) |pk, pv| {
+                if (tooNested(true, pk) or schemaTooNested(pv)) return true;
+            };
+        } else if (isSchemaMapKeyword(k)) {
+            if (item == .object) for (item.object.values()) |sv| if (schemaTooNested(sv)) return true;
+        } else if (isSingleSchemaKeyword(k)) {
+            if (item == .object and schemaTooNested(item)) return true;
+            if (item == .array and (std.mem.eql(u8, k, "items") or std.mem.eql(u8, k, "prefixItems"))) {
+                for (item.array) |el| if (schemaTooNested(el)) return true;
+            }
+        } else if (isSchemaListKeyword(k)) {
+            if (item == .array) for (item.array) |el| if (schemaTooNested(el)) return true;
+        }
+    }
+    return false;
+}
+
+/// Walks structural_tag nodes by type so regex/grammar/schema children stay bounded and literals stay free.
+fn structuralTagTooNested(a: std.mem.Allocator, v: Value) bool {
+    if (v != .object) return false;
+    const o = v.object;
+    const kind = if (o.get("type")) |tv| (if (tv == .string) tv.string else "") else "";
+    if (std.mem.eql(u8, kind, "regex")) {
+        for ([_][]const u8{ "pattern", "regex" }) |rk| if (o.get(rk)) |rv| if (rv == .string and tooNested(true, rv.string)) return true;
+        return false;
+    }
+    if (std.mem.eql(u8, kind, "grammar") or std.mem.eql(u8, kind, "ebnf")) {
+        if (o.get("grammar")) |gv| if (gv == .string and tooNested(false, gv.string)) return true;
+        return false;
+    }
+    if (std.mem.eql(u8, kind, "json_schema")) {
+        for ([_][]const u8{ "json_schema", "schema" }) |sk| if (o.get(sk)) |sv| {
+            if (sv == .object and schemaTooNested(sv)) return true;
+            if (sv == .string) switch (json.parseText(a, sv.string) catch return false) {
+                .ok => |parsed| if (schemaTooNested(parsed)) return true,
+                else => {},
+            };
+        };
+        return false;
+    }
+    if (std.mem.eql(u8, kind, "const_string") or std.mem.eql(u8, kind, "any_text")) return false;
+    if (std.mem.eql(u8, kind, "structural_tag") or std.mem.eql(u8, kind, "triggered_tags") or std.mem.eql(u8, kind, "tag") or
+        std.mem.eql(u8, kind, "sequence") or std.mem.eql(u8, kind, "or") or std.mem.eql(u8, kind, "tags_with_separator") or
+        std.mem.eql(u8, kind, "star") or std.mem.eql(u8, kind, "plus") or std.mem.eql(u8, kind, "optional") or
+        std.mem.eql(u8, kind, "qwen_xml_parameter"))
+    {
+        for ([_][]const u8{ "format", "content", "inner", "child" }) |ck| if (o.get(ck)) |cv| {
+            if (structuralTagTooNested(a, cv)) return true;
+        };
+        for ([_][]const u8{ "elements", "tags", "formats", "options", "structures" }) |ak| if (o.get(ak)) |av| {
+            if (av == .array) for (av.array) |el| if (structuralTagTooNested(a, el)) return true;
+        };
+        for ([_][]const u8{ "schema", "json_schema" }) |sk| if (o.get(sk)) |sv| {
+            if (sv == .object and schemaTooNested(sv)) return true;
+        };
+        return false;
+    }
+    return schemaTooNested(v);
+}
+
+/// Whether `text_value` nests past max_nesting: open groups plus, in a regex, quantifiers stacked on one element.
+fn tooNested(regex: bool, text_value: []const u8) bool {
     var depth: usize = 0;
+    var stacked: usize = 0;
     var quote: ?u8 = null;
     var escaped = false;
     var character_class = false;
+    var counted = false;
+    var opened = false;
     for (text_value) |ch| {
+        const after_open = opened;
+        opened = false;
         if (escaped) {
             escaped = false;
+            stacked = 0;
             continue;
         }
         if (ch == '\\') {
@@ -35,13 +138,14 @@ pub fn checkNesting(cx: *Cx, kind: Kind, text_value: []const u8, field: []const 
             if (ch == q) quote = null;
             continue;
         }
-        if (kind == .grammar and (ch == '"' or ch == '\'')) {
+        if (!regex and (ch == '"' or ch == '\'')) {
             quote = ch;
             continue;
         }
-        if (kind == .regex) {
+        if (regex) {
             if (ch == '[' and !character_class) {
                 character_class = true;
+                stacked = 0;
                 continue;
             }
             if (ch == ']' and character_class) {
@@ -49,14 +153,28 @@ pub fn checkNesting(cx: *Cx, kind: Kind, text_value: []const u8, field: []const 
                 continue;
             }
             if (character_class) continue;
+            if (counted) {
+                counted = ch != '}';
+                continue;
+            }
+            // a quantifier wraps the element before it, so a run of them nests as groups do; `(?` opens a group kind
+            if (ch == '*' or ch == '+' or ch == '{' or (ch == '?' and !after_open)) {
+                counted = ch == '{';
+                stacked += 1;
+                if (depth + stacked > max_nesting) return true;
+                continue;
+            }
+            stacked = 0;
         }
         if (ch == '(') {
             depth += 1;
-            if (depth > max_nesting) return cx.fail(.request, "{s}: nesting exceeds the {d}-level limit", .{ field, max_nesting });
+            opened = true;
+            if (depth > max_nesting) return true;
         } else if (ch == ')') {
             depth -|= 1;
         }
     }
+    return false;
 }
 
 pub const Kind = @FieldType(api.Structure, "kind");
@@ -218,4 +336,57 @@ test "grammar and regex nesting is refused before compiler recursion" {
     try checkNesting(&cx, .grammar, literals, "grammar");
     const regex_class = "[()\\\\(]{2}";
     try checkNesting(&cx, .regex, regex_class, "regex");
+}
+
+/// `unit` written `n` times.
+fn times(a: std.mem.Allocator, unit: []const u8, n: usize) ![]const u8 {
+    const out = try a.alloc(u8, unit.len * n);
+    for (0..n) |i| @memcpy(out[i * unit.len ..][0..unit.len], unit);
+    return out;
+}
+
+test "security: a regex inside a schema, and quantifiers stacked on one element, meet the same nesting limit" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cx: Cx = .{ .a = a };
+    const deep = try std.mem.concat(a, u8, &.{ try times(a, "(", max_nesting + 1), "a", try times(a, ")", max_nesting + 1) });
+    const most = try std.mem.concat(a, u8, &.{ try times(a, "(?:", max_nesting), "a", try times(a, ")", max_nesting) });
+    const stars = try times(a, "*", max_nesting + 1);
+    // wherever a schema carries a regex: a pattern, a patternProperties key, under $defs and anyOf, in a tool's tag
+    const carriers = [_][]const []const u8{
+        &.{ "{\"type\":\"string\",\"pattern\":\"", deep, "\"}" },
+        &.{ "{\"type\":\"object\",\"patternProperties\":{\"", deep, "\":{\"type\":\"string\"}}}" },
+        &.{ "{\"$defs\":{\"x\":{\"anyOf\":[{\"type\":\"integer\"},{\"type\":\"string\",\"pattern\":\"", deep, "\"}]}},\"$ref\":\"#/$defs/x\"}" },
+        &.{ "{\"type\":\"string\",\"pattern\":\"a", stars, "\"}" },
+    };
+    for (carriers) |parts| {
+        const text_value = try std.mem.concat(a, u8, parts);
+        try std.testing.expectError(error.Refused, checkNesting(&cx, .json_schema, text_value, "schema"));
+        try std.testing.expectError(error.Refused, checkNesting(&cx, .structural_tag, text_value, "tools"));
+    }
+    // at the limit, and where the same text is no regex, nothing changes
+    try checkNesting(&cx, .json_schema, try std.mem.concat(a, u8, &.{ "{\"type\":\"string\",\"pattern\":\"", most, "\"}" }), "schema");
+    const plain = &.{ "{\"properties\":{\"pattern\":{\"type\":\"string\",\"description\":\"", deep, "\"}},\"enum\":[\"", deep, "\"]}" };
+    try checkNesting(&cx, .json_schema, try std.mem.concat(a, u8, plain), "schema");
+    // literal objects under const, enum, default and examples are data, not regex rules
+    const literal_data = [_][]const []const u8{
+        &.{ "{\"type\":\"object\",\"const\":{\"pattern\":\"", deep, "\",\"patternProperties\":{\"", deep, "\":{\"type\":\"string\"}}}}" },
+        &.{ "{\"type\":\"object\",\"enum\":[{\"pattern\":\"", deep, "\"}]}" },
+        &.{ "{\"type\":\"object\",\"default\":{\"pattern\":\"", deep, "\"}}" },
+        &.{ "{\"type\":\"object\",\"examples\":[{\"pattern\":\"", deep, "\"}]}" },
+    };
+    for (literal_data) |parts| {
+        const text_value = try std.mem.concat(a, u8, parts);
+        try checkNesting(&cx, .json_schema, text_value, "schema");
+        const wrapped = try std.mem.concat(a, u8, &.{ "{\"type\":\"structural_tag\",\"format\":{\"type\":\"triggered_tags\",\"triggers\":[\"<a\"],\"tags\":[{\"type\":\"tag\",\"begin\":\"<a>\",\"content\":{\"type\":\"json_schema\",\"json_schema\":", text_value, "},\"end\":\"</a>\"}]}}" });
+        try checkNesting(&cx, .structural_tag, wrapped, "tools");
+    }
+    const tag_regex = try std.mem.concat(a, u8, &.{ "{\"type\":\"structural_tag\",\"format\":{\"type\":\"regex\",\"pattern\":\"", deep, "\"}}" });
+    try std.testing.expectError(error.Refused, checkNesting(&cx, .structural_tag, tag_regex, "tools"));
+    try checkNesting(&cx, .regex, most, "regex");
+    try checkNesting(&cx, .regex, try std.mem.concat(a, u8, &.{ "(a+?|b{2,3}?|[*+?{]*)", try times(a, "x?", 400) }), "regex");
+    const stacked = [_][]const []const u8{ &.{ "a", stars }, &.{ "a", try times(a, "{1}", max_nesting + 1) }, &.{ try times(a, "(", 100), "a", try times(a, "+?", 15) } };
+    for (stacked) |parts| try std.testing.expectError(error.Refused, checkNesting(&cx, .regex, try std.mem.concat(a, u8, parts), "regex"));
+    try checkNesting(&cx, .grammar, try std.mem.concat(a, u8, &.{ "root ::= \"a\"", try times(a, "*", 400) }), "grammar");
 }

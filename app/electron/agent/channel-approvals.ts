@@ -79,8 +79,8 @@ export function createChannelApprovalRegistry(timeoutMs = DEFAULT_APPROVAL_TIMEO
     resolveByThreadKey(threadKey, decision) {
       let newest: PendingEntry | null = null
       for (const entry of pending.values()) {
-        if (entry.threadKey !== threadKey) continue
-        if (!newest || entry.createdAt > newest.createdAt) newest = entry
+        // Insertion order is creation order, so the last match is newest even when two share a millisecond.
+        if (entry.threadKey === threadKey) newest = entry
       }
       if (!newest) return false
       return settle(newest, decision)

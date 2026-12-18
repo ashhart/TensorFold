@@ -66,14 +66,23 @@ test "draft sources: XPU refuses TF_FLASHNEXT_MTP_WEIGHTS=mxfp8 before checkpoin
         var problem: []const u8 = "";
         // unset keeps the stored rows: the native path goes on to the checkpoint, and never names the setting
         try std.testing.expectEqual(@as(c_int, 0), setters.unsetenv(name));
-        try std.testing.expect(try native.open(a, std.testing.allocator, std.testing.io, .{ .dir = "does-not-exist", .model_type = "qwen4_exp" }, &problem) == null);
-        try std.testing.expect(std.mem.indexOf(u8, problem, name) == null);
-        try std.testing.expect(std.mem.indexOf(u8, problem, "does-not-exist") != null);
+        const gate = @import("xpu_flashnext.zig").refusal;
+        try std.testing.expect(gate(.{}) == null);
+        // Windows tests the same preflight gate; the full XPU open graph requires POSIX and Level Zero.
+        if (comptime @import("builtin").os.tag != .windows) {
+            try std.testing.expect(try native.open(a, std.testing.allocator, std.testing.io, .{ .dir = "does-not-exist", .model_type = "qwen4_exp" }, &problem) == null);
+            try std.testing.expect(std.mem.indexOf(u8, problem, name) == null);
+            try std.testing.expect(std.mem.indexOf(u8, problem, "does-not-exist") != null);
+        }
         // mxfp8 stops the start naming the setting, before the checkpoint read or a device open
         try std.testing.expectEqual(@as(c_int, 0), setters.setenv(name, "mxfp8", 1));
-        problem = "";
-        try std.testing.expect(try native.open(a, std.testing.allocator, std.testing.io, .{ .dir = "does-not-exist", .model_type = "qwen4_exp" }, &problem) == null);
-        try std.testing.expectEqualStrings("TF_FLASHNEXT_MTP_WEIGHTS=mxfp8: Flash Next on XPU has no MXFP8 projection for the drafter; unset it or set checkpoint", problem);
+        const want = "TF_FLASHNEXT_MTP_WEIGHTS=mxfp8: Flash Next on XPU has no MXFP8 projection for the drafter; unset it or set checkpoint";
+        try std.testing.expectEqualStrings(want, gate(.{}).?);
+        if (comptime @import("builtin").os.tag != .windows) {
+            problem = "";
+            try std.testing.expect(try native.open(a, std.testing.allocator, std.testing.io, .{ .dir = "does-not-exist", .model_type = "qwen4_exp" }, &problem) == null);
+            try std.testing.expectEqualStrings(want, problem);
+        }
         // the refusal sits in open() ahead of Engine.init, so it cannot drift behind a checkpoint read or a device open
         const src = @embedFile("xpu_flashnext.zig");
         const at = std.mem.indexOf(u8, src, "pub fn open(");

@@ -3,6 +3,8 @@ const std = @import("std");
 const mtl = @import("metal");
 const ck = @import("../../../core/checkpoint_metal.zig");
 const cfg = @import("../config.zig");
+const dm = @import("core").draft_metadata;
+const drafter_meta = @import("../drafter_metadata.zig");
 const Model = @import("model.zig").Model;
 const fold = @import("dspark_fold.zig");
 const q4 = @import("draft_head_q4.zig");
@@ -159,10 +161,44 @@ fn layer(c: *const ck.Checkpoint, i: usize) !Layer {
     };
 }
 
+/// Validates Inkling 2 DSpark metadata and optional tokenizer identity before opening Metal shards.
+pub fn validateBeforeLoad(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    target_cfg: *const cfg.Config,
+    target_dir: ?[]const u8,
+    dir: []const u8,
+    diag: ?*dm.Diagnostic,
+) !dm.ResolvedMetadata {
+    const resolved = try drafter_meta.validateDSpark(gpa, io, target_cfg, target_dir, dir, diag);
+    try admit(target_cfg);
+    return resolved;
+}
+
+pub fn loadForTarget(gpa: std.mem.Allocator, io: std.Io, target: *const Model, target_dir: ?[]const u8, dir: []const u8) !Loaded {
+    if (target.config.quant != .modelopt_nvfp4) return error.UnsupportedDSparkTargetQuant;
+    _ = try q4.enabled();
+    var diag: dm.Diagnostic = .{};
+    _ = validateBeforeLoad(gpa, io, &target.config, target_dir, dir, &diag) catch |err| {
+        if (diag.len > 0) std.log.err("inkling2 Metal DSpark metadata refused ({s}): {s}", .{ @errorName(err), diag.text() });
+        return err;
+    };
+    return loadValidated(gpa, target, dir);
+}
+
 pub fn load(gpa: std.mem.Allocator, target: *const Model, dir: []const u8) !Loaded {
     if (target.config.quant != .modelopt_nvfp4) return error.UnsupportedDSparkTargetQuant;
     _ = try q4.enabled();
+    var diag: dm.Diagnostic = .{};
+    _ = drafter_meta.validateDSparkConfig(&target.config, &diag) catch |err| {
+        if (diag.len > 0) std.log.err("inkling2 Metal DSpark metadata refused ({s}): {s}", .{ @errorName(err), diag.text() });
+        return err;
+    };
     try admit(&target.config);
+    return loadValidated(gpa, target, dir);
+}
+
+fn loadValidated(gpa: std.mem.Allocator, target: *const Model, dir: []const u8) !Loaded {
     var checkpoint = ck.Checkpoint.init(gpa);
     errdefer checkpoint.deinit();
     const path: [:0]u8 = if (std.mem.endsWith(u8, dir, ".safetensors"))

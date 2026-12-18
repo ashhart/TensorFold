@@ -139,7 +139,7 @@ pub fn halfModeIndex(mode: Mode) ?usize {
     };
 }
 
-pub const reduce_symbols = [2][:0]const u8{
+pub const reduce_symbols = [_][:0]const u8{
     "_ZN7tf_qmmf13reduce_kernelILb0EEEvPKfPvxif",
     "_ZN7tf_qmmf13reduce_kernelILb1EEEvPKfPvxif",
 };

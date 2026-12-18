@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import http.client
 import json
+import math
 import os
 from pathlib import Path
 import queue
@@ -19,6 +20,39 @@ class RunFailed(RuntimeError):
     pass
 
 
+def _invalid_constant(_):
+    raise ValueError("nonfinite JSON constant")
+
+
+def _load_json_object(path, label):
+    try:
+        value = json.loads(path.read_bytes(), parse_constant=_invalid_constant)
+    except (ValueError, UnicodeError, RecursionError) as exc:
+        raise RunFailed(f"Invalid {label} JSON") from exc
+    if not isinstance(value, dict):
+        raise RunFailed(f"Invalid {label} JSON object")
+    return value
+
+
+def _positive_timeout(value, label):
+    if type(value) not in (int, float):
+        raise RunFailed(f"Invalid {label}")
+    try:
+        numeric = float(value)
+    except OverflowError as exc:
+        raise RunFailed(f"Invalid {label}") from exc
+    if not math.isfinite(numeric) or numeric <= 0:
+        raise RunFailed(f"Invalid {label}")
+    return numeric
+
+
+def _valid_shard_name(name):
+    if not isinstance(name, str) or not name or not name.strip() or "\\" in name or "\x00" in name:
+        return False
+    parsed = Path(name)
+    return not parsed.is_absolute() and bool(parsed.parts) and not any(part in ("", ".", "..") for part in parsed.parts)
+
+
 def file_hash(path):
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -28,29 +62,42 @@ def file_hash(path):
 
 
 def warm_checkpoint(model):
-    config = json.loads((model / "config.json").read_bytes())
+    config = _load_json_object(model / "config.json", "checkpoint config")
     text = config.get("text_config", config)
     quant = config.get("quantization", config.get("quantization_config", {}))
-    if (text.get("hidden_size"), text.get("num_hidden_layers"), quant.get("bits"), quant.get("group_size")) != (
-        5120, 64, 4, 64
-    ) or text.get("num_experts", 0):
+    if not isinstance(text, dict) or not isinstance(quant, dict):
+        raise RunFailed("Invalid checkpoint config structure")
+    dims = (text.get("hidden_size"), text.get("num_hidden_layers"), quant.get("bits"), quant.get("group_size"))
+    experts = text.get("num_experts", 0)
+    if any(type(v) is not int for v in dims) or dims != (5120, 64, 4, 64) or (type(experts) is not int or experts != 0):
         raise RunFailed("This receipt requires the dense 27B MLX affine 4-bit g64 checkpoint")
     index = model / "model.safetensors.index.json"
     names = ["model.safetensors"]
     if index.exists():
-        names = list(json.loads(index.read_bytes())["weight_map"].values())
-    if not names or any(not isinstance(n, str) or Path(n).is_absolute() or ".." in Path(n).parts for n in names):
+        weight_map = _load_json_object(index, "checkpoint index").get("weight_map")
+        if not isinstance(weight_map, dict):
+            raise RunFailed("Invalid checkpoint shard names")
+        names = list(weight_map.values())
+    if not names or any(not _valid_shard_name(n) for n in names):
         raise RunFailed("Invalid checkpoint shard names")
     names += [n for n in ("config.json", "model.safetensors.index.json", "tokenizer.json", "tokenizer_config.json",
                          "generation_config.json") if (model / n).is_file()]
+    root = model.resolve()
     files, total = [], 0
     start = time.monotonic_ns()
     for name in sorted(set(names)):
         path = model / name
+        if path.is_symlink() or not path.is_file():
+            raise RunFailed("Invalid checkpoint shard file")
+        resolved = path.resolve()
+        if resolved != root and root not in resolved.parents:
+            raise RunFailed("Checkpoint shard escapes model directory")
         size = path.stat().st_size
         files.append({"name": name, "bytes": size, "sha256": file_hash(path)})
         total += size
-    identity = hashlib.sha256(json.dumps(files, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    identity = hashlib.sha256(
+        json.dumps(files, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    ).hexdigest()
     return {"files": files, "sha256": identity, "sequential_bytes_read": total,
             "elapsed_ns": time.monotonic_ns() - start, "page_cache": "prewarmed_best_effort"}
 
@@ -83,15 +130,19 @@ class Child:
             pass
 
     def read(self, stream):
+        oversized = False
         try:
             while line := stream.readline(16385):
                 with self.log_lock:
                     if self.log_bytes < 1 << 20:
                         self.log.write(line[:(1 << 20) - self.log_bytes])
                         self.log_bytes += len(line)
+                if oversized:
+                    continue
                 if len(line) > 16384:
+                    oversized = True
                     self.publish(RunFailed("Server log line exceeded the receipt bound"))
-                    return
+                    continue
                 try:
                     record = parse_line(line)
                     if record is not None:
@@ -102,14 +153,19 @@ class Child:
             self.publish(RunFailed("Could not read child output"))
 
     def wait_record(self, event, timeout):
+        timeout = _positive_timeout(timeout, "wait timeout")
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
                 record = self.events.get(timeout=min(0.05, max(0.001, deadline - time.monotonic())))
             except queue.Empty:
                 if self.process.poll() is not None and not any(t.is_alive() for t in self.threads):
-                    raise RunFailed("Server exited before " + event)
-                continue
+                    try:
+                        record = self.events.get_nowait()
+                    except queue.Empty:
+                        raise RunFailed("Server exited before " + event) from None
+                else:
+                    continue
             if isinstance(record, Exception):
                 raise record
             if record["startup"]["event"] != event:
@@ -137,13 +193,16 @@ class Child:
 
 
 def request(port, timeout, method, route, body=None):
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise RunFailed("Invalid server port")
+    timeout = _positive_timeout(timeout, "request timeout")
+    data = None if body is None else json.dumps(body, allow_nan=False).encode()
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
-        data = None if body is None else json.dumps(body).encode()
         conn.request(method, route, body=data, headers={"Content-Type": "application/json"})
         response = conn.getresponse()
         payload = response.read(4 * 1024 * 1024 + 1)
-        if response.status != 200 or len(payload) > 4 * 1024 * 1024:
+        if response.status != 200 or len(payload) > 4 * 1024 * 1024 or response.length not in (None, 0):
             raise RunFailed("First request returned an error or oversized response")
         return payload
     finally:
@@ -182,7 +241,7 @@ def attempt(argv, environ, directory, ready_timeout, request_timeout):
                 result["child_reaped"] = child.process.poll() is not None
             except (RunFailed, subprocess.TimeoutExpired) as error:
                 result["status"], result["error"] = "failed", type(error).__name__
-        (directory / "receipt.json").write_text(json.dumps(result, indent=2) + "\n")
+        (directory / "receipt.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
     return result
 
 
@@ -224,6 +283,10 @@ def main(argv=None):
             warm = warm_checkpoint(model)
             result = attempt(command, env, args.output / f"run-{index + 1}", args.ready_timeout, args.request_timeout)
             result["prewarm"] = warm
+            if result["status"] == "interrupted":
+                summary["runs"].append(result)
+                summary["status"], summary["error"] = "interrupted", "Interrupted"
+                return 130
             if warm_checkpoint(model)["sha256"] != warm["sha256"]:
                 result["status"], result["error"] = "failed", "Checkpoint changed during attempt"
             if file_hash(binary) != summary["binary_sha256"]:
@@ -246,7 +309,7 @@ def main(argv=None):
         summary["error"] = str(error) if isinstance(error, RunFailed) else type(error).__name__
         return 1
     finally:
-        (args.output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+        (args.output / "summary.json").write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n")
 
 
 if __name__ == "__main__":

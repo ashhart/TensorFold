@@ -225,6 +225,12 @@ function discordJson(input: Parameters<typeof fetch>[0], init: Parameters<typeof
   return fetchConnectorJson(DISCORD_API, 'Discord API', input, init, deps)
 }
 
+// Cut to a UTF-16 length without keeping the first half of a surrogate pair (half an emoji) at the end.
+function cutText(text: string, max: number): string {
+  const head = text.slice(0, max)
+  return /[\uD800-\uDBFF]$/.test(head) ? head.slice(0, -1) : head
+}
+
 function toDiscordMessage(source: DiscordConnectorSettings['sources'][number], channel: DiscordChannel, m: any): DiscordReadResult {
   const text = typeof m.content === 'string' ? m.content : ''
   const author = m.author?.username || m.author?.global_name || 'unknown'
@@ -243,7 +249,7 @@ function toDiscordMessage(source: DiscordConnectorSettings['sources'][number], c
     isBot: Boolean(m.author?.bot),
     date: m.timestamp ? new Date(m.timestamp).getTime() : Date.now(),
     text,
-    snippet: text.replace(/\s+/g, ' ').trim().slice(0, 200),
+    snippet: cutText(text.replace(/\s+/g, ' ').trim(), 200),
     replyTo: m.referenced_message?.id ?? null,
     // Discord returns the replied-to message inline as referenced_message; capture its
     // author + content so the agent's context shows what is being replied to.
@@ -276,7 +282,7 @@ export function extractDiscordMediaUrls(raw: Record<string, unknown> | null | un
 
 // Build a connector event for a Discord message (used by sync).
 export function discordEventFromMessage(message: DiscordReadResult, now = Date.now()): ConnectorEvent {
-  const baseSummary = message.text.slice(0, 220)
+  const baseSummary = cutText(message.text, 220)
   // referenced_message gives the quoted author + content inline; fold it into the
   // summary so the agent sees what is being replied to.
   const reply = message.replyTo

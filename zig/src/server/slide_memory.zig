@@ -101,6 +101,7 @@ fn learnCore(
 
     const is_standing = opts.standing or std.mem.eql(u8, source, "policy") or std.mem.eql(u8, source, "standing");
     const id = srv.slide.add(trimmed, source, began);
+    if (id == 0) return error.NoFactId;
     if (sse_out) |out| {
         out.event("fact", .{ .id = id, .text = trimmed });
         out.event("learning", .{ .id = id });
@@ -385,7 +386,7 @@ pub fn consolidate(srv: *Server, conn: *Conn, a: Allocator) void {
                 if (ensureInit(srv, a)) |min_next| {
                     srv.slide.ensureNextAtLeast(min_next);
                     const new_id = srv.slide.add(merged_txt.items, "consolidated", began);
-                    const entry = std.fmt.allocPrint(a, "\n---\n[Consolidated User Facts]\n{s}---\n", .{merged_txt.items}) catch null;
+                    const entry = if (new_id == 0) null else std.fmt.allocPrint(a, "\n---\n[Consolidated User Facts]\n{s}---\n", .{merged_txt.items}) catch null;
                     if (entry) |en| {
                         if (srv.text.encode(a, en, false)) |b_ids| {
                             if (srv.text.encode(a, merged_txt.items, false)) |g_ids| {

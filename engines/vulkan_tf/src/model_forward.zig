@@ -11,6 +11,8 @@ pub fn forwardInternal(self: *Model, tokens: []const u32, want_logits: bool, all
     if (tokens.len > self.max_rows) return error.BatchTooLarge;
     const rows: u32 = @intCast(tokens.len);
     if (@as(usize, self.pos) + rows > self.max_context) return error.ContextLengthExceeded;
+    // The embedding lookup does not clamp token ids, so an id past the vocabulary reads past the table.
+    for (tokens) |t| if (t >= self.c.vocab_size) return error.InvalidToken;
 
     try self.ctx.upload(self.tokens_buf, 0, std.mem.sliceAsBytes(tokens));
 
@@ -109,4 +111,15 @@ pub fn forwardInternal(self: *Model, tokens: []const u32, want_logits: bool, all
     var out_tok: u32 = 0;
     try self.ctx.download(self.out_tok_buf, 0, std.mem.asBytes(&out_tok));
     return out_tok;
+}
+
+test "forward: token ids past the vocabulary refuse before upload or moving pos" {
+    var m: Model = undefined;
+    m.pos = 3;
+    m.max_rows = 4;
+    m.max_context = 16;
+    m.c.vocab_size = 10;
+    try std.testing.expectError(error.InvalidToken, forwardInternal(&m, &.{ 1, 10 }, true, false, true));
+    try std.testing.expectError(error.InvalidToken, forwardInternal(&m, &.{std.math.maxInt(u32)}, false, true, false));
+    try std.testing.expectEqual(@as(u32, 3), m.pos);
 }

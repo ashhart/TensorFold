@@ -73,3 +73,40 @@ test "TF_DSV41_BRANCHES on the decode emitter: the same launches in the same ord
     }
     try testing.expectEqual(@as(usize, 0), dseen.count()); // the deferred coefficients share nothing before their join
 }
+
+test "TF_DSV41_MHC_DEFER on CED encoder replay: ced_stash joins deferred coefs before reading them" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: block.Widths = .{};
+    try check.parseDense(a, &w, @embedFile("fixtures/dense-k2.txt"));
+    try check.parseExperts(a, &w, @embedFile("fixtures/expert-k2.txt"));
+    const cfg: Config = .{};
+    const dec = try @import("ced.zig").decoderStart(&cfg);
+    const enc = try a.alloc(u32, dec + 1);
+    for (enc, 0..) |*l, i| {
+        l.* = @intCast(i);
+        try w.gm.put(a, @intCast(i), .{ (1 << 3) | (1 << 4), (1 << 3) | (1 << 4) });
+    }
+    const ob: block.Options = .{
+        .world = 2,
+        .limit = 8192,
+        .r1 = true,
+        .expert_topp = 0.85,
+        .branches = true,
+        .mhc_defer = true,
+        .coef_late = true,
+        .branch_rows = 24,
+    };
+    for ([_]i64{ 1, 6, 12, 16 }) |n| {
+        const cs = try @import("block_prefill.zig").emitReplay(a, &cfg, &w, ob, enc, n, 4000, .encoder);
+        const shared_d = try br.sharedDeferred(a, cs);
+        try testing.expectEqual(@as(usize, 0), shared_d.len);
+        var saw_stash = false;
+        for (cs) |c| if (std.mem.eql(u8, c.name, "glue.ced_stash")) {
+            try testing.expect(c.defer_join);
+            saw_stash = true;
+        };
+        try testing.expect(saw_stash);
+    }
+}

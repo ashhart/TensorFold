@@ -321,7 +321,7 @@ fn explore(kind: Kind, seed: u64, tally: *Tally) !u64 {
     const r = setup.random();
     const many = kind == .many;
     const head = r.boolean(); // a draft head: drafted rounds whose wrong drafts roll back
-    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = r.boolean(), .hidden_rows = true, .mtp = head, .speculate = head, .speculate_early = r.boolean(), .drafts = 3, .draft_streams = r.boolean() }, 8, 7);
+    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = r.boolean(), .hidden_rows = true, .mtp = head, .speculate = head, .speculate_early = r.boolean(), .drafts = 3, .draft_streams = r.boolean(), .shared_costs = &.{ .{ .width = 1, .ms = 1 }, .{ .width = 32, .ms = 32 } } }, 8, 7);
     defer cfg.deinit(gpa);
     var target: lanes.fake.Fake = .{ .gpa = gpa, .prefill_chunks = if (many) 0 else 2 + r.uintLessThan(usize, 3) };
     defer target.deinit();

@@ -90,7 +90,8 @@ export async function readResponseTextPrefix(
       remaining -= take
       if (take < value.byteLength || remaining === 0) break
     }
-    text += decoder.decode()
+    // A cut inside a character leaves its first bytes pending; flushing them would end the preview in U+FFFD.
+    if (complete) text += decoder.decode()
     return text
   } finally {
     if (!complete) await reader.cancel().catch(() => {})

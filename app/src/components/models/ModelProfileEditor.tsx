@@ -79,6 +79,8 @@ export function ModelProfileEditor({ model, blocked = false, onClose, embedded =
     const onKey = (event: KeyboardEvent) => {
       const element = dialog.current
       if (!element) return
+      // Escape that cancels an IME candidate in the profile name belongs to the input method, not the close flow.
+      if (event.key === 'Escape' && (event.isComposing || event.keyCode === 229)) return
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); if (confirmClose) keepEditing(); else close(); return }
       if (event.key !== 'Tab') return
       const targets = [...element.querySelectorAll<HTMLElement>('button:not(:disabled),select:not(:disabled),input:not(:disabled),summary,[tabindex="0"]')].filter((target) => target.getClientRects().length > 0)

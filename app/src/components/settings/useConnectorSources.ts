@@ -30,10 +30,14 @@ export function useConnectorSources({ draft, commit }: SettingsHookDeps) {
   const [browserTabExcerpt, setBrowserTabExcerpt] = useState('')
   const [browserHistoryPath, setBrowserHistoryPath] = useState('')
 
-  const commitEmail = (email: TSettings['email']) => commit({ ...draft, email })
-  const commitSlack = (slack: TSettings['slack']) => commit({ ...draft, slack })
-  const commitDocuments = (documents: TSettings['documents']) => commit({ ...draft, documents })
-  const commitBrowser = (browser: TSettings['browser']) => commit({ ...draft, browser })
+  // Connector results arrive after awaits, so they merge into the newest draft, not the render that started them.
+  const latestDraft = useRef(draft)
+  latestDraft.current = draft
+  const commitSection = (section: Partial<TSettings>) => { const next = { ...latestDraft.current, ...section }; latestDraft.current = next; commit(next) }
+  const commitEmail = (email: TSettings['email']) => commitSection({ email })
+  const commitSlack = (slack: TSettings['slack']) => commitSection({ slack })
+  const commitDocuments = (documents: TSettings['documents']) => commitSection({ documents })
+  const commitBrowser = (browser: TSettings['browser']) => commitSection({ browser })
 
   const addEmailSource = async () => {
     const dir = await api.pickDirectory()
@@ -53,7 +57,7 @@ export function useConnectorSources({ draft, commit }: SettingsHookDeps) {
     setEmailBusy('sync')
     try {
       const result = await api.syncEmail()
-      commitEmail({ ...draft.email, sources: result.sources, lastSyncAt: result.syncedAt })
+      commitEmail({ ...latestDraft.current.email, sources: result.sources, lastSyncAt: result.syncedAt })
       flashConnectorStatus('email', formatSyncSummary(result.sources.length, result.messages ?? 0, 'message'))
     } finally {
       setEmailBusy('')
@@ -91,7 +95,7 @@ export function useConnectorSources({ draft, commit }: SettingsHookDeps) {
     setSlackBusy('sync')
     try {
       const result = await api.syncSlack()
-      commitSlack({ ...draft.slack, sources: result.sources, lastSyncAt: result.syncedAt })
+      commitSlack({ ...latestDraft.current.slack, sources: result.sources, lastSyncAt: result.syncedAt })
       flashConnectorStatus('slack', formatSyncSummary(result.sources.length, result.messages ?? 0, 'message'))
     } finally {
       setSlackBusy('')
@@ -115,7 +119,7 @@ export function useConnectorSources({ draft, commit }: SettingsHookDeps) {
     setDocumentBusy('sync')
     try {
       const result = await api.syncDocuments()
-      commitDocuments({ ...draft.documents, sources: result.sources, lastSyncAt: result.syncedAt })
+      commitDocuments({ ...latestDraft.current.documents, sources: result.sources, lastSyncAt: result.syncedAt })
       const failures = result.sources.reduce((sum, source) => sum + (source.lastScan?.failed ?? (source.lastError ? 1 : 0)) + (source.lastScan?.unsupported ?? 0) + (source.lastScan?.skipped ?? 0), 0)
       flashConnectorStatus('documents', failures ? `${result.documents.length} ready · ${failures} files need attention; see individual outcomes below` : formatSyncSummary(result.sources.length, result.documents.length, 'document'))
     } finally {
@@ -160,7 +164,7 @@ export function useConnectorSources({ draft, commit }: SettingsHookDeps) {
     setBrowserBusy('sync')
     try {
       const result = await api.syncBrowser()
-      commitBrowser({ ...draft.browser, sources: result.sources, lastSyncAt: result.syncedAt })
+      commitBrowser({ ...latestDraft.current.browser, sources: result.sources, lastSyncAt: result.syncedAt })
       flashConnectorStatus('browser', formatSyncSummary(result.sources.length, result.items.length, 'item'))
     } finally {
       setBrowserBusy('')

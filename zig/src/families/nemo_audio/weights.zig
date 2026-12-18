@@ -123,16 +123,44 @@ const Planner = struct {
         return at;
     }
 
-    /// `name` as stored (bf16 of `shape`), an offset from the allocation's start.
+    fn find(p: *Planner, name: []const u8) ?st.Tensor {
+        for (p.files) |*f| if (f.get(name)) |t| return t;
+        return null;
+    }
+
+    fn dequantFp8Bf16(p: *Planner, name: []const u8, bytes: []const u8) ![]const u8 {
+        if (!std.mem.endsWith(u8, name, ".weight")) return error.UnexpectedTensor;
+        const stem = name[0 .. name.len - ".weight".len];
+        var buf: [192]u8 = undefined;
+        const scale_name = try std.fmt.bufPrint(&buf, "{s}.weight_scale", .{stem});
+        const sc = p.find(scale_name) orelse return error.MissingTensor;
+        if (sc.dtype != .f32 or sc.rank != 0 or sc.bytes.len != 4) return error.UnexpectedTensor;
+        try p.taken.put(p.a, try p.a.dupe(u8, scale_name), {});
+        const act_name = try std.fmt.bufPrint(&buf, "{s}.input_scale", .{stem});
+        if (p.find(act_name)) |act| {
+            if (act.dtype != .f32 or act.rank != 0 or act.bytes.len != 4) return error.UnexpectedTensor;
+            const act_scale: f32 = @bitCast(std.mem.readInt(u32, act.bytes[0..4], .little));
+            if (!std.math.isFinite(act_scale) or act_scale <= 0) return error.NonFiniteFp8Scale;
+            try p.taken.put(p.a, try p.a.dupe(u8, act_name), {});
+        }
+        const scale: f32 = @bitCast(std.mem.readInt(u32, sc.bytes[0..4], .little));
+        return dequantFp8Bytes(p.a, bytes, scale);
+    }
+
+    /// `name` as stored (bf16 or scalar-scaled e4m3 FP8 of `shape`), an offset from the allocation's start.
     fn take(p: *Planner, name: []const u8, shape: []const usize) !u64 {
-        for (p.files) |*f| if (f.get(name)) |t| {
-            if (!t.is(.bf16, shape)) {
-                std.log.err("{s}: {t} {any}, expected bf16 {any}", .{ name, t.dtype, t.shape[0..t.rank], shape });
+        if (p.find(name)) |t| {
+            const bytes = if (t.is(.bf16, shape))
+                t.bytes
+            else if (t.is(.f8_e4m3, shape))
+                try p.dequantFp8Bf16(name, t.bytes)
+            else {
+                std.log.err("{s}: {t} {any}, expected bf16 or f8_e4m3 {any}", .{ name, t.dtype, t.shape[0..t.rank], shape });
                 return error.UnexpectedTensor;
-            }
+            };
             try p.taken.put(p.a, try p.a.dupe(u8, name), {});
-            return p.place(t.bytes);
-        };
+            return p.place(bytes);
+        }
         std.log.err("checkpoint has no tensor {s}", .{name});
         return error.MissingTensor;
     }
@@ -229,6 +257,31 @@ fn shiftLayer(l: *Layer, base: u64) void {
     };
 }
 
+fn fp8Bf16Lut(scale: f32) ![256]?u16 {
+    if (!std.math.isFinite(scale)) return error.NonFiniteFp8Scale;
+    var lut: [256]?u16 = @splat(null);
+    for (0..256) |b| {
+        if ((b & 0x7f) == 0x7f) continue;
+        const v = core.quant.fp8.e4m3(@intCast(b)) * @as(f64, scale);
+        if (!std.math.isFinite(v) or @abs(v) > @as(f64, std.math.floatMax(f32))) continue;
+        const bits = bf16(v);
+        if ((bits & 0x7f80) == 0x7f80) continue;
+        lut[b] = bits;
+    }
+    return lut;
+}
+
+fn dequantFp8Bytes(a: Allocator, bytes: []const u8, scale: f32) ![]u8 {
+    const lut = try fp8Bf16Lut(scale);
+    const out = try a.alloc(u8, bytes.len * 2);
+    errdefer a.free(out);
+    for (bytes, 0..) |b, i| {
+        const bits = lut[b] orelse return error.NonFiniteFp8Weight;
+        std.mem.writeInt(u16, out[2 * i ..][0..2], bits, .little);
+    }
+    return out;
+}
+
 fn bf16(x: f64) u16 {
     const f: f32 = @floatCast(x);
     const u: u32 = @bitCast(f);
@@ -308,4 +361,18 @@ test "nemo audio tables: bf16 rounding, the speaker kernel's first rows" {
     defer a.free(r[1]);
     try std.testing.expectEqual(bf16(@cos(3.0)), r[0][3 * 32]);
     try std.testing.expectEqual(bf16(@sin(3.0 * std.math.pow(f64, 10000.0, -2.0 / 64.0))), r[1][3 * 32 + 1]);
+    const lut = try fp8Bf16Lut(0.5);
+    try std.testing.expectEqual(@as(?u16, 0), lut[0]);
+    try std.testing.expectEqual(@as(?u16, bf16(0.5)), lut[0x38]);
+    try std.testing.expectEqual(@as(?u16, bf16(-224.0)), lut[0xfe]);
+    try std.testing.expectEqual(@as(?u16, null), lut[0x7f]);
+    try std.testing.expectEqual(@as(?u16, null), lut[0xff]);
+    try std.testing.expectError(error.NonFiniteFp8Scale, fp8Bf16Lut(std.math.nan(f32)));
+    try std.testing.expectError(error.NonFiniteFp8Scale, fp8Bf16Lut(std.math.inf(f32)));
+    try std.testing.expectError(error.NonFiniteFp8Weight, dequantFp8Bytes(a, &.{ 0x38, 0x7f }, 0.5));
+    try std.testing.expectError(error.NonFiniteFp8Weight, dequantFp8Bytes(a, &.{0xff}, 0.5));
+    try std.testing.expectError(error.NonFiniteFp8Weight, dequantFp8Bytes(a, &.{0x7e}, 1.0e37));
+    const ok = try dequantFp8Bytes(a, &.{ 0x00, 0x38, 0xfe }, 0.5);
+    defer a.free(ok);
+    try std.testing.expectEqual(@as(usize, 6), ok.len);
 }

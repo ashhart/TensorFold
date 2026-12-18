@@ -7,7 +7,7 @@ import { FileGlyph } from '../../lib/fileicon'
 import { basename } from '../../lib/format'
 import { api } from '../../lib/ipc'
 import type { GitDiffFile, GitStatus, Thread } from '../../lib/types'
-import { effectiveThreadCwd, effectiveThreadWorkspace } from '../../lib/thread-workspace'
+import { effectiveThreadCwd, effectiveThreadWorkspace, threadUsesLocalWorkspaceTools } from '../../lib/thread-workspace'
 import { STATUS_TINT } from './primitives'
 import { ReviewChangesModal } from './ReviewChangesModal'
 
@@ -28,12 +28,13 @@ export function FilesChangedCard({ thread, git, onChanged }: { thread: Thread; g
   const project = useStore((s) => thread.projectId ? s.projects.find((candidate) => candidate.id === thread.projectId) ?? null : null)
   const workspace = effectiveThreadWorkspace(thread, project)
   const cwd = effectiveThreadCwd(thread, project)
-  if (!git || git.files.length === 0) return null
+  const localWorkspaceTools = threadUsesLocalWorkspaceTools(thread, project)
+  if (!localWorkspaceTools || !git || git.files.length === 0) return null
   // Reads (status/diff) are remote-aware; revert mutates the local repo, so it is
   // gated for remote workspaces — commit/revert remotely goes through the agent.
   const remote = workspace?.kind === 'ssh'
   const undoAll = async () => {
-    if (busy || remote) return
+    if (busy || remote || !localWorkspaceTools) return
     if (!confirm(tx("Revert changed files to their last committed state? Files: {count}.", { count: git.files.length }))) return
     setBusy(true)
     try {
@@ -44,7 +45,7 @@ export function FilesChangedCard({ thread, git, onChanged }: { thread: Thread; g
     } finally { setBusy(false) }
   }
   const openReview = async () => {
-    if (reviewBusy) return
+    if (reviewBusy || !localWorkspaceTools) return
     setReviewOpen(true)
     setReviewBusy(true)
     setReviewError(null)

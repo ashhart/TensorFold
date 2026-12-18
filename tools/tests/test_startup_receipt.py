@@ -348,6 +348,27 @@ class MainFailures(unittest.TestCase):
         self.assertEqual(witness.read_bytes(), b"preserve this attempt")
         self.assertEqual(list(output.iterdir()), [witness])
 
+    def test_interrupted_attempt_exits_130_without_rehashing_checkpoint(self):
+        output = self.root / "interrupted"
+        interrupted = {"status": "interrupted", "error": "Interrupted", "ready": None,
+                       "first_completion": None, "child_reaped": True}
+        warm_calls = []
+
+        def fake_warm(path):
+            warm_calls.append(path)
+            return {"sha256": "before"}
+
+        with mock.patch.object(run.sys, "platform", "darwin"), \
+                mock.patch.object(run, "warm_checkpoint", side_effect=fake_warm), \
+                mock.patch.object(run, "attempt", return_value=interrupted):
+            code = run.main(["--binary", str(self.binary), "--model", str(self.model),
+                             "--output", str(output), "--runs", "2"])
+        summary = json.loads((output / "summary.json").read_text())
+        self.assertEqual(code, 130)
+        self.assertEqual(summary["status"], "interrupted")
+        self.assertEqual(summary["error"], "Interrupted")
+        self.assertEqual(len(warm_calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,7 @@ import { copyText } from '../shareCard'
 import type { Ctx } from '../ctx'
 import { clock, secs } from '../units'
 import MonitorUsage from './MonitorUsage'
+import TierResidencyHud from './TierResidencyHud'
 
 const WINDOWS = [{ s: 1800, label: '30 min' }, { s: 3600, label: '1 h' }, { s: 8 * 3600, label: '8 h' }]
 
@@ -57,18 +58,32 @@ function Spark({ values }: { values: number[] }) {
   )
 }
 
+// one row: the engine, everything else, and what is left of `total`
+function MemRow({ title, total, used, engine, note, headroom }: { title: string; total: number; used: number; engine: number | null; note?: string; headroom?: string }) {
+  const eng = Math.min(engine ?? 0, used)
+  const other = Math.max(0, used - eng)
+  const free = Math.max(0, total - used)
+  const pct = (x: number) => `${(x / total) * 100}%`
+  return (
+    <div className="membar-row">
+      <div className="membar-head"><b>{title}</b>
+        <span className={`headroom ${headroom ?? 'ok'}`}>{gb(free, 1)} free{note ?? ''}</span></div>
+      <div className="bar3" role="img" aria-label={`${title}: engine ${gb(eng, 1)}, other ${gb(other, 1)}, free ${gb(free, 1)} of ${gb(total)}`}>
+        {engine != null && <i className="eng" style={{ width: pct(eng) }} />}<i className="oth" style={{ width: pct(engine == null ? used : other) }} />
+      </div>
+      <div className="legend small"><span><i className="eng" /> engine {engine == null ? 'not reported' : gb(eng, 1)}</span><span><i className="oth" /> {engine == null ? 'in use' : 'everything else'} {gb(engine == null ? used : other, 1)}</span><span><i /> free {gb(free, 1)} of {gb(total)}</span></div>
+    </div>
+  )
+}
+
 function MemoryBar({ m }: { m: NonNullable<EngineInfo['machine_memory']> }) {
-  const engine = Math.min(m.engine ?? 0, m.total - m.available)
-  const other = Math.max(0, m.total - m.available - engine)
-  const pct = (x: number) => `${(x / m.total) * 100}%`
+  const note = m.headroom === 'low' ? ': the engine or your apps may be stopped to make room' : m.headroom === 'tight' ? ': tight' : ''
+  const ram = <MemRow title={m.card ? 'System memory (RAM)' : 'Memory on this machine'} total={m.total} used={m.total - m.available}
+    engine={m.engine} note={note} headroom={m.headroom} />
   return (
     <div className="card membar">
-      <div className="membar-head"><b>Memory on this machine</b>
-        <span className={`headroom ${m.headroom}`}>{gb(m.available, 1)} free{m.headroom === 'low' ? ': the engine or your apps may be stopped to make room' : m.headroom === 'tight' ? ': tight' : ''}</span></div>
-      <div className="bar3" role="img" aria-label={`Engine ${gb(engine, 1)}, other ${gb(other, 1)}, free ${gb(m.available, 1)} of ${gb(m.total)}`}>
-        {m.engine != null && <i className="eng" style={{ width: pct(engine) }} />}<i className="oth" style={{ width: pct(m.engine == null ? m.total - m.available : other) }} />
-      </div>
-      <div className="legend small"><span><i className="eng" /> engine {m.engine == null ? 'not reported' : gb(engine, 1)}</span><span><i className="oth" /> {m.engine == null ? 'in use' : 'everything else'} {gb(m.engine == null ? m.total - m.available : other, 1)}</span><span><i /> free {gb(m.available, 1)} of {gb(m.total)}</span></div>
+      {m.card && <MemRow title={`Card memory: ${m.card.name}`} total={m.card.total} used={m.card.used} engine={m.card.engine} />}
+      {ram}
     </div>
   )
 }
@@ -206,6 +221,8 @@ export default function Monitor({ engine, settings, refreshEngine, toast, stale,
       </details>
 
       {engine?.machine_memory && <MemoryBar m={engine.machine_memory} />}
+
+      <TierResidencyHud residency={engine?.tier_residency ?? null} />
 
       <MonitorUsage engine={engine} />
 

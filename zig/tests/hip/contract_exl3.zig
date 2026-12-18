@@ -206,7 +206,7 @@ pub const Case = struct {
     }
 
     /// Float64 outputs and their terms' magnitude; with `acc`, each output's sums in that accumulator and order.
-    fn outputs(self: *Case, want: []f64, mag: ?[]f64, acc: ?c.Accum, order: g.Order) !void {
+    pub fn outputs(self: *Case, want: []f64, mag: ?[]f64, acc: ?c.Accum, order: g.Order) !void {
         const a = self.rig.a;
         const rows = self.shape.rows;
         const n = self.shape.n;

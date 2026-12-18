@@ -22,7 +22,9 @@ export function normalizePlanSteps(raw: unknown): PlanStep[] {
   const steps: PlanStep[] = []
   for (const item of raw) {
     const source: Record<string, unknown> = item && typeof item === 'object' ? item as Record<string, unknown> : {}
-    const text = String(source.text ?? item ?? '').trim().slice(0, 200)
+    // Only a bare string step is its own text; an object without text must not become "[object Object]".
+    const rawText = item && typeof item === 'object' ? source.text : item
+    const text = (typeof rawText === 'string' || typeof rawText === 'number' ? String(rawText) : '').trim().slice(0, 200)
     if (!text) continue
     const rawStatus = source.status
     // Legacy Codex shape carried only a done boolean; keep honoring it.

@@ -3,7 +3,7 @@ const std = @import("std");
 const json = @import("json");
 const http_body = @import("../http_body.zig");
 const log = @import("../log.zig");
-const catalog = @import("catalog.zig");
+const policy_mod = @import("../auto_router_policy.zig");
 const pool_mod = @import("pool.zig");
 const relay = @import("relay.zig");
 const replies = @import("replies.zig");
@@ -27,9 +27,16 @@ pub fn serve(f: *front.Front, conn: *Conn, a: Allocator, route: front.ModelRoute
     const field = (if (value == .object) value.get("model") else null) orelse
         return replies.send(conn, a, shape, .{ .status = 400, .message = "model is required: the router picks a model by the request's model field; GET /v1/models lists them", .param = "model", .code = "model_required" });
     if (field != .string) return replies.send(conn, a, shape, .{ .status = 400, .message = "model must be a string", .param = "model" });
-    const i = catalog.find(f.entries, field.string) orelse return replies.send(conn, a, shape, replies.unknownModel(a, field.string));
-    // the child's own key has every scope: a restricted key's Responses request must be stateless, as on a server
+    var capability: ?policy_mod.Capability = null;
+    if (value == .object) if (value.get("capability")) |cap_field| {
+        if (cap_field != .string) return replies.send(conn, a, shape, .{ .status = 400, .message = "capability must be a string", .param = "capability" });
+        capability = policy_mod.parseCapability(cap_field.string) orelse return replies.send(conn, a, shape, .{ .status = 400, .message = "unknown capability", .param = "capability" });
+    };
+    const resolved = f.pool.resolveModel(field.string, capability) orelse return replies.send(conn, a, shape, replies.unknownModel(a, field.string));
+    const i = resolved.slot;
+    // the child's own key has every scope: enforce body-level scope checks before leasing or relaying to a child
     if (route.responses) if (@import("../auth_scope.zig").responseDenial(conn.key_scopes, false, value)) |why| return @import("../auth_scope_reply.zig").deny(conn, false, why);
+    if (route.completions) if (@import("../auth_scope.zig").witnessDenial(conn.key_scopes, value)) |why| return @import("../auth_scope_reply.zig").deny(conn, false, why);
     if (f.draining.load(.acquire)) return replies.send(conn, a, shape, refusal(a, f, i, .stopping));
     const lease = switch (f.pool.acquire(a, i)) {
         .lease => |l| l,

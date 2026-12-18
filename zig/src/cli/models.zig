@@ -440,7 +440,8 @@ test "an M5 Max lists what fits largest first, measured and estimated speeds, an
     try std.testing.expect(has(text, "tensorfold pull TensorFold/Qwen3.8-27B-MLX-4bit && tensorfold pull z-lab/Qwen3.8-27B-DFlash2"));
     try std.testing.expect(has(text, "est. from M5 Ultra"));
     try std.testing.expect(std.mem.indexOf(u8, text, "MLX 6-bit + MTP") == null); // 147 GiB of Flash Next does not fit
-    try std.testing.expect(std.mem.indexOf(u8, text, "NVFP4") == null); // CUDA only
+    try std.testing.expect(has(text, "tensorfold pull Blackfrost-AI/Inkling-2-Mini-Derisked@c352150aacc7d0ca4f6e4f4994cfe39b1077daa8"));
+    try std.testing.expect(!contains(text, "Nemotron 3.5 Lightning 30B-A3B, NVFP4 + MTP")); // CUDA only
     try std.testing.expect(has(text, "more need more memory, two machines or the other backend: tensorfold models --all"));
     try std.testing.expect(std.mem.indexOf(u8, text, "Qwen3.8 Flash Next, MLX 4-bit") == null or
         std.mem.indexOf(u8, text, "Qwen3.8 Flash Next, MLX 4-bit").? < std.mem.indexOf(u8, text, "Qwen3.8-27B").?); // largest first
@@ -464,6 +465,7 @@ test "the fit rule: comfortable, tight, a raised Mac limit, too big, untested, a
 
     const m32 = mac("Apple M5 Max", 32, 32 * gib); // 21.3 GiB for the GPU; the 27B's floor is 20.5 GiB
     try std.testing.expectEqual(Fit.tight, fitOf(pick("TensorFold/Qwen3.8-27B-MLX-4bit", "MLX 4-bit + DFlash2"), &m32));
+    try std.testing.expectEqual(Fit.tight, fitOf(pick("Blackfrost-AI/Inkling-2-Mini-Derisked", "NVFP4"), &m32));
     try std.testing.expectEqual(Fit.raise_limit, fitOf(pick("mlx-community/gemma-4-31B-it-4bit", "MLX 4-bit + DFlash"), &m32)); // 22.0 GiB
     try std.testing.expectEqual(Fit.untested, fitOf(pick("RecursiveSI/flint-int4", "MLX INT4"), &mac("Apple M3 Ultra", 0, 256 * gib)));
     try std.testing.expectEqual(Fit.fits, fitOf(pick("RecursiveSI/flint-int4", "MLX INT4"), &mac("Apple M5 Max", 40, 128 * gib)));

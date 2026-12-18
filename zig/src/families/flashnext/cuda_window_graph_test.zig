@@ -50,6 +50,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 d.api.cuGraphUpload = upload;
                 d.api.cuGraphLaunch = launch;
                 d.api.cuGraphExecDestroy = execDestroy;
+                d.api.cuStreamSynchronize = sync;
+                d.api.cuCtxSynchronize = ctxSync;
             }
 
             fn emit(payload: [2]u64) void {
@@ -98,6 +100,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
             fn execDestroy(_: abi.GraphExec) callconv(.c) abi.Result {
                 destroyed += 1;
+                return 0;
+            }
+            fn sync(_: abi.Stream) callconv(.c) abi.Result {
+                return 0;
+            }
+            fn ctxSync() callconv(.c) abi.Result {
                 return 0;
             }
         };
@@ -244,7 +252,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try expectMoves(q, "tail", 0);
             var paged = q;
             paged.pg = .{ .pt = 0x7000_0000, .ps = 4, .ptok = 256 };
-            try t.expect(!std.meta.eql(windowKey(q, 9000, 3, hooks0), windowKey(paged, 9000, 3, hooks0)));
+            const own_k = windowKey(q, 9000, 3, hooks0);
+            const paged_k = windowKey(paged, 9000, 3, hooks0);
+            try t.expect(!std.meta.eql(own_k, paged_k));
+            try t.expect(!std.meta.eql(wg.slotOf(own_k), wg.slotOf(paged_k)));
         }
 
         test "window graph keys: equal tables give equal keys; a kept window's swapped states another, swapped back the first" {
@@ -394,6 +405,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
             }
             try t.expectEqual(base, sharedKey(&lanes));
+            var paged_q = q0;
+            paged_q.pg = .{ .pt = 0x7000_0000, .ps = 4, .ptok = 256 };
+            const paged_lanes = [_]parts.Lane{ laneOf(&d, &paged_q, &c0), laneOf(&d, &q1, &c1) };
+            try t.expect(!std.meta.eql(wg.slotOf(base), wg.slotOf(sharedKey(&paged_lanes))));
         }
     };
 }

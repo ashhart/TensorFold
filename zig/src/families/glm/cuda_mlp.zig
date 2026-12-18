@@ -98,7 +98,18 @@ pub fn body(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_str
         .tfq3 => |t| {
             const stamp = trace.span(stream, .dense_gemm);
             const tk = k.set.tfq3 orelse return error.FormatNotLoaded;
-            if (prompt and rows > 16) {
+            if (k.set.tfq3_grouped) {
+                if (prompt and cuda.tfq3.canFuseSwiglu(t.gate, t.up, rows)) {
+                    try tk.denseSwiglu(stream, t.gate, t.up, x, x_stride, s.act, w, rows, l.limit, 2, false);
+                    stamp.end();
+                    return;
+                }
+                const outs = [_]cuda.tfq3.DenseOut{
+                    .{ .w = t.gate, .out = s.gu, .ldo = 2 * w },
+                    .{ .w = t.up, .out = s.gu + w * 2, .ldo = 2 * w },
+                };
+                if (prompt and rows > 16) try tk.densePromptMany(stream, &outs, x, x_stride, rows) else try tk.denseMany(stream, &outs, x, x_stride, rows);
+            } else if (prompt and rows > 16) {
                 try tk.densePrompt(stream, t.gate, x, x_stride, s.gu, 2 * w, rows, false);
                 try tk.densePrompt(stream, t.up, x, x_stride, s.gu + w * 2, 2 * w, rows, false);
             } else {

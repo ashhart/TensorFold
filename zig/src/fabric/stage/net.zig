@@ -100,6 +100,49 @@ pub fn accept(fd: Fd, deadline: u64) Error!Fd {
     }
 }
 
+pub const Ready = enum { accept, watch };
+
+/// Waits until `listener` has a pending connection or `watch` is readable/hung up, or returns `error.Timeout`.
+pub fn waitAcceptOrWatch(listener: Fd, watch: Fd, deadline: u64) Error!Ready {
+    while (true) {
+        const now = nowNs();
+        if (now >= deadline) return error.Timeout;
+        var p = [_]c.pollfd{
+            .{ .fd = listener, .events = posix.POLL.IN, .revents = 0 },
+            .{ .fd = watch, .events = posix.POLL.IN, .revents = 0 },
+        };
+        const ms: c_int = @intCast(@min((deadline - now) / std.time.ns_per_ms + 1, 1000));
+        if (c.poll(&p, 2, ms) <= 0) continue;
+        if (p[0].revents != 0) return .accept;
+        if (p[1].revents != 0) return .watch;
+    }
+}
+
+/// Non-blocking accept when `listener` is already ready; returns null on EAGAIN/EINTR.
+pub fn tryAccept(fd: Fd) Error!?Fd {
+    const conn = c.accept(fd, null, null);
+    if (conn >= 0) {
+        closeOnExec(conn);
+        if (!nonBlocking(conn)) {
+            _ = c.close(conn);
+            return error.SocketFailed;
+        }
+        tune(conn);
+        return conn;
+    }
+    const e = posix.errno(conn);
+    if (e == .AGAIN or e == .INTR or e == .CONNABORTED) return null;
+    return error.SocketFailed;
+}
+
+/// Non-blocking read of up to `out.len` bytes; returns 0 if none ready, `error.Closed` on EOF or error.
+pub fn tryRecv(fd: Fd, out: []u8) Error!usize {
+    const n = c.recv(fd, out.ptr, out.len, posix.MSG.DONTWAIT);
+    if (n > 0) return @intCast(n);
+    if (n < 0 and (posix.errno(n) == .INTR or posix.errno(n) == .AGAIN)) return 0;
+    return error.Closed;
+}
+
 /// Connects to `host:port`, retrying every 50 ms (the peer may not listen yet) until `deadline`.
 pub fn connect(host: []const u8, to: u16, deadline: u64) Error!Fd {
     const ip = try resolve(host);

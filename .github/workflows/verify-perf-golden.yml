@@ -40,54 +40,9 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          meta="$RUNNER_TEMP/receipts/meta.json"
-          if [ ! -f "$meta" ]; then
-            echo "No perf-receipt-bundle artifact in triggering run; skipping."
-            exit 0
-          fi
-          head_sha="$TRUSTED_HEAD_SHA"
-          base_sha=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_sha"])' "$meta")
-          if ! [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]] || ! [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "Invalid SHA format in workflow metadata" >&2
-            exit 1
-          fi
-          pr_num=$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["pr"]))' "$meta")
-          if [ -z "${TF_GOLDEN_TOKEN_HASHES:-}" ]; then
-            echo "TF_GOLDEN_TOKEN_HASHES secret is not configured; skipping commit status."
-            exit 0
-          fi
-          if ! git merge-base --is-ancestor "$base_sha" origin/main; then
-            echo "base_sha $base_sha is not an ancestor of origin/main" >&2
-            exit 1
-          fi
-          git fetch --no-tags origin "pull/$pr_num/head" >/dev/null 2>&1 || true
-          if git cat-file -e "$head_sha^{commit}" 2>/dev/null; then
-            expected_base=$(git merge-base "$head_sha" origin/main)
-            if [ "$base_sha" != "$expected_base" ]; then
-              echo "base_sha $base_sha != merge-base $expected_base for $head_sha" >&2
-              exit 1
-            fi
-          fi
-          ok=1
-          for path in "$RUNNER_TEMP/receipts"/*.json; do
-            [ "$(basename "$path")" = "meta.json" ] && continue
-            if ! python3 tools/perf_receipt.py verify "$path" \
-                --expect-base "$base_sha" --expect-head "$head_sha" --require-golden; then
-              ok=0
-            fi
-          done
-          if [ "$ok" = "1" ]; then
-            state="success"
-            desc="Receipt schema and golden token_sha256 verified"
-          else
-            state="failure"
-            desc="Receipt failed golden token_sha256 verification"
-          fi
-          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$head_sha" \
-            -f state="$state" \
-            -f context="ci/perf-golden-hash" \
-            -f description="$desc" \
-            -f target_url="$RUN_URL" >/dev/null
-          # The verdict is the commit status on the PR head above. This job runs as workflow_run on main, so its own
-          # check run lands on main's commit; failing it would mark main red for one PR's receipt.
-          exit 0
+          # The verifier posts the verdict on the PR head; this workflow's own check belongs to main.
+          python3 tools/verify_perf_golden.py \
+            --bundle-dir "$RUNNER_TEMP/receipts" \
+            --head-sha "$TRUSTED_HEAD_SHA" \
+            --github-repo "$GITHUB_REPOSITORY" \
+            --run-url "$RUN_URL"

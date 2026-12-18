@@ -132,12 +132,15 @@ function cacheNextSeq(key: string, seq: number): void {
 }
 
 /** Highest seq already on disk, or 0 if the journal is absent/empty. Skips corrupt lines. */
-async function lastSeqOnDisk(fs: OrchestrationJournalFsDeps, file: string): Promise<number> {
+async function lastSeqOnDisk(
+  fs: OrchestrationJournalFsDeps,
+  file: string,
+): Promise<{ seq: number; tornTail: boolean }> {
   let raw: string
   try {
     raw = await fs.readFile(file, 'utf8')
   } catch {
-    return 0 // no file yet
+    return { seq: 0, tornTail: false } // no file yet
   }
   let max = 0
   for (const line of raw.split('\n')) {
@@ -149,7 +152,7 @@ async function lastSeqOnDisk(fs: OrchestrationJournalFsDeps, file: string): Prom
       // corrupt line, ignore for seq derivation
     }
   }
-  return max
+  return { seq: max, tornTail: raw.length > 0 && !raw.endsWith('\n') }
 }
 
 /**
@@ -169,7 +172,13 @@ export function appendJournalEvent<TType extends string>(
 
   const run = prior.then(async () => {
     let seq = nextSeq.get(key)
-    if (seq === undefined) seq = (await lastSeqOnDisk(fs, file)) + 1
+    let lead = ''
+    if (seq === undefined) {
+      const onDisk = await lastSeqOnDisk(fs, file)
+      seq = onDisk.seq + 1
+      // A crash mid-append leaves a partial last line; start on a fresh line so this event is not glued to it.
+      if (onDisk.tornTail) lead = '\n'
+    }
     const event: OrchestrationJournalEvent<TType> = {
       seq,
       type: input.type,
@@ -178,7 +187,7 @@ export function appendJournalEvent<TType extends string>(
       ...(input.payload !== undefined ? { payload: input.payload } : {}),
       ...(input.causationId !== undefined ? { causationId: input.causationId } : {}),
     }
-    const line = JSON.stringify(event) + '\n'
+    const line = lead + JSON.stringify(event) + '\n'
     await fs.mkdir(path.dirname(file), { recursive: true })
     await fs.appendFile(file, line, { encoding: 'utf8' })
     cacheNextSeq(key, seq + 1)

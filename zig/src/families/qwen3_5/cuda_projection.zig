@@ -74,9 +74,13 @@ pub fn project(e: *Engine, l: Proj, x: u64, xs: u64, out: u64, rows: usize, prom
             explain.reportProjection(.tfq5_dense, .tfq5, rows, n_out, k, prompt);
             return e.tfq5.?.kernels.dense(e.stream, q, x, q.k, out, q.n, rows, false, false, e.tfq5.?.prefill_kind);
         },
+        .fq => |q| {
+            explain.reportProjection(.fitq_dense, .fitq, rows, n_out, k, prompt);
+            return e.fitq.?.run(e.stream, q, x, out, rows);
+        },
         .bf => |q| {
             explain.reportProjection(.bf16_rows, .bf16, rows, n_out, k, prompt);
-            const b16 = if (e.kit) |kit| &kit.b16 else if (e.tfq5) |t5| &t5.b16 else &e.tfq3.?.b16;
+            const b16 = if (e.kit) |kit| &kit.b16 else if (e.tfq5) |t5| &t5.b16 else if (e.fitq) |f| &f.b16 else &e.tfq3.?.b16;
             // The small BF16 row kernel accepts at most 128 rows, including during a full prompt pass.
             var at: usize = 0;
             while (at < rows) : (at += 128) {
@@ -95,7 +99,7 @@ pub fn project(e: *Engine, l: Proj, x: u64, xs: u64, out: u64, rows: usize, prom
             int8_prompt.fellBack(e);
             if (int8_prompt.merged(e, rows)) return projectPieces(e, q, x, out, k, n_out); // TF_QWEN_STARTS_MERGE
         },
-        .an, .x3, .x8, .tfq3, .tfq5, .bf => {},
+        .an, .x3, .x8, .tfq3, .tfq5, .fq, .bf => {},
         .ql => unreachable,
     };
     if (prompt and rows > 16) return switch (l) {
@@ -109,13 +113,13 @@ pub fn project(e: *Engine, l: Proj, x: u64, xs: u64, out: u64, rows: usize, prom
             return e.wide.prompt(e.stream, x, q, out, rows);
         },
         .ql => unreachable,
-        .x3, .x8, .tfq3, .tfq5, .bf => unreachable,
+        .x3, .x8, .tfq3, .tfq5, .fq, .bf => unreachable,
     };
     if (sums) try e.run(e.fns.sums, .{ rows, (k / 64 + 63) / 64, 1 }, .{ 64, 1, 1 }, .{ x, xs, @as(c_int, @intCast(k)), params });
     const tile: usize = switch (l) {
         .a4 => e.affine.verifyRows(),
         .an, .ql => 16,
-        .x3, .x8, .tfq3, .tfq5, .bf => unreachable,
+        .x3, .x8, .tfq3, .tfq5, .fq, .bf => unreachable,
     };
     explain.reportProjection(if (l == .a4) .affine_decode else .wide_decode, if (l == .a4) .affine4 else .affine_n, rows, n_out, k, prompt);
     var at: usize = 0;
@@ -128,7 +132,7 @@ pub fn project(e: *Engine, l: Proj, x: u64, xs: u64, out: u64, rows: usize, prom
             .a4 => |q| try e.affine.verify(e.stream, xa, sa, q, oa, n),
             .an => |q| try e.wide.decode(e.stream, xa, sa, q, oa, n),
             .ql => unreachable,
-            .x3, .x8, .tfq3, .tfq5, .bf => unreachable,
+            .x3, .x8, .tfq3, .tfq5, .fq, .bf => unreachable,
         }
     }
 }

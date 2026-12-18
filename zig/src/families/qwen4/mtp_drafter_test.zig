@@ -6,9 +6,9 @@ const L = @import("core").lanes;
 const cfg = @import("config.zig");
 const support = @import("engine_test.zig");
 const lanes = @import("drafted_lanes_test.zig");
-const E = @import("engine.zig").Engine(support.G);
+pub const E = @import("engine.zig").Engine(support.G);
 /// Zero arithmetic makes every draft token 0; this target picks 0 at most positions, so deep chains are accepted.
-const D = struct {
+pub const D = struct {
     rows: usize = 16,
     out: [256]u32 = @splat(0),
     pub const bytes = lanes.D.bytes;
@@ -21,14 +21,14 @@ const D = struct {
         @memcpy(out, d.out[off / 4 ..][0..out.len]);
     }
 };
-const A = @import("lanes_adapter.zig").Adapter(E, D, L);
-const M = @import("mtp_drafter.zig").Drafter(E, A, L);
+pub const A = @import("lanes_adapter.zig").Adapter(E, D, L);
+pub const M = @import("mtp_drafter.zig").Drafter(E, A, L);
 
-const Pack = struct {
+pub const Pack = struct {
     tmp: t.TmpDir,
     mem: std.heap.ArenaAllocator,
     path: []const u8,
-    fn open(fields: []const u8, mtp: bool) !Pack {
+    pub fn open(fields: []const u8, mtp: bool) !Pack {
         return openWith(fields, mtp, &.{});
     }
     /// `swaps`: fixture key texts, each present once, replaced (the device's stream count and context).
@@ -49,7 +49,7 @@ const Pack = struct {
         try @import("reader_fixture.zig").writeRouted(tmp.dir, t.io, mem.allocator(), &c, mtp);
         return .{ .tmp = tmp, .mem = mem, .path = try std.fmt.allocPrint(mem.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path}) };
     }
-    fn close(k: *Pack) void {
+    pub fn close(k: *Pack) void {
         k.tmp.cleanup();
         k.mem.deinit();
     }
@@ -167,8 +167,9 @@ fn cachedReply(cut: u32, stepped: bool, absorb_rows: usize) !void {
     while (core.activeCount() > 0) try core.step();
     try t.expect(cold.drafted > 0 and cold.accepted > 0);
     try t.expect(std.mem.indexOfScalar(u32, cold.emitted(), 9) != null);
+    const cold_head = try a.dupe(u32, head.lanes[0].state.history()); // a mark inside the prompt keeps these rows
+    defer a.free(cold_head);
     for (0..2) |_| {
-        const head_at = head.lanes[0].state.pos;
         var resumed = try L.Stream.init(a, .{ .id = "resumed", .prompt = &prompt, .max_new = 20, .reuse = .{ .saved = saved, .at = cut } });
         defer resumed.deinit(a);
         if (stepped) {
@@ -177,9 +178,10 @@ fn cachedReply(cut: u32, stepped: bool, absorb_rows: usize) !void {
         } else try core.addStream(&resumed);
         while (core.activeCount() > 0) try core.step();
         try t.expectEqual(cut, resumed.cached);
-        try t.expect(!resumed.drafts);
-        try t.expectEqual(@as(u64, 0), resumed.drafted);
-        try t.expectEqual(if (stepped) @as(usize, 0) else head_at, head.lanes[0].state.pos);
+        try t.expect(resumed.drafts);
+        try t.expect(resumed.drafted > 0 and resumed.accepted > 0);
+        try t.expectEqual(@as(u64, if (cut < prompt.len) 0 else cut), head.lanes[0].shift);
+        if (cut < prompt.len) try t.expectEqualSlices(u32, cold_head, head.lanes[0].state.history()) else try t.expect(head.lanes[0].state.pos > 0 and head.lanes[0].state.pos <= resumed.cache_len - cut + 3);
         try t.expectEqualSlices(u32, cold.emitted(), resumed.emitted());
     }
     var invalid = try L.Stream.init(a, .{ .id = "invalid", .prompt = &prompt, .max_new = 20, .reuse = .{ .saved = saved, .at = cut - 1 } });
@@ -204,6 +206,68 @@ test "Qwen4 MTP cache resume: partial native snapshot keeps position-keyed token
         std.debug.print("partial snapshot stepped={} absorb_rows={d}: {s}\n", .{ stepped, rows, @errorName(err) });
         return err;
     };
+}
+
+test "Qwen4 MTP cache resume: shifted-start absorb anchors shift and exact-hit hold returns depth 0" {
+    var pack = try Pack.open("\"mtp_num_hidden_layers\": 1", true);
+    defer pack.close();
+    var p: cfg.Problem = .{};
+    var b: support.B = .{};
+    const e = try E.open(a, t.io, pack.path, &b, .{ .capacity = 64, .window = 8, .streams = 1, .budget = std.math.maxInt(u64) }, &p, support.Loader{});
+    defer e.close() catch unreachable;
+    var d: D = .{};
+    var adapter = try A.init(a, e, &d);
+    defer adapter.deinitDrained();
+    const head = try M.load(a, e, &adapter, 3, e.o.window, std.math.maxInt(u64), &p);
+    defer head.deinitDrained();
+    const target = adapter.backend();
+    const dv = head.drafter();
+    try target.vtable.prepare_features.?(target.ptr, dv.vtable.taps(dv.ptr));
+    const Api = @import("core").api;
+    var hooks: @import("lane_snapshots.zig").Hooks(A, Api.prompt_cache) = .{ .adapter = &adapter };
+    defer hooks.reclaimDrained();
+    const snapshots = hooks.snapshots();
+    const prompt = [_]u32{ 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+    // Build a full-prompt snapshot (cut = 11 == prompt.len) to exercise exact-hit hold() directly.
+    var cold = try L.Stream.init(a, .{ .id = "cold", .prompt = &prompt, .max_new = 4, .reuse = .{ .marks = &.{11} } });
+    defer cold.deinit(a);
+    var saved: ?*anyopaque = null;
+    defer if (saved) |snap| snapshots.vtable.drop(snapshots.ptr, snap);
+    while (true) {
+        const done = try target.vtable.prefill_step.?(target.ptr, &cold, 0);
+        if (cold.fill_at.load(.acquire) == 11) saved = try snapshots.vtable.save(snapshots.ptr, &cold, 11);
+        if (done) break;
+    }
+    target.release(&cold);
+    try t.expect(saved != null);
+    // 1. Exact-hit restore: cached == prompt_len and !absorbed -> hold() returns depth 0 without error.
+    var exact = try L.Stream.init(a, .{ .id = "exact", .prompt = &prompt, .max_new = 4, .reuse = .{ .saved = saved, .at = 11 } });
+    defer exact.deinit(a);
+    try t.expect(try target.vtable.prefill_step.?(target.ptr, &exact, 0));
+    try t.expectEqual(@as(u32, 11), exact.cached);
+    try dv.vtable.open(dv.ptr, &exact);
+    try dv.vtable.hold(dv.ptr, &.{.{ .stream = &exact, .pending = 0, .position = 11, .depth = 3 }});
+    try t.expect(head.lanes[0].count == 0 and head.lanes[0].state.pos == 0);
+    // 2. Shifted-start absorb() at row 11 anchors shift = 11 and enables subsequent drafting.
+    var sampled = [_]u32{0};
+    const w = [_]L.backend.Window{.{ .stream = &exact, .pending = 0, .held = 0, .tokens = &.{}, .parents = null, .positions = &.{12} }};
+    var verified = [_]L.backend.Verified{.{ .sampled = &sampled, .drafts = &.{} }};
+    try target.verify(&w, &verified);
+    try target.keep(&w, &.{&.{0}});
+    const feat = try target.features(&exact, dv.vtable.taps(dv.ptr), 11, 1);
+    try dv.vtable.absorb(dv.ptr, &.{.{ .stream = &exact, .features = feat, .start = 11, .follow = &.{sampled[0]}, .prompt = false, .propose = true }});
+    try t.expect(head.lanes[0].shift == 11 and head.lanes[0].state.pos == 1 and head.lanes[0].absorbed);
+    try dv.vtable.hold(dv.ptr, &.{.{ .stream = &exact, .pending = sampled[0], .position = 12, .depth = 2 }});
+    try t.expectEqual(@as(u32, 2), head.lanes[0].count);
+    target.release(&exact);
+    // 3. Non-exact-hit unabsorbed stream still refuses hold() with Qwen4NoDraftRow.
+    var fresh = try L.Stream.init(a, .{ .id = "fresh", .prompt = &prompt, .max_new = 4 });
+    defer fresh.deinit(a);
+    while (!try target.vtable.prefill_step.?(target.ptr, &fresh, 0)) {}
+    try t.expectEqual(@as(u32, 0), fresh.cached);
+    try dv.vtable.open(dv.ptr, &fresh);
+    try t.expectError(error.Qwen4NoDraftRow, dv.vtable.hold(dv.ptr, &.{.{ .stream = &fresh, .pending = 0, .position = 11, .depth = 1 }}));
+    target.release(&fresh);
 }
 
 /// `streams` replies decoded together through the head at depth 4; `lone_only` is the default (no --mtp-drafts).

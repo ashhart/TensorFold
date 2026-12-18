@@ -30,6 +30,9 @@ pub const loadSwigluMoeLayer = weights_moe.loadSwigluMoeLayer;
 pub const loadNemotronH = weights_moe.loadNemotronH;
 pub const assembleMlaKvBFromMlx = weights_mla.assembleMlaKvBFromMlx;
 pub const loadMlaLayer = weights_mla.loadMlaLayer;
+pub const AffineQuantLayout = weights_layers.AffineQuantLayout;
+pub const validateAffineQuantGeometry = weights_layers.validateAffineQuantGeometry;
+pub const dequantAffineToU16 = weights_layers.dequantAffineToU16;
 pub const loadEmbed = weights_layers.loadEmbed;
 pub const loadLinearFromTensors = weights_layers.loadLinearFromTensors;
 pub const loadLinearLayer = weights_layers.loadLinearLayer;
@@ -275,6 +278,7 @@ inline fn bf16ToF32(bits: u16) f32 {
 
 pub inline fn f32ToBf16(x: f32) u16 {
     const u: u32 = @bitCast(x);
+    if (u & 0x7FFF_FFFF > 0x7F80_0000) return @truncate((u >> 16) | 0x0040); // NaN: the bias would carry it to Inf or 0
     const lsb = (u >> 16) & 1;
     return @intCast((u +% 0x7FFF +% lsb) >> 16);
 }
@@ -318,6 +322,7 @@ pub fn loadAsF32(arena: *WeightArena, t: st.Tensor) !BufferRef {
     if (t.dtype == .f32) {
         return arena.uploadRaw(t.bytes);
     }
+    if (stToWeightDType(t.dtype) == null) return error.UnsupportedDType;
     const n = t.elemCount();
     const tmp = try arena.a.alloc(f32, n);
     defer arena.a.free(tmp);
@@ -325,8 +330,12 @@ pub fn loadAsF32(arena: *WeightArena, t: st.Tensor) !BufferRef {
     return arena.uploadBytes(std.mem.sliceAsBytes(tmp));
 }
 
-pub fn loadAsBf16Bytes(a: std.mem.Allocator, t: st.Tensor) !struct { bytes: []const u8, owned: ?[]u8 } {
+/// A converted tensor's u16 buffer as bytes, keeping its 2-byte alignment so the caller frees it as it was allocated.
+const OwnedU16Bytes = ?[]align(2) u8;
+
+pub fn loadAsBf16Bytes(a: std.mem.Allocator, t: st.Tensor) !struct { bytes: []const u8, owned: OwnedU16Bytes } {
     if (t.dtype == .bf16) return .{ .bytes = t.bytes, .owned = null };
+    if (stToWeightDType(t.dtype) == null) return error.UnsupportedDType;
     const n = t.elemCount();
     const out = try a.alloc(u16, n);
     for (0..n) |i| out[i] = f32ToBf16(readScalarF32(t, i));
@@ -334,7 +343,7 @@ pub fn loadAsBf16Bytes(a: std.mem.Allocator, t: st.Tensor) !struct { bytes: []co
     return .{ .bytes = raw, .owned = @constCast(raw) };
 }
 
-pub fn tensorAsScaleU16Bytes(a: std.mem.Allocator, t: st.Tensor) !struct { bytes: []const u8, owned: ?[]u8, is_bf16: bool } {
+pub fn tensorAsScaleU16Bytes(a: std.mem.Allocator, t: st.Tensor) !struct { bytes: []const u8, owned: OwnedU16Bytes, is_bf16: bool } {
     if (t.dtype == .bf16) return .{ .bytes = t.bytes, .owned = null, .is_bf16 = true };
     if (t.dtype == .f16) return .{ .bytes = t.bytes, .owned = null, .is_bf16 = false };
     if (t.dtype == .f32) {
@@ -535,4 +544,55 @@ pub fn getLayer(ckpt: *const st.Checkpoint, buf: *[160]u8, prefix: []const u8, l
 pub fn getLayerOpt(ckpt: *const st.Checkpoint, buf: *[160]u8, prefix: []const u8, layer: usize, suffix: []const u8) ?st.Tensor {
     const key = std.fmt.bufPrint(buf, "{s}layers.{d}.{s}", .{ prefix, layer, suffix }) catch return null;
     return ckpt.getOptional(key);
+}
+
+fn bf16Rne(u: u32) u16 {
+    return @truncate((u +% 0x7FFF +% ((u >> 16) & 1)) >> 16);
+}
+
+test "f32ToBf16 keeps every NaN a quiet NaN with its sign and rounds every other value as before" {
+    const nans = [_]u32{ 0x7F80_0001, 0x7FBF_FFFF, 0x7FC0_0000, 0x7FFF_FFFF, 0xFF80_0001, 0xFFFF_FFFF, 0x7F80_8000 };
+    for (nans) |u| {
+        const h = f32ToBf16(@bitCast(u));
+        try std.testing.expect(h & 0x7F80 == 0x7F80 and h & 0x0040 != 0);
+        try std.testing.expectEqual(@as(u16, @truncate(u >> 31)), h >> 15);
+        try std.testing.expectEqual(@as(u16, @truncate(u >> 16)) | 0x0040, h);
+    }
+    const edges = [_]u32{ 0, 0x8000_0000, 1, 0x0000_8000, 0x0001_8000, 0x3F80_8000, 0x3F81_8000, 0x7F80_0000 };
+    for (edges) |u| try std.testing.expectEqual(bf16Rne(u), f32ToBf16(@bitCast(u)));
+    const max_finite: f32 = @bitCast(@as(u32, 0x7F7F_FFFF));
+    try std.testing.expectEqual(@as(u16, 0x7F80), f32ToBf16(max_finite)); // rounds to Inf, as before
+    var u: u32 = 0;
+    while (true) : (u += 0x0001_0003) {
+        const h = f32ToBf16(@bitCast(u));
+        if (u & 0x7FFF_FFFF > 0x7F80_0000) {
+            try std.testing.expect(h & 0x7FC0 == 0x7FC0);
+        } else try std.testing.expectEqual(bf16Rne(u), h);
+        if (u > 0xFFFE_FFFF) break;
+    }
+}
+
+test "loadAsBf16Bytes and tensorAsScaleU16Bytes upload F32 NaNs as NaNs" {
+    const a = std.testing.allocator;
+    const vals = [_]u32{ 0x3F80_0000, 0x7F80_0001, 0xFFFF_FFFF, 0x7FFF_FFFF, 0xFF80_0000 };
+    var t = st.Tensor{ .bytes = std.mem.sliceAsBytes(&vals), .dtype = .f32, .rank = 1 };
+    t.shape[0] = vals.len;
+    const want = [_]u16{ 0x3F80, 0x7FC0, 0xFFFF, 0x7FFF, 0xFF80 };
+    const bf = try loadAsBf16Bytes(a, t);
+    defer a.free(bf.owned.?);
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&want), bf.bytes);
+    const sc = try tensorAsScaleU16Bytes(a, t);
+    defer a.free(sc.owned.?);
+    try std.testing.expect(sc.is_bf16);
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&want), sc.bytes);
+}
+
+test "float converters refuse integer and unknown dtypes instead of zero-filling them" {
+    const bytes = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    for ([_]st.DType{ .u8, .i8, .u32, .other }) |dt| {
+        var t = st.Tensor{ .bytes = &bytes, .dtype = dt, .rank = 1 };
+        t.shape[0] = bytes.len / dt.byteSize();
+        try std.testing.expectError(error.UnsupportedDType, loadAsBf16Bytes(std.testing.allocator, t));
+        try std.testing.expectError(error.UnsupportedDType, loadAsF32(undefined, t));
+    }
 }

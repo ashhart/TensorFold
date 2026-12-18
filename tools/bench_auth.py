@@ -38,5 +38,13 @@ def redact(value, key: str | None):
     if isinstance(value, list):
         return [redact(item, key) for item in value]
     if isinstance(value, dict):
-        return {redact(name, key): redact(item, key) for name, item in value.items()}
+        out = {}
+        for name, item in value.items():
+            name = redact(name, key)
+            unique, suffix = name, 1
+            while unique in out:  # a redacted name may equal another key; keep both entries
+                suffix += 1
+                unique = f"{name}#{suffix}"
+            out[unique] = redact(item, key)
+        return out
     return value

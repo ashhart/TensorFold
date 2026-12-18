@@ -77,15 +77,20 @@ export function assertTicketDependencyGraph(
     if (id === candidate.id) return ids
     return normalizeTicketDependencyIds(byId.get(id)?.dependsOn)
   }
-  const visit = (id: string): void => {
+  const pending: Array<{ id: string; complete: boolean }> = [{ id: candidate.id, complete: false }]
+  while (pending.length) {
+    const { id, complete } = pending.pop()!
+    if (complete) {
+      visiting.delete(id)
+      visited.add(id)
+      continue
+    }
     if (visiting.has(id)) throw new Error('Ticket dependencies cannot contain a cycle.')
-    if (visited.has(id)) return
+    if (visited.has(id)) continue
     visiting.add(id)
-    for (const dependencyId of dependenciesFor(id)) visit(dependencyId)
-    visiting.delete(id)
-    visited.add(id)
+    pending.push({ id, complete: true })
+    for (const dependencyId of dependenciesFor(id).reverse()) pending.push({ id: dependencyId, complete: false })
   }
-  visit(candidate.id)
 }
 
 export function requireTicketDependenciesReady(ticket: Ticket, tickets: readonly Ticket[]): void {

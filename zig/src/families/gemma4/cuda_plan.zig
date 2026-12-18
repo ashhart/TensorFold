@@ -1,6 +1,6 @@
-//! plan.zig for CUDA builds, line for line (cuda_config.zig in place of config.zig): the tensors a geometry stores.
+//! plan.zig for CUDA builds, line for line (config_base + cuda_widths): the tensors a geometry stores.
 const std = @import("std");
-const cfg = @import("cuda_config.zig");
+const cfg = @import("config_base.zig").WithWidths(@import("cuda_widths.zig"));
 
 const Width = cfg.widths.Width;
 

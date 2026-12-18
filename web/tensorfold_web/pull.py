@@ -131,7 +131,7 @@ class Downloads:
     def get(self, repo: str) -> Progress:
         repo_id(repo)
         with self._lock:
-            job = self.jobs.setdefault(repo, Progress(repo))
+            job = self.jobs.get(repo) or Progress(repo)        # a status read adds no job to the list
         if job.state != "running":
             job.done_bytes = bytes_on_disk(repo)
         return job

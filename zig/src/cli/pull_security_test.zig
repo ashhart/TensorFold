@@ -271,6 +271,44 @@ test "security: artifact containment spans every byte split without refusing ben
     }
 }
 
+test "security: crafted percent runs fail closed with bounded pending memory" {
+    const a = std.testing.allocator;
+    const Auth = @import("pull_auth.zig").Auth;
+    const chunk_size: usize = 32 << 10;
+
+    const chain = try a.alloc(u8, 1 + 2 * 200_000);
+    defer a.free(chain);
+    chain[0] = '%';
+    for (0..200_000) |k| {
+        chain[1 + 2 * k] = '2';
+        chain[2 + 2 * k] = '5';
+    }
+    const percents = try a.alloc(u8, 1 << 20);
+    defer a.free(percents);
+    @memset(percents, '%');
+
+    for ([_][]const u8{ chain, percents }) |payload| {
+        var guard: Auth.Body = .init(.{ .bearer = "Bearer fixture-unit-token" });
+        defer guard.deinit(a);
+        var refused = false;
+        var off: usize = 0;
+        while (off < payload.len) {
+            const end = @min(payload.len, off + chunk_size);
+            if (guard.feed(a, payload[off..end])) |safe| {
+                guard.commit(safe.len);
+                try std.testing.expect(guard.buffered() <= Auth.Body.max_pending);
+            } else |err| {
+                try std.testing.expectEqual(error.HubCredentialBody, err);
+                try std.testing.expect(guard.buffered() <= Auth.Body.max_pending);
+                refused = true;
+                break;
+            }
+            off = end;
+        }
+        try std.testing.expect(refused);
+    }
+}
+
 const sparse_bearer = "Bearer fixture-sparse-token";
 
 /// An authenticated EXLR8 pull of `ranges` from a 256-byte release, over `existing` bytes already on disk if any.

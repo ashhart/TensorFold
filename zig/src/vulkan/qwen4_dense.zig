@@ -2,6 +2,8 @@
 const std = @import("std");
 const dispatch = @import("dispatch.zig");
 const Device = @import("device.zig").Device;
+const subgroup = @import("subgroup.zig");
+const c = @import("vk");
 const Commands = @import("commands.zig").Commands;
 const Region = @import("tfq6_a8.zig").Region;
 const Error = dispatch.Error;
@@ -37,6 +39,12 @@ pub const Projection = struct {
         if (!d.features.storage16 or !d.features.int16) return error.MissingFeature;
         const local = try dispatch.localSize(code);
         if (local[0] != 128 or local[1] != 1 or local[2] != 1) return error.BadWorkgroup;
+        // Each 32-lane slice's dot folds with an xor butterfly, so the workgroup's four spans need one subgroup each.
+        const subgroup_ops = d.v11.subgroupSupportedOperations;
+        const subgroup_want = c.VK_SUBGROUP_FEATURE_BASIC_BIT | c.VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
+        if (d.v11.subgroupSupportedStages & c.VK_SHADER_STAGE_COMPUTE_BIT == 0) return error.MissingFeature;
+        if (subgroup_ops & subgroup_want != subgroup_want) return error.MissingFeature;
+        if (!subgroup.lanes32(d.features, d.v11, d.v13, .{ 128, 1, 1 })) return error.MissingFeature;
         return .{ .pipe = try dispatch.Pipeline.init(d, code, .{
             .bindings = 3,
             .push_bytes = @sizeOf(Params),
@@ -76,4 +84,18 @@ test "dense Vulkan weight-only shape permits scalar shared gate and refuses over
     bad.rows = 1;
     bad.n = std.math.maxInt(u32);
     try std.testing.expectError(error.TooLarge, bad.plan());
+}
+
+test "dense Vulkan projection folds each slice with a register butterfly under the same 32-lane gate" {
+    const t = std.testing;
+    // The butterfly is register-only: no shared sums array and one barrier per 512-input round.
+    const src = @import("vulkan_comp_sources").qwen4_bf16_projection;
+    try t.expect(std.mem.indexOf(u8, src, "shared float sums") == null);
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, src, "barrier()"));
+    try t.expect(std.mem.indexOf(u8, src, "subgroupShuffleXor(partial, stride)") != null);
+    try t.expect(std.mem.indexOf(u8, src, "for (uint stride = 16u; stride > 0u; stride >>= 1u)") != null);
+    // The butterfly keeps the serial xor order the stride tree used, lane zero at root.
+    try t.expect(std.mem.indexOf(u8, src, "if (lane == 0u) total += partial;") != null);
+    // The projection needs BASIC+SHUFFLE and a 32-lane subgroup at local 128, like the family's other folds.
+    try t.expect(std.mem.indexOf(u8, src, "#extension GL_KHR_shader_subgroup_shuffle : require") != null);
 }

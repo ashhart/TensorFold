@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/arch.hpp"
 // HIP-SIGMOID-Z and HIP-ROUTE-ID (docs/kernel-contract.md): the router's scores, picks in ascending id and weights.
 
 #include <hip/hip_runtime.h>
@@ -89,7 +90,7 @@ __device__ __forceinline__ void route(const float* dots, const float* bias, int*
         // hip_conv.zig enforces topk <= experts at launch, so every round picks an untaken expert (bi != kNone)
         const int owner = bi % kWave, slot = bi / kWave;
         if (owner == lane) taken |= 1u << slot;
-        const float s = __shfl(pick(score, slot), owner);
+        const float s = __shfl(pick(score, slot), owner, 32);
         den_sel = den_sel + s;
         if (lane == r) id = bi, sc = s;
     }
@@ -100,7 +101,7 @@ __device__ __forceinline__ void route(const float* dots, const float* bias, int*
         int below = 0;
 #pragma unroll
         for (int j = 0; j < kPer; ++j) {
-            const unsigned long long m = __ballot((taken >> j) & 1u);
+            const unsigned long long m = tf::subwave_ballot((taken >> j) & 1u);
             const int n = __popcll(m), q = lane - below;
             int src = 0;  // route blocks run full 32-lane waves (kThreads = 256, kRows = 8); excess waves exit whole
             if (q >= 0 && q < n) {
@@ -108,7 +109,7 @@ __device__ __forceinline__ void route(const float* dots, const float* bias, int*
                 for (int i = 0; i < q; ++i) left &= left - 1;
                 src = __ffsll(left) - 1;
             }
-            const float v = __shfl(score[j], src);
+            const float v = __shfl(score[j], src, 32);
             if (q >= 0 && q < n) id = src + kWave * j, sc = v;
             below += n;
         }
@@ -118,7 +119,7 @@ __device__ __forceinline__ void route(const float* dots, const float* bias, int*
     if (P == kSelDen)
         den = den_sel;
     else
-        for (int p = 0; p < topk; ++p) den = den + __shfl(sc, p);
+        for (int p = 0; p < topk; ++p) den = den + __shfl(sc, p, 32);
     if (P != kEpsFirst) den = den + kEps;
     if (lane >= topk) return;
     const size_t at = static_cast<size_t>(row) * topk + lane;

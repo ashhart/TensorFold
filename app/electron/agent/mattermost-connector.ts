@@ -238,7 +238,7 @@ function mattermostFetch(baseUrl: string, allowPrivateNetwork: boolean | undefin
 // Build the `${origin}/api/v4` root from a per-source base URL. Returns '' for a
 // non-http(s) URL so callers fail closed instead of issuing a request to a bad origin.
 function apiRoot(baseUrl: string | undefined): string {
-  const raw = (baseUrl ?? '').trim().replace(/\/+$/, '')
+  const raw = (baseUrl ?? '').trim().replace(/\/+$/, '').replace(/\/api\/v4$/i, '')
   if (!/^https?:\/\//i.test(raw)) return ''
   return `${raw}${API_SUFFIX}`
 }

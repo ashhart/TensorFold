@@ -13,17 +13,21 @@ export function VoiceSettings({ ctx }: { ctx: SettingsSectionContext }) {
 
   // Local TTS engine discovery (reachability + installable expressive voices). Kept in
   // component state — it's a point-of-use probe, not persisted settings.
-  const [localTtsStatus, setLocalTtsStatus] = useState<LocalTtsDiscovery | null>(null)
+  const [localTtsCheck, setLocalTtsCheck] = useState<{ url: string; status: LocalTtsDiscovery } | null>(null)
   const [localTtsBusy, setLocalTtsBusy] = useState(false)
+  const localTtsUrl = draft.voice.localTtsBaseUrl || ''
+  // A check describes the endpoint it probed; once the URL changes, its reachability and voices no longer apply.
+  const localTtsStatus = localTtsCheck?.url === localTtsUrl ? localTtsCheck.status : null
   const localTtsVoices = localTtsStatus?.voices ?? []
 
   const checkLocalTts = async () => {
+    const url = localTtsUrl
     setLocalTtsBusy(true)
     try {
-      const result = await api.discoverLocalTts(draft.voice.localTtsBaseUrl || undefined)
-      setLocalTtsStatus(result)
+      const result = await api.discoverLocalTts(url || undefined)
+      setLocalTtsCheck({ url, status: result })
     } catch (e: any) {
-      setLocalTtsStatus({ found: false, baseUrl: draft.voice.localTtsBaseUrl || '', voices: [], message: e?.message ?? 'Could not reach the local TTS engine.' })
+      setLocalTtsCheck({ url, status: { found: false, baseUrl: url, voices: [], message: e?.message ?? 'Could not reach the local TTS engine.' } })
     } finally {
       setLocalTtsBusy(false)
     }

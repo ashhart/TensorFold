@@ -469,3 +469,27 @@ test "GLM window contract: eh reference parallel rows preserve FP64 bytes and th
 test "GLM window contract: fixture parallel reference preserves every variant map and thread failure bytes" {
     try @import("tests/contract/glm_rows_fixture.zig").checkParallelReference();
 }
+
+test "GLM window contract: qmv and qmvp entries share one template across all 15 shapes" {
+    var qmv_count: usize = 0;
+    var qmvp_count: usize = 0;
+    for (sources.glm.all, 0..) |kernel, i| {
+        const is_qmv = std.mem.startsWith(u8, kernel.key, "qmv_");
+        const is_qmvp = std.mem.startsWith(u8, kernel.key, "qmvp_");
+        if (!is_qmv and !is_qmvp) continue;
+        if (is_qmv) qmv_count += 1 else qmvp_count += 1;
+        try std.testing.expectEqual(@as(usize, 1), kernel.functions.len);
+        const fn_name = kernel.functions[0];
+        for (sources.glm.all[i + 1 ..]) |other| {
+            try std.testing.expect(!std.mem.eql(u8, fn_name, other.functions[0]));
+        }
+        try std.testing.expect(std.mem.indexOf(u8, kernel.source, "template <int K, int N, int RPS, typename OUT_T>") != null);
+        var needle_buf: [256]u8 = undefined;
+        const host_needle = try std.fmt.bufPrint(&needle_buf, "[[host_name(\"{s}\")]]", .{fn_name});
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, kernel.source, host_needle));
+        const out_needle = if (is_qmvp) ", 4, float>)" else ", 4, bfloat16_t>)";
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, kernel.source, out_needle));
+    }
+    try std.testing.expectEqual(@as(usize, 12), qmv_count);
+    try std.testing.expectEqual(@as(usize, 3), qmvp_count);
+}

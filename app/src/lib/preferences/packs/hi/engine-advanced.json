@@ -29,5 +29,14 @@
  "Strength scales the added direction. Large values can degrade replies.": "तीव्रता जोड़ी गई दिशा का आकार तय करती है। बड़े मान जवाबों की गुणवत्ता घटा सकते हैं।",
  "The strength must be above 0 and at most {value0}.": "तीव्रता 0 से अधिक और {value0} तक या उससे कम होनी चाहिए।",
  "This build's TensorFold engine does not offer control vectors yet, so the engine in use cannot take one.": "इस बिल्ड का TensorFold इंजन अभी नियंत्रण वेक्टर नहीं देता, इसलिए मौजूदा इंजन इसे नहीं लेगा।",
- "With a control vector in force, replies are steered toward the style or topic the file encodes. Only add-style vectors are supported; the engine refuses project vectors and files it cannot validate.": "नियंत्रण वेक्टर लागू होने पर जवाब उस शैली या विषय की ओर निर्देशित होते हैं जिसे फ़ाइल कूटबद्ध करती है। केवल जोड़ने वाले (add) वेक्टर समर्थित हैं; इंजन प्रोजेक्ट वेक्टर और उन फ़ाइलों को अस्वीकार करता है जिन्हें वह सत्यापित नहीं कर सकता।"
+ "With a control vector in force, replies are steered toward the style or topic the file encodes. Only add-style vectors are supported; the engine refuses project vectors and files it cannot validate.": "नियंत्रण वेक्टर लागू होने पर जवाब उस शैली या विषय की ओर निर्देशित होते हैं जिसे फ़ाइल कूटबद्ध करती है। केवल जोड़ने वाले (add) वेक्टर समर्थित हैं; इंजन प्रोजेक्ट वेक्टर और उन फ़ाइलों को अस्वीकार करता है जिन्हें वह सत्यापित नहीं कर सकता।",
+ "Day-0 Hugging Face fallback": "Day-0 Hugging Face फ़ॉलबैक",
+ "Runs unsupported Day-0 Hugging Face architectures through local Python transformers when native TensorFold has no kernel for the model type. Native TensorFold models always stay on the native engine and are never downgraded.": "जब नेटिव TensorFold के पास मॉडल प्रकार का कर्नेल नहीं होता, तो असमर्थित Day-0 Hugging Face आर्किटेक्चर को स्थानीय Python transformers के माध्यम से चलाता है। नेटिव TensorFold मॉडल हमेशा नेटिव इंजन पर ही रहते हैं और कभी डाउनग्रेड नहीं होते।",
+ "This build's TensorFold engine does not offer Day-0 Hugging Face fallback yet.": "इस बिल्ड का TensorFold इंजन अभी Day-0 Hugging Face फ़ॉलबैक प्रदान नहीं करता है।",
+ "Enable Day-0 Hugging Face Transformers fallback": "Day-0 Hugging Face Transformers फ़ॉलबैक सक्षम करें",
+ "In force in the loaded engine (--hf-fallback).": "लोड किए गए इंजन में लागू (--hf-fallback)।",
+ "Enabled · Passes --hf-fallback at the next engine launch.": "सक्षम · अगले इंजन लॉन्च पर --hf-fallback पास करेगा।",
+ "Off by default · Only native TensorFold models run.": "डिफ़ॉल्ट रूप से बंद · केवल नेटिव TensorFold मॉडल चलते हैं।",
+ "Device mode": "डिवाइस मोड",
+ "Auto-detected by the local transformers runtime ({value0}).": "स्थानीय transformers रनटाइम द्वारा स्वतः पहचाना गया ({value0})।"
 }

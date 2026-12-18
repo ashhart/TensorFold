@@ -119,6 +119,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pub fn drawsMany(self: *const Verify, gpa: std.mem.Allocator, stream: cuda.Stream, scores: u64, ds: []const *mtp.Draft, sms: []const ?mtp.Sampling, masks: []const []const u32, outs: []const []u32) !void {
                 return draw_batch.drawsMany(self, stream, gpa, scores, ds, sms, masks, outs);
             }
+
+            pub fn drawsManyReady(self: *const Verify, gpa: std.mem.Allocator, stream: cuda.Stream, scores: u64, ds: []const *mtp.Draft, sms: []const ?mtp.Sampling, masks: []const []const u32, outs: []const []u32, ready: bool) !void {
+                return draw_batch.drawsManyReady(self, stream, gpa, scores, ds, sms, masks, outs, ready);
+            }
         };
 
         /// Flush pending DeltaNet log rows into the sequence's states in place.
@@ -155,9 +159,17 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return true;
         }
 
+        /// Drains `stream` before clearing a held decode graph; skips draining when none is held.
+        fn clearRoundGraph(e: *prompt.Engine, stream: cuda.Stream) !void {
+            if (e.round_graph.exec == null) return;
+            const d = cuda.keyed_graph.drain(stream);
+            if (d.drained) e.round_graph.clear();
+            if (d.err) |err| return err;
+        }
+
         /// Lone target verify pass over `ids` capturing rollback state + target taps.
         pub fn verify(comptime Tri: type, tri: Tri, e: *prompt.Engine, stream: cuda.Stream, seq: *prompt.Seq, d: *mtp.Draft, taps: batch.Taps, ids: []const u32) !void {
-            e.round_graph.clear();
+            try clearRoundGraph(e, stream);
             const n = ids.len;
             if (!mtp.rowsOk(n)) return error.WindowTooWide;
             if (seq.fed + n > seq.cap) return error.PromptTooLong;
@@ -183,12 +195,16 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// Shared multi-stream target verify pass capturing per-lane rollback state + target taps.
         pub fn verifyMany(comptime Tri: type, tri: Tri, e: *prompt.Engine, stream: cuda.Stream, seqs: []const *prompt.Seq, ds: []const *mtp.Draft, taps_ptrs: []const u64, tap_spec: batch.Taps, idss: []const []const u32, out: u64) !void {
+            return verifyManyBest(Tri, tri, e, stream, seqs, ds, taps_ptrs, tap_spec, idss, out, null);
+        }
+
+        pub fn verifyManyBest(comptime Tri: type, tri: Tri, e: *prompt.Engine, stream: cuda.Stream, seqs: []const *prompt.Seq, ds: []const *mtp.Draft, taps_ptrs: []const u64, tap_spec: batch.Taps, idss: []const []const u32, out: u64, greedy_best: ?@import("cuda_head_screen.zig").NS(S).GreedyBestOut) !void {
             for (seqs, idss, ds) |seq, ids, d| {
                 if (!mtp.rowsOk(ids.len)) return error.WindowTooWide;
                 if (seq.fed + ids.len > seq.cap) return error.PromptTooLong;
                 if (!d.layout.heads.eql(seq.heads)) return error.DraftHeads;
             }
-            e.round_graph.clear();
+            try clearRoundGraph(e, stream);
             const wins = try e.gpa.alloc(prompt.Engine.Window, seqs.len);
             defer e.gpa.free(wins);
             for (seqs, ds, taps_ptrs, idss, wins) |seq, d, taps_ptr, ids, *w| {
@@ -202,7 +218,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (keeps) try copyAsync(stream, d.saved.ptr + d.layout.tail_at, seq.tail.ptr, wt.ple_tail_n * wt.wide * 2);
                 w.* = .{ .seq = seq, .ids = ids, .keep = if (keeps) &d.keep else null, .logits = d.logits.ptr, .taps = taps_ptr };
             }
-            try e.windowsWithTaps(Tri, tri, wins, out, tap_spec);
+            try e.windowsWithTapsBest(Tri, tri, wins, out, greedy_best, tap_spec);
             var row0: usize = 0;
             for (ds, idss, wins) |d, ids, w| {
                 const keeps = w.keep != null;
@@ -214,7 +230,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// Rollback GDN/QSA/PLE state to the first `keep` rows of the last verify window (idempotent).
         pub fn rollback(e: *prompt.Engine, st: cuda.Stream, seq: *prompt.Seq, d: *mtp.Draft, keep: usize) !void {
-            e.round_graph.clear();
+            try clearRoundGraph(e, st);
             if (keep == 0 or keep > d.rows) return error.CannotRewind;
             if (keep == d.rows) return d.settle(seq);
             if (!d.open) return error.CannotRewind;

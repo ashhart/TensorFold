@@ -268,3 +268,15 @@ test "HIP memory settings: the platform parses unset, valid and malformed text" 
         try std.testing.expectError(error.InvalidEnvironment, e.check(name, "none"));
     }
 }
+
+test "discrete192 GiB admission keeps185 GiB room and explicit limits without host memory" {
+    const g: u64 = 1 << 30;
+    const p = try plan(false, .{ .total = 192 * g, .available = 191 * g }, null, null, .{});
+    try std.testing.expectEqual(Source.card, p.source);
+    try std.testing.expect(!p.pool.unified);
+    try std.testing.expectEqual(192 * g, p.pool.total);
+    try std.testing.expectEqual(6 * g, p.pool.reserve);
+    try std.testing.expectEqual(185 * g, p.pool.room(0));
+    const capped = try plan(false, .{ .total = 192 * g, .available = 191 * g }, null, null, .{ .limit = "128" });
+    try std.testing.expectEqual(128 * g, capped.pool.room(0));
+}

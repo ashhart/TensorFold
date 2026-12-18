@@ -50,25 +50,31 @@ export function buildSkillReviewMessages(skill: Pick<Skill, 'name' | 'descriptio
   ]
 }
 
-// Pull the first balanced JSON object out of the reply (tolerates code fences / prose
-// around it). Returns null when there is nothing parseable.
+// Pull the first JSON object out of the reply; fences and prose around it, and braces in its strings, are ignored.
 function extractJsonObject(text: string): any | null {
-  const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i)
-  const candidate = fence ? fence[1] : text
-  const start = candidate.indexOf('{')
-  if (start < 0) return null
-  let depth = 0
-  for (let i = start; i < candidate.length; i++) {
-    const ch = candidate[i]
-    if (ch === '{') depth++
-    else if (ch === '}') {
-      depth--
-      if (depth === 0) {
-        try { return JSON.parse(candidate.slice(start, i + 1)) } catch { return null }
-      }
-    }
+  for (let start = text.indexOf('{'); start >= 0;) {
+    const end = objectEnd(text, start)
+    if (end < 0) return null
+    try { return JSON.parse(text.slice(start, end + 1)) } catch {}
+    // Skip the whole failed candidate so its nested objects cannot become independent verdicts.
+    start = text.indexOf('{', end + 1)
   }
   return null
+}
+
+function objectEnd(text: string, start: number): number {
+  let depth = 0
+  let inString = false
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]
+    if (inString) {
+      if (ch === '\\') i++
+      else if (ch === '"') inString = false
+    } else if (ch === '"') inString = true
+    else if (ch === '{') depth++
+    else if (ch === '}' && --depth === 0) return i
+  }
+  return -1
 }
 
 export function parseSkillReview(text: string): SkillReviewVerdict {
@@ -79,7 +85,8 @@ export function parseSkillReview(text: string): SkillReviewVerdict {
   return {
     improve: true,
     body,
-    description: typeof obj.description === 'string' ? obj.description.trim() : undefined,
+    // The prompt marks description optional, so an empty one keeps the skill's description instead of wiping it.
+    description: typeof obj.description === 'string' ? obj.description.trim() || undefined : undefined,
     rationale: typeof obj.rationale === 'string' ? obj.rationale.trim() : undefined,
   }
 }

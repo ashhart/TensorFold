@@ -77,7 +77,7 @@ pub const FakeHub = struct {
         };
     }
 
-    fn gitHex(body: []const u8) [40]u8 {
+    pub fn gitHex(body: []const u8) [40]u8 {
         var git = std.crypto.hash.Sha1.init(.{});
         var head: [32]u8 = undefined;
         git.update(std.fmt.bufPrint(&head, "blob {d}\x00", .{body.len}) catch unreachable);
@@ -208,6 +208,16 @@ pub const FakeHub = struct {
             fake.respond(conn, std.fmt.bufPrint(&tree_buf, "[{{\"type\": \"file\", \"path\": \".tensorfold-save-pending\", \"size\": 3}}, {{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}}}]", .{config_body.len}) catch return false);
         } else if (std.mem.eql(u8, path, "/Org/Reserved/resolve/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee5/config.json")) {
             fake.respond(conn, config_body);
+        } else if (std.mem.eql(u8, path, "/api/models/Org/ReservedUnicode/revision/main")) {
+            fake.respond(conn, "{\"sha\": \"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee6\"}");
+        } else if (std.mem.eql(u8, path, "/api/models/Org/ReservedUnicode/tree/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee6")) {
+            fake.respond(conn, std.fmt.bufPrint(&tree_buf, "[{{\"type\": \"file\", \"path\": \".ten\u{17f}orfold-save-pending\", \"size\": 3}}, {{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}}}]", .{config_body.len}) catch return false);
+        } else if (std.mem.eql(u8, path, "/Org/ReservedUnicode/resolve/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee6/config.json")) {
+            fake.respond(conn, config_body);
+        } else if (std.mem.eql(u8, path, "/api/models/Org/AliasConfig/revision/main")) {
+            fake.respond(conn, "{\"sha\": \"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee7\"}");
+        } else if (std.mem.eql(u8, path, "/api/models/Org/AliasConfig/tree/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee7")) {
+            fake.respond(conn, std.fmt.bufPrint(&tree_buf, "[{{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}}}, {{\"type\": \"file\", \"path\": \"con\u{fb01}g.json\", \"size\": 3}}]", .{config_body.len}) catch return false);
         } else if (std.mem.eql(u8, path, "/api/models/Org/Flash/tree/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1") or std.mem.eql(u8, path, "/api/models/Org/Whole/tree/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2")) {
             // The hub's tree sends LFS oids as bare hex.
             const tree = std.fmt.allocPrint(fake.allocator, "[{{\"type\": \"file\", \"oid\": \"{s}\", \"path\": \"config.json\", \"size\": {d}}}, {{\"type\": \"file\", \"oid\": \"1111111111111111111111111111111111111111\", \"path\": \"weights.safetensors\", \"size\": {d}, \"lfs\": {{\"oid\": \"{s}\", \"size\": {d}}}}}, {{\"type\": \"file\", \"oid\": \"{s}\", \"path\": \"flaky.json\", \"size\": {d}}}, {{\"type\": \"file\", \"oid\": \"3333333333333333333333333333333333333333\", \"path\": \"tensors/model-00001-of-00001.safetensors\", \"size\": {d}, \"lfs\": {{\"oid\": \"{s}\", \"size\": {d}}}}}]", .{ &fake.config_git_hex, fake.config.len, fake.weights.len, fake.weights_sha_hex, fake.weights.len, &fake.flaky_git_hex, flaky_body.len, fake.nested.len, fake.nested_sha_hex, fake.nested.len }) catch return false;
@@ -227,10 +237,10 @@ pub const FakeHub = struct {
         } else if (std.mem.eql(u8, path, "/Org/Whole/resolve/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2/weights.safetensors")) {
             _ = fake.weight_requests.fetchAdd(1, .monotonic);
             fake.whole(conn, fake.weights);
-            return false;
+            return true;
         } else if (std.mem.eql(u8, path, nested_path) or std.mem.eql(u8, path, "/Org/Whole/resolve/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2/tensors/model-00001-of-00001.safetensors")) {
             fake.whole(conn, fake.nested);
-            return false;
+            return true;
         } else if (std.mem.eql(u8, path, weights_path)) {
             _ = fake.weight_requests.fetchAdd(1, .monotonic);
             const from = range_start orelse {
@@ -310,3 +320,43 @@ pub const FakeHub = struct {
         fake.allocator.free(fake.nested_sha_hex);
     }
 };
+
+test "fake hub: complete whole-file replies honor their keep-alive header" {
+    const Capture = struct {
+        fn operate(ctx: ?*anyopaque, op: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
+            const out: *std.Io.Writer.Allocating = @ptrCast(@alignCast(ctx));
+            const w = op.net_write;
+            out.writer.writeAll(w.header) catch unreachable;
+            var n = w.header.len;
+            for (w.data, 0..) |bytes, i| {
+                const repeats = if (i + 1 == w.data.len) w.splat else 1;
+                for (0..repeats) |_| out.writer.writeAll(bytes) catch unreachable;
+                n += repeats * bytes.len;
+            }
+            return .{ .net_write = n };
+        }
+    };
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    var table = std.testing.io.vtable.*;
+    table.operate = Capture.operate;
+    var fake: FakeHub = undefined;
+    fake.io = .{ .userdata = &out, .vtable = &table };
+    fake.route = null;
+    fake.weights = FakeHub.weights_body;
+    fake.nested = FakeHub.nested_body;
+    fake.weight_requests = .init(0);
+    for ([_][]const u8{
+        "/Org/Whole/resolve/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2/weights.safetensors",
+        FakeHub.nested_path,
+        "/Org/Whole/resolve/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2/tensors/model-00001-of-00001.safetensors",
+    }) |path| {
+        out.clearRetainingCapacity();
+        const head = try std.fmt.allocPrint(std.testing.allocator, "GET {s} HTTP/1.1\r\nRange: bytes=0-1249", .{path});
+        defer std.testing.allocator.free(head);
+        try std.testing.expect(fake.respondOne(undefined, head));
+        try std.testing.expect(std.mem.indexOf(u8, out.written(), "Connection: keep-alive\r\n") != null);
+        const body = if (std.mem.endsWith(u8, path, "/weights.safetensors")) fake.weights else fake.nested;
+        try std.testing.expect(std.mem.endsWith(u8, out.written(), body));
+    }
+}

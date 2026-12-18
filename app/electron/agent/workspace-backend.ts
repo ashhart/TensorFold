@@ -236,7 +236,11 @@ export class SshBackend implements WorkspaceBackend {
       `b=$(cd -- "$d" 2>/dev/null && pwd -P) || { printf '/__vontra_reject__'; exit 0; }; ` +
       `printf '%s%s/%s' "$b" "$r" '${base}'; fi`
     return this.exec(`realpath -m -- ${full} 2>/dev/null || { ${fallback}; }`, { signal: options.signal, timeoutMs: options.timeoutMs })
-      .then((r) => r.stdout.trim().replace(/\/+$/, ''))
+      .then((r) => {
+        const canonical = r.stdout.trim()
+        if (canonical === '/__vontra_reject__') return ''
+        return canonical.replace(/\/+$/, '') || (canonical ? '/' : '')
+      })
   }
   async assertContained(absPath: string, access?: WorkspacePathAccess, options: WorkspaceReadOptions = {}): Promise<void> {
     if (access) assertWorkspacePathPolicy(this.rootCwd, absPath, access, path.posix)
@@ -261,7 +265,8 @@ export class SshBackend implements WorkspaceBackend {
       throw new Error(`Cannot verify workspace containment for "${absPath}" (workspace root could not be canonicalized).`)
     }
     const canon = await this.resolveRemotePath(absPath, options)
-    if (!canon || (canon !== root && !canon.startsWith(root + '/'))) {
+    const prefix = root === '/' ? '/' : root + '/'
+    if (!canon || (canon !== root && !canon.startsWith(prefix))) {
       throw new Error(`Path "${absPath}" escapes the workspace through a symlink.`)
     }
     if (access) {
@@ -344,7 +349,7 @@ export class SshBackend implements WorkspaceBackend {
   }
 
   async readdir(absPath: string): Promise<WorkspaceFileEntry[]> {
-    await this.assertContained(absPath)
+    await this.assertContained(absPath, 'read')
     const sftp = await this.getSftp()
     const entries = await sftp.readdir(absPath)
     return entries.map((e) => ({
@@ -356,7 +361,11 @@ export class SshBackend implements WorkspaceBackend {
   }
 
   async stat(absPath: string): Promise<WorkspaceStat> {
-    await this.assertContained(absPath)
+    await this.assertContained(absPath, 'read')
+    return this.statContained(absPath)
+  }
+
+  private async statContained(absPath: string): Promise<WorkspaceStat> {
     const sftp = await this.getSftp()
     const s = await sftp.stat(absPath)
     return { isDirectory: s.isDirectory, isFile: s.isFile, size: s.size, mtimeMs: s.mtime * 1000 }
@@ -381,8 +390,9 @@ export class SshBackend implements WorkspaceBackend {
     if (res.code !== 0) throw new Error(res.stderr || `rm -rf failed for ${absPath}`)
   }
 
+  // As in the local backend, exists() skips the read policy, so the ifExists guard still sees a .env file.
   async exists(absPath: string) {
-    try { await this.stat(absPath); return true } catch { return false }
+    try { await this.assertContained(absPath); await this.statContained(absPath); return true } catch { return false }
   }
 
   async exec(command: string, options: WorkspaceExecOptions = {}): Promise<WorkspaceExecResult> {

@@ -361,3 +361,118 @@ test "a state copied through a bounce buffer smaller than its spans is the direc
     try expectRestored(&main, &src.main);
     try expectRestored(&head, &src.head);
 }
+
+test "lazy StreamBuf caps eager anchor VRAM at 8 slots and saves >2 GiB at --parallel 64" {
+    const anchor = @import("anchor.zig");
+    const gdn = @import("gdn_replay.zig");
+    const qsa_batch = @import("qsa_batch.zig");
+    const d: model.Dims = .{
+        .hidden = 2048,
+        .streams = 4,
+        .low = 256,
+        .vocab = 248320,
+        .layers = 40,
+        .eps = 1e-6,
+        .heads = 16,
+        .kv_heads = 2,
+        .head_dim = 256,
+        .rotary = 64,
+        .theta = 1e6,
+        .key_heads = 16,
+        .value_heads = 48,
+        .key_dim = 128,
+        .value_dim = 128,
+        .conv = 4,
+        .index_heads = 4,
+        .index_dim = 128,
+        .index_ratio = 4,
+        .index_top = 512,
+        .ple_dim = 1024,
+        .ple_taps = 4,
+        .ngram = 4,
+        .vocab_rows = 248320,
+        .gate = .sigmoid,
+    };
+    var layer_kinds: [40]bool = undefined;
+    for (&layer_kinds, 0..) |*k, i| k.* = (i % 4 != 3);
+    try std.testing.expect(anchor.supported(d, 40));
+    const b8 = anchor.State.bytes(d, &layer_kinds, 8);
+    const b48 = anchor.State.bytes(d, &layer_kinds, 48);
+    const b64 = anchor.State.bytes(d, &layer_kinds, 64);
+    try std.testing.expectEqual(b8, b48);
+    try std.testing.expectEqual(b8, b64);
+    const legacy_64 = gdn.Slots.bytes(d, 64);
+    try std.testing.expect(legacy_64 - b64 > (2 << 30));
+    // Adaptive QSA split-K parts across C=1..64 with kv_heads=2
+    try std.testing.expectEqual(@as(usize, 16), qsa_batch.adaptiveParts(1, 2));
+    try std.testing.expectEqual(@as(usize, 16), qsa_batch.adaptiveParts(2, 2));
+    try std.testing.expectEqual(@as(usize, 8), qsa_batch.adaptiveParts(4, 2));
+    try std.testing.expectEqual(@as(usize, 4), qsa_batch.adaptiveParts(8, 2));
+    try std.testing.expectEqual(@as(usize, 2), qsa_batch.adaptiveParts(16, 2));
+    try std.testing.expectEqual(@as(usize, 1), qsa_batch.adaptiveParts(32, 2));
+    try std.testing.expectEqual(@as(usize, 1), qsa_batch.adaptiveParts(64, 2));
+}
+
+test "anchor keepWindows records pending chain/tree paths, toggles ping-pong, and clears on 1-row rounds" {
+    const anchor = @import("anchor.zig");
+    var slots_buf = [_]anchor.StreamBuf{.{ .last_rows = 4 }};
+    var st: anchor.State = undefined;
+    st.slots = &slots_buf;
+    var c: cache.Caches = undefined;
+    c.id = 0;
+    c.len = 10;
+    c.pooled = 2;
+    c.history = .{ 1, 2 };
+    const toks4 = [_]u32{ 11, 12, 13, 14 };
+    try st.keepWindows(&.{.{ .caches = &c, .tokens = &toks4, .kept = 3 }}, 4);
+    try std.testing.expectEqual(@as(usize, 3), slots_buf[0].pending_kept);
+    try std.testing.expectEqual(@as(u1, 1), slots_buf[0].write_buf);
+    try std.testing.expectEqual(@as(usize, 13), c.len);
+    slots_buf[0].last_rows = 4;
+    const path = [_]u32{ 0, 2 };
+    try st.keepWindows(&.{.{ .caches = &c, .tokens = &toks4, .kept = 2, .path = &path }}, 4);
+    try std.testing.expectEqual(@as(usize, 2), slots_buf[0].pending_kept);
+    try std.testing.expectEqualSlices(u32, &path, slots_buf[0].pending_idx[0..2]);
+    try std.testing.expectEqual(@as(u1, 0), slots_buf[0].write_buf);
+    slots_buf[0].last_rows = 1;
+    const toks1 = [_]u32{21};
+    try st.keepWindows(&.{.{ .caches = &c, .tokens = &toks1, .kept = 1 }}, 4);
+    try std.testing.expectEqual(@as(usize, 0), slots_buf[0].pending_kept);
+    try std.testing.expectError(error.BadKeep, st.keepWindows(&.{.{ .caches = &c, .tokens = &toks1, .kept = 2 }}, 4));
+}
+
+test "QSA default: eligible batched shapes retain the receiving main fallback without taking scratch" {
+    const qsa = @import("qsa_batch.zig");
+    const fw = @import("forward.zig");
+    const d = blk: {
+        var value = dims();
+        value.heads = 8;
+        value.kv_heads = 1;
+        value.head_dim = 256;
+        value.index_heads = 4;
+        value.index_dim = 128;
+        value.rotary = 64;
+        value.index_ratio = 4;
+        value.index_top = 512;
+        break :blk value;
+    };
+    var launcher: hip.launches.Launcher = undefined;
+    launcher.fuse = true;
+    launcher.dense.wmma12 = true;
+    launcher.fnx_dec.flags = 1;
+    var arena: hip.Arena = .{ .buf = null, .base = 4096, .len = 0 };
+    const ops: hip.ops.Ops = .{ .l = &launcher, .bf16 = true, .stream = null, .arena = &arena, .window = true };
+    var m: model.Model = undefined;
+    m.act = .bf16;
+    var states: [2]cache.Caches = undefined;
+    for (&states) |*c| c.layout.cap = 64;
+    const token = [_]u32{7};
+    const segs = [_]fw.Seg{ .{ .c = &states[0], .tokens = &token, .pos = 0 }, .{ .c = &states[1], .tokens = &token, .pos = 0 } };
+    const staged: @import("mixers.zig").Rows = .{ .ends = 0, .complete = 0, .bound = 1024, .sparse_slots = 1 };
+    try std.testing.expect(qsa.canBatch(ops, &m, d, &segs, 2, staged));
+    const x: hip.ops.Tensor = .{ .ptr = 4096, .kind = .bf16 };
+    const got = try qsa.trySparse(ops, &m, d, undefined, &segs, 0, x, x, x, x, 2, 0, staged);
+    try std.testing.expect(got == null);
+    try std.testing.expectEqual(@as(usize, 0), arena.used);
+    try std.testing.expectEqual(@as(usize, 0), arena.peak);
+}

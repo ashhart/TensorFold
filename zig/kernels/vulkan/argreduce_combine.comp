@@ -1,4 +1,8 @@
 #version 450
+#ifdef SUBGROUP_FOLD
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#endif
 
 // Greedy argmax combine: one 256-thread workgroup reduces the matrix_n
 // per-chunk (val, idx) partials with the same tie rule as argreduce_chunk —
@@ -37,13 +41,44 @@ shared uint sidxs[256];
 
 void main() {
     const uint lid = gl_LocalInvocationID.x;
-    if (lid < params.matrix_n) {
-        svals[lid] = pbuf.v[lid].val;
-        sidxs[lid] = pbuf.v[lid].idx;
-    } else {
-        svals[lid] = -3.4028234663852886e38;
-        sidxs[lid] = 0xffffffffu;
+    float best = -3.4028234663852886e38;
+    uint best_idx = 0xffffffffu;
+    for (uint i = lid; i < params.matrix_n; i += 256u) {
+        float val = pbuf.v[i].val;
+        uint idx = pbuf.v[i].idx;
+        if (val > best || (val == best && idx < best_idx)) {
+            best = val;
+            best_idx = idx;
+        }
     }
+#ifdef SUBGROUP_FOLD
+    float sg_val = subgroupMax(best);
+    uint sg_idx = subgroupMin((best == sg_val) ? best_idx : 0xffffffffu);
+    if (subgroupElect()) {
+        svals[gl_SubgroupID] = sg_val;
+        sidxs[gl_SubgroupID] = sg_idx;
+    }
+    barrier();
+    if (gl_SubgroupID == 0u) {
+        float w_val = -3.4028234663852886e38;
+        uint w_idx = 0xffffffffu;
+        for (uint i = gl_SubgroupInvocationID; i < gl_NumSubgroups; i += gl_SubgroupSize) {
+            float ov = svals[i];
+            uint oi = sidxs[i];
+            if (ov > w_val || (ov == w_val && oi < w_idx)) {
+                w_val = ov;
+                w_idx = oi;
+            }
+        }
+        float final_val = subgroupMax(w_val);
+        uint final_idx = subgroupMin((w_val == final_val) ? w_idx : 0xffffffffu);
+        if (subgroupElect()) {
+            rbuf.v[params.output_offset] = final_idx;
+        }
+    }
+#else
+    svals[lid] = best;
+    sidxs[lid] = best_idx;
     barrier();
     for (uint st = 128u; st > 0u; st >>= 1u) {
         if (lid < st) {
@@ -59,4 +94,5 @@ void main() {
     if (lid == 0u) {
         rbuf.v[params.output_offset] = sidxs[0];
     }
+#endif
 }

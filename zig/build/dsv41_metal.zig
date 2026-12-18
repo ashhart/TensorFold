@@ -1,33 +1,41 @@
 //! DeepSeek-V4.1's Metal backend package (families/deepseek_v41/metal) and its device tests, on macOS.
 const std = @import("std");
 
+pub const Package = struct { pkg: *std.Build.Module, host: *std.Build.Module };
+
 /// The package over the family's neutral host module; `metal` and `sources` are the engine's own modules.
-pub fn package(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module, optimize: std.builtin.OptimizeMode) struct { pkg: *std.Build.Module, host: *std.Build.Module } {
-    const host = @import("dsv41_shared.zig").moduleAt(b, b.graph.host, optimize, "neutral.zig");
+pub fn package(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module, optimize: std.builtin.OptimizeMode) Package {
+    return packageOn(b, b.graph.host, metal, sources, optimize);
+}
+
+/// Target-parameterized DeepSeek-V4.1 Metal package for host or cross-targeted macOS release builds.
+pub fn packageOn(b: *std.Build, target: std.Build.ResolvedTarget, metal: *std.Build.Module, sources: *std.Build.Module, optimize: std.builtin.OptimizeMode) Package {
+    const host = @import("dsv41_shared.zig").moduleAt(b, target, optimize, "neutral.zig");
     host.addImport("fabric", b.createModule(.{
         .root_source_file = b.path("zig/src/fabric/fabric.zig"),
-        .target = b.graph.host,
+        .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{.{ .name = "verbs", .module = @import("tp.zig").verbsModule(b, b.graph.host, optimize) }},
+        .imports = &.{.{ .name = "verbs", .module = @import("tp.zig").verbsModule(b, target, optimize) }},
     }));
     // the lanes, the engine API and the served engine (serve_lanes) the backend's target and pass plug into
-    @import("dsv41_draft.zig").addImportsAt(b, host, b.graph.host, optimize);
+    @import("dsv41_draft.zig").addImportsAt(b, host, target, optimize);
     const pkg = b.createModule(.{
         .root_source_file = b.path("zig/src/families/deepseek_v41/dsv41_metal.zig"),
-        .target = b.graph.host,
+        .target = target,
         .optimize = optimize,
         .link_libc = true,
         .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "dsv41", .module = host } },
     });
     const core = host.import_table.get("core").?;
     pkg.addImport("core", core); // the picture decoder image input reads
-    const fsr_mod = b.createModule(.{ .root_source_file = b.path("zig/src/core/fsr/fsr.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true });
-    if (b.graph.host.result.os.tag == .macos) fsr_mod.addCSourceFile(.{ .file = b.path("zig/src/core/fsr/aio_abi.c") });
+    const fsr_mod = b.createModule(.{ .root_source_file = b.path("zig/src/core/fsr/fsr.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    if (target.result.os.tag == .macos and b.graph.host.result.os.tag == .macos and target.query.isNative())
+        fsr_mod.addCSourceFile(.{ .file = b.path("zig/src/core/fsr/aio_abi.c") });
     pkg.addImport("fsr", fsr_mod);
     const exl3_proj = b.createModule(.{
         .root_source_file = b.path("zig/src/core/exl3_metal_exports.zig"),
-        .target = b.graph.host,
+        .target = target,
         .optimize = optimize,
         .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } },
     });
@@ -44,16 +52,56 @@ fn publishedFixtures(b: *std.Build, pkg: *std.Build.Module) void {
 
 /// The native server's engine over the package: metal/entry.zig, the family's own serving modules beside it.
 pub fn engine(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module, optimize: std.builtin.OptimizeMode) *std.Build.Module {
-    const p = package(b, metal, sources, optimize);
+    return engineOn(b, b.graph.host, metal, sources, optimize);
+}
+
+/// Target-parameterized DeepSeek-V4.1 Metal server engine over `packageOn`.
+pub fn engineOn(b: *std.Build, target: std.Build.ResolvedTarget, metal: *std.Build.Module, sources: *std.Build.Module, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    const p = packageOn(b, target, metal, sources, optimize);
     const m = b.createModule(.{
         .root_source_file = b.path("zig/src/families/deepseek_v41/metal/entry.zig"),
-        .target = b.graph.host,
+        .target = target,
         .optimize = optimize,
         .link_libc = true,
         .imports = &.{ .{ .name = "dsv41_metal", .module = p.pkg }, .{ .name = "dsv41", .module = p.host }, .{ .name = "metal", .module = metal } },
     });
     for ([_][]const u8{ "engine_api", "core", "tokenizer", "dsv41_serve", "lanes", "json" }) |name| m.addImport(name, p.host.import_table.get(name).?);
     return m;
+}
+
+/// Release root module for macOS tensorfold-dsv41; `sdk == null` omits Apple link inputs for object-only checks.
+pub fn distModule(b: *std.Build, target: std.Build.ResolvedTarget, build_options: *std.Build.Step.Options, sdk: ?[]const u8) *std.Build.Module {
+    return distModuleAt(b, target, .ReleaseSafe, .ReleaseFast, build_options, sdk);
+}
+
+/// Target-parameterized tensorfold-dsv41 root module at explicit optimize modes for release or fast compile gates.
+pub fn distModuleAt(b: *std.Build, target: std.Build.ResolvedTarget, server_opt: std.builtin.OptimizeMode, engine_opt: std.builtin.OptimizeMode, build_options: *std.Build.Step.Options, sdk: ?[]const u8) *std.Build.Module {
+    const metal = b.createModule(.{
+        .root_source_file = b.path("zig/src/metal/metal.zig"),
+        .target = target,
+        .optimize = engine_opt,
+        .link_libc = true,
+    });
+    if (sdk) |sdk_dir| if (target.result.os.tag == .macos) {
+        metal.linkFramework("Metal", .{});
+        metal.linkFramework("Foundation", .{});
+        metal.linkFramework("IOSurface", .{});
+        metal.linkFramework("Accelerate", .{});
+        metal.linkSystemLibrary("objc", .{});
+        metal.addSystemFrameworkPath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk_dir, "System/Library/Frameworks" })));
+        metal.addLibraryPath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk_dir, "usr/lib" })));
+        metal.addSystemIncludePath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk_dir, "usr/include" })));
+    };
+    const sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") });
+    sources.addAnonymousImport("nemotron_packed_metallib", .{ .root_source_file = b.addWriteFiles().add("dsv41-dist-empty.zig", "pub const bytes = \"\";\n") });
+    return @import("dsv41_draft.zig").serverModule(b, target, server_opt, engineOn(b, target, metal, sources, engine_opt), build_options, true);
+}
+
+/// Stripped release tensorfold-dsv41 executable for macOS dist archives over `sdk`.
+pub fn distServer(b: *std.Build, target: std.Build.ResolvedTarget, build_options: *std.Build.Step.Options, sdk: []const u8) *std.Build.Step.Compile {
+    const exe = b.addExecutable(.{ .name = "tensorfold-dsv41", .root_module = distModule(b, target, build_options, sdk) });
+    _ = exe.getEmittedBin();
+    return exe;
 }
 
 /// The two deterministic profiler checks over host Metal stubs; no device step or Metal framework is run on Linux.
@@ -64,11 +112,36 @@ pub fn hostSteps(b: *std.Build) void {
         metal.linkFramework("Foundation", .{});
         metal.linkFramework("IOSurface", .{});
         metal.linkSystemLibrary("objc", .{});
+    } else {
+        metal.addCSourceFile(.{ .file = b.path("zig/tests/dsv41_metal_host_objc.c"), .flags = &.{} });
     }
     const sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") });
     sources.addAnonymousImport("nemotron_packed_metallib", .{ .root_source_file = b.addWriteFiles().add("dsv41-profile-empty.zig", "pub const bytes = \"\";\n") });
     const p = package(b, metal, sources, .Debug);
     publishedFixtures(b, p.pkg);
+    if (b.graph.host.result.os.tag != .macos) {
+        const host_run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg }));
+        b.step("test-dsv41-metal-host", "DeepSeek-V4.1 Metal package host checks without a device").dependOn(&host_run.step);
+        const published = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"published admission:"} }));
+        b.step("test-dsv41-published-host", "Published EXL3/FP8 metadata admission and refusals").dependOn(&published.step);
+    }
+    @import("exl3_moe_host.zig").add(b, metal, sources, p.pkg);
+    const prompt_calls = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{ "EXL3 exact prompt caller:", "EXL3 scratch caps" } }));
+    prompt_calls.has_side_effects = true;
+    b.step("test-dsv41-exl3-prompt-host", "Production exact-expert prompt Calls and separate dense/head scratch caps").dependOn(&prompt_calls.step);
+    const projection = p.pkg.import_table.get("exl3_proj").?;
+    const rows = b.createModule(.{ .root_source_file = b.path("zig/src/core/exl3_rows_test.zig"), .target = b.graph.host, .link_libc = true });
+    for (projection.import_table.keys(), projection.import_table.values()) |name, module| rows.addImport(name, module);
+    const object = b.addTest(.{ .root_module = rows, .emit_object = true });
+    _ = object.getEmittedBin();
+    const compile_prompt = b.step("compile-dsv41-exl3-prompt-host", "Compile real gate/up and prefill contract fixtures without execution");
+    compile_prompt.dependOn(&object.step);
+    const fixture_core = b.createModule(.{ .root_source_file = b.path("zig/src/core/exl3_core_exports.zig"), .target = b.graph.host });
+    const fixture_projection = b.createModule(.{ .root_source_file = b.path("zig/src/core/exl3_metal_exports.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "core", .module = fixture_core }, .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } } });
+    const contract_root = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/metal_dsv41_exl3_prefill.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "tensorfold", .module = fixture_projection }, .{ .name = "contract", .module = @import("kernel_contract.zig").module(b, b.graph.host, .ReleaseSafe) } } });
+    const contract_object = b.addTest(.{ .root_module = contract_root, .emit_object = true });
+    _ = contract_object.getEmittedBin();
+    compile_prompt.dependOn(&contract_object.step);
     const x3_host = b.createModule(.{
         .root_source_file = b.path("zig/src/dsv41_exl3_experts_host_test.zig"),
         .target = b.graph.host,
@@ -80,6 +153,48 @@ pub fn hostSteps(b: *std.Build) void {
     b.step("test-dsv41-exl3-experts-host", "DeepSeek-V4.1 EXL3: Metal-free slot, dot and activation bit oracle").dependOn(&x3_host_run.step);
     const run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{ "a branched tree launch books", "drafter timings drained after", "fp8 projection shapes" } }));
     b.step("test-dsv41-round-prof-host", "DeepSeek-V4.1 Metal: deterministic round profile host regressions").dependOn(&run.step);
+    const macro = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"dsv41 ssd macro"} }));
+    b.step("test-dsv41-ssd-macro-host", "DeepSeek-V4.1 Metal: layer-major SSD prompt plan, refusals and order oracle").dependOn(&macro.step);
+    const funnel = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"dsv41 shared nax funnel"} }));
+    b.step("test-dsv41-shared-nax-funnel-host", "DeepSeek-V4.1 Metal: opt-in decode funnel plan and its bit oracle").dependOn(&funnel.step);
+    const engram_st_dbg = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"dsv41 engram safetensors"} }));
+    const p_safe = package(b, metal, sources, .ReleaseSafe);
+    publishedFixtures(b, p_safe.pkg);
+    const engram_st_safe = b.addRunArtifact(b.addTest(.{ .root_module = p_safe.pkg, .filters = &.{"dsv41 engram safetensors"} }));
+    const engram_st = b.step("test-dsv41-engram-safetensors-host", "DeepSeek-V4.1 Metal: direct safetensors Engram reader and fallback policy (Debug and ReleaseSafe)");
+    engram_st.dependOn(&engram_st_dbg.step);
+    engram_st.dependOn(&engram_st_safe.step);
+    const csa2_nax_run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"dsv41 csa2 nax"} }));
+    b.step("test-dsv41-csa2-nax-host", "DeepSeek-V4.1 Metal: opt-in Metal 4 NAX CSA2 prompt defaults and geometry").dependOn(&csa2_nax_run.step);
+    const tfq_compile_src = b.addWriteFiles().add("dsv41_tfq_compile.zig",
+        \\const m = @import("dsv41_metal");
+        \\export fn compileDsv41TfqMetal() usize {
+        \\    return @intFromPtr(&m.moe.encode) ^ @intFromPtr(&m.moe.encodeWith) ^ @intFromPtr(&m.moe.sharedUp) ^
+        \\        @intFromPtr(&m.moe_tfq6.encode) ^ @intFromPtr(&m.moe_tfq6.encodeRouted) ^
+        \\        @intFromPtr(&m.moe_tfq6.encodePrefillTiles) ^ @intFromPtr(&m.moe_tfq6.encodePrefillGuNax) ^
+        \\        @intFromPtr(&m.moe_tfq6.encodePrefillDownNax) ^ @intFromPtr(&m.weights.loadFrom) ^
+        \\        @intFromPtr(&m.weights.loadFromWith) ^ @intFromPtr(&m.weights_tfq6.load) ^
+        \\        @intFromPtr(&m.weights_tfq6.detectActive) ^ @intFromPtr(&m.model_weights.Model.loadRange) ^
+        \\        @intFromPtr(&m.model_weights.Model.loadRangeWith) ^ @intFromPtr(&m.pipelines.Pipelines.loadWith) ^
+        \\        @intFromPtr(&m.prompt_layer.encode) ^ @intFromPtr(&m.prompt.Prompt.initWith) ^
+        \\        @intFromPtr(&m.boot.Boot.open);
+        \\}
+        \\
+    );
+    const tfq_compile = b.addObject(.{
+        .name = "dsv41-tfq-metal-compile",
+        .root_module = b.createModule(.{ .root_source_file = tfq_compile_src, .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{.{ .name = "dsv41_metal", .module = p.pkg }} }),
+    });
+    b.step("compile-dsv41-tfq-metal-host", "DeepSeek-V4.1 Metal: analyze TFQ MoE, loader, prompt, and boot entrypoints").dependOn(&tfq_compile.step);
+    const tfq_moe_run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"dsv41 tfq"} }));
+    const tfq_step = b.step("test-dsv41-tfq-moe-host", "DeepSeek-V4.1 Metal: native TFQ shard descriptor, detection, Args ABI, and entrypoint analysis");
+    tfq_step.dependOn(&tfq_moe_run.step);
+    tfq_step.dependOn(&tfq_compile.step);
+    const mv_dir = "zig/src/families/deepseek_v41/metal/";
+    const fake = b.createModule(.{ .root_source_file = b.path(mv_dir ++ "mv_fake_metal.zig"), .target = b.graph.host });
+    const mv = b.createModule(.{ .root_source_file = b.path(mv_dir ++ "mv.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "metal", .module = fake }, .{ .name = "kernel_sources", .module = sources } } });
+    const mv_root = b.createModule(.{ .root_source_file = b.path(mv_dir ++ "mv_test.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "mv", .module = mv }, .{ .name = "metal", .module = fake } } });
+    b.step("test-dsv41-metal-mv-host", "DeepSeek-V4.1 Metal mv pipeline loading releases what it made when a later pipeline fails").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mv_root })).step);
     const tail = b.step("test-deepseek-v41-tail", "DeepSeek-V4.1 3-node disaggregated stage, C1 KV sync, C2 idle reconnect, A3 headless prefill, and Metal tail checks");
     tail.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{ "EXL3 tail", "EXL3 stage" } })).step);
     tail.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = @import("dsv41_cuda.zig").module(b, b.graph.host, "cuda_test.zig", false), .filters = &.{ "EXL3 tail", "EXL3 stage" } })).step);
@@ -152,6 +267,16 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module
     step.dependOn(&serve_run.step);
     const serve_step = b.step("test-dsv41-metal-serve", "DeepSeek-V4.1 Metal served through LaneHost: concurrent, drafted, cached, seeded, cancelled, in steps");
     serve_step.dependOn(&serve_run.step);
+    const prompt_rows_mod = b.createModule(.{
+        .root_source_file = b.path("zig/tests/dsv41_metal/prompt_rows_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "dsv41_metal", .module = p.pkg }, .{ .name = "metal", .module = metal }, .{ .name = "dsv41", .module = p.host } },
+    });
+    const prompt_rows_run = b.addRunArtifact(b.addTest(.{ .root_module = prompt_rows_mod }));
+    prompt_rows_run.has_side_effects = true;
+    b.step("test-dsv41-metal-prompt-rows", "DeepSeek-V4.1 Metal: prompt_logprobs capability, exact prompt rows, single-token prompt and cache bypass").dependOn(&prompt_rows_run.step);
     // the slots over one shared pool (TF_DSV41_POOL_TOKENS): runs slide down, a full pool waits, replies equal serial
     const pool_mod = b.createModule(.{
         .root_source_file = b.path("zig/tests/dsv41_metal/pool_serve_test.zig"),
@@ -238,6 +363,16 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module
     const ptime_run = b.addRunArtifact(b.addTest(.{ .root_module = ptime }));
     ptime_run.has_side_effects = true;
     b.step("test-dsv41-metal-prompt-time", "DeepSeek-V4.1 Metal: ms a stage of one release layer's prompt chunks (TF_DSV41_REAL)").dependOn(&ptime_run.step);
+    const prompt_tensorops_mod = b.createModule(.{
+        .root_source_file = b.path("zig/tests/dsv41_metal/prompt_tensorops_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "dsv41_metal", .module = p.pkg }, .{ .name = "metal", .module = metal }, .{ .name = "dsv41", .module = p.host }, .{ .name = "exl3_proj", .module = p.pkg.import_table.get("exl3_proj").? } },
+    });
+    const prompt_tensorops_run = b.addRunArtifact(b.addTest(.{ .root_module = prompt_tensorops_mod }));
+    prompt_tensorops_run.has_side_effects = true;
+    b.step("test-dsv41-metal-prompt-tensorops", "DeepSeek-V4.1 Metal: h5 TensorOps projection and paired EXL3 prompt parity").dependOn(&prompt_tensorops_run.step);
     // tensorfold-dsv41 over Metal: the native server with this family's lane engine (the CUDA pair's macOS twin)
     const exe = @import("dsv41_draft.zig").serverOn(b, b.graph.host, .ReleaseSafe, engine(b, metal, sources, .ReleaseFast));
     b.step("dsv41-metal-serve", "Install tensorfold-dsv41 over Metal (DeepSeek-V4.1 release checkpoints on this Mac)").dependOn(&b.addInstallArtifact(exe, .{}).step);

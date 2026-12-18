@@ -65,7 +65,7 @@ export function SkillsCommands() {
                 </div>
                 <div className="mt-2 flex items-center gap-1.5">
                   <Button variant="primary" size="sm" icon="check" onClick={() => acceptSuggestion(s.id)}>{tx("Save ")}{s.kind}</Button>
-                  <button onClick={() => { setEditSkill(null); s.kind === 'command' ? setEditCmd({ name: s.name, description: s.description, prompt: s.body, argHint: s.argHint }) : setEditSkill({ name: s.name, description: s.description, body: s.body, enabled: true }); dismissSuggestion(s.id) }} className="rounded-lg border border-line px-2.5 py-1 text-[13px] font-medium text-ink-2 transition-colors hover:bg-surface-hover">{tx("Edit first")}</button>
+                  <button onClick={() => { setEditSkill(null); s.kind === 'command' ? setEditCmd({ name: s.name, description: s.description, prompt: s.body, argHint: s.argHint }) : setEditSkill({ ...(s.targetSkillId ? { id: s.targetSkillId } : { enabled: true }), name: s.name, description: s.description, body: s.body }); dismissSuggestion(s.id) }} className="rounded-lg border border-line px-2.5 py-1 text-[13px] font-medium text-ink-2 transition-colors hover:bg-surface-hover">{tx("Edit first")}</button>
                   <button onClick={() => dismissSuggestion(s.id)} className="rounded-lg px-2 py-1 text-[13px] text-ink-3 transition-colors hover:text-danger">{tx("Dismiss")}</button>
                 </div>
               </div>

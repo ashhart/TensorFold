@@ -94,8 +94,7 @@ export async function fetchOpenAiCompatibleModels(baseUrl: string, apiKey = '', 
   return (await fetchOpenAiCompatibleModelsDetailed(baseUrl, apiKey, timeoutMs, fetchImpl)).models
 }
 
-async function discoverOllama(): Promise<ProviderDiscovery> {
-  const baseUrl = 'http://127.0.0.1:11434/v1'
+async function discoverOllama(baseUrl = 'http://127.0.0.1:11434/v1'): Promise<ProviderDiscovery> {
   try {
     const models = await fetchOllamaModels(baseUrl)
     return {
@@ -126,17 +125,16 @@ async function discoverOllama(): Promise<ProviderDiscovery> {
   }
 }
 
-async function discoverLmStudio(): Promise<ProviderDiscovery> {
-  const baseUrl = 'http://127.0.0.1:1234/v1'
+async function discoverLmStudio(baseUrl = 'http://127.0.0.1:1234/v1', apiKey = ''): Promise<ProviderDiscovery> {
   try {
-    const models = await fetchLmStudioModels(baseUrl)
+    const models = await fetchLmStudioModels(baseUrl, apiKey)
     return {
       kind: 'lmstudio',
       found: true,
       name: 'LM Studio (local)',
       source: 'lmstudio',
       baseUrl,
-      apiKey: 'lm-studio',
+      apiKey: apiKey || 'lm-studio',
       models,
       defaultModel: models[0] ?? null,
       configPath: null,
@@ -214,8 +212,9 @@ export async function discoverLocalProvider(kind: ProviderDiscoveryKind, baseUrl
   const target = (baseUrl ?? '').trim()
   if (kind === 'custom') return discoverCustomProvider(target || 'http://127.0.0.1:8080/v1', apiKey)
   if (target && !isLoopbackHost(target)) return discoverRemoteOpenAiCompatible(kind, target, apiKey)
-  if (kind === 'ollama') return discoverOllama()
-  if (kind === 'lmstudio') return discoverLmStudio()
+  // A loopback address the user typed may name another port, so it is probed rather than the default one.
+  if (kind === 'ollama') return discoverOllama(target || undefined)
+  if (kind === 'lmstudio') return discoverLmStudio(target || undefined, apiKey)
   return discoverOmlxProvider()
 }
 
@@ -230,7 +229,8 @@ export function isLmStudioProvider(provider: Provider): boolean {
 export function isOpenRouterProvider(provider: Provider): boolean {
   if (provider.source === 'openrouter') return true
   try {
-    return new URL(provider.baseUrl).hostname.endsWith('openrouter.ai')
+    const host = new URL(provider.baseUrl).hostname.replace(/\.$/, '')
+    return host === 'openrouter.ai' || host.endsWith('.openrouter.ai')
   } catch {
     return false
   }

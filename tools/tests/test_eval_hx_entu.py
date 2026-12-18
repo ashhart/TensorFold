@@ -291,5 +291,53 @@ class CommandLine(unittest.TestCase):
         self.assertIn("refusing to run model code", err)
 
 
+class ValidationGuards(unittest.TestCase):
+    def test_parse_args_rejects_nonfinite_timeouts(self):
+        for flag in ("--exec-timeout", "--request-timeout"):
+            for bad in ("nan", "inf", "-inf"):
+                with self.subTest(flag=flag, value=bad), contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as ctx:
+                        eval_hx_entu.parse_args([flag, bad])
+                    self.assertEqual(ctx.exception.code, 2)
+
+    def test_number_handles_huge_int_and_call_code_handles_non_dict_function(self):
+        self.assertIsNone(eval_hx_entu.number(10**400))
+        scored = eval_hx_entu.score(eval_hx_entu.TURNS[4], '{"Th_out_C": ' + ("9" * 400) + "}")
+        self.assertEqual(scored["status"], "FAIL")
+        self.assertIsNone(eval_hx_entu.call_code({"function": "not-a-dict"}))
+        self.assertIsNone(eval_hx_entu.call_code({"function": [1, 2]}))
+
+    def test_first_model_and_run_turn_guard_malformed_replies(self):
+        client = eval_hx_entu.Client("http://127.0.0.1:1/v1", "m", {})
+        for payload in ([], {"data": "bad"}, {"data": [None]}, {"data": [{"id": None}]}, {"data": [{"id": ""}]}):
+            with self.subTest(models=payload), patch.object(client, "request", return_value=payload):
+                with self.assertRaises(eval_hx_entu.EvalError):
+                    client.first_model()
+
+        for bad_reply in (
+            {"choices": "not-a-list"},
+            {"choices": [None]},
+            {"choices": [{"message": "bad"}]},
+            {"choices": [{"message": {"content": ["not-str"]}}]},
+        ):
+            with self.subTest(reply=bad_reply), patch.object(client, "request", return_value=bad_reply):
+                stats = {"tool_calls": 0, "well_formed": 0, "exec_errors": 0, "requests": 0, "completion_tokens": 0,
+                         "thinking_tokens": None, "reasoning_chars": 0, "finish_reason": None, "ended": None}
+                with self.assertRaises(eval_hx_entu.EvalError):
+                    eval_hx_entu.run_turn(client, None, [{"role": "user", "content": "hi"}], stats, 2, [])
+
+        reply = {
+            "choices": [{"message": {"role": "assistant", "content": "done"}, "finish_reason": "stop"}],
+            "usage": {"completion_tokens": True, "completion_tokens_details": {"reasoning_tokens": True}},
+        }
+        with patch.object(client, "request", return_value=reply):
+            stats = {"tool_calls": 0, "well_formed": 0, "exec_errors": 0, "requests": 0, "completion_tokens": 0,
+                     "thinking_tokens": None, "reasoning_chars": 0, "finish_reason": None, "ended": None}
+            out = eval_hx_entu.run_turn(client, None, [{"role": "user", "content": "hi"}], stats, 2, [])
+        self.assertEqual(out, "done")
+        self.assertEqual(stats["completion_tokens"], 0)
+        self.assertIsNone(stats["thinking_tokens"])
+
+
 if __name__ == "__main__":
     unittest.main()

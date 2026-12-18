@@ -5,6 +5,9 @@ const memory = @import("memory.zig");
 const params = @import("stage1_params");
 const tensor = @import("tensor.zig");
 const Device = @import("device.zig").Device;
+const subgroup = @import("subgroup.zig");
+const norm_sg_optin = @import("norm_subgroup_optin.zig");
+const norm_select = @import("norm_select.zig");
 const Commands = @import("commands.zig").Commands;
 const add_fix = @import("add_fix.zig");
 const Buffer = memory.Buffer;
@@ -23,6 +26,11 @@ pub const Shaders = struct {
     norm_f32: []align(4) const u8,
     norm_f32_in: []align(4) const u8,
     norm_bf16_in: []align(4) const u8,
+    // The -DSUBGROUP_FOLD norm variants; null keeps the shared-memory tree.
+    norm_bf16_sg: ?[]align(4) const u8 = null,
+    norm_f32_sg: ?[]align(4) const u8 = null,
+    norm_f32_in_sg: ?[]align(4) const u8 = null,
+    norm_bf16_in_sg: ?[]align(4) const u8 = null,
     add_f32: []align(4) const u8,
     add_wide_bf16: []align(4) const u8,
     add_bf16_f32: []align(4) const u8,
@@ -110,6 +118,8 @@ pub const NormMlp = struct {
         if (!dev.features.storage16 or !dev.features.int16) return error.MissingFeature;
         // A malformed TF_VULKAN_BF16_ADD_FIX is logged by name and refused before any device allocation.
         const fix = add_fix.fromProcess() catch return error.Invalid;
+        // A malformed TF_VULKAN_NORM_SUBGROUP is refused the same way; unset or 0 keeps the tree norms.
+        const sg_opt = norm_sg_optin.fromProcess() catch return error.Invalid;
         var m: NormMlp = .{
             .dev = dev,
             .add_fix = fix,
@@ -126,17 +136,18 @@ pub const NormMlp = struct {
             .dummy = try Buffer.init(dev, .device, dummy_bytes),
         };
         errdefer m.dummy.deinit();
-        m.norm_bf16 = try dispatch.Pipeline.init(dev, shaders.norm_bf16, .{ .bindings = 4, .push_bytes = norm_push_bytes, .writes = 1 << 3 });
+        const sg = sg_opt and subgroup.shuffle32(dev.features, dev.v11, dev.v13);
+        m.norm_bf16 = try dispatch.Pipeline.init(dev, norm_select.pick(shaders, "norm_bf16", sg), .{ .bindings = 4, .push_bytes = norm_push_bytes, .writes = 1 << 3 });
         errdefer m.norm_bf16.deinit();
         m.add_bf16 = try dispatch.Pipeline.init(dev, addImage(shaders, fix, dev.v12.shaderDenormPreserveFloat32 != 0), .{ .bindings = 3, .push_bytes = add_push_bytes, .writes = 1 << 2 });
         errdefer m.add_bf16.deinit();
         m.swiglu_bf16 = try dispatch.Pipeline.init(dev, shaders.swiglu_bf16, .{ .bindings = 5, .push_bytes = swiglu_push_bytes, .writes = 1 << 2 });
         errdefer m.swiglu_bf16.deinit();
-        m.norm_f32 = try dispatch.Pipeline.init(dev, shaders.norm_f32, .{ .bindings = 4, .push_bytes = norm_push_bytes, .writes = 1 << 3 });
+        m.norm_f32 = try dispatch.Pipeline.init(dev, norm_select.pick(shaders, "norm_f32", sg), .{ .bindings = 4, .push_bytes = norm_push_bytes, .writes = 1 << 3 });
         errdefer m.norm_f32.deinit();
-        m.norm_f32_in = try dispatch.Pipeline.init(dev, shaders.norm_f32_in, .{ .bindings = 4, .push_bytes = norm_push_bytes, .writes = 1 << 3 });
+        m.norm_f32_in = try dispatch.Pipeline.init(dev, norm_select.pick(shaders, "norm_f32_in", sg), .{ .bindings = 4, .push_bytes = norm_push_bytes, .writes = 1 << 3 });
         errdefer m.norm_f32_in.deinit();
-        m.norm_bf16_in = try dispatch.Pipeline.init(dev, shaders.norm_bf16_in, .{ .bindings = 4, .push_bytes = norm_push_bytes, .writes = 1 << 3 });
+        m.norm_bf16_in = try dispatch.Pipeline.init(dev, norm_select.pick(shaders, "norm_bf16_in", sg), .{ .bindings = 4, .push_bytes = norm_push_bytes, .writes = 1 << 3 });
         errdefer m.norm_bf16_in.deinit();
         m.add_f32 = try dispatch.Pipeline.init(dev, shaders.add_f32, .{ .bindings = 3, .push_bytes = add_push_bytes, .writes = 1 << 2 });
         errdefer m.add_f32.deinit();

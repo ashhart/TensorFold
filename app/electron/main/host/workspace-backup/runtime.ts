@@ -59,6 +59,8 @@ export async function writeChosenBackup(chosen: Awaited<ReturnType<typeof chosen
 export function registerWorkspaceBackupRuntime<Event extends { sender: Sender }>(deps: WorkspaceBackupRuntimeDependencies<Event>) {
   type Session = { profile: string; service: ReturnType<typeof createWorkspaceBackupService>; files: Map<string, { path: string; fileId: string }>; abort?: AbortController }
   const sessions = new WeakMap<Sender, Session>()
+  // One teardown listener per sender: a cancel or profile change replaces its session without adding another.
+  const watched = new WeakSet<Sender>()
   const sessionFor = (event: Event): Session => {
     deps.authorize(event)
     const profile = path.resolve(deps.profileRoot())
@@ -71,8 +73,14 @@ export function registerWorkspaceBackupRuntime<Event extends { sender: Sender }>
       } })
       session = { profile, service: createWorkspaceBackupService({ repository }), files: new Map() }
       sessions.set(event.sender, session)
-      const owned = session
-      event.sender.once?.('destroyed', () => { owned.abort?.abort(); owned.service.dispose(); owned.files.clear(); sessions.delete(event.sender) })
+      const sender = event.sender
+      if (!watched.has(sender)) {
+        watched.add(sender)
+        sender.once?.('destroyed', () => {
+          const owned = sessions.get(sender)
+          owned?.abort?.abort(); owned?.service.dispose(); owned?.files.clear(); sessions.delete(sender)
+        })
+      }
     }
     return session
   }

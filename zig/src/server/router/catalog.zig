@@ -4,6 +4,7 @@ const cli = @import("../cli.zig");
 const hub = @import("../hub.zig");
 const benchmark_server = @import("../benchmark_server.zig");
 const log = @import("../log.zig");
+const policy = @import("../auto_router_policy.zig");
 const Allocator = std.mem.Allocator;
 
 /// One model as a config table or the cache names it: its id, aliases, model folder or repo id and serve flags.
@@ -12,6 +13,9 @@ pub const Model = struct {
     aliases: []const []const u8 = &.{},
     model: []const u8,
     flags: []const []const u8 = &.{},
+    capabilities: policy.CapabilitySet = .empty,
+    priority: i32 = 0,
+    pinned: bool = false,
     /// The config line of its table's first key, for messages (0: from the cache).
     line: u32 = 0,
 };
@@ -25,6 +29,9 @@ pub const Entry = struct {
     floor: ?u64 = null,
     /// Seconds its child gets to become ready, as the benchmark's child gets them for the same weights.
     startup_s: f64 = 600,
+    capabilities: policy.CapabilitySet = .empty,
+    priority: i32 = 0,
+    pinned: bool = false,
 };
 
 /// One checkpoint's memory floor and weights, as ``tensorfold info`` computes them.
@@ -103,7 +110,7 @@ fn entry(a: Allocator, io: std.Io, env: *const std.process.Environ.Map, exe: []c
         };
         if (checkpoints.memory(a, io, ddir)) |dm| drafter = dm.weights else known = false;
     }
-    var e: Entry = .{ .id = m.id, .aliases = m.aliases, .argv = argv };
+    var e: Entry = .{ .id = m.id, .aliases = m.aliases, .argv = argv, .capabilities = m.capabilities, .priority = m.priority, .pinned = m.pinned };
     if (checkpoints.memory(a, io, dir)) |mem| {
         if (known) e.floor = mem.floor + drafter;
         e.startup_s = benchmark_server.startupTimeout(mem.weights + drafter);

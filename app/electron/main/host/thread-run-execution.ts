@@ -12,7 +12,8 @@ import { createSubAgentFromLaunch, parentForThread, updateSubAgent } from '../..
 import { saveSubAgents } from '../../store'
 import { selectChannelPrompt } from '../../agent/channel-prompt'
 import { resolvePersona, personaSystemBlock } from '../../agent/persona'
-import { createProjectMemoryCandidate } from '../../agent/project-memory'
+import { createProjectMemoryCandidate, scopeProjectMemoryEntries } from '../../agent/project-memory'
+import { harvestPostRunMemoryCandidates } from '../../agent/memory-harvest'
 import { projectMemoryAutoCandidateTurn, projectMemoryAutoMessages } from './project-memory-auto-policy'
 import { persistProjectMemoryCandidates } from './persistence'
 import { auditPreview } from '../../agent/security'
@@ -226,7 +227,14 @@ export function createThreadRouteRunner(input: ThreadRouteContext) {
       onMemoryHarvest: (candidates) => {
         if (thread.googleLocalOnly || !canContributeThreadMemory(thread, memoryPolicy, memoryRevision, controller.signal) || !store.threads.includes(thread) || !thread.projectId || !candidates.length) return
         const authored = projectMemoryAutoMessages(store.projectMemory, thread)
-        for (const text of candidates) {
+        const activeEntries = scopeProjectMemoryEntries(store.projectMemory, thread.projectId)
+        const existingTexts = [
+          ...activeEntries.map((entry) => entry.text),
+          ...store.projectMemoryCandidates.filter((candidate) => candidate.projectId === thread.projectId && candidate.status === 'pending' && (!candidate.targetEntryId || activeEntries.some((entry) => entry.id === candidate.targetEntryId))).map((candidate) => candidate.text),
+        ]
+        // Same known-fact filter as the post-run proposal, so a fact already kept or pending is not filed again.
+        const fresh = harvestPostRunMemoryCandidates(candidates.map((text) => ({ role: 'user', content: text })), { existingTexts, cap: candidates.length })
+        for (const text of fresh) {
           const sourceTurn = projectMemoryAutoCandidateTurn(authored, text)
           if (sourceTurn === null) continue
           store.projectMemoryCandidates = [createProjectMemoryCandidate({ projectId: thread.projectId, text, sourceType: 'agent', reason: 'Salvaged from the conversation at compaction.', sourceThreadId: thread.id, sourceTurn }), ...store.projectMemoryCandidates]

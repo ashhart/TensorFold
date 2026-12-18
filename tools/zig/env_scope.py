@@ -15,7 +15,7 @@ IMPORT = re.compile(r'@import\("([^"]+)"\)')
 
 
 # Opt-in backends whose own servers and tools only their flag's graph has; their graphs add tool and test scopes.
-OPT_IN = ("-Dhip=true",)
+OPT_IN = ("-Dhip=true", "-Dvulkan=true")
 # The line between the default graph and each opt-in one.
 SECTION = "G"
 

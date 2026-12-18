@@ -1,5 +1,6 @@
 //! Encoded speech replies from mono PCM16: MP3, Ogg Opus and AAC through libraries loaded on first use.
 const std = @import("std");
+const builtin = @import("builtin");
 const sys = @import("sys");
 const log = @import("log.zig");
 const loadDynLib = @import("jpeg_out.zig").loadDynLib;
@@ -438,8 +439,12 @@ test "without the libraries each lossy codec is unavailable and names the librar
     }
 }
 
+/// Zig 0.17's LLVM backend has no C va_list for Win64 or aarch64 Linux, so a variadic fake cannot read its arguments.
+pub const c_varargs_unreadable = builtin.os.tag == .windows or
+    (builtin.cpu.arch == .aarch64 and builtin.os.tag == .linux and builtin.zig_backend == .stage2_llvm);
+
 test "opus flush padding copies only existing samples, never slicing past the resampled end" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest; // Zig 0.17 cannot read Win64 C varargs
+    if (comptime c_varargs_unreadable) return error.SkipZigTest;
     const a = std.testing.allocator;
     var calls: usize = 0;
     var blocks: [8][frame]i16 = undefined;

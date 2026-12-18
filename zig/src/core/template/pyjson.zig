@@ -58,6 +58,7 @@ fn byKey(_: void, x: Entry, y: Entry) bool {
 
 fn write(rt: *v.Rt, out: *Out, value: Value, o: Options, level: usize) v.Error!void {
     const a = rt.a;
+    if (level > v.max_nesting) return rt.fail("a value is nested more than {d} levels deep", .{v.max_nesting});
     switch (value) {
         .none => try out.appendSlice(a, "null"),
         .boolean => |b| try out.appendSlice(a, if (b) "true" else "false"),

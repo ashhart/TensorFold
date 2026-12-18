@@ -403,3 +403,164 @@ test "an unwarped RGB picture's bytes are the output, and every u8, size and alp
     defer want.deinit(a);
     try std.testing.expect(std.mem.eql(u8, want.pixels, got.pixels));
 }
+
+test "issue #7873 dimensions and A4 600 dpi scans fit raised limits while defaults refuse them" {
+    try std.testing.expectError(error.Oversized, picture.fits(4576, 3900));
+    try (picture.Limits{ .pixels = 20_000_000 }).fits(4576, 3900);
+    try (picture.Limits{ .pixels = 32 << 20 }).fits(4576, 3900);
+    try std.testing.expectError(error.Oversized, picture.fits(4960, 7016));
+    try (picture.Limits{ .pixels = 40_000_000 }).fits(4960, 7016);
+}
+
+test "sys.picture_limits scopes nest, restore defaults, reach picture.decode and keep bomb_pixels" {
+    const pl = @import("sys").picture_limits;
+    try std.testing.expectEqual(picture.Limits{}, picture.effectiveLimits());
+    {
+        const outer = pl.enter(.{ .side = 16384, .pixels = 40_000_000 });
+        defer outer.deinit();
+        try std.testing.expectEqual(picture.Limits{ .side = 16384, .pixels = 40_000_000 }, picture.effectiveLimits());
+        {
+            const inner = pl.enter(.{ .side = 2048, .pixels = 2_000_000 });
+            defer inner.deinit();
+            try std.testing.expectEqual(picture.Limits{ .side = 2048, .pixels = 2_000_000 }, picture.effectiveLimits());
+        }
+        try std.testing.expectEqual(picture.Limits{ .side = 16384, .pixels = 40_000_000 }, picture.effectiveLimits());
+    }
+    try std.testing.expectEqual(picture.Limits{}, picture.effectiveLimits());
+
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const golden = try goldens(arena);
+    const png_bytes = for (golden.cases) |case| {
+        if (case.problem != null or case.width * case.height <= 1) continue;
+        const bytes = (try payload(arena, case.url)) orelse continue;
+        if (picture.sniff(bytes) == .png) break bytes;
+    } else return error.TestUnexpectedResult;
+    {
+        const tight = pl.enter(.{ .side = 1, .pixels = 1 });
+        defer tight.deinit();
+        try std.testing.expectError(error.Oversized, picture.decode(std.testing.io, std.testing.allocator, png_bytes));
+    }
+    var decoded = try picture.decode(std.testing.io, std.testing.allocator, png_bytes);
+    decoded.deinit(std.testing.allocator);
+
+    const past_bomb = pl.enter(.{ .side = 100_000, .pixels = 100_000_000 });
+    defer past_bomb.deinit();
+    try std.testing.expectError(error.Invalid, picture.effectiveLimits().fits(9000, 10000));
+}
+
+test "picture.effectiveLimitsWithDefaults preserves family defaults unless fields are explicitly set" {
+    const pl = @import("sys").picture_limits;
+    const family: picture.Limits = .{ .side = 8192, .pixels = 32 << 20 };
+    try std.testing.expectEqual(family, picture.effectiveLimitsWithDefaults(family));
+    {
+        const unset = pl.enter(.{ .side = 8192, .pixels = 16 << 20, .side_set = false, .pixels_set = false });
+        defer unset.deinit();
+        try std.testing.expectEqual(family, picture.effectiveLimitsWithDefaults(family));
+    }
+    {
+        const only_side = pl.enter(.{ .side = 256, .pixels = 16 << 20, .side_set = true, .pixels_set = false });
+        defer only_side.deinit();
+        try std.testing.expectEqual(picture.Limits{ .side = 256, .pixels = 32 << 20 }, picture.effectiveLimitsWithDefaults(family));
+    }
+    {
+        const only_px = pl.enter(.{ .side = 8192, .pixels = 40_000_000, .side_set = false, .pixels_set = true });
+        defer only_px.deinit();
+        try std.testing.expectEqual(picture.Limits{ .side = 8192, .pixels = 40_000_000 }, picture.effectiveLimitsWithDefaults(family));
+    }
+    const png = try picture.test_png.solid(std.testing.allocator, 4576, 3900);
+    defer std.testing.allocator.free(png);
+    try std.testing.expectError(error.Oversized, picture.decode(std.testing.io, std.testing.allocator, png));
+    const raised = pl.enter(.{ .side = 8192, .pixels = 20_000_000, .pixels_set = true });
+    defer raised.deinit();
+    var rgb = try picture.decode(std.testing.io, std.testing.allocator, png);
+    defer rgb.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 4576), rgb.width);
+    try std.testing.expectEqual(@as(usize, 3900), rgb.height);
+}
+
+test "picture.headerSize parses PNG, JPEG SOF0/SOF2 and WebP variants and rejects malformed headers" {
+    // Valid JPEG SOF0 (320x240) and SOF2 (640x480) after fill bytes, standalone markers and APP0
+    const sof0 = [_]u8{ 0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 8, 0x00, 0xF0, 0x01, 0x40, 1, 1, 0x11, 0 };
+    try std.testing.expectEqual(@as(?[2]u32, .{ 320, 240 }), picture.headerSize(&sof0));
+    const sof2 = [_]u8{ 0xFF, 0xD8, 0xFF, 0xFF, 0xD0, 0xFF, 0x01, 0xFF, 0xE0, 0x00, 0x04, 0, 0, 0xFF, 0xFF, 0xC2, 0x00, 0x0B, 8, 0x01, 0xE0, 0x02, 0x80, 1, 1, 0x11, 0 };
+    try std.testing.expectEqual(@as(?[2]u32, .{ 640, 480 }), picture.headerSize(&sof2));
+    for ([_][]const u8{
+        &[_]u8{ 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x0B, 8, 0, 1, 0, 1, 1, 1, 0x11, 0 },
+        &[_]u8{ 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01, 0xFF, 0xC0, 0x00, 0x0B, 8, 0, 1, 0, 1, 1, 1, 0x11, 0 },
+        &[_]u8{ 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x20, 0, 0 },
+        &[_]u8{ 0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x06, 8, 0x00, 0x10, 0x00 },
+        &[_]u8{ 0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 8, 0x00, 0x00, 0x00, 0x10, 1, 1, 0x11, 0 },
+        &[_]u8{ 0xFF, 0xD8, 0x00, 0xFF, 0xC0, 0x00, 0x0B, 8, 0, 1, 0, 1, 1, 1, 0x11, 0 },
+    }) |bad_jpg| try std.testing.expectEqual(@as(?[2]u32, null), picture.headerSize(bad_jpg));
+
+    // WebP VP8X (24-bit width/height - 1), VP8 (14-bit masked) and VP8L (packed 14-bit) plus short/zero refusals
+    var vp8x = [_]u8{ 'R', 'I', 'F', 'F', 22, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', 'X', 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    std.mem.writeInt(u24, vp8x[24..27], 70000 - 1, .little);
+    std.mem.writeInt(u24, vp8x[27..30], 40000 - 1, .little);
+    try std.testing.expectEqual(@as(?[2]u32, .{ 70000, 40000 }), picture.headerSize(&vp8x));
+    try std.testing.expectEqual(@as(?[2]u32, null), picture.headerSize(vp8x[0..29]));
+
+    var vp8 = [_]u8{ 'R', 'I', 'F', 'F', 22, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' ', 10, 0, 0, 0, 0, 0, 0, 0x9d, 0x01, 0x2a, 0, 0, 0, 0 };
+    std.mem.writeInt(u16, vp8[26..28], 0xC000 | 320, .little);
+    std.mem.writeInt(u16, vp8[28..30], 0x4000 | 240, .little);
+    try std.testing.expectEqual(@as(?[2]u32, .{ 320, 240 }), picture.headerSize(&vp8));
+    std.mem.writeInt(u16, vp8[26..28], 0xC000, .little);
+    try std.testing.expectEqual(@as(?[2]u32, null), picture.headerSize(&vp8));
+    std.mem.writeInt(u16, vp8[26..28], 320, .little);
+    vp8[23] = 0x00;
+    try std.testing.expectEqual(@as(?[2]u32, null), picture.headerSize(&vp8));
+
+    var vp8l = [_]u8{ 'R', 'I', 'F', 'F', 22, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', 'L', 10, 0, 0, 0, 0x2f, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    std.mem.writeInt(u32, vp8l[21..25], (400 - 1) | ((300 - 1) << 14), .little);
+    try std.testing.expectEqual(@as(?[2]u32, .{ 400, 300 }), picture.headerSize(&vp8l));
+    try std.testing.expectEqual(@as(?[2]u32, null), picture.headerSize(vp8l[0..29]));
+    vp8l[20] = 0x00;
+    try std.testing.expectEqual(@as(?[2]u32, null), picture.headerSize(&vp8l));
+
+    // PNG IHDR valid, zero dimension and truncated (< 24 bytes)
+    var png = [_]u8{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 123, 0, 0, 1, 200 };
+    try std.testing.expectEqual(@as(?[2]u32, .{ 123, 456 }), picture.headerSize(&png));
+    try std.testing.expectEqual(@as(?[2]u32, null), picture.headerSize(png[0..23]));
+    std.mem.writeInt(u32, png[16..20], 0, .big);
+    try std.testing.expectEqual(@as(?[2]u32, null), picture.headerSize(&png));
+}
+
+test "security: PNG text that no keyword keeps holds no memory after its chunk, and kept text outlives later chunks" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const png = picture.test_png;
+    const megabyte = try png.zeros(a, (1 << 20) - 4096);
+    const turned = try png.stored(a, "<x tiff:Orientation=\"6\"/>");
+    // text Pillow never counted: an empty keyword, and international chunks whose language tag is not UTF-8
+    const ztxt = try std.mem.concat(a, u8, &.{ "\x00\x00", megabyte });
+    const itxt = try std.mem.concat(a, u8, &.{ "note\x00\x01\x00\xff\x00\x00", megabyte });
+    const uncounted = [_]struct { *const [4]u8, []const u8 }{
+        .{ "zTXt", ztxt },
+        .{ "iTXt", itxt },
+        .{ "iTXt", try std.mem.concat(a, u8, &.{ "XML:com.adobe.xmp\x00\x01\x00\xff\x00\x00", megabyte }) },
+    };
+    const room = try gpa.alloc(u8, 64 << 20);
+    defer gpa.free(room);
+    for (uncounted) |c| {
+        const bodies = try a.alloc([]const u8, 200);
+        @memset(bodies, c[1]);
+        var limited: std.heap.FixedBufferAllocator = .init(room);
+        const rgb = try picture.decode(std.testing.io, limited.allocator(), try png.extended(a, 2, 1, c[0], bodies));
+        try std.testing.expectEqual(@as(usize, 2), rgb.width);
+    }
+    // XMP a chunk sets turns the picture, whichever chunk carries it and whatever inflates after it
+    const kept = [_]struct { *const [4]u8, []const u8, []const u8 }{
+        .{ "zTXt", try std.mem.concat(a, u8, &.{ "XML:com.adobe.xmp\x00\x00", turned }), ztxt },
+        .{ "iTXt", try std.mem.concat(a, u8, &.{ "XML:com.adobe.xmp\x00\x01\x00en\x00\x00", turned }), itxt },
+        .{ "iTXt", try std.mem.concat(a, u8, &.{ "XML:com.adobe.xmp\x00\x01\x00\xff\x00\x00", turned }), itxt },
+    };
+    for (kept) |c| {
+        const rgb = try picture.decode(std.testing.io, a, try png.extended(a, 2, 1, c[0], &.{ c[1], c[2], c[2] }));
+        try std.testing.expectEqual(@as(usize, 1), rgb.width);
+        try std.testing.expectEqual(@as(usize, 2), rgb.height);
+    }
+}

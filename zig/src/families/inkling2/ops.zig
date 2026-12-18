@@ -32,6 +32,7 @@ pub const ConvArgs = extern struct {
     out: u64 = 0,
     segs: u64 = 0, // int4 per stream: row0, rows, state slot (0: one stream)
     hist: u64 = 0, // fp32 [rows][c]: each row's input as the state keeps it (0: none)
+    hists: u64 = 0, // u64 per stream: its history's address, `hist` then a byte offset into each (0: one history)
     part_stride: i64 = 0, // elements between the ranks' partials of x (parts > 1)
     state_stride: i64 = 0, // elements between the streams' states
     parts: i32 = 1,
@@ -335,7 +336,7 @@ pub fn putWords(k: *const Kernels, s: cuda.Stream, dst: u64, n: usize, words: Wo
 
 test "ops: the argument structs keep ops.cu's layouts" {
     try std.testing.expectEqual(@as(usize, 8 * 8 + 8 + 8 + 3 * 8 + 8 + 6 * 4), @sizeOf(MixArgs));
-    try std.testing.expectEqual(@as(usize, 9 * 8 + 2 * 8 + 7 * 4 + 4), @sizeOf(ConvArgs));
+    try std.testing.expectEqual(@as(usize, 10 * 8 + 2 * 8 + 7 * 4 + 4), @sizeOf(ConvArgs));
     try std.testing.expectEqual(@as(usize, 32), @sizeOf(RewindSite));
 }
 

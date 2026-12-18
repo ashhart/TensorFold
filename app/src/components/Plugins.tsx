@@ -96,7 +96,9 @@ export function Plugins() {
     const disabled = new Set(current.capabilities.disabledCapabilityIds)
     if (enabled) disabled.delete(capabilityId)
     else disabled.add(capabilityId)
-    return { ...current, capabilities: { ...current.capabilities, disabledCapabilityIds: [...disabled] } }
+    // A setup check made before the toggle describes the old state, so drop it instead of showing it as current.
+    const health = Object.fromEntries(Object.entries(current.capabilities.health).filter(([id]) => id !== capabilityId))
+    return { ...current, capabilities: { ...current.capabilities, disabledCapabilityIds: [...disabled], health } }
   })
   const checkCapability = (capability: BuiltInCapability, enabled: boolean) => changeSettings((current) => ({
     ...current, capabilities: { ...current.capabilities, health: { ...current.capabilities.health, [capability.id]: capabilityHealthCheck(capability, enabled) } },

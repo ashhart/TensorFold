@@ -1,0 +1,30 @@
+//! Opt-in cross-backend reasoning_effort="auto" budget controller and two-stage soft thinking landing.
+pub const controller = @import("controller.zig");
+pub const landing = @import("landing.zig");
+
+pub const EffortMode = controller.EffortMode;
+pub const RequestEffort = controller.RequestEffort;
+pub const BudgetPolicy = controller.BudgetPolicy;
+pub const ComplexityTier = controller.ComplexityTier;
+pub const PromptSignals = controller.PromptSignals;
+pub const ComplexityAssessment = controller.ComplexityAssessment;
+pub const Decision = controller.Decision;
+pub const extractSignals = controller.extractSignals;
+pub const classifyComplexity = controller.classifyComplexity;
+pub const resolveBudget = controller.resolve;
+
+pub const LandingConfig = landing.LandingConfig;
+pub const CueEvent = landing.CueEvent;
+pub const CueHook = landing.CueHook;
+pub const Phase = landing.Phase;
+pub const Action = landing.Action;
+pub const Event = landing.Event;
+pub const Transition = landing.Transition;
+pub const Checkpoint = landing.Checkpoint;
+pub const StateMachine = landing.StateMachine;
+pub const CapacityRequest = landing.CapacityRequest;
+pub const CapacityPlan = landing.CapacityPlan;
+pub const LandingBuffers = landing.LandingBuffers;
+pub const analyzeBatchForReservation = landing.analyzeBatchForReservation;
+pub const planLandingCapacity = landing.planLandingCapacity;
+pub const reserveLandingCapacity = landing.reserveLandingCapacity;

@@ -124,7 +124,7 @@ export function BotVmControls({ botId, archived, paused }: { botId: string; arch
 
   return <div className="mt-4 rounded-lg border border-line bg-card-2 p-3" aria-label={tx("Bot VM controls")} aria-busy={busy}>
     <div className="flex items-center justify-between gap-2"><span className="text-[13px] font-medium text-ink">{tx("Bot VM")}</span><Button size="xs" variant="ghost" disabled={pending} onClick={() => void action('refresh')}>{tx("Refresh")}</Button></div>
-    <p role="status" className="mt-1 break-words text-[12px] leading-relaxed text-ink-2">{operation && operation !== 'setup' ? tx("Updating VM…") : status?.detail ?? tx("Checking this VM…")}</p>
+    <p role="status" className="mt-1 break-words text-[12px] leading-relaxed text-ink-2">{operation && operation !== 'setup' ? tx("Updating VM…") : status?.detail ?? (error ? '' : tx("Checking this VM…"))}</p>
     {setupError && setupError !== setup?.detail && <p role="alert" className="mt-2 break-words text-[12px] text-danger">{setupError}</p>}
     {otherSetup && <p role="status" className="mt-3 text-[12px] leading-relaxed text-ink-2">{tx("Another bot VM is being set up; wait for it to finish before starting this setup.")}</p>}
 

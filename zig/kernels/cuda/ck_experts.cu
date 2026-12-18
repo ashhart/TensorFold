@@ -6,6 +6,7 @@
 
 #include "mma4.cuh"
 #include "nvfp4q.cuh"
+#include "common/l2_policy.cuh"
 #include "common/qmm_frag.cuh"
 
 namespace tf_ck4 {
@@ -196,9 +197,13 @@ __device__ __forceinline__ void grouped_prompt(const uint8_t* __restrict__ codes
     __shared__ __align__(128) PromptStage st[PSTAGES];
     __shared__ __align__(16) uint2 row_codes[PM][PN / 16];  // RELU2_NVFP4: the tile's rows, written out whole
     __shared__ uint8_t row_scales[PM][PN / 16];
+    const uint64_t l2_act = tf_common::l2_evict_last_policy();
+    const uint64_t l2_w_stream = tf_common::l2_evict_first_policy();
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, g = lane >> 2, t = lane & 3;
     const int wm = warp >> 2, wn = warp & 3;
-    const int NB = N / 64, NT = (NB + 1) / 2, KG = K / 64, steps = shares * KG, units = __ldg(counts) / shares * NT;
+    tf_common::pdl_wait();
+    const int n_items = __ldg(counts) / shares;
+    const int NB = N / 64, NT = (NB + 1) / 2, KG = K / 64, steps = shares * KG, units = n_items * NT;
     const size_t share_w = static_cast<size_t>(experts) * NB * KG;  // share s: pair + s, expert s * experts + e
     // loader roles: A row tid / 2 (16-byte half tid % 2) and its scales; weight tile tid / 128, 16 bytes tid % 128
     const int arow = tid >> 1, half = tid & 1, bt = tid >> 7, bq = tid & 127;
@@ -206,21 +211,24 @@ __device__ __forceinline__ void grouped_prompt(const uint8_t* __restrict__ codes
     const int lrow = (lane & 7) + ((lane >> 3) & 1) * 8, lchunk = lane >> 4;
     // the staged unit: its item and the sources its loads read
     int u_e = 0, u_first = 0, u_cnt = 0, u_ct = 0;
+    uint64_t u_w_pol = 0;
     const uint8_t *a_src = nullptr, *sa_src = nullptr;
     const uint4 *b_src = nullptr, *sb_src = nullptr;
     auto load = [&](int stage, int step) {
         const int s = step / KG, kg = step - s * KG;
         PromptStage& p = st[stage];
-        qmm_frag::cp16(&p.a[arow][mma4::chunk<mma4::A4>(arow, half)], a_src + s * (K / 2) + kg * 32);
+        tf_common::cp16_l2(&p.a[arow][mma4::chunk<mma4::A4>(arow, half)], a_src + s * (K / 2) + kg * 32, true, l2_act);
         if (!half) qmm_frag::cp4(&p.sa[arow], sa_src + s * (K / 16) + kg * 4);
-        qmm_frag::cp16(reinterpret_cast<uint4*>(p.b[bt]) + bq, b_src + (s * share_w + kg) * 128);
-        if (bq < 16) qmm_frag::cp16(reinterpret_cast<uint4*>(p.sb[bt]) + bq, sb_src + (s * share_w + kg) * 16);
+        tf_common::cp16_l2(reinterpret_cast<uint4*>(p.b[bt]) + bq, b_src + (s * share_w + kg) * 128, true, u_w_pol);
+        if (bq < 16) tf_common::cp16_l2(reinterpret_cast<uint4*>(p.sb[bt]) + bq, sb_src + (s * share_w + kg) * 16, true, u_w_pol);
     };
     // a unit's item and sources, and its first steps in flight (always PSTAGES - 1 commit groups)
     auto stage_unit = [&](int unit) {
         const int it = unit / NT;
         u_ct = unit % NT;
         u_e = __ldg(items + 3 * it), u_first = __ldg(items + 3 * it + 1), u_cnt = __ldg(items + 3 * it + 2);
+        const bool single = (it == 0 || __ldg(items + 3 * (it - 1)) != u_e) && (it + 1 >= n_items || __ldg(items + 3 * (it + 1)) != u_e);
+        u_w_pol = single ? l2_w_stream : 0ull;
         const int pair = arow < u_cnt ? __ldg(members + u_first + arow) : 0;  // rows past the item read row 0, unused
         const size_t xr = slots ? pair / slots : pair;
         a_src = codes + xr * (K / 2) + half * 16;
@@ -283,6 +291,7 @@ __device__ __forceinline__ void grouped_prompt(const uint8_t* __restrict__ codes
         fold(shares - 1);
         __syncthreads();  // every warp is past the last stage: the next unit's first steps load under this epilogue
         if (unit + gridDim.x < units) stage_unit(unit + gridDim.x);
+        else tf_common::pdl_launch();
         if constexpr (EPI == RELU2_NVFP4) {
             if (cols) {  // tf_ck_quant4's blocks of 16 inputs: two n8 tiles across a quad, four values a lane
 #pragma unroll
@@ -352,6 +361,7 @@ __device__ __forceinline__ void grouped_prompt(const uint8_t* __restrict__ codes
             }
         }
     }
+    if (blockIdx.x >= units) tf_common::pdl_launch();
 }
 
 // Prompt up: relu^2 rows as tf_ck_quant4's NVFP4 rows under global scale g (codes at out, e4m3 scales at out_scales).

@@ -8,7 +8,7 @@ fn launch(comptime symbol: []const u8, threads: u32) limits.HipLaunch {
     return .{ .name = "inkling2_conv " ++ symbol, .symbol = symbol, .image = "inkling2_conv", .threads = threads };
 }
 
-pub const records = [18]Record{
+pub const records = [_]Record{
     .{ .launch = launch("tf_ink2_conv", 256), .usage = .{ .{ .vgprs = 30, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 29, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 29, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 29, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
     .{ .launch = launch("tf_ink2_conv_ctl_x_first", 256), .usage = .{ .{ .vgprs = 31, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 30, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 30, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 30, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
     .{ .launch = launch("tf_ink2_conv_ctl_reversed", 256), .usage = .{ .{ .vgprs = 30, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 29, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 29, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 29, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
@@ -30,6 +30,5 @@ pub const records = [18]Record{
 };
 
 test "Inkling 2 HIP conv launch records cover the convs, the rewind, the router and their controls on all served chips" {
-    try std.testing.expectEqual(@as(usize, 18), records.len);
     try std.testing.expectEqual(@as(usize, 0), try hip_records.check(std.testing.allocator, &records, false));
 }

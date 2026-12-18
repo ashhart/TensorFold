@@ -74,7 +74,8 @@ export class ClusterNodeClient {
   async stop(input: { commandId: string; expectedNodeId: string; deploymentId: string }, signal?: AbortSignal) { return validateClusterNodeJob(await this.request('/api/cluster/v1/deployments/stop', input, signal)) }
   async canary(input: { commandId: string; expectedNodeId: string; deploymentId: string }, signal?: AbortSignal) { return validateClusterNodeJob(await this.request('/api/cluster/v1/canary', input, signal)) }
   async job(id: string, signal?: AbortSignal) { return validateClusterNodeJob(await this.request(`/api/cluster/v1/jobs/${clusterId(id)}`, undefined, signal)) }
-  async jobs(signal?: AbortSignal) { const value = clusterObject(await this.request('/api/cluster/v1/jobs', undefined, signal), ['jobs']); return clusterList(value.jobs, 256).map(validateClusterNodeJob) }
+  // The node journal keeps up to 2048 jobs and never prunes them, so a smaller cap rejects a valid list.
+  async jobs(signal?: AbortSignal) { const value = clusterObject(await this.request('/api/cluster/v1/jobs', undefined, signal), ['jobs']); return clusterList(value.jobs, 2048).map(validateClusterNodeJob) }
   async cancel(id: string, input: { commandId: string; expectedNodeId: string }, signal?: AbortSignal) { return validateClusterNodeJob(await this.request(`/api/cluster/v1/jobs/${clusterId(id)}/cancel`, input, signal)) }
   async credentials(signal?: AbortSignal): Promise<{ apiKey: string; model: string }> {
     const value = clusterObject(await this.request('/api/cluster/v1/endpoint-credentials', undefined, signal), ['apiKey', 'model'])

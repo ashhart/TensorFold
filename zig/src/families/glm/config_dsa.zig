@@ -25,6 +25,7 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8) !cfg.Config {
     const d = try dsa.parse(gpa, json);
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, json, .{});
     defer parsed.deinit();
+    if (parsed.value != .object) return error.BadConfig;
     const t = parsed.value.object;
     try cfg.activation(t, t);
     // interleaved rope pairs in the latent's and the indexer's roped dims are what the kernels take
@@ -75,6 +76,7 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8) !cfg.Config {
         c.exl3 = true;
         if (q.get("codebook")) |book| c.exl3_mul1 = book == .string and std.mem.eql(u8, book.string, "mul1");
     };
+    if (c.layers > cfg.max_layers or c.mtp > cfg.max_layers - c.layers) return error.BadConfig;
     for (0..c.layers + c.mtp) |i| c.mla.set(i);
     for (0..c.layers) |i| if (!d.full.isSet(i)) c.shared.set(i);
     var eos_in = true;
@@ -204,4 +206,25 @@ test "full GLM-5.3 at TP=3: each layer's expert rows tile 2048 once; the 768-row
     try testing.expectEqual(@as(usize, 768), (try shard.Share.of(&c, 2, 3)).moeMost(&c));
     const flash = cfg.Config{};
     try testing.expectEqual((try shard.Share.of(&flash, 0, 3)).moe, try (try shard.Share.of(&flash, 0, 3)).moeAt(&flash, 7));
+}
+
+test "config_dsa refuses wrong JSON types and wrapped layer totals as BadConfig" {
+    const gpa = testing.allocator;
+    const small = try dsaConfig(gpa, 4, 1, 16, 8192);
+    defer gpa.free(small);
+    try testing.expectError(error.BadConfig, parse(gpa, "[1]"));
+    try testing.expectError(error.BadConfig, of(gpa, "[1]"));
+    for ([_][2][]const u8{
+        .{ "\"eos_token_id\": [8190]", "\"eos_token_id\": [\"a\"]" },
+        .{ "\"n_group\": 1", "\"n_group\": []" },
+    }) |c| {
+        const bad = try std.mem.replaceOwned(u8, gpa, small, c[0], c[1]);
+        defer gpa.free(bad);
+        try testing.expectError(error.BadConfig, parse(gpa, bad));
+    }
+    const big = try dsaConfig(gpa, 1000, 1, 16, 8192);
+    defer gpa.free(big);
+    const wrapped = try std.mem.replaceOwned(u8, gpa, big, "\"num_nextn_predict_layers\": 1", "\"num_nextn_predict_layers\": 4294966296");
+    defer gpa.free(wrapped);
+    try testing.expectError(error.BadConfig, parse(gpa, wrapped));
 }

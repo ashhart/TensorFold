@@ -96,8 +96,9 @@ export function quickActionsFor(source: SourceKey): string[] {
 }
 
 export function actionLabel(action: string) {
-  if (/repl|draft/i.test(action)) return 'Draft replies'
+  // A summary that mentions replies is still a summary, so check it before the reply wording.
   if (/summarize|brief/i.test(action)) return 'Summarize'
+  if (/repl|draft/i.test(action)) return 'Draft replies'
   if (/commitment|waiting|attention/i.test(action)) return 'Needs me'
   if (/task/i.test(action)) return 'Make tasks'
   if (/compare/i.test(action)) return 'Compare'

@@ -269,7 +269,7 @@ pub const Model = struct {
             };
         }
         const c: dt.Candidates = .{ .words = std.mem.sliceAsBytes(&words), .projected = std.mem.asBytes(&logits), .topk = 16, .rank = 0, .predecessor = &.{}, .successor = &.{}, .sampling = sampling, .position = position, .table = true, .layout = .{ .words = 32, .ids = 0, .logits = 16 } };
-        const n = dt.grow(64, c, pending, 15, want, tokens[0..want], parents[0..want], scores[0..want]);
+        const n = try dt.grow(64, c, pending, 15, want, tokens[0..want], parents[0..want], scores[0..want]);
         dt.pathScores(parents[0..n], scores[0..n]); // Tree.scores are paths: lanes' `local` subtracts the parent's
         const out_tokens = try m.allocator.dupe(u32, tokens[0..n]);
         errdefer m.allocator.free(out_tokens);

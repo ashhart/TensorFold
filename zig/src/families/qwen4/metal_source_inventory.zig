@@ -2,14 +2,22 @@
 const std = @import("std");
 const cfg = @import("config.zig");
 /// `std` is the language a runtime library compiles under when it is not MLX's (the build's default).
-pub const Entry = struct { name: []const u8, text: []const u8, std: ?[]const u8 = null };
+pub const Entry = struct { name: []const u8, text: []const u8, std: ?[]const u8 = null, precise: bool = false };
 fn add(a: std.mem.Allocator, list: *std.ArrayList(Entry), name: []const u8, text: []const u8) !void {
     return addStd(a, list, name, text, null);
 }
 fn addStd(a: std.mem.Allocator, list: *std.ArrayList(Entry), name: []const u8, text: []const u8, language: ?[]const u8) !void {
-    try @import("metal_control.zig").audit(text);
-    for (list.items) |item| if (std.mem.eql(u8, item.text, text) and std.mem.eql(u8, item.std orelse "", language orelse "")) return;
-    try list.append(a, .{ .name = name, .text = text, .std = language });
+    return addOptions(a, list, .{ .name = name, .text = text, .std = language });
+}
+fn addOptions(a: std.mem.Allocator, list: *std.ArrayList(Entry), entry: Entry) !void {
+    try @import("metal_control.zig").audit(entry.text);
+    for (list.items) |item| if (std.mem.eql(u8, item.text, entry.text) and std.mem.eql(u8, item.std orelse "", entry.std orelse "")) return;
+    try list.append(a, entry);
+}
+/// The source compiler check's language and fp32 function flags for one entry, as its loader compiles it.
+pub fn compilerFlags(entry: Entry, default_std: []const u8) struct { std: []const u8, functions: []const u8 } {
+    const precise = entry.precise or std.mem.eql(u8, entry.name, "dflash2-scalar");
+    return .{ .std = entry.std orelse default_std, .functions = if (precise) "-fmetal-math-fp32-functions=precise" else "-fmetal-math-fp32-functions=fast" };
 }
 pub fn generate(a: std.mem.Allocator) ![]const Entry {
     var list: std.ArrayList(Entry) = .empty;
@@ -22,17 +30,20 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
     try add(a, &list, "dflash2-shared-topk", @embedFile("../../../kernels/metal/core/bf16_topk.metal"));
     const empty = struct {};
     const projection = @import("../../core/weight_only_metal_impl.zig").Adapter(empty, empty);
+    const wide = @import("../../core/weight_only_wide_metal_impl.zig").Adapter(empty, empty);
     const activation = @import("../../core/hc_activation_metal_impl.zig").Adapter(empty, empty);
     const pointwise = @import("../../core/hc_pointwise_metal_impl.zig").Adapter(empty, empty);
     const weight = @embedFile("../../../kernels/metal/core/weight_only.h");
     const act = @embedFile("../../../kernels/metal/core/hc_activation.h");
     for ([_]bool{ false, true }) |controls| {
         try add(a, &list, try std.fmt.allocPrint(a, "projection-{d}", .{@intFromBool(controls)}), try projection.source(a, weight, (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal")), controls));
+        try add(a, &list, try std.fmt.allocPrint(a, "projection-wide-{d}", .{@intFromBool(controls)}), try wide.source(a, weight, @embedFile("../../../kernels/metal/core/weight_only_wide.h"), @embedFile("../../../kernels/metal/core/weight_only_wide.metal"), controls));
         try add(a, &list, try std.fmt.allocPrint(a, "activation-{d}", .{@intFromBool(controls)}), try activation.source(a, weight, act, @embedFile("../../../kernels/metal/core/hc_activation.metal"), controls));
         try add(a, &list, try std.fmt.allocPrint(a, "pointwise-{d}", .{@intFromBool(controls)}), try pointwise.source(a, weight, act, @embedFile("../../../kernels/metal/core/hc_pointwise.metal"), controls));
     }
     for (0..3) |i| try add(a, &list, try std.fmt.allocPrint(a, "draw-{d}", .{i}), try @import("metal_draw.zig").source(a, i, @import("../flashnext/replay_glue_source.zig").text));
     try add(a, &list, "draw-penalty", @import("metal_draw.zig").penalty_source);
+    try add(a, &list, "draw-coupled-verify", @import("metal_coupled_verify.zig").source);
     // TFP6 experts: NAX (MLX's language), the batched and block libraries under Metal 3.1, and both routers.
     const tfq6 = @import("metal_tfq6_sources.zig");
     try add(a, &list, "tfq6-nax", tfq6.source);
@@ -63,6 +74,7 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
         }
         const hc = try @import("metal_hc.zig").source(a, .{ .hidden = c.hidden, .streams = c.streams });
         const ple = try @import("metal_ple.zig").source(a, &c);
+        try add(a, &list, try std.fmt.allocPrint(a, "ple-batch-{d}", .{geometry}), try @import("metal_ple.zig").batchSource(a, &c));
         for (std.enums.values(@import("hc_control_source.zig").Control)) |control| try add(a, &list, try std.fmt.allocPrint(a, "hc-{d}-{t}", .{ geometry, control }), try @import("hc_control_source.zig").source(a, hc, control));
         for (std.enums.values(@import("ple_control_source.zig").Control)) |control| try add(a, &list, try std.fmt.allocPrint(a, "ple-{d}-{t}", .{ geometry, control }), try @import("ple_control_source.zig").metal(a, ple, control));
         for ([_]@import("cuda_gdn.zig").Gate{ .silu, .sigmoid }) |gate| {
@@ -72,6 +84,8 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
         const qsa_g: @import("cuda_attention.zig").Geometry = .{ .heads = c.heads, .kv = c.kv_heads, .rotary = c.rotary, .index_heads = c.index_heads, .index_dim = c.index_dim, .ratio = c.index_ratio, .top = c.index_budget };
         const qsa = try @import("metal_attention_source.zig").source(a, qsa_g);
         try add(a, &list, try std.fmt.allocPrint(a, "qsa-mrope-{d}", .{geometry}), try @import("metal_attention_source.zig").mropeSource(a, qsa_g));
+        try add(a, &list, try std.fmt.allocPrint(a, "qsa-batch-{d}", .{geometry}), try @import("metal_attention_batch.zig").source(a, qsa_g));
+        try add(a, &list, try std.fmt.allocPrint(a, "qsa-stage-{d}", .{geometry}), try @import("metal_attention_stage.zig").source(a, qsa_g));
         const control = @import("qsa_control_source.zig");
         for (std.enums.values(control.Control)) |fault| {
             try add(a, &list, try std.fmt.allocPrint(a, "qsa-front-{d}-{t}", .{ geometry, fault }), try control.frontend(a, qsa, fault));
@@ -84,11 +98,17 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
     try add(a, &list, "bf16-proj", @import("metal_bf16.zig").source);
     try add(a, &list, "bf16-nax", @import("metal_bf16.zig").nax_source);
     try add(a, &list, "q8-proj", @import("metal_q8.zig").source);
+    try addOptions(a, &list, .{ .name = "nax-q8-hc", .text = @import("metal_nax_q8.zig").source, .std = @import("metal_nax_q8.zig").metal_std, .precise = true });
+    try addOptions(a, &list, .{ .name = "nax-q8-dense", .text = @import("metal_nax_q8_dense.zig").source, .std = @import("metal_nax_q8_dense.zig").metal_std, .precise = true });
+    try addOptions(a, &list, .{ .name = "tfq6-nax-mr", .text = @import("metal_tfq6_sources.zig").nax_mr_source, .std = @import("metal_tfq6_sources.zig").nax_metal_std });
+    try addOptions(a, &list, .{ .name = "moe-route-nax16", .text = @import("metal_tfq6_sources.zig").nax16_route_source, .std = @import("metal_tfq6_sources.zig").nax_metal_std });
     try add(a, &list, "gdn-fast", @import("metal_gdn.zig").fast_source);
     try add(a, &list, "gdn-chunk-nax", @import("metal_gdn.zig").chunk_nax_source);
     try add(a, &list, "qsa-flash-nax", @import("metal_attention.zig").flash_nax_source);
     try add(a, &list, "moe-exl3", @import("metal_exl3_nax.zig").source);
     try add(a, &list, "moe-exl3-nax", @import("metal_exl3_nax.zig").nax_source);
+    try add(a, &list, "mtp-gpu-chain", @import("metal_mtp_chain.zig").source);
+    try add(a, &list, "qsa-splitk-adapt", @import("metal_qsa_splitk.zig").source);
     return list.toOwnedSlice(a);
 }
 
@@ -114,4 +134,23 @@ test "Qwen4 Metal inventory: every block and grouped-router control keeps its co
         }
         try std.testing.expect(found);
     }
+}
+
+test "Qwen4 Metal inventory: the NAX q8 HC library is checked with its loader's Metal 4.0 and precise functions" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var found: usize = 0;
+    for (try generate(arena.allocator())) |entry| {
+        const flags = compilerFlags(entry, "metal3.1");
+        if (std.mem.eql(u8, entry.name, "nax-q8-hc")) {
+            found += 1;
+            try std.testing.expectEqualStrings(@import("metal_nax_q8.zig").source, entry.text);
+            try std.testing.expectEqualStrings("metal4.0", flags.std);
+            try std.testing.expectEqualStrings("-fmetal-math-fp32-functions=precise", flags.functions);
+        } else if (std.mem.eql(u8, entry.name, "bf16-nax")) {
+            try std.testing.expectEqualStrings("metal3.1", flags.std);
+            try std.testing.expectEqualStrings("-fmetal-math-fp32-functions=fast", flags.functions);
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 1), found);
 }

@@ -18,7 +18,8 @@ export function GoogleWorkspaceConnector() {
   const [tab, setTab] = useState<'mail' | 'calendar'>('mail')
   const [draftOwner, setDraftOwner] = useState<string | null>(null)
   const snapshot = google.snapshot
-  useEffect(() => { if (selected === 'new') return; if (snapshot && !snapshot.accounts.some((account) => account.id === selected)) setSelected(snapshot.accounts[0]?.id ?? 'new') }, [snapshot, selected])
+  // 'new' is only the user's own choice; with no accounts yet stay unselected so the first sign-in is picked up.
+  useEffect(() => { if (selected === 'new') return; if (snapshot && !snapshot.accounts.some((account) => account.id === selected)) setSelected(snapshot.accounts[0]?.id ?? '') }, [snapshot, selected])
   if (google.hostOnly) return <Section title={tx("Google Workspace")} desc={tx("Manage Google accounts locally in TensorFold on the host Mac.")}><p className="rounded-xl border border-line bg-card p-4 text-[13px] text-ink-2">{tx("Google Desktop OAuth client import, credentials and owner reviews are available only on the host Mac.")}</p></Section>
   const account = snapshot?.accounts.find((item) => item.id === selected)
   const connected = account?.status === 'connected'

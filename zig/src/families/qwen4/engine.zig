@@ -52,7 +52,8 @@ pub fn Engine(comptime G: type) type {
         features: bool = false,
         taps: [8]u32 = undefined, // a drafter's tapped layers, ascending; none: the ring keeps the final streams
         tap_count: usize = 0,
-        absorb_rows: usize = 0, // a drafter's longest pass over kept rows (0: a window); the ring holds it and a window
+        tap_readout: bool = false,
+        absorb_rows: usize = 0, // Longest kept-row draft pass (0: a window); the ring adds a window.
         expert_identity: ?[32]u8 = null,
         failed: std.atomic.Value(bool) = .init(false),
         pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, b: *B, o: admission.Options, p: *cfg.Problem, loader: anytype) !*Self {
@@ -157,7 +158,7 @@ pub fn Engine(comptime G: type) type {
             } else if (use_bf16_moe) blk: {
                 if (!@hasDecl(G, "bf16MoeBytes")) return error.Qwen4RoutedLayer;
                 break :blk try G.bf16MoeBytes(&e.reader, &e.c, p);
-            } else try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
+            } else try @import("moe_quant.zig").residentBytes(G, a, io, dir, &e.c, o, p);
             const total = try std.math.add(usize, bytes, expert_bytes);
             var placed_options = e.o;
             placed_options.embedding = placement.embedding;
@@ -237,7 +238,7 @@ pub fn Engine(comptime G: type) type {
                         std.log.info("qwen4: the Neural Engine runs each prompt layer's first {d} gate/up rows", .{e.o.ane_columns});
                 }
             }
-            // A backend may round an allocation up to its word (Vulkan: 4 bytes); the budget allows that, nothing more.
+            // The budget allows allocation rounding to the backend's word (Vulkan: 4 bytes).
             e.scratch = try Scratch.open(b, e.plan.scratch, std.mem.alignForward(u64, e.plan.scratch, 16));
             e.stage = .scratch;
             const slot_layout = if (loop_plan) |lp| lp.layout else try state_layout_mod.Layout.of(&e.c, e.o.capacity);
@@ -306,8 +307,15 @@ pub fn Engine(comptime G: type) type {
         }
         pub const slotOf = own;
         fn own(e: *Self, state: *State) !*Slot {
-            for (e.slots) |*slot| if (&slot.state == state and slot.leased) return slot;
-            return error.Qwen4ForeignStream;
+            if (e.slots.len == 0) return error.Qwen4ForeignStream;
+            const state_addr = @intFromPtr(state);
+            const base = @intFromPtr(e.slots.ptr) + @offsetOf(Slot, "state");
+            if (state_addr < base) return error.Qwen4ForeignStream;
+            const diff = state_addr - base;
+            if (diff % @sizeOf(Slot) != 0) return error.Qwen4ForeignStream;
+            const idx = diff / @sizeOf(Slot);
+            if (idx >= e.slots.len or !e.slots[idx].leased) return error.Qwen4ForeignStream;
+            return &e.slots[idx];
         }
         pub fn loopPromptSplit(e: *const Self) bool {
             return if (e.loop4hc) |rt| rt.adapter.prompt_split else false;
@@ -335,15 +343,14 @@ pub fn Engine(comptime G: type) type {
             return e.forwardRowsMode(items, selection, true, after, p);
         }
         pub fn forwardRowsMode(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, after: anytype, p: *cfg.Problem) !void {
-            return e.forwardRowsFull(items, selection, apply_bridges, false, after, p);
+            return e.forwardRowsFull(items, selection, apply_bridges, false, false, after, p);
         }
-        pub fn forwardRowsPrefill(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, after: anytype, p: *cfg.Problem) !void {
-            return e.forwardRowsFull(items, selection, apply_bridges, true, after, p);
+        pub fn forwardRowsPrefill(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, skip_taps: bool, after: anytype, p: *cfg.Problem) !void {
+            return e.forwardRowsFull(items, selection, apply_bridges, true, skip_taps, after, p);
         }
-        fn forwardRowsFull(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, is_prefill: bool, after: anytype, p: *cfg.Problem) !void {
+        fn forwardRowsFull(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, is_prefill: bool, skip_taps: bool, after: anytype, p: *cfg.Problem) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;
-            const can_last_only = if (comptime @hasDecl(G, "supportsLastStateOnly")) e.gpu.supportsLastStateOnly() else false;
-            const last_only = (selection == .none or selection == .last) and e.trace == null and items.len == 1 and G.kind == .metal and e.loop4hc == null and (e.hc_cascade == null or (is_prefill and e.hc_cascade.?.phase_gated)) and can_last_only;
+            const last_only = (selection == .none or selection == .last) and items.len == 1 and @import("prompt_rows.zig").lastOnly(e, is_prefill);
             var batch: Batch = .{ .items = items, .last_only = last_only };
             const count = try batch.count();
             if (count > e.plan.rows) return error.Qwen4BatchRows;
@@ -354,15 +361,11 @@ pub fn Engine(comptime G: type) type {
                 try item.state.canBeginMode(item.tokens.len, last_only);
                 for (item.tokens) |token| if (token >= e.c.vocab) return error.TokenOutOfRange;
             }
-            const tokens = try e.a.alloc(u32, count);
-            defer e.a.free(tokens);
-            var off: usize = 0;
-            for (items) |item| {
-                @memcpy(tokens[off..][0..item.tokens.len], item.tokens);
-                off += item.tokens.len;
-            }
-            var ls: [cfg.max_layers]graph.Layer = undefined;
-            const geometry = try graph.geometry(&e.c, try graph.layers(&e.c, &ls));
+            var local: @import("verifier_plan.zig").Plan = .{};
+            const verifier = if (@hasField(G, "verifier_plan")) &e.gpu.verifier_plan else &local;
+            const tokens = try @import("ple_prefill.zig").gather(&e.gpu, verifier, e.a, items, count);
+            defer @import("ple_prefill.zig").release(&e.gpu, verifier, e.a, tokens);
+            const geometry = try verifier.geometry(&e.c);
             const profile = e.profiled(count);
             e.gpu.begin() catch |err| {
                 e.fail();
@@ -403,7 +406,7 @@ pub fn Engine(comptime G: type) type {
                 e.gpu.last_state_only = false;
             };
             var keeper: Keeper = .{ .e = e, .items = items };
-            if (e.features and e.tap_count > 0) ops.taps = .{ .ptr = &keeper, .layers = e.tapLayers(), .keep = Keeper.keep };
+            if (!skip_taps) keeper.attach(&ops);
             const logits = if (e.loop4hc) |*rt| blk: {
                 if (comptime !@hasDecl(G, "loop4hcWorkspaceEntry")) unreachable;
                 break :blk try @import("loop4hc_forward.zig").forward(&ops, rt, &batch, tokens, apply_bridges);
@@ -411,12 +414,12 @@ pub fn Engine(comptime G: type) type {
                 try cascade_fwd.dispatch(&ops, e, rt, geometry, &batch, tokens, items, is_prefill)
             else
                 try graph.forward(&ops, geometry, &batch, tokens);
-            if (e.features) {
-                if (e.tap_count == 0) try e.keepPlane(items, ops.hidden orelse return error.Qwen4ResidualMissing, 0, e.c.wide() * 2);
+            if (e.features and !skip_taps) {
+                if (e.tap_count == 0) try keeper.keepPlane(ops.hidden orelse return error.Qwen4ResidualMissing, 0, e.c.wide() * 2);
                 for (items) |item| (try e.own(item.state)).rows_end = item.state.base_pos + item.tokens.len;
             }
             try ops.at(.draw);
-            off = 0;
+            var off: usize = 0;
             for (items) |item| {
                 const slot = try e.own(item.state);
                 const row = off + item.tokens.len - 1;
@@ -435,13 +438,13 @@ pub fn Engine(comptime G: type) type {
                 off += item.tokens.len;
             }
         }
-        /// TF_QWEN4_PROFILE times decode tokens only: one-row forwards on a backend that can split its command buffer.
+        /// TF_QWEN4_PROFILE times one-row decode forwards on backends that can split command buffers.
         fn profiled(e: *Self, rows: usize) ?*@import("profile.zig").Profile {
             if (comptime !@hasDecl(G, "profileCut")) return null;
             if (rows != 1) return null;
             return if (e.gpu.profile) |*q| q else null;
         }
-        /// Kept positions a stream: the final streams (the residual before the readout) or each tapped layer's output.
+        /// Kept positions per stream: the final residual before readout, or each tapped layer's output.
         pub fn featureRows(e: *const Self) usize {
             return ringRows(@max(e.o.window, admission.prefillWindow(e.o)), e.absorb_rows);
         }
@@ -456,15 +459,26 @@ pub fn Engine(comptime G: type) type {
         pub fn tapLayers(e: *const Self) []const u32 {
             return e.taps[0..e.tap_count];
         }
-        /// One position's kept bytes: the final streams, or every tap's hidden row.
+        /// Bytes per position across the planes, including the optional normalized readout.
         pub fn featureRowBytes(e: *const Self) usize {
-            return if (e.tap_count == 0) e.c.wide() * 2 else tapRowBytes(e.tap_count, e.c.hidden);
+            const wide = if (e.tap_count == 0 or e.tap_readout) e.c.wide() * 2 else 0;
+            return tapRowBytes(e.tap_count, e.c.hidden) + wide;
         }
         /// A drafter reads kept rows from here on (taps: ascending layers, a plane of `featureRows()` rows each).
         pub fn keepFeatures(e: *Self, taps: []const u32) !void {
-            if (taps.len > e.taps.len) return error.Qwen4FeatureTaps;
+            return e.keepFeatureSet(taps, false);
+        }
+        /// A readout plane follows the layer planes and contains all normalized streams before the final mix.
+        pub fn keepFeatureSet(e: *Self, taps: []const u32, readout: bool) !void {
+            if (taps.len > e.taps.len or (readout and taps.len == 0)) return error.Qwen4FeatureTaps;
             for (taps, 0..) |layer, i| if (layer >= e.c.layers or (i > 0 and layer <= taps[i - 1])) return error.Qwen4FeatureTaps;
-            if (e.features) return if (std.mem.eql(u32, e.tapLayers(), taps)) {} else error.Qwen4FeatureTaps;
+            if (comptime G.kind == .metal) if (readout) return error.Qwen4MetalReadoutUnsupported;
+            // A partially allocated set can resume only with its original plane strides.
+            if (e.features or (e.slots.len > 0 and e.slots[0].rows != null)) {
+                if (readout != e.tap_readout or !std.mem.eql(u32, e.tapLayers(), taps)) return error.Qwen4FeatureTaps;
+                if (e.features) return;
+            }
+            e.tap_readout = readout;
             @memcpy(e.taps[0..taps.len], taps);
             e.tap_count = taps.len;
             const bytes = try std.math.mul(usize, e.featureRows(), e.featureRowBytes());
@@ -473,33 +487,19 @@ pub fn Engine(comptime G: type) type {
             };
             e.features = true;
         }
-        /// Copies each item's rows of `h` (`width` bytes a row) to its ring positions in the plane at `plane`.
-        fn keepPlane(e: *Self, items: []const Segment, h: Tensor, plane: usize, width: usize) !void {
-            const ring = e.featureRows();
-            var off: usize = 0;
-            for (items) |item| {
-                const slot = try e.own(item.state);
-                const base = item.state.base_pos;
-                const n = item.tokens.len;
-                // At most two contiguous pieces: up to the ring's end, then from its start.
-                const first = @min(n, ring - base % ring);
-                try e.backend.copy(slot.rows.?, plane + (base % ring) * width, h.buffer, h.offset + off * width, first * width);
-                if (n > first) try e.backend.copy(slot.rows.?, plane, h.buffer, h.offset + (off + first) * width, (n - first) * width);
-                off += item.tokens.len;
-            }
+        const Keeper = @import("draft_ring.zig").Keeper(Self);
+        /// Gather a contiguous interval of normalized readout rows, including across the ring boundary.
+        pub fn copyReadout(e: *Self, slot: *const Slot, start: usize, count: usize, to: B.Buffer, to_off: usize) !void {
+            if (!e.tap_readout or count == 0) return error.Qwen4FeatureTaps;
+            const at = try e.featureRow(slot, start);
+            if (count > slot.rows_end - start) return error.Qwen4FeatureRows;
+            const width = e.c.wide() * 2;
+            const first = @min(count, e.featureRows() - at);
+            const plane = Keeper.readoutOffset(e);
+            try e.backend.copy(to, to_off, slot.rows.?, plane + at * width, first * width);
+            if (count > first) try e.backend.copy(to, to_off + first * width, slot.rows.?, plane, (count - first) * width);
         }
-        /// Tap `k`'s rows go to its plane while the forward still holds them (scratch is reused after each layer).
-        const Keeper = struct {
-            e: *Self,
-            items: []const Segment,
-            fn keep(ptr: *anyopaque, k: usize, h: Tensor) !void {
-                const kp: *Keeper = @ptrCast(@alignCast(ptr));
-                const e = kp.e;
-                if (h.width != e.c.hidden) return error.Qwen4FeatureTaps;
-                try e.keepPlane(kp.items, h, k * e.featureRows() * e.c.hidden * 2, e.c.hidden * 2);
-            }
-        };
-        /// Positions [start, start + count) as rows of every tap in order, `featureRowBytes()` each, into `to`.
+        /// Gather mixed layer rows in position order. The optional readout is a separate copy.
         pub fn copyTaps(e: *Self, slot: *const Slot, start: usize, count: usize, to: B.Buffer, to_off: usize) !void {
             if (e.tap_count == 0 or count == 0) return error.Qwen4FeatureTaps;
             _ = try e.featureRow(slot, start);
@@ -533,16 +533,12 @@ pub fn Engine(comptime G: type) type {
                 try item.state.canBegin(item.tokens.len);
                 for (item.tokens) |token| if (token >= e.c.vocab) return error.TokenOutOfRange;
             }
-            const tokens = try e.a.alloc(u32, count);
-            defer e.a.free(tokens);
-            var off: usize = 0;
-            for (items) |item| {
-                @memcpy(tokens[off..][0..item.tokens.len], item.tokens);
-                off += item.tokens.len;
-            }
+            var local: @import("verifier_plan.zig").Plan = .{};
+            const verifier = if (@hasField(G, "verifier_plan")) &e.gpu.verifier_plan else &local;
+            const tokens = try @import("ple_prefill.zig").gather(&e.gpu, verifier, e.a, items, count);
+            defer @import("ple_prefill.zig").release(&e.gpu, verifier, e.a, tokens);
             if (e.hc_cascade) |*rt| try cascade_fwd.admitGreedy(e, rt, items, count);
-            var ls: [cfg.max_layers]graph.Layer = undefined;
-            const geometry = try graph.geometry(&e.c, try graph.layers(&e.c, &ls));
+            const geometry = try verifier.geometry(&e.c);
             e.gpu.begin() catch |err| {
                 e.fail();
                 return err;
@@ -564,9 +560,11 @@ pub fn Engine(comptime G: type) type {
                 .trace = null,
                 .fused_argmax = .{ .out_buffer = out_buffer, .out_offset = out_offset },
             };
+            var keeper: Keeper = .{ .e = e, .items = items };
+            keeper.attach(&ops);
             _ = try graph.forward(&ops, geometry, &batch, tokens);
             if (e.features) {
-                if (e.tap_count == 0) try e.keepPlane(items, ops.hidden orelse return error.Qwen4ResidualMissing, 0, e.c.wide() * 2);
+                if (e.tap_count == 0) try keeper.keepPlane(ops.hidden orelse return error.Qwen4ResidualMissing, 0, e.c.wide() * 2);
                 for (items) |item| (try e.own(item.state)).rows_end = item.state.base_pos + item.tokens.len;
             }
             try e.gpu.submit();
@@ -583,7 +581,7 @@ pub fn Engine(comptime G: type) type {
             if (!all) slot.has_logits = false;
             slot.phase.commit(count);
         }
-        /// Releasing a stream retains its stable allocation for another request; teardown alone frees device storage.
+        /// Release retains stable storage for the next request; teardown frees it.
         pub fn release(e: *Self, slot: *Slot) !void {
             _ = try e.own(&slot.state);
             if (slot.state.rows != 0) try e.keep(slot, 0);

@@ -501,14 +501,15 @@ async function* runClaudeOnce(params: ClaudeCliParams, resume: ClaudeResumeCurso
     if (!completed && proc.exitCode == null) terminateChildProcess(proc, { processGroup: true })
   }
 
+  // A CLI killed by a signal has no exit code: fail the run, not pass it as 0 or wait on a past close.
   const exitCode: number = await new Promise((resolve) => {
-    if (proc.exitCode != null) resolve(proc.exitCode)
-    else proc.once('close', (code) => resolve(code ?? 0))
+    if (proc.exitCode != null || proc.signalCode != null) resolve(proc.exitCode ?? 1)
+    else proc.once('close', (code) => resolve(code ?? 1))
   })
   if (params.signal?.aborted) return
   if (spawnErrorMessage) throw new Error(`Claude CLI not found at ${bin}: ${spawnErrorMessage}`)
   if (watchdogKilled) throw new Error(watchdogKilled)
-  const failure = claudeFailureMessage({ resultError, exitCode, stderr })
+  const failure = claudeFailureMessage({ resultError, exitCode, stderr: stderr || (proc.signalCode ? `terminated by ${proc.signalCode}` : '') })
   if (failure) throw new Error(failure)
   if (!streamed) throw new Error('Claude CLI finished without a final message.')
   if (sessionId) yield { type: 'resume_cursor', cursor: { sessionId } }

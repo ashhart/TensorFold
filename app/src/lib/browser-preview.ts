@@ -16,7 +16,8 @@ export type BrowserInspection = {
   diagnostics: string[]
 }
 
-const LOCAL_URL_RE = /\b(?:https?:\/\/)?(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|::1)(?::\d{2,5})?(?:\/[^\s"'<>)]*)?/gi
+// Markdown (`url`, [url](url)) or CJK punctuation ends a URL; balanced brackets like ?tags[]=red stay in it.
+const LOCAL_URL_RE = /\b(?:https?:\/\/)?(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|::1)(?::\d{2,5})?(?:\/(?:[^\s"'`<>)[\]\u3001\u3002\u3008-\u3011\u3014-\u301b\u301d-\u301f\uff01\uff02\uff07-\uff09\uff0c\uff0e\uff1a\uff1b\uff1f\uff3b\uff3d\uff5b\uff5d\uff61-\uff64]|\[[^\s"'`<>)[\]]*\])*)?/gi
 export const ALLOWED_PREVIEW_PORTS = [5173, 3000, 4173] as const
 
 function basename(path: string): string {
@@ -24,7 +25,7 @@ function basename(path: string): string {
 }
 
 export function normalizeLocalPreviewUrl(raw: string): string | null {
-  let value = String(raw || '').trim().replace(/[),.;]+$/g, '')
+  let value = String(raw || '').trim().replace(/[),.;*]+$/g, '')
   if (!value) return null
   if (!/^https?:\/\//i.test(value)) value = `http://${value}`
   try {
@@ -41,10 +42,16 @@ export function normalizeLocalPreviewUrl(raw: string): string | null {
   }
 }
 
+// In prose a trailing ! : ? after a path ends the sentence; after a query or fragment it may be data and stays.
+function trimSentencePunctuation(match: string): string {
+  const bare = match.replace(/[),.;:!?*]+$/, '')
+  return /[?#]/.test(bare) ? match : bare
+}
+
 function extractLocalPreviewUrls(value: string): string[] {
   const urls: string[] = []
   for (const match of String(value || '').matchAll(LOCAL_URL_RE)) {
-    const url = normalizeLocalPreviewUrl(match[0])
+    const url = normalizeLocalPreviewUrl(trimSentencePunctuation(match[0]))
     if (url && !urls.includes(url)) urls.push(url)
   }
   return urls

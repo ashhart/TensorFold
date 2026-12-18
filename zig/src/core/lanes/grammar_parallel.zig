@@ -67,6 +67,11 @@ pub fn independent(plans: []const Plan) bool {
 }
 
 pub fn constrain(e: anytype, plans: []Plan) !void {
+    return run(e, plans, false);
+}
+
+pub fn run(e: anytype, plans: []Plan, calibration: bool) !void {
+    const budget = @import("grammar_share.zig").Budget.init(e, plans, calibration);
     var count: usize = 0;
     var runnable: usize = 0;
     for (plans) |p| if (p.stream.grammar) |c| {
@@ -76,7 +81,7 @@ pub fn constrain(e: anytype, plans: []Plan) !void {
     };
     const clock_safe = e.clock.vtable.host_ns == null or e.clock.vtable.parallel_host_ns;
     if (runnable < 4 or !clock_safe or !independent(plans)) {
-        for (plans) |*p| try window.constrain(e, p);
+        for (plans) |*p| try window.constrainBounded(e, p, budget.allow(p.*));
         return;
     }
     if (e.grammar_workers.pool == null) e.grammar_workers.pool = try Pool.create(e.gpa);
@@ -86,7 +91,7 @@ pub fn constrain(e: anytype, plans: []Plan) !void {
     // Held GPU drafts, row allocation and every engine/backend access run on the owner before dispatch.
     for (plans) |*p| if (p.stream.grammar != null) {
         const j = &pool.jobs.items[at];
-        j.prepared = try window.prepare(e, p);
+        j.prepared = try window.bounded(e, p, budget.allow(p.*));
         j.profile = .{ .clock = e.clock };
         at += 1;
     };

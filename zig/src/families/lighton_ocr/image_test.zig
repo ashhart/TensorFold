@@ -143,3 +143,24 @@ fn prepareWithFailures(gpa: std.mem.Allocator, c: Config) !void {
     const p = try image.prepareRgb(gpa, .{ .height = 42, .width = 56, .pixels = rgb[0 .. 42 * 56 * 3] }, 11, c, 4096);
     gpa.free(p.pixels);
 }
+
+test "LightOnOCR full decode-to-geometry prepare honors raised 20M pixel budget and lowered side caps" {
+    const pl = @import("sys").picture_limits;
+    const pic = @import("core").picture;
+    const c = try config();
+    const sq = try pic.test_png.solid(a, 512, 512);
+    defer a.free(sq);
+    {
+        const low = pl.enter(.{ .side = 256, .pixels = pic.max_pixels, .side_set = true });
+        defer low.deinit();
+        try std.testing.expectError(error.Oversized, image.prepare(std.testing.io, a, sq, c, 4096));
+    }
+    const scan = try pic.test_png.solid(a, 4576, 3900);
+    defer a.free(scan);
+    try std.testing.expectError(error.Oversized, image.prepare(std.testing.io, a, scan, c, 4096));
+    const raised = pl.enter(.{ .side = 8192, .pixels = 20_000_000, .pixels_set = true });
+    defer raised.deinit();
+    const got = try image.prepare(std.testing.io, a, scan, c, 4096);
+    defer a.free(got.pixels);
+    try std.testing.expect(got.tokens > 0 and got.tokens <= 4096);
+}

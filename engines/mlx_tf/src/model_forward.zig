@@ -2,6 +2,7 @@
 const model = @import("model.zig");
 const model_params = @import("model_params.zig");
 const std = @import("std");
+const AffineParams = model_params.AffineParams;
 const ArgmaxParams = model_params.ArgmaxParams;
 const Buffer = model.Buffer;
 const ModelConfig = model.ModelConfig;
@@ -54,6 +55,7 @@ pub fn executeForward(
 ) !void {
     // Auto-hybrid Metal 4/3 selector: Metal 4 for multi-row prefill/verify & >=48-layer GDN decode;
     // Metal 3 serial for minimal launch latency on small-model single-token decode.
+    try @import("model_prefill_layout.zig").checkForwardContext(self.pos, rows, self.max_context);
     if (self.auto_api and self.ctx.has_metal4) {
         if (rows > 1 or (self.c.arch == .qwen35_hybrid and self.c.num_layers >= 48)) {
             self.ctx.api = .metal4_device;
@@ -194,6 +196,38 @@ pub fn executeForward(
                 .tile_first = 0,
             }, 4);
             enc.dispatchGroups(.{ .width = lm_tiles, .height = 1, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
+            enc.barrier();
+
+            const ap = ArgmaxParams{ .vocab = @intCast(c.vocab_size), .chunks = lm_tiles, .rows = 1 };
+            enc.setPipeline(self.p.argmax_stage2);
+            enc.setBuffer(self.argmax_val_buf, 0, 0);
+            enc.setBuffer(self.argmax_idx_buf, 0, 1);
+            enc.setBuffer(self.out_tok_buf, 0, 2);
+            enc.setBuffer(self.out_val_buf, 0, 3);
+            enc.setValue(ap, 4);
+            enc.dispatchGroups(.{ .width = 1, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+        } else if (logit_rows == 1 and use_qmv_fused_1 and !need_full_logits and c.final_logit_softcap == 0.0 and self.w.lm_head == .affine and (self.w.lm_head.affine.bits == 6 or self.w.lm_head.affine.bits == 8) and self.w.lm_head.affine.k % 64 == 0 and (self.w.lm_head.affine.gs == 32 or self.w.lm_head.affine.gs == 64 or self.w.lm_head.affine.gs == 128)) {
+            const lm_aff = self.w.lm_head.affine;
+            const lm_tiles: u32 = @intCast((c.vocab_size + 31) / 32);
+            enc.setPipeline(if (lm_aff.bits == 6) self.p.qmv_1_u6_argmax else self.p.qmv_1_u8_argmax);
+            enc.setBuffer(self.normed_buf, 0, 0);
+            enc.setRef(lm_aff.codes, 1);
+            enc.setRef(lm_aff.scales, 2);
+            enc.setRef(lm_aff.biases, 3);
+            enc.setBuffer(self.argmax_val_buf, 0, 4);
+            enc.setBuffer(self.argmax_idx_buf, 0, 5);
+            enc.setValue(AffineParams{
+                .rows = 1,
+                .N = @intCast(c.vocab_size),
+                .K = lm_aff.k,
+                .ldx = lm_aff.k,
+                .ldo = @intCast(c.vocab_size),
+                .bits = lm_aff.bits,
+                .gs = lm_aff.gs,
+                .sb_dtype = @backingInt(lm_aff.sb_dtype),
+                .add_res = 0,
+            }, 6);
+            enc.dispatchGroups(.{ .width = lm_tiles, .height = 1, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
             enc.barrier();
 
             const ap = ArgmaxParams{ .vocab = @intCast(c.vocab_size), .chunks = lm_tiles, .rows = 1 };

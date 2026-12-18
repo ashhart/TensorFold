@@ -8,7 +8,7 @@ fn one(comptime name: []const u8) M {
 
 pub const records = [_]M{
     one("tf_exl3_matmul_rows1x2"), one("tf_exl3_matmul_rows1x4"), one("tf_exl3_matmul_rows1x8"),
-    one("tf_exl3_matmul_rows2x8"), one("tf_exl3_swiglu"),
+    one("tf_exl3_matmul_rows4x8"), one("tf_exl3_matmul_rows2x8"), one("tf_exl3_swiglu"),
 };
 
 test "the DeepSeek V4.1 2-16 row EXL3 launches fit every Apple family" {

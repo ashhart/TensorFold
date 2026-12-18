@@ -6,12 +6,16 @@ const api = @import("engine_api");
 pub fn cacheRules(comptime F: type) api.prompt_cache.Rules {
     var rules: api.prompt_cache.Rules = .{ .lookahead = 1, .min_prompt = 0 };
     if (@hasDecl(F, "snap_lookahead")) rules.lookahead = F.snap_lookahead;
-    if (@hasDecl(F, "warm_quiet")) rules.warm = .waits;
-    if (@hasDecl(F, "warm_usable")) rules.warm_usable = F.warm_usable;
+    const own_warm = !@hasDecl(F, "request_starts_warm_quiet"); // else only its CUDA host store warms (cuda_snaps.zig)
+    if (own_warm and @hasDecl(F, "warm_quiet")) rules.warm = .waits;
+    if (own_warm and @hasDecl(F, "warm_usable")) rules.warm_usable = F.warm_usable;
+    if (own_warm and @hasDecl(F, "keep_reply") and F.keep_reply and @hasDecl(F, "any_endpoint_qualified") and F.any_endpoint_qualified) rules.any_endpoint = true;
     if (@hasDecl(F, "snap_fork")) rules.fork = F.snap_fork; // opt-in, a family at a time after its device check
     if (@hasDecl(F, "snap_tail")) rules.tail = if (@import("core").profile.lookup(F.snap_tail)) |v| std.mem.eql(u8, v, "1") else false;
     // A family whose pass keeps a state at any row keeps the request's proven message starts by default.
     if (@hasDecl(F, "snap_message_starts")) rules.message_starts = F.snap_message_starts;
+    if (@hasDecl(F, "snap_message_starts") and @hasDecl(F, "model_type") and std.mem.eql(u8, F.model_type, "qwen4_exp"))
+        rules.message_starts = @import("sys").environment.read(u8, "TF_FLASHNEXT_MESSAGE_STARTS", rules.message_starts) catch rules.message_starts;
     if (@hasDecl(F, "snap_intermediate")) { // a chunk-invariant family's opt-in ladder of intermediate checkpoints
         rules.intermediate = F.snap_intermediate.tokens;
         rules.intermediate_most = F.snap_intermediate.most;

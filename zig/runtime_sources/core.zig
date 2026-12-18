@@ -6,7 +6,9 @@ const Set = @import("set.zig").Set;
 const lane = @import("../src/core/lane_projection.zig");
 const affine = @import("../src/core/affine_mm.zig");
 pub fn add(s: *Set, device: mtl.Device) !void {
-    inline for (.{ "core_row_projection", "core_exl3_projection", "core_exl3_fast", "core_exlr8_projection", "core_exlr8_dense", "core_tfq5_moe", "core_pair", "core_pair_rows", "core_lane_order", "core_deltanet", "core_block_rows", "core_moe_sigmoid", "core_row_glue", "core_nvfp4_round", "core_simd_qmm", "core_simd_qmm_bits", "core_grammar_mask" }) |name|
+    const fitq_options = mtl.CompileOptions{ .language = mtl.types.languageVersion(3, 2), .math_functions = .precise };
+    try s.addFrom("core", "fitq", &.{ ks.core_fitq_dequant, ks.core_fitq_rot_gemv }, ks.core_fitq_rot_gemv, fitq_options);
+    inline for (.{ "core_row_projection", "core_gguf_row_projection", "core_exl3_projection", "core_exl3_fast", "core_exl3_fast_decode", "core_exlr8_projection", "core_exlr8_dense", "core_tfq5_moe", "core_pair", "core_pair_rows", "core_lane_order", "core_deltanet", "core_block_rows", "core_moe_sigmoid", "core_row_glue", "core_nvfp4_round", "core_simd_qmm", "core_simd_qmm_bits", "core_grammar_mask", "core_wsp_readout" }) |name|
         try s.raw("core", name, @field(ks, name));
     // Kolibri 1.1's selection compiles after the NVFP4 round's functions, as its loader builds it
     try s.rawFrom("core", "core_sparse_rows", &.{ ks.core_nvfp4_round, ks.core_sparse_rows }, try @import("../src/core/sparse_rows_metal.zig").source(s.a, 0));
@@ -15,6 +17,8 @@ pub fn add(s: *Set, device: mtl.Device) !void {
     try s.fragments("core", "tfq5", ks.core_tfq5);
     const weight_only = @import("../src/core/weight_only_metal_impl.zig").Adapter(@import("../src/core/weight_only.zig"), mtl);
     try s.rawFrom("core", "weight-only", &.{ ks.core_weight_only_body, ks.core_weight_only }, try weight_only.source(s.a, ks.core_weight_only_body, ks.core_weight_only, false));
+    const weight_only_wide = @import("../src/core/weight_only_wide_metal_impl.zig").Adapter(@import("../src/core/weight_only.zig"), mtl);
+    try s.rawFrom("core", "weight-only-wide", &.{ ks.core_weight_only_body, ks.core_weight_only_wide_body, ks.core_weight_only_wide }, try weight_only_wide.source(s.a, ks.core_weight_only_body, ks.core_weight_only_wide_body, ks.core_weight_only_wide, false));
     const hc_activation = @import("../src/core/hc_activation_metal_impl.zig").Adapter(@import("../src/core/hc_activation.zig"), mtl);
     try s.rawFrom("core", "hc-activation", &.{ ks.core_weight_only_body, ks.core_hc_activation_body, ks.core_hc_activation }, try hc_activation.source(s.a, ks.core_weight_only_body, ks.core_hc_activation_body, ks.core_hc_activation, false));
     const hc_pointwise = @import("../src/core/hc_pointwise_metal_impl.zig").Adapter(@import("../src/core/hc_pointwise.zig"), mtl);
@@ -23,6 +27,9 @@ pub fn add(s: *Set, device: mtl.Device) !void {
     try s.fragmentsFrom("core", "exlr8-prompt", &.{ ks.core_exlr8_projection, ks.core_exlr8_prompt }, ks.core_exlr8_projection ++ ks.core_exlr8_prompt);
     try s.fragmentsFrom("core", "exlr8-dense-prompt", &.{ ks.core_exlr8_dense, ks.core_exlr8_dense_prompt }, ks.core_exlr8_dense ++ ks.core_exlr8_dense_prompt);
     try s.raw("core", "exl3-nax", ks.core_exl3_nax);
+    try s.raw("core", "exl3-small-m", ks.core_exl3_small_m);
+    try s.raw("core", "exl3-tensorops-dense", ks.core_exl3_tensorops_dense);
+    try s.raw("core", "exl3-tensorops-moe", ks.core_exl3_tensorops_moe);
     try s.rawFrom("core", "exl3-quant", &.{ ks.exl3_quant.fwht, ks.exl3_quant.viterbi, ks.exl3_quant.viterbi_fast, ks.exl3_quant.viterbi_sram, ks.exl3_quant.viterbi_fast_ge4, ks.exl3_quant.viterbi_beam, ks.exl3_quant.ldlq_update }, ks.exl3_quant.all);
     for ([_]u32{ 13, 15 }) |gen| try s.rawFrom("core", "tile-qmm", &.{ks.core_tile_qmm}, @import("../src/core/tile_qmm.zig").source(gen));
     for ([_]u8{ 2, 3, 4, 5, 6, 8 }) |bits| for ([_]u16{ 32, 64, 128 }) |group| {

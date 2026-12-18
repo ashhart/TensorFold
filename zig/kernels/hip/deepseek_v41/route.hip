@@ -5,7 +5,7 @@
 
 #define TF_DSV41_ROUTE_TG 256
 
-static_assert(TF_WAVE == 32, "a row is one wave32's");
+static_assert(TF_WAVE == 32 || TF_WAVE == 64, "a row is one wave32's");
 
 // The reference's softplus: the linear tail above 20 and the quadratic one below -10, as the CUDA router computes it.
 __device__ __forceinline__ float tf_dsv41_softplus(float z) {

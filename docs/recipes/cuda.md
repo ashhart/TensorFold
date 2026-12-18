@@ -9,7 +9,7 @@ The native binary refuses `--prefill-fp8` and `--no-prefill-fp8`; its `--precisi
 (see [Super VL's native modes](nemotron-3.5-super-vl.md)).
 
 The native CUDA registry includes Nemotron, GLM-5.3-Flash, Qwen3.5/3.8 dense and Qwen3.6 MoE, Flash Next,
-Gemma 4, MiniMax-M3.1-Flash, Kolibri-1, Spark-X2.6 and Dory. LFM2 and Drama have separate native open paths.
+Gemma 4, MiniMax-M3.1-Flash, Bienenelfe-1, Spark-X2.6 and Dory. LFM2 and Drama have separate native open paths.
 Qwen4 is registered as preparation with synthetic gates, without a real-checkpoint qualification.
 A registry entry does not qualify every checkpoint, format, GPU or rank count.
 MiniMax-M3.1-Flash refuses an A100: its CUDA path admits only sm_121 at exactly two ranks.

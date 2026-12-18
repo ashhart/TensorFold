@@ -5,8 +5,9 @@ const glue = @import("cuda_glue.zig");
 const index = @import("cuda_index.zig");
 const environment = @import("sys").environment;
 const t = std.testing;
-extern "c" fn setenv([*:0]const u8, [*:0]const u8, c_int) c_int;
-extern "c" fn unsetenv([*:0]const u8) c_int;
+// Windows has no POSIX environment symbols; use the same setters as the other host regressions.
+const setenv = @import("sys").env.setenv;
+const unsetenv = @import("sys").env.unsetenv;
 
 const Recorded = struct {
     fn load(out: *cuda.abi.Module, _: ?*const anyopaque) callconv(.c) cuda.abi.Result {

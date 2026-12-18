@@ -13,6 +13,12 @@ import type { EmailDraftInput, EmailListOptions, EmailResolveInput, EmailSourceC
 import type { ConnectorEvent } from '../../../agent/types'
 import type { ConnectorIpcDeps } from '../connector-ipc'
 
+function sameMailEndpoint(next: EmailSourceConfig, stored: EmailSourceConfig): boolean {
+  const secure = next.tls !== false, previousSecure = stored.tls !== false
+  return next.kind === stored.kind && next.host?.trim().toLowerCase() === stored.host?.trim().toLowerCase() && secure === previousSecure
+    && (next.port ?? (secure ? 993 : 143)) === (stored.port ?? (previousSecure ? 993 : 143)) && next.user?.trim() === stored.user?.trim()
+}
+
 export function registerEmailIpc(deps: ConnectorIpcDeps): void {
   const handle = deps.handle ?? defaultHandle
   const { spine, emailTransport, syncQueue } = deps
@@ -41,8 +47,11 @@ export function registerEmailIpc(deps: ConnectorIpcDeps): void {
         sources: store.settings.email.sources.map((source) => {
           if (source.id !== id) return source
           const safePatch = { ...patch }
+          const keepsPassword = safePatch.password === undefined || isSecretMask(safePatch.password)
           if (safePatch.password && isSecretMask(safePatch.password)) safePatch.password = source.password
           const next = { ...source, ...safePatch, id: source.id, updatedAt: Date.now() }
+          // As in settings:save, a kept password stays bound to its server, TLS mode, port and login.
+          if (keepsPassword && next.password && !sameMailEndpoint(next, source)) next.password = ''
           return stampSecretRotations(next, source, { password: [next.password, source.password] })
         }),
       },

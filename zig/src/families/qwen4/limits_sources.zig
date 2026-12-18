@@ -12,16 +12,34 @@ pub fn source(a: std.mem.Allocator, label: []const u8) ![]u8 {
     if (std.mem.startsWith(u8, label, "qwen4-native dflash2 q8 ")) return a.dupe(u8, @import("metal_dflash2_nax.zig").q8_source);
     if (std.mem.startsWith(u8, label, "qwen4-native dflash2 q6 ") or std.mem.startsWith(u8, label, "qwen4-native dflash2 nax ")) return a.dupe(u8, @import("metal_dflash2_nax.zig").q6_nax_source);
     if (std.mem.startsWith(u8, label, "qwen4-native gdn-fast ")) return a.dupe(u8, @import("metal_gdn.zig").fast_source);
+    if (std.mem.startsWith(u8, label, "qwen4-native ple-batch ")) {
+        var p: @import("config.zig").Problem = .{};
+        var c = try @import("config.zig").parse(a, @embedFile("fixtures/native-dense.json"), &p);
+        defer c.deinit();
+        c.hidden = 5120;
+        c.streams = 8;
+        return @import("metal_ple.zig").batchSource(a, &c);
+    }
+    if (std.mem.startsWith(u8, label, "qwen4-native qsa-batch ")) {
+        return @import("metal_attention_batch.zig").source(a, .{ .heads = 24, .kv = 2, .rotary = 64, .index_heads = 4, .index_dim = 128, .ratio = 4, .top = 512 });
+    }
     if (std.mem.startsWith(u8, label, "qwen4-native nax gdn ")) return a.dupe(u8, @import("metal_gdn.zig").chunk_nax_source);
     if (std.mem.startsWith(u8, label, "qwen4-native nax qsa ")) return a.dupe(u8, @import("metal_attention.zig").flash_nax_source);
     if (std.mem.startsWith(u8, label, "qwen4-native exl3 ")) return a.dupe(u8, @import("metal_exl3_nax.zig").source);
     if (std.mem.startsWith(u8, label, "qwen4-native exl3-bucket ")) return a.dupe(u8, @import("metal_exl3_nax.zig").nax_source);
     if (std.mem.startsWith(u8, label, "qwen4-native nax exl3 ")) return a.dupe(u8, @import("metal_exl3_nax.zig").nax_source);
     if (std.mem.startsWith(u8, label, "qwen4-native draw ")) return a.dupe(u8, @import("metal_draw.zig").fast_argmax_source);
+    if (std.mem.startsWith(u8, label, "qwen4-native mtp-chain ")) return a.dupe(u8, @import("metal_mtp_chain.zig").source);
+    if (std.mem.startsWith(u8, label, "qwen4-native qsa-splitk ")) return a.dupe(u8, @import("metal_qsa_splitk.zig").source);
     if (std.mem.startsWith(u8, label, "qwen4-native moe ")) return moe(a, @backingInt(control));
     const tfq6 = @import("metal_tfq6_sources.zig");
     if (std.mem.startsWith(u8, label, "qwen4-native group ")) return if (control == .production) a.dupe(u8, tfq6.group_source) else moeGroup(a, @backingInt(control));
     if (std.mem.startsWith(u8, label, "qwen4-native blocks ")) return if (control == .production) a.dupe(u8, tfq6.block_source) else error.UnknownQwen4Launch;
+    if (std.mem.startsWith(u8, label, "qwen4-native qsa ") and std.mem.endsWith(u8, label, " qwen4_attn_prep_stage")) {
+        const staged = try @import("metal_attention_stage.zig").source(a, qsa_geometry);
+        defer a.free(staged);
+        return @import("qsa_control_source.zig").stage(a, staged, control);
+    }
     const text = try production(a, label);
     defer a.free(text);
     if (std.mem.startsWith(u8, label, "qwen4-native hc ")) return @import("hc_control_source.zig").source(a, text, @fromBackingInt(@intCast(@backingInt(control))));
@@ -37,10 +55,11 @@ pub fn source(a: std.mem.Allocator, label: []const u8) ![]u8 {
 pub fn language(label: []const u8) ?[2]u32 {
     return if (std.mem.startsWith(u8, label, "qwen4-native blocks ")) .{ 3, 1 } else null;
 }
+const qsa_geometry: @import("cuda_attention.zig").Geometry = .{ .heads = 24, .kv = 4, .rotary = 64, .index_heads = 4, .index_dim = 128, .ratio = 4, .top = 512 };
 fn production(a: std.mem.Allocator, label: []const u8) ![]u8 {
     if (std.mem.startsWith(u8, label, "qwen4-native hc ")) return @import("metal_hc.zig").source(a, .{ .hidden = 5120, .streams = 8 });
     if (std.mem.startsWith(u8, label, "qwen4-native gdn-")) return @import("../flashnext/hybrid_sources.zig").Gdn.metal(a, @embedFile("../../../kernels/metal/decode/fn_gdn.metal"), @embedFile("../../../kernels/metal/flashnext/q4_gdn_step_af87f500308a9afb.metal"), 16, 48, std.mem.indexOf(u8, label, "gdn-sigmoid ") != null);
-    if (std.mem.startsWith(u8, label, "qwen4-native qsa ")) return @import("metal_attention_source.zig").source(a, .{ .heads = 24, .kv = 4, .rotary = 64, .index_heads = 4, .index_dim = 128, .ratio = 4, .top = 512 });
+    if (std.mem.startsWith(u8, label, "qwen4-native qsa ")) return @import("metal_attention_source.zig").source(a, qsa_geometry);
     if (std.mem.startsWith(u8, label, "qwen4-native ple ")) {
         var p: @import("config.zig").Problem = .{};
         var c = try @import("config.zig").parse(a, @embedFile("fixtures/native-dense.json"), &p);

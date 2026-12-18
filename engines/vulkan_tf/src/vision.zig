@@ -1,6 +1,8 @@
 // Cross-platform Vulkan SPIR-V Vision Encoders for Qwen3.5-VL and Gemma 3 SigLIP.
 const std = @import("std");
 const gpu = @import("gpu.zig");
+const gpu_pipeline = @import("gpu_pipeline.zig");
+const vk = @import("vk.zig");
 const spv = @import("spv.zig");
 const st = @import("safetensors.zig");
 const img = @import("image.zig");
@@ -11,13 +13,16 @@ const ceilDiv = kops.ceilDiv;
 pub const VisionKind = @import("vision_config.zig").VisionKind;
 pub const VisionConfig = @import("vision_config.zig").VisionConfig;
 pub const buildVitLayerNorm = @import("vision_spirv.zig").buildVitLayerNorm;
+pub const buildVitLayerNormWave32 = @import("vision_spirv.zig").buildVitLayerNormWave32;
 pub const buildVitLinearAct = @import("vision_spirv.zig").buildVitLinearAct;
 pub const buildVitAddBf16 = @import("vision_spirv.zig").buildVitAddBf16;
 pub const buildVitApplyRopeQk = @import("vision_spirv.zig").buildVitApplyRopeQk;
 pub const buildVitBidirAttn = @import("vision_spirv.zig").buildVitBidirAttn;
 pub const buildVitGemma3PoolRmsNorm = @import("vision_spirv.zig").buildVitGemma3PoolRmsNorm;
-pub const computeQwenPosEmbed = @import("vision_load.zig").computeQwenPosEmbed;
-pub const computeQwenRopeTables = @import("vision_load.zig").computeQwenRopeTables;
+pub const buildVitGemma3PoolRmsNormWave32 = @import("vision_spirv.zig").buildVitGemma3PoolRmsNormWave32;
+const vision_load = @import("vision_load.zig");
+pub const computeQwenPosEmbed = vision_load.computeQwenPosEmbed;
+pub const computeQwenRopeTables = vision_load.computeQwenRopeTables;
 pub const buildMultimodalPrompt = @import("vision_prompt.zig").buildMultimodalPrompt;
 
 test {
@@ -33,6 +38,7 @@ pub inline fn bf16ToF32(b: u16) f32 {
 
 pub inline fn f32ToBf16(x: f32) u16 {
     const u: u32 = @bitCast(x);
+    if ((u & 0x7fffffff) > 0x7f800000) return @intCast((u >> 16) | 0x0040);
     const lsb = (u >> 16) & 1;
     return @intCast((u +% 0x7FFF +% lsb) >> 16);
 }
@@ -100,6 +106,59 @@ pub const EncodedImage = struct {
     }
 };
 
+// Preserve the baseline's native-32 reduction topology and require full 32-lane subgroups.
+pub fn canAdmitFullWave32(caps: gpu.DeviceCaps, has_full_subgroups: bool) bool {
+    if (!has_full_subgroups) return false;
+    if (caps.subgroup_size != 32 or caps.min_subgroup_size != 32 or caps.max_subgroup_size != 32) return false;
+    const cfg = gpu_pipeline.computeStageSubgroupConfig(caps, has_full_subgroups, true);
+    return cfg.attach_required_wave32 and
+        (cfg.flags & vk.VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT) != 0;
+}
+
+// Admit the 1-barrier wave32 shader only under full-wave32 Vulkan guarantees; fall back to legacy otherwise.
+pub fn createVisionNormPipelineWith(
+    a: std.mem.Allocator,
+    ctx: anytype,
+    comptime create_fn: anytype,
+    comptime destroy_fn: anytype,
+    caps: gpu.DeviceCaps,
+    has_full_subgroups: bool,
+    comptime build_wave32: fn (std.mem.Allocator) anyerror![]u32,
+    comptime build_legacy: fn (std.mem.Allocator) anyerror![]u32,
+    name: []const u8,
+) !Pipeline {
+    if (canAdmitFullWave32(caps, has_full_subgroups)) {
+        const spv_w32 = try build_wave32(a);
+        defer a.free(spv_w32);
+        const p = try create_fn(ctx, spv_w32, name, true);
+        if (p.wave32) return p;
+        destroy_fn(ctx, p);
+    }
+    const spv_legacy = try build_legacy(a);
+    defer a.free(spv_legacy);
+    return try create_fn(ctx, spv_legacy, name, false);
+}
+
+fn createVisionNormPipeline(
+    a: std.mem.Allocator,
+    ctx: *gpu.Context,
+    comptime build_wave32: fn (std.mem.Allocator) anyerror![]u32,
+    comptime build_legacy: fn (std.mem.Allocator) anyerror![]u32,
+    name: []const u8,
+) !Pipeline {
+    return createVisionNormPipelineWith(
+        a,
+        ctx,
+        gpu.Context.createPipeline,
+        gpu.Context.destroyPipeline,
+        ctx.caps,
+        ctx.has_full_subgroups,
+        build_wave32,
+        build_legacy,
+        name,
+    );
+}
+
 pub const VisionEncoder = struct {
     a: std.mem.Allocator,
     ctx: *gpu.Context,
@@ -160,45 +219,25 @@ pub const VisionEncoder = struct {
         else
             "model.multi_modal_projector";
 
-        const ln_spv = try buildVitLayerNorm(a);
-        defer a.free(ln_spv);
-        const lin_spv = try buildVitLinearAct(a);
-        defer a.free(lin_spv);
-        const add_spv = try buildVitAddBf16(a);
-        defer a.free(add_spv);
-        const rope_spv = try buildVitApplyRopeQk(a);
-        defer a.free(rope_spv);
-        const attn_spv = try buildVitBidirAttn(a);
-        defer a.free(attn_spv);
-        const pool_spv = try buildVitGemma3PoolRmsNorm(a);
-        defer a.free(pool_spv);
+        var pipes = try vision_load.createPipelines(a, ctx);
+        var pipes_owned = true;
+        errdefer if (pipes_owned) pipes.destroy(ctx);
 
-        const p_ln = try ctx.createPipeline(ln_spv, "vit_layer_norm", false);
-        errdefer ctx.destroyPipeline(p_ln);
-        const p_lin = try ctx.createPipeline(lin_spv, "vit_linear_act", true);
-        errdefer ctx.destroyPipeline(p_lin);
-        const p_add = try ctx.createPipeline(add_spv, "vit_add_bf16", false);
-        errdefer ctx.destroyPipeline(p_add);
-        const p_rope = try ctx.createPipeline(rope_spv, "vit_apply_rope_qk", false);
-        errdefer ctx.destroyPipeline(p_rope);
-        const p_attn = try ctx.createPipeline(attn_spv, "vit_bidir_attn", true);
-        errdefer ctx.destroyPipeline(p_attn);
-        const p_pool = try ctx.createPipeline(pool_spv, "vit_gemma3_pool_rmsnorm", false);
-        errdefer ctx.destroyPipeline(p_pool);
-
+        const blocks = try a.alloc(VitBlockWeights, vc.depth);
         var enc = VisionEncoder{
             .a = a,
             .ctx = ctx,
             .c = vc,
-            .p_ln = p_ln,
-            .p_lin = p_lin,
-            .p_add = p_add,
-            .p_rope = p_rope,
-            .p_attn = p_attn,
-            .p_pool_norm = p_pool,
-            .blocks = try a.alloc(VitBlockWeights, vc.depth),
+            .p_ln = pipes.ln,
+            .p_lin = pipes.lin,
+            .p_add = pipes.add,
+            .p_rope = pipes.rope,
+            .p_attn = pipes.attn,
+            .p_pool_norm = pipes.pool_norm,
+            .blocks = blocks,
             .patch_k = 3 * vc.patch_size * vc.patch_size,
         };
+        pipes_owned = false;
         errdefer enc.deinit();
 
         if (vc.kind == .qwen35_vl) {
@@ -248,6 +287,7 @@ pub const VisionEncoder = struct {
             const orig = try img.probeImageSize(raw_bytes);
             const factor: u32 = @intCast(c.patch_size * c.spatial_merge_size);
             const hw = img.smartResizeQwen(orig[1], orig[0], factor, c.min_pixels, c.max_pixels);
+            if (hw[0] == 0 or hw[1] == 0) return error.InvalidImage;
             const rgb = try img.decodeAndResize(a, raw_bytes, hw[1], hw[0]);
             defer rgb.deinit(a);
             const patches = try img.packQwenPatchesF32(a, rgb, @intCast(c.patch_size), @intCast(c.spatial_merge_size));
@@ -265,6 +305,7 @@ pub const VisionEncoder = struct {
     }
 
     pub fn encodePatchesBf16(self: *VisionEncoder, a: std.mem.Allocator, patches_bf16: []const u16, grid_h: u32, grid_w: u32) !EncodedImage {
+        _ = try self.c.validatePatchShape(patches_bf16.len, grid_h, grid_w);
         const patches_f32 = try a.alloc(f32, patches_bf16.len);
         defer a.free(patches_f32);
         for (patches_bf16, 0..) |v, i| patches_f32[i] = bf16ToF32(v);
@@ -274,7 +315,7 @@ pub const VisionEncoder = struct {
     // Run the Vulkan ViT pipeline on pre-packed F32 patches [grid_h * grid_w, 3 * P * P].
     pub fn encodePatches(self: *VisionEncoder, a: std.mem.Allocator, patches_f32: []const f32, grid_h: u32, grid_w: u32) !EncodedImage {
         const c = self.c;
-        const n_patches: usize = @as(usize, grid_h) * grid_w;
+        const n_patches = try c.validatePatchShape(patches_f32.len, grid_h, grid_w);
         const vh = c.hidden_size;
         const vi = c.intermediate_size;
         const hd = c.headDim();
@@ -542,4 +583,10 @@ test "vision spirv kernels validate and qwen 2d pos/rope tables" {
     computeQwenRopeTables(vc, cos_t, sin_t, 2, 2);
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), cos_t[0], 1e-6);
     try std.testing.expectApproxEqAbs(@as(f32, 0.0), sin_t[0], 1e-6);
+}
+
+test "vision BF16 preserves NaNs and RNE bits" {
+    const bits = [_]u32{ 0x7f800001, 0xff800001, 0x7fffffff, 0xffffffff, 0x7fc01234, 0xffc01234, 0, 0x80000000, 0x7f800000, 0xff800000, 0x3f808000, 0x3f818000 };
+    const want = [_]u16{ 0x7fc0, 0xffc0, 0x7fff, 0xffff, 0x7fc0, 0xffc0, 0, 0x8000, 0x7f80, 0xff80, 0x3f80, 0x3f82 };
+    for (bits, want) |b, w| try std.testing.expectEqual(w, f32ToBf16(@bitCast(b)));
 }

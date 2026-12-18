@@ -182,14 +182,21 @@ fn engram(x: *const Ctx, e: mtl.ComputeEncoder, b: *const Bufs, l: *const weight
     const w = l.engram orelse return error.EngramWeightsMissing;
     const p = &x.p.engram;
     const call = engramCall(x.c, x.rows);
-    // an EXL3 pack's wkv is a trellis group, the release's an FP8 projection
-    const x3: ?weights.X3Matrix = if (l.x3) |*m| m.m.engram_wkv orelse return error.EngramWeightsMissing else null;
-    if (x3 != null and (w.wkv.n != 0 or w.wkv.k != 0)) return error.BadEngramShape;
-    const kn = if (x3) |v| [2]usize{ v.k, v.n } else [2]usize{ w.wkv.k, w.wkv.n };
+    // an EXL3 pack's wkv is a trellis group, its dense sibling bf16, the release's an FP8 projection
+    const x3: ?weights.X3Matrix = if (l.x3) |*m| m.m.engram_wkv else null;
+    const bf16: ?weights.DenseHalf = if (l.x3 != null) w.wkv_bf16 else null;
+    if (l.x3 != null and x3 == null and bf16 == null) return error.EngramWeightsMissing;
+    if (x3 != null and bf16 != null) return error.BadEngramShape;
+    if ((x3 != null or bf16 != null) and (w.wkv.n != 0 or w.wkv.k != 0)) return error.BadEngramShape;
+    const kn = if (x3) |v| [2]usize{ v.k, v.n } else if (bf16) |v| [2]usize{ v.k, v.n } else [2]usize{ w.wkv.k, w.wkv.n };
     if (kn[0] != call.cols * eng.head or kn[1] != call.n) return error.BadEngramShape;
     try eng.encodeAq(p, e, cv(eng.Ref, b.rows[li]), cv(eng.Ref, b.emb), call);
     e.barrier();
-    if (x3) |v| try x.x3Proj(e, v, b.emb, b.ekv, false) else {
+    if (x3) |v| {
+        try x.x3ProjWave(e, v, b.emb, b.ekv, false);
+    } else if (bf16) |v| {
+        try g.mv(&x.p.glue, e, b.emb, v.w, b.ekv, x.rows, v.k, v.n, false);
+    } else {
         // the projection on the MMA tile at the rows it takes (the same bits), else on the row kernel
         const t = pipelines.fp8_tile;
         const tc: t.Call = .{ .k = w.wkv.k, .n = w.wkv.n, .rows = x.rows, .out = .bf16 };

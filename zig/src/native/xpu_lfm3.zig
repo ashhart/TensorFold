@@ -16,6 +16,9 @@ pub const cache_rules: api.prompt_cache.Rules = .{ .min_prompt = 0, .min_gap = 6
 /// Copies drafted after an 8-token match (the core's 4 lost 6% on a short chat on Iris Xe; XPU_COPY_MATCH overrides).
 pub const copy_match: i64 = 8;
 
+/// LFM3 draws the first reply from the last prompt row. The reply may fill the advertised context.
+pub const extra_context_rows: usize = 0;
+
 /// Rows of one prompt window (pdense above one row; the scratch is sized for it): 128 beat 32 and 64 on Iris Xe.
 const prompt_rows: u32 = 128;
 

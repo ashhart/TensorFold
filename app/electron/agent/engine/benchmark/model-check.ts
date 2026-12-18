@@ -21,11 +21,13 @@ export interface BenchmarkModelCheckDeps {
   status: () => Promise<Pick<EngineStatus, 'version'>>
 }
 
-export async function checkBenchmarkModel(deps: BenchmarkModelCheckDeps, model: string): Promise<{ revision: string; configSha256: string; engineVersion: string }> {
+export async function checkBenchmarkModel(deps: BenchmarkModelCheckDeps, model: string): Promise<{ revision: string; configSha256: string; engineVersion: string; snapshot: string }> {
   const installed = await deps.installed.list(true)
   const entry = installed.find(item => item.repo === model)
-  if (!entry || entry.fitsMemory !== true || entry.source === 'library' || isLocalModelId(model) || !(await hasCachedSnapshot(deps.hub(), model))) throw new Error('Choose a cached installed checkpoint confirmed to fit this Mac.')
-  const revision = (await fs.readFile(path.join(repoCacheDir(deps.hub(), model), 'refs', 'main'), 'utf8')).trim()
+  // The app launches its pinned revision when it has one; another HF client may have moved refs/main since.
+  const pinned = entry && !isLocalModelId(model) ? await deps.revisions.revision(model) : null
+  if (!entry || entry.fitsMemory !== true || entry.source === 'library' || isLocalModelId(model) || !(pinned || await hasCachedSnapshot(deps.hub(), model))) throw new Error('Choose a cached installed checkpoint confirmed to fit this Mac.')
+  const revision = pinned ?? (await fs.readFile(path.join(repoCacheDir(deps.hub(), model), 'refs', 'main'), 'utf8')).trim()
   const snapshot = await deps.revisions.snapshot(model, revision)
   const argument = await deps.installed.argument(model)
   if (argument !== model) {
@@ -35,5 +37,5 @@ export async function checkBenchmarkModel(deps: BenchmarkModelCheckDeps, model: 
   const status = await deps.status()
   const engineVersion = assertBundledBenchmarkVersion(status.version)
   await deps.installed.info(model)
-  return { revision, configSha256: createHash('sha256').update(await fs.readFile(path.join(snapshot, 'config.json'))).digest('hex'), engineVersion }
+  return { revision, configSha256: createHash('sha256').update(await fs.readFile(path.join(snapshot, 'config.json'))).digest('hex'), engineVersion, snapshot }
 }

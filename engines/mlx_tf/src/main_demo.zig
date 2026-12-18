@@ -7,19 +7,31 @@ const Model = main_mod.Model;
 const Tokenizer = main_mod.Tokenizer;
 const nowMs = main_mod.nowMs;
 
-pub fn cmdDualRewind(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, rest: []const [:0]const u8) !u8 {
-    var tail_w: u32 = 64;
-    var gen_check: usize = 64;
+const DualRewindArgs = struct { tail_w: u32 = 64, gen_check: usize = 64 };
+
+/// Dual-rewind flags; null for `--gen 0`, since every policy row stores and compares its first token at index 0.
+fn parseDualRewindArgs(rest: []const [:0]const u8) !?DualRewindArgs {
+    var out: DualRewindArgs = .{};
     var i: usize = 0;
     while (i < rest.len) : (i += 1) {
         if (std.mem.eql(u8, rest[i], "--window") and i + 1 < rest.len) {
             i += 1;
-            tail_w = try std.fmt.parseInt(u32, rest[i], 10);
+            out.tail_w = try std.fmt.parseInt(u32, rest[i], 10);
         } else if (std.mem.eql(u8, rest[i], "--gen") and i + 1 < rest.len) {
             i += 1;
-            gen_check = try std.fmt.parseInt(usize, rest[i], 10);
+            out.gen_check = try std.fmt.parseInt(usize, rest[i], 10);
         }
     }
+    return if (out.gen_check == 0) null else out;
+}
+
+pub fn cmdDualRewind(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, rest: []const [:0]const u8) !u8 {
+    const args = (try parseDualRewindArgs(rest)) orelse {
+        std.debug.print("Error: tf-rewind needs --gen >= 1.\n", .{});
+        return 2;
+    };
+    const tail_w = args.tail_w;
+    const gen_check = args.gen_check;
 
     var tok = try Tokenizer.load(a, model_dir);
     defer tok.deinit();
@@ -444,4 +456,15 @@ pub fn cmdTimeline(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u
     }
     std.debug.print("  TOTAL GPU CLOCK:               {d:6.3} ms\n", .{total_us / 1000.0});
     return 0;
+}
+
+test "dual rewind: --gen 0 refuses before any token buffer is sized" {
+    const def = (try parseDualRewindArgs(&.{})).?;
+    try std.testing.expectEqual(@as(u32, 64), def.tail_w);
+    try std.testing.expectEqual(@as(usize, 64), def.gen_check);
+    const one = (try parseDualRewindArgs(&.{ "--window", "32", "--gen", "1" })).?;
+    try std.testing.expectEqual(@as(u32, 32), one.tail_w);
+    try std.testing.expectEqual(@as(usize, 1), one.gen_check);
+    try std.testing.expectEqual(@as(?DualRewindArgs, null), try parseDualRewindArgs(&.{ "--gen", "0" }));
+    try std.testing.expectError(error.Overflow, parseDualRewindArgs(&.{ "--window", "4294967296" }));
 }

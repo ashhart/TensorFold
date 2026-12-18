@@ -93,6 +93,18 @@ pub const Dedup = struct {
     }
 };
 
+/// Every rank's top-k selection of a packed window, gathered [W, entries] int32; every rank packs rank 0's.
+pub const Agree = struct {
+    buf: u64,
+    entries: u64,
+
+    /// A window whose selection fits the scratch; larger windows use dense exchange.
+    pub fn covers(g: Agree, a: PackArgs) bool {
+        const n = @as(u64, a.rows) * a.k;
+        return n > 0 and n <= g.entries;
+    }
+};
+
 /// TF_DSV41_KV_SPLIT_DEDUP=1: packed exchanges send each slot's unique rows (default off).
 pub fn dedupOn() !bool {
     return @import("sys").environment.read(bool, "TF_DSV41_KV_SPLIT_DEDUP", false);
@@ -425,6 +437,8 @@ pub const Exchange = struct {
     var_ok: bool = false,
     /// TF_DSV41_KV_SPLIT_DEDUP's scratch (null: off)
     dedup: ?Dedup = null,
+    /// The gathered selections (null: the caller gives every rank the same selection, as the host tests do)
+    agree: ?Agree = null,
 
     /// An exchange under `mode`; every rank calls it alike outside graphs (`on` asks the communicator once).
     pub fn init(comm: tp.Collective, kernels: Kernels, mode: Compact) !Exchange {
@@ -439,11 +453,18 @@ pub const Exchange = struct {
     /// The window's exchange as the knob says: densePacked where `packs`, else dense (a.lens unused then).
     pub fn window(x: Exchange, a: PackArgs, recv: DevicePtr, stream: Stream) !void {
         if (x.packs(@as(u64, a.rows) * a.k * a.row_bytes)) {
-            if (x.dedup) |d| if (x.kernels.vtable.dedup) |f| if (d.covers(a)) {
-                try f(x.kernels.ptr, d.args(a), stream);
-                return x.comm.allGatherV(a.send, recv, @as(usize, a.rows) * a.k * a.row_bytes, a.lens, .u8, stream);
+            var p = a;
+            if (x.agree) |g| {
+                if (!g.covers(a)) return x.dense(a.dense(), recv, stream);
+                // places and lengths count each owner's entries: ranks whose top-k differs at a tie share rank 0's
+                try x.comm.allGather(a.sel, g.buf, 4 * @as(usize, a.rows) * a.k, .u8, stream);
+                p.sel = g.buf;
+            }
+            if (x.dedup) |d| if (x.kernels.vtable.dedup) |f| if (d.covers(p)) {
+                try f(x.kernels.ptr, d.args(p), stream);
+                return x.comm.allGatherV(p.send, recv, @as(usize, p.rows) * p.k * p.row_bytes, p.lens, .u8, stream);
             };
-            return x.densePacked(a, recv, stream);
+            return x.densePacked(p, recv, stream);
         }
         return x.dense(a.dense(), recv, stream);
     }

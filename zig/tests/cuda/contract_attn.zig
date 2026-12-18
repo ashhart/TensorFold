@@ -123,9 +123,13 @@ pub const Ref = struct {
 
 /// Gate 4's values: odd integers, every other one times 64 (bf16-exact), the second half cancelling the first.
 pub fn mirrored(rng: std.Random, out: []f32) void {
+    mirroredScaled(rng, out, 64);
+}
+
+pub fn mirroredScaled(rng: std.Random, out: []f32, scale: u32) void {
     const h = out.len / 2;
     for (0..h) |i| {
-        const v: f32 = @floatFromInt((1 + 2 * rng.uintLessThan(u32, 128)) * @as(u32, if (i % 2 == 1) 64 else 1));
+        const v: f32 = @floatFromInt((1 + 2 * rng.uintLessThan(u32, 128)) * (if (i % 2 == 1) scale else 1));
         out[i] = v;
         out[h + i] = (if (i < 8) @as(f32, 1) else 0) - v;
     }

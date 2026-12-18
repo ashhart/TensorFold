@@ -30,13 +30,29 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, m: 
                 .x_stride = c.hidden,
                 .bf16_w = 1,
             });
-            try lane.gateUp(p, e, m.m.shared[0], m.m.shared[2], s.hq2, s.sact, s.sactq, R, c.swiglu_limit, s.x3);
-            if (fin) |mx| f.mixFinish(&x.p.fused, e, mx, R);
-            g.route(sh.route, e, rt, R, sh.topk, c.routed_scale);
-            e.barrier();
-            try x.x3Proj(e, m.m.shared[1], s.sactq, s.sout, false);
-            ex.use(e, w.backing());
-            try lane.expertsFast(fp, e, s.hq2, m.experts, s.picks, s.wts, s.sout, s.mout, s.x3, R, c.hidden, c.expert_width, sh.topk, c.swiglu_limit, true);
+            if (p.fast_decode != null and R <= 8) {
+                // the opt-in decode: the shared expert and the routed experts in six overlapped stages, one launch
+                if (fin) |mx| f.mixFinish(&x.p.fused, e, mx, R);
+                g.route(sh.route, e, rt, R, sh.topk, c.routed_scale);
+                e.barrier();
+                ex.use(e, w.backing());
+                lane.moeFastDecode(p, e, m.m.shared[0], m.m.shared[2], m.m.shared[1], m.experts, s.hq2, s.picks, s.wts, s.sact, s.sactq, s.sout, s.mout, s.x3, R, c.hidden, c.expert_width, sh.topk, c.swiglu_limit) catch |err| switch (err) {
+                    error.ScratchTooSmall, error.UnsupportedExl3FastDecode => {
+                        try lane.gateUp(p, e, m.m.shared[0], m.m.shared[2], s.hq2, s.sact, s.sactq, R, c.swiglu_limit, s.x3);
+                        try x.x3Proj(e, m.m.shared[1], s.sactq, s.sout, false);
+                        try lane.expertsFast(fp, e, s.hq2, m.experts, s.picks, s.wts, s.sout, s.mout, s.x3, R, c.hidden, c.expert_width, sh.topk, c.swiglu_limit, true);
+                    },
+                    else => return err,
+                };
+            } else {
+                try lane.gateUp(p, e, m.m.shared[0], m.m.shared[2], s.hq2, s.sact, s.sactq, R, c.swiglu_limit, s.x3);
+                if (fin) |mx| f.mixFinish(&x.p.fused, e, mx, R);
+                g.route(sh.route, e, rt, R, sh.topk, c.routed_scale);
+                e.barrier();
+                try x.x3Proj(e, m.m.shared[1], s.sactq, s.sout, false);
+                ex.use(e, w.backing());
+                try lane.expertsFast(fp, e, s.hq2, m.experts, s.picks, s.wts, s.sout, s.mout, s.x3, R, c.hidden, c.expert_width, sh.topk, c.swiglu_limit, true);
+            }
             g.hcpost(&x.p.glue, e, s.mout, j.res, j.post, j.comb, j.out, R, c.hidden);
             return;
         }

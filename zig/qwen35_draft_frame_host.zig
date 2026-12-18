@@ -15,17 +15,21 @@ test "Draft frames: a grown tree's node budget past the block (TF_DRAFT_NODES) s
     var ctx: q.draft.Ctx = .{ .ring = .{ .d = undefined, .ptr = 0x1000, .len = 1 }, .begin = 0, .end = 100 };
     var refs = [_]*q.draft.Ctx{&ctx};
     var items = [_]lanes.drafter.Hold{.{ .stream = @ptrFromInt(0x1000), .pending = 1, .position = 101, .depth = 15 }};
-    try F.stage(c, &items, &refs, &storage);
+    const plain = try q.draft.tree.nodes();
+    try F.stage(c, plain, &items, &refs, &storage);
     items[0].depth = 16;
-    try std.testing.expectError(error.BadDraftFrame, F.stage(c, &items, &refs, &storage));
+    try std.testing.expectError(error.BadDraftFrame, F.stage(c, plain, &items, &refs, &storage));
     _ = setenv("TF_DRAFT_NODES", "24", 1);
     defer _ = unsetenv("TF_DRAFT_NODES");
+    // the budget is the drafter's, read as Draft.init reads it; staging no longer rereads the environment
+    const grown = try q.draft.tree.nodes();
     items[0].depth = 24;
-    try F.stage(c, &items, &refs, &storage);
+    try std.testing.expectError(error.BadDraftFrame, F.stage(c, plain, &items, &refs, &storage));
+    try F.stage(c, grown, &items, &refs, &storage);
     items[0].depth = 25;
-    try std.testing.expectError(error.BadDraftFrame, F.stage(c, &items, &refs, &storage));
+    try std.testing.expectError(error.BadDraftFrame, F.stage(c, grown, &items, &refs, &storage));
     items[0].depth = 24;
-    try std.testing.expectError(error.BadDraftFrame, F.stage(config(), &items, &refs, &storage));
+    try std.testing.expectError(error.BadDraftFrame, F.stage(config(), grown, &items, &refs, &storage));
 }
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 extern "c" fn unsetenv(name: [*:0]const u8) c_int;
@@ -52,6 +56,7 @@ test "Draft frames: a common frame stages each stream's own ring positions and p
     try std.testing.expect(@hasDecl(q.draft, "frame"));
     if (comptime @hasDecl(q.draft, "frame")) {
         const F = q.draft.frame;
+        const nodes = try q.draft.tree.nodes();
         var storage: [F.stagedLen(2)]u8 align(8) = undefined;
         var contexts: [128]q.draft.Ctx = undefined;
         var refs: [128]*q.draft.Ctx = undefined;
@@ -61,7 +66,7 @@ test "Draft frames: a common frame stages each stream's own ring positions and p
             ref.* = ctx;
             it.* = .{ .stream = @ptrFromInt(0x1000 + i * @alignOf(lanes.Stream)), .pending = @intCast(i), .position = 2049 + i, .depth = 7 };
         }
-        try F.stage(config(), &items, &refs, &storage);
+        try F.stage(config(), nodes, &items, &refs, &storage);
         const ids = std.mem.bytesAsSlice(u32, storage[0 .. 128 * 8 * 4]);
         const segments = F.segments(&storage);
         for (items, contexts, segments[0..128], 0..) |it, ctx, sg, i| {
@@ -72,12 +77,12 @@ test "Draft frames: a common frame stages each stream's own ring positions and p
             try std.testing.expectEqual(@as(i64, @intCast(ctx.end)), sg.position);
         }
         items[127].position -= 1;
-        try std.testing.expectError(error.DraftContextBehind, F.stage(config(), &items, &refs, &storage));
+        try std.testing.expectError(error.DraftContextBehind, F.stage(config(), nodes, &items, &refs, &storage));
         items[127].position += 1;
         refs[127] = refs[0];
         items[127].position = items[0].position;
-        try std.testing.expectError(error.OverlappingDraftContexts, F.stage(config(), &items, &refs, &storage));
-        try std.testing.expectError(error.BadDraftFrame, F.stage(config(), &.{}, &.{}, &storage));
+        try std.testing.expectError(error.OverlappingDraftContexts, F.stage(config(), nodes, &items, &refs, &storage));
+        try std.testing.expectError(error.BadDraftFrame, F.stage(config(), nodes, &.{}, &.{}, &storage));
     }
 }
 

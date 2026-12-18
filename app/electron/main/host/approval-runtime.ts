@@ -136,9 +136,15 @@ export function createApprovalRuntime(deps: ApprovalRuntimeDeps) {
           controller.signal.removeEventListener('abort', onAbort)
           deps.pendingApprovals.delete(callId)
           deps.pendingApprovalMeta.delete(callId)
+          const live = store.jobs.find((candidate) => candidate.id === jobHandle?.get()?.id)
           resolvePersistedJobApproval(callId, d, jobHandle)
           const job = jobHandle?.get()
-          if (job && !controller.signal.aborted) jobHandle?.set(deps.patchJob(job, { status: 'running', blockedReason: null }))
+          if (job && !controller.signal.aborted) {
+            // resolveJobApproval releases the lease for restored approvals; this run is still live and keeps it.
+            const lease = { leaseOwner: live?.leaseOwner ?? null, leaseExpiresAt: live?.leaseExpiresAt ?? null, currentRunId: live?.currentRunId ?? null }
+            const waiting = (job.pendingApprovals ?? []).some((approval) => !approval.resolvedAt)
+            jobHandle?.set(deps.patchJob(job, waiting ? { ...lease, status: 'waiting_approval' } : { ...lease, status: 'running', blockedReason: null }))
+          }
           resolve(d)
         }
         deps.pendingApprovals.set(callId, done)

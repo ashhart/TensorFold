@@ -390,6 +390,7 @@ export async function* runOpenCodeTurn(params: OpenCodeRunParams): AsyncGenerato
       }
       result = await events.next()
     }
+    if (!terminal && !params.signal?.aborted) throw new Error('OpenCode event stream ended before the turn completed.')
   } catch (error) {
     // User cancellation is a normal terminal state. Timeouts and protocol failures remain
     // explicit errors so callers cannot mistake a half-open server for a completed turn.

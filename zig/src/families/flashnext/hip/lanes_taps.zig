@@ -48,6 +48,8 @@ pub fn draftTarget(e: *const Engine) serve.draft.Target {
         .head = m.head,
         .taps = &m.taps,
         .tp = m.tp != null,
+        .tree_nodes = cache.max_window - 1,
+        .graphs = serve.draft_frame.graphsEnabled(e),
     };
 }
 
@@ -69,7 +71,7 @@ pub fn features(f: *const Fx, lane: *const Lane, taps: []const u32, start: u64, 
     const t = &f.e.weights.model.taps;
     if (taps.len != t.n or !std.mem.eql(u32, taps, t.layers[0..t.n])) return error.TapsMismatch;
     const ring = lane.caches.tap orelse return error.NoTaps;
-    const written = lane.caches.len + if (lane.pending) |p| p.rows else 0;
+    const written = @max(lane.caches.len + if (lane.pending) |p| p.rows else 0, lane.tapped_end);
     const end = start + count;
     if (count == 0 or start < lane.tapped_from or end > written) return error.RowsNotHeld;
     if (@max(start, end -| tap_window) < written -| t.rows) return error.RowsNotHeld;
@@ -101,6 +103,7 @@ test "features enforces tapped_from on resumed lanes, pending rows, and ring ret
     lane.caches.len = 200;
     lane.pending = .{ .tokens = undefined, .rows = 4 };
     lane.tapped_from = 128;
+    lane.tapped_end = 204;
 
     try std.testing.expectError(error.TapsMismatch, features(&fx, &lane, &.{19}, 128, 4));
     try std.testing.expectError(error.RowsNotHeld, features(&fx, &lane, &.{ 19, 35 }, 127, 4));
@@ -115,9 +118,18 @@ test "features enforces tapped_from on resumed lanes, pending rows, and ring ret
     try std.testing.expectEqual(be.Features.Space.device, got.space);
     try std.testing.expectEqual(be.Features.Dtype.bf16, got.dtype);
 
+    // Non-prefix tree keep advances caches.len along the kept path; the verified window stays in the tap ring.
+    lane.pending = null;
+    lane.caches.len = 202;
+    lane.tapped_end = 208;
+    const tree_view = try features(&fx, &lane, &.{ 19, 35 }, 200, 6);
+    try std.testing.expectEqual(@as(u64, 200), tree_view.offset);
+    try std.testing.expectEqual(@as(u32, 6), tree_view.rows);
+
     // Ring wrap: once written exceeds tap_rows, older rows outside tap_window are refused.
     lane.tapped_from = 0;
     lane.caches.len = tap_window + 1000;
+    lane.tapped_end = tap_window + 1000;
     lane.pending = null;
     try std.testing.expectError(error.RowsNotHeld, features(&fx, &lane, &.{ 19, 35 }, 0, 10));
     const fresh = try features(&fx, &lane, &.{ 19, 35 }, 500, 100);
@@ -239,4 +251,18 @@ test "setTaps and prepareFeatures invalidate idle pooled caches and reconcile f.
     try fx.lanes.put(gpa, &stream, &lane);
     try std.testing.expectError(error.TapsAfterStreams, prepareFeatures(&fx, &.{ 5, 15 }));
     try std.testing.expectEqual(@as(usize, 1), e.pool.slots.items.len);
+}
+
+test "draftTarget derives .graphs through draft_frame.graphsEnabled" {
+    var e: Engine = undefined;
+    e.o = .{};
+    e.act = .bf16;
+    e.weights.model.dims = std.mem.zeroes(@TypeOf(e.weights.model.dims));
+    e.weights.model.dims.hidden = 2048;
+    e.weights.model.dims.vocab = 248320;
+    e.weights.model.tp = null;
+    e.o.policy.graphs = .auto;
+    try std.testing.expect(draftTarget(&e).graphs);
+    e.o.policy.graphs = .off;
+    try std.testing.expect(!draftTarget(&e).graphs);
 }

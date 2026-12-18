@@ -306,7 +306,11 @@ export function RoomView({ id }: { id: string }) {
               <textarea
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void submit() } }}
+                onKeyDown={(e) => {
+                  // Enter that confirms an IME candidate must not start or steer the room with unfinished text.
+                  if (e.nativeEvent.isComposing || e.keyCode === 229 || e.nativeEvent.keyCode === 229) return
+                  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void submit() }
+                }}
                 onPaste={(e) => { const files = Array.from(e.clipboardData.files); if (files.length) { e.preventDefault(); void addFiles(files) } }}
                 rows={1}
                 placeholder={room.seats.length === 0 ? tx("Add at least one agent first…") : running ? tx("Steer the running room… try @reviewer, @builder, or @planner") : tx("Pose a problem for the room…")}

@@ -7,8 +7,10 @@ on:
     branches: [main]
     paths:
       - 'tools/perf_receipt.py'
+      - 'tools/verify_perf_golden.py'
       - 'tools/receipt_prompts.json'
       - 'tools/test_perf_receipt.py'
+      - 'tools/test_ci_perf_golden.py'
       - '.github/workflows/verify-perf-receipt.yml'
       - '.github/workflows/verify-perf-golden.yml'
   workflow_dispatch:
@@ -45,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           base_sha=$(git merge-base "$HEAD_SHA" "origin/$BASE_REF")
-          mapfile -t receipts < <(git diff --name-only --diff-filter=AM "$base_sha" "$HEAD_SHA" -- 'docs/receipts/perf-receipt*.json' 'docs/receipts/**/perf-receipt*.json')
+          mapfile -t receipts < <(git diff --name-only --no-renames --diff-filter=AM "$base_sha" "$HEAD_SHA" -- 'docs/receipts/perf-receipt*.json' 'docs/receipts/**/perf-receipt*.json')
           is_perf=$(python3 -c 'import json,os; lbls={x.lower() for x in json.loads(os.environ["LABELS_JSON"])}; print("1" if ("perf" in lbls or "kind:perf" in lbls) else "0")')
           if [ "${#receipts[@]}" -eq 0 ]; then
             if [ "$is_perf" = "1" ]; then
@@ -56,10 +58,12 @@ jobs:
             exit 0
           fi
           mkdir -p "$RUNNER_TEMP/perf-receipts"
+          idx=0
           for path in "${receipts[@]}"; do
             echo "== Verifying $path"
             python3 tools/perf_receipt.py verify "$path" --expect-base "$base_sha" --expect-head "$HEAD_SHA"
-            cp "$path" "$RUNNER_TEMP/perf-receipts/$(basename "$path")"
+            idx=$((idx + 1))
+            cp "$path" "$RUNNER_TEMP/perf-receipts/$(printf '%03d-' "$idx")$(basename "$path")"
           done
           python3 -c '
           import json, os, sys

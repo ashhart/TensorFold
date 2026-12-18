@@ -582,3 +582,6 @@ extern "C" __global__ void __launch_bounds__(kSelectThreads)
                      int top_k) {
     select_body(logits, pick, wts, items, members, capacity, experts, top_k);
 }
+
+#include "decode/conv_ring.hpp"
+#include "decode/moe_select_route.hpp"

@@ -4,15 +4,19 @@ const GdnHistCommitParams = owner_mod.GdnHistCommitParams;
 const GdnScanParams = owner_mod.GdnScanParams;
 const KvCompactParams = owner_mod.KvCompactParams;
 const Model = owner_mod.Model;
-const compileTreeSteps = owner_mod.compileTreeSteps;
 const nowMs = owner_mod.nowMs;
-const std = owner_mod.std;
-const executeForward = owner_mod.Model.executeForward;
+const verify_exec = @import("verify_tree_exec.zig");
+const keep_stage = @import("commit_keep_stage.zig");
+
+/// Verify rows index the embedding table on the GPU like prefill rows, so a draft id past the vocab refuses first.
+fn checkVerifyTokens(self: anytype, tokens: []const u32) error{TokenOutOfRange}!void {
+    for (tokens) |tok| if (tok >= self.c.vocab_size) return error.TokenOutOfRange;
+}
 
 pub const Methods = struct {
     pub fn verifyChain(self: *Model, tokens: []const u32) ![]const u32 {
         if (tokens.len == 0) return error.EmptyPrompt;
-        if (tokens.len > self.max_rows) return error.BatchTooLarge;
+        if (tokens.len > self.verify_rows) return error.BatchTooLarge;
         const rows: u32 = @intCast(tokens.len);
         var parents: [128]i32 = undefined;
         for (0..rows) |r| parents[r] = @as(i32, @intCast(r)) - 1;
@@ -20,86 +24,21 @@ pub const Methods = struct {
     }
 
     pub fn verifyTree(self: *Model, tokens: []const u32, parents: []const i32, is_tree: bool) ![]const u32 {
-        if (tokens.len == 0) return error.EmptyPrompt;
-        if (tokens.len > self.max_rows or parents.len != tokens.len) return error.BatchTooLarge;
-        const rows: u32 = @intCast(tokens.len);
-        if (@as(usize, self.pos) + rows > self.max_context) return error.ContextLengthExceeded;
-
-        const t_start = nowMs();
-
-        const tok_dst = self.tokens_buf.slice(u32, rows);
-        const pos_dst = self.positions_buf.slice(u32, rows);
-        const slot_dst = self.kv_slots_buf.slice(u32, rows);
-        const seq_dst = self.seq_lens_buf.slice(u32, rows);
-        const mask_dst = self.tree_masks_buf.slice([4]u32, rows);
-        const win_dst = self.conv_windows_buf.slice([4]u32, rows);
-        const step_dst = self.scan_steps_buf.slice(u32, rows);
-
-        // Compute depth, positions, KV slots, 128-bit ancestor masks, and 4-tap conv windows
-        var depths: [128]u32 = undefined;
-        for (0..rows) |r| {
-            const p = parents[r];
-            depths[r] = if (p < 0) 0 else depths[@intCast(p)] + 1;
-            tok_dst[r] = tokens[r];
-            pos_dst[r] = self.pos + depths[r];
-            slot_dst[r] = self.pos + @as(u32, @intCast(r));
-            seq_dst[r] = self.pos + @as(u32, @intCast(r)) + 1;
-
-            // Ancestor mask for FlashAttention
-            var mask: [4]u32 = .{ 0, 0, 0, 0 };
-            var cur: i32 = @intCast(r);
-            while (cur >= 0) {
-                const uc: u32 = @intCast(cur);
-                mask[uc >> 5] |= (@as(u32, 1) << @intCast(uc & 31));
-                cur = parents[uc];
-            }
-            mask_dst[r] = mask;
-
-            // 4-tap causal conv window walking 3 steps back along tree parents
-            var w: [4]u32 = undefined;
-            var node: i32 = @intCast(r);
-            var back_from_root: u32 = 0;
-            var tap_i: usize = 4;
-            while (tap_i > 0) {
-                tap_i -= 1;
-                if (node >= 0) {
-                    w[tap_i] = 3 + @as(u32, @intCast(node));
-                    node = parents[@intCast(node)];
-                } else {
-                    // 1 step before root -> history[2], 2 steps -> history[1], 3 steps -> history[0]
-                    w[tap_i] = if (back_from_root < 3) 2 - back_from_root else 0;
-                    back_from_root += 1;
-                }
-            }
-            win_dst[r] = w;
-        }
-
-        const slots_needed = if (is_tree) compileTreeSteps(parents, step_dst) else blk: {
-            for (0..rows) |r| step_dst[r] = @intCast(r);
-            break :blk @as(u32, 0);
-        };
-
-        try self.executeForward(rows, true, false, true, true, is_tree, slots_needed, t_start);
-        return self.out_tok_buf.slice(u32, rows);
+        try checkVerifyTokens(self, tokens);
+        try @import("owner_lifecycle.zig").admitStaging(self);
+        return verify_exec.verifyTree(self, tokens, parents, is_tree, nowMs());
     }
 
+    /// `accepted_rows` must be strictly increasing rows of the last verify; anything else refuses before staging.
     pub fn commitKeep(self: *Model, accepted_rows: []const u32) !void {
-        const keep_len: u32 = @intCast(accepted_rows.len);
-        std.debug.assert(keep_len > 0 and keep_len <= self.max_rows);
+        const plan = try keep_stage.stage(self, accepted_rows);
+        const keep_len = plan.keep_len;
+        const contiguous = plan.contiguous;
 
-        var contiguous = true;
-        const step_dst = self.scan_steps_buf.slice(u32, keep_len);
-        const keep_dst = self.keep_rows_buf.slice(u32, keep_len);
-        for (accepted_rows, 0..) |r, i| {
-            step_dst[i] = r;
-            keep_dst[i] = r;
-            if (r != i) contiguous = false;
-        }
-
-        // Compute new 3-tap history sources from [hist0, hist1, hist2, keep_qkv[accepted_rows...]]
-        const hist_src0: u32 = if (keep_len >= 3) 3 + accepted_rows[keep_len - 3] else if (keep_len == 2) 2 else 1;
-        const hist_src1: u32 = if (keep_len >= 2) 3 + accepted_rows[keep_len - 2] else 2;
-        const hist_src2: u32 = 3 + accepted_rows[keep_len - 1];
+        // New 3-tap history sources from [hist0, hist1, hist2, keep_qkv[accepted_rows...]]
+        const hist_src0 = plan.hist_src[0];
+        const hist_src1 = plan.hist_src[1];
+        const hist_src2 = plan.hist_src[2];
 
         const c = self.c;
         const n_lin = c.numLinearLayers();
@@ -188,3 +127,11 @@ pub const Methods = struct {
         self.pos += keep_len;
     }
 };
+
+test "verify: a drafted id past the target vocab refuses before any row is staged" {
+    const Fake = struct { c: struct { vocab_size: usize } };
+    const m: Fake = .{ .c = .{ .vocab_size = 16 } };
+    try checkVerifyTokens(&m, &.{ 0, 7, 15 });
+    try @import("std").testing.expectError(error.TokenOutOfRange, checkVerifyTokens(&m, &.{ 1, 16 }));
+    try @import("std").testing.expectError(error.TokenOutOfRange, checkVerifyTokens(&m, &.{0xFFFF_FFFF}));
+}

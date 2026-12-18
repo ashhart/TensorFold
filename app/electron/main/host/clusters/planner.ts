@@ -27,8 +27,11 @@ export async function buildClusterPlan(raw: ClusterPlanInput, options: {
     profiles.push(profile)
     if (input.members.length > 1 && !member.link) { blockers.push(`${host.label}: choose an explicit peer link before staging.`); stageAllowed = false; continue }
     if (input.transport !== 'tcp') {
-      const link = snapshot.links.find(link => link.transport === input.transport && link.available && link.verified && link.proof?.matched && input.members.some(other => other.nodeId === link.proof?.peerNodeId && other.rank !== member.rank))
-      if (!link || now - link.checkedAt > 60_000 || link.checkedAt > now + 5_000 || member.link && !link.devices.includes(member.link.device)) { blockers.push(`${host.label}: verify the selected data link on both machines; adapter discovery alone is insufficient.`); stageAllowed = false; continue }
+      // A selected link needs a proof to that exact peer on that exact device, not to any other member.
+      const peerNodeId = member.link ? input.members.find(other => other.rank === member.link!.peer && other.rank !== member.rank)?.nodeId : undefined
+      const link = snapshot.links.find(link => link.transport === input.transport && link.available && link.verified && link.proof?.matched
+        && (member.link ? !!peerNodeId && link.proof?.peerNodeId === peerNodeId && link.devices.includes(member.link.device) : input.members.some(other => other.nodeId === link.proof?.peerNodeId && other.rank !== member.rank)))
+      if (!link || now - link.checkedAt > 60_000 || link.checkedAt > now + 5_000) { blockers.push(`${host.label}: verify the selected data link on both machines; adapter discovery alone is insufficient.`); stageAllowed = false; continue }
     }
     const checked = await client.admission(memberAdmissionInput(input, member, host))
     if (checked.nodeId !== member.nodeId || checked.profile?.id !== profile.id) { blockers.push(`${host.label}: model admission no longer matches the reviewed engine.`); stageAllowed = false; continue }

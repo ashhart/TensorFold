@@ -184,6 +184,7 @@ fn openRank(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         } else id.internal = try cuda.tp_watch.takeId(io);
         var comm: cuda.nccl.Comm = null;
         try lib.check(lib.api.ncclCommInitRank(&comm, @intCast(p.world), id, @intCast(p.rank)), "ncclCommInitRank");
+        _ = try cuda.peer_fabric_nccl.verify(ctx.d, &lib, comm, p.rank, p.world);
         own.lib = lib;
         own.comm = comm;
     }

@@ -249,6 +249,23 @@ test "GLM MTP chain: admission and recording adapter fallback leave other modes 
     try t.expect(!loop.eligible(true, 2, 0, false, false, false, max_depth + 1));
 }
 
+test "GLM MTP chain: only the leader scores a sampled draw with a chance buffer" {
+    const Fixture = @import("test_support/glm_mtp_chain_fixture.zig").Fixture;
+    for (0..2) |rank| for ([_]bool{ false, true }) |sums| {
+        var f: Fixture = .{};
+        f.init(rank, true);
+        defer f.deinit();
+        f.e.cur.sampling = 9;
+        var out: [1]u32 = undefined;
+        var chances: [1]f64 = undefined;
+        try f.run(1, &out, if (sums) &chances else null);
+        const score = rank == 0 and sums;
+        try t.expectEqual(@as(usize, @intFromBool(score)), f.scores);
+        try t.expectEqual(f.drawn, out[0]);
+        if (score) try t.expectApproxEqAbs(@as(f64, 0.25), chances[0], 1e-6);
+    };
+}
+
 test "GLM MTP chain: gather or download refusal publishes no output and exact scratch extent fits" {
     const Fixture = @import("test_support/glm_mtp_chain_fixture.zig").Fixture;
     for ([_]bool{ false, true }) |read| {

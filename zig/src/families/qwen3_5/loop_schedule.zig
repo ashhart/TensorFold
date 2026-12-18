@@ -1,5 +1,6 @@
 //! Physical weights and independent state slots in execution order.
 const config = @import("loop_config.zig");
+const Order = @import("core").loop_order.Order;
 
 pub const max_steps = 512;
 pub const Step = struct {
@@ -56,10 +57,8 @@ pub const Schedule = struct {
 pub fn build(linear: []const bool, loop: ?config.Config) error{ ScheduleTooLarge, BadLoopConfig }!Schedule {
     var s: Schedule = .{};
     if (loop) |c| {
-        if (c.start >= c.end or c.end > linear.len or c.count == 0) return error.BadLoopConfig;
-        for (0..c.start) |i| try s.add(linear, i, c.mhc);
-        for (0..c.count) |_| for (c.start..c.end) |i| try s.add(linear, i, c.mhc);
-        for (c.end..linear.len) |i| try s.add(linear, i, c.mhc);
+        const order = try Order.init(linear.len, c.start, c.end, c.count);
+        for (0..order.len) |slot| try s.add(linear, order.at(slot).layer, c.mhc);
     } else for (0..linear.len) |i| try s.add(linear, i, null);
     return s;
 }

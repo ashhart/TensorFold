@@ -43,7 +43,7 @@ fn product(t: *Rig, p: Proj, hx: []const u16) ![]f32 {
             var acc: f64 = 0;
             var abs: f64 = 0;
             for (0..p.k) |j| {
-                const term = t.value(hx[r * p.k + j]) * quant.fp8.e4m3(p.codes[c * p.k + j]);
+                const term = rig.bf16Value(hx[r * p.k + j]) * quant.fp8.e4m3(p.codes[c * p.k + j]);
                 acc += term;
                 abs += @abs(term);
             }
@@ -84,7 +84,7 @@ fn product(t: *Rig, p: Proj, hx: []const u16) ![]f32 {
     for (want, 0..) |wv, i| {
         const tol = per_element * mag[i];
         if (mag[i] > 0) worst = @max(worst, @abs(@as(f64, got[i]) - wv) / tol);
-        if (@abs(@as(f64, got[i]) - wv) > tol) {
+        if (!@import("finite.zig").within(got[i], wv, tol)) {
             std.debug.print("fp8 {d}x{d} rows {d}: [{d}, {d}] is {d} against {d}, bound {d}\n", .{ p.n, p.k, rows, i / p.n, i % p.n, got[i], wv, tol });
             return error.TestUnexpectedResult;
         }
@@ -109,7 +109,7 @@ test "FP8: the product holds the format reference at one row, at three and at fi
         for ([_]usize{ 1, 3, 5 }) |rows| {
             const hx = try gpa.alloc(u16, rows * p.k);
             defer gpa.free(hx);
-            for (hx) |*v| v.* = t.bits(rng.unit());
+            for (hx) |*v| v.* = rig.bf16Bits(rng.unit());
             const got = try product(t, p, hx);
             gpa.free(got);
         }
@@ -125,7 +125,7 @@ test "FP8: a row's bits are the same alone and in a round of seventeen" {
     defer p.deinit();
     const hx = try gpa.alloc(u16, 17 * p.k);
     defer gpa.free(hx);
-    for (hx) |*v| v.* = t.bits(rng.unit());
+    for (hx) |*v| v.* = rig.bf16Bits(rng.unit());
     const alone = try product(t, p, hx[0..p.k]);
     defer gpa.free(alone);
     const round = try product(t, p, hx);

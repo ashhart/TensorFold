@@ -17,11 +17,14 @@ export function OutboundApprovalDialog({ event, busy, error, onConfirm, onClose 
 }) {
   const tx = useAuthoredText()
   const ref = useRef<HTMLDivElement>(null)
+  const latest = useRef({ busy, onClose })
+  latest.current = { busy, onClose }
+  // Mount-only: re-running on a new onClose or busy moved focus out of the dialog and back to its container.
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null
     ref.current?.focus()
     const key = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape' && !busy) { ev.preventDefault(); onClose() }
+      if (ev.key === 'Escape' && !latest.current.busy) { ev.preventDefault(); latest.current.onClose() }
       if (ev.key !== 'Tab') return
       const nodes = [...(ref.current?.querySelectorAll<HTMLElement>('button:not(:disabled), [tabindex="0"]') ?? [])]
       if (!nodes.length) { ev.preventDefault(); return }
@@ -31,7 +34,7 @@ export function OutboundApprovalDialog({ event, busy, error, onConfirm, onClose 
     }
     document.addEventListener('keydown', key)
     return () => { document.removeEventListener('keydown', key); previous?.focus() }
-  }, [busy, onClose])
+  }, [])
   const payload = event.outbound
   return <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4">
     <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="outbound-review-title" className="flex max-h-[85vh] w-full max-w-[620px] flex-col rounded-2xl border border-line-strong bg-card p-5 text-ink shadow-card outline-none">

@@ -214,7 +214,7 @@ def execute(options, server_factory=None):
             report["errors"].append("default startup reports drafts: none/off or lacks a draft-source label")
         if plain_label != "off":
             report["errors"].append("--no-drafts startup must report drafts: off")
-        if options.require_mtp and (not default_label or not re.match(r"^MTP(?: \+|$)", default_label)):
+        if options.require_mtp and (not default_label or not re.match(r"^MTP(?: \+| \(|,|$)", default_label)):
             report["errors"].append("MTP was required but default startup does not report MTP")
         for field in ("version", "backend", "device"):
             left = report["modes"]["default"]["health"].get(field)

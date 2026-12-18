@@ -76,6 +76,12 @@ export interface OutboundActionPreview {
 }
 
 const PREVIEW_EXCERPT_CHARS = 280
+const TARGET_CHARS = 200
+
+// A shortened target must say so: the approver cannot tell that recipients were cut off otherwise.
+function bounded(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+}
 
 function excerptOf(value: unknown): string {
   const raw = typeof value === 'string' ? value : value == null ? '' : JSON.stringify(value)
@@ -104,10 +110,13 @@ export function outboundActionPreview(toolName: string, args: Record<string, unk
     case 'calendar_create':
     case 'calendar_update': {
       const title = excerptOf(arg('title') ?? arg('summary'))
-      const when = [arg('start'), arg('end')].filter(Boolean).map(String).join(' → ')
+      // The calendar tool schemas send startAt/endAt; start/end stay accepted for older callers.
+      const when = [arg('startAt') ?? arg('start'), arg('endAt') ?? arg('end')].filter(Boolean).map(String).join(' → ')
       // Attendees are the TARGET of this action — the approver must see who gets invited
       // (same rule as the email recipient above). Bounded, not redacted.
-      const attendees = Array.isArray(arg('attendees')) ? (arg('attendees') as unknown[]).slice(0, 5).map(String).join(', ').slice(0, 200) : ''
+      const invited = Array.isArray(arg('attendees')) ? (arg('attendees') as unknown[]).map(String) : []
+      const more = invited.length > 5 ? ` (+${invited.length - 5} more)` : ''
+      const attendees = invited.length ? `${bounded(invited.slice(0, 5).join(', '), TARGET_CHARS - more.length)}${more}` : ''
       return preview('calendar', toolName === 'calendar_create' ? 'create event' : 'update event', attendees || 'calendar', [title, when].filter(Boolean).join(' · '), `${title || 'event'}${attendees ? ` with ${attendees}` : ''}`)
     }
     case 'browser_automation': {
@@ -123,7 +132,7 @@ export function outboundActionPreview(toolName: string, args: Record<string, unk
 function preview(connectorId: ConnectorId, action: string, target: string, excerpt: string, headline: string): OutboundActionPreview {
   // Targets stay VISIBLE (bounded, not redacted): who/where something goes is exactly
   // what the approver is deciding about. Only content excerpts get the redaction pass.
-  const boundedTarget = target.replace(/\s+/g, ' ').trim().slice(0, 200) || 'unspecified'
+  const boundedTarget = bounded(target.replace(/\s+/g, ' ').trim(), TARGET_CHARS) || 'unspecified'
   return {
     connectorId,
     action,

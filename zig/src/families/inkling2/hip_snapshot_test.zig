@@ -1,4 +1,4 @@
-//! Inkling 2 Mini's HIP snapshots on gfx1151 (only `inkling2-hip-state-test` runs this): every byte after a restore.
+//! Inkling 2 HIP snapshots on gfx1151/gfx942: byte-exact saved and restored state.
 const std = @import("std");
 const hip = @import("hip");
 const family = @import("inkling2_family");
@@ -20,9 +20,9 @@ const Gpu = struct {
         errdefer g.r.close();
         var buf: [64]u8 = undefined;
         const arch = try hip.Device.archName(&g.r, 0, &buf);
-        if (!std.mem.startsWith(u8, arch, "gfx1151")) {
-            std.debug.print("device 0 is {s}, not gfx1151\n", .{arch});
-            return error.NotGfx1151;
+        if (!(hip.caps.compatible("gfx1151", arch) or hip.caps.compatible("gfx942", arch))) {
+            std.debug.print("device 0 is {s}, not gfx1151 or gfx942\n", .{arch});
+            return error.UnsupportedArchitecture;
         }
         g.ctx = try hip.Context.init(&g.r, 0);
         errdefer g.ctx.deinit();

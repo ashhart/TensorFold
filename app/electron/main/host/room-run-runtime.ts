@@ -286,17 +286,29 @@ async function startRoomRun(roomId: string, problem: string, attachments?: Attac
   const autoStartAssignedTicket = async ({ target, text }: { seat: string; target: string; text: string }): Promise<string | null> => {
     const board = roomTickets().filter((t) => t.status !== 'completed')
     const hay = text.toLowerCase()
-    const inText = board.filter((t) => t.title.trim() && hay.includes(t.title.trim().toLowerCase()))
-    let tk = inText.length === 1 ? inText[0] : undefined
-    if (!tk && inText.length > 1) {
-      const matches = inText.slice(0, 4).map((t) => `"${t.title}"`).join(', ')
-      return `ASSIGN auto-start skipped: the text matches ${inText.length} open tickets (${matches}). Name one verbatim to start it.`
+    const key = (t: Ticket) => t.title.trim().toLowerCase()
+    const inText = board.filter((t) => key(t) && hay.includes(key(t)))
+    const spots = (needle: string) => {
+      const at: number[] = []
+      for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + 1)) at.push(i)
+      return at
+    }
+    // A title seen only inside a longer matching title ("Add auth" in "Add auth tests") is not named on its own.
+    const named = inText.filter((t) => {
+      const spans = inText.filter((o) => key(o).length > key(t).length && key(o).includes(key(t)))
+        .flatMap((o) => spots(key(o)).map((start) => [start, start + key(o).length]))
+      return spots(key(t)).some((at) => !spans.some(([start, end]) => at >= start && at + key(t).length <= end))
+    })
+    let tk = named.length === 1 ? named[0] : undefined
+    if (!tk && named.length > 1) {
+      const matches = named.slice(0, 4).map((t) => `"${t.title}"`).join(', ')
+      return `ASSIGN auto-start skipped: the text matches ${named.length} open tickets (${matches}). Name one verbatim to start it.`
     }
     if (!tk && inText.length === 0) {
       const remainder = text.replace(new RegExp(`\\b${target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'ig'), '').trim()
       const resolved = resolveTicket({ title: remainder })
       if (resolved.error) return `ASSIGN auto-start skipped: ${resolved.error}`
-      tk = resolved.ticket
+      if (resolved.ticket?.status !== 'completed') tk = resolved.ticket
     }
     if (!tk) return `ASSIGN to ${target} noted, but no open ticket title matched. Create the ticket with create_ticket first, then assign it.`
     if (tk.assignee && tk.assignee !== target) return `ASSIGN auto-start skipped: "${tk.title}" is already claimed by ${tk.assignee}.`

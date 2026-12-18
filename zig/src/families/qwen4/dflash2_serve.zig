@@ -18,7 +18,12 @@ pub fn Serve(comptime P: type, comptime E: type, comptime A: type, comptime L: t
         drafter: Drafter,
         /// Device bytes the drafter takes beside the engine: tensors, caches, scratch, kernel buffers and tap rings.
         pub fn deviceBytes(g: *const dw.Graph, streams: usize) usize {
-            const rings = streams * E.ringRows(@import("native_admission.zig").serving_window, 0) * E.tapRowBytes(g.config.tapIds().len, g.config.hidden);
+            return deviceBytesFor(g, streams, 0);
+        }
+        /// Device bytes including tap rings sized for a wider prompt window `prefill_window` (0: serving window).
+        pub fn deviceBytesFor(g: *const dw.Graph, streams: usize, prefill_window: usize) usize {
+            const win = @max(@import("native_admission.zig").serving_window, prefill_window);
+            const rings = streams * E.ringRows(win, 0) * E.tapRowBytes(g.config.tapIds().len, g.config.hidden);
             return ops_.deviceBytes(g, streams) + (if (@hasDecl(P, "draftKernelBytes")) P.draftKernelBytes() else 0) + rings;
         }
         pub fn open(a: std.mem.Allocator, platform: *P, e: *E, adapter: *A, g: *const dw.Graph, depth: u32, step_ms: f64) !*Self {
@@ -30,10 +35,13 @@ pub fn Serve(comptime P: type, comptime E: type, comptime A: type, comptime L: t
             errdefer o.deinit();
             s.* = .{ .a = a, .k = k, .o = o, .source = .{ .ops = o, .adapter = adapter }, .drafter = undefined };
             s.drafter = try Drafter.init(a, o.ops(), g, s.source.source(), depth, step_ms, e.slots.len);
+            s.drafter.batched = true;
+            if (@hasField(A, "tap_reach")) adapter.tap_reach = g.config.span() - 1;
             return s;
         }
         /// After the lane core and the drafted wrapper are gone, and the stream drained.
         pub fn deinit(s: *Self) void {
+            if (@hasField(A, "tap_reach")) s.source.adapter.tap_reach = 0;
             s.drafter.deinit();
             s.o.deinit();
             s.k.deinit();

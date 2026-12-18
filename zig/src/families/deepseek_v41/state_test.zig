@@ -14,6 +14,7 @@ test {
 }
 test {
     _ = @import("kv_io_test.zig");
+    _ = @import("cuda_kv_init_test.zig");
     inline for (.{ @import("forward.zig").Forward, @import("run.zig").Runner, @import("graphs.zig").Statics, @import("graphs.zig").EngramStage, @import("cuda_kv.zig").Kv, @import("forward_prefill.zig"), @import("longpf.zig"), @import("ced.zig"), @import("sessions_gpu.zig").Sessions, @import("slots.zig").SlotSet, @import("engine_hooks.zig") }) |m| std.testing.refAllDecls(m);
     _ = @import("kv_state.zig");
     _ = @import("ced_test.zig");

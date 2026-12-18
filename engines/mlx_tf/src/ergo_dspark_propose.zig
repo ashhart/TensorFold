@@ -31,7 +31,8 @@ pub const Methods = struct {
             }
             const dst = dst_ring + @as(usize, self.staged_count) * tap_stride;
             for (0..self.c.num_target_taps) |tp| {
-                const src_slice = self.target.tapRowBf16(tp, r);
+                const src_slice = self.target.tapRowBf16(tp, r) orelse return error.TargetTapsDisabled;
+                if (src_slice.len < self.c.hidden_size) return error.TargetTapsDisabled;
                 const src_bytes: [*]const u8 = @ptrCast(src_slice.ptr);
                 @memcpy(dst[tp * row_bytes ..][0..row_bytes], src_bytes[0..row_bytes]);
             }

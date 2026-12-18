@@ -3,6 +3,7 @@ const owner_mod = @import("gpu.zig");
 const Buffer = owner_mod.Buffer;
 const Context = owner_mod.Context;
 const Error = owner_mod.Error;
+const std = owner_mod.std;
 const vk = owner_mod.vk;
 const allocDeviceBuffer = owner_mod.Context.allocDeviceBuffer;
 const default_buffer_usage = owner_mod.Context.default_buffer_usage;
@@ -92,16 +93,16 @@ pub const Methods = struct {
             return null;
         }
         if (self.dev.bindBufferMemory(self.device, handle, memory, 0) != vk.VK_SUCCESS) {
-            self.dev.freeMemory(self.device, memory, null);
             self.dev.destroyBuffer(self.device, handle, null);
+            self.dev.freeMemory(self.device, memory, null);
             return null;
         }
 
         const addr_info = vk.VkBufferDeviceAddressInfo{ .buffer = handle };
         const gpu_addr = self.dev.getBufferDeviceAddress(self.device, &addr_info);
         if (gpu_addr == 0) {
-            self.dev.freeMemory(self.device, memory, null);
             self.dev.destroyBuffer(self.device, handle, null);
+            self.dev.freeMemory(self.device, memory, null);
             return null;
         }
 
@@ -155,7 +156,8 @@ pub const Methods = struct {
         if (!self.caps.has_ext_mem_win32 or self.dev.getMemoryWin32HandleKHR == null) {
             return error.Unsupported;
         }
-        const aligned_len = @max((byte_len + 4095) & ~@as(usize, 4095), 4096);
+        const rounded = std.math.add(usize, byte_len, 4095) catch return error.AllocFailed;
+        const aligned_len = @max(rounded & ~@as(usize, 4095), 4096);
         const ext_buf_ci = vk.VkExternalMemoryBufferCreateInfo{
             .handleTypes = vk.VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT,
         };
@@ -165,6 +167,9 @@ pub const Methods = struct {
             .usage = default_buffer_usage,
             .sharingMode = vk.VK_SHARING_MODE_EXCLUSIVE,
         };
+        // Register memory cleanup before buffer cleanup so LIFO errdefer destroys the buffer first.
+        var memory: vk.VkDeviceMemory = vk.VK_NULL_HANDLE;
+        errdefer if (memory != vk.VK_NULL_HANDLE) self.dev.freeMemory(self.device, memory, null);
         var handle: vk.VkBuffer = vk.VK_NULL_HANDLE;
         if (self.dev.createBuffer(self.device, &buf_ci, null, &handle) != vk.VK_SUCCESS) {
             return error.AllocFailed;
@@ -192,11 +197,9 @@ pub const Methods = struct {
             .allocationSize = req.size,
             .memoryTypeIndex = mem_idx,
         };
-        var memory: vk.VkDeviceMemory = vk.VK_NULL_HANDLE;
         if (self.dev.allocateMemory(self.device, &alloc_info, null, &memory) != vk.VK_SUCCESS) {
             return error.AllocFailed;
         }
-        errdefer self.dev.freeMemory(self.device, memory, null);
 
         if (self.dev.bindBufferMemory(self.device, handle, memory, 0) != vk.VK_SUCCESS) {
             return error.AllocFailed;
@@ -233,3 +236,102 @@ pub const Methods = struct {
         return out.?;
     }
 };
+
+test "gpu_host_memory rejects alignment overflow and destroys buffer before freeing memory" {
+    const Op = enum { destroy_buf, free_mem };
+    const Mock = struct {
+        var fail_bind: bool = false;
+        var fail_bda: bool = false;
+        var ops: [8]Op = undefined;
+        var ops_len: usize = 0;
+
+        fn push(op: Op) void {
+            if (ops_len < ops.len) {
+                ops[ops_len] = op;
+                ops_len += 1;
+            }
+        }
+
+        fn getHostProps(_: vk.VkDevice, _: vk.VkExternalMemoryHandleTypeFlags, _: ?*const anyopaque, out: *vk.VkMemoryHostPointerPropertiesEXT) callconv(vk.VKAPI_CALL) vk.VkResult {
+            out.memoryTypeBits = 1;
+            return vk.VK_SUCCESS;
+        }
+
+        fn createBuffer(_: vk.VkDevice, _: *const vk.VkBufferCreateInfo, _: ?*const anyopaque, out: *vk.VkBuffer) callconv(vk.VKAPI_CALL) vk.VkResult {
+            out.* = 11;
+            return vk.VK_SUCCESS;
+        }
+
+        fn destroyBuffer(_: vk.VkDevice, _: vk.VkBuffer, _: ?*const anyopaque) callconv(vk.VKAPI_CALL) void {
+            push(.destroy_buf);
+        }
+
+        fn getReqs(_: vk.VkDevice, _: vk.VkBuffer, out: *vk.VkMemoryRequirements) callconv(vk.VKAPI_CALL) void {
+            out.* = .{ .size = 4096, .alignment = 16, .memoryTypeBits = 1 };
+        }
+
+        fn allocMem(_: vk.VkDevice, _: *const vk.VkMemoryAllocateInfo, _: ?*const anyopaque, out: *vk.VkDeviceMemory) callconv(vk.VKAPI_CALL) vk.VkResult {
+            out.* = 22;
+            return vk.VK_SUCCESS;
+        }
+
+        fn freeMem(_: vk.VkDevice, _: vk.VkDeviceMemory, _: ?*const anyopaque) callconv(vk.VKAPI_CALL) void {
+            push(.free_mem);
+        }
+
+        fn bindMem(_: vk.VkDevice, _: vk.VkBuffer, _: vk.VkDeviceMemory, _: vk.VkDeviceSize) callconv(vk.VKAPI_CALL) vk.VkResult {
+            return if (fail_bind) vk.VK_ERROR_OUT_OF_DEVICE_MEMORY else vk.VK_SUCCESS;
+        }
+
+        fn getBda(_: vk.VkDevice, _: *const vk.VkBufferDeviceAddressInfo) callconv(vk.VKAPI_CALL) vk.VkDeviceAddress {
+            return if (fail_bda) 0 else 0x1000;
+        }
+
+        fn getWin32(_: vk.VkDevice, _: *const vk.VkMemoryGetWin32HandleInfoKHR, out: *?*anyopaque) callconv(vk.VKAPI_CALL) vk.VkResult {
+            out.* = @ptrFromInt(1);
+            return vk.VK_SUCCESS;
+        }
+
+        fn makeCtx() Context {
+            fail_bind = false;
+            fail_bda = false;
+            ops_len = 0;
+            var ctx: Context = undefined;
+            ctx.device = @ptrFromInt(1);
+            ctx.caps = .{ .has_ext_mem_win32 = true };
+            ctx.mem_props = std.mem.zeroes(vk.VkPhysicalDeviceMemoryProperties);
+            ctx.mem_props.memoryTypeCount = 1;
+            ctx.mem_props.memoryTypes[0] = .{ .propertyFlags = vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, .heapIndex = 0 };
+            ctx.dev.getMemoryHostPointerPropertiesEXT = getHostProps;
+            ctx.dev.createBuffer = createBuffer;
+            ctx.dev.destroyBuffer = destroyBuffer;
+            ctx.dev.getBufferMemoryRequirements = getReqs;
+            ctx.dev.allocateMemory = allocMem;
+            ctx.dev.freeMemory = freeMem;
+            ctx.dev.bindBufferMemory = bindMem;
+            ctx.dev.getBufferDeviceAddress = getBda;
+            ctx.dev.getMemoryWin32HandleKHR = getWin32;
+            return ctx;
+        }
+    };
+
+    var ctx = Mock.makeCtx();
+    try std.testing.expectError(error.AllocFailed, Methods.allocExportableWin32Buffer(&ctx, std.math.maxInt(usize) - 10));
+    try std.testing.expectEqual(@as(usize, 0), Mock.ops_len);
+
+    ctx = Mock.makeCtx();
+    Mock.fail_bda = true;
+    try std.testing.expectError(error.AllocFailed, Methods.allocExportableWin32Buffer(&ctx, 64));
+    try std.testing.expectEqualSlices(Op, &.{ .destroy_buf, .free_mem }, Mock.ops[0..Mock.ops_len]);
+
+    var host_buf: [4096]u8 align(4096) = @splat(0);
+    ctx = Mock.makeCtx();
+    Mock.fail_bind = true;
+    try std.testing.expectEqual(@as(?Buffer, null), Methods.tryImportHostHandle(&ctx, &host_buf, host_buf.len, 1, false));
+    try std.testing.expectEqualSlices(Op, &.{ .destroy_buf, .free_mem }, Mock.ops[0..Mock.ops_len]);
+
+    ctx = Mock.makeCtx();
+    Mock.fail_bda = true;
+    try std.testing.expectEqual(@as(?Buffer, null), Methods.tryImportHostHandle(&ctx, &host_buf, host_buf.len, 1, false));
+    try std.testing.expectEqualSlices(Op, &.{ .destroy_buf, .free_mem }, Mock.ops[0..Mock.ops_len]);
+}

@@ -147,8 +147,12 @@ pub const Loader = struct {
         const k8 = parts[0][0].dim(1);
         for (parts) |pt| {
             if (pt[0].dtype != .u32 or pt[1].dtype != .bf16 or pt[2].dtype != .bf16) return error.UnsupportedQuantization;
+            const rows = pt[0].dim(0);
             if (pt[0].dim(1) != k8 or pt[1].dim(1) * 8 != k8) return error.UnexpectedTensor;
-            n += pt[0].dim(0);
+            // uploads copy each tensor whole, so its bytes must match the rows this scratch is sized for
+            if (pt[1].dim(0) != rows or pt[2].dim(0) != rows or pt[2].dim(1) != pt[1].dim(1)) return error.UnexpectedTensor;
+            if (pt[0].bytes.len != rows * k8 * 4 or pt[1].bytes.len != rows * (k8 / 8) * 2 or pt[2].bytes.len != pt[1].bytes.len) return error.UnexpectedTensor;
+            n += rows;
         }
         const k = k8 * 8;
         const kg = k / 64;

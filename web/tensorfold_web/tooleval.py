@@ -11,6 +11,30 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
+_MAX_JSON_DEPTH = 128
+
+
+def _check_json_depth(text: str) -> None:
+    depth = 0
+    quoted = escaped = False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_JSON_DEPTH:
+                raise ValueError("JSON nesting exceeds the supported depth")
+        elif char in "]}":
+            depth -= 1
+
+
 CANDIDATES = ("~/.local/bin/tool-eval-bench", "~/peers/tool-eval-bench/bin/tool-eval-bench")
 # where uv lives when a service's PATH leaves it out: its own installer, cargo, Homebrew
 UV_CANDIDATES = ("~/.local/bin/uv", "~/.cargo/bin/uv", "/opt/homebrew/bin/uv", "/usr/local/bin/uv")
@@ -26,14 +50,15 @@ def find() -> str | None:
 
     for p in (os.environ.get("TOOL_EVAL_BENCH"), shutil.which("tool-eval-bench"),
               *(os.path.expanduser(c) for c in CANDIDATES)):
-        if p and os.access(p, os.X_OK):
+        if p and os.path.isfile(p) and os.access(p, os.X_OK):
             return p
     return None
 
 
 def install(run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> dict:
 
-    uv = shutil.which("uv") or next((p for p in (os.path.expanduser(c) for c in UV_CANDIDATES) if os.access(p, os.X_OK)), None)
+    uv = shutil.which("uv") or next((p for p in map(os.path.expanduser, UV_CANDIDATES)
+                                   if os.path.isfile(p) and os.access(p, os.X_OK)), None)
     if uv is None:
         raise RuntimeError("uv is needed to install it and is not on this machine: see https://docs.astral.sh/uv/, "
                            "then try again")
@@ -80,6 +105,7 @@ class Run:
         self.result = self.dir / "result.json"
         cmd = [*command(exe, base, model, full=full), "--json-file", str(self.result), "--output-dir", str(self.dir)]
         env = dict(os.environ)
+        env.pop("TOOL_EVAL_API_KEY", None)
         if key:
             env["TOOL_EVAL_API_KEY"] = key
         self.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -94,6 +120,7 @@ class Run:
         for line in self.proc.stderr:
             line = line.strip()
             try:
+                _check_json_depth(line)
                 event = json.loads(line)
             except ValueError:
                 self.lines = [*self.lines[-40:], line]      # its own messages, kept for the error said if it fails
@@ -118,7 +145,9 @@ class Run:
         if self.proc.returncode != 0 or not self.result.exists():
             raise RuntimeError(f"tool-eval-bench stopped ({self.proc.returncode}): "
                                + (" ".join(self.lines[-3:]) or "no message")[:300])
-        return json.loads(self.result.read_text())
+        text = self.result.read_text()
+        _check_json_depth(text)
+        return json.loads(text)
 
     def close(self) -> None:
         shutil.rmtree(self.dir, ignore_errors=True)

@@ -39,14 +39,7 @@ pub fn feed(self: anytype, cache: *st.Cache, ids: []const u32, stream: ?*lanes.S
         } else try fwd.run(self.model, s, cache, ids[at..end], .{ .taps = taps, .images = rows_of });
         if (capture) {
             const rows = end - at;
-            if (self.sink) |k| try k.take(k.ptr, stream.?, .{
-                .buffer = @intFromPtr(s.taps.?.id),
-                .offset = 0,
-                .rows = @intCast(rows),
-                .row_bytes = @intCast(st.feature_row_bytes),
-                .space = .device,
-                .dtype = .bf16,
-            }, @intCast(cache.len));
+            try recordCapturedTap(self, cache, stream.?, s.taps.?, rows);
             if (base + end == stream.?.prompt().len) {
                 if (cache.last_tap == null) {
                     cache.last_tap = try self.model.device.buffer(st.feature_row_bytes, mtl.ResourceOptions.shared);
@@ -63,4 +56,59 @@ pub fn feed(self: anytype, cache: *st.Cache, ids: []const u32, stream: ?*lanes.S
         if (stream) |sm| if (std.mem.indexOfScalar(u32, sm.reuse.marks, @intCast(cache.len)) != null) if (sm.reuse.hook) |k| k.at(k.ptr, sm, @intCast(cache.len));
     }
     try batch.drain();
+}
+
+fn recordCapturedTap(self: anytype, cache: *st.Cache, stream: *lanes.Stream, tap_buf: mtl.Buffer, rows: usize) !void {
+    if (self.sink) |k| try k.take(k.ptr, stream, .{
+        .buffer = @intFromPtr(tap_buf.id),
+        .offset = 0,
+        .rows = @intCast(rows),
+        .row_bytes = @intCast(st.feature_row_bytes),
+        .space = .device,
+        .dtype = .bf16,
+    }, @intCast(cache.len)) else {
+        cache.fill_tap = .{ .buf = tap_buf, .start = @intCast(cache.len), .rows = rows, .gen = self.tap_gen };
+    }
+}
+
+test "prefill_feed records cache.fill_tap when no feature sink is attached" {
+    const SinkCtx = struct {
+        calls: usize = 0,
+        last_rows: u32 = 0,
+        last_start: u64 = 0,
+        fn take(ptr: *anyopaque, _: *lanes.Stream, f: lanes.backend.Features, start: u64) anyerror!void {
+            const c: *@This() = @ptrCast(@alignCast(ptr));
+            c.calls += 1;
+            c.last_rows = f.rows;
+            c.last_start = start;
+        }
+    };
+    const FakeMetal = struct {
+        sink: ?lanes.backend.FeatureSink = null,
+        tap_gen: u64 = 9,
+    };
+    var cache: st.Cache = undefined;
+    cache.len = 32;
+    cache.fill_tap = .{};
+    const tap_buf: mtl.Buffer = .{ .id = @ptrFromInt(0x1000) };
+    const ids = [_]u32{ 1, 2 };
+    var stream = try lanes.Stream.init(std.testing.allocator, .{ .id = "pf-tap", .prompt = &ids, .max_new = 4 });
+    defer stream.deinit(std.testing.allocator);
+
+    var no_sink: FakeMetal = .{};
+    try recordCapturedTap(&no_sink, &cache, &stream, tap_buf, 16);
+    try std.testing.expect(cache.fill_tap.buf != null);
+    try std.testing.expectEqual(tap_buf.id, cache.fill_tap.buf.?.id);
+    try std.testing.expectEqual(@as(u64, 32), cache.fill_tap.start);
+    try std.testing.expectEqual(@as(usize, 16), cache.fill_tap.rows);
+    try std.testing.expectEqual(@as(?u64, 9), cache.fill_tap.gen);
+
+    cache.fill_tap = .{};
+    var sink_ctx: SinkCtx = .{};
+    var with_sink: FakeMetal = .{ .sink = .{ .ptr = &sink_ctx, .take = SinkCtx.take }, .tap_gen = 11 };
+    try recordCapturedTap(&with_sink, &cache, &stream, tap_buf, 16);
+    try std.testing.expectEqual(@as(usize, 1), sink_ctx.calls);
+    try std.testing.expectEqual(@as(u32, 16), sink_ctx.last_rows);
+    try std.testing.expectEqual(@as(u64, 32), sink_ctx.last_start);
+    try std.testing.expect(cache.fill_tap.buf == null);
 }

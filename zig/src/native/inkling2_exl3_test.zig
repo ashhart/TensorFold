@@ -220,3 +220,50 @@ test "Inkling native longest context accounts target, streams and shared draft s
     const shared = dspark.Drafter.scoreBytes(1) - dspark.Drafter.scoreBytes(0);
     try std.testing.expectEqual(@as(usize, 262144), longest(36 << 30, 262144, 8, fixed, token, shared));
 }
+
+fn startDrafted(streams: u32, with_shared: bool) !void {
+    const lanes = @import("lanes");
+    const be = @import("../families/inkling2/metal_exl3/backend.zig");
+    const Metal = be.Metal;
+    const t = std.testing;
+    var metal: Metal = undefined;
+    metal.options = .{ .capacity = 4096, .streams = streams, .budget = 0 };
+    metal.timed = st.window_rows;
+    metal.shared_timed = if (with_shared) be.shared_widths.len else 0;
+    for (&metal.costs, 1..) |*cost, width| cost.* = .{ .width = @intCast(width), .ms = @floatFromInt(width) };
+    if (with_shared) {
+        for (be.shared_widths, 0..) |width, i| metal.shared[i] = .{ .width = @intCast(width), .ms = @floatFromInt(width) };
+    }
+    const m = try lanes.shared_head_cost_check.attached(metal.facts(), .{ .depth = 7, .step_ms = 1, .batched = true });
+    var cfg = try lanes.Config.init(t.allocator, m, st.window_rows, st.window_rows - 1);
+    defer cfg.deinit(t.allocator);
+    var fake: lanes.fake.Fake = .{ .gpa = t.allocator };
+    defer fake.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(t.allocator, &cfg, fake.backend(), clock.clock());
+    defer core.deinit();
+    var host = api.LaneHost.init(t.allocator, t.io, &core, .{ .lanes = streams });
+    defer host.stop();
+    try host.start();
+    try t.expect(cfg.family_mtp and cfg.most_drafts == 7 and !cfg.family_costs.empty());
+    try t.expectEqual(streams > 1, cfg.family_streams);
+    try t.expectEqual(with_shared, !cfg.shared_costs.empty());
+    try t.expectEqual(streams <= 1 or with_shared, cfg.shared_heads);
+    if (streams > 1 and !with_shared) {
+        var unpriced = cfg;
+        unpriced.shared_heads = true;
+        try t.expectError(error.UnpricedSharedDrafts, unpriced.checkSharedPrices());
+    }
+}
+
+test "Inkling EXL3 startup: a single admitted lane keeps its drafter" {
+    try startDrafted(1, false);
+}
+
+test "Inkling EXL3 startup: four lanes with timed shared widths enable shared head drafting" {
+    try startDrafted(4, true);
+}
+
+test "Inkling EXL3 startup: four lanes without shared widths fail closed and refuse forced shared heads" {
+    try startDrafted(4, false);
+}

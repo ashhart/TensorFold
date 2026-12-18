@@ -27,6 +27,34 @@ pub fn rowWidths(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.
     b.step("tf-row-cutover", "Time the narrow and wide row kernels at 1 to 32 rows and print each width's cutover").dependOn(&b.addInstallArtifact(bench, .{}).step);
 }
 
+/// test-gguf-row-metal: FP32-metadata GGUF row projection on synthetic blocks, bit-equal strides, host refusals.
+pub fn ggufRow(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module, sources: *std.Build.Module, row_mod: *std.Build.Module, test_step: *std.Build.Step) void {
+    const gguf_row_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/gguf_row_projection.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } },
+    });
+    const row_check = b.createModule(.{
+        .root_source_file = b.path("zig/tests/gguf_row_projection_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "metal", .module = metal },
+            .{ .name = "gguf_row_projection", .module = gguf_row_mod },
+            .{ .name = "row_projection", .module = row_mod },
+        },
+    });
+    const metal_run = b.addRunArtifact(b.addTest(.{ .root_module = row_check }));
+    const unit_run = b.addRunArtifact(b.addTest(.{ .root_module = gguf_row_mod }));
+    const step = b.step("test-gguf-row-metal", "FP32-metadata GGUF row projection on Metal: all ten formats, strides, refusals");
+    step.dependOn(&metal_run.step);
+    step.dependOn(&unit_run.step);
+    test_step.dependOn(step);
+}
+
 /// tf-affine-ref: the prompt products (affine_mm, simd_qmm) against float64, every row's bits in every window.
 pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module, engine: *std.Build.Module) void {
     const exe = b.addExecutable(.{ .name = "tf-affine-ref", .root_module = b.createModule(.{
@@ -122,6 +150,17 @@ pub fn kvPages(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     test_step.dependOn(step);
 }
 
+/// test-realtime-voice-host: the realtime voice protocol's admission, events, bounds and allocation failures.
+pub fn realtimeVoiceHostTests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Build.Step) void {
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/server/realtime_voice_test.zig"),
+        .target = target,
+        .optimize = .Debug,
+    }) }));
+    b.step("test-realtime-voice-host", "Realtime voice WebSocket protocol: admission, client events, server frames and bounds").dependOn(&run.step);
+    test_step.dependOn(&run.step);
+}
+
 /// Host tests for the exactness-gated per-device autotuner (catalog, profile, runner, and CLI).
 pub fn tuneHostTests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Build.Step) void {
     const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .link_libc = true });
@@ -145,8 +184,57 @@ pub fn tuneHostTests(b: *std.Build, target: std.Build.ResolvedTarget, test_step:
         .imports = &.{.{ .name = "core", .module = core }},
     }) }));
     const step = b.step("test-tune-host", "Exactness-gated autotuner catalog, profile, A-B-B-A runner, and CLI host tests");
+    // each exact enrollment against the reviewed switch table and the forced-path evidence
+    const forced = b.createModule(.{ .root_source_file = b.path("zig/src/platform/forced_path_switches.zig"), .target = target });
+    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/tune_enroll_test.zig"),
+        .target = target,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "forced_path_switches", .module = forced }},
+    }) })).step);
     step.dependOn(&catalog.step);
     step.dependOn(&core_tests.step);
     step.dependOn(&cli_tests.step);
     test_step.dependOn(step);
+}
+
+/// Host tests for `tensorfold verify` exactness seal CLI, comparison engine, and loopback HTTP transport.
+pub fn verifyHostTests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Build.Step) void {
+    const verify_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/cli/verify_test.zig"),
+        .target = target,
+        .optimize = .Debug,
+        .link_libc = true,
+    }) }));
+    const step = b.step("test-verify-host", "Bit-exactness seal CLI, diff localization, tamper checks and HTTP");
+    step.dependOn(&verify_tests.step);
+    test_step.dependOn(step);
+}
+
+/// test-fused-epilogue-host: fused softcap and clamped-SwiGLU stores against the unfused graph's bf16 bits.
+pub fn fusedEpilogueHost(b: *std.Build, test_step: *std.Build.Step) void {
+    const root = b.createModule(.{ .root_source_file = b.path("zig/src/core/fused_epilogue_test.zig"), .target = b.graph.host });
+    const step = b.step("test-fused-epilogue-host", "Fused softcap, clamped SwiGLU and split-K stores keep every unfused bf16 rounding");
+    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root })).step);
+    test_step.dependOn(step);
+}
+
+pub fn naxHost(b: *std.Build) void {
+    const metal = b.createModule(.{ .root_source_file = b.path("zig/nax_recording_metal.zig"), .target = b.graph.host });
+    const sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = b.graph.host });
+    const root = b.createModule(.{ .root_source_file = b.path("zig/nax_prefill_host.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } } });
+    const tests = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{ "W4A8 host:", "NAX host:" } }));
+    b.step("test-nax-prefill-host", "Actual FP8/W4A8 launch, checked packing, default gating and planted cleanup controls").dependOn(&tests.step);
+    const real_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host, .link_libc = true });
+    const w4 = b.createModule(.{ .root_source_file = b.path("zig/src/core/w4a8_nax.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "metal", .module = real_metal }, .{ .name = "kernel_sources", .module = sources } } });
+    const contract_root = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/w4a8_compile.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = real_metal }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "contract", .module = @import("kernel_contract.zig").module(b, b.graph.host, .Debug) } } });
+    contract_root.addImport("w4a8_nax", w4);
+    const object = b.addObject(.{ .name = "w4a8-contract-body", .root_module = contract_root });
+    b.step("compile-w4a8-contract-host", "Compile the registered W4A8 Metal device contract without execution").dependOn(&object.step);
+}
+pub fn w4a8Nax(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module, sources: *std.Build.Module, _: *std.Build.Step) void {
+    const root = b.createModule(.{ .root_source_file = b.path("zig/src/core/w4a8_nax.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } } });
+    const tests = b.addRunArtifact(b.addTest(.{ .root_module = root }));
+    b.step("test-w4a8-nax", "Opt-in W4A8/W8A8 synthetic Metal reference check; not whole-model qualification").dependOn(&tests.step);
 }

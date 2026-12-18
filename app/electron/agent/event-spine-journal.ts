@@ -115,10 +115,18 @@ export async function rewriteSpineJournal(fs: SpineJournalFs, file: string, stat
 // Writes are fire-and-forget serialized through a chain so appends never interleave.
 export function spineJournalWriter(fs: Pick<SpineJournalFs, 'appendFile'>, file: string, onError?: (message: string) => void) {
   let chain: Promise<void> = Promise.resolve()
+  // A crash or failed append may leave a partial last line, so start on a fresh line until an append succeeds.
+  let unknownTail = true
   const enqueue = (line: SpineJournalLine) => {
     chain = chain
-      .then(() => fs.appendFile(file, encodeSpineLine(line)))
-      .catch((error) => onError?.(`event-spine journal append failed: ${error instanceof Error ? error.message : String(error)}`))
+      .then(async () => {
+        await fs.appendFile(file, (unknownTail ? '\n' : '') + encodeSpineLine(line))
+        unknownTail = false
+      })
+      .catch((error) => {
+        unknownTail = true
+        onError?.(`event-spine journal append failed: ${error instanceof Error ? error.message : String(error)}`)
+      })
   }
   return {
     onEvent: (event: SpineEvent) => enqueue({ t: 'event', e: event }),

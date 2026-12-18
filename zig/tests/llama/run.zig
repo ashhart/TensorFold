@@ -56,7 +56,7 @@ pub fn main(init: std.process.Init) !void {
     defer cache.deinit();
     var small = try fl.state.Scratch.init(m.device, &m.config, fl.state.batch_rows);
     defer small.deinit();
-    var wide = try fl.state.Scratch.init(m.device, &m.config, fl.state.prompt_rows);
+    var wide = try fl.state.Scratch.init(m.device, &m.config, fl.state.promptRows(&m.config));
     defer wide.deinit();
     const vocab: usize = m.config.vocab;
     var t0 = now();
@@ -229,11 +229,11 @@ fn draft(gpa: std.mem.Allocator, io: std.Io, m: *fl.Model, small: *fl.state.Scra
     std.debug.print("llama draft: prompt {d} tokens, {d} tokens in {d} rounds ({d:.2} a round), {d} of {d} drafts kept, {d:.1} tok/s; step {d:.2} ms, rounds {d:.1} ms at 4 rows, {d:.1} at 8\n", .{ prompt.len, steps, rounds, per_round, landed, offered, @as(f64, @floatFromInt(steps - 1)) * 1e9 / @as(f64, @floatFromInt(decode)), d.step_ms orelse 0, d.rounds.at(4), d.rounds.at(8) });
 }
 
-/// The prompt in prompt_rows chunks (the tensor-unit path past 16 rows), as the backend feeds it.
+/// The prompt in the backend's chunks (the tensor-unit path past 16 rows, or decode windows for row prompts).
 fn feed(m: *const fl.Model, small: *fl.state.Scratch, wide: *fl.state.Scratch, cache: *fl.state.Cache, ids: []const u32) !void {
     var at: usize = 0;
     while (at < ids.len) {
-        const n = @min(ids.len - at, fl.state.prompt_rows);
+        const n = @min(ids.len - at, fl.state.promptRows(&m.config));
         try fl.forward.run(m, if (n > fl.state.batch_rows) wide else small, cache, ids[at..][0..n], .{});
         cache.len += n;
         at += n;

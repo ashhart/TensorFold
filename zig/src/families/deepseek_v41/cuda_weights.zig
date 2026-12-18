@@ -163,7 +163,7 @@ pub fn admitPlan(io: std.Io, cfg: *const @import("config.zig").Config, pack: *co
                 try admitWidth(try pack.codebook(io, prefix), part.group.k2());
                 try admitExpertWidths(part.group.k2(), part.group.k2());
             },
-            .mxfp4 => {},
+            .mxfp4, .tfq6 => {},
         };
     }
     if (plan.head) |group| try admitGroup(pack, io, group);

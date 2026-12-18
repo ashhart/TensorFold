@@ -22,6 +22,8 @@ pub fn hostTests(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build
     const run = b.addRunArtifact(b.addTest(.{ .root_module = fam }));
     const step = b.step("test-inkling2-cuda-host", "Inkling 2's CUDA family host regressions (no GPU work)");
     step.dependOn(&run.step);
+    const masks = b.addRunArtifact(b.addTest(.{ .root_module = fam, .filters = &.{"Inkling grammar:"} }));
+    b.step("test-inkling2-cuda-grammar-host", "Mini grammar geometry, draws, verifier and capability without a GPU").dependOn(&masks.step);
     const graphs = b.addRunArtifact(b.addTest(.{ .root_module = fam, .filters = &.{"Inkling decode graph"} }));
     const graph_step = b.step("test-inkling2-cuda-graphs-host", "Actual Mini round launch/copy order and live-argument graph refresh without a GPU");
     graph_step.dependOn(&graphs.step);
@@ -56,4 +58,9 @@ pub fn hostTests(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build
     const mix_host = b.addRunArtifact(b.addTest(.{ .root_module = ops_mix }));
     step.dependOn(&mix_host.step);
     all.dependOn(&mix_host.step);
+    const conv_bytes = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_inkling2_conv_bytes.zig"), .target = host, .optimize = .debug, .link_libc = true });
+    for ([_][]const u8{ "cuda", "core", "inkling2" }, [_]*std.Build.Module{ cuda, core, fam }) |n, m| conv_bytes.addImport(n, m);
+    const conv_host = b.addRunArtifact(b.addTest(.{ .root_module = conv_bytes, .filters = &.{"Inkling conv byte oracle"} }));
+    step.dependOn(&conv_host.step);
+    all.dependOn(&conv_host.step);
 }

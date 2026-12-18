@@ -17,6 +17,7 @@ test "TF_EXPLAIN CUDA projection paths retain decisions, alternatives and exact 
         .{ .path = .exl3_prompt, .format = .exl3, .rows = 32, .n = 2048, .prompt = true },
         .{ .path = .tfq3_decode, .format = .tfq3, .rows = 8, .n = 6144, .prompt = false },
         .{ .path = .tfq5_dense, .format = .tfq5, .rows = 17, .n = 4096, .prompt = true },
+        .{ .path = .fitq_dense, .format = .fitq, .rows = 8, .n = 12288, .prompt = false },
         .{ .path = .bf16_rows, .format = .bf16, .rows = 129, .n = 1024, .prompt = true },
         .{ .path = .int8_prompt, .format = .affine4, .rows = 37, .n = 4096, .prompt = true },
         .{ .path = .affine_prompt_half, .format = .affine4, .rows = 2048, .n = 48, .prompt = true },

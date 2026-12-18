@@ -35,9 +35,10 @@ def validate(doc: object) -> dict:
         user = p.get("user")
         if not isinstance(user, str) or not user.strip() or len(user) > MAX_TEXT:
             raise ValueError(f"prompt {i} needs a message of 1 to {MAX_TEXT:,} characters")
-        system = p.get("system") or None
+        system = p.get("system")
         if system is not None and (not isinstance(system, str) or len(system) > MAX_TEXT):
             raise ValueError(f"prompt {i}: the system message must be text of at most {MAX_TEXT:,} characters")
+        system = (system.strip() or None) if system else None    # a blank one is not sent, so it is none
         history = _history(p.get("history"), i)
         tokens = p.get("max_tokens", DEFAULT_TOKENS)
         if isinstance(tokens, bool) or not isinstance(tokens, int) or not 16 <= tokens <= 4096:
@@ -47,10 +48,15 @@ def validate(doc: object) -> dict:
         while pid in seen:                     # a repeated id gets one not taken: two prompts never share a result
             pid, n = f"p{n}", n + 1
         seen.add(pid)
-        out.append({"id": pid, "user": user, "system": system.strip() if system else None, "max_tokens": tokens,
+        out.append({"id": pid, "user": user, "system": system, "max_tokens": tokens,
                     **({"history": history} if history else {})})
     about = doc.get("about") if isinstance(doc.get("about"), str) else ""
-    return {"name": name.strip(), "about": about.strip()[:500], "prompts": out}
+    suite = {"name": name.strip(), "about": about.strip()[:500], "prompts": out}
+    try:
+        json.dumps(suite, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("suite text must be valid UTF-8 without unpaired surrogates") from exc
+    return suite
 
 
 def _history(turns: object, i: int) -> list[dict]:

@@ -7,6 +7,7 @@ test {
     _ = @import("front_serve.zig");
     _ = @import("layer_hash_test.zig");
     _ = @import("staging_owner_test.zig");
+    _ = @import("sampling_upload_test.zig");
     _ = @import("cuda_model.zig");
     _ = @import("serve_cli.zig");
     _ = @import("serve_lanes.zig");
@@ -14,6 +15,7 @@ test {
     _ = @import("slot_transactions_test.zig");
     inline for (.{ @import("target.zig").GpuTarget, @import("batch.zig").Batch, @import("sampling_gpu.zig").GpuSampler, @import("grammar_gpu.zig").Masks, @import("sampling_dev.zig").Gpu, @import("dspark_gpu.zig").GpuPass, @import("dspark_slots.zig").SlotPass, @import("dspark_dev.zig").Dev, @import("sched_host.zig"), @import("phases_timed.zig"), @import("profile.zig"), @import("aot_needs.zig") }) |m| std.testing.refAllDecls(m);
     _ = @import("rows_test.zig");
+    _ = @import("batch_tree.zig");
     _ = @import("slot_drafts_test.zig");
     _ = @import("slot_drafts_chain_test.zig");
     _ = @import("multi_test.zig");
@@ -69,6 +71,7 @@ test "slide admission: DeepSeek refuses before assets or checkpoint access" {
 test {
     _ = @import("env_startup_test.zig");
     _ = @import("carveout_kv_test.zig");
+    _ = @import("slot_tree_test.zig");
 }
 
 test "EXL3 stage: CUDA stage APIs reject a wrong role before device work" {

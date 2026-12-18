@@ -73,6 +73,7 @@ export function createAutomationRuntime(deps: AutomationRuntimeDeps): Automation
   // don't double-fire — the tick already stands down when it doesn't hold the lease.
   const schedulerOwnerId = `sched-${randomUUID().slice(0, 8)}`
   let schedulerLease: SchedulerLease = EMPTY_LEASE
+  const catchUpBatches = new Set<{ id: string; cancelled: boolean }>()
 
   // Map a stored Automation onto the kernel's minimal schedulable shape.
   function schedulable(a: Automation): SchedulableAutomation {
@@ -94,6 +95,8 @@ export function createAutomationRuntime(deps: AutomationRuntimeDeps): Automation
     try { a.nextRunAt = computeNextRun(a); a.scheduleError = null }
     catch (error) { a.nextRunAt = null; a.scheduleError = error instanceof Error ? error.message : 'Fix this automation schedule before it can run.' }
     a.updatedAt = Date.now()
+    // A run that ends after its automation was deleted must not publish the deleted record again.
+    if (!store.automations.includes(a)) return
     persistAutomations()
     deps.emitAutomation(a)
   }
@@ -426,7 +429,14 @@ export function createAutomationRuntime(deps: AutomationRuntimeDeps): Automation
       for (const [id, count] of dispatchCounts) {
         const a = store.automations.find((x) => x.id === id)
         if (!a) continue
-        void (async () => { for (let i = 0; i < count; i++) await runAutomation(a) })()
+        const batch = { id, cancelled: false }
+        catchUpBatches.add(batch)
+        // A later catch-up run starts only while its batch is uncancelled and the automation is still scheduled.
+        const stillDue = () => !batch.cancelled && store.automations.includes(a) && a.enabled && a.scheduleKind === 'interval'
+          && gateAutomationRun({ requiredRisks: a.requiredRisks ?? [], acknowledgedRisks: a.acknowledgedRisks ?? [] }).allowed
+        void (async () => {
+          try { for (let i = 0; i < count && stillDue(); i++) await runAutomation(a) } finally { catchUpBatches.delete(batch) }
+        })()
       }
       // Daily automations fire by nextRunAt, under the SAME lease + risk gate.
       for (const a of store.automations) {
@@ -444,8 +454,12 @@ export function createAutomationRuntime(deps: AutomationRuntimeDeps): Automation
     computeNextRun,
     runAutomation,
     startScheduler,
-    abort: (id) => automationAborters.get(id)?.abort(),
+    abort: (id) => {
+      for (const batch of catchUpBatches) if (batch.id === id) batch.cancelled = true
+      automationAborters.get(id)?.abort()
+    },
     abortAll: () => {
+      for (const batch of catchUpBatches) batch.cancelled = true
       for (const controller of automationAborters.values()) controller.abort()
       automationAborters.clear()
     },

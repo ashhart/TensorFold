@@ -33,7 +33,8 @@ export function listTelegramTargets(kind: 'rooms' | 'chats', scope: TelegramRemo
   const items = kind === 'rooms' ? scope.rooms : scope.threads
   if (!items.length) return `No allowed ${kind}. Choose the ${kind === 'rooms' ? 'rooms' : 'chats'} to expose in TensorFold settings.`
   const lines = items.slice(0, 20).map((item) => {
-    const label = ('title' in item ? item.title : item.name).replace(/[\r\n]/g, ' ').slice(0, 100)
+    // Cut at 100 UTF-16 units, but never between the halves of an emoji: a lone surrogate is not valid UTF-8.
+    const label = ('title' in item ? item.title : item.name).replace(/[\r\n]/g, ' ').slice(0, 100).replace(/[\uD800-\uDBFF]$/, '')
     return `${label} · ${item.id}`
   })
   if (items.length > 20) lines.push(`${items.length - 20} more allowed ${kind}; use an exact ID from TensorFold.`)

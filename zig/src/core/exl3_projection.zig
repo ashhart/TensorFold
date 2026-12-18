@@ -10,6 +10,7 @@ pub const gate_up = @import("exl3_gate_up.zig");
 /// The serial one-row dot the Metal kernels are qualified against.
 pub const row_ref = @import("exl3_projection_row_ref.zig");
 pub const decoder = @import("exl3_projection_decode.zig");
+pub const small_m = @import("exl3_small_m.zig");
 
 pub const View = struct {
     buffer: mtl.Buffer,
@@ -138,6 +139,18 @@ pub fn useMatrix(e: mtl.ComputeEncoder, m: Matrix) void {
 /// Common K,N; descriptor weights must remain resident and disjoint from writable views through completion.
 pub const Experts = struct { descriptors: View, count: usize, k: usize, n: usize };
 
+/// What a load creates beside the always-present kernels: the opt-in split-K arms, walks included.
+pub const LoadOptions = struct { split_k: u32 = 0, small_m: ?bool = null };
+
+fn optionalPipe(device: mtl.Device, lib: mtl.Library, name: []const u8, min_threads: u32) ?mtl.Pipeline {
+    var p = mtl.Pipeline.init(device, lib, name, false) catch return null;
+    if (p.simdWidth() != 32 or p.maxThreads() < min_threads) {
+        p.deinit();
+        return null;
+    }
+    return p;
+}
+
 pub const Pipelines = struct {
     rotate_in: mtl.Pipeline,
     matmul: mtl.Pipeline,
@@ -149,18 +162,44 @@ pub const Pipelines = struct {
     rows: ?[row_groups.len]mtl.Pipeline = null,
     /// The GPU's core count (machine.zig's gpu-core-count), which `takesRows` sizes 3 to 16 rows by; 0 sends 2 only.
     gpu_cores: u32 = 0,
+    /// Present only when the strict small-M option loaded its additional 32-row tile.
+    small_rows: ?mtl.Pipeline = null,
     /// Decode-path matmul for singly routed rows (indexed == 1); absent when the device refuses it.
     route32: ?mtl.Pipeline = null,
+    /// Opt-in Split-K Compensated TwoSum slice kernel and its fixed-order merge; null keeps the default.
+    row_split: ?mtl.Pipeline = null,
+    row_split_mul1: ?mtl.Pipeline = null,
+    row_reduce: ?mtl.Pipeline = null,
+    row_walk: ?mtl.Pipeline = null,
+    row_walk_mul1: ?mtl.Pipeline = null,
+    row_walk_rot: ?mtl.Pipeline = null,
+    row_walk_rot_mul1: ?mtl.Pipeline = null,
+    /// K slices for the opt-in path; 0 keeps tf_exl3_matmul_row.
+    split_k: u32 = 0,
+    /// (high, low) pairs per slice and column, sized for the widest served shape.
+    split_partials: ?mtl.Buffer = null,
+    split_n: u32 = 0,
     /// fp16 codebook values for every 16-bit state, three books back to back; matches tf_exl3_value bit-exact.
     lut: mtl.Buffer,
 
     /// Two rows always; 3 to 16 while `matmul` launches under 12 simdgroups a core (M4 Pro and M5 Ultra crossover).
     pub fn takesRows(p: *const Pipelines, n: usize, count: usize) bool {
-        if (p.rows == null or count < 2 or count > 16) return false;
+        if (p.rows == null or count < 2 or count > 32) return false;
+        if (p.small_rows != null) return true;
+        if (count > 16) return false;
         return count == 2 or n / 16 * ((count + 7) / 8) < 12 * @as(usize, p.gpu_cores);
     }
 
+    pub fn rowsPipeline(p: *const Pipelines, count: usize) mtl.Pipeline {
+        return if (count > 16) p.small_rows.? else p.rows.?[rowsGroup(count)];
+    }
+
     pub fn load(device: mtl.Device) !Pipelines {
+        return loadWith(device, .{});
+    }
+
+    pub fn loadWith(device: mtl.Device, opts: LoadOptions) !Pipelines {
+        const small_on = opts.small_m orelse try small_m.fromEnvironment();
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const lib = try mtl.Library.fromSource(device, sources.core_exl3_rows, mtl.CompileOptions.mlx());
@@ -190,6 +229,7 @@ pub const Pipelines = struct {
                 prefill = null;
             }
         }
+        errdefer if (prefill) |pf| pf.deinit();
         var route32 = mtl.Pipeline.init(device, lib, "tf_exl3_matmul_route32", false) catch null;
         if (route32) |p| {
             if (p.simdWidth() != 32 or p.maxThreads() < 32) {
@@ -197,6 +237,33 @@ pub const Pipelines = struct {
                 route32 = null;
             }
         }
+        errdefer if (route32) |r| r.deinit();
+        const row_split = optionalPipe(device, lib, "tf_exl3_matmul_row_split", 32);
+        errdefer if (row_split) |x| x.deinit();
+        const row_split_mul1 = optionalPipe(device, lib, "tf_exl3_matmul_row_split_mul1", 32);
+        errdefer if (row_split_mul1) |x| x.deinit();
+        const row_reduce = optionalPipe(device, lib, "tf_exl3_matmul_row_reduce", 32);
+        errdefer if (row_reduce) |x| x.deinit();
+        const split_on = opts.split_k > 1 and row_split != null and row_reduce != null;
+        var row_walk: ?mtl.Pipeline = null;
+        var row_walk_mul1: ?mtl.Pipeline = null;
+        var row_walk_rot: ?mtl.Pipeline = null;
+        var row_walk_rot_mul1: ?mtl.Pipeline = null;
+        if (split_on) {
+            if (mtl.Library.fromSourceNoLog(device, sources.core_exl3_walk, mtl.CompileOptions.mlx())) |walk_lib| {
+                defer walk_lib.deinit();
+                row_walk = optionalPipe(device, walk_lib, "tf_exl3_matmul_row_walk", 64);
+                row_walk_mul1 = optionalPipe(device, walk_lib, "tf_exl3_matmul_row_walk_mul1", 64);
+                row_walk_rot = optionalPipe(device, walk_lib, "tf_exl3_matmul_row_walk_rot", 64);
+                row_walk_rot_mul1 = optionalPipe(device, walk_lib, "tf_exl3_matmul_row_walk_rot_mul1", 64);
+            } else |_| {}
+        }
+        errdefer if (row_walk) |x| x.deinit();
+        errdefer if (row_walk_mul1) |x| x.deinit();
+        errdefer if (row_walk_rot) |x| x.deinit();
+        errdefer if (row_walk_rot_mul1) |x| x.deinit();
+        const small_rows = if (small_on) try small_m.load(device) else null;
+        errdefer if (small_rows) |p| p.deinit();
         const lut = try device.buffer(3 * 65536 * @sizeOf(f16), mtl.ResourceOptions.shared);
         errdefer lut.deinit();
         {
@@ -206,7 +273,7 @@ pub const Pipelines = struct {
                 slot.* = @bitCast(format.codebookValue(books[i / 65536], @intCast(i % 65536)));
             }
         }
-        return .{ .rotate_in = ri, .matmul = mm, .rotate_out = ro, .prefill = prefill, .row = one, .rows = many, .route32 = route32, .lut = lut };
+        return .{ .rotate_in = ri, .matmul = mm, .rotate_out = ro, .prefill = prefill, .row = one, .rows = many, .small_rows = small_rows, .route32 = route32, .row_split = row_split, .row_split_mul1 = row_split_mul1, .row_reduce = row_reduce, .row_walk = row_walk, .row_walk_mul1 = row_walk_mul1, .row_walk_rot = row_walk_rot, .row_walk_rot_mul1 = row_walk_rot_mul1, .split_k = if (split_on) opts.split_k else 0, .split_partials = null, .split_n = 0, .lut = lut };
     }
     pub fn deinit(p: *Pipelines) void {
         p.rotate_in.deinit();
@@ -215,34 +282,26 @@ pub const Pipelines = struct {
         if (p.prefill) |pf| pf.deinit();
         if (p.row) |r| r.deinit();
         if (p.rows) |rs| for (rs) |r| r.deinit();
+        if (p.small_rows) |r| r.deinit();
         if (p.route32) |r| r.deinit();
+        if (p.row_split) |r| r.deinit();
+        if (p.row_split_mul1) |r| r.deinit();
+        if (p.row_reduce) |r| r.deinit();
+        if (p.row_walk) |r| r.deinit();
+        if (p.row_walk_mul1) |r| r.deinit();
+        if (p.row_walk_rot) |r| r.deinit();
+        if (p.row_walk_rot_mul1) |r| r.deinit();
+        if (p.split_partials) |b| b.deinit();
         p.lut.deinit();
     }
 };
 
-/// A launch of 2 to 16 rows: rows each lane keeps (rp) and lanes that share a column's decode (q).
-pub const RowGroup = struct {
-    rp: u32,
-    q: u32,
+pub const max_split_k: u32 = 32;
 
-    /// One-simdgroup threadgroups for `count` rows of `n` columns.
-    pub fn groups(g: RowGroup, n: usize, count: usize) mtl.Size {
-        return .{ .width = n * g.q / 32, .height = (count + g.rp * g.q - 1) / (g.rp * g.q) };
-    }
-
-    /// Its kernel's host name, `tf_exl3_matmul_rows{rp}x{q}`.
-    pub fn name(g: RowGroup, buf: *[32]u8) []const u8 {
-        return std.fmt.bufPrint(buf, "tf_exl3_matmul_rows{d}x{d}", .{ g.rp, g.q }) catch unreachable;
-    }
-};
-
-/// The launches of 2, 3-4, 5-8 and 9-16 rows (`tf_exl3_matmul_rows{rp}x{q}`).
-pub const row_groups = [_]RowGroup{ .{ .rp = 1, .q = 2 }, .{ .rp = 1, .q = 4 }, .{ .rp = 1, .q = 8 }, .{ .rp = 2, .q = 8 } };
-
-/// The group of `row_groups` that takes `count` rows.
-pub fn rowsGroup(count: usize) usize {
-    return std.math.log2_int_ceil(usize, count) - 1;
-}
+pub const groups = @import("exl3_row_groups.zig");
+pub const RowGroup = groups.RowGroup;
+pub const row_groups = groups.row_groups;
+pub const rowsGroup = groups.rowsGroup;
 
 /// The projection kernels' constant args; public so device tests can launch route32 directly.
 pub const Args = extern struct {
@@ -523,6 +582,7 @@ test "2 to 16 rows take the least group of 2, 4, 8 or 16 rows that holds them" {
 test "3 to 16 rows take the rows kernels only while matmul would launch under 12 simdgroups a core" {
     var p: Pipelines = undefined;
     p.rows = @as([row_groups.len]mtl.Pipeline, undefined);
+    p.small_rows = null;
     p.gpu_cores = 20;
     try std.testing.expect(p.takesRows(5120, 2) and !p.takesRows(5120, 1) and !p.takesRows(512, 17));
     try std.testing.expect(p.takesRows(2304, 8) and !p.takesRows(2304, 9) and p.takesRows(1280, 16));

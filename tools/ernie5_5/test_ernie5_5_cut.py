@@ -105,6 +105,14 @@ class Cut(unittest.TestCase):
         with self.assertRaises(SystemExit):
             main([str(self.src), str(dst), '--layers', '3'])
 
+    def test_a_new_folder_inside_the_source_is_refused_before_any_write(self):
+        before = sorted(p.relative_to(self.src) for p in self.src.rglob('*'))
+        for dst in (self.src / 'cut', self.src / 'flashindexer' / 'cut', self.src / 'out' / 'cut'):
+            with self.assertRaises(SystemExit, msg=dst) as refusal:
+                main([str(self.src), str(dst), '--layers', '3'])
+            self.assertIn('is inside', str(refusal.exception.code))
+            self.assertEqual(sorted(p.relative_to(self.src) for p in self.src.rglob('*')), before)
+
     def reindex(self, old, new):
         """The index with shard `old` named `new`."""
         path = self.src / 'model.safetensors.index.json'

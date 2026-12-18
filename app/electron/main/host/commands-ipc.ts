@@ -38,6 +38,7 @@ export function registerCommandsIpc() {
     return { ok: !!(command || skill), skill, command }
   })
   handle('suggestions:dismiss', async (_e, id: string) => {
+    requireSecurityRole('operator', 'dismiss a suggestion')
     store.suggestions = dismissSuggestion(store.suggestions, id)
     persistSuggestions()
     store.win?.webContents.send('suggestions:update', store.suggestions)

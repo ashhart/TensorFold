@@ -87,6 +87,10 @@ test "serve knob readers: PF_DENSE modes, prefill rows, prefetch ahead, prefill 
     try testing.expectEqual(@as(?[2]u32, .{ 3, 16 }), p.override);
     Fake.pairs = &.{.{ "TF_DSV41_PF_DENSE", "tiles" }};
     try testing.expectError(error.InvalidEnvironment, pk.pfDense(aa, testing.io, &Fake.get));
+    Fake.pairs = &.{.{ "TF_DSV41_PREFILL_ROWS", "3840" }};
+    try testing.expectEqual(@as(?u32, 3840), try pk.prefillRows(&Fake.get));
+    Fake.pairs = &.{.{ "TF_DSV41_PREFILL_ROWS", "3856" }};
+    try testing.expectError(error.InvalidEnvironment, pk.prefillRows(&Fake.get));
     Fake.pairs = &.{.{ "TF_DSV41_PREFILL_ROWS", "1000" }};
     try testing.expectError(error.InvalidEnvironment, pk.prefillRows(&Fake.get));
     // the served table file through the reader

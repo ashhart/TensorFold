@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import socket
@@ -52,7 +53,11 @@ class _RejectRedirects(urllib.request.HTTPRedirectHandler):
 class Client:
     def __init__(self, base_url: str, api_key_file: Path, allow_remote: bool = False, timeout: float = 600):
         parsed = urllib.parse.urlsplit(base_url)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.path not in {"", "/"} or parsed.query or parsed.fragment or parsed.username:
+        try:
+            _ = parsed.port
+        except ValueError as exc:
+            raise TransportError("invalid port in base URL") from exc
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.path not in {"", "/"} or parsed.query or parsed.fragment or "@" in parsed.netloc:
             raise TransportError("base URL must be an HTTP(S) origin with no path, query, or credentials")
         if not allow_remote:
             try:
@@ -64,6 +69,8 @@ class Client:
             key = api_key_file.read_text(encoding="utf-8").strip()
         except OSError as exc:
             raise TransportError(f"cannot read key file: {exc.strerror}") from exc
+        except UnicodeDecodeError as exc:
+            raise TransportError("API key file must be valid UTF-8") from exc
         if not key or "\n" in key or "\r" in key:
             raise TransportError("API key file must contain one nonempty line")
         self.base_url = base_url.rstrip("/")
@@ -81,14 +88,17 @@ class Client:
         request = urllib.request.Request(self.base_url + path, data=data, headers=headers, method=method)
         try:
             return self._opener.open(request, timeout=self.timeout)
-        except (urllib.error.URLError, TimeoutError, socket.timeout) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, socket.timeout, OSError) as exc:
             if isinstance(exc, urllib.error.HTTPError):
                 raise TransportError(f"HTTP {exc.code} from {path}") from exc
             raise TransportError(f"request to {path} failed: {type(exc).__name__}") from exc
 
     def json(self, path: str, method: str = "GET", payload: dict | None = None) -> dict:
-        with self._open(path, method, payload) as response:
-            raw = response.read(4 * 1024 * 1024 + 1)
+        try:
+            with self._open(path, method, payload) as response:
+                raw = response.read(4 * 1024 * 1024 + 1)
+        except (OSError, http.client.HTTPException, TimeoutError, socket.timeout) as exc:
+            raise TransportError(f"reading response from {path} failed: {type(exc).__name__}") from exc
         if len(raw) > 4 * 1024 * 1024:
             raise TransportError("JSON response exceeds 4 MiB")
         try:
@@ -103,46 +113,50 @@ class Client:
         received_done = False
         kept = 0
         count = 0
-        with self._open(path, method, payload) as response:
-            kind = "message"
-            lines = []
-            while binary_line := response.readline(SSE_LINE_LIMIT + 1):
-                if len(binary_line) > SSE_LINE_LIMIT:
-                    raise TransportError("oversized SSE line")
-                try:
-                    line = binary_line.decode("utf-8").rstrip("\r\n")
-                except UnicodeDecodeError as exc:
-                    raise TransportError("invalid UTF-8 in SSE") from exc
-                if not line:
-                    if not lines:
-                        kind = "message"
-                        continue
-                    content = "\n".join(lines)
-                    lines = []
-                    if content == "[DONE]":
-                        received_done = True
-                        break
+        try:
+            with self._open(path, method, payload) as response:
+                kind = "message"
+                lines = []
+                while binary_line := response.readline(SSE_LINE_LIMIT + 1):
+                    if len(binary_line) > SSE_LINE_LIMIT:
+                        raise TransportError("oversized SSE line")
                     try:
-                        parsed = json.loads(content)
-                    except json.JSONDecodeError as exc:
-                        raise TransportError("malformed SSE JSON") from exc
-                    if not isinstance(parsed, dict):
-                        raise TransportError("SSE payload must be a JSON object")
-                    kept += len(content)
-                    count += 1
-                    if kept > SSE_STREAM_LIMIT or count > SSE_EVENT_LIMIT:
-                        raise TransportError("SSE stream exceeds 4 MiB or 4096 events")
-                    actual_kind = str(parsed.get("event", kind)) if kind == "message" else kind
-                    yield Event(actual_kind, parsed)
-                    kind = "message"
-                elif line.startswith("event:"):
-                    kind = line[6:].strip()
-                elif line.startswith("data:"):
-                    lines.append(line[5:].lstrip(" "))
-                    if sum(map(len, lines)) > SSE_LINE_LIMIT:
-                        raise TransportError("oversized SSE event")
-            if lines and "\n".join(lines) == "[DONE]":
-                received_done = True
+                        line = binary_line.decode("utf-8").rstrip("\r\n")
+                    except UnicodeDecodeError as exc:
+                        raise TransportError("invalid UTF-8 in SSE") from exc
+                    if not line:
+                        if not lines:
+                            kind = "message"
+                            continue
+                        content = "\n".join(lines)
+                        lines = []
+                        if content == "[DONE]":
+                            received_done = True
+                            break
+                        try:
+                            parsed = json.loads(content)
+                        except json.JSONDecodeError as exc:
+                            raise TransportError("malformed SSE JSON") from exc
+                        if not isinstance(parsed, dict):
+                            raise TransportError("SSE payload must be a JSON object")
+                        kept += len(content.encode("utf-8"))
+                        count += 1
+                        if kept > SSE_STREAM_LIMIT or count > SSE_EVENT_LIMIT:
+                            raise TransportError("SSE stream exceeds 4 MiB or 4096 events")
+                        event_field = parsed.get("event")
+                        actual_kind = str(event_field) if kind == "message" and event_field is not None else kind
+                        yield Event(actual_kind, parsed)
+                        kind = "message"
+                    elif line.startswith("event:"):
+                        kind = line[6:].strip()
+                    elif line.startswith("data:"):
+                        lines.append(line[5:].lstrip(" "))
+                        if len("\n".join(lines).encode("utf-8")) > SSE_LINE_LIMIT:
+                            raise TransportError("oversized SSE event")
+                if lines and "\n".join(lines) == "[DONE]":
+                    received_done = True
+        except (OSError, http.client.HTTPException, TimeoutError, socket.timeout) as exc:
+            raise TransportError(f"reading SSE stream from {path} failed: {type(exc).__name__}") from exc
         if not received_done:
             raise TransportError("SSE stream ended without [DONE]")
 
@@ -163,10 +177,15 @@ class Client:
 
     def models(self) -> set[str]:
         response = self.json("/v1/models")
-        try:
-            return {str(entry["id"]) for entry in response["data"]}
-        except (TypeError, ValueError, KeyError) as exc:
-            raise TransportError("invalid model listing") from exc
+        data = response.get("data")
+        if not isinstance(data, list):
+            raise TransportError("invalid model listing")
+        ids = set()
+        for entry in data:
+            if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not entry["id"].strip():
+                raise TransportError("invalid model listing")
+            ids.add(entry["id"])
+        return ids
 
     def graph(self) -> dict[int, dict]:
         return checked_graph(self.json("/v1/slide/graph").get("facts"))

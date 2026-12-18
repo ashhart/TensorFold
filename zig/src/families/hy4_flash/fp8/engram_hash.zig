@@ -51,6 +51,10 @@ pub fn check(c: config.Config, why: *config.Why) !void {
         why.set("Engram seed {d} over a {d}-entry map: this family hashes the release's (seed 0, 120,818 entries)", .{ c.engram_seed, c.engram_map });
         return error.UnsupportedEngram;
     }
+    if (c.engram_pad >= map_size) {
+        why.set("Engram pad id {d} is past the {d}-entry lookup map", .{ c.engram_pad, map_size });
+        return error.UnsupportedEngram;
+    }
     for (layers, 0..) |l, s| {
         if (c.engram_ids[s] != l.id) {
             why.set("Engram layer {d} where the release has {d}", .{ c.engram_ids[s], l.id });

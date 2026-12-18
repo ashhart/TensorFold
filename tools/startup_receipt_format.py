@@ -14,16 +14,35 @@ class InvalidReceipt(ValueError):
     pass
 
 
+def _reject_constant(_):
+    raise InvalidReceipt("Non-finite JSON number")
+
+
+def _loads(raw):
+    try:
+        return json.loads(raw, parse_constant=_reject_constant)
+    except InvalidReceipt:
+        raise
+    except (TypeError, ValueError, UnicodeError, RecursionError):
+        raise InvalidReceipt("Malformed JSON") from None
+
+
 def integer(value):
     return type(value) is int and 0 <= value < 2**64
 
 
 def parse_line(line):
+    if not isinstance(line, (bytes, bytearray)):
+        raise InvalidReceipt("Startup receipt line must be bytes")
     if not line.startswith(PREFIX):
         return None
     try:
-        record = json.loads(line[len(PREFIX):])
+        record = _loads(line[len(PREFIX):])
+        if not isinstance(record, dict):
+            raise InvalidReceipt("Malformed startup receipt")
         startup = record["startup"]
+        if not isinstance(startup, dict):
+            raise InvalidReceipt("Malformed startup receipt")
         if startup["schema"] != 1 or type(startup["schema"]) is not int:
             raise InvalidReceipt("Unsupported startup schema")
         if (startup["deployment"], startup["clock"], startup["origin"], startup["units"], startup["inclusive"]) != (
@@ -36,7 +55,7 @@ def parse_line(line):
         if event not in ("ready", "first_completion") or not integer(at):
             raise InvalidReceipt("Invalid startup event or timestamp")
         rows = startup["phases"]
-        if not isinstance(rows, list) or [r["phase"] for r in rows] != list(PHASES):
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows) or [r["phase"] for r in rows] != list(PHASES):
             raise InvalidReceipt("Missing, repeated or unordered startup phases")
         for row in rows:
             start, end = row["start_ns"], row["end_ns"]
@@ -46,7 +65,8 @@ def parse_line(line):
                 raise InvalidReceipt("Invalid phase end")
             if not integer(row["calls"]) or not integer(row["total_ns"]):
                 raise InvalidReceipt("Invalid phase totals")
-            if row["calls"] == 0 and (end is not None or row["total_ns"] != 0):
+            if row["calls"] == 0 and (end is not None or row["total_ns"] != 0
+                    or (start is not None and not (event == "ready" and row["phase"] == "first_completion"))):
                 raise InvalidReceipt("Completed phase without a call")
             if row["phase"] not in ("first_completion", "metal_source_build", "metal_pipeline_build") and end is None:
                 raise InvalidReceipt("Ready without completed startup phases")
@@ -57,7 +77,9 @@ def parse_line(line):
         if event == "ready":
             if not type(record["port"]) is int or not 0 < record["port"] < 65536:
                 raise InvalidReceipt("Invalid ready port")
-            if record["token_sha256"] is not None or phases["first_completion"]["start_ns"] is not None or at != ready_at:
+            done = phases["first_completion"]
+            if (record["token_sha256"] is not None or done["start_ns"] is not None or done["end_ns"] is not None
+                    or done["calls"] != 0 or done["total_ns"] != 0 or at != ready_at):
                 raise InvalidReceipt("Ready contains a completion")
         else:
             done = phases["first_completion"]
@@ -82,12 +104,18 @@ def parse_line(line):
 
 def completion_hash(body):
     try:
-        reply = json.loads(body)
-        if "error" in reply or reply["choices"][0]["finish_reason"] not in ("stop", "length"):
+        reply = _loads(body)
+        if not isinstance(reply, dict):
+            raise InvalidReceipt("Malformed first completion")
+        choices = reply.get("choices")
+        if (reply.get("error") is not None or not isinstance(choices, list) or len(choices) != 1
+                or not isinstance(choices[0], dict) or choices[0].get("finish_reason") not in ("stop", "length")):
             raise InvalidReceipt("First request did not complete successfully")
-        if type(reply["usage"]["completion_tokens"]) is not int or reply["usage"]["completion_tokens"] < 1:
+        usage = reply.get("usage")
+        if not isinstance(usage, dict) or type(usage.get("completion_tokens")) is not int or usage["completion_tokens"] < 1:
             raise InvalidReceipt("Empty first completion")
-        digest = reply["tensorfold"]["token_sha256"]
+        runtime = reply.get("tensorfold")
+        digest = runtime.get("token_sha256") if isinstance(runtime, dict) else None
         if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
             raise InvalidReceipt("First response has no full token hash")
         return digest
@@ -98,15 +126,26 @@ def completion_hash(body):
 
 
 def paired(ready, done, digest):
-    if done["startup"]["event"] != "first_completion" or done["token_sha256"] != digest:
-        raise InvalidReceipt("Receipt and response token hashes differ")
-    stable = lambda rows: [r for r in rows if r["phase"] not in ("first_completion", "metal_source_build", "metal_pipeline_build")]
-    if stable(ready["startup"]["phases"]) != stable(done["startup"]["phases"]):
-        raise InvalidReceipt("Startup phases changed after ready")
-    if ready["resources"] is not None and done["resources"] is not None:
-        for key in ("lifetime_peak_physical_footprint_bytes", "disk_io_bytes_read"):
-            if done["resources"][key] < ready["resources"][key]:
-                raise InvalidReceipt("Lifetime resource counter moved backwards")
+    try:
+        if not isinstance(ready, dict) or not isinstance(done, dict):
+            raise InvalidReceipt("Malformed startup receipt")
+        if ready["startup"]["event"] != "ready" or ready["token_sha256"] is not None:
+            raise InvalidReceipt("First receipt must be a ready event")
+        if (done["startup"]["event"] != "first_completion"
+                or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
+                or done["token_sha256"] != digest):
+            raise InvalidReceipt("Receipt and response token hashes differ")
+        stable = lambda rows: [r for r in rows if r["phase"] not in ("first_completion", "metal_source_build", "metal_pipeline_build")]
+        if stable(ready["startup"]["phases"]) != stable(done["startup"]["phases"]):
+            raise InvalidReceipt("Startup phases changed after ready")
+        if ready["resources"] is not None and done["resources"] is not None:
+            for key in ("lifetime_peak_physical_footprint_bytes", "disk_io_bytes_read"):
+                if done["resources"][key] < ready["resources"][key]:
+                    raise InvalidReceipt("Lifetime resource counter moved backwards")
+    except (KeyError, TypeError) as error:
+        if isinstance(error, InvalidReceipt):
+            raise
+        raise InvalidReceipt("Malformed startup receipt") from None
     return {
         "ready": ready, "first_completion": done, "reply_token_sha256": digest,
         "counter_scope": "process lifetime; disk_io_bytes_read is kernel physical I/O, not logical file bytes",

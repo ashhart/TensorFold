@@ -1,10 +1,14 @@
 """Synthetic complete-round records; none are GPU measurements."""
 import copy
 import hashlib
+import io
 import json
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
+from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import cuda_round_attribution as m
 
@@ -227,6 +231,77 @@ class ReviewJoins(unittest.TestCase):
             f[3]['budget'] = m.calculate(f[3])
             with self.subTest(correlation=correlation), self.assertRaisesRegex(m.InvalidTrace, 'device launch'):
                 m.read(lines(f))
+
+
+class ReviewStrictGuards(unittest.TestCase):
+    def test_sampling_list_and_bool_window_or_budget_fields_are_refused(self):
+        f = fixture()
+        f[3]['requests'][0]['sampling_json'] = json.dumps(['sampling', 'penalties', 'drafts'])
+        with self.assertRaisesRegex(m.InvalidTrace, 'sampling settings'):
+            m.read(lines(f))
+
+        for field, bad in (('connected_accepted_depth', False), ('proposal_nodes', False), ('rolled_back_rows', False)):
+            f = fixture()
+            f[3]['windows'][0].update(kind='forced', offered_rows=1, kept_path=[0], committed_ids=[101],
+                                      proposal_nodes=0, connected_accepted_depth=0, rolled_back_rows=0)
+            f[3]['frames'][0].update(live_rows=1)
+            f[3]['windows'][0][field] = bad
+            with self.subTest(field=field), self.assertRaises(m.InvalidTrace):
+                m.read(lines(f))
+
+        f = fixture()
+        f[3]['budget']['device_by_operation_union_ns'][0] = False
+        with self.assertRaisesRegex(m.InvalidTrace, 'budget differs'):
+            m.read(lines(f))
+
+    def test_crlf_headers_non_object_payloads_and_bad_spans_are_handled(self):
+        f = fixture()
+        crlf_lines = [line.replace('\n', '\r\n') for line in lines(f)]
+        self.assertEqual(len(m.read(crlf_lines)[1]), 1)
+
+        bad_header = '[]'
+        bad_key = hashlib.sha256(bad_header.encode()).hexdigest()
+        for bad_lines in (
+            [f'TF_ROUND_IDENTITY {bad_key} {bad_header}\n'],
+            ['TF_ROUND_IDENTITY malformed\n'],
+            [lines(f)[1], 'TF_ROUND []\n'],
+            [lines(f)[1], 'TF_ROUND {"identity":[],"round":1}\n'],
+            [lines(f)[1], f'TF_ROUND {{"identity":"{f[2]}","round":[]}}\n'],
+        ):
+            with self.subTest(bad_lines=bad_lines), self.assertRaises(m.InvalidTrace):
+                m.read(bad_lines)
+
+        with self.assertRaises(m.InvalidTrace):
+            m.union([(0, 10), ('bad', 5)])
+
+        on, off = m.read(lines(fixture(True))), m.read(lines(fixture(False)))
+        off[0][next(iter(off[0]))]['driver'] = True
+        on[0][next(iter(on[0]))]['driver'] = 1
+        with self.assertRaisesRegex(m.InvalidTrace, 'A/B identity differs'):
+            m.compare(on, off)
+
+    def test_main_refuses_non_object_header_and_recursion_error_with_exit_2(self):
+        bad_header = '[]'
+        bad_key = hashlib.sha256(bad_header.encode()).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'bad.log'
+            log.write_text(f'TF_ROUND_IDENTITY {bad_key} {bad_header}\n', encoding='utf-8')
+            err = io.StringIO()
+            with patch.object(sys, 'argv', ['cuda_round_attribution.py', str(log)]), redirect_stderr(err):
+                with self.assertRaises(SystemExit) as ctx:
+                    m.main()
+            self.assertEqual(ctx.exception.code, 2)
+            self.assertIn('REFUSED:', err.getvalue())
+
+            with patch.object(m.json, 'loads', side_effect=RecursionError('deep')):
+                with self.assertRaisesRegex(m.InvalidTrace, 'deeply nested'):
+                    m.loads('{}')
+                err2 = io.StringIO()
+                with patch.object(sys, 'argv', ['cuda_round_attribution.py', str(log)]), redirect_stderr(err2):
+                    with self.assertRaises(SystemExit) as ctx2:
+                        m.main()
+                self.assertEqual(ctx2.exception.code, 2)
+                self.assertIn('REFUSED:', err2.getvalue())
 
 
 if __name__ == '__main__':

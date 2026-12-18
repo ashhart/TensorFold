@@ -124,7 +124,7 @@ const Call = struct {
         for (picks[r * c.topk ..][0..c.topk], 0..) |pick, k| {
             const want = s[@intCast(pick)] / (total + 1e-20) * scale;
             const got: f64 = wts[r * c.topk + k];
-            if (@abs(got - want) > 1e-5 * @abs(want) + 1e-12) return fail(c, r, k, "weight {e:.7} where {e:.7}", .{ got, want });
+            if (!@import("finite.zig").within(got, want, 1e-5 * @abs(want) + 1e-12)) return fail(c, r, k, "weight {e:.7} where {e:.7}", .{ got, want });
         }
     }
 };

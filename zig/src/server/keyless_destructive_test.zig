@@ -36,6 +36,7 @@ fn call(srv: *server.Server, a: Allocator, method: []const u8, path: []const u8,
 
 const destructive = [_][2][]const u8{
     .{ "DELETE", "/v1/imprint" },
+    .{ "POST", "/v1/imprint/forget" },
     .{ "DELETE", "/v1/slide/graph" },
     .{ "DELETE", "/v1/slide/facts" },
     .{ "DELETE", "/v1/slide/fact/3" },

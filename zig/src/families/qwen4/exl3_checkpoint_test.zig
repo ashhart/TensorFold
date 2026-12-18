@@ -49,7 +49,7 @@ test "Qwen4 EXL3 admission uses the family loader's config.json read limit" {
     try std.testing.expect(!exl3.matches(a, io, dir, "qwen4_exp"));
 }
 
-const Recording = struct {
+pub const Recording = struct {
     pub const Buffer = []u8;
     live: usize = 0,
     pub fn allocationBytes(n: usize) !u64 {
@@ -67,7 +67,7 @@ const Recording = struct {
     pub fn drain(_: *Recording) !void {}
 };
 
-fn miaConfig(mem: std.mem.Allocator, quant_json: []const u8) ![]u8 {
+pub fn miaConfig(mem: std.mem.Allocator, quant_json: []const u8) ![]u8 {
     return std.fmt.allocPrint(mem,
         \\{{
         \\  "architectures": ["Qwen4MoeForConditionalGeneration"],
@@ -196,9 +196,10 @@ fn miaFull35bConfig(mem: std.mem.Allocator) ![]u8 {
     , .{layers.written()});
 }
 
-const Exl3Sink = struct {
+pub const Exl3Sink = struct {
     mem: std.mem.Allocator,
     c: *const cfg.Config,
+    nonzero: bool = false,
     marker_override: ?u32 = null,
     corrupt_halves: bool = false,
     extra_marker: bool = false,
@@ -219,10 +220,14 @@ const Exl3Sink = struct {
         const words = halves * 8;
         const trellis = try s.mem.alloc(u8, (k / 16) * (n / 16) * words * 2);
         @memset(trellis, 0x33);
+        if (s.nonzero) {
+            const salt = std.hash.Wyhash.hash(7563, name);
+            for (trellis, 0..) |*v, i| v.* = @truncate(salt +% (i *% 73) +% (i / 11));
+        }
         const suh = try s.mem.alloc(u8, k * 2);
         const svh = try s.mem.alloc(u8, n * 2);
-        for (0..k) |i| std.mem.writeInt(u16, suh[2 * i ..][0..2], @bitCast(@as(f16, 0.25)), .little);
-        for (0..n) |i| std.mem.writeInt(u16, svh[2 * i ..][0..2], @bitCast(@as(f16, -1.5)), .little);
+        for (0..k) |i| std.mem.writeInt(u16, suh[2 * i ..][0..2], @bitCast(@as(f16, if (s.nonzero) 0.015625 else 0.25)), .little);
+        for (0..n) |i| std.mem.writeInt(u16, svh[2 * i ..][0..2], @bitCast(@as(f16, if (s.nonzero) 0.03125 else -1.5)), .little);
         try s.push(try std.fmt.allocPrint(s.mem, "{s}.trellis", .{name}), .{ .rank = 3, .dims = .{ k / 16, n / 16, words } }, "I16", trellis);
         try s.push(try std.fmt.allocPrint(s.mem, "{s}.suh", .{name}), .{ .rank = 1, .dims = .{ k, 1, 1 } }, "F16", suh);
         try s.push(try std.fmt.allocPrint(s.mem, "{s}.svh", .{name}), .{ .rank = 1, .dims = .{ n, 1, 1 } }, "F16", svh);
@@ -270,6 +275,15 @@ const Exl3Sink = struct {
             }
         } else if (w.role == .bf16_table) {
             for (0..count) |i| std.mem.writeInt(u16, bytes[2 * i ..][0..2], @intCast(0x3c00 + (i % 64)), .little);
+        }
+        if (s.nonzero and !integers and w.role != .bf16_table) {
+            const key = try std.fmt.allocPrint(s.mem, "{s}{s}", .{ name, if (is_matrix) ".weight" else "" });
+            const direct = std.mem.endsWith(u8, key, ".linear_attn.norm.weight");
+            const norm = !direct and (std.mem.endsWith(u8, key, "norm.weight") or
+                std.mem.endsWith(u8, key, "norm_key.weight") or std.mem.endsWith(u8, key, "norm_query.weight") or
+                std.mem.endsWith(u8, key, "norm_conv.weight"));
+            const values = try @import("../../../tests/qwen4/math.zig").source(s.mem, key, count, norm, direct);
+            for (values, 0..) |v, i| std.mem.writeInt(u16, bytes[2 * i ..][0..2], v, .little);
         }
         try s.push(try std.fmt.allocPrint(s.mem, "{s}{s}", .{ name, if (is_matrix) ".weight" else "" }), w.shape, if (integers) "I64" else "BF16", bytes);
     }

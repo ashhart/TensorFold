@@ -46,11 +46,13 @@ export function LoopPanel({ cwd, source, surfaceId, projectId }: { cwd: string; 
   }, [surfaceId])
 
   const start = async () => {
-    if (!goal.trim() || !cwd || busy) return
+    const submittedGoal = goal
+    if (!submittedGoal.trim() || !cwd || busy) return
     setBusy(true); setErr(null)
     try {
-      const rec = await api.startLoop({ source, surfaceId, goal: goal.trim(), mode, baseCwd: cwd, projectId })
-      setGoal('')
+      const rec = await api.startLoop({ source, surfaceId, goal: submittedGoal.trim(), mode, baseCwd: cwd, projectId })
+      // Text typed while the loop was starting was never submitted, so only the sent goal is cleared.
+      setGoal((current) => current === submittedGoal ? '' : current)
       setLoops((prev) => upsert(prev, rec))
     } catch (e: any) {
       setErr(e?.message || tx("Could not start loop"))

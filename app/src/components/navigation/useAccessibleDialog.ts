@@ -64,6 +64,8 @@ export function useAccessibleDialog({ open, onClose, dialogRef, initialFocusRef 
     const onKey = (event: KeyboardEvent) => {
       if (!isTop()) return
       if (event.key === 'Escape') {
+        // Escape that dismisses an IME candidate list belongs to the field being composed, not to the dialog.
+        if (event.isComposing || event.keyCode === 229) return
         event.preventDefault(); event.stopImmediatePropagation(); close.current(); return
       }
       if (event.key === 'Tab') {

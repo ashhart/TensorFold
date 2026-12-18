@@ -9,6 +9,7 @@ const VitLinearParams = owner_mod.VitLinearParams;
 const VitLnParams = owner_mod.VitLnParams;
 const VitPoolNormParams = owner_mod.VitPoolNormParams;
 const VitRopeParams = owner_mod.VitRopeParams;
+const VisionConfig = owner_mod.VisionConfig;
 const img = owner_mod.img;
 const mtl = owner_mod.mtl;
 const std = owner_mod.std;
@@ -26,6 +27,7 @@ pub const Methods = struct {
             const orig = try img.probeImageSize(raw_bytes);
             const factor: u32 = @intCast(c.patch_size * c.spatial_merge_size);
             const hw = img.smartResizeQwen(orig[1], orig[0], factor, c.min_pixels, c.max_pixels);
+            if (hw[0] == 0 or hw[1] == 0) return error.InvalidImage;
             const rgb = try img.decodeAndResize(a, raw_bytes, hw[1], hw[0]);
             defer rgb.deinit(a);
             const patches = try img.packQwenPatches(a, rgb, @intCast(c.patch_size), @intCast(c.spatial_merge_size));
@@ -43,6 +45,7 @@ pub const Methods = struct {
     }
 
     pub fn encodePatches(self: *VisionEncoder, a: std.mem.Allocator, patches_bf16: []const u16, grid_h: u32, grid_w: u32) !EncodedImage {
+        try checkPatchGeometry(self.c, self.patch_k, patches_bf16.len, grid_h, grid_w);
         const c = self.c;
         const n_patches: usize = @as(usize, grid_h) * grid_w;
         const vh = c.hidden_size;
@@ -88,14 +91,11 @@ pub const Methods = struct {
         if (c.kind == .qwen35_vl) {
             const pb = try self.ctx.allocBuffer(n_patches * vh * 2);
             pos_buf = pb;
-            self.computeQwenPosEmbed(pb.slice(u16, n_patches * vh), grid_h, grid_w);
+            try self.computeQwenPosEmbed(pb.slice(u16, n_patches * vh), grid_h, grid_w);
 
             const half_d = hd / 2;
-            const cb = try self.ctx.allocBuffer(n_patches * half_d * 4);
-            const sb = try self.ctx.allocBuffer(n_patches * half_d * 4);
-            cos_buf = cb;
-            sin_buf = sb;
-            self.computeQwenRopeTables(cb.slice(f32, n_patches * half_d), sb.slice(f32, n_patches * half_d), grid_h, grid_w);
+            try allocRopePair(self.ctx, n_patches * half_d * 4, &cos_buf, &sin_buf);
+            try self.computeQwenRopeTables(cos_buf.?.slice(f32, n_patches * half_d), sin_buf.?.slice(f32, n_patches * half_d), grid_h, grid_w);
 
             const merged_dim = vh * c.spatial_merge_size * c.spatial_merge_size;
             merge_buf = try self.ctx.allocBuffer(out_tokens * merged_dim * 2);
@@ -276,3 +276,100 @@ pub const Methods = struct {
         enc.dispatchGroups(.{ .width = (n + 3) / 4, .height = (rows + 3) / 4, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
     }
 };
+
+/// Refuses patches or a grid that the work buffers, position tables, merger or pooling were not sized for.
+pub fn checkPatchGeometry(c: VisionConfig, patch_k: usize, patch_elems: usize, grid_h: u32, grid_w: u32) error{InvalidVisionGeometry}!void {
+    const bad = error.InvalidVisionGeometry;
+    if (grid_h == 0 or grid_w == 0) return bad;
+    const n_patches = std.math.mul(usize, grid_h, grid_w) catch return bad;
+    if ((std.math.mul(usize, n_patches, patch_k) catch return bad) != patch_elems) return bad;
+    const widest = @max(std.math.mul(usize, 3, c.hidden_size) catch return bad, c.intermediate_size);
+    _ = std.math.mul(usize, std.math.mul(usize, n_patches, widest) catch return bad, 2) catch return bad;
+    if (std.math.cast(u32, std.math.mul(usize, n_patches, c.hidden_size) catch return bad) == null) return bad;
+    switch (c.kind) {
+        .qwen35_vl => {
+            const ms = c.spatial_merge_size;
+            if (ms == 0 or grid_h % ms != 0 or grid_w % ms != 0) return bad;
+        },
+        .gemma3_siglip => {
+            if (c.patch_size == 0 or grid_h != c.image_size / c.patch_size or grid_w != grid_h) return bad;
+        },
+        .none => return bad,
+    }
+}
+
+fn allocRopePair(ctx: anytype, bytes: usize, cos_buf: *?Buffer, sin_buf: *?Buffer) !void {
+    cos_buf.* = try ctx.allocBuffer(bytes);
+    sin_buf.* = try ctx.allocBuffer(bytes);
+}
+
+test "vision RoPE pair cleanup sees every successful acquisition" {
+    const t = std.testing;
+    const Fake = struct {
+        bytes: [2][16]u8 = @splat(@splat(0)),
+        active: [2]bool = @splat(false),
+        attempt: usize = 0,
+        freed: usize = 0,
+        fail_at: usize,
+        pub fn allocBuffer(ctx: *@This(), len: usize) !Buffer {
+            ctx.attempt += 1;
+            if (ctx.attempt == ctx.fail_at) return error.BufferAllocFailed;
+            const i = ctx.attempt - 1;
+            ctx.active[i] = true;
+            return .{ .id = @ptrCast(&ctx.bytes[i]), .gpu_addr = i, .ptr = &ctx.bytes[i], .len = len };
+        }
+        pub fn freeBuffer(ctx: *@This(), b: Buffer) void {
+            std.debug.assert(ctx.active[b.gpu_addr]);
+            ctx.active[b.gpu_addr] = false;
+            ctx.freed += 1;
+        }
+    };
+    for ([_]usize{ 1, 2, 3 }) |fail_at| {
+        var ctx: Fake = .{ .fail_at = fail_at };
+        {
+            var cos_buf: ?Buffer = null;
+            var sin_buf: ?Buffer = null;
+            defer {
+                if (cos_buf) |b| ctx.freeBuffer(b);
+                if (sin_buf) |b| ctx.freeBuffer(b);
+            }
+            const result = allocRopePair(&ctx, 16, &cos_buf, &sin_buf);
+            if (fail_at <= 2) try t.expectError(error.BufferAllocFailed, result) else try result;
+            if (fail_at > 2) {
+                try t.expectEqual(@as(usize, 16), cos_buf.?.len);
+                try t.expectEqual(@as(usize, 16), sin_buf.?.len);
+            }
+        }
+        try t.expect(!ctx.active[0] and !ctx.active[1]);
+        try t.expectEqual(@min(fail_at - 1, 2), ctx.freed);
+    }
+}
+
+test "vision encodePatches refuses patches that do not fill the grid before allocating" {
+    const t = std.testing;
+    const qwen: VisionConfig = .{ .kind = .qwen35_vl, .hidden_size = 32, .intermediate_size = 64, .num_heads = 2, .patch_size = 2 };
+    const gemma: VisionConfig = .{ .kind = .gemma3_siglip, .hidden_size = 32, .intermediate_size = 64, .num_heads = 2, .patch_size = 2, .image_size = 8, .mm_tokens_per_image = 4 };
+    const wide: VisionConfig = .{ .kind = .qwen35_vl, .hidden_size = 1 << 20, .intermediate_size = 64, .num_heads = 2, .patch_size = 2 };
+    const patches = try t.allocator.alloc(u16, 64 * 64 * 12);
+    defer t.allocator.free(patches);
+    @memset(patches, 0);
+    const Case = struct { c: VisionConfig, n: usize, gh: u32, gw: u32 };
+    const cases = [_]Case{
+        .{ .c = qwen, .n = 8 * 12 - 1, .gh = 4, .gw = 2 }, // short patch buffer
+        .{ .c = qwen, .n = 8 * 12 + 1, .gh = 4, .gw = 2 }, // long patch buffer
+        .{ .c = qwen, .n = 0, .gh = 0, .gw = 2 }, // empty grid
+        .{ .c = qwen, .n = 6 * 12, .gh = 3, .gw = 2 }, // grid not a multiple of the 2x2 merge
+        .{ .c = qwen, .n = 0, .gh = std.math.maxInt(u32), .gw = std.math.maxInt(u32) }, // patch count overflows
+        .{ .c = wide, .n = 64 * 64 * 12, .gh = 64, .gw = 64 }, // n_patches * hidden past u32
+        .{ .c = gemma, .n = 4 * 12, .gh = 2, .gw = 2 }, // SigLIP grid smaller than its 4x4 position table
+        .{ .c = gemma, .n = 8 * 12, .gh = 4, .gw = 2 }, // SigLIP grid not square
+    };
+    for (cases) |case| {
+        var enc: VisionEncoder = undefined;
+        enc.c = case.c;
+        enc.patch_k = 12;
+        try t.expectError(error.InvalidVisionGeometry, enc.encodePatches(t.allocator, patches[0..case.n], case.gh, case.gw));
+    }
+    try checkPatchGeometry(qwen, 12, 8 * 12, 4, 2);
+    try checkPatchGeometry(gemma, 12, 16 * 12, 4, 4);
+}

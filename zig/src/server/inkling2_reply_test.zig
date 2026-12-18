@@ -459,3 +459,64 @@ test "Inkling 2 parse: a stop string costs streamed frames no whole-reply decode
     // each token decoded once by the parser and once for the finished reply's stop check: linear, not quadratic
     try std.testing.expect(fx.decoded_ids <= 2 * ids.len);
 }
+
+/// Model the release tokenizer's token-local byte path, counting every id the stream asks it for.
+fn countedBytes(ctx: *anyopaque, a: Allocator, id: u32) Allocator.Error!?[]u8 {
+    const f: *Fake = @ptrCast(@alignCast(ctx));
+    fx.decoded_ids += 1;
+    for (f.pieces) |piece| if (piece.id == id) return try a.dupe(u8, piece.text);
+    unreachable;
+}
+
+test "Inkling 2 parse: repeated stop prefixes release on mismatch without replaying earlier tokens" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const pieces = [_]Piece{ message_model, content_text, content_thinking, end_message, plain(1, "code"), plain(2, "\n"), plain(3, "EN"), plain(4, "D"), plain(5, "a\xc3") };
+    var fake: Fake = .{ .pieces = &pieces };
+    const Srv = struct { text: model_text.Text };
+    var srv = Srv{ .text = fake.text() };
+    var table = srv.text.vtable.*;
+    table.token_bytes = countedBytes;
+    srv.text.vtable = &table;
+    const read = @import("chat_inkling2.zig").read;
+    for ([_]Piece{ content_text, content_thinking }) |channel| {
+        var g: struct {
+            a: Allocator,
+            chat: bool = true,
+            inkling2: ?reply.Stream,
+            tools: []const Value = &.{},
+            srv: *const Srv,
+            stops: @import("reply_text.zig").Stops,
+            visible: @import("reply_text.zig").Incremental = .{},
+        } = .{ .a = a, .srv = &srv, .stops = .{ .strings = &.{ "\nEXIT", "\nEND" } }, .inkling2 = try reply.Stream.init(a, srv.text) };
+        var ids: [260]u32 = undefined;
+        ids[0..2].* = .{ message_model.id, channel.id };
+        var expected: [640]u8 = undefined;
+        for (0..128) |i| {
+            ids[2 + 2 * i ..][0..2].* = .{ 1, 2 };
+            @memcpy(expected[5 * i ..][0..5], "code\n");
+        }
+        ids[258..260].* = .{ 3, 4 };
+        fx.decoded_ids = 0;
+        for (2..ids.len + 1) |n| {
+            const got = try read(&g, ids[0..n], false);
+            const lines: usize = @min((n - 1) / 2, 128);
+            const bytes = lines * 5 -| 1;
+            const thinking = channel.id == content_thinking.id;
+            try std.testing.expectEqualStrings(expected[0..bytes], if (thinking) got.reasoning else got.content);
+            try std.testing.expectEqual(if (thinking) n else 0, got.reasoning_tokens);
+        }
+        const done = try read(&g, &ids, true);
+        try std.testing.expectEqualStrings(expected[0..639], if (channel.id == content_thinking.id) done.reasoning else done.content);
+        try std.testing.expect(fx.decoded_ids <= 2 * ids.len);
+
+        // Hiding a newline right after a UTF-8 lead byte makes that character incomplete again.
+        g.inkling2 = try reply.Stream.init(a, srv.text);
+        const split = [_]u32{ message_model.id, channel.id, 5, 2, 1 };
+        const held = try read(&g, split[0..4], false);
+        try std.testing.expectEqualStrings("a", if (channel.id == content_thinking.id) held.reasoning else held.content);
+        const released = try read(&g, &split, false);
+        try std.testing.expectEqualStrings("a\u{fffd}\ncode", if (channel.id == content_thinking.id) released.reasoning else released.content);
+    }
+}

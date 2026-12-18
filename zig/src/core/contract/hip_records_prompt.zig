@@ -10,7 +10,7 @@ fn promptTile(comptime symbol: []const u8, usage: [limits.rdna.len]U) Record {
     return .{ .launch = .{ .name = name, .symbol = symbol, .image = "prefill", .threads = 256 }, .usage = usage };
 }
 
-pub const records = [8]Record{
+pub const records = [_]Record{
     promptTile("tf_fa_wide_f16", .{
         .{ .vgprs = 254, .sgprs = 65, .lds = 40960, .private = 456, .bound = 256, .wave = 32 },
         .{ .vgprs = 248, .sgprs = 61, .lds = 40960, .private = 400, .bound = 256, .wave = 32 },

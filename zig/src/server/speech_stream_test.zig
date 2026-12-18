@@ -5,6 +5,7 @@ const server = @import("root.zig");
 pub const Bytes = @import("test_text_bytes.zig").Bytes;
 const routes = @import("routes.zig");
 const Conn = @import("http_conn.zig").Conn;
+const startStream = @import("speech_stream.zig").startStream;
 
 pub const frame = 2048;
 const gpa = std.testing.allocator;
@@ -447,6 +448,22 @@ test "a client that stops reading is cut off at the write stall limit and the sy
     var terminated = true;
     gpa.free(try s.payload(&terminated));
     try std.testing.expect(!terminated);
+}
+
+test "security: a stream whose client already left starts as a closed connection, though the socket refuses options" {
+    var pair: [2]std.c.fd_t = undefined;
+    if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &pair) != 0) return error.SocketPair;
+    defer _ = std.c.close(pair[1]);
+    _ = std.c.close(pair[0]); // macOS refuses every option on a socket whose peer has closed
+    // SIGPIPE ignored as the server ignores it, so the head's write reports the closed peer
+    const ignore: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.IGN }, .mask = std.posix.sigemptyset(), .flags = 0 };
+    var saved: std.posix.Sigaction = undefined;
+    std.posix.sigaction(.PIPE, &ignore, &saved);
+    defer std.posix.sigaction(.PIPE, &saved, null);
+    var conn = try Conn.init(gpa, pair[1], "test");
+    defer conn.deinit();
+    conn.version = "HTTP/1.1";
+    try std.testing.expectError(error.Closed, startStream(&conn, 44100, .{ .enabled = false }));
 }
 
 test "stream needs pcm and HTTP/1.1; stream false is the whole reply" {

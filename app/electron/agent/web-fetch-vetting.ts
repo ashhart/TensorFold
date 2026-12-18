@@ -26,7 +26,9 @@ export function userMentionedHosts(userTexts: string[]): Set<string> {
   const hosts = new Set<string>()
   for (const text of userTexts) {
     for (const match of text.match(URL_RE) ?? []) {
-      try { hosts.add(new URL(match).hostname.toLowerCase().replace(/\.$/, '')) } catch { /* not a URL */ }
+      // Sentence punctuation after a link is not part of it: the URL parser would keep `example.de,` as the host.
+      const link = match.replace(/[.,;:!?*]+$/, '')
+      try { hosts.add(new URL(link).hostname.toLowerCase().replace(/\.$/, '')) } catch { /* not a URL */ }
     }
     for (const match of text.match(BARE_HOST_RE) ?? []) {
       const host = match.toLowerCase()

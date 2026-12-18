@@ -13,6 +13,43 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const lg = @import("cuda_loop_graphs.zig").NS(S);
         const Extra = @import("cuda_loop_draft.zig").NS(S).Extra;
 
+        test "loop graphs: every extra Flash Next visit uses its original absolute state slot" {
+            const g: la.Geometry = .{};
+            if (wt.layers_n != g.layers) return error.SkipZigTest;
+            for ([_]la.Config{ .{}, .{ .core_start = 8, .core_end = 24, .t_max = 3 } }) |cfg| {
+                var loop: st.Loop = undefined;
+                loop.lin_n = 0;
+                loop.att_n = 0;
+                loop.li0 = wt.linearIndex(cfg.core_start);
+                loop.ai0 = wt.attnIndex(cfg.core_start + 3);
+                for (cfg.core_start..cfg.core_end) |l| {
+                    if (g.isAttn(l)) loop.att_n += 1 else loop.lin_n += 1;
+                }
+                for (1..la.max_passes + 1) |passes| {
+                    const steps = try la.schedule(std.testing.allocator, cfg, g.layers, passes);
+                    defer std.testing.allocator.free(steps);
+                    var next_linear = wt.linear_n;
+                    var next_attn = wt.attn_n;
+                    for (steps) |step| {
+                        if (step.pass == 0) continue;
+                        const layer = step.layer;
+                        if (g.isAttn(layer)) {
+                            const actual = loop.attnOffset(wt.attn_n, step.pass) + wt.attnIndex(layer);
+                            try std.testing.expectEqual(next_attn, actual);
+                            next_attn += 1;
+                        } else {
+                            const actual = loop.linearOffset(wt.linear_n, step.pass) + wt.linearIndex(layer);
+                            try std.testing.expectEqual(next_linear, actual);
+                            next_linear += 1;
+                        }
+                    }
+                    const slots = la.extraSlots(cfg, g, passes);
+                    try std.testing.expectEqual(wt.linear_n + slots.linear, next_linear);
+                    try std.testing.expectEqual(wt.attn_n + slots.attn, next_attn);
+                }
+            }
+        }
+
         test "loop graphs: extend keeps a key's own fields, moves its slot off the stock one and is a function of its inputs" {
             const k: window_graph.RollbackKey = .{ .keep = 3, .shape = 0x1234, .moving = 0x5678 };
             const a = lg.extend(k, 7);

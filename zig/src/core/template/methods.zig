@@ -412,12 +412,12 @@ fn range(rt: *Rt, pos: []const Value, kw: []const Kw) Error!Value {
         r[i] = try int(rt, p);
     }
     if (r[2] == 0) return rt.fail("range() arg 3 must not be zero", .{});
-    const span = if (r[2] > 0) r[1] - r[0] else r[0] - r[1];
-    const step = if (r[2] > 0) r[2] else -r[2];
-    const n: i64 = if (span <= 0) 0 else @divFloor(span - 1, step) + 1;
+    const span: i128 = if (r[2] > 0) @as(i128, r[1]) - r[0] else @as(i128, r[0]) - r[1];
+    const step: i128 = if (r[2] > 0) r[2] else -@as(i128, r[2]);
+    const n: i128 = if (span <= 0) 0 else @divFloor(span - 1, step) + 1;
     if (n > 100000) return rt.fail("Range too big. The sandbox blocks ranges larger than MAX_RANGE (100000).", .{});
     const items = try rt.a.alloc(Value, @intCast(n));
-    for (items, 0..) |*x, i| x.* = .{ .int = r[0] + @as(i64, @intCast(i)) * r[2] };
+    for (items, 0..) |*x, i| x.* = .{ .int = @intCast(@as(i128, r[0]) + @as(i128, @intCast(i)) * r[2]) };
     const l = try rt.a.create(v.List);
     l.* = .{ .items = items, .seq = .range, .range = r };
     return .{ .list = l };

@@ -41,7 +41,7 @@ function parseChangelog(notes: string | null): ChangelogSection[] {
     const isMdHeading = /^#{1,6}\s+/.test(original)
     const looksLikeHeading =
       isMdHeading ||
-      (/^[A-Z][\w &'/+-]{1,40}$/.test(line) && line.endsWith(':')) ||
+      /^[A-Z][\w &'/+-]{1,40}:$/.test(line) ||
       (/^[A-Z][A-Z0-9 _/-]{2,40}$/.test(line) && !line.includes('.'))
 
     if (looksLikeHeading && current.lines.length) flush()

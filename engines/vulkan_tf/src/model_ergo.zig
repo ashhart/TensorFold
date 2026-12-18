@@ -147,9 +147,14 @@ pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_
             enc.barrier();
         } else {
             const mw = lw.moe;
+            const su = mw.shared_up.?;
+            const sd = mw.shared_down.?;
 
-            // 3a. Router logits + sigmoid + router_bias top-k selection
-            _ = self.dispatchLinear(enc, self.normed_buf.view(0), mw.gate_proj, self.moe_logits_buf.view(0), rows, false);
+            // 3a. Router logits + independent BF16 shared-expert up projection share one normed_buf input pass
+            self.dispatchLinearGroup(enc, self.normed_buf.view(0), &.{
+                .{ .lw = mw.gate_proj, .y_ref = self.moe_logits_buf.view(0) },
+                .{ .lw = su, .y_ref = self.mlp_up_buf.view(0) },
+            }, rows);
             enc.barrier();
 
             const rtp = kergo.ErgoRouterParams{
@@ -166,9 +171,16 @@ pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_
             enc.setBuffer(self.moe_weights_buf, 0, 3);
             enc.setValue(rtp, 4);
             enc.dispatchGroups(rows, 1, 1);
+
+            const sh_elems = rows * su.n;
+            enc.setPipeline(ep.relu2);
+            enc.setBuffer(self.mlp_up_buf, 0, 0);
+            enc.setBuffer(self.mlp_up_buf, 0, 1);
+            enc.setU32Pair(sh_elems, kergo.ERGO_RELU2_FLAG_ROUND_BF16, 2);
+            enc.dispatchGroups(ceilDiv(sh_elems, kergo.WG_SIZE), 1, 1);
             enc.barrier();
 
-            // 3b. Routed experts (native TFQ5 2-proj MoE or BF16 fallback)
+            // 3b. Routed experts overlapped with independent BF16 shared-expert down projection
             if (elw.tfq5_moe) |ml| {
                 const store = &self.w.tfq5_store.?;
                 const mp = ktfq5.Tfq5MoeParams{
@@ -195,8 +207,10 @@ pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_
                 enc.setBuffer(self.moe_ids_buf, 0, 6);
                 enc.setBuffer(self.moe_act_buf, 0, 7);
                 enc.setValue(mp, 8);
-                enc.dispatchGroups(ml.moe_inter / 128, top_k, rows);
-                enc.barrier();
+                enc.dispatchGroups(ceilDiv(ml.moe_inter, 128), top_k, rows);
+
+                const sd_used_f16 = self.dispatchLinear(enc, self.mlp_up_buf.view(0), sd, self.moe_shared_out_buf.view(0), rows, false);
+                if (!sd_used_f16) enc.barrier();
 
                 enc.setPipeline(ep.tfq5_moe_down.?);
                 enc.setBuffer(ml.weights_buf, 0, 0);
@@ -208,11 +222,12 @@ pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_
                 enc.setBuffer(self.moe_ids_buf, 0, 6);
                 enc.setBuffer(self.moe_out_buf, 0, 7);
                 enc.setValue(mp, 8);
-                enc.dispatchGroups(ml.hidden_size / 128, top_k, rows);
+                enc.dispatchGroups(ceilDiv(ml.hidden_size, 128), top_k, rows);
                 enc.barrier();
             } else {
                 self.dispatchMoeExpert(enc, self.normed_buf.view(0), mw.fc1_or_gate, self.moe_ids_buf.view(0), self.moe_gate_buf.view(0), rows, top_k, 0);
-                enc.barrier();
+                const sd_used_f16 = self.dispatchLinear(enc, self.mlp_up_buf.view(0), sd, self.moe_shared_out_buf.view(0), rows, false);
+                if (!sd_used_f16) enc.barrier();
 
                 const act_elems = rows * top_k * moe_inter;
                 enc.setPipeline(ep.relu2);
@@ -245,23 +260,6 @@ pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_
             enc.setBuffer(self.delta_buf, 0, 4);
             enc.setValue(esp, 5);
             enc.dispatchGroups(rows, 1, 1);
-            enc.barrier();
-
-            // 3d. BF16 Shared Expert (non-gated ReLU^2; output RMSNorm fused into post-FFN residual_norm)
-            const su = mw.shared_up.?;
-            const sd = mw.shared_down.?;
-            _ = self.dispatchLinear(enc, self.normed_buf.view(0), su, self.mlp_up_buf.view(0), rows, false);
-            enc.barrier();
-
-            const sh_elems = rows * su.n;
-            enc.setPipeline(ep.relu2);
-            enc.setBuffer(self.mlp_up_buf, 0, 0);
-            enc.setBuffer(self.mlp_up_buf, 0, 1);
-            enc.setU32Pair(sh_elems, kergo.ERGO_RELU2_FLAG_ROUND_BF16, 2);
-            enc.dispatchGroups(ceilDiv(sh_elems, kergo.WG_SIZE), 1, 1);
-            enc.barrier();
-
-            _ = self.dispatchLinear(enc, self.mlp_up_buf.view(0), sd, self.moe_shared_out_buf.view(0), rows, false);
             enc.barrier();
         }
 

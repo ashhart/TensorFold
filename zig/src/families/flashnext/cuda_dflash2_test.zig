@@ -11,6 +11,24 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const cfg = @import("cuda_dflash2_config.zig");
         const fixtures = @import("cuda_lanes_restore_test.zig").NS(S);
 
+        test "lane prices: Flash Next DFlash2 drafts shared rounds only after warming the target" {
+            var head: dflash2.Drafter = undefined;
+            head.chunk_cap = 16;
+            head.step_ms = 0;
+            head.timed_windows = 0;
+            const lanes = @import("lanes");
+            var cold = try lanes.Config.init(std.testing.allocator, head.facts(8, 16, 4), 8, 7);
+            defer cold.deinit(std.testing.allocator);
+            try std.testing.expect(!cold.shared_heads and cold.shared_costs.empty());
+            try cold.checkSharedPrices();
+            head.window_costs[0] = .{ .width = 1, .ms = 1 };
+            head.timed_windows = 1;
+            var warm = try lanes.Config.init(std.testing.allocator, head.facts(8, 16, 4), 8, 7);
+            defer warm.deinit(std.testing.allocator);
+            try std.testing.expect(warm.shared_heads and !warm.shared_costs.empty());
+            try warm.checkSharedPrices();
+        }
+
         test "Flash Next DFlash2 stream, scratch, and non-cluster qmmf reduction accounting" {
             try std.testing.expectEqual(@as(usize, 2176), cfg.ring_size);
             try std.testing.expectEqual(@as(usize, 17), state_mod.max_chunks);
@@ -91,6 +109,222 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try std.testing.expectError(error.FlashNextDrafterBitsUnsupported, F.open(std.testing.allocator, std.testing.io, &ctx, "missing", null, .{ .context = 4096, .drafts = true, .drafter = "df2", .drafter_bits = 8 }));
             } else {
                 try std.testing.expectError(error.UnsupportedDFlash2Target, F.open(std.testing.allocator, std.testing.io, &ctx, "missing", null, .{ .context = 4096, .drafts = true, .drafter = "df2" }));
+            }
+        }
+
+        test "Flash Next DFlash2 drainWarmCleanup requires stream or context completion before freeing" {
+            const Fake = struct {
+                const Ev = enum { sync, ctx_sync, graphs, round, lane, draft, seq };
+                var sync_fails = false;
+                var ctx_fails = false;
+                var events: [12]Ev = undefined;
+                var len: usize = 0;
+                fn push(ev: Ev) void {
+                    if (len < events.len) {
+                        events[len] = ev;
+                        len += 1;
+                    }
+                }
+                fn streamSync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+                    push(.sync);
+                    return if (sync_fails) cuda.abi.error_not_ready else 0;
+                }
+                fn ctxSync() callconv(.c) cuda.abi.Result {
+                    push(.ctx_sync);
+                    return if (ctx_fails) cuda.abi.error_not_ready else 0;
+                }
+                const Graphs = struct {
+                    pub fn clear(_: *@This(), _: std.mem.Allocator) void {
+                        push(.graphs);
+                    }
+                };
+                const Round = struct {
+                    pub fn clear(_: *@This()) void {
+                        push(.round);
+                    }
+                };
+                const LaneStub = struct {
+                    pub fn deinit(_: *@This()) void {
+                        push(.lane);
+                    }
+                };
+                const DraftStub = struct {
+                    pub fn deinit(_: *@This()) void {
+                        push(.draft);
+                    }
+                };
+                const SeqStub = struct {
+                    pub fn deinit(_: *@This(), _: std.mem.Allocator) void {
+                        push(.seq);
+                    }
+                };
+            };
+            const prev = cuda.copy_source.current();
+            cuda.copy_source.setCurrent(@ptrFromInt(0x5111));
+            defer cuda.copy_source.setCurrent(prev);
+            var d: cuda.Driver = undefined;
+            d.api.cuStreamSynchronize = Fake.streamSync;
+            d.api.cuCtxSynchronize = Fake.ctxSync;
+            const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x12) };
+            var graphs: Fake.Graphs = .{};
+            var round: Fake.Round = .{};
+            var lane: Fake.LaneStub = .{};
+            var draft: Fake.DraftStub = .{};
+            var seq: Fake.SeqStub = .{};
+
+            // Both syncs fail: neither graphs nor pending warm-up buffers are freed.
+            Fake.sync_fails = true;
+            Fake.ctx_fails = true;
+            Fake.len = 0;
+            const both = dflash2.Drafter.drainWarmCleanup(stream, &graphs, &round, std.testing.allocator, std.testing.allocator, &lane, &draft, &seq);
+            try std.testing.expect(!both.drained);
+            try std.testing.expectEqual(@as(?anyerror, error.NotReady), both.err);
+            try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .ctx_sync }, Fake.events[0..Fake.len]);
+
+            // Context fallback succeeds: graphs clear before buffer teardown and stream error surfaces.
+            Fake.ctx_fails = false;
+            Fake.len = 0;
+            const fallback = dflash2.Drafter.drainWarmCleanup(stream, &graphs, &round, std.testing.allocator, std.testing.allocator, &lane, &draft, &seq);
+            try std.testing.expect(fallback.drained);
+            try std.testing.expectEqual(@as(?anyerror, error.NotReady), fallback.err);
+            try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .ctx_sync, .graphs, .round, .lane, .draft, .seq }, Fake.events[0..Fake.len]);
+
+            // Stream sync succeeds: cleans up directly without context sync and returns no error.
+            Fake.sync_fails = false;
+            Fake.len = 0;
+            const ok = dflash2.Drafter.drainWarmCleanup(stream, &graphs, &round, std.testing.allocator, std.testing.allocator, &lane, &draft, &seq);
+            try std.testing.expect(ok.drained and ok.err == null);
+            try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .graphs, .round, .lane, .draft, .seq }, Fake.events[0..Fake.len]);
+        }
+
+        test "Flash Next DFlash2 drainClearGraph drains before destroying a held block graph" {
+            const Fake = struct {
+                const Ev = enum { sync, ctx_sync, clear };
+                var sync_fails = false;
+                var ctx_fails = false;
+                var events: [8]Ev = undefined;
+                var len: usize = 0;
+                fn push(ev: Ev) void {
+                    if (len < events.len) {
+                        events[len] = ev;
+                        len += 1;
+                    }
+                }
+                fn streamSync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+                    push(.sync);
+                    return if (sync_fails) cuda.abi.error_not_ready else 0;
+                }
+                fn ctxSync() callconv(.c) cuda.abi.Result {
+                    push(.ctx_sync);
+                    return if (ctx_fails) cuda.abi.error_not_ready else 0;
+                }
+                const LaneStub = struct {
+                    graph_exec: ?u64 = null,
+                    pub fn clearGraph(l: *@This()) void {
+                        push(.clear);
+                        l.graph_exec = null;
+                    }
+                };
+            };
+            const prev = cuda.copy_source.current();
+            cuda.copy_source.setCurrent(@ptrFromInt(0x5222));
+            defer cuda.copy_source.setCurrent(prev);
+            var d: cuda.Driver = undefined;
+            d.api.cuStreamSynchronize = Fake.streamSync;
+            d.api.cuCtxSynchronize = Fake.ctxSync;
+            const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x13) };
+
+            // Empty lane skips drain completely.
+            var empty: Fake.LaneStub = .{};
+            Fake.len = 0;
+            try dflash2.Drafter.drainClearGraph(stream, &empty);
+            try std.testing.expectEqual(@as(usize, 0), Fake.len);
+
+            // Failed drain keeps the held graph intact.
+            var held: Fake.LaneStub = .{ .graph_exec = 1 };
+            Fake.sync_fails = true;
+            Fake.ctx_fails = true;
+            Fake.len = 0;
+            try std.testing.expectError(error.NotReady, dflash2.Drafter.drainClearGraph(stream, &held));
+            try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .ctx_sync }, Fake.events[0..Fake.len]);
+            try std.testing.expect(held.graph_exec != null);
+
+            // Stream sync succeeds: drain runs before clearGraph.
+            Fake.sync_fails = false;
+            Fake.len = 0;
+            try dflash2.Drafter.drainClearGraph(stream, &held);
+            try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .clear }, Fake.events[0..Fake.len]);
+            try std.testing.expect(held.graph_exec == null);
+        }
+
+        test "Flash Next DFlash2 failed block uploads remain lane owned until drain succeeds" {
+            const Fake = struct {
+                const Ev = enum { upload, sync, ctx_sync, destroy };
+                var mode: usize = 0;
+                var events: [12]Ev = undefined;
+                var len: usize = 0;
+                var destroyed = false;
+                fn log(ev: Ev) void {
+                    events[len] = ev;
+                    len += 1;
+                }
+                fn instantiate(out: *cuda.abi.GraphExec, _: cuda.abi.Graph, _: u64) callconv(.c) cuda.abi.Result {
+                    out.* = @ptrFromInt(9);
+                    return 0;
+                }
+                fn upload(_: cuda.abi.GraphExec, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+                    log(.upload);
+                    return cuda.abi.error_not_ready;
+                }
+                fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+                    log(.sync);
+                    return if (mode == 0) 0 else cuda.abi.error_not_ready;
+                }
+                fn ctxSync() callconv(.c) cuda.abi.Result {
+                    log(.ctx_sync);
+                    return if (mode == 2) cuda.abi.error_not_ready else 0;
+                }
+                fn destroy(_: cuda.abi.GraphExec) callconv(.c) cuda.abi.Result {
+                    std.debug.assert(!destroyed);
+                    destroyed = true;
+                    log(.destroy);
+                    return 0;
+                }
+            };
+            const prev = cuda.copy_source.current();
+            cuda.copy_source.setCurrent(@ptrFromInt(0x5333));
+            defer cuda.copy_source.setCurrent(prev);
+            var driver: cuda.Driver = undefined;
+            driver.api.cuGraphInstantiateWithFlags = Fake.instantiate;
+            driver.api.cuGraphUpload = Fake.upload;
+            driver.api.cuGraphExecDestroy = Fake.destroy;
+            driver.api.cuStreamSynchronize = Fake.sync;
+            driver.api.cuCtxSynchronize = Fake.ctxSync;
+            const stream: cuda.Stream = .{ .d = &driver, .handle = @ptrFromInt(1) };
+            const graph: cuda.graph.Graph = .{ .d = &driver, .handle = @ptrFromInt(2) };
+            for (0..3) |mode| {
+                Fake.mode = mode;
+                Fake.len = 0;
+                Fake.destroyed = false;
+                var lane: dflash2.Lane = undefined;
+                lane.graph_exec = null;
+                lane.graph_chunks = 4;
+                try std.testing.expectError(error.NotReady, dflash2.Drafter.uploadGraph(stream, &lane, graph, 5));
+                try std.testing.expectEqual(@as(u32, 0), lane.graph_chunks);
+                try std.testing.expectEqual(mode == 2, lane.graph_exec != null);
+                const want: []const Fake.Ev = switch (mode) {
+                    0 => &.{ .upload, .sync, .destroy },
+                    1 => &.{ .upload, .sync, .ctx_sync, .destroy },
+                    else => &.{ .upload, .sync, .ctx_sync },
+                };
+                try std.testing.expectEqualSlices(Fake.Ev, want, Fake.events[0..Fake.len]);
+                if (mode == 2) {
+                    try std.testing.expectError(error.NotReady, dflash2.Drafter.drainClearGraph(stream, &lane));
+                    try std.testing.expect(lane.graph_exec != null and !Fake.destroyed);
+                }
+                Fake.mode = 0;
+                try dflash2.Drafter.drainClearGraph(stream, &lane);
+                try std.testing.expect(lane.graph_exec == null and Fake.destroyed);
             }
         }
     };

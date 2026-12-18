@@ -9,16 +9,16 @@ const MP = 16; // every window of up to 16 rows pads to one 16-row tile
 const GS = 64;
 
 /// A projection: kernel, shape, how many a forward runs, and weight copies streamed per timing (so none stays cached).
-const Shape = struct { key: []const u8, kernel: []const u8, n: usize, k: usize, per_step: usize, per_level: usize, copies: usize, split: bool, relu2: bool = false };
+const Shape = struct { key: []const u8, kernel: []const u8, n: usize, k: usize, sk: usize, per_step: usize, per_level: usize, copies: usize, split: bool, relu2: bool = false };
 const shapes = [_]Shape{
-    .{ .key = "in", .kernel = "coop_in_1_0_sk", .n = 10304, .k = 2688, .per_step = 23, .per_level = 0, .copies = 23, .split = true },
-    .{ .key = "out", .kernel = "coop_out_1_0_sk", .n = 2688, .k = 4096, .per_step = 29, .per_level = 1, .copies = 45, .split = true },
-    .{ .key = "down", .kernel = "coop_down_1_0", .n = 2688, .k = 3712, .per_step = 23, .per_level = 1, .copies = 46, .split = false },
-    .{ .key = "up", .kernel = "up_relu2_1_0", .n = 3712, .k = 2688, .per_step = 23, .per_level = 1, .copies = 46, .split = false, .relu2 = true },
-    .{ .key = "qkv", .kernel = "coop_qkv_1_0", .n = 4608, .k = 2688, .per_step = 6, .per_level = 1, .copies = 36, .split = false },
-    .{ .key = "head", .kernel = "coop_head_1_0", .n = 131072, .k = 2688, .per_step = 1, .per_level = 0, .copies = 2, .split = false },
-    .{ .key = "eh", .kernel = "coop_eh_1_0_sk", .n = 2688, .k = 5376, .per_step = 0, .per_level = 1, .copies = 32, .split = true },
-    .{ .key = "draft", .kernel = "coop_draft_1_0", .n = 32768, .k = 2688, .per_step = 0, .per_level = 1, .copies = 6, .split = false },
+    .{ .key = "in", .kernel = "coop_in_1_0_sk", .n = 10304, .k = 2688, .sk = 4, .per_step = 23, .per_level = 0, .copies = 23, .split = true },
+    .{ .key = "out", .kernel = "coop_out_1_0_sk", .n = 2688, .k = 4096, .sk = 8, .per_step = 29, .per_level = 1, .copies = 45, .split = true },
+    .{ .key = "down", .kernel = "coop_down_1_0", .n = 2688, .k = 3712, .sk = 4, .per_step = 23, .per_level = 1, .copies = 46, .split = false },
+    .{ .key = "up", .kernel = "up_relu2_1_0", .n = 3712, .k = 2688, .sk = 4, .per_step = 23, .per_level = 1, .copies = 46, .split = false, .relu2 = true },
+    .{ .key = "qkv", .kernel = "coop_qkv_1_0", .n = 4608, .k = 2688, .sk = 4, .per_step = 6, .per_level = 1, .copies = 36, .split = false },
+    .{ .key = "head", .kernel = "coop_head_1_0", .n = 131072, .k = 2688, .sk = 1, .per_step = 1, .per_level = 0, .copies = 2, .split = false },
+    .{ .key = "eh", .kernel = "coop_eh_1_0_sk", .n = 2688, .k = 5376, .sk = 8, .per_step = 0, .per_level = 1, .copies = 32, .split = true },
+    .{ .key = "draft", .kernel = "coop_draft_1_0", .n = 32768, .k = 2688, .sk = 1, .per_step = 0, .per_level = 1, .copies = 6, .split = false },
 };
 
 /// Schedules of the same arithmetic (flip: split shapes whole, the others split a K slice a threadgroup).
@@ -144,14 +144,6 @@ fn variantSource(a: std.mem.Allocator, src: []const u8, v: []const u8) ![]const 
 fn kernelOf(comptime key: []const u8) sources.nemotron.Kernel {
     inline for (sources.nemotron.all) |k| if (comptime std.mem.eql(u8, k.key, key)) return k;
     @compileError("no kernel " ++ key);
-}
-
-fn constOf(src: []const u8, name: []const u8) usize {
-    var buf: [64]u8 = undefined;
-    const pat = std.fmt.bufPrint(&buf, "constexpr int {s} = ", .{name}) catch unreachable;
-    const at = (std.mem.indexOf(u8, src, pat) orelse unreachable) + pat.len;
-    const end = std.mem.indexOfScalarPos(u8, src, at, ';') orelse unreachable;
-    return std.fmt.parseInt(usize, src[at..end], 10) catch unreachable;
 }
 
 /// One shape's buffers: weight copies, inputs for 8 rows and for each row alone, outputs.
@@ -327,7 +319,7 @@ pub fn main(init: std.process.Init) !void {
     var best_level: [row_counts.len]f64 = @splat(0);
     inline for (shapes) |s| {
         const kern = comptime kernelOf(s.kernel);
-        const sk = constOf(kern.source, "SK");
+        const sk = s.sk;
         const b = try Bufs.init(a, device, s, sk, rng);
         const words = 8 * s.n + (s.n / 64) * 8;
         const ref = try a.alloc(u32, words);

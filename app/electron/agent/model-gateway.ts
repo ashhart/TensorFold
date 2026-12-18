@@ -17,7 +17,7 @@ export const AI_GATEWAY_DEFAULT_MODELS = [
 export function isAiGatewayProvider(provider: Pick<Provider, 'source' | 'name' | 'baseUrl'>): boolean {
   if (provider.source === 'ai-gateway') return true
   const text = `${provider.name ?? ''} ${provider.baseUrl ?? ''}`.toLowerCase()
-  if (/ai gateway|vercel gateway/.test(text)) return true
+  if (/vercel (?:ai )?gateway/.test(text)) return true
   try {
     return new URL(provider.baseUrl).hostname === 'ai-gateway.vercel.sh'
   } catch {

@@ -29,5 +29,14 @@
  "Strength scales the added direction. Large values can degrade replies.": "ความแรงจะปรับขนาดทิศทางที่เพิ่มเข้าไป ค่าที่มากอาจทำให้คุณภาพคำตอบลดลง",
  "The strength must be above 0 and at most {value0}.": "ความแรงต้องมากกว่า 0 และไม่เกิน {value0}",
  "This build's TensorFold engine does not offer control vectors yet, so the engine in use cannot take one.": "เอนจิน TensorFold ของรุ่นนี้ยังไม่รองรับเวกเตอร์ควบคุม เอนจินที่ใช้อยู่จึงรับไม่ได้",
- "With a control vector in force, replies are steered toward the style or topic the file encodes. Only add-style vectors are supported; the engine refuses project vectors and files it cannot validate.": "เมื่อเวกเตอร์ควบคุมมีผล คำตอบจะถูกชี้นำไปทางสไตล์หรือหัวข้อที่ไฟล์เข้ารหัสไว้ รองรับเฉพาะเวกเตอร์แบบบวก (add) เท่านั้น เอนจินจะปฏิเสธเวกเตอร์แบบ project และไฟล์ที่ตรวจสอบไม่ได้"
+ "With a control vector in force, replies are steered toward the style or topic the file encodes. Only add-style vectors are supported; the engine refuses project vectors and files it cannot validate.": "เมื่อเวกเตอร์ควบคุมมีผล คำตอบจะถูกชี้นำไปทางสไตล์หรือหัวข้อที่ไฟล์เข้ารหัสไว้ รองรับเฉพาะเวกเตอร์แบบบวก (add) เท่านั้น เอนจินจะปฏิเสธเวกเตอร์แบบ project และไฟล์ที่ตรวจสอบไม่ได้",
+ "Day-0 Hugging Face fallback": "โหมดสำรอง Day-0 Hugging Face",
+ "Runs unsupported Day-0 Hugging Face architectures through local Python transformers when native TensorFold has no kernel for the model type. Native TensorFold models always stay on the native engine and are never downgraded.": "รันสถาปัตยกรรม Day-0 Hugging Face ที่ยังไม่รองรับผ่าน Python transformers ในเครื่องเมื่อ TensorFold เนทีฟยังไม่มีเคอร์เนลสำหรับโมเดลประเภทนั้น โมเดล TensorFold เนทีฟจะยังคงทำงานบนเอนจินเนทีฟเสมอและไม่ถูกลดระดับ",
+ "This build's TensorFold engine does not offer Day-0 Hugging Face fallback yet.": "เอนจิน TensorFold ในรุ่นนี้ยังไม่รองรับโหมดสำรอง Day-0 Hugging Face",
+ "Enable Day-0 Hugging Face Transformers fallback": "เปิดใช้งานโหมดสำรอง Day-0 Hugging Face Transformers",
+ "In force in the loaded engine (--hf-fallback).": "กำลังใช้งานในเอนจินที่โหลดอยู่ (--hf-fallback)",
+ "Enabled · Passes --hf-fallback at the next engine launch.": "เปิดใช้งานแล้ว · จะส่ง --hf-fallback เมื่อเริ่มเอนจินครั้งถัดไป",
+ "Off by default · Only native TensorFold models run.": "ปิดเป็นค่าเริ่มต้น · รันเฉพาะโมเดล TensorFold เนทีฟเท่านั้น",
+ "Device mode": "โหมดอุปกรณ์",
+ "Auto-detected by the local transformers runtime ({value0}).": "ตรวจจับอัตโนมัติโดยรันไทม์ transformers ในเครื่อง ({value0})"
 }

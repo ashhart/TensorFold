@@ -176,6 +176,69 @@ class MultiRankReceiptTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             prm.assemble_rank_groups([base, make_group_record("g0", "head", 110.0)])
 
+    def test_verify_assembled_rejects_bool_world_size_null_sections_and_bad_digests(self):
+        recs = [make_group_record("g0", "base", 100.0), make_group_record("g0", "head", 110.0)]
+        receipt = prm.assemble_rank_groups(recs)
+
+        bool_ws = json.loads(json.dumps(receipt))
+        bool_ws["environment"]["world_size"] = True
+        errs = prm.verify_assembled(bool_ws, expect_world_size=1)
+        self.assertTrue(any("world_size" in e for e in errs))
+
+        for field in ("environment", "workload", "rank_group_digests"):
+            with self.subTest(null_field=field):
+                broken = json.loads(json.dumps(receipt))
+                broken[field] = None
+                errs = prm.verify_assembled(broken)
+                self.assertTrue(errs)
+
+        bad_digest = json.loads(json.dumps(receipt))
+        bad_digest["rank_group_digests"]["g0:base"] = ""
+        errs = prm.verify_assembled(bad_digest)
+        self.assertTrue(any("rank_group_digests" in e for e in errs))
+
+    def test_assemble_rejects_empty_rounds_extra_prompts_and_workload_flag_mismatch(self):
+        b0 = make_group_record("g0", "base", 100.0)
+        h0 = make_group_record("g0", "head", 110.0)
+        del h0["record_sha256"]
+        h0["prompts"]["extra_prompt"] = dict(next(iter(h0["prompts"].values())))
+        h0["record_sha256"] = pr.sha256_bytes(pr.canonical_json(h0))
+        with self.assertRaises(ValueError):
+            prm.assemble_rank_groups([b0, h0])
+
+        h_empty = make_group_record("g0", "head", 110.0)
+        del h_empty["record_sha256"]
+        h_empty["rounds"] = []
+        h_empty["record_sha256"] = pr.sha256_bytes(pr.canonical_json(h_empty))
+        with self.assertRaises(ValueError):
+            prm.assemble_rank_groups([b0, h_empty])
+
+        h_draft = make_group_record("g0", "head", 110.0)
+        del h_draft["record_sha256"]
+        h_draft["workload"]["draft"] = True
+        h_draft["record_sha256"] = pr.sha256_bytes(pr.canonical_json(h_draft))
+        with self.assertRaises(ValueError):
+            prm.assemble_rank_groups([b0, h_draft])
+
+        args = group_args("base")
+        args.rounds = 0
+        with self.assertRaises(ValueError):
+            prm.record_rank_group(args)
+
+    def test_concurrent_round_counts_a_stream_without_usage_as_no_tokens(self):
+        cut = {"tokens": None, "prompt_tokens": None, "cached_tokens": None, "complete": False,
+               "token_sha256": "", "output_sha256": "", "tok_s": 0.0, "ttft_s": 0.1, "wall_s": 1.0}
+        whole = dict(cut, tokens=64, prompt_tokens=32, cached_tokens=0, complete=True)
+        orig = pr._stream_chat
+        pr._stream_chat = lambda url, model, prompt, *rest, **kw: dict(cut if prompt["id"] == "b" else whole)
+        try:
+            out = prm._run_concurrent_round("http://127.0.0.1:9", "m", [{"id": "a"}, {"id": "b"}], False, "", 2)
+        finally:
+            pr._stream_chat = orig
+        self.assertFalse(out["prompts"]["b"]["complete"])
+        self.assertGreater(out["agg_tok_s"], 0)
+        self.assertGreater(out["prefill_tok_s"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

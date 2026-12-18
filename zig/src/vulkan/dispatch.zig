@@ -345,16 +345,8 @@ pub fn localSize(code: []align(4) const u8) Error![3]u32 {
     return out;
 }
 
-const required_subgroup_width: u32 = 32;
-
 pub fn requiredSubgroupSize(features: Features, props: c.VkPhysicalDeviceVulkan13Properties, local: [3]u32) ?u32 {
-    if (!features.subgroup_size_control or !features.compute_full_subgroups) return null;
-    if (props.requiredSubgroupSizeStages & c.VK_SHADER_STAGE_COMPUTE_BIT == 0) return null;
-    if (props.minSubgroupSize > required_subgroup_width or props.maxSubgroupSize < required_subgroup_width) return null;
-    const threads = @as(u64, local[0]) * local[1] * local[2];
-    if (local[0] == 0 or local[0] % required_subgroup_width != 0) return null;
-    if (threads > @as(u64, props.maxComputeWorkgroupSubgroups) * required_subgroup_width) return null;
-    return required_subgroup_width;
+    return @import("subgroup_size.zig").required(features, props, local, c.VK_SHADER_STAGE_COMPUTE_BIT);
 }
 
 fn instruction(w: []const u32, i: usize) Error![]const u32 {

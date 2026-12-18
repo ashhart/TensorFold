@@ -1,7 +1,7 @@
 import { currentIntlLocale } from '../../lib/preferences/current-locale'
 import { OriginalDiagnostic } from '../OriginalDiagnostic'
 import { useAuthoredText } from '../../lib/preferences/useAuthoredText'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { Icon } from '../../lib/icons'
 import { api } from '../../lib/ipc'
@@ -14,6 +14,8 @@ export function OrchestratorSettings({ ctx }: { ctx: SettingsSectionContext }) {
   const tx = useAuthoredText()
   const [copiedPairing, setCopiedPairing] = useState<'url' | 'token' | null>(null)
   const [checkingHostId, setCheckingHostId] = useState<string | null>(null)
+  const latest = useRef(ctx)
+  latest.current = ctx
   const {
     draft,
     setDraft,
@@ -57,7 +59,11 @@ export function OrchestratorSettings({ ctx }: { ctx: SettingsSectionContext }) {
     try {
       const result = await api.getRemoteSnapshot(hostId)
       const now = Date.now()
-      commitRemoteOrchestrators(savedHosts.map((item) => item.id === hostId
+      // Stamp the result on the latest draft, and only while the host keeps the tested endpoint.
+      const { draft: current, commitRemoteOrchestrators: commitLatest } = latest.current
+      const tested = current.remoteOrchestrators.find((item) => item.id === hostId)
+      if (!tested || tested.serverUrl !== host.serverUrl || tested.authToken !== host.authToken) return
+      commitLatest(current.remoteOrchestrators.map((item) => item.id === hostId
         ? {
             ...item,
             name: result.ok ? (result.name || item.name) : item.name,

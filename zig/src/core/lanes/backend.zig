@@ -108,6 +108,8 @@ pub const Backend = struct {
     chunk_invariant: bool = false,
     /// Whether image requests may run a background warm prefill; wrappers preserve the target policy.
     warm_images: bool = true,
+    /// Shared rounds in flight at once (k) with `verify_issue` and `verify_complete`; 1 runs one round at a time.
+    rounds_in_flight: u32 = 1,
     ptr: *anyopaque,
     vtable: *const VTable,
 
@@ -120,12 +122,16 @@ pub const Backend = struct {
         prefill: *const fn (ptr: *anyopaque, s: *Stream) anyerror!void,
         /// One prompt-pass chunk of at most `max_rows` rows when capped (0: uncapped); null: the pass runs whole.
         prefill_step: ?*const fn (ptr: *anyopaque, s: *Stream, max_rows: u32) anyerror!bool = null,
+        /// Image prompts finish in one step; a drafter uses prefill_features to receive their taps as they are filled.
+        prefill_whole_images: bool = false,
         /// Keep a cancelled partial prompt before release, between prefill_step calls; no prompt work may run.
         cancel_prefill: ?*const fn (ptr: *anyopaque, s: *Stream) anyerror!void = null,
         /// Several prompts in one pass, each as after `prefill`; false or an error leaves none prefilled.
         prefill_many: ?*const fn (ptr: *anyopaque, ss: []const *Stream) anyerror!bool = null,
         /// Prompts of at most this many tokens prefill_many takes while prompts otherwise fill by chunks (0: none).
         many_rows: u32 = 0,
+        /// Streams one prefill_many pass takes at most (0: all it is given; past its own limit it says false).
+        many_streams: u32 = 0,
         /// Draw the first token from the prompt's last row at `position`; a handle to it.
         first: *const fn (ptr: *anyopaque, s: *Stream, position: u64) anyerror!u64,
         /// Feed one token and queue the draw of the next at `position` (a one-token round); a handle to it.
@@ -134,6 +140,10 @@ pub const Backend = struct {
         read: *const fn (ptr: *anyopaque, handle: u64) anyerror!u32,
         /// One forward over every window, each row drawn with its stream's sampling at its position.
         verify: *const fn (ptr: *anyopaque, windows: []const Window, out: []Verified) anyerror!void,
+        /// `verify` in two halves, both or neither (stage_rounds.zig): issue starts one, `rounds_in_flight` at most.
+        verify_issue: ?*const fn (ptr: *anyopaque, windows: []const Window) anyerror!void = null,
+        /// The oldest issued verify (these windows) finished into `out`; other rounds' calls may come in between.
+        verify_complete: ?*const fn (ptr: *anyopaque, windows: []const Window, out: []Verified) anyerror!void = null,
         /// Before a verify: false when the stream's caches find no memory for `w`'s rows; it ends with `length`.
         grow: ?*const fn (ptr: *anyopaque, w: Window) bool = null,
         /// Roll each stream's caches back to its kept rows (a prefix count, or a tree's path).
@@ -206,6 +216,17 @@ pub const Backend = struct {
     pub fn canPreempt(b: Backend) bool {
         return b.vtable.pool_stats != null and b.vtable.stream_pages != null and
             b.vtable.evict_lane != null and b.vtable.restore_lane != null and b.vtable.drop_swap != null;
+    }
+
+    /// k with the verify pair, else 0; refused by name: half a pair, k = 0, a grow or preemption hook (moves a flier).
+    pub fn stageRounds(b: Backend) !u32 {
+        const issue = b.vtable.verify_issue != null;
+        if (issue != (b.vtable.verify_complete != null)) return error.StageVerifyHalf;
+        if (!issue) return 0;
+        if (b.rounds_in_flight == 0) return error.StageVerifyDepth;
+        if (b.vtable.grow != null or b.canPreempt()) return error.StageVerifyGrow;
+        if (comptime @import("profile").round_attribution.enabled) if (b.rounds_in_flight > 1) return error.StageVerifyAttribution;
+        return b.rounds_in_flight;
     }
 
     pub fn pieces(b: Backend) bool {

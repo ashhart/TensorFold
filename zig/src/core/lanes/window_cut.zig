@@ -1,14 +1,24 @@
-//! Keep a window's held prefix, host drafts and graft metadata in the same row numbering after a cut.
+//! Keep a window's held prefix, host drafts, masks, probes and graft metadata aligned after a cut.
 const std = @import("std");
 const accept = @import("accept.zig");
+
+/// Cuts `p` to at most `count` draft rows while keeping parents, masks, probes and grafts valid.
 pub fn prefix(a: std.mem.Allocator, p: anytype, count: u32) !void {
-    if (count >= p.count()) return;
+    const orig_held = p.held;
+    const orig_rows: usize = 1 + p.count();
+    const mask_words: usize = if (p.masks.len > 0 and orig_rows > 0) p.masks.len / orig_rows else 0;
+    if (count >= p.count()) {
+        clampMeta(p);
+        return;
+    }
     if (count == 0) {
         p.kind = .none;
         p.held = 0;
         p.tokens = &.{};
         p.parents = null;
         p.lanes = null;
+        p.deferred_copy = &.{};
+        if (mask_words > 0) p.masks = p.masks[0..mask_words];
     } else if (p.parents) |parents| {
         const drafts = if (p.held == 0) p.tokens else blk: {
             const all = try a.alloc(u32, p.count());
@@ -16,17 +26,73 @@ pub fn prefix(a: std.mem.Allocator, p: anytype, count: u32) !void {
             @memcpy(all[p.held..], p.tokens);
             break :blk all;
         };
+        const kept_map = try keptTreeIndices(a, drafts.len, parents, count);
         const tree = try accept.sanitizeTree(a, drafts, parents, count);
-        p.held = @intCast(@min(p.held, tree.tokens.len));
-        p.tokens = tree.tokens[p.held..];
-        p.parents = tree.parents;
-    } else if (p.held > 0) {
-        p.held = count;
-    } else p.tokens = p.tokens[0..count];
-    if (p.branch_from > p.count()) p.branch_from = 0;
-    const grafts = if (p.branch_from > 0) p.count() + 1 - p.branch_from else 0;
-    p.graft_recalled = p.graft_recalled[0..@min(grafts, p.graft_recalled.len)];
+        if (mask_words > 0) {
+            const out_masks = try a.alloc(u32, (1 + tree.tokens.len) * mask_words);
+            @memcpy(out_masks[0..mask_words], p.masks[0..mask_words]);
+            for (kept_map, 0..) |orig_idx, new_idx| {
+                const src_off = (1 + orig_idx) * mask_words;
+                const dst_off = (1 + new_idx) * mask_words;
+                @memcpy(out_masks[dst_off .. dst_off + mask_words], p.masks[src_off .. src_off + mask_words]);
+            }
+            p.masks = out_masks;
+        }
+        var kept_held: u32 = 0;
+        for (kept_map) |orig_idx| {
+            if (orig_idx < orig_held) kept_held += 1;
+        }
+        p.held = kept_held;
+        p.tokens = tree.tokens[kept_held..];
+        if (kept_held < orig_held) p.lanes = null;
+        p.parents = if (tree.parents.len == 0) null else tree.parents;
+    } else {
+        const keep_held: u32 = @min(orig_held, count);
+        const keep_tokens: usize = @min(p.tokens.len, @as(usize, count - keep_held));
+        p.held = keep_held;
+        p.tokens = p.tokens[0..keep_tokens];
+        if (keep_held < orig_held) p.lanes = null;
+        if (mask_words > 0) p.masks = p.masks[0 .. (1 + @as(usize, keep_held) + keep_tokens) * mask_words];
+    }
+    clampMeta(p);
 }
+
+fn keptTreeIndices(a: std.mem.Allocator, token_len: usize, parents: []const i32, budget: usize) ![]usize {
+    const n = @min(budget, @min(token_len, parents.len));
+    const kept = try a.alloc(i32, n);
+    @memset(kept, -1);
+    var out: std.ArrayList(usize) = .empty;
+    for (0..n) |i| {
+        const q = parents[i];
+        if (q >= 0 and (q >= @as(i32, @intCast(i)) or kept[@intCast(q)] < 0)) continue;
+        kept[i] = @intCast(out.items.len);
+        try out.append(a, i);
+    }
+    return out.items;
+}
+
+fn clampMeta(p: anytype) void {
+    const n: u32 = @intCast(p.count());
+    if (p.branch_from > n) p.branch_from = 0;
+    const grafts = if (p.branch_from > 0) n + 1 - p.branch_from else 0;
+    p.graft_recalled = p.graft_recalled[0..@min(grafts, p.graft_recalled.len)];
+    if (p.probe_rows) |rows| p.probe_rows = if (n == 0) null else @min(rows, n);
+    if (p.grammar_from > n) p.grammar_from = 0;
+    if (@hasField(@TypeOf(p.*), "hint_from")) {
+        if (p.hint_from > n) p.hint_from = 0;
+    }
+    if (n == 0 and p.kind != .forced) p.kind = .none;
+}
+
+/// Applies the per-stream adaptive draft ceiling across all speculative proposal classes.
+pub fn applyDraftBudget(a: std.mem.Allocator, s: anytype, p: anytype) !void {
+    const hook = s.draft_budget orelse return;
+    if (p.kind == .forced) return;
+    const limit: u32 = hook.max_drafts(hook.ctx);
+    if (p.deferred_copy.len > limit) p.deferred_copy = p.deferred_copy[0..limit];
+    try prefix(a, p, limit);
+}
+
 pub fn selected(a: std.mem.Allocator, p: anytype, nodes: []const u32) !void {
     if (p.branch_from == 0) return;
     var first: u32 = 0;

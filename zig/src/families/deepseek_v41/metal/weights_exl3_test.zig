@@ -257,3 +257,247 @@ test "backing buffer limit reserves arena slot: seven shards fit, eighth is refu
         try testing.expectEqual(s.id, backing[i + 1].id);
     }
 }
+
+fn denseConfig() Config {
+    var c = config();
+    c.head_dim = 128;
+    c.index_dim = 128;
+    c.engram_layers = Ids.of(&.{1});
+    c.engram_rows = host.config.List(u64, 8).of(&.{0});
+    c.engram_max_ngram = 2;
+    c.engram_heads = 1;
+    c.engram_head_dim = 8;
+    return c;
+}
+
+fn halfTensor(a: std.mem.Allocator, name: []const u8, dtype: []const u8, k: usize, n: usize) !fx.Tensor {
+    return .{
+        .spec = .{ .name = try a.dupe(u8, name), .dtype = dtype, .shape = try a.dupe(usize, &.{ n, k }) },
+        .fill = if (std.mem.eql(u8, dtype, "F16")) .su else .words,
+        .k = k,
+    };
+}
+
+fn denseHalves(a: std.mem.Allocator, c: *const Config) ![]fx.Tensor {
+    const out = try a.alloc(fx.Tensor, 4);
+    out[0] = try halfTensor(a, "layers.1.attn.compressor.wkv.weight", "F16", c.hidden, c.head_dim);
+    out[1] = try halfTensor(a, "layers.1.attn.compressor.wgate.weight", "BF16", c.hidden, c.head_dim);
+    out[2] = try halfTensor(a, "layers.1.attn.indexer.wk.weight", "F16", c.head_dim, c.index_dim);
+    out[3] = try halfTensor(a, "layers.1.engram.wkv.weight", "BF16", c.hashCols() * c.engram_head_dim, (c.hc_mult + 1) * c.hidden);
+    return out;
+}
+
+fn mixedTensors(a: std.mem.Allocator, c: *const Config, block: []const u8, skip: []const []const u8, extra: []const fx.Tensor) ![]fx.Tensor {
+    var gs: std.ArrayList(fx.Group) = .empty;
+    var turn: usize = 0;
+    try fx.groups(a, c, block, 1, &gs, &turn);
+    var ts: std.ArrayList(fx.Tensor) = .empty;
+    for (gs.items) |g| {
+        var dropped = false;
+        for (skip) |suf| {
+            if (std.mem.endsWith(u8, g.name, suf)) {
+                dropped = true;
+                break;
+            }
+        }
+        if (!dropped) try fx.tensors(a, g, &ts);
+    }
+    try ts.appendSlice(a, extra);
+    return ts.items;
+}
+
+fn expectHalfBytes(a: std.mem.Allocator, pack: *const host.pack.Pack, name: []const u8, place: weights.Place, bytes: []const u8, convert: bool) !void {
+    const info = try pack.need(name);
+    const raw = try a.alloc(u8, @intCast(info.nbytes));
+    try pack.read(testing.io, info, .{ .offset = 0, .len = info.nbytes }, raw);
+    const got = bytes[place.off..][0..raw.len];
+    if (!convert) {
+        try testing.expectEqualSlices(u8, raw, got);
+        return;
+    }
+    for (0..raw.len / 2) |i| {
+        const h: f16 = @bitCast(std.mem.readInt(u16, raw[2 * i ..][0..2], .little));
+        const stored: f32 = @floatCast(h);
+        const loaded: f32 = @bitCast(@as(u32, std.mem.readInt(u16, got[2 * i ..][0..2], .little)) << 16);
+        try testing.expectEqual(@as(u32, @bitCast(stored)), @as(u32, @bitCast(loaded)));
+    }
+}
+
+test "dense f16/bf16 optional projections fill beside trellis cores and populate half places" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const c = denseConfig();
+    var bb: [32]u8 = undefined;
+    const block = try host.names.blockPrefix(&c, 1, &bb);
+    const skip = [_][]const u8{ ".attn.compressor.wkv", ".attn.compressor.wgate", ".attn.indexer.wk", ".engram.wkv" };
+    const extra = try denseHalves(a, &c);
+    const ts = try mixedTensors(a, &c, block, &skip, extra);
+    var f = try Folder.open(a, ts, 0, null);
+    defer f.close();
+    var l: weights.Loader = .{ .a = a, .pack = &f.pack };
+    const p = try x3w.place(&l, a, block, &c, 1);
+    try testing.expect(p.dense.comp_wkv == null and p.dense.comp_wgate == null and p.dense.ix_wk == null and p.dense.engram_wkv == null);
+    try testing.expect(p.half.comp_wkv != null and p.half.comp_wgate != null and p.half.ix_wk != null and p.half.engram_wkv != null);
+    const bytes = try a.alloc(u8, l.size);
+    try l.fill(testing.io, bytes);
+    try expectHalfBytes(a, &f.pack, "layers.1.attn.compressor.wkv.weight", p.half.comp_wkv.?, bytes, true);
+    try expectHalfBytes(a, &f.pack, "layers.1.attn.compressor.wgate.weight", p.half.comp_wgate.?, bytes, false);
+    try expectHalfBytes(a, &f.pack, "layers.1.attn.indexer.wk.weight", p.half.ix_wk.?, bytes, true);
+    try expectHalfBytes(a, &f.pack, "layers.1.engram.wkv.weight", p.half.engram_wkv.?, bytes, false);
+}
+
+test "dense half refusals: bad optional shape or dtype, and missing core trellis" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const c = denseConfig();
+    var bb: [32]u8 = undefined;
+    const block = try host.names.blockPrefix(&c, 1, &bb);
+    const skip = [_][]const u8{ ".attn.compressor.wkv", ".attn.compressor.wgate", ".attn.indexer.wk", ".engram.wkv" };
+    {
+        const extra = try denseHalves(a, &c);
+        extra[0].spec.shape = try a.dupe(usize, &.{ c.head_dim, c.hidden + 16 });
+        const ts = try mixedTensors(a, &c, block, &skip, extra);
+        var f = try Folder.open(a, ts, 0, null);
+        defer f.close();
+        var l: weights.Loader = .{ .a = a, .pack = &f.pack };
+        try testing.expectError(error.BadProjectionShape, x3w.place(&l, a, block, &c, 1));
+    }
+    {
+        const extra = try denseHalves(a, &c);
+        extra[1].spec.dtype = "F32";
+        const ts = try mixedTensors(a, &c, block, &skip, extra);
+        var f = try Folder.open(a, ts, 0, null);
+        defer f.close();
+        var l: weights.Loader = .{ .a = a, .pack = &f.pack };
+        try testing.expectError(error.BadProjectionShape, x3w.place(&l, a, block, &c, 1));
+    }
+    {
+        const skip_core = [_][]const u8{ ".attn.compressor.wkv", ".attn.compressor.wgate", ".attn.indexer.wk", ".engram.wkv", ".attn.wq_a" };
+        const extra = try denseHalves(a, &c);
+        const ts = try mixedTensors(a, &c, block, &skip_core, extra);
+        var f = try Folder.open(a, ts, 0, null);
+        defer f.close();
+        var l: weights.Loader = .{ .a = a, .pack = &f.pack };
+        try testing.expectError(error.MissingTensor, x3w.place(&l, a, block, &c, 1));
+    }
+}
+
+const optional_suffixes = [_][]const u8{
+    ".attn.compressor.wkv", ".attn.compressor.wgate", ".attn.indexer.wk", ".engram.wkv",
+};
+
+fn expectDenseMetadataRefusal(fields: []const []const u8) !void {
+    for (optional_suffixes, 0..) |suffix, target| for ([_][]const u8{ "BF16", "F16" }) |dtype| {
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const c = denseConfig();
+        const extra = try denseHalves(a, &c);
+        extra[target].spec.dtype = dtype;
+        var ts: std.ArrayList(fx.Tensor) = .empty;
+        try ts.appendSlice(a, try mixedTensors(a, &c, "layers.1", &optional_suffixes, extra));
+        for (fields) |field| {
+            const input = std.mem.startsWith(u8, field, "su");
+            const signs = std.mem.eql(u8, field, "su") or std.mem.eql(u8, field, "sv");
+            const dim = extra[target].spec.shape[if (input) 1 else 0];
+            try ts.append(a, .{ .spec = .{
+                .name = try std.fmt.allocPrint(a, "layers.1{s}.{s}", .{ suffix, field }),
+                .dtype = if (signs) "I16" else "F16",
+                .shape = try a.dupe(usize, &.{if (signs) dim / 16 else dim}),
+            }, .fill = .su, .k = c.hidden });
+        }
+        var f = try Folder.open(a, ts.items, 0, null);
+        defer f.close();
+        var l: weights.Loader = .{ .a = a, .pack = &f.pack };
+        const expected = if (std.mem.eql(u8, fields[0], "bias")) error.UnsupportedBias else error.UnsupportedDenseProjection;
+        try testing.expectError(expected, x3w.place(&l, a, "layers.1", &c, 1));
+    };
+}
+
+test "dense half refusals: rotation pairs, partial and mixed scales on every optional" {
+    const metadata = [_][]const []const u8{
+        &.{ "suh", "svh" }, &.{ "su", "sv" },  &.{"suh"},                      &.{"svh"}, &.{"su"}, &.{"sv"},
+        &.{ "suh", "sv" },  &.{ "su", "svh" }, &.{ "suh", "svh", "su", "sv" },
+    };
+    for (metadata) |fields| try expectDenseMetadataRefusal(fields);
+}
+
+test "dense half refusals: nonzero bias on every optional" {
+    try expectDenseMetadataRefusal(&.{"bias"});
+}
+
+test "dense half optional trellises take precedence over inexact dense siblings and refuse broken trellises" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var c = denseConfig();
+    c.engram_head_dim = 128;
+    const extra = try denseHalves(a, &c);
+    const ts = try mixedTensors(a, &c, "layers.1", &.{}, extra);
+    var f = try Folder.open(a, ts, 0, extra[0].spec.name);
+    defer f.close();
+    var l: weights.Loader = .{ .a = a, .pack = &f.pack };
+    const p = try x3w.place(&l, a, "layers.1", &c, 1);
+    try testing.expect(p.dense.comp_wkv != null and p.dense.comp_wgate != null);
+    try testing.expect(p.dense.ix_wk != null and p.dense.engram_wkv != null);
+    try testing.expectEqualDeep(x3w.DenseHalfPlaces{}, p.half);
+    try l.fill(testing.io, try a.alloc(u8, l.size));
+    for (ts) |*tensor| if (std.mem.eql(u8, tensor.spec.name, "layers.1.attn.compressor.wkv.trellis")) {
+        tensor.spec.dtype = "F16";
+    };
+    var bad = try Folder.open(a, ts, 0, null);
+    defer bad.close();
+    var bad_loader: weights.Loader = .{ .a = a, .pack = &bad.pack };
+    try testing.expectError(error.BadTrellis, x3w.place(&bad_loader, a, "layers.1", &c, 1));
+}
+
+test "dense half F16 values preserve source bits exactly or refuse 0x3c01 by default" {
+    const cases = [_]struct { source: u16, want: ?u16 }{
+        .{ .source = 0x0000, .want = 0x0000 }, .{ .source = 0x8000, .want = 0x8000 },
+        .{ .source = 0x3c00, .want = 0x3f80 }, .{ .source = 0xbc00, .want = 0xbf80 },
+        .{ .source = 0x3c08, .want = 0x3f81 }, .{ .source = 0x0001, .want = 0x3380 },
+        .{ .source = 0x7c00, .want = 0x7f80 }, .{ .source = 0xfc00, .want = 0xff80 },
+        .{ .source = 0x3c01, .want = null },
+    };
+    for (cases) |case| {
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const image = try host.pack.image(a, &.{.{ .name = "layers.1.attn.compressor.wkv.weight", .dtype = "F16", .shape = &.{ 1, 1 } }});
+        const at = 8 + @as(usize, @intCast(std.mem.readInt(u64, image[0..8], .little)));
+        std.mem.writeInt(u16, image[at..][0..2], case.source, .little);
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "model.safetensors", .data = image });
+        const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+        var pack = try host.pack.Pack.open(a, testing.io, dir);
+        defer pack.deinit();
+        var l: weights.Loader = .{ .a = a, .pack = &pack };
+        const p = try l.half("layers.1", "attn.compressor.wkv", 1, 1);
+        const bytes = try a.alloc(u8, l.size);
+        if (case.want) |want| {
+            try l.fill(testing.io, bytes);
+            try testing.expectEqual(want, std.mem.readInt(u16, bytes[p.off..][0..2], .little));
+        } else try testing.expectError(error.InexactNative, l.fill(testing.io, bytes));
+    }
+}
+
+test "dense half refuses inexact F16 at fill in every optional projection" {
+    for (optional_suffixes, 0..) |_, target| {
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const c = denseConfig();
+        const extra = try denseHalves(a, &c);
+        extra[target].spec.dtype = "F16";
+        extra[target].fill = .su;
+        const ts = try mixedTensors(a, &c, "layers.1", &optional_suffixes, extra);
+        var f = try Folder.open(a, ts, 0, extra[target].spec.name);
+        defer f.close();
+        var l: weights.Loader = .{ .a = a, .pack = &f.pack };
+        _ = try x3w.place(&l, a, "layers.1", &c, 1);
+        try testing.expectError(error.InexactNative, l.fill(testing.io, try a.alloc(u8, l.size)));
+    }
+}

@@ -57,7 +57,7 @@ pub const Command = union(enum) { request: Request, lanes: struct { kind: u32, w
 fn ticks() u64 {
     if (@import("builtin").is_test and @import("builtin").os.tag != .macos)
         return @intCast(@divTrunc(std.Io.Clock.awake.now(std.testing.io).toNanoseconds() * 24, 1000));
-    return platform.c.mach_absolute_time(); // 24 MHz on Apple silicon
+    return platform.machAbsoluteTime(); // 24 MHz on Apple silicon
 }
 
 pub const Control = struct {

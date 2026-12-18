@@ -36,13 +36,21 @@ namespace {
 // x from lane ^ M of its 16-lane row (M < 16): a DPP row_xmask move, all lanes active.
 template <int M>
 __device__ __forceinline__ float row_xor(float x) {
+    #if defined(__gfx942__)
+    return __shfl_xor(x, M, 16);
+#else
     return __builtin_bit_cast(float, __builtin_amdgcn_mov_dpp(__builtin_bit_cast(int, x), 0x160 + M, 0xf, 0xf, false));
+#endif
 }
 
 // wave_sum's folds, own value then partner's at xor 16, 8, 4, 2, 1, without LDS: every lane ends with the sum.
 __device__ __forceinline__ float wave_sum_dpp(float x) {
     const int w = __builtin_bit_cast(int, x);
+    #if defined(__gfx942__)
+    x += __shfl_xor(x, 16, 32);
+#else
     x += __builtin_bit_cast(float, __builtin_amdgcn_permlanex16(w, w, 0x76543210u, 0xfedcba98u, false, false));
+#endif
     x += row_xor<8>(x);
     x += row_xor<4>(x);
     x += row_xor<2>(x);

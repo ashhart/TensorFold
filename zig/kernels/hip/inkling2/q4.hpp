@@ -49,7 +49,7 @@ template <int P>
 __device__ __forceinline__ float join(float c, int lane) {
     if (P == kSeqJoin) {
         const int q = lane & ~(kChains - 1);
-        const float c0 = __shfl(c, q), c1 = __shfl(c, q + 1), c2 = __shfl(c, q + 2), c3 = __shfl(c, q + 3);
+        const float c0 = __shfl(c, q, 32), c1 = __shfl(c, q + 1, 32), c2 = __shfl(c, q + 2, 32), c3 = __shfl(c, q + 3, 32);
         return ((c0 + c1) + c2) + c3;
     }
     return q4Join(c);

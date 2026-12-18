@@ -15,6 +15,10 @@ const values = @import("config_values.zig");
 const getUsize = values.getUsize;
 const getUsizeOr = values.getUsizeOr;
 const asF64 = values.asF64;
+const asFiniteF64 = values.asFiniteF64;
+const asFiniteF32 = values.asFiniteF32;
+const optFiniteF64 = values.optFiniteF64;
+const optFiniteF32 = values.optFiniteF32;
 const parseRopeScaling = values.parseRopeScaling;
 
 pub fn parse(a: std.mem.Allocator, bytes: []const u8) !ModelConfig {
@@ -84,6 +88,7 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !ModelConfig {
     const qk_rope_head_dim: usize = if (is_mla) getUsizeOr(tc, "qk_rope_head_dim", 64) else 0;
     const v_head_dim: usize = if (is_mla) getUsizeOr(tc, "v_head_dim", 128) else 0;
     const head_dim = if (is_mla) (std.math.add(usize, qk_nope_head_dim, qk_rope_head_dim) catch return error.InvalidConfig) else getUsizeOr(tc, "head_dim", hidden_size / num_heads);
+    if (head_dim == 0) return error.InvalidConfig;
     var rope_theta: f64 = if (is_ergo)
         1_000_000.0
     else if (is_nemotron or is_mistral or is_gemma2 or is_deepseek_v2 or is_deepseek_v3 or is_glm4 or is_glm4_moe)
@@ -94,7 +99,7 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !ModelConfig {
         1_000_000.0
     else
         10_000_000.0;
-    var rope_local_theta: f64 = if (tc.get("rope_local_base_freq")) |v| asF64(v) else 10_000.0;
+    var rope_local_theta: f64 = try optFiniteF64(tc, "rope_local_base_freq", 10_000.0);
     var global_partial_rotary: f64 = if (is_gemma4) 0.25 else 1.0;
     var partial_rotary: f64 = if (is_glm4 or is_glm4_moe) 0.5 else if (is_dense_attn or is_nemotron or is_ergo) 1.0 else 0.25;
     var rope_type: RopeType = .default;
@@ -107,45 +112,47 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !ModelConfig {
     var rope_mscale_cfg: f64 = 0.0;
     var rope_mscale_all_dim: f64 = 0.0;
 
-    if (tc.get("rope_parameters")) |rp| {
-        if (rp == .object) {
-            const ro = rp.object;
-            if (ro.get("full_attention")) |fa| {
-                if (fa == .object) {
-                    if (fa.object.get("rope_theta")) |t| rope_theta = asF64(t);
-                    if (fa.object.get("partial_rotary_factor")) |p| global_partial_rotary = asF64(p);
-                    parseRopeScaling(fa.object, &rope_type, &rope_factor, &rope_low_freq_factor, &rope_high_freq_factor, &rope_orig_max_pos, &rope_beta_fast, &rope_beta_slow, &rope_mscale_cfg, &rope_mscale_all_dim);
-                }
+    const rp_obj: ?std.json.ObjectMap = if (tc.get("rope_parameters")) |rp| switch (rp) {
+        .object => |o| o,
+        .null => null,
+        else => return error.InvalidConfig,
+    } else null;
+    if (rp_obj) |ro| {
+        if (ro.get("full_attention")) |fa| {
+            if (fa == .object) {
+                if (!is_ergo) rope_theta = try optFiniteF64(fa.object, "rope_theta", rope_theta);
+                global_partial_rotary = try optFiniteF64(fa.object, "partial_rotary_factor", global_partial_rotary);
+                try parseRopeScaling(fa.object, &rope_type, &rope_factor, &rope_low_freq_factor, &rope_high_freq_factor, &rope_orig_max_pos, &rope_beta_fast, &rope_beta_slow, &rope_mscale_cfg, &rope_mscale_all_dim);
             }
-            if (ro.get("sliding_attention")) |sa| {
-                if (sa == .object) {
-                    if (sa.object.get("rope_theta")) |t| rope_local_theta = asF64(t);
-                }
-            }
-            if (ro.get("rope_theta")) |t| rope_theta = asF64(t);
-            if (ro.get("partial_rotary_factor")) |p| partial_rotary = asF64(p);
-            parseRopeScaling(ro, &rope_type, &rope_factor, &rope_low_freq_factor, &rope_high_freq_factor, &rope_orig_max_pos, &rope_beta_fast, &rope_beta_slow, &rope_mscale_cfg, &rope_mscale_all_dim);
         }
+        if (ro.get("sliding_attention")) |sa| {
+            if (sa == .object) {
+                rope_local_theta = try optFiniteF64(sa.object, "rope_theta", rope_local_theta);
+            }
+        }
+        if (!is_ergo) rope_theta = try optFiniteF64(ro, "rope_theta", rope_theta);
+        partial_rotary = try optFiniteF64(ro, "partial_rotary_factor", partial_rotary);
+        try parseRopeScaling(ro, &rope_type, &rope_factor, &rope_low_freq_factor, &rope_high_freq_factor, &rope_orig_max_pos, &rope_beta_fast, &rope_beta_slow, &rope_mscale_cfg, &rope_mscale_all_dim);
     } else {
-        if (tc.get("rope_theta")) |t| rope_theta = asF64(t);
-        if (tc.get("partial_rotary_factor")) |p| partial_rotary = asF64(p);
+        if (!is_ergo) rope_theta = try optFiniteF64(tc, "rope_theta", rope_theta);
+        partial_rotary = try optFiniteF64(tc, "partial_rotary_factor", partial_rotary);
     }
-    if (tc.get("rope_scaling")) |rs| {
-        if (rs == .object) {
-            parseRopeScaling(rs.object, &rope_type, &rope_factor, &rope_low_freq_factor, &rope_high_freq_factor, &rope_orig_max_pos, &rope_beta_fast, &rope_beta_slow, &rope_mscale_cfg, &rope_mscale_all_dim);
-        }
-    }
+    if (tc.get("rope_scaling")) |rs| switch (rs) {
+        .object => |so| try parseRopeScaling(so, &rope_type, &rope_factor, &rope_low_freq_factor, &rope_high_freq_factor, &rope_orig_max_pos, &rope_beta_fast, &rope_beta_slow, &rope_mscale_cfg, &rope_mscale_all_dim),
+        .null => {},
+        else => return error.InvalidConfig,
+    };
 
-    const rms_eps: f32 = @floatCast(if (tc.get("rms_norm_eps")) |e|
-        asF64(e)
+    const rms_eps: f32 = if (is_ergo)
+        published.?.rms_eps
+    else if (tc.get("rms_norm_eps")) |e|
+        (if (e == .null) @as(f32, 1e-6) else try asFiniteF32(e))
     else if (tc.get("layer_norm_epsilon")) |e|
-        asF64(e)
+        (if (e == .null) @as(f32, 1e-6) else try asFiniteF32(e))
     else if (tc.get("norm_eps")) |e|
-        asF64(e)
-    else if (is_ergo)
-        @as(f64, 1e-12)
+        (if (e == .null) @as(f32, 1e-6) else try asFiniteF32(e))
     else
-        @as(f64, 1e-6));
+        @as(f32, 1e-6);
 
     const is_swiglu_moe = is_mixtral or is_qwen3_moe or is_qwen35_moe or is_glm4_moe or is_lfm2_moe or
         (getUsizeOr(tc, "num_experts", 0) > 0 and !is_nemotron and !is_ergo) or
@@ -217,30 +224,15 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !ModelConfig {
 
     const use_sw = if (tc.get("use_sliding_window")) |v| (v == .bool and v.bool) else (is_mistral or is_mixtral or is_gemma or is_ergo);
     const sw_val = if (is_ergo) published.?.sliding_window else if (use_sw) getUsizeOr(tc, "sliding_window", if (is_gemma2) 4096 else if (is_gemma) 1024 else 0) else 0;
-    const global_attn_scale: f32 = if (tc.get("global_attention_scale")) |v| (if (v == .null) 1.0 else @floatCast(asF64(v))) else 1.0;
+    const global_attn_scale: f32 = if (is_ergo) published.?.global_attention_scale else try optFiniteF32(tc, "global_attention_scale", 1.0);
     const embed_scale: f32 = if (is_gemma) blk: {
         const raw_s: f32 = @sqrt(@as(f32, @floatFromInt(hidden_size)));
         const bits_u: u32 = @bitCast(raw_s);
         break :blk @bitCast((bits_u +% 0x7FFF +% ((bits_u >> 16) & 1)) & 0xFFFF0000);
     } else 1.0;
-    const q_pre_scalar: f32 = if (is_gemma4)
-        1.0
-    else if (tc.get("query_pre_attn_scalar")) |v|
-        (if (v == .null) 0.0 else @floatCast(asF64(v)))
-    else
-        0.0;
-    const final_cap: f32 = if (tc.get("final_logit_softcapping")) |v|
-        (if (v == .null) 0.0 else @floatCast(asF64(v)))
-    else if (is_gemma2 or is_gemma4)
-        30.0
-    else
-        0.0;
-    const attn_cap: f32 = if (tc.get("attn_logit_softcapping")) |v|
-        (if (v == .null) 0.0 else @floatCast(asF64(v)))
-    else if (is_gemma2)
-        50.0
-    else
-        0.0;
+    const q_pre_scalar: f32 = if (is_gemma4) 1.0 else try optFiniteF32(tc, "query_pre_attn_scalar", 0.0);
+    const final_cap: f32 = try optFiniteF32(tc, "final_logit_softcapping", if (is_gemma2 or is_gemma4) 30.0 else 0.0);
+    const attn_cap: f32 = try optFiniteF32(tc, "attn_logit_softcapping", if (is_gemma2) 50.0 else 0.0);
     const act_str = if (tc.get("hidden_activation")) |v| (if (v == .string) v.string else "") else if (tc.get("hidden_act")) |v| (if (v == .string) v.string else "") else "";
     const use_geglu = is_gemma or std.mem.indexOf(u8, act_str, "gelu") != null;
     const global_hd: usize = if (is_gemma4) getUsizeOr(tc, "global_head_dim", 512) else head_dim;
@@ -295,7 +287,7 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !ModelConfig {
         .moe_shared_intermediate_size = shared_inter,
         .has_shared_expert = shared_inter > 0,
         .shared_expert_gated = is_qwen35_moe,
-        .routed_scaling_factor = if (is_ergo) published.?.routed_scaling_factor else if (tc.get("routed_scaling_factor")) |v| @floatCast(asF64(v)) else 1.0,
+        .routed_scaling_factor = if (is_ergo) published.?.routed_scaling_factor else try optFiniteF32(tc, "routed_scaling_factor", 1.0),
         .norm_topk_prob = if (is_ergo) true else if (tc.get("norm_topk_prob")) |v| (if (v == .bool) v.bool else true) else true,
         .n_group = getUsizeOr(tc, "n_group", 0),
         .topk_group = getUsizeOr(tc, "topk_group", 0),
@@ -310,7 +302,7 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !ModelConfig {
         .rms_eps = if (is_ergo) published.?.rms_eps else rms_eps,
         .rope_dims = if (is_mla) qk_rope_head_dim else blk: {
             const rd = @as(f64, @floatFromInt(head_dim)) * partial_rotary;
-            break :blk if (rd >= 0.0 and rd < 1.8446744073709552e19) @intFromFloat(@round(rd)) else head_dim;
+            break :blk if (rd >= 0.0 and rd <= @as(f64, @floatFromInt(head_dim))) @intFromFloat(@round(rd)) else head_dim;
         },
         .rope_theta = if (is_ergo) published.?.rope_theta else rope_theta,
         .use_rope = !is_nemotron,
@@ -408,8 +400,8 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !ModelConfig {
 
     if (tc.get("time_step_limit")) |tsl| {
         if (tsl == .array and tsl.array.items.len >= 2) {
-            cfg.dt_min = @floatCast(asF64(tsl.array.items[0]));
-            cfg.dt_max = @floatCast(asF64(tsl.array.items[1]));
+            cfg.dt_min = try asFiniteF32(tsl.array.items[0]);
+            cfg.dt_max = try asFiniteF32(tsl.array.items[1]);
         }
     }
 
@@ -538,7 +530,9 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !ModelConfig {
         if (cfg.eos_count == 0) addEos(&cfg, 2);
     } else if (is_gemma) {
         if (cfg.eos_count == 0) addEos(&cfg, 1);
-        if (cfg.vocab_size > 106) addEos(&cfg, 106);
+        // <end_of_turn> is 107 in Gemma 2, where 106 is <start_of_turn>, and 106 from Gemma 3 on
+        const turn_end: u32 = if (is_gemma2) 107 else 106;
+        if (cfg.vocab_size > turn_end) addEos(&cfg, turn_end);
     } else if (is_deepseek_v2 or is_deepseek_v3) {
         if (cfg.eos_count == 0) addEos(&cfg, 1);
     } else if (is_glm) {
@@ -548,5 +542,32 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !ModelConfig {
         addEos(&cfg, 248044);
     }
 
+    try values.validateParsedConfig(&cfg, partial_rotary);
     return cfg;
+}
+
+test "config_json: null rope_parameters falls back to top-level rope fields and rejects non-objects" {
+    const t = std.testing;
+    const a = t.allocator;
+    const null_rp = try parse(a,
+        \\{"model_type":"llama","hidden_size":1024,"num_hidden_layers":2,"vocab_size":32000,"num_attention_heads":8,"num_key_value_heads":4,"rope_parameters":null,"rope_theta":10000.0,"partial_rotary_factor":0.5}
+    );
+    try t.expectEqual(@as(f64, 10_000.0), null_rp.rope_theta);
+    try t.expectEqual(@as(usize, 64), null_rp.rope_dims);
+
+    try t.expectError(error.InvalidConfig, parse(a,
+        \\{"model_type":"llama","hidden_size":1024,"num_hidden_layers":2,"vocab_size":32000,"num_attention_heads":8,"num_key_value_heads":4,"rope_parameters":null,"rope_theta":-1}
+    ));
+    try t.expectError(error.InvalidConfig, parse(a,
+        \\{"model_type":"llama","hidden_size":1024,"num_hidden_layers":2,"vocab_size":32000,"num_attention_heads":8,"num_key_value_heads":4,"rope_parameters":123}
+    ));
+    try t.expectError(error.InvalidConfig, parse(a,
+        \\{"model_type":"llama","hidden_size":1024,"num_hidden_layers":2,"vocab_size":32000,"num_attention_heads":8,"num_key_value_heads":4,"rope_scaling":123}
+    ));
+
+    const obj_rp = try parse(a,
+        \\{"model_type":"llama","hidden_size":1024,"num_hidden_layers":2,"vocab_size":32000,"num_attention_heads":8,"num_key_value_heads":4,"rope_parameters":{"rope_theta":20000.0,"partial_rotary_factor":0.5}}
+    );
+    try t.expectEqual(@as(f64, 20_000.0), obj_rp.rope_theta);
+    try t.expectEqual(@as(usize, 64), obj_rp.rope_dims);
 }

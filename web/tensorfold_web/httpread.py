@@ -10,6 +10,9 @@ import httpx
 
 def until_cancelled(work, cancel: threading.Event | None, *, close=None, name: str = "http-read") -> None:
 
+    if cancel is not None and cancel.is_set():
+        raise InterruptedError("cancelled")
+
     failed: list[BaseException] = []
 
     def run() -> None:

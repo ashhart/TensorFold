@@ -14,7 +14,7 @@ pub fn identity(gpa: std.mem.Allocator, io: Io, dir: []const u8) ![32]u8 {
     const a = arena.allocator();
     var h = Sha256.init(.{});
     const config = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(1 << 26));
-    hashJsonValue(&h, try std.json.parseFromSliceLeaky(std.json.Value, a, config, .{}), false);
+    try hashJsonValue(&h, try std.json.parseFromSliceLeaky(std.json.Value, a, config, .{}), false);
     for (try shards(a, io, dir, &h)) |name| {
         h.update(name);
         const file = try Io.Dir.cwd().openFile(io, try std.fs.path.join(a, &.{ dir, name }), .{});
@@ -107,8 +107,17 @@ fn header(a: std.mem.Allocator, io: Io, file: Io.File, size: u64) ![]u8 {
     return text;
 }
 
+/// The deepest container nesting a digest walks; JSON nested further is refused.
+const max_json_depth = 64;
+
 /// A JSON value in a fixed form; our split's record (tensorfold_tp) is digested without its rank, which differs.
-pub fn hashJsonValue(h: *Sha256, v: std.json.Value, in_split: bool) void {
+pub fn hashJsonValue(h: *Sha256, v: std.json.Value, in_split: bool) error{BadConfig}!void {
+    return hashJsonAt(h, v, in_split, 0);
+}
+
+/// `hashJsonValue` for a value `depth` containers below the root.
+fn hashJsonAt(h: *Sha256, v: std.json.Value, in_split: bool, depth: usize) error{BadConfig}!void {
+    if (depth > max_json_depth) return error.BadConfig;
     switch (v) {
         .null => h.update("n"),
         .bool => |b| h.update(if (b) "t" else "f"),
@@ -127,15 +136,15 @@ pub fn hashJsonValue(h: *Sha256, v: std.json.Value, in_split: bool) void {
         },
         .array => |x| {
             h.update("[");
-            for (x.items) |item| hashJsonValue(h, item, false);
+            for (x.items) |item| try hashJsonAt(h, item, false, depth + 1);
             h.update("]");
         },
         .object => |o| {
             h.update("{");
             for (o.keys(), o.values()) |k, item| {
                 if (in_split and std.mem.eql(u8, k, "rank")) continue;
-                hashJsonValue(h, .{ .string = k }, false);
-                hashJsonValue(h, item, std.mem.eql(u8, k, "tensorfold_tp"));
+                try hashJsonAt(h, .{ .string = k }, false, depth + 1);
+                try hashJsonAt(h, item, std.mem.eql(u8, k, "tensorfold_tp"), depth + 1);
             }
             h.update("}");
         },

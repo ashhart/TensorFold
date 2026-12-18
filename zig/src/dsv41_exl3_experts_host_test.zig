@@ -5,6 +5,10 @@ const decode = @import("exl3_proj").exl3_projection_decode;
 const row = @import("exl3_proj").exl3_projection_row_ref;
 const ref = @import("families/deepseek_v41/metal/experts_exl3_ref.zig");
 
+test {
+    _ = @import("dsv41_exl3_reglean_host_test.zig");
+}
+
 fn word(tile: []const i16, i: usize) u32 {
     return @as(u32, @as(u16, @bitCast(tile[2 * i]))) | (@as(u32, @as(u16, @bitCast(tile[2 * i + 1]))) << 16);
 }

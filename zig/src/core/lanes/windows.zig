@@ -123,6 +123,7 @@ pub fn plan(e: *Engine, s: *Stream, copied: ?Copy) !Plan {
         p.probe_rows = @intCast(@min(rows, @as(i64, @intCast(p.count()))));
         st.probe = null;
     };
+    try cut.applyDraftBudget(a, s, &p);
     try trail.event(e, &.{ f("ev", trail.str("plan")), f("stream", trail.str(s.id)), f("kind", trail.str(@tagName(p.kind))), f("n", trail.int(p.count())), f("tree", .{ .bool = p.parents != null }) });
     return p;
 }
@@ -222,10 +223,10 @@ pub fn copyProposal(e: *Engine, s: *Stream) !Copy {
     const most = @min(@as(i64, width), s.draftRoom() - 1);
     if (s.proposer) |p| if (!e.alone or e.cfg.lone_copies) {
         // a priced proposer's drafts are as it gives them, its none too: no width, length or match gate, no Recall
-        if (p.vtable.priced) return .{ .tokens = p.propose(s.context.items, @min(@as(i64, e.cfg.max_copy), s.draftRoom() - 1)) catch &.{} };
+        if (p.vtable.priced) return .{ .tokens = p.pricedWindow(s.context.items, @min(@as(i64, e.cfg.max_copy), s.draftRoom() - 1), e.alone) catch &.{} };
         const copied = p.proposeAfter(s.context.items, &.{}, @min(@as(i64, @import("shared_copy.zig").width(e, s, width)), s.draftRoom() - 1)) catch &.{};
         const least: usize = if (e.alone and e.cfg.context_copies) 1 else 2;
-        if (copied.len >= least and p.lastMatch() >= e.cfg.enter_match) return .{ .tokens = copied };
+        if (copied.len >= least and p.eligible(e.cfg.enter_match)) return .{ .tokens = copied };
     };
     const r = s.recall orelse return .{};
     if (most < 2) return .{};
@@ -250,14 +251,6 @@ pub fn probe(e: *Engine) depth.Probe {
 pub fn who(s: *Stream) depth.Who {
     const pos = ctx.streamPos(s);
     return .{ .state = &s.depth, .draft_room = s.draftRoom(), .finished = s.finished, .forced = s.force.items.len > 0, .granted = s.granted, .grant_short = s.grant_short, .gain = s.grant_gain, .stream = s, .sampled = s.sampling != null, .ctx_bucket = ctx.of(pos), .ctx_pos = pos };
-}
-
-/// cfg.plain_streams: a shared round this wide drafts none, its copies included (each window its pending row).
-fn plainCopies(e: *const Engine, plans: []Plan) void {
-    if (e.cfg.plain_streams == 0 or plans.len < e.cfg.plain_streams) return;
-    for (plans) |*p| if (p.kind == .copy) {
-        p.* = .{ .stream = p.stream, .position = p.position, .kind = .none };
-    };
 }
 
 /// Whether any of a round's streams draws keyed samples (its rows carry their host work).
@@ -285,7 +278,7 @@ fn sharedCounts(e: *Engine, a: std.mem.Allocator, plans: []Plan, fixed: []const 
 
 /// Trim draft prefixes by landing probability to the shared width with the most expected tokens a ms.
 pub fn allocate(e: *Engine, plans: []Plan) !void {
-    plainCopies(e, plans);
+    @import("shared_copy.zig").admit(e.cfg.plain_streams, plans);
     if (e.trim) |t| return trimmed(e, plans, t);
     const a = e.arena.allocator();
     const fixed = try a.alloc(u32, plans.len);
@@ -348,7 +341,7 @@ pub fn allocate(e: *Engine, plans: []Plan) !void {
         // a depth probe asks one draft past the priced width: keep it, or the acceptance it explores never moves
         keepProbe(&plans[0], counts);
         var expected: f64 = 1;
-        for (probs[0][0..counts[0]]) |chance| expected += chance;
+        for (probs[0][0..@min(counts[0], probs[0].len)]) |chance| expected += chance;
         const ms = own.get(1 + @as(i64, counts[0]));
         try trail.event(e, &.{ f("ev", trail.str("lone-price")), f("stream", trail.str(plans[0].stream.id)), f("rows", trail.int(counts[0] + 1)), f("expected", ev.bits(expected)), f("ms", if (ms) |value| ev.bits(value) else .null), f("probe", .{ .bool = trial != null }) });
     } else @import("shared_reprobe.zig").keep(e, plans, counts, probs);
@@ -392,7 +385,8 @@ pub fn allocate(e: *Engine, plans: []Plan) !void {
 /// A depth probe asks one draft past the priced width: this round verifies it, so its estimate can move.
 pub fn keepProbe(p: *const Plan, counts: []u32) void {
     if (p.probe_rows) |rows| {
-        if (rows > counts[0]) counts[0] = rows;
+        const clamped = @min(rows, @as(u32, @intCast(p.count())));
+        if (clamped > counts[0]) counts[0] = clamped;
     }
 }
 
@@ -558,7 +552,7 @@ test "a copy is trusted after a long match, or out of the prompt early in the re
     try std.testing.expect(!trustedCopy(&s)); // out of the prompt, past the reply's first tokens
 }
 
-/// The head's chance for each held draft, else chain chances from the stream's per-depth acceptance.
+/// The head's chance for each held draft, else (a sampled draw has none) chains from per-depth acceptance.
 pub fn nodeChances(e: *Engine, s: *Stream, n: usize) ![]const f64 {
     const a = e.arena.allocator();
     if (e.cfg.node_probabilities) {
@@ -567,7 +561,7 @@ pub fn nodeChances(e: *Engine, s: *Stream, n: usize) ![]const f64 {
             if (try chances(e.backend.ptr, s, out)) return out;
         }
     }
-    if (e.cfg.draft_confidence != null) return error.NoDraftProbabilities;
+    if (e.cfg.draft_confidence != null and s.sampling == null) return error.NoDraftProbabilities;
     return alloc.chainProbabilities(a, try e.rule.rates(who(s)), n);
 }
 

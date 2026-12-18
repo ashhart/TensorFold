@@ -36,5 +36,13 @@ pub fn host(b: *std.Build, sources: *std.Build.Module) *std.Build.Step {
     const draft_step = b.step("test-glm-early-draft-host", "Real GLM MTP direct bindings and launch lifecycle without shaders or a GPU");
     draft_step.dependOn(&draft_run.step);
     step.dependOn(draft_step);
+    const fence_root = b.createModule(.{ .root_source_file = b.path("zig/glm_round_fence_host.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = draft_metal }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "lanes", .module = lanes }, .{ .name = "fabric", .module = fabric } } });
+    if (b.graph.host.result.os.tag == .macos) fence_root.linkSystemLibrary("objc", .{});
+    const fence_run = b.addRunArtifact(b.addTest(.{ .root_module = fence_root, .filters = &.{"GLM round fence:"} }));
+    fence_run.has_side_effects = true;
+    fence_run.setCwd(b.path("."));
+    const fence_step = b.step("test-glm-round-fence-host", "A failed GLM queued round releases only its own event counter, on a recording event");
+    fence_step.dependOn(&fence_run.step);
+    step.dependOn(fence_step);
     return step;
 }

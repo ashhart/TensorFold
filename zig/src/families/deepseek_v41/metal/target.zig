@@ -13,6 +13,8 @@ const snapshots = @import("snapshots.zig");
 const tree_ = @import("tree.zig");
 const steps = @import("prompt_steps.zig");
 const picks = @import("picks.zig");
+const logprob = @import("target_logprob.zig");
+const Row = lanes.logprob.Row;
 const vision = @import("vision.zig");
 const vw = @import("vision_weights.zig");
 const vt = @import("vision_tower.zig");
@@ -67,7 +69,6 @@ pub const Behind = struct {
 };
 /// What the target did, for the tests and the logs; `most_between`: the most launches between two of a prompt's pieces.
 pub const Stats = struct { prompts: u64 = 0, prompt_rows: u64 = 0, hits: u64 = 0, cached_rows: u64 = 0, windows: u64 = 0, rows: u64 = 0, rewinds: u64 = 0, launches: u64 = 0, history_rows: u64 = 0, pieces: u64 = 0, abandoned: u64 = 0, most_between: u64 = 0 };
-
 pub const Slot = @import("target_slot.zig").Slot;
 pub const Target = struct {
     a: Allocator,
@@ -97,6 +98,9 @@ pub const Target = struct {
     pool: ?pool_.Pool = null, // shared runs and buffers (null: each slot owns its rows)
     pbufs: ?pool_bufs.Bufs = null,
     max_new: []?u64 = &.{}, // each slot's next reply limit (admit), sizing its run
+    /// the row a scored prompt writes once its choice is taken (null: no row asked for)
+    prompt_row: ?*Row = null,
+    prompt_k: u8 = 0,
     pub fn init(a: Allocator, env: Env, opt: Options) !*Target {
         const c = env.c;
         if (opt.slots == 0 or opt.limit == 0 or opt.limit > env.tables.positions) return error.BadOptions;
@@ -109,7 +113,7 @@ pub const Target = struct {
         if (opt.front) |client| {
             t.front = try tail_target.FrontState.init(a, client, opt.front_timing);
         } else {
-            t.pr = try prompt.Prompt.init(env.device, c, opt.prompt, opt.limit);
+            t.pr = try prompt.Prompt.initWith(env.device, c, opt.prompt, opt.limit, env.p.tfq6 != null);
         }
         errdefer if (t.pr) |*p| p.deinit();
         errdefer if (t.front) |fs| fs.deinit();
@@ -186,24 +190,19 @@ pub const Target = struct {
         t.a.free(t.pick_ids);
         t.a.destroy(t);
     }
-
     /// The taps ring's rows: the drafter's context window.
     fn ringRows(c: *const Config) u32 {
         return c.window;
     }
-
     /// Values in a taps row: every target layer's hidden.
     fn tapWidth(c: *const Config) usize {
         return c.dspark_targets.len * c.hidden;
     }
-
-    const full_vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .resumed = resumedFn, .history = history, .begin = steps.begin, .piece = steps.piece, .finish = steps.finish, .images = imagesFn, .admit = pooled.admit };
+    const full_vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .resumed = resumedFn, .history = history, .begin = steps.begin, .piece = steps.piece, .finish = steps.finish, .images = imagesFn, .admit = pooled.admit, .scored_prompt = scoredPrompt, .prompt_rows = promptRows };
     const tail_vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .resumed = resumedFn, .history = history, .images = imagesFn };
-
     pub fn target(t: *Target) iface.Target {
         return .{ .ptr = t, .vtable = if (t.front != null) &tail_vtable else &full_vtable };
     }
-
     pub fn self(ptr: *anyopaque) *Target {
         return @ptrCast(@alignCast(ptr));
     }
@@ -236,11 +235,9 @@ pub const Target = struct {
         t.a.free(s.images);
         s.images = copy;
     }
-
     fn imagesFn(ptr: *anyopaque, slot: u32, images: []const vrows.Image) anyerror!void {
         return self(ptr).setImages(slot, images);
     }
-
     fn resumedFn(ptr: *anyopaque, slot: u32) u64 {
         const t = self(ptr);
         return if (slot < t.slots.len) t.slots[slot].resumed else 0;
@@ -256,7 +253,16 @@ pub const Target = struct {
         }
         return out;
     }
-
+    fn scoredPrompt(p: *anyopaque, slot: u32, ids: []const u32, smp: ?lanes.Sampling, draw: u64, k: u8, r: *Row, finish_: bool) anyerror!u32 {
+        const t = self(p);
+        t.prompt_row = r;
+        t.prompt_k = k;
+        defer t.prompt_row = null;
+        return if (finish_) steps.finish(p, slot, ids, smp, draw) else prefill(p, slot, ids, smp, draw);
+    }
+    fn promptRows(p: *anyopaque, slot: u32, ids: []const u32, smp: ?lanes.Sampling, draw: u64, k: u8, out: *std.ArrayList(Row), first: ?*Row, first_k: u8) anyerror!u32 {
+        return @import("prompt_rows.zig").run(self(p), slot, ids, smp, draw, k, out, first, first_k);
+    }
     fn prefill(ptr: *anyopaque, slot: u32, ids: []const u32, smp: ?lanes.Sampling, draw: u64) anyerror!u32 {
         const t = self(ptr);
         if (t.front) |fs| return tail_target.prefill(t, fs, slot, ids, smp, draw);
@@ -301,7 +307,7 @@ pub const Target = struct {
         t.pr.?.forget(&s.tail);
         t.stats.prompts += 1;
         // a kept state that starts this prompt (not one that ends inside an image's span), else a cleared slot
-        var hit = if (t.cache.on()) t.cache.best(ids) else null;
+        var hit = if (t.cache.on() and !s.prompt_rows_mode) t.cache.best(ids) else null;
         if (hit) |e| for (images) |im| if (e.ids.len > im.at and e.ids.len < im.at + im.tokens) {
             hit = null;
         };
@@ -333,7 +339,7 @@ pub const Target = struct {
     }
 
     /// The taps rows the last prompt run wrote, its rows before `end`, into the ring.
-    fn ringTaps(t: *const Target, s: *Slot, end: u32) void {
+    pub fn ringTaps(t: *const Target, s: *Slot, end: u32) void {
         const c = t.env.c;
         const p = &t.pr.?;
         const tr = p.tapRows(c);
@@ -358,11 +364,12 @@ pub const Target = struct {
         }
         t.fillPromptTaps(s, n);
         const choice = try pick.choose(t, logits, draw, smp);
+        try logprob.promptRow(t.prompt_row, t.prompt_k, logits, choice);
         s.base = n;
         s.live = true;
         s.whole = true;
         // a thinking prompt is kept short of its <think> instead (keepPoints)
-        if (t.cache.on() and s.resumed < n and t.keepPoints(s.hist.items, s.resumed)[1] == 0) t.cache.save(c, &s.kv, s.hist.items, s.ring, logits) catch {};
+        if (t.cache.on() and !s.prompt_rows_mode and s.resumed < n and t.keepPoints(s.hist.items, s.resumed)[1] == 0) t.cache.save(c, &s.kv, s.hist.items, s.ring, logits) catch {};
         return choice;
     }
 
@@ -380,12 +387,10 @@ pub const Target = struct {
         if (n >= 2 and ids[n - 1] == c.think_open and ids[n - 2] == c.assistant and n - 1 > @max(at, out[0])) out[1] = @intCast(n - 1);
         return out;
     }
-
     pub fn promptEnv(t: *const Target) prompt.Env {
         const e = t.env;
         return .{ .c = e.c, .p = e.p, .tables = e.tables, .model = e.model, .lookup = e.lookup, .queue = e.queue };
     }
-
     fn ringPut(t: *const Target, s: *Slot, pos: u64, row: []const u16) void {
         const w = tapWidth(t.env.c);
         if (w == 0) return;
@@ -487,6 +492,7 @@ pub const Target = struct {
             s.whole = true;
             t.stats.windows += 1;
             t.stats.rows += n;
+            try logprob.windowRows(lg, r0, V, g, out[0..n]);
             r0 += n;
         }
         t.stats.launches += 1;
@@ -576,6 +582,7 @@ pub const Target = struct {
         if (t.front) |fs| return tail_target.release(t, fs, slot);
         if (slot >= t.slots.len) return;
         const s = &t.slots[slot];
+        defer s.prompt_rows_mode = false;
         if (s.filling) steps.abandon(t, s, slot);
         defer pooled.giveBack(t, slot);
         if (!s.live) return;
@@ -583,7 +590,7 @@ pub const Target = struct {
         s.live = false;
         if (s.open) t.commitTaps(s, s.rows);
         s.open = false;
-        if (s.whole and t.cache.on()) t.cache.save(t.env.c, &s.kv, s.hist.items, s.ring, null) catch {};
+        if (s.whole and t.cache.on() and !s.prompt_rows_mode) t.cache.save(t.env.c, &s.kv, s.hist.items, s.ring, null) catch {};
     }
 
     /// The serial reference without lanes: the prompt, then one row a step, each drawn at its own position.

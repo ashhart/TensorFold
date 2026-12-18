@@ -15,11 +15,12 @@ pub const Fixture = struct {
     tmp: std.testing.TmpDir,
     path: [:0]u8,
 
-    /// `kind` "release": the Mini checkpoint's own config.json, tokenizer_config.json and chat template.
+    /// `kind` "release": the Mini checkpoint's own files; "tool_only": its template only as a named `tool_use` entry.
     pub fn init(a: std.mem.Allocator, kind: []const u8) !Fixture {
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
-        const release = std.mem.eql(u8, kind, "release");
+        const tool_only = std.mem.eql(u8, kind, "tool_only");
+        const release = tool_only or std.mem.eql(u8, kind, "release");
         const at = "zig/src/families/inkling2/fixtures/";
         const files = [_][2][]const u8{
             .{ at ++ "mini_tokenizer.json", "tokenizer.json" },
@@ -31,6 +32,7 @@ pub const Fixture = struct {
             const bytes = try std.Io.Dir.cwd().readFileAlloc(t.io, file[0], a, .limited(1 << 20));
             try tmp.dir.writeFile(t.io, .{ .sub_path = file[1], .data = bytes });
         }
+        if (tool_only) try toolOnly(a, tmp.dir, files[1][0], files[2][0]);
         // the release config's model_type and architectures; its EOS 200006 is past the cut tokenizer's base vocabulary
         const config = if (release) blk: {
             const v = (try json.parseText(a, try std.Io.Dir.cwd().readFileAlloc(t.io, files[3][0], a, .limited(1 << 20)))).ok;
@@ -45,6 +47,17 @@ pub const Fixture = struct {
 
     pub fn deinit(f: *Fixture) void {
         f.tmp.cleanup();
+    }
+
+    /// No default template: tokenizer_config.json carries the release template as `[{"name":"tool_use",...}]`.
+    fn toolOnly(a: std.mem.Allocator, dir: std.Io.Dir, template_path: []const u8, config_path: []const u8) !void {
+        try dir.deleteFile(t.io, "chat_template.jinja");
+        const body = try std.Io.Dir.cwd().readFileAlloc(t.io, template_path, a, .limited(1 << 20));
+        const config = try std.Io.Dir.cwd().readFileAlloc(t.io, config_path, a, .limited(1 << 20));
+        const open = std.mem.indexOfScalar(u8, config, '{') orelse return error.BadFixture;
+        const entry = try std.json.Stringify.valueAlloc(a, .{.{ .name = "tool_use", .template = body }}, .{});
+        const data = try std.mem.concat(a, u8, &.{ config[0 .. open + 1], "\"chat_template\":", entry, ",", config[open + 1 ..] });
+        try dir.writeFile(t.io, .{ .sub_path = "tokenizer_config.json", .data = data });
     }
 };
 

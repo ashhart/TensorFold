@@ -1,4 +1,4 @@
-//! model: dispatchQk, dispatchAffine, dispatchBf16, dispatchTfq3FwhtX, dispatchTfq3Rotated, dispatchTfq3, dispatchTfq5 in their own module.
+//! model: qk, affine, BF16, TFQ3 (FWHT X, rotated, direct) and TFQ5 linear dispatch in their own module.
 const owner_mod = @import("model.zig");
 const AffineMatrix = owner_mod.AffineMatrix;
 const AffineParams = owner_mod.AffineParams;
@@ -32,14 +32,46 @@ pub const Methods = struct {
             .add_res = if (add_residual) 1 else 0,
         };
         if (rows == 1) {
-            enc.setPipeline(self.p.qmv_affine_any);
+            const valid_gs = (m.gs == 32 or m.gs == 64 or m.gs == 128);
+            if (valid_gs and m.k % 64 == 0 and (m.bits == 6 or m.bits == 8)) {
+                enc.setPipeline(if (m.bits == 6) self.p.qmv_1_u6 else self.p.qmv_1_u8);
+                enc.setRef(x, 0);
+                enc.setRef(m.codes, 1);
+                enc.setRef(m.scales, 2);
+                enc.setRef(m.biases, 3);
+                enc.setRef(y, 4);
+                enc.setValue(params, 5);
+                enc.dispatchGroups(.{ .width = (m.n + 7) / 8, .height = 1, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+            } else {
+                enc.setPipeline(self.p.qmv_affine_any);
+                enc.setRef(x, 0);
+                enc.setRef(m.codes, 1);
+                enc.setRef(m.scales, 2);
+                enc.setRef(m.biases, 3);
+                enc.setRef(y, 4);
+                enc.setValue(params, 5);
+                enc.dispatchGroups(.{ .width = (m.n + 3) / 4, .height = 1, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+            }
+        } else if (self.p.has_tensor_ops and m.k % 64 == 0 and m.n % 32 == 0 and m.bits == 8 and (m.gs == 64 or m.gs == 128) and self.p.qmm_nax_u8_16 != null and self.p.qmm_nax_u8_32 != null) {
+            const use32 = rows > 16;
+            enc.setPipeline(if (use32) self.p.qmm_nax_u8_32.? else self.p.qmm_nax_u8_16.?);
             enc.setRef(x, 0);
             enc.setRef(m.codes, 1);
             enc.setRef(m.scales, 2);
             enc.setRef(m.biases, 3);
             enc.setRef(y, 4);
             enc.setValue(params, 5);
-            enc.dispatchGroups(.{ .width = (m.n + 3) / 4, .height = 1, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+            const tile_rows: u32 = if (use32) 32 else 16;
+            enc.dispatchGroups(.{ .width = (rows + tile_rows - 1) / tile_rows, .height = m.n / 32, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+        } else if (self.p.has_tensor_ops and m.k % 64 == 0 and m.n % 32 == 0 and m.bits == 6 and m.gs == 64 and self.p.qmm_nax_u6_16 != null) {
+            enc.setPipeline(self.p.qmm_nax_u6_16.?);
+            enc.setRef(x, 0);
+            enc.setRef(m.codes, 1);
+            enc.setRef(m.scales, 2);
+            enc.setRef(m.biases, 3);
+            enc.setRef(y, 4);
+            enc.setValue(params, 5);
+            enc.dispatchGroups(.{ .width = (rows + 15) / 16, .height = m.n / 32, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
         } else {
             enc.setPipeline(self.p.qmm_affine_any);
             enc.setRef(x, 0);
@@ -71,6 +103,15 @@ pub const Methods = struct {
             enc.setRef(y, 2);
             enc.setValue(params, 3);
             enc.dispatchGroups(.{ .width = (m.n + 3) / 4, .height = 1, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+        } else if (self.c.arch != .ergo and self.p.has_tensor_ops and m.k % 64 == 0 and m.n % 32 == 0 and self.p.bf16_linear_nax_16 != null and self.p.bf16_linear_nax_32 != null) {
+            const use32 = rows > 16;
+            enc.setPipeline(if (use32) self.p.bf16_linear_nax_32.? else self.p.bf16_linear_nax_16.?);
+            enc.setRef(x, 0);
+            enc.setRef(m.ref, 1);
+            enc.setRef(y, 2);
+            enc.setValue(params, 3);
+            const tile_rows: u32 = if (use32) 32 else 16;
+            enc.dispatchGroups(.{ .width = (rows + tile_rows - 1) / tile_rows, .height = m.n / 32, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
         } else {
             // Ergo sums each row in the one-row kernel's order (verify equals step); other families keep main's kernel.
             enc.setPipeline(if (self.c.arch == .ergo) self.p.bf16_linear_mm_fma else self.p.bf16_linear_mm);

@@ -38,8 +38,10 @@ export function useXterm(sessionKey: string) {
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
       fontSize: 12, cursorBlink: true,
       allowTransparency: glass,
+      linkHandler: { activate() {} },
       theme: { background: glass ? 'rgba(11,11,13,0.6)' : '#0b0b0d', foreground: '#e6e6e6' },
     })
+    term.parser?.registerOscHandler(8, () => true)
     const fit = new FitAddon()
     term.loadAddon(fit)
     term.open(el)
@@ -59,21 +61,20 @@ export function useXterm(sessionKey: string) {
     // output that arrives while the backlog is in flight; at worst a tiny overlap repeats a line.
     let restored = false
     let disposed = false
-    const sanitizeLive = createTerminalSanitizer()
-    const sanitizeBacklog = createTerminalSanitizer()
+    // One sanitizer reads the backlog, then queued and live chunks, in render order, so a split escape survives.
+    const sanitize = createTerminalSanitizer()
     const queued: string[] = []
     const offData = api.onTerminalData(({ sessionId: sid, chunk, orchestratorHostId = null }) => {
       if (sid !== sessionId) return
       if (orchestratorHostId ? orchestratorHostId !== remoteHostId : !localSession) return
-      const safe = sanitizeLive(chunk)
-      if (restored) term.write(safe)
-      else queued.push(safe)
+      if (restored) term.write(sanitize(chunk))
+      else queued.push(chunk)
     })
-    const flushQueue = () => { for (const c of queued) term.write(c); queued.length = 0; restored = true }
+    const flushQueue = () => { for (const c of queued) term.write(sanitize(c)); queued.length = 0; restored = true }
     const backlogPromise = localSession ? api.terminalBacklog(sessionId, projectId) : Promise.resolve('')
     void backlogPromise.then((backlog) => {
       if (disposed) return
-      if (backlog) term.write(sanitizeBacklog(backlog))
+      if (backlog) term.write(sanitize(backlog))
       flushQueue()
     }).catch(() => { if (!disposed) flushQueue() })
     const offInput = term.onData((data) => {

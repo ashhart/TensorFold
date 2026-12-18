@@ -133,7 +133,7 @@ export function createJobControlRuntime(deps: JobControlRuntimeDeps): JobControl
     if (status === 'paused') { missionAborters.get(id)?.abort(); finishJob(job, 'paused', message); return replaceMission(pauseMission(mission, message)) }
     if (status === 'cancelled') { missionAborters.get(id)?.abort(); finishJob(job, 'cancelled', message); return replaceMission(cancelMissionState(mission, message)) }
     if (status === 'completed') { missionAborters.get(id)?.abort(); finishJob(job, 'completed'); return replaceMission(completeMission(mission, message)) }
-    if (status === 'failed') { finishJob(job, 'failed', message || 'Mission failed.'); return replaceMission(failMission(mission, message || 'Mission failed.')) }
+    if (status === 'failed') { missionAborters.get(id)?.abort(); finishJob(job, 'failed', message || 'Mission failed.'); return replaceMission(failMission(mission, message || 'Mission failed.')) }
     return replaceMission(appendMissionJournal({ ...mission, status, updatedAt: Date.now() }, { kind: 'status', actor: 'user', message: message || `Mission marked ${status}.`, status }))
   }
 

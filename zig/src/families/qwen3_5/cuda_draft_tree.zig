@@ -17,12 +17,12 @@ pub fn nodes() !usize {
 }
 
 /// walker.grow under the engine's window.
-pub fn grow(c: Candidates, pending: u32, rows: usize, most: usize, tokens: []u32, parents: []i32, own: []f64) usize {
+pub fn grow(c: Candidates, pending: u32, rows: usize, most: usize, tokens: []u32, parents: []i32, own: []f64) !usize {
     return walker.grow(engine.most_window, c, pending, rows, most, tokens, parents, own);
 }
 
 /// Select the traced specialization once per round, or ordinary grow when tracing is off.
-pub fn growTraced(c: Candidates, pending: u32, rows: usize, most: usize, tokens: []u32, parents: []i32, own: []f64, trace: ?*GrowTrace) usize {
+pub fn growTraced(c: Candidates, pending: u32, rows: usize, most: usize, tokens: []u32, parents: []i32, own: []f64, trace: ?*GrowTrace) !usize {
     if (trace) |t| return walker.growTraced(engine.most_window, c, pending, rows, most, tokens, parents, own, t);
     return walker.grow(engine.most_window, c, pending, rows, most, tokens, parents, own);
 }

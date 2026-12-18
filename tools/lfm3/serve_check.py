@@ -36,6 +36,28 @@ def image_url(data):
     return {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,' + base64.b64encode(data).decode()}}
 
 
+def _sse_data(raw):
+    line = raw.decode().strip()
+    if not line.startswith('data:'):
+        return None
+    payload = line[5:].strip()
+    if payload == '[DONE]':
+        return '[DONE]'
+    event = json.loads(payload)
+    if not isinstance(event, dict):
+        raise RuntimeError('SSE event must be a JSON object')
+    if event.get('error') is not None:
+        raise RuntimeError(str(event['error']))
+    return event
+
+
+def _optional_dict(event, key):
+    value = event.get(key)
+    if value is not None and not isinstance(value, dict):
+        raise RuntimeError(f'malformed {key} payload')
+    return value
+
+
 class Server:
     def __init__(self, binary, directory, cache, log_directory, vision=False):
         self.binary, self.directory, self.cache = binary, directory, cache
@@ -106,21 +128,32 @@ class Server:
         try:
             with urllib.request.urlopen(request, timeout=180) as response:
                 for raw in response:
-                    line = raw.decode().strip()
-                    if line == 'data: [DONE]':
+                    event = _sse_data(raw)
+                    if event is None:
+                        continue
+                    if event == '[DONE]':
                         complete = True
                         break
-                    if not line.startswith('data:'):
+                    usage = _optional_dict(event, 'usage') or usage
+                    runtime = _optional_dict(event, 'tensorfold') or runtime
+                    speculative = _optional_dict(event, 'speculative') or speculative
+                    choices = event.get('choices')
+                    if choices is None:
                         continue
-                    event = json.loads(line[5:])
-                    if 'error' in event:
-                        raise RuntimeError(str(event['error']))
-                    usage = event.get('usage') or usage
-                    runtime = event.get('tensorfold') or runtime
-                    speculative = event.get('speculative') or speculative
-                    for choice in event.get('choices', []):
+                    if not isinstance(choices, list):
+                        raise RuntimeError('malformed choices payload')
+                    for choice in choices:
+                        if not isinstance(choice, dict):
+                            raise RuntimeError('malformed choice entry')
                         evidence.add(choice)
-                        text.append(choice.get('text') or (choice.get('delta') or {}).get('content') or '')
+                        delta = _optional_dict(choice, 'delta') or {}
+                        piece = choice.get('text')
+                        if piece is None:
+                            piece = delta.get('content')
+                        if piece is not None:
+                            if not isinstance(piece, str):
+                                raise RuntimeError('non-string choice content')
+                            text.append(piece)
             result = evidence.finish(usage, runtime, complete)
             result['text'] = ''.join(text)
             result['sampling'] = runtime.get('sampling')
@@ -158,19 +191,26 @@ class Server:
         first_content, request_id, already_finished = None, None, False
         with urllib.request.urlopen(request, timeout=30) as response:
             for raw in response:
-                line = raw.decode().strip()
-                if line == 'data: [DONE]':
+                event = _sse_data(raw)
+                if event is None:
+                    continue
+                if event == '[DONE]':
                     already_finished = True
                     break
-                if not line.startswith('data:'):
+                if isinstance(event.get('id'), str) and event['id']:
+                    request_id = event['id']
+                choices = event.get('choices')
+                if choices is None:
                     continue
-                event = json.loads(line[5:])
-                if 'error' in event:
-                    raise RuntimeError(str(event['error']))
-                request_id = event.get('id') or request_id
-                for choice in event.get('choices', []):
-                    delta = choice.get('delta') or {}
+                if not isinstance(choices, list):
+                    raise RuntimeError('malformed choices payload')
+                for choice in choices:
+                    if not isinstance(choice, dict):
+                        raise RuntimeError('malformed choice entry')
+                    delta = _optional_dict(choice, 'delta') or {}
                     content = choice.get('text') or delta.get('content') or delta.get('reasoning_content')
+                    if content is not None and not isinstance(content, str):
+                        raise RuntimeError('non-string choice content')
                     already_finished = already_finished or choice.get('finish_reason') is not None
                     if content:
                         first_content = content

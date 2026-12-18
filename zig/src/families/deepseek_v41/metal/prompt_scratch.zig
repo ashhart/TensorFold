@@ -39,6 +39,12 @@ pub const Rec = struct {
     }
 };
 
+/// Candidate masks are per chunk row, not per index batch: layer 20 writes every row and later index sources read it.
+pub fn cmaskBytes(rows: u32, limit: u32) usize {
+    const blocks = std.mem.alignForward(u32, (limit + 7) / 8, 4);
+    return @as(usize, rows) * blocks;
+}
+
 pub const Scratch = struct {
     buf: mtl.Buffer = undefined,
     /// rows a chunk carries, index rows scored at once, the scores' width (positions) and candidate blocks a row
@@ -100,6 +106,7 @@ pub const Scratch = struct {
     xdq: Ref = undefined,
     /// the grouped experts run on tensor units (xm.units)
     units: bool = false,
+    moe_scratch: pipelines.exl3.MoeScratch = undefined,
     act: Ref = undefined,
     eout: Ref = undefined,
     yr: Ref = undefined,
@@ -112,6 +119,9 @@ pub const Scratch = struct {
     meta: Ref = undefined,
     /// an EXL3 pack's launch scratch, 16 rows at a time, last so a launch past it fails its bounds check
     x3: Ref = undefined,
+    /// optional native TFQ routed scratch buffer, allocated only when .tffp6 shards are loaded
+    tfq6_buf: ?mtl.Buffer = null,
+    tfq6: pipelines.tfq6.ScratchRefs = undefined,
 
     /// Buffers for chunks of up to `rows` rows; `limit` positions bound the index scores, scored `ix_rows` at a time.
     pub fn init(device: mtl.Device, c: *const Config, rows: u32, ix_rows: u32, limit: u32) !Scratch {
@@ -127,7 +137,20 @@ pub const Scratch = struct {
         return s;
     }
 
+    pub fn initTfq6(s: *Scratch, device: mtl.Device, c: *const Config) !void {
+        if (s.tfq6_buf != null) return;
+        const cap: usize = @min(@as(usize, s.rows), 512);
+        var size: usize = 0;
+        _ = pipelines.tfq6.layoutScratch(s.buf, &size, cap, c.topk, c.hidden, c.expert_width);
+        const buf = try device.buffer(@max(size, 256), mtl.ResourceOptions.shared);
+        @memset(buf.contents()[0..@max(size, 256)], 0);
+        var off: usize = 0;
+        s.tfq6 = pipelines.tfq6.layoutScratch(buf, &off, cap, c.topk, c.hidden, c.expert_width);
+        s.tfq6_buf = buf;
+    }
+
     pub fn deinit(s: *Scratch) void {
+        if (s.tfq6_buf) |b| b.deinit();
         s.buf.deinit();
     }
 
@@ -167,7 +190,7 @@ pub const Scratch = struct {
         s.ixw = L.take(s, &off, R * c.index_heads * 2);
         s.scores = L.take(s, &off, @as(usize, s.ix_rows) * s.keys * 4);
         s.bscore = L.take(s, &off, @as(usize, s.ix_rows) * s.blocks * 4);
-        s.cmask = L.take(s, &off, R * s.blocks);
+        s.cmask = L.take(s, &off, cmaskBytes(rows, limit));
         s.sel = L.take(s, &off, R * attn.max_selected * 4);
         s.oa = L.take(s, &off, R * @as(usize, c.o_groups) * c.o_lora * 2);
         s.ob = L.take(s, &off, R * @as(usize, c.o_groups) * c.o_lora * 2);
@@ -183,8 +206,9 @@ pub const Scratch = struct {
         s.xcodes = L.take(s, &off, xb[1]);
         s.xscales = L.take(s, &off, xb[2]);
         s.xdq = L.take(s, &off, xb[5]);
-        s.act = L.take(s, &off, P * W * 2);
-        s.eout = L.take(s, &off, P * H * 2);
+        s.moe_scratch = .{ .act_bytes = P * W * 2, .eout_bytes = P * H * 2 };
+        s.act = L.take(s, &off, s.moe_scratch.act_bytes);
+        s.eout = L.take(s, &off, s.moe_scratch.eout_bytes);
         s.yr = L.take(s, &off, R * H * 4);
         inline for (.{ "sg", "su", "sact", "sactq" }) |f| @field(s, f) = L.take(s, &off, R * W * 2);
         s.meta = L.take(s, &off, s.rec.ints * 4);
@@ -212,7 +236,10 @@ pub const Scratch = struct {
     /// Records of positions [a, a + rows) of one stream; `cap` is the tail ring's rows (its destinations).
     pub fn writeRows(s: *const Scratch, c: *const Config, a: u32, rows: u32, cap: u32) !void {
         if (rows == 0 or rows > s.rows) return error.BadRows;
-        const m = s.i32s(s.meta, s.rec.iota);
+        return s.fillRows(c, a, rows, cap, s.i32s(s.meta, s.rec.iota));
+    }
+
+    fn fillRows(s: *const Scratch, c: *const Config, a: u32, rows: u32, cap: u32, m: []i32) !void {
         @memset(m, -1);
         const R = s.rows;
         const k = s.rec;
@@ -244,4 +271,66 @@ test "the records' places: each field a run of rows, the iota last" {
     try std.testing.expectEqual(@as(usize, 180), r.comp);
     try std.testing.expectEqual(@as(usize, 260), r.iota);
     try std.testing.expectEqual(@as(usize, 260 + back + 10), r.ints);
+}
+
+test "prompt scratch: cmask covers every chunk row across index sources" {
+    const c: Config = .{};
+    var s: Scratch = .{ .units = true };
+    const small = try s.layout(&c, 4096, 64, 262_144);
+    try std.testing.expectEqual(@as(usize, 134_217_728), cmaskBytes(4096, 262_144));
+    try std.testing.expectEqual(@as(usize, 2_860_206_080), small);
+    const big = try s.layout(&c, 4096, 64, 1_048_576);
+    try std.testing.expectEqual(@as(usize, 536_870_912), cmaskBytes(4096, 1_048_576));
+    try std.testing.expectEqual(@as(usize, 3_489_351_680), big);
+    // A 64-row ring would be 2/8 MiB, but layer 20's masks must survive for layers 24, 28, 32 and 36.
+    try std.testing.expectEqual(@as(usize, 2_097_152), cmaskBytes(64, 262_144));
+    try std.testing.expectEqual(@as(usize, 8_388_608), cmaskBytes(64, 1_048_576));
+}
+
+test "EXL3 scratch caps preserve shared prompt metadata at 3072 rows and eight picks" {
+    var c = @import("dsv41").config.tiny();
+    c.hidden = 256;
+    c.expert_width = 256;
+    c.topk = 8;
+    c.engram_layers = .{};
+    c.head_dim = 128;
+    c.q_lora = 128;
+    c.index_dim = 128;
+    c.experts = 16;
+    var s: Scratch = .{};
+    const size = try s.layout(&c, 3072, 1, 3072);
+    const bytes = try std.testing.allocator.alignedAlloc(u8, .@"64", size);
+    defer std.testing.allocator.free(bytes);
+    const meta = std.mem.bytesAsSlice(i32, bytes[s.meta.off..][0 .. s.rec.ints * 4]);
+    for ([_]u32{ 0, 3072 }) |start| {
+        @memset(bytes, 0xa5);
+        try s.fillRows(&c, start, 3072, 4096, @alignCast(meta[0..s.rec.iota]));
+        for (meta[s.rec.iota..], 0..) |*v, i| v.* = @intCast(i);
+        const saved = try std.testing.allocator.dupe(u8, bytes[s.eout.off + s.moe_scratch.eout_bytes ..]);
+        defer std.testing.allocator.free(saved);
+        const TestCall = struct { rows: u32, picks: u32, hidden: u32, width: u32 };
+        const call = TestCall{ .rows = 3072, .picks = c.topk, .hidden = c.hidden, .width = c.expert_width };
+        const step = s.moe_scratch.step(call);
+        try std.testing.expectEqual(@as(u32, 1536), step);
+        try std.testing.expectError(error.MoeScratchTooSmall, s.moe_scratch.check(call));
+        for (0..3) |_| {
+            var row: u32 = 0;
+            while (row < call.rows) : (row += step) {
+                var part = call;
+                part.rows = @min(step, call.rows - row);
+                try s.moe_scratch.check(part);
+                const slots = @as(usize, part.rows) * c.topk;
+                @memset(bytes[s.act.off..][0 .. slots * c.expert_width * 2], 0x31);
+                @memset(bytes[s.eout.off..][0 .. slots * @max(2 * c.expert_width, c.hidden) * 2], 0x73);
+                try std.testing.expectEqualSlices(u8, saved, bytes[s.eout.off + s.moe_scratch.eout_bytes ..]);
+                try std.testing.expectEqual(@as(i32, @intCast(start)), meta[s.rec.pos]);
+                try std.testing.expectEqual(@as(u8, 0xa5), bytes[s.act.off - 1]);
+            }
+        }
+        const old_step: usize = @min(3072, (size - s.eout.off) / (8 * 512 * 2));
+        try std.testing.expect(old_step >= 2728);
+        @memset(bytes[s.eout.off..][0 .. old_step * 8 * 512 * 2], 0x73);
+        try std.testing.expect(!std.mem.eql(u8, saved, bytes[s.eout.off + s.moe_scratch.eout_bytes ..]));
+        try std.testing.expect(meta[s.rec.pos] != @as(i32, @intCast(start)));
+    }
 }

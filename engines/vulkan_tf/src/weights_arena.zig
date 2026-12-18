@@ -12,6 +12,76 @@ const ExtShard = weights.ExtShard;
 const LinearWeight = weights.LinearWeight;
 const align64 = weights.align64;
 
+test "FX119 cache dimensions wider than u32 refuse before allocation" {
+    const wide: usize = @as(usize, std.math.maxInt(u32)) + 1;
+    const cases = [_][2]usize{ .{ wide, 64 }, .{ 64, wide }, .{ std.math.maxInt(usize), 64 }, .{ 64, std.math.maxInt(usize) } };
+    for (cases) |dims| {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+        var ctx: gpu.Context = undefined;
+        var pack = PackContext{
+            .a = failing.allocator(),
+            .ctx = &ctx,
+            .writer = pcache.Writer.init(failing.allocator()),
+            .writer_ok = true,
+            .writer_bytes = 7,
+        };
+        defer pack.writer.deinit();
+        pack.recordCacheBytes("w", dims[0], dims[1], &.{ 0x12, 0x34 });
+        try std.testing.expect(!pack.writer_ok);
+        try std.testing.expectEqual(@as(usize, 7), pack.writer_bytes);
+        try std.testing.expectEqual(@as(usize, 0), pack.writer.items.items.len);
+        try std.testing.expect(!failing.has_induced_failure);
+    }
+}
+
+test "FX119 valid cache dimensions retain exact descriptors payloads and prior records" {
+    var ctx: gpu.Context = undefined;
+    var pack = PackContext{
+        .a = std.testing.allocator,
+        .ctx = &ctx,
+        .writer = pcache.Writer.init(std.testing.allocator),
+        .writer_ok = true,
+    };
+    defer pack.writer.deinit();
+    const payload = [_]u8{ 0, 1, 127, 255 };
+    pack.recordCacheBytes("w", std.math.maxInt(u32), std.math.maxInt(u32), &payload);
+    pack.recordCacheBytes("empty", 0, 0, &.{});
+    try std.testing.expect(pack.writer_ok);
+    try std.testing.expectEqual(@as(usize, 4), pack.writer_bytes);
+    try std.testing.expectEqual(@as(usize, 2), pack.writer.items.items.len);
+    const entry = pack.writer.items.items[0];
+    try std.testing.expectEqualStrings("w", entry.name);
+    try std.testing.expectEqual(std.math.maxInt(u32), entry.n);
+    try std.testing.expectEqual(std.math.maxInt(u32), entry.k);
+    try std.testing.expectEqual(pcache.FORMAT_QK4_256, entry.format);
+    try std.testing.expectEqualSlices(u8, &payload, entry.data);
+    pack.recordCacheBytes("bad", @as(usize, std.math.maxInt(u32)) + 1, 64, &payload);
+    try std.testing.expect(!pack.writer_ok);
+    try std.testing.expectEqual(@as(usize, 2), pack.writer.items.items.len);
+    try std.testing.expectEqual(@as(usize, 4), pack.writer_bytes);
+    try std.testing.expectEqualSlices(u8, &payload, pack.writer.items.items[0].data);
+}
+
+test "FX119 cache writer allocation failures preserve accounting and release partial copies" {
+    for (0..3) |fail_index| {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index });
+        var ctx: gpu.Context = undefined;
+        var pack = PackContext{
+            .a = failing.allocator(),
+            .ctx = &ctx,
+            .writer = pcache.Writer.init(failing.allocator()),
+            .writer_ok = true,
+            .writer_bytes = 7,
+        };
+        defer pack.writer.deinit();
+        pack.recordCacheBytes("w", 2, 64, &.{ 0x12, 0x34 });
+        try std.testing.expect(!pack.writer_ok);
+        try std.testing.expect(failing.has_induced_failure);
+        try std.testing.expectEqual(@as(usize, 7), pack.writer_bytes);
+        try std.testing.expectEqual(@as(usize, 0), pack.writer.items.items.len);
+    }
+}
+
 pub const PackContext = struct {
     a: std.mem.Allocator,
     ctx: *gpu.Context,
@@ -100,7 +170,15 @@ pub const PackContext = struct {
     pub fn recordCacheBytes(self: *PackContext, canon_key: []const u8, n: usize, k: usize, buf: []const u8) void {
         const max_cache_writer_bytes: usize = 16 * 1024 * 1024 * 1024;
         if (self.writer_ok and canon_key.len > 0 and canon_key.len < pcache.max_name_len and buf.len <= max_cache_writer_bytes and self.writer_bytes <= max_cache_writer_bytes - buf.len) {
-            if (self.writer.addBytes(canon_key, @intCast(n), @intCast(k), pcache.FORMAT_QK4_256, buf)) {
+            const cache_n = std.math.cast(u32, n) orelse {
+                self.writer_ok = false;
+                return;
+            };
+            const cache_k = std.math.cast(u32, k) orelse {
+                self.writer_ok = false;
+                return;
+            };
+            if (self.writer.addBytes(canon_key, cache_n, cache_k, pcache.FORMAT_QK4_256, buf)) {
                 self.writer_bytes += buf.len;
             } else |_| {
                 self.writer_ok = false;
@@ -191,10 +269,18 @@ pub const PackContext = struct {
 
         // Cap in-RAM .vktf writer staging at 16 GiB so giant models never OOM during first-load cache write.
         const max_cache_writer_bytes: usize = 16 * 1024 * 1024 * 1024;
-        if (self.writer_ok and canon_key.len > 0 and canon_key.len < pcache.max_name_len and self.writer_bytes + qk4_bytes <= max_cache_writer_bytes) {
-            if (self.writer.addGpuBuffer(self.ctx, canon_key, @intCast(n), @intCast(k), out_buf, 0, qk4_bytes)) {
-                self.writer_bytes += qk4_bytes;
-            } else |_| {
+        if (self.writer_ok and canon_key.len > 0 and canon_key.len < pcache.max_name_len and
+            qk4_bytes <= max_cache_writer_bytes and self.writer_bytes <= max_cache_writer_bytes - qk4_bytes)
+        {
+            const n_u32 = std.math.cast(u32, n);
+            const k_u32 = std.math.cast(u32, k);
+            if (n_u32 != null and k_u32 != null) {
+                if (self.writer.addGpuBuffer(self.ctx, canon_key, n_u32.?, k_u32.?, out_buf, 0, qk4_bytes)) {
+                    self.writer_bytes += qk4_bytes;
+                } else |_| {
+                    self.writer_ok = false;
+                }
+            } else {
                 self.writer_ok = false;
             }
         }
@@ -285,9 +371,8 @@ pub const WeightArena = struct {
     pub fn findExtView(self: *const WeightArena, bytes: []const u8) ?BufferRef {
         if (bytes.len == 0) return null;
         const p = @intFromPtr(bytes.ptr);
-        const end = p + bytes.len;
         for (self.ext_shards.items) |sh| {
-            if (p >= sh.base and end <= sh.base + sh.len) {
+            if (p >= sh.base and bytes.len <= sh.len and p - sh.base <= sh.len - bytes.len) {
                 return sh.buf.view(p - sh.base);
             }
         }
@@ -301,7 +386,8 @@ pub const WeightArena = struct {
 
     pub fn nextSlabSize(self: *const WeightArena, need: usize) usize {
         if (self.remaining_hint > 0) {
-            const with_headroom = align64(self.remaining_hint +| (self.remaining_hint / 16) +| (512 * 1024));
+            const raw = self.remaining_hint +| (self.remaining_hint / 16) +| (512 * 1024);
+            const with_headroom = if (raw > std.math.maxInt(usize) - 63) self.slab_cap else align64(raw);
             return @min(self.slab_cap, @max(need, with_headroom));
         }
         const tail_floor: usize = if (self.used_ext_host) 256 * 1024 else 4 * 1024 * 1024;
@@ -336,3 +422,43 @@ pub const WeightArena = struct {
         return slab.view(off);
     }
 };
+
+test "WeightArena nextSlabSize and findExtView resist usize overflow near maxInt" {
+    const a = std.testing.allocator;
+    var ctx: gpu.Context = undefined;
+    const cap: usize = 64 * 1024 * 1024;
+    var arena = WeightArena{
+        .a = a,
+        .ctx = &ctx,
+        .slab_cap = cap,
+        .remaining_hint = std.math.maxInt(usize),
+    };
+    defer arena.ext_shards.deinit(a);
+
+    try std.testing.expectEqual(cap, arena.nextSlabSize(4096));
+    arena.remaining_hint = std.math.maxInt(usize) - 16;
+    try std.testing.expectEqual(cap, arena.nextSlabSize(4096));
+
+    // Normal remaining_hint values retain exact aligned headroom sizing.
+    arena.remaining_hint = 1024 * 1024;
+    const expected = align64(arena.remaining_hint + (arena.remaining_hint / 16) + (512 * 1024));
+    try std.testing.expectEqual(expected, arena.nextSlabSize(4096));
+
+    // Overflowing shard end must never panic or falsely match an unrelated slice.
+    var backing: [128]u8 = @splat(0x5a);
+    const good_base = @intFromPtr(&backing[0]);
+    try arena.ext_shards.append(a, .{
+        .base = std.math.maxInt(usize) - 64,
+        .len = 256,
+        .buf = .{ .len = 256 },
+    });
+    try arena.ext_shards.append(a, .{
+        .base = good_base,
+        .len = backing.len,
+        .buf = .{ .gpu_addr = 0x1000, .len = backing.len },
+    });
+    const hit = arena.findExtView(backing[16..48]) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(u64, 0x1010), hit.gpu_addr);
+    var outside: [16]u8 = @splat(0);
+    try std.testing.expect(arena.findExtView(&outside) == null);
+}

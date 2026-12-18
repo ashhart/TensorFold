@@ -21,8 +21,9 @@ export const automationsSlice: Slice = (set, get) => ({
     })
   },
   async deleteAutomation(id) {
-    set((st) => ({ automations: st.automations.filter((x) => x.id !== id) }))
+    // The host may refuse (for example by role), so drop the row only after it acknowledges.
     await api.deleteAutomation(id)
+    set((st) => ({ automations: st.automations.filter((x) => x.id !== id) }))
   },
   async runAutomation(id) {
     await api.runAutomation(id)

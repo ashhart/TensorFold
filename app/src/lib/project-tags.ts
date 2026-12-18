@@ -31,7 +31,8 @@ function defaultColorName(tag: string): string {
 // Resolve the palette entry for a tag: the user's chosen colour (settings.tagColors[tag]) wins,
 // else the preset default, else neutral. Pure.
 export function tagColorDef(tag: string, colors?: Record<string, string> | null): TagColorDef {
-  const chosen = colors?.[(tag || '').trim().toLowerCase()]
+  // The editors save colours under normalizeTag; saved tags are only trimmed, so 'Client  A' must find 'client a'.
+  const chosen = colors?.[normalizeTag(tag)]
   const name = chosen && TAG_COLORS.some((c) => c.name === chosen) ? chosen : defaultColorName(tag)
   return TAG_COLORS.find((c) => c.name === name) ?? TAG_COLORS[TAG_COLORS.length - 1]
 }
@@ -62,26 +63,32 @@ export function normalizeTag(raw: string | null | undefined): string {
   return t
 }
 
+// Saved tags are only trimmed by the host, so compare them in the canonical form collectTags already shows.
+function canonicalTags(tags: readonly string[] | undefined): string[] {
+  return (tags ?? []).map(normalizeTag).filter(Boolean)
+}
+
 // Add a tag to a list, normalized + deduped. No-op (returns the same logical set)
 // when the tag is blank or already present. Never mutates the input array.
 export function addTag(tags: readonly string[] | undefined, raw: string): string[] {
   const next = normalizeTag(raw)
   const base = tags ?? []
-  if (!next || base.includes(next)) return [...base]
+  if (!next || canonicalTags(base).includes(next)) return [...base]
   return [...base, next]
 }
 
 // Remove a tag from a list (normalized match). Never mutates the input array.
 export function removeTag(tags: readonly string[] | undefined, raw: string): string[] {
   const target = normalizeTag(raw)
-  return (tags ?? []).filter((t) => t !== target)
+  if (!target) return [...(tags ?? [])]
+  return (tags ?? []).filter((t) => normalizeTag(t) !== target)
 }
 
 // Toggle a tag's membership — add if absent, remove if present.
 export function toggleTag(tags: readonly string[] | undefined, raw: string): string[] {
   const target = normalizeTag(raw)
   if (!target) return [...(tags ?? [])]
-  return (tags ?? []).includes(target) ? removeTag(tags, target) : addTag(tags, target)
+  return canonicalTags(tags).includes(target) ? removeTag(tags, target) : addTag(tags, target)
 }
 
 // Does a project match the active sidebar filter?
@@ -90,7 +97,7 @@ export function toggleTag(tags: readonly string[] | undefined, raw: string): str
 //  - <tag>      -> the project carries that (normalized) tag
 export function projectMatchesTag(project: Pick<Project, 'tags'>, filter: string): boolean {
   if (filter === ALL_FILTER) return true
-  const tags = project.tags ?? []
+  const tags = canonicalTags(project.tags)
   if (filter === UNTAGGED_FILTER) return tags.length === 0
   return tags.includes(normalizeTag(filter))
 }
@@ -113,5 +120,5 @@ export function collectTags(projects: ReadonlyArray<Pick<Project, 'tags'>>): str
 // Are there any untagged projects? (Used to decide whether to offer the
 // "Untagged" filter chip.)
 export function hasUntaggedProjects(projects: ReadonlyArray<Pick<Project, 'tags'>>): boolean {
-  return projects.some((p) => (p.tags ?? []).length === 0)
+  return projects.some((p) => canonicalTags(p.tags).length === 0)
 }

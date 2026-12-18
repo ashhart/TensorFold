@@ -45,6 +45,7 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     const root = b.createModule(.{ .root_source_file = b.path("zig/flashnext_batch_tests.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "lanes", .module = lanes }, .{ .name = "fabric", .module = fabric }, .{ .name = "contract", .module = @import("kernel_contract.zig").module(b, b.graph.host, .debug) } } });
     const pair = b.createModule(.{ .root_source_file = b.path("zig/pair_failure_tests.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "lanes", .module = lanes }, .{ .name = "fabric", .module = fabric } } });
     b.step("test-pair-failure-host", "Quarantined waits and idle peer loss through the recording fabric").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pair, .filters = &.{ "pair failure:", "completed words", "failure and shutdown" } })).step);
+    b.step("test-flashnext-tp-nap-host", "TF_FLASHNEXT_TP_HOST_NAP's pair waits on a recorded clock, and the unset waits").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pair, .filters = &.{"pair nap:"} })).step);
     const fsr_owner = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"FSR native"} }));
     b.step("test-flashnext-single-session-host", "Single-slot backend admission and owned-snapshot restoration without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"Flash Next constraint:"} })).step);
     b.step("test-flashnext-fsr-owner-host", "Actual FSR route/demand/forecast and failure ownership with a recording device").dependOn(&fsr_owner.step);
@@ -52,6 +53,13 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     const shape_sources_run = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{ "shape sources:", "shape roles:" } }));
     b.step("test-flashnext-shape-sources-host", "Retargeted Metal sources and role grids: 125B bytes unchanged, 35B constants exact, moved boundaries refused").dependOn(&shape_sources_run.step);
     all.dependOn(&shape_sources_run.step);
+    const mtp_widths_run = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"Flash Next MTP widths:"} }));
+    const mtp_strides_run = b.addRunArtifact(b.addTest(.{ .root_module = memory, .filters = &.{"Flash Next MTP widths:"} }));
+    const mtp_widths = b.step("test-flashnext-mtp-widths-host", "MTP draft host widths from Run.shape: 125B unchanged, Qwen4-35B-A3B rows exact");
+    for ([_]*std.Build.Step{ &mtp_widths_run.step, &mtp_strides_run.step }) |s| {
+        mtp_widths.dependOn(s);
+        all.dependOn(s);
+    }
     b.step("test-flashnext-gx-shared-host", "Opt-in grouped shared rounds preserve the existing per-window gates without shaders").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"shared rounds opt into grouped experts"} })).step);
     const schedule_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host });
     const schedule = b.createModule(.{ .root_source_file = b.path("zig/flashnext_schedule_tests.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = schedule_metal }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "lanes", .module = lanes }, .{ .name = "fabric", .module = fabric } } });
@@ -109,4 +117,8 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     const geometry_step = b.step("test-flashnext-geometry-host", "Flash Next's shape from a checkpoint config: today's compiled shapes and the 35B-A3B's own");
     geometry_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = geometry })).step);
     all.dependOn(geometry_step);
+    const kv8 = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/kv8_contract_test.zig"), .target = b.graph.host });
+    const kv8_step = b.step("test-flashnext-kv8-contract-host", "Flash Next qwen4_moe's opt-in e4m3 cache: layout, codec, estimate, refusals");
+    kv8_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = kv8 })).step);
+    all.dependOn(kv8_step);
 }

@@ -9,7 +9,10 @@ const { AssistantMessage, UserBubble } = load('src/components/timeline.tsx', {
   'react-markdown': 'markdown', 'remark-gfm': {}, '../lib/markdown-citations': {}, '../lib/icons': { Icon: 'icon' }, '../lib/fileicon': {}, '../lib/highlight': {},
   './reading/math-markdown': {}, '../lib/store': { useStore: (select: any) => select({ settings: {} }) }, '../lib/activity-grouping': {}, '../lib/ipc': { api: {} },
   '../lib/voice': { speechSupported: () => false }, '../lib/diff-words': {}, './visualization': { splitVisualizationMarkdown: (text: string) => [{ type: 'markdown', text }], VisualizationCard: 'visualization' },
-  '../lib/turn-blocks': { isEstimatedThroughputMeta: () => false }, './AttachmentChips': { AttachmentChips: 'attachments' }, '../lib/run-recovery': {},
+  '../lib/turn-blocks': { isEstimatedThroughputMeta: () => false },
+  '../lib/artifact-preview': { telemetryFromStats: () => null },
+  './reading/artifact-telemetry': { ArtifactTelemetryContext: { Provider: ({ children }: { children?: unknown }) => children } },
+  './AttachmentChips': { AttachmentChips: 'attachments' }, '../lib/run-recovery': {},
 })
 const calls: Array<string | undefined> = []
 let tree = assistantHooks.render(() => AssistantMessage({ text: 'Original assistant text', meta: 'Original diagnostic footer', onQuote: (value?: string) => calls.push(value) }))

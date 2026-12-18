@@ -20,6 +20,8 @@ pub const prompt_rows: u32 = engine.pass_rows;
 pub const window_rows: u32 = engine.window_rows;
 pub const explains_open = true;
 pub const takes_drafter = true;
+/// `--kv-cache fp8` is refused before any checkpoint read until Mini's CUDA attention reads FP8 rows (cuda_kv8.zig).
+pub const kvHostRefusal = @import("cuda_kv8.zig").refusal;
 
 pub const VisionOptions = struct { image_tokens: u32, max_images: u32 };
 pub const Room = struct { ctx: *anyopaque, read: *const fn (*anyopaque) ?u64 };
@@ -130,6 +132,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     errdefer m.deinit();
     var be = try backend.Backend.init(gpa, ctx.d, &m, &k, stream);
     errdefer be.deinit();
+    be.copy_drafts = o.drafts;
     const out = try gpa.create(Owned);
     errdefer gpa.destroy(out);
     out.* = .{ .gpa = gpa, .dir = try gpa.dupe(u8, dir), .admission = .{ .context = @intCast(o.context) }, .kernels = k, .stream = stream, .weights = w, .model = m, .backend = be };
@@ -168,11 +171,12 @@ pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, ptr: *anyopaque, dir: []c
     if (o.model.dflash2_active) return error.DSparkAlreadyAttached;
     if (@import("cuda_dflash2_config.zig").isDFlash2Dir(gpa, io, dir)) {
         if (o.kernels.draft != null) return error.DSparkAlreadyAttached;
-        const d = try @import("cuda_dflash2.zig").open(gpa, io, &o.model, &o.kernels, o.stream, dir);
+        const d = try @import("cuda_dflash2.zig").openForTarget(gpa, io, &o.model, &o.kernels, o.stream, o.dir, dir);
         o.model.dflash2_active = true;
         return .{ .drafter = d.drafter, .ctx = d.ctx, .close = d.close, .reserve = d.reserve };
     }
     if (o.kernels.draft != null) return error.DSparkAlreadyAttached;
+    _ = try cuda_dspark.Drafter.validateBeforeLoad(gpa, io, &o.model.w.c, o.dir, dir, null);
     o.kernels.draft = try dspark.Kernels.load(o.model.d);
     errdefer {
         o.kernels.draft.?.unload();
@@ -203,10 +207,11 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.Inkling2LoopOneRankOnly => "Inkling 2 Mini runs at one CUDA rank with one segment; TP and multi-segment modes are refused",
         error.Inkling2LoopTextOnly => "Inkling 2 Mini is text-only on CUDA: images and --vision are refused",
         error.UnsupportedQuant => "Inkling 2 Mini EXL3 checkpoints are served on Metal only; CUDA runs ModelOpt NVFP4/MXFP8 and TFQ3/TFQ5 checkpoints",
+        error.TfqExpertSidecarsUnsupported => @import("tfq6_sidecars.zig").unsupported,
         error.UnsupportedInkling2Taps => "the DSpark checkpoint needs Mini's four visit taps in checkpoint order",
         error.Inkling2CapturedKernels => "Inkling 2 Mini runs the engine's own kernels: unset TENSORFOLD_CUDA_KERNELS",
         error.Inkling2TooManyStreams => "Inkling 2 Mini on CUDA holds at most 16 streams: lower --parallel",
-        error.StructuresUnsupported, error.ChainsOnly => "Inkling 2 Mini serves only unconstrained, non-branching text drafts",
+        error.ChainsOnly => "Inkling 2 Mini serves only non-branching text drafts",
         else => null,
     };
 }
@@ -215,7 +220,7 @@ test "Mini native registration and refusal wording are explicit" {
     try std.testing.expectEqualStrings("inkling2_loop", model_type);
     try std.testing.expect(max_segments == 1 and prompt_rows == 8192 and window_rows == 16);
     try std.testing.expectEqual(16, engine.max_slots); // the stream cap explain() names
-    for ([_]anyerror{ error.Inkling2LoopOneRankOnly, error.Inkling2LoopTextOnly, error.Inkling2CapturedKernels, error.Inkling2TooManyStreams }) |err| {
+    for ([_]anyerror{ error.Inkling2LoopOneRankOnly, error.Inkling2LoopTextOnly, error.Inkling2CapturedKernels, error.Inkling2TooManyStreams, error.TfqExpertSidecarsUnsupported }) |err| {
         try std.testing.expect(explain(null, err) != null);
     }
 }
@@ -301,6 +306,7 @@ test {
     _ = dspark;
     _ = cuda_dspark;
     _ = @import("dspark_head.zig");
+    _ = @import("cuda_kv8.zig");
 }
 
 test "clearing target taps frees the tap buffer and restores plain state" {

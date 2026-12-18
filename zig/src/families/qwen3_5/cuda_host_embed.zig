@@ -82,9 +82,10 @@ fn measure(e: anytype, io: std.Io, ctx: *const cuda.Context, ck: anytype, fit: ?
     const weights = @import("cuda_weights.zig");
     const modelopt = @import("cuda_modelopt.zig");
     const format_supported = supported(e.g);
-    if (refusesUnsupportedOverride(format_supported, fit)) return error.EmbeddingResidencyUnsupported;
+    if (refusesUnsupportedOverride(format_supported or e.g.fitq, fit)) return error.EmbeddingResidencyUnsupported;
     if (!format_supported) {
         if (e.g.tfq5) return measureTfq5(e, io, ctx, ck, fit);
+        if (e.g.fitq) return measureFitq(e, io, ctx, ck, fit);
         if (e.g.tfq3) return measureTfq3(e, io, ctx, ck, fit);
         return if (e.g.exl3) try @import("cuda_exl3_weights.zig").measure(e, ck) else weights.total(e.g);
     }
@@ -173,6 +174,27 @@ fn measureTfq5(e: anytype, io: std.Io, ctx: *const cuda.Context, ck: anytype, fi
     if (!shouldMap(unified, .auto, f.room, required)) return bytes;
     if (!(try allocateHost(e, f, e.g.vocab * e.g.hidden * 2, "TFQ5"))) return bytes;
     return tfq5w.measure(e, ck);
+}
+
+/// FITQ's arena bytes; the bf16 embedding is host-mapped when arena, kit plan and startup work overflow the card.
+fn measureFitq(e: anytype, io: std.Io, ctx: *const cuda.Context, ck: anytype, fit: ?Fit) !usize {
+    const tfq5w = @import("cuda_tfq5_weights.zig");
+    const bytes = try tfq5w.measure(e, ck);
+    const f = fit orelse return bytes;
+    if (f.residency == .host or (f.residency == .auto and !autoRoomUnknown(f))) {
+        const unified = (try ctx.attribute(.integrated)) != 0;
+        if (unified) return bytes;
+        const stream = e.streamBytes(f.context);
+        const beside = if (f.drafter) |dir| try drafter(e, io, dir) else 0;
+        const pending = try startupPending(e, f);
+        const sms: u32 = @intCast(@max(try ctx.attribute(.multiprocessor_count), 1)); // FITQ loader SM count
+        const kit = try @import("cuda_fitq_storage.zig").Plan.of(ck.fitq orelse return error.MissingFitq, @import("cuda_solo.zig").passRows(e), sms);
+        const required = kit.required(bytes, generic_overhead, @as(u64, @intCast(pending)) +| @as(u64, @intCast(stream)) +| beside);
+        if (f.residency == .auto and !shouldMap(unified, .auto, f.room, required)) return bytes;
+        if (!(try allocateHost(e, f, e.g.vocab * e.g.hidden * 2, "FITQ"))) return bytes;
+        return tfq5w.measure(e, ck);
+    }
+    return bytes;
 }
 
 const MtpRequirements = struct { peak: usize = 0, resident: usize = 0, target_taps: usize = 0 };
@@ -344,6 +366,7 @@ test "failed pinned allocation leaves no host embedding owner behind" {
 }
 
 test "automatic pinned allocation failure falls back without claiming host rows" {
+    // The refusal is injected: its fallback warning does not depend on a driver or OS allocation granularity.
     const Fake = struct { d: u8 = 0, host_embed: ?u8 = null };
     const Alloc = struct {
         fn fail(_: u8, _: usize) error{OutOfMemory}!u8 {
@@ -380,5 +403,5 @@ test "automatic offload follows startup and speculative peaks even when offload 
     const mtp_peak = requiredBytes(100, 10, 20, 0, 25, 0, 80, 60);
     try std.testing.expect(mtp_peak > 100 + 10 + 20 + 25 + generic_overhead);
     try std.testing.expect(shouldMap(false, .auto, 200, mtp_peak));
-    try std.testing.expect(shouldMap(false, .auto, 1, 1000)); // host copy is useful even if this context still cannot fit
+    try std.testing.expect(shouldMap(false, .auto, 1, 1000)); // host copy helps even if context cannot fit
 }

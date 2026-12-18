@@ -32,7 +32,8 @@ const WINDOW_ORDER: Array<{ key: TokenUsageWindowKey; label: string; start: (now
     start: (now) => {
       const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate())
       const mondayOffset = (midnight.getDay() + 6) % 7
-      return midnight.getTime() - mondayOffset * 24 * 60 * 60_000
+      midnight.setDate(midnight.getDate() - mondayOffset)
+      return midnight.getTime()
     },
   },
   { key: 'month', label: 'Month', start: (now) => new Date(now.getFullYear(), now.getMonth(), 1).getTime() },

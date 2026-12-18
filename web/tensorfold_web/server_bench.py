@@ -83,6 +83,8 @@ def install(_two, app, bench_go, comparisons, concurrency, engine_named, quality
 
     @app.get("/api/bench/runs")
     def bench_runs(limit: int = 50):
+        if not 1 <= limit <= 10_000:
+            raise HTTPException(400, "limit must be 1 to 10000")
         return {"runs": runner.store.runs(limit), "busy": runner.busy(),
                 "current": runner.current["id"] if runner.busy() and runner.current else None}
 

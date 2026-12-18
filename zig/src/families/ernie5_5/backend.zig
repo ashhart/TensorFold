@@ -5,6 +5,7 @@ const lanes = @import("lanes");
 const model = @import("model.zig");
 const halves = @import("halves.zig");
 const snap = @import("snap.zig");
+const prompt_rows = @import("prompt_rows.zig");
 const tp = @import("tp.zig");
 
 const be = lanes.backend;
@@ -45,6 +46,7 @@ pub const Ernie = struct {
     timed: usize = 0,
     halves: bool = false, // a greedy window's head on each rank's half (TF_ERNIE55_HEAD_HALVES=0: whole)
     greedy_ms: f64 = 0, // a greedy 1-row window's ms on the halves (measure)
+    prompt_bufs: ?prompt_rows.Buffers = null, // prompt_logprobs' head passes, made at the first that asks
 
     pub fn init(gpa: std.mem.Allocator, m: *model.Model, max_streams: u32) !Ernie {
         const on = m.halves != null and try @import("sys").environment.read(bool, "TF_ERNIE55_HEAD_HALVES", true);
@@ -58,6 +60,7 @@ pub const Ernie = struct {
         while (it.next()) |e| x.drop(e.value_ptr);
         x.lanes.deinit(x.gpa);
         x.words.deinit(x.gpa);
+        if (x.prompt_bufs) |*b| b.free(x.gpa);
         x.gpa.free(x.host);
         x.picks.free();
         x.* = undefined;
@@ -67,7 +70,7 @@ pub const Ernie = struct {
         return .{ .ptr = x, .vtable = &vtable };
     }
 
-    const vtable: be.Backend.VTable = .{ .prefill = prefill, .prefill_step = prefillStep, .cancel_prefill = cancelPrefill, .first = first, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .release = release, .reports_fill = true, .prepare_features = prepareFeatures, .features = features, .prefill_features = prefillFeatures };
+    const vtable: be.Backend.VTable = .{ .prefill = prefill, .prefill_step = prefillStep, .cancel_prefill = cancelPrefill, .first = first, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .release = release, .prompt_rows = true, .reports_fill = true, .prepare_features = prepareFeatures, .features = features, .prefill_features = prefillFeatures };
 
     /// The round loop's facts: no draft head, windows of the lane core's copies, each stream its own round.
     pub fn facts(x: *const Ernie) lanes.Model {
@@ -243,7 +246,9 @@ pub const Ernie = struct {
         try x.lanes.put(x.gpa, s, l);
         errdefer _ = x.lanes.remove(s);
         const lp = x.lanes.getPtr(s).?;
-        if (s.reuse.saved) |p| try x.restoreKept(s, lp, @ptrCast(@alignCast(p)));
+        s.prompt_rows.clearRetainingCapacity();
+        // a prompt_logprobs pass reads every row from 0
+        if (s.prompt_logprobs == null) if (s.reuse.saved) |p| try x.restoreKept(s, lp, @ptrCast(@alignCast(p)));
         s.fill_at.store(@intCast(lp.fill.?), .monotonic);
         return lp;
     }
@@ -304,6 +309,13 @@ pub const Ernie = struct {
             end = mk; // the pass cuts a chunk at each mark
             break;
         };
+        var pass: prompt_rows.Pass = undefined;
+        if (s.prompt_logprobs) |k| {
+            if (x.prompt_bufs == null) x.prompt_bufs = try prompt_rows.Buffers.make(x.gpa, x.m);
+            pass = .{ .gpa = x.gpa, .prompt = p, .k = k, .out = &s.prompt_rows, .bufs = &x.prompt_bufs.? };
+            x.m.prompt = &pass;
+        }
+        defer x.m.prompt = null;
         try x.tell(.{ .feed = .{ .id = l.id, .ids = p[at..end] } });
         try x.m.feed(&l.st, p[at..end]);
         x.fed = s;

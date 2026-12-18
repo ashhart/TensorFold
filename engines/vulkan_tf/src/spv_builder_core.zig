@@ -82,21 +82,29 @@ pub fn addInterface(self: *Builder, var_id: u32) void {
 
 pub fn emitInst(self: *Builder, list: *std.ArrayList(u32), op: u16, ops: []const u32) void {
     if (self.oom) return;
+    if (ops.len >= std.math.maxInt(u16)) {
+        self.oom = true;
+        return;
+    }
     const wc: u32 = @intCast(1 + ops.len);
-    list.append(self.a, (wc << 16) | @as(u32, op)) catch {
+    list.ensureUnusedCapacity(self.a, wc) catch {
         self.oom = true;
         return;
     };
-    list.appendSlice(self.a, ops) catch {
-        self.oom = true;
-    };
+    list.appendAssumeCapacity((wc << 16) | @as(u32, op));
+    list.appendSliceAssumeCapacity(ops);
 }
 
 pub fn emitInstStr(list: *std.ArrayList(u32), a: std.mem.Allocator, op: u16, prefix: []const u32, str: []const u8, suffix: []const u32) !void {
-    const str_words = (str.len + 4) / 4;
-    const wc: u32 = @intCast(1 + prefix.len + str_words + suffix.len);
-    try list.append(a, (wc << 16) | @as(u32, op));
-    try list.appendSlice(a, prefix);
+    const str_words = (str.len / 4) + 1;
+    const total_prefix = std.math.add(usize, 1, prefix.len) catch return error.InstructionTooLong;
+    const total_body = std.math.add(usize, total_prefix, str_words) catch return error.InstructionTooLong;
+    const total_words = std.math.add(usize, total_body, suffix.len) catch return error.InstructionTooLong;
+    if (total_words > std.math.maxInt(u16)) return error.InstructionTooLong;
+    const wc: u32 = @intCast(total_words);
+    try list.ensureUnusedCapacity(a, total_words);
+    list.appendAssumeCapacity((wc << 16) | @as(u32, op));
+    list.appendSliceAssumeCapacity(prefix);
     var w_idx: usize = 0;
     while (w_idx < str_words) : (w_idx += 1) {
         var word: u32 = 0;
@@ -106,9 +114,9 @@ pub fn emitInstStr(list: *std.ArrayList(u32), a: std.mem.Allocator, op: u16, pre
             const ch: u32 = if (pos < str.len) str[pos] else 0;
             word |= ch << @intCast(byte_i * 8);
         }
-        try list.append(a, word);
+        list.appendAssumeCapacity(word);
     }
-    try list.appendSlice(a, suffix);
+    list.appendSliceAssumeCapacity(suffix);
 }
 
 pub fn decorate(self: *Builder, target: u32, dec: u32, extra: []const u32) void {
@@ -172,4 +180,40 @@ pub fn finish(self: *Builder) ![]u32 {
     try out.appendSlice(self.a, self.body.items);
     try out.append(self.a, (1 << 16) | @as(u32, Op.function_end));
     return out.toOwnedSlice(self.a);
+}
+
+test "spv emitInst and emitInstStr reject u16 word-count overflow and partial OOM writes" {
+    const a = std.testing.allocator;
+    const big_suffix = try a.alloc(u32, std.math.maxInt(u16) - 1);
+    defer a.free(big_suffix);
+    @memset(big_suffix, 1);
+
+    var list: std.ArrayList(u32) = .empty;
+    defer list.deinit(a);
+    try std.testing.expectError(
+        error.InstructionTooLong,
+        emitInstStr(&list, a, Op.entry_point, &.{}, "", big_suffix),
+    );
+    try std.testing.expectEqual(@as(usize, 0), list.items.len);
+
+    var failing = std.testing.FailingAllocator.init(a, .{});
+    var partial: std.ArrayList(u32) = .empty;
+    defer partial.deinit(failing.allocator());
+    try partial.ensureTotalCapacityPrecise(failing.allocator(), 1);
+    failing.fail_index = failing.alloc_index;
+    failing.resize_fail_index = failing.resize_index;
+    try std.testing.expectError(
+        error.OutOfMemory,
+        emitInstStr(&partial, failing.allocator(), Op.extension, &.{}, "SPV_KHR_storage_buffer_storage_class", &.{}),
+    );
+    try std.testing.expectEqual(@as(usize, 0), partial.items.len);
+
+    var b = Builder.init(a, 1, 1, 1);
+    defer b.deinit();
+    const too_many_ops = try a.alloc(u32, std.math.maxInt(u16));
+    defer a.free(too_many_ops);
+    @memset(too_many_ops, 0);
+    b.emitInst(&b.body, Op.nop, too_many_ops);
+    try std.testing.expect(b.oom);
+    try std.testing.expectEqual(@as(usize, 0), b.body.items.len);
 }

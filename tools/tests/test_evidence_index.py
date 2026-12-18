@@ -40,6 +40,18 @@ class ExtractorTests(unittest.TestCase):
         self.assertEqual(primary, "2" * 40)
         self.assertEqual(all_c, ["1" * 40, "2" * 40])
 
+    def test_extract_commits_handles_colon_after_source_label(self):
+        text = (
+            "- Baseline: PR836, `" + "1" * 40 + "`.\n"
+            "- Validation source: `" + "2" * 40 + "`.\n"
+        )
+        primary, all_c = ei.extract_commits(text)
+        self.assertEqual(primary, "2" * 40)
+        self.assertEqual(all_c, ["1" * 40, "2" * 40])
+
+        cand_text = "Base: " + "1" * 40 + "\nCandidate: " + "3" * 40 + "\n"
+        self.assertEqual(ei.extract_commits(cand_text)[0], "3" * 40)
+
     def test_extract_commits_none_when_absent(self):
         self.assertIsNone(ei.extract_commits("no commit here")[0])
 
@@ -126,6 +138,17 @@ class ReaderTests(unittest.TestCase):
         failed = {r["capability"]: r["failed"] for r in recs}
         self.assertEqual(failed["l2_prefetch"], True)
         self.assertEqual(failed["add_norm"], False)
+
+    def test_optimization_ledger_backends_come_from_standalone_letters_once(self):
+        _write(self.root, "docs/optimization-ledger.md",
+               "q27 `qwen27` (M: Qwen3.8-27B and Qwen3.5-MoE), lfm2 `lfm2` (C: LFM2-VL, scores decisions),\n"
+               "dsv41 `deepseek_v41` (its own CUDA binary;\nM), lfm3 `lfm3` (X; C on [#1508])\n\n"
+               "| Optimization | q27 | lfm2 | dsv41 | lfm3 |\n|---|---|---|---|---|\n"
+               "| 12. Add + norm | done | done | yes | done |\n")
+        recs = ei.read_optimization_ledger(self.root)
+        self.assertEqual(sorted((r["family"], r["backend"]) for r in recs),
+                         [("deepseek_v41", "cuda"), ("deepseek_v41", "metal"), ("lfm2", "cuda"), ("lfm3", "cuda"),
+                          ("lfm3", "xpu"), ("qwen27", "metal")])
 
     def test_lfm3_ledger_row_is_served_speed(self):
         recs = ei.read_lfm3_ledger(self.root)
@@ -235,6 +258,15 @@ class ProfileInputTests(unittest.TestCase):
         self.assertGreater(summary["failed"], 0)
         self.assertGreater(summary["unknown_grade"], 0)
         self.assertIn("summary:", result.stdout)
+
+    def test_index_on_stdout_is_json_alone(self):
+        _fixture_tree(self.root)
+        self.profile.unlink()
+        result = subprocess.run([sys.executable, str(Path(ei.__file__).resolve()), "--root", str(self.root)],
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertGreater(json.loads(result.stdout)["summary"]["entries"], 0)
+        self.assertIn("summary:", result.stderr)
 
 
 class BuildIndexTests(unittest.TestCase):

@@ -2,6 +2,7 @@
 const std = @import("std");
 const platform = @import("sys");
 const mtl = @import("metal");
+const cfg = @import("config.zig");
 const st = @import("state.zig");
 const fwd = @import("forward.zig");
 const mtp = @import("mtp.zig");
@@ -10,17 +11,23 @@ const tape_mod = @import("prompt_tape.zig");
 const affine_mm = @import("../../core/affine_mm.zig");
 const Engine = @import("engine.zig").Engine;
 
-/// The first window of `prompt`: each sublayer's input and output, then the logits, raw bf16 in glm_ref.py's order.
+/// Exact native-width capture/trace byte count for `rows` (raw bf16 or raw f32 in the same plane order).
+pub fn captureBytes(c: *const cfg.Config, rows: u32) usize {
+    return @as(usize, rows) * ((2 + 4 * @as(usize, c.run)) * @as(usize, c.hidden) + @as(usize, c.vocab)) * c.actBytes();
+}
+
+/// The first window of `prompt`: each sublayer's input and output, then logits (raw bf16 or raw f32 in plane order).
 pub fn capture(e: *Engine, prompt: []const u32, path: []const u8) !void {
     const c = &e.c;
+    if (prompt.len == 0) return error.EmptyPrompt;
+    const n: u32 = @intCast(@min(prompt.len, st.max_rows));
+    if (n > e.s.cap) return error.ContextFull;
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    const n: u32 = @intCast(@min(prompt.len, st.max_rows));
     try e.sync();
     e.s.reset();
     @memcpy(Engine.u32s(e.prompt_ids, n), prompt[0..n]);
-    const plane = @as(usize, n) * c.hidden * 2;
-    const bytes = plane * (2 + 4 * @as(usize, c.run)) + @as(usize, n) * c.vocab * 2;
+    const bytes = captureBytes(c, n);
     const dump = try e.arena.buffer(bytes);
     var x = e.ctx();
     x.dump = dump;
@@ -29,15 +36,19 @@ pub fn capture(e: *Engine, prompt: []const u32, path: []const u8) !void {
     fwd.head(&x, &b, e.sc.hidden, dump.at(x.dump_at), e.sc.picks, n);
     try e.finish(b.cb, b.enc);
     fwd.flipKda(&x);
-    const file = platform.c.fopen(try std.fmt.allocPrintSentinel(e.gpa, "{s}", .{path}, 0), "wb") orelse return error.OpenFailed;
+    std.debug.assert(x.dump_at + @as(usize, n) * @as(usize, c.vocab) * c.actBytes() == bytes);
+    const path_z = try std.fmt.allocPrintSentinel(e.gpa, "{s}", .{path}, 0);
+    defer e.gpa.free(path_z);
+    const file = platform.c.fopen(path_z, "wb") orelse return error.OpenFailed;
     defer _ = platform.c.fclose(file);
     if (platform.c.fwrite(dump.addr(), 1, bytes, file) != bytes) return error.WriteFailed;
     std.debug.print("captured {d} rows ({d} bytes) in {s}\n", .{ n, bytes, path });
 }
 
-/// Each call of a plain reply (prompt windows, then `steps` rows of `reply`) by sublayer: twin of glm_ref.py --trace.
+/// Each call of a plain reply (prompt windows, then `steps` rows of `reply`) by sublayer in native activation width.
 pub fn trace(e: *Engine, prompt: []const u32, reply: []const u32, steps: usize, path: []const u8) !void {
     const c = &e.c;
+    if (prompt.len == 0) return error.EmptyPrompt;
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const P: u32 = @intCast(prompt.len);
@@ -47,9 +58,11 @@ pub fn trace(e: *Engine, prompt: []const u32, reply: []const u32, steps: usize, 
     e.s.reset();
     @memcpy(Engine.u32s(e.prompt_ids, P), prompt);
     @memcpy(Engine.u32s(e.prompt_ids.at(@as(usize, P) * 4), total - P), reply[0 .. total - P]);
-    const most = @as(usize, st.max_rows) * c.hidden * 2 * (2 + 4 * @as(usize, c.run)) + @as(usize, st.max_rows) * c.vocab * 2;
+    const most = captureBytes(c, st.max_rows);
     const dump = try e.arena.buffer(most);
-    const file = platform.c.fopen(try std.fmt.allocPrintSentinel(e.gpa, "{s}", .{path}, 0), "wb") orelse return error.OpenFailed;
+    const path_z = try std.fmt.allocPrintSentinel(e.gpa, "{s}", .{path}, 0);
+    defer e.gpa.free(path_z);
+    const file = platform.c.fopen(path_z, "wb") orelse return error.OpenFailed;
     defer _ = platform.c.fclose(file);
     var x = e.ctx();
     var at: u32 = 0;
@@ -63,7 +76,8 @@ pub fn trace(e: *Engine, prompt: []const u32, reply: []const u32, steps: usize, 
         fwd.head(&x, &b, e.sc.hidden, dump.at(x.dump_at), e.sc.picks, n);
         try e.finish(b.cb, b.enc);
         fwd.flipKda(&x);
-        const bytes = x.dump_at + @as(usize, n) * c.vocab * 2;
+        const bytes = x.dump_at + @as(usize, n) * @as(usize, c.vocab) * c.actBytes();
+        std.debug.assert(bytes == captureBytes(c, n) and bytes <= most);
         if (platform.c.fwrite(dump.addr(), 1, bytes, file) != bytes) return error.WriteFailed;
         at += n;
     }
@@ -91,7 +105,7 @@ pub fn forced(e: *Engine, prompt: []const u32, reply: []const u32) !struct { sam
         const n: u32 = if (at < P) @min(st.max_rows, P - at) else 1;
         var b = e.begin();
         fwd.backbone(&x, &b, e.prompt_ids.at(@as(usize, at) * 4), n, at);
-        fwd.head(&x, &b, e.sc.hidden.at(@as(usize, n - 1) * c.hidden * 2), e.sc.logits, e.sc.picks, 1);
+        fwd.head(&x, &b, e.sc.hidden.at(@as(usize, n - 1) * c.hidden * c.actBytes()), e.sc.logits, e.sc.picks, 1);
         try e.finish(b.cb, b.enc);
         fwd.flipKda(&x);
         at += n;
@@ -105,6 +119,7 @@ pub fn forced(e: *Engine, prompt: []const u32, reply: []const u32) !struct { sam
 
 /// Knock-out profile: a `depth`-draft round replayed `reps` times, each launch class left out in turn; median GPU time.
 pub fn profile(e: *Engine, depth: u32, reps: usize, only: bool, parts: bool) !void {
+    if (e.c.isF32()) return error.UnsupportedFloat32Combination;
     const d: u32 = if (e.w.mtp == null) 0 else @min(depth, st.max_rows - 1);
     if (d > 0) return profileRows(e, d, d + 1, reps, only, parts);
     var it = std.mem.tokenizeScalar(u8, if (platform.c.getenv("GLM_PROFILE_ROWS")) |v| std.mem.span(v) else "1", ','); // copy windows' rows, without the MTP head
@@ -139,7 +154,7 @@ fn profileRows(e: *Engine, d: u32, R: u32, reps: usize, only: bool, parts: bool)
             var b = e.begin();
             if (d > 0 and x.skip & fwd.Class.mtp == 0) {
                 mtp.run(&x, &b, e.sc.hidden, e.sc.picks, R, e.s.mtp_pos, e.sc.ids.at(4));
-                for (1..d) |j| mtp.chain(&x, &b, if (j == 1) e.sc.m_x.at(@as(usize, R - 1) * D * 2) else e.sc.m_x, e.sc.ids.at(j * 4), e.s.mtp_pos + R + @as(u32, @intCast(j)) - 1, e.sc.ids.at((j + 1) * 4));
+                for (1..d) |j| mtp.chain(&x, &b, if (j == 1) e.sc.m_x.at(@as(usize, R - 1) * D * c.actBytes()) else e.sc.m_x, e.sc.ids.at(j * 4), e.s.mtp_pos + R + @as(u32, @intCast(j)) - 1, e.sc.ids.at((j + 1) * 4));
             }
             fwd.backbone(&x, &b, e.sc.ids, R, e.s.pos);
             fwd.head(&x, &b, e.sc.hidden, e.sc.logits, e.sc.picks, R);

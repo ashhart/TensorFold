@@ -12,7 +12,7 @@ const KINDS: ProjectMemoryKind[] = ['architecture', 'convention', 'api', 'decisi
 const CONF: ProjectMemoryConfidence[] = ['low', 'medium', 'high']
 const SCOPES: ProjectMemoryPrivacyScope[] = ['project', 'personal', 'team']
 const BUTTON = 'rounded-md border border-line px-2 py-1 text-[12px] text-ink-3 hover:border-line-strong hover:text-ink focus-visible:outline focus-visible:outline-accent disabled:opacity-40'
-type Owner = { id: string; live: boolean }
+type Owner = { id: string; remote: boolean; live: boolean }
 type MemoryDraft = { owner: Owner; projectId: string; id?: string; kind: ProjectMemoryKind; text: string; confidence: ProjectMemoryConfidence; privacyScope: ProjectMemoryPrivacyScope }
 type Snapshot = { owner: Owner; entries: ProjectMemoryEntry[]; trash: ProjectMemoryEntry[]; candidates: ProjectMemoryCandidate[]; diffs: Record<string, ProjectMemoryCandidateDiff> }
 const message = (error: unknown) => error instanceof Error ? error.message : authoredText(useLocaleStore.getState().settings?.uiPreferences?.locale, "The memory change could not be completed.")
@@ -20,8 +20,12 @@ const message = (error: unknown) => error instanceof Error ? error.message : aut
 // Durable typed facts, separate from the user-authored freeform project charter.
 export function MemoryEntries({ projectId }: { projectId: string }) {
   const tx = useAuthoredText()
-  const ownerRef = useRef<Owner>({ id: projectId, live: true })
-  if (ownerRef.current.id !== projectId) ownerRef.current = { id: projectId, live: true }
+  // The local host refuses every memory call for a project that runs on a paired Orchestrator.
+  const orchestrated = useLocaleStore((state) => state.projects?.find((project) => project.id === projectId)?.executionTarget === 'orchestrator')
+  const remote = api.platform === 'web-remote' || orchestrated
+  const ownerRef = useRef<Owner>({ id: projectId, remote, live: true })
+  // A change of execution location starts a new owner, so work begun in the old location stops.
+  if (ownerRef.current.id !== projectId || ownerRef.current.remote !== remote) ownerRef.current = { id: projectId, remote, live: true }
   const owner = ownerRef.current
   const sequence = useRef(0)
   const actionRef = useRef<{ owner: Owner; key: string } | null>(null)
@@ -32,17 +36,17 @@ export function MemoryEntries({ projectId }: { projectId: string }) {
   const [error, setError] = useState<{ owner: Owner; text: string } | null>(null)
   const [notice, setNotice] = useState<{ owner: Owner; text: string } | null>(null)
   const isCurrent = (scope: Owner) => scope.live && ownerRef.current === scope
-  const remote = api.platform === 'web-remote'
   const data = snapshot?.owner === owner ? snapshot : null
   const draft = draftState?.owner === owner ? draftState : null
   const tab = tabState?.owner === owner ? tabState.value : 'active'
   const busy = pending?.owner === owner
 
   async function reload(scope = owner): Promise<boolean> {
-    if (!isCurrent(scope) || remote) return false
+    if (!isCurrent(scope) || scope.remote) return false
     const request = ++sequence.current
     try {
       const [active, trash, candidates] = await Promise.all([api.getProjectMemory(scope.id), api.getProjectMemoryTrash(scope.id), api.getProjectMemoryCandidates(scope.id)])
+      if (!isCurrent(scope) || request !== sequence.current) return false
       const visible = candidates.filter((item) => item.projectId === scope.id)
       const diffResults = await Promise.allSettled(visible.map((item) => api.memoryCandidateDiff(item.id)))
       if (!isCurrent(scope) || request !== sequence.current) return false
@@ -60,11 +64,11 @@ export function MemoryEntries({ projectId }: { projectId: string }) {
     owner.live = true
     void reload(owner)
     return () => { owner.live = false }
-  }, [projectId])
+  }, [owner])
 
   async function run(key: string, change: () => Promise<unknown>, success: string, after?: () => void): Promise<void> {
     const scope = owner
-    if (remote || !isCurrent(scope) || actionRef.current?.owner === scope) return
+    if (scope.remote || !isCurrent(scope) || actionRef.current?.owner === scope) return
     const token = { owner: scope, key }
     actionRef.current = token; setPending(token); setError(null); setNotice(null)
     try {

@@ -166,12 +166,93 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try fusedUpMix(k.tiles.hcn_up, stream, act, up, h, pss, hc_w.scale.ptr, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, n, eps);
         }
 
+        /// Whether fn_hcn_mxfp8_down_act_2w_sk8 applies: M <= 16, MXFP8 scale 1, SK=8, K % 2048 == 0, and scratch fits.
+        pub fn smallMxfp8DownEligible(down: cuda.qmmf.Weight, n: usize, n_down: usize, has_inj: usize, hc_part_bytes: usize) bool {
+            const expect_n: usize = low + if (has_inj == 1) streams else 0;
+            return n > 0 and n <= 16 and streams == 4 and down.mode == .mxfp8 and down.scale == 1.0 and
+                down.k == wide and down.k % 2048 == 0 and cuda.qmmf.slices(down) == 8 and
+                down.n == n_down and down.n == expect_n and
+                cdiv(down.n, 16) <= tk.hcn_down_act_max_tiles and
+                8 * n * n_down * 4 <= hc_part_bytes;
+        }
+
+        /// Whether fn_hcn_mxfp8_up_mix_dec16_k4{_n16} applies: M <= 16, low == 256, MXFP8 scale 1, SK=1.
+        pub fn smallMxfp8UpEligible(up: cuda.qmmf.Weight, n: usize) bool {
+            return n > 0 and n <= 16 and streams == 4 and low == 256 and dims % 32 == 0 and
+                up.mode == .mxfp8 and up.scale == 1.0 and up.k == low and up.n == wide and
+                cuda.qmmf.slices(up) == 1;
+        }
+
+        /// 2-warp SK=8 MXFP8 HC down + fused last-CTA reduce_act over rows [0, n) (M <= 16).
+        pub fn downActSmallMxfp8(f: cuda.Function, pdl: bool, stream: cuda.Stream, norm: u64, down: cuda.qmmf.Weight, part: u64, cnt: u64, act: u64, inj: u64, n: usize, has_inj: usize) !void {
+            var a: cuda.Args = .{};
+            for ([_]u64{ norm, down.codes, down.scales, part, cnt, act, inj }) |v| a.add(v);
+            for ([_]usize{ n, down.n, down.k, low, has_inj }) |v| a.add(cint(v));
+            try cuda.launch.launch(f, .{
+                .grid = .{ .x = @intCast(cdiv(down.n, 16) * 8) },
+                .block = .{ .x = 64 },
+                .pdl = pdl,
+            }, stream, &a);
+        }
+
+        /// 16-col/CTA MXFP8 HC up+mix over rows [0, n) (M <= 16, low == 256), eliding XSM.
+        pub fn upMixSmallMxfp8N16(f: cuda.Function, pdl: bool, stream: cuda.Stream, act: u64, up: cuda.qmmf.Weight, norm: u64, mixed: u64, n: usize) !void {
+            var b: cuda.Args = .{};
+            for ([_]u64{ act, up.codes, up.scales, norm, mixed }) |v| b.add(v);
+            for ([_]usize{ n, dims }) |v| b.add(cint(v));
+            try cuda.launch.launch(f, .{
+                .grid = .{ .x = @intCast(dims / 16) },
+                .block = .{ .x = 128 },
+                .pdl = pdl,
+            }, stream, &b);
+        }
+
+        /// 32-col/CTA MXFP8 HC up+mix over rows [0, n) (M <= 16, low == 256), writing XSM.
+        pub fn upMixSmallMxfp8(f: cuda.Function, pdl: bool, stream: cuda.Stream, act: u64, up: cuda.qmmf.Weight, norm: u64, mixed: u64, xsm: u64, n: usize) !void {
+            var b: cuda.Args = .{};
+            for ([_]u64{ act, up.codes, up.scales, norm, mixed, xsm }) |v| b.add(v);
+            for ([_]usize{ n, dims }) |v| b.add(cint(v));
+            try cuda.launch.launch(f, .{
+                .grid = .{ .x = @intCast(dims / 32) },
+                .block = .{ .x = 128 },
+                .pdl = pdl,
+            }, stream, &b);
+        }
+
         test "fused read-out: the down tile is the one whose waves over 48 SMs cost least" {
             try std.testing.expectEqual(@as(usize, 4), tk.hcn_down_mt[pickDown(3072, 48)]);
             try std.testing.expectEqual(@as(usize, 3), tk.hcn_down_mt[pickDown(2048, 48)]);
             try std.testing.expectEqual(@as(usize, 4), tk.hcn_down_mt[pickDown(1536, 48)]);
             try std.testing.expectEqual(@as(usize, 3), tk.hcn_down_mt[pickDown(1024, 48)]);
             try std.testing.expectEqual(@as(usize, 2), tk.hcn_down_mt[pickDown(64, 48)]);
+        }
+
+        test "fused read-out: small-M MXFP8 down+act and up+mix eligibility enforces shape, scale, SK and scratch bounds" {
+            const n_down: usize = low + streams;
+            const down = cuda.mxfp8.weight(0, 0, n_down, wide);
+            const up = cuda.mxfp8.weight(0, 0, wide, low);
+            const need_bytes = 8 * 16 * n_down * 4;
+            try std.testing.expectEqual(@as(u32, 8), cuda.qmmf.slices(down));
+            try std.testing.expectEqual(@as(u32, 1), cuda.qmmf.slices(up));
+            try std.testing.expect(smallMxfp8DownEligible(down, 1, n_down, 1, need_bytes));
+            try std.testing.expect(smallMxfp8DownEligible(down, 16, n_down, 1, need_bytes));
+            try std.testing.expect(!smallMxfp8DownEligible(down, 0, n_down, 1, need_bytes));
+            try std.testing.expect(!smallMxfp8DownEligible(down, 17, n_down, 1, need_bytes));
+            try std.testing.expect(!smallMxfp8DownEligible(down, 16, n_down, 1, need_bytes - 4));
+            try std.testing.expect(!smallMxfp8DownEligible(down, 1, n_down, 0, need_bytes));
+            const mix_down = cuda.mxfp8.weight(0, 0, low, wide);
+            try std.testing.expect(smallMxfp8DownEligible(mix_down, 1, low, 0, need_bytes));
+            var bf16_down = down;
+            bf16_down.mode = .bf16;
+            try std.testing.expect(!smallMxfp8DownEligible(bf16_down, 8, n_down, 1, need_bytes));
+            var scaled = down;
+            scaled.scale = 0.5;
+            try std.testing.expect(!smallMxfp8DownEligible(scaled, 8, n_down, 1, need_bytes));
+            const expect_up = low == 256;
+            try std.testing.expectEqual(expect_up, smallMxfp8UpEligible(up, 1));
+            try std.testing.expectEqual(expect_up, smallMxfp8UpEligible(up, 16));
+            try std.testing.expect(!smallMxfp8UpEligible(up, 0));
+            try std.testing.expect(!smallMxfp8UpEligible(up, 17));
         }
 
         /// The grouped experts on flashnext_fexp.cu's 64-pair tiles (expert_rows' bits), wn column blocks a CTA.

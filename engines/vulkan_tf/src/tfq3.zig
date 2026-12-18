@@ -192,6 +192,10 @@ pub const listTffpwFiles = @import("tfq3_write.zig").listTffpwFiles;
 pub const hasTfq3Files = @import("tfq3_write.zig").hasTfq3Files;
 pub const writeTfpnV4Shard = @import("tfq3_write.zig").writeTfpnV4Shard;
 
+test {
+    _ = @import("tfq3_write.zig");
+}
+
 pub const ParsedShard = struct {
     hdr: TfpnHeader,
     metas: []align(1) const TfpnTensorMeta,
@@ -302,23 +306,22 @@ pub const Store = struct {
             defer a.free(spath);
 
             const mapped = try os.mapFile(a, spath);
-            var keep_map = true;
-            defer if (!keep_map) os.unmapFile(mapped);
+            var own_mapped: ?[]const u8 = mapped;
+            errdefer if (own_mapped) |m| os.unmapFile(m);
 
-            if (mapped.len < @sizeOf(TfpnHeader)) {
-                keep_map = false;
-                return error.Tfq3Truncated;
-            }
+            if (mapped.len < @sizeOf(TfpnHeader)) return error.Tfq3Truncated;
             const magic = std.mem.readInt(u32, mapped[0..4], .little);
             if (magic == magic_tfpw) {
-                keep_map = false;
+                own_mapped = null;
+                os.unmapFile(mapped);
                 continue;
             }
             const parsed = try parseTfpnV4Bytes(mapped);
             const hdr = parsed.hdr;
 
             const metas_copy = try a.alloc(TfpnTensorMeta, parsed.metas.len);
-            errdefer a.free(metas_copy);
+            var own_metas: ?[]TfpnTensorMeta = metas_copy;
+            errdefer if (own_metas) |ms| a.free(ms);
             @memcpy(std.mem.sliceAsBytes(metas_copy), std.mem.sliceAsBytes(parsed.metas));
 
             const sc_off: usize = @intCast(hdr.off_scales);
@@ -330,17 +333,19 @@ pub const Store = struct {
                 bi_off > wt_off or sc_len > wt_off - bi_off or
                 wt_off > mapped.len or wt_len > mapped.len - wt_off)
             {
-                keep_map = false;
                 return error.Tfq3BadBounds;
             }
 
             var used_zc = false;
             const sc_buf = try uploadOrImportRegion(ctx, mapped.ptr + sc_off, sc_len, force_zero_copy, &used_zc, &store.zero_copy_bytes);
-            errdefer ctx.freeBuffer(sc_buf);
+            var own_sc_buf: ?gpu.Buffer = sc_buf;
+            errdefer if (own_sc_buf) |b| ctx.freeBuffer(b);
             const bi_buf = try uploadOrImportRegion(ctx, mapped.ptr + bi_off, sc_len, force_zero_copy, &used_zc, &store.zero_copy_bytes);
-            errdefer ctx.freeBuffer(bi_buf);
+            var own_bi_buf: ?gpu.Buffer = bi_buf;
+            errdefer if (own_bi_buf) |b| ctx.freeBuffer(b);
             const wt_buf = try uploadOrImportRegion(ctx, mapped.ptr + wt_off, wt_len, force_zero_copy, &used_zc, &store.zero_copy_bytes);
-            errdefer ctx.freeBuffer(wt_buf);
+            var own_wt_buf: ?gpu.Buffer = wt_buf;
+            errdefer if (own_wt_buf) |b| ctx.freeBuffer(b);
 
             const si = store.shards.items.len;
             try store.shards.append(a, .{
@@ -350,7 +355,12 @@ pub const Store = struct {
                 .weights_buf = wt_buf,
                 .metas = metas_copy,
             });
-            if (!used_zc) keep_map = false;
+            own_metas = null;
+            own_sc_buf = null;
+            own_bi_buf = null;
+            own_wt_buf = null;
+            own_mapped = null;
+            if (!used_zc) os.unmapFile(mapped);
             store.total_bytes += sc_buf.len + bi_buf.len + wt_buf.len;
 
             for (store.shards.items[si].metas, 0..) |*m, mi| {

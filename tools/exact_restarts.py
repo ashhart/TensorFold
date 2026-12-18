@@ -1,49 +1,210 @@
 """Public exact receipts for restart, serial/tree, stream, sampling, stop and fresh/resumed conformance."""
 
 import argparse
+import contextlib
+import http.client
 import json
+import math
+import os
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 PROMPTS = Path(__file__).with_name("bench_prompts.json")
 READY_S = 300
+_MAX_JSON_DEPTH = 128
+_MAX_HTTP_BYTES = 16 << 20
+_RECEIPT_DECODER_LOCK = threading.Lock()
+_RECEIPT_DECODER_DEPTH = 0
+_RECEIPT_DECODER_ORIG = None
 
 
 class ServerFailed(Exception):
     """The server did not come up: the harness refuses to compare anything."""
 
 
+def _check_json_depth(text: str, limit: int = _MAX_JSON_DEPTH) -> None:
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+            if depth > limit:
+                raise ValueError("JSON nesting depth exceeded")
+        elif ch in "}]":
+            depth -= 1
+
+
+def _finite_float(raw: str) -> float:
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError("non-finite JSON float")
+    return value
+
+
+def _reject_constant(token: str):
+    raise ValueError(f"non-finite JSON constant: {token}")
+
+
+def _loads_json(text: str):
+    _check_json_depth(text)
+    return json.loads(text, parse_float=_finite_float, parse_constant=_reject_constant)
+
+
+def _loads_json_bytes(raw: bytes):
+    try:
+        return _loads_json(raw.decode("utf-8"))
+    except ValueError as exc:
+        msg = str(exc)
+        if "depth" in msg or "non-finite" in msg:
+            raise ValueError(f"reply {msg}") from None
+        raise
+
+
+@contextlib.contextmanager
+def _guarded_receipt_decoder(rc):
+    global _RECEIPT_DECODER_DEPTH, _RECEIPT_DECODER_ORIG
+    with _RECEIPT_DECODER_LOCK:
+        if _RECEIPT_DECODER_DEPTH == 0:
+            _RECEIPT_DECODER_ORIG = rc._loads_strict
+            rc._loads_strict = _loads_json_bytes
+        _RECEIPT_DECODER_DEPTH += 1
+    try:
+        yield
+    finally:
+        with _RECEIPT_DECODER_LOCK:
+            _RECEIPT_DECODER_DEPTH -= 1
+            if _RECEIPT_DECODER_DEPTH == 0:
+                rc._loads_strict = _RECEIPT_DECODER_ORIG
+                _RECEIPT_DECODER_ORIG = None
+
+
+def _run_matrix_guarded(rc, base, prompts, run_args, fresh_base=None):
+    with _guarded_receipt_decoder(rc):
+        return rc.run_matrix(base, prompts, run_args, fresh_base)
+
+
+def _valid_http_base(url, label: str = "URL") -> str:
+    if not isinstance(url, str) or not url or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        raise ValueError(f"invalid {label}: must be an http(s) URL")
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"invalid {label}: malformed authority") from exc
+    if parsed.scheme.lower() not in ("http", "https") or not host:
+        raise ValueError(f"invalid {label}: must be an http(s) URL")
+    if parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
+        raise ValueError(f"invalid {label}: credentials, query, and fragment are not allowed")
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError(f"invalid {label}: port out of range")
+    return url.rstrip("/")
+
+
+def _valid_timeout(value, label: str = "timeout") -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be a positive finite number")
+    try:
+        parsed = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{label} must be a positive finite number") from exc
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise ValueError(f"{label} must be a positive finite number")
+    return parsed
+
+
+def _valid_port(value, label: str = "port") -> int:
+    if type(value) is not int or not 1 <= value <= 65535:
+        raise ValueError(f"{label} must be a TCP port in 1..65535")
+    return value
+
+
+def _write_json_atomic(path: Path, payload: dict) -> None:
+    text = json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.",
+                                         suffix=".tmp", delete=False) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(text)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def load_prompts(path=PROMPTS):
-    return [p for p in json.loads(path.read_text()) if isinstance(p.get("name"), str)]
+    data = _loads_json(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, list):
+        raise ValueError("prompt file must contain a JSON array")
+    return [p for p in data if isinstance(p, dict) and isinstance(p.get("name"), str) and p["name"].strip()]
 
 
 def request_ids(base, item, tokens, api_key=None, timeout=600):
     """One request's reply tokens: the ids under `tensorfold`, not the text."""
+    base = _valid_http_base(base, "base URL")
+    if type(tokens) is not int or tokens <= 0:
+        raise ValueError("tokens must be a positive integer")
+    timeout = _valid_timeout(timeout)
+    if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"].strip():
+        raise ValueError("prompt item must be a dict with a nonempty name")
+    kind = item.get("kind")
+    if kind not in ("chat", "completion"):
+        raise ValueError(f"{item['name']}: unsupported prompt kind")
+    if "prompt" not in item:
+        raise ValueError(f"{item['name']}: missing prompt content")
+    if api_key is not None and (not isinstance(api_key, str) or "\r" in api_key or "\n" in api_key):
+        raise ValueError("invalid api_key header value")
     body = {"model": "served", "max_tokens": tokens, "temperature": 0, "seed": 1,
             "ignore_eos": True, "return_token_ids": True}
-    if item["kind"] == "chat":
+    if kind == "chat":
         url, body["messages"] = base + "/v1/chat/completions", [{"role": "user", "content": item["prompt"]}]
     else:
         url, body["prompt"] = base + "/v1/completions", item["prompt"]
-    req = urllib.request.Request(url, data=json.dumps(body).encode(),
+    req = urllib.request.Request(url, data=json.dumps(body, allow_nan=False).encode(),
                                  headers={"Content-Type": "application/json"})
     if api_key:
         req.add_header("Authorization", f"Bearer {api_key}")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        reply = json.load(resp)
-    ids = reply.get("tensorfold", {}).get("token_ids")
-    if not isinstance(ids, list):
-        raise RuntimeError(f"{item['name']}: reply carried no tensorfold.token_ids")
+        raw = resp.read(_MAX_HTTP_BYTES + 1)
+    if len(raw) > _MAX_HTTP_BYTES:
+        raise RuntimeError(f"{item['name']}: reply exceeded {_MAX_HTTP_BYTES} byte limit")
+    try:
+        reply = _loads_json(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise RuntimeError(f"{item['name']}: invalid JSON reply ({exc})") from None
+    runtime = reply.get("tensorfold") if isinstance(reply, dict) else None
+    ids = runtime.get("token_ids") if isinstance(runtime, dict) else None
+    if not isinstance(ids, list) or not all(type(x) is int and 0 <= x < 2**32 for x in ids):
+        raise RuntimeError(f"{item['name']}: reply carried invalid tensorfold.token_ids")
     return ids
 
 
 def collect(base, prompts, tokens, busy=0, api_key=None):
     """Every prompt's ids; `busy` extra copies of each request in flight beside it, each checked."""
+    if type(busy) is not int or busy < 0:
+        raise ValueError("busy must be a nonnegative integer")
     out = {}
     def one(item):
         with ThreadPoolExecutor(max_workers=busy + 1) as pool:
@@ -56,13 +217,18 @@ def collect(base, prompts, tokens, busy=0, api_key=None):
                 raise RuntimeError(f"{item['name']}: a busy peer's reply differed at token {pos}")
         return head
     for item in prompts:
-        out[item["name"]] = one(item)
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"].strip():
+            raise ValueError("every prompt must have a nonempty name")
+        name = item["name"]
+        if name in out:
+            raise ValueError(f"duplicate prompt name: {name}")
+        out[name] = one(item)
     return out
 
 
 def first_diff(a, b):
     for i, (x, y) in enumerate(zip(a, b)):
-        if x != y:
+        if type(x) is not type(y) or x != y:
             return i
     return min(len(a), len(b)) if len(a) != len(b) else None
 
@@ -70,11 +236,14 @@ def first_diff(a, b):
 def compare(named, runs):
     """`runs`: {label: {name: ids}} — first-diff position per prompt per pair, plus flip counts."""
     labels = list(runs)
+    if not labels:
+        return {"rows": [], "flips": 0, "total": 0}
     rows, flips = [], 0
     for name in named:
         base = runs[labels[0]].get(name)
         for label in labels[1:]:
-            pos = None if base is None else first_diff(base, runs[label].get(name, []))
+            other = runs[label].get(name)
+            pos = 0 if base is None or other is None else first_diff(base, other)
             rows.append({"prompt": name, "pair": f"{labels[0]} vs {label}", "first_diff": pos})
             flips += pos is not None
     return {"rows": rows, "flips": flips, "total": len(rows)}
@@ -84,7 +253,7 @@ class Server:
     """A launched server: argv once per scenario, stopped by terminate."""
 
     def __init__(self, argv, port):
-        self.argv, self.port, self.process = argv, port, None
+        self.argv, self.port, self.process = argv, _valid_port(port), None
 
     def __enter__(self):
         self.process = subprocess.Popen(self.argv, stdout=subprocess.DEVNULL,
@@ -93,11 +262,12 @@ class Server:
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
                 tail = (self.process.stderr.read() or "")[-2000:]
+                self.stop()
                 raise ServerFailed(f"server exited {self.process.returncode}: {tail}")
             try:
                 urllib.request.urlopen(f"http://127.0.0.1:{self.port}/v1/models", timeout=1).close()
                 return self
-            except (urllib.error.URLError, OSError):
+            except (urllib.error.URLError, http.client.HTTPException, OSError):
                 time.sleep(0.25)
         self.stop()
         raise ServerFailed(f"server not ready within {READY_S}s")
@@ -144,7 +314,7 @@ def empty_matrix(args):
             "coverage": {"streams": sorted(set(args.streams)), "sampling": args.sampling, "stops": args.stops}}
 
 
-def main():
+def main(argv=None):
     import exact_receipt as rc
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -179,13 +349,20 @@ def main():
     ap.add_argument("--family", required=True, help="public model family id")
     ap.add_argument("--quant", required=True, help="public quantization id")
     ap.add_argument("--skip", action="append", default=[], choices=["restart", "parallel", "busy", "draft"])
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     if not args.base and not args.model:
         ap.error("--model is required without --base")
     if args.base and not args.build_id:
         ap.error("--build-id is required with --base")
     if args.base and args.candidate_bin:
         ap.error("--candidate-bin cannot be combined with --base")
+    try:
+        if args.base:
+            args.base = _valid_http_base(args.base, "--base")
+        if args.fresh_base:
+            args.fresh_base = _valid_http_base(args.fresh_base, "--fresh-base")
+    except ValueError as e:
+        ap.error(str(e))
     if bool(args.prompts) == bool(args.recording):
         ap.error("exactly one of --prompts and --recording is required")
     if min(args.tokens, args.eos_tokens, args.timeout, args.near_tie_cases, args.near_tie_tokens,
@@ -197,7 +374,7 @@ def main():
         args.streams = [1]
 
     def digest(value, field):
-        if len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+        if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
             ap.error(f"--{field} must be 64 lowercase hexadecimal characters")
 
     try:
@@ -221,11 +398,14 @@ def main():
     try:
         if args.recording:
             raw = Path(args.recording).read_bytes()
-            recording = json.loads(raw)
+            recording = _loads_json(raw.decode("utf-8"))
             if not isinstance(recording, dict):
                 raise ValueError("recording must be a JSON object")
             recording_sha = hashlib.sha256(raw).hexdigest()
-            if recording.get("identity", {}).get("checkpoint") not in (None, args.checkpoint_id):
+            identity = recording.get("identity")
+            if identity is not None and not isinstance(identity, dict):
+                raise ValueError("recording identity must be a JSON object")
+            if (identity or {}).get("checkpoint") not in (None, args.checkpoint_id):
                 ap.error("recording checkpoint identity differs from --checkpoint-id")
             selected = dd.select_prompts(recording, args.near_tie_cases, args.lookback, args.near_tie_tokens)
             prompts = [{"name": case["id"], "kind": "completion", "prompt": case["prompt"],
@@ -235,7 +415,7 @@ def main():
                         "bf16_spacing": case["bf16_spacing"], "followup_token_ids": [case["tokens"][-1]]}
                        for case in selected]
         else:
-            prompts = json.loads(Path(args.prompts).read_text())
+            prompts = _loads_json(Path(args.prompts).read_text(encoding="utf-8"))
         if not isinstance(prompts, list) or not prompts:
             raise ValueError("the prompt set must be a nonempty array")
         names = set()
@@ -257,7 +437,10 @@ def main():
             if type(offset) is not int or not 0 <= offset < len(expected):
                 raise ValueError("invalid near-tie offset")
             digest(item.get("recording_sha256", ""), "prompt recording_sha256")
-            tie = dd.top2(item.get("near_tie"), item["near_tie"].get("position", 0))
+            raw_tie = item.get("near_tie")
+            if not isinstance(raw_tie, dict):
+                raise ValueError("near_tie must be a JSON object")
+            tie = dd.top2(raw_tie, raw_tie.get("position", 0))
             if not dd.near(tie) or tie["ids"][0] != expected[offset]:
                 raise ValueError("near-tie evidence is not aligned with the expected greedy window")
     except (ValueError, KeyError, IndexError, TypeError, json.JSONDecodeError) as e:
@@ -267,18 +450,21 @@ def main():
         run_args = args
         if focused:
             run_args = argparse.Namespace(**vars(args))
-            run_args.streams, run_args.sampling, run_args.stops = [1], ["greedy"], ["budget"]
+            # Keep the restart to one plain cell that also ran in the reference matrix.
+            run_args.streams = [min(args.streams)]
+            run_args.sampling = ["greedy"] if "greedy" in args.sampling else args.sampling[:1]
+            run_args.stops = ["budget"] if "budget" in args.stops else args.stops[:1]
             run_args.skip = [*args.skip, "draft"]
         try:
             if run_args.base:
-                return rc.run_matrix(run_args.base, prompts, run_args, run_args.fresh_base)
+                return _run_matrix_guarded(rc, run_args.base, prompts, run_args, run_args.fresh_base)
             argv = serve_argv(bin_path, run_args.model, run_args.port, max(run_args.streams), run_args.drafter)
             fresh_argv = serve_argv(bin_path, run_args.model, run_args.fresh_port, max(run_args.streams),
                                     run_args.drafter, cache_disabled=True)
             with Server(argv, run_args.port), Server(fresh_argv, run_args.fresh_port):
                 base = f"http://127.0.0.1:{run_args.port}"
                 fresh = f"http://127.0.0.1:{run_args.fresh_port}"
-                return rc.run_matrix(base, prompts, run_args, fresh)
+                return _run_matrix_guarded(rc, base, prompts, run_args, fresh)
         except (ServerFailed, OSError):
             matrix = empty_matrix(run_args)
             matrix["failures"].append({"request": f"runtime:{label}", "reason": "server launch or readiness failed"})
@@ -325,9 +511,12 @@ def main():
                                       for r in rc.compare_results(reference, candidate, "cross_binary")]
         if "restart" not in args.skip:
             restarted = execute("restart", args.bin, focused=True)
+            pairs = rc.compare_results(reference, restarted, "restart")
+            if not restarted["failures"] and (not pairs or len(pairs) != len(restarted["results"])):
+                restarted["failures"].append({"request": "runtime:restart",
+                                              "reason": "incomplete restart comparisons against the reference run"})
             fold("restart", restarted, internal=False)
-            report["comparisons"] += [{**r, "runtime": "restart"}
-                                      for r in rc.compare_results(reference, restarted, "restart")]
+            report["comparisons"] += [{**r, "runtime": "restart"} for r in pairs]
 
     primary = "attached" if args.base else "reference"
     report["coverage"] = report["runs"][primary]["coverage"]
@@ -336,7 +525,7 @@ def main():
     report["flips"] = sum(r["first_diff"] is not None for r in report["comparisons"])
     report["total"] = len(report["comparisons"])
     report["status"] = "pass" if report["total"] and not report["flips"] and not report["failures"] else "fail"
-    Path(args.output).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    _write_json_atomic(Path(args.output), report)
     for row in report["comparisons"]:
         mark = "identical" if row["first_diff"] is None else f"FLIP at {row['first_diff']}"
         print(f"{row['kind']:24s} {row['candidate_request']} {mark}")

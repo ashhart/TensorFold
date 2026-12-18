@@ -54,10 +54,12 @@ fn worstOf(p: *const Product, out: Buffer, rounded: bool, refs: []const Ref) !f6
             }
             // the activation type's own rounding, and the fp32 sum below it
             const allowed = roundBound(p.rig.fp16) * @abs(r.v.y) + lim * r.v.norm + 1e-7;
+            if (!std.math.isFinite(y) or !std.math.isFinite(r.v.y) or !std.math.isFinite(allowed)) return error.TestUnexpectedResult;
             worst = @max(worst, @abs(y - r.v.y) / allowed);
         } else {
             var f: f32 = 0;
             try out.download(at_ * 4, std.mem.asBytes(&f));
+            if (!std.math.isFinite(f) or !std.math.isFinite(r.v.y)) return error.TestUnexpectedResult;
             worst = @max(worst, @abs(@as(f64, f) - r.v.y) / (lim * @max(r.v.norm, 1e-30)));
         }
     }

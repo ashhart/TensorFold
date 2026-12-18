@@ -4,9 +4,16 @@ const std = @import("std");
 const RgbImage = owner.RgbImage;
 const f32ToBf16 = owner.f32ToBf16;
 
+fn validateRgbBacking(rgb: RgbImage) error{InvalidImage}!void {
+    const npix = std.math.mul(usize, @as(usize, rgb.width), @as(usize, rgb.height)) catch return error.InvalidImage;
+    const need = std.math.mul(usize, npix, 3) catch return error.InvalidImage;
+    if (rgb.pixels.len < need) return error.InvalidImage;
+}
+
 // Bilinear image resize with center-aligned pixel coordinates and box filtering for heavy downscale.
 pub fn resizeBilinear(a: std.mem.Allocator, src: RgbImage, dst_w: u32, dst_h: u32) !RgbImage {
     if (dst_w == 0 or dst_h == 0 or src.width == 0 or src.height == 0) return error.InvalidImage;
+    try validateRgbBacking(src);
     const out_len = std.math.mul(usize, @as(usize, dst_w) * dst_h, 3) catch return error.InvalidImage;
     const out = try a.alloc(u8, out_len);
     errdefer a.free(out);
@@ -95,11 +102,18 @@ pub fn resizeBilinear(a: std.mem.Allocator, src: RgbImage, dst_w: u32, dst_h: u3
     return .{ .width = dst_w, .height = dst_h, .pixels = out };
 }
 
+fn roundHalfEven(x: f64) f64 {
+    const lower = @floor(x);
+    const tail = x - lower;
+    return lower + @as(f64, if (tail > 0.5 or (tail == 0.5 and @mod(lower, 2) != 0)) 1 else 0);
+}
+
 // Qwen3.5-VL aspect-ratio-preserving smart resize to multiples of factor (patch_size * merge_size).
 pub fn smartResizeQwen(orig_h: u32, orig_w: u32, factor: u32, min_pixels: u64, max_pixels: u64) [2]u32 {
+    if (factor == 0 or orig_h == 0 or orig_w == 0) return .{ 0, 0 };
     const f_f: f64 = @floatFromInt(factor);
-    var h_bar: f64 = @round(@as(f64, @floatFromInt(orig_h)) / f_f) * f_f;
-    var w_bar: f64 = @round(@as(f64, @floatFromInt(orig_w)) / f_f) * f_f;
+    var h_bar: f64 = roundHalfEven(@as(f64, @floatFromInt(orig_h)) / f_f) * f_f;
+    var w_bar: f64 = roundHalfEven(@as(f64, @floatFromInt(orig_w)) / f_f) * f_f;
     if (h_bar < f_f) h_bar = f_f;
     if (w_bar < f_f) w_bar = f_f;
 
@@ -108,8 +122,18 @@ pub fn smartResizeQwen(orig_h: u32, orig_w: u32, factor: u32, min_pixels: u64, m
     const min_p: f64 = @floatFromInt(min_pixels);
     if (cur_px > max_p) {
         const beta = @sqrt(@as(f64, @floatFromInt(@as(u64, orig_h) * orig_w)) / max_p);
-        h_bar = @max(f_f, @floor(@as(f64, @floatFromInt(orig_h)) / beta / f_f) * f_f);
-        w_bar = @max(f_f, @floor(@as(f64, @floatFromInt(orig_w)) / beta / f_f) * f_f);
+        const h_fit = @floor(@as(f64, @floatFromInt(orig_h)) / beta / f_f) * f_f;
+        const w_fit = @floor(@as(f64, @floatFromInt(orig_w)) / beta / f_f) * f_f;
+        h_bar = @max(f_f, h_fit);
+        w_bar = @max(f_f, w_fit);
+        // A side raised to factor leaves the other at full scale: refit that one so the area stays in max_pixels.
+        if (h_bar * w_bar > max_p) {
+            if (h_fit < f_f and w_fit >= f_f) {
+                w_bar = @max(f_f, @floor(max_p / f_f / f_f) * f_f);
+            } else if (w_fit < f_f and h_fit >= f_f) {
+                h_bar = @max(f_f, @floor(max_p / f_f / f_f) * f_f);
+            }
+        }
     } else if (cur_px < min_p) {
         const beta = @sqrt(min_p / @as(f64, @floatFromInt(@as(u64, orig_h) * orig_w)));
         h_bar = @ceil(@as(f64, @floatFromInt(orig_h)) * beta / f_f) * f_f;
@@ -131,8 +155,10 @@ pub fn packQwenPatches(a: std.mem.Allocator, rgb: RgbImage, patch_size: u32, mer
 // Pack RGB image into Qwen3.5-VL F32 patches [N, 3*P*P] in 2x2 merge-block order, mean=0.5 std=0.5.
 pub fn packQwenPatchesF32(a: std.mem.Allocator, rgb: RgbImage, patch_size: u32, merge_size: u32) ![]f32 {
     if (patch_size == 0 or merge_size == 0) return error.InvalidImage;
+    try validateRgbBacking(rgb);
     const gh = rgb.height / patch_size;
     const gw = rgb.width / patch_size;
+    if (gh == 0 or gw == 0 or gh % merge_size != 0 or gw % merge_size != 0) return error.InvalidImage;
     const mh = gh / merge_size;
     const mw = gw / merge_size;
     const p2 = std.math.mul(usize, @as(usize, patch_size), patch_size) catch return error.InvalidImage;
@@ -180,8 +206,10 @@ pub fn packSiglipPatches(a: std.mem.Allocator, rgb: RgbImage, patch_size: u32) !
 // Pack RGB image into Gemma 3-VL SigLIP F32 patches [grid*grid, 3*P*P] in raster order.
 pub fn packSiglipPatchesF32(a: std.mem.Allocator, rgb: RgbImage, patch_size: u32) ![]f32 {
     if (patch_size == 0) return error.InvalidImage;
+    try validateRgbBacking(rgb);
     const gh = rgb.height / patch_size;
     const gw = rgb.width / patch_size;
+    if (gh == 0 or gw == 0) return error.InvalidImage;
     const p2 = std.math.mul(usize, @as(usize, patch_size), patch_size) catch return error.InvalidImage;
     const k_dim = std.math.mul(usize, 3, p2) catch return error.InvalidImage;
     const out_len = std.math.mul(usize, @as(usize, gh) * gw, k_dim) catch return error.InvalidImage;
@@ -205,4 +233,24 @@ pub fn packSiglipPatchesF32(a: std.mem.Allocator, rgb: RgbImage, patch_size: u32
         }
     }
     return out;
+}
+
+test "image_resize: Qwen resize uses ties to even" {
+    try std.testing.expectEqual([2]u32{ 384, 384 }, smartResizeQwen(400, 400, 32, 65536, 16777216));
+    try std.testing.expectEqual([2]u32{ 704, 1280 }, smartResizeQwen(720, 1280, 32, 65536, 16777216));
+    try std.testing.expectEqual([2]u32{ 64, 1600 }, smartResizeQwen(80, 1600, 32, 65536, 16777216));
+    try std.testing.expectEqual([2]u32{ 128, 608 }, smartResizeQwen(112, 600, 32, 65536, 16777216));
+}
+
+test "image_resize: Qwen resize keeps extreme aspect ratios within max_pixels" {
+    const max: u64 = 1 << 20;
+    for ([_][2]u32{ .{ 1, 1 << 26 }, .{ 1 << 26, 1 }, .{ 1, 100000 }, .{ 70000, 3 } }) |hw| {
+        const out = smartResizeQwen(hw[0], hw[1], 32, 65536, max);
+        try std.testing.expect(@as(u64, out[0]) * out[1] <= max);
+        try std.testing.expect(out[0] >= 32 and out[1] >= 32 and out[0] % 32 == 0 and out[1] % 32 == 0);
+    }
+    try std.testing.expectEqual([2]u32{ 32, 32768 }, smartResizeQwen(1, 1 << 26, 32, 65536, max));
+    try std.testing.expectEqual([2]u32{ 32768, 32 }, smartResizeQwen(1 << 26, 1, 32, 65536, max));
+    try std.testing.expectEqual([2]u32{ 64, 14464 }, smartResizeQwen(200, 40000, 32, 65536, max));
+    try std.testing.expectEqual([2]u32{ 32, 32 }, smartResizeQwen(1, 1, 32, 0, 100));
 }

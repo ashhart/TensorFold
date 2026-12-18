@@ -4,6 +4,7 @@ const api = @import("engine_api");
 const cacheRules = @import("cuda_snaps.zig").cacheRules;
 const warmQuiet = @import("cuda_snaps.zig").warmQuiet;
 const storeRules = @import("cuda_snaps.zig").storeRules;
+const warmQuietAt = @import("cuda_snaps.zig").warmQuietAt;
 
 /// Copies that hold nothing: a store keys its states by tokens and position, all that its plans read.
 const Held = struct {
@@ -122,6 +123,8 @@ test "CUDA warm rules: a warm end stays usable only where a family declares it, 
     inline for (@import("cuda_families.zig").registry) |F| {
         try std.testing.expectEqual(warmQuiet(F) > 0, cacheRules(F).warm == .waits);
         try std.testing.expectEqual(@hasDecl(F, "request_starts_warm_quiet") and warmQuiet(F) > 0, storeRules(F, 2, 2048).warm == .waits);
+        try std.testing.expectEqual(warmQuietAt(F, 1) > 0, storeRules(F, 1, 2048).warm == .waits);
+        try std.testing.expectEqual(warmQuiet(F), warmQuietAt(F, 2)); // ranks: the shared wait, as on main
     }
     try std.testing.expect(cacheRules(Both).warm_usable);
     try std.testing.expect(!cacheRules(Ends).warm_usable);
@@ -210,7 +213,7 @@ test "request starts: snap_cut_invariant: message starts are on by default for i
     const marks = try store.marks(a, prompt, 0, 10000, &.{}, &.{6000}, &.{});
     try std.testing.expectEqualSlices(u32, &.{6000}, marks);
 }
-test "GLM warm turns: only the request-start opt-in turns them on, and GLM's cuts stay 256 apart as on main" {
+test "GLM warm turns: one rank warms by default, ranks and shared pages only on the request-start opt-in" {
     const snaps = @import("cuda_snaps.zig");
     const env = @import("sys").env;
     const Family = struct {
@@ -227,6 +230,30 @@ test "GLM warm turns: only the request-start opt-in turns them on, and GLM's cut
         try std.testing.expectEqual(if (on) @as(u32, 1) else 256, snaps.requestMinimum(Family));
         try std.testing.expectEqual(on, snaps.cacheRules(Family).warm != .off);
     }
+    const Ranked = struct { // GLM's shape: its own one-rank wait beside the request-start opt-in's cross-rank one
+        pub const snap_grid: u32 = 2048;
+        pub const request_starts = true;
+        pub const request_starts_switch = "TF_GLM_WARM_TEST_STARTS";
+        pub const request_starts_warm_quiet: u64 = 123;
+        pub const warm_quiet: u64 = 456;
+        pub const warm_usable = true;
+    };
+    for ([_]?[:0]const u8{ null, "0", "1" }) |v| {
+        _ = if (v) |x| env.setenv(Ranked.request_starts_switch, x, 1) else env.unsetenv(Ranked.request_starts_switch);
+        const on = v != null and std.mem.eql(u8, v.?, "1");
+        try std.testing.expectEqual(if (on) @as(u64, 123) else 0, snaps.warmQuiet(Ranked));
+        try std.testing.expectEqual(if (on) @as(u64, 123) else 456, snaps.warmQuietAt(Ranked, 1));
+        try std.testing.expectEqual(if (on) @as(u64, 123) else 0, snaps.warmQuietAt(Ranked, 2));
+        const one = snaps.storeRules(Ranked, 1, 2048);
+        try std.testing.expect(one.warm == .waits and one.planned and one.grid == 2048);
+        try std.testing.expectEqual(!on, one.warm_usable); // the opt-in's pass keeps its ends as on main
+        const two = snaps.storeRules(Ranked, 2, 2048);
+        try std.testing.expect((two.warm != .off) == on and !two.warm_usable); // ranks warm only opted in
+        const shared = snaps.cacheRules(Ranked); // TF_KV_SHARE's pages read these: warm only opted in, as before
+        try std.testing.expect((shared.warm != .off) == on and !shared.warm_usable);
+        const metal = @import("snap_rules.zig").cacheRules(Ranked);
+        try std.testing.expect(metal.warm == .off and !metal.warm_usable);
+    }
     const Other = struct { // Nemotron's shape: its own quiet, warm whenever a cache is kept, its cuts its own
         pub const warm_quiet: u64 = 777;
     };
@@ -241,11 +268,16 @@ test "GLM warm turns: only the request-start opt-in turns them on, and GLM's cut
         _ = env.unsetenv(glm);
     };
     inline for (@import("cuda.zig").registry) |F| if (comptime std.mem.eql(u8, F.model_type, "glm5_next")) {
-        _ = env.unsetenv(glm); // GLM's default: no warm pass, its cuts and 256-token spacing as on main
+        _ = env.unsetenv(glm); // GLM's default: one rank warms on its grid; ranks and shared pages do not
         try std.testing.expect(snaps.warmQuiet(F) == 0 and snaps.cacheRules(F).warm == .off);
+        try std.testing.expect(snaps.warmQuietAt(F, 1) == 150 * std.time.ns_per_ms and snaps.warmQuietAt(F, 2) == 0);
+        const one = snaps.storeRules(F, 1, F.prompt_rows);
+        try std.testing.expect(one.warm == .waits and one.warm_usable and one.planned and one.grid == F.snap_grid);
+        try std.testing.expect(snaps.storeRules(F, 2, F.prompt_rows).warm == .off); // no cross-rank warm pass unasked
         try std.testing.expectEqual(@as(u32, 256), snaps.requestMinimum(F));
         _ = env.setenv(glm, "1", 1);
         try std.testing.expect(snaps.warmQuiet(F) == 150 * std.time.ns_per_ms and snaps.cacheRules(F).warm == .waits);
+        try std.testing.expect(snaps.storeRules(F, 2, F.prompt_rows).warm == .waits); // the opt-in's ranks, as on main
         try std.testing.expectEqual(@as(u32, 256), snaps.requestMinimum(F)); // opted in, main's spacing too
     };
 }
@@ -282,4 +314,28 @@ test "Qwen prompt rows: changing reported chunk cannot change planned cache mark
         for ([_]u32{ 1, 4095, 4096, 6000, 8192, 12288, 32768 }) |at|
             try std.testing.expectEqual(before.usable(at, starts), after.usable(at, starts));
     }
+}
+
+test "CUDA warm rules: Qwen3.5 uses 15ms warm with cold-cut guard; qualified opt-in enables single-rank any_endpoint" {
+    const qwen = @import("qwen35");
+    const snaps = @import("cuda_snaps.zig");
+    inline for (.{ qwen.native, qwen.native_moe, qwen.native_loop }) |F| {
+        try std.testing.expectEqual(@as(u64, 15 * std.time.ns_per_ms), snaps.warmQuiet(F));
+        const one = snaps.storeRules(F, 1, F.prompt_rows);
+        try std.testing.expect(one.warm == .waits and one.warm_usable and !one.any_endpoint and one.planned and one.grid == F.snap_grid);
+        const two = snaps.storeRules(F, 2, F.prompt_rows);
+        try std.testing.expect(two.warm == .off and !two.any_endpoint);
+    }
+    const Qualified = struct {
+        pub const warm_quiet: u64 = 15 * std.time.ns_per_ms;
+        pub const warm_usable = false;
+        pub const keep_reply = true;
+        pub const any_endpoint_qualified = true;
+        pub const snap_grid: u32 = 4096;
+        pub const prompt_rows: u32 = 4096;
+    };
+    const q_one = snaps.storeRules(Qualified, 1, Qualified.prompt_rows);
+    try std.testing.expect(q_one.warm == .waits and !q_one.warm_usable and q_one.any_endpoint);
+    const q_two = snaps.storeRules(Qualified, 2, Qualified.prompt_rows);
+    try std.testing.expect(q_two.warm == .off and !q_two.any_endpoint);
 }

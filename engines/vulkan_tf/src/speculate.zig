@@ -1,6 +1,7 @@
 // Speculative decoding verifier, lossless rejection sampler, adaptive lookahead, and suffix matcher.
 const std = @import("std");
 const samp_mod = @import("sampler.zig");
+const suffix_mod = @import("suffix_index.zig");
 
 pub const max_draft_len: usize = 128;
 
@@ -37,11 +38,12 @@ pub const SpecStats = struct {
     }
 
     pub fn recordRound(self: *SpecStats, proposed: usize, accepted: usize, emitted: usize, is_spec: bool) void {
+        const clamped = @min(accepted, proposed);
         self.rounds += 1;
         if (is_spec) self.spec_rounds += 1;
         self.drafts_proposed += proposed;
-        self.drafts_accepted += accepted;
-        if (emitted > accepted) self.bonus_tokens += 1;
+        self.drafts_accepted += clamped;
+        if (emitted > clamped) self.bonus_tokens += 1;
         self.tokens_generated += emitted;
     }
 };
@@ -106,13 +108,14 @@ pub const SpecVerifier = struct {
 
     pub fn updateLookahead(self: *SpecVerifier, proposed: usize, accepted: usize) void {
         if (proposed == 0) return;
-        const rate = @as(f64, @floatFromInt(accepted)) / @as(f64, @floatFromInt(proposed));
+        const clamped = @min(accepted, proposed);
+        const rate = @as(f64, @floatFromInt(clamped)) / @as(f64, @floatFromInt(proposed));
         self.ema_accept_rate = 0.75 * self.ema_accept_rate + 0.25 * rate;
 
-        if (accepted == proposed or rate >= 0.75) {
+        if (clamped == proposed or rate >= 0.75) {
             self.consecutive_high += 1;
             self.consecutive_low = 0;
-            if (accepted == proposed or self.consecutive_high >= 2) {
+            if (clamped == proposed or self.consecutive_high >= 2) {
                 const next_k = @min(self.max_lookahead, self.lookahead + @max(@as(usize, 1), self.lookahead / 2));
                 self.lookahead = next_k;
                 self.consecutive_high = 0;
@@ -120,7 +123,7 @@ pub const SpecVerifier = struct {
         } else if (rate < 0.35) {
             self.consecutive_low += 1;
             self.consecutive_high = 0;
-            if (self.consecutive_low >= 2 or accepted == 0) {
+            if (self.consecutive_low >= 2 or clamped == 0) {
                 const step = @max(@as(usize, 1), self.lookahead / 3);
                 self.lookahead = if (self.lookahead > self.min_lookahead + step) self.lookahead - step else self.min_lookahead;
                 self.consecutive_low = 0;
@@ -133,8 +136,8 @@ pub const SpecVerifier = struct {
 
     // Verify K drafted tokens against target_argmax[0..K+1] with 100% bit-exact greedy parity.
     pub fn verifyGreedyChain(self: *SpecVerifier, draft_tokens: []const u32, target_argmax: []const u32) VerifyResult {
-        const k = @min(draft_tokens.len, max_draft_len);
-        std.debug.assert(target_argmax.len >= k + 1);
+        if (target_argmax.len == 0) return .{};
+        const k = @min(@min(draft_tokens.len, max_draft_len), target_argmax.len - 1);
 
         var res = VerifyResult{};
         res.kept_rows[0] = 0;
@@ -178,13 +181,15 @@ pub const SpecVerifier = struct {
         row_parents: []const i32,
         target_argmax: []const u32,
     ) VerifyResult {
-        const n_rows = @min(row_tokens.len, max_draft_len + 1);
-        std.debug.assert(n_rows >= 1 and row_parents.len >= n_rows and target_argmax.len >= n_rows);
+        const n_rows = @min(@min(row_tokens.len, row_parents.len), @min(target_argmax.len, max_draft_len + 1));
+        if (n_rows == 0) return .{};
 
         var res = VerifyResult{};
         res.kept_rows[0] = 0;
         res.kept_count = 1;
 
+        var visited: [max_draft_len + 1]bool = @splat(false);
+        visited[0] = true;
         var cur_row: usize = 0;
         var accepted: usize = 0;
         while (res.emitted_count < max_draft_len + 1) {
@@ -195,12 +200,15 @@ pub const SpecVerifier = struct {
 
             var matched_child: ?usize = null;
             for (1..n_rows) |r| {
+                if (visited[r]) continue;
                 if (row_parents[r] == @as(i32, @intCast(cur_row)) and row_tokens[r] == pick) {
                     matched_child = r;
                     break;
                 }
             }
             if (matched_child) |child_row| {
+                if (res.kept_count >= res.kept_rows.len) break;
+                visited[child_row] = true;
                 res.kept_rows[res.kept_count] = @intCast(child_row);
                 res.kept_count += 1;
                 accepted += 1;
@@ -241,8 +249,8 @@ pub const SpecVerifier = struct {
         target_dists: []const samp_mod.SparseDist,
         rng: *samp_mod.Rng,
     ) VerifyResult {
-        const k = @min(draft_tokens.len, max_draft_len);
-        std.debug.assert(draft_dists.len >= k and target_dists.len >= k + 1);
+        if (target_dists.len == 0) return .{};
+        const k = @min(@min(draft_tokens.len, max_draft_len), @min(draft_dists.len, target_dists.len - 1));
 
         var res = VerifyResult{};
         res.kept_rows[0] = 0;
@@ -289,8 +297,8 @@ pub const SpecVerifier = struct {
         params: samp_mod.SamplingParams,
         rng: *samp_mod.Rng,
     ) !VerifyResult {
-        const k = @min(draft_tokens.len, max_draft_len);
-        std.debug.assert(draft_logits.len >= k and target_logits.len >= k + 1);
+        if (target_logits.len == 0) return .{};
+        const k = @min(@min(draft_tokens.len, max_draft_len), @min(draft_logits.len, target_logits.len - 1));
 
         if (params.temperature <= 1e-6) {
             var argmaxes: [max_draft_len + 1]u32 = undefined;
@@ -332,8 +340,8 @@ pub const SpecVerifier = struct {
         params: samp_mod.SamplingParams,
         rng: *samp_mod.Rng,
     ) !VerifyResult {
-        const k = @min(draft_tokens.len, max_draft_len);
-        std.debug.assert(draft_dists.len >= k and target_logits.len >= k + 1);
+        if (target_logits.len == 0) return .{};
+        const k = @min(@min(draft_tokens.len, max_draft_len), @min(draft_dists.len, target_logits.len - 1));
 
         if (params.temperature <= 1e-6) {
             var argmaxes: [max_draft_len + 1]u32 = undefined;
@@ -357,110 +365,8 @@ pub const SpecVerifier = struct {
     }
 };
 
-pub const Proposal = struct {
-    tokens: [127]u32 = @splat(0),
-    len: usize = 0,
-    match_len: usize = 0,
-};
-
-// O(1) 3-gram hash suffix matcher for zero-weight copy-lookahead speculation.
-pub const SuffixIndex = struct {
-    const num_buckets = 16384;
-    const bucket_cap = 8;
-
-    const Bucket = struct {
-        pos: [bucket_cap]u32 = @splat(0),
-        count: u8 = 0,
-        head: u8 = 0,
-    };
-
-    a: std.mem.Allocator,
-    history: std.ArrayList(u32) = .empty,
-    buckets: []Bucket,
-
-    pub fn init(a: std.mem.Allocator) !SuffixIndex {
-        const buckets = try a.alloc(Bucket, num_buckets);
-        for (buckets) |*b| b.* = .{};
-        return .{ .a = a, .buckets = buckets };
-    }
-
-    pub fn deinit(self: *SuffixIndex) void {
-        self.history.deinit(self.a);
-        self.a.free(self.buckets);
-    }
-
-    pub fn reset(self: *SuffixIndex) void {
-        self.history.clearRetainingCapacity();
-        for (self.buckets) |*b| b.* = .{};
-    }
-
-    inline fn hash3(t0: u32, t1: u32, t2: u32) usize {
-        var h: u64 = t0;
-        h = (h *% 0x9E3779B97F4A7C15) ^ t1;
-        h = (h *% 0xBF58476D1CE4E5B9) ^ t2;
-        h ^= h >> 30;
-        return @intCast(h & (num_buckets - 1));
-    }
-
-    pub fn append(self: *SuffixIndex, tok: u32) !void {
-        const idx: u32 = @intCast(self.history.items.len);
-        try self.history.append(self.a, tok);
-        if (idx >= 2) {
-            const h = hash3(self.history.items[idx - 2], self.history.items[idx - 1], tok);
-            var b = &self.buckets[h];
-            b.pos[b.head] = idx;
-            b.head = (b.head + 1) % bucket_cap;
-            if (b.count < bucket_cap) b.count += 1;
-        }
-    }
-
-    pub fn appendSlice(self: *SuffixIndex, toks: []const u32) !void {
-        try self.history.ensureUnusedCapacity(self.a, toks.len);
-        for (toks) |t| try self.append(t);
-    }
-
-    pub fn propose(self: *const SuffixIndex, pending: u32, max_drafts: usize) Proposal {
-        var prop = Proposal{};
-        const h = self.history.items;
-        if (h.len < 3 or max_drafts == 0) return prop;
-
-        const t0 = h[h.len - 2];
-        const t1 = h[h.len - 1];
-        const t2 = pending;
-        const b = &self.buckets[hash3(t0, t1, t2)];
-        if (b.count == 0) return prop;
-
-        var best_match: usize = 0;
-        var best_end: usize = 0;
-        var best_avail: usize = 0;
-
-        for (0..b.count) |i| {
-            const end_idx: usize = b.pos[i];
-            if (end_idx + 1 >= h.len or end_idx < 2) continue;
-            if (h[end_idx] != t2 or h[end_idx - 1] != t1 or h[end_idx - 2] != t0) continue;
-
-            var mlen: usize = 3;
-            const max_back = @min(end_idx - 2, h.len - 2);
-            while (mlen < 32 and mlen - 3 < max_back) {
-                if (h[end_idx - mlen] != h[h.len - mlen]) break;
-                mlen += 1;
-            }
-            const avail = h.len - (end_idx + 1);
-            if (mlen > best_match or (mlen == best_match and end_idx > best_end)) {
-                best_match = mlen;
-                best_end = end_idx;
-                best_avail = avail;
-            }
-        }
-
-        if (best_match < 3 or best_avail == 0) return prop;
-        const take = @min(@min(max_drafts, best_avail), prop.tokens.len);
-        @memcpy(prop.tokens[0..take], h[best_end + 1 ..][0..take]);
-        prop.len = take;
-        prop.match_len = best_match;
-        return prop;
-    }
-};
+pub const Proposal = suffix_mod.Proposal;
+pub const SuffixIndex = suffix_mod.SuffixIndex;
 
 test "spec verifier greedy chain tree and adaptive lookahead" {
     var v = SpecVerifier.init(2, 16);
@@ -531,4 +437,8 @@ test "suffix index exact match proposal" {
     const prop = sx.propose(4, 4);
     try std.testing.expectEqual(@as(usize, 4), prop.len);
     try std.testing.expectEqualSlices(u32, &.{ 5, 6, 7, 8 }, prop.tokens[0..prop.len]);
+}
+
+test {
+    _ = suffix_mod;
 }

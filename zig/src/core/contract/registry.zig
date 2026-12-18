@@ -40,6 +40,11 @@ pub const cuda = @import("flashnext_cuda_records.zig").cuda ++ [_]CudaRecord{
     .{ .launch = .{ .name = "route_rows tf_route_topk_warp_ep", .symbol = "tf_route_topk_warp_ep", .image = "route_rows", .threads = 128 }, .usage = .{ .{ .regs = 72, .static = 1024, .bound = 128 }, .{ .regs = 72, .static = 1024, .bound = 128 }, .{ .regs = 72, .static = 1024, .bound = 128 }, .{ .regs = 48, .static = 1024, .bound = 128 }, .{ .regs = 48, .static = 1024, .bound = 128 } } },
     .{ .launch = .{ .name = "route_rows tf_route_fused_decode", .symbol = "tf_route_fused_decode", .image = "route_rows", .threads = 256, .dynamic = 101360, .opt_in = true }, .usage = .{ .{ .regs = 64, .static = 16, .bound = 256 }, .{ .regs = 64, .static = 16, .bound = 256 }, .{ .regs = 64, .static = 16, .bound = 256 }, .{ .regs = 46, .static = 16, .bound = 256 }, .{ .regs = 48, .static = 16, .bound = 256 } } },
     .{ .launch = .{ .name = "route_rows tf_route_fused_decode_v2", .symbol = "tf_route_fused_decode_v2", .image = "route_rows", .threads = 256, .dynamic = 101360, .opt_in = true }, .usage = .{ .{ .regs = 70, .static = 16, .bound = 256 }, .{ .regs = 64, .static = 16, .bound = 256 }, .{ .regs = 64, .static = 16, .bound = 256 }, .{ .regs = 64, .static = 16, .bound = 256 }, .{ .regs = 64, .static = 16, .bound = 256 } } },
+    .{ .launch = .{ .name = "route_rows tf_route_logits_w1", .symbol = "tf_route_logits_w1", .image = "route_rows", .threads = 32, .dynamic = 38016 }, .usage = .{ .{ .regs = 45, .static = 0, .bound = 32 }, .{ .regs = 50, .static = 0, .bound = 32 }, .{ .regs = 46, .static = 0, .bound = 32 }, .{ .regs = 40, .static = 0, .bound = 32 }, .{ .regs = 40, .static = 0, .bound = 32 } } },
+    .{ .launch = .{ .name = "route_rows tf_route_logits_eb2_k256", .symbol = "tf_route_logits_eb2_k256", .image = "route_rows", .threads = 32, .dynamic = 25344 }, .usage = .{ .{ .regs = 64, .static = 0, .bound = 32 }, .{ .regs = 74, .static = 0, .bound = 32 }, .{ .regs = 66, .static = 0, .bound = 32 }, .{ .regs = 60, .static = 0, .bound = 32 }, .{ .regs = 60, .static = 0, .bound = 32 } } },
+    .{ .launch = .{ .name = "route_rows tf_route_logits_eb4_k128", .symbol = "tf_route_logits_eb4_k128", .image = "route_rows", .threads = 32, .dynamic = 19584 }, .usage = .{ .{ .regs = 64, .static = 0, .bound = 32 }, .{ .regs = 80, .static = 0, .bound = 32 }, .{ .regs = 74, .static = 0, .bound = 32 }, .{ .regs = 62, .static = 0, .bound = 32 }, .{ .regs = 62, .static = 0, .bound = 32 } } },
+    .{ .launch = .{ .name = "route_rows tf_route_topk_plan_r8", .symbol = "tf_route_topk_plan_r8", .image = "route_rows", .threads = 256 }, .usage = .{ .{ .regs = 38, .static = 1344, .bound = 256 }, .{ .regs = 38, .static = 1344, .bound = 256 }, .{ .regs = 38, .static = 1344, .bound = 256 }, .{ .regs = 40, .static = 1344, .bound = 256 }, .{ .regs = 40, .static = 1344, .bound = 256 } } },
+    .{ .launch = .{ .name = "route_rows tf_route_logits_topk_bm128", .symbol = "tf_route_logits_topk_bm128", .image = "route_rows", .threads = 512, .dynamic = 66560, .opt_in = true }, .usage = .{ .{ .regs = 126, .static = 0, .bound = 512 }, .{ .regs = 125, .static = 0, .bound = 512 }, .{ .regs = 125, .static = 0, .bound = 512 }, .{ .regs = 126, .static = 0, .bound = 512 }, .{ .regs = 126, .static = 0, .bound = 512 } } },
     .{ .launch = .{ .name = "norms tf_rms_rows_bf16", .symbol = "tf_rms_rows_bf16", .image = "norms", .threads = 256 }, .usage = .{ .{ .regs = 79, .static = 32, .bound = 256 }, .{ .regs = 79, .static = 32, .bound = 256 }, .{ .regs = 79, .static = 32, .bound = 256 }, .{ .regs = 80, .static = 32, .bound = 256 }, .{ .regs = 80, .static = 32, .bound = 256 } } },
     .{ .launch = .{ .name = "norms tf_rms_rows", .symbol = "tf_rms_rows", .image = "norms", .threads = 1024 }, .usage = .{ .{ .regs = 32, .static = 132, .bound = 1024 }, .{ .regs = 46, .static = 132, .bound = 1024 }, .{ .regs = 46, .static = 132, .bound = 1024 }, .{ .regs = 45, .static = 132, .bound = 1024 }, .{ .regs = 45, .static = 132, .bound = 1024 } } },
     .{ .launch = .{ .name = "router tf_nemo_router", .symbol = "tf_nemo_router", .image = "nemotron_route", .threads = 256, .dynamic = 28800 }, .usage = .{ .{ .regs = 32, .static = 0, .bound = 256 }, .{ .regs = 40, .static = 0, .bound = 256 }, .{ .regs = 40, .static = 0, .bound = 256 }, .{ .regs = 40, .static = 0, .bound = 256 }, .{ .regs = 40, .static = 0, .bound = 256 } } },
@@ -379,6 +384,7 @@ pub const metal = joins.metal_before ++ [_]M{
     .{ .name = "h3 product swiglu ragged h3_gemm_32x32_swiglu_ragged", .threads = 128, .tg_memory = 0, .reserved = 128 },
     .{ .name = "metal vision heads g4v_heads", .threads = 256, .tg_memory = 0, .m1 = 1024, .m2 = 1024 },
     .{ .name = "metal vision heads s5v_heads", .threads = 256, .tg_memory = 0, .m1 = 1024, .m2 = 1024 },
+    .{ .name = "metal vision heads glmv_heads", .threads = 256, .tg_memory = 0, .m1 = 1024, .m2 = 1024 },
     .{ .name = "qwen vision qwv_gemm_bf16_nt_00", .threads = 256, .tg_memory = 0, .reserved = 256 },
     .{ .name = "qwen vision qwv_gemm_bf16_nt_01", .threads = 256, .tg_memory = 0, .reserved = 256 },
     .{ .name = "qwen vision qwv_gemm_bf16_nt_10", .threads = 256, .tg_memory = 0, .reserved = 256 },
@@ -511,9 +517,11 @@ test {
     _ = @import("window_rows_records.zig");
     _ = @import("flashnext_pages_pending.zig");
     _ = @import("flashnext_attn_lanes_pending.zig");
+    _ = @import("qwen4_paged_attn_pending.zig");
     _ = @import("flashnext_loop_records.zig");
     _ = @import("glm_index_nan_pending.zig");
     _ = @import("nvfp4_fact128_pending.zig");
+    _ = @import("tfq3_grouped_pending.zig");
 }
 test "unmeasured CUDA records cannot pass a compiled resource check" {
     for (cuda_pending) |r| {

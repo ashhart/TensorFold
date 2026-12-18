@@ -33,7 +33,7 @@ A failed table cannot produce a successful two-table result. Each invocation sta
 
 ## Hexagon layer 0 operator fixtures
 
-The `--rms`, `--qproj` and `--kvproj` modes use the same synchronous FastRPC session. Each accepts one or two rows of 2,560 finite little-endian FP32 values. RMS accepts one FP32 gain vector. Query projection accepts a 2,048-output Q4_0 matrix, and key or value projection accepts a 512-output Q4_0 matrix. All packed block scales must be finite.
+The `--rms`, `--qproj` and `--kvproj` modes use the same synchronous FastRPC session. Each accepts one or two rows of 2,560 finite little-endian FP32 values. RMS accepts one FP32 gain vector. Query projection accepts a 2,048-output Q4_0 matrix, and key or value projection accepts a 512-output Q4_0 matrix. All packed block scales must be finite. The `--qk-rope` mode validates one or two projected rows, either 8 query or 2 key heads of width 256, the gain, and the position range. It prepares the rotation coefficients before opening FastRPC.
 
 | From | Event | Guard | To | Effect |
 |---|---|---|---|---|
@@ -45,4 +45,17 @@ The `--rms`, `--qproj` and `--kvproj` modes use the same synchronous FastRPC ses
 | Open | Close | Call and close succeeded | Closed | Replace the output file and report DSP cycles |
 | Open | Close | Call or close failed | Closed | Exit without publishing the output |
 
-An open failure leaves the runner closed. The runner publishes output only after a successful call and close. An invalid projection result also leaves any existing output file in place. Each retry validates both files and opens a new session. [RMS fixture](../zig/tests/hexagon/rms_fixture.zig) · [Projection fixtures](../zig/tests/hexagon/qproj_fixture.zig) · [Session owner](../zig/tests/hexagon/contract_main.zig)
+An open failure leaves the runner closed. The runner publishes output only after a successful call and close. A non-finite projection or Q/K rotation result also leaves any existing output file in place. Each retry validates both files and opens a new session. [RMS fixture](../zig/tests/hexagon/rms_fixture.zig) · [Projection fixtures](../zig/tests/hexagon/qproj_fixture.zig) · [Q/K rotation fixture](../zig/tests/hexagon/qk_rope_fixture.zig) · [Session owner](../zig/tests/hexagon/contract_main.zig)
+
+### Hexagon Gemma layer 0 cache fixture
+
+`--kv-cache` takes three token-major rows of rotated keys and projected values. It uses the same session and output publication rules as the other fixtures. One synchronous DSP call owns a fresh three-slot BF16 cache in `[head, slot, dimension]` order.
+
+| From | Event | Guard | To | Effect |
+|---|---|---|---|---|
+| Empty | Prefill | First two input rows | Prefilled | Normalize values per head without a learned gain. Write positions 0 and 1 and read the prefix |
+| Prefilled | Forced decode | Third input row | Complete | Normalize values and append position 2. Read all three positions |
+| Complete | Return | Buffer guards intact | Released | Return both snapshots and the FP32 normalized values |
+| Any | Call fails | Invalid request or DSP failure | Released | Discard output. A retry starts with an empty cache |
+
+The call sequence fixes the two transitions. Decode before prefill, repeated appends and reuse of a previous call's cache are unavailable. The fixture covers consecutive slots and preserves both prefill positions on append. The serving cache owns sliding-window eviction separately. [Cache fixture](../zig/tests/hexagon/sdk/kv_cache.c) · [Host tests](../zig/tests/hexagon/test_kv_cache.c) · [Runner](../zig/tests/hexagon/kv_cache_fixture.zig)

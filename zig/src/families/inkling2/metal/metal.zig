@@ -1,6 +1,8 @@
 //! Inkling 2 Mini's Metal launchers and their shader sources.
 
 pub const attention = @import("attention.zig");
+pub const prefill_rows = @import("state.zig").prefill_rows;
+pub const prefill_ready = @import("prefill_ready.zig");
 pub const glue = @import("glue.zig");
 pub const experts = @import("experts.zig");
 pub const experts_plan = @import("experts_plan.zig");

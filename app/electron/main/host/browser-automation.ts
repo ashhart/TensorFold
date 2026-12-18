@@ -229,8 +229,9 @@ export async function runBrowserAutomation(input: BrowserAutomationInput): Promi
   }
 
   const automation = ensureBrowserAutomationSession(sessionId)
-  let tab = input.tabId ? automation.tabs.get(input.tabId) : activeBrowserAutomationTab(automation)
-  if (!tab && input.action === 'tab_switch') throw new Error(`Browser automation tab not found: ${input.tabId}`)
+  // tab_new opens exactly one tab: no blank stand-in first for an empty session or an unknown tabId.
+  let tab = input.action === 'tab_new' ? createBrowserAutomationTab(automation) : input.tabId ? automation.tabs.get(input.tabId) : activeBrowserAutomationTab(automation)
+  if (!tab && (input.action === 'tab_switch' || input.action === 'tab_close')) throw new Error(`Browser automation tab not found: ${input.tabId}`)
   if (!tab) tab = createBrowserAutomationTab(automation)
   let ok = true
   let note = input.note
@@ -241,7 +242,6 @@ export async function runBrowserAutomation(input: BrowserAutomationInput): Promi
         await loadBrowserAutomationUrl(tab, input.url!)
         break
       case 'tab_new':
-        tab = createBrowserAutomationTab(automation)
         await loadBrowserAutomationUrl(tab, input.url!)
         break
       case 'tab_switch':

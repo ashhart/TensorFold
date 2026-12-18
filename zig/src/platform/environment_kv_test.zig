@@ -57,3 +57,32 @@ test "environment: Qwen host GiB cap is strict, bounded and blank as unset" {
     try t.expectEqual(@as(u64, std.math.maxInt(u64) >> 30), try e.value(u64, name, "17179869183", 0));
     for ([_][]const u8{ "0", "-1", "bad", "1.5", "17179869184" }) |raw| try t.expectError(error.InvalidEnvironment, e.value(u64, name, raw, 0));
 }
+
+test "environment: TF_NO_TREES and TF_DRAFT_NODES are checked on CUDA and HIP and ignored on Metal, XPU and CPU" {
+    const cases = [_]One{
+        .{ .name = "TF_NO_TREES", .raw = "true" },
+        .{ .name = "TF_DRAFT_NODES", .raw = "bad-nodes" },
+    };
+    for (cases) |env| {
+        for ([_]e.Flags{ .{ .cuda = true }, .{ .hip = true } }) |flags| {
+            const why = (try e.refusal(t.allocator, env, flags)).?;
+            defer t.allocator.free(why);
+            try t.expect(std.mem.indexOf(u8, why, env.name) != null);
+        }
+        for ([_]e.Flags{ .{ .metal = true }, .{ .xpu = true }, .{ .cpu = true }, .{} }) |flags| {
+            try t.expect((try e.refusal(t.allocator, env, flags)) == null);
+        }
+        try t.expectError(error.InvalidEnvironment, e.checkScope(.cuda, env));
+        try t.expectError(error.InvalidEnvironment, e.checkScope(.hip, env));
+        try e.checkScope(.metal, env);
+        try e.checkScope(.xpu, env);
+    }
+    const Precedence = struct {
+        pub fn get(_: @This(), name: []const u8) ?[]const u8 {
+            if (std.mem.eql(u8, name, "TF_NO_TREES")) return "1";
+            if (std.mem.eql(u8, name, "TF_DRAFT_NODES")) return "bad-nodes";
+            return null;
+        }
+    };
+    try t.expect((try e.refusal(t.allocator, Precedence{}, .{ .hip = true })) == null);
+}

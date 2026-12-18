@@ -6,4 +6,5 @@ pub const config = @import("config.zig");
 pub const fixtures = if (@import("builtin").is_test) @import("config_test.zig") else struct {};
 test {
     _ = engine;
+    _ = @import("xpu_kv.zig");
 }

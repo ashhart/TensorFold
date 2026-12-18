@@ -60,7 +60,8 @@ export async function scanCalendarEvents(settings: CalendarConnectorSettings, op
 
   const window = calendarWindow(opts)
   let filtered: CalendarEvent[] = events.sort((a, b) => (a.startAt ?? Number.MAX_SAFE_INTEGER) - (b.startAt ?? Number.MAX_SAFE_INTEGER))
-  if (window.from != null) filtered = filtered.filter((event) => (event.endAt ?? event.startAt ?? 0) >= window.from!)
+  // DTEND is exclusive; an event with no DTEND (or no DTSTART) is placed by the time it has, never by the epoch.
+  if (window.from != null) filtered = filtered.filter((event) => (event.endAt != null && event.endAt > window.from!) || (event.startAt != null && event.startAt >= window.from!))
   if (window.to != null) filtered = filtered.filter((event) => (event.startAt ?? 0) < window.to!)
   if (opts.query?.trim()) {
     const q = opts.query.trim().toLowerCase()
@@ -277,7 +278,9 @@ function isAllDay(prop?: ParsedCalendarProperty): boolean {
 function calendarWindow(opts: CalendarListOptions): { from: number | null; to: number | null } {
   if (opts.day) {
     const start = startOfDay(opts.day)
-    return { from: start, to: start + 24 * 60 * 60_000 }
+    // A local day lasts 23 or 25 hours across a daylight-saving change, so end at the next local midnight.
+    const date = new Date(start)
+    return { from: start, to: new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime() }
   }
   return { from: parseBoundary(opts.from), to: parseBoundary(opts.to) }
 }

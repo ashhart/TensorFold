@@ -118,3 +118,61 @@ test "looped schedule: refusals" {
     try t.expectError(error.BadLoopCount, schedule.build(low, &linear, 3));
     try t.expectError(error.UnsupportedAdapterLayout, schedule.build(adapter, linear[0..32], 2));
 }
+
+fn legacySteps(a: looped.Adapter, linear: []const bool, passes: usize) schedule.Schedule {
+    const visits = @import("loop_legacy_test_ref.zig").expected(linear, .{
+        .start = a.core_start,
+        .end = a.core_end,
+        .count = passes,
+        .mhc = null,
+    });
+    var out: schedule.Schedule = .{ .passes = passes, .deltas = visits.deltas, .attentions = visits.attentions };
+    for (visits.slice(), 0..) |exec, i| {
+        var step: schedule.Step = .{
+            .exec = exec,
+            .role = .prelude,
+            .pass = 0,
+            .core = null,
+            .coda = null,
+            .entry = false,
+            .rows = null,
+        };
+        if (exec.layer >= a.core_end) {
+            step.role = .coda;
+            if (passes > 1 and exec.layer - a.core_end < a.coda_lora_layers) step.coda = exec.layer - a.core_end;
+        } else if (exec.layer >= a.core_start) {
+            step.role = .core;
+            step.pass = (i - a.core_start) / (a.core_end - a.core_start);
+            if (step.pass > 0) {
+                step.core = exec.layer - a.core_start;
+                step.entry = exec.layer == a.core_start;
+                step.rows = .{ .pass = step.pass - 1, .rem = passes - 1 - step.pass };
+            }
+        }
+        out.steps[out.len] = step;
+        out.len += 1;
+    }
+    return out;
+}
+
+fn firstMismatch(wanted: []const schedule.Step, actual: []const schedule.Step) ?usize {
+    for (wanted, actual, 0..) |w, a, i| if (!std.meta.eql(w, a)) return i;
+    return null;
+}
+
+test "Looped Qwen3.8-27B: every visit, state slot and adapter action matches the legacy schedule at T=1..4" {
+    const linear = kinds();
+    for (1..adapter.t_max + 1) |passes| {
+        const wanted = legacySteps(adapter, &linear, passes);
+        var actual = try schedule.build(adapter, &linear, passes);
+        try t.expectEqual(wanted.deltas, actual.deltas);
+        try t.expectEqual(wanted.attentions, actual.attentions);
+        try t.expectEqualDeep(wanted.slice(), actual.slice());
+        try t.expectEqual(@as(?usize, null), firstMismatch(wanted.slice(), actual.slice()));
+        if (passes > 1) {
+            const at = adapter.core_end;
+            actual.steps[at].exec.delta = actual.steps[at].exec.delta.? + 1;
+            try t.expectEqual(@as(?usize, at), firstMismatch(wanted.slice(), actual.slice()));
+        }
+    }
+}

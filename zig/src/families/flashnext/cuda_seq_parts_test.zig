@@ -157,7 +157,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const source = @embedFile("cuda_lanes_load.zig");
             const entry = std.mem.indexOf(u8, source, "pub fn open(") orelse return error.TestUnexpectedResult;
             const opened = std.mem.indexOfPos(u8, source, entry, "carve.open(gpa, ctx, o.tp)") orelse return error.TestUnexpectedResult;
-            const later = [_][]const u8{ "Glue.load(", "F.comparison(", "ranks.Session.init(", "Engine.initRank(", "dropPageCache(", "load_cache.finish" };
+            const later = [_][]const u8{ "Glue.load(", "F.comparison(", "ranks.Session.initWorld(", "Engine.initRank(", "dropPageCache(", "load_cache.finish" };
             for (later) |call| {
                 const at = std.mem.indexOfPos(u8, source, entry, call) orelse return error.TestUnexpectedResult;
                 try std.testing.expect(opened < at);
@@ -296,6 +296,287 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectEqual(held, carve.freeBytes());
             next_owner.give();
             try std.testing.expectEqual(carve.bytes(), carve.freeBytes());
+        }
+
+        const PoolMock = struct {
+            var next_ptr: u64 = 0x400000;
+            var allocs: usize = 0;
+            var frees: usize = 0;
+            var memsets: usize = 0;
+            var fail_next: bool = false;
+            var fail_memset: bool = false;
+            fn reset() void {
+                next_ptr = 0x400000;
+                allocs = 0;
+                frees = 0;
+                memsets = 0;
+                fail_next = false;
+                fail_memset = false;
+            }
+            fn cuAlloc(out: *u64, n: usize) callconv(.c) c_int {
+                if (fail_next) {
+                    fail_next = false;
+                    return cuda.abi.error_not_ready;
+                }
+                allocs += 1;
+                out.* = next_ptr;
+                next_ptr += std.mem.alignForward(usize, n, 256) + 256;
+                return 0;
+            }
+            fn cuFree(_: u64) callconv(.c) c_int {
+                frees += 1;
+                return 0;
+            }
+            fn cuMemsetAsync(_: u64, _: u8, _: usize, _: cuda.abi.Stream) callconv(.c) c_int {
+                if (fail_memset) {
+                    fail_memset = false;
+                    return cuda.abi.error_not_ready;
+                }
+                memsets += 1;
+                return 0;
+            }
+            fn makeDriver() cuda.Driver {
+                var d = driver();
+                d.api.cuMemAlloc_v2 = cuAlloc;
+                d.api.cuMemFree_v2 = cuFree;
+                d.api.cuMemsetD8Async = cuMemsetAsync;
+                return d;
+            }
+        };
+
+        test "Parts.takeKv picks smallest block in [len, 2*len] and evicts idle blocks on alloc failure" {
+            const Parts = @import("cuda_lane_parts.zig").Parts;
+            const a = std.testing.allocator;
+            PoolMock.reset();
+            var d = PoolMock.makeDriver();
+            var parts: Parts = .{ .on = true };
+            defer parts.deinit(a);
+
+            const b_small = try cuda.DeviceBuffer.alloc(&d, 512);
+            const b_big = try cuda.DeviceBuffer.alloc(&d, 2500);
+            const b_mid = try cuda.DeviceBuffer.alloc(&d, 1600);
+            const b_best = try cuda.DeviceBuffer.alloc(&d, 1200);
+            Parts.give(&parts.kvs, a, b_small);
+            Parts.give(&parts.kvs, a, b_big);
+            Parts.give(&parts.kvs, a, b_mid);
+            Parts.give(&parts.kvs, a, b_best);
+            PoolMock.allocs = 0;
+
+            // Best fit for 1000 is 1200 (within [1000, 2000]), not 512 (<1000), 1600 (larger), or 2500 (>2000).
+            const hit = try Parts.takeKv(&parts.kvs, &d, 1000);
+            try std.testing.expectEqual(b_best.ptr, hit.ptr);
+            try std.testing.expectEqual(@as(usize, 0), PoolMock.allocs);
+            Parts.give(&parts.kvs, a, hit);
+
+            // Miss (>2x larger and too small): alloc fails once, evicts all idle blocks, then retry succeeds.
+            PoolMock.fail_next = true;
+            var fresh = try Parts.takeKv(&parts.kvs, &d, 4096);
+            try std.testing.expectEqual(@as(usize, 1), PoolMock.allocs);
+            try std.testing.expectEqual(@as(usize, 4), PoolMock.frees);
+            try std.testing.expectEqual(@as(usize, 0), parts.kvs.items.len);
+            fresh.free();
+            try std.testing.expectEqual(@as(usize, 5), PoolMock.frees);
+        }
+
+        test "openPooled packs KV into one reused block, preserves carveout, and leaks zero allocations" {
+            const Parts = @import("cuda_lane_parts.zig").Parts;
+            const a = std.testing.allocator;
+            PoolMock.reset();
+            var d = PoolMock.makeDriver();
+            var stream: cuda.Stream = .{ .d = &d, .handle = null };
+            var engine: prompt.Engine = undefined;
+            engine.gpa = a;
+            engine.driver = &d;
+            engine.stream = &stream;
+            engine.eos = 7;
+            engine.chunk = 16;
+            engine.round_graph = .{};
+            engine.heads = .full;
+            engine.carve = null;
+
+            var parts: Parts = .{ .on = true };
+            var ps1: ?cuda.DeviceBuffer = null;
+            var pk1: ?cuda.DeviceBuffer = null;
+            var seq1 = try seq_parts.openPooled(&engine, a, &parts, 512, &ps1, &pk1);
+            try std.testing.expect(ps1 != null and pk1 != null);
+            try std.testing.expectEqual(@as(usize, 2), PoolMock.allocs);
+            try std.testing.expectEqual(@as(usize, 1), PoolMock.memsets);
+            for (seq1.kc) |b| try std.testing.expect(b.borrowed and b.ptr >= pk1.?.ptr and b.ptr % 256 == 0);
+            for (seq1.vc) |b| try std.testing.expect(b.borrowed and b.ptr >= pk1.?.ptr and b.ptr % 256 == 0);
+            for (seq1.ikc) |b| try std.testing.expect(b.borrowed and b.ptr >= pk1.?.ptr and b.ptr % 256 == 0);
+            for (seq1.pooled) |b| try std.testing.expect(b.borrowed and b.ptr >= pk1.?.ptr and b.ptr % 256 == 0);
+            const kv_ptr = pk1.?.ptr;
+            seq1.deinit(a);
+            try std.testing.expectEqual(@as(usize, 0), PoolMock.frees);
+            Parts.giveOpt(&parts.kvs, a, &pk1);
+            Parts.giveOpt(&parts.seqs, a, &ps1);
+
+            // Second open reuses both blocks with 0 device allocations and 1 memset (fixed block only).
+            var ps2: ?cuda.DeviceBuffer = null;
+            var pk2: ?cuda.DeviceBuffer = null;
+            var seq2 = try seq_parts.openPooled(&engine, a, &parts, 512, &ps2, &pk2);
+            try std.testing.expectEqual(@as(usize, 2), PoolMock.allocs);
+            try std.testing.expectEqual(@as(usize, 2), PoolMock.memsets);
+            try std.testing.expectEqual(kv_ptr, pk2.?.ptr);
+            seq2.deinit(a);
+            Parts.giveOpt(&parts.kvs, a, &pk2);
+            Parts.giveOpt(&parts.seqs, a, &ps2);
+
+            // Error rollback returns both blocks to Parts if newSeqInWithKv fails after taking them.
+            var ps_err: ?cuda.DeviceBuffer = null;
+            var pk_err: ?cuda.DeviceBuffer = null;
+            PoolMock.fail_memset = true;
+            try std.testing.expectError(error.NotReady, seq_parts.openPooled(&engine, a, &parts, 512, &ps_err, &pk_err));
+            try std.testing.expect(ps_err == null and pk_err == null);
+            try std.testing.expectEqual(@as(usize, 1), parts.seqs.items.len);
+            try std.testing.expectEqual(@as(usize, 1), parts.kvs.items.len);
+            try std.testing.expectError(error.UnexpectedTensor, seq_parts.openPooled(&engine, a, &parts, 0, &ps_err, &pk_err));
+
+            // Carveout active: skips part_kv so newSeqIn claims carveout planes.
+            const host = try a.alignedAlloc(u8, .fromByteUnits(std.heap.page_size_min), 64 << 20);
+            defer a.free(host);
+            var carve = carveout(&d, host, 64 << 20);
+            engine.carve = carve_mod.Plan.of(&carve, 2048, engine.heads);
+            var ps_c: ?cuda.DeviceBuffer = null;
+            var pk_c: ?cuda.DeviceBuffer = null;
+            var seq_c = try seq_parts.openPooled(&engine, a, &parts, 512, &ps_c, &pk_c);
+            try std.testing.expect(ps_c != null and pk_c == null and seq_c.carved.carve != null);
+            seq_c.deinit(a);
+            Parts.giveOpt(&parts.seqs, a, &ps_c);
+
+            // Cleanup frees every device allocation ever made.
+            parts.deinit(a);
+            try std.testing.expectEqual(PoolMock.allocs, PoolMock.frees);
+        }
+
+        test "Parts.kept caps idle KV pool at 64 and reuses long-to-short blocks within 2x" {
+            const Parts = @import("cuda_lane_parts.zig").Parts;
+            const a = std.testing.allocator;
+            PoolMock.reset();
+            var d = PoolMock.makeDriver();
+            var stream: cuda.Stream = .{ .d = &d, .handle = null };
+            var engine: prompt.Engine = undefined;
+            engine.gpa = a;
+            engine.driver = &d;
+            engine.stream = &stream;
+            engine.eos = 7;
+            engine.chunk = 16;
+            engine.round_graph = .{};
+            engine.heads = .full;
+            engine.carve = null;
+
+            var parts: Parts = .{ .on = true };
+            // Long-to-short within 2x (1024 -> 600) reuses the same KV block; >2x (1024 -> 256) allocates fresh.
+            var ps_long: ?cuda.DeviceBuffer = null;
+            var pk_long: ?cuda.DeviceBuffer = null;
+            var seq_long = try seq_parts.openPooled(&engine, a, &parts, 1024, &ps_long, &pk_long);
+            const long_kv_ptr = pk_long.?.ptr;
+            seq_long.deinit(a);
+            Parts.giveOpt(&parts.kvs, a, &pk_long);
+            Parts.giveOpt(&parts.seqs, a, &ps_long);
+
+            var ps_mid: ?cuda.DeviceBuffer = null;
+            var pk_mid: ?cuda.DeviceBuffer = null;
+            var seq_mid = try seq_parts.openPooled(&engine, a, &parts, 600, &ps_mid, &pk_mid);
+            try std.testing.expectEqual(long_kv_ptr, pk_mid.?.ptr);
+            try std.testing.expectEqual(@as(usize, 2), PoolMock.allocs);
+            seq_mid.deinit(a);
+            Parts.giveOpt(&parts.kvs, a, &pk_mid);
+            Parts.giveOpt(&parts.seqs, a, &ps_mid);
+
+            var ps_short: ?cuda.DeviceBuffer = null;
+            var pk_short: ?cuda.DeviceBuffer = null;
+            var seq_short = try seq_parts.openPooled(&engine, a, &parts, 256, &ps_short, &pk_short);
+            try std.testing.expect(pk_short.?.ptr != long_kv_ptr);
+            try std.testing.expectEqual(@as(usize, 3), PoolMock.allocs);
+            seq_short.deinit(a);
+            Parts.giveOpt(&parts.kvs, a, &pk_short);
+            Parts.giveOpt(&parts.seqs, a, &ps_short);
+
+            // Giving 70 KV blocks retains at most 64 and immediately frees the excess.
+            for (0..68) |_| {
+                const b = try cuda.DeviceBuffer.alloc(&d, 512);
+                Parts.give(&parts.kvs, a, b);
+            }
+            try std.testing.expectEqual(@as(usize, 64), parts.kvs.items.len);
+            try std.testing.expectEqual(@as(usize, 6), PoolMock.frees);
+
+            parts.deinit(a);
+            try std.testing.expectEqual(PoolMock.allocs, PoolMock.frees);
+        }
+
+        test "carved planes: newSeqInWithKv drains before destroying a held round graph and skips drain when none is held" {
+            const Ev = enum { sync, ctx_sync, destroy };
+            const Hook = struct {
+                var sync_fails = false;
+                var events: [8]Ev = undefined;
+                var len: usize = 0;
+                fn push(ev: Ev) void {
+                    if (len < events.len) {
+                        events[len] = ev;
+                        len += 1;
+                    }
+                }
+                fn streamSync(_: cuda.abi.Stream) callconv(.c) c_int {
+                    push(.sync);
+                    return if (sync_fails) cuda.abi.error_not_ready else 0;
+                }
+                fn ctxSync() callconv(.c) c_int {
+                    push(.ctx_sync);
+                    return if (sync_fails) cuda.abi.error_not_ready else 0;
+                }
+                fn execDestroy(_: cuda.abi.GraphExec) callconv(.c) c_int {
+                    push(.destroy);
+                    return 0;
+                }
+            };
+            const prev = cuda.copy_source.current();
+            cuda.copy_source.setCurrent(@ptrFromInt(0x7333));
+            defer cuda.copy_source.setCurrent(prev);
+            const a = std.testing.allocator;
+            var d = driver();
+            d.api.cuStreamSynchronize = Hook.streamSync;
+            d.api.cuCtxSynchronize = Hook.ctxSync;
+            d.api.cuGraphExecDestroy = Hook.execDestroy;
+            var stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x33) };
+            var engine: prompt.Engine = undefined;
+            engine.gpa = a;
+            engine.driver = &d;
+            engine.stream = &stream;
+            engine.eos = 7;
+            engine.chunk = 16;
+            engine.round_graph = .{};
+            engine.heads = .full;
+            engine.carve = null;
+
+            const block: cuda.DeviceBuffer = .{ .d = &d, .ptr = 0x1000_0000, .len = seq_parts.seqPartsBytes(.full), .borrowed = true };
+            const kv_block: cuda.DeviceBuffer = .{ .d = &d, .ptr = 0x2000_0000, .len = seq_parts.kvPartsBytes(256, .full), .borrowed = true };
+
+            // Without a held round graph, opening skips stream sync completely.
+            Hook.len = 0;
+            var seq0 = try seq_parts.newSeqInWithKv(&engine, 256, block, kv_block);
+            try std.testing.expectEqual(@as(usize, 0), Hook.len);
+            seq0.deinit(a);
+
+            // Failed drain leaves the held round graph intact and refuses the open.
+            engine.round_graph.exec = .{ .d = &d, .handle = @ptrFromInt(0x9) };
+            Hook.sync_fails = true;
+            Hook.len = 0;
+            try std.testing.expectError(error.NotReady, seq_parts.newSeqInWithKv(&engine, 256, block, kv_block));
+            try std.testing.expectEqualSlices(Ev, &.{ .sync, .ctx_sync }, Hook.events[0..Hook.len]);
+            try std.testing.expect(engine.round_graph.exec != null);
+
+            // Successful drain destroys the held round graph strictly after synchronization.
+            Hook.sync_fails = false;
+            Hook.len = 0;
+            var seq1 = try seq_parts.newSeqInWithKv(&engine, 256, block, kv_block);
+            try std.testing.expectEqualSlices(Ev, &.{ .sync, .destroy }, Hook.events[0..Hook.len]);
+            try std.testing.expect(engine.round_graph.exec == null);
+            seq1.deinit(a);
+        }
+
+        test {
+            _ = @import("cuda_kv_parts_test.zig").NS(S);
         }
     };
 }

@@ -4,12 +4,14 @@ export function boundedString(value: unknown, label: string, max: number, empty 
 }
 export function googleResourceId(value: unknown, label = 'resource ID'): string {
   const id = boundedString(value, label, 512)
-  if (/[\r\n\s/\\?#%]/.test(id) || id === '.' || id === '..') throw new Error(`Invalid ${label}.`)
+  // '#' is allowed: Google's own calendar ids carry it (addressbook#contacts@…), and it is percent-encoded below.
+  if (/[\r\n\s/\\?%]/.test(id) || id === '.' || id === '..') throw new Error(`Invalid ${label}.`)
   return encodeURIComponent(id)
 }
 export function googlePage(limit = 20, pageToken?: string): { maxResults: string; pageToken?: string } {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new Error('Choose between 1 and 50 results.')
-  if (pageToken !== undefined) boundedString(pageToken, 'page token', 2048)
+  // An empty token is the first page, as the return below treats it; the tool schema lets a model send one.
+  if (pageToken !== undefined && pageToken !== '') boundedString(pageToken, 'page token', 2048)
   return { maxResults: String(limit), ...(pageToken ? { pageToken } : {}) }
 }
 export function validEmail(value: unknown): string {

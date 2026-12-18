@@ -84,7 +84,7 @@ __device__ __forceinline__ float squares(Load load, int lane, int chunks) {
 #pragma unroll
                 for (int j = 0; j < kChunk; ++j) s = s + x[j] * x[j];
             }
-        return __shfl(s, 0);
+        return __shfl(s, 0, 32);
     }
     for (int c = lane; c < chunks; c += kLanes) {
         float x[kChunk];
@@ -132,7 +132,7 @@ __device__ __forceinline__ void retrieve(const Mix& a, size_t row, int n, Stage&
             if (lane == 0)
                 for (int q = 0; q < a.nq; ++q)
                     for (int e = 0; e < H; ++e) d[q] = d[q] + a.query[static_cast<size_t>(q) * H + e] * (s.at(e) * inv);
-            for (int q = 0; q < kMaxQueries; ++q) d[q] = __shfl(d[q], 0);
+            for (int q = 0; q < kMaxQueries; ++q) d[q] = __shfl(d[q], 0, 32);
         } else {
             for (int c = lane; c < chunks; c += kLanes) {
                 float x[kChunk];

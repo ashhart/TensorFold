@@ -98,3 +98,12 @@ test "the Bolt checkpoint's own config.json, when it is on this machine" {
     try std.testing.expectEqual(@as(usize, 496), c.experts);
     try std.testing.expectEqual(Moe{ .experts = 240, .width = 2048 }, c.layerMoe(1));
 }
+
+test "a Bolt block_type that is not a string is refused as BadConfig" {
+    const a = std.testing.allocator;
+    const text = try std.mem.replaceOwned(u8, a, bolt, "\"block_type\": \"mamba\"", "\"block_type\": 7");
+    defer a.free(text);
+    try std.testing.expect(!std.mem.eql(u8, text, bolt));
+    var why: Why = .{};
+    try std.testing.expectError(error.BadConfig, parse(a, text, &why));
+}

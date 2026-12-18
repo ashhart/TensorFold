@@ -34,7 +34,10 @@ fn noTokens(body: Value) bool {
 pub fn project(srv: *Server, cx: *Cx, reply: *chat.Reply, input: chat.Input, calls: ?[]Value) errors.Refused!void {
     try logprobs.project(srv, cx, reply, input.tools, calls);
     if (input.prompt_logprobs) |n| if (reply.prompt_rows) |rows| {
-        reply.prompt_logprobs = try logprobs.promptValue(srv, cx.a, rows, n);
+        reply.prompt_logprobs = logprobs.promptValue(srv, cx.a, rows, n) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.Failed => cx.other("the engine returned a non-finite prompt logprob"),
+        };
     };
     if (input.echo) try echo(srv, cx, reply, input);
 }

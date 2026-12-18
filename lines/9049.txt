@@ -1,0 +1,1 @@
+FSR: a reader may keep more Darwin reads in flight (`io_macos.readManyWide`); existing readers keep their queue (#9049).

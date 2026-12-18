@@ -95,8 +95,10 @@ function ago(from: number | null | undefined, now: number): string {
   const delta = Math.max(0, now - from)
   if (delta < 45_000) return 'just now'
   if (delta < 90_000) return '1m ago'
-  if (delta < 60 * 60_000) return `${Math.round(delta / 60_000)}m ago`
-  if (delta < 48 * 60 * 60_000) return `${Math.round(delta / (60 * 60_000))}h ago`
+  // Round before choosing the unit so 59m30s reads 1h ago and 47h30m reads 2d ago, never 60m or 48h.
+  const minutes = Math.round(delta / 60_000), hours = Math.round(delta / (60 * 60_000))
+  if (minutes < 60) return `${minutes}m ago`
+  if (hours < 48) return `${hours}h ago`
   return `${Math.round(delta / (24 * 60 * 60_000))}d ago`
 }
 
@@ -290,7 +292,8 @@ export function buildReadinessDoctor(input: ReadinessDoctorInput): DoctorCheck[]
     if (source.kind !== 'imap' && !hasValue(source.path)) return `${source.label || 'Email source'} needs a path.`
     return null
   }, 'Email has no inbox sources.', proof))
-  out.push(sourceCheck('slack', 'Slack', s.slack.sources, (source) => source.kind === 'api' && !hasSecret(source.token) ? `${source.label || 'Slack'} needs a bot token.` : null, 'Slack has no workspace sources.', proof))
+  // Live workspaces are saved as kind 'api_token'; only an 'export_dir' source reads files instead of a token.
+  out.push(sourceCheck('slack', 'Slack', s.slack.sources, (source) => source.kind !== 'export_dir' && !hasSecret(source.token) ? `${source.label || 'Slack'} needs a bot token.` : null, 'Slack has no workspace sources.', proof))
   out.push(sourceCheck('discord', 'Discord', s.discord.sources, (source) => !hasSecret(source.token) ? `${source.label || 'Discord'} needs a bot token.` : null, 'Discord has no bot sources.', proof))
   out.push(sourceCheck('mattermost', 'Mattermost', s.mattermost.sources, (source) => !hasValue(source.baseUrl) || !hasSecret(source.token) ? `${source.label || 'Mattermost'} needs a server URL and token.` : null, 'Mattermost has no server sources.', proof))
   out.push(sourceCheck('matrix', 'Matrix', s.matrix.sources, (source) => !hasValue(source.baseUrl) || !hasSecret(source.token) ? `${source.label || 'Matrix'} needs a homeserver URL and access token.` : null, 'Matrix has no homeserver sources.', proof))

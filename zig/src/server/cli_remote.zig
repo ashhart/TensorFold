@@ -2,9 +2,15 @@
 const std = @import("std");
 
 /// The three flags' rows in serve's table: the Mac pulls, and a GB10 build that serves exports produces.
-pub fn flags(comptime Flag: type, comptime produce: bool) [3]Flag {
-    const mac = @import("builtin").os.tag == .macos;
-    return .{ .{ .name = "--prefill-from", .native = mac }, .{ .name = "--mcdma-link", .native = mac }, .{ .name = "--mcdma-produce", .native = produce } };
+pub fn flags(comptime Flag: type, comptime produce: bool) @TypeOf(Flags(Flag, produce).all) {
+    return Flags(Flag, produce).all;
+}
+
+fn Flags(comptime Flag: type, comptime produce: bool) type {
+    return struct {
+        const mac = @import("builtin").os.tag == .macos;
+        const all = [_]Flag{ .{ .name = "--prefill-from", .native = mac }, .{ .name = "--mcdma-link", .native = mac }, .{ .name = "--mcdma-produce", .native = produce } };
+    };
 }
 
 /// cli.zig's apply for these flags: a malformed value is a usage error naming the flag; false for any other flag.
@@ -45,4 +51,16 @@ test "the remote prefill flags take an http URL and an mcdma-rpcd link name, and
     try std.testing.expectError(error.ExpectedHttpUrl, apply(&f, "--prefill-from", "gb10:8000"));
     try std.testing.expectError(error.ExpectedLinkName, apply(&f, "--mcdma-link", "a/b"));
     try std.testing.expect(!try apply(&f, "--context", "4096"));
+}
+
+test "table rows: remote flags retain names, order and native gates" {
+    const Flag = struct { name: []const u8, native: bool };
+    inline for (.{ false, true }) |produce| {
+        const rows = flags(Flag, produce);
+        try std.testing.expectEqual(@as(usize, 3), rows.len);
+        for (rows, [_][]const u8{ "--prefill-from", "--mcdma-link", "--mcdma-produce" }, 0..) |row, name, i| {
+            try std.testing.expectEqualStrings(name, row.name);
+            try std.testing.expectEqual(if (i == 2) produce else @import("builtin").os.tag == .macos, row.native);
+        }
+    }
 }

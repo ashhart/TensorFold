@@ -26,6 +26,7 @@ fn numeric(obj: std.json.ObjectMap, field: []const u8, want: f64) bool {
     return switch (v) {
         .integer => @as(f64, @floatFromInt(v.integer)) == want,
         .float => v.float == want,
+        .null => true,
         else => false,
     };
 }
@@ -104,4 +105,16 @@ test "Qwen4 HTTP rejects non-greedy, media, tool and invalid chat requests" {
         defer p.deinit();
         try std.testing.expectEqual(@as(u16, 400), check(p.value.object, model_id, i >= 3).?.status);
     }
+}
+
+test "Qwen4 HTTP takes a null sampling field as its default, as it does an absent one" {
+    const a = std.testing.allocator;
+    const ok = try std.json.parseFromSlice(std.json.Value, a,
+        \\{"temperature":null,"n":null,"top_p":null,"top_k":null,"min_p":null,"repetition_penalty":null,"frequency_penalty":null,"presence_penalty":null,"prompt":"x"}
+    , .{});
+    defer ok.deinit();
+    try std.testing.expect(check(ok.value.object, model_id, false) == null);
+    const bad = try std.json.parseFromSlice(std.json.Value, a, "{\"temperature\":null,\"top_p\":0.9,\"prompt\":\"x\"}", .{});
+    defer bad.deinit();
+    try std.testing.expectEqual(@as(u16, 400), check(bad.value.object, model_id, false).?.status);
 }

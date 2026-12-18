@@ -21,6 +21,7 @@ const pool_size = @import("pool_size.zig");
 const plain_rounds = @import("plain_rounds.zig");
 const ranks = @import("ranks.zig");
 const frags = @import("../../core/frags.zig");
+const act32 = @import("activation32.zig");
 const residency = @import("residency.zig");
 const Ref = wts.Ref;
 const lanes = @import("lanes");
@@ -60,6 +61,7 @@ pub const Engine = struct {
     ep_arena: std.heap.ArenaAllocator, // the link settings, alive as long as the link
     residency: ?residency.Resident = null,
     residency_enabled: bool = true,
+    residency_attach: residency.policy.Attach = .attached, // GLM_RESIDENCY_REQUEST_ONLY, validated at load
     boundary_trace: ?*mtl.resident.trace.Trace = null,
     vision: ?*vision_mod.Vision = null, // --vision: the image tower
     vision_rows: Ref = undefined, // bf16 [image tokens, hidden]: a prompt's image rows (vision only)
@@ -83,17 +85,20 @@ pub const Engine = struct {
 
     /// `load` with EP link `ep_path`, `vision`, `GLM_POOL_TOKENS` (`cap`: its pool) and `--drafter` flags.
     pub fn loadWith(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, cap: u32, ep_path: ?[]const u8, learn: bool, vision: ?vision_mod.Limits, defer_residency: bool, pool_tokens: ?u32, external_drafter: bool) !*Engine {
+        try @import("mixed_nax_gate.zig").check(platform.environment.rawText("TF_GLM_MIXED_NAX"));
         const keep_resident = try residency.policy.flag(platform.getenv("GLM_RESIDENCY"));
+        const attach = try residency.policy.requestOnly(platform.getenv("GLM_RESIDENCY_REQUEST_ONLY"));
         const e = try gpa.create(Engine); // undefined memory: the literal applies the defaults, the rest is set below
         errdefer gpa.destroy(e);
         e.* = .{ .gpa = undefined, .device = undefined, .queue = undefined, .event = undefined, .c = undefined, .k = undefined, .w = undefined, .arena = undefined, .s = undefined, .sc = undefined, .prompt_ids = undefined, .pick_ring = undefined, .pr = undefined, .ep = undefined, .ep_arena = undefined, .vision_rows = undefined, .keepalive_target = undefined, .limit = undefined };
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
-        const t0 = platform.c.mach_absolute_time();
+        const t0 = platform.machAbsoluteTime();
         e.gpa = gpa;
         e.ev = 0;
         e.residency = null;
         e.residency_enabled = keep_resident;
+        e.residency_attach = attach;
         e.boundary_trace = try residency.boundaryTrace();
         errdefer if (e.boundary_trace) |t| t.release();
         e.vision = null;
@@ -127,10 +132,10 @@ pub const Engine = struct {
         defer gpa.free(path);
         const f = try mtl.MappedFile.open(path);
         defer f.deinit();
-        e.c = try cfg.parse(gpa, f.bytes[0..f.size]);
+        e.c = try cfg.parseMetal(gpa, f.bytes[0..f.size]);
         if (!cfg.whole(e.c)) return error.NotGlm53Flash; // its kernels take the whole model's counts
-        if (e.draft_vocab == 0 or e.draft_vocab > e.c.vocab) e.draft_vocab = e.c.vocab;
-        e.draft_vocab -= e.draft_vocab % 4; // the head's kernel takes four rows a simdgroup
+        try act32.admitConfig(&e.c, ep_path != null, vision != null, external_drafter);
+        e.draft_vocab = try act32.normalizeDraftVocab(&e.c, e.draft_vocab);
         const model = try load_plan.modelHash(gpa, dir, f.bytes[0..f.size]);
         e.model_hash = model;
         if (platform.c.getenv("GLM_LAYERS")) |v| try cfg.subset(&e.c, std.fmt.parseInt(u32, std.mem.span(v), 10) catch return error.BadLayerCount);
@@ -156,8 +161,10 @@ pub const Engine = struct {
             e.k.deinit();
             gpa.destroy(e.k);
         }
+        if (e.c.isF32()) try e.k.enableF32(e.device);
         try frags.check(e.device, e.queue, gpa); // the fragment layout nax.h gives GLM's prompt and attention kernels
-        const chunked = if (platform.c.getenv("GLM_PROMPT")) |v| v[0] != '0' else true;
+        const chunked = !e.c.isF32() and (if (platform.c.getenv("GLM_PROMPT")) |v| v[0] != '0' else true);
+        if (e.c.isF32()) e.chunk_rows = st.max_rows;
         e.limit = try load_plan.loadLimit(e.device);
         const limit = e.limit.bytes;
         // --vision: the image tower and its rows count against the limit beside the weights and caches
@@ -194,15 +201,15 @@ pub const Engine = struct {
             e.chunk_rows = @min(e.chunk_rows, rows);
         }
         errdefer if (e.pr) |*p| p.deinit();
-        if (plan_bytes + e.arena.bytes + tower > limit) { // refused before any weight is read: the floor's one-Mac limit
+        if (!load_plan.fitsLoadLimit(plan_bytes, e.arena.bytes, tower, limit)) { // one-Mac limit before weight reads
             if (tower > 0) std.log.err("glm: --vision's image tower and its rows add {d:.1} GB", .{@as(f64, @floatFromInt(tower)) / 1e9});
             std.log.err("glm: {d:.1} GB of weights and {d:.1} GB of caches pass this Mac's {d:.1} GB load limit ({s}); load a layer subset or the expert-parallel pair, or set GLM_LOAD_LIMIT_GB (past 70% of RAM a load risks a watchdog panic)", .{ @as(f64, @floatFromInt(plan_bytes)) / 1e9, @as(f64, @floatFromInt(e.arena.bytes)) / 1e9, @as(f64, @floatFromInt(limit)) / 1e9, e.limit.source() });
             return error.OverMemoryLimit;
         }
         { // short of free memory: drop the checkpoint's own cached pages before the kernel takes other files' (#583)
-            const dropped_at = platform.c.mach_absolute_time();
+            const dropped_at = platform.machAbsoluteTime();
             if (page_cache.dropForLoad(gpa, dir, plan_bytes + e.arena.bytes + tower)) |d| {
-                if (d.dropped > 0) std.log.info("glm: dropped {d:.1} GiB of the checkpoint from the file cache, the {d:.1} GiB free memory lacked for the load ({d:.2} s)", .{ @as(f64, @floatFromInt(d.dropped)) / (1 << 30), @as(f64, @floatFromInt(d.deficit)) / (1 << 30), @as(f64, @floatFromInt(platform.c.mach_absolute_time() - dropped_at)) / 24e6 });
+                if (d.dropped > 0) std.log.info("glm: dropped {d:.1} GiB of the checkpoint from the file cache, the {d:.1} GiB free memory lacked for the load ({d:.2} s)", .{ @as(f64, @floatFromInt(d.dropped)) / (1 << 30), @as(f64, @floatFromInt(d.deficit)) / (1 << 30), @as(f64, @floatFromInt(platform.machAbsoluteTime() - dropped_at)) / 24e6 });
             } else |err| std.log.warn("glm: could not drop the checkpoint's cached pages ({s}); the load reads beside them", .{@errorName(err)});
         }
         e.w = try wts.load(gpa, e.device, dir, &e.c, 16, false);
@@ -210,9 +217,10 @@ pub const Engine = struct {
             e.w.deinit();
             gpa.destroy(e.w);
         }
-        if (!wts.native(e.w, &e.c)) try e.k.widen(gpa, e.device); // a width, split stack or layout past the 4/64 kernels
-        if (e.w.has_tfq3) try e.k.enableTfq3(gpa, e.device);
+        if (!e.c.isF32() and !wts.native(e.w, &e.c)) try e.k.widen(gpa, e.device); // non-4/64 width, split or layout
+        if (!e.c.isF32() and e.w.has_tfq3) try e.k.enableTfq3(gpa, e.device);
         try @import("draft_head_q4.zig").maybeMakeFromEnv(gpa, e.device, e.w, &e.c, external_drafter, e.w.bytes + e.arena.bytes + tower, limit);
+        try act32.admitWeights(e.w, &e.c);
         try e.prepare();
         if (link) |s| {
             const rows = e.c.byRows();
@@ -232,7 +240,7 @@ pub const Engine = struct {
             var quiet: Quiet = .{};
             _ = try e.generate(&ids, 2, &.{}, 0, .{ .ctx = &quiet, .prefilled = Quiet.prefilled, .tokens = Quiet.tokens, .cancelled = Quiet.cancelled });
         }
-        e.load_seconds = @as(f64, @floatFromInt(platform.c.mach_absolute_time() - t0)) / 24e6;
+        e.load_seconds = @as(f64, @floatFromInt(platform.machAbsoluteTime() - t0)) / 24e6;
         if (!defer_residency) residency.wire(e, io);
         return e;
     }
@@ -338,19 +346,21 @@ pub const Engine = struct {
         return error.GlmGpuTimeout;
     }
 
-    /// One bf16 row of `D` values from `src` to `dst`.
+    /// One activation row of `D` values from `src` to `dst` (bf16 or f32).
     pub fn copyRow(x: *const fwd.Ctx, enc: mtl.ComputeEncoder, src: Ref, dst: Ref, D: u32) void {
+        const n = x.c.actWords(D);
         enc.setPipeline(x.k.copy_u32);
         enc.setBuffer(src.buf, src.off, 0);
         enc.setBuffer(dst.buf, dst.off, 1);
-        enc.setValue(D / 2, 2);
-        enc.dispatchThreads(mtl.Size.of(D / 2, 1, 1), mtl.Size.of(256, 1, 1));
+        enc.setValue(n, 2);
+        enc.dispatchThreads(mtl.Size.of(n, 1, 1), mtl.Size.of(256, 1, 1));
     }
 
     pub fn u32s(r: Ref, n: usize) []u32 {
         return @as([*]u32, @ptrCast(@alignCast(r.addr())))[0..n];
     }
 
+    pub const captureBytes = checks.captureBytes;
     pub const capture = checks.capture;
     pub const trace = checks.trace;
     pub const forced = checks.forced;
@@ -376,7 +386,7 @@ pub const Engine = struct {
         e.s.reset();
         @memcpy(u32s(e.prompt_ids, prompt.len), prompt);
         var x = e.ctx();
-        const t_start = platform.c.mach_absolute_time();
+        const t_start = platform.machAbsoluteTime();
         // the prompt: windows of up to 16 rows, the MTP head taking each row with the token after it
         var at: u32 = 0;
         var last_n: u32 = 1;
@@ -405,7 +415,7 @@ pub const Engine = struct {
                 fwd.flipKda(&x);
                 const hidden = pr.streams.hidden;
                 if (last) { // the last row into the decode scratch: the head's first token, the MTP head's first row
-                    copyRow(&x, b.enc, hidden.at(@as(usize, n - 1) * D * 2), e.sc.hidden, D);
+                    copyRow(&x, b.enc, hidden.at(@as(usize, n - 1) * D * c.actBytes()), e.sc.hidden, D);
                     fwd.head(&x, &b, e.sc.hidden, e.sc.logits, e.sc.picks, 1);
                 }
                 if (d > 0 and absorb > 0) prompt_mod.mtp(pr, &px, b.enc, hidden, e.prompt_ids.at(@as(usize, at + 1) * 4), absorb, at);
@@ -413,7 +423,7 @@ pub const Engine = struct {
             } else {
                 fwd.backbone(&x, &b, e.prompt_ids.at(@as(usize, at) * 4), n, at);
                 fwd.flipKda(&x);
-                if (last) fwd.head(&x, &b, e.sc.hidden.at(@as(usize, n - 1) * D * 2), e.sc.logits, e.sc.picks, 1);
+                if (last) fwd.head(&x, &b, e.sc.hidden.at(@as(usize, n - 1) * D * c.actBytes()), e.sc.logits, e.sc.picks, 1);
                 if (d > 0 and absorb > 0) mtp.run(&x, &b, e.sc.hidden, e.prompt_ids.at(@as(usize, at + 1) * 4), absorb, at, e.sc.m_picks);
                 last_n = n;
             }
@@ -423,7 +433,7 @@ pub const Engine = struct {
         }
         x.draws = null; // the decode loop re-arms the target's sampled draw and each MTP draft's rule each round
         e.s.pos = P;
-        const t_prompt = platform.c.mach_absolute_time();
+        const t_prompt = platform.machAbsoluteTime();
         out.prefilled(out.ctx);
         var res: Result = .{ .reason = .length, .prompt_seconds = @as(f64, @floatFromInt(t_prompt - t_start)) / 24e6 };
         var tok = u32s(e.sc.picks, 1)[0];
@@ -436,7 +446,7 @@ pub const Engine = struct {
         if (max_tokens <= 1) return res;
         if (d == 0 and e.ep == null and e.copy_min == 0 and e.margins == null) {
             try plain_rounds.run(e, &x, tok, max_tokens, eos, out, &res);
-            res.decode_seconds = @as(f64, @floatFromInt(platform.c.mach_absolute_time() - t_prompt)) / 24e6;
+            res.decode_seconds = @as(f64, @floatFromInt(platform.machAbsoluteTime() - t_prompt)) / 24e6;
             return res;
         }
         var emitted: usize = 1;
@@ -458,7 +468,7 @@ pub const Engine = struct {
         var last_end: f64 = 0;
         var round_draws: fwd.Draws = .{}; // the current decode round's rules, rebuilt each round
         while (true) {
-            const t_enc = platform.c.mach_absolute_time();
+            const t_enc = platform.machAbsoluteTime();
             var b = e.begin();
             if (window > 0) { // the last window's kept rows (the prompt's windows kept all theirs)
                 fwd.keepKda(&x, b.enc, window, keep);
@@ -499,10 +509,10 @@ pub const Engine = struct {
                 if (keyed) x.draft_draws = &dd;
                 defer x.draft_draws = null;
                 if (keyed) dd = keyedDraft(e.sampling.?, e.s.pos + 1, e.draft_vocab);
-                mtp.run(&x, &b, e.sc.hidden.at(@as(usize, h0) * D * 2), next, keep, e.s.mtp_pos, if (copied > 0) null else e.sc.ids.at(4));
+                mtp.run(&x, &b, e.sc.hidden.at(@as(usize, h0) * D * c.actBytes()), next, keep, e.s.mtp_pos, if (copied > 0) null else e.sc.ids.at(4));
                 const base = e.s.mtp_pos + keep;
                 if (copied == 0) for (1..d) |j| {
-                    const h = if (j == 1) e.sc.m_x.at(@as(usize, keep - 1) * D * 2) else e.sc.m_x;
+                    const h = if (j == 1) e.sc.m_x.at(@as(usize, keep - 1) * D * c.actBytes()) else e.sc.m_x;
                     if (e.rank_log) x.m_row = @intCast(j);
                     if (keyed) dd = keyedDraft(e.sampling.?, e.s.pos + 1 + @as(u32, @intCast(j)), e.draft_vocab);
                     mtp.chain(&x, &b, h, e.sc.ids.at(j * 4), base + @as(u32, @intCast(j)) - 1, e.sc.ids.at((j + 1) * 4));
@@ -564,7 +574,7 @@ pub const Engine = struct {
                 break;
             }
         }
-        res.decode_seconds = @as(f64, @floatFromInt(platform.c.mach_absolute_time() - t_prompt)) / 24e6;
+        res.decode_seconds = @as(f64, @floatFromInt(platform.machAbsoluteTime() - t_prompt)) / 24e6;
         return res;
     }
 };

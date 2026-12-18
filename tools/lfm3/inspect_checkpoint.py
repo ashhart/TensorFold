@@ -3,6 +3,7 @@
 
 import argparse
 import collections
+import http.client
 import json
 import math
 import os
@@ -42,6 +43,8 @@ class Remote:
             raise InspectionError('Repository must have owner/name form')
         api = 'https://huggingface.co/api/models/' + repository + '/revision/'
         metadata = self.json_url(api + urllib.parse.quote(revision, safe=''))
+        if not isinstance(metadata, dict):
+            raise InspectionError('Hugging Face revision metadata must be a JSON object')
         self.revision = metadata.get('sha', '')
         if not re.fullmatch(r'[0-9a-f]{40}', self.revision):
             raise InspectionError('Hugging Face did not resolve a full commit revision')
@@ -75,7 +78,7 @@ class Remote:
                 if byte_range is not None and len(data) != byte_range[1] - byte_range[0] + 1:
                     raise InspectionError('Truncated byte-range response')
                 return (data, total) if with_total else data
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError) as exc:
             raise InspectionError(f'Cannot fetch {url}: {exc}') from exc
 
     @classmethod
@@ -163,9 +166,13 @@ def validate_tensor(name, tensor, data_length):
 
 def inspect(source):
     config = source.json('config.json')
+    if not isinstance(config, dict):
+        raise InspectionError('config.json must be a JSON object')
     index = None
     if 'model.safetensors.index.json' in source.files:
         index = source.json('model.safetensors.index.json')
+        if not isinstance(index, dict) or not isinstance(index.get('weight_map'), dict):
+            raise InspectionError('model.safetensors.index.json must contain a weight_map object')
         shard_names = sorted(set(index['weight_map'].values()))
     else:
         shard_names = sorted(name for name in source.files if name.endswith('.safetensors'))
@@ -175,6 +182,8 @@ def inspect(source):
     shard_data_lengths = {}
     for shard in shard_names:
         header, data_length = source.header(shard)
+        if not isinstance(header, dict):
+            raise InspectionError(f'Safetensors header must be a JSON object: {shard}')
         shard_data_lengths[shard] = data_length
         ranges = []
         for name, tensor in header.items():
@@ -191,7 +200,11 @@ def inspect(source):
         for start, end, name in sorted(ranges):
             if start < previous_end:
                 raise InspectionError(f'Overlapping tensor data: {name}')
+            if start != previous_end:
+                raise InspectionError(f'Unindexed tensor data before: {name}')
             previous_end = end
+        if previous_end != data_length:
+            raise InspectionError(f'Unindexed tensor data at end of shard: {shard}')
     if index is not None:
         if set(index['weight_map']) != set(tensors):
             raise InspectionError('Tensor index and shard headers disagree')
@@ -225,7 +238,8 @@ def main():
         if args.output:
             args.output.write_text(json.dumps(result, indent=2) + '\n')
         summary = {key: value for key, value in result.items() if key not in ('tensors', 'config')}
-        summary['quantization'] = result['config'].get('quantization', result['config'].get('quantization_config'))
+        cfg = result['config']
+        summary['quantization'] = cfg.get('quantization') if cfg.get('quantization') is not None else cfg.get('quantization_config')
         print(json.dumps(summary, indent=2))
     except (InspectionError, OSError, KeyError, TypeError) as exc:
         print(f'Checkpoint inspection failed: {exc}', file=sys.stderr)

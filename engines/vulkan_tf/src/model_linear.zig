@@ -102,6 +102,7 @@ pub fn dispatchLinearGroup(self: *const Model, enc: *gpu.Encoder, x_ref: BufferR
     for (projs) |pr| {
         const want_bf16 = (pr.lw.kind == .bf16 and self.p.gemm_wmma_bf16_native);
         const ready = if (want_bf16) (x_fmt == .bf16) else (x_fmt == .f16);
+        if (x_fmt != .none and !ready) enc.barrier();
         const used = self.dispatchLinear(enc, x_ref, pr.lw, pr.y_ref, rows, ready);
         if (used) x_fmt = if (want_bf16) .bf16 else .f16;
     }

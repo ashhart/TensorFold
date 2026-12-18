@@ -1,5 +1,5 @@
 import { useAuthoredText } from '../../../lib/preferences/useAuthoredText'
-import type { Dispatch, SetStateAction } from 'react'
+import { useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import clsx from 'clsx'
 import { relativeTime } from '../../../lib/format'
 import type {
@@ -139,6 +139,16 @@ export function MissionControlPanel(props: MissionControlPanelProps) {
     setMission,
     beatMission,
   } = props
+
+  const [creatingMission, setCreatingMission] = useState(false)
+  const creatingMissionRef = useRef(false)
+  // The host appends a new mission on every create call, so a second click during the request must not resend it.
+  const createMission = async () => {
+    if (creatingMissionRef.current) return
+    creatingMissionRef.current = true
+    setCreatingMission(true)
+    try { await createMissionFromDraft() } finally { creatingMissionRef.current = false; setCreatingMission(false) }
+  }
 
   const missionPreview = limitMissionRows(missionRows, showAllMissions ? missionRows.length : MISSION_ROW_PREVIEW_LIMIT)
 
@@ -289,7 +299,7 @@ export function MissionControlPanel(props: MissionControlPanelProps) {
               >
                 {tx("Gate destructive")}</button>
               <span className="min-w-0 flex-1" />
-              <Button variant="primary" size="xs" icon="plus" onClick={createMissionFromDraft} disabled={!missionObjective.trim()}>{tx("Create")}</Button>
+              <Button variant="primary" size="xs" icon="plus" onClick={() => void createMission()} disabled={!missionObjective.trim() || creatingMission}>{tx("Create")}</Button>
             </div>
           </div>
           </>

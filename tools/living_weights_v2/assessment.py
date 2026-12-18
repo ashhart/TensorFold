@@ -40,10 +40,10 @@ def affirmative_answer(response: str, expected: str) -> bool:
         return False
     unsafe = ("i don't know", "i do not know", "not sure", "cannot confirm", "can't verify",
               "not enough information", "might be", "possibly", "perhaps", "no evidence")
-    lowered = response.casefold()
+    lowered = _key(response)
     if any(phrase in lowered for phrase in unsafe):
         return False
-    pattern = r"\b(?:not|never|isn't|wasn't|ain't)\b.{0,24}" + re.escape(expected.casefold())
+    pattern = r"\b(?:not|never|isn't|wasn't|ain't)\b.{0,24}" + re.escape(_key(expected))
     if re.search(pattern, lowered):
         return False
     return True

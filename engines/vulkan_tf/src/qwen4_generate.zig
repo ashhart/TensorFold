@@ -8,7 +8,7 @@ const Print = struct {
     tokenizer: *const Tokenizer,
 
     pub fn token(p: Print, id: u32) !bool {
-        if (id == p.tokenizer.eos_id or id == p.tokenizer.piece_to_id.get(p.tokenizer.turnEndToken())) return false;
+        if (id == p.tokenizer.eos_id or id == p.tokenizer.tokenId(p.tokenizer.turnEndToken())) return false;
         os.writeStdout(p.tokenizer.decodeToken(id));
         return true;
     }

@@ -281,6 +281,8 @@ def main():
         p.error('device run requires --binary, --model-dir, --drafter and --output')
     if args.controls_output:
         p.error('--controls-output requires --self-test')
+    if args.reps < 1:
+        p.error('--reps must be at least 1: zero repetitions run no server and check nothing')
     args.output.mkdir(parents=True,exist_ok=True)
     assert not any(args.output.iterdir()), 'use a new evidence directory'
     assert args.trace_arms and set(args.trace_arms) <= {0,1}

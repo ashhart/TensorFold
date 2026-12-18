@@ -1,0 +1,16 @@
+{
+  "Canvas Preview": "Vista previa de lienzo",
+  "Copy HTML": "Copiar HTML",
+  "Copy failed.": "No se pudo copiar.",
+  "HTML Preview": "Vista previa HTML",
+  "HTML copied to clipboard.": "HTML copiado al portapapeles.",
+  "HTML saved.": "HTML guardado.",
+  "Isolated sandbox (scripts only, no app or network access)": "Entorno aislado (solo scripts, sin acceso a la aplicación ni a la red)",
+  "Live preview": "Vista previa en vivo",
+  "Preview HTML/SVG artifact": "Previsualizar artefacto HTML/SVG",
+  "Reload": "Recargar",
+  "SVG Preview": "Vista previa SVG",
+  "Sandboxed preview": "Vista previa en entorno aislado",
+  "Save HTML…": "Guardar HTML…",
+  "Save failed.": "No se pudo guardar."
+}

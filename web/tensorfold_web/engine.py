@@ -22,6 +22,7 @@ import httpx
 import psutil
 
 from . import engines, native
+from . import machine as machine_mod
 from . import settings as settings_mod
 from .engine_child import (
     _Child,
@@ -580,18 +581,19 @@ class Engine:
         """This machine's memory by holder: the engine, everything else, and what is left, with the headroom level."""
 
         vm = psutil.virtual_memory()
-        engine = None
+        engine, origin = None, None                # origin: "metric" (the engine reported it) or "rss" (host process)
         for k in ("active", "footprint"):
             if mem and isinstance(mem.get(k), (int, float)) and mem[k] > 0:
-                engine = int(mem[k])
+                engine, origin = int(mem[k]), "metric"
                 break
         if engine is None and self.owned and self.proc is not None:
             with contextlib.suppress(psutil.Error):
-                engine = psutil.Process(self.proc.pid).memory_info().rss
+                engine, origin = psutil.Process(self.proc.pid).memory_info().rss, "rss"
         free = int(vm.available)
         warn, bad = max(4 * GIB, 0.10 * vm.total), max(2 * GIB, 0.05 * vm.total)
-        return {"total": int(vm.total), "available": free, "engine": engine,
-                "headroom": "low" if free < bad else "tight" if free < warn else "ok"}
+        out = {"total": int(vm.total), "available": free, "engine": engine,
+               "headroom": "low" if free < bad else "tight" if free < warn else "ok"}
+        return machine_mod.with_card(out, self.proc if self.owned else None, origin)
 
 
 __all__ = ['COUNTERS', 'GIB', 'KV_FILL', 'LIMIT_ENV', 'LINE_MAX', 'LOG_LINES', 'LOG_MAX_BYTES', 'METRICS', 'Engine', 'Health', '_Child', '_num', 'build_command', 'kv_fill', 'memory_limit_env', 'parse_health', 'parse_load', 'parse_metrics', 'prompt_cache_of', 'rates_from_counters', 'streams_of', 'tensorfold_command', 'totals_of']

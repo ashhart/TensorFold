@@ -17,9 +17,10 @@ pub fn headers(arena: std.mem.Allocator, io: std.Io, dir: []const u8) !std.Strin
 pub fn headersFor(arena: std.mem.Allocator, io: std.Io, dir: []const u8, pfx: []const u8) !std.StringArrayHashMapUnmanaged(Src) {
     var files: std.StringArrayHashMapUnmanaged(void) = .empty;
     const index = try std.fs.path.join(arena, &.{ dir, "model.safetensors.index.json" });
-    if (std.Io.Dir.cwd().readFileAlloc(io, index, arena, .limited(64 << 20))) |text| {
-        const doc = try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{});
-        const map = (doc.object.get("weight_map") orelse return error.BadIndex).object;
+    if (std.Io.Dir.cwd().readFileAlloc(io, index, arena, .limited(st.index.max_bytes))) |text| {
+        // weightMap passes only string values that name a shard inside the model folder
+        const doc = std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}) catch return error.BadIndex;
+        const map = try st.index.weightMap(doc);
         var it = map.iterator();
         while (it.next()) |kv| if (std.mem.startsWith(u8, kv.key_ptr.*, pfx)) try files.put(arena, kv.value_ptr.string, {});
     } else |_| try files.put(arena, "model.safetensors", {});
@@ -62,12 +63,10 @@ pub fn towerPrefix(names: []const []const u8) ![]const u8 {
 /// The tower's prefix in `dir`: among the shard index's names, else the one file's.
 pub fn findPrefix(arena: std.mem.Allocator, io: std.Io, dir: []const u8) ![]const u8 {
     const index = try std.fs.path.join(arena, &.{ dir, "model.safetensors.index.json" });
-    const text = std.Io.Dir.cwd().readFileAlloc(io, index, arena, .limited(64 << 20)) catch return towerPrefix((try headersAt(arena, io, dir, "")).keys());
-    const doc = try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{});
-    if (doc != .object) return error.BadIndex;
-    const map = doc.object.get("weight_map") orelse return error.BadIndex;
-    if (map != .object) return error.BadIndex;
-    return towerPrefix(map.object.keys());
+    const limit: std.Io.Limit = .limited(st.index.max_bytes);
+    const text = std.Io.Dir.cwd().readFileAlloc(io, index, arena, limit) catch return towerPrefix((try headersAt(arena, io, dir, "")).keys());
+    const doc = std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}) catch return error.BadIndex;
+    return towerPrefix((try st.index.weightMap(doc)).keys());
 }
 
 pub fn readAll(fd: std.c.fd_t, dst: []u8, at: u64) !void {
@@ -118,6 +117,42 @@ test "Qwen-VL shards: a tower's shard gives each vision tensor's file, offset, e
         try readAll(fd, bytes, s.off);
         for (bytes) |b| try std.testing.expectEqual(@as(u8, @intCast(fill)), b);
     }
+}
+
+test "Qwen-VL shards: an index whose shard is not a string, or names a file outside the model folder, is refused" {
+    const io = std.testing.io;
+    var fixtures: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer fixtures.deinit();
+    const a = fixtures.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "model");
+    try tmp.dir.writeFile(io, .{ .sub_path = "outside.safetensors", .data = try shard(a) });
+    try tmp.dir.writeFile(io, .{ .sub_path = "model/model.safetensors", .data = try shard(a) });
+    const dir = try tmp.dir.realPathFileAlloc(io, "model", a);
+    const bad = [_][]const u8{
+        \\{"weight_map":{"vision_tower.a":4702111234474983745}}
+        ,
+        \\{"weight_map":{"vision_tower.a":"../outside.safetensors"}}
+        ,
+        \\{"weight_map":{"vision_tower.a":"model.safetensors","language.b":["x"]}}
+        ,
+        \\{"weight_map":"model.safetensors"}
+        ,
+        \\[1]
+        ,
+        "{",
+    };
+    for (bad) |text| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "model/model.safetensors.index.json", .data = text });
+        try std.testing.expectError(error.BadIndex, headers(a, io, dir));
+        try std.testing.expectError(error.BadIndex, findPrefix(a, io, dir));
+    }
+    const good =
+        \\{"weight_map":{"vision_tower.a":"model.safetensors","vision_tower.b":"model.safetensors"}}
+    ;
+    try tmp.dir.writeFile(io, .{ .sub_path = "model/model.safetensors.index.json", .data = good });
+    try std.testing.expectEqual(@as(usize, 2), (try headers(a, io, dir)).count());
 }
 
 test "Qwen-VL shards: the tower's prefix is what precedes its first block's norm1, in HF's and MLX's names" {

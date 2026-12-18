@@ -24,9 +24,11 @@ export function sourceDetail(settings: Settings | null | undefined, id: Assistan
     if (settings.imessage.enabled) return 'Enabled, not synced yet'
     return 'Not configured'
   }
-  const block = settings[id] as { sources: { enabled?: boolean }[]; lastSyncAt?: number | null }
+  const block = settings[id] as { sources: { enabled?: boolean; lastError?: string | null }[]; lastSyncAt?: number | null }
   const on = block.sources.filter((s) => s.enabled)
   if (!on.length) return 'Not configured'
+  const failed = on.find((s) => s.lastError)?.lastError
+  if (failed) return `Error: ${failed.slice(0, 40)}`
   const noun = NOUN[id] ?? 'source'
   const count = `${on.length} ${noun}${on.length === 1 ? '' : 's'}`
   return block.lastSyncAt ? `${count} · synced` : count

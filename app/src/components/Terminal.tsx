@@ -4,6 +4,7 @@ import clsx from 'clsx'
 import { api } from '../lib/ipc'
 import { Icon } from '../lib/icons'
 import { shortPath } from '../lib/format'
+import { isTextComposition } from '../lib/composer-keyboard'
 import type { WorkspaceLocation } from '../lib/types'
 
 interface Line { cmd: string; output: string; code: number }
@@ -31,6 +32,7 @@ export function Terminal({ cwd, workspace = null, onClose }: { cwd: string; work
     finally { setBusy(false); requestAnimationFrame(() => inputRef.current?.focus()) }
   }
   const onKey = (e: React.KeyboardEvent) => {
+    if (isTextComposition(e)) return
     if (e.key === 'Enter') { e.preventDefault(); run() }
     else if (e.key === 'ArrowUp') { e.preventDefault(); const i = hIdx < 0 ? history.length - 1 : Math.max(0, hIdx - 1); if (history[i] != null) { setHIdx(i); setCmd(history[i]) } }
     else if (e.key === 'ArrowDown') { e.preventDefault(); const i = hIdx + 1; if (i >= history.length) { setHIdx(-1); setCmd('') } else { setHIdx(i); setCmd(history[i]) } }

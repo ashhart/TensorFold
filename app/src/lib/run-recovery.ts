@@ -17,7 +17,8 @@ export function runRecovery(text: string): RunRecovery {
   if (/(?:out.of.memory|insufficient.memory|memory allocation failed|failed to allocate|\bOOM\b)/i.test(text)) return {
     title: 'The model needs more memory', guidance: 'Choose a smaller model or close other memory-heavy apps, then try a new request.', action: 'Open models', destination: 'models',
   }
-  if (/(?:context[_ -](?:length|window)|maximum context|too many tokens|prompt is too long)/i.test(text)) return {
+  // llama.cpp says "exceeds the available context size"; Gemini says "maximum number of tokens allowed".
+  if (/(?:context[_ -](?:length|window)|maximum context|too many tokens|prompt is too long|exceeds? the available context size|exceed_context_size_error|maximum number of tokens allowed)/i.test(text)) return {
     title: 'This conversation is too large', guidance: 'Compact this conversation in AI settings or start a new chat with the context you need.', action: 'Open models', destination: 'models',
   }
   if (/(?:ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|fetch failed|failed to fetch|connection refused|network error|endpoint.*unavailable)/i.test(text)) return {

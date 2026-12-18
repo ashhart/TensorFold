@@ -45,12 +45,17 @@ const P = struct {
         defer arena.deinit();
         var why: []const u8 = "";
         const pool = try @import("cuda_family_memory.zig").pool(arena.allocator(), io, &p.context, &why) orelse return error.Qwen4MemoryBudget;
-        return pool.room(C.usage(false).device);
+        // A shared pool (one memory for host and device) also holds the capped PLE pages: they leave the device's room.
+        const ple = if (try F.ple_bound.capFromEnv()) |cap| (if (try p.sharedPool()) cap else 0) else 0;
+        return pool.room(C.usage(false).device) -| ple;
     }
     pub fn sharedPool(p: *Self) !bool {
         return try p.context.attribute(.integrated) != 0;
     }
     pub fn pinnedRoom(_: *Self, a: std.mem.Allocator, io: std.Io) !u64 {
+        return hostRoom(a, io);
+    }
+    pub fn hostRoom(a: std.mem.Allocator, io: std.Io) !u64 {
         const memory = @import("cuda_memory.zig");
         const text = memory.procText(a, io, "/proc/meminfo") orelse return error.Qwen4PinnedBudgetUnavailable;
         defer a.free(text);
@@ -60,7 +65,8 @@ const P = struct {
     }
     const Loader = struct {
         pub fn load(_: @This(), a: std.mem.Allocator, b: *B, c: *const F.Config, problem: *F.Problem) !G {
-            var g = try G.load(a, b, c, problem, .{ .projection = C.kernels.qwen4_projection, .hc_scalar = C.kernels.qwen4_hc, .hc = C.kernels.flashnext_hc, .gdn = C.kernels.qwen4_gdn, .attention = C.kernels.flashnext_attn, .batch = C.kernels.flashnext_batch, .ple = C.kernels.qwen4_ple }, .hf);
+            const images: G.Images = .{ .projection = C.kernels.qwen4_projection, .hc_scalar = C.kernels.qwen4_hc, .hc = C.kernels.flashnext_hc, .gdn = C.kernels.qwen4_gdn, .attention = C.kernels.flashnext_attn, .batch = C.kernels.flashnext_batch, .ple = C.kernels.qwen4_ple };
+            var g = try F.ple_bound.loadBounded(G, a, try F.ple_bound.capFromEnv(), G.load, .{ a, b, c, problem, images, .hf });
             // TF_PLE_READAHEAD=0 reads PLE rows unadvised; the startup check refuses text other than 0 or 1
             g.ple_readahead = @import("sys").environment.read(bool, "TF_PLE_READAHEAD", true) catch true;
             if (F.profile.requested()) |every| g.profile = .{ .every = every };
@@ -78,7 +84,7 @@ const P = struct {
         return DraftKernels.load(a, &p.storage, .{ .draft = C.kernels.qwen4_dflash2, .topk = C.kernels.inkling2_dflash2, .rows = C.kernels.inkling2_rows });
     }
     pub fn healthy(p: *const Self) bool {
-        return p.context.healthy();
+        return p.storage.healthy() and p.context.healthy();
     }
     pub fn close(p: *Self) !void {
         try p.storage.drain();
@@ -96,11 +102,19 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
         problem.* = why;
         return null;
     }
+    if (try F.ssd_sparse_state.liveRefusalProcess(a)) |why| {
+        problem.* = why;
+        return null;
+    }
     if (try o.slideRefusal(a, "CUDA")) |why| {
         problem.* = why;
         return null;
     }
     if (F.native_host.refusal(o)) |why| {
+        problem.* = why;
+        return null;
+    }
+    if (try pleBoundRefusal(a, io, o)) |why| {
         problem.* = why;
         return null;
     }
@@ -121,6 +135,17 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
         problem.* = try std.fmt.allocPrint(a, "Qwen4 CUDA refused {s}: {s}{s}", .{ if (p.name().len > 0) p.name() else "native load", @errorName(err), p.fit_hint[0..p.fit_hint_len] });
         return null;
     };
+}
+
+/// TF_QWEN4_PLE_HOST_MIB's combinations that cannot hold the cap, refused by name before the checkpoint opens.
+fn pleBoundRefusal(a: std.mem.Allocator, io: std.Io, o: Api.Open) !?[]const u8 {
+    const cap = (F.ple_bound.capFromEnv() catch return "TF_QWEN4_PLE_HOST_MIB: a whole MiB count from 0 to 1048576") orelse return null;
+    if (@import("builtin").os.tag != .linux) return "TF_QWEN4_PLE_HOST_MIB: Qwen4 releases capped PLE pages on Linux only; unset it";
+    if (try F.reader.Reader.lazyMaps()) return "TF_QWEN4_PLE_HOST_MIB: TF_QWEN4_LAZY_MAPS=1 already reads PLE rows unmapped; unset one";
+    if (F.exl3_checkpoint.matches(a, io, o.dir, o.model_type)) return "TF_QWEN4_PLE_HOST_MIB: EXL3 n-gram tables are decoded from mapped codes; unset it";
+    const room = P.hostRoom(a, io) catch return "TF_QWEN4_PLE_HOST_MIB: available host memory cannot be measured";
+    if (cap > room) return try std.fmt.allocPrint(a, "TF_QWEN4_PLE_HOST_MIB: {d} MiB is more than the host's {d} MiB available", .{ cap >> 20, room >> 20 });
+    return null;
 }
 
 test "slide admission: qwen4_cuda refuses before checkpoint or device access" {
@@ -176,4 +201,26 @@ test "Qwen4 EXL3 CUDA admission: default off refuses EXL3 and leaves non-EXL3 un
     var opt_why: []const u8 = "";
     try std.testing.expect((try open(a, a, io, exl3_open, &opt_why)) == null);
     try std.testing.expect(std.mem.indexOf(u8, opt_why, "TF_QWEN4_CUDA_EXL3=1") == null);
+}
+
+test "Qwen4 SSD sparse state live boundary refuses 1 and malformed values by name before device open" {
+    const sys = @import("sys");
+    const name = F.ssd_sparse_state.env_name;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const before: ?[:0]u8 = if (std.c.getenv(name)) |v| try std.testing.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        if (before) |v| {
+            _ = sys.env.setenv(name, v.ptr, 1);
+            std.testing.allocator.free(v);
+        } else _ = sys.env.unsetenv(name);
+    }
+    const req: Api.Open = .{ .dir = "/nonexistent-qwen4-ssd-sparse", .model_type = "qwen4" };
+    for ([_][:0]const u8{ "1", "2", "", "true" }) |raw| {
+        _ = sys.env.setenv(name, raw.ptr, 1);
+        var why: []const u8 = "";
+        try std.testing.expect((try open(a, a, std.testing.io, req, &why)) == null);
+        try std.testing.expect(std.mem.indexOf(u8, why, name) != null);
+    }
 }

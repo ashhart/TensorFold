@@ -17,6 +17,7 @@ pub const umt5 = @import("umt5_clean.zig");
 pub const spiece = @import("spiece_load.zig");
 const Allocator = std.mem.Allocator;
 pub const Memo = @import("memo.zig").Memo;
+pub const split_barrier = @import("split_barrier.zig");
 pub const eos = @import("checkpoint_eos"); // a shared module: std-only families read it too
 pub const identity = @import("identity.zig").identity; // what ids mean as loaded: what Recall keys its record by
 
@@ -588,4 +589,8 @@ fn firstSplit(p: *steps.PreTokenizer) ?*@FieldType(steps.PreTokenizer, "split") 
         else => {},
     }
     return null;
+}
+
+test {
+    _ = split_barrier;
 }

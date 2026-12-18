@@ -39,11 +39,18 @@ pub fn computeStageSubgroupConfig(
     };
 }
 
+const cache_io = @import("pack_cache_io.zig");
+
 pub const Methods = struct {
     pub fn loadPipelineCacheFile(self: *Context, path: []const u8) void {
         if (self.pipeline_cache_path) |old| self.a.free(old);
         self.pipeline_cache_path = self.a.dupe(u8, path) catch null;
         self.capture_isa = false;
+
+        if (std.mem.lastIndexOfAny(u8, path, "/\\")) |sep| {
+            if (sep > 0 and !os.isOwnedDir(self.a, path[0..sep])) return;
+        }
+        if (!os.isOwnedFile(self.a, path)) return;
 
         const data = os.readFileAlloc(self.a, path) catch return;
         defer self.a.free(data);
@@ -74,9 +81,23 @@ pub const Methods = struct {
             return;
         }
         if (std.mem.lastIndexOfAny(u8, path, "/\\")) |sep| {
-            if (sep > 0) os.ensureDir(self.a, path[0..sep]);
+            if (sep > 0) {
+                os.makeDirs(self.a, path[0..sep]) catch return;
+                if (!os.isOwnedDir(self.a, path[0..sep])) return;
+            }
         }
-        os.writeFile(self.a, path, buf[0..size]) catch {};
+        const tmp_path = std.fmt.allocPrint(self.a, "{s}.tmp.{d}", .{ path, cache_io.currentPid() }) catch return;
+        defer self.a.free(tmp_path);
+        var sf = cache_io.StreamFile.create(self.a, tmp_path) catch return;
+        var renamed = false;
+        defer if (!renamed) {
+            sf.close();
+            cache_io.removeFile(self.a, tmp_path);
+        };
+        sf.writeAll(buf[0..size]) catch return;
+        sf.close();
+        cache_io.atomicRename(self.a, tmp_path, path) catch return;
+        renamed = true;
     }
 
     pub fn createPipeline(self: *Context, spv_words: []const u32, name: []const u8, require_wave32: bool) Error!Pipeline {
@@ -145,7 +166,8 @@ pub const Methods = struct {
         var val: u32 = 0;
         var digits: usize = 0;
         while (i < text.len and text[i] >= '0' and text[i] <= '9') : (i += 1) {
-            val = val * 10 + (text[i] - '0');
+            val = std.math.mul(u32, val, 10) catch return null;
+            val = std.math.add(u32, val, text[i] - '0') catch return null;
             digits += 1;
         }
         if (digits > 0 and (val == 16 or val == 32 or val == 64)) return val;
@@ -171,7 +193,7 @@ pub const Methods = struct {
         }
 
         var out: std.ArrayList(u8) = .empty;
-        errdefer out.deinit(a);
+        defer out.deinit(a);
         const pname = std.mem.sliceTo(&p.name, 0);
 
         for (execs[0..exec_count], 0..) |*ex, idx| {
@@ -293,3 +315,118 @@ pub const Methods = struct {
         return out.toOwnedSlice(a) catch null;
     }
 };
+
+test "pipeline ISA optional allocation failure releases output" {
+    const Fake = struct {
+        fn writeName(dst: *[vk.VK_MAX_DESCRIPTION_SIZE]u8, src: []const u8) void {
+            @memset(dst, 0);
+            @memcpy(dst[0..src.len], src);
+        }
+        fn propsGrowth(
+            _: vk.VkDevice,
+            _: *const vk.VkPipelineInfoKHR,
+            count: *u32,
+            out: ?[*]vk.VkPipelineExecutablePropertiesKHR,
+        ) callconv(vk.VKAPI_CALL) vk.VkResult {
+            count.* = 2;
+            if (out) |ptr| {
+                writeName(&ptr[0].name, "host0");
+                ptr[0].subgroupSize = 32;
+                var long_name: [192]u8 = @splat('x');
+                @memcpy(long_name[0..5], "host1");
+                writeName(&ptr[1].name, &long_name);
+                ptr[1].subgroupSize = 32;
+            }
+            return vk.VK_SUCCESS;
+        }
+        fn propsExact(
+            _: vk.VkDevice,
+            _: *const vk.VkPipelineInfoKHR,
+            count: *u32,
+            out: ?[*]vk.VkPipelineExecutablePropertiesKHR,
+        ) callconv(vk.VKAPI_CALL) vk.VkResult {
+            count.* = 2;
+            if (out) |ptr| {
+                writeName(&ptr[0].name, "host0");
+                ptr[0].subgroupSize = 32;
+                writeName(&ptr[1].name, "host1");
+                ptr[1].subgroupSize = 32;
+            }
+            return vk.VK_SUCCESS;
+        }
+        fn statsEmpty(
+            _: vk.VkDevice,
+            _: *const vk.VkPipelineExecutableInfoKHR,
+            count: *u32,
+            _: ?[*]vk.VkPipelineExecutableStatisticKHR,
+        ) callconv(vk.VKAPI_CALL) vk.VkResult {
+            count.* = 0;
+            return vk.VK_SUCCESS;
+        }
+        fn irsEmpty(
+            _: vk.VkDevice,
+            _: *const vk.VkPipelineExecutableInfoKHR,
+            count: *u32,
+            _: ?[*]vk.VkPipelineExecutableInternalRepresentationKHR,
+        ) callconv(vk.VKAPI_CALL) vk.VkResult {
+            count.* = 0;
+            return vk.VK_SUCCESS;
+        }
+    };
+
+    var dummy_dev: usize = 1;
+    var ctx: Context = undefined;
+    ctx.device = @ptrCast(&dummy_dev);
+    ctx.caps = .{ .has_exec_props = true, .min_subgroup_size = 32, .max_subgroup_size = 32 };
+    ctx.dev.getPipelineExecutablePropertiesKHR = &Fake.propsGrowth;
+    ctx.dev.getPipelineExecutableStatisticsKHR = &Fake.statsEmpty;
+    ctx.dev.getPipelineExecutableInternalRepresentationsKHR = &Fake.irsEmpty;
+
+    var pipe = Pipeline{ .handle = 7, .wave32 = true };
+    @memcpy(pipe.name[0..4], "host");
+
+    var saw_post_header_refusal = false;
+    var saw_success = false;
+    for (0..16) |fail_idx| {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{
+            .fail_index = fail_idx,
+            .resize_fail_index = 0,
+        });
+        const dumped = Methods.dumpPipelineIsa(&ctx, pipe, failing.allocator());
+        if (dumped) |buf| {
+            defer failing.allocator().free(buf);
+            saw_success = true;
+            try std.testing.expect(std.mem.indexOf(u8, buf, "=== Pipeline host | Executable 0: host0 (subgroupSize=32) ===\n") != null);
+            break;
+        }
+        try std.testing.expect(failing.has_induced_failure);
+        try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+        if (fail_idx >= 2) saw_post_header_refusal = true;
+    }
+    try std.testing.expect(saw_post_header_refusal);
+    try std.testing.expect(saw_success);
+
+    ctx.dev.getPipelineExecutablePropertiesKHR = &Fake.propsExact;
+    const exact = Methods.dumpPipelineIsa(&ctx, pipe, std.testing.allocator).?;
+    defer std.testing.allocator.free(exact);
+    const expected =
+        "=== Pipeline host | Executable 0: host0 (subgroupSize=32) ===\n" ++
+        "=== Pipeline host | Executable 1: host1 (subgroupSize=32) ===\n";
+    try std.testing.expectEqualStrings(expected, exact);
+
+    ctx.caps.has_exec_props = false;
+    var no_alloc = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    try std.testing.expect(Methods.dumpPipelineIsa(&ctx, pipe, no_alloc.allocator()) == null);
+    try std.testing.expect(!no_alloc.has_induced_failure);
+}
+
+test "gpu_pipeline: ISA wave sizes refuse decimal overflow" {
+    for ([_][]const u8{
+        "wavefront_size: 4294967296",                     "wavefront_size: 4294967312",
+        "wavefront_size: 999999999999999999999999999999", "wavefront_size: 128",
+        "wavefront_size:",                                "unrelated text",
+    }) |text| try std.testing.expectEqual(@as(?u32, null), Methods.parseIsaWavefrontSize(text));
+    try std.testing.expectEqual(@as(?u32, 16), Methods.parseIsaWavefrontSize("wavefront_size: 16"));
+    try std.testing.expectEqual(@as(?u32, 32), Methods.parseIsaWavefrontSize("x wavefront_size:\t32\n"));
+    try std.testing.expectEqual(@as(?u32, 64), Methods.parseIsaWavefrontSize("wavefront_size: 64 suffix"));
+}

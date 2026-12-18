@@ -13,6 +13,7 @@ pub const Plan = struct {
     openers: []const u32 = &.{}, // the special tokens that open any message
     assistant: []const u32 = &.{}, // the tokens that open an assistant message
     min_chunk: u32 = 256,
+    anchor: bool = false,
 
     /// Resume points: every assistant message's start, and the second message's.
     fn points(p: Plan, a: Allocator, ids: []const u32) ![]u32 {
@@ -55,7 +56,13 @@ pub const Plan = struct {
 
     /// The starts of a request over `ids`: `starts` with the system prompt's cut, so a warm pass and a turn agree.
     pub fn request(p: Plan, a: Allocator, ids: []const u32, system_len: usize) ![]const u32 {
-        return withCut(a, try p.starts(a, ids), if (p.step > 0) @intCast(@max(system_len, 1) - 1) else 0, ids.len, p.min_chunk);
+        const cuts = try p.starts(a, ids);
+        if (p.anchor and p.step != 0 and system_len == 0) {
+            const last = if (cuts.len > 0) cuts[cuts.len - 1] else 0;
+            const header = last != 0 and p.assistant.len > 0 and std.mem.startsWith(u32, ids[last..], p.assistant);
+            return @import("suffix_cut.zig").plan(a, cuts, ids.len, header);
+        }
+        return withCut(a, cuts, if (p.step > 0) @intCast(@max(system_len, 1) - 1) else 0, ids.len, p.min_chunk);
     }
 };
 
@@ -189,4 +196,22 @@ test "chunk starts match PrefillPlan.chunks" {
     try std.testing.expectEqualSlices(u32, &.{ 8, 14, 22, 28 }, try (Plan{ .step = 8, .openers = &.{10}, .assistant = &.{ 10, 7 }, .min_chunk = 4 }).starts(a, &talk));
     try std.testing.expectEqualSlices(u32, &.{ 8, 16 }, try (Plan{ .step = 8 }).starts(a, &ids));
     try std.testing.expectEqualSlices(u32, &.{}, try (Plan{}).starts(a, &ids));
+}
+
+test "turn starts: optional suffix leaves the default plan and system cuts unchanged" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var ids: [2048]u32 = @splat(0);
+    const ordinary: Plan = .{ .step = 4096, .min_chunk = 1, .assistant = &.{ 7, 4 } };
+    var active = ordinary;
+    active.anchor = true;
+    try t.expectEqualSlices(u32, &.{}, try ordinary.request(a, &ids, 0));
+    try t.expectEqualSlices(u32, &.{1920}, try active.request(a, &ids, 0));
+    ids[2040] = 7;
+    ids[2041] = 4;
+    try t.expectEqualSlices(u32, &.{2040}, try ordinary.request(a, &ids, 0));
+    try t.expectEqualSlices(u32, &.{1920}, try active.request(a, &ids, 0));
+    try t.expectEqualSlices(u32, try ordinary.request(a, &ids, 827), try active.request(a, &ids, 827));
 }

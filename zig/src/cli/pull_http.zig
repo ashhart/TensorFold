@@ -154,6 +154,8 @@ fn operate(userdata: ?*anyopaque, op: Io.Operation) Io.Cancelable!Io.Operation.R
         route.stalled();
         return .{ .net_read = error.ConnectionTimedOut };
     }
+    if (builtin.os.tag == .windows and (op == .net_read or op == .net_write))
+        return @import("pull_windows_stream.zig").operate(inner(userdata), op);
     return threaded_vtable.operate(userdata, op);
 }
 

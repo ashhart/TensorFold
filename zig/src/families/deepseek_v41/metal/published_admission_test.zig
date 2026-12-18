@@ -94,14 +94,29 @@ test "published admission: actual config formats and default drafts predicate, w
     try t.expectEqual(@as(u32, 3), exl3.mtp_layers);
     try pipelines.check(&exl3);
     try pipelines.check(&fp8);
-    try t.expectError(error.DsparkOnExl3, admission.checkDrafts(&exl3, true));
+    // both formats run a block drafter: the MTP shapes, not the storage, decide admission
+    try admission.checkDrafts(&exl3, true);
     try admission.checkDrafts(&exl3, false);
     try admission.checkDrafts(&fp8, true);
     var no_mtp = exl3;
     no_mtp.mtp_layers = 0;
     try admission.checkDrafts(&no_mtp, true);
     try t.expectError(error.NoDspark, dspark_weights.load(t.allocator, t.io, undefined, undefined, &no_mtp));
-    try t.expectError(error.DsparkOnExl3, dspark_weights.load(t.allocator, t.io, undefined, undefined, &exl3));
+    var no_targets = exl3;
+    no_targets.dspark_targets = host.config.Ids.of(&.{});
+    try t.expectError(error.DsparkOnExl3, admission.checkDrafts(&no_targets, true));
+    var no_experts = exl3;
+    no_experts.dspark_experts = 0;
+    try t.expectError(error.DsparkOnExl3, admission.checkDrafts(&no_experts, true));
+    var no_block = exl3;
+    no_block.dspark_block = 0;
+    try t.expectError(error.DsparkOnExl3, admission.checkDrafts(&no_block, true));
+    var wide_block = exl3;
+    wide_block.dspark_block = 17;
+    try t.expectError(error.DsparkOnExl3, admission.checkDrafts(&wide_block, true));
+    var no_picks = exl3;
+    no_picks.dspark_topk = 0;
+    try t.expectError(error.DsparkOnExl3, admission.checkDrafts(&no_picks, true));
 }
 
 test "published admission: EXL3 groups keep real mixed widths instead of a four-bit fallback" {

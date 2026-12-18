@@ -128,7 +128,8 @@ function textFromEvent(event: any, alreadyStreamed: boolean): string {
   if (type.endsWith('.delta') && typeof event.delta === 'string') return event.delta
   if (type === 'item.completed') {
     const item = event.item || {}
-    if (alreadyStreamed) return ''
+    // A reasoning item is the model's thinking summary, not the answer; statusFromEvent already reports it.
+    if (alreadyStreamed || item.type === 'reasoning') return ''
     if (item.type === 'agent_message' && typeof item.text === 'string') return item.text
     if (typeof item.text === 'string') return item.text
     if (typeof item.content === 'string') return item.content
@@ -264,6 +265,7 @@ export async function* streamCodexCli(params: CodexCliParams): AsyncGenerator<Co
 
   const lines = readline.createInterface({ input: proc.stdout })
   let streamed = false
+  let deltaStreamed = false
   let completed = false
   try {
     for await (const line of lines) {
@@ -280,11 +282,15 @@ export async function* streamCodexCli(params: CodexCliParams): AsyncGenerator<Co
       }
       const status = statusFromEvent(event)
       if (status) yield { type: 'reasoning', text: `${status}\n` }
-      const content = textFromEvent(event, streamed)
+      // Only deltas already carry a completed message's text; a later agent_message after a preamble is new text.
+      const content = textFromEvent(event, deltaStreamed)
       if (content) {
+        const text = streamed && !deltaStreamed ? `\n\n${content}` : content
         streamed = true
-        yield { type: 'content', text: content }
+        yield { type: 'content', text }
       }
+      if (eventType.endsWith('.delta')) deltaStreamed ||= !!content
+      else if (eventType === 'item.completed' || eventType === 'message') deltaStreamed = false
     }
     completed = true // stdout reached EOF naturally; the exit-code await below is valid
   } finally {
@@ -297,10 +303,12 @@ export async function* streamCodexCli(params: CodexCliParams): AsyncGenerator<Co
     if (!completed && proc.exitCode == null) terminateChildProcess(proc, { processGroup: true })
   }
 
-  const exitCode: number = await new Promise((resolve) => {
-    if (proc.exitCode != null) resolve(proc.exitCode)
-    else proc.once('close', (code) => resolve(code ?? 0))
+  // A CLI killed by a signal has no exit code; its partial answer must not pass for a finished one.
+  const exit: { code: number; signal: string | null } = await new Promise((resolve) => {
+    if (proc.exitCode != null || proc.signalCode != null) resolve({ code: proc.exitCode ?? 1, signal: proc.signalCode })
+    else proc.once('close', (code, signal) => resolve({ code: code ?? 1, signal }))
   })
+  const exitCode = exit.code
   if (params.signal?.aborted) return
   if (spawnErrorMessage) throw new Error(`Codex CLI not found at ${bin}: ${spawnErrorMessage}`)
   if (watchdogKilled) throw new Error(watchdogKilled)
@@ -310,7 +318,8 @@ export async function* streamCodexCli(params: CodexCliParams): AsyncGenerator<Co
     // Prefer codex's own JSON error (the real cause, e.g. "The 'X' model is not supported") over the
     // generic exit code — stderr is usually empty because codex writes errors to stdout.
     if (codexError) throw new Error(codexError)
-    throw new Error(`Codex CLI exited with code ${exitCode}${stderr ? `: ${stderr.slice(0, 400)}` : ''}`)
+    const how = exit.signal ? `was stopped by ${exit.signal}` : `exited with code ${exitCode}`
+    throw new Error(`Codex CLI ${how}${stderr ? `: ${stderr.slice(0, 400)}` : ''}`)
   }
   if (!streamed) throw new Error('Codex CLI finished without a final message.')
 }

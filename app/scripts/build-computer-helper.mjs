@@ -56,7 +56,7 @@ export async function helperIsCurrent(paths, digest) {
     const stamp = JSON.parse(await readFile(paths.stamp, 'utf8'))
     if (stamp.digest !== digest) return false
     const info = await lstat(paths.binary)
-    if (!info.isFile() || (info.mode & 0o111) === 0) return false
+    if (!info.isFile() || (info.mode & 0o100) === 0) return false
     return sha256(await readFile(paths.binary)) === stamp.binarySha256
   } catch {
     return false

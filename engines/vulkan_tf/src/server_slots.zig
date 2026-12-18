@@ -91,6 +91,8 @@ pub const SlotTable = struct {
         }
         self.a.free(self.slots);
         self.slots = &.{};
+        self.live = 0;
+        self.clock = 0;
     }
 
     fn prefixLen(prompt: []const u32, tokens: []const u32) usize {
@@ -136,8 +138,9 @@ pub const SlotTable = struct {
 
     fn bind(self: *SlotTable, i: usize, session_id: []const u8) !void {
         const s = &self.slots[i];
+        const duped = try self.a.dupe(u8, session_id);
         if (s.session) |old| self.a.free(old);
-        s.session = try self.a.dupe(u8, session_id);
+        s.session = duped;
     }
 
     /// Pick the slot for this request. An explicit session id wins and pins
@@ -157,8 +160,9 @@ pub const SlotTable = struct {
                     return i;
                 }
                 if (self.lruUnbound()) |i| {
+                    const duped = try self.a.dupe(u8, sid);
                     self.evict(i, ctx);
-                    try self.bind(i, sid);
+                    self.slots[i].session = duped;
                     return i;
                 }
                 return error.SlotsExhausted;
@@ -195,14 +199,26 @@ pub const SlotTable = struct {
         return false;
     }
 
-    /// Swap the resident context to `target`. The outgoing live slot parks its
-    /// state in a snapshot when its token history is consistent with `pos`;
-    /// on desync it falls back to its earlier checkpoint snapshot instead of
-    /// losing the session outright.
-    pub fn activate(self: *SlotTable, m: *inkling2.Inkling2Model, target: usize) !void {
+    fn rollbackToCheckpoint(self: *SlotTable, from: *Slot, ctx: anytype) void {
+        if (from.snap) |*sn| {
+            from.tokens.clearRetainingCapacity();
+            from.tokens.appendSlice(self.a, sn.tokens) catch {
+                sn.deinit(self.a, ctx);
+                from.snap = null;
+                from.tokens.clearRetainingCapacity();
+            };
+        } else {
+            from.tokens.clearRetainingCapacity();
+        }
+    }
+
+    pub fn activateModel(self: *SlotTable, m: anytype, target: usize) !void {
+        if (target >= self.slots.len or self.live >= self.slots.len) return error.InvalidSlot;
         if (target == self.live) {
-            self.slots[target].last_used = self.clock;
-            self.clock += 1;
+            const cur = &self.slots[target];
+            if (cur.tokens.items.len == 0 and cur.snap == null and m.pos > 0) m.reset();
+            cur.last_used = self.clock;
+            self.clock +|= 1;
             return;
         }
         const from = &self.slots[self.live];
@@ -211,15 +227,10 @@ pub const SlotTable = struct {
                 if (from.snap) |*old| old.deinit(self.a, m.ctx);
                 from.snap = snap;
             } else |_| {
-                from.tokens.clearRetainingCapacity();
+                self.rollbackToCheckpoint(from, m.ctx);
             }
-        } else if (from.snap) |*sn| {
-            // Mid-turn desync: keep the turn-start checkpoint and roll the
-            // token history back to it so the slot stays honest.
-            from.tokens.clearRetainingCapacity();
-            from.tokens.appendSlice(self.a, sn.tokens) catch from.tokens.clearRetainingCapacity();
         } else {
-            from.tokens.clearRetainingCapacity();
+            self.rollbackToCheckpoint(from, m.ctx);
         }
 
         const to = &self.slots[target];
@@ -230,7 +241,15 @@ pub const SlotTable = struct {
         }
         self.live = target;
         to.last_used = self.clock;
-        self.clock += 1;
+        self.clock +|= 1;
+    }
+
+    /// Swap the resident context to `target`. The outgoing live slot parks its
+    /// state in a snapshot when its token history is consistent with `pos`;
+    /// on desync it falls back to its earlier checkpoint snapshot instead of
+    /// losing the session outright.
+    pub fn activate(self: *SlotTable, m: *inkling2.Inkling2Model, target: usize) !void {
+        return self.activateModel(m, target);
     }
 };
 
@@ -316,4 +335,110 @@ test "anonymous LRU eviction keeps pinned slots" {
     // A second pinned session evicts the anonymous slot.
     try std.testing.expectEqual(@as(usize, 1), try table.select(&p3, "other", &ctx));
     try std.testing.expectError(error.SlotsExhausted, table.select(&p3, "third", &ctx));
+}
+
+test "server_slots: bind OOM preserves prior session without UAF or double-free" {
+    var fa = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    var ctx: gpu.Context = undefined;
+    var table = try SlotTable.init(fa.allocator(), 2);
+    defer table.deinit(&ctx);
+
+    try table.bind(0, "original-session");
+    fa.fail_index = fa.alloc_index;
+    try std.testing.expectError(error.OutOfMemory, table.bind(0, "replacement-session"));
+    fa.fail_index = std.math.maxInt(usize);
+
+    try std.testing.expectEqualStrings("original-session", table.slots[0].session.?);
+}
+
+test "server_slots: select OOM on LRU session bind preserves victim slot" {
+    var fa = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    var ctx: gpu.Context = undefined;
+    var table = try SlotTable.init(fa.allocator(), 2);
+    defer table.deinit(&ctx);
+
+    try table.bind(0, "pinned");
+    try table.slots[1].tokens.appendSlice(fa.allocator(), &.{ 10, 20, 30 });
+    table.slots[1].last_used = 1;
+
+    fa.fail_index = fa.alloc_index;
+    try std.testing.expectError(error.OutOfMemory, table.select(&.{ 9, 8 }, "new-session", &ctx));
+    fa.fail_index = std.math.maxInt(usize);
+
+    try std.testing.expectEqualSlices(u32, &.{ 10, 20, 30 }, table.slots[1].tokens.items);
+    try std.testing.expect(table.slots[1].session == null);
+}
+
+test "server_slots: activateModel preserves snapshot consistency on save failure, rollback OOM, and live eviction" {
+    const FakeModel = struct {
+        ctx: *gpu.Context,
+        pos: u32 = 0,
+        fail_save: bool = false,
+        resets: usize = 0,
+        restores: usize = 0,
+
+        fn savePrefixSnapshot(self: *@This(), a: std.mem.Allocator, tokens: []const u32) !inkling2.PrefixSnapshot {
+            if (self.fail_save) return error.OutOfMemory;
+            return .{ .tokens = try a.dupe(u32, tokens), .pos = @intCast(tokens.len) };
+        }
+
+        fn restorePrefixSnapshot(self: *@This(), sn: *const inkling2.PrefixSnapshot) !void {
+            self.pos = sn.pos;
+            self.restores += 1;
+        }
+
+        fn reset(self: *@This()) void {
+            self.pos = 0;
+            self.resets += 1;
+        }
+    };
+
+    var fa = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    const a = fa.allocator();
+    var ctx: gpu.Context = undefined;
+    var table = try SlotTable.init(a, 2);
+    defer table.deinit(&ctx);
+    var m = FakeModel{ .ctx = &ctx };
+
+    try table.slots[0].tokens.appendSlice(a, &.{ 1, 2 });
+    m.pos = 2;
+    try table.activateModel(&m, 1);
+    try std.testing.expectEqual(@as(usize, 1), table.live);
+    try std.testing.expectEqual(@as(u32, 0), m.pos);
+    try std.testing.expect(table.slots[0].snap != null);
+
+    // Return to slot 0, advance to 4 tokens, then fail savePrefixSnapshot while switching away.
+    try table.activateModel(&m, 0);
+    try std.testing.expectEqual(@as(u32, 2), m.pos);
+    try table.slots[0].tokens.appendSlice(a, &.{ 3, 4 });
+    m.pos = 4;
+    m.fail_save = true;
+    try table.activateModel(&m, 1);
+    try std.testing.expect(table.slots[0].snap != null);
+    try std.testing.expectEqualSlices(u32, &.{ 1, 2 }, table.slots[0].tokens.items);
+
+    // Rollback OOM during mid-turn desync must drop stale snap so the slot becomes honestly cold.
+    try table.activateModel(&m, 0);
+    table.slots[0].tokens.clearAndFree(a);
+    m.pos = 99;
+    fa.fail_index = fa.alloc_index;
+    try table.activateModel(&m, 1);
+    fa.fail_index = std.math.maxInt(usize);
+    try std.testing.expect(table.slots[0].snap == null);
+    try std.testing.expectEqual(@as(usize, 0), table.slots[0].tokens.items.len);
+
+    // Evicting the live slot and re-activating it must reset stale model KV state.
+    try table.slots[1].tokens.appendSlice(a, &.{ 7, 8 });
+    m.pos = 2;
+    table.evict(1, &ctx);
+    const resets_before = m.resets;
+    try table.activateModel(&m, 1);
+    try std.testing.expectEqual(@as(u32, 0), m.pos);
+    try std.testing.expectEqual(resets_before + 1, m.resets);
+
+    // Out-of-bounds target and post-deinit table refuse with error.InvalidSlot.
+    try std.testing.expectError(error.InvalidSlot, table.activateModel(&m, 2));
+    table.deinit(&ctx);
+    try std.testing.expectError(error.InvalidSlot, table.activateModel(&m, 0));
+    try std.testing.expectError(error.SlotsExhausted, table.select(&.{1}, null, &ctx));
 }

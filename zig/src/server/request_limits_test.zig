@@ -160,11 +160,21 @@ test "request limits: --check-request refuses a 5-image body with a live request
         const want = try std.fmt.allocPrint(a, "five.json as /v1/chat/completions: refused, HTTP 400\n{s}\n", .{got.body});
         try t.expectEqualStrings(want, out.written());
     }
-    // a stream's context refusal is its last event after a 200 head, and the dry run names it so
+    // a stream's context refusal is HTTP 400 before its head, as the dry run says; TF_CONTEXT_LENGTH_HTTP=0 streams it
     const raw = try textBody(a, 64, true);
-    var got = live(srv, a, raw);
-    defer got.deinit();
-    const verdict = (try request_check.check(srv, a, true, raw)).refused;
-    try t.expect(verdict.streamed);
-    try t.expectEqualStrings(got.events.items[got.events.items.len - 1], try json.stringify(a, verdict.body, .{ .ascii = false }));
+    for ([_]?[:0]const u8{ null, "0" }) |value| {
+        const setting = try @import("stream_context_http_test.zig").Setting.set(value);
+        defer setting.restore();
+        var got = live(srv, a, raw);
+        defer got.deinit();
+        const verdict = (try request_check.check(srv, a, true, raw)).refused;
+        try t.expectEqual(value != null, verdict.streamed);
+        const body = try json.stringify(a, verdict.body, .{ .ascii = false });
+        if (verdict.streamed) try t.expectEqualStrings(got.events.items[got.events.items.len - 1], body) else {
+            try t.expectEqual(@as(u16, 400), verdict.status);
+            try t.expectEqual(got.status, verdict.status);
+            try t.expectEqualStrings(got.body, body);
+            try t.expectEqual(@as(usize, 0), got.events.items.len);
+        }
+    }
 }

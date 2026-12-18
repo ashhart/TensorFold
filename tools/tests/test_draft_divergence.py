@@ -1,6 +1,7 @@
 """Recorded synthetic fixtures exercise strict IDs, BF16 diagnostics and served/replay request contracts."""
 import contextlib
 import copy
+import http.client
 import io
 import json
 from pathlib import Path
@@ -287,6 +288,77 @@ class DraftDivergenceTests(unittest.TestCase):
             self.assertEqual(json.loads(request.data), body)
             self.assertEqual(kwargs, {"timeout": 12})
             self.assertEqual(observation["response"], self_response)
+
+    def test_top2_guards_huge_integers_overflow_margin_and_bool_position(self):
+        with self.assertRaisesRegex(ValueError, "nonfinite raw logit"):
+            harness.top2({"ids": [1, 2], "logits": [10 ** 400, 0], "position": 0}, 0)
+        with self.assertRaisesRegex(ValueError, "nonfinite raw logit margin"):
+            harness.top2({"ids": [1, 2], "logits": [1e308, -1e308], "position": 0}, 0)
+        with self.assertRaisesRegex(ValueError, "nonfinite raw logit margin"):
+            harness.top2({"ids": [1, 2], "logits": [10 ** 308, -(10 ** 308)], "position": 0}, 0)
+        with self.assertRaisesRegex(ValueError, "position"):
+            harness.top2({"ids": [1, 2], "logits": [2.0, 1.0], "position": False}, 0)
+
+    def test_select_prompts_and_exact_restarts_reject_int_margin_overflow_as_value_error(self):
+        import exact_restarts
+
+        bad = copy.deepcopy(self.recording)
+        bad["identity"]["checkpoint"] = "public-checkpoint"
+        bad["traces"][0]["top2"][0]["logits"] = [10 ** 308, -(10 ** 308)]
+        with self.assertRaisesRegex(ValueError, "nonfinite raw logit margin"):
+            harness.select_prompts(bad, lookback=2, tokens=8)
+        with tempfile.TemporaryDirectory() as directory:
+            rec_path = Path(directory) / "recording.json"
+            out_path = Path(directory) / "report.json"
+            rec_path.write_text(json.dumps(bad), encoding="utf-8")
+            argv = [
+                "exact_restarts.py", "--base", "http://127.0.0.1:1", "--fresh-base", "http://127.0.0.1:2",
+                "--recording", str(rec_path), "--output", str(out_path),
+                "--build-id", "public-build", "--checkpoint-id", bad["identity"]["checkpoint"],
+                "--checkpoint-sha256", "a" * 64, "--family", "public-family", "--quant", "public-quant",
+                "--lookback", "2", "--near-tie-tokens", "8", "--skip", "restart",
+            ]
+            stderr = io.StringIO()
+            with patch.object(sys, "argv", argv), contextlib.redirect_stderr(stderr):
+                with self.assertRaises(SystemExit) as raised:
+                    exact_restarts.main()
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn("nonfinite raw logit margin", stderr.getvalue())
+
+    def test_observe_allows_null_error_and_profiles_reject_bad_port(self):
+        case, = harness.select_prompts(self.recording, lookback=2, tokens=8)
+        body = harness.request(case, self.profiles[0], False)
+        obs = copy.deepcopy(self.equal["fixture:2:plain"])
+        obs["response"]["error"] = None
+        parsed = harness.observe(obs, body, case)
+        self.assertTrue(parsed["complete"])
+
+        bad_profiles = copy.deepcopy(self.profiles)
+        bad_profiles[0]["url"] = "http://fixture.invalid:99999"
+        with self.assertRaisesRegex(ValueError, "port"):
+            harness.profiles_for(bad_profiles, self.recording["identity"], (1, 4, 8))
+
+    def test_cli_catches_http_exception_and_non_dict_replay(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "result.json"
+            stdout = io.StringIO()
+            with patch.object(harness, "live_fetch", return_value=lambda *_: (_ for _ in ()).throw(
+                    http.client.IncompleteRead(b"partial"))):
+                with contextlib.redirect_stdout(stdout):
+                    code = harness.main(["--recording", str(FIXTURES / "recording.json"), "--profiles",
+                                         str(FIXTURES / "profiles.json"), "--lookback", "2", "--tokens", "8",
+                                         "--output", str(output)])
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(output.read_text())["status"], "error")
+
+            bad_replay = Path(directory) / "replay.json"
+            bad_replay.write_text("[]", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = harness.main(["--recording", str(FIXTURES / "recording.json"), "--profiles",
+                                     str(FIXTURES / "profiles.json"), "--replay", str(bad_replay),
+                                     "--output", str(output)])
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(output.read_text())["status"], "error")
 
 
 if __name__ == "__main__":

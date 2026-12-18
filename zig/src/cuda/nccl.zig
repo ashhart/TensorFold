@@ -44,7 +44,7 @@ pub const Config = extern struct {
     graph_stream_ordering: c_int = std.math.minInt(c_int),
 };
 
-pub const Error = platform.optional_libraries.Failure || platform.environment.Error || error{ LibraryUnavailable, MissingSymbol, NcclFailed, NcclVersion };
+pub const Error = platform.optional_libraries.Failure || platform.environment.Error || error{ LibraryUnavailable, MissingSymbol, NcclFailed, NcclVersion, PeerFabricHostPolicy };
 
 pub const in_progress: Result = 7; // ncclInProgress: a non-blocking communicator's call is still running
 
@@ -90,6 +90,7 @@ pub const Library = struct {
     }
 
     pub fn openPath(path: []const u8) Error!Library {
+        try @import("peer_fabric_policy.zig").prepare();
         var lib = platform.DynLib.open(path) catch return platform.optional_libraries.unavailable(.nccl);
         errdefer lib.close();
         var api: Api = undefined;

@@ -10,6 +10,7 @@ const rows = @import("../../core/row_projection.zig");
 const affine_mm = @import("../../core/affine_mm.zig");
 const mv = @import("../../core/bf16_matvec.zig");
 const Model = @import("model.zig").Model;
+const loop = @import("../../core/loop_order.zig");
 const Glue = @import("model.zig").Glue;
 
 /// The glue kernels' constants (glue.metal's ll_args).
@@ -152,7 +153,7 @@ const Enc = struct {
         const M: usize = n_rows;
         const tn = (d.n + 127) / 128;
         const tm = (M + 63) / 64;
-        e.setPipeline(x.m.gemm[@intFromBool(M % 64 == 0)][@intFromBool(d.n % 128 == 0)]);
+        e.setPipeline(x.m.gemm.?[@intFromBool(M % 64 == 0)][@intFromBool(d.n % 128 == 0)]);
         e.setBuffer(in, 0, 0);
         e.setBuffer(d.buf, d.off, 1);
         var p: [16]i32 = @splat(0);
@@ -221,7 +222,7 @@ pub fn runPartial(
     const c = &m.config;
     if (n == 0 or n > s.rows) return error.LlamaRowsExceeded;
     if (cache.len + n > cache.capacity) return error.LlamaContextFull;
-    if (layer_lex > layer_sem or layer_sem >= m.weights.layers.len) return error.InvalidLayerTap;
+    if (layer_lex > layer_sem or layer_sem >= m.weights.layers.len or c.loops != 1) return error.InvalidLayerTap;
     for (ids) |id| if (id >= c.vocab) return error.InvalidLlamaToken;
     @memcpy(s.ids.slice(u32, n), ids);
 
@@ -274,10 +275,12 @@ fn runImpl(m: *const Model, s: *st.Scratch, segments: []const Segment, ids: []co
     const n = ids.len;
     const c = &m.config;
     if (n == 0 or n > s.rows or (out.all and n > st.batch_rows) or (!out.all and segments.len != 1)) return error.LlamaRowsExceeded;
+    if (hidden_only and c.loops != 1) return error.LlamaLoopedHidden; // the last pass's rows are not in s.x
     var total: usize = 0;
     for (segments) |seg| {
         if (seg.rows == 0 or seg.cache.len + seg.rows > seg.cache.capacity) return error.LlamaContextFull;
-        if (segments.len > 1 and seg.rows > st.window_rows) return error.LlamaRowsExceeded;
+        // row prompts have no tensor-unit GEMM or prompt attention: every forward is decode windows
+        if ((segments.len > 1 or c.row_prompts) and seg.rows > st.window_rows) return error.LlamaRowsExceeded;
         total += seg.rows;
     }
     if (total != n) return error.InvalidLlamaSegments;
@@ -292,18 +295,32 @@ fn runImpl(m: *const Model, s: *st.Scratch, segments: []const Segment, ids: []co
     defer pool.pop();
     const t0 = if (out.timing != null) seconds() else 0;
     const cb = m.queue.commandBuffer();
-    const x = Enc{ .e = cb.compute(.serial), .m = m, .s = s };
+    var x = Enc{ .e = cb.compute(.serial), .m = m, .s = s };
     const W = m.weights;
     embed(x, out.ids orelse b(s.ids), n);
     const normed = Args{ .rows = nr, .width = @intCast(h), .eps = c.eps };
     x.glue(.norm, normed, &.{ b(s.resid), t(W.layers[0].input_norm), A, b(s.x) }, .{ n, 1, 1 }, .{ 256, 1, 1 }, true);
-    for (W.layers, 0..) |l, i| try layer(x, segments, l, i, n, hidden_only, if (i + 1 < W.layers.len) W.layers[i + 1].input_norm else null);
+    // a looped stack's later passes: s.x and s.resid trade buffers, so the normed pass output is the next residual
+    var swapped = s.*;
+    std.mem.swap(mtl.Buffer, &swapped.resid, &swapped.x);
+    const order = try loop.Order.init(c.layers, 0, c.layers, c.loops);
+    for (0..order.len) |slot| {
+        const v = order.at(slot);
+        if (v.repeat_start) {
+            x.s = if (v.pass % 2 == 1) &swapped else s;
+            x.glue(.norm, normed, &.{ b(x.s.resid), t(W.layers[v.layer].input_norm), A, b(x.s.x) }, .{ n, 1, 1 }, .{ 256, 1, 1 }, true);
+        }
+        // the add closing a pass norms by the model's norm: the next pass's input, or the head's rows
+        const next: ?wts.Tensor = if (slot + 1 == order.len) null else if (order.at(slot + 1).repeat_start) W.norm else W.layers[order.at(slot + 1).layer].input_norm;
+        try layer(x, segments, W.layers[v.layer], slot, n, hidden_only, next);
+    }
+    const r = x.s.resid; // the normed rows go to x.s.x: s.x may be r's buffer
     if (out.all) {
-        x.glue(.norm, normed, &.{ b(s.resid), t(W.norm), A, b(s.x) }, .{ n, 1, 1 }, .{ 256, 1, 1 }, true);
-        x.dense(W.head, s.x, s.logits_all, 0, n, c.vocab);
+        x.glue(.norm, normed, &.{ b(r), t(W.norm), A, b(x.s.x) }, .{ n, 1, 1 }, .{ 256, 1, 1 }, true);
+        x.dense(W.head, x.s.x, s.logits_all, 0, n, c.vocab);
     } else {
-        x.glue(.norm, normed, &.{ bo(s.resid, (n - 1) * h * 2), t(W.norm), A, b(s.x) }, .{ 1, 1, 1 }, .{ 256, 1, 1 }, true);
-        if (!hidden_only) x.dense(W.head, s.x, segments[0].cache.logits, 0, 1, c.vocab);
+        x.glue(.norm, normed, &.{ bo(r, (n - 1) * h * 2), t(W.norm), A, b(x.s.x) }, .{ 1, 1, 1 }, .{ 256, 1, 1 }, true);
+        if (!hidden_only) x.dense(W.head, x.s.x, segments[0].cache.logits, 0, 1, c.vocab);
         if (out.draw) |d| pick(x, segments[0].cache.logits, d);
     }
     x.e.end();
@@ -438,7 +455,7 @@ fn attention(x: Enc, cache: *st.Cache, i: usize, base: usize, n: usize) !void {
     x.glue(.prep, pa, &.{ bo(s.q, base * c.qkvWidth() * 2), b(x.m.inv), A, qn, keys, values }, .{ c.heads + c.kv_heads, n, 1 }, .{ 32, 1, 1 }, true);
     const e = x.e;
     if (n > st.window_rows) { // a prompt chunk: 32 rows of a head a tile, over every key the rows see
-        e.setPipeline(x.m.prompt_attn);
+        e.setPipeline(x.m.prompt_attn.?);
         for ([_]B{ qn, keys, values, o }, 0..) |r, slot| e.setBuffer(r.buf, r.off, slot);
         e.setValue([2]i32{ @intCast(n), @intCast(start) }, 4);
         e.dispatchGroups(mtl.Size.of((n + 31) / 32, c.heads, 1), mtl.Size.of(cfg.head_dim / 64 * 32, 1, 1));

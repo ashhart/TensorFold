@@ -1,5 +1,6 @@
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
+import { StringDecoder } from 'node:string_decoder'
 
 export const MAX_ARTIFACT_IPC_TEXT_BYTES = 16 * 1024 * 1024
 
@@ -12,7 +13,9 @@ export async function readArtifactTextPrefix(file: string, maxBytes: number): Pr
     if (!info.isFile()) throw new Error('Artifact path is not a regular file.')
     const buffer = Buffer.allocUnsafe(Math.min(maxBytes, Math.max(1, info.size)))
     const { bytesRead } = await handle.read(buffer, 0, buffer.byteLength, 0)
-    return buffer.subarray(0, bytesRead).toString('utf8')
+    const bytes = buffer.subarray(0, bytesRead)
+    // A prefix cut mid-character keeps the whole characters; StringDecoder holds the partial UTF-8 tail back.
+    return bytesRead < info.size ? new StringDecoder('utf8').write(bytes) : bytes.toString('utf8')
   } finally {
     await handle.close()
   }

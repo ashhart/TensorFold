@@ -3,7 +3,6 @@ const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
 const nemotron = @import("nemotron");
-const options = @import("contract_options");
 const check = @import("check.zig");
 const rows_k = @import("contract_rows.zig");
 const dense_rows_k = @import("contract_dense_rows.zig");
@@ -80,7 +79,7 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
 fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i96, listed: *usize) !g.Tally {
     const a = gpu.gpa;
     if (!kk.available) return error.BuiltWithoutKernels;
-    if (!options.controls) {
+    if (!@import("contract_options").controls) {
         std.debug.print("FAIL kernel-contract: the controls are built only with -Dnvcc; without them no gate is proven\n", .{});
         return error.TestFailed;
     }
@@ -109,11 +108,16 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer lane_reduce.unload();
     var sk1 = try @import("contract_qmmf_sk1.zig").Registrations.init(gpu, s, lane, &prompt);
     defer sk1.deinit();
+    var prefill_v2 = try @import("contract_nvfp4_prefill.zig").Registrations.init(gpu, s, &prompt);
+    defer prefill_v2.deinit();
     var rank_sum = try cuda.rank_scatter.RankScatter.load(gpu.d);
     defer rank_sum.unload();
     var kernels: std.ArrayList(g.Kernel) = .empty;
     defer kernels.deinit(a);
+    const gumbel = try @import("contract_dsv41_gumbel.zig").Set.init(gpu, s, a, &kernels);
+    defer gumbel.deinit();
     try sk1.append(a, &kernels);
+    try prefill_v2.append(a, &kernels);
     const exact_tiles = try @import("contract_qmmf_exact.zig").Registrations.create(a, gpu, s, lane, cap, &kernels);
     defer exact_tiles.destroy(a);
     var vit = try cuda.vit.Kernels.load(gpu.d);
@@ -287,7 +291,7 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     }
     defer for (&writebacks) |*w| w.deinit();
     for (&writebacks) |*w| try kernels.append(a, w.kernel());
-    var hcnorms: [2]hcnorm_k.Normalize = undefined;
+    var hcnorms: [std.enums.values(hcnorm_k.Kind).len]hcnorm_k.Normalize = undefined;
     for (std.enums.values(hcnorm_k.Kind), &hcnorms) |kind, *x| x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .kind = kind, .cols_fn = try hc.function("fn_hc_normalize_cols"), .old_fn = try hc.function("fn_hc_normalize") };
     defer for (&hcnorms) |*x| x.deinit();
     for (&hcnorms) |*x| try kernels.append(a, x.kernel());
@@ -582,6 +586,8 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer ink2_dflash2.deinit();
     const families = try @import("contract_family_sets.zig").Sets.init(gpu, s, mods[5], a, &kernels, &affine4, cap);
     defer families.deinit();
+    const tfq3_prompt = try @import("contract_tfq3_prompt.zig").Group.create(a, gpu, s, &kernels);
+    defer tfq3_prompt.destroy();
     if (opt.words.len == 0) try families.repetition.group.verifyExtraCases();
     // int4's gates are family registrations, so `kernel-contract int4` selects them; the skipped-slot check is not one
     const int4 = try @import("contract_int4_run.zig").Set.init(gpu, s, a, &kernels);

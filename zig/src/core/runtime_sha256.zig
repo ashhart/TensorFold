@@ -30,7 +30,7 @@ pub fn available() Backend {
         } else if (builtin.os.tag == .macos) {
             var yes: c_int = 0;
             var len: usize = @sizeOf(c_int);
-            if (std.c.sysctlbyname("hw.optional.arm.FEAT_SHA256", &yes, &len, null, 0) == 0 and
+            if (@import("sys").sysctlByName("hw.optional.arm.FEAT_SHA256", &yes, &len, null, 0) == 0 and
                 len == @sizeOf(c_int) and yes == 1) return .arm_sha2;
         }
     } else if (builtin.cpu.arch == .x86_64 and builtin.zig_backend == .stage2_llvm) {

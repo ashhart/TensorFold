@@ -143,7 +143,9 @@ const phones = initializePhoneHost({
   authorizeThread: (id) => {
     const thread = store.threads.find((candidate) => candidate.id === id)
     if (HEADLESS_MODE || !thread || thread.kind !== 'chat' || thread.orchestratorHostId || thread.workspace?.kind === 'ssh') throw new Error('Phone control requires a chat in this local desktop app.')
-    const provider = store.settings.providers.find((candidate) => candidate.id === (thread.providerId ?? store.settings.activeProviderId))
+    // An unpinned chat runs on the chat surface route before the active provider, as thread-run-start resolves it.
+    const providerId = thread.providerId ?? surfaceModelOverride(store.settings, 'chat')?.providerId ?? store.settings.activeProviderId
+    const provider = store.settings.providers.find((candidate) => candidate.id === providerId)
     if (!provider || isExternalProvider(runtimeProvider(provider, thread.providerAccountId))) throw new Error('Choose the built-in TensorFold engine or another model running on this Mac before granting phone access.')
     if (engineService()?.hasExternalResearchEnabled()) throw new Error('Turn Cortheon off in AI settings before granting phone access; phone chats keep research and model processing local.')
   },

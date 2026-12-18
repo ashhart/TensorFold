@@ -488,5 +488,8 @@ test "Qwen4 DFlash2 Metal kernel-owned buffers join the draft budget before lane
     defer graph.deinit();
     for ([_]usize{ 1, 2, 4 }) |streams| {
         try t.expectEqual(Serve.deviceBytes(&graph, streams) + Budget.draftKernelBytes(), WithBudget.deviceBytes(&graph, streams));
+        try t.expectEqual(Serve.deviceBytes(&graph, streams), Serve.deviceBytesFor(&graph, streams, 0));
+        const extra_rings = streams * (E.ringRows(512, 0) - E.ringRows(16, 0)) * E.tapRowBytes(graph.config.tapIds().len, graph.config.hidden);
+        try t.expectEqual(Serve.deviceBytes(&graph, streams) + extra_rings, Serve.deviceBytesFor(&graph, streams, 512));
     }
 }

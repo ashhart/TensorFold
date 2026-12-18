@@ -115,18 +115,18 @@ pub const CacheStreamWriter = struct {
     }
 
     pub fn openTmp(self: *CacheStreamWriter) !void {
-        try self.openTmpWithMode(0o644);
+        try self.openTmpWithMode(0o600);
     }
 
     pub fn openTmpWithMode(self: *CacheStreamWriter, mode: c_uint) !void {
         const zpath = try self.a.dupeSentinel(u8, self.tmp_path, 0);
         defer self.a.free(zpath);
         if (comptime is_windows) {
-            const h = win.CreateFileA(zpath.ptr, win.GENERIC_WRITE, 0, null, win.CREATE_ALWAYS, win.FILE_ATTRIBUTE_NORMAL, null);
+            const h = win.CreateFileA(zpath.ptr, win.GENERIC_WRITE, 0, null, win.CREATE_NEW, win.FILE_ATTRIBUTE_NORMAL, null);
             if (@intFromPtr(h) == win.INVALID_HANDLE_VALUE) return error.CacheWriteFailed;
             self.win_h = h;
         } else {
-            const fd = posix.open(zpath.ptr, posix.O_WRONLY | posix.O_CREAT | posix.O_TRUNC, mode);
+            const fd = std.c.open(zpath.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true }, @as(std.c.mode_t, @intCast(mode)));
             if (fd < 0) return error.CacheWriteFailed;
             self.fd = fd;
         }

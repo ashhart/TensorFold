@@ -6,6 +6,7 @@ const rpc = @import("mcp_rpc.zig");
 const mcp = @import("mcp.zig");
 const cache = @import("mcp_cache.zig");
 const serve = @import("mcp_serve.zig");
+const tune = @import("mcp_tune.zig");
 const host = @import("benchmark_host.zig");
 const server = @import("benchmark_server.zig");
 const Allocator = std.mem.Allocator;
@@ -20,6 +21,10 @@ pub const Tool = enum {
     serve,
     stop,
     status,
+    tune_catalog,
+    tune_show,
+    tune_verify,
+    tune_reset,
 
     /// pull and serve can take minutes, so each runs on its own thread while the session keeps reading.
     pub fn long(t: Tool) bool {
@@ -30,8 +35,8 @@ pub const Tool = enum {
 /// How long a 2026-07-28 client may keep the tool list: it changes only with the binary.
 pub const ttl_ms: u64 = 3_600_000;
 
-const Kind = enum { string, integer };
-const Param = struct { name: []const u8, kind: Kind = .string, required: bool = false, about: []const u8 };
+const Kind = enum { string, integer, boolean };
+const Param = struct { name: []const u8, kind: Kind = .string, required: bool = false, about: []const u8, choices: []const []const u8 = &.{} };
 const Hints = struct { read_only: bool = false, destructive: bool = false, idempotent: bool = true, open_world: bool = false };
 const Spec = struct { tool: Tool, title: []const u8, about: []const u8, params: []const Param = &.{}, hints: Hints };
 
@@ -53,6 +58,22 @@ const specs = [_]Spec{
     }, .hints = .{} },
     .{ .tool = .stop, .title = "Stop a local server", .about = "Stops a server this session started, by the id serve gave.", .params = &.{.{ .name = "id", .required = true, .about = "The server's id from serve or status" }}, .hints = .{ .destructive = true } },
     .{ .tool = .status, .title = "List local servers", .about = "The servers this session started: id, model, served name, base URL and whether each still runs.", .hints = .{ .read_only = true } },
+    .{ .tool = .tune_catalog, .title = "List tune knobs", .about = "The TF_* performance knobs tensorfold tune may set, with their candidates and whether each keeps output bytes exact, as tensorfold tune --catalog --json prints them.", .params = &.{
+        .{ .name = "backend", .about = "Only this backend's knobs (and those for every backend)", .choices = tune.backend_choices },
+        .{ .name = "all", .kind = .boolean, .about = "Also list order-affecting knobs, which can change output bytes; false when left out" },
+    }, .hints = .{ .read_only = true } },
+    .{ .tool = .tune_show, .title = "Show a tune profile", .about = "One saved tune profile for a device fingerprint and checkpoint id, as tensorfold tune --show --json prints it.", .params = &.{
+        .{ .name = "device", .required = true, .about = "The device fingerprint the profile was saved under" },
+        .{ .name = "checkpoint", .required = true, .about = "The checkpoint id the profile was saved under" },
+    }, .hints = .{ .read_only = true } },
+    .{ .tool = .tune_verify, .title = "Check a tune profile", .about = "Checks a tune profile JSON file as tensorfold tune --verify-profile --json does: valid only when exact-verified and every override is an order-preserving catalog candidate.", .params = &.{
+        .{ .name = "path", .required = true, .about = "The absolute path of the profile JSON file" },
+    }, .hints = .{ .read_only = true } },
+    .{ .tool = .tune_reset, .title = "Delete tune profiles", .about = "Deletes saved tune profiles as tensorfold tune --reset does: one checkpoint's, one device's, or all of them when neither is given. Nothing is deleted unless confirm is true.", .params = &.{
+        .{ .name = "confirm", .kind = .boolean, .required = true, .about = "Must be true: the profiles are deleted from disk" },
+        .{ .name = "device", .about = "Only this device fingerprint's profiles" },
+        .{ .name = "checkpoint", .about = "Only this checkpoint's profile; needs device" },
+    }, .hints = .{ .destructive = true } },
 };
 
 fn specOf(t: Tool) Spec {
@@ -80,6 +101,11 @@ fn describe(a: Allocator, s: Spec) !Value {
         const prop = try json.newObject(a);
         try prop.put(a, "type", .{ .string = @tagName(p.kind) });
         if (p.kind == .integer) try prop.put(a, "minimum", try json.intValue(a, 1));
+        if (p.choices.len > 0) {
+            const names = try a.alloc(Value, p.choices.len);
+            for (p.choices, names) |choice, *n| n.* = .{ .string = choice };
+            try prop.put(a, "enum", .{ .array = names });
+        }
         try prop.put(a, "description", .{ .string = p.about });
         try props.put(a, p.name, .{ .object = prop });
         if (p.required) try required.append(a, .{ .string = p.name });
@@ -116,6 +142,10 @@ pub fn call(c: *mcp.Call) !*json.Object {
         .serve => serve.start(c, .{ .model = args.strField("model").?, .context = if (args.get("context")) |n| n.int64() else null, .drafter = args.strField("drafter") }),
         .stop => serve.stop(c, args.strField("id").?),
         .status => serve.status(c),
+        .tune_catalog => tune.catalog(c.a, args.strField("backend"), if (args.get("all")) |v| v == .bool and v.bool else false),
+        .tune_show => tune.show(c, args.strField("device").?, args.strField("checkpoint").?),
+        .tune_verify => tune.verify(c, args.strField("path").?),
+        .tune_reset => tune.reset(c, args.strField("device"), args.strField("checkpoint"), args.get("confirm").?.bool),
     };
 }
 
@@ -131,7 +161,11 @@ fn check(a: Allocator, s: Spec, args: Value) !?[]const u8 {
             .string => if (v != .string or v.string.len == 0) return try std.fmt.allocPrint(a, "{s}: {s} must be a non-empty string", .{ tool, key }),
             .integer => if ((v.int64() orelse 0) < 1 or (v.int64() orelse 0) > std.math.maxInt(u32))
                 return try std.fmt.allocPrint(a, "{s}: {s} must be a whole number from 1 to {d}", .{ tool, key, std.math.maxInt(u32) }),
+            .boolean => if (v != .bool) return try std.fmt.allocPrint(a, "{s}: {s} must be true or false", .{ tool, key }),
         }
+        if (p.choices.len > 0) for (p.choices) |choice| {
+            if (std.mem.eql(u8, choice, v.string)) break;
+        } else return try std.fmt.allocPrint(a, "{s}: {s} must be one of {s}", .{ tool, key, try std.mem.join(a, ", ", p.choices) });
     };
     for (s.params) |p| if (p.required and (args.get(p.name) orelse none) == .null)
         return try std.fmt.allocPrint(a, "{s} needs {s}: {s}", .{ tool, p.name, p.about });

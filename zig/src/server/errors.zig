@@ -21,6 +21,11 @@ pub const context_limit = "This server's maximum context length is"; // OpenAI's
 
 pub const Refused = error{ Refused, OutOfMemory };
 
+/// Whether a stream's context refusal before its headers is an SSE error event, not HTTP 400 (TF_CONTEXT_LENGTH_HTTP).
+pub fn contextStreamed(http_default: bool) bool {
+    return !(@import("sys").environment.read(bool, "TF_CONTEXT_LENGTH_HTTP", http_default) catch http_default);
+}
+
 /// The request's allocator and the refusal it ended with.
 pub const Cx = struct {
     a: Allocator,
