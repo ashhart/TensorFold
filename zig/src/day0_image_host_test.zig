@@ -11,16 +11,21 @@ test {
     _ = day0;
 }
 
-test "Day-0 image dormant: the registry still knows neither pipeline and keeps its six classes" {
+test "Day-0 image dormant: FLUX.3 stays unregistered while Qwen-Image-2.1 serves on CUDA" {
     for (day0.detect.entries) |e| {
-        try t.expect(registry.find(e.pipeline_class) == null);
+        if (e.family == .qwen_image_2_1) {
+            const p = registry.find(e.pipeline_class) orelse return error.TestUnexpectedResult;
+            try t.expect(p.backend_ready and p.kind == .image);
+        } else {
+            try t.expect(registry.find(e.pipeline_class) == null);
+        }
         try t.expect(registry.find(e.transformer_class) == null);
     }
-    try t.expectEqual(@as(usize, 6), registry.pipelines.len);
+    try t.expectEqual(@as(usize, 8), registry.pipelines.len);
     try t.expect(!day0.detect.served);
 }
 
-test "Day-0 image dormant: a Day-0 checkpoint is still an unregistered class to the serving detector" {
+test "Day-0 image dormant: FLUX.3 stays unregistered while Qwen-Image-2.1 resolves as known" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -31,7 +36,15 @@ test "Day-0 image dormant: a Day-0 checkpoint is still an unregistered class to 
         try tmp.dir.writeFile(io, .{ .sub_path = "model_index.json", .data = index });
         const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
         switch (registry.detect(a, io, dir)) {
-            .unknown => |name| try t.expectEqualStrings(e.pipeline_class, name),
+            .unknown => |name| {
+                try t.expectEqual(day0.detect.Family.flux3_klein, e.family);
+                try t.expectEqualStrings(e.pipeline_class, name);
+            },
+            .known => |p| {
+                try t.expectEqual(day0.detect.Family.qwen_image_2_1, e.family);
+                try t.expectEqualStrings(e.pipeline_class, p.class_name);
+                try t.expect(p.backend_ready);
+            },
             else => return error.TestUnexpectedResult,
         }
         try t.expectEqual(@as(?day0.detect.Family, e.family), try day0.detect.index(a, index));

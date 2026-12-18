@@ -1,5 +1,5 @@
 #pragma once
-// Fused Q/K RMSNorm (D=256) + split-half MRoPE -> BF16 Qout + packed MXFP8 K_fp8/K_sc & V_fp8/V_sc directly from QKV!
+// Fused Q/K RMSNorm (D=256) + split-half MRoPE -> BF16 Qout + packed MXFP8 K/V scales directly from QKV.
 extern "C" __global__ void __launch_bounds__(256)
 tf_id46_qk_mrope_pack_mxfp8_d256(const __nv_bfloat16* __restrict__ QKV,
                                  const __nv_bfloat16* __restrict__ NQ, const __nv_bfloat16* __restrict__ NK,
