@@ -398,6 +398,9 @@ pub fn registerCopyFamilies(b: *std.Build, native: *std.Build.Module, step: *std
     b.step("test-qwen35-loop-refusal-host", "SenseNova Loop startup refusals without a device").dependOn(&loop_refusals.step);
     step.dependOn(&loop_refusals.step);
     const adapter_refusals = b.addRunArtifact(b.addTest(.{ .root_module = refusal_mod, .filters = &.{ "--loop-adapter keeps", "--loop-cd-", "--learn-conversations opens" } }));
+    const width_refusals = b.addRunArtifact(b.addTest(.{ .root_module = refusal_mod, .filters = &.{"--moe-top-k:"} }));
+    b.step("test-moe-top-k-refusal-host", "--moe-top-k refused by name on every non-MiniMax CUDA family, no device").dependOn(&width_refusals.step);
+    step.dependOn(&width_refusals.step);
     b.step("test-verify-sink-refusal-host", "The native CUDA startup refuses TF_VERIFY_SINK_AUDIT by name, malformed or unwired").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = refusal_mod, .filters = &.{"verify sink startup:"} })).step);
     b.step("test-flashnext-loop-refusal-host", "Flash Next --loop-adapter startup refusals (prompt cache, disk states) without a device").dependOn(&adapter_refusals.step);
     step.dependOn(&adapter_refusals.step);
