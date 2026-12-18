@@ -108,6 +108,7 @@ pub const Tower = struct {
 
     /// One picture's rows from its tower input (`pixels`: tokens x 4 patches x patch_width f32, as `prepare` made it).
     pub fn encode(t: *Tower, pixels: []const f32, gh: u32, gw: u32) !Rows {
+        try dev.replay.healthy(); // its uploads go to the list straight, not through dev
         const g = t.g;
         const s = t.stream;
         const k = &t.k;
