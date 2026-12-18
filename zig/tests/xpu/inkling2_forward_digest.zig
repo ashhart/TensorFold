@@ -49,6 +49,9 @@ fn hashState(rg: anytype, slot: u32, fed: u32, kv: *Sha, conv: *Sha) !void {
     };
 }
 
+/// Rows of each tap plane: the widest call that taps (a 1-row step beside a 7-row window, or a recorded 4-row window).
+const tap_rows = 8;
+
 /// A fixed schedule of two streams hashed with `replay` on or off, then both slots' written K/V rows and conv states.
 pub fn digest(rg: anytype, g: r.glue.Geometry, src: []const i32, n: usize, need_wrap: bool) ![32]u8 {
     const F = r.forward.Forward(r.dev);
@@ -61,8 +64,21 @@ pub fn digest(rg: anytype, g: r.glue.Geometry, src: []const i32, n: usize, need_
     for (b, 0..) |*x, i| x.* = a[(i + 7) % n];
     const buf = try gpa.alloc(u8, @as(usize, rg.rows) * g.vocab * 4);
     defer gpa.free(buf);
-    var hs: [4]Sha = @splat(.init(.{}));
+    var hs: [6]Sha = @splat(.init(.{}));
     for (0..2) |slot| try rg.pool.reset(@intCast(slot));
+    const pool = rg.pool;
+    const log_len: usize = @intCast(@as(u64, pool.nslots) * pool.shape.logBytes());
+    try rg.stream.fill8(@ptrFromInt(pool.log()), 0, log_len); // a recorded call writes its rows; the rest stays zero
+    const log_host = try gpa.alloc(u8, log_len);
+    defer gpa.free(log_host);
+    const plane: usize = tap_rows * @as(usize, rg.hidden) * 2;
+    var tap_buf = try @import("xpu").DeviceBuffer.alloc(rg.ctx, 2 * 4 * plane);
+    defer tap_buf.free();
+    try tap_buf.fill8(rg.stream, 0);
+    const nv = pool.shape.n;
+    const visits: [3]u32 = .{ 1, nv / 2, nv - 1 };
+    var tapped: u32 = 0;
+    var rejected: u32 = 0;
     const wa = [_]u32{ 64, 17, 1, 40, 3, 64, 2, 1, 1, 29 };
     const wb = [_]u32{ 7, 3, 1, 5, 7, 2 };
     const half = n / 2;
@@ -100,11 +116,35 @@ pub fn digest(rg: anytype, g: r.glue.Geometry, src: []const i32, n: usize, need_
             nc += 1;
         }
         const rows: u32 = @intCast(na + nb);
+        const tap = na <= tap_rows and nb <= tap_rows;
+        const taps: ?r.forward.Taps = if (tap) .{ .base = @intFromPtr(tap_buf.ptr), .plane = plane, .rows = tap_rows, .visits = visits } else null;
         try shapes.put(@as(u64, na) << 33 | @as(u64, nb) << 1 | @intFromBool(record), {});
-        try F.run(rg.k, rg.stream, rg.loaded, rg.state, rg.x, rg.ex, chains[0..nc], .{ .heads = rows, .record = record });
+        try F.run(rg.k, rg.stream, rg.loaded, rg.state, rg.x, rg.ex, chains[0..nc], .{ .heads = rows, .record = record, .taps = taps });
         try rg.stream.synchronize();
-        try hashCall(rg, rows, g, buf, &hs);
-        pa += na;
+        try hashCall(rg, rows, g, buf, hs[0..4]);
+        if (tap) {
+            tapped += 1;
+            for (chains[0..nc]) |ch| for (0..4) |t| { // the slot's planes: three visits, then the final mix
+                const m = ch.tokens.len * @as(usize, rg.hidden) * 2;
+                try rg.stream.copy(buf.ptr, @ptrFromInt(@intFromPtr(tap_buf.ptr) + (@as(usize, ch.slot) * 4 + t) * plane), m);
+                try rg.stream.synchronize();
+                hs[5].update(buf[0..m]);
+            };
+        }
+        var fed_a = na;
+        if (record) { // the window's conv log, then a verify that keeps 1 to 4 of its 4 rows (the rest rejected)
+            try rg.stream.copy(log_host.ptr, @ptrFromInt(pool.log()), log_len);
+            try rg.stream.synchronize();
+            hs[4].update(log_host);
+            fed_a = 1 + (recorded - 1) % 4;
+            if (fed_a < na) {
+                const bases: [4]r.forward.Ptr = .{ @ptrFromInt(pool.convBase(0)), @ptrFromInt(pool.convBase(1)), @ptrFromInt(pool.convBase(2)), @ptrFromInt(pool.convBase(3)) };
+                try F.G.convKeep(&rg.k.glue, rg.stream, @ptrFromInt(pool.log()), bases, 0, pool.nslots, nv, @intCast(fed_a));
+                try rg.stream.synchronize();
+                rejected += @intCast(na - fed_a);
+            }
+        }
+        pa += fed_a;
         pb += nb;
     }
     var kv: Sha = .init(.{});
@@ -119,8 +159,10 @@ pub fn digest(rg: anytype, g: r.glue.Geometry, src: []const i32, n: usize, need_
         sliding_ring = x.ring;
     };
     std.debug.print("DIGEST {d} tokens a stream, {d} calls, {d} shapes, {d} recorded windows; ring rows: global {d}, sliding {d} (window {d})\n", .{ n, calls, shapes.count(), recorded, global_ring, sliding_ring, sh.window });
+    std.debug.print("DIGEST {d} calls tapped (visits {d}, {d}, {d} and the final mix), {d} verify rows rejected\n", .{ tapped, visits[0], visits[1], visits[2], rejected });
+    if (recorded > 0 and rejected == 0) return error.NoVerifyRejected;
     if (need_wrap and n <= sliding_ring) return error.SlidingRingNotWrapped;
-    const names = [_][]const u8{ "hidden", "logits", "capped", "tops" };
+    const names = [_][]const u8{ "hidden", "logits", "capped", "tops", "log", "taps" };
     var all: Sha = .init(.{});
     var out: [32]u8 = undefined;
     for (&hs, names) |*h, nm| {
