@@ -5,6 +5,7 @@ pub const rope = @import("rope.zig");
 pub const weights = @import("weights.zig");
 pub const kernels = @import("kernels.zig");
 pub const model = @import("model.zig");
+pub const attention_fp8 = @import("attention_fp8.zig");
 
 test {
     _ = config;

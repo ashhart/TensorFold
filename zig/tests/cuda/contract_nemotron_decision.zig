@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const check = @import("check.zig");
 const g = @import("core").contract.gates;
 const common = @import("contract_nemotron_decision_common.zig");
+const Fp8 = common.fam.attention_fp8.Fp8Attention;
 
 fn Cases(comptime T: type, comptime K: type) type {
     return struct {
@@ -33,6 +34,9 @@ pub const Set = struct {
     rows: Cases(@import("contract_nemotron_decision_rows.zig").Case, common.nd.Kernels) = .{},
     attention: Cases(@import("contract_nemotron_decision_attn.zig").Case, common.nd.Kernels) = .{},
     quant: Cases(@import("contract_nemotron_decision_quant.zig").Case, common.nd.Kernels) = .{},
+    /// The opt-in FP8 attention, where this build holds its sm_120a-class image.
+    fp8: ?Fp8 = null,
+    fp8_cases: Cases(@import("contract_nemotron_decision_fp8.zig").Case, Fp8) = .{},
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
         const set = try gpu.gpa.create(Set);
@@ -49,10 +53,15 @@ pub const Set = struct {
         try set.rows.append(gpu, s, &set.kernels, a, list);
         try set.attention.append(gpu, s, &set.kernels, a, list);
         try set.quant.append(gpu, s, &set.kernels, a, list);
+        set.fp8 = try Fp8.load(gpu.d);
+        if (set.fp8) |*f| try set.fp8_cases.append(gpu, s, f, a, list);
         return set;
     }
 
     fn freeCases(set: *Set) void {
+        set.fp8_cases.deinit();
+        if (set.fp8) |*f| f.unload();
+        set.fp8 = null;
         set.quant.deinit();
         set.attention.deinit();
         set.rows.deinit();
