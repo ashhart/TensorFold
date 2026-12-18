@@ -103,7 +103,7 @@ only.
 
 ## Limits and state
 
-Requests accept up to four JPEG, PNG or WebP images by default. `--vision-max-images N` sets a positive
+Requests accept up to four JPEG, PNG, WebP, GIF, BMP or TIFF images by default. GIFs use their first frame; BMP is uncompressed 24/32-bit and TIFF is baseline uncompressed 8-bit grayscale, RGB or RGBA. `--vision-max-images N` sets a positive
 image-count limit when serving with `--vision`, on both backends:
 
 ```bash

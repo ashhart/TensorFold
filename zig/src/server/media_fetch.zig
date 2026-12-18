@@ -181,7 +181,7 @@ pub fn answer(a: std.mem.Allocator, io: Io, r: *Io.Reader, max_bytes: usize, dea
     if (encoded) return fail(f, "compressed HTTP image responses are unsupported");
     for (media_types) |m| {
         if (std.mem.eql(u8, m, media)) break;
-    } else return fail(f, if (media_types.ptr == &image_media) "image URL content type must be JPEG, PNG or WebP" else try std.fmt.allocPrint(a, "media URL content type must be one of {s}", .{try std.mem.join(a, ", ", media_types)}));
+    } else return fail(f, if (media_types.ptr == &image_media) "image URL content type must be JPEG, PNG, WebP, GIF, BMP or TIFF" else try std.fmt.allocPrint(a, "media URL content type must be one of {s}", .{try std.mem.join(a, ", ", media_types)}));
     if (length) |n| if (n > max_bytes) return fail(f, too_big);
     var data: std.ArrayList(u8) = .empty;
     if (chunked) {
@@ -385,7 +385,7 @@ test "responses as images_http._request reads them: redirects, types, lengths, e
         .{ "https://e.com/nowhere", "image redirect has no destination" },
         .{ "https://e.com/404", "image download returned HTTP 404" },
         .{ "https://e.com/gz", "compressed HTTP image responses are unsupported" },
-        .{ "https://e.com/html", "image URL content type must be JPEG, PNG or WebP" },
+        .{ "https://e.com/html", "image URL content type must be JPEG, PNG, WebP, GIF, BMP or TIFF" },
         .{ "https://e.com/big", "image response exceeds the encoded byte limit" },
         .{ "https://e.com/bigchunk", "image response exceeds the encoded byte limit" },
         .{ "https://e.com/bigeof", "image response exceeds the encoded byte limit" },
