@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core,server: add memory pressure governor with dynamic chunk shrink and bounded HTTP 429 admission (#10082)
+
 - Tool parsing: recover malformed DSML invoke wrappers cleanly across streaming and final tool parses (#10446)
 
 - DeepSeek-V4.1 CUDA: add opt-in native CUDA Engram `fuse_dec` epilogue behind `TF_DSV41_CUDA_FUSE_DEC` (#10443)
