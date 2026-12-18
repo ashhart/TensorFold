@@ -11,6 +11,8 @@ const sched = @import("scheduler.zig");
 const js = @import("json.zig");
 const sb = @import("sandbox.zig");
 const open = @import("open_kernels.zig");
+const day0_tuner_mod = @import("day0_tuner.zig");
+const rt_day0 = @import("runtime_day0.zig");
 const tx_mod = @import("tx.zig");
 const bg = @import("block_graph.zig");
 const hive_mod = @import("hive.zig");
@@ -81,6 +83,9 @@ pub const Myelin = struct {
     bg_wake: std.Io.Condition = .init,
     bg_thread: ?std.Thread = null,
     ready_slot: ?ReadyCandidate = null,
+    ready_day0: ?day0_tuner_mod.ReadyDay0Candidate = null,
+    has_tensor_units: bool = false,
+    day0_tuner: day0_tuner_mod.Day0Tuner = .{},
     stopping: std.atomic.Value(bool) = .init(false),
     force_step: std.atomic.Value(bool) = .init(false),
     reset_pending: std.atomic.Value(bool) = .init(false),
@@ -91,6 +96,7 @@ pub const Myelin = struct {
     pub fn init(gpa: Allocator, io: std.Io, device: mtl.Device, queue: mtl.Queue, opts: Options) !*Myelin {
         const f = try gpa.create(Myelin);
         errdefer gpa.destroy(f);
+        const tensor_units = if (comptime @hasDecl(mtl.Device, "tensorUnits")) device.tensorUnits() else false;
         f.* = .{
             .gpa = gpa,
             .io = io,
@@ -98,7 +104,10 @@ pub const Myelin = struct {
             .queue = queue,
             .state = st.State.init(gpa, io, opts.chip_name, opts.model_name, allow_sk, opts.cache_path),
             .wake_engine = opts.wake_engine,
+            .has_tensor_units = tensor_units,
+            .day0_tuner = day0_tuner_mod.Day0Tuner.init(gpa, io, opts.cache_path, opts.chip_name),
         };
+        rt_day0.logCachedOnInit(f, opts.chip_name);
         if (opts.model_dir.len > 0) {
             f.state.block_graph = bg.buildFromCheckpoint(gpa, io, opts.model_dir) catch .{};
         }
@@ -129,6 +138,9 @@ pub const Myelin = struct {
         f.bg_thread = null;
         if (f.ready_slot) |*rc| rc.compiled.deinit(f.gpa);
         f.ready_slot = null;
+        if (f.ready_day0) |*rd| rd.deinit(f.gpa);
+        f.ready_day0 = null;
+        f.day0_tuner.deinit(f.gpa);
         for (f.slots[0..f.slot_count]) |*sl| {
             sl.journal.clear(f.gpa, residency);
             if (sl.evolved) |*p| {
@@ -155,6 +167,10 @@ pub const Myelin = struct {
 
     pub fn observeAndDispatchOpen(f: *Myelin, kind: open.OpenKind, k: u32, n: u32, xs: bool, src: []const u8, baseline: mtl.Pipeline, rows: u32) open.OpenDispatch {
         return tx_mod.observeAndDispatchOpen(f, kind, k, n, xs, src, baseline, rows);
+    }
+
+    pub fn observeAndDispatchDay0(f: *Myelin, kind: open.OpenKind, k: u32, n: u32, bits: u8, group: u16, src: []const u8, baseline: mtl.Pipeline, rows: u32) open.OpenDispatch {
+        return tx_mod.observeAndDispatchDay0(f, kind, k, n, bits, group, src, baseline, rows);
     }
 
     pub fn renderStatusJson(f: *Myelin, a: Allocator) ![]u8 {
@@ -252,18 +268,18 @@ pub const Myelin = struct {
         if (f.reset_pending.load(.acquire) or f.rollback_shape_id.load(.acquire) > 0 or f.tx.hasPending(f.io) or widen.due(f)) return true;
         f.bg_mutex.lockUncancelable(f.io);
         defer f.bg_mutex.unlock(f.io);
-        return f.ready_slot != null;
+        return f.ready_slot != null or f.ready_day0 != null;
     }
 
     /// Runs one non-disruptive verify + hot-swap step on the engine thread; yields immediately to requests.
     pub fn stepEngineThread(f: *Myelin, yield_hook: ?bench.YieldHook, residency: ?mtl.ResidencySet.Follow) bool {
         if (f.reset_pending.swap(false, .acq_rel)) {
-            f.applyResetOnEngineThread(residency);
+            rt_day0.applyResetOnEngineThread(f, residency);
             return true;
         }
         const rb = f.rollback_shape_id.swap(0, .acq_rel);
         if (rb > 0) {
-            f.applyRollbackOnEngineThread(rb, residency);
+            rt_day0.applyRollbackOnEngineThread(f, rb, residency);
             return true;
         }
         f.flushSlotCounts();
@@ -275,7 +291,7 @@ pub const Myelin = struct {
             const r = f.ready_slot;
             f.ready_slot = null;
             break :blk r;
-        } orelse return false;
+        } orelse return rt_day0.stepOnEngineThread(f, yield_hook);
 
         if (bench.YieldHook.shouldYield(yield_hook)) {
             f.putBackReady(ready);
@@ -354,6 +370,7 @@ pub const Myelin = struct {
         };
         f.state.setActivityLocked("Running triggered multi-generation & forage pass...");
         f.state.mutex.unlock(f.io);
+        f.day0_tuner.reopenForStep(f.io);
         f.signalBg();
         f.notifyEngine();
     }
@@ -370,78 +387,11 @@ pub const Myelin = struct {
         f.notifyEngine();
     }
 
-    fn applyRollbackOnEngineThread(f: *Myelin, shape_id: u32, residency: ?mtl.ResidencySet.Follow) void {
-        const idx = shape_id - 1;
-        if (f.slotByShapeIdx(idx)) |sl| {
-            sl.journal.clear(f.gpa, residency);
-            if (sl.evolved) |*p| {
-                if (residency) |r| mtl.resident.fields.apply(p, r, false);
-                p.deinit();
-                sl.evolved = null;
-            }
-            sl.witness_calls.store(0, .monotonic);
-        }
-        f.state.mutex.lockUncancelable(f.io);
-        if (idx < f.state.shape_count) {
-            const s = &f.state.shapes[idx];
-            if (s.active_source) |src| f.gpa.free(src);
-            s.active_source = null;
-            s.code_sha256 = @splat('0');
-            s.custom = false;
-            s.custom_label_len = 0;
-            s.witness_calls = 0;
-            s.checked_rows = 0;
-            s.served_blocks = 0;
-            s.journal_depth = 0;
-            s.tx_id = 0;
-            s.active_genome = s.baseline_genome;
-            s.active_us = s.baseline_us;
-            s.active_max_threads = s.base_max_threads;
-            s.active_tgem_bytes = s.base_tgem_bytes;
-            s.gain_pct = 0;
-            s.promotions = 0;
-            s.lineage_len = 0;
-            s.stage = 4;
-            s.state = .optimal;
-            var mbuf: [160]u8 = undefined;
-            const msg = std.fmt.bufPrint(&mbuf, "Surgically reverted {s} (#{d}) to static baseline kernel", .{ s.role(), s.id }) catch "Reverted pathway";
-            f.state.setActivityLocked(msg);
-            f.state.pushEventLocked(.reset, s.id, s.role(), "BASELINE", 0, s.baseline_us, s.baseline_us, 0, true, msg);
-            f.state.saveCacheLocked();
-        }
-        f.state.mutex.unlock(f.io);
-    }
-
     fn dropCompiled(f: *Myelin, compiled: bench.Compiled) bool {
         var tmp = compiled;
         tmp.deinit(f.gpa);
         f.signalBg();
         return true;
-    }
-
-    fn applyResetOnEngineThread(f: *Myelin, residency: ?mtl.ResidencySet.Follow) void {
-        f.bg_mutex.lockUncancelable(f.io);
-        if (f.ready_slot) |*rc| rc.compiled.deinit(f.gpa);
-        f.ready_slot = null;
-        f.bg_mutex.unlock(f.io);
-        for (f.slots[0..f.slot_count]) |*sl| {
-            sl.journal.clear(f.gpa, residency);
-            if (sl.evolved) |*p| {
-                if (residency) |r| mtl.resident.fields.apply(p, r, false);
-                p.deinit();
-                sl.evolved = null;
-            }
-            sl.witness_calls.store(0, .monotonic);
-        }
-        f.tx.resetOpenTargets(f.gpa, f.io);
-        f.tuner.reset();
-        const clear_disk = f.reset_clear_disk.swap(false, .acq_rel);
-        if (clear_disk) f.cached_count = 0;
-        @memset(&f.cached_tried, false);
-        f.state.mutex.lockUncancelable(f.io);
-        f.state.resetLocked(clear_disk);
-        f.state.mutex.unlock(f.io);
-        f.signalBg();
     }
 
     fn findOrRegisterSlot(f: *Myelin, key: fg.ShapeKey, rows: u32, long_prompt: bool, wt: bench.WeightSet, baseline: *const lane.Projection) ?*EngineSlot {
@@ -538,56 +488,60 @@ pub const Myelin = struct {
             const has_ready = blk: {
                 f.bg_mutex.lockUncancelable(f.io);
                 defer f.bg_mutex.unlock(f.io);
-                if (f.ready_slot != null) {
+                if (f.ready_slot != null or f.ready_day0 != null) {
                     f.bg_wake.waitTimeout(f.io, &f.bg_mutex, .{ .duration = .{ .raw = .fromMilliseconds(100), .clock = .awake } }) catch {};
                     break :blk true;
                 }
                 break :blk false;
             };
             if (has_ready or f.stopping.load(.acquire)) continue;
-            const job = f.pickNextCandidate() orelse {
-                f.bg_mutex.lockUncancelable(f.io);
-                if (!f.stopping.load(.acquire)) {
-                    f.bg_wake.waitTimeout(f.io, &f.bg_mutex, .{ .duration = .{ .raw = .fromMilliseconds(150), .clock = .awake } }) catch {};
-                }
-                f.bg_mutex.unlock(f.io);
-                continue;
-            };
-            var abuf: [140]u8 = undefined;
-            var dbuf0: [48]u8 = undefined;
-            const dna0 = job.genome.formatDna(&dbuf0);
-            f.state.setLiveTarget(@intCast(job.shape_idx + 1), dna0, job.origin);
-            f.state.setActivity(std.fmt.bufPrint(&abuf, "{s} {s} for {s}...", .{ job.origin.compilePrefix(), dna0, pol.inferRole(job.key) }) catch "Synthesizing Metal 4...");
-            const compiled = bench.compileCandidate(f.gpa, f.io, f.device, job.key, job.genome) catch {
-                f.setShapeState(job.shape_idx, .discovered);
-                continue;
-            };
-            var lbuf: [64]u8 = undefined;
-            var dbuf: [48]u8 = undefined;
-            var mbuf: [160]u8 = undefined;
-            const lbl = job.key.formatLabel(&lbuf);
-            const dna = job.genome.formatDna(&dbuf);
-            f.state.mutex.lockUncancelable(f.io);
-            f.state.total_compiled += 1;
-            const sid = if (job.shape_idx < f.state.shape_count) f.state.shapes[job.shape_idx].id else 0;
-            const msg = std.fmt.bufPrint(&mbuf, "Compiled Metal 4 candidate {s} in {d:.1} ms ({s})", .{ dna, compiled.compile_ms, @tagName(job.origin) }) catch "Compiled candidate";
-            f.state.pushEventDonorLocked(.compiled, sid, job.donor_id, lbl, dna, compiled.compile_ms, 0, 0, 0, job.genome.bitExact(job.key), msg);
-            f.state.mutex.unlock(f.io);
+            if (f.pickNextCandidate()) |job| {
+                var abuf: [140]u8 = undefined;
+                var dbuf0: [48]u8 = undefined;
+                const dna0 = job.genome.formatDna(&dbuf0);
+                f.state.setLiveTarget(@intCast(job.shape_idx + 1), dna0, job.origin);
+                f.state.setActivity(std.fmt.bufPrint(&abuf, "{s} {s} for {s}...", .{ job.origin.compilePrefix(), dna0, pol.inferRole(job.key) }) catch "Synthesizing Metal 4...");
+                const compiled = bench.compileCandidate(f.gpa, f.io, f.device, job.key, job.genome) catch {
+                    f.setShapeState(job.shape_idx, .discovered);
+                    continue;
+                };
+                var lbuf: [64]u8 = undefined;
+                var dbuf: [48]u8 = undefined;
+                var mbuf: [160]u8 = undefined;
+                const lbl = job.key.formatLabel(&lbuf);
+                const dna = job.genome.formatDna(&dbuf);
+                f.state.mutex.lockUncancelable(f.io);
+                f.state.total_compiled += 1;
+                const sid = if (job.shape_idx < f.state.shape_count) f.state.shapes[job.shape_idx].id else 0;
+                const msg = std.fmt.bufPrint(&mbuf, "Compiled Metal 4 candidate {s} in {d:.1} ms ({s})", .{ dna, compiled.compile_ms, @tagName(job.origin) }) catch "Compiled candidate";
+                f.state.pushEventDonorLocked(.compiled, sid, job.donor_id, lbl, dna, compiled.compile_ms, 0, 0, 0, job.genome.bitExact(job.key), msg);
+                f.state.mutex.unlock(f.io);
 
-            f.bg_mutex.lockUncancelable(f.io);
-            if (f.stopping.load(.acquire) or f.ready_slot != null) {
-                f.bg_mutex.unlock(f.io);
-                var tmp = compiled;
-                tmp.deinit(f.gpa);
-            } else {
-                f.ready_slot = .{ .shape_idx = job.shape_idx, .key = job.key, .genome = job.genome, .origin = job.origin, .donor_id = job.donor_id, .compiled = compiled };
-                f.bg_mutex.unlock(f.io);
-                f.notifyEngine();
+                f.bg_mutex.lockUncancelable(f.io);
+                if (f.stopping.load(.acquire) or f.ready_slot != null) {
+                    f.bg_mutex.unlock(f.io);
+                    var tmp = compiled;
+                    tmp.deinit(f.gpa);
+                } else {
+                    f.ready_slot = .{ .shape_idx = job.shape_idx, .key = job.key, .genome = job.genome, .origin = job.origin, .donor_id = job.donor_id, .compiled = compiled };
+                    f.bg_mutex.unlock(f.io);
+                    f.notifyEngine();
+                }
+                continue;
             }
+            if (rt_day0.pickNextJob(f)) |djob| {
+                rt_day0.compileJob(f, djob);
+                continue;
+            }
+            f.bg_mutex.lockUncancelable(f.io);
+            if (!f.stopping.load(.acquire)) {
+                f.bg_wake.waitTimeout(f.io, &f.bg_mutex, .{ .duration = .{ .raw = .fromMilliseconds(150), .clock = .awake } }) catch {};
+            }
+            f.bg_mutex.unlock(f.io);
         }
     }
 
-    fn signalBg(f: *Myelin) void {
+    pub fn signalBg(f: *Myelin) void {
         f.bg_mutex.lockUncancelable(f.io);
         f.bg_wake.signal(f.io);
         f.bg_mutex.unlock(f.io);
