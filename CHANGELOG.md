@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(turn_branch_ledger): add SHA-256 lineage seals, multi-tool merge tracking, and watermark GC compaction
+
 - core(slot_compactor): add multi-tenant decode-ITL SLA guard, multi-cycle chunked-prefill resume ledger, rollback-safe zero-copy batch relocation planner, and preemption victim-class hardening.
 
 - core(fair_scheduler): add deterministic mixed-workload fair-share admission and starvation-proof token-budget scheduler.
