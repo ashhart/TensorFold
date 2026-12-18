@@ -1,4 +1,4 @@
-//! The skip-the-drafter bar from this lookup's own contract, on vectors built for it here — not from another engine.
+//! The skip-the-drafter bar from this lookup's own contract, on vectors built directly for its rules.
 const std = @import("std");
 const SuffixLookup = @import("proposer.zig").SuffixLookup;
 

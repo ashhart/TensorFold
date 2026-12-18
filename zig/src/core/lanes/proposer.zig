@@ -416,7 +416,7 @@ pub const SuffixLookup = struct {
         return true;
     }
 
-    /// A `.raw` match of `skip_match` context and `min(asked, skip_span)` copied tokens can carry the window alone.
+    /// A `.raw` match of `skip_match` context and `min(asked, skip_span)` copies can carry the window alone.
     pub fn skipsDrafter(s: *const SuffixLookup, history: []const u32, asked: u32) bool {
         if (s.params.skip_match <= 0 or s.last_source != .raw or s.last_match < s.params.skip_match) return false;
         const bar: usize = @intCast(s.params.skip_match);
