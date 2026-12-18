@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA MoE: faster bit-exact block-per-row group-limited routing for small row batches (1-8 rows). Thanks @ajensenwaud!
+
 - lanes: respect shared_heads before shared draft budgets and add Flash Next CUDA untimed MTP policy (#8072, thanks @jschmied)
 
 - Core: add deterministic zero-bubble continuous batching slot compactor and chunked prefill/decode slicer.
