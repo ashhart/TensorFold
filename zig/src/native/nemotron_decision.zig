@@ -149,5 +149,15 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     e.weights = try nd.weights.Weights.load(gpa, io, &e.driver, o.dir, &e.cfg);
     errdefer e.weights.deinit(gpa);
     e.model = try nd.model.Model.init(gpa, &e.driver, &e.cfg, &e.weights, window);
+    e.model.probe() catch |err| {
+        e.model.deinit();
+        e.weights.deinit(gpa);
+        e.ctx.deinit();
+        e.driver.close();
+        gpa.destroy(e);
+        // no try here: the errdefers above would free what this path just freed
+        problem.* = std.fmt.allocPrint(a, "a first read on this GPU failed ({s}); FP8 and NVFP4 checkpoints need a GPU and cuBLASLt that run their products", .{@errorName(err)}) catch "a first read on this GPU failed";
+        return null;
+    };
     return .{ .engine = .{ .ctx = e, .vtable = &Engine.vtable }, .close = Engine.close, .ctx = e };
 }

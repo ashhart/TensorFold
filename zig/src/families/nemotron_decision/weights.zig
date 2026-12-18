@@ -1,86 +1,138 @@
-//! Nemotron Decision's BF16 weights on the GPU in one allocation: q|k|v and gate|up stacked, the head kept whole.
+//! Nemotron Decision's weights on the GPU: BF16 q|k|v and gate|up stacked, or a ModelOpt export's FP8 and NVFP4 parts.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
 const Config = @import("config.zig").Config;
+const quant = @import("quant.zig");
+const packed_ = @import("weights_packed.zig");
 const Checkpoint = core.checkpoint.Checkpoint;
+const Algo = quant.Algo;
 
-pub const Layer = struct {
-    attn_norm: u64,
-    mlp_norm: u64,
-    qkv: u64, // [(heads + 2 kv_heads) dim, hidden]: q rows, k rows, v rows
-    o: u64, // [hidden, heads dim]
-    gate_up: u64, // [2 ffn, hidden]: gate rows, then up rows
-    down: u64, // [hidden, ffn]
+/// One GEMM of a projection: its rows (output columns `col`.. `col + n`) in one format and one weight scale.
+pub const Part = struct {
+    w: u64, // bf16 [n, k]; fp8 e4m3 [n, k]; nvfp4 e2m1 pairs [n, k / 2]
+    sf: u64 = 0, // nvfp4: e4m3 block scales [n, k / 16] in cuBLASLt's 128x4 tiles
+    scale: f32 = 1, // fp8 weight_scale, nvfp4 weight_scale_2
+    n: usize,
+    col: usize,
 };
+
+/// A projection's parts, all reading the same activations quantized once (their shared input_scale).
+pub const Proj = struct {
+    algo: Algo,
+    in_scale: f32 = 1,
+    k: usize,
+    parts: [3]Part = undefined,
+    count: usize = 0,
+
+    pub fn width(p: Proj) usize {
+        const last = p.parts[p.count - 1];
+        return last.col + last.n;
+    }
+};
+
+pub const Layer = struct { attn_norm: u64, mlp_norm: u64, qkv: Proj, o: Proj, gate_up: Proj, down: Proj };
 
 pub const Weights = struct {
     embed: u64,
     head: u64,
     norm: u64,
     layers: []Layer,
-    memory: cuda.DeviceBuffer,
+    buffers: std.ArrayList(cuda.DeviceBuffer) = .empty,
+    bytes: usize = 0,
 
     /// `dir`'s shards on the device; every tensor read exactly once, leftovers refused.
     pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []const u8, c: *const Config) !Weights {
         var ck = try Checkpoint.openModel(gpa, io, dir);
         defer ck.close();
+        var w: Weights = .{ .embed = 0, .head = 0, .norm = 0, .layers = &.{} };
+        errdefer w.deinit(gpa);
+        var up: Up = .{ .gpa = gpa, .d = d, .ck = &ck, .w = &w };
         const h, const f = .{ c.hidden, c.ffn };
-        const sizes = struct {
-            fn bytes(n: usize) usize {
-                return std.mem.alignForward(usize, 2 * n, 256);
-            }
-        };
-        const per_layer = 2 * sizes.bytes(h) + sizes.bytes(c.qkv() * h) + sizes.bytes(h * c.heads * c.dim) + sizes.bytes(2 * f * h) + sizes.bytes(h * f);
-        const total = 2 * sizes.bytes(c.vocab * h) + sizes.bytes(h) + c.layers * per_layer;
-        var memory = try cuda.DeviceBuffer.alloc(d, total);
-        errdefer memory.free();
-        var at: usize = 0;
-        const L = struct {
-            ck: *Checkpoint,
-            mem: *cuda.DeviceBuffer,
-            at: *usize,
-            /// The named tensors' bytes one after another at the next offset, each checked [rows_i, cols].
-            fn put(s: @This(), names: []const []const u8, rows: []const usize, cols: usize) !u64 {
-                const start = s.at.*;
-                var off = start;
-                for (names, rows) |name, r| {
-                    const shape: []const usize = if (cols == 0) &.{r} else &.{ r, cols };
-                    const t = try s.ck.expect(name, .bf16, shape);
-                    try s.mem.upload(off, t.bytes);
-                    off += t.bytes.len;
-                }
-                s.at.* = std.mem.alignForward(usize, off, 256);
-                return s.mem.ptr + start;
-            }
-        };
-        const l: L = .{ .ck = &ck, .mem = &memory, .at = &at };
-        const embed = try l.put(&.{"model.embed_tokens.weight"}, &.{c.vocab}, h);
-        const head = try l.put(&.{"lm_head.weight"}, &.{c.vocab}, h);
-        const norm = try l.put(&.{"model.norm.weight"}, &.{h}, 0);
-        const layers = try gpa.alloc(Layer, c.layers);
-        errdefer gpa.free(layers);
-        var buf: [6][96]u8 = undefined;
-        for (layers, 0..) |*y, i| {
-            var names: [6][]const u8 = undefined;
-            const parts = [_][]const u8{ "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "mlp.gate_proj", "mlp.up_proj", "input_layernorm" };
-            for (parts, &names, &buf) |p, *n, *b| n.* = try std.fmt.bufPrint(b, "model.layers.{d}.{s}.weight", .{ i, p });
-            var nb: [4][96]u8 = undefined;
-            y.attn_norm = try l.put(&.{names[5]}, &.{h}, 0);
-            y.mlp_norm = try l.put(&.{try std.fmt.bufPrint(&nb[0], "model.layers.{d}.post_attention_layernorm.weight", .{i})}, &.{h}, 0);
-            y.qkv = try l.put(names[0..3], &.{ c.heads * c.dim, c.kv_heads * c.dim, c.kv_heads * c.dim }, h);
-            y.o = try l.put(&.{try std.fmt.bufPrint(&nb[1], "model.layers.{d}.self_attn.o_proj.weight", .{i})}, &.{h}, c.heads * c.dim);
-            y.gate_up = try l.put(names[3..5], &.{ f, f }, h);
-            y.down = try l.put(&.{try std.fmt.bufPrint(&nb[2], "model.layers.{d}.mlp.down_proj.weight", .{i})}, &.{h}, f);
+        w.embed = try up.put(&.{"model.embed_tokens.weight"}, .bf16, &.{c.vocab}, h);
+        w.head = try up.put(&.{"lm_head.weight"}, .bf16, &.{c.vocab}, h);
+        w.norm = try up.put(&.{"model.norm.weight"}, .bf16, &.{h}, 0);
+        w.layers = try gpa.alloc(Layer, c.layers);
+        const hd = c.heads * c.dim;
+        const kvd = c.kv_heads * c.dim;
+        for (w.layers, 0..) |*y, i| {
+            var nb: [2][96]u8 = undefined;
+            y.attn_norm = try up.put(&.{try std.fmt.bufPrint(&nb[0], "model.layers.{d}.input_layernorm.weight", .{i})}, .bf16, &.{h}, 0);
+            y.mlp_norm = try up.put(&.{try std.fmt.bufPrint(&nb[1], "model.layers.{d}.post_attention_layernorm.weight", .{i})}, .bf16, &.{h}, 0);
+            const a = c.quant.algos[i];
+            y.qkv = try up.proj(i, &.{ 0, 1, 2 }, a, &.{ hd, kvd, kvd }, h);
+            y.o = try up.proj(i, &.{3}, a, &.{h}, hd);
+            y.gate_up = try up.proj(i, &.{ 4, 5 }, a, &.{ f, f }, h);
+            y.down = try up.proj(i, &.{6}, a, &.{h}, f);
         }
         if (ck.unused() != 0) return error.UnreadNemotronDecisionTensors;
         ck.release();
-        return .{ .embed = embed, .head = head, .norm = norm, .layers = layers, .memory = memory };
+        return w;
     }
 
     pub fn deinit(w: *Weights, gpa: std.mem.Allocator) void {
-        w.memory.free();
-        gpa.free(w.layers);
+        for (w.buffers.items) |*b| b.free();
+        w.buffers.deinit(gpa);
+        if (w.layers.len > 0) gpa.free(w.layers);
         w.* = undefined;
+    }
+};
+
+const Up = struct {
+    gpa: std.mem.Allocator,
+    d: *const cuda.Driver,
+    ck: *Checkpoint,
+    w: *Weights,
+
+    /// A device buffer of `bytes` the weights own.
+    pub fn alloc(u: Up, bytes: usize) !cuda.DeviceBuffer {
+        try u.w.buffers.ensureUnusedCapacity(u.gpa, 1);
+        const b = try cuda.DeviceBuffer.alloc(u.d, bytes);
+        u.w.buffers.appendAssumeCapacity(b);
+        u.w.bytes += bytes;
+        return b;
+    }
+
+    /// The named tensors' rows one after another in a new buffer, each checked [rows_i, cols] (cols 0: a vector).
+    fn put(u: Up, names: []const []const u8, dtype: core.safetensors.DType, rows: []const usize, cols: usize) !u64 {
+        var total: usize = 0;
+        var ts: [3]core.safetensors.Tensor = undefined;
+        for (names, rows, ts[0..names.len]) |name, r, *t| {
+            t.* = try u.ck.expect(name, dtype, if (cols == 0) &.{r} else &.{ r, cols });
+            total += t.bytes.len;
+        }
+        const b = try u.alloc(total);
+        var off: usize = 0;
+        for (ts[0..names.len]) |t| {
+            try b.upload(off, t.bytes);
+            off += t.bytes.len;
+        }
+        return b.ptr;
+    }
+
+    /// Projection members `members` of layer `i` (rows `rows`, inputs `k`): one stacked bf16 part, or quantized parts.
+    fn proj(u: Up, i: usize, members: []const usize, algos: [quant.projections.len]Algo, rows: []const usize, k: usize) !Proj {
+        var names: [3][128]u8 = undefined;
+        var ns: [3][]const u8 = undefined;
+        const algo = algos[members[0]];
+        for (members, 0..) |m, j| {
+            if (algos[m] != algo) return error.MixedProjectionFormats;
+            ns[j] = try std.fmt.bufPrint(&names[j], "model.layers.{d}.{s}", .{ i, quant.projections[m] });
+        }
+        if (algo == .bf16) {
+            var full: [3][160]u8 = undefined;
+            var fs: [3][]const u8 = undefined;
+            for (ns[0..members.len], full[0..members.len], fs[0..members.len]) |n, *b, *x| x.* = try std.fmt.bufPrint(b, "{s}.weight", .{n});
+            var total: usize = 0;
+            for (rows) |r| total += r;
+            var p: Proj = .{ .algo = .bf16, .k = k, .count = 1 };
+            p.parts[0] = .{ .w = try u.put(fs[0..members.len], .bf16, rows, k), .n = total, .col = 0 };
+            return p;
+        }
+        return packed_.proj(u, ns[0..members.len], algo, rows, k);
+    }
+
+    pub fn expect(u: Up, name: []const u8, dtype: core.safetensors.DType, shape: []const usize) !core.safetensors.Tensor {
+        return u.ck.expect(name, dtype, shape);
     }
 };

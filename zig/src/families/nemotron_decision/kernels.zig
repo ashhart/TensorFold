@@ -1,4 +1,5 @@
 //! nemotron_decision.cu's launches: torch's bf16 glue, and bidirectional attention over packed segments.
+const std = @import("std");
 const cuda = @import("cuda");
 
 const threads = 256;
@@ -20,6 +21,10 @@ pub const Kernels = struct {
     table_fn: cuda.Function,
     silu_mul_fn: cuda.Function,
     readout_fn: cuda.Function,
+    fp8_fn: cuda.Function,
+    fp4_fn: cuda.Function,
+    silu_q_fn: cuda.Function,
+    rms_q_fn: cuda.Function,
     seg_fn: cuda.Function,
 
     pub fn load(d: *const cuda.Driver) !Kernels {
@@ -35,6 +40,10 @@ pub const Kernels = struct {
             .table_fn = try mod.function("tf_nd_rope_table"),
             .silu_mul_fn = try mod.function("tf_nd_silu_mul"),
             .readout_fn = try mod.function("tf_nd_readout"),
+            .fp8_fn = try mod.function("tf_nd_quant_fp8"),
+            .fp4_fn = try mod.function("tf_nd_quant_nvfp4"),
+            .silu_q_fn = try mod.function("tf_nd_silu_quant"),
+            .rms_q_fn = try mod.function("tf_nd_add_rms_quant"),
             .seg_fn = seg,
         };
     }
@@ -93,6 +102,61 @@ pub const Kernels = struct {
         for ([_]u64{ x, head, cand, row, out }) |v| a.add(v);
         a.add(int(width));
         try go(k.readout_fn, s, count, 1, threads, 0, &a);
+    }
+
+    /// q [n] e4m3 = satfinite(x / scale), a static per-tensor input scale.
+    pub fn quantFp8(k: *const Kernels, s: cuda.Stream, x: u64, q: u64, scale: f32, n: usize) !void {
+        if (n == 0) return;
+        var a: cuda.Args = .{};
+        a.add(x);
+        a.add(q);
+        a.add(1.0 / scale);
+        a.add(@as(i64, @intCast(n)));
+        try go(k.fp8_fn, s, (n + threads - 1) / threads, 1, threads, 0, &a);
+    }
+
+    /// x [rows, width] -> NVFP4 pairs q [rows, width / 2] and block scales sf (128x4 tiles) at global 1 / scale.
+    pub fn quantNvfp4(k: *const Kernels, s: cuda.Stream, x: u64, q: u64, sf: u64, scale: f32, rows: usize, width: usize) !void {
+        if (rows == 0) return;
+        if (width % 16 != 0 or x % 16 != 0) return error.RowShape;
+        var a: cuda.Args = .{};
+        for ([_]u64{ x, q, sf }) |p| a.add(p);
+        a.add(1.0 / scale);
+        a.add(int(rows));
+        a.add(int(width));
+        a.add(int(std.mem.alignForward(usize, width / 16, 4)));
+        try go(k.fp4_fn, s, (rows * width / 16 + threads - 1) / threads, 1, threads, 0, &a);
+    }
+
+    /// Where quantized activations go: codes, NVFP4 block scales, the scale they divide by; NVFP4 or FP8.
+    pub const Quantized = struct { q: u64, sf: u64, scale: f32, nvfp4: bool };
+
+    /// out = silu(gu[:, :F]) * gu[:, F:] as quantized codes only (the down projection's input).
+    pub fn siluQuant(k: *const Kernels, s: cuda.Stream, gu: u64, out: Quantized, rows: usize, ffn: usize) !void {
+        if (rows == 0) return;
+        if (ffn % 16 != 0) return error.RowShape;
+        var a: cuda.Args = .{};
+        for ([_]u64{ gu, out.q, out.sf }) |p| a.add(p);
+        a.add(1.0 / out.scale);
+        a.add(int(rows));
+        a.add(int(ffn));
+        a.add(int(std.mem.alignForward(usize, ffn / 16, 4)));
+        a.add(@as(i32, if (out.nvfp4) 2 else 1));
+        try go(k.silu_q_fn, s, (rows * ffn / 16 + threads - 1) / threads, 1, threads, 0, &a);
+    }
+
+    /// h += y in place (y null: h as is), then rms(h) w as quantized codes only; rows up to 4096 wide.
+    pub fn addRmsQuant(k: *const Kernels, s: cuda.Stream, h: u64, y: ?u64, w: u64, out: Quantized, rows: usize, width: usize, eps: f32) !void {
+        if (width > max_width or width % 16 != 0) return error.RowShape;
+        if (rows == 0) return;
+        var a: cuda.Args = .{};
+        for ([_]u64{ h, y orelse 0, w, out.q, out.sf }) |p| a.add(p);
+        a.add(1.0 / out.scale);
+        a.add(int(width));
+        a.add(eps);
+        a.add(int(std.mem.alignForward(usize, width / 16, 4)));
+        a.add(@as(i32, if (out.nvfp4) 2 else 1));
+        try go(k.rms_q_fn, s, rows, 1, threads, 0, &a);
     }
 
     /// Bidirectional GQA over packed segments: seg int4 [segments], tile int2 [tiles] (`tiles` blocks of 32 rows).
