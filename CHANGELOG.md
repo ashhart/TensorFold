@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: add silicon-ceiling roofline calculator, multi-GPU aggregate bandwidth model, cold-start storage warnings, and exactness-sealed HUD banner.
+
 - Added an opt-in cross-backend auto reasoning budget controller and two-stage soft thinking landing contract under core/adaptive_effort (Refs #7696).
 
 - Added a deterministic cross-vendor swarm router with exactness-seal pinning, safe lease cleanup, and strict cache-bypass audit header parsing.
