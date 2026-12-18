@@ -3,9 +3,10 @@ const std = @import("std");
 pub const valid_cases = @import("environment_valid_cases.zig");
 const sys = @import("sys.zig");
 const words = @import("environment_words.zig");
+pub const dflashPrices = words.dflashPrices;
 pub const Error = error{InvalidEnvironment};
 pub const Scope = enum { common, cuda, hip, metal, xpu, cpu, slide, hooks, dsv41, gemma4, drama3, glm, flashnext, nemotron, minimax_m3, chat, hub, model_switch, stage };
-pub const Kind = enum { u32, u64, size, percent, positive, device, segments, mib, bit_width, word, prompt, flag, toggle, real, positive_real, signed_real, range, path, parallel, names, pairs, word_set, pair, peers, layout };
+pub const Kind = enum { u32, u64, size, percent, positive, device, segments, mib, bit_width, word, prompt, flag, toggle, real, positive_real, signed_real, range, path, parallel, names, pairs, dflash_prices, word_set, pair, peers, layout };
 /// The release from which the server refuses the rank aliases: the one after the release that first ships the flags.
 pub const alias_retire = "1.4.0";
 pub const Rule = struct {
@@ -373,7 +374,6 @@ pub fn registered(comptime name: []const u8) void {
     for (rules) |r| if (std.mem.eql(u8, r.name, name)) return;
     @compileError(name ++ " has no row in platform/environment.zig");
 }
-
 /// Null means unset, or blank when the row preserves a legacy blank default, never malformed.
 pub fn parse(name: []const u8, raw: ?[]const u8) Error!?u64 {
     const r = rule(name);
@@ -405,6 +405,7 @@ pub fn parse(name: []const u8, raw: ?[]const u8) Error!?u64 {
     }
     if (r.kind == .toggle) return toggle(r, text) orelse error.InvalidEnvironment;
     if (r.kind == .names) return try words.nameCount(r, text);
+    if (r.kind == .dflash_prices) return (try dflashPrices(text)).len;
     if (r.kind == .pairs) return try words.pairCount(r, text);
     // a path travels as 0, its text read by `path`; the file itself is its reader's to check
     if (r.kind == .path) return if (for (text) |ch| {
@@ -549,7 +550,6 @@ pub fn checkScope(scope: Scope, environment: anytype) Error!void {
         _ = try checked(r.name, environment.get(r.name));
     };
 }
-
 fn masked(r: Rule, environment: anytype) bool {
     return if (r.alias_of) |canonical| environment.get(canonical) != null else false;
 }

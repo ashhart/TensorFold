@@ -132,6 +132,27 @@ A reader that resolves its switch by name uses `core.profile.lookup`: a register
 every other name keeps the libc lookup and default it had. GLM's rank settings read that way, and their fingerprint
 still carries each resolved value, so ranks that disagree still stop before weights load.
 
+## Qwen4 DFlash2 prices on CUDA
+
+No profile supplies `TF_QWEN4_DFLASH_PRICES_MS`. To opt in on GB10 with Qwen4-35B-A3B-FP8,
+use a block-8 DFlash2 `--drafter`, `--parallel 1` and lone heads. For example,
+
+```sh
+unset TF_QWEN4_DFLASH_SHARED_2
+export TF_QWEN4_DFLASH_PRICES_MS=35.0107201,38.7893131,43.8333317,48.4093216,54.4279267,58.1307397,61.5319985,65.1658432,9.79382056
+```
+
+The first eight values are forward times in milliseconds for verifier widths 1 through 8.
+The ninth covers a full draft block including selection. The initial cost for depth zero is the
+width-1 forward alone. Each positive depth adds the block cost once to the forward at width
+`depth + 1`, even when few output tokens remain. The lane still adapts depth and considers copies.
+The target verifies every proposal.
+
+Use measurements for the same device, checkpoint, drafter and projection settings. A valid table
+leaves multi-slot runs unpriced. Shared heads and incompatible block sizes cause a named startup
+refusal. To restore the default, `unset TF_QWEN4_DFLASH_PRICES_MS`. An empty value is invalid.
+See [environment validation](environment.md) for accepted forms.
+
 ## Additional arithmetic and learning settings
 
 [#2370](https://github.com/ashhart/TensorFold/issues/2370) adds metadata without adding defaults:
