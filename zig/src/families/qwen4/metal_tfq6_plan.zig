@@ -1,8 +1,8 @@
-//! The scratch Qwen4's TFP6 expert-block plan and its check need when switched on; estimate and load share it.
+//! The scratch Qwen4's TFQ expert-block plan and its check need when switched on; estimate and load share it.
 const std = @import("std");
 const top = @import("moe_geometry.zig").top;
 
-/// TF_QWEN4_EXPERT_BLOCKS when unset or blank: off until exact device comparisons with main pass.
+/// TF_QWEN4_EXPERT_BLOCKS when unset: off until exact device comparisons with main pass.
 pub const blocks_default = false;
 
 /// Rows the block plan serves; wider passes keep the batched kernels.
@@ -18,7 +18,7 @@ pub fn blockBytes(rows: usize, hidden: usize, inter: usize) [3]usize {
     };
 }
 
-/// The block plan's work buffers at the family's geometry when it runs (TF_QWEN4_EXPERT_BLOCKS, any chip), else zero.
+/// The block plan's work buffers at the family geometry when enabled (TF_QWEN4_EXPERT_BLOCKS), else zero.
 pub fn scratch(hidden: usize, inter: usize, rows: usize, active: bool) usize {
     if (!active) return 0;
     const sizes = blockBytes(@min(rows, block_rows), hidden, inter);

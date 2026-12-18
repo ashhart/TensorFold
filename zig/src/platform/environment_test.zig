@@ -555,3 +555,18 @@ test "environment: the Qwen CUDA anchor and inline switches are exactly 0 or 1 a
         }
     }
 }
+
+test "environment: small-row Metal opt-ins refuse blanks by name and preserve unset/0/1" {
+    for ([_][:0]const u8{ "TF_WO_SPLIT", "TF_QWEN4_EXPERT_BLOCKS" }) |name| {
+        try t.expect(!try e.value(bool, name, null, false));
+        try t.expect(!try e.value(bool, name, "0", false));
+        try t.expect(try e.value(bool, name, "1", false));
+        for ([_][]const u8{ "", " ", "\t \n", "true", "2", "01", " 1" }) |raw| {
+            try t.expectError(error.InvalidEnvironment, e.value(bool, name, raw, false));
+            const why = (try e.refusal(a, Env{ .name = name, .raw = raw }, .{ .metal = true })).?;
+            defer a.free(why);
+            try t.expect(std.mem.indexOf(u8, why, name) != null);
+            try t.expect(std.mem.indexOf(u8, why, "0 or 1") != null);
+        }
+    }
+}

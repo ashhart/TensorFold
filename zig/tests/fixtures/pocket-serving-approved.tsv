@@ -64,6 +64,9 @@ zig/src/cuda/qmmf.zig	2d1ab1d6c2cf636a20427b93839a902df01cf54962f77bc9ff96b49040
 zig/kernels/cuda/mma4.cuh	17fc08c5b3bd47162d171af125283e72a841617c23727e2f8333dc9515634565	0	commits 3b7aa14af, e9c863c4a (#5988); sm_120/sm_121 preprocessor branch (SM120_ALL or SM121_ALL) ahead of the unchanged >=890 mma_fp8 path, all other targets compile identical code; TFQ5 prompt +5-8% on RTX 5060 Ti
 zig/src/families/qwen27/decode_round.zig	9f305b43dd3c14c9b56c82de9263cc5a5f6305f34b6b8e80817d3912c2e50761	0	#7674 charges each pass gpu_seconds without a profile trace
 zig/src/native/qwen27_slots.zig	e2d9ccf17d9f3cb1895169c3c0bb8041d8fd8684649887392175d7a09af3cb93	0	#7674 threads last_gpu_seconds out of the slot read
-zig/src/families/qwen4/metal_gpu.zig	148db2092290de88319fe82f0d2f2ef6d703a9dca4107fd1f148dbb31c278fc5	0	Qwen4 Metal 4 kernel choice reads the storage flag no open sets instead of the queue, so TF_METAL4=1 keeps the pinned Metal 3 kernels; one line, no arithmetic change
-zig/src/platform/environment.zig	2b3819bf6fb53745fb277b00a58b5fcf2922d20e8afea8ddcc48b7daaa8fb6c4	0	#7816 refuses blank TF_QWEN4_FAST_PROJ at reader and startup and #10113 clarifies GB10 block-FP8 auto BF16 projection doc text without touching raw gradient-serving.tsv pins
 zig/src/cuda/module.zig	e1b877440e70cdd59eac888898f086a1555682556e06105721ae93ddbe413fd2	0	#10113: additive Module.optionalFunction lookup for exact-order BF16 projection images
+zig/src/families/qwen4/metal_gpu.zig	7d262ac25bb7610d77450f686cc1cb732ddf0f88e01927b22654180e392a11bf	0	#7617: TF_QWEN4_EXPERT_BLOCKS runs TFQ block plan on M5 too (opt-in, default off)
+zig/src/platform/environment.zig	29c07fec7bba36a2aac2d0061d2b68a0b03463179512aacde05d1b5e32228ba3	0	#7617: register opt-in TF_WO_SPLIT and M5 TF_QWEN4_EXPERT_BLOCKS policy
+zig/src/platform/environment_test.zig	611663ebfdfb04cfc024bf0905a2a0eb5130288c8eae1f41adcdc6c9adadb722	0	#7617: cover TF_WO_SPLIT and TF_QWEN4_EXPERT_BLOCKS strict validation
+zig/src/core/weight_only_wide_metal_impl.zig	63b007ac5e524051f253d010495fa5e4f996e9e183a610cd1052aa1ed89b3f0d	0	#7617: route opt-in TF_WO_SPLIT small-row projection cleanly
+zig/kernels/metal/core/weight_only.metal	d02f66218ade40d2c3d98055184ad06f0a173aa7a4e7ad55f4cc294b9388e72a	0	#7617: add opt-in bit-exact tf_weight_only_split small-row kernel
