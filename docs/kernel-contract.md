@@ -1136,22 +1136,23 @@ activation left unrounded and the position taps left unrounded. `tf-xpu-vision-r
 tower and prints each layer's differences against the HF rows and the SHA-256 of each picture's projector rows; the
 engine and its `--vision` admission are not wired.
 
-XPU serves Inkling 2's logprobs and decision scores from the card's bf16 logits rows without a new kernel
+XPU serves Inkling 2's logprobs and decision scores from the card's capped f32 logits rows without a new kernel
 (`families/inkling2/xpu_logrow.zig`, baseline XPU-LOGROW; checked by `tf-inkling2-logprobs-xpu`, not by the kernel
-contract). A row is read back from the head's logits and reduced on the host in this order: the maximum of the widened
-values; the sum in f64 of `exp(x - max)` in id order; `lse = f32(max + ln(sum))` rounded once; a logprob is
-`f32(x) - lse` in f32; the best ids by logit descending, ties to the lower id (the lanes' `bf16Row`, the CUDA and Metal
-form of the same row). A decision's `score` runs the prompt through a free state slot in the prompt's own chunks, then
-reads the last row: one widened logit per label and, with `mass`, its f64 logsumexp; a non-finite logit is refused. The
-card check compares every served row with an independent full sort over the logits of the forward driven directly (the
+contract). A row is the head's capped f32 logits read back and reduced on the host by the lanes' `f32Row`: the maximum
+of the values; the sum in f64 of `exp(x - max)` in id order; `lse = max + ln(sum)` kept in f64; a logprob is
+`f32(f64(x) - lse)`, rounded once; the best ids by raw logit descending, ties to the lower id. (`bf16Row`, the CUDA and
+Metal row, rounds `lse` to f32 first, so its logprobs can differ from these in the last bit; its ids and order do not.)
+A decision's `score` runs the prompt through a free state slot in the prompt's own chunks, then reads the last row: one
+widened logit per label and, with `mass`, its f64 logsumexp; a non-finite logit is refused. The card check compares
+every served row with an independent full sort over the logits of the forward driven directly (the
 best id is the forward's argmax), the tokens with logprobs on and off, four streams with logprobs against their solo
 runs, and the score hook against a direct scoring, also while a stream is live. Structured output is served from the
-same bf16 row (`xpu_mask.zig`): a masked row's greedy token is the largest allowed logit with ties to the lower id, a
-seeded one the keyed draw among the allowed ids; `first_masked` redraws the prompt's last row (kept under a grammar),
-and a window's rows take their own mask words. The card check runs a grammar-constrained stream against the same
-constraint applied over the forward's rows step by step, four streams with masks against their solo runs, and the packed
-`decide` hook (each branch scored as trunk then branch, no sharing of the trunk) against `score` over the same labels,
-logits bit for bit and the same argmax; a bad decision is refused with its problem before any work.
+same capped f32 row (`xpu_mask.zig`): a masked row's greedy token is the largest allowed logit with ties to the lower
+id, a seeded one the keyed draw among the allowed ids; `first_masked` redraws the prompt's last row (kept under a
+grammar), and a window's rows take their own mask words. The card check runs a grammar-constrained stream against the
+same constraint applied over the forward's rows step by step, four streams with masks against their solo runs, and the
+packed `decide` hook (each branch scored as trunk then branch, no sharing of the trunk) against `score` over the same
+labels, logits bit for bit and the same argmax; a bad decision is refused with its problem before any work.
 
 On gfx12, HIP also checks the WMMA dense tile (`dense_wmma12_gemm`, both block geometries, fp32 and BF16 out). The
 small block meets its depth-k bound. The big block (64-deep K steps over swizzled LDS rows) replaces the 32-deep block
