@@ -520,10 +520,13 @@ pub const Batch = struct {
     const fingerprint = batch_graph.fingerprint;
 };
 
-/// The forward's options for a row-mode program (block.Options.rows: RowWin's selections).
+/// Row-mode options for multi-slot batches: pin batch-invariant dispatch so peers cannot alter reductions.
 pub fn rowOptions(f: *const fwd.Forward) block.Options {
     var o = f.opts;
     o.rows = true;
+    o.batch_invariant = true;
+    o.preserve_grouped_dense = true;
+    o.mhc_pf_rows = 0;
     return o;
 }
 

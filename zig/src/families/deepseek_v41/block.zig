@@ -126,6 +126,8 @@ pub const Options = struct {
     rows: bool = false,
     /// Opt-in batch-invariant dispatch (Refs #8506): pins row-count-sensitive kernel switches when true.
     batch_invariant: bool = false,
+    /// Preserve solo m<=16 grouped release projections in 16-row-capped multi-slot rounds so solo and batch match.
+    preserve_grouped_dense: bool = false,
 
     /// TF_DSV41_MHC_DEFER_AT(_ROWS): a program of `rows` rows issues its deferred launches at the next exchange.
     pub fn holdsDeferred(o: Options, rows: i64) bool {
