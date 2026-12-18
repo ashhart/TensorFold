@@ -52,14 +52,16 @@ fn offeredTool(tools: []const Value, raw_name: []const u8) ?[]const u8 {
     return null;
 }
 
-/// Return index right after balanced JSON object `{...}` or array `[...]` starting at `start`, or null if.
-fn balancedJsonEnd(text: []const u8, start: usize) ?usize {
-    if (start >= text.len) return null;
+const JsonScan = union(enum) { end: usize, broken: usize, incomplete };
+
+/// Scan balanced JSON from `start`, aborting at a subsequent `[TOOL_CALLS]` boundary outside strings.
+fn scanJson(text: []const u8, start: usize) JsonScan {
+    if (start >= text.len) return .incomplete;
     const open_ch = text[start];
     const close_ch: u8 = switch (open_ch) {
         '{' => '}',
         '[' => ']',
-        else => return null,
+        else => return .{ .broken = start },
     };
     var depth: usize = 0;
     var in_str = false;
@@ -76,17 +78,18 @@ fn balancedJsonEnd(text: []const u8, start: usize) ?usize {
                 in_str = false;
             }
         } else {
+            if (depth > 0 and std.mem.startsWith(u8, text[i..], open)) return .{ .broken = i };
             if (ch == '"') {
                 in_str = true;
             } else if (ch == open_ch) {
                 depth += 1;
             } else if (ch == close_ch) {
                 depth -= 1;
-                if (depth == 0) return i + 1;
+                if (depth == 0) return .{ .end = i + 1 };
             }
         }
     }
-    return null;
+    return .incomplete;
 }
 
 fn appendJsonString(a: Allocator, out: *std.ArrayList(u8), s: []const u8) Allocator.Error!void {
@@ -138,15 +141,22 @@ fn scanSingle(text: []const u8, body_start: usize, finished: bool) ScanResult {
             const js = skipSpaces(text, i + args_tag.len);
             if (js >= text.len) return if (finished) .{ .skip = text.len } else .pending;
             if (text[js] != '{') return .{ .skip = js };
-            const je = balancedJsonEnd(text, js) orelse return if (finished) .{ .skip = text.len } else .pending;
-            return .{ .parsed = .{ .name = name_raw, .args_json = text[js..je], .end = je } };
+            return switch (scanJson(text, js)) {
+                .end => |je| .{ .parsed = .{ .name = name_raw, .args_json = text[js..je], .end = je } },
+                .broken => |next_tc| .{ .skip = next_tc },
+                .incomplete => if (finished) .{ .skip = text.len } else .pending,
+            };
         }
         if (!saw_id and text[i] == '(') {
             const name_raw = reply_text.pyStrip(text[body_start..i]);
             const js = skipSpaces(text, i + 1);
             if (js >= text.len) return if (finished) .{ .skip = text.len } else .pending;
             if (text[js] != '{') return .{ .skip = js };
-            const je = balancedJsonEnd(text, js) orelse return if (finished) .{ .skip = text.len } else .pending;
+            const je = switch (scanJson(text, js)) {
+                .end => |v| v,
+                .broken => |next_tc| return .{ .skip = next_tc },
+                .incomplete => return if (finished) .{ .skip = text.len } else .pending,
+            };
             const after = skipSpaces(text, je);
             if (after >= text.len) return if (finished) .{ .parsed = .{ .name = name_raw, .args_json = text[js..je], .end = je } } else .pending;
             if (text[after] == ')') return .{ .parsed = .{ .name = name_raw, .args_json = text[js..je], .end = after + 1 } };
@@ -154,8 +164,11 @@ fn scanSingle(text: []const u8, body_start: usize, finished: bool) ScanResult {
         }
         if (!saw_id and text[i] == '{') {
             const name_raw = reply_text.pyStrip(text[body_start..i]);
-            const je = balancedJsonEnd(text, i) orelse return if (finished) .{ .skip = text.len } else .pending;
-            return .{ .parsed = .{ .name = name_raw, .args_json = text[i..je], .end = je } };
+            return switch (scanJson(text, i)) {
+                .end => |je| .{ .parsed = .{ .name = name_raw, .args_json = text[i..je], .end = je } },
+                .broken => |next_tc| .{ .skip = next_tc },
+                .incomplete => if (finished) .{ .skip = text.len } else .pending,
+            };
         }
         if (text[i] == '\n') return .{ .skip = i + 1 };
     }
@@ -186,7 +199,14 @@ pub fn rewrite(a: Allocator, text: []const u8, tools: []const Value, finished: b
 
         // Legacy Mistral array syntax: `[TOOL_CALLS][{"name":...,"arguments":...}]`
         if (text[body_start] == '[') {
-            const arr_end = balancedJsonEnd(text, body_start) orelse break;
+            const arr_end = switch (scanJson(text, body_start)) {
+                .end => |v| v,
+                .broken => |next_tc| {
+                    at = reply_text.findTag(text, next_tc, open) orelse break;
+                    continue;
+                },
+                .incomplete => break,
+            };
             const raw_arr = text[body_start..arr_end];
             if (json.parse(a, raw_arr)) |parsed| switch (parsed) {
                 .ok => |val| if (val == .array and val.array.len > 0) {
@@ -307,4 +327,18 @@ test "tool_mistral: standard, parallel, CALL_ID, parenthesized, bare JSON, and s
     try std.testing.expectEqualStrings(partial_args, try rewrite(a, partial_args, tools.array, false));
     const partial_paren = "Run.[TOOL_CALLS]eval({\"language\":\"js\"";
     try std.testing.expectEqualStrings(partial_paren, try rewrite(a, partial_paren, tools.array, false));
+
+    // Unbalanced JSON containers in call #1 must not swallow subsequent valid [TOOL_CALLS] blocks.
+    const broken_first = "[TOOL_CALLS]eval[ARGS]{\"a\":[{\"x\":\"1\"}[TOOL_CALLS]read[ARGS]{\"path\":\"package.json\"}";
+    const r7 = try rewrite(a, broken_first, tools.array, true);
+    const p7 = try @import("tool_parse.zig").parse(a, r7, tools.array, null);
+    try std.testing.expectEqual(@as(usize, 1), p7.calls.?.len);
+    try std.testing.expectEqualStrings("read", p7.calls.?[0].get("function").?.get("name").?.string);
+
+    // Literal [TOOL_CALLS] inside a valid JSON string argument must not abort scanning.
+    const tag_in_str = "[TOOL_CALLS]read[ARGS]{\"path\":\"a[TOOL_CALLS]b\"}";
+    const r8 = try rewrite(a, tag_in_str, tools.array, true);
+    const p8 = try @import("tool_parse.zig").parse(a, r8, tools.array, null);
+    try std.testing.expectEqual(@as(usize, 1), p8.calls.?.len);
+    try std.testing.expectEqualStrings("read", p8.calls.?[0].get("function").?.get("name").?.string);
 }
