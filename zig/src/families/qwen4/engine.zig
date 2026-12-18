@@ -53,6 +53,7 @@ pub fn Engine(comptime G: type) type {
         taps: [8]u32 = undefined, // a drafter's tapped layers, ascending; none: the ring keeps the final streams
         tap_count: usize = 0,
         tap_readout: bool = false,
+        tap_hc_mean: bool = false,
         absorb_rows: usize = 0, // Longest kept-row draft pass (0: a window); the ring adds a window.
         expert_identity: ?[32]u8 = null,
         failed: std.atomic.Value(bool) = .init(false),
@@ -78,9 +79,8 @@ pub fn Engine(comptime G: type) type {
             e.c = try cfg.parse(a, e.config_text, p);
             e.stage = .config;
             _ = try admission.check(&e.c, G.kind, p);
-            if (o.loops) |req| {
-                if (req < 1 or req > loop_cfg.max_trained_passes_limit) return p.reject("--loops must be 1 through 4");
-            }
+            if (comptime G.kind == .metal and @hasField(B, "metal4_kernels")) try admission.checkMetal4Exl3(&e.c, b.metal4_kernels, p);
+            if (o.loops) |req| if (req < 1 or req > loop_cfg.max_trained_passes_limit) return p.reject("--loops must be 1 through 4");
             var discovered = try loop_w.discover(a, io, dir, e.c.root);
             defer if (discovered) |*d| d.deinit(a);
             const bundle_passes: ?usize = if (discovered == null) blk: {
@@ -95,7 +95,6 @@ pub fn Engine(comptime G: type) type {
             else
                 (if (o.loops) |req| @as(usize, req) else (bundle_passes orelse 1));
             if (want_passes > 1 and discovered == null) return p.reject("loop4hc sidecar missing");
-
             const LoopPlan = struct {
                 adapter: loop_cfg.Adapter,
                 schedule: loop_cfg.Schedule,

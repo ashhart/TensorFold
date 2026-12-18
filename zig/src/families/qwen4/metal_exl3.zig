@@ -23,7 +23,8 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
         fn layout(c: *const cfg.Config, rows: usize) !struct { plane: usize, bytes: usize, scratch_offset: usize } {
             const pairs = try std.math.mul(usize, rows, c.top_k);
             const plane = try std.math.mul(usize, pairs, c.intermediate * 2);
-            const dense_bytes = @max(try Ex.scratchBytes(c.hidden, c.vocab, rows), @max(try Ex.scratchBytes(c.wide(), c.lowrank, rows), try Ex.scratchBytes(c.lowrank, c.wide(), rows)));
+            const lowrank_aligned = std.mem.alignForward(usize, c.lowrank, 128);
+            const dense_bytes = @max(try Ex.scratchBytes(c.hidden, c.vocab, rows), @max(try Ex.scratchBytes(c.wide(), lowrank_aligned, rows), try Ex.scratchBytes(lowrank_aligned, c.wide(), rows)));
             const projection_bytes = @max(dense_bytes, @max(try Ex.scratchBytes(c.hidden, c.intermediate, pairs), try Ex.scratchBytes(c.intermediate, c.hidden, pairs)));
             // Gate/up are consumed before the expert down projection. Their buffers can share one region.
             const down_row = try std.math.mul(usize, c.hidden, @sizeOf(f32));
@@ -108,6 +109,7 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
                 const nax_moe = try NaxMoe.load(a, r, g, rows, p);
                 return .{ .a = a, .projections = projections, .layers = &.{}, .work = work, .plane = memory.plane, .scratch_offset = memory.scratch_offset, .nax_moe = nax_moe };
             }
+            try @import("native_admission.zig").checkMetal4Exl3(c, false, p);
             const source = @import("limits_sources.zig").exl3_moe_source;
             const lib = try M.Library.fromSource(device, source, M.CompileOptions.mlx());
             defer lib.deinit();

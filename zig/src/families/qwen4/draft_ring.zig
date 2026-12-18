@@ -6,7 +6,22 @@ pub fn Keeper(comptime E: type) type {
         items: []const E.Segment,
         pub fn attach(kp: *Self, ops: *@import("gpu_ops.zig").Ops(E.Gpu)) void {
             const e = kp.e;
-            if (e.features and e.tap_count > 0) ops.taps = .{ .ptr = kp, .layers = e.tapLayers(), .keep = Self.keep, .readout = e.tap_readout };
+            if (e.features and e.tap_count > 0) ops.taps = .{ .ptr = kp, .layers = e.tapLayers(), .keep = Self.keep, .readout = e.tap_readout, .hc_mean = e.tap_hc_mean, .keep_mean = if (e.tap_hc_mean) Self.keepMean else null };
+        }
+        fn keepMean(ptr: *anyopaque, layer: usize, h: E.Tensor) !void {
+            const kp: *Self = @ptrCast(@alignCast(ptr));
+            const e = kp.e;
+            if (h.kind != .bf16 or h.width != e.c.wide()) return error.Qwen4FeatureTaps;
+            for (e.tapLayers(), 0..) |tapped, k| if (tapped == layer) {
+                if (comptime @hasDecl(E.Gpu, "hcStreamMean")) {
+                    const mark = e.scratch.used;
+                    defer e.scratch.rewind(mark) catch {};
+                    const mean = try e.scratch.take(h.rows, e.c.hidden, .bf16);
+                    if (!try e.gpu.hcStreamMean(h, mean, e.c.hidden, e.c.streams)) return error.Qwen4FeatureTaps;
+                    return kp.keepPlane(mean, k * e.featureRows() * e.c.hidden * 2, e.c.hidden * 2);
+                }
+                return error.Qwen4FeatureTaps;
+            };
         }
         fn keep(ptr: *anyopaque, k: usize, h: E.Tensor) !void {
             const kp: *Self = @ptrCast(@alignCast(ptr));

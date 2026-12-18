@@ -31,8 +31,8 @@ pub fn refusalFor(o: anytype, backend: @import("native_admission.zig").Backend) 
     if (o.prompt_cache_gib) |g| if (!std.math.isFinite(g) or g < 0 or g >= 0x1p34) return "Qwen4: --prompt-cache-gib must be a finite nonnegative budget";
     return null;
 }
-/// The MTP head's draft cap per round when --mtp-drafts is not given.
-pub const default_mtp_depth: u32 = 4;
+/// The MTP head's draft cap per round when --mtp-drafts is not given (7 drafts -> <=8 verify rows for fused m8 NAX).
+pub const default_mtp_depth: u32 = 7;
 /// An MTP head drafts shared rounds when an explicit depth is given; the default drafts lone rounds.
 pub fn mtpLoneOnly(mtp_drafts: ?u32, kind: @import("native_admission.zig").Backend) bool {
     _ = kind;
@@ -131,7 +131,11 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             const cap = try @import("serve_context.zig").choose(o.context, c.context, default_context, p);
             const mode: @import("input_embedding.zig").Residency = if (o.embedding_residency) |v| std.meta.stringToEnum(@import("input_embedding.zig").Residency, @tagName(v)).? else .auto;
             if (mode != .auto and E.Gpu.kind != .cuda) return p.reject("--embedding-residency: explicit Qwen4 placement requires CUDA");
-            _ = try @import("native_admission.zig").check(&c, E.Gpu.kind, p);
+            const admission = @import("native_admission.zig");
+            _ = try admission.check(&c, E.Gpu.kind, p);
+            if (comptime E.Gpu.kind == .metal and @hasDecl(P, "wantsMetal4")) {
+                if (admission.requiresMetal4Exl3(&c)) try admission.checkMetal4Exl3(&c, try P.wantsMetal4(), p);
+            }
             const uses_tfp6 = if (@hasDecl(E.Gpu, "usesTfp6")) c.experts > 0 and E.Gpu.usesTfp6(a, io, o.dir) else false;
             const tfp6_rows: usize = if ((comptime E.Gpu.kind == .metal) and uses_tfp6) try @import("tfp6_prefill_rows.zig").read() else 0;
             // --no-drafts never drafts, so it never reads --drafter's files (missing or not, they refuse nothing)
@@ -143,6 +147,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             };
             h.p = try P.open(a, io, o);
             const platform = h.p.?;
+            const is_metal4 = if (@hasDecl(P, "isMetal4")) platform.isMetal4() else false;
+            if (comptime E.Gpu.kind == .metal) try admission.checkMetal4Exl3(&c, is_metal4, p);
             const room = try platform.room(a, io);
             var cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * 0x1p30) else @min(@as(u64, 8) << 30, room / 10);
             if (cache > room) {
@@ -179,11 +185,12 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 }
                 const pinned: u64 = if (mode == .host) if (@hasDecl(P, "pinnedRoom")) platform.pinnedRoom(a, io) catch return p.reject("--embedding-residency host: available host memory cannot be measured") else 0 else 0;
                 const shared_pool = if (mode == .host) if (@hasDecl(P, "sharedPool")) try platform.sharedPool() else false else false;
-                const is_metal4 = if (@hasDecl(P, "isMetal4")) platform.isMetal4() else false;
                 const wide_prefill = (comptime E.Gpu.kind == .metal) and is_metal4 and c.experts > 0 and c.quant.mode == .exl3 and !uses_tfp6;
                 const cuda_wide = (comptime E.Gpu.kind == .cuda) and @import("prompt_rows.zig").cudaWidePrefill(c.experts, c.quant.mode, uses_tfp6);
                 const metal_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 0 };
-                const pw_memory: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
+                const cap_floor: usize = if (cap > 262144) 2 else 0;
+                const room_floor: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
+                const pw_memory: usize = @max(cap_floor, room_floor);
                 const pw_start = if (wide_prefill) @max(pw_memory, try @import("prefill_invariant.zig").windowStart(a, io, &metal_pw)) else pw_memory;
                 const wide_slice: ?[]const usize = if (wide_prefill) metal_pw[pw_start..] else if (cuda_wide) &@import("prompt_rows.zig").cuda_wide_windows else null;
                 const prefill_candidates = @import("tfp6_prefill_rows.zig").candidates(wide_slice, if (is_metal4) tfp6_rows else 0);
@@ -225,7 +232,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             var backend = h.adapter.backend();
             // Unpriced DFlash2 heads draft lone rounds; explicit shared heads retain the startup price guard.
             if (has_draft and o.drafts) if (h.bound) |*b| {
-                h.dflash = try Dflash.open(a, platform, e, &h.adapter, &b.graph, b.config.block - 1, 2);
+                const df_step_ms: f64 = if ((comptime E.Gpu.kind == .metal) and c.quant.mode == .exl3) 0.3 else 2;
+                h.dflash = try Dflash.open(a, platform, e, &h.adapter, &b.graph, b.config.block - 1, df_step_ms);
                 const shared_two = try @import("sys").environment.read(bool, "TF_QWEN4_DFLASH_SHARED_2", false);
                 configureDflash(&h.dflash.?.drafter, facts, shared_two);
                 if (comptime @hasField(D, "coupled_verify")) h.dflash.?.drafter.coupled_verify = h.d.coupled_verify;
@@ -237,6 +245,31 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 }
                 if (comptime E.Gpu.kind == .metal) {
                     if (e.c.experts > 0) facts.shared_drafts = @min(facts.drafts, 2);
+                    if (c.quant.mode == .exl3 and facts.window_costs.len == 0) {
+                        const exl3_lone = [_]L.config.Cost{
+                            .{ .width = 1, .ms = 13.8 }, .{ .width = 2, .ms = 15.8 }, .{ .width = 3, .ms = 17.5 }, .{ .width = 4, .ms = 19.2 },
+                            .{ .width = 5, .ms = 21.0 }, .{ .width = 6, .ms = 22.8 }, .{ .width = 7, .ms = 24.5 }, .{ .width = 8, .ms = 26.2 },
+                        };
+                        const exl3_fast_1 = [_]L.config.Cost{
+                            .{ .width = 1, .ms = 9.5 },  .{ .width = 2, .ms = 11.5 }, .{ .width = 3, .ms = 12.7 }, .{ .width = 4, .ms = 13.8 },
+                            .{ .width = 5, .ms = 14.9 }, .{ .width = 6, .ms = 16.0 }, .{ .width = 7, .ms = 17.0 }, .{ .width = 8, .ms = 18.0 },
+                        };
+                        const exl3_fast_2 = [_]L.config.Cost{
+                            .{ .width = 1, .ms = 9.5 },  .{ .width = 2, .ms = 10.8 }, .{ .width = 3, .ms = 11.6 }, .{ .width = 4, .ms = 12.4 },
+                            .{ .width = 5, .ms = 13.2 }, .{ .width = 6, .ms = 14.0 }, .{ .width = 7, .ms = 14.8 }, .{ .width = 8, .ms = 15.6 },
+                        };
+                        const exl3_fast_3 = [_]L.config.Cost{
+                            .{ .width = 1, .ms = 9.5 },  .{ .width = 2, .ms = 10.5 }, .{ .width = 3, .ms = 11.1 }, .{ .width = 4, .ms = 11.7 },
+                            .{ .width = 5, .ms = 12.3 }, .{ .width = 6, .ms = 12.9 }, .{ .width = 7, .ms = 13.5 }, .{ .width = 8, .ms = 14.1 },
+                        };
+                        const fast_costs = @import("sys").environment.read(u32, "TF_QWEN4_FAST_COSTS", 0) catch 0;
+                        facts.window_costs = switch (fast_costs) {
+                            1 => &exl3_fast_1,
+                            2 => &exl3_fast_2,
+                            3 => &exl3_fast_3,
+                            else => &exl3_lone,
+                        };
+                    }
                 }
                 backend = h.wrap.backend();
             };
@@ -254,6 +287,14 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.mtp.?.drafter());
                 h.wrap_ready = true;
                 facts = h.wrap.facts(facts);
+                if (comptime E.Gpu.kind == .metal) if (c.quant.mode == .exl3 and facts.window_costs.len == 0) {
+                    const exl3_lone = [_]L.config.Cost{
+                        .{ .width = 1, .ms = 13.8 }, .{ .width = 2, .ms = 15.8 }, .{ .width = 3, .ms = 17.5 }, .{ .width = 4, .ms = 19.2 },
+                        .{ .width = 5, .ms = 21.0 }, .{ .width = 6, .ms = 22.8 }, .{ .width = 7, .ms = 24.5 }, .{ .width = 8, .ms = 26.2 },
+                    };
+                    facts.window_costs = &exl3_lone;
+                    facts.window_costs_lone = true;
+                };
                 backend = h.wrap.backend();
             }
             h.config = try L.Config.init(a, facts, @intCast(e.o.window), @intCast(e.o.window - 1));

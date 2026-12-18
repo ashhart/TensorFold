@@ -8,11 +8,10 @@ test "Qwen4 Metal 4 kernels: every kernel choice reads the storage's flag, never
         try std.testing.expect(std.mem.indexOf(u8, source, "metal4_kernels") != null);
     }
 }
-test "Qwen4 Metal 4 kernels: TF_METAL4's queue keeps Metal 3's kernels, and no open or setting turns them on" {
+test "Qwen4 Metal 4 kernels: TF_METAL4's queue keeps Metal 3's kernels unless TF_QWEN4_METAL4_KERNELS opts in" {
     try std.testing.expect(std.mem.indexOf(u8, @embedFile("metal_storage.zig"), "metal4_kernels: bool = false,") != null);
     const owner = @embedFile("../../native/qwen4_metal.zig");
-    try std.testing.expect(std.mem.indexOf(u8, owner, "queue.isMetal4()") == null);
-    try std.testing.expect(std.mem.indexOf(u8, owner, ".metal4_kernels =") == null);
-    try std.testing.expect(std.mem.indexOf(u8, owner, "TF_QWEN4_METAL4") == null);
+    try std.testing.expect(std.mem.indexOf(u8, owner, "TF_QWEN4_METAL4_KERNELS") != null);
+    try std.testing.expect(std.mem.indexOf(u8, owner, "want_m4_kernels and queue.isMetal4() and device.tensorUnits()") != null);
     for (choosers) |source| try std.testing.expect(std.mem.indexOf(u8, source, "metal4_kernels =") == null);
 }

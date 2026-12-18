@@ -38,6 +38,7 @@ pub fn Session(comptime M: type) type {
         pool: ?M.objc.Pool = null,
         pending: std.ArrayList(Pending) = .empty,
         failed: bool = false,
+        concurrent: bool = false,
         epochs: queue_epoch.EpochTracker = .{},
         active_epoch: u64 = 0,
         next_seq: u64 = 0,
@@ -114,7 +115,7 @@ pub fn Session(comptime M: type) type {
             const cb = s.active orelse return error.MetalCommandMissing;
             try s.checkEpoch(s.active_epoch);
             if (s.encoding == null) {
-                s.encoding = cb.compute(.serial);
+                s.encoding = cb.compute(if (s.concurrent) .concurrent else .serial);
                 s.nextEncoderGen();
             }
             return s.encoding.?;

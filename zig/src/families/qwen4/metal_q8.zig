@@ -162,15 +162,16 @@ pub fn Cache(comptime M: type) type {
             const rows: usize = @intCast(p.rows);
             const n: usize = @intCast(p.n);
             const k: usize = @intCast(p.k);
-            if (!c.enabled or rows == 0 or rows > 16 or (k & 511) != 0 or (x_off & 15) != 0) return false;
+            if (!c.enabled or rows == 0 or rows > 16 or k < 256 or (k & 63) != 0 or (x_off & 15) != 0) return false;
             // Keep MoE routers and tiny scalar projections (n <= 256 at k == 2048) in verbatim BF16.
             if (act_mode == 0 and n <= 256 and k == 2048) return false;
-            const use_ksplit = n <= 640 and k >= 1024 and (k & 1023) == 0;
+            const use_ksplit = n <= 640 and k >= 1024 and (k & 63) == 0;
             const entry = c.getOrQuant(enc, w_buf, n, k) orelse return false;
             const args: Args = .{ .rows = @intCast(rows), .n = @intCast(n), .k = @intCast(k), .ldy = @intCast(ldy), .col_off = @intCast(col_off), .act_mode = act_mode, .streams = streams };
             const pipe_idx: usize = (if (use_ksplit) @as(usize, 10) else 1) + rowSlot(rows);
-            const tg_t: usize = if (use_ksplit or rows == 1) 128 else 64;
-            const grid_x: usize = if (use_ksplit) n else if (rows == 1) (n + 7) / 8 else (n + 1) / 2;
+            const wide_tg = !use_ksplit and rows > 1 and n >= 2560 and c.pipes[pipe_idx].maxThreads() >= 128;
+            const tg_t: usize = if (use_ksplit or rows == 1 or wide_tg) 128 else 64;
+            const grid_x: usize = if (use_ksplit) n else if (rows == 1) (n + 7) / 8 else if (wide_tg) (n + 3) / 4 else (n + 1) / 2;
             enc.setPipeline(c.pipes[pipe_idx]);
             enc.setBuffer(x_buf, x_off, 0);
             enc.setBuffer(entry.wq, 0, 1);
@@ -204,7 +205,7 @@ pub fn Cache(comptime M: type) type {
             const n_down: usize = @intCast(down_p.n);
             const n_inj: usize = @intCast(inj_p.n);
             const k: usize = @intCast(down_p.k);
-            if (!c.enabled or rows == 0 or rows > 16 or n_down > 640 or k < 1024 or (k & 1023) != 0 or (x_off & 15) != 0) return false;
+            if (!c.enabled or rows == 0 or rows > 16 or n_down > 640 or k < 1024 or (k & 63) != 0 or (x_off & 15) != 0) return false;
             const ed = c.getOrQuant(enc, w_down, n_down, k) orelse return false;
             const ei = c.getOrQuant(enc, w_inj, n_inj, k) orelse return false;
             const args: HcDownArgs = .{ .rows = @intCast(rows), .n_down = @intCast(n_down), .n_inj = @intCast(n_inj), .k = @intCast(k), .ldy_down = @intCast(ldy_down), .ldy_inj = @intCast(ldy_inj), .streams = streams };
@@ -238,7 +239,7 @@ pub fn Cache(comptime M: type) type {
             const rows: usize = @intCast(p.rows);
             const n: usize = @intCast(p.n);
             const k: usize = @intCast(p.k);
-            if (!c.enabled or rows == 0 or rows > 16 or k < 1024 or (k & 1023) != 0 or (x_off & 15) != 0) return false;
+            if (!c.enabled or rows == 0 or rows > 16 or k < 1024 or (k & 63) != 0 or (x_off & 15) != 0) return false;
             const eg = c.getOrQuant(enc, wg_buf, n, k) orelse return false;
             const eu = c.getOrQuant(enc, wu_buf, n, k) orelse return false;
             const args: Args = .{ .rows = @intCast(rows), .n = @intCast(n), .k = @intCast(k), .ldy = @intCast(n), .col_off = 0 };
@@ -271,12 +272,13 @@ pub fn Cache(comptime M: type) type {
             y_off: usize,
         ) bool {
             if (comptime !supported) return false;
-            if (!c.enabled or rows == 0 or rows > 16 or k != 256 or streams != 4 or (low_off & 15) != 0) return false;
+            if (!c.enabled or rows == 0 or rows > 16 or k < 256 or k > 512 or (k & 63) != 0 or streams != 4 or (low_off & 15) != 0) return false;
             const entry = c.getOrQuant(enc, w_buf, streams * hidden, k) orelse return false;
             const args: HcUpArgs = .{ .rows = @intCast(rows), .hidden = @intCast(hidden), .k = @intCast(k), .streams = @intCast(streams) };
             const r_idx: usize = if (rows == 1) 0 else if (rows <= 4) 1 else if (rows <= 8) 2 else 3;
-            const tg_t: usize = if (rows == 1) 128 else 64;
-            const grid_x: usize = if (rows == 1) (hidden + 7) / 8 else (hidden + 1) / 2;
+            const wide_tg = rows > 1 and hidden >= 2048 and c.pipes[37 + r_idx].maxThreads() >= 128;
+            const tg_t: usize = if (rows == 1 or wide_tg) 128 else 64;
+            const grid_x: usize = if (rows == 1) (hidden + 7) / 8 else if (wide_tg) (hidden + 3) / 4 else (hidden + 1) / 2;
             enc.setPipeline(c.pipes[37 + r_idx]);
             enc.setBuffer(low_buf, low_off, 0);
             enc.setBuffer(entry.wq, 0, 1);

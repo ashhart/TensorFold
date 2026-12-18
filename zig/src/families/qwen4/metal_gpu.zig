@@ -297,6 +297,9 @@ pub fn Gpu(comptime M: type) type {
         pub fn embedBroadcast(g: *Self, src: Tensor, dst: Tensor, hidden: usize, streams: usize) !bool {
             return if (comptime Bf16 != void) fast_ops.embedBroadcast(g, src, dst, hidden, streams) else false;
         }
+        pub fn hcStreamMean(g: *Self, h: Tensor, dst: Tensor, hidden: usize, streams: usize) !bool {
+            return if (comptime Bf16 != void) fast_ops.hcStreamMean(g, h, dst, hidden, streams) else false;
+        }
         pub fn hcWritebackNorm(g: *Self, h: Tensor, branch: Tensor, injection: Tensor, next_norm: Model.Norm, eps: f32) !bool {
             return if (comptime Bf16 != void) fast_ops.hcWritebackNorm(g, h, branch, injection, next_norm, eps) else false;
         }

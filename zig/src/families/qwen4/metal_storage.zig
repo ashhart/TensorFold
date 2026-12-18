@@ -9,6 +9,8 @@ pub fn Backend(comptime metal: type) type {
         commands: ?*metal.CommandSession = null,
         /// Qwen4's Metal 4 kernel set, never selected (metal4_kernels.zig): Metal 3's kernels run on either queue.
         metal4_kernels: bool = false,
+        /// Optional override for layers between command-buffer flushes (0 keeps G.flush_every).
+        flush_every: usize = 0,
         /// Staging for host uploads, reused once each stage's blit completed (metal_stages.zig).
         stages: @import("metal_stages.zig").Stages(metal) = .{},
         pub fn allocationBytes(n: usize) !u64 {
