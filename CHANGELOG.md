@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+drama3: add chunked codec path with drained reuse and lane-attributed errors
+
 perf(hip): pair gfx1151 affine WMMA prefill row tiles
 
 nemotron(cuda): support NVFP4 audio transcription spans and quantization layout checks
