@@ -7,6 +7,7 @@ pub const version: u16 = 1;
 pub const CodecMode = enum(u8) {
     raw_passthrough = 0,
     byte_plane_rle = 1,
+    exp_plane_pack = 2,
 };
 pub const KvDtype = enum(u8) {
     bf16 = 0,
@@ -74,10 +75,14 @@ pub const Header = extern struct {
             .raw_passthrough => {
                 if (self.payload_byte_len != self.raw_byte_len) return error.InvalidPayloadLength;
             },
-            .byte_plane_rle => {
+            .byte_plane_rle, .exp_plane_pack => {
                 if (self.payload_byte_len >= self.raw_byte_len) return error.InvalidPayloadLength;
             },
         }
+    }
+
+    pub fn elementCount(self: Header) usize {
+        return self.raw_byte_len / 2;
     }
 };
 
