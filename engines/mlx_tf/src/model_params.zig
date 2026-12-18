@@ -531,3 +531,30 @@ pub const MoeDownCombineParams = extern struct {
     _pad: u32 = 0,
     expert_stride: u64,
 };
+pub const GdnChunkNaxParams = extern struct {
+    nk: u32,
+    nv: u32,
+    rows: u32,
+    nc: u32,
+    off_qd: u64,
+    off_w: u64,
+    off_u: u64,
+    off_kdt: u64,
+    off_m: u64,
+    off_gend: u64,
+};
+
+pub const MambaDec1FusedParams = extern struct {
+    num_heads: u32,
+    head_dim: u32,
+    n_groups: u32,
+    d_state: u32,
+    inter_dim: u32,
+    conv_dim: u32,
+    in_proj_stride: u32,
+    group_size: u32,
+    sums_stride: u32,
+    dt_min: f32,
+    dt_max: f32,
+    eps: f32,
+};

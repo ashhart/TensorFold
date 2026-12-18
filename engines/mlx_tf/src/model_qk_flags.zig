@@ -76,15 +76,16 @@ pub const Methods = struct {
             }
             // 2D L2-cached dispatch: grp.x = m_tile (inner), grp.y = n_tile (outer).
             // All M-tiles for each 32-col weight tile launch simultaneously and share the same weights in L2/SLC!
-            const pso: Pipeline = if (rows <= 16)
+            const use_nosplit64 = (rows >= 48 and self.p.qk_64_nosplit != null);
+            const pso: Pipeline = if (use_nosplit64)
+                self.p.qk_64_nosplit.?
+            else if (rows <= 16)
                 self.p.qk_16.?
             else if (rows <= 32)
                 self.p.qk_32.?
-            else if (rows <= 48)
-                self.p.qk_48.?
             else
-                self.p.qk_32.?;
-            const m_tiles: u32 = if (rows <= 48) 1 else (rows + 31) / 32;
+                self.p.qk_48.?;
+            const m_tiles: u32 = if (use_nosplit64) (rows + 63) / 64 else if (rows <= 48) 1 else (rows + 31) / 32;
             enc.setPipeline(pso);
             enc.setRef(x, 0);
             enc.setRef(w.ref, 1);

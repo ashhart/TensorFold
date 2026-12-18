@@ -434,6 +434,17 @@ pub fn allocTracked(w: *ModelWeights, ctx: *mtl.Context, size: usize) !Buffer {
     return b;
 }
 
+pub fn allocTrackedPrivateStage(w: *ModelWeights, ctx: *mtl.Context, size: usize) !mtl.Context.StagedPrivate {
+    var stg = try ctx.beginStagedPrivate(size);
+    errdefer {
+        stg.abortStaging(ctx);
+        ctx.freeBuffer(stg.priv);
+    }
+    try w.buffers.append(w.a, stg.priv);
+    w.total_bytes += stg.priv.len;
+    return stg;
+}
+
 pub fn align64(n: usize) usize {
     return (n + 63) & ~@as(usize, 63);
 }
@@ -545,17 +556,7 @@ pub inline fn readScalarAsF32(t: st.Tensor, idx: usize) f32 {
     };
 }
 
-// ============================================================================
-// Amazon-FMR/Ergo (ErgoForCausalLM) Weight Loader (BF16/F32 non-MoE + zero-copy TFQ5 MoE)
-//   Handles verified checkpoint invariants from ERGO_TENSORFOLD_SPEC.md:
-//     - `tok_embeddings.weight` kept in F32 (FP32 residual stream through all 64 layers)
-//     - `norm.weight` and all sandwich/QK/residual norms kept in F32 (rms_norm_eps = 1e-12)
-//     - `[in, out]` checkpoint transposes on load:
-//         * `feed_forward.gate_kernel`      [H, E] -> BF16 [E, H]
-//         * `feed_forward.shared_up_proj`   [H, S] -> BF16 [S, H]
-//         * `feed_forward.shared_down_proj` [S, H] -> BF16 [H, S]
-//     - Zero-copy `moe_L{ll}.tffp5` (2-projection Ergo routed experts `e{eee}.up` + `e{eee}.down`)
-// ============================================================================
+// Ergo weight loader tests.
 
 test "weight loaders refuse unsupported tensor dtypes" {
     var mem: [4096]u8 align(64) = @splat(0);
