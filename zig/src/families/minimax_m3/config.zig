@@ -60,7 +60,7 @@ pub const Config = struct {
         return std.math.divCeil(usize, len, c.block) catch unreachable;
     }
 
-    /// The served routed width: `moe_topk` when set, the checkpoint's own `topk` otherwise (Eq.4, "Watch Your Norms").
+    /// Served routed width: `moe_topk` when set, checkpoint `topk` otherwise (Eq. 4, "Watch Your Norms").
     pub fn served(c: *const Config) usize {
         return if (c.moe_topk == 0) c.topk else c.moe_topk;
     }
