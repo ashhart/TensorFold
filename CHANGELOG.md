@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Speculative decoding: integrate guarded single-pass SoloSpec self-drafting into Qwen3.5 CUDA and Metal serving rounds while keeping full target verification unchanged.
+
 - Server (`/metrics`): expose `tensorfold:requests_prefilling` and `tensorfold:requests_decoding` gauges alongside `requests_running` (fixes #10159).
 
 - core(glp): add opt-in fail-closed GGUF v3 weightless GLP steering core (Slice 01) (#10021)
