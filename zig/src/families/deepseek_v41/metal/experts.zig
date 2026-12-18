@@ -29,7 +29,7 @@ pub fn source(a: std.mem.Allocator, head: []const u8, edits: []const [2][]const 
         kimi = next;
         owned = true;
     }
-    const body = try std.mem.replaceOwned(u8, a, sources.dsv41.experts, "#include \"experts_kimi.metal\"\n", kimi);
+    const body = try std.mem.replaceOwned(u8, a, sources.dsv41.experts, "#include \"../core/mxfp4_experts.h\"\n", kimi);
     defer a.free(body);
     if (owned) a.free(kimi);
     return std.mem.concat(a, u8, &.{ head, body });
