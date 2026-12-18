@@ -66,6 +66,8 @@ pub const entries = [_]Entry{
     .{ .model_type = "kimi_k31", .formats = &.{"mxfp4"} },
     .{ .model_type = "mistral_large5", .formats = &.{ "mxfp4", "mxfp8", "bf16", "tfq6" } },
     .{ .model_type = "nemochonk", .formats = &.{ "mxfp4", "mxfp8", "bf16", "tfq6" } },
+    .{ .model_type = "bailing_hybrid", .formats = &.{ "bf16", "fp8-block128", "exl3" }, .drafter = true, .vision = true },
+    .{ .model_type = "bailing_moe_v3_vl", .formats = &.{ "bf16", "fp8-block128", "exl3" }, .drafter = true, .vision = true },
     .{ .model_type = "qwen4", .formats = @import("qwen4").family.native_host.formats, .vision = true },
     .{ .model_type = "qwen4_text", .formats = @import("qwen4").family.native_host.formats, .vision = true },
     .{ .model_type = "qwen4_moe", .formats = @import("qwen4").family.native_host.formats, .vision = true },

@@ -191,13 +191,75 @@ test "hf_quant_config.json's NVFP4 block when config.json has none; groups other
     try t.expectEqual(config.Quant.bf16, (try config.parseWith(t.allocator, json, null, &why)).quant);
 }
 
-test "EXL3 is refused naming #832; a glob matches whole names only" {
-    try refused("\"quant_method\": \"fp8\"", "\"quant_method\": \"exl3\"", error.Exl3, "#832");
+test "EXL3 parses cleanly; a glob matches whole names only" {
+    const json = try edit("\"quant_method\": \"fp8\"", "\"quant_method\": \"exl3\"");
+    defer t.allocator.free(json);
+    var why: config.Why = .{};
+    const c = try config.parse(t.allocator, json, &why);
+    try t.expectEqual(config.Quant.exl3, c.quant);
     try t.expect(config.glob("*.mlp.gate", "model.layers.4.mlp.gate"));
     try t.expect(!config.glob("*.mlp.gate", "model.layers.4.mlp.gate_proj"));
     try t.expect(config.glob("model.layers.*.attention*", "model.layers.12.attention.q_proj"));
     try t.expect(!config.glob("model.layers.1*", "model.layers.0.mlp"));
     try t.expect(config.glob("a*b*c", "a.b.x.c") and !config.glob("a*b*c", "a.c"));
+}
+
+test "bailing_moe_v3_vl unwraps text_config, inherits quantization_config, and defaults num_shared_experts to 1" {
+    const vl_json =
+        \\{
+        \\  "model_type": "bailing_moe_v3_vl",
+        \\  "architectures": ["BailingMoeV3VLForConditionalGeneration"],
+        \\  "tie_word_embeddings": false,
+        \\  "text_config": {
+        \\    "model_type": "bailing_hybrid",
+        \\    "num_hidden_layers": 72,
+        \\    "hidden_size": 4096,
+        \\    "intermediate_size": 10240,
+        \\    "eos_token_id": 156895,
+        \\    "first_k_dense_replace": 4,
+        \\    "moe_intermediate_size": 1280,
+        \\    "moe_shared_expert_intermediate_size": 1280,
+        \\    "num_experts_per_tok": 8,
+        \\    "num_attention_heads": 64,
+        \\    "num_key_value_heads": 64,
+        \\    "q_lora_rank": 1536,
+        \\    "kv_lora_rank": 512,
+        \\    "qk_nope_head_dim": 128,
+        \\    "qk_rope_head_dim": 64,
+        \\    "v_head_dim": 128,
+        \\    "num_experts": 512,
+        \\    "rope_theta": 6000000,
+        \\    "rms_norm_eps": 1e-6,
+        \\    "head_dim": 128,
+        \\    "vocab_size": 157184,
+        \\    "moe_router_enable_expert_bias": true,
+        \\    "routed_scaling_factor": 2.5,
+        \\    "n_group": 8,
+        \\    "topk_group": 4,
+        \\    "score_function": "sigmoid",
+        \\    "layer_group_size": 8,
+        \\    "short_conv_kernel_size": 4,
+        \\    "gated_attention_proj_granularity_type": "head_wise",
+        \\    "no_kda_lora": true,
+        \\    "use_kda_lora": false,
+        \\    "kda_safe_gate": true,
+        \\    "kda_lower_bound": -5,
+        \\    "norm_topk_prob": true
+        \\  },
+        \\  "quantization_config": {
+        \\    "quant_method": "exl3",
+        \\    "modules_to_not_convert": ["lm_head", "model.word_embeddings"]
+        \\  }
+        \\}
+    ;
+    var why: config.Why = .{};
+    const c = try config.parse(t.allocator, vl_json, &why);
+    try t.expectEqual(@as(u32, 72), c.layers);
+    try t.expectEqual(@as(u32, 4096), c.hidden);
+    try t.expectEqual(@as(u32, 1280), c.shared_inter);
+    try t.expectEqual(@as(u32, 512), c.experts);
+    try t.expectEqual(config.Quant.exl3, c.quant);
+    try t.expect(c.unconverted("lm_head"));
 }
 
 const synth = @import("synth.zig");

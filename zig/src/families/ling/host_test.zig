@@ -12,6 +12,7 @@ test {
     _ = @import("kda.zig");
     _ = @import("mla.zig");
     _ = @import("mla_rope_test.zig");
+    _ = @import("native_dflash2_config.zig");
 }
 
 test "the float64 oracle handles tiny's null SwiGLU lists" {

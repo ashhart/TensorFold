@@ -17,7 +17,7 @@ pub const Limits = struct { routed: f32, shared: f32, dense: f32 };
 pub const RopeStyle = enum { gptj, neox };
 
 /// A linear's format: bf16, FP8 128x128 blocks, ModelOpt NVFP4; EXL3 (#832) adds a variant and a weights_proj reader.
-pub const Quant = enum { bf16, fp8_block128, nvfp4 };
+pub const Quant = enum { bf16, fp8_block128, nvfp4, exl3 };
 
 /// Why parse refused the config, one sentence for the caller's log line (tests read it too).
 pub const Why = struct {
@@ -301,10 +301,15 @@ fn modelopt(q: std.json.ObjectMap, c: *Config, why: *Why) !void {
     inline for (.{ "ignore", "exclude_modules", "modules_to_not_convert" }) |key| try exceptions(q.get(key), c, why);
 }
 
-fn quantization(o: std.json.ObjectMap, c: *Config, why: *Why) !void {
+fn exl3Block(q: std.json.ObjectMap, c: *Config, why: *Why) !void {
+    c.quant = .exl3;
+    inline for (.{ "ignore", "exclude_modules", "modules_to_not_convert" }) |key| try exceptions(q.get(key), c, why);
+}
+
+fn quantization(o: std.json.ObjectMap, fallback: ?std.json.ObjectMap, c: *Config, why: *Why) !void {
     c.quant = .bf16;
     c.plain_n = 0;
-    const qv = o.get("quantization_config") orelse return;
+    const qv = o.get("quantization_config") orelse (if (fallback) |f| f.get("quantization_config") else null) orelse return;
     if (qv == .null) return;
     if (qv != .object) {
         why.set("quantization_config is not an object", .{});
@@ -314,11 +319,8 @@ fn quantization(o: std.json.ObjectMap, c: *Config, why: *Why) !void {
     const method = text(q, "quant_method") orelse "";
     if (std.mem.eql(u8, method, "fp8")) return fp8Block(q, c, why);
     if (std.ascii.eqlIgnoreCase(method, "modelopt")) return modelopt(q, c, why);
-    if (std.ascii.eqlIgnoreCase(method, "exl3")) {
-        why.set("EXL3: Ling's EXL3 weights need the shared EXL3 module (tracker #832), not this loader yet", .{});
-        return error.Exl3;
-    }
-    why.set("quantization {s}: the loader reads bf16, FP8 128x128 blocks or ModelOpt NVFP4", .{if (method.len > 0) method else "without quant_method"});
+    if (std.ascii.eqlIgnoreCase(method, "exl3")) return exl3Block(q, c, why);
+    why.set("quantization {s}: the loader reads bf16, FP8 128x128 blocks, ModelOpt NVFP4 or EXL3", .{if (method.len > 0) method else "without quant_method"});
     return error.Quant;
 }
 
@@ -375,14 +377,31 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
     };
     defer parsed.deinit();
     if (parsed.value != .object) return error.BadConfig;
-    const o = parsed.value.object;
-    const arch = o.get("architectures");
-    const ling = arch != null and arch.? == .array and arch.?.array.items.len == 1 and arch.?.array.items[0] == .string and
-        std.mem.eql(u8, arch.?.array.items[0].string, "BailingMoeV3ForCausalLM");
-    if (!ling or !std.mem.eql(u8, text(o, "model_type") orelse "", "bailing_hybrid")) {
-        why.set("not a Ling-3.1 checkpoint: architectures BailingMoeV3ForCausalLM, model_type bailing_hybrid", .{});
+    const root = parsed.value.object;
+    const arch = root.get("architectures");
+    const arch_name: []const u8 = if (arch != null and arch.? == .array and arch.?.array.items.len == 1 and arch.?.array.items[0] == .string)
+        arch.?.array.items[0].string
+    else
+        "";
+    const root_type = text(root, "model_type") orelse "";
+    const is_text = std.mem.eql(u8, arch_name, "BailingMoeV3ForCausalLM") and std.mem.eql(u8, root_type, "bailing_hybrid");
+    const is_vl = std.mem.eql(u8, arch_name, "BailingMoeV3VLForConditionalGeneration") and std.mem.eql(u8, root_type, "bailing_moe_v3_vl");
+    if (!is_text and !is_vl) {
+        why.set("not a Ling-3.1/3.2 checkpoint: expected bailing_hybrid or bailing_moe_v3_vl", .{});
         return error.NotLing;
     }
+    const o = if (is_vl) blk: {
+        const tc = root.get("text_config") orelse {
+            why.set("bailing_moe_v3_vl config missing text_config", .{});
+            return error.NotLing;
+        };
+        if (tc != .object or !std.mem.eql(u8, text(tc.object, "model_type") orelse "", "bailing_hybrid")) {
+            why.set("bailing_moe_v3_vl text_config must have model_type bailing_hybrid", .{});
+            return error.NotLing;
+        }
+        break :blk tc.object;
+    } else root;
+    const fallback: ?std.json.ObjectMap = if (is_vl) root else null;
     var c = std.mem.zeroes(Config);
     c.hidden = try int(o, "hidden_size", why);
     c.layers = try int(o, "num_hidden_layers", why);
@@ -471,8 +490,9 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
         return error.Routing;
     };
     c.moe_inter = try int(o, "moe_intermediate_size", why);
-    const shared_n = if (o.get("num_shared_experts")) |v| (if (v == .null) 0 else try int(o, "num_shared_experts", why)) else 0;
-    const shared_w = if (o.get("moe_shared_expert_intermediate_size")) |_| try int(o, "moe_shared_expert_intermediate_size", why) else c.moe_inter;
+    const has_shared_w = o.get("moe_shared_expert_intermediate_size") != null;
+    const shared_n = if (o.get("num_shared_experts")) |v| (if (v == .null) 0 else try int(o, "num_shared_experts", why)) else if (has_shared_w) @as(u32, 1) else 0;
+    const shared_w = if (has_shared_w) try int(o, "moe_shared_expert_intermediate_size", why) else c.moe_inter;
     c.shared_inter = std.math.mul(u32, shared_n, shared_w) catch {
         why.set("the shared expert's width exceeds the projection size limit", .{});
         return error.Width;
@@ -483,10 +503,15 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
         why.set("layer {d} is dense with a SwiGLU limit: neither list says which a dense MLP takes", .{i});
         return error.LimitList;
     };
-    c.tie = try flag(o, "tie_word_embeddings", false, why);
+    c.tie = if (o.get("tie_word_embeddings") != null)
+        try flag(o, "tie_word_embeddings", false, why)
+    else if (fallback) |fb|
+        try flag(fb, "tie_word_embeddings", false, why)
+    else
+        false;
     try tokens(o, &c, why);
     try geometry(o, &c, why);
-    try quantization(o, &c, why);
+    try quantization(o, fallback, &c, why);
     return c;
 }
 

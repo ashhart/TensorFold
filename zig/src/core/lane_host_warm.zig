@@ -55,9 +55,9 @@ pub fn pass(h: *LaneHost, job: *Job, began: i96) bool {
     return true;
 }
 
-/// Whether the cache keeps the pass's end: not untaught, no lookahead, and with `warm_usable` a resumable row.
+/// True when the cache keeps the pass end: taught, >= `min_prompt`, no lookahead, and resumable if `warm_usable`.
 fn keepsEnd(store: *const Store, job: *const Job) bool {
-    return !job.request.untaught and store.rules.lookahead == 0 and
+    return !job.request.untaught and job.request.prompt.len >= store.rules.min_prompt and store.rules.lookahead == 0 and
         (!store.rules.warm_usable or store.usable(@intCast(job.request.prompt.len), job.request.chunks));
 }
 
