@@ -36,6 +36,7 @@ Every alternative uses the default or its declared matched reference. `different
 | inkling2 | `TF_INKLING2_FEWER_LAUNCHES` | `0` | metal | device-only | `1` (equal) | `zig/src/families/inkling2/metal/model.zig:308` |
 | inkling2 | `TF_INKLING2_METAL_SERIAL` | `0` | metal | device-only | `1` (equal) | `zig/src/families/inkling2/metal/model.zig:331` |
 | inkling2 | `TF_INKLING2_PREFILL_CHUNKS` | `0` | metal | device-only | `1` (equal) | `zig/src/families/inkling2/metal/backend.zig:61` |
+| inkling2 | `TF_INKLING2_Q8_DENSE` | `0` | metal | q8-dense-env-parser | `unset` (equal); `1` (different: Lossy load-time symmetric Q8/64 quantization of Inkling 2 Small dense projections and unembed changes output bits relative to exact BF16 dense) | `zig/src/families/inkling2/metal/small_model.zig:458,555` |
 | inkling2 | `TF_INKLING2_RELBIAS` | unset | metal | device-only | `0` (equal); `32768` (equal) | `zig/src/families/inkling2/metal/model.zig:312; zig/src/families/inkling2/metal/relbias_plan.zig:11` |
 | inkling2 | `TF_INKLING2_UNIT_SUMS` | `0` | metal | device-only | `1` (different: 8-way partial sum order differs from default kernels) | `zig/src/families/inkling2/metal/experts.zig:73` |
 | inkling2 | `TF_INK_AUTO_DRAFTER` | `1` | metal | device-only | `0` (equal) | `zig/src/families/inkling2/drafter_sidecar.zig:8` |
@@ -50,6 +51,7 @@ Every alternative uses the default or its declared matched reference. `different
 | inkling2 | `TF_INK_FAST_PROFILE` | `1` | metal | device-only | `0` (equal) | `zig/src/families/inkling2/metal_exl3/profile.zig:194` |
 | inkling2 | `TF_INK_PROMPT_ROWS` | unset | metal | device-only | `512` (equal) | `zig/src/families/inkling2/metal_exl3/profile.zig:196` |
 | inkling2 | `TF_INK_SHARED_DRAFTS` | `7` | metal | device-only | `3` (equal) | `zig/src/families/inkling2/metal_exl3/profile.zig:203` |
+| inkling2 | `TF_METAL4` | `1` | metal | device-only | `0` (equal) | `zig/src/families/inkling2/metal/small_model.zig:461` |
 | qwen35 | `QWEN27_METAL_ANE_DENSE_SINGLE_RANK` | `not_single_rank` | metal | host ane_policy plus dense/single-rank model eligibility arithmetic | `single_rank_dense` (different: Eligibility routes the dense MLP through ANE precision/accumulation, which may change emitted tokens.) | `zig/src/families/qwen27/ane_policy.zig:20` |
 | qwen35 | `QWEN27_METAL_FLAT_GDN_SHAPE` | `generic` | metal | device-only: Round.usesVectors is private and the host graph has no flat/general pipeline recorder; Metal kernels run on device | `flat_128x128_taps4` (equal) | `zig/src/families/qwen27/gdn.zig:125` |
 | qwen35 | `QWEN27_METAL_JOIN_GEOMETRY` | `m5_or_tensor_units` | metal | device-only: pre-M5, non-tensor-unit, group<=8 join selection constructs Metal pipelines | `pre_m5_group_le_8` (equal) | `zig/src/families/qwen27/attention_join.zig:16` |

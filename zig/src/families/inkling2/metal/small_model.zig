@@ -455,6 +455,7 @@ pub const Model = struct {
         };
         defer manifest.deinit();
 
+        const wants_q8_dense = try platform.environment.read(bool, "TF_INKLING2_Q8_DENSE", false);
         m.device = try mtl.Device.init();
         errdefer m.device.deinit();
         m.queue = if (try platform.environment.read(bool, "TF_METAL4", true))
@@ -551,7 +552,7 @@ pub const Model = struct {
 
         m.pipes = try Pipelines.load(gpa, m.device);
         errdefer m.pipes.deinit();
-        m.q8_dense = if (strict_small and m.pipes.nax != null)
+        m.q8_dense = if (strict_small and m.pipes.nax != null and wants_q8_dense)
             try small_q8_dense.Pack.init(gpa, m.device, m.queue, &m.weights, m.config.text.unpadded_vocab)
         else
             null;
