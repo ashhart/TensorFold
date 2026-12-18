@@ -23,6 +23,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - bench: lower _MAX_RECEIPT_JSON_DEPTH below Python's recursion limit so benchmark-clients passes on Python 3.11 (#10590)
 
 - mlx_tf: eliminate tokenizer and tool-call hot-loop allocations and harden ReleaseFast bounds (#10587)
+- EXL3: DeepSeek-V4.1 on Metal loads half-bit widths (1.5, 2.5, 3.5) on the `mcg` codebook, as in published 2.5 bpw mcg packs that were refused with `BadMarker`; CUDA, HIP, the other families and 3INST half bits stay refused (#10367).
 - core(prefix_tree_cow): add tenant-isolated copy-on-write prefix KV page tree and content-addressed block dedup (#10562)
 
 - core(pack_integrity): local Ed25519 release attestation and recipe pack-pin verifier (#10561)

@@ -30,6 +30,12 @@ pub const Info = struct {
     }
 };
 
+/// Whether an odd-k2 (half-bit) group is marked mul1 or mcg; an unmarked group is 3INST, which has no half steps.
+pub fn halfStepMarker(marker_name: ?[]const u8) bool {
+    const name = marker_name orelse return false;
+    return std.mem.endsWith(u8, name, ".mul1") or std.mem.endsWith(u8, name, ".mcg");
+}
+
 pub const Pack = struct {
     arena: std.heap.ArenaAllocator,
     /// the folder, else "" for header-only packs (tests, header dumps)
@@ -345,7 +351,7 @@ pub const Pack = struct {
         const marker_name = try p.marker(prefix, &buf);
         if (p.get(try std.fmt.bufPrint(&buf, "{s}.trellis", .{prefix}))) |t| {
             const g = try exl3.Group.fromShape(t.dims());
-            if (g.k2() % 2 != 0 and (marker_name == null or !std.mem.endsWith(u8, marker_name.?, ".mul1"))) return error.BadMarker;
+            if (g.k2() % 2 != 0 and !halfStepMarker(marker_name)) return error.BadMarker;
         }
         const name = marker_name orelse return .inst3;
         const info = p.get(name).?;
