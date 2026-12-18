@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext: preserve per-pair accumulation order in grouped TFQ3 decode (#5602, thanks @shantanugoel)
+
 - Flash Next: admit MLX affine PLE shards even when a layer-level shared `weight_scale` tensor is present while keeping per-shard ambiguity refused (fixes #10285).
 
 - cuda: add opt-in DSpark-16 proposal backend for GB10 (#7870, thanks @aakaash9)
