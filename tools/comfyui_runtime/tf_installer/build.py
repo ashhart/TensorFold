@@ -122,13 +122,32 @@ def prepare_source(work, checkout=None, archive=None, fetch=download, run=run_co
         if not path.is_dir():
             raise InstallError("Source checkout must be an existing directory.")
         git = executable(None, "git")
-        prefix = [git, "--no-replace-objects", "-c", "core.fsmonitor=false", "-C", str(path)]
-        revision = run(prefix + ["rev-parse", "HEAD"], work, work / "source-head.log", timeout=15)
-        dirty = run(prefix + ["status", "--porcelain=v1", "--untracked-files=all"], work, work / "source-status.log", timeout=30)
+        bare = work / "source-bare.git"
+        if bare.exists():
+            shutil.rmtree(bare)
+        run([git, "init", "--bare", "-q", str(bare)], work, work / "source-init.log", timeout=15)
+        bare_git = [git, "--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", str(bare)]
+        run(
+            bare_git + ["-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true",
+                        "fetch", "--no-tags", "--no-recurse-submodules", "--depth=1", path.as_uri(), "HEAD"],
+            work, work / "source-fetch.log", timeout=120,
+        )
+        run(bare_git + ["update-ref", "--no-deref", "HEAD", "FETCH_HEAD"], work, work / "source-ref.log", timeout=15)
+        revision = run(bare_git + ["rev-parse", "HEAD"], work, work / "source-head.log", timeout=15)
+        index_env = {"GIT_INDEX_FILE": str(work / "source-check.index")}
+        run(bare_git + ["read-tree", "HEAD"], work, work / "source-read-tree.log", timeout=30, environment=index_env)
+        dirty = run(
+            [git, "--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+             f"--git-dir={bare}", f"--work-tree={path}", "status", "--porcelain=v1", "--untracked-files=all"],
+            work, work / "source-status.log", timeout=30, environment=index_env,
+        )
         if revision != SOURCE_REVISION or dirty:
             raise InstallError(f"Source checkout must be clean and exactly {SOURCE_REVISION}.")
         source_archive = work / "source.tar"
-        run(prefix + ["archive", "--format=tar", f"--prefix={SOURCE_ROOT}/", f"--output={source_archive}", SOURCE_REVISION], work, work / "source-archive.log", timeout=120)
+        run(
+            bare_git + ["archive", "--format=tar", f"--prefix={SOURCE_ROOT}/", f"--output={source_archive}", "HEAD"],
+            work, work / "source-archive.log", timeout=120,
+        )
     else:
         if archive:
             try:

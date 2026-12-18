@@ -1,4 +1,4 @@
-// Disk-native grouped EXL3 MoE on Metal 4 tensor units: a GPU plan, tiled rotations, five buckets, fused act.
+// Disk-native grouped EXL3 MoE on Metal 4 tensor units: a GPU plan, tiled rotations, six buckets, fused act.
 #include <metal_stdlib>
 #if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
 #include <metal_tensor>
@@ -6,8 +6,8 @@
 using namespace metal;
 
 #define TF_EXL3_TO_MOE_MUL1 0x83DCD12Du
-#define TF_EXL3_TO_MOE_SLOTS 12288u
-#define TF_EXL3_TO_MOE_TILES 1248u
+#define TF_EXL3_TO_MOE_SLOTS 24576u
+#define TF_EXL3_TO_MOE_TILES 1264u
 
 struct TfExl3Expert {
   const device uchar* trellis;
@@ -24,25 +24,26 @@ struct TfExl3ToMoeTile {
 
 struct TfExl3ToMoePlan {
   uint offsets[513];
-  uint order[12288];
+  uint order[TF_EXL3_TO_MOE_SLOTS];
   TfExl3ToMoeTile flat[TF_EXL3_TO_MOE_TILES];
-  TfExl3ToMoeTile buckets[5][TF_EXL3_TO_MOE_TILES];
-  uint ind[6][4];
+  TfExl3ToMoeTile buckets[6][TF_EXL3_TO_MOE_TILES];
+  uint ind[7][4];
   uint total_tiles;
-  uint bucket_tiles[5];
+  uint bucket_tiles[6];
 };
 
 struct TfExl3ToMoePlanArgs {
-  uint slots, experts, k, n;
+  uint slots, experts, k, n, tile_m;
 };
 
 struct TfExl3ToMoeRotArgs {
   uint slots, picks, per_slot_x, k;
   ulong x_stride;
+  uint tile_m, pad;
 };
 
 struct TfExl3ToMoeGemmArgs {
-  uint k, n, y_stride;
+  uint k, n, y_stride, x_rot_rows;
 };
 
 struct TfExl3ToMoeSwigluArgs {
@@ -56,7 +57,10 @@ struct TfExl3ToMoeCombineArgs {
 
 static_assert(sizeof(TfExl3Expert) == 72, "TfExl3Expert ABI mismatch");
 static_assert(sizeof(TfExl3ToMoeTile) == 16, "MoE tile ABI mismatch");
-static_assert(sizeof(TfExl3ToMoePlan) == 171132, "MoE plan ABI mismatch");
+static_assert(sizeof(TfExl3ToMoePlan) == 242064, "MoE plan ABI mismatch");
+static_assert(sizeof(TfExl3ToMoePlanArgs) == 20, "MoE plan args ABI mismatch");
+static_assert(sizeof(TfExl3ToMoeRotArgs) == 32, "MoE rot args ABI mismatch");
+static_assert(sizeof(TfExl3ToMoeGemmArgs) == 16, "MoE gemm args ABI mismatch");
 
 inline float tf_exl3_to_moe_scale(const device ushort* p, uint i, uint signs) {
   if (signs != 0u) return ((p[i / 16u] >> (i % 16u)) & 1u) ? -1.0f : 1.0f;
@@ -98,20 +102,26 @@ inline uint tf_exl3_to_moe_bucket(uint halves) {
   if (halves == 8u) return 2u;
   if (halves == 10u) return 3u;
   if (halves == 12u) return 4u;
-  return 5u;
+  if (halves == 5u) return 5u;
+  return 6u;
 }
 
-// One thread orders the slots, builds the 16-row tiles and writes both the flat rotation list and five bucket lists.
+// A 512-thread histogram orders the slots; thread 0 alone writes order, tiles, buckets and ind for determinism.
 [[kernel, max_total_threads_per_threadgroup(512)]] void tf_exl3_to_moe_plan(
     const device uint* routes [[buffer(0)]], const device TfExl3Expert* descriptors [[buffer(1)]],
     device TfExl3ToMoePlan* plan [[buffer(2)]], constant TfExl3ToMoePlanArgs& a [[buffer(3)]],
     uint tid [[thread_index_in_threadgroup]]) {
+  threadgroup atomic_uint hist[512];
+  atomic_store_explicit(&hist[tid], 0u, memory_order_relaxed);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (uint s = tid; s < a.slots; s += 512u) {
+    const uint ex = routes[s];
+    if (ex < a.experts) atomic_fetch_add_explicit(&hist[ex], 1u, memory_order_relaxed);
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
   if (tid != 0u) return;
   for (uint e = 0u; e <= a.experts; ++e) plan->offsets[e] = 0u;
-  for (uint s = 0u; s < a.slots; ++s) {
-    const uint ex = routes[s];
-    if (ex < a.experts) plan->offsets[ex + 1u] += 1u;
-  }
+  for (uint e = 0u; e < a.experts; ++e) plan->offsets[e + 1u] = atomic_load_explicit(&hist[e], memory_order_relaxed);
   uint sum = 0u;
   for (uint e = 0u; e < a.experts; ++e) {
     const uint count = plan->offsets[e + 1u];
@@ -119,38 +129,38 @@ inline uint tf_exl3_to_moe_bucket(uint halves) {
     sum += count;
   }
   plan->offsets[a.experts] = sum;
-  threadgroup uint cursor[512];
-  for (uint e = 0u; e < a.experts; ++e) cursor[e] = plan->offsets[e];
+  for (uint e = 0u; e < a.experts; ++e) atomic_store_explicit(&hist[e], plan->offsets[e], memory_order_relaxed);
   for (uint s = 0u; s < a.slots; ++s) {
     const uint ex = routes[s];
-    if (ex < a.experts) plan->order[cursor[ex]++] = s;
+    if (ex < a.experts) {
+      const uint c = atomic_load_explicit(&hist[ex], memory_order_relaxed);
+      plan->order[c] = s;
+      atomic_store_explicit(&hist[ex], c + 1u, memory_order_relaxed);
+    }
   }
-  uint bucket_counts[5] = { 0u, 0u, 0u, 0u, 0u };
+  const uint tm = a.tile_m;
+  uint bucket_counts[6] = { 0u, 0u, 0u, 0u, 0u, 0u };
   for (uint e = 0u; e < a.experts; ++e) {
     const uint count = plan->offsets[e + 1u] - plan->offsets[e];
     if (count == 0u) continue;
     const uint b = tf_exl3_to_moe_bucket(descriptors[e].halves);
-    if (b >= 5u) continue;
-    bucket_counts[b] += (count + 15u) / 16u;
+    if (b >= 6u) continue;
+    bucket_counts[b] += (count + tm - 1u) / tm;
   }
-  uint total = 0u;
-  for (uint b = 0u; b < 5u; ++b) {
-    total += bucket_counts[b];
-    plan->bucket_tiles[b] = bucket_counts[b];
-  }
-  uint bucket_cursor[5] = { 0u, 0u, 0u, 0u, 0u };
+  for (uint b = 0u; b < 6u; ++b) plan->bucket_tiles[b] = bucket_counts[b];
+  uint bucket_cursor[6] = { 0u, 0u, 0u, 0u, 0u, 0u };
   uint flat_idx = 0u;
   for (uint e = 0u; e < a.experts; ++e) {
     const uint count = plan->offsets[e + 1u] - plan->offsets[e];
     if (count == 0u) continue;
     const uint b = tf_exl3_to_moe_bucket(descriptors[e].halves);
-    if (b >= 5u) continue;
-    const uint tiles = (count + 15u) / 16u;
+    if (b >= 6u) continue;
+    const uint tiles = (count + tm - 1u) / tm;
     for (uint t = 0u; t < tiles; ++t) {
       TfExl3ToMoeTile tile;
       tile.expert_id = e;
-      tile.slot_start = plan->offsets[e] + t * 16u;
-      tile.tile_rows = min(16u, count - t * 16u);
+      tile.slot_start = plan->offsets[e] + t * tm;
+      tile.tile_rows = min(tm, count - t * tm);
       tile.x_rot_tile_idx = flat_idx;
       plan->flat[flat_idx] = tile;
       plan->buckets[b][bucket_cursor[b]++] = tile;
@@ -158,11 +168,11 @@ inline uint tf_exl3_to_moe_bucket(uint halves) {
     }
   }
   plan->total_tiles = flat_idx;
-  plan->ind[5][0] = a.k / 128u;
-  plan->ind[5][1] = flat_idx * 4u;
-  plan->ind[5][2] = 1u;
-  plan->ind[5][3] = 0u;
-  for (uint b = 0u; b < 5u; ++b) {
+  plan->ind[6][0] = a.k / 128u;
+  plan->ind[6][1] = flat_idx * (tm / 4u);
+  plan->ind[6][2] = 1u;
+  plan->ind[6][3] = 0u;
+  for (uint b = 0u; b < 6u; ++b) {
     plan->ind[b][0] = a.n / 128u;
     plan->ind[b][1] = bucket_counts[b];
     plan->ind[b][2] = 1u;
@@ -170,18 +180,20 @@ inline uint tf_exl3_to_moe_bucket(uint halves) {
   }
 }
 
-// Indirect rotation: each flat tile's four threadgroups cover its 16 rows, four a threadgroup.
+// Indirect rotation: each flat tile's tile_m rows, four a threadgroup, using the tile's own su.
 [[kernel, max_total_threads_per_threadgroup(128)]] void tf_exl3_to_moe_rot_in(
     const device ushort* x [[buffer(0)]], const device TfExl3Expert* descriptors [[buffer(1)]],
     const device TfExl3ToMoeTile* tiles [[buffer(2)]], const device uint* order [[buffer(3)]],
     device half* x_rot [[buffer(4)]], constant TfExl3ToMoeRotArgs& a [[buffer(5)]],
     uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]],
     uint2 tg [[threadgroup_position_in_grid]]) {
-  const uint tile_idx = tg.y >> 2u;
-  const uint r = (tg.y & 3u) * 4u + sg;
+  const uint shift = (a.tile_m == 32u) ? 3u : 2u;
+  const uint mask = (a.tile_m == 32u) ? 7u : 3u;
+  const uint tile_idx = tg.y >> shift;
+  const uint r = (tg.y & mask) * 4u + sg;
   const TfExl3ToMoeTile tile = tiles[tile_idx];
   const uint base = tg.x * 128u;
-  device half* dst = x_rot + (ulong(tile.x_rot_tile_idx) * 16u + r) * a.k + base;
+  device half* dst = x_rot + (ulong(tile.x_rot_tile_idx) * a.tile_m + r) * a.k + base;
   if (r >= tile.tile_rows) {
     for (uint q = 0u; q < 4u; ++q) dst[lane + 32u * q] = half(0.0f);
     return;
@@ -198,10 +210,10 @@ inline uint tf_exl3_to_moe_bucket(uint halves) {
   for (uint q = 0u; q < 4u; ++q) dst[lane + 32u * q] = half(v[q] * 0.08838834764831845f);
 }
 
-template <uint B>
-inline void tf_exl3_to_moe_words(const device uchar* tile, uint lane, uint aligned4, thread uint (&ws)[B + 1u]) {
+template <uint B, bool Aligned4>
+inline void tf_exl3_to_moe_words(const device uchar* tile, uint lane, thread uint (&ws)[B + 1u]) {
   const uint s = (lane & 7u) * B;
-  if (aligned4 != 0u) {
+  if (Aligned4) {
     const device uint* q = reinterpret_cast<const device uint*>(tile);
     for (uint j = 0u; j < B; ++j) ws[1u + j] = q[s + j];
   } else {
@@ -212,9 +224,39 @@ inline void tf_exl3_to_moe_words(const device uchar* tile, uint lane, uint align
   ws[0] = simd_shuffle(ws[B], ushort(prev));
 }
 
-template <uint B, uint M>
-inline ushort tf_exl3_to_moe_state(const thread uint (&ws)[B + 1u]) {
-  constexpr uint bit = 16u + (M + 1u) * B;
+template <bool Aligned4>
+inline void tf_exl3_to_moe_words5(const device uchar* tile, uint lane, thread uint (&ws)[4]) {
+  const uint b32 = ((lane & 7u) >> 1u) * 5u;
+  uint w0, w1, w2;
+  if (Aligned4) {
+    const device uint* q = reinterpret_cast<const device uint*>(tile);
+    const uint idx = b32 + ((lane & 1u) != 0u ? 2u : 0u);
+    w0 = q[idx];
+    w1 = q[idx + 1u];
+    w2 = q[idx + 2u];
+  } else {
+    const device ushort* q = reinterpret_cast<const device ushort*>(tile);
+    const uint u = (b32 + ((lane & 1u) != 0u ? 2u : 0u)) * 2u;
+    w0 = uint(q[u]) | (uint(q[u + 1u]) << 16u);
+    w1 = uint(q[u + 2u]) | (uint(q[u + 3u]) << 16u);
+    w2 = uint(q[u + 4u]) | (uint(q[u + 5u]) << 16u);
+  }
+  const uint prev = (lane & ~7u) | ((lane - 1u) & 7u);
+  const uint prev_w2 = simd_shuffle(w2, ushort(prev));
+  if ((lane & 1u) == 0u) {
+    ws[0] = prev_w2; ws[1] = w0; ws[2] = w1; ws[3] = w2;
+  } else {
+    ws[0] = w0 >> 16u;
+    ws[1] = (w0 << 16u) | (w1 >> 16u);
+    ws[2] = (w1 << 16u) | (w2 >> 16u);
+    ws[3] = w2 << 16u;
+  }
+}
+
+template <uint H, uint M>
+inline ushort tf_exl3_to_moe_state(const thread uint (&ws)[(H == 5u ? 3u : (H / 2u)) + 1u]) {
+  constexpr uint B = H / 2u;
+  constexpr uint bit = (H == 5u) ? (16u + ((5u * M + 4u + (M & 1u)) >> 1u)) : (16u + (M + 1u) * B);
   constexpr uint wi = bit >> 5, off = bit & 31u;
   constexpr uint next = (off <= 16u) ? wi : (wi + 1u);
   constexpr uint left = (off <= 16u) ? 0u : (off - 16u);
@@ -226,12 +268,20 @@ inline void tf_exl3_to_moe_put4(threadgroup half* p, half a, half b, half c, hal
   *reinterpret_cast<threadgroup half4*>(p) = half4(a, b, c, d);
 }
 
-template <uint B>
+template <uint H, bool Fast>
 inline void tf_exl3_to_moe_unpack(const device uchar* tile, uint lane, uint aligned4, uint codebook,
                                   threadgroup half* r0, threadgroup half* r8) {
-  uint ws[B + 1u];
-  tf_exl3_to_moe_words<B>(tile, lane, aligned4, ws);
-#define TF_EXL3_TO_MOE_W(M) tf_exl3_to_moe_value(tf_exl3_to_moe_state<B, M>(ws), codebook)
+  uint ws[(H == 5u ? 3u : (H / 2u)) + 1u];
+  if constexpr (H == 5u) {
+    if (Fast) tf_exl3_to_moe_words5<true>(tile, lane, ws);
+    else if (aligned4 != 0u) tf_exl3_to_moe_words5<true>(tile, lane, ws);
+    else tf_exl3_to_moe_words5<false>(tile, lane, ws);
+  } else {
+    if (Fast) tf_exl3_to_moe_words<H / 2u, true>(tile, lane, ws);
+    else if (aligned4 != 0u) tf_exl3_to_moe_words<H / 2u, true>(tile, lane, ws);
+    else tf_exl3_to_moe_words<H / 2u, false>(tile, lane, ws);
+  }
+#define TF_EXL3_TO_MOE_W(M) (Fast ? tf_exl3_to_moe_mul1(tf_exl3_to_moe_state<H, M>(ws)) : tf_exl3_to_moe_value(tf_exl3_to_moe_state<H, M>(ws), codebook))
 #define TF_EXL3_TO_MOE_PUT(P, M0, M1, M2, M3) tf_exl3_to_moe_put4(P, TF_EXL3_TO_MOE_W(M0), TF_EXL3_TO_MOE_W(M1), TF_EXL3_TO_MOE_W(M2), TF_EXL3_TO_MOE_W(M3))
   TF_EXL3_TO_MOE_PUT(r0 + 0u, 0u, 1u, 8u, 9u);
   TF_EXL3_TO_MOE_PUT(r0 + 8u, 2u, 3u, 10u, 11u);
@@ -245,67 +295,111 @@ inline void tf_exl3_to_moe_unpack(const device uchar* tile, uint lane, uint alig
 #undef TF_EXL3_TO_MOE_W
 }
 
-template <uint H>
+// wt dies after the last op.run, so the epilogue's red reuses the same threadgroup bytes.
+template <int BM>
+union TfExl3ToMoeSmem {
+  half wt[4096];
+  float red[2 * BM * 64];
+};
+
+// A concrete 16xBM slice per tile height: the lint resolves slice only with literal extents.
+template <int BM>
+struct TfExl3ToMoeSlice;
+
+template <>
+struct TfExl3ToMoeSlice<16> {
+  static inline auto run(tensor<device half, dextents<int32_t, 2>, tensor_inline> tA, int k_off, int m0) {
+    return tA.slice<16, 16>(k_off, m0);
+  }
+};
+
+template <>
+struct TfExl3ToMoeSlice<32> {
+  static inline auto run(tensor<device half, dextents<int32_t, 2>, tensor_inline> tA, int k_off, int m0) {
+    return tA.slice<16, 32>(k_off, m0);
+  }
+};
+
+// The K-loop alone is duplicated for Fast and the general decode; the tensor setup and epilogue compile once.
+template <uint H, int BM, bool Fast, typename Op, typename CT>
+inline void tf_exl3_to_moe_kloop(const device TfExl3Expert& d, constant TfExl3ToMoeGemmArgs& a,
+                                 uint aligned4, threadgroup half* r0, threadgroup half* r8,
+                                 uint bn, uint n_half, uint k_half, uint x_base, uint lane,
+                                 tensor<device half, dextents<int32_t, 2>, tensor_inline> tA,
+                                 tensor<threadgroup half, extents<int32_t, 16, 64>, tensor_inline> tB,
+                                 thread Op& op, thread CT& cT) {
+  const uint tile_n = bn * 8u + n_half * 4u + (lane >> 3);
+  const device uchar* tb = d.trellis + ulong(k_half * 4u) * d.tile_k_stride + ulong(tile_n) * d.tile_n_stride;
+  int k_off = int(k_half * 64u);
+  for (uint bk = 0u; bk < a.k / 128u; ++bk) {
+    for (uint kt = 0u; kt < 4u; ++kt) {
+      tf_exl3_to_moe_unpack<H, Fast>(tb, lane, aligned4, d.codebook, r0, r8);
+      simdgroup_barrier(mem_flags::mem_threadgroup);
+      auto sA = TfExl3ToMoeSlice<BM>::run(tA, k_off, int(x_base));
+      op.run(sA, tB, cT);
+      tb += d.tile_k_stride;
+      k_off += 16;
+    }
+    tb += 4ul * d.tile_k_stride;
+    k_off += 64;
+  }
+}
+
+template <uint H, int BM>
 inline void tf_exl3_to_moe_gemm_impl(const device TfExl3Expert* descriptors, const device TfExl3ToMoeTile* tiles,
                                      const device uint* order, device half* x_rot, device bfloat* y,
-                                     constant TfExl3ToMoeGemmArgs& a, threadgroup half* wt, threadgroup float* red,
-                                     uint sg, uint lane, uint2 tg) {
+                                     constant TfExl3ToMoeGemmArgs& a, threadgroup half* wt,
+                                     threadgroup float* red, uint sg, uint lane, uint2 tg) {
   using namespace mpp::tensor_ops;
-  constexpr uint B = H / 2u;
+  constexpr uint half_elems = uint(BM) * 64u, rows_per_sg = uint(BM) / 4u;
   const TfExl3ToMoeTile tile = tiles[tg.y];
   const device TfExl3Expert& d = descriptors[tile.expert_id];
-  const uint aligned4 = ((ulong(d.trellis) | d.tile_k_stride | d.tile_n_stride) & 3ul) == 0ul ? 1u : 0u;
   const uint bn = tg.x, n_half = sg >> 1, k_half = sg & 1u;
-  const uint x_base = tile.x_rot_tile_idx * 16u;
+  const uint x_base = tile.x_rot_tile_idx * uint(BM);
   threadgroup half* wt_sg = wt + sg * 1024u;
   threadgroup half* r0 = wt_sg + ((lane >> 3) * 16u + (lane & 7u)) * 16u;
   threadgroup half* r8 = r0 + 128u;
-  constexpr auto desc = matmul2d_descriptor(16, 64, 16, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+  constexpr auto desc = matmul2d_descriptor(BM, 64, 16, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
   matmul2d<desc, execution_simdgroup> op;
-  tensor<device half, dextents<int32_t, 2>, tensor_inline> tA(x_rot, dextents<int32_t, 2>(int(a.k), int(TF_EXL3_TO_MOE_TILES * 16u)));
+  tensor<device half, dextents<int32_t, 2>, tensor_inline> tA(x_rot, dextents<int32_t, 2>(int(a.k), int(a.x_rot_rows)));
   tensor<threadgroup half, extents<int32_t, 16, 64>, tensor_inline> tB((threadgroup half*)wt_sg, extents<int32_t, 16, 64>());
-  auto sA0 = tA.slice<16, 16>(0, int(x_base));
+  auto sA0 = tA.slice<16, BM>(0, int(x_base));
   auto cT = op.template get_destination_cooperative_tensor<decltype(sA0), decltype(tB), float>();
-  for (ushort e = 0; e < 32u; ++e) cT[e] = 0.0f;
-  for (uint bk = 0u; bk < a.k / 128u; ++bk) {
-    for (uint kt = 0u; kt < 4u; ++kt) {
-      const uint tile_n = bn * 8u + n_half * 4u + (lane >> 3);
-      const device uchar* tb = d.trellis + ulong(bk * 8u + k_half * 4u + kt) * d.tile_k_stride + ulong(tile_n) * d.tile_n_stride;
-      tf_exl3_to_moe_unpack<B>(tb, lane, aligned4, d.codebook, r0, r8);
-      simdgroup_barrier(mem_flags::mem_threadgroup);
-      auto sA = tA.slice<16, 16>(int(bk * 128u + k_half * 64u + kt * 16u), int(x_base));
-      op.run(sA, tB, cT);
-    }
-  }
+  for (ushort e = 0; e < 2u * uint(BM); ++e) cT[e] = 0.0f;
+  const uint aligned4 = ((ulong(d.trellis) | d.tile_k_stride | d.tile_n_stride) & 3ul) == 0ul ? 1u : 0u;
+  if (aligned4 != 0u && d.codebook == 2u)
+    tf_exl3_to_moe_kloop<H, BM, true>(d, a, aligned4, r0, r8, bn, n_half, k_half, x_base, lane, tA, tB, op, cT);
+  else
+    tf_exl3_to_moe_kloop<H, BM, false>(d, a, aligned4, r0, r8, bn, n_half, k_half, x_base, lane, tA, tB, op, cT);
   threadgroup_barrier(mem_flags::mem_threadgroup);
   if (k_half == 0u) {
-    tensor<threadgroup float, extents<int32_t, 64, 16>, tensor_inline> tOut((threadgroup float*)(red + n_half * 1024u), extents<int32_t, 64, 16>());
+    tensor<threadgroup float, extents<int32_t, 64, BM>, tensor_inline> tOut((threadgroup float*)(red + n_half * half_elems), extents<int32_t, 64, BM>());
     cT.store(tOut);
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  float acc[4][4];
-  for (uint ri = 0u; ri < 4u; ++ri) {
+  float acc[rows_per_sg][4];
+  for (uint ri = 0u; ri < rows_per_sg; ++ri) {
     const uint r = sg + ri * 4u;
     acc[ri][0] = red[r * 64u + lane];
     acc[ri][1] = red[r * 64u + lane + 32u];
-    acc[ri][2] = red[1024u + r * 64u + lane];
-    acc[ri][3] = red[1024u + r * 64u + lane + 32u];
+    acc[ri][2] = red[half_elems + r * 64u + lane];
+    acc[ri][3] = red[half_elems + r * 64u + lane + 32u];
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
   if (k_half == 1u) {
-    tensor<threadgroup float, extents<int32_t, 64, 16>, tensor_inline> tOut((threadgroup float*)(red + n_half * 1024u), extents<int32_t, 64, 16>());
+    tensor<threadgroup float, extents<int32_t, 64, BM>, tensor_inline> tOut((threadgroup float*)(red + n_half * half_elems), extents<int32_t, 64, BM>());
     cT.store(tOut);
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  for (uint ri = 0u; ri < 4u; ++ri) {
+  for (uint ri = 0u; ri < rows_per_sg; ++ri) {
     const uint r = sg + ri * 4u;
     if (r >= tile.tile_rows) continue;
     const uint slot = order[tile.slot_start + r];
     float out_v[4];
     out_v[0] = acc[ri][0] + red[r * 64u + lane];
     out_v[1] = acc[ri][1] + red[r * 64u + lane + 32u];
-    out_v[2] = acc[ri][2] + red[1024u + r * 64u + lane];
-    out_v[3] = acc[ri][3] + red[1024u + r * 64u + lane + 32u];
+    out_v[2] = acc[ri][2] + red[half_elems + r * 64u + lane];
+    out_v[3] = acc[ri][3] + red[half_elems + r * 64u + lane + 32u];
     tf_exl3_to_moe_hadamard(out_v, lane);
     for (uint q = 0u; q < 4u; ++q) {
       const uint n = bn * 128u + lane + 32u * q;
@@ -316,22 +410,28 @@ inline void tf_exl3_to_moe_gemm_impl(const device TfExl3Expert* descriptors, con
   }
 }
 
-#define TF_EXL3_TO_MOE_GEMM(NAME, H)                                                                              \
-  [[kernel, max_total_threads_per_threadgroup(128)]] void NAME(                                                   \
-      const device TfExl3Expert* descriptors [[buffer(0)]], const device TfExl3ToMoeTile* tiles [[buffer(1)]],    \
-      const device uint* order [[buffer(2)]], device half* x_rot [[buffer(3)]], device bfloat* y [[buffer(4)]],   \
-      constant TfExl3ToMoeGemmArgs& a [[buffer(5)]], uint sg [[simdgroup_index_in_threadgroup]],                  \
-      uint lane [[thread_index_in_simdgroup]], uint2 tg [[threadgroup_position_in_grid]]) {                        \
-    threadgroup half wt[4096];                                                                                    \
-    threadgroup float red[2048];                                                                                  \
-    tf_exl3_to_moe_gemm_impl<H>(descriptors, tiles, order, x_rot, y, a, wt, red, sg, lane, tg);                   \
+#define TF_EXL3_TO_MOE_GEMM(NAME, H, BM)                                                                           \
+  [[kernel, max_total_threads_per_threadgroup(128)]] void NAME(                                                    \
+      const device TfExl3Expert* descriptors [[buffer(0)]], const device TfExl3ToMoeTile* tiles [[buffer(1)]],     \
+      const device uint* order [[buffer(2)]], device half* x_rot [[buffer(3)]], device bfloat* y [[buffer(4)]],    \
+      constant TfExl3ToMoeGemmArgs& a [[buffer(5)]], uint sg [[simdgroup_index_in_threadgroup]],                   \
+      uint lane [[thread_index_in_simdgroup]], uint2 tg [[threadgroup_position_in_grid]]) {                         \
+    threadgroup TfExl3ToMoeSmem<BM> smem;                                                                          \
+    tf_exl3_to_moe_gemm_impl<H, BM>(descriptors, tiles, order, x_rot, y, a, smem.wt, smem.red, sg, lane, tg);      \
   }
 
-TF_EXL3_TO_MOE_GEMM(tf_exl3_to_moe_h4_bm16, 4u)
-TF_EXL3_TO_MOE_GEMM(tf_exl3_to_moe_h6_bm16, 6u)
-TF_EXL3_TO_MOE_GEMM(tf_exl3_to_moe_h8_bm16, 8u)
-TF_EXL3_TO_MOE_GEMM(tf_exl3_to_moe_h10_bm16, 10u)
-TF_EXL3_TO_MOE_GEMM(tf_exl3_to_moe_h12_bm16, 12u)
+TF_EXL3_TO_MOE_GEMM(tf_exl3_to_moe_h4_bm16, 4u, 16)
+TF_EXL3_TO_MOE_GEMM(tf_exl3_to_moe_h4_bm32, 4u, 32)
+TF_EXL3_TO_MOE_GEMM(tf_exl3_to_moe_h5_bm16, 5u, 16)
+TF_EXL3_TO_MOE_GEMM(tf_exl3_to_moe_h5_bm32, 5u, 32)
+TF_EXL3_TO_MOE_GEMM(tf_exl3_to_moe_h6_bm16, 6u, 16)
+TF_EXL3_TO_MOE_GEMM(tf_exl3_to_moe_h6_bm32, 6u, 32)
+TF_EXL3_TO_MOE_GEMM(tf_exl3_to_moe_h8_bm16, 8u, 16)
+TF_EXL3_TO_MOE_GEMM(tf_exl3_to_moe_h8_bm32, 8u, 32)
+TF_EXL3_TO_MOE_GEMM(tf_exl3_to_moe_h10_bm16, 10u, 16)
+TF_EXL3_TO_MOE_GEMM(tf_exl3_to_moe_h10_bm32, 10u, 32)
+TF_EXL3_TO_MOE_GEMM(tf_exl3_to_moe_h12_bm16, 12u, 16)
+TF_EXL3_TO_MOE_GEMM(tf_exl3_to_moe_h12_bm32, 12u, 32)
 
 #undef TF_EXL3_TO_MOE_GEMM
 

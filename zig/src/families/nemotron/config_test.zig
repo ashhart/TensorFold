@@ -210,3 +210,27 @@ test "a head count of 0 is refused by name before hidden / heads, with head_dim 
         try std.testing.expect(std.mem.indexOf(u8, why.text(), "attention and") != null);
     };
 }
+
+test "a config with wrong JSON types or out-of-range integers is refused as BadConfig" {
+    const a = std.testing.allocator;
+    const cases = [_][2][]const u8{
+        .{ "\"layers_block_type\": [\"mamba\", \"moe\", \"attention\"]", "\"layers_block_type\": \"mamba\"" },
+        .{ "\"layers_block_type\": [\"mamba\", \"moe\", \"attention\"]", "\"layers_block_type\": [1, 2, 3]" },
+        .{ "\"hidden_size\": 2688", "\"hidden_size\": -1" },
+        .{ "\"hidden_size\": 2688", "\"hidden_size\": \"2688\"" },
+        .{ "\"head_dim\": 128", "\"head_dim\": \"128\"" },
+        .{ "\"head_dim\": 128", "\"head_dim\": -1" },
+        .{ "\"routed_scaling_factor\": 2.5", "\"routed_scaling_factor\": 2.5, \"norm_topk_prob\": 1" },
+        .{ "\"eos_token_id\": [2, 11]", "\"eos_token_id\": [-1]" },
+        .{ "\"eos_token_id\": [2, 11]", "\"eos_token_id\": [4294967296]" },
+    };
+    for (cases) |c| {
+        const text = try std.mem.replaceOwned(u8, a, lightning, c[0], c[1]);
+        defer a.free(text);
+        try std.testing.expect(!std.mem.eql(u8, text, lightning));
+        var why: Why = .{};
+        try std.testing.expectError(error.BadConfig, parse(a, text, &why));
+    }
+    var why: Why = .{};
+    try std.testing.expectError(error.BadConfig, parse(a, "[1]", &why));
+}

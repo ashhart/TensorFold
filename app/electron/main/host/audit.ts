@@ -124,7 +124,8 @@ async function appendAuditEvent(base: Record<string, unknown>): Promise<void> {
     else prevHash = anchorHash ? `truncated:${anchorHash}` : null
     const event = { ...base, prevHash }
     const hash = hashAuditEvent(event)
-    await fs.appendFile(file, JSON.stringify({ ...event, hash }) + '\n', { encoding: 'utf8', mode: 0o600 })
+    // A torn last line (a crash mid-append) keeps its own line, so this record still parses on its own.
+    await fs.appendFile(file, (tail.torn ? '\n' : '') + JSON.stringify({ ...event, hash }) + '\n', { encoding: 'utf8', mode: 0o600 })
     await fs.chmod(file, 0o600).catch(() => {})
     await writeAnchorHash(anchorFile, hash)
     lastAuditError = null
@@ -135,23 +136,24 @@ async function appendAuditEvent(base: Record<string, unknown>): Promise<void> {
   }
 }
 
-interface LogTail { exists: boolean; hash: string | null; unreadable: boolean; lines: string[] }
+interface LogTail { exists: boolean; hash: string | null; unreadable: boolean; lines: string[]; torn: boolean }
 
 async function readLogTail(file: string): Promise<LogTail> {
   let raw: string
   try {
     raw = await fs.readFile(file, 'utf8')
   } catch (e: any) {
-    if (e?.code === 'ENOENT') return { exists: false, hash: null, unreadable: false, lines: [] } // no log
-    return { exists: true, hash: null, unreadable: true, lines: [] } // exists but unreadable
+    if (e?.code === 'ENOENT') return { exists: false, hash: null, unreadable: false, lines: [], torn: false } // no log
+    return { exists: true, hash: null, unreadable: true, lines: [], torn: false } // exists but unreadable
   }
+  const torn = raw.length > 0 && !raw.endsWith('\n')
   const lines = raw.trimEnd() ? raw.trimEnd().split('\n') : []
   const last = lines.at(-1)
-  if (!last) return { exists: true, hash: null, unreadable: false, lines } // empty/truncated
+  if (!last) return { exists: true, hash: null, unreadable: false, lines, torn } // empty/truncated
   try {
-    return { exists: true, hash: lineHash(last), unreadable: false, lines }
+    return { exists: true, hash: lineHash(last), unreadable: false, lines, torn }
   } catch {
-    return { exists: true, hash: null, unreadable: true, lines } // corrupt last line
+    return { exists: true, hash: null, unreadable: true, lines, torn } // corrupt last line
   }
 }
 

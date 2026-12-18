@@ -1,5 +1,6 @@
 //! A completion request (chat or text): parse, generate, and stream or return the reply.
 const server = @import("server.zig");
+const origin = @import("server_origin.zig");
 const samp_mod = @import("sampler.zig");
 const spec_mod = @import("speculate.zig");
 const std = @import("std");
@@ -239,7 +240,8 @@ pub const Methods = struct {
         var sse_ctx = SseCtx{ .a = self.a, .fd = fd, .tok = self.tok, .model_name = self.model_name, .is_chat = is_chat, .stops = stop_matcher };
         defer sse_ctx.deinit();
         if (stream) {
-            _ = writeAll(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+            var stream_head: [origin.head_max]u8 = undefined;
+            _ = writeAll(fd, origin.eventStreamHead(&stream_head));
         }
 
         var out_ids: std.ArrayList(u32) = .empty;

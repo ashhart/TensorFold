@@ -35,6 +35,7 @@ pub const dspark_plan = @import("dspark_plan.zig");
 pub const dspark_stage = @import("dspark_stage.zig");
 pub const dspark_weights = @import("dspark_weights.zig");
 pub const engram = pipelines.engram;
+pub const engram_safetensors = @import("engram_safetensors.zig");
 pub const snapshots = @import("snapshots.zig");
 pub const picks = @import("picks.zig");
 pub const pick = @import("pick.zig");
@@ -57,6 +58,8 @@ pub const exl3_lane = @import("exl3_lane.zig");
 pub const experts_exl3 = @import("experts_exl3.zig");
 pub const weights_exl3 = @import("weights_exl3.zig");
 pub const moe_exl3 = @import("moe_exl3.zig");
+pub const weights_tfq6 = @import("weights_tfq6.zig");
+pub const moe_tfq6 = @import("moe_tfq6.zig");
 pub const exl3_fixture = @import("exl3_fixture.zig");
 pub const tail_input = @import("tail_input.zig");
 pub const tail_target = @import("tail_target.zig");
@@ -67,6 +70,8 @@ test {
     _ = @import("ssd_macro_test.zig");
     _ = @import("published_admission_test.zig");
     _ = @import("shared_nax_funnel_test.zig");
+    _ = @import("engram_safetensors_test.zig");
+    _ = @import("engram_fallback_test.zig");
     _ = tail_input;
     std.testing.refAllDecls(@This());
     _ = ctx;
@@ -84,6 +89,7 @@ test {
     _ = @import("round_prof.zig");
     _ = pool;
     _ = pool_bufs;
+    _ = pipelines.topk_bounded;
     _ = model_weights;
     _ = serve;
 }

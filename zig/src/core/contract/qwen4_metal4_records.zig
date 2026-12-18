@@ -216,7 +216,19 @@ const dflash2_nax = [_]M{
     .{ .name = "qwen4-native dflash2 nax qwen4_df_q6_nax_head_topk", .threads = 128, .reserved = 128, .tg_memory = 3584, .offline = false },
 };
 
-pub const metal = bf16_proj ++ bf16_nax ++ gdn_fast ++ ple_batch ++ qsa_batch ++ gdn_nax ++ qsa_nax ++ exl3_base ++ exl3_nax ++ exl3_nax_fused ++ exl3_nax_r1_fused ++ draw_argmax ++ q8_proj ++ dflash2_nax;
+const mtp_chain = [_]M{
+    .{ .name = "qwen4-native mtp-chain qwen4_mtp_chain_route", .threads = 32, .reserved = 32, .tg_memory = 0 },
+    .{ .name = "qwen4-native mtp-chain qwen4_mtp_chain_gu_swiglu", .threads = 256, .reserved = 256, .tg_memory = 0 },
+    .{ .name = "qwen4-native mtp-chain qwen4_mtp_moe_down_combine", .threads = 256, .reserved = 256, .tg_memory = 0 },
+    .{ .name = "qwen4-native mtp-chain qwen4_mtp_embed_indirect", .threads = 256, .reserved = 256, .tg_memory = 64 },
+};
+
+const qsa_splitk = [_]M{
+    .{ .name = "qwen4-native qsa-splitk qwen4_qsa_splitk_parts", .threads = 256, .reserved = 256, .tg_memory = 0 },
+    .{ .name = "qwen4-native qsa-splitk qwen4_qsa_splitk_merge", .threads = 256, .reserved = 256, .tg_memory = 0 },
+};
+
+pub const metal = bf16_proj ++ bf16_nax ++ gdn_fast ++ ple_batch ++ qsa_batch ++ gdn_nax ++ qsa_nax ++ exl3_base ++ exl3_nax ++ exl3_nax_fused ++ exl3_nax_r1_fused ++ draw_argmax ++ q8_proj ++ dflash2_nax ++ mtp_chain ++ qsa_splitk;
 
 test "Qwen4 Metal 4 fast/NAX records: each record is registered once and fits M1-M5 declarations" {
     for (metal) |record| {

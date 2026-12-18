@@ -204,21 +204,50 @@ console.log('approval policy tests:')
 {
   const navigate = approvalPolicyScope('tool', 'browser_automation', { action: 'navigate', url: 'http://localhost:5173/' })
   const fill = approvalPolicyScope('tool', 'browser_automation', { action: 'fill_form', url: 'http://localhost:5173/login' })
+  const typeA = approvalPolicyScope('tool', 'browser_automation', { action: 'type', selector: '#q', text: 'hello' })
+  const typeB = approvalPolicyScope('tool', 'browser_automation', { action: 'type', selector: '#q', text: 'secret-password' })
+  const fillA = approvalPolicyScope('tool', 'browser_automation', { action: 'fill_form', url: 'http://localhost:5173/login', fields: { user: 'alice' } })
+  const fillB = approvalPolicyScope('tool', 'browser_automation', { action: 'fill_form', url: 'http://localhost:5173/login', fields: { user: 'bob' } })
+  const byRef = approvalPolicyScope('tool', 'browser_automation', { action: 'click', ref: 'e1' })
+  const bySelector = approvalPolicyScope('tool', 'browser_automation', { action: 'click', selector: 'e1' })
+  const urlAndSelector = approvalPolicyScope('tool', 'browser_automation', { action: 'click', url: 'http://localhost:5173/', selector: '#buy' })
+  const urlOnly = approvalPolicyScope('tool', 'browser_automation', { action: 'click', url: 'http://localhost:5173/' })
   assert.match(navigate.key, /^browser_automation:browser-navigate:/)
   assert.match(fill.key, /^browser_automation:browser-interaction:/)
   assert.match(fill.label, /Browser fill_form/)
   assert.match(fill.explanation, /not arbitrary browser automation/)
-  ok('scopes browser automation approvals by action and target')
+  assert.notEqual(typeA.key, typeB.key)
+  assert.ok(!typeB.key.includes('secret-password') && !typeB.label.includes('secret-password') && !typeB.explanation.includes('secret-password'))
+  assert.notEqual(fillA.key, fillB.key)
+  assert.notEqual(byRef.key, bySelector.key)
+  assert.notEqual(urlAndSelector.key, urlOnly.key)
+  ok('scopes browser automation approvals by action, separate target fields and input digests')
 }
 
 {
   const key = approvalPolicyScope('tool', 'controller_action', { action: 'keystroke', appName: 'Terminal', keystroke: 'l', modifiers: ['command'] })
+  const bare = approvalPolicyScope('tool', 'controller_action', { action: 'keystroke', appName: 'Terminal', keystroke: 'l' })
+  const ctrl = approvalPolicyScope('tool', 'controller_action', { action: 'keystroke', appName: 'Terminal', keystroke: 'l', modifiers: ['control'] })
+  const comboArr = approvalPolicyScope('tool', 'controller_action', { action: 'keystroke', appName: 'Terminal', keystroke: 'l', modifiers: ['shift', 'command'] })
+  const comboStr = approvalPolicyScope('tool', 'controller_action', { action: 'keystroke', appName: 'Terminal', keystroke: 'l', modifiers: 'command+shift' })
   const menu = approvalPolicyScope('tool', 'controller_action', { action: 'menu_item', appName: 'Safari', menuPath: ['File', 'New Tab'] })
   assert.match(key.key, /^controller_action:controller-keystroke:/)
   assert.match(menu.key, /^controller_action:controller-menu:/)
+  assert.notEqual(key.key, bare.key)
+  assert.notEqual(key.key, ctrl.key)
+  assert.equal(comboArr.key, comboStr.key)
+  assert.match(key.label, /Command\+l/)
   assert.match(menu.label, /Controller menu_item/)
   assert.match(menu.explanation, /not arbitrary Mac app control/)
-  ok('scopes controller action approvals by app and action')
+  ok('scopes controller action approvals by app, action and normalized modifiers')
+}
+
+{
+  const newlineCmd = approvalPolicyScope('tool', 'run_command', { command: 'echo hi\necho bye' })
+  const singleLine = approvalPolicyScope('tool', 'run_command', { command: 'echo hi echo bye' })
+  assert.equal(newlineCmd.classification, 'compound-shell')
+  assert.notEqual(newlineCmd.key, singleLine.key)
+  ok('preserves newlines when classifying and hashing run_command approval scopes')
 }
 
 {

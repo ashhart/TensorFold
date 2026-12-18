@@ -46,6 +46,11 @@ const Fake = struct {
 };
 
 test "the DSpark draft's init frees its device buffers at any failed allocation, the fold scale's before its append" {
+    try checkDraft(false);
+    try checkDraft(true);
+}
+
+fn checkDraft(split: bool) !void {
     var problem: config.Problem = .{};
     const c = try config.parse(t.allocator, @import("config_edit.zig").release_json, &problem);
     var d: cuda.Driver = undefined;
@@ -75,6 +80,10 @@ test "the DSpark draft's init frees its device buffers at any failed allocation,
     m.w = &w;
     m.k = &k;
     m.rows = model.window_rows;
+    m.split = split;
+    m.hb = std.mem.zeroes(@TypeOf(m.hb));
+    m.hb.qrn = 1;
+    if (!split) m.hb.q = 2;
     var fail: usize = 0;
     while (true) : (fail += 1) {
         var failing = std.testing.FailingAllocator.init(t.allocator, .{ .fail_index = fail });
@@ -83,6 +92,13 @@ test "the DSpark draft's init frees its device buffers at any failed allocation,
             try t.expectEqual(@as(usize, 0), Fake.n); // index 0 is the fold scale's append
             continue;
         };
+        try t.expectEqual(m.hb.qrn, x.hb.qrn);
+        if (split) {
+            try t.expect(x.hb.q != 0 and x.hb.y != 0 and x.hb.halves != 0);
+            try t.expect(m.hb.q == 0 and m.hb.halves == 0);
+        } else {
+            try t.expectEqual(m.hb.q, x.hb.q);
+        }
         x.deinit();
         try t.expectEqual(@as(usize, 0), Fake.n);
         try t.expect(fail > 0);

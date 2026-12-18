@@ -5,6 +5,8 @@ test {
     _ = @import("config_test.zig");
     _ = @import("pool_test.zig");
     _ = @import("front_test.zig");
+    _ = @import("relay_test.zig");
+    _ = @import("auto_router_wiring_test.zig");
 }
 
 test "serve --router: every module compiles, its public declarations included" {

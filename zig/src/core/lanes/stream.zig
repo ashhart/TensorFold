@@ -48,6 +48,23 @@ pub const CancelCheck = struct {
     check: *const fn (ptr: *anyopaque) bool,
 };
 
+/// Per-stream speculative draft ceiling applied at final window assembly (test-only .forced tokens exempt).
+pub const DraftBudget = struct {
+    ctx: *anyopaque,
+    max_drafts: *const fn (ctx: *anyopaque) u16,
+    observe: *const fn (ctx: *anyopaque, proposed: u16, accepted: u16) void,
+};
+
+/// Immutable checkpoint provenance metadata stamped on a stream from the host model and KV layout.
+pub const CheckpointMeta = struct {
+    weight_revision_hash: [32]u8 = @splat(0),
+    kv_layout_tag: u64 = 0,
+    tenant_salt_hash: u64 = 0,
+    reasoning_boundary_tag: u64 = 0,
+    recurrent_only: bool = false,
+    stamped: bool = false,
+};
+
 /// A kept prompt state to restore before prefill, and destinations for new states.
 pub const Reuse = struct {
     saved: ?*anyopaque = null, // the backend's copy of the state after `at` prompt tokens (null: start at 0)
@@ -149,6 +166,7 @@ pub const Stream = struct {
     think_close: []const u32,
     think_end: i64,
     think_open: bool,
+    initial_think_open: bool = false,
     answer_max: u32,
     answer_from: ?usize = null, // emitted() index after the first `think_end`: the answer starts there
     think_seen: bool = false, // the think block's length is in srpt's estimate of how long reasoning runs
@@ -165,6 +183,8 @@ pub const Stream = struct {
     logprobs: ?u8 = null,
     grammar: ?*grammar.Constraint = null, // follows each committed token; its masks keep the draws inside it
     draft_hint: ?*draft_hint.Hint = null, // follows committed tokens; proposes drafts without masking
+    draft_budget: ?DraftBudget = null,
+    checkpoint_meta: CheckpointMeta = .{},
     problem: []const u8 = "", // why a stream finished with `error` (static text)
     rows: std.ArrayList(Row) = .empty, // with `logprobs`: one a token of emitted(), in order
     prompt_logprobs: ?u8 = null,
@@ -242,6 +262,7 @@ pub const Stream = struct {
     draft_chances_cut: ?usize = null, // first chance a cut left unknown (null: measured); a chances hook marks it
     copy_width: ?u32 = null,
     pub fn init(gpa: Allocator, spec: Spec) !Stream {
+        const init_think_open = spec.think_open orelse (spec.think_budget > 0 or (spec.loop_guard and spec.think_end >= 0));
         var s: Stream = .{
             .id = spec.id,
             .prompt_len = spec.prompt.len,
@@ -260,7 +281,8 @@ pub const Stream = struct {
             .think_budget = spec.think_budget,
             .think_close = spec.think_close,
             .think_end = spec.think_end,
-            .think_open = spec.think_open orelse (spec.think_budget > 0 or (spec.loop_guard and spec.think_end >= 0)),
+            .think_open = init_think_open,
+            .initial_think_open = init_think_open,
             .answer_max = spec.answer_max,
             .loop_guard = spec.loop_guard,
             .loop_stop = spec.loop_stop,

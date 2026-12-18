@@ -119,6 +119,7 @@ pub fn chainProbabilities(gpa: Allocator, rates: []const f64, count: usize) ![]f
 /// Costs for 1..rows: timed widths as measured, interpolated between them, the widest's ms a row past it.
 pub fn extendCosts(gpa: Allocator, costs: []const Cost, rows: u32) !Table {
     var out: Table = .{};
+    errdefer out.deinit(gpa);
     if (costs.len == 0) return out;
     const measured = try gpa.dupe(Cost, costs);
     defer gpa.free(measured);

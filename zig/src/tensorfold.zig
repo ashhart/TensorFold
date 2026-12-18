@@ -1,5 +1,7 @@
 //! The native engine: model loading, families and the lane core, over our Metal runtime.
 const std = @import("std");
+pub const graph_tp = @import("core/graph_tp/root.zig");
+pub const gumbel_verify = @import("core/gumbel_verify/root.zig");
 
 pub const startup_receipt = @import("profile").startup_receipt;
 pub const bf16_round = @import("bf16_round");
@@ -7,6 +9,8 @@ pub const tokenizer = struct {
     pub const eos = @import("checkpoint_eos");
 };
 pub const benchmark_group = @import("core/benchmark_group.zig");
+pub const metal_vm = @import("core/metal_vm/root.zig");
+pub const ue8m0_codec = @import("core/ue8m0_codec/root.zig");
 pub const chunked_write = @import("core/chunked_write.zig");
 pub const safetensors = @import("core/safetensors.zig");
 /// torch.save archives and WAV files: Drama 3's codec and clips, through its `core` shim.
@@ -83,6 +87,7 @@ pub const prompt_tail = @import("core/prompt_tail.zig");
 /// A lane host's stall sentinel (--stall-seconds): the server reaches it as core.stall_timeout here too.
 pub const stall_timeout = @import("core/stall_timeout.zig");
 pub const row_projection = @import("core/row_projection.zig");
+pub const gguf_row_projection = @import("core/gguf_row_projection.zig");
 pub const frags = @import("core/frags.zig");
 pub const rope_yarn = @import("core/rope_yarn.zig");
 pub const affine_mm = @import("core/affine_mm.zig");
@@ -219,6 +224,7 @@ test {
 
 pub const lane_projection = @import("core/lane_projection.zig");
 pub const myelin = @import("core/myelin/root.zig");
+pub const stream_tool = @import("core/stream_tool/root.zig");
 
 pub const recurrent_forks = @import("core/recurrent_forks.zig");
 
@@ -285,3 +291,4 @@ pub const workspace_manifest = @import("core/workspace_manifest.zig");
 
 pub const tfq6_format = @import("tfq3_format").tfq6;
 pub const tfq6_moe_layout = @import("tfq3_format").tfq6_moe_layout;
+pub const solospec = @import("core/solospec/root.zig");

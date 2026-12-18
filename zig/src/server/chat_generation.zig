@@ -24,19 +24,7 @@ const nowNs = clock.nowNs;
 const seconds = clock.seconds;
 const deltaOf = reply_text.deltaOf;
 
-/// One chunk's logprobs: ``content`` always, as OpenAI clients read it, and ``key``'s entries.
-fn rowsOf(a: Allocator, key: []const u8, entries: Value) Allocator.Error!Value {
-    const o = try json.newObject(a);
-    try o.put(a, "content", .{ .array = &.{} });
-    try o.put(a, key, entries);
-    return .{ .object = o };
-}
-
-/// `d`'s logprobs: the `key` entries `settled` holds and, for a token stream, their raw token positions.
-fn putRows(a: Allocator, d: Value, settled: Value, key: []const u8) Allocator.Error!void {
-    try d.object.put(a, "logprobs", try rowsOf(a, key, settled.get(key).?));
-    if (settled.get("positions")) |at| try d.object.put(a, "logprob_positions", try rowsOf(a, key, at.get(key).?));
-}
+const putRows = @import("chat_logprob_rows.zig").putRows;
 
 pub const Generation = struct {
     srv: *Server,
@@ -57,6 +45,7 @@ pub const Generation = struct {
     ends: []const u32, // the request's end tokens: the model's, and a FIM reply's FIM end tokens (completion_fim.zig)
     max_tokens: u32,
     single: bool, // parallel_tool_calls: false: a cut call is no call, so its prose ends as the whole reply's does
+    loop_guard: bool = false,
     required: bool = false, // tool_choice "required" or a named function: the reply must call a tool
     call_end: bool = false, // Inkling 2's required call grammar: its end of message after a complete call ends the turn
     token_ids: bool, // "return_token_ids": the response's tensorfold block carries the reply's token ids
@@ -65,6 +54,7 @@ pub const Generation = struct {
     progress_done: u32 = 0, // the rows of the last progress shown
     tools: []const Value,
     calls: ?tool_stream.Streamer = null,
+    incremental: ?@import("stream_tool_bridge.zig").Stream = null,
     recipient: ?recipient_reply.Reading = null, // a chat whose reply is messages to recipients (Muse Spark's)
     collected: std.ArrayList(u32) = .empty,
     visible: reply_text.Incremental = .{},
@@ -97,7 +87,7 @@ pub const Generation = struct {
         return g.grammar.ends(g.ignore_eos, g.ends, t);
     }
 
-    /// Whether the route's own tool parser would find a call, or a refused envelope, in `text` taken as the answer.
+    /// Whether the route's parser finds a call or refused envelope in `text` taken as the answer.
     fn callIn(g: *const Generation, text: []const u8) Allocator.Error!bool {
         if (g.tools.len == 0) return false;
         const parsed = try tool_parse.parse(g.a, try tool_lfm2.dsml(g.a, try tool_ernie.dsmlFor(g.srv, g.a, text, g.tools, true), g.tools, true), g.tools, null);
@@ -145,7 +135,7 @@ pub const Generation = struct {
             } else if (try @import("chat_inkling2.zig").endsBare(g, t)) {
                 g.reason = "stop";
                 g.srv.engine.cancel(g.id); // an Inkling 2 grammar's call or text message ended: the turn ends there
-            } else if (try g.stopHit()) {
+            } else if (if (g.incremental) |*s| try s.token(g, t) else try g.stopHit()) {
                 g.reason = "stop";
                 g.srv.engine.cancel(g.id); // the engine ends EOS and length itself; a stop string is the server's
             } else if (g.collected.items.len >= g.max_tokens) g.reason = "length";
@@ -163,6 +153,7 @@ pub const Generation = struct {
             };
             g.wrote_ns = nowNs(g.srv.io);
         }
+        if (g.incremental) |*s| return s.flush(g); // parsed as each token landed; sent after the token frame
         if (g.streaming_done) return;
         const fresh = @import("eos_phase.zig").streamed(before, g.ignore_eos, g.ends, chunk[0..landed]);
         if (fresh.ended) g.streaming_done = true;
@@ -351,18 +342,19 @@ pub const Generation = struct {
             .cancelled => "cancelled",
             .failed => {
                 const said = if (m.message.len > 0) try a.dupe(u8, m.message) else "the reply failed";
-                // #2349: a scope known here whose store isn't (dropped while the request waited) is a 409, not a 400
+                // A known scope whose store was dropped while waiting returns status 409.
                 if (m.failure_code == .handover_not_loaded) return cx.handover(409, "handover_not_loaded", said);
                 return cx.other(said);
             },
         };
+        if (g.incremental) |*s| try s.finish(g);
         // the server ended the reply at its deadline: a late token's EOS, stop string or cap never hides that
-        const ended = if (g.deadline_hit) "deadline" else natural;
+        const ended = if (g.deadline_hit) "deadline" else if (g.incremental) |s| s.reason(natural) else natural;
         const stopped: ?u32 = if (g.loop_stop) m.stats.loop_period else null;
         const reason = if (stopped != null) @import("loop_stop.zig").finish_reason else ended;
         const finished_ns = nowNs(g.srv.io);
         const content_tokens = if (g.grammar.keepsTrailing(g.ignore_eos)) g.collected.items else reply_text.stripTrailing(g.collected.items, g.ends);
-        const raw = try g.srv.text.decode(a, content_tokens);
+        const raw = if (g.incremental != null) "" else try g.srv.text.decode(a, content_tokens);
         const inkling = @import("chat_inkling2.zig").enabled(g.srv);
         const native: ?@import("native_reply.zig").Result = if (g.srv.text.vtable.format == .kimi) try @import("chat_kimi.zig").read(g, content_tokens, true) else if (inkling) try @import("chat_inkling2.zig").read(g, content_tokens, true) else null;
         const raw_visible = g.stops.visible(raw, false);
@@ -392,7 +384,7 @@ pub const Generation = struct {
             reasoning = h.reasoning;
         }
         if (native == null) content = try tool_lfm2.dsml(a, try tool_ernie.dsmlFor(g.srv, a, content, g.tools, true), g.tools, true);
-        // Recovery only when reasoning was asked: no tools, no grammar; the unclosed-think EOS text becomes content.
+        // Recover unclosed-think EOS text as content only with requested reasoning, no tools and no grammar.
         const recovered = g.recover and g.thinking and reasons and reasoning != null and
             reply_text.pyStrip(content).len == 0 and
             g.endedOnEos(reason, raw, stopped) and
@@ -404,7 +396,8 @@ pub const Generation = struct {
             log.line("warning: a reply ended inside an unclosed think block on its own end-of-sequence, so its text is returned as the answer too", .{});
             content = reasoning.?;
         }
-        if (g.sink) |sink| {
+        if (g.sink != null and g.incremental == null) {
+            const sink = g.sink.?;
             const thought = g.streamed_reasoning.text.items;
             if (reasoning) |r| if (std.mem.startsWith(u8, r, thought) and r.len > thought.len)
                 try g.emit(sink, try deltaOf(a, "reasoning_content", r[thought.len..]));
@@ -442,7 +435,7 @@ pub const Generation = struct {
             log.line("warning: dropped {d} malformed, unoffered or unfinished Inkling 2 tool calls", .{n.rejected_calls});
             try runtime.put(a, "rejected_tool_calls", try json.intValue(a, n.rejected_calls));
         };
-        // a bare Inkling 2 reply's envelopes kept as content, reported and counted as the shared route reports them
+        // Count and report a bare Inkling 2 reply's kept envelopes as the shared route does.
         if (inkling) if (native) |n| if (n.kept) |kept| {
             log.line("warning: kept {d} malformed or unoffered tool envelopes as content", .{kept.rejected_envelopes});
             g.srv.metrics.keptToolCalls(g.srv.io, kept.kept_unoffered, kept.kept_malformed);
@@ -464,7 +457,7 @@ pub const Generation = struct {
         try runtime.put(a, "token_sha", .{ .string = try a.dupe(u8, &sha) });
         const sha256 = @import("tokens.zig").tokenSha256(g.collected.items);
         try runtime.put(a, "token_sha256", .{ .string = try a.dupe(u8, &sha256) });
-        // "return_token_ids": the reply's tokens, the same slice the shas above hash, so ids and sha cannot disagree
+        // "return_token_ids" uses the same reply token slice as the hashes above.
         if (g.token_ids) {
             const reply_ids = try a.alloc(Value, g.collected.items.len);
             for (g.collected.items, reply_ids) |t, *slot| slot.* = try json.intValue(a, t);
@@ -512,9 +505,11 @@ pub const Generation = struct {
         const think_end: ?u32 = if (reasons) g.srv.text.tokenId(g.srv.markers.close) else null;
         var reply: Reply = .{
             .content = content,
-            .stop_sequence = g.stops.matched(raw),
+            .stop_sequence = if (g.incremental) |streaming| streaming.matched(g.stops.strings, reason) else g.stops.matched(raw),
             .reasoning = reasoning,
-            .tool_calls_streamed = g.calls != null and g.calls.?.streamed,
+            .tool_calls_streamed = g.incremental != null or (g.calls != null and g.calls.?.streamed),
+            .incremental_tools = g.incremental != null,
+            .incremental_complete = if (g.incremental) |streaming| streaming.complete else 0,
             .native_tool_format = native != null,
             .native_calls = if (native) |n| n.calls else null,
             .native_cut_calls = if (native) |n| n.cut_calls else false,

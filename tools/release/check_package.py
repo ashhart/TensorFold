@@ -23,6 +23,8 @@ output = receipt / "archives"
 output.mkdir()
 binary = receipt / "tensorfold-native"
 binary.write_text("synthetic packaging fixture, not an executable\n")
+dsv41_binary = receipt / "tensorfold-dsv41"
+dsv41_binary.write_text("synthetic dsv41 companion fixture, not an executable\n")
 version = "0.6.5"  # Existing manifest version, not a release choice.
 name = f"tensorfold-{version}-linux-x86_64"
 
@@ -45,35 +47,41 @@ overlay = receipt / "overlay"
 (overlay / "lib/libtfgrammar.so").write_bytes(b"synthetic grammar library fixture\n")
 (overlay / "LICENSES/xgrammar-Apache-2.0.txt").write_text("synthetic license fixture\n")
 
-def command(tree=None, extra=None, license_tree=None):
+def command(tree=None, extra=None, license_tree=None, dsv41=None):
     args = ["sh", str(script), version, "linux-x86_64", str(binary), str(root / "LICENSE"),
             str(root / "NOTICE"), str(root / "packaging/RUNTIME.md"), str(license_tree or root / "LICENSES"),
             str(root / "THIRD_PARTY_NOTICES.md"), str(output),
             f"--path-checker={options.path_checker.resolve()}", f"--build-root={root}"]
+    if dsv41 is not None:
+        args.append(f"--dsv41-binary={dsv41}")
     if extra is not None:
         args.append(f"--overlay={extra}")
     if tree is not None:
         args.append(str(tree))
     return args
 
-def pack(tree=None, extra=None):
-    subprocess.run(command(tree, extra), check=True)
+def pack(tree=None, extra=None, dsv41=None):
+    subprocess.run(command(tree, extra, dsv41=dsv41), check=True)
     archive = output / (name + ".tar.gz")
     companion = archive.with_name(archive.name + ".sha256")
     assert hashlib.sha256(archive.read_bytes()).hexdigest() == companion.read_text().split()[0]
     with tarfile.open(archive) as tar:
-        files = {m.name.removeprefix(name + "/"): tar.extractfile(m).read()
-                 for m in tar.getmembers() if m.isfile()}
+        members = {m.name.removeprefix(name + "/"): m for m in tar.getmembers() if m.isfile()}
+        files = {path: tar.extractfile(m).read() for path, m in members.items()}
+    if dsv41 is not None:
+        assert members["bin/tensorfold-dsv41"].mode & 0o777 == 0o755, "tensorfold-dsv41 is not mode 0755"
     for line in files["SHA256SUMS"].decode().splitlines():
         digest, path = line.split("  ", 1)
         assert hashlib.sha256(files[path.removeprefix("./")]).hexdigest() == digest
     return files
 
-first = pack(full, overlay)
+first = pack(full, overlay, dsv41=dsv41_binary)
+assert first["bin/tensorfold-dsv41"] == dsv41_binary.read_bytes(), "tensorfold-dsv41 companion is missing"
 assert first["lib/libtfgrammar.so"] == b"synthetic grammar library fixture\n", "the overlay's library is missing"
 assert "LICENSES/xgrammar-Apache-2.0.txt" in first and "LICENSES/MIT.txt" in first
 assert "share/tensorfold/cuda/sm121/cubins/stale.cubin" in first
 second = pack(smaller)
+assert "bin/tensorfold-dsv41" not in second, "stale tensorfold-dsv41 survived removal of --dsv41-binary"
 assert "share/tensorfold/cuda/sm121/cubins/keep.cubin" in second
 assert not any("stale.cubin" in p or "/sm120/" in p for p in second), "stale cubin survived a smaller capture set"
 third = pack()
@@ -86,18 +94,27 @@ archive = output / (name + ".tar.gz")
 companion = archive.with_name(archive.name + ".sha256")
 clean_archive = archive.read_bytes()
 clean_hash = companion.read_bytes()
-for file, tree, extra in [(binary, None, None), (overlay / "lib/libtfgrammar.so", None, overlay),
-                          (smaller / "sm121/cubins/keep.cubin", smaller, None)]:
+for file, tree, extra, dsv41 in [(binary, None, None, None), (dsv41_binary, None, None, dsv41_binary),
+                                 (overlay / "lib/libtfgrammar.so", None, overlay, None),
+                                 (smaller / "sm121/cubins/keep.cubin", smaller, None, None)]:
     original = file.read_bytes()
     try:
         file.write_bytes(original + b"\0" + str(root).encode() + b"/zig/kernels/cuda/exl3_block\0")
-        run = subprocess.run(command(tree, extra), capture_output=True, text=True)
+        run = subprocess.run(command(tree, extra, dsv41=dsv41), capture_output=True, text=True)
         assert run.returncode != 0 and "PrivateBuildPath" in run.stderr, run.stderr
         assert str(root) not in run.stderr, "path check leaked the private build root in its diagnostic"
         assert archive.read_bytes() == clean_archive, "a rejected package replaced the clean archive"
         assert companion.read_bytes() == clean_hash, "a rejected package replaced the clean checksum"
     finally:
         file.write_bytes(original)
+dsv41_link = receipt / "tensorfold-dsv41-link"
+dsv41_link.symlink_to(dsv41_binary)
+try:
+    run = subprocess.run(command(dsv41=dsv41_link), capture_output=True, text=True)
+    assert run.returncode != 0 and "regular file" in run.stderr, run.stderr
+    assert archive.read_bytes() == clean_archive and companion.read_bytes() == clean_hash
+finally:
+    dsv41_link.unlink()
 licenses = receipt / "license-links"
 shutil.copytree(root / "LICENSES", licenses)
 safe_license = receipt / "private-build-root/clean-license.txt"
@@ -128,12 +145,14 @@ def archive_case(label, member_name, data=b"clean payload\n", target="", kind=ta
 archive_checker = root / "tools/release/check_archive.py"
 cases = [
     (archive_case("clean", "package/LICENSES/example.txt"), 0),
+    (archive_case("clean-dsv41", "package/bin/tensorfold-dsv41"), 0),
     (archive_case("private-name", str(root) + "/zig/kernels/cuda/source.cu"), 1),
     (archive_case("private-link", "package/example.txt", target=str(safe_license), kind=tarfile.SYMTYPE), 1),
     (archive_case("private-hardlink", "package/example.txt", target=str(safe_license), kind=tarfile.LNKTYPE), 1),
     (archive_case("relative-link", "package/example.txt", target="clean.txt", kind=tarfile.SYMTYPE), 1),
     (archive_case("private-pax", "package/example.txt", pax={"comment": str(root)}), 1),
     (archive_case("private-contents", "package/bin/native", data=str(root).encode()), 1),
+    (archive_case("private-dsv41", "package/bin/tensorfold-dsv41", data=str(root).encode()), 1),
 ]
 for fixture, expected in cases:
     run = subprocess.run([sys.executable, str(archive_checker), str(options.path_checker.resolve()), str(root), str(fixture)],

@@ -229,7 +229,7 @@ pub const HfText = struct {
 
     pub fn text(t: *HfText) model_text.Text {
         if (t.native_kimi) |kimi| return kimi.text();
-        return .{ .native_deepseek = t.native_deepseek and t.compiled == null, .native_inkling2 = t.native_inkling2 and (t.compiled != null or t.tool_compiled != null), .positional_without_tools = t.positional_without_tools, .positional_with_tools = t.positional_with_tools, .native_ernie = @import("hf_marks.zig").ernieActive(&t.tok), .deferred_native = @import("deferred_tools.zig").native(if (t.tool_source.len > 0) t.tool_source else t.source), .ctx = t, .vtable = &.{
+        return .{ .exact_token_bytes = if (t.tok.decoder) |*d| d.tokenLocal() else false, .native_deepseek = t.native_deepseek and t.compiled == null, .native_inkling2 = t.native_inkling2 and (t.compiled != null or t.tool_compiled != null), .positional_without_tools = t.positional_without_tools, .positional_with_tools = t.positional_with_tools, .native_ernie = @import("hf_marks.zig").ernieActive(&t.tok), .deferred_native = @import("deferred_tools.zig").native(if (t.tool_source.len > 0) t.tool_source else t.source), .ctx = t, .vtable = &.{
             .encode = encodeFn,
             .decode = decodeFn,
             .token_id = tokenIdFn,
@@ -245,6 +245,8 @@ pub const HfText = struct {
             .token_piece = tokenPieceFn,
             .encode_plain = encodePlainFn,
             .encode_masked = encodeMaskedFn,
+            .encode_suffix = encodeSuffixFn,
+            .can_split = canSplitFn,
         } };
     }
 
@@ -288,6 +290,22 @@ pub const HfText = struct {
             };
             return error.Template;
         };
+    }
+
+    fn encodeSuffixFn(ctx: *anyopaque, a: Allocator, s: []const u8, spans: []const model_text.Span, cut: usize, prefix_ids: []const u32, problem: *[]const u8) model_text.Error!?[]u32 {
+        const t = self(ctx);
+        if (@import("hf_marks.zig").ernieActive(&t.tok) or @import("hf_hy4.zig").active(&t.tok)) return null;
+        return tokenizer.split_barrier.encodeMaskedSuffix(&t.tok, a, s, spans, cut, prefix_ids) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            problem.* = "the tokenizer cannot encode this prompt suffix with request byte provenance";
+            return error.Template;
+        };
+    }
+
+    fn canSplitFn(ctx: *anyopaque, s: []const u8, spans: []const model_text.Span, cut: usize, last_prefix_id: u32) bool {
+        const t = self(ctx);
+        if (@import("hf_marks.zig").ernieActive(&t.tok) or @import("hf_hy4.zig").active(&t.tok)) return false;
+        return tokenizer.split_barrier.canSplitMasked(&t.tok, s, spans, cut, last_prefix_id);
     }
 
     fn decodeFn(ctx: *anyopaque, a: Allocator, ids: []const u32) Allocator.Error![]u8 {

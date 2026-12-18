@@ -20,6 +20,7 @@ pub const release_preview_problem = "DeepSeek V4.1 CUDA: the release weights are
 /// The refusal's text for `c` at `world` (`preview`: TF_DSV41_RELEASE_PREVIEW=1), null when this engine runs it.
 pub fn problem(c: *const Config, world: u32, preview: bool) ?[]const u8 {
     if (c.format != .release_fp8) return null;
+    if (c.tfq6_moe and world == 1) return null;
     if (world != release_world) return release_world_problem;
     return if (preview) null else release_preview_problem;
 }
@@ -50,7 +51,7 @@ pub fn boot(k: *dk.Kernels, ctx: *const cuda.Context, io: std.Io, c: *const Conf
 /// The first EXL3-only knob a release run refuses (null: none is on); TBO's two segments would share the scratch.
 pub fn exl3Knob(o: block.Options, l2pf: bool, ex_stacks: bool, forms_inplace: bool) ?[]const u8 {
     if (o.r1) return "TF_DSV41_R1 (or its eight separate knobs)";
-    if (o.expert_topp != null) return "TF_DSV41_EXPERT_TOPP";
+    if (o.expert_topp != null and !o.tfq6_moe) return "TF_DSV41_EXPERT_TOPP";
     if (o.pfd != null) return "TF_DSV41_PF_DENSE";
     if (o.gm_v2 != .off) return "TF_DSV41_GM_V2";
     if (o.gm_gu2) return "TF_DSV41_GM_GU2";

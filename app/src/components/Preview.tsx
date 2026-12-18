@@ -12,6 +12,9 @@ import {
   normalizeLocalPreviewUrl,
   type BrowserInspection,
 } from '../lib/browser-preview'
+import { formatSpeedNumber, latestPreviewableArtifactFromTimeline } from '../lib/artifact-preview'
+import { currentIntlLocale } from '../lib/preferences/current-locale'
+import { ArtifactPreviewModal } from './reading/ArtifactPreviewModal'
 
 function describeElement(el: Element | null): string {
   if (!el) return ''
@@ -61,6 +64,20 @@ export function Preview({ onClose }: { onClose: () => void }) {
   const [note, setNote] = useState('')
   const [attached, setAttached] = useState(false)
   const [saved, setSaved] = useState(false)
+  const [artifactOpen, setArtifactOpen] = useState(false)
+  const intlLocale = currentIntlLocale()
+  const latestArtifact = useMemo(() => latestPreviewableArtifactFromTimeline(thread?.timeline), [thread?.timeline])
+  const latestSpeedNumber = formatSpeedNumber(latestArtifact?.telemetry?.decodeTokensPerSecond, intlLocale)
+  const latestSpeed = latestSpeedNumber ? `${latestSpeedNumber} ${tx("tok/s")}` : null
+  const latestTitle = latestArtifact
+    ? latestArtifact.artifact.titleKey === 'Canvas Preview'
+      ? tx("Canvas Preview")
+      : latestArtifact.artifact.titleKey === 'SVG Preview'
+        ? tx("SVG Preview")
+        : latestArtifact.artifact.titleKey === 'HTML Preview'
+          ? tx("HTML Preview")
+          : latestArtifact.artifact.title
+    : ''
 
   useEffect(() => {
     if (src === lastDefaultUrl.current && url === lastDefaultUrl.current) {
@@ -156,6 +173,27 @@ export function Preview({ onClose }: { onClose: () => void }) {
         />
         <span className="shrink-0 rounded bg-ink-5 px-1.5 text-[12px] text-ink-3">{loadState}</span>
       </div>
+      {latestArtifact && (
+        <div className="flex items-center gap-2 border-b border-line bg-card px-3 py-1.5">
+          <Icon name="browser" size={13} className="shrink-0 text-accent" />
+          <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-ink">{latestTitle}</span>
+          {latestSpeed && (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium tabular-nums text-accent">
+              <Icon name="bolt" size={10} />
+              {latestSpeed}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => setArtifactOpen(true)}
+            title={tx("Preview HTML/SVG artifact")}
+            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-accent-soft px-2 text-[12px] font-medium text-accent transition-colors hover:bg-accent hover:text-accent-ink"
+          >
+            <Icon name="play" size={10} />
+            {tx("Live preview")}
+          </button>
+        </div>
+      )}
       {error && <div className="border-b border-line px-3 py-1.5 text-[13px] text-danger">{<OriginalDiagnostic>{error}</OriginalDiagnostic>}</div>}
       <iframe
         key={nonce}
@@ -167,6 +205,13 @@ export function Preview({ onClose }: { onClose: () => void }) {
         onLoad={() => setLoadState('loaded')}
         onError={() => { setLoadState('error'); setError(tx("Preview failed to load this local URL.")) }}
       />
+      {artifactOpen && latestArtifact && (
+        <ArtifactPreviewModal
+          artifact={latestArtifact.artifact}
+          telemetry={latestArtifact.telemetry}
+          onClose={() => setArtifactOpen(false)}
+        />
+      )}
     </div>
   )
 }

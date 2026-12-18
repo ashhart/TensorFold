@@ -4,6 +4,8 @@ const builtin = @import("builtin");
 pub const key = @import("rank_key.zig");
 /// Sealed records for every byte after the proof, under the session key the proof leaves at both ends.
 pub const seal = @import("rank_seal.zig");
+/// The account's own key, which ranks with no key file prove.
+pub const host_key = @import("rank_host_key.zig");
 const environment = @import("environment.zig");
 const windows = builtin.os.tag == .windows;
 const posix = if (windows) @import("win_posix.zig") else std.posix;
@@ -52,10 +54,12 @@ pub const Error = error{
     RankAuthPeerHasNoKey,
     /// Neither end has a key and the peer is on another host.
     RankAuthKeyRequired,
+    /// No key file is named, and the account key is missing, unreadable, or not an owner-only file.
+    RankAuthNoHostKey,
     NoRandom,
 };
 
-/// The key every unkeyed rank uses. It is public, so it proves nothing: it only keeps one code path.
+/// A key every build knows. It proves nothing: tests and fixtures use it, and no rank a user starts does.
 const unkeyed: Key = blk: {
     @setEvalBranchQuota(20_000);
     var out: Key = undefined;
@@ -63,7 +67,7 @@ const unkeyed: Key = blk: {
     break :blk out;
 };
 
-/// The group's key, or none: ranks with none meet only on one host.
+/// The group's key, or with no key file the account's own: ranks without a key file meet only on one host.
 pub const Secret = struct {
     key: Key,
     keyed: bool,
@@ -78,9 +82,14 @@ pub const Secret = struct {
         return .{ .key = try key.fromFile(path, least_bytes), .keyed = true };
     }
 
-    /// The key in the file TF_RANK_SECRET_FILE names, or `none` when it is unset or blank.
-    pub fn fromEnv() key.Error!Secret {
-        const text = (environment.path(env_name, environment.Process.get(.{}, env_name)) catch return error.SecretUnreadable) orelse return none;
+    /// The account's own key, for ranks with no key file. `keyed` stays false: they meet on one host, unsealed.
+    pub fn hostLocal() host_key.Error!Secret {
+        return .{ .key = try host_key.forAccount(least_bytes), .keyed = false };
+    }
+
+    /// The key in the file TF_RANK_SECRET_FILE names, or the account's own key when it is unset or blank.
+    pub fn fromEnv() (key.Error || host_key.Error)!Secret {
+        const text = (environment.path(env_name, environment.Process.get(.{}, env_name)) catch return error.SecretUnreadable) orelse return hostLocal();
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         return fromFile(std.fmt.bufPrintSentinel(&buf, "{s}", .{text}, 0) catch return error.SecretUnreadable);
     }
@@ -181,11 +190,12 @@ fn acceptAs(fd: posix.socket_t, secret: *const Secret, allowed: []const Purpose,
     ch[8..12].* = word(@intFromBool(secret.keyed));
     ch[12..44].* = mine;
     ch[44..76].* = proof(&secret.key, .acceptor, purpose, rank, world, theirs, &mine);
-    try sendAll(fd, &ch, until); // the challenge tells a connector with a key that this end has none
+    // The challenge tells a connector with a key that this end has none.
+    try sendAll(fd, &ch, @min(until, nowMs() +| first_ms));
     if (stranger) return error.RankAuthKeyRequired;
     if (their_keyed != secret.keyed) return if (their_keyed) error.RankAuthPeerHasKey else error.RankAuthPeerHasNoKey;
     var got: key.Proof = undefined;
-    try recvAll(fd, &got, until);
+    try recvAll(fd, &got, @min(until, nowMs() +| first_ms));
     if (!key.same(&got, &proof(&secret.key, .connector, purpose, rank, world, &mine, theirs))) return error.RankAuthWrongKey;
     return .{ .purpose = purpose, .rank = rank, .world = world, .session = session(&secret.key, purpose, theirs, &mine) };
 }
@@ -195,6 +205,7 @@ pub fn explain(e: anyerror) ?[]const u8 {
     return switch (e) {
         error.RankAuthKeyRequired => "ranks on more than one host need a shared key: " ++ set_key,
         error.RankAuthWrongKey => "the other rank holds a different key: " ++ set_key,
+        error.RankAuthNoHostKey => "this rank has no key file, and its account's own key (" ++ host_key.where ++ ") is missing and could not be made, or is not an owner-only file: " ++ set_key,
         error.RankAuthPeerHasKey => "the other rank has a key and this rank has none: " ++ set_key,
         error.RankAuthPeerHasNoKey => "this rank has a key and the other rank has none: " ++ set_key,
         error.RankAuthNotARank => "the peer does not speak rank authentication: every rank must run this build",

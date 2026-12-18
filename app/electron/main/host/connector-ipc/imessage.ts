@@ -45,7 +45,7 @@ export function registerIMessageIpc(deps: ConnectorIpcDeps): void {
         const error = String(e?.message ?? e)
         store.settings = { ...store.settings, imessage: { ...store.settings.imessage, lastError: error } }
         await saveSettings(store.settings)
-        return { events: [], messages: 0, syncedAt: Date.now(), error }
+        throw e
       }
     })
   })

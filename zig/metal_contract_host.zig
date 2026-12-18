@@ -97,7 +97,7 @@ test "Metal family contract: Qwen27 suite frees allocated precision fixtures onc
 
 test "Metal family contract: dsv41 tensorops moe gate takes the fast routed kernels' bytes, not a tolerance" {
     const moe = @import("tests/contract/metal_dsv41_exl3_tensorops_moe.zig");
-    try std.testing.expect(moe.spec("probe").replaces != null);
+    try std.testing.expect(moe.spec(.{}, "probe").replaces != null);
     try std.testing.expect(@hasDecl(moe.Proj, "replaced") and !@hasDecl(moe.Proj, "bounds"));
     var want: [8]u8 = undefined;
     for ([_]u16{ 0x3f80, 0xc000, 0x7fc0, 0x7f80 }, 0..) |v, i| std.mem.writeInt(u16, want[2 * i ..][0..2], v, .little);

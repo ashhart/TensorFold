@@ -24,7 +24,7 @@ import { Icon } from '../lib/icons'
 import { buildTurnRows, type TurnSummary } from '../lib/turn-blocks'
 import type { GitStatus, TimelineItem } from '../lib/types'
 import { isPinned, parseAnnotations, pinMessage, serializeAnnotations, unpinMessage } from '../lib/thread-annotations'
-import { effectiveThreadCwd, effectiveThreadWorkspace } from '../lib/thread-workspace'
+import { effectiveThreadCwd, effectiveThreadWorkspace, threadUsesLocalWorkspaceTools } from '../lib/thread-workspace'
 import { TurnWorkRow } from './turn/TurnWorkRow'
 import { EditedFilesCard } from './turn/EditedFilesCard'
 import { TurnStatsLine } from './turn/TurnStatsLine'
@@ -72,7 +72,8 @@ export function ThreadView({ threadId, simpleLayout = false }: { threadId: strin
 
   const workspace = thread ? effectiveThreadWorkspace(thread, project) : null
   const workspaceCwd = thread ? effectiveThreadCwd(thread, project) : ''
-  const isTask = thread?.kind === 'task' && !!workspaceCwd
+  const localWorkspaceTools = thread ? threadUsesLocalWorkspaceTools(thread, project) : false
+  const isTask = thread?.kind === 'task' && !!workspaceCwd && localWorkspaceTools
   const [git, setGit] = useState<GitStatus | null>(null)
   const [gitTick, setGitTick] = useState(0)
   const refreshGit = () => setGitTick((n) => n + 1)
@@ -191,6 +192,7 @@ export function ThreadView({ threadId, simpleLayout = false }: { threadId: strin
         text={item.text || ''}
         onQuote={!thread.orchestratorHostId ? selection => { void requestMessageQuote({ threadId: thread.id, itemId: item.id, ...(selection ? { selection } : {}) }) } : undefined}
         meta={item.meta}
+        stats={item.stats}
         active={st === 'streaming' && item.id === lastAssistantId}
         footer={item.stats && item.id === turn.answerId && !turn.running ? <TurnStatsLine stats={item.stats} /> : undefined}
       />

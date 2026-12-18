@@ -266,7 +266,9 @@ def main(argv: list[str] | None = None) -> int:
     failures = 0
     for path in files:
         ok, res = verify_file(path, trusted_keys)
-        if ok:
+        if ok and any(v["receipt_id"] == res["receipt_id"] for v in verified):
+            print(f"SKIP {path}: duplicate of receipt {res['receipt_id']}", file=sys.stderr)
+        elif ok:
             verified.append(res)  # type: ignore[arg-type]
         else:
             failures += 1

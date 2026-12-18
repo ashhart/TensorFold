@@ -44,6 +44,7 @@ pub fn serve(h: anytype, io: std.Io, facts: lanes.Model, rows: u32, info: api.In
     }
     h.host.handoff.exporter = if (h.produce) |x| x.exporter() else null; // --mcdma-produce (#1594 step 2b)
     h.host.warm_quiet = if (info.warm_turns) warm_quiet else 0;
+    h.host.keep_reply = if (h.store) |s| s.rules.any_endpoint else false;
     if (h.lone != null) h.host.lone = .{ .ctx = h, .run = callbacks.loneRun, .sampled = true, .logprobs = h.inner.vtable.first_row != null, .structures = h.inner.vtable.first_masked != null, .min_budget = nemotron.native.lone_min_budget, .resumes = true };
     if (h.learn != null) h.host.learner = callbacks.learner(h);
     kv_pages.install(&h.kv, &h.host); // the pool's first census, before the engine thread owns the pool

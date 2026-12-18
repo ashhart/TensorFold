@@ -1,9 +1,9 @@
 //! Cluster membership, bring-up, and config validate on the build host with no GPU.
 const std = @import("std");
 
-pub fn steps(b: *std.Build) void {
+pub fn steps(b: *std.Build, test_optimize: std.builtin.OptimizeMode) void {
     const host = b.graph.host;
-    const fabric = b.createModule(.{ .root_source_file = b.path("zig/src/fabric/fabric.zig"), .target = host, .link_libc = true });
+    const fabric = b.createModule(.{ .root_source_file = b.path("zig/src/fabric/fabric.zig"), .target = host, .optimize = test_optimize, .link_libc = true });
     fabric.addImport("verbs", @import("tp.zig").verbsModule(b, host, .debug));
     const canon = @import("cuda_engines.zig").canonModule(b, host, .debug);
     const bringup = b.createModule(.{ .root_source_file = b.path("zig/src/cluster/bringup.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "fabric", .module = fabric }, .{ .name = "canon", .module = canon } } });
@@ -65,4 +65,35 @@ pub fn steps(b: *std.Build) void {
     sp_step.dependOn(&mcdma_sp_run.step);
     peers.dependOn(&sp_plan_run.step);
     peers.dependOn(&mcdma_sp_run.step);
+    const link_rec_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/fabric/link_recovery_test.zig"),
+        .target = host,
+        .optimize = test_optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "verbs", .module = @import("tp.zig").verbsModule(b, host, .debug) }},
+    });
+    const link_rec_run = b.addRunArtifact(b.addTest(.{ .root_module = link_rec_mod }));
+    const two_sided_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/cluster/fabric_link_recovery_test.zig"),
+        .target = host,
+        .optimize = test_optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "fabric", .module = fabric }, .{ .name = "canon", .module = canon_mod } },
+    });
+    const two_sided_run = b.addRunArtifact(b.addTest(.{ .root_module = two_sided_mod }));
+    const mcdma_link_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/cluster/mcdma_link_test.zig"),
+        .target = host,
+        .optimize = test_optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "fabric", .module = fabric }, .{ .name = "canon", .module = canon }, .{ .name = "core", .module = core } },
+    });
+    const mcdma_link_run = b.addRunArtifact(b.addTest(.{ .root_module = mcdma_link_mod }));
+    step.dependOn(&mcdma_link_run.step);
+    const rec_step = b.step("test-fabric-link-recovery-host", "USB4/Thunderbolt/RDMA fabric and TwoSided cluster link-flap recovery tests without a GPU");
+    rec_step.dependOn(&link_rec_run.step);
+    rec_step.dependOn(&two_sided_run.step);
+    rec_step.dependOn(&mcdma_link_run.step);
+    peers.dependOn(&link_rec_run.step);
+    peers.dependOn(&two_sided_run.step);
 }

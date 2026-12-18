@@ -219,7 +219,8 @@ test "run_cmd honors catalog hf_dir manual-install directories and refuses missi
     const root = parsed.value.object;
     try std.testing.expect(root.get("cached").?.bool);
     try std.testing.expect(!root.get("needs_pull").?.bool);
-    try std.testing.expect(std.mem.indexOf(u8, root.get("command").?.array.items[2].string, "models/flint-int4") != null);
+    const manual_dir = try std.fs.path.join(a, &.{ home_dir, "models", "flint-int4" });
+    try std.testing.expectEqualStrings(manual_dir, root.get("command").?.array.items[2].string);
 }
 
 test "run_cmd formats 3-line summary, enforces loopback auth, suggests typos, and runs check-and-stop" {
@@ -247,10 +248,11 @@ test "run_cmd formats 3-line summary, enforces loopback auth, suggests typos, an
     try std.testing.expect(std.mem.indexOf(u8, err_out.written(), "refusing to bind non-loopback host") != null);
 
     err_out.clearRetainingCapacity();
-    const rc_typo = try run_cmd.runWithDeps(a, io, &out.writer, &err_out.writer, null, &.{ "qwen4-34b", "--dry-run" }, .{
+    const rc_typo = try run_cmd.runWithDeps(a, io, &out.writer, &err_out.writer, null, &.{ "qwen4-34b", "--serve", "--dry-run" }, .{
         .machine = mac(64, 48),
         .cache_override = cache_dir,
         .exe = "tensorfold-native",
+        .is_windows = true,
     });
     try std.testing.expectEqual(@as(u8, 2), rc_typo);
     try std.testing.expect(std.mem.indexOf(u8, err_out.written(), "did you mean 'qwen4-35b'?") != null);

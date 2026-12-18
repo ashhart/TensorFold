@@ -12,6 +12,7 @@ pub const win = struct {
     const GENERIC_READ: DWORD = 0x80000000;
     const GENERIC_WRITE: DWORD = 0x40000000;
     const FILE_SHARE_READ: DWORD = 0x00000001;
+    const CREATE_NEW: DWORD = 1;
     const CREATE_ALWAYS: DWORD = 2;
     const OPEN_EXISTING: DWORD = 3;
     const FILE_ATTRIBUTE_NORMAL: DWORD = 0x00000080;
@@ -136,11 +137,11 @@ pub const StreamFile = struct {
         const zpath = try a.dupeSentinel(u8, path, 0);
         defer a.free(zpath);
         if (comptime is_windows) {
-            const h = win.CreateFileA(zpath.ptr, win.GENERIC_WRITE, 0, null, win.CREATE_ALWAYS, win.FILE_ATTRIBUTE_NORMAL, null);
+            const h = win.CreateFileA(zpath.ptr, win.GENERIC_WRITE, 0, null, win.CREATE_NEW, win.FILE_ATTRIBUTE_NORMAL, null);
             if (@intFromPtr(h) == win.INVALID_HANDLE_VALUE) return error.CacheWriteFailed;
             return .{ .win_h = h };
         } else {
-            const fd = posix.open(zpath.ptr, posix.O_WRONLY | posix.O_CREAT | posix.O_TRUNC, @as(c_uint, 0o644));
+            const fd = std.c.open(zpath.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true }, @as(std.c.mode_t, 0o600));
             if (fd < 0) return error.CacheWriteFailed;
             return .{ .fd = fd };
         }

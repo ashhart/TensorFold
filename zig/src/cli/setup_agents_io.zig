@@ -99,10 +99,57 @@ fn isMacRootFirmlink(depth: usize, seg: []const u8) bool {
     return std.mem.eql(u8, seg, "tmp") or std.mem.eql(u8, seg, "var") or std.mem.eql(u8, seg, "etc");
 }
 
-fn classifyNonDir(io: std.Io, cur: std.Io.Dir, seg: []const u8) anyerror {
+fn isSymlinkSegment(io: std.Io, cur: std.Io.Dir, seg: []const u8) bool {
     if (cur.statFile(io, seg, .{ .follow_symlinks = false })) |info| {
-        return if (info.kind == .sym_link) error.SymlinkEscape else error.NotAFile;
-    } else |_| return error.NotAFile;
+        return info.kind == .sym_link;
+    } else |_| {}
+    var link_buf: [256]u8 = undefined;
+    if (cur.readLink(io, seg, &link_buf)) |_| {
+        return true;
+    } else |re| switch (re) {
+        error.NameTooLong, error.SymLinkLoop => return true,
+        else => {},
+    }
+    if (comptime builtin.os.tag == .windows) {
+        if (cur.stat(io)) |info| {
+            if (info.kind == .sym_link) return true;
+        } else |_| {}
+    }
+    return false;
+}
+
+fn classifyNonDir(io: std.Io, cur: std.Io.Dir, seg: []const u8) anyerror {
+    return if (isSymlinkSegment(io, cur, seg)) error.SymlinkEscape else error.NotAFile;
+}
+
+fn classifyUnexpected(io: std.Io, cur: std.Io.Dir, seg: []const u8) anyerror {
+    return if (isSymlinkSegment(io, cur, seg)) error.SymLinkLoop else error.Unexpected;
+}
+
+fn classifyOpenDirError(io: std.Io, cur: std.Io.Dir, seg: []const u8, allow_mac_root: bool, e: anyerror) anyerror {
+    return switch (e) {
+        error.SymLinkLoop => error.SymlinkEscape,
+        error.NotDir => classifyNonDir(io, cur, seg),
+        error.Unexpected => if (allow_mac_root) e else classifyUnexpected(io, cur, seg),
+        else => e,
+    };
+}
+
+fn rejectSymlinkDir(io: std.Io, dir: std.Io.Dir) !void {
+    if (comptime builtin.os.tag != .windows) return;
+    const info = dir.stat(io) catch return;
+    if (info.kind == .sym_link) return error.SymlinkEscape;
+}
+
+fn checkLeafNoFollow(io: std.Io, parent: std.Io.Dir, leaf: []const u8) !void {
+    if (parent.statFile(io, leaf, .{ .follow_symlinks = false })) |info| {
+        if (info.kind == .sym_link) return error.SymlinkEscape;
+        if (info.kind != .file) return error.NotAFile;
+    } else |e| switch (e) {
+        error.FileNotFound => {},
+        error.Unexpected => return classifyUnexpected(io, parent, leaf),
+        else => return e,
+    }
 }
 
 pub const StepDir = struct { dir: std.Io.Dir, can_sync: bool };
@@ -128,17 +175,16 @@ pub fn openNoFollowStep(
     const opts: std.Io.Dir.OpenOptions = .{ .follow_symlinks = allow_mac_root, .iterate = want_iter };
     if (hooks.open_dir(io, cur, seg, opts)) |next| {
         errdefer next.close(io);
+        if (!allow_mac_root) try rejectSymlinkDir(io, next);
         if (sync_parent_always) try requireParentSync(cur, cur_can_sync, hooks);
         return .{ .dir = next, .can_sync = want_iter };
     } else |e| switch (e) {
         error.AccessDenied => {
             if (!need_sync_fd and want_iter) {
-                const next = hooks.open_dir(io, cur, seg, .{ .follow_symlinks = allow_mac_root, .iterate = false }) catch |ae| switch (ae) {
-                    error.SymLinkLoop => return error.SymlinkEscape,
-                    error.NotDir => return classifyNonDir(io, cur, seg),
-                    else => return ae,
-                };
+                const next = hooks.open_dir(io, cur, seg, .{ .follow_symlinks = allow_mac_root, .iterate = false }) catch |ae|
+                    return classifyOpenDirError(io, cur, seg, allow_mac_root, ae);
                 errdefer next.close(io);
+                if (!allow_mac_root) try rejectSymlinkDir(io, next);
                 if (sync_parent_always) try requireParentSync(cur, cur_can_sync, hooks);
                 return .{ .dir = next, .can_sync = false };
             }
@@ -152,18 +198,14 @@ pub fn openNoFollowStep(
                 else => return ce,
             };
             errdefer if (created) cur.deleteDir(io, seg) catch {};
-            const child = hooks.open_dir(io, cur, seg, opts) catch |oe| switch (oe) {
-                error.SymLinkLoop => return error.SymlinkEscape,
-                error.NotDir => return classifyNonDir(io, cur, seg),
-                else => return oe,
-            };
+            const child = hooks.open_dir(io, cur, seg, opts) catch |oe|
+                return classifyOpenDirError(io, cur, seg, allow_mac_root, oe);
             errdefer child.close(io);
+            if (!allow_mac_root) try rejectSymlinkDir(io, child);
             if (created or sync_parent_always) try requireParentSync(cur, cur_can_sync, hooks);
             return .{ .dir = child, .can_sync = want_iter };
         },
-        error.SymLinkLoop => return error.SymlinkEscape,
-        error.NotDir => return classifyNonDir(io, cur, seg),
-        else => return e,
+        else => return classifyOpenDirError(io, cur, seg, allow_mac_root, e),
     }
 }
 
@@ -252,13 +294,7 @@ pub fn openPinned(
         owns_cur = true;
     }
 
-    if (cur.statFile(io, leaf, .{ .follow_symlinks = false })) |info| {
-        if (info.kind == .sym_link) return error.SymlinkEscape;
-        if (info.kind != .file) return error.NotAFile;
-    } else |e| switch (e) {
-        error.FileNotFound => {},
-        else => return e,
-    }
+    try checkLeafNoFollow(io, cur, leaf);
 
     const real_parent = cur.realPathFileAlloc(io, ".", a) catch path;
     const canon = try std.fs.path.join(a, &.{ real_parent, leaf });
@@ -271,11 +307,13 @@ pub fn readPinned(a: Allocator, io: std.Io, pinned: *const PinnedTarget) !ReadRe
     const f = parent.openFile(io, pinned.leaf, .{ .follow_symlinks = false, .allow_directory = false }) catch |e| switch (e) {
         error.FileNotFound => return .{ .bytes = null, .perms = null },
         error.SymLinkLoop => return error.SymlinkEscape,
-        error.IsDir => return error.NotAFile,
+        error.IsDir => return classifyNonDir(io, parent, pinned.leaf),
+        error.Unexpected => return classifyUnexpected(io, parent, pinned.leaf),
         else => return e,
     };
     defer f.close(io);
     const info = try f.stat(io);
+    if (info.kind == .sym_link) return error.SymlinkEscape;
     if (info.kind != .file) return error.NotAFile;
     const len = std.math.cast(usize, info.size) orelse return error.MalformedJson;
     if (len > 4 << 20) return error.MalformedJson;
@@ -294,13 +332,7 @@ pub fn writePinnedAtomic(
     hooks: Hooks,
 ) !void {
     const parent = pinned.parent orelse return error.NotAFile;
-    if (parent.statFile(io, pinned.leaf, .{ .follow_symlinks = false })) |info| {
-        if (info.kind == .sym_link) return error.SymlinkEscape;
-        if (info.kind != .file) return error.NotAFile;
-    } else |e| switch (e) {
-        error.FileNotFound => {},
-        else => return e,
-    }
+    try checkLeafNoFollow(io, parent, pinned.leaf);
     const target_perms = existing_perms orelse restrictiveFilePerms();
     const now_ns: u64 = @truncate(@as(u96, @bitCast(std.Io.Clock.awake.now(io).toNanoseconds())));
     var attempt: usize = 0;
@@ -330,13 +362,7 @@ pub fn writePinnedAtomic(
         file.close(io);
         closed = true;
         // Re-check leaf before renameat (POSIX has no RENAME_NOFOLLOW_DST against concurrent leaf swaps).
-        if (parent.statFile(io, pinned.leaf, .{ .follow_symlinks = false })) |info| {
-            if (info.kind == .sym_link) return error.SymlinkEscape;
-            if (info.kind != .file) return error.NotAFile;
-        } else |e| switch (e) {
-            error.FileNotFound => {},
-            else => return e,
-        }
+        try checkLeafNoFollow(io, parent, pinned.leaf);
         try parent.rename(tmp_name, parent, pinned.leaf, io);
         renamed = true;
         hooks.sync_dir(parent) catch return error.PostRenameSyncFailed;

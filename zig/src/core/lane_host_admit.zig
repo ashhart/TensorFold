@@ -10,6 +10,7 @@ const pressure = @import("lane_host_pressure.zig");
 const ledger = @import("lane_host_ledger.zig");
 const warm = @import("lane_host_warm.zig");
 const Wait = @import("wait_reason.zig").Wait;
+const wiring = @import("agent_loop/runtime_wiring.zig");
 
 /// Strict input limits cap waiting jobs before the queue's insertion allocation.
 pub fn queueFull(count: usize) bool {
@@ -96,8 +97,40 @@ pub fn holds(h: *LaneHost) bool {
     return h.queued.items.len > 0;
 }
 
+fn chooseSpfAt(h: *LaneHost) ?usize {
+    const alone = if (ledger.priced(h)) !ledger.outstanding(h) else h.core.activeCount() == 0;
+    const room: Wait = if (ledger.priced(h)) .ledger_bytes else .pool_room;
+    var cands: std.ArrayList(wiring.QueuedCandidate) = .empty;
+    defer cands.deinit(h.gpa);
+    for (h.queued.items, 0..) |j, i| {
+        if (passedFor(h, j)) |w| {
+            j.wait_reason = w;
+            continue;
+        }
+        if (!alone and (h.info_.admit != null or ledger.priced(h)) and !fits(h, j)) {
+            j.wait_reason = room;
+            continue;
+        }
+        cands.append(h.gpa, .{
+            .queue_index = i,
+            .request_id = j.id,
+            .prompt_tokens = @intCast(@min(j.request.prompt.len, std.math.maxInt(u32))),
+            .wait_ticks = j.spf_wait_ticks,
+        }) catch return i;
+    }
+    if (cands.items.len == 0) return null;
+    const limit = @max(@as(usize, 1), @min(h.info_.lanes, h.memory_lanes orelse h.info_.lanes));
+    const chosen = wiring.pickShortestPrefill(h.gpa, h.share.balance.spf_cfg, limit, cands.items) orelse return null;
+    for (cands.items) |c| {
+        const job = h.queued.items[c.queue_index];
+        job.spf_wait_ticks = if (c.queue_index == chosen) 0 else job.spf_wait_ticks +| 1;
+    }
+    return chosen;
+}
+
 /// The head, or one behind a head that waits for pool room, passing over prefix and read waiters.
 fn chooseAt(h: *LaneHost, now: i96) ?usize {
+    if (h.share.balance.spf_enabled) return chooseSpfAt(h);
     const ordinary = for (h.queued.items, 0..) |j, i| {
         j.wait_reason = passedFor(h, j) orelse break i;
     } else return null;

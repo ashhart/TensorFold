@@ -4,6 +4,7 @@ const cli = @import("../cli.zig");
 const cli_config = @import("../cli_config.zig");
 const toml = @import("../toml_flat.zig");
 const catalog = @import("catalog.zig");
+const policy = @import("../auto_router_policy.zig");
 const Allocator = std.mem.Allocator;
 
 const Error = error{ Usage, OutOfMemory };
@@ -57,6 +58,9 @@ pub fn parse(a: Allocator, path: []const u8, text: []const u8, u: *cli.Usage) Er
 fn table(a: Allocator, path: []const u8, header: u32, n: u32, entries: []const toml.Entry, u: *cli.Usage) Error!catalog.Model {
     var id: ?[]const u8 = null;
     var aliases: std.ArrayList([]const u8) = .empty;
+    var capabilities: policy.CapabilitySet = .empty;
+    var priority: i32 = 0;
+    var pinned = false;
     var rest: std.ArrayList(toml.Entry) = .empty;
     var model = false;
     var first: u32 = 0;
@@ -78,6 +82,27 @@ fn table(a: Allocator, path: []const u8, header: u32, n: u32, entries: []const t
             for (list) |alias| try aliases.append(a, try checkName(a, path, e.line, "alias", alias, u));
             continue;
         }
+        if (std.mem.eql(u8, key, "capabilities")) {
+            const list: []const []const u8 = switch (e.value) {
+                .array => |items| items,
+                .scalar => |s| if (s == .string) &.{s.string} else return at(u, a, path, e.line, "capabilities takes strings", .{}),
+            };
+            for (list) |raw_cap| {
+                const cap = policy.parseCapability(raw_cap) orelse return at(u, a, path, e.line, "unknown capability '{s}'", .{raw_cap});
+                capabilities.insert(cap);
+            }
+            continue;
+        }
+        if (std.mem.eql(u8, key, "priority")) {
+            if (e.value != .scalar or e.value.scalar != .integer) return at(u, a, path, e.line, "priority takes an integer", .{});
+            priority = std.fmt.parseInt(i32, e.value.scalar.integer, 10) catch return at(u, a, path, e.line, "priority '{s}' is out of range", .{e.value.scalar.integer});
+            continue;
+        }
+        if (std.mem.eql(u8, key, "pinned")) {
+            if (e.value != .scalar or e.value.scalar != .boolean) return at(u, a, path, e.line, "pinned takes a boolean", .{});
+            pinned = e.value.scalar.boolean;
+            continue;
+        }
         for (owned) |o| if (std.mem.eql(u8, key, o[0])) return at(u, a, path, e.line, "{s} is the router's: {s}", .{ o[0], o[1] });
         model = model or std.mem.eql(u8, key, "model");
         try rest.append(a, e);
@@ -92,7 +117,7 @@ fn table(a: Allocator, path: []const u8, header: u32, n: u32, entries: []const t
     }
     const found: cli_config.Found = .{ .path = path, .at = 0, .width = 0, .model = false, .flag = flag };
     const merged = try cli_config.mergeEntries(a, &.{}, found, rest.items, u);
-    return .{ .id = name, .aliases = aliases.items, .model = merged.argv[0], .flags = merged.argv[1..], .line = first };
+    return .{ .id = name, .aliases = aliases.items, .model = merged.argv[0], .flags = merged.argv[1..], .capabilities = capabilities, .priority = priority, .pinned = pinned, .line = first };
 }
 
 fn named(m: catalog.Model, name: []const u8) bool {

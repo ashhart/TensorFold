@@ -446,3 +446,87 @@ test "vktf StreamFile close is idempotent after explicit close and failed save r
     try w.addBytes("w0", 1, 256, FORMAT_QK4_256, &tile);
     try std.testing.expectError(error.CacheRenameFailed, w.saveToPath(dir, 1234));
 }
+
+test "pack cache security: getCacheDir refuses missing HOME/XDG instead of /tmp and uses 0700" {
+    if (owner.is_windows) return error.SkipZigTest;
+    const Env = struct {
+        extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+        extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+    };
+    const a = std.testing.allocator;
+    const old_xdg = if (os.getEnv("XDG_CACHE_HOME")) |v| try a.dupeSentinel(u8, v, 0) else null;
+    defer {
+        if (old_xdg) |v| {
+            _ = Env.setenv("XDG_CACHE_HOME", v.ptr, 1);
+            a.free(v);
+        } else {
+            _ = Env.unsetenv("XDG_CACHE_HOME");
+        }
+    }
+    const old_home = if (os.getEnv("HOME")) |v| try a.dupeSentinel(u8, v, 0) else null;
+    defer {
+        if (old_home) |v| {
+            _ = Env.setenv("HOME", v.ptr, 1);
+            a.free(v);
+        } else {
+            _ = Env.unsetenv("HOME");
+        }
+    }
+
+    _ = Env.unsetenv("XDG_CACHE_HOME");
+    _ = Env.unsetenv("HOME");
+    try std.testing.expectError(error.NoHomeDir, os.getCacheDir(a));
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(base);
+    const zbase = try a.dupeSentinel(u8, base, 0);
+    defer a.free(zbase);
+    _ = Env.setenv("XDG_CACHE_HOME", zbase.ptr, 1);
+    const cdir = try os.getCacheDir(a);
+    defer a.free(cdir);
+    const zcdir = try a.dupeSentinel(u8, cdir, 0);
+    defer a.free(zcdir);
+    try std.testing.expectEqual(@as(u32, 0o700), try testPathMode(zcdir));
+}
+
+test "pack cache security: StreamFile.create uses 0600 and refuses existing files or symlinks" {
+    if (owner.is_windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(dir);
+
+    const target = try std.fs.path.join(a, &.{ dir, "target.txt" });
+    defer a.free(target);
+    try os.writeFile(a, target, "keep");
+    const link = try std.fs.path.join(a, &.{ dir, "planted.tmp" });
+    defer a.free(link);
+    const ztarget = try a.dupeSentinel(u8, target, 0);
+    defer a.free(ztarget);
+    const zlink = try a.dupeSentinel(u8, link, 0);
+    defer a.free(zlink);
+    try std.testing.expectEqual(@as(c_int, 0), std.c.symlink(ztarget.ptr, zlink.ptr));
+    try std.testing.expectError(error.CacheWriteFailed, StreamFile.create(a, link));
+    const kept = try os.readFileAlloc(a, target);
+    defer a.free(kept);
+    try std.testing.expectEqualStrings("keep", kept);
+
+    const fresh = try std.fs.path.join(a, &.{ dir, "fresh.tmp" });
+    defer a.free(fresh);
+    var sf = try StreamFile.create(a, fresh);
+    sf.close();
+    const zfresh = try a.dupeSentinel(u8, fresh, 0);
+    defer a.free(zfresh);
+    try std.testing.expectEqual(@as(u32, 0o600), try testPathMode(zfresh));
+    try std.testing.expectError(error.CacheWriteFailed, StreamFile.create(a, fresh));
+}
+
+fn testPathMode(path: [:0]const u8) !u32 {
+    const fd = std.c.open(path.ptr, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .CLOEXEC = true });
+    if (fd < 0) return error.Unexpected;
+    defer _ = std.c.close(fd);
+    return (os.fdModeAndUid(fd) orelse return error.Unexpected).mode & 0o777;
+}

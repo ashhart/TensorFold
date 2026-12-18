@@ -1,4 +1,5 @@
 import { isManagedComputeProvider, isLoopbackUrl } from '../../shared/provider-trust'
+import { ARTIFACT_PREVIEW_ORIGIN } from '../../shared/artifact-preview'
 import type { Provider, SecurityRole } from './types'
 import { resolvePinnedHost, type PinnedHost, type PinnedHostResolver } from './pinned-fetch'
 import { ipv4MappedToDotted, isLoopbackHost, isPrivateHost, isPrivateIp, isKnownMetadataIp, isGloballyRoutableIp, isLoopbackIp, isAlwaysForbiddenConnectorIp, isLinkLocalOrMetadataHost } from './security-addresses'
@@ -25,10 +26,13 @@ export function securityRoleForLaunch(
   return opts.headless ? 'operator' : 'owner'
 }
 
-const PREVIEW_FRAME_SOURCES = [3000, 4173, 5173].flatMap((port) => [
-  `http://localhost:${port}`, `http://127.0.0.1:${port}`, `http://[::1]:${port}`,
-  `https://localhost:${port}`, `https://127.0.0.1:${port}`, `https://[::1]:${port}`,
-])
+const PREVIEW_FRAME_SOURCES = [
+  ...[3000, 4173, 5173].flatMap((port) => [
+    `http://localhost:${port}`, `http://127.0.0.1:${port}`, `http://[::1]:${port}`,
+    `https://localhost:${port}`, `https://127.0.0.1:${port}`, `https://[::1]:${port}`,
+  ]),
+  ARTIFACT_PREVIEW_ORIGIN,
+]
 
 export function buildSessionCsp(opts: { trustedTypes?: boolean; connectSources?: string[]; frameSources?: string[]; dev?: boolean } = {}): string {
   // Renderer network access is same-origin only in production. Main-process provider and

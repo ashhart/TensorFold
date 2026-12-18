@@ -5,6 +5,10 @@ const h = @import("cuda_config_helpers.zig");
 const config = @import("cuda_config.zig").NS(flashnext_geom.qwen4_moe);
 const widths = @import("cuda_widths.zig").NS(flashnext_geom.qwen4_moe);
 
+test {
+    _ = @import("cuda_heads.zig").NS(flashnext_geom.qwen4_moe);
+}
+
 /// Qwen/Qwen4-35B-A3B-FP8@4d35041fcd017a5608bd83bb65388757919d029c's config.json, unedited (Apache-2.0).
 const published = @embedFile("qwen4_fp8_config");
 const published_sha256 = "fd8c8182b75563f52bec557fabaa54b451dbb2a34ae80e2d641cf1c3ea51e70f";

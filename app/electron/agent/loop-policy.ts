@@ -2,7 +2,7 @@ import { isOpenCodeProtocol } from './opencode-engine'
 import { classifyApiError, jitteredBackoff, supportedEffort } from './api-error-classifier'
 import { executeTool, type ToolContext, type ToolResult } from './tools'
 import { resolveInstructionGraph } from './instruction-graph'
-import { commandApprovalReason } from './command-policy'
+import { commandApprovalReason, commandCredentialApprovalReason, isStandalonePackageInstallCommand } from './command-policy'
 import { approvalPolicyScope, externalEffectApprovalReason } from './approval-policy'
 import { botToolBlockReason, isRestrictedBot } from '../../shared/bot-tool-policy'
 import { scopeBotToolContext } from './bot-tool-scope'
@@ -230,15 +230,21 @@ export async function executeRuntimeTool(
 }
 
 export function toolApprovalReasonForMode(tool: string, args: Record<string, any>, approvalMode: ApprovalMode): string | null {
+  const rawCommand = tool === 'run_command' ? String(args.command ?? '') : ''
   const reason = tool === 'run_command'
-    ? commandApprovalReason(String(args.command ?? ''))
+    ? commandApprovalReason(rawCommand)
     : externalEffectApprovalReason(tool, args)
   if (approvalMode !== 'auto' || tool !== 'run_command') return reason
+  const credentialReason = commandCredentialApprovalReason(rawCommand)
+  if (credentialReason) return credentialReason
   const classification = approvalPolicyScope('tool', tool, args).classification ?? 'unknown'
   if (FULL_ACCESS_ASK_COMMAND_CLASSES.has(classification)) {
     return reason ?? `${classification.replace(/-/g, ' ')} commands ask even in Full access`
   }
-  if (GIT_PUSH_RE.test(String(args.command ?? ''))) return 'git push sends code to another machine, so it asks even in Full access'
+  if (classification === 'package-install' && !isStandalonePackageInstallCommand(rawCommand)) {
+    return reason ?? 'compound package-install commands ask even in Full access'
+  }
+  if (GIT_PUSH_RE.test(rawCommand)) return 'git push sends code to another machine, so it asks even in Full access'
   return null
 }
 

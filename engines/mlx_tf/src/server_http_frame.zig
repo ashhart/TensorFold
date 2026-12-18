@@ -1,8 +1,10 @@
 //! Single-write HTTP JSON framing, strict request-head parsing, and JSON helpers for mlx_tf.
 const std = @import("std");
+const origin = @import("server_origin.zig");
 
 pub const stack_frame_bytes: usize = 4096;
 pub const max_request_bytes: usize = 16 * 1024 * 1024;
+pub const request_timeout_ms: f64 = 30_000.0;
 
 pub const RequestHeadError = error{
     InvalidRequestLine,
@@ -17,6 +19,7 @@ pub const ReadRequestError = RequestHeadError || error{
     OutOfMemory,
     RequestTooLarge,
     IncompleteBody,
+    RequestTimeout,
 };
 
 pub const ByteSpan = struct {
@@ -64,6 +67,7 @@ pub fn statusText(status: u16) []const u8 {
     return switch (status) {
         200 => "OK",
         400 => "Bad Request",
+        403 => "Forbidden",
         404 => "Not Found",
         413 => "Payload Too Large",
         503 => "Service Unavailable",
@@ -74,8 +78,8 @@ pub fn statusText(status: u16) []const u8 {
 pub fn formatJsonHeader(buf: []u8, status: u16, body_len: usize) ![]const u8 {
     return std.fmt.bufPrint(
         buf,
-        "HTTP/1.1 {d} {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
-        .{ status, statusText(status), body_len },
+        "HTTP/1.1 {d} {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\n{s}Connection: close\r\n\r\n",
+        .{ status, statusText(status), body_len, origin.corsLines() },
     );
 }
 
@@ -179,6 +183,10 @@ pub fn parseRequestHead(headers: []const u8, max_body_bytes: usize) RequestHeadE
     };
 }
 
+fn zeroClock(_: void) f64 {
+    return 0.0;
+}
+
 /// Incrementally read HTTP headers and body into `req_buf`; offsets stay valid across buffer growth.
 pub fn readRequestWith(
     a: std.mem.Allocator,
@@ -186,15 +194,31 @@ pub fn readRequestWith(
     req_buf: *std.ArrayList(u8),
     max_bytes: usize,
 ) ReadRequestError!?FramedRequest {
+    return readRequestWithDeadline(a, reader, req_buf, max_bytes, std.math.inf(f64), {}, zeroClock);
+}
+
+/// Incrementally read HTTP headers and body with an overall wall-clock deadline in milliseconds.
+pub fn readRequestWithDeadline(
+    a: std.mem.Allocator,
+    reader: anytype,
+    req_buf: *std.ArrayList(u8),
+    max_bytes: usize,
+    timeout_ms: f64,
+    clock_ctx: anytype,
+    comptime nowMsFn: anytype,
+) ReadRequestError!?FramedRequest {
     var chunk: [8192]u8 = undefined;
     var header_end: ?usize = null;
     var req_head: ?RequestHead = null;
+    const start_ms = nowMsFn(clock_ctx);
     // Bytes before this offset cannot begin the header terminator, so each read searches only what it could complete.
     var scan_from: usize = 0;
 
     while (true) {
+        if (nowMsFn(clock_ctx) - start_ms > timeout_ms) return error.RequestTimeout;
         const n = reader.readSome(&chunk);
         if (n == 0) break;
+        if (nowMsFn(clock_ctx) - start_ms > timeout_ms) return error.RequestTimeout;
         try req_buf.appendSlice(a, chunk[0..n]);
         if (header_end == null) {
             if (std.mem.indexOfPos(u8, req_buf.items, scan_from, "\r\n\r\n")) |pos| {

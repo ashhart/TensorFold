@@ -10,7 +10,7 @@ const splice = @import("prompt_splice.zig");
 
 /// Whether kept entry `e` can be resumed: spliced entries carry arbitrary shifted positions `old_at - delta`.
 pub fn usableEntry(s: *const Store, e: *const Entry, starts: []const u32) bool {
-    return e.at > 0 and (e.spliced or s.usable(e.at, starts));
+    return e.at > 0 and (e.spliced or s.rules.any_endpoint or s.usable(e.at, starts));
 }
 
 pub fn trySplice(

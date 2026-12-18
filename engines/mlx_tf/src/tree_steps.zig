@@ -1,5 +1,4 @@
-//! model: compileTreeSteps in their own module.
-const owner_mod = @import("model.zig");
+//! Host-only tree scan schedule compilation.
 
 /// Rows one verify pass and the 128-bit ancestor masks can hold.
 pub const max_rows = 128;
@@ -11,7 +10,7 @@ pub const Error = error{ EmptyTree, TreeTooLarge, StepsTooSmall, BadParent, TooM
 pub fn checkParents(parents: []const i32) Error!void {
     if (parents.len == 0) return error.EmptyTree;
     if (parents.len > max_rows) return error.TreeTooLarge;
-    if (parents[0] >= 0) return error.BadParent;
+    if (parents[0] != -1) return error.BadParent;
     for (parents[1..], 1..) |p, i| {
         if (p < 0 or p >= i) return error.BadParent;
     }

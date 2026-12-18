@@ -134,6 +134,14 @@ pub fn build(b: *std.Build) void {
     const request_shape_step = b.step("test-request-shape-host", "Check HTTP request-shape refusals without Metal");
     request_shape_step.dependOn(&b.addRunArtifact(request_shape_test).step);
 
+    const server_origin_test = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/server_origin.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    }) });
+    b.step("test-server-origin-host", "Check the HTTP server's Host and Origin refusals and its CORS lines without Metal")
+        .dependOn(&b.addRunArtifact(server_origin_test).step);
+
     const config_malformed_test = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/config_json_malformed_test.zig"),
         .target = b.graph.host,
@@ -250,6 +258,16 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&codebook.step);
     test_step.dependOn(&prefill_layout_safety.step);
     test_step.dependOn(&dynamic.step);
+    const drafter_bounds_step = b.step("test-drafter-bounds-host", "Check drafter bounds and backlog parity without Metal");
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |mode| {
+        const run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+            .root_source_file = b.path("src/drafter_bounds_test.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+        }) }));
+        drafter_bounds_step.dependOn(&run.step);
+    }
+    test_step.dependOn(drafter_bounds_step);
     const backlog_step = b.step("test-drafter-backlog-host", "Batched drafter context backlog against the per-chunk loop, without Metal");
     backlog_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/drafter_backlog_test.zig"),
@@ -327,6 +345,7 @@ pub fn build(b: *std.Build) void {
     }) }));
     test_step.dependOn(&tree_steps.step);
     b.step("test-tree-steps-host", "Tree verify schedule bounds and base-exact schedules, without Metal").dependOn(&tree_steps.step);
+    @import("build/verify_tree.zig").add(b, test_step, shaders_mod);
 
     const exact_accel = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/exact_accel_host_test.zig"),

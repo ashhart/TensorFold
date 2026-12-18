@@ -116,6 +116,14 @@ test "GLM graphs: glm-graph-check's ranks refuse a missing or different rank key
     }
     const ours = try a.dupeSentinel(u8, try tmp.dir.realPathFileAlloc(io, "ours.key", a), 0);
     const theirs = try auth.Secret.fromFile(try a.dupeSentinel(u8, try tmp.dir.realPathFileAlloc(io, "theirs.key", a), 0));
+    // the rank with no key file makes its account's own key: that stays inside the fixture folder
+    const before = if (std.c.getenv("HOME")) |v| try a.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    try std.testing.expectEqual(@as(c_int, 0), sys.env.setenv("HOME", try a.dupeSentinel(u8, std.fs.path.dirname(ours).?, 0), 1));
+    defer if (before) |v| {
+        _ = sys.env.setenv("HOME", v, 1);
+    } else {
+        _ = sys.env.unsetenv("HOME");
+    };
     var opened: usize = 0;
     // a different key, then none at all: rank 1 is refused on the line, and NCCL's setup is never reached
     try std.testing.expectError(error.RankAuthWrongKey, meetAsRankOne(ours, theirs, &opened));

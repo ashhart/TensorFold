@@ -142,8 +142,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// A caller's view into the pass. Without any, the pass is the server's prompt pass.
         pub const Hooks = struct {
             logits: Logits = .last,
-            /// Device [rows, vocab] bf16 for `.all` (else the pass's own buffer for the last row).
-            logits_out: u64 = 0,
+            logits_out: u64 = 0, // Device [rows, vocab] bf16 for `.all` (else pass's own buffer for last row).
+            greedy_best: ?@import("cuda_head_screen.zig").NS(S).GreedyBestOut = null, // Greedy [rows, 4] fp32.
             keep: ?*Keep = null,
             streams: u64 = 0, // Device [rows, wide] bf16: rows' streams after last write-back; 0: none.
             taps: Taps = .{}, // target hidden-state taps for an external drafter (e.g. DFlash2); count 0: none
@@ -553,6 +553,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             layers: []const Layer,
             mixer: HcW,
             head: Q4,
+            screen: ?*const @import("cuda_head_screen.zig").NS(S).Screen = null, // TF_FLASHNEXT_HEAD_SCREEN
             ngram: *const ple.Ngram,
             /// The engine's own adds to the MoE outputs: a taught folder's pockets (null: none).
             pocket: ?MoeAdd = null,

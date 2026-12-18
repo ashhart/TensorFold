@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import os from 'node:os'
-import type { EngineCapabilities, EngineConnection, EngineControlVectorSnapshot, EngineEvent, EngineInstalledModel, EngineLearningSnapshot, EngineLibraryScanOptions, EngineModelLibrarySnapshot, EngineSnapshot, EngineStatus, HubModelSummary, ModelPreflight, PullProgress, Readiness, EngineModelGenerationSettings, EngineModelPreviewResult, EngineModelComparisonInput, EngineModelComparisonSnapshot } from '../types'
+import type { EngineCapabilities, EngineConnection, EngineControlVectorSnapshot, EngineEvent, EngineHfFallbackSnapshot, EngineInstalledModel, EngineLearningSnapshot, EngineLibraryScanOptions, EngineModelLibrarySnapshot, EngineSnapshot, EngineStatus, HubModelSummary, ModelPreflight, PullProgress, Readiness, EngineModelGenerationSettings, EngineModelPreviewResult, EngineModelComparisonInput, EngineModelComparisonSnapshot } from '../types'
 import { SUGGESTED_MODELS } from './catalog'
 import type { ModelInfo } from './cli'
 import { ModelHub } from './model-hub'
@@ -12,6 +12,7 @@ import { setEnginePerformanceRecorder, setEngineServeHook } from './provider'
 import { recordEngineContext } from './context'
 import { EngineSupervisor } from './supervisor'
 import { ControlVectorSetting } from './control-vector'
+import { HfFallbackSetting } from './hf-fallback'
 import { ModelRevisions } from './model-revisions'
 import { EnginePreferenceStore } from './preferences'
 import { LearningCopies } from './learning-copy'
@@ -79,6 +80,7 @@ export class EngineService {
   private readonly library: ModelLibrary
   // The control vector the operator chose, and what the engine in use can do with it.
   private controlVector!: ControlVectorSetting
+  private hfFallback!: HfFallbackSetting
   private readonly learningCopies: LearningCopies
   private readonly learning: EngineLearning
   private featureChanges: Promise<unknown> = Promise.resolve()
@@ -140,12 +142,14 @@ export class EngineService {
         if (this.features.glp !== true || !prefs.enabled || !prefs.file) return null
         return { file: prefs.file, alpha: prefs.alpha }
       },
+      hfFallback: () => this.features.hfFallback === true && this.preferences.get().hfFallbackEnabled === true,
       learning: (repo) => {
         const prefs = this.preferences.get()
         return this.features.learning && repo === prefs.learningModel ? { enabled: prefs.learningEnabled, graphFile: this.learningCopies.graphFile(repo) } : null
       },
     })
     this.controlVector = new ControlVectorSetting({ preferences: this.preferences, supervisor: this.supervisor, supported: () => this.features.glp === true })
+    this.hfFallback = new HfFallbackSetting({ preferences: this.preferences, supervisor: this.supervisor, supported: () => this.features.hfFallback === true, emitStatus: () => this.emitStatus() })
     this.performance = new EnginePerformanceTracker({ supervisor: this.supervisor, emit: (event) => options.emit(event) })
     this.downloads = new ModelDownloads({
       models: this.models, revisions: this.revisions, installed: this.installedModels, supervisor: this.supervisor,
@@ -312,30 +316,12 @@ export class EngineService {
     return this.learning.snapshot()
   }
 
-  // The control vector the operator chose, and what the engine in use can do with it.
-  async controlVectorSnapshot(): Promise<EngineControlVectorSnapshot> {
-    await this.status()
-    return this.controlVector.snapshot()
-  }
-
-  // The file the operator picked, from the OS picker: it is remembered, not applied on its
-  // own, and it shares the feature-change queue so it cannot restore a value already replaced.
-  async chooseControlVector(file: string): Promise<EngineControlVectorSnapshot> {
-    await this.status()
-    return this.changeFeature(() => this.controlVector.choose(file))
-  }
-
-  // Whether the vector is in force, and at what strength.
-  async setControlVector(input: { enabled?: unknown; alpha?: unknown }): Promise<EngineControlVectorSnapshot> {
-    await this.status()
-    return this.changeFeature(() => this.controlVector.set(input))
-  }
-
-  // Forget the file: the engine stops taking a vector at its next start.
-  async clearControlVector(): Promise<EngineControlVectorSnapshot> {
-    await this.status()
-    return this.changeFeature(() => this.controlVector.clear())
-  }
+  async controlVectorSnapshot(): Promise<EngineControlVectorSnapshot> { await this.status(); return this.controlVector.snapshot() }
+  async chooseControlVector(file: string): Promise<EngineControlVectorSnapshot> { await this.status(); return this.changeFeature(() => this.controlVector.choose(file)) }
+  async setControlVector(input: { enabled?: unknown; alpha?: unknown }): Promise<EngineControlVectorSnapshot> { await this.status(); return this.changeFeature(() => this.controlVector.set(input)) }
+  async clearControlVector(): Promise<EngineControlVectorSnapshot> { await this.status(); return this.changeFeature(() => this.controlVector.clear()) }
+  async hfFallbackSnapshot(): Promise<EngineHfFallbackSnapshot> { await this.status(); return this.hfFallback.snapshot() }
+  async setHfFallback(enabled: unknown): Promise<EngineHfFallbackSnapshot> { await this.status(); return this.changeFeature(() => this.hfFallback.set(enabled)) }
   setLearning(enabled: boolean, model?: string): Promise<EngineLearningSnapshot> {
     return this.changeFeature(() => this.setLearningNow(enabled, model))
   }
@@ -487,10 +473,10 @@ export class EngineService {
   }
 
   private statusNow(): EngineStatus {
-    const { cortheonActive, controlVectorActive, learningActive, ...s } = this.supervisor.status()
+    const { cortheonActive, controlVectorActive, hfFallbackActive, learningActive, ...s } = this.supervisor.status()
     const binary = this.binary()
     return {
-      ...s, cortheon: { supported: this.features.cortheon === true, enabled: this.preferences.get().cortheon, active: cortheonActive, disabledReason: CORTHEON_RELEASE_POLICY.enabled ? undefined : CORTHEON_RELEASE_POLICY.reason }, controlVector: { supported: this.features.glp === true, enabled: this.preferences.get().controlVector.enabled, file: this.preferences.get().controlVector.file, alpha: this.preferences.get().controlVector.alpha, active: controlVectorActive }, available: !!binary, version: this.features.version, binaryPath: binary ? this.options.binaryPath : null, totalMemoryBytes: this.totalMemoryBytes, memoryBudgetBytes: this.supervisor.memoryBudgetBytes,
+      ...s, cortheon: { supported: this.features.cortheon === true, enabled: this.preferences.get().cortheon, active: cortheonActive, disabledReason: CORTHEON_RELEASE_POLICY.enabled ? undefined : CORTHEON_RELEASE_POLICY.reason }, controlVector: { supported: this.features.glp === true, enabled: this.preferences.get().controlVector.enabled, file: this.preferences.get().controlVector.file, alpha: this.preferences.get().controlVector.alpha, active: controlVectorActive }, hfFallback: { supported: this.features.hfFallback === true, hfFallbackEnabled: this.preferences.get().hfFallbackEnabled, active: hfFallbackActive }, available: !!binary, version: this.features.version, binaryPath: binary ? this.options.binaryPath : null, totalMemoryBytes: this.totalMemoryBytes, memoryBudgetBytes: this.supervisor.memoryBudgetBytes,
       hardware: { platform: os.platform(), architecture: os.arch(), chip: os.cpus()[0]?.model?.trim() || null },
     }
   }

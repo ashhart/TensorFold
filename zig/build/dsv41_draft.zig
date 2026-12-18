@@ -40,6 +40,8 @@ pub fn steps(b: *std.Build) void {
             b.step("compile-dsv41-sampler", "Emit the actual Linux sampler check, never execute").dependOn(&sampler.step);
         } else {
             b.step("test-dsv41-device-host", "Host checks of actual row and device plans, no device work").dependOn(&b.addRunArtifact(tests).step);
+            const uploads = b.addTest(.{ .root_module = root, .filters = &.{ "sampling upload:", "sampling proposals: invalid temperature" } });
+            b.step("test-dsv41-sampling-upload-host", "Sampler pinned upload ownership and launch refusals without a GPU").dependOn(&b.addRunArtifact(uploads).step);
             const selected = b.addTest(.{ .root_module = root, .filters = &.{ "layer hash:", "Draft state:", "row mode:", "session protocol:", "restore identity:" } });
             b.step("test-dsv41-diagnostic-integration-host", "DeepSeek trace, row and session integration without the full AOT enumeration").dependOn(&b.addRunArtifact(selected).step);
             const stall = b.addTest(.{ .root_module = root, .filters = &.{ "token recorder:", "round progress:", "snapshot stall:", "KV union stall:" } });
@@ -57,13 +59,19 @@ pub fn steps(b: *std.Build) void {
         if (cross) {
             _ = test_bin.getEmittedBin();
             b.step("compile-dsv41-draft", "Emit Linux sampling and host drafting tests").dependOn(&test_bin.step);
-        } else b.step("test-dsv41-draft", "Keyed sampling, DSpark and shared lane core host tests").dependOn(&b.addRunArtifact(test_bin).step);
+        } else {
+            b.step("test-dsv41-draft", "Keyed sampling, DSpark and shared lane core host tests").dependOn(&b.addRunArtifact(test_bin).step);
+            const proposals = b.addTest(.{ .root_module = m, .filters = &.{ "sampling proposals:", "sampled rows on two ranks" } });
+            b.step("test-dsv41-sampling-proposals-host", "Rank agreement, exceptional rows and exact reference proposal resolution").dependOn(&b.addRunArtifact(proposals).step);
+        }
     }
     const headk4 = b.step("test-dsv41-headk4-host", "HeadK4 opt-in 4-bit Markov head: off builds nothing, calibration, bf16 parity, exact commits");
     const k4_unit = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/draft/headk4_test.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true });
     headk4.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = k4_unit })).step);
     const k4_lanes = @import("dsv41_cuda.zig").module(b, b.graph.host, "draft_host_test.zig", false);
     headk4.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = k4_lanes, .filters = &.{"HeadK4 lanes:"} })).step);
+    const warm_turns_mod = @import("dsv41_cuda.zig").module(b, b.graph.host, "warm_turns_test.zig", false);
+    b.step("test-dsv41-warm-turns-host", "DeepSeek-V4.1 idle-only warm_turns gating, zero post-yield GPU work, savePrompt reuse and accounting").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = warm_turns_mod })).step);
 }
 
 fn server(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.Compile {
@@ -76,7 +84,11 @@ pub fn serverOn(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     build_options.addOption([]const u8, "version", @import("../../build.zig.zon").version);
     build_options.addOption(bool, "is_release", false);
     build_options.addOption(bool, "slide_test_hooks", false);
-    const name = "tensorfold-dsv41";
+    return serverWith(b, target, optimize, engine, build_options, false);
+}
+
+/// Root module for tensorfold-dsv41 with caller `build_options` (`-Dversion`, `is_release`) and optional `strip`.
+pub fn serverModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, engine: *std.Build.Module, build_options: *std.Build.Step.Options, strip: bool) *std.Build.Module {
     const api = engine.import_table.get("engine_api").?;
     const tokenizer = engine.import_table.get("tokenizer").?;
     const template = b.createModule(.{ .root_source_file = b.path("zig/src/core/template/template.zig"), .target = target, .optimize = optimize, .link_libc = true });
@@ -86,6 +98,7 @@ pub fn serverOn(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
         .target = target,
         .optimize = optimize,
         .link_libc = true,
+        .strip = if (strip) true else null,
         .imports = &.{ .{ .name = "core", .module = engine.import_table.get("core").? }, .{ .name = "engine_api", .module = api }, .{ .name = "tokenizer", .module = tokenizer }, .{ .name = "template", .module = template }, .{ .name = "native_engines", .module = engine }, .{ .name = "checkpoint_cli", .module = cli } },
     });
     m.addImport("lanes", engine.import_table.get("lanes").?);
@@ -102,7 +115,12 @@ pub fn serverOn(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     m.addImport("drama_prompt", b.createModule(.{ .root_source_file = b.path("zig/src/families/drama3/prompt.zig"), .target = target, .optimize = optimize }));
     // likewise ZONOS3's request side, which tells its release folder by its files
     m.addImport("zonos_request", b.createModule(.{ .root_source_file = b.path("zig/src/families/zonos3/request.zig"), .target = target, .optimize = optimize }));
-    const exe = b.addExecutable(.{ .name = name, .root_module = m });
+    return m;
+}
+
+/// Release-ready tensorfold-dsv41 executable using caller `build_options` and optional debug stripping.
+pub fn serverWith(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, engine: *std.Build.Module, build_options: *std.Build.Step.Options, strip: bool) *std.Build.Step.Compile {
+    const exe = b.addExecutable(.{ .name = "tensorfold-dsv41", .root_module = serverModule(b, target, optimize, engine, build_options, strip) });
     _ = exe.getEmittedBin();
     return exe;
 }

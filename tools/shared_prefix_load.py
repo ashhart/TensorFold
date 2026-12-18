@@ -149,6 +149,8 @@ def main() -> None:
     p.add_argument("--label", default="")
     p.add_argument("--output")
     args = p.parse_args()
+    if args.concurrency < 1 or args.first < 0:
+        p.error("--concurrency must be at least 1 and --first at least 0 (0: every item)")
     with open(args.prompts, encoding="utf-8") as handle:
         items = json.load(handle)["items"]
     items = items[:args.first] if args.first else items

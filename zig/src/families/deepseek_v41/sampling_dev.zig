@@ -47,8 +47,11 @@ pub const Gpu = struct {
         g.fns.unload();
     }
 
+    const vtable_base: pipe.Device.VTable = .{ .top = top, .stats = stats, .scratch = scratch, .download = download, .stream = streamOf, .pad = pad, .upload = upload };
+    const vtable_gumbel: pipe.Device.VTable = .{ .top = top, .stats = stats, .scratch = scratch, .download = download, .stream = streamOf, .pad = pad, .gumbel = gumbel, .upload = upload };
+
     pub fn device(g: *Gpu) pipe.Device {
-        return .{ .ptr = g, .vtable = &.{ .top = top, .stats = stats, .scratch = scratch, .download = download, .stream = streamOf, .pad = pad } };
+        return .{ .ptr = g, .vtable = if (g.fns.gumbel != null) &vtable_gumbel else &vtable_base };
     }
 
     fn self_(p: *anyopaque) *Gpu {
@@ -68,6 +71,17 @@ pub const Gpu = struct {
         if (!g.split) return g.fns.stats(g.stream, lg, C, n, C, t, out);
         const work = try scratch(p, 7, dk.sampling.Functions.splitScratch(n, C));
         try g.fns.statsSplit(g.stream, lg, C, n, C, t, work, out);
+    }
+
+    fn gumbel(p: *anyopaque, lg: u64, n: usize, C: usize, id0: u32, bcast_dev: u64, t: f64, out: u64) anyerror!void {
+        const g = self_(p);
+        const work = try scratch(p, 7, dk.sampling.Functions.gumbelScratch(n, C));
+        try g.fns.gumbelMax(g.stream, lg, C, n, C, id0, bcast_dev, t, work, out);
+    }
+
+    pub fn upload(p: *anyopaque, src: []const u8, dst: u64) anyerror!void {
+        const g = self_(p);
+        try cuda.copy_source.enqueue(g.d, dst, src, g.stream);
     }
 
     fn scratch(p: *anyopaque, slot: u32, bytes: usize) anyerror!u64 {

@@ -129,13 +129,6 @@ pub const Model = struct {
         if (w.tfq6Layers() > 0 and (k.tfq == null or k.tfq.?.moe_batch_slots < rows * c.moe.topk)) return error.Tfq6Kernels;
         const hidden: usize = c.hidden;
         const wide = hidden * c.hc.streams;
-        const a = c.hca;
-        const ml = c.mla;
-        const ix = c.index;
-        const hd: usize = a.head_dim;
-        const g_wide: usize = @as(usize, a.o_groups) * a.o_lora;
-        const mrow: usize = @as(usize, ml.kv_lora) + ml.rope;
-        const list = window.topk + window.window;
         // the lane's partials for its widest call
         var most: usize = 0;
         for (w.layers) |l| {
@@ -174,98 +167,9 @@ pub const Model = struct {
         m.h = try m.buf(rows * hidden * 2);
         m.x = try m.buf(rows * hidden * 2);
         m.mix = .{ .post = try m.buf(rows * c.hc.streams * 4), .comb = try m.buf(rows * c.hc.streams * c.hc.streams * 4), .mix_rows = m.heads(), .mixes = try m.buf(m.heads() * @import("cuda_mhc.zig").mix_words * 4) };
-        const width = m.store.width();
-        const hca_nch = (width + hca_cuda.hca.chunk - 1) / hca_cuda.hca.chunk;
-        const hca_part = hca_nch * rows * a.heads;
-        m.hb = .{
-            .store = 0,
-            .st = 0,
-            .pos = 0,
-            .block_pos = 0,
-            .tok = try m.buf(rows * width * 4),
-            .cnt = try m.buf(rows * 4),
-            .freq = m.freq,
-            .qr = try m.buf(rows * a.q_lora * 2),
-            .kv = try m.buf(rows * hd * 2),
-            .qrn = try m.buf(rows * a.q_lora * 2),
-            .kvn = try m.buf(rows * hd * 2),
-            .q = try m.buf(rows * a.heads * hd * 2),
-            .qn = try m.buf(rows * a.heads * hd * 2),
-            .o = try m.buf(rows * a.heads * hd * 2),
-            .ov = try m.buf(rows * a.heads * hd * 2),
-            .oi = try m.buf(rows * a.heads * hd * 2),
-            .zt = try m.buf(rows * a.o_lora * 2),
-            .z = try m.buf(rows * g_wide * 2),
-            .g = try m.buf(rows * g_wide * 2),
-            .y = try m.buf(rows * g_wide * 2),
-            .halves = try m.buf(2 * rows * hidden * 4),
-            .parts = .{ .po = try m.buf(hca_part * hd * 4), .pm = try m.buf(hca_part * 4), .pl = try m.buf(hca_part * 4) },
-            .st_wrap = if (m.store.stRing() < positions) try m.buf(rows * 2 * hd * 4) else 0,
-        };
-        const dsa_part = (list + 511) / 512 * rows * ml.heads;
-        m.db = .{
-            .cache = 0,
-            .ixk = 0,
-            .pos = 0,
-            .icnt = 0,
-            .inv = m.inv,
-            .qr = try m.buf(rows * ml.q_lora * 2),
-            .qrn = try m.buf(rows * ml.q_lora * 2),
-            .kv = try m.buf(rows * mrow * 2),
-            .kvc = try m.buf(rows * ml.kv_lora * 2),
-            .kvn = try m.buf(rows * ml.kv_lora * 2),
-            .q = try m.buf(rows * ml.heads * (@as(usize, ml.nope) + ml.rope) * 2),
-            .qa = try m.buf(rows * ml.heads * mrow * 2),
-            .ixk_raw = try m.buf(rows * ix.dim * 2),
-            .qi_raw = try m.buf(rows * @as(usize, ix.heads) * ix.dim * 2),
-            .qi = try m.buf(rows * @as(usize, ix.heads) * ix.dim * 2),
-            .wts = try m.buf(rows * @as(usize, ix.heads) * 4),
-            .scores = try m.buf(@min(rows, forward.score_rows) * positions * 4),
-            .picks = try m.buf((rows + 1) / 2 * 2 * window.topk * 4), // two ranks' ceil(n / 2) rows (indexRows)
-            .picked = try m.buf((rows + 1) / 2 * 2 * 4),
-            .tok = try m.buf(rows * list * 4),
-            .cnt = try m.buf(rows * 4),
-            .ol = try m.buf(rows * ml.heads * ml.kv_lora * 2),
-            .o = try m.buf(rows * ml.heads * ml.value * 2),
-            .ov = try m.buf(rows * ml.heads * ml.value * 2),
-            .g = try m.buf(rows * ml.heads * ml.value * 2),
-            .y = try m.buf(rows * ml.heads * ml.value * 2),
-            .halves = try m.buf(2 * rows * hidden * 4),
-            .parts = .{ .po = try m.buf(dsa_part * ml.kv_lora * 4), .pm = try m.buf(dsa_part * 4), .pl = try m.buf(dsa_part * 4) },
-        };
-        const inter: usize = c.moe.dense_inter;
-        m.fb = .{ .g = try m.buf(rows * inter * 2), .u = try m.buf(rows * inter * 2), .a = try m.buf(rows * inter * 2), .halves = try m.buf(2 * rows * hidden * 4) };
+        try @import("work_rows.zig").init(&m);
         if (split) {
             m.sk = try forward.splitKernels(&k.hca);
-            const z: usize = rows * @max(hd, ml.value) * hca_cuda.hca.vha_rank * 4;
-            m.sb = .{ .zparts = try m.buf(2 * z), .zsum = try m.buf(z), .halves = try m.buf(2 * rows * hidden * 4) };
-            const rh: usize = a.heads / 2;
-            const hp = hca_nch * rows * rh;
-            for (&m.hr) |*r| r.* = .{
-                .q = try m.buf(rows * rh * hd * 2),
-                .qn = try m.buf(rows * rh * hd * 2),
-                .o = try m.buf(rows * rh * hd * 2),
-                .ov = try m.buf(rows * rh * hd * 2),
-                .oi = try m.buf(rows * rh * hd * 2),
-                .zt = try m.buf(rows * a.o_lora * 2),
-                .z = try m.buf(rows * g_wide / 2 * 2),
-                .g = try m.buf(rows * g_wide / 2 * 2),
-                .y = try m.buf(rows * g_wide / 2 * 2),
-                .parts = .{ .po = try m.buf(hp * hd * 4), .pm = try m.buf(hp * 4), .pl = try m.buf(hp * 4) },
-            };
-            const mh: usize = ml.heads / 2;
-            const dp = (list + 511) / 512 * rows * mh;
-            for (&m.dr) |*r| r.* = .{
-                .q = try m.buf(rows * mh * (@as(usize, ml.nope) + ml.rope) * 2),
-                .qa = try m.buf(rows * mh * mrow * 2),
-                .ol = try m.buf(rows * mh * ml.kv_lora * 2),
-                .o = try m.buf(rows * mh * ml.value * 2),
-                .ov = try m.buf(rows * mh * ml.value * 2),
-                .g = try m.buf(rows * mh * ml.value * 2),
-                .y = try m.buf(rows * mh * ml.value * 2),
-                .parts = .{ .po = try m.buf(dp * ml.kv_lora * 4), .pm = try m.buf(dp * 4), .pl = try m.buf(dp * 4) },
-            };
-            for (&m.fr) |*r| r.* = .{ .g = try m.buf(rows * inter / 2 * 2), .u = try m.buf(rows * inter / 2 * 2), .a = try m.buf(rows * inter / 2 * 2) };
         }
         if (c.layers > c.moe.dense_layers) try m.moeBufs(c, rows);
         m.row = try m.buf(m.heads() * hidden * 2);

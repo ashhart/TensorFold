@@ -29,5 +29,14 @@
  "Strength scales the added direction. Large values can degrade replies.": "Siła skaluje dodawany kierunek. Duże wartości mogą pogorszyć odpowiedzi.",
  "The strength must be above 0 and at most {value0}.": "Siła musi być większa od 0 i nie większa niż {value0}.",
  "This build's TensorFold engine does not offer control vectors yet, so the engine in use cannot take one.": "Ten silnik TensorFold nie obsługuje jeszcze wektora sterującego, więc obecny silnik go nie przyjmie.",
- "With a control vector in force, replies are steered toward the style or topic the file encodes. Only add-style vectors are supported; the engine refuses project vectors and files it cannot validate.": "Gdy wektor sterujący działa, odpowiedzi są kierowane ku stylowi lub tematowi zakodowanemu w pliku. Obsługiwane są tylko wektory addytywne (add); silnik odrzuca wektory project oraz pliki, których nie może zweryfikować."
+ "With a control vector in force, replies are steered toward the style or topic the file encodes. Only add-style vectors are supported; the engine refuses project vectors and files it cannot validate.": "Gdy wektor sterujący działa, odpowiedzi są kierowane ku stylowi lub tematowi zakodowanemu w pliku. Obsługiwane są tylko wektory addytywne (add); silnik odrzuca wektory project oraz pliki, których nie może zweryfikować.",
+ "Day-0 Hugging Face fallback": "Tryb awaryjny Day-0 Hugging Face",
+ "Runs unsupported Day-0 Hugging Face architectures through local Python transformers when native TensorFold has no kernel for the model type. Native TensorFold models always stay on the native engine and are never downgraded.": "Uruchamia nieobsługiwane architektury Day-0 z Hugging Face przez lokalny Python transformers, gdy natywny TensorFold nie ma jądra dla danego typu modelu. Natywne modele TensorFold zawsze działają na silniku natywnym i nigdy nie są degradowane.",
+ "This build's TensorFold engine does not offer Day-0 Hugging Face fallback yet.": "Silnik TensorFold w tej kompilacji nie oferuje jeszcze trybu awaryjnego Day-0 Hugging Face.",
+ "Enable Day-0 Hugging Face Transformers fallback": "Włącz tryb awaryjny Day-0 Hugging Face Transformers",
+ "In force in the loaded engine (--hf-fallback).": "Aktywny w załadowanym silniku (--hf-fallback).",
+ "Enabled · Passes --hf-fallback at the next engine launch.": "Włączony · Przekazuje --hf-fallback przy następnym uruchomieniu silnika.",
+ "Off by default · Only native TensorFold models run.": "Domyślnie wyłączony · Działają tylko natywne modele TensorFold.",
+ "Device mode": "Tryb urządzenia",
+ "Auto-detected by the local transformers runtime ({value0}).": "Wykrywany automatycznie przez lokalne środowisko transformers ({value0})."
 }

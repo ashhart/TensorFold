@@ -414,6 +414,16 @@ test "security: a hub tree path TensorFold reserves is refused, naming the path 
     // the planted name is not linked into the snapshot
     const planted = try std.fs.path.join(a, &.{ root, "models--Org--Reserved/snapshots/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee5/.tensorfold-save-pending" });
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, planted, .{}));
+
+    var out_u: std.Io.Writer.Allocating = .init(a);
+    var err_u: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expectEqual(@as(u8, 1), try pull.run(a, io, &out_u.writer, &err_u.writer, &env, root, "Org/ReservedUnicode"));
+    try std.testing.expect(std.mem.indexOf(u8, err_u.written(), "reserves") != null);
+
+    var out_a: std.Io.Writer.Allocating = .init(a);
+    var err_a: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expectEqual(@as(u8, 1), try pull.run(a, io, &out_a.writer, &err_a.writer, &env, root, "Org/AliasConfig"));
+    try std.testing.expect(std.mem.indexOf(u8, err_a.written(), "unsafe file path") != null);
 }
 
 test "pull refuses cache mutation while rm holds the cache directory" {

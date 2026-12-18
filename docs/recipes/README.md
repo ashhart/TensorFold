@@ -32,6 +32,7 @@ For agent-assisted contributions, read the [TensorFold contributor skill](SKILL.
 | Gemma 4 26B-A4B | [MLX, fused one-row decode](gemma-4.md) |
 | Gemma 4 31B | [Native Metal and CUDA, affine 4-bit](gemma-4-native.md) |
 | Gemma 4 12B | [Native Metal, affine 4-bit, MTP assistant](gemma-4-12b-native.md) |
+| DeepSeek-V4.1 | [Native Metal via `tensorfold-dsv41`, TFQ/FP8/EXL3 packs (experimental)](deepseek-v41-metal.md), [native CUDA asset preparation and serving (experimental)](deepseek-v41-cuda.md) |
 | DeepSeek-V4-Flash | [MLX on a 256 GB Mac, DSpark and MTP drafts](deepseek-v4-flash.md) |
 | DeepSeek-V4-Pro-Qwen3.5-9B on a DGX Spark | [MLX 4-bit on one GB10, thinking and drafts off](deepseek-v4-pro-qwen35-9b-cuda.md) |
 | Qwen3.6-35B-A3B | [MLX with MTP drafts, one-GPU CUDA](qwen3.6-moe.md) |

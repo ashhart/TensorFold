@@ -17,6 +17,7 @@ const dispatchQk = owner_mod.Drafter.dispatchQk;
 const max_ctx_batch = owner_mod.Drafter.max_ctx_batch;
 const sums_stride = owner_mod.Drafter.sums_stride;
 
+const bounds = @import("drafter_bounds.zig");
 const backlog = @import("drafter_backlog.zig");
 const BacklogPlan = backlog.Plan(window_size, max_ctx_batch);
 
@@ -24,14 +25,14 @@ const BacklogPlan = backlog.Plan(window_size, max_ctx_batch);
 const BacklogChunks = struct {
     d: *Drafter,
     pub fn encodeChunk(o: BacklogChunks, enc: *mtl.Encoder, c: backlog.Chunk) void {
-        o.d.encodeContextProject(enc, c.slot, c.first_pos, c.rows);
+        o.d.encodeContextProject(enc, c);
     }
 };
 
 pub const Methods = struct {
     /// Append every backlog chunk in one command buffer; a short unwrapped tail is left for `propose` to fuse.
     pub fn flushBacklog(self: *Drafter) !void {
-        const plan = BacklogPlan.make(self.committed_end, self.ctx_begin, self.ctx_end);
+        const plan = try BacklogPlan.make(self.committed_end, self.ctx_begin, self.ctx_end);
         self.ctx_begin = plan.clamped_begin;
         self.ctx_end = plan.clamped_end;
         try backlog.appendAll(self.ctx, BacklogChunks{ .d = self }, plan.chunks());
@@ -40,16 +41,18 @@ pub const Methods = struct {
     }
 
     pub fn runContextAppend(self: *Drafter, ring_slot: u32, first_pos: u32, rows: u32) !void {
+        const span = try bounds.contextSpan(window_size, max_ctx_batch, ring_slot, first_pos, rows);
         var cb = self.ctx.beginCommandBuffer();
         var enc = cb.beginCompute();
-        self.encodeContextProject(&enc, ring_slot, first_pos, rows);
+        self.encodeContextProject(&enc, span);
         enc.end();
         cb.commit();
         try self.ctx.waitIdle();
     }
 
-    pub fn encodeContextProject(self: *Drafter, enc: *mtl.Encoder, ring_slot: u32, first_pos: u32, rows: u32) void {
-        const tap_ref = self.ring_buf.view(@as(usize, ring_slot) * tap_width * 2);
+    pub fn encodeContextProject(self: *Drafter, enc: *mtl.Encoder, span: bounds.ContextSpan) void {
+        const rows = span.rows;
+        const tap_ref = self.ring_buf.view(@as(usize, span.slot) * tap_width * 2);
 
         // 1. Tap group sums -> fc [5120, 25600] -> hidden_norm + ctx_sums
         enc.setPipeline(self.p_row_sums);
@@ -91,7 +94,7 @@ pub const Methods = struct {
                 .num_kv_heads = num_kv_heads,
                 .qkv_stride = 2 * kv_width,
                 .is_ctx = 1,
-                .base_pos = first_pos,
+                .base_pos = span.first_pos,
                 .window = window_size,
                 .eps = eps,
             }, 7);

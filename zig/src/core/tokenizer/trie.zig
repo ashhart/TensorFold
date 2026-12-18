@@ -36,7 +36,7 @@ pub const Trie = struct {
         return t.nextCounted(s, from, null);
     }
 
-    fn matchAt(t: *const Trie, s: []const u8, i: usize, work: ?*MaskWork) ?Match {
+    pub fn matchAt(t: *const Trie, s: []const u8, i: usize, work: ?*MaskWork) ?Match {
         var node = t.first[s[i]];
         if (node == 0) return null;
         var best: ?Match = null;

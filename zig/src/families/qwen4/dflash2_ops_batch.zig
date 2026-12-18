@@ -52,7 +52,7 @@ pub fn attentionStreams(o: anytype, s: op.Attention) !op.View {
             .kv_heads = c.kv_heads,
             .dim = c.head_dim,
             .window = window - 1,
-            .causal = c.causal,
+            .causal = false,
             .scale = scale,
         }, &o.scratch, try y_all.subRows(row0, s.block));
     }

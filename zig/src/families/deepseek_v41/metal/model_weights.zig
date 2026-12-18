@@ -59,6 +59,12 @@ pub const Model = struct {
 
     /// Maps only the shards referenced by layers `first_layer..c.layers` plus top tensors (used by Metal tail stages).
     pub fn loadRange(a: std.mem.Allocator, io: std.Io, device: mtl.Device, queue: mtl.Queue, pack: *const host.pack.Pack, c: *const host.config.Config, first_layer: u32, limit: ?u64) !*Model {
+        const use_tfq6 = try @import("weights_tfq6.zig").detectActive(io, pack.dir, c, first_layer, pack.bound != null);
+        return loadRangeWith(a, io, device, queue, pack, c, first_layer, limit, use_tfq6);
+    }
+
+    /// Same as `loadRange` using the caller's validated TFQ sidecar decision.
+    pub fn loadRangeWith(a: std.mem.Allocator, io: std.Io, device: mtl.Device, queue: mtl.Queue, pack: *const host.pack.Pack, c: *const host.config.Config, first_layer: u32, limit: ?u64, use_tfq6: bool) !*Model {
         if (first_layer >= c.layers) return error.LayerOrder;
         const m = try a.create(Model);
         errdefer a.destroy(m);
@@ -69,7 +75,7 @@ pub const Model = struct {
         var made: usize = 0;
         errdefer for (layers[0..made]) |*l| l.deinit();
         for (layers, 0..) |*l, i| {
-            l.* = try weights.loadFrom(a, io, device, pack, c, first_layer + @as(u32, @intCast(i)), &map);
+            l.* = try weights.loadFromWith(a, io, device, pack, c, first_layer + @as(u32, @intCast(i)), &map, use_tfq6);
             made += 1;
         }
         var top = try weights.loadTopFrom(a, io, device, pack, c, &map);
@@ -77,7 +83,10 @@ pub const Model = struct {
         var bufs: std.ArrayList(mtl.Buffer) = .empty;
         defer bufs.deinit(a);
         try map.buffers(a, &bufs);
-        for (layers) |l| try bufs.appendSlice(a, &.{ l.arena, l.table });
+        for (layers) |l| {
+            try bufs.appendSlice(a, &.{ l.arena, l.table });
+            if (l.tfq6) |t| try bufs.appendSlice(a, &.{ t.shard_buf, t.desc_buf });
+        }
         try bufs.append(a, top.arena);
         var weights_bytes: u64 = 0;
         for (bufs.items) |b| weights_bytes += @as(u64, b.length());
@@ -111,8 +120,17 @@ pub const Model = struct {
     pub fn report(m: *const Model) Report {
         const s = m.map.stats;
         var arena: u64 = m.top.arena.length();
-        for (m.layers) |l| arena += l.arena.length() + l.table.length();
-        return .{ .shards = s.shards, .shard_bytes = s.wired, .zero_copy_tensors = s.tensors, .zero_copy_bytes = s.bytes, .refused_tensors = s.refused, .refused_bytes = s.refused_bytes, .arena_bytes = arena };
+        var tfq_shards: u32 = 0;
+        var tfq_bytes: u64 = 0;
+        for (m.layers) |l| {
+            arena += l.arena.length() + l.table.length();
+            if (l.tfq6) |t| {
+                tfq_shards += 1;
+                tfq_bytes += t.shard_bytes;
+                arena += t.desc_buf.length();
+            }
+        }
+        return .{ .shards = s.shards + tfq_shards, .shard_bytes = s.wired + tfq_bytes, .zero_copy_tensors = s.tensors, .zero_copy_bytes = s.bytes + tfq_bytes, .refused_tensors = s.refused, .refused_bytes = s.refused_bytes, .arena_bytes = arena };
     }
 };
 

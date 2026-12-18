@@ -4,6 +4,44 @@ const msw = @import("model_sleep_wake.zig");
 
 const gib: u64 = 1 << 30;
 
+test "sleep wake: terminal wake paths release waiter scratch before the next cycle" {
+    var counting = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    var sm = msw.SleepWakeMachine.init(counting.allocator(), .{ .disconnect_policy = .rollback_to_sleep });
+    defer sm.deinit();
+    try sm.beginWarmup();
+    try sm.finishWarmup();
+    try sm.sleepToHost();
+    const End = enum { complete, rollback, disconnect, timeout, fault };
+    for (0..3) |_| {
+        for (std.enums.values(End)) |ending| {
+            const generation = try sm.beginWake(0, 100);
+            for (1..64) |client| _ = try sm.joinWake(client);
+            try std.testing.expect(counting.allocated_bytes > counting.freed_bytes);
+            switch (ending) {
+                .complete => {
+                    try std.testing.expectEqual(msw.WakeCompletion.resident, try sm.completeWake(generation, 110));
+                    try sm.sleepToHost();
+                },
+                .rollback => try sm.rollbackWake(generation, .to_origin),
+                .disconnect => {
+                    for (0..64) |client| _ = sm.disconnectWakeWaiter(client);
+                    try std.testing.expectEqual(msw.WakeCompletion.rolled_back, try sm.completeWake(generation, 110));
+                },
+                .timeout => try std.testing.expect(sm.expireWakeIfStalled(110, 10)),
+                .fault => {
+                    try sm.markFaulted();
+                    try sm.resetFromFault();
+                    try sm.beginWarmup();
+                    try sm.finishWarmup();
+                    try sm.sleepToHost();
+                },
+            }
+            try std.testing.expect(sm.health().healthy_invariant_ok);
+            try std.testing.expectEqual(@as(usize, 0), counting.allocated_bytes - counting.freed_bytes);
+        }
+    }
+}
+
 fn sampleKey(slot: []const u8, rev: []const u8, layout: []const u8, gear: []const u8) msw.SpillKey {
     return .{
         .slot_hash = msw.hashBytes(slot),

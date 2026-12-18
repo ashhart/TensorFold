@@ -15,27 +15,25 @@ const lane = tf.dsv41_metal.exl3_lane;
 const moe = tf.exl3_tensorops_moe;
 const fmt = ex.format;
 const base = "dsv41 exl3 tensorops moe ";
-const experts = 16;
-const picks = 6;
+const cases = @import("exl3_moe_cases.zig");
+const Shared = @import("exl3_moe_shared.zig").Shared;
+const experts = cases.experts;
+const picks = cases.picks;
 const control_from = "0x83DCD12Du";
 const control_to = "0x83DCD12Eu";
 
-const Kind = enum { gate, up, down };
-const Mode = enum { low, high, books, control, tail };
-const Variant = struct { mode: Mode = .low };
+const Kind = cases.Kind;
+const Variant = cases.Variant;
+const sh = cases.sh;
+const halvesFor = cases.halvesFor;
 
-fn sh(rows: usize, n: usize, k: usize) c.Shape {
-    return .{ .rows = rows, .n = n, .k = k };
-}
-
-const served = [_]c.Shape{sh(16, 256, 512)};
-const why = "fp32 tensor sums of fp16 terms through the fused MoE epilogues, which must give the fast routed kernels' bytes";
+const why = "fused bf16 epilogues can hide reduced sums; the projection registrations carry independent accumulator stress";
 
 fn depth(s: c.Shape) usize {
     return s.k + 32;
 }
 
-pub fn spec(name: []const u8) c.Spec {
+pub fn spec(v: Variant, name: []const u8) c.Spec {
     return .{
         .name = name,
         .accum = .f32,
@@ -44,8 +42,8 @@ pub fn spec(name: []const u8) c.Spec {
         .out = .bf16,
         .nan = .{ .stated = "the routed and shared outputs match the fast kernels, NaN for NaN" },
         .replaces = "the fast routed EXL3 MoE kernels on the same inputs",
-        .tiles = .{ .{}, .{}, .{} },
-        .served = &served,
+        .tiles = .{ .{ .size = if (v.bm32) 96 else 16, .min = 16 }, .{ .size = 256, .step = 128, .min = 128 }, .{ .size = 256, .step = 128, .min = 128 } },
+        .served = if (v.mode == .shared or v.mode == .guard_control) &cases.shared else if (v.bm32) &cases.wide else &cases.served,
         .sums = .{ .f16 = 0, .bf16 = 0, .exact = false, .why = why },
     };
 }
@@ -90,27 +88,8 @@ fn dim(kind: Kind, hidden: usize, width: usize) struct { k: usize, n: usize } {
     return if (kind == .down) .{ .k = width, .n = hidden } else .{ .k = hidden, .n = width };
 }
 
-fn halvesFor(mode: Mode, kind: Kind, e: usize) u16 {
-    const kk = @backingInt(kind);
-    return switch (mode) {
-        .low => if ((e + kk) % 2 == 0) 4 else 6,
-        .high => switch ((e + kk) % 3) {
-            0 => 8,
-            1 => 10,
-            else => 12,
-        },
-        .books, .control, .tail => switch ((e + kk) % 5) {
-            0 => 4,
-            1 => 6,
-            2 => 8,
-            3 => 10,
-            else => 12,
-        },
-    };
-}
-
-fn bookFor(mode: Mode, kind: Kind, e: usize) fmt.Codebook {
-    if (mode != .books) return .mul1;
+pub fn bookFor(mode: cases.Mode, kind: Kind, e: usize) fmt.Codebook {
+    if (mode != .books and mode != .h5) return .mul1;
     return switch ((e + @backingInt(kind)) % 3) {
         0 => .mul1,
         1 => .mcg,
@@ -161,6 +140,8 @@ pub const Proj = struct {
     ids_h: []u32 = &.{},
     wts_h: []f32 = &.{},
     shared_h: []u16 = &.{},
+    shared_scratch: ?Shared = null,
+    scratch_capacity: moe.Scratch = undefined,
     last: Diff = .{ .max_abs = 0, .rel = 0, .nonfinite = 0, .bad = 0, .exact = 0 },
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, v: Variant, name: []const u8) !Proj {
@@ -177,8 +158,9 @@ pub const Proj = struct {
             const text = try std.mem.replaceOwned(u8, a, sources.core_exl3_tensorops_moe, control_from, control_to);
             defer a.free(text);
             if (std.mem.eql(u8, text, sources.core_exl3_tensorops_moe)) return error.ControlNotPlanted;
+            const planted = try moe.Pipelines.loadSource(device, text);
             p.pipes.tensorops_moe.?.deinit();
-            p.pipes.tensorops_moe = try moe.Pipelines.loadSource(device, text);
+            p.pipes.tensorops_moe = planted;
         }
         return p;
     }
@@ -193,6 +175,8 @@ pub const Proj = struct {
     }
 
     fn drop(p: *Proj) void {
+        if (p.shared_scratch) |*s| s.deinit(p.a);
+        p.shared_scratch = null;
         for (0..3) |k| for (0..experts) |e| {
             p.a.free(p.words[k][e]);
             p.a.free(p.su[k][e]);
@@ -218,10 +202,20 @@ pub const Proj = struct {
     }
 
     pub fn kernel(p: *Proj) g.Kernel {
-        return .{ .spec = spec(p.name), .ctx = p, .vt = &vt, .control = if (p.v.mode == .control) .shapes else null };
+        return .{ .spec = spec(p.v, p.name), .ctx = p, .vt = &vt, .control = if (p.v.mode == .control) .shapes else if (p.v.mode == .guard_control) .repeat else null };
     }
 
-    const vt = g.hooks(Proj);
+    const vt = blk: {
+        var hooks = g.hooks(Proj);
+        hooks.intact = intact;
+        break :blk hooks;
+    };
+
+    fn intact(ctx: *anyopaque) !bool {
+        const p: *Proj = @ptrCast(@alignCast(ctx));
+        if (p.shared_scratch) |*s| if (!s.intact()) return false;
+        return p.rig.intact();
+    }
 
     fn matrix(p: *const Proj, r: *const [3][experts][4]rig_.Ref, kind: Kind, e: usize) ex.Matrix {
         const d = dim(kind, p.shape.k, p.shape.n);
@@ -244,7 +238,14 @@ pub const Proj = struct {
         for (0..3) |kk| {
             const kind: Kind = @fromBackingInt(@intCast(kk));
             for (0..experts) |e| {
-                const w = try r.input(std.mem.sliceAsBytes(p.words[kk][e]));
+                const bytes = std.mem.sliceAsBytes(p.words[kk][e]);
+                const padded = try p.a.alloc(u8, bytes.len + 2);
+                defer p.a.free(padded);
+                const shift: usize = if (p.v.unaligned) 2 else 0;
+                @memset(padded, 0);
+                @memcpy(padded[shift..][0..bytes.len], bytes);
+                var w = try r.input(padded);
+                w.off += shift;
                 const su = try r.input(std.mem.sliceAsBytes(p.su[kk][e]));
                 const sv = try r.input(std.mem.sliceAsBytes(p.sv[kk][e]));
                 refs[kk][e][0] = w;
@@ -263,8 +264,11 @@ pub const Proj = struct {
         return .{ .buffer = base_ref.buf, .offset = base_ref.off + kind * experts * @sizeOf(ex.ExpertDescriptor) };
     }
 
-    pub fn prepare(p: *Proj, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
-        if (shape.rows == 0 or shape.rows > 2049 or shape.k == 0 or shape.n == 0) return false;
+    pub fn prepare(p: *Proj, requested: c.Shape, fill: g.Fill, seed: u64) !bool {
+        var shape = requested;
+        if (p.v.bm32) shape.rows = @max(65, shape.rows);
+        if (p.v.mode == .shared or p.v.mode == .guard_control) shape.rows = @max(3072, shape.rows);
+        if (shape.rows == 0 or shape.rows > 4097 or shape.k == 0 or shape.n == 0) return false;
         if (shape.k % 128 != 0 or shape.n % 128 != 0) return false;
         p.drop();
         p.shape = shape;
@@ -323,6 +327,14 @@ pub const Proj = struct {
         p.shared = try p.rig.input(std.mem.sliceAsBytes(p.shared_h));
         p.act = try p.rig.scratch(slots * shape.n * 2);
         p.eout = try p.rig.scratch(@max(2 * slots * shape.n, slots * shape.k) * 2);
+        p.scratch_capacity = .{ .act_bytes = slots * shape.n * 2, .eout_bytes = @max(2 * slots * shape.n, slots * shape.k) * 2 };
+        if (p.v.mode == .shared or p.v.mode == .guard_control) {
+            p.shared_scratch = try Shared.init(p.a, p.rig.device, @intCast(shape.rows), @intCast(shape.k), @intCast(shape.n));
+            const sc = &p.shared_scratch.?.scratch;
+            p.act = .{ .buf = sc.buf, .off = sc.act.off };
+            p.eout = .{ .buf = sc.buf, .off = sc.eout.off };
+            p.scratch_capacity = sc.moe_scratch;
+        }
         p.y = try p.rig.output(shape.rows * shape.k * 2);
         p.r_x = try p.rrig.input(std.mem.sliceAsBytes(p.x_h));
         p.r_picks = try p.rrig.input(std.mem.sliceAsBytes(p.ids_h));
@@ -335,7 +347,6 @@ pub const Proj = struct {
     }
 
     fn runFast(p: *Proj) !void {
-        if (p.v.mode == .tail) return;
         const pass = p.rrig.begin();
         for (p.ref_backing.items) |b| pass.e.useResource(b, mtl.ResourceUsage.read);
         const fp = if (p.pipes.fast) |*q| q else return error.FastPipelinesMissing;
@@ -355,7 +366,7 @@ pub const Proj = struct {
     }
 
     fn tensorCall(p: *Proj, e: mtl.ComputeEncoder, rows: u32, hidden: u32, width: u32) !bool {
-        return lane.expertsTensorOps(&p.pipes, e, .{ .buf = p.x.buf, .off = p.x.off }, p.tables(), .{ .buf = p.picks_ref.buf, .off = p.picks_ref.off }, .{ .buf = p.wts_ref.buf, .off = p.wts_ref.off }, .{ .buf = p.shared.buf, .off = p.shared.off }, .{ .buf = p.y.buf, .off = p.y.off }, .{ .buf = p.act.buf, .off = p.act.off }, .{ .buf = p.eout.buf, .off = p.eout.off }, rows, hidden, width, picks, 10.0, true);
+        return lane.expertsTensorOps(&p.pipes, e, .{ .buf = p.x.buf, .off = p.x.off }, p.tables(), .{ .buf = p.picks_ref.buf, .off = p.picks_ref.off }, .{ .buf = p.wts_ref.buf, .off = p.wts_ref.off }, .{ .buf = p.shared.buf, .off = p.shared.off }, .{ .buf = p.y.buf, .off = p.y.off }, .{ .buf = p.act.buf, .off = p.act.off }, .{ .buf = p.eout.buf, .off = p.eout.off }, p.scratch_capacity, rows, hidden, width, picks, 10.0, true);
     }
 
     pub fn run(p: *Proj) !void {
@@ -365,6 +376,7 @@ pub const Proj = struct {
         if (s.rows < 16) {
             const mp = p.pipes.tensorops_moe orelse return error.TensorOpsMoEMissing;
             try moe.encodeLaunch(&mp, pass.e, p.descView(p.descs, 0), p.descView(p.descs, 1), p.descView(p.descs, 2), view(p.picks_ref), view(p.wts_ref), view(p.shared), view(p.x), view(p.act), view(p.eout), view(p.y), .{
+                .scratch = p.scratch_capacity,
                 .rows = @intCast(s.rows),
                 .experts = experts,
                 .picks = picks,
@@ -375,6 +387,7 @@ pub const Proj = struct {
             });
         } else if (!try p.tensorCall(pass.e, @intCast(s.rows), @intCast(s.k), @intCast(s.n))) return error.TensorPathRefused;
         try p.rig.finish(pass);
+        if (p.v.mode == .guard_control) p.shared_scratch.?.scratch.buf.contents()[p.shared_scratch.?.scratch.meta.off] ^= 1;
         try p.runFast();
     }
 
@@ -390,6 +403,7 @@ pub const Proj = struct {
     }
 
     pub fn check(p: *Proj, gate: g.Gate) !?[]const u8 {
+        if (p.shared_scratch) |*s| if (!s.intact()) return "shared prompt metadata or neighboring canaries changed";
         const d = try p.compare();
         if (inexact(d)) |reason| return try std.fmt.bufPrint(&p.msg, "{s}: {d} differ, worst max_abs {e:.3}", .{ reason, d.moved, d.max_abs });
         if (gate == .nonfinite and d.nonfinite == 0) return "no output is non-finite: the planted values prove nothing";
@@ -411,6 +425,7 @@ pub const Proj = struct {
     }
 
     pub fn replaced(p: *Proj) ![]const u8 {
+        if (p.shared_scratch) |*s| if (!s.intact()) return error.PromptScratchChanged;
         return p.rrig.outputBytes();
     }
 };
@@ -418,30 +433,28 @@ pub const Proj = struct {
 pub const Suite = struct {
     a: std.mem.Allocator,
     probes: std.ArrayList(*Proj) = .empty,
-
-    const list = [_]struct { v: Variant, name: []const u8 }{
-        .{ .v = .{ .mode = .low }, .name = base ++ "h4/h6 mixed and empty experts" },
-        .{ .v = .{ .mode = .high }, .name = base ++ "h8/h10/h12 mixed experts" },
-        .{ .v = .{ .mode = .books }, .name = base ++ "mul1, mcg and inst3 codebooks" },
-        .{ .v = .{ .mode = .control }, .name = base ++ "control: the mul1 multiplier's last hex digit" },
-    };
+    projections: ?*@import("metal_dsv41_exl3_moe_projection.zig").Suite = null,
 
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {
         const s = try a.create(Suite);
         s.* = .{ .a = a };
         errdefer s.destroy();
-        for (list) |entry| {
-            if (only) |text| if (std.mem.indexOf(u8, entry.name, text) == null) continue;
-            const p = try a.create(Proj);
-            errdefer a.destroy(p);
-            p.* = try Proj.init(a, device, queue, entry.v, entry.name);
-            errdefer p.deinit();
-            try contract.register(a, &s.probes, kernels, p, p.kernel());
+        inline for (cases.list) |entry| {
+            const name = base ++ entry.name;
+            if (only == null or std.mem.indexOf(u8, name, only.?) != null) {
+                const p = try a.create(Proj);
+                errdefer a.destroy(p);
+                p.* = try Proj.init(a, device, queue, entry.v, name);
+                errdefer p.deinit();
+                try contract.register(a, &s.probes, kernels, p, p.kernel());
+            }
         }
+        s.projections = try @import("metal_dsv41_exl3_moe_projection.zig").Suite.create(a, device, queue, kernels, only);
         return s;
     }
 
     pub fn destroy(s: *Suite) void {
+        if (s.projections) |q| q.destroy();
         for (s.probes.items) |p| {
             p.deinit();
             s.a.destroy(p);
@@ -568,7 +581,7 @@ test "dsv41 exl3 suite: shared gateUp gives the exact SwiGLU and act_quant bytes
     try exact_bytes.require(a, p.rig.bytes(yq, n * 2), p.rig.bytes(ryq, n * 2));
 }
 
-test "dsv41 exl3 suite: tensorops moe chunks 2049 rows into two launches without a fallback on the tail" {
+test "dsv41 exl3 suite: tensorops moe chunks 4097 rows into two launches without a fallback on the tail" {
     const device = try mtl.Device.init();
     defer device.deinit();
     if (!device.tensorUnits()) return error.SkipZigTest;
@@ -576,10 +589,12 @@ test "dsv41 exl3 suite: tensorops moe chunks 2049 rows into two launches without
     defer queue.deinit();
     var p = try Proj.init(std.testing.allocator, device, queue, .{ .mode = .tail }, "moe tail");
     defer p.deinit();
-    try std.testing.expect(try p.prepare(sh(2049, 256, 512), .random, 0x2049));
+    try std.testing.expect(try p.prepare(sh(4097, 256, 512), .random, 0x4097));
     moe.resetStats();
     const pass = p.rig.begin();
-    try std.testing.expect(try p.tensorCall(pass.e, 2049, 512, 256));
+    try std.testing.expect(try p.tensorCall(pass.e, 4097, 512, 256));
     try p.rig.finish(pass);
     try std.testing.expectEqual(moe.Stats{ .tensorops = 2, .fallback = 0 }, moe.stats());
+    try p.runFast();
+    try exact_bytes.require(p.a, try p.rig.outputBytes(), try p.rrig.outputBytes());
 }

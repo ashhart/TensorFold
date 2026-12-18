@@ -202,24 +202,52 @@ pub fn userKey(a: Allocator, messages: []const Value) Allocator.Error!u64 {
     return h.final();
 }
 
+/// What a reply's turn leaves for the next one: the messages the client never saw, and the URLs its tools showed.
+pub fn kept(a: Allocator, hidden: []Value, shown: []const []const u8) ![]const u8 {
+    const o = try json.newObject(a);
+    try o.put(a, "hidden", .{ .array = hidden });
+    const urls = try a.alloc(Value, shown.len);
+    for (shown, urls) |url, *v| v.* = .{ .string = url };
+    try o.put(a, "seen", .{ .array = urls });
+    return json.stringify(a, .{ .object = o }, .{ .ascii = false });
+}
+
+/// A kept entry's hidden messages; an entry that is only an array holds them and no URLs.
+fn hiddenOf(v: Value) ?[]const Value {
+    if (v == .array) return v.array;
+    if (v != .object) return null;
+    const hidden = v.object.get("hidden") orelse return null;
+    return if (hidden == .array) hidden.array else null;
+}
+
 /// `messages` with every earlier reply's hidden messages back in front of it.
 pub fn splice(a: Allocator, store: *Store, messages: []const Value, salt: u64) Allocator.Error![]const Value {
+    return (try spliceShown(a, store, messages, salt)).messages;
+}
+
+pub const Spliced = struct { messages: []const Value, shown: []const []const u8 };
+
+/// `splice` and the URLs spliced turns' tools showed: text a tool wrote about a URL never replaces these.
+pub fn spliceShown(a: Allocator, store: *Store, messages: []const Value, salt: u64) Allocator.Error!Spliced {
     var out: std.ArrayList(Value) = .empty;
+    var shown: std.ArrayList([]const u8) = .empty;
     var found = false;
     for (messages, 0..) |m, i| {
         if (std.mem.eql(u8, role(m), "assistant")) if (store.get(a, try replyKey(a, messages, i) ^ salt)) |stored| {
             switch (json.parseText(a, stored) catch return error.OutOfMemory) {
-                .ok => |v| if (v == .array) {
+                .ok => |v| if (hiddenOf(v)) |hidden| {
                     if (!found) try out.appendSlice(a, messages[0..i]);
                     found = true;
-                    try out.appendSlice(a, v.array);
+                    try out.appendSlice(a, hidden);
+                    const urls: Value = if (v == .object) v.object.get("seen") orelse .null else .null;
+                    if (urls == .array) for (urls.array) |url| if (url == .string) try shown.append(a, url.string);
                 },
                 .err => {},
             }
         };
         if (found) try out.append(a, m);
     }
-    return if (found) out.items else messages;
+    return .{ .messages = if (found) out.items else messages, .shown = shown.items };
 }
 
 fn msg(a: Allocator, r: []const u8, content: []const u8) !Value {

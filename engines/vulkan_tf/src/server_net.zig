@@ -26,7 +26,11 @@ pub const net = struct {
     const TCP_NODELAY: c_int = 1;
     const SOL_SOCKET: c_int = if (is_windows or is_macos) 0xffff else 1;
     const SO_REUSEADDR: c_int = if (is_windows or is_macos) 0x0004 else 2;
+    const SO_SNDTIMEO: c_int = if (is_windows or is_macos) 0x1005 else 21;
+    const SO_RCVTIMEO: c_int = if (is_windows or is_macos) 0x1006 else 20;
     const SO_NOSIGPIPE: c_int = 0x1022;
+    pub const recv_timeout_ms: u32 = 5_000;
+    pub const send_timeout_ms: u32 = 30_000;
     const MSG_NOSIGNAL: c_int = if (!is_windows and !is_macos) 0x4000 else 0;
     const SIGPIPE: c_int = 13;
     const SIG_IGN: usize = 1;
@@ -111,6 +115,19 @@ pub const net = struct {
         }
     }
 
+    fn setOptTimeoutMs(s: Socket, opt: c_int, ms: u32) void {
+        if (comptime is_windows) {
+            const v: u32 = ms;
+            _ = win.setsockopt(s, SOL_SOCKET, opt, @ptrCast(&v), @sizeOf(u32));
+        } else {
+            const tv: std.c.timeval = .{
+                .sec = @intCast(ms / 1000),
+                .usec = @intCast((ms % 1000) * 1000),
+            };
+            _ = posix.setsockopt(s, SOL_SOCKET, opt, &tv, @sizeOf(std.c.timeval));
+        }
+    }
+
     pub fn acceptClient(srv: Socket) ?Socket {
         const c: Socket = if (comptime is_windows)
             win.accept(srv, null, null)
@@ -121,6 +138,8 @@ pub const net = struct {
         if (comptime is_macos) {
             setOptInt(c, SOL_SOCKET, SO_NOSIGPIPE, 1);
         }
+        setOptTimeoutMs(c, SO_RCVTIMEO, recv_timeout_ms);
+        setOptTimeoutMs(c, SO_SNDTIMEO, send_timeout_ms);
         return c;
     }
 
@@ -156,7 +175,7 @@ pub const net = struct {
     }
 };
 
-fn parseIpv4(host: []const u8) ?u32 {
+pub fn parseIpv4(host: []const u8) ?u32 {
     if (std.mem.eql(u8, host, "localhost")) return 0x7F000001;
     var parts = std.mem.splitScalar(u8, host, '.');
     var out: u32 = 0;

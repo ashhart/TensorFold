@@ -42,26 +42,28 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
     var batched = false;
     if (batchable(x)) {
         if (w.x3) |*xm| {
-            var wave: [4]ctx_.Ctx.Wave = undefined;
-            var wn: usize = 0;
-            wave[wn] = .{ .m = xm.m.wq_a, .in = s.hq, .out = s.qa };
-            wn += 1;
-            wave[wn] = .{ .m = xm.m.wkv, .in = s.hq, .out = s.kv };
-            wn += 1;
-            if (kv_src) {
-                const cw = xm.m.comp_wkv orelse return error.MissingProjection;
-                if (ratio == 1) {
-                    wave[wn] = .{ .m = cw, .in = s.hn, .out = s.lat };
-                    wn += 1;
-                } else {
-                    wave[wn] = .{ .m = cw, .in = s.hn, .out = s.cf, .f32_out = true };
-                    wn += 1;
-                    wave[wn] = .{ .m = xm.m.comp_wgate orelse return error.MissingProjection, .in = s.hn, .out = s.cg, .f32_out = true };
-                    wn += 1;
+            if (!kv_src or (xm.m.comp_wkv != null and (ratio == 1 or xm.m.comp_wgate != null))) {
+                var wave: [4]ctx_.Ctx.Wave = undefined;
+                var wn: usize = 0;
+                wave[wn] = .{ .m = xm.m.wq_a, .in = s.hq, .out = s.qa };
+                wn += 1;
+                wave[wn] = .{ .m = xm.m.wkv, .in = s.hq, .out = s.kv };
+                wn += 1;
+                if (kv_src) {
+                    const cw = xm.m.comp_wkv.?;
+                    if (ratio == 1) {
+                        wave[wn] = .{ .m = cw, .in = s.hn, .out = s.lat };
+                        wn += 1;
+                    } else {
+                        wave[wn] = .{ .m = cw, .in = s.hn, .out = s.cf, .f32_out = true };
+                        wn += 1;
+                        wave[wn] = .{ .m = xm.m.comp_wgate.?, .in = s.hn, .out = s.cg, .f32_out = true };
+                        wn += 1;
+                    }
                 }
+                try x.x3ProjWaveBatch(e, wave[0..wn], false);
+                batched = true;
             }
-            try x.x3ProjWaveBatch(e, wave[0..wn], false);
-            batched = true;
         }
     }
     if (!batched) {
@@ -103,7 +105,8 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
     if (ix_src) try g.rope(gp, e, s.ixq, s.ixqr, pos, table, R, c.index_heads, c.index_dim, @intCast(x.tables.positions));
     const cpos = x.byRatio(Meta.cpos, if (ratio > 0) ratio else 1);
     if (kv_src) {
-        if (w.x3) |*m| try x.x3Proj(e, m.m.ix_wk orelse return error.MissingProjection, s.latn, s.ik, false) else try g.mv(gp, e, s.latn, w.ix_wk.?, s.ik, R, D, c.index_dim, false);
+        const wk: ?weights.X3Matrix = if (w.x3) |*m| m.m.ix_wk else null;
+        if (wk) |v| try x.x3Proj(e, v, s.latn, s.ik, false) else try g.mv(gp, e, s.latn, w.ix_wk orelse return error.MissingProjection, s.ik, R, D, c.index_dim, false);
         try g.rope(gp, e, s.latn, s.latr, cpos, table, R, 1, D, @intCast(x.tables.positions));
     }
     e.barrier();
@@ -161,20 +164,21 @@ fn batchable(x: *const Ctx) bool {
     return if (x.p.x3) |*q| q.fast_decode != null else false;
 }
 
+/// One optional dense projection: its EXL3 group when present, else its dense bf16/f16 fallback.
+fn halfProj(x: *const Ctx, e: mtl.ComputeEncoder, x3: ?weights.X3Matrix, w: ?Ref, in: Ref, out: Ref, k: u32, n: u32, f32_out: bool) !void {
+    if (x3) |v| return x.x3ProjWave(e, v, in, out, f32_out);
+    return g.mv(&x.p.glue, e, in, w orelse return error.MissingProjection, out, x.rows, k, n, f32_out);
+}
+
 /// The KV source's compressor linears on hn (bf16 in the release): a bf16 latent at ratio 1, fp32 kv and gate above.
 fn compressIn(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, ratio: u32) !void {
     const c = x.c;
     const s = x.s;
-    const gp = &x.p.glue;
-    if (w.x3) |*m| {
-        const wkv = m.m.comp_wkv orelse return error.MissingProjection;
-        if (ratio == 1) return x.x3ProjWave(e, wkv, s.hn, s.lat, false);
-        try x.x3ProjWave(e, wkv, s.hn, s.cf, true);
-        return x.x3ProjWave(e, m.m.comp_wgate orelse return error.MissingProjection, s.hn, s.cg, true);
-    }
-    if (ratio == 1) return g.mv(gp, e, s.hn, w.comp_wkv.?, s.lat, x.rows, c.hidden, c.head_dim, false);
-    try g.mv(gp, e, s.hn, w.comp_wkv.?, s.cf, x.rows, c.hidden, c.head_dim, true);
-    try g.mv(gp, e, s.hn, w.comp_wgate.?, s.cg, x.rows, c.hidden, c.head_dim, true);
+    const x3kv: ?weights.X3Matrix = if (w.x3) |*m| m.m.comp_wkv else null;
+    const x3gate: ?weights.X3Matrix = if (w.x3) |*m| m.m.comp_wgate else null;
+    if (ratio == 1) return halfProj(x, e, x3kv, w.comp_wkv, s.hn, s.lat, c.hidden, c.head_dim, false);
+    try halfProj(x, e, x3kv, w.comp_wkv, s.hn, s.cf, c.hidden, c.head_dim, true);
+    return halfProj(x, e, x3gate, w.comp_wgate, s.hn, s.cg, c.hidden, c.head_dim, true);
 }
 
 /// The ratio-2 pool of each slot's rows over its carry into the latent, and the inputs kept to undo a draft row.

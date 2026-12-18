@@ -54,6 +54,8 @@ On devices with BF16 cooperative matrices (`VK_KHR_shader_bfloat16`), `VULKAN_TF
 Unset, blank or any other value keeps the FP16-emulated BF16 GEMM and its output bytes.
 `VULKAN_TF_GDN_CHUNK_SCAN=1` runs the Gated DeltaNet prefill recurrence over 16-row prefetched chunks with the default scan's per-row arithmetic; any other value keeps the default scan.
 
+The server refuses a request that a web page on another origin makes (403), and on a loopback address it also refuses a request whose `Host` does not name this machine, so a page the user visits can neither drive the model nor read its replies. Replies carry no `Access-Control-Allow-Origin` header unless `VULKAN_TF_CORS_ORIGIN` names one origin to allow, exactly as a browser sends it, for example `VULKAN_TF_CORS_ORIGIN=http://localhost:3000`. Clients that are not browsers, such as curl and the OpenAI SDKs, send no `Origin` and are served as before.
+
 Before an Inkling 2 load allocates anything, its weights, prefill scratch and KV are counted against the device-local heap less `VULKAN_TF_VRAM_RESERVE_MIB` (default `1024`, `0` for none), and a load that does not fit is refused.
 A chat request's `thinking_budget` (tokens, above 0) caps an Inkling 2 reply's thinking: past it, the next tokens close the thought and the answer follows; the DSpark drafter path ignores it and logs so.
 By default an Inkling 2 effort line renders as before; `VULKAN_TF_INK2_EFFORT_TEMPLATE=1` writes a numeric `reasoning_effort` in its shortest form (`0.5`, not `0.50`) and reads `chat_template_kwargs.reasoning_effort`.
@@ -120,3 +122,5 @@ Supported Ergo geometry allows at most 256 experts and 128 layers; larger counts
 
 
 See [Inkling memory errors and effort hints](docs/memory-and-effort.md) for load-budget diagnostics, warm-cache failures, KV growth and request effort precedence.
+
+Non-editable Python SDK installs do not search the current working directory for the shared library or CLI binary; set `VULKAN_TF_LIB` and `VULKAN_TF_BIN` when loading binaries outside the package tree.

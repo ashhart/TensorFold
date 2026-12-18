@@ -8,6 +8,8 @@ pub fn steps(b: *std.Build, test_step: *std.Build.Step) void {
         const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true });
         const root = b.createModule(.{ .root_source_file = b.path("zig/src/core/wsp_readout_test.zig"), .target = b.graph.host, .optimize = optimize, .imports = &.{.{ .name = "lanes", .module = lanes }} });
         step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root })).step);
+        const metal = b.createModule(.{ .root_source_file = b.path("zig/src/core/wsp_metal_test.zig"), .target = b.graph.host, .optimize = optimize, .imports = &.{.{ .name = "lanes", .module = lanes }} });
+        step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = metal })).step);
     }
     test_step.dependOn(step);
 }

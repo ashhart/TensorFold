@@ -82,6 +82,7 @@ pub const Plan = struct {
         if (o.streams == 0 or o.streams > 128) return p.reject("--parallel");
         const rows = try maxBatchRows(o);
         const call_rows = @min(@max(o.window, prefillWindow(o)), o.capacity);
+        // Wide passes keep last-only state and at most one logit row; all-row heads use the verify window.
         const logit_rows = try verifyRows(o);
         const scratch = try std.math.add(usize, extra_scratch, try scratchBytes(c, g, backend, .{ .rows = rows, .call_rows = call_rows, .logit_rows = logit_rows, .streams = o.streams, .capacity = o.capacity }));
         const layout = layout_opt orelse try @import("state_layout.zig").Layout.of(c, o.capacity);
@@ -108,6 +109,23 @@ pub const ScratchShape = struct { rows: usize, call_rows: usize, logit_rows: usi
 
 /// Scratch for one layer's temporaries over `s.rows` rows (finishLayer reuses them only after its residual write).
 pub fn scratchBytes(c: *const cfg.Config, g: qsa.Geometry, backend: Backend, s: ScratchShape) !usize {
+    if (backend == .cuda) {
+        var bytes = try @import("cuda_scratch_budget.zig").bytes(c, g, s);
+        // A borrowed MTP window retains its input preparation prefix below the layer mark.
+        if (c.mtp_layers > 0) {
+            var draft = s;
+            draft.rows = @min(s.rows, serving_window);
+            draft.call_rows = @min(s.call_rows, draft.rows);
+            draft.logit_rows = 1;
+            draft.streams = 1;
+            bytes = @max(bytes, try conservativeScratchBytes(c, g, backend, draft));
+        }
+        return bytes;
+    }
+    return conservativeScratchBytes(c, g, backend, s);
+}
+
+pub fn conservativeScratchBytes(c: *const cfg.Config, g: qsa.Geometry, backend: Backend, s: ScratchShape) !usize {
     var columns = try std.math.mul(usize, c.wide(), 64);
     for ([_]usize{ c.intermediate, c.lowrank, c.ple_dim, c.valueWidth(), c.convWidth(), g.projectionWidth() }) |n| columns = try std.math.add(usize, columns, try std.math.mul(usize, n, 8));
     var scratch = try std.math.mul(usize, try std.math.mul(usize, s.rows, columns), 2);
@@ -174,16 +192,18 @@ test "Qwen4 native admission: named geometry refusals and the complete device pa
             pub const Buffer = void;
         };
         var mock: Mock = .{};
-        const charged = routed.scratch - dense.scratch;
-        var arena: @import("arena.zig").Arena(Mock) = .{ .backend = &mock, .buffer = {}, .capacity = charged };
-        _ = try arena.take(routed.rows, c.experts, .bf16); // logits
-        _ = try arena.take(routed.rows, 1, .bf16); // shared gate
-        _ = try arena.take(routed.rows, c.hidden, .bf16); // mixed output y
-        _ = try arena.take(routed.rows, c.top_k, .i32); // picks
-        _ = try arena.take(routed.rows, c.top_k, .bf16); // weights
-        _ = try arena.take(routed.rows, c.top_k * c.hidden, .bf16); // expert output
-        _ = try arena.take(routed.rows, c.top_k * c.intermediate, .bf16); // expert activations
-        try t.expect(charged - arena.used <= 7 * 15);
+        if (backend == .metal) {
+            const charged = routed.scratch - dense.scratch;
+            var arena: @import("arena.zig").Arena(Mock) = .{ .backend = &mock, .buffer = {}, .capacity = charged };
+            _ = try arena.take(routed.rows, c.experts, .bf16); // logits
+            _ = try arena.take(routed.rows, 1, .bf16); // shared gate
+            _ = try arena.take(routed.rows, c.hidden, .bf16); // mixed output y
+            _ = try arena.take(routed.rows, c.top_k, .i32); // picks
+            _ = try arena.take(routed.rows, c.top_k, .bf16); // weights
+            _ = try arena.take(routed.rows, c.top_k * c.hidden, .bf16); // expert output
+            _ = try arena.take(routed.rows, c.top_k * c.intermediate, .bf16); // expert activations
+            try t.expect(charged - arena.used <= 7 * 15);
+        }
         try t.expectEqual(dense.auxiliary, routed.auxiliary);
         c.top_k = 9;
         try t.expectError(error.Qwen4RouterGeometry, Plan.make(&c, backend, 0, options, &p));

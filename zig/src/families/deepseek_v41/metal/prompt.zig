@@ -112,11 +112,16 @@ pub const Prompt = struct {
     ix: []i64 = &.{},
 
     pub fn init(device: mtl.Device, c: *const Config, o: Opts, limit: u32) !Prompt {
+        return initWith(device, c, o, limit, false);
+    }
+
+    pub fn initWith(device: mtl.Device, c: *const Config, o: Opts, limit: u32, with_tfq6: bool) !Prompt {
         const d = try check(c);
         if (o.chunk == 0 or o.head_rows == 0 or o.head_rows > keptOf(c, o) or o.taps_rows > c.window) return error.BadRows;
         if (c.layers > 64) return error.TooManyLayers;
         var s = try Scratch.init(device, c, o.chunk, o.ix_rows, limit);
         errdefer s.deinit();
+        if (with_tfq6) try s.initTfq6(device, c);
         var b = try Bufs.init(device, c, o.chunk, @max(o.head_rows, score_rows), o.taps_rows);
         errdefer b.deinit();
         const ix = try std.heap.page_allocator.alloc(i64, 3 * @as(usize, o.chunk) * c.engram_layers.len * c.hashCols());
@@ -247,7 +252,11 @@ pub const Prompt = struct {
         const x = p.px(env, slot, a, b);
         const bb = &p.b;
         try g.embed(&env.p.glue, ch.e, env.model.top.embed, bb.ids, bb.streams[0], bb.pres[0], rows, c.hidden, c.vocab);
-        if (p.images) |im| im.merge(ch.e, bb.streams[0], a, b);
+        ch.e.barrier();
+        if (p.images) |im| {
+            im.merge(ch.e, bb.streams[0], a, b);
+            ch.e.barrier();
+        }
         var i: u32 = 0;
         var mark: usize = 0;
         while (i < p.d) : (i += 1) {
@@ -282,6 +291,7 @@ pub const Prompt = struct {
         const H = c.hidden;
         g.scatter(&env.p.glue, e, x.at(bb.streams[at], b - m, 8 * H), whole(tail.x), dest, m, 8 * H, 1);
         g.scatter(&env.p.glue, e, x.at(bb.pres[at], b - m, 16), whole(tail.pre), dest, m, 16, 1);
+        e.barrier();
     }
 
     /// Between command buffers: the open one committed, Engram layer index `li`'s rows [r0, r1) read and written.
@@ -387,6 +397,7 @@ pub const Prompt = struct {
             g.scatter(&env.p.glue, ch.e, plus(whole(tail.x), @as(usize, span[0]) * 8 * H), bb.streams[0], dest, span[2], 8 * H, 1);
             g.scatter(&env.p.glue, ch.e, plus(whole(tail.pre), @as(usize, span[0]) * 16), bb.pres[0], dest, span[2], 16, 1);
         }
+        ch.e.barrier();
         const T: u32 = @intCast(c.dspark_targets.len);
         var ran: u32 = p.d;
         for (p.d..c.layers) |li| {
@@ -421,8 +432,11 @@ pub const Prompt = struct {
                 const hn = plus(bb.hfn, @as(usize, h0 - (n - p.head)) * H * 2);
                 const lg = plus(bb.logits, @as(usize, h0 - (n - p.head)) * c.vocab * 4);
                 cl.hcpre(env.p, ch.e, x.at(bb.streams[last], h0, 8 * H), x.at(bb.pres[last], h0, 16), hr, b - h0, H);
+                ch.e.barrier();
                 g.rmsnorm(&env.p.glue, ch.e, hr, env.model.top.norm, hn, b - h0, H, c.eps);
+                ch.e.barrier();
                 if (env.model.top.head_x3) |m| try x.x3Proj(ch.e, m, hn, lg, b - h0, true) else try g.mv(&env.p.glue, ch.e, hn, env.model.top.head, lg, b - h0, H, c.vocab, true);
+                ch.e.barrier();
                 ch.spent(mark);
             }
         }
@@ -535,16 +549,28 @@ pub const Prompt = struct {
         const ep = &x.p.engram;
         const b = &p.b;
         const call = forward.engramCall(x.c, rows);
-        // an EXL3 pack's wkv is a trellis group, the release's an FP8 projection
-        const x3: ?weights.X3Matrix = if (l.x3) |*m| m.m.engram_wkv orelse return error.EngramWeightsMissing else null;
-        const kn = if (x3) |v| [2]usize{ v.k, v.n } else [2]usize{ w.wkv.k, w.wkv.n };
+        // an EXL3 pack's wkv is a trellis group, its dense sibling bf16, the release's an FP8 projection
+        const x3: ?weights.X3Matrix = if (l.x3) |*m| m.m.engram_wkv else null;
+        const bf16: ?weights.DenseHalf = if (l.x3 != null) w.wkv_bf16 else null;
+        if (l.x3 != null and x3 == null and bf16 == null) return error.EngramWeightsMissing;
+        if (x3 != null and bf16 != null) return error.BadEngramShape;
+        if ((x3 != null or bf16 != null) and (w.wkv.n != 0 or w.wkv.k != 0)) return error.BadEngramShape;
+        const kn = if (x3) |v| [2]usize{ v.k, v.n } else if (bf16) |v| [2]usize{ v.k, v.n } else [2]usize{ w.wkv.k, w.wkv.n };
         if (kn[0] != call.cols * eng.head or kn[1] != call.n) return error.BadEngramShape;
         const st = plus(streams, @as(usize, r0) * 8 * x.c.hidden);
         try eng.encodeAq(ep, e, cv(eng.Ref, plus(b.rows[li], @as(usize, r0) * kn[0] * 2)), cv(eng.Ref, b.emb), call);
+        e.barrier();
         const mma = pipelines.fp8_mma;
-        if (x3) |v| try x.x3Proj(e, v, b.emb, b.ekv, rows, false) else try mma.encode(&x.p.mma, e, cv(mma.Ref, b.emb), cv(mma.Ref, w.wkv.w), cv(mma.Ref, w.wkv.s), cv(mma.Ref, b.ekv), .{ .k = w.wkv.k, .n = w.wkv.n, .rows = rows, .out = .bf16 });
+        if (x3) |v| {
+            try x.x3Proj(e, v, b.emb, b.ekv, rows, false);
+        } else if (bf16) |v| {
+            try x.mv(e, b.emb, v.w, b.ekv, rows, v.k, v.n, false);
+        } else try mma.encode(&x.p.mma, e, cv(mma.Ref, b.emb), cv(mma.Ref, w.wkv.w), cv(mma.Ref, w.wkv.s), cv(mma.Ref, b.ekv), .{ .k = w.wkv.k, .n = w.wkv.n, .rows = rows, .out = .bf16 });
+        e.barrier();
         try eng.encodeGate(ep, e, cv(eng.Ref, st), cv(eng.Ref, b.ekv), cv(eng.Ref, w.q), cv(eng.Ref, w.k), cv(eng.Ref, plus(b.mask, r0)), cv(eng.Ref, b.gate), call);
+        e.barrier();
         try eng.encodeAdd(ep, e, cv(eng.Ref, st), cv(eng.Ref, b.ekv), cv(eng.Ref, b.gate), cv(eng.Ref, st), call);
+        e.barrier();
     }
 };
 

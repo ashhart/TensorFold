@@ -428,3 +428,7 @@ test "CUDA TFQ v6: a Col-TP slice keeps a padded last block's checkpoint rows, a
     try std.testing.expectEqual(@as(u32, 128), (try full.sliceRows(384, 128)).effN());
     try std.testing.expectEqual(@as(u32, 1), base.pickSplitK(4096, 14336, 0));
 }
+
+test {
+    _ = @import("tfq6_smem_dedup_test.zig");
+}

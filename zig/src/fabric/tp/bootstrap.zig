@@ -39,6 +39,11 @@ pub const Bootstrap = struct {
         var b: Bootstrap = .{ .rank = cfg.rank, .world = cfg.world, .timeout_ns = cfg.connect_timeout_ns, .secret = cfg.secret };
         errdefer b.close();
         if (cfg.world == 1) return b;
+        // with no key file every rank proves its account's own key, which another account on this host cannot read
+        if (cfg.own_key) b.secret = auth.Secret.hostLocal() catch |e| {
+            log.warn("tp bootstrap: rank {d} has no key to prove: {s}", .{ cfg.rank, auth.explain(e) orelse @errorName(e) });
+            return error.Unproven;
+        };
         if (cfg.rank == 0) {
             const at = try sock.listenHost(cfg.listen, cfg.master);
             const l = try sock.listen(at.host, cfg.link_port);

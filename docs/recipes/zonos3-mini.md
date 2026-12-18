@@ -820,7 +820,9 @@ python3 tools/zig/zonos3_test_page.py --upstream 127.0.0.1:8080 --port 8081
   replace; takes, seed and decoder; "find the words' times" shows the aligner's timings. Each edited take is listed
   with its seed (read from the reply's text, as a JSON number would round a 64-bit seed) and the regions replaced.
 
-It adds no authentication; it binds 127.0.0.1 unless `--bind` says otherwise. Checked by driving it in headless
+It adds no authentication; it binds 127.0.0.1 unless `--bind` says otherwise. On loopback binds it rejects non-loopback
+`Host` headers; on every bind it rejects cross-origin `Origin` headers and requires `Content-Type: application/json`
+with a bounded `Content-Length` on `POST`. Checked by driving it in headless
 Chromium against the served build: the lists filled (29 voices, 2 decoders, 65 controls, 44 languages); a plain
 reply; a reply with a pronunciation group, a pause, a speaking rate, `full_mr`, LACI, a whole-reply control and a
 span on a word after both markers sent as typed (the span's positions counted on the text sent, and found to cover

@@ -51,10 +51,11 @@ def install(app, bench_go, cat, chore, copy_name, creating, eng, engine_get, gat
                 "peers": [{"id": p["id"], "name": p["name"]} for p in peers.all()]}
 
     @app.get("/api/living/copies/{name}/runs")
+    @probes
     def living_runs(name: str):
         """The Bench runs made on this copy, newest first, with the facts it held then."""
 
-        copy_name(name)
+        copy_name(name, must_exist=True)
         out = []
         for r in runner.store.runs(200):
             doc = runner.store.run(r["id"]) or {}
@@ -179,10 +180,11 @@ def install(app, bench_go, cat, chore, copy_name, creating, eng, engine_get, gat
                         headers={"Content-Disposition": f'attachment; filename="{name}-model-card.md"'})
 
     @app.get("/api/living/copies/{name}/manifest")
+    @probes
     def living_manifest(name: str):
         """For another machine of the fleet fetching this copy: each file's hash and size, and its record."""
 
-        copy_name(name)
+        copy_name(name, must_exist=True)
         settled(name)
         try:
             return living_versions.current(name)
@@ -190,8 +192,9 @@ def install(app, bench_go, cat, chore, copy_name, creating, eng, engine_get, gat
             raise HTTPException(404, f"no living copy named {name}") from exc
 
     @app.get("/api/living/copies/{name}/file")
+    @probes
     def living_file(name: str, rel: str):
-        copy_name(name)
+        copy_name(name, must_exist=True)
         settled(name)
         if not living_versions.safe_rel(rel):
             raise HTTPException(404, "no such file in the copy")

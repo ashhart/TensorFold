@@ -69,9 +69,10 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step, build_options: *std.Buil
     const submission = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen27/submission.zig"), .target = b.graph.host, .imports = &.{.{ .name = "metal", .module = real_metal }} });
     const submission_step = b.step("test-qwen27-metal4-host", "Check Qwen27 queue selection and record Metal submission without shaders");
     submission_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = submission })).step);
+    const command = b.createModule(.{ .root_source_file = b.path("zig/src/metal/command.zig"), .target = b.graph.host, .link_libc = true });
+    if (b.graph.host.result.os.tag == .macos) command.linkSystemLibrary("objc", .{});
+    submission_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = command, .filters = &.{"Metal submission stages:"} })).step);
     if (b.graph.host.result.os.tag == .macos) {
-        const command = b.createModule(.{ .root_source_file = b.path("zig/src/metal/command.zig"), .target = b.graph.host, .link_libc = true });
-        command.linkSystemLibrary("objc", .{});
         submission_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = command, .filters = &.{"Metal submission:"} })).step);
     }
     const mtp_flags = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/native/qwen27_mtp_flags.zig"), .target = b.graph.host }) }));

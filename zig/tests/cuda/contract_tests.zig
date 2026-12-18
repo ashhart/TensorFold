@@ -114,6 +114,8 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer rank_sum.unload();
     var kernels: std.ArrayList(g.Kernel) = .empty;
     defer kernels.deinit(a);
+    const gumbel = try @import("contract_dsv41_gumbel.zig").Set.init(gpu, s, a, &kernels);
+    defer gumbel.deinit();
     try sk1.append(a, &kernels);
     try prefill_v2.append(a, &kernels);
     const exact_tiles = try @import("contract_qmmf_exact.zig").Registrations.create(a, gpu, s, lane, cap, &kernels);

@@ -39,8 +39,8 @@ pub const RateSpec = struct {
 
 pub const rate_specs = [13]RateSpec{
     .{ .k_sc = 0, .f_bits = 0, .a_mul = 0, .b_mul = 0, .bias_byte = 0, .w_c = 0, .w_tot = 0, .unit_u32 = 0 },
-    .{ .k_sc = 0, .f_bits = 0, .a_mul = 0, .b_mul = 0, .bias_byte = 0, .w_c = 0, .w_tot = 0, .unit_u32 = 0 },
-    .{ .k_sc = 0, .f_bits = 0, .a_mul = 0, .b_mul = 0, .bias_byte = 0, .w_c = 0, .w_tot = 0, .unit_u32 = 0 },
+    .{ .k_sc = 2, .f_bits = 0, .a_mul = 1, .b_mul = 0, .bias_byte = 98, .w_c = 4, .w_tot = 4, .unit_u32 = 0x3D99999A },
+    .{ .k_sc = 4, .f_bits = 0, .a_mul = 1, .b_mul = 0, .bias_byte = 98, .w_c = 8, .w_tot = 8, .unit_u32 = 0x3DC28F5C },
     .{ .k_sc = 6, .f_bits = 0, .a_mul = 1, .b_mul = 0, .bias_byte = 98, .w_c = 12, .w_tot = 12, .unit_u32 = 0x3DD1EB85 },
     .{ .k_sc = 8, .f_bits = 0, .a_mul = 1, .b_mul = 0, .bias_byte = 98, .w_c = 16, .w_tot = 16, .unit_u32 = 0x3DE56042 },
     .{ .k_sc = 6, .f_bits = 1, .a_mul = 1, .b_mul = 6, .bias_byte = 92, .w_c = 12, .w_tot = 20, .unit_u32 = 0x3DC7AE14 },
@@ -144,7 +144,7 @@ comptime {
 pub const Error = error{ InvalidTfq6Shard, InvalidTfq6Rate, InvalidTfq6Geometry, Tfq6ChecksumMismatch, Tfq6Overflow };
 
 pub fn validRateX2(rate_x2: u32) bool {
-    return rate_x2 >= 3 and rate_x2 <= 12;
+    return rate_x2 >= 1 and rate_x2 <= 12;
 }
 pub fn rateSpec(rate_x2: u32) Error!RateSpec {
     return if (validRateX2(rate_x2)) rate_specs[rate_x2] else error.InvalidTfq6Rate;

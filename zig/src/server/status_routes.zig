@@ -220,6 +220,7 @@ pub fn dashboard(srv: *Server, conn: *Conn, a: Allocator) void {
     if (!srv.config.dashboard) return routes.unknown(conn, a);
     conn.startResponse(200, null) catch return;
     conn.addHeader("Content-Type", "text/html; charset=utf-8") catch return;
+    @import("page_headers.zig").add(conn, "frame-ancestors 'none'") catch return;
     var len: [24]u8 = undefined;
     conn.addHeader("Content-Length", std.fmt.bufPrint(&len, "{d}", .{dashboard_page.len}) catch return) catch return;
     conn.finish(dashboard_page) catch {};

@@ -1,0 +1,16 @@
+{
+  "Canvas Preview": "キャンバスプレビュー",
+  "Copy HTML": "HTMLをコピー",
+  "Copy failed.": "コピーに失敗しました。",
+  "HTML Preview": "HTMLプレビュー",
+  "HTML copied to clipboard.": "HTMLをクリップボードにコピーしました。",
+  "HTML saved.": "HTMLを保存しました。",
+  "Isolated sandbox (scripts only, no app or network access)": "分離されたサンドボックス（スクリプトのみ、アプリやネットワークへのアクセスなし）",
+  "Live preview": "ライブプレビュー",
+  "Preview HTML/SVG artifact": "HTML/SVGアーティファクトをプレビュー",
+  "Reload": "再読み込み",
+  "SVG Preview": "SVGプレビュー",
+  "Sandboxed preview": "サンドボックスプレビュー",
+  "Save HTML…": "HTMLを保存…",
+  "Save failed.": "保存に失敗しました。"
+}

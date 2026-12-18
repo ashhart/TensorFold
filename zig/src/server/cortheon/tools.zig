@@ -106,15 +106,15 @@ pub fn run(web: Web, a: Allocator, call: Value, today: []const u8, max_chars: us
         var urls: std.ArrayList([]const u8) = .empty;
         for (found.results) |r| {
             try urls.append(a, r.url);
-            try seen.add(a, r.url);
+            try seen.show(a, r.url);
         }
         return .{ .kind = .search, .subject = query, .ok = true, .text = try formatSearch(a, query, found, today), .sources = urls.items };
     }
     const url = (try argument(a, call, "url")) orelse return .{ .kind = .fetch, .subject = "", .ok = false, .text = "cortheon_fetch needs an http or https \"url\" string." };
     if (!seen.allows(a, url)) return .{ .kind = .fetch, .subject = url, .ok = false, .text = try std.fmt.allocPrint(a, "cortheon_fetch could not read {s}: {s}.", .{ url, why(error.Unseen) }) };
     const page = web.fetch(web.ctx, a, url, max_chars, focus) catch |e| return .{ .kind = .fetch, .subject = url, .ok = false, .text = try std.fmt.allocPrint(a, "cortheon_fetch could not read {s}: {s}.", .{ url, why(e) }) };
-    try seen.add(a, page.url);
-    for (page.links) |l| try seen.add(a, l);
+    try seen.show(a, page.url);
+    for (page.links) |l| try seen.show(a, l);
     const one = try a.alloc([]const u8, 1);
     one[0] = page.url;
     return .{ .kind = .fetch, .subject = url, .ok = page.status < 400, .text = try formatPage(a, page, today), .sources = one };

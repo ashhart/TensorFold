@@ -40,16 +40,23 @@ pub fn Kernels(comptime cuda: type) type {
             k.* = undefined;
         }
         pub fn encode(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize) !void {
-            return k.testEncode(b, rows, v, tail_stride, .production, 0);
+            return k.testEncodeMode(b, rows, v, tail_stride, .production, 0, false);
+        }
+        pub fn encodeLastOnly(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize, last_only: bool) !void {
+            return k.testEncodeMode(b, rows, v, tail_stride, .production, 0, last_only);
         }
         pub fn testEncode(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize, control: @import("ple_control_source.zig").Control, repeat: u32) !void {
+            return k.testEncodeMode(b, rows, v, tail_stride, control, repeat, false);
+        }
+        fn testEncodeMode(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize, control: @import("ple_control_source.zig").Control, repeat: u32, last_only: bool) !void {
             const c = k.c;
             const wide = c.wide();
             const functions = if (control == .production) k.f else (k.controls orelse return error.Qwen4PleControls)[(@backingInt(control) - 1) * 2 ..][0..2].*;
             const tail_rows = (c.ple_conv - 1) * c.ngram;
-            if (rows == 0 or rows > 128 or rows * wide > std.math.maxInt(c_int) or tail_stride % 16 != 0) return error.Qwen4PleGeometry;
+            const max_rows: usize = if (last_only) 8192 else 128;
+            if (rows == 0 or rows > max_rows or rows * wide > std.math.maxInt(c_int) or tail_stride % 16 != 0) return error.Qwen4PleGeometry;
             const tail = try std.math.mul(usize, tail_rows, wide * 2);
-            const kept = try std.math.add(usize, try std.math.mul(usize, rows - 1, tail_stride), tail);
+            const kept = if (last_only) tail else try std.math.add(usize, try std.math.mul(usize, rows - 1, tail_stride), tail);
             const needs = [_]usize{ rows * (wide + c.hidden) * 2, rows * wide * 2, wide * 4, wide * 4, wide * 4, rows * wide * 2, rows * wide * 2, rows * c.streams * 4, wide * c.ple_conv * 4, tail, tail + rows * wide * 2, kept };
             if (b.stream.d != k.module.d) return error.Qwen4PleContext;
             var pointers: [12]u64 = undefined;
@@ -84,7 +91,11 @@ pub fn Kernels(comptime cuda: type) type {
             try cuda.launch.launch(functions[1], .{ .grid = .{ .x = @intCast(rows), .y = @intCast((wide + 511) / 512) }, .block = .{ .x = 512 } }, b.stream, &a);
             try b.copy(v[10].buffer.*, v[10].offset, v[9].buffer.*, v[9].offset, tail);
             try b.copy(v[10].buffer.*, v[10].offset + tail, v[6].buffer.*, v[6].offset, rows * wide * 2);
-            for (0..rows) |r| try b.copy(v[11].buffer.*, v[11].offset + r * tail_stride, v[10].buffer.*, v[10].offset + (r + 1) * wide * 2, tail);
+            if (last_only) {
+                try b.copy(v[11].buffer.*, v[11].offset, v[10].buffer.*, v[10].offset + rows * wide * 2, tail);
+            } else {
+                for (0..rows) |r| try b.copy(v[11].buffer.*, v[11].offset + r * tail_stride, v[10].buffer.*, v[10].offset + (r + 1) * wide * 2, tail);
+            }
         }
     };
 }

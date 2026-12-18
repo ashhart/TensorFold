@@ -183,6 +183,27 @@ export function registerEngineIpc(engine: () => EngineService | null, options: {
     })
   })
 
+  handle('engine:hfFallback', async () => {
+    requireSecurityRole('operator', 'read the Day-0 Hugging Face fallback setting')
+    return svc().hfFallbackSnapshot()
+  })
+
+  handle('engine:setHfFallback', async (_e, enabled: unknown) => {
+    requireSecurityRole('operator', 'change the Day-0 Hugging Face fallback setting')
+    if (typeof enabled !== 'boolean') throw new Error('Day-0 Hugging Face fallback setting must be on or off.')
+    return operation(async () => {
+      const snapshot = await svc().setHfFallback(enabled)
+      try {
+        await auditEvent('engine.hfFallback', { hfFallbackEnabled: snapshot.hfFallbackEnabled })
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        const state = snapshot.hfFallbackEnabled ? 'enabled' : 'disabled'
+        throw new Error(`Day-0 Hugging Face fallback is now ${state}, but recording the audit log failed: ${detail}`, { cause: error })
+      }
+      return snapshot
+    })
+  })
+
   handle('engine:learning', async () => {
     requireSecurityRole('operator', 'read the Living Weights graph')
     return svc().learningSnapshot()

@@ -54,7 +54,7 @@ Without the flag, the server makes no searches and reads no web pages.
 
 The instruction filter is a heuristic, and it can miss a page written to steer the model, such as one that splits an order across a line break.
 So `cortheon_fetch` reads only URLs the conversation has already shown: search results, links on pages it has read, and URLs in the user's, the system prompt's or a tool's messages.
-A URL that appears only in the model's own replies does not count, so a steered model cannot build one that carries conversation text.
+A URL that appears only in the model's own replies does not count, so a steered model cannot build one that carries conversation text. The same holds for a URL the model passed to a tool and the tool's message quoted back, such as a refused fetch or a search query: on later turns the server keeps the list of URLs its tools showed, and does not read their messages again for more.
 The one exception is a package registry's JSON for a single named package: `https://pypi.org/pypi/NAME/json`, `https://registry.npmjs.org/NAME/latest` and `https://crates.io/api/v1/crates/NAME`, with a version allowed in place of `latest`.
 A name there is at most 64 characters, so that is the most a registry request could carry.
 A refused fetch tells the model to search for the page instead.

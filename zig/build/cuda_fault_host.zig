@@ -7,6 +7,10 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, flashnext: *std.Build.Modul
     var rule_imports = flashnext.import_table.iterator();
     while (rule_imports.next()) |entry| rule_tests.addImport(entry.key_ptr.*, entry.value_ptr.*);
     b.step("test-flashnext-draft-rule-host", "Shared greedy drafting keeps the configured confidence without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = rule_tests })).step);
+    const dflash = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_dflash2_host_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
+    var dflash_imports = flashnext.import_table.iterator();
+    while (dflash_imports.next()) |entry| dflash.addImport(entry.key_ptr.*, entry.value_ptr.*);
+    b.step("test-flashnext-dflash2-host", "DFlash2 lane ownership, failed uploads and drain recovery without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dflash, .filters = &.{"DFlash2"} })).step);
     b.step("test-cuda-context-health-host", "Sticky CUDA context faults and real graph-instantiation refusal without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{ "CUDA context health:", "CUDA graph refusal:" } })).step);
     b.step("test-flashnext-loader-host", "The threaded NVFP4 expert loader: the loop's words, no pinned or device memory left after a failed load, geometry first").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = flashnext, .filters = &.{"Flash Next expert loader:"} })).step);
     b.step("test-flashnext-completion-host", "Actual CUDA sequence rollback drains asynchronous destinations before release").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"Flash Next completion:"} })).step);

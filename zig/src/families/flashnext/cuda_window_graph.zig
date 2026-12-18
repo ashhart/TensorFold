@@ -79,17 +79,47 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         };
 
-        /// Every buffer a pass takes from a sequence's tables as one value.
-        pub fn pieces(seq: anytype) u64 {
+        /// Page table descriptor of a sequence or view.
+        fn seqPg(seq: anytype) @import("cuda_glue.zig").NS(S).Pg {
             const SeqT = switch (@typeInfo(@TypeOf(seq))) {
                 .pointer => |p| p.child,
                 else => @TypeOf(seq),
             };
+            return if (@hasField(SeqT, "pg")) seq.pg else seq.pg();
+        }
+
+        /// Page table descriptor of a draft or test fixture.
+        fn draftPg(d: anytype) @import("cuda_glue.zig").NS(S).Pg {
+            const DraftT = switch (@typeInfo(@TypeOf(d))) {
+                .pointer => |p| p.child,
+                else => @TypeOf(d),
+            };
+            return if (@hasField(DraftT, "pg")) d.pg else .{};
+        }
+
+        /// Every attention cache buffer and page descriptor a draft head reads as one value.
+        fn draftPieces(d: anytype) u64 {
+            const DraftT = switch (@typeInfo(@TypeOf(d))) {
+                .pointer => |p| p.child,
+                else => @TypeOf(d),
+            };
+            var dig: Digest = .{};
+            dig.add(d.kc.ptr);
+            if (@hasField(DraftT, "vc")) dig.add(d.vc.ptr);
+            if (@hasField(DraftT, "ikc")) dig.add(d.ikc.ptr);
+            if (@hasField(DraftT, "pooled")) dig.add(d.pooled.ptr);
+            const pg = draftPg(d);
+            for ([_]u64{ pg.pt, @bitCast(pg.ps), @as(u32, @bitCast(pg.ptok)) }) |v| dig.add(v);
+            return dig.final();
+        }
+
+        /// Every buffer a pass takes from a sequence's tables as one value.
+        pub fn pieces(seq: anytype) u64 {
             var d: Digest = .{};
             inline for (.{ "conv", "state", "kc", "vc", "ikc", "pooled" }) |f| {
                 for (@field(seq, f)) |b| d.add(b.ptr);
             }
-            const pg = if (@hasField(SeqT, "pg")) seq.pg else seq.pg();
+            const pg = seqPg(seq);
             for ([_]u64{ seq.tail.ptr, pg.pt, @bitCast(pg.ps), @as(u32, @bitCast(pg.ptok)) }) |v| d.add(v);
             return d.final();
         }
@@ -123,6 +153,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             pub fn init(seq: anytype, pos0: usize, rows: usize, s: *const parts.Scratch, scores: u64, model: u64, hooks: parts.Hooks) Key {
                 var h: Hash = .{};
+                h.fixed(@intFromBool(seqPg(seq).pt != 0));
                 h.geometry(.at(pos0 + rows, seq.cap));
                 h.values(&[_]u64{ seq.gen, seq.cap, pieces(seq), s.h, s.cap, scores, model, hooks.logits_out, hooks.streams });
                 if (retainSettleGraphs()) {
@@ -161,8 +192,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             pub fn init(d: anytype, rows: usize, last: bool, scores: bool, input: u64, s: *const parts.Scratch, score_rows: u64) HeadKey {
                 var h: Hash = .{};
+                h.fixed(@intFromBool(draftPg(d).pt != 0));
                 h.geometry(.at(d.len + rows, d.cap));
-                h.values(&[_]u64{ d.gen, d.cap, d.kc.ptr, input, d.out.ptr, d.dlogits.ptr, s.h, s.cap, score_rows });
+                h.values(&[_]u64{ d.gen, d.cap, draftPieces(d), input, d.out.ptr, d.dlogits.ptr, s.h, s.cap, score_rows });
                 return .{ .rows = @intCast(rows), .last = last, .scores = scores, .shape = h.shape.final(), .moving = h.moving.final() };
             }
         };
@@ -177,14 +209,19 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             moving: u64,
 
             pub fn init(lanes: []const parts.Lane, s: *const parts.Scratch, scores: u64, model: u64, out: u64, attn: bool) SharedKey {
-                return initTaps(lanes, s, scores, model, out, attn, .{});
+                return initTapsBest(lanes, s, scores, model, out, 0, attn, .{});
             }
 
             pub fn initTaps(lanes: []const parts.Lane, s: *const parts.Scratch, scores: u64, model: u64, out: u64, attn: bool, taps: parts.Taps) SharedKey {
+                return initTapsBest(lanes, s, scores, model, out, 0, attn, taps);
+            }
+
+            pub fn initTapsBest(lanes: []const parts.Lane, s: *const parts.Scratch, scores: u64, model: u64, out: u64, best_out: u64, attn: bool, taps: parts.Taps) SharedKey {
                 var h: Hash = .{};
                 var rows: usize = 0;
                 for (lanes) |l| {
                     h.fixed(l.rows);
+                    h.fixed(@intFromBool(seqPg(l.seq).pt != 0));
                     h.geometry(.at(l.pos + l.rows, l.seq.cap));
                     h.values(&[_]u64{ l.seq.gen, pieces(l.seq), l.seq.cap, l.streams, l.logits });
                     if (taps.count > 0) h.values(&[_]u64{l.taps});
@@ -195,7 +232,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     h.fixed(taps.count);
                     for (taps.layers[0..taps.count]) |layer| h.fixed(layer);
                 }
-                h.values(&[_]u64{ s.h, s.cap, scores, model, out });
+                h.values(&[_]u64{ s.h, s.cap, scores, model, out, best_out });
                 return .{ .lanes = @intCast(lanes.len), .rows = @intCast(rows), .attn = attn, .shape = h.shape.final(), .moving = h.moving.final() };
             }
         };
@@ -205,18 +242,24 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             lanes: u32,
             rows: u32,
             scores: bool,
+            attn: bool = false,
             shape: u64,
             moving: u64,
 
             pub fn init(ds: anytype, nexts: anytype, inputs: []const u64, total: usize, scores: bool, s: *const parts.Scratch, score_rows: u64) HeadManyKey {
+                return initWithAttn(ds, nexts, inputs, total, scores, s, score_rows, false);
+            }
+
+            pub fn initWithAttn(ds: anytype, nexts: anytype, inputs: []const u64, total: usize, scores: bool, s: *const parts.Scratch, score_rows: u64, attn: bool) HeadManyKey {
                 var h: Hash = .{};
                 for (ds, nexts, inputs) |d, nx, input| {
                     h.fixed(nx.len);
+                    h.fixed(@intFromBool(draftPg(d).pt != 0));
                     h.geometry(.at(d.len + nx.len, d.cap));
-                    h.values(&[_]u64{ d.gen, d.kc.ptr, d.cap, input, d.out.ptr, d.dlogits.ptr });
+                    h.values(&[_]u64{ d.gen, draftPieces(d), d.cap, input, d.out.ptr, d.dlogits.ptr });
                 }
                 h.values(&[_]u64{ s.h, s.cap, score_rows });
-                return .{ .lanes = @intCast(ds.len), .rows = @intCast(total), .scores = scores, .shape = h.shape.final(), .moving = h.moving.final() };
+                return .{ .lanes = @intCast(ds.len), .rows = @intCast(total), .scores = scores, .attn = attn, .shape = h.shape.final(), .moving = h.moving.final() };
             }
         };
 
@@ -259,8 +302,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 updates: u64 = 0,
                 /// A capture failed: every later pass runs eagerly (logged once).
                 off: bool = false,
+                pending: ?cuda.graph.Exec = null,
+                needs_drain: bool = false,
 
                 pub fn clear(c: *Self, gpa: std.mem.Allocator) void {
+                    if (c.pending) |*exec| exec.deinit();
+                    c.pending = null;
+                    c.needs_drain = false;
                     var it = c.map.valueIterator();
                     while (it.next()) |h| h.exec.deinit();
                     c.map.clearAndFree(gpa);
@@ -269,7 +317,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
                 /// clear once `stream` drains, so no held executable is destroyed while a launch of it may run.
                 pub fn clearOn(c: *Self, gpa: std.mem.Allocator, stream: cuda.Stream) !void {
-                    const d: cuda.keyed_graph.Drain = if (c.map.count() == 0) .{ .drained = true } else cuda.keyed_graph.drain(stream);
+                    const empty = c.map.count() == 0 and c.pending == null and !c.needs_drain;
+                    const d: cuda.keyed_graph.Drain = if (empty) .{ .drained = true } else cuda.keyed_graph.drain(stream);
                     if (d.drained) c.clear(gpa);
                     if (d.err) |err| return err;
                 }
@@ -277,6 +326,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 /// `pass.run()` (kernels only: its uploads already queued) as `key`'s graph, captured first when new.
                 pub fn run(c: *Self, gpa: std.mem.Allocator, stream: cuda.Stream, key: K, pass: anytype) !void {
                     c.calls += 1;
+                    if (c.needs_drain) {
+                        const d = cuda.keyed_graph.drain(stream);
+                        if (d.drained) {
+                            if (c.pending) |*exec| exec.deinit();
+                            c.pending = null;
+                        }
+                        if (d.err) |err| return err;
+                        c.needs_drain = false;
+                    }
                     if (c.off) return pass.run();
                     const slot = slotOf(key);
                     if (c.map.getPtr(slot)) |h| {
@@ -285,10 +343,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                             return h.exec.launchOn(stream);
                         }
                         // the same pass at another length, sequence or lane: recorded again
-                        switch (refresh(stream, pass, &h.exec)) {
+                        switch (refresh(stream, pass, &h.exec, &c.pending)) {
                             .ok => {},
                             .capture_err => |err| return c.fail(err, pass),
-                            .sync_err => |err| return err,
+                            .sync_err => |err| {
+                                c.needs_drain = true;
+                                return err;
+                            },
                         }
                         h.key = key;
                         c.updates += 1;
@@ -299,21 +360,34 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         try c.seen.put(gpa, slot, {});
                         return pass.run();
                     }
-                    var exec = capture(stream, pass) catch |err| return c.fail(err, pass);
-                    c.map.put(gpa, slot, .{ .key = key, .exec = exec }) catch |err| {
-                        exec.deinit(); // never launched
-                        return err;
-                    };
+                    try c.map.ensureUnusedCapacity(gpa, 1);
+                    c.pending = capture(stream, pass) catch |err| return c.fail(err, pass);
+                    switch (upload(stream, &c.pending)) {
+                        .ok => {},
+                        .capture_err => |err| return c.fail(err, pass),
+                        .sync_err => |err| {
+                            c.needs_drain = true;
+                            return err;
+                        },
+                    }
+                    const exec = c.pending.?;
+                    c.pending = null;
+                    c.map.putAssumeCapacityNoClobber(slot, .{ .key = key, .exec = exec });
                     c.captures += 1;
                     if (c.captures % 64 == 1) std.log.info("{s} graphs: {d} calls, {d} captured, {d} updated, {d} replayed, {d} held", .{ @typeName(K), c.calls, c.captures, c.updates, c.replays, c.map.count() });
                     // the map owns exec: a failed first launch frees it and its entry only once the stream drains
                     exec.launchOn(stream) catch |err| {
-                        if (cuda.keyed_graph.drain(stream).drained) {
+                        const d = cuda.keyed_graph.drain(stream);
+                        if (d.drained) {
                             if (c.map.fetchRemove(slot)) |kv| {
                                 var gone = kv.value.exec;
                                 gone.deinit();
                             }
-                        } else c.off = true;
+                        }
+                        if (d.err) |sync_err| {
+                            c.needs_drain = true;
+                            return sync_err;
+                        }
                         return err;
                     };
                 }
@@ -357,34 +431,44 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return cuda.graph.endCapture(stream);
         }
 
-        /// The pass's kernels captured and instantiated (uploaded to the device), nothing launched.
+        /// The pass's kernels captured and instantiated; the caller owns it before asynchronous upload.
         fn capture(stream: cuda.Stream, pass: anytype) !cuda.graph.Exec {
             var graph = try record(stream, pass);
             defer graph.deinit();
-            var exec = try graph.instantiate();
-            errdefer exec.deinit();
-            try exec.upload(stream);
-            return exec;
+            return graph.instantiate();
         }
 
         /// How refresh ended: a capture error turns graphs off; a failed drain keeps the old executable held.
         const Refresh = union(enum) { ok, capture_err: anyerror, sync_err: anyerror };
 
+        /// Failed uploads stay owned until completion; synchronization errors forbid eager retry.
+        fn upload(stream: cuda.Stream, pending: *?cuda.graph.Exec) Refresh {
+            pending.*.?.upload(stream) catch |err| {
+                const d = cuda.keyed_graph.drain(stream);
+                if (d.drained) {
+                    pending.*.?.deinit();
+                    pending.* = null;
+                }
+                if (d.err) |sync_err| return .{ .sync_err = sync_err };
+                return .{ .capture_err = err };
+            };
+            return .ok;
+        }
+
         /// `exec` with the pass's values now; other launches get a new executable, the old one freed once drained.
-        fn refresh(stream: cuda.Stream, pass: anytype, exec: *cuda.graph.Exec) Refresh {
+        fn refresh(stream: cuda.Stream, pass: anytype, exec: *cuda.graph.Exec, pending: *?cuda.graph.Exec) Refresh {
             var graph = record(stream, pass) catch |err| return .{ .capture_err = err };
             defer graph.deinit();
             const verdict = exec.update(graph) catch |err| return .{ .capture_err = err };
             if (verdict == .success) return .ok;
             // a launch of the held executable may still run: the stream drains before it is destroyed below
             if (cuda.keyed_graph.drain(stream).err) |err| return .{ .sync_err = err };
-            var fresh = graph.instantiate() catch |err| return .{ .capture_err = err };
-            fresh.upload(stream) catch |err| {
-                fresh.deinit();
-                return .{ .capture_err = err };
-            };
+            pending.* = graph.instantiate() catch |err| return .{ .capture_err = err };
+            const result = upload(stream, pending);
+            if (result != .ok) return result;
             exec.deinit();
-            exec.* = fresh;
+            exec.* = pending.*.?;
+            pending.* = null;
             return .ok;
         }
 

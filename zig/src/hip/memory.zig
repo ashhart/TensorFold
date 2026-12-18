@@ -173,9 +173,15 @@ pub const HostBuffer = struct {
         return allocFlags(r, len, 0);
     }
 
-    /// Pinned bytes mapped into the device's address space: kernels read and write them with no copy.
+    /// Pinned bytes mapped for GPU reads/writes, validated by a bounded roundtrip before return.
     pub fn allocMapped(r: *const runtime.Runtime, len: usize) runtime.Error!HostBuffer {
-        return allocFlags(r, len, abi.host_malloc_portable | abi.host_malloc_mapped);
+        var host = try allocFlags(r, len, abi.host_malloc_portable | abi.host_malloc_mapped);
+        errdefer host.free();
+        @import("mapped_host.zig").probe(host) catch |err| {
+            std.debug.print("[tensorfold] {s} ({s})\n", .{ @import("mapped_host.zig").refusal, @errorName(err) });
+            return error.MappedHostProbeFailed;
+        };
+        return host;
     }
 
     fn allocFlags(r: *const runtime.Runtime, len: usize, flags: c_uint) runtime.Error!HostBuffer {

@@ -242,8 +242,11 @@ pub export fn mlxtf_encode_patches(
 ) callconv(.c) i32 {
     const e = eng orelse return -1;
     const ve = if (e.vision) |*v| v else return -2;
-    const patches: []const u16 = if (num_elems == 0) &.{} else (patches_bf16 orelse return -3)[0..num_elems];
-    const enc = ve.encodePatches(e.a, patches, grid_h, grid_w) catch return -3;
+    if (num_elems == 0) return -5;
+    const patches: []const u16 = (patches_bf16 orelse return -3)[0..num_elems];
+    const enc = ve.encodePatches(e.a, patches, grid_h, grid_w) catch |err| {
+        return if (err == error.InvalidVisionGeometry) -5 else -3;
+    };
     defer enc.deinit(e.a);
     if (out_num_tokens) |p| p.* = enc.num_tokens;
     if (out_hidden) |p| p.* = enc.hidden_size;

@@ -4,6 +4,7 @@ const impl = @import("metal/metal.zig");
 pub const attn_shape = @import("attn_shape.zig"); // prompt attention runs complete head pairs
 pub const csa2_attn = @import("metal/csa2_attn.zig"); // the CSA2 prompt encoder that launches them
 pub const csa2_sgmm = @import("metal/csa2_sgmm.zig");
+pub const csa2_nax = @import("metal/csa2_nax.zig");
 
 test {
     _ = @import("metal/target_logprob.zig");
@@ -41,6 +42,7 @@ pub const dspark_plan = impl.dspark_plan;
 pub const dspark_stage = impl.dspark_stage;
 pub const dspark_weights = impl.dspark_weights;
 pub const engram = impl.engram;
+pub const engram_safetensors = impl.engram_safetensors;
 pub const snapshots = impl.snapshots;
 pub const picks = impl.picks;
 pub const pick = impl.pick;
@@ -64,6 +66,8 @@ pub const exl3_lane = impl.exl3_lane;
 pub const experts_exl3 = impl.experts_exl3;
 pub const weights_exl3 = impl.weights_exl3;
 pub const moe_exl3 = impl.moe_exl3;
+pub const weights_tfq6 = impl.weights_tfq6;
+pub const moe_tfq6 = impl.moe_tfq6;
 pub const exl3_fixture = impl.exl3_fixture;
 pub const tail_input = impl.tail_input;
 pub const tail_target = impl.tail_target;
@@ -73,5 +77,9 @@ test {
     _ = attn_shape;
     _ = csa2_attn;
     _ = csa2_sgmm;
+    _ = csa2_nax;
+    _ = weights_tfq6;
+    _ = moe_tfq6;
+    _ = @import("metal/tfq6_arithmetic_test.zig");
     _ = @import("metal/prompt_chunk.zig");
 }

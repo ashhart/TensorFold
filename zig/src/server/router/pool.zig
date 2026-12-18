@@ -4,6 +4,7 @@ const benchmark_server = @import("../benchmark_server.zig");
 const log = @import("../log.zig");
 const catalog = @import("catalog.zig");
 const room = @import("room.zig");
+const policy_mod = @import("../auto_router_policy.zig");
 const Managed = benchmark_server.Managed;
 const Allocator = std.mem.Allocator;
 
@@ -64,6 +65,7 @@ pub const Pool = struct {
     options: Options,
     slots: []Slot,
     views: []room.View,
+    policy: policy_mod.AutoRouterPolicy,
     mutex: std.Io.Mutex = .init,
     cond: std.Io.Condition = .init,
     stopping: std.atomic.Value(bool) = .init(false),
@@ -75,16 +77,71 @@ pub const Pool = struct {
         const slots = try gpa.alloc(Slot, entries.len);
         errdefer gpa.free(slots);
         for (slots) |*s| s.* = .{ .arena = .init(gpa) };
-        p.* = .{ .gpa = gpa, .io = io, .entries = entries, .env = env, .options = options, .slots = slots, .views = try gpa.alloc(room.View, entries.len) };
+        const views = try gpa.alloc(room.View, entries.len);
+        errdefer gpa.free(views);
+        const usable = if (options.capacity > 0) options.capacity else std.math.maxInt(u64);
+        var policy = policy_mod.AutoRouterPolicy.init(gpa, .{ .usable_mem_bytes = usable, .max_loaded = options.max_loaded });
+        errdefer policy.deinit();
+        for (entries) |e| {
+            _ = try policy.registerModel(.{
+                .id = e.id,
+                .aliases = e.aliases,
+                .capabilities = e.capabilities,
+                .priority = e.priority,
+                .resident_bytes = e.floor orelse 0,
+                .pinned = e.pinned,
+            });
+        }
+        p.* = .{ .gpa = gpa, .io = io, .entries = entries, .env = env, .options = options, .slots = slots, .views = views, .policy = policy };
         return p;
     }
 
     /// Frees the pool after ``stopAll``.
     pub fn deinit(p: *Pool) void {
+        p.policy.deinit();
         for (p.slots) |*s| s.arena.deinit();
         p.gpa.free(p.slots);
         p.gpa.free(p.views);
         p.gpa.destroy(p);
+    }
+
+    /// Resolves byte-exact catalog id/alias first, then unpadded explicit auto/capability intents.
+    pub fn resolveModel(p: *Pool, raw_model: []const u8, capability: ?policy_mod.Capability) ?policy_mod.ResolvedTarget {
+        if (raw_model.len == 0) return null;
+        if (catalog.find(p.entries, raw_model)) |idx| {
+            const kind: policy_mod.MatchKind = if (std.mem.eql(u8, p.entries[idx].id, raw_model)) .exact_id else .alias;
+            return .{ .slot = idx, .match_kind = kind };
+        }
+        // Reject leading/trailing ASCII whitespace so padded or whitespace-only names keep 404 semantics.
+        if (raw_model[0] <= ' ' or raw_model[raw_model.len - 1] <= ' ') return null;
+        const is_auto = std.ascii.eqlIgnoreCase(raw_model, "auto");
+        const parsed_cap = policy_mod.parseCapability(raw_model);
+        if (!is_auto and parsed_cap == null) return null;
+        p.mutex.lockUncancelable(p.io);
+        defer p.mutex.unlock(p.io);
+        return p.policy.resolveTarget(.{ .model = raw_model, .capability = capability, .now_ms = nowMs(p.io) });
+    }
+
+    /// Pins or unpins a slot against LRU and idle eviction while keeping policy accounting in sync.
+    pub fn setPinned(p: *Pool, slot: usize, pinned: bool) policy_mod.Error!void {
+        p.mutex.lockUncancelable(p.io);
+        defer p.mutex.unlock(p.io);
+        try p.policy.setPinned(slot, pinned);
+        p.cond.broadcast(p.io);
+    }
+
+    /// Returns a live memory and stream accounting snapshot from the pool's auto-router policy.
+    pub fn policyAccounting(p: *Pool) policy_mod.MemoryAccounting {
+        p.mutex.lockUncancelable(p.io);
+        defer p.mutex.unlock(p.io);
+        return p.policy.accounting();
+    }
+
+    /// Produces a deterministic admission and eviction plan for a route request under the pool lock.
+    pub fn planSlotRoute(p: *Pool, a: Allocator, req: policy_mod.RouteRequest) policy_mod.Error!policy_mod.Decision {
+        p.mutex.lockUncancelable(p.io);
+        defer p.mutex.unlock(p.io);
+        return p.policy.planRoute(a, req);
     }
 
     /// A lease on entry ``i``'s child, starting it and making room first when it is not running.
@@ -103,6 +160,7 @@ pub const Pool = struct {
                     if (p.exitedLocked(i)) continue;
                     s.in_flight += 1;
                     s.used_ns = now(p.io);
+                    p.policy.acquireStream(i, nowMs(p.io)) catch {};
                     return .{ .lease = .{ .slot = i, .gen = s.gen, .port = s.port, .key = s.key } };
                 },
                 .loading, .stopping => {
@@ -119,6 +177,7 @@ pub const Pool = struct {
                     .fits => return p.load(a, i),
                     .stop => |v| p.stopLocked(v, "least recently used, to make room"),
                     .wait => {
+                        if (p.pinnedBlocksLocked(i)) |refusal| return .{ .refused = refusal };
                         if (now(p.io) >= busy_until) return .{ .refused = .busy };
                         p.pause();
                     },
@@ -135,6 +194,8 @@ pub const Pool = struct {
         const s = &p.slots[lease.slot];
         s.in_flight -|= 1;
         s.used_ns = now(p.io);
+        p.policy.releaseStream(lease.slot, nowMs(p.io)) catch {};
+        if (s.state == .unloaded and s.in_flight == 0) p.forcePolicyUnloadedLocked(lease.slot);
         p.cond.broadcast(p.io);
     }
 
@@ -170,7 +231,7 @@ pub const Pool = struct {
         while (true) {
             var left = false;
             for (p.slots, 0..) |*s, i| {
-                if (s.state == .ready) p.stopLocked(i, "the router is stopping");
+                if (s.state == .ready) p.stopSlotLocked(i, "the router is stopping", true);
                 left = left or s.state != .unloaded;
             }
             if (!left or now(p.io) >= until) break;
@@ -204,8 +265,36 @@ pub const Pool = struct {
         p.cond.waitTimeout(p.io, &p.mutex, .{ .duration = .{ .raw = .fromMilliseconds(100), .clock = .awake } }) catch {};
     }
 
+    fn slotPinnedLocked(p: *const Pool, i: usize) bool {
+        return if (p.policy.slot(i)) |ps| ps.pinned else p.entries[i].pinned;
+    }
+
+    fn pinnedBlocksLocked(p: *Pool, i: usize) ?Refusal {
+        var dec = p.policy.planRoute(p.gpa, .{ .model = p.entries[i].id, .now_ms = nowMs(p.io) }) catch return null;
+        defer dec.deinit(p.gpa);
+        return switch (dec) {
+            .insufficient_memory => |m| switch (m.reason) {
+                .pinned_exceeds_ceiling => if (p.options.capacity > 0) .{ .too_large = .{ .need = m.required_bytes, .have = p.options.capacity } } else .busy,
+                .pinned_fills_slots => .busy,
+                .model_exceeds_ceiling => if (p.options.capacity > 0) .{ .too_large = .{ .need = m.required_bytes, .have = p.options.capacity } } else null,
+            },
+            else => null,
+        };
+    }
+
+    fn forcePolicyUnloadedLocked(p: *Pool, i: usize) void {
+        const ps = p.policy.slot(i) orelse return;
+        if (ps.state == .unloaded) return;
+        const was_pinned = ps.pinned;
+        if (was_pinned) p.policy.setPinned(i, false) catch {};
+        p.policy.markUnloaded(i) catch {};
+        if (was_pinned) p.policy.setPinned(i, true) catch {};
+    }
+
     fn viewsLocked(p: *Pool) []const room.View {
-        for (p.slots, p.views, p.entries) |*s, *v, e| v.* = .{ .state = s.state, .in_flight = s.in_flight, .waiters = s.waiters, .used_ns = s.used_ns, .floor = e.floor };
+        for (p.slots, p.views, p.entries, 0..) |*s, *v, e, idx| {
+            v.* = .{ .state = s.state, .in_flight = s.in_flight, .waiters = s.waiters, .used_ns = s.used_ns, .floor = e.floor, .pinned = p.slotPinnedLocked(idx) };
+        }
         return p.views;
     }
 
@@ -214,6 +303,7 @@ pub const Pool = struct {
         const s = &p.slots[i];
         const e = p.entries[i];
         s.state = .loading;
+        p.policy.markLoading(i) catch {};
         s.gen += 1;
         const gen = s.gen;
         var raw: [32]u8 = undefined;
@@ -233,6 +323,9 @@ pub const Pool = struct {
             s.state = .ready;
             s.in_flight += 1;
             s.used_ns = now(p.io);
+            const ms = nowMs(p.io);
+            p.policy.markReady(i, ms) catch {};
+            p.policy.acquireStream(i, ms) catch {};
             p.cond.broadcast(p.io);
             log.line("{s} ready in {d:.1} s", .{ e.id, @as(f64, @floatFromInt(s.used_ns - t0)) / 1e9 });
             return .{ .lease = .{ .slot = i, .gen = gen, .port = s.port, .key = s.key } };
@@ -244,6 +337,7 @@ pub const Pool = struct {
         @memcpy(s.failure[0..s.failure_len], message[0..s.failure_len]);
         s.failed_gen = gen;
         s.state = .unloaded;
+        p.policy.markUnloaded(i) catch {};
         p.cond.broadcast(p.io);
         const refusal: Refusal = switch (failure) {
             .stopped => .stopping,
@@ -282,15 +376,24 @@ pub const Pool = struct {
 
     /// Stops slot ``v``'s child with the lock released; the slot counts as loaded until it has exited.
     fn stopLocked(p: *Pool, v: usize, why: []const u8) void {
+        p.stopSlotLocked(v, why, false);
+    }
+
+    fn stopSlotLocked(p: *Pool, v: usize, why: []const u8, force_unpin: bool) void {
         const s = &p.slots[v];
         var m = s.child.?;
         s.child = null;
         s.state = .stopping;
+        const was_pinned = force_unpin and p.slotPinnedLocked(v);
+        if (was_pinned) p.policy.setPinned(v, false) catch {};
+        p.policy.markEvicting(v) catch {};
         p.mutex.unlock(p.io);
         log.line("stopping {s}: {s}", .{ p.entries[v].id, why });
         if (m.stop() != null) log.line("{s} did not exit after SIGKILL; its memory may still be held", .{p.entries[v].id});
         p.mutex.lockUncancelable(p.io);
         s.state = .unloaded;
+        p.policy.markUnloaded(v) catch {};
+        if (was_pinned) p.policy.setPinned(v, true) catch {};
         _ = s.arena.reset(.free_all);
         p.cond.broadcast(p.io);
     }
@@ -306,6 +409,7 @@ pub const Pool = struct {
         _ = m.stop();
         s.child = null;
         s.state = .unloaded;
+        if (s.in_flight == 0) p.forcePolicyUnloadedLocked(i);
         _ = s.arena.reset(.free_all);
         p.cond.broadcast(p.io);
         return true;
@@ -317,7 +421,7 @@ pub const Pool = struct {
         while (!p.stopping.load(.acquire)) {
             for (p.slots, 0..) |*s, i| {
                 if (s.state != .ready or p.exitedLocked(i) or p.options.idle_s <= 0) continue;
-                const idle = room.isIdle(.{ .state = s.state, .in_flight = s.in_flight, .waiters = s.waiters });
+                const idle = room.isIdle(.{ .state = s.state, .in_flight = s.in_flight, .waiters = s.waiters, .pinned = p.slotPinnedLocked(i) });
                 if (idle and now(p.io) - s.used_ns >= @as(i96, p.options.idle_s) * std.time.ns_per_s) p.stopLocked(i, "idle past --idle-unload");
             }
             p.cond.waitTimeout(p.io, &p.mutex, .{ .duration = .{ .raw = .fromMilliseconds(500), .clock = .awake } }) catch {};
@@ -350,6 +454,11 @@ fn portOf(base: []const u8) u16 {
 
 fn now(io: std.Io) i96 {
     return std.Io.Clock.awake.now(io).toNanoseconds();
+}
+
+fn nowMs(io: std.Io) u64 {
+    const ns = now(io);
+    return if (ns <= 0) 0 else @intCast(@divTrunc(ns, std.time.ns_per_ms));
 }
 
 fn nanoseconds(seconds: f64) i96 {

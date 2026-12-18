@@ -176,7 +176,7 @@ async function serveCommand(args) {
   console.error(`[tensorfold] loading ${model}`)
   await sleep(Number(env.FAKE_SERVE_LOAD_MS ?? 50))
   if (env.FAKE_SERVE_FAIL || env.FAKE_SERVE_FAIL_MODEL === name) { console.error(`tensorfold: ${env.FAKE_SERVE_FAIL}`); process.exit(1) }
-  if ((env.FAKE_CORTHEON_FAIL && args.includes('--cortheon')) || (env.FAKE_SLIDE_FAIL && args.includes('--slide'))) { console.error('tensorfold: requested mode failed to load'); process.exit(1) }
+  if ((env.FAKE_CORTHEON_FAIL && args.includes('--cortheon')) || (env.FAKE_SLIDE_FAIL && args.includes('--slide')) || (env.FAKE_HF_FALLBACK_FAIL && args.includes('--hf-fallback'))) { console.error('tensorfold: requested mode failed to load'); process.exit(1) }
   const retainedBudget = flag(args, '--prompt-cache-gib')
   if (env.FAKE_PROMPT_CACHE_ROOM_GIB !== undefined && retainedBudget !== null && Number(retainedBudget) > Number(env.FAKE_PROMPT_CACHE_ROOM_GIB) && !args.includes('--prompt-cache-over-cap')) { console.error('tensorfold: requested prompt cache exceeds memory left after load and stream allocation'); process.exit(1) }
   const server = http.createServer((req, res) => {
@@ -274,7 +274,7 @@ async function serveCommand(args) {
 
 const [command, ...rest] = argv
 if (command === '--version') console.log(`tensorfold-native ${env.FAKE_ENGINE_VERSION ?? '1.0.7'}`)
-else if (command === 'capabilities' && rest[0] === '--json') console.log(JSON.stringify({ schema: 1, engine: 'zig', version: '1.0.7', chip: 'Apple M5 Max', backends: ['mlx'], families: { qwen3_5: ['mlx-q4g64'], nemotron_h: ['mlx-q4g64'], ...Object.fromEntries(EXTRA_FAMILIES.map(([type]) => [type, ['mlx-q4g64']])) }, serve: { flags: { ...(env.FAKE_ENGINE_CORTHEON ? { '--cortheon': {} } : {}), ...(env.FAKE_ENGINE_LEARNING ? { '--slide': {}, '--slide-graph': {} } : {}), ...(env.FAKE_ENGINE_GLP ? { '--glp': {}, '--glp-alpha': {} } : {}), '--host': {}, '--port': {}, '--drafter': {} } }, env: ['TENSORFOLD_API_KEY', 'TENSORFOLD_NO_LIVE', 'TENSORFOLD_SEED_SALT', 'TENSORFOLD_REQUEST_LOG', 'TENSORFOLD_NO_UPDATE_CHECK', 'HF_HOME', 'HF_HUB_CACHE', 'HF_HUB_OFFLINE', 'BRAVE_SEARCH_API_KEY'] }))
+else if (command === 'capabilities' && rest[0] === '--json') console.log(JSON.stringify({ schema: 1, engine: 'zig', version: '1.0.7', chip: 'Apple M5 Max', backends: ['mlx'], families: { qwen3_5: ['mlx-q4g64'], nemotron_h: ['mlx-q4g64'], ...Object.fromEntries(EXTRA_FAMILIES.map(([type]) => [type, ['mlx-q4g64']])) }, serve: { flags: { ...(env.FAKE_ENGINE_CORTHEON ? { '--cortheon': {} } : {}), ...(env.FAKE_ENGINE_LEARNING ? { '--slide': {}, '--slide-graph': {} } : {}), ...(env.FAKE_ENGINE_GLP ? { '--glp': {}, '--glp-alpha': {} } : {}), ...(env.FAKE_ENGINE_HF_FALLBACK ? { '--hf-fallback': {} } : {}), '--host': {}, '--port': {}, '--drafter': {} } }, env: ['TENSORFOLD_API_KEY', 'TENSORFOLD_NO_LIVE', 'TENSORFOLD_SEED_SALT', 'TENSORFOLD_REQUEST_LOG', 'TENSORFOLD_NO_UPDATE_CHECK', 'HF_HOME', 'HF_HUB_CACHE', 'HF_HUB_OFFLINE', 'BRAVE_SEARCH_API_KEY'] }))
 else if (command === 'models') process.exitCode = modelsCommand()
 else if (command === 'info') process.exitCode = infoCommand(rest)
 else if (command === 'pull') process.exitCode = await pullCommand(rest[0])

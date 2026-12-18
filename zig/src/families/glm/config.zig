@@ -181,6 +181,15 @@ fn int(o: std.json.ObjectMap, key: []const u8) !i64 {
     };
 }
 
+fn u32Field(o: std.json.ObjectMap, key: []const u8) !u32 {
+    return std.math.cast(u32, try int(o, key)) orelse error.BadConfig;
+}
+
+fn optInt(o: std.json.ObjectMap, key: []const u8, default: i64) !i64 {
+    const v = o.get(key) orelse return default;
+    return if (v == .integer) v.integer else error.BadConfig;
+}
+
 fn float(o: std.json.ObjectMap, key: []const u8) !f64 {
     const v = o.get(key) orelse return error.BadConfig;
     return switch (v) {
@@ -250,63 +259,74 @@ pub fn parseMetal(gpa: std.mem.Allocator, json: []const u8) !Config {
 fn parseWithPolicy(gpa: std.mem.Allocator, json: []const u8, allow_f32: bool) !Config {
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, json, .{});
     defer parsed.deinit();
+    if (parsed.value != .object) return error.BadConfig;
     const root = parsed.value.object;
-    const t = (root.get("text_config") orelse parsed.value).object;
+    const tv = root.get("text_config") orelse parsed.value;
+    if (tv != .object) return error.BadConfig;
+    const t = tv.object;
     const act = try readActivation(root, t, allow_f32);
     var c = Config{ .activation = act };
     const want = c;
-    c.hidden = @intCast(try int(t, "hidden_size"));
-    c.layers = @intCast(try int(t, "num_hidden_layers"));
+    c.hidden = try u32Field(t, "hidden_size");
+    c.layers = try u32Field(t, "num_hidden_layers");
     c.run = c.layers;
-    c.vocab = @intCast(try int(t, "vocab_size"));
+    c.vocab = try u32Field(t, "vocab_size");
     if (quantBlock(root)) |q| if (q.get("quant_method")) |m| if (m == .string and std.mem.eql(u8, m.string, "exl3")) {
         c.head_unit = 128;
         c.exl3 = true;
         if (q.get("codebook")) |book| c.exl3_mul1 = book == .string and std.mem.eql(u8, book.string, "mul1");
     };
     c.eps = @floatCast(try float(t, "rms_norm_eps"));
-    c.dense_layers = @intCast(try int(t, "first_k_dense_replace"));
-    c.dense_inter = @intCast(try int(t, "intermediate_size"));
-    c.experts = @intCast(try int(t, "n_routed_experts"));
+    c.dense_layers = try u32Field(t, "first_k_dense_replace");
+    c.dense_inter = try u32Field(t, "intermediate_size");
+    c.experts = try u32Field(t, "n_routed_experts");
     c.own = .{ 0, c.experts };
     c.inter = .{ 0, c.moe_inter };
-    c.topk = @intCast(try int(t, "num_experts_per_tok"));
-    c.moe_inter = @intCast(try int(t, "moe_intermediate_size"));
-    c.shared_inter = c.moe_inter * @as(u32, @intCast(if (t.get("n_shared_experts")) |v| v.integer else 1));
+    c.topk = try u32Field(t, "num_experts_per_tok");
+    c.moe_inter = try u32Field(t, "moe_intermediate_size");
+    const shared_n = std.math.cast(u32, try optInt(t, "n_shared_experts", 1)) orelse return error.BadConfig;
+    c.shared_inter = std.math.mul(u32, c.moe_inter, shared_n) catch return error.BadConfig;
     if (t.get("norm_topk_prob")) |v| c.norm_topk = v != .bool or v.bool;
     c.routed_scale = @floatCast(try float(t, "routed_scaling_factor"));
     c.swiglu_limit = @floatCast(try float(t, "swiglu_limit"));
-    c.mla_heads = @intCast(try int(t, "num_attention_heads"));
-    c.nope = @intCast(try int(t, "qk_nope_head_dim"));
-    c.v_dim = @intCast(try int(t, "v_head_dim"));
-    c.q_lora = @intCast(try int(t, "q_lora_rank"));
-    c.kv_lora = @intCast(try int(t, "kv_lora_rank"));
-    c.i_heads = @intCast(try int(t, "index_n_heads"));
-    c.i_dim = @intCast(try int(t, "index_head_dim"));
-    c.i_topk = @intCast(try int(t, "index_topk"));
-    c.kpool = @intCast(try int(t, "index_kpool"));
-    c.hc = @intCast(try int(t, "hc_mult"));
+    c.mla_heads = try u32Field(t, "num_attention_heads");
+    c.nope = try u32Field(t, "qk_nope_head_dim");
+    c.v_dim = try u32Field(t, "v_head_dim");
+    c.q_lora = try u32Field(t, "q_lora_rank");
+    c.kv_lora = try u32Field(t, "kv_lora_rank");
+    c.i_heads = try u32Field(t, "index_n_heads");
+    c.i_dim = try u32Field(t, "index_head_dim");
+    c.i_topk = try u32Field(t, "index_topk");
+    c.kpool = try u32Field(t, "index_kpool");
+    c.hc = try u32Field(t, "hc_mult");
     c.hc_eps = @floatCast(try float(t, "hc_eps"));
-    c.sinkhorn = @intCast(try int(t, "hc_sinkhorn_iters"));
-    c.mtp = @intCast(try int(t, "num_nextn_predict_layers"));
-    const la = (t.get("linear_attn_config") orelse return error.BadConfig).object;
-    c.kda_heads = @intCast(try int(la, "num_heads"));
-    c.kda_dim = @intCast(try int(la, "head_dim"));
-    c.conv = @intCast(try int(la, "short_conv_kernel_size"));
+    c.sinkhorn = try u32Field(t, "hc_sinkhorn_iters");
+    c.mtp = try u32Field(t, "num_nextn_predict_layers");
+    const lav = t.get("linear_attn_config") orelse return error.BadConfig;
+    if (lav != .object) return error.BadConfig;
+    const la = lav.object;
+    c.kda_heads = try u32Field(la, "num_heads");
+    c.kda_dim = try u32Field(la, "head_dim");
+    c.conv = try u32Field(la, "short_conv_kernel_size");
     c.lower_bound = @floatCast(try float(la, "gate_lower_bound"));
     c.mla = std.StaticBitSet(max_layers).empty;
-    for ((la.get("full_attn_layers") orelse return error.BadConfig).array.items) |v| {
+    const fav = la.get("full_attn_layers") orelse return error.BadConfig;
+    if (fav != .array) return error.BadConfig;
+    for (fav.array.items) |v| {
         if (v != .integer or v.integer < 0 or v.integer >= flash_layers) return error.BadConfig;
         c.mla.set(@intCast(v.integer));
     }
-    if (c.layers + c.mtp > flash_layers) return error.BadConfig;
+    if (c.layers > flash_layers or c.mtp > flash_layers - c.layers) return error.BadConfig;
     if (c.mtp > 0) c.mla.set(c.layers);
     if (t.get("eos_token_id")) |v| if (v == .array and v.array.items.len <= 3) {
         c.eos_n = @intCast(v.array.items.len);
-        for (v.array.items, 0..) |e, i| c.eos[i] = @intCast(e.integer);
+        for (v.array.items, 0..) |e, i| {
+            if (e != .integer) return error.BadConfig;
+            c.eos[i] = std.math.cast(u32, e.integer) orelse return error.BadConfig;
+        }
     };
-    if (t.get("qk_rope_head_dim")) |v| c.rope = if (v == .integer and v.integer >= 0) @intCast(v.integer) else return error.NotGlm53Flash;
-    const plain = (if (t.get("n_group")) |v| v.integer else 1) == 1 and (if (t.get("topk_group")) |v| v.integer else 1) == 1;
+    if (t.get("qk_rope_head_dim")) |v| c.rope = if (v == .integer) (std.math.cast(u32, v.integer) orelse return error.NotGlm53Flash) else return error.NotGlm53Flash;
+    const plain = (try optInt(t, "n_group", 1)) == 1 and (try optInt(t, "topk_group", 1)) == 1;
     const widths = c.hidden == want.hidden and c.dense_inter == want.dense_inter and c.topk == want.topk and
         c.moe_inter == want.moe_inter and c.shared_inter == want.shared_inter and c.mla_heads == want.mla_heads and
         c.nope == want.nope and c.v_dim == want.v_dim and c.q_lora == want.q_lora and c.kv_lora == want.kv_lora and
@@ -528,4 +548,32 @@ test "two ranks hold the routed experts' halves" {
     try std.testing.expectEqual([2]u32{ 144, 288 }, c.own);
     try std.testing.expectError(error.BadExpertSplit, split(&c, 2, 2));
     try std.testing.expectError(error.BadExpertSplit, split(&c, 0, 5));
+}
+
+test "malformed JSON types, negative counts and wrapped layer totals are refused as BadConfig" {
+    const gpa = std.testing.allocator;
+    const base = try textConfig(gpa, 2, 1, &.{1}, 16, 8192, 4096);
+    defer gpa.free(base);
+    const cases = [_][2][]const u8{
+        .{ "\"linear_attn_config\": {\"num_heads\": 64, \"head_dim\": 128,\n\"short_conv_kernel_size\": 4, \"gate_lower_bound\": -5.0, \"full_attn_layers\": [1]}", "\"linear_attn_config\": \"bad\"" },
+        .{ "\"full_attn_layers\": [1]", "\"full_attn_layers\": \"1\"" },
+        .{ "\"eos_token_id\": [8190]", "\"eos_token_id\": [\"a\"]" },
+        .{ "\"eos_token_id\": [8190]", "\"eos_token_id\": [-1]" },
+        .{ "\"n_shared_experts\": 1", "\"n_shared_experts\": 1, \"n_group\": []" },
+        .{ "\"n_shared_experts\": 1", "\"n_shared_experts\": \"1\"" },
+        .{ "\"hidden_size\": 4096", "\"hidden_size\": -1" },
+    };
+    for (cases) |c| {
+        const bad = try std.mem.replaceOwned(u8, gpa, base, c[0], c[1]);
+        defer gpa.free(bad);
+        try std.testing.expect(!std.mem.eql(u8, bad, base));
+        try std.testing.expectError(error.BadConfig, parse(gpa, bad));
+    }
+    try std.testing.expectError(error.BadConfig, parse(gpa, "[1]"));
+    try std.testing.expectError(error.BadConfig, parse(gpa, "{\"text_config\": 7}"));
+    const wrapped_layers = try std.mem.replaceOwned(u8, gpa, base, "\"num_hidden_layers\": 2", "\"num_hidden_layers\": 1000");
+    defer gpa.free(wrapped_layers);
+    const wrapped = try std.mem.replaceOwned(u8, gpa, wrapped_layers, "\"num_nextn_predict_layers\": 1", "\"num_nextn_predict_layers\": 4294966296");
+    defer gpa.free(wrapped);
+    try std.testing.expectError(error.BadConfig, parse(gpa, wrapped));
 }

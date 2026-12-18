@@ -90,7 +90,9 @@ def registry_url_allowed(url: str) -> bool:
 
 
 def code_sha256(pckg: dict[str, Any]) -> str:
-    return hashlib.sha256(str((pckg.get("payload") or {}).get("source") or "").encode("utf-8")).hexdigest()
+    pay = pckg.get("payload") if isinstance(pckg, dict) else None
+    src = pay.get("source") if isinstance(pay, dict) else None
+    return hashlib.sha256(str(src or "").encode("utf-8")).hexdigest()
 
 
 def proof_gain(g: dict[str, Any]) -> float | None:
@@ -133,7 +135,7 @@ def verify_pckg(pckg: dict[str, Any], trusted: frozenset[str], crypto: Any) -> t
     try:
         message = signing_message(pckg)
         ok = crypto.verify(bytes.fromhex(pub), message, bytes.fromhex(sig))
-    except (ValueError, UnicodeError):
+    except (ValueError, UnicodeError, TypeError, AttributeError, ArithmeticError, RecursionError):
         return False, "malformed signature or signed fields"
     return (True, "ok") if ok else (False, "Ed25519 signature does not verify")
 
@@ -548,19 +550,24 @@ class MyelinHive:
                     if r.status_code != 200:
                         continue
                     data = r.json()
-                    items = data.get("genomes") if isinstance(data, dict) else data
-                    if not isinstance(items, list):
-                        continue
-                    for item in items:
-                        if not isinstance(item, dict):
-                            continue
-                        ok, why, _ = self.ingest_pckg(item, origin=origin)
-                        if ok and why == "stored":
-                            imported += 1
-                        elif not ok:
-                            rejected += 1
-                except (httpx.HTTPError, ValueError):     # a source down, or one answering a page that is not JSON
+                except (httpx.HTTPError, ValueError, RecursionError):
                     continue
+                items = data.get("genomes") if isinstance(data, dict) else data
+                if not isinstance(items, list):
+                    continue
+                for item in items:
+                    if not isinstance(item, dict):
+                        rejected += 1
+                        continue
+                    try:
+                        ok, why, _ = self.ingest_pckg(item, origin=origin)
+                    except (ValueError, TypeError, AttributeError, ArithmeticError, RecursionError):
+                        rejected += 1
+                        continue
+                    if ok and why == "stored":
+                        imported += 1
+                    elif not ok:
+                        rejected += 1
         return {"ok": True, "sources_checked": sources_checked, "imported": imported, "rejected_tampered": rejected}
 
     def _push_to_remote(self, pckg: dict[str, Any]) -> bool:

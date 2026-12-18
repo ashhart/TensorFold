@@ -560,3 +560,41 @@ test "ancestor directory creation syncs before state and config across same-loca
     try std.testing.expectEqualStrings(lvl2, Recorder.paths[Recorder.len - 2]);
     try std.testing.expectEqualStrings(lvl2, Recorder.paths[Recorder.len - 1]);
 }
+
+test "setup classifies Unexpected open_dir on symlink as symlink refusal without masking regular dirs" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try tmp.dir.realPathFileAlloc(io, ".", aa);
+    try tmp.dir.createDirPath(io, "home");
+    try tmp.dir.createDirPath(io, "real_dir");
+    const home = try std.fs.path.join(aa, &.{ base, "home" });
+    const real_dir = try std.fs.path.join(aa, &.{ base, "real_dir" });
+    const sym_dir = try std.fs.path.join(aa, &.{ base, "sym_dir" });
+    std.Io.Dir.cwd().symLink(io, real_dir, sym_dir, .{ .is_directory = true }) catch |e| {
+        if (builtin.os.tag == .windows and (e == error.AccessDenied or e == error.PermissionDenied)) return error.SkipZigTest;
+        return e;
+    };
+    const InjectUnexpected = struct {
+        fn openDir(io_v: std.Io, dir: std.Io.Dir, sub: []const u8, opts: std.Io.Dir.OpenOptions) anyerror!std.Io.Dir {
+            if (std.mem.eql(u8, sub, "sym_dir") or std.mem.eql(u8, sub, "real_dir")) return error.Unexpected;
+            return dir.openDir(io_v, sub, opts);
+        }
+    };
+    const hooks: sa.Hooks = .{ .open_dir = InjectUnexpected.openDir };
+    try std.testing.expectError(error.SymLinkLoop, sio.openNoFollowStep(io, tmp.dir, true, "sym_dir", false, false, false, false, hooks));
+    try std.testing.expectError(error.Unexpected, sio.openNoFollowStep(io, tmp.dir, true, "real_dir", false, false, false, false, hooks));
+    const sym_res = try invoke(io, home, null, hooks, &.{ "codex", "--apply", "--target", try std.fs.path.join(aa, &.{ sym_dir, "config.toml" }) });
+    defer sym_res.deinit(a);
+    try std.testing.expectEqual(@as(u8, 2), sym_res.code);
+    try std.testing.expect(std.mem.indexOf(u8, sym_res.stderr, "symlink") != null);
+    const reg_res = try invoke(io, home, null, hooks, &.{ "codex", "--apply", "--target", try std.fs.path.join(aa, &.{ real_dir, "config.toml" }) });
+    defer reg_res.deinit(a);
+    try std.testing.expectEqual(@as(u8, 2), reg_res.code);
+    try std.testing.expect(std.mem.indexOf(u8, reg_res.stderr, "Unexpected") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reg_res.stderr, "symlink") == null);
+}

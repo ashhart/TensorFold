@@ -1,9 +1,18 @@
-//! A window's PLE rows staged from the mapped table; with read-ahead their pages are advised before the first read.
+//! Stage a window's PLE rows from the mapped table, optionally advising their pages before reading.
 const std = @import("std");
 const ngram = @import("hybrid_ngram");
 const mapped = @import("core").safetensors.mapped_rows;
 
-/// Every row `tokens` read after `history` to `sink.put(token, head, row)`; `advise` first advises all their pages.
+pub const Staged = struct {
+    segment: []u16,
+    dim: usize,
+    width: usize,
+    pub fn put(s: Staged, r: usize, j: usize, row: []const u16) !void {
+        @memcpy(s.segment[r * s.dim + j * s.width ..][0..s.width], row);
+    }
+};
+
+/// Read tokens after history into `sink.put(token, head, row)`, optionally advising their pages first.
 pub fn stage(a: std.mem.Allocator, weights: anytype, table: []const u8, policy: ngram.View, eos: u32, history: []const u32, tokens: []const u32, width: usize, problem: anytype, sink: anytype, advise: ?mapped.Advise) !void {
     const heads = (policy.ngram - 1) * policy.heads_per_ngram;
     var keys: Scratch(usize, 32) = .{};

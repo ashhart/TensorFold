@@ -61,7 +61,9 @@ const usage =
     \\       tensorfold lanes MODEL PROMPTS.json [--solo] [--max-tokens N] [--no-drafts] [sampling as run] [--report PATH]
     \\                (every prompt through the lane core at once, or one at a time with --solo)
     \\       tensorfold config validate FILE
-    \\       tensorfold cluster init|check|status
+    \\       tensorfold doctor [--json] [--port PORT] [--cache-dir DIR] [--spill-dir DIR]
+    \\       tensorfold update [--check] [--version VER] [--allow-prerelease] [--base-url URL] [--json]
+    \\       tensorfold cluster init|join|check|status
     \\       tensorfold serve [MODEL] --cluster FILE
     \\       tensorfold node --name NAME --cluster FILE
     \\
@@ -80,6 +82,7 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
     // Cluster commands must work without a model load. node joins over MCDMA, through the library each node names.
+    if (args.len >= 2 and checkpoint_cli.wantsClusterWizard(@ptrCast(args[1..]))) return checkpoint_cli.main(init, args[1..]);
     if (args.len >= 2 and cluster.cli.wants(@ptrCast(args[1..]))) return cluster.cli.main(init, args[1..]);
     if (args.len >= 2 and cluster.validate.wants(@ptrCast(args[1..]))) return cluster.validate.main(init, args[1..]);
     // The checkpoint commands must work without a model, driver or GPU too.
@@ -463,4 +466,21 @@ test "the device ordinal comes from --device, then TF_CUDA_DEVICE, else 0" {
     try std.testing.expectEqual(@as(u32, 0), try deviceOrdinal(null, null));
     try std.testing.expectEqual(@as(u32, 0), try deviceOrdinal(null, ""));
     try std.testing.expectError(error.InvalidEnvironment, @import("sys").environment.parse("TF_CUDA_DEVICE", "4294967296"));
+}
+
+fn clusterDispatchTarget(args: []const []const u8) enum { wizard, file_cluster, other } {
+    if (checkpoint_cli.wantsClusterWizard(args)) return .wizard;
+    if (args.len >= 1 and std.mem.eql(u8, args[0], "cluster")) return .file_cluster;
+    return .other;
+}
+
+test "cluster wizard precedence routes wizard subcommands ahead of file-based cluster.cli" {
+    try std.testing.expectEqual(.wizard, clusterDispatchTarget(&.{ "cluster", "join", "tfjoin://v1/demo" }));
+    try std.testing.expectEqual(.wizard, clusterDispatchTarget(&.{ "cluster", "init", "--name", "lab" }));
+    try std.testing.expectEqual(.wizard, clusterDispatchTarget(&.{ "cluster", "status", "--json" }));
+    try std.testing.expectEqual(.wizard, clusterDispatchTarget(&.{ "cluster", "--help" }));
+    try std.testing.expectEqual(.file_cluster, clusterDispatchTarget(&.{ "cluster", "init", "--node", "a=127.0.0.1" }));
+    try std.testing.expectEqual(.file_cluster, clusterDispatchTarget(&.{ "cluster", "check", "--cluster", "c.json" }));
+    try std.testing.expectEqual(.file_cluster, clusterDispatchTarget(&.{ "cluster", "status", "--cluster", "c.json" }));
+    try std.testing.expectEqual(.other, clusterDispatchTarget(&.{ "models", "--json" }));
 }

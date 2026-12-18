@@ -65,7 +65,7 @@ pub fn group(gpa: std.mem.Allocator, io: Io, pack: *const Pack, form: plan.Form)
 pub fn experts(gpa: std.mem.Allocator, io: Io, pack: *const Pack, block: []const u8, x: *const plan.ExpertsPlan) !GroupImage {
     const f = switch (x.form) {
         .mxfp4 => |m| m,
-        .exl3 => return error.UnexpectedTensor,
+        .exl3, .tfq6 => return error.UnexpectedTensor,
     };
     const wb = @as(usize, f.rows.len) * f.cols.len / 2;
     const sb = @as(usize, f.rows.len) * f.cols.len / 32;

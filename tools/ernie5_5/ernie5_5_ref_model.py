@@ -95,7 +95,7 @@ def main(argv=None):
     ids = [int(i) for i in json.loads(Path(a.ids_json).read_text(encoding='utf-8'))]
     lg = logits(ids, Checkpoint(root), config, a.layers)
     top5 = np.argsort(-lg, axis=1, kind='stable')[:, :5]
-    report = {'ids': ids, 'layers': a.layers or config['num_hidden_layers'],
+    report = {'ids': ids, 'layers': config['num_hidden_layers'] if a.layers is None else a.layers,
               'top5': [[[int(i), float(lg[t, i])] for i in row] for t, row in enumerate(top5)],
               'teacher_forced': teacher_forced(ids, lg)}
     text = json.dumps(report, indent=1)

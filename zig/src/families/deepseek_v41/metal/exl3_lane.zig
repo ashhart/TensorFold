@@ -218,6 +218,7 @@ fn projExact(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Re
         const n = @min(step, rows - r);
         const rs: x3.Rows = .{ .count = n, .x_stride = m.k, .y_stride = m.n, .output = if (f32_out) .f32 else .bf16 };
         try x3.encode(&p.proj, e, m, view(at(in, r * m.k * 2)), view(at(out, r * m.n * ob)), view(scratch), rs);
+        if (r + step < rows) e.barrier();
     }
 }
 
@@ -274,6 +275,7 @@ pub fn gateUp(p: *const Pipes, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, in
             if (rows >= 16 and x3_to.supports(w1, rows, rs) and x3_to.supports(w3, rows, rs)) {
                 _ = try x3_to.encodeDense(to, e, w1, view(in), view(y), rs);
                 _ = try x3_to.encodeDense(to, e, w3, view(in), view(yq), rs);
+                e.barrier();
                 x3_to_moe.encodeSwigluActq(moe, e, view(y), view(yq), view(y), view(yq), rows, @intCast(w1.n), limit);
                 return;
             }
@@ -291,6 +293,7 @@ pub fn gateUp(p: *const Pipes, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, in
         const rs: x3.Rows = .{ .count = n, .x_stride = w1.k, .y_stride = w1.n };
         const yo = r * w1.n * 2;
         try x3.gate_up.encode(&p.proj, &p.gate_up, e, w1, w3, view(at(in, r * w1.k * 2)), view(at(y, yo)), view(at(yq, yo)), view(scratch), rs, limit);
+        if (r + max_rows < rows) e.barrier();
     }
 }
 
@@ -298,6 +301,7 @@ pub fn gateUp(p: *const Pipes, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, in
 pub fn experts(p: *const Pipes, e: mtl.ComputeEncoder, in: Ref, t: xe.Tables, r: xe.Route, act: Ref, out: Ref, scratch: Ref, c: xe.Call, limit: f32) !void {
     try xe.check(c, t);
     xe.up(&p.experts, e, cast(in), t, r, cast(act), cast(scratch), c, limit);
+    e.barrier();
     xe.down(&p.experts, e, cast(act), t, r, cast(out), cast(scratch), c);
 }
 
@@ -307,7 +311,7 @@ pub fn canTensorOpsMoE(p: *const Pipes, t: xe.Tables, hidden: u32, expert_width:
     if (!x3_to_moe.descriptorsSupported(.{ .buffer = t.gate.buf, .offset = t.gate.off }, t.count)) return false;
     if (!x3_to_moe.descriptorsSupported(.{ .buffer = t.up.buf, .offset = t.up.off }, t.count)) return false;
     if (!x3_to_moe.descriptorsSupported(.{ .buffer = t.down.buf, .offset = t.down.off }, t.count)) return false;
-    return x3_to_moe.supports(.{ .rows = rows, .experts = t.count, .picks = topk, .hidden = hidden, .width = expert_width, .limit = 10.0 });
+    return x3_to_moe.supports(.{ .scratch = .{ .act_bytes = 0, .eout_bytes = 0 }, .rows = rows, .experts = t.count, .picks = topk, .hidden = hidden, .width = expert_width, .limit = 10.0 });
 }
 
 /// Count a loaded MoE lane's call that stayed on the exact kernels.
@@ -315,7 +319,9 @@ pub fn noteMoeFallback() void {
     x3_to_moe.noteFallback();
 }
 
-/// Routed MoE through the plan and five TensorOps buckets, then the fused act_quant and combine.
+pub const MoeScratch = x3_to_moe.Scratch;
+
+/// Routed MoE through the plan and six TensorOps buckets, then the fused act_quant and combine.
 pub fn expertsTensorOps(
     p: *const Pipes,
     e: mtl.ComputeEncoder,
@@ -327,6 +333,7 @@ pub fn expertsTensorOps(
     out: Ref,
     act: Ref,
     eout: Ref,
+    scratch: MoeScratch,
     rows: u32,
     hidden: u32,
     expert_width: u32,
@@ -342,6 +349,7 @@ pub fn expertsTensorOps(
     const up_desc = x3.View{ .buffer = t.up.buf, .offset = t.up.off };
     const down_desc = x3.View{ .buffer = t.down.buf, .offset = t.down.off };
     return x3_to_moe.encodeMoE(moe, e, gate_desc, up_desc, down_desc, view(picks), view(wts), view(shared_down), view(in), view(act), view(eout), view(out), .{
+        .scratch = scratch,
         .rows = rows,
         .experts = t.count,
         .picks = topk,

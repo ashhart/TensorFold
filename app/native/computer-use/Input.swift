@@ -56,25 +56,49 @@ func windowOwner(at point: CGPoint) -> pid_t? {
     return nil
 }
 
-// Refuses when either the accessibility hit test or the topmost window at the point belongs to TensorFold.
-func checkPoint(_ point: CGPoint) throws {
+func approved(_ app: pid_t?) throws -> pid_t {
+    guard let app else { throw badRequest("This command needs pid, the process id of the app it was approved for.") }
+    return app
+}
+
+// The Apple menu sits in every app's menu bar and is the system's: it restarts, logs out and opens other apps.
+func inAppleMenu(_ element: AXUIElement) -> Bool {
+    var current: AXUIElement? = element
+    for _ in 0..<6 {
+        guard let node = current else { return false }
+        if axAttribute(node, kAXRoleAttribute) as? String == kAXMenuBarItemRole as String {
+            return axAttribute(node, kAXTitleAttribute) as? String == "Apple"
+        }
+        current = axElement(axAttribute(node, kAXParentAttribute))
+    }
+    return false
+}
+
+// Refuses a point TensorFold owns, and one outside the approved app: another app's window, the Dock, the desktop.
+func checkPoint(_ point: CGPoint, app: pid_t) throws {
     guard pointOnAnyDisplay(point, displayBounds()) else {
         throw HelperError("bad_point", "(\(rounded(point.x)), \(rounded(point.y))) is not on any display.")
     }
-    var owners: [pid_t] = []
+    var hitPid: pid_t?
+    var appleMenu = false
     var hit: AXUIElement?
-    if AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &hit) == .success, let hit, let pid = elementPid(hit) {
-        owners.append(pid)
+    if AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &hit) == .success, let hit {
+        hitPid = elementPid(hit)
+        appleMenu = inAppleMenu(hit)
     }
-    if let pid = windowOwner(at: point) { owners.append(pid) }
-    if owners.contains(where: isOwnPid) { throw ownAppError() }
+    let top = windowOwner(at: point)
+    if [hitPid, top].compactMap({ $0 }).contains(where: isOwnPid) { throw ownAppError() }
+    guard !appleMenu, pointIsInApp(app, hit: hitPid, top: top) else { throw wrongAppError() }
 }
 
-func checkKeyboardTarget(typesCharacters: Bool) throws {
+// Refuses keys that would reach TensorFold, another app, or a panel another process holds over the approved app.
+func checkKeyboardTarget(typesCharacters: Bool, app: pid_t) throws {
     pump(0.02)
     guard let front = NSWorkspace.shared.frontmostApplication else { throw HelperError("no_app", "No app is frontmost to receive keys.") }
     if isOwnPid(front.processIdentifier) { throw ownAppError() }
-    if let app = axElement(axAttribute(systemWide, kAXFocusedApplicationAttribute)), let pid = elementPid(app), isOwnPid(pid) { throw ownAppError() }
+    let focusedApp = axElement(axAttribute(systemWide, kAXFocusedApplicationAttribute)).flatMap(elementPid)
+    if let focusedApp, isOwnPid(focusedApp) { throw ownAppError() }
+    guard keysStayInApp(app, front: front.processIdentifier, focusedApp: focusedApp) else { throw wrongAppError() }
     guard let focused = axElement(axAttribute(systemWide, kAXFocusedUIElementAttribute)) else { return }
     if let pid = elementPid(focused), isOwnPid(pid) { throw ownAppError() }
     let role = axAttribute(focused, kAXRoleAttribute) as? String ?? ""
@@ -231,47 +255,50 @@ func staleElement(_ id: Int) -> HelperError {
 }
 
 // The element's current frame centre, refused when the element is TensorFold's or no longer on screen.
-func elementCentre(_ id: Int) throws -> CGPoint {
+func elementCentre(_ id: Int, app: pid_t) throws -> CGPoint {
     guard let element = snapshot.elements[id], let pid = elementPid(element) else { throw staleElement(id) }
     if isOwnPid(pid) { throw ownAppError() }
+    guard snapshot.pid == app else { throw wrongAppError() }
     guard let frame = elementFrame(element), frame.width > 0, frame.height > 0 else { throw staleElement(id) }
     return CGPoint(x: frame.midX, y: frame.midY)
 }
 
-func click(_ target: Target, _ button: MouseButton, _ count: Int) throws -> [String: Any] {
+func click(_ target: Target, _ button: MouseButton, _ count: Int, app: pid_t) throws -> [String: Any] {
     try requireAccessibility()
     switch target {
     case .point(let point):
-        try checkPoint(point)
+        try checkPoint(point, app: app)
         mouseClick(at: point, button: button, count: count)
         return actionResult(via: "mouse")
     case .element(let id):
         guard let element = snapshot.elements[id], let pid = elementPid(element) else { throw staleElement(id) }
         if isOwnPid(pid) { throw ownAppError() }
+        // an element counts only from an observation of the approved app, and the Apple menu is never pressed
+        guard snapshot.pid == app, !inAppleMenu(element) else { throw wrongAppError() }
         if button == .left && count == 1 && supportsPress(element) {
             let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
             // cannotComplete is the messaging timeout, which a press that opens a modal often hits after it worked.
             if result == .success || result == .cannotComplete { return actionResult(via: "press") }
             if result == .invalidUIElement { throw staleElement(id) }
         }
-        let centre = try elementCentre(id)
-        try checkPoint(centre)
+        let centre = try elementCentre(id, app: app)
+        try checkPoint(centre, app: app)
         mouseClick(at: centre, button: button, count: count)
         return actionResult(via: "mouse")
     }
 }
 
-func move(to point: CGPoint) throws -> [String: Any] {
+func move(to point: CGPoint, app: pid_t) throws -> [String: Any] {
     try requireAccessibility()
-    try checkPoint(point)
+    try checkPoint(point, app: app)
     postMouse(.mouseMoved, point, .left)
     return actionResult(settle: 0.05)
 }
 
-func drag(from: CGPoint, to: CGPoint) throws -> [String: Any] {
+func drag(from: CGPoint, to: CGPoint, app: pid_t) throws -> [String: Any] {
     try requireAccessibility()
-    try checkPoint(from)
-    try checkPoint(to)
+    try checkPoint(from, app: app)
+    try checkPoint(to, app: app)
     postMouse(.mouseMoved, from, .left)
     hold(0.03)
     postMouse(.leftMouseDown, from, .left)
@@ -285,15 +312,15 @@ func drag(from: CGPoint, to: CGPoint) throws -> [String: Any] {
     return actionResult()
 }
 
-func scroll(at target: Target?, dx: Int, dy: Int) throws -> [String: Any] {
+func scroll(at target: Target?, dx: Int, dy: Int, app: pid_t) throws -> [String: Any] {
     try requireAccessibility()
     var point: CGPoint?
     switch target {
     case .point(let at): point = at
-    case .element(let id): point = try elementCentre(id)
+    case .element(let id): point = try elementCentre(id, app: app)
     case nil: point = nil
     }
-    try checkPoint(point ?? CGEvent(source: nil)?.location ?? .zero)
+    try checkPoint(point ?? CGEvent(source: nil)?.location ?? .zero, app: app)
     if let point {
         postMouse(.mouseMoved, point, .left)
         hold(0.03)
@@ -308,7 +335,7 @@ func scroll(at target: Target?, dx: Int, dy: Int) throws -> [String: Any] {
 }
 
 // Focus is checked again before every segment, because a Return or Tab can move it to another app or a password field.
-func typeText(_ text: String) throws -> [String: Any] {
+func typeText(_ text: String, app: pid_t) throws -> [String: Any] {
     try requireAccessibility()
     let total = text.count
     var typed = 0
@@ -316,7 +343,7 @@ func typeText(_ text: String) throws -> [String: Any] {
         let isText: Bool
         if case .text = segment { isText = true } else { isText = false }
         do {
-            try checkKeyboardTarget(typesCharacters: isText)
+            try checkKeyboardTarget(typesCharacters: isText, app: app)
         } catch let error as HelperError where typed > 0 {
             throw HelperError(error.code, "Stopped after \(typed) of \(total) characters. \(error.message)")
         }
@@ -338,9 +365,11 @@ func typeText(_ text: String) throws -> [String: Any] {
     return out
 }
 
-func pressKeys(_ combo: KeyCombo) throws -> [String: Any] {
+func pressKeys(_ combo: KeyCombo, app: pid_t) throws -> [String: Any] {
     try requireAccessibility()
-    try checkKeyboardTarget(typesCharacters: comboTypesCharacter(combo))
+    // the focus check cannot stop a shortcut that the system takes before any app sees it
+    if isSystemShortcut(combo) { throw HelperError("system_key", "That shortcut belongs to the system, and computer use never presses it.") }
+    try checkKeyboardTarget(typesCharacters: comboTypesCharacter(combo), app: app)
     pressCombo(combo)
     return actionResult(settle: 0.1)
 }

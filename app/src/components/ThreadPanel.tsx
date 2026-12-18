@@ -4,7 +4,7 @@ import clsx from 'clsx'
 import { useStore } from '../lib/store'
 import { Icon } from '../lib/icons'
 import type { GitStatus, Thread } from '../lib/types'
-import { effectiveThreadCwd, effectiveThreadWorkspace } from '../lib/thread-workspace'
+import { effectiveThreadCwd, effectiveThreadWorkspace, threadUsesLocalWorkspaceTools } from '../lib/thread-workspace'
 import { changeTotals, threadChangeTurns } from '../lib/thread-changes'
 import { WORK_PANE_TABS, resolveWorkPaneTab, workPaneOpen, workPaneTabsFor, type WorkPaneTab } from '../lib/work-pane'
 import { ChangesTab } from './thread-panel/ChangesTab'
@@ -38,7 +38,7 @@ export function ThreadPanel({ thread, git, onChanged }: { thread: Thread; git: G
   const closeWorkPane = useStore((s) => s.closeWorkPane)
   const workspace = effectiveThreadWorkspace(thread, project)
   const cwd = effectiveThreadCwd(thread, project)
-  const hasFolder = thread.kind === 'task' && !!cwd
+  const hasFolder = thread.kind === 'task' && !!cwd && threadUsesLocalWorkspaceTools(thread, project)
   const turns = useMemo(() => (hasFolder ? threadChangeTurns(thread, git, cwd) : []), [hasFolder, thread.timeline, git, cwd]) // eslint-disable-line react-hooks/exhaustive-deps
   const changeCount = changeTotals(turns).files
   const tab = resolveWorkPaneTab(chosenTab, { hasFolder, hasChanges: changeCount > 0 })

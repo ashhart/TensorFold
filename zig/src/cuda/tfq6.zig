@@ -20,6 +20,7 @@ pub const expertSlice = moe_rt.expertSlice;
 pub const CompactedMoeSlice = moe_rt.CompactedMoeSlice;
 pub const compactMoeSlice = moe_rt.compactMoeSlice;
 pub const uploadMoePathSlice = moe_rt.uploadMoePathSlice;
+pub const uploadMoeBytesFullFast = moe_rt.uploadMoeBytesFullFast;
 pub const uploadMoeLayerSlice = moe_rt.uploadMoeLayerSlice;
 pub const maxTiles = moe_rt.maxTiles;
 pub const batchScratchBytes = moe_rt.batchScratchBytes;
@@ -138,22 +139,31 @@ pub fn validateSharedGroup(group: []const GroupProj) !struct { k: u32, orig_k: u
 
 fn rateIndex(rate_x2: u8) !usize {
     if (!tfq6.validRateX2(rate_x2)) return error.InvalidTfq6Rate;
-    return @as(usize, rate_x2 - 3);
+    return @as(usize, rate_x2 - 1);
 }
 
-const decode_a16_names = [10][:0]const u8{
-    "tf_tfq6_decode_a16_r3",  "tf_tfq6_decode_a16_r4",  "tf_tfq6_decode_a16_r5", "tf_tfq6_decode_a16_r6",
-    "tf_tfq6_decode_a16_r7",  "tf_tfq6_decode_a16_r8",  "tf_tfq6_decode_a16_r9", "tf_tfq6_decode_a16_r10",
+const decode_a16_names = [12][:0]const u8{
+    "tf_tfq6_decode_a16_r1",  "tf_tfq6_decode_a16_r2",
+    "tf_tfq6_decode_a16_r3",  "tf_tfq6_decode_a16_r4",
+    "tf_tfq6_decode_a16_r5",  "tf_tfq6_decode_a16_r6",
+    "tf_tfq6_decode_a16_r7",  "tf_tfq6_decode_a16_r8",
+    "tf_tfq6_decode_a16_r9",  "tf_tfq6_decode_a16_r10",
     "tf_tfq6_decode_a16_r11", "tf_tfq6_decode_a16_r12",
 };
-const decode_a8_names = [10][:0]const u8{
-    "tf_tfq6_decode_a8_r3",  "tf_tfq6_decode_a8_r4",  "tf_tfq6_decode_a8_r5", "tf_tfq6_decode_a8_r6",
-    "tf_tfq6_decode_a8_r7",  "tf_tfq6_decode_a8_r8",  "tf_tfq6_decode_a8_r9", "tf_tfq6_decode_a8_r10",
+const decode_a8_names = [12][:0]const u8{
+    "tf_tfq6_decode_a8_r1",  "tf_tfq6_decode_a8_r2",
+    "tf_tfq6_decode_a8_r3",  "tf_tfq6_decode_a8_r4",
+    "tf_tfq6_decode_a8_r5",  "tf_tfq6_decode_a8_r6",
+    "tf_tfq6_decode_a8_r7",  "tf_tfq6_decode_a8_r8",
+    "tf_tfq6_decode_a8_r9",  "tf_tfq6_decode_a8_r10",
     "tf_tfq6_decode_a8_r11", "tf_tfq6_decode_a8_r12",
 };
-const prefill_a8_names = [10][:0]const u8{
-    "tf_tfq6_prefill_a8_r3",  "tf_tfq6_prefill_a8_r4",  "tf_tfq6_prefill_a8_r5", "tf_tfq6_prefill_a8_r6",
-    "tf_tfq6_prefill_a8_r7",  "tf_tfq6_prefill_a8_r8",  "tf_tfq6_prefill_a8_r9", "tf_tfq6_prefill_a8_r10",
+const prefill_a8_names = [12][:0]const u8{
+    "tf_tfq6_prefill_a8_r1",  "tf_tfq6_prefill_a8_r2",
+    "tf_tfq6_prefill_a8_r3",  "tf_tfq6_prefill_a8_r4",
+    "tf_tfq6_prefill_a8_r5",  "tf_tfq6_prefill_a8_r6",
+    "tf_tfq6_prefill_a8_r7",  "tf_tfq6_prefill_a8_r8",
+    "tf_tfq6_prefill_a8_r9",  "tf_tfq6_prefill_a8_r10",
     "tf_tfq6_prefill_a8_r11", "tf_tfq6_prefill_a8_r12",
 };
 
@@ -164,9 +174,9 @@ pub const Kernels = struct {
     fwht_a8: Function,
     rmsnorm_fwht_a8: Function,
     reduce_sv: Function,
-    decode_a16: [10]Function,
-    decode_a8: [10]Function,
-    prefill_a8: [10]Function,
+    decode_a16: [12]Function,
+    decode_a8: [12]Function,
+    prefill_a8: [12]Function,
     decode_a16_mixed: Function,
     decode_a8_mixed: Function,
     prefill_a8_mixed: Function,
@@ -184,6 +194,16 @@ pub const Kernels = struct {
     moe_ergo_up_batched: Function,
     moe_gu_a8_batched: Function,
     moe_down_a8_batched: Function,
+    moe_prep_x_a8: Function,
+    moe_prep_x_a8_pf: Function,
+    moe_gu_smem_a8: Function,
+    moe_down_smem_a8: Function,
+    moe_gu_smem_a8_dedup: Function,
+    moe_down_smem_a8_dedup: Function,
+    moe_gu_a8_32: Function,
+    moe_gu_a8_32_pre: Function,
+    moe_down_a8_32: Function,
+    moe_down_a8_64: Function,
     x_i8: ?DeviceBuffer = null,
     x_i8_elems: usize = 0,
     x_sc: ?DeviceBuffer = null,
@@ -199,10 +219,10 @@ pub const Kernels = struct {
         if (!kernels.available) return error.BuiltWithoutKernels;
         var mod = try Module.load(d, kernels.tfq6);
         errdefer mod.unload();
-        var da16: [10]Function = undefined;
-        var da8: [10]Function = undefined;
-        var pf8: [10]Function = undefined;
-        for (0..10) |i| {
+        var da16: [12]Function = undefined;
+        var da8: [12]Function = undefined;
+        var pf8: [12]Function = undefined;
+        for (0..12) |i| {
             da16[i] = try mod.function(decode_a16_names[i]);
             da8[i] = try mod.function(decode_a8_names[i]);
             pf8[i] = try mod.function(prefill_a8_names[i]);
@@ -233,6 +253,16 @@ pub const Kernels = struct {
             .moe_ergo_up_batched = try mod.function("tf_tfq6_moe_ergo_up_relu2_batched"),
             .moe_gu_a8_batched = try mod.function("tf_tfq6_moe_gu_swiglu_a8_batched"),
             .moe_down_a8_batched = try mod.function("tf_tfq6_moe_down_a8_batched"),
+            .moe_prep_x_a8 = try mod.function("tf_tfq6_moe_prep_x_a8"),
+            .moe_prep_x_a8_pf = try mod.function("tf_tfq6_moe_prep_x_a8_pf"),
+            .moe_gu_smem_a8 = try mod.function("tf_tfq6_moe_gu_smem_a8"),
+            .moe_down_smem_a8 = try mod.function("tf_tfq6_moe_down_smem_a8"),
+            .moe_gu_smem_a8_dedup = try mod.function("tf_tfq6_moe_gu_smem_a8_dedup"),
+            .moe_down_smem_a8_dedup = try mod.function("tf_tfq6_moe_down_smem_a8_dedup"),
+            .moe_gu_a8_32 = try mod.function("tf_tfq6_moe_gu_a8_32"),
+            .moe_gu_a8_32_pre = try mod.function("tf_tfq6_moe_gu_a8_32_pre"),
+            .moe_down_a8_32 = try mod.function("tf_tfq6_moe_down_a8_32"),
+            .moe_down_a8_64 = try mod.function("tf_tfq6_moe_down_a8_64"),
         };
     }
 

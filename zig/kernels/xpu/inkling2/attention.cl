@@ -1,4 +1,4 @@
-// Inkling 2 attention on Xe2: prep, bias table, DPAS attention partials and the ordered merge (attention_common.h).
+// Inkling 2 attention on Xe2: prep, bias table, DPAS partials, ordered merge and prompt fold (attention_common.h).
 #include "attention_common.h"
 
 // Prep a row and head: q, rel = clip(x * scale) (* tau on global layers), k = clip(k), v = rms(v); k, v go to the ring.
@@ -66,6 +66,18 @@ KERNEL(256) void ink2_rel_table(global const ushort *rel, global const ushort *p
 #include "attention_body.h"
 #undef NAME
 #undef NT
+#undef KU
+#undef QSLM
+// The prompt's attention in one launch: ink2_attn_pq's chunks folded in registers as ink2_merge folds them.
+#define NAME ink2_attn_pf
+#define NT 1
+#define NH 4
+#define KU 1
+#define QSLM 1
+#include "attention_fold.h"
+#undef NAME
+#undef NT
+#undef NH
 #undef KU
 #undef QSLM
 

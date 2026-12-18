@@ -99,6 +99,7 @@ fn chunkRoom(window: i64, at: CompactAt) usize {
 pub fn run(srv: *Server, cx: *Cx, input: chat.Input, sink: ?chat.Sink, gone: anytype) chat.Failure!chat.Reply {
     const ready = try prepare(srv, cx, input, gone);
     var reply = try chat.generate(srv, cx, ready.prepared, sink, gone);
+    if (ready.stamp.compacted) reply.warm_prefix = .{};
     try stamp(cx, &reply, ready.stamp);
     return reply;
 }

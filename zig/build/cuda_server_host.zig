@@ -4,7 +4,7 @@ const golden_build = @import("golden.zig");
 const kolibri1Module = @import("kolibri.zig").module;
 
 /// Registers the server host steps; returns the template and server test modules the later CUDA host tests import.
-pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Module, mods: anytype, native_modules: anytype, build_options: *std.Build.Step.Options, windows_port: *std.Build.Step, step: *std.Build.Step, server_steps: bool) struct { *std.Build.Module, *std.Build.Module } {
+pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Module, mods: anytype, native_modules: anytype, build_options: *std.Build.Step.Options, windows_port: *std.Build.Step, step: *std.Build.Step, server_steps: bool, test_optimize: std.builtin.OptimizeMode) struct { *std.Build.Module, *std.Build.Module } {
     // the HTTP server's unit tests (zig/src/server/root.zig), which the macOS build runs, on Linux hosts too
     b.step("test-qwen35-probe-cache-host", "Actual startup probe cache identity parity, misses and verify controls").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native_modules.engines, .filters = &.{"probe cache:"} })).step);
     const feedback = b.addRunArtifact(b.addTest(.{ .root_module = native_modules.engines, .filters = &.{"the decode feedback switch"} }));
@@ -32,6 +32,12 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     b.step("test-stream-context-http-host", "A chat or completion stream over the window: HTTP 400 before its head").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "context http:", "--check-request refuses a 5-image", "context gate: pre-prepare" } })).step);
     // the server tests compile the real server's module, build_options included, so a route's release analyzes too
     server_tests.addOptions("build_options", build_options);
+    const lifecycle_tests = b.createModule(.{
+        .root_source_file = b.path("zig/src/server/root.zig"),
+        .target = host,
+        .optimize = test_optimize,
+        .link_libc = true,
+    });
     // the plan shape is pure host arithmetic: its own step, so it runs on Windows too (the native root is POSIX)
     const plan_shape = b.createModule(.{
         .root_source_file = b.path("zig/src/native/cuda_plan_shape.zig"),
@@ -85,7 +91,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     b.step("check-responses-owner-socket-host", "Compile authenticated Responses transport tests without listening").dependOn(&owner_socket.step);
     b.step("test-responses-owner-socket-host", "Authenticated Responses ownership over local HTTP and WebSocket sockets").dependOn(&b.addRunArtifact(owner_socket).step);
     b.step("test-repetition-api-host", "Repetition factor parsing, greedy defaults and HTTP capability admission").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"repetition"} })).step);
-    b.step("test-prompt-memo-host", "Prepared text prompts by exact key through the actual chat preparation").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"prompt memo:"} })).step);
+    b.step("test-prompt-memo-host", "Prepared text prompts by exact key through the actual chat preparation").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lifecycle_tests, .filters = &.{"prompt memo:"} })).step);
     const startup_receipt = b.step("test-startup-receipt-host", "Monotonic startup receipts and fail-closed readiness without devices");
     const startup_spans = b.createModule(.{ .root_source_file = b.path("zig/src/core/startup_receipt.zig"), .target = host, .link_libc = true });
     startup_receipt.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = startup_spans, .filters = &.{"startup receipt:"} })).step);
@@ -117,7 +123,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     b.step("test-serve-flags-host", "Serve flag parsing, the flat TOML reader and --config expansion, without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "auto fit:", "--compact-at:", "--clamp-max-tokens:", "--handover:", "flat TOML:", "serve --config:", "serve --variant" } })).step);
     b.step("test-vision-image-cache-host", "Prepared images kept by model, bytes and cap within --vision-image-cache-mib").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"prepared-image cache:"} })).step);
     b.step("test-request-deadline-host", "deadline_s: the server ends a reply at its deadline with usage and ids").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"request deadline:"} })).step);
-    const router = b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"serve --router:"} }));
+    const router = b.addRunArtifact(b.addTest(.{ .root_module = lifecycle_tests, .filters = &.{"serve --router:"} }));
     router.has_side_effects = true; // its children are /bin/sh processes and its fakes loopback sockets
     b.step("test-router-host", "serve --router: config, routing, child lifecycle and byte-for-byte relay with fake children").dependOn(&router.step);
     b.step("test-dory-cli-host", "Dory CUDA loop option forwarding and invalid-value refusals").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"--device and --segments:"} })).step);
@@ -144,6 +150,8 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     const q27 = @import("qwen27_required.zig").modules(b, mods.lanes);
     server_tests.addImport("qwen27_mask_fake", q27.fake);
     server_tests.addImport("qwen27_masks", q27.masks);
+    for (server_tests.import_table.keys(), server_tests.import_table.values()) |name, module|
+        lifecycle_tests.addImport(name, module);
     b.step("test-qwen27-required-host", "Qwen27 required tool routes through the masked lane fake").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"qwen27 tool calls:"} })).step);
     b.step("test-save-graph-host", "Actual graph receipts paired with generic learner persistence failures").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"Save recovery:"} })).step);
     b.step("test-slide-metrics-host", "Fixed untaught drift, supplied recall and opt-in lesson gate").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"Slide metrics:"} })).step);
@@ -251,6 +259,16 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
         .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "switch:", "switch text:", "switch review:", "admission:", "release:", "idle switch:" } })).step);
     b.step("test-model-switch-diagnostics-host", "Allocation failures and switch route scope responses without sockets")
         .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "model_switch_diagnostics_test.", "with --allow-switch a flush during a stop" } })).step);
+    b.step("test-idle-unload-host", "Idle unload, reload scratch ownership and teardown without a GPU")
+        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lifecycle_tests, .filters = &.{"idle_unload_"} })).step);
+    const sleep_wake = b.step("test-sleep-wake-wiring-host", "Live idle_unload sleep/wake lifecycle, disconnect rollback, and framed spill guard wiring without a GPU");
+    sleep_wake.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lifecycle_tests, .filters = &.{"sleep/wake wiring:"} })).step);
+    const sleep_policy = b.createModule(.{
+        .root_source_file = b.path("zig/src/server/model_sleep_wake_test.zig"),
+        .target = host,
+        .optimize = test_optimize,
+    });
+    sleep_wake.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sleep_policy })).step);
     for (server_runs) |run| {
         step.dependOn(&run.step);
         server_step.dependOn(&run.step);
@@ -276,5 +294,6 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
         }
     }
     @import("mcp_host.zig").add(b, server_tests, native_modules.engines, @import("cuda.zig").checkpointCli(b, host, .debug, false, native_modules.engines, mods.core), step);
+    @import("stream_tool_host.zig").serving(b, server_tests);
     return .{ template, server_tests };
 }

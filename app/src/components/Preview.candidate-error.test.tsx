@@ -7,6 +7,8 @@ const hooks = harness()
 const { Preview } = load('src/components/Preview.tsx', {
   react: hooks.hooks, 'react/jsx-runtime': jsx, '../lib/icons': { Icon: 'icon' }, '../lib/ipc': { api: {} },
   '../lib/store': { useStore: (select: (input: typeof state) => unknown) => select(state) }, '../lib/browser-preview': browserPreview,
+  '../lib/artifact-preview': { formatSpeedNumber: () => null, latestPreviewableArtifactFromTimeline: () => null },
+  './reading/ArtifactPreviewModal': { ArtifactPreviewModal: 'preview-modal' },
 })
 const render = () => { const tree = hooks.render(() => Preview({ onClose() {} })); hooks.flush(); return tree }
 const address = (tree: unknown) => find(tree, (node) => node.type === 'input' && node.props.placeholder === 'http://localhost:5173')

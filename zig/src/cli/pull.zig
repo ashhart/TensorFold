@@ -375,6 +375,12 @@ pub fn listTree(a: Allocator, client: *std.http.Client, auth: Auth, repo: []cons
     defer parsed.deinit();
     if (parsed.value != .array) return error.BadHubJson;
     var entries: std.ArrayList(Entry) = .empty;
+    var seen: std.StringHashMapUnmanaged([]const u8) = .empty;
+    defer {
+        var it = seen.keyIterator();
+        while (it.next()) |k| a.free(k.*);
+        seen.deinit(a);
+    }
     for (parsed.value.array.items) |item| {
         if (item != .object) continue;
         const o = item.object;
@@ -384,6 +390,17 @@ pub fn listTree(a: Allocator, client: *std.http.Client, auth: Auth, repo: []cons
         if (path_v != .string) continue;
         if (auth.reflects(path_v.string)) return error.HubCredentialPath;
         if (!validEntryText(path_v.string)) return error.HubUnsafePath;
+        const folded = single.foldedPath(a, path_v.string) catch |err| switch (err) {
+            error.InvalidUtf8 => return error.HubUnsafePath,
+            else => return err,
+        };
+        if (seen.get(folded)) |prev| {
+            a.free(folded);
+            if (!std.mem.eql(u8, prev, path_v.string)) return error.HubUnsafePath;
+        } else {
+            errdefer a.free(folded);
+            try seen.put(a, folded, path_v.string);
+        }
         const size_v = o.get("size");
         const size: u64 = if (size_v != null and size_v.? == .integer and size_v.?.integer >= 0) @intCast(size_v.?.integer) else 0;
         var sha256: ?[32]u8 = null;

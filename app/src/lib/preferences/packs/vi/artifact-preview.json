@@ -1,0 +1,16 @@
+{
+  "Canvas Preview": "Xem trước Canvas",
+  "Copy HTML": "Sao chép HTML",
+  "Copy failed.": "Sao chép thất bại.",
+  "HTML Preview": "Xem trước HTML",
+  "HTML copied to clipboard.": "Đã sao chép HTML vào bảng nhớ tạm.",
+  "HTML saved.": "Đã lưu HTML.",
+  "Isolated sandbox (scripts only, no app or network access)": "Hộp cát cô lập (chỉ chạy tập lệnh, không truy cập ứng dụng hoặc mạng)",
+  "Live preview": "Xem trước trực tiếp",
+  "Preview HTML/SVG artifact": "Xem trước tệp tạo ra HTML/SVG",
+  "Reload": "Tải lại",
+  "SVG Preview": "Xem trước SVG",
+  "Sandboxed preview": "Xem trước trong hộp cát",
+  "Save HTML…": "Lưu HTML…",
+  "Save failed.": "Lưu thất bại."
+}

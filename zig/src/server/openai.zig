@@ -35,6 +35,8 @@ pub const Out = struct {
     vt: *const VTable,
     pub const VTable = struct {
         /// 200 with text/event-stream: the stream's head, with the prepared prompt's token count (0: none).
+        incremental: bool = false,
+        stream_event: ?*const fn (*anyopaque, @import("core").stream_tool.StreamEvent, []const u8) error{Closed}!void = null,
         open: *const fn (ctx: *anyopaque, prompt_len: usize) error{Closed}!void,
         /// One ``data:`` payload; null is ``[DONE]``.
         event: *const fn (ctx: *anyopaque, payload: ?Value) error{Closed}!void,
@@ -75,7 +77,7 @@ pub fn errorBody(a: Allocator, cx: *const Cx, param: ?[]const u8) Allocator.Erro
     return .{ .object = o };
 }
 
-/// The status a refused run sends (`Run.fail`, serve --check-request): the request's own, or 500 for a server kind.
+/// Refused run status (`Run.fail`, serve --check-request): the request's own, or 500 for a server error.
 pub fn failStatus(cx: *const Cx) u16 {
     return if (cx.kind != .other and cx.kind != .server) cx.status() else 500;
 }
@@ -107,7 +109,7 @@ pub const Plan = struct {
 /// The body's sampling and grammar fields: the first fields the chat route renders and samples with.
 pub fn copiedFields(cx: *Cx, body: Value) errors.Refused!*json.Object {
     const sampling = try json.newObject(cx.a);
-    for ([_][]const u8{ "temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty", "repetition_penalty", "seed", "priority", "model", "draft", "draft_token_ids", "kv_transfer_params", "thinking_budget", "ignore_eos", "return_token_ids", "return_progress", "stop", "grammar_budget", "deadline_s" } ++ grammar.fields) |k| if (body.get(k)) |v| try sampling.put(cx.a, k, v);
+    for ([_][]const u8{ "temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty", "repetition_penalty", "seed", "priority", "model", "draft", "draft_token_ids", "tool_boilerplate_draft", "tool_loop_threshold", "kv_transfer_params", "thinking_budget", "ignore_eos", "return_token_ids", "return_progress", "stop", "grammar_budget", "deadline_s" } ++ grammar.fields) |k| if (body.get(k)) |v| try sampling.put(cx.a, k, v);
     return sampling;
 }
 
@@ -132,7 +134,7 @@ pub fn plan(srv: *Server, cx: *Cx, is_chat: bool, raw: Value, format: ?[]const u
     if (!cx.skip_request_log) if (srv.config.request_log) |path| {
         if (!srv.config.request_log_replies) request_log.append(cx.a, path, body, request_log.file_limit);
     };
-    var input: chat.Input = .{ .fields = undefined, .format = format, .execution_witness = try @import("witness_reply.zig").asked(srv, cx, body) };
+    var input: chat.Input = .{ .fields = undefined, .format = format, .logical_messages = body.get("messages"), .execution_witness = try @import("witness_reply.zig").asked(srv, cx, body) };
     if (is_chat) {
         input.messages = try messages.normalizeWith(cx, body.get("messages"), "system", srv.needs_user_after_tool, srv.media());
         input.prefill = try @import("prefill.zig").asked(cx, body, input.messages);
@@ -204,7 +206,7 @@ pub fn run(srv: *Server, a: Allocator, out: Out, gone: Gone, is_chat: bool, raw:
     runNamed(srv, a, out, gone, is_chat, raw, null, true, false, true);
 }
 
-/// ``run`` for a route whose client named the grammar field (Responses' text.format, Messages' output_config.format).
+/// ``run`` with the client's grammar field name (Responses' text.format, Messages' output_config.format).
 pub fn runNamed(srv: *Server, a: Allocator, out: Out, gone: Gone, is_chat: bool, raw: Value, format: ?[]const u8, client_thinking: bool, skip_request_log: bool, openai_route: bool) void {
     const field: []const u8 = if (is_chat) "messages" else "prompt";
     const id = ids.make(a, if (is_chat) "chatcmpl-" else "cmpl-", 32) catch return;
@@ -270,7 +272,7 @@ pub const Run = struct {
     call_ids: ids.Calls, // the reply's tool-call ids, from this request (openai_calls.zig)
     warm: bool = true, // the next turn prefills from this reply (one of n choices: choice 0's alone)
 
-    fn chunk(r: *Run, delta: ?Value, finish: ?[]const u8) Allocator.Error!Value {
+    pub fn chunk(r: *Run, delta: ?Value, finish: ?[]const u8) Allocator.Error!Value {
         const a = r.a;
         const o = try json.newObject(a);
         try o.put(a, "id", .{ .string = r.id });
@@ -299,7 +301,7 @@ pub const Run = struct {
         return .{ .object = o };
     }
 
-    fn emit(r: *Run, payload: Value) error{Closed}!void {
+    pub fn emit(r: *Run, payload: Value) error{Closed}!void {
         return r.out.vt.event(r.out.ctx, payload);
     }
 
@@ -354,7 +356,7 @@ pub const Run = struct {
         }
     }
 
-    /// A context refusal before headers: HTTP 400 on OpenAI routes, else streamed (TF_CONTEXT_LENGTH_HTTP overrides).
+    /// Context refusal before headers: HTTP 400 on OpenAI, else streamed (TF_CONTEXT_LENGTH_HTTP overrides).
     fn contextRefusal(r: *Run, cx: *Cx, tools: bool, field: []const u8) void {
         if (!errors.contextStreamed(r.plan.context_http and r.turn == null)) return r.unsent(cx, error.Refused, field);
         const a = r.a;
@@ -381,13 +383,13 @@ pub const Run = struct {
 
     /// The next turn's prompt prefilled in the background, from the reply as its client got it (warm.zig).
     fn warmNext(r: *Run, reply: *const chat.Reply, calls: ?[]Value) void {
-        if (!r.is_chat or !r.warm) return;
+        if (!r.is_chat or !r.warm or reply.incremental_tools or reply.runtime.get("tool_loop_guard") != null) return;
         const message = json.newObject(r.a) catch return;
         message.put(r.a, "role", .{ .string = "assistant" }) catch return;
         message.put(r.a, "content", if (calls != null and reply.content.len == 0) .null else .{ .string = reply.content }) catch return;
         if (calls) |c| message.put(r.a, "tool_calls", .{ .array = c }) catch return;
         if (r.turn) |t| t.remember(r.a, r.plan.input, .{ .object = message });
-        warm.reply(r.srv, r.plan.input, .{ .object = message }, reply.reasoning, reply.thinking, reply.effort, reply.prompt_tokens, reply.structured);
+        warm.replyWith(r.srv, r.plan.input, .{ .object = message }, reply.reasoning, reply.thinking, reply.effort, reply.prompt_tokens, reply.structured, reply.warm_prefix);
     }
 
     fn wholeBody(r: *Run, o: *json.Object, reply: *const chat.Reply, calls: ?[]Value) Allocator.Error!void {
@@ -422,54 +424,10 @@ pub const Run = struct {
         if (reply.loop_stop) |period| try o.put(a, "error", try @import("loop_stop.zig").errorBody(a, period));
     }
 
-    const StreamSink = struct {
-        run: *Run,
-        tools: bool,
-        prompt_len: usize,
-        opened: bool = false,
-        pending: std.ArrayList(Value) = .empty, // research progress waits for actual engine admission
-
-        fn begin(ctx: *anyopaque, _: usize) error{Closed}!void {
-            const s: *StreamSink = @ptrCast(@alignCast(ctx));
-            if (s.opened) return;
-            const r = s.run;
-            try r.out.vt.open(r.out.ctx, s.prompt_len);
-            s.opened = true;
-            if (!s.tools and r.is_chat) try r.emit(r.chunk(roleDelta(r.a) catch return error.Closed, null) catch return error.Closed);
-            for (s.pending.items) |delta| try call(ctx, delta);
-            s.pending.clearRetainingCapacity();
-        }
-
-        /// A prompt's progress (``return_progress``) as a chunk with no choices, which a client reading choices skips.
-        fn progress(ctx: *anyopaque, p: @import("engine_api").Progress) error{Closed}!void {
-            const s: *StreamSink = @ptrCast(@alignCast(ctx));
-            if (!s.opened) return; // nothing goes before the stream's head
-            if (s.run.out.vt.progress) |own| return own(s.run.out.ctx, p);
-            const c = s.run.chunk(null, null) catch return error.Closed;
-            @import("prompt_progress.zig").put(s.run.a, c.object, p) catch return error.Closed;
-            return s.run.emit(c);
-        }
-
-        fn call(ctx: *anyopaque, delta: Value) error{Closed}!void {
-            const s: *StreamSink = @ptrCast(@alignCast(ctx));
-            const r = s.run;
-            if (!s.opened) return s.pending.append(r.a, delta) catch error.Closed;
-            if (!s.tools) {
-                // completions stream text only, with its logprob rows when asked
-                if (!r.is_chat and delta != .string and (delta != .object or delta.object.get("content") == null)) return;
-                return r.emit(r.chunk(delta, null) catch return error.Closed);
-            }
-            @import("openai_calls.zig").streamed(r, delta) catch return error.Closed;
-            const filtered = r.policyDelta(delta) catch return error.Closed;
-            const d = filtered orelse return;
-            try r.prose();
-            r.prose_sent.appendSlice(r.a, if (d == .string) d.string else d.strField("content") orelse "") catch return error.Closed;
-            return r.emit(r.chunk(d, null) catch return error.Closed);
-        }
-    };
+    const StreamSink = @import("openai_sink.zig").StreamSink(Run);
 
     /// The one-call policy on a streamed delta: text filtered, tool_calls dropped; null when nothing is left.
-    fn policyDelta(r: *Run, delta: Value) Allocator.Error!?Value {
+    pub fn policyDelta(r: *Run, delta: Value) Allocator.Error!?Value {
         if (!r.plan.policy.single) return if (delta.truthy()) delta else null;
         if (delta == .string) {
             const t = try r.plan.policy.text(r.a, delta.string);
@@ -493,7 +451,7 @@ pub const Run = struct {
     }
 
     /// The assistant role before the first prose of a tool-using stream.
-    fn prose(r: *Run) error{Closed}!void {
+    pub fn prose(r: *Run) error{Closed}!void {
         if (r.streamed_prose) return;
         r.streamed_prose = true;
         const role = roleDelta(r.a) catch return error.Closed;
@@ -531,7 +489,8 @@ pub const Run = struct {
         defer if (!handed) r.srv.release(prepared.preparing, prepared.request);
         var sink_state: StreamSink = .{ .run = r, .tools = tools, .prompt_len = prepared.prompt_len };
         handed = true;
-        const sink: chat.Sink = .{ .ctx = &sink_state, .call = StreamSink.call, .begin = StreamSink.begin, .progress = StreamSink.progress, .tokens = if (r.plan.token_stream) token_stream.sinkTokens(StreamSink) else null };
+        const incremental = r.out.vt.incremental and @import("tool_loop_guard.zig").threshold(r.plan.input.fields) == 0;
+        const sink: chat.Sink = .{ .ctx = &sink_state, .stream_event = if (incremental) StreamSink.streamEvent else null, .call = StreamSink.call, .begin = StreamSink.begin, .progress = StreamSink.progress, .tokens = if (r.plan.token_stream) token_stream.sinkTokens(StreamSink) else null };
         var live = gone;
         live.out = r.out;
         live.opened = &sink_state.opened;

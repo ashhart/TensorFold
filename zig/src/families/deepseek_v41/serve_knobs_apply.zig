@@ -44,7 +44,7 @@ pub fn apply(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32) !void {
     pf.state(f).mode = try prefillMode(&env);
     pf.state(f).k4 = big;
     // 4K needs x3gm v2 (v1's 4K tuning is not emitted) and replay (the workspace is released at the CED finish)
-    if (big and (f.opts.gm_v2 == .off or pf.state(f).mode != .replay)) {
+    if (big and ((f.opts.format != .release_fp8 and f.opts.gm_v2 == .off) or pf.state(f).mode != .replay)) {
         std.log.scoped(.dsv41).err("TF_DSV41_PF_4K=1 needs TF_DSV41_GM_V2=1 (or split) and TF_DSV41_PREFILL=replay", .{});
         return error.BadKnob;
     }

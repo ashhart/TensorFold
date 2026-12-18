@@ -27,6 +27,7 @@ pub const Methods = struct {
             const orig = try img.probeImageSize(raw_bytes);
             const factor: u32 = @intCast(c.patch_size * c.spatial_merge_size);
             const hw = img.smartResizeQwen(orig[1], orig[0], factor, c.min_pixels, c.max_pixels);
+            if (hw[0] == 0 or hw[1] == 0) return error.InvalidImage;
             const rgb = try img.decodeAndResize(a, raw_bytes, hw[1], hw[0]);
             defer rgb.deinit(a);
             const patches = try img.packQwenPatches(a, rgb, @intCast(c.patch_size), @intCast(c.spatial_merge_size));

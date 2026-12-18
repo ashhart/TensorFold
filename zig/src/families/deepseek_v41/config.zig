@@ -53,6 +53,8 @@ pub const Format = enum { exl3, release_fp8 };
 pub const Config = struct {
     /// how the checkpoint stores its weights; the release's own format is admitted beside the EXL3 trellises
     format: Format = .exl3,
+    /// true when backbone routed experts use TFQ shards alongside FP8 dense/shared and MXFP4 DSpark
+    tfq6_moe: bool = false,
     vocab: u32 = 129280,
     hidden: u32 = 5120,
     layers: u32 = 40,
@@ -109,26 +111,38 @@ pub const Config = struct {
     assistant: u32 = 128804,
     think_open: u32 = 128821,
 
+    fn detectTfq6Moe(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
+        const p = std.fs.path.join(gpa, &.{ dir, "moe_L00.tffp6" }) catch return false;
+        defer gpa.free(p);
+        std.Io.Dir.cwd().access(io, p, .{}) catch return false;
+        return true;
+    }
+
     /// config.json in `dir`.
     pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Config {
         const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
         defer gpa.free(path);
         const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 24));
         defer gpa.free(bytes);
-        return parse(gpa, bytes);
+        var c = try parse(gpa, bytes);
+        if (c.format == .release_fp8) c.tfq6_moe = detectTfq6Moe(gpa, io, dir);
+        return c;
     }
 
     pub fn readBound(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, bound: ?*const @import("core").checkpoint_identity.Bound, small: bool) !Config {
-        if (bound) |b| {
+        var c = if (bound) |b| blk: {
             const bytes = try b.readConfig(gpa);
             defer gpa.free(bytes);
-            return if (small) parseShapes(gpa, bytes) else parse(gpa, bytes);
-        }
-        const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
-        defer gpa.free(path);
-        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 24));
-        defer gpa.free(bytes);
-        return if (small) parseShapes(gpa, bytes) else parse(gpa, bytes);
+            break :blk if (small) try parseShapes(gpa, bytes) else try parse(gpa, bytes);
+        } else blk: {
+            const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
+            defer gpa.free(path);
+            const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 24));
+            defer gpa.free(bytes);
+            break :blk if (small) try parseShapes(gpa, bytes) else try parse(gpa, bytes);
+        };
+        if (!small and c.format == .release_fp8) c.tfq6_moe = detectTfq6Moe(gpa, io, dir);
+        return c;
     }
 
     /// How far a config.json is read: a full checkpoint, asset metadata, or a small backend checkpoint's shapes.
@@ -329,7 +343,7 @@ pub const Config = struct {
     }
 };
 
-const numberText = @import("config_number.zig").numberText;
+pub const numberText = @import("config_number.zig").numberText;
 pub const unsigned = @import("config_number.zig").unsigned;
 
 fn intAs(comptime T: type, v: std.json.Value) !T {

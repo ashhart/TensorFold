@@ -2,6 +2,7 @@
 const std = @import("std");
 const api = @import("engine_api");
 const Server = @import("server.zig").Server;
+const Conn = @import("http_conn.zig").Conn;
 const idle_unload = @import("idle_unload.zig");
 const admission = @import("request_admission.zig");
 const wait = @import("wait_reason.zig");
@@ -67,8 +68,23 @@ const reranker_only = "{\"error\":{\"message\":\"this model is a reranker: use P
 const image_only = "{\"error\":{\"message\":\"this model is an image model: use POST /v1/images/generations\",\"type\":\"invalid_request_error\"}}";
 const readout_only = "{\"error\":{\"message\":\"this model answers decisions only; use POST /v1/systemone\",\"type\":\"invalid_request_error\"}}";
 
+/// Takes the counts and any lease, wiring a live HTTP connection's peerGone probe into idle wake.
+pub fn enterConn(srv: *Server, conn: *Conn, a: Allocator, key_digest: ?[32]u8, group: RouteGroup, kind: RouteKind) Entered {
+    const cancel: idle_unload.WakeCancel = .{ .ctx = conn, .gone = connPeerGone };
+    return enterWithCancel(srv, a, key_digest, group, kind, cancel);
+}
+
+fn connPeerGone(ctx: *anyopaque) bool {
+    const conn: *Conn = @ptrCast(@alignCast(ctx));
+    return conn.peerGone();
+}
+
 /// Takes the counts and any lease, then checks drain, admission, model kind and the wake; `held` stays held either way.
 pub fn enter(srv: *Server, a: Allocator, key_digest: ?[32]u8, group: RouteGroup, kind: RouteKind) Entered {
+    return enterWithCancel(srv, a, key_digest, group, kind, null);
+}
+
+fn enterWithCancel(srv: *Server, a: Allocator, key_digest: ?[32]u8, group: RouteGroup, kind: RouteKind, cancel: ?idle_unload.WakeCancel) Entered {
     // counted before the drain flag is read: a stop that sees no request in progress sees every later one refused
     _ = srv.generating.fetchAdd(1, .seq_cst);
     srv.load.enter(group);
@@ -96,7 +112,7 @@ pub fn enter(srv: *Server, a: Allocator, key_digest: ?[32]u8, group: RouteGroup,
             return e;
         },
     };
-    e.refusal = modelKind(srv, kind) orelse wake(srv, a);
+    e.refusal = modelKind(srv, kind) orelse wake(srv, a, cancel);
     return e;
 }
 
@@ -113,9 +129,9 @@ fn modelKind(srv: *Server, kind: RouteKind) ?Refusal {
 }
 
 /// The wake for every engine-using route: a parked server reloads under the `active` count this begin raised.
-fn wake(srv: *Server, a: Allocator) ?Refusal {
+fn wake(srv: *Server, a: Allocator, cancel: ?idle_unload.WakeCancel) ?Refusal {
     const m = srv.idle_manager orelse return null;
-    const problem = idle_unload.wakeReload(m, srv, a) catch |err|
+    const problem = idle_unload.wakeReloadWithCancel(m, srv, a, cancel) catch |err|
         return .{ .waiting = .{ .wait = wait.reload_failed, .problem = @errorName(err) } };
     if (problem.len == 0) return null;
     return .{ .waiting = .{ .wait = wait.reloadReason(problem), .problem = problem } };

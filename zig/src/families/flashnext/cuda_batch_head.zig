@@ -34,6 +34,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         row0 += l.rows;
                     }
                     try self.readoutKeep(self.m.mixer, 0, n, mixer_keep);
+                    if (self.hooks.greedy_best) |best| {
+                        if (logits_host != null) return error.UnexpectedTensor;
+                        const sc = self.m.screen orelse return error.UnexpectedTensor;
+                        if (self.m.head.n != vocab) return error.UnexpectedTensor;
+                        try sc.projectGreedyBest(self, self.m.head, best, n);
+                        return;
+                    }
                     const out = if (self.hooks.logits_out != 0) self.hooks.logits_out else return error.UnexpectedTensor;
                     try self.projectHead(out, n);
                     row0 = 0;
@@ -90,6 +97,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const shard = vocab / c.world;
             if (self.m.head.n != shard or n > s.cap or n > s.head_rows) return error.UnexpectedTensor;
             _ = try self.lane(s.mixed, s.xsm, self.m.head, s.head_local, s.dummy, n, 1);
+            // Multi-row gathers fit in head_local behind the local slice: one collective, then column copies.
+            if (n > 1 and 2 * (c.world + 1) * n <= c.world * s.head_rows) {
+                const gathered = s.head_local + n * shard * 2;
+                try c.gather(self.stream, s.head_local, gathered, n * shard);
+                for (0..c.world) |rank| try self.copyCols(gathered + rank * n * shard * 2, shard, out + rank * shard * 2, vocab, shard, n);
+                return;
+            }
             for (0..n) |r| try c.gather(self.stream, s.head_local + r * shard * 2, out + r * vocab * 2, shard);
         }
     };

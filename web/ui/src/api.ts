@@ -1,3 +1,5 @@
+import type { TierResidencyStatus } from './tierResidency'
+
 // Types and calls for TensorFold Web's own API and the engine relay.
 
 import type { CustomBrand } from './brand'
@@ -90,6 +92,7 @@ export type EngineInfo = {
   prompt_cache: { restored: number; prompt: number } | null   // prompt tokens restored from kept states (1.0.5)
   last_served?: { t: number; model: string } | null   // from TensorFold Web's usage history
   machine_memory?: { total: number; available: number; engine: number | null; headroom: 'ok' | 'tight' | 'low'; card?: { name: string; total: number; used: number; engine: number | null } }
+  tier_residency?: TierResidencyStatus | null
   findings?: { id: string; level: 'bad' | 'warn' | 'info'; title: string; evidence: string; hint: string }[]
   context_length: number | null
   capabilities?: { thinking_budget?: boolean; [k: string]: unknown } | null

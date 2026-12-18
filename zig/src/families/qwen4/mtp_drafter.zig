@@ -4,6 +4,8 @@ const cfg = @import("config.zig");
 const graph = @import("graph.zig");
 const hybrid = @import("hybrid_graph");
 const host = @import("mtp_host.zig");
+const mtp_chain = @import("metal_mtp_chain.zig");
+const chain_exec = @import("mtp_gpu_chain_exec.zig");
 pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
     const dr = L.drafter;
     const G = E.Gpu;
@@ -15,6 +17,8 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
     const Scratch = @import("arena.zig").Arena(B);
     const admission = @import("native_admission.zig");
     const T = Ops.Tensor;
+    const has_gpu_chain = chain_exec.hasMetalChain(G, B);
+    const ChainRuntime = if (has_gpu_chain) chain_exec.Runtime(G, B) else void;
     return struct {
         const Self = @This();
         /// The head's cache of one indexed layer, its last row's output (the next draft's input), rows it skipped.
@@ -47,6 +51,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         prompt_readout: bool = false,
         tap: [1]u32,
         problem: cfg.Problem = .{},
+        gpu_chain: if (has_gpu_chain) ?ChainRuntime else void = if (has_gpu_chain) null else {},
         /// Loads the head beside an opened engine; `why` names the reason a checkpoint cannot draft.
         pub fn load(a: std.mem.Allocator, e: *E, adapter: *A, depth: u32, absorb_rows: usize, budget: u64, why: *cfg.Problem) !*Self {
             try @import("mtp_config.zig").check(&e.c, why);
@@ -93,6 +98,10 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
                 made += 1;
             }
             d.lanes = lanes;
+            if (comptime has_gpu_chain) if (try mtp_chain.requested()) {
+                try d.enableGpuChain(state_budget);
+            };
+            errdefer if (comptime has_gpu_chain) if (d.gpu_chain) |*gc| gc.deinit(d.a, d.e.backend);
             e.absorb_rows = rows;
             adapter.mtp = .{ .ptr = d, .bytes = resume_.bytes, .capture = resume_.capture, .acquired = resume_.acquired };
             return d;
@@ -102,27 +111,48 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             d.a.free(l.pend.follow);
             l.state.deinitDrained();
         }
-        /// One head pass of `rows` rows and a readout row, the engine's own rule for a layer's temporaries.
+        /// Keep the MTP preparation prefix and host expert path on their existing conservative reservation.
         fn scratchBytes(d: *Self, rows: usize, why: *cfg.Problem) !usize {
             const g = try admission.check(&d.e.c, G.kind, why);
             const shape: admission.ScratchShape = .{ .rows = rows, .call_rows = rows, .logit_rows = 1, .streams = 1, .capacity = d.e.o.capacity };
-            const bytes = try admission.scratchBytes(&d.e.c, g, G.kind, shape);
+            const bytes = try admission.conservativeScratchBytes(&d.e.c, g, G.kind, shape);
             if (!@hasDecl(B, "scratchAlignment")) return bytes;
             const pad = try std.math.mul(usize, (try d.e.backend.scratchAlignment()) - 16, 128 + 1); // as Vulkan's plan
             return std.math.add(usize, bytes, pad);
         }
-        fn arena(d: *Self) *Scratch {
+        pub fn arena(d: *Self) *Scratch {
             return if (d.scratch) |*x| x else &d.e.scratch;
         }
         /// The owner drains the engine's device work before this frees the head's buffers.
         pub fn deinitDrained(d: *Self) void {
             d.adapter.mtp = null;
+            if (comptime has_gpu_chain) if (d.gpu_chain) |*gc| gc.deinit(d.a, d.e.backend);
             if (d.scratch) |x| d.e.backend.release(x.buffer);
             for (d.lanes) |*l| d.dropLane(l);
             d.a.free(d.lanes);
             d.head.deinit();
             d.weights.deinitDrained();
             d.a.destroy(d);
+        }
+        /// Loads opt-in 1-CB zero-sync GPU MTP7 chain pipelines and device buffers for this drafter.
+        pub fn enableGpuChain(d: *Self, budget: u64) !void {
+            if (comptime !has_gpu_chain) return error.MtpGpuChainUnsupported;
+            if (d.gpu_chain != null) return;
+            d.gpu_chain = try ChainRuntime.init(d.a, d, budget);
+        }
+        /// Opt-in 1-CB zero-sync GPU MTP7 chain plan sized to this drafter geometry.
+        pub fn gpuChainPlan(d: *const Self, depth: u32) !mtp_chain.ChainPlan {
+            return mtp_chain.ChainPlan.init(.{
+                .depth = depth,
+                .hidden = @intCast(d.c.hidden),
+                .inter = @intCast(d.c.intermediate),
+                .wide = @intCast(d.c.wide()),
+                .streams = @intCast(d.c.streams),
+                .vocab = @intCast(d.c.vocab),
+                .num_experts = @intCast(d.c.experts),
+                .top_k = @intCast(d.c.top_k),
+                .eps = d.c.eps,
+            });
         }
         pub fn drafter(d: *Self) dr.Drafter {
             return .{ .kind = "Qwen4 MTP head", .ptr = d, .vtable = &vtable };
@@ -239,8 +269,15 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
                     return error.Qwen4NoDraftRow;
                 }
                 const depth = @min(item.depth, max_depth);
+                const sampled = if (item.sampling) |s| std.math.isFinite(s.temperature) and s.temperature > 0 else false;
+                if (comptime has_gpu_chain) if (d.gpu_chain) |*gc| {
+                    if (!sampled and depth > 0 and depth <= mtp_chain.max_draft_steps and d.e.canFusedArgmax() and x.lane.state.pos + (depth - 1) <= x.lane.state.layout.capacity) {
+                        try gc.holdChain(d, x.lane, depth);
+                        continue;
+                    }
+                };
                 for (0..depth) |j| {
-                    x.lane.held[j] = try d.readout(x.lane);
+                    x.lane.held[j] = try d.readout(x.lane, item.position + j, item.sampling);
                     if (j + 1 < depth) try d.pass(x.lane, .last, x.lane.held[j .. j + 1], x.lane.state.pos, true);
                 }
                 x.lane.count = depth;
@@ -255,15 +292,16 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             }
         }
         const Source = union(enum) { ring: struct { slot: *E.Slot, start: usize }, last };
-        fn ops(d: *Self) Ops {
+        pub fn ops(d: *Self) Ops {
             return .{ .gpu = &d.e.gpu, .model = &d.view, .scratch = d.arena(), .host = d.a, .problem = &d.problem };
         }
         fn read(d: *Self, t: T, out: []u16) !void {
             try d.e.backend.read(t.buffer, t.offset, std.mem.sliceAsBytes(out));
         }
-        /// The greedy draft after the lane's last row: the head's readout mixer and the target's lm_head.
-        fn readout(d: *Self, lane: *Lane) !u32 {
+        /// The draft after the lane's last row: readout mixer, target lm_head, and greedy or keyed draw.
+        fn readout(d: *Self, lane: *Lane, position: u64, sampling: ?L.Sampling) !u32 {
             const c = &d.c;
+            const sampled = if (sampling) |s| std.math.isFinite(s.temperature) and s.temperature > 0 else false;
             try d.e.gpu.begin();
             errdefer d.e.gpu.discard();
             try d.arena().rewind(0);
@@ -273,17 +311,26 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             const normed = try o.hcNorm(0, .readout, h, c.hidden, c.eps);
             const low = try o.hcActivate(try o.hcProject(0, .readout, hybrid.Projection.down, normed), c.streams);
             const mixed = try o.hcMix(try o.hcProject(0, .readout, hybrid.Projection.up, low), normed, c.streams);
-            if (comptime @hasDecl(G, "projectArgmax")) {
-                if (d.e.canFusedArgmax()) {
-                    const out = try d.arena().take(1, 1, .i32);
-                    try d.e.gpu.projectArgmax(d.arena(), d.view.head, mixed, out.buffer, out.offset);
-                    try d.e.gpu.submit();
-                    var token: [1]u32 = undefined;
-                    try d.e.backend.read(out.buffer, out.offset, std.mem.sliceAsBytes(&token));
-                    return token[0];
+            if (!sampled) {
+                if (comptime @hasDecl(G, "projectArgmax")) {
+                    if (d.e.canFusedArgmax()) {
+                        const out = try d.arena().take(1, 1, .i32);
+                        try d.e.gpu.projectArgmax(d.arena(), d.view.head, mixed, out.buffer, out.offset);
+                        try d.e.gpu.submit();
+                        var token: [1]u32 = undefined;
+                        try d.e.backend.read(out.buffer, out.offset, std.mem.sliceAsBytes(&token));
+                        return token[0];
+                    }
                 }
             }
             const logits = try o.project(d.view.head, mixed);
+            if (sampled) {
+                try d.adapter.d.draw(logits, 0, &.{position}, sampling, &.{});
+                try d.e.gpu.submit();
+                var token: [1]u32 = undefined;
+                try d.adapter.d.read(0, &token);
+                return token[0];
+            }
             try d.e.gpu.submit();
             const row = try d.a.alloc(u16, c.vocab);
             defer d.a.free(row);
@@ -307,8 +354,9 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             var o = d.ops();
             const sc = d.arena();
             // The embedding input: the target's row for each token, normed on the host, then fc_embedding.
-            const rows = try d.a.alloc(u16, n * c.hidden);
-            defer d.a.free(rows);
+            const work = try d.a.alloc(u16, if (comptime @hasDecl(G, "rmsNorm")) n * c.hidden else @max(n * c.hidden, n * c.wide()));
+            defer d.a.free(work);
+            const rows = work[0 .. n * c.hidden];
             const raw = try d.a.alloc(u16, c.hidden);
             defer d.a.free(raw);
             for (tokens, 0..) |token, r| {
@@ -337,9 +385,20 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
                     if (n > first) try d.e.backend.copy(hidden.buffer, hidden.offset + first * width, r.slot.rows.?, 0, (n - first) * width);
                 },
             }
-            const sums = try sc.take(n, c.wide() / 256, .f32);
             const normed = try sc.take(n, c.wide(), .bf16);
-            try d.e.gpu.hcNorm(d.head.hidden_norm, hidden, sums, normed, c.eps);
+            if (comptime @hasDecl(G, "rmsNorm")) {
+                try d.e.gpu.rmsNorm(d.head.hidden_norm, hidden, normed, c.eps);
+            } else {
+                try d.e.gpu.submit();
+                const raw_h = work[0 .. n * c.wide()];
+                try d.read(hidden, raw_h);
+                for (0..n) |r| {
+                    const row = raw_h[r * c.wide() ..][0..c.wide()];
+                    host.norm(row, d.head.hidden_norm_host, c.eps, row);
+                }
+                try d.e.gpu.begin();
+                try d.e.backend.write(normed.buffer, normed.offset, std.mem.sliceAsBytes(raw_h));
+            }
             const streams = try o.project(d.head.fc_hidden, .{ .buffer = normed.buffer, .offset = normed.offset, .rows = n * c.streams, .width = c.hidden, .kind = .bf16 });
             const input: T = .{ .buffer = streams.buffer, .offset = streams.offset, .rows = n, .width = c.wide(), .kind = .bf16 };
             const ones = try sc.take(n, c.streams, .bf16);

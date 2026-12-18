@@ -18,6 +18,7 @@ const Walk = struct {
     per_target: *std.StringHashMapUnmanaged(*std.Build.Module),
 
     memory_targets: *std.StringHashMapUnmanaged(*std.Build.Module),
+    cli_opts: ?*std.Build.Step.Options = null,
 
     fn step(w: *Walk, s: *std.Build.Step) void {
         if ((w.seen_steps.getOrPut(w.b.allocator, s) catch @panic("OOM")).found_existing) return;
@@ -37,12 +38,24 @@ const Walk = struct {
                 @import("qwen4.zig").metalNative(w.b, target, m);
             const needs_memory = std.mem.indexOf(u8, path, "flashnext") != null or
                 std.mem.indexOf(u8, path, "residency") != null or ends(path, "cli/tests.zig") or
-                ends(path, "src/tensorfold.zig") or ends(path, "cli/cli.zig") or
+                ends(path, "src/tensorfold.zig") or ends(path, "cli/cli.zig") or ends(path, "cli/cli_dispatch_test.zig") or
                 ends(path, "native/metal.zig") or ends(path, "src/main.zig");
             if (needs_memory and !ends(path, "flashnext/load_memory.zig") and !m.import_table.contains("flashnext_memory"))
                 m.addImport("flashnext_memory", w.memory(target));
+            const needs_cli_opts = ends(path, "cli/cli.zig") or ends(path, "cli/cli_dispatch_test.zig") or ends(path, "cli/tests.zig") or
+                ends(path, "cli/update_cmd.zig") or ends(path, "src/main.zig");
+            if (needs_cli_opts and !m.import_table.contains("cli_build_options"))
+                m.addOptions("cli_build_options", w.cliOptions());
         };
         for (m.import_table.values()) |dep| w.module(dep, target);
+    }
+
+    fn cliOptions(w: *Walk) *std.Build.Step.Options {
+        if (w.cli_opts) |o| return o;
+        const o = w.b.addOptions();
+        o.addOption([]const u8, "version", @import("../../build.zig.zon").version);
+        w.cli_opts = o;
+        return o;
     }
 
     fn memory(w: *Walk, target: std.Build.ResolvedTarget) *std.Build.Module {

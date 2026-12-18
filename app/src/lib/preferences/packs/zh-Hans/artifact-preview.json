@@ -1,0 +1,16 @@
+{
+  "Canvas Preview": "画布预览",
+  "Copy HTML": "复制 HTML",
+  "Copy failed.": "复制失败。",
+  "HTML Preview": "HTML 预览",
+  "HTML copied to clipboard.": "已将 HTML 复制到剪贴板。",
+  "HTML saved.": "已保存 HTML。",
+  "Isolated sandbox (scripts only, no app or network access)": "隔离沙盒（仅允许脚本，无应用或网络访问权限）",
+  "Live preview": "实时预览",
+  "Preview HTML/SVG artifact": "预览 HTML/SVG 产物",
+  "Reload": "重新加载",
+  "SVG Preview": "SVG 预览",
+  "Sandboxed preview": "沙盒预览",
+  "Save HTML…": "保存 HTML…",
+  "Save failed.": "保存失败。"
+}

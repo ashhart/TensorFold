@@ -48,6 +48,10 @@ def folder(name: str) -> Path:
         raise ValueError("a copy's name is lower case letters, digits, dashes or underscores")
     return root() / name
 
+def has_copy(name: str) -> bool:
+    """Whether a copy folder or its metadata directory already exists on disk."""
+    return folder(name).is_dir() or (root() / ".studio" / name).is_dir()
+
 def meta_dir(name: str) -> Path:
 
     folder(name)

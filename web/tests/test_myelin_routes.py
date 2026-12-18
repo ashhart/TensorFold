@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
+from tensorfold_web import native
 from tensorfold_web.server import create_app
 from tensorfold_web.server_http import myelin_change, owner_request
 from tensorfold_web.settings import Settings
@@ -173,3 +175,65 @@ def test_hive_daemon_stops_when_settings_turn_hive_off(home, monkeypatch) -> Non
     assert events[-2:] == ["start", "wake"]
     assert local.post("/api/myelin/hive/config", json={"auto_pull": False}).status_code == 200
     assert events[-1] == "stop"
+
+
+def test_guest_cannot_retarget_engine_while_hive_is_on(home, monkeypatch) -> None:
+    app = create_app(settings=Settings(engine_url="http://127.0.0.1:18080", myelin_hive=True), token=None)
+    hive = app.state.myelin_hive
+    monkeypatch.setattr(hive._daemon, "start", lambda: None)
+    monkeypatch.setattr(hive._daemon, "wake", lambda: None)
+    monkeypatch.setattr(hive._daemon, "stop", lambda: None)
+
+    guest = TestClient(app, client=("203.0.113.20", 50000))
+    assert guest.put(
+        "/api/settings",
+        json={"engine_url": "http://203.0.113.9:8080", "remote": True},
+    ).status_code == 403
+    assert guest.put("/api/settings", json={"api_key": "attacker-key"}).status_code == 403
+
+    local = TestClient(app, **LOCAL)
+    assert local.put(
+        "/api/settings",
+        json={"engine_url": "http://203.0.113.9:8080", "remote": True},
+    ).status_code == 200
+
+
+def test_myelin_subflags_are_refused_in_extra_args_and_stripped_by_safe_extra(home) -> None:
+    app = create_app(settings=Settings(engine_url="http://127.0.0.1:18080"), token="share-tok")
+    guest = TestClient(
+        app,
+        client=("127.0.0.1", 50000),
+        base_url="http://studio.example.ts.net",
+        headers={"X-Studio-Token": "share-tok"},
+    )
+    assert guest.put("/api/settings", json={"myelin": True}).status_code == 403
+    flags = {
+        "--myelin": {"value": False},
+        "--myelin-day0": {"value": False},
+        "--myelin-cache-dir": {"value": True},
+        "--myelin-no-cache": {"value": False},
+        "--keep-warm": {"value": True},
+    }
+    for extra in (
+        ["--myelin-day0"],
+        ["--myelin-cache-dir", "/tmp/myelin-cache"],
+        ["--myelin-cache-dir=/tmp/myelin-cache"],
+        ["--myelin-no-cache"],
+    ):
+        r = guest.put("/api/settings", json={"extra_args": extra})
+        assert r.status_code == 400 and "set by TensorFold Web" in r.json()["detail"], extra
+        with pytest.raises(ValueError, match="set by TensorFold Web"):
+            native.check_extra(extra, flags)
+    assert app.state.settings.extra_args == []
+    kept, dropped = native.safe_extra([
+        "--myelin-day0",
+        "--myelin-cache-dir",
+        "/tmp/myelin-cache",
+        "--myelin-cache-dir=/tmp/myelin-cache",
+        "--myelin-no-cache",
+        "--keep-warm",
+        "5",
+    ])
+    assert kept == ["--keep-warm", "5"]
+    assert dropped == ["--myelin-day0", "--myelin-cache-dir", "--myelin-cache-dir", "--myelin-no-cache"]
+    assert native.managed("--no-drafts") is None and native.managed("--myelinish") is None

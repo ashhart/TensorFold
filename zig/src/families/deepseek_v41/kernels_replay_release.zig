@@ -1,7 +1,9 @@
 //! Runs the release projections' calls (release_dense.zig's `tf_dsv41_rel_v1`) through kernels_release.zig's launches.
 
 const std = @import("std");
+const cuda = @import("cuda");
 const replay = @import("kernels_replay.zig");
+const dk = @import("kernels.zig");
 const kr = @import("kernels_release.zig");
 
 const Arg = replay.Arg;
@@ -34,7 +36,7 @@ fn f32Of(y: Tensor) !c_int {
 }
 
 /// One `tf_dsv41_rel_v1` call: actq, fp8, bf16 (release_dense.zig); group, gateup, down, swiglu, combine (release_moe).
-pub fn call(o: kr.Ops, ex: kr.ex.Ops, func: []const u8, args: []const Arg, kwargs: []const Kw) !bool {
+pub fn call(o: kr.Ops, ex: kr.ex.Ops, tfq6_moe: ?*const dk.Kernels.Tfq6Moe, func: []const u8, args: []const Arg, kwargs: []const Kw) !bool {
     if (is(func, "actq")) {
         const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "x", "codes", "scales" } };
         const x = try c.tensor(0);
@@ -64,6 +66,167 @@ pub fn call(o: kr.Ops, ex: kr.ex.Ops, func: []const u8, args: []const Arg, kwarg
             .k = try cols(w),
             .f32 = try f32Of(y),
         });
+        return true;
+    }
+    if (is(func, "fp8_grp")) {
+        if (args.len < 8) return error.WrongArgument;
+        const a = switch (args[0]) {
+            .tensor => |t| t,
+            else => return error.WrongArgument,
+        };
+        const sa = switch (args[1]) {
+            .tensor => |t| t,
+            else => return error.WrongArgument,
+        };
+        const g_cnt: usize = @intCast(switch (args[2]) {
+            .int => |v| v,
+            else => return error.WrongArgument,
+        });
+        const share_a: bool = (switch (args[3]) {
+            .int => |v| v,
+            else => return error.WrongArgument,
+        }) != 0;
+        if (g_cnt < 1 or g_cnt > 8 or args.len != 4 + g_cnt * 4) return error.WrongArgument;
+        const w0 = switch (args[4]) {
+            .tensor => |t| t,
+            else => return error.WrongArgument,
+        };
+        const y0 = switch (args[6]) {
+            .tensor => |t| t,
+            else => return error.WrongArgument,
+        };
+        const k_one: i64 = try cols(w0);
+        const n_one: i64 = try rows(w0);
+        var pg: kr.ProjGrp = .{
+            .a = a.ptr,
+            .a_ld = a.stride[0],
+            .sa = sa.ptr,
+            .sa_ld = sa.stride[0],
+            .y_ld = y0.stride[0],
+            .m = try rows(a),
+            .n = @intCast(n_one),
+            .k = @intCast(k_one),
+            .g = @intCast(g_cnt),
+            .f32 = try f32Of(y0),
+        };
+        for (0..g_cnt) |gi| {
+            const wi = switch (args[4 + gi * 4 + 0]) {
+                .tensor => |t| t,
+                else => return error.WrongArgument,
+            };
+            const wsi = switch (args[4 + gi * 4 + 1]) {
+                .tensor => |t| t,
+                else => return error.WrongArgument,
+            };
+            const yi = switch (args[4 + gi * 4 + 2]) {
+                .tensor => |t| t,
+                else => return error.WrongArgument,
+            };
+            const coli = switch (args[4 + gi * 4 + 3]) {
+                .int => |v| v,
+                else => return error.WrongArgument,
+            };
+            pg.a_off[gi] = if (share_a) 0 else @as(i64, @intCast(gi)) * k_one;
+            pg.sa_off[gi] = if (share_a) 0 else @as(i64, @intCast(gi)) * @divExact(k_one, 32);
+            pg.w[gi] = wi.ptr;
+            pg.ws[gi] = wsi.ptr;
+            pg.y[gi] = yi.ptr;
+            pg.y_col[gi] = coli;
+        }
+        try o.fp8Grp(pg);
+        return true;
+    }
+    if (is(func, "mxfp4")) {
+        const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "a", "sa", "w", "ws", "y", "col", "part" } };
+        const a = try c.tensor(0);
+        const sa = try c.tensor(1);
+        const w = try c.tensor(2);
+        const y = try c.tensor(4);
+        if (a.dtype != .u8 or w.dtype != .u8) return error.WrongArgument;
+        try o.mxfp4(.{
+            .a = a.ptr,
+            .a_ld = a.stride[0],
+            .sa = sa.ptr,
+            .sa_ld = sa.stride[0],
+            .w = w.ptr,
+            .ws = try c.ptr(3),
+            .y = y.ptr,
+            .y_ld = y.stride[0],
+            .y_col = try c.int(5),
+            .part = try c.ptrOrNull(6),
+            .m = try rows(a),
+            .n = try rows(w),
+            .k = (try cols(w)) * 2,
+            .f32 = try f32Of(y),
+        });
+        return true;
+    }
+    if (is(func, "mxfp4_grp")) {
+        if (args.len < 8) return error.WrongArgument;
+        const a = switch (args[0]) {
+            .tensor => |t| t,
+            else => return error.WrongArgument,
+        };
+        const sa = switch (args[1]) {
+            .tensor => |t| t,
+            else => return error.WrongArgument,
+        };
+        const g_cnt: usize = @intCast(switch (args[2]) {
+            .int => |v| v,
+            else => return error.WrongArgument,
+        });
+        const share_a: bool = (switch (args[3]) {
+            .int => |v| v,
+            else => return error.WrongArgument,
+        }) != 0;
+        if (g_cnt < 1 or g_cnt > 8 or args.len != 4 + g_cnt * 4) return error.WrongArgument;
+        const w0 = switch (args[4]) {
+            .tensor => |t| t,
+            else => return error.WrongArgument,
+        };
+        const y0 = switch (args[6]) {
+            .tensor => |t| t,
+            else => return error.WrongArgument,
+        };
+        const k_one: i64 = (try cols(w0)) * 2;
+        const n_one: i64 = try rows(w0);
+        var pg: kr.ProjGrp = .{
+            .a = a.ptr,
+            .a_ld = a.stride[0],
+            .sa = sa.ptr,
+            .sa_ld = sa.stride[0],
+            .y_ld = y0.stride[0],
+            .m = try rows(a),
+            .n = @intCast(n_one),
+            .k = @intCast(k_one),
+            .g = @intCast(g_cnt),
+            .f32 = try f32Of(y0),
+        };
+        for (0..g_cnt) |gi| {
+            const wi = switch (args[4 + gi * 4 + 0]) {
+                .tensor => |t| t,
+                else => return error.WrongArgument,
+            };
+            const wsi = switch (args[4 + gi * 4 + 1]) {
+                .tensor => |t| t,
+                else => return error.WrongArgument,
+            };
+            const yi = switch (args[4 + gi * 4 + 2]) {
+                .tensor => |t| t,
+                else => return error.WrongArgument,
+            };
+            const coli = switch (args[4 + gi * 4 + 3]) {
+                .int => |v| v,
+                else => return error.WrongArgument,
+            };
+            pg.a_off[gi] = if (share_a) 0 else @as(i64, @intCast(gi)) * k_one;
+            pg.sa_off[gi] = if (share_a) 0 else @as(i64, @intCast(gi)) * @divExact(k_one, 32);
+            pg.w[gi] = wi.ptr;
+            pg.ws[gi] = wsi.ptr;
+            pg.y[gi] = yi.ptr;
+            pg.y_col[gi] = coli;
+        }
+        try o.mxfp4Grp(pg);
         return true;
     }
     if (is(func, "bf16")) {
@@ -181,6 +344,56 @@ pub fn call(o: kr.Ops, ex: kr.ex.Ops, func: []const u8, args: []const Arg, kwarg
             .m = try rows(pair_of),
             .n = @intCast(part.shape[1]),
             .topk = try cols(pair_of),
+            .f32 = try f32Of(y),
+        });
+        return true;
+    }
+    if (is(func, "tfq6_moe")) {
+        const tm = tfq6_moe orelse return error.Tfq6MoeNotLoaded;
+        const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "x", "pick", "wts", "ey", "shared", "y", "layer" } };
+        const x = try c.tensor(0);
+        const pick = try c.tensor(1);
+        const wts = try c.tensor(2);
+        const ey = try c.tensor(3);
+        const shared = try c.tensor(4);
+        const y = try c.tensor(5);
+        const layer_idx: usize = @intCast(try c.int(6));
+        if (layer_idx >= tm.layers.len) return error.WrongArgument;
+        const m: usize = @intCast(try rows(x));
+        const topk: u32 = @intCast(try cols(pick));
+        const d_cols: c_int = try cols(x);
+        try cuda.tfq6.moe_rt.launchMoe(
+            &tm.kernels,
+            ex.s,
+            tm.layers[layer_idx],
+            x.ptr,
+            @intCast(x.stride[0]),
+            pick.ptr,
+            @intCast(pick.stride[0]),
+            ey.ptr,
+            topk,
+            m,
+            topk,
+            .swiglu_clamp,
+            10.0,
+            0.0,
+            x.dtype == .f32,
+            false,
+            null,
+        );
+        const has_shared = numel(shared) != 0;
+        try ex.tfq6Combine(.{
+            .ey = ey.ptr,
+            .wts = wts.ptr,
+            .wts_ld = wts.stride[0],
+            .shared = if (has_shared) shared.ptr else 0,
+            .shared_ld = if (has_shared) shared.stride[0] else 0,
+            .y = y.ptr,
+            .y_ld = y.stride[0],
+            .y_col = 0,
+            .m = @intCast(m),
+            .n = d_cols,
+            .topk = @intCast(topk),
             .f32 = try f32Of(y),
         });
         return true;

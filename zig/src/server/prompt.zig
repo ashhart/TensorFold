@@ -19,6 +19,17 @@ const Cx = errors.Cx;
 /// With image input, `ids` holds each image's tokens, `images` the images and `cache_key` the prompt the cache matches.
 pub const Rendered = struct { ids: []const u32, history_len: usize = 0, rewind_len: usize = 0, user_end: usize = 0, images: []const api.Image = &.{}, audios: []const api.Audio = &.{}, cache_key: []const u32 = &.{}, frames: []const ?api.Size = &.{}, message_starts: []const u32 = &.{} };
 
+/// Turn-1 rendered history and rewind-probe text captured during preparation for exact EOS suffix encoding.
+pub const WarmCapture = struct {
+    hist_rend: model_text.Rendered = .{ .text = "" },
+    hist_ids: []const u32 = &.{},
+    rewind_hist_rend: model_text.Rendered = .{ .text = "" },
+    rewind_hist_ids: []const u32 = &.{},
+};
+
+/// Result of `systemPrefixRawLen`: thresholded system prefix length plus exact raw shared-prefix length.
+pub const SystemPrefix = struct { len: usize = 0, shared: usize = 0, known: bool = false };
+
 /// Where lessons decide to act on a reply: the row before the generation prompt's `<think>`, else before its last.
 pub fn decideOf(srv: *const Server, ids: []const u32) u32 {
     if (srv.text.tokenId("<think>")) |open| {
@@ -44,15 +55,49 @@ pub fn renderRequest(srv: *Server, cx: *Cx, messages: Value, tools: []const Valu
 
 /// `renderRequest`, and with `starts` the token where each message the template renders begins (sorted, past 0).
 pub fn renderStarts(srv: *Server, cx: *Cx, messages: Value, tools: []const Value, thinking: bool, effort: ?[]const u8, generation: bool, require_off: bool, starts: ?*[]const u32) errors.Refused![]const u32 {
+    return renderStartsOut(srv, cx, messages, tools, thinking, effort, generation, require_off, starts, null);
+}
+
+fn renderStartsOut(srv: *Server, cx: *Cx, messages: Value, tools: []const Value, thinking: bool, effort: ?[]const u8, generation: bool, require_off: bool, starts: ?*[]const u32, out_rend: ?*model_text.Rendered) errors.Refused![]const u32 {
     const normalized = try templateMessages(srv, cx, messages, tools);
     var problem: []const u8 = "";
     const options = renderOptions(srv, cx, tools, thinking, effort, generation);
-    const rendered = render(srv, cx.a, normalized, options, &problem, starts) catch |e| switch (e) {
+    const rendered = render(srv, cx.a, normalized, options, &problem, starts, out_rend) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Template => return cx.fail(.request, "{s}", .{problem}),
     };
-    var ids = rendered.ids;
-    var closed = rendered.closed;
+    return finishThinkingClose(srv, cx, rendered.ids, rendered.closed, thinking, generation, require_off);
+}
+
+/// Renders real `messages`, reusing `prefix_ids` across a proven tokenizer barrier when `prefix_rend` matches.
+pub fn renderIdsWithPrefix(srv: *Server, cx: *Cx, messages: Value, tools: []const Value, thinking: bool, effort: ?[]const u8, generation: bool, prefix_rend: model_text.Rendered, prefix_ids: []const u32, reused: ?*bool) errors.Refused![]const u32 {
+    const normalized = try templateMessages(srv, cx, messages, tools);
+    var problem: []const u8 = "";
+    const options = renderOptions(srv, cx, tools, thinking, effort, generation);
+    const rend = renderText(srv, cx.a, normalized, options, &problem) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Template => return cx.fail(.request, "{s}", .{problem}),
+    };
+    const cut = prefix_rend.text.len;
+    const fast: ?[]u32 = if (cut > 0 and prefix_ids.len > 0 and prefix_rend.segments.len == 0 and rend.segments.len == 0 and
+        rend.text.len > cut and std.mem.startsWith(u8, rend.text, prefix_rend.text) and spansPrefixMatch(prefix_rend.spans, rend.spans, cut))
+        rend.encodeSuffix(srv.text, cx.a, cut, prefix_ids, &problem) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Template => return cx.fail(.request, "{s}", .{problem}),
+        }
+    else
+        null;
+    const ids = fast orelse (rend.encode(srv.text, cx.a, &problem) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Template => return cx.fail(.request, "{s}", .{problem}),
+    });
+    if (reused) |r| r.* = fast != null;
+    return finishThinkingClose(srv, cx, ids, templateClosed(rend, srv.markers.close), thinking, generation, false);
+}
+
+fn finishThinkingClose(srv: *Server, cx: *Cx, base_ids: []u32, base_closed: bool, thinking: bool, generation: bool, require_off: bool) errors.Refused![]const u32 {
+    var ids = base_ids;
+    var closed = base_closed;
     // MiniMax-M3 thinks adaptively: with thinking off, its reply begins after the `</mm:think>` the prompt ends with
     if (!thinking and generation and std.mem.eql(u8, srv.markers.close, @import("reply_text.zig").mm_markers.close)) {
         if (srv.text.tokenId(srv.markers.close)) |close| return try std.mem.concat(cx.a, u32, &.{ ids, &.{close} });
@@ -73,6 +118,18 @@ pub fn renderStarts(srv: *Server, cx: *Cx, messages: Value, tools: []const Value
     if (require_off and !thinking and generation and srv.info.capability(.thinking_applicable) and !srv.thinking_switch and !closed)
         return cx.refuse("thinking off is not supported by this chat template: it has no thinking switch or closable generation prefix");
     return ids;
+}
+
+/// True iff every span in `full` starting before `cut` matches `prefix` exactly and none crosses `cut`.
+pub fn spansPrefixMatch(prefix: []const model_text.Span, full: []const model_text.Span, cut: usize) bool {
+    var i: usize = 0;
+    for (full) |p| {
+        if (p[0] >= cut) break;
+        if (p[1] > cut) return false;
+        if (i >= prefix.len or prefix[i][0] != p[0] or prefix[i][1] != p[1]) return false;
+        i += 1;
+    }
+    return i == prefix.len;
 }
 
 /// The messages as this template reads them: normalized for it, with call arguments as objects (not Kimi's).
@@ -150,7 +207,7 @@ pub fn thinkingSwitch(srv: *Server) std.mem.Allocator.Error!bool {
 const RenderedIds = struct { ids: []u32, closed: bool };
 
 /// The template's ids for `messages`; with image input, a marker the text spells is ordinary text (images.zig).
-fn render(srv: *Server, a: std.mem.Allocator, messages: Value, options_: model_text.RenderOptions, problem: *[]const u8, starts: ?*[]const u32) model_text.Error!RenderedIds {
+fn render(srv: *Server, a: std.mem.Allocator, messages: Value, options_: model_text.RenderOptions, problem: *[]const u8, starts: ?*[]const u32, out_rend: ?*model_text.Rendered) model_text.Error!RenderedIds {
     var bytes: []usize = &.{};
     var options = options_;
     if (starts != null) options.message_starts = &bytes;
@@ -164,6 +221,7 @@ fn render(srv: *Server, a: std.mem.Allocator, messages: Value, options_: model_t
         rendered = try rendered.replaceTemplate(a, o.video_text, word);
         bytes = &.{}; // the replacement moves the bytes: no message starts
     };
+    if (out_rend) |r| r.* = rendered;
     const ids = try rendered.encode(srv.text, a, problem);
     if (starts) |out| out.* = try @import("message_starts.zig").tokens(srv.text, a, rendered, ids, bytes);
     return .{ .ids = ids, .closed = templateClosed(rendered, srv.markers.close) };
@@ -218,6 +276,11 @@ pub fn replySpans(srv: *Server, cx: *Cx, prompt: []const u32) errors.Refused![]c
 
 /// A request's prompt (raw text or ids, else the chat template's) and its marks; an exact memo hit is the same result.
 pub fn prepare(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort: ?[]const u8) errors.Refused!Rendered {
+    return prepareWithCapture(srv, cx, input, thinking, effort, null);
+}
+
+/// Like `prepare`, optionally populating `capture` on a full text-only render for EOS suffix encoding.
+pub fn prepareWithCapture(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort: ?[]const u8, capture: ?*WarmCapture) errors.Refused!Rendered {
     comptime {
         const want = [_][]const u8{ "ids", "history_len", "rewind_len", "user_end", "images", "audios", "cache_key", "frames", "message_starts" };
         const names = @typeInfo(Rendered).@"struct".field_names;
@@ -228,7 +291,7 @@ pub fn prepare(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort:
     const key = try memoKey(srv, cx, input, thinking, effort);
     if (key) |k| if (try srv.prompt_memo.get(srv.io, cx.a, k)) |hit|
         return .{ .ids = hit.ids, .history_len = hit.history_len, .rewind_len = hit.rewind_len, .user_end = hit.user_end, .message_starts = hit.message_starts };
-    const out = try prepareFull(srv, cx, input, thinking, effort);
+    const out = try prepareFull(srv, cx, input, thinking, effort, capture);
     if (key) |k| if (out.images.len == 0 and out.audios.len == 0 and out.cache_key.len == 0 and out.frames.len == 0)
         srv.prompt_memo.put(srv.io, k, .{ .ids = out.ids, .history_len = out.history_len, .rewind_len = out.rewind_len, .user_end = out.user_end, .message_starts = out.message_starts });
     return out;
@@ -282,7 +345,7 @@ fn memoKey(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort: ?[]
     return k.out.items;
 }
 
-fn prepareFull(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort: ?[]const u8) errors.Refused!Rendered {
+fn prepareFull(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort: ?[]const u8, capture: ?*WarmCapture) errors.Refused!Rendered {
     if (input.prompt) |p| switch (p) {
         .text => |t| return .{ .ids = srv.text.encode(cx.a, t, true) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -294,8 +357,11 @@ fn prepareFull(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort:
     if (input.prefill) return @import("prefill.zig").prepare(srv, cx, input, thinking, effort);
     var message_starts: []const u32 = &.{};
     const marks = srv.info.prompt_cache or srv.chunks.step > 0; // read only by the prompt cache and prompt cuts
-    const prompt = try renderStarts(srv, cx, input.messages, input.tools, thinking, effort, true, input.explicit_off, if (marks) &message_starts else null);
-    const history = try renderIds(srv, cx, input.messages, input.tools, thinking, effort, false);
+    const cap_on = capture != null and srv.info.vision == null and srv.info.audio == null;
+    var prompt_rend: model_text.Rendered = .{ .text = "" };
+    var hist_rend: model_text.Rendered = .{ .text = "" };
+    const prompt = try renderStartsOut(srv, cx, input.messages, input.tools, thinking, effort, true, input.explicit_off, if (marks) &message_starts else null, if (cap_on) &prompt_rend else null);
+    const history = try renderStartsOut(srv, cx, input.messages, input.tools, thinking, effort, false, false, null, if (cap_on) &hist_rend else null);
     var history_len: usize = 0;
     if (history.len > 0 and history.len < prompt.len and std.mem.eql(u32, prompt[0..history.len], history)) history_len = history.len;
     if (history_len == 0 and prompt.len > 1 and std.mem.eql(u32, history, prompt)) history_len = prompt.len - 1; // a template with no generation suffix
@@ -305,8 +371,35 @@ fn prepareFull(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort:
     // audio input: the rendered prompt with each clip's rows (audio.zig)
     if (try audio.expand(srv.info.audio, cx, input.messages, prompt, history_len)) |x| return .{ .ids = x.ids, .history_len = x.history_len, .audios = x.audios, .cache_key = x.cache_key };
     const count = if (input.messages == .array) input.messages.array.len else 0;
-    const rewind_len = if (srv.info.prompt_cache) rewindLen(srv, cx, input.messages, count, input.tools, prompt, thinking, effort) else 0; // one more render
+    var rw_rend: model_text.Rendered = .{ .text = "" };
+    var rw_ids: []const u32 = &.{};
+    const rewind_len = if (srv.info.prompt_cache) rewindLenOut(srv, cx, input.messages, count, input.tools, prompt, thinking, effort, if (cap_on) &rw_rend else null, if (cap_on) &rw_ids else null) else 0;
+    if (cap_on) if (capture) |c| {
+        if (hist_rend.text.len > 0 and hist_rend.segments.len == 0 and history.len > 0) {
+            c.hist_rend = hist_rend;
+            c.hist_ids = history;
+            captureRewindHist(srv.text, prompt_rend, prompt, hist_rend, history, rw_rend, rw_ids, c);
+        }
+    };
     return .{ .ids = prompt, .history_len = history_len, .rewind_len = rewind_len, .user_end = userEnd(input.messages, history_len), .message_starts = message_starts };
+}
+
+fn captureRewindHist(t: model_text.Text, prompt_rend: model_text.Rendered, prompt: []const u32, hist_rend: model_text.Rendered, history: []const u32, rw_rend: model_text.Rendered, rw_ids: []const u32, c: *WarmCapture) void {
+    if (rw_rend.text.len == 0 or rw_rend.segments.len > 0 or prompt_rend.segments.len > 0) return;
+    if (prompt_rend.text.len <= hist_rend.text.len or !std.mem.startsWith(u8, prompt_rend.text, hist_rend.text)) return;
+    if (prompt.len <= history.len or !std.mem.startsWith(u32, prompt, history)) return;
+    const gen_text = prompt_rend.text[hist_rend.text.len..];
+    const gen_ids = prompt[history.len..];
+    if (rw_rend.text.len <= gen_text.len or !std.mem.endsWith(u8, rw_rend.text, gen_text)) return;
+    if (rw_ids.len <= gen_ids.len or !std.mem.endsWith(u32, rw_ids, gen_ids)) return;
+    const cut = rw_rend.text.len - gen_text.len;
+    const tok_cut = rw_ids.len - gen_ids.len;
+    if (cut == 0 or tok_cut == 0 or rw_ids[tok_cut - 1] != history[history.len - 1]) return;
+    for (rw_rend.spans) |p| if (p[1] > cut) return;
+    if (!prompt_rend.canSplit(t, hist_rend.text.len, history[history.len - 1])) return;
+    if (!rw_rend.canSplit(t, cut, rw_ids[tok_cut - 1])) return;
+    c.rewind_hist_rend = .{ .text = rw_rend.text[0..cut], .spans = rw_rend.spans };
+    c.rewind_hist_ids = rw_ids[0..tok_cut];
 }
 
 /// The history's prefix the next turn repeats (a template may close a tool reply's turn only when nothing follows).
@@ -348,41 +441,79 @@ test "interior prompt: user end excludes later tool and assistant text" {
 
 /// Where the latest user message's text starts (of the first `real_count`): the prompt and a probe there agree to it.
 pub fn rewindLen(srv: *Server, cx: *Cx, messages: Value, real_count: usize, tools: []const Value, prompt: []const u32, thinking: bool, effort: ?[]const u8) usize {
-    if (messages != .array or real_count > messages.array.len) return 0;
-    const user_index = for (0..real_count) |n| {
-        const i = real_count - 1 - n;
-        const role = messages.array[i].strField("role") orelse continue;
-        if (std.mem.eql(u8, role, "user")) break i;
-    } else return 0;
-    if (messages.array[user_index] != .object) return 0;
-    const list = cx.a.dupe(Value, messages.array) catch return 0;
-    const user = json.copyObject(cx.a, messages.array[user_index].object) catch return 0;
-    user.put(cx.a, "content", .{ .string = "\u{2063}probe" }) catch return 0;
-    list[user_index] = .{ .object = user };
+    return rewindLenOut(srv, cx, messages, real_count, tools, prompt, thinking, effort, null, null);
+}
+
+fn rewindLenOut(srv: *Server, cx: *Cx, messages: Value, real_count: usize, tools: []const Value, prompt: []const u32, thinking: bool, effort: ?[]const u8, out_rend: ?*model_text.Rendered, out_ids: ?*[]const u32) usize {
+    const list = rewindProbeList(cx.a, messages, real_count) orelse return 0;
     var scratch: Cx = .{ .a = cx.a, .clear_thinking = cx.clear_thinking, .named_effort = cx.named_effort, .template_fields = cx.template_fields };
-    const probe = renderIds(srv, &scratch, .{ .array = list }, tools, thinking, effort, true) catch return 0;
+    const probe = renderStartsOut(srv, &scratch, .{ .array = list }, tools, thinking, effort, true, false, null, out_rend) catch return 0;
+    if (out_ids) |o| o.* = probe;
     const i = std.mem.indexOfDiff(u32, prompt, probe) orelse return 0;
     return if (i < prompt.len) i else 0;
 }
 
+/// Computes `rewindLen`, skipping BPE when real probed Jinja text proves exact equality with `cached_rw`.
+pub fn rewindLenWithPrefix(srv: *Server, cx: *Cx, messages: Value, real_count: usize, tools: []const Value, prompt: []const u32, thinking: bool, effort: ?[]const u8, cached_prompt: []const u32, cached_rewind: usize, cached_rw: model_text.Rendered, cached_rw_ids: []const u32, reused: ?*bool) usize {
+    const list = rewindProbeList(cx.a, messages, real_count) orelse return 0;
+    var scratch: Cx = .{ .a = cx.a, .clear_thinking = cx.clear_thinking, .named_effort = cx.named_effort, .template_fields = cx.template_fields };
+    const normalized = templateMessages(srv, &scratch, .{ .array = list }, tools) catch return 0;
+    var problem: []const u8 = "";
+    const options = renderOptions(srv, &scratch, tools, thinking, effort, true);
+    const rend = renderText(srv, cx.a, normalized, options, &problem) catch return 0;
+    const cut = cached_rw.text.len;
+    if (cached_rewind > 0 and cut > 0 and cached_rw_ids.len > cached_rewind and prompt.len > cached_rewind and
+        cached_prompt.len > cached_rewind and std.mem.eql(u32, prompt[0 .. cached_rewind + 1], cached_prompt[0 .. cached_rewind + 1]) and
+        rend.segments.len == 0 and rend.text.len > cut and std.mem.startsWith(u8, rend.text, cached_rw.text) and
+        spansPrefixMatch(cached_rw.spans, rend.spans, cut) and rend.canSplit(srv.text, cut, cached_rw_ids[cached_rw_ids.len - 1]))
+    {
+        if (reused) |r| r.* = true;
+        return cached_rewind;
+    }
+    const raw = rend.encode(srv.text, cx.a, &problem) catch return 0;
+    const probe = finishThinkingClose(srv, &scratch, raw, templateClosed(rend, srv.markers.close), thinking, true, false) catch return 0;
+    const i = std.mem.indexOfDiff(u32, prompt, probe) orelse return 0;
+    return if (i < prompt.len) i else 0;
+}
+
+fn rewindProbeList(a: std.mem.Allocator, messages: Value, real_count: usize) ?[]Value {
+    if (messages != .array or real_count > messages.array.len) return null;
+    const user_index = for (0..real_count) |n| {
+        const i = real_count - 1 - n;
+        const role = messages.array[i].strField("role") orelse continue;
+        if (std.mem.eql(u8, role, "user")) break i;
+    } else return null;
+    if (messages.array[user_index] != .object) return null;
+    const list = a.dupe(Value, messages.array) catch return null;
+    const user = json.copyObject(a, messages.array[user_index].object) catch return null;
+    user.put(a, "content", .{ .string = "\u{2063}probe" }) catch return null;
+    list[user_index] = .{ .object = user };
+    return list;
+}
+
 /// A reusable system prefix, found with a probe in place of the first user message; zero below 512 tokens.
 pub fn systemPrefixLen(srv: *Server, cx: *Cx, messages: Value, tools: []const Value, prompt_ids: []const u32, thinking: bool, effort: ?[]const u8) usize {
-    if (messages != .array) return 0;
+    return systemPrefixRawLen(srv, cx, messages, tools, prompt_ids, thinking, effort).len;
+}
+
+/// Like `systemPrefixLen`, also returning the exact unthresholded shared-prefix length for EOS verification.
+pub fn systemPrefixRawLen(srv: *Server, cx: *Cx, messages: Value, tools: []const Value, prompt_ids: []const u32, thinking: bool, effort: ?[]const u8) SystemPrefix {
+    if (messages != .array) return .{};
     const first_user = for (messages.array, 0..) |m, i| {
         const role = m.get("role") orelse continue;
         if (role == .string and std.mem.eql(u8, role.string, "user")) break i;
-    } else return 0;
-    const probe = cx.a.alloc(Value, first_user + 1) catch return 0;
+    } else return .{};
+    const probe = cx.a.alloc(Value, first_user + 1) catch return .{};
     @memcpy(probe[0..first_user], messages.array[0..first_user]);
-    const user = json.newObject(cx.a) catch return 0;
-    user.put(cx.a, "role", .{ .string = "user" }) catch return 0;
-    user.put(cx.a, "content", .{ .string = "\u{2063}probe" }) catch return 0;
+    const user = json.newObject(cx.a) catch return .{};
+    user.put(cx.a, "role", .{ .string = "user" }) catch return .{};
+    user.put(cx.a, "content", .{ .string = "\u{2063}probe" }) catch return .{};
     probe[first_user] = .{ .object = user };
     var scratch: Cx = .{ .a = cx.a, .clear_thinking = cx.clear_thinking, .named_effort = cx.named_effort, .template_fields = cx.template_fields };
-    const other = renderIds(srv, &scratch, .{ .array = probe }, tools, thinking, effort, true) catch return 0;
+    const other = renderIds(srv, &scratch, .{ .array = probe }, tools, thinking, effort, true) catch return .{};
     var shared: usize = 0;
     while (shared < @min(prompt_ids.len, other.len) and prompt_ids[shared] == other[shared]) shared += 1;
-    return if (shared >= 512) shared else 0;
+    return .{ .len = if (shared >= 512) shared else 0, .shared = shared, .known = true };
 }
 
 /// A closing suffix represents the template's off mode only when no request range wrote it.

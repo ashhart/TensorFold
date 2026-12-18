@@ -132,7 +132,9 @@ export function latestPlanText(messages: readonly ApiMessage[] | null | undefine
 
 /** First turn for the local engine that runs an external model's (rehydrated) plan. */
 export function runPlanPrompt(fromEngine: string, plan: string): string {
-  return `Carry out this plan from ${fromEngine} in the workspace, step by step with your tools. Stop and ask if a step is unclear or unsafe.\n\n<plan>\n${plan.slice(0, 20_000)}\n</plan>`
+  // The prompt starts a run, so a cut inside a surrogate pair must not leave its high half behind
+  const kept = plan.slice(0, 20_000).replace(/[\uD800-\uDBFF]$/, '')
+  return `Carry out this plan from ${fromEngine} in the workspace, step by step with your tools. Stop and ask if a step is unclear or unsafe.\n\n<plan>\n${kept}\n</plan>`
 }
 
 /** Preview for Settings: what an external provider would receive for `text`. */

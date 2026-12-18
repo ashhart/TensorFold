@@ -14,6 +14,7 @@ const getJsonUsize = @import("server_request.zig").getJsonUsize;
 const image_mod = @import("image.zig");
 const model_mod = @import("model.zig");
 const net = @import("server_net.zig").net;
+const origin = @import("server_origin.zig");
 const nextAfterFed = @import("prefix_cache.zig").nextAfterFed;
 const qwen4 = @import("server_qwen4.zig");
 const os = @import("os.zig");
@@ -301,7 +302,8 @@ pub const Methods = struct {
 
         if (stream) {
             self.stream_started = true;
-            _ = net.sendAll(sock, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+            var stream_head: [origin.head_max]u8 = undefined;
+            _ = net.sendAll(sock, origin.eventStreamHead(&stream_head));
         }
 
         const has_penalties = (sampling.repetition_penalty != 1.0 and sampling.repetition_penalty > 0.0) or

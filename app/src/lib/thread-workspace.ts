@@ -1,4 +1,5 @@
 import type { Project, Thread, WorkspaceLocation } from './types'
+import { projectedProjectHostId } from './store/shared/proxy-state'
 
 export function effectiveThreadWorkspace(
   thread: Pick<Thread, 'projectId' | 'workspace'>,
@@ -15,4 +16,20 @@ export function effectiveThreadCwd(
   const workspace = effectiveThreadWorkspace(thread, project)
   if (workspace?.kind === 'ssh') return workspace.path
   return thread.cwd || workspace?.path || (project && thread.projectId === project.id ? project.cwd : '') || ''
+}
+
+export function threadOrchestratorHostId(
+  thread: Pick<Thread, 'projectId' | 'orchestratorHostId'>,
+  project: Pick<Project, 'id' | 'executionTarget' | 'orchestratorId'> | null | undefined,
+): string | null {
+  if (thread.orchestratorHostId) return thread.orchestratorHostId
+  if (project && thread.projectId === project.id) return projectedProjectHostId(project)
+  return null
+}
+
+export function threadUsesLocalWorkspaceTools(
+  thread: Pick<Thread, 'projectId' | 'orchestratorHostId'>,
+  project: Pick<Project, 'id' | 'executionTarget' | 'orchestratorId'> | null | undefined,
+): boolean {
+  return threadOrchestratorHostId(thread, project) === null
 }

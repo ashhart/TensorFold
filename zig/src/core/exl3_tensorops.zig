@@ -157,10 +157,10 @@ pub fn supports(m: x3.Matrix, rows: usize, r: x3.Rows) bool {
     return halvesIndex(m.width.halves) != null;
 }
 
-/// The M5 tile: 32 rows once the column blocks times the row tiles fill an 80-core wave (240), else 16.
+/// The M5 tile: 32 rows once the column blocks times the row tiles fill an 80-core wave (160), else 16.
 pub fn chooseBm(n: usize, rows: usize) u32 {
     const tiles = (n / 128) * ((rows + 31) / 32);
-    return if (rows >= 32 and tiles >= 240) 32 else 16;
+    return if (rows >= 32 and tiles >= 160) 32 else 16;
 }
 
 /// One launch of up to max_rows rows: the rotated prepass, a barrier, the dense kernel, a barrier; tail rows zeroed.

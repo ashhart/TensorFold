@@ -7,6 +7,7 @@ test {
     _ = @import("front_serve.zig");
     _ = @import("layer_hash_test.zig");
     _ = @import("staging_owner_test.zig");
+    _ = @import("sampling_upload_test.zig");
     _ = @import("cuda_model.zig");
     _ = @import("serve_cli.zig");
     _ = @import("serve_lanes.zig");

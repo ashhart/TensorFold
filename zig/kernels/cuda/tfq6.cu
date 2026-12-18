@@ -1,6 +1,7 @@
 // TensorFold TFQ v6 (TFQ, 1.5..6.0 bpw zero-LUT pure-ALU IH-4 SWAR) CUDA kernel entry points.
 #include "tfq6_dense.cuh"
 #include "tfq6_moe_staged.cuh"
+#include "tfq6_moe_prefill.cuh"
 
 #define DEFINE_TFQ6_RATE_KERNELS(R) \
 extern "C" __global__ __launch_bounds__(256, 3) void tf_tfq6_decode_a16_r##R( \
@@ -29,6 +30,8 @@ extern "C" __global__ __launch_bounds__(256, 2) void tf_tfq6_prefill_a8_r##R( \
     tfq6_prefill_a8_impl<R>(sm, words, scales, sv, x_i8, x_sc, out, M, N, C, orig_N, ldo, out_f32, base); \
 }
 
+DEFINE_TFQ6_RATE_KERNELS(1)
+DEFINE_TFQ6_RATE_KERNELS(2)
 DEFINE_TFQ6_RATE_KERNELS(3)
 DEFINE_TFQ6_RATE_KERNELS(4)
 DEFINE_TFQ6_RATE_KERNELS(5)
@@ -43,6 +46,7 @@ DEFINE_TFQ6_RATE_KERNELS(12)
 
 #define TFQ6_MIXED_SWITCH(RATE, CALL) \
     switch (RATE) { \
+        case 1u:  CALL(1u);  break; case 2u:  CALL(2u);  break; \
         case 3u:  CALL(3u);  break; case 4u:  CALL(4u);  break; \
         case 5u:  CALL(5u);  break; case 6u:  CALL(6u);  break; \
         case 7u:  CALL(7u);  break; case 8u:  CALL(8u);  break; \

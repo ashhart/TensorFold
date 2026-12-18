@@ -203,3 +203,34 @@ test "refusal_hints: all categories render human prose, JSON round-trip, and TFQ
         try t.expect(parsed.value.object.get("next_argv").?.array.items.len >= 2);
     }
 }
+
+test "refusal_hints: deepseek_v41 points to tensorfold-dsv41, build step, and recipe" {
+    const a = t.allocator;
+    try t.expectEqual(hints.Category.unsupported_architecture, hints.classifyMessage("deepseek_v41 checkpoints are served by tensorfold-dsv41").?);
+
+    var h_mac = try hints.build(a, .unsupported_architecture, .{
+        .backend = .metal,
+        .os = .macos,
+        .model_id = "/models/DeepSeek-V4.1-Flash-1214-TFQ",
+        .model_locator = .local_path,
+        .model_type = "deepseek_v41",
+    });
+    defer h_mac.deinit();
+    try t.expect(std.mem.indexOf(u8, h_mac.what, "tensorfold-dsv41") != null);
+    try t.expect(std.mem.indexOf(u8, h_mac.why, "docs/recipes/deepseek-v41-metal.md") != null);
+    try t.expect(std.mem.indexOf(u8, h_mac.why, "zig build dsv41-metal-serve") != null);
+    try t.expectEqualStrings("tensorfold-dsv41", h_mac.next_argv[0]);
+    try t.expectEqualStrings("tensorfold-dsv41 serve /models/DeepSeek-V4.1-Flash-1214-TFQ --parallel 1 --context 32768 --prompt-cache-gib 1", h_mac.next_command);
+    try t.expectEqualStrings("zig build dsv41-metal-serve", h_mac.alt_command.?);
+
+    var h_cuda = try hints.build(a, .unsupported_architecture, .{
+        .backend = .cuda,
+        .os = .linux,
+        .model_id = "/models/dsv41",
+        .model_locator = .local_path,
+        .model_type = "deepseek_v41",
+    });
+    defer h_cuda.deinit();
+    try t.expect(std.mem.indexOf(u8, h_cuda.why, "docs/recipes/deepseek-v41-cuda.md") != null);
+    try t.expectEqualStrings("zig build dsv41-serve", h_cuda.alt_command.?);
+}

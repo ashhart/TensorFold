@@ -27,6 +27,8 @@ pub const Device = struct {
         /// The stream the collectives run on.
         stream: *const fn (ptr: *anyopaque) tp.collective.Stream,
         pad: ?*const fn (ptr: *anyopaque, src: u64, cols: usize, stride: usize, out: u64) anyerror!void = null,
+        gumbel: ?*const fn (ptr: *anyopaque, lg: u64, n: usize, C: usize, id0: u32, bcast_dev: u64, t: f64, out: u64) anyerror!void = null,
+        upload: *const fn (ptr: *anyopaque, src: []const u8, dst: u64) anyerror!void,
     };
 };
 
@@ -137,6 +139,9 @@ pub const Pipe = struct {
     ids: []u32,
     host: std.array_list.Aligned(u8, .@"16") = .empty,
     full: std.ArrayList(u32) = .empty,
+    positions: std.ArrayList(u64) = .empty,
+    proposal_checks: usize = 0,
+    proposal_corrections: usize = 0,
     picks: std.ArrayList(smp.Pick) = .empty,
     /// the candidates' download taken over: true when it downloaded `host`; null or false: the device's own download
     after_gather: ?AfterGather = null,
@@ -173,10 +178,11 @@ pub const Pipe = struct {
         p.gpa.free(p.ids);
         p.host.deinit(p.gpa);
         p.full.deinit(p.gpa);
+        p.positions.deinit(p.gpa);
         p.picks.deinit(p.gpa);
     }
 
-    fn hostBytes(p: *Pipe, bytes: usize) ![]align(16) u8 {
+    pub fn hostBytes(p: *Pipe, bytes: usize) ![]align(16) u8 {
         try p.host.resize(p.gpa, bytes);
         return p.host.items;
     }
@@ -190,6 +196,10 @@ pub const Pipe = struct {
         const k = @min(count, p.min_cols);
         p.whole_rows = 0;
         try p.picks.resize(p.gpa, n);
+        // Device logarithms propose candidates; the host reference always resolves full-vocabulary rows.
+        if (s.temperature > 0 and s.top_k == 0 and (s.top_p <= 0 or s.top_p >= 1) and s.min_p <= 0) {
+            return @import("sampling_proposal.zig").choose(p, dev, lg, n, s, positions, out);
+        }
         if (k > max_k or p.stride > max_cols or (p.stride != p.min_cols and count > p.min_cols)) {
             // every row whole (top_k 0 without the nucleus path, a top_k past the device bound, or one rank's 129,280)
             p.full.clearRetainingCapacity();
@@ -237,7 +247,7 @@ pub const Pipe = struct {
     }
 
     /// The rows in `full`, each gathered whole in rank order and picked from all its tokens (`count` = their cut).
-    fn wholeRows(p: *Pipe, dev: Device, lg: u64, s: Sampling, count: usize, positions: ?[]const u64, out: []u32) !void {
+    pub fn wholeRows(p: *Pipe, dev: Device, lg: u64, s: Sampling, count: usize, positions: ?[]const u64, out: []u32) !void {
         for (p.full.items) |r| out[r] = try p.wholeRow(dev, lg + 4 * @as(u64, r) * p.V, s, count, if (positions) |ps| ps[r] else 0);
     }
 
@@ -370,7 +380,7 @@ pub const HostDevice = struct {
     }
 
     pub fn device(h: *HostDevice) Device {
-        return .{ .ptr = h, .vtable = &.{ .top = top, .stats = stats, .scratch = scratch, .download = download, .stream = stream, .pad = pad } };
+        return .{ .ptr = h, .vtable = &.{ .top = top, .stats = stats, .scratch = scratch, .download = download, .stream = stream, .pad = pad, .upload = upload } };
     }
 
     fn self_(p: *anyopaque) *HostDevice {
@@ -435,6 +445,10 @@ pub const HostDevice = struct {
         const dst = f32s(out, stride);
         @memset(dst, -std.math.inf(f32));
         @memcpy(dst[0..cols], f32s(src, cols));
+    }
+
+    fn upload(_: *anyopaque, src: []const u8, dst: u64) anyerror!void {
+        @memcpy(@as([*]u8, @ptrFromInt(dst))[0..src.len], src);
     }
 
     fn stream(_: *anyopaque) tp.collective.Stream {

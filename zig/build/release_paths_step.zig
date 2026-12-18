@@ -5,8 +5,14 @@ const privacy = @import("cuda_release_paths.zig");
 
 /// The check package.sh runs on its stage (the checker's tree mode over the build root), over a stage of one binary.
 pub fn binary(b: *std.Build, tool: *std.Build.Step.Compile, bin: std.Build.LazyPath) *std.Build.Step.Run {
+    return binaries(b, tool, bin, null);
+}
+
+/// Tree-mode path check over a staged bin/ holding tensorfold-native and optional companion tensorfold-dsv41.
+pub fn binaries(b: *std.Build, tool: *std.Build.Step.Compile, native: std.Build.LazyPath, dsv41: ?std.Build.LazyPath) *std.Build.Step.Run {
     const stage = b.addWriteFiles();
-    _ = stage.addCopyFile(bin, "bin/tensorfold-native");
+    _ = stage.addCopyFile(native, "bin/tensorfold-native");
+    if (dsv41) |extra| _ = stage.addCopyFile(extra, "bin/tensorfold-dsv41");
     return privacy.directory(b, tool, stage.getDirectory()).cast(std.Build.Step.Run).?;
 }
 
@@ -19,10 +25,17 @@ pub fn steps(b: *std.Build, tool: *std.Build.Step.Compile, ids: *std.Build.Modul
             step.dependOn(&b.addFail("check-release-paths needs the macOS SDK: install Xcode or pass -Ddist-macos-sdk=DIR").step);
             return;
         };
-        step.dependOn(&binary(b, tool, dist.server(b, b.resolveTargetQuery(p.query), ids, options, sdk, null).getEmittedBin()).step);
-        return;
+        const target = b.resolveTargetQuery(p.query);
+        const dsv41 = if (dist.dsv41Server(b, target, options, sdk)) |exe| exe.getEmittedBin() else null;
+        step.dependOn(&binaries(b, tool, dist.server(b, target, ids, options, sdk, null).getEmittedBin(), dsv41).step);
+        break;
+    } else {
+        step.dependOn(&b.addFail("check-release-paths: dist ships no server for this host (macOS arm64, Linux x86_64 or aarch64)").step);
     }
-    step.dependOn(&b.addFail("check-release-paths: dist ships no server for this host (macOS arm64, Linux x86_64 or aarch64)").step);
+    const mac_target = b.resolveTargetQuery(dist.platforms[0].query);
+    const dsv41_obj = b.addObject(.{ .name = "tensorfold-dsv41-macos-dist", .root_module = @import("dsv41_metal.zig").distModuleAt(b, mac_target, .Debug, .Debug, options, null) });
+    const dsv41_check = binaries(b, tool, b.addWriteFiles().add("native-stub", head ++ clean ++ "\x01\x02"), dsv41_obj.getEmittedBin());
+    b.step("compile-dsv41-metal-dist", "Emit stripped macOS arm64 tensorfold-dsv41 object and verify zero leaked paths").dependOn(&dsv41_check.step);
 }
 
 fn macosSdk(b: *std.Build) ?[]const u8 {
@@ -73,4 +86,15 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     tree_pass.expectExitCode(0);
     tree_pass.expectStdErrEqual("");
     step.dependOn(&tree_pass.step);
+    const clean_native = b.addWriteFiles().add("clean-native", head ++ clean ++ "\x01\x02");
+    const bad_dsv41 = binaries(b, tool, clean_native, b.addWriteFiles().add("bad-dsv41", head ++ planted[0].text ++ "\x01\x02"));
+    bad_dsv41.setName("check-release-paths refuses planted path in macOS companion tensorfold-dsv41");
+    bad_dsv41.expectExitCode(1);
+    bad_dsv41.expectStdErrEqual("release privacy: refused tensorfold-dsv41 (PrivateBuildPath)\n");
+    step.dependOn(&bad_dsv41.step);
+    const good_dsv41 = binaries(b, tool, clean_native, b.addWriteFiles().add("clean-dsv41", head ++ clean ++ "\x01\x02"));
+    good_dsv41.setName("check-release-paths passes clean native and tensorfold-dsv41 pair");
+    good_dsv41.expectExitCode(0);
+    good_dsv41.expectStdErrEqual("");
+    step.dependOn(&good_dsv41.step);
 }

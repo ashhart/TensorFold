@@ -80,6 +80,15 @@ pub const Exchange = struct {
         std.debug.assert(step == x.step and out.len == x.link.size());
         const me = x.link.rank();
         const deadline = words.nowNs() + x.timeout_ns;
+        var acquired_mask: u64 = 0;
+        errdefer {
+            for (0..x.link.size()) |idx| {
+                const bit = @as(u64, 1) << @intCast(idx);
+                if ((acquired_mask & bit) != 0) x.link.release(@intCast(idx)) catch {};
+            }
+            x.held = false;
+            x.completed = x.step;
+        }
         for (out, 0..) |*o, i| {
             const p: u32 = @intCast(i);
             if (p == me) {
@@ -89,15 +98,28 @@ pub const Exchange = struct {
             while (true) {
                 if (try x.link.next(p)) |m| {
                     o.* = m;
+                    acquired_mask |= @as(u64, 1) << @intCast(i);
                     break;
                 }
                 if (words.nowNs() > deadline) return error.PeerTimeout;
                 std.atomic.spinLoopHint();
             }
         }
-        x.held = true;
         try x.link.flush();
+        x.held = true;
         x.completed = step;
+    }
+
+    /// Releases any held receive views and resets step state so a caller can recover at a boundary.
+    pub fn abortStep(x: *Exchange) void {
+        if (x.held) {
+            const me = x.link.rank();
+            for (0..x.link.size()) |i| {
+                if (i != me) x.link.release(@intCast(i)) catch {};
+            }
+            x.held = false;
+        }
+        x.completed = x.step;
     }
 
     pub fn exchange(x: *Exchange, chunks: []const []const u8, out: [][]const u8) Error!void {

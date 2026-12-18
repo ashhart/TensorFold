@@ -51,6 +51,13 @@ export interface EngineStatus {
   cortheon?: { supported: boolean; enabled: boolean; active: boolean; disabledReason?: string }
   // The control vector the operator chose: engine support, the file, the strength and whether it is live.
   controlVector?: EngineControlVectorSnapshot
+  hfFallback?: EngineHfFallbackSnapshot
+}
+
+export interface EngineHfFallbackSnapshot {
+  supported: boolean
+  hfFallbackEnabled: boolean
+  active: boolean
 }
 
 // What the operator chose for the local engine's control vector, and what the engine can do with it.

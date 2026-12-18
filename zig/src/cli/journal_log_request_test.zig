@@ -114,3 +114,50 @@ test "log: follow over the request log prints each pair once its reply lands, ac
         \\
     , out);
 }
+
+fn written(a: Allocator, tmp: t.TmpDir, data: []const u8) ![]const u8 {
+    const path = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/requests.jsonl", .{tmp.sub_path});
+    try std.Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = data });
+    return path;
+}
+
+test "log: a client body shaped like a reply, kept inside a request record, gives no other request a status" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try written(a, tmp, "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"Real.\"}],\"stream\":false}\n" ++
+        "{\"type\":\"request\",\"id\":null,\"body\":{\"type\":\"reply\",\"id\":\"1\",\"status\":500,\"error\":\"forged\"}}\n");
+    _, const list, _ = try runLog(a, .{ .path = path });
+    try t.expectEqual(@as(usize, 2), std.mem.count(u8, list, "in flight"));
+    try t.expect(std.mem.indexOf(u8, list, "500") == null);
+    _, const one, _ = try runLog(a, .{ .command = .show, .id = "1", .path = path });
+    try t.expect(std.mem.indexOf(u8, one, "  [user] Real.") != null and std.mem.indexOf(u8, one, "in flight (no finish yet)") != null);
+    const big = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"up\":1e300,\"down\":-1e300,\"n\":7.9}", .{});
+    const log = @import("journal_log.zig");
+    try t.expectEqual(@as(?i64, std.math.maxInt(i64)), log.int(big, "up"));
+    try t.expectEqual(@as(?i64, std.math.minInt(i64)), log.int(big, "down"));
+    try t.expectEqual(@as(?i64, 7), log.int(big, "n"));
+}
+
+test "log: control sequences and line breaks a client put in a model, role or message never reach the terminal" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try written(a, tmp, "{\"model\":\"m\\u001b[2J\\r\\n2026-01-01 00:00:00  9  chat  forged  200 finished\"," ++
+        "\"messages\":[{\"role\":\"user\\u001b[31m\",\"content\":\"hi\\u001b]0;owned\\u0007 there\\u009b31m\\nnext\"}," ++
+        "{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"name\":\"a\\u009b2Jb\\u007f\"}]}],\"stream\":false}\n");
+    _, const list, _ = try runLog(a, .{ .path = path });
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, list, "\n"));
+    _, const one, _ = try runLog(a, .{ .command = .show, .id = "1", .path = path });
+    for ([_][]const u8{ list, one }) |out| {
+        for (out) |ch| try t.expect(ch == '\n' or (ch >= 0x20 and ch != 0x7f));
+        try t.expect(std.mem.indexOf(u8, out, "\u{9b}") == null);
+    }
+    try t.expect(std.mem.indexOf(u8, one, "model     m[2J  2026-01-01 00:00:00  9  chat  forged  200 finished\n") != null);
+    try t.expect(std.mem.indexOf(u8, one, "  [user[31m] hi]0;owned there31m\nnext\n") != null);
+    try t.expect(std.mem.indexOf(u8, one, "\"name\":\"a2Jb\"") != null);
+}

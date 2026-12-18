@@ -43,6 +43,8 @@ const { AssistantMessage } = load('src/components/timeline.tsx', {
   '../lib/diff-words': { pairWordDiffs: () => new Map() },
   './visualization': { VisualizationCard: () => null, splitVisualizationMarkdown: (markdown: string) => [{ type: 'markdown', text: markdown }] },
   '../lib/turn-blocks': { isEstimatedThroughputMeta: () => false, shortToolMeta: (meta?: string) => meta || '' },
+  '../lib/artifact-preview': { telemetryFromStats: () => null },
+  './reading/artifact-telemetry': { ArtifactTelemetryContext: { Provider: ({ children }: { children?: unknown }) => children } },
   './AttachmentChips': { AttachmentChips: () => null }, '../lib/run-recovery': { runRecovery: () => null },
 })
 

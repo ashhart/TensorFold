@@ -89,7 +89,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (S.kv_heads == 2) try std.testing.expectEqual(@as(usize, 1024), f.kvRow());
         }
 
+        /// Whether S has Flash Next's heads and widths, KV heads aside: what the literal half widths assume.
+        fn flashNextHeads() bool {
+            const f = flashnext_geom.flashnext;
+            return S.nk == f.nk and S.nv == f.nv and S.dk == f.dk and S.dv == f.dv and S.q_heads == f.q_heads and
+                S.head_dim == f.head_dim and S.index_heads == f.index_heads and S.index_dim == f.index_dim;
+        }
+
         test "half the heads: 5,120 conv channels, 8,240-wide DeltaNet rows, 3,072 values, 7,296-wide attention rows" {
+            if (comptime !flashNextHeads()) return error.SkipZigTest;
             const h = Heads.half;
             try std.testing.expectEqual(@as(usize, 5120), h.convDim());
             try std.testing.expectEqual(@as(usize, 8240), h.projWidth());
@@ -101,6 +109,26 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try std.testing.expectEqual(@as(usize, h.kv * wt.head_dim * 2), h.kvRow());
             }
             try std.testing.expectEqual(h.q / h.kv, Heads.full.q / Heads.full.kv);
+        }
+
+        test "half the heads at any shape: each width halves its head counts; qwen4_moe's 4,096, 6,176, 2,048, 5,248" {
+            const h = Heads.half;
+            const nk = S.nk / 2;
+            const nv = S.nv / 2;
+            try std.testing.expectEqual(nk * S.dk * 2 + nv * S.dv, h.convDim());
+            try std.testing.expectEqual(nk * S.dk * 2 + 2 * nv * S.dv + 2 * nv, h.projWidth());
+            try std.testing.expectEqual(nv * S.dv, h.valueDim());
+            const attn_n = (2 * (S.q_heads / 2) + 2 * (S.kv_heads / 2)) * S.head_dim + (S.index_heads + 1) * S.index_dim;
+            try std.testing.expectEqual(attn_n, h.projN());
+            try std.testing.expectEqual((S.kv_heads / 2) * S.head_dim * 2, h.kvRow());
+            try std.testing.expectEqual(h.q / h.kv, Heads.full.q / Heads.full.kv);
+            if (flashnext_geom.isQwen4Moe(S)) {
+                try std.testing.expectEqual(@as(usize, 4096), h.convDim());
+                try std.testing.expectEqual(@as(usize, 6176), h.projWidth());
+                try std.testing.expectEqual(@as(usize, 2048), h.valueDim());
+                try std.testing.expectEqual(@as(usize, 5248), h.projN());
+                try std.testing.expectEqual(@as(usize, 512), h.kvRow());
+            }
         }
 
         test "one rank holds the whole layer, each of two half of it, and no other world splits" {

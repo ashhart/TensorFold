@@ -4,6 +4,7 @@ const std = @import("std");
 const platform = @import("sys");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
+pub const spec_tree = @import("spec_grammar_tree.zig");
 
 const Fns = struct {
     open: *const fn ([*]const u8, usize, c_int, [*]const i32, c_int, [*]u8, usize) callconv(.c) ?*anyopaque,
@@ -30,7 +31,7 @@ var lib: ?Fns = null;
 var lib_failed = false;
 var lib_mutex: std.atomic.Mutex = .unlocked;
 
-/// The library from the server's ../lib (an archive's lib, zig build grammar's), beside it, else the loader's path.
+/// Load the library from the server's ../lib, beside it, or the loader's path.
 fn load(io: std.Io, a: Allocator) ?Fns {
     while (!lib_mutex.tryLock()) std.atomic.spinLoopHint();
     defer lib_mutex.unlock();
@@ -74,7 +75,7 @@ pub const library = switch (builtin.os.tag) {
     else => "libtfgrammar.so",
 };
 
-/// libtfgrammar's kinds in order: structural_tag is xgrammar's JSON form (a tool call's markup around its arguments).
+/// libtfgrammar's kinds in order; structural_tag wraps a tool call's arguments in markup.
 pub const Kind = enum(u8) { json, json_schema, regex, choice, grammar, structural_tag };
 
 /// One tokenizer's grammar compiler; compiled grammars are cached by their text (xgrammar's cache).
@@ -95,7 +96,7 @@ pub const Compiler = struct {
         c.f.close(c.h);
     }
 
-    /// The compiled grammar, or error.Grammar with xgrammar's words in `err`; no lock: the library bounds the wait.
+    /// The compiled grammar, or error.Grammar with details in `err`; the library bounds the wait.
     pub fn compile(c: *Compiler, io: std.Io, kind: Kind, text: []const u8, err: *[512]u8) !Compiled {
         _ = io;
         err[0] = 0;
@@ -205,6 +206,7 @@ pub const Rules = struct {
     ptr: *anyopaque,
     /// Distinct matcher pointers can be walked concurrently, including accept, rollback, drafts and budget.
     parallel_walk: bool = false,
+    rollback_limit: usize = std.math.maxInt(usize), // maximum simultaneous tentative accepts
     vtable: *const VTable,
 
     pub const VTable = struct {
@@ -218,7 +220,7 @@ pub const Rules = struct {
         /// Tokens spelling the text the grammar forces from here (none where it branches); the matcher stays put.
         drafts: *const fn (ptr: *anyopaque, out: []u32) anyerror!usize,
         free: *const fn (ptr: *anyopaque) void,
-        /// Clear bits after which no reply completes in `left` draws (empty `words`: arm); false where not covered.
+        /// Keep completions within `left` draws (empty `words`: arm); false where not covered.
         budget: ?*const fn (ptr: *anyopaque, words: []u32, left: u32) anyerror!bool = null,
     };
 };
@@ -227,13 +229,14 @@ pub const Rules = struct {
 pub const Window = struct {
     rows: []const u32, // the kept rows' indices in the planned window (row 0, the pending token, always)
     parents: []const i32, // each kept row's parent among the kept rows (row 0: -1)
-    masks: []const u32, // each row's allowed bits, kept rows then `extra` (all set where unconstrained); empty: none
+    masks: []const u32, // kept rows then extra; all bits set where unconstrained, empty when no masks apply
     extra: []const u32 = &.{}, // the grammar's own drafts after a chain's last kept row
 };
 
 /// One reply's grammar at its committed tokens (Python Constraint).
 pub const Constraint = struct {
     profile: ?*@import("grammar_time.zig").Profile = null,
+    tree_scratch: ?*spec_tree.Scratch = null, // borrowed per-stream scratch, kept until all window readers finish
     rules: Rules,
     words: usize,
     after: ?u32, // with thinking on, the grammar starts at the token after this one
@@ -288,7 +291,7 @@ pub const Constraint = struct {
         return c.active and c.rules.vtable.terminated(c.rules.ptr);
     }
 
-    /// Follow a committed token; false when the grammar rejects it (each is chosen under its mask, forced ones aside).
+    /// Follow a committed token, returning false on rejection; ordinary tokens are chosen under their mask.
     pub fn follow(c: *Constraint, token: u32) !bool {
         const ok = try c.take(token);
         if (ok) if (c.budget) |*b| {
@@ -329,41 +332,41 @@ pub const Constraint = struct {
         return error.GrammarDeadEnd;
     }
 
-    /// Rows of `tokens` (row 0 pending) an accepted path can use, with bits; `forced` keeps rows, unmasked past a miss.
+    /// Mask usable rows (row 0 pending); `forced` keeps rejected rows and their descendants unmasked.
     pub fn window(c: *Constraint, a: Allocator, tokens: []const u32, parents: []const i32, forced: bool, room: usize) !Window {
+        if (c.tree_scratch) |scratch| {
+            const view = try scratch.walk(c, tokens, parents, forced, true);
+            return .{ .rows = view.rows, .parents = view.parents, .masks = view.masks };
+        }
         const n = tokens.len;
-        const all = try a.alloc(u32, n);
-        for (all, 0..) |*r, i| r.* = @intCast(i);
-        if (c.finished() or (!c.active and std.mem.indexOfScalar(u32, tokens[1..], c.after.?) == null))
-            return .{ .rows = all, .parents = parents, .masks = &.{} }; // the reply has ended, or no row reaches the grammar
+        if (n == 0 or n != parents.len) return error.GrammarTreeCapacity;
+        if (c.finished() or (!c.active and std.mem.indexOfScalar(u32, tokens[1..], c.after.?) == null)) {
+            const all = try a.alloc(u32, n);
+            for (all, 0..) |*r, i| r.* = @intCast(i);
+            return .{ .rows = all, .parents = parents, .masks = &.{} }; // ended, or no row reaches the grammar
+        }
         for (parents[1..], 0..) |p, i| {
             if (p != @as(i32, @intCast(i))) break;
-        } else return c.chain(a, tokens, forced, room);
-        const bits = try a.alloc(u32, n * c.words);
-        @memset(bits, std.math.maxInt(u32));
-        const kept = try a.alloc(bool, n);
-        @memset(kept, forced);
-        kept[0] = true;
-        var walk: Walk = .{ .c = c, .tokens = tokens, .parents = parents, .bits = bits, .kept = kept };
-        try walk.visit(0, c.active, 0, null);
-        var count: usize = 0;
-        for (kept) |k| count += @intFromBool(k);
-        const rows = try a.alloc(u32, count);
-        const index = try a.alloc(i32, n);
-        var at: usize = 0;
-        for (kept, 0..) |k, r| {
-            index[r] = if (k) @intCast(at) else -1;
-            if (!k) continue;
-            rows[at] = @intCast(r);
-            at += 1;
+        } else {
+            if (c.rules.rollback_limit == std.math.maxInt(usize)) return c.chain(a, tokens, forced, room);
         }
-        const out_parents = try a.alloc(i32, count);
-        const masks: []u32 = if (walk.filled) try a.alloc(u32, count * c.words) else &.{};
-        for (rows, out_parents, 0..) |r, *p, i| {
-            p.* = if (r == 0) -1 else index[@intCast(parents[r])];
-            if (walk.filled) @memcpy(masks[i * c.words ..][0..c.words], bits[r * c.words ..][0..c.words]);
-        }
-        return .{ .rows = rows, .parents = out_parents, .masks = masks };
+        var scratch = try spec_tree.Scratch.init(a, n, c.words);
+        defer scratch.deinit(a);
+        // Existing window callers retain grammar-legal rows that only the completion budget masks out.
+        const view = try scratch.walk(c, tokens, parents, forced, false);
+        const rows = try a.dupe(u32, view.rows);
+        errdefer a.free(rows);
+        const out_parents = try a.dupe(i32, view.parents);
+        errdefer a.free(out_parents);
+        return .{ .rows = rows, .parents = out_parents, .masks = try a.dupe(u32, view.masks) };
+    }
+
+    pub fn treeFill(c: *Constraint, bits: []u32, depth: usize, opened: ?usize) !void {
+        return c.fill(bits, c.leftAt(depth, opened));
+    }
+
+    pub fn treeOpened(c: *const Constraint, token: u32, depth: usize, opened: ?usize) ?usize {
+        return if (opened == null and c.opens(token)) depth else opened;
     }
 
     /// A chain walked in order, then grown past its last kept row by the grammar's own drafts up to `room` rows.
@@ -417,38 +420,6 @@ pub const Constraint = struct {
         }
         return .{ .rows = rows, .parents = parents, .masks = if (filled) masks.items else &.{}, .extra = extra };
     }
-
-    const Walk = struct {
-        c: *Constraint,
-        tokens: []const u32,
-        parents: []const i32,
-        bits: []u32,
-        kept: []bool,
-        filled: bool = false,
-
-        /// The matcher has taken row r's path (when `active`): fill its bits, then each child's; `opened` as in chain.
-        fn visit(w: *Walk, r: usize, active: bool, depth: usize, opened: ?usize) !void {
-            const c = w.c;
-            if (active) {
-                try c.fill(w.bits[r * c.words ..][0..c.words], c.leftAt(depth, opened));
-                w.filled = true;
-            }
-            for (w.parents[1..], 1..) |p, child| {
-                if (p != @as(i32, @intCast(r))) continue;
-                const below = if (opened == null and c.opens(w.tokens[child])) depth + 1 else opened;
-                if (!active) {
-                    w.kept[child] = true;
-                    try w.visit(child, w.tokens[child] == c.after.?, depth + 1, below);
-                } else if (try c.rules.vtable.accept(c.rules.ptr, w.tokens[child])) {
-                    if (!c.rules.vtable.terminated(c.rules.ptr)) {
-                        w.kept[child] = true;
-                        try w.visit(child, true, depth + 1, below);
-                    }
-                    try c.rules.vtable.rollback(c.rules.ptr, 1);
-                } // rejected: forced rows stay, unconstrained (kept and all set from the start)
-            }
-        }
-    };
 };
 
 /// Whether `token` is allowed by a row's bits.
@@ -575,7 +546,7 @@ test "a chain grows past its last kept row with the grammar's own drafts, never 
     try std.testing.expectEqualSlices(u32, &.{ 6, 7 }, w.extra);
     try std.testing.expectEqualSlices(u32, &.{ 1 << 5, 1 << 6, 1 << 7, 1 << 8 }, w.masks);
     try std.testing.expectEqual(@as(usize, 0), seq.at);
-    // with no drafts at all the grammar drafts the rest of its text; its stop token is the last row's draw, not a row
+    // without head drafts the grammar supplies the text; the stop token remains the last row's draw
     const g = try c.window(a, &.{9}, &.{-1}, false, 16);
     try std.testing.expectEqualSlices(u32, &.{ 5, 6, 7, 8 }, g.extra);
     try std.testing.expectEqualSlices(u32, &.{ 1 << 5, 1 << 6, 1 << 7, 1 << 8, 1 << 2 }, g.masks);

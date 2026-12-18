@@ -37,13 +37,18 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         const Buf = struct { ptr: u64 };
+        const Pg = @import("cuda_glue.zig").NS(S).Pg;
 
-        /// The fields HeadKey reads from a draft: its number, length, cap and buffers.
+        /// The fields HeadKey and HeadManyKey read from a draft: its number, length, cap, caches and pages.
         const Draft = struct {
             gen: u64 = 7,
             len: usize = 0,
             cap: usize = 0,
             kc: Buf = .{ .ptr = 0x1000_0000 },
+            vc: Buf = .{ .ptr = 0x1100_0000 },
+            ikc: Buf = .{ .ptr = 0x1200_0000 },
+            pooled: Buf = .{ .ptr = 0x1300_0000 },
+            pg: Pg = .{},
             out: Buf = .{ .ptr = 0x2000_0000 },
             dlogits: Buf = .{ .ptr = 0x2100_0000 },
         };
@@ -159,6 +164,88 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             // planted fault: the same sum in 32 bits lands gigabytes short, inside another buffer
             const wrapped: u32 = @truncate(walk.Device.total(&ps));
             try t.expect(@as(u64, wrapped) != walk.Device.total(&ps));
+        }
+
+        test "Flash Next long context: paged and contiguous drafts never share a head graph slot or replay stale buffers" {
+            const s = scratch();
+            const len = context - 40_000;
+            const cap = window();
+            var own: Draft = .{ .gen = 11, .len = len, .cap = cap };
+            var paged = own;
+            paged.pg = .{ .pt = 0x7000_0000, .ps = 4096, .ptok = 256 };
+            const own_k = wg.HeadKey.init(&own, 3, true, true, 0x3000_0000, &s, 0x6000_0000);
+            const paged_k = wg.HeadKey.init(&paged, 3, true, true, 0x3000_0000, &s, 0x6000_0000);
+            try t.expect(!std.meta.eql(wg.slotOf(own_k), wg.slotOf(paged_k)));
+            var moved = own;
+            moved.vc.ptr += 0x100;
+            const moved_vc = wg.HeadKey.init(&moved, 3, true, true, 0x3000_0000, &s, 0x6000_0000);
+            try t.expect(!std.meta.eql(own_k, moved_vc));
+            try t.expectEqual(wg.slotOf(own_k), wg.slotOf(moved_vc));
+            moved = own;
+            moved.ikc.ptr += 0x100;
+            try t.expect(!std.meta.eql(own_k, wg.HeadKey.init(&moved, 3, true, true, 0x3000_0000, &s, 0x6000_0000)));
+            moved = own;
+            moved.pooled.ptr += 0x100;
+            try t.expect(!std.meta.eql(own_k, wg.HeadKey.init(&moved, 3, true, true, 0x3000_0000, &s, 0x6000_0000)));
+            var moved_pg = paged;
+            moved_pg.pg.pt += 0x100;
+            const pg_k2 = wg.HeadKey.init(&moved_pg, 3, true, true, 0x3000_0000, &s, 0x6000_0000);
+            try t.expect(!std.meta.eql(paged_k, pg_k2));
+            try t.expectEqual(wg.slotOf(paged_k), wg.slotOf(pg_k2));
+
+            inline for (.{ "ps", "ptok" }) |field| {
+                moved_pg = paged;
+                @field(moved_pg.pg, field) += 1;
+                const changed = wg.HeadKey.init(&moved_pg, 3, true, true, 0x3000_0000, &s, 0x6000_0000);
+                try t.expect(!std.meta.eql(paged_k, changed));
+                try t.expectEqual(wg.slotOf(paged_k), wg.slotOf(changed));
+            }
+
+            // eight-stream mixed batch: contiguous vs paged lanes and attn-lanes toggle take distinct slots
+            var pool_ds: [streams]Draft = undefined;
+            var ptrs_all: [streams]*const Draft = undefined;
+            var ptrs_mix: [streams]*const Draft = undefined;
+            var nexts: [streams][]const u32 = undefined;
+            var inputs: [streams]u64 = undefined;
+            const one = [_]u32{42};
+            for (0..streams) |i| {
+                pool_ds[i] = .{
+                    .gen = 20 + i,
+                    .len = len + i * 17,
+                    .cap = cap,
+                    .kc = .{ .ptr = 0x1000_0000 + i * 0x1000 },
+                    .vc = .{ .ptr = 0x1100_0000 + i * 0x1000 },
+                    .ikc = .{ .ptr = 0x1200_0000 + i * 0x1000 },
+                    .pooled = .{ .ptr = 0x1300_0000 + i * 0x1000 },
+                    .pg = .{ .pt = 0x7000_0000 + i * 0x1000, .ps = 4096, .ptok = 256 },
+                };
+                ptrs_all[i] = &pool_ds[i];
+                ptrs_mix[i] = if (i == 0) &own else &pool_ds[i];
+                nexts[i] = &one;
+                inputs[i] = 0x3000_0000 + i * 0x1000;
+            }
+            const all_k = wg.HeadManyKey.initWithAttn(&ptrs_all, &nexts, &inputs, streams, true, &s, 0x6000_0000, false);
+            const mix_k = wg.HeadManyKey.initWithAttn(&ptrs_mix, &nexts, &inputs, streams, true, &s, 0x6000_0000, false);
+            const lanes_k = wg.HeadManyKey.initWithAttn(&ptrs_all, &nexts, &inputs, streams, true, &s, 0x6000_0000, true);
+            try t.expect(!std.meta.eql(wg.slotOf(all_k), wg.slotOf(mix_k)));
+            try t.expect(!std.meta.eql(wg.slotOf(all_k), wg.slotOf(lanes_k)));
+            for (0..streams) |lane| {
+                const original = pool_ds[lane];
+                inline for (.{ "kc", "vc", "ikc", "pooled" }) |field| {
+                    @field(pool_ds[lane], field).ptr += 0x100;
+                    const changed = wg.HeadManyKey.initWithAttn(&ptrs_all, &nexts, &inputs, streams, true, &s, 0x6000_0000, false);
+                    try t.expect(!std.meta.eql(all_k, changed));
+                    try t.expectEqual(wg.slotOf(all_k), wg.slotOf(changed));
+                    pool_ds[lane] = original;
+                }
+                inline for (.{ "pt", "ps", "ptok" }) |field| {
+                    @field(pool_ds[lane].pg, field) += 1;
+                    const changed = wg.HeadManyKey.initWithAttn(&ptrs_all, &nexts, &inputs, streams, true, &s, 0x6000_0000, false);
+                    try t.expect(!std.meta.eql(all_k, changed));
+                    try t.expectEqual(wg.slotOf(all_k), wg.slotOf(changed));
+                    pool_ds[lane] = original;
+                }
+            }
         }
     };
 }

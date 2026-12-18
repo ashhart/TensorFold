@@ -439,6 +439,7 @@ pub const Conn = struct {
         try c.addHeader("Connection", "close");
         const page = try std.fmt.allocPrint(a, error_page, .{ code, try htmlEscape(a, msg), code, try htmlEscape(a, explain orelse description(code)) });
         try c.addHeader("Content-Type", "text/html;charset=utf-8");
+        try @import("page_headers.zig").add(c, "frame-ancestors 'none'");
         var len: [24]u8 = undefined;
         try c.addHeader("Content-Length", std.fmt.bufPrint(&len, "{d}", .{page.len}) catch unreachable);
         c.finish(if (std.mem.eql(u8, c.method, "HEAD")) "" else page) catch {};

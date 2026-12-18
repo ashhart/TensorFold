@@ -1,5 +1,6 @@
 //! drafter: propose, edgeScore, buildTree in their own module.
 const owner_mod = @import("drafter.zig");
+const bounds = @import("drafter_bounds.zig");
 const Bf16LinearParams = owner_mod.Bf16LinearParams;
 const DflashAttnParams = owner_mod.DflashAttnParams;
 const DflashPrepParams = owner_mod.DflashPrepParams;
@@ -40,14 +41,12 @@ const sums_stride = owner_mod.Drafter.sums_stride;
 pub const Methods = struct {
     pub fn propose(self: *Drafter, pending: u32, max_nodes: u32, tree: *DraftTree) !void {
         const t0 = nowMs();
+        try bounds.draftEnd(self.committed_end, block_size);
         try self.flushBacklog();
 
-        // Check if we have fresh taps (1..16 rows) to fold directly into this frame
-        const fresh_n: u32 = @intCast(self.committed_end - self.ctx_end);
-        const fresh_slot: u32 = @intCast(self.ctx_end % window_size);
-        const fresh_first_pos: u32 = @intCast(self.ctx_end);
-        const new_ctx_end: u64 = self.ctx_end + fresh_n;
-        const new_ctx_begin: u64 = @max(self.ctx_begin, new_ctx_end -| (@as(u64, window_size) - 1));
+        const span = try bounds.proposal(window_size, block_size, self.committed_end, self.ctx_begin, self.ctx_end);
+        const new_ctx_end = span.ctx_end;
+        const new_ctx_begin = span.ctx_begin;
 
         // Fill 16-row draft block: [pending, MASK, MASK, ..., MASK]
         const toks = self.tokens_buf.slice(u32, block_size);
@@ -58,8 +57,8 @@ pub const Methods = struct {
         var enc = cb.beginCompute();
 
         // Optional fused context append inside the same command buffer
-        if (fresh_n > 0) {
-            self.encodeContextProject(&enc, fresh_slot, fresh_first_pos, fresh_n);
+        if (span.fresh.rows > 0) {
+            self.encodeContextProject(&enc, span.fresh);
         }
 
         // 1. Embed draft block using target's embed_tokens + layer 0 input_norm
@@ -121,7 +120,7 @@ pub const Methods = struct {
                 .num_kv_heads = num_kv_heads,
                 .qkv_stride = q_width + 2 * kv_width,
                 .is_ctx = 0,
-                .base_pos = @intCast(new_ctx_end),
+                .base_pos = new_ctx_end,
                 .window = window_size,
                 .eps = eps,
             }, 7);
@@ -142,8 +141,8 @@ pub const Methods = struct {
                 .trained_block = trained_block,
                 .num_heads = num_heads,
                 .num_kv_heads = num_kv_heads,
-                .ctx_begin = @intCast(new_ctx_begin),
-                .ctx_end = @intCast(new_ctx_end),
+                .ctx_begin = new_ctx_begin,
+                .ctx_end = new_ctx_end,
                 .window = window_size,
                 .sums_stride = sums_stride,
                 .scale = attn_scale,

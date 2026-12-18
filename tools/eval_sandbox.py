@@ -49,9 +49,14 @@ def mac_profile(work: str) -> str:
         '(deny process-exec (literal "/usr/bin/open") (literal "/usr/bin/osascript") '
         '(literal "/bin/launchctl") (literal "/usr/bin/crontab") (literal "/usr/bin/at"))',
         '(deny appleevent-send)',
+        '(deny user-preference-write)',
+        '(deny user-preference-read)',
+        '(deny job-creation)',
+        '(deny signal)',
+        '(allow signal (target same-sandbox))',
         '(deny mach-lookup (global-name-prefix "com.apple.coreservices.") '
         '(global-name-prefix "com.apple.lsd.") (global-name-prefix "com.apple.runningboard") '
-        '(global-name-prefix "com.apple.launchservices"))',
+        '(global-name-prefix "com.apple.launchservices") (global-name-prefix "com.apple.pasteboard."))',
         r'(deny file-read* file-write* '
         r'(regex #"^(/private)?/tmp/(com\.apple\.launchd\.[^/]+/Listeners|tmux-[^/]+/.*)$"))',
     ]

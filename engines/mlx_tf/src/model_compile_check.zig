@@ -8,3 +8,11 @@ export fn checkModelForwardMacos(ctx: *mtl.Context, dir: [*]const u8, len: usize
     defer m.deinit();
     m.executeForward(rows, true, true, false, false, false, 0, 0.0) catch return;
 }
+
+const drafter = @import("drafter.zig");
+
+export fn checkDrafterMacos(d: *drafter.Drafter, tree: *drafter.DraftTree, slot: u32, pos: u32, rows: u32) void {
+    d.flushBacklog() catch return;
+    d.runContextAppend(slot, pos, rows) catch return;
+    d.propose(0, 15, tree) catch return;
+}

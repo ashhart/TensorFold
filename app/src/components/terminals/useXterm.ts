@@ -38,8 +38,10 @@ export function useXterm(sessionKey: string) {
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
       fontSize: 12, cursorBlink: true,
       allowTransparency: glass,
+      linkHandler: { activate() {} },
       theme: { background: glass ? 'rgba(11,11,13,0.6)' : '#0b0b0d', foreground: '#e6e6e6' },
     })
+    term.parser?.registerOscHandler(8, () => true)
     const fit = new FitAddon()
     term.loadAddon(fit)
     term.open(el)

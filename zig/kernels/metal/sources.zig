@@ -81,6 +81,7 @@ fn rowProjection(comptime text: []const u8) []const u8 {
     const helpers = inlined(text, "row_projection_helpers.metal", @embedFile("core/row_projection_helpers.metal"));
     return inlined(helpers, "row_projection_tail.metal", @embedFile("core/row_projection_tail.metal"));
 }
+pub const core_gguf_row_projection = inlined(@embedFile("core/gguf_row_projection.metal"), "row_projection_helpers.metal", @embedFile("core/row_projection_helpers.metal"));
 pub const core_binned_projection = @embedFile("core/binned_projection.metal");
 pub const core_tile_qmm = @embedFile("core/tile_qmm.metal") ++ @embedFile("core/tile_qmv.metal") ++
     @embedFile("core/tile_qmv_rows.metal");
@@ -125,7 +126,7 @@ pub const core_grammar_mask = @embedFile("core/grammar_mask.metal");
 pub const counter_probe = @embedFile("core/counter_probe.metal");
 
 /// Routed experts with an expert's member rows two or four at a time (each row's sums unchanged).
-pub const nemotron_experts = @embedFile("nemotron_experts.metal");
+pub const nemotron_experts = @embedFile("nemotron/rowdot.h") ++ "\n" ++ @embedFile("nemotron_experts.metal");
 
 /// Tree windows: Mamba by parent, attention by logical key position, KV compaction, row gathers, draft top-k.
 pub const nemotron_tree = @embedFile("nemotron_tree.metal");
@@ -231,7 +232,7 @@ pub const glm_attn = @embedFile("glm_attn.metal");
 /// A window's rows' dense-attention softmaxes in one launch, appended to ops/softmax.metal (tf_softmax_row).
 pub const glm_softmax_rows = @embedFile("glm_softmax_rows.metal");
 /// GLM-5.3-Flash's image tower: the prefill GEMM template's projections and attention products, then its own steps.
-pub const glm_vision = vision_glue ++ @embedFile("glm_vision.metal");
+pub const glm_vision = vision_head_glue ++ @embedFile("glm_vision.metal");
 /// The Qwen-VL image tower (core/qwen_vl): the prefill GEMM template's products, then its own steps.
 pub const core_qwen_vision = vision_glue ++ @embedFile("core/qwen_vision.metal");
 /// Qwen-Image-2.1's transformer: the prefill attention template, then its own steps (projections: core_qwen_vision).
@@ -485,3 +486,8 @@ pub const dory_exl3_pre_m5 = dory_src.exl3_pre_m5;
 pub const dory_fp8_pre_m5 = dory_src.fp8_pre_m5;
 
 pub const core_w4a8_nax = @embedFile("core/w4a8_nax.metal");
+/// Opt-in readout_only weight-space probe (WSP) Metal kernels (core/wsp_metal.zig).
+pub const core_wsp_readout = @embedFile("core/wsp_readout.metal");
+
+pub const core_fitq_dequant = @embedFile("core/fitq_dequant.metal");
+pub const core_fitq_rot_gemv = core_fitq_dequant ++ @embedFile("core/fitq_rot_gemv.metal");

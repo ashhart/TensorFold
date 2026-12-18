@@ -49,7 +49,7 @@ test "info prices a Qwen3.8-27B start from serve's charge: context, streams and 
     const fitted = fitted64Of(partial.text);
     try std.testing.expect(fitted >= 1 and fitted < 64);
     try std.testing.expect(has(partial.text, try std.fmt.allocPrint(a, "weights, {d} streams of KV and state", .{fitted})));
-    try std.testing.expect(has(partial.text, try std.fmt.allocPrint(a, "this Mac: {d} of 64 streams fit its 16.0 GiB Metal working set with an 8 GiB margin; serve starts {d}", .{ fitted, fitted })));
+    try std.testing.expect(has(partial.text, try std.fmt.allocPrint(a, "this Mac: {d} of 64 streams fit its 16.0 GiB Metal working set with a 2.0 GiB margin; serve starts {d}", .{ fitted, fitted })));
     const explicit = try price27(a, io, dir, 16, .{ .context = 8192, .streams = 64, .fixed = true });
     try std.testing.expect(has(explicit.text, "weights, 64 streams of KV and state"));
     try std.testing.expect(has(explicit.text, "serve refuses"));

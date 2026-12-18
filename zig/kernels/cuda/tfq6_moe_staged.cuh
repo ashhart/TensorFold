@@ -137,7 +137,7 @@ __device__ __forceinline__ void tfq6m_proj_a8_staged(
     const uint32_t* __restrict__ s_slots, uint32_t top_k, uint32_t nbc, uint32_t rate_x2, uint32_t nb,
     Tfq6MoeA8StageSm& sm, float (&acc)[8], uint32_t warp, uint32_t lane
 ) {
-    if (rate_x2 < 3u || rate_x2 > 12u) return;
+    if (rate_x2 < 1u || rate_x2 > 12u) return;
     if (rate_x2 <= 8u) tfq6m_proj_a8_staged_r<IS_INPUT_ROW, false>(row_w, row_sc, su_sv, su_off, has_su, x_in, x_stride, dims_c, in_f32, s_slots, top_k, nbc, rate_x2, nb, sm, acc, warp, lane);
     else tfq6m_proj_a8_staged_r<IS_INPUT_ROW, true>(row_w, row_sc, su_sv, su_off, has_su, x_in, x_stride, dims_c, in_f32, s_slots, top_k, nbc, rate_x2, nb, sm, acc, warp, lane);
 }

@@ -2,6 +2,7 @@ test {
     _ = @import("draft/draft.zig");
     _ = @import("draft/hybrid_verifier_test.zig");
     _ = @import("sampling_test.zig");
+    _ = @import("sampling_proposal_test.zig");
     _ = @import("logprob_test.zig");
     _ = @import("logprob_lanes_test.zig");
     _ = @import("logprob_pieces_test.zig");

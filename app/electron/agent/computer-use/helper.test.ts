@@ -72,21 +72,24 @@ async function main() {
     const observation = await basic.observe({ maxElements: 20 })
     assert.equal(observation.elements[0].role, 'AXButton')
     assert.equal(observation.screen.scale, 2)
-    assert.equal((await basic.click({ element: 1 })).via, 'press')
-    assert.equal((await basic.click({ x: 5, y: 6, button: 'right', count: 2 })).via, 'mouse')
-    assert.equal((await basic.type({ text: 'héllo' })).typed, 5)
+    assert.equal((await basic.click({ element: 1, pid: 4242 })).via, 'press')
+    assert.equal((await basic.click({ x: 5, y: 6, button: 'right', count: 2, pid: 4242 })).via, 'mouse')
+    assert.equal((await basic.type({ text: 'héllo', pid: 4242 })).typed, 5)
     assert.equal((await basic.requestPermissions({ screenRecording: true })).screenRecording, true)
-    await basic.move({ x: 1, y: 2 })
-    await basic.drag({ from: { x: 1, y: 2 }, to: { x: 3, y: 4 } })
-    await basic.scroll({ element: 1, dy: 3 })
-    await basic.key({ keys: 'cmd+n' })
+    await basic.move({ x: 1, y: 2, pid: 4242 })
+    await basic.drag({ from: { x: 1, y: 2 }, to: { x: 3, y: 4 }, pid: 4242 })
+    await basic.scroll({ element: 1, dy: 3, pid: 4242 })
+    await basic.key({ keys: 'cmd+n', pid: 4242 })
     await basic.openApp({ bundleId: 'com.apple.Notes' })
     const sent = (await records(recordFile)).filter((r) => r.kind === 'request').map((r) => r.request)
     const { id: clickId, ...clickSent } = sent.find((r) => r.cmd === 'click' && r.x === 5)
     assert.equal(typeof clickId, 'number')
-    assert.deepEqual(clickSent, { x: 5, y: 6, button: 'right', count: 2, cmd: 'click' })
+    assert.deepEqual(clickSent, { x: 5, y: 6, button: 'right', count: 2, pid: 4242, cmd: 'click' })
     assert.deepEqual(sent.find((r) => r.cmd === 'drag').from, { x: 1, y: 2 })
-    assert.deepEqual(sent.find((r) => r.cmd === 'scroll'), { element: 1, dy: 3, id: sent.find((r) => r.cmd === 'scroll').id, cmd: 'scroll' })
+    assert.deepEqual(sent.find((r) => r.cmd === 'scroll'), { element: 1, dy: 3, pid: 4242, id: sent.find((r) => r.cmd === 'scroll').id, cmd: 'scroll' })
+    // every pointer and key request names the app it was approved for, and the helper refuses one that does not
+    for (const cmd of ['click', 'move', 'drag', 'scroll', 'type', 'key']) assert.ok(sent.filter((r) => r.cmd === cmd).every((r) => r.pid === 4242), `${cmd} carries pid`)
+    for (const cmd of ['click', 'move', 'drag', 'scroll', 'type', 'key']) await assert.rejects(basic.request(cmd, { x: 1, y: 1 }), isCode('bad_request'))
     const control: ComputerControl = basic
     assert.ok(control, 'the client satisfies the runner interface')
     assert.equal(sent.find((r) => r.cmd === 'open_app').bundleId, 'com.apple.Notes')
@@ -109,7 +112,7 @@ async function main() {
 
     // ok:false becomes a ComputerHelperError carrying the helper's code.
     const refusing = make(await wrapper(root, 'refusing', { FAKE_HELPER_FAIL_CMD: 'click', FAKE_HELPER_FAIL_CODE: 'own_app' }))
-    await assert.rejects(refusing.click({ x: 1, y: 1 }), (error: unknown) => isCode('own_app')(error) && (error as Error).message === 'fake click refused')
+    await assert.rejects(refusing.click({ x: 1, y: 1, pid: 4242 }), (error: unknown) => isCode('own_app')(error) && (error as Error).message === 'fake click refused')
     await assert.rejects(refusing.request('dance'), isCode('unknown_cmd'))
     assert.ok((await refusing.permissions()).accessibility, 'a refusal leaves the helper usable')
 
@@ -136,8 +139,8 @@ async function main() {
     assert.equal(typeTimeoutMs(''), COMPUTER_HELPER_TIMEOUT_MS)
     const delayed = make(await wrapper(root, 'delayed', { FAKE_HELPER_DELAY_MS: '5000' }), { timeoutMs: 250 })
     const deadlines = [
-      { name: 'type', ms: 1250, request: () => delayed.type({ text: 'x'.repeat(200) }) },
-      { name: 'key', ms: 250, request: () => delayed.key({ keys: 'a' }) },
+      { name: 'type', ms: 1250, request: () => delayed.type({ text: 'x'.repeat(200), pid: 4242 }) },
+      { name: 'key', ms: 250, request: () => delayed.key({ keys: 'a', pid: 4242 }) },
     ]
     mock.timers.enable({ apis: ['setTimeout'] })
     try {

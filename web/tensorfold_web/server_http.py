@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import mimetypes
 import socket
 from pathlib import Path
@@ -68,13 +69,37 @@ def frame_policy(csp: str | None) -> str:
     kept = [d.strip() for d in (csp or "").split(";") if d.strip() and not d.strip().lower().startswith("frame-ancestors")]
     return "; ".join([*kept, "frame-ancestors 'none'"])
 
+_BAD_HOST_CHARS = frozenset("/?#@\\")
+
+
 def _host_of(value: str) -> str:
-    """`host` from `host:port`, `[v6]:port` or a URL's netloc, lower-cased."""
+    """`host` from `host:port`, `[v6]:port` or a URL's netloc, lower-cased; empty when malformed."""
 
     value = value.strip().lower()
+    if not value or any(c in _BAD_HOST_CHARS or c.isspace() for c in value):
+        return ""
     if value.startswith("["):
-        return value[: value.find("]") + 1]
-    return value.rsplit(":", 1)[0] if value.count(":") == 1 else value
+        end = value.find("]")
+        if end <= 1:
+            return ""
+        rest = value[end + 1:]
+        if rest and (not rest.startswith(":") or not rest[1:].isdigit()):
+            return ""
+        try:
+            ipaddress.IPv6Address(value[1:end])
+        except ValueError:
+            return ""
+        return value[: end + 1]
+    if value.count(":") == 1:
+        host, port = value.rsplit(":", 1)
+        return host if host and port.isdigit() else ""
+    if value.count(":") > 1:
+        try:
+            ipaddress.IPv6Address(value)
+        except ValueError:
+            return ""
+        return value
+    return value
 
 def relay_refuses(raw: str, path: str) -> str | None:
 

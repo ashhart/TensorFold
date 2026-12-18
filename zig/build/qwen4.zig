@@ -16,7 +16,8 @@ pub fn metalNative(b: *std.Build, target: std.Build.ResolvedTarget, native: *std
     native.addImport("qwen4", family);
 }
 pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
-    const fixture_compile = @import("qwen4_ngram_fixture.zig").steps(b); // fails to compile if the device Gpu lacks EXL3
+    @import("qwen4_cuda_prefill_host.zig").steps(b, parent);
+    const fixture_compile = @import("qwen4_ngram_fixture.zig").steps(b); // checks device EXL3 support
     @import("qwen4_projection_order.zig").steps(b);
     // The Vulkan QSA PARTS loop's barrier-batching contract, pinned to the shader source.
     const qsa_parts_files = b.addWriteFiles();
@@ -38,6 +39,8 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     core.addImport("engine_api", b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .imports = &.{.{ .name = "lanes", .module = core.import_table.get("lanes").? }} }));
     const family = module(b, b.graph.host, .ReleaseSafe, core);
     const m = family;
+    b.step("test-qwen4-scratch-host", "CUDA scratch lifetimes, alias controls and TFQ reservation savings")
+        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 scratch lifetime:"} })).step);
     const tfp6_schedule = module(b, b.graph.host, .ReleaseSafe, core);
     tfp6_schedule.root_source_file = b.path("zig/qwen4_tfp6_schedule_host.zig");
     const schedule_run = b.addRunArtifact(b.addTest(.{ .root_module = tfp6_schedule, .filters = &.{"Qwen4 TFP6 scheduling:"} }));
@@ -95,7 +98,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     b.step("test-qwen4-dflash2-unpriced-startup-host", "Actual Qwen4 lane startup with lone-only DFlash2").dependOn(&startup_run.step);
     const draft = b.step("test-qwen4-dflash2-host", "DFlash2 binding, kernels and exact synthetic lanes without a GPU");
     _ = @import("shard_helper.zig").attach(b, draft, b.addTest(.{ .root_module = m, .filters = &.{"DFlash2"} }), 4);
-    // the shared qwen27 DFlash files' own tests, which ran inside the family module before it imported them by name
+    // Shared qwen27 DFlash tests ran inside the family before it imported them by name.
     const shared = b.addRunArtifact(b.addTest(.{ .root_module = m.import_table.get("qwen27_dflash").? }));
     b.step("test-dflash-schedule-host", "Shared DFlash2 contracts without a Metal module").dependOn(&shared.step);
     b.step("test-qwen4-readout-host", "Readout capture layout, untraced Metal refusal and default tap ownership").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 features:", "Qwen4 DFlash2 taps:" } })).step);
@@ -111,6 +114,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     mtp_startup.dependOn(&refusal_run.step);
     mtp_startup.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 native host: a pack's MTP head"} })).step);
     const step = b.step("test-qwen4-host", "Qwen4 explicit config admission and synthetic graph contracts");
+    @import("qwen4_dflash2_noise_host.zig").wire(b, core, step);
     step.dependOn(&refusal_run.step);
     const policy = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/shared_mtp_policy_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     const policy_step = b.step("test-qwen4-shared-mtp-policy-host", "Default-off shared MTP policy snapshots without devices or tables on disk");
@@ -171,7 +175,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     qsa_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 QSA native contract", "Qwen4 QSA scores", "Qwen4 QSA selection" } })).step);
     const rowpar = b.step("test-qwen4-rowpar-qkn-host", "TF_Q4_ROWPAR_QKN staged prep from its MSL against the prep, its blits and one-row decode");
     rowpar.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 rowpar QK-norm:"} })).step);
-    const nax_q8 = b.step("test-qwen4-nax-q8-host", "Opt-in NAX u8 HC pair and fused o_proj: lossless packing, MSL bindings and load cleanup");
+    const nax_q8 = b.step("test-qwen4-nax-q8-host", "Opt-in NAX u8 HC pair, dense, and MR TFQ MoE: packing, bindings, limits and contracts");
     nax_q8.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 NAX q8:"} })).step);
     parent.dependOn(nax_q8);
     const backward = b.step("test-qwen4-qsa-backward-host", "Fixed-selection QSA adjoints against independent binary64 finite differences");
@@ -194,13 +198,36 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
         .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = admission_host, .filters = &.{"Qwen4 CUDA TFQ admission:"} })).step);
     const gdn_host = b.createModule(.{ .root_source_file = b.path("zig/qwen4_gdn_host.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "qwen4", .module = family } } });
     const gdn_step = b.step("test-qwen4-gdn-host", "Real recurrence launch wrappers under owned recording drivers");
+    const ple_prefill = b.step("test-qwen4-ple-prefill-host", "Fused CUDA PLE history, exact chunk rows, resume, rollback and upload custody");
+    ple_prefill.dependOn(&b.top_level_steps.get("test-cuda-copy-source").?.step);
+    const ple_debug_family = module(b, b.graph.host, .Debug, core);
+    const ple_history_debug = b.addRunArtifact(b.addTest(.{ .root_module = ple_debug_family, .filters = &.{"Qwen4 PLE prefill:"} }));
+    ple_prefill.dependOn(&ple_history_debug.step);
+    b.step("test-qwen4-ple-history-debug-host", "PLE history spill, hash, rollback and allocation failures in Debug").dependOn(&ple_history_debug.step);
+    const ple_debug = b.createModule(.{ .root_source_file = b.path("zig/qwen4_gdn_host.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "qwen4", .module = ple_debug_family } } });
+    ple_prefill.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 PLE prefill"} })).step);
+    const ple_debug_run = b.addRunArtifact(b.addTest(.{ .root_module = ple_debug, .filters = &.{"Qwen4 PLE prefill"} }));
+    ple_prefill.dependOn(&ple_debug_run.step);
+    b.step("test-qwen4-ple-engine-host", "CUDA PLE wide prefill, fused greedy and upload regressions in Debug").dependOn(&ple_debug_run.step);
+    const ple_safe_family = module(b, b.graph.host, .ReleaseSafe, core);
+    const ple_safe = b.createModule(.{ .root_source_file = b.path("zig/qwen4_gdn_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "qwen4", .module = ple_safe_family } } });
+    b.step("test-qwen4-ple-prefill-safe-host", "CUDA PLE wide prefill, fused greedy and upload regressions in ReleaseSafe").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ple_safe, .filters = &.{"Qwen4 PLE prefill"} })).step);
     gdn_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = gdn_host })).step);
     parent.dependOn(gdn_step);
     const nax_r1 = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/metal_exl3_nax_r1.zig"), .target = b.graph.host });
     const nax_r1_step = b.step("test-qwen4-nax-r1-host", "Fused one-row EXL3 MoE pipelines load all or none under a counting fake");
     nax_r1_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = nax_r1 })).step);
     parent.dependOn(nax_r1_step);
+    b.step("test-qwen4-projection-prefill-host", "CUDA prefill symbols, default constructor transcript and budgeted copies")
+        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = gdn_host, .filters = &.{"Qwen4 projection"} })).step);
     const actual_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host });
+    const contract_shim = b.addWriteFiles().add("qwen4_contract_shim.zig", "const c = @import(\"owner\").contract;\npub const gates = c.gates;\npub const spec = c.spec;\npub const rows = c.rows;\n");
+    const contract_mod = b.createModule(.{ .root_source_file = contract_shim, .target = b.graph.host, .optimize = .Debug, .imports = &.{.{ .name = "owner", .module = core }} });
+    const nax_contract_mod = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/metal_qwen4_nax_compile.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = actual_metal }, .{ .name = "contract", .module = contract_mod }, .{ .name = "qwen4", .module = m } } });
+    const nax_contract_run = b.addRunArtifact(b.addTest(.{ .root_module = nax_contract_mod }));
+    const nax_contract_step = b.step("compile-qwen4-nax-contract-host", "Compile and host-test Qwen4 Metal 4 NAX dense and MR TFQ MoE contract suites");
+    nax_contract_step.dependOn(&nax_contract_run.step);
+    nax_q8.dependOn(nax_contract_step);
     const trace_source = std.mem.replaceOwned(u8, b.allocator, @embedFile("../residency_recording_metal.zig"), "@import(\"src/metal/metal.zig\")", "@import(\"metal\")") catch @panic("out of memory");
     const trace = b.createModule(.{ .root_source_file = b.addWriteFiles().add("tfp6_recording.zig", trace_source), .target = b.graph.host, .imports = &.{.{ .name = "metal", .module = actual_metal }} });
     tfp6_schedule.addImport("recording", trace);

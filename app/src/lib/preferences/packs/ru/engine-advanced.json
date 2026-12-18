@@ -29,5 +29,14 @@
  "Strength scales the added direction. Large values can degrade replies.": "Сила масштабирует добавляемое направление. Большие значения могут ухудшить ответы.",
  "The strength must be above 0 and at most {value0}.": "Сила должна быть больше 0 и не больше {value0}.",
  "This build's TensorFold engine does not offer control vectors yet, so the engine in use cannot take one.": "В этой сборке движок TensorFold ещё не умеет вектор управления, поэтому текущий движок его не примет.",
- "With a control vector in force, replies are steered toward the style or topic the file encodes. Only add-style vectors are supported; the engine refuses project vectors and files it cannot validate.": "Пока действует вектор управления, ответы направляются к стилю или теме, закодированным в файле. Поддерживаются только аддитивные (add) векторы; движок отклоняет векторы project и файлы, которые не может проверить."
+ "With a control vector in force, replies are steered toward the style or topic the file encodes. Only add-style vectors are supported; the engine refuses project vectors and files it cannot validate.": "Пока действует вектор управления, ответы направляются к стилю или теме, закодированным в файле. Поддерживаются только аддитивные (add) векторы; движок отклоняет векторы project и файлы, которые не может проверить.",
+ "Day-0 Hugging Face fallback": "Резервный режим Day-0 Hugging Face",
+ "Runs unsupported Day-0 Hugging Face architectures through local Python transformers when native TensorFold has no kernel for the model type. Native TensorFold models always stay on the native engine and are never downgraded.": "Запускает неподдерживаемые архитектуры Day-0 Hugging Face через локальный Python transformers, если у нативного TensorFold нет ядра для этого типа модели. Нативные модели TensorFold всегда остаются на нативном движке и никогда не понижаются.",
+ "This build's TensorFold engine does not offer Day-0 Hugging Face fallback yet.": "Движок TensorFold в этой сборке ещё не поддерживает резервный режим Day-0 Hugging Face.",
+ "Enable Day-0 Hugging Face Transformers fallback": "Включить резервный режим Day-0 Hugging Face Transformers",
+ "In force in the loaded engine (--hf-fallback).": "Активно в загруженном движке (--hf-fallback).",
+ "Enabled · Passes --hf-fallback at the next engine launch.": "Включено · Передаст --hf-fallback при следующем запуске движка.",
+ "Off by default · Only native TensorFold models run.": "По умолчанию выключено · Работают только нативные модели TensorFold.",
+ "Device mode": "Режим устройства",
+ "Auto-detected by the local transformers runtime ({value0}).": "Определяется автоматически локальной средой transformers ({value0})."
 }

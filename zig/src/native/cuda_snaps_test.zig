@@ -315,3 +315,27 @@ test "Qwen prompt rows: changing reported chunk cannot change planned cache mark
             try std.testing.expectEqual(before.usable(at, starts), after.usable(at, starts));
     }
 }
+
+test "CUDA warm rules: Qwen3.5 uses 15ms warm with cold-cut guard; qualified opt-in enables single-rank any_endpoint" {
+    const qwen = @import("qwen35");
+    const snaps = @import("cuda_snaps.zig");
+    inline for (.{ qwen.native, qwen.native_moe, qwen.native_loop }) |F| {
+        try std.testing.expectEqual(@as(u64, 15 * std.time.ns_per_ms), snaps.warmQuiet(F));
+        const one = snaps.storeRules(F, 1, F.prompt_rows);
+        try std.testing.expect(one.warm == .waits and one.warm_usable and !one.any_endpoint and one.planned and one.grid == F.snap_grid);
+        const two = snaps.storeRules(F, 2, F.prompt_rows);
+        try std.testing.expect(two.warm == .off and !two.any_endpoint);
+    }
+    const Qualified = struct {
+        pub const warm_quiet: u64 = 15 * std.time.ns_per_ms;
+        pub const warm_usable = false;
+        pub const keep_reply = true;
+        pub const any_endpoint_qualified = true;
+        pub const snap_grid: u32 = 4096;
+        pub const prompt_rows: u32 = 4096;
+    };
+    const q_one = snaps.storeRules(Qualified, 1, Qualified.prompt_rows);
+    try std.testing.expect(q_one.warm == .waits and !q_one.warm_usable and q_one.any_endpoint);
+    const q_two = snaps.storeRules(Qualified, 2, Qualified.prompt_rows);
+    try std.testing.expect(q_two.warm == .off and !q_two.any_endpoint);
+}

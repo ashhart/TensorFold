@@ -1,5 +1,6 @@
 //! Several prompts answered at once on parallel streams.
 const server = @import("server.zig");
+const origin = @import("server_origin.zig");
 const batch_mod = @import("batch.zig");
 const std = @import("std");
 const ServerEngine = server.ServerEngine;
@@ -115,7 +116,8 @@ pub const Methods = struct {
         var ws_ctx = WaveSseCtx{ .a = self.a, .fd = fd, .tok = self.tok, .labels = stream_labels };
         defer ws_ctx.deinit();
         if (stream_sse) {
-            _ = writeAll(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+            var stream_head: [origin.head_max]u8 = undefined;
+            _ = writeAll(fd, origin.eventStreamHead(&stream_head));
         }
 
         const out_lists = try self.a.alloc(std.ArrayList(u32), n);

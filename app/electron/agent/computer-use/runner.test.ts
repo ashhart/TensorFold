@@ -88,9 +88,9 @@ async function main() {
     assert.equal((await run(control, { action: 'open_app', app: 'Notes' })).ok, true)
     const typed = await run(control, { action: 'type', app: 'Notes', text: 'hi' })
     assert.equal(typed.ok, true)
-    assert.deepEqual(calls.at(-1), ['type', { text: 'hi' }])
+    assert.deepEqual(calls.at(-1), ['type', { text: 'hi', pid: 7 }])
     await run(control, { action: 'double_click', app: 'Notes', element: 3 })
-    assert.deepEqual(calls.at(-1), ['click', { element: 3, button: 'left', count: 2 }])
+    assert.deepEqual(calls.at(-1), ['click', { element: 3, button: 'left', count: 2, pid: 7 }])
   }
 
   // Missing Accessibility asks macOS once and tells the model what the user must do.
@@ -106,6 +106,8 @@ async function main() {
   {
     assert.match((await run(fakeControl({ failWith: 'secure_field' }).control, { action: 'type', app: 'Safari', text: 'pw' })).output, /never types into password fields/)
     assert.match((await run(fakeControl({ failWith: 'own_app' }).control, { action: 'click', app: 'Safari', x: 1, y: 1 })).output, /its own window/)
+    assert.match((await run(fakeControl({ failWith: 'wrong_app' }).control, { action: 'click', app: 'Safari', x: 1, y: 1 })).output, /outside the app this permission covers/)
+    assert.match((await run(fakeControl({ failWith: 'system_key' }).control, { action: 'click', app: 'Safari', x: 1, y: 1 })).output, /belongs to macOS/)
     assert.match((await run(fakeControl({ failWith: 'weird' }).control, { action: 'click', app: 'Safari', x: 1, y: 1 })).output, /Computer use failed: helper refused click/)
   }
 
