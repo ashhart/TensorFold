@@ -263,7 +263,8 @@ pub const idol_birefnet = @embedFile("idol_birefnet.metal");
 /// A prompt chunk's KDA layer in three passes, appended to the generated kda_rows source (its helpers).
 pub const glm_kda_prompt = @embedFile("glm_kda_prompt.metal");
 /// A decode window's fused KDA step, appended to kda_rows' source too: its arithmetic, rows' independent parts at once.
-pub const glm_kda_window = @embedFile("glm_kda_window.metal");
+const glm_kda_common = @embedFile("glm_kda_common.metal");
+pub const glm_kda_window = glm_kda_common ++ "\n" ++ @embedFile("glm_kda_window.metal");
 /// And on two threadgroups a head (their value columns), then each head's norm: kda_rows' values (Ultra-class GPUs).
 pub const glm_kda_parts = @embedFile("glm_kda_parts.metal");
 /// Prompt chunks' expert gathers walked in column groups, appended to core/affine_mm.metal at 4 bits, groups of 64.
