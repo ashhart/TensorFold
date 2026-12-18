@@ -165,6 +165,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const glue_contract = b.createModule(.{ .root_source_file = b.addWriteFiles().add("dsv41_glue_contract.zig", "pub const spec = @import(\"core\").contract.spec;\n"), .imports = &.{.{ .name = "core", .module = mods.core }} });
     runner.addImport("dsv41_glue_ref", b.createModule(.{ .root_source_file = b.path("zig/tests/contract/dsv41_glue_ref.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "contract", .module = glue_contract }} })); // Metal's round-trip oracle over core's contract
     runner.addImport("moss_image_cuda", b.createModule(.{ .root_source_file = b.path("zig/src/families/moss_image/cuda_kernels.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "cuda", .module = cuda }} }));
+    @import("diffusion_image_tools.zig").install(b, target, optimize, strip, cuda, mods.core, runner);
     runner.addImport("prompt_pages", b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_prompt_pages.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = mods.api }, .{ .name = "core", .module = mods.core } } })); // TF_KV_SHARE's store, for the pages checks
     // ERNIE 5.5's contract files' own tests over the runner's modules, no GPU (test-cuda-host runs this step)
     const ernie_contract = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_ernie5_5_test.zig"), .target = target, .optimize = optimize, .link_libc = true });
@@ -229,7 +230,6 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const q35_install = b.addInstallArtifact(b.addExecutable(.{ .name = "tf-qwen35-cuda", .root_module = q35 }), .{});
     b.getInstallStep().dependOn(&q35_install.step);
     b.step("qwen35-cuda", "Build the Qwen CUDA forward and raw state receipt tool").dependOn(&q35_install.step);
-    @import("diffusion_image_tools.zig").install(b, target, optimize, strip, cuda, mods.core, runner);
     @import("qwen3_asr_cuda.zig").tool(b, target, optimize, cuda, mods.core, mods.tokenizer, strip);
     @import("ricursive_tp2.zig").tool(b, target, optimize, strip, cuda, mods.core, mods.lanes);
     const d3_tool = b.createModule(.{ .root_source_file = b.path("zig/src/families/drama3/generate.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "core", .module = mods.core }, .{ .name = "drama3", .module = @import("drama3_host.zig").module(b, target, optimize, cuda, mods.core) } } });

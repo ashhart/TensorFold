@@ -74,7 +74,7 @@ tf_id46_pack_kv_mxfp8_d256(const __nv_bfloat16* __restrict__ kc, const __nv_bflo
     }
     commit();
 
-    // 2. Overlap with global K -> MXFP8 direct quantization (zero SMEM, 64 keys x 8 k32 = 512 tasks -> 2 per thread)
+    // 2. Overlap global K -> MXFP8 direct quant (zero SMEM, 64 keys x 8 k32 = 512 tasks -> 2 per thread)
     uint4* k_dst = k_fp8 + tile_idx * SLOT_DATA_U4;
     uint8_t* ks_dst = k_sc + tile_idx * 512;
 #pragma unroll
