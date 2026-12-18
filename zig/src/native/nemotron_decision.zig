@@ -123,6 +123,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = why;
         return null;
     }
+    const fp8_attention = try @import("sys").environment.read(bool, "TF_NEMOTRON_DECISION_FP8_ATTENTION", false);
     const cfg = try nd.config.Config.load(a, io, o.dir, problem) orelse return null;
     const dec = try nd.config.Decision.load(a, io, o.dir, problem) orelse return null;
     const most = @min(dec.max_input_tokens, cfg.positions);
@@ -148,7 +149,17 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     try e.ctx.makeCurrent();
     e.weights = try nd.weights.Weights.load(gpa, io, &e.driver, o.dir, &e.cfg);
     errdefer e.weights.deinit(gpa);
-    e.model = try nd.model.Model.init(gpa, &e.driver, &e.cfg, &e.weights, window);
+    e.model = nd.model.Model.init(gpa, &e.driver, &e.cfg, &e.weights, window, .{ .fp8_attention = fp8_attention }) catch |err| {
+        if (err == error.Fp8AttentionUnavailable or err == error.Fp8AttentionShape) {
+            e.weights.deinit(gpa);
+            e.ctx.deinit();
+            e.driver.close();
+            gpa.destroy(e);
+            problem.* = "TF_NEMOTRON_DECISION_FP8_ATTENTION=1 needs a Spark-class (sm_120a or later) build and this checkpoint's 32/8 heads of 128";
+            return null;
+        }
+        return err;
+    };
     e.model.probe() catch |err| {
         e.model.deinit();
         e.weights.deinit(gpa);

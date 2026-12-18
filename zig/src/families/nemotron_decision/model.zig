@@ -6,12 +6,16 @@ const Weights = @import("weights.zig").Weights;
 const kern = @import("kernels.zig");
 const rope = @import("rope.zig");
 const Projector = @import("project.zig").Projector;
+const fp8 = @import("attention_fp8.zig");
 const Allocator = std.mem.Allocator;
 
 /// FFN rows a step: gate|up for this many rows at once bounds the widest scratch.
 pub const ffn_rows = 8192;
 pub const readouts_most = 4096;
 pub const candidates_most = 8192;
+
+/// The opt-in fast-tier switches (each off by default; the exact path never reads them).
+pub const Options = struct { fp8_attention: bool = false };
 
 /// A trunk every branch of the group reads (empty: each branch is a read of its own), and its branches.
 pub const Group = struct { trunk: []const u32, branches: []const []const u32 };
@@ -32,11 +36,14 @@ pub const Model = struct {
     cos: u64,
     sin: u64,
     qscale: u64,
+    fp8: ?Fp8 = null,
+
+    const Fp8 = struct { k: fp8.Fp8Attention, scales: cuda.DeviceBuffer, kv: cuda.DeviceBuffer };
 
     const Buffers = struct { index: u64, h: u64, x: u64, qkv: u64, q: u64, kk: u64, v: u64, y: u64, gu: u64, g: u64, xr: u64, logits: u64 };
 
     /// Scratch for passes of up to `rows_most` rows (a read's longest).
-    pub fn init(gpa: Allocator, d: *const cuda.Driver, cfg: *const Config, w: *const Weights, rows_most: usize) !Model {
+    pub fn init(gpa: Allocator, d: *const cuda.Driver, cfg: *const Config, w: *const Weights, rows_most: usize, o: Options) !Model {
         var m: Model = .{ .gpa = gpa, .cfg = cfg, .w = w, .rows_most = rows_most, .k = try kern.Kernels.load(d), .embed = undefined, .proj = undefined, .stream = undefined, .scratch = undefined, .tables = undefined, .host = undefined, .b = undefined, .cos = 0, .sin = 0, .qscale = 0 };
         errdefer m.k.unload();
         m.embed = try cuda.embed_rows.EmbedRows.load(d);
@@ -57,6 +64,7 @@ pub const Model = struct {
         errdefer m.host.free();
         try m.buildTables(d, r);
         errdefer m.tables.free();
+        if (o.fp8_attention) m.fp8 = try loadFp8(d, cfg, r);
         return m;
     }
 
@@ -76,7 +84,21 @@ pub const Model = struct {
         try m.stream.synchronize();
     }
 
+    fn loadFp8(d: *const cuda.Driver, cfg: *const Config, rows: usize) !Fp8 {
+        if (cfg.heads != 32 or cfg.kv_heads != 8 or cfg.dim != 128) return error.Fp8AttentionShape;
+        var k = try fp8.Fp8Attention.load(d) orelse return error.Fp8AttentionUnavailable;
+        errdefer k.unload();
+        var scales = try cuda.DeviceBuffer.alloc(d, 64);
+        errdefer scales.free();
+        return .{ .k = k, .scales = scales, .kv = try cuda.DeviceBuffer.alloc(d, rows * fp8.kv_bytes_a_row) };
+    }
+
     pub fn deinit(m: *Model) void {
+        if (m.fp8) |*f| {
+            f.kv.free();
+            f.scales.free();
+            f.k.unload();
+        }
         m.host.free();
         m.proj.deinit();
         m.tables.free();
@@ -136,7 +158,9 @@ pub const Model = struct {
                 try m.proj.fromQuantized(s, l.qkv, .norm, 0, b.qkv, n);
             }
             try m.k.rope(s, b.qkv, p.pos, m.cos, m.sin, m.qscale, b.q, b.kk, b.v, n, c.heads, c.kv_heads);
-            try m.k.attention(s, b.q, b.kk, b.v, b.x, p.seg, p.tile, p.tiles, n, c.heads, c.kv_heads, scale);
+            if (m.fp8) |f| {
+                try f.k.run(s, b.q, b.kk, b.v, b.x, p.seg, p.tile, p.tiles, n, f.scales, f.kv.ptr, scale);
+            } else try m.k.attention(s, b.q, b.kk, b.v, b.x, p.seg, p.tile, p.tiles, n, c.heads, c.kv_heads, scale);
             try m.proj.run(&m.k, s, l.o, b.x, b.y, n);
             if (l.gate_up.algo == .bf16) {
                 try m.k.addRms(s, b.h, b.y, l.mlp_norm, b.x, null, n, h, c.eps);

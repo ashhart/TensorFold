@@ -1,6 +1,6 @@
 //! Valid parse cases for Qwen4 EXL3 environment settings.
-pub fn cases(comptime Case: type) @TypeOf(Cases(Case).all) {
-    return Cases(Case).all;
+pub fn cases(comptime Case: type) @TypeOf(Cases(Case).all ++ @import("environment_nemotron_decision.zig").cases(Case)) {
+    return Cases(Case).all ++ @import("environment_nemotron_decision.zig").cases(Case);
 }
 
 fn Cases(comptime Case: type) type {
