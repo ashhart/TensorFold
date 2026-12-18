@@ -30,7 +30,7 @@ pub fn mlxMetalStd(b: *std.Build) []const u8 {
 /// Whether this Mac has the offline Metal compiler (Xcode's toolchain, not the Command Line Tools alone).
 fn hasMetalCompiler(b: *std.Build) bool {
     b.graph.poisonCache(); // installing Xcode changes the answer
-    if (b.runFallible(&.{ "xcrun", "-sdk", "macosx", "-f", "metal" }, .{ .stderr_behavior = .ignore }) == .success) return true;
+    if (b.runFallible(&.{ "xcrun", "-sdk", "macosx", "metal", "--version" }, .{ .stderr_behavior = .ignore }) == .success) return true;
     std.log.warn("skipping offline Metal shader checks: xcrun finds no metal compiler (install Xcode)", .{});
     return false;
 }
