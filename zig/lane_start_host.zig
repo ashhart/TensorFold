@@ -4,10 +4,7 @@ const lanes = @import("lanes");
 const api = @import("engine_api");
 const pc = api.prompt_cache;
 const t = std.testing;
-const Env = struct {
-    extern "c" fn setenv([*:0]const u8, [*:0]const u8, c_int) c_int;
-    extern "c" fn unsetenv([*:0]const u8) c_int;
-};
+const Env = @import("sys").env;
 const Record = struct {
     started: std.atomic.Value(bool) = .init(false),
     fn start(ctx: *anyopaque) !void {
