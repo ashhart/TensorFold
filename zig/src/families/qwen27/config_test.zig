@@ -100,6 +100,29 @@ test "a scaled rope (rope_type or type yarn, a rope_scaling block) is refused; a
     _ = try parse(a, json, null);
 }
 
+test "Qwen3.5-MoE accepts --rope-yarn 4 over 262,144 and reaches 1,048,576 with exact YaRN frequencies" {
+    const a = std.testing.allocator;
+    const moe_256k = try std.mem.replaceOwned(
+        u8,
+        a,
+        hf_fixture,
+        "\"eos_token_id\":248044",
+        "\"max_position_embeddings\":262144,\"rope_parameters\":{\"rope_theta\":10000000,\"partial_rotary_factor\":0.25,\"type\":\"default\"},\"eos_token_id\":248044",
+    );
+    defer a.free(moe_256k);
+    const c = try cfg.parseWithOptions(a, moe_256k, null, .{ .rope_yarn = 4.0 });
+    try std.testing.expectEqual(@as(usize, 1048576), c.max_position);
+    const y = @import("core").rope_yarn.yarn(10000000, 4.0, 262144);
+    try std.testing.expectEqual(y.scale, c.rope.yarn.scale);
+    try std.testing.expectEqualSlices(f32, &y.freq, &c.rope.yarn.freq);
+    // rope_parameters without an explicit type/rope_type still applies --rope-yarn
+    const no_type = try std.mem.replaceOwned(u8, a, moe_256k, ",\"type\":\"default\"", "");
+    defer a.free(no_type);
+    const c2 = try cfg.parseWithOptions(a, no_type, null, .{ .rope_yarn = 4.0 });
+    try std.testing.expectEqual(@as(usize, 1048576), c2.max_position);
+    try std.testing.expectEqual(y.scale, c2.rope.yarn.scale);
+}
+
 test "a routed config reads its experts, the shared expert's width as the layer's and the routing flag" {
     const a = std.testing.allocator;
     const json = hf_fixture;

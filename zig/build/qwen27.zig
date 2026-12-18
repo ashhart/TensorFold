@@ -28,6 +28,21 @@ pub fn engineModules(b: *std.Build, target: std.Build.ResolvedTarget, metal: *st
         const head = if (std.mem.eql(u8, part, "attention_prompt")) "@embedFile(\"prompt_pick.metal\") ++ " else "";
         index = b.fmt("{s}pub const {s} = {s}@embedFile(\"{s}.metal\");\n", .{ index, part, head, part });
     }
+    for ([_][2][]const u8{
+        .{ "bf16_proj", "zig/kernels/metal/qwen4/bf16_proj.metal" },
+        .{ "bf16_proj_fused", "zig/kernels/metal/qwen4/bf16_proj_fused.metal" },
+        .{ "bf16_nax", "zig/kernels/metal/qwen4/bf16_nax.metal" },
+        .{ "moe_exl3", "zig/kernels/metal/qwen4/moe_exl3.metal" },
+        .{ "moe_exl3_ops", "zig/kernels/metal/qwen4/moe_exl3_ops.metal" },
+        .{ "moe_exl3_nax", "zig/kernels/metal/qwen4/moe_exl3_nax.metal" },
+        .{ "moe_exl3_nax_fused", "zig/kernels/metal/qwen4/moe_exl3_nax_fused.metal" },
+        .{ "gdn_chunk_nax", "zig/kernels/metal/qwen4/gdn_chunk_nax.metal" },
+        .{ "gdn_chunk_nax_recur", "zig/kernels/metal/qwen4/gdn_chunk_nax_recur.metal" },
+        .{ "gdn_chunk_nax_q27", "zig/kernels/metal/qwen4/gdn_chunk_nax_q27.metal" },
+    }) |extra| {
+        _ = files.addCopyFile(b.path(extra[1]), b.fmt("{s}.metal", .{extra[0]}));
+        index = b.fmt("{s}pub const {s} = @embedFile(\"{s}.metal\");\n", .{ index, extra[0], extra[0] });
+    }
     _ = files.addCopyFile(b.path("zig/kernels/metal/core/prompt_pick.metal"), "prompt_pick.metal");
     _ = files.addCopyFile(b.path("zig/kernels/metal/core/deltanet.metal"), "gdn.metal");
     _ = files.addCopyFile(b.path("zig/kernels/metal/core/deltanet_slots.metal"), "gdn_slots.metal");

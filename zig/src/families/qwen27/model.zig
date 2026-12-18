@@ -221,7 +221,7 @@ pub const Model = struct {
         packing.end();
         const pipelines = timing.span(.weight_pipelines);
         const inline_sums = m.device.tensorUnits() and try platform.environment.read(bool, "TF_Q27_INLINE_SUMS", false);
-        m.kernels = .{ .inline_sums = inline_sums, .allocator = a, .device = m.device, .raw_tiles = !m.device.tensorUnits(), .stack_rows = try platform.environment.read(bool, "TF_Q27_STACK_ROWS", false), .long_prompt = quant.longPrompt(std.mem.span(m.device.name()), m.device.tensorUnits()), .sn = if (shard.local.looped) core.sensenova_loop.linear_gpu.LinearGpu.init(a, m.device) else null, .sn_xs128_mode = shard.local.looped and ws.head.kind == .awq, .exl3 = if (comptime @hasDecl(core, "exl3_projection")) (if (shard.local.exl3) try @import("exl3.zig").Gpu.init(m.device) else null) else null };
+        m.kernels = .{ .inline_sums = inline_sums, .allocator = a, .device = m.device, .raw_tiles = !m.device.tensorUnits(), .stack_rows = try platform.environment.read(bool, "TF_Q27_STACK_ROWS", false), .long_prompt = quant.longPrompt(std.mem.span(m.device.name()), m.device.tensorUnits()), .sn = if (shard.local.looped) core.sensenova_loop.linear_gpu.LinearGpu.init(a, m.device) else null, .sn_xs128_mode = shard.local.looped and ws.head.kind == .awq, .exl3 = if (comptime @hasDecl(core, "exl3_projection")) (if (shard.local.exl3) try @import("exl3.zig").Gpu.init(m.device, shard.local) else null) else null };
         errdefer m.kernels.deinit();
         if (comptime @hasDecl(core, "exl3_projection")) if (m.kernels.exl3) |*ex3| try ex3.repackWeights(a, m.device, &m.weights);
         if (ex) |r| {
@@ -231,7 +231,7 @@ pub const Model = struct {
         if (m.kernels.sn) |*sn| try sn.reserve(@import("gpu_frame.zig").max_rows, ws.head.kind == .awq);
         m.glue = try glue.Kernels.init(m.device);
         errdefer m.glue.deinit();
-        m.moe = if (c.moe()) try moe_gpu.Kernels.init(a, m.device) else null;
+        m.moe = if (c.moe() and !c.exl3) try moe_gpu.Kernels.init(a, m.device) else null;
         errdefer if (m.moe) |*k| k.deinit();
         m.mhc = if (shard.local.looped and shard.local.mhc_iterations != 0) try core.sensenova_loop.mhc_metal.Pipelines.load(m.device) else null;
         errdefer if (m.mhc) |*p| p.deinit();
@@ -340,6 +340,7 @@ fn metal4Wanted() !bool {
 /// Default frame rows follow attention geometry; a validated environment override keeps its width.
 pub fn promptRows(c: cfg.Config, generation: u32, geometry: @import("attention_plan.zig").Geometry) u32 {
     const value = (platform.environment.Process{}).get("TF_PROMPT_ROWS");
+    if (c.exl3 and c.moe() and generation >= 17) return @import("prompt_rows.zig").override(value) orelse 2048;
     if (c.looped) return @import("prompt_rows.zig").requestedModel(generation, c.moe(), c.looped, value);
     return @import("prompt_rows.zig").frameRequested(generation, c.moe(), value, geometry);
 }

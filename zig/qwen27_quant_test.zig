@@ -252,7 +252,7 @@ test "qwen27 quant: non-reg layouts admit whole prompt chunks with row-block sou
         defer a.free(old);
         try t.expect(std.mem.indexOf(u8, old, "#define TF_ROW_BLOCKS 0\n") != null);
         try t.expect(std.mem.indexOf(u8, text, "#define TF_ROW_BLOCKS 1\n") != null);
-        for ([_]usize{ 0, 15, 17, 2064 }) |rows| {
+        for ([_]usize{ 0, 15, 17, 4112 }) |rows| {
             short.rows = rows;
             try t.expectError(error.InvalidSchedule, short.validate());
         }
@@ -276,8 +276,8 @@ test "qwen27 quant: each non-reg whole prompt is one projection dispatch" {
         try t.expectEqual(@as(i32, if (producer != null) 2080 else @intCast((rows + 15) / 16 * 16)), r.launches[0].stride);
         var entries = k.lanes.valueIterator();
         const entry = entries.next().?;
-        try t.expectEqual(@as(u32, 2048), entry.max_rows);
-        if (entry.sums_buffer) |b| try t.expectEqual(@as(usize, 2048 * (5120 / format.group) * 4), b.length());
+        try t.expectEqual(@as(u32, 4096), entry.max_rows);
+        if (entry.sums_buffer) |b| try t.expectEqual(@as(usize, 4096 * (5120 / format.group) * 4), b.length());
         // A decode or verify row still uses the short key and its original 16-row steps.
         k.prompt = false;
         r.count = 0;
@@ -360,7 +360,7 @@ test "qwen27 quant: non-reg prompt key opts in only above 16 rows" {
         var entries = k.lanes.iterator();
         const entry = entries.next().?;
         try t.expectEqual(rows > 16, entry.key_ptr.long);
-        try t.expectEqual(@as(u32, if (rows > 16) 2048 else 16), entry.value_ptr.max_rows);
+        try t.expectEqual(@as(u32, if (rows > 16) 4096 else 16), entry.value_ptr.max_rows);
         try t.expectEqual(@as(usize, 1), r.count);
         try t.expectEqual(@as(usize, if (rows > 16) 2 else 1), r.launches[0].grid.height);
     };
@@ -568,15 +568,26 @@ test "qwen27 quant: 5-, 6- and 8-bit g64 keep v1.3.4's K split on decode and pro
         const sums: quant.Sums = .{ .ref = ref, .stride = 2080 };
         try k.prepareDecode(p);
         try k.quant(r.encoder(), p, ref, sums, ref, ref, 1);
+        if (bits != 4) {
+            var dit = k.lanes.keyIterator();
+            while (dit.next()) |key| try t.expectEqual(v134, key.slices);
+        }
         k.prompt = true;
         try k.quant(r.encoder(), p, ref, sums, ref, ref, 128);
         try k.quant(r.encoder(), p, ref, sums, ref, ref, 2048);
-        // every entry built for these rows: 5/6/8-bit at v1.3.4's split; 4-bit at main's decode or prompt-table split
+        // 5/6-bit keep v1.3.4; 8-bit uses v1.3.4 on decode and sk=1 on prompt; 4-bit uses decode or prompt table.
         const prompt4 = projection.promptSplit(s[0], s[1]) orelse p.slices;
+        var saw_prompt8 = false;
         var it = k.lanes.keyIterator();
         while (it.next()) |key| {
-            if (bits == 4) try t.expect(key.slices == p.slices or key.slices == prompt4) else try t.expectEqual(v134, key.slices);
+            if (bits == 4) {
+                try t.expect(key.slices == p.slices or key.slices == prompt4);
+            } else if (bits == 8) {
+                if (key.long) try t.expectEqual(@as(u32, 1), key.slices) else try t.expect(key.slices == v134 or key.slices == 1);
+                if (key.slices == 1) saw_prompt8 = true;
+            } else try t.expectEqual(v134, key.slices);
         }
+        if (bits == 8) try t.expect(saw_prompt8);
     };
 }
 

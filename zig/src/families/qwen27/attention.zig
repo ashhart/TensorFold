@@ -37,127 +37,12 @@ pub const Limits = struct {
 pub const Field = enum { tile_stream, q_rows, nodes, paths, positions, qa, qb, poa, pma, pla, pob, pmb, plb, keep_k, keep_v, pick, mates };
 pub const BindingField = enum { meta, caches, keep_map };
 // Each layer owns immutable descriptors until its command buffer is terminal; arithmetic workspace is shared serially.
-pub const Binding = struct {
-    buffers: [3]mtl.Buffer,
-    limits: Limits,
-    uploaded: ?[32]u8 = null,
-    streams: u32 = 0,
-    pointers: [planning.max_streams]CachePtrs = @splat(.{ .keys = 0, .values = 0 }),
-    paged: bool = false,
-    strides: [planning.max_streams][2]u32 = @splat(.{ 0, 0 }),
-    kept: ?u32 = null,
-    pub fn init(device: mtl.Device, limits: Limits) !Binding {
-        try validLimits(limits);
-        var buffers: [3]mtl.Buffer = undefined;
-        var made: usize = 0;
-        errdefer for (buffers[0..made]) |buffer| buffer.deinit();
-        for ([_]usize{ (planning.global_words + planning.max_streams * planning.stream_words) * 4, planning.max_streams * @sizeOf(PagedPtrs), limits.rows * 16 }, &buffers) |allocation_bytes, *buffer| {
-            buffer.* = try device.buffer(allocation_bytes, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
-            made += 1;
-        }
-        return .{ .buffers = buffers, .limits = limits };
-    }
-    pub fn deinit(b: *Binding) void {
-        for (b.buffers) |buffer| buffer.deinit();
-    }
-    pub fn get(b: *const Binding, field: BindingField) Ref {
-        return .{ .buffer = b.buffers[@backingInt(field)] };
-    }
-    pub const Staged = struct {
-        meta: @FieldType(Plan, "meta"),
-        cache_ptrs: [planning.max_streams]CachePtrs,
-        paged_ptrs: [planning.max_streams]PagedPtrs,
-        paged: bool,
-    };
-
-    /// Computes meta and cache tables and updates host state without overwriting live GPU buffers (for blit staging).
-    pub fn prepareStage(b: *Binding, plan: Plan, caches: []const Cache) !Staged {
-        if (plan.rows > b.limits.rows or plan.streams > b.limits.streams or caches.len != plan.streams or !plan.geometry.sameShape(b.limits.geometry)) return error.AttentionLimits;
-        var out: Staged = .{ .meta = plan.meta, .cache_ptrs = @splat(.{ .keys = 0, .values = 0 }), .paged_ptrs = @splat(.{ .keys = 0, .values = 0, .table = 0, .page_bytes = 0 }), .paged = caches.len > 0 and caches[0].pages != null };
-        for (caches, 0..) |cache, i| {
-            const at = 8 + i * 12;
-            const start: u32 = @intCast(out.meta[at + 4]);
-            const rows: u32 = @intCast(out.meta[at + 2]);
-            if (cache.capacity == 0 or cache.capacity > std.math.maxInt(i32) / b.limits.geometry.dim or @as(u64, start) + rows > cache.capacity) return error.AttentionCapacity;
-            if ((cache.pages != null) != out.paged) return error.AttentionMixedPages;
-            if (cache.pages) |p| {
-                try spanAligned(p.table, pageCount(cache.capacity) * 4, 4);
-                if (cache.key_stride != 0 or cache.value_stride != 0 or p.page_bytes % 16 != 0) return error.AttentionCacheStride;
-                out.cache_ptrs[i] = .{ .keys = cache.keys.buffer.gpuAddress() + cache.keys.offset, .values = cache.values.buffer.gpuAddress() + cache.values.offset };
-                out.paged_ptrs[i] = .{ .keys = out.cache_ptrs[i].keys, .values = out.cache_ptrs[i].values, .table = p.table.buffer.gpuAddress() + p.table.offset, .page_bytes = p.page_bytes };
-                out.meta[at + 7] = @intCast(cache.capacity * b.limits.geometry.dim);
-                out.meta[at + 8] = @intCast(cache.capacity * b.limits.geometry.dim);
-                continue;
-            }
-            const ks = if (cache.key_stride == 0) cache.capacity * b.limits.geometry.dim else cache.key_stride;
-            const vs = if (cache.value_stride == 0) cache.capacity * b.limits.geometry.dim else cache.value_stride;
-            if (ks < @as(u64, cache.capacity) * b.limits.geometry.dim or vs < @as(u64, cache.capacity) * b.limits.geometry.dim or ks > std.math.maxInt(i32) or vs > std.math.maxInt(i32)) return error.AttentionCacheStride;
-            try spanAligned(cache.keys, cacheBytes(cache, true, b.limits.geometry), 16);
-            try spanAligned(cache.values, cacheBytes(cache, false, b.limits.geometry), 16);
-            try disjoint(cache.keys, cacheBytes(cache, true, b.limits.geometry), cache.values, cacheBytes(cache, false, b.limits.geometry));
-            for (caches[0..i]) |prior| {
-                for ([_]bool{ true, false }) |key| for ([_]bool{ true, false }) |prior_key| try disjoint(if (key) cache.keys else cache.values, cacheBytes(cache, key, b.limits.geometry), if (prior_key) prior.keys else prior.values, cacheBytes(prior, prior_key, b.limits.geometry));
-            }
-            out.cache_ptrs[i] = .{ .keys = cache.keys.buffer.gpuAddress() + cache.keys.offset, .values = cache.values.buffer.gpuAddress() + cache.values.offset };
-            out.meta[at + 7] = @intCast(ks);
-            out.meta[at + 8] = @intCast(vs);
-        }
-        b.uploaded = fingerprint(plan);
-        b.streams = plan.streams;
-        b.pointers = out.cache_ptrs;
-        b.paged = out.paged;
-        for (caches, 0..) |_, i| b.strides[i] = .{ @intCast(out.meta[8 + i * 12 + 7]), @intCast(out.meta[8 + i * 12 + 8]) };
-        b.kept = null;
-        return out;
-    }
-
-    pub fn upload(b: *Binding, plan: Plan, caches: []const Cache) !void {
-        const staged = try b.prepareStage(plan, caches);
-        if (staged.paged) @memcpy(b.get(.caches).buffer.slice(PagedPtrs, planning.max_streams), &staged.paged_ptrs) else @memcpy(b.get(.caches).buffer.slice(CachePtrs, planning.max_streams), &staged.cache_ptrs);
-        @memcpy(b.get(.meta).buffer.slice(i32, staged.meta.len), &staged.meta);
-    }
-    pub fn check(b: *const Binding, plan: Plan, caches: []const Cache) !void {
-        const uploaded = b.uploaded orelse return error.AttentionNotUploaded;
-        if (!std.mem.eql(u8, &uploaded, &fingerprint(plan))) return error.AttentionNotUploaded;
-        try b.checkCaches(caches);
-        for (caches, 0..) |cache, i| {
-            const at = 8 + i * 12;
-            if (@as(u64, @intCast(plan.meta[at + 4])) + @as(u32, @intCast(plan.meta[at + 2])) > cache.capacity) return error.AttentionCapacity;
-        }
-    }
-    fn checkCaches(b: *const Binding, caches: []const Cache) !void {
-        if (b.uploaded == null or caches.len != b.streams) return error.AttentionNotUploaded;
-        for (caches, 0..) |cache, i| {
-            if ((cache.pages != null) != b.paged) return error.AttentionNotUploaded;
-            if (cache.pages != null) {
-                if (cache.keys.buffer.gpuAddress() + cache.keys.offset != b.pointers[i].keys or cache.values.buffer.gpuAddress() + cache.values.offset != b.pointers[i].values) return error.AttentionNotUploaded;
-                continue;
-            }
-            if (cache.capacity == 0 or cache.capacity > std.math.maxInt(i32) / b.limits.geometry.dim or cache.keys.buffer.gpuAddress() + cache.keys.offset != b.pointers[i].keys or cache.values.buffer.gpuAddress() + cache.values.offset != b.pointers[i].values) return error.AttentionNotUploaded;
-            const ks = if (cache.key_stride == 0) cache.capacity * b.limits.geometry.dim else cache.key_stride;
-            const vs = if (cache.value_stride == 0) cache.capacity * b.limits.geometry.dim else cache.value_stride;
-            if (ks != b.strides[i][0] or vs != b.strides[i][1]) return error.AttentionNotUploaded;
-        }
-    }
-    pub fn admitDeviceKeep(b: *Binding, plan: Plan, caches: []const Cache, dispatch_rows: u32) !void {
-        try b.check(plan, caches);
-        if (dispatch_rows == 0 or dispatch_rows > plan.rows or dispatch_rows > b.limits.rows) return error.AttentionKeep;
-        b.kept = dispatch_rows;
-    }
-    pub fn uploadKeep(b: *Binding, plan: Plan, caches: []const Cache, paths: []const []const u32) !u32 {
-        try b.check(plan, caches);
-        const rows = try plan.keepRows(plan.gpa, paths);
-        defer plan.gpa.free(rows);
-        if (rows.len > b.limits.rows) return error.AttentionKeep;
-        @memcpy(b.get(.keep_map).buffer.slice(planning.KeepRow, rows.len), rows);
-        b.kept = @intCast(rows.len);
-        return b.kept.?;
-    }
-};
+pub const Binding = @import("attention_binding.zig").Binding;
 pub const Scratch = struct {
     buffers: [std.enums.values(Field).len]mtl.Buffer,
     limits: Limits,
     tiles: u32,
+    prefix_tiles: u32,
     chunks: u32,
     tail_chunks: u32,
     chunk_rows: usize,
@@ -175,10 +60,10 @@ pub const Scratch = struct {
             made += 1;
         }
         @memset(buffers[@backingInt(Field.pick)].slice(u32, 12), 0); // the pick clears the flag after each read
-        return .{ .buffers = buffers, .limits = limits, .tiles = layout.tiles, .chunks = layout.chunks, .tail_chunks = layout.tail_chunks, .chunk_rows = layout.chunk_rows };
+        return .{ .buffers = buffers, .limits = limits, .tiles = layout.tiles, .prefix_tiles = layout.prefix_tiles, .chunks = layout.chunks, .tail_chunks = layout.tail_chunks, .chunk_rows = layout.chunk_rows };
     }
     pub fn checkPrompt(s: *const Scratch, chunks: u32, tiles: u32, shared: bool) !void {
-        if (chunks > s.chunks or tiles > s.tiles) return error.AttentionLimits;
+        if (chunks > s.chunks or tiles > (if (shared) s.prefix_tiles else s.tiles)) return error.AttentionLimits;
         if (!shared and @as(usize, chunks) * tiles * 16 > @as(usize, s.tail_chunks) * s.chunk_rows) return error.AttentionLimits;
     }
     pub fn deinit(s: *Scratch) void {
@@ -245,6 +130,8 @@ pub const Attention = struct {
     prefix: [32]mtl.Pipeline, // q27_attn_prefix_1 to _16, then q27_attn_prefix_masked_1 to _16
     io: [14]mtl.Pipeline,
     prompt: ?[6]mtl.Pipeline, // promptPipelines: tensor ops on the M5, simdgroup matrices before it
+    prompt_stream: ?[2]mtl.Pipeline = null, // streaming FlashAttention prompt kernels (zero PO/merge)
+    prompt_stream_sg: u32 = 4,
     units: bool,
     /// Q27_JOIN's pack_b, tail and merges (attention_join.pipelines), taken for a plan with pairs (Plan.pair)
     join: ?[4]mtl.Pipeline = null,
@@ -267,10 +154,30 @@ pub const Attention = struct {
             n += 1;
         }
         const units = device.tensorUnits();
-        return .{ .prefix = p, .io = io, .prompt = promptPipelines(device, library, units) catch |err| if (units) return err else null, .units = units };
+        const stream_sg = try @import("sys").environment.read(u32, "TF_Q27_ATTN_SG", 4);
+        const prompt_stream: ?[2]mtl.Pipeline = if (units) blk: {
+            const n0 = switch (stream_sg) {
+                2 => "q27_attn_prompt_stream_2",
+                4 => "q27_attn_prompt_stream_4",
+                else => "q27_attn_prompt_stream_8",
+            };
+            const n1 = switch (stream_sg) {
+                2 => "q27_attn_prompt_stream_masked_2",
+                4 => "q27_attn_prompt_stream_masked_4",
+                else => "q27_attn_prompt_stream_masked_8",
+            };
+            const p0 = mtl.Pipeline.initOptional(device, library, n0, false) catch break :blk null;
+            const p1 = mtl.Pipeline.initOptional(device, library, n1, false) catch {
+                p0.deinit();
+                break :blk null;
+            };
+            break :blk .{ p0, p1 };
+        } else null;
+        return .{ .prefix = p, .io = io, .prompt = promptPipelines(device, library, units) catch |err| if (units) return err else null, .prompt_stream = prompt_stream, .prompt_stream_sg = stream_sg, .units = units };
     }
     pub fn deinit(a: *Attention) void {
         for (a.prefix ++ a.io) |pipe| pipe.deinit();
+        if (a.prompt_stream) |pipes| for (pipes) |pipe| pipe.deinit();
         if (a.prompt) |pipes| for (pipes) |pipe| pipe.deinit();
         if (a.join) |pipes| for (pipes) |pipe| pipe.deinit();
     }
@@ -485,10 +392,25 @@ pub const Attention = struct {
         const chunks: u32 = @intCast(@divFloor(start + @as(i32, @intCast(plan.rows)) + planning.chunk - 1, planning.chunk));
         // before M5 (no shared prefix) the partials take the tail's buffers, which hold every chunk's packed rows
         const parts = if (g.shared_prefix) [3]Field{ .poa, .pma, .pla } else [3]Field{ .pob, .pmb, .plb };
-        try scratch.checkPrompt(chunks, plan.tiles, g.shared_prefix);
         const args = PromptArgs{ .start = start, .rows = @intCast(plan.rows), .chunks = @intCast(chunks), .rp = @intCast(plan.tiles * 16), .key_stride = @intCast(binding.strides[0][0]), .value_stride = @intCast(binding.strides[0][1]), .scale2 = 0.0625 * std.math.log2e, .kv_heads = @intCast(g.kv_heads) };
         const pairs = prompt_threads / 64; // simdgroup pairs, each halving the head dim of one 16-row tile
         const pick = scratch.get(.pick).buffer;
+        if (a.prompt_stream) |stream_pipes| if (g.shared_prefix) {
+            if (plan.tiles > scratch.tiles) return error.AttentionLimits;
+            const stream_pairs = a.prompt_stream_sg / 2;
+            const stream_threads = a.prompt_stream_sg * 32;
+            encodePick(e, a.prompt.?[4..6].*, binding.get(.caches), args, pick, .{ g.kv_heads, 1, (plan.tiles + stream_pairs - 1) / stream_pairs });
+            for (stream_pipes, [_]usize{ 16, 28 }) |pipe, at| {
+                e.setPipeline(pipe);
+                bind(e, .{ scratch.get(.qa), binding.get(.caches) });
+                e.setValue(args, 2);
+                e.setBuffer(out.buffer, out.offset, 3);
+                e.dispatchIndirect(pick, at, mtl.Size.of(stream_threads, 1, 1));
+            }
+            e.barrier();
+            return;
+        };
+        try scratch.checkPrompt(chunks, plan.tiles, g.shared_prefix);
         encodePick(e, a.prompt.?[4..6].*, binding.get(.caches), args, pick, .{ g.kv_heads, chunks, (plan.tiles + pairs - 1) / pairs });
         for ([_]usize{ 0, 3 }, [_]usize{ 16, 28 }) |which, at| { // one of the two grids is empty: no barrier between
             e.setPipeline(a.prompt.?[which]);
@@ -521,6 +443,7 @@ pub const Attention = struct {
         e.barrier();
         const scale: f32 = 0.0625;
         if (plan.prefix_chunks > 0) {
+            if (g.shared_prefix and plan.tiles > scratch.prefix_tiles) return error.AttentionLimits;
             const sg: u32 = @min(plan.tiles, if (a.units) @as(u32, 2) else if (plan.prefix_chunks >= 64) @as(u32, 6) else 4); // a pair a tile; tensor units take two a group, older chips six on a long cache
             // a stream of one row sees every key its tile reads; only a stream of rows can mask a value
             e.setPipeline(a.prefix[if (plan.rows > plan.streams) 16 + sg - 1 else sg - 1]);

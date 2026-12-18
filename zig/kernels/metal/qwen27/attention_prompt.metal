@@ -133,8 +133,10 @@ inline void q27_prompt_step(thread Q27PromptRun& r, int kt, int kend, const devi
   y1 += simd_shuffle_xor(y1, 1); y1 += simd_shuffle_xor(y1, 8);
   if (x0 != -INFINITY) { r.l0 = r.l0 * f0 + y0; r.m0 = nm0; }
   if (x1 != -INFINITY) { r.l1 = r.l1 * f1 + y1; r.m1 = nm1; }
-  _Pragma("clang loop unroll(full)")
-  for (int j = 0; j < 8; j++) for (int i = 0; i < 4; i++) { r.O[j][i] *= f0; r.O[j][4 + i] *= f1; }
+  if (f0 != 1.0f || f1 != 1.0f) {
+    _Pragma("clang loop unroll(full)")
+    for (int j = 0; j < 8; j++) for (int i = 0; i < 4; i++) { r.O[j][i] *= f0; r.O[j][4 + i] *= f1; }
+  }
   _Pragma("clang loop unroll(full)")
   for (int j = 0; j < 8; j += 2) {
     q27_mma_o(r.O[j], r.O[j + 1], p0, q27_vfrag<EDGE, MASKED>(v + kt * PD + j * 16, fm, fn, kt, kend, mask), q27_vfrag<EDGE, MASKED>(v + kt * PD + (j + 1) * 16, fm, fn, kt, kend, mask));
@@ -205,6 +207,68 @@ kernel void q27_attn_prompt(device const bfloat* QA [[buffer(0)]], device const 
 #define Q27_PROMPT(SG, M, NAME) template [[host_name(NAME #SG)]] kernel void q27_attn_prompt<SG, M>(device const bfloat*, device const Q27AttnReadPtrs*, constant Q27PromptArgs&, device float*, device float*, device float*, uint3, ushort, ushort);
 Q27_PROMPT(8, false, "q27_attn_prompt_")
 Q27_PROMPT(8, true, "q27_attn_prompt_masked_")
+
+// Streaming FlashAttention-2 prompt kernel: loops over [0..seen_tg), writing bf16 directly without split-KV scratch.
+template <int SG, bool MASKED>
+kernel void q27_attn_prompt_stream(device const bfloat* QA [[buffer(0)]], device const Q27AttnReadPtrs* caches [[buffer(1)]], constant Q27PromptArgs& args [[buffer(2)]],
+    device bfloat* OUT [[buffer(3)]],
+    uint3 tg [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {
+  const short qid = lane >> 2, fm = (qid & 4) | ((lane >> 1) & 3), fn = ((qid & 2) | (lane & 1)) * 4;
+  const short h = sg & 1;
+  const int tile = int(tg.z) * (SG / 2) + (sg >> 1);
+  const int hk = int(tg.x);
+  const bool live = tile * 16 < args.rp;
+  threadgroup float xs[SG][32][16];
+  const int r0 = tile * 16 + fm, r1 = r0 + 8;
+  const int n0 = live && r0 < args.rows * PG ? args.start + r0 / PG + 1 : 0;
+  const int n1 = live && r1 < args.rows * PG ? args.start + r1 / PG + 1 : 0;
+  const int last = min(args.rows * PG, (int(tg.z) + 1) * (SG / 2) * 16) - 1;
+  const int seen_tg = args.start + last / PG + 1;
+  const int kend = min(args.start + args.rows, (seen_tg + PTK - 1) / PTK * PTK);
+  const device bfloat* q = QA + ((int64_t)hk * args.rp + (live ? tile * 16 : 0)) * PD + h * PH;
+  const device bfloat* ks = caches[0].keys + h * PH + (int64_t)hk * args.key_stride;
+  const device bfloat* vs = caches[0].values + h * PH + (int64_t)hk * args.value_stride;
+  Q27PromptRun rs;
+  _Pragma("clang loop unroll(full)")
+  for (int j = 0; j < 8; j++) rs.O[j] = 0.0f;
+  rs.m0 = -INFINITY; rs.m1 = -INFINITY; rs.l0 = 0.0f; rs.l1 = 0.0f;
+  int kt = 0;
+  if (!MASKED) {
+    for (; kt + PTK <= kend; kt += PTK) q27_prompt_step<false, false>(rs, kt, kend, q, ks, vs, xs, sg, lane, fm, fn, h, n0, n1, args.scale2, 0);
+    if (kt < kend) q27_prompt_step<true, false>(rs, kt, kend, q, ks, vs, xs, sg, lane, fm, fn, h, n0, n1, args.scale2, 0);
+  } else {
+    const int seen = simd_min(min(n0 ? n0 : INT_MAX, n1 ? n1 : INT_MAX));
+    const ushort mask = q27_nonfinite(vs, seen, kend, lane) ? 0x8000 : 0;
+    const int seen_by_all = max(min(seen, kend), 0) / PTK * PTK;
+    for (; kt < seen_by_all; kt += PTK) q27_prompt_step<false, false>(rs, kt, kend, q, ks, vs, xs, sg, lane, fm, fn, h, n0, n1, args.scale2, 0);
+    for (; kt < kend; kt += PTK) q27_prompt_step<true, true>(rs, kt, kend, q, ks, vs, xs, sg, lane, fm, fn, h, n0, n1, args.scale2, mask);
+  }
+  if (!live) return;
+  const int heads = PG * args.kv_heads;
+  if (r0 < args.rows * PG) {
+    const float inv0 = 1.0f / rs.l0;
+    const int64_t at0 = ((int64_t)(r0 / PG) * heads + (hk * PG + r0 % PG)) * PD + h * PH + fn;
+    _Pragma("clang loop unroll(full)")
+    for (int j = 0; j < 8; j++) {
+      *(device bfloat4*)(OUT + at0 + j * 16) = bfloat4(bfloat(rs.O[j][0] * inv0), bfloat(rs.O[j][1] * inv0), bfloat(rs.O[j][2] * inv0), bfloat(rs.O[j][3] * inv0));
+    }
+  }
+  if (r1 < args.rows * PG) {
+    const float inv1 = 1.0f / rs.l1;
+    const int64_t at1 = ((int64_t)(r1 / PG) * heads + (hk * PG + r1 % PG)) * PD + h * PH + fn;
+    _Pragma("clang loop unroll(full)")
+    for (int j = 0; j < 8; j++) {
+      *(device bfloat4*)(OUT + at1 + j * 16) = bfloat4(bfloat(rs.O[j][4] * inv1), bfloat(rs.O[j][5] * inv1), bfloat(rs.O[j][6] * inv1), bfloat(rs.O[j][7] * inv1));
+    }
+  }
+}
+#define Q27_PROMPT_STREAM(SG, M, NAME) template [[host_name(NAME #SG)]] kernel void q27_attn_prompt_stream<SG, M>(device const bfloat*, device const Q27AttnReadPtrs*, constant Q27PromptArgs&, device bfloat*, uint3, ushort, ushort);
+Q27_PROMPT_STREAM(2, false, "q27_attn_prompt_stream_")
+Q27_PROMPT_STREAM(2, true, "q27_attn_prompt_stream_masked_")
+Q27_PROMPT_STREAM(4, false, "q27_attn_prompt_stream_")
+Q27_PROMPT_STREAM(4, true, "q27_attn_prompt_stream_masked_")
+Q27_PROMPT_STREAM(8, false, "q27_attn_prompt_stream_")
+Q27_PROMPT_STREAM(8, true, "q27_attn_prompt_stream_masked_")
 
 // flag[0] = 1 if a value some row must not see isn't finite: keys start + 1 to start + rows, a simdgroup a key.
 kernel void q27_attn_prompt_scan(device const Q27AttnReadPtrs* caches [[buffer(0)]], constant Q27PromptArgs& args [[buffer(1)]],

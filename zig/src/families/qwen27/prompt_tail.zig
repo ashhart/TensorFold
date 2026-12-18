@@ -73,7 +73,7 @@ pub fn facts(r: anytype, head: anytype, accepted: bool, images: bool) Facts {
         .pair = r.reduce != null,
         .ane = m.ane != null,
         .images = images,
-        .moe = layer.moe != null,
+        .moe = layer.moe != null or layer.exl3_moe != null,
         .unaligned = !aligned,
         .last_attention = layer.mixer == .attention,
     };

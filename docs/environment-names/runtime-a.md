@@ -57,6 +57,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_EXL3_FAST` | tool, test | other |
 | `TF_EXL3_FAST_DECODE` | tool, test | other |
 | `TF_EXL3_FAST_MOE128` | tool, test | other |
+| `TF_EXL3_FUSE_ROT` | release, tool, test | other |
 | `TF_EXL3_METAL_SMALL_M` | release, tool, test | other |
 | `TF_EXL3_PDL` | release, tool, test | other |
 | `TF_EXL3_PREFILL_TENSOROPS` | tool, test | other |
@@ -351,6 +352,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_PRODUCE_HELD_GIB` | release, tool, test | other |
 | `TF_PROMPT_INTERMEDIATE` | release, tool, test | other |
 | `TF_PROMPT_ROWS` | release, tool, test | other |
+| `TF_Q27_ATTN_SG` | release, tool, test | other |
 | `TF_Q27_COPY_ROWS` | release, tool, test | other |
 | `TF_Q27_DFLASH_ABSORB_BATCH` | release, tool, test | other |
 | `TF_Q27_DFLASH_ADAPTIVE_BLOCK` | release, tool, test | other |
@@ -358,6 +360,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_Q27_DRAFT_TWINS` | release, tool, test | other |
 | `TF_Q27_FIVE_BYTES` | release, tool, test | other |
 | `TF_Q27_FLAT_GLUE` | release, tool, test | other |
+| `TF_Q27_GDN_CHUNK` | release, tool, test | other |
 | `TF_Q27_GEMM` | release, tool, test | other |
 | `TF_Q27_GPU_SEEDED_DRAW` | release, tool, test | other |
 | `TF_Q27_IDLE_RELEASE` | release, tool, test | writes |

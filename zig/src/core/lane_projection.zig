@@ -47,6 +47,8 @@ pub const Layout = struct {
     y_stride: ?usize = null,
     /// Reg layouts: the kernel adds its rows' group sums with the sums pass's loop (no sums dispatch, same words).
     inline_sums: bool = false,
+    /// Optional 16-row reuse for 8-bit g64 sk=1 reg kernels (1, 2, or 4); default 1 keeps existing source identical.
+    reg_rm: u8 = 1,
 
     pub fn validate(l: Layout) !void {
         try l.format.validate();
@@ -135,6 +137,7 @@ pub fn source(a: std.mem.Allocator, l: Layout) ![]u8 {
     try text.print(a, "#define TF_PRECOMPUTE_SUMS {d}\n", .{@intFromBool(l.precompute_sums)});
     try text.print(a, "#define TF_ROW_BLOCKS {d}\n", .{@intFromBool(l.row_blocks and !l.reg and !l.cooperative and l.rows > 16)});
     if (l.reg) try text.appendSlice(a, "#define TF_REG 1\n");
+    if (l.reg and l.reg_rm > 1 and l.sk == 1 and l.format.bits == 8 and !l.inline_sums) try text.print(a, "#define TF_REG_RM {d}\n", .{l.reg_rm});
     if (l.inline_sums) try text.appendSlice(a, "#define TF_INLINE_SUMS 1\n");
     if (l.y_stride) |s| try text.print(a, "#define TF_YS {d}\n", .{s});
     try text.appendSlice(a, ks.core_lane_projection);
@@ -372,7 +375,8 @@ pub const Projection = struct {
         if (!units and !l.cooperative and !l.reg) kernel_layout.rows = capacity;
         const text = try source(a, kernel_layout);
         defer a.free(text);
-        return @import("lane_compile.zig").projection(a, device, l, text, capacity, .{}, null);
+        const rm: u8 = if (l.reg and l.reg_rm > 1 and l.sk == 1 and l.format.bits == 8 and !l.inline_sums) l.reg_rm else 1;
+        return @import("lane_compile.zig").projection(a, device, l, text, capacity, .{ .row_mult = rm }, null);
     }
 
     pub fn deinit(p: Projection) void {
@@ -426,7 +430,7 @@ pub const Projection = struct {
 /// Rows one reg encode takes, as 16-row blocks on the grid's y (a prompt chunk's rows in one weight read).
 pub const reg_rows = 128;
 /// Rows one reg encode may take when its layout says so (`Layout.rows`): a whole prompt chunk in one dispatch.
-pub const max_reg_rows = 2048;
+pub const max_reg_rows = 4096;
 
 /// Group sums of a projection's input: XS[group * stride + row], fp32, each group's values added in order from zero.
 pub const Sums = struct { ref: Ref, stride: u32 };

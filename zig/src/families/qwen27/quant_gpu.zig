@@ -160,7 +160,6 @@ pub const Kernels = struct {
 
     fn xsGroup(k: *const Kernels, width: u32) u16 {
         if (!k.device.tensorUnits()) return 0;
-        if (comptime @hasDecl(@import("core"), "exl3_projection")) if (k.exl3 != null) return 0;
         if (k.sn_xs128_mode) return if (width % 128 == 0) 128 else 0;
         return 64;
     }
@@ -224,6 +223,11 @@ pub const Kernels = struct {
         const entry = try k.lanes.getOrPut(k.allocator, key);
         if (!entry.found_existing) {
             errdefer _ = k.lanes.remove(key);
+            const q8_rm: u8 = if (long and reg and p.bits == 8 and p.group == 64 and key.slices == 1 and skip == 0 and cut[1] == 0)
+                try @import("sys").environment.read(u8, "TF_Q27_Q8_RM", 4)
+            else
+                1;
+            layout.reg_rm = q8_rm;
             entry.value_ptr.* = try lane.Projection.init(k.allocator, k.device, layout);
             k.joined(entry.value_ptr);
         }

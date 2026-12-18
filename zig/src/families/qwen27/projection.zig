@@ -9,7 +9,11 @@ pub const Triple = shared.Triple;
 pub const split = shared.split;
 pub const promptSplit = shared.promptSplit;
 pub const laneSplit = shared.laneSplit;
-pub const promptSlices = shared.promptSlices;
+/// A prompt pass's split: 8-bit g64 uses single-pass K on prompt chunks; other widths keep shared.promptSlices.
+pub fn promptSlices(bits: u8, group: u32, gn: usize, k: usize, slices: u32) u32 {
+    if (group == 64 and bits == 8) return 1;
+    return shared.promptSlices(bits, group, gn, k, slices);
+}
 pub const Split = shared.Split;
 pub const Member = shared.Member;
 pub const packTiles = shared.packTiles;

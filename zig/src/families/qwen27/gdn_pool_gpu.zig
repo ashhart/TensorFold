@@ -9,6 +9,83 @@ const Ref = @import("projection.zig").Ref;
 const Tensor = @import("gpu_weights.zig").Tensor;
 const profile = @import("core").gpu_profile;
 const Kernels = @import("gdn_library.zig").Kernels;
+
+const ChunkNaxArgs = extern struct {
+    nk: u32,
+    nv: u32,
+    rows: u32,
+    nc: u32,
+    is_sigmoid: u32,
+    norm_round: u32,
+    conv_round: u32,
+    eps: f32,
+    off_q: u64,
+    off_k: u64,
+    off_v: u64,
+    off_w: u64,
+    off_u: u64,
+    off_kdt: u64,
+    off_m: u64,
+    off_lg: u64,
+    off_beta: u64,
+    off_gend: u64,
+};
+
+const ChunkNax = struct {
+    pack: metal.Pipeline,
+    wy: metal.Pipeline,
+    recur: metal.Pipeline,
+    recur_marks: ?metal.Pipeline = null,
+    scratch: metal.Buffer,
+    max_r: usize,
+
+    fn load(device: metal.Device, shape: abi.Shape, capacity: usize) ?ChunkNax {
+        if (comptime !@hasDecl(metal.Library, "fromSourceNoLog")) return null;
+        if (!device.tensorUnits()) return null;
+        if (shape.c.dk != 128 or shape.c.dv != 128 or shape.c.k_heads == 0 or shape.c.v_heads % shape.c.k_heads != 0) return null;
+        if (!(@import("sys").environment.read(bool, "TF_Q27_GDN_CHUNK", true) catch true)) return null;
+        const runtime_sources = @import("qwen_runtime_sources");
+        const pool = metal.objc.Pool.push();
+        defer pool.pop();
+        const src = runtime_sources.gdn_chunk_nax ++ "\n" ++ runtime_sources.gdn_chunk_nax_recur ++ "\n" ++ runtime_sources.gdn_chunk_nax_q27;
+        const lib = metal.Library.fromSourceNoLog(device, src, metal.CompileOptions.mlx()) catch return null;
+        defer lib.deinit();
+        const pack = metal.Pipeline.initOptional(device, lib, "q27_gdn_chunk_pack", false) catch return null;
+        errdefer pack.deinit();
+        const wy = metal.Pipeline.initOptional(device, lib, "qwen4_gdn_chunk_wy", false) catch return null;
+        errdefer wy.deinit();
+        const recur = metal.Pipeline.initOptional(device, lib, "qwen4_gdn_chunk_recur_nax", false) catch return null;
+        errdefer recur.deinit();
+        if (pack.maxThreads() < 128 or wy.maxThreads() < 128 or recur.maxThreads() < 128) return null;
+        const recur_marks_raw = metal.Pipeline.initOptional(device, lib, "q27_gdn_chunk_recur_marks_nax", false) catch null;
+        const recur_marks: ?metal.Pipeline = if (recur_marks_raw) |rm| blk: {
+            if (rm.maxThreads() < 128) {
+                rm.deinit();
+                break :blk null;
+            }
+            break :blk rm;
+        } else null;
+        errdefer if (recur_marks) |rm| rm.deinit();
+        const max_r = @max(@as(usize, 64), std.mem.alignForward(usize, capacity, 64));
+        const max_nc = max_r / 64;
+        const nv = shape.c.v_heads;
+        const mat_b = nv * max_r * 128 * 2;
+        const m_b = nv * max_nc * 64 * 64 * 2;
+        const vec_b = nv * max_r * 4;
+        const gend_b = nv * max_nc * 4;
+        const total = mat_b * 6 + m_b + vec_b * 2 + gend_b + 256;
+        const scratch = device.buffer(total, metal.ResourceOptions.private) catch return null;
+        return .{ .pack = pack, .wy = wy, .recur = recur, .recur_marks = recur_marks, .scratch = scratch, .max_r = max_r };
+    }
+
+    fn deinit(cn: *ChunkNax) void {
+        cn.scratch.deinit();
+        if (cn.recur_marks) |rm| rm.deinit();
+        cn.recur.deinit();
+        cn.wy.deinit();
+        cn.pack.deinit();
+    }
+};
 /// The rollback bank is a lease from the recurrent scratch owner CUDA's windows use (core/recurrent_workspace.zig).
 const Scratch = @import("core").recurrent_workspace.Workspace(metal.Buffer);
 const queue = 0; // one pool, one queue: the model's
@@ -66,6 +143,7 @@ pub const Pool = struct {
     budget: Budget,
     buffers: [std.enums.values(Field).len]metal.Buffer,
     kernels: Kernels,
+    chunk_nax: ?ChunkNax = null,
     before: ?metal.Buffer = null, // the leased bank's buffer, while `lease` holds it
     scratch: Scratch,
     lease: ?Scratch.Lease = null,
@@ -78,8 +156,10 @@ pub const Pool = struct {
 
     pub fn setResident(pool: *Pool, hook: ?metal.ResidencySet.Follow) void {
         if (pool.residency) |f| metal.resident.fields.apply(pool, f, false);
+        if (pool.residency) |f| if (pool.chunk_nax) |cn| metal.resident.fields.one(cn.scratch, f, false);
         pool.residency = hook;
         if (hook) |f| metal.resident.fields.apply(pool, f, true);
+        if (hook) |f| if (pool.chunk_nax) |cn| metal.resident.fields.one(cn.scratch, f, true);
     }
 
     /// One state a slot: every round's keeps stay in their slots and update them in place.
@@ -89,7 +169,8 @@ pub const Pool = struct {
         const buffers = try allocateBuffers(device, budget);
         errdefer for (buffers) |buffer| buffer.deinit();
         const kernels = try Kernels.init(device);
-        return .{ .budget = budget, .buffers = buffers, .kernels = kernels, .scratch = emptyScratch(gpa) };
+        const chunk_nax = ChunkNax.load(device, shape, capacity);
+        return .{ .budget = budget, .buffers = buffers, .kernels = kernels, .chunk_nax = chunk_nax, .scratch = emptyScratch(gpa) };
     }
 
     pub fn allocateBuffers(device: metal.Device, budget: Budget) !@FieldType(Pool, "buffers") {
@@ -108,6 +189,7 @@ pub const Pool = struct {
     pub fn deinit(pool: *Pool) void {
         pool.setResident(null);
         pool.deinitScratch();
+        if (pool.chunk_nax) |*cn| cn.deinit();
         pool.kernels.deinit();
         for (pool.buffers) |buffer| buffer.deinit();
     }
@@ -227,9 +309,89 @@ pub const Pool = struct {
         var scan = profile.begin(pool.profiler, input_encoder, .gdn_scan);
         errdefer scan.cancel();
         const wide = prompt and pool.budget.shape.c.dk == 128 and pool.budget.shape.c.dv % 4 == 0;
-        if (pool.marks) |m| {
+        const marks_aligned = if (pool.marks) |m| blk: {
             if (!wide) return error.BadPromptMarks;
-            try m.scan(layer, prepared, scan.encoder, pool.kernels.chain_wide_marks);
+            if (pool.chunk_nax == null or pool.chunk_nax.?.recur_marks == null or plan.host.segments.len != 1) break :blk false;
+            const seg = plan.host.segments[0];
+            if (seg.rows < 64 or seg.rows > pool.chunk_nax.?.max_r or layer != m.written or layer >= m.layers) break :blk false;
+            for (m.position.rows) |mr| if (mr != 0 and (mr % 64 != 0 or mr > seg.rows)) break :blk false;
+            break :blk true;
+        } else false;
+        if (pool.marks != null and !marks_aligned) {
+            if (!wide) return error.BadPromptMarks;
+            try pool.marks.?.scan(layer, prepared, scan.encoder, pool.kernels.chain_wide_marks);
+        } else if (wide and plan.host.segments.len == 1 and pool.chunk_nax != null and plan.host.segments[0].rows >= 64 and plan.host.segments[0].rows <= pool.chunk_nax.?.max_r) {
+            const cn = pool.chunk_nax.?;
+            const seg = plan.host.segments[0];
+            const c = pool.budget.shape.c;
+            const rows: usize = seg.rows;
+            const nc: usize = (rows + 63) / 64;
+            const r_pad: usize = nc * 64;
+            const mat_b: u64 = @intCast(c.v_heads * r_pad * 128 * 2);
+            const m_b: u64 = @intCast(c.v_heads * nc * 64 * 64 * 2);
+            const vec_b: u64 = @intCast(c.v_heads * r_pad * 4);
+            const cargs: ChunkNaxArgs = .{
+                .nk = @intCast(c.k_heads),
+                .nv = @intCast(c.v_heads),
+                .rows = @intCast(rows),
+                .nc = @intCast(nc),
+                .is_sigmoid = 1,
+                .norm_round = 1,
+                .conv_round = 0,
+                .eps = prepared.p.eps,
+                .off_q = 0,
+                .off_k = mat_b,
+                .off_v = mat_b * 2,
+                .off_w = mat_b * 3,
+                .off_u = mat_b * 4,
+                .off_kdt = mat_b * 5,
+                .off_m = mat_b * 6,
+                .off_lg = mat_b * 6 + m_b,
+                .off_beta = mat_b * 6 + m_b + vec_b,
+                .off_gend = mat_b * 6 + m_b + vec_b * 2,
+            };
+            const se = scan.encoder;
+            const first: usize = seg.first;
+            const state_bytes: usize = pool.budget.shape.state * 4;
+            se.setPipeline(cn.pack);
+            se.setBuffer(prepared.b.query.buffer, prepared.b.query.offset + first * c.k_heads * 128 * 2, 0);
+            se.setBuffer(prepared.b.key.buffer, prepared.b.key.offset + first * c.k_heads * 128 * 2, 1);
+            se.setBuffer(prepared.b.value.buffer, prepared.b.value.offset + first * c.v_heads * 128 * 2, 2);
+            se.setBuffer(prepared.b.decay.buffer, prepared.b.decay.offset + first * c.v_heads * 4, 3);
+            se.setBuffer(prepared.b.mixing.buffer, prepared.b.mixing.offset + first * c.v_heads * 2, 4);
+            se.setBuffer(cn.scratch, 0, 5);
+            se.setValue(cargs, 6);
+            se.dispatchGroups(.{ .width = c.v_heads, .height = r_pad / 8, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+            se.barrier();
+
+            se.setPipeline(cn.wy);
+            se.setBuffer(cn.scratch, 0, 0);
+            se.setValue(cargs, 1);
+            se.dispatchGroups(.{ .width = c.v_heads, .height = nc, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+            se.barrier();
+
+            if (marks_aligned) {
+                const m = pool.marks.?;
+                se.setPipeline(cn.recur_marks.?);
+                se.setBuffer(prepared.b.state.buffer, prepared.b.state.offset + @as(usize, seg.state_slot) * state_bytes, 0);
+                se.setBuffer(cn.scratch, 0, 1);
+                se.setBuffer(prepared.b.recurrent.buffer, prepared.b.recurrent.offset + first * c.v_heads * 128 * 2, 2);
+                se.setBuffer(prepared.b.next_state.buffer, prepared.b.next_state.offset + @as(usize, seg.next_slot) * state_bytes, 3);
+                se.setValue(cargs, 4);
+                se.setBuffer(m.list, 0, 5);
+                se.setBuffer(m.state, layer * @import("prompt_marks.zig").limit * m.state_bytes, 6);
+                se.dispatchGroups(.{ .width = 4, .height = c.v_heads, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+                se.barrier();
+            } else {
+                se.setPipeline(cn.recur);
+                se.setBuffer(prepared.b.state.buffer, prepared.b.state.offset + @as(usize, seg.state_slot) * state_bytes, 0);
+                se.setBuffer(cn.scratch, 0, 1);
+                se.setBuffer(prepared.b.recurrent.buffer, prepared.b.recurrent.offset + first * c.v_heads * 128 * 2, 2);
+                se.setBuffer(prepared.b.next_state.buffer, prepared.b.next_state.offset + @as(usize, seg.next_slot) * state_bytes, 3);
+                se.setValue(cargs, 4);
+                se.dispatchGroups(.{ .width = 4, .height = c.v_heads, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+                se.barrier();
+            }
         } else prepared.scanChain(scan.encoder, if (wide) pool.kernels.chain_wide else pool.kernels.chain, wide);
         try scan.end();
         var gate = profile.begin(pool.profiler, input_encoder, .gdn_gate);

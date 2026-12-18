@@ -35,6 +35,7 @@ pub fn requested(generation: u32, moe: bool) u32 {
 
 /// The prompt rows asked for on `c`: a valid TF_PROMPT_ROWS, else the chip and family default.
 pub fn requestedFor(generation: u32, c: Config) u32 {
+    if (c.exl3 and c.moe() and generation >= 17) return q.prompt_rows.override(rowsValue()) orelse 4096;
     return q.prompt_rows.requestedModel(generation, c.moe(), c.looped, rowsValue());
 }
 
