@@ -5,6 +5,8 @@ const h = @import("test_helpers.zig");
 
 test {
     _ = @import("overflow_test.zig");
+    _ = @import("controllers_test.zig");
+    _ = @import("property_test.zig");
 }
 
 test "policy rejects every invalid boundary before allocation" {
