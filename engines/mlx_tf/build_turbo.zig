@@ -56,4 +56,18 @@ pub fn addSteps(
     const run_tool_mistral = b.addRunArtifact(test_tool_mistral);
     test_step.dependOn(&run_tool_mistral.step);
     b.step("test-tool-mistral-host", "Check Mistral 5 [TOOL_CALLS] rewriter").dependOn(&run_tool_mistral.step);
+
+    const test_pack_cache = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/pack_cache.zig"),
+            .target = b.graph.host,
+            .optimize = .Debug,
+            .link_libc = true,
+            .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+        }),
+        .filters = &.{"pack cache:"},
+    });
+    const run_pack_cache = b.addRunArtifact(test_pack_cache);
+    test_step.dependOn(&run_pack_cache.step);
+    b.step("test-pack-cache-host", "Check .mlxtf pack cache private-buffer readback and save invariants without Metal").dependOn(&run_pack_cache.step);
 }
