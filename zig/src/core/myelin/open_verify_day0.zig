@@ -3,12 +3,18 @@ const std = @import("std");
 const mtl = @import("metal");
 const ok = @import("open_kernels.zig");
 const ov = @import("open_verify.zig");
+const quant = @import("open_verify_day0_quant.zig");
+
+pub const verifyDay0Qmv = quant.verifyDay0Qmv;
+pub const verifyDay0QmvGateUp = quant.verifyDay0QmvGateUp;
+pub const verifyDay0Qmm = quant.verifyDay0Qmm;
 
 const Day0NormArgs = extern struct { hidden: u32, rows: u32, eps: f32 };
 const Day0GemvArgs = extern struct { n: u32, k: u32, has_bias: u32 };
 const Day0GemmArgs = extern struct { m: u32, n: u32, k: u32, has_bias: u32 };
-const Day0QmvArgs = extern struct { n: u32, k: u32, bits: u32, group: u32, has_bias: u32 };
-const Day0QmmArgs = extern struct { m: u32, n: u32, k: u32, bits: u32, group: u32, has_bias: u32 };
+const max_single_weight_bytes = quant.max_single_weight_bytes;
+const max_dual_weight_bytes = quant.max_dual_weight_bytes;
+const capNByBudget = quant.capNByBudget;
 
 pub fn verifyDay0AddNorm(
     device: mtl.Device,
@@ -21,26 +27,27 @@ pub fn verifyDay0AddNorm(
     cand_launch: ok.LaunchSpec,
 ) !ok.OpenEvalOutcome {
     const h: u32 = if (key.k >= 64) key.k else 1536;
+    const check_rows: u32 = 4;
     const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
-    const bytes = @as(usize, h) * 2;
-    const a_buf = try device.buffer(bytes, opts);
+    const row_bytes = @as(usize, h) * 2;
+    const multi_bytes = @as(usize, check_rows) * row_bytes;
+    const a_buf = try device.buffer(multi_bytes, opts);
     defer a_buf.deinit();
-    const b_buf = try device.buffer(bytes, opts);
+    const b_buf = try device.buffer(multi_bytes, opts);
     defer b_buf.deinit();
-    const w_buf = try device.buffer(bytes, opts);
+    const w_buf = try device.buffer(row_bytes, opts);
     defer w_buf.deinit();
-    const ro1 = try device.buffer(bytes, opts);
+    const ro1 = try device.buffer(multi_bytes, opts);
     defer ro1.deinit();
-    const ro2 = try device.buffer(bytes, opts);
+    const ro2 = try device.buffer(multi_bytes, opts);
     defer ro2.deinit();
-    const co1 = try device.buffer(bytes, opts);
+    const co1 = try device.buffer(multi_bytes, opts);
     defer co1.deinit();
-    const co2 = try device.buffer(bytes, opts);
+    const co2 = try device.buffer(multi_bytes, opts);
     defer co2.deinit();
-    ov.fillBf16(a_buf.contents()[0..bytes], 0x1010_2020);
-    ov.fillBf16(b_buf.contents()[0..bytes], 0x3030_4040);
-    ov.fillBf16(w_buf.contents()[0..bytes], 0x5050_6060);
-    const args: Day0NormArgs = .{ .hidden = h, .rows = 1, .eps = 1e-6 };
+    ov.fillBf16(a_buf.contents()[0..multi_bytes], 0x1010_2020);
+    ov.fillBf16(b_buf.contents()[0..multi_bytes], 0x3030_4040);
+    ov.fillBf16(w_buf.contents()[0..row_bytes], 0x5050_6060);
 
     const Runner = struct {
         queue: mtl.Queue,
@@ -67,15 +74,28 @@ pub fn verifyDay0AddNorm(
             return ov.finishTimed(cb, e, reps);
         }
     };
-    const r: Runner = .{ .queue = queue, .a = a_buf, .b = b_buf, .w = w_buf, .args = args };
-    @memset(ro1.contents()[0..bytes], 0x5a);
-    @memset(ro2.contents()[0..bytes], 0x5a);
-    @memset(co1.contents()[0..bytes], 0xa5);
-    @memset(co2.contents()[0..bytes], 0xa5);
+
+    // Multi-row exactness check (prefill safety)
+    const r_multi: Runner = .{ .queue = queue, .a = a_buf, .b = b_buf, .w = w_buf, .args = .{ .hidden = h, .rows = check_rows, .eps = 1e-6 } };
+    @memset(ro1.contents()[0..multi_bytes], 0x5a);
+    @memset(ro2.contents()[0..multi_bytes], 0x5a);
+    @memset(co1.contents()[0..multi_bytes], 0xa5);
+    @memset(co2.contents()[0..multi_bytes], 0xa5);
+    _ = try r_multi.run(exact_ref, .{}, ro1, ro2, ro2, 1);
+    _ = try r_multi.run(cand, cand_launch, co1, co2, co2, 1);
+    const eq_m = std.mem.eql(u8, ro1.contents()[0..multi_bytes], co1.contents()[0..multi_bytes]) and std.mem.eql(u8, ro2.contents()[0..multi_bytes], co2.contents()[0..multi_bytes]);
+    if (!eq_m) return .{ .passed_exact = false, .bit_exact = false, .max_abs_err = @max(ov.maxDiffBf16(ro1.contents()[0..multi_bytes], co1.contents()[0..multi_bytes]), ov.maxDiffBf16(ro2.contents()[0..multi_bytes], co2.contents()[0..multi_bytes])) };
+
+    // Single-row exactness check + A-B-B-A benchmark (hot decode path)
+    const r: Runner = .{ .queue = queue, .a = a_buf, .b = b_buf, .w = w_buf, .args = .{ .hidden = h, .rows = 1, .eps = 1e-6 } };
+    @memset(ro1.contents()[0..row_bytes], 0x5a);
+    @memset(ro2.contents()[0..row_bytes], 0x5a);
+    @memset(co1.contents()[0..row_bytes], 0xa5);
+    @memset(co2.contents()[0..row_bytes], 0xa5);
     _ = try r.run(exact_ref, .{}, ro1, ro2, ro2, 1);
     _ = try r.run(cand, cand_launch, co1, co2, co2, 1);
-    const eq = std.mem.eql(u8, ro1.contents()[0..bytes], co1.contents()[0..bytes]) and std.mem.eql(u8, ro2.contents()[0..bytes], co2.contents()[0..bytes]);
-    if (!eq) return .{ .passed_exact = false, .bit_exact = false, .max_abs_err = @max(ov.maxDiffBf16(ro1.contents()[0..bytes], co1.contents()[0..bytes]), ov.maxDiffBf16(ro2.contents()[0..bytes], co2.contents()[0..bytes])) };
+    const eq = std.mem.eql(u8, ro1.contents()[0..row_bytes], co1.contents()[0..row_bytes]) and std.mem.eql(u8, ro2.contents()[0..row_bytes], co2.contents()[0..row_bytes]);
+    if (!eq) return .{ .passed_exact = false, .bit_exact = false, .max_abs_err = @max(ov.maxDiffBf16(ro1.contents()[0..row_bytes], co1.contents()[0..row_bytes]), ov.maxDiffBf16(ro2.contents()[0..row_bytes], co2.contents()[0..row_bytes])) };
     return ov.abbaOpen(r, exact_ref, bench_base, base_launch, cand, cand_launch, ro1, ro2, ro2, co1, co2, co2);
 }
 
@@ -139,7 +159,7 @@ pub fn verifyDay0Gemv(
     cand_launch: ok.LaunchSpec,
 ) !ok.OpenEvalOutcome {
     const k: u32 = if (key.k >= 64) key.k else 1536;
-    const n: u32 = if (key.n >= 64) @min(key.n, 4096) else 1536;
+    const n: u32 = capNByBudget(key.n, 1536, @as(usize, k) * 2, max_single_weight_bytes);
     const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
     const x_buf = try device.buffer(@as(usize, k) * 2, opts);
     defer x_buf.deinit();
@@ -171,7 +191,8 @@ pub fn verifyDay0Gemv(
             if (l.tgem_bytes > 0) e.setThreadgroupMemory(l.tgem_bytes, 0);
             const tg = l.resolveTg(128, 1, 1);
             const sgs = @max(@as(u32, 1), @as(u32, @intCast(tg.width / 32)));
-            const groups = (s.args.n + sgs - 1) / sgs;
+            const rows_per_tg = sgs * @max(@as(u32, 1), l.cols_per_sg);
+            const groups = (s.args.n + rows_per_tg - 1) / rows_per_tg;
             for (0..reps) |_| {
                 e.setBuffer(s.x, 0, 0);
                 e.setBuffer(s.w, 0, 1);
@@ -198,7 +219,7 @@ pub fn verifyDay0GateUp(
     cand_launch: ok.LaunchSpec,
 ) !ok.OpenEvalOutcome {
     const k: u32 = if (key.k >= 64) key.k else 1536;
-    const n: u32 = if (key.n >= 64) @min(key.n, 4096) else 2048;
+    const n: u32 = capNByBudget(key.n, 2048, @as(usize, k) * 2, max_dual_weight_bytes);
     const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
     const x_buf = try device.buffer(@as(usize, k) * 2, opts);
     defer x_buf.deinit();
@@ -230,7 +251,8 @@ pub fn verifyDay0GateUp(
             if (l.tgem_bytes > 0) e.setThreadgroupMemory(l.tgem_bytes, 0);
             const tg = l.resolveTg(64, 1, 1);
             const sgs = @max(@as(u32, 1), @as(u32, @intCast(tg.width / 32)));
-            const groups = (s.args.n + sgs - 1) / sgs;
+            const rows_per_tg = sgs * @max(@as(u32, 1), l.cols_per_sg);
+            const groups = (s.args.n + rows_per_tg - 1) / rows_per_tg;
             for (0..reps) |_| {
                 e.setBuffer(s.x, 0, 0);
                 e.setBuffer(s.wg, 0, 1);
@@ -256,25 +278,25 @@ pub fn verifyDay0Gemm(
     cand: mtl.Pipeline,
     cand_launch: ok.LaunchSpec,
 ) !ok.OpenEvalOutcome {
-    const m: u32 = 64;
+    const m_bench: u32 = 64;
+    const m_tail: u32 = 16;
     const k: u32 = if (key.k >= 64) key.k else 1536;
-    const n: u32 = if (key.n >= 64) @min(key.n, 4096) else 1536;
+    const n: u32 = capNByBudget(key.n, 1536, @as(usize, k) * 2, max_single_weight_bytes);
     const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
-    const x_buf = try device.buffer(@as(usize, m) * k * 2, opts);
+    const x_buf = try device.buffer(@as(usize, m_bench) * k * 2, opts);
     defer x_buf.deinit();
     const w_buf = try device.buffer(@as(usize, n) * k * 2, opts);
     defer w_buf.deinit();
     const b_buf = try device.buffer(@as(usize, n) * 2, opts);
     defer b_buf.deinit();
-    const out_bytes = @as(usize, m) * n * 2;
+    const out_bytes = @as(usize, m_bench) * n * 2;
     const r_out = try device.buffer(out_bytes, opts);
     defer r_out.deinit();
     const c_out = try device.buffer(out_bytes, opts);
     defer c_out.deinit();
-    ov.fillBf16(x_buf.contents()[0 .. @as(usize, m) * k * 2], 0x3141_5926);
+    ov.fillBf16(x_buf.contents()[0 .. @as(usize, m_bench) * k * 2], 0x3141_5926);
     ov.fillBf16(w_buf.contents()[0 .. @as(usize, n) * k * 2], 0x2718_2818);
     ov.fillBf16(b_buf.contents()[0 .. @as(usize, n) * 2], 0x1618_0339);
-    const args: Day0GemmArgs = .{ .m = m, .n = n, .k = k, .has_bias = 1 };
 
     const Runner = struct {
         queue: mtl.Queue,
@@ -290,164 +312,35 @@ pub fn verifyDay0Gemm(
             e.setPipeline(pipe);
             if (l.tgem_bytes > 0) e.setThreadgroupMemory(l.tgem_bytes, 0);
             const tg = l.resolveTg(128, 1, 1);
+            const tm = l.resolveTileM(32);
+            const tn = l.resolveTileN(64);
             for (0..reps) |_| {
                 e.setBuffer(s.x, 0, 0);
                 e.setBuffer(s.w, 0, 1);
                 e.setBuffer(s.b, 0, 2);
                 e.setBuffer(out, 0, 3);
                 e.setValue(s.args, 4);
-                e.dispatchGroups(mtl.Size.of((s.args.n + 63) / 64, (s.args.m + 31) / 32, 1), tg);
+                e.dispatchGroups(mtl.Size.of((s.args.n + tn - 1) / tn, (s.args.m + tm - 1) / tm, 1), tg);
             }
             return ov.finishTimed(cb, e, reps);
         }
     };
-    const r: Runner = .{ .queue = queue, .x = x_buf, .w = w_buf, .b = b_buf, .args = args };
-    return ov.verifySingleOut(r, exact_ref, bench_base, base_launch, cand, cand_launch, r_out, c_out, out_bytes);
-}
 
-pub fn verifyDay0Qmv(
-    device: mtl.Device,
-    queue: mtl.Queue,
-    key: ok.OpenKey,
-    exact_ref: mtl.Pipeline,
-    bench_base: mtl.Pipeline,
-    base_launch: ok.LaunchSpec,
-    cand: mtl.Pipeline,
-    cand_launch: ok.LaunchSpec,
-) !ok.OpenEvalOutcome {
-    const bits: u32 = if (key.xs) 4 else 8;
-    const group: u32 = 64;
-    const k: u32 = if (key.k >= 64) key.k else 1536;
-    const n: u32 = if (key.n >= 64) @min(key.n, 4096) else 1536;
-    const nw: usize = if (bits == 4) k / 8 else k / 4;
-    const ng: usize = k / group;
-    const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
-    const x_buf = try device.buffer(@as(usize, k) * 2, opts);
-    defer x_buf.deinit();
-    const w_buf = try device.buffer(@as(usize, n) * nw * 4, opts);
-    defer w_buf.deinit();
-    const s_buf = try device.buffer(@as(usize, n) * ng * 2, opts);
-    defer s_buf.deinit();
-    const b_buf = try device.buffer(@as(usize, n) * ng * 2, opts);
-    defer b_buf.deinit();
-    const bias_buf = try device.buffer(@as(usize, n) * 2, opts);
-    defer bias_buf.deinit();
-    const r_out = try device.buffer(@as(usize, n) * 2, opts);
-    defer r_out.deinit();
-    const c_out = try device.buffer(@as(usize, n) * 2, opts);
-    defer c_out.deinit();
-    ov.fillBf16(x_buf.contents()[0 .. @as(usize, k) * 2], 0x1122_3344);
-    for (w_buf.contents()[0 .. @as(usize, n) * nw * 4], 0..) |*byte, idx| byte.* = @truncate(idx *% 37 +% 13);
-    ov.fillBf16(s_buf.contents()[0 .. @as(usize, n) * ng * 2], 0x5566_7788);
-    ov.fillBf16(b_buf.contents()[0 .. @as(usize, n) * ng * 2], 0x99aa_bbcc);
-    ov.fillBf16(bias_buf.contents()[0 .. @as(usize, n) * 2], 0xddee_ff01);
-    const args: Day0QmvArgs = .{ .n = n, .k = k, .bits = bits, .group = group, .has_bias = 1 };
+    // 1. Verify partial-tile M bounds at m = 16 (and verify sentinel bytes past m=16 are untouched!)
+    const tail_bytes = @as(usize, m_tail) * n * 2;
+    const r_tail: Runner = .{ .queue = queue, .x = x_buf, .w = w_buf, .b = b_buf, .args = .{ .m = m_tail, .n = n, .k = k, .has_bias = 1 } };
+    @memset(r_out.contents()[0..out_bytes], 0x5a);
+    @memset(c_out.contents()[0..out_bytes], 0xa5);
+    _ = try r_tail.run(exact_ref, .{}, r_out, r_out, r_out, 1);
+    _ = try r_tail.run(cand, cand_launch, c_out, c_out, c_out, 1);
+    if (!std.mem.eql(u8, r_out.contents()[0..tail_bytes], c_out.contents()[0..tail_bytes])) {
+        return .{ .passed_exact = false, .bit_exact = false, .max_abs_err = ov.maxDiffBf16(r_out.contents()[0..tail_bytes], c_out.contents()[0..tail_bytes]) };
+    }
+    for (c_out.contents()[tail_bytes..out_bytes]) |byte| {
+        if (byte != 0xa5) return .{ .passed_exact = false, .bit_exact = false, .max_abs_err = std.math.inf(f32) };
+    }
 
-    const Runner = struct {
-        queue: mtl.Queue,
-        x: mtl.Buffer,
-        w: mtl.Buffer,
-        s: mtl.Buffer,
-        b: mtl.Buffer,
-        bias: mtl.Buffer,
-        args: Day0QmvArgs,
-        pub fn run(self: @This(), pipe: mtl.Pipeline, l: ok.LaunchSpec, out: mtl.Buffer, _: mtl.Buffer, _: mtl.Buffer, reps: usize) !f64 {
-            const pool = mtl.objc.Pool.push();
-            defer pool.pop();
-            const cb = self.queue.commandBuffer();
-            const e = cb.compute(.serial);
-            e.setPipeline(pipe);
-            if (l.tgem_bytes > 0) e.setThreadgroupMemory(l.tgem_bytes, 0);
-            const tg = l.resolveTg(128, 1, 1);
-            const sgs = @max(@as(u32, 1), @as(u32, @intCast(tg.width / 32)));
-            const groups = (self.args.n + sgs - 1) / sgs;
-            for (0..reps) |_| {
-                e.setBuffer(self.x, 0, 0);
-                e.setBuffer(self.w, 0, 1);
-                e.setBuffer(self.s, 0, 2);
-                e.setBuffer(self.b, 0, 3);
-                e.setBuffer(self.bias, 0, 4);
-                e.setBuffer(out, 0, 5);
-                e.setValue(self.args, 6);
-                e.dispatchGroups(mtl.Size.of(groups, 1, 1), tg);
-            }
-            return ov.finishTimed(cb, e, reps);
-        }
-    };
-    const r: Runner = .{ .queue = queue, .x = x_buf, .w = w_buf, .s = s_buf, .b = b_buf, .bias = bias_buf, .args = args };
-    return ov.verifySingleOut(r, exact_ref, bench_base, base_launch, cand, cand_launch, r_out, c_out, @as(usize, n) * 2);
-}
-
-pub fn verifyDay0Qmm(
-    device: mtl.Device,
-    queue: mtl.Queue,
-    key: ok.OpenKey,
-    exact_ref: mtl.Pipeline,
-    bench_base: mtl.Pipeline,
-    base_launch: ok.LaunchSpec,
-    cand: mtl.Pipeline,
-    cand_launch: ok.LaunchSpec,
-) !ok.OpenEvalOutcome {
-    const bits: u32 = if (key.xs) 4 else 8;
-    const group: u32 = 64;
-    const m: u32 = 32;
-    const k: u32 = if (key.k >= 64) key.k else 1536;
-    const n: u32 = if (key.n >= 64) @min(key.n, 2048) else 1536;
-    const nw: usize = if (bits == 4) k / 8 else k / 4;
-    const ng: usize = k / group;
-    const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
-    const x_buf = try device.buffer(@as(usize, m) * k * 2, opts);
-    defer x_buf.deinit();
-    const w_buf = try device.buffer(@as(usize, n) * nw * 4, opts);
-    defer w_buf.deinit();
-    const s_buf = try device.buffer(@as(usize, n) * ng * 2, opts);
-    defer s_buf.deinit();
-    const b_buf = try device.buffer(@as(usize, n) * ng * 2, opts);
-    defer b_buf.deinit();
-    const bias_buf = try device.buffer(@as(usize, n) * 2, opts);
-    defer bias_buf.deinit();
-    const out_bytes = @as(usize, m) * n * 2;
-    const r_out = try device.buffer(out_bytes, opts);
-    defer r_out.deinit();
-    const c_out = try device.buffer(out_bytes, opts);
-    defer c_out.deinit();
-    ov.fillBf16(x_buf.contents()[0 .. @as(usize, m) * k * 2], 0x2233_4455);
-    for (w_buf.contents()[0 .. @as(usize, n) * nw * 4], 0..) |*byte, idx| byte.* = @truncate(idx *% 41 +% 7);
-    ov.fillBf16(s_buf.contents()[0 .. @as(usize, n) * ng * 2], 0x6677_8899);
-    ov.fillBf16(b_buf.contents()[0 .. @as(usize, n) * ng * 2], 0xaabb_ccdd);
-    ov.fillBf16(bias_buf.contents()[0 .. @as(usize, n) * 2], 0xeeff_0102);
-    const args: Day0QmmArgs = .{ .m = m, .n = n, .k = k, .bits = bits, .group = group, .has_bias = 1 };
-
-    const Runner = struct {
-        queue: mtl.Queue,
-        x: mtl.Buffer,
-        w: mtl.Buffer,
-        s: mtl.Buffer,
-        b: mtl.Buffer,
-        bias: mtl.Buffer,
-        args: Day0QmmArgs,
-        pub fn run(self: @This(), pipe: mtl.Pipeline, l: ok.LaunchSpec, out: mtl.Buffer, _: mtl.Buffer, _: mtl.Buffer, reps: usize) !f64 {
-            const pool = mtl.objc.Pool.push();
-            defer pool.pop();
-            const cb = self.queue.commandBuffer();
-            const e = cb.compute(.serial);
-            e.setPipeline(pipe);
-            if (l.tgem_bytes > 0) e.setThreadgroupMemory(l.tgem_bytes, 0);
-            const tg = l.resolveTg(128, 1, 1);
-            const sgs = @max(@as(u32, 1), @as(u32, @intCast(tg.width / 32)));
-            for (0..reps) |_| {
-                e.setBuffer(self.x, 0, 0);
-                e.setBuffer(self.w, 0, 1);
-                e.setBuffer(self.s, 0, 2);
-                e.setBuffer(self.b, 0, 3);
-                e.setBuffer(self.bias, 0, 4);
-                e.setBuffer(out, 0, 5);
-                e.setValue(self.args, 6);
-                e.dispatchGroups(mtl.Size.of((self.args.n + sgs - 1) / sgs, (self.args.m + 3) / 4, 1), tg);
-            }
-            return ov.finishTimed(cb, e, reps);
-        }
-    };
-    const r: Runner = .{ .queue = queue, .x = x_buf, .w = w_buf, .s = s_buf, .b = b_buf, .bias = bias_buf, .args = args };
+    // 2. Verify full prefill chunk at m = 64 + A-B-B-A benchmark
+    const r: Runner = .{ .queue = queue, .x = x_buf, .w = w_buf, .b = b_buf, .args = .{ .m = m_bench, .n = n, .k = k, .has_bias = 1 } };
     return ov.verifySingleOut(r, exact_ref, bench_base, base_launch, cand, cand_launch, r_out, c_out, out_bytes);
 }

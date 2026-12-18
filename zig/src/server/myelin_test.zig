@@ -28,3 +28,16 @@ test "myelin server: exact only: no split-K flag, and an install names no split-
     try t.expect(!@hasField(api.Open, "myelin_sk"));
     inline for (.{ "allow_sk", "sk_override" }) |field| try t.expect(!@hasField(api.MyelinInstallSpec, field));
 }
+
+test "serve CLI: --no-pull opts out of automatic Hugging Face pulls and defaults off" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var u: cli.Usage = .{};
+    const plain = try cli.parse(a, &.{"Org/Model"}, &u);
+    try t.expect(!plain.no_pull);
+    const opt_out = try cli.parse(a, &.{ "Org/Model", "--no-pull" }, &u);
+    try t.expect(opt_out.no_pull);
+    try t.expectError(error.Usage, cli.parse(a, &.{ "Org/Model", "--no-pull=1" }, &u));
+    try t.expect(cli.find("--no-pull") != null);
+}

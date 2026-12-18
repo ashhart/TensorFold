@@ -222,11 +222,37 @@ pub fn admitConfig(a: Allocator, out: *std.Io.Writer, err_out: *std.Io.Writer, a
     } else if (hub.family(model_type)) |family| {
         try out.print("{s}: {s} ({s})\n", .{ repo, if (auth.reflects(family.title)) credential.withheld else family.title, try safeModelType(a, family.model_type, auth) });
     } else {
+        var day0_why: []const u8 = "";
+        if (try day0Admit(a, config_bytes, &day0_why)) |admitted| {
+            if (admitted) {
+                try out.print("[tensorfold] {s}: model_type '{s}' admitted by Myelin Day-0 auto-engine\n", .{ repo, try safeModelType(a, model_type, auth) });
+                return true;
+            }
+            if (day0_why.len > 0) {
+                try err_out.print("{s}: no registered Zig family serves model_type {s} (Myelin Day-0: {s}); the 0.6 line may: tensorfold@0.6\n", .{ repo, try safeModelType(a, model_type, auth), try safeReason(a, day0_why, auth) });
+                return false;
+            }
+        }
         try err_out.print("{s}: no registered Zig family serves model_type {s}; the 0.6 line may: tensorfold@0.6\n", .{ repo, try safeModelType(a, model_type, auth) });
         return false;
     }
 
     return true;
+}
+
+/// Checks whether the pure-Zig Myelin Day-0 admission contract accepts `config_bytes`, when exported by `core`.
+fn day0Admit(a: Allocator, config_bytes: []const u8, why: *[]const u8) !?bool {
+    const core = @import("core");
+    if (@hasDecl(core, "day0_admit")) {
+        return (try core.day0_admit.config(a, config_bytes, why)) != null;
+    }
+    if (@hasDecl(core, "myelin") and @hasDecl(core.myelin, "day0_admit")) {
+        return (try core.myelin.day0_admit.config(a, config_bytes, why)) != null;
+    }
+    if (@hasDecl(core, "myelin_day0_admit")) {
+        return (try core.myelin_day0_admit.config(a, config_bytes, why)) != null;
+    }
+    return null;
 }
 
 /// Admits a hub tree's model_index.json and every subcomponent it names before any weight moves.
@@ -458,6 +484,18 @@ fn safeModelType(a: Allocator, text: []const u8, auth: Auth) ![]const u8 {
     return if (auth.reflects(candidate)) credential.withheld else candidate;
 }
 
+/// Refusal detail derived from hub config.json made safe for output, redacting secrets and terminal controls.
+fn safeReason(a: Allocator, text: []const u8, auth: Auth) ![]const u8 {
+    const out = try auth.redact(a, text);
+    var printable = true;
+    for (out) |ch| if (ch < 0x20 or ch >= 0x7f) {
+        printable = false;
+        break;
+    };
+    const candidate = if (printable) out else "[unprintable reason]";
+    return if (auth.reflects(candidate)) credential.withheld else candidate;
+}
+
 /// Valid UTF-8 without terminal controls, for a path before it reaches a URL, log or local filename.
 fn validEntryText(path: []const u8) bool {
     if (path.len == 0) return false;
@@ -535,4 +573,15 @@ test "security: identity bodies fail only above each Hub metadata cap" {
         var reader: std.Io.Reader = .fixed(body);
         try std.testing.expectError(error.HubTooLarge, readCapped(std.testing.allocator, &reader, limit));
     }
+}
+
+test "security: Day-0 pull refusal reasons redact credentials and terminal controls" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const auth: Auth = .{ .bearer = "Bearer fixture-day0-secret" };
+    const clean = try safeReason(a, "Day-0 does not implement config key \"fixture-day0-secret\"", auth);
+    try std.testing.expect(std.mem.indexOf(u8, clean, "fixture-day0-secret") == null);
+    const ctrl = try safeReason(a, "bad\x1b[31mkey", auth);
+    try std.testing.expectEqualStrings("[unprintable reason]", ctrl);
 }
