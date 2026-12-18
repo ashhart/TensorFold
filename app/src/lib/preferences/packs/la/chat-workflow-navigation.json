@@ -4,5 +4,11 @@
   "Search match opened.": "Eventus quaestionis apertus est.",
   "Conversation unavailable": "Colloquium deest",
   "This conversation was archived or deleted, or it has not loaded yet.": "Hoc colloquium vel archivatum vel deletum est, vel nondum oneratum est.",
-  "Back to Home": "Ad domum redi"
+  "Back to Home": "Ad domum redi",
+  "This provider owns a separate session history. Start a new chat with an API model to edit messages safely.": "Hic praebitor propriam historiae sessionem tenet. Novum colloquium cum exemplari API incipe ut nuntios tuto recenseas.",
+  "An agent named {value0} is already in this room.": "Agens nomine {value0} iam in hoc conclavi est.",
+  "Review this outcome on the Orchestrator that ran it; this Mac cannot record it.": "Hunc exitum in Orchestrator qui eum egit recense; hic Mac eum notare non potest.",
+  "Saved on remote host": "In hospite remoto servatum",
+  "{value0} on remote host": "{value0} in hospite remoto",
+  "Workspace tools run on the Orchestrator host.": "Instrumenta spatii operis in hospite Orchestrator currunt."
 }

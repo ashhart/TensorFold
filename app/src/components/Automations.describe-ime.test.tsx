@@ -24,11 +24,11 @@ const key = (name: string, composing: { isComposing?: boolean; keyCode?: number 
 field().props.onChange({ target: { value: '毎朝九時に受信箱をまと' } })
 key('Enter', { isComposing: true })
 await settle()
-assert.deepEqual(created, [], 'Enter that confirms an IME candidate does not create an automation')
+assert.deepEqual([...created], [], 'Enter that confirms an IME candidate does not create an automation')
 assert.equal(field().props.value, '毎朝九時に受信箱をまと', 'The description stays in the field while composing')
 key('Enter', { keyCode: 229 })
 await settle()
-assert.deepEqual(created, [], 'A 229 composition Enter does not create an automation')
+assert.deepEqual([...created], [], 'A 229 composition Enter does not create an automation')
 
 field().props.onChange({ target: { value: '毎朝九時に受信箱をまとめる' } })
 key('Enter')

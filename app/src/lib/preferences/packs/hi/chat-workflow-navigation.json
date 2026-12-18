@@ -4,5 +4,11 @@
   "Search match opened.": "खोज का परिणाम खोल दिया गया है।",
   "Conversation unavailable": "बातचीत उपलब्ध नहीं है",
   "This conversation was archived or deleted, or it has not loaded yet.": "यह बातचीत संग्रहित या हटाई गई है, या अभी लोड नहीं हुई है।",
-  "Back to Home": "होम पर वापस"
+  "Back to Home": "होम पर वापस",
+  "This provider owns a separate session history. Start a new chat with an API model to edit messages safely.": "यह प्रदाता अपना अलग सत्र इतिहास रखता है। संदेशों को सुरक्षित रूप से संपादित करने के लिए किसी API मॉडल के साथ नई चैट शुरू करें।",
+  "An agent named {value0} is already in this room.": "{value0} नाम का एक एजेंट पहले से इस रूम में मौजूद है।",
+  "Review this outcome on the Orchestrator that ran it; this Mac cannot record it.": "इस परिणाम की समीक्षा उस Orchestrator पर करें जिसने इसे चलाया; यह Mac इसे रिकॉर्ड नहीं कर सकता।",
+  "Saved on remote host": "रिमोट होस्ट पर सहेजा गया",
+  "{value0} on remote host": "रिमोट होस्ट पर {value0}",
+  "Workspace tools run on the Orchestrator host.": "वर्कस्पेस टूल Orchestrator होस्ट पर चलते हैं।"
 }

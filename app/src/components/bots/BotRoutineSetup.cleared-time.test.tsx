@@ -24,7 +24,7 @@ const save = async () => { control((node) => node.type === 'button' && text(node
 control((node) => node.props?.type === 'checkbox').props.onChange({ target: { checked: true } })
 control((node) => node.props?.type === 'time').props.onChange({ target: { value: '' } })
 await save()
-assert.deepEqual(created, [], 'A cleared daily time does not save a midnight routine')
+assert.deepEqual([...created], [], 'A cleared daily time does not save a midnight routine')
 assert.equal(closed, 0)
 const alert = nodes(render()).find((node) => node.props?.role === 'alert')
 assert.ok(alert, 'The invalid time is reported')

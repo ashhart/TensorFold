@@ -4,5 +4,11 @@
   "Search match opened.": "Результат поиска открыт.",
   "Conversation unavailable": "Разговор недоступен",
   "This conversation was archived or deleted, or it has not loaded yet.": "Этот разговор был архивирован или удалён, либо ещё не загружен.",
-  "Back to Home": "Назад на главную"
+  "Back to Home": "Назад на главную",
+  "This provider owns a separate session history. Start a new chat with an API model to edit messages safely.": "Этот провайдер ведёт отдельную историю сеанса. Начните новый чат с моделью API, чтобы безопасно редактировать сообщения.",
+  "An agent named {value0} is already in this room.": "Агент с именем {value0} уже находится в этой комнате.",
+  "Review this outcome on the Orchestrator that ran it; this Mac cannot record it.": "Проверьте этот результат на Orchestrator, который его выполнил; этот Mac не может его записать.",
+  "Saved on remote host": "Сохранено на удалённом узле",
+  "{value0} on remote host": "{value0} на удалённом узле",
+  "Workspace tools run on the Orchestrator host.": "Инструменты рабочей области выполняются на узле Orchestrator."
 }

@@ -1,13 +1,13 @@
 // Run: node electron/cluster-node/runtime.cancel-stop.test.ts
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DiskNodeJournal } from './journal'
 import { ClusterNodeRuntime } from './runtime'
 import { FakeEngine, deferred, model, until } from './testing/fixture'
 
-const root = await mkdtemp(path.join(os.tmpdir(), 'cluster-node-cancel-stop-'))
+const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'cluster-node-cancel-stop-')))
 try {
   const engine = new FakeEngine()
   engine.cached.add(engine.key(model))
