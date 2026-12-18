@@ -10,7 +10,7 @@ const g = core.contract.gates;
 const kw = 576;
 const lw = 512;
 
-/// lg 6 keeps 512-key chunks below 65,536 keys; lg 0 widens a row's chunks from 1,024 keys, so the shapes reach both.
+/// lg 6 keeps 512-key chunks below 65,536 keys; lg 0 widens from 1,024 keys, so the shapes reach both.
 const forms = [_]struct { lg: c_int, fault: chunks_k.Fault }{
     .{ .lg = cuda.mla.wide_lg, .fault = .none },
     .{ .lg = 0, .fault = .none },
