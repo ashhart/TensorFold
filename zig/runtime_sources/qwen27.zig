@@ -45,6 +45,11 @@ pub fn add(s: *Set) !void {
     try s.fragments("sensenova", "awq_w4a16", ksrc.qwen27_awq_w4a16);
     try s.raw("qwen27", "moe-pocket", ksrc.qwen3_5_moe_pocket);
     try s.raw("qwen27", "dspine", ksrc.qwen27_dspine);
+    try s.rawFrom("qwen27", "bf16-proj", &.{ ks.bf16_proj, ks.bf16_proj_fused }, ks.bf16_proj ++ "\n" ++ ks.bf16_proj_fused);
+    try s.raw("qwen27", "bf16-nax", ks.bf16_nax);
+    try s.rawFrom("qwen27", "moe-exl3", &.{ ks.moe_exl3, ks.moe_exl3_ops }, ks.moe_exl3 ++ "\n" ++ ks.moe_exl3_ops);
+    try s.rawFrom("qwen27", "moe-exl3-nax", &.{ ks.moe_exl3_nax, ks.moe_exl3_nax_fused }, ks.moe_exl3_nax ++ "\n" ++ ks.moe_exl3_nax_fused);
+    try s.rawFrom("qwen27", "gdn-chunk-nax", &.{ ks.gdn_chunk_nax, ks.gdn_chunk_nax_recur, ks.gdn_chunk_nax_q27 }, ks.gdn_chunk_nax ++ "\n" ++ ks.gdn_chunk_nax_recur ++ "\n" ++ ks.gdn_chunk_nax_q27);
 }
 
 fn attentionOrigins(s: *Set, prompt: bool, paged: bool) ![]const []const u8 {
