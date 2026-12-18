@@ -1,4 +1,4 @@
-//! Native CUDA Qwen3-VL-8B DeepStack Text Encoder for Ideogram 4.6 dev (36 layers, 13 interleaved taps -> [L, 53248]).
+//! Native CUDA Qwen3-VL-8B DeepStack Text Encoder for Ideogram 4.6 dev (36 layers, 13 taps -> [L, 53248]).
 const std = @import("std");
 const cuda = @import("cuda");
 const diff = @import("diffusion_cuda");

@@ -106,32 +106,18 @@ pub const Model = struct {
     fa2_k_sc: cuda.DeviceBuffer,
     fa2_v_sc: cuda.DeviceBuffer,
 
-    pub fn load(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dit_dir: []const u8, precision: fp4.Precision, lora_path: ?[]const u8, lora_scale: f32) !*Model {
-        const d = ctx.d;
-        var stream = try cuda.Stream.init(d, true);
-        errdefer stream.deinit();
-        var k = try ks.Kernels.load(d);
-        errdefer k.unload();
-        var gemms = try cuda.vit.Gemms.init(gpa, d);
-        errdefer gemms.deinit();
-        var quant: ?QuantState = if (precision != .bf16) try QuantState.init(gpa, ctx, &gemms.lt) else null;
-        errdefer if (quant) |*q| q.deinit();
-
-        const qk_ptr: ?*const fp4.QuantKernels = if (quant) |*q| &q.qk else null;
-        const weights = try wts.load(gpa, io, d, stream, &k, qk_ptr, &gemms, dit_dir, precision, lora_path, lora_scale);
-        errdefer weights.deinit();
-
+    /// Allocate `Model` at its final heap address before any `&m.gemms.lt` reference is taken.
+    pub fn initHeapShell(gpa: std.mem.Allocator, d: *const cuda.Driver) !*Model {
         const empty = diff.scratch.empty(d);
         const m = try gpa.create(Model);
-        errdefer gpa.destroy(m);
         m.* = .{
             .gpa = gpa,
             .d = d,
-            .stream = stream,
-            .k = k,
-            .gemms = gemms,
-            .quant = quant,
-            .w = weights,
+            .stream = undefined,
+            .k = undefined,
+            .gemms = undefined,
+            .quant = null,
+            .w = undefined,
             .t_in_buf = empty,
             .temb_buf = empty,
             .mod_buf = empty,
@@ -161,7 +147,33 @@ pub const Model = struct {
             .fa2_k_sc = empty,
             .fa2_v_sc = empty,
         };
-        if (m.quant) |*q| q.fp4_gemms.lt = &m.gemms.lt;
+        return m;
+    }
+
+    /// Rebind every cached cuBLASLt plan to `gemms`'s live `lt` handle address.
+    pub fn rebindGemmPlanOwners(gemms: *cuda.vit.Gemms) void {
+        var it = gemms.plans.valueIterator();
+        while (it.next()) |plan| plan.lt = &gemms.lt;
+    }
+
+    pub fn load(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dit_dir: []const u8, precision: fp4.Precision, lora_path: ?[]const u8, lora_scale: f32) !*Model {
+        const d = ctx.d;
+        const m = try initHeapShell(gpa, d);
+        errdefer gpa.destroy(m);
+
+        m.stream = try cuda.Stream.init(d, true);
+        errdefer m.stream.deinit();
+        m.k = try ks.Kernels.load(d);
+        errdefer m.k.unload();
+        m.gemms = try cuda.vit.Gemms.init(gpa, d);
+        errdefer m.gemms.deinit();
+        m.quant = if (precision != .bf16) try QuantState.init(gpa, ctx, &m.gemms.lt) else null;
+        errdefer if (m.quant) |*q| q.deinit();
+
+        const qk_ptr: ?*const fp4.QuantKernels = if (m.quant) |*q| &q.qk else null;
+        m.w = try wts.load(gpa, io, d, m.stream, &m.k, qk_ptr, &m.gemms, dit_dir, precision, lora_path, lora_scale);
+        errdefer m.w.deinit();
+        rebindGemmPlanOwners(&m.gemms);
         errdefer {
             m.freeScratch();
             m.freeFixedBuffers();
