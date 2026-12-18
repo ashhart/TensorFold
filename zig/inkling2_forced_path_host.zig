@@ -304,6 +304,10 @@ fn slidingV2(value: ?[]const u8) !void {
     const want: u32 = if (value) |raw| try std.fmt.parseUnsigned(u32, raw, 10) else 0;
     try t.expectEqual(want, mode);
 }
+fn q8DenseEnvironment(value: ?[]const u8) !void {
+    const enabled = try environment.value(bool, "TF_INKLING2_Q8_DENSE", value, false);
+    try t.expectEqual(value != null and std.mem.eql(u8, value.?, "1"), enabled);
+}
 
 fn exl3Rows(value: ?[]const u8) !void {
     const v = value orelse return error.MissingFamilyValue;
@@ -336,6 +340,7 @@ fn runHost(sw: generated.Switch) !void {
     if (std.mem.eql(u8, sw.host, "q4-env-parser")) return each(sw, q4Environment);
     if (std.mem.eql(u8, sw.host, "batch-reset")) return each(sw, batchReset);
     if (std.mem.eql(u8, sw.host, "sliding-v2")) return each(sw, slidingV2);
+    if (std.mem.eql(u8, sw.host, "q8-dense-env-parser")) return each(sw, q8DenseEnvironment);
     return error.UnknownHostCoverage;
 }
 
@@ -358,6 +363,7 @@ fn accountDeviceOnly(sw: generated.Switch) !void {
         "TF_INKLING2_FEWER_LAUNCHES",
         "TF_INKLING2_METAL_SERIAL",
         "TF_INKLING2_UNIT_SUMS",
+        "TF_METAL4",
         "TF_INK_AUTO_DRAFTER",
         "TF_INK_DF2_FLOOR",
         "TF_INK_DF2_GUMBEL_ALPHA",
@@ -413,9 +419,9 @@ test "every generated Inkling selector and alternative is covered or explicitly 
             host_count += 1;
         }
     };
-    try t.expectEqual(@as(usize, 45), inkling_count);
-    try t.expectEqual(@as(usize, 16), host_count);
-    try t.expectEqual(@as(usize, 29), device_count);
+    try t.expectEqual(@as(usize, 47), inkling_count);
+    try t.expectEqual(@as(usize, 17), host_count);
+    try t.expectEqual(@as(usize, 30), device_count);
 }
 
 test "production host EXL3 layout inspection covers both checkpoint alternatives" {

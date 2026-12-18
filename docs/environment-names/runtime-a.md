@@ -280,6 +280,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_INKLING2_METAL_SERIAL` | release, tool, test | other |
 | `TF_INKLING2_PREFILL_CHUNKS` | release, tool, test | other |
 | `TF_INKLING2_PROMPT_ROWS` | release, tool, test | other |
+| `TF_INKLING2_Q8_DENSE` | release, tool, test | other |
 | `TF_INKLING2_RELBIAS` | release, tool, test | other |
 | `TF_INKLING2_SLIDING_V2` | release, tool, test | other |
 | `TF_INKLING2_UNIT_SUMS` | release, tool, test | other |

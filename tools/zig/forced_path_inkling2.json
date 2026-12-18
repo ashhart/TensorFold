@@ -644,6 +644,42 @@
       ]
     },
     {
+      "name": "TF_INKLING2_Q8_DENSE",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "q8-dense-env-parser",
+      "selector": "zig/src/families/inkling2/metal/small_model.zig:458,555",
+      "alternatives": [
+        {
+          "value": null
+        },
+        {
+          "value": "1",
+          "expect": "different",
+          "reason": "Lossy load-time symmetric Q8/64 quantization of Inkling 2 Small dense projections and unembed changes output bits relative to exact BF16 dense"
+        }
+      ]
+    },
+    {
+      "name": "TF_METAL4",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "1",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal/small_model.zig:461",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
       "name": "TF_INK_AUTO_DRAFTER",
       "kind": "environment",
       "backends": [

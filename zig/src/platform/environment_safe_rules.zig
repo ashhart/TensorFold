@@ -40,6 +40,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_DSV41_KV_CHECK_TOPP", .scope = .dsv41, .kind = .signed_real, .forms = "a finite KV-check expert top-p value forwarded to TF_DSV41_EXPERT_TOPP" },
     .{ .name = "TF_INKLING2_COMMIT_VISITS", .scope = .metal, .kind = .u32, .only = &.{ 0, 4, 8, 16, 48 }, .forms = "0, 4, 8, 16 or 48 loop visits per forward command buffer (unset or blank: 8)" },
     .{ .name = "TF_INKLING2_EXL3_DIR", .scope = .cuda, .kind = .path, .forms = "a directory path without control characters holding real Inkling 2 Small EXL3 pack headers (unset or blank: skip the opt-in host test)" },
+    .{ .name = "TF_INKLING2_Q8_DENSE", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables lossy load-time symmetric Q8/64 dense projections and unembed for Inkling 2 Small on NAX GPUs, keeping BF16 originals at +5.57 GiB and changing output bits; default 0)" },
     .{ .name = "TF_INKLING2_RELBIAS", .scope = .metal, .kind = .u32, .min = 0, .max = 1048576, .blank_default = false, .forms = "0 disables reusable BF16 relative biases, otherwise the first global context length that reuses them (unset: 245761; set blank is invalid)" },
     .{ .name = "TF_QWEN27_WINDOW", .scope = .metal, .kind = .u32, .only = &.{ 16, 32, 64 }, .blank_default = false, .forms = "16, 32 or 64 verification rows (unset: 16; set blank is invalid)" },
     .{ .name = "TF_QWEN27_COPIES", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (unset: device/window/model policy; set blank is invalid)" },
