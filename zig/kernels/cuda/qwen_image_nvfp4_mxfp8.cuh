@@ -1,5 +1,5 @@
 #pragma once
-// Pre-packed 2-kernel Blackwell sm_121a MXFP8 FlashAttention-2 (tf_qi_pack_kv_mxfp8 + tf_qi_fa2_mxfp8_prepacked_w8).
+// Pre-packed 2-kernel sm_121a MXFP8 FlashAttention-2 (tf_qi_pack_kv_mxfp8 + tf_qi_fa2_mxfp8_prepacked_w8).
 namespace tf_qi_fa2_fp8 {
 
 using qmm_frag::commit;
