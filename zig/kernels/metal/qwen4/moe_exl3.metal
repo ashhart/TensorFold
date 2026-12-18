@@ -69,16 +69,17 @@ inline ushort q4_exl3_mapped_u16(const device ushort* tile, uint map) {
 }
 
 inline void q4_exl3_hadamard(thread float (&v)[4], uint lane) {
-    for (uint d = 1u; d < 32u; d <<= 1) {
-        for (uint j = 0u; j < 4u; ++j) {
-            const float peer = simd_shuffle_xor(v[j], ushort(d));
-            v[j] = (lane & d) ? peer - v[j] : v[j] + peer;
-        }
-    }
+    // Run local stride-1/2 butterflies first so lane * 4u + j matches q4_nax_hadamard128's stride-1..64 order.
     const float a = v[0], b = v[1], c = v[2], d = v[3];
     v[0] = a + b; v[1] = a - b; v[2] = c + d; v[3] = c - d;
     const float e = v[0], f = v[1], g = v[2], h = v[3];
     v[0] = e + g; v[1] = f + h; v[2] = e - g; v[3] = f - h;
+    for (uint s = 1u; s < 32u; s <<= 1) {
+        for (uint j = 0u; j < 4u; ++j) {
+            const float peer = simd_shuffle_xor(v[j], ushort(s));
+            v[j] = (lane & s) ? peer - v[j] : v[j] + peer;
+        }
+    }
 }
 
 template <uint CB>
