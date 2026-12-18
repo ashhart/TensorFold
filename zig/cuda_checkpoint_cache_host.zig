@@ -124,7 +124,7 @@ test "CUDA load cache: Qwen4 preserves CPU embedding and PLE lookups after compl
     const engine = @embedFile("src/families/qwen4/engine.zig");
     const placed = std.mem.indexOf(u8, engine, "e.model = try Model.init") orelse return error.NoModel;
     const release = "@import(\"load_cache.zig\").release(&e.reader.checkpoint, &e.model)";
-    const eager = std.mem.indexOf(u8, engine, "if (G.kind == .cuda and !use_exl3 and !use_safetensors_moe) " ++ release) orelse return error.NoQwen4Drop;
+    const eager = std.mem.indexOf(u8, engine, "if (G.kind == .cuda and !use_fitq and !use_exl3 and !use_safetensors_moe) " ++ release) orelse return error.NoQwen4Drop;
     const upload = std.mem.indexOf(u8, engine, "try e.gpu.loadExl3(") orelse return error.NoExpertUpload;
     const deferred = std.mem.indexOfPos(u8, engine, upload, release) orelse return error.NoExl3Drop;
     const next_layout = std.mem.indexOfPos(u8, engine, upload, "} else if (e.c.experts > 0)") orelse return error.NoLayoutBoundary;

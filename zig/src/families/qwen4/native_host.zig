@@ -280,6 +280,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             return .{ .engine = h.host.engine(), .ctx = h, .close = close, .halt = halt };
         }
         fn policyOf(c: *const cfg.Config, e: anytype) []const u8 {
+            if (e.reader.checkpoint.fitq != null) return "Qwen4 FITQ 1.0 projections and routed experts with A8 activations";
             if (c.quant.mode == .exl3) return "Qwen4 MoE, EXL3 projections and experts with disk-mapped n-gram rows";
             if (e.reader.stats.shared_expert == .tfp6) return "Qwen4 MoE, TFP6 routed and shared experts with checkpoint-flagged A8";
             if (comptime @hasField(E, "expert_identity")) if (e.expert_identity != null) return "Qwen4 MoE, EXLR8 routed units with bf16 activations";

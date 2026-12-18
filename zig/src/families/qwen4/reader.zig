@@ -63,11 +63,16 @@ pub const Reader = struct {
         return out;
     }
     pub fn close(r: *Reader) void {
+        @import("cuda_fitq_reader.zig").close(r);
         r.header.deinit(r.a);
         r.checkpoint.close();
         r.* = undefined;
     }
     pub fn get(r: *Reader, name: []const u8) !st.Tensor {
+        if (r.checkpoint.fitq) |index| {
+            const record = (try index.lookup(name, null)) orelse return error.MissingTensor;
+            if (record.kind != .exact) return @import("cuda_fitq_reader.zig").get(r, record);
+        }
         return r.checkpoint.get(name);
     }
     /// Tensor `name` with its dtype and shape; lazy, the header's alone with no byte mapped (`readAt` reads them).
@@ -91,7 +96,7 @@ pub const Reader = struct {
             .parts = .{ .trellis = try r.part(stem, "trellis"), .suh = try r.part(stem, "suh"), .svh = try r.part(stem, "svh") },
         };
     }
-    fn constants(r: *Reader, c: *const cfg.Config, p: *cfg.Problem) !void {
+    pub fn constants(r: *Reader, c: *const cfg.Config, p: *cfg.Problem) !void {
         for (r.header.keys()) |name| {
             if (c.quant.mode == .exl3 and std.mem.endsWith(u8, name, ".mul1")) {
                 const t = try r.get(name);
