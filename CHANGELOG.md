@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Added a deterministic cross-vendor swarm router with exactness-seal pinning, safe lease cleanup, and strict cache-bypass audit header parsing.
+
 - Inkling 2 Mini XPU: add exact glue kernels (embed, mix, conv), launch plan, and kernel-contract coverage (X2). Thanks @Mirrdhyn!
 
 - Core: add deterministic heterogeneous multi-GPU and mixed-fabric TP/PP split planner with exactness-seal gating.
