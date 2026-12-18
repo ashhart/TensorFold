@@ -17,10 +17,25 @@ pub const LaunchSpec = struct {
     tg_y: u32 = 1,
     tg_z: u32 = 1,
     tgem_bytes: u32 = 0,
+    /// Output columns processed per simdgroup (for multi-column GEMV/QMV schedules).
+    cols_per_sg: u32 = 1,
+    /// True when `// MYELIN_TILE: M,N` explicitly overrode `tile_m` / `tile_n`.
+    has_tile: bool = false,
+    /// Tile dimensions for batched GEMM/QMM schedules.
+    tile_m: u32 = 32,
+    tile_n: u32 = 64,
 
     pub fn resolveTg(s: LaunchSpec, def_x: u32, def_y: u32, def_z: u32) mtl.Size {
         if (!s.has_tg or s.tg_x == 0) return mtl.Size.of(def_x, def_y, def_z);
         return mtl.Size.of(s.tg_x, @max(s.tg_y, 1), @max(s.tg_z, 1));
+    }
+
+    pub fn resolveTileM(s: LaunchSpec, def_m: u32) u32 {
+        return if (s.has_tile and s.tile_m > 0) s.tile_m else def_m;
+    }
+
+    pub fn resolveTileN(s: LaunchSpec, def_n: u32) u32 {
+        return if (s.has_tile and s.tile_n > 0) s.tile_n else def_n;
     }
 
     pub fn totalThreads(s: LaunchSpec) u64 {
@@ -52,6 +67,14 @@ pub const OpenKind = enum(u8) {
     day0_gemm = 13,
     day0_qmv = 14,
     day0_qmm = 15,
+    day0_qmv_gate_up = 16,
+
+    pub fn isDay0(k: OpenKind) bool {
+        return switch (k) {
+            .day0_add_norm, .day0_silu_mul, .day0_gemv, .day0_gate_up, .day0_gemm, .day0_qmv, .day0_qmm, .day0_qmv_gate_up => true,
+            else => false,
+        };
+    }
 
     pub fn name(k: OpenKind) []const u8 {
         return @tagName(k);
@@ -75,6 +98,7 @@ pub const OpenKind = enum(u8) {
             .day0_gemm => "day0_gemm_bf16",
             .day0_qmv => "day0_qmv_affine",
             .day0_qmm => "day0_qmm_affine",
+            .day0_qmv_gate_up => "day0_qmv_gate_up_silu",
         };
     }
 };
@@ -84,6 +108,8 @@ pub const OpenKey = struct {
     k: u32,
     n: u32,
     xs: bool,
+    bits: u8 = 0,
+    group: u16 = 0,
 };
 
 pub const OpenJournalEntry = struct {
@@ -282,6 +308,26 @@ pub fn parseLaunchSpec(src: []const u8) LaunchSpec {
                 out.tgem_bytes = v;
             } else |_| {}
         }
+        if (std.mem.indexOf(u8, line, "MYELIN_COLS:")) |pos| {
+            const rest = std.mem.trim(u8, line[pos + "MYELIN_COLS:".len ..], " \t;");
+            const end = std.mem.indexOfAny(u8, rest, " \t;") orelse rest.len;
+            if (std.fmt.parseInt(u32, rest[0..end], 10)) |v| {
+                if (v >= 1 and v <= 8) out.cols_per_sg = v;
+            } else |_| {}
+        }
+        if (std.mem.indexOf(u8, line, "MYELIN_TILE:")) |pos| {
+            const rest = std.mem.trim(u8, line[pos + "MYELIN_TILE:".len ..], " \t");
+            var parts = std.mem.splitScalar(u8, rest, ',');
+            const m_s = std.mem.trim(u8, parts.next() orelse "", " \t;");
+            const n_s = std.mem.trim(u8, parts.next() orelse "", " \t;");
+            const tm = std.fmt.parseInt(u32, m_s, 10) catch 0;
+            const tn = std.fmt.parseInt(u32, n_s, 10) catch 0;
+            if (tm >= 1 and tm <= 128 and tn >= 1 and tn <= 256) {
+                out.has_tile = true;
+                out.tile_m = tm;
+                out.tile_n = tn;
+            }
+        }
     }
     return out;
 }
@@ -295,6 +341,8 @@ pub fn validateLaunchSpec(spec: LaunchSpec, max_threads: usize) ?[]const u8 {
     }
     if (spec.tgem_bytes > 32768) return "MYELIN_TGEM exceeds 32768-byte Apple Silicon threadgroup memory limit";
     if (spec.tgem_bytes % 16 != 0) return "MYELIN_TGEM must be a multiple of 16 bytes";
+    if (spec.cols_per_sg == 0 or spec.cols_per_sg > 8) return "MYELIN_COLS must be between 1 and 8";
+    if (spec.has_tile and (spec.tile_m == 0 or spec.tile_m > 128 or spec.tile_n == 0 or spec.tile_n > 256)) return "MYELIN_TILE dimensions out of range";
     return null;
 }
 
@@ -351,11 +399,11 @@ pub fn writeOpenTargetsJson(o: anytype, targets: []const OpenTarget) !void {
         const calls = t.calls.load(.monotonic);
         const wcalls = t.witness_calls.load(.monotonic);
         const evolved = t.active_pipe != null;
-        try o.print("{{\"id\":{d},\"kind\":\"{s}\",\"entry\":\"{s}\",\"k\":{d},\"n\":{d},\"xs\":{},\"calls\":{d},\"evolved\":{},\"custom\":{},\"witness_calls\":{d},\"witness_proven\":{},\"journal_depth\":{d},\"tx_id\":{d},\"code_sha256\":\"{s}\",\"baseline_us\":{d:.2},\"active_us\":{d:.2},\"gain_pct\":{d:.2},\"base_tgem\":{d},\"active_tgem\":{d},\"base_occ\":{d},\"active_occ\":{d},\"launch_tg\":[{d},{d},{d}],\"launch_tgem\":{d},\"bit_exact\":{},\"label\":", .{
-            t.id,                 t.key.kind.name(),    t.key.kind.entryName(), t.key.k,                    t.key.n,       t.key.xs,   calls,
-            evolved,              t.custom,             wcalls,                 evolved and wcalls > 0,     t.journal_len, t.tx_id,    t.active_sha256,
-            t.baseline_us,        t.active_us,          t.gain_pct,             t.base_tgem,                t.active_tgem, t.base_occ, t.active_occ,
-            t.active_launch.tg_x, t.active_launch.tg_y, t.active_launch.tg_z,   t.active_launch.tgem_bytes, t.bit_exact,
+        try o.print("{{\"id\":{d},\"kind\":\"{s}\",\"entry\":\"{s}\",\"k\":{d},\"n\":{d},\"xs\":{},\"bits\":{d},\"group\":{d},\"calls\":{d},\"evolved\":{},\"custom\":{},\"witness_calls\":{d},\"witness_proven\":{},\"journal_depth\":{d},\"tx_id\":{d},\"code_sha256\":\"{s}\",\"baseline_us\":{d:.2},\"active_us\":{d:.2},\"gain_pct\":{d:.2},\"base_tgem\":{d},\"active_tgem\":{d},\"base_occ\":{d},\"active_occ\":{d},\"launch_tg\":[{d},{d},{d}],\"launch_tgem\":{d},\"launch_cols\":{d},\"launch_tile\":[{d},{d}],\"bit_exact\":{},\"label\":", .{
+            t.id,                        t.key.kind.name(),      t.key.kind.entryName(), t.key.k,                t.key.n,       t.key.xs,             t.key.bits,           t.key.group,          calls,
+            evolved,                     t.custom,               wcalls,                 evolved and wcalls > 0, t.journal_len, t.tx_id,              t.active_sha256,      t.baseline_us,        t.active_us,
+            t.gain_pct,                  t.base_tgem,            t.active_tgem,          t.base_occ,             t.active_occ,  t.active_launch.tg_x, t.active_launch.tg_y, t.active_launch.tg_z, t.active_launch.tgem_bytes,
+            t.active_launch.cols_per_sg, t.active_launch.tile_m, t.active_launch.tile_n, t.bit_exact,
         });
         try pol.writeJsonString(o, t.label());
         try o.writeByte('}');
@@ -364,13 +412,23 @@ pub fn writeOpenTargetsJson(o: anytype, targets: []const OpenTarget) !void {
 }
 
 test "declarative launch spec parser and fail-closed validator" {
-    const s = parseLaunchSpec("// MYELIN_TG: 128, 2, 1\n// MYELIN_TGEM: 4096\nkernel void k() {}");
+    const s = parseLaunchSpec("// MYELIN_TG: 128, 2, 1\n// MYELIN_TGEM: 4096\n// MYELIN_COLS: 4\n// MYELIN_TILE: 64, 128\nkernel void k() {}");
     try std.testing.expect(s.has_tg);
     try std.testing.expectEqual(@as(u32, 128), s.tg_x);
     try std.testing.expectEqual(@as(u32, 2), s.tg_y);
     try std.testing.expectEqual(@as(u32, 4096), s.tgem_bytes);
+    try std.testing.expectEqual(@as(u32, 4), s.cols_per_sg);
+    try std.testing.expect(s.has_tile);
+    try std.testing.expectEqual(@as(u32, 64), s.tile_m);
+    try std.testing.expectEqual(@as(u32, 128), s.tile_n);
     try std.testing.expectEqual(@as(?[]const u8, null), validateLaunchSpec(s, 1024));
     try std.testing.expect(validateLaunchSpec(s, 128) != null);
+    const qmm_s = parseLaunchSpec("// MYELIN_TG: 128, 1, 1\n// MYELIN_COLS: 2\n// MYELIN_TILE: 8,1\nkernel void k() {}");
+    try std.testing.expect(qmm_s.has_tile);
+    try std.testing.expectEqual(@as(u32, 8), qmm_s.resolveTileM(4));
+    try std.testing.expectEqual(@as(u32, 1), qmm_s.resolveTileN(1));
+    const def_s: LaunchSpec = .{};
+    try std.testing.expectEqual(@as(u32, 4), def_s.resolveTileM(4));
     const bad = parseLaunchSpec("// MYELIN_TGEM: 65536\nkernel void k() {}");
     try std.testing.expect(validateLaunchSpec(bad, 1024) != null);
 }

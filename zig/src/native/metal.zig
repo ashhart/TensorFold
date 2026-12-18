@@ -97,6 +97,9 @@ fn earlyHcCascadeRefusal(o: api.Open) ?[]const u8 {
         return o.hcCascadeRefusal();
     return null;
 }
+const day0_metal = @import("day0_metal.zig");
+const openOrDay0 = day0_metal.openOrDay0;
+
 /// The engine for `o.dir`, or null with `problem` set when no Metal engine reads the checkpoint.
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     const report = @import("sys").optional_libraries.atBoundary();
@@ -125,56 +128,56 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = why;
         return null;
     }
-    if (std.mem.eql(u8, o.model_type, "kimi_k3") or std.mem.eql(u8, o.model_type, "kimi_k31")) return @import("kimi_metal.zig").open(a, gpa, io, o, problem);
-    if (std.mem.eql(u8, o.model_type, "mistral_large5") or std.mem.eql(u8, o.model_type, "nemochonk")) return @import("nemochonk_metal.zig").open(a, gpa, io, o, problem);
-    if (std.mem.eql(u8, o.model_type, "muse_glimmer") or std.mem.eql(u8, o.model_type, "muse_glimmer_text")) return @import("muse_glimmer_metal.zig").open(a, gpa, io, o, problem);
+    if (!o.myelin_day0 and (std.mem.eql(u8, o.model_type, "kimi_k3") or std.mem.eql(u8, o.model_type, "kimi_k31")))
+        return openOrDay0(a, gpa, io, o, problem, try @import("kimi_metal.zig").open(a, gpa, io, o, problem));
+    if (!o.myelin_day0 and (std.mem.eql(u8, o.model_type, "mistral_large5") or std.mem.eql(u8, o.model_type, "nemochonk")))
+        return openOrDay0(a, gpa, io, o, problem, try @import("nemochonk_metal.zig").open(a, gpa, io, o, problem));
+    if (!o.myelin_day0 and (std.mem.eql(u8, o.model_type, "muse_glimmer") or std.mem.eql(u8, o.model_type, "muse_glimmer_text")))
+        return openOrDay0(a, gpa, io, o, problem, try @import("muse_glimmer_metal.zig").open(a, gpa, io, o, problem));
     const qwen4 = @import("qwen4").family;
-    if (std.mem.eql(u8, o.model_type, "qwen4") or std.mem.eql(u8, o.model_type, "qwen4_text") or
+    if (!o.myelin_day0 and (std.mem.eql(u8, o.model_type, "qwen4") or std.mem.eql(u8, o.model_type, "qwen4_text") or
         std.mem.eql(u8, o.model_type, "qwen4_moe") or std.mem.eql(u8, o.model_type, "qwen4_moe_text") or
         qwen4.exl3_checkpoint.matches(gpa, io, o.dir, o.model_type) or
         qwen4.metal_tfq6.matches(gpa, io, o.dir, o.model_type) or qwen4.moe_quant.matches(gpa, io, o.dir, o.model_type) or qwen4.exlr8_release.matches(io, o.dir, o.model_type) or
-        (std.mem.eql(u8, o.model_type, "qwen4_exp") and @import("qwen4_metal.zig").ownsQwen4Moe(a, io, o.dir)))
-        return @import("qwen4_metal.zig").open(a, gpa, io, o, problem);
+        (std.mem.eql(u8, o.model_type, "qwen4_exp") and @import("qwen4_metal.zig").ownsQwen4Moe(a, io, o.dir))))
+        return openOrDay0(a, gpa, io, o, problem, try @import("qwen4_metal.zig").open(a, gpa, io, o, problem));
     if (o.hcCascadeRefusal()) |why| {
         problem.* = why;
         return null;
     }
-    if (std.mem.eql(u8, o.model_type, "qwen3")) return @import("qwen3_metal.zig").open(a, gpa, io, o, problem);
-    if (std.mem.eql(u8, o.model_type, "mistral_contrastive")) return @import("mistral_contrastive_metal.zig").open(a, gpa, io, o, problem);
-    if (std.mem.eql(u8, o.model_type, "hy_v4_flash")) return @import("hy4_metal.zig").open(a, gpa, io, o, problem);
+    if (!o.myelin_day0 and std.mem.eql(u8, o.model_type, "qwen3")) return openOrDay0(a, gpa, io, o, problem, try @import("qwen3_metal.zig").open(a, gpa, io, o, problem));
+    if (!o.myelin_day0 and std.mem.eql(u8, o.model_type, "mistral_contrastive")) return openOrDay0(a, gpa, io, o, problem, try @import("mistral_contrastive_metal.zig").open(a, gpa, io, o, problem));
+    if (!o.myelin_day0 and std.mem.eql(u8, o.model_type, "hy_v4_flash")) return openOrDay0(a, gpa, io, o, problem, try @import("hy4_metal.zig").open(a, gpa, io, o, problem));
     const dense = q27_eng.isSenseNova(o.model_type) or q27_eng.ownsQwen27(a, io, o.model_type, o.dir);
     if (try refusal(a, o, dense)) |why| {
         problem.* = why;
         return null;
     }
-    if (std.mem.eql(u8, o.model_type, "lfm3") or std.mem.eql(u8, o.model_type, "lfm3_vl")) return @import("lfm3.zig").open(a, gpa, io, o, problem);
-    if (dense) return openQwen27(a, gpa, io, o, problem);
-    if (std.mem.eql(u8, o.model_type, "qwen4_exp")) return openFlashNext(a, gpa, io, o, problem);
-    if (std.mem.eql(u8, o.model_type, "glm5_next")) return openGlm(a, gpa, io, o, problem);
-    if (metal_families.isGemma4(o.model_type)) return @import("gemma4.zig").open(a, gpa, io, o, problem);
+    if (o.myelin_day0) return day0_metal.tryOpenExplicit(a, gpa, io, o, problem);
+    if (std.mem.eql(u8, o.model_type, "lfm3") or std.mem.eql(u8, o.model_type, "lfm3_vl")) return openOrDay0(a, gpa, io, o, problem, try @import("lfm3.zig").open(a, gpa, io, o, problem));
+    if (dense) return openOrDay0(a, gpa, io, o, problem, try openQwen27(a, gpa, io, o, problem));
+    if (std.mem.eql(u8, o.model_type, "qwen4_exp")) return openOrDay0(a, gpa, io, o, problem, try openFlashNext(a, gpa, io, o, problem));
+    if (std.mem.eql(u8, o.model_type, "glm5_next")) return openOrDay0(a, gpa, io, o, problem, try openGlm(a, gpa, io, o, problem));
+    if (metal_families.isGemma4(o.model_type)) return openOrDay0(a, gpa, io, o, problem, try @import("gemma4.zig").open(a, gpa, io, o, problem));
     if (std.mem.eql(u8, o.model_type, "unlimited-ocr")) return @import("uocr.zig").open(a, gpa, io, o, problem);
     if (o.vision != null and !metal_families.supportsVision(o.model_type)) {
         problem.* = try std.fmt.allocPrint(a, "--vision: the native engine reads images for GLM-5.3-Flash, Qwen3.8-27B, Qwen3.8 Flash Next, Gemma 4, Step-5, MiniMax-M3.1-Flash, Inkling 2 Mini and Unlimited-OCR-2 only, not {s} checkpoints", .{o.model_type});
         return null;
     }
-    if (std.mem.eql(u8, o.model_type, "glm_moe_dsa")) return openGlmDsa(a, gpa, io, o, problem);
-    if (std.mem.eql(u8, o.model_type, "qwen3_5")) return @import("qwen35.zig").open(a, gpa, io, o, problem);
-    if (std.mem.eql(u8, o.model_type, "step5_vl")) return @import("step5.zig").open(a, gpa, io, o, problem);
-    if (std.mem.eql(u8, o.model_type, "spark2_5")) return @import("spark25.zig").open(a, gpa, io, o, problem);
-    if (std.mem.eql(u8, o.model_type, "inkling2_loop") or std.mem.eql(u8, o.model_type, "inkling2_loop_text")) return @import("tensorfold").inkling2_native.open(a, gpa, io, o, problem);
-    if (std.mem.eql(u8, o.model_type, "inkling2")) return @import("tensorfold").inkling2_small_native.open(a, gpa, io, o, problem);
-    if (std.mem.eql(u8, o.model_type, "minimax_m3_vl")) return @import("minimax_m3.zig").open(a, gpa, io, o, problem);
+    if (std.mem.eql(u8, o.model_type, "glm_moe_dsa")) return openOrDay0(a, gpa, io, o, problem, try openGlmDsa(a, gpa, io, o, problem));
+    if (std.mem.eql(u8, o.model_type, "qwen3_5")) return openOrDay0(a, gpa, io, o, problem, try @import("qwen35.zig").open(a, gpa, io, o, problem));
+    if (std.mem.eql(u8, o.model_type, "step5_vl")) return openOrDay0(a, gpa, io, o, problem, try @import("step5.zig").open(a, gpa, io, o, problem));
+    if (std.mem.eql(u8, o.model_type, "spark2_5")) return openOrDay0(a, gpa, io, o, problem, try @import("spark25.zig").open(a, gpa, io, o, problem));
+    if (std.mem.eql(u8, o.model_type, "inkling2_loop") or std.mem.eql(u8, o.model_type, "inkling2_loop_text")) return openOrDay0(a, gpa, io, o, problem, try @import("tensorfold").inkling2_native.open(a, gpa, io, o, problem));
+    if (std.mem.eql(u8, o.model_type, "inkling2")) return openOrDay0(a, gpa, io, o, problem, try @import("tensorfold").inkling2_small_native.open(a, gpa, io, o, problem));
+    if (std.mem.eql(u8, o.model_type, "minimax_m3_vl")) return openOrDay0(a, gpa, io, o, problem, try @import("minimax_m3.zig").open(a, gpa, io, o, problem));
     if (std.mem.eql(u8, o.model_type, "llama") or std.mem.eql(u8, o.model_type, "mistral") or std.mem.eql(u8, o.model_type, "qwen2") or
-        std.mem.eql(u8, o.model_type, "nanbeige")) return @import("llama.zig").open(a, gpa, io, o, problem);
-    if (std.mem.eql(u8, o.model_type, "flint")) return @import("flint.zig").open(a, gpa, io, o, problem);
-    if (std.mem.eql(u8, o.model_type, "ricursive")) return @import("ricursive.zig").open(a, gpa, io, o, problem);
-    if (std.mem.eql(u8, o.model_type, "dory")) return @import("dory_metal.zig").open(a, gpa, io, o, problem);
-    if (std.mem.eql(u8, o.model_type, "lfm2_moe")) return @import("lfm2_moe.zig").open(a, gpa, io, o, problem);
-    if (!std.mem.eql(u8, o.model_type, "nemotron_h") and !std.mem.eql(u8, o.model_type, "nemotron_h_puzzle")) {
-        if (o.myelin_day0) return @import("day0_metal.zig").tryOpen(a, gpa, io, o, problem);
-        problem.* = try @import("no_backend.zig").message(a, o.model_type);
-        return null;
-    }
+        std.mem.eql(u8, o.model_type, "nanbeige")) return openOrDay0(a, gpa, io, o, problem, try @import("llama.zig").open(a, gpa, io, o, problem));
+    if (std.mem.eql(u8, o.model_type, "flint")) return openOrDay0(a, gpa, io, o, problem, try @import("flint.zig").open(a, gpa, io, o, problem));
+    if (std.mem.eql(u8, o.model_type, "ricursive")) return openOrDay0(a, gpa, io, o, problem, try @import("ricursive.zig").open(a, gpa, io, o, problem));
+    if (std.mem.eql(u8, o.model_type, "dory")) return openOrDay0(a, gpa, io, o, problem, try @import("dory_metal.zig").open(a, gpa, io, o, problem));
+    if (std.mem.eql(u8, o.model_type, "lfm2_moe")) return openOrDay0(a, gpa, io, o, problem, try @import("lfm2_moe.zig").open(a, gpa, io, o, problem));
+    if (!std.mem.eql(u8, o.model_type, "nemotron_h") and !std.mem.eql(u8, o.model_type, "nemotron_h_puzzle")) return day0_metal.tryOpen(a, gpa, io, o, problem);
     if (o.slide and mem_ctrl.useLegacyPocket()) if (try metal_slide.refusal(nemotron, a, io, o)) |why| {
         problem.* = why;
         return null;
@@ -376,23 +379,8 @@ fn openQwen27(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[
 pub const openFlashNext = @import("flashnext_open.zig").openFlashNext;
 
 test {
-    _ = .{ @import("kimi_metal.zig"), @import("nemochonk_metal.zig"), @import("muse_glimmer_metal.zig"), @import("lfm3.zig"), metal_slide, @import("metal_slide_test.zig"), @import("draft_sources_metal_test.zig") };
-    _ = flashnext;
-    _ = glm;
-    _ = glm_dsa;
-    _ = qwen27;
-    _ = @import("cache_fit.zig");
-    _ = metal_admit;
-    _ = @import("resident.zig");
-    _ = @import("metal_identity.zig");
-    _ = @import("qwen27_landing.zig");
-    _ = spill;
-    _ = @import("metal_link.zig");
-    _ = metal_shared;
-    _ = @import("uocr.zig");
-    _ = @import("dory_metal.zig");
-    _ = @import("metal_test.zig");
-    _ = metal_families;
+    _ = .{ @import("kimi_metal.zig"), @import("nemochonk_metal.zig"), @import("muse_glimmer_metal.zig"), @import("lfm3.zig"), metal_slide, @import("metal_slide_test.zig"), @import("draft_sources_metal_test.zig"), @import("dory_metal.zig"), day0_metal, @import("metal_test.zig"), metal_families };
+    _ = .{ flashnext, glm, glm_dsa, qwen27, @import("cache_fit.zig"), metal_admit, @import("resident.zig"), @import("metal_identity.zig"), @import("qwen27_landing.zig"), spill, @import("metal_link.zig"), metal_shared, @import("uocr.zig") };
 }
 
 /// GLM-5.3-Flash's caches hold this many tokens unless --context asks otherwise (its window is 1,048,576).
@@ -537,4 +525,8 @@ test "--hc-cascade and --hc-cascade-mode are refused by non-Qwen4 Metal families
 
 test "HC-Cascade Metal refusal: early and post-qwen4 families" {
     try @import("loops_open_test.zig").checkHcCascadeRefusals(earlyHcCascadeRefusal, refusal);
+}
+
+test "Day-0 auto-fallback: unclaimed models try Day-0 automatically and --myelin-day0 preserves flag gates" {
+    try day0_metal.checkAutoFallback(open, prompt_int8_refusal);
 }

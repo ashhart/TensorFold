@@ -26,17 +26,32 @@ pub fn renderStatusJsonWithOpen(st: *st_mod.State, open_targets: []const open.Op
     var weighted_base: f64 = 0;
     var weighted_active: f64 = 0;
     var peak_gbs: f64 = 0;
-    for (st.shapes[0..st.shape_count]) |s| {
-        if (s.promotions > 0) evolved_n += 1;
-        if (s.stage >= 4) proven_n += 1;
-        total_explored += s.visited.count;
-        total_space += @max(s.space_size, s.visited.count);
-        if (s.baseline_us > 0 and s.active_us > 0) {
-            const weight: f64 = @floatFromInt(@max(s.calls, 1));
-            weighted_base += s.baseline_us * weight;
-            weighted_active += s.active_us * weight;
-            const gbs = @as(f64, @floatFromInt(s.weight_bytes)) / (s.active_us * 1e3);
-            if (gbs > peak_gbs) peak_gbs = gbs;
+    var summary_shapes: usize = st.shape_count;
+    if (st.shape_count > 0) {
+        for (st.shapes[0..st.shape_count]) |s| {
+            if (s.promotions > 0) evolved_n += 1;
+            if (s.stage >= 4) proven_n += 1;
+            total_explored += s.visited.count;
+            total_space += @max(s.space_size, s.visited.count);
+            if (s.baseline_us > 0 and s.active_us > 0) {
+                const weight: f64 = @floatFromInt(@max(s.calls, 1));
+                weighted_base += s.baseline_us * weight;
+                weighted_active += s.active_us * weight;
+                const gbs = @as(f64, @floatFromInt(s.weight_bytes)) / (s.active_us * 1e3);
+                if (gbs > peak_gbs) peak_gbs = gbs;
+            }
+        }
+    } else if (open_targets.len > 0) {
+        summary_shapes = open_targets.len;
+        for (open_targets) |t| {
+            const is_evolved = t.active_pipe != null;
+            if (is_evolved) evolved_n += 1;
+            if (is_evolved and t.witness_calls.load(.monotonic) > 0) proven_n += 1;
+            if (t.baseline_us > 0 and t.active_us > 0) {
+                const weight: f64 = @floatFromInt(@max(t.calls.load(.monotonic), 1));
+                weighted_base += t.baseline_us * weight;
+                weighted_active += t.active_us * weight;
+            }
         }
     }
     const overall_gain = if (weighted_base > 0) (weighted_base - weighted_active) / weighted_base * 100.0 else 0;
@@ -64,7 +79,7 @@ pub fn renderStatusJsonWithOpen(st: *st_mod.State, open_targets: []const open.Op
         st.policy.commit_gain_pct,
     });
     try o.print(",\"summary\":{{\"shapes\":{d},\"evolved\":{d},\"proven\":{d},\"max_gen\":{d},\"explored\":{d},\"space_total\":{d},\"compiled\":{d},\"promoted\":{d},\"rejected\":{d},\"transfers\":{d},\"breeds\":{d},\"forage_wins\":{d},\"exact_checks\":{d},\"exact_passes\":{d},\"overall_gain_pct\":{d:.2},\"baseline_decode_tps\":{d:.2},\"latest_decode_tps\":{d:.2},\"peak_decode_tps\":{d:.2},\"baseline_prefill_tps\":{d:.1},\"latest_prefill_tps\":{d:.1},\"peak_prefill_tps\":{d:.1}}}", .{
-        st.shape_count,
+        summary_shapes,
         evolved_n,
         proven_n,
         st.max_generation,

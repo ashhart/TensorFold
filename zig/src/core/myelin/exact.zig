@@ -1,5 +1,6 @@
 //! Myelin's exactness gate: what a candidate is fed, at which row counts it is checked, and what it may then serve.
 const std = @import("std");
+const open = @import("open_kernels.zig");
 
 /// A lane projection candidate is checked at every row count from 1 to this (or its test rows) and serves no more.
 pub const gate_rows: u32 = 64;
@@ -14,6 +15,16 @@ pub fn checkedRows(test_rows: u32, capacity: u32) u32 {
 /// Whether an open kernel may replace main's at a dispatch of `rows` rows.
 pub fn openServes(rows: u32) bool {
     return rows == open_rows;
+}
+
+/// Whether a Day-0 open kernel of `kind` serves `rows`: prefill kinds serve >=1; M=1 kinds serve 1 only.
+pub fn day0OpenServes(kind: open.OpenKind, rows: u32) bool {
+    if (rows == 0) return false;
+    return switch (kind) {
+        .day0_gemm, .day0_qmm, .day0_add_norm, .day0_silu_mul => rows >= 1,
+        .day0_gemv, .day0_gate_up, .day0_qmv, .day0_qmv_gate_up => rows == open_rows,
+        else => openServes(rows),
+    };
 }
 
 /// A dispatch of more rows than this, one 16-row block, takes its shape's wide slot whatever pass it belongs to.
@@ -72,6 +83,15 @@ test "a candidate serves only the rows it was checked at" {
     try std.testing.expectEqual(@as(u32, 1), checkedRows(64, 1)); // compact_m1
     try std.testing.expectEqual(@as(u32, 1), checkedRows(0, 128));
     try std.testing.expect(openServes(1) and !openServes(2) and !openServes(16) and !openServes(0));
+    try std.testing.expect(day0OpenServes(.day0_gemm, 1) and day0OpenServes(.day0_gemm, 64) and !day0OpenServes(.day0_gemm, 0));
+    try std.testing.expect(day0OpenServes(.day0_qmm, 1) and day0OpenServes(.day0_qmm, 128) and !day0OpenServes(.day0_qmm, 0));
+    try std.testing.expect(day0OpenServes(.day0_add_norm, 1) and day0OpenServes(.day0_add_norm, 64));
+    try std.testing.expect(day0OpenServes(.day0_silu_mul, 1) and day0OpenServes(.day0_silu_mul, 64));
+    try std.testing.expect(day0OpenServes(.day0_gemv, 1) and !day0OpenServes(.day0_gemv, 2));
+    try std.testing.expect(day0OpenServes(.day0_gate_up, 1) and !day0OpenServes(.day0_gate_up, 4));
+    try std.testing.expect(day0OpenServes(.day0_qmv, 1) and !day0OpenServes(.day0_qmv, 2));
+    try std.testing.expect(day0OpenServes(.day0_qmv_gate_up, 1) and !day0OpenServes(.day0_qmv_gate_up, 2));
+    try std.testing.expect(day0OpenServes(.norm_xs, 1) and !day0OpenServes(.norm_xs, 2));
 }
 
 test "decode rounds of one block keep their own slot; wider rounds and every prompt dispatch share the wide one" {
