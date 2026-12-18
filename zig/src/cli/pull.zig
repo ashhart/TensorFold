@@ -192,7 +192,7 @@ fn runWithProgress(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.
             try linkIntoSnapshot(a, io, snapshot_dir, e.path, blob_name);
             continue;
         }
-        const url = try std.fmt.allocPrint(a, "{s}/{s}/resolve/{s}/{s}", .{ auth.endpoint, repo, sha, e.path });
+        const url = try std.fmt.allocPrint(a, "{s}/{s}/resolve/{s}/{s}", .{ auth.endpoint, repo, sha, try single.encodeUrlPath(a, e.path) });
         if (e.sha256 != null and e.size >= sizes.threshold) {
             if (big_seen.get(blob_name)) |prev_size| {
                 if (prev_size != e.size) {
@@ -544,7 +544,7 @@ fn parseHex(comptime n: usize, text: []const u8) ?[n]u8 {
 
 /// One small file fetched whole into memory.
 fn fetchOne(a: Allocator, client: *std.http.Client, auth: Auth, repo: []const u8, sha: []const u8, path: []const u8) ![]u8 {
-    return getJson(a, client, auth, try std.fmt.allocPrint(a, "{s}/{s}/resolve/{s}/{s}", .{ auth.endpoint, repo, sha, path }), config_json_bytes);
+    return getJson(a, client, auth, try std.fmt.allocPrint(a, "{s}/{s}/resolve/{s}/{s}", .{ auth.endpoint, repo, sha, try single.encodeUrlPath(a, path) }), config_json_bytes);
 }
 
 /// One bounded hub answer, with its decompressed bytes capped independently of the transfer encoding.

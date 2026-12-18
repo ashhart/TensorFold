@@ -77,7 +77,7 @@ const Transport = struct {
                 return data;
             },
             .http => |h| {
-                const url = try std.fmt.allocPrint(t.a, "{s}/{s}", .{ h.base_url, rel_path });
+                const url = try std.fmt.allocPrint(t.a, "{s}/{s}", .{ h.base_url, try single.encodeUrlPath(t.a, rel_path) });
                 const link = try runs.resolve(t.a, h.client, h.auth, url);
                 const data = try httpGetFull(t.a, h.client, h.auth, link);
                 t.stats.bytes_fetched += data.len;
@@ -115,7 +115,7 @@ const Transport = struct {
                 }
             },
             .http => |h| {
-                const url = try std.fmt.allocPrint(t.a, "{s}/{s}", .{ h.base_url, rel_path });
+                const url = try std.fmt.allocPrint(t.a, "{s}/{s}", .{ h.base_url, try single.encodeUrlPath(t.a, rel_path) });
                 const link = try runs.resolve(t.a, h.client, h.auth, url);
                 var req: std.http.Client.Request = undefined;
                 var resp = try h.auth.send(h.client, &req, .GET, try std.Uri.parse(link), .{ .redirect_behavior = .not_allowed, .headers = .{ .accept_encoding = .{ .override = "identity" } } }, &.{});
@@ -154,7 +154,7 @@ const Transport = struct {
                 return out;
             },
             .http => |h| {
-                const url = try std.fmt.allocPrint(t.a, "{s}/{s}", .{ h.base_url, rel_path });
+                const url = try std.fmt.allocPrint(t.a, "{s}/{s}", .{ h.base_url, try single.encodeUrlPath(t.a, rel_path) });
                 const link = try runs.resolve(t.a, h.client, h.auth, url);
                 try httpGetRange(h.client, h.auth, link, off, out);
                 t.stats.bytes_fetched += out.len;
@@ -202,17 +202,23 @@ pub fn run(
         return 0;
     }
 
+    const is_http = std.mem.startsWith(u8, spec, "http://") or std.mem.startsWith(u8, spec, "https://");
+    const at = std.mem.indexOfScalar(u8, spec, '@');
+    const repo = if (at) |i| spec[0..i] else spec;
+    const rev = if (at) |i| spec[i + 1 ..] else "main";
+    if (!is_http and !hub.isRepoIdLike(repo)) {
+        try err_out.print("{s} is not a Hugging Face repo id (owner/name)\n", .{spec});
+        return 2;
+    }
+
     const auth = try Auth.init(aa, io, env, err_out) orelse return 1;
     if (!try pull.routes(aa, io, err_out, env)) return 2;
     var client = @import("pull_http.zig").client(aa, io);
     defer client.deinit();
 
-    const base_url = if (std.mem.startsWith(u8, spec, "http://") or std.mem.startsWith(u8, spec, "https://"))
+    const base_url = if (is_http)
         std.mem.trimEnd(u8, spec, "/")
     else blk: {
-        const at = std.mem.indexOfScalar(u8, spec, '@');
-        const repo = if (at) |i| spec[0..i] else spec;
-        const rev = if (at) |i| spec[i + 1 ..] else "main";
         const sha = pull.resolveRevision(aa, &client, out, auth, repo, rev) catch |e| {
             if (e == error.HubDenied) return auth.refuse(err_out, repo);
             try err_out.print("{s}@{s}: revision lookup failed ({t})\n", .{ repo, rev, e });

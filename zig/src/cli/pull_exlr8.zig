@@ -21,6 +21,10 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Write
     const at = std.mem.indexOfScalar(u8, spec, '@');
     const repo = if (at) |i| spec[0..i] else spec;
     const revision = if (at) |i| spec[i + 1 ..] else "main";
+    if (!hub.isRepoIdLike(repo)) {
+        try err_out.print("{s} is not a Hugging Face repo id (owner/name)\n", .{spec});
+        return 2;
+    }
     const auth = try Auth.init(a, io, env, err_out) orelse return 1;
     if (!try pull.routes(a, io, err_out, env)) return 2;
     var client = @import("pull_http.zig").client(a, io);
@@ -90,7 +94,7 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Write
     defer p.deinit(io);
     const targets = try a.alloc(runs.Target, p.targets.items.len);
     for (targets, p.targets.items) |*t, pt| t.* = .{
-        .url = try std.fmt.allocPrint(a, "{s}/{s}/resolve/{s}/{s}", .{ auth.endpoint, repo, sha, pt.rel }),
+        .url = try std.fmt.allocPrint(a, "{s}/{s}/resolve/{s}/{s}", .{ auth.endpoint, repo, sha, try single.encodeUrlPath(a, pt.rel) }),
         .path = try std.fs.path.join(a, &.{ o.dir, pt.rel }),
         .size = pt.size,
     };
@@ -122,7 +126,7 @@ fn fetchManifest(a: Allocator, io: std.Io, client: *std.http.Client, out: *std.I
 
     const tmp = try std.fs.path.join(a, &.{ dir, ".pull" });
     try hub.ensureDirPath(io, tmp);
-    const url = try std.fmt.allocPrint(a, "{s}/{s}/resolve/{s}/{s}", .{ auth.endpoint, repo, sha, entry.path });
+    const url = try std.fmt.allocPrint(a, "{s}/{s}/resolve/{s}/{s}", .{ auth.endpoint, repo, sha, try single.encodeUrlPath(a, entry.path) });
     const name = try single.downloadRetrying(a, io, client, auth, out, url, tmp, entry);
     const staged = try std.fs.path.join(a, &.{ tmp, name });
     const cwd = std.Io.Dir.cwd();
@@ -160,7 +164,7 @@ pub fn fetchWhole(a: Allocator, io: std.Io, client: *std.http.Client, out: *std.
         const final = try std.fs.path.join(a, &.{ dir, e.path });
         if (std.fs.path.dirname(final)) |parent| try hub.ensureDirPath(io, parent);
         if (try present(a, io, final, e, auth)) continue;
-        const url = try std.fmt.allocPrint(a, "{s}/{s}/resolve/{s}/{s}", .{ auth.endpoint, repo, sha, e.path });
+        const url = try std.fmt.allocPrint(a, "{s}/{s}/resolve/{s}/{s}", .{ auth.endpoint, repo, sha, try single.encodeUrlPath(a, e.path) });
         if (e.sha256 != null) {
             // the storage link, not the hub's: pieces then skip a redirect each
             const link = try runs.resolve(a, client, auth, url);
