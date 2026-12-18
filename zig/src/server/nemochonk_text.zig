@@ -1,0 +1,325 @@
+//! Native Mistral 5 (NemoChonk) Tekken v15 tokenizer & chat/reasoning renderer behind `model_text.Text`.
+const std = @import("std");
+const json = @import("json");
+const tokenizer = @import("tokenizer");
+const mt = @import("model_text.zig");
+
+const A = std.mem.Allocator;
+const Tekken = tokenizer.tekken.Tekken;
+
+const Segment = struct {
+    text: []const u8,
+    allow_special: bool,
+    request: bool,
+};
+
+pub fn present(io: std.Io, dir: []const u8) bool {
+    var buf: [4096]u8 = undefined;
+    const p_params = std.fmt.bufPrint(&buf, "{s}/params.json", .{dir}) catch return false;
+    const raw = std.Io.Dir.cwd().readFileAlloc(io, p_params, std.heap.page_allocator, .limited(2 * 1024 * 1024)) catch return false;
+    defer std.heap.page_allocator.free(raw);
+    if (std.mem.indexOf(u8, raw, "\"hybrid_layer_pattern\"") == null) return false;
+    if (std.mem.indexOf(u8, raw, "\"gdp\"") == null) return false;
+    const p_tek = std.fmt.bufPrint(&buf, "{s}/tekken.json", .{dir}) catch return false;
+    std.Io.Dir.cwd().access(io, p_tek, .{}) catch return false;
+    return true;
+}
+
+pub const NemochonkText = struct {
+    gpa: A,
+    tok: Tekken,
+    eos: [1]u32 = .{2}, // </s>
+
+    pub fn load(gpa: A, io: std.Io, dir: []const u8) !*NemochonkText {
+        const path = try std.fs.path.join(gpa, &.{ dir, "tekken.json" });
+        defer gpa.free(path);
+        const t = try gpa.create(NemochonkText);
+        errdefer gpa.destroy(t);
+        t.* = .{
+            .gpa = gpa,
+            .tok = try Tekken.load(gpa, io, path),
+        };
+        return t;
+    }
+
+    pub fn deinit(t: *NemochonkText) void {
+        t.tok.deinit();
+        t.gpa.destroy(t);
+    }
+
+    pub fn identity(t: *const NemochonkText) [32]u8 {
+        return t.tok.identity();
+    }
+
+    pub fn text(t: *NemochonkText) mt.Text {
+        return .{ .ctx = t, .vtable = &.{
+            .format = .template,
+            .encode = encode,
+            .encode_plain = plain,
+            .encode_masked = masked,
+            .decode = decode,
+            .token_id = tokenId,
+            .token_string = tokenString,
+            .token_bytes = tokenBytes,
+            .vocab_size = vocab,
+            .eos_ids = eosIds,
+            .render = render,
+            .template_source = source,
+            .special = special,
+            .added = added,
+        } };
+    }
+
+    fn self(ctx: *anyopaque) *NemochonkText {
+        return @ptrCast(@alignCast(ctx));
+    }
+
+    fn encoded(ctx: *anyopaque, a: A, s: []const u8, allow: bool) mt.Error![]u32 {
+        return self(ctx).tok.encodeAlloc(a, s, allow) catch error.OutOfMemory;
+    }
+
+    fn encode(ctx: *anyopaque, a: A, s: []const u8, add_special: bool) mt.Error![]u32 {
+        const body = try encoded(ctx, a, s, true);
+        if (!add_special) return body;
+        if (body.len > 0 and body[0] == 1) return body;
+        defer a.free(body);
+        const out = try a.alloc(u32, body.len + 1);
+        out[0] = 1; // <s>
+        @memcpy(out[1..], body);
+        return out;
+    }
+
+    fn plain(ctx: *anyopaque, a: A, s: []const u8) mt.Error![]u32 {
+        return encoded(ctx, a, s, false);
+    }
+
+    fn masked(ctx: *anyopaque, a: A, s: []const u8, spans: []const mt.Span, problem: *[]const u8) mt.Error![]u32 {
+        var out: std.ArrayList(u32) = .empty;
+        errdefer out.deinit(a);
+        var pos: usize = 0;
+        for (spans) |span| {
+            if (span[0] < pos or span[1] <= span[0] or span[1] > s.len) {
+                problem.* = "invalid NemoChonk request byte provenance";
+                return error.Template;
+            }
+            if (span[0] > pos) {
+                const ctrl = try encoded(ctx, a, s[pos..span[0]], true);
+                defer a.free(ctrl);
+                try out.appendSlice(a, ctrl);
+            }
+            const data = try encoded(ctx, a, s[span[0]..span[1]], false);
+            defer a.free(data);
+            try out.appendSlice(a, data);
+            pos = span[1];
+        }
+        if (pos < s.len) {
+            const rest = try encoded(ctx, a, s[pos..], true);
+            defer a.free(rest);
+            try out.appendSlice(a, rest);
+        }
+        return out.toOwnedSlice(a);
+    }
+
+    fn decode(ctx: *anyopaque, a: A, ids: []const u32) A.Error![]u8 {
+        const tok = &self(ctx).tok;
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(a);
+        for (ids) |id| {
+            if (tok.tokenBytes(id)) |bytes| {
+                try out.appendSlice(a, bytes);
+            } else if (id < tok.num_special) {
+                const s = tok.specials[id].str;
+                if (std.mem.eql(u8, s, "[TOOL_CALLS]") or std.mem.eql(u8, s, "[ARGS]") or std.mem.eql(u8, s, "[CALL_ID]")) {
+                    try out.appendSlice(a, s);
+                }
+            }
+        }
+        return out.toOwnedSlice(a);
+    }
+
+    fn tokenId(ctx: *anyopaque, piece: []const u8) ?u32 {
+        return self(ctx).tok.tokenId(piece);
+    }
+
+    fn tokenString(ctx: *anyopaque, a: A, id: u32) A.Error![]u8 {
+        return self(ctx).tok.tokenString(a, id);
+    }
+
+    fn tokenBytes(ctx: *anyopaque, a: A, id: u32) A.Error!?[]u8 {
+        return if (self(ctx).tok.tokenBytes(id)) |b| try a.dupe(u8, b) else null;
+    }
+
+    fn vocab(ctx: *anyopaque) u32 {
+        return self(ctx).tok.vocab_size;
+    }
+
+    fn eosIds(ctx: *anyopaque) []const u32 {
+        return &self(ctx).eos;
+    }
+
+    fn added(ctx: *anyopaque, id: u32) bool {
+        return self(ctx).tok.isAdded(id);
+    }
+
+    fn special(ctx: *anyopaque, id: u32) bool {
+        return self(ctx).tok.isSpecial(id);
+    }
+
+    fn source(_: *anyopaque) []const u8 {
+        return "enable_thinking reasoning_effort [\"low\",\"high\",\"max\"] native Mistral Tekken v15";
+    }
+
+    fn appendSeg(list: *std.ArrayList(Segment), a: A, s: []const u8, allow_special: bool, req: bool) A.Error!void {
+        if (s.len == 0) return;
+        try list.append(a, .{ .text = s, .allow_special = allow_special, .request = req });
+    }
+
+    fn contentText(a: A, val: ?json.Value) A.Error![]const u8 {
+        const v = val orelse return "";
+        switch (v) {
+            .string => |s| return s,
+            .array => |arr| {
+                var out: std.ArrayList(u8) = .empty;
+                for (arr) |part| {
+                    if (part == .object) {
+                        if (part.object.get("text")) |tv| if (tv == .string) {
+                            try out.appendSlice(a, tv.string);
+                        };
+                    } else if (part == .string) {
+                        try out.appendSlice(a, part.string);
+                    }
+                }
+                return out.toOwnedSlice(a);
+            },
+            else => return "",
+        }
+    }
+
+    fn mapEffort(effort: ?[]const u8) []const u8 {
+        const e = effort orelse return "high";
+        if (std.mem.eql(u8, e, "low") or std.mem.eql(u8, e, "minimal")) return "low";
+        if (std.mem.eql(u8, e, "max") or std.mem.eql(u8, e, "xhigh")) return "max";
+        return "high";
+    }
+
+    fn render(_: *anyopaque, a: A, messages: json.Value, options: mt.RenderOptions, problem: *[]const u8) mt.Error!mt.Rendered {
+        if (messages != .array) {
+            problem.* = "messages must be a JSON array";
+            return error.Template;
+        }
+        var segs: std.ArrayList(Segment) = .empty;
+        try appendSeg(&segs, a, "<s>", true, false);
+
+        // Collect leading system/developer prompt if present.
+        const items = messages.array;
+        var start_idx: usize = 0;
+        var sys_buf: std.ArrayList(u8) = .empty;
+        while (start_idx < items.len) : (start_idx += 1) {
+            const m = items[start_idx];
+            if (m != .object) break;
+            const role = if (m.object.get("role")) |rv| (if (rv == .string) rv.string else "") else "";
+            if (!std.mem.eql(u8, role, "system") and !std.mem.eql(u8, role, "developer")) break;
+            const txt = try contentText(a, m.object.get("content"));
+            if (txt.len > 0) {
+                if (sys_buf.items.len > 0) try sys_buf.appendSlice(a, "\n\n");
+                try sys_buf.appendSlice(a, txt);
+            }
+        }
+        if (sys_buf.items.len > 0) {
+            try appendSeg(&segs, a, "[SYSTEM_PROMPT]", true, false);
+            try appendSeg(&segs, a, sys_buf.items, false, true);
+            try appendSeg(&segs, a, "[/SYSTEM_PROMPT]", true, false);
+        }
+
+        // Model settings block (reasoning_effort: low / high / max; xhigh maps to max)
+        const effort_none = if (options.reasoning_effort) |e| std.mem.eql(u8, e, "none") else false;
+        if (!effort_none and (options.enable_thinking or options.reasoning_effort != null)) {
+            const eff = mapEffort(options.reasoning_effort);
+            const settings = try std.fmt.allocPrint(a, "{{\"reasoning_effort\":\"{s}\"}}", .{eff});
+            try appendSeg(&segs, a, "[MODEL_SETTINGS]", true, false);
+            try appendSeg(&segs, a, settings, false, false);
+            try appendSeg(&segs, a, "[/MODEL_SETTINGS]", true, false);
+        }
+
+        // Available tools block
+        if (options.tools) |tools| if (tools == .array and tools.array.len > 0) {
+            var aw: std.Io.Writer.Allocating = .init(a);
+            json.write(&aw.writer, tools, .{ .ascii = false, .compact = true }) catch return error.OutOfMemory;
+            const tools_json = aw.written();
+            try appendSeg(&segs, a, "[AVAILABLE_TOOLS]", true, false);
+            try appendSeg(&segs, a, tools_json, false, true);
+            try appendSeg(&segs, a, "[/AVAILABLE_TOOLS]", true, false);
+        };
+
+        // Conversation turns
+        var i: usize = start_idx;
+        while (i < items.len) : (i += 1) {
+            const m = items[i];
+            if (m != .object) {
+                problem.* = "each message must be an object";
+                return error.Template;
+            }
+            const role = if (m.object.get("role")) |rv| (if (rv == .string) rv.string else "") else "";
+            const txt = try contentText(a, m.object.get("content"));
+            if (std.mem.eql(u8, role, "user")) {
+                try appendSeg(&segs, a, "[INST]", true, false);
+                try appendSeg(&segs, a, txt, false, true);
+                try appendSeg(&segs, a, "[/INST]", true, false);
+            } else if (std.mem.eql(u8, role, "assistant")) {
+                const reasoning = try contentText(a, m.object.get("reasoning_content") orelse m.object.get("reasoning"));
+                if (reasoning.len > 0) {
+                    try appendSeg(&segs, a, "[THINK]", true, false);
+                    try appendSeg(&segs, a, reasoning, false, true);
+                    try appendSeg(&segs, a, "[/THINK]", true, false);
+                }
+                if (txt.len > 0) try appendSeg(&segs, a, txt, false, true);
+                if (m.object.get("tool_calls")) |tcs| if (tcs == .array) {
+                    for (tcs.array) |tc| if (tc == .object) {
+                        const fn_obj = tc.object.get("function") orelse continue;
+                        if (fn_obj != .object) continue;
+                        const name = if (fn_obj.object.get("name")) |nv| (if (nv == .string) nv.string else "") else "";
+                        const args = if (fn_obj.object.get("arguments")) |av| switch (av) {
+                            .string => |st| if (st.len > 0) st else "{}",
+                            .null => "{}",
+                            else => blk: {
+                                var aw: std.Io.Writer.Allocating = .init(a);
+                                json.write(&aw.writer, av, .{ .ascii = false, .compact = true }) catch return error.OutOfMemory;
+                                break :blk aw.written();
+                            },
+                        } else "{}";
+                        try appendSeg(&segs, a, "[TOOL_CALLS]", true, false);
+                        try appendSeg(&segs, a, name, false, true);
+                        try appendSeg(&segs, a, "[ARGS]", true, false);
+                        try appendSeg(&segs, a, args, false, true);
+                    };
+                };
+                try appendSeg(&segs, a, "</s>", true, false);
+            } else if (std.mem.eql(u8, role, "tool")) {
+                try appendSeg(&segs, a, "[TOOL_RESULTS]", true, false);
+                try appendSeg(&segs, a, "[TOOL_CONTENT]", true, false);
+                try appendSeg(&segs, a, txt, false, true);
+                try appendSeg(&segs, a, "[/TOOL_RESULTS]", true, false);
+            } else if (std.mem.eql(u8, role, "system") or std.mem.eql(u8, role, "developer")) {
+                try appendSeg(&segs, a, "[SYSTEM_PROMPT]", true, false);
+                try appendSeg(&segs, a, txt, false, true);
+                try appendSeg(&segs, a, "[/SYSTEM_PROMPT]", true, false);
+            }
+        }
+
+        if (effort_none or (!options.enable_thinking and options.reasoning_effort == null)) {
+            try appendSeg(&segs, a, "[THINK][/THINK]", true, false);
+        }
+
+        // Assemble text + spans + segments matching the native text provenance contract.
+        var bytes: std.ArrayList(u8) = .empty;
+        var spans: std.ArrayList(mt.Span) = .empty;
+        const cuts = try a.alloc(mt.Segment, segs.items.len);
+        for (segs.items, cuts) |s, *cut| {
+            const start = bytes.items.len;
+            try bytes.appendSlice(a, s.text);
+            cut.* = .{ .end = bytes.items.len, .allow_special = s.allow_special };
+            if (s.request) try spans.append(a, .{ start, bytes.items.len });
+        }
+        return .{ .text = bytes.items, .spans = spans.items, .segments = cuts };
+    }
+};
