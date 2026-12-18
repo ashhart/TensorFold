@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Wire exactness-sealed autotune profile receipt summaries (`tensorfold tune --summary`, `--show`, `--verify-profile`) and optional `/v1/status` live Silicon Ceiling % / Exactness Seal / Auto-Tuned Receipt telemetry into `tensorfold top` (#10389)
+
 - Standalone `engines/mlx_tf`: add Metal 4 staging, bounded QK4 pack-cache readback, Tekken BPE encoding init, and scoped Mistral tool handling (#10403)
 
 - feat(web): add Split-TTFT, 3-tier residency, and exactness seal live HUD on Monitor (#10399)
