@@ -63,6 +63,27 @@ pub const Kernels = struct {
     f_moe_prefill_bucket: cuda.Function,
     f_moe_mxfp4_fc1_prefill: cuda.Function,
     f_moe_mxfp4_fc2_prefill: cuda.Function,
+    // H2 (Signed Block-256 FWHT 2-Bit Lloyd-Max)
+    f_signed_fwht256_bf16: cuda.Function,
+    f_quant_mxfp4_to_h2: cuda.Function,
+    f_moe_h2_fc1_act: cuda.Function,
+    f_moe_h2_fc2_part: cuda.Function,
+    f_moe_h2_fc1_grouped: cuda.Function,
+    f_moe_h2_fc1_multi: cuda.Function,
+    f_moe_h2_fc2_grouped: cuda.Function,
+    f_moe_h2_fc2_multi: cuda.Function,
+    f_moe_h2_fc1_prefill: cuda.Function,
+    f_moe_h2_fc2_prefill: cuda.Function,
+    // H3 (Signed Block-256 FWHT 3-Bit Lloyd-Max, 14.64 dB SQNR)
+    f_quant_mxfp4_to_h3: cuda.Function,
+    f_moe_h3_fc1_act: cuda.Function,
+    f_moe_h3_fc2_part: cuda.Function,
+    f_moe_h3_fc1_grouped: cuda.Function,
+    f_moe_h3_fc1_multi: cuda.Function,
+    f_moe_h3_fc2_grouped: cuda.Function,
+    f_moe_h3_fc2_multi: cuda.Function,
+    f_moe_h3_fc1_prefill: cuda.Function,
+    f_moe_h3_fc2_prefill: cuda.Function,
 
     pub fn init(driver: *const cuda.Driver, fatbin_bytes: []const u8) !Kernels {
         const gpa = std.heap.c_allocator;
@@ -129,6 +150,25 @@ pub const Kernels = struct {
             .f_moe_prefill_bucket = try module.function("m5_moe_prefill_bucket"),
             .f_moe_mxfp4_fc1_prefill = try module.function("m5_moe_mxfp4_fc1_prefill"),
             .f_moe_mxfp4_fc2_prefill = try module.function("m5_moe_mxfp4_fc2_prefill"),
+            .f_signed_fwht256_bf16 = try module.function("m5_signed_fwht256_bf16"),
+            .f_quant_mxfp4_to_h2 = try module.function("m5_quant_mxfp4_to_h2"),
+            .f_moe_h2_fc1_act = try module.function("m5_moe_h2_fc1_act"),
+            .f_moe_h2_fc2_part = try module.function("m5_moe_h2_fc2_part"),
+            .f_moe_h2_fc1_grouped = try module.function("m5_moe_h2_fc1_grouped"),
+            .f_moe_h2_fc1_multi = try module.function("m5_moe_h2_fc1_multi"),
+            .f_moe_h2_fc2_grouped = try module.function("m5_moe_h2_fc2_grouped"),
+            .f_moe_h2_fc2_multi = try module.function("m5_moe_h2_fc2_multi"),
+            .f_moe_h2_fc1_prefill = try module.function("m5_moe_h2_fc1_prefill"),
+            .f_moe_h2_fc2_prefill = try module.function("m5_moe_h2_fc2_prefill"),
+            .f_quant_mxfp4_to_h3 = try module.function("m5_quant_mxfp4_to_h3"),
+            .f_moe_h3_fc1_act = try module.function("m5_moe_h3_fc1_act"),
+            .f_moe_h3_fc2_part = try module.function("m5_moe_h3_fc2_part"),
+            .f_moe_h3_fc1_grouped = try module.function("m5_moe_h3_fc1_grouped"),
+            .f_moe_h3_fc1_multi = try module.function("m5_moe_h3_fc1_multi"),
+            .f_moe_h3_fc2_grouped = try module.function("m5_moe_h3_fc2_grouped"),
+            .f_moe_h3_fc2_multi = try module.function("m5_moe_h3_fc2_multi"),
+            .f_moe_h3_fc1_prefill = try module.function("m5_moe_h3_fc1_prefill"),
+            .f_moe_h3_fc2_prefill = try module.function("m5_moe_h3_fc2_prefill"),
             .f_moe_mxfp4_fc2_grouped = blk: {
                 const f = try module.function("m5_moe_mxfp4_fc2_grouped");
                 try f.allowDynamicShared(65536);
@@ -573,5 +613,145 @@ pub const Kernels = struct {
         args.add(topk_weights); args.add(moe_part);
         args.add(@as(i32, @intCast(D_lat))); args.add(@as(i32, @intCast(H_exp)));
         try launch(self.f_moe_mxfp4_fc2_prefill, .{ .x = @intCast((D_lat + 7) / 8), .y = 512 }, .{ .x = 256 }, &args, stream);
+    }
+
+    pub fn signedFwht256Bf16(self: *const Kernels, x: abi.DevicePtr, n_vecs: usize, K: usize, stream: cuda.Stream) !void {
+        var args: cuda.Args = .{};
+        args.add(x);
+        args.add(@as(i32, @intCast(n_vecs)));
+        args.add(@as(i32, @intCast(K)));
+        try launch(self.f_signed_fwht256_bf16, .{ .x = @intCast(K / 256), .y = @intCast(n_vecs) }, .{ .x = 256 }, &args, stream);
+    }
+
+    pub fn quantMxfp4ToH2(self: *const Kernels, w_mxfp4: abi.DevicePtr, s_mxfp4: abi.DevicePtr, out_codes: abi.DevicePtr, out_scales: abi.DevicePtr, rows: usize, K: usize, stream: cuda.Stream) !void {
+        var args: cuda.Args = .{};
+        args.add(w_mxfp4);
+        args.add(s_mxfp4);
+        args.add(out_codes);
+        args.add(out_scales);
+        args.add(@as(i32, @intCast(rows)));
+        args.add(@as(i32, @intCast(K)));
+        try launch(self.f_quant_mxfp4_to_h2, .{ .x = @intCast(rows) }, .{ .x = 256 }, &args, stream);
+    }
+
+    pub fn moeH2Fc1Act(self: *const Kernels, x_latent: abi.DevicePtr, w1_ptrs: abi.DevicePtr, s1_ptrs: abi.DevicePtr, mid_out: abi.DevicePtr, T_topk: usize, topk: usize, H_exp: usize, D_lat: usize, clamp_scale: f32, stream: cuda.Stream) !void {
+        var args: cuda.Args = .{};
+        args.add(x_latent); args.add(w1_ptrs); args.add(s1_ptrs); args.add(mid_out);
+        args.add(@as(i32, @intCast(T_topk))); args.add(@as(i32, @intCast(topk)));
+        args.add(@as(i32, @intCast(H_exp))); args.add(@as(i32, @intCast(D_lat)));
+        args.add(clamp_scale);
+        try launch(self.f_moe_h2_fc1_act, .{ .x = @intCast((H_exp + 7) / 8), .y = @intCast(T_topk) }, .{ .x = 256 }, &args, stream);
+    }
+
+    pub fn moeH2Fc2Part(self: *const Kernels, mid_in: abi.DevicePtr, w2_ptrs: abi.DevicePtr, s2_ptrs: abi.DevicePtr, topk_weights: abi.DevicePtr, moe_part: abi.DevicePtr, T_topk: usize, D_lat: usize, H_exp: usize, stream: cuda.Stream) !void {
+        var args: cuda.Args = .{};
+        args.add(mid_in); args.add(w2_ptrs); args.add(s2_ptrs); args.add(topk_weights); args.add(moe_part);
+        args.add(@as(i32, @intCast(T_topk))); args.add(@as(i32, @intCast(D_lat))); args.add(@as(i32, @intCast(H_exp)));
+        try launch(self.f_moe_h2_fc2_part, .{ .x = @intCast((D_lat + 7) / 8), .y = @intCast(T_topk) }, .{ .x = 256 }, &args, stream);
+    }
+
+    pub fn moeH2Fc1Grouped(self: *const Kernels, x_latent: abi.DevicePtr, u_count: abi.DevicePtr, u_mask: abi.DevicePtr, u_slots: abi.DevicePtr, u_w1: abi.DevicePtr, u_s1: abi.DevicePtr, mid_out: abi.DevicePtr, max_u: usize, H_exp: usize, D_lat: usize, clamp_scale: f32, stream: cuda.Stream) !void {
+        var args: cuda.Args = .{};
+        args.add(x_latent); args.add(u_count); args.add(u_mask); args.add(u_slots);
+        args.add(u_w1); args.add(u_s1); args.add(mid_out);
+        args.add(@as(i32, @intCast(H_exp))); args.add(@as(i32, @intCast(D_lat))); args.add(clamp_scale);
+        try launch(self.f_moe_h2_fc1_grouped, .{ .x = @intCast((H_exp + 7) / 8), .y = @intCast(max_u) }, .{ .x = 256 }, &args, stream);
+        try launch(self.f_moe_h2_fc1_multi, .{ .x = @intCast((H_exp + 7) / 8), .y = @intCast(max_u / 2) }, .{ .x = 256 }, &args, stream);
+    }
+
+    pub fn moeH2Fc2Grouped(self: *const Kernels, mid_in: abi.DevicePtr, u_count: abi.DevicePtr, u_mask: abi.DevicePtr, u_slots: abi.DevicePtr, u_w2: abi.DevicePtr, u_s2: abi.DevicePtr, topk_weights: abi.DevicePtr, moe_part: abi.DevicePtr, max_u: usize, D_lat: usize, H_exp: usize, stream: cuda.Stream) !void {
+        var args: cuda.Args = .{};
+        args.add(mid_in); args.add(u_count); args.add(u_mask); args.add(u_slots);
+        args.add(u_w2); args.add(u_s2); args.add(topk_weights); args.add(moe_part);
+        args.add(@as(i32, @intCast(D_lat))); args.add(@as(i32, @intCast(H_exp)));
+        try launch(self.f_moe_h2_fc2_grouped, .{ .x = @intCast((D_lat + 7) / 8), .y = @intCast(max_u) }, .{ .x = 256 }, &args, stream);
+        try launch(self.f_moe_h2_fc2_multi, .{ .x = @intCast((D_lat + 7) / 8), .y = @intCast(max_u / 2) }, .{ .x = 256 }, &args, stream);
+    }
+
+    pub fn moeH2Fc1Prefill(self: *const Kernels, x_latent: abi.DevicePtr, active_exps: abi.DevicePtr, active_count: abi.DevicePtr, exp_offsets: abi.DevicePtr, sorted_slots: abi.DevicePtr, base_w1: abi.DevicePtr, stride_w1: usize, base_s1: abi.DevicePtr, stride_s1: usize, mid_out: abi.DevicePtr, H_exp: usize, D_lat: usize, topk: usize, clamp_scale: f32, stream: cuda.Stream) !void {
+        var args: cuda.Args = .{};
+        args.add(x_latent); args.add(active_exps); args.add(active_count);
+        args.add(exp_offsets); args.add(sorted_slots);
+        args.add(base_w1); args.add(@as(u64, @intCast(stride_w1)));
+        args.add(base_s1); args.add(@as(u64, @intCast(stride_s1)));
+        args.add(mid_out);
+        args.add(@as(i32, @intCast(H_exp))); args.add(@as(i32, @intCast(D_lat))); args.add(@as(i32, @intCast(topk)));
+        args.add(clamp_scale);
+        try launch(self.f_moe_h2_fc1_prefill, .{ .x = @intCast((H_exp + 7) / 8), .y = 512 }, .{ .x = 256 }, &args, stream);
+    }
+
+    pub fn moeH2Fc2Prefill(self: *const Kernels, mid_in: abi.DevicePtr, active_exps: abi.DevicePtr, active_count: abi.DevicePtr, exp_offsets: abi.DevicePtr, sorted_slots: abi.DevicePtr, base_w2: abi.DevicePtr, stride_w2: usize, base_s2: abi.DevicePtr, stride_s2: usize, topk_weights: abi.DevicePtr, moe_part: abi.DevicePtr, D_lat: usize, H_exp: usize, stream: cuda.Stream) !void {
+        var args: cuda.Args = .{};
+        args.add(mid_in); args.add(active_exps); args.add(active_count);
+        args.add(exp_offsets); args.add(sorted_slots);
+        args.add(base_w2); args.add(@as(u64, @intCast(stride_w2)));
+        args.add(base_s2); args.add(@as(u64, @intCast(stride_s2)));
+        args.add(topk_weights); args.add(moe_part);
+        args.add(@as(i32, @intCast(D_lat))); args.add(@as(i32, @intCast(H_exp)));
+        try launch(self.f_moe_h2_fc2_prefill, .{ .x = @intCast((D_lat + 7) / 8), .y = 512 }, .{ .x = 256 }, &args, stream);
+    }
+
+    pub fn quantMxfp4ToH3(self: *const Kernels, w_mxfp4: abi.DevicePtr, s_mxfp4: abi.DevicePtr, out_codes: abi.DevicePtr, out_scales: abi.DevicePtr, rows: usize, K: usize, stream: cuda.Stream) !void {
+        var args: cuda.Args = .{};
+        args.add(w_mxfp4); args.add(s_mxfp4); args.add(out_codes); args.add(out_scales);
+        args.add(@as(i32, @intCast(rows))); args.add(@as(i32, @intCast(K)));
+        try launch(self.f_quant_mxfp4_to_h3, .{ .x = @intCast(rows) }, .{ .x = 256 }, &args, stream);
+    }
+
+    pub fn moeH3Fc1Act(self: *const Kernels, x_latent: abi.DevicePtr, w1_ptrs: abi.DevicePtr, s1_ptrs: abi.DevicePtr, mid_out: abi.DevicePtr, T_topk: usize, topk: usize, H_exp: usize, D_lat: usize, clamp_scale: f32, stream: cuda.Stream) !void {
+        var args: cuda.Args = .{};
+        args.add(x_latent); args.add(w1_ptrs); args.add(s1_ptrs); args.add(mid_out);
+        args.add(@as(i32, @intCast(T_topk))); args.add(@as(i32, @intCast(topk)));
+        args.add(@as(i32, @intCast(H_exp))); args.add(@as(i32, @intCast(D_lat)));
+        args.add(clamp_scale);
+        try launch(self.f_moe_h3_fc1_act, .{ .x = @intCast((H_exp + 7) / 8), .y = @intCast(T_topk) }, .{ .x = 256 }, &args, stream);
+    }
+
+    pub fn moeH3Fc2Part(self: *const Kernels, mid_in: abi.DevicePtr, w2_ptrs: abi.DevicePtr, s2_ptrs: abi.DevicePtr, topk_weights: abi.DevicePtr, moe_part: abi.DevicePtr, T_topk: usize, D_lat: usize, H_exp: usize, stream: cuda.Stream) !void {
+        var args: cuda.Args = .{};
+        args.add(mid_in); args.add(w2_ptrs); args.add(s2_ptrs); args.add(topk_weights); args.add(moe_part);
+        args.add(@as(i32, @intCast(T_topk))); args.add(@as(i32, @intCast(D_lat))); args.add(@as(i32, @intCast(H_exp)));
+        try launch(self.f_moe_h3_fc2_part, .{ .x = @intCast((D_lat + 7) / 8), .y = @intCast(T_topk) }, .{ .x = 256 }, &args, stream);
+    }
+
+    pub fn moeH3Fc1Grouped(self: *const Kernels, x_latent: abi.DevicePtr, u_count: abi.DevicePtr, u_mask: abi.DevicePtr, u_slots: abi.DevicePtr, u_w1: abi.DevicePtr, u_s1: abi.DevicePtr, mid_out: abi.DevicePtr, max_u: usize, H_exp: usize, D_lat: usize, clamp_scale: f32, stream: cuda.Stream) !void {
+        var args: cuda.Args = .{};
+        args.add(x_latent); args.add(u_count); args.add(u_mask); args.add(u_slots);
+        args.add(u_w1); args.add(u_s1); args.add(mid_out);
+        args.add(@as(i32, @intCast(H_exp))); args.add(@as(i32, @intCast(D_lat))); args.add(clamp_scale);
+        try launch(self.f_moe_h3_fc1_grouped, .{ .x = @intCast((H_exp + 31) / 32), .y = @intCast(max_u) }, .{ .x = 256 }, &args, stream);
+        try launch(self.f_moe_h3_fc1_multi, .{ .x = @intCast((H_exp + 31) / 32), .y = @intCast(max_u / 2) }, .{ .x = 256 }, &args, stream);
+    }
+
+    pub fn moeH3Fc2Grouped(self: *const Kernels, mid_in: abi.DevicePtr, u_count: abi.DevicePtr, u_mask: abi.DevicePtr, u_slots: abi.DevicePtr, u_w2: abi.DevicePtr, u_s2: abi.DevicePtr, topk_weights: abi.DevicePtr, moe_part: abi.DevicePtr, max_u: usize, D_lat: usize, H_exp: usize, stream: cuda.Stream) !void {
+        var args: cuda.Args = .{};
+        args.add(mid_in); args.add(u_count); args.add(u_mask); args.add(u_slots);
+        args.add(u_w2); args.add(u_s2); args.add(topk_weights); args.add(moe_part);
+        args.add(@as(i32, @intCast(D_lat))); args.add(@as(i32, @intCast(H_exp)));
+        try launch(self.f_moe_h3_fc2_grouped, .{ .x = @intCast((D_lat + 15) / 16), .y = @intCast(max_u) }, .{ .x = 256 }, &args, stream);
+        try launch(self.f_moe_h3_fc2_multi, .{ .x = @intCast((D_lat + 15) / 16), .y = @intCast(max_u / 2) }, .{ .x = 256 }, &args, stream);
+    }
+
+    pub fn moeH3Fc1Prefill(self: *const Kernels, x_latent: abi.DevicePtr, active_exps: abi.DevicePtr, active_count: abi.DevicePtr, exp_offsets: abi.DevicePtr, sorted_slots: abi.DevicePtr, base_w1: abi.DevicePtr, stride_w1: usize, base_s1: abi.DevicePtr, stride_s1: usize, mid_out: abi.DevicePtr, H_exp: usize, D_lat: usize, topk: usize, clamp_scale: f32, stream: cuda.Stream) !void {
+        var args: cuda.Args = .{};
+        args.add(x_latent); args.add(active_exps); args.add(active_count);
+        args.add(exp_offsets); args.add(sorted_slots);
+        args.add(base_w1); args.add(@as(u64, @intCast(stride_w1)));
+        args.add(base_s1); args.add(@as(u64, @intCast(stride_s1)));
+        args.add(mid_out);
+        args.add(@as(i32, @intCast(H_exp))); args.add(@as(i32, @intCast(D_lat))); args.add(@as(i32, @intCast(topk)));
+        args.add(clamp_scale);
+        try launch(self.f_moe_h3_fc1_prefill, .{ .x = @intCast((H_exp + 7) / 8), .y = 512 }, .{ .x = 256 }, &args, stream);
+    }
+
+    pub fn moeH3Fc2Prefill(self: *const Kernels, mid_in: abi.DevicePtr, active_exps: abi.DevicePtr, active_count: abi.DevicePtr, exp_offsets: abi.DevicePtr, sorted_slots: abi.DevicePtr, base_w2: abi.DevicePtr, stride_w2: usize, base_s2: abi.DevicePtr, stride_s2: usize, topk_weights: abi.DevicePtr, moe_part: abi.DevicePtr, D_lat: usize, H_exp: usize, stream: cuda.Stream) !void {
+        var args: cuda.Args = .{};
+        args.add(mid_in); args.add(active_exps); args.add(active_count);
+        args.add(exp_offsets); args.add(sorted_slots);
+        args.add(base_w2); args.add(@as(u64, @intCast(stride_w2)));
+        args.add(base_s2); args.add(@as(u64, @intCast(stride_s2)));
+        args.add(topk_weights); args.add(moe_part);
+        args.add(@as(i32, @intCast(D_lat))); args.add(@as(i32, @intCast(H_exp)));
+        try launch(self.f_moe_h3_fc2_prefill, .{ .x = @intCast((D_lat + 7) / 8), .y = 512 }, .{ .x = 256 }, &args, stream);
     }
 };

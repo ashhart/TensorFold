@@ -49,6 +49,8 @@ pub const MtpStats = struct {
 pub const TokenCallback = *const fn (ctx: *anyopaque, tok_id: u32) void;
 
 pub const Engine = struct {
+    route_saliency: ?[][512]f64 = null,
+    route_counts: ?[][512]u64 = null,
     gpa: Allocator,
     driver: *const cuda.Driver,
     cfg: *const config.ModelConfig,
@@ -381,6 +383,21 @@ pub const Engine = struct {
                     const h_topk = self.h_topk_pin.slice(i32);
                     try self.d_topk_ids.downloadAsync(0, std.mem.sliceAsBytes(h_topk[0..n_slots]), self.stream.handle);
                     try self.stream.synchronize();
+                    if (self.route_saliency) |rs| {
+                        if (self.route_counts) |rc| {
+                            var h_wts_pf: [256 * 10]f32 = undefined;
+                            if (n_slots <= h_wts_pf.len) {
+                                try self.d_topk_weights.download(0, std.mem.sliceAsBytes(h_wts_pf[0..n_slots]));
+                                for (0..n_slots) |si| {
+                                    const peid: usize = @intCast(h_topk[si]);
+                                    if (peid < 512) {
+                                        rs[moe_idx][peid] += @as(f64, h_wts_pf[si]);
+                                        rc[moe_idx][peid] += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     cache.beginLayerPrefetch(moe_idx, h_topk[0..n_slots], ssd_ptrs_buf[0..n_slots]);
                     ssd_prefetched = true;
                 }
@@ -458,8 +475,27 @@ pub const Engine = struct {
 
                         const n_slots = T * cfg.moe_topk;
                         if (!ssd_prefetched) {
-                            try k.linear(router_in, m.gate, self.d_router_logits.ptr, T, cfg.moe_num_experts, D, true, self.stream);
-                            try k.moeRoute(self.d_router_logits.ptr, m.router_biases, self.d_topk_ids.ptr, self.d_topk_weights.ptr, T, cfg.moe_num_experts, cfg.moe_topk, cfg.moe_routed_scale, cfg.moe_bias_space == .logit, self.stream);
+                            try k.linear(router_in, m.gate, self.d_router_logits.ptr, T, m.num_experts, D, true, self.stream);
+                            try k.moeRoute(self.d_router_logits.ptr, m.router_biases, self.d_topk_ids.ptr, self.d_topk_weights.ptr, T, m.num_experts, cfg.moe_topk, cfg.moe_routed_scale, cfg.moe_bias_space == .logit, self.stream);
+                        if (self.route_saliency) |rs| {
+                            if (self.route_counts) |rc| {
+                                try self.stream.synchronize();
+                                var h_ids: [256 * 10]i32 = undefined;
+                                var h_wts: [256 * 10]f32 = undefined;
+                                const n_sl = T * cfg.moe_topk;
+                                if (n_sl <= h_ids.len) {
+                                    try self.d_topk_ids.download(0, std.mem.sliceAsBytes(h_ids[0..n_sl]));
+                                    try self.d_topk_weights.download(0, std.mem.sliceAsBytes(h_wts[0..n_sl]));
+                                    for (0..n_sl) |si| {
+                                        const eid: usize = @intCast(h_ids[si]);
+                                        if (eid < 512) {
+                                            rs[moe_idx][eid] += @as(f64, h_wts[si]);
+                                            rc[moe_idx][eid] += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
                             const h_topk = self.h_topk_pin.slice(i32);
                             try self.d_topk_ids.downloadAsync(0, std.mem.sliceAsBytes(h_topk[0..n_slots]), self.stream.handle);
                             try self.stream.synchronize();
@@ -485,14 +521,70 @@ pub const Engine = struct {
                         try k.linear(self.d_latent_norm.ptr, m.up_proj, self.d_routed_out.ptr, T, D, cfg.moe_latent_dim, false, self.stream);
                         try k.wideWrite(self.d_streams.ptr, self.d_shared_out.ptr, self.d_routed_out.ptr, bw.ffn_conn.write_logit, bw.ffn_conn.retention_logit, T, D, cfg.num_residuals, cfg.max_forget, self.stream);
                     } else {
-                        try k.linear(router_in, m.gate, self.d_router_logits.ptr, T, cfg.moe_num_experts, D, true, self.stream);
+                        try k.linear(router_in, m.gate, self.d_router_logits.ptr, T, m.num_experts, D, true, self.stream);
                         if (parity != null and !first_moe_captured) {
                             first_moe_captured = true;
                             parity.?.moe0_router_logits = try self.dumpF32(self.d_router_logits.ptr, T * cfg.moe_num_experts);
                         }
-                        try k.moeRoute(self.d_router_logits.ptr, m.router_biases, self.d_topk_ids.ptr, self.d_topk_weights.ptr, T, cfg.moe_num_experts, cfg.moe_topk, cfg.moe_routed_scale, cfg.moe_bias_space == .logit, self.stream);
+                        try k.moeRoute(self.d_router_logits.ptr, m.router_biases, self.d_topk_ids.ptr, self.d_topk_weights.ptr, T, m.num_experts, cfg.moe_topk, cfg.moe_routed_scale, cfg.moe_bias_space == .logit, self.stream);
+                        if (self.route_saliency) |rs| {
+                            if (self.route_counts) |rc| {
+                                try self.stream.synchronize();
+                                var h_ids: [256 * 10]i32 = undefined;
+                                var h_wts: [256 * 10]f32 = undefined;
+                                const n_sl = T * cfg.moe_topk;
+                                if (n_sl <= h_ids.len) {
+                                    try self.d_topk_ids.download(0, std.mem.sliceAsBytes(h_ids[0..n_sl]));
+                                    try self.d_topk_weights.download(0, std.mem.sliceAsBytes(h_wts[0..n_sl]));
+                                    for (0..n_sl) |si| {
+                                        const eid: usize = @intCast(h_ids[si]);
+                                        if (eid < 512) {
+                                            rs[moe_idx][eid] += @as(f64, h_wts[si]);
+                                            rc[moe_idx][eid] += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         try k.linear(router_in, m.down_proj, self.d_latent_in.ptr, T, cfg.moe_latent_dim, D, false, self.stream);
-                        if (T >= 2 and T <= 4) {
+                        if (self.w.experts_h2 or self.w.experts_h3) {
+                            const is_h3 = self.w.experts_h3;
+                            try k.signedFwht256Bf16(self.d_latent_in.ptr, T, cfg.moe_latent_dim, self.stream);
+                            if (T >= 2 and T <= 4) {
+                                try k.moeGroupUniqueResident(self.d_topk_ids.ptr, m.w1_codes, m.stride_w1_codes, m.w1_scales, m.stride_w1_scales, m.w2_codes, m.stride_w2_codes, m.w2_scales, m.stride_w2_scales, self.d_u_count.ptr, self.d_u_mask.ptr, self.d_u_slots.ptr, self.d_w1_ptrs.ptr, self.d_s1_ptrs.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, T, cfg.moe_topk, self.stream);
+                                if (is_h3) {
+                                    try k.moeH3Fc1Grouped(self.d_latent_in.ptr, self.d_u_count.ptr, self.d_u_mask.ptr, self.d_u_slots.ptr, self.d_w1_ptrs.ptr, self.d_s1_ptrs.ptr, self.d_moe_mid.ptr, T * cfg.moe_topk, cfg.moe_expert_hidden_dim, cfg.moe_latent_dim, cfg.clamp_scale, self.stream);
+                                    try k.signedFwht256Bf16(self.d_moe_mid.ptr, T * cfg.moe_topk, cfg.moe_expert_hidden_dim, self.stream);
+                                    try k.moeH3Fc2Grouped(self.d_moe_mid.ptr, self.d_u_count.ptr, self.d_u_mask.ptr, self.d_u_slots.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, self.d_topk_weights.ptr, self.d_moe_part.ptr, T * cfg.moe_topk, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
+                                } else {
+                                    try k.moeH2Fc1Grouped(self.d_latent_in.ptr, self.d_u_count.ptr, self.d_u_mask.ptr, self.d_u_slots.ptr, self.d_w1_ptrs.ptr, self.d_s1_ptrs.ptr, self.d_moe_mid.ptr, T * cfg.moe_topk, cfg.moe_expert_hidden_dim, cfg.moe_latent_dim, cfg.clamp_scale, self.stream);
+                                    try k.signedFwht256Bf16(self.d_moe_mid.ptr, T * cfg.moe_topk, cfg.moe_expert_hidden_dim, self.stream);
+                                    try k.moeH2Fc2Grouped(self.d_moe_mid.ptr, self.d_u_count.ptr, self.d_u_mask.ptr, self.d_u_slots.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, self.d_topk_weights.ptr, self.d_moe_part.ptr, T * cfg.moe_topk, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
+                                }
+                            } else if (T > 4) {
+                                try k.moePrefillBucket(self.d_topk_ids.ptr, self.d_pf_counts.ptr, self.d_pf_offsets.ptr, self.d_pf_active.ptr, self.d_pf_act_cnt.ptr, self.d_pf_sorted.ptr, T * cfg.moe_topk, self.stream);
+                                if (is_h3) {
+                                    try k.moeH3Fc1Prefill(self.d_latent_in.ptr, self.d_pf_active.ptr, self.d_pf_act_cnt.ptr, self.d_pf_offsets.ptr, self.d_pf_sorted.ptr, m.w1_codes, m.stride_w1_codes, m.w1_scales, m.stride_w1_scales, self.d_moe_mid.ptr, cfg.moe_expert_hidden_dim, cfg.moe_latent_dim, cfg.moe_topk, cfg.clamp_scale, self.stream);
+                                    try k.signedFwht256Bf16(self.d_moe_mid.ptr, T * cfg.moe_topk, cfg.moe_expert_hidden_dim, self.stream);
+                                    try k.moeH3Fc2Prefill(self.d_moe_mid.ptr, self.d_pf_active.ptr, self.d_pf_act_cnt.ptr, self.d_pf_offsets.ptr, self.d_pf_sorted.ptr, m.w2_codes, m.stride_w2_codes, m.w2_scales, m.stride_w2_scales, self.d_topk_weights.ptr, self.d_moe_part.ptr, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
+                                } else {
+                                    try k.moeH2Fc1Prefill(self.d_latent_in.ptr, self.d_pf_active.ptr, self.d_pf_act_cnt.ptr, self.d_pf_offsets.ptr, self.d_pf_sorted.ptr, m.w1_codes, m.stride_w1_codes, m.w1_scales, m.stride_w1_scales, self.d_moe_mid.ptr, cfg.moe_expert_hidden_dim, cfg.moe_latent_dim, cfg.moe_topk, cfg.clamp_scale, self.stream);
+                                    try k.signedFwht256Bf16(self.d_moe_mid.ptr, T * cfg.moe_topk, cfg.moe_expert_hidden_dim, self.stream);
+                                    try k.moeH2Fc2Prefill(self.d_moe_mid.ptr, self.d_pf_active.ptr, self.d_pf_act_cnt.ptr, self.d_pf_offsets.ptr, self.d_pf_sorted.ptr, m.w2_codes, m.stride_w2_codes, m.w2_scales, m.stride_w2_scales, self.d_topk_weights.ptr, self.d_moe_part.ptr, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
+                                }
+                            } else {
+                                try k.moeFillResidentPtrs(self.d_topk_ids.ptr, m.w1_codes, m.stride_w1_codes, m.w1_scales, m.stride_w1_scales, m.w2_codes, m.stride_w2_codes, m.w2_scales, m.stride_w2_scales, self.d_w1_ptrs.ptr, self.d_s1_ptrs.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, T * cfg.moe_topk, self.stream);
+                                if (is_h3) {
+                                    try k.moeH3Fc1Act(self.d_latent_in.ptr, self.d_w1_ptrs.ptr, self.d_s1_ptrs.ptr, self.d_moe_mid.ptr, T * cfg.moe_topk, cfg.moe_topk, cfg.moe_expert_hidden_dim, cfg.moe_latent_dim, cfg.clamp_scale, self.stream);
+                                    try k.signedFwht256Bf16(self.d_moe_mid.ptr, T * cfg.moe_topk, cfg.moe_expert_hidden_dim, self.stream);
+                                    try k.moeH3Fc2Part(self.d_moe_mid.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, self.d_topk_weights.ptr, self.d_moe_part.ptr, T * cfg.moe_topk, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
+                                } else {
+                                    try k.moeH2Fc1Act(self.d_latent_in.ptr, self.d_w1_ptrs.ptr, self.d_s1_ptrs.ptr, self.d_moe_mid.ptr, T * cfg.moe_topk, cfg.moe_topk, cfg.moe_expert_hidden_dim, cfg.moe_latent_dim, cfg.clamp_scale, self.stream);
+                                    try k.signedFwht256Bf16(self.d_moe_mid.ptr, T * cfg.moe_topk, cfg.moe_expert_hidden_dim, self.stream);
+                                    try k.moeH2Fc2Part(self.d_moe_mid.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, self.d_topk_weights.ptr, self.d_moe_part.ptr, T * cfg.moe_topk, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
+                                }
+                            }
+                        } else if (T >= 2 and T <= 4) {
                             try k.moeGroupUniqueResident(self.d_topk_ids.ptr, m.w1_codes, m.stride_w1_codes, m.w1_scales, m.stride_w1_scales, m.w2_codes, m.stride_w2_codes, m.w2_scales, m.stride_w2_scales, self.d_u_count.ptr, self.d_u_mask.ptr, self.d_u_slots.ptr, self.d_w1_ptrs.ptr, self.d_s1_ptrs.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, T, cfg.moe_topk, self.stream);
                             try k.moeMxfp4Fc1Grouped(self.d_latent_in.ptr, self.d_u_count.ptr, self.d_u_mask.ptr, self.d_u_slots.ptr, self.d_w1_ptrs.ptr, self.d_s1_ptrs.ptr, self.d_moe_mid.ptr, T * cfg.moe_topk, cfg.moe_expert_hidden_dim, cfg.moe_latent_dim, cfg.clamp_scale, self.stream);
                             try k.moeMxfp4Fc2Grouped(self.d_moe_mid.ptr, self.d_u_count.ptr, self.d_u_mask.ptr, self.d_u_slots.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, self.d_topk_weights.ptr, self.d_moe_part.ptr, T * cfg.moe_topk, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
@@ -570,12 +662,44 @@ pub const Engine = struct {
 
         const m = mtp.moe;
         const router_in = if (cfg.mtp_shortcut_moe) self.d_shortcut.ptr else self.d_normed.ptr;
-        try k.linear(router_in, m.gate, self.d_router_logits.ptr, T, cfg.moe_num_experts, D, true, self.stream);
-        try k.moeRoute(self.d_router_logits.ptr, m.router_biases, self.d_topk_ids.ptr, self.d_topk_weights.ptr, T, cfg.moe_num_experts, cfg.moe_topk, cfg.moe_routed_scale, cfg.moe_bias_space == .logit, self.stream);
+        try k.linear(router_in, m.gate, self.d_router_logits.ptr, T, m.num_experts, D, true, self.stream);
+        try k.moeRoute(self.d_router_logits.ptr, m.router_biases, self.d_topk_ids.ptr, self.d_topk_weights.ptr, T, m.num_experts, cfg.moe_topk, cfg.moe_routed_scale, cfg.moe_bias_space == .logit, self.stream);
+                        if (self.route_saliency) |rs| {
+                            if (self.route_counts) |rc| {
+                                try self.stream.synchronize();
+                                var h_ids: [256 * 10]i32 = undefined;
+                                var h_wts: [256 * 10]f32 = undefined;
+                                const n_sl = T * cfg.moe_topk;
+                                if (n_sl <= h_ids.len) {
+                                    try self.d_topk_ids.download(0, std.mem.sliceAsBytes(h_ids[0..n_sl]));
+                                    try self.d_topk_weights.download(0, std.mem.sliceAsBytes(h_wts[0..n_sl]));
+                                    for (0..n_sl) |si| {
+                                        const eid: usize = @intCast(h_ids[si]);
+                                        if (eid < 512) {
+                                            rs[rs.len - 1][eid] += @as(f64, h_wts[si]);
+                                            rc[rc.len - 1][eid] += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
         try k.linear(router_in, m.down_proj, self.d_latent_in.ptr, T, cfg.moe_latent_dim, D, false, self.stream);
         try k.moeFillResidentPtrs(self.d_topk_ids.ptr, m.w1_codes, m.stride_w1_codes, m.w1_scales, m.stride_w1_scales, m.w2_codes, m.stride_w2_codes, m.w2_scales, m.stride_w2_scales, self.d_w1_ptrs.ptr, self.d_s1_ptrs.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, T * cfg.moe_topk, self.stream);
-        try k.moeMxfp4Fc1Act(self.d_latent_in.ptr, self.d_w1_ptrs.ptr, self.d_s1_ptrs.ptr, self.d_moe_mid.ptr, T * cfg.moe_topk, cfg.moe_topk, cfg.moe_expert_hidden_dim, cfg.moe_latent_dim, cfg.clamp_scale, self.stream);
-        try k.moeMxfp4Fc2Part(self.d_moe_mid.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, self.d_topk_weights.ptr, self.d_moe_part.ptr, T * cfg.moe_topk, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
+        if (self.w.experts_h2 or self.w.experts_h3) {
+            try k.signedFwht256Bf16(self.d_latent_in.ptr, T, cfg.moe_latent_dim, self.stream);
+            if (self.w.experts_h3) {
+                try k.moeH3Fc1Act(self.d_latent_in.ptr, self.d_w1_ptrs.ptr, self.d_s1_ptrs.ptr, self.d_moe_mid.ptr, T * cfg.moe_topk, cfg.moe_topk, cfg.moe_expert_hidden_dim, cfg.moe_latent_dim, cfg.clamp_scale, self.stream);
+                try k.signedFwht256Bf16(self.d_moe_mid.ptr, T * cfg.moe_topk, cfg.moe_expert_hidden_dim, self.stream);
+                try k.moeH3Fc2Part(self.d_moe_mid.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, self.d_topk_weights.ptr, self.d_moe_part.ptr, T * cfg.moe_topk, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
+            } else {
+                try k.moeH2Fc1Act(self.d_latent_in.ptr, self.d_w1_ptrs.ptr, self.d_s1_ptrs.ptr, self.d_moe_mid.ptr, T * cfg.moe_topk, cfg.moe_topk, cfg.moe_expert_hidden_dim, cfg.moe_latent_dim, cfg.clamp_scale, self.stream);
+                try k.signedFwht256Bf16(self.d_moe_mid.ptr, T * cfg.moe_topk, cfg.moe_expert_hidden_dim, self.stream);
+                try k.moeH2Fc2Part(self.d_moe_mid.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, self.d_topk_weights.ptr, self.d_moe_part.ptr, T * cfg.moe_topk, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
+            }
+        } else {
+            try k.moeMxfp4Fc1Act(self.d_latent_in.ptr, self.d_w1_ptrs.ptr, self.d_s1_ptrs.ptr, self.d_moe_mid.ptr, T * cfg.moe_topk, cfg.moe_topk, cfg.moe_expert_hidden_dim, cfg.moe_latent_dim, cfg.clamp_scale, self.stream);
+            try k.moeMxfp4Fc2Part(self.d_moe_mid.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, self.d_topk_weights.ptr, self.d_moe_part.ptr, T * cfg.moe_topk, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
+        }
         try k.moeReduceRms(self.d_moe_part.ptr, m.routed_norm, self.d_latent_norm.ptr, T, cfg.moe_topk, cfg.moe_latent_dim, cfg.norm_eps, self.stream);
         try k.linear(self.d_latent_norm.ptr, m.up_proj, self.d_routed_out.ptr, T, D, cfg.moe_latent_dim, false, self.stream);
 
