@@ -106,6 +106,8 @@ pub const Options = struct {
     x3ld_epi: bool = false,
     /// KV-only RMS feeding SWA store; separately gated, default off.
     kv_norm_store: bool = false,
+    /// TF_DSV41_CUDA_FUSE_DEC: native CUDA Engram _fuse_dec epilogue (default off).
+    cuda_fuse_dec: bool = false,
     /// `r1` off but a twin's bindings that always take its trailing arguments, at their off values (same launches)
     r1_sig: bool = false,
     /// MHC_TAIL_SPIN (SM cycles a CTA waits for the last arrival)
