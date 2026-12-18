@@ -15,6 +15,7 @@ const vrows = @import("vision_rows.zig");
 const prep = @import("vision_prep.zig");
 const pp = @import("prompt_prof.zig");
 const pc = @import("prompt_chunk.zig");
+const pe = @import("prompt_engram.zig");
 const Chunk = pc.Chunk;
 
 const Config = host.config.Config;
@@ -22,8 +23,6 @@ const ced = host.ced;
 const Ref = ctx_.Ref;
 const g = pipelines.glue;
 const cl = @import("calls.zig");
-const eng = pipelines.engram;
-const cv = ctx_.cv;
 const plus = ctx_.plus;
 const whole = ctx_.whole;
 
@@ -275,7 +274,7 @@ pub const Prompt = struct {
             const at = i % 2;
             if (std.mem.indexOfScalar(u32, c.engram_layers.items(), w.layer)) |li| {
                 if (late) |l| {
-                    if (l.m > 0 and li == firstEngram(c)) {
+                    if (l.m > 0 and li == pe.firstEngram(c)) {
                         i = try p.runs(env, slot, ch, a, b, l, li, i);
                         continue;
                     }
@@ -284,7 +283,7 @@ pub const Prompt = struct {
                 }
                 try ch.room(env.queue);
                 mark = ch.used();
-                try p.engram(&x, ch.e, w, li, bb.streams[at], 0, rows);
+                try pe.encode(&p.b, &x, ch.e, w, li, bb.streams[at], 0, rows);
                 ch.spent(mark);
             }
             try ch.room(env.queue);
@@ -310,7 +309,7 @@ pub const Prompt = struct {
         ch.close();
         if (ch.n == Chunk.cap) try ch.flush();
         if (p.prof.first_ns == 0) p.prof.first_ns = now() - p.prof.t0;
-        if (li == firstEngram(c) and r0 == 0) {
+        if (li == pe.firstEngram(c) and r0 == 0) {
             // the chunk's first commit is out: the rest of this layer's reads, then the other layers', queue
             if (l.m > 0) p.issue(env, l.set, li, l.m, l.n);
             for (0..c.engram_layers.len) |lj| if (lj != li) p.issue(env, l.set, lj, 0, l.n);
@@ -330,7 +329,7 @@ pub const Prompt = struct {
             try p.between(env, ch, l, li, span[0], span[1]);
             const x = p.px(env, slot, a, a + span[1]);
             const w = &env.model.layers[i];
-            try p.engram(&x, ch.e, w, li, p.b.streams[i % 2], span[0], span[1] - span[0]);
+            try pe.encode(&p.b, &x, ch.e, w, li, p.b.streams[i % 2], span[0], span[1] - span[0]);
             for (i..end) |j| {
                 try ch.room(env.queue);
                 const mark = ch.used();
@@ -488,7 +487,7 @@ pub const Prompt = struct {
         const c = env.c;
         if (c.engram_layers.len == 0) return;
         try p.hashRows(env, hist, a, b, l.set);
-        p.issue(env, l.set, firstEngram(c), 0, if (l.m > 0) l.m else b - a);
+        p.issue(env, l.set, pe.firstEngram(c), 0, if (l.m > 0) l.m else b - a);
         if (p.prof.issue_ns == 0) p.prof.issue_ns = now() - t0;
     }
 
@@ -514,7 +513,7 @@ pub const Prompt = struct {
     fn issue(p: *const Prompt, env: Env, set: usize, li: usize, r0: u32, r1: u32) void {
         const l = env.lookup orelse return;
         const s = l.source orelse return;
-        const hl = hostIndex(l, env.c, li) orelse return;
+        const hl = pe.hostIndex(l, env.c, li) orelse return;
         const C = env.c.hashCols();
         s.vtable.issue(s.ptr, hl, p.ixOf(env.c, set, hl, r1)[r0 * C ..]) catch |e| if (!@import("builtin").is_test) std.log.scoped(.dsv41).warn("engram: prefetch of layer {d} failed ({t})", .{ env.c.engram_layers.items()[li], e });
     }
@@ -551,55 +550,15 @@ pub const Prompt = struct {
         const K = c.hashCols() * c.engram_head_dim;
         const all: []u16 = @alignCast(std.mem.bytesAsSlice(u16, p.b.bytes(p.b.sets[set].rows[li], 2 * @as(usize, r1) * K)));
         const out = all[r0 * K ..];
-        const hl = hostIndex(l, c, li) orelse return error.NotEngram;
+        const hl = pe.hostIndex(l, c, li) orelse return error.NotEngram;
         const idx = p.ixOf(c, set, hl, r1)[r0 * c.hashCols() ..];
         const s = l.source orelse return host.engram_host.indexRows(idx, c.engram_head_dim, out);
         try s.vtable.rows(s.ptr, hl, idx, c.engram_head_dim, out);
-    }
-
-    /// forward.zig's step (bf16 rows in, from act_quant), wkv on the prompt MMA, into chunk rows [r0, r0 + rows).
-    fn engram(p: *const Prompt, x: *const pl.Px, e: mtl.ComputeEncoder, l: *const weights.Layer, li: usize, streams: Ref, r0: u32, rows: u32) !void {
-        const w = l.engram orelse return error.EngramWeightsMissing;
-        const ep = &x.p.engram;
-        const b = &p.b;
-        const call = forward.engramCall(x.c, rows);
-        // an EXL3 pack's wkv is a trellis group, its dense sibling bf16, the release's an FP8 projection
-        const x3: ?weights.X3Matrix = if (l.x3) |*m| m.m.engram_wkv else null;
-        const bf16: ?weights.DenseHalf = if (l.x3 != null) w.wkv_bf16 else null;
-        if (l.x3 != null and x3 == null and bf16 == null) return error.EngramWeightsMissing;
-        if (x3 != null and bf16 != null) return error.BadEngramShape;
-        if ((x3 != null or bf16 != null) and (w.wkv.n != 0 or w.wkv.k != 0)) return error.BadEngramShape;
-        const kn = if (x3) |v| [2]usize{ v.k, v.n } else if (bf16) |v| [2]usize{ v.k, v.n } else [2]usize{ w.wkv.k, w.wkv.n };
-        if (kn[0] != call.cols * eng.head or kn[1] != call.n) return error.BadEngramShape;
-        const st = plus(streams, @as(usize, r0) * 8 * x.c.hidden);
-        try eng.encodeAq(ep, e, cv(eng.Ref, plus(b.rows[li], @as(usize, r0) * kn[0] * 2)), cv(eng.Ref, b.emb), call);
-        e.barrier();
-        const mma = pipelines.fp8_mma;
-        if (x3) |v| {
-            try x.x3Proj(e, v, b.emb, b.ekv, rows, false);
-        } else if (bf16) |v| {
-            try x.mv(e, b.emb, v.w, b.ekv, rows, v.k, v.n, false);
-        } else try mma.encode(&x.p.mma, e, cv(mma.Ref, b.emb), cv(mma.Ref, w.wkv.w), cv(mma.Ref, w.wkv.s), cv(mma.Ref, b.ekv), .{ .k = w.wkv.k, .n = w.wkv.n, .rows = rows, .out = .bf16 });
-        e.barrier();
-        try eng.encodeGate(ep, e, cv(eng.Ref, st), cv(eng.Ref, b.ekv), cv(eng.Ref, w.q), cv(eng.Ref, w.k), cv(eng.Ref, plus(b.mask, r0)), cv(eng.Ref, b.gate), call);
-        e.barrier();
-        try eng.encodeAdd(ep, e, cv(eng.Ref, st), cv(eng.Ref, b.ekv), cv(eng.Ref, b.gate), cv(eng.Ref, st), call);
-        e.barrier();
     }
 };
 
 /// A cold chunk of `n` rows in input set `set`: its Engram rows fill late; `m` > 0: its first Engram span in two runs.
 const Late = struct { set: usize, m: u32, n: u32 };
-
-/// The Engram layer the encoder meets first (its reads start before the first commit).
-fn firstEngram(c: *const Config) usize {
-    return std.mem.indexOfMin(u32, c.engram_layers.items());
-}
-
-/// The host's index of the config's Engram layer index `li`.
-fn hostIndex(l: forward.Lookup, c: *const Config, li: usize) ?usize {
-    return std.mem.indexOfScalar(u32, l.host.layer_ids, c.engram_layers.items()[li]);
-}
 
 test "the cone's rows by layer under the release config: kept 128, the ring's spare rows" {
     const c: Config = .{};
