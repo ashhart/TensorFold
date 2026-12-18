@@ -319,8 +319,9 @@ pub fn encodeMoe(g: *const Gpu, profiler: ?*profile.Trace, e: mtl.ComputeEncoder
                 .{ moe.scratch, off.buckets },
                 .{ moe.scratch, off.bpairs },
                 .{ moe.scratch, off.bcount },
+                .{ moe.scratch, off.p2s },
             }, 0..) |b, i| enc.setBuffer(b[0], b[1], i);
-            enc.setValue(nargs, 6);
+            enc.setValue(nargs, 7);
             enc.dispatchGroups(.{ .width = 1 }, .{ .width = 256 });
             if (!emo.shared_affine) {
                 g.encodeBf16Mat(enc, emo.shared_down.?, shared_act, shared_out_c, rows, @intCast(hidden), 0, true);

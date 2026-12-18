@@ -166,8 +166,10 @@ pub const Attention = struct {
                 4 => "q27_attn_prompt_stream_masked_4",
                 else => "q27_attn_prompt_stream_masked_8",
             };
-            const p0 = mtl.Pipeline.initOptional(device, library, n0, false) catch break :blk null;
-            const p1 = mtl.Pipeline.initOptional(device, library, n1, false) catch {
+            var err_buf: [1]u8 = undefined;
+            var err_len: usize = 0;
+            const p0 = mtl.Pipeline.initWithLog(device, library, n0, false, &err_buf, &err_len) catch break :blk null;
+            const p1 = mtl.Pipeline.initWithLog(device, library, n1, false, &err_buf, &err_len) catch {
                 p0.deinit();
                 break :blk null;
             };
