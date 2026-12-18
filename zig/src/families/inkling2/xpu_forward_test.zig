@@ -97,6 +97,7 @@ const Dev = struct {
             return true;
         }
         pub fn drop(_: Stream) void {}
+        pub fn healthy() !void {}
     };
 };
 const F = fwd.Forward(Dev);
