@@ -329,6 +329,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_MTP_PLAIN_GUARD` | release, tool, test | other |
 | `TF_MTP_TREES` | release, tool, test | other |
 | `TF_NCCL_LIB` | release, tool, test | loads |
+| `TF_NEMOTRON_DECISION_BATCH` | release, tool, test | other |
 | `TF_NEMOTRON_DECISION_FP8_ATTENTION` | release, tool, test | other |
 | `TF_NEMOTRON_HEAD_FP8` | release, tool, test | other |
 | `TF_NEMOTRON_METAL_KV_PAGES` | release, tool, test | other |

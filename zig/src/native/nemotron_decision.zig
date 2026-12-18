@@ -3,6 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const api = @import("engine_api");
 const nd = @import("nemotron_decision");
+const batch = nd.batch;
 const Allocator = std.mem.Allocator;
 
 pub const name = "nemotron_decision";
@@ -29,7 +30,7 @@ const Engine = struct {
     weights: nd.weights.Weights,
     model: nd.model.Model,
     window: u32,
-    mutex: std.Io.Mutex = .init, // one pass at a time: HTTP threads call decide directly
+    queue: batch.Queue,
 
     fn of(ctx: *anyopaque) *Engine {
         return @ptrCast(@alignCast(ctx));
@@ -54,7 +55,7 @@ const Engine = struct {
         return .{ .active = u.device, .peak = u.peak };
     }
 
-    /// The trunk read by every branch (empty: each branch is its own read), packed into passes within the window.
+    /// The trunk read by every branch (empty: each branch is its own read), as passes the queue runs.
     fn decide(ctx: *anyopaque, d: *api.Decision) error{ Failed, Refused }!void {
         const e = of(ctx);
         const a = d.arena orelse return error.Failed;
@@ -70,9 +71,7 @@ const Engine = struct {
         }
         for (d.counts) |n| if (n > nd.model.candidates_most) return refuse(d, "a question has more options than this engine reads at once");
         const out = a.alloc(f32, d.labels.len) catch return error.Failed;
-        e.mutex.lockUncancelable(e.io);
-        defer e.mutex.unlock(e.io);
-        e.ctx.makeCurrent() catch return error.Failed;
+        var jobs: std.ArrayList(batch.Job) = .empty;
         d.read = 0;
         var start: usize = 0;
         var at: usize = 0;
@@ -88,16 +87,39 @@ const Engine = struct {
                 n += d.counts[end];
             }
             if (d.trunk.len > 0 and end < d.branches.len) return refuse(d, "a shared read exceeds this engine's readout limits");
-            const group: nd.model.Group = .{ .trunk = d.trunk, .branches = d.branches[start..end] };
-            e.model.decide(&.{group}, d.counts[start..end], d.labels[at..][0..n], out[at..][0..n]) catch |err| {
-                std.log.err("nemotron decision pass failed: {s}", .{@errorName(err)});
-                return error.Failed;
-            };
+            jobs.append(a, .{ .group = .{ .trunk = d.trunk, .branches = d.branches[start..end] }, .counts = d.counts[start..end], .labels = d.labels[at..][0..n], .out = out[at..][0..n], .rows = used }) catch return error.Failed;
             d.read += used;
             start = end;
             at += n;
         }
+        e.queue.run(jobs.items, e, pass) catch return error.Failed;
         for (d.logits, out) |*x, v| x.* = v;
+    }
+
+    /// One pass over the queue's chosen jobs: their groups in order, each job's logits back in its own slice.
+    fn pass(e: *Engine, jobs: []const *batch.Job) error{Failed}!void {
+        e.ctx.makeCurrent() catch return error.Failed;
+        var groups: [batch.jobs_most]nd.model.Group = undefined;
+        var counts: std.ArrayList(usize) = .empty;
+        var labels: std.ArrayList(u32) = .empty;
+        defer counts.deinit(e.gpa);
+        defer labels.deinit(e.gpa);
+        for (jobs, groups[0..jobs.len]) |j, *g| {
+            g.* = j.group;
+            counts.appendSlice(e.gpa, j.counts) catch return error.Failed;
+            labels.appendSlice(e.gpa, j.labels) catch return error.Failed;
+        }
+        const out = e.gpa.alloc(f32, labels.items.len) catch return error.Failed;
+        defer e.gpa.free(out);
+        e.model.decide(groups[0..jobs.len], counts.items, labels.items, out) catch |err| {
+            std.log.err("nemotron decision pass failed: {s}", .{@errorName(err)});
+            return error.Failed;
+        };
+        var at: usize = 0;
+        for (jobs) |j| {
+            @memcpy(j.out, out[at..][0..j.out.len]);
+            at += j.out.len;
+        }
     }
 
     fn refuse(d: *api.Decision, problem: []const u8) error{Refused} {
@@ -112,6 +134,7 @@ const Engine = struct {
         e.weights.deinit(e.gpa);
         e.ctx.deinit();
         e.driver.close();
+        e.queue.deinit();
         e.gpa.destroy(e);
     }
 
@@ -123,7 +146,9 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = why;
         return null;
     }
-    const fp8_attention = try @import("sys").environment.read(bool, "TF_NEMOTRON_DECISION_FP8_ATTENTION", false);
+    const env = @import("sys").environment;
+    const fp8_attention = try env.read(bool, "TF_NEMOTRON_DECISION_FP8_ATTENTION", false);
+    const batched = try env.read(bool, "TF_NEMOTRON_DECISION_BATCH", false);
     const cfg = try nd.config.Config.load(a, io, o.dir, problem) orelse return null;
     const dec = try nd.config.Decision.load(a, io, o.dir, problem) orelse return null;
     const most = @min(dec.max_input_tokens, cfg.positions);
@@ -136,7 +161,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     } else @intCast(most);
     const e = try gpa.create(Engine);
     errdefer gpa.destroy(e);
-    e.* = .{ .gpa = gpa, .io = io, .window = window, .cfg = cfg, .driver = undefined, .ctx = undefined, .weights = undefined, .model = undefined };
+    e.* = .{ .gpa = gpa, .io = io, .window = window, .cfg = cfg, .driver = undefined, .ctx = undefined, .weights = undefined, .model = undefined, .queue = .{ .io = io, .rows_most = if (batched) @max(window, batch.rows_default) else 0 } };
     e.driver = cuda.Driver.open() catch |err| {
         gpa.destroy(e);
         problem.* = try std.fmt.allocPrint(a, "no CUDA driver ({s})", .{@errorName(err)});
@@ -149,7 +174,9 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     try e.ctx.makeCurrent();
     e.weights = try nd.weights.Weights.load(gpa, io, &e.driver, o.dir, &e.cfg);
     errdefer e.weights.deinit(gpa);
-    e.model = nd.model.Model.init(gpa, &e.driver, &e.cfg, &e.weights, window, .{ .fp8_attention = fp8_attention }) catch |err| {
+    // one pass holds a read, or (batched) as many queued reads as fit this many rows
+    const rows = if (batched) @max(window, batch.rows_default) else window;
+    e.model = nd.model.Model.init(gpa, &e.driver, &e.cfg, &e.weights, rows, .{ .fp8_attention = fp8_attention }) catch |err| {
         if (err == error.Fp8AttentionUnavailable or err == error.Fp8AttentionShape) {
             e.weights.deinit(gpa);
             e.ctx.deinit();

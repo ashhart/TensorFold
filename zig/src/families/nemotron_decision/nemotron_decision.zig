@@ -6,11 +6,13 @@ pub const weights = @import("weights.zig");
 pub const kernels = @import("kernels.zig");
 pub const model = @import("model.zig");
 pub const attention_fp8 = @import("attention_fp8.zig");
+pub const batch = @import("batch.zig");
 
 test {
     _ = config;
     _ = quant;
     _ = rope;
     _ = model;
+    _ = batch;
     _ = @import("weights_packed.zig");
 }
