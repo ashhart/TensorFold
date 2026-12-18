@@ -70,10 +70,14 @@ pub const Drafted = struct {
         const planned = if (x.drafter.proposal_head) |service| service.mode != .legacy and x.drafter.vtable.hold_planned != null and x.drafter.vtable.clear_proposals != null else false;
         const tv = x.target.vtable;
         const steps = tv.prefill_step != null and tv.reports_fill and tv.features != null;
+        const many = tv.prefill_many != null and !x.drafter.facts().one_stream;
         x.table = .{
             .prefill = prefill,
             .prefill_step = if (steps) prefillStep else null,
             .cancel_prefill = if (tv.cancel_prefill != null) cancelPrefill else null,
+            .prefill_many = if (many) prefillMany else null,
+            .many_rows = if (many) tv.many_rows else 0,
+            .many_streams = if (many) tv.many_streams else 0,
             .first = first,
             .first_masked = if (tv.first_masked != null) firstMasked else null,
             .first_row = if (x.first_rows) firstRow else null,
@@ -213,6 +217,26 @@ pub const Drafted = struct {
         const from: usize = passFrom(s);
         if (ids.len < from + 2 or !drafting(s) or x.restored(s)) return;
         try x.absorbPrompt(s, from, ids.len - 1);
+    }
+
+    fn prefillMany(ptr: *anyopaque, streams: []const *Stream) anyerror!bool {
+        return @import("drafted_many.zig").prefillMany(self(ptr), streams);
+    }
+
+    pub fn passStart(_: *const Drafted, s: *const Stream) u32 {
+        return passFrom(s);
+    }
+
+    pub fn wantsPromptAbsorb(x: *const Drafted, s: *const Stream) bool {
+        return drafting(s) and !x.restored(s);
+    }
+
+    pub fn absorbPromptRange(x: *Drafted, s: *Stream, kept: u64, to: u64) !void {
+        return x.absorbPrompt(s, kept, to);
+    }
+
+    pub fn takeChunk(x: *Drafted, s: *Stream, f: be.Features, start: u64) !void {
+        return take(x, s, f, start);
     }
 
     /// Prompt rows [from, to) but the last, cut to those the drafter's reach reads: before the first token is out.
@@ -557,7 +581,7 @@ pub const Drafted = struct {
         _ = x.others.remove(s);
     }
 
-    fn dropStream(x: *Drafted, s: *Stream) void {
+    pub fn dropStream(x: *Drafted, s: *Stream) void {
         _ = x.others.remove(s);
         if (x.lanes.remove(s)) x.drafter.release(s);
         x.target.release(s);
