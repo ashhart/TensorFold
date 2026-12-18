@@ -78,6 +78,7 @@ test {
     _ = @import("ernie5_5_records.zig");
     _ = @import("tfq6_records.zig");
     _ = @import("gigachat4_records.zig");
+    _ = @import("nemotron_decision_records.zig");
     _ = @import("proposal_sampling_records.zig");
     _ = @import("pocket_records.zig");
     _ = @import("experts_bf16_records.zig");
