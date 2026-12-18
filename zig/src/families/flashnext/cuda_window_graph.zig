@@ -315,10 +315,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     c.seen.clearAndFree(gpa);
                 }
 
+                pub fn hasHeld(c: *const Self) bool {
+                    return c.map.count() > 0 or c.pending != null or c.needs_drain;
+                }
+
                 /// clear once `stream` drains, so no held executable is destroyed while a launch of it may run.
                 pub fn clearOn(c: *Self, gpa: std.mem.Allocator, stream: cuda.Stream) !void {
-                    const empty = c.map.count() == 0 and c.pending == null and !c.needs_drain;
-                    const d: cuda.keyed_graph.Drain = if (empty) .{ .drained = true } else cuda.keyed_graph.drain(stream);
+                    const d: cuda.keyed_graph.Drain = if (!c.hasHeld()) .{ .drained = true } else cuda.keyed_graph.drain(stream);
                     if (d.drained) c.clear(gpa);
                     if (d.err) |err| return err;
                 }
@@ -409,12 +412,27 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             shared: Cache(SharedKey) = .{},
             head_many: Cache(HeadManyKey) = .{},
 
+            pub fn hasHeld(g: *const Graphs) bool {
+                return g.window.hasHeld() or g.head.hasHeld() or g.rollback.hasHeld() or g.shared.hasHeld() or g.head_many.hasHeld();
+            }
+
             pub fn clear(g: *Graphs, gpa: std.mem.Allocator) void {
                 g.window.clear(gpa);
                 g.head.clear(gpa);
                 g.rollback.clear(gpa);
                 g.shared.clear(gpa);
                 g.head_many.clear(gpa);
+            }
+
+            /// Drains `stream` once before releasing any held executables across all five graph caches.
+            pub fn clearOn(g: *Graphs, gpa: std.mem.Allocator, stream: cuda.Stream) !void {
+                if (!g.hasHeld()) {
+                    g.clear(gpa);
+                    return;
+                }
+                const d = cuda.keyed_graph.drain(stream);
+                if (d.drained) g.clear(gpa);
+                if (d.err) |err| return err;
             }
         };
 
