@@ -77,7 +77,6 @@ pub fn Gpu(comptime M: type) type {
             return if (has_m4) b.metal4_kernels and b.device.tensorUnits() else false;
         }
         pub fn supportsLastStateOnly(g: *const Self) bool {
-            if (!isMetal4(g.backend)) return false;
             if (g.gdn) |*k| return k.supportsLastOnly();
             return true;
         }
@@ -562,9 +561,11 @@ pub fn Gpu(comptime M: type) type {
                 for (plan.sparse[0..p.rows]) |flag| sparse += @intFromBool(flag != 0);
                 std.debug.print("QWEN4_SELECTION start={d} dense_rows={d} sparse_rows={d}\n", .{ p.start, p.rows - sparse, sparse });
             }
-            if (!fuse_gate) {
-                const pt: core.hc_pointwise.Params = .{ .rows = @intCast(x.rows), .hidden = @intCast(y.width), .streams = 1, .op = .output_gate, .round_mid = g.rounding, .gate_stride = @intCast(x.width), .gate_dim = 256 };
-                try g.pointwise.?.encode(try g.encoder(), pt, .{ .{ .buffer = v[17].buffer, .offset = v[17].offset, .len = v[17].len }, try view(Pointwise.View, x), raw(Pointwise.View, w.qn.buffer), try view(Pointwise.View, y) });
+            var from: usize = 0;
+            while (!fuse_gate and from < x.rows) : (from += 128) {
+                const attn: Tensor = .{ .buffer = v[17].buffer, .offset = v[17].offset, .rows = x.rows, .width = y.width, .kind = .bf16 };
+                const n = @min(@as(usize, 128), x.rows - from);
+                try g.pointwise.?.encode(try g.encoder(), .{ .rows = @intCast(n), .hidden = @intCast(y.width), .streams = 1, .op = .output_gate, .round_mid = g.rounding, .gate_stride = @intCast(x.width), .gate_dim = 256 }, .{ try view(Pointwise.View, try attn.subRows(from, n)), try view(Pointwise.View, try x.subRows(from, n)), raw(Pointwise.View, w.qn.buffer), try view(Pointwise.View, try y.subRows(from, n)) });
             }
         }
         pub fn ple(g: *Self, _: *Scratch, w: Model.Ple, state: anytype, layer: usize, projections: Tensor, h: Tensor, gated: Tensor, normed: Tensor, cin: Tensor) !void {
@@ -573,7 +574,7 @@ pub fn Gpu(comptime M: type) type {
                 try view(Ple.View, projections),               try view(Ple.View, h),      raw(Ple.View, w.key_norm.buffer), raw(Ple.View, w.query_norm.buffer), raw(Ple.View, w.conv_norm.buffer),
                 try view(Ple.View, gated),                     try view(Ple.View, normed), try view(Ple.View, cin),          raw(Ple.View, w.conv),              stateView(Ple.View, try state.current(l.ple)),
                 stateView(Ple.View, try state.rowSpan(l.ple)),
-            }, state.layout.state_bytes, g.last_state_only);
+            }, state.layout.state_bytes, g.last_state_only and h.rows > 1);
         }
         pub fn loop4hcWorkspaceEntry(g: *Self, w: *const LoopWeights, p_idx: usize, base: Tensor, prevs: []const Tensor, tilde: Tensor, cat: Tensor, base_rms: Tensor, mid: Tensor, out: Tensor) !void {
             const k = if (g.loop4hc) |*v| v else return error.Qwen4Loop4HcMissing;

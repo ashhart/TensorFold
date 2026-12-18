@@ -197,7 +197,7 @@ test {
     _ = @import("tfp6_prefill_rows.zig");
 }
 
-test "plan: TF_QWEN4_TFP6_PREFILL_ROWS widens only TFP6 prompt passes, on Metal 4 alone; 0 keeps 16 rows" {
+test "plan: TF_QWEN4_TFP6_PREFILL_ROWS widens only TFP6 prompt passes on Metal 3 and Metal 4; 0 keeps 16 rows" {
     const a = t.allocator;
     var p: cfg.Problem = .{};
     var c = try cfg.parse(a, @import("device_fixture.zig").config, &p);
@@ -210,7 +210,7 @@ test "plan: TF_QWEN4_TFP6_PREFILL_ROWS widens only TFP6 prompt passes, on Metal 
         try t.expectEqual(@as(usize, 16), (try plan.fit(&c, tfp6, o, available, &p)).plan.rows);
         for ([_]usize{ 32, 64, 128, 256 }) |rows| {
             o.tfp6_prefill_rows = rows;
-            try t.expectEqual(if (metal4) rows else 16, (try plan.fit(&c, tfp6, o, available, &p)).plan.rows); // 975-M1
+            try t.expectEqual(rows, (try plan.fit(&c, tfp6, o, available, &p)).plan.rows);
             // EXL3 and the other formats keep their own windows
             try t.expectEqual(@as(usize, if (metal4) 8192 else 16), (try plan.fit(&c, .{ .weights = 20 << 30, .exl3 = true }, o, available, &p)).plan.rows);
             try t.expectEqual(@as(usize, 16), (try plan.fit(&c, .{ .weights = 20 << 30 }, o, available, &p)).plan.rows);
@@ -243,7 +243,7 @@ test "plan: a wider TFQ pass charges its scratch, and a budget short of 256 rows
     defer c.deinit();
     moeShape(&c);
     const tfp6: plan.Inventory = .{ .weights = 20 << 30, .tfp6 = true };
-    var o: plan.Options = .{ .context = 32768, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0, .metal4 = true };
+    var o: plan.Options = .{ .context = 32768, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0, .metal4 = false };
     var need: [5]u64 = undefined;
     for ([_]usize{ 0, 32, 64, 128, 256 }, 0..) |rows, i| {
         o.tfp6_prefill_rows = rows;
@@ -278,11 +278,13 @@ fn RowsEngine(comptime backend: @import("native_admission.zig").Backend) type {
 }
 
 test "plan: prompt rows: only last-only Metal and CUDA passes take wide windows; every other pass keeps 16 rows" {
-    const rows = @import("prompt_rows.zig").rows;
+    const prompt_rows = @import("prompt_rows.zig");
+    const rows = prompt_rows.rows;
     for ([_]usize{ 0, 16, 32, 64, 128, 256 }) |pw| {
         const wide = @max(pw, 16);
         const o: @import("native_admission.zig").Options = .{ .capacity = 32768, .prefill_window = pw, .budget = 0 };
         var e: RowsEngine(.metal) = .{ .o = o, .gpu = .{ .last_only = true } };
+        try t.expectEqual(pw > 16, prompt_rows.lastOnly(e, true));
         try t.expectEqual(wide, rows(e));
         e.hc_cascade = .{ .phase_gated = true };
         try t.expectEqual(wide, rows(e));

@@ -130,43 +130,40 @@ pub fn Kernels(comptime metal: type) type {
                 if (fast_step) |p| p.deinit();
                 if (fast_r1) |p| p.deinit();
             }
-            if (control == .production and metal4) if (comptime @hasDecl(metal.Device, "tensorUnits")) if (device.tensorUnits()) {
+            if (control == .production) if (comptime @hasDecl(metal.Device, "tensorUnits")) {
+                const m4_fast = metal4 and device.tensorUnits();
                 if (metal.Library.fromSource(device, fast_source, metal.CompileOptions.mlx())) |flib| {
                     defer flib.deinit();
-                    if (metal.Pipeline.init(device, flib, "qwen4_gdn_step_r1_split", false)) |fr1| {
-                        errdefer fr1.deinit();
-                        if (metal.Pipeline.init(device, flib, "qwen4_gdn_step_split", false)) |fs| {
-                            errdefer fs.deinit();
-                            if (metal.Pipeline.init(device, flib, "qwen4_gdn_norm_gate", false)) |fn_p| {
-                                errdefer fn_p.deinit();
-                                if (metal.Pipeline.init(device, flib, "qwen4_gdn_norm_gate_b4", false)) |fn_b4| {
-                                    if (fr1.maxThreads() >= 512 and fs.maxThreads() >= 256 and fn_p.maxThreads() >= 32 and fn_b4.maxThreads() >= 128) {
-                                        fast_r1 = fr1;
-                                        fast_step = fs;
-                                        fast_norm = fn_p;
-                                        fast_norm_b4 = fn_b4;
+                    if (metal.Pipeline.init(device, flib, "qwen4_gdn_step_split", false)) |fs| {
+                        errdefer fs.deinit();
+                        if (metal.Pipeline.init(device, flib, "qwen4_gdn_norm_gate", false)) |fn_p| {
+                            errdefer fn_p.deinit();
+                            if (metal.Pipeline.init(device, flib, "qwen4_gdn_norm_gate_b4", false)) |fn_b4| {
+                                if (fs.maxThreads() >= 256 and fn_p.maxThreads() >= 32 and fn_b4.maxThreads() >= 128) {
+                                    fast_step = fs;
+                                    fast_norm = fn_p;
+                                    fast_norm_b4 = fn_b4;
+                                    if (m4_fast) {
+                                        if (metal.Pipeline.init(device, flib, "qwen4_gdn_step_r1_split", false)) |p| {
+                                            if (p.maxThreads() >= 512) fast_r1 = p else p.deinit();
+                                        } else |_| {}
                                         if (metal.Pipeline.init(device, flib, "qwen4_gdn_batch_r1_split", false)) |p| {
                                             if (p.maxThreads() >= 512) fast_batch_r1 = p else p.deinit();
                                         } else |_| {}
                                         if (metal.Pipeline.init(device, flib, "qwen4_gdn_step_batch", false)) |p| {
                                             if (p.maxThreads() >= 256) fast_batch_step = p else p.deinit();
                                         } else |_| {}
-                                    } else {
-                                        fn_b4.deinit();
-                                        fn_p.deinit();
-                                        fs.deinit();
-                                        fr1.deinit();
                                     }
-                                } else |_| {
+                                } else {
+                                    fn_b4.deinit();
                                     fn_p.deinit();
                                     fs.deinit();
-                                    fr1.deinit();
                                 }
                             } else |_| {
+                                fn_p.deinit();
                                 fs.deinit();
-                                fr1.deinit();
                             }
-                        } else |_| fr1.deinit();
+                        } else |_| fs.deinit();
                     } else |_| {}
                 } else |_| {}
             };
@@ -388,7 +385,7 @@ pub fn Kernels(comptime metal: type) type {
                 encoder.barrier();
                 return;
             };
-            if (self.control == .production and p.rows > 1 and p.rows <= max_rows) if (self.fast_step) |fs| if (self.fast_norm) |fn_p| {
+            if (self.control == .production and p.rows > 1 and p.rows <= max_rows and (last_only or self.fast_r1 != null)) if (self.fast_step) |fs| if (self.fast_norm) |fn_p| {
                 const args: FastArgs = .{
                     .nk = @intCast(self.keys),
                     .nv = @intCast(self.values),

@@ -9,11 +9,12 @@ pub fn cudaWidePrefill(experts: usize, mode: anytype, uses_tfp6: bool) bool {
     return experts > 0 and mode == .modelopt and !uses_tfp6;
 }
 
-/// Whether a one-item pass keeps only its last state: untraced Metal/CUDA, no loop or ungated cascade.
+/// Whether a one-item pass keeps only its last state: widened Metal or CUDA, untraced, no loop or ungated cascade.
 pub fn lastOnly(e: anytype, is_prefill: bool) bool {
     const G = @TypeOf(e.gpu);
     const can = if (comptime @hasDecl(G, "supportsLastStateOnly")) e.gpu.supportsLastStateOnly() else false;
-    return e.trace == null and (G.kind == .metal or G.kind == .cuda) and e.loop4hc == null and
+    const widened = G.kind != .metal or admission.prefillWindow(e.o) > e.o.window;
+    return widened and e.trace == null and (G.kind == .metal or G.kind == .cuda) and e.loop4hc == null and
         (e.hc_cascade == null or (is_prefill and e.hc_cascade.?.phase_gated)) and can;
 }
 
