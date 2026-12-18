@@ -297,7 +297,7 @@ pub fn gateUp(p: *const Pipes, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, in
     }
 }
 
-/// The exact TwoSum routed experts of up to 16 rows: gate and up with the route weight inside, then down into `out`.
+/// Exact TwoSum routed experts up to 16 rows: gate and up include the route weight, then down into `out`.
 pub fn experts(p: *const Pipes, e: mtl.ComputeEncoder, in: Ref, t: xe.Tables, r: xe.Route, act: Ref, out: Ref, scratch: Ref, c: xe.Call, limit: f32) !void {
     try xe.check(c, t);
     xe.up(&p.experts, e, cast(in), t, r, cast(act), cast(scratch), c, limit);

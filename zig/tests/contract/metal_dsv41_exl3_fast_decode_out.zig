@@ -1,4 +1,4 @@
-//! The fused 128-column decode under the contract: row-invariance, unaligned trellis, exact-lane accuracy, default-off.
+//! Fused 128-column decode contracts: row invariance, unaligned trellis, exact-lane accuracy and default-off.
 const std = @import("std");
 const mtl = @import("metal");
 const tf = @import("tensorfold");
@@ -559,5 +559,5 @@ test "dsv41 exl3 suite: overlapped fast decode matches sequential at rows 1 thro
         }
         try std.testing.expectEqualSlices(u8, want, f.rig.bytes(f.mout, rows * f.hidden * 2));
     }
-    std.debug.print("OVERLAPPED_FAST_DECODE_PARITY rows=1..8 bytes=identical\n", .{});
+    std.debug.print("overlapped fast decode parity rows=1..8 bytes=identical\n", .{});
 }
