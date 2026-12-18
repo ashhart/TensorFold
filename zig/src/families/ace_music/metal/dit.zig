@@ -444,7 +444,7 @@ pub const DiT = struct {
     ) !void {
         const n_elem = padded * latent_dim;
         for (0..n_elem) |i| state_tmp[i] = (1.0 - raw_t) * x0[i] + raw_t * eps[i];
-        for (0 .. locked * latent_dim) |i| state_tmp[i] = (1.0 - raw_t) * reference[i] + raw_t * noise[i];
+        for (0..locked * latent_dim) |i| state_tmp[i] = (1.0 - raw_t) * reference[i] + raw_t * noise[i];
         if (padded > frames) @memcpy(state_tmp[frames * latent_dim ..], source[frames * latent_dim ..]);
 
         const g = self.g;
