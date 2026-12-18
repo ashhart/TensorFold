@@ -144,7 +144,7 @@ def main() -> int:
     gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00!\xf9\x04\x00\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
     refusals = [
         ("a WebP that decodes as nothing", [user(image_part(data_url(webp, "image/webp")), text("hi"))], "could not be decoded"),
-        ("GIF", [user(image_part(data_url(gif, "image/gif")), text("hi"))], "not PNG, JPEG or WebP"),
+        ("GIF", [user(image_part(data_url(gif, "image/gif")), text("hi"))], "not PNG, JPEG, WebP, GIF, BMP or TIFF"),
         ("an image in an assistant message", [user(text("hi")), {"role": "assistant", "content": [image_part(url_a)]}, user(text("ok"))], "user and tool messages only"),
         ("too many images", [user(*[image_part(url_a)] * 5, text("hi"))], "at most"),
         ("a remote URL without --vision-urls", [user(image_part("https://example.com/cat.png"), text("hi"))], "--vision-urls"),
