@@ -74,6 +74,11 @@ pub const SlotTable = struct {
 
     // Planning records work offered, while commitTokens records only work the caller has executed and sealed.
     pub fn planStep(self: *SlotTable, out_actions: []types.StepAction) !types.StepPlan {
+        return self.planStepWithPrefillCap(self.policy.max_step_tokens, out_actions);
+    }
+
+    // Caps prefill tokens for callers enforcing an external decode latency ceiling without altering decode order.
+    pub fn planStepWithPrefillCap(self: *SlotTable, prefill_cap: u32, out_actions: []types.StepAction) !types.StepPlan {
         var actions: [256]types.StepAction = undefined;
         var order: [256]Slot = undefined;
         const count = try self.ordered(&order, false);
@@ -84,7 +89,7 @@ pub const SlotTable = struct {
             if (slot.phase != .decode) continue;
             try appendAction(&actions, &plan, slot, 1, self.policy.decode_token_cost_per_slot);
         }
-        var remaining = try std.math.sub(u32, self.policy.max_step_tokens, plan.token_cost);
+        var remaining = @min(try std.math.sub(u32, self.policy.max_step_tokens, plan.token_cost), prefill_cap);
         for (order[0..count]) |slot| {
             if (slot.phase != .prefill or remaining == 0) continue;
             const pending = try std.math.sub(u64, slot.total_prompt_tokens, slot.committed_tokens);
@@ -102,6 +107,24 @@ pub const SlotTable = struct {
         return plan;
     }
 
+    pub fn previewPrefillTokens(self: *const SlotTable, prefill_cap: u32) !u32 {
+        var order: [256]Slot = undefined;
+        const count = try self.ordered(&order, false);
+        const decode_cost = try std.math.mul(u32, self.decode_count, self.policy.decode_token_cost_per_slot);
+        if (decode_cost > self.policy.max_step_tokens) return error.DecodeBudgetExceeded;
+        var remaining = @min(try std.math.sub(u32, self.policy.max_step_tokens, decode_cost), prefill_cap);
+        var scheduled: u32 = 0;
+        for (order[0..count]) |slot| {
+            if (slot.phase != .prefill or remaining == 0) continue;
+            const pending = try std.math.sub(u64, slot.total_prompt_tokens, slot.committed_tokens);
+            const tokens: u32 = @intCast(@min(pending, remaining, self.policy.prefill_chunk_cap_tokens));
+            if (tokens == 0) continue;
+            scheduled = try std.math.add(u32, scheduled, tokens);
+            remaining = try std.math.sub(u32, remaining, tokens);
+        }
+        return scheduled;
+    }
+
     // needed_pages is an amount to release, independent of the current free-page count.
     pub fn preemptForMemory(self: *SlotTable, needed_pages: u32, out_victims: []types.PreemptReceipt) !types.PreemptSummary {
         if (needed_pages == 0) return .{};
@@ -117,7 +140,7 @@ pub const SlotTable = struct {
             for (candidates[0..count], 0..) |slot, i| {
                 if (selected[i] or slot.pinned or slot.kv_pages_held == 0) continue;
                 if (best) |old| {
-                    if (slot.phase != candidates[old].phase) continue;
+                    if (victimClass(slot) != victimClass(candidates[old])) continue;
                     const old_pages = candidates[old].kv_pages_held;
                     const fits = slot.kv_pages_held <= remaining;
                     const old_fits = old_pages <= remaining;
@@ -179,8 +202,9 @@ pub const SlotTable = struct {
         var moves: [256]types.SlotMove = undefined;
         var destination: u16 = 0;
         var moved: u16 = 0;
-        for (self.slots) |entry| {
+        for (self.slots, 0..) |entry, index| {
             var slot = entry orelse continue;
+            if (slot.slot_id != index) return error.SlotIndexMismatch;
             if (slot.slot_id != destination) {
                 moves[moved] = .{ .request_id = slot.request_id, .from = slot.slot_id, .to = destination };
                 moved = try std.math.add(u16, moved, 1);
@@ -287,10 +311,14 @@ fn appendAction(actions: *[256]types.StepAction, plan: *types.StepPlan, slot: Sl
     plan.token_cost = try std.math.add(u32, plan.token_cost, cost);
 }
 
+fn victimClass(slot: Slot) u8 {
+    return if (slot.phase == .decode) 2 else if (slot.committed_tokens == 0) 0 else 1;
+}
+
 fn less(victims: bool, a: Slot, b: Slot) bool {
     if (victims) {
-        const a_class: u8 = if (a.phase == .decode) 2 else if (a.committed_tokens == 0) 0 else 1;
-        const b_class: u8 = if (b.phase == .decode) 2 else if (b.committed_tokens == 0) 0 else 1;
+        const a_class = victimClass(a);
+        const b_class = victimClass(b);
         if (a_class != b_class) return a_class < b_class;
         if (a.priority_rank != b.priority_rank) return a.priority_rank > b.priority_rank;
         if (a.admitted_tick != b.admitted_tick) return a.admitted_tick > b.admitted_tick;
