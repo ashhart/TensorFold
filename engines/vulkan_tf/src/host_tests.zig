@@ -5,6 +5,9 @@ test {
     _ = @import("c_api.zig");
     _ = @import("config.zig");
     _ = @import("convert.zig");
+    _ = @import("day0_admit_test.zig");
+    _ = @import("day0_spv_test.zig");
+    _ = @import("day0_tuner_test.zig");
     _ = @import("dflash2_ink2.zig");
     _ = @import("argmax_spv_test.zig");
     _ = @import("drafter.zig");
