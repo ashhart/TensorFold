@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA TFQ kernels: synchronize exact BF16 squared-norm accumulation in `x3seg` with verified FP64 helpers (#10435)
+
 - Standalone `engines/mlx_tf`: add Metal 4 staging, bounded QK4 pack-cache readback, Tekken BPE encoding init, and scoped Mistral tool handling (#10403)
 
 - feat(web): add Split-TTFT, 3-tier residency, and exactness seal live HUD on Monitor (#10399)
