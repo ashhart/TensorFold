@@ -391,7 +391,6 @@ pub const core_contract_controls = @embedFile("core/contract_controls.metal");
 
 /// Gemma-only rounded weights and fused lane arithmetic; shared sources retain the released bytes.
 pub const gemma4_affine_mm = @embedFile("gemma4/affine_mm.metal");
-pub const gemma4_lane_projection = @embedFile("gemma4/lane_projection.metal");
 
 /// ZONOS3's kernels (zonos3.metallib is built ahead of time); the kernel contract compiles them from this text.
 pub const zonos3 = struct {
