@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 CUDA: admit mixed-width MTP EXL3 layers (`k2` up to 16) via the existing grouped `{2,16}` kernel while keeping `k2<=12` dispatch unchanged (fixes #10310).
+
 - dsv41(metal): prune top-512 decode index keys past 16,384 via exact chunk bounds (#5110, thanks @BlivionIaG)
 
 - server(router): enforce witnessDenial for scoped keys on completions routes (#10221, thanks @Coinupbtc)
