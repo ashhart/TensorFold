@@ -645,6 +645,7 @@ delete runs gets 503, an id that is not a number 400, and an id the graph does n
 | `ignore_eos` | Disable model end-of-sequence stopping; the reply limit still applies | Both |
 | `stop` | Stop at a string or any string in a list; omit the matched text from the response | Both |
 | `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; on the native server also `auto`, which names no effort: the request is served as one without the field, so `--reasoning-effort` or the template's default applies | Both |
+| `reasoning` | OpenRouter/Hermes-style object `{"enabled": bool, "effort": ...}` on native chat and token-counting routes: `reasoning.enabled` applies when `chat_template_kwargs` and top-level `thinking` are absent (enabling it also clears `reasoning_effort` of `none`); `reasoning.effort` applies when top-level and `chat_template_kwargs.reasoning_effort` are absent or `auto`, with the same values as `reasoning_effort` (invalid values return HTTP 400). Non-object `reasoning` and non-boolean `reasoning.enabled` are ignored; `/v1/responses` validates `reasoning` as an object and forwards only `reasoning.effort` | Native |
 | `thinking_budget` | Token-count limit inside reasoning | Both |
 | `priority` | `background` yields to foreground requests | Both |
 | `deadline_s` | Seconds, more than 0 and at most 1,000,000, on chat and legacy completions: at that time the server cancels the engine itself and the reply ends with `finish_reason: "deadline"`, keeping every token the engine gave, usage and token ids. A reply that ends first, or a [cancel](#cancel-a-request) that came first, keeps its own ending; without the field nothing changes | Native |
@@ -1215,7 +1216,7 @@ On both backends, `reasoning_effort: none` asks the chat template to disable thi
 returns HTTP 400 when the template cannot honor it. Only an off field the client sends is explicit: `--no-thinking`,
 the template's own default and the Messages route's default off never are. Other effort values enable thinking
 and reach the chat template. The server also reads it from `chat_template_kwargs.reasoning_effort`, where vLLM's
-clients send it; the top-level field wins. An unnamed level maps to the nearest level the template names, and a tie takes
+clients send it, and on the native server from `reasoning.effort` as a final fallback (with `reasoning.enabled` as a fallback thinking switch after `chat_template_kwargs` and top-level `thinking`); the top-level field wins. An unnamed level maps to the nearest level the template names, and a tie takes
 the higher one. GLM-5.3 lists `low`, `high` and `max`, so `max` stays `max`, `medium` is heard as `high`
 and `minimal` as `low`. Qwen3.8 lists `low`, `medium` and `xhigh`, so `high` and `max` are heard as `xhigh`.
 `xhigh` stays `xhigh`. GLM-5.3 renders `xhigh` and `max` as Max. A template that names no level hears `max` as
@@ -1230,9 +1231,9 @@ token budget. With thinking off, native passes the template only an effort the r
 effort it passes none, as before. So a GLM-5.3 request can send `reasoning_effort: "high"` beside
 `chat_template_kwargs.enable_thinking: false` (or `thinking: false`) to render `Reasoning Effort: High` instead of the
 template's Max head; Qwen3.8's template reads the effort only while thinking, so its thinking-off prompt is unchanged.
-On the native server `auto` as `reasoning_effort`, as `chat_template_kwargs.reasoning_effort` or as a Responses
-request's `reasoning.effort` names no effort: the request is served exactly as one without it, so a top-level `auto` lets the
-kwargs' effort apply and otherwise `--reasoning-effort` or the template's default does.
+On the native server `auto` as `reasoning_effort`, as `chat_template_kwargs.reasoning_effort` or as `reasoning.effort`
+(on chat or Responses requests) names no effort: the request is served exactly as one without it, so a top-level `auto` lets the
+kwargs' effort (and then `reasoning.effort`) apply and otherwise `--reasoning-effort` or the template's default does.
 The reply's `tensorfold.reasoning_effort` names the effort the template heard (`none` when it heard none).
 If the template's generation prefix ends
 in a single `<think>` token, native appends the single `</think>` token, leaving an empty think block. This handles
