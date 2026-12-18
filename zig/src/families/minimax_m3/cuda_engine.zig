@@ -50,7 +50,7 @@ pub const Options = struct {
     drafts: bool = true,
     drafter: bool = false, // the release's DSpark head (dspark/) drafts each stream's next block
     vision: ?vision.Limits = null, // --vision: the last rank's tower, every rank's image rows
-    /// --moe-top-k: served routed experts a token (0: the checkpoint's); selection and normalization stay topk-wide.
+    /// --moe-top-k: served routed experts per token (0: checkpoint's); selection and norm stay topk-wide.
     moe_top_k: u32 = 0,
 };
 
