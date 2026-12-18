@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 CUDA: support opt-in GB10 DSpark-16 speculative drafting through `--drafter` with isolated lane state (#10451)
+
 - CUDA TFQ kernels: synchronize exact BF16 squared-norm accumulation in `x3seg` with verified FP64 helpers (#10435)
 
 - Server tool-choice defaults: apply default `tool_choice` cleanly when tools are supplied without an explicit override (#10430)
