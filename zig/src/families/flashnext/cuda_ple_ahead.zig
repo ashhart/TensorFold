@@ -26,7 +26,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         fn eligible(g: anytype, tokens: []const u32, from: usize, to: usize) bool {
-            return g.warm_ahead and (g.format == .nvfp4 or g.format == .fp8) and from < to and to <= tokens.len and from >= g.hash.n - 1;
+            return g.warm_ahead and (g.format == .nvfp4 or g.format == .fp8 or g.format == .nf4) and from < to and to <= tokens.len and from >= g.hash.n - 1;
         }
 
         pub fn warm(g: anytype, tokens: []const u32, from: usize, to: usize) void {
@@ -74,7 +74,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
             };
             const hash = try ple.Hash.init(.{ .vocab = 100, .ngram = 3, .per = 2, .base = 13, .divisor = 2, .shards = 2, .seed = 1234, .eos = 99, .ple_dim = 64, .ple_index = 0 });
-            var g: struct { hash: ple.Hash, warm_ahead: bool = false, format: enum { nvfp4, mlx, fp8 } = .nvfp4, readers: [2]Recorder } = .{ .hash = hash, .readers = .{ .{ .start = hash.starts[0] }, .{ .start = hash.starts[1] } } };
+            var g: struct { hash: ple.Hash, warm_ahead: bool = false, format: enum { nvfp4, mlx, fp8, nf4 } = .nvfp4, readers: [2]Recorder } = .{ .hash = hash, .readers = .{ .{ .start = hash.starts[0] }, .{ .start = hash.starts[1] } } };
             const tokens = [_]u32{ 7, 3, 9, 22, 4, 7, 9, 3 };
             const defaults: ple.Ngram = .{ .gpa = std.testing.allocator, .hash = hash, .scale = 1 };
             try std.testing.expect(!defaults.warm_ahead);
@@ -136,7 +136,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 warm_ahead: bool = false,
                 warm_async: bool = false,
                 ahead: ?std.Thread = null,
-                format: enum { nvfp4, mlx, fp8 } = .nvfp4,
+                format: enum { nvfp4, mlx, fp8, nf4 } = .nvfp4,
                 readers: [2]Recorder,
             } = .{ .hash = hash, .readers = .{ .{ .start = hash.starts[0] }, .{ .start = hash.starts[1] } } };
             const tokens = [_]u32{ 7, 3, 9, 22, 4, 7, 9, 3 };
@@ -175,7 +175,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             // warm_async = true spawns a helper thread, tracks g.ahead, matches sync hints, and join() is idempotent.
             g.warm_async = true;
-            for ([_]@TypeOf(g.format){ .nvfp4, .fp8 }) |fmt| {
+            for ([_]@TypeOf(g.format){ .nvfp4, .fp8, .nf4 }) |fmt| {
                 Recorder.count = 0;
                 Recorder.tid = null;
                 g.format = fmt;

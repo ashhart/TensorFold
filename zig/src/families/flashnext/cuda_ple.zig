@@ -12,6 +12,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const ple_pool = @import("cuda_ple_pool.zig");
         const ple_reader = @import("cuda_ple_reader.zig").NS(S);
         const ple_fp8 = @import("cuda_ple_fp8.zig").NS(S);
+        const ple_nf4 = @import("cuda_ple_nf4.zig").NS(S);
 
         const golden: u64 = 0x9E3779B97F4A7C15;
         const mix1: u64 = 0xBF58476D1CE4E5B9;
@@ -241,7 +242,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return readScale(gpa, io, dir, wm, "language_model.model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale", false);
         }
 
-        fn readScale(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, wm: std.json.ObjectMap, name: []const u8, required: bool) !f32 {
+        pub fn readScale(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, wm: std.json.ObjectMap, name: []const u8, required: bool) !f32 {
             const file = wm.get(name) orelse return if (required) error.MissingTensor else 1;
             const path = try std.fs.path.join(gpa, &.{ dir, file.string });
             defer gpa.free(path);
@@ -335,8 +336,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return cfg.eos;
         }
 
-        /// A table's row format: MLX affine, NVFP4 codes with scales, or FP8 rows.
-        pub const Format = enum { mlx, nvfp4, fp8 };
+        /// A table's row format: MLX affine, NVFP4 codes with scales, FP8 rows, or cached NF4 rows.
+        pub const Format = enum { mlx, nvfp4, fp8, nf4 };
 
         /// The n-gram table held open for an engine's life: hash, scale, shards.
         pub const Ngram = struct {
@@ -351,6 +352,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             format: Format = .mlx,
             tables: [max_shards]core.nvfp4_rows.Table = undefined,
             tables8: [max_shards]ple_fp8.Table = undefined,
+            nf4: [max_shards]?ple_nf4.Open = @splat(null),
             readers: [max_shards]ple_reader.Reader = undefined,
             read_mode: ple_reader.Mode = .mmap,
             warm_ahead: bool = false,
@@ -360,93 +362,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             ahead: ?std.Thread = null, // warmAsync's scoped read-ahead thread until joined (Ahead.join, deinit)
 
             pub fn init(gpa: std.mem.Allocator, io: std.Io, model_dir: []const u8) !Ngram {
-                const cfg = try readSpec(gpa, io, model_dir);
-                var g: Ngram = .{ .gpa = gpa, .hash = try Hash.init(.{
-                    .vocab = cfg.vocab,
-                    .ngram = cfg.ngram,
-                    .per = cfg.per,
-                    .base = cfg.base,
-                    .divisor = cfg.divisor,
-                    .shards = cfg.shards,
-                    .seed = cfg.seed,
-                    .eos = cfg.eos,
-                    .ple_dim = cfg.ple_dim,
-                    .ple_index = cfg.ple_index,
-                }), .scale = 1 };
-                errdefer g.deinit();
-                const index_path = try std.fs.path.join(gpa, &.{ model_dir, "model.safetensors.index.json" });
-                defer gpa.free(index_path);
-                const text = try std.Io.Dir.cwd().readFileAlloc(io, index_path, gpa, .limited(1 << 26));
-                defer gpa.free(text);
-                const parsed = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
-                defer parsed.deinit();
-                const wm = try core.safetensors.index.weightMap(parsed.value);
-                const first = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight";
-                const modelopt = wm.contains(first);
-                g.format = if (modelopt) try ple_fp8.format(gpa, io, model_dir, wm, first) else .mlx;
-                if (modelopt) {
-                    const k = try @import("sys").environment.read(?u32, "TF_FLASHNEXT_PLE_IO", null);
-                    g.read_mode = if (k) |i| switch (i) {
-                        0 => .mmap,
-                        1 => .pread,
-                        else => unreachable,
-                    } else if (@import("builtin").os.tag == .linux) .pread else .mmap;
-                }
-                g.warm_ahead = try @import("sys").environment.read(bool, "TF_FLASHNEXT_WARM_AHEAD", false);
-                g.warm_async = try @import("sys").environment.read(bool, "TF_FLASHNEXT_WARM_ASYNC", false);
-                g.scale = switch (g.format) {
-                    .mlx => try tableScale(gpa, io, model_dir, wm),
-                    .nvfp4 => try readScale(gpa, io, model_dir, wm, "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale_2", true),
-                    .fp8 => try readScale(gpa, io, model_dir, wm, "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale", true),
-                };
-                const dh = g.hash.dh;
-                var key: [180]u8 = undefined;
-                for (0..g.hash.shards) |shard| {
-                    var nested = false;
-                    const mapped = if (wm.get(try partNameFor(&key, shard, false, "weight", modelopt))) |v|
-                        v.string
-                    else blk: {
-                        nested = true;
-                        break :blk (wm.get(try partNameFor(&key, shard, true, "weight", modelopt)) orelse return error.MissingTensor).string;
-                    };
-                    const path = try std.fs.path.join(gpa, &.{ model_dir, mapped });
-                    defer gpa.free(path);
-                    const file = findOpen(g.files.items, path) orelse file: {
-                        var o = try Open.load(gpa, io, path);
-                        errdefer o.close(gpa);
-                        if (@import("builtin").os.tag != .windows) std.posix.madvise(o.file.map.memory.ptr, o.file.map.memory.len, std.posix.MADV.RANDOM) catch {};
-                        try g.files.append(gpa, o);
-                        break :file &g.files.items[g.files.items.len - 1];
-                    };
-                    const dtype: core.safetensors.DType = switch (g.format) {
-                        .mlx => .u32,
-                        .nvfp4 => .u8,
-                        .fp8 => .f8_e4m3,
-                    };
-                    const w = try file.tensor(try partNameFor(&key, shard, nested, "weight", modelopt), dtype);
-                    const expected_rows: usize = @intCast(g.hash.starts[shard + 1] - g.hash.starts[shard]);
-                    if (w.rank != 2 or w.dim(0) != expected_rows) return error.UnexpectedTensor;
-                    if (modelopt) {
-                        try ple_fp8.openShard(&g, file, shard, nested, w);
-                    } else {
-                        const sc = try file.tensor(try partNameFor(&key, shard, nested, "scales", false), .bf16);
-                        const bias = try file.tensor(try partNameFor(&key, shard, nested, "biases", false), .bf16);
-                        const b: u8 = if (w.dim(1) == dh * 3 / 32) 3 else if (w.dim(1) == dh / 8) 4 else if (w.dim(1) == dh / 4) 8 else return error.UnexpectedTensor;
-                        if (!sc.is(.bf16, &.{ expected_rows, dh / 32 }) or !bias.is(.bf16, &.{ expected_rows, dh / 32 })) return error.UnexpectedTensor;
-                        g.w[shard] = w.bytes;
-                        g.s[shard] = sc.bytes;
-                        g.b[shard] = bias.bytes;
-                        g.bits[shard] = b;
-                    }
-                }
-                g.pool = try ple_pool.Pool.create(gpa, io);
-                return g;
+                const nf4_on = @import("sys").environment.read(bool, "TF_FLASHNEXT_PLE_NF4", false) catch false;
+                return ple_nf4.initNgram(gpa, io, model_dir, nf4_on, null);
             }
 
             pub fn deinit(g: *Ngram) void {
                 g.waitWarm();
                 @import("cuda_ple_ahead.zig").NS(S).wait(g);
                 if (g.pool) |p| p.destroy();
+                for (&g.nf4) |*o| if (o.*) |*open| open.close();
                 for (g.files.items) |*o| o.close(g.gpa);
                 g.files.deinit(g.gpa);
             }
@@ -476,6 +400,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .nvfp4 => bytes += advise(g.tables[shard].codes) + advise(g.tables[shard].scales),
                     .mlx => bytes += advise(g.w[shard]) + advise(g.s[shard]) + advise(g.b[shard]),
                     .fp8 => bytes += advise(g.tables8[shard].codes),
+                    .nf4 => if (g.nf4[shard]) |o| {
+                        bytes += advise(o.table.bytes);
+                    },
                 };
                 std.debug.print("n-gram table: {d:.1} GiB read ahead into the page cache\n", .{@as(f64, @floatFromInt(bytes)) / (1 << 30)});
             }
@@ -500,10 +427,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const row = out[i * dh ..][0..dh];
                     switch (g.format) {
                         .mlx => try @import("cuda_tfq3.zig").NS(S).dequantPleRow(g.bits[loc.shard], g.w[loc.shard], g.s[loc.shard], g.b[loc.shard], dh, loc.local, row),
-                        .nvfp4, .fp8 => if (g.read_mode == .pread)
+                        .nvfp4, .fp8, .nf4 => if (g.read_mode == .pread)
                             try g.readers[loc.shard].read(g.gpa, loc.local, row)
                         else if (g.format == .fp8)
                             try g.tables8[loc.shard].gather(&.{loc.local}, row)
+                        else if (g.format == .nf4)
+                            try g.nf4[loc.shard].?.table.gather(&.{loc.local}, row)
                         else
                             try g.tables[loc.shard].gather(&.{loc.local}, row),
                     }
@@ -570,6 +499,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         test {
             _ = @import("cuda_ple_gather_lanes.zig").NS(S);
+            _ = @import("cuda_ple_nf4_test.zig").NS(S);
             _ = @import("cuda_ple_nvfp4_test.zig").NS(S);
             _ = @import("cuda_ple_pool.zig");
             _ = @import("cuda_ple_pool_gather_test.zig").NS(S);
