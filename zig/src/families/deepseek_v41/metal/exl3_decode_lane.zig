@@ -41,7 +41,7 @@ fn bindView(e: mtl.ComputeEncoder, v: x3.View, index: usize) void {
     e.setBuffer(v.buffer, v.offset, index);
 }
 
-/// The routed pass exactly as the fast encoder dispatches it: 32-column tiles when eligible, else 16. Barrier after.
+/// Routed pass as the fast encoder dispatches it: 32-column tiles when eligible, else 16, then a barrier.
 fn routedPass(fp: *const x3_fast.Pipelines, e: mtl.ComputeEncoder, rot: x3.View, descriptors: x3.View, routes: x3.View, sums: x3.View, a: x3_fast.FastArgs) void {
     const wide = x3_fast.encode.routed32_default and a.n % 32 == 0;
     e.setPipeline(if (wide) fp.routed_narrow32 else fp.routed_narrow);
@@ -165,7 +165,7 @@ pub fn sharedViews(w1: Matrix, w2: Matrix, rows: u32, hidden: u32, expert_width:
     };
 }
 
-/// The shared and routed experts in six overlapped stages: the sequential path's six barriers, shared beside routed.
+/// Shared and routed experts overlap in six stages, preserving the sequential path's six barriers.
 pub fn moeFastDecode(
     fd: *const x3_fd.Pipelines,
     fp: *const x3_fast.Pipelines,
@@ -313,7 +313,7 @@ pub fn moeFastDecode(
         .limit = limit,
     });
 
-    // stage 4: the shared w2 rotate_out beside the routed SwiGLU and down rotate_in, closed by its trailing barrier
+    // stage 4: shared w2 rotate_out beside routed SwiGLU and down rotate_in, then the trailing barrier
     try x3_fd.rotateOut(proj, e, w2, sg, view(sout), rows, false);
 
     // stage 5: the routed down, closed by its own trailing barrier
