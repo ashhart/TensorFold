@@ -1,6 +1,8 @@
-//! Host tests for diffusion transactional scratch ownership, OOM rollback, capacity predicates, and numerical gates.
+//! Host tests for diffusion transactional scratch ownership, OOM rollback, capacity, and numerical gates.
 const std = @import("std");
+const cuda = @import("cuda");
 const diff = @import("diffusion_cuda");
+const qwen_image = @import("qwen_image");
 const metrics = @import("diffusion_metrics.zig");
 
 test {
@@ -192,4 +194,148 @@ test "diffusion scratch: Qwen CFG one-shot reservation capacities and Blackwell 
     try std.testing.expect(diff.images.hasDeclaredBlackwellTarget(&.{ 80, 86, 89, 120, 121 }, null));
     try std.testing.expect(!diff.images.hasDeclaredBlackwellTarget(&.{}, 89));
     try std.testing.expect(diff.images.hasDeclaredBlackwellTarget(&.{}, 121));
+}
+
+const FakeLt = struct {
+    var destroys: usize = 0;
+
+    fn destroyHandle(_: cuda.cublaslt.Handle) callconv(.c) cuda.cublaslt.Status {
+        destroys += 1;
+        return 0;
+    }
+
+    fn destroyDesc(_: cuda.cublaslt.MatmulDesc) callconv(.c) cuda.cublaslt.Status {
+        destroys += 1;
+        return 0;
+    }
+
+    fn destroyLayout(_: cuda.cublaslt.Layout) callconv(.c) cuda.cublaslt.Status {
+        destroys += 1;
+        return 0;
+    }
+
+    fn destroyPref(_: cuda.cublaslt.Preference) callconv(.c) cuda.cublaslt.Status {
+        destroys += 1;
+        return 0;
+    }
+
+    fn api() cuda.cublaslt.Api {
+        var a: cuda.cublaslt.Api = undefined;
+        a.cublasLtDestroy = destroyHandle;
+        a.cublasLtMatmulDescDestroy = destroyDesc;
+        a.cublasLtMatrixLayoutDestroy = destroyLayout;
+        a.cublasLtMatmulPreferenceDestroy = destroyPref;
+        return a;
+    }
+};
+
+fn fakeLinear(lt: *const cuda.cublaslt.Library) cuda.cublaslt.Linear {
+    return .{
+        .lt = lt,
+        .handle = null,
+        .desc = null,
+        .a = null,
+        .b = null,
+        .c = null,
+        .pref = null,
+        .algo = .{ .data = .{ 0, 0, 0, 0, 0, 0, 0, 0 } },
+        .workspace_need = 0,
+        .epilogue = .none,
+    };
+}
+
+noinline fn openQwenModelWithCachedPlan(gpa: std.mem.Allocator, d: *const cuda.Driver) !*qwen_image.Model {
+    const m = try qwen_image.Model.initHeapShell(gpa, d);
+    errdefer gpa.destroy(m);
+    m.gemms = .{
+        .gpa = gpa,
+        .lt = .{ .lib = undefined, .api = FakeLt.api() },
+        .workspace = diff.scratch.empty(d),
+    };
+    errdefer m.gemms.plans.deinit(gpa);
+    try m.gemms.plans.put(gpa, .{ 64, 64, 16 }, fakeLinear(&m.gemms.lt));
+    return m;
+}
+
+noinline fn openMovedAndReboundModel(gpa: std.mem.Allocator, d: *const cuda.Driver) !*qwen_image.Model {
+    var stack_gemms: cuda.vit.Gemms = .{
+        .gpa = gpa,
+        .lt = .{ .lib = undefined, .api = FakeLt.api() },
+        .workspace = diff.scratch.empty(d),
+    };
+    errdefer stack_gemms.plans.deinit(gpa);
+    try stack_gemms.plans.put(gpa, .{ 128, 64, 16 }, fakeLinear(&stack_gemms.lt));
+    const m = try qwen_image.Model.initHeapShell(gpa, d);
+    m.gemms = stack_gemms;
+    qwen_image.Model.rebindGemmPlanOwners(&m.gemms);
+    return m;
+}
+
+noinline fn clobberStackFrame() u8 {
+    var buf: [4096]u8 = @splat(0xaa);
+    std.mem.doNotOptimizeAway(&buf);
+    return buf[0] ^ buf[4095];
+}
+
+test "qwen_image: heap-stable gemms owner keeps cached plan lt valid across open and deinit" {
+    const gpa = std.testing.allocator;
+    const dummy_drv: cuda.Driver = undefined;
+
+    FakeLt.destroys = 0;
+    const m1 = try openQwenModelWithCachedPlan(gpa, &dummy_drv);
+    defer gpa.destroy(m1);
+    _ = clobberStackFrame();
+    const p1 = m1.gemms.plans.getPtr(.{ 64, 64, 16 }).?;
+    try std.testing.expectEqual(&m1.gemms.lt, p1.lt);
+    p1.deinit();
+    m1.gemms.plans.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 6), FakeLt.destroys);
+
+    FakeLt.destroys = 0;
+    const m2 = try openMovedAndReboundModel(gpa, &dummy_drv);
+    defer gpa.destroy(m2);
+    _ = clobberStackFrame();
+    const p2 = m2.gemms.plans.getPtr(.{ 128, 64, 16 }).?;
+    try std.testing.expectEqual(&m2.gemms.lt, p2.lt);
+    p2.deinit();
+    m2.gemms.plans.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 6), FakeLt.destroys);
+}
+
+const FakeCapDriver = struct {
+    var expected_dev: cuda.abi.Device = 0;
+    var major: c_int = 12;
+    var minor: c_int = 1;
+    var calls: usize = 0;
+
+    fn getAttribute(out: *c_int, attr: cuda.abi.DeviceAttribute, dev: cuda.abi.Device) callconv(.c) cuda.abi.Result {
+        calls += 1;
+        if (dev != expected_dev) return 101;
+        out.* = switch (attr) {
+            .compute_capability_major => major,
+            .compute_capability_minor => minor,
+            else => return 1,
+        };
+        return cuda.abi.success;
+    }
+
+    fn make() cuda.Driver {
+        var api: cuda.abi.Api = undefined;
+        api.cuDeviceGetAttribute = getAttribute;
+        return .{ .lib = undefined, .api = api };
+    }
+};
+
+test "diffusion_cuda: deviceCapability reads compute capability directly from CUdevice handle" {
+    const drv = FakeCapDriver.make();
+    FakeCapDriver.expected_dev = 3;
+    FakeCapDriver.major = 12;
+    FakeCapDriver.minor = 1;
+    FakeCapDriver.calls = 0;
+    try std.testing.expectEqual(@as(u32, 121), try diff.images.deviceCapability(&drv, 3));
+    try std.testing.expectEqual(@as(usize, 2), FakeCapDriver.calls);
+
+    FakeCapDriver.major = 8;
+    FakeCapDriver.minor = 9;
+    try std.testing.expectEqual(@as(u32, 89), try diff.images.deviceCapability(&drv, 3));
 }

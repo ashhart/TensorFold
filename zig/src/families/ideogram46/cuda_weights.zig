@@ -1,4 +1,4 @@
-//! Direct safetensors weight loader for Ideogram 4.6 dev DiT on CUDA, with fused qkv / w13 and GPU NVFP4 quantization.
+//! Direct safetensors loader for Ideogram 4.6 dev DiT on CUDA, with fused qkv / w13 and GPU NVFP4 quant.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");

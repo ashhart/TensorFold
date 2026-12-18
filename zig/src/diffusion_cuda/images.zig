@@ -27,10 +27,18 @@ pub fn hasDeclaredBlackwellTarget(sms: []const u32, built_sm: ?u32) bool {
 /// Gate Blackwell-only NVFP4/MXFP8 startup on both device capability and embedded fatbin targets.
 pub const BlackwellError = error{ BuiltWithoutKernels, BlackwellRequired } || cuda.Error;
 
+/// Query compute capability (10 * major + minor) for an already-resolved CUdevice handle.
+pub fn deviceCapability(d: *const cuda.Driver, dev: cuda.abi.Device) cuda.Error!u32 {
+    var major: c_int = 0;
+    var minor: c_int = 0;
+    try d.check(d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev), "cuDeviceGetAttribute");
+    try d.check(d.api.cuDeviceGetAttribute(&minor, .compute_capability_minor, dev), "cuDeviceGetAttribute");
+    return @intCast(10 * major + minor);
+}
+
 pub fn requireBlackwell(d: *const cuda.Driver, dev: cuda.abi.Device) BlackwellError!void {
     if (!available) return error.BuiltWithoutKernels;
-    const cc = try d.capability(dev);
-    const cap: u32 = @intCast(cc.major * 10 + cc.minor);
+    const cap = try deviceCapability(d, dev);
     if (cap < 120) return error.BlackwellRequired;
     if (!hasDeclaredBlackwellTarget(cuda.kernels.target_sms, cuda.kernels.built_sm)) return error.BlackwellRequired;
 }
