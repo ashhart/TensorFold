@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+tools(release): add Hugging Face pack-pin integrity and release provenance metadata verifier
+
 build(release): validate ELF section layouts and contain release-paths heuristic exemptions to validated executable/signature spans
 
 - ernie5_5: split two-rank DSpark head and Markov picks across vocabulary halves (#8618, thanks @Bizuayeu)
