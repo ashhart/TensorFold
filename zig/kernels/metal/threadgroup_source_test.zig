@@ -227,3 +227,25 @@ test "Nemotron routed expert_up, expert_down, and nemotron_experts share rowdot.
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(std.testing.io, "zig/kernels/metal/nemotron/expert_up.metal", .{}));
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(std.testing.io, "zig/kernels/metal/nemotron/expert_down.metal", .{}));
 }
+
+test "Inkling 2 EXL3 shares runtime_conv and collapses register EXL3 epilogues" {
+    const rt = @import("inkling2_exl3/runtime_sources.zig");
+    const ex = @import("inkling2_exl3/experts_sources.zig");
+    const conv = @embedFile("inkling2/runtime_conv.metal");
+    try std.testing.expect(std.mem.endsWith(u8, rt.runtime, conv));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, rt.runtime, "inline void ink2_stage_pair("));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, rt.runtime, "kernel void tf_ink2_bank_and_reset("));
+    for ([_][]const u8{
+        "inline void exl3_epi_reg_rot_in(",
+        "inline void exl3_epi_reg_swiglu_rot(",
+        "inline void exl3_epi_reg_combine(",
+        "void tf_exl3_units_swiglu_rot_zero(",
+        "void tf_exl3_units_combine_zero(",
+        "void tf_exl3_units_swiglu_rot_pfast(",
+        "void tf_exl3_units_combine_pfast(",
+    }) |sym| {
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, ex.experts_exl3_units, sym));
+    }
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, ex.experts_exl3_pre_m5, "inline void exl3_epi_reg_rot_in("));
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(std.testing.io, "zig/kernels/metal/inkling2_exl3/experts_exl3_prefill_epi_fast.metal", .{}));
+}
