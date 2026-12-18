@@ -23,13 +23,14 @@ pub fn set(comptime F: type, o: api.Open, opts: *F.Options, problem: *[]const u8
     if (@hasField(F.Options, "lanes_fixed")) opts.lanes_fixed = o.lanes_fixed;
     if (@hasField(F.Options, "one_stream")) opts.one_stream = o.lanes == 1;
     if (@hasField(F.Options, "prompt_cache_gib")) opts.prompt_cache_gib = o.prompt_cache_gib; // Flash Next: TF_KV_SHARE
-    if (@hasField(F.Options, "moe_top_k")) {
-        if (o.moe_top_k) |r| {
-            if (r < 1 or r > 256) {
-                problem.* = "--moe-top-k takes a routed-expert count from 1 to 256";
-                return false;
-            }
-            opts.moe_top_k = @intCast(r);
+    if (o.moe_top_k) |r| {
+        if (r < 1 or r > 256) {
+            problem.* = "--moe-top-k takes a routed-expert count from 1 to 256";
+            return false;
+        }
+        if (comptime @hasField(F.Options, "moe_top_k")) opts.moe_top_k = @intCast(r) else {
+            problem.* = "--moe-top-k: this family serves its checkpoint's routed width only";
+            return false;
         }
     }
     if (@hasField(F.Options, "rank")) {
@@ -203,4 +204,35 @@ test "fact usage: native CUDA options require both slide and explicit forgetting
         try std.testing.expectEqual(slide and forget, o.slide_forget);
         try std.testing.expectEqual(slide and forget, api.pocket_usage.enabled(request.slide, request.slide_forget));
     };
+}
+
+test "--moe-top-k: a routed width reaches a family that declares it, and is refused by name elsewhere" {
+    const Routed = struct {
+        pub const Options = struct { moe_top_k: u32 = 0 };
+    };
+    const Plain = struct {
+        pub const Options = struct { lanes: u32 = 8 };
+    };
+    var why: []const u8 = "";
+    var routed: Routed.Options = .{};
+    var plain: Plain.Options = .{};
+    // unset keeps the checkpoint's own width
+    try std.testing.expect(set(Routed, .{ .dir = "d", .model_type = "minimax_m3_vl" }, &routed, &why));
+    try std.testing.expectEqual(@as(u32, 0), routed.moe_top_k);
+    for ([_]i64{ 1, 4, 256 }) |r| {
+        routed = .{};
+        try std.testing.expect(set(Routed, .{ .dir = "d", .model_type = "minimax_m3_vl", .moe_top_k = r }, &routed, &why));
+        try std.testing.expectEqual(@as(u32, @intCast(r)), routed.moe_top_k);
+    }
+    // the range is checked whatever the family declares
+    for ([_]i64{ 0, -1, 257 }) |r| {
+        try std.testing.expect(!set(Routed, .{ .dir = "d", .model_type = "minimax_m3_vl", .moe_top_k = r }, &routed, &why));
+        try std.testing.expectEqualStrings("--moe-top-k takes a routed-expert count from 1 to 256", why);
+        try std.testing.expect(!set(Plain, .{ .dir = "d", .model_type = "qwen4_moe", .moe_top_k = r }, &plain, &why));
+        try std.testing.expectEqualStrings("--moe-top-k takes a routed-expert count from 1 to 256", why);
+    }
+    // a family without the field refuses an explicit width instead of dropping it
+    try std.testing.expect(!set(Plain, .{ .dir = "d", .model_type = "qwen4_moe", .moe_top_k = 2 }, &plain, &why));
+    try std.testing.expectEqualStrings("--moe-top-k: this family serves its checkpoint's routed width only", why);
+    try std.testing.expect(set(Plain, .{ .dir = "d", .model_type = "qwen4_moe" }, &plain, &why));
 }
