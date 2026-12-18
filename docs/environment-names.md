@@ -75,6 +75,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 - `TF_QWEN4_EXPERT_BLOCKS` (`1`): Qwen4 TFP6 packs on Metal before M5 run the routed and shared experts by column
   block, with each 128-column block of activations quantized to int8 first; the default kernels there keep fp32
   activations. `TF_QWEN4_EXPERT_BLOCKS_CHECK=1` logs how many 16-bit words differ and refuses nothing.
+- `TF_FLASHNEXT_PLE_NF4` (`1`): Flash Next on CUDA caches the FP8 n-gram table shards as packed NF4 rows beside
+  the model and serves gathers from them; the NF4 rows are lossy against the FP8 table, so tokens can change.
 
 ## Variables
 
