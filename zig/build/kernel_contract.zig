@@ -261,6 +261,7 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
 
 /// A compile-only root of metal_main.zig gets tf-kernel-contract's Inkling 2 and H3 image modules, the engine's shared.
 pub fn metalRootImports(b: *std.Build, engine: *std.Build.Module, root: *std.Build.Module) void {
+    root.addImport("fitq_plan", @import("metal_fitq_host.zig").module(b, root.resolved_target orelse b.graph.host, .debug));
     root.addImport("w4a8_nax", w4Module(b, root.resolved_target orelse b.graph.host, .Debug, root.import_table.get("metal").?, root.import_table.get("kernel_sources").?));
     inline for (.{ "inkling2_metal", "inkling2_exl3_metal", "inkling2_glue_plan", "inkling2_loop_plan", "inkling2_small_ops_plan" }) |name| root.addImport(name, engine.import_table.get(name).?);
     root.addImport("inkling2_runtime_plan", runtimePlan(b, engine.import_table.get("inkling2_glue_plan").?));
@@ -287,6 +288,7 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         .link_libc = true,
         .imports = &.{
             .{ .name = "metal", .module = metal_mod },
+            .{ .name = "fitq_plan", .module = @import("metal_fitq_host.zig").module(b, target, optimize) },
             .{ .name = "tensorfold", .module = engine },
             .{ .name = "kernel_sources", .module = sources },
             .{ .name = "w4a8_nax", .module = w4Module(b, target, optimize, metal_mod, sources) },

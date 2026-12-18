@@ -123,7 +123,8 @@ pub const cuda_pending = @import("nvfp4_prefill_records.zig").records ++
     @import("dots_mocr_cuda_records.zig").pending ++
     @import("gdn_vsplit_records.zig").records ++
     @import("tfq3_grouped_pending.zig").records;
-pub const metal_before = @import("w4a8_metal_records.zig").records ++ @import("fsr_records.zig").metal ++
+pub const metal_before = @import("fitq_metal_records.zig").metal ++
+    @import("w4a8_metal_records.zig").records ++ @import("fsr_records.zig").metal ++
     @import("tfq3_records.zig").metal ++
     @import("scale_index_records.zig").metal ++
     @import("lfm3_records.zig").metal;
