@@ -109,6 +109,7 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
                 const nax_moe = try NaxMoe.load(a, r, g, rows, p);
                 return .{ .a = a, .projections = projections, .layers = &.{}, .work = work, .plane = memory.plane, .scratch_offset = memory.scratch_offset, .nax_moe = nax_moe };
             }
+            try @import("native_admission.zig").checkMetal4Exl3(c, false, p);
             const source = @import("limits_sources.zig").exl3_moe_source;
             const lib = try M.Library.fromSource(device, source, M.CompileOptions.mlx());
             defer lib.deinit();

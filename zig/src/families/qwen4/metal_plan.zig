@@ -74,6 +74,7 @@ pub fn cacheBytes(room_bytes: u64, asked: ?f64) !u64 {
     return @min(@as(u64, 8) << 30, room_bytes / 10);
 }
 pub fn fit(c: *const cfg.Config, i: Inventory, o: Options, available: u64, p: *cfg.Problem) !Fit {
+    if (admission.requiresMetal4Exl3(c) and (!o.metal4 or !i.exl3 or i.tfp6)) return p.reject(admission.metal4_moe_refusal);
     const capacity = try @import("serve_context.zig").choose(o.context, c.context, c.context, p);
     if (o.lanes == 0 or o.lanes > 128) return p.reject("--parallel");
     const cache = try cacheBytes(available, o.prompt_cache_gib);

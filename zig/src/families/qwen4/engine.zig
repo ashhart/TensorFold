@@ -79,6 +79,7 @@ pub fn Engine(comptime G: type) type {
             e.c = try cfg.parse(a, e.config_text, p);
             e.stage = .config;
             _ = try admission.check(&e.c, G.kind, p);
+            if (comptime G.kind == .metal and @hasField(B, "metal4_kernels")) try admission.checkMetal4Exl3(&e.c, b.metal4_kernels, p);
             if (o.loops) |req| {
                 if (req < 1 or req > loop_cfg.max_trained_passes_limit) return p.reject("--loops must be 1 through 4");
             }

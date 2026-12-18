@@ -1,8 +1,18 @@
 //! Native geometry and a conservative whole-path budget are proved before a device allocation or kernel load.
 const std = @import("std");
 const cfg = @import("config.zig");
+const moe_geometry = @import("moe_geometry.zig");
 const qsa = @import("cuda_attention.zig");
 pub const Backend = enum { metal, cuda, vulkan };
+pub const metal4_moe_refusal = "num_experts: 512-expert/top-10 MoE requires Metal 4 EXL3 kernels with tensor units (set TF_METAL4=1 TF_QWEN4_METAL4_KERNELS=1)";
+/// True when routed MoE exceeds the fixed 256-expert/top-8 path and requires Metal 4 EXL3 kernels.
+pub fn requiresMetal4Exl3(c: *const cfg.Config) bool {
+    return c.experts != 0 and (c.experts != moe_geometry.experts or c.top_k != moe_geometry.top);
+}
+/// Refuse 512-expert/top-10 MoE before load unless Metal 4 EXL3 kernels are active.
+pub fn checkMetal4Exl3(c: *const cfg.Config, metal4_kernels: bool, p: *cfg.Problem) error{UnsupportedQwen4}!void {
+    if (requiresMetal4Exl3(c) and (!metal4_kernels or c.quant.mode != .exl3)) return p.reject(metal4_moe_refusal);
+}
 pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geometry {
     if (c.quant.mode == .exl3 and backend != .cuda and backend != .metal) return p.reject("EXL3 backend");
     if (c.streams < 2 or c.streams > 8) return p.reject("hc_count");
@@ -10,7 +20,10 @@ pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geome
     if (c.key_dim != 128) return p.reject("linear_key_head_dim");
     if (c.value_dim != 128) return p.reject("linear_value_head_dim");
     if (c.conv != 4) return p.reject("linear_conv_kernel_dim");
-    if (c.experts != 0) try @import("moe_quant.zig").geometry(c);
+    if (c.experts != 0) {
+        try @import("moe_quant.zig").geometry(c);
+        if (requiresMetal4Exl3(c) and (backend != .metal or c.quant.mode != .exl3)) return p.reject(metal4_moe_refusal);
+    }
     const g = try qsa.Geometry.of(c, p);
     if (backend != .cuda and g.top > 512) return p.reject("indexer_budget");
     if (backend == .vulkan) {
@@ -238,4 +251,36 @@ test "Qwen4 input residency: pinned budget and exact device/host breakdown are c
     o.budget += 1;
     _ = try Plan.make(&c, .cuda, 100, o, &p);
     try t.expectEqual(@import("input_embedding.zig").Residency.auto, (Options{ .capacity = 32, .budget = 1 }).embedding_residency);
+}
+
+test "Qwen4 Metal 4 kernels: 512-expert top-10 MoE requires Metal 4 EXL3 before load" {
+    const t = std.testing;
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(t.allocator, @embedFile("fixtures/native-dense.json"), &p);
+    defer c.deinit();
+    c.experts = 512;
+    c.top_k = 10;
+    c.intermediate = 640;
+    c.quant.mode = .bf16;
+    for ([_]Backend{ .metal, .cuda, .vulkan }) |backend| {
+        try t.expectError(error.UnsupportedQwen4, check(&c, backend, &p));
+        try t.expectEqualStrings(metal4_moe_refusal, p.name());
+    }
+    try t.expectError(error.UnsupportedQwen4, checkMetal4Exl3(&c, true, &p));
+    try t.expectEqualStrings(metal4_moe_refusal, p.name());
+    c.quant.mode = .exl3;
+    try t.expectError(error.UnsupportedQwen4, check(&c, .cuda, &p));
+    try t.expectEqualStrings(metal4_moe_refusal, p.name());
+    _ = try check(&c, .metal, &p);
+    try t.expectError(error.UnsupportedQwen4, checkMetal4Exl3(&c, false, &p));
+    try t.expectEqualStrings(metal4_moe_refusal, p.name());
+    try checkMetal4Exl3(&c, true, &p);
+    c.top_k = 8;
+    try t.expectError(error.Qwen4RouterGeometry, check(&c, .metal, &p));
+    c.experts = 256;
+    c.intermediate = 512;
+    try checkMetal4Exl3(&c, false, &p);
+    c.quant.mode = .bf16;
+    try checkMetal4Exl3(&c, false, &p);
+    for ([_]Backend{ .metal, .cuda }) |backend| _ = try check(&c, backend, &p);
 }

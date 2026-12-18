@@ -311,3 +311,27 @@ test "plan: prompt rows: only last-only Metal and CUDA passes take wide windows;
     const short: RowsEngine(.metal) = .{ .o = .{ .capacity = 100, .prefill_window = 256, .budget = 0 }, .gpu = .{ .last_only = true } };
     try t.expectEqual(@as(usize, 100), rows(short));
 }
+
+test "plan: 512-expert top-10 EXL3 requires Metal 4 kernels" {
+    const admission = @import("native_admission.zig");
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(t.allocator, @import("device_fixture.zig").config, &p);
+    defer c.deinit();
+    moeShape(&c);
+    c.experts = 512;
+    c.top_k = 10;
+    c.intermediate = 640;
+    c.quant.mode = .exl3;
+    const available: u64 = @as(u64, 256) << 30;
+    const base: plan.Options = .{ .context = 32768, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0 };
+    try t.expectError(error.UnsupportedQwen4, plan.fit(&c, .{ .weights = 120 << 30, .exl3 = true }, base, available, &p));
+    try t.expectEqualStrings(admission.metal4_moe_refusal, p.name());
+    var buf: [256]u8 = undefined;
+    try t.expectEqualStrings("", try plan.hint(&buf, &c, .{ .weights = 120 << 30, .exl3 = true }, base, available));
+    var m4 = base;
+    m4.metal4 = true;
+    try t.expectError(error.UnsupportedQwen4, plan.fit(&c, .{ .weights = 120 << 30 }, m4, available, &p));
+    try t.expectError(error.UnsupportedQwen4, plan.fit(&c, .{ .weights = 120 << 30, .exl3 = true, .tfp6 = true }, m4, available, &p));
+    const ok = try plan.fit(&c, .{ .weights = 120 << 30, .exl3 = true }, m4, available, &p);
+    try t.expectEqual(@as(usize, 8192), ok.plan.rows);
+}

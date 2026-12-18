@@ -108,6 +108,11 @@ const P = struct {
     pub fn healthy(_: *const Self) bool {
         return true;
     }
+    pub fn wantsMetal4() !bool {
+        const want_m4 = try @import("sys").environment.read(bool, "TF_METAL4", false);
+        const want_m4_kernels = try @import("sys").environment.read(bool, "TF_QWEN4_METAL4_KERNELS", false);
+        return want_m4 and want_m4_kernels;
+    }
     pub fn isMetal4(p: *const Self) bool {
         return p.storage.metal4_kernels;
     }

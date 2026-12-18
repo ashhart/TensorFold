@@ -131,7 +131,11 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             const cap = try @import("serve_context.zig").choose(o.context, c.context, default_context, p);
             const mode: @import("input_embedding.zig").Residency = if (o.embedding_residency) |v| std.meta.stringToEnum(@import("input_embedding.zig").Residency, @tagName(v)).? else .auto;
             if (mode != .auto and E.Gpu.kind != .cuda) return p.reject("--embedding-residency: explicit Qwen4 placement requires CUDA");
-            _ = try @import("native_admission.zig").check(&c, E.Gpu.kind, p);
+            const admission = @import("native_admission.zig");
+            _ = try admission.check(&c, E.Gpu.kind, p);
+            if (comptime E.Gpu.kind == .metal and @hasDecl(P, "wantsMetal4")) {
+                if (admission.requiresMetal4Exl3(&c)) try admission.checkMetal4Exl3(&c, try P.wantsMetal4(), p);
+            }
             const uses_tfp6 = if (@hasDecl(E.Gpu, "usesTfp6")) c.experts > 0 and E.Gpu.usesTfp6(a, io, o.dir) else false;
             const tfp6_rows: usize = if ((comptime E.Gpu.kind == .metal) and uses_tfp6) try @import("tfp6_prefill_rows.zig").read() else 0;
             // --no-drafts never drafts, so it never reads --drafter's files (missing or not, they refuse nothing)
@@ -143,6 +147,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             };
             h.p = try P.open(a, io, o);
             const platform = h.p.?;
+            const is_metal4 = if (@hasDecl(P, "isMetal4")) platform.isMetal4() else false;
+            if (comptime E.Gpu.kind == .metal) try admission.checkMetal4Exl3(&c, is_metal4, p);
             const room = try platform.room(a, io);
             var cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * 0x1p30) else @min(@as(u64, 8) << 30, room / 10);
             if (cache > room) {
@@ -179,7 +185,6 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 }
                 const pinned: u64 = if (mode == .host) if (@hasDecl(P, "pinnedRoom")) platform.pinnedRoom(a, io) catch return p.reject("--embedding-residency host: available host memory cannot be measured") else 0 else 0;
                 const shared_pool = if (mode == .host) if (@hasDecl(P, "sharedPool")) try platform.sharedPool() else false else false;
-                const is_metal4 = if (@hasDecl(P, "isMetal4")) platform.isMetal4() else false;
                 const wide_prefill = (comptime E.Gpu.kind == .metal) and is_metal4 and c.experts > 0 and c.quant.mode == .exl3 and !uses_tfp6;
                 const cuda_wide = (comptime E.Gpu.kind == .cuda) and @import("prompt_rows.zig").cudaWidePrefill(c.experts, c.quant.mode, uses_tfp6);
                 const metal_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 0 };
