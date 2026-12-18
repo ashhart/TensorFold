@@ -6,6 +6,7 @@ pub const draft_tree_budget = @import("draft_tree_budget/root.zig");
 pub const slot_compactor = @import("slot_compactor/root.zig");
 pub const moe_hetero = @import("moe_hetero/root.zig");
 pub const weight_readout = @import("weight_readout/root.zig");
+pub const mode_sampling = @import("mode_sampling/root.zig");
 
 pub const startup_receipt = @import("profile").startup_receipt;
 pub const benchmark_group = @import("benchmark_group.zig");
