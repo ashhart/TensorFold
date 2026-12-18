@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Native bit-exact Metal 4 engine, lossless LBF11 BF16 weight packing, dynamic Tree-MTP speculative decoding, Tekken v15 tokenization, and multi-turn tool calling for Mistral 5 Nano (`NemoChonk-Nano-95B-A7B-Preview`).
+
 - Standalone `engines/mlx_tf`: add Metal 4 staging, bounded QK4 pack-cache readback, Tekken BPE encoding init, and scoped Mistral tool handling (#10403)
 
 - feat(web): add Split-TTFT, 3-tier residency, and exactness seal live HUD on Monitor (#10399)
