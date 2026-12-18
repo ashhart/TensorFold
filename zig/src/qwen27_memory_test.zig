@@ -38,7 +38,7 @@ test "qwen27 memory: a wide frame preserves all configured slots and the exact w
     var f = fixture();
     const wide = try f.cost(2048, f.slots);
     const narrow = try f.cost(512, f.slots);
-    try std.testing.expect(wide > narrow + (12 << 30));
+    try std.testing.expect(wide > narrow + (512 << 20) and wide < narrow + (4 << 30));
     f.left = wide;
     try std.testing.expectEqual(@as(u32, 2048), try f.choose(rows.requested(17, false, null), false));
     f.left -= 1;
@@ -168,9 +168,9 @@ test "qwen27 memory: startup counts shared scratch once and each slot's state, K
     var f = fixture();
     const narrow = try memory.runnerBytes(f.config, f.context, 1, 512, true, 0, 5);
     const old = @as(usize, f.context) * 16 * 2 * 1024 * 2 + (256 << 20);
-    try std.testing.expect(narrow > old + (4 << 30));
+    try std.testing.expect(narrow > old + (1 << 30) and narrow < old + (4 << 30));
     const wide = try memory.runnerBytes(f.config, f.context, 1, 2048, true, 0, 5);
-    try std.testing.expect(wide > narrow + (12 << 30));
+    try std.testing.expect(wide > narrow + (384 << 20) and wide < narrow + (4 << 30));
     try std.testing.expectEqual(wide - narrow + memory.frameBytes(f.config, 2048) - memory.frameBytes(f.config, 512), (try f.cost(2048, 1)) - (try f.cost(512, 1)));
     const ring = 2048 * 5 * 5120 * 2;
     try std.testing.expectEqual(@as(usize, 2 * ring), (try memory.runnerBytes(f.config, f.context, 2, 512, true, ring, 5)) - (try memory.runnerBytes(f.config, f.context, 2, 512, true, 0, 5)));

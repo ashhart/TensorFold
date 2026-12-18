@@ -48,9 +48,9 @@ test "qwen27 rows: with experts the default is 1,024 on every chip, and override
 
 test "qwen27 rows: valid overrides stay exact and invalid ones use the chip default" {
     for ([_]u32{ 0, 13, 17, 18 }) |generation| {
-        const valid = [_][]const u8{ "16", "128", "512", "1024", "2048" };
-        for (valid, [_]u32{ 16, 128, 512, 1024, 2048 }) |text, want| try std.testing.expectEqual(want, rows.requested(generation, false, text));
-        for ([_][]const u8{ "", "0", "15", "17", "2049", "4096", "-16", "4294967296", " 512", "no" }) |text| {
+        const valid = [_][]const u8{ "16", "128", "512", "1024", "2048", "4096" };
+        for (valid, [_]u32{ 16, 128, 512, 1024, 2048, 4096 }) |text, want| try std.testing.expectEqual(want, rows.requested(generation, false, text));
+        for ([_][]const u8{ "", "0", "15", "17", "2049", "4097", "4112", "-16", "4294967296", " 512", "no" }) |text| {
             try std.testing.expectEqual(@as(u32, if (generation == 17) 2048 else 512), rows.requested(generation, false, text));
         }
     }
@@ -191,12 +191,12 @@ test "qwen27 rows: a caller-created narrow frame names frame capacity rather tha
 
 test "qwen27 rows: malformed and over-cap native settings refuse before loading" {
     var loader: Load = .{};
-    for ([_][]const u8{ "no", " 512", "129", "2049", "4096", "4294967296" }) |value| {
+    for ([_][]const u8{ "no", " 512", "129", "2049", "4112", "4294967296" }) |value| {
         var why: []const u8 = "";
         try std.testing.expectError(error.InvalidEnvironment, loader.open(value, &why));
         defer a.free(why);
         try std.testing.expect(std.mem.indexOf(u8, why, "TF_PROMPT_ROWS=") != null);
-        try std.testing.expect(std.mem.indexOf(u8, why, "128 to 2048") != null);
+        try std.testing.expect(std.mem.indexOf(u8, why, "128 to 4096") != null);
     }
     try std.testing.expectEqual(@as(usize, 0), loader.calls);
 }
