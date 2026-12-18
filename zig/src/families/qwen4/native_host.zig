@@ -6,7 +6,10 @@ pub fn refusal(o: anytype) ?[]const u8 {
     return refusalFor(o, .cuda);
 }
 pub fn refusalFor(o: anytype, backend: @import("native_admission.zig").Backend) ?[]const u8 {
-    if (o.tp != 1 or o.rank != 0) return "Qwen4: --tp and --rank need the single-device path (1 and 0)";
+    // two or four CUDA ranks split one Clef-2 decision record between them (open refuses any other checkpoint)
+    if (backend == .cuda and (o.tp == 2 or o.tp == 4)) {
+        if (o.rank >= o.tp) return "Qwen4: --rank must be below --tp";
+    } else if (o.tp != 1 or o.rank != 0) return "Qwen4: --tp and --rank need the single-device path (1 and 0), or --tp 2 or 4 for Clef-2 decisions on CUDA";
     if (o.vision != null and backend != .metal) return "Qwen4: --vision needs a published dense image schema";
     if (o.kv8) return "Qwen4: --kv-cache fp8 is unsupported; the exact cache stores bf16";
     if (o.prompt_int8) return "Qwen4: --prompt-precision int8 is unsupported; activations stay bf16";
@@ -143,7 +146,9 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             };
             h.p = try P.open(a, io, o);
             const platform = h.p.?;
-            const room = try platform.room(a, io);
+            const decision_bytes = if (@hasDecl(P, "decisionBytes")) try P.decisionBytes(a, io, o, cap, uses_tfp6) else 0;
+            if (o.tp > 1 and (decision_bytes == 0 or uses_tfp6 or !@hasDecl(P, "followDecisions"))) return p.reject("Qwen4: --tp 2|4 splits Clef-2 decisions with BF16 experts only");
+            const room = (try platform.room(a, io)) -| decision_bytes;
             var cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * 0x1p30) else @min(@as(u64, 8) << 30, room / 10);
             if (cache > room) {
                 if (@hasDecl(P, "fitHint")) P.fitHint(a, io, o, &c, room, p);
@@ -191,7 +196,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 for (prefill_candidates) |pw| {
                     const draw = base_draw + drafterBytes(h, streams, o.drafts, @min(pw, cap));
                     if (draw > room - cache) continue;
-                    const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = @import("native_admission.zig").serving_window, .prefill_window = pw, .streams = streams, .budget = room - cache - draw, .config_digest = digest, .embedding_residency = mode, .pinned_budget = pinned, .shared_pool = shared_pool, .loops = o.loops, .hc_cascade = if (@hasField(Api.Open, "hc_cascade")) o.hc_cascade else null, .hc_cascade_phase_gated = if (@hasField(Api.Open, "hc_cascade_phase_gated")) o.hc_cascade_phase_gated else null, .variant = if (@hasField(Api.Open, "variant")) o.variant else null, .mapped = mapped };
+                    const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = @import("native_admission.zig").serving_window, .prefill_window = pw, .decision_only = decision_bytes > 0 and E.Gpu.kind == .cuda and !uses_tfp6, .streams = streams, .budget = room - cache - draw, .config_digest = digest, .embedding_residency = mode, .pinned_budget = pinned, .shared_pool = shared_pool, .loops = o.loops, .hc_cascade = if (@hasField(Api.Open, "hc_cascade")) o.hc_cascade else null, .hc_cascade_phase_gated = if (@hasField(Api.Open, "hc_cascade_phase_gated")) o.hc_cascade_phase_gated else null, .variant = if (@hasField(Api.Open, "variant")) o.variant else null, .mapped = mapped };
                     h.e = E.open(a, io, o.dir, &platform.storage, options, p, platform.loader()) catch |err| {
                         if (err == error.Qwen4PathDoesNotFit) continue;
                         return err;
@@ -208,8 +213,12 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             h.d = try platform.drawer(a, e.c.vocab, try @import("native_admission.zig").verifyRows(e.o), e.o.streams);
             h.drawer_ready = true;
             h.adapter = try A.init(a, e, &h.d);
-            h.adapter_ready = true;
             h.hooks = .{ .adapter = &h.adapter };
+            h.adapter_ready = true;
+            if (@hasDecl(P, "attachDecision")) {
+                if (decision_bytes > 0) try platform.attachDecision(a, io, o, e, &h.adapter, uses_tfp6);
+            }
+            const decisions = if (h.adapter.joint) |j| j.info else null;
             var vision_offer: ?Api.Vision = null;
             if (o.vision) |vo| {
                 if (comptime !has_vision) return p.reject("Qwen4: --vision requires the Metal backend");
@@ -265,7 +274,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             state.pos = 1;
             const draft_sources: Api.DraftSources = if (has_draft and h.dflash != null) .{ .drafter = .{ .kind = "DFlash2", .name = o.drafter_name orelse o.drafter.? } } else .{};
             const prefill_step: u32 = @intCast(@import("prompt_rows.zig").rows(e));
-            h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .lanes = @intCast(e.o.streams), .context_window = @intCast(e.o.capacity), .context_fitted = e.o.capacity != cap, .structures = true, .penalties = @hasDecl(D, "penalize"), .prefill_step = prefill_step, .vision = vision_offer, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .draft_sources = draft_sources, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = policyOf(&c, e) });
+            h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .readouts = decisions, .text_generation = decisions == null, .lanes = @intCast(e.o.streams), .context_window = @intCast(e.o.capacity), .context_fitted = e.o.capacity != cap, .structures = true, .penalties = @hasDecl(D, "penalize"), .prefill_step = prefill_step, .vision = vision_offer, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .draft_sources = draft_sources, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = policyOf(&c, e) });
             h.host.health = .{ .ctx = h, .read = healthy };
             h.host.explain = .{ .ctx = h, .text = explain };
             h.host.cache = if (cache > 0) &h.store else null;
@@ -277,7 +286,14 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const message = try selection.describe(&line);
                 if (selection.reserve_unmet) std.log.warn("{s}", .{message}) else std.log.info("{s}", .{message});
             };
-            return .{ .engine = h.host.engine(), .ctx = h, .close = close, .halt = halt };
+            return .{ .engine = h.host.engine(), .ctx = h, .close = close, .halt = halt, .follow = if (o.rank > 0) follow else null };
+        }
+        /// The ranks past 0 of `--tp 2|4` serve no requests: they run rank 0's decision records until rank 0 stops.
+        fn follow(p: *anyopaque) anyerror!void {
+            const h: *Self = @ptrCast(@alignCast(p));
+            if (comptime !@hasDecl(P, "followDecisions")) return error.Clef2NotSplit;
+            const j = h.adapter.joint orelse return error.Clef2NotSplit;
+            return P.followDecisions(j.ptr);
         }
         fn policyOf(c: *const cfg.Config, e: anytype) []const u8 {
             if (c.quant.mode == .exl3) return "Qwen4 MoE, EXL3 projections and experts with disk-mapped n-gram rows";
