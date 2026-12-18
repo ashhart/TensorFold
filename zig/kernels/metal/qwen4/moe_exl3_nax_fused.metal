@@ -1,7 +1,7 @@
 // Fused raw-BF16 Hadamard input rotation + grouped EXL3 NAX gate/up prefill matmul (appended to moe_exl3_nax.metal).
 #if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
 
-// Direct-L1 coalesced 32-bit 2.5 bpw (halves == 5) NAX fragment decode (20 words/tile, simd_shuffle, zero branches).
+// Direct-L1 coalesced 32-bit 2.5 bpw (halves == 5) NAX tile decode (20 words/tile, simd_shuffle, zero branches).
 template <bool IS_MCG, typename R>
 inline void q4_nax_decode_2p5bpw_dev(
     const device uint* t0, ushort lane, ushort wi0, ushort wi1, ushort wi2, uint off0, uint rsh0, thread R& right
