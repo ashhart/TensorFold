@@ -32,7 +32,7 @@ probabilities, as vLLM does), and `usage.input_tokens` counts every read.
 | Weights: BF16, q\|k\|v and gate\|up stacked | `weights.zig` |
 | One pass over packed groups (a trunk, branches over it) | `model.zig` |
 | Norms, YaRN rotary, the Llama 4 query scale, SiLU, readout | `zig/kernels/cuda/nemotron_decision.cu` |
-| Attention over segment tables | `prefill_attention_rows.cuh` without its causal mask, in `nemotron_decision.cu` |
+| Attention over segment tables | `zig/kernels/cuda/nemotron_decision_bf16attn.cuh` |
 | The engine | `zig/src/native/nemotron_decision.zig` |
 | Prompt pieces and answers | `zig/src/server/nemotron_prompt.zig`, `nemotron_systemone.zig` |
 | Kernel contract | `zig/tests/cuda/contract_nemotron_decision*.zig`, `zig/src/core/contract/nemotron_decision_records.zig` |
