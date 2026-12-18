@@ -1,4 +1,4 @@
-//! End-to-end host tests for Inkling 2 Mini SuffixLookup copy drafting, --no-drafts, parity, reuse, and cancellation.
+//! Host tests for Inkling 2 Mini SuffixLookup copy drafting, --no-drafts, parity, reuse, and cancellation.
 const std = @import("std");
 const api = @import("engine_api");
 const lanes = @import("lanes");
@@ -297,14 +297,16 @@ test "Inkling native startup draft_sources reports copies with --drafts, clears 
     target_b.ptr = &dummy;
 
     // 1) Verify DSpark Drafter facts directly enable copy_first.
-    var ds: dspark.Drafter = .{ .gpa = gpa, .target = undefined, .weights = undefined, .pipelines = undefined, .sampler = undefined, .scratch = undefined, .capacity = 64 };
+    var ds: dspark.Drafter = .{ .gpa = gpa, .target = undefined, .weights = undefined, .pipelines = undefined, .sampler = undefined, .scratch = undefined };
+    ds.lanes = @TypeOf(ds.lanes).init(gpa, &ds);
+    ds.lanes.capacity = 64;
     const ds_facts = ds.drafter().facts();
     try std.testing.expect(ds_facts.copy_first);
     try std.testing.expectEqual(@as(u32, 7), ds_facts.depth);
     try std.testing.expectEqual(@as(i64, 12), ds_facts.copy_match);
     try std.testing.expect(!ds_facts.plain_guard);
 
-    // 2) Verify default Options match main: copy_drafts=true, copy_guard=false, own_copy_rates=false, default match.
+    // 2) Verify default Options match main: copy_drafts=true, copy_guard=false, own_copy_rates=false.
     const default_copy_match = (lanes.Model{}).copy_match;
     const m_default: backend.Metal = .{ .gpa = gpa, .model = undefined, .options = .{ .capacity = 64, .streams = 1, .budget = 0 }, .scratch = undefined, .prompt = undefined, .ring = undefined, .values = &.{} };
     const mf_default = m_default.facts();

@@ -68,3 +68,4 @@ zig/src/families/qwen4/metal_gpu.zig	148db2092290de88319fe82f0d2f2ef6d703a9dca41
 zig/src/platform/environment.zig	3b7b8120df428cd85856c5814f99df51a71a90a0a2dadf7f5f28085e5e7eb593	0	#7816 refuses blank TF_QWEN4_FAST_PROJ, #10113 clarifies GB10 auto BF16 doc, and appends environment_nemochonk.zig rules without touching raw gradient-serving.tsv pins
 zig/src/cuda/module.zig	e1b877440e70cdd59eac888898f086a1555682556e06105721ae93ddbe413fd2	0	#10113: additive Module.optionalFunction lookup for exact-order BF16 projection images
 zig/src/platform/environment_valid_cases.zig	5dd5cdeafb63912858f1939a5e185d9e64abf203111d2f5dadc9a5fb9d384645	0	appends environment_nemochonk.zig valid cases without touching raw gradient-serving.tsv pins
+zig/src/families/inkling2/metal/backend.zig	960fade060bb46b2f94631be39eef5da20b2ea6a62bbefa35b2bb3e17331257a	0	#5023: Metal.facts() wires copy_drafts from Options; arithmetic unchanged without touching raw gradient-serving.tsv pins
