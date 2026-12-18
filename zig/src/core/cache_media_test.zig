@@ -82,3 +82,31 @@ test "media prefix: unknown audio hashes use exact samples and cannot alias imag
     picture.gw = 1;
     try std.testing.expect(!media.equal(kept, &.{picture}, &.{}, 3));
 }
+
+test "media prefix: cache_media re-exports content-addressed vision embed cache" {
+    const media = @import("cache_media.zig");
+    const ve = media.vision_embed;
+    var cache = ve.Cache.init(a, 4096);
+    defer cache.deinit();
+    const key = try ve.Key.fromRawImage(
+        "media-reexport-frame",
+        ve.hashBytes("weights-v1"),
+        8,
+        8,
+        14,
+        4,
+        .bf16,
+        ve.hashBytes("norm-v1"),
+        ve.hashBytes("rope-v1"),
+    );
+    const payload = [_]u8{ 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88 };
+    try std.testing.expectEqual(ve.PutStatus.inserted, try cache.put(key, &payload, 250_000));
+    const lease = cache.acquire(key) orelse return error.TestUnexpectedResult;
+    defer cache.release(lease);
+    try std.testing.expect(std.mem.eql(u8, &payload, lease.payload));
+    try std.testing.expectEqual(@as(u64, 250_000), cache.telemetry().saved_encode_ns);
+}
+
+test {
+    _ = @import("cache_vision_embed_test.zig");
+}

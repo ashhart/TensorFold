@@ -2,6 +2,7 @@
 const std = @import("std");
 const lanes = @import("lanes");
 const images = @import("cache_images.zig");
+pub const vision_embed = @import("cache_vision_embed.zig");
 const Image = lanes.stream.Image;
 const Audio = lanes.stream.Audio;
 
