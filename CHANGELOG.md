@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Native CUDA: apply bounded Flash Next `message_starts` prompt-cache rules consistently across copied and shared-page stores (Refs #10119).
+
 - Core: add deterministic zero-bubble continuous batching slot compactor and chunked prefill/decode slicer.
 
 - Core: add bounded-memory 512K-context SHA-256 exact prefix-block radix index with collision-proof verification.
