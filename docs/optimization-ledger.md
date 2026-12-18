@@ -376,7 +376,7 @@ below; these are estimates for planning a port, not results.
 | 39. Drafted rows share the walk | none | medium | none | HIP qwen3_5: decode at one stream with drafts at 131K-258K, score half +1.0–5.1 %, values' half +0.4–6.9 % more |
 | 42. Parallel routing | none | low | none | Metal Flash Next TFQ3 (every Apple GPU runs it; measured on an M3 Ultra, published TFQ3 checkpoint): drafted decode +8.0 % against main, one row level, tokens equal |
 | 43. Small-row FP8 prompt tile | medium (kernel-only) | none | none | RTX 5090 Mobile synthetic gate; served-model qualification pending |
-| 44. Small-row Metal decode kernels | none | big | none | Metal Qwen4 TFP6 (M5 Max): plain greedy decode +213 %, drafted +201 %, tokens equal; opt-in |
+| 44. Small-row Metal decode kernels | none | big | none | Metal Qwen4 TFQ (M5 Max): plain greedy decode +213 %, drafted +201 %, tokens equal; opt-in |
 
 ## The optimizations
 
@@ -788,14 +788,14 @@ below; these are estimates for planning a port, not results.
     checks cover dispatch boundaries and poisoned output guards. The synthetic benchmark reports hot-cache and
     rotating-weight timings; no model checkpoint or end-to-end TTFT/token results are qualified. [#4951]
 44. **Small-row Metal decode kernels.** Decode on Metal was launch- and occupancy-bound, not bandwidth-bound: the
-    weight-only projection gave a 1-8 row pass a few threadgroups, and Qwen4's TFP6 expert blocks were off on M5.
+    weight-only projection gave a 1-8 row pass a few threadgroups, and Qwen4's TFQ expert blocks were off on M5.
     `TF_WO_SPLIT=1` runs group-64 bf16, mlx4 and mlx8 projections of 1-8 rows as one thread a column group, summed
     in the production kernel's order, so the bytes match; `TF_QWEN4_EXPERT_BLOCKS=1` now runs the block plan on M5
     with a block dot that fixes the rate per launch and stages activations in threadgroup memory. Both are opt-in.
 
     | Family | Gain (measured) | Where |
     | --- | --- | --- |
-    | qwen4 (TFP6 Ultra) | against main 77bd229, A-B-B-A twice: plain greedy 18.97 → 59.47 tok/s, drafted 23.25 → 69.99 tok/s; cold 2k-64k prompts no slower; tokens equal | M5 Max |
+    | qwen4 (TFQ Ultra) | against main 77bd229, A-B-B-A twice: plain greedy 18.97 → 59.47 tok/s, drafted 23.25 → 69.99 tok/s; cold 2k-64k prompts no slower; tokens equal | M5 Max |
 
 [#458]: https://github.com/ashhart/TensorFold/pull/458
 [#468]: https://github.com/ashhart/TensorFold/pull/468

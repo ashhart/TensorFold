@@ -3,7 +3,7 @@ const std = @import("std");
 const M = @import("limits.zig").MetalLaunch;
 const registry = @import("registry.zig");
 
-/// metal_tfq6_blocks.metal under Metal 3.1: quant, gate/up and down are one simdgroup, dot four with xs[16][32] float4.
+/// metal_tfq6_blocks.metal on Metal 3.1: quant, gate/up and down use 1 simdgroup, dot uses 4 with xs[16][32].
 const blocks = [_]M{
     .{ .name = "qwen4-native blocks tfq6_block_quant", .threads = 32, .reserved = 32, .tg_memory = 0 },
     .{ .name = "qwen4-native blocks tfq6_block_dot", .threads = 128, .reserved = 128, .tg_memory = 16 * 32 * 16 },

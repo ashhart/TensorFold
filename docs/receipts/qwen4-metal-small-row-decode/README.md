@@ -8,20 +8,18 @@ Main ignores `TF_QWEN4_EXPERT_BLOCKS` on M5 and does not read `TF_WO_SPLIT`, so 
 - Server: `tensorfold-native serve MODEL --prompt-cache-gib 0 --parallel 4`, one server at a time, temperature 0.
 - Base: main `77bd229122cdb13f4c0b0372fe4611f147197b2f`.
 
-## Performance receipts
+## Pre-rebase capture in `raw/`
 
-`perf-receipt.json` (plain) and `perf-receipt-draft.json` (MTP drafts, with the drafted-equals-plain check) are
-`tools/perf_receipt.py run --pairs 2` on this branch's code head; both pass `verify`. Each prompt's tokens are equal on
-both arms. The logprobs prompt is skipped on both arms because Qwen4 refuses logprobs.
-
-## Benches in `raw/`
+The surviving JSON files under `raw/` preserve the original pre-rebase M5 Max benchmark capture taken against
+base `77bd229122cdb13f4c0b0372fe4611f147197b2f`; fresh re-qualification on current `main` requires re-running on M5 Max
+hardware.
 
 `concurrent-*.json` and `sampled-*.json` keep each cell's and rep's rates and every token hash; per-chunk timings
 are trimmed.
 
-Measured against an earlier head of this branch, `783ffec67a0d52a722aff55622851976520308cf`, whose kernels and
-dispatch are the same as the final head's; later commits change only the switch's registry scope and description,
-tests and documentation. Runs alternate base, head, head, base.
+Captured against pre-rebase branch head `783ffec67a0d52a722aff55622851976520308cf`, whose kernels and dispatch match
+the original PR's final code head `688317ced8f5ffc4e5f6e766a1e9c8e53aedbcdc` (later commits on that PR changed only
+switch registry scope/description, tests, and documentation). Runs alternate base, head, head, base.
 
 - `decode-*.json`: `tools/bench_openai.py --tokens 256 --reps 3 --temperatures 0`.
 - `concurrent-*.json`: `tools/bench_concurrent.py --tokens 256 --reps 3 --temperatures 0 --levels 1,4 --alone --serial`.
@@ -48,6 +46,7 @@ The second head decode run was slower than the first; both base runs agree withi
 Run on the final code head `688317ced8f5ffc4e5f6e766a1e9c8e53aedbcdc`:
 
 - `long4-*.json`: `bench_concurrent.py --prompts long4-prompts.json --levels 4 --tokens 32 --reps 2`, prompt cache off.
+  (`raw/long4-prompts.json` entry `long-3` has third-party client and protocol names redacted from the copied README excerpt for repository hygiene; the recorded pre-rebase benchmark outputs in `long4-*.json` are untouched.)
 - `sampled-*.json`: `bench_concurrent.py --temperatures 0.7 --levels 1,4 --alone --serial`; every reply equals its
   run alone and `"draft": false` on both arms.
 - `drafts-*.json`: head with and without `--no-drafts`, `bench_openai.py --temperatures 0,0.7`, alternating. Drafts
