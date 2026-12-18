@@ -42,6 +42,7 @@ pub fn shardRow(first: st.Tensor, part: st.Tensor, id: usize, len: usize) ![]con
 pub fn Placed(comptime B: type) type {
     return struct {
         const Self = @This();
+        const FitqName = if (@hasDecl(B, "supports_fitq") and B.supports_fitq) ?[]const u8 else void;
         pub const Matrix = struct {
             weight: B.Buffer,
             scales: B.Buffer,
@@ -49,6 +50,10 @@ pub fn Placed(comptime B: type) type {
             params: wo.Params,
             exl3_halves: u16 = 0,
             exl3_codebook: exl3.Codebook = .mul1,
+            fitq_name: FitqName = if (FitqName == void) {} else null,
+            pub fn isFitq(w: @This()) bool {
+                return if (FitqName == void) false else w.fitq_name != null;
+            }
         };
         a: std.mem.Allocator,
         storage: std.heap.ArenaAllocator,
@@ -100,6 +105,7 @@ pub fn Placed(comptime B: type) type {
             return openPartFor(a, backend, reader, c, part, budget, .auto, problem);
         }
         fn openPartFor(a: std.mem.Allocator, backend: *B, reader: *Reader, c: *const cfg.Config, part: Part, budget: u64, mode: embed.Residency, problem: *cfg.Problem) !Self {
+            if (part == .mtp and reader.checkpoint.fitq != null) return problem.reject("FITQ MTP weights");
             var out: Self = .{ .a = a, .storage = .init(a), .backend = backend, .reader = reader, .c = c };
             errdefer out.drop();
             if (part == .model) {
@@ -223,6 +229,18 @@ pub fn Placed(comptime B: type) type {
             const recipe = want.recipe;
             const n = want.shape.dims[0];
             const k = want.shape.dims[1];
+            if (self.reader.checkpoint.fitq) |index| {
+                var key: [320]u8 = undefined;
+                const full = try std.fmt.bufPrint(&key, "{s}.weight", .{name});
+                const r = (try index.lookup(full, null)) orelse return error.MissingTensor;
+                if (@import("cuda_fitq_contract.zig").coded(r)) {
+                    if (self.dry) return;
+                    if (comptime FitqName == void) return error.UnsupportedFitqBackend;
+                    const p: wo.Params = .{ .rows = 1, .n = @intCast(n), .k = @intCast(k), .format = .bf16, .group = 64, .scale_kind = .bf16 };
+                    try self.matrices.put(mem, try mem.dupe(u8, name), .{ .weight = self.dummy, .scales = self.dummy, .biases = self.dummy, .params = p, .fitq_name = r.name });
+                    return;
+                }
+            }
             if (want.exl3_checkpoint and exl3.hasMatrix(self.reader.header, name)) {
                 const trellis = try self.raw(name, "trellis");
                 const suh = try self.raw(name, "suh");
