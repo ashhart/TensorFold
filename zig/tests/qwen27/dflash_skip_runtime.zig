@@ -1,4 +1,4 @@
-//! The serving loop's Copies extension carries a window alone: the drafter sits a round out, taps absorb, drafting resumes, and tokens/state match.
+//! The serving loop's Copies extension carries a window alone: the drafter sits a round out, taps absorb, drafting resumes.
 const std = @import("std");
 const mtl = @import("metal");
 const tf = @import("tensorfold");
@@ -103,7 +103,7 @@ pub fn main(init: std.process.Init) !void {
     const neural_calls = oracle.calls;
     const neural_end = draft.committedEnd();
 
-    // RUN B: the plant gives the context's own 26-token ending an earlier occurrence followed by real continuation — a `.raw` hit past confident_match.
+    // RUN B: the plant gives the context's 26-token ending an earlier occurrence — a `.raw` hit past confident_match.
     try runner.reset(0);
     try draft.reset();
     oracle.calls = 0;
@@ -115,11 +115,11 @@ pub fn main(init: std.process.Init) !void {
     const anchor_len = 26;
     var history: std.ArrayList(u32) = .empty;
     defer history.deinit(a);
-    for (0..4) |i| try history.append(a, @intCast((prompt[6] + 1 + i) % 96)); // break marker: last filler differs from the anchor's predecessor
+    for (0..4) |i| try history.append(a, @intCast((prompt[6] + 1 + i) % 96)); // break marker before the anchor
     try history.appendSlice(a, prompt[prompt.len + 1 - anchor_len ..]);
     try history.append(a, plain[0]); // the anchor ends with the pending token
     try history.appendSlice(a, plain[1..9]); // the earlier occurrence's continuation: the real next eight
-    for (0..40) |i| try history.append(a, @intCast((i * 29 + 3) % 96)); // padding so the copy can answer the full 63-row ask
+    for (0..40) |i| try history.append(a, @intCast((i * 29 + 3) % 96)); // padding so the copy answers the 63-row ask
     try history.appendSlice(a, &prompt);
     try history.append(a, plain[0]); // the real stream ends the history, pending last
     var extra: u32 = 16;
