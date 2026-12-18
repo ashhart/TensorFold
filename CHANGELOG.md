@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- pull,server: fix authenticated pull Body allocator mismatch, LFM2 escaped-DSML tool injection, and TFQ5 manifest/profile overflows (#10440)
+
 - Server API: accept OpenRouter/Hermes `reasoning.{enabled,effort}` chat request fields as fallback with precedence and validation tests (#10398)
 Add native 100% bit-exact Mistral 5 Nano BF16/MXFP4 inference support to the standalone Vulkan engine (`engines/vulkan_tf`).
 
