@@ -199,6 +199,7 @@ test "the scrape reads an engine live only when it is healthy and the ledger sna
 fn ledgerCounts(status: *api.Status, snap: api.load_ledger.Snapshot) void {
     const r = snap.requests orelse return;
     status.running = r.running;
+    status.prefilling = r.prefilling;
     status.waiting = r.waiting;
     status.preemptions = r.requeued + r.yields;
 }
@@ -206,8 +207,8 @@ fn ledgerCounts(status: *api.Status, snap: api.load_ledger.Snapshot) void {
 /// The fallback body's counts, never a zero: none when the ledger is parked or the parked stub (`stub`) answered.
 fn parkedView(snap: api.load_ledger.Snapshot, status: api.Status, stub: bool) @import("metrics.zig").Metrics.Parked {
     const hide = snap.parked or stub;
-    const r = snap.requests orelse return .{ .parked = hide, .running = status.running, .waiting = status.waiting, .generation = status.generation_tokens };
-    return .{ .parked = hide, .running = r.running, .waiting = r.waiting, .generation = status.generation_tokens };
+    const r = snap.requests orelse return .{ .parked = hide, .running = status.running, .prefilling = status.prefilling, .waiting = status.waiting, .generation = status.generation_tokens };
+    return .{ .parked = hide, .running = r.running, .prefilling = r.prefilling, .waiting = r.waiting, .generation = status.generation_tokens };
 }
 
 test "the fallback body hides engine counts the parked stub answered, also while the ledger is not yet parked" {

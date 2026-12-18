@@ -45,7 +45,7 @@ test "a parked scrape shows the server values and no engine value" {
     try std.testing.expect(has(body, "tensorfold:lanes 4\n"));
     try std.testing.expect(has(body, "tensorfold:http_requests_active{route=\"chat_completions\"} 0\n"));
     try std.testing.expect(has(body, "tensorfold:http_requests_active{route=\"other\"} 0\n"));
-    for ([_][]const u8{ "requests_running", "requests_waiting", "num_requests_running", "generation_tokens_running", "waiting_prompt_tokens", "scheduler_tokens_total", "kv_capacity_mode" }) |name|
+    for ([_][]const u8{ "requests_running", "requests_prefilling", "requests_decoding", "requests_waiting", "num_requests_running", "generation_tokens_running", "waiting_prompt_tokens", "scheduler_tokens_total", "kv_capacity_mode" }) |name|
         try std.testing.expect(!has(body, name));
 }
 
