@@ -19,7 +19,7 @@ fn toBf(v: f32) u16 {
     return @truncate((b + 0x7fff + ((b >> 16) & 1)) >> 16);
 }
 const Projection = struct { max_abs: f64, bound: f64 };
-fn projectH5(device: mtl.Device, queue: mtl.Queue, exact: *const ex.Pipelines, tensor: *const moe.Pipelines, aligned4: bool, bm: u32, rows: u32, experts: u32) !Projection {
+fn projectH5(device: mtl.Device, queue: mtl.Queue, exact: *const ex.Pipelines, tensor: *const moe.Pipelines, book: ex.format.Codebook, aligned4: bool, bm: u32, rows: u32, experts: u32) !Projection {
     const k = 256;
     const n = 256;
     try testing.expectEqual(bm, moe.chooseTileM(rows, experts));
@@ -46,7 +46,7 @@ fn projectH5(device: mtl.Device, queue: mtl.Queue, exact: *const ex.Pipelines, t
     defer y_got.deinit();
     const scratch = try device.buffer(try ex.scratchBytes(k, n, rows), mtl.ResourceOptions.shared);
     defer scratch.deinit();
-    var prng = std.Random.DefaultPrng.init(0x5000 + bm + @intFromBool(aligned4));
+    var prng = std.Random.DefaultPrng.init(0x5000 + bm + @intFromBool(aligned4) + 2 * @as(u64, @backingInt(book)));
     const rng = prng.random();
     for (tb.slice(u16, (storage + 16) / 2)) |*w| w.* = rng.int(u16);
     for (su.slice(u16, k)) |*v| v.* = @bitCast(@as(f16, @floatCast(rng.float(f32) * 2 - 1)));
@@ -60,7 +60,7 @@ fn projectH5(device: mtl.Device, queue: mtl.Queue, exact: *const ex.Pipelines, t
         .k = k,
         .n = n,
         .width = width,
-        .codebook = .mul1,
+        .codebook = book,
         .tile_k_stride = k_stride,
         .tile_n_stride = n_stride,
     };
@@ -95,7 +95,7 @@ fn projectH5(device: mtl.Device, queue: mtl.Queue, exact: *const ex.Pipelines, t
     const bound = (gamma + std.math.ldexp(@as(f64, 1.0), -7)) * @max(1.0, max_ref);
     return .{ .max_abs = max_abs, .bound = bound };
 }
-test "h5 tensorops projection matches exl3_projection for aligned4 and unaligned tiles at BM16 and BM32" {
+test "h5 tensorops projection matches exl3_projection for mul1 and mcg, aligned4 and unaligned tiles at BM16 and BM32" {
     const device = try mtl.Device.init();
     defer device.deinit();
     try testing.expect(device.tensorUnits());
@@ -105,11 +105,13 @@ test "h5 tensorops projection matches exl3_projection for aligned4 and unaligned
     defer exact.deinit();
     var tensor = try moe.Pipelines.load(device);
     defer tensor.deinit();
-    for ([_]bool{ true, false }) |aligned4| {
-        for ([_]u32{ 16, 32 }) |bm| {
-            const r = try projectH5(device, queue, &exact, &tensor, aligned4, bm, if (bm == 16) 120 else 512, if (bm == 16) 8 else 4);
-            std.debug.print("PASS h5 {s} BM={d}: max_abs {e:.3} higham {e:.3}\n", .{ if (aligned4) "aligned4" else "unaligned", bm, r.max_abs, r.bound });
-            try testing.expect(r.max_abs <= r.bound);
+    for ([_]ex.format.Codebook{ .mul1, .mcg }) |book| {
+        for ([_]bool{ true, false }) |aligned4| {
+            for ([_]u32{ 16, 32 }) |bm| {
+                const r = try projectH5(device, queue, &exact, &tensor, book, aligned4, bm, if (bm == 16) 120 else 512, if (bm == 16) 8 else 4);
+                std.debug.print("PASS h5 {s} {s} BM={d}: max_abs {e:.3} higham {e:.3}\n", .{ @tagName(book), if (aligned4) "aligned4" else "unaligned", bm, r.max_abs, r.bound });
+                try testing.expect(r.max_abs <= r.bound);
+            }
         }
     }
 }

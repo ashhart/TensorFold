@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- EXL3: DeepSeek-V4.1 on Metal loads half-bit widths (1.5, 2.5, 3.5) on the `mcg` codebook, as in published 2.5 bpw mcg packs that were refused with `BadMarker`; CUDA, HIP, the other families and 3INST half bits stay refused (#10367).
+
 - vulkan_tf: recover subsequent Mistral `[TOOL_CALLS]` blocks after unbalanced JSON containers in `nemochonk_text.zig` without splitting literal `[TOOL_CALLS]` inside JSON strings.
 
 - docs(dsv41): add three-GB10 TFQ and DSpark CUDA recipe and TP=3 upstreaming checklist (#10380)

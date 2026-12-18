@@ -10,8 +10,8 @@ pub const Book = x3.format.Codebook;
 /// One group under its prefix: K x N, width in half-bits and codebook (a 3INST group has no marker).
 pub const Group = struct { name: []const u8, k: usize, n: usize, halves: u16, book: Book };
 
-/// The widths groups cycle over: mcg 2-bit, mul1 2.5-bit, 3INST 3-bit, mul1 4-bit.
-pub const widths = [_]struct { u16, Book }{ .{ 4, .mcg }, .{ 5, .mul1 }, .{ 6, .inst3 }, .{ 8, .mul1 } };
+/// The widths groups cycle over: mcg 2-bit, mul1 2.5-bit, 3INST 3-bit, mul1 4-bit, mcg 2.5-bit.
+pub const widths = [_]struct { u16, Book }{ .{ 4, .mcg }, .{ 5, .mul1 }, .{ 6, .inst3 }, .{ 8, .mul1 }, .{ 5, .mcg } };
 
 /// How a tensor's bytes are drawn.
 pub const Fill = enum { words, su, sv, mul1, mcg };

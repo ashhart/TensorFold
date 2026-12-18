@@ -246,8 +246,11 @@ test "published admission: biased trellis and malformed or incompatible marker m
         const name = "layers.0.ffn.experts.0.w1";
         const marker = (try tensor(&p, name, "mul1")).*;
         _ = p.names.orderedRemove(try named(&p, name, "mul1"));
-        try add(&p, name, "mcg", marker);
         try t.expectError(error.BadMarker, x3w.group(&l, name, c.hidden, c.expert_width));
+        try add(&p, name, "mcg", marker);
+        const placed = try x3w.group(&l, name, c.hidden, c.expert_width);
+        try t.expectEqual(.mcg, placed.book);
+        try t.expectEqual(@as(u16, 5), placed.halves);
     }
 }
 

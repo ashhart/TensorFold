@@ -127,6 +127,6 @@ fn readTrellis(p: *const pk.Pack, prefix: []const u8) !Projection {
     if (p.has(try std.fmt.bufPrint(&buf, "{s}.bias", .{prefix}))) return error.UnsupportedBias;
     const marker_name = try p.marker(prefix, &buf);
     const marker = if (marker_name) |name| p.get(name) else null;
-    if (g.k2() % 2 != 0 and (marker_name == null or !std.mem.endsWith(u8, marker_name.?, ".mul1"))) return error.BadMarker;
+    if (g.k2() % 2 != 0 and !pk.halfStepMarker(marker_name)) return error.BadMarker;
     return .{ .exl3 = .{ .trellis = trellis, .geometry = g, .scales = scale, .marker = marker } };
 }
