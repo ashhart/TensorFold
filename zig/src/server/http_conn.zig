@@ -25,16 +25,9 @@ pub const IoError = error{ Closed, Timeout };
 /// What reading a request head ended with.
 pub const Outcome = enum { ready, handled, closed };
 /// Fired once per request at its first final status (>= 200), for the key-labelled request counter.
-pub const StatusHook = struct {
-    ctx: *anyopaque,
-    call: *const fn (ctx: *anyopaque, conn: *Conn, code: u16) void,
-};
+pub const StatusHook = struct { ctx: *anyopaque, call: *const fn (ctx: *anyopaque, conn: *Conn, code: u16) void };
 
-pub const ReadHooks = struct {
-    ctx: *anyopaque,
-    now: *const fn (*anyopaque) i64,
-    read: *const fn (*anyopaque, []u8, i32) IoError!usize,
-};
+pub const ReadHooks = struct { ctx: *anyopaque, now: *const fn (*anyopaque) i64, read: *const fn (*anyopaque, []u8, i32) IoError!usize };
 /// A cancellation check that replaces ``peerGone``'s socket probe.
 pub const GoneHook = struct { ctx: *anyopaque, call: *const fn (*anyopaque) bool };
 
@@ -320,8 +313,16 @@ pub const Conn = struct {
             return .ready;
         }
         if (!try c.readHeaders(a)) return .handled;
-        const connection = c.header("Connection") orelse "";
-        if (std.ascii.eqlIgnoreCase(connection, "close")) c.close = true else if (std.ascii.eqlIgnoreCase(connection, "keep-alive")) c.close = false;
+        var saw_close = false;
+        var saw_keep = false;
+        for (c.headers) |h| if (std.ascii.eqlIgnoreCase(h.name, "connection")) {
+            var tokens = std.mem.splitScalar(u8, h.value, ',');
+            while (tokens.next()) |raw_tok| {
+                const tok = std.mem.trim(u8, raw_tok, " \t");
+                if (std.ascii.eqlIgnoreCase(tok, "close")) saw_close = true else if (std.ascii.eqlIgnoreCase(tok, "keep-alive")) saw_keep = true;
+            }
+        };
+        if (saw_close) c.close = true else if (saw_keep) c.close = false;
         return .ready;
     }
 
@@ -385,9 +386,7 @@ pub const Conn = struct {
         var date: [40]u8 = undefined;
         const said = if (output.active()) reason(code) else phrase orelse reason(code); // confidential: standard only
         try c.out.print(c.gpa, "HTTP/1.1 {d} {s}\r\nServer: TensorFold\r\nDate: {s}\r\nX-Request-Id: {s}\r\n", .{ code, said, httpDate(&date), c.request_id });
-        if (c.cors_origin) |origin| {
-            try c.addHeader("Access-Control-Allow-Origin", origin);
-        }
+        if (c.cors_origin) |origin| try c.addHeader("Access-Control-Allow-Origin", origin);
         if (c.cors_vary or c.cors_origin != null) try c.addHeader("Vary", "Origin");
     }
 
@@ -474,9 +473,7 @@ const error_page =
 ;
 
 fn headerName(name: []const u8) bool {
-    for (name) |ch| {
-        if (!std.ascii.isAlphanumeric(ch) and std.mem.indexOfScalar(u8, "!#$%&'*+-.^_`|~", ch) == null) return false;
-    }
+    for (name) |ch| if (!std.ascii.isAlphanumeric(ch) and std.mem.indexOfScalar(u8, "!#$%&'*+-.^_`|~", ch) == null) return false;
     return name.len > 0;
 }
 

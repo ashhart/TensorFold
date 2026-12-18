@@ -38,3 +38,23 @@ test "http deadline: a pipelined head split across reads keeps one total deadlin
         if (want == .ready) try testing.expectEqualStrings("/b", c.path) else try testing.expect(c.close and slow.ms - start == 100);
     }
 }
+
+test "HTTP limits: Connection header honors close in token lists and repeated headers" {
+    const cases = [_]struct { req: []const u8, close: bool }{
+        .{ .req = "GET /a HTTP/1.1\r\nConnection: keep-alive, close\r\n\r\n", .close = true },
+        .{ .req = "GET /a HTTP/1.1\r\nConnection: keep-alive\r\nConnection: close\r\n\r\n", .close = true },
+        .{ .req = "GET /a HTTP/1.1\r\nConnection: close\r\nConnection: keep-alive\r\n\r\n", .close = true },
+        .{ .req = "GET /a HTTP/1.0\r\nConnection: upgrade, keep-alive\r\n\r\n", .close = false },
+        .{ .req = "GET /a HTTP/1.0\r\nConnection: upgrade, keep-alive, close\r\n\r\n", .close = true },
+        .{ .req = "GET /a HTTP/1.1\r\nConnection: upgrade\r\n\r\n", .close = false },
+    };
+    for (cases) |case| {
+        var slow: Slow = .{ .fragments = &.{case.req}, .delays = &.{0} };
+        var c = try slow.conn();
+        defer c.deinit();
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        try testing.expectEqual(http.Outcome.ready, try c.readRequest(arena.allocator(), false));
+        try testing.expectEqual(case.close, c.close);
+    }
+}
