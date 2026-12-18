@@ -34,7 +34,7 @@ fn indep(gpa: std.mem.Allocator, raw: []const f32, pick: u32, k: u8) !Row {
     for (raw) |w| top = @max(top, wide(w));
     var sum: f64 = 0;
     for (raw) |w| sum += @exp(wide(w) - top);
-    const lse: f32 = @floatCast(top + @log(sum));
+    const lse = top + @log(sum); // f64, each logprob rounded once as the shared f32 row takes it
     const ids = try gpa.alloc(u32, raw.len);
     defer gpa.free(ids);
     for (ids, 0..) |*x, i| x.* = @intCast(i);
@@ -45,10 +45,10 @@ fn indep(gpa: std.mem.Allocator, raw: []const f32, pick: u32, k: u8) !Row {
             return x > y or (x == y and a < b);
         }
     }.less);
-    var out: Row = .{ .token = pick, .logprob = @as(f32, @floatCast(wide(raw[pick]))) - lse, .count = @min(k, lanes.logprob.max_top) };
+    var out: Row = .{ .token = pick, .logprob = @floatCast(wide(raw[pick]) - lse), .count = @min(k, lanes.logprob.max_top) };
     for (0..out.count) |i| {
         out.ids[i] = ids[i];
-        out.logprobs[i] = @as(f32, @floatCast(wide(raw[ids[i]]))) - lse;
+        out.logprobs[i] = @floatCast(wide(raw[ids[i]]) - lse);
     }
     return out;
 }
