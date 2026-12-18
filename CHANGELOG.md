@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: add deterministic 3-state multi-model warm pool and sleep/wake VRAM residency planner.
+
 - Core: add deterministic 2Q/TinyLFU prefix-cache hot-tier pinning and exactness-sealed session affinity routing.
 
 - Core: add zero-overhead opt-in read-only weight-space readout probe interface and SHA-256 telemetry digest (Refs #7698).
