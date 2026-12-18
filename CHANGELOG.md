@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+metal(fitq): add native Metal 3.2 FITQ 1.0 dequant/Hadamard GEMV kernels, host oracle, and checked contracts
+
 - qwen4(cuda): add opt-in tiled prefill projections with bounded buffer reuse (#7612, thanks @aakaash9)
 
 - Inkling 2 Mini XPU: add exact glue kernels (embed, mix, conv), launch plan, and kernel-contract coverage (X2). Thanks @Mirrdhyn!
