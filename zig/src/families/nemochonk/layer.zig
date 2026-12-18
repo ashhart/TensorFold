@@ -1,0 +1,330 @@
+//! Per-block Metal encoding for NemoChonk: Wide Residual, fused/chunkwise-NAX GDP (3-Householder), fused/direct.
+const std = @import("std");
+const mtl = @import("metal");
+const config = @import("config.zig");
+const weights = @import("weights.zig");
+const kernels = @import("kernels.zig");
+const State = @import("state.zig").State;
+const round = @import("round.zig");
+const Scratch = round.Scratch;
+
+const Config = config.Config;
+const Kernels = kernels.Kernels;
+const Ref = kernels.Ref;
+
+pub const Ctx = struct {
+    c: *const Config,
+    k: *const Kernels,
+    st: *const State,
+    sc: *const Scratch,
+};
+
+/// Emit a buffer memory barrier only when encoding into a concurrent Metal compute encoder. On serial encoders.
+pub inline fn sync(e: mtl.ComputeEncoder) void {
+    if (e.dispatchType() == .concurrent) e.barrier();
+}
+
+pub fn bindRefs(e: mtl.ComputeEncoder, refs: anytype) void {
+    inline for (refs, 0..) |r, idx| e.setBuffer(r.buf, r.off, idx);
+}
+
+pub fn encodeGdpProj(x: Ctx, e: mtl.ComputeEncoder, g: *const weights.Gdp) void {
+    const c = x.c;
+    const k = x.k;
+    const sc = x.sc;
+    const H = c.hidden;
+    const stride = c.gdpQkvgDbDim(); // 18528 = q|k|v|g|decay|beta
+
+    k.denseWv(e, sc.ref("x_mixer"), g.qkvg_fused, sc.ref("qkvg"), false, .{
+        .K = H,
+        .N = stride,
+        .rows = sc.rows,
+        .x_stride = H,
+        .y_stride = stride,
+    }, x.sc.ref("lbf11_xp"));
+}
+
+pub fn gdpWeightsOf(g: *const weights.Gdp) kernels.GdpWeights {
+    return .{
+        .conv_q = g.conv_q.gpuAddress(),
+        .conv_k = g.conv_k.gpuAddress(),
+        .conv_v = g.conv_v.gpuAddress(),
+        .A_log = g.A_log.gpuAddress(),
+        .dt_bias = g.dt_bias.gpuAddress(),
+        .o_norm = g.o_norm.gpuAddress(),
+    };
+}
+
+pub fn encodeGdpDec4Part1(x: Ctx, e: mtl.ComputeEncoder, gdp_idx: u32, g: *const weights.Gdp) void {
+    const k = x.k;
+    const sc = x.sc;
+    const gst = x.st.gdpState(gdp_idx);
+    const gw = gdpWeightsOf(g);
+    const a = kernels.GdpArgs{ .log_rows = x.st.limits.log_rows, .eps = x.c.norm_eps };
+    e.setPipeline(k.gdp_dec4_commit);
+    bindRefs(e, .{ sc.ref("qkvg"), sc.ref("gdp_u"), sc.ref("gseg") });
+    e.setValue(gst, 3);
+    e.setValue(gw, 4);
+    e.setValue(a, 5);
+    e.dispatchGroups(mtl.Size.of(24 * 4, 1, 1), mtl.Size.of(128, 1, 1));
+}
+
+pub fn encodeGdpDec4Part2(x: Ctx, e: mtl.ComputeEncoder, gdp_idx: u32, g: *const weights.Gdp) void {
+    const k = x.k;
+    const sc = x.sc;
+    const gst = x.st.gdpState(gdp_idx);
+    const a = kernels.GdpArgs{ .log_rows = x.st.limits.log_rows, .eps = x.c.norm_eps };
+    e.setPipeline(k.gdp_onorm_tail);
+    bindRefs(e, .{ sc.ref("qkvg"), sc.ref("gdp_u"), g.o_norm, sc.ref("gdp_y"), sc.ref("gseg") });
+    e.setValue(gst, 5);
+    e.setValue(a, 6);
+    e.dispatchGroups(mtl.Size.of(24 * 4, 1, 1), mtl.Size.of(64, 1, 1));
+}
+
+pub fn encodeGdpChunkSync(x: Ctx, e: mtl.ComputeEncoder, gdp_idx: u32, g: *const weights.Gdp) void {
+    const k = x.k;
+    const sc = x.sc;
+    const gst = x.st.gdpState(gdp_idx);
+    const gw = gdpWeightsOf(g);
+    const ca = round.gdpChunkArgs(sc.rows, sc.gdp_chunk_slot, x.c.norm_eps).args;
+
+    e.setPipeline(k.gdp_chunk_qkv.?);
+    bindRefs(e, .{ sc.ref("qkvg"), sc.ref("gdp_chunk_scr") });
+    e.setValue(gst, 2);
+    e.setValue(gw, 3);
+    e.setValue(ca, 4);
+    e.dispatchGroups(mtl.Size.of(24, ca.nc, 1), mtl.Size.of(128, 1, 1));
+    sync(e);
+
+    e.setPipeline(k.gdp_chunk_wy.?);
+    e.setBuffer(sc.gdp_chunk_scr, 0, 0);
+    e.setValue(ca, 1);
+    e.dispatchGroups(mtl.Size.of(24, ca.nc, 1), mtl.Size.of(128, 1, 1));
+    sync(e);
+
+    e.setPipeline(k.gdp_chunk_recur_nax.?);
+    bindRefs(e, .{ sc.ref("qkvg"), sc.ref("gdp_chunk_scr"), sc.ref("gdp_u") });
+    e.setValue(gst, 3);
+    e.setValue(ca, 4);
+    e.dispatchGroups(mtl.Size.of(2, 24, 1), mtl.Size.of(128, 1, 1));
+    sync(e);
+
+    e.setPipeline(k.gdp_onorm);
+    bindRefs(e, .{ sc.ref("gdp_u"), g.o_norm, sc.ref("gdp_y") });
+    e.setValue(ca.eps, 3);
+    e.dispatchGroups(mtl.Size.of(24, ca.rows, 1), mtl.Size.of(32, 1, 1));
+}
+
+pub fn encodeGdpRoundSync(x: Ctx, e: mtl.ComputeEncoder, gdp_idx: u32, g: *const weights.Gdp) void {
+    const k = x.k;
+    const sc = x.sc;
+    const gst = x.st.gdpState(gdp_idx);
+    const gw = gdpWeightsOf(g);
+    const a = kernels.GdpArgs{ .log_rows = x.st.limits.log_rows, .eps = x.c.norm_eps };
+
+    e.setPipeline(k.gdp_conv);
+    bindRefs(e, .{ sc.ref("qkvg"), sc.ref("gdp_gb"), sc.ref("gseg") });
+    e.setValue(gst, 3);
+    e.setValue(gw, 4);
+    e.setValue(a, 5);
+    e.dispatchGroups(mtl.Size.of(24, sc.nseg, 1), mtl.Size.of(256, 1, 1));
+    sync(e);
+
+    e.setPipeline(k.gdp_state);
+    bindRefs(e, .{ sc.ref("qkvg"), sc.ref("gdp_gb"), sc.ref("gdp_u"), sc.ref("gseg") });
+    e.setValue(gst, 4);
+    e.setValue(a, 5);
+    e.dispatchGroups(mtl.Size.of(24 * 4, sc.nseg, 1), mtl.Size.of(128, 1, 1));
+    sync(e);
+
+    e.setPipeline(k.gdp_onorm);
+    bindRefs(e, .{ sc.ref("gdp_u"), g.o_norm, sc.ref("gdp_y") });
+    e.setValue(a.eps, 3);
+    e.dispatchGroups(mtl.Size.of(24, sc.rows, 1), mtl.Size.of(32, 1, 1));
+}
+
+pub fn runGdp(x: Ctx, e: mtl.ComputeEncoder, gdp_idx: u32, g: *const weights.Gdp) void {
+    const c = x.c;
+    const k = x.k;
+    const sc = x.sc;
+    const H = c.hidden;
+
+    encodeGdpProj(x, e, g);
+    sync(e);
+
+    if (sc.is_tree) {
+        @import("layer_tree.zig").encodeGdpTreeCore(x, e, gdp_idx, g);
+    } else if (sc.gdp_chunk_ok and !sc.force_seq_gdp and k.gdp_chunk_recur_nax != null) {
+        encodeGdpChunkSync(x, e, gdp_idx, g);
+    } else if (sc.rows <= 16) {
+        k.gdpDec(e, sc.ref("qkvg"), sc.ref("gdp_y"), sc.ref("gseg"), sc.nseg, x.st.gdpState(gdp_idx), gdpWeightsOf(g), .{
+            .log_rows = x.st.limits.log_rows,
+            .eps = c.norm_eps,
+        });
+    } else {
+        encodeGdpRoundSync(x, e, gdp_idx, g);
+    }
+    sync(e);
+
+    k.dense(e, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), false, .{
+        .K = c.gdpOutDim(),
+        .N = H,
+        .rows = sc.rows,
+        .x_stride = c.gdpOutDim(),
+        .y_stride = H,
+    });
+}
+
+pub fn encodeDsaProj(x: Ctx, e: mtl.ComputeEncoder, d: *const weights.Dsa, rows: u32, stride: u32) void {
+    const H = x.c.hidden;
+    x.k.dense(e, x.sc.ref("x_mixer"), d.qkv_fused, x.sc.ref("dsa_qkv"), false, .{
+        .K = H,
+        .N = stride,
+        .rows = rows,
+        .x_stride = H,
+        .y_stride = stride,
+    });
+}
+
+pub fn runDsa(
+    x: Ctx,
+    e: mtl.ComputeEncoder,
+    d: *const weights.Dsa,
+    kv_cache: mtl.Buffer,
+    ix_cache: mtl.Buffer,
+    mrows: Ref,
+    rows: u32,
+    max_pos: u32,
+    use_sparse: bool,
+) void {
+    const c = x.c;
+    const k = x.k;
+    const sc = x.sc;
+    const H = c.hidden;
+    const has_ix = (d.indexer != null);
+    const qkv_dim = c.dsaQkvDim();
+    const stride = if (has_ix) c.dsaQkvIxDim() else qkv_dim;
+    const q_dim = c.dsaOutDim();
+    const active_len = max_pos + 1;
+    const splits: u32 = if (rows >= 64 or active_len <= 64) 1 else if (active_len <= 256) 4 else 16;
+    const sparse_active = use_sparse and active_len > c.dsa_topk;
+    const dsa_args = kernels.DsaArgs{
+        .rows = rows,
+        .slot_keys = x.st.limits.max_ctx,
+        .topk = c.dsa_topk,
+        .use_sparse = @intFromBool(sparse_active),
+        .splits = splits,
+        .qkv_stride = stride,
+        .has_ix = @intFromBool(has_ix),
+    };
+
+    encodeDsaProj(x, e, d, rows, stride);
+    if (d.indexer) |*ix| if (sparse_active) {
+        // Independent reads of x_mixer -> run concurrently with QKV projection!
+        k.layerNorm(e, sc.ref("x_mixer"), ix.q_input_norm_w, ix.q_input_norm_b, sc.ref("ix_qn"), rows, .{
+            .D = H,
+            .x_stride = H,
+            .y_stride = H,
+            .eps = c.ix_norm_eps,
+        });
+        k.dense(e, sc.ref("x_mixer"), ix.weights_proj, sc.ref("ix_w"), false, .{
+            .K = H,
+            .N = c.ix_heads,
+            .rows = rows,
+            .x_stride = H,
+            .y_stride = c.ix_heads,
+        });
+    };
+    sync(e);
+
+    const ln_w = if (d.indexer) |*ix| ix.k_norm_w else sc.ref("dsa_qkv");
+    const ln_b = if (d.indexer) |*ix| ix.k_norm_b else sc.ref("dsa_qkv");
+    k.dsaKvIxWrite(e, sc.ref("dsa_qkv"), .{ .buf = kv_cache }, ln_w, ln_b, .{ .buf = ix_cache }, mrows, dsa_args);
+    if (d.indexer) |*ix| if (sparse_active) {
+        k.dense(e, sc.ref("ix_qn"), ix.wq_b, sc.ref("ix_q"), false, .{
+            .K = H,
+            .N = c.ix_heads * c.ix_dim,
+            .rows = rows,
+            .x_stride = H,
+            .y_stride = c.ix_heads * c.ix_dim,
+        });
+    };
+    sync(e);
+
+    if (d.indexer != null and sparse_active) {
+        const s_stride: u32 = (active_len + 15) & ~@as(u32, 15);
+        var rb: u32 = 0;
+        while (rb < rows) {
+            const sub_r = sc.ixSubRows(s_stride, rows - rb);
+            var sub_a = dsa_args;
+            sub_a.rows = sub_r;
+            sub_a.row_base = rb;
+            sub_a.scores_stride = s_stride;
+            k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, mrows, sc.ref("ix_scores"), active_len, sub_a);
+            sync(e);
+            k.dsaIxTopk(e, sc.ref("ix_scores"), mrows, sc.ref("topk_idx"), sub_a);
+            sync(e);
+            rb += sub_r;
+        }
+    }
+
+    if (splits == 1) {
+        k.dsaMqaDirect(e, sc.ref("dsa_qkv"), .{ .buf = kv_cache }, mrows, sc.ref("topk_idx"), sc.ref("dsa_y"), dsa_args);
+    } else {
+        k.dsaMqaAttend(e, sc.ref("dsa_qkv"), .{ .buf = kv_cache }, mrows, sc.ref("topk_idx"), sc.ref("dsa_partial"), dsa_args);
+        sync(e);
+        k.dsaMqaMerge(e, sc.ref("dsa_partial"), sc.ref("dsa_y"), dsa_args);
+    }
+    sync(e);
+
+    k.dense(e, sc.ref("dsa_y"), d.wo, sc.ref("m_out"), false, .{
+        .K = q_dim,
+        .N = H,
+        .rows = rows,
+        .x_stride = q_dim,
+        .y_stride = H,
+    });
+}
+
+pub fn runDenseFfn(x: Ctx, e: mtl.ComputeEncoder, df: *const weights.DenseFfn, rows: u32) void {
+    const c = x.c;
+    const k = x.k;
+    const sc = x.sc;
+    k.denseWv(e, sc.ref("x_ffn"), df.w1, sc.ref("dense_act"), false, .{
+        .K = c.hidden,
+        .N = c.dense_inter,
+        .rows = rows,
+        .x_stride = c.hidden,
+        .y_stride = c.dense_inter,
+        .clamp_scale = c.clamp_scale,
+    }, x.sc.ref("lbf11_xp"));
+    sync(e);
+    k.denseWv(e, sc.ref("dense_act"), df.w2, sc.ref("f_out"), false, .{
+        .K = c.dense_inter,
+        .N = c.hidden,
+        .rows = rows,
+        .x_stride = c.dense_inter,
+        .y_stride = c.hidden,
+    }, x.sc.ref("lbf11_xp"));
+}
+
+// --- MoE individual stage helpers (cleanly composable for both standalone & concurrent Mixer||MoE schedules!) ---
+const moe = @import("layer_moe.zig");
+pub const encodeMoeGateDown = moe.encodeMoeGateDown;
+pub const encodeMoeTopk = moe.encodeMoeTopk;
+pub const useP4SlabPrefill = moe.useP4SlabPrefill;
+pub const encodeMoePlan = moe.encodeMoePlan;
+pub const encodeMoeGatherX = moe.encodeMoeGatherX;
+pub const encodeMoeXpW1 = moe.encodeMoeXpW1;
+pub const encodeMoeXpW2 = moe.encodeMoeXpW2;
+pub const encodeMoeCombineNorm = moe.encodeMoeCombineNorm;
+pub const encodeMoeUp = moe.encodeMoeUp;
+pub const encodeMoeSharedW1 = moe.encodeMoeSharedW1;
+pub const encodeMoeSharedW2 = moe.encodeMoeSharedW2;
+pub const stepRoutedStage = moe.stepRoutedStage;
+pub const runMoe = moe.runMoe;
+
+const conc = @import("layer_concurrent.zig");
+pub const FfnBridge = conc.FfnBridge;
+pub const runGdpMoeConcurrent = conc.runGdpMoeConcurrent;
+pub const runDsaMoeConcurrent = conc.runDsaMoeConcurrent;
