@@ -349,10 +349,30 @@ struct tf_reg_load {
 #endif
 #endif
 
+#ifdef TF_FUSED
+inline tf_reg_load tf_reg_fetch_w(const device uint4* wt, const device uint4* sbv, int g, int n, int lane) {
+  const device uint4* wg = wt + (size_t)g * TF_REG_STRIDE;
+  return {TF_REG_CODES(wg, lane), sbv[((size_t)g * TF_N + n) / 4], sbv[((size_t)g * TF_N + n + 16) / 4], 0.0f, 0.0f};
+}
+
+template <typename XSP>
+inline void tf_reg_sums(thread tf_reg_load& l, XSP XS, int g, int m, int stride) {
+  l.x0 = XS[g * stride + m];
+  l.x1 = XS[g * stride + m + 8];
+}
+
+template <typename XSP>
+inline tf_reg_load tf_reg_fetch(const device uint4* wt, const device uint4* sbv, XSP XS, int g, int n, int m, int stride, int lane) {
+  tf_reg_load l = tf_reg_fetch_w(wt, sbv, g, n, lane);
+  tf_reg_sums(l, XS, g, m, stride);
+  return l;
+}
+#else
 inline tf_reg_load tf_reg_fetch(const device uint4* wt, const device uint4* sbv, const device float* XS, int g, int n, int m, int stride, int lane) {
   const device uint4* wg = wt + (size_t)g * TF_REG_STRIDE;
   return {TF_REG_CODES(wg, lane), sbv[((size_t)g * TF_N + n) / 4], sbv[((size_t)g * TF_N + n + 16) / 4], XS[g * stride + m], XS[g * stride + m + 8]};
 }
+#endif
 
 #if TF_INLINE_SUMS
 inline tf_reg_load tf_reg_fetch_tg(const device uint4* wt, const device uint4* sbv, const threadgroup float* XT, int g, int first, int n, int m, int lane) {
@@ -361,30 +381,82 @@ inline tf_reg_load tf_reg_fetch_tg(const device uint4* wt, const device uint4* s
 }
 #endif
 
+#ifndef TF_TPT
+#define TF_TPT 1
+#endif
+
 // tf_lane's arithmetic with codes unpacked straight into tensor-op registers (4, 4+1, 4+2, and 8-bit).
 [[kernel]] void tf_lane_reg(const device bfloat* X [[buffer(0)]], const device uint4* W [[buffer(1)]], const device bfloat* SB [[buffer(2)]],
     const device int* mdims [[buffer(3)]], device TF_OUT* Y [[buffer(4)]], const device float* XS [[buffer(5)]],
+#ifdef TF_FUSED
+    const device bfloat* A0 [[buffer(6)]], const device bfloat* A1 [[buffer(7)]], const device bfloat* A2 [[buffer(8)]],
+    const device bfloat* A3 [[buffer(9)]], const device bfloat* A4 [[buffer(10)]], const device bfloat* A5 [[buffer(11)]],
+    device bfloat* O0 [[buffer(12)]], device bfloat* O1 [[buffer(13)]], constant float4& F [[buffer(14)]], constant int4& I [[buffer(15)]],
+#endif
     uint sgi [[simdgroup_index_in_threadgroup]], uint lanei [[thread_index_in_simdgroup]], uint2 tg [[threadgroup_position_in_grid]]) {
+#ifdef TF_FUSED
+  const int r0 = int(tg.y) * TF_ROW_TILE, M = min(mdims[0] - r0, TF_ROW_TILE), stride = TF_ROW_TILE;
+  if (M <= 0) return;
+  X += (size_t)r0 * TF_K;
+#ifdef TF_EPILOGUE
+  Y += (size_t)r0 * (TF_N / 2);
+#else
+  Y += (size_t)r0 * TF_YS;
+#endif
+  const int lane = int(lanei), ks = int(sgi) % TF_SK;
+  const int tile = tf_tile(int(tg.x) * TF_TPT + int(sgi) / TF_SK), n0 = tile * NT, tp = int(sgi) / TF_SK;
+#else
   const int r0 = int(tg.y) * 16, rows = mdims[0] - r0;
   if (rows <= 0) return;
   X += (size_t)r0 * TF_K;
   Y += (size_t)r0 * TF_YS;
   XS += r0;
   const int lane = int(lanei), ks = int(sgi), M = min(rows, 16), stride = mdims[1], tile = tf_tile(int(tg.x)), n0 = tile * NT;
+#endif
   const int nb = 4 * (lane & 1) + 8 * ((lane >> 3) & 1), mb = ((lane >> 1) & 3) + 4 * ((lane >> 4) & 1);
   const int first = TF_G0 + (ks * TF_GN) / TF_SK, last = TF_G0 + ((ks + 1) * TF_GN) / TF_SK;
   constexpr auto desc = matmul2d_descriptor(16, NT, GS, false, true, false, matmul2d_descriptor::mode::multiply);
   matmul2d<desc, execution_simdgroup> op;
+#ifdef TF_FUSED
+  const device uint4* wt = W + (size_t)tile * KG * TF_REG_STRIDE;
+  const device uint4* sbv = (const device uint4*)SB;
+  tf_reg_load next = {};
+  if (first < last) next = tf_reg_fetch_w(wt, sbv, first, n0 + nb, lane);
+  const tf_fused fa = {A0, A1, A2, A3, A4, A5, O0, O1, F, I};
+  threadgroup bfloat xs[TF_XROWS > 0 ? TF_XROWS * TF_K : 1];
+  threadgroup float xsum[KG * TF_ROW_TILE + 16];
+  threadgroup float pscratch[16];
+  const uint tid = sgi * 32 + lanei;
+  if (tid < 16) xsum[KG * TF_ROW_TILE + tid] = 0.0f;
+  if (M < TF_ROW_TILE) for (int g = int(tid); g < KG; g += TF_THREADS)
+    for (int m = M; m < TF_ROW_TILE; m++) xsum[g * TF_ROW_TILE + m] = 0.0f;
+  for (int m = 0; m < M; m++)
+    tf_prologue(fa, X + (size_t)m * TF_K, xs + (TF_XROWS > 0 ? m * TF_K : 0), xsum + m, pscratch, tg.x == 0, r0 + m, stride, tid);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const threadgroup float* xsp = xsum;
+#if TF_XROWS > 0
+  tensor<threadgroup bfloat, dextents<int32_t, 2>, tensor_inline> a(xs, dextents<int32_t, 2>(TF_K, M));
+#else
   tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> a((device bfloat*)X, dextents<int32_t, 2>(TF_K, M));
+#endif
+#else
+  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> a((device bfloat*)X, dextents<int32_t, 2>(TF_K, M));
+#endif
   auto a0 = a.slice(0, 0);
   auto cb = op.template get_right_input_cooperative_tensor<bfloat, half, float>();
   auto P = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(a0)>, metal::remove_addrspace_t<decltype(cb)>, float>();
   thread half2* b2 = (thread half2*)&cb[0];
+#ifndef TF_FUSED
   const device uint4* wt = W + (size_t)tile * KG * TF_REG_STRIDE;
   const device uint4* sbv = (const device uint4*)SB;
+#endif
   const half2 bias = half2(1024.0h);
   float C[16];
   for (int i = 0; i < 16; i++) C[i] = 0.0f;
+#ifdef TF_FUSED
+  if (first < last) tf_reg_sums(next, xsp, first, mb, stride);
+#define TF_REG_FETCH(g) tf_reg_fetch(wt, sbv, xsp, g, n0 + nb, mb, stride, lane)
+#else
   tf_reg_load next = {};
 #if TF_INLINE_SUMS
   threadgroup float xs_all[TF_SK * TF_GPS * 16];
@@ -399,6 +471,7 @@ inline tf_reg_load tf_reg_fetch_tg(const device uint4* wt, const device uint4* s
 #define TF_REG_FETCH(g) tf_reg_fetch(wt, sbv, XS, g, n0 + nb, mb, stride, lane)
 #endif
   if (first < last) next = TF_REG_FETCH(first);
+#endif
   for (int g = first; g < last; g++) {
     const tf_reg_load cur = next;
     for (int w = 0; w < 8; w++) {
@@ -445,16 +518,45 @@ inline tf_reg_load tf_reg_fetch_tg(const device uint4* wt, const device uint4* s
       C[12 + j] = fma(s1, P[12 + j], fma(b1, cur.x1, C[12 + j]));
     }
   }
+#if defined(TF_FUSED) && TF_ROW_TILE > 1 && TF_ROW_TILE < 16
+  // Store split-K partials for live rows only, without changing the order of their reduction.
+  constexpr int PS = TF_ROW_TILE * 32;
+  threadgroup float part[TF_TPT * (TF_SK > 1 ? TF_SK - 1 : 1) * PS];
+  if (TF_SK > 1) {
+    int slot[16];
+    for (int i = 0; i < 16; i++) {
+      const int m = mb + 8 * ((i >> 2) & 1);
+      slot[i] = m < M ? m * 32 + nb + 16 * (i >> 3) + (i & 3) : -1;
+    }
+    if (ks > 0) for (int i = 0; i < 16; i++)
+      if (slot[i] >= 0) part[((tp * (TF_SK - 1) + ks - 1) * PS) + slot[i]] = C[i];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (ks == 0) for (int s2 = 1; s2 < TF_SK; s2++) for (int i = 0; i < 16; i++)
+      if (slot[i] >= 0) C[i] += part[((tp * (TF_SK - 1) + s2 - 1) * PS) + slot[i]];
+  }
+#elif defined(TF_FUSED)
+  threadgroup float part[TF_TPT * (TF_SK > 1 ? TF_SK - 1 : 1) * 16 * 32];
+  if (TF_SK > 1) {
+    if (ks > 0) for (int i = 0; i < 16; i++) part[((tp * (TF_SK - 1) + ks - 1) * 16 + i) * 32 + lane] = C[i];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (ks == 0) for (int s2 = 1; s2 < TF_SK; s2++) for (int i = 0; i < 16; i++) C[i] += part[((tp * (TF_SK - 1) + s2 - 1) * 16 + i) * 32 + lane];
+  }
+#else
   threadgroup float part[(TF_SK > 1 ? TF_SK - 1 : 1) * 16 * 32];
   if (TF_SK > 1) {
     if (ks > 0) for (int i = 0; i < 16; i++) part[((ks - 1) * 16 + i) * 32 + lane] = C[i];
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (ks == 0) for (int s2 = 1; s2 < TF_SK; s2++) for (int i = 0; i < 16; i++) C[i] += part[((s2 - 1) * 16 + i) * 32 + lane];
   }
-  if (ks == 0)
-    for (int i = 0; i < 16; i++) {
-      const int m = mb + 8 * ((i >> 2) & 1), n = n0 + nb + 16 * (i >> 3) + (i & 3);
-      if (m < M && n < TF_N) Y[(size_t)m * TF_YS + n] = static_cast<TF_OUT>(C[i]);
-    }
+#endif
+  if (ks != 0) return;
+#ifdef TF_EPILOGUE
+  tf_epilogue(fa, C, M, mb, n0 + nb, tile, Y);
+#else
+  for (int i = 0; i < 16; i++) {
+    const int m = mb + 8 * ((i >> 2) & 1), n = n0 + nb + 16 * (i >> 3) + (i & 3);
+    if (m < M && n < TF_N) Y[(size_t)m * TF_YS + n] = static_cast<TF_OUT>(C[i]);
+  }
+#endif
 }
 #endif
