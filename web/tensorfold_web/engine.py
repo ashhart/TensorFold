@@ -33,6 +33,8 @@ from .engine_metrics import (
     METRICS,
     Health,
     _num,
+    apply_keyed_metrics,
+    apply_metrics_supplement,
     apply_models_body,
     kv_fill,
     mark_unauthorized,
@@ -475,24 +477,16 @@ class Engine:
             with contextlib.suppress(Exception):      # a bare /health behind a key: the figures live on /metrics
                 r = self._client.get(base + "/metrics", headers=hdrs)
                 if r.status_code == 200:
-                    self._read_metrics(h, parse_metrics(r.text))
+                    self._read_metrics(h, parse_metrics(r.text), r.text)
         if bare and h.load and "running" in h.load:   # the ledger's queue, when it gives one, over the scrape's
             h.connections = h.load["running"] + h.load.get("waiting", 0)
             h.waiting = h.load.get("waiting", 0)
         if h.ok and not bare and h.status != "unauthorized" and h.source != "metrics":
-            # what /health leaves out: the Mac's memory and drafts, and on both engines the prompt cache (1.0.5)
+            # what /health leaves out: memory, drafts, prompt cache, and per-phase queue gauges
             with contextlib.suppress(Exception):
                 r = self._client.get(base + "/metrics", headers=hdrs)
                 if r.status_code == 200:
-                    m = parse_metrics(r.text)
-                    if "process_footprint_bytes" in m and not h.memory:
-                        h.memory = {"footprint": int(m["process_footprint_bytes"])}
-                    h.kv_fill = h.kv_fill if h.kv_fill is not None else kv_fill({}, m)
-                    h.preemptions = h.preemptions if h.preemptions is not None else m.get("preemptions_total")
-                    h.prompt_cache = prompt_cache_of(m)
-                    h.totals = totals_of(m)
-                    if m.get("mtp_drafted_total") and h.draft_acceptance is None:
-                        h.draft_acceptance = min(1.0, max(0.0, m.get("mtp_accepted_total", 0.0) / m["mtp_drafted_total"]))
+                    apply_metrics_supplement(h, parse_metrics(r.text), r.text)
         if h.ok and not h.context_length and "context_tokens" not in self.startup and self._window_asked != gen:
             self._window_asked = gen                  # the served window, once per target, when nothing else said it
             with contextlib.suppress(Exception):
@@ -519,18 +513,8 @@ class Engine:
         return h
 
     @staticmethod
-    def _read_metrics(h: Health, m: dict[str, float]) -> None:
-        h.source = "metrics"
-        found = {METRICS[k]: v for k, v in m.items() if k in METRICS}
-        h.counters = found or None
-        h.connections = int(m.get("num_requests_running", 0))
-        h.waiting = int(m.get("num_requests_waiting", 0))
-        if "process_footprint_bytes" in m:
-            h.memory = {"footprint": int(m["process_footprint_bytes"])}
-        h.kv_fill = kv_fill({}, m)
-        h.preemptions = m.get("preemptions_total")
-        h.prompt_cache = prompt_cache_of(m)
-        h.totals = totals_of(m)
+    def _read_metrics(h: Health, m: dict[str, float], metrics_text: str | None = None) -> None:
+        apply_keyed_metrics(h, m, metrics_text)
 
     def status(self, reader: str = "page") -> Health:
         """What TensorFold Web tells the UI: the process state first, then what /health says."""
