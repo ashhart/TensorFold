@@ -22,19 +22,19 @@ pub const entries = [_]Entry{
     .{ .kind = .topk16, .fault = .shapes },    .{ .kind = .walk, .fault = .shapes },   .{ .kind = .topk16, .fault = .nonfinite },    .{ .kind = .walk, .fault = .nonfinite },
 };
 
-fn symbol(kind: Kind) []const u8 {
+fn symbols(kind: Kind) []const []const u8 {
     return switch (kind) {
-        .embed => "tf_fn_df2_embed",
-        .norm => "tf_fn_df2_norm",
-        .norm16 => "tf_fn_df2_norm16",
-        .conv => "tf_fn_df2_conv",
-        .ctx_kv => "tf_fn_df2_ctx_kv",
-        .block_qkv => "tf_fn_df2_block_qkv",
-        .attend => "tf_fn_df2_attend",
-        .attend_merge => "tf_fn_df2_attend_merge",
-        .silu_mul => "tf_fn_df2_silu_mul",
-        .topk16 => "tf_fn_df2_topk16",
-        .walk => "tf_fn_df2_walk",
+        .embed => &.{"tf_fn_df2_embed"},
+        .norm => &.{"tf_fn_df2_norm"},
+        .norm16 => &.{"tf_fn_df2_norm16"},
+        .conv => &.{"tf_fn_df2_conv"},
+        .ctx_kv => &.{"tf_fn_df2_ctx_kv"},
+        .block_qkv => &.{"tf_fn_df2_block_qkv"},
+        .attend => &.{"tf_fn_df2_attend"},
+        .attend_merge => &.{"tf_fn_df2_attend_merge"},
+        .silu_mul => &.{"tf_fn_df2_silu_mul"},
+        .topk16 => &.{ "tf_fn_df2_topk16_split", "tf_fn_df2_topk16_merge" },
+        .walk => &.{"tf_fn_df2_walk"},
     };
 }
 fn name(e: Entry) []const u8 {
@@ -48,7 +48,7 @@ fn name(e: Entry) []const u8 {
         .attend => "cuda flashnext_dflash2 tf_fn_df2_attend",
         .attend_merge => "cuda flashnext_dflash2 tf_fn_df2_attend_merge",
         .silu_mul => "cuda flashnext_dflash2 tf_fn_df2_silu_mul",
-        .topk16 => "cuda flashnext_dflash2 tf_fn_df2_topk16",
+        .topk16 => "cuda flashnext_dflash2 tf_fn_df2_topk16_split + tf_fn_df2_topk16_merge",
         .walk => "cuda flashnext_dflash2 tf_fn_df2_walk",
     };
     if (e.fault == .nonfinite) return switch (e.kind) {
@@ -66,7 +66,7 @@ fn name(e: Entry) []const u8 {
         .attend => "control: cuda flashnext_dflash2 tf_fn_df2_attend wrong arguments",
         .attend_merge => "control: cuda flashnext_dflash2 tf_fn_df2_attend_merge wrong arguments",
         .silu_mul => "control: cuda flashnext_dflash2 tf_fn_df2_silu_mul wrong arguments",
-        .topk16 => "control: cuda flashnext_dflash2 tf_fn_df2_topk16 wrong arguments",
+        .topk16 => "control: cuda flashnext_dflash2 tf_fn_df2_topk16_split + tf_fn_df2_topk16_merge wrong arguments",
         .walk => "control: cuda flashnext_dflash2 tf_fn_df2_walk wrong arguments",
     };
 }
@@ -551,5 +551,5 @@ test "Flash Next CUDA DFlash2 contract covers eleven launches and each planted c
     std.mem.doNotOptimizeAway(&Probe.vt);
     try std.testing.expectEqual(@as(usize, 11), entries.len - 13);
     try std.testing.expectEqual(@as(usize, 24), entries.len);
-    for (entries) |e| if (e.fault == .none) try std.testing.expect(std.mem.indexOf(u8, name(e), symbol(e.kind)) != null);
+    for (entries) |e| if (e.fault == .none) for (symbols(e.kind)) |sym| try std.testing.expect(std.mem.indexOf(u8, name(e), sym) != null);
 }
