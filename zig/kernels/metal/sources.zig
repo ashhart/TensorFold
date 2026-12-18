@@ -73,7 +73,7 @@ pub const lfm3_projection_dual = @embedFile("lfm3/projectiondual.metal");
 pub const lfm3_projection = @embedFile("lfm3/projection.metal");
 
 /// Our glue kernels around them: embedding, MLX's RMS arithmetic, argmax, layout moves.
-pub const nemotron_glue = core_copy_u32 ++ inlined(@embedFile("nemotron_glue.metal"), "../rms_row.metal", rms_row);
+pub const nemotron_glue = core_copy_u32 ++ inlined(@embedFile("nemotron_glue.metal"), "rms_row.metal", rms_row);
 pub const core_row_projection = rowProjection(@embedFile("core/row_projection.metal"));
 pub const core_row_projection_legacy = rowProjection(@embedFile("core/row_projection_legacy.metal"));
 /// A row projection source with the helpers and the indexed kernel and instances it shares with the other put in.
