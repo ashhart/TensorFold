@@ -4,6 +4,8 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 
 | Name | Scope | Tags |
 | --- | --- | --- |
+| `TF_HF_FALLBACK` | release, tool, test | other |
+| `TF_HF_FALLBACK_PYTHON` | release, tool, test | loads |
 | `TF_Q27_METAL4` | release, tool, test | other |
 | `TF_Q27_MTP_GPU_PICK` | release, tool, test | other |
 | `TF_Q27_PAIR_TRACE` | release, tool, test | logs |
