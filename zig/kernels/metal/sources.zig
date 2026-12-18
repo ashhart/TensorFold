@@ -488,6 +488,6 @@ pub const dory_fp8_pre_m5 = dory_src.fp8_pre_m5;
 pub const core_w4a8_nax = @embedFile("core/w4a8_nax.metal");
 /// Opt-in readout_only weight-space probe (WSP) Metal kernels (core/wsp_metal.zig).
 pub const core_wsp_readout = @embedFile("core/wsp_readout.metal");
-
 pub const core_fitq_dequant = @embedFile("core/fitq_dequant.metal");
 pub const core_fitq_rot_gemv = core_fitq_dequant ++ @embedFile("core/fitq_rot_gemv.metal");
+pub const solospec = @embedFile("core/solospec.metal");

@@ -105,3 +105,12 @@ test "Metal runtime source registry: Dory prompt attention has a sliding ring fo
         for (st.prompt_row_tiers) |rows| try expectEvery(set, try dm.attentionSource(device, a, c, st.slidingRing(c.window, rows), true));
     }
 }
+
+test "Metal runtime source registry: Qwen27 SoloSpec library preserves MLX options" {
+    for ([_]bool{ false, true }) |units| {
+        var arena: std.heap.ArenaAllocator = .init(t.allocator);
+        defer arena.deinit();
+        const set = try inventory.generate(arena.allocator(), units, if (units) 17 else 13);
+        try expectEvery(set, ks.solospec);
+    }
+}

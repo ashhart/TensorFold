@@ -280,14 +280,13 @@ fn stripPeftPrefix(stem: []const u8) []const u8 {
     return stem;
 }
 
-/// Classify `dir` for SoloSpec, preserving AmbiguousDrafterFormat and allocation/IO errors.
+/// Classify `dir` for SoloSpec; return false immediately when no SoloSpec adapter is present.
 pub fn detect(gpa: std.mem.Allocator, io: Io, dir: []const u8) !bool {
-    const probe = try inspectDir(gpa, io, dir);
-    return switch (probe.format) {
-        .solospec => true,
-        .ambiguous => error.AmbiguousDrafterFormat,
-        else => false,
-    };
+    if (!try hasSoloSpecFiles(gpa, io, dir)) return false;
+    const has_dflash, const has_dspine, const has_published = try probeConfigJson(gpa, io, dir);
+    const has_mtp = try hasMtpFiles(gpa, io, dir);
+    if (has_dflash or has_dspine or has_published or has_mtp) return error.AmbiguousDrafterFormat;
+    return true;
 }
 
 /// Classify a --drafter directory alongside DFlash2, DSpine, Published, and MTP formats without ambiguity.

@@ -174,6 +174,12 @@ pub fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified)
         b.widths[i] = @intCast(rows);
         total += rows;
     }
+    const solo = if (windows.len == 1 and windows[0].stream.drafts and b.draft != null and b.draft.?.model == .solospec and b.draftsOwn(inputs[0].slot))
+        b.draft.?.model.solospec
+    else
+        null;
+    const solo_fused = if (solo) |m| try q.solospec.onepass.prepare(m, &inputs[0], if (inputs[0].slot == 0) 0 else @intFromPtr(b.contexts[inputs[0].slot].?)) else false;
+    errdefer if (solo_fused) q.solospec.onepass.abort(solo.?, null);
     // every tree held is spent by this round, alone or shared
     if (windows.len > 1) b.dropTree();
     const pool = mtl.objc.Pool.push();
@@ -182,14 +188,15 @@ pub fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified)
     b.round = try Round.init(b.gpa, inputs[0..windows.len], @intCast(r.model.config.conv_kernel), r.slots, @intCast(r.model.shard.global.vocab));
     b.count = windows.len;
     errdefer b.dropRound();
+    errdefer if (solo_fused) q.solospec.onepass.abort(solo.?, &b.round.?);
     b.rows = total;
     if (b.pass_profile and windows.len == 1) std.log.info("q27_offer width={d} rows={d} tree_nodes={d} copy_rows={d}", .{ b.window, total, b.from_tree, total - 1 - b.from_tree });
     b.pens.clear(); // each penalized window's rows: the reply, its pending token, then the row's own path
     for (windows, b.round.?.firsts) |w, first| try b.pens.stageWindow(b.gpa, w, b.ids[first + 1 ..][0 .. w.rows() - 1], first);
-    const fused = b.link == null and windows.len == 1 and b.windows[0] == 0 and b.draft != null and total > 1 and windows[0].stream.sampling == null and windows[0].masks.len == 0 and b.pens.len() == 0;
+    const fused = !solo_fused and b.link == null and windows.len == 1 and b.windows[0] == 0 and b.draft != null and total > 1 and windows[0].stream.sampling == null and windows[0].masks.len == 0 and b.pens.len() == 0;
     // Supported GPU draws run in the forward CB tail; masked and penalized rows stay on host draw.
     b.gpu_ring.plan = gpu_ring_mod.DrawPlan.build(windows, b.round.?.firsts, @intCast(r.model.config.vocab), total);
-    const tail_draw = !fused and r.reduce == null and b.gpu_ring.plan.active();
+    const tail_draw = !solo_fused and !fused and r.reduce == null and b.gpu_ring.plan.active();
     std.debug.assert(r.tail == null);
     if (fused) r.tail = .{ .ptr = b, .encode = @import("qwen27_keep.zig").encodeTail } else if (tail_draw) r.tail = .{ .ptr = b, .encode = encodeVerifyDrawTail };
     defer r.tail = null;
@@ -214,7 +221,7 @@ pub fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified)
             }
         };
     }
-    if (plain) try r.advance(&b.round.?, .all) else try r.verifyHead(&b.round.?, .all);
+    if (solo_fused) try q.solospec.onepass.forward(solo.?, &b.round.?) else if (plain) try r.advance(&b.round.?, .all) else try r.verifyHead(&b.round.?, .all);
     if (b.phase_trace) |t| t.kind = .other;
     try @import("sensenova_features.zig").recordVerify(b, windows, inputs[0..windows.len]);
     for (windows) |w| slots.charge(b, w.stream, before); // a shared round counts whole in each reply
