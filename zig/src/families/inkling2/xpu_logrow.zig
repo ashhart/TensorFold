@@ -13,18 +13,20 @@ pub fn row(l: []const f32, pick: u32, count: u8) Row {
     for (l) |x| sum += @exp(@as(f64, x) - most);
     const lse: f32 = @floatCast(most + @log(sum));
     var r: Row = .{ .token = pick, .logprob = l[pick] - lse, .count = max_top };
+    // ranked on the logits themselves: an f32 logprob plus lse does not give its logit back, ties and order with it
     var filled: usize = 0;
     for (l, 0..) |x, id| {
-        if (filled == max_top and x <= r.logprobs[max_top - 1] + lse) continue;
+        if (filled == max_top and x <= r.logprobs[max_top - 1]) continue;
         var at = @min(filled, max_top - 1);
-        while (at > 0 and x > r.logprobs[at - 1] + lse) : (at -= 1) {
+        while (at > 0 and x > r.logprobs[at - 1]) : (at -= 1) {
             r.ids[at] = r.ids[at - 1];
             r.logprobs[at] = r.logprobs[at - 1];
         }
         r.ids[at] = @intCast(id);
-        r.logprobs[at] = x - lse;
+        r.logprobs[at] = x;
         filled = @min(filled + 1, max_top);
     }
+    for (r.logprobs[0..filled]) |*v| v.* -= lse;
     r.count = @min(count, max_top);
     return r;
 }
@@ -46,6 +48,26 @@ pub fn labels(l: []const f32, wanted: []const u32, logits: []f64, mass: bool) !f
     var sum: f64 = 0;
     for (l) |x| sum += @exp(@as(f64, x) - top);
     return top + @log(sum);
+}
+
+test "xpu logrow: two equal logits keep the lower id first where logprob + lse would not give the logit back" {
+    var raw: [64]f32 = @splat(-40);
+    raw[0] = 20;
+    var top: f64 = -std.math.inf(f64);
+    for (raw) |w| top = @max(top, w);
+    var sum: f64 = 0;
+    for (raw) |w| sum += @exp(@as(f64, w) - top);
+    const lse: f32 = @floatCast(top + @log(sum));
+    var x: f32 = -5;
+    for (0..64) |_| { // the rounding the old ranking tripped on
+        if ((x - lse) + lse < x) break;
+        x = std.math.nextAfter(f32, x, 0);
+    } else return error.TestNoRoundingTie;
+    raw[5] = x;
+    raw[9] = x;
+    const got = row(&raw, 0, 3);
+    try std.testing.expectEqual([3]u32{ 0, 5, 9 }, got.ids[0..3].*);
+    try std.testing.expectEqual(@as(u32, @bitCast(x - lse)), @as(u32, @bitCast(got.logprobs[1])));
 }
 
 test "xpu logrow: a row is the f64 normalizer rounded once, the pick and the best ids with ties to the lower id" {
