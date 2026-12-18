@@ -68,8 +68,7 @@ __global__ void normalize_warp(const float* h, const B* scale, float* inv_out, B
     }
 }
 
-// residual::inject of the block before, folded into normalize_warp: h receives the same values and the reduction
-// the same products in the same order, so the result is bit-identical to running the two kernels in turn.
+// Fold residual::inject into normalize_warp with identical values and reduction order (bit-exact).
 template<class T>
 __global__ void inject_normalize(float* h, const T* x, const B* coeff, bool first_inject, const B* scale,
                                  float* inv_out, B* projected, int items) {

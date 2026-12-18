@@ -136,8 +136,7 @@ inline uint8_t* selection(Ctx& c, const Weights& w, const B* x, const B* cs, int
     return selected;
 }
 
-// Keep the denominator in FP32 when rounding the probabilities for the value product to BF16.
-// Only positions from `start` on take part in a chunk: earlier ones have no keys left and are already finished.
+// Keep the FP32 denominator for BF16 probabilities; positions before start have no keys left.
 static __global__ void softmax(const float* scores, const uint8_t* selected, B* probs,
                                float4* state, int n, int start) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x, lane = i % 16, active = n - start, cr = i / 16;
@@ -190,7 +189,7 @@ static __global__ void combine(const float* tile, const float4* state, float* ru
     // Apply the final inverse denominator with a separate source multiply and a fused tile contribution.
     if (start + 128 < n) {
         const float r = start ? __fmaf_rn(st.w, running[i], tile[i]) : tile[i];
-        // A position whose last keys are in this chunk finishes here, as later chunks only scale by one and add zero.
+        // Positions whose last keys are in this chunk finish here; later chunks scale by 1 and add 0.
         if (row / 8 % n >= start + 128) {
             running[i] = r;
             return;

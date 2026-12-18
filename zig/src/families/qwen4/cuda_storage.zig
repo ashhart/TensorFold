@@ -10,7 +10,7 @@ pub fn Backend(comptime cuda: type) type {
         context: ?*const cuda.Context = null,
         uncertain: std.atomic.Value(bool) = .init(false),
         projection: ?@import("cuda_projection_memory.zig").Plan = null,
-        /// Set around a lease for a decision on lent rows (lanes_adapter): the lease's state zeroing is skipped once.
+        /// Set around a lent-row decision lease (lanes_adapter) so state zeroing is skipped once.
         skip_zero: bool = false,
         pub fn healthy(self: *const Self) bool {
             return !self.uncertain.load(.acquire);

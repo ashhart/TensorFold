@@ -10,7 +10,7 @@ python3 -I -B docs/receipts/clef2-gb10/clef_replay.py
 
 The standard-library client sends synthetic records only to the local decision endpoint on port 8888. The fixture contains the questions, compact states, token counts and reference distributions. The client checks fixture identity, request order, option mapping, answers, usage, stability and the three ordered response hashes below. It reports changes in top options, crossings of 0.5 and the proposed 0.005 maximum absolute shift separately. A mismatch exits nonzero.
 
-On Linux aarch64 GB10 at `d56a7e6b0`, a fresh offline reference run reproduced all 185 stored distributions from the first two sets exactly and recomputed the third set. The release server matched the three response hashes below, with 281/281 top choices and no crossings across 722 options. The largest shift was 0.004191935 on the refund option. The proposed bound still needs maintainer sign-off. The serve command, weights, software versions and numerical scope are unchanged from the receipt below.
+On Linux aarch64 GB10 at `d56a7e6b0`, a fresh standalone reference run reproduced all 185 stored distributions from the first two sets exactly and recomputed the third set. The release server matched the three response hashes below, with 281/281 top choices and no crossings across 722 options. The largest shift was 0.004191935 on the refund option. The proposed bound still needs maintainer sign-off. The serve command, weights, software versions and numerical scope are unchanged from the receipt below.
 
 | Rebuilt artifact | SHA-256 |
 |---|---|
