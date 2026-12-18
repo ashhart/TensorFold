@@ -147,7 +147,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                     try P.DSpark.verify(io, dir);
                     ds_dir = dir;
                 } else {
-                    // the reader layout the engine will use: packed TFP6 shared experts where the device takes them
+                    // Reader layout the engine uses: packed TFQ shared experts where supported.
                     h.bound = try @import("dflash2.zig").startup(a, io, o.dir, dir, &c, if (uses_tfp6) .tfp6 else .safetensors, has_draft, p);
                 }
             } else if (c.experts > 0 and c.mtp_layers > 0 and (o.mtp_drafts orelse default_mtp_depth) > 0) {

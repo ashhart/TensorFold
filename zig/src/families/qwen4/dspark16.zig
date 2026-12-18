@@ -115,7 +115,7 @@ pub fn Serve(comptime Api: type, comptime E: type, comptime A: type, comptime L:
             return @ptrCast(@alignCast(p));
         }
         fn facts(_: Ptr) dr.Facts {
-            // There is no shared cost table. Shared rounds verify copies instead of granting every lane a full block.
+            // Without a shared cost table, shared rounds verify copies instead of granting each lane a block.
             return .{ .fixed_block = true, .shared_heads = false, .depth = depth, .step_ms = 0, .plain_guard = false, .prompt_reach = reach };
         }
         fn taps(_: Ptr) []const u32 {
