@@ -19,6 +19,7 @@ import type { ProviderStatusView } from '../../lib/provider-status'
 import { UsagePill } from './UsagePill'
 import { RateLimitBar } from './RateLimitBar'
 import { EngineDot } from '../models/EngineStatus'
+import { MemoryFitBadge } from '../models/MemoryFitBadge'
 import { useStore } from '../../lib/store'
 import { useLearning, learningBusy } from '../../lib/learning'
 import { useEngine } from '../../lib/engine'
@@ -127,6 +128,7 @@ function ModelPickerBody({ close, ...props }: ModelPickerMenuProps & { close: ()
       <span className="min-w-0 flex-1">
         <span className="flex min-w-0 items-center gap-2"><span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{choice.label}</span>{active && <Icon name="check" size={14} className="shrink-0 text-accent" />}</span>
         <span className="mt-0.5 block truncate text-[12px] leading-5 text-ink-2">{choice.disabledReason ? modelFitReason(choice.disabledReason, tx) : recent ? `${choice.groupLabel} · ${modelChoiceDetail(choice.detail, tx)}` : modelChoiceDetail(choice.detail, tx)}</span>
+        {choice.memoryFit && <span className="mt-1 flex flex-wrap items-center gap-1.5"><MemoryFitBadge fit={choice.memoryFit} modelBytes={choice.modelBytes} availableBytes={choice.availableBytes} compact hideUnknownFit /></span>}
         <span className="mt-1 flex flex-wrap gap-x-2 text-[12px] leading-5 text-ink-3">{choice.capabilityLabels?.map(label => <span key={label}>{modelCapabilityLabel(label, tx)}</span>)}</span>
         {choice.capabilityCheckedAt && <span className="mt-1 block text-[12px] leading-5 text-ink-3">{tx("Checked ")}{new Date(choice.capabilityCheckedAt).toLocaleString(currentIntlLocale())} {tx("for this account · probe 1")}</span>}
         {(choice.state || usage || pending === choice.key) && <span className="mt-1 flex flex-wrap gap-x-2 text-[12px] leading-4"><span className={choice.disabledReason ? 'text-warn' : 'text-ink-2'}>{pending === choice.key ? tx("Selecting…") : choice.state ? tx(choice.state) : null}</span>{usage && <span className="text-ink-3">{usage}</span>}</span>}
