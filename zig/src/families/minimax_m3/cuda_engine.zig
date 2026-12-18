@@ -145,7 +145,7 @@ pub const Engine = struct {
         for (e.spans, 0..) |*sp, q| sp.* = (try shard.Share.of(&c, q, world)).vocab;
         if (o.vision) |lim| e.images = try vision.Images.init(gpa, io, d, dir, lim, rank + 1 == world);
         errdefer if (e.images) |v| v.deinit();
-        // the ready exchange's bytes: this checkpoint at this served routed width, so TP ranks disagreeing on --moe-top-k refuse each other instead of mixing partials
+        // the ready exchange's bytes: this checkpoint at its served routed width; differing-width ranks refuse
         var ready_hash = std.crypto.hash.sha2.Sha256.init(.{});
         ready_hash.update("MiniMax-M3 routed-width v1");
         ready_hash.update(&(try @import("core").checkpoint_identity.fullIdentity(gpa, io, dir)));

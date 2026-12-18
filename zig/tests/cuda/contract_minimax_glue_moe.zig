@@ -217,9 +217,9 @@ pub const Route = struct {
     kern: *const Kernels,
     /// control: the device sees the experts in reverse order, so its ties go to the higher id
     reversed: bool = false,
-    /// --moe-top-k's served width: each row's first `emit` of its top-`topk` picks; selection and normalization stay `topk`-wide
+    /// --moe-top-k's served width: each row's first `emit` of its top-`topk` picks; normalization stays `topk`-wide
     emit: usize = topk,
-    /// control: expects the served picks renormalized over their own mass where production keeps the `topk` denominator
+    /// control: served picks renormalized over their own mass where production keeps the `topk` denominator
     renormed: bool = false,
     name: [128]u8 = undefined,
     shape: c.Shape = undefined,
@@ -290,7 +290,7 @@ pub const Route = struct {
         const wts = got[self.shape.rows * emit * 4 ..];
         for (0..self.shape.rows) |r| {
             const l = self.l[r * n ..][0..n];
-            // the production oracle: the row's top-`topk` picks by sigmoid + bias, then its first `emit` packed ascending
+            // the production oracle: the row's top-`topk` picks by sigmoid + bias, first `emit` packed ascending
             var sel: [topk]usize = undefined;
             select(l, self.bias, &sel);
             var total: f64 = 0;
