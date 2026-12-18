@@ -40,8 +40,8 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         layers: [1]Model.Layer,
         lanes: []Lane,
         depth: u32,
-        /// --mtp-drafts not given: drafts only in rounds of one live stream, and no pass over rows no draft follows.
-        lone_only: bool = false,
+        /// Unpriced host-sync MTP defaults to lone rounds; shared rounds require measured multi-stream costs.
+        lone_only: bool = true,
         /// The longest head pass over prompt rows (a window: one per prompt step), with its own scratch past a window.
         absorb_rows: usize,
         scratch: ?Scratch = null,
@@ -193,8 +193,20 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             x.lane.keep = .{};
         }
         const resume_ = @import("mtp_resume.zig").Hooks(Self, A, L, E);
+        fn sharedRound(d: *const Self, items: []const dr.Absorb) bool {
+            if (items.len > 1) return true;
+            if (comptime @hasField(A, "lanes")) {
+                var active: usize = 0;
+                for (d.adapter.lanes) |lane| {
+                    if (lane.stream != null) active += 1;
+                    if (active > 1) return true;
+                }
+            }
+            return false;
+        }
         fn absorb(p: *anyopaque, items: []const dr.Absorb) !void {
             const d = self(p);
+            const shared = d.sharedRound(items);
             for (items) |given| {
                 if (!given.stream.drafts) continue;
                 if (given.rows != null) return error.Qwen4TreeUnsupported;
@@ -222,7 +234,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
                     if (pend.rows == d.absorb_rows or item.start + n + 1 >= item.stream.prompt_len) try d.flush(x.lane, x.slot, item.stream.prompt_len);
                     continue;
                 }
-                if (d.lone_only and !item.propose) {
+                if (d.lone_only and !item.propose and shared) {
                     // No draft follows (a shared round): the cache keeps its rows before these and leaves these out.
                     const kept: usize = @min(@as(usize, @intCast(item.start - x.lane.shift)), x.lane.state.pos);
                     try x.lane.state.rewind(kept);
