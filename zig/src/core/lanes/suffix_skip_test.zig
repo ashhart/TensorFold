@@ -1,7 +1,4 @@
-//! The skip-the-drafter bar, derived from this lookup's own contract: a verbatim suffix
-//! copy past `skip_match` with `min(asked, skip_span)` copied tokens carries the window
-//! alone, while shorter matches, loops, opt-outs and unfired lookups never skip. Every
-//! vector below is constructed here for those rules, not taken from another engine.
+//! The skip-the-drafter bar from this lookup's own contract, on vectors built for it here — not from another engine.
 const std = @import("std");
 const SuffixLookup = @import("proposer.zig").SuffixLookup;
 
@@ -78,10 +75,7 @@ test "skip_drafter: the longest earlier occurrence's continuation wins" {
     const gpa = std.testing.allocator;
     var s = try SuffixLookup.init(gpa, .{ .ngram = 3, .min_match = 5 });
     defer s.deinit();
-    // Derived for this test: the six-token tail 11..16 last occurred at history[7..13]
-    // followed by 42,43,44,45; its five-token sub-suffix 12..16 also occurred at
-    // history[0..5] followed by 77,78. Only the longest match may answer, so the
-    // proposal must start 42,43,44,45 — never 77,78.
+    // Derived here: only the longest match answers, so the proposal must start 42,43,44,45 — never 77,78.
     const history = [23]u32{
         12, 13, 14, 15, 16, // five-token distractor match
         77, 78, // the distractor's continuation
