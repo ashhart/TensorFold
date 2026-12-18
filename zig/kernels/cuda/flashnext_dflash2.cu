@@ -43,7 +43,7 @@ struct AttendArgs { uint32_t rows, window, ring, chunks; float scale; };
 struct ActArgs { uint32_t count; };
 struct TopkArgs { uint32_t rows, vocab, k, stride; };
 struct WalkArgs { uint32_t slots, rank, top, vocab; float softcap; };
-struct DraftSampleParam { uint64_t seed, pos; float inv_temp; uint32_t active; };
+struct DraftSampleParam { uint64_t seed, pos; double temp; uint32_t active, pad; };
 struct AbsorbRow { uint64_t tap_src; uint32_t lane, pos; };
 struct AbsorbRings { uint64_t k[5], v[5]; };
 struct CtxBatchArgs { uint32_t rows, layer, ring; float eps, theta; };
@@ -400,7 +400,8 @@ __device__ __forceinline__ void df2_walk_body(
   const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
   if (t == 0) prev = seq[0];
   __syncthreads();
-  const DraftSampleParam sp = (SAMPLED && sample_param != nullptr) ? *sample_param : DraftSampleParam{0ULL, 0ULL, 1.0f, 0u};
+  const DraftSampleParam sp =
+      (SAMPLED && sample_param != nullptr) ? *sample_param : DraftSampleParam{0ULL, 0ULL, 1.0, 0u, 0u};
   const bool sampled = SAMPLED && (sp.active != 0u);
   for (uint32_t e = 0; e < a.slots; ++e) {
     if (prev >= a.vocab) {
@@ -427,8 +428,8 @@ __device__ __forceinline__ void df2_walk_body(
         if (!isfinite(s)) continue;
         if (sampled) {
           const float u = dflash_uniform24(sp.seed, (uint32_t)(sp.pos + (uint64_t)e), cand);
-          const float gumbel = 0.7f * (-logf(-logf(u)));
-          s = s * sp.inv_temp + gumbel;
+          const double gumbel = 0.7 * (-log(-log((double)u)));
+          s = (float)((double)s / sp.temp + gumbel);
         }
         if (isfinite(s) && s > best) {
           best = s;

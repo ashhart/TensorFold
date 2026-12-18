@@ -111,8 +111,8 @@ fn evalWalk(slots: usize, vocab: usize, softcap: f32, sp: ops.SampleParam, f: [4
                 if (!std.math.isFinite(s)) continue;
                 if (sp.active != 0) {
                     const u = uniform24(sp.seed, @intCast(sp.position + e), cand);
-                    const gumbel: f32 = 0.7 * (-@log(-@log(u)));
-                    s = s * sp.inv_temp + gumbel;
+                    const gumbel: f64 = 0.7 * (-@log(-@log(@as(f64, u))));
+                    s = @floatCast(@as(f64, s) / sp.temp + gumbel);
                 }
                 if (std.math.isFinite(s) and s > best) {
                     best = s;
@@ -220,10 +220,10 @@ pub const Probe = struct {
                 const softcap: f32 = if (shape.k == 2) 0.0 else 30.0;
                 self.sample_param = switch (shape.k) {
                     0 => .{},
-                    1 => .{ .seed = 0x51a7_c0de_1234_5678 ^ seed, .position = 19, .inv_temp = 1.0 / 0.7, .active = 1 },
-                    else => .{ .seed = 0x9e37_79b9_7f4a_7c15 ^ seed, .position = 107, .inv_temp = 1.0, .active = 1 },
+                    1 => .{ .seed = 0x51a7_c0de_1234_5678 ^ seed, .position = 19, .temp = 0.7, .active = 1 },
+                    else => .{ .seed = 0x9e37_79b9_7f4a_7c15 ^ seed, .position = 107, .temp = 1.0, .active = 1 },
                 };
-                // Ensure the active sampled chain genuinely diverges from greedy so dropping sampling is always caught.
+                // Ensure active sampled chain diverges from greedy so dropping sampling is always caught.
                 if (self.sample_param.active != 0 and !nf) {
                     var greedy_seq: [1 + cfg.draft_rows]u32 = undefined;
                     var sampled_seq: [1 + cfg.draft_rows]u32 = undefined;
@@ -236,9 +236,9 @@ pub const Probe = struct {
                     }
                 }
                 const fault_sp: ops.SampleParam = if (self.sample_param.active != 0)
-                    .{ .seed = self.sample_param.seed ^ 1, .position = self.sample_param.position + 1, .inv_temp = self.sample_param.inv_temp, .active = 0 }
+                    .{ .seed = self.sample_param.seed ^ 1, .position = self.sample_param.position + 1, .temp = self.sample_param.temp, .active = 0 }
                 else
-                    .{ .seed = 0xdead_beef_cafe_babe ^ seed, .position = 7, .inv_temp = 1.0, .active = 1 };
+                    .{ .seed = 0xdead_beef_cafe_babe ^ seed, .position = 7, .temp = 1.0, .active = 1 };
                 self.refs[0] = try self.rig.input(std.mem.sliceAsBytes(self.f[0]));
                 self.refs[1] = try self.rig.input(std.mem.sliceAsBytes(self.ui));
                 self.refs[2] = try self.bfInput(self.f[1]);
@@ -475,40 +475,38 @@ fn fp64ProposalScore(logit: f32, temp: f64, u: f32) f64 {
     return @as(f64, logit) / @max(temp, 1e-6) + 0.7 * (-@log(-@log(@as(f64, u))));
 }
 
-fn fp32SampledScore(logit: f32, temp: f64, u: f32) f32 {
-    const inv_temp: f32 = @floatCast(1.0 / @max(temp, 1e-6));
-    const gumbel: f32 = 0.7 * (-@log(-@log(u)));
-    return logit * inv_temp + gumbel;
+fn fp64WalkScore(logit: f32, temp: f64, u: f32) f32 {
+    const eff_t = @max(temp, 1e-6);
+    const gumbel: f64 = 0.7 * (-@log(-@log(@as(f64, u))));
+    return @floatCast(@as(f64, logit) / eff_t + gumbel);
 }
 
-test "Flash Next CUDA DFlash2 sampled-walk FP32 reference matches FP64 proposal reference near ties" {
+test "Flash Next CUDA DFlash2 sampled-walk FP64 reference matches FP64 proposal reference bit-for-bit" {
     const t = std.testing;
     const u_min: f32 = 0.5 * (1.0 / 16777216.0);
     const u_max: f32 = @bitCast(@as(u32, 0x3F7FFFFF));
 
-    // 1. Score-level bound across ordinary + extreme temperatures and CDF uniform boundaries (u -> 0+, u -> 1-).
+    // 1. Exact 0-ULP score equality across ordinary + extreme temperatures and CDF uniform boundaries.
     for ([_]f64{ 1e-6, 0.05, 0.3, 0.7, 1.0, 2.0, 10.0 }) |temp| {
-        const eff_t = @max(temp, 1e-6);
         for ([_]f32{ -20.0, -5.0, -0.1, 0.0, 0.1, 5.0, 20.0 }) |logit| {
             for ([_]f32{ u_min, 0.25, 0.5, 0.999, u_max }) |u| {
-                const s32: f64 = fp32SampledScore(logit, temp, u);
-                const s64: f64 = @as(f32, @floatCast(fp64ProposalScore(logit, temp, u)));
-                const diff = @abs(s32 - s64);
-                try t.expect(diff / @max(@abs(s64), 1.0) <= 5e-7);
-                try t.expect(diff * eff_t <= 5e-6);
+                const got_s = fp64WalkScore(logit, temp, u);
+                const want_s: f32 = @floatCast(fp64ProposalScore(logit, temp, u));
+                try t.expectEqual(@as(u32, @bitCast(want_s)), @as(u32, @bitCast(got_s)));
             }
         }
     }
 
-    // 2. Near-tie chains match FP64 for margins >= 1e-5; any sub-ULP flip stays within 5e-6.
+    // 2. Near-tie chains match FP64 with zero flips across all temperatures and margins down to 1e-12.
     const zeros_rank: [64 * ref.RANK]f32 = @splat(0);
     var ui: [cfg.draft_rows * ref.TOPK]u32 = undefined;
     var uv: [cfg.draft_rows * ref.TOPK]f32 = undefined;
     var got: [1 + cfg.draft_rows]u32 = undefined;
     var want64: [1 + cfg.draft_rows]u32 = undefined;
 
-    for ([_]f64{ 0.05, 0.7, 1.0, 2.0 }) |temp| {
-        for ([_]f64{ 1e-3, 1e-4, 1e-5, 1e-6 }) |delta| {
+    for ([_]f64{ 1e-6, 0.05, 0.3, 0.7, 1.0, 2.0 }) |temp| {
+        const eff_t = @max(temp, 1e-6);
+        for ([_]f64{ 1e-3, 1e-4, 1e-5, 1e-6, 1e-9, 1e-12 }) |delta| {
             for (0..32) |trial| {
                 const seed: u64 = 0x1000 + trial * 17;
                 const pos: u64 = 31 + trial * 5;
@@ -526,27 +524,16 @@ test "Flash Next CUDA DFlash2 sampled-walk FP32 reference matches FP64 proposal 
                     const logit_a: f32 = 4.0;
                     const g_a = 0.7 * (-@log(-@log(@as(f64, u_a))));
                     const g_b = 0.7 * (-@log(-@log(@as(f64, u_b))));
-                    const logit_b: f32 = @floatCast(@as(f64, logit_a) + temp * (g_a - g_b - delta));
+                    const logit_b: f32 = @floatCast(@as(f64, logit_a) + eff_t * (g_a - g_b - delta));
                     uv[e * ref.TOPK + 0] = logit_a;
                     uv[e * ref.TOPK + 1] = logit_b;
                     const s64_a: f32 = @floatCast(fp64ProposalScore(logit_a, temp, u_a));
                     const s64_b: f32 = @floatCast(fp64ProposalScore(logit_b, temp, u_b));
                     want64[1 + e] = if (s64_b > s64_a) id_b else id_a;
                 }
-                const sp: ops.SampleParam = .{ .seed = seed, .position = pos, .inv_temp = @floatCast(1.0 / temp), .active = 1 };
+                const sp: ops.SampleParam = .{ .seed = seed, .position = pos, .temp = eff_t, .active = 1 };
                 evalWalk(cfg.draft_rows, 64, 0.0, sp, .{ &uv, zeros_rank[0 .. cfg.draft_rows * ref.RANK], &zeros_rank, &zeros_rank }, &ui, &got);
-                if (delta >= 1e-5) {
-                    try t.expectEqualSlices(u32, &want64, &got);
-                } else {
-                    for (0..cfg.draft_rows) |e| {
-                        if (got[1 + e] == want64[1 + e]) continue;
-                        const id_a = ui[e * ref.TOPK + 0];
-                        const id_b = ui[e * ref.TOPK + 1];
-                        const sa = fp64ProposalScore(uv[e * ref.TOPK + 0], temp, uniform24(seed, @intCast(pos + e), id_a));
-                        const sb = fp64ProposalScore(uv[e * ref.TOPK + 1], temp, uniform24(seed, @intCast(pos + e), id_b));
-                        try t.expect(@abs(sa - sb) / @max(@abs(sa), 1.0) <= 5e-7 or @abs(sa - sb) <= 5e-6);
-                    }
-                }
+                try t.expectEqualSlices(u32, &want64, &got);
             }
         }
     }

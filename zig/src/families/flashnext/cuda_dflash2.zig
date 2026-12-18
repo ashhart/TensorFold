@@ -320,7 +320,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 lane.graph_chunks = chunks;
             }
 
-            /// Run the 5-layer block-8 DFlash2 draft pass, target lm_head, and GPU selector walk (graphed per lane).
+            /// Run the 5-layer block-8 DFlash2 draft pass, lm_head, and GPU selector walk (graphed per lane).
             fn encodeBlock(self: *const Drafter, e: *const prompt.Engine, stream: cuda.Stream, lane: *Lane, pending: u32, anchor: u64, sampling: ?lanes.sampling.Sampling) !void {
                 if (lane.graph_exec != null and lane.graph_chunks == 0) try drainClearGraph(stream, lane);
                 if (anchor > std.math.maxInt(u32) - cfg.block_size or lane.from > anchor) return error.DraftContextGap;
@@ -511,10 +511,16 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try self.draft(owner.engine, owner.stream, dl, pending, r.position, count, r.stream.sampling, &l.chain);
             }
 
-            /// Service lane draft requests: rollback kept prefixes, batch-absorb kept taps, and run block-8 drafts.
+            /// Rows to absorb when `r.rows` is null and `d.open` is false (matches the single-lane guard).
+            pub fn closedKeepRows(rows: usize, fed0: u64, dl_end: u64, seq_fed: u64) usize {
+                return if (rows > 0 and dl_end < fed0 + rows and seq_fed == fed0 + rows) rows else 0;
+            }
+
+            /// Service draft requests: rollback kept prefixes, batch-absorb kept taps, and run block-8 drafts.
             pub fn draftRequests(self: *Drafter, owner: anytype, requests: []const lanes.backend.DraftRequest) !void {
                 if (requests.len >= 2 and requests.len <= ops.max_absorb_lanes) {
                     var pendings: [ops.max_absorb_lanes]u32 = undefined;
+                    var keep_ns: [ops.max_absorb_lanes]usize = @splat(0);
                     var plan: state_mod.AbsorbBatch = .{};
                     for (requests, 0..) |r, idx| {
                         if (r.lanes != null) return error.TreesNotBuilt;
@@ -532,23 +538,25 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                             if (d.open) {
                                 try Drafter.rollback(owner.engine, owner.stream, &l.seq, d, d.rows);
                                 keep_n = d.rows;
-                            } else if (d.rows > 0 and dl.end < d.fed0 + d.rows and l.seq.fed == d.fed0 + d.rows) {
-                                keep_n = d.rows;
+                            } else {
+                                keep_n = Drafter.closedKeepRows(d.rows, d.fed0, dl.end, l.seq.fed);
                             }
                             break :blk owner.value(r.first orelse return error.NoFirstToken);
                         };
+                        keep_ns[idx] = keep_n;
                         if (keep_n > 0) try plan.add(dl, d.fed0, keep_n);
                     }
                     if (plan.ok and plan.n_rows > 0) {
                         try self.absorbBatch(owner.engine, owner.stream, plan.arows[0..plan.n_rows], plan.arings[0..plan.n_lanes]);
                         plan.commit();
                     } else if (!plan.ok) {
-                        for (requests) |r| {
+                        for (requests, 0..) |r, idx| {
+                            const keep_n = keep_ns[idx];
+                            if (keep_n == 0) continue;
                             const l = try owner.lane(r.stream);
                             const d = &l.draft.?;
                             const dl = &l.dflash.?;
-                            const keep_n = if (r.rows) |path| path.len else d.rows;
-                            if (keep_n > 0 and dl.end < d.fed0 + keep_n) try self.absorbKept(owner.engine, owner.stream, d, dl, keep_n);
+                            if (dl.end < d.fed0 + keep_n) try self.absorbKept(owner.engine, owner.stream, d, dl, keep_n);
                         }
                     }
                     for (requests, 0..) |r, idx| {
@@ -570,7 +578,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     } else blk: {
                         if (d.open) {
                             try self.keepLane(owner.engine, owner.stream, &l.seq, d, &l.dflash, d.rows);
-                        } else if (d.rows > 0 and dl.end < d.fed0 + d.rows and l.seq.fed == d.fed0 + d.rows) {
+                        } else if (Drafter.closedKeepRows(d.rows, d.fed0, dl.end, l.seq.fed) > 0) {
                             try self.absorbKept(owner.engine, owner.stream, d, dl, d.rows);
                         }
                         break :blk owner.value(r.first orelse return error.NoFirstToken);
