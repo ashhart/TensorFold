@@ -232,6 +232,17 @@ pub fn build(b: *std.Build) void {
     b.step("test-speculate-safety-host", "Verify speculative chain/tree slice bounds and lookahead clamping without a GPU").dependOn(&speculate_safety.step);
     test_step.dependOn(&speculate_safety.step);
     test_step.dependOn(&dynamic.step);
+    const day0_mod = b.createModule(.{
+        .root_source_file = b.path("src/day0_host_tests.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    });
+    day0_mod.addImport("unicode", unicode_mod);
+    linkPlatformLibs(day0_mod, b.graph.host.result.os.tag);
+    const day0_run = b.addRunArtifact(b.addTest(.{ .root_module = day0_mod }));
+    b.step("test-day0-host", "Verify Day-0 admission, pure-Zig SPIR-V synthesis, 0-ULP verifier, chip cache, and tuner without a GPU").dependOn(&day0_run.step);
+    test_step.dependOn(&day0_run.step);
     test_step.dependOn(&sampler_safety_test.step);
     test_step.dependOn(&weights_moe_safety_run.step);
     test_step.dependOn(&server_http_test.step);
