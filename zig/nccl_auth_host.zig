@@ -83,6 +83,7 @@ const allowed = [_]Site{
     .{ .path = "zig/tests/cuda/glm_pair_tests.zig", .func = "pairCheck", .why = .unauthenticated },
     .{ .path = "zig/tests/cuda/glm_split_tests.zig", .func = "splitCheck", .why = .unauthenticated },
     .{ .path = "zig/tests/cuda/glm_cap_tests.zig", .func = "capCheck", .why = .unauthenticated },
+    .{ .path = "zig/tests/cuda/glm_multifill_check.zig", .func = "multifillCheck", .why = .unauthenticated },
     .{ .path = "zig/tests/cuda/glm_mtp_shared_tests.zig", .func = "run", .why = .unauthenticated },
 };
 

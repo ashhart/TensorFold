@@ -193,8 +193,9 @@ pub fn multifillCheck(gpu: Gpu, checkpoint: []const u8, rank: c_int, world: c_in
         .{ .depth = 3 * C, .id = deep, .suffix = try S.make(a, 4, 20) },
         .{ .depth = C, .id = keep.ids[0], .suffix = try S.make(a, 5, 20) }, // dense, a different depth
         .{ .depth = 2 * C, .id = keep.ids[1], .suffix = try S.make(a, 6, 40) }, // longer
-        .{ .depth = C, .id = keep.ids[0], .suffix = try S.make(a, 7, C + 300), .marks = &.{@intCast(2 * C)} }, // marked at its second piece's start
-        .{ .depth = 0, .id = 0, .suffix = try S.make(a, 8, C + 200), .marks = &.{@intCast(C)} }, // fresh, marked at its second piece's start
+        // marked at each prompt's second piece start (resumed and fresh)
+        .{ .depth = C, .id = keep.ids[0], .suffix = try S.make(a, 7, C + 300), .marks = &.{@intCast(2 * C)} },
+        .{ .depth = 0, .id = 0, .suffix = try S.make(a, 8, C + 200), .marks = &.{@intCast(C)} },
     };
 
     var rsolo: [ps.len]Rec = undefined;
@@ -209,7 +210,7 @@ pub fn multifillCheck(gpu: Gpu, checkpoint: []const u8, rank: c_int, world: c_in
         std.debug.print("FAIL multifill: expected a multi-pass plan over the marked prompts, got {d} pass(es)\n", .{passes});
         return error.TestFailed;
     }
-    if (ksolo[ps.len - 2] != 1 or ksolo[ps.len - 1] != 1) { // not vacuous: each marked prompt's mark fires in the solo reference
+    if (ksolo[ps.len - 2] != 1 or ksolo[ps.len - 1] != 1) { // each mark fires in the solo reference
         std.debug.print("FAIL multifill: the solo reference kept {any}, wanted one state at each marked prompt\n", .{ksolo});
         return error.TestFailed;
     }

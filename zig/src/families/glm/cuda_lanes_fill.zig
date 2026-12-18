@@ -28,9 +28,9 @@ pub const steps_multi_vt: lanes.backend.Backend.VTable = vt: {
     break :vt v;
 };
 
-/// Eligibility for the maintained fresh-prompt batching path.
+/// Eligibility for fresh-prompt batching (keeps nothing at request start).
 pub fn canBatch(s: anytype) bool {
-    return s.prompt_logprobs == null and s.images.len == 0 and s.reuse.saved == null and s.prompt_len <= engine.prompt_rows and s.chunks.len == 0; // a batched pass keeps nothing at a request start
+    return s.prompt_logprobs == null and s.images.len == 0 and s.reuse.saved == null and s.prompt_len <= engine.prompt_rows and s.chunks.len == 0;
 }
 
 /// The stepped vtable rank 0 runs; a shared prompt store keeps a pass alone, so the fallback logs once at startup.
@@ -39,7 +39,7 @@ fn pick(many: bool, multi: bool, shared: bool) ?*const lanes.backend.Backend.VTa
     return if (multi) &steps_multi_vt else if (many) &steps_many_vt else null;
 }
 
-/// Rank 0's read of the two switches (TF_GLM_PROMPT_MANY, TF_GLM_MULTI_FILL, both default off) into its stepped vtable.
+/// Rank 0's read of TF_GLM_PROMPT_MANY and TF_GLM_MULTI_FILL (both default off) into its stepped vtable.
 pub fn fromEnv(shared: bool) !?*const lanes.backend.Backend.VTable {
     const env = @import("sys").environment;
     const ranks = @import("cuda_ranks.zig");
@@ -55,7 +55,7 @@ fn multiFn(ptr: *anyopaque, ss: []const *lanes.Stream) anyerror!bool {
     return Lanes.prefillManyFn(ptr, ss);
 }
 
-/// A prompt a batched pass takes: text only (no logprobs, images or request starts), one chunk past its kept state.
+/// Prompt taken by a batched pass: text only (no logprobs, images or request starts), one chunk past kept state.
 pub fn admits(s: anytype) bool {
     const rows = if (s.reuse.saved != null) s.prompt_len -| s.reuse.at else s.prompt_len;
     return s.prompt_logprobs == null and s.images.len == 0 and s.chunks.len == 0 and rows <= engine.prompt_rows;
@@ -68,7 +68,7 @@ pub fn onePass(ss: anytype) bool {
     return rows <= engine.prompt_rows;
 }
 
-/// The invariant over the streams as their opens left them: a null resume (a stale snapshot) stands its prompt at 0.
+/// Invariant over streams as opens left them: a null resume (stale snapshot) stands its prompt at 0.
 pub fn onePassAt(ss: anytype, at: []const usize) bool {
     var rows: usize = 0;
     for (ss, at[0..ss.len]) |s, a| rows += s.prompt_len - a;
@@ -80,7 +80,7 @@ pub fn cut(start: usize, len: usize) usize {
     return prompt_cuts.nextCut(len, &.{}, start);
 }
 
-/// One pass's pieces: each unfinished stream by its next piece's rows, shortest first, ties by place, prompt_rows cap.
+/// One pass's pieces: unfinished streams by next piece's rows, shortest first, ties by place, prompt_rows cap.
 pub const Pick = struct { who: usize, end: usize };
 pub fn plan(lens: []const usize, at: []const usize, out: *[max]Pick) usize {
     var order: [max]usize = undefined; // the unfinished streams, by their next piece's rows then their place
@@ -127,19 +127,19 @@ pub fn multiFill(self: *Lanes, ss: []const *lanes.Stream) !bool {
     var at: [max]usize = undefined; // where each prompt stands
     var from: [max]?engine.Resume = undefined; // its kept state, until its first piece restores it
     var marks: [max]?engine.Marks = undefined;
-    var keeps: [max]share_mod.Keeps = undefined; // each mark's context: the shared store's, alive through the passes
+    var keeps: [max]share_mod.Keeps = undefined; // shared store mark contexts, alive through passes
     for (ss, 0..) |s, i| {
         from[i] = try self.opening(s);
         opened += 1;
         at[i] = if (from[i]) |r| r.at else 0;
         marks[i] = self.marksOf(s, &keeps[i]);
     }
-    // A null resume stands its prompt cold: re-check the invariant with the real starts, else the pass runs multi-pass.
+    // A null resume stands its prompt cold: re-check invariant with real starts, else pass runs multi-pass.
     if (!onePassAt(ss, &at)) {
         for (ss[0..opened]) |s| Lanes.releaseFn(self, s);
         return false;
     }
-    // Penalties reach the first token as in many(): staged once, keyed on (slot, prompt_len); only a final piece hits.
+    // Penalties reach first token as in many(): staged once, keyed on (slot, prompt_len); only final piece hits.
     try self.x.processors(try stagePenalties(self, ss));
     while (true) {
         var lens: [max]usize = undefined;
@@ -149,7 +149,7 @@ pub fn multiFill(self: *Lanes, ss: []const *lanes.Stream) !bool {
         var picks: [max]Pick = undefined;
         const k = plan(lens[0..ss.len], at[0..ss.len], &picks);
         if (k == 0) {
-            std.log.info("multi_fill: {d} prompts filled by pieces", .{ss.len}); // the arm proof: the served path ran
+            std.log.info("multi_fill: {d} prompts filled by pieces", .{ss.len}); // served-path proof
             return true;
         }
         var pcs: [max]pieces_mod.Piece = undefined;
@@ -166,7 +166,7 @@ pub fn multiFill(self: *Lanes, ss: []const *lanes.Stream) !bool {
         try self.x.prefillPieces(pcs[0..k], mk[0..k], firsts[0..k]);
         for (picks[0..k], pcs[0..k], firsts[0..k]) |p, pc, f| {
             at[p.who] = pc.start + pc.rows;
-            lanes.prefill_widths.completed(self.x.e.gpa, ss[p.who], pc.rows); // the lane core's per-prompt width stat
+            lanes.prefill_widths.completed(self.x.e.gpa, ss[p.who], pc.rows); // per-prompt width stat
             from[p.who] = null;
             if (f) |t| self.lanes.getPtr(ss[p.who]).?.first = self.take(t);
         }
@@ -267,7 +267,7 @@ test "multifill takes a pair a call, in one pass: rows past the kept states fit 
     try std.testing.expectEqual(@as(u8, 0), steps_many_vt.many_max); // PROMPT_MANY alone keeps its calls whole
     try std.testing.expect(onePass(&[_]S{ .{ .prompt_len = R / 2 }, .{ .prompt_len = R / 2 } }));
     try std.testing.expect(!onePass(&[_]S{ .{ .prompt_len = R / 2 + 1 }, .{ .prompt_len = R / 2 } }));
-    // resumed: only the rows past the kept state count (two 10,240-token prompts kept at 10,240 minus their suffixes)
+    // resumed: only rows past kept state count (two 10,240-token prompts kept at 10,240 minus their suffixes)
     try std.testing.expect(onePass(&[_]S{ .{ .prompt_len = 10240 + 680, .reuse = .{ .saved = &keep, .at = 10240 } }, .{ .prompt_len = 10240 + 690, .reuse = .{ .saved = &keep, .at = 10240 } } }));
     try std.testing.expect(!onePass(&[_]S{ .{ .prompt_len = 4096 + 1632, .reuse = .{ .saved = &keep, .at = 4096 } }, .{ .prompt_len = 4096 + 1792, .reuse = .{ .saved = &keep, .at = 4096 } } }));
 }
@@ -278,7 +278,15 @@ test "multifill stale resume: a resume that comes back null stands its prompt co
     e.gpa = std.testing.allocator;
     e.snaps = .empty;
     defer e.snaps.deinit(e.gpa);
-    try e.snaps.put(e.gpa, 7, undefined); // every rank holds state 7; no rank holds 8, so its resume fails
+    const kept_snap: @import("cuda_engine_types.zig").Snap = .{
+        .lease = .{},
+        .len = 1,
+        .pos = 2 * m,
+        .mtp_len = 0,
+        .cur = &.{},
+        .bases = .{ 0, 0 },
+    };
+    try e.snaps.put(e.gpa, 7, kept_snap); // every rank holds state 7; no rank holds 8, so its resume fails
     var self: Lanes = .{ .x = .{ .e = &e, .link = undefined } };
     const K = 2 * m; // each prompt's kept state stands two passes deep; its suffix is the claimed rows
     var stale_kept: engine.Kept = .{ .id = 8, .at = K, .below = prompt_cuts.below(&.{}, K) };
