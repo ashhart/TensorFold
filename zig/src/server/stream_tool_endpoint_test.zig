@@ -269,3 +269,84 @@ test "stream tool serving: stop sequences omit matched bytes and map termination
         try std.testing.expect(seen.done and !seen.failed);
     }
 }
+
+test "stream tool serving: refused non-object arguments do not flush tool_call_start before failing" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const bad = "<tool_call>{\"name\":\"lookup\",\"arguments\":123}</tool_call>";
+    for ([_]bool{ false, true }) |messages| {
+        for ([_]usize{ 1, bad.len }) |stride| {
+            const seen = try inspect(a, messages, (try run(a, messages, bad, stride, std.math.maxInt(usize))).bytes.items);
+            try std.testing.expect(seen.failed);
+            try std.testing.expectEqualStrings("", seen.finish);
+            try std.testing.expectEqual(@as(usize, 0), seen.calls);
+            if (messages) try std.testing.expectEqual(@as(usize, 0), seen.starts);
+        }
+    }
+}
+
+test "stream tool serving: incremental tool writes update wrote_ns" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const raw = "Hi";
+    const ids = try a.alloc(u32, raw.len);
+    for (raw, ids) |b, *id| id.* = b;
+    var script: Script = .{ .ids = ids, .stride = raw.len };
+    var text: scan.Text = .{};
+    var model = text.text();
+    model.exact_token_bytes = true;
+    var vt = model.vtable.*;
+    vt.template_source = source;
+    model.vtable = &vt;
+    const srv = try Server.init(std.testing.allocator, std.testing.io, script.engine(), model, .{
+        .served_name = "m",
+        .model_ids = &.{"m"},
+        .enable_thinking = false,
+        .use_drafts = false,
+    }, null);
+    defer srv.deinit();
+    var m: @import("mailbox.zig").Mailbox = .{ .io = std.testing.io, .gpa = std.testing.allocator };
+    defer m.deinit();
+    try m.tokens.appendSlice(std.testing.allocator, ids);
+    try m.chunks.append(std.testing.allocator, ids.len);
+    m.unread.store(@intCast(ids.len), .monotonic);
+    m.finished = true;
+    const tools = (try json.parse(a, "[{\"type\":\"function\",\"function\":{\"name\":\"lookup\"}}]")).ok.array;
+    const SinkCtx = struct {
+        events: usize = 0,
+        fn call(_: *anyopaque, _: V) error{Closed}!void {}
+        fn onEvent(ctx: *anyopaque, _: @import("core").stream_tool.StreamEvent) error{Closed}!void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.events += 1;
+        }
+    };
+    var sctx: SinkCtx = .{};
+    var g: @import("chat_generation.zig").Generation = .{
+        .srv = srv,
+        .a = a,
+        .box = &m,
+        .id = 1,
+        .reply_id = "r1",
+        .sink = .{ .ctx = &sctx, .call = SinkCtx.call, .stream_event = SinkCtx.onEvent },
+        .thinking = false,
+        .stops = .{ .strings = &.{} },
+        .ignore_eos = true,
+        .ends = &.{},
+        .max_tokens = 16,
+        .single = false,
+        .token_ids = false,
+        .tools = tools,
+    };
+    g.incremental = try @import("stream_tool_bridge.zig").Stream.init(&g);
+    defer if (g.incremental) |*s| s.deinit();
+    const Gone = struct {
+        pub fn check(_: @This()) bool {
+            return false;
+        }
+    };
+    try g.loop(Gone{});
+    try std.testing.expect(sctx.events > 0);
+    try std.testing.expect(g.wrote_ns != null);
+}

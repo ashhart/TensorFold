@@ -114,17 +114,24 @@ pub const Stream = struct {
     }
 
     /// Sends the events the committed tokens settled, after the chunk's own token frame.
-    pub fn flush(s: *Stream, g: anytype) chat.Failure!void {
+    pub fn flush(s: *Stream, g: anytype) chat.Failure!bool {
         defer {
             s.held = .empty;
             _ = s.chunk.reset(.retain_capacity);
         }
-        for (s.held.items) |e| s.output.stream_event.?(s.output.ctx, e) catch return s.failure(g, error.Disconnected);
+        if (s.refused) return false;
+        var wrote = false;
+        for (s.held.items) |e| {
+            s.output.stream_event.?(s.output.ctx, e) catch return s.failure(g, error.Disconnected);
+            if (e != .stop_matched) wrote = true;
+        }
+        return wrote;
     }
 
     pub fn finish(s: *Stream, g: anytype) chat.Failure!void {
+        if (s.refused) return error.Failed;
         s.parser.finish(s.sink()) catch |e| return s.failure(g, e);
-        try s.flush(g);
+        if (try s.flush(g)) g.wrote_ns = @import("clock.zig").nowNs(g.srv.io);
         if (s.refused) return error.Failed;
     }
 
