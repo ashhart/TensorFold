@@ -9,6 +9,7 @@ pub const host_pages = @import("host_pages.zig");
 pub const model = @import("hip/model.zig");
 pub const load = @import("hip/load.zig");
 pub const cache = @import("hip/cache.zig");
+pub const kv_host = @import("hip/kv_host.zig");
 pub const kv_pages = @import("hip/kv_pages.zig");
 pub const tables = @import("hip/tables.zig");
 pub const forward = @import("hip/forward.zig");
@@ -29,6 +30,8 @@ test {
     _ = host_pages;
     _ = model;
     _ = cache;
+    _ = kv_host;
+    _ = @import("hip/kv_host_test.zig");
     _ = kv_pages;
     @import("std").testing.refAllDecls(engine.Engine);
     @import("std").testing.refAllDecls(load);
