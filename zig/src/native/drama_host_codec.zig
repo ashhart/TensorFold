@@ -73,7 +73,7 @@ pub fn For(comptime Host: type, comptime Job: type, comptime is_cuda: bool) type
             return true;
         }
 
-        /// Decode one frame step asynchronously on CUDA up to `t.max_chunk`, draining sibling lanes before sync paths.
+        /// Decode one frame step async on CUDA up to `t.max_chunk`, draining sibling lanes before sync paths.
         pub fn produced(h: *Host, i: usize, t: anytype, eos: bool) !void {
             if (comptime !is_cuda) return h.producedSync(i, t, eos);
             if (comptime !@hasDecl(std.meta.Child(@TypeOf(t)), "decodeStart")) {
