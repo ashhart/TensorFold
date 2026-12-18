@@ -30,7 +30,7 @@ pub fn decodeWithLimits(a: Allocator, bytes: []const u8, limits: picture.Limits)
     const h: u32 = if (top_down) ~raw_h +% 1 else raw_h;
     try limits.fits(w, h);
     const row = ((@as(usize, w) * bpp + 31) / 32) * 4;
-    const need = @as(usize, row) * h;
+    const need = std.math.mul(usize, row, h) catch return error.Invalid;
     if (pixel_off > bytes.len or need > bytes.len - pixel_off) return error.Invalid;
     const out = try a.alloc(u8, @as(usize, w) * h * 3);
     const bypp: usize = bpp / 8;
