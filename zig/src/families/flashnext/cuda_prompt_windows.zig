@@ -137,7 +137,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return enabled and !pocket_active and !collective and !media and (!has_loop or loop_graphs_on);
         }
 
-        /// Whether all multi-lane kernels (attn, GDN, PLE, taps) read device-staged tables with no per-lane copies.
+        /// Whether multi-lane kernels (attn, GDN, PLE, taps) read device-staged tables with no per-lane copies.
         pub fn canStageAll(p: anytype, lanes: []const batch.Lane) bool {
             const gdn_lanes = @import("cuda_batch_gdn_lanes.zig").NS(S);
             const ple_lanes = @import("cuda_batch_ple_lanes.zig").NS(S);

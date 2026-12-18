@@ -20,14 +20,14 @@ pub const AttendArgs = extern struct {
 pub const ActArgs = extern struct { count: u32 };
 pub const TopkArgs = extern struct { rows: u32, vocab: u32, k: u32, stride: u32 };
 pub const WalkArgs = extern struct { slots: u32, rank: u32, top: u32, vocab: u32, softcap: f32 };
-pub const SampleParam = extern struct { seed: u64 = 0, position: u64 = 0, inv_temp: f32 = 1.0, active: u32 = 0 };
+pub const SampleParam = extern struct { seed: u64 = 0, position: u64 = 0, temp: f64 = 1.0, active: u32 = 0, pad: u32 = 0 };
 pub const AbsorbRow = extern struct { tap_src: u64 = 0, lane: u32 = 0, pos: u32 = 0 };
 pub const AbsorbRings = extern struct { k: [cfg.layers_n]u64 = @splat(0), v: [cfg.layers_n]u64 = @splat(0) };
 pub const CtxBatchArgs = extern struct { rows: u32, layer: u32, ring: u32, eps: f32, theta: f32 };
 pub const max_absorb_lanes: usize = 32;
 
 comptime {
-    std.debug.assert(@sizeOf(SampleParam) == 24);
+    std.debug.assert(@sizeOf(SampleParam) == 32);
     std.debug.assert(@sizeOf(AbsorbRow) == 16);
     std.debug.assert(@sizeOf(AbsorbRings) == 80);
 }
@@ -35,8 +35,8 @@ comptime {
 /// Build GPU sampling parameters matching `core/lanes/draft_tree.drawn` (active=0 when greedy or temp<=0).
 pub fn sampleParam(sm: ?lanes.sampling.Sampling, position: u64) SampleParam {
     const s = sm orelse return .{};
-    if (s.temperature <= 0) return .{};
-    return .{ .seed = s.seed, .position = position, .inv_temp = @floatCast(1.0 / @max(s.temperature, 1e-6)), .active = 1 };
+    if (!(s.temperature > 0)) return .{};
+    return .{ .seed = s.seed, .position = position, .temp = @max(s.temperature, 1e-6), .active = 1 };
 }
 
 pub fn chunks(keys: u32) !u32 {

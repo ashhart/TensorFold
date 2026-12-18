@@ -206,7 +206,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         test "Flash Next DFlash2 GPU SampleParam, AbsorbRow/AbsorbKey ABI, and negative controls" {
             const ops = @import("cuda_dflash2_ops.zig");
             const lanes = @import("lanes");
-            try std.testing.expectEqual(@as(usize, 24), @sizeOf(ops.SampleParam));
+            try std.testing.expectEqual(@as(usize, 32), @sizeOf(ops.SampleParam));
             try std.testing.expectEqual(@as(usize, 16), @sizeOf(ops.AbsorbRow));
             try std.testing.expectEqual(@as(usize, 80), @sizeOf(ops.AbsorbRings));
 
@@ -216,15 +216,22 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const g1 = ops.sampleParam(.{ .temperature = 0, .seed = 99 }, 42);
             try std.testing.expectEqual(@as(u32, 0), g1.active);
 
-            // Sampled requests populate seed, position, and floored inv_temp matching draft_tree.drawn
+            // Sampled requests populate seed, position, and floored f64 temp matching draft_tree.drawn
             const s1 = ops.sampleParam(.{ .temperature = 0.8, .seed = 12345 }, 100);
             try std.testing.expectEqual(@as(u32, 1), s1.active);
+            try std.testing.expectEqual(@as(u32, 0), s1.pad);
             try std.testing.expectEqual(@as(u64, 12345), s1.seed);
             try std.testing.expectEqual(@as(u64, 100), s1.position);
-            try std.testing.expectEqual(@as(f32, @floatCast(1.0 / 0.8)), s1.inv_temp);
+            try std.testing.expectEqual(@as(f64, 0.8), s1.temp);
             const s_tiny = ops.sampleParam(.{ .temperature = 1e-9, .seed = 7 }, 5);
             try std.testing.expectEqual(@as(u32, 1), s_tiny.active);
-            try std.testing.expectEqual(@as(f32, @floatCast(1.0 / 1e-6)), s_tiny.inv_temp);
+            try std.testing.expectEqual(@as(f64, 1e-6), s_tiny.temp);
+
+            // Closed-lane absorb guard matches single-lane path (stale seq_fed != fed0 + rows must not absorb)
+            try std.testing.expectEqual(@as(usize, 4), dflash2.Drafter.closedKeepRows(4, 10, 10, 14));
+            try std.testing.expectEqual(@as(usize, 0), dflash2.Drafter.closedKeepRows(4, 10, 10, 18));
+            try std.testing.expectEqual(@as(usize, 0), dflash2.Drafter.closedKeepRows(4, 10, 14, 14));
+            try std.testing.expectEqual(@as(usize, 0), dflash2.Drafter.closedKeepRows(0, 10, 10, 10));
 
             // SplitMix64 uniform24 parity between flashnext_dflash2.cu formula and core/lanes/gpu_rule.uniform24
             const sm64 = struct {
@@ -406,7 +413,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         }
 
-        test "Flash Next DFlash2 FP32 sampled walk matches lanes.draft_tree FP64 proposal reference near ties" {
+        test "Flash Next DFlash2 FP64 sampled walk matches lanes.draft_tree FP64 proposal reference bit-for-bit" {
             const ops = @import("cuda_dflash2_ops.zig");
             const lanes = @import("lanes");
             const dt = lanes.draft_tree;
@@ -414,7 +421,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const slots = cfg.draft_rows;
             const cap_u: f32 = @bitCast(@as(u32, 0x3F7FFFFF));
 
-            const fp32Chain = struct {
+            const fp64Chain = struct {
                 fn run(ids_in: []const u32, logits_in: []const f32, sp: ops.SampleParam, out: []u32) void {
                     for (0..out.len) |r| {
                         var best: f32 = -std.math.inf(f32);
@@ -422,10 +429,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         for (0..topk) |j| {
                             const id = ids_in[r * topk + j];
                             var s = logits_in[r * topk + j];
+                            if (!std.math.isFinite(s)) continue;
                             if (sp.active != 0) {
                                 const u = @min(lanes.gpu_rule.uniform24(sp.seed, @intCast(sp.position + r), id), cap_u);
-                                const gumbel: f32 = 0.7 * (-@log(-@log(u)));
-                                s = s * sp.inv_temp + gumbel;
+                                const gumbel: f64 = 0.7 * (-@log(-@log(@as(f64, u))));
+                                s = @floatCast(@as(f64, s) / sp.temp + gumbel);
                             }
                             if (std.math.isFinite(s) and s > best) {
                                 best = s;
@@ -443,7 +451,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var gpu_chain: [slots]u32 = undefined;
             const empty_books = [_]u16{};
 
-            // 1. Exact equal-score ties: both FP32 walk and FP64 draft_tree break ties to the earlier candidate index.
+            // 1. Exact equal-score ties: GPU FP64 walk and draft_tree both break ties to the earlier candidate.
             {
                 for (0..slots) |r| {
                     for (0..topk) |j| {
@@ -458,16 +466,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const sm: lanes.sampling.Sampling = .{ .temperature = 0.7, .seed = 77 };
                 const cand: dt.Candidates = .{ .topk = topk, .rank = 0, .predecessor = &empty_books, .successor = &empty_books, .sampling = sm, .position = 41, .apart = .{ .ids = &ids_buf, .logits = &logits_buf, .projected = &.{} } };
                 try dt.chain(cand, 2, &ref_chain);
-                fp32Chain(&ids_buf, &logits_buf, ops.sampleParam(sm, 41), &gpu_chain);
+                fp64Chain(&ids_buf, &logits_buf, ops.sampleParam(sm, 41), &gpu_chain);
                 try std.testing.expectEqualSlices(u32, &ref_chain, &gpu_chain);
             }
 
-            // 2. Margins >= 1e-5 match draft_tree.chain 100%; sub-ULP 1e-6 flips stay inside the FP32 band.
-            var sub_ulp_flips: usize = 0;
-            for ([_]f64{ 0.05, 0.7, 1.0, 2.0, 1e-6 }) |temp| {
+            // 2. Zero flips across all temperatures and near-tie margins (1e-3..1e-12): bit-exact FP64 parity.
+            for ([_]f64{ 0.05, 0.3, 0.7, 1.0, 2.0, 1e-6 }) |temp| {
                 const eff_t = @max(temp, 1e-6);
-                const deltas = if (temp == 1e-6) [_]f64{ 1e-3, 1e-4, 1e-5, 1e-6 } else [_]f64{ 1e-3, 1e-4, 1e-5, 1e-6 };
-                for (deltas) |delta| {
+                for ([_]f64{ 1e-3, 1e-4, 1e-5, 1e-6, 1e-9, 1e-12 }) |delta| {
                     for (0..24) |trial| {
                         const seed: u64 = 0xCAFE + trial * 31;
                         const pos: u64 = 17 + trial * 7;
@@ -490,27 +496,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         const sm: lanes.sampling.Sampling = .{ .temperature = temp, .seed = seed };
                         const cand: dt.Candidates = .{ .topk = topk, .rank = 0, .predecessor = &empty_books, .successor = &empty_books, .sampling = sm, .position = pos, .apart = .{ .ids = &ids_buf, .logits = &logits_buf, .projected = &.{} } };
                         try dt.chain(cand, 2, &ref_chain);
-                        fp32Chain(&ids_buf, &logits_buf, ops.sampleParam(sm, pos), &gpu_chain);
-                        if (delta >= 1e-5 and temp >= 0.05) {
-                            try std.testing.expectEqualSlices(u32, &ref_chain, &gpu_chain);
-                        } else {
-                            for (0..slots) |r| {
-                                if (gpu_chain[r] == ref_chain[r]) continue;
-                                sub_ulp_flips += 1;
-                                const id_a = ids_buf[r * topk + 0];
-                                const id_b = ids_buf[r * topk + 1];
-                                const u_a = @min(lanes.gpu_rule.uniform24(seed, @intCast(pos + r), id_a), cap_u);
-                                const u_b = @min(lanes.gpu_rule.uniform24(seed, @intCast(pos + r), id_b), cap_u);
-                                const sa = @as(f64, logits_buf[r * topk + 0]) / eff_t + dt.noise_weight * (-@log(-@log(@as(f64, u_a))));
-                                const sb = @as(f64, logits_buf[r * topk + 1]) / eff_t + dt.noise_weight * (-@log(-@log(@as(f64, u_b))));
-                                try std.testing.expect(@abs(sa - sb) / @max(@abs(sa), 1.0) <= 5e-7 or @abs(sa - sb) <= 5e-6);
-                            }
-                        }
+                        fp64Chain(&ids_buf, &logits_buf, ops.sampleParam(sm, pos), &gpu_chain);
+                        try std.testing.expectEqualSlices(u32, &ref_chain, &gpu_chain);
                     }
                 }
             }
-            // Confirm sub-ULP regime was non-vacuously exercised at low temperature.
-            try std.testing.expect(sub_ulp_flips > 0);
         }
 
         comptime {

@@ -31,7 +31,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return @import("sys").environment.read(bool, "TF_FLASHNEXT_GDN_LANES", true) catch true;
         }
 
-        /// Stages all linear layers' lane descriptors into `s.gdn_lanes` once per pass (replaces by-value struct args).
+        /// Stages all linear layers' lane descriptors into `s.gdn_lanes` once per pass (no by-value struct args).
         pub fn stage(self: anytype) !bool {
             self.gdn_lanes_widest = 0;
             self.gdn_lanes_keeps = 0;
