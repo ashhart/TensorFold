@@ -48,7 +48,7 @@ inline short2 nc_nax_home(ushort l) {
 
   const uint dk0 = sg * 32u;
   device float* S_head = base.S + (ulong(a.slot) * H_NUM + h) * (DV * DK);
-  auto load_h = [&](decltype(h0)& hh, uint dkb) {
+  auto load_h = [&](thread metal::remove_addrspace_t<decltype(h0)>& hh, uint dkb) {
     const uint k_a = dkb + uint(hm.y), k_b = k_a + 8u;
     const uint v_a = v0 + uint(hm.x), v_b = v_a + 16u;
     #pragma unroll
@@ -62,7 +62,7 @@ inline short2 nc_nax_home(ushort l) {
   load_h(h0, dk0);
   load_h(h1, dk0 + 16u);
 
-  auto load_tg_r = [&](decltype(right)& dst_r, threadgroup const bfloat* bp, uint k0) {
+  auto load_tg_r = [&](thread metal::remove_addrspace_t<decltype(right)>& dst_r, threadgroup const bfloat* bp, uint k0) {
     threadgroup const bfloat* q0 = bp + (k0 + uint(hm.y)) * LD + uint(hm.x);
     threadgroup const bfloat* q1 = q0 + 16u;
     const bfloat4 a0 = *(threadgroup const bfloat4*)q0;
@@ -74,7 +74,7 @@ inline short2 nc_nax_home(ushort l) {
     dst_r[8] = b0[0]; dst_r[9] = b0[1]; dst_r[10] = b0[2]; dst_r[11] = b0[3];
     dst_r[12] = b1[0]; dst_r[13] = b1[1]; dst_r[14] = b1[2]; dst_r[15] = b1[3];
   };
-  auto load_dev_l = [&](decltype(left)& dst_l, device const bfloat* mat, uint ld, uint r0, uint k0) {
+  auto load_dev_l = [&](thread metal::remove_addrspace_t<decltype(left)>& dst_l, device const bfloat* mat, uint ld, uint r0, uint k0) {
     device const bfloat* p0 = mat + ulong(r0 + uint(hm.y)) * ld + k0 + uint(hm.x);
     const bfloat4 v0b = *(device const bfloat4*)p0;
     const bfloat4 v1b = *(device const bfloat4*)(p0 + 8u * ld);
@@ -84,7 +84,7 @@ inline short2 nc_nax_home(ushort l) {
 
   const uint r_sg = sg * 16u;
   for (uint ch = 0u; ch < a.nc; ++ch) {
-    auto stage_h = [&](const decltype(h0)& hh, uint dkb) {
+    auto stage_h = [&](const thread metal::remove_addrspace_t<decltype(h0)>& hh, uint dkb) {
       threadgroup bfloat* qa = Hb + (dkb + uint(hm.y)) * LD + uint(hm.x);
       threadgroup bfloat* qb = qa + 8u * LD;
       *(threadgroup bfloat4*)qa = bfloat4(bfloat(hh[0]), bfloat(hh[1]), bfloat(hh[2]), bfloat(hh[3]));
@@ -181,7 +181,7 @@ inline short2 nc_nax_home(ushort l) {
   }
 
   // Store final FP32 state back to S_head[dv, dk].
-  auto store_h = [&](const decltype(h0)& hh, uint dkb) {
+  auto store_h = [&](const thread metal::remove_addrspace_t<decltype(h0)>& hh, uint dkb) {
     const uint k_a = dkb + uint(hm.y), k_b = k_a + 8u;
     const uint v_a = v0 + uint(hm.x), v_b = v_a + 16u;
     #pragma unroll

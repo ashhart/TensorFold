@@ -209,14 +209,14 @@ inline short2 nc_nax_home(ushort l) {
     #pragma clang loop unroll(full)
     for (short e = 0; e < 16; ++e) { kk0[e] = 0.0f; kk1[e] = 0.0f; qk[e] = 0.0f; }
 
-    auto load_16x16 = [&](decltype(left)& dst_l, device const bfloat* mat, uint mr, uint mc) {
+    auto load_16x16 = [&](thread metal::remove_addrspace_t<decltype(left)>& dst_l, device const bfloat* mat, uint mr, uint mc) {
       device const bfloat* p0 = mat + ulong(mr + uint(hm.y)) * DK + mc + uint(hm.x);
       const bfloat4 v0 = *(device const bfloat4*)p0;
       const bfloat4 v1 = *(device const bfloat4*)(p0 + 8u * DK);
       dst_l[0] = v0[0]; dst_l[1] = v0[1]; dst_l[2] = v0[2]; dst_l[3] = v0[3];
       dst_l[4] = v1[0]; dst_l[5] = v1[1]; dst_l[6] = v1[2]; dst_l[7] = v1[3];
     };
-    auto load_32x16 = [&](decltype(right)& dst_r, device const bfloat* mat, uint nr, uint mc) {
+    auto load_32x16 = [&](thread metal::remove_addrspace_t<decltype(right)>& dst_r, device const bfloat* mat, uint nr, uint mc) {
       device const bfloat* p0 = mat + ulong(nr + uint(hm.y)) * DK + mc + uint(hm.x);
       device const bfloat* p1 = mat + ulong(nr + 16u + uint(hm.y)) * DK + mc + uint(hm.x);
       const bfloat4 v0 = *(device const bfloat4*)p0;
@@ -246,7 +246,7 @@ inline short2 nc_nax_home(ushort l) {
       }
     }
 
-    auto write_a = [&](const decltype(kk0)& kk, uint c0) {
+    auto write_a = [&](const thread metal::remove_addrspace_t<decltype(kk0)>& kk, uint c0) {
       const uint ra = r0 + uint(hm.y), rb = ra + 8u;
       const uint ca = c0 + uint(hm.x), cb = ca + 16u;
       const float ga = Gp[ra], gb = Gp[rb], ba = Bt[ra], bb = Bt[rb];

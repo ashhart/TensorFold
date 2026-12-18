@@ -117,8 +117,20 @@ inline void nc_dsa_load_kv32(
 
     auto a0 = op_pv.template get_destination_cooperative_tensor<
         metal::remove_addrspace_t<decltype(p0s)>, metal::remove_addrspace_t<decltype(v0s)>, float>();
-    auto a1 = a0, a2 = a0, a3 = a0;
-    auto b0 = a0, b1 = a0, b2 = a0, b3 = a0;
+    auto a1 = op_pv.template get_destination_cooperative_tensor<
+        metal::remove_addrspace_t<decltype(p0s)>, metal::remove_addrspace_t<decltype(v0s)>, float>();
+    auto a2 = op_pv.template get_destination_cooperative_tensor<
+        metal::remove_addrspace_t<decltype(p0s)>, metal::remove_addrspace_t<decltype(v0s)>, float>();
+    auto a3 = op_pv.template get_destination_cooperative_tensor<
+        metal::remove_addrspace_t<decltype(p0s)>, metal::remove_addrspace_t<decltype(v0s)>, float>();
+    auto b0 = op_pv.template get_destination_cooperative_tensor<
+        metal::remove_addrspace_t<decltype(p0s)>, metal::remove_addrspace_t<decltype(v0s)>, float>();
+    auto b1 = op_pv.template get_destination_cooperative_tensor<
+        metal::remove_addrspace_t<decltype(p0s)>, metal::remove_addrspace_t<decltype(v0s)>, float>();
+    auto b2 = op_pv.template get_destination_cooperative_tensor<
+        metal::remove_addrspace_t<decltype(p0s)>, metal::remove_addrspace_t<decltype(v0s)>, float>();
+    auto b3 = op_pv.template get_destination_cooperative_tensor<
+        metal::remove_addrspace_t<decltype(p0s)>, metal::remove_addrspace_t<decltype(v0s)>, float>();
     #pragma clang loop unroll(full)
     for (ushort i = 0; i < a0.get_capacity(); ++i) {
       a0[i] = 0.0f; a1[i] = 0.0f; a2[i] = 0.0f; a3[i] = 0.0f;
@@ -268,7 +280,12 @@ inline void nc_dsa_load_kv32(
 
     auto o0 = op_pv.template get_destination_cooperative_tensor<
         metal::remove_addrspace_t<decltype(p0s)>, metal::remove_addrspace_t<decltype(v0s)>, float>();
-    auto o1 = o0, o2 = o0, o3 = o0;
+    auto o1 = op_pv.template get_destination_cooperative_tensor<
+        metal::remove_addrspace_t<decltype(p0s)>, metal::remove_addrspace_t<decltype(v0s)>, float>();
+    auto o2 = op_pv.template get_destination_cooperative_tensor<
+        metal::remove_addrspace_t<decltype(p0s)>, metal::remove_addrspace_t<decltype(v0s)>, float>();
+    auto o3 = op_pv.template get_destination_cooperative_tensor<
+        metal::remove_addrspace_t<decltype(p0s)>, metal::remove_addrspace_t<decltype(v0s)>, float>();
     #pragma clang loop unroll(full)
     for (ushort i = 0; i < o0.get_capacity(); ++i) { o0[i] = 0.0f; o1[i] = 0.0f; o2[i] = 0.0f; o3[i] = 0.0f; }
     float rm[4] = { -1e30f, -1e30f, -1e30f, -1e30f }, rl[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
