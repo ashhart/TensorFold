@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server(router): enforce witnessDenial for scoped keys on completions routes (#10221, thanks @Coinupbtc)
+
 - Added exactness-sealed autotune knob dispatch with canonical blacklist identity and per-bucket idle scheduler winner tracking.
 
 - core: add split TTFT telemetry and 3-tier residency HUD formatter (#10107)
