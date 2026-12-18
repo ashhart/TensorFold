@@ -121,8 +121,6 @@ Add native 100% bit-exact Mistral 5 Nano BF16/MXFP4 inference support to the sta
 
 - Add native 100% bit-exact Mistral 5 Nano BF16/MXFP4 inference support to the standalone Vulkan engine (`engines/vulkan_tf`).
 
-- cuda(sm_110): add opt-in bit-exact 262K sparse block-union pre-pass (`thor_union`, `TF_THOR_UNION`) (#10358, thanks @mcclanahanaman)
-
 - dsv41(metal): prune top-512 decode index keys past 16,384 via exact chunk bounds (#5110, thanks @BlivionIaG)
 
 - server(router): enforce witnessDenial for scoped keys on completions routes (#10221, thanks @Coinupbtc)

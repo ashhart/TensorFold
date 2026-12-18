@@ -193,7 +193,7 @@ test "Thor union: reference handles dense causal, sparse unsorted, mixed, partia
     nkr[9] = 6;
     const row9 = [_]i32{ 40, 41, 42, 43, 4, 5 };
     @memcpy(ids[9 * idw .. 9 * idw + row9.len], &row9);
-    // Group 1 (partial 3-row tail): sparse keys hitting block 0 and final 262K boundary block 65,535 (key 262,143).
+    // Group 1 (partial 3-row tail): sparse keys hitting block 0 and final 262K boundary block 65,535.
     spr[10] = 1;
     nkr[10] = 5;
     const row10 = [_]i32{ 262140, 262141, 262142, 262143, 0 };
