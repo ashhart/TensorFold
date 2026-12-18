@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(fair_scheduler): add deterministic mixed-workload fair-share admission and starvation-proof token-budget scheduler.
+
 - core(kv_compress_lossless): add sign-independent exponent-plane pack mode and multi-page random-access bundle framing
 
 - Tier residency hardware probe: fix worker teardown UAF, allocator leak, and cancellation waiter hang under load (#10445)
