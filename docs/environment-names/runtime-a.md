@@ -316,8 +316,21 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_LILICORR_DEVICE` | release, tool, test | other |
 | `TF_LILICORR_DRAFTER` | release, tool, test | loads |
 | `TF_LILICORR_FIXTURE` | release, tool, test | loads |
-| `TF_LING_AVX2` | tool, test | other |
-| `TF_LING_SME2` | tool, test | other |
+| `TF_LING_AVX2` | release, tool, test | other |
+| `TF_LING_BACKBONE` | release, tool, test | other |
+| `TF_LING_CB_LAYERS` | release, tool, test | other |
+| `TF_LING_DFLASH_GUMBEL_ALPHA` | release, tool, test | other |
+| `TF_LING_DFLASH_Q8` | release, tool, test | other |
+| `TF_LING_DFLASH_Q8_ATTN` | release, tool, test | other |
+| `TF_LING_DFLASH_Q8_FC` | release, tool, test | other |
+| `TF_LING_DFLASH_SNAP_ROWS` | release, tool, test | other |
+| `TF_LING_DFLASH_WINDOW` | release, tool, test | other |
+| `TF_LING_GU_FUSED` | release, tool, test | other |
+| `TF_LING_LOG_STEPS` | release, tool, test | logs |
+| `TF_LING_NO_KDA_CHUNK` | release, tool, test | other |
+| `TF_LING_PREFILL_ROWS` | release, tool, test | other |
+| `TF_LING_PROFILE` | release, tool, test | logs |
+| `TF_LING_SME2` | release, tool, test | other |
 | `TF_LOAD_DIRECT` | release, tool, test | other |
 | `TF_LOAD_PREFETCH` | release, tool, test | other |
 | `TF_LOOP_ADAPTER` | release, tool, test | loads |

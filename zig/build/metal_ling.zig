@@ -26,3 +26,17 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     });
     return ling;
 }
+
+/// Register the `tf-ling-eval` native Metal evaluator executable.
+pub fn addEval(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module, ling: *std.Build.Module) void {
+    const eval_mod = b.createModule(.{
+        .root_source_file = b.path("zig/tests/ling/eval.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "ling", .module = ling } },
+    });
+    const eval_exe = b.addExecutable(.{ .name = "tf-ling-eval", .root_module = eval_mod });
+    b.installArtifact(eval_exe);
+    b.step("tf-ling-eval", "Ling-3.1/3.2 Metal evaluator (logits + greedy decode)").dependOn(&b.addInstallArtifact(eval_exe, .{}).step);
+}

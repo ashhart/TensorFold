@@ -164,8 +164,7 @@ kernel void k3_kda(device const bfloat* proj [[buffer(0)]], device const bfloat*
   }
 }
 
-// Fast 3-stage zero-barrier prefill KDA (nseg == 1, kept == 0, commit == true, rows >= 64):
-// Stage 1: parallel conv1d + SiLU + L2 norm + decay/beta across all (head, row). Grid=(heads, rows, 1), TG=(32,1,1).
+// Prefill KDA stage 1: parallel conv1d, SiLU, L2 norm, decay/beta. Grid=(heads, rows, 1), TG=(32,1,1).
 kernel void k3_kda_prefill_prep(device const bfloat* proj [[buffer(0)]], device const bfloat* fgate [[buffer(1)]],
                                 device const bfloat* braw [[buffer(2)]], device const KdaSeg* segs [[buffer(3)]],
                                 device float* tq_all [[buffer(4)]], device float* tk_all [[buffer(5)]],
@@ -225,8 +224,7 @@ kernel void k3_kda_prefill_prep(device const bfloat* proj [[buffer(0)]], device 
   if (lane == 0) tb_all[ulong(r) * a.heads + hl] = k3_sigmoid(float(braw[row * a.heads + hl]));
 }
 
-// Stage 2: Cooperative-TG 32-way V-sliced (8 SGs x 4 V-rows) delta recurrence! Grid=(4, heads, 1), TG=(256,1,1).
-// Loads BLK=8 rows of (q, k, a, beta) into TG SRAM once across all 8 SGs (8x fewer global DRAM reads, 0-ULP exact).
+// Stage 2: 32-way V-sliced (8 SGs x 4 V-rows) delta recurrence, BLK=8 TG-cached. Grid=(4, heads, 1), TG=(256,1,1).
 [[kernel, max_total_threads_per_threadgroup(256)]] void k3_kda_prefill_scan(
     device const float* tq_all [[buffer(0)]], device const float* tk_all [[buffer(1)]],
     device const float* tv_all [[buffer(2)]], device const float* ta_all [[buffer(3)]],
@@ -305,7 +303,7 @@ kernel void k3_kda_prefill_prep(device const bfloat* proj [[buffer(0)]], device 
   *(device float4*)(S + (v0 + 3u) * D + 4u * lane) = st3;
 }
 
-// Stage 3: parallel RMSNorm + gated output write + conv window commit (seg.rows >= 16). Grid=(heads, rows, 1), TG=(32,1,1), 0 barriers.
+// Stage 3: parallel RMSNorm, gated write, and conv commit (seg.rows >= 16). Grid=(heads, rows, 1), TG=(32,1,1).
 kernel void k3_kda_prefill_onorm(device const float* to_all [[buffer(0)]], device const bfloat* g2 [[buffer(1)]],
                                  device const bfloat* proj [[buffer(2)]], device bfloat* y [[buffer(3)]],
                                  device const KdaSeg* segs [[buffer(4)]], constant KdaState& base [[buffer(5)]],
@@ -342,9 +340,7 @@ kernel void k3_kda_prefill_onorm(device const float* to_all [[buffer(0)]], devic
   }
 }
 
-// Fast 2-stage 8-way V-split decode KDA (0-ULP bit-exact parity with k3_kda, 1 barrier/layer, 100% race-free):
-// Stage 1: ONLY READS conv/log_x/log_a/log_k; updates disjoint S[v0..v0+3] & log_u[v0..v0+3], stages new conv/log_a/log_k/log_x to tmp!
-// Grid=(heads, 8, nseg), TG=(128,1,1), 4 V-rows/SG.
+// Decode KDA stage 1 (8-way V-split): update S/log_u, stage conv/log to tmp. Grid=(heads,8,nseg), TG=(128).
 [[kernel, max_total_threads_per_threadgroup(128)]] void k3_kda_vsplit2_scan(
     device const bfloat* proj [[buffer(0)]], device const bfloat* fgate [[buffer(1)]],
     device const bfloat* braw [[buffer(2)]], device float* o_buf [[buffer(3)]],
@@ -474,8 +470,7 @@ kernel void k3_kda_prefill_onorm(device const float* to_all [[buffer(0)]], devic
   }
 }
 
-// Stage 2: decode RMSNorm + gated output write + race-free commit of staged conv/log_a/log_k/log_x after barrier!
-// Grid=(heads, max(rows_n, nseg), 1), TG=(32,1,1), params={rows_n, nseg}.
+// Stage 2: decode RMSNorm, gated write, and staged conv/log commit. Grid=(heads,max(rows_n,nseg),1), TG=(32).
 [[kernel, max_total_threads_per_threadgroup(32)]] void k3_kda_decode_onorm(
     device const float* to_all [[buffer(0)]], device const bfloat* g2 [[buffer(1)]],
     device bfloat* y [[buffer(2)]], device const float* log_a_tmp [[buffer(3)]],

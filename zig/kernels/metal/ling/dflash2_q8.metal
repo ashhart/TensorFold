@@ -1,4 +1,4 @@
-// On-the-fly GPU Q8 (group-64 symmetric int8 + float scale) quantization, projections, and fused head+topk for DFlash2.
+// On-the-fly GPU Q8 (group-64 symmetric int8 + float scale) quant, projections, and fused head+topk for DFlash2.
 #include <metal_stdlib>
 using namespace metal;
 
