@@ -408,4 +408,19 @@ test "pull tfq5: extreme profile specs and malformed manifest integers return er
     var overflow_rate = edge_m.tensors[0].rates[0];
     overflow_rate.words_byte_off = std.math.maxInt(u64) - 16;
     try std.testing.expectError(error.InvalidTfq5Manifest, plan.planTensorRanges(a, edge_m.tensors[0], overflow_rate, .{}));
+
+test "security: TFQ pull refuses malformed repo IDs before any Hub request" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var env: std.process.Environ.Map = .{ .array_hash_map = .empty, .allocator = a };
+    try env.put("HF_ENDPOINT", "http://127.0.0.1:1");
+    for ([_][]const u8{ "org/model/../../other", "no-slash", "org/model?x=1" }) |bad_repo| {
+        var out: std.Io.Writer.Allocating = .init(a);
+        var err_out: std.Io.Writer.Allocating = .init(a);
+        const code = try pull_tfq5.run(a, io, &out.writer, &err_out.writer, &env, bad_repo, .{ .profile = "2.0b", .node = .{}, .dir = ".tf-tfq-bad-repo" });
+        try std.testing.expectEqual(@as(u8, 2), code);
+        try std.testing.expect(std.mem.indexOf(u8, err_out.written(), "not a Hugging Face repo id") != null);
+    }
 }

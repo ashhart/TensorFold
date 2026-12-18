@@ -143,3 +143,68 @@ test "security: EXLR8 LFS paths obey snapshotPathOk before filesystem or URL use
         try std.testing.expectEqual(@as(u32, 0), traversal_requests.load(.monotonic));
     }
 }
+
+const SpecialPathHub = struct {
+    fake: FakeHub,
+    matched_encoded: std.atomic.Value(u32) = .init(0),
+    any_requests: std.atomic.Value(u32) = .init(0),
+    const special_rel = "notes/my file?a#b%c.txt";
+    const special_enc = "notes/my%20file%3Fa%23b%25c.txt";
+    const special_body = "encoded-path-ok";
+
+    fn route(fake: *FakeHub, conn: std.Io.net.Stream, head: []const u8) ?bool {
+        const self: *SpecialPathHub = @fieldParentPtr("fake", fake);
+        _ = self.any_requests.fetchAdd(1, .monotonic);
+        const req_target = target(head);
+        const path = if (std.mem.indexOfScalar(u8, req_target, '?')) |q| req_target[0..q] else req_target;
+        if (std.mem.eql(u8, path, "/api/models/Org/Flash/tree/" ++ sha)) {
+            var buf: [512]u8 = undefined;
+            const tree = std.fmt.bufPrint(&buf,
+                \\[{{"type":"file","path":"config.json","size":{d},"oid":"{s}"}},
+                \\{{"type":"file","path":"{s}","size":{d},"oid":"{s}"}}]
+            , .{ fake.config.len, &fake.config_git_hex, special_rel, special_body.len, FakeHub.gitHex(special_body) }) catch return false;
+            fake.respond(conn, tree);
+            return true;
+        }
+        if (std.mem.eql(u8, req_target, "/Org/Flash/resolve/" ++ sha ++ "/" ++ special_enc)) {
+            _ = self.matched_encoded.fetchAdd(1, .monotonic);
+            fake.respond(conn, special_body);
+            return true;
+        }
+        return null;
+    }
+};
+
+test "security: resolve URLs percent-encode special path bytes and EXLR8 rejects malformed repo IDs" {
+    var client_io: @import("pull_test_client.zig").Client = undefined;
+    client_io.init();
+    defer client_io.deinit();
+    var arena = std.heap.ArenaAllocator.init(client_io.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = client_io.io();
+
+    var server: SpecialPathHub = .{ .fake = FakeHub.open() catch return error.SkipZigTest };
+    server.fake.route = SpecialPathHub.route;
+    server.fake.start();
+    defer server.fake.stopServer();
+    var env: Map = .{ .array_hash_map = .empty, .allocator = a };
+    try env.put("HF_ENDPOINT", try server.fake.endpoint(a));
+
+    const root = try std.fmt.allocPrint(a, ".tf-pull-bug7-{d}", .{std.Io.Clock.awake.now(io).toNanoseconds()});
+    defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
+    var out: std.Io.Writer.Allocating = .init(a);
+    var err_out: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expectEqual(@as(u8, 0), try pull.run(a, io, &out.writer, &err_out.writer, &env, root, "Org/Flash"));
+    try std.testing.expectEqual(@as(u32, 1), server.matched_encoded.load(.monotonic));
+    const landed = try std.fs.path.join(a, &.{ root, "models--Org--Flash/snapshots", sha, SpecialPathHub.special_rel });
+    try std.testing.expectEqualStrings(SpecialPathHub.special_body, try std.Io.Dir.cwd().readFileAlloc(io, landed, a, .limited(64)));
+
+    server.any_requests.store(0, .monotonic);
+    for ([_][]const u8{ "org/model/../../other", "no-slash", "org/model?x=1" }) |bad_repo| {
+        var eout: std.Io.Writer.Allocating = .init(a);
+        var eerr: std.Io.Writer.Allocating = .init(a);
+        try std.testing.expectEqual(@as(u8, 2), try exlr8_pull.run(a, io, &eout.writer, &eerr.writer, &env, bad_repo, .{ .profile = "home", .node = .{}, .dir = root }));
+    }
+    try std.testing.expectEqual(@as(u32, 0), server.any_requests.load(.monotonic));
+}
