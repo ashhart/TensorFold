@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next: admit MLX affine PLE shards even when a layer-level shared `weight_scale` tensor is present while keeping per-shard ambiguity refused (fixes #10285).
+
 - cuda: add opt-in DSpark-16 proposal backend for GB10 (#7870, thanks @aakaash9)
 
 - qwen4(metal): add opt-in zero-sync MTP chain and adaptive QSA split-K (#10062)
