@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Added an opt-in cross-backend auto reasoning budget controller and two-stage soft thinking landing contract under core/adaptive_effort (Refs #7696).
+
 - Added a cross-restart content-addressed NVMe KV block store with crash-safe accounting and exact prefix preservation.
 
 - core: add hybrid CPU/GPU MoE cold-expert planner and exact-order FP32 merge (#10106)
