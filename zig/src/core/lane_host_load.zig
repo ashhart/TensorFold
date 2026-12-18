@@ -228,9 +228,14 @@ fn requests(h: *const LaneHost) ledger.Requests {
         waiting_tokens += job.request.prompt.len;
         by_reason[@backingInt(job.wait_reason)] += 1; // stored on the admission path: nothing is asked here
     }
+    var prefilling: u32 = 0;
+    for (h.admitted.items) |job| if (job.prefilled == null) {
+        prefilling += 1;
+    };
     const left = filling(h);
     return .{
         .running = @intCast(h.admitted.items.len),
+        .prefilling = prefilling,
         .waiting = @intCast(h.queued.items.len),
         .waiting_prompt_tokens = waiting_tokens,
         .filling_left = left,

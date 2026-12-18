@@ -176,6 +176,7 @@ pub const Host = struct {
             .failure = if (h.health_source) |source| (if (source.reason) |read| read(source.ctx) else null) else null,
             .stop = if (h.health_source) |source| (if (source.stop) |read| read(source.ctx) else null) else null,
             .running = @intFromBool(h.running != null),
+            .prefilling = @intFromBool(h.running != null and h.prefilling),
             .waiting = @intCast(h.queued.items.len),
             .decode_tokens_per_second = @as(f64, @floatFromInt(tokens)) / 2.0,
             .prefill_tokens_per_second = if (t - h.prefill_at <= window_ns) h.prefill_rate else 0,

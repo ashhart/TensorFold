@@ -14,6 +14,7 @@ pub const Mode = enum { window, paged, mixed };
 /// The `requests` group: counts, queued prompt work and the host's lane give-ups.
 pub const Requests = struct {
     running: u32 = 0,
+    prefilling: u32 = 0,
     waiting: u32 = 0,
     waiting_prompt_tokens: u64 = 0,
     /// Prompt tokens left in the passes filling now: 0 when none fills, null when one fills without progress.
