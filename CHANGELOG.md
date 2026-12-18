@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: add deterministic speculative draft-tree topology pruner, ancestor masks, and concurrency-aware budget allocator.
+
 - Added a deterministic cross-vendor swarm router with exactness-seal pinning, safe lease cleanup, and strict cache-bypass audit header parsing.
 
 - Inkling 2 Mini XPU: add exact glue kernels (embed, mix, conv), launch plan, and kernel-contract coverage (X2). Thanks @Mirrdhyn!
