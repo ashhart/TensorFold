@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Desktop app: add hardware memory-fit and 100% Exact (FP16/BF16 KV) badges to the model picker, model cards, and inspector, and fix pre-existing app TypeScript and unit test regressions. (#10449)
+
 - feat(web): add live speculative acceptance, prefix-cache hit ratio, and per-phase queue HUD on Monitor (#10448)
 
 - Tools: add pure-stdlib `tools/release_changelog_audit.py` and `tools/verify_carry_credit.py` CLIs with unit tests to guard release changelogs and carried contributor commit credit (#10447).
