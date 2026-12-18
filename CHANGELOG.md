@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in block-per-row CUDA group-limited MoE routing kernel with byte-equality contract (Carries #8992, thanks @ajensenwaud).
+
 - Native bit-exact Metal 4 engine, lossless LBF11 BF16 weight packing, dynamic Tree-MTP speculative decoding, Tekken v15 tokenization, and multi-turn tool calling for Mistral 5 Nano (`NemoChonk-Nano-95B-A7B-Preview`).
 
 - docs(dsv41): add three-GB10 TFQ and DSpark CUDA recipe and TP=3 upstreaming checklist (#10380)
