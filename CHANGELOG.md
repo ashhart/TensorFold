@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41(metal): overlap independent prompt attention and MoE waves on concurrent encoder (#3670, thanks @gilby)
+
 - cuda: add opt-in DSpark-16 proposal backend for GB10 (#7870, thanks @aakaash9)
 
 - metal(nemotron): merge expert_up and expert_down into shared template and rowdot header (#9926, thanks @lxman)
