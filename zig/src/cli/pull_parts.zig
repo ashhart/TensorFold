@@ -42,20 +42,30 @@ const Shared = struct {
 pub fn fetch(a: Allocator, io: std.Io, files: []const File, bytes: u64, auth: Auth, progress: ?*Status) !void {
     const w = std.Io.Dir.cwd();
     const handles = try a.alloc(std.Io.File, files.len);
+    defer a.free(handles);
     var opened: usize = 0;
     defer for (handles[0..opened]) |h| h.close(io);
     var todo: std.ArrayList(Piece) = .empty;
+    defer {
+        for (todo.items) |p| a.free(p.marker);
+        todo.deinit(a);
+    }
     var left: u64 = 0;
     const bodies = try a.alloc(Auth.Body, files.len);
+    defer a.free(bodies);
     for (bodies) |*body| body.* = .init(auth);
-    defer for (bodies) |*body| body.deinit(a);
+    defer for (bodies) |*body| body.deinit(std.heap.page_allocator);
     for (files, 0..) |f, k| {
         handles[k] = try w.createFile(io, f.path, .{ .read = true, .truncate = false });
         opened += 1;
         try handles[k].setLength(io, f.size);
         for (0..count(f.size, bytes)) |i| {
             const m = try marker(a, f.path, i);
-            if (auth.bearer == null) if (w.access(io, m, .{})) |_| continue else |_| {};
+            if (auth.bearer == null) if (w.access(io, m, .{})) |_| {
+                a.free(m);
+                continue;
+            } else |_| {};
+            errdefer a.free(m);
             try todo.append(a, .{ .file = k, .first = i * bytes, .end = @min(f.size, (i + 1) * bytes), .marker = m });
             left += todo.getLast().end - todo.getLast().first;
         }
@@ -98,14 +108,22 @@ pub fn fetch(a: Allocator, io: std.Io, files: []const File, bytes: u64, auth: Au
         return e;
     };
     if (progress) |p| if (n > 0) p.update(left, left, std.Io.Clock.awake.now(io).toNanoseconds() - start);
-    for (files) |f| for (0..count(f.size, bytes)) |i| w.deleteFile(io, try marker(a, f.path, i)) catch {};
+    for (files) |f| for (0..count(f.size, bytes)) |i| {
+        const m = try marker(a, f.path, i);
+        defer a.free(m);
+        w.deleteFile(io, m) catch {};
+    };
 }
 
 /// Removes a file's bytes and piece markers, so the next fetch starts it over.
 pub fn discard(a: Allocator, io: std.Io, f: File, bytes: u64) void {
     const w = std.Io.Dir.cwd();
     w.deleteFile(io, f.path) catch {};
-    for (0..count(f.size, bytes)) |i| w.deleteFile(io, marker(a, f.path, i) catch continue) catch {};
+    for (0..count(f.size, bytes)) |i| {
+        const m = marker(a, f.path, i) catch continue;
+        defer a.free(m);
+        w.deleteFile(io, m) catch {};
+    }
 }
 
 fn worker(s: *Shared, failure: *?anyerror) void {

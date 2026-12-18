@@ -400,3 +400,48 @@ test "security: a key completed across a sparse run's edge with bytes on disk is
     try std.testing.expectError(error.HubCredentialBody, sparsePull(a, io, root, tail, &.{.{ 0, 16 }}, &after, &path));
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, path, .{}));
 }
+
+test "security: authenticated ranged and run fetches free Body buffers with their own allocator" {
+    var client_io: TestClient = undefined;
+    client_io.init();
+    defer client_io.deinit();
+    const gpa = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(client_io.allocator());
+    defer arena_state.deinit();
+    const setup = arena_state.allocator();
+    const io = client_io.io();
+    var fake = FakeHub.open() catch return error.SkipZigTest;
+    fake.start();
+    defer fake.stopServer();
+    fake.weights = "clean-authenticated-payload-for-allocator-match";
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try std.fmt.allocPrint(setup, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const url = try std.fmt.allocPrint(setup, "{s}{s}", .{ try fake.endpoint(setup), FakeHub.weights_path });
+    const auth = @import("pull_auth.zig").Auth{ .bearer = "Bearer fixture-alloc-token" };
+
+    const part_file = ranged.File{
+        .url = url,
+        .path = try std.fs.path.join(setup, &.{ root, "parts.ranges" }),
+        .size = fake.weights.len,
+    };
+    try ranged.fetch(gpa, io, &.{part_file}, 16, auth, null);
+    const part_got = try std.Io.Dir.cwd().readFileAlloc(io, part_file.path, setup, .limited(1 << 20));
+    try std.testing.expectEqualSlices(u8, fake.weights, part_got);
+
+    const run_target = runs.Target{
+        .url = url,
+        .path = try std.fs.path.join(setup, &.{ root, "runs.exlr8" }),
+        .size = fake.weights.len,
+    };
+    const one = runs.Run{ .file = 0, .first = 0, .end = fake.weights.len, .units = .{ 0, 0 } };
+    const Accept = struct {
+        fn all(_: *const anyopaque, _: runs.Run, _: []const u8) bool {
+            return true;
+        }
+    };
+    const ctx: u8 = 0;
+    try runs.fetch(gpa, io, &.{run_target}, &.{one}, .{ .ctx = &ctx, .run = Accept.all }, auth, null);
+    const run_got = try std.Io.Dir.cwd().readFileAlloc(io, run_target.path, setup, .limited(1 << 20));
+    try std.testing.expectEqualSlices(u8, fake.weights, run_got);
+}
