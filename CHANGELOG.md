@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server(tests): check Ling-3.2-flash reasoning and tool calls (#8994, thanks @ajensenwaud)
+
 nemotron(cuda): support NVFP4 audio transcription spans and quantization layout checks
 
 - Core: add deterministic zero-bubble continuous batching slot compactor and chunked prefill/decode slicer.
