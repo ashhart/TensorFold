@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(kv_compress_lossless): add sign-independent exponent-plane pack mode and multi-page random-access bundle framing
+
 - Tier residency hardware probe: fix worker teardown UAF, allocator leak, and cancellation waiter hang under load (#10445)
 
 - Server tool-choice defaults: apply default `tool_choice` cleanly when tools are supplied without an explicit override (#10430)
