@@ -95,7 +95,7 @@ inline float tf_fp4_code(const device uchar* row, int k) {
     return TF_FP4_LUT[(row[k >> 1] >> ((k & 1) * 4)) & 15u];
 }
 
-// Four columns a simdgroup (16 a threadgroup) for group 64 and K % 64 == 0; the reference form's sums in its order.
+// Four columns a simdgroup (16 a threadgroup) for group 64 and K % 64 == 0; matches reference order.
 [[max_total_threads_per_threadgroup(128)]] [[kernel]] void qwen4_nvfp4_experts_fast(
     device const ushort* x [[buffer(0)]],
     device const uchar* w [[buffer(1)]],
