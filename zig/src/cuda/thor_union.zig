@@ -13,6 +13,7 @@ pub const bitmap_words: usize = 2048;
 pub const max_blocks: usize = bitmap_words * 32;
 pub const max_keys: usize = max_blocks * block_keys;
 pub const union_max_blocks: usize = 5136;
+pub const union_max_keys: usize = union_max_blocks * block_keys;
 pub const bit_words: usize = union_max_blocks / 8;
 
 pub const Layout = struct {
@@ -30,14 +31,33 @@ pub const ReferenceOut = struct {
     bits: []u32,
 };
 
-/// True only when TF_THOR_UNION=1 is explicitly opted in and the device and shape fit sm_110's 262K union bounds.
+/// True only when TF_THOR_UNION=1 is explicitly opted in and dense/unbounded context fits the union capacity.
 pub fn requested(cap: u32, rows: usize, total_keys: usize) !bool {
     return try sys.environment.read(bool, flag, false) and admits(cap, rows, total_keys);
 }
 
-/// Admits sm_110 with at least one prompt row and total context within the 262,144-key bitmap.
+/// True when TF_THOR_UNION=1 is opted in and a sparse batch fits sm_110's 262K index space and union block cap.
+pub fn requestedSparse(cap: u32, rows: usize, total_keys: usize, max_union_blocks: usize) !bool {
+    return try sys.environment.read(bool, flag, false) and admitsSparse(cap, rows, total_keys, max_union_blocks);
+}
+
+/// Admits sm_110 with at least one row when total context fits the 20,544-key union capacity without clipping.
 pub fn admits(cap: u32, rows: usize, total_keys: usize) bool {
-    return cap == capability and rows > 0 and total_keys <= max_keys;
+    return cap == capability and rows > 0 and total_keys <= union_max_keys;
+}
+
+/// Admits sm_110 sparse batches up to 262,144 keys when each group's union stays within 5,136 blocks.
+pub fn admitsSparse(cap: u32, rows: usize, total_keys: usize, max_union_blocks: usize) bool {
+    return cap == capability and rows > 0 and total_keys <= max_keys and max_union_blocks <= union_max_blocks;
+}
+
+/// Rejects negative CUDA overflow sentinels or out-of-range group key counts reported in `SEQK`.
+pub fn checkSeqk(seqk: []const i32) error{UnionOverflow}!void {
+    const max_i32: i32 = @intCast(union_max_keys);
+    const blk_i32: i32 = @intCast(block_keys);
+    for (seqk) |s| {
+        if (s < 0 or s > max_i32 or @mod(s, blk_i32) != 0) return error.UnionOverflow;
+    }
 }
 
 /// Output buffer element counts for `rows` prompt rows grouped in 10-row tiles.
@@ -88,6 +108,7 @@ pub fn referenceAll(
         for (0..nr) |j| {
             const r = r0 + j;
             if (spr[r] != 0) {
+                if (nkr[r] < 0) return error.InvalidShape;
                 const n: usize = @intCast(nkr[r]);
                 if (r * idw + n > ids.len) return error.InvalidShape;
                 var i: usize = 0;
@@ -99,7 +120,7 @@ pub fn referenceAll(
                     bm[blk >> 5] |= @as(u32, 1) << @intCast(blk & 31);
                 }
             } else {
-                const end_key = pos0 + @as(i32, @intCast(r)) + 1;
+                const end_key: i64 = @as(i64, pos0) + @as(i64, @intCast(r)) + 1;
                 if (end_key < 0) return error.InvalidKey;
                 const nb: usize = @intCast((end_key + 3) >> 2);
                 if (nb > max_blocks) return error.KeyOutOfRange;
@@ -110,19 +131,24 @@ pub fn referenceAll(
                 }
             }
         }
+        var total_blocks: usize = 0;
+        for (0..bitmap_words) |w| {
+            pre[w] = total_blocks;
+            total_blocks += @popCount(bm[w]);
+        }
+        if (total_blocks > union_max_blocks) return error.UnionOverflow;
         const pt = out.pt[g * union_max_blocks .. (g + 1) * union_max_blocks];
         var run: usize = 0;
         for (0..bitmap_words) |w| {
-            pre[w] = run;
             var mask = bm[w];
             while (mask != 0) {
                 const bit: usize = @ctz(mask);
-                if (run < union_max_blocks) pt[run] = @intCast(32 * w + bit);
+                pt[run] = @intCast(32 * w + bit);
                 run += 1;
                 mask &= mask - 1;
             }
         }
-        const u_blocks = @min(run, union_max_blocks);
+        const u_blocks = total_blocks;
         const pad = paddedBlocks(u_blocks);
         for (u_blocks..pad) |k| pt[k] = 0;
         for (0..nr) |j| {
@@ -166,14 +192,24 @@ pub fn referenceAll(
     }
 }
 
-test "Thor union: admits only sm_110 within 262,144-key bitmap bounds" {
+test "Thor union: admits only sm_110 within union capacity and sparse 262K bounds" {
     const t = std.testing;
     try t.expect(admits(110, 1, 0));
-    try t.expect(admits(110, 10, max_keys));
+    try t.expect(admits(110, 10, union_max_keys));
+    try t.expect(!admits(110, 1, union_max_keys + 1));
+    try t.expect(!admits(110, 1, max_keys));
+    try t.expect(admitsSparse(110, 10, max_keys, union_max_blocks));
+    try t.expect(!admitsSparse(110, 10, max_keys, union_max_blocks + 1));
+    try t.expect(!admitsSparse(110, 10, max_keys + 1, 1));
     try t.expect(!admits(121, 10, 4096));
     try t.expect(!admits(80, 10, 4096));
     try t.expect(!admits(110, 0, 4096));
-    try t.expect(!admits(110, 10, max_keys + 1));
+    try t.expect(!admitsSparse(121, 10, 4096, 1024));
+    try t.expect(!admitsSparse(110, 0, 4096, 1024));
+    try checkSeqk(&.{ 0, 4, @intCast(union_max_keys) });
+    try t.expectError(error.UnionOverflow, checkSeqk(&.{-5137}));
+    try t.expectError(error.UnionOverflow, checkSeqk(&.{-65536}));
+    try t.expectError(error.UnionOverflow, checkSeqk(&.{@intCast(union_max_keys + 4)}));
 }
 
 test "Thor union: reference handles dense causal, sparse unsorted, mixed, partial tail, and 262K boundary" {
@@ -240,4 +276,87 @@ test "Thor union: reference handles dense causal, sparse unsorted, mixed, partia
     try t.expectEqual(@as(u32, 0xf0), g1_bits[bit_words]);
     // Row 12: key 2 (u=2) -> 0x04.
     try t.expectEqual(@as(u32, 0x04), g1_bits[2 * bit_words]);
+}
+
+test "Thor union: reference refuses overflowing dense, mixed, and sparse unions fail-closed" {
+    const t = std.testing;
+    const a = t.allocator;
+    const pt = try a.alloc(i32, union_max_blocks);
+    defer a.free(pt);
+    var seqk = [_]i32{-1};
+    var cuq = [_]i32{ -1, -1 };
+    const bits = try a.alloc(u32, row_slots * bit_words);
+    defer a.free(bits);
+
+    // Exact dense boundary: 20,544 keys (5,136 blocks) succeeds without clipping.
+    @memset(pt, -1);
+    @memset(bits, 0);
+    try referenceAll(&.{}, &.{0}, &.{0}, @intCast(union_max_keys - 1), 1, 0, .{ .pt = pt, .seqk = &seqk, .cuq = &cuq, .bits = bits });
+    try t.expectEqual(@as(i32, @intCast(union_max_keys)), seqk[0]);
+    try t.expectEqual(@as(i32, 0), pt[0]);
+    try t.expectEqual(@as(i32, @intCast(union_max_blocks - 1)), pt[union_max_blocks - 1]);
+    try t.expectEqual(@as(u32, 0xffffffff), bits[bit_words - 1]);
+
+    // Dense 1 key past limit (5,137 blocks) and dense 262K (65,536 blocks) must fail closed.
+    for ([_]i32{ @intCast(union_max_keys), @intCast(max_keys - 1) }) |pos0| {
+        @memset(pt, -1);
+        seqk = .{-1};
+        cuq = .{ -1, -1 };
+        try t.expectError(error.UnionOverflow, referenceAll(&.{}, &.{0}, &.{0}, pos0, 1, 0, .{
+            .pt = pt,
+            .seqk = &seqk,
+            .cuq = &cuq,
+            .bits = bits,
+        }));
+        try t.expectEqual(@as(i32, -1), seqk[0]);
+        try t.expectEqual(@as(i32, -1), pt[0]);
+    }
+
+    // Mixed boundary: dense 0..5134 (5,135 blocks) + 1 high sparse block (65,535) = 5,136 blocks succeeds.
+    const idw: usize = 8;
+    const mixed_ids = [_]i32{ 0, 0, 0, 0, 0, 0, 0, 0, 262140, 262141, 262142, 262143, 262136, 262137, 262138, 262139 };
+    const dense_5135_pos0: i32 = @intCast((union_max_blocks - 1) * block_keys - 1);
+    @memset(pt, -1);
+    seqk = .{-1};
+    try referenceAll(&mixed_ids, &.{ 0, 4 }, &.{ 0, 1 }, dense_5135_pos0, 2, idw, .{
+        .pt = pt,
+        .seqk = &seqk,
+        .cuq = &cuq,
+        .bits = bits,
+    });
+    try t.expectEqual(@as(i32, @intCast(union_max_keys)), seqk[0]);
+    try t.expectEqual(@as(i32, 65535), pt[union_max_blocks - 1]);
+
+    // Mixed overflow: adding a second high sparse block (65,534) reaches 5,137 blocks -> UnionOverflow.
+    @memset(pt, -1);
+    seqk = .{-1};
+    try t.expectError(error.UnionOverflow, referenceAll(&mixed_ids, &.{ 0, 8 }, &.{ 0, 1 }, dense_5135_pos0, 2, idw, .{
+        .pt = pt,
+        .seqk = &seqk,
+        .cuq = &cuq,
+        .bits = bits,
+    }));
+    try t.expectEqual(@as(i32, -1), seqk[0]);
+
+    // Pure sparse overflow: 5,137 distinct 4-key blocks across two rows -> UnionOverflow.
+    const sp_idw: usize = (union_max_blocks / 2 + 1) * block_keys;
+    const sp_ids = try a.alloc(i32, 2 * sp_idw);
+    defer a.free(sp_ids);
+    @memset(sp_ids, 0);
+    for (0..union_max_blocks + 1) |blk| {
+        const row: usize = if (blk < union_max_blocks / 2) 0 else 1;
+        const off = if (row == 0) blk else blk - union_max_blocks / 2;
+        for (0..block_keys) |lane| {
+            sp_ids[row * sp_idw + off * block_keys + lane] = @intCast(blk * block_keys + lane);
+        }
+    }
+    const nkr_sp = [_]i32{ @intCast((union_max_blocks / 2) * block_keys), @intCast((union_max_blocks / 2 + 1) * block_keys) };
+    seqk = .{-1};
+    try t.expectError(error.UnionOverflow, referenceAll(sp_ids, &nkr_sp, &.{ 1, 1 }, 0, 2, sp_idw, .{
+        .pt = pt,
+        .seqk = &seqk,
+        .cuq = &cuq,
+        .bits = bits,
+    }));
+    try t.expectEqual(@as(i32, -1), seqk[0]);
 }
