@@ -217,7 +217,7 @@ pub const Route = struct {
     kern: *const Kernels,
     /// control: the device sees the experts in reverse order, so its ties go to the higher id
     reversed: bool = false,
-    /// --moe-top-k's served width: each row's first `emit` of its top-`topk` picks; normalization stays `topk`-wide
+    /// --moe-top-k served width: first `emit` of each row's top-`topk` picks; norm stays `topk`-wide.
     emit: usize = topk,
     /// control: served picks renormalized over their own mass where production keeps the `topk` denominator
     renormed: bool = false,
@@ -315,7 +315,7 @@ pub const Route = struct {
         return null;
     }
 
-    /// A row's `sel.len` best experts by sigmoid(logit) + bias, ties to the lower id; a NaN choice is never picked.
+    /// Row's `sel.len` best experts by sigmoid(logit) + bias, lower id wins ties; NaN is never picked.
     fn select(l: []const f32, bias: []const f32, sel: []usize) void {
         for (sel, 0..) |*id, k| {
             var best: ?usize = null;
