@@ -181,6 +181,24 @@ pub const Gather = *const fn (?*anyopaque, [*]const ?*anyopaque, [*]const u64, ?
 
 pub const Ranks = if (builtin.os.tag == .linux) LinuxRanks else StubRanks;
 
+/// Every `every_ns`, `t.check()` until `quiet`; its error goes to `t.die`, but an abort means a rank is already ending.
+fn watch(t: anytype, quiet: *const std.atomic.Value(bool), every_ns: u64) void {
+    const nap: u64 = @min(every_ns, 20 * std.time.ns_per_ms);
+    while (true) {
+        var waited: u64 = 0;
+        while (waited < every_ns) : (waited += nap) {
+            if (quiet.load(.acquire)) return;
+            tp.sock.sleepNs(nap);
+        }
+        if (quiet.load(.acquire)) return;
+        t.check() catch |e| {
+            const err: anyerror = e;
+            if (err != error.Aborted) t.die(err);
+            return;
+        };
+    }
+}
+
 const StubRanks = struct {
     rank: u32 = 0,
     pub fn open(_: std.mem.Allocator, _: *const cuda.Driver, _: Options, _: Identity) !*StubRanks {
@@ -196,6 +214,9 @@ const StubRanks = struct {
     pub fn fail(_: *StubRanks, _: []const u8, err: anyerror) anyerror {
         return err;
     }
+    pub fn ending(_: *StubRanks) bool {
+        return false;
+    }
     pub fn gather(_: ?*anyopaque, _: [*]const ?*anyopaque, _: [*]const u64, _: ?*anyopaque) callconv(.c) c_int {
         return -1;
     }
@@ -208,6 +229,8 @@ const LinuxRanks = struct {
     inner: tp.Session,
     words: std.ArrayList(i64) = .empty,
     ids: std.ArrayList(u32) = .empty,
+    watcher: ?std.Thread = null, // `watch`, from the handshake on; `quiet` stops it before a clean stop lets go
+    quiet: std.atomic.Value(bool) = .init(false),
 
     /// Rank 0 listens on `master` (`--master`, else TF_TP_MASTER); the session's bootstrap proves the rank key.
     pub fn open(gpa: std.mem.Allocator, d: *const cuda.Driver, o: Options, mine: Identity) !*LinuxRanks {
@@ -229,12 +252,15 @@ const LinuxRanks = struct {
         try s.inner.open(d, cfg, "");
         errdefer s.inner.close();
         try s.verify(d, mine);
+        s.watcher = try std.Thread.spawn(.{}, watchRanks, .{s});
         std.log.info("Clef-2: rank {d} of {d} up, experts, attention and gated-delta heads split", .{ o.rank, o.world });
         return s;
     }
 
     /// Rank 0 first tells the other ranks to stop, ahead of its hang-up, so they end without fail-fast's exit.
     pub fn close(s: *LinuxRanks) void {
+        s.quiet.store(true, .release);
+        if (s.watcher) |t| t.join();
         if (s.rank == 0) {
             s.inner.plan.send(&.{0}) catch {};
             s.inner.announceStop();
@@ -274,6 +300,31 @@ const LinuxRanks = struct {
         return err;
     }
 
+    /// Fail-fast is ending this rank: its abort may have released a stuck exchange early, so no result may leave.
+    pub fn ending(s: *LinuxRanks) bool {
+        if (s.inner.fate) |*f| if (f.dead.load(.acquire)) return true;
+        return s.inner.nccl.aborted.load(.acquire);
+    }
+
+    /// A link that fails only asynchronously leaves every rank in a sync with no NCCL call to fail: this ends them.
+    fn watchRanks(s: *LinuxRanks) void {
+        watch(Probe{ .s = s }, &s.quiet, std.time.ns_per_s);
+    }
+
+    const Probe = struct {
+        s: *LinuxRanks,
+        fn check(p: Probe) !void {
+            if (p.s.ending()) return error.Aborted; // the communicator may be gone: another path owns the failure
+            return p.s.inner.comm().check(); // ncclCommGetAsyncError, safe beside the serving thread's calls
+        }
+        fn die(p: Probe, err: anyerror) void {
+            if (p.s.quiet.load(.acquire) or p.s.ending()) return;
+            if (p.s.inner.fate) |*f| if (f.closing.load(.acquire)) return; // rank 0 announced a clean stop
+            std.log.err("Clef-2 rank {d}: NCCL reports an asynchronous error ({t}); ending every rank", .{ p.s.rank, err });
+            p.s.inner.fatal("NCCL (an asynchronous error)", err);
+        }
+    };
+
     /// Rank 0: a record's ids, sent before its own forward starts (words: 1, then the ids).
     pub fn send(s: *LinuxRanks, ids: []const u32) !void {
         s.words.clearRetainingCapacity();
@@ -286,11 +337,17 @@ const LinuxRanks = struct {
     /// Ranks past 0: the next record's ids, or null once rank 0 stops (or hangs up).
     pub fn next(s: *LinuxRanks) !?[]const u32 {
         const msg = s.inner.plan.recvGrow(s.gpa, &s.words) catch |e| switch (e) {
-            error.PeerClosed => return null,
+            error.PeerClosed => {
+                s.quiet.store(true, .release);
+                return null;
+            },
             else => return e,
         };
         if (msg.len == 0) return error.Clef2BadPlan;
-        if (msg[0] == 0 and msg.len == 1) return null;
+        if (msg[0] == 0 and msg.len == 1) {
+            s.quiet.store(true, .release); // rank 0 stops: its hang-up is no failure
+            return null;
+        }
         if (msg[0] != 1 or msg.len < 2 or msg.len > 8193) return error.Clef2BadPlan;
         s.ids.clearRetainingCapacity();
         try s.ids.ensureTotalCapacity(s.gpa, msg.len - 1);
@@ -301,6 +358,7 @@ const LinuxRanks = struct {
     /// One NCCL group: two ranks send and receive; more broadcast each part from its rank (a ring all-gather of parts).
     pub fn gather(ctx: ?*anyopaque, parts: [*]const ?*anyopaque, bytes: [*]const u64, stream: ?*anyopaque) callconv(.c) c_int {
         const s: *LinuxRanks = @ptrCast(@alignCast(ctx orelse return -1));
+        if (s.ending()) return -1; // an aborted communicator is gone
         const n = &s.inner.nccl;
         const api = n.lib.api;
         const st: cuda.abi.Stream = @ptrCast(stream);
@@ -448,4 +506,46 @@ test "Clef-2 ranks refuse to meet on every rank when one rank's fast tier, --tp,
     ranks[2] = one;
     ranks[2].env.device[9] = '0';
     try refused(&ranks, .device);
+}
+
+test "Clef-2's NCCL watchdog ends the ranks on an asynchronous error, never on an abort, and stops when quieted" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const Fake = struct {
+        polls: *u32,
+        fails_at: u32,
+        fails_with: anyerror,
+        died: *?anyerror,
+        fn check(f: @This()) !void {
+            f.polls.* += 1;
+            if (f.polls.* == f.fails_at) return f.fails_with;
+        }
+        fn die(f: @This(), err: anyerror) void {
+            f.died.* = err;
+        }
+    };
+    var quiet: std.atomic.Value(bool) = .init(false);
+    var polls: u32 = 0;
+    var died: ?anyerror = null;
+    watch(Fake{ .polls = &polls, .fails_at = 3, .fails_with = error.PeerFailed, .died = &died }, &quiet, std.time.ns_per_ms);
+    try std.testing.expectEqual(@as(u32, 3), polls);
+    try std.testing.expectEqual(@as(?anyerror, error.PeerFailed), died);
+    polls = 0;
+    died = null;
+    watch(Fake{ .polls = &polls, .fails_at = 2, .fails_with = error.Aborted, .died = &died }, &quiet, std.time.ns_per_ms);
+    try std.testing.expectEqual(@as(u32, 2), polls);
+    try std.testing.expectEqual(@as(?anyerror, null), died);
+    polls = 0;
+    const Quiet = struct {
+        fn later(q: *std.atomic.Value(bool)) void {
+            tp.sock.sleepNs(30 * std.time.ns_per_ms);
+            q.store(true, .release);
+        }
+    };
+    const t = try std.Thread.spawn(.{}, Quiet.later, .{&quiet});
+    watch(Fake{ .polls = &polls, .fails_at = 0, .fails_with = error.PeerFailed, .died = &died }, &quiet, std.time.ns_per_ms);
+    t.join();
+    try std.testing.expectEqual(@as(?anyerror, null), died);
+    polls = 0;
+    watch(Fake{ .polls = &polls, .fails_at = 1, .fails_with = error.PeerFailed, .died = &died }, &quiet, std.time.ns_per_ms);
+    try std.testing.expectEqual(@as(u32, 0), polls);
 }
