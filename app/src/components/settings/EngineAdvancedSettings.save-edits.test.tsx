@@ -16,6 +16,7 @@ const { EngineAdvancedSettings } = load('src/components/settings/EngineAdvancedS
   '../../lib/engine': { formatBytes: String, useEngine: () => ({ snapshot: null }) }, '../ui': { Button, Input },
   './shared': { Section: ({ children }: any) => children, SettingsPane: ({ children }: any) => children },
   '../../../shared/engine-advanced-env': env, './ControlVectorSettings': { ControlVectorSettings: () => null },
+  './HfFallbackSection': { HfFallbackSection: () => null },
 })
 const render = () => hook.render(() => EngineAdvancedSettings())
 const valueInputs = () => nodes(render()).filter((node) => node.type === Input && node.props.placeholder === 'value')

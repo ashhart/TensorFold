@@ -2,7 +2,8 @@ import engineManifest from '../../../build/engine.json'
 import { assertCortheonReleaseAllowed, CORTHEON_RELEASE_POLICY } from '../../../shared/release-feature-policy'
 import { normalizeEngineEnvOverrides } from '../../../shared/engine-advanced-env'
 import { CONTROL_VECTOR_ALPHA_DEFAULT, mergeControlVector } from '../../../shared/control-vector'
-import type { EngineControlVectorSnapshot, EngineEvent, EngineLearningSnapshot, EngineInstalledModel, EngineSnapshot, EngineStatus, HubModelSummary, ModelPreflight, PullProgress, Readiness, SuggestedModel } from '../types'
+import { checkedHfFallbackEnabled } from '../../../shared/hf-fallback'
+import type { EngineControlVectorSnapshot, EngineEvent, EngineHfFallbackSnapshot, EngineLearningSnapshot, EngineInstalledModel, EngineSnapshot, EngineStatus, HubModelSummary, ModelPreflight, PullProgress, Readiness, SuggestedModel } from '../types'
 import type { TensorFoldStudioApi } from '../ipc'
 import type { EngineModelLibrarySnapshot } from '../types'
 
@@ -35,7 +36,7 @@ const HUB: HubModelSummary[] = [
 ]
 
 export function createMockEngineApi(): Pick<TensorFoldStudioApi,
-  'engineCompareModels' | 'engineComparisonStatus' | 'engineCancelComparison' | 'engineTryModel' | 'engineCancelTryModel' | 'engineSaveModelProfiles' | 'engineLibrary' | 'engineScanLibrary' | 'engineAddLibraryFolder' | 'engineRemoveLibraryFolder' | 'engineCancelLibraryScan' | 'engineSnapshot' | 'engineConnection' | 'engineRefresh' | 'engineSearch' | 'enginePreflight' | 'enginePull' | 'engineCancelPull' | 'engineLoad' | 'engineUnload' | 'engineSetCortheon' | 'engineLearning' | 'engineSetLearning' | 'engineTeach' | 'engineCancelTeach' | 'engineDelete' | 'engineEnvOverrides' | 'engineSetEnvOverrides' | 'engineControlVector' | 'engineChooseControlVector' | 'engineSetControlVector' | 'engineClearControlVector' | 'onEngineEvent'> & { mockEngineReadiness(model: string | null): Readiness } {
+  'engineCompareModels' | 'engineComparisonStatus' | 'engineCancelComparison' | 'engineTryModel' | 'engineCancelTryModel' | 'engineSaveModelProfiles' | 'engineLibrary' | 'engineScanLibrary' | 'engineAddLibraryFolder' | 'engineRemoveLibraryFolder' | 'engineCancelLibraryScan' | 'engineSnapshot' | 'engineConnection' | 'engineRefresh' | 'engineSearch' | 'enginePreflight' | 'enginePull' | 'engineCancelPull' | 'engineLoad' | 'engineUnload' | 'engineSetCortheon' | 'engineLearning' | 'engineSetLearning' | 'engineTeach' | 'engineCancelTeach' | 'engineDelete' | 'engineEnvOverrides' | 'engineSetEnvOverrides' | 'engineControlVector' | 'engineChooseControlVector' | 'engineSetControlVector' | 'engineClearControlVector' | 'engineHfFallback' | 'engineSetHfFallback' | 'onEngineEvent'> & { mockEngineReadiness(model: string | null): Readiness } {
   const listeners = new Set<(event: EngineEvent) => void>()
   const emit = (event: EngineEvent) => { for (const cb of listeners) cb(event) }
   let installed: EngineInstalledModel[] = [{
@@ -62,9 +63,11 @@ export function createMockEngineApi(): Pick<TensorFoldStudioApi,
     state: 'stopped', model: null, drafter: null, port: null, startedAt: null, readyAt: null, message: null, logTail: [], totalMemoryBytes: TOTAL_MEMORY, memoryLimitBytes: LIMIT, contextTokens: null,
     cortheon: { supported: true, enabled: false, active: false, disabledReason: CORTHEON_RELEASE_POLICY.reason },
     controlVector: { supported: true, enabled: false, file: null, alpha: CONTROL_VECTOR_ALPHA_DEFAULT, active: false },
+    hfFallback: { supported: true, hfFallbackEnabled: false, active: false },
   }
   let learning: EngineLearningSnapshot = { supported: true, experimental: true, enabled: false, active: false, model: null, state: 'off', message: 'Browser demo: no weights are changed.', privateCopy: false, progress: null, job: null, graph: { next: 1, facts: [] } }
   let controlVector: EngineControlVectorSnapshot = { supported: true, enabled: false, file: null, alpha: CONTROL_VECTOR_ALPHA_DEFAULT, active: false }
+  let hfFallback: EngineHfFallbackSnapshot = { supported: true, hfFallbackEnabled: false, active: false }
   let lessonTimer: ReturnType<typeof setTimeout> | null = null
   const learningSnapshot = () => structuredClone(learning)
   const emitLearning = () => emit({ kind: 'learning', snapshot: learningSnapshot() })
@@ -72,6 +75,7 @@ export function createMockEngineApi(): Pick<TensorFoldStudioApi,
   const setStatus = (patch: Partial<EngineStatus>) => { status = { ...status, ...patch }; emit({ kind: 'status', status }) }
   // The demo never starts a server, so a vector is "in force" while a model is loaded.
   const syncControlVector = () => { controlVector = { ...controlVector, active: controlVector.enabled && status.state === 'ready' }; setStatus({ controlVector: { ...controlVector } }) }
+  const syncHfFallback = () => { hfFallback = { ...hfFallback, active: hfFallback.hfFallbackEnabled && status.state === 'ready' }; setStatus({ hfFallback: { ...hfFallback } }) }
   const snapshot = (): EngineSnapshot => ({ status, performance: null, installed, pulls: [...pulls.values()], suggestions: SUGGESTIONS, hubCache: '~/.cache/huggingface/hub' })
 
   const preflight = async (repo: string, revision?: string | null): Promise<ModelPreflight> => {
@@ -158,6 +162,7 @@ export function createMockEngineApi(): Pick<TensorFoldStudioApi,
       setStatus({ state: 'ready', readyAt: Date.now(), message: null, contextTokens: 32_768, cortheon: { supported: true, enabled: false, active: false, disabledReason: CORTHEON_RELEASE_POLICY.reason } })
       syncLearning()
       syncControlVector()
+      syncHfFallback()
       return status
     },
     engineUnload: async () => {
@@ -165,6 +170,7 @@ export function createMockEngineApi(): Pick<TensorFoldStudioApi,
       setStatus({ state: 'stopped', model: null, port: null, startedAt: null, readyAt: null, message: null, contextTokens: null, cortheon: { supported: true, enabled: false, active: false, disabledReason: CORTHEON_RELEASE_POLICY.reason } })
       syncLearning()
       syncControlVector()
+      syncHfFallback()
       return status
     },
     engineSetCortheon: async (enabled) => {
@@ -183,6 +189,12 @@ export function createMockEngineApi(): Pick<TensorFoldStudioApi,
       return { ...controlVector }
     },
     engineClearControlVector: async () => { controlVector = { ...controlVector, enabled: false, file: null }; syncControlVector(); return { ...controlVector } },
+    engineHfFallback: async () => ({ ...hfFallback }),
+    engineSetHfFallback: async (enabled) => {
+      hfFallback = { ...hfFallback, hfFallbackEnabled: checkedHfFallbackEnabled(enabled) }
+      syncHfFallback()
+      return { ...hfFallback }
+    },
     engineSetLearning: async (enabled, model) => {
       if (['teaching', 'cancelling', 'preparing'].includes(learning.state)) throw new Error('Wait for the current lesson to finish.')
       const repo = model ?? status.model ?? learning.model
