@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+nemotron(cuda): support NVFP4 audio transcription spans and quantization layout checks
+
 - Core: add deterministic zero-bubble continuous batching slot compactor and chunked prefill/decode slicer.
 
 - core(gumbel_verify): add certified progressive-bitplane and Shared-Gumbel exact LM-head verifier core (#10003)
