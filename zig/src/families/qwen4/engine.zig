@@ -80,9 +80,7 @@ pub fn Engine(comptime G: type) type {
             e.stage = .config;
             _ = try admission.check(&e.c, G.kind, p);
             if (comptime G.kind == .metal and @hasField(B, "metal4_kernels")) try admission.checkMetal4Exl3(&e.c, b.metal4_kernels, p);
-            if (o.loops) |req| {
-                if (req < 1 or req > loop_cfg.max_trained_passes_limit) return p.reject("--loops must be 1 through 4");
-            }
+            if (o.loops) |req| if (req < 1 or req > loop_cfg.max_trained_passes_limit) return p.reject("--loops must be 1 through 4");
             var discovered = try loop_w.discover(a, io, dir, e.c.root);
             defer if (discovered) |*d| d.deinit(a);
             const bundle_passes: ?usize = if (discovered == null) blk: {
@@ -97,7 +95,6 @@ pub fn Engine(comptime G: type) type {
             else
                 (if (o.loops) |req| @as(usize, req) else (bundle_passes orelse 1));
             if (want_passes > 1 and discovered == null) return p.reject("loop4hc sidecar missing");
-
             const LoopPlan = struct {
                 adapter: loop_cfg.Adapter,
                 schedule: loop_cfg.Schedule,
