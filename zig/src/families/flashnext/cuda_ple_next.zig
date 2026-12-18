@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! Gather the next pass's n-gram rows while the GPU runs this one. Reuse requires the same history and ids.
+        //! Gather the next pass's n-gram rows during this pass; reuse requires matching history and ids.
 
         const std = @import("std");
         const ple = @import("cuda_ple.zig").NS(S);
@@ -33,7 +33,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 a.thread = null;
             }
 
-            /// Whether the rows gathered (or in flight) are those of `ids` after `history`: same history, ids a prefix.
+            /// Whether gathered (or in-flight) rows match `ids` after `history`: same history, ids a prefix.
             pub fn covers(a: *const Next, history: []const i64, ids: []const u32) bool {
                 if (a.rows < ids.len or ids.len == 0 or a.hist_len != history.len) return false;
                 return std.mem.eql(i64, a.history[0..a.hist_len], history) and std.mem.eql(u32, a.ids.items[0..ids.len], ids);
@@ -160,7 +160,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try t.expect(!a.covers(&hist, &[_]u32{ 7, 12, 4 }));
             try t.expect(!a.covers(&hist, &[_]u32{ 7, 12, 3, 5, 1 }));
             try t.expect(!a.covers(&hist, ids[0..0]));
-            // a pass with no next (a verify window between two prompt passes) leaves them for the prompt's next pass
+            // a pass with no next (a verify window between prompt passes) keeps them for the next prompt pass
             a.start(t.allocator, &g, &hist, ids[0..0]);
             try t.expect(a.covers(&hist, &ids));
             // another sequence's prompt pass takes the slot: its rows, not the first one's
