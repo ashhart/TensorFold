@@ -29,16 +29,20 @@ pub fn indirect(ctx: *const Context, k: Kernel) !void {
     try @constCast(&ctx.gpu).indirect(k.handle);
 }
 
+/// Launches, copies, uploads and pool waits fail once a graph capture would not end (xpu_replay.zig).
 pub fn dispatch(k: Kernel, s: Stream, grid: [3]u32, args: anytype) !void {
+    try replay.healthy();
     return xpu.launch.dispatch(k, s, grid, args);
 }
 
 pub fn copy(s: Stream, dst: ?*anyopaque, src: ?*anyopaque, bytes: usize) !void {
+    try replay.healthy();
     try s.copy(dst, src, bytes);
 }
 
 /// The host's bytes are on the card when this returns, from a copy kept if a failed wait leaves it running.
 pub fn put(s: Stream, dst: ?*anyopaque, bytes: []const u8) !void {
+    try replay.healthy();
     const staged = try std.heap.c_allocator.dupe(u8, bytes);
     errdefer if (s.drained()) std.heap.c_allocator.free(staged);
     try s.copy(dst, staged.ptr, staged.len);
@@ -64,6 +68,7 @@ pub const Card = struct {
     }
 
     pub fn upload(_: *const Card.Context, s: Card.Stream, m: Memory, offset: usize, bytes: []const u8) !void {
+        try replay.healthy();
         try m.upload(s, offset, bytes);
     }
 
@@ -99,14 +104,17 @@ pub const Pool = struct {
     }
 
     pub fn copy(_: *const Pool.Context, s: Pool.Stream, dst: u64, src: u64, n: u64) !void {
+        try replay.healthy();
         try s.copy(ptr(dst), ptr(src), n);
     }
 
     pub fn zero(_: *const Pool.Context, s: Pool.Stream, dst: u64, n: u64) !void {
+        try replay.healthy();
         try s.fill8(ptr(dst), 0, n);
     }
 
     pub fn sync(_: *const Pool.Context, s: Pool.Stream) !void {
+        try replay.healthy();
         try s.synchronize();
     }
 };
