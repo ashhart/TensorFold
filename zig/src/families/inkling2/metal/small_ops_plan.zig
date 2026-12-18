@@ -287,3 +287,15 @@ pub fn tapOffset(row: usize, channel: usize) usize {
     std.debug.assert(row < max_rows and channel < tap_channels);
     return (row * tap_channels + channel) * hidden;
 }
+
+pub const DecodeChunk = struct { chunk: u32, limit: usize };
+
+/// Global split-KV chunk tier for a decode row at position `end_pos - 1`, matching single-row decode.
+pub fn globalDecodeChunk(end_pos: usize, fallback: u32) DecodeChunk {
+    std.debug.assert(end_pos > 0);
+    if (end_pos <= 4096) return .{ .chunk = 64, .limit = 4096 };
+    if (end_pos <= 16384) return .{ .chunk = 256, .limit = 16384 };
+    if (end_pos <= 65536) return .{ .chunk = 1024, .limit = 65536 };
+    if (end_pos <= 262144) return .{ .chunk = 4096, .limit = 262144 };
+    return .{ .chunk = fallback, .limit = std.math.maxInt(usize) };
+}

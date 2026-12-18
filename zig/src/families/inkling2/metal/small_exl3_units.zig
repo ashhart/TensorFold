@@ -263,7 +263,7 @@ pub const Bundle = struct {
     }
 
     pub fn encodeRouter(b: *const Bundle, e: mtl.ComputeEncoder, x: Ref, weight: Ref, bias: Ref, scratch_logits: Ref, ids: Ref, weights: Ref, rows: u32) void {
-        if (rows <= 16) {
+        if (rows <= st.batch_rows) {
             e.setPipeline(b.router_decode);
             e.setBuffer(x.buf, x.off, 0);
             e.setBuffer(weight.buf, weight.off, 1);
