@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: add deterministic zero-copy multi-turn branch ledger for stripped-think and edit-resume turns.
+
 - Core: add deterministic MoE expert hot-set prefetch and residency planner.
 
 - Core: add deterministic 3-state multi-model warm pool and sleep/wake VRAM residency planner.
