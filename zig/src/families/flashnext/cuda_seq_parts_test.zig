@@ -80,6 +80,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.eos = 7;
             engine.chunk = 16;
             engine.round_graph = .{};
+            engine.graphs = .{};
             engine.heads = .full;
             engine.carve = null;
 
@@ -133,6 +134,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.eos = 7;
             engine.chunk = 16;
             engine.round_graph = .{};
+            engine.graphs = .{};
             engine.heads = .full;
             engine.carve = null;
 
@@ -181,6 +183,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.eos = 7;
             engine.chunk = 16;
             engine.round_graph = .{};
+            engine.graphs = .{};
             engine.heads = .full;
             const room = carve_mod.planeBytes(.key, 2048, .full) + carve_mod.planeBytes(.value, 2048, .full);
             const host = try a.alignedAlloc(u8, .fromByteUnits(std.heap.page_size_min), room);
@@ -392,6 +395,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.eos = 7;
             engine.chunk = 16;
             engine.round_graph = .{};
+            engine.graphs = .{};
             engine.heads = .full;
             engine.carve = null;
 
@@ -463,6 +467,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.eos = 7;
             engine.chunk = 16;
             engine.round_graph = .{};
+            engine.graphs = .{};
             engine.heads = .full;
             engine.carve = null;
 
@@ -553,6 +558,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.eos = 7;
             engine.chunk = 16;
             engine.round_graph = .{};
+            engine.graphs = .{};
             engine.heads = .full;
             engine.carve = null;
 
