@@ -14,6 +14,9 @@ const prefill_mod = @import("backend_prefill.zig");
 const tree_mod = @import("backend_tree.zig");
 
 pub const gpu_rows: usize = 1024;
+pub fn prefillRows(c: *const @import("config.zig").Config) u32 {
+    return if (c.hidden >= 4096) 2048 else @intCast(gpu_rows);
+}
 pub const window: u32 = 16;
 
 const PendingDraft = struct {
@@ -87,7 +90,7 @@ pub const Metal = struct {
             .max_ctx = capacity,
         }, mtp_on);
         errdefer state.deinit();
-        var scratch = try round.Scratch.init(device, &c, gpu_rows, capacity);
+        var scratch = try round.Scratch.init(device, &c, prefillRows(&c), capacity);
         errdefer scratch.deinit();
         const slots = try a.alloc(Slot, streams);
         errdefer a.free(slots);
@@ -214,14 +217,35 @@ pub const Metal = struct {
         .{ .width = 12, .ms = 17.80 },
         .{ .width = 16, .ms = 19.60 },
     };
+    const flash_window_costs = [_]lanes.config.Cost{
+        .{ .width = 1, .ms = 29.70 },
+        .{ .width = 2, .ms = 33.55 },
+        .{ .width = 3, .ms = 36.40 },
+        .{ .width = 4, .ms = 39.00 },
+        .{ .width = 5, .ms = 41.20 },
+        .{ .width = 6, .ms = 43.30 },
+    };
+    const flash_lane_costs = [_]lanes.config.Cost{
+        .{ .width = 1, .ms = 29.70 },
+        .{ .width = 2, .ms = 33.55 },
+        .{ .width = 3, .ms = 36.40 },
+        .{ .width = 4, .ms = 39.00 },
+        .{ .width = 5, .ms = 41.20 },
+        .{ .width = 6, .ms = 43.30 },
+        .{ .width = 8, .ms = 47.20 },
+        .{ .width = 12, .ms = 58.00 },
+        .{ .width = 16, .ms = 70.80 },
+    };
     const mtp_prior = [_]f64{ 0.72, 0.56, 0.42, 0.30, 0.22, 0.16 };
 
     pub fn facts(m: *const Metal) lanes.Model {
+        const is_large = (m.graph.c.hidden >= 4096);
+        const pf_rows = prefillRows(&m.graph.c);
         if (m.use_mtp) {
             return .{
                 .exact_width = window,
                 .hidden_rows = true,
-                .batch_rows = gpu_rows,
+                .batch_rows = pf_rows,
                 .max_streams = @intCast(m.slots.len),
                 .streams_exact = true,
                 .copy_drafts = true,
@@ -233,16 +257,16 @@ pub const Metal = struct {
                 .plain_guard = false,
                 .head_trees = false,
                 .drafts = 15,
-                .mtp_step_ms = 0.58,
-                .window_costs = &mtp_window_costs,
-                .lane_costs = &mtp_lane_costs,
+                .mtp_step_ms = if (is_large) 1.05 else 0.58,
+                .window_costs = if (is_large) &flash_window_costs else &mtp_window_costs,
+                .lane_costs = if (is_large) &flash_lane_costs else &mtp_lane_costs,
                 .draft_prior = &mtp_prior,
             };
         }
         return .{
             .exact_width = window,
             .hidden_rows = true,
-            .batch_rows = gpu_rows,
+            .batch_rows = pf_rows,
             .max_streams = @intCast(m.slots.len),
             .streams_exact = true,
             .copy_drafts = true,

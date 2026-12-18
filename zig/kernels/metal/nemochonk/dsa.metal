@@ -1,14 +1,12 @@
 // NemoChonk NoPE DSA Sparse MQA (16 Q heads, 1 KV head, head_dim=256, topk=2048, indexer 4x128). Supports exact.
 #include "nc_common.h"
 
-constant constexpr uint N_HEADS = 16;
 constant constexpr uint HEAD_DIM = 256;
-constant constexpr uint IDX_HEADS = 4;
+constant constexpr uint IDX_HEADS_MAX = 8;
 constant constexpr uint IDX_DIM = 128;
 constant constexpr uint BF16_KV_ELEMS = 512; // 256 K bf16 + 256 V bf16 (1024 B/tok)
 constant constexpr uint BF16_IX_ELEMS = 128; // 128 K_ix bf16 (256 B/tok)
 constant constexpr float MQA_SCALE = 0.0625f;                // 256^-0.5
-constant constexpr float IDX_W_SCALE = 0.04419417382415922f; // 128^-0.5 * 4^-0.5
 
 struct DsaRow {
   uint slot;
@@ -25,6 +23,9 @@ struct DsaArgs {
   uint has_ix;
   uint row_base;      // sub-batch row offset for chunked indexer scoring
   uint scores_stride; // compact per-row stride in ix_scores (0 => slot_keys)
+  uint n_heads;       // Q heads (16 Nano, 32 Flash)
+  uint ix_heads;      // indexer heads (4 Nano, 8 Flash)
+  float ix_w_scale;   // 128^-0.5 * ix_heads^-0.5
 };
 
 // Fused KV cache write + optional Indexer K LayerNorm & exact BF16 cache write in ONE dispatch! 1 threadgroup (256
@@ -45,7 +46,8 @@ struct DsaArgs {
   const DsaRow mr = mrows[r];
   const ulong entry = ulong(mr.slot) * a.slot_keys + mr.pos;
   device const bfloat* qkv_row = qkv + ulong(r) * a.qkv_stride;
-  device const bfloat* k_src = qkv_row + 4096;
+  const uint q_dim = a.n_heads * HEAD_DIM;
+  device const bfloat* k_src = qkv_row + q_dim;
   device const bfloat* v_src = k_src + 256;
 
   // 1. Write exact BF16 KV cache.
@@ -57,7 +59,7 @@ struct DsaArgs {
   if (a.has_ix) {
     float x = 0.0f;
     if (t < IDX_DIM) {
-      x = float(qkv_row[4608 + t]);
+      x = float(qkv_row[q_dim + 512u + t]);
       const float s = simd_sum(x);
       if (lane == 0) part[sg] = s;
     }
@@ -89,8 +91,8 @@ kernel void nc_dsa_ix_scores(device const bfloat* q_ix [[buffer(0)]],
                              uint tid [[thread_index_in_threadgroup]],
                              uint sg [[simdgroup_index_in_threadgroup]],
                              uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float sq[IDX_HEADS * IDX_DIM];
-  threadgroup float sw[IDX_HEADS];
+  threadgroup float sq[IDX_HEADS_MAX * IDX_DIM];
+  threadgroup float sw[IDX_HEADS_MAX];
   const uint r_loc = tg.y;
   if (r_loc >= a.rows) return;
   const uint r = a.row_base + r_loc;
@@ -99,11 +101,12 @@ kernel void nc_dsa_ix_scores(device const bfloat* q_ix [[buffer(0)]],
   const uint j_base = tg.x * 32;
   if (j_base >= c_end) return;
   const uint stride = (a.scores_stride != 0) ? a.scores_stride : a.slot_keys;
+  const uint ih = a.ix_heads;
 
-  for (uint i = tid; i < IDX_HEADS * IDX_DIM; i += 128) {
-    sq[i] = float(q_ix[ulong(r) * (IDX_HEADS * IDX_DIM) + i]);
+  for (uint i = tid; i < ih * IDX_DIM; i += 128) {
+    sq[i] = float(q_ix[ulong(r) * (ih * IDX_DIM) + i]);
   }
-  if (tid < IDX_HEADS) sw[tid] = float(w_ix[ulong(r) * IDX_HEADS + tid]) * IDX_W_SCALE;
+  if (tid < ih) sw[tid] = float(w_ix[ulong(r) * ih + tid]) * a.ix_w_scale;
   threadgroup_barrier(mem_flags::mem_threadgroup);
 
   const ulong slot_off = ulong(mr.slot) * a.slot_keys;
@@ -114,7 +117,7 @@ kernel void nc_dsa_ix_scores(device const bfloat* q_ix [[buffer(0)]],
     device const bfloat* kp = reinterpret_cast<device const bfloat*>(ix_cache) + (slot_off + j) * BF16_IX_ELEMS;
     const float4 kv = nc_bf16x4(*reinterpret_cast<device const uint2*>(kp + lane * 4));
     float total = 0.0f;
-    for (uint h = 0; h < IDX_HEADS; ++h) {
+    for (uint h = 0; h < ih; ++h) {
       threadgroup const float* qp = sq + h * IDX_DIM + lane * 4;
       float d = qp[0] * kv.x + qp[1] * kv.y + qp[2] * kv.z + qp[3] * kv.w;
       d = simd_sum(d);
@@ -206,19 +209,20 @@ kernel void nc_dsa_ix_topk(device const float* scores [[buffer(0)]],
     device const uint* topk_idx [[buffer(3)]],
     device bfloat* out [[buffer(4)]],
     constant DsaArgs& a [[buffer(5)]],
-    uint r [[threadgroup_position_in_grid]],
+    uint2 tg [[threadgroup_position_in_grid]],
     uint t [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
   threadgroup float sk[HEAD_DIM];
   threadgroup float sv[HEAD_DIM];
-  if (r >= a.rows) return;
+  const uint r = tg.x, h_base = tg.y * 16u;
+  if (r >= a.rows || h_base >= a.n_heads) return;
   const DsaRow mr = mrows[r];
   const uint c_end = mr.pos + 1;
   const bool sparse = (a.use_sparse != 0 && c_end > a.topk);
   const uint n_keys = sparse ? a.topk : c_end;
 
-  const uint h0 = sg * 2;
+  const uint h0 = h_base + sg * 2;
   const uint h1 = h0 + 1;
   device const bfloat* q_base = qkv + ulong(r) * a.qkv_stride;
   float q0[8], q1[8], acc0[8], acc1[8];
@@ -278,8 +282,8 @@ kernel void nc_dsa_ix_topk(device const float* scores [[buffer(0)]],
 
   const float inv0 = (l0 > 0.0f) ? (1.0f / l0) : 0.0f;
   const float inv1 = (l1 > 0.0f) ? (1.0f / l1) : 0.0f;
-  device bfloat* y0 = out + ulong(r) * (N_HEADS * HEAD_DIM) + h0 * HEAD_DIM + lane * 8;
-  device bfloat* y1 = out + ulong(r) * (N_HEADS * HEAD_DIM) + h1 * HEAD_DIM + lane * 8;
+  device bfloat* y0 = out + ulong(r) * (a.n_heads * HEAD_DIM) + h0 * HEAD_DIM + lane * 8;
+  device bfloat* y1 = out + ulong(r) * (a.n_heads * HEAD_DIM) + h1 * HEAD_DIM + lane * 8;
   #pragma clang loop unroll(full)
   for (int i = 0; i < 8; ++i) {
     y0[i] = bfloat(acc0[i] * inv0);
@@ -295,21 +299,20 @@ kernel void nc_dsa_ix_topk(device const float* scores [[buffer(0)]],
     device const uint* topk_idx [[buffer(3)]],
     device float* partial [[buffer(4)]],
     constant DsaArgs& a [[buffer(5)]],
-    uint2 tg [[threadgroup_position_in_grid]],
+    uint3 tg [[threadgroup_position_in_grid]],
     uint t [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
   threadgroup float sk[HEAD_DIM];
   threadgroup float sv[HEAD_DIM];
-  const uint split = tg.x;
-  const uint r = tg.y;
-  if (r >= a.rows || split >= a.splits) return;
+  const uint split = tg.x, r = tg.y, h_base = tg.z * 16u;
+  if (r >= a.rows || split >= a.splits || h_base >= a.n_heads) return;
   const DsaRow mr = mrows[r];
   const uint c_end = mr.pos + 1;
   const bool sparse = (a.use_sparse != 0 && c_end > a.topk);
   const uint n_keys = sparse ? a.topk : c_end;
 
-  const uint h0 = sg * 2;
+  const uint h0 = h_base + sg * 2;
   const uint h1 = h0 + 1;
   device const bfloat* q_base = qkv + ulong(r) * a.qkv_stride;
   float q0[8], q1[8], acc0[8], acc1[8];
@@ -371,8 +374,8 @@ kernel void nc_dsa_ix_topk(device const float* scores [[buffer(0)]],
   }
 
   const ulong p_stride = HEAD_DIM + 2;
-  device float* p0 = partial + ((ulong(r) * N_HEADS + h0) * a.splits + split) * p_stride;
-  device float* p1 = partial + ((ulong(r) * N_HEADS + h1) * a.splits + split) * p_stride;
+  device float* p0 = partial + ((ulong(r) * a.n_heads + h0) * a.splits + split) * p_stride;
+  device float* p1 = partial + ((ulong(r) * a.n_heads + h1) * a.splits + split) * p_stride;
   #pragma clang loop unroll(full)
   for (int i = 0; i < 8; ++i) {
     p0[lane * 8 + i] = acc0[i];
@@ -391,9 +394,9 @@ kernel void nc_dsa_mqa_merge(device const float* partial [[buffer(0)]],
                              uint2 tg [[threadgroup_position_in_grid]],
                              uint t [[thread_index_in_threadgroup]]) {
   const uint h = tg.x, r = tg.y;
-  if (h >= N_HEADS || r >= a.rows) return;
+  if (h >= a.n_heads || r >= a.rows) return;
   const ulong p_stride = HEAD_DIM + 2;
-  device const float* base = partial + (ulong(r) * N_HEADS + h) * a.splits * p_stride;
+  device const float* base = partial + (ulong(r) * a.n_heads + h) * a.splits * p_stride;
   float mmax = -INFINITY;
   for (uint s = 0; s < a.splits; ++s) {
     const float ms = base[s * p_stride + HEAD_DIM + 0];
@@ -410,5 +413,5 @@ kernel void nc_dsa_mqa_merge(device const float* partial [[buffer(0)]],
       acc = fma(base[s * p_stride + t], w, acc);
     }
   }
-  out[ulong(r) * (N_HEADS * HEAD_DIM) + h * HEAD_DIM + t] = bfloat(ltot > 0.0f ? (acc / ltot) : 0.0f);
+  out[ulong(r) * (a.n_heads * HEAD_DIM) + h * HEAD_DIM + t] = bfloat(ltot > 0.0f ? (acc / ltot) : 0.0f);
 }

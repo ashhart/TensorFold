@@ -215,15 +215,15 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     h.core = lanes.Engine.init(gpa, &h.config.?, m.backend(), h.clock.clock());
 
     const policy = if (use_mtp)
-        "Mistral 5 Nano native Metal (exact BF16 dense+KV, native MXFP4 routed experts, exact MTP)"
+        "Mistral 5 native Metal (exact BF16 dense+KV, native MXFP4 routed experts, exact MTP)"
     else
-        "Mistral 5 Nano native Metal (exact BF16 dense+KV, native MXFP4 routed experts, plain decode)";
+        "Mistral 5 native Metal (exact BF16 dense+KV, native MXFP4 routed experts, plain decode)";
 
     h.host = api.LaneHost.init(gpa, io, &h.core.?, .{
         .name = "mistral_large5",
         .lanes = streams,
         .context_window = @intCast(capacity),
-        .prefill_step = 1024,
+        .prefill_step = family.backend.prefillRows(&c),
         .structures = true,
         .thinking_budget = true,
         .reasoning = true,

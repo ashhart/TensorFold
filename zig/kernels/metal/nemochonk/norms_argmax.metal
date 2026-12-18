@@ -20,6 +20,7 @@ struct RouteArgs {
   uint experts;
   uint topk;
   float routed_scale;
+  uint bias_on_logits;
 };
 
 inline uint2 nc_pack_bf4(float4 v) {
@@ -45,7 +46,7 @@ inline float4 nc_round_bf4(float4 v) {
   const uint D8 = a.D >> 3;
   device const uint4* xr = reinterpret_cast<device const uint4*>(x + ulong(r) * a.x_stride);
   device uint4* yr = reinterpret_cast<device uint4*>(y + ulong(r) * a.y_stride);
-  float4 va[2], vb[2];
+  float4 va[4], vb[4];
   float ss = 0.0f;
   uint cnt = 0;
   for (uint d8 = t; d8 < D8; d8 += 256u) {
@@ -87,7 +88,7 @@ inline float4 nc_round_bf4(float4 v) {
   device const uint4* ur = reinterpret_cast<device const uint4*>(upd + ulong(r) * a.D);
   device const uint4* er = reinterpret_cast<device const uint4*>(extra + ulong(r) * a.D);
   device uint4* yr = reinterpret_cast<device uint4*>(y + ulong(r) * a.D);
-  float4 va[2], vb[2];
+  float4 va[4], vb[4];
   float ss = 0.0f;
   uint cnt = 0;
   for (uint d8 = t; d8 < D8; d8 += 256u) {
@@ -133,7 +134,7 @@ inline float4 nc_round_bf4(float4 v) {
   const uint D8 = a.D >> 3;
   device const uint4* xr = reinterpret_cast<device const uint4*>(x + ulong(r) * a.x_stride);
   device uint4* yr = reinterpret_cast<device uint4*>(y + ulong(r) * a.y_stride);
-  float4 va[2], vb[2];
+  float4 va[4], vb[4];
   float s = 0.0f;
   uint cnt = 0;
   for (uint d8 = t; d8 < D8; d8 += 256u) {
@@ -196,8 +197,9 @@ kernel void nc_concat2(device const bfloat* a_in [[buffer(0)]],
   for (uint j = 0; j < 16; ++j) {
     const uint id = lane + (j << 5);
     if (id < a.experts) {
-      const float sc = nc_sigmoid(lr[id]);
-      float ky = sc + bias[id];
+      const float raw = lr[id];
+      const float sc = nc_sigmoid(raw);
+      float ky = (a.bias_on_logits ? raw : sc) + bias[id];
       if (isnan(ky)) ky = INFINITY;
       keys[j] = ky;
       scores[j] = sc;
@@ -368,7 +370,7 @@ kernel void nc_concat2(device const bfloat* a_in [[buffer(0)]],
   const uint tok = ids[r];
   device const bfloat* e_row = tok_emb + ulong(tok) * D;
   device const uint4* h_row = reinterpret_cast<device const uint4*>(h_in + ulong(r) * D);
-  float4 ea[2], eb[2], ha[2], hb[2];
+  float4 ea[4], eb[4], ha[4], hb[4];
   float sse = 0.0f, ssh = 0.0f;
   uint cnt = 0;
   for (uint d8 = t; d8 < D8; d8 += 256u) {
@@ -417,7 +419,7 @@ kernel void nc_concat2(device const bfloat* a_in [[buffer(0)]],
   device const uint4* xr = reinterpret_cast<device const uint4*>(x + ulong(r) * a.x_stride);
   device uint4* yr1 = reinterpret_cast<device uint4*>(y1 + ulong(r) * a.y_stride);
   device uint4* yr2 = reinterpret_cast<device uint4*>(y2 + ulong(r) * a.y_stride);
-  float4 va[2], vb[2];
+  float4 va[4], vb[4];
   float ss = 0.0f;
   uint cnt = 0;
   for (uint d8 = t; d8 < D8; d8 += 256u) {
@@ -450,6 +452,7 @@ struct TopkPlanArgs {
   uint I;
   uint L;
   float routed_scale;
+  uint bias_on_logits;
 };
 
 // Fused Router Top-K + Route Plan for decode/verify rows 2..16 (1 TG x 512 th = 16 SGs; eliminates 57.
@@ -481,8 +484,9 @@ struct TopkPlanArgs {
     for (uint j = 0; j < 16; ++j) {
       const uint id = lane + (j << 5);
       if (id < a.experts) {
-        const float sc = nc_sigmoid(lr[id]);
-        float ky = sc + bias[id];
+        const float raw = lr[id];
+        const float sc = nc_sigmoid(raw);
+        float ky = (a.bias_on_logits ? raw : sc) + bias[id];
         if (isnan(ky)) ky = INFINITY;
         keys[j] = ky; scores[j] = sc;
       } else { keys[j] = -INFINITY; scores[j] = 0.0f; }
