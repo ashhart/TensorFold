@@ -146,7 +146,7 @@ fn admit(a: std.mem.Allocator, ck: *checkpoint.Checkpoint, prefix: []const u8, e
         marker = m;
         codebook = m.codebook;
     };
-    if (halves % 2 == 1 and codebook != .mul1 and codebook != .mcg) return error.Refuse; // odd halves are the mul1/mcg half steps
+    if (halves % 2 == 1 and codebook != .mul1 and codebook != .mcg) return error.Refuse; // mul1/mcg half steps
     if (marker) |m| {
         const t = try ck.get(try std.mem.concat(a, u8, &.{ prefix, ".", m.name }));
         if (t.bytes.len != 4 or std.mem.readInt(u32, t.bytes[0..4], .little) != m.value) return error.Refuse;
