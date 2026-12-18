@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+perf(hip): pair gfx1151 affine WMMA prefill row tiles
+
 nemotron(cuda): support NVFP4 audio transcription spans and quantization layout checks
 
 - core(glp): add opt-in fail-closed GGUF v3 weightless GLP steering core (Slice 01) (#10021)
