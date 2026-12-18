@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41(metal): overlap independent prompt attention and MoE waves on concurrent encoder (#3670, thanks @gilby)
+
 - qwen4(metal): add opt-in zero-sync MTP chain and adaptive QSA split-K (#10062)
 
 - qwen4(cuda): fuse hyper-connection projections across decode and verify rows (#7816, thanks @aakaash9)
