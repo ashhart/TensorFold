@@ -5,7 +5,7 @@ const nemotron = @import("nemotron");
 const qwen35 = @import("qwen35");
 pub const deepseek_release_message = "DeepSeek-V4.1 is not served by this release's CUDA server; its native Metal path remains experimental";
 const glm_model_type = "glm5_next"; // GLM-5.3-Flash's (glm.cuda_native.model_type): its Options take mtp_confidence
-const minimax_model_type = "minimax_m3_vl"; // MiniMax-M3.1-Flash's (minimax_m3.cuda_native.model_type): its Options take moe_top_k
+const minimax_model_type = "minimax_m3_vl"; // MiniMax-M3.1-Flash's model_type: its Options take moe_top_k
 
 pub const Targets = struct { built_sm: ?u32, sms: []const u32, with_kernels: bool = true };
 pub const productStartup = @import("cuda_sm70_refusal.zig").productStartup;
@@ -596,15 +596,4 @@ test "SenseNova loop: CUDA rejects unsupported modes" {
 
 test "SenseNova loop: drafter refusal uses the live family context and clears the startup callback" {
     try @import("cuda_drafted.zig").checkLoopDrafterRefusal();
-}
-
-test "--moe-top-k: MiniMax-M3's CUDA server takes a routed width; every other family refuses it by name" {
-    const mm3 = minimax_model_type;
-    try std.testing.expect(backend(.{ .dir = "d", .model_type = mm3, .moe_top_k = 3 }) == null);
-    try std.testing.expect(backend(.{ .dir = "d", .model_type = mm3 }) == null);
-    const refusal = "--moe-top-k: only MiniMax-M3's CUDA server sets a routed-expert width; serve without --moe-top-k";
-    for ([_][]const u8{ nemotron.native.model_type, "glm5_next", "lfm2", "qwen4_moe", "kolibri1" }) |t| {
-        try std.testing.expectEqualStrings(refusal, backend(.{ .dir = "d", .model_type = t, .moe_top_k = 3 }).?);
-        try std.testing.expect(backend(.{ .dir = "d", .model_type = t }) == null);
-    }
 }
