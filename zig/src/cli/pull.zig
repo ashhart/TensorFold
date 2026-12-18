@@ -159,6 +159,10 @@ fn runWithProgress(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.
     for ([_][]const u8{ blobs_dir, snapshot_dir, refs_dir }) |d| if (!try cacheFolder(a, io, err_out, auth, d, source)) return 1;
 
     var big: std.ArrayList(Big) = .empty;
+    var big_seen: std.StringHashMapUnmanaged(u64) = .empty;
+    defer big_seen.deinit(a);
+    var big_dups: std.ArrayList(struct { path: []const u8, blob: []const u8 }) = .empty;
+    defer big_dups.deinit(a);
     for (entries) |e| {
         const blob_name = blobName(a, e) catch |err| switch (err) {
             error.SnapshotPath => {
@@ -183,6 +187,15 @@ fn runWithProgress(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.
         }
         const url = try std.fmt.allocPrint(a, "{s}/{s}/resolve/{s}/{s}", .{ auth.endpoint, repo, sha, e.path });
         if (e.sha256 != null and e.size >= sizes.threshold) {
+            if (big_seen.get(blob_name)) |prev_size| {
+                if (prev_size != e.size) {
+                    try failed(io, err_out, e.path, error.SizeMismatch);
+                    return 1;
+                }
+                try big_dups.append(a, .{ .path = e.path, .blob = blob_name });
+                continue;
+            }
+            try big_seen.put(a, blob_name, e.size);
             try big.append(a, .{ .entry = e, .blob = blob_name, .file = .{ .url = url, .path = try std.fmt.allocPrint(a, "{s}.ranges", .{blob_path}), .size = e.size } });
             continue;
         }
@@ -198,6 +211,10 @@ fn runWithProgress(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.
         else => return e,
     };
     if (!fetched) return 1;
+    for (big_dups.items) |dup| {
+        try out.print("  {s}: cached\n", .{dup.path});
+        try linkIntoSnapshot(a, io, snapshot_dir, dup.path, dup.blob);
+    }
     try publishRefs(a, io, refs_dir, revision, sha);
     try out.print("stored {s}@{s} at {s}\n", .{ repo, sha, snapshot_dir });
     return 0;
