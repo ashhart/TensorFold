@@ -9,6 +9,7 @@ const chat = @import("chat.zig");
 const log = @import("log.zig");
 const Server = @import("server.zig").Server;
 const Value = json.Value;
+pub const shadow_prefill = @import("shadow_prefill.zig");
 
 /// Prepared Turn-1 prefix, rendered captures and exact input identity for barrier-verified EOS reuse.
 pub const Prefix = struct {
@@ -119,6 +120,11 @@ pub fn shouldEchoReasoning(messages: Value, clear_thinking: ?bool) bool {
         return m.get("reasoning_content") != null;
     }
     return clear_thinking == false;
+}
+
+/// Opt-in shadow-prefill branch matching whether Turn 2 echoes or strips reasoning.
+pub fn shadowBranchFor(messages: Value, clear_thinking: ?bool) shadow_prefill.BranchMode {
+    return if (shouldEchoReasoning(messages, clear_thinking)) .keep_reply else .stripped_think;
 }
 
 /// Prefill the conversation, the reply as its client will send it back and the next turn's opening (warm_turns).
