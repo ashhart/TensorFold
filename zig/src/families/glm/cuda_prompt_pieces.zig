@@ -15,7 +15,7 @@ pub const Piece = struct {
     mark: bool = false, // start is one of its marks: the state there is kept before the pass
 };
 
-/// Header words a piece takes on the wire: slot, start, rows, len, the resumed id's two halves, its position, flags.
+/// Wire header words per piece: slot, start, rows, len, resumed id's two halves, its position, flags.
 const head_words = 8;
 /// The most words a pass's step carries: every header, a chunk's rows and each piece's next id.
 pub const words = engine.max_together * (head_words + 1) + engine.prompt_rows;
@@ -80,7 +80,7 @@ pub fn run(e: *Engine, pieces: []const Piece, marks: ?[]const ?engine.Marks, fir
         }
         if (e.cur.st.pos != p.start or e.cur.st.pending != 0) return error.BadPrompts;
         if (!p.mark) continue;
-        if (marks) |m| if (m[k]) |x| x.call(x.ctx, @intCast(p.start)); // Engine.prefillChunk's mark at a chunk start
+        if (marks) |m| if (m[k]) |x| x.call(x.ctx, @intCast(p.start)); // prefillChunk mark at chunk start
         try e.gate(null); // the kept state's id to the other ranks, which copy their bound sequence now
     }
     var segs: [engine.max_together]fw.Seg = undefined;
