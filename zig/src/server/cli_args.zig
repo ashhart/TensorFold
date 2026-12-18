@@ -6,6 +6,7 @@ pub const Args = struct {
     remote_prefill: api.LaneHost.Remote.Flags = .{}, // --prefill-from and --mcdma-link
     admission: @import("request_admission.zig").Limits = .{},
     connections: @import("connection_cli.zig").Args = .{},
+    hf_fallback: @import("hf_fallback_cli.zig").Args = .{},
     model: []const u8 = "",
     host: []const u8 = "127.0.0.1",
     port: u16 = 8080,

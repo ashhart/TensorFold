@@ -192,6 +192,8 @@ fn lingChat(b: *std.Build, server: *std.Build.Module) *std.Build.Module {
 /// Tool parsing and actual chat visibility checks share the aggregate's real modules.
 pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Build.Module, all: *std.Build.Step) void {
     @import("host_ci.zig").toolGuards(b, server, all);
+    const hf_cli = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"bridge flags"} }));
+    b.step("test-hf-fallback-cli-host", "Bridge flags preserve native CLI defaults and GPU ordinals").dependOn(&hf_cli.step);
     const media = b.step("test-media-prefix-host", "Full media cache identities and literal template markers without devices");
     media.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "media prefix:", "image_key.", "images_video_marker_test.", "audio." } })).step);
     media.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server.import_table.get("engine_api").?, .filters = &.{ "media prefix:", "queued cache:" } })).step);
