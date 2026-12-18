@@ -280,7 +280,7 @@ test "inkling2 xpu attention: a prompt runs ink2_attn_pf in windows, with no par
         try t.expectEqual(grid, Mock.launches[i].grid);
         try t.expectEqual(@as(usize, 5), Mock.launches[i].id);
     }
-    // the second window starts at tile 2 (16 bytes in); sink, gate and out are the call's own, a tile names its rows
+    // window 2 starts at tile 2 (16 bytes in); sink, gate and out are the call's own, a tile names its rows
     const a = Mock.launches[1];
     const want = [_]Arg{ .{ .ptr = 0x9000 }, .{ .ptr = 0x5000 }, .{ .ptr = 0x6000 }, .{ .ptr = 0xa000 }, .{ .ptr = 0x3000 }, .{ .ptr = 0x4000 + 16 }, .{ .ptr = 0xb000 }, .{ .ptr = 0xc000 }, .{ .ptr = 0xd000 }, .{ .int = 8192 }, .{ .int = 0 }, .{ .int = 256 }, .{ .float = k.scale } };
     try t.expectEqualSlices(Arg, &want, a.args[0..a.n]);
