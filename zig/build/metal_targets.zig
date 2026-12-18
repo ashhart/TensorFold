@@ -57,7 +57,7 @@ pub fn kimiMetallib(b: *std.Build, flags: []const []const u8) std.Build.LazyPath
         const cc = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metal" });
         cc.addArgs(flags);
         cc.addPrefixedDirectoryArg("-I", b.path(kimi_dir));
-        cc.addFileInput(b.path(kimi_dir ++ "/kimi_common.h"));
+        for (metal_lists.kimi_deps) |dep| cc.addFileInput(b.path(dep));
         cc.addArg("-c");
         cc.addFileArg(b.path(b.fmt("{s}/{s}", .{ kimi_dir, name })));
         cc.addArg("-o");

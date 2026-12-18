@@ -16,6 +16,11 @@ pub const generated = kernels[1..];
 /// Kimi K3's kernels: one metallib, sharing kimi_common.h.
 pub const kimi_dir = "zig/kernels/metal/kimi";
 pub const kimi_kernels = [_][]const u8{ "dense.metal", "dense_mma.metal", "norms.metal", "experts.metal", "kda.metal", "mla.metal", "synth.metal" };
+pub const kimi_deps = [_][]const u8{
+    "zig/kernels/metal/kimi/kimi_common.h",
+    "zig/kernels/metal/core/fp4_e8m0.h",
+    "zig/kernels/metal/core/mxfp4_experts.h",
+};
 
 /// Packed Nemotron kernels for compilers refusing uint4b_format (one AOT unit and its templates).
 pub const nemotron_packed = [_][]const u8{
