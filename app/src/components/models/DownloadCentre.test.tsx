@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 import clsx from 'clsx'
 import * as format from '../../lib/engine-format'
+import * as memoryFit from '../../lib/memory-fit'
 import * as display from './download-display'
 import { repoDisplayName } from '../../lib/turn-stats-line'
 import type { PullProgress } from '../../lib/types'
@@ -25,7 +26,8 @@ const hooks = {
   useRef(initial: any) { const slot = cursor++; if (!(slot in slots)) slots[slot] = { current: initial }; return slots[slot] },
   useEffect() {},
 }
-const imports = { react: hooks, 'react/jsx-runtime': jsx, clsx, '../../lib/icons': { Icon: () => null }, '../ui': { Button }, '../../lib/engine': format, '../../lib/turn-stats-line': { repoDisplayName }, './download-display': display }
+const { MemoryFitBadge } = load('MemoryFitBadge.tsx', { 'react/jsx-runtime': jsx, clsx, '../../lib/engine-format': format, '../../lib/memory-fit': memoryFit })
+const imports = { react: hooks, 'react/jsx-runtime': jsx, clsx, '../../lib/icons': { Icon: () => null }, '../ui': { Button }, '../../lib/engine': format, '../../lib/turn-stats-line': { repoDisplayName }, './download-display': display, './MemoryFitBadge': { MemoryFitBadge }, '../../lib/memory-fit': memoryFit }
 const { PullRow, HubRow } = load('ModelRows.tsx', imports)
 const { DownloadCentre } = load('DownloadCentre.tsx', { react: hooks, 'react/jsx-runtime': jsx, '../../lib/types': {}, './ModelRows': { PullRow }, './download-display': display, '../ui': { Button } })
 const base: PullProgress = { repo: 'Org/Example', revision: null, state: 'running', phase: 'Downloading Org/Example', receivedBytes: 1024 ** 3, totalBytes: 4 * 1024 ** 3, lastLine: null, message: null, startedAt: 0, finishedAt: null, updatedAt: Date.now(), bytesPerSecond: 1024 ** 2, etaSeconds: 120 }
