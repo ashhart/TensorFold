@@ -5,7 +5,6 @@ const catalog = @import("cuda_kernels.zig");
 pub const Kernel = catalog.Kernel;
 pub const kernels = catalog.kernels;
 pub const runtime = @import("cuda_runtime.zig").runtime;
-const stagger = @import("cuda_runtime.zig").stagger;
 const engines_build = @import("cuda_engines.zig");
 const engines = engines_build.engines;
 const flashnextModule = engines_build.flashnextModule;
@@ -39,7 +38,6 @@ fn familyWith(b: *std.Build, target: std.Build.ResolvedTarget, core_opt: std.bui
     // Transcribe's audio encoder, which the nemotron family's audio rows come from
     const nemo_audio = b.createModule(.{ .root_source_file = b.path("zig/src/families/nemo_audio/nemo_audio.zig"), .target = target, .optimize = fam_opt, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core } } });
     nemotron.addImport("nemo_audio", nemo_audio);
-    nemotron.addImport("living", living);
     const qwen35 = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/cuda.zig"), .target = target, .optimize = fam_opt, .link_libc = true });
     qwen35.addImport("living", living);
     qwen35.addImport("nemotron", nemotron);
@@ -98,13 +96,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         fatbin(b, tool, version.?, catalog.standalone[1], sms),
         fatbin(b, tool, version.?, catalog.standalone[2], sms),
     } else .{ null, null };
-    const exl3_quant_image = if (nvcc) |tool| fatbin(b, tool, version orelse blk: {
-        const run = b.addSystemCommand(&.{ tool, "--version" });
-        run.has_side_effects = true;
-        break :blk run.captureStdOut(.{});
-    }, catalog.standalone[3], sms) else null;
-    const exl3_cuda = @import("cuda_runtime.zig").runtime(b, target, optimize, &.{});
-    @import("exl3_quant.zig").cudaTargets(b, target, optimize, exl3_cuda, exl3_quant_image);
+    @import("exl3_quant.zig").cudaSetup(b, target, optimize, nvcc, version, sms);
     const cuda = @import("cuda_runtime.zig").runtimeWithTargets(b, target, optimize, if (nvcc != null or prebuilt != null) &images else &.{}, null, if (nvcc != null and prebuilt == null) sms else "");
     const mods = family(b, target, optimize, cuda, draft_ids);
     @import("ergo_contract.zig").targets(b, target, optimize, cuda, mods.core);

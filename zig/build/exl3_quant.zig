@@ -154,6 +154,25 @@ pub fn engineModule(
     });
 }
 
+/// Builds the optional standalone CUDA fatbin (when nvcc is set) and registers EXL3 quantizer targets.
+pub fn cudaSetup(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    nvcc: ?[]const u8,
+    version: ?std.Build.LazyPath,
+    sms: []const u8,
+) void {
+    const catalog = @import("cuda_kernels.zig");
+    const image = if (nvcc) |tool| @import("cuda_fatbin.zig").fatbin(b, tool, version orelse blk: {
+        const run = b.addSystemCommand(&.{ tool, "--version" });
+        run.has_side_effects = true;
+        break :blk run.captureStdOut(.{});
+    }, catalog.standalone[3], sms) else null;
+    const exl3_cuda = @import("cuda_runtime.zig").runtime(b, target, optimize, &.{});
+    cudaTargets(b, target, optimize, exl3_cuda, image);
+}
+
 /// Registers CUDA EXL3 quantizer library (`exl3-quant-lib`), GPU tests (`test-exl3-quant-gpu`), and compile check.
 pub fn cudaTargets(
     b: *std.Build,
