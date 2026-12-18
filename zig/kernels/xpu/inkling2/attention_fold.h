@@ -1,6 +1,9 @@
 #ifndef PV_BLOCK
 #define PV_BLOCK(i) (i)  // the order of a tile's 16-key blocks in P.V: a contract control plants another
 #endif
+#ifndef V_UNREAD_ZERO
+#define V_UNREAD_ZERO 1  // rows outside a tile's keys zeroed before P.V: a contract control leaves them
+#endif
 #ifndef FOLD_CHUNK
 #define FOLD_CHUNK(i, n) (i)  // the order a work-group folds its row's n chunks in: a control plants last to first
 #endif
@@ -182,6 +185,15 @@ KERNEL(128) void NAME(global const ushort *Q, global const ushort *KC, global co
           if (kt + cb * 16 > pos_last || kt + cb * 16 + 15 < tile_lo) continue;
           uint8 vw;
           intel_sub_group_2d_block_read_transform_16b_16r16x1c((global void *)vbase, wbytes, ring, pitch, (int2)(sg * 16, (kt + cb * 16) % ring), (private uint *)&vw);
+          // Rows outside [tile_lo, pos_last] may not be written by this open: P is 0 there, but 0 x NaN is NaN.
+          if (V_UNREAD_ZERO && (kt + cb * 16 < tile_lo || kt + cb * 16 + 15 > pos_last)) {
+#pragma unroll
+            for (int i = 0; i < 8; i++) {  // vw[i]: rows 2i (low half) and 2i + 1 (high half)
+              const int r = kt + cb * 16 + 2 * i;
+              const bool dead_lo = r < tile_lo || r > pos_last, dead_hi = r + 1 < tile_lo || r + 1 > pos_last;
+              ((private uint *)&vw)[i] &= (dead_lo ? 0u : 0xFFFFu) | (dead_hi ? 0u : 0xFFFF0000u);
+            }
+          }
 #pragma unroll
           for (int t = 0; t < NT; t++) {
             if (!live[t]) continue;

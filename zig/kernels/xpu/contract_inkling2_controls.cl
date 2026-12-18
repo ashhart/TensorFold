@@ -108,3 +108,30 @@
 #undef NH
 #undef KU
 #undef QSLM
+
+// The rows outside a tile's keys left as read: unwritten ring rows reach P.V, where 0 x NaN is NaN.
+#undef V_UNREAD_ZERO
+#define V_UNREAD_ZERO 0
+#define NAME tf_ctl_ink2_attn_unread
+#define NT 2
+#define KU 1
+#include "attention_body.h"
+#undef NAME
+#undef NT
+#undef KU
+#undef V_UNREAD_ZERO
+
+// The same in the prompt fold.
+#define V_UNREAD_ZERO 0
+#define NAME tf_ctl_ink2_attn_pf_unread
+#define NT 1
+#define NH 4
+#define KU 1
+#define QSLM 1
+#include "attention_fold.h"
+#undef NAME
+#undef NT
+#undef NH
+#undef KU
+#undef QSLM
+#undef V_UNREAD_ZERO
