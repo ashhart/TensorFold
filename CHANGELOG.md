@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41(metal): carry replay suffix floor through attention metadata (#3672, thanks @gilby)
+
 core(zero_trust): add slowloris body-rate, bind policy, and monotonic-TTL HMAC rendezvous contracts
 
 Add native 100% bit-exact Mistral 5 Nano BF16/MXFP4 inference support to the standalone Vulkan engine (`engines/vulkan_tf`).
