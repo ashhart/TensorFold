@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(cow_prefix): add zero-copy CoW agent prefix KV tree with lineage-isolated rollback and zero-on-reclaim (#10005)
+
 - core: add tool-call boilerplate prewarm planner and bounded loop guard (#10056)
 
 - core(graph_tp): add CUDA-graph-safe fixed-order TP AllReduce protocol and C1 pipeline planner (#10001)
