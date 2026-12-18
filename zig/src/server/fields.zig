@@ -238,7 +238,7 @@ pub fn thinkingFields(cx: *Cx, body: Value, levels: []const []const u8) errors.R
     if (kw_object and !has_enable) if (thinkingSwitch(if (kwargs) |k| k.get("thinking") else null)) |sw| {
         enable = .{ .bool = sw };
     };
-    // DeepSeek/GLM/Kimi switch with top-level ``thinking``; OpenRouter/Hermes use ``reasoning: {enabled, effort}``.
+    // DeepSeek/GLM/Kimi use top-level ``thinking``; OpenRouter/Hermes use ``reasoning: {enabled, effort}``.
     const reasoning = if (body.get("reasoning")) |r| (if (r == .object) r else null) else null;
     const reason_on: ?bool = if (reasoning) |r| (if (r.get("enabled")) |on| (if (on == .bool) on.bool else null) else null) else null;
     const top: ?bool = if (enable == null) thinkingSwitch(body.get("thinking")) orelse reason_on else null;
@@ -269,7 +269,7 @@ pub fn thinkingFields(cx: *Cx, body: Value, levels: []const []const u8) errors.R
     return out;
 }
 
-/// ``reasoning_effort`` or ``reasoning.effort``, where `"auto"` names no effort: the request leaves the field unset.
+/// ``reasoning_effort`` or ``reasoning.effort``; `"auto"` names no effort, leaving the field unset.
 fn effortField(fields: Value, key: []const u8) ?Value {
     const e = fields.field(key) orelse return null;
     return if (e == .string and std.mem.eql(u8, e.string, "auto")) null else e;
