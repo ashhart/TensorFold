@@ -215,3 +215,16 @@ test "minimax_m3 config: the flat converted form, softmax scores, init blocks, a
         try std.testing.expectError(x.err, parse(std.testing.allocator, bytes));
     }
 }
+
+test "minimax_m3 config: the served width defaults to the checkpoint's topk and is bounded by it" {
+    var c: Config = .{ .topk = 4 };
+    try std.testing.expectEqual(@as(usize, 4), c.served()); // unset --moe-top-k freezes the checkpoint's width
+    c.moe_topk = 2;
+    try std.testing.expectEqual(@as(usize, 2), c.served());
+    c.moe_topk = c.topk;
+    try std.testing.expectEqual(@as(usize, 4), c.served());
+    c.moe_topk = c.topk + 1;
+    try std.testing.expectError(error.UnsupportedMiniMaxExperts, validate(&c));
+    c.moe_topk = c.topk;
+    try validate(&c);
+}
