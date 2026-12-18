@@ -194,6 +194,14 @@ pub fn refusesRecall(model_type: []const u8) bool {
     return if (find(model_type)) |entry| entry.refuses_recall else false;
 }
 
+/// Refuses `--hc-cascade*` before dispatching early-exit Metal families that skip the shared post-Qwen4 gate.
+pub fn earlyHcCascadeRefusal(o: api.Open) ?[]const u8 {
+    for ([_][]const u8{ "fish_omni", "zonos3", "ace_music_v1_flash", "kimi_k3", "kimi_k31", "mistral_large5", "nemochonk" }) |t| {
+        if (std.mem.eql(u8, o.model_type, t)) return o.hcCascadeRefusal();
+    }
+    return null;
+}
+
 test "Metal capabilities: family table lists every unique model_type in families order" {
     try std.testing.expectEqual(entries.len, families.len);
     for (entries, 0..) |entry, i| {
