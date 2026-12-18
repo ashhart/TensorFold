@@ -133,14 +133,19 @@ fn rawLeak(a: std.mem.Allocator, bytes: []const u8, root: []const u8) !bool {
 fn read(comptime T: type, bytes: []const u8, at: usize) T {
     return std.mem.readInt(T, bytes[at..][0..@sizeOf(T)], .little);
 }
-const SectionRange = struct { start: usize, end: usize, exempt: bool };
+const em_cuda: u16 = 190;
+const shf_merc: u64 = 0x1000_0000;
+const SectionRange = struct { start: usize, end: usize, exempt: bool, merc_base: bool, merc_alias: bool };
 fn rangeLessThan(_: void, lhs: SectionRange, rhs: SectionRange) bool {
-    return lhs.start < rhs.start;
+    if (lhs.start != rhs.start) return lhs.start < rhs.start;
+    if (lhs.end != rhs.end) return lhs.end < rhs.end;
+    return @intFromBool(lhs.merc_alias) < @intFromBool(rhs.merc_alias);
 }
 fn inspectElf(a: std.mem.Allocator, bytes: []const u8, exec: ?*std.ArrayList([2]usize)) !void {
     if (!std.mem.startsWith(u8, bytes, "\x7fELF")) return;
     if (bytes.len < 64) return error.BadElf;
     if (bytes[4] != 2 or bytes[5] != 1) return error.UnsupportedElf;
+    const allow_merc_alias = exec == null and read(u16, bytes, 18) == em_cuda;
     const at = std.math.cast(usize, read(u64, bytes, 40)) orelse return error.BadElf;
     const size: usize = read(u16, bytes, 58);
     const count: usize = read(u16, bytes, 60);
@@ -166,11 +171,28 @@ fn inspectElf(a: std.mem.Allocator, bytes: []const u8, exec: ?*std.ArrayList([2]
         const len = std.math.cast(usize, read(u64, bytes, h + 32)) orelse return error.BadElf;
         const tail = std.math.add(usize, off, len) catch return error.BadElf;
         if (tail > bytes.len or off < 64 or (off < end and tail > at)) return error.BadElf;
-        try ranges.append(a, .{ .start = off, .end = tail, .exempt = kind == 1 and flags & 4 != 0 and flags & 1 == 0 });
+        const non_exec = flags & 4 == 0;
+        const merc_base = allow_merc_alias and non_exec and kind == 1 and flags & shf_merc == 0;
+        const merc_alias = allow_merc_alias and non_exec and kind >= 0x7000_0000 and kind <= 0x7fff_ffff and flags & shf_merc != 0;
+        try ranges.append(a, .{
+            .start = off,
+            .end = tail,
+            .exempt = kind == 1 and flags & 4 != 0 and flags & 1 == 0,
+            .merc_base = merc_base,
+            .merc_alias = merc_alias,
+        });
     }
     std.mem.sort(SectionRange, ranges.items, {}, rangeLessThan);
+    var paired = false;
     for (ranges.items, 0..) |r, i| {
-        if (i > 0 and ranges.items[i - 1].end > r.start) return error.BadElf;
+        if (i > 0 and ranges.items[i - 1].end > r.start) {
+            const prev = ranges.items[i - 1];
+            const exact_merc_pair = !paired and prev.merc_base and r.merc_alias and prev.start == r.start and prev.end == r.end;
+            if (!exact_merc_pair) return error.BadElf;
+            paired = true;
+        } else {
+            paired = false;
+        }
         if (exec) |list| if (r.exempt) try list.append(a, .{ r.start, r.end });
     }
     var names: []const u8 = &.{};

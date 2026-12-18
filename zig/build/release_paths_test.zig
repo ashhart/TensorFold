@@ -151,7 +151,7 @@ fn compressedFatbin(text: []const u8) ![]u8 {
     defer a.free(plain);
     return compressedElfFatbin(plain);
 }
-fn compressedElfFatbin(plain: []const u8) ![]u8 {
+pub fn compressedElfFatbin(plain: []const u8) ![]u8 {
     var frame: std.ArrayList(u8) = .empty;
     defer frame.deinit(a);
     try frame.appendSlice(a, "\x28\xb5\x2f\xfd\xa0");
@@ -346,8 +346,8 @@ test "release paths: a Mach-O code signature's hash bytes skip the path heuristi
     @memcpy(plain[160..][0..word.len], word);
     try std.testing.expectError(error.PrivateBuildPath, paths.check(a, &plain, root));
 }
-const SectionSpec = struct { kind: u32, flags: u64, data: []const u8 };
-fn elfWithSections(specs: []const SectionSpec) ![]u8 {
+pub const SectionSpec = struct { kind: u32, flags: u64, data: []const u8 };
+pub fn elfWithSections(specs: []const SectionSpec) ![]u8 {
     const names = "\x00.shstrtab\x00.sec\x00";
     var cursor: usize = 64;
     const names_at = cursor;
@@ -400,10 +400,10 @@ fn encoded(text: []const u8, mode: usize) ![]u8 {
     }
     return bytes;
 }
-fn sectionHeader(bytes: []const u8, index: usize) usize {
+pub fn sectionHeader(bytes: []const u8, index: usize) usize {
     return @as(usize, @intCast(std.mem.readInt(u64, bytes[40..48], .little))) + 64 * index;
 }
-fn sectionExtent(bytes: []u8, h: usize, off: u64, len: u64) void {
+pub fn sectionExtent(bytes: []u8, h: usize, off: u64, len: u64) void {
     std.mem.writeInt(u64, bytes[h + 24 ..][0..8], off, .little);
     std.mem.writeInt(u64, bytes[h + 32 ..][0..8], len, .little);
 }
@@ -592,4 +592,8 @@ test "release paths: exemptions contain complete raw spans from every wide view"
             }
         }
     }
+}
+
+comptime {
+    _ = @import("release_paths_cuda_test.zig");
 }
