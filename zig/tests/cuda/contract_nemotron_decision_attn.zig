@@ -157,7 +157,7 @@ pub const Case = struct {
 
     pub fn run(self: *Case) !void {
         const tiles = self.tile.len / 2 - @intFromBool(self.control);
-        try self.k.attention(self.rig.s, self.dev[0], self.dev[1], self.dev[2], self.out, self.dev[3], self.dev[4], tiles, H, KV, scale());
+        try self.k.attention(self.rig.s, self.dev[0], self.dev[1], self.dev[2], self.out, self.dev[3], self.dev[4], tiles, self.rows, H, KV, scale());
         try self.rig.s.synchronize();
     }
 

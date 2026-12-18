@@ -123,41 +123,4 @@ extern "C" __global__ void __launch_bounds__(NT) tf_nd_readout(const __nv_bfloat
     if (threadIdx.x == 0) O[blockIdx.x] = rbf(s);
 }
 
-namespace tf_prefill_attention {
-
-// One segment's rows over its trunk's p0 keys and its own W rows (no mask): the bidirectional pattn body.
-template <int D, int WARPS, int HPC, int NS>
-__device__ __forceinline__ void
-nd_rows(const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ kc, const __nv_bfloat16* __restrict__ vc,
-        __nv_bfloat16* __restrict__ out, int p0, int W, int H, int HK, int G, float scale, int first, int skip) {
-    constexpr bool causal = false;
-    constexpr const int* PT = nullptr;  // contiguous keys
-    constexpr long long PS = 0;
-    constexpr int PTOK = 1;
-    constexpr bool P256 = false, HPAGED = false, F8 = false, HM = false;  // bf16 keys, row-major
-    constexpr bool IDS = false;
-    constexpr int PN = 0;
-    constexpr int CAP = 0;
-    const float *ks = nullptr, *vs = nullptr;
-    const int HO = H;
-    auto first_row = [=] { return first; };
-#include "prefill_attention_rows.cuh"
-}
-
-// Packed segments: SEG[s] = (row0, rows, trunk row0, trunk rows); TILE[b] = (segment, first row); keys trunk ++ own.
-template <int D, int WARPS, int HPC, int NS>
-__global__ void __launch_bounds__(32 * WARPS, 1)
-nd_seg_kernel(const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ kc, const __nv_bfloat16* __restrict__ vc,
-              __nv_bfloat16* __restrict__ out, const int4* __restrict__ SEG, const int2* __restrict__ TILE, int H, int HK, int G,
-              float scale) {
-    const int2 t = TILE[blockIdx.x];
-    const int4 s = SEG[t.x];
-    const int64_t at = (int64_t)s.x * H * D, kat = (int64_t)s.z * HK * D;
-    nd_rows<D, WARPS, HPC, NS>(q + at, kc + kat, vc + kat, out + at, s.w, s.y, H, HK, G, scale, t.y, s.x - s.z - s.w);
-}
-
-template __global__ void nd_seg_kernel<128, 8, 4, 8>(const __nv_bfloat16* __restrict__, const __nv_bfloat16* __restrict__,
-                                                      const __nv_bfloat16* __restrict__, __nv_bfloat16* __restrict__,
-                                                      const int4* __restrict__, const int2* __restrict__, int, int, int, float);
-
-}  // namespace tf_prefill_attention
+#include "nemotron_decision_bf16attn.cuh"

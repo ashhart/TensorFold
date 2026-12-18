@@ -4,12 +4,11 @@ const cuda = @import("cuda");
 const threads = 256;
 const max_width = 16 * threads;
 
-/// nd_seg_kernel<128, 8, 4, 8>: eight warps as four query heads by two 16-row tiles.
+/// tf_nd16_attn: eight warps as four query heads by two 16-row tiles over one key head (32 heads of 128, 8 key heads).
 const Seg = struct {
-    const sym = "_ZN20tf_prefill_attention13nd_seg_kernelILi128ELi8ELi4ELi8EEEvPK13__nv_bfloat16S3_S3_PS1_PK4int4PK4int2iiif";
-    const heads_per_block = 4;
+    const sym = "tf_nd16_attn";
     pub const rows_per_block = 32;
-    const smem: u32 = 8 * 32 * 16 * 16; // eight 32-key slots of 128 dims
+    const smem: u32 = 2 * 2 * 64 * 128 * 2; // two stages of 64 keys, K and V, 128 bf16 each
 };
 
 pub const rows_per_tile = Seg.rows_per_block;
@@ -97,15 +96,14 @@ pub const Kernels = struct {
     }
 
     /// Bidirectional GQA over packed segments: seg int4 [segments], tile int2 [tiles] (`tiles` blocks of 32 rows).
-    pub fn attention(k: *const Kernels, s: cuda.Stream, q: u64, kk: u64, v: u64, out: u64, seg: u64, tile: u64, tiles: usize, heads: usize, kv_heads: usize, scale: f32) !void {
+    pub fn attention(k: *const Kernels, s: cuda.Stream, q: u64, kk: u64, v: u64, out: u64, seg: u64, tile: u64, tiles: usize, rows: usize, heads: usize, kv_heads: usize, scale: f32) !void {
         if (tiles == 0) return;
-        const group = heads / kv_heads;
-        if (group % Seg.heads_per_block != 0) return error.UnsupportedShape;
+        if (heads != 32 or kv_heads != 8) return error.UnsupportedShape;
         var a: cuda.Args = .{};
         for ([_]u64{ q, kk, v, out, seg, tile }) |p| a.add(p);
-        for ([_]usize{ heads, kv_heads, group }) |n| a.add(int(n));
+        a.add(int(rows));
         a.add(scale);
-        try go(k.seg_fn, s, tiles, heads / Seg.heads_per_block, threads, Seg.smem, &a);
+        try go(k.seg_fn, s, tiles, kv_heads, threads, Seg.smem, &a);
     }
 };
 

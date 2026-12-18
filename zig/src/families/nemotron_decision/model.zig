@@ -133,7 +133,7 @@ pub const Model = struct {
             try m.k.addRms(s, b.h, if (i == 0) null else b.y, l.attn_norm, b.x, null, n, h, c.eps);
             try m.linear(b.x, l.qkv, b.qkv, n, c.qkv(), h);
             try m.k.rope(s, b.qkv, p.pos, m.cos, m.sin, m.qscale, b.q, b.kk, b.v, n, c.heads, c.kv_heads);
-            try m.k.attention(s, b.q, b.kk, b.v, b.x, p.seg, p.tile, p.tiles, c.heads, c.kv_heads, scale);
+            try m.k.attention(s, b.q, b.kk, b.v, b.x, p.seg, p.tile, p.tiles, n, c.heads, c.kv_heads, scale);
             try m.linear(b.x, l.o, b.y, n, h, hd);
             try m.k.addRms(s, b.h, b.y, l.mlp_norm, b.x, null, n, h, c.eps);
             var r: usize = 0;
