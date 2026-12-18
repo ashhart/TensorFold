@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+mla(cuda): add 16-key-stage wider-chunk decode attention kernels and mla-k16w contract suite
+
 - core: add 3-tier adaptive residency, Engram SSD, auto-HW probe, and hetero cluster planner (Slice 01) (#10028)
 
 - qwen,cuda: wire Jacobian lens recording with safe ring and media ownership (#10098, refs #3788)
