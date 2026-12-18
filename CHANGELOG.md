@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ernie5_5: split two-rank DSpark head and Markov picks across vocabulary halves (#8618, thanks @Bizuayeu)
+
 - nanbeige43(cuda): add DFlash2 speculative drafter with exact target verification (#7673, thanks @jschmied)
 
 - perf(hip): tile exact Flash Next scores and stripe selection on gfx1151 (#8057, thanks @AbrahamCete)
