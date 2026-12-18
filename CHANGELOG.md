@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: add deterministic zero-bubble continuous batching slot compactor and chunked prefill/decode slicer.
+
 - Core: add bounded-memory 512K-context SHA-256 exact prefix-block radix index with collision-proof verification.
 
 - Core: add deterministic speculative draft-tree topology pruner, ancestor masks, and concurrency-aware budget allocator.
