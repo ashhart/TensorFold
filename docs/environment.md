@@ -477,6 +477,7 @@ stops the start with the variable, the supplied text and the accepted forms.
 | `TF_FLASHNEXT_GPU_TOPK` | Exactly `0` or `1`; default on |
 | `TF_FLASHNEXT_BATCH_GDN_WIDE` | Exactly `0` or `1`; default off. Metal batch segments of 8 or 16 rows use non-replay GDN when enabled |
 | `TF_FLASHNEXT_GDN_FUSED` | Exactly `0` or `1`; default on |
+| `TF_FLASHNEXT_GDN_FAST_WY` | Exactly `0` or `1`; default off (set blank or whitespace is refused). On CUDA single-lane prefill (`rows >= 64`, without in-pass marks or pending-row logs), `1` enables chunkwise WY TF32 tensor-core GDN recurrence (`fn_gdn_wy_prep` / `fn_gdn_wy_recur`) using `logf`/`expf`, which is lossy and not bit-exact with `main`. Unset and `0` keep the bit-exact `fn_gdn_rows_prompt` path |
 | `TF_FLASHNEXT_GDN_VSPLIT` | Exactly `0` or `1`; default off. On CUDA `qwen4_moe` single-rank prefill (`rows >= 64`), `1` runs bit-exact parallel-V recurrence `fn_gdn_chain_v8` (grid `32x8`, `gdn_tpr::tree<2>` order) with in-pass snapshot cut support |
 | `TF_FLASHNEXT_HEAD_MXFP8` | Exactly `0` or `1`; default off. `1` asks for the BF16 lm_head re-coded to MXFP8 (E4M3 codes, one UE8M0 scale per 32 inputs) at load; it is a host contract only, so every Flash Next backend refuses `1` by name at start-up, before the checkpoint or a device opens. Unset and `0` keep today's BF16 head |
 | `TF_FLASHNEXT_GDN_CHAIN_TPR` | Exactly `0` or `1`; default off: opt into the two-thread reduction for ordinary recurrence rows below 64 |

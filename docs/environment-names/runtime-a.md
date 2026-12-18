@@ -84,6 +84,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_FLASHNEXT_FUSED_SPLIT` | release, tool, test | other |
 | `TF_FLASHNEXT_GATHER_EARLY` | release, tool, test | other |
 | `TF_FLASHNEXT_GDN_CHAIN_TPR` | release, tool, test | other |
+| `TF_FLASHNEXT_GDN_FAST_WY` | release, tool, test | other |
 | `TF_FLASHNEXT_GDN_FUSED` | release, tool, test | other |
 | `TF_FLASHNEXT_GDN_LANES` | release, tool, test | other |
 | `TF_FLASHNEXT_GDN_VSPLIT` | release, tool, test | other |

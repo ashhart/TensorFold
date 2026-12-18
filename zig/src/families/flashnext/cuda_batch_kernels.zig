@@ -66,6 +66,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const Forms = struct {
             gdn_fused: bool = true, // TF_FLASHNEXT_GDN_FUSED
             gdn_vsplit: bool = false, // TF_FLASHNEXT_GDN_VSPLIT
+            gdn_fast_wy: bool = false, // TF_FLASHNEXT_GDN_FAST_WY
             routed_plan: bool = false, // TF_FLASHNEXT_ROUTED_PLAN
             gdn_chain_tpr: bool = false, // TF_FLASHNEXT_GDN_CHAIN_TPR
             hc_fuse: bool = true, // TF_FLASHNEXT_HC_FUSE
@@ -80,6 +81,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return .{
                     .gdn_fused = @import("cuda_gdn_fused.zig").NS(S).on(),
                     .gdn_vsplit = @import("sys").environment.read(bool, "TF_FLASHNEXT_GDN_VSPLIT", false) catch false,
+                    .gdn_fast_wy = @import("sys").environment.read(bool, "TF_FLASHNEXT_GDN_FAST_WY", false) catch false,
                     .routed_plan = routedPlan(),
                     .gdn_chain_tpr = @import("cuda_gdn.zig").NS(S).chainTpr(),
                     .hc_fuse = @import("cuda_batch_hc.zig").NS(S).on(),
@@ -246,10 +248,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 k.gdn = try Gdn.load(k.batch, "");
                 k.gdn_h8 = try Gdn.load(k.batch, "_h8");
                 k.gdn_prompt = try k.batch.function("fn_gdn_rows_prompt");
-                k.gdn_wy_prep = try k.batch.function("fn_gdn_wy_prep");
-                const wy_recur = try k.batch.function("fn_gdn_wy_recur");
-                try wy_recur.allowDynamicShared(3 * 32 * 132 * 4 + 2 * 32 * 36 * 4 + 32 * 4);
-                k.gdn_wy_recur = wy_recur;
+                if (k.forms.gdn_fast_wy) {
+                    k.gdn_wy_prep = try k.batch.function("fn_gdn_wy_prep");
+                    const wy_recur = try k.batch.function("fn_gdn_wy_recur");
+                    try wy_recur.allowDynamicShared(@import("cuda_batch_gdn_launch.zig").NS(S).wy_recur_smem);
+                    k.gdn_wy_recur = wy_recur;
+                }
                 k.front_log = try k.batch.function("fn_gdn_front_log");
                 k.chain_late = try k.batch.function("fn_gdn_rows_late");
                 k.lanes_keep = try k.batch.function("fn_gdn_lanes_keep");
@@ -420,6 +424,29 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         test {
             _ = @import("cuda_int4_experts.zig").NS(S);
+        }
+
+        test "TF_FLASHNEXT_GDN_FAST_WY defaults off and gates chunkwise WY dispatch" {
+            const sys = @import("sys");
+            const launch = @import("cuda_batch_gdn_launch.zig").NS(S);
+            const defaults: Forms = .{};
+            try std.testing.expect(!defaults.gdn_fast_wy);
+            if (sys.getenv("TF_FLASHNEXT_GDN_FAST_WY") == null) {
+                try std.testing.expect(!Forms.resolve().gdn_fast_wy);
+            }
+            try std.testing.expect(!try sys.environment.value(bool, "TF_FLASHNEXT_GDN_FAST_WY", null, false));
+            try std.testing.expect(!try sys.environment.value(bool, "TF_FLASHNEXT_GDN_FAST_WY", "0", false));
+            try std.testing.expect(try sys.environment.value(bool, "TF_FLASHNEXT_GDN_FAST_WY", "1", false));
+            const room = launch.wy_row_bytes;
+            try std.testing.expect(!launch.useFastWy(false, true, 64, false, true, true, true, room));
+            try std.testing.expect(launch.useFastWy(true, true, 64, false, true, true, true, room));
+            try std.testing.expect(!launch.useFastWy(true, false, 64, false, true, true, true, room));
+            try std.testing.expect(!launch.useFastWy(true, true, 63, false, true, true, true, room));
+            try std.testing.expect(!launch.useFastWy(true, true, 64, true, true, true, true, room));
+            try std.testing.expect(!launch.useFastWy(true, true, 64, false, false, true, true, room));
+            try std.testing.expect(!launch.useFastWy(true, true, 64, false, true, false, true, room));
+            try std.testing.expect(!launch.useFastWy(true, true, 64, false, true, true, false, room));
+            try std.testing.expect(!launch.useFastWy(true, true, 64, false, true, true, true, room - 1));
         }
     };
 }

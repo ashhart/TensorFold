@@ -72,6 +72,9 @@ equal the default path's, so replies and tokens can change. [Environment validat
 - `TF_ANE_COLUMNS` (a non-zero count): Qwen3.8-27B and Flash Next on Metal run that many prompt columns on the Neural
   Engine in fp16. On Flash Next these are whole 64-column groups of the prompt shared expert's gate and up columns.
   The load line reports `exact_output_qualified=false`.
+- `TF_FLASHNEXT_GDN_FAST_WY` (`1`): Flash Next on CUDA runs single-lane prompt GDN (`rows >= 64`) on the chunkwise WY
+  TF32 tensor-core path (`fn_gdn_wy_prep` / `fn_gdn_wy_recur`) using `logf`/`expf`, which is lossy and not bit-exact
+  with `main`; default `0` keeps the bit-exact `fn_gdn_rows_prompt` path.
 - `TF_QWEN4_EXPERT_BLOCKS` (`1`): Qwen4 TFP6 packs on Metal before M5 run the routed and shared experts by column
   block, with each 128-column block of activations quantized to int8 first; the default kernels there keep fp32
   activations. `TF_QWEN4_EXPERT_BLOCKS_CHECK=1` logs how many 16-bit words differ and refuses nothing.

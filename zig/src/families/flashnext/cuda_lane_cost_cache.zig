@@ -225,6 +225,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             v |= @as(u64, f.fact_rows & 0xffff) << 20;
             v |= @as(u64, @intFromBool(f.readout_fused)) << 36;
             v |= @as(u64, @intFromBool(f.gdn_vsplit)) << 37;
+            v |= @as(u64, @intFromBool(f.gdn_fast_wy)) << 38;
             return v;
         }
 
@@ -365,6 +366,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const base: kernels.Forms = .{};
             const other = kernels.Forms{ .gdn_fused = false, .readout_rows = 128, .fact_rows = 32, .readout_fused = false };
             try std.testing.expect(formsBits(base) != formsBits(other));
+            try std.testing.expect(formsBits(base) != formsBits(kernels.Forms{ .gdn_fast_wy = true }));
             const big = formsBits(kernels.Forms{ .readout_rows = std.math.maxInt(usize) });
             try std.testing.expect(big != formsBits(kernels.Forms{ .readout_rows = 64 }));
             try std.testing.expectEqual(@as(u64, 0xffff), (big >> 4) & 0xffff); // the field's 16 bits hold "never"

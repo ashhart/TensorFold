@@ -275,7 +275,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         try self.copy(keep.hist, self.seq.conv[li].ptr, (gdn.taps - 1) * cd * 2);
                     }
                     // every row's conv, norms and gates, the recurrence, then the gated norm
-                    const fast_wy = self.lanes.len == 0 and n >= 64 and !marks.inPass(self) and keep.log == 0 and h.nv == gdn.nv and self.k.gdn_wy_prep != null and s.slots * dims * 4 >= gdn_launch.wy_row_bytes;
+                    const fast_wy = gdn_launch.useFastWy(self.k.forms.gdn_fast_wy, self.lanes.len == 0, n, marks.inPass(self), keep.log == 0, h.nv == gdn.nv, self.k.gdn_wy_prep != null and self.k.gdn_wy_recur != null, s.slots * dims * 4);
                     const fast_gdn = !fast_wy and self.lanes.len == 0 and n >= 64 and !marks.inPass(self) and keep.log == 0 and h.nv == gdn.nv and self.k.gdn_prompt != null;
                     const vsplit = !fast_wy and !fast_gdn and self.lanes.len == 0 and n >= 64 and keep.log == 0 and h.eql(.full) and self.k.gdn_vsplit != null;
                     const fused = !fast_wy and !fast_gdn and !vsplit and self.lanes.len == 0 and (n >= 64 or marks.inPass(self)) and self.k.forms.gdn_fused;
