@@ -86,17 +86,18 @@ pub const Vae = struct {
 
     const col_buf_bytes: usize = 256 << 20;
 
-    fn takeRaw(v: *Vae, name: []const u8) !u64 {
-        const t = try v.ck.get(name);
-        if (t.dtype != .bf16) return error.UnexpectedTensor;
-        const b = try cuda.DeviceBuffer.fromHost(v.d, t.bytes);
-        errdefer {
-            var o = b;
-            o.free();
-        }
+    fn uploadOwned(v: *Vae, bytes: []const u8) !u64 {
+        var b = try cuda.DeviceBuffer.fromHost(v.d, bytes);
+        errdefer b.free();
         try v.buffers.append(v.gpa, b);
         v.bytes += b.len;
         return b.ptr;
+    }
+
+    fn takeRaw(v: *Vae, name: []const u8) !u64 {
+        const t = try v.ck.get(name);
+        if (t.dtype != .bf16) return error.UnexpectedTensor;
+        return v.uploadOwned(t.bytes);
     }
 
     fn takeNorm(v: *Vae, prefix: []const u8) !NormWeight {
@@ -108,7 +109,7 @@ pub const Vae = struct {
         };
     }
 
-    fn takeConv3x3(v: *Vae, w_name: []const u8, b_name: []const u8, c_out: usize, c_in: usize) !ConvWeight {
+    pub fn takeConv3x3(v: *Vae, w_name: []const u8, b_name: []const u8, c_out: usize, c_in: usize) !ConvWeight {
         const tw = try v.ck.get(w_name);
         const tb = try v.ck.get(b_name);
         const expected = c_out * c_in * 9;
@@ -126,15 +127,9 @@ pub const Vae = struct {
                 }
             }
         }
-        const bw = try cuda.DeviceBuffer.fromHost(v.d, std.mem.sliceAsBytes(tmp));
-        errdefer {
-            var o = bw;
-            o.free();
-        }
-        try v.buffers.append(v.gpa, bw);
-        v.bytes += bw.len;
+        const bw = try v.uploadOwned(std.mem.sliceAsBytes(tmp));
         const bb = try v.takeRaw(b_name);
-        return .{ .w = bw.ptr, .b = bb, .c_out = c_out, .c_in = c_in };
+        return .{ .w = bw, .b = bb, .c_out = c_out, .c_in = c_in };
     }
 
     fn takeConv1x1(v: *Vae, w_name: []const u8, b_name: []const u8, c_out: usize, c_in: usize) !ConvWeight {
@@ -229,12 +224,8 @@ pub const Vae = struct {
         const base = std.fs.path.basename(vae_path);
         try v.ck.add(dir, base);
 
-        const bs = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(&latent_shift));
-        try v.buffers.append(gpa, bs);
-        v.shift_dev = bs.ptr;
-        const bsc = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(&latent_scale));
-        try v.buffers.append(gpa, bsc);
-        v.scale_dev = bsc.ptr;
+        v.shift_dev = try v.uploadOwned(std.mem.sliceAsBytes(&latent_shift));
+        v.scale_dev = try v.uploadOwned(std.mem.sliceAsBytes(&latent_scale));
 
         // Decoder weights
         v.post_quant_conv = try v.takeConv1x1("post_quant_conv.weight", "post_quant_conv.bias", 32, 32);
