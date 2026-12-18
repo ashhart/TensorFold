@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tests: use portable `sys.env` helpers in Windows-compiled host test roots (`lane_start_host.zig`, `cuda_policy_clock_host.zig`) instead of unguarded POSIX `setenv`/`unsetenv`.
+
 drama3: add chunked codec path with drained reuse and lane-attributed errors
 
 perf(hip): pair gfx1151 affine WMMA prefill row tiles
