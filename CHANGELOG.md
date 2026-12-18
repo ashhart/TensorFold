@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+inkling2(xpu): fold prompt-tile attention chunks in registers without register spill
+
 - server(tests): check Ling-3.2-flash reasoning and tool calls (#8994, thanks @ajensenwaud)
 
 nemotron(cuda): support NVFP4 audio transcription spans and quantization layout checks
