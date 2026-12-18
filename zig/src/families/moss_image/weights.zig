@@ -8,11 +8,13 @@ const host = @import("host.zig");
 const names = @import("weight_names.zig");
 const Ref = @import("../../core/qwen_vl/weights.zig").Ref;
 
-pub const Block = names.Block(Ref);
+/// A joint block: attention projections, fused qkv, the MLP's (hidden | gate) and its down projection, then the norms.
+pub const Block = struct { q: Ref, k: Ref, v: Ref, qkv: Ref, o: Ref, up_gate: Ref, down: Ref, norm1: Ref, norm2: Ref, q_norm: Ref, k_norm: Ref };
 pub const TextBlock = names.TextBlock(Ref);
 
 pub const Weights = struct {
     ck: ck.Checkpoint,
+    qkv_buf: mtl.Buffer,
     blocks: [cfg.layers]Block,
     text: [cfg.text_layers]TextBlock,
     text_in: Ref,
@@ -26,6 +28,7 @@ pub const Weights = struct {
     modulation: host.Weights,
 
     pub fn deinit(w: *Weights) void {
+        w.qkv_buf.deinit();
         w.ck.deinit();
     }
 };
@@ -94,9 +97,35 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, dir: []const
         std.log.err("moss image: the checkpoint has {d} transformer tensors; this family reads {d}", .{ ckp.tensors.count(), names.expected_tensors });
         return error.UnexpectedTensors;
     }
+    // Pack each joint block's q, k, v into one [3*H, H] bf16 slab so non-LoRA blocks run one fused QKV GEMM.
+    const mat_bytes = cfg.hidden * cfg.hidden * 2;
+    const block_bytes = 3 * mat_bytes;
+    const qkv_buf = try device.buffer(cfg.layers * block_bytes, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
+    const dst = qkv_buf.contents();
+    var blocks: [cfg.layers]Block = undefined;
+    for (loaded.blocks, &blocks, 0..) |lb, *b, i| {
+        const base = i * block_bytes;
+        @memcpy(dst[base..][0..mat_bytes], lb.q.addr()[0..mat_bytes]);
+        @memcpy(dst[base + mat_bytes ..][0..mat_bytes], lb.k.addr()[0..mat_bytes]);
+        @memcpy(dst[base + 2 * mat_bytes ..][0..mat_bytes], lb.v.addr()[0..mat_bytes]);
+        b.* = .{
+            .q = lb.q,
+            .k = lb.k,
+            .v = lb.v,
+            .qkv = .{ .buf = qkv_buf, .off = base },
+            .o = lb.o,
+            .up_gate = lb.up_gate,
+            .down = lb.down,
+            .norm1 = lb.norm1,
+            .norm2 = lb.norm2,
+            .q_norm = lb.q_norm,
+            .k_norm = lb.k_norm,
+        };
+    }
     return .{
         .ck = ckp,
-        .blocks = loaded.blocks,
+        .qkv_buf = qkv_buf,
+        .blocks = blocks,
         .text = loaded.text,
         .text_in = loaded.text_in,
         .text_in_b = loaded.text_in_b,

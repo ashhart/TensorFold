@@ -33,7 +33,7 @@ const default_guidance: f32 = 3;
 const default_seed: u64 = 42;
 
 /// The body fields this route answers; `quality` and every other key are refused by name.
-const served_fields = [_][]const u8{ "model", "prompt", "n", "size", "response_format", "negative_prompt", "seed", "steps", "guidance", "stream", "preview_interval", "loras" };
+const served_fields = [_][]const u8{ "model", "prompt", "n", "size", "response_format", "negative_prompt", "seed", "steps", "guidance", "stream", "preview_interval", "loras", "sampler", "teacache", "cfg_stop" };
 /// The most runtime LoRAs one request stacks.
 const max_loras = 8;
 
@@ -50,6 +50,9 @@ pub const Plan = struct {
     stream: bool,
     preview_interval: u32,
     loras: []const api.LoraPick = &.{},
+    sampler: ?api.ImageSampler = null,
+    teacache: ?f32 = null,
+    cfg_stop: ?f32 = null,
 };
 
 /// `loras`: a list of adapter names, or of {"name": ..., "scale": ...} (scale 1 when left out).
@@ -249,7 +252,27 @@ pub fn prepare(srv: *Server, cx: *Cx, cap: api.ImageInfo, raw: Value) errors.Ref
         value.* = (seed orelse default_seed) + @as(u64, @intCast(index));
     }
     const loras = try lorasOf(cx, cap, raw);
-    return .{ .prompt = prompt_ids, .negative = negative_ids, .width = width, .height = height, .steps = steps, .guidance = guidance, .seeds = seeds, .count = @intCast(count), .stream = stream, .preview_interval = interval, .loras = loras };
+    var sampler: ?api.ImageSampler = null;
+    if (raw.get("sampler")) |v| {
+        if (!cap.fast_sampling) return cx.refuse("sampler is not supported by this image engine");
+        const name = v.str() orelse return cx.refuse("sampler must be one of: euler, dpmpp_2m");
+        if (std.mem.eql(u8, name, "euler")) sampler = .euler else if (std.mem.eql(u8, name, "dpmpp_2m")) sampler = .dpmpp_2m else return cx.refuse("sampler must be one of: euler, dpmpp_2m");
+    }
+    var teacache: ?f32 = null;
+    if (raw.get("teacache")) |v| {
+        if (!cap.fast_sampling) return cx.refuse("teacache is not supported by this image engine");
+        const given = v.float64() orelse return cx.refuse("teacache must be a number from 0 to 1");
+        if (!std.math.isFinite(given) or given < 0 or given > 1) return cx.refuse("teacache must be a number from 0 to 1");
+        teacache = @floatCast(given);
+    }
+    var cfg_stop: ?f32 = null;
+    if (raw.get("cfg_stop")) |v| {
+        if (!cap.fast_sampling) return cx.refuse("cfg_stop is not supported by this image engine");
+        const given = v.float64() orelse return cx.refuse("cfg_stop must be a number from 0 to 1");
+        if (!std.math.isFinite(given) or given < 0 or given > 1) return cx.refuse("cfg_stop must be a number from 0 to 1");
+        cfg_stop = @floatCast(given);
+    }
+    return .{ .prompt = prompt_ids, .negative = negative_ids, .width = width, .height = height, .steps = steps, .guidance = guidance, .seeds = seeds, .count = @intCast(count), .stream = stream, .preview_interval = interval, .loras = loras, .sampler = sampler, .teacache = teacache, .cfg_stop = cfg_stop };
 }
 
 fn imageRequest(srv: *Server, plan: Plan, seed: u64, result: *api.ImageResult, png: *std.ArrayList(u8)) api.ImageRequest {
@@ -265,6 +288,9 @@ fn imageRequest(srv: *Server, plan: Plan, seed: u64, result: *api.ImageResult, p
         .png = png,
         .alloc = srv.gpa,
         .loras = plan.loras,
+        .sampler = plan.sampler,
+        .teacache = plan.teacache,
+        .cfg_stop = plan.cfg_stop,
     };
 }
 

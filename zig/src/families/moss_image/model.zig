@@ -6,6 +6,7 @@ const host = @import("host.zig");
 const wts = @import("weights.zig");
 const ks = @import("kernels.zig");
 const tf = @import("transformer.zig");
+const lora_mod = @import("metal_lora.zig");
 const Ref = @import("../../core/qwen_vl/weights.zig").Ref;
 
 const H = cfg.hidden;
@@ -17,11 +18,11 @@ const half = D / 2;
 pub const Scratch = struct {
     parts: [17]usize,
 
-    fn mul(a: usize, b: usize) error{ScratchOverflow}!usize {
+    pub fn mul(a: usize, b: usize) error{ScratchOverflow}!usize {
         return std.math.mul(usize, a, b) catch error.ScratchOverflow;
     }
 
-    fn add(a: usize, b: usize) error{ScratchOverflow}!usize {
+    pub fn add(a: usize, b: usize) error{ScratchOverflow}!usize {
         return std.math.add(usize, a, b) catch error.ScratchOverflow;
     }
 
@@ -50,6 +51,17 @@ pub const Scratch = struct {
 
 pub const Timing = tf.Timing;
 
+pub const Sampler = enum { euler, dpmpp_2m };
+
+pub const StepOpts = struct {
+    sampler: Sampler = .euler,
+    prev_dt: f32 = 0,
+    teacache: f32 = 0,
+    step_index: usize = 0,
+    total_steps: usize = 1,
+    write_preview: bool = false,
+};
+
 /// A refined prompt: its rows after the refiner [rows, 3072] bf16, and the rotary tables of the image and its rows.
 pub const Prompt = struct {
     rows: usize,
@@ -62,11 +74,11 @@ pub const Prompt = struct {
         p.text.deinit();
     }
 
-    fn cos(p: *const Prompt) Ref {
+    pub fn cos(p: *const Prompt) Ref {
         return .{ .buf = p.rope, .off = 0 };
     }
 
-    fn sin(p: *const Prompt, image: usize) Ref {
+    pub fn sin(p: *const Prompt, image: usize) Ref {
         return .{ .buf = p.rope, .off = (image + p.rows) * half * 4 };
     }
 };
@@ -82,6 +94,8 @@ pub const Model = struct {
     rows: usize,
     columns: usize,
     scratch: mtl.Buffer,
+    /// Bytes `scratch` holds; a smaller picture's views fit inside it.
+    capacity: usize,
     // bf16 rows: the stream, a norm's output, q k v, the heads side by side, a projection's output
     x: Ref,
     xn: Ref,
@@ -104,8 +118,26 @@ pub const Model = struct {
     vel: Ref,
     ctx: Ref,
     mods: Ref,
+    /// Persistent modulation buffer (55 KiB), untouched when pair scratch re-slices `scratch`.
+    mods_buf: mtl.Buffer,
+    /// GPU-resident fp32 latents, optional preview latents, and DPM++ 2M prev velocity [image * channels] f32.
+    lat_f32_buf: mtl.Buffer,
+    preview_f32_buf: mtl.Buffer,
+    prev_v_buf: mtl.Buffer,
+    lat_f32_cap: usize = 0,
+    /// Lazy TeaCache buffer (only allocated when teacache > 0): prev_mod, xin, res_c, res_u, l1_part.
+    tc_buf: ?mtl.Buffer = null,
+    tc_cap: usize = 0,
+    tc_valid: bool = false,
+    tc_was_pair: bool = false,
+    tc_accum: f32 = 0,
+    tc_skipped: u32 = 0,
     /// The timestep `mods` holds, if any.
     timestep: ?f32 = null,
+    /// Runtime LoRA overlays (metal_lora.zig), created on first non-empty request; null runs weights alone.
+    lora: ?*lora_mod.Bank = null,
+    targets: std.StringHashMapUnmanaged(lora_mod.Target) = .empty,
+    names: std.heap.ArenaAllocator = undefined,
 
     /// The transformer of folder `dir`, with scratch for prompts of up to `max_text` rows and a width x height image.
     pub fn load(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, dir: []const u8, max_text: usize, width: usize, height: usize) !*Model {
@@ -120,24 +152,183 @@ pub const Model = struct {
         }
         const t = try gpa.create(Model);
         errdefer gpa.destroy(t);
-        t.* = .{ .gpa = gpa, .device = device, .queue = undefined, .k = undefined, .w = undefined, .max_text = max_text, .image = image, .rows = g.rows, .columns = g.columns, .scratch = undefined, .x = undefined, .xn = undefined, .qr = undefined, .kr = undefined, .vr = undefined, .att = undefined, .y = undefined, .ug = undefined, .s = undefined, .q = undefined, .k_ = undefined, .v = undefined, .sums = undefined, .lat = undefined, .vel = undefined, .ctx = undefined, .mods = undefined };
+        t.* = .{ .gpa = gpa, .device = device, .queue = undefined, .k = undefined, .w = undefined, .max_text = max_text, .image = image, .rows = g.rows, .columns = g.columns, .scratch = undefined, .capacity = scratch_bytes, .x = undefined, .xn = undefined, .qr = undefined, .kr = undefined, .vr = undefined, .att = undefined, .y = undefined, .ug = undefined, .s = undefined, .q = undefined, .k_ = undefined, .v = undefined, .sums = undefined, .lat = undefined, .vel = undefined, .ctx = undefined, .mods = undefined, .mods_buf = undefined, .lat_f32_buf = undefined, .preview_f32_buf = undefined, .prev_v_buf = undefined, .lat_f32_cap = 0 };
         t.queue = try device.queue();
         errdefer t.queue.deinit();
         t.k = try ks.Kernels.load(gpa, device);
         errdefer t.k.deinit();
         t.w = try wts.load(gpa, io, device, dir);
         errdefer t.w.deinit();
-        t.scratch = try device.buffer(scratch_bytes, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
+        const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+        t.scratch = try device.buffer(scratch_bytes, opts);
+        errdefer t.scratch.deinit();
+        t.mods_buf = try device.buffer(host.vectors * H * 2, opts);
+        errdefer t.mods_buf.deinit();
+        const f32_bytes = try Scratch.mul(image, cfg.channels * 4);
+        t.lat_f32_buf = try device.buffer(f32_bytes, opts);
+        errdefer t.lat_f32_buf.deinit();
+        t.preview_f32_buf = try device.buffer(f32_bytes, opts);
+        errdefer t.preview_f32_buf.deinit();
+        t.prev_v_buf = try device.buffer(f32_bytes, opts);
+        errdefer t.prev_v_buf.deinit();
+        t.lat_f32_cap = f32_bytes;
+        t.place(plan);
+        t.mods = .{ .buf = t.mods_buf, .off = 0 };
+        @memset(halves(t.vec(.ones), H), host.bf16(1.0));
+        t.names = .init(gpa);
+        errdefer t.names.deinit();
+        try t.mapTargets();
+        return t;
+    }
+
+    fn target(t: *Model, name: []const u8, w: Ref, bias_ref: ?Ref, n: usize, k: usize) !void {
+        const a = t.names.allocator();
+        var buf: [112]u8 = undefined;
+        const stored = try t.w.ck.get(try std.fmt.bufPrint(&buf, "{s}.weight", .{name}));
+        if (stored.dtype != .bf16 or stored.rank != 2 or stored.shape[0] != n or stored.shape[1] != k) return error.UnexpectedTensor;
+        const dots = try a.dupe(u8, name);
+        const v: lora_mod.Target = .{ .module = dots, .w = w, .bias = bias_ref, .n = n, .k = k, .bytes = stored.host(u8) };
+        try t.targets.put(a, dots, v);
+        const under = try a.dupe(u8, name);
+        std.mem.replaceScalar(u8, under, '.', '_');
+        try t.targets.put(a, under, v);
+    }
+
+    fn mapTargets(t: *Model) !void {
+        var buf: [96]u8 = undefined;
+        for (t.w.blocks, 0..) |b, i| {
+            const ps = .{ .{ "q", b.q, H, H }, .{ "k", b.k, H, H }, .{ "v", b.v, H, H }, .{ "o", b.o, H, H }, .{ "ffn_up_gate", b.up_gate, 2 * F, H }, .{ "ffn_down", b.down, H, F } };
+            inline for (ps) |p| try t.target(try std.fmt.bufPrint(&buf, "layers.{d}.proj.{s}", .{ i, p[0] }), p[1], null, p[2], p[3]);
+        }
+        for (t.w.text, 0..) |b, i| {
+            const ps = .{ .{ "qkv", b.qkv, b.qkv_b, 3 * H, H }, .{ "proj", b.proj, b.proj_b, H, H }, .{ "ffn_up", b.up, b.up_b, F, H }, .{ "ffn_gate", b.gate, b.gate_b, F, H }, .{ "ffn_down", b.down, b.down_b, H, F } };
+            inline for (ps) |p| try t.target(try std.fmt.bufPrint(&buf, "text_embedder.blocks.{d}.{s}", .{ i, p[0] }), p[1], p[2], p[3], p[4]);
+        }
+        try t.target("text_embedder.proj", t.w.text_in, t.w.text_in_b, H, cfg.context);
+        try t.target("video_embedder", t.w.video_in, t.w.video_in_b, H, cfg.channels);
+        try t.target("final_linear_video", t.w.final_out, null, cfg.channels, H);
+    }
+
+    /// The LoRAs (adapter names and scales) every later forward runs; empty runs the base weights alone.
+    pub fn useLoras(t: *Model, io: std.Io, dir: []const u8, picks: []const lora_mod.Pick) !void {
+        if (t.lora == null) {
+            if (picks.len == 0) return;
+            t.lora = try lora_mod.Bank.init(t.gpa, io, t.device, dir, &t.targets);
+        }
+        try t.lora.?.select(picks, &t.targets);
+    }
+
+    fn hasLora(t: *const Model, w: Ref) bool {
+        const b = t.lora orelse return false;
+        return b.uses(w) != null;
+    }
+
+    pub fn hasActiveLora(t: *const Model) bool {
+        const b = t.lora orelse return false;
+        return b.active.count() > 0;
+    }
+
+    /// Copy initial fp32 latents [image * 128] into GPU-resident scratch and reset sampler/TeaCache state.
+    pub fn loadLatents(t: *Model, latents: []const f32) !void {
+        const count = t.image * cfg.channels;
+        if (latents.len != count) return error.LatentRows;
+        @memcpy(floats(.{ .buf = t.lat_f32_buf }, count), latents);
+        t.tc_valid = false;
+        t.tc_was_pair = false;
+        t.tc_accum = 0;
+        t.tc_skipped = 0;
+    }
+
+    /// Read GPU-resident fp32 latents [image * 128] back to host after denoising.
+    pub fn readLatents(t: *const Model, out: []f32) void {
+        const count = t.image * cfg.channels;
+        @memcpy(out[0..count], floats(.{ .buf = t.lat_f32_buf }, count));
+    }
+
+    /// Read GPU-resident clean preview latents [image * 128] after a step with `write_preview = true`.
+    pub fn readPreview(t: *const Model, out: []f32) void {
+        const count = t.image * cfg.channels;
+        @memcpy(out[0..count], floats(.{ .buf = t.preview_f32_buf }, count));
+    }
+
+    pub fn linear(t: *const Model, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, M: usize, N: usize, K: usize) void {
+        if (t.lora) |b| if (b.uses(w)) |list| {
+            const s = b.sumsRef();
+            t.k.linearSums(e, x, w, s, M, N, K);
+            b.add(&t.k, e, list, x, s, M, N, K);
+            t.k.roundBf16(e, s, y, M, N);
+            return;
+        };
+        t.k.linear(e, x, w, y, M, N, K);
+    }
+
+    pub fn linearBias(t: *const Model, e: mtl.ComputeEncoder, x: Ref, w: Ref, bias_ref: Ref, y: Ref, M: usize, N: usize, K: usize) void {
+        if (t.lora) |b| if (b.uses(w)) |list| {
+            const s = b.sumsRef();
+            t.k.linearSums(e, x, w, s, M, N, K);
+            b.add(&t.k, e, list, x, s, M, N, K);
+            ks.bias(e, t.k.get("mi_bias"), s, bias_ref, y, M, N);
+            return;
+        };
+        t.k.linearBias(e, x, w, bias_ref, t.sums, y, M, N, K);
+    }
+
+    /// Scratch for a width x height image from now on: the buffer kept, zeroed as a new one is, when the image fits.
+    pub fn resize(t: *Model, width: usize, height: usize) !void {
+        const g = try cfg.grid(width, height);
+        const image = try Scratch.mul(g.rows, g.columns);
+        const plan = try Scratch.of(t.max_text, image);
+        const need = try plan.bytes();
+        if (need > t.capacity) {
+            const grown = try t.device.buffer(need, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
+            t.scratch.deinit();
+            t.scratch = grown;
+            t.capacity = need;
+        } else @memset(t.scratch.contents()[0..need], 0);
+        const f32_bytes = try Scratch.mul(image, cfg.channels * 4);
+        if (f32_bytes > t.lat_f32_cap) {
+            const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+            const g1 = try t.device.buffer(f32_bytes, opts);
+            errdefer g1.deinit();
+            const g2 = try t.device.buffer(f32_bytes, opts);
+            errdefer g2.deinit();
+            const g3 = try t.device.buffer(f32_bytes, opts);
+            t.lat_f32_buf.deinit();
+            t.preview_f32_buf.deinit();
+            t.prev_v_buf.deinit();
+            t.lat_f32_buf = g1;
+            t.preview_f32_buf = g2;
+            t.prev_v_buf = g3;
+            t.lat_f32_cap = f32_bytes;
+        }
+        t.tc_valid = false;
+        t.image = image;
+        t.rows = g.rows;
+        t.columns = g.columns;
+        t.timestep = null;
+        t.place(plan);
+        t.mods = .{ .buf = t.mods_buf, .off = 0 };
+        @memset(halves(t.vec(.ones), H), host.bf16(1.0));
+    }
+
+    pub fn place(t: *Model, plan: Scratch) void {
         var at: usize = 0;
         const views = [_]*Ref{ &t.x, &t.xn, &t.qr, &t.kr, &t.vr, &t.att, &t.y, &t.ug, &t.s, &t.q, &t.k_, &t.v, &t.sums, &t.lat, &t.vel, &t.ctx, &t.mods };
         for (views, plan.parts) |view, n| {
             view.* = .{ .buf = t.scratch, .off = at };
             at += std.mem.alignForward(usize, n, 256);
         }
-        return t;
+        t.mods = .{ .buf = t.mods_buf, .off = 0 };
     }
 
     pub fn deinit(t: *Model) void {
+        if (t.lora) |b| b.deinit();
+        if (t.tc_buf) |b| b.deinit();
+        t.names.deinit();
+        t.prev_v_buf.deinit();
+        t.preview_f32_buf.deinit();
+        t.lat_f32_buf.deinit();
+        t.mods_buf.deinit();
         t.scratch.deinit();
         t.w.deinit();
         t.k.deinit();
@@ -145,15 +336,15 @@ pub const Model = struct {
         t.gpa.destroy(t);
     }
 
-    fn floats(r: Ref, n: usize) []f32 {
+    pub fn floats(r: Ref, n: usize) []f32 {
         return @as([*]f32, @ptrCast(@alignCast(r.addr())))[0..n];
     }
 
-    fn halves(r: Ref, n: usize) []u16 {
+    pub fn halves(r: Ref, n: usize) []u16 {
         return @as([*]u16, @ptrCast(@alignCast(r.addr())))[0..n];
     }
 
-    fn vec(t: *const Model, which: host.Vector) Ref {
+    pub fn vec(t: *const Model, which: host.Vector) Ref {
         return t.mods.at(@backingInt(which) * H * 2);
     }
 
@@ -170,6 +361,7 @@ pub const Model = struct {
         @memcpy(halves(t.ctx, embeds.len), embeds);
         @memset(halves(t.vec(.ones), H), host.bf16(1.0));
         const started = mtl.clock.seconds();
+        if (t.lora) |b| try b.ensureScratch(T, @max(3 * H, F));
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const cb = t.queue.commandBuffer();
@@ -189,15 +381,42 @@ pub const Model = struct {
         const spent = try t.modulate(timestep);
         t.embed(p, latents);
         const N = R + p.rows;
+        if (t.lora) |b| try b.ensureScratch(N, 2 * F);
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const cb = t.queue.commandBuffer();
         const e = cb.compute(.serial);
-        var pass: Pass = .{ .t = t, .p = p, .enc = e };
-        try tf.forwardPass(&pass, R, N, skip);
+        t.linearBias(e, t.lat, t.w.video_in, t.w.video_in_b, t.x, R, H, cfg.channels);
+        var started_blocks = false;
+        for (t.w.blocks, 0..) |b, i| {
+            if (skip == i) continue;
+            if (!started_blocks) {
+                t.norm(e, N, b.norm1, .{ .scale = .scale_a, .shift = .shift_a });
+                started_blocks = true;
+            } else {
+                t.gateAddNorm(e, N, .gate_f, b.norm1, .{ .scale = .scale_a, .shift = .shift_a });
+            }
+            t.blockBody(e, b, N, p.cos(), p.sin(R));
+        }
+        if (started_blocks) {
+            t.gateAddNorm(e, R, .gate_f, t.w.final_norm, .{ .scale = .scale_out, .shift = .shift_out });
+        } else {
+            t.norm(e, R, t.w.final_norm, .{ .scale = .scale_out, .shift = .shift_out });
+        }
+        t.linear(e, t.xn, t.w.final_out, t.vel, R, cfg.channels, H);
         const timing = try finish(cb, e, started, spent);
         for (velocity, halves(t.vel, velocity.len)) |*o, v| o.* = host.widen(v);
         return timing;
+    }
+
+    /// One batched CFG step on GPU-resident latents (41 shared layers batched, Euler or DPM++ 2M, optional TeaCache).
+    pub fn stepPair(t: *Model, p_c: *const Prompt, p_u: *const Prompt, timestep: f32, skip: ?usize, guidance: f32, dt: f32, sigma_next: f32, opts: StepOpts) !Timing {
+        return @import("model_step.zig").stepPair(t, p_c, p_u, timestep, skip, guidance, dt, sigma_next, opts);
+    }
+
+    /// One single-branch step on GPU-resident latents (guidance == 1.0 or dynamic CFG-stop late step).
+    pub fn stepSingle(t: *Model, p: *const Prompt, timestep: f32, skip: ?usize, dt: f32, sigma_next: f32, opts: StepOpts) !Timing {
+        return @import("model_step.zig").stepSingle(t, p, timestep, skip, dt, sigma_next, opts);
     }
 
     /// For checks: the embedding, each kept block alone on its block of `inputs`, then the final layer on the last.
@@ -207,6 +426,7 @@ pub const Model = struct {
         _ = try tf.validateSteps(R, p.rows, latents.len, velocity.len, skip, inputs.len, rows.len);
         _ = try t.modulate(timestep);
         t.embed(p, latents);
+        if (t.lora) |b| try b.ensureScratch(N, 2 * F);
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         var pass: Pass = .{ .t = t, .p = p };
@@ -215,7 +435,7 @@ pub const Model = struct {
     }
 
     /// The shared modulation for `timestep`, made on the host unless it already holds it; the seconds it took.
-    fn modulate(t: *Model, timestep: f32) !f64 {
+    pub fn modulate(t: *Model, timestep: f32) !f64 {
         if (t.timestep == timestep) return 0;
         const started = mtl.clock.seconds();
         const vectors: *[host.vectors][H]u16 = @ptrCast(@alignCast(t.mods.addr()));
@@ -231,7 +451,7 @@ pub const Model = struct {
         @memcpy(halves(t.x.at(t.image * H * 2), p.rows * H), halves(.{ .buf = p.text }, p.rows * H));
     }
 
-    fn finish(cb: mtl.CommandBuffer, e: mtl.ComputeEncoder, started: f64, spent: f64) !Timing {
+    pub fn finish(cb: mtl.CommandBuffer, e: mtl.ComputeEncoder, started: f64, spent: f64) !Timing {
         e.end();
         cb.commit();
         cb.wait();
@@ -242,134 +462,57 @@ pub const Model = struct {
         return .{ .wall = mtl.clock.seconds() - started, .gpu = cb.gpuSeconds(), .host = spent };
     }
 
-    const Pass = struct {
-        t: *Model,
-        p: *const Prompt,
-        cb: ?mtl.CommandBuffer = null,
-        enc: ?mtl.ComputeEncoder = null,
+    const Pass = @import("model_pass.zig").Pass;
 
-        fn slot(ps: *const Pass, which: tf.Slot, rows: usize) Ref {
-            const t = ps.t;
-            return switch (which) {
-                .x => t.x,
-                .xn => t.xn,
-                .qr => t.qr,
-                .kr => t.kr,
-                .vr => t.vr,
-                .att => t.att,
-                .y => t.y,
-                .ug => t.ug,
-                .ug_gate => t.ug.at(rows * F * 2),
-                .ug_pair => t.ug.at(F * 2),
-                .s => t.s,
-                .lat => t.lat,
-                .vel => t.vel,
-                .ctx => t.ctx,
-            };
-        }
+    const Modulated = tf.Modulated;
 
-        fn normW(ps: *const Pass, which: tf.NormWeight) Ref {
-            const w = &ps.t.w;
-            return switch (which) {
-                .block_norm1 => |i| w.blocks[i].norm1,
-                .block_norm2 => |i| w.blocks[i].norm2,
-                .text_norm1 => |i| w.text[i].norm1,
-                .text_norm2 => |i| w.text[i].norm2,
-                .final_norm => w.final_norm,
-            };
-        }
+    /// xn = the RMSNorm of the stream's `rows` rows with weight `w`, then modulated when given.
+    pub fn norm(t: *const Model, e: mtl.ComputeEncoder, rows: usize, w: Ref, m: ?Modulated) void {
+        const s = if (m) |v| t.vec(v.scale) else t.vec(.ones);
+        const b = if (m) |v| t.vec(v.shift) else t.vec(.ones);
+        ks.norm(e, t.k.get("mi_norm"), t.x, w, s, b, t.xn, rows, H, cfg.eps, m != null);
+    }
 
-        fn weight(ps: *const Pass, which: tf.Weight) Ref {
-            const w = &ps.t.w;
-            return switch (which) {
-                .block_q => |i| w.blocks[i].q,
-                .block_k => |i| w.blocks[i].k,
-                .block_v => |i| w.blocks[i].v,
-                .block_o => |i| w.blocks[i].o,
-                .block_up_gate => |i| w.blocks[i].up_gate,
-                .block_down => |i| w.blocks[i].down,
-                .final_out => w.final_out,
-            };
-        }
+    /// x += y gated by shared vector `gate` (ones: plain).
+    pub fn gateAdd(t: *const Model, e: mtl.ComputeEncoder, rows: usize, gate: host.Vector) void {
+        ks.gateAdd(e, t.k.get("mi_gate_add"), t.x, t.y, t.vec(gate), rows, H);
+    }
 
-        fn biasedW(ps: *const Pass, which: tf.BiasedWeight) struct { Ref, Ref } {
-            const w = &ps.t.w;
-            return switch (which) {
-                .text_in => .{ w.text_in, w.text_in_b },
-                .video_in => .{ w.video_in, w.video_in_b },
-                .text_qkv => |i| .{ w.text[i].qkv, w.text[i].qkv_b },
-                .text_proj => |i| .{ w.text[i].proj, w.text[i].proj_b },
-                .text_up => |i| .{ w.text[i].up, w.text[i].up_b },
-                .text_gate => |i| .{ w.text[i].gate, w.text[i].gate_b },
-                .text_down => |i| .{ w.text[i].down, w.text[i].down_b },
-            };
-        }
+    /// q k v rows of `stride` to normed, rotated heads in q, k_, v.
+    pub fn heads(t: *const Model, e: mtl.ComputeEncoder, qr: Ref, kr: Ref, vr: Ref, stride: usize, nq: Ref, nk: Ref, cos: Ref, sin: Ref, rows: usize) void {
+        ks.heads(e, t.k.get("mi_qk"), qr, kr, vr, nq, nk, cos, sin, t.q, t.k_, t.v, rows, cfg.heads, stride, cfg.eps);
+    }
 
-        pub fn beginStep(ps: *Pass) !void {
-            const cb = ps.t.queue.commandBuffer();
-            ps.cb = cb;
-            ps.enc = cb.compute(.serial);
-        }
+    /// x += y gated by shared vector `gate`, then RMSNorm + modulation into xn; bit-exact to gateAdd + norm.
+    pub fn gateAddNorm(t: *const Model, e: mtl.ComputeEncoder, rows: usize, gate: host.Vector, w: Ref, m: ?Modulated) void {
+        const s = if (m) |v| t.vec(v.scale) else t.vec(.ones);
+        const b = if (m) |v| t.vec(v.shift) else t.vec(.ones);
+        ks.gateAddNorm(e, t.k.get("mi_gate_add_norm"), t.x, t.y, t.vec(gate), w, s, b, t.xn, rows, H, cfg.eps, m != null);
+    }
 
-        pub fn endStep(ps: *Pass) !void {
-            const cb = ps.cb.?;
-            const e = ps.enc.?;
-            ps.enc = null;
-            ps.cb = null;
-            _ = try finish(cb, e, 0, 0);
-        }
+    /// s = situ(hidden, gate) of rows `stride` apart.
+    pub fn situ(t: *const Model, e: mtl.ComputeEncoder, hidden: Ref, gate: Ref, rows: usize, stride: usize) void {
+        ks.situV4(e, t.k.get("mi_situ_v4"), hidden, gate, t.s, rows, F, stride);
+    }
 
-        pub fn loadStream(ps: *Pass, input: []const u16) !void {
-            @memcpy(halves(ps.t.x, input.len), input);
+    /// Joint block body assuming `xn` already holds norm1(x); leaves FFN output in `y` for fused gate_f + next norm1.
+    pub fn blockBody(t: *const Model, e: mtl.ComputeEncoder, b: wts.Block, rows: usize, cos: Ref, sin: Ref) void {
+        if (t.hasLora(b.q) or t.hasLora(b.k) or t.hasLora(b.v)) {
+            t.linear(e, t.xn, b.q, t.qr, rows, H, H);
+            t.linear(e, t.xn, b.k, t.kr, rows, H, H);
+            t.linear(e, t.xn, b.v, t.vr, rows, H, H);
+            t.heads(e, t.qr, t.kr, t.vr, H, b.q_norm, b.k_norm, cos, sin, rows);
+        } else {
+            t.k.linear(e, t.xn, b.qkv, t.ug, rows, 3 * H, H);
+            t.heads(e, t.ug, t.ug.at(H * 2), t.ug.at(2 * H * 2), 3 * H, b.q_norm, b.k_norm, cos, sin, rows);
         }
-
-        pub fn saveStream(ps: *Pass, out: []u16) !void {
-            @memcpy(out, halves(ps.t.x, out.len));
-        }
-
-        pub fn norm(ps: *Pass, w: tf.NormWeight, rows: usize, m: ?tf.Modulated) !void {
-            const t = ps.t;
-            const s = if (m) |v| t.vec(v.scale) else t.vec(.ones);
-            const b = if (m) |v| t.vec(v.shift) else t.vec(.ones);
-            ks.norm(ps.enc.?, t.k.get("mi_norm"), t.x, ps.normW(w), s, b, t.xn, rows, H, cfg.eps, m != null);
-        }
-
-        pub fn linear(ps: *Pass, src: tf.Slot, w: tf.Weight, dst: tf.Slot, rows: usize, n: usize, k: usize) !void {
-            ps.t.k.linear(ps.enc.?, ps.slot(src, rows), ps.weight(w), ps.slot(dst, rows), rows, n, k);
-        }
-
-        pub fn linearBias(ps: *Pass, src: tf.Slot, w: tf.BiasedWeight, dst: tf.Slot, rows: usize, n: usize, k: usize) !void {
-            const wb = ps.biasedW(w);
-            ps.t.k.linearBias(ps.enc.?, ps.slot(src, rows), wb[0], wb[1], ps.t.sums, ps.slot(dst, rows), rows, n, k);
-        }
-
-        pub fn jointAttend(ps: *Pass, layer: usize, rows: usize) !void {
-            const t = ps.t;
-            const b = t.w.blocks[layer];
-            const e = ps.enc.?;
-            ks.heads(e, t.k.get("mi_qk"), t.qr, t.kr, t.vr, b.q_norm, b.k_norm, ps.p.cos(), ps.p.sin(t.image), t.q, t.k_, t.v, rows, cfg.heads, H, cfg.eps);
-            t.k.attention(e, t.q, t.k_, t.v, t.att, rows, cfg.heads);
-        }
-
-        pub fn textAttend(ps: *Pass, layer: usize, rows: usize) !void {
-            const t = ps.t;
-            const b = t.w.text[layer];
-            const e = ps.enc.?;
-            const rope = t.image * half * 4;
-            ks.heads(e, t.k.get("mi_qk"), t.ug, t.ug.at(H * 2), t.ug.at(2 * H * 2), b.q_norm, b.k_norm, ps.p.cos().at(rope), ps.p.sin(t.image).at(rope), t.q, t.k_, t.v, rows, cfg.heads, 3 * H, cfg.eps);
-            t.k.attention(e, t.q, t.k_, t.v, t.att, rows, cfg.heads);
-        }
-
-        pub fn gateAdd(ps: *Pass, rows: usize, gate: host.Vector) !void {
-            const t = ps.t;
-            ks.gateAdd(ps.enc.?, t.k.get("mi_gate_add"), t.x, t.y, t.vec(gate), rows, H);
-        }
-
-        pub fn situ(ps: *Pass, hidden: tf.Slot, gate: tf.Slot, rows: usize, stride: usize) !void {
-            const t = ps.t;
-            ks.situ(ps.enc.?, t.k.get("mi_situ"), ps.slot(hidden, rows), ps.slot(gate, rows), t.s, rows, F, stride);
-        }
-    };
+        t.k.attention(e, t.q, t.k_, t.v, t.att, rows, cfg.heads);
+        t.linear(e, t.att, b.o, t.y, rows, H, H);
+        t.gateAddNorm(e, rows, .gate_a, b.norm2, .{ .scale = .scale_f, .shift = .shift_f });
+        t.linear(e, t.xn, b.up_gate, t.ug, rows, 2 * F, H);
+        t.situ(e, t.ug, t.ug.at(F * 2), rows, 2 * F);
+        t.linear(e, t.s, b.down, t.y, rows, H, F);
+    }
 };
 
 test "scratch for a 1024 x 1024 image after prompts of up to 4,096 rows" {
