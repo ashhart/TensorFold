@@ -49,6 +49,18 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
             .{ .name = "diffusion_cuda", .module = diff_mod },
         },
     });
+    const id46_host = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/ideogram46/cuda.zig"),
+        .target = host,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "cuda", .module = cuda },
+            .{ .name = "core", .module = mods.core },
+            .{ .name = "tokenizer", .module = mods.tokenizer },
+            .{ .name = "diffusion_cuda", .module = diff_mod },
+        },
+    });
     const diff_scratch = b.createModule(.{
         .root_source_file = b.path("zig/tests/diffusion_scratch.zig"),
         .target = host,
@@ -58,11 +70,21 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
             .{ .name = "diffusion_cuda", .module = diff_mod },
             .{ .name = "cuda", .module = cuda },
             .{ .name = "qwen_image", .module = qi_host },
+            .{ .name = "ideogram46", .module = id46_host },
         },
     });
     const diff_scratch_run = b.addRunArtifact(b.addTest(.{ .root_module = diff_scratch }));
     step.dependOn(&diff_scratch_run.step);
-    b.step("test-diffusion-scratch-host", "Diffusion transactional scratch, capacity, Blackwell guard, and checked numerical gates").dependOn(&diff_scratch_run.step);
+    const diff_scratch_step = b.step("test-diffusion-scratch-host", "Diffusion transactional scratch, capacity, Blackwell guard, and checked numerical gates");
+    diff_scratch_step.dependOn(&diff_scratch_run.step);
+    if (host.result.os.tag != .windows) {
+        const diff_cancel_run = b.addRunArtifact(b.addTest(.{
+            .root_module = native,
+            .filters = &.{ "qwen_image host:", "ideogram46 host:", "ideogram46 logit-normal" },
+        }));
+        diff_scratch_step.dependOn(&diff_cancel_run.step);
+        b.step("test-diffusion-image-host", "Qwen-Image-2.1 and Ideogram 4.6 serving host cancellation and schedule contracts without a GPU").dependOn(&diff_cancel_run.step);
+    }
     const glm = glmCuda(b, host, .debug, cuda, mods.core, mods.lanes, mods.heat, mods.api);
     b.step("test-glm-grants-host", "GLM CUDA head-cost policy without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"shared head costs:"} })).step);
     skip_drafts.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"zero grant:"} })).step);
