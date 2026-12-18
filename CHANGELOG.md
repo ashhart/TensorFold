@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Standalone `engines/mlx_tf`: add Metal 4 staging, bounded QK4 pack-cache readback, Tekken BPE encoding init, and scoped Mistral tool handling (#10403)
+
 - feat(web): add Split-TTFT, 3-tier residency, and exactness seal live HUD on Monitor (#10399)
 
 - vulkan_tf: recover subsequent Mistral `[TOOL_CALLS]` blocks after unbalanced JSON containers in `nemochonk_text.zig` without splitting literal `[TOOL_CALLS]` inside JSON strings.
