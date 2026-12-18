@@ -1515,7 +1515,8 @@ gates 1-4 at rates 8 and 10, with main's row-count split as the planted control,
 `tfq6_rows_records.zig` holds nvcc 13.0's usage on all five SMs; nvcc 13.3 compiles the same registers and shared bytes.
 
 Group-limited routing for a few rows (`moe_glue.cu`, `tf_moe_topk_sigmoid_score_groups_row`) gives each row a block,
-an expert a thread, where the warp form gives a row one warp. `cuda.moe_glue` takes it up to 8 rows when each group is
-whole warps and there are at most 512 experts. `tf-cuda-test` checks it in the moe contract at 512 experts, 4 of 8
-groups kept, at 1 and 8 rows (the 16- and 300-row shapes still take the warp form), with its own planted control that
-keeps the highest of equal groups.
+an expert a thread, where the warp form gives a row one warp. `cuda.moe_glue` keeps the warp form as default and takes
+the row form only when `Route.groups_row` opts in up to 8 rows with whole-warp groups and at most 512 experts.
+`tf-cuda-test` checks it in the moe contract at 512 experts, 4 of 8 groups kept, at 1 and 8 rows against
+`tf_moe_topk_sigmoid_score_groups` byte for byte (16 and 300 rows take the warp form), with its own planted control
+that keeps the highest of equal groups.
