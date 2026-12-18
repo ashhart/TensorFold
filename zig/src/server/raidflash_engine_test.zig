@@ -123,6 +123,17 @@ test "RAIDFLASH engine: document required, hola k=1, N files RAID, judge debug/c
     try t.expectEqual(@as(i64, 3), rf.get("k").?.int64().?);
     try t.expect(engine.calls.load(.monotonic) >= 4);
     try t.expect(!rf.get("judged").?.truthy());
+    // Draft por lane: cada hermana trae sus contadores speculative (accepted <= drafted).
+    const lanes_arr = rf.get("lanes").?.array;
+    try t.expectEqual(@as(usize, 3), lanes_arr.len);
+    for (lanes_arr) |lv| {
+        const dr = lv.get("drafted").?.int64().?;
+        const ac = lv.get("accepted").?.int64().?;
+        try t.expect(dr >= 0 and ac >= 0 and ac <= dr);
+        try t.expect(lv.get("rounds").?.int64().? >= 0);
+    }
+    try t.expect(rf.get("drafted").?.int64().? >= 0);
+    try t.expect(rf.get("accepted").?.int64().? >= 0);
 
     engine.calls.store(0, .monotonic);
     const tools_doc = try padDoc(a, "ENCARGO lab tools independientes para el agente");
