@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add slow-disk diagnostic and revision-verified warm weight pool contract (#10079)
+
 - Flash Next CUDA: add opt-in certified-lossless 4-bit shadow LM-head screening for batched greedy decoding (`>=17` rows) with exact BF16 rescore. Thanks @jayleaton!
 
 - Added a byte-split-invariant streamed tool-call parser and bounded JSON-Schema argument guard.
