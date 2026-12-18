@@ -50,7 +50,7 @@ pub fn target(
     }
 }
 
-/// Compiles the contract runner with a synthetic thor_union image so device contract code stays analyzed without a GPU.
+/// Compile the contract runner with a synthetic thor_union image to analyze device contract code without a GPU.
 pub fn hostCompile(b: *std.Build, runner: *std.Build.Step.Compile) void {
     const root = b.createModule(.{
         .root_source_file = runner.root_module.root_source_file,
