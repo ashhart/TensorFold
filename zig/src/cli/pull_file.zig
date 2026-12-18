@@ -13,6 +13,20 @@ const attempts = 5;
 /// Resumes after no-progress timeouts before pull gives up on a file.
 pub const max_resumes = 3;
 
+/// Percent-encodes each path segment for a Hub resolve URL, keeping `/` and RFC 3986 unreserved bytes.
+pub fn encodeUrlPath(a: Allocator, path: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    for (path) |ch| {
+        if (std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '.' or ch == '_' or ch == '~' or ch == '/') {
+            try out.append(a, ch);
+        } else {
+            try out.print(a, "%{X:0>2}", .{ch});
+        }
+    }
+    return out.toOwnedSlice(a);
+}
+
 /// The blob's cache name, as huggingface_hub names it: the LFS sha256, else the git blob sha1, else the path.
 pub fn blobName(a: Allocator, e: Entry) ![]const u8 {
     if (!snapshotPathOk(e.path)) return error.SnapshotPath;
