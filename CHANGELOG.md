@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- nanbeige43(cuda): add DFlash2 speculative drafter with exact target verification (#7673, thanks @jschmied)
+
 - metal(weight_only): add opt-in TF_WO_* multi-column GEMV and tiled kernels (#7594, thanks @ThinkOffApp)
 
 - core(metal_vm): add macOS NSProcessInfo latency-critical guard and page-aligned tail VM eviction (#10011)
