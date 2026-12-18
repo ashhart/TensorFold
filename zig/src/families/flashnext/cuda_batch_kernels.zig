@@ -66,6 +66,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const Forms = struct {
             gdn_fused: bool = true, // TF_FLASHNEXT_GDN_FUSED
             gdn_vsplit: bool = false, // TF_FLASHNEXT_GDN_VSPLIT
+            gdn_fast_wy: bool = false, // TF_FLASHNEXT_GDN_FAST_WY
             routed_plan: bool = false, // TF_FLASHNEXT_ROUTED_PLAN
             gdn_chain_tpr: bool = false, // TF_FLASHNEXT_GDN_CHAIN_TPR
             hc_fuse: bool = true, // TF_FLASHNEXT_HC_FUSE
@@ -80,6 +81,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return .{
                     .gdn_fused = @import("cuda_gdn_fused.zig").NS(S).on(),
                     .gdn_vsplit = @import("sys").environment.read(bool, "TF_FLASHNEXT_GDN_VSPLIT", false) catch false,
+                    .gdn_fast_wy = @import("sys").environment.read(bool, "TF_FLASHNEXT_GDN_FAST_WY", false) catch false,
                     .routed_plan = routedPlan(),
                     .gdn_chain_tpr = @import("cuda_gdn.zig").NS(S).chainTpr(),
                     .hc_fuse = @import("cuda_batch_hc.zig").NS(S).on(),
@@ -121,6 +123,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             tiles: tk.TileKernels,
             /// qmmf's lane, BF16 projections from qmmf.prompt_rows rows on its 128-row tile.
             native_lane: cuda.qmmf.Lane,
+            /// Same-input BF16/FP4/FP8 grouped projections on native_lane's module.
+            native_group: ?cuda.qmmf_group.Group = null,
             /// MLX 8-bit group-32 kernels for native TFQ3 non-MoE projections.
             affine8_mod: cuda.Module,
             affine_prefill_mod: cuda.Module,
@@ -147,6 +151,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// The DeltaNet kernels for the whole layer's heads and for a rank's half under the head split (gdnSet).
             gdn: Gdn,
             gdn_h8: Gdn,
+            gdn_prompt: ?cuda.Function = null,
+            gdn_wy_prep: ?cuda.Function = null,
+            gdn_wy_recur: ?cuda.Function = null,
             /// TF_FLASHNEXT_KEEP_LATE (whole heads only): the front into a pending-row log.
             front_log: cuda.Function,
             chain_late: cuda.Function,
@@ -182,6 +189,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 k.tfq5_grouped = null;
                 k.expert_tile = null;
                 k.gdn_vsplit = null;
+                k.gdn_prompt = null;
+                k.gdn_wy_prep = null;
+                k.gdn_wy_recur = null;
                 k.qmm = try cuda.Module.load(d, cuda.kernels.qmm);
                 errdefer k.qmm.unload();
                 k.experts = try cuda.Module.load(d, cuda.kernels.experts);
@@ -200,6 +210,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 k.native_lane = try cuda.qmmf.Lane.load(d, cap / 10); // the current device: its tiles
                 errdefer k.native_lane.unload();
                 k.native_lane.pdl = k.pdl;
+                k.native_group = try cuda.qmmf_group.Group.load(&k.native_lane);
                 const bf16 = try @import("sys").environment.read(bool, "TF_FLASHNEXT_PROMPT_BF16", true);
                 if (bf16) try k.native_lane.loadPrompt(d); // the shapes qmmf-prompt-bench times
                 const sms = try currentSmCount(d);
@@ -231,6 +242,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 k.select_cl = if (try d.currentCapability() >= 90) try k.batch.function("fn_qsa_select_cl") else null;
                 k.gdn = try Gdn.load(k.batch, "");
                 k.gdn_h8 = try Gdn.load(k.batch, "_h8");
+                k.gdn_prompt = try k.batch.function("fn_gdn_rows_prompt");
+                if (k.forms.gdn_fast_wy) {
+                    k.gdn_wy_prep = try k.batch.function("fn_gdn_wy_prep");
+                    const wy_recur = try k.batch.function("fn_gdn_wy_recur");
+                    try wy_recur.allowDynamicShared(@import("cuda_batch_gdn_launch.zig").NS(S).wy_recur_smem);
+                    k.gdn_wy_recur = wy_recur;
+                }
                 k.front_log = try k.batch.function("fn_gdn_front_log");
                 k.chain_late = try k.batch.function("fn_gdn_rows_late");
                 k.lanes_keep = try k.batch.function("fn_gdn_lanes_keep");
@@ -383,6 +401,29 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectEqual(@as(c_int, 73), sms);
             try std.testing.expectEqual(@as(cuda.abi.Device, 7), caps_attribute_device.?);
             try std.testing.expectEqual(@as(usize, 0), caps_ordinal_zero_queries);
+        }
+
+        test "TF_FLASHNEXT_GDN_FAST_WY defaults off and gates chunkwise WY dispatch" {
+            const sys = @import("sys");
+            const launch = @import("cuda_batch_gdn_launch.zig").NS(S);
+            const defaults: Forms = .{};
+            try std.testing.expect(!defaults.gdn_fast_wy);
+            if (sys.getenv("TF_FLASHNEXT_GDN_FAST_WY") == null) {
+                try std.testing.expect(!Forms.resolve().gdn_fast_wy);
+            }
+            try std.testing.expect(!try sys.environment.value(bool, "TF_FLASHNEXT_GDN_FAST_WY", null, false));
+            try std.testing.expect(!try sys.environment.value(bool, "TF_FLASHNEXT_GDN_FAST_WY", "0", false));
+            try std.testing.expect(try sys.environment.value(bool, "TF_FLASHNEXT_GDN_FAST_WY", "1", false));
+            const room = launch.wy_row_bytes;
+            try std.testing.expect(!launch.useFastWy(false, true, 64, false, true, true, true, room));
+            try std.testing.expect(launch.useFastWy(true, true, 64, false, true, true, true, room));
+            try std.testing.expect(!launch.useFastWy(true, false, 64, false, true, true, true, room));
+            try std.testing.expect(!launch.useFastWy(true, true, 63, false, true, true, true, room));
+            try std.testing.expect(!launch.useFastWy(true, true, 64, true, true, true, true, room));
+            try std.testing.expect(!launch.useFastWy(true, true, 64, false, false, true, true, room));
+            try std.testing.expect(!launch.useFastWy(true, true, 64, false, true, false, true, room));
+            try std.testing.expect(!launch.useFastWy(true, true, 64, false, true, true, false, room));
+            try std.testing.expect(!launch.useFastWy(true, true, 64, false, true, true, true, room - 1));
         }
     };
 }

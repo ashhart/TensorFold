@@ -10,6 +10,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const draw_batch = @import("cuda_draw_batch.zig").NS(S);
         const cfg = @import("cuda_dflash2_config.zig");
         const weights_mod = @import("cuda_dflash2_weights.zig");
+        const ops = @import("cuda_dflash2_ops.zig");
 
         pub const absorb_rows: usize = 256;
         pub const max_chunks: usize = (cfg.window_size + cfg.block_size + 127) / 128; // 17
@@ -17,9 +18,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const layer_ring_bytes: usize = cfg.ring_size * cfg.kv_width * 2;
 
         const scratch_fields = [_][]const u8{
-            "ids",  "meta", "resid", "x",    "xc", "dyn", "q_raw",  "k_raw", "v_raw", "q",   "kb",  "vb",  "part",
-            "attn", "y",    "yc",    "gate", "up", "act", "logits", "hid",   "tval",  "tid", "seq", "fcx", "hctx",
-            "ck",   "cv",
+            "ids",  "meta", "resid", "x",    "xc",   "dyn",     "q_raw",  "k_raw", "v_raw", "q",   "kb",  "vb",  "part",
+            "attn", "y",    "yc",    "gate", "up",   "act",     "logits", "hid",   "tval",  "tid", "seq", "fcx", "hctx",
+            "ck",   "cv",   "tpv",   "tpi",  "tpnf", "inv_pow",
         };
 
         pub fn scratchSizes() [scratch_fields.len]usize {
@@ -56,6 +57,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 a * cfg.hidden * bf,
                 a * cfg.kv_width * bf,
                 a * cfg.kv_width * bf,
+                d * ops.topk_splits * cfg.top_k * 4,
+                d * ops.topk_splits * cfg.top_k * 4,
+                d * ops.topk_splits * 4,
+                64 * 8,
             };
         }
 
@@ -119,6 +124,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             hctx: cuda.DeviceBuffer,
             ck: cuda.DeviceBuffer,
             cv: cuda.DeviceBuffer,
+            tpv: cuda.DeviceBuffer,
+            tpi: cuda.DeviceBuffer,
+            tpnf: cuda.DeviceBuffer,
+            inv_pow: cuda.DeviceBuffer,
             qmm_part: cuda.DeviceBuffer,
 
             pub fn init(d: *const cuda.Driver, need_qmm_part: bool) !Scratch {

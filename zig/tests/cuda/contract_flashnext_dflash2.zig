@@ -22,19 +22,19 @@ pub const entries = [_]Entry{
     .{ .kind = .topk16, .fault = .shapes },    .{ .kind = .walk, .fault = .shapes },   .{ .kind = .topk16, .fault = .nonfinite },    .{ .kind = .walk, .fault = .nonfinite },
 };
 
-fn symbol(kind: Kind) []const u8 {
+fn symbols(kind: Kind) []const []const u8 {
     return switch (kind) {
-        .embed => "tf_fn_df2_embed",
-        .norm => "tf_fn_df2_norm",
-        .norm16 => "tf_fn_df2_norm16",
-        .conv => "tf_fn_df2_conv",
-        .ctx_kv => "tf_fn_df2_ctx_kv",
-        .block_qkv => "tf_fn_df2_block_qkv",
-        .attend => "tf_fn_df2_attend",
-        .attend_merge => "tf_fn_df2_attend_merge",
-        .silu_mul => "tf_fn_df2_silu_mul",
-        .topk16 => "tf_fn_df2_topk16",
-        .walk => "tf_fn_df2_walk",
+        .embed => &.{"tf_fn_df2_embed"},
+        .norm => &.{"tf_fn_df2_norm"},
+        .norm16 => &.{"tf_fn_df2_norm16"},
+        .conv => &.{"tf_fn_df2_conv"},
+        .ctx_kv => &.{"tf_fn_df2_ctx_kv"},
+        .block_qkv => &.{"tf_fn_df2_block_qkv"},
+        .attend => &.{"tf_fn_df2_attend"},
+        .attend_merge => &.{"tf_fn_df2_attend_merge"},
+        .silu_mul => &.{"tf_fn_df2_silu_mul"},
+        .topk16 => &.{ "tf_fn_df2_topk16_split", "tf_fn_df2_topk16_merge" },
+        .walk => &.{"tf_fn_df2_walk"},
     };
 }
 fn name(e: Entry) []const u8 {
@@ -48,7 +48,7 @@ fn name(e: Entry) []const u8 {
         .attend => "cuda flashnext_dflash2 tf_fn_df2_attend",
         .attend_merge => "cuda flashnext_dflash2 tf_fn_df2_attend_merge",
         .silu_mul => "cuda flashnext_dflash2 tf_fn_df2_silu_mul",
-        .topk16 => "cuda flashnext_dflash2 tf_fn_df2_topk16",
+        .topk16 => "cuda flashnext_dflash2 tf_fn_df2_topk16_split + tf_fn_df2_topk16_merge",
         .walk => "cuda flashnext_dflash2 tf_fn_df2_walk",
     };
     if (e.fault == .nonfinite) return switch (e.kind) {
@@ -66,7 +66,7 @@ fn name(e: Entry) []const u8 {
         .attend => "control: cuda flashnext_dflash2 tf_fn_df2_attend wrong arguments",
         .attend_merge => "control: cuda flashnext_dflash2 tf_fn_df2_attend_merge wrong arguments",
         .silu_mul => "control: cuda flashnext_dflash2 tf_fn_df2_silu_mul wrong arguments",
-        .topk16 => "control: cuda flashnext_dflash2 tf_fn_df2_topk16 wrong arguments",
+        .topk16 => "control: cuda flashnext_dflash2 tf_fn_df2_topk16_split + tf_fn_df2_topk16_merge wrong arguments",
         .walk => "control: cuda flashnext_dflash2 tf_fn_df2_walk wrong arguments",
     };
 }
@@ -106,6 +106,10 @@ pub const Probe = struct {
     u: [3][]u32 = @splat(&.{}),
     refs: [6]u64 = @splat(0),
     outs: [3]u64 = @splat(0),
+    inv_pow: u64 = 0,
+    topk_pvals: u64 = 0,
+    topk_pids: u64 = 0,
+    topk_pnf: u64 = 0,
     meta: ops.DraftMeta = undefined,
     meta_fault: u64 = 0,
     attend_args: ops.AttendArgs = undefined,
@@ -231,6 +235,9 @@ pub const Probe = struct {
                 if (nf) self.f[0][0] = std.math.nan(f32);
                 for (self.f[0..3]) |v| rounded(v);
                 for (0..3) |j| self.refs[j] = try self.inputF(self.f[j], true);
+                var pows: [64]f64 = undefined;
+                for (0..64) |i| pows[i] = std.math.pow(f64, @as(f64, ref.THETA), @as(f64, @floatFromInt(2 * i)) / 128.0);
+                self.inv_pow = try self.rig.input(std.mem.sliceAsBytes(&pows));
                 try self.output(0, rows * ref.KV, .bf16);
                 try self.output(1, rows * ref.KV, .bf16);
             },
@@ -242,6 +249,9 @@ pub const Probe = struct {
                 }
                 if (nf) self.f[0][0] = std.math.nan(f32);
                 for (0..5) |j| self.refs[j] = try self.inputF(self.f[j], true);
+                var pows: [64]f64 = undefined;
+                for (0..64) |i| pows[i] = std.math.pow(f64, @as(f64, ref.THETA), @as(f64, @floatFromInt(2 * i)) / 128.0);
+                self.inv_pow = try self.rig.input(std.mem.sliceAsBytes(&pows));
                 self.meta = .{ .anchor = @intCast(shape.k), .from = 0, .lo = 0, .retained = 0, .keys = @intCast(rows) };
                 self.refs[5] = try self.rig.input(std.mem.asBytes(&self.meta));
                 var bad_meta = self.meta;
@@ -315,6 +325,9 @@ pub const Probe = struct {
                 }
                 rounded(self.f[0]);
                 self.refs[0] = try self.inputF(self.f[0], true);
+                self.topk_pvals = try self.rig.scratch(rows * ops.topk_splits * ref.TOPK * 4);
+                self.topk_pids = try self.rig.scratch(rows * ops.topk_splits * ref.TOPK * 4);
+                self.topk_pnf = try self.rig.scratch(rows * ops.topk_splits * 4);
                 try self.output(0, rows * ref.TOPK, .f32);
                 try self.output(1, rows * ref.TOPK, .f32);
             },
@@ -407,6 +420,7 @@ pub const Probe = struct {
                 a.add(R[0]);
                 a.add(R[1]);
                 a.add(R[2]);
+                a.add(self.inv_pow);
                 a.add(ops.CtxArgs{ .rows = @intCast(self.shape.rows), .pos0 = @intCast(self.shape.k + @intFromBool(fault)), .ring = @intCast(self.shape.rows), .eps = ref.EPS, .theta = ref.THETA });
                 a.add(O[0]);
                 a.add(O[1]);
@@ -415,6 +429,7 @@ pub const Probe = struct {
             .block_qkv => {
                 var a: cuda.Args = .{};
                 for (R[0..5]) |v| a.add(v);
+                a.add(self.inv_pow);
                 a.add(if (fault) self.meta_fault else R[5]);
                 a.add(ops.BlockQkvArgs{ .rows = @intCast(self.shape.rows), .block = ref.BLOCK, .eps = ref.EPS, .theta = ref.THETA });
                 for (O) |v| a.add(v);
@@ -426,7 +441,7 @@ pub const Probe = struct {
                 a.add(if (fault) self.meta_fault else R[5]);
                 a.add(self.attend_args);
                 a.add(O[0]);
-                try go(k.attend_fn, s, .{ .x = ref.KVH * 2, .y = @intCast(self.shape.rows), .z = self.attend_args.chunks }, 32, &a);
+                try go(k.attend_fn, s, .{ .x = ref.KVH, .y = @intCast(self.shape.rows), .z = self.attend_args.chunks }, 256, &a);
             },
             .attend_merge => {
                 var launch_args = self.attend_args;
@@ -446,13 +461,32 @@ pub const Probe = struct {
                 try go(k.silu_fn, s, .{ .x = @intCast((self.shape.rows * ref.INTER + 255) / 256) }, 256, &a);
             },
             .topk16 => {
-                var a: cuda.Args = .{};
-                a.add(R[0]);
-                a.add(ops.TopkArgs{ .rows = @intCast(self.shape.rows), .vocab = @intCast(self.shape.n), .k = ref.TOPK, .stride = @intCast(self.shape.n + @as(usize, if (fault) 0 else 16)) });
-                a.add(O[0]);
-                a.add(O[1]);
-                const f = if (self.entry.fault == .nonfinite) try self.controls.function("tf_ctl_ink2_df2_topk_nonfinite") else k.topk_fn;
-                try go(f, s, .{ .x = @intCast(self.shape.rows) }, 256, &a);
+                const args = ops.TopkArgs{ .rows = @intCast(self.shape.rows), .vocab = @intCast(self.shape.n), .k = ref.TOPK, .stride = @intCast(self.shape.n + @as(usize, if (fault) 0 else 16)) };
+                if (self.entry.fault == .nonfinite) {
+                    var a: cuda.Args = .{};
+                    a.add(R[0]);
+                    a.add(args);
+                    a.add(O[0]);
+                    a.add(O[1]);
+                    const f = try self.controls.function("tf_ctl_ink2_df2_topk_nonfinite");
+                    try go(f, s, .{ .x = @intCast(self.shape.rows) }, 256, &a);
+                } else {
+                    var a: cuda.Args = .{};
+                    a.add(R[0]);
+                    a.add(args);
+                    a.add(self.topk_pvals);
+                    a.add(self.topk_pids);
+                    a.add(self.topk_pnf);
+                    try go(k.topk_split_fn, s, .{ .x = @intCast(self.shape.rows), .y = ops.topk_splits }, 256, &a);
+                    var b: cuda.Args = .{};
+                    b.add(self.topk_pvals);
+                    b.add(self.topk_pids);
+                    b.add(self.topk_pnf);
+                    b.add(args);
+                    b.add(O[0]);
+                    b.add(O[1]);
+                    try go(k.topk_merge_fn, s, .{ .x = @intCast(self.shape.rows) }, 32, &b);
+                }
             },
             .walk => {
                 var a: cuda.Args = .{};
@@ -517,5 +551,5 @@ test "Flash Next CUDA DFlash2 contract covers eleven launches and each planted c
     std.mem.doNotOptimizeAway(&Probe.vt);
     try std.testing.expectEqual(@as(usize, 11), entries.len - 13);
     try std.testing.expectEqual(@as(usize, 24), entries.len);
-    for (entries) |e| if (e.fault == .none) try std.testing.expect(std.mem.indexOf(u8, name(e), symbol(e.kind)) != null);
+    for (entries) |e| if (e.fault == .none) for (symbols(e.kind)) |sym| try std.testing.expect(std.mem.indexOf(u8, name(e), sym) != null);
 }

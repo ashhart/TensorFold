@@ -72,5 +72,48 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             a.add(cuts[1].state);
             try cuda.launch.launch(vs.chain_v8, .{ .pdl = self.k.pdl, .grid = .{ .x = gr[0], .y = gr[1], .z = gr[2] }, .block = .{ .x = vs_mod.threads }, .shared = vs_mod.smem_bytes }, self.stream, &a);
         }
+
+        /// Bytes per row needed in s.y to stage chunkwise WY W, U and G without extra VRAM.
+        pub const wy_row_bytes: usize = 2 * gdn.value_dim * 4 + gdn.nv * 4;
+        pub const wy_recur_smem: u32 = 3 * 32 * 132 * 4 + 2 * 32 * 36 * 4 + 32 * 4;
+
+        /// True only when TF_FLASHNEXT_GDN_FAST_WY is opted in and all single-lane WY prompt preconditions hold.
+        pub fn useFastWy(opt_in: bool, lone: bool, rows: usize, in_pass_marks: bool, log_off: bool, full_nv: bool, has_kernels: bool, scratch_row_bytes: usize) bool {
+            return opt_in and lone and rows >= 64 and !in_pass_marks and log_off and full_nv and has_kernels and scratch_row_bytes >= wy_row_bytes;
+        }
+
+        /// Opt-in lossy TF32/logf/expf chunkwise WY GDN recurrence (TF_FLASHNEXT_GDN_FAST_WY=1), reusing s.y.
+        pub fn wy(self: anytype, g: *const Gdn, lw: anytype, li: usize, state_out: u64, n: usize) !void {
+            const s = self.s;
+            const h = lw.heads;
+            try front(self, g, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, s.gk, s.gv, s.ggb);
+            const w_buf = s.y;
+            const u_buf = w_buf + n * gdn.value_dim * 4;
+            const g_buf = u_buf + n * gdn.value_dim * 4;
+            var pa: cuda.Args = .{};
+            for ([_]u64{ s.gk, s.gv, s.ggb }) |v| pa.add(v);
+            pa.add(cint(n));
+            for ([_]u64{ w_buf, u_buf, g_buf }) |v| pa.add(v);
+            try cuda.launch.launch(self.k.gdn_wy_prep.?, .{ .grid = .{ .x = @intCast((n + 31) / 32), .y = h.nv }, .block = .{ .x = 256 } }, self.stream, &pa);
+            var ra: cuda.Args = .{};
+            const st = self.seq.state[li].ptr;
+            for ([_]u64{ s.gq, s.gk, w_buf, u_buf, g_buf, st, if (state_out != 0) state_out else st }) |v| ra.add(v);
+            ra.add(cint(n));
+            ra.add(s.ys);
+            try cuda.launch.launch(self.k.gdn_wy_recur.?, .{ .grid = .{ .x = h.nv, .y = 4 }, .block = .{ .x = 256 }, .shared = wy_recur_smem }, self.stream, &ra);
+        }
+
+        /// High-occupancy 128-block exact prompt GDN recurrence (default when TF_FLASHNEXT_GDN_FAST_WY is off).
+        pub fn rowsPrompt(self: anytype, g: *const Gdn, lw: anytype, li: usize, state_out: u64, n: usize) !void {
+            const s = self.s;
+            const h = lw.heads;
+            try front(self, g, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, s.gk, s.gv, s.ggb);
+            var a: cuda.Args = .{};
+            const st = self.seq.state[li].ptr;
+            for ([_]u64{ s.gq, s.gk, s.gv, s.ggb, st, if (state_out != 0) state_out else st }) |v| a.add(v);
+            a.add(cint(n));
+            a.add(s.ys);
+            try cuda.launch.launch(self.k.gdn_prompt.?, .{ .grid = .{ .x = h.nv, .y = 4 }, .block = .{ .x = 512 } }, self.stream, &a);
+        }
     };
 }

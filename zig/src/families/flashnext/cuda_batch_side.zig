@@ -47,6 +47,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 };
                 if (cuda.qmmf.manyEligible(pass.k.native_lane, n, &many)) {
                     try pass.k.native_lane.matmulMany(st, s.mixed, dims, n, &many, s.native_part);
+                } else if (pass.k.native_group) |ng| {
+                    const w_gate = native.shared[0].native.?;
+                    const w_up = native.shared[1].native.?;
+                    if (cuda.qmmf_group.plan(pass.k.native_lane, &.{ w_gate, w_up }, &.{ s.shared_gate, s.shared_up }, n)) |sh| {
+                        try ng.launch(st, s.mixed, n, dims, sh, pass.k.native_lane.pdl);
+                    } else {
+                        try pass.k.nativeMatmul(st, s.mixed, dims, n, w_gate, s.shared_gate, s.native_part, .bf16);
+                        try pass.k.nativeMatmul(st, s.mixed, dims, n, w_up, s.shared_up, s.native_part, .bf16);
+                    }
                 } else {
                     try pass.k.nativeMatmul(st, s.mixed, dims, n, native.shared[0].native.?, s.shared_gate, s.native_part, .bf16);
                     try pass.k.nativeMatmul(st, s.mixed, dims, n, native.shared[1].native.?, s.shared_up, s.native_part, .bf16);
@@ -72,14 +81,25 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try glue.sharedScatter(st, s.shared_out, s.y, n, dims, s.slots);
         }
 
-        /// After y is cleared: the shared expert forked onto the side stream on a single GPU, or null.
-        pub fn fork(pass: anytype, native: anytype, n: usize) !?Side {
+        /// Record the fork event before routing so the side stream starts on s.mixed without preempting router order.
+        pub fn mark(pass: anytype, native: anytype) !?Side {
             const x = pass.s.side orelse return null;
             if (native.rank != 0 or native.world != 1) return null;
             try x.fork.record(pass.stream);
+            return x;
+        }
+
+        /// Launch the shared expert on a previously marked side stream and record its join event.
+        pub fn launch(pass: anytype, x: Side, native: anytype, n: usize) !void {
             try x.stream.wait(x.fork);
             try run(pass, x.stream, native, n);
             try x.join.record(x.stream);
+        }
+
+        /// After y is cleared: the shared expert forked onto the side stream on a single GPU, or null.
+        pub fn fork(pass: anytype, native: anytype, n: usize) !?Side {
+            const x = (try mark(pass, native)) orelse return null;
+            try launch(pass, x, native, n);
             return x;
         }
 
