@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Pin batch-invariant dispatch and 16-row forward cap across DeepSeek-V4.1 CUDA multi-slot rounds (Fixes #8506).
+
 - DeepSeek-V4.1 CUDA: align router glue paired output indexing and launch sizing (#10437)
 
 - Tool parsing: recover malformed DSML invoke wrappers cleanly across streaming and final tool parses (#10446)
