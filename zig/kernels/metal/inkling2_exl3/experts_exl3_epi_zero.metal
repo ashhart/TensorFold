@@ -104,7 +104,7 @@ __attribute__((always_inline)) inline void exl3_epi_reg_combine(
   exl3_epi_reg_swiglu_rot(sums_g, sums_u, desc_g, desc_u, desc_d, ids, down_x, a, tg.y * 4u + sg, tg.x, lane);
 }
 
-// 4 SGs = 4 rows per TG, 0 B TG memory, 0 barriers: 1 SG processes all 8 ranks in exact ascending order in registers.
+// 4 SGs = 4 rows per TG, 0 B TG memory, 0 barriers: 1 SG processes all 8 ranks in ascending order in registers.
 [[kernel, max_total_threads_per_threadgroup(128)]] void tf_exl3_units_combine_pfast(
     device const float* sums [[buffer(0)]], const device TfExl3Expert* desc [[buffer(1)]],
     const device uint* ids [[buffer(2)]], const device float* gammas [[buffer(3)]],
