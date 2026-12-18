@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in block-per-row CUDA group-limited MoE routing kernel with byte-equality contract (Carries #8992, thanks @ajensenwaud).
+
 - macOS build: probe `metal --version` in `hasMetalCompiler` so hosts without an installed Metal toolchain detect it cleanly (#10385)
 
 - core(vision): add content-addressed SHA-256 vision embedding cache with O(1) LRU, pin leases, and fail-closed integrity (#10386)
