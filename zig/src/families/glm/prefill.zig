@@ -8,11 +8,22 @@ pub const State = struct { stream: *Stream, slot: u32, at: u32 = 0, next: usize 
 
 /// `b` is the real backend or a fake engine at the same prepare/chunk/finish boundary. `_: u32` keeps its 2048 grid.
 pub fn step(b: anytype, s: *Stream, _: u32) !bool {
-    errdefer {
-        if (s.isCancelled()) if (b.filling.get(s)) |p| s.keepInterruptedPrefill(p.at);
-        b.abortPrompt(s);
+    if (b.filling.get(s)) |p| {
+        if (s.isCancelled()) {
+            s.keepInterruptedPrefill(p.at);
+            b.abortPrompt(s);
+            return error.Cancelled;
+        }
+        if (s.yields()) {
+            s.keepInterruptedPrefill(p.at);
+            b.abortPrompt(s);
+            return error.Yielded;
+        }
+    } else {
+        if (s.isCancelled()) return error.Cancelled;
+        if (s.yields()) return error.Yielded;
     }
-    if (s.isCancelled()) return error.Cancelled;
+    errdefer b.abortPrompt(s);
     if (!b.filling.contains(s)) {
         const begun = try b.beginPrompt(s);
         try b.filling.put(b.gpa, s, begun);

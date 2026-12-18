@@ -103,6 +103,7 @@ test {
     _ = @import("cuda_processor_wire.zig");
     _ = @import("cuda_drafter_snap.zig");
     _ = @import("cuda_prefill_stop.zig");
+    _ = @import("cuda_warm_test.zig");
     _ = @import("cuda_prompt_cuts.zig");
     _ = @import("cuda_request_starts_test.zig");
     _ = @import("cuda_window_graph_test.zig");
