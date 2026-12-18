@@ -30,14 +30,17 @@ extern "c" fn unlink(path: [*:0]const u8) c_int;
 extern "c" fn mmap(addr: ?*anyopaque, len: usize, prot: c_int, flags: c_int, fd: c_int, offset: i64) ?*anyopaque;
 extern "c" fn munmap(addr: *anyopaque, len: usize) c_int;
 
+const is_darwin = @import("builtin").os.tag.isDarwin();
 const O_RDONLY: c_int = 0;
 const O_WRONLY: c_int = 0x0001;
-const O_CREAT: c_int = 0x0200;
-const O_TRUNC: c_int = 0x0400;
+const O_CREAT: c_int = if (is_darwin) 0x0200 else 0x0040;
+const O_TRUNC: c_int = if (is_darwin) 0x0400 else 0x0200;
 const SEEK_END: c_int = 2;
 const PROT_READ: c_int = 1;
 const PROT_WRITE: c_int = 2;
 const MAP_PRIVATE: c_int = 2;
+const readback_chunk_bytes: usize = 16 * 1024 * 1024;
+const private_sentinel_addr: usize = 16;
 
 pub const page_size: usize = pcv.page_size;
 const cache_magic: [8]u8 = pcv.cache_magic;
@@ -148,6 +151,27 @@ fn writeAllFd(fd: c_int, bytes: []const u8) !void {
         if (n <= 0) return error.WriteFailed;
         off += @intCast(n);
     }
+}
+
+fn isReadableCpuPtr(ptr: [*]const u8) bool {
+    return @intFromPtr(ptr) > private_sentinel_addr;
+}
+
+fn writeBufferData(fd: c_int, ctx: anytype, readback: ?mtl.Buffer, b: mtl.Buffer) !void {
+    if (b.is_private) {
+        const rb = readback orelse return error.InvalidCache;
+        if (rb.is_private or !isReadableCpuPtr(rb.ptr) or rb.len == 0) return error.InvalidCache;
+        var off: usize = 0;
+        while (off < b.len) {
+            const chunk = @min(b.len - off, rb.len);
+            ctx.blitCopySync(b, off, rb, 0, chunk);
+            try writeAllFd(fd, rb.ptr[0..chunk]);
+            off += chunk;
+        }
+        return;
+    }
+    if (!isReadableCpuPtr(b.ptr)) return error.InvalidCache;
+    try writeAllFd(fd, b.ptr[0..b.len]);
 }
 
 fn refToDesc(bufs: []const mtl.Buffer, ref: BufferRef) error{InvalidCache}!RefDesc {
@@ -324,12 +348,23 @@ pub fn tryLoad(a: std.mem.Allocator, ctx: *mtl.Context, c: ModelConfig, model_di
 }
 
 /// Atomically persist packed Metal weight buffers into a 16 KiB page-aligned `.mlxtf` file.
-pub fn save(a: std.mem.Allocator, c: ModelConfig, model_dir: []const u8, w: *const ModelWeights) !void {
+pub fn save(a: std.mem.Allocator, ctx: *mtl.Context, c: ModelConfig, model_dir: []const u8, w: *const ModelWeights) !void {
     if (isDisabled()) return;
     const hash = computeCacheKey(a, model_dir, c);
     const dst_path = try cacheFilePath(a, hash);
     defer a.free(dst_path);
+    try saveToPath(a, ctx, c, hash, dst_path, w);
+}
 
+/// Persist packed weight buffers to `dst_path`, reading back GPU-only private buffers via `ctx`.
+pub fn saveToPath(
+    a: std.mem.Allocator,
+    ctx: anytype,
+    c: ModelConfig,
+    hash: u64,
+    dst_path: []const u8,
+    w: *const ModelWeights,
+) !void {
     if (std.fs.path.dirname(dst_path)) |parent| {
         try makeDirP(a, parent);
     }
@@ -345,7 +380,11 @@ pub fn save(a: std.mem.Allocator, c: ModelConfig, model_dir: []const u8, w: *con
     const n_bufs = bufs.len;
     const buf_lens = try a.alloc(usize, n_bufs);
     defer a.free(buf_lens);
-    for (bufs, 0..) |b, i| buf_lens[i] = b.len;
+    var max_priv_len: usize = 0;
+    for (bufs, 0..) |b, i| {
+        buf_lens[i] = b.len;
+        if (b.is_private and b.len > max_priv_len) max_priv_len = b.len;
+    }
     const layout = try pcv.computeSaveLayout(buf_lens, c.num_layers);
     const hdr_aligned = layout.hdr_aligned;
 
@@ -431,6 +470,10 @@ pub fn save(a: std.mem.Allocator, c: ModelConfig, model_dir: []const u8, w: *con
         layer_descs[li] = ld;
     }
 
+    const rb_len = @min(max_priv_len, readback_chunk_bytes);
+    const readback: ?mtl.Buffer = if (rb_len > 0) try ctx.allocBuffer(rb_len) else null;
+    defer if (readback) |rb| ctx.freeBuffer(rb);
+
     const fd = open(ztmp.ptr, O_WRONLY | O_CREAT | O_TRUNC, @as(c_int, 0o644));
     if (fd < 0) return error.CacheWriteFailed;
     var fd_open = true;
@@ -442,7 +485,7 @@ pub fn save(a: std.mem.Allocator, c: ModelConfig, model_dir: []const u8, w: *con
     try writeAllFd(fd, hdr_buf);
     var pad_zeros: [page_size]u8 = @splat(0);
     for (bufs) |b| {
-        try writeAllFd(fd, b.ptr[0..b.len]);
+        try writeBufferData(fd, ctx, readback, b);
         const rem = align16K(b.len) - b.len;
         if (rem > 0) try writeAllFd(fd, pad_zeros[0..rem]);
     }
@@ -474,4 +517,8 @@ test "pack cache: layers cached with a kind other than the config's are not load
             try std.testing.expect(!layerKindsMatch(&descs, &kinds));
         }
     }
+}
+
+test {
+    _ = @import("pack_cache_private_test.zig");
 }

@@ -2,6 +2,7 @@
 const std = @import("std");
 const st = @import("safetensors.zig");
 const tok_mod = @import("tokenizer.zig");
+const special_idx = @import("tokenizer_special.zig");
 const Tokenizer = tok_mod.Tokenizer;
 const SpecialToken = tok_mod.SpecialToken;
 
@@ -50,6 +51,7 @@ pub fn loadTekkenJson(a: std.mem.Allocator, raw: []const u8) !Tokenizer {
     if (root.get("vocab")) |vv| if (vv == .array) {
         if (num_special + vv.array.items.len > vocab_size) vocab_size = num_special + vv.array.items.len;
     };
+    if (vocab_size > Tokenizer.max_vocab_entries) return error.InvalidTokenizer;
 
     var self = Tokenizer{
         .a = a,
@@ -77,8 +79,14 @@ pub fn loadTekkenJson(a: std.mem.Allocator, raw: []const u8) !Tokenizer {
             if (id >= vocab_size) continue;
             if (self.id_to_bytes[id].len > 0) a.free(self.id_to_bytes[id]);
             self.id_to_bytes[id] = try a.dupe(u8, ts.string);
-            if (!std.mem.startsWith(u8, ts.string, "<SPECIAL_")) {
-                try self.specials.append(a, .{ .content = try a.dupe(u8, ts.string), .id = @intCast(id) });
+            if (std.mem.eql(u8, ts.string, "<s>")) self.bos_id = @intCast(id);
+            if (std.mem.eql(u8, ts.string, "[THINK]")) self.has_think_token = true;
+            if (ts.string.len > 0 and !std.mem.startsWith(u8, ts.string, "<SPECIAL_")) {
+                const owned = try a.dupe(u8, ts.string);
+                self.specials.append(a, .{ .content = owned, .id = @intCast(id) }) catch |err| {
+                    a.free(owned);
+                    return err;
+                };
             }
         }
     };
@@ -102,7 +110,10 @@ pub fn loadTekkenJson(a: std.mem.Allocator, raw: []const u8) !Tokenizer {
             self.id_to_bytes[id] = decoded;
             const piece = try bytesToByteLevel(&self, a, decoded);
             if (!self.piece_to_id.contains(piece)) {
-                try self.piece_to_id.put(a, piece, @intCast(id));
+                self.piece_to_id.put(a, piece, @intCast(id)) catch |err| {
+                    a.free(piece);
+                    return err;
+                };
             } else {
                 a.free(piece);
             }
@@ -114,7 +125,46 @@ pub fn loadTekkenJson(a: std.mem.Allocator, raw: []const u8) !Tokenizer {
             return x.content.len > y.content.len;
         }
     }.less);
+    self.special_index = try special_idx.SpecialIndex.build(a, self.specials.items);
+    for (0..256) |b| {
+        const s = self.byte_to_u8[b][0..self.byte_to_len[b]];
+        if (self.piece_to_id.get(s)) |id| self.byte_token_id[b] = id;
+    }
+    try buildTekkenMerges(&self, a, num_special);
     return self;
+}
+
+/// Populate Tekken BPE pair-merge ranks from vocab entries (tiktoken rank order).
+fn buildTekkenMerges(self: *Tokenizer, a: std.mem.Allocator, num_special: usize) !void {
+    var bl_buf: std.ArrayList(u8) = .empty;
+    defer bl_buf.deinit(a);
+    var bl_offs: std.ArrayList(usize) = .empty;
+    defer bl_offs.deinit(a);
+
+    const vocab_start = @min(num_special, self.vocab_size);
+    for (vocab_start..self.vocab_size) |id| {
+        const raw_bytes = self.id_to_bytes[id];
+        if (raw_bytes.len < 2) continue;
+        bl_buf.clearRetainingCapacity();
+        bl_offs.clearRetainingCapacity();
+        try bl_offs.ensureTotalCapacity(a, raw_bytes.len);
+        for (raw_bytes) |b| {
+            bl_offs.appendAssumeCapacity(bl_buf.items.len);
+            const n = self.byte_to_len[b];
+            try bl_buf.appendSlice(a, self.byte_to_u8[b][0..n]);
+        }
+        const bl_slice = bl_buf.items;
+        if (self.piece_to_id.get(bl_slice) != @as(u32, @intCast(id))) continue;
+        const rank: u32 = @intCast(id - num_special);
+        for (1..raw_bytes.len) |split| {
+            const cut = bl_offs.items[split];
+            const lid = self.piece_to_id.get(bl_slice[0..cut]) orelse continue;
+            const rid = self.piece_to_id.get(bl_slice[cut..]) orelse continue;
+            const key: u64 = (@as(u64, lid) << 32) | @as(u64, rid);
+            const gop = try self.merges.getOrPut(a, key);
+            if (!gop.found_existing or rank < gop.value_ptr.*) gop.value_ptr.* = rank;
+        }
+    }
 }
 
 pub fn jsonObj(v: ?std.json.Value) ?std.json.ObjectMap {

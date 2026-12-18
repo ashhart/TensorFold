@@ -75,7 +75,7 @@ pub const Methods = struct {
         }
         if (c.arch == .nemotron_h) {
             try loadNemotronH(&w, ctx, c, &ckpt, ts_ptr, keep_bf16);
-            if (w.isPureQk4(c)) pcache.save(a, c, model_dir, &w) catch {};
+            if (w.isPureQk4(c)) pcache.save(a, ctx, c, model_dir, &w) catch {};
             return w;
         }
 
@@ -547,7 +547,7 @@ pub const Methods = struct {
             }
         }
 
-        if (w.isPureQk4(c)) pcache.save(a, c, model_dir, &w) catch {};
+        if (w.isPureQk4(c)) pcache.save(a, ctx, c, model_dir, &w) catch {};
         return w;
     }
 };
