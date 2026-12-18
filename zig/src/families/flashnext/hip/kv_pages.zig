@@ -401,10 +401,10 @@ pub const Slot = struct {
     }
 };
 
-/// kv_pages for `e`: off without VMM or above one rank; `auto` on when flat KV holds too few streams.
+/// kv_pages for `e`: off without VMM, on `kv=host`, or above one rank; `auto` when flat KV holds too few streams.
 pub fn resolve(e: *Engine, scratch: usize) !hip.Policy.KvPages {
     const asked = e.o.policy.kv_pages;
-    if (asked == .off or e.o.world > 1) return .off;
+    if (asked == .off or e.o.world > 1 or e.o.policy.kv == .host) return .off;
     if (hip.vmm.Vmm.open(&e.driver, e.ctx.device) == null) return if (asked == .on) error.NoVirtualMemory else .off;
     if (asked == .on) return .on;
     if (e.o.want <= 1) return .off;
@@ -412,8 +412,9 @@ pub fn resolve(e: *Engine, scratch: usize) !hip.Policy.KvPages {
     return if (room / e.streamBytes(e.o.capacity) < e.o.want) .on else .off;
 }
 
-/// A stream's cache bytes as admission counts them: on pages, its fixed runs and a page a growing run; else flat.
+/// A stream's device cache bytes: non-sparse state on `kv=host`, initial pages on VMM, else flat.
 pub fn slotBytes(e: *const Engine, l: cache.Layout) usize {
+    if (e.o.policy.kv == .host) return @max(l.restBytes(), 4);
     if (e.o.policy.kv_pages != .on) return l.bytes();
     return pagesFor(l, 1, hip.vmm.page_bytes) * hip.vmm.page_bytes;
 }
@@ -425,7 +426,7 @@ fn layoutOf(e: *const Engine) !cache.Layout {
 
 /// The pages behind every slot: the room past `streams` streams' other bytes (`per` each, `credited` already held).
 pub fn open(e: *Engine, streams: usize, per: usize, credited: u64) !void {
-    if (e.o.policy.kv_pages != .on) return;
+    if (e.o.policy.kv_pages != .on or e.o.policy.kv == .host) return;
     const v = hip.vmm.Vmm.open(&e.driver, e.ctx.device) orelse return error.NoVirtualMemory;
     const l = try layoutOf(e);
     const room = ((try hip.admission.budget(e.gpa, e.io, e.ctx)).room(hip.usage(false).device) +| credited) -| flush_bytes;
