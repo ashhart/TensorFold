@@ -576,3 +576,11 @@ pub fn k2Range(lo: u32, hi: u32) ![2]i64 {
     for (ranges) |r| if (r[0] <= lo and hi <= r[1]) return .{ r[0], r[1] };
     return error.NoInstance;
 }
+
+/// Upstream grouped_kernel range covering [lo, hi] (2..16), used when shared experts exceed x3ld's hi=12 cap.
+pub fn groupedK2Range(lo: u32, hi: u32) ![2]i64 {
+    if (lo < 2 or lo > hi) return error.NoInstance;
+    const ranges = [_][2]u32{ .{ 8, 8 }, .{ 2, 10 }, .{ 2, 16 } };
+    for (ranges) |r| if (r[0] <= lo and hi <= r[1]) return .{ r[0], r[1] };
+    return error.NoInstance;
+}
