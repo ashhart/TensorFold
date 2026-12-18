@@ -199,7 +199,7 @@ test "a single token bit that preserves raw bytes still fails wire integrity" {
 test "compressed golden stream and unaligned buffers use the published wire format" {
     var raw: [64]u8 = @splat(0);
     for (0..raw.len / 2) |i| {
-        raw[2 * i] = @intCast(i);
+        raw[2 * i] = @intCast(i | ((i & 1) << 7));
         raw[2 * i + 1] = 0x3f;
     }
     var storage: [H + raw.len + 2]u8 = @splat(0xa5);
@@ -209,7 +209,7 @@ test "compressed golden stream and unaligned buffers use the published wire form
     try t.expectEqual(kv.CodecMode.byte_plane_rle, receipt.mode);
     try t.expectEqual(@as(usize, H + 35), receipt.encoded_bytes);
     try t.expectEqualSlices(u8, &.{ 225, 0x3f, 31 }, out[H .. H + 3]);
-    for (0..32) |i| try t.expectEqual(@as(u8, @intCast(i)), out[H + 3 + i]);
+    for (0..32) |i| try t.expectEqual(@as(u8, @intCast(i | ((i & 1) << 7))), out[H + 3 + i]);
     _ = try kv.decodePage(out[0..receipt.encoded_bytes], .bf16, tag, destination[1 .. destination.len - 1]);
     try t.expectEqualSlices(u8, &raw, destination[1 .. destination.len - 1]);
     try t.expectEqual(@as(u8, 0xa5), storage[0]);
@@ -302,7 +302,7 @@ test "invalid header lengths enums version and magic are rejected without writes
         try expectRefusal(case.expected, wire[0..receipt.encoded_bytes], &out);
     }
     wire = original;
-    wire[6] = 2;
+    wire[6] = 3;
     try expectRefusal(error.InvalidMode, wire[0..receipt.encoded_bytes], &out);
     wire = original;
     wire[7] = 2;
