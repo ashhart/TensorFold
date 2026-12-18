@@ -5,6 +5,7 @@ const json = @import("json");
 const errors = @import("errors.zig");
 const witness = @import("witness.zig");
 const parts = @import("witness_parts.zig");
+const receipt = @import("witness_receipt.zig");
 const tokens = @import("tokens.zig");
 const Server = @import("server.zig").Server;
 const Sha256 = std.crypto.hash.sha2.Sha256;
@@ -21,12 +22,12 @@ pub fn asked(srv: *const Server, cx: *Cx, body: Value) errors.Refused!bool {
 }
 
 /// What a reply binds before the engine takes it: the witness as admitted, the prompt ids and the resolved request.
-pub const Admitted = struct { snap: witness.Snapshot, prompt: [64]u8, request: Value, request_sha: [64]u8 };
+pub const Admitted = struct { snap: witness.Snapshot, prompt: [64]u8, prompt_tokens: u64 = 0, request: Value, request_sha: [64]u8 };
 
 /// Read just before submit, while the request holds the idle manager's active count, so no reload can come between.
 pub fn admit(srv: *Server, a: Allocator, request: *const api.Request, stops: []const []const u8) Allocator.Error!Admitted {
     const resolved = try resolvedOf(a, request, stops);
-    return .{ .snap = srv.witness.?.read(srv), .prompt = tokens.tokenSha256(request.prompt), .request = resolved, .request_sha = std.fmt.bytesToHex(requestDigest(resolved), .lower) };
+    return .{ .snap = srv.witness.?.read(srv), .prompt = tokens.tokenSha256(request.prompt), .prompt_tokens = request.prompt.len, .request = resolved, .request_sha = std.fmt.bytesToHex(requestDigest(resolved), .lower) };
 }
 
 /// Every resolved value the engine reads to choose tokens, after defaults, clamps and the seed the server drew.
@@ -157,7 +158,13 @@ pub fn bindingDigest(witness_hex: []const u8, prompt: []const u8, request: []con
 
 /// The reply's binding: known only when the witness was known at admission and is the same, same epoch, at the end.
 pub fn value(a: Allocator, srv: *Server, admitted: Admitted, reply_tokens: []const u32, finish_reason: []const u8) Allocator.Error!Value {
-    const end = srv.witness.?.read(srv);
+    return valueWithLogprobs(a, srv, admitted, reply_tokens, finish_reason, &.{});
+}
+
+/// Same as `value`, hashing any collected per-step logprob rows into `topk_logit_sha256` inside the signed receipt.
+pub fn valueWithLogprobs(a: Allocator, srv: *Server, admitted: Admitted, reply_tokens: []const u32, finish_reason: []const u8, logprob_rows: []const api.LogprobRow) Allocator.Error!Value {
+    const w_state = srv.witness.?;
+    const end = w_state.read(srv);
     const o = try json.newObject(a);
     try o.put(a, "schema", .{ .int = "1" });
     if (end.confidential) {
@@ -182,10 +189,24 @@ pub fn value(a: Allocator, srv: *Server, admitted: Admitted, reply_tokens: []con
     if (known) |k| {
         const w = std.fmt.bytesToHex(k.witness, .lower);
         const binding = std.fmt.bytesToHex(bindingDigest(&w, &admitted.prompt, &admitted.request_sha, &token_sha, finish_reason), .lower);
+        const prompt_tokens = admitted.prompt_tokens;
+        const completion_tokens: u64 = reply_tokens.len;
+        const topk_hex = try receipt.computeLogprobRowsHex(a, logprob_rows);
+        const pub_hex = receipt.pubkeyHex(&w_state.signing);
+        var noise: [receipt.Ecdsa.noise_length]u8 = undefined;
+        defer std.crypto.secureZero(u8, &noise);
+        const opt_noise: ?[receipt.Ecdsa.noise_length]u8 = if (srv.io.randomSecure(&noise)) |_| noise else |_| null;
         try o.put(a, "state", .{ .string = "known" });
         try o.put(a, "binding", .{ .string = try a.dupe(u8, &binding) });
         try o.put(a, "witness", .{ .string = try a.dupe(u8, &w) });
         try o.put(a, "path", .{ .string = k.path });
+        try o.put(a, "prompt_tokens", try json.intValue(a, prompt_tokens));
+        try o.put(a, "completion_tokens", try json.intValue(a, completion_tokens));
+        try o.put(a, "topk_logit_sha256", .{ .string = try a.dupe(u8, &topk_hex) });
+        try o.put(a, "signing_pubkey", .{ .string = try a.dupe(u8, &pub_hex) });
+        if (receipt.signReceipt(&w_state.signing, &w, &binding, prompt_tokens, completion_tokens, &topk_hex, &instance, end.epoch, opt_noise)) |sig| {
+            try o.put(a, "receipt_sig", .{ .string = try a.dupe(u8, &sig) });
+        } else |_| {}
     }
     try o.put(a, "instance", .{ .string = try a.dupe(u8, &instance) });
     try o.put(a, "epoch", try json.intValue(a, end.epoch));

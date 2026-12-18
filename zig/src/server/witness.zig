@@ -4,6 +4,8 @@ const api = @import("engine_api");
 const cli = @import("cli.zig");
 const auth = @import("auth.zig");
 const parts = @import("witness_parts.zig");
+const receipt = @import("witness_receipt.zig");
+const e2e_v4 = @import("e2e_v4.zig");
 const routes = @import("routes.zig");
 const log = @import("log.zig");
 const Server = @import("server.zig").Server;
@@ -76,6 +78,7 @@ pub const Snapshot = struct {
     epoch: u64,
     confidential: bool = false, // --confidential, which `preparation` also binds
     keep_seconds: u32 = 0, // --confidential-keep-seconds: the keep bound the snapshot names (#6460)
+    signing_pubkey: ?[65]u8 = null,
     result: union(enum) { unknown: struct { reason: Reason, feature: ?[]const u8 = null }, known: Composed },
 
     fn unknown(s: Snapshot, reason: Reason, feature: ?[]const u8) Snapshot {
@@ -140,6 +143,8 @@ pub const State = struct {
     environment: [32]u8,
     binary: ?parts.Binary,
     text: ?*const parts.Text,
+    signing: receipt.Ecdsa.KeyPair,
+    e2e: *e2e_v4.State,
     /// The engine's generation: each engine the server publishes takes the next, under the idle manager's lock.
     epoch: std.atomic.Value(u64) = .init(1),
     mutex: Io.Mutex = .init,
@@ -157,8 +162,13 @@ pub const State = struct {
         const a = arena.allocator();
         const admits_drafter = if (srv.info.witness) |w| w.drafter else false;
         const s = try gpa.create(State);
-        s.* = .{ .gpa = gpa, .io = io, .instance = instance, .excluded = excludedFor(args, admits_drafter), .has_drafter = args.drafter != null, .confidential = args.confidential, .keep_seconds = @intCast(@max(args.confidential_keep_seconds, 0)), .preparation = undefined, .environment = undefined, .binary = binary, .text = text };
         errdefer gpa.destroy(s);
+        const e2e = try e2e_v4.State.init(io);
+        errdefer e2e.deinit();
+        var signing = try receipt.generateKeyPair(io);
+        defer std.crypto.secureZero(u8, &signing.secret_key.bytes);
+        s.* = .{ .gpa = gpa, .io = io, .instance = instance, .excluded = excludedFor(args, admits_drafter), .has_drafter = args.drafter != null, .confidential = args.confidential, .keep_seconds = @intCast(@max(args.confidential_keep_seconds, 0)), .preparation = undefined, .environment = undefined, .binary = binary, .text = text, .signing = signing, .e2e = e2e };
+        errdefer std.crypto.secureZero(u8, &s.signing.secret_key.bytes);
         s.preparation = try parts.preparation(a, srv.config, srv.text);
         s.environment = try parts.environment(a, srv.config.environ);
         return s;
@@ -194,6 +204,8 @@ pub const State = struct {
     pub fn deinit(s: *State) void {
         s.stop.store(true, .release);
         if (s.thread) |t| t.join();
+        std.crypto.secureZero(u8, &s.signing.secret_key.bytes);
+        s.e2e.deinit();
         s.gpa.destroy(s);
     }
 
@@ -217,7 +229,7 @@ pub const State = struct {
 
     /// The engine's facts and epoch read together under the lock every engine swap takes; then the server parts.
     pub fn read(s: *State, srv: *Server) Snapshot {
-        var snap: Snapshot = .{ .instance = s.instance, .epoch = s.epoch.load(.acquire), .confidential = s.confidential, .keep_seconds = s.keep_seconds, .result = undefined };
+        var snap: Snapshot = .{ .instance = s.instance, .epoch = s.epoch.load(.acquire), .confidential = s.confidential, .keep_seconds = s.keep_seconds, .signing_pubkey = s.signing.public_key.toUncompressedSec1(), .result = undefined };
         if (s.excluded) |flag| return snap.unknown(.feature_excluded, flag);
         const engine = switch (s.engineFacts(srv, &snap.epoch)) {
             .pending => return snap.unknown(.pending, null),
@@ -284,10 +296,15 @@ pub fn render(a: Allocator, snap: Snapshot) ![]u8 {
         .known => |k| {
             var hex: [components.len][64]u8 = undefined;
             for (k.parts, &hex) |p, *x| x.* = std.fmt.bytesToHex(p, .lower);
-            const witness = std.fmt.bytesToHex(k.witness, .lower);
+            const witness_hex = std.fmt.bytesToHex(k.witness, .lower);
             const content = std.fmt.bytesToHex(k.content, .lower);
             const named = .{ .engine = hex[0][0..], .binary = hex[1][0..], .text = hex[2][0..], .preparation = hex[3][0..], .environment = hex[4][0..] };
-            return std.json.Stringify.valueAlloc(a, .{ .schema = 1, .state = "known", .confidential = confidential, .witness = witness[0..], .content = content[0..], .instance = instance[0..], .epoch = snap.epoch, .path = k.path, .components = named }, .{ .emit_null_optional_fields = false });
+            var pub_buf: [130]u8 = undefined;
+            const signing_pubkey: ?[]const u8 = if (snap.signing_pubkey) |pk| blk: {
+                pub_buf = std.fmt.bytesToHex(pk, .lower);
+                break :blk pub_buf[0..];
+            } else null;
+            return std.json.Stringify.valueAlloc(a, .{ .schema = 1, .state = "known", .confidential = confidential, .witness = witness_hex[0..], .content = content[0..], .instance = instance[0..], .epoch = snap.epoch, .path = k.path, .components = named, .signing_pubkey = signing_pubkey }, .{ .emit_null_optional_fields = false });
         },
     }
 }

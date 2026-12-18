@@ -300,6 +300,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         return 1;
     } else null;
     defer if (srv.witness) |w| w.deinit();
+    srv.e2e_v4 = if (srv.witness) |w| w.e2e else null;
     if (!@import("workspace.zig").startFromArgs(srv, gpa, io, args, s.workspace_model, s.text)) return 1;
     if (!srv.media_jobs.startFromArgs(srv, args.media_jobs_dir)) return 1;
     srv.load.attach(srv.engine);

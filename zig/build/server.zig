@@ -280,6 +280,10 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     const witnessed = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"execution witness"} }));
     witnessed.has_side_effects = true;
     b.step("test-execution-witness-host", "The opt-in execution witness: parts, scopes, reload epochs and refusals over sockets").dependOn(&witnessed.step);
+    const antseed = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"antseed engine:"} }));
+    antseed.has_side_effects = true;
+    b.step("test-antseed-engine-host", "Antseed capabilities, signed witness receipts, e2e v4 codec and TF-ACT/v1 wire frames").dependOn(&antseed.step);
+    all.dependOn(&antseed.step);
     const confidential = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"confidential"} }));
     b.step("test-confidential-host", "--confidential: the flags and variables it refuses, and no core dumps").dependOn(&confidential.step);
     const profile_line = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"profile line:"} }));

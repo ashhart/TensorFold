@@ -554,7 +554,7 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
         return e;
     };
     if (input.trace) |trace| trace.timed(reply);
-    if (bound) |b| reply.execution_witness = try witness_reply.value(a, srv, b, gen.collected.items, reply.finish_reason);
+    if (bound) |b| reply.execution_witness = try witness_reply.valueWithLogprobs(a, srv, b, gen.collected.items, reply.finish_reason, if (gen.lp) |lp| lp.rows.items else &.{});
     // In-flight memory: queue learnable user statements and corrections for background learning.
     if (srv.inflight.enabled and input.learns and input.prompt == null and !request.background and !input.own and !request.untaught) {
         if (lastExchange(a, input.messages)) |ex| {
