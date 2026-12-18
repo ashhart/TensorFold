@@ -39,13 +39,18 @@ fn windowEnd(R: u32, last: u64) i64 {
     return graphs.emitStart(R, graphs.bucketOf(last, s.bucket, s.grow), s, @intCast(limit)) + R;
 }
 
+/// Batch.program's calls for `layers` at bucket R and the context bucket of a window ending at `last`.
+fn programLayers(a: std.mem.Allocator, w: *const block.Widths, o: block.Options, layers: []const u32, R: u32, last: u64, head: bool) ![]const calls.Call {
+    const cfg: Config = .{};
+    const one = try block.emit(a, &cfg, w, o, layers, R, windowEnd(R, last) - R, head);
+    return rowmode.transform(a, one, R, .{ .slots = S, .rmax = rmax, .pts = o.pool.?.pts });
+}
+
 /// Batch.program's calls for bucket R at the context bucket of a window ending at `last`.
 fn program(a: std.mem.Allocator, w: *const block.Widths, o: block.Options, R: u32, last: u64) ![]const calls.Call {
-    const cfg: Config = .{};
     var backbone: [40]u32 = undefined;
     for (&backbone, 0..) |*l, i| l.* = @intCast(i);
-    const one = try block.emit(a, &cfg, w, o, &backbone, R, windowEnd(R, last) - R, true);
-    return rowmode.transform(a, one, R, .{ .slots = S, .rmax = rmax, .pts = o.pool.?.pts });
+    return programLayers(a, w, o, &backbone, R, last, true);
 }
 
 /// Where a number sits: a grid component, a plain integer argument, or a tensor's shape, stride or offset.
@@ -171,6 +176,7 @@ const row_fields = [_]RowField{
     .{ .call = "tensorfold_exl3_experts_v1.down_combine", .place = .int, .arg = 6 }, // n
     .{ .call = "tensorfold_exl3_experts_v1.down_combine", .place = .int, .arg = 7 }, // P
     .{ .call = "tf_dsv41_x3ld_v1.grouped", .place = .int, .arg = 13 }, // P
+    .{ .call = "tensorfold_exl3_experts_v1.grouped", .place = .int, .arg = 13 }, // P
     .{ .call = "tf_dsv41_attn_cuda_v1.topk", .place = .int, .arg = 20 }, // n
     .{ .call = "tf_dsv41_mhc_cuda_v1.coef", .place = .int, .arg = 6 }, // n
     .{ .call = "tf_dsv41_mhc_cuda_v1.run", .place = .int, .arg = 18 }, // n
@@ -280,6 +286,14 @@ test "row mode: a peer's rows change a window's program only in row sizes, the a
         // R1 is what puts the split in the attention call; the router's tile follows the rows either way
         try testing.expect(used[@backingInt(Allowed.attn_split)] == r1 and used[@backingInt(Allowed.router_tile)]);
     };
+    // Mixed k2<=16 MTP layer routes to tensorfold_exl3_experts_v1.grouped and must also scale P with rows.
+    var wide_w = try widths(a);
+    try wide_w.experts.put(a, 40, .{ .{ 8, 16 }, .{ 8, 16 } });
+    for (rs, progs[0..rs.len]) |R, *p| p.* = try programLayers(a, &wide_w, served(false), &.{40}, R, 1000, false);
+    for (progs[1..rs.len]) |p| if (p.len != progs[0].len) return error.RowCalls;
+    var wide_used: [2]bool = @splat(false);
+    try checkRows(a, progs[0..rs.len], rs, &wide_used, &hits);
+    try testing.expect(wide_used[@backingInt(Allowed.router_tile)]);
     for (hits, row_fields) |h, f| if (!h) {
         std.debug.print("row field {s} {t} arg {d} never scales\n", .{ f.call, f.place, f.arg });
         return error.TestUnexpectedResult;
