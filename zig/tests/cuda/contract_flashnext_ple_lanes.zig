@@ -1,4 +1,4 @@
-//! Batched multi-lane PLE conv, tail shift, and tap copy against their per-lane predecessors, plus planted controls.
+//! Batched multi-lane PLE conv, tail shift, and tap copy vs. per-lane predecessors, plus planted controls.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");

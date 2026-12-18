@@ -425,7 +425,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         test "SharedKey.initStaged is slot-agnostic across lane pointers and <=8-row shapes, and separates distinct grids/taps/keeps" {
             const windows = @import("cuda_prompt_windows.zig").NS(S);
-            // canGraphShared: non-pocket rounds graph even with taught streams (reads == .all); pockets/TP/media refuse
+            // canGraphShared: non-pocket rounds graph even with reads == .all; pockets, TP, and media refuse
             try t.expect(windows.canGraphShared(true, false, false, false, false, false));
             try t.expect(!windows.canGraphShared(false, false, false, false, false, false));
             try t.expect(!windows.canGraphShared(true, true, false, false, false, false));

@@ -236,7 +236,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return .{ .lanes = @intCast(lanes.len), .rows = @intCast(rows), .attn = attn, .shape = h.shape.final(), .moving = h.moving.final() };
             }
 
-            /// Slot-agnostic key when attn, GDN, PLE and taps are device-staged with no per-lane stream/logit copies.
+            /// Slot-agnostic key when attn, GDN, PLE, and taps are staged with no per-lane stream/logit copies.
             pub fn initStaged(lanes: []const parts.Lane, s: *const parts.Scratch, scores: u64, model: u64, out: u64, taps: parts.Taps, keeps_mask: u64) SharedKey {
                 return initStagedBest(lanes, s, scores, model, out, 0, taps, keeps_mask);
             }

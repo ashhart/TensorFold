@@ -27,7 +27,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const ple_lanes_bytes: usize = attn_lanes * ple_lane_bytes;
         pub const tap_lanes_bytes: usize = attn_lanes * ple_lane_bytes;
 
-        /// Byte offsets of staged ids, pos, emb, xs, lanes, gdn_lanes, ple_lanes, tap_lanes in pinned host staging.
+        /// Byte offsets of staged ids, pos, emb, xs, lanes, gdn/ple/tap lane tables in pinned host staging.
         pub fn hostAt(cap: usize) [9]usize {
             const pos = std.mem.alignForward(usize, cap * 4, 16);
             const emb = pos + (cap + 1) * 16;
