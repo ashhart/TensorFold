@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(slot_compactor): add multi-tenant decode-ITL SLA guard, multi-cycle chunked-prefill resume ledger, rollback-safe zero-copy batch relocation planner, and preemption victim-class hardening.
+
 - core(fair_scheduler): add deterministic mixed-workload fair-share admission and starvation-proof token-budget scheduler.
 
 - core(kv_compress_lossless): add sign-independent exponent-plane pack mode and multi-page random-access bundle framing
