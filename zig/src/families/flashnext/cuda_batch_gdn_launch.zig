@@ -77,7 +77,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const wy_row_bytes: usize = 2 * gdn.value_dim * 4 + gdn.nv * 4;
         pub const wy_recur_smem: u32 = 3 * 32 * 132 * 4 + 2 * 32 * 36 * 4 + 32 * 4;
 
-        /// 8-warp chunkwise parallel WY TF32 tensor-core GDN recurrence, reusing s.y for W/U/G.
+        /// True only when TF_FLASHNEXT_GDN_FAST_WY is opted in and all single-lane WY prompt preconditions hold.
+        pub fn useFastWy(opt_in: bool, lone: bool, rows: usize, in_pass_marks: bool, log_off: bool, full_nv: bool, has_kernels: bool, scratch_row_bytes: usize) bool {
+            return opt_in and lone and rows >= 64 and !in_pass_marks and log_off and full_nv and has_kernels and scratch_row_bytes >= wy_row_bytes;
+        }
+
+        /// Opt-in lossy TF32/logf/expf chunkwise WY GDN recurrence (TF_FLASHNEXT_GDN_FAST_WY=1), reusing s.y.
         pub fn wy(self: anytype, g: *const Gdn, lw: anytype, li: usize, state_out: u64, n: usize) !void {
             const s = self.s;
             const h = lw.heads;
@@ -98,7 +103,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try cuda.launch.launch(self.k.gdn_wy_recur.?, .{ .grid = .{ .x = h.nv, .y = 4 }, .block = .{ .x = 256 }, .shared = wy_recur_smem }, self.stream, &ra);
         }
 
-        /// High-occupancy 128-block exact prompt GDN recurrence (fallback when WY scratch is too small).
+        /// High-occupancy 128-block exact prompt GDN recurrence (default when TF_FLASHNEXT_GDN_FAST_WY is off).
         pub fn rowsPrompt(self: anytype, g: *const Gdn, lw: anytype, li: usize, state_out: u64, n: usize) !void {
             const s = self.s;
             const h = lw.heads;
