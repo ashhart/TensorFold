@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(solospec): add opt-in SoloSpec adapter loader and LiteTree verification contract (Slice 01) (#10029)
+
 - nanbeige43(cuda): add DFlash2 speculative drafter with exact target verification (#7673, thanks @jschmied)
 
 - perf(hip): tile exact Flash Next scores and stripe selection on gfx1151 (#8057, thanks @AbrahamCete)
