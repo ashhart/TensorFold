@@ -171,6 +171,7 @@ const row_fields = [_]RowField{
     .{ .call = "tensorfold_exl3_experts_v1.down_combine", .place = .int, .arg = 6 }, // n
     .{ .call = "tensorfold_exl3_experts_v1.down_combine", .place = .int, .arg = 7 }, // P
     .{ .call = "tf_dsv41_x3ld_v1.grouped", .place = .int, .arg = 13 }, // P
+    .{ .call = "tensorfold_exl3_experts_v1.grouped", .place = .int, .arg = 13 }, // P
     .{ .call = "tf_dsv41_attn_cuda_v1.topk", .place = .int, .arg = 20 }, // n
     .{ .call = "tf_dsv41_mhc_cuda_v1.coef", .place = .int, .arg = 6 }, // n
     .{ .call = "tf_dsv41_mhc_cuda_v1.run", .place = .int, .arg = 18 }, // n
