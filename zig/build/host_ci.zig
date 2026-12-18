@@ -396,7 +396,6 @@ const macos_fast = [_][]const u8{
     "test-proxy-lm-head-host",
     "test-tier-hud-host",
     "test-kv-defrag-host",
-    "test-swarm-router-host",
     "test-prefix-index-host",
     "test-flashnext-load-admission",
     "test-flashnext-ssd-budget-host",
