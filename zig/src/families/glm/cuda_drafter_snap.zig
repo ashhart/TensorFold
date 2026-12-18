@@ -1,6 +1,11 @@
-//! DFlash2's ring in kept states (rank 0's TF_GLM_REQUEST_STARTS, told to every rank): resumes draft as fresh passes.
+//! DFlash2's ring in kept states (TP=1 or TF_GLM_REQUEST_STARTS, told to every rank): resumes as fresh.
 const std = @import("std");
 const dflash = @import("dflash.zig");
+
+/// Whether rank 0 keeps DFlash2's ring in snapshots: on one rank (default warm turns) or with request starts.
+pub fn enabled(rank: usize, world: usize, request_starts: bool) bool {
+    return rank == 0 and (world == 1 or request_starts);
+}
 
 /// The ring bytes a kept state adds (cuda_snapshots.bytes): none unless the ranks keep rings and a drafter runs.
 pub fn bytes(e: anytype) usize {
@@ -19,9 +24,14 @@ pub fn append(e: anytype, plan: anytype) !?i64 {
 
 /// The ring as a direct span after the target's MLA, indexer and MTP spans; a restore adds it as its keep did.
 pub fn span(e: anytype, plan: anytype) !i64 {
+    return spanAt(e, e.slot, plan);
+}
+
+/// Like `span`, targeting `slot` explicitly (used when copying out another slot's resident snapshot).
+pub fn spanAt(e: anytype, slot: u32, plan: anytype) !i64 {
     if (comptime !@hasField(@TypeOf(e.*), "drafter")) return error.SnapshotShape;
     const dr = e.drafter orelse return error.SnapshotShape;
-    const s = try dr.snapshotSlot(e.slot);
+    const s = try dr.snapshotSlot(slot);
     if (plan.count == plan.parts.len) return error.SnapshotShape;
     plan.len = try std.math.add(usize, plan.len, dflash.ring_bytes);
     plan.parts[plan.count] = .{ .live = s.ring.?.ptr, .len = dflash.ring_bytes };
