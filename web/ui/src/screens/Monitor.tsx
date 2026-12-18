@@ -5,6 +5,7 @@ import type { Ctx } from '../ctx'
 import { clock, secs } from '../units'
 import LiveTelemetryHud from './LiveTelemetryHud'
 import MonitorUsage from './MonitorUsage'
+import ServingTelemetryHud from './ServingTelemetryHud'
 import TierResidencyHud from './TierResidencyHud'
 
 const WINDOWS = [{ s: 1800, label: '30 min' }, { s: 3600, label: '1 h' }, { s: 8 * 3600, label: '8 h' }]
@@ -224,6 +225,8 @@ export default function Monitor({ engine, settings, refreshEngine, toast, stale,
       {engine?.machine_memory && <MemoryBar m={engine.machine_memory} />}
 
       <LiveTelemetryHud engine={engine} />
+
+      <ServingTelemetryHud engine={engine} />
 
       <TierResidencyHud residency={engine?.tier_residency ?? null} />
 
