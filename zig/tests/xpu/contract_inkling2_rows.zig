@@ -22,7 +22,7 @@ pub const Kind = enum { sliding, global };
 /// What `replaced` runs: nothing (float64 decides), the frozen baseline kernels, each row alone, each stream alone.
 pub const Mode = enum { reference, frozen, one_row, apart };
 /// A control's planted fault: a kernel's own, a launch's, or an input's.
-pub const Plant = enum { none, p_trunc, k_block, fold_1024, no_sink, no_gate, pf_chunks, pf_chunk, pf_kblock, pf_sink, pf_gate, pf_dead };
+pub const Plant = enum { none, p_trunc, k_block, fold_1024, no_sink, no_gate, pf_chunks, pf_chunk, pf_kblock, pf_sink, pf_gate, pf_dead, unread, pf_unread };
 pub const Options = struct { kind: Kind, mode: Mode = .reference, plant: Plant = .none, exact_p: bool = false };
 
 /// Every registration: float64 against the plan's rows, then the byte comparisons, the exact cases, the controls.
@@ -42,6 +42,8 @@ pub const registrations = [_]Options{
     .{ .kind = .global, .mode = .frozen, .plant = .fold_1024 },
     .{ .kind = .sliding, .plant = .no_sink },
     .{ .kind = .global, .plant = .no_gate },
+    .{ .kind = .sliding, .plant = .unread },
+    .{ .kind = .sliding, .plant = .pf_unread },
     .{ .kind = .global, .mode = .frozen, .plant = .pf_chunks },
     .{ .kind = .global, .mode = .frozen, .plant = .pf_chunk },
     .{ .kind = .global, .mode = .frozen, .plant = .pf_kblock },
@@ -129,6 +131,8 @@ fn named(o: Options) []const u8 {
         .fold_1024 => "control: inkling2 xpu attn global rows folded in 1,024-key chunks instead of 256",
         .no_sink => "control: inkling2 xpu attn sliding rows merged without their sink",
         .no_gate => "control: inkling2 xpu attn global rows merged without their gate",
+        .unread => "control: inkling2 xpu attn sliding rows with the unwritten ring rows outside a tile's keys in P.V",
+        .pf_unread => "control: inkling2 xpu attn sliding prompt rows with the unwritten ring rows outside a tile's keys in P.V",
         .pf_chunks => "control: inkling2 xpu attn global prompt rows with their chunks folded last to first",
         .pf_chunk => "control: inkling2 xpu attn global prompt rows with their last chunk forgotten",
         .pf_kblock => "control: inkling2 xpu attn global prompt rows with a tile's 16-key blocks summed last to first in P.V",
@@ -174,6 +178,8 @@ pub const Attn = struct {
         const ctl: ?xpu.Kernel = switch (o.plant) {
             .p_trunc => try dev.kernel(.inkling2_controls, "tf_ctl_ink2_attn_ptrunc", .{ 128, 1, 1 }),
             .k_block => try dev.kernel(.inkling2_controls, "tf_ctl_ink2_attn_kblock", .{ 128, 1, 1 }),
+            .unread => try dev.kernel(.inkling2_controls, "tf_ctl_ink2_attn_unread", .{ 128, 1, 1 }),
+            .pf_unread => try dev.kernel(.inkling2_controls, "tf_ctl_ink2_attn_pf_unread", .{ 128, 1, 1 }),
             .pf_chunks => try dev.kernel(.inkling2_controls, "tf_ctl_ink2_attn_pf_chunks", .{ 128, 1, 1 }),
             .pf_chunk => try dev.kernel(.inkling2_controls, "tf_ctl_ink2_attn_pf_chunk", .{ 128, 1, 1 }),
             .pf_kblock => try dev.kernel(.inkling2_controls, "tf_ctl_ink2_attn_pf_kblock", .{ 128, 1, 1 }),
@@ -251,6 +257,8 @@ pub const Attn = struct {
         const streams: usize = if (self.o.mode == .apart) 3 else if (rows >= 2 and rows <= X.decode_rows) 2 else 1;
         self.lay = fill_.Layout.of(layer, rows, shape.k, streams);
         if (self.o.exact_p and fill == .random) try self.data.makeExactP(a, self.lay, seed) else try self.data.make(a, self.lay, fill, seed);
+        // the frozen kernels read past a tile's keys: only the comparisons against the reference get the NaN rows
+        if (self.o.mode != .frozen) _ = self.data.plantUnread(self.lay);
         const d = &self.dev;
         const td = &self.data;
         d.q = try self.rig.input(std.mem.sliceAsBytes(td.q));
@@ -336,7 +344,7 @@ pub const Attn = struct {
         const d = self.dev;
         var k = self.kern;
         if (self.ctl) |ctl| switch (self.o.plant) {
-            .pf_chunks, .pf_chunk, .pf_kblock, .pf_sink, .pf_gate, .pf_dead => k.attn_pf = ctl,
+            .pf_chunks, .pf_chunk, .pf_kblock, .pf_sink, .pf_gate, .pf_dead, .pf_unread => k.attn_pf = ctl,
             else => k.attn = ctl,
         };
         var layer = self.lay.layer;
