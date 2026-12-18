@@ -58,6 +58,7 @@ pub const PrefetchPolicy = struct {
 
     /// Returns the maximum prefetches allowed per step under count and byte budgets.
     pub fn maxPrefetchesWithinBudget(self: PrefetchPolicy) u16 {
+        if (self.expert_bytes == 0) return 0;
         const by_bytes = self.step_byte_budget / self.expert_bytes;
         const capped = @min(@as(u64, self.max_prefetch_per_step), by_bytes);
         return @intCast(capped);
@@ -138,7 +139,7 @@ pub fn victimLessThan(_: void, lhs: RankedVictim, rhs: RankedVictim) bool {
 
 /// Computes deterministic right-shift decayed score at tick without mutating state.
 pub fn decayedScore(raw_score: u64, last_aging_tick: u64, tick: u64, aging_interval_ticks: u64) u64 {
-    if (tick <= last_aging_tick) return raw_score;
+    if (aging_interval_ticks == 0 or tick <= last_aging_tick) return raw_score;
     const epochs = (tick - last_aging_tick) / aging_interval_ticks;
     if (epochs == 0) return raw_score;
     if (epochs >= 64) return 0;

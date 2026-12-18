@@ -16,6 +16,10 @@ pub const Error = PolicyError || std.mem.Allocator.Error || error{
     InvalidExpert,
     NotStagingInflight,
     ExpertNotResident,
+    ExpertPinned,
+    ExpertNotHostOrNvme,
+    InvalidSlotCap,
+    LayerSlotCapExceeded,
     OutputBufferTooSmall,
     CounterOverflow,
 };
@@ -131,7 +135,9 @@ pub const ExpertPrefetcher = struct {
         for (self.scratch_unique[0..unique_len]) |expert_id| {
             mutable_entries[expert_id].score +|= 1;
             if (mutable_entries[expert_id].residency == .resident_vram) {
-                mutable_entries[expert_id].last_hit_tick = tick;
+                if (tick > mutable_entries[expert_id].last_hit_tick) {
+                    mutable_entries[expert_id].last_hit_tick = tick;
+                }
             }
         }
         self.stats.total_hits = next_hits;
@@ -331,6 +337,42 @@ pub const ExpertPrefetcher = struct {
             entry.pinned = false;
             self.layers[layer_idx].pinned_count -= 1;
         }
+    }
+
+    /// Applies deterministic right-shift aging for one layer up to tick.
+    pub fn applyAgingForLayer(self: *ExpertPrefetcher, layer_idx: u16, tick: u64) Error!void {
+        if (layer_idx >= self.policy.num_layers) return error.InvalidLayer;
+        self.applyLayerAging(layer_idx, tick);
+    }
+
+    /// Evicts one unpinned resident VRAM expert atomically with counter overflow preflight.
+    pub fn evictResidentExpert(self: *ExpertPrefetcher, layer_idx: u16, expert_id: u16) Error!void {
+        const entry = try self.entryMut(layer_idx, expert_id);
+        if (entry.residency != .resident_vram) return error.ExpertNotResident;
+        if (entry.pinned) return error.ExpertPinned;
+        const next_evictions = std.math.add(u64, self.stats.total_evictions, 1) catch {
+            return error.CounterOverflow;
+        };
+        entry.residency = .host_or_nvme;
+        self.layers[layer_idx].resident_count -= 1;
+        self.stats.total_evictions = next_evictions;
+    }
+
+    /// Stages one cold expert into inflight VRAM residency under an explicit per-layer slot cap.
+    pub fn stagePrefetchSlot(
+        self: *ExpertPrefetcher,
+        layer_idx: u16,
+        expert_id: u16,
+        slot_cap: u16,
+    ) Error!void {
+        if (slot_cap > self.policy.resident_vram_slots_per_layer) return error.InvalidSlotCap;
+        const entry = try self.entryMut(layer_idx, expert_id);
+        if (entry.residency != .host_or_nvme) return error.ExpertNotHostOrNvme;
+        const meta = &self.layers[layer_idx];
+        const occupied = @as(usize, meta.resident_count) + @as(usize, meta.inflight_count);
+        if (occupied >= slot_cap) return error.LayerSlotCapExceeded;
+        entry.residency = .staging_inflight;
+        meta.inflight_count += 1;
     }
 
     /// Returns a snapshot of all lifetime integer statistics counters.
