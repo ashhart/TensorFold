@@ -187,10 +187,9 @@ pub fn parseHead(head: []const u8) ?Head {
     const first = lines.next() orelse return null;
     if (!validHeaderValue(first)) return null;
     if (!std.mem.startsWith(u8, first, "HTTP/1.1 ") and !std.mem.startsWith(u8, first, "HTTP/1.0 ")) return null;
-    var words = std.mem.tokenizeScalar(u8, first, ' ');
-    const ver = words.next() orelse return null;
-    const code = words.next() orelse return null;
-    if (code.len != 3) return null;
+    if (first.len < 13 or first[12] != ' ') return null;
+    const ver = first[0..8];
+    const code = first[9..12];
     for (code) |b| if (!std.ascii.isDigit(b)) return null;
     const status = std.fmt.parseInt(u16, code, 10) catch return null;
     if (status < 100 or status > 599) return null;
@@ -215,6 +214,7 @@ pub fn parseHead(head: []const u8) ?Head {
         }
     }
     if (saw_te and out.length != null) return null;
+    if (status < 200 and (saw_te or out.length != null)) return null;
     return out;
 }
 
@@ -230,6 +230,7 @@ pub const Chunked = struct {
         ext_val_tok,
         ext_val_q,
         ext_val_esc,
+        ext_after_val,
         size_lf,
         data,
         data_cr,
@@ -283,9 +284,7 @@ pub const Chunked = struct {
                         c.stopBad();
                     }
                 },
-                .size_ws => if (b == '\r') {
-                    c.phase = .size_lf;
-                } else if (b == ';') {
+                .size_ws => if (b == ';') {
                     c.phase = .ext_name_ws;
                 } else if (b == ' ' or b == '\t') {} else {
                     c.stopBad();
@@ -310,8 +309,6 @@ pub const Chunked = struct {
                     c.phase = .ext_val_ws;
                 } else if (b == ';') {
                     c.phase = .ext_name_ws;
-                } else if (b == '\r') {
-                    c.phase = .size_lf;
                 } else {
                     c.stopBad();
                 },
@@ -332,7 +329,7 @@ pub const Chunked = struct {
                     c.stopBad();
                 },
                 .ext_val_q => if (b == '"') {
-                    c.phase = .size_ws;
+                    c.phase = .ext_after_val;
                 } else if (b == '\\') {
                     c.phase = .ext_val_esc;
                 } else if (validFieldValueByte(b)) {} else {
@@ -340,6 +337,15 @@ pub const Chunked = struct {
                 },
                 .ext_val_esc => if (validFieldValueByte(b)) {
                     c.phase = .ext_val_q;
+                } else {
+                    c.stopBad();
+                },
+                .ext_after_val => if (b == '\r') {
+                    c.phase = .size_lf;
+                } else if (b == ';') {
+                    c.phase = .ext_name_ws;
+                } else if (b == ' ' or b == '\t') {
+                    c.phase = .size_ws;
                 } else {
                     c.stopBad();
                 },
@@ -475,21 +481,35 @@ fn read(conn: *Conn, fd: posix.socket_t, into: []u8, limits: Limits, watch: *boo
     }
 }
 
+const max_interim_heads = 8;
+
 /// The reply from the child on ``fd``: its head and body written to the client as they come, then where it ended.
-fn relay(conn: *Conn, fd: posix.socket_t, limits: Limits) Result {
+pub fn relay(conn: *Conn, fd: posix.socket_t, limits: Limits) Result {
     var buf: [64 << 10]u8 = undefined;
     var got: usize = 0;
     var watch = true;
-    const head_end = while (true) {
-        if (std.mem.indexOf(u8, buf[0..got], "\r\n\r\n")) |i| break i + 4;
-        if (got == buf.len) return .{ .outcome = .no_reply };
-        switch (read(conn, fd, buf[got..], limits, &watch)) {
-            .data => |n| got += n,
-            .eof, .failed => return .{ .outcome = .no_reply },
-            .client_gone => return .{ .outcome = .client_gone },
+    var interim: usize = 0;
+    const head_end, const head = while (true) {
+        const end = while (true) {
+            if (std.mem.indexOf(u8, buf[0..got], "\r\n\r\n")) |i| break i + 4;
+            if (got == buf.len) return .{ .outcome = .no_reply };
+            switch (read(conn, fd, buf[got..], limits, &watch)) {
+                .data => |n| got += n,
+                .eof, .failed => return .{ .outcome = .no_reply },
+                .client_gone => return .{ .outcome = .client_gone },
+            }
+        };
+        const parsed = parseHead(buf[0..end]) orelse return .{ .outcome = .no_reply };
+        if (parsed.status < 200) {
+            if (parsed.status == 101 or interim >= max_interim_heads) return .{ .outcome = .no_reply };
+            const rem = got - end;
+            std.mem.copyForwards(u8, buf[0..rem], buf[end..got]);
+            got = rem;
+            interim += 1;
+            continue;
         }
+        break .{ end, parsed };
     };
-    const head = parseHead(buf[0..head_end]) orelse return .{ .outcome = .no_reply };
     var framing = Framing.of(head, conn.method);
     const first = head_end + framing.feed(buf[head_end..got]);
     conn.writeAll(buf[0..first]) catch return .{ .outcome = .client_gone, .status = head.status };
