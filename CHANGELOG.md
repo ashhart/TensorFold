@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tools: add pure-stdlib `tools/release_changelog_audit.py` and `tools/verify_carry_credit.py` CLIs with unit tests to guard release changelogs and carried contributor commit credit (#10447).
+
 - Docs: add zero-chore recipes for Mistral 5 NemoChonk 95B-A7B (Vulkan and Metal), SoloSpec quickstart and `tensorfold verify` exactness seals, and 1–4× GB10 / RTX 5090 serving (#10438).
 
 - Standalone `engines/mlx_tf`: add Metal 4 staging, bounded QK4 pack-cache readback, Tekken BPE encoding init, and scoped Mistral tool handling (#10403)
