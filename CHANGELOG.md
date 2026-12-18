@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ernie5_5: split two-rank DSpark head and Markov picks across vocabulary halves (#8618, thanks @Bizuayeu)
+
 metal(fitq): add native Metal 3.2 FITQ 1.0 dequant/Hadamard GEMV kernels, host oracle, and checked contracts
 
 - Core: add bounded-memory 512K-context SHA-256 exact prefix-block radix index with collision-proof verification.
