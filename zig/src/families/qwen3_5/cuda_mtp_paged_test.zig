@@ -1,4 +1,4 @@
-//! Paged MTP admission: the target tap is in the lane's run, never an additional fixed charge.
+//! Paged MTP admission: the target tap is charged once (#2939: in the lane's part outside the pool).
 const std = @import("std");
 const mtp = @import("cuda_mtp.zig");
 const native = @import("cuda_native.zig");
@@ -36,13 +36,15 @@ test "MTP on a pool lane: admission includes the target tap ring exactly once, p
     e.n_taps = d.taps().len;
     e.rollback_capable = false;
     var l: native.Lanes = .{ .gpa = t.allocator, .io = undefined, .e = &e, .capacity = d.capacity, .page_tokens = 256, .target = undefined, .mtp = &d };
+    // #2939: a pool lane's tap ring sits outside the pool, in its fixed part, once
+    const lane = @import("cuda_cache_lane.zig");
     e.n_taps = 0;
-    const run_without_tap = Cache.runBytes(&e, l.ringBytes());
+    const outside_without_tap = lane.outsideBytes(&e, l.ringBytes());
     e.n_taps = d.taps().len;
-    const run_with_tap = Cache.runBytes(&e, l.ringBytes());
-    try t.expectEqual(run_without_tap + tap_bytes, run_with_tap);
+    const outside_with_tap = lane.outsideBytes(&e, l.ringBytes());
+    try t.expectEqual(outside_without_tap + tap_bytes, outside_with_tap);
     const paged = native.pagedLayout(&l, d.stream_bytes).?;
-    const table_bytes = ((d.capacity + native.window_rows + 255) / 256) * 4;
-    try t.expectEqual(table_bytes, paged.fixed_bytes);
-    try t.expectEqual(run_with_tap, paged.run_bytes);
+    const table_bytes = ((d.capacity + native.window_rows + 255) / 256) * 4 + @import("cuda_cache.zig").States.bytes(e.g);
+    try t.expectEqual(table_bytes + outside_with_tap, paged.fixed_bytes);
+    try t.expectEqual(outside_with_tap, paged.outside);
 }

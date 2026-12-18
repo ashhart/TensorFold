@@ -19,13 +19,14 @@ test "dense serving: owned CUDA images retain their reviewed lane and decode byt
     try std.testing.expectEqualStrings("8780fd710be3ce2f04e53fa1e69eb062809d3bec6391d9bd49983d0588e374d0", &hash(group));
     // #2825 hoists copy addresses before the K loop; #5763: two CTAs for the 2x4 two-stage instance only
     try std.testing.expectEqualStrings("1d2ba21f6340872568ed78ec99de6a1437b31c13a2d85cbe1f6b0421173165eb", &hash(@embedFile("kernels/cuda/qmm_prefill.cu")));
-    // KIA14 adds all_rows (false keeps selection/arithmetic); #4706 adds TF_QWEN_PDL prologues; #6161 wide merge
-    try std.testing.expectEqualStrings("52e80ad7b28b8824a8a9c0108b3e69fc8384ac499950a2b25a81645e2e05bf06", &hash(@embedFile("kernels/cuda/qwen35.cu")));
-    // #1879's bytes: a comment names cuda_scratch.zig, where max_chunks moved; the code is unchanged
-    try std.testing.expectEqualStrings("f9e4a040cf219aac8db211df25d264dba390fce4a7e8da45557652c6ff0f28ba", &hash(@embedFile("kernels/cuda/qwen35.cuh")));
+    // #2620: gdn_pre, conv_commit, gdn_chain in qwen35_gdn.cuh, main's and _table; KIA14; #4706 PDL; #6161 wide merge
+    try std.testing.expectEqualStrings("9dec545d6ed6303bff3e6e1876346bc05b32d3916fdc556a236072127e227d6b", &hash(@embedFile("kernels/cuda/qwen35.cu")));
+    // #2620's bytes: the state table entries, forward_states (SEG_STATES) and log_row_at; main's SASS unchanged
+    try std.testing.expectEqualStrings("1c46adf3c9d7bb35336bb039143adfd6ad5b91e7cc0cd3332589ab51fe6f7c68", &hash(@embedFile("kernels/cuda/qwen35.cuh")));
     // opt-in DSpine (#2633) and LiLiCorr (#5102) draft kernels; default serving unchanged (GB10 sm_121 verified)
     try std.testing.expectEqualStrings("d86063ba629d0ee545af7e15f689ee6e622fd851e6e331d5e0a1da35e5b7ec10", &hash(@embedFile("kernels/cuda/qwen35_draft.cu")));
-    try std.testing.expectEqualStrings("403cf841b89ad61da0818bdad8976ed4b286b3282c8c22df7171921b7e06eb6d", &hash(@embedFile("kernels/cuda/qwen35_keep.cu")));
+    // #2620: apply, apply_pend and conv moved to qwen35_keep_state.cuh, included as main's and as _table copies
+    try std.testing.expectEqualStrings("1bc333fa8b46407b25e0e100add5f015b77db6ba4e2036bd2627399cd1fcd2fd", &hash(@embedFile("kernels/cuda/qwen35_keep.cu")));
     try std.testing.expectEqualStrings("d1a379a98cf7504a7ed3b3f2d24c8ab6a39fe5511bcded6449e598ce5c3c79e7", &hash(@embedFile("kernels/cuda/scan_rows.cu")));
 }
 test "dense serving: owned launches and projections retain their reviewed argument sequence" {
@@ -53,6 +54,6 @@ test "dense serving: owned launches and projections retain their reviewed argume
             try out.append(std.testing.allocator, c);
         };
     }
-    // The scan, retained-row MTP tap, opt-in TF_QWEN_PDL glue, and schedule-driven norm and mHC launches are pinned.
-    try std.testing.expectEqualStrings("d95684647a286ca4a9eaf63148376c2ef2b6683b34fc6728614d5448279435c8", &hash(out.items));
+    // The scan, MTP tap, TF_QWEN_PDL glue, norm and mHC launches; #2620: gdn_pre/conv_commit/scans pick _table copies
+    try std.testing.expectEqualStrings("05815c58fe1f9d88a0eb4c97468362968efad149a62835a6fd83785290073097", &hash(out.items));
 }

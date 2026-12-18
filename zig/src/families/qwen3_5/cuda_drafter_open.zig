@@ -391,6 +391,6 @@ test "MTP drafter selection: whole windows and paged runs count the target tap e
     try std.testing.expectEqual(try native.cacheBytes(&e, d.capacity, 0) + own, reported);
 
     var l: Lanes = .{ .gpa = std.testing.allocator, .io = std.testing.io, .e = &e, .capacity = d.capacity, .target = undefined, .page_tokens = 256, .mtp = &d };
-    const expected = @import("cuda_pages.zig").layout(&e, d.capacity, l.page_tokens, d.areaBytes(), 0);
+    const expected = @import("cuda_pages.zig").layout(&e, d.capacity, l.page_tokens, d.areaBytes(), 0, l.state_pieces);
     try std.testing.expectEqual(expected, native.pagedLayout(&l, reported - before).?);
 }
