@@ -498,6 +498,7 @@ test {
     _ = @import("cuda_family_info.zig");
     _ = @import("cuda_alias.zig");
     _ = @import("moss_image_host_test.zig");
+    _ = @import("diffusion_image_host_test.zig");
     _ = @import("cuda_pipeline_test.zig");
     _ = @import("draft_sources_cuda_test.zig");
     _ = @import("copy_drafts_nemotron_test.zig");
