@@ -347,3 +347,31 @@ test "a cut DSML value replays from the stream; a cut before the invoke name mak
         try std.testing.expectEqualStrings(case[1], try joined(a, out.items));
     }
 }
+
+test "DSML recovers invoke when aborted orphan parameter opener precedes valid parameters and rejects orphan-only" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = try toolsOf(a);
+    const sp = &spellings[1];
+    const orphan = "<\u{ff5c}DSML\u{ff5c} parameter name<|/dev/null> ";
+    const inv_ok = try std.mem.concat(a, u8, &.{
+        sp.invoke_open,  "lookup\">",              orphan,
+        sp.param_open,   "q\" string=\"true\">ok", sp.param_close,
+        sp.invoke_close,
+    });
+    const text_ok = try block(a, sp, &.{inv_ok});
+    try std.testing.expectEqualStrings("{\"q\":\"ok\"}", try joined(a, try bytewise(a, tools, text_ok)));
+    const w_ok = try whole(a, tools, text_ok);
+    try std.testing.expectEqualStrings("lookup ", w_ok.names);
+    try std.testing.expectEqualStrings("{\"q\":\"ok\"}", w_ok.args);
+
+    const inv_bad = try std.mem.concat(a, u8, &.{ sp.invoke_open, "lookup\">", orphan, sp.invoke_close });
+    const text_bad = try block(a, sp, &.{inv_bad});
+    const w_bad = try whole(a, tools, text_bad);
+    try std.testing.expectEqualStrings("", w_bad.names);
+    var s = try Streamer.init(a, tools);
+    var out: std.ArrayList(Value) = .empty;
+    for (1..text_bad.len + 1) |k| _ = try s.feed(text_bad[0..k], &out);
+    try std.testing.expect(s.state == .abort);
+}
