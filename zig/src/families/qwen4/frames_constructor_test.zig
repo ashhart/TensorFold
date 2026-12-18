@@ -5,6 +5,9 @@ const cfg = @import("config.zig");
 const fixture = @import("engine_test.zig");
 const E = @import("engine.zig").Engine(fixture.G);
 const fitq_index_bytes = @sizeOf(@FieldType(@import("core").checkpoint.Checkpoint, "fitq"));
+// Engine holds Options twice (o and mapped_selection.?.options); unmapped fits in existing padding.
+const stream_opt_bytes = 2 * @sizeOf(@FieldType(@import("native_admission.zig").Options, "expert_cache_bytes"));
+const owner_extra_bytes = fitq_index_bytes + stream_opt_bytes;
 // Main e2a3e09dda: Windows mapped-file descriptors differ; State and Slot have the same 64-bit shape on all three OSes.
 const main_record = if (@import("builtin").os.tag == .windows)
     "7ff49b1d1ae8a079f1a73ee80f636eb9d7e4f8de29ae71ec1e0f0399d73a9408"
@@ -22,10 +25,10 @@ const Host = struct {
     fn alloc(ctx: *anyopaque, n: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
         const h: *Host = @ptrCast(@alignCast(ctx));
         h.calls += 1;
-        // The first allocation owns the checkpoint's FITQ index; compare the rest with the frozen constructor.
+        // The first allocation owns the checkpoint's FITQ index and streaming EXL3 cache budget; compare the rest.
         const owner = h.calls == 1;
         if (owner) std.debug.assert(n == @sizeOf(E));
-        h.note(&.{ 1, if (owner) n - fitq_index_bytes else n, alignment.toByteUnits() });
+        h.note(&.{ 1, if (owner) n - owner_extra_bytes else n, alignment.toByteUnits() });
         if (h.calls == h.fail_at) return null;
         const out = t.allocator.rawAlloc(n, alignment, ra) orelse return null;
         if (owner) h.owner = out;
@@ -34,7 +37,7 @@ const Host = struct {
     }
     fn free(ctx: *anyopaque, bytes: []u8, alignment: std.mem.Alignment, ra: usize) void {
         const h: *Host = @ptrCast(@alignCast(ctx));
-        h.note(&.{ 2, if (h.owner == bytes.ptr) bytes.len - fitq_index_bytes else bytes.len, alignment.toByteUnits() });
+        h.note(&.{ 2, if (h.owner == bytes.ptr) bytes.len - owner_extra_bytes else bytes.len, alignment.toByteUnits() });
         h.live -= bytes.len;
         t.allocator.rawFree(bytes, alignment, ra);
     }

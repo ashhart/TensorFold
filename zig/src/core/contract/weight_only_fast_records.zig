@@ -34,6 +34,16 @@ pub const cuda = blk: {
     records[i] = .{ .launch = .{ .name = "qwen4_projection " ++ symbol, .symbol = symbol, .image = "qwen4_projection", .threads = 128 }, .usage = receipts.usage(symbol), .later_pending = true };
     break :blk records;
 };
+const mlx4_metal = [_]limits.MetalLaunch{
+    .{ .name = "weight-only tf_weight_only_mlx4_g64_r1", .threads = 128, .tg_memory = 0, .reserved = 128 },
+    .{ .name = "weight-only tf_weight_only_mlx4_g64_fast", .threads = 128, .tg_memory = 0, .reserved = 128 },
+    .{ .name = "weight-only tf_weight_only_mlx4_g64_wide", .threads = 128, .tg_memory = 64, .reserved = 128 },
+    .{ .name = "weight-only tf_weight_only_mlx4_g64_hc_up_mix_r1", .threads = 128, .tg_memory = 0, .reserved = 128 },
+    .{ .name = "weight-only tf_weight_only_mlx4_g64_hc_up_mix_fast", .threads = 128, .tg_memory = 0, .reserved = 128 },
+    .{ .name = "weight-only tf_weight_only_mlx4_g64_gu_swiglu_wide", .threads = 128, .tg_memory = 128, .reserved = 128 },
+    .{ .name = "weight-only nax tf_weight_only_mlx4_g64_nax16", .threads = 128, .tg_memory = 128, .reserved = 128, .offline = false },
+    .{ .name = "weight-only nax tf_weight_only_mlx4_g64_nax16_act", .threads = 128, .tg_memory = 128, .reserved = 128, .offline = false },
+};
 pub const metal = blk: {
     @setEvalBranchQuota(20000);
     var records: [count]limits.MetalLaunch = undefined;
@@ -49,7 +59,7 @@ pub const metal = blk: {
         i += 1;
     }
     records[i] = .{ .name = "weight-only tf_wo_bf16_argmax_join", .threads = 128, .tg_memory = 32, .reserved = 128 };
-    break :blk records;
+    break :blk records ++ mlx4_metal;
 };
 test {
     _ = receipts;

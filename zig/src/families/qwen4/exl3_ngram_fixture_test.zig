@@ -69,8 +69,14 @@ fn pairs() !void {
                 try equalRows(pair, &placed, &p);
             }
             try std.testing.expectEqual(@as(usize, 0), backend.live);
-            // EXL3 model maps remain eager even when the PLE reference itself is ordinary BF16.
-            try std.testing.expectError(error.UnsupportedQwen4, Reader.openMaps(a, io, dir, &c, .safetensors, true, &p));
+            // EXL3 sidecar checkpoints remain eager; inline BF16 PLE allows lazy maps.
+            if (encoded) {
+                try std.testing.expectError(error.UnsupportedQwen4, Reader.openMaps(a, io, dir, &c, .safetensors, true, &p));
+            } else {
+                var lazy_r = try Reader.openMaps(a, io, dir, &c, .safetensors, true, &p);
+                defer lazy_r.close();
+                try std.testing.expect(lazy_r.lazy);
+            }
         }
         // Regenerate from scratch: no state, clock or random seed may affect either model or sidecar bytes.
         const repeated = try fixture.make(mem, k);
