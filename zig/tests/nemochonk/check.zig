@@ -165,7 +165,7 @@ pub fn main(init: std.process.Init) !void {
         return error.MissingModelDir;
     };
     const cfg = try nc.config.Config.loadFromDir(gpa, io, model_dir);
-    var shards: ?nc.shards.Shards = try nc.shards.Shards.open(gpa, io, device, model_dir);
+    var shards: ?nc.shards.Shards = try nc.shards.Shards.open(gpa, io, device, model_dir, private_experts);
     defer if (shards) |*sh| sh.deinit();
 
     const load_q = try device.queue();
