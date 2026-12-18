@@ -7,7 +7,7 @@ pub const topk: usize = 8;
 pub const block_slots: usize = 8;
 pub const tap_channels: usize = 8;
 pub const max_sources: usize = block_slots + 1;
-pub const max_rows: usize = 256;
+pub const max_rows: usize = 4096;
 pub const vocabulary: usize = 200058;
 pub const eps: f64 = 1e-6;
 pub const ar_scale: f64 = @as(f32, @bitCast(@as(u32, 0x3c715bef))); // 0x1.e2b7dep-7f = binary32(1/sqrt(4608))

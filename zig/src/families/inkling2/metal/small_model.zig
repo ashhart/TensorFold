@@ -15,6 +15,8 @@ const layer_plan = @import("../plan.zig");
 const attention = @import("attention.zig");
 const glue = @import("glue.zig");
 const dense_file = @import("dense.zig");
+const small_exl3_units = @import("small_exl3_units.zig");
+const small_q8_dense = @import("small_q8_dense.zig");
 const small_ops = @import("small_ops.zig");
 const small_state = @import("small_state.zig");
 
@@ -86,6 +88,7 @@ pub const Pipelines = struct {
     dense_multi: [3]mtl.Pipeline,
     norm: mtl.Pipeline,
     dense_mma: ?dense_file.Mma,
+    nax: ?small_exl3_units.Bundle,
     runtime: [runtime_names.len]mtl.Pipeline,
 
     pub fn load(gpa: std.mem.Allocator, device: mtl.Device) !Pipelines {
@@ -133,6 +136,8 @@ pub const Pipelines = struct {
         }
         p.dense_mma = try dense_file.Mma.load(device);
         errdefer if (p.dense_mma) |mma| mma.deinit();
+        p.nax = if (device.tensorUnits()) try small_exl3_units.Bundle.load(gpa, device) else null;
+        errdefer if (p.nax) |*nax| nax.deinit();
         {
             const lib = try mtl.Library.fromSource(device, sources.inkling2_runtime, mtl.CompileOptions.mlx());
             defer lib.deinit();
@@ -149,6 +154,7 @@ pub const Pipelines = struct {
 
     pub fn deinit(p: *Pipelines) void {
         for (p.runtime) |pipe| pipe.deinit();
+        if (p.nax) |*nax| nax.deinit();
         if (p.dense_mma) |mma| mma.deinit();
         p.norm.deinit();
         for (p.dense) |pipe| pipe.deinit();
@@ -239,15 +245,7 @@ fn buildProjectionDesc(
     });
 }
 
-fn loadExpertShard(
-    gpa: std.mem.Allocator,
-    device: mtl.Device,
-    path: [:0]const u8,
-    batch: exl3_pack.Batch,
-    k_by_expert: ?[]const u8,
-    w13_out: []exl3_proj.ExpertDescriptor,
-    w2_out: []exl3_proj.ExpertDescriptor,
-) !mtl.Buffer {
+fn loadExpertShard(gpa: std.mem.Allocator, device: mtl.Device, path: [:0]const u8, batch: exl3_pack.Batch, k_by_expert: ?[]const u8, w13_out: []exl3_proj.ExpertDescriptor, w2_out: []exl3_proj.ExpertDescriptor) !mtl.Buffer {
     return loadExpertShardCached(gpa, device, path, batch, k_by_expert, null, w13_out, w2_out);
 }
 
@@ -382,24 +380,15 @@ pub const Model = struct {
     weight_plan: layer_plan.Plan,
     expert_buffers: std.ArrayList(mtl.Buffer) = .empty,
     pipes: Pipelines,
+    q8_dense: ?small_q8_dense.Pack = null,
 
     pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !*Model {
         return loadDir(gpa, io, dir, true);
     }
-
     pub fn loadForTest(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !*Model {
         return loadDir(gpa, io, dir, false);
     }
-
-    pub fn loadExpertShardForTest(
-        gpa: std.mem.Allocator,
-        device: mtl.Device,
-        path: [:0]const u8,
-        batch: exl3_pack.Batch,
-        k_by_expert: ?[]const u8,
-        w13_out: []exl3_proj.ExpertDescriptor,
-        w2_out: []exl3_proj.ExpertDescriptor,
-    ) !mtl.Buffer {
+    pub fn loadExpertShardForTest(gpa: std.mem.Allocator, device: mtl.Device, path: [:0]const u8, batch: exl3_pack.Batch, k_by_expert: ?[]const u8, w13_out: []exl3_proj.ExpertDescriptor, w2_out: []exl3_proj.ExpertDescriptor) !mtl.Buffer {
         return loadExpertShard(gpa, device, path, batch, k_by_expert, w13_out, w2_out);
     }
 
@@ -468,7 +457,10 @@ pub const Model = struct {
 
         m.device = try mtl.Device.init();
         errdefer m.device.deinit();
-        m.queue = try m.device.queue();
+        m.queue = if (try platform.environment.read(bool, "TF_METAL4", true))
+            m.device.queue4() catch try m.device.queue()
+        else
+            try m.device.queue();
         errdefer m.queue.deinit();
         m.checkpoint = ck.Checkpoint.init(gpa);
         errdefer m.checkpoint.deinit();
@@ -558,20 +550,24 @@ pub const Model = struct {
         }
 
         m.pipes = try Pipelines.load(gpa, m.device);
+        errdefer m.pipes.deinit();
+        m.q8_dense = if (strict_small and m.pipes.nax != null)
+            try small_q8_dense.Pack.init(gpa, m.device, m.queue, &m.weights, m.config.text.unpadded_vocab)
+        else
+            null;
         return m;
     }
 
     pub fn residentBytes(m: *const Model) u64 {
         var total: u64 = m.checkpoint.residentBytes();
         for (m.expert_buffers.items) |b| total += b.length();
-        for (m.weights.layers) |lw| {
-            total += lw.experts.w13_descs.length();
-            total += lw.experts.w2_descs.length();
-        }
+        for (m.weights.layers) |lw| total += lw.experts.w13_descs.length() + lw.experts.w2_descs.length();
+        if (m.q8_dense) |*pk| total += pk.residentBytes();
         return total;
     }
 
     pub fn deinit(m: *Model) void {
+        if (m.q8_dense) |*pk| pk.deinit();
         m.pipes.deinit();
         for (m.weights.layers) |*lw| {
             lw.experts.w13_descs.deinit();
