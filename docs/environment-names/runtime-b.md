@@ -60,6 +60,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_QWEN35_METAL_KV_PAGES` | release, tool, test | other |
 | `TF_QWEN35_METAL_SERIAL` | release, tool, test | other |
 | `TF_QWEN3_CUDA_ONE_ROW` | release, tool, test | other |
+| `TF_QWEN4_AGG_PREFILL` | release, tool, test | other |
 | `TF_QWEN4_CUDA_EXL3` | release, tool, test | other |
 | `TF_QWEN4_CUDA_EXL3_ITEMS` | release, tool, test | other |
 | `TF_QWEN4_CUDA_EXL3_OVERLAP` | release, tool, test | other |

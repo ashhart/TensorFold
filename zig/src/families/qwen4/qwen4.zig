@@ -183,6 +183,7 @@ test {
     _ = @import("mtp_prompt_test.zig");
     _ = @import("numeric_engine_test.zig");
     _ = @import("numeric_lanes_test.zig");
+    _ = @import("aggregate_prefill_test.zig");
     _ = @import("device_gate_test.zig");
     _ = @import("lanes_adapter_test.zig");
     _ = @import("lane_snapshots_test.zig");
