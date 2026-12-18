@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+core(mode_sampling): add per-mode model-card sampling defaults and canonical exact bias/digest contract
+
 - dsv41(metal): prune top-512 decode index keys past 16,384 via exact chunk bounds (#5110, thanks @BlivionIaG)
 
 - server(router): enforce witnessDenial for scoped keys on completions routes (#10221, thanks @Coinupbtc)
