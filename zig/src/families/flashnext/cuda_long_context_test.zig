@@ -247,5 +247,236 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
             }
         }
+
+        test "Flash Next long context: captured graphs skip 8-CTA cluster select at 300k-340k while eager keeps it" {
+            const cuda = @import("cuda");
+            const abi = cuda.abi;
+            const Params = ?[*]?*anyopaque;
+            const Hook = struct {
+                var capturing: bool = false;
+                var status_calls: usize = 0;
+                var plain_launches: usize = 0;
+                var cluster_launches: usize = 0;
+                fn status(_: abi.Stream, out: *abi.CaptureStatus) callconv(.c) abi.Result {
+                    status_calls += 1;
+                    out.* = if (capturing) .active else .none;
+                    return 0;
+                }
+                fn launchPlain(_: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: Params, _: Params) callconv(.c) abi.Result {
+                    plain_launches += 1;
+                    return 0;
+                }
+                fn launchEx(cfg: *const abi.LaunchConfig, _: abi.Function, _: Params, _: Params) callconv(.c) abi.Result {
+                    std.debug.assert(cfg.num_attrs > 0);
+                    cluster_launches += 1;
+                    return 0;
+                }
+            };
+            var d: cuda.Driver = undefined;
+            d.func_name = null;
+            d.api.cuStreamIsCapturing = Hook.status;
+            d.api.cuLaunchKernel = Hook.launchPlain;
+            d.api.cuLaunchKernelEx = Hook.launchEx;
+            const st: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x101) };
+            const Self = struct {
+                stream: cuda.Stream,
+                seq: struct { scores: u64 = 0x1000 } = .{},
+                k: struct {
+                    pdl: bool = false,
+                    select: cuda.Function,
+                    select_cl: ?cuda.Function,
+                },
+            };
+            const self: Self = .{
+                .stream = st,
+                .k = .{
+                    .select = .{ .d = &d, .handle = @ptrFromInt(0x201) },
+                    .select_cl = .{ .d = &d, .handle = @ptrFromInt(0x202) },
+                },
+            };
+            const nb = parts.scoreStride(window());
+            Hook.status_calls = 0;
+            Hook.plain_launches = 0;
+            Hook.cluster_launches = 0;
+
+            // Ineligible calls (select_cl == null, short context, or >3 rows) never query cuStreamIsCapturing.
+            var min_d: cuda.Driver = undefined;
+            min_d.func_name = null;
+            min_d.api.cuLaunchKernel = Hook.launchPlain;
+            const no_cluster: Self = .{
+                .stream = .{ .d = &min_d, .handle = null },
+                .k = .{ .select = .{ .d = &min_d, .handle = @ptrFromInt(0x203) }, .select_cl = null },
+            };
+            try select.run(&no_cluster, 1, context, 0x2000, 0x3000, 0x4000, 0x5000, nb);
+            try select.run(&self, 1, 4096, 0x2000, 0x3000, 0x4000, 0x5000, nb);
+            try select.run(&self, 4, 300_000, 0x2000, 0x3000, 0x4000, 0x5000, nb);
+            try t.expectEqual([3]usize{ 0, 3, 0 }, [3]usize{ Hook.status_calls, Hook.plain_launches, Hook.cluster_launches });
+
+            // Eager calls past 131,072 (including 300k and 340k) keep the bit-exact 8-CTA cluster select.
+            Hook.capturing = false;
+            try t.expect(select.useCluster(3, 300_000, false));
+            try t.expect(select.useCluster(1, context, false));
+            try select.run(&self, 3, 300_000, 0x2000, 0x3000, 0x4000, 0x5000, nb);
+            try select.run(&self, 1, context, 0x2000, 0x3000, 0x4000, 0x5000, nb);
+            try t.expectEqual([3]usize{ 2, 3, 2 }, [3]usize{ Hook.status_calls, Hook.plain_launches, Hook.cluster_launches });
+
+            // Inside graph capture, 300k/340k fall back to the bit-exact 1-CTA select with zero cluster nodes.
+            Hook.capturing = true;
+            try t.expect(!select.useCluster(3, 300_000, true));
+            try t.expect(!select.useCluster(1, context, true));
+            try select.run(&self, 3, 300_000, 0x2000, 0x3000, 0x4000, 0x5000, nb);
+            try select.run(&self, 1, context, 0x2000, 0x3000, 0x4000, 0x5000, nb);
+            try t.expectEqual([3]usize{ 4, 5, 2 }, [3]usize{ Hook.status_calls, Hook.plain_launches, Hook.cluster_launches });
+        }
+
+        test "Flash Next long context: shared side-stream fork stays off during graph capture" {
+            const cuda = @import("cuda");
+            const abi = cuda.abi;
+            const side_mod = @import("cuda_batch_side.zig").NS(S);
+            const Hook = struct {
+                var capturing: bool = false;
+                var status_calls: usize = 0;
+                var event_records: usize = 0;
+                var stream_waits: usize = 0;
+                fn status(_: abi.Stream, out: *abi.CaptureStatus) callconv(.c) abi.Result {
+                    status_calls += 1;
+                    out.* = if (capturing) .active else .none;
+                    return 0;
+                }
+                fn record(_: abi.Event, _: abi.Stream) callconv(.c) abi.Result {
+                    event_records += 1;
+                    return 0;
+                }
+                fn waitEv(_: abi.Stream, _: abi.Event, _: c_uint) callconv(.c) abi.Result {
+                    stream_waits += 1;
+                    return 0;
+                }
+            };
+            var d: cuda.Driver = undefined;
+            d.api.cuStreamIsCapturing = Hook.status;
+            d.api.cuEventRecord = Hook.record;
+            d.api.cuStreamWaitEvent = Hook.waitEv;
+            const st: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x101) };
+            const x: side_mod.Side = .{
+                .stream = .{ .d = &d, .handle = @ptrFromInt(0x102) },
+                .fork = .{ .d = &d, .handle = @ptrFromInt(0x103) },
+                .join = .{ .d = &d, .handle = @ptrFromInt(0x104) },
+            };
+            const FakeGlue = struct {
+                pub fn sharedSwiGLU(_: @This(), _: cuda.Stream, _: u64, _: u64, _: u64, _: usize, _: usize) !void {}
+                pub fn sharedScatter(_: @This(), _: cuda.Stream, _: u64, _: u64, _: usize, _: usize, _: usize) !void {}
+            };
+            const FakeK = struct {
+                native_lane: cuda.qmmf.Lane = undefined,
+                pub fn nativeMatmul(_: @This(), _: cuda.Stream, _: u64, _: usize, _: usize, _: cuda.qmmf.Weight, _: u64, _: u64, _: anytype) !void {}
+                pub fn projectionMatmul(_: @This(), _: cuda.Stream, _: u64, _: usize, _: usize, _: anytype, _: u64, _: u64, _: anytype) !void {}
+            };
+            const FakeProj = struct { native: ?cuda.qmmf.Weight = null, affine8: ?struct { n: usize } = null };
+            const Pass = struct {
+                stream: cuda.Stream,
+                tri: struct { own: ?FakeGlue = .{} } = .{},
+                k: FakeK = .{},
+                s: struct {
+                    side: ?side_mod.Side,
+                    mixed: u64 = 0,
+                    shared_gate: u64 = 0,
+                    shared_up: u64 = 0,
+                    native_part: u64 = 0,
+                    shared_act: u64 = 0,
+                    shared_out: u64 = 0,
+                    y: u64 = 0,
+                    slots: usize = 1,
+                },
+            };
+            const Native = struct {
+                rank: usize = 0,
+                world: usize = 1,
+                shared_width: usize = 640,
+                shared: [3]FakeProj = .{ .{}, .{}, .{} },
+            };
+            try t.expect(side_mod.canFork(true, 0, 1, false));
+            try t.expect(!side_mod.canFork(true, 0, 1, true));
+            try t.expect(!side_mod.canFork(false, 0, 1, false));
+            try t.expect(!side_mod.canFork(true, 0, 2, false));
+            Hook.capturing = true;
+            Hook.status_calls = 0;
+            Hook.event_records = 0;
+            Hook.stream_waits = 0;
+            try t.expectEqual(@as(?side_mod.Side, null), try side_mod.fork(Pass{ .stream = st, .s = .{ .side = x } }, Native{ .world = 2 }, 8));
+            try t.expectEqual(@as(usize, 0), Hook.status_calls);
+            const got = try side_mod.fork(Pass{ .stream = st, .s = .{ .side = x } }, Native{}, 8);
+            try t.expectEqual(@as(?side_mod.Side, null), got);
+            try t.expectEqual([3]usize{ 1, 0, 0 }, [3]usize{ Hook.status_calls, Hook.event_records, Hook.stream_waits });
+            Hook.capturing = false;
+            const eager = try side_mod.fork(Pass{ .stream = st, .s = .{ .side = x } }, Native{}, 8);
+            try t.expect(eager != null);
+            try t.expectEqual([3]usize{ 2, 2, 1 }, [3]usize{ Hook.status_calls, Hook.event_records, Hook.stream_waits });
+        }
+
+        test "Flash Next long context: 300k prompt-only MTP prefill pieces stay eager without head graph churn" {
+            const pieces = @import("cuda_mtp_pieces.zig").NS(S);
+            try t.expect(!pieces.graphedPiece(false, false, false, true));
+            try t.expect(!pieces.graphedPiece(true, false, false, true));
+            try t.expect(pieces.graphedPiece(false, true, false, true));
+            try t.expect(!pieces.graphedPiece(false, true, true, true));
+            try t.expect(!pieces.graphedPiece(false, true, false, false));
+
+            const cuda = @import("cuda");
+            const Engine = struct { gpa: std.mem.Allocator, stream: *const cuda.Stream, graphs: wg.Graphs = .{} };
+            const ScratchWrap = struct { s: *const parts.Scratch };
+            const PrefillDraft = struct {
+                gen: u64 = 7,
+                len: usize = 0,
+                cap: usize = 0,
+                media: ?*const anyopaque = null,
+                kc: Buf = .{ .ptr = 0x1000_0000 },
+                vc: Buf = .{ .ptr = 0x1100_0000 },
+                ikc: Buf = .{ .ptr = 0x1200_0000 },
+                pooled: Buf = .{ .ptr = 0x1300_0000 },
+                pg: Pg = .{},
+                out: Buf = .{ .ptr = 0x2000_0000 },
+                dlogits: Buf = .{ .ptr = 0x2100_0000 },
+            };
+            const Piece = struct {
+                o: struct { e: *Engine },
+                p: *const ScratchWrap,
+                d: *const PrefillDraft,
+                m: usize = 256,
+                last: bool = false,
+                score: bool = false,
+                kv_only: bool = false,
+                input: u64 = 0x3000_0000,
+                runs: *usize,
+                pub fn run(r: @This()) !void {
+                    r.runs.* += 1;
+                }
+            };
+            var dr: cuda.Driver = undefined;
+            const st: cuda.Stream = .{ .d = &dr, .handle = @ptrFromInt(0x1) };
+            var eng: Engine = .{ .gpa = t.allocator, .stream = &st };
+            defer eng.graphs.clear(t.allocator);
+            const s = scratch();
+            const pw: ScratchWrap = .{ .s = &s };
+            var mtp_d: PrefillDraft = .{ .len = 300_000, .cap = window() };
+            var runs: usize = 0;
+            // Twelve 256-row prefill pieces (3,072-token chunk at 300k) run eagerly with zero graph captures.
+            for (0..12) |i| {
+                const one: Piece = .{
+                    .o = .{ .e = &eng },
+                    .p = &pw,
+                    .d = &mtp_d,
+                    .last = i == 11,
+                    .score = false,
+                    .kv_only = false,
+                    .input = 0x3000_0000 + i * 256 * S.wide * 2,
+                    .runs = &runs,
+                };
+                try pieces.runPiece(one, 0x6000_0000);
+                mtp_d.len += 256;
+            }
+            try t.expectEqual(@as(usize, 12), runs);
+            try t.expect(!eng.graphs.head.hasHeld());
+            try t.expectEqual(@as(u64, 0), eng.graphs.head.calls);
+        }
     };
 }
