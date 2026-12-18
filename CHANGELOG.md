@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: add deterministic heterogeneous multi-GPU and mixed-fabric TP/PP split planner with exactness-seal gating.
+
 - Core: add zero-loss deterministic KV-pool physical page compactor and defragmenter with active-lease safety.
 
 - Core: add zero-overhead opt-in read-only weight-space readout probe interface and SHA-256 telemetry digest (Refs #7698).
