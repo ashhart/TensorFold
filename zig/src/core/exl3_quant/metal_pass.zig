@@ -48,7 +48,7 @@ pub const SvhRefitResult = struct {
     any_changed: bool,
 };
 
-/// Computes monotonic FP16 svh refit ratios and exact algebraic post-refit metrics from GPU `refit_col_stats` [6 * n_pad].
+/// Computes monotonic FP16 svh refit ratios and post-refit metrics from GPU `refit_col_stats` [6 * n_pad].
 pub fn applyRefitStatsCpu(
     stats: []const f32,
     svh: []f16,
@@ -144,7 +144,7 @@ pub fn applyGroupScalesToSvh(
     }
 }
 
-/// Executes one complete EXL3 quantization pass (GPU strip actorder, fused g-search, LDLQ/NAX, inverse FWHT, GPU refit).
+/// Runs one EXL3 quantization pass (GPU strip actorder, fused g-search, LDLQ/NAX, inverse FWHT, GPU refit).
 pub fn runQuantPass(
     q: *metal_engine.Quantizer,
     gpa: std.mem.Allocator,
@@ -354,7 +354,7 @@ pub fn runQuantPass(
         const ref_res = applyRefitStatsCpu(stats_buf_opt.?.slice(f32, 6 * p.n_pad), p.svh, ratios_s, p.n_pad, p.n_orig, p.use_gpu_refit, p.opts.refit_svh);
         var metrics = ref_res.metrics;
 
-        // Optional closed-form Hessian-weighted suh refit (exact standalone layers; skipped for fast_sram and shared PreparedHessian).
+        // Optional closed-form Hessian-weighted suh refit (standalone exact layers; off for fast_sram/shared H).
         const want_suh_refit = p.allow_suh_refit and !p.opts.fast_sram and p.opts.refit_svh and p.use_gpu_refit and p.k_pad >= 512 and (p.n_orig == p.n_pad or p.opts.out_scales);
         if (want_suh_refit) {
             const gram_buf = try q.ensureBuf(&q.gram_buf, p.k_pad * p.k_pad * @sizeOf(f32), mtl.ResourceOptions.shared);
@@ -445,4 +445,46 @@ pub fn runQuantPass(
     const w_hat_slice = p.w_hat_buf.slice(f32, total);
     if (p.opts.refit_svh) scales.refitSvh(p.w_src, w_hat_slice, p.svh, p.k_pad, p.n_pad, p.h_pad_slice);
     return scales.computeErrorMetrics(p.w_src, w_hat_slice, p.k_pad, p.n_pad, p.k_orig, p.n_orig, p.h_pad_slice);
+}
+
+/// Optional monotonic 2nd pass: re-rotates W with original suh (matching U) and refitted svh, keeping lower proxy_err.
+pub fn runRefinePass(
+    q: *metal_engine.Quantizer,
+    gpa: std.mem.Allocator,
+    p: PassCtx,
+    suh_orig: []const f16,
+    trellis: []i16,
+    metrics: *scales.ErrorMetrics,
+) !void {
+    const total = p.k_pad * p.n_pad;
+    const suh_best = try gpa.dupe(f16, p.suh);
+    defer gpa.free(suh_best);
+    const svh_best = try gpa.dupe(f16, p.svh);
+    defer gpa.free(svh_best);
+    const trel_cand = try gpa.alloc(i16, trellis.len);
+    defer gpa.free(trel_cand);
+    var hat_best: ?[]f32 = null;
+    defer if (hat_best) |hb| gpa.free(hb);
+    if (p.need_w_hat) hat_best = try gpa.dupe(f32, p.w_hat_buf.slice(f32, total));
+
+    @memcpy(p.suh, suh_orig);
+    for (p.suh_buf.slice(f32, p.k_pad), p.suh) |*d, s| d.* = @floatCast(s);
+    for (p.svh_buf.slice(f32, p.n_pad), p.svh) |*d, s| d.* = @floatCast(s);
+    blas_metrics.memcpyF32Parallel(p.w_rot_buf.slice(f32, total), p.w_src);
+    const rcmd = q.queue.commandBuffer();
+    const renc = rcmd.compute(.serial);
+    md.encodeFwhtRows(&q.pipes, renc, p.w_rot_buf, p.w_rot_buf, p.svh_buf, p.k_pad, p.n_pad, 2);
+    md.encodeFwhtCols(&q.pipes, renc, p.w_rot_buf, p.w_rot_buf, p.suh_buf, p.k_pad, p.n_pad, 2);
+    renc.end();
+    try metal_engine.finishCommandBuffer(rcmd);
+
+    const m2 = try runQuantPass(q, gpa, p, trel_cand);
+    if (std.math.isFinite(m2.proxy_err) and m2.proxy_err < metrics.proxy_err) {
+        metrics.* = m2;
+        @memcpy(trellis, trel_cand);
+    } else {
+        @memcpy(p.suh, suh_best);
+        @memcpy(p.svh, svh_best);
+        if (hat_best) |hb| blas_metrics.memcpyF32Parallel(p.w_hat_buf.slice(f32, total), hb);
+    }
 }

@@ -534,38 +534,8 @@ pub const Quantizer = struct {
         errdefer gpa.free(trellis);
         var metrics = try mp.runQuantPass(self, gpa, pctx, trellis);
 
-        // Optional monotonic 2nd pass: re-rotate W with original suh (matching U) + refitted svh, keep lower proxy_err.
         if (opts.refine_pass and opts.refit_svh and metrics.proxy_err > 1.0e-12) {
-            const suh_best = try gpa.dupe(f16, sc.suh);
-            defer gpa.free(suh_best);
-            const svh_best = try gpa.dupe(f16, sc.svh);
-            defer gpa.free(svh_best);
-            const trel_cand = try gpa.alloc(i16, trellis_len);
-            defer gpa.free(trel_cand);
-            var hat_best: ?[]f32 = null;
-            defer if (hat_best) |hb| gpa.free(hb);
-            if (w_hat_out != null) hat_best = try gpa.dupe(f32, w_hat_buf.slice(f32, total));
-
-            @memcpy(sc.suh, suh_orig_refine.?);
-            for (suh_buf.slice(f32, k_pad), sc.suh) |*d, s| d.* = @floatCast(s);
-            for (svh_buf.slice(f32, n_pad), sc.svh) |*d, s| d.* = @floatCast(s);
-            blas_metrics.memcpyF32Parallel(w_rot_buf.slice(f32, total), w_src);
-            const rcmd = self.queue.commandBuffer();
-            const renc = rcmd.compute(.serial);
-            self.encodeFwhtRows(renc, w_rot_buf, w_rot_buf, svh_buf, k_pad, n_pad, 2);
-            self.encodeFwhtCols(renc, w_rot_buf, w_rot_buf, suh_buf, k_pad, n_pad, 2);
-            renc.end();
-            try finishCommandBuffer(rcmd);
-
-            const m2 = try mp.runQuantPass(self, gpa, pctx, trel_cand);
-            if (std.math.isFinite(m2.proxy_err) and m2.proxy_err < metrics.proxy_err) {
-                metrics = m2;
-                @memcpy(trellis, trel_cand);
-            } else {
-                @memcpy(sc.suh, suh_best);
-                @memcpy(sc.svh, svh_best);
-                if (hat_best) |hb| blas_metrics.memcpyF32Parallel(w_hat_buf.slice(f32, total), hb);
-            }
+            try mp.runRefinePass(self, gpa, pctx, suh_orig_refine.?, trellis, &metrics);
         }
 
         const w_hat_slice = w_hat_buf.slice(f32, total);
