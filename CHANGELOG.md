@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal(affine_mm): add opt-in branchless 6-bit bit-OR unpack (#4970, thanks @leolaporte)
+
 - cuda: add opt-in DSpark-16 proposal backend for GB10 (#7870, thanks @aakaash9)
 
 - Added exactness-sealed autotune knob dispatch with canonical blacklist identity and per-bucket idle scheduler winner tracking.
