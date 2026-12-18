@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Wire exactness-sealed autotune profile receipt summaries (`tensorfold tune --summary`, `--show`, `--verify-profile`) and optional `/v1/status` live Silicon Ceiling % / Exactness Seal / Auto-Tuned Receipt telemetry into `tensorfold top` (#10389)
+
 - Harden Flash Next CUDA long-context graph capture, cluster select, and KV reuse under drafts (Fixes #8067).
 
 - feat(web): add Split-TTFT, 3-tier residency, and exactness seal live HUD on Monitor (#10399)
