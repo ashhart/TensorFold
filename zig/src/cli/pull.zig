@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const hub = @import("hub.zig");
 const Auth = @import("pull_auth.zig").Auth;
 const ranged = @import("pull_parts.zig");
+pub const cancellation = @import("pull_cancel.zig");
 pub const Progress = @import("pull_progress.zig").Status;
 const single = @import("pull_file.zig");
 const Entry = single.Entry;
@@ -32,7 +33,7 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Write
     return runWith(a, io, out, err_out, env, override, spec, .{});
 }
 
-/// Make a cache folder; follows symlinked parent/target directories and names any file in its way, error, and setting.
+/// Create a cache folder through symlinked parents/targets; name any blocking file, error and setting.
 fn cacheFolder(a: Allocator, io: std.Io, err_out: *std.Io.Writer, auth: Auth, path: []const u8, source: []const u8) !bool {
     hub.ensureDirPath(io, path) catch |e| switch (e) {
         error.NotDir, error.FileNotFound, error.AccessDenied, error.PermissionDenied, error.BadPathName => {
@@ -50,6 +51,9 @@ fn cacheFolder(a: Allocator, io: std.Io, err_out: *std.Io.Writer, auth: Auth, pa
 
 /// Managed start suppresses pull's paths but passes this byte-only status to the invoking terminal.
 pub fn runManaged(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Writer, env: ?*const std.process.Environ.Map, override: ?[]const u8, spec: []const u8, progress: *Progress) !u8 {
+    const previous = cancellation.active.swap(progress.cancelled, .acq_rel);
+    defer cancellation.active.store(previous, .release);
+    try cancellation.check(io);
     return runWithProgress(a, io, out, err_out, env, override, spec, .{}, progress);
 }
 
@@ -123,7 +127,7 @@ fn runWithProgress(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.
         },
     };
 
-    // The family check runs on model_index.json for a Diffusers pipeline, else config.json, before any weight moves.
+    // Check model_index.json for a Diffusers pipeline, otherwise config.json, before any weight moves.
     var config: ?Entry = null;
     var index: ?Entry = null;
     for (entries) |e| {
@@ -270,7 +274,7 @@ pub fn publishRefs(a: Allocator, io: std.Io, refs: []const u8, revision: []const
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ refs, "main" }), .data = sha });
 }
 
-/// The large files as pieces on one queue; each matches its sha256 before it becomes a blob, else it comes once more.
+/// Large files share a piece queue; each must match its sha256 before becoming a blob, or comes once more.
 fn fetchBig(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out: *std.Io.Writer, err_out: *std.Io.Writer, blobs_dir: []const u8, snapshot_dir: []const u8, big: []const Big, piece: u64, progress: *Progress) !bool {
     if (big.len == 0) return true;
     const files = try a.alloc(ranged.File, big.len);

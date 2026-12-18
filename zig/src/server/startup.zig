@@ -1,4 +1,4 @@
-//! The model's text loads on another thread while the engine opens on this one: both come up, or neither is left open.
+//! Load text on another thread while opening the engine here: bring up both or leave neither open.
 const std = @import("std");
 
 /// What `both` hands back: the loaded text and the opened engine.
@@ -12,6 +12,11 @@ pub fn Both(comptime Load: type, comptime Open: type) type {
 pub fn both(io: std.Io, load: anytype, load_args: std.meta.ArgsTuple(@TypeOf(load)), open: anytype, open_args: std.meta.ArgsTuple(@TypeOf(open))) !?Both(@TypeOf(load), @TypeOf(open)) {
     var loading = io.async(load, load_args);
     const engine = @call(.auto, open, open_args) catch |e| {
+        if (e == error.Canceled) {
+            const text = loading.cancel(io) catch return e;
+            text.deinit();
+            return e;
+        }
         const text = try loading.await(io);
         text.deinit();
         return e;

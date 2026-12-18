@@ -74,7 +74,7 @@ fn validLabel(label: []const u8) bool {
 }
 
 const listing = [_][]const u8{ "/models", "/v1/models", "/v1/voices", "/v1/audio/controls", "/v1/audio/decoders", "/api/tags", "/api/ps", "/api/version" };
-const reading = [_][]const u8{ "/memory", "/v1/memory", "/metrics", "/v1/metrics", "/v1/load", "/stats", "/dashboard", "/myelin", "/v1/myelin/status", "/v1/myelin/events", "/v1/myelin/source", "/v1/myelin/receipts", "/v1/myelin/graph", "/v1/myelin/export-pckg", "/v1/benchmark/manifest", "/api/show", "/v1/execution/witness" };
+const reading = [_][]const u8{ "/v1/boot/progress", "/v1/status", "/memory", "/v1/memory", "/metrics", "/v1/metrics", "/v1/load", "/stats", "/dashboard", "/myelin", "/v1/myelin/status", "/v1/myelin/events", "/v1/myelin/source", "/v1/myelin/receipts", "/v1/myelin/graph", "/v1/myelin/export-pckg", "/v1/benchmark/manifest", "/api/show", "/v1/execution/witness" };
 const inferring = [_][]const u8{
     "/chat/completions",    "/v1/chat/completions",    "/completions",               "/v1/completions",
     "/messages",            "/v1/messages",            "/messages/count_tokens",     "/v1/messages/count_tokens",
@@ -109,7 +109,7 @@ pub fn allows(scopes: Scopes, method: []const u8, raw_path: []const u8) bool {
     return scopes.inference and std.mem.eql(u8, method, "PUT") and putRoute(route);
 }
 
-/// The id in GET /v1/models/{id} or /models/{id}, still escaped; a path ending in /models stays the listing's alias.
+/// The escaped id in GET /v1/models/{id} or /models/{id}; a path ending in /models is a listing alias.
 pub fn modelId(route: []const u8) ?[]const u8 {
     if (std.mem.endsWith(u8, route, "/models")) return null;
     for ([_][]const u8{ "/v1/models/", "/models/" }) |head| {
@@ -135,7 +135,7 @@ fn oneOf(route: []const u8, names: []const []const u8) bool {
 
 pub const Denial = enum { route, response_history, response_storage, execution_witness, confidential_history, confidential_storage };
 
-/// The stored Responses are the server's, so a restricted key's request, and any under --confidential, is stateless.
+/// Stored Responses belong to the server; restricted keys and --confidential make requests stateless.
 pub fn responseDenial(scopes: Scopes, confidential: bool, body: json.Value) ?Denial {
     if ((scopes.admin and !confidential) or body != .object) return null;
     if (body.get("previous_response_id")) |parent| if (parent != .null) return if (confidential) .confidential_history else .response_history;

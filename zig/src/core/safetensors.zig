@@ -1,4 +1,4 @@
-//! safetensors: the JSON header's names, dtypes, shapes and byte ranges (every backend's index), and read-only maps.
+//! safetensors: JSON header names, dtypes, shapes and byte ranges for every backend, with read-only maps.
 
 const std = @import("std");
 pub const mapped_tables = @import("mapped_tables.zig");
@@ -64,12 +64,12 @@ pub const Entry = struct {
 
 pub const Header = std.StringArrayHashMapUnmanaged(Entry);
 
-/// Header entries (names live in `arena`); an entry breaking the format, past `data_len` bytes or mis-sized is refused.
+/// Header entries (names in `arena`); reject format violations, entries past `data_len`, and mis-sized entries.
 pub fn parseHeader(arena: std.mem.Allocator, json: []const u8, data_len: usize) !Header {
     return parseHeaderPrefix(arena, json, data_len, null);
 }
 
-/// Select one tensor namespace before interpreting shapes, so a text engine need not admit a vision tower's layouts.
+/// Select a tensor namespace before reading shapes, so a text engine need not admit vision tower layouts.
 pub fn parseHeaderPrefix(arena: std.mem.Allocator, json: []const u8, data_len: usize, prefix: ?[]const u8) !Header {
     return parseHeaderPrefixes(arena, json, data_len, if (prefix) |p| &.{p} else &.{});
 }
@@ -158,7 +158,7 @@ fn list(v: ?std.json.Value) ?[]const std.json.Value {
     return if (x == .array) x.array.items else null;
 }
 
-/// A non-negative JSON integer, as `zig/src/cluster/checkpoint.zig` reads one; one past i64 arrives as a number string.
+/// A non-negative JSON integer, as in `cluster/checkpoint.zig`; values past i64 arrive as number strings.
 fn uint(v: std.json.Value) ?usize {
     return switch (v) {
         .integer => |i| std.math.cast(usize, i),
@@ -237,7 +237,7 @@ pub const File = struct {
     arena: std.heap.ArenaAllocator,
     snapshot: ?[]align(std.heap.page_size_min) u8 = null,
     snapshot_gpa: ?std.mem.Allocator = null,
-    /// Set by `openLazy`: `map.memory` is empty, and `get` maps one tensor's pages at a time (safetensors_lazy.zig).
+    /// Set by `openLazy`: `map.memory` is empty; `get` maps each tensor on demand (safetensors_lazy.zig).
     lazy: ?*Lazy = null,
 
     pub const Lazy = @import("safetensors_lazy.zig").Views;
@@ -266,6 +266,7 @@ pub const File = struct {
         errdefer arena.deinit();
         const names = try parseHeaderPrefixes(arena.allocator(), map.memory[8..][0..header_len], len - 8 - header_len, prefixes);
         const own = try arena.allocator().dupeSentinel(u8, label, 0);
+        @import("boot_progress/root.zig").mapped(label);
         return .{ .path = own, .file = owned, .map = map, .data = 8 + header_len, .names = names, .arena = arena };
     }
 
@@ -283,6 +284,7 @@ pub const File = struct {
         errdefer arena.deinit();
         const names = try parseHeaderPrefixes(arena.allocator(), snap[8..][0..header_len], len - 8 - header_len, prefixes);
         const own = try arena.allocator().dupeSentinel(u8, label, 0);
+        @import("boot_progress/root.zig").mapped(label);
         return .{
             .path = own,
             .file = undefined,
@@ -315,6 +317,7 @@ pub const File = struct {
         lazy.* = .{};
         lazy.clock = &lazy.ticks;
         const map: Io.File.MemoryMap = .{ .file = file, .offset = 0, .memory = Lazy.none, .section = null };
+        @import("boot_progress/root.zig").mapped(path);
         return .{ .path = own, .file = file, .map = map, .data = 8 + header_len, .names = names, .arena = arena, .lazy = lazy };
     }
 
@@ -359,7 +362,7 @@ pub const File = struct {
         self.* = undefined;
     }
 
-    /// The file's pages out of the mapping and the page cache (unified memory needs the room); Linux only, refaults.
+    /// Drop file pages from the mapping and page cache to free unified memory; Linux only, with refaults.
     pub fn release(self: *const File, scratch: std.mem.Allocator) void {
         self.releaseExcept(&.{}, scratch);
     }
