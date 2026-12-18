@@ -48,7 +48,7 @@ pub fn add(s: *Set, device: mtl.Device) !void {
     for (gcfg.widths.bit_widths) |bits| for ([_]u16{ 32, 64 }) |group| for ([_]bool{ false, true }) |out_f32| for (std.enums.values(gmm.Glu)) |glu|
         try s.rawFrom("gemma4", "affine", &.{ ks.gemma4_affine_mm, ks.nax }, try gmm.source(device, s.a, .{ .bits = bits, .group = group, .out_f32 = out_f32, .glu = glu }));
     for (@import("../src/families/gemma4/contracts.zig").entries) |v| if (v.kind != 0 and @import("../src/families/gemma4/fused_lane.zig").available(device))
-        try s.fragmentsFrom("gemma4", v.name, &.{ ks.core_lane_projection, ks.gemma4_fused, ks.gemma4_lane_projection }, try @import("../src/families/gemma4/fused_lane.zig").source(s.a, v.layout()));
+        try s.fragmentsFrom("gemma4", v.name, &.{ ks.core_lane_projection, ks.gemma4_fused }, try @import("../src/families/gemma4/fused_lane.zig").source(s.a, v.layout()));
     const ll = @import("../src/families/llama/contracts.zig");
     if (ll.available(device)) {
         try s.addFrom("llama", "glue", &.{ks.llama_glue}, try ll.glueSource(s.a), precise);

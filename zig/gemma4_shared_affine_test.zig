@@ -118,8 +118,8 @@ test "landed Metal source bytes are pinned without shader compilation" {
     {
         var hash: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(ks.core_lane_projection, &hash, .{});
-        // Packed affine lanes with producer sums, prompt row blocks, inline sums and 4/5/6/8-bit reg layouts.
-        try std.testing.expectEqualStrings("b3d9a4c3532ebeba38d69de37e74ba3a7ebcfe5cc342bda08a867e441b35bab1", &std.fmt.bytesToHex(hash, .lower));
+        // Packed affine lanes with sums, row blocks, fused hooks, and 4/5/6/8-bit reg layouts.
+        try std.testing.expectEqualStrings("87dcb5480909f4a416eacf92101d7f4e60ff70c71317d3d2d169d0ea2fd07982", &std.fmt.bytesToHex(hash, .lower));
     }
 }
 test "released lane parameters and conservative scratch size" {
@@ -128,7 +128,7 @@ test "released lane parameters and conservative scratch size" {
     const text = try lane.source(std.testing.allocator, l);
     defer std.testing.allocator.free(text);
     try std.testing.expect(std.mem.endsWith(u8, text, ks.core_lane_projection));
-    try std.testing.expect(std.mem.indexOf(u8, text, "TF_FUSED") == null);
+    try std.testing.expect(std.mem.indexOf(u8, text[0 .. text.len - ks.core_lane_projection.len], "TF_FUSED") == null);
 }
 test "shared lane encode and supplied sums dispatch match released parameters" {
     var r: mtl.Record = .{};
@@ -175,7 +175,7 @@ test "Gemma rounded dense and fused source are separate from shared libraries" {
     const l = fused.Layout{ .projection = .{ .n = 256, .k = 256, .format = .{ .bits = 4, .group = 64 }, .reg = true, .precompute_sums = true, .sk = 4 }, .source = ks.gemma4_fused, .defines = "#define TF_FUSE 1\n" };
     const f = try fused.source(std.testing.allocator, l);
     defer std.testing.allocator.free(f);
-    try std.testing.expect(std.mem.endsWith(u8, f, ks.gemma4_lane_projection));
+    try std.testing.expect(std.mem.endsWith(u8, f, ks.core_lane_projection));
     try std.testing.expect(std.mem.indexOf(u8, f, "#define TF_FUSED 1\n") != null);
     var record: mtl.Record = .{};
     const proj = fused.Projection{ .pipe = 300, .layout = l };

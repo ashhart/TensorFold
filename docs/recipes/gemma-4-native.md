@@ -225,7 +225,7 @@ goes) and the attention's prep and merge folded into its kernel by 0.6. `tf-gemm
 
 The shared affine and lane kernels, their Zig encoders, other-family callers and numerical tests retain the released
 implementation. Gemma's rounded-weight dense source is in `zig/kernels/metal/gemma4/affine_mm.metal`. Its fused lane
-variant is in `zig/kernels/metal/gemma4/lane_projection.metal`, with host encoding in `families/gemma4/fused_lane.zig`.
+variant uses `zig/kernels/metal/core/lane_projection.metal` (under `#ifdef TF_FUSED`), with host encoding in `families/gemma4/fused_lane.zig`.
 Ordinary Gemma lane packing and projections still use the shared lane module. The measurements above are the original
 PR's receipts. They do not qualify the isolated landing tree. Re-run numerical, resource, teacher-forced, draft/plain,
 resumed/fresh, concurrent/solo, vision and performance gates on that tree.
