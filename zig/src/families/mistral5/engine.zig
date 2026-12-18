@@ -48,6 +48,39 @@ pub const MtpStats = struct {
 
 pub const TokenCallback = *const fn (ctx: *anyopaque, tok_id: u32) void;
 
+pub const MAX_PREFIX_ENTRIES: usize = 8;
+
+const PrefixEntry = struct {
+    used: bool = false,
+    lru_tick: u64 = 0,
+    tokens: []u32 = &.{},
+    len: usize = 0,
+    gdp_states: ?cuda.DeviceBuffer = null,
+    gdp_conv_q: ?cuda.DeviceBuffer = null,
+    gdp_conv_k: ?cuda.DeviceBuffer = null,
+    gdp_conv_v: ?cuda.DeviceBuffer = null,
+    dsa_kv: ?cuda.DeviceBuffer = null,
+    mtp_kv: ?cuda.DeviceBuffer = null,
+    has_mtp: bool = false,
+    mtp_next_tok: u32 = 0,
+    is_full_prompt: bool = false,
+    first_tok: u32 = 0,
+    d1: u32 = 0,
+    mtp_h_last: ?cuda.DeviceBuffer = null,
+
+    fn clear(self: *PrefixEntry, gpa: Allocator) void {
+        if (self.tokens.len > 0) gpa.free(self.tokens);
+        if (self.gdp_states) |*b| b.free();
+        if (self.gdp_conv_q) |*b| b.free();
+        if (self.gdp_conv_k) |*b| b.free();
+        if (self.gdp_conv_v) |*b| b.free();
+        if (self.dsa_kv) |*b| b.free();
+        if (self.mtp_kv) |*b| b.free();
+        if (self.mtp_h_last) |*b| b.free();
+        self.* = .{};
+    }
+};
+
 pub const Engine = struct {
     route_saliency: ?[][512]f64 = null,
     route_counts: ?[][512]u64 = null,
@@ -68,6 +101,10 @@ pub const Engine = struct {
     probe_m0: f32 = 0.0,
     prefill_last_h_idx: usize = 0,
     prefill_prompt_len: usize = 0,
+    prefix_cache: [MAX_PREFIX_ENTRIES]PrefixEntry = @splat(PrefixEntry{}),
+    prefix_lru_clock: u64 = 0,
+    prefix_hits: u64 = 0,
+    prefix_saved_tokens: u64 = 0,
 
     // Optional Flash 422B --ssd-experts residency manager
     ssd_cache: ?*residency_mod.SSDExpertCache = null,
@@ -302,6 +339,7 @@ pub const Engine = struct {
     }
 
     pub fn deinit(self: *Engine) void {
+        for (&self.prefix_cache) |*pe| pe.clear(self.gpa);
         if (self.m1_graph_exec) |*ge| ge.deinit();
         for (&self.verify_graphs) |*vg| if (vg.*) |*ge| ge.deinit();
         for (&self.mtp_graphs) |*mg| if (mg.*) |*ge| ge.deinit();
@@ -803,7 +841,11 @@ pub const Engine = struct {
                         } else if (T > 16) {
                             try k.moePrefillBucket(self.d_topk_ids.ptr, self.d_pf_counts.ptr, self.d_pf_offsets.ptr, self.d_pf_active.ptr, self.d_pf_act_cnt.ptr, self.d_pf_sorted.ptr, T * cfg.moe_topk, self.stream);
                             try k.moeMxfp4Fc1Prefill(self.d_latent_in.ptr, self.d_pf_active.ptr, self.d_pf_act_cnt.ptr, self.d_pf_offsets.ptr, self.d_pf_sorted.ptr, m.w1_codes, m.stride_w1_codes, m.w1_scales, m.stride_w1_scales, self.d_moe_mid.ptr, cfg.moe_expert_hidden_dim, cfg.moe_latent_dim, cfg.moe_topk, cfg.clamp_scale, self.stream);
-                            try k.moeMxfp4Fc2Prefill(self.d_moe_mid.ptr, self.d_pf_active.ptr, self.d_pf_act_cnt.ptr, self.d_pf_offsets.ptr, self.d_pf_sorted.ptr, m.w2_codes, m.stride_w2_codes, m.w2_scales, m.stride_w2_scales, self.d_topk_weights.ptr, self.d_moe_part.ptr, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
+                            if (m.w2_col_codes != 0) {
+                                try k.moeMxfp4Fc2ColPrefill(self.d_moe_mid.ptr, self.d_pf_active.ptr, self.d_pf_act_cnt.ptr, self.d_pf_offsets.ptr, self.d_pf_sorted.ptr, m.w2_col_codes, m.stride_w2_col_codes, m.w2_col_scales, m.stride_w2_col_scales, self.d_topk_weights.ptr, self.d_moe_part.ptr, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
+                            } else {
+                                try k.moeMxfp4Fc2Prefill(self.d_moe_mid.ptr, self.d_pf_active.ptr, self.d_pf_act_cnt.ptr, self.d_pf_offsets.ptr, self.d_pf_sorted.ptr, m.w2_codes, m.stride_w2_codes, m.w2_scales, m.stride_w2_scales, self.d_topk_weights.ptr, self.d_moe_part.ptr, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
+                            }
                         } else {
                             const use_sp = (m.w2_col_codes != 0);
                             const w2_c = if (use_sp) m.w2_col_codes else m.w2_codes;
@@ -1574,21 +1616,267 @@ pub const Engine = struct {
         try k.copySlotSnapU16(self.gdp_conv_v_snap.ptr, self.gdp_conv_v.ptr, slot, 8, slot, self.max_slots, 3 * gdp_v_dim, cfg.num_gdp_layers, self.stream);
     }
 
+    pub fn savePrefixSnapshot(
+        self: *Engine,
+        slot: usize,
+        tokens: []const u32,
+        has_mtp: bool,
+        mtp_next_tok: u32,
+        is_full_prompt: bool,
+        first_tok: u32,
+        d1: u32,
+        save_mtp_h: bool,
+    ) !void {
+        if (std.c.getenv("TF_NO_PREFIX_CACHE") != null) return;
+        const P = tokens.len;
+        if (P < 64 or P > self.max_seq) return;
+
+        // Avoid duplicate entry for the exact same token sequence (upgrade in-place if needed)
+        var target_idx: usize = 0;
+        var found_free = false;
+        var oldest_tick: u64 = std.math.maxInt(u64);
+        for (&self.prefix_cache, 0..) |*pe, idx| {
+            if (pe.used and pe.len == P and std.mem.eql(u32, pe.tokens, tokens)) {
+                // Keep existing entry if it's already as complete or more complete
+                if ((pe.is_full_prompt or !is_full_prompt) and (pe.has_mtp or !has_mtp)) {
+                    self.prefix_lru_clock += 1;
+                    pe.lru_tick = self.prefix_lru_clock;
+                    return;
+                }
+                target_idx = idx;
+                break;
+            }
+            if (!pe.used and !found_free) {
+                target_idx = idx;
+                found_free = true;
+            } else if (pe.used and !found_free and pe.lru_tick < oldest_tick) {
+                oldest_tick = pe.lru_tick;
+                target_idx = idx;
+            }
+        }
+
+        const cfg = self.cfg;
+        const gdp_q_dim = cfg.gdp_n_qk_heads * cfg.gdp_qk_head_dim;
+        const gdp_k_dim = gdp_q_dim * cfg.gdp_num_householder;
+        const gdp_v_dim = cfg.gdp_n_v_heads * cfg.gdp_v_head_dim * cfg.gdp_num_householder;
+        const st_stride = cfg.gdp_n_v_heads * cfg.gdp_v_head_dim * cfg.gdp_qk_head_dim * @sizeOf(f32);
+        const cq_stride = 3 * gdp_q_dim * 2;
+        const ck_stride = 3 * gdp_k_dim * 2;
+        const cv_stride = 3 * gdp_v_dim * 2;
+        const slot_kv_bytes = self.max_seq * 528;
+        const kv_copy_bytes = P * 528;
+        const D = cfg.dim;
+
+        var pe = &self.prefix_cache[target_idx];
+        pe.clear(self.gpa);
+
+        pe.tokens = try self.gpa.dupe(u32, tokens);
+        errdefer pe.clear(self.gpa);
+        pe.len = P;
+        pe.gdp_states = try cuda.DeviceBuffer.alloc(self.driver, cfg.num_gdp_layers * st_stride);
+        pe.gdp_conv_q = try cuda.DeviceBuffer.alloc(self.driver, cfg.num_gdp_layers * cq_stride);
+        pe.gdp_conv_k = try cuda.DeviceBuffer.alloc(self.driver, cfg.num_gdp_layers * ck_stride);
+        pe.gdp_conv_v = try cuda.DeviceBuffer.alloc(self.driver, cfg.num_gdp_layers * cv_stride);
+        pe.dsa_kv = try cuda.DeviceBuffer.alloc(self.driver, cfg.num_dsa_layers * kv_copy_bytes);
+        if (has_mtp) {
+            pe.mtp_kv = try cuda.DeviceBuffer.alloc(self.driver, kv_copy_bytes);
+            if (save_mtp_h) {
+                pe.mtp_h_last = try cuda.DeviceBuffer.alloc(self.driver, D * 2);
+            }
+        }
+
+        for (0..cfg.num_gdp_layers) |gi| {
+            try self.driver.check(self.driver.api.cuMemcpyDtoDAsync_v2(
+                pe.gdp_states.?.ptr + gi * st_stride,
+                self.gdp_states.ptr + (gi * self.max_slots + slot) * st_stride,
+                st_stride, self.stream.handle,
+            ), "pfx_save_st");
+            try self.driver.check(self.driver.api.cuMemcpyDtoDAsync_v2(
+                pe.gdp_conv_q.?.ptr + gi * cq_stride,
+                self.gdp_conv_q.ptr + (gi * self.max_slots + slot) * cq_stride,
+                cq_stride, self.stream.handle,
+            ), "pfx_save_cq");
+            try self.driver.check(self.driver.api.cuMemcpyDtoDAsync_v2(
+                pe.gdp_conv_k.?.ptr + gi * ck_stride,
+                self.gdp_conv_k.ptr + (gi * self.max_slots + slot) * ck_stride,
+                ck_stride, self.stream.handle,
+            ), "pfx_save_ck");
+            try self.driver.check(self.driver.api.cuMemcpyDtoDAsync_v2(
+                pe.gdp_conv_v.?.ptr + gi * cv_stride,
+                self.gdp_conv_v.ptr + (gi * self.max_slots + slot) * cv_stride,
+                cv_stride, self.stream.handle,
+            ), "pfx_save_cv");
+        }
+        for (0..cfg.num_dsa_layers) |di| {
+            try self.driver.check(self.driver.api.cuMemcpyDtoDAsync_v2(
+                pe.dsa_kv.?.ptr + di * kv_copy_bytes,
+                self.dsa_kv.ptr + (di * self.max_slots + slot) * slot_kv_bytes,
+                kv_copy_bytes, self.stream.handle,
+            ), "pfx_save_dsa");
+        }
+        if (has_mtp) {
+            try self.driver.check(self.driver.api.cuMemcpyDtoDAsync_v2(
+                pe.mtp_kv.?.ptr,
+                self.mtp_kv.ptr + slot * slot_kv_bytes,
+                kv_copy_bytes, self.stream.handle,
+            ), "pfx_save_mtp");
+            if (save_mtp_h) {
+                try self.driver.check(self.driver.api.cuMemcpyDtoDAsync_v2(
+                    pe.mtp_h_last.?.ptr,
+                    self.d_mtp_h_out.ptr,
+                    D * 2, self.stream.handle,
+                ), "pfx_save_mtph");
+            }
+        }
+        self.prefix_lru_clock += 1;
+        pe.lru_tick = self.prefix_lru_clock;
+        pe.has_mtp = has_mtp;
+        pe.mtp_next_tok = mtp_next_tok;
+        pe.is_full_prompt = is_full_prompt;
+        pe.first_tok = first_tok;
+        pe.d1 = d1;
+        pe.used = true;
+    }
+
+    pub fn saveMultiTurnPrefix(self: *Engine, slot: usize, full_hist: []const u32, verify_pos: usize, accepted_slice: []const u32) !void {
+        if (std.c.getenv("TF_NO_PREFIX_CACHE") != null) return;
+        const n_acc = accepted_slice.len;
+        const end_len = verify_pos + n_acc;
+        if (n_acc == 0 or end_len < 64 or end_len > full_hist.len or end_len > self.max_seq) return;
+        const D = self.cfg.dim;
+        const has_mtp = self.w.mtp.loaded;
+        if (has_mtp) {
+            var ids_i32: [8]i32 = undefined;
+            for (0..n_acc) |i| ids_i32[i] = @intCast(accepted_slice[i]);
+            try self.d_mtp_h_in.copyFrom(0, self.d_normed.ptr, n_acc * D * 2, self.stream.handle);
+            const mpos_i32: i32 = @intCast(verify_pos);
+            const mpos_last_i32: i32 = @intCast(verify_pos + n_acc - 1);
+            try self.d_mtp_tok.uploadAsync(0, std.mem.sliceAsBytes(ids_i32[0..n_acc]), self.stream.handle);
+            try self.d_mtp_pos.uploadAsync(0, std.mem.asBytes(&mpos_i32), self.stream.handle);
+            try self.d_mtp_pos_last.uploadAsync(0, std.mem.asBytes(&mpos_last_i32), self.stream.handle);
+            try self.enqueueMtpSlot(slot, n_acc, true);
+        }
+        try self.savePrefixSnapshot(slot, full_hist[0..end_len], has_mtp, accepted_slice[n_acc - 1], false, 0, 0, false);
+    }
+
+    fn restorePrefixSnapshot(self: *Engine, slot: usize, pe: *PrefixEntry, need_mtp: bool) !void {
+        const cfg = self.cfg;
+        const gdp_q_dim = cfg.gdp_n_qk_heads * cfg.gdp_qk_head_dim;
+        const gdp_k_dim = gdp_q_dim * cfg.gdp_num_householder;
+        const gdp_v_dim = cfg.gdp_n_v_heads * cfg.gdp_v_head_dim * cfg.gdp_num_householder;
+        const st_stride = cfg.gdp_n_v_heads * cfg.gdp_v_head_dim * cfg.gdp_qk_head_dim * @sizeOf(f32);
+        const cq_stride = 3 * gdp_q_dim * 2;
+        const ck_stride = 3 * gdp_k_dim * 2;
+        const cv_stride = 3 * gdp_v_dim * 2;
+        const slot_kv_bytes = self.max_seq * 528;
+        const kv_copy_bytes = pe.len * 528;
+        const D = cfg.dim;
+
+        for (0..cfg.num_gdp_layers) |gi| {
+            try self.driver.check(self.driver.api.cuMemcpyDtoDAsync_v2(
+                self.gdp_states.ptr + (gi * self.max_slots + slot) * st_stride,
+                pe.gdp_states.?.ptr + gi * st_stride,
+                st_stride, self.stream.handle,
+            ), "pfx_rest_st");
+            try self.driver.check(self.driver.api.cuMemcpyDtoDAsync_v2(
+                self.gdp_conv_q.ptr + (gi * self.max_slots + slot) * cq_stride,
+                pe.gdp_conv_q.?.ptr + gi * cq_stride,
+                cq_stride, self.stream.handle,
+            ), "pfx_rest_cq");
+            try self.driver.check(self.driver.api.cuMemcpyDtoDAsync_v2(
+                self.gdp_conv_k.ptr + (gi * self.max_slots + slot) * ck_stride,
+                pe.gdp_conv_k.?.ptr + gi * ck_stride,
+                ck_stride, self.stream.handle,
+            ), "pfx_rest_ck");
+            try self.driver.check(self.driver.api.cuMemcpyDtoDAsync_v2(
+                self.gdp_conv_v.ptr + (gi * self.max_slots + slot) * cv_stride,
+                pe.gdp_conv_v.?.ptr + gi * cv_stride,
+                cv_stride, self.stream.handle,
+            ), "pfx_rest_cv");
+        }
+        for (0..cfg.num_dsa_layers) |di| {
+            try self.driver.check(self.driver.api.cuMemcpyDtoDAsync_v2(
+                self.dsa_kv.ptr + (di * self.max_slots + slot) * slot_kv_bytes,
+                pe.dsa_kv.?.ptr + di * kv_copy_bytes,
+                kv_copy_bytes, self.stream.handle,
+            ), "pfx_rest_dsa");
+        }
+        if (need_mtp and pe.has_mtp) {
+            try self.driver.check(self.driver.api.cuMemcpyDtoDAsync_v2(
+                self.mtp_kv.ptr + slot * slot_kv_bytes,
+                pe.mtp_kv.?.ptr,
+                kv_copy_bytes, self.stream.handle,
+            ), "pfx_rest_mtp");
+            if (pe.is_full_prompt and pe.mtp_h_last != null) {
+                try self.driver.check(self.driver.api.cuMemcpyDtoDAsync_v2(
+                    self.d_mtp_h_out.ptr,
+                    pe.mtp_h_last.?.ptr,
+                    D * 2, self.stream.handle,
+                ), "pfx_rest_mtph");
+            }
+        }
+        self.prefix_lru_clock += 1;
+        pe.lru_tick = self.prefix_lru_clock;
+    }
+
     pub fn prefillPromptSlot(self: *Engine, slot: usize, prompt_ids: []const u32, populate_mtp: bool, out_d1: *u32) !u32 {
         const L = prompt_ids.len;
         if (L == 0 or L >= self.max_seq) return error.ContextOverflow;
         const D = self.cfg.dim;
         const chunk_cap: usize = if (self.ssd_cache != null) 4 else self.max_batch;
+        const need_mtp = populate_mtp and self.w.mtp.loaded;
+
+        // 1. Check Bit-Exact GPU Prefix Cache (longest matching prefix <= L)
+        var restored_len: usize = 0;
+        if (std.c.getenv("TF_NO_PREFIX_CACHE") == null and L >= 64) {
+            var best_idx: ?usize = null;
+            var best_len: usize = 0;
+            for (&self.prefix_cache, 0..) |*pe, idx| {
+                if (!pe.used) continue;
+                if (need_mtp and !pe.has_mtp) continue;
+                if (pe.len > L) continue;
+                if (pe.len == L) {
+                    if (!pe.is_full_prompt) continue;
+                    if (need_mtp and pe.mtp_h_last == null) continue;
+                } else {
+                    // Partial prefix restore ONLY at exact chunk_cap boundaries -> 0-ULP identical cublasLt GEMM tiles!
+                    if ((pe.len % chunk_cap) != 0) continue;
+                }
+                if (pe.len > best_len and std.mem.eql(u32, pe.tokens, prompt_ids[0..pe.len])) {
+                    best_len = pe.len;
+                    best_idx = idx;
+                }
+            }
+            if (best_idx) |bidx| {
+                const pe = &self.prefix_cache[bidx];
+                try self.restorePrefixSnapshot(slot, pe, need_mtp);
+                self.prefix_hits += 1;
+                self.prefix_saved_tokens += pe.len;
+                if (pe.len == L and pe.is_full_prompt) {
+                    try self.stream.synchronize();
+                    out_d1.* = pe.d1;
+                    return pe.first_tok;
+                }
+                restored_len = pe.len;
+            }
+        }
+
         var ids_i32 = try self.gpa.alloc(i32, chunk_cap);
         defer self.gpa.free(ids_i32);
         var mtp_toks = try self.gpa.alloc(u32, chunk_cap);
         defer self.gpa.free(mtp_toks);
 
+        // Save one chunk-aligned checkpoint near the end of long prompts for shared system/doc prefix hits!
+        const last_aligned: usize = if (L > chunk_cap) ((L - 1) / chunk_cap) * chunk_cap else 0;
         var first_tok: u32 = 0;
-        var off: usize = 0;
+        var off: usize = restored_len;
         while (off < L) {
             const rem = L - off;
-            const take: usize = if (rem < chunk_cap) rem else chunk_cap;
+            // Align first suffix chunk to chunk_cap boundary if we're crossing last_aligned
+            var take: usize = if (rem < chunk_cap) rem else chunk_cap;
+            if (last_aligned > off and off + take > last_aligned) {
+                take = last_aligned - off;
+            }
             const is_last = (off + take == L);
             for (0..take) |i| ids_i32[i] = @intCast(prompt_ids[off + i]);
             const pos_i32: i32 = @intCast(off);
@@ -1601,7 +1889,7 @@ pub const Engine = struct {
                 try self.d_argmax.download(0, std.mem.asBytes(&next_id));
                 first_tok = @intCast(next_id);
             }
-            if (populate_mtp and self.w.mtp.loaded) {
+            if (need_mtp) {
                 for (0..take - 1) |i| mtp_toks[i] = prompt_ids[off + i + 1];
                 mtp_toks[take - 1] = if (!is_last) prompt_ids[off + take] else first_tok;
                 try self.d_mtp_h_in.copyFrom(0, self.d_normed.ptr, take * D * 2, self.stream.handle);
@@ -1620,6 +1908,14 @@ pub const Engine = struct {
                 }
             }
             off += take;
+            // Save chunk-aligned checkpoint for shared document / system prompt prefixes!
+            if (!is_last and last_aligned >= chunk_cap and off == last_aligned and off > restored_len) {
+                self.savePrefixSnapshot(slot, prompt_ids[0..off], need_mtp, prompt_ids[off], false, 0, 0, false) catch {};
+            }
+        }
+        // Save full-prompt checkpoint (and multi-turn base) when L >= 64
+        if (L >= 64 and L > restored_len) {
+            self.savePrefixSnapshot(slot, prompt_ids[0..L], need_mtp, first_tok, true, first_tok, out_d1.*, need_mtp) catch {};
         }
         return first_tok;
     }
@@ -1787,6 +2083,18 @@ pub const Engine = struct {
                 try k.moeMxfp4Fc2SparseGrouped(self.d_moe_mid.ptr, self.d_u_count.ptr, self.d_u_mask.ptr, self.d_u_slots.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, self.d_topk_weights.ptr, self.d_moe_part.ptr, B * cfg.moe_topk, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
             } else {
                 try k.moeMxfp4Fc2Grouped(self.d_moe_mid.ptr, self.d_u_count.ptr, self.d_u_mask.ptr, self.d_u_slots.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, self.d_topk_weights.ptr, self.d_moe_part.ptr, B * cfg.moe_topk, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
+            }
+        } else if (self.w.experts_h2 or self.w.experts_h3) {
+            try k.moeFillResidentPtrs(self.d_topk_ids.ptr, m.w1_codes, m.stride_w1_codes, m.w1_scales, m.stride_w1_scales, bw2_c, bsw2_c, bw2_s, bsw2_s, self.d_w1_ptrs.ptr, self.d_s1_ptrs.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, B * cfg.moe_topk, self.stream);
+            try k.signedFwht256Bf16(self.d_latent_in.ptr, B, cfg.moe_latent_dim, self.stream);
+            if (self.w.experts_h3) {
+                try k.moeH3Fc1Act(self.d_latent_in.ptr, self.d_w1_ptrs.ptr, self.d_s1_ptrs.ptr, self.d_moe_mid.ptr, B * cfg.moe_topk, cfg.moe_topk, cfg.moe_expert_hidden_dim, cfg.moe_latent_dim, cfg.clamp_scale, self.stream);
+                try k.signedFwht256Bf16(self.d_moe_mid.ptr, B * cfg.moe_topk, cfg.moe_expert_hidden_dim, self.stream);
+                try k.moeH3Fc2Part(self.d_moe_mid.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, self.d_topk_weights.ptr, self.d_moe_part.ptr, B * cfg.moe_topk, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
+            } else {
+                try k.moeH2Fc1Act(self.d_latent_in.ptr, self.d_w1_ptrs.ptr, self.d_s1_ptrs.ptr, self.d_moe_mid.ptr, B * cfg.moe_topk, cfg.moe_topk, cfg.moe_expert_hidden_dim, cfg.moe_latent_dim, cfg.clamp_scale, self.stream);
+                try k.signedFwht256Bf16(self.d_moe_mid.ptr, B * cfg.moe_topk, cfg.moe_expert_hidden_dim, self.stream);
+                try k.moeH2Fc2Part(self.d_moe_mid.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, self.d_topk_weights.ptr, self.d_moe_part.ptr, B * cfg.moe_topk, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
             }
         } else {
             try k.moeFillResidentPtrs(self.d_topk_ids.ptr, m.w1_codes, m.stride_w1_codes, m.w1_scales, m.stride_w1_scales, bw2_c, bsw2_c, bw2_s, bsw2_s, self.d_w1_ptrs.ptr, self.d_s1_ptrs.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, B * cfg.moe_topk, self.stream);

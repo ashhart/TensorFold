@@ -106,6 +106,7 @@ pub const Kernels = struct {
     f_moe_prefill_bucket: cuda.Function,
     f_moe_mxfp4_fc1_prefill: cuda.Function,
     f_moe_mxfp4_fc2_prefill: cuda.Function,
+    f_moe_mxfp4_fc2_col_prefill: cuda.Function,
     // H2 (Signed Block-256 FWHT 2-Bit Lloyd-Max)
     f_signed_fwht256_bf16: cuda.Function,
     f_quant_mxfp4_to_h2: cuda.Function,
@@ -290,6 +291,7 @@ pub const Kernels = struct {
             .f_moe_prefill_bucket = try module.function("m5_moe_prefill_bucket"),
             .f_moe_mxfp4_fc1_prefill = try module.function("m5_moe_mxfp4_fc1_prefill"),
             .f_moe_mxfp4_fc2_prefill = try module.function("m5_moe_mxfp4_fc2_prefill"),
+            .f_moe_mxfp4_fc2_col_prefill = try module.function("m5_moe_mxfp4_fc2_col_prefill"),
             .f_signed_fwht256_bf16 = try module.function("m5_signed_fwht256_bf16"),
             .f_quant_mxfp4_to_h2 = try module.function("m5_quant_mxfp4_to_h2"),
             .f_moe_h2_fc1_act = try module.function("m5_moe_h2_fc1_act"),
@@ -1080,6 +1082,16 @@ pub const Kernels = struct {
         args.add(topk_weights); args.add(moe_part);
         args.add(@as(i32, @intCast(D_lat))); args.add(@as(i32, @intCast(H_exp)));
         try launch(self.f_moe_mxfp4_fc2_prefill, .{ .x = @intCast((D_lat + 63) / 64), .y = 512 }, .{ .x = 128 }, &args, stream);
+    }
+
+    pub fn moeMxfp4Fc2ColPrefill(self: *const Kernels, mid_in: abi.DevicePtr, active_exps: abi.DevicePtr, active_count: abi.DevicePtr, exp_offsets: abi.DevicePtr, sorted_slots: abi.DevicePtr, base_w2_col: abi.DevicePtr, stride_w2_col: usize, base_s2_col: abi.DevicePtr, stride_s2_col: usize, topk_weights: abi.DevicePtr, moe_part: abi.DevicePtr, D_lat: usize, H_exp: usize, stream: cuda.Stream) !void {
+        var args: cuda.Args = .{};
+        args.add(mid_in); args.add(active_exps); args.add(active_count); args.add(exp_offsets); args.add(sorted_slots);
+        args.add(base_w2_col); args.add(@as(u64, @intCast(stride_w2_col)));
+        args.add(base_s2_col); args.add(@as(u64, @intCast(stride_s2_col)));
+        args.add(topk_weights); args.add(moe_part);
+        args.add(@as(i32, @intCast(D_lat))); args.add(@as(i32, @intCast(H_exp)));
+        try launch(self.f_moe_mxfp4_fc2_col_prefill, .{ .x = @intCast((D_lat + 63) / 64), .y = 512 }, .{ .x = 128 }, &args, stream);
     }
 
     pub fn signedFwht256Bf16(self: *const Kernels, x: abi.DevicePtr, n_vecs: usize, K: usize, stream: cuda.Stream) !void {

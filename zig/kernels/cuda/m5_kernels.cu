@@ -2995,6 +2995,163 @@ extern "C" __global__ void m5_moe_mxfp4_fc2_prefill(
     }
 }
 
+// Wave-5A: 0-ULP Bit-Exact Column-Major Blackwell Tensor-Core MoE FC2 Prefill!
+// Reads w2_col ([H_exp, D_lat/2]) + s2_col ([KG, D_lat]) directly -> eliminates 22.3 GiB duplicate w2 buffer!
+// 1 KB SMEM transpose tile per group g, ZERO extra barriers, identical mma.sync.m16n8k16.bf16 accumulation!
+extern "C" __global__ void m5_moe_mxfp4_fc2_col_prefill(
+    const __nv_bfloat16* __restrict__ mid_in,
+    const int* __restrict__ active_exps,
+    const int* __restrict__ active_count,
+    const int* __restrict__ exp_offsets,
+    const int* __restrict__ sorted_slots,
+    const uint8_t* __restrict__ base_w2_col, size_t stride_w2_col,
+    const uint8_t* __restrict__ base_s2_col, size_t stride_s2_col,
+    const float* __restrict__ topk_weights,
+    float* __restrict__ moe_part,
+    int D_lat, int H_exp
+) {
+    int a_idx = blockIdx.y;
+    if (a_idx >= __ldg(active_count)) return;
+    int e = __ldg(active_exps + a_idx);
+    int beg = __ldg(exp_offsets + e);
+    int end = __ldg(exp_offsets + e + 1);
+    int cnt = end - beg;
+    if (cnt <= 0) return;
+
+    int warp_id = threadIdx.x >> 5;
+    int lane = threadIdx.x & 31;
+    int gid = lane >> 2;
+    int tid4 = lane & 3;
+    int m_base = blockIdx.x * 64 + warp_id * 16;
+    int r0 = m_base + gid;
+    int r1 = r0 + 8;
+
+    int KG = H_exp >> 5;
+    int D_half = D_lat >> 1;
+    int blk_col_byte = blockIdx.x * 32; // 64 output cols = 32 packed bytes
+    const uint8_t* w2_ptr = base_w2_col + (size_t)e * stride_w2_col;
+    const uint8_t* s2_ptr = base_s2_col + (size_t)e * stride_s2_col;
+
+    // Local column byte & nibble shift inside 64-col block for r0 and r1
+    int c0 = warp_id * 16 + gid;
+    int b0 = c0 >> 1;
+    int sh0 = (c0 & 1) << 2;
+    int b1 = (c0 + 8) >> 1; // sh1 == sh0 since +8 is even!
+
+    __shared__ int s_slot[32];
+    __shared__ __align__(16) __nv_bfloat16 s_X[32][40];
+    __shared__ __align__(16) uint8_t s_W[32][32];
+
+    int xt = threadIdx.x >> 2;   // 0..31
+    int xk4 = threadIdx.x & 3;   // 0..3
+    int col_bytes_avail = max(0, min(32, D_half - blk_col_byte));
+    bool w_in_bounds = ((xk4 * 8 + 8) <= col_bytes_avail);
+
+    auto pack_k2 = [&](int k_even, int b_idx) -> uint8_t {
+        uint32_t lo = (s_W[k_even][b_idx] >> sh0) & 0xFu;
+        uint32_t hi = (s_W[k_even + 1][b_idx] >> sh0) & 0xFu;
+        return (uint8_t)(lo | (hi << 4));
+    };
+
+    for (int pos = 0; pos < cnt; pos += 32) {
+        int nt = min(32, cnt - pos);
+        if (threadIdx.x < nt) {
+            s_slot[threadIdx.x] = __ldg(sorted_slots + beg + pos + threadIdx.x);
+        }
+        __syncthreads();
+
+        float c00 = 0.0f, c01 = 0.0f, c02 = 0.0f, c03 = 0.0f;
+        float c10 = 0.0f, c11 = 0.0f, c12 = 0.0f, c13 = 0.0f;
+        float c20 = 0.0f, c21 = 0.0f, c22 = 0.0f, c23 = 0.0f;
+        float c30 = 0.0f, c31 = 0.0f, c32 = 0.0f, c33 = 0.0f;
+
+        for (int g = 0; g < KG; ++g) {
+            uint4 mv = (xt < nt)
+                ? __ldg(reinterpret_cast<const uint4*>(mid_in + (size_t)s_slot[xt] * H_exp) + (g << 2) + xk4)
+                : make_uint4(0, 0, 0, 0);
+            *reinterpret_cast<uint4*>(&s_X[xt][xk4 * 8]) = mv;
+
+            // Coalesced 32-byte full-sector load of w2_col[g*32 + xt, blk_col_byte .. +32]
+            uint2 wv = w_in_bounds
+                ? __ldg(reinterpret_cast<const uint2*>(w2_ptr + (size_t)(g * 32 + xt) * D_half + blk_col_byte + xk4 * 8))
+                : make_uint2(0, 0);
+            *reinterpret_cast<uint2*>(&s_W[xt][xk4 * 8]) = wv;
+            __syncthreads();
+
+            float sc0 = (r0 < D_lat) ? e8m0_to_f32(__ldg(s2_ptr + (size_t)g * D_lat + r0)) : 0.0f;
+            float sc1 = (r1 < D_lat) ? e8m0_to_f32(__ldg(s2_ptr + (size_t)g * D_lat + r1)) : 0.0f;
+
+            {
+                int k_a = tid4 << 1;
+                uint32_t a0 = (r0 < D_lat) ? m5_fp4x2_scaled_bf16x2(pack_k2(k_a, b0), sc0) : 0u;
+                uint32_t a1 = (r1 < D_lat) ? m5_fp4x2_scaled_bf16x2(pack_k2(k_a, b1), sc1) : 0u;
+                uint32_t a2 = (r0 < D_lat) ? m5_fp4x2_scaled_bf16x2(pack_k2(k_a + 8, b0), sc0) : 0u;
+                uint32_t a3 = (r1 < D_lat) ? m5_fp4x2_scaled_bf16x2(pack_k2(k_a + 8, b1), sc1) : 0u;
+
+                const uint32_t* bx0 = reinterpret_cast<const uint32_t*>(&s_X[gid][0]);
+                m5_mma_m16n8k16_bf16(c00, c01, c02, c03, a0, a1, a2, a3, bx0[tid4], bx0[tid4 + 4]);
+                if (nt > 8) {
+                    const uint32_t* bx1 = reinterpret_cast<const uint32_t*>(&s_X[8 + gid][0]);
+                    m5_mma_m16n8k16_bf16(c10, c11, c12, c13, a0, a1, a2, a3, bx1[tid4], bx1[tid4 + 4]);
+                }
+                if (nt > 16) {
+                    const uint32_t* bx2 = reinterpret_cast<const uint32_t*>(&s_X[16 + gid][0]);
+                    m5_mma_m16n8k16_bf16(c20, c21, c22, c23, a0, a1, a2, a3, bx2[tid4], bx2[tid4 + 4]);
+                }
+                if (nt > 24) {
+                    const uint32_t* bx3 = reinterpret_cast<const uint32_t*>(&s_X[24 + gid][0]);
+                    m5_mma_m16n8k16_bf16(c30, c31, c32, c33, a0, a1, a2, a3, bx3[tid4], bx3[tid4 + 4]);
+                }
+            }
+            {
+                int k_b = 16 + (tid4 << 1);
+                uint32_t a0 = (r0 < D_lat) ? m5_fp4x2_scaled_bf16x2(pack_k2(k_b, b0), sc0) : 0u;
+                uint32_t a1 = (r1 < D_lat) ? m5_fp4x2_scaled_bf16x2(pack_k2(k_b, b1), sc1) : 0u;
+                uint32_t a2 = (r0 < D_lat) ? m5_fp4x2_scaled_bf16x2(pack_k2(k_b + 8, b0), sc0) : 0u;
+                uint32_t a3 = (r1 < D_lat) ? m5_fp4x2_scaled_bf16x2(pack_k2(k_b + 8, b1), sc1) : 0u;
+
+                const uint32_t* bx0 = reinterpret_cast<const uint32_t*>(&s_X[gid][16]);
+                m5_mma_m16n8k16_bf16(c00, c01, c02, c03, a0, a1, a2, a3, bx0[tid4], bx0[tid4 + 4]);
+                if (nt > 8) {
+                    const uint32_t* bx1 = reinterpret_cast<const uint32_t*>(&s_X[8 + gid][16]);
+                    m5_mma_m16n8k16_bf16(c10, c11, c12, c13, a0, a1, a2, a3, bx1[tid4], bx1[tid4 + 4]);
+                }
+                if (nt > 16) {
+                    const uint32_t* bx2 = reinterpret_cast<const uint32_t*>(&s_X[16 + gid][16]);
+                    m5_mma_m16n8k16_bf16(c20, c21, c22, c23, a0, a1, a2, a3, bx2[tid4], bx2[tid4 + 4]);
+                }
+                if (nt > 24) {
+                    const uint32_t* bx3 = reinterpret_cast<const uint32_t*>(&s_X[24 + gid][16]);
+                    m5_mma_m16n8k16_bf16(c30, c31, c32, c33, a0, a1, a2, a3, bx3[tid4], bx3[tid4 + 4]);
+                }
+            }
+            __syncthreads();
+        }
+
+        auto store_tile = [&](int base_t, float v0, float v1, float v2, float v3) {
+            int t0 = base_t + tid4 * 2;
+            int t1 = t0 + 1;
+            int sl0 = (t0 < nt) ? s_slot[t0] : 0;
+            int sl1 = (t1 < nt) ? s_slot[t1] : 0;
+            float tw0 = (t0 < nt) ? __ldg(topk_weights + sl0) : 0.0f;
+            float tw1 = (t1 < nt) ? __ldg(topk_weights + sl1) : 0.0f;
+            if (r0 < D_lat) {
+                if (t0 < nt) moe_part[(size_t)sl0 * D_lat + r0] = v0 * tw0;
+                if (t1 < nt) moe_part[(size_t)sl1 * D_lat + r0] = v1 * tw1;
+            }
+            if (r1 < D_lat) {
+                if (t0 < nt) moe_part[(size_t)sl0 * D_lat + r1] = v2 * tw0;
+                if (t1 < nt) moe_part[(size_t)sl1 * D_lat + r1] = v3 * tw1;
+            }
+        };
+        store_tile(0, c00, c01, c02, c03);
+        if (nt > 8)  store_tile(8, c10, c11, c12, c13);
+        if (nt > 16) store_tile(16, c20, c21, c22, c23);
+        if (nt > 24) store_tile(24, c30, c31, c32, c33);
+        __syncthreads();
+    }
+}
+
 // ============================================================================
 // H2: Signed Block-256 Walsh-Hadamard 2-Bit Gaussian Lloyd-Max MoE Kernels
 // ============================================================================

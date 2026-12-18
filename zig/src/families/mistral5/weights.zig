@@ -1427,71 +1427,63 @@ pub const ModelWeights = struct {
             }
         }
 
-        // 4. Wave 4A: Build 0-ULP column-major sparse FC2 weights on GPU (~0.18s) for 88.2% ReLU^2 zero skipping!
+        // 4. Wave 5A: In-place layer-by-layer transpose w2 -> w2_col (~0.25s, 0 B extra permanent RAM = -22.3 GiB!)
+        // Enabled for BOTH .lossless AND .mxfp8_full (all MXFP4-expert modes!).
         var w2_col_buf: ?cuda.DeviceBuffer = null;
         var w2_col_total: usize = 0;
-        const enable_sparse_fc2 = (quant_mode == .lossless and experts_buf != null and std.c.getenv("TF_NO_SPARSE_FC2") == null);
+        const enable_sparse_fc2 = ((quant_mode == .lossless or quant_mode == .mxfp8_full) and experts_buf != null and std.c.getenv("TF_NO_SPARSE_FC2") == null);
         if (enable_sparse_fc2) {
             const w_stride = std.mem.alignForward(usize, cfg.moe_expert_hidden_dim * (cfg.moe_latent_dim / 2), 256);
             const s_stride = std.mem.alignForward(usize, (cfg.moe_expert_hidden_dim / 32) * cfg.moe_latent_dim, 256);
-            var n_moe_layers: usize = 0;
+            var max_ne: usize = 0;
             for (blocks) |*bw| {
-                if (bw.moe.w2_codes != 0) n_moe_layers += 1;
+                if (bw.moe.w2_codes != 0 and bw.moe.stride_w2_codes >= w_stride and bw.moe.stride_w2_scales >= s_stride) {
+                    if (bw.moe.num_experts > max_ne) max_ne = bw.moe.num_experts;
+                }
             }
-            const has_mtp_moe = (mtp.loaded and mtp.moe.w2_codes != 0);
-            const tot_layers = n_moe_layers + @as(usize, if (has_mtp_moe) 1 else 0);
-            if (tot_layers > 0) {
-                var cur_off: usize = 0;
+            const has_mtp_moe = (mtp.loaded and mtp.moe.w2_codes != 0 and mtp.moe.stride_w2_codes >= w_stride and mtp.moe.stride_w2_scales >= s_stride);
+            if (has_mtp_moe and mtp.moe.num_experts > max_ne) max_ne = mtp.moe.num_experts;
+            if (max_ne > 0) {
+                var tmp_w = try cuda.DeviceBuffer.alloc(driver, max_ne * w_stride);
+                defer tmp_w.free();
+                var tmp_s = try cuda.DeviceBuffer.alloc(driver, max_ne * s_stride);
+                defer tmp_s.free();
                 for (blocks) |*bw| {
-                    if (bw.moe.w2_codes == 0) continue;
-                    cur_off = std.mem.alignForward(usize, cur_off, 256);
-                    bw.moe.w2_col_codes = cur_off;
-                    bw.moe.stride_w2_col_codes = w_stride;
-                    cur_off += bw.moe.num_experts * w_stride;
-                    cur_off = std.mem.alignForward(usize, cur_off, 256);
-                    bw.moe.w2_col_scales = cur_off;
-                    bw.moe.stride_w2_col_scales = s_stride;
-                    cur_off += bw.moe.num_experts * s_stride;
-                }
-                if (has_mtp_moe) {
-                    cur_off = std.mem.alignForward(usize, cur_off, 256);
-                    mtp.moe.w2_col_codes = cur_off;
-                    mtp.moe.stride_w2_col_codes = w_stride;
-                    cur_off += mtp.moe.num_experts * w_stride;
-                    cur_off = std.mem.alignForward(usize, cur_off, 256);
-                    mtp.moe.w2_col_scales = cur_off;
-                    mtp.moe.stride_w2_col_scales = s_stride;
-                    cur_off += mtp.moe.num_experts * s_stride;
-                }
-                w2_col_total = cur_off;
-                w2_col_buf = try cuda.DeviceBuffer.alloc(driver, w2_col_total);
-                const wc_base = w2_col_buf.?.ptr;
-                for (blocks) |*bw| {
-                    if (bw.moe.w2_codes == 0) continue;
-                    bw.moe.w2_col_codes += wc_base;
-                    bw.moe.w2_col_scales += wc_base;
+                    if (bw.moe.w2_codes == 0 or bw.moe.stride_w2_codes < w_stride or bw.moe.stride_w2_scales < s_stride) continue;
+                    const ne = bw.moe.num_experts;
                     try kernels.transposeMxfp4W2Col(
                         bw.moe.w2_codes, bw.moe.stride_w2_codes,
                         bw.moe.w2_scales, bw.moe.stride_w2_scales,
-                        bw.moe.w2_col_codes, bw.moe.stride_w2_col_codes,
-                        bw.moe.w2_col_scales, bw.moe.stride_w2_col_scales,
-                        bw.moe.num_experts, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, q_stream,
+                        tmp_w.ptr, w_stride, tmp_s.ptr, s_stride,
+                        ne, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, q_stream,
                     );
+                    try driver.check(driver.api.cuMemcpyDtoDAsync_v2(bw.moe.w2_codes, tmp_w.ptr, ne * w_stride, q_stream.handle), "w2_col_inplace_w");
+                    try driver.check(driver.api.cuMemcpyDtoDAsync_v2(bw.moe.w2_scales, tmp_s.ptr, ne * s_stride, q_stream.handle), "w2_col_inplace_s");
+                    bw.moe.w2_col_codes = bw.moe.w2_codes;
+                    bw.moe.w2_col_scales = bw.moe.w2_scales;
+                    bw.moe.stride_w2_col_codes = w_stride;
+                    bw.moe.stride_w2_col_scales = s_stride;
                 }
                 if (has_mtp_moe) {
-                    mtp.moe.w2_col_codes += wc_base;
-                    mtp.moe.w2_col_scales += wc_base;
+                    const ne = mtp.moe.num_experts;
                     try kernels.transposeMxfp4W2Col(
                         mtp.moe.w2_codes, mtp.moe.stride_w2_codes,
                         mtp.moe.w2_scales, mtp.moe.stride_w2_scales,
-                        mtp.moe.w2_col_codes, mtp.moe.stride_w2_col_codes,
-                        mtp.moe.w2_col_scales, mtp.moe.stride_w2_col_scales,
-                        mtp.moe.num_experts, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, q_stream,
+                        tmp_w.ptr, w_stride, tmp_s.ptr, s_stride,
+                        ne, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, q_stream,
                     );
+                    try driver.check(driver.api.cuMemcpyDtoDAsync_v2(mtp.moe.w2_codes, tmp_w.ptr, ne * w_stride, q_stream.handle), "mtp_w2_col_inplace_w");
+                    try driver.check(driver.api.cuMemcpyDtoDAsync_v2(mtp.moe.w2_scales, tmp_s.ptr, ne * s_stride, q_stream.handle), "mtp_w2_col_inplace_s");
+                    mtp.moe.w2_col_codes = mtp.moe.w2_codes;
+                    mtp.moe.w2_col_scales = mtp.moe.w2_scales;
+                    mtp.moe.stride_w2_col_codes = w_stride;
+                    mtp.moe.stride_w2_col_scales = s_stride;
                 }
                 try q_stream.synchronize();
             }
         }
+        w2_col_total = 0;
+        _ = &w2_col_buf;
         errdefer if (w2_col_buf) |*wc| wc.free();
 
         var timer_ts1: std.c.timespec = undefined;
