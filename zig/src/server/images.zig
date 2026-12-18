@@ -208,7 +208,7 @@ pub fn refusalForLimits(cx: *Cx, explain: ?*const fn (anyerror) ?[]const u8, i: 
         error.Oversized => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} exceeds the limits: {s} encoded, {d} pixels a side, {s}", .{ i + 1, try formatBytes(cx.a, limits.bytes.each), limits.picture.side, try @import("vision_limits_cli.zig").formatPixels(cx.a, limits.picture.pixels) })),
         error.Animated => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d}: animated and multipage images are unsupported; send a single frame", .{i + 1})),
         error.ImageTooSmall => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d}: the visual-token budget is too small for an image", .{i + 1})),
-        else => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} could not be decoded; send PNG, JPEG or WebP", .{i + 1})),
+        else => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} could not be decoded; send PNG, JPEG, WebP, GIF, BMP or TIFF", .{i + 1})),
     };
 }
 
@@ -511,7 +511,7 @@ test "a prepare error the engine words is refused in the engine's words, others 
     var plain = worded;
     plain.explain = null;
     try std.testing.expectError(error.Refused, expand(plain, null, MarkText.text(), &cx, msgs, &[_]u32{9}, 0));
-    try std.testing.expectEqualStrings("image 1 could not be decoded; send PNG, JPEG or WebP", cx.message);
+    try std.testing.expectEqualStrings("image 1 could not be decoded; send PNG, JPEG, WebP, GIF, BMP or TIFF", cx.message);
 }
 
 test "--vision-urls: an https part's bytes come from the fetch, within what the request has left" {

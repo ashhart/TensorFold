@@ -12,7 +12,7 @@ import numpy as np
 from PIL import Image, ImageOps, features
 
 ANIMATED = "animated and multipage images are unsupported; send a single frame"
-INVALID = "image bytes are invalid or unsupported; use JPEG, PNG or WebP"
+INVALID = "image bytes are invalid or unsupported; use JPEG, PNG, WebP, GIF, BMP or TIFF"
 
 
 def picture(w: int, h: int, alpha: bool) -> Image.Image:
