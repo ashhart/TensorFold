@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(cuda): fuse hyper-connection projections across decode and verify rows (#7816, thanks @aakaash9)
+
 - qwen,cuda: wire Jacobian lens recording with safe ring and media ownership (#10098, refs #3788)
 
 - CUDA: support row-major BF16 lexical weights in the joint schema head via versioned `tf_js_lex_sums_v2` ABI. Thanks @aakaash9!
