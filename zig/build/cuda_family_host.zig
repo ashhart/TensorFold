@@ -398,7 +398,10 @@ pub fn registerCopyFamilies(b: *std.Build, native: *std.Build.Module, step: *std
     b.step("test-qwen35-loop-refusal-host", "SenseNova Loop startup refusals without a device").dependOn(&loop_refusals.step);
     step.dependOn(&loop_refusals.step);
     const adapter_refusals = b.addRunArtifact(b.addTest(.{ .root_module = refusal_mod, .filters = &.{ "--loop-adapter keeps", "--loop-cd-", "--learn-conversations opens" } }));
-    const width_refusals = b.addRunArtifact(b.addTest(.{ .root_module = refusal_mod, .filters = &.{"--moe-top-k:"} }));
+    const width_mod = b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_moe_topk_refusal_test.zig"), .target = b.graph.host, .link_libc = true });
+    var width_imports = native.import_table.iterator();
+    while (width_imports.next()) |item| width_mod.addImport(item.key_ptr.*, item.value_ptr.*);
+    const width_refusals = b.addRunArtifact(b.addTest(.{ .root_module = width_mod, .filters = &.{"--moe-top-k:"} }));
     b.step("test-moe-top-k-refusal-host", "--moe-top-k refused by name on every non-MiniMax CUDA family, no device").dependOn(&width_refusals.step);
     step.dependOn(&width_refusals.step);
     b.step("test-verify-sink-refusal-host", "The native CUDA startup refuses TF_VERIFY_SINK_AUDIT by name, malformed or unwired").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = refusal_mod, .filters = &.{"verify sink startup:"} })).step);
