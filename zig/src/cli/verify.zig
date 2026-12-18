@@ -95,7 +95,12 @@ fn pairResult(
     candidate: seal.Reply,
     cached_tokens: ?u64,
 ) Allocator.Error!seal.CheckResult {
-    const cmp = compareWithEvidence(opts, baseline, candidate, null);
+    const cmp: seal.CompareOutcome = if (seal.requireEvidence(baseline, candidate, opts.logprobs, null)) |d|
+        .{ .token_diffs = 1, .diff = d }
+    else if (name == .drafted_equals_plain and seal.requireDraftEvidence(baseline, candidate) != null)
+        .{ .token_diffs = 1, .diff = seal.requireDraftEvidence(baseline, candidate) }
+    else
+        seal.compareReplies(baseline, candidate, null);
     const token_count: usize = if (baseline.token_ids.len > 0)
         baseline.token_ids.len
     else
