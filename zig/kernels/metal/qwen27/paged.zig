@@ -78,6 +78,11 @@ fn prompt(comptime text: []const u8) []const u8 {
 /// The prompt kernels and the scan picking between them: each scanned key's values through stream 0's table.
 pub const attention_prompt = blk: {
     var s = prompt(@embedFile("../core/prompt_pick.metal") ++ @embedFile("attention_prompt.metal"));
+    // streaming prompt walks 32-key steps across all pages; each step stays inside one TF_PAGE_TOKENS page
+    s = edit(s, "caches[0].keys + h * PH + (int64_t)hk * args.key_stride;", "caches[0].keys + h * PH;", 1);
+    s = edit(s, "caches[0].values + h * PH + (int64_t)hk * args.value_stride;", "caches[0].values + h * PH;\n  static_assert(TF_PAGE_TOKENS % PTK == 0, \"a prompt step fits inside one page\");", 1);
+    s = edit(s, "(rs, kt, kend, q, ks, vs, xs", "(rs, kt, kend, q, q27_page_base(ks, caches[0], kt, hk), q27_page_base(vs, caches[0], kt, hk), xs", 4);
+    s = edit(s, "q27_nonfinite(vs, seen, kend, lane)", "q27_nonfinite_paged(vs, caches[0], uint(hk), seen, kend, lane)", 1);
     s = edit(s, "caches[0].values + (int64_t)tg.x * args.value_stride;", "caches[0].values;", 1);
     s = edit(s, "(v + (int64_t)key * PD + lane * 8)", "(v + (int64_t)(tf_paged_row(caches[0].table, uint(key), caches[0].page_bytes, tg.x, PD) / 2) + lane * 8)", 1);
     break :blk s;

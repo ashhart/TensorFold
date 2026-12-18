@@ -5,6 +5,7 @@ const fields = mtl.resident.fields;
 
 pub fn appendRunner(r: anytype, a: std.mem.Allocator, list: *std.ArrayList(mtl.Buffer)) !void {
     try fields.append(a, list, &r.gdn);
+    if (r.gdn.chunk_nax) |cn| try list.append(a, cn.scratch);
     try fields.append(a, list, &r.scratch);
     for (r.bindings) |*binding| try fields.append(a, list, binding);
     try fields.append(a, list, &r.taps);

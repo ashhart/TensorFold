@@ -156,8 +156,10 @@ pub const Pool = struct {
 
     pub fn setResident(pool: *Pool, hook: ?metal.ResidencySet.Follow) void {
         if (pool.residency) |f| metal.resident.fields.apply(pool, f, false);
+        if (pool.residency) |f| if (pool.chunk_nax) |cn| metal.resident.fields.one(cn.scratch, f, false);
         pool.residency = hook;
         if (hook) |f| metal.resident.fields.apply(pool, f, true);
+        if (hook) |f| if (pool.chunk_nax) |cn| metal.resident.fields.one(cn.scratch, f, true);
     }
 
     /// One state a slot: every round's keeps stay in their slots and update them in place.

@@ -21,7 +21,7 @@ pub const after =
     \\  kend = min(kend, kbeg + (seen_tg - kbeg + PTK - 1) / PTK * PTK);
 ;
 pub const raw = [_][]const u8{q.runtime_sources.attention_prompt};
-const pins = [_][]const u8{"4688859d86864dbf6e4d18c29c6d12740bc57fa6cff50e9b166eb70cd957eee4"};
+const pins = [_][]const u8{"70ebba6a8d78bbbc59ea4255d219437ec68822c4b2e7f12a23e87cc6fbfc5e99"};
 
 pub fn baseline(a: std.mem.Allocator, text: []const u8) ![]u8 {
     const count = std.mem.count(u8, text, after ++ "\n");

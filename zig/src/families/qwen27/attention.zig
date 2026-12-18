@@ -63,7 +63,7 @@ pub const Scratch = struct {
         return .{ .buffers = buffers, .limits = limits, .tiles = layout.tiles, .prefix_tiles = layout.prefix_tiles, .chunks = layout.chunks, .tail_chunks = layout.tail_chunks, .chunk_rows = layout.chunk_rows };
     }
     pub fn checkPrompt(s: *const Scratch, chunks: u32, tiles: u32, shared: bool) !void {
-        if (chunks > s.chunks or tiles > s.tiles) return error.AttentionLimits;
+        if (chunks > s.chunks or tiles > (if (shared) s.prefix_tiles else s.tiles)) return error.AttentionLimits;
         if (!shared and @as(usize, chunks) * tiles * 16 > @as(usize, s.tail_chunks) * s.chunk_rows) return error.AttentionLimits;
     }
     pub fn deinit(s: *Scratch) void {
@@ -166,10 +166,8 @@ pub const Attention = struct {
                 4 => "q27_attn_prompt_stream_masked_4",
                 else => "q27_attn_prompt_stream_masked_8",
             };
-            var err_buf: [1]u8 = undefined;
-            var err_len: usize = 0;
-            const p0 = mtl.Pipeline.initWithLog(device, library, n0, false, &err_buf, &err_len) catch break :blk null;
-            const p1 = mtl.Pipeline.initWithLog(device, library, n1, false, &err_buf, &err_len) catch {
+            const p0 = mtl.Pipeline.initOptional(device, library, n0, false) catch break :blk null;
+            const p1 = mtl.Pipeline.initOptional(device, library, n1, false) catch {
                 p0.deinit();
                 break :blk null;
             };
