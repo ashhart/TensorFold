@@ -220,6 +220,21 @@ pub fn yielded(h: *LaneHost) void {
     h.load.yields += 1;
 }
 
+/// Whether an admitted job has finished prefill and is generating output tokens.
+pub fn isDecoding(job: *const Job) bool {
+    return job.prefilled != null and job.request.max_tokens > 0 and !job.request.promptOnly();
+}
+
+/// Exact prefill/decode partition of admitted requests; caller holds the host mutex.
+pub fn phaseCounts(h: *const LaneHost) struct { prefilling: u32, decoding: u32 } {
+    var prefilling: u32 = 0;
+    var decoding: u32 = 0;
+    for (h.admitted.items) |job| {
+        if (isDecoding(job)) decoding += 1 else prefilling += 1;
+    }
+    return .{ .prefilling = prefilling, .decoding = decoding };
+}
+
 /// The `requests` group from the host's lists; the caller holds the host mutex.
 fn requests(h: *const LaneHost) ledger.Requests {
     var waiting_tokens: u64 = 0;
@@ -228,9 +243,12 @@ fn requests(h: *const LaneHost) ledger.Requests {
         waiting_tokens += job.request.prompt.len;
         by_reason[@backingInt(job.wait_reason)] += 1; // stored on the admission path: nothing is asked here
     }
+    const phases = phaseCounts(h);
     const left = filling(h);
     return .{
         .running = @intCast(h.admitted.items.len),
+        .prefilling = phases.prefilling,
+        .decoding = phases.decoding,
         .waiting = @intCast(h.queued.items.len),
         .waiting_prompt_tokens = waiting_tokens,
         .filling_left = left,

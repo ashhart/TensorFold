@@ -109,6 +109,10 @@ pub fn object(a: Allocator, s: ledger.Snapshot, now_s: f64, model: []const u8) A
     try o.put(a, "refusals", .{ .object = refusals });
     if (s.requests) |r| {
         try o.put(a, "running", try json.intValue(a, r.running));
+        if (r.prefilling != null and r.decoding != null) {
+            try o.put(a, "prefilling", try json.intValue(a, r.prefilling.?));
+            try o.put(a, "decoding", try json.intValue(a, r.decoding.?));
+        }
         try o.put(a, "waiting", try json.intValue(a, r.waiting));
         const by_reason = try json.newObject(a);
         for (std.enums.values(reasons.Wait)) |x| try by_reason.put(a, @tagName(x), try json.intValue(a, r.waiting_by_reason[@backingInt(x)]));

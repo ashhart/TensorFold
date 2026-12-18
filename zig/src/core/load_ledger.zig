@@ -14,6 +14,8 @@ pub const Mode = enum { window, paged, mixed };
 /// The `requests` group: counts, queued prompt work and the host's lane give-ups.
 pub const Requests = struct {
     running: u32 = 0,
+    prefilling: ?u32 = null, // active requests in prompt prefill; null when a host does not split phases
+    decoding: ?u32 = null,
     waiting: u32 = 0,
     waiting_prompt_tokens: u64 = 0,
     /// Prompt tokens left in the passes filling now: 0 when none fills, null when one fills without progress.
@@ -207,6 +209,8 @@ pub const Ledger = struct {
         var s: Snapshot = .{ .instance = l.instance, .start_s = l.start_s, .parked = l.parked, .lanes = l.lanes, .http = l.http, .refusals = l.refusals, .failures = l.failures };
         if (l.cur.requests) |r| {
             std.debug.assert(r.waitingTotal() == r.waiting); // one stored reason a queued request
+            std.debug.assert((r.prefilling == null) == (r.decoding == null));
+            if (r.prefilling) |p| std.debug.assert(p + r.decoding.? == r.running);
             s.requests = addRequests(r, l.base.requests.?);
         }
         if (l.cur.work) |w| s.work = addWork(w, l.base.work.?);

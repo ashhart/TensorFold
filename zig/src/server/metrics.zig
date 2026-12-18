@@ -123,7 +123,7 @@ pub const Metrics = struct {
     }
 
     /// What the ledger says of an engine that cannot render live: parked (no engine values), or its last counts.
-    pub const Parked = struct { parked: bool = false, running: u32 = 0, waiting: u32 = 0, generation: u64 = 0 };
+    pub const Parked = struct { parked: bool = false, running: u32 = 0, prefilling: ?u32 = null, decoding: ?u32 = null, waiting: u32 = 0, generation: u64 = 0 };
 
     /// The scrape body without an engine read: the request and process families, and no engine value while parked.
     pub fn renderParked(m: *Metrics, io: std.Io, w: *std.Io.Writer, view: Parked) !void {
@@ -141,6 +141,10 @@ pub const Metrics = struct {
         }
         if (!view.parked) {
             try gauge(w, "requests_running", "gauge", "Requests in prefill or decode.", view.running);
+            if (view.prefilling != null and view.decoding != null) {
+                try gauge(w, "requests_prefilling", "gauge", "Requests whose prompt is currently being prefilled.", view.prefilling.?);
+                try gauge(w, "requests_decoding", "gauge", "Requests past their first token generating output.", view.decoding.?);
+            }
             try gauge(w, "requests_waiting", "gauge", "Requests queued or held until a lane is free.", view.waiting);
             try gauge(w, "generation_tokens_running", "gauge", "Generated tokens held by live streams.", view.generation);
         }
@@ -161,6 +165,10 @@ pub const Metrics = struct {
         try residentGauges(w, resident.read(io));
         if (!view.parked) {
             try gauge(w, "num_requests_running", "gauge", "Requests in prefill or decode. A mirror of tensorfold:requests_running.", view.running);
+            if (view.prefilling != null and view.decoding != null) {
+                try gauge(w, "num_requests_prefilling", "gauge", "Requests whose prompt is currently being prefilled. A mirror of tensorfold:requests_prefilling.", view.prefilling.?);
+                try gauge(w, "num_requests_decoding", "gauge", "Requests past their first token generating output. A mirror of tensorfold:requests_decoding.", view.decoding.?);
+            }
             try gauge(w, "num_requests_waiting", "gauge", "Requests queued or held until a lane is free. A mirror of tensorfold:requests_waiting.", view.waiting);
         }
         try histogram(w, "e2e_request_latency_seconds", "Seconds from arrival to the reply leaving, under vLLM's name.", snap.latency);
@@ -192,6 +200,10 @@ pub const Metrics = struct {
             for (requests) |r| try w.print("{s}requests_total{{key=\"{s}\",status=\"{d}\"}} {d}\n", .{ prefix, r.key, r.status, r.count });
         }
         try gauge(w, "requests_running", "gauge", "Requests in prefill or decode.", status.running);
+        if (status.prefilling != null and status.decoding != null) {
+            try gauge(w, "requests_prefilling", "gauge", "Requests whose prompt is currently being prefilled.", status.prefilling.?);
+            try gauge(w, "requests_decoding", "gauge", "Requests past their first token generating output.", status.decoding.?);
+        }
         try gauge(w, "requests_waiting", "gauge", "Requests queued or held until a lane is free.", status.waiting);
         try gauge(w, "generation_tokens_running", "gauge", "Generated tokens held by live streams.", status.generation_tokens);
         try gauge(w, "prompt_tokens_total", "counter", "Prompt tokens of finished requests.", snap.prompt);
@@ -232,6 +244,10 @@ pub const Metrics = struct {
             try gauge(w, "pinned_memory_bytes", "gauge", "Pinned host memory the engine holds now: staging buffers and windows; only where the backend counts it (CUDA).", mem.pinned);
         }
         try gauge(w, "num_requests_running", "gauge", "Requests in prefill or decode. A mirror of tensorfold:requests_running.", status.running);
+        if (status.prefilling != null and status.decoding != null) {
+            try gauge(w, "num_requests_prefilling", "gauge", "Requests whose prompt is currently being prefilled. A mirror of tensorfold:requests_prefilling.", status.prefilling.?);
+            try gauge(w, "num_requests_decoding", "gauge", "Requests past their first token generating output. A mirror of tensorfold:requests_decoding.", status.decoding.?);
+        }
         try gauge(w, "num_requests_waiting", "gauge", "Requests queued or held until a lane is free. A mirror of tensorfold:requests_waiting.", status.waiting);
         try family(w, "kv_cache_usage_perc", "gauge", "A stream's cache occupancy under vLLM's name; same streams and ratios as tensorfold:kv_cache_usage_ratio.");
         try pools(w, "kv_cache_usage_perc", "stream", live, window);
@@ -537,64 +553,6 @@ pub fn renderAdmission(w: *std.Io.Writer, snap: @import("request_admission.zig")
     }) |reason, value| try w.print("{s}admission_rejected_total{{reason=\"{s}\"}} {d}\n", .{ prefix, reason, value });
 }
 
-test "admission metrics name each fixed reason and the reservations held" {
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-    try renderAdmission(&out.writer, .{
-        .inflight = 2,
-        .peak = 4,
-        .principals = 1,
-        .admitted = 10,
-        .rejected_global = 3,
-        .rejected_key = 5,
-        .rejected_capacity = 0,
-        .rejected_rate = 7,
-        .rate_buckets = 3,
-    });
-    for ([_][]const u8{
-        "tensorfold:admission_inflight 2\n",                              "tensorfold:admission_inflight_peak 4\n",
-        "tensorfold:admission_accepted_total 10\n",                       "tensorfold:admission_rejected_total{reason=\"global_limit\"} 3\n",
-        "tensorfold:admission_rejected_total{reason=\"key_limit\"} 5\n",  "tensorfold:admission_rejected_total{reason=\"principal_capacity\"} 0\n",
-        "tensorfold:admission_rejected_total{reason=\"rate_limit\"} 7\n", "tensorfold:admission_rate_buckets 3\n",
-    }) |line| try std.testing.expect(std.mem.indexOf(u8, out.written(), line) != null);
-}
-
-test "the queue phase renders only when phase metrics are on, and adds nothing else" {
-    const gpa = std.testing.allocator;
-    var off: Metrics = .{ .gpa = gpa };
-    var on: Metrics = .{ .gpa = gpa, .phases = true };
-    for ([_]*Metrics{ &off, &on }) |m| {
-        m.note(std.testing.io, 10, 0, 3, 0, 0, 2, 1.0, null, null, 0.25, null);
-        m.noteQueue(std.testing.io, 0.3);
-    }
-    try std.testing.expectEqual(@as(u64, 0), off.queue.n);
-    try std.testing.expectEqual(@as(u64, 1), on.queue.counts[4]); // 0.3 s falls under the 0.5 edge
-    const stub: RenderStub = .{};
-    var a: std.Io.Writer.Allocating = .init(gpa);
-    defer a.deinit();
-    var b: std.Io.Writer.Allocating = .init(gpa);
-    defer b.deinit();
-    try off.render(std.testing.io, &a.writer, stub.status_value, &.{}, stub.info_value, stub.memory_value, 4096);
-    try on.render(std.testing.io, &b.writer, stub.status_value, &.{}, stub.info_value, stub.memory_value, 4096);
-    try std.testing.expect(std.mem.indexOf(u8, a.written(), "request_queue") == null);
-    try std.testing.expect(std.mem.indexOf(u8, b.written(), "tensorfold:request_queue_seconds_sum 0.3\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, b.written(), "tensorfold:request_queue_time_seconds_bucket{le=\"0.5\"} 1\n") != null);
-    for ([_]*Metrics{ &off, &on }) |m| {
-        var parked: std.Io.Writer.Allocating = .init(gpa);
-        defer parked.deinit();
-        try m.renderParked(std.testing.io, &parked.writer, .{ .parked = true });
-        try std.testing.expectEqual(m.phases, std.mem.indexOf(u8, parked.written(), "request_queue_seconds_count 1\n") != null);
-        try std.testing.expectEqual(m.phases, std.mem.indexOf(u8, parked.written(), "request_queue_time_seconds_count 1\n") != null);
-    }
-    // without the queue families and the live process gauges, the on body is the off body, byte for byte
-    var kept: [2]std.ArrayList(u8) = .{ .empty, .empty };
-    defer for (&kept) |*k| k.deinit(gpa);
-    for ([_][]const u8{ a.written(), b.written() }, &kept) |body, *k| {
-        var lines = std.mem.splitScalar(u8, body, '\n');
-        while (lines.next()) |line| if (std.mem.indexOf(u8, line, "request_queue") == null and std.mem.indexOf(u8, line, "process_") == null) {
-            try k.appendSlice(gpa, line);
-            try k.append(gpa, '\n');
-        };
-    }
-    try std.testing.expectEqualStrings(kept[0].items, kept[1].items);
+test {
+    _ = @import("metrics_phase_test.zig");
 }
