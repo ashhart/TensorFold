@@ -55,9 +55,9 @@ pub const Summary = struct {
     mtp_bytes: u64 = 0,
 };
 
-/// Serve-option refusals for text-only Inkling 2 Small EXL3 packs.
+/// Serve-option refusals for Inkling 2 Small EXL3 packs.
 pub fn refusal(o: Options) ?[]const u8 {
-    if (o.vision) return "inkling2 EXL3 pack is text-only; serve without --vision";
+    _ = o.vision;
     if (o.cfg) return "inkling2 EXL3 pack: classifier-free guidance is unsupported";
     if (o.loops != null) return "inkling2 Small has no core loop; serve without --loops";
     if (o.precision != null) return "inkling2 EXL3 pack precision is fixed to stored EXL3 mul1 experts and BF16 dense weights; serve without --precision";
