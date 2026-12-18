@@ -1,4 +1,4 @@
-//! The serving loop's Copies extension carries a window alone: the drafter sits a round out, taps absorb, drafting resumes.
+//! The serving loop's Copies extension carries a window alone: the drafter sits a round out, then resumes.
 const std = @import("std");
 const mtl = @import("metal");
 const tf = @import("tensorfold");
