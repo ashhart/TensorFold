@@ -360,3 +360,19 @@ test "pull tfq5: XXH64 corruption rejection on weights and tables" {
     const out_bad2 = try std.fs.path.join(a, &.{ fx.root, "out_bad2" });
     try std.testing.expectError(error.ChecksumMismatch, pull_tfq5.executePull(a, io, null, .{ .local = fx.root }, .{ .profile = "2.0b", .node = .{}, .dir = out_bad2 }));
 }
+
+test "security: TFQ pull refuses malformed repo IDs before any Hub request" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var env: std.process.Environ.Map = .{ .array_hash_map = .empty, .allocator = a };
+    try env.put("HF_ENDPOINT", "http://127.0.0.1:1");
+    for ([_][]const u8{ "org/model/../../other", "no-slash", "org/model?x=1" }) |bad_repo| {
+        var out: std.Io.Writer.Allocating = .init(a);
+        var err_out: std.Io.Writer.Allocating = .init(a);
+        const code = try pull_tfq5.run(a, io, &out.writer, &err_out.writer, &env, bad_repo, .{ .profile = "2.0b", .node = .{}, .dir = ".tf-tfq-bad-repo" });
+        try std.testing.expectEqual(@as(u8, 2), code);
+        try std.testing.expect(std.mem.indexOf(u8, err_out.written(), "not a Hugging Face repo id") != null);
+    }
+}

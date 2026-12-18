@@ -246,3 +246,84 @@ test "pull reports a blocked repo directory cleanly instead of throwing NotDir" 
     try std.testing.expect(std.mem.indexOf(u8, msg, "NotDir") != null);
     try std.testing.expect(std.mem.indexOf(u8, msg, "model cache folder") != null);
 }
+
+const ResumeHub = struct {
+    fake: FakeHub,
+    mode: enum { oversized, bad_range },
+    calls: std.atomic.Value(u32) = .init(0),
+    second_range: std.atomic.Value(u64) = .init(0),
+
+    fn route(fake: *FakeHub, conn: std.Io.net.Stream, head: []const u8) ?bool {
+        const self: *ResumeHub = @fieldParentPtr("fake", fake);
+        if (!std.mem.startsWith(u8, head, "GET ") or std.mem.indexOf(u8, head, FakeHub.weights_path) == null) return null;
+        const call = self.calls.fetchAdd(1, .monotonic);
+        var from: ?u64 = null;
+        var it = std.mem.splitSequence(u8, head, "\r\n");
+        while (it.next()) |h| {
+            const colon = std.mem.indexOfScalar(u8, h, ':') orelse continue;
+            if (!std.ascii.eqlIgnoreCase(std.mem.trim(u8, h[0..colon], " "), "range")) continue;
+            const v = std.mem.trim(u8, h[colon + 1 ..], " ");
+            if (std.mem.startsWith(u8, v, "bytes=")) {
+                const dash = std.mem.indexOfScalar(u8, v[6..], '-') orelse continue;
+                from = std.fmt.parseInt(u64, v[6 .. 6 + dash], 10) catch null;
+            }
+        }
+        var hbuf: [256]u8 = undefined;
+        if (call == 0) {
+            if (self.mode == .oversized) {
+                fake.sendAll(conn, std.fmt.bufPrint(&hbuf, "HTTP/1.1 200 OK\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{fake.weights.len}) catch return false);
+                fake.sendAll(conn, fake.weights[0..1000]);
+                return false;
+            }
+            // Mismatched 206 start offset (500 != 1000) with bogus payload.
+            const bogus: [4000]u8 = @splat(0xCC);
+            fake.sendAll(conn, std.fmt.bufPrint(&hbuf, "HTTP/1.1 206 Partial Content\r\nContent-Length: 4000\r\nContent-Range: bytes 500-4499/{d}\r\nConnection: close\r\n\r\n", .{fake.weights.len}) catch return false);
+            fake.sendAll(conn, &bogus);
+            return false;
+        }
+        if (from) |f| self.second_range.store(f, .monotonic);
+        const start = from orelse 0;
+        const tail = fake.weights[start..];
+        const status = if (from != null) "206 Partial Content" else "200 OK";
+        fake.sendAll(conn, std.fmt.bufPrint(&hbuf, "HTTP/1.1 {s}\r\nContent-Length: {d}\r\nContent-Range: bytes {d}-{d}/{d}\r\nConnection: close\r\n\r\n", .{ status, tail.len, start, fake.weights.len - 1, fake.weights.len }) catch return false);
+        fake.sendAll(conn, tail);
+        return false;
+    }
+};
+
+test "oversized .incomplete truncates stale tail bytes and 206 checks Content-Range start" {
+    var client_io: TestClient = undefined;
+    client_io.init();
+    defer client_io.deinit();
+    var arena = std.heap.ArenaAllocator.init(client_io.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = client_io.io();
+
+    for ([_]@TypeOf(@as(ResumeHub, undefined).mode){ .oversized, .bad_range }, 0..) |mode, i| {
+        var server: ResumeHub = .{ .fake = FakeHub.open() catch return error.SkipZigTest, .mode = mode };
+        server.fake.route = ResumeHub.route;
+        server.fake.start();
+        defer server.fake.stopServer();
+
+        const root = try std.fmt.allocPrint(a, ".tf-pull-bug6-{d}-{d}", .{ std.Io.Clock.awake.now(io).toNanoseconds(), i });
+        defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
+        const blobs = try std.fs.path.join(a, &.{ root, "models--Org--Flash/blobs" });
+        try std.Io.Dir.cwd().createDirPath(io, blobs);
+        const partial = try std.fmt.allocPrint(a, "{s}/{s}.incomplete", .{ blobs, server.fake.weights_sha_hex });
+        if (mode == .oversized) {
+            const stale = try a.alloc(u8, server.fake.weights.len + 500);
+            @memset(stale, 0xEE);
+            try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = partial, .data = stale });
+        } else {
+            try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = partial, .data = server.fake.weights[0..1000] });
+        }
+
+        var env: std.process.Environ.Map = .{ .array_hash_map = .empty, .allocator = a };
+        try env.put("HF_ENDPOINT", try server.fake.endpoint(a));
+        var out: std.Io.Writer.Allocating = .init(a);
+        var err_out: std.Io.Writer.Allocating = .init(a);
+        try std.testing.expectEqual(@as(u8, 0), try pull.runWith(a, io, &out.writer, &err_out.writer, &env, root, "Org/Flash", .{ .threshold = 1 << 20 }));
+        try std.testing.expectEqual(@as(u64, 1000), server.second_range.load(.monotonic));
+    }
+}

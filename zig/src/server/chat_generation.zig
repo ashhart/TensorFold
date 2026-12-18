@@ -154,7 +154,10 @@ pub const Generation = struct {
             };
             g.wrote_ns = nowNs(g.srv.io);
         }
-        if (g.incremental) |*s| return s.flush(g); // parsed as each token landed; sent after the token frame
+        if (g.incremental) |*s| {
+            if (try s.flush(g)) g.wrote_ns = nowNs(g.srv.io);
+            return;
+        }
         if (g.streaming_done) return;
         const fresh = @import("eos_phase.zig").streamed(before, g.ignore_eos, g.ends, chunk[0..landed]);
         if (fresh.ended) g.streaming_done = true;
