@@ -156,9 +156,11 @@ from one line.
 
 - `config.json`'s `bits` is the average, `head_bits` the head's. Read the width from each tensor's trellis
   (`16 * bits` words per tile), never from the config.
-- Half bits (1.5, 2.5, 3.5) exist only with the `mul1` codebook, and their tiles are not a whole number of
-  bits per value: the bitstream alternates KA and KA + 1 bits, so the window ends are `E(p)` of `format.py`,
-  not `(p + 1) * bits`.
+- Half bits (1.5, 2.5, 3.5) exist with the `mul1` and `mcg` codebooks, never 3INST, and their tiles are not a
+  whole number of bits per value: the bitstream alternates KA and KA + 1 bits, so the window ends are `E(p)` of
+  `format.py`, not `(p + 1) * bits`. The layout does not depend on the codebook. TensorFold loads `mcg` half
+  bits only for DeepSeek-V4.1 on Metal; CUDA, HIP and the other families refuse them, and the converters still
+  write half bits only with `mul1`.
 - `suh`/`svh` are scales, not signs: the sign of a weight lives in its 16-bit state. The packed `su`/`sv` words
   of older checkpoints are signs only (`1` bit set = -1), and `format.unpack_signs` expands them.
 - A model may keep some tensors unquantized (a head, an MTP head, embeddings, norms): `scan` lists them under
