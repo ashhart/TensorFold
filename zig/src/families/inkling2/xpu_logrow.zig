@@ -5,31 +5,8 @@ const lanes = @import("lanes");
 pub const Row = lanes.logprob.Row;
 pub const max_top = lanes.logprob.max_top;
 
-/// The row of `l` (the capped logits of the tokens a row can draw) for `pick`: an f64 normalizer, `count` best ids.
-pub fn row(l: []const f32, pick: u32, count: u8) Row {
-    var most: f64 = -std.math.inf(f64);
-    for (l) |x| most = @max(most, x);
-    var sum: f64 = 0;
-    for (l) |x| sum += @exp(@as(f64, x) - most);
-    const lse: f32 = @floatCast(most + @log(sum));
-    var r: Row = .{ .token = pick, .logprob = l[pick] - lse, .count = max_top };
-    // ranked on the logits themselves: an f32 logprob plus lse does not give its logit back, ties and order with it
-    var filled: usize = 0;
-    for (l, 0..) |x, id| {
-        if (filled == max_top and x <= r.logprobs[max_top - 1]) continue;
-        var at = @min(filled, max_top - 1);
-        while (at > 0 and x > r.logprobs[at - 1]) : (at -= 1) {
-            r.ids[at] = r.ids[at - 1];
-            r.logprobs[at] = r.logprobs[at - 1];
-        }
-        r.ids[at] = @intCast(id);
-        r.logprobs[at] = x;
-        filled = @min(filled + 1, max_top);
-    }
-    for (r.logprobs[0..filled]) |*v| v.* -= lse;
-    r.count = @min(count, max_top);
-    return r;
-}
+/// The capped logits row for `pick`: the shared f32 row, f64 normalizer, logprobs rounded once, lower id on ties.
+pub const row = lanes.logprob.f32Row;
 
 /// The labels' logits of the row and its f64 logsumexp when `mass` (else 0); a non-finite logit is refused.
 pub fn labels(l: []const f32, wanted: []const u32, logits: []f64, mass: bool) !f64 {
@@ -57,17 +34,19 @@ test "xpu logrow: two equal logits keep the lower id first where logprob + lse w
     for (raw) |w| top = @max(top, w);
     var sum: f64 = 0;
     for (raw) |w| sum += @exp(@as(f64, w) - top);
-    const lse: f32 = @floatCast(top + @log(sum));
+    const lse: f64 = top + @log(sum);
+    const lse32: f32 = @floatCast(lse);
     var x: f32 = -5;
-    for (0..64) |_| { // the rounding the old ranking tripped on
-        if ((x - lse) + lse < x) break;
+    for (0..64) |_| { // the rounding a ranking on logprob + lse trips on
+        if ((x - lse32) + lse32 < x) break;
         x = std.math.nextAfter(f32, x, 0);
     } else return error.TestNoRoundingTie;
     raw[5] = x;
     raw[9] = x;
     const got = row(&raw, 0, 3);
     try std.testing.expectEqual([3]u32{ 0, 5, 9 }, got.ids[0..3].*);
-    try std.testing.expectEqual(@as(u32, @bitCast(x - lse)), @as(u32, @bitCast(got.logprobs[1])));
+    const want: f32 = @floatCast(@as(f64, x) - lse);
+    try std.testing.expectEqual(@as(u32, @bitCast(want)), @as(u32, @bitCast(got.logprobs[1])));
 }
 
 test "xpu logrow: a row is the f64 normalizer rounded once, the pick and the best ids with ties to the lower id" {
@@ -91,13 +70,20 @@ test "xpu logrow: a row is the f64 normalizer rounded once, the pick and the bes
     for (raw) |w| top = @max(top, w);
     var sum: f64 = 0;
     for (raw) |w| sum += @exp(@as(f64, w) - top);
-    const lse: f32 = @floatCast(top + @log(sum));
+    const lse: f64 = top + @log(sum);
     try std.testing.expectEqual(@as(u8, 20), got.count);
     for (0..20) |i| {
         try std.testing.expectEqual(ids[i], got.ids[i]);
-        try std.testing.expectEqual(@as(u32, @bitCast(raw[ids[i]] - lse)), @as(u32, @bitCast(got.logprobs[i])));
+        const want: f32 = @floatCast(@as(f64, raw[ids[i]]) - lse);
+        try std.testing.expectEqual(@as(u32, @bitCast(want)), @as(u32, @bitCast(got.logprobs[i])));
     }
-    try std.testing.expectEqual(@as(u32, @bitCast(raw[123] - lse)), @as(u32, @bitCast(got.logprob)));
+    const want_pick: f32 = @floatCast(@as(f64, raw[123]) - lse);
+    try std.testing.expectEqual(@as(u32, @bitCast(want_pick)), @as(u32, @bitCast(got.logprob)));
+    // the rule is pinned: on this row, lse rounded to f32 first (the bf16 row's way) gives other bits for some value
+    const lse32: f32 = @floatCast(lse);
+    var apart: u32 = 0;
+    for (0..20) |i| apart += @intFromBool(@as(u32, @bitCast(raw[ids[i]] - lse32)) != @as(u32, @bitCast(got.logprobs[i])));
+    try std.testing.expect(apart > 0);
     const few = row(&raw, 123, 3);
     try std.testing.expectEqual(@as(u8, 3), few.count);
     try std.testing.expectEqual(got.logprob, few.logprob);
