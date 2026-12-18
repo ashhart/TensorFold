@@ -20,7 +20,7 @@ pub fn load(comptime C: type, m: *const C.Module) ?Functions(C) {
 
 fn rowFormat(w: anytype, k: usize, n: usize) ?usize {
     const p = w.params;
-    if (p.k != k or p.n != n or p.group != 64 or w.exl3_halves != 0 or w.weight.ptr & 15 != 0) return null;
+    if (w.isFitq() or p.k != k or p.n != n or p.group != 64 or w.exl3_halves != 0 or w.weight.ptr & 15 != 0) return null;
     return switch (p.format) {
         .bf16 => 0,
         .f16 => 1,
@@ -59,7 +59,7 @@ pub fn launchPair(comptime C: type, stream: C.Stream, pair: Pair(C), w: anytype,
 
 fn scalarWeight(w: anytype) bool {
     const p = w.params;
-    return w.exl3_halves == 0 and p.group == 64 and (p.format == .bf16 or (p.format == .mlx8 and p.scale_kind == .bf16));
+    return !w.isFitq() and w.exl3_halves == 0 and p.group == 64 and (p.format == .bf16 or (p.format == .mlx8 and p.scale_kind == .bf16));
 }
 
 pub fn canDownAct(has_fn: bool, max_rows: usize, w: anytype, normed: anytype, streams: usize) bool {

@@ -1,6 +1,7 @@
 //! A FITQ 1.0 model folder as a checkpoint: `exact` records are ordinary tensors, the coded ones are looked up by name.
 const std = @import("std");
-const fitq = @import("fitq.zig");
+pub const format = @import("fitq.zig");
+const fitq = format;
 const Checkpoint = @import("checkpoint.zig").Checkpoint;
 
 /// `dir`/model.fitq in one mapping, with every header, layout, integrity and value check run.
