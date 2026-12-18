@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+tools: validate draft and acceptance counts per reply in conformance checks
+
 - lanes: respect shared_heads before shared draft budgets and add Flash Next CUDA untimed MTP policy (#8072, thanks @jschmied)
 
 - qwen3.5(metal): publish pass delta states on GPU with stage-accurate Metal 4 blit fence (#6327, thanks @karthikodes)
