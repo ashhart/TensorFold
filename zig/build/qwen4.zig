@@ -252,6 +252,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const actual_projection = b.createModule(.{ .root_source_file = b.path("zig/src/core/weight_only_metal.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "metal", .module = actual_metal } } });
     const bodies = b.createModule(.{ .root_source_file = b.path("zig/qwen4_projection_bodies.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "metal", .module = actual_metal }, .{ .name = "cuda_projection", .module = cproj }, .{ .name = "metal_projection", .module = actual_projection } } });
     bodies.addImport("qwen4", family);
+    jointHead(b, bodies, b.graph.host, core, cu);
     const lanes = core.import_table.get("lanes").?;
     bodies.addImport("lanes", lanes);
     bodies.addImport("engine_api", core.import_table.get("engine_api").?);
@@ -274,6 +275,16 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     @import("qwen4_device.zig").metal(b);
 }
 
+// Both body checks compile the native Clef-2 adapter with the same joint head as CUDA serving.
+pub fn jointHead(b: *std.Build, root: *std.Build.Module, target: std.Build.ResolvedTarget, core: *std.Build.Module, cu: *std.Build.Module) void {
+    const joint = b.createModule(.{ .root_source_file = b.path("zig/src/cuda/joint_schema/joint_schema.zig"), .target = target });
+    joint.addImport("cuda", cu);
+    joint.addImport("core", core);
+    const qwen35 = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/cuda.zig"), .target = target });
+    qwen35.addImport("cuda_joint_schema", joint);
+    root.addImport("qwen35", qwen35);
+}
+
 pub fn crossBodies(b: *std.Build, parent: *std.Build.Step) void {
     const step = b.step("test-qwen4-cuda-bodies", "Emit Qwen4 CUDA placement and contract bodies for both Linux architectures");
     var previous: ?*std.Build.Step = null;
@@ -285,6 +296,7 @@ pub fn crossBodies(b: *std.Build, parent: *std.Build.Step) void {
         const family = module(b, target, .Debug, core);
         const cu = @import("cuda_runtime.zig").runtime(b, target, .Debug, &.{});
         const root = b.createModule(.{ .root_source_file = b.path("zig/qwen4_cuda_bodies.zig"), .target = target, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "qwen4", .module = family } } });
+        jointHead(b, root, target, core, cu);
         root.addImport("lanes", core.import_table.get("lanes").?);
         root.addImport("engine_api", core.import_table.get("engine_api").?);
         const object = b.addObject(.{ .name = b.fmt("qwen4-cuda-{t}", .{arch}), .root_module = root });

@@ -148,9 +148,9 @@ pub fn Gpu(comptime C: type) type {
             if (SafetensorsMoe == void) return error.Qwen4RoutedLayer;
             return SafetensorsMoe.bytes(reader, c, rows, p);
         }
-        pub fn loadSafetensorsMoe(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, rows: usize, p: *cfg.Problem) !void {
+        pub fn loadSafetensorsMoe(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, rows: usize, decision_only: bool, p: *cfg.Problem) !void {
             if (SafetensorsMoe == void) return error.Qwen4RoutedLayer;
-            g.safetensors_moe = try SafetensorsMoe.load(a, reader, g, rows, p);
+            g.safetensors_moe = try SafetensorsMoe.load(a, reader, g, rows, decision_only, p);
         }
         pub fn usesTfp6(_: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
             return Tfp6 != void and @import("cuda_tfq6_pack.zig").marked(io, dir);
