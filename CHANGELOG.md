@@ -4,6 +4,12 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: support row-major BF16 lexical weights in the joint schema head via versioned `tf_js_lex_sums_v2` ABI. Thanks @aakaash9!
+
+- Core: add deterministic exact sliding-window and sink-token KV ring manager.
+
+- Core: add 100% bit-exact lossless BF16/FP16 KV page compression codec.
+
 - Core: add deterministic MoE expert hot-set prefetch and residency planner.
 
 - Core: add deterministic 3-state multi-model warm pool and sleep/wake VRAM residency planner.
@@ -25,6 +31,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - core: add concurrency-aware adaptive spec horizon controller and prefix checkpoint planner (#10096)
 
 - core: add slow-disk diagnostic and revision-verified warm weight pool contract (#10079)
+
+
 
 
 
