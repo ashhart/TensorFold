@@ -3,6 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const diff = @import("diffusion_cuda");
 const qwen_image = @import("qwen_image");
+const ideogram46 = @import("ideogram46");
 const metrics = @import("diffusion_metrics.zig");
 
 test {
@@ -244,6 +245,19 @@ fn fakeLinear(lt: *const cuda.cublaslt.Library) cuda.cublaslt.Linear {
     };
 }
 
+fn fakeFp4Linear(lt: *const cuda.cublaslt.Library) diff.fp4_linear.Fp4Linear {
+    return .{
+        .lt = lt,
+        .handle = null,
+        .desc = null,
+        .a = null,
+        .b = null,
+        .c = null,
+        .algo = .{ .data = .{ 0, 0, 0, 0, 0, 0, 0, 0 } },
+        .workspace_need = 0,
+    };
+}
+
 noinline fn openQwenModelWithCachedPlan(gpa: std.mem.Allocator, d: *const cuda.Driver) !*qwen_image.Model {
     const m = try qwen_image.Model.initHeapShell(gpa, d);
     errdefer gpa.destroy(m);
@@ -254,6 +268,21 @@ noinline fn openQwenModelWithCachedPlan(gpa: std.mem.Allocator, d: *const cuda.D
     };
     errdefer m.gemms.plans.deinit(gpa);
     try m.gemms.plans.put(gpa, .{ 64, 64, 16 }, fakeLinear(&m.gemms.lt));
+    m.quant = .{
+        .qk = undefined,
+        .fp4_gemms = .{
+            .gpa = gpa,
+            .lt = &m.gemms.lt,
+            .workspace = diff.scratch.empty(d),
+            .zero_dev = diff.scratch.empty(d),
+        },
+        .delayed_amax_buf = diff.scratch.empty(d),
+        .amax_u32_buf = diff.scratch.empty(d),
+        .t_act_buf = diff.scratch.empty(d),
+        .alpha_buf = diff.scratch.empty(d),
+    };
+    errdefer m.quant.?.fp4_gemms.plans.deinit(gpa);
+    try m.quant.?.fp4_gemms.plans.put(gpa, .{ 128, 128, 64 }, fakeFp4Linear(&m.gemms.lt));
     return m;
 }
 
@@ -265,9 +294,83 @@ noinline fn openMovedAndReboundModel(gpa: std.mem.Allocator, d: *const cuda.Driv
     };
     errdefer stack_gemms.plans.deinit(gpa);
     try stack_gemms.plans.put(gpa, .{ 128, 64, 16 }, fakeLinear(&stack_gemms.lt));
+    var stack_quant: qwen_image.model.QuantState = .{
+        .qk = undefined,
+        .fp4_gemms = .{
+            .gpa = gpa,
+            .lt = &stack_gemms.lt,
+            .workspace = diff.scratch.empty(d),
+            .zero_dev = diff.scratch.empty(d),
+        },
+        .delayed_amax_buf = diff.scratch.empty(d),
+        .amax_u32_buf = diff.scratch.empty(d),
+        .t_act_buf = diff.scratch.empty(d),
+        .alpha_buf = diff.scratch.empty(d),
+    };
+    errdefer stack_quant.fp4_gemms.plans.deinit(gpa);
+    try stack_quant.fp4_gemms.plans.put(gpa, .{ 128, 128, 64 }, fakeFp4Linear(&stack_gemms.lt));
     const m = try qwen_image.Model.initHeapShell(gpa, d);
     m.gemms = stack_gemms;
-    qwen_image.Model.rebindGemmPlanOwners(&m.gemms);
+    m.quant = stack_quant;
+    qwen_image.Model.rebindOwnerPointers(m);
+    return m;
+}
+
+noinline fn openIdeogramModelWithQuant(gpa: std.mem.Allocator, d: *const cuda.Driver) !*ideogram46.Model {
+    const m = try ideogram46.Model.initHeapShell(gpa, d);
+    errdefer gpa.destroy(m);
+    m.gemms = .{
+        .gpa = gpa,
+        .lt = .{ .lib = undefined, .api = FakeLt.api() },
+        .workspace = diff.scratch.empty(d),
+    };
+    errdefer m.gemms.plans.deinit(gpa);
+    try m.gemms.plans.put(gpa, .{ 64, 64, 16 }, fakeLinear(&m.gemms.lt));
+    m.quant = .{
+        .qk = undefined,
+        .fp4_gemms = .{
+            .gpa = gpa,
+            .lt = &m.gemms.lt,
+            .workspace = diff.scratch.empty(d),
+            .zero_dev = diff.scratch.empty(d),
+        },
+        .delayed_amax_buf = diff.scratch.empty(d),
+        .amax_u32_buf = diff.scratch.empty(d),
+        .t_act_buf = diff.scratch.empty(d),
+        .alpha_buf = diff.scratch.empty(d),
+    };
+    errdefer m.quant.?.fp4_gemms.plans.deinit(gpa);
+    try m.quant.?.fp4_gemms.plans.put(gpa, .{ 128, 128, 64 }, fakeFp4Linear(&m.gemms.lt));
+    return m;
+}
+
+noinline fn openIdeogramMovedAndRebound(gpa: std.mem.Allocator, d: *const cuda.Driver) !*ideogram46.Model {
+    var stack_gemms: cuda.vit.Gemms = .{
+        .gpa = gpa,
+        .lt = .{ .lib = undefined, .api = FakeLt.api() },
+        .workspace = diff.scratch.empty(d),
+    };
+    errdefer stack_gemms.plans.deinit(gpa);
+    try stack_gemms.plans.put(gpa, .{ 128, 64, 16 }, fakeLinear(&stack_gemms.lt));
+    var stack_quant: ideogram46.model.QuantState = .{
+        .qk = undefined,
+        .fp4_gemms = .{
+            .gpa = gpa,
+            .lt = &stack_gemms.lt,
+            .workspace = diff.scratch.empty(d),
+            .zero_dev = diff.scratch.empty(d),
+        },
+        .delayed_amax_buf = diff.scratch.empty(d),
+        .amax_u32_buf = diff.scratch.empty(d),
+        .t_act_buf = diff.scratch.empty(d),
+        .alpha_buf = diff.scratch.empty(d),
+    };
+    errdefer stack_quant.fp4_gemms.plans.deinit(gpa);
+    try stack_quant.fp4_gemms.plans.put(gpa, .{ 128, 128, 64 }, fakeFp4Linear(&stack_gemms.lt));
+    const m = try ideogram46.Model.initHeapShell(gpa, d);
+    m.gemms = stack_gemms;
+    m.quant = stack_quant;
+    ideogram46.Model.rebindOwnerPointers(m);
     return m;
 }
 
@@ -287,9 +390,14 @@ test "qwen_image: heap-stable gemms owner keeps cached plan lt valid across open
     _ = clobberStackFrame();
     const p1 = m1.gemms.plans.getPtr(.{ 64, 64, 16 }).?;
     try std.testing.expectEqual(&m1.gemms.lt, p1.lt);
+    try std.testing.expectEqual(&m1.gemms.lt, m1.quant.?.fp4_gemms.lt);
+    const f1 = m1.quant.?.fp4_gemms.plans.getPtr(.{ 128, 128, 64 }).?;
+    try std.testing.expectEqual(&m1.gemms.lt, f1.lt);
+    f1.deinit();
+    m1.quant.?.fp4_gemms.plans.deinit(gpa);
     p1.deinit();
     m1.gemms.plans.deinit(gpa);
-    try std.testing.expectEqual(@as(usize, 6), FakeLt.destroys);
+    try std.testing.expectEqual(@as(usize, 11), FakeLt.destroys);
 
     FakeLt.destroys = 0;
     const m2 = try openMovedAndReboundModel(gpa, &dummy_drv);
@@ -297,9 +405,49 @@ test "qwen_image: heap-stable gemms owner keeps cached plan lt valid across open
     _ = clobberStackFrame();
     const p2 = m2.gemms.plans.getPtr(.{ 128, 64, 16 }).?;
     try std.testing.expectEqual(&m2.gemms.lt, p2.lt);
+    try std.testing.expectEqual(&m2.gemms.lt, m2.quant.?.fp4_gemms.lt);
+    const f2 = m2.quant.?.fp4_gemms.plans.getPtr(.{ 128, 128, 64 }).?;
+    try std.testing.expectEqual(&m2.gemms.lt, f2.lt);
+    f2.deinit();
+    m2.quant.?.fp4_gemms.plans.deinit(gpa);
     p2.deinit();
     m2.gemms.plans.deinit(gpa);
-    try std.testing.expectEqual(@as(usize, 6), FakeLt.destroys);
+    try std.testing.expectEqual(@as(usize, 11), FakeLt.destroys);
+}
+
+test "ideogram46: heap-stable gemms owner keeps quant fp4_gemms.lt and cached plans valid" {
+    const gpa = std.testing.allocator;
+    const dummy_drv: cuda.Driver = undefined;
+
+    FakeLt.destroys = 0;
+    const m1 = try openIdeogramModelWithQuant(gpa, &dummy_drv);
+    defer gpa.destroy(m1);
+    _ = clobberStackFrame();
+    const p1 = m1.gemms.plans.getPtr(.{ 64, 64, 16 }).?;
+    try std.testing.expectEqual(&m1.gemms.lt, p1.lt);
+    try std.testing.expectEqual(&m1.gemms.lt, m1.quant.?.fp4_gemms.lt);
+    const f1 = m1.quant.?.fp4_gemms.plans.getPtr(.{ 128, 128, 64 }).?;
+    try std.testing.expectEqual(&m1.gemms.lt, f1.lt);
+    f1.deinit();
+    m1.quant.?.fp4_gemms.plans.deinit(gpa);
+    p1.deinit();
+    m1.gemms.plans.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 11), FakeLt.destroys);
+
+    FakeLt.destroys = 0;
+    const m2 = try openIdeogramMovedAndRebound(gpa, &dummy_drv);
+    defer gpa.destroy(m2);
+    _ = clobberStackFrame();
+    const p2 = m2.gemms.plans.getPtr(.{ 128, 64, 16 }).?;
+    try std.testing.expectEqual(&m2.gemms.lt, p2.lt);
+    try std.testing.expectEqual(&m2.gemms.lt, m2.quant.?.fp4_gemms.lt);
+    const f2 = m2.quant.?.fp4_gemms.plans.getPtr(.{ 128, 128, 64 }).?;
+    try std.testing.expectEqual(&m2.gemms.lt, f2.lt);
+    f2.deinit();
+    m2.quant.?.fp4_gemms.plans.deinit(gpa);
+    p2.deinit();
+    m2.gemms.plans.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 11), FakeLt.destroys);
 }
 
 const FakeCapDriver = struct {

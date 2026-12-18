@@ -24,7 +24,7 @@ pub const PrefixLengths = struct {
     uncond: usize,
 };
 
-const QuantState = struct {
+pub const QuantState = struct {
     qk: fp4.QuantKernels,
     fp4_gemms: fp4.Fp4Gemms,
     delayed_amax_buf: cuda.DeviceBuffer,
@@ -156,6 +156,16 @@ pub const Model = struct {
         while (it.next()) |plan| plan.lt = &gemms.lt;
     }
 
+    /// Rebind every cached cuBLASLt and NVFP4 owner pointer to `m.gemms.lt`.
+    pub fn rebindOwnerPointers(m: *Model) void {
+        rebindGemmPlanOwners(&m.gemms);
+        if (m.quant) |*q| {
+            q.fp4_gemms.lt = &m.gemms.lt;
+            var fit = q.fp4_gemms.plans.valueIterator();
+            while (fit.next()) |plan| plan.lt = &m.gemms.lt;
+        }
+    }
+
     pub fn load(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dit_dir: []const u8, precision: fp4.Precision, lora_path: ?[]const u8, lora_scale: f32) !*Model {
         const d = ctx.d;
         const m = try initHeapShell(gpa, d);
@@ -173,7 +183,7 @@ pub const Model = struct {
         const qk_ptr: ?*const fp4.QuantKernels = if (m.quant) |*q| &q.qk else null;
         m.w = try wts.load(gpa, io, d, m.stream, &m.k, qk_ptr, &m.gemms, dit_dir, precision, lora_path, lora_scale);
         errdefer m.w.deinit();
-        rebindGemmPlanOwners(&m.gemms);
+        rebindOwnerPointers(m);
         errdefer {
             m.freeScratch();
             m.freeFixedBuffers();
