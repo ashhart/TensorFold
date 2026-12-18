@@ -1,3 +1,4 @@
+import type { LiveHudPayload } from './liveTelemetryHud'
 import type { TierResidencyStatus } from './tierResidency'
 
 // Types and calls for TensorFold Web's own API and the engine relay.
@@ -93,6 +94,7 @@ export type EngineInfo = {
   last_served?: { t: number; model: string } | null   // from TensorFold Web's usage history
   machine_memory?: { total: number; available: number; engine: number | null; headroom: 'ok' | 'tight' | 'low'; card?: { name: string; total: number; used: number; engine: number | null } }
   tier_residency?: TierResidencyStatus | null
+  live_hud?: LiveHudPayload | null
   findings?: { id: string; level: 'bad' | 'warn' | 'info'; title: string; evidence: string; hint: string }[]
   context_length: number | null
   capabilities?: { thinking_budget?: boolean; [k: string]: unknown } | null

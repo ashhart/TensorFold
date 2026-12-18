@@ -3,6 +3,7 @@ import { api, gb, num, type EngineInfo, type History } from '../api'
 import { copyText } from '../shareCard'
 import type { Ctx } from '../ctx'
 import { clock, secs } from '../units'
+import LiveTelemetryHud from './LiveTelemetryHud'
 import MonitorUsage from './MonitorUsage'
 import TierResidencyHud from './TierResidencyHud'
 
@@ -221,6 +222,8 @@ export default function Monitor({ engine, settings, refreshEngine, toast, stale,
       </details>
 
       {engine?.machine_memory && <MemoryBar m={engine.machine_memory} />}
+
+      <LiveTelemetryHud engine={engine} />
 
       <TierResidencyHud residency={engine?.tier_residency ?? null} />
 

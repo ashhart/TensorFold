@@ -1,0 +1,28 @@
+.live-hud{margin-bottom:16px}
+.live-hud-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.live-hud-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.live-hud-tag{display:inline-flex;align-items:center;padding:1px 7px;border-radius:6px;font-size:11.5px;background:var(--sunken);color:var(--ink2);border:1px solid var(--line)}
+.live-hud-pills{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.live-hud-pill{display:inline-flex;align-items:center;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--line);font-variant-numeric:tabular-nums}
+.live-hud-pill.good{background:var(--good-soft);color:var(--good);border-color:var(--good)}
+.live-hud-pill.accent{background:var(--accent-soft);color:var(--accent);border-color:var(--accent)}
+.live-hud-pill.warn{background:var(--warn-soft);color:var(--warn);border-color:var(--warn)}
+.live-hud-pill.muted{background:var(--sunken);color:var(--ink2)}
+.live-hud-block{margin-top:12px;padding-top:10px;border-top:1px solid var(--line2)}
+.live-hud-empty{padding-top:8px}
+.live-hud-subhead{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12.5px;font-weight:600;color:var(--ink2);margin-bottom:6px}
+.live-ttft-bar i.ttft-cache,.live-hud-legend i.ttft-cache{background:var(--good)}
+.live-ttft-bar i.ttft-prefill,.live-hud-legend i.ttft-prefill{background:var(--accent)}
+.live-ttft-bar i.ttft-queue,.live-hud-legend i.ttft-queue{background:var(--warn)}
+.live-hud-legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--ink2);font-variant-numeric:tabular-nums}
+.live-hud-legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+.live-tier-grid{display:grid;gap:8px}
+.live-tier-row{display:grid;gap:4px}
+.live-tier-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12.5px}
+.live-tier-track{display:flex;height:8px;border-radius:999px;overflow:hidden;background:var(--sunken);border:1px solid var(--line2)}
+.live-tier-used{display:block;height:100%}
+.live-tier-used.tone-ok{background:var(--accent)}
+.live-tier-used.tone-tight{background:var(--warn)}
+.live-tier-used.tone-critical{background:var(--bad)}
+.live-tier-used.tone-idle{background:var(--ink3)}
+.live-tier-headroom{display:block;height:100%;background:var(--good-soft)}
