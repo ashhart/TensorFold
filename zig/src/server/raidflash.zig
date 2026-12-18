@@ -149,7 +149,19 @@ const LaneOut = struct {
     prompt_tokens: usize = 0,
     cached_tokens: usize = 0,
     completion_tokens: usize = 0,
+    // Speculative counters of this lane (reply.speculative): phases to say whether sisters draft.
+    drafted: u32 = 0,
+    accepted: u32 = 0,
+    rounds: u32 = 0,
 };
+
+/// reply.speculative is an object with rounds/drafted/accepted (counters, may be absent on fakes).
+fn specCount(v: Value, key: []const u8) u32 {
+    if (v.get(key)) |x| if (x.int64()) |n| {
+        if (n > 0) return @intCast(@min(n, std.math.maxInt(u32)));
+    };
+    return 0;
+}
 
 /// Client-left check for occupancy lanes. Sisters never speak HTTP.
 pub const Cancel = struct {
@@ -277,6 +289,9 @@ fn oneLane(srv: *Server, cx: *Cx, sys: ?[]const u8, text: []const u8, max_tokens
         .prompt_tokens = reply.prompt_tokens,
         .cached_tokens = reply.cached_tokens,
         .completion_tokens = reply.completion_tokens,
+        .drafted = specCount(reply.speculative, "drafted"),
+        .accepted = specCount(reply.speculative, "accepted"),
+        .rounds = specCount(reply.speculative, "rounds"),
     };
 }
 
@@ -308,6 +323,9 @@ const Worker = struct {
             .prompt_tokens = got.prompt_tokens,
             .cached_tokens = got.cached_tokens,
             .completion_tokens = got.completion_tokens,
+            .drafted = got.drafted,
+            .accepted = got.accepted,
+            .rounds = got.rounds,
         };
     }
 };
@@ -320,10 +338,9 @@ fn parallelLanes(srv: *Server, a: Allocator, sys: []const u8, prompts: []const [
     const threads = try a.alloc(std.Thread, n);
     var spawned: usize = 0;
     var joined = false;
-    errdefer if (!joined) {
-        for (threads[0..spawned]) |t| t.join();
-    };
+    // Join BEFORE freeing: a worker still running writes w.out and its gpa copy.
     defer {
+        if (!joined) for (threads[0..spawned]) |t| t.join();
         for (workers[0..spawned]) |w| {
             if (w.out) |o| srv.gpa.free(o.content);
         }
@@ -350,6 +367,9 @@ fn parallelLanes(srv: *Server, a: Allocator, sys: []const u8, prompts: []const [
             .prompt_tokens = got.prompt_tokens,
             .cached_tokens = got.cached_tokens,
             .completion_tokens = got.completion_tokens,
+            .drafted = got.drafted,
+            .accepted = got.accepted,
+            .rounds = got.rounds,
         });
     }
     if (cancelled == n) return error.Cancelled;
@@ -445,12 +465,14 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
         merged = lane.content;
     } else {
         const sys = try sisterSystem(a, document);
-        // Un job = un NIXL (P→D) + k tiras CUDA. skip_seed / nixl: el ENCARGO ya está
-        // adoptado; las hermanas solo decodifican.
+        // DSV4.1 1.4.2: aquí NO hay NIXL/TFKV. El seed (una lane corta con el ENCARGO como
+        // system) calienta el prefijo compartido — la sesión marca los cortes de
+        // shared_prefixes — y las hermanas lo reanudan desde la cache de prompt.
+        // skip_seed: no lanzar el seed (las hermanas pagan su propio prefill).
+        // nixl: flag heredado de Qwen4; se acepta y se devuelve tal cual, sin efecto en 1.4.2.
         const skip_seed = json.truthyField(rf, "skip_seed") or json.truthyField(raw, "skip_seed");
         if (decision.seed_tokens > 0 and !skip_seed) {
             seed = oneLane(srv, cx, sys, "Prepara el ENCARGO. No escribas secciones.", decision.seed_tokens, false, gone) catch |e| return propagate(cx, e, "raidflash seed failed");
-            seed.completion_tokens = 0;
         }
         const n_sec: u32 = prefixBytes(live.len);
         const width = @max(decision.k, 1);
@@ -507,10 +529,16 @@ fn finish(
     var prompt_tokens: usize = seed.prompt_tokens;
     var completion_tokens: usize = seed.completion_tokens;
     var cached_tokens: usize = seed.cached_tokens;
+    var drafted: u32 = 0;
+    var accepted: u32 = 0;
+    var rounds: u32 = 0;
     for (sisters) |s| {
         prompt_tokens += s.prompt_tokens;
         completion_tokens += s.completion_tokens;
         cached_tokens += s.cached_tokens;
+        drafted += s.drafted;
+        accepted += s.accepted;
+        rounds += s.rounds;
     }
     const wall_s = clock.seconds(@max(@as(i96, 1), clock.nowNs(srv.io) - t0));
     const agg: f64 = @as(f64, @floatFromInt(completion_tokens)) / wall_s;
@@ -548,12 +576,21 @@ fn finish(
     try block.put(a, "n_users", try json.intValue(a, n_users));
     try block.put(a, "user_index", try json.intValue(a, user_index));
     try block.put(a, "agg_tok_s", .{ .float = agg });
+    // Draft de las hermanas (suma de lanes): drafted/accepted/rounds del target por lane.
+    try block.put(a, "drafted", try json.intValue(a, drafted));
+    try block.put(a, "accepted", try json.intValue(a, accepted));
+    try block.put(a, "rounds", try json.intValue(a, rounds));
     const lanes_arr = try a.alloc(Value, sisters.len);
     for (sisters, 0..) |s, i| {
         const lo = try json.newObject(a);
         try lo.put(a, "i", try json.intValue(a, i));
         try lo.put(a, "content", .{ .string = s.content });
+        try lo.put(a, "prompt_tokens", try json.intValue(a, s.prompt_tokens));
+        try lo.put(a, "cached_tokens", try json.intValue(a, s.cached_tokens));
         try lo.put(a, "completion_tokens", try json.intValue(a, s.completion_tokens));
+        try lo.put(a, "drafted", try json.intValue(a, s.drafted));
+        try lo.put(a, "accepted", try json.intValue(a, s.accepted));
+        try lo.put(a, "rounds", try json.intValue(a, s.rounds));
         lanes_arr[i] = .{ .object = lo };
     }
     try block.put(a, "lanes", .{ .array = lanes_arr });

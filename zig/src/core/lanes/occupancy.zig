@@ -1,6 +1,7 @@
-//! RAIDFLASH occupancy for TensorFold 1.3.8 (ported from p1b-v2-hook).
-//! k lanes of one job until the knee. --parallel is the seat cap.
-//! No GPU.
+//! RAIDFLASH occupancy for TensorFold 1.4.2 (DeepSeek-V4.1 port, from p1b-v2-hook).
+//! k lanes of one job until the knee. --parallel is the seat cap: DSV4.1 TP3 serves
+//! --parallel 6 (seats = srv.info.lanes = 6; /health.max_batch_size = 6).
+//! No GPU, no TFKV/NIXL here: the seed lane warms the shared document prefix.
 
 const std = @import("std");
 
@@ -10,15 +11,17 @@ pub const default_d_most: u32 = 7;
 pub const seed_min_tokens: u32 = 16;
 pub const short_think_tokens: u32 = 80;
 pub const short_think_k: u32 = 4;
-/// Auto packer (sin k explícito): codo 6. Switcher 2026-12-12 en Swift: combustible
-/// ≥500 tok abre k=16 (`--parallel` seats). NIXL mueve UNA imagen; CUDA ocupa k tiras.
+/// Auto packer (sin k explícito): codo 6 = tope de asientos del DSV4.1 TP3 (--parallel 6);
+/// con 2+ usuarios los asientos se reparten. (El codo medido en GB10/Qwen4 también fue 6.)
 pub const k_codo_packer: u32 = 6;
 /// n_sections * stripe_tokens below this: TTFT of k lanes costs more than C1.
 pub const min_raid_decode: u32 = 200;
 /// Bytes of shared ENCARGO before synthetic stripes are worth it (~100 tok).
 pub const min_prefix_bytes: u32 = 400;
-/// TensorFold shared_prefixes kicks in at >=512 tokens (~2kB). Pad identical charter if short.
-pub const min_shared_prefix_bytes: u32 = 2048;
+/// DSV4.1 marca el corte de shared_prefixes solo si el system prompt llega a 512 tokens
+/// (chat.prepare: cut >= 512). ~4 chars/token en prosa es-EN -> 2048 B quedaba al filo
+/// (~450-500 tok); 3072 B garantiza el corte del ENCARGO para que las hermanas lo reanuden.
+pub const min_shared_prefix_bytes: u32 = 3072;
 pub const parteN: [8][]const u8 = .{
     "parte-1", "parte-2", "parte-3", "parte-4",
     "parte-5", "parte-6", "parte-7", "parte-8",
