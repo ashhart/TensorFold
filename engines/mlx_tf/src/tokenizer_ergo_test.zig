@@ -153,3 +153,56 @@ test "Tokenizer.load rejects added_tokens IDs exceeding u32 range as InvalidToke
     try writeFixture(dir, json_text);
     try std.testing.expectError(error.InvalidTokenizer, tok_mod.Tokenizer.load(a, dir));
 }
+
+test "Tekken v15 loader and Mistral 5 chat template (enable_thinking=false + [TOOL_RESULTS])" {
+    const a = std.testing.allocator;
+    // "Hi" = SGk=, "!" = IQ==
+    const tekken_json =
+        \\{
+        \\  "config": {"default_num_special_tokens": 1000, "default_vocab_size": 1024},
+        \\  "special_tokens": [
+        \\    {"rank": 1, "token_str": "<s>"},
+        \\    {"rank": 2, "token_str": "</s>"},
+        \\    {"rank": 3, "token_str": "[INST]"},
+        \\    {"rank": 4, "token_str": "[/INST]"},
+        \\    {"rank": 5, "token_str": "[TOOL_CALLS]"},
+        \\    {"rank": 6, "token_str": "[TOOL_RESULTS]"},
+        \\    {"rank": 7, "token_str": "[CALL_ID]"},
+        \\    {"rank": 8, "token_str": "[TOOL_CONTENT]"},
+        \\    {"rank": 17, "token_str": "[SYSTEM_PROMPT]"},
+        \\    {"rank": 18, "token_str": "[/SYSTEM_PROMPT]"},
+        \\    {"rank": 35, "token_str": "[THINK]"},
+        \\    {"rank": 36, "token_str": "[/THINK]"},
+        \\    {"rank": 40, "token_str": "[MODEL_SETTINGS]"},
+        \\    {"rank": 41, "token_str": "[/MODEL_SETTINGS]"}
+        \\  ],
+        \\  "vocab": [
+        \\    {"rank": 0, "token_bytes": "SGk="},
+        \\    {"rank": 1, "token_bytes": "IQ=="}
+        \\  ]
+        \\}
+    ;
+    var tok = try tok_mod.Tokenizer.loadTekkenJson(a, tekken_json);
+    defer tok.deinit();
+    try std.testing.expectEqual(tok_mod.ChatStyle.mistral5, tok.chat_style);
+    try std.testing.expectEqual(@as(?u32, 35), tok.specialId("[THINK]"));
+    try std.testing.expectEqualStrings("Hi", tok.decodeToken(1000));
+    try std.testing.expectEqualStrings("!", tok.decodeToken(1001));
+
+    const msgs = [_]tok_mod.Tokenizer.ChatMessage{
+        .{ .role = "system", .content = "Be brief." },
+        .{ .role = "user", .content = "Run tool" },
+        .{ .role = "assistant", .content = "[TOOL_CALLS]ls[ARGS]{}" },
+        .{ .role = "tool", .content = "ok", .tool_call_id = "c1" },
+    };
+    const no_think = try tok.formatChatStyleMessages(a, &msgs, true, false);
+    defer a.free(no_think);
+    try std.testing.expect(std.mem.indexOf(u8, no_think, "[SYSTEM_PROMPT]Be brief.[/SYSTEM_PROMPT]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, no_think, "[TOOL_RESULTS][TOOL_CONTENT]ok[/TOOL_RESULTS]") != null);
+    try std.testing.expect(std.mem.endsWith(u8, no_think, "[THINK][/THINK]"));
+
+    const with_think = try tok.formatChatStyleMessages(a, &msgs, true, true);
+    defer a.free(with_think);
+    try std.testing.expect(std.mem.indexOf(u8, with_think, "[MODEL_SETTINGS]{\"reasoning_effort\":\"high\"}[/MODEL_SETTINGS]") != null);
+    try std.testing.expect(!std.mem.endsWith(u8, with_think, "[THINK][/THINK]"));
+}

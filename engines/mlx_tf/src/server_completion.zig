@@ -2,7 +2,9 @@
 const server = @import("server.zig");
 const origin = @import("server_origin.zig");
 const samp_mod = @import("sampler.zig");
+const loop_guard = @import("loop_guard.zig");
 const spec_mod = @import("speculate.zig");
+const tool_mistral = @import("tool_mistral.zig");
 const std = @import("std");
 const ServerEngine = server.ServerEngine;
 const StopMatcher = server.StopMatcher;
@@ -35,6 +37,14 @@ pub fn collectTextParts(a: std.mem.Allocator, strings: *std.ArrayList([]u8), par
     errdefer a.free(owned);
     try strings.append(a, owned);
     return owned;
+}
+
+/// Rewrite `[TOOL_CALLS]` blocks only for Mistral/Tekken chat models so other chat styles stay verbatim.
+pub fn rewriteNonStreamChat(a: std.mem.Allocator, is_chat: bool, style: tool_mistral.ChatStyle, is_nemochonk: bool, text: []const u8) ![]const u8 {
+    if (!is_chat) return text;
+    if (!is_nemochonk and style != .mistral and style != .mistral5) return text;
+    if (std.mem.indexOf(u8, text, "[TOOL_CALLS]") == null) return text;
+    return tool_mistral.rewrite(a, text);
 }
 
 /// The longest prefix of `text` that does not end inside a UTF-8 sequence (server_sse.zig's rule).
@@ -143,7 +153,11 @@ pub const Methods = struct {
                             content = try collectTextParts(self.a, &tmp_strs, cv.array.items);
                         }
                     }
-                    msgs[i] = .{ .role = role, .content = content };
+                    var tool_call_id: []const u8 = "";
+                    if (mo.get("tool_call_id")) |tcv| {
+                        if (tcv == .string) tool_call_id = tcv.string;
+                    }
+                    msgs[i] = .{ .role = role, .content = content, .tool_call_id = tool_call_id };
                 }
                 const rendered = try self.tok.formatChatStyleMessages(self.a, msgs, true, enable_thinking);
                 defer self.a.free(rendered);
@@ -252,8 +266,9 @@ pub const Methods = struct {
         var cached_tokens: usize = 0;
         var hit_stop_seq = false;
 
-        // Use direct decoding for images, stops, penalties, recurrent models, or sampling without cross-draft.
-        const use_direct_loop = self.qwen4 == null and (has_images or (self.model.?.c.arch == .nemotron_h) or (self.model.?.c.arch == .ergo) or has_penalties or (stop_matcher.count > 0) or
+        // Use direct decoding for opt-in loop guard, images, stops, penalties, or recurrent models.
+        const loop_mode = loop_guard.mode();
+        const use_direct_loop = self.qwen4 == null and (loop_mode != .off or has_images or (self.model.?.c.arch == .nemotron_h) or (self.model.?.c.arch == .ergo) or has_penalties or (stop_matcher.count > 0) or
             (sampling.temperature > 1e-6 and self.cross_dec == null));
 
         if (self.qwen4) |q| {
@@ -315,11 +330,18 @@ pub const Methods = struct {
                 next_tok = try self.model.?.sampleRowWithPenalties(0, sampling, &rng, if (has_penalties) &counts else null);
             }
 
+            const think_open_a = self.tok.specialId("<think>");
+            const think_close_a = self.tok.specialId("</think>");
+            const think_open_b = self.tok.specialId("[THINK]");
+            const think_close_b = self.tok.specialId("[/THINK]");
+            var in_think = enable_thinking;
             var running_text: std.ArrayList(u8) = .empty;
             defer running_text.deinit(self.a);
             const td0 = nowMs();
             while (stats.tokens_generated < max_tokens_clamped) {
                 if (self.model.?.c.isEos(next_tok)) break;
+                if ((think_open_a != null and next_tok == think_open_a.?) or (think_open_b != null and next_tok == think_open_b.?)) in_think = true;
+                if ((think_close_a != null and next_tok == think_close_a.?) or (think_close_b != null and next_tok == think_close_b.?)) in_think = false;
                 if (has_penalties) {
                     const gop = try counts.getOrPut(next_tok);
                     gop.value_ptr.* = if (gop.found_existing) gop.value_ptr.* + 1 else 1;
@@ -339,6 +361,10 @@ pub const Methods = struct {
                         hit_stop_seq = true;
                         break;
                     }
+                }
+                if (loop_guard.shouldStop(out_ids.items, in_think, loop_mode)) {
+                    hit_stop_seq = true;
+                    break;
                 }
                 if (stats.tokens_generated >= max_tokens_clamped) break;
                 if (need_logits) {
@@ -385,7 +411,7 @@ pub const Methods = struct {
         var text_buf: std.ArrayList(u8) = .empty;
         defer text_buf.deinit(self.a);
         for (out_ids.items) |tid| try text_buf.appendSlice(self.a, self.tok.decodeToken(tid));
-        var final_text = text_buf.items;
+        var final_text: []const u8 = text_buf.items;
         if (stop_matcher.count > 0) {
             if (stop_matcher.findEarliest(final_text)) |pos| final_text = final_text[0..pos];
         }
@@ -395,6 +421,14 @@ pub const Methods = struct {
             text_buf.shrinkRetainingCapacity(whole);
             try text_buf.appendSlice(self.a, "\xEF\xBF\xBD");
             final_text = text_buf.items;
+        }
+        var rewritten_tool_buf: ?[]const u8 = null;
+        defer if (rewritten_tool_buf) |rb| self.a.free(rb);
+        const is_nc = if (self.model) |m| m.c.arch == .nemochonk else false;
+        const rw = try rewriteNonStreamChat(self.a, is_chat, self.tok.chat_style, is_nc, final_text);
+        if (rw.ptr != final_text.ptr) {
+            rewritten_tool_buf = rw;
+            final_text = rw;
         }
 
         var json_buf: std.ArrayList(u8) = .empty;

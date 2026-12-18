@@ -46,6 +46,33 @@ test "chat text cleanup: empty and non-text arrays keep empty content" {
     try std.testing.expectEqual(@as(usize, 2), strings.items.len);
 }
 
+test "chat tool rewrite: non-Mistral styles and non-chat replies stay verbatim" {
+    const a = std.testing.allocator;
+    const ChatStyle = @import("tool_mistral.zig").ChatStyle;
+    const sample = "[TOOL_CALLS]read[ARGS]{\"p\":\"a\"}";
+    const want = "<tool_call>{\"name\":\"read\",\"arguments\":{\"p\":\"a\"}}</tool_call>";
+
+    for ([_]ChatStyle{ .qwen, .gemma, .gemma4, .llama3, .deepseek, .glm, .lfm2 }) |style| {
+        const out = try completion.rewriteNonStreamChat(a, true, style, false, sample);
+        try std.testing.expectEqual(sample.ptr, out.ptr);
+        try std.testing.expectEqualStrings(sample, out);
+    }
+
+    for ([_]ChatStyle{ .mistral, .mistral5 }) |style| {
+        const plain = try completion.rewriteNonStreamChat(a, false, style, true, sample);
+        try std.testing.expectEqual(sample.ptr, plain.ptr);
+        try std.testing.expectEqualStrings(sample, plain);
+
+        const rw = try completion.rewriteNonStreamChat(a, true, style, false, sample);
+        defer a.free(rw);
+        try std.testing.expectEqualStrings(want, rw);
+    }
+
+    const nc = try completion.rewriteNonStreamChat(a, true, .qwen, true, sample);
+    defer a.free(nc);
+    try std.testing.expectEqualStrings(want, nc);
+}
+
 test {
     _ = @import("server_sse_test.zig");
     _ = @import("server_stop_test.zig");

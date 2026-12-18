@@ -199,3 +199,136 @@ kernel void mamba2_norm_gate_sums(const device bfloat* ssm_out [[buffer(0)]],
     }
   }
 }
+
+struct MambaDec1FusedParams {
+  uint num_heads;      // 64
+  uint head_dim;       // 64
+  uint n_groups;       // 8
+  uint d_state;        // 128
+  uint inter_dim;      // num_heads * head_dim (4096)
+  uint conv_dim;       // inter_dim + 2 * n_groups * d_state (6144)
+  uint in_proj_stride; // inter_dim + conv_dim + num_heads (10304)
+  uint group_size;     // inter_dim / n_groups (512)
+  uint sums_stride;    // 0 = skip sums, > 0 = write group-64 sums
+  float dt_min;
+  float dt_max;
+  float eps;
+};
+
+// Fused 1-dispatch Mamba-2 decode (rows=1, d_state=128, group=512); grid (n_groups, 1, 1), TG 256.
+inline bfloat mamba2_eval_conv1(const device bfloat* in_proj,
+                                const device bfloat* conv_w,
+                                const device bfloat* conv_b,
+                                const device bfloat* hist_in,
+                                device bfloat* hist_out,
+                                uint inter_dim,
+                                uint conv_dim,
+                                uint ch) {
+  const device bfloat* wp = conv_w + (size_t)ch * 4u;
+  const float h0 = float(hist_in[0u * conv_dim + ch]);
+  const float h1 = float(hist_in[1u * conv_dim + ch]);
+  const float h2 = float(hist_in[2u * conv_dim + ch]);
+  const float x0 = float(in_proj[inter_dim + ch]);
+  hist_out[0u * conv_dim + ch] = bfloat(h1);
+  hist_out[1u * conv_dim + ch] = bfloat(h2);
+  hist_out[2u * conv_dim + ch] = bfloat(x0);
+  const float acc = fma(h0, float(wp[0]), fma(h1, float(wp[1]), fma(h2, float(wp[2]), fma(x0, float(wp[3]), float(conv_b[ch])))));
+  return bfloat(acc / (1.0f + exp(-acc)));
+}
+
+[[kernel, max_total_threads_per_threadgroup(256)]] void mamba2_dec1_fused(
+    const device bfloat* in_proj [[buffer(0)]],
+    const device bfloat* conv_w [[buffer(1)]],
+    const device bfloat* conv_b [[buffer(2)]],
+    const device bfloat* hist_in [[buffer(3)]],
+    device bfloat* hist_out [[buffer(4)]],
+    device float* state_buf [[buffer(5)]],
+    const device float* a_log [[buffer(6)]],
+    const device bfloat* d_skip [[buffer(7)]],
+    const device bfloat* dt_bias [[buffer(8)]],
+    const device bfloat* norm_w [[buffer(9)]],
+    device bfloat* act_out [[buffer(10)]],
+    device float* sums [[buffer(11)]],
+    constant MambaDec1FusedParams& p [[buffer(12)]],
+    uint g_idx [[threadgroup_position_in_grid]],
+    ushort tid [[thread_index_in_threadgroup]],
+    ushort sg [[simdgroup_index_in_threadgroup]],
+    ushort lane [[thread_index_in_simdgroup]]) {
+  if (g_idx >= p.n_groups) return;
+  const uint hpg = p.num_heads / p.n_groups;
+  const uint h_base = g_idx * hpg;
+  const uint x_base = g_idx * p.group_size;
+  const uint b_base = p.inter_dim + g_idx * 128u;
+  const uint c_base = p.inter_dim + p.n_groups * 128u + g_idx * 128u;
+  const uint dt_offset = p.inter_dim + p.conv_dim;
+
+  threadgroup bfloat tg_b[128];
+  threadgroup bfloat tg_c[128];
+  threadgroup bfloat tg_x[512];
+  threadgroup float tg_v[512];
+  threadgroup float tg_sq[8];
+
+  if (tid < 128u) {
+    tg_b[tid] = mamba2_eval_conv1(in_proj, conv_w, conv_b, hist_in, hist_out, p.inter_dim, p.conv_dim, b_base + tid);
+  } else {
+    tg_c[tid - 128u] = mamba2_eval_conv1(in_proj, conv_w, conv_b, hist_in, hist_out, p.inter_dim, p.conv_dim, c_base + (tid - 128u));
+  }
+  tg_x[tid] = mamba2_eval_conv1(in_proj, conv_w, conv_b, hist_in, hist_out, p.inter_dim, p.conv_dim, x_base + tid);
+  tg_x[tid + 256u] = mamba2_eval_conv1(in_proj, conv_w, conv_b, hist_in, hist_out, p.inter_dim, p.conv_dim, x_base + tid + 256u);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  const float4 b4 = float4(*(threadgroup const vec<bfloat, 4>*)(tg_b + lane * 4u));
+  const float4 c4 = float4(*(threadgroup const vec<bfloat, 4>*)(tg_c + lane * 4u));
+  for (uint local_ch = sg; local_ch < 512u; local_ch += 8u) {
+    const uint h_loc = local_ch / p.head_dim;
+    const uint d = local_ch - h_loc * p.head_dim;
+    const uint h = h_base + h_loc;
+    const float neg_A = -exp(a_log[h]);
+    const float dt_raw = float(in_proj[dt_offset + h]) + float(dt_bias[h]);
+    float dt = (dt_raw > 20.0f) ? dt_raw : log(1.0f + exp(dt_raw));
+    dt = clamp(dt, p.dt_min, p.dt_max);
+    const float decay = exp(dt * neg_A);
+    const float x_val = float(tg_x[local_ch]);
+    const float dtx = dt * x_val;
+
+    const size_t st_base = ((size_t)h * p.head_dim + d) * 128u + (size_t)lane * 4u;
+    float4 s = *(const device float4*)(state_buf + st_base);
+    s = fma(s, float4(decay), b4 * dtx);
+    *(device float4*)(state_buf + st_base) = s;
+
+    const float4 prod = s * c4;
+    const float y_sum = simd_sum((prod[0] + prod[1]) + (prod[2] + prod[3]));
+    if (lane == 0u) {
+      const float y_bf = float(bfloat(y_sum + float(d_skip[h]) * x_val));
+      const float gval = float(in_proj[x_base + local_ch]);
+      tg_v[local_ch] = (gval / (1.0f + exp(-gval))) * y_bf;
+    }
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  const uint sub_groups = 8u;
+  const uint l0 = sg * 64u + lane;
+  const uint l1 = l0 + 32u;
+  const float v0 = tg_v[l0];
+  const float v1 = tg_v[l1];
+  const float lsq = simd_sum(fma(v0, v0, v1 * v1));
+  if (lane == 0u) tg_sq[sg] = lsq;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  const float total_sq = (tg_sq[0] + tg_sq[1] + tg_sq[2] + tg_sq[3]) +
+                         (tg_sq[4] + tg_sq[5] + tg_sq[6] + tg_sq[7]);
+  const float inv_rms = rsqrt(total_sq / 512.0f + p.eps);
+
+  const uint i0 = x_base + l0;
+  const uint i1 = x_base + l1;
+  const bfloat o0 = bfloat(v0 * inv_rms * float(norm_w[i0]));
+  const bfloat o1 = bfloat(v1 * inv_rms * float(norm_w[i1]));
+  act_out[i0] = o0;
+  act_out[i1] = o1;
+  if (p.sums_stride > 0u) {
+    const float gsum = simd_sum(float(o0) + float(o1));
+    if (lane == 0u) {
+      sums[(size_t)(g_idx * sub_groups + sg) * p.sums_stride + 0u] = gsum;
+    }
+  }
+}

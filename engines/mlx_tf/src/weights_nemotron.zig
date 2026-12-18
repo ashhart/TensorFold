@@ -12,6 +12,7 @@ const RawQuant = weights.RawQuant;
 const SbDType = weights.SbDType;
 const align64 = weights.align64;
 const allocTracked = weights.allocTracked;
+const allocTrackedPrivateStage = weights.allocTrackedPrivateStage;
 const copyAsF32 = weights.copyAsF32;
 const copyInto = weights.copyInto;
 const getLayer = weights.getLayer;
@@ -121,7 +122,9 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
                 else => {},
             }
         }
-        const small_buf = try allocTracked(w, ctx, small_bytes);
+        var small_stage = try allocTrackedPrivateStage(w, ctx, small_bytes);
+        defer small_stage.commitAndFreeStaging(ctx);
+        const small_buf = small_stage.work;
         var off: usize = 0;
         w.final_norm = copyInto(small_buf, &off, fn_t.bytes);
 
@@ -183,7 +186,9 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
                 const out_srcs = [1]RawQuant{out_q};
                 const in_bytes = try measureLinear(&in_srcs, mamba_in_n, c.hidden_size, keep_bf16);
                 const out_bytes = try measureLinear(&out_srcs, c.hidden_size, mamba_inter, keep_bf16);
-                const lbuf: ?Buffer = if (in_bytes + out_bytes > 0) try allocTracked(w, ctx, in_bytes + out_bytes) else null;
+                var lstage: ?mtl.Context.StagedPrivate = if (in_bytes + out_bytes > 0) try allocTrackedPrivateStage(w, ctx, in_bytes + out_bytes) else null;
+                defer if (lstage) |*stg| stg.commitAndFreeStaging(ctx);
+                const lbuf: ?Buffer = if (lstage) |stg| stg.work else null;
                 var off: usize = 0;
 
                 w.layers[li].mamba.in_proj = try packLinearInto(lbuf, &off, &in_srcs, mamba_in_n, c.hidden_size, keep_bf16);
@@ -232,7 +237,9 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
                 const o_srcs = [1]RawQuant{o_q};
                 const qkv_bytes = try measureLinear(&qkv_srcs, attn_qkv_n, c.hidden_size, keep_bf16);
                 const o_bytes = try measureLinear(&o_srcs, c.hidden_size, attn_o_k, keep_bf16);
-                const lbuf: ?Buffer = if (qkv_bytes + o_bytes > 0) try allocTracked(w, ctx, qkv_bytes + o_bytes) else null;
+                var lstage: ?mtl.Context.StagedPrivate = if (qkv_bytes + o_bytes > 0) try allocTrackedPrivateStage(w, ctx, qkv_bytes + o_bytes) else null;
+                defer if (lstage) |*stg| stg.commitAndFreeStaging(ctx);
+                const lbuf: ?Buffer = if (lstage) |stg| stg.work else null;
                 var off: usize = 0;
 
                 w.layers[li].full.qkv_proj = try packLinearInto(lbuf, &off, &qkv_srcs, attn_qkv_n, c.hidden_size, keep_bf16);
