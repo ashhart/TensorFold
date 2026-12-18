@@ -184,7 +184,7 @@ fn cmdParity(gpa: Allocator, model_dir: []const u8, fixtures_dir: []const u8, fa
     var stats: engine_mod.MtpStats = .{};
     const t_dec = nowNs();
     if (mtp_depth > 0) {
-        _ = try eng.decodeMtp3(prompt_ids, first_tok, tok.eos_id, &gen, &stats);
+        _ = try eng.decodeMtpK(mtp_depth, prompt_ids, first_tok, tok.eos_id, &gen, &stats);
     } else {
         gen[0] = first_tok;
         for (1..16) |step| {
@@ -254,7 +254,7 @@ fn cmdBench(gpa: Allocator, model_dir: []const u8, prompt_text: []const u8, max_
     defer if (ssd_cache) |sc| sc.deinit();
 
     const max_seq_b: usize = if (ssd_experts) 4096 else 8192;
-    const max_batch_b: usize = if (ssd_experts) 16 else 256;
+    const max_batch_b: usize = if (ssd_experts) 16 else 1024;
     var eng = try engine_mod.Engine.init(gpa, &driver, &cfg, &kernels, &weights, max_seq_b, max_batch_b, eff_graphs);
     defer eng.deinit();
     eng.ssd_cache = ssd_cache;
@@ -292,7 +292,7 @@ fn cmdBench(gpa: Allocator, model_dir: []const u8, prompt_text: []const u8, max_
         var count: usize = 0;
 
         if (mtp_depth > 0) {
-            count = try eng.decodeMtp3(prompt_ids, first, tok.eos_id, gen, &stats);
+            count = try eng.decodeMtpK(mtp_depth, prompt_ids, first, tok.eos_id, gen, &stats);
         } else {
             gen[0] = first;
             var next = first;
@@ -356,7 +356,7 @@ fn cmdServe(
     max_seq: usize,
     fatbin_override: ?[]const u8,
     quant: weights_mod.QuantMode,
-    use_mtp: bool,
+    mtp_depth: usize,
     use_graphs: bool,
     ssd_experts: bool,
     ssd_cache_gib: ?f64,
@@ -383,13 +383,13 @@ fn cmdServe(
     const eff_graphs = use_graphs and !ssd_experts;
     var em_opt: ?emap.ExpertKeepMap = if (expert_map_path) |p| try emap.ExpertKeepMap.load(gpa, p) else null;
     defer if (em_opt) |*em| em.deinit();
-    var w = try weights_mod.ModelWeights.load(gpa, &driver, ctx.handle, &kernels, &cfg, &index, quant, !ssd_experts, use_mtp, 12, if (em_opt) |*em| em else null);
+    var w = try weights_mod.ModelWeights.load(gpa, &driver, ctx.handle, &kernels, &cfg, &index, quant, !ssd_experts, mtp_depth > 0, 12, if (em_opt) |*em| em else null);
     defer w.deinit();
     std.debug.print("Loaded {d:.2} GiB in {d:.2} s (quant={s}, mtp={d}, graphs={}, max_seq={d}, ssd_experts={})\n", .{
         @as(f64, @floatFromInt(w.total_bytes)) / (1024.0 * 1024.0 * 1024.0),
         w.load_ms / 1000.0,
         @tagName(quant),
-        @as(usize, if (use_mtp) 3 else 0),
+        mtp_depth,
         eff_graphs,
         max_seq,
         ssd_experts,
@@ -401,12 +401,12 @@ fn cmdServe(
     }
     defer if (ssd_cache) |sc| sc.deinit();
 
-    const max_batch_s: usize = if (ssd_experts) 16 else 256;
+    const max_batch_s: usize = if (ssd_experts) 16 else 1024;
     var eng = try engine_mod.Engine.init(gpa, &driver, &cfg, &kernels, &w, max_seq, max_batch_s, eff_graphs);
     defer eng.deinit();
     eng.ssd_cache = ssd_cache;
 
-    try server_mod.runServer(gpa, &driver, ctx.handle, model_dir, port, &tok, &eng, use_mtp);
+    try server_mod.runServer(gpa, &driver, ctx.handle, model_dir, port, &tok, &eng, mtp_depth);
     return 0;
 }
 
@@ -619,7 +619,7 @@ pub fn main(init: std.process.Init) !u8 {
     } else if (std.mem.eql(u8, cmd, "generate")) {
         return cmdBench(gpa, model_dir, prompt, max_tokens, 1, fatbin_path, qmode, mtp_depth, verify_mtp, use_graphs, chat_mode, ssd_experts, ssd_cache_gib, expert_map_path);
     } else if (std.mem.eql(u8, cmd, "serve")) {
-        return cmdServe(gpa, model_dir, port, max_seq, fatbin_path, qmode, mtp_depth > 0, use_graphs, ssd_experts, ssd_cache_gib, expert_map_path);
+        return cmdServe(gpa, model_dir, port, max_seq, fatbin_path, qmode, mtp_depth, use_graphs, ssd_experts, ssd_cache_gib, expert_map_path);
     } else if (std.mem.eql(u8, cmd, "profile-routes")) {
         return cmdProfileRoutes(gpa, model_dir, corpus_path, out_path, fatbin_path, qmode, mtp_depth > 0, ssd_experts, ssd_cache_gib);
     } else if (std.mem.eql(u8, cmd, "bench")) {

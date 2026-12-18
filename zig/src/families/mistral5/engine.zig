@@ -70,8 +70,8 @@ pub const Engine = struct {
 
     // Captured CUDA Graphs
     m1_graph_exec: ?cuda.graph.Exec = null,
-    m4_verify_graph_exec: ?cuda.graph.Exec = null,
-    mtp_graphs: [4]?cuda.graph.Exec = .{ null, null, null, null },
+    verify_graphs: [8]?cuda.graph.Exec = .{ null, null, null, null, null, null, null, null },
+    mtp_graphs: [8]?cuda.graph.Exec = .{ null, null, null, null, null, null, null, null },
 
     // Pinned host transfer buffers
     h_tok_pin: cuda.HostBuffer,
@@ -172,8 +172,8 @@ pub const Engine = struct {
         const conv_q_per_layer = 3 * gdp_q_dim * 2;
         const conv_k_per_layer = 3 * gdp_k_dim * 2;
         const conv_v_per_layer = 3 * gdp_v_dim * 2;
-        const snap_slots: usize = 4;
-        const ptr_slots = @max(max_batch * cfg.moe_topk, 64);
+        const snap_slots: usize = 8;
+        const ptr_slots = @max(max_batch * cfg.moe_topk, 128);
 
         var eng = Engine{
             .gpa = gpa,
@@ -232,8 +232,8 @@ pub const Engine = struct {
             .d_w2_ptrs = try cuda.DeviceBuffer.alloc(driver, ptr_slots * @sizeOf(u64)),
             .d_s2_ptrs = try cuda.DeviceBuffer.alloc(driver, ptr_slots * @sizeOf(u64)),
             .d_u_count = try cuda.DeviceBuffer.alloc(driver, 2 * @sizeOf(i32)),
-            .d_u_mask = try cuda.DeviceBuffer.alloc(driver, 64 * @sizeOf(i32)),
-            .d_u_slots = try cuda.DeviceBuffer.alloc(driver, 64 * 4 * @sizeOf(i32)),
+            .d_u_mask = try cuda.DeviceBuffer.alloc(driver, 128 * @sizeOf(i32)),
+            .d_u_slots = try cuda.DeviceBuffer.alloc(driver, 128 * 8 * @sizeOf(i32)),
             .d_pf_counts = try cuda.DeviceBuffer.alloc(driver, 512 * @sizeOf(i32)),
             .d_pf_offsets = try cuda.DeviceBuffer.alloc(driver, 513 * @sizeOf(i32)),
             .d_pf_active = try cuda.DeviceBuffer.alloc(driver, 512 * @sizeOf(i32)),
@@ -243,10 +243,10 @@ pub const Engine = struct {
             .d_moe_mid = try cuda.DeviceBuffer.alloc(driver, max_batch * cfg.moe_topk * cfg.moe_expert_hidden_dim * 2),
             .d_moe_part = try cuda.DeviceBuffer.alloc(driver, max_batch * cfg.moe_topk * cfg.moe_latent_dim * @sizeOf(f32)),
             .d_latent_norm = try cuda.DeviceBuffer.alloc(driver, max_batch * cfg.moe_latent_dim * 2),
-            .d_logits = try cuda.DeviceBuffer.alloc(driver, 4 * cfg.vocab_size * @sizeOf(f32)),
+            .d_logits = try cuda.DeviceBuffer.alloc(driver, 8 * cfg.vocab_size * @sizeOf(f32)),
             .d_arg_vals = try cuda.DeviceBuffer.alloc(driver, 64 * @sizeOf(f32)),
             .d_arg_idxs = try cuda.DeviceBuffer.alloc(driver, 64 * @sizeOf(i32)),
-            .d_argmax = try cuda.DeviceBuffer.alloc(driver, 4 * @sizeOf(i32)),
+            .d_argmax = try cuda.DeviceBuffer.alloc(driver, 8 * @sizeOf(i32)),
             .d_f32_tmp = try cuda.DeviceBuffer.alloc(driver, max_batch * cfg.num_residuals * D * @sizeOf(f32)),
         };
         try eng.reset();
@@ -255,7 +255,7 @@ pub const Engine = struct {
 
     pub fn deinit(self: *Engine) void {
         if (self.m1_graph_exec) |*ge| ge.deinit();
-        if (self.m4_verify_graph_exec) |*ge| ge.deinit();
+        for (&self.verify_graphs) |*vg| if (vg.*) |*ge| ge.deinit();
         for (&self.mtp_graphs) |*mg| if (mg.*) |*ge| ge.deinit();
         self.h_tok_pin.free();
         self.h_pos_pin.free();
@@ -408,12 +408,50 @@ pub const Engine = struct {
             switch (spec.mixer) {
                 .gdp => {
                     const g = bw.gdp;
-                    try k.linear(self.d_normed.ptr, g.wq, self.d_q.ptr, T, gdp_q_dim, D, false, self.stream);
-                    try k.linear(self.d_normed.ptr, g.wk, self.d_k.ptr, T, gdp_k_dim, D, false, self.stream);
-                    try k.linear(self.d_normed.ptr, g.wv, self.d_v.ptr, T, gdp_v_dim, D, false, self.stream);
-                    try k.linear(self.d_normed.ptr, g.wo_gate, self.d_gate.ptr, T, gdp_v_out, D, false, self.stream);
-                    try k.linear(self.d_normed.ptr, g.w_decay, self.d_decay.ptr, T, cfg.gdp_n_v_heads, D, false, self.stream);
-                    try k.linear(self.d_normed.ptr, g.w_beta, self.d_beta.ptr, T, cfg.gdp_n_v_heads * cfg.gdp_num_householder, D, false, self.stream);
+                    if (T == 4 and (D & 15) == 0) {
+                        if (g.wq.scale == 0 and g.wk.scale == 0 and g.wv.scale == 0 and g.wo_gate.scale == 0 and g.w_decay.scale == 0 and g.w_beta.scale == 0) {
+                            try k.linearBf16Fused6M4(
+                                self.d_normed.ptr,
+                                g.wq.data, self.d_q.ptr, gdp_q_dim,
+                                g.wk.data, self.d_k.ptr, gdp_k_dim,
+                                g.wv.data, self.d_v.ptr, gdp_v_dim,
+                                g.wo_gate.data, self.d_gate.ptr, gdp_v_out,
+                                g.w_decay.data, self.d_decay.ptr, cfg.gdp_n_v_heads,
+                                g.w_beta.data, self.d_beta.ptr, cfg.gdp_n_v_heads * cfg.gdp_num_householder,
+                                D, self.stream,
+                            );
+                        } else if (g.wq.scale != 0 and g.wk.scale != 0 and g.wv.scale != 0 and g.wo_gate.scale != 0 and g.w_decay.scale == 0 and g.w_beta.scale == 0) {
+                            try k.linearMxfp8Fused4M4(
+                                self.d_normed.ptr,
+                                g.wq, self.d_q.ptr, gdp_q_dim,
+                                g.wk, self.d_k.ptr, gdp_k_dim,
+                                g.wv, self.d_v.ptr, gdp_v_dim,
+                                g.wo_gate, self.d_gate.ptr, gdp_v_out,
+                                D, self.stream,
+                            );
+                            try k.linearBf16Fused6M4(
+                                self.d_normed.ptr,
+                                g.w_decay.data, self.d_decay.ptr, cfg.gdp_n_v_heads,
+                                g.w_beta.data, self.d_beta.ptr, cfg.gdp_n_v_heads * cfg.gdp_num_householder,
+                                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                D, self.stream,
+                            );
+                        } else {
+                            try k.linear(self.d_normed.ptr, g.wq, self.d_q.ptr, T, gdp_q_dim, D, false, self.stream);
+                            try k.linear(self.d_normed.ptr, g.wk, self.d_k.ptr, T, gdp_k_dim, D, false, self.stream);
+                            try k.linear(self.d_normed.ptr, g.wv, self.d_v.ptr, T, gdp_v_dim, D, false, self.stream);
+                            try k.linear(self.d_normed.ptr, g.wo_gate, self.d_gate.ptr, T, gdp_v_out, D, false, self.stream);
+                            try k.linear(self.d_normed.ptr, g.w_decay, self.d_decay.ptr, T, cfg.gdp_n_v_heads, D, false, self.stream);
+                            try k.linear(self.d_normed.ptr, g.w_beta, self.d_beta.ptr, T, cfg.gdp_n_v_heads * cfg.gdp_num_householder, D, false, self.stream);
+                        }
+                    } else {
+                        try k.linear(self.d_normed.ptr, g.wq, self.d_q.ptr, T, gdp_q_dim, D, false, self.stream);
+                        try k.linear(self.d_normed.ptr, g.wk, self.d_k.ptr, T, gdp_k_dim, D, false, self.stream);
+                        try k.linear(self.d_normed.ptr, g.wv, self.d_v.ptr, T, gdp_v_dim, D, false, self.stream);
+                        try k.linear(self.d_normed.ptr, g.wo_gate, self.d_gate.ptr, T, gdp_v_out, D, false, self.stream);
+                        try k.linear(self.d_normed.ptr, g.w_decay, self.d_decay.ptr, T, cfg.gdp_n_v_heads, D, false, self.stream);
+                        try k.linear(self.d_normed.ptr, g.w_beta, self.d_beta.ptr, T, cfg.gdp_n_v_heads * cfg.gdp_num_householder, D, false, self.stream);
+                    }
 
                     const cq_stride = 3 * gdp_q_dim * 2;
                     const ck_stride = 3 * gdp_k_dim * 2;
@@ -421,9 +459,9 @@ pub const Engine = struct {
                     const cq_ptr = self.gdp_conv_q.ptr + spec.gdp_idx * cq_stride;
                     const ck_ptr = self.gdp_conv_k.ptr + spec.gdp_idx * ck_stride;
                     const cv_ptr = self.gdp_conv_v.ptr + spec.gdp_idx * cv_stride;
-                    const cq_snap: abi.DevicePtr = if (verify_all_logits) (self.gdp_conv_q_snap.ptr + spec.gdp_idx * 4 * cq_stride) else 0;
-                    const ck_snap: abi.DevicePtr = if (verify_all_logits) (self.gdp_conv_k_snap.ptr + spec.gdp_idx * 4 * ck_stride) else 0;
-                    const cv_snap: abi.DevicePtr = if (verify_all_logits) (self.gdp_conv_v_snap.ptr + spec.gdp_idx * 4 * cv_stride) else 0;
+                    const cq_snap: abi.DevicePtr = if (verify_all_logits) (self.gdp_conv_q_snap.ptr + spec.gdp_idx * 8 * cq_stride) else 0;
+                    const ck_snap: abi.DevicePtr = if (verify_all_logits) (self.gdp_conv_k_snap.ptr + spec.gdp_idx * 8 * ck_stride) else 0;
+                    const cv_snap: abi.DevicePtr = if (verify_all_logits) (self.gdp_conv_v_snap.ptr + spec.gdp_idx * 8 * cv_stride) else 0;
 
                     try k.gdpConvSilu(self.d_q.ptr, cq_ptr, cq_snap, g.q_conv1d, T, gdp_q_dim, self.stream);
                     try k.gdpConvSilu(self.d_k.ptr, ck_ptr, ck_snap, g.k_conv1d, T, gdp_k_dim, self.stream);
@@ -431,16 +469,36 @@ pub const Engine = struct {
 
                     const st_stride = cfg.gdp_n_v_heads * cfg.gdp_v_head_dim * cfg.gdp_qk_head_dim * @sizeOf(f32);
                     const st_ptr = self.gdp_states.ptr + spec.gdp_idx * st_stride;
-                    const st_snap: abi.DevicePtr = if (verify_all_logits) (self.gdp_states_snap.ptr + spec.gdp_idx * 4 * st_stride) else 0;
+                    const st_snap: abi.DevicePtr = if (verify_all_logits) (self.gdp_states_snap.ptr + spec.gdp_idx * 8 * st_stride) else 0;
                     try k.gdpHouseholder3(self.d_q.ptr, self.d_k.ptr, self.d_v.ptr, self.d_decay.ptr, self.d_beta.ptr, g.a_log, g.dt_bias, st_ptr, st_snap, self.d_attn_out.ptr, T, cfg.gdp_n_v_heads, cfg.gdp_num_householder, cfg.gdp_has_decay_lb, cfg.gdp_decay_lb, self.stream);
                     try k.gdpONorm(self.d_attn_out.ptr, self.d_gate.ptr, g.o_norm, self.d_onorm_out.ptr, T, cfg.gdp_n_v_heads, cfg.gdp_v_head_dim, cfg.norm_eps, self.stream);
                     try k.linear(self.d_onorm_out.ptr, g.wo, self.d_mixer_out.ptr, T, D, gdp_v_out, false, self.stream);
                 },
                 .dsa => {
                     const d = bw.dsa;
-                    try k.linear(self.d_normed.ptr, d.wq, self.d_q.ptr, T, dsa_q_dim, D, false, self.stream);
-                    try k.linear(self.d_normed.ptr, d.wk, self.d_k.ptr, T, dsa_kv_dim, D, false, self.stream);
-                    try k.linear(self.d_normed.ptr, d.wv, self.d_v.ptr, T, dsa_kv_dim, D, false, self.stream);
+                    if (T == 4 and (D & 15) == 0 and d.wq.scale == 0 and d.wk.scale == 0 and d.wv.scale == 0) {
+                        try k.linearBf16Fused6M4(
+                            self.d_normed.ptr,
+                            d.wq.data, self.d_q.ptr, dsa_q_dim,
+                            d.wk.data, self.d_k.ptr, dsa_kv_dim,
+                            d.wv.data, self.d_v.ptr, dsa_kv_dim,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0,
+                            D, self.stream,
+                        );
+                    } else if (T == 4 and (D & 15) == 0 and d.wq.scale != 0 and d.wk.scale != 0 and d.wv.scale != 0) {
+                        try k.linearMxfp8Fused4M4(
+                            self.d_normed.ptr,
+                            d.wq, self.d_q.ptr, dsa_q_dim,
+                            d.wk, self.d_k.ptr, dsa_kv_dim,
+                            d.wv, self.d_v.ptr, dsa_kv_dim,
+                            .{}, 0, 0,
+                            D, self.stream,
+                        );
+                    } else {
+                        try k.linear(self.d_normed.ptr, d.wq, self.d_q.ptr, T, dsa_q_dim, D, false, self.stream);
+                        try k.linear(self.d_normed.ptr, d.wk, self.d_k.ptr, T, dsa_kv_dim, D, false, self.stream);
+                        try k.linear(self.d_normed.ptr, d.wv, self.d_v.ptr, T, dsa_kv_dim, D, false, self.stream);
+                    }
 
                     const kv_ptr = self.dsa_kv.ptr + spec.dsa_idx * self.max_seq * 528;
                     try k.dsaKvWriteFp8(self.d_k.ptr, self.d_v.ptr, kv_ptr, self.d_seq_pos.ptr, T, self.stream);
@@ -550,7 +608,7 @@ pub const Engine = struct {
                         if (self.w.experts_h2 or self.w.experts_h3) {
                             const is_h3 = self.w.experts_h3;
                             try k.signedFwht256Bf16(self.d_latent_in.ptr, T, cfg.moe_latent_dim, self.stream);
-                            if (T >= 2 and T <= 4) {
+                            if (T >= 2 and T <= 8) {
                                 try k.moeGroupUniqueResident(self.d_topk_ids.ptr, m.w1_codes, m.stride_w1_codes, m.w1_scales, m.stride_w1_scales, m.w2_codes, m.stride_w2_codes, m.w2_scales, m.stride_w2_scales, self.d_u_count.ptr, self.d_u_mask.ptr, self.d_u_slots.ptr, self.d_w1_ptrs.ptr, self.d_s1_ptrs.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, T, cfg.moe_topk, self.stream);
                                 if (is_h3) {
                                     try k.moeH3Fc1Grouped(self.d_latent_in.ptr, self.d_u_count.ptr, self.d_u_mask.ptr, self.d_u_slots.ptr, self.d_w1_ptrs.ptr, self.d_s1_ptrs.ptr, self.d_moe_mid.ptr, T * cfg.moe_topk, cfg.moe_expert_hidden_dim, cfg.moe_latent_dim, cfg.clamp_scale, self.stream);
@@ -561,7 +619,7 @@ pub const Engine = struct {
                                     try k.signedFwht256Bf16(self.d_moe_mid.ptr, T * cfg.moe_topk, cfg.moe_expert_hidden_dim, self.stream);
                                     try k.moeH2Fc2Grouped(self.d_moe_mid.ptr, self.d_u_count.ptr, self.d_u_mask.ptr, self.d_u_slots.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, self.d_topk_weights.ptr, self.d_moe_part.ptr, T * cfg.moe_topk, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
                                 }
-                            } else if (T > 4) {
+                            } else if (T > 8) {
                                 try k.moePrefillBucket(self.d_topk_ids.ptr, self.d_pf_counts.ptr, self.d_pf_offsets.ptr, self.d_pf_active.ptr, self.d_pf_act_cnt.ptr, self.d_pf_sorted.ptr, T * cfg.moe_topk, self.stream);
                                 if (is_h3) {
                                     try k.moeH3Fc1Prefill(self.d_latent_in.ptr, self.d_pf_active.ptr, self.d_pf_act_cnt.ptr, self.d_pf_offsets.ptr, self.d_pf_sorted.ptr, m.w1_codes, m.stride_w1_codes, m.w1_scales, m.stride_w1_scales, self.d_moe_mid.ptr, cfg.moe_expert_hidden_dim, cfg.moe_latent_dim, cfg.moe_topk, cfg.clamp_scale, self.stream);
@@ -584,11 +642,11 @@ pub const Engine = struct {
                                     try k.moeH2Fc2Part(self.d_moe_mid.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, self.d_topk_weights.ptr, self.d_moe_part.ptr, T * cfg.moe_topk, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
                                 }
                             }
-                        } else if (T >= 2 and T <= 4) {
+                        } else if (T >= 2 and T <= 8) {
                             try k.moeGroupUniqueResident(self.d_topk_ids.ptr, m.w1_codes, m.stride_w1_codes, m.w1_scales, m.stride_w1_scales, m.w2_codes, m.stride_w2_codes, m.w2_scales, m.stride_w2_scales, self.d_u_count.ptr, self.d_u_mask.ptr, self.d_u_slots.ptr, self.d_w1_ptrs.ptr, self.d_s1_ptrs.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, T, cfg.moe_topk, self.stream);
                             try k.moeMxfp4Fc1Grouped(self.d_latent_in.ptr, self.d_u_count.ptr, self.d_u_mask.ptr, self.d_u_slots.ptr, self.d_w1_ptrs.ptr, self.d_s1_ptrs.ptr, self.d_moe_mid.ptr, T * cfg.moe_topk, cfg.moe_expert_hidden_dim, cfg.moe_latent_dim, cfg.clamp_scale, self.stream);
                             try k.moeMxfp4Fc2Grouped(self.d_moe_mid.ptr, self.d_u_count.ptr, self.d_u_mask.ptr, self.d_u_slots.ptr, self.d_w2_ptrs.ptr, self.d_s2_ptrs.ptr, self.d_topk_weights.ptr, self.d_moe_part.ptr, T * cfg.moe_topk, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
-                        } else if (T > 4) {
+                        } else if (T > 8) {
                             try k.moePrefillBucket(self.d_topk_ids.ptr, self.d_pf_counts.ptr, self.d_pf_offsets.ptr, self.d_pf_active.ptr, self.d_pf_act_cnt.ptr, self.d_pf_sorted.ptr, T * cfg.moe_topk, self.stream);
                             try k.moeMxfp4Fc1Prefill(self.d_latent_in.ptr, self.d_pf_active.ptr, self.d_pf_act_cnt.ptr, self.d_pf_offsets.ptr, self.d_pf_sorted.ptr, m.w1_codes, m.stride_w1_codes, m.w1_scales, m.stride_w1_scales, self.d_moe_mid.ptr, cfg.moe_expert_hidden_dim, cfg.moe_latent_dim, cfg.moe_topk, cfg.clamp_scale, self.stream);
                             try k.moeMxfp4Fc2Prefill(self.d_moe_mid.ptr, self.d_pf_active.ptr, self.d_pf_act_cnt.ptr, self.d_pf_offsets.ptr, self.d_pf_sorted.ptr, m.w2_codes, m.stride_w2_codes, m.w2_scales, m.stride_w2_scales, self.d_topk_weights.ptr, self.d_moe_part.ptr, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, self.stream);
@@ -723,10 +781,10 @@ pub const Engine = struct {
         const gdp_v_dim = cfg.gdp_n_v_heads * cfg.gdp_v_head_dim * cfg.gdp_num_householder;
         const st_elems = cfg.gdp_n_v_heads * cfg.gdp_v_head_dim * cfg.gdp_qk_head_dim;
 
-        try k.copyF32Strided(self.gdp_states_snap.ptr, self.gdp_states.ptr, slot, 4, st_elems, cfg.num_gdp_layers, self.stream);
-        try k.copyU16Strided(self.gdp_conv_q_snap.ptr, self.gdp_conv_q.ptr, slot, 4, 3 * gdp_q_dim, cfg.num_gdp_layers, self.stream);
-        try k.copyU16Strided(self.gdp_conv_k_snap.ptr, self.gdp_conv_k.ptr, slot, 4, 3 * gdp_k_dim, cfg.num_gdp_layers, self.stream);
-        try k.copyU16Strided(self.gdp_conv_v_snap.ptr, self.gdp_conv_v.ptr, slot, 4, 3 * gdp_v_dim, cfg.num_gdp_layers, self.stream);
+        try k.copyF32Strided(self.gdp_states_snap.ptr, self.gdp_states.ptr, slot, 8, st_elems, cfg.num_gdp_layers, self.stream);
+        try k.copyU16Strided(self.gdp_conv_q_snap.ptr, self.gdp_conv_q.ptr, slot, 8, 3 * gdp_q_dim, cfg.num_gdp_layers, self.stream);
+        try k.copyU16Strided(self.gdp_conv_k_snap.ptr, self.gdp_conv_k.ptr, slot, 8, 3 * gdp_k_dim, cfg.num_gdp_layers, self.stream);
+        try k.copyU16Strided(self.gdp_conv_v_snap.ptr, self.gdp_conv_v.ptr, slot, 8, 3 * gdp_v_dim, cfg.num_gdp_layers, self.stream);
     }
 
     fn captureGraph(self: *Engine, comptime kind: enum { m1, m4_verify, mtp_t }, mtp_t: usize) !cuda.graph.Exec {
@@ -739,7 +797,7 @@ pub const Engine = struct {
         }
         switch (kind) {
             .m1 => try self.enqueueForward(1, false, null),
-            .m4_verify => try self.enqueueForward(4, true, null),
+            .m4_verify => try self.enqueueForward(mtp_t, true, null),
             .mtp_t => try self.enqueueMtp(mtp_t),
         }
         var g = try cuda.graph.endCapture(self.stream);
@@ -760,7 +818,7 @@ pub const Engine = struct {
         for (tok_ids, 0..) |id, i| h_tok[i] = @intCast(id);
         h_pos[0] = @intCast(mtp_pos);
 
-        if (T >= 1 and T <= 4 and self.use_graphs) {
+        if (T >= 1 and T <= 8 and self.use_graphs) {
             if (self.mtp_graphs[T - 1] == null) {
                 self.mtp_graphs[T - 1] = try self.captureGraph(.mtp_t, T);
             }
@@ -789,30 +847,31 @@ pub const Engine = struct {
         return @intCast(h_arg[0]);
     }
 
-    fn runVerify4(self: *Engine, toks: [4]u32, pos: usize) ![4]u32 {
+    fn runVerifyK(self: *Engine, toks: []const u32, pos: usize, out_preds: []u32) !void {
+        const T = toks.len;
         const h_tok = self.h_tok_pin.slice(i32);
         const h_pos = self.h_pos_pin.slice(i32);
         const h_arg = self.h_arg_pin.slice(i32);
-        for (0..4) |i| h_tok[i] = @intCast(toks[i]);
+        for (0..T) |i| h_tok[i] = @intCast(toks[i]);
         h_pos[0] = @intCast(pos);
 
-        if (self.use_graphs) {
-            if (self.m4_verify_graph_exec == null) {
-                self.m4_verify_graph_exec = try self.captureGraph(.m4_verify, 4);
+        if (self.use_graphs and T >= 1 and T <= 8) {
+            if (self.verify_graphs[T - 1] == null) {
+                self.verify_graphs[T - 1] = try self.captureGraph(.m4_verify, T);
             }
-            try self.d_tok_ids.uploadAsync(0, std.mem.sliceAsBytes(h_tok[0..4]), self.stream.handle);
+            try self.d_tok_ids.uploadAsync(0, std.mem.sliceAsBytes(h_tok[0..T]), self.stream.handle);
             try self.d_seq_pos.uploadAsync(0, std.mem.asBytes(&h_pos[0]), self.stream.handle);
-            try self.m4_verify_graph_exec.?.launchOn(self.stream);
-            try self.d_argmax.downloadAsync(0, std.mem.sliceAsBytes(h_arg[0..4]), self.stream.handle);
+            try self.verify_graphs[T - 1].?.launchOn(self.stream);
+            try self.d_argmax.downloadAsync(0, std.mem.sliceAsBytes(h_arg[0..T]), self.stream.handle);
             try self.stream.synchronize();
         } else {
-            try self.d_tok_ids.uploadAsync(0, std.mem.sliceAsBytes(h_tok[0..4]), self.stream.handle);
+            try self.d_tok_ids.uploadAsync(0, std.mem.sliceAsBytes(h_tok[0..T]), self.stream.handle);
             try self.d_seq_pos.uploadAsync(0, std.mem.asBytes(&h_pos[0]), self.stream.handle);
-            try self.enqueueForward(4, true, null);
-            try self.d_argmax.downloadAsync(0, std.mem.sliceAsBytes(h_arg[0..4]), self.stream.handle);
+            try self.enqueueForward(T, true, null);
+            try self.d_argmax.downloadAsync(0, std.mem.sliceAsBytes(h_arg[0..T]), self.stream.handle);
             try self.stream.synchronize();
         }
-        return .{ @intCast(h_arg[0]), @intCast(h_arg[1]), @intCast(h_arg[2]), @intCast(h_arg[3]) };
+        for (0..T) |i| out_preds[i] = @intCast(h_arg[i]);
     }
 
     pub fn forwardStep(self: *Engine, tokens: []const u32, parity: ?*ParityCapture) !u32 {
@@ -885,8 +944,9 @@ pub const Engine = struct {
         return first_tok;
     }
 
-    pub fn decodeMtp3Streaming(
+    pub fn decodeMtpKStreaming(
         self: *Engine,
+        mtp_k_raw: usize,
         prompt_ids: []const u32,
         first_tok: u32,
         eos_id: u32,
@@ -896,6 +956,8 @@ pub const Engine = struct {
         cb_fn: ?TokenCallback,
     ) !usize {
         if (!self.w.mtp.loaded) return error.MtpNotLoaded;
+        const K: usize = @min(@max(mtp_k_raw, 1), 7);
+        const V: usize = K + 1;
         const D = self.cfg.dim;
         const max_tokens = out_buf.len;
         if (max_tokens == 0) return 0;
@@ -908,10 +970,10 @@ pub const Engine = struct {
         if (count >= max_tokens or first_tok == eos_id) return count;
 
         const L = prompt_ids.len;
-        var d1: u32 = undefined;
+        var drafts: [7]u32 = undefined;
         var last_mtp_h: abi.DevicePtr = undefined;
         if (self.prefill_prompt_len == L) {
-            d1 = self.prefill_d1;
+            drafts[0] = self.prefill_d1;
             last_mtp_h = self.d_mtp_h_out.ptr + self.prefill_last_h_idx * D * 2;
             self.prefill_prompt_len = 0;
         } else {
@@ -920,39 +982,32 @@ pub const Engine = struct {
             for (0..L - 1) |i| init_mtp_toks[i] = prompt_ids[i + 1];
             init_mtp_toks[L - 1] = first_tok;
             try self.d_mtp_h_in.copyFrom(0, self.d_normed.ptr, L * D * 2, self.stream.handle);
-            d1 = try self.runMtpStep(init_mtp_toks, self.d_mtp_h_in.ptr, 0);
+            drafts[0] = try self.runMtpStep(init_mtp_toks, self.d_mtp_h_in.ptr, 0);
             last_mtp_h = self.d_mtp_h_out.ptr + (L - 1) * D * 2;
         }
-        var d2 = try self.runMtpStep(&[_]u32{d1}, last_mtp_h, L);
-        var d3 = try self.runMtpStep(&[_]u32{d2}, self.d_mtp_h_out.ptr, L + 1);
+        for (1..K) |j| {
+            const h_in = if (j == 1) last_mtp_h else self.d_mtp_h_out.ptr;
+            drafts[j] = try self.runMtpStep(&[_]u32{drafts[j - 1]}, h_in, L + j - 1);
+        }
 
         var last_tok = first_tok;
 
         while (count < max_tokens and last_tok != eos_id) {
-            if (self.seq_pos + 4 > self.max_seq) break;
+            if (self.seq_pos + V > self.max_seq) break;
 
             const verify_pos = self.seq_pos;
-            const preds = try self.runVerify4(.{ last_tok, d1, d2, d3 }, verify_pos);
+            var vin: [8]u32 = undefined;
+            var preds: [8]u32 = undefined;
+            vin[0] = last_tok;
+            for (0..K) |j| vin[j + 1] = drafts[j];
+            try self.runVerifyK(vin[0..V], verify_pos, preds[0..V]);
 
             var k_match: usize = 0;
-            if (preds[0] == d1) {
-                k_match = 1;
-                if (preds[1] == d2) {
-                    k_match = 2;
-                    if (preds[2] == d3) {
-                        k_match = 3;
-                    }
-                }
-            }
+            while (k_match < K and preds[k_match] == drafts[k_match]) : (k_match += 1) {}
 
             const n_accept = k_match + 1;
-            var accepted: [4]u32 = undefined;
-            for (0..k_match) |i| accepted[i] = switch (i) {
-                0 => d1,
-                1 => d2,
-                2 => d3,
-                else => unreachable,
-            };
+            var accepted: [8]u32 = undefined;
+            for (0..k_match) |i| accepted[i] = drafts[i];
             accepted[k_match] = preds[k_match];
 
             stats.verify_cycles += 1;
@@ -973,7 +1028,7 @@ pub const Engine = struct {
             }
             if (count >= max_tokens or hit_eos) break;
 
-            if (k_match < 3) {
+            if (k_match < K) {
                 try self.rollbackGdpToSlot(k_match);
             }
             self.seq_pos = verify_pos + n_accept;
@@ -981,12 +1036,39 @@ pub const Engine = struct {
 
             try self.d_mtp_h_in.copyFrom(0, self.d_normed.ptr, n_accept * D * 2, self.stream.handle);
 
-            d1 = try self.runMtpStep(accepted[0..n_accept], self.d_mtp_h_in.ptr, verify_pos);
+            drafts[0] = try self.runMtpStep(accepted[0..n_accept], self.d_mtp_h_in.ptr, verify_pos);
             const mtp_last_h = self.d_mtp_h_out.ptr + (n_accept - 1) * D * 2;
-            d2 = try self.runMtpStep(&[_]u32{d1}, mtp_last_h, verify_pos + n_accept);
-            d3 = try self.runMtpStep(&[_]u32{d2}, self.d_mtp_h_out.ptr, verify_pos + n_accept + 1);
+            for (1..K) |j| {
+                const h_in = if (j == 1) mtp_last_h else self.d_mtp_h_out.ptr;
+                drafts[j] = try self.runMtpStep(&[_]u32{drafts[j - 1]}, h_in, verify_pos + n_accept + j - 1);
+            }
         }
         return count;
+    }
+
+    pub fn decodeMtp3Streaming(
+        self: *Engine,
+        prompt_ids: []const u32,
+        first_tok: u32,
+        eos_id: u32,
+        out_buf: []u32,
+        stats: *MtpStats,
+        cb_ctx: ?*anyopaque,
+        cb_fn: ?TokenCallback,
+    ) !usize {
+        return self.decodeMtpKStreaming(3, prompt_ids, first_tok, eos_id, out_buf, stats, cb_ctx, cb_fn);
+    }
+
+    pub fn decodeMtpK(
+        self: *Engine,
+        mtp_k: usize,
+        prompt_ids: []const u32,
+        first_tok: u32,
+        eos_id: u32,
+        out_buf: []u32,
+        stats: *MtpStats,
+    ) !usize {
+        return self.decodeMtpKStreaming(mtp_k, prompt_ids, first_tok, eos_id, out_buf, stats, null, null);
     }
 
     pub fn decodeMtp3(
@@ -997,6 +1079,6 @@ pub const Engine = struct {
         out_buf: []u32,
         stats: *MtpStats,
     ) !usize {
-        return self.decodeMtp3Streaming(prompt_ids, first_tok, eos_id, out_buf, stats, null, null);
+        return self.decodeMtpKStreaming(3, prompt_ids, first_tok, eos_id, out_buf, stats, null, null);
     }
 };

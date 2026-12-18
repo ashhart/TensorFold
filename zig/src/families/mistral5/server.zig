@@ -93,7 +93,7 @@ const ServerState = struct {
     model_id: []const u8,
     tok: *const tekken_mod.Tekken,
     eng: *engine_mod.Engine,
-    use_mtp: bool,
+    mtp_depth: usize,
     mu: SimpleMutex = .{},
     req_counter: std.atomic.Value(u64) = std.atomic.Value(u64).init(1),
 };
@@ -335,13 +335,13 @@ fn handleChatCompletions(st: *ServerState, fd: c_int, body: []const u8) !void {
         try st.driver.check(st.driver.api.cuCtxSetCurrent(st.ctx_handle), "cuCtxSetCurrent");
 
         try st.eng.reset();
-        const use_mtp_now = st.use_mtp and st.eng.w.mtp.loaded;
+        const use_mtp_now = (st.mtp_depth > 0) and st.eng.w.mtp.loaded;
 
         // Chunked prefill (supports arbitrarily long prompts up to max_seq, e.g. 4k+!)
         const first_tok = try st.eng.prefillPrompt(prompt_ids, use_mtp_now);
         if (use_mtp_now) {
             var stats: engine_mod.MtpStats = .{};
-            n_gen = try st.eng.decodeMtp3Streaming(prompt_ids, first_tok, st.tok.eos_id, out_ids, &stats, &emitter, StreamEmitter.onToken);
+            n_gen = try st.eng.decodeMtpKStreaming(st.mtp_depth, prompt_ids, first_tok, st.tok.eos_id, out_ids, &stats, &emitter, StreamEmitter.onToken);
         } else {
             out_ids[0] = first_tok;
             StreamEmitter.onToken(&emitter, first_tok);
@@ -464,7 +464,7 @@ pub fn runServer(
     port: u16,
     tok: *const tekken_mod.Tekken,
     eng: *engine_mod.Engine,
-    use_mtp: bool,
+    mtp_depth: usize,
 ) !void {
     const sfd = c.socket(c.AF_INET, c.SOCK_STREAM, 0);
     if (sfd < 0) return error.SocketFailed;
@@ -488,10 +488,10 @@ pub fn runServer(
         .model_id = model_id,
         .tok = tok,
         .eng = eng,
-        .use_mtp = use_mtp,
+        .mtp_depth = mtp_depth,
     };
 
-    std.debug.print("[tf-mistral5] Listening on http://0.0.0.0:{d} (model={s}, mtp={})\n", .{ port, model_id, use_mtp });
+    std.debug.print("[tf-mistral5] Listening on http://0.0.0.0:{d} (model={s}, mtp={d})\n", .{ port, model_id, mtp_depth });
 
     while (true) {
         const cfd = c.accept(sfd, null, null);

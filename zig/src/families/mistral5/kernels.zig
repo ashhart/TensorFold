@@ -28,8 +28,26 @@ pub const Kernels = struct {
     f_layer_norm: cuda.Function,
     f_bf16_gemv: cuda.Function,
     f_bf16_gemv_f32: cuda.Function,
+    f_bf16_gemv_m1: cuda.Function,
+    f_bf16_gemv_f32_m1: cuda.Function,
+    f_bf16_gemv_m4: cuda.Function,
+    f_bf16_gemv_f32_m4: cuda.Function,
+    f_bf16_gemv_m5: cuda.Function,
+    f_bf16_gemv_f32_m5: cuda.Function,
+    f_bf16_gemv_m6: cuda.Function,
+    f_bf16_gemv_f32_m6: cuda.Function,
+    f_bf16_gemv_m4_fused6: cuda.Function,
     f_mxfp8_gemv: cuda.Function,
     f_mxfp8_gemv_f32: cuda.Function,
+    f_mxfp8_gemv_m1: cuda.Function,
+    f_mxfp8_gemv_f32_m1: cuda.Function,
+    f_mxfp8_gemv_m4: cuda.Function,
+    f_mxfp8_gemv_f32_m4: cuda.Function,
+    f_mxfp8_gemv_m5: cuda.Function,
+    f_mxfp8_gemv_f32_m5: cuda.Function,
+    f_mxfp8_gemv_m6: cuda.Function,
+    f_mxfp8_gemv_f32_m6: cuda.Function,
+    f_mxfp8_gemv_m4_fused4: cuda.Function,
     f_quant_bf16_to_mxfp8: cuda.Function,
     f_dequant_mxfp8_to_bf16: cuda.Function,
     f_clamped_relu2: cuda.Function,
@@ -117,8 +135,26 @@ pub const Kernels = struct {
             .f_layer_norm = try module.function("m5_layer_norm"),
             .f_bf16_gemv = try module.function("m5_bf16_gemv"),
             .f_bf16_gemv_f32 = try module.function("m5_bf16_gemv_f32"),
+            .f_bf16_gemv_m1 = try module.function("m5_bf16_gemv_m1"),
+            .f_bf16_gemv_f32_m1 = try module.function("m5_bf16_gemv_f32_m1"),
+            .f_bf16_gemv_m4 = try module.function("m5_bf16_gemv_m4"),
+            .f_bf16_gemv_f32_m4 = try module.function("m5_bf16_gemv_f32_m4"),
+            .f_bf16_gemv_m5 = try module.function("m5_bf16_gemv_m5"),
+            .f_bf16_gemv_f32_m5 = try module.function("m5_bf16_gemv_f32_m5"),
+            .f_bf16_gemv_m6 = try module.function("m5_bf16_gemv_m6"),
+            .f_bf16_gemv_f32_m6 = try module.function("m5_bf16_gemv_f32_m6"),
+            .f_bf16_gemv_m4_fused6 = try module.function("m5_bf16_gemv_m4_fused6"),
             .f_mxfp8_gemv = try module.function("m5_mxfp8_gemv"),
             .f_mxfp8_gemv_f32 = try module.function("m5_mxfp8_gemv_f32"),
+            .f_mxfp8_gemv_m1 = try module.function("m5_mxfp8_gemv_m1"),
+            .f_mxfp8_gemv_f32_m1 = try module.function("m5_mxfp8_gemv_f32_m1"),
+            .f_mxfp8_gemv_m4 = try module.function("m5_mxfp8_gemv_m4"),
+            .f_mxfp8_gemv_f32_m4 = try module.function("m5_mxfp8_gemv_f32_m4"),
+            .f_mxfp8_gemv_m5 = try module.function("m5_mxfp8_gemv_m5"),
+            .f_mxfp8_gemv_f32_m5 = try module.function("m5_mxfp8_gemv_f32_m5"),
+            .f_mxfp8_gemv_m6 = try module.function("m5_mxfp8_gemv_m6"),
+            .f_mxfp8_gemv_f32_m6 = try module.function("m5_mxfp8_gemv_f32_m6"),
+            .f_mxfp8_gemv_m4_fused4 = try module.function("m5_mxfp8_gemv_m4_fused4"),
             .f_quant_bf16_to_mxfp8 = try module.function("m5_quant_bf16_to_mxfp8"),
             .f_dequant_mxfp8_to_bf16 = try module.function("m5_dequant_mxfp8_to_bf16"),
             .f_clamped_relu2 = try module.function("m5_clamped_relu2"),
@@ -302,16 +338,24 @@ pub const Kernels = struct {
     pub fn linear(self: *const Kernels, x: abi.DevicePtr, w: LinearWeight, y: abi.DevicePtr, M: usize, N: usize, K: usize, out_f32: bool, stream: cuda.Stream) !void {
         if (w.scale != 0) {
             if (M <= 8) {
-                var args: cuda.Args = .{};
-                args.add(x);
-                args.add(w.data);
-                args.add(w.scale);
-                args.add(y);
-                args.add(@as(i32, @intCast(M)));
-                args.add(@as(i32, @intCast(N)));
-                args.add(@as(i32, @intCast(K)));
-                const f = if (out_f32) self.f_mxfp8_gemv_f32 else self.f_mxfp8_gemv;
                 const warps: usize = if (N <= 256) 1 else 8;
+                if ((K & 15) == 0 and (M == 1 or M == 4 or M == 5 or M == 6)) {
+                    var args: cuda.Args = .{};
+                    args.add(x); args.add(w.data); args.add(w.scale); args.add(y);
+                    args.add(@as(i32, @intCast(N))); args.add(@as(i32, @intCast(K)));
+                    const f = switch (M) {
+                        1 => if (out_f32) self.f_mxfp8_gemv_f32_m1 else self.f_mxfp8_gemv_m1,
+                        4 => if (out_f32) self.f_mxfp8_gemv_f32_m4 else self.f_mxfp8_gemv_m4,
+                        5 => if (out_f32) self.f_mxfp8_gemv_f32_m5 else self.f_mxfp8_gemv_m5,
+                        else => if (out_f32) self.f_mxfp8_gemv_f32_m6 else self.f_mxfp8_gemv_m6,
+                    };
+                    try launch(f, .{ .x = @intCast((N + warps - 1) / warps) }, .{ .x = @intCast(warps * 32) }, &args, stream);
+                    return;
+                }
+                var args: cuda.Args = .{};
+                args.add(x); args.add(w.data); args.add(w.scale); args.add(y);
+                args.add(@as(i32, @intCast(M))); args.add(@as(i32, @intCast(N))); args.add(@as(i32, @intCast(K)));
+                const f = if (out_f32) self.f_mxfp8_gemv_f32 else self.f_mxfp8_gemv;
                 try launch(f, .{ .x = @intCast((N + warps - 1) / warps) }, .{ .x = @intCast(warps * 32) }, &args, stream);
                 return;
             }
@@ -329,16 +373,25 @@ pub const Kernels = struct {
 
     pub fn linearBf16Ptr(self: *const Kernels, x: abi.DevicePtr, w: abi.DevicePtr, y: abi.DevicePtr, M: usize, N: usize, K: usize, out_f32: bool, stream: cuda.Stream) !void {
         if (M <= 8) {
-            var args: cuda.Args = .{};
-            args.add(x);
-            args.add(w);
-            args.add(y);
-            args.add(@as(i32, @intCast(M)));
-            args.add(@as(i32, @intCast(N)));
-            args.add(@as(i32, @intCast(K)));
-            const f = if (out_f32) self.f_bf16_gemv_f32 else self.f_bf16_gemv;
             const warps: usize = if (N <= 256) 1 else 8;
+            if ((K & 7) == 0 and (M == 1 or M == 4 or M == 5 or M == 6)) {
+                var args: cuda.Args = .{};
+                args.add(x); args.add(w); args.add(y);
+                args.add(@as(i32, @intCast(N))); args.add(@as(i32, @intCast(K)));
+                const f = switch (M) {
+                    1 => if (out_f32) self.f_bf16_gemv_f32_m1 else self.f_bf16_gemv_m1,
+                    4 => if (out_f32) self.f_bf16_gemv_f32_m4 else self.f_bf16_gemv_m4,
+                    5 => if (out_f32) self.f_bf16_gemv_f32_m5 else self.f_bf16_gemv_m5,
+                    else => if (out_f32) self.f_bf16_gemv_f32_m6 else self.f_bf16_gemv_m6,
+                };
                 try launch(f, .{ .x = @intCast((N + warps - 1) / warps) }, .{ .x = @intCast(warps * 32) }, &args, stream);
+                return;
+            }
+            var args: cuda.Args = .{};
+            args.add(x); args.add(w); args.add(y);
+            args.add(@as(i32, @intCast(M))); args.add(@as(i32, @intCast(N))); args.add(@as(i32, @intCast(K)));
+            const f = if (out_f32) self.f_bf16_gemv_f32 else self.f_bf16_gemv;
+            try launch(f, .{ .x = @intCast((N + warps - 1) / warps) }, .{ .x = @intCast(warps * 32) }, &args, stream);
             return;
         }
         const out_dt: cuda.cublaslt.DataType = if (out_f32) .f32 else .bf16;
@@ -357,6 +410,50 @@ pub const Kernels = struct {
         }, self.lt_workspace.len);
         defer g.deinit();
         try g.run(1.0, w, x, 0.0, y, self.lt_workspace.ptr, self.lt_workspace.len, stream.handle);
+    }
+
+
+    pub fn linearBf16Fused6M4(
+        self: *const Kernels, x: abi.DevicePtr,
+        w0: abi.DevicePtr, y0: abi.DevicePtr, n0: usize,
+        w1: abi.DevicePtr, y1: abi.DevicePtr, n1: usize,
+        w2: abi.DevicePtr, y2: abi.DevicePtr, n2: usize,
+        w3: abi.DevicePtr, y3: abi.DevicePtr, n3: usize,
+        w4: abi.DevicePtr, y4: abi.DevicePtr, n4: usize,
+        w5: abi.DevicePtr, y5: abi.DevicePtr, n5: usize,
+        K: usize, stream: cuda.Stream,
+    ) !void {
+        const tot = n0 + n1 + n2 + n3 + n4 + n5;
+        var args: cuda.Args = .{};
+        args.add(x);
+        args.add(w0); args.add(y0); args.add(@as(i32, @intCast(n0)));
+        args.add(w1); args.add(y1); args.add(@as(i32, @intCast(n1)));
+        args.add(w2); args.add(y2); args.add(@as(i32, @intCast(n2)));
+        args.add(w3); args.add(y3); args.add(@as(i32, @intCast(n3)));
+        args.add(w4); args.add(y4); args.add(@as(i32, @intCast(n4)));
+        args.add(w5); args.add(y5); args.add(@as(i32, @intCast(n5)));
+        args.add(@as(i32, @intCast(K)));
+        const warps: usize = if (tot <= 256) 1 else 8;
+        try launch(self.f_bf16_gemv_m4_fused6, .{ .x = @intCast((tot + warps - 1) / warps) }, .{ .x = @intCast(warps * 32) }, &args, stream);
+    }
+
+    pub fn linearMxfp8Fused4M4(
+        self: *const Kernels, x: abi.DevicePtr,
+        w0: LinearWeight, y0: abi.DevicePtr, n0: usize,
+        w1: LinearWeight, y1: abi.DevicePtr, n1: usize,
+        w2: LinearWeight, y2: abi.DevicePtr, n2: usize,
+        w3: LinearWeight, y3: abi.DevicePtr, n3: usize,
+        K: usize, stream: cuda.Stream,
+    ) !void {
+        const tot = n0 + n1 + n2 + n3;
+        var args: cuda.Args = .{};
+        args.add(x);
+        args.add(w0.data); args.add(w0.scale); args.add(y0); args.add(@as(i32, @intCast(n0)));
+        args.add(w1.data); args.add(w1.scale); args.add(y1); args.add(@as(i32, @intCast(n1)));
+        args.add(w2.data); args.add(w2.scale); args.add(y2); args.add(@as(i32, @intCast(n2)));
+        args.add(w3.data); args.add(w3.scale); args.add(y3); args.add(@as(i32, @intCast(n3)));
+        args.add(@as(i32, @intCast(K)));
+        try launch(self.f_mxfp8_gemv_m4_fused4, .{ .x = @intCast((tot + 7) / 8) }, .{ .x = 256 }, &args, stream);
     }
 
     pub fn clampedRelu2(self: *const Kernels, in_ptr: abi.DevicePtr, out_ptr: abi.DevicePtr, numel: usize, clamp_scale: f32, stream: cuda.Stream) !void {
@@ -563,7 +660,7 @@ pub const Kernels = struct {
         args.add(u_count); args.add(u_mask); args.add(u_slots);
         args.add(u_w1); args.add(u_s1); args.add(u_w2); args.add(u_s2);
         args.add(@as(i32, @intCast(T))); args.add(@as(i32, @intCast(topk)));
-        try launch(self.f_moe_group_unique_resident, .{ .x = 1 }, .{ .x = 64 }, &args, stream);
+        try launch(self.f_moe_group_unique_resident, .{ .x = 1 }, .{ .x = 128 }, &args, stream);
     }
 
     pub fn moeMxfp4Fc1Grouped(self: *const Kernels, x_latent: abi.DevicePtr, u_count: abi.DevicePtr, u_mask: abi.DevicePtr, u_slots: abi.DevicePtr, u_w1: abi.DevicePtr, u_s1: abi.DevicePtr, mid_out: abi.DevicePtr, max_u: usize, H_exp: usize, D_lat: usize, clamp_scale: f32, stream: cuda.Stream) !void {
@@ -601,7 +698,7 @@ pub const Kernels = struct {
         args.add(mid_out);
         args.add(@as(i32, @intCast(H_exp))); args.add(@as(i32, @intCast(D_lat)));
         args.add(@as(i32, @intCast(topk))); args.add(clamp_scale);
-        try launch(self.f_moe_mxfp4_fc1_prefill, .{ .x = @intCast((H_exp + 7) / 8), .y = 512 }, .{ .x = 256 }, &args, stream);
+        try launch(self.f_moe_mxfp4_fc1_prefill, .{ .x = @intCast((H_exp + 63) / 64), .y = 512 }, .{ .x = 128 }, &args, stream);
     }
 
     pub fn moeMxfp4Fc2Prefill(self: *const Kernels, mid_in: abi.DevicePtr, active_exps: abi.DevicePtr, active_count: abi.DevicePtr, exp_offsets: abi.DevicePtr, sorted_slots: abi.DevicePtr, base_w2: abi.DevicePtr, stride_w2: usize, base_s2: abi.DevicePtr, stride_s2: usize, topk_weights: abi.DevicePtr, moe_part: abi.DevicePtr, D_lat: usize, H_exp: usize, stream: cuda.Stream) !void {
@@ -612,7 +709,7 @@ pub const Kernels = struct {
         args.add(base_s2); args.add(@as(u64, @intCast(stride_s2)));
         args.add(topk_weights); args.add(moe_part);
         args.add(@as(i32, @intCast(D_lat))); args.add(@as(i32, @intCast(H_exp)));
-        try launch(self.f_moe_mxfp4_fc2_prefill, .{ .x = @intCast((D_lat + 7) / 8), .y = 512 }, .{ .x = 256 }, &args, stream);
+        try launch(self.f_moe_mxfp4_fc2_prefill, .{ .x = @intCast((D_lat + 63) / 64), .y = 512 }, .{ .x = 128 }, &args, stream);
     }
 
     pub fn signedFwht256Bf16(self: *const Kernels, x: abi.DevicePtr, n_vecs: usize, K: usize, stream: cuda.Stream) !void {
@@ -704,14 +801,14 @@ pub const Kernels = struct {
         args.add(@as(i32, @intCast(T_topk))); args.add(@as(i32, @intCast(topk)));
         args.add(@as(i32, @intCast(H_exp))); args.add(@as(i32, @intCast(D_lat)));
         args.add(clamp_scale);
-        try launch(self.f_moe_h3_fc1_act, .{ .x = @intCast((H_exp + 7) / 8), .y = @intCast(T_topk) }, .{ .x = 256 }, &args, stream);
+        try launch(self.f_moe_h3_fc1_act, .{ .x = @intCast((H_exp + 31) / 32), .y = @intCast(T_topk) }, .{ .x = 256 }, &args, stream);
     }
 
     pub fn moeH3Fc2Part(self: *const Kernels, mid_in: abi.DevicePtr, w2_ptrs: abi.DevicePtr, s2_ptrs: abi.DevicePtr, topk_weights: abi.DevicePtr, moe_part: abi.DevicePtr, T_topk: usize, D_lat: usize, H_exp: usize, stream: cuda.Stream) !void {
         var args: cuda.Args = .{};
         args.add(mid_in); args.add(w2_ptrs); args.add(s2_ptrs); args.add(topk_weights); args.add(moe_part);
         args.add(@as(i32, @intCast(T_topk))); args.add(@as(i32, @intCast(D_lat))); args.add(@as(i32, @intCast(H_exp)));
-        try launch(self.f_moe_h3_fc2_part, .{ .x = @intCast((D_lat + 7) / 8), .y = @intCast(T_topk) }, .{ .x = 256 }, &args, stream);
+        try launch(self.f_moe_h3_fc2_part, .{ .x = @intCast((D_lat + 15) / 16), .y = @intCast(T_topk) }, .{ .x = 256 }, &args, stream);
     }
 
     pub fn moeH3Fc1Grouped(self: *const Kernels, x_latent: abi.DevicePtr, u_count: abi.DevicePtr, u_mask: abi.DevicePtr, u_slots: abi.DevicePtr, u_w1: abi.DevicePtr, u_s1: abi.DevicePtr, mid_out: abi.DevicePtr, max_u: usize, H_exp: usize, D_lat: usize, clamp_scale: f32, stream: cuda.Stream) !void {
@@ -741,7 +838,7 @@ pub const Kernels = struct {
         args.add(mid_out);
         args.add(@as(i32, @intCast(H_exp))); args.add(@as(i32, @intCast(D_lat))); args.add(@as(i32, @intCast(topk)));
         args.add(clamp_scale);
-        try launch(self.f_moe_h3_fc1_prefill, .{ .x = @intCast((H_exp + 7) / 8), .y = 512 }, .{ .x = 256 }, &args, stream);
+        try launch(self.f_moe_h3_fc1_prefill, .{ .x = @intCast((H_exp + 63) / 64), .y = 512 }, .{ .x = 128 }, &args, stream);
     }
 
     pub fn moeH3Fc2Prefill(self: *const Kernels, mid_in: abi.DevicePtr, active_exps: abi.DevicePtr, active_count: abi.DevicePtr, exp_offsets: abi.DevicePtr, sorted_slots: abi.DevicePtr, base_w2: abi.DevicePtr, stride_w2: usize, base_s2: abi.DevicePtr, stride_s2: usize, topk_weights: abi.DevicePtr, moe_part: abi.DevicePtr, D_lat: usize, H_exp: usize, stream: cuda.Stream) !void {
@@ -752,6 +849,6 @@ pub const Kernels = struct {
         args.add(base_s2); args.add(@as(u64, @intCast(stride_s2)));
         args.add(topk_weights); args.add(moe_part);
         args.add(@as(i32, @intCast(D_lat))); args.add(@as(i32, @intCast(H_exp)));
-        try launch(self.f_moe_h3_fc2_prefill, .{ .x = @intCast((D_lat + 7) / 8), .y = 512 }, .{ .x = 256 }, &args, stream);
+        try launch(self.f_moe_h3_fc2_prefill, .{ .x = @intCast((D_lat + 63) / 64), .y = 512 }, .{ .x = 128 }, &args, stream);
     }
 };
