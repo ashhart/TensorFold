@@ -96,6 +96,7 @@ const linux_deepseek = [_][]const u8{
 
 const linux_fast = [_][]const u8{
     "test-mode-sampling-host",
+    "test-edit-copy-drafter-host",
     "test-zero-trust-host",
     "test-cow-prefix-host",
     "test-bos-sink-guard-host",
@@ -407,6 +408,7 @@ const macos_deepseek = [_][]const u8{
 
 const macos_fast = [_][]const u8{
     "test-mode-sampling-host",
+    "test-edit-copy-drafter-host",
     "test-zero-trust-host",
     "test-cow-prefix-host",
     "test-cow-prefix-tree-host",
