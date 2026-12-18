@@ -204,7 +204,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         defer load_pool.pop();
         const load_q = try gpu.device.queue();
         defer load_q.deinit();
-        h.shards = try family.shards.Shards.open(gpa, io, gpu.device, o.dir);
+        h.shards = try family.shards.Shards.open(gpa, io, gpu.device, o.dir, private_experts);
         h.graph = try family.graph.Graph.load(gpa, io, o.dir, gpu.device, load_q, h.shards.?.source(), .{
             .load_mtp = use_mtp,
             .build_shortlist = use_shortlist,

@@ -50,6 +50,7 @@ pub const Packer = struct {
     gpa: std.mem.Allocator,
     device: mtl.Device,
     owned: *Owned,
+    src: ?store.Source = null,
     blits: std.ArrayList(BlitJob) = .empty,
     staging: std.ArrayList(mtl.Buffer) = .empty,
     small_buf: ?mtl.Buffer = null,
@@ -136,6 +137,7 @@ pub const Packer = struct {
         for (p.staging.items) |b| b.deinit();
         p.staging.clearRetainingCapacity();
         p.blits.clearRetainingCapacity();
+        if (p.src) |s| s.flushed(false);
     }
 
     pub fn flush(p: *Packer, queue: mtl.Queue) !void {

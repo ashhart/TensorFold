@@ -344,7 +344,7 @@ pub const Model = struct {
         };
         errdefer m.deinit();
 
-        var packer = Packer{ .gpa = gpa, .device = device, .owned = &m.owned };
+        var packer = Packer{ .gpa = gpa, .device = device, .owned = &m.owned, .src = src };
         defer packer.deinit();
 
         var b: [160]u8 = undefined;
@@ -472,6 +472,7 @@ pub const Model = struct {
         }
 
         try packer.flush(queue);
+        src.flushed(true);
         if (opts.lbf11_k) |lk| {
             try lbf11_pack.packModel(gpa, device, queue, lk, &m);
             if (m.head.lm_head.lbf11 == null or m.head.draft_head.lbf11 == null) return error.MissingPackedHead;

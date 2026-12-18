@@ -4,6 +4,8 @@ const mtl = @import("metal");
 const st = @import("core_bridge").safetensors;
 const config = @import("config.zig");
 const store = @import("store.zig");
+const sys = @import("sys").c;
+const Stage = @import("shard_stage.zig").Stage(mtl.Device, mtl.Buffer, mtl.ResourceOptions.shared);
 
 const Entry = struct {
     offset: usize,
@@ -16,6 +18,7 @@ const Entry = struct {
 const File = struct {
     path: [:0]const u8,
     map: ?mtl.MappedFile = null,
+    fd: ?sys.fd_t = null, // staged reads
     buffer: ?mtl.Buffer = null,
     entries: std.StringHashMapUnmanaged(Entry) = .empty,
 };
@@ -29,12 +32,17 @@ fn isTextTensor(name: []const u8) bool {
     return true;
 }
 
-fn parseShardHeader(a: std.mem.Allocator, bytes: []const u8) !std.StringHashMapUnmanaged(Entry) {
-    if (bytes.len < 8) return error.BadSafetensors;
-    const header_len = try st.headerSize(std.mem.readInt(u64, bytes[0..8], .little), bytes.len);
-    const data = 8 + header_len;
+/// Bytes before the first tensor, from a file's first 8 and its size.
+fn dataStart(first: *const [8]u8, size: usize) !usize {
+    const data = 8 + try st.headerSize(std.mem.readInt(u64, first, .little), size);
     if (data % 8 != 0) return error.MisalignedShard;
-    const header = try st.parseHeader(a, bytes[8..data], bytes.len - data);
+    return data;
+}
+
+/// `bytes`: the file up to its first tensor.
+fn parseShardHeader(a: std.mem.Allocator, bytes: []const u8, size: usize) !std.StringHashMapUnmanaged(Entry) {
+    const data = bytes.len;
+    const header = try st.parseHeader(a, bytes[8..], size - data);
     var out: std.StringHashMapUnmanaged(Entry) = .empty;
     for (header.keys(), header.values()) |key, value| {
         if (!isTextTensor(key)) continue;
@@ -58,6 +66,16 @@ fn parseShardHeader(a: std.mem.Allocator, bytes: []const u8) !std.StringHashMapU
     return out;
 }
 
+fn readAll(fd: sys.fd_t, to: []u8, at: usize) !void {
+    var done: usize = 0;
+    while (done < to.len) {
+        const n = sys.pread(fd, to.ptr + done, @min(to.len - done, 1 << 30), @intCast(at + done));
+        if (n < 0 and std.posix.errno(n) == .INTR) continue;
+        if (n <= 0) return error.ShardRead;
+        done += @intCast(n);
+    }
+}
+
 pub const Shards = struct {
     gpa: std.mem.Allocator,
     arena: std.heap.ArenaAllocator,
@@ -66,9 +84,12 @@ pub const Shards = struct {
     cfg: config.Config = .{},
     files: std.ArrayList(File) = .empty,
     where: std.StringHashMapUnmanaged(u32) = .empty,
+    /// Tensors are read into staging memory for a copy, past the file cache; null: the files are mapped for the GPU.
+    stage: ?Stage = null,
 
-    pub fn open(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, dir: []const u8) !Shards {
+    pub fn open(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, dir: []const u8, staged: bool) !Shards {
         var s = Shards{ .gpa = gpa, .arena = std.heap.ArenaAllocator.init(gpa), .device = device };
+        if (staged) s.stage = .{ .a = gpa, .device = device };
         errdefer s.deinit();
         const a = s.arena.allocator();
         s.dir = try a.dupe(u8, dir);
@@ -109,18 +130,41 @@ pub const Shards = struct {
 
     fn loadFile(s: *Shards, i: u32) !*File {
         const f = &s.files.items[i];
-        if (f.buffer != null) return f;
+        if (f.buffer != null or f.fd != null) return f;
         const a = s.arena.allocator();
+        if (s.stage != null) {
+            const fd = sys.open(f.path, .{ .ACCMODE = .RDONLY });
+            if (fd < 0) return error.ShardOpen;
+            errdefer _ = sys.close(fd);
+            _ = sys.fcntl(fd, sys.F.NOCACHE, @as(c_int, 1)); // else the file cache holds the model a second time
+            const end = sys.lseek(fd, 0, sys.SEEK.END);
+            if (end < 8) return error.BadSafetensors;
+            const size: usize = @intCast(end);
+            var first: [8]u8 = undefined;
+            try readAll(fd, &first, 0);
+            const head = try s.gpa.alloc(u8, try dataStart(&first, size));
+            defer s.gpa.free(head);
+            try readAll(fd, head, 0);
+            f.entries = try parseShardHeader(a, head, size);
+            f.fd = fd;
+            return f;
+        }
         const map = try mtl.MappedFile.open(f.path);
         errdefer map.deinit();
-        f.entries = try parseShardHeader(a, map.bytes[0..map.size]);
+        if (map.size < 8) return error.BadSafetensors;
+        f.entries = try parseShardHeader(a, map.bytes[0..try dataStart(map.bytes[0..8], map.size)], map.size);
         f.buffer = try s.device.bufferNoCopy(map.bytes.ptr, map.bytes.len, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
         f.map = map;
         return f;
     }
 
     pub fn source(s: *Shards) store.Source {
-        return .{ .ptr = s, .getFn = getFn };
+        return .{ .ptr = s, .getFn = getFn, .flushedFn = flushed };
+    }
+
+    fn flushed(ptr: *anyopaque, last: bool) void {
+        const s: *Shards = @ptrCast(@alignCast(ptr));
+        if (s.stage) |*stage| if (last) stage.deinit() else stage.flushed();
     }
 
     fn getFn(ptr: *anyopaque, name: []const u8, dtype: store.DType, shape: []const u32, optional: bool) anyerror!?store.Tensor {
@@ -142,8 +186,13 @@ pub const Shards = struct {
             .u8 => .u8,
             else => return error.UnsupportedDType,
         };
+        const ref: store.Ref = if (s.stage) |*stage| blk: {
+            const part = try stage.take(e.bytes);
+            try readAll(f.fd.?, part.bytes, e.offset);
+            break :blk .{ .buf = part.buf, .off = part.off };
+        } else .{ .buf = f.buffer.?, .off = e.offset };
         const t = store.Tensor{
-            .ref = .{ .buf = f.buffer.?, .off = e.offset },
+            .ref = ref,
             .dtype = dt,
             .shape = e.shape,
             .rank = e.rank,
@@ -175,7 +224,9 @@ pub const Shards = struct {
         for (s.files.items) |*f| {
             if (f.buffer) |b| b.deinit();
             if (f.map) |*m| m.deinit();
+            if (f.fd) |fd| _ = sys.close(fd);
         }
+        if (s.stage) |*stage| stage.deinit();
         s.arena.deinit();
     }
 };

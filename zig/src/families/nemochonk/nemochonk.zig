@@ -2,6 +2,7 @@
 pub const config = @import("config.zig");
 pub const store = @import("store.zig");
 pub const shards = @import("shards.zig");
+pub const shard_stage = @import("shard_stage.zig");
 pub const kernels = @import("kernels.zig");
 pub const weights = @import("weights.zig");
 pub const graph = @import("graph.zig");
@@ -35,4 +36,5 @@ test {
     _ = dflash2;
     _ = @import("dflash2_test.zig");
     _ = @import("backend_test.zig");
+    _ = shard_stage;
 }
