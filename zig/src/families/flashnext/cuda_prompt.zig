@@ -141,6 +141,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 e.round_graph = .{};
                 e.graphs = .{};
                 e.loop = null;
+                e.ahead = .{}; // created memory is undefined: no gather in flight
                 errdefer for (e.layers[0..e.n_layers]) |*l| l.free(gpa);
                 e.model_dir = try gpa.dupe(u8, model_dir);
                 errdefer gpa.free(e.model_dir);
