@@ -138,6 +138,55 @@ __device__ __forceinline__ uint32_t ld_nc_evict_last32(const void* p) {
 #endif
 }
 
+__device__ __forceinline__ uint2 ld_u2_evict_last(const void* p) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+    uint64_t pol;
+    asm volatile("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;\n" : "=l"(pol));
+    uint2 r;
+    asm volatile("ld.global.L2::cache_hint.v2.u32 {%0, %1}, [%2], %3;\n"
+                 : "=r"(r.x), "=r"(r.y) : "l"(p), "l"(pol) : "memory");
+    return r;
+#else
+    return *reinterpret_cast<const uint2*>(p);
+#endif
+}
+
+__device__ __forceinline__ float4 ld_f4_evict_last(const void* p) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+    uint64_t pol;
+    asm volatile("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;\n" : "=l"(pol));
+    float4 r;
+    asm volatile("ld.global.L2::cache_hint.v4.f32 {%0, %1, %2, %3}, [%4], %5;\n"
+                 : "=f"(r.x), "=f"(r.y), "=f"(r.z), "=f"(r.w) : "l"(p), "l"(pol) : "memory");
+    return r;
+#else
+    return *reinterpret_cast<const float4*>(p);
+#endif
+}
+
+__device__ __forceinline__ uint2 ld_u2_nc_evict_first(const void* p) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+    const uint64_t pol = ld_nc_evict_pol();
+    uint2 r;
+    asm volatile("ld.global.nc.L1::no_allocate.L2::cache_hint.v2.u32 {%0, %1}, [%2], %3;\n"
+                 : "=r"(r.x), "=r"(r.y) : "l"(p), "l"(pol));
+    return r;
+#else
+    return ld_nc2(p);
+#endif
+}
+
+__device__ __forceinline__ void st_u2_evict_last(void* p, uint2 v) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+    uint64_t pol;
+    asm volatile("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;\n" : "=l"(pol));
+    asm volatile("st.global.L2::cache_hint.v2.u32 [%0], {%1, %2}, %3;\n"
+                 :: "l"(p), "r"(v.x), "r"(v.y), "l"(pol) : "memory");
+#else
+    *reinterpret_cast<uint2*>(p) = v;
+#endif
+}
+
 #endif
 
 } // namespace tf_common
