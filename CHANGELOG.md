@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: add deterministic speculative draft-tree topology pruner, ancestor masks, and concurrency-aware budget allocator.
+
+- Added a deterministic cross-vendor swarm router with exactness-seal pinning, safe lease cleanup, and strict cache-bypass audit header parsing.
+
 - core: add tool-call boilerplate prewarm planner and bounded loop guard (#10056)
 
 - core(graph_tp): add CUDA-graph-safe fixed-order TP AllReduce protocol and C1 pipeline planner (#10001)
