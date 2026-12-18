@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 CUDA: admit mixed-width MTP EXL3 layers (`k2` up to 16) via the existing grouped `{2,16}` kernel while keeping `k2<=12` dispatch unchanged (fixes #10310).
+
 drama3: add chunked codec path with drained reuse and lane-attributed errors
 
 perf(hip): pair gfx1151 affine WMMA prefill row tiles
