@@ -1,4 +1,4 @@
-// SM120 4-warp collaborative sliding-window decode attention (BF16 KV, 37.25 KiB smem = 2 CTAs/SM).
+// SM120 4-warp collaborative sliding-window decode attention (BF16 KV, 36.25 KiB smem = 2 CTAs/SM).
 namespace ink2 {
 
 __device__ __forceinline__ void attnSlideV2(const uint16_t* __restrict__ q, const uint16_t* __restrict__ kc,
@@ -10,7 +10,6 @@ __device__ __forceinline__ void attnSlideV2(const uint16_t* __restrict__ q, cons
     __shared__ __align__(16) uint16_t vs[kKeys * kPad];
     __shared__ float sh_mx[4][16];
     __shared__ uint32_t sh_p[8][32][2];
-    __shared__ float sh_l[4][32][2];
 
     const int2 tile = tiles[blockIdx.x];
     const Seg s = segs[tile.x];
@@ -91,22 +90,15 @@ __device__ __forceinline__ void attnSlideV2(const uint16_t* __restrict__ q, cons
             alpha[i] = exp2f(m[i] - mu[i]);
             m[i] = mn;
         }
-        float lw[2] = {0.0f, 0.0f};
 #pragma unroll
         for (int jj = 0; jj < 2; ++jj) {
             const int j = 2 * warp + jj;
             uint16_t pv[4];
 #pragma unroll
-            for (int e = 0; e < 4; ++e) {
-                const int i = e >> 1;
-                pv[e] = tobf(exp2f(sc[jj][e] - mu[i]));
-                lw[i] += bf(pv[e]);
-            }
+            for (int e = 0; e < 4; ++e) pv[e] = tobf(exp2f(sc[jj][e] - mu[e >> 1]));
             sh_p[j][lane][0] = pack(pv[0], pv[1]);
             sh_p[j][lane][1] = pack(pv[2], pv[3]);
         }
-        sh_l[warp][lane][0] = lw[0];
-        sh_l[warp][lane][1] = lw[1];
 #pragma unroll
         for (int nl = 0; nl < 4; ++nl) {
             acc[nl][0] *= alpha[0];
@@ -116,10 +108,17 @@ __device__ __forceinline__ void attnSlideV2(const uint16_t* __restrict__ q, cons
         }
         __syncthreads();
 
+        // The denominator in tf_ink2_attn's order: scale l first, then add each row's 16 probabilities in j, e order.
         if (warp == 0) {
+            l[0] *= alpha[0];
+            l[1] *= alpha[1];
 #pragma unroll
-            for (int i = 0; i < 2; ++i) {
-                l[i] = l[i] * alpha[i] + sh_l[0][lane][i] + sh_l[1][lane][i] + sh_l[2][lane][i] + sh_l[3][lane][i];
+            for (int j = 0; j < 8; ++j) {
+                const uint32_t p0 = sh_p[j][lane][0], p1 = sh_p[j][lane][1];
+                l[0] += bf(static_cast<uint16_t>(p0 & 0xffffu));
+                l[0] += bf(static_cast<uint16_t>(p0 >> 16));
+                l[1] += bf(static_cast<uint16_t>(p1 & 0xffffu));
+                l[1] += bf(static_cast<uint16_t>(p1 >> 16));
             }
         }
 
