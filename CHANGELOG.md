@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Wire exactness-sealed autotune profile receipt summaries (`tensorfold tune --summary`, `--show`, `--verify-profile`) and optional `/v1/status` live Silicon Ceiling % / Exactness Seal / Auto-Tuned Receipt telemetry into `tensorfold top` (#10389)
+
 - Desktop app: add hardware memory-fit and 100% Exact (FP16/BF16 KV) badges to the model picker, model cards, and inspector, and fix pre-existing app TypeScript and unit test regressions. (#10449)
 
 - feat(web): add live speculative acceptance, prefix-cache hit ratio, and per-phase queue HUD on Monitor (#10448)
