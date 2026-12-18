@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: add 100% bit-exact lossless BF16/FP16 KV page compression codec.
+
 - Core: add deterministic MoE expert hot-set prefetch and residency planner.
 
 - Core: add deterministic 3-state multi-model warm pool and sleep/wake VRAM residency planner.
