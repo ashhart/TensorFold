@@ -1,4 +1,4 @@
-//! `tensorfold top`: live terminal telemetry HUD polling /health, /metrics, and /v1/models.
+//! `tensorfold top`: live terminal telemetry HUD polling /health, /metrics, /v1/models, and optional /v1/status.
 
 const std = @import("std");
 const render = @import("top_hud_render.zig");
@@ -13,6 +13,10 @@ pub const normalizeFormat = render.normalizeFormat;
 pub const inferFormatFromModel = render.inferFormatFromModel;
 pub const parseHealthJson = render.parseHealthJson;
 pub const parseModelsJson = render.parseModelsJson;
+pub const roofline = render.roofline;
+pub const SealState = roofline.SealState;
+pub const RooflineState = roofline.State;
+pub const parseStatusJson = roofline.parseStatusJson;
 
 pub const default_host = "127.0.0.1";
 pub const default_port: u16 = 8080;
@@ -380,12 +384,24 @@ pub fn parseMetricsText(a: Allocator, snap: *Snapshot, body: []const u8) Allocat
 
 /// Combines optional `/health`, `/metrics`, and `/v1/models` bodies into one normalized Snapshot.
 pub fn buildSnapshot(a: Allocator, health_body: ?[]const u8, metrics_body: ?[]const u8, models_body: ?[]const u8) Allocator.Error!Snapshot {
+    return buildSnapshotWithStatus(a, health_body, metrics_body, models_body, null);
+}
+
+/// Combines optional `/health`, `/metrics`, `/v1/models`, and `/v1/status` bodies into one Snapshot.
+pub fn buildSnapshotWithStatus(
+    a: Allocator,
+    health_body: ?[]const u8,
+    metrics_body: ?[]const u8,
+    models_body: ?[]const u8,
+    status_body: ?[]const u8,
+) Allocator.Error!Snapshot {
     var snap = try Snapshot.initEmpty(a);
     errdefer snap.deinit(a);
     if (health_body) |b| _ = try parseHealthJson(a, &snap, b);
     if (models_body) |b| _ = try parseModelsJson(a, &snap, b);
     if (metrics_body) |b| _ = try parseMetricsText(a, &snap, b);
-    if (!snap.health_ok and (snap.metrics_ok or snap.models_ok)) try render.replaceOwned(a, &snap.status, "degraded");
+    if (status_body) |b| _ = try parseStatusJson(a, &snap, b);
+    if (!snap.health_ok and (snap.metrics_ok or snap.models_ok or snap.status_ok)) try render.replaceOwned(a, &snap.status, "degraded");
     return snap;
 }
 
@@ -479,16 +495,16 @@ pub const HttpFetcher = struct {
     }
 };
 
-/// Polls `/health`, `/metrics`, and `/v1/models` once, degrading gracefully when endpoints fail or time out.
+/// Polls `/health`, `/metrics`, `/v1/models`, and optional `/v1/status`, degrading gracefully on failures.
 pub fn pollOnce(a: Allocator, fetcher: Fetcher) Allocator.Error!Snapshot {
-    var bodies: [3]?[]u8 = .{ null, null, null };
+    var bodies: [4]?[]u8 = .{ null, null, null, null };
     defer for (bodies) |mb| if (mb) |b| a.free(b);
-    for ([_][]const u8{ "/health", "/metrics", "/v1/models" }, 0..) |path, idx| {
+    for ([_][]const u8{ "/health", "/metrics", "/v1/models", "/v1/status" }, 0..) |path, idx| {
         if (fetcher.get(a, path)) |r| {
             if (r.status >= 200 and r.status < 300) bodies[idx] = r.body else a.free(r.body);
         } else |_| {}
     }
-    return buildSnapshot(a, bodies[0], bodies[1], bodies[2]);
+    return buildSnapshotWithStatus(a, bodies[0], bodies[1], bodies[2], bodies[3]);
 }
 
 /// Runs the `tensorfold top` render loop against a Fetcher; `max_ticks` bounds loop tests.
@@ -499,7 +515,7 @@ pub fn runWithFetcher(a: Allocator, io: std.Io, out: *std.Io.Writer, err_w: *std
     while (limit == null or tick < limit.?) : (tick += 1) {
         var snap = try pollOnce(a, fetcher);
         defer snap.deinit(a);
-        last_ok = snap.health_ok or snap.metrics_ok or snap.models_ok;
+        last_ok = snap.health_ok or snap.metrics_ok or snap.models_ok or snap.status_ok;
         if (opts.json) {
             const payload = render.renderJson(a, snap) catch {
                 try err_w.writeAll("tensorfold top: refused to serialize non-finite telemetry\n");

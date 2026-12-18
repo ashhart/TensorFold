@@ -1,6 +1,7 @@
 //! Telemetry snapshot model, bounded JSON parsing, TFQ naming, HUD, and strict UTF-8 JSON for `tensorfold top`.
 
 const std = @import("std");
+pub const roofline = @import("top_hud_roofline.zig");
 const Allocator = std.mem.Allocator;
 
 pub const schema_version: u32 = 1;
@@ -61,6 +62,8 @@ pub const Snapshot = struct {
     health_ok: bool = false,
     metrics_ok: bool = false,
     models_ok: bool = false,
+    status_ok: bool = false,
+    roofline: roofline.State = .{},
 
     pub fn initEmpty(a: Allocator) Allocator.Error!Snapshot {
         const status = try a.dupe(u8, "unreachable");
@@ -79,6 +82,7 @@ pub const Snapshot = struct {
 
     pub fn deinit(self: *Snapshot, a: Allocator) void {
         inline for (.{ self.status, self.model, self.format, self.backend, self.device, self.version }) |s| a.free(s);
+        self.roofline.deinit(a);
     }
 };
 
@@ -368,6 +372,7 @@ pub fn parseHealthJson(a: Allocator, snap: *Snapshot, body: []const u8) Allocato
         };
     };
     snap.memory_kind = memoryKindForBackend(snap.backend, snap.memory_used_bytes != null, false, false);
+    try roofline.parseOptionalObject(a, snap, root);
     return true;
 }
 
@@ -410,7 +415,7 @@ fn formatOptF64(buf: []u8, val: ?f64, comptime suffix: []const u8, comptime deci
 }
 
 fn statusLabel(snap: Snapshot) struct { text: []const u8, code: []const u8 } {
-    if (!snap.health_ok and !snap.metrics_ok and !snap.models_ok) return .{ .text = "UNREACHABLE", .code = ansi_bold ++ ansi_red };
+    if (!snap.health_ok and !snap.metrics_ok and !snap.models_ok and !snap.status_ok) return .{ .text = "UNREACHABLE", .code = ansi_bold ++ ansi_red };
     if (snap.parked) return .{ .text = "PARKED", .code = ansi_bold ++ ansi_yellow };
     if (snap.warming) return .{ .text = "WARMING", .code = ansi_bold ++ ansi_yellow };
     if (std.mem.eql(u8, snap.status, "ok")) return .{ .text = "LIVE", .code = ansi_bold ++ ansi_green };
@@ -484,11 +489,12 @@ pub fn renderHud(w: *std.Io.Writer, snap: Snapshot, color: bool) !void {
     });
     try w.print("  Timing  : Cache Restore {s}   vs   Attention {s}\n", .{ formatOptF64(&b1, snap.cache_restore_ms, " ms", 2), formatOptF64(&b2, snap.attention_ms, " ms", 2) });
     try w.print("  Draft   : Acceptance {s}   Mean Draft Len {s}\n", .{ formatOptF64(&b1, snap.draft_acceptance_pct, "%", 1), formatOptF64(&b2, snap.mean_draft_len, " tok/round", 2) });
+    try roofline.renderLine(w, snap, color);
     try writeMemoryLine(w, snap, color);
     try writeRule(w, color, if (color) "\u{2570}" else "+", if (color) "\u{2500}" else "-", if (color) "\u{256f}" else "+");
 }
 
-fn writeJsonString(w: *std.Io.Writer, text: []const u8) RenderError!void {
+pub fn writeJsonString(w: *std.Io.Writer, text: []const u8) RenderError!void {
     w.writeByte('"') catch return error.WriteFailed;
     var i: usize = 0;
     while (i < text.len) {
@@ -577,8 +583,10 @@ pub fn renderJson(a: Allocator, snap: Snapshot) RenderError![]u8 {
         .{ "cache_bytes", snap.memory_cache_bytes }, .{ "used_gib", used_gib },                   .{ "limit_gib", limit_gib },
         .{ "headroom_gib", headroom_gib },           .{ "used_pct", used_pct },
     }) |kv| try writeField(w, true, kv[0], kv[1]);
-    w.print("}},\"endpoints\":{{\"health\":{s},\"metrics\":{s},\"models\":{s}}}}}", .{
-        if (snap.health_ok) "true" else "false", if (snap.metrics_ok) "true" else "false", if (snap.models_ok) "true" else "false",
+    w.writeByte('}') catch return error.WriteFailed;
+    try roofline.writeJsonFields(w, snap);
+    w.print(",\"endpoints\":{{\"health\":{s},\"metrics\":{s},\"models\":{s},\"status\":{s}}}}}", .{
+        if (snap.health_ok) "true" else "false", if (snap.metrics_ok) "true" else "false", if (snap.models_ok) "true" else "false", if (snap.status_ok) "true" else "false",
     }) catch return error.WriteFailed;
     return out.toOwnedSlice();
 }
