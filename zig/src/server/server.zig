@@ -217,7 +217,8 @@ pub const Server = struct {
         srv.eos = try a.dupe(u32, text.eosIds());
         if (text.tokenId(reply_text.channel_markers.close) != null) srv.markers = reply_text.channel_markers;
         const minimax = text.tokenId(reply_text.mm_markers.close) != null;
-        if (minimax) srv.markers = reply_text.mm_markers else if (srv.info.reasoning_optional and std.mem.eql(u8, srv.markers.close, reply_text.think_markers.close)) srv.markers.optional = true;
+        const mistral_think = text.tokenId(reply_text.mistral_markers.close) != null;
+        if (minimax) srv.markers = reply_text.mm_markers else if (mistral_think) srv.markers = reply_text.mistral_markers else if (srv.info.reasoning_optional and std.mem.eql(u8, srv.markers.close, reply_text.think_markers.close)) srv.markers.optional = true;
         srv.close_id = text.tokenId(srv.markers.close);
         srv.recipients = recipient_reply.detect(text);
         const source = text.templateSource();
@@ -243,7 +244,7 @@ pub const Server = struct {
                 srv.think_close = try a.dupe(u32, &.{ end.?, message.?, content.? });
                 srv.think_close_end = end;
             } else srv.info.thinking_budget = false;
-        } else if (text.tokenId(if (minimax) reply_text.mm_markers.close else "</think>")) |end| {
+        } else if (text.tokenId(if (minimax) reply_text.mm_markers.close else if (mistral_think) reply_text.mistral_markers.close else "</think>")) |end| {
             const lead = try text.encode(a, "\n", false);
             const trail = try text.encode(a, "\n\n", false);
             srv.think_close = try std.mem.concat(a, u32, &.{ lead, &.{end}, trail });

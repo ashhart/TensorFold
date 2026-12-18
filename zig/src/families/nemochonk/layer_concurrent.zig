@@ -1,0 +1,340 @@
+//! Concurrent Mixer || Routed Latent Shortcut MoE block encoders for NemoChonk decode.
+const mtl = @import("metal");
+const weights = @import("weights.zig");
+const kernels = @import("kernels.zig");
+const round = @import("round.zig");
+const layer = @import("layer.zig");
+const tree = @import("layer_tree.zig");
+
+const Ctx = layer.Ctx;
+const Ref = kernels.Ref;
+
+pub fn runGdpMoeConcurrent(
+    x: Ctx,
+    e: mtl.ComputeEncoder,
+    gdp_idx: u32,
+    g: *const weights.Gdp,
+    attn_conn: weights.WideConn,
+    ffn_conn: weights.WideConn,
+    ffn_norm: Ref,
+    m: *const weights.Moe,
+    wide_args: kernels.WideArgs,
+) void {
+    const c = x.c;
+    const k = x.k;
+    const sc = x.sc;
+    const H = c.hidden;
+    const rows = sc.rows;
+    if (sc.is_tree) {
+        tree.runGdpMoeTreeConcurrent(x, e, gdp_idx, g, attn_conn, ffn_conn, ffn_norm, m, wide_args);
+        return;
+    }
+    var stage: u8 = 0;
+
+    // Wave 1: GDP qkvg(x_mixer) || MoE gateDown(x_shortcut)
+    layer.encodeGdpProj(x, e, g);
+    layer.encodeMoeGateDown(x, e, m, rows);
+    layer.sync(e);
+
+    // Wave 2+: GDP core overlapped with MoE routed stages (chunkwise NAX prefill, 1-dispatch decode, or fallback).
+    if (sc.gdp_chunk_ok and !sc.force_seq_gdp and k.gdp_chunk_recur_nax != null) {
+        const gst = x.st.gdpState(gdp_idx);
+        const gw = layer.gdpWeightsOf(g);
+        const ca = round.gdpChunkArgs(rows, sc.gdp_chunk_slot, c.norm_eps).args;
+
+        e.setPipeline(k.gdp_chunk_qkv.?);
+        layer.bindRefs(e, .{ sc.ref("qkvg"), sc.ref("gdp_chunk_scr") });
+        e.setValue(gst, 2);
+        e.setValue(gw, 3);
+        e.setValue(ca, 4);
+        e.dispatchGroups(mtl.Size.of(24, ca.nc, 1), mtl.Size.of(128, 1, 1));
+        layer.encodeMoeTopk(x, e, m, rows);
+        layer.sync(e);
+
+        e.setPipeline(k.gdp_chunk_wy.?);
+        e.setBuffer(sc.gdp_chunk_scr, 0, 0);
+        e.setValue(ca, 1);
+        e.dispatchGroups(mtl.Size.of(24, ca.nc, 1), mtl.Size.of(128, 1, 1));
+        layer.stepRoutedStage(x, e, m, rows, &stage);
+        layer.sync(e);
+
+        if (stage == 1) {
+            layer.stepRoutedStage(x, e, m, rows, &stage);
+            layer.sync(e);
+        }
+        // Overlap chunkwise NAX GDP recurrence with routed xp_w1_nax.
+        e.setPipeline(k.gdp_chunk_recur_nax.?);
+        layer.bindRefs(e, .{ sc.ref("qkvg"), sc.ref("gdp_chunk_scr"), sc.ref("gdp_u") });
+        e.setValue(gst, 3);
+        e.setValue(ca, 4);
+        e.dispatchGroups(mtl.Size.of(2, 24, 1), mtl.Size.of(128, 1, 1));
+        layer.stepRoutedStage(x, e, m, rows, &stage);
+        layer.sync(e);
+
+        // Advance tiny GDP tail (onorm -> wo -> wideWriteRead), then overlap shared_w1/w2 with xp_w2_nax/combine!
+        e.setPipeline(k.gdp_onorm);
+        layer.bindRefs(e, .{ sc.ref("gdp_u"), g.o_norm, sc.ref("gdp_y") });
+        e.setValue(ca.eps, 3);
+        e.dispatchGroups(mtl.Size.of(24, ca.rows, 1), mtl.Size.of(32, 1, 1));
+        layer.sync(e);
+
+        k.dense(e, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), false, .{
+            .K = c.gdpOutDim(),
+            .N = H,
+            .rows = rows,
+            .x_stride = c.gdpOutDim(),
+            .y_stride = H,
+        });
+        layer.sync(e);
+
+        k.wideWriteRead(e, sc.ref("streams"), sc.ref("m_out"), null, attn_conn.write_logit, attn_conn.ret_logit, ffn_conn.read_logit, ffn_norm, sc.ref("x_ffn"), null, null, null, wide_args);
+        layer.sync(e);
+
+        layer.encodeMoeSharedW1(x, e, m, rows);
+        layer.stepRoutedStage(x, e, m, rows, &stage);
+        layer.sync(e);
+
+        layer.encodeMoeSharedW2(x, e, m, rows);
+        layer.stepRoutedStage(x, e, m, rows, &stage);
+    } else if (rows <= 16) {
+        k.gdpDec(e, sc.ref("qkvg"), sc.ref("gdp_y"), sc.ref("gseg"), sc.nseg, x.st.gdpState(gdp_idx), layer.gdpWeightsOf(g), .{
+            .log_rows = x.st.limits.log_rows,
+            .eps = c.norm_eps,
+        });
+        layer.encodeMoeTopk(x, e, m, rows);
+        layer.sync(e);
+
+        k.dense(e, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), false, .{
+            .K = c.gdpOutDim(),
+            .N = H,
+            .rows = rows,
+            .x_stride = c.gdpOutDim(),
+            .y_stride = H,
+        });
+        layer.stepRoutedStage(x, e, m, rows, &stage);
+        layer.sync(e);
+
+        k.wideWriteRead(e, sc.ref("streams"), sc.ref("m_out"), null, attn_conn.write_logit, attn_conn.ret_logit, ffn_conn.read_logit, ffn_norm, sc.ref("x_ffn"), null, null, null, wide_args);
+        layer.stepRoutedStage(x, e, m, rows, &stage);
+        layer.sync(e);
+
+        layer.encodeMoeSharedW1(x, e, m, rows);
+        layer.stepRoutedStage(x, e, m, rows, &stage);
+        layer.sync(e);
+
+        layer.encodeMoeSharedW2(x, e, m, rows);
+        layer.stepRoutedStage(x, e, m, rows, &stage);
+    } else {
+        const gst = x.st.gdpState(gdp_idx);
+        const gw = layer.gdpWeightsOf(g);
+        const ga = kernels.GdpArgs{ .log_rows = x.st.limits.log_rows, .eps = c.norm_eps };
+
+        e.setPipeline(k.gdp_conv);
+        layer.bindRefs(e, .{ sc.ref("qkvg"), sc.ref("gdp_gb"), sc.ref("gseg") });
+        e.setValue(gst, 3);
+        e.setValue(gw, 4);
+        e.setValue(ga, 5);
+        e.dispatchGroups(mtl.Size.of(24, sc.nseg, 1), mtl.Size.of(256, 1, 1));
+        layer.encodeMoeTopk(x, e, m, rows);
+        layer.sync(e);
+
+        e.setPipeline(k.gdp_state);
+        layer.bindRefs(e, .{ sc.ref("qkvg"), sc.ref("gdp_gb"), sc.ref("gdp_u"), sc.ref("gseg") });
+        e.setValue(gst, 4);
+        e.setValue(ga, 5);
+        e.dispatchGroups(mtl.Size.of(24 * 4, sc.nseg, 1), mtl.Size.of(128, 1, 1));
+        layer.stepRoutedStage(x, e, m, rows, &stage);
+        layer.sync(e);
+
+        e.setPipeline(k.gdp_onorm);
+        layer.bindRefs(e, .{ sc.ref("gdp_u"), g.o_norm, sc.ref("gdp_y") });
+        e.setValue(ga.eps, 3);
+        e.dispatchGroups(mtl.Size.of(24, rows, 1), mtl.Size.of(32, 1, 1));
+        layer.stepRoutedStage(x, e, m, rows, &stage);
+        layer.sync(e);
+
+        k.dense(e, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), false, .{
+            .K = c.gdpOutDim(),
+            .N = H,
+            .rows = rows,
+            .x_stride = c.gdpOutDim(),
+            .y_stride = H,
+        });
+        layer.stepRoutedStage(x, e, m, rows, &stage);
+        layer.sync(e);
+
+        k.wideWriteRead(e, sc.ref("streams"), sc.ref("m_out"), null, attn_conn.write_logit, attn_conn.ret_logit, ffn_conn.read_logit, ffn_norm, sc.ref("x_ffn"), null, null, null, wide_args);
+        layer.stepRoutedStage(x, e, m, rows, &stage);
+        layer.sync(e);
+
+        layer.encodeMoeSharedW1(x, e, m, rows);
+        layer.stepRoutedStage(x, e, m, rows, &stage);
+        layer.sync(e);
+
+        layer.encodeMoeSharedW2(x, e, m, rows);
+        layer.stepRoutedStage(x, e, m, rows, &stage);
+    }
+
+    while (stage < 6) {
+        layer.sync(e);
+        layer.stepRoutedStage(x, e, m, rows, &stage);
+    }
+}
+
+/// Optional residual bridge between DSA (`m_out`) and shared FFN (`x_ffn`): target blocks use `wideWriteRead`.
+pub const FfnBridge = union(enum) {
+    wide: struct { attn_conn: weights.WideConn, ffn_conn: weights.WideConn, ffn_norm: Ref },
+    mtp: struct { ffn_norm: Ref },
+};
+
+/// Concurrent DSA + FFN Bridge + Latent Shortcut MoE (used for target DSA+MoE blocks AND MTP layer!). Overlaps
+pub fn runDsaMoeConcurrent(
+    x: Ctx,
+    e: mtl.ComputeEncoder,
+    d: *const weights.Dsa,
+    kv_cache: mtl.Buffer,
+    ix_cache: mtl.Buffer,
+    mrows: Ref,
+    rows: u32,
+    max_pos: u32,
+    use_sparse: bool,
+    bridge: FfnBridge,
+    m: *const weights.Moe,
+    wide_args: kernels.WideArgs,
+) void {
+    const c = x.c;
+    const k = x.k;
+    const sc = x.sc;
+    const H = c.hidden;
+    const has_ix = (d.indexer != null);
+    const qkv_dim = c.dsaQkvDim();
+    const stride = if (has_ix) c.dsaQkvIxDim() else qkv_dim;
+    const q_dim = c.dsaOutDim();
+    const active_len = max_pos + 1;
+    const splits: u32 = if (rows >= 64 or active_len <= 64) 1 else if (active_len <= 256) 4 else 16;
+    const sparse_active = use_sparse and active_len > c.dsa_topk;
+    const dsa_args = kernels.DsaArgs{
+        .rows = rows,
+        .slot_keys = x.st.limits.max_ctx,
+        .topk = c.dsa_topk,
+        .use_sparse = @intFromBool(sparse_active),
+        .splits = splits,
+        .qkv_stride = stride,
+        .has_ix = @intFromBool(has_ix),
+    };
+    var stage: u8 = 0;
+
+    // Wave 1: DSA qkv (+ indexer norms/weights if sparse) || MoE gateDown(x_shortcut)
+    layer.encodeDsaProj(x, e, d, rows, stride);
+    if (d.indexer) |*ix| if (sparse_active) {
+        k.layerNorm(e, sc.ref("x_mixer"), ix.q_input_norm_w, ix.q_input_norm_b, sc.ref("ix_qn"), rows, .{
+            .D = H,
+            .x_stride = H,
+            .y_stride = H,
+            .eps = c.ix_norm_eps,
+        });
+        k.dense(e, sc.ref("x_mixer"), ix.weights_proj, sc.ref("ix_w"), false, .{
+            .K = H,
+            .N = c.ix_heads,
+            .rows = rows,
+            .x_stride = H,
+            .y_stride = c.ix_heads,
+        });
+    };
+    layer.encodeMoeGateDown(x, e, m, rows);
+    layer.sync(e);
+
+    // Wave 2: DSA kv_ix_write (+ ix_wq_b if sparse) || MoE routeTopk [1 TG - FREE!]
+    const ln_w = if (d.indexer) |*ix| ix.k_norm_w else sc.ref("dsa_qkv");
+    const ln_b = if (d.indexer) |*ix| ix.k_norm_b else sc.ref("dsa_qkv");
+    k.dsaKvIxWrite(e, sc.ref("dsa_qkv"), .{ .buf = kv_cache }, ln_w, ln_b, .{ .buf = ix_cache }, mrows, dsa_args);
+    if (d.indexer) |*ix| if (sparse_active) {
+        k.dense(e, sc.ref("ix_qn"), ix.wq_b, sc.ref("ix_q"), false, .{
+            .K = H,
+            .N = c.ix_heads * c.ix_dim,
+            .rows = rows,
+            .x_stride = H,
+            .y_stride = c.ix_heads * c.ix_dim,
+        });
+    };
+    layer.encodeMoeTopk(x, e, m, rows);
+    layer.sync(e);
+
+    // Optional sparse indexer scores/topk waves overlapped with routed MoE stages!
+    if (d.indexer != null and sparse_active) {
+        const s_stride: u32 = (active_len + 15) & ~@as(u32, 15);
+        var rb: u32 = 0;
+        while (rb < rows) {
+            const sub_r = sc.ixSubRows(s_stride, rows - rb);
+            var sub_a = dsa_args;
+            sub_a.rows = sub_r;
+            sub_a.row_base = rb;
+            sub_a.scores_stride = s_stride;
+            k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, mrows, sc.ref("ix_scores"), active_len, sub_a);
+            layer.stepRoutedStage(x, e, m, rows, &stage);
+            layer.sync(e);
+            k.dsaIxTopk(e, sc.ref("ix_scores"), mrows, sc.ref("topk_idx"), sub_a);
+            layer.stepRoutedStage(x, e, m, rows, &stage);
+            layer.sync(e);
+            rb += sub_r;
+        }
+    }
+
+    // Prefill (rows >= 16, non-sparse, splits=1): advance tiny moe_plan so dsaMqaDirect overlaps xp_w1_nax and.
+    const prefill_dsa_sched = (rows >= 16 and !sparse_active and splits == 1 and stage == 0);
+    if (prefill_dsa_sched) {
+        layer.stepRoutedStage(x, e, m, rows, &stage);
+        layer.sync(e);
+        if (stage == 1) {
+            layer.stepRoutedStage(x, e, m, rows, &stage);
+            layer.sync(e);
+        }
+    }
+
+    // DSA MQA attention overlapped with routed MoE!
+    if (splits == 1) {
+        k.dsaMqaDirect(e, sc.ref("dsa_qkv"), .{ .buf = kv_cache }, mrows, sc.ref("topk_idx"), sc.ref("dsa_y"), dsa_args);
+        layer.stepRoutedStage(x, e, m, rows, &stage);
+        layer.sync(e);
+    } else {
+        k.dsaMqaAttend(e, sc.ref("dsa_qkv"), .{ .buf = kv_cache }, mrows, sc.ref("topk_idx"), sc.ref("dsa_partial"), dsa_args);
+        layer.stepRoutedStage(x, e, m, rows, &stage);
+        layer.sync(e);
+        k.dsaMqaMerge(e, sc.ref("dsa_partial"), sc.ref("dsa_y"), dsa_args);
+        layer.stepRoutedStage(x, e, m, rows, &stage);
+        layer.sync(e);
+    }
+
+    // DSA wo(dsa_y -> m_out) (and next routed MoE stage unless deferred to overlap shared_w1 on prefill)
+    k.dense(e, sc.ref("dsa_y"), d.wo, sc.ref("m_out"), false, .{
+        .K = q_dim,
+        .N = H,
+        .rows = rows,
+        .x_stride = q_dim,
+        .y_stride = H,
+    });
+    if (!prefill_dsa_sched) layer.stepRoutedStage(x, e, m, rows, &stage);
+    layer.sync(e);
+
+    // Bridge (m_out -> x_ffn)
+    switch (bridge) {
+        .wide => |wb| k.wideWriteRead(e, sc.ref("streams"), sc.ref("m_out"), null, wb.attn_conn.write_logit, wb.attn_conn.ret_logit, wb.ffn_conn.read_logit, wb.ffn_norm, sc.ref("x_ffn"), null, null, null, wide_args),
+        .mtp => |mb| k.addRmsNorm(e, sc.ref("mtp_res"), sc.ref("m_out"), null, mb.ffn_norm, sc.ref("x_ffn"), wide_args),
+    }
+    if (!prefill_dsa_sched) layer.stepRoutedStage(x, e, m, rows, &stage);
+    layer.sync(e);
+
+    // Shared expert w1 || next routed MoE stage
+    layer.encodeMoeSharedW1(x, e, m, rows);
+    layer.stepRoutedStage(x, e, m, rows, &stage);
+    layer.sync(e);
+
+    // Shared expert w2 || next routed MoE stage
+    layer.encodeMoeSharedW2(x, e, m, rows);
+    layer.stepRoutedStage(x, e, m, rows, &stage);
+
+    while (stage < 6) {
+        layer.sync(e);
+        layer.stepRoutedStage(x, e, m, rows, &stage);
+    }
+}

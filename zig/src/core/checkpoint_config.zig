@@ -39,6 +39,16 @@ pub fn canonicalModelType(model_type: []const u8) []const u8 {
     return model_type;
 }
 
+/// True when `dir/params.json` identifies a Mistral 5 / NemoChonk checkpoint (no config.json required).
+pub fn isMistralLarge5Dir(io: std.Io, dir: []const u8) bool {
+    var buf: [4096]u8 = undefined;
+    const path = std.fmt.bufPrint(&buf, "{s}/params.json", .{dir}) catch return false;
+    const raw = std.Io.Dir.cwd().readFileAlloc(io, path, std.heap.page_allocator, .limited(2 * 1024 * 1024)) catch return false;
+    defer std.heap.page_allocator.free(raw);
+    return std.mem.indexOf(u8, raw, "\"hybrid_layer_pattern\"") != null and
+        std.mem.indexOf(u8, raw, "\"gdp\"") != null;
+}
+
 /// Metadata callers that intentionally have an optional label still use the same file path and bound.
 pub fn optional(a: std.mem.Allocator, io: std.Io, dir: []const u8) ?[]u8 {
     var problem: []const u8 = "";

@@ -7,11 +7,12 @@ const files = @import("hf_text_files.zig");
 const builtin = @import("hf_text_parse.zig").builtIn;
 const eosFor = @import("hf_text.zig").eosIdsFor;
 const KimiText = @import("kimi_text.zig").KimiText;
+const NemochonkText = @import("nemochonk_text.zig").NemochonkText;
 const zonos = @import("zonos_request");
 const Allocator = std.mem.Allocator;
 
 /// How a checkpoint's text is produced: a Jinja template, DeepSeek's encoder, or Kimi's release XTML.
-pub const Kind = enum { template, native_deepseek, native_kimi };
+pub const Kind = enum { template, native_deepseek, native_kimi, native_nemochonk };
 
 /// What a model serves text with, as the values that change its tokens, not the files that name them.
 pub const Identity = struct {
@@ -136,6 +137,7 @@ fn override(io: std.Io, a: Allocator, dir: []const u8) []const u8 {
 pub fn kindOfModel(model_type: []const u8) Kind {
     if (std.mem.eql(u8, model_type, "deepseek_v4") or std.mem.eql(u8, model_type, "deepseek_v41")) return .native_deepseek;
     if (std.mem.eql(u8, model_type, "kimi_k3") or std.mem.eql(u8, model_type, "kimi_k31")) return .native_kimi;
+    if (std.mem.eql(u8, model_type, "mistral_large5") or std.mem.eql(u8, model_type, "nemochonk")) return .native_nemochonk;
     return .template;
 }
 
@@ -149,6 +151,15 @@ fn kindOf(text: model_text.Text, model_type: ?[]const u8) Kind {
 pub fn resolve(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_type: []const u8, template_fixed: bool) !?Identity {
     const own = kindOfModel(model_type);
     const kind: Kind = if (template_fixed and own == .native_deepseek) .template else own;
+    if (kind == .native_nemochonk) {
+        const nc = NemochonkText.load(gpa, io, dir) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return null,
+        };
+        defer nc.deinit();
+        const text = nc.text();
+        return .{ .kind = kind, .tokenizer = nc.identity(), .eos = try a.dupe(u32, text.eosIds()), .structure = structure(io, a, dir) };
+    }
     if (kind == .native_kimi) {
         const kimi = KimiText.load(gpa, io, dir) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
