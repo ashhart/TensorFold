@@ -202,9 +202,16 @@ fn runProfile(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, k: *co
             const p2s = bp + std.mem.alignForward(usize, pairs * 4, 16);
             const bc = p2s + std.mem.alignForward(usize, pairs * 4, 16);
             return .{
-                .act = .{ .buf = buf, .off = 0 }, .xrg = .{ .buf = buf, .off = xrg }, .xru = .{ .buf = buf, .off = xru },
-                .sg = .{ .buf = buf, .off = sg }, .su = .{ .buf = buf, .off = su }, .sd = .{ .buf = buf, .off = act_b },
-                .buckets = .{ .buf = buf, .off = bkt }, .bpairs = .{ .buf = buf, .off = bp }, .p2s = .{ .buf = buf, .off = p2s }, .bcount = .{ .buf = buf, .off = bc },
+                .act = .{ .buf = buf, .off = 0 },
+                .xrg = .{ .buf = buf, .off = xrg },
+                .xru = .{ .buf = buf, .off = xru },
+                .sg = .{ .buf = buf, .off = sg },
+                .su = .{ .buf = buf, .off = su },
+                .sd = .{ .buf = buf, .off = act_b },
+                .buckets = .{ .buf = buf, .off = bkt },
+                .bpairs = .{ .buf = buf, .off = bp },
+                .p2s = .{ .buf = buf, .off = p2s },
+                .bcount = .{ .buf = buf, .off = bc },
             };
         }
     };
@@ -556,20 +563,16 @@ fn runProfile(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, k: *co
             \\   1x lm_head (Q8)   : {d:7.1} ms ({d:4.1}%)
             \\
         , .{
-            tc.label, tot, tps,
-            p63, 100.0 * p63 / tot,
-            m63, 100.0 * m63 / tot,
-            o63, 100.0 * o63 / tot,
-            r68, 100.0 * r68 / tot,
-            sh68, 100.0 * sh68 / tot,
-            e68, 100.0 * e68 / tot,
-            q9, 100.0 * q9 / tot,
-            a9, 100.0 * a9 / tot,
-            lm1, 100.0 * lm1 / tot,
+            tc.label,           tot,               tps,
+            p63,                100.0 * p63 / tot, m63,
+            100.0 * m63 / tot,  o63,               100.0 * o63 / tot,
+            r68,                100.0 * r68 / tot, sh68,
+            100.0 * sh68 / tot, e68,               100.0 * e68 / tot,
+            q9,                 100.0 * q9 / tot,  a9,
+            100.0 * a9 / tot,   lm1,               100.0 * lm1 / tot,
         });
     }
 }
-
 
 const RolloutRecord = struct {
     token_ids: []u32,

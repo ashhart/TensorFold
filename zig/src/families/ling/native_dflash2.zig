@@ -594,10 +594,10 @@ pub const Drafter = struct {
         @compileError("no ling dflash2 scratch buffer " ++ name);
     }
     fn dfPipe(d: *const Drafter, k: DfKernel) mtl.Pipeline {
-        return d.df_pipes[@intFromEnum(k)];
+        return d.df_pipes[@backingInt(k)];
     }
     fn qPipe(d: *const Drafter, k: QKernel) mtl.Pipeline {
-        return d.q_pipes[@intFromEnum(k)];
+        return d.q_pipes[@backingInt(k)];
     }
     fn usesNax(d: *const Drafter) bool {
         return d.nax != null and d.head.whi != null;
