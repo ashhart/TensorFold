@@ -2,7 +2,15 @@
 
 Each release's page on GitHub has its notes and measurements. See [the 1.0.0 release notes](docs/release-notes-1.0.0.md) for the native binary's supported models and migration details. For Desktop installers and changes awaiting a Desktop build, see the [Desktop changelog](app/CHANGELOG.md).
 
-## Unreleased
+## 1.4.6
+
+- Release build privacy check: allow exact non-executable `EM_CUDA` Mercury alias section pairs inside embedded CUDA cubins while keeping strict disjointness and full raw path scanning.
+
+- Mistral 5 NemoChonk (Metal 4): add native 100% bit-exact `nemochonk` family for `NemoChonk-Nano-95B-A7B-Preview` with Tekken v15 tokenization, 3-Householder Gated Delta Product, NoPE DSA sparse MQA with exact BF16 KV, native MXFP4 routed experts, lossless LBF11 dense weights, dynamic Tree-MTP speculative decoding, fused GPU Gumbel sampling, reasoning, `[TOOL_CALLS]` object-argument handling, and official `min_p = 0.005` defaults (#10335; closes #10292).
+
+- Server metrics: expose `requests_prefilling` and `requests_decoding` per-phase Prometheus gauges and `/status` telemetry (#10413; fixes #10159).
+
+- CUDA (`moe_glue`): unify MoE glue dispatch helper cleanly (#10378; carries #8992, thanks @ajensenwaud).
 
 - Wire exactness-sealed autotune profile receipt summaries (`tensorfold tune --summary`, `--show`, `--verify-profile`) and optional `/v1/status` live Silicon Ceiling % / Exactness Seal / Auto-Tuned Receipt telemetry into `tensorfold top` (#10389)
 
@@ -22,7 +30,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - docs(dsv41): add three-GB10 TFQ and DSpark CUDA recipe and TP=3 upstreaming checklist (#10380)
 
-Add native 100% bit-exact Mistral 5 Nano BF16/MXFP4 inference support to the standalone Vulkan engine (`engines/vulkan_tf`).
+- Add native 100% bit-exact Mistral 5 Nano BF16/MXFP4 inference support to the standalone Vulkan engine (`engines/vulkan_tf`).
 
 - dsv41(metal): prune top-512 decode index keys past 16,384 via exact chunk bounds (#5110, thanks @BlivionIaG)
 
@@ -35,8 +43,6 @@ Add native 100% bit-exact Mistral 5 Nano BF16/MXFP4 inference support to the sta
 - qwen4(metal): add opt-in zero-sync MTP chain and adaptive QSA split-K (#10062)
 
 - qwen4(cuda): fuse hyper-connection projections across decode and verify rows (#7816, thanks @aakaash9)
-
-
 
 - qwen,cuda: wire Jacobian lens recording with safe ring and media ownership (#10098, refs #3788)
 
@@ -68,25 +74,13 @@ Add native 100% bit-exact Mistral 5 Nano BF16/MXFP4 inference support to the sta
 
 - core: add slow-disk diagnostic and revision-verified warm weight pool contract (#10079)
 
-
-
-
-
-
-
 - server(router): enforce strict HTTP/1.1 response and chunked framing in relay (carry #10216) (#10300).
 
-build(release): validate ELF section layouts and contain release-paths heuristic exemptions to validated executable/signature spans
+- build(release): validate ELF section layouts and contain release-paths heuristic exemptions to validated executable/signature spans
 
 - ernie5_5: split two-rank DSpark head and Markov picks across vocabulary halves (#8618, thanks @Bizuayeu)
 
-build(release): validate ELF section layouts and contain release-paths heuristic exemptions to validated executable/signature spans
-
-- ernie5_5: split two-rank DSpark head and Markov picks across vocabulary halves (#8618, thanks @Bizuayeu)
-
-
-
-metal(fitq): add native Metal 3.2 FITQ 1.0 dequant/Hadamard GEMV kernels, host oracle, and checked contracts
+- metal(fitq): add native Metal 3.2 FITQ 1.0 dequant/Hadamard GEMV kernels, host oracle, and checked contracts
 
 - Core: add bounded-memory 512K-context SHA-256 exact prefix-block radix index with collision-proof verification.
 
@@ -94,17 +88,13 @@ metal(fitq): add native Metal 3.2 FITQ 1.0 dequant/Hadamard GEMV kernels, host o
 
 - Added a deterministic cross-vendor swarm router with exactness-seal pinning, safe lease cleanup, and strict cache-bypass audit header parsing.
 
-
-
 - core: add tool-call boilerplate prewarm planner and bounded loop guard (#10056)
 
 - core(graph_tp): add CUDA-graph-safe fixed-order TP AllReduce protocol and C1 pipeline planner (#10001)
 
+- core(verify): add 262K-1M full-window exactness qualification matrix and canonical receipt contract
 
-
-core(verify): add 262K-1M full-window exactness qualification matrix and canonical receipt contract
-
-tools(release): add Hugging Face pack-pin integrity and release provenance metadata verifier
+- tools(release): add Hugging Face pack-pin integrity and release provenance metadata verifier
 
 - qwen4(cuda): add opt-in tiled prefill projections with bounded buffer reuse (#7612, thanks @aakaash9)
 
@@ -114,9 +104,7 @@ tools(release): add Hugging Face pack-pin integrity and release provenance metad
 
 - Core: add zero-loss deterministic KV-pool physical page compactor and defragmenter with active-lease safety.
 
-
-
-tools: validate draft and acceptance counts per reply in conformance checks
+- tools: validate draft and acceptance counts per reply in conformance checks
 
 - lanes: respect shared_heads before shared draft budgets and add Flash Next CUDA untimed MTP policy (#8072, thanks @jschmied)
 
@@ -140,8 +128,6 @@ tools: validate draft and acceptance counts per reply in conformance checks
 
 - qwen4(cuda): rank all 256 expert logits in parallel before ordered softmax (#7814, thanks @aakaash9)
 
-
-
 - Flash Next CUDA: add opt-in certified-lossless 4-bit shadow LM-head screening for batched greedy decoding (`>=17` rows) with exact BF16 rescore. Thanks @jayleaton!
 
 - Added a byte-split-invariant streamed tool-call parser and bounded JSON-Schema argument guard.
@@ -150,11 +136,7 @@ tools: validate draft and acceptance counts per reply in conformance checks
 
 - Added a deterministic SoloSpec forge planner and strict fail-closed bit-exact logit/token receipt verifier under core/solospec_forge.
 
-- ernie5_5(cuda): skip zero-fill of unowned rank slots in MoE combine while preserving exact FMA order (#7860, thanks @Bizuayeu)
-
-
-
-app(settings): add opt-in Day-0 Hugging Face Transformers fallback toggle under Advanced Engine Settings
+- app(settings): add opt-in Day-0 Hugging Face Transformers fallback toggle under Advanced Engine Settings
 
 - core(metal_vm): add macOS NSProcessInfo latency-critical guard and page-aligned tail VM eviction (#10011)
 
@@ -162,11 +144,7 @@ app(settings): add opt-in Day-0 Hugging Face Transformers fallback toggle under 
 
 - core: add split TTFT telemetry and 3-tier residency HUD formatter (#10107)
 
-
-
 - core: add canonical stored-form KV and sparse-indexer read invariant (#10061)
-
-
 
 - Prompt cache: retain and reuse an earlier affordable message-start state when recent candidates exceed budget. Thanks @Haki0x!
 
@@ -177,11 +155,10 @@ app(settings): add opt-in Day-0 Hugging Face Transformers fallback toggle under 
 - Lanes: strip consecutive tool line-number prefixes in the lazy JSON copy shadow index while keeping full target verification. Thanks @npushkarev!
 
 - **JSON shadow copy-drafter numbered-line stripping:** Strips consecutive tool line-number prefixes (`\t`, `→`, `: `, `|`) inside lazy `JsonCopy` shadow indexing so multi-line JSON file edits copy across line boundaries.
+
 - core(inflight_prefix): add non-identical in-flight prefix prefill coalescing and audit bypass (#10093)
 
 - core(bos_sink_guard): add opt-in digest-keyed BOS-sink MoE router guard (#10092)
-
-
 
 - qwen4(metal): add Metal 4 NAX uint8 dense, SwiGLU, HC up-mix, and TFQ MoE shaders and contracts (#9947)
 
@@ -190,8 +167,6 @@ app(settings): add opt-in Day-0 Hugging Face Transformers fallback toggle under 
 - dsv41(metal): enable native DSpark speculative decode on EXL3 packs (#10081, thanks @EugeneClaw)
 
 - ernie5_5(cuda): allocate rank-local attention and dense scratch for split half-weight runs (#7967, thanks @Bizuayeu)
-
-
 
 - contract: skip host sum of sparse pool blocks with no active rows (#8988, thanks @ajensenwaud)
 
@@ -205,7 +180,7 @@ app(settings): add opt-in Day-0 Hugging Face Transformers fallback toggle under 
 
 - DeepSeek-V4.1 TP (RoCE): synchronize ranks before boot collectives and propagate sticky RoCE transport failures. Thanks @npushkarev!
 
-- HIP (gfx1151): reuse TFQ6 WMMA weights across prompt panels without altering arithmetic order. Thanks @AbrahamCete!
+- HIP (gfx1151): reuse TFQ WMMA weights across prompt panels without altering arithmetic order. Thanks @AbrahamCete!
 
 - HIP (Flash Next): match serial reciprocal-first GDN rounding across split-ring, fused anchor, and one-row paths. Thanks @AbrahamCete!
 
