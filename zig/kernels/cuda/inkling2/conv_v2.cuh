@@ -1,4 +1,4 @@
-// SM120 1-warp/CTA decode conv (4x CTA grid vs 128-thread conv) with hoisted tap weights; bit-exact to tf_ink2_conv.
+// SM120 1-warp/CTA decode conv (4x CTA grid vs 128-thread) with hoisted tap weights; bit-exact to tf_ink2_conv.
 extern "C" __global__ void __launch_bounds__(32) tf_ink2_conv_v2(const ConvArgs a) {
     const int c = blockIdx.x * 32 + threadIdx.x;
     const int C = a.C, r0 = blockIdx.z * 32, hd = a.dyn ? c / (C / a.heads) : 0;
