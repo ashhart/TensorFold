@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen3.5(metal): publish pass delta states on GPU with stage-accurate Metal 4 blit fence (#6327, thanks @karthikodes)
+
 - server,core: support selective single-prefix prompt cache forget (#10095, fixes #3197)
 
 - core(solospec): add opt-in SoloSpec adapter loader and LiteTree verification contract (Slice 01) (#10029)
