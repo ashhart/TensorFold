@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+core(verify): add 262K-1M full-window exactness qualification matrix and canonical receipt contract
+
 tools(release): add Hugging Face pack-pin integrity and release provenance metadata verifier
 
 - qwen4(cuda): add opt-in tiled prefill projections with bounded buffer reuse (#7612, thanks @aakaash9)
