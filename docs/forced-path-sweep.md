@@ -95,11 +95,13 @@ Every alternative uses the default or its declared matched reference. `different
 | qwen35 | `TF_Q27_DRAFT_TWINS` | `0` | metal | device-only: paired DFlash drafter matmul twins on Metal | `1` (equal) | `zig/src/families/qwen27/dflash/runtime_backend.zig:128` |
 | qwen35 | `TF_Q27_FIVE_BYTES` | `0` | metal | device-only: 5-bit g64 byte-code prompt products on Metal tensor units | `1` (equal) | `zig/src/families/qwen27/projection.zig:36` |
 | qwen35 | `TF_Q27_FLAT_GLUE` | `1` | metal | host setFlatGlue policy plus flat/general selector gates; both globals restored after every case | `0` (equal) | `zig/src/families/qwen27/decode_round.zig:44` |
+| qwen35 | `TF_Q27_GLU` | `0` | metal | host sys.environment.read flag cached per launch plus the gluDown admission gate (bits/group/sum/tile/rows checks); the fused kernel keeps the scalar twin's shape | `1` (equal) | `zig/src/families/qwen27/quant_gpu.zig:517` |
 | qwen35 | `TF_Q27_GPU_SEEDED_DRAW` | `0` | metal | device-only: Metal GPU software binary64 seeded sampler over host libm | `1` (equal) | `zig/src/families/qwen27/gpu_draw.zig:68` |
 | qwen35 | `TF_Q27_INLINE_SUMS` | `0` | metal | device-only: inline Q4 lane sums on Metal tensor units | `1` (equal) | `zig/src/families/qwen27/model.zig:220` |
 | qwen35 | `TF_Q27_KV_GROW` | `0` | metal | host kv_grow.parse, rows Held and pages capacity arithmetic | `16` (equal); `256` (equal) | `zig/src/families/qwen27/kv_grow.zig:6` |
 | qwen35 | `TF_Q27_METAL4` | `0` | metal | host flag; real verify queue on Metal when set | `1` (equal) | `zig/src/families/qwen27/model.zig:288` |
 | qwen35 | `TF_Q27_MTP_GPU_PICK` | `0` | metal | host strict flag plus production mtp_pick.fused recording and chance decision | `1` (equal) | `zig/src/families/qwen27/mtp_pick.zig:1` |
+| qwen35 | `TF_Q27_NRM` | `0` | metal | host sys.environment.read flag cached per launch plus the nrmQuant admission gate; the normShift XO fold keeps each member's scalar twin shape | `1` (equal) | `zig/src/families/qwen27/quant_gpu.zig:541` |
 | qwen35 | `TF_Q27_PATH_AUDIT` | `0` | metal | device-only: digests of live Metal buffers, logged at each round and release; it also keeps rounds off the async queue | `1` (equal) | `zig/src/native/path_b_setup.zig:31` |
 | qwen35 | `TF_Q27_PATH_B` | `0` | metal | device-only: bit 0 reuses block 0's Metal projections; host covers bit 1's history proposer and shared admission | `1` (equal); `2` (equal); `3` (equal) | `zig/src/native/path_b_setup.zig:28` |
 | qwen35 | `TF_Q27_PATH_BOUND` | `0` | metal | host sampling_row_topk drawBounded equals draw (token, null and error) and bf16_bound skip tests | `1` (equal) | `zig/src/native/path_b_setup.zig:10` |
