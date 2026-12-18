@@ -27,7 +27,11 @@ const Fns = struct {
     append: *const fn (ze.H, ze.H, ?*const anyopaque, ze.H, u32, ?[*]ze.H) callconv(.c) u32,
     destroy_graph: *const fn (ze.H) callconv(.c) u32,
     destroy_exec: *const fn (ze.H) callconv(.c) u32,
+    capturing: *const fn (ze.H) callconv(.c) u32,
 };
+
+/// zeCommandListIsGraphCaptureEnabledExt's answer when the list records nothing.
+const query_false: u32 = 0x78000023;
 
 /// `dead`: the driver refused this shape's graph once; it is queued launch by launch from then on.
 const Entry = struct { key: Key, seen: u32 = 0, graph: ze.H = null, exec: ze.H = null, used: u64 = 0, dead: bool = false };
@@ -43,6 +47,7 @@ var entries: [max_entries]Entry = undefined;
 var count: usize = 0;
 var tick: u64 = 0;
 var open: ?usize = null; // the entry being captured
+var stuck = false; // a capture that would not end: the list may still record instead of running
 
 fn load(s: xpu.Stream) ?Fns {
     if (tried) return fns;
@@ -55,6 +60,7 @@ fn load(s: xpu.Stream) ?Fns {
         .append = lib.lookup(@FieldType(Fns, "append"), "zeCommandListAppendGraphExt") orelse return null,
         .destroy_graph = lib.lookup(@FieldType(Fns, "destroy_graph"), "zeGraphDestroyExt") orelse return null,
         .destroy_exec = lib.lookup(@FieldType(Fns, "destroy_exec"), "zeExecutableGraphDestroyExt") orelse return null,
+        .capturing = lib.lookup(@FieldType(Fns, "capturing"), "zeCommandListIsGraphCaptureEnabledExt") orelse return null,
     };
     return fns;
 }
@@ -63,6 +69,16 @@ fn usable(s: xpu.Stream) ?Fns {
     const f = load(s) orelse return null;
     if (bound == null) bound = s.list;
     return if (bound == s.list) f else null;
+}
+
+/// Every call starts here: once a capture would not end, the list runs nothing it is given and each call fails.
+pub fn healthy() !void {
+    if (stuck) return error.GraphCaptureStuck;
+}
+
+/// After a failed end: a list still capturing, or one that cannot say, would swallow every later launch.
+fn checkEnded(f: Fns, s: xpu.Stream) void {
+    if (f.capturing(s.list) != query_false) stuck = true;
 }
 
 fn find(key: Key) ?usize {
@@ -123,7 +139,8 @@ pub fn finish(s: xpu.Stream) !bool {
     if (f.end(s.list, null, &e.graph) != 0) {
         e.graph = null;
         e.dead = true;
-        return error.GraphCaptureDidNotEnd;
+        checkEnded(f, s);
+        return if (stuck) error.GraphCaptureStuck else error.GraphCaptureDidNotEnd;
     }
     if (f.instantiate(e.graph, null, &e.exec) != 0) {
         destroy(f, e);
@@ -146,7 +163,7 @@ pub fn drop(s: xpu.Stream) void {
     const i = open orelse return;
     open = null;
     var g: ze.H = null;
-    if (f.end(s.list, null, &g) == 0 and g != null) _ = f.destroy_graph(g);
+    if (f.end(s.list, null, &g) != 0) checkEnded(f, s) else if (g != null) _ = f.destroy_graph(g);
     entries[i].seen = 0;
 }
 
@@ -156,6 +173,7 @@ pub fn release() void {
     count = 0;
     bound = null;
     open = null;
+    stuck = false;
     fns = null;
     tried = false;
 }
