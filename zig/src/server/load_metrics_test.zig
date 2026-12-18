@@ -45,7 +45,7 @@ test "a parked scrape shows the server values and no engine value" {
     try std.testing.expect(has(body, "tensorfold:lanes 4\n"));
     try std.testing.expect(has(body, "tensorfold:http_requests_active{route=\"chat_completions\"} 0\n"));
     try std.testing.expect(has(body, "tensorfold:http_requests_active{route=\"other\"} 0\n"));
-    for ([_][]const u8{ "requests_running", "requests_waiting", "num_requests_running", "generation_tokens_running", "waiting_prompt_tokens", "scheduler_tokens_total", "kv_capacity_mode" }) |name|
+    for ([_][]const u8{ "requests_running", "requests_prefilling", "requests_decoding", "requests_waiting", "num_requests_running", "num_requests_prefilling", "num_requests_decoding", "generation_tokens_running", "waiting_prompt_tokens", "scheduler_tokens_total", "kv_capacity_mode" }) |name|
         try std.testing.expect(!has(body, name));
 }
 
@@ -57,16 +57,21 @@ test "a live scrape shows each group once, beside the request counts metrics.zig
     defer out.deinit();
     var s = snapshot(false);
     s.http[@backingInt(ledger.RouteGroup.responses)] = 2;
-    s.requests = .{ .running = 3, .waiting = 2, .waiting_prompt_tokens = 9000, .filling_left = 512, .started = 40, .requeued = 1, .yields = 2 };
+    s.requests = .{ .running = 3, .prefilling = 1, .decoding = 2, .waiting = 2, .waiting_prompt_tokens = 9000, .filling_left = 512, .started = 40, .requeued = 1, .yields = 2 };
     s.work = .{ .prefill_compute = 1000, .prefill_cache = 400, .decode = 300, .prefill_busy_ns = 1_500_000_000 };
     s.capacity = .{ .mode = .paged, .lanes_free = 1 };
     s.pool = .{ .capacity = 4096, .available = 1024, .reclaimable = 512, .promised = 256 };
-    const status: api.Status = .{ .running = 3, .waiting = 2, .preemptions = 3 };
+    const status: api.Status = .{ .running = 3, .prefilling = 1, .decoding = 2, .waiting = 2, .preemptions = 3 };
     try m.render(std.testing.io, &out.writer, status, &.{}, .{}, null, 4096);
     try load_metrics.render(&out.writer, s, id);
     const body = out.written();
     try once(body);
     for ([_][]const u8{
+        "tensorfold:requests_running 3\n",
+        "tensorfold:requests_prefilling 1\n",
+        "tensorfold:requests_decoding 2\n",
+        "tensorfold:num_requests_prefilling 1\n",
+        "tensorfold:num_requests_decoding 2\n",
         "tensorfold:engine_parked 0\n",
         "tensorfold:http_requests_active{route=\"responses\"} 2\n",
         "tensorfold:waiting_prompt_tokens 9000\n",
@@ -120,16 +125,17 @@ test "the /v1/load object carries every group a host fills, and only server valu
     const a = arena.allocator();
     var s = snapshot(false);
     s.http[@backingInt(ledger.RouteGroup.chat_completions)] = 3;
-    s.requests = .{ .running = 3, .waiting = 2, .waiting_prompt_tokens = 9000, .filling_left = 512, .started = 40, .requeued = 1, .yields = 2 };
+    s.requests = .{ .running = 3, .prefilling = 1, .decoding = 2, .waiting = 2, .waiting_prompt_tokens = 9000, .filling_left = 512, .started = 40, .requeued = 1, .yields = 2 };
     s.work = .{ .prefill_compute = 1000, .prefill_cache = 400, .decode = 300, .prefill_busy_ns = 1_500_000 };
     s.capacity = .{ .mode = .paged, .lanes_free = 1 };
     s.pool = .{ .capacity = 4096, .available = 1024, .reclaimable = 512, .promised = 256, .run = false };
     const live = try loadBody(a, s);
     for ([_][]const u8{
-        "\"instance\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"", "\"parked\":false",               "\"chat_completions\":3",
-        "\"running\":3",                                     "\"waiting_prompt_tokens\":9000", "\"filling_prompt_tokens_left\":512",
-        "\"mode\":\"paged\"",                                "\"available_tokens\":1024",      "\"run_available\":false",
-        "\"prefill_compute\":1000",                          "\"busy_us\":{\"prefill\":1500}",
+        "\"instance\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"", "\"parked\":false",                   "\"chat_completions\":3",
+        "\"running\":3",                                     "\"prefilling\":1",                   "\"decoding\":2",
+        "\"waiting_prompt_tokens\":9000",                    "\"filling_prompt_tokens_left\":512", "\"mode\":\"paged\"",
+        "\"available_tokens\":1024",                         "\"run_available\":false",            "\"prefill_compute\":1000",
+        "\"busy_us\":{\"prefill\":1500}",
     }) |key| {
         if (!has(live, key)) std.debug.print("missing {s} in {s}\n", .{ key, live });
         try std.testing.expect(has(live, key));
@@ -137,7 +143,7 @@ test "the /v1/load object carries every group a host fills, and only server valu
     const parked = try loadBody(a, snapshot(true));
     try std.testing.expect(has(parked, "\"parked\":true") and has(parked, "\"http_active\""));
     // as keys: a refusal label such as admission_capacity_exceeded is a server value, shown while parked too
-    for ([_][]const u8{ "\"running\":", "\"tokens\":", "\"capacity\":", "\"busy_us\":", "\"fill_unknown\":" }) |key| try std.testing.expect(!has(parked, key));
+    for ([_][]const u8{ "\"running\":", "\"prefilling\":", "\"decoding\":", "\"tokens\":", "\"capacity\":", "\"busy_us\":", "\"fill_unknown\":" }) |key| try std.testing.expect(!has(parked, key));
 }
 
 test "open connections exports gauge name, type and admitted count" {
