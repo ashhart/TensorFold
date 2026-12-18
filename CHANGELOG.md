@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+perf(hip): pair gfx1151 affine WMMA prefill row tiles
+
 - CUDA MoE: faster bit-exact block-per-row group-limited routing for small row batches (1-8 rows). Thanks @ajensenwaud!
 
 drama3: add chunked codec path with drained reuse and lane-attributed errors
