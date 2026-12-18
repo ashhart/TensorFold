@@ -413,3 +413,38 @@ test "pull proxy: a body that keeps stalling fails after three resumes, naming t
     try std.testing.expectEqual(@as(u64, 1500), hub.resumed_at.load(.monotonic));
     try noSecret(r);
 }
+
+test "pull proxy: CONNECT rejects replies exceeding the header line cap" {
+    const FloodProxy = struct {
+        fn handle(_: *@This(), io: Io, conn: net.Stream) void {
+            var buf: [4096]u8 = undefined;
+            _ = readHead(io, conn, &buf) orelse return;
+            send(io, conn, "HTTP/1.1 200 Connection Established\r\n");
+            for (0..200) |_| send(io, conn, "X-Pad: a\r\n");
+            send(io, conn, "\r\n");
+        }
+    };
+    var client: TestClient = undefined;
+    client.init();
+    defer client.deinit();
+    const io = client.io();
+    var proxy: FloodProxy = .{};
+    const ps = try Server(FloodProxy).start(&proxy);
+    defer ps.finish();
+    const route = @import("pull_route.zig");
+    var t: route.Tunnel = .{
+        .proxy = .{ .host = "127.0.0.1", .port = ps.port(), .from = "https_proxy", .auth = null },
+        .host = undefined,
+        .len = "hub.test".len,
+        .port = 443,
+        .deadline = .{ .raw = Io.Clock.awake.now(io).addDuration(.fromSeconds(5)), .clock = .awake },
+    };
+    @memcpy(t.host[0..t.len], "hub.test");
+    const result = @import("pull_tunnel.zig").open(io, t);
+    if (result) |sock| {
+        (net.Stream{ .socket = sock }).close(io);
+        return error.TestUnexpectedResult;
+    } else |err| {
+        try std.testing.expectEqual(error.ConnectionResetByPeer, err);
+    }
+}

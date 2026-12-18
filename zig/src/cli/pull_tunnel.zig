@@ -5,6 +5,7 @@ const http = @import("pull_http.zig");
 const Io = std.Io;
 const net = Io.net;
 const Error = net.IpAddress.ConnectError;
+const max_proxy_headers = 100;
 
 /// A socket to the proxy that now carries bytes to `t`'s host and port; refusals are recorded for pull's message.
 pub fn open(io: Io, t: route.Tunnel) Error!net.Socket {
@@ -73,9 +74,12 @@ fn handshake(io: Io, stream: net.Stream, t: route.Tunnel) !u16 {
     const first = r.interface.takeDelimiterInclusive('\n') catch return readError(&r);
     if (first.len < 12 or !std.mem.startsWith(u8, first, "HTTP/1.")) return error.BadProxyReply;
     const status = std.fmt.parseInt(u16, first[9..12], 10) catch return error.BadProxyReply;
+    var headers: usize = 0;
     while (true) {
         const line = r.interface.takeDelimiterInclusive('\n') catch return readError(&r);
         if (std.mem.trimEnd(u8, line, "\r\n").len == 0) break;
+        headers += 1;
+        if (headers > max_proxy_headers) return error.BadProxyReply;
     }
     if (r.interface.bufferedLen() != 0) return error.BadProxyReply; // nothing comes before the client speaks
     return status;
