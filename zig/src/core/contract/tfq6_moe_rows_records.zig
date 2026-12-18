@@ -1,4 +1,4 @@
-//! TFQ6 expert windows: launch geometry and nvcc 13.0's usage on five SMs; nvcc 13.3 compiles the same.
+//! TFQ expert windows: launch geometry and nvcc 13.0's usage on five SMs; nvcc 13.3 compiles the same.
 const std = @import("std");
 const reg = @import("registry.zig");
 const U = @FieldType(reg.CudaRecord, "usage");

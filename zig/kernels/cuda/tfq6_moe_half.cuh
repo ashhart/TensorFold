@@ -1,8 +1,8 @@
-// TFQ6 one-row experts with gate and up in their own blocks, to fill the GPU when experts are narrow.
+// TFQ one-row experts with gate and up in their own blocks, to fill the GPU when experts are narrow.
 #pragma once
 #include "tfq6_moe.cuh"
 
-// One-row gate and up in their own blocks, raw sums to pre; tf_tfq6_moe_gu_finish ends them as tf_tfq6_moe_gu_swiglu.
+// One-row gate and up in separate blocks to pre; tf_tfq6_moe_gu_finish finishes like tf_tfq6_moe_gu_swiglu.
 extern "C" __global__ __launch_bounds__(256, 3) void tf_tfq6_moe_gu_half(
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales,
     const uint16_t* __restrict__ su_sv, const Tfq6ExpertMeta* __restrict__ metas,

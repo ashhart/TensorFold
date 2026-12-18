@@ -183,7 +183,7 @@ __device__ __forceinline__ void tfq6g_down_body(
     }
 }
 
-// Down for a window's groups: grid (dims / 128, rows * top_k). A slot with no pick writes zero, as the one-row kernel.
+// Down for window groups: grid (dims/128, rows*top_k). Empty slots write zero, matching the one-row kernel.
 extern "C" __global__ __launch_bounds__(256, 2) void tf_tfq6_moe_down_group(
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales,
     const uint16_t* __restrict__ su_sv, const Tfq6ExpertMeta* __restrict__ metas,

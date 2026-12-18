@@ -1514,7 +1514,7 @@ Each row must equal its own one-row `tf_tfq6_decode_a16` launch byte for byte: `
 gates 1-4 at rates 8 and 10, with main's row-count split as the planted control, red at `shapes`.
 `tfq6_rows_records.zig` holds nvcc 13.0's usage on all five SMs; nvcc 13.3 compiles the same registers and shared bytes.
 
-TFQ6's routed experts for a window: `tf_tfq6_moe_gu_half` and `tf_tfq6_moe_gu_finish` run a narrow layer's gate and
+TFQ's routed experts for a window: `tf_tfq6_moe_gu_half` and `tf_tfq6_moe_gu_finish` run a narrow layer's gate and
 up in their own blocks, and `tf_tfq6_moe_gu_group` and `tf_tfq6_moe_down_group` let a window's rows that pick one expert
 share its decode. Every row must equal its own one-row launch byte for byte: `tf-cuda-test tfq6-expert-rows` runs
 windows of 1 to 32 picks on a narrow and a wide layer, five times each, with NaN and infinities in the input, and a
