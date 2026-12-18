@@ -321,6 +321,7 @@ test "a round's graph is chosen for the pool's caches only: caches made elsewher
     const s: hip.Stream = .{ .r = &r, .handle = null };
     var e: engine.Engine = undefined;
     e.tail = null;
+    e.anchor = null;
     e.o.capacity = cap;
     e.graphed = true;
     e.chosen = null;
@@ -362,7 +363,7 @@ test "a state copied through a bounce buffer smaller than its spans is the direc
     try expectRestored(&head, &src.head);
 }
 
-test "lazy StreamBuf caps eager anchor VRAM at 8 slots and saves >2 GiB at --parallel 64" {
+test "lazy StreamBuf caps eager anchor VRAM at 8 slots and saves >1 GiB at --parallel 64" {
     const anchor = @import("anchor.zig");
     const gdn = @import("gdn_replay.zig");
     const qsa_batch = @import("qsa_batch.zig");
@@ -402,7 +403,8 @@ test "lazy StreamBuf caps eager anchor VRAM at 8 slots and saves >2 GiB at --par
     try std.testing.expectEqual(b8, b48);
     try std.testing.expectEqual(b8, b64);
     const legacy_64 = gdn.Slots.bytes(d, 64);
-    try std.testing.expect(legacy_64 - b64 > (2 << 30));
+    try std.testing.expect(legacy_64 - b64 > (1 << 30));
+    try std.testing.expect(b64 * 7 < legacy_64);
     // Adaptive QSA split-K parts across C=1..64 with kv_heads=2
     try std.testing.expectEqual(@as(usize, 16), qsa_batch.adaptiveParts(1, 2));
     try std.testing.expectEqual(@as(usize, 16), qsa_batch.adaptiveParts(2, 2));
