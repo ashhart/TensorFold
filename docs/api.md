@@ -625,7 +625,7 @@ delete runs gets 503, an id that is not a number 400, and an id the graph does n
 | `messages` | Text messages, including system, developer, assistant tool calls and tool results | Both |
 | `tools` | OpenAI function tools | Both |
 | `tool_choice` | `none` hides tools from the template; `required` or a named function makes the reply call a tool | Both |
-| `parallel_tool_calls` | False returns at most one completed call | Both |
+| `parallel_tool_calls` | False returns at most one completed call; on the native server, omitting it with a named function `tool_choice` also defaults to one call unless `parallel_tool_calls: true` is sent (matches `function` only, not `custom`; `/v1/responses` still echoes `parallel_tool_calls: true` when omitted) | Both |
 | `max_tokens`, `max_completion_tokens` | Explicit reply limit; rejected if prompt plus reply exceeds the window | Both |
 | `temperature`, `top_p`, `top_k`, `min_p` | Sampling overrides; zero temperature is greedy | Both |
 | `presence_penalty`, `frequency_penalty` | OpenAI's, from -2 to 2: before each draw, greedy or sampled, a token the reply already holds loses `presence_penalty` from its logit and `frequency_penalty` once for each time it holds it; the prompt's tokens do not count. Drafted replies equal undrafted ones with them. Applied by Qwen3.8-27B and Qwen3.5-MoE on CUDA, and Qwen3.8-27B and Qwen3.8-Flash-Next on Metal; other engines refuse nonzero values with 400; zero, null and omitted values keep working | Native |
@@ -1103,7 +1103,7 @@ parameter schema. GLM uses `<arg_key>` and `<arg_value>` tags after the function
 Qwen XML and JSON call templates keep their envelopes. Gemma 4 uses
 `<|tool_call>call:NAME{...}<tool_call|>` with JSON arguments, which the tool parser accepts. An unrecognized template
 uses the canonical `<tool_call>{"name":"NAME","arguments":{...}}</tool_call>` form. The native grammar limits
-whitespace between calls; `parallel_tool_calls: false` allows exactly one. With thinking enabled, the constraint
+whitespace between calls; `parallel_tool_calls: false` allows exactly one, and a named function `tool_choice` also defaults to one call when `parallel_tool_calls` is omitted (pass `parallel_tool_calls: true` to allow multiple calls; `tool_choice: "required"` is unchanged). With thinking enabled, the constraint
 starts after the think-end token. A reply cut short by `max_tokens` can remain incomplete and ends as `length`.
 With `--tool-think-close` (off by default), a required or named call on an engine that takes `thinking_budget` gets a
 think budget of `max_tokens - max(256, max_tokens / 4)`, or the request's own `thinking_budget` when that is smaller,
