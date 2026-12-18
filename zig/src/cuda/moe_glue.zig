@@ -22,7 +22,7 @@ const per_lane = 16;
 pub const most_slices = 8;
 
 /// Sigmoid routing: top `topk` by logit (score: sigmoid of `slices` partials summed) + bias, weights scaled.
-pub const Route = struct { experts: usize, topk: usize, shared: bool, normalize: bool = false, scale: f32 = 1, score: bool = false, shared_slots: usize = 1, slices: usize = 1, groups: usize = 1, keep: usize = 1 }; // groups > 1: the score form ranks only the `keep` groups of best top-2 sums
+pub const Route = struct { experts: usize, topk: usize, shared: bool, normalize: bool = false, scale: f32 = 1, score: bool = false, shared_slots: usize = 1, slices: usize = 1, groups: usize = 1, keep: usize = 1, groups_row: bool = false }; // groups > 1: ranks only `keep` groups; groups_row opts into the block-per-row kernel
 
 /// Groups a group-limited route holds at most (a warp's lanes).
 pub const most_groups = 32;
@@ -31,7 +31,7 @@ pub const most_groups = 32;
 pub const row_form_rows = 8;
 
 /// The row form's shape: an expert a thread, each group whole warps.
-fn rowForm(r: Route, rows: usize) bool {
+pub fn rowForm(r: Route, rows: usize) bool {
     const whole = r.experts % r.groups == 0 and (r.experts / r.groups) % 32 == 0;
     return rows <= row_form_rows and r.experts <= 512 and whole;
 }
@@ -83,7 +83,7 @@ pub const MoeGlue = struct {
             a.add(@as(i32, @intCast(r.groups)));
             a.add(@as(i32, @intCast(r.keep)));
             const one: launch_.Config = .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 512 } };
-            if (rowForm(r, rows)) return launch_.launch(g.topk_groups_row_fn, one, s, &a);
+            if (r.groups_row and rowForm(r, rows)) return launch_.launch(g.topk_groups_row_fn, one, s, &a);
             return launch_.launch(g.topk_groups_fn, .{ .grid = .{ .x = @intCast((rows + 7) / 8), .y = 1, .z = 1 }, .block = .{ .x = 256 } }, s, &a);
         }
         if (warp) return launch_.launch(if (!r.score) g.topk_warp_fn else if (r.experts <= 128) g.topk_score128_fn else g.topk_score_fn, .{ .grid = .{ .x = @intCast((rows + 7) / 8), .y = 1, .z = 1 }, .block = .{ .x = 256 } }, s, &a);
@@ -159,4 +159,47 @@ test "moe glue: topk refuses a group-limited route before any launch, and admits
     r = ling;
     r.score = false;
     try std.testing.expectError(error.RouteOutOfRange, mg.topk(undefined, 0, null, r, 0, 0, 0));
+}
+
+test "moe glue: group-limited default keeps warp kernel; groups_row opts into row kernel up to 8 rows" {
+    const abi = @import("abi.zig");
+    const Rec = struct {
+        var last_fn: abi.Function = null;
+        var last_gx: c_uint = 0;
+        var last_bx: c_uint = 0;
+        fn launch(f: abi.Function, gx: c_uint, _: c_uint, _: c_uint, bx: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            last_fn = f;
+            last_gx = gx;
+            last_bx = bx;
+            return abi.success;
+        }
+    };
+    var d: Driver = undefined;
+    d.api.cuLaunchKernel = Rec.launch;
+    const warp_h: abi.Function = @ptrFromInt(0x1000);
+    const row_h: abi.Function = @ptrFromInt(0x2000);
+    var mg: MoeGlue = undefined;
+    mg.topk_groups_fn = .{ .d = &d, .handle = warp_h };
+    mg.topk_groups_row_fn = .{ .d = &d, .handle = row_h };
+    const s: Stream = .{ .d = &d, .handle = null };
+    const ling: Route = .{ .experts = 512, .topk = 8, .shared = true, .normalize = true, .scale = 2.5, .score = true, .groups = 8, .keep = 4 };
+    try mg.topk(s, 0, null, ling, 0, 0, 1);
+    try std.testing.expectEqual(warp_h, Rec.last_fn);
+    try std.testing.expectEqual(@as(c_uint, 256), Rec.last_bx);
+
+    var opt = ling;
+    opt.groups_row = true;
+    try mg.topk(s, 0, null, opt, 0, 0, 8);
+    try std.testing.expectEqual(row_h, Rec.last_fn);
+    try std.testing.expectEqual(@as(c_uint, 8), Rec.last_gx);
+    try std.testing.expectEqual(@as(c_uint, 512), Rec.last_bx);
+
+    try mg.topk(s, 0, null, opt, 0, 0, 9);
+    try std.testing.expectEqual(warp_h, Rec.last_fn);
+    try std.testing.expectEqual(@as(c_uint, 256), Rec.last_bx);
+
+    opt.experts = 256;
+    opt.groups = 16;
+    try mg.topk(s, 0, null, opt, 0, 0, 1);
+    try std.testing.expectEqual(warp_h, Rec.last_fn);
 }
