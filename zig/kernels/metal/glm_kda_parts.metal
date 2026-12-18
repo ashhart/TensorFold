@@ -20,8 +20,6 @@ template <int H, int D, int TAPS, int TY, int FB, int GB, int RB, int G>
   constexpr int DV = D / G;
   constexpr int NDK = D / 32;
   constexpr int NDV = DV / TY;
-  constexpr int RBLK = D / 128;
-  constexpr int REXTRA = D - RBLK * 128;
   constexpr uint W = (uint)(H * D);
   constexpr uint C3 = 3u * W;
   constexpr uint FA = C3;
@@ -40,19 +38,10 @@ template <int H, int D, int TAPS, int TY, int FB, int GB, int RB, int G>
 
   device const float* si = ST + (size_t)h * D * D;
   float st[NDV][NDK];
-  for (int j = 0; j < NDV; ++j) {
-    const uint dv = dv0 + ty + (uint)TY * (uint)j;
-    for (int i = 0; i < NDK; ++i) st[j][i] = si[(size_t)dv * D + NDK * lane + i];
-  }
+  GLM_KDA_LOAD_STATE(st, si, NDV, NDK, D, TY, dv0, ty, lane)
   constexpr uint CSN = 3u * (uint)D * (uint)(TAPS - 1); // the conv window out (inputs only): a G-th each
   for (uint idx = part * CSN / G + tid; idx < (part + 1u) * CSN / G; idx += NT) {
-    const uint m = idx / (3u * (uint)D);
-    const uint rem = idx - m * 3u * (uint)D;
-    const uint pp = rem / (uint)D;
-    const uint d = rem - pp * (uint)D;
-    const uint c = pp * W + h * (uint)D + d;
-    const int e = R + int(m);
-    CS_OUT[(size_t)m * C3 + c] = e < TAPS - 1 ? CS[(size_t)e * C3 + c] : P[(size_t)(e - (TAPS - 1)) * PS + c];
+    GLM_KDA_WRITE_CS_OUT(CS_OUT, CS, P, H, D, TAPS, h, R, PS, idx)
   }
   const float a_h = A[h];
   const float lb = LB[0];
@@ -61,10 +50,6 @@ template <int H, int D, int TAPS, int TY, int FB, int GB, int RB, int G>
     const int n = min(RB, R - r0);
     if (r0 > 0) threadgroup_barrier(mem_flags::mem_threadgroup);
     { // every row's f_b (all D: the decays) and its columns' g_b, a quad an output (kda_rows' sums)
-      constexpr int PER = D / 4;
-      constexpr int KG = D / 64;
-      constexpr int FKB = D * FB / 8;
-      constexpr int GKB = D * GB / 8;
       constexpr uint PO = (uint)(D + DV); // outputs a row
       const uint q_id = tid / 4u, qlid = tid % 4u;
       for (uint t = q_id; t < PO * (uint)n; t += (uint)(NT / 4)) {
@@ -74,27 +59,10 @@ template <int H, int D, int TAPS, int TY, int FB, int GB, int RB, int G>
         const uint d = proj == 0u ? tt : dv0 + tt - (uint)D;
         const uint row = h * (uint)D + d;
         device const bfloat* prow = P + (size_t)(r0 + (int)rl) * PS;
-        device const bfloat* x = prow + (proj == 0u ? FA : GA) + qlid * (uint)PER;
-        const uint gi = row * (uint)KG + qlid / (uint)(64 / PER);
-        const float s = float(proj == 0u ? FBS[gi] : GBS[gi]);
-        const float bb = float(proj == 0u ? FBB[gi] : GBB[gi]);
-        float result;
-        if (proj == 0u) {
-          device const uint8_t* wb = (device const uint8_t*)FBW + (size_t)row * FKB + qlid * (PER * FB / 8);
-          result = quad_dot<FB, PER>(x, wb, s, bb);
-        } else {
-          device const uint8_t* wb = (device const uint8_t*)GBW + (size_t)row * GKB + qlid * (PER * GB / 8);
-          result = quad_dot<GB, PER>(x, wb, s, bb);
-        }
-        const float v = quad_sum(result);
+        GLM_KDA_PROJ_VAL(v, prow, D, FB, GB, FA, GA, row, proj, qlid, FBW, FBS, FBB, GBW, GBS, GBB);
         if (qlid == 0u) {
-          if (proj == 0u) {
-            const float sa = float(bfloat(v));
-            const float av = float(bfloat(sa)) + DTB[h * (uint)D + d];
-            wg[rl][d] = metal::precise::exp(lb * mlx_sigmoid_precise<float>(a_h * av));
-          } else {
-            GATE[(size_t)(r0 + (int)rl) * W + h * (uint)D + d] = bfloat(v);
-          }
+          if (proj == 0u) wg[rl][d] = GLM_KDA_DECAY(v, DTB[h * (uint)D + d], a_h, lb);
+          else GATE[(size_t)(r0 + (int)rl) * W + h * (uint)D + d] = bfloat(v);
         }
       }
     }
@@ -105,77 +73,28 @@ template <int H, int D, int TAPS, int TY, int FB, int GB, int RB, int G>
       const uint pp = rem < 2u * (uint)D ? rem / (uint)D : 2u;
       const uint d = pp < 2u ? rem - pp * (uint)D : dv0 + rem - 2u * (uint)D;
       const uint c = pp * W + h * (uint)D + d;
-      const int r = r0 + (int)rl;
-      float acc = 0.0f;
-      for (int j = 0; j < TAPS; ++j) {
-        const int e = r + j;
-        const bfloat xv = e < TAPS - 1 ? CS[(size_t)e * C3 + c] : P[(size_t)(e - (TAPS - 1)) * PS + c];
-        const float term = float(xv) * CW[(size_t)j * C3 + c];
-        acc = j == 0 ? term : acc + term;
-      }
-      const bfloat xb = bfloat(acc);
-      const bfloat sl = xb * mlx_sigmoid_precise<bfloat>(xb);
+      GLM_KDA_CONV_SILU(sl, P, CS, CW, TAPS, PS, C3, c, r0 + (int)rl);
       if (pp == 0u) wq[rl][d] = sl;
       else if (pp == 1u) wk[rl][d] = sl;
       else wv[rl][d - dv0] = sl;
     }
     if (tid < (uint)n) wbeta[tid] = float(mlx_sigmoid_precise<bfloat>(P[(size_t)(r0 + (int)tid) * PS + BO + h]));
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint rl = sgi; rl < (uint)n; rl += (uint)TY) { // row rl's q and k norms, kda_rows' order
-      float pq = 0.0f, pk = 0.0f;
-      for (int blk = 0; blk < RBLK; ++blk) {
-        const uint base = (uint)(blk * 128) + 4u * lane;
-        for (int i = 0; i < 4; ++i) { pq = sq_acc(pq, float(wq[rl][base + i])); pk = sq_acc(pk, float(wk[rl][base + i])); }
-      }
-      for (int i = 0; 4u * lane + (uint)i < (uint)REXTRA && i < 4; ++i) {
-        const uint at = (uint)(RBLK * 128) + 4u * lane + (uint)i;
-        pq = sq_acc(pq, float(wq[rl][at])); pk = sq_acc(pk, float(wk[rl][at]));
-      }
-      pq = simd_sum(pq);
-      pk = simd_sum(pk);
-      if (lane == 0u) {
-        wrq[rl] = metal::precise::rsqrt(pq + 1.0e-6f);
-        wrk[rl] = metal::precise::rsqrt(pk + 1.0e-6f);
-      }
-    }
+    for (uint rl = sgi; rl < (uint)n; rl += (uint)TY) GLM_KDA_NORM_QK_ROW(wq, wk, wrq, wrk, D, rl, lane)
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    {
-      const float qscale = metal::precise::rsqrt(float(D));
-      for (uint idx = tid; idx < (uint)D * (uint)n; idx += NT) {
-        const uint rl = idx / (uint)D, d = idx - rl * (uint)D;
-        wq[rl][d] = bfloat((float(wq[rl][d]) * wrq[rl]) * qscale);
-        wk[rl][d] = bfloat(float(wk[rl][d]) * wrk[rl]);
-      }
-    }
+    GLM_KDA_APPLY_QK_NORM(wq, wk, wrq, wrk, D, NT, n, tid)
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (int rl = 0; rl < n; ++rl) { // the recurrence on this group's columns; raw outputs straight out
       const float beta = wbeta[rl];
       for (int j = 0; j < NDV; ++j) {
         const uint dl = ty + (uint)TY * (uint)j;
-        float kv = 0.0f;
-        for (int i = 0; i < NDK; ++i) {
-          const uint s = NDK * lane + i;
-          st[j][i] = st[j][i] * wg[rl][s];
-          kv += st[j][i] * float(wk[rl][s]);
-        }
-        kv = simd_sum(kv);
-        const float delta = (float(wv[rl][dl]) - kv) * beta;
-        float o = 0.0f;
-        for (int i = 0; i < NDK; ++i) {
-          const uint s = NDK * lane + i;
-          st[j][i] = st[j][i] + float(wk[rl][s]) * delta;
-          o += st[j][i] * float(wq[rl][s]);
-        }
-        o = simd_sum(o);
+        GLM_KDA_RECURRENCE_COL(o, st[j], wg[rl], wk[rl], wq[rl], NDK, float(wv[rl][dl]), beta, lane);
         if (lane == 0u) Y[(size_t)(r0 + rl) * W + h * (uint)D + dv0 + dl] = bfloat(o);
       }
     }
   }
   device float* so = ST_OUT + (size_t)h * D * D;
-  for (int j = 0; j < NDV; ++j) {
-    const uint dv = dv0 + ty + (uint)TY * (uint)j;
-    for (int i = 0; i < NDK; ++i) so[(size_t)dv * D + NDK * lane + i] = st[j][i];
-  }
+  GLM_KDA_STORE_STATE(so, st, NDV, NDK, D, TY, dv0, ty, lane)
 }
 
 // (H / 8, rows) of 256: a simdgroup a row's head, glm_kda_parts' raw outputs normed and gated in place (kda_rows').
@@ -200,10 +119,7 @@ template <int H, int D>
   const float rn = metal::precise::rsqrt(po / (float)D + EPS[0]);
   for (int i = 0; i < 4; ++i) {
     const uint d = 4u * lane + (uint)i;
-    float x = sy[i] * rn;
-    x = ONW[d] * x;
-    x = x * mlx_sigmoid_precise<float>(float(bfloat(float(g[d]))));
-    y[d] = bfloat(x);
+    GLM_KDA_OUT_GATE(y[d], sy[i], rn, ONW[d], g[d])
   }
 }
 
