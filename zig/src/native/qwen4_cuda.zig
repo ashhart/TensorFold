@@ -82,6 +82,8 @@ const P = struct {
                     if (j.ranks) |r| if (err != error.ClefRecordRefused) return r.fail("a decision", err);
                     return err;
                 };
+                // An abort releases a stuck exchange early: a record that ends while the ranks go down is no decision.
+                if (j.ranks) |r| if (r.ending()) return error.Clef2RanksEnding;
             }
             errdefer if (j.precision) |*v| v.release();
             const state = try JS.state.open(j.head, .{ .question_spans = spec.question_spans, .question_types = spec.question_types, .option_spans = spec.option_spans, .option_question = spec.option_question, .prompt = ids }, j.stream);
