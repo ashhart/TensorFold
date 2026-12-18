@@ -16,6 +16,7 @@ pub const ue8m0_codec = @import("ue8m0_codec/root.zig");
 pub const tier_hud = @import("tier_hud/root.zig");
 pub const moe_expert_prefetch = @import("moe_expert_prefetch/root.zig");
 pub const prefill_sched = @import("prefill_sched/root.zig");
+pub const fair_scheduler = @import("fair_scheduler/root.zig");
 pub const kv_compress_lossless = @import("kv_compress_lossless/root.zig");
 pub const chunked_write = @import("chunked_write.zig");
 pub const weight_only = @import("weight_only.zig");
@@ -175,6 +176,7 @@ test {
     _ = ue8m0_codec;
     _ = moe_expert_prefetch;
     _ = prefill_sched;
+    _ = fair_scheduler;
     _ = rope_words;
     _ = nanbeige43;
     _ = sparse_index;
