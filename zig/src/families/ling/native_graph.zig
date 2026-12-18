@@ -729,11 +729,24 @@ pub const Graph = struct {
                 const dt = try loadF32Widened(owned, gpa, device, r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.attention.dt_bias", .{li}), W);
                 const on = try loadF32Widened(owned, gpa, device, r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.attention.o_norm.weight", .{li}), c.kda_dim);
                 break :blk .{ .kda = .{
-                    .qkv = qkv, .f = f, .b = b_p, .g = g_p, .o = o,
-                    .conv_q = cq, .conv_k = ck, .conv_v = cv, .A_log = alog, .dt_bias = dt, .o_norm = on,
+                    .qkv = qkv,
+                    .f = f,
+                    .b = b_p,
+                    .g = g_p,
+                    .o = o,
+                    .conv_q = cq,
+                    .conv_k = ck,
+                    .conv_v = cv,
+                    .A_log = alog,
+                    .dt_bias = dt,
+                    .o_norm = on,
                     .ptrs = .{
-                        .conv_q = cq.gpuAddress(), .conv_k = ck.gpuAddress(), .conv_v = cv.gpuAddress(),
-                        .A_log = alog.gpuAddress(), .dt_bias = dt.gpuAddress(), .o_norm = on.gpuAddress(),
+                        .conv_q = cq.gpuAddress(),
+                        .conv_k = ck.gpuAddress(),
+                        .conv_v = cv.gpuAddress(),
+                        .A_log = alog.gpuAddress(),
+                        .dt_bias = dt.gpuAddress(),
+                        .o_norm = on.gpuAddress(),
                     },
                 } };
             },

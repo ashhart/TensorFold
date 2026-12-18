@@ -547,16 +547,16 @@ pub const Kernels = struct {
         for (&k.q4g64_ksplit) |*p| p.deinit();
         for (&k.q4g64_gu_swiglu) |*p| p.deinit();
         inline for (.{
-            "slice_mma",       "slice_out_bf16",        "slice_out_f32",     "interleave",
-            "rms_norm",        "add2",                  "embed",             "argmax",
-            "kda",             "kda_prefill_prep",      "kda_prefill_scan",  "kda_prefill_onorm",
-            "kda_vsplit2_scan", "kda_dec_onorm",
-            "mla_cache",       "mla_qlat",              "mla_attend",
-            "mla_merge",       "mla_uv",                "mla_rope_cache",    "mla_rope_q",
-            "mla_gate_expand", "ling_route",            "swiglu",            "fp8_dequant",
-            "bf16_moe_gu",     "bf16_moe_down_combine", "exl3_rot_gu_in",    "exl3_gu_matmul",
-            "exl3_swiglu_rot_in", "exl3_down_matmul",   "exl3_rot_out_combine",
-            "add_rms_norm",    "q8_quant",              "q4_quant",          "q4g64_quant", "q4g64_quant_packed",
+            "slice_mma",          "slice_out_bf16",     "slice_out_f32",         "interleave",
+            "rms_norm",           "add2",               "embed",                 "argmax",
+            "kda",                "kda_prefill_prep",   "kda_prefill_scan",      "kda_prefill_onorm",
+            "kda_vsplit2_scan",   "kda_dec_onorm",      "mla_cache",             "mla_qlat",
+            "mla_attend",         "mla_merge",          "mla_uv",                "mla_rope_cache",
+            "mla_rope_q",         "mla_gate_expand",    "ling_route",            "swiglu",
+            "fp8_dequant",        "bf16_moe_gu",        "bf16_moe_down_combine", "exl3_rot_gu_in",
+            "exl3_gu_matmul",     "exl3_swiglu_rot_in", "exl3_down_matmul",      "exl3_rot_out_combine",
+            "add_rms_norm",       "q8_quant",           "q4_quant",              "q4g64_quant",
+            "q4g64_quant_packed",
         }) |f| @field(k, f).deinit();
     }
 

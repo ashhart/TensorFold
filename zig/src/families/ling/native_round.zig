@@ -515,8 +515,14 @@ fn encodeLayer(
             e.barrier();
 
             const kda_a = kernels.KdaArgs{
-                .heads = c.kda_heads, .head0 = 0, .proj_stride = 3 * W, .gate_stride = W, .out_stride = W,
-                .log_rows = st.limits.log_rows, .lower_bound = c.lower_bound, .eps = c.eps,
+                .heads = c.kda_heads,
+                .head0 = 0,
+                .proj_stride = 3 * W,
+                .gate_stride = W,
+                .out_stride = W,
+                .log_rows = st.limits.log_rows,
+                .lower_bound = c.lower_bound,
+                .eps = c.eps,
             };
             if (sc.kda_fast_prefill) {
                 if (rows_n >= 64 and k.kda_chunk_prep != null and k.kda_chunk_wy != null and k.kda_chunk_recur != null and std.c.getenv("TF_LING_NO_KDA_CHUNK") == null) {
@@ -537,9 +543,17 @@ fn encodeLayer(
             const ow = c.mla_heads * c.v_dim;
             const kv_w = c.kv_lora + c.rope_dim;
             const ma = kernels.MlaArgs{
-                .cache = mla_cache_addr, .slot_keys = st.limits.max_ctx, .heads = c.mla_heads, .head0 = 0,
-                .rows = rows_n, .q_stride = qw, .kv_stride = kv_w, .gate_stride = ow, .out_stride = ow,
-                .eps = c.eps, .scale = sc.mlaScale(c),
+                .cache = mla_cache_addr,
+                .slot_keys = st.limits.max_ctx,
+                .heads = c.mla_heads,
+                .head0 = 0,
+                .rows = rows_n,
+                .q_stride = qw,
+                .kv_stride = kv_w,
+                .gate_stride = ow,
+                .out_stride = ow,
+                .eps = c.eps,
+                .scale = sc.mlaScale(c),
             };
 
             if (c.q_lora > 0) {
@@ -629,7 +643,11 @@ fn encodeLayer(
                 e.barrier();
             } else if (nax_gu_ok) {
                 k.bf16NaxGuSwiglu(e, xin, .{ .buf = d.gate.bf16 }, .{ .buf = d.up.bf16 }, sc.ref("dact"), .{
-                    .rows = rows_n, .n = c.dense_inter, .k = H, .ldy = c.dense_inter, .limit = lim.dense,
+                    .rows = rows_n,
+                    .n = c.dense_inter,
+                    .k = H,
+                    .ldy = c.dense_inter,
+                    .limit = lim.dense,
                 });
                 e.barrier();
             } else {
@@ -652,7 +670,11 @@ fn encodeLayer(
                     guSwigluRows(k, e, xin, sh.gate, sh.up, sc.ref("dact"), rows_n, H, c.shared_inter, lim.shared);
                 } else if (fused_nax_sh) {
                     k.bf16NaxGuSwiglu(e, xin, .{ .buf = sh.gate.bf16 }, .{ .buf = sh.up.bf16 }, sc.ref("dact"), .{
-                        .rows = rows_n, .n = c.shared_inter, .k = H, .ldy = c.shared_inter, .limit = lim.shared,
+                        .rows = rows_n,
+                        .n = c.shared_inter,
+                        .k = H,
+                        .ldy = c.shared_inter,
+                        .limit = lim.shared,
                     });
                 } else {
                     linearProjRows(k, g, sc, e, xin, sh.gate, sc.ref("dgate"), rows_n, H, c.shared_inter, H, c.shared_inter, false);
@@ -663,8 +685,12 @@ fn encodeLayer(
 
             const bias_ref: Ref = .{ .buf = m.bias orelse g.zero_bias };
             k.routeLing(e, sc.ref("rlogits"), bias_ref, sc.ref("tids"), sc.ref("tw"), .{
-                .rows = @intCast(rows_n), .ne = @intCast(c.experts), .topk = @intCast(c.topk),
-                .ng = @intCast(c.n_group), .keep = @intCast(c.topk_group), .scale = c.routed_scale,
+                .rows = @intCast(rows_n),
+                .ne = @intCast(c.experts),
+                .topk = @intCast(c.topk),
+                .ng = @intCast(c.n_group),
+                .keep = @intCast(c.topk_group),
+                .scale = c.routed_scale,
             });
             if (m.shared != null and !fused_sh) {
                 k.swigluOp(e, sc.ref("dgate"), sc.ref("dup"), sc.ref("dact"), rows_n * c.shared_inter, lim.shared);
@@ -675,17 +701,44 @@ fn encodeLayer(
                 .exl3 => |ex| {
                     // Prep (optional bucket + rot_gu_in), then launch shared_down concurrently with exl3_gu!
                     k.exl3MoePrep(
-                        e, xin, ex.slab, .{ .buf = ex.gate }, .{ .buf = ex.up }, ex.nax_cb,
-                        sc.ref("tids"), sc.exl3ScratchRows(c, rows_n),
-                        rows_n, H, c.moe_inter, c.experts, c.topk, m.shared != null, lim.routed,
+                        e,
+                        xin,
+                        ex.slab,
+                        .{ .buf = ex.gate },
+                        .{ .buf = ex.up },
+                        ex.nax_cb,
+                        sc.ref("tids"),
+                        sc.exl3ScratchRows(c, rows_n),
+                        rows_n,
+                        H,
+                        c.moe_inter,
+                        c.experts,
+                        c.topk,
+                        m.shared != null,
+                        lim.routed,
                     );
                     if (m.shared) |sh| {
                         linearProjRows(k, g, sc, e, sc.ref("dact"), sh.down, sc.ref("sh"), rows_n, c.shared_inter, H, c.shared_inter, H, false);
                     }
                     k.exl3MoeBody(
-                        e, xin, .{ .buf = ex.gate }, .{ .buf = ex.up }, .{ .buf = ex.down }, ex.nax_cb,
-                        sc.ref("tids"), sc.ref("tw"), sc.ref("sh"), sc.ref("delta"), sc.exl3ScratchRows(c, rows_n),
-                        rows_n, H, c.moe_inter, c.experts, c.topk, m.shared != null, lim.routed,
+                        e,
+                        xin,
+                        .{ .buf = ex.gate },
+                        .{ .buf = ex.up },
+                        .{ .buf = ex.down },
+                        ex.nax_cb,
+                        sc.ref("tids"),
+                        sc.ref("tw"),
+                        sc.ref("sh"),
+                        sc.ref("delta"),
+                        sc.exl3ScratchRows(c, rows_n),
+                        rows_n,
+                        H,
+                        c.moe_inter,
+                        c.experts,
+                        c.topk,
+                        m.shared != null,
+                        lim.routed,
                     );
                 },
                 .bf16 => |bf| {
@@ -695,8 +748,13 @@ fn encodeLayer(
                     }
                     e.useResource(bf.slab, mtl.ResourceUsage.read);
                     k.bf16Moe(e, xin, .{ .buf = bf.desc }, sc.ref("tids"), sc.ref("tw"), sc.ref("bf16_act"), sc.ref("sh"), sc.ref("delta"), .{
-                        .rows = rows_n, .hidden = H, .inter = c.moe_inter, .num_experts = c.experts,
-                        .top_k = c.topk, .has_shared = @intFromBool(m.shared != null), .limit = lim.routed,
+                        .rows = rows_n,
+                        .hidden = H,
+                        .inter = c.moe_inter,
+                        .num_experts = c.experts,
+                        .top_k = c.topk,
+                        .has_shared = @intFromBool(m.shared != null),
+                        .limit = lim.routed,
                     });
                 },
             }
@@ -1070,8 +1128,14 @@ pub fn profileBreakdown(
                 const a = &x.g.layers[x.kda_li].attn.kda;
                 const w = x.g.c.kda_heads * x.g.c.kda_dim;
                 const ka = kernels.KdaArgs{
-                    .heads = x.g.c.kda_heads, .head0 = 0, .proj_stride = 3 * w, .gate_stride = w, .out_stride = w,
-                    .log_rows = x.st.limits.log_rows, .lower_bound = x.g.c.lower_bound, .eps = x.g.c.eps,
+                    .heads = x.g.c.kda_heads,
+                    .head0 = 0,
+                    .proj_stride = 3 * w,
+                    .gate_stride = w,
+                    .out_stride = w,
+                    .log_rows = x.st.limits.log_rows,
+                    .lower_bound = x.g.c.lower_bound,
+                    .eps = x.g.c.eps,
                 };
                 x.k.kdaDecodeVsplit(e, x.sc.ref("proj"), x.sc.ref("f"), x.sc.ref("braw"), x.sc.ref("g2"), x.sc.ref("y"), x.sc.ref("kseg"), x.sc.exl3_sc, x.rows_n, 1, x.st.kdaState(@intCast(x.kda_li)), a.ptrs, ka);
             }
@@ -1104,8 +1168,12 @@ pub fn profileBreakdown(
                 e.barrier();
                 const bias_ref: Ref = .{ .buf = m.bias orelse x.g.zero_bias };
                 x.k.routeLing(e, x.sc.ref("rlogits"), bias_ref, x.sc.ref("tids"), x.sc.ref("tw"), .{
-                    .rows = @intCast(x.rows_n), .ne = @intCast(x.g.c.experts), .topk = @intCast(x.g.c.topk),
-                    .ng = @intCast(x.g.c.n_group), .keep = @intCast(x.g.c.topk_group), .scale = x.g.c.routed_scale,
+                    .rows = @intCast(x.rows_n),
+                    .ne = @intCast(x.g.c.experts),
+                    .topk = @intCast(x.g.c.topk),
+                    .ng = @intCast(x.g.c.n_group),
+                    .keep = @intCast(x.g.c.topk_group),
+                    .scale = x.g.c.routed_scale,
                 });
             }
         }.f);
@@ -1212,9 +1280,12 @@ pub fn profileBreakdown(
                 rows_n,
                 if (rows_n > 1) bcount_val else c.topk,
                 rows_n * c.topk,
-                kda_in * n_kda, kda_in * 1000.0,
-                kda_scan * n_kda, kda_scan * 1000.0,
-                kda_o * n_kda, kda_o * 1000.0,
+                kda_in * n_kda,
+                kda_in * 1000.0,
+                kda_scan * n_kda,
+                kda_scan * 1000.0,
+                kda_o * n_kda,
+                kda_o * 1000.0,
                 mla_attn_est * n_mla,
                 dense_full * n_dense,
                 add_norm * @as(f64, @floatFromInt(g.layers.len * 2)),
@@ -1295,8 +1366,14 @@ pub fn profileBreakdown(
                 const a = &x.g.layers[x.kda_li].attn.kda;
                 const w = x.g.c.kda_heads * x.g.c.kda_dim;
                 const ka = kernels.KdaArgs{
-                    .heads = x.g.c.kda_heads, .head0 = 0, .proj_stride = 3 * w, .gate_stride = w, .out_stride = w,
-                    .log_rows = x.st.limits.log_rows, .lower_bound = x.g.c.lower_bound, .eps = x.g.c.eps,
+                    .heads = x.g.c.kda_heads,
+                    .head0 = 0,
+                    .proj_stride = 3 * w,
+                    .gate_stride = w,
+                    .out_stride = w,
+                    .log_rows = x.st.limits.log_rows,
+                    .lower_bound = x.g.c.lower_bound,
+                    .eps = x.g.c.eps,
                 };
                 x.k.kdaPrefillChunkNax(e, x.sc.ref("proj"), x.sc.ref("f"), x.sc.ref("braw"), x.sc.ref("g2"), x.sc.ref("y"), x.sc.ref("kseg"), x.sc.exl3_sc, x.rows_n, x.st.kdaState(@intCast(x.kda_li)), a.ptrs, ka);
             }
@@ -1308,7 +1385,12 @@ pub fn profileBreakdown(
                 const w = x.g.c.kda_heads * x.g.c.kda_dim;
                 const lay = kernels.Kernels.kdaChunkLayout(x.rows_n, x.g.c.kda_heads);
                 var ca = lay.args_base;
-                ca.head0 = 0; ca.proj_stride = 3 * w; ca.gate_stride = w; ca.out_stride = w; ca.lower_bound = x.g.c.lower_bound; ca.eps = x.g.c.eps;
+                ca.head0 = 0;
+                ca.proj_stride = 3 * w;
+                ca.gate_stride = w;
+                ca.out_stride = w;
+                ca.lower_bound = x.g.c.lower_bound;
+                ca.eps = x.g.c.eps;
                 const scr = Ref{ .buf = x.sc.exl3_sc, .off = 0 };
                 e.setPipeline(x.k.kda_chunk_prep.?);
                 e.setBuffer(x.sc.ref("proj").buf, x.sc.ref("proj").off, 0);
@@ -1329,7 +1411,12 @@ pub fn profileBreakdown(
                 const w = x.g.c.kda_heads * x.g.c.kda_dim;
                 const lay = kernels.Kernels.kdaChunkLayout(x.rows_n, x.g.c.kda_heads);
                 var ca = lay.args_base;
-                ca.head0 = 0; ca.proj_stride = 3 * w; ca.gate_stride = w; ca.out_stride = w; ca.lower_bound = x.g.c.lower_bound; ca.eps = x.g.c.eps;
+                ca.head0 = 0;
+                ca.proj_stride = 3 * w;
+                ca.gate_stride = w;
+                ca.out_stride = w;
+                ca.lower_bound = x.g.c.lower_bound;
+                ca.eps = x.g.c.eps;
                 e.setPipeline(x.k.kda_chunk_wy.?);
                 e.setBuffer(x.sc.exl3_sc, 0, 0);
                 e.setBytes(std.mem.asBytes(&ca), 1);
@@ -1342,7 +1429,12 @@ pub fn profileBreakdown(
                 const w = x.g.c.kda_heads * x.g.c.kda_dim;
                 const lay = kernels.Kernels.kdaChunkLayout(x.rows_n, x.g.c.kda_heads);
                 var ca = lay.args_base;
-                ca.head0 = 0; ca.proj_stride = 3 * w; ca.gate_stride = w; ca.out_stride = w; ca.lower_bound = x.g.c.lower_bound; ca.eps = x.g.c.eps;
+                ca.head0 = 0;
+                ca.proj_stride = 3 * w;
+                ca.gate_stride = w;
+                ca.out_stride = w;
+                ca.lower_bound = x.g.c.lower_bound;
+                ca.eps = x.g.c.eps;
                 const s = x.st.kdaState(@intCast(x.kda_li));
                 e.setPipeline(x.k.kda_chunk_recur.?);
                 e.setBuffer(x.sc.exl3_sc, 0, 0);
@@ -1380,8 +1472,12 @@ pub fn profileBreakdown(
                 e.barrier();
                 const bias_ref: Ref = .{ .buf = m.bias orelse x.g.zero_bias };
                 x.k.routeLing(e, x.sc.ref("rlogits"), bias_ref, x.sc.ref("tids"), x.sc.ref("tw"), .{
-                    .rows = @intCast(x.rows_n), .ne = @intCast(x.g.c.experts), .topk = @intCast(x.g.c.topk),
-                    .ng = @intCast(x.g.c.n_group), .keep = @intCast(x.g.c.topk_group), .scale = x.g.c.routed_scale,
+                    .rows = @intCast(x.rows_n),
+                    .ne = @intCast(x.g.c.experts),
+                    .topk = @intCast(x.g.c.topk),
+                    .ng = @intCast(x.g.c.n_group),
+                    .keep = @intCast(x.g.c.topk_group),
+                    .scale = x.g.c.routed_scale,
                 });
             }
         }.f);
