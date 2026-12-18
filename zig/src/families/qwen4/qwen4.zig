@@ -28,6 +28,7 @@ pub const metal_tfq6_schedule = @import("metal_tfq6_schedule.zig");
 pub const metal_tfq6_plan = @import("metal_tfq6_plan.zig");
 pub const metal_tfq6_layout = @import("metal_tfq6_layout.zig");
 pub const metal_exl3 = @import("metal_exl3.zig");
+pub const metal_exl3_lru = @import("metal_exl3_lru.zig");
 pub const metal_exl3_nax = @import("metal_exl3_nax.zig");
 pub const metal_bf16 = @import("metal_bf16.zig");
 pub const metal_q8 = @import("metal_q8.zig");
@@ -238,6 +239,7 @@ test {
     _ = @import("hc_cascade_runtime_test.zig");
     _ = @import("exl3_checkpoint_test.zig");
     _ = @import("metal_hc_slice_test.zig");
+    _ = @import("metal_exl3_lru_test.zig");
     _ = @import("safetensors_moe_test.zig");
     _ = @import("cuda_wide_prefill_test.zig");
     _ = @import("cuda_prefill_plan_test.zig");

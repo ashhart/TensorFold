@@ -1,6 +1,7 @@
 //! Shared host metadata describes causal rows and completed index blocks; it never reads inference tensors.
 const std = @import("std");
 const qsa = @import("cuda_attention.zig");
+pub const max_plan_rows: usize = if (@import("builtin").os.tag == .ios) 512 else 8192;
 pub const Plan = struct {
     rows: usize,
     start: usize,
@@ -8,12 +9,13 @@ pub const Plan = struct {
     pool_count: usize,
     live: usize,
     needs_scores: bool,
-    positions: [8192]i32 = undefined,
-    complete: [8192]i32 = undefined,
-    ends: [8192]i32 = undefined,
-    keys: [8192]i32 = undefined,
-    sparse: [8192]i32 = undefined,
+    positions: [max_plan_rows]i32 = undefined,
+    complete: [max_plan_rows]i32 = undefined,
+    ends: [max_plan_rows]i32 = undefined,
+    keys: [max_plan_rows]i32 = undefined,
+    sparse: [max_plan_rows]i32 = undefined,
     pub fn init(g: qsa.Geometry, p: qsa.Call) !Plan {
+        if (p.rows > max_plan_rows) return error.Qwen4AttentionRows;
         const z = try qsa.sizes(g, p);
         var out: Plan = .{ .rows = p.rows, .start = p.start, .live = p.start + p.rows, .needs_scores = z.sparse, .first_pool = p.start / g.ratio, .pool_count = (p.start + p.rows) / g.ratio - p.start / g.ratio };
         for (0..p.rows) |r| {
