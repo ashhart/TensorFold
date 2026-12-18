@@ -80,7 +80,7 @@ fn hasImages(messages: Value) bool {
     return false;
 }
 
-const image_media = [_][]const u8{ "image/jpeg", "image/png", "image/webp" };
+const image_media = [_][]const u8{ "image/jpeg", "image/png", "image/webp", "image/gif", "image/bmp", "image/tiff" };
 const video_media = [_][]const u8{ "video/mp4", "video/webm", "video/quicktime", "video/x-matroska" };
 
 /// The bytes of a ``data:`` URL, or (--vision-urls) a public HTTPS URL fetched before ``deadline`` (images.py).

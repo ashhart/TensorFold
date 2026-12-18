@@ -564,3 +564,37 @@ test "security: PNG text that no keyword keeps holds no memory after its chunk, 
         try std.testing.expectEqual(@as(usize, 2), rgb.height);
     }
 }
+
+test "GIF, BMP and TIFF decoders match Pillow's pixels" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const files = [_][]const u8{
+        "zig/tests/fixtures/picture/gif/palette.gif",
+        "zig/tests/fixtures/picture/bmp/palette.bmp",
+        "zig/tests/fixtures/picture/tiff/palette.tiff",
+    };
+    for (files) |path| {
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, arena, .limited(1 << 20));
+        var rgb = try picture.decode(std.testing.io, std.testing.allocator, bytes);
+        defer rgb.deinit(std.testing.allocator);
+        try std.testing.expectEqual(@as(usize, 8), rgb.width);
+        try std.testing.expectEqual(@as(usize, 8), rgb.height);
+        try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0 }, rgb.pixels[0..3]);
+        try std.testing.expectEqualSlices(u8, &.{ 0, 255, 0 }, rgb.pixels[3..6]);
+        try std.testing.expectEqualSlices(u8, &.{ 0, 0, 255 }, rgb.pixels[6..9]);
+        try std.testing.expectEqualSlices(u8, &.{ 10, 20, 30 }, rgb.pixels[(7 * 8 + 7) * 3 ..][0..3]);
+    }
+}
+
+test "a larger GIF's LZW stream matches Pillow" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "zig/tests/fixtures/picture/gif/gradient.gif", arena, .limited(1 << 20));
+    var rgb = try picture.decode(std.testing.io, std.testing.allocator, bytes);
+    defer rgb.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 96), rgb.width);
+    try std.testing.expectEqual(@as(usize, 96), rgb.height);
+    try std.testing.expectEqualStrings("09556052250faffdb54f51d0a768beec959ab5d489b73d2a3a5f454ec9096123", &sha256(rgb.pixels));
+}
