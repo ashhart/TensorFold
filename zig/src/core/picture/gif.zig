@@ -1,0 +1,257 @@
+//! GIF to RGBA, first frame only: GIF87a/GIF89a LZW, global/local palettes,
+//! transparency and interlacing. The other frames of an animated GIF are ignored.
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const picture = @import("picture.zig");
+
+fn le16(b: []const u8, off: usize) !u16 {
+    if (off + 2 > b.len) return error.Invalid;
+    return @as(u16, b[off]) | (@as(u16, b[off + 1]) << 8);
+}
+
+fn skipSubBlocks(b: []const u8, off: *usize) error{Invalid}!void {
+    while (off.* < b.len) {
+        const n = b[off.*];
+        off.* += 1;
+        if (n == 0) return;
+        if (off.* + n > b.len) return error.Invalid;
+        off.* += n;
+    }
+}
+
+const BitReader = struct {
+    data: []const u8,
+    bit: usize = 0,
+
+    fn read(self: *BitReader, n: u4) error{Invalid}!?u16 {
+        if (self.bit + n > self.data.len * 8) return null;
+        var v: u16 = 0;
+        for (0..n) |i| {
+            const at = self.bit + i;
+            const byte = self.data[at / 8];
+            const bit: u1 = @intCast((byte >> @intCast(at % 8)) & 1);
+            v |= @as(u16, bit) << @intCast(i);
+        }
+        self.bit += n;
+        return v;
+    }
+};
+
+fn lzwDecode(a: Allocator, data: []const u8, min_code_size: u8, out: []u8) !void {
+    if (min_code_size < 2 or min_code_size > 8) return error.Invalid;
+    const clear: u16 = @as(u16, 1) << @intCast(min_code_size);
+    const end: u16 = clear + 1;
+    var prefix: [4096]i16 = undefined;
+    var suffix: [4096]u8 = undefined;
+    var first: [4096]u8 = undefined;
+    var stack: [4096]u8 = undefined;
+    var next = clear + 2;
+    var code_size: u4 = @intCast(min_code_size + 1);
+    var prev: ?u16 = null;
+    var at: usize = 0;
+    var br = BitReader{ .data = data };
+    for (0..clear) |i| {
+        prefix[i] = -1;
+        suffix[i] = @intCast(i);
+        first[i] = @intCast(i);
+    }
+    while (true) {
+        const maybe = try br.read(code_size);
+        const code = maybe orelse break;
+        if (code == clear) {
+            next = clear + 2;
+            code_size = @intCast(min_code_size + 1);
+            prev = null;
+            continue;
+        }
+        if (code == end) break;
+        var cur = code;
+        var first_byte: u8 = 0;
+        var len: usize = 0;
+        if (code == next and prev != null) {
+            // KwKwK: the previous string plus its own first byte.
+            cur = prev.?;
+            first_byte = first[prev.?];
+            while (cur >= clear) {
+                if (cur >= next) return error.Invalid;
+                if (len >= stack.len) return error.Invalid;
+                stack[len] = suffix[cur];
+                len += 1;
+                cur = @intCast(prefix[cur]);
+            }
+            if (len >= stack.len) return error.Invalid;
+            stack[len] = @intCast(cur);
+            len += 1;
+            for (0..len) |i| {
+                if (at >= out.len) break;
+                out[at] = stack[len - 1 - i];
+                at += 1;
+            }
+            if (at < out.len) out[at] = first_byte;
+            at += 1;
+        } else {
+            if (code >= next) return error.Invalid;
+            while (cur >= clear) {
+                if (cur >= next) return error.Invalid;
+                if (len >= stack.len) return error.Invalid;
+                stack[len] = suffix[cur];
+                len += 1;
+                cur = @intCast(prefix[cur]);
+            }
+            if (len >= stack.len) return error.Invalid;
+            stack[len] = @intCast(cur);
+            len += 1;
+            first_byte = stack[len - 1];
+            for (0..len) |i| {
+                if (at >= out.len) break;
+                out[at] = stack[len - 1 - i];
+                at += 1;
+            }
+        }
+        if (prev != null and next < 4096) {
+            prefix[next] = @intCast(prev.?);
+            suffix[next] = first_byte;
+            first[next] = first[prev.?];
+            next += 1;
+            if (next == (@as(u16, 1) << @intCast(code_size)) and code_size < 12) code_size += 1;
+        }
+        prev = code;
+        if (at >= out.len) break;
+    }
+    _ = a;
+}
+
+pub fn decodeWithLimits(a: Allocator, bytes: []const u8, limits: picture.Limits) picture.Error!picture.Samples {
+    if (bytes.len < 13) return error.Invalid;
+    if (!std.mem.startsWith(u8, bytes, "GIF87a") and !std.mem.startsWith(u8, bytes, "GIF89a")) return error.Invalid;
+    const screen_w = try le16(bytes, 6);
+    const screen_h = try le16(bytes, 8);
+    if (screen_w == 0 or screen_h == 0) return error.Invalid;
+    try limits.fits(screen_w, screen_h);
+    const packed_bits = bytes[10];
+    var off: usize = 13;
+    var palette: []const u8 = &.{};
+    if (packed_bits & 0x80 != 0) {
+        const n = @as(usize, 2) << @intCast(packed_bits & 0x07);
+        if (off + n * 3 > bytes.len) return error.Invalid;
+        palette = bytes[off .. off + n * 3];
+        off += n * 3;
+    }
+    const bg_index: u8 = bytes[11];
+    var transparent: ?u8 = null;
+    while (off < bytes.len) {
+        const block = bytes[off];
+        off += 1;
+        if (block == 0x3B) break; // trailer
+        if (block == 0x00) continue; // padding
+        if (block == 0x21) { // extension
+            if (off >= bytes.len) return error.Invalid;
+            const label = bytes[off];
+            off += 1;
+            if (label == 0xF9) { // graphic control
+                if (off + 1 > bytes.len) return error.Invalid;
+                const n = bytes[off];
+                off += 1;
+                if (n != 4 or off + 4 > bytes.len) return error.Invalid;
+                const f = bytes[off];
+                off += 4;
+                transparent = if (f & 1 != 0) bytes[off - 2] else null;
+            }
+            try skipSubBlocks(bytes, &off);
+            continue;
+        }
+        if (block != 0x2C) return error.Invalid; // only the first image is decoded
+        if (off + 9 > bytes.len) return error.Invalid;
+        const left = try le16(bytes, off);
+        const top = try le16(bytes, off + 2);
+        const fw = try le16(bytes, off + 4);
+        const fh = try le16(bytes, off + 6);
+        const ip = bytes[off + 8];
+        off += 9;
+        if (fw == 0 or fh == 0) return error.Invalid;
+        try limits.fits(fw, fh);
+        if (ip & 0x80 != 0) {
+            const n = @as(usize, 2) << @intCast(ip & 0x07);
+            if (off + n * 3 > bytes.len) return error.Invalid;
+            palette = bytes[off .. off + n * 3];
+            off += n * 3;
+        }
+        const interlace = ip & 0x40 != 0;
+        if (off >= bytes.len) return error.Invalid;
+        const min_code = bytes[off];
+        off += 1;
+        var data = std.ArrayList(u8).empty;
+        defer data.deinit(a);
+        while (off < bytes.len) {
+            const n = bytes[off];
+            off += 1;
+            if (n == 0) break;
+            if (off + n > bytes.len) return error.Invalid;
+            try data.appendSlice(a, bytes[off .. off + n]);
+            off += n;
+        }
+        if (palette.len < 3) return error.Invalid;
+        const idx = try a.alloc(u8, @as(usize, fw) * fh);
+        defer a.free(idx);
+        @memset(idx, 0);
+        try lzwDecode(a, data.items, min_code, idx);
+        const canvas_w: usize = screen_w;
+        const canvas_h: usize = screen_h;
+        const out = try a.alloc(u8, canvas_w * canvas_h * 4);
+        @memset(out, 0);
+        // GIF's background colour is opaque unless it is the transparent index.
+        if (palette.len >= 3) {
+            const bi = @as(usize, bg_index) * 3;
+            const a_bg: u8 = if (transparent != null and transparent.? == bg_index) 0 else 255;
+            if (bi + 2 < palette.len) for (0..canvas_w * canvas_h) |p| {
+                out[p * 4 + 0] = palette[bi];
+                out[p * 4 + 1] = palette[bi + 1];
+                out[p * 4 + 2] = palette[bi + 2];
+                out[p * 4 + 3] = a_bg;
+            };
+        }
+        // Rows in the order GIF stores them; no offset accumulation past the canvas.
+        const passes = [_][2]usize{ .{ 0, 8 }, .{ 4, 8 }, .{ 2, 4 }, .{ 1, 2 } };
+        var src_row: usize = 0;
+        if (interlace) {
+            for (passes) |pass| {
+                var y = pass[0];
+                while (y < fh) : (y += pass[1]) {
+                    if (src_row >= fh) break;
+                    if (top + y < canvas_h) {
+                        const sx = left;
+                        const sy = top + y;
+                        for (0..fw) |x| {
+                            if (sx + x >= canvas_w) continue;
+                            const i = idx[src_row * fw + x];
+                            const pi = @as(usize, i) * 3;
+                            const p = (sy * canvas_w + sx + x) * 4;
+                            out[p + 0] = palette[pi];
+                            out[p + 1] = palette[pi + 1];
+                            out[p + 2] = palette[pi + 2];
+                            out[p + 3] = if (transparent != null and transparent.? == i) 0 else 255;
+                        }
+                    }
+                    src_row += 1;
+                }
+            }
+        } else {
+            for (0..fh) |y| {
+                if (top + y < canvas_h) {
+                    for (0..fw) |x| {
+                        if (left + x >= canvas_w) continue;
+                        const i = idx[y * fw + x];
+                        const pi = @as(usize, i) * 3;
+                        const p = ((top + y) * canvas_w + left + x) * 4;
+                        out[p + 0] = palette[pi];
+                        out[p + 1] = palette[pi + 1];
+                        out[p + 2] = palette[pi + 2];
+                        out[p + 3] = if (transparent != null and transparent.? == i) 0 else 255;
+                    }
+                }
+            }
+        }
+        return .{ .width = canvas_w, .height = canvas_h, .channels = 4, .data = out, .orientation = 1 };
+    }
+    return error.Invalid;
+}

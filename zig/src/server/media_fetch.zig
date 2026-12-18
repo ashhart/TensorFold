@@ -15,7 +15,7 @@ pub const timeout_s = 10;
 pub const total_s = 30;
 
 /// images_http.MEDIA_TYPES: the declared types an image URL may answer with.
-pub const image_media = [_][]const u8{ "image/jpeg", "image/png", "image/webp" };
+pub const image_media = [_][]const u8{ "image/jpeg", "image/png", "image/webp", "image/gif", "image/bmp", "image/tiff" };
 /// videos.py VIDEO_MEDIA_TYPES.
 pub const video_media = [_][]const u8{ "video/mp4", "video/webm", "video/quicktime", "video/x-matroska" };
 
@@ -368,7 +368,7 @@ test "responses as images_http._request reads them: redirects, types, lengths, e
     const one = try fetchVia(a, io, "https://e.com/a.png", 10, far, &image_media, &f, fx);
     try std.testing.expectEqualStrings("\x89PNG!", one.data);
     try std.testing.expectEqualStrings("image/png", one.media);
-    try std.testing.expectEqualStrings("GET /a.png HTTP/1.1\r\nHost: e.com\r\nAccept: image/jpeg, image/png, image/webp\r\nAccept-Encoding: identity\r\nUser-Agent: TensorFold-native\r\nConnection: close\r\n\r\n", asked.items);
+    try std.testing.expectEqualStrings("GET /a.png HTTP/1.1\r\nHost: e.com\r\nAccept: image/jpeg, image/png, image/webp, image/gif, image/bmp, image/tiff\r\nAccept-Encoding: identity\r\nUser-Agent: TensorFold-native\r\nConnection: close\r\n\r\n", asked.items);
     const ch = try fetchVia(a, io, "https://e.com/chunked", 10, far, &image_media, &f, fx);
     try std.testing.expectEqualStrings("\xff\xd8\xffab", ch.data);
     try std.testing.expectEqualStrings("image/jpeg", ch.media);
