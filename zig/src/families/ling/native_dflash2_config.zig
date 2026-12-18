@@ -80,10 +80,8 @@ fn boolField(o: std.json.ObjectMap, k: []const u8, want: bool) !void {
 }
 
 fn configuredWindow() u32 {
-    if (std.c.getenv("TF_LING_DFLASH_WINDOW")) |raw| {
-        if (std.fmt.parseInt(u32, std.mem.span(raw), 10)) |v| {
-            return std.mem.alignForward(u32, std.math.clamp(v, 128, 32768), 128);
-        } else |_| {}
+    if (@import("sys").environment.read(?u32, "TF_LING_DFLASH_WINDOW", null) catch null) |v| {
+        return std.mem.alignForward(u32, std.math.clamp(v, 128, 32768), 128);
     }
     return default_full_window;
 }

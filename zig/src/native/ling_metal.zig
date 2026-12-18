@@ -105,6 +105,10 @@ const Host = struct {
     }
 };
 
+pub fn isLing(model_type: []const u8) bool {
+    return std.mem.eql(u8, model_type, "bailing_hybrid") or std.mem.eql(u8, model_type, "bailing_moe_v3_vl");
+}
+
 pub fn refusal(o: api.Open) ?[]const u8 {
     if (o.tp != 1 or o.rank != 0) return "Ling: this native adapter serves one Metal device, --tp 1 and --rank 0";
     if (o.device) |id| if (id != 0) return "Ling: this native adapter serves the default Metal device only";

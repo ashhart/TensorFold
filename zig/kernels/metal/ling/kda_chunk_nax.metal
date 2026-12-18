@@ -1,7 +1,4 @@
-// Chunkwise WY Parallel Key-Dim Decay Attention (KDA, chunk=16, D=128) on Metal 4 NAX (FP32) for Ling-3.1/3.2 prefill.
-// Midpoint-centered factorization (s_i = G_i - 0.5*G_15 in [-40, +40]) in full FP32 gives ~1e-6 accuracy vs exact FP32 scan:
-//   S_mid = S * diag(e_mid),  U_true = U - W_hi @ S_mid^T,  O = Q_hi @ S_mid^T + M @ U_true,
-//   S_next = S * diag(e_mid^2) + (U_true^T @ K_lo) * diag(e_mid).
+// Chunkwise WY parallel KDA (chunk=16, D=128) on Metal 4 NAX FP32 with midpoint-centered decay factorization.
 #include <metal_stdlib>
 #if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
 #include <metal_tensor>
@@ -60,9 +57,7 @@ inline float ling_kda_sig(float x) {
     return 1.0f / (1.0f + precise::exp(-x));
 }
 
-// Kernel 1: Sliding-window 4-tap Conv1d + SiLU + L2-norm + midpoint-factored chunk=16 scaling.
-// Writes only 4 bfloat tensors (Q_hi, K_hi, K_lo, V_b) + tiny Beta & E_mid -> minimal DRAM traffic!
-// Grid = (heads, nc, 1), TG = (128, 1, 1).
+// Kernel 1: 4-tap conv1d + SiLU + L2 norm + midpoint-factored chunk=16 scaling. Grid=(heads, nc, 1), TG=(128,1,1).
 [[kernel, max_total_threads_per_threadgroup(128)]] void tf_ling_kda_chunk_prep(
     const device bfloat* proj [[buffer(0)]],
     const device bfloat* fgate [[buffer(1)]],
@@ -179,9 +174,7 @@ inline float ling_kda_sig(float x) {
     }
 }
 
-// Kernel 2: 100% Metal 4 NAX FP32 per-chunk WY prep (chunk=16, 4 independent chunks per TG -> 1 SG per chunk, ZERO TG barriers!).
-// A = beta * (K_hi @ K_lo^T), M = Q_hi @ K_lo^T, T = (I + A)^-1, W_hi = (T * diag(beta)) @ K_hi, U = T @ V_b!
-// Grid = (heads, (nc + 3) / 4, 1), TG = (128, 1, 1) (4 SGs), 12 KB TG SRAM.
+// Kernel 2: Metal 4 NAX FP32 per-chunk WY prep (4 chunks/TG, 1 SG/chunk, 0 barriers). Grid=(heads,(nc+3)/4,1), TG=128.
 [[kernel, max_total_threads_per_threadgroup(128)]] void tf_ling_kda_chunk_wy(
     device uchar* scr [[buffer(0)]],
     constant LingKdaChunkArgs& a [[buffer(1)]],
@@ -297,8 +290,7 @@ inline float ling_kda_sig(float x) {
     }
 }
 
-// Kernel 3: Metal 4 NAX FP32 inter-chunk recurrence (chunk=16, 16 V-rows per TG, 8 V-slices per head).
-// Grid = (8, heads, 1) -> 256 TGs, 64 threads (2 SGs), 9.5 KB TG SRAM (3 TGs/core, 2.35x faster than BV=32!).
+// Kernel 3: Metal 4 NAX FP32 inter-chunk recurrence (chunk=16, 16 V-rows/TG). Grid=(8, heads, 1), TG=(64,1,1).
 [[kernel, max_total_threads_per_threadgroup(64)]] void tf_ling_kda_chunk_recur(
     device uchar* scr [[buffer(0)]],
     const device LingKdaSeg* segs [[buffer(1)]],

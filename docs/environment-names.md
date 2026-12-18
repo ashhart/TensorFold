@@ -302,7 +302,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_CONTEXT_LENGTH_HTTP` | release, tool, test | other |
 | `TF_COOP_SPLIT` | release, tool, test | other |
 | `TF_COST_KEY_TRACE` | release, tool, test | logs |
-| `TF_CPU_AARCH64_SME2` | tool, test | other |
+| `TF_CPU_AARCH64_SME2` | release, tool, test | other |
 | `TF_CUDA_CARVEOUT` | release, tool, test | other |
 | `TF_CUDA_CARVEOUT_KEY` | release, tool, test | other |
 | `TF_CUDA_CARVEOUT_KEY_FILE` | release, tool, test | loads |
