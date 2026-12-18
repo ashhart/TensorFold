@@ -72,10 +72,17 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try glue.sharedScatter(st, s.shared_out, s.y, n, dims, s.slots);
         }
 
+        /// Whether the shared expert may fork onto its side stream: single GPU, outside graph capture.
+        pub fn canFork(has_side: bool, rank: usize, world: usize, capturing: bool) bool {
+            return has_side and rank == 0 and world == 1 and !capturing;
+        }
+
         /// After y is cleared: the shared expert forked onto the side stream on a single GPU, or null.
         pub fn fork(pass: anytype, native: anytype, n: usize) !?Side {
             const x = pass.s.side orelse return null;
             if (native.rank != 0 or native.world != 1) return null;
+            const capturing = (try cuda.graph.captureStatus(pass.stream)) != .none;
+            if (!canFork(true, native.rank, native.world, capturing)) return null;
             try x.fork.record(pass.stream);
             try x.stream.wait(x.fork);
             try run(pass, x.stream, native, n);
