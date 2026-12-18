@@ -1,4 +1,4 @@
-//! MOSS-Image runtime LoRAs on Metal, never merged: core.runtime_lora checks each adapter, the GPU adds it per projection.
+//! MOSS-Image runtime LoRAs on Metal, never merged: core.runtime_lora checks adapters; GPU adds per projection.
 const std = @import("std");
 const mtl = @import("metal");
 const sys = @import("sys");

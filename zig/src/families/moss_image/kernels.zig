@@ -69,10 +69,10 @@ pub const Kernels = struct {
         k.nax_gemm = null;
         k.gemm_mode = 3;
         k.fast_attn = true;
-        if (sys.getenv("TF_MI_GEMM")) |v| {
+        if (sys.environment.rawText("TF_MI_GEMM")) |v| {
             if (std.mem.eql(u8, v, "0")) k.gemm_mode = 0 else if (std.mem.eql(u8, v, "1")) k.gemm_mode = 1;
         }
-        if (sys.getenv("TF_MI_FAST_ATTN")) |v| {
+        if (sys.environment.rawText("TF_MI_FAST_ATTN")) |v| {
             if (std.mem.eql(u8, v, "0")) k.fast_attn = false;
         }
         k.tower = try mtl.Library.fromSource(device, src, mtl.CompileOptions.mlx());

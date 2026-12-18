@@ -89,13 +89,6 @@ const Host = struct {
         h.gpa.destroy(h);
     }
 };
-fn earlyHcCascadeRefusal(o: api.Open) ?[]const u8 {
-    if (std.mem.eql(u8, o.model_type, "fish_omni") or std.mem.eql(u8, o.model_type, "zonos3") or
-        std.mem.eql(u8, o.model_type, "kimi_k3") or std.mem.eql(u8, o.model_type, "kimi_k31") or
-        std.mem.eql(u8, o.model_type, "mistral_large5") or std.mem.eql(u8, o.model_type, "nemochonk"))
-        return o.hcCascadeRefusal();
-    return null;
-}
 /// The engine for `o.dir`, or null with `problem` set when no Metal engine reads the checkpoint.
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     const report = @import("sys").optional_libraries.atBoundary();
@@ -105,27 +98,16 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = "--prefill-from serves Qwen3.8-27B only (#1594 step 2b): serve this model without it";
         return null;
     }
-    switch (tf.pipeline_registry.detect(a, io, o.dir)) {
+    switch (try @import("moss_image_host_metal.zig").openPipeline(a, gpa, io, o, problem)) {
         .none => {},
-        .known => |p| {
-            if (tf.pipeline_registry.isMossImage(p)) return @import("moss_image_host_metal.zig").open(a, gpa, io, o, problem);
-            problem.* = tf.pipeline_registry.notServed(a, p) catch "a registered Diffusers pipeline is not served by this build";
-            return null;
-        },
-        .unknown => |name| {
-            problem.* = tf.pipeline_registry.unknownClass(a, name) catch "model_index.json names an unregistered pipeline";
-            return null;
-        },
-        .broken => |why| {
-            problem.* = why;
-            return null;
-        },
+        .opened => |opened| return opened,
+        .refused => return null,
     }
     if (o.prompt_int8 or (o.rope_yarn != null and !q27_eng.isSenseNova(o.model_type))) {
         problem.* = if (o.prompt_int8) prompt_int8_refusal else "--rope-yarn: the Metal engine has no YaRN rope; serve without --rope-yarn";
         return null;
     }
-    if (earlyHcCascadeRefusal(o)) |why| {
+    if (metal_families.earlyHcCascadeRefusal(o)) |why| {
         problem.* = why;
         return null;
     }
@@ -611,5 +593,5 @@ test "--hc-cascade and --hc-cascade-mode are refused by non-Qwen4 Metal families
 }
 
 test "HC-Cascade Metal refusal: early and post-qwen4 families" {
-    try @import("loops_open_test.zig").checkHcCascadeRefusals(earlyHcCascadeRefusal, refusal);
+    try @import("loops_open_test.zig").checkHcCascadeRefusals(metal_families.earlyHcCascadeRefusal, refusal);
 }
