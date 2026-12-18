@@ -73,10 +73,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const rows_tile: usize = cuda.experts.RowsExperts.tile;
         const plan_small: usize = cuda.grouped.small;
 
-        fn cint(v: usize) c_int {
-            return @intCast(v);
-        }
-
         fn cdiv(a: usize, b: usize) usize {
             return (a + b - 1) / b;
         }

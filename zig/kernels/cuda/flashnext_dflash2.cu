@@ -1,4 +1,4 @@
-// Flash Next (Qwen4-35B-A3B) DFlash2: BF16 residuals, grouped dynamic convolutions, sliding/block GQA, and selector walk.
+// Flash Next (Qwen4-35B-A3B) DFlash2: BF16 residuals, grouped dynamic conv, sliding/block GQA, and selector walk.
 #include <cstdint>
 #include <cuda_bf16.h>
 #include <math_constants.h>

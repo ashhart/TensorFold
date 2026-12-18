@@ -47,7 +47,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         pub const extraMoeRows = @import("cuda_scratch_sizes.zig").extraMoeRows;
 
-        /// True when EXL3 is loaded and every EXL3 layer satisfies exl3_prompt.eligible (so n >= 64 needs no split-K z buffer).
+        /// True when EXL3 is loaded and every EXL3 layer is exl3_prompt.eligible (n >= 64 skips split-K z buffer).
         pub fn allExl3Prompt(has_exl3: bool, layers: anytype) bool {
             if (!has_exl3) return false;
             const prompt = cuda.exl3_experts.prompt;
