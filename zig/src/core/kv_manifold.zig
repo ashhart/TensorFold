@@ -10,16 +10,20 @@ pub const Format = enum(u8) {
     manifold_3b = 3,
     manifold_4b = 4,
     manifold_5b = 5,
+    manifold_s4d_2b = 12,
 
     /// Bits per quantized coordinate (2, 3, 4, or 5).
     pub fn bits(f: Format) u8 {
-        return @backingInt(f);
+        return switch (f) {
+            .manifold_s4d_2b => 2,
+            else => @backingInt(f),
+        };
     }
 
     /// 32B-aligned split-plane payload bytes for one 256-dim head vector (scales stored in a separate FP16 array).
     pub fn payloadBytes(f: Format) usize {
         return switch (f) {
-            .manifold_2b => 64,
+            .manifold_2b, .manifold_s4d_2b => 64,
             .manifold_3b => 96,
             .manifold_4b => 128,
             .manifold_5b => 160,
@@ -53,9 +57,10 @@ pub const Format = enum(u8) {
         return try std.math.mul(usize, layers, per_layer);
     }
 
-    /// Parse CLI format token (`manifold_2b`, `manifold_3b`, `manifold_4b`, `manifold_5b`).
+    /// Parse CLI format token (`manifold_2b`, `manifold_s4d_2b`, `manifold_3b`, `manifold_4b`, `manifold_5b`).
     pub fn parse(text: []const u8) ?Format {
         if (std.mem.eql(u8, text, "manifold_2b")) return .manifold_2b;
+        if (std.mem.eql(u8, text, "manifold_s4d_2b")) return .manifold_s4d_2b;
         if (std.mem.eql(u8, text, "manifold_3b")) return .manifold_3b;
         if (std.mem.eql(u8, text, "manifold_4b")) return .manifold_4b;
         if (std.mem.eql(u8, text, "manifold_5b")) return .manifold_5b;
@@ -91,10 +96,77 @@ pub const cb5 = [32]f32{
 /// Return the symmetric N(0, 1) Lloyd-Max codebook slice for `format`.
 pub fn codebook(format: Format) []const f32 {
     return switch (format) {
-        .manifold_2b => &cb2,
+        .manifold_2b, .manifold_s4d_2b => &cb2,
         .manifold_3b => &cb3,
         .manifold_4b => &cb4,
         .manifold_5b => &cb5,
+    };
+}
+
+/// Signed-4D 16-Shape (S4D-2b) universal N(0, I_4) positive-orthant codebook (16 shapes x 16 signs = 256 codewords).
+pub const s4d_shapes16 = [16][4]f32{
+    .{ 0.3606643, 0.3606643, 0.3606643, 0.3606643 },
+    .{ 1.1860672, 0.4364638, 0.4364638, 0.4364638 },
+    .{ 0.4364638, 1.1860672, 0.4364638, 0.4364638 },
+    .{ 0.4364638, 0.4364638, 1.1860672, 0.4364638 },
+    .{ 0.4364638, 0.4364638, 0.4364638, 1.1860672 },
+    .{ 1.4812199, 1.4812199, 0.5284678, 0.5284678 },
+    .{ 1.4812199, 0.5284678, 1.4812199, 0.5284678 },
+    .{ 1.4812199, 0.5284678, 0.5284678, 1.4812199 },
+    .{ 0.5284678, 1.4812199, 1.4812199, 0.5284678 },
+    .{ 0.5284678, 1.4812199, 0.5284678, 1.4812199 },
+    .{ 0.5284678, 0.5284678, 1.4812199, 1.4812199 },
+    .{ 2.3034594, 0.5920911, 0.5920911, 0.5920911 },
+    .{ 0.5920911, 2.3034594, 0.5920911, 0.5920911 },
+    .{ 0.5920911, 0.5920911, 2.3034594, 0.5920911 },
+    .{ 0.5920911, 0.5920911, 0.5920911, 2.3034594 },
+    .{ 1.4932555, 1.4932555, 1.4932555, 1.4932555 },
+};
+
+pub fn s4dEncode4(x: [4]f32) u8 {
+    var sgn: u8 = 0;
+    var a: [4]f32 = undefined;
+    for (0..4) |j| {
+        if (x[j] < 0.0) sgn |= (@as(u8, 1) << @intCast(j));
+        a[j] = @abs(x[j]);
+    }
+    var best_dist: f32 = std.math.inf(f32);
+    var best_k: u8 = 0;
+    for (0..16) |k| {
+        var d2: f32 = 0.0;
+        for (0..4) |j| {
+            const diff = a[j] - s4d_shapes16[k][j];
+            d2 += diff * diff;
+        }
+        if (d2 < best_dist) {
+            best_dist = d2;
+            best_k = @intCast(k);
+        }
+    }
+    return (sgn << 4) | best_k;
+}
+
+pub fn s4dDecode4(code: u8) [4]f32 {
+    const sh: usize = code & 15;
+    const sg: u8 = code >> 4;
+    var out: [4]f32 = undefined;
+    for (0..4) |j| {
+        const mag = s4d_shapes16[sh][j];
+        out[j] = if (((sg >> @intCast(j)) & 1) != 0) -mag else mag;
+    }
+    return out;
+}
+
+pub fn packScaleWithGate(positive_scale: f32, use_dc: bool) u16 {
+    const clamped = @min(@max(positive_scale, 0.0), 65504.0);
+    const mag: u16 = @as(u16, @bitCast(@as(f16, @floatCast(clamped)))) & 0x7FFF;
+    return if (use_dc) (mag | 0x8000) else mag;
+}
+
+pub fn unpackScaleWithGate(packed_u16: u16) struct { scale: f32, use_dc: bool } {
+    return .{
+        .scale = @floatCast(@as(f16, @bitCast(packed_u16 & 0x7FFF))),
+        .use_dc = (packed_u16 & 0x8000) != 0,
     };
 }
 
@@ -133,6 +205,10 @@ pub fn packPayload(format: Format, scale: f32, codes: *const [head_dim]u8, qs: [
     std.debug.assert(qs.len >= format.payloadBytes());
     scale_out.* = @bitCast(@as(f16, @floatCast(scale)));
     switch (format) {
+        .manifold_s4d_2b => {
+            std.debug.assert(qs.len >= 64);
+            for (0..64) |i| qs[i] = codes[i];
+        },
         .manifold_2b => {
             for (0..32) |g| {
                 var p: u16 = 0;
@@ -200,6 +276,33 @@ pub fn quantizeRotated(
     for (rot) |x| norm_sq += @as(f64, x) * @as(f64, x);
     const sigma = @sqrt(norm_sq / @as(f64, head_dim));
     const inv_sigma: f32 = if (sigma > 1e-12) @floatCast(1.0 / sigma) else 0.0;
+    if (format == .manifold_s4d_2b) {
+        std.debug.assert(qs.len >= 64);
+        var dot_xc: f64 = 0.0;
+        var dot_cc: f64 = 0.0;
+        for (0..64) |b| {
+            const off = b * 4;
+            const c = s4dEncode4(.{
+                rot[off + 0] * inv_sigma,
+                rot[off + 1] * inv_sigma,
+                rot[off + 2] * inv_sigma,
+                rot[off + 3] * inv_sigma,
+            });
+            qs[b] = c;
+            const dec = s4dDecode4(c);
+            for (0..4) |j| {
+                const cv: f64 = dec[j];
+                dot_xc += @as(f64, rot[off + j]) * cv;
+                if (!is_key) dot_cc += cv * cv;
+            }
+        }
+        const scale_f64: f64 = if (is_key)
+            (if (@abs(dot_xc) > 1e-12) norm_sq / dot_xc else 0.0)
+        else
+            (if (dot_cc > 1e-12) dot_xc / dot_cc else 0.0);
+        scale_out.* = @bitCast(@as(f16, @floatCast(scale_f64)));
+        return;
+    }
     const cb = codebook(format);
     var codes: [head_dim]u8 = undefined;
     var dot_xc: f64 = 0.0;
@@ -240,6 +343,12 @@ pub fn dequantizeRotated(
     const sc: f32 = @floatCast(@as(f16, @bitCast(scale_u16)));
     const cb = codebook(format);
     switch (format) {
+        .manifold_s4d_2b => {
+            for (0..64) |b| {
+                const dec = s4dDecode4(qs[b]);
+                for (0..4) |j| out[b * 4 + j] = sc * dec[j];
+            }
+        },
         .manifold_2b => {
             for (0..32) |g| {
                 const p = std.mem.readInt(u16, qs[g * 2 ..][0..2], .little);
@@ -379,4 +488,51 @@ test "ManifoldKV 2/3/4/5-bit unbiased key projection, value MSE, and exact 4-tok
         diff_count += 1;
     };
     try std.testing.expect(diff_count > 128);
+}
+
+test "ManifoldKV S4D-2b strictly beats scalar 2b at identical 64-byte budget + bit-15 DC gate" {
+    var prng = std.Random.DefaultPrng.init(0x2026cafe);
+    const rand = prng.random();
+    var mse_scalar: f64 = 0.0;
+    var mse_s4d: f64 = 0.0;
+    var proj_s4d: f64 = 0.0;
+    const trials: usize = 128;
+    var buf: [64]u8 = undefined;
+    var sc: u16 = 0;
+    for (0..trials) |_| {
+        var v: [head_dim]f32 = undefined;
+        for (0..head_dim) |d| v[d] = rand.floatNorm(f32);
+        fwht256(&v);
+        var v_sq: f64 = 0.0;
+        for (v) |x| v_sq += @as(f64, x) * @as(f64, x);
+
+        quantizeRotated(.manifold_2b, false, &v, &buf, &sc, null, null, null);
+        var h_sc: [head_dim]f32 = undefined;
+        dequantizeRotated(.manifold_2b, &buf, sc, &h_sc, null, null, 0);
+        var e_sc: f64 = 0.0;
+        for (0..head_dim) |d| e_sc += (@as(f64, v[d]) - h_sc[d]) * (@as(f64, v[d]) - h_sc[d]);
+        mse_scalar += e_sc / v_sq;
+
+        quantizeRotated(.manifold_s4d_2b, false, &v, &buf, &sc, null, null, null);
+        var h_s4d: [head_dim]f32 = undefined;
+        dequantizeRotated(.manifold_s4d_2b, &buf, sc, &h_s4d, null, null, 0);
+        var e_s4d: f64 = 0.0;
+        for (0..head_dim) |d| e_s4d += (@as(f64, v[d]) - h_s4d[d]) * (@as(f64, v[d]) - h_s4d[d]);
+        mse_s4d += e_s4d / v_sq;
+
+        quantizeRotated(.manifold_s4d_2b, true, &v, &buf, &sc, null, null, null);
+        dequantizeRotated(.manifold_s4d_2b, &buf, sc, &h_s4d, null, null, 0);
+        var dot: f64 = 0.0;
+        for (0..head_dim) |d| dot += @as(f64, v[d]) * h_s4d[d];
+        proj_s4d += dot / v_sq;
+    }
+    try std.testing.expect(mse_s4d < mse_scalar * 0.90);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), proj_s4d / @as(f64, trials), 0.005);
+
+    for (0..256) |c| try std.testing.expectEqual(@as(u8, @intCast(c)), s4dEncode4(s4dDecode4(@intCast(c))));
+    const g1 = unpackScaleWithGate(packScaleWithGate(1.25, true));
+    const g0 = unpackScaleWithGate(packScaleWithGate(1.25, false));
+    try std.testing.expect(g1.use_dc and !g0.use_dc);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.25), g1.scale, 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.25), g0.scale, 1e-3);
 }
