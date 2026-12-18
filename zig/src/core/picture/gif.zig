@@ -197,6 +197,7 @@ pub fn decodeWithLimits(a: Allocator, bytes: []const u8, limits: picture.Limits)
         const canvas_w: usize = screen_w;
         const canvas_h: usize = screen_h;
         const out = try a.alloc(u8, canvas_w * canvas_h * 4);
+        errdefer a.free(out);
         @memset(out, 0);
         // GIF's background colour is opaque unless it is the transparent index.
         if (palette.len >= 3) {
@@ -224,6 +225,7 @@ pub fn decodeWithLimits(a: Allocator, bytes: []const u8, limits: picture.Limits)
                             if (sx + x >= canvas_w) continue;
                             const i = idx[src_row * fw + x];
                             const pi = @as(usize, i) * 3;
+                            if (pi + 2 >= palette.len) return error.Invalid;
                             const p = (sy * canvas_w + sx + x) * 4;
                             out[p + 0] = palette[pi];
                             out[p + 1] = palette[pi + 1];
@@ -241,6 +243,7 @@ pub fn decodeWithLimits(a: Allocator, bytes: []const u8, limits: picture.Limits)
                         if (left + x >= canvas_w) continue;
                         const i = idx[y * fw + x];
                         const pi = @as(usize, i) * 3;
+                        if (pi + 2 >= palette.len) return error.Invalid;
                         const p = ((top + y) * canvas_w + left + x) * 4;
                         out[p + 0] = palette[pi];
                         out[p + 1] = palette[pi + 1];
@@ -253,4 +256,19 @@ pub fn decodeWithLimits(a: Allocator, bytes: []const u8, limits: picture.Limits)
         return .{ .width = canvas_w, .height = canvas_h, .channels = 4, .data = out, .orientation = 1 };
     }
     return error.Invalid;
+}
+
+test "GIF rejects out-of-range palette indices without panicking or leaking" {
+    // 1x1 GIF89a with a 2-entry global palette (packed 0x80) and LZW min_code_size=2 emitting literal index 2.
+    for ([_]u8{ 0x00, 0x40 }) |image_packed| {
+        const bytes = [_]u8{
+            'G',  'I',  'F',  '8',  '9',          'a',
+            0x01, 0x00, 0x01, 0x00, 0x80,         0x00,
+            0x00, 0xFF, 0x00, 0x00, 0x00,         0xFF,
+            0x00, 0x2C, 0x00, 0x00, 0x00,         0x00,
+            0x01, 0x00, 0x01, 0x00, image_packed, 0x02,
+            0x02, 0x54, 0x01, 0x00, 0x3B,
+        };
+        try std.testing.expectError(error.Invalid, picture.decode(std.testing.io, std.testing.allocator, &bytes));
+    }
 }
