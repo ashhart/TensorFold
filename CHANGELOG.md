@@ -2,6 +2,8 @@
 
 Each release's page on GitHub has its notes and measurements. See [the 1.0.0 release notes](docs/release-notes-1.0.0.md) for the native binary's supported models and migration details. For Desktop installers and changes awaiting a Desktop build, see the [Desktop changelog](app/CHANGELOG.md).
 
+## Unreleased
+
 ## 1.4.6
 
 - Release build privacy check: allow exact non-executable `EM_CUDA` Mercury alias section pairs inside embedded CUDA cubins while keeping strict disjointness and full raw path scanning.
