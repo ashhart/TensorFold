@@ -401,13 +401,13 @@ test "Qwen4 DFlash2 Quant/NaxPipes load: partial failure and limit rejection lea
         try t.expectEqual(@as(usize, 4), st.pipe_calls);
         try t.expectEqual(@as(usize, 0), st.live_pipes);
     }
-    // 4. NaxPipes partial init failure on head_topk (opt idx 2) frees bf16_to_f16 and quant, keeping 9 Q8 pipes.
+    // 4. NaxPipes partial init failure on head_topk (opt idx 2) frees bf16_to_f16 and quant, keeping 11 Q8 pipes.
     {
         var st: Mock.State = .{ .fail_opt_at = 2 };
         var b: B = .{ .device = .{ .st = &st }, .queue = .{} };
         var q = try Q.load(a, &b);
         try t.expect(q.nax == null);
-        try t.expectEqual(@as(usize, 9), st.live_pipes);
+        try t.expectEqual(@as(usize, 11), st.live_pipes);
         q.deinit();
         try t.expectEqual(@as(usize, 0), st.live_pipes);
     }
@@ -417,7 +417,7 @@ test "Qwen4 DFlash2 Quant/NaxPipes load: partial failure and limit rejection lea
         var b: B = .{ .device = .{ .st = &st }, .queue = .{} };
         var q = try Q.load(a, &b);
         try t.expect(q.nax == null);
-        try t.expectEqual(@as(usize, 9), st.live_pipes);
+        try t.expectEqual(@as(usize, 11), st.live_pipes);
         q.deinit();
         try t.expectEqual(@as(usize, 0), st.live_pipes);
     }
@@ -427,17 +427,17 @@ test "Qwen4 DFlash2 Quant/NaxPipes load: partial failure and limit rejection lea
         var b: B = .{ .device = .{ .st = &st }, .queue = .{} };
         var q = try Q.load(a, &b);
         try t.expect(q.nax == null);
-        try t.expectEqual(@as(usize, 9), st.live_pipes);
+        try t.expectEqual(@as(usize, 11), st.live_pipes);
         q.deinit();
         try t.expectEqual(@as(usize, 0), st.live_pipes);
     }
-    // 7. Full load creates 9 Q8 + 3 NAX = 12 pipelines and deinit releases all 12.
+    // 7. Full load creates 11 Q8 + 3 NAX = 14 pipelines and deinit releases all 14.
     {
         var st: Mock.State = .{};
         var b: B = .{ .device = .{ .st = &st }, .queue = .{} };
         var q = try Q.load(a, &b);
         try t.expect(q.nax != null);
-        try t.expectEqual(@as(usize, 12), st.live_pipes);
+        try t.expectEqual(@as(usize, 14), st.live_pipes);
         q.deinit();
         try t.expectEqual(@as(usize, 0), st.live_pipes);
     }
