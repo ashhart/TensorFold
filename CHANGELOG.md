@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA TFQ kernels: synchronize exact BF16 squared-norm accumulation in `x3seg` with verified FP64 helpers (#10435)
+
 - Server tool-choice defaults: apply default `tool_choice` cleanly when tools are supplied without an explicit override (#10430)
 
 ## 1.4.6
