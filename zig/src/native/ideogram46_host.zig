@@ -157,7 +157,7 @@ pub const Host = struct {
     closing: bool = false,
     broken: bool = false,
 
-    const vtable: api.Engine.VTable = .{
+    pub const vtable: api.Engine.VTable = .{
         .info = info,
         .submit = submitText,
         .submit_image = submitImage,
@@ -235,6 +235,41 @@ pub const Host = struct {
         return .{ .active = used.device, .pinned = used.host, .peak = used.peak };
     }
 
+    /// Whether `slot` was cancelled, the host is draining, or a previous device failure stopped serving.
+    pub fn stopped(h: *Host, slot: usize) bool {
+        h.lock();
+        defer h.unlock();
+        return h.cancelled[slot] or h.closing or h.broken;
+    }
+
+    pub fn checkStop(h: *Host, slot: usize) error{Cancelled}!void {
+        if (h.stopped(slot)) return error.Cancelled;
+    }
+
+    pub fn complete(h: *Host, slot: usize, outcome: anyerror!void) void {
+        outcome catch |e| {
+            if (e == error.Cancelled) {
+                h.finish(slot, .cancelled, "");
+                return;
+            }
+            h.fail(slot, e);
+            return;
+        };
+        h.finish(slot, .stop, "");
+    }
+
+    pub const CancelCtx = struct {
+        host: *Host,
+        slot: usize,
+        fn check(ptr: *anyopaque) bool {
+            const c: *@This() = @ptrCast(@alignCast(ptr));
+            return c.host.stopped(c.slot);
+        }
+        pub fn handle(c: *CancelCtx) id46.Model.CancelCheck {
+            return .{ .ctx = c, .cancelled = check };
+        }
+    };
+
     fn run(h: *Host) void {
         h.ctx.makeCurrent() catch |e| {
             h.lock();
@@ -260,11 +295,7 @@ pub const Host = struct {
                 h.finish(slot, if (broken) .failed else .cancelled, if (broken) "the picture engine failed earlier" else "");
                 continue;
             }
-            h.processJob(slot) catch |e| {
-                h.fail(slot, e);
-                continue;
-            };
-            h.finish(slot, .stop, "");
+            h.complete(slot, h.processJob(slot));
         }
     }
 
@@ -302,6 +333,7 @@ pub const Host = struct {
         var ref_lat_all: std.ArrayList(f32) = .empty;
         var ref_grids: std.ArrayList([2]usize) = .empty;
         for (r.reference_images) |ref_bytes| {
+            try h.checkStop(slot);
             var rgb = try core.picture.decode(h.io, a, ref_bytes);
             defer rgb.deinit(a);
             const rw_f: f64 = @floatFromInt(rgb.width);
@@ -381,7 +413,9 @@ pub const Host = struct {
         const z0 = try a.alloc(f32, num_img_tokens * id46.config.in_channels);
         fillNormalF32(r.seed, z0);
 
+        try h.checkStop(slot);
         const te_ptr = try h.encoder.encodeIdsDevice(a, text_ids);
+        try h.checkStop(slot);
         try h.model.prepareStatic(
             te_ptr,
             null,
@@ -393,11 +427,15 @@ pub const Host = struct {
             cond_len,
             l_total,
         );
+        try h.checkStop(slot);
 
         const zf_got = try a.alloc(f32, num_img_tokens * id46.config.in_channels);
-        try h.model.runDiffusion(z0, t_pairs, cond_len, l_total, null, zf_got, null);
+        var cancel_ctx: CancelCtx = .{ .host = h, .slot = slot };
+        try h.model.runDiffusionCancelable(z0, t_pairs, cond_len, l_total, null, zf_got, null, cancel_ctx.handle());
+        try h.checkStop(slot);
 
         const rgb = try h.vae.decodeRgb(a, zf_got, grid_h, grid_w);
+        try h.checkStop(slot);
         const png_bytes = try id46.png.encode(r.alloc, rgb, r.width, r.height);
         defer r.alloc.free(png_bytes);
         try r.png.appendSlice(r.alloc, png_bytes);
