@@ -524,13 +524,13 @@ fn blendTail(a: []const f32, frames: usize, a_h: usize, a_w: usize, piece: []f32
 }
 
 test "video vae config: the published MiniMax-H3 fixture admits, and every difference refuses" {
-    // The positive fixture mirrors the published model MiniMaxAI/MiniMax-H3 at
-    // revision 12253298adb81e36757eabebb81d2ba1c0cc70cc: the wrapper
-    // FL2VA/video_vae/config.json and its source
-    // FL2VA/video_vae/source/config.json (z_channels 24, use_vit_decoder true,
-    // vit_decoder_kwargs num_layers 36, heads 32, dim_head 64). Only the
-    // latents_mean/latents_std arrays are shortened to one value each; the
-    // parser reads them as data, not as geometry.
+    // The positive fixture mirrors the published MiniMaxAI/MiniMax-H3 @ 12253298adb81e36757eabebb81d2ba1c0cc70cc.
+
+    // Wrapper FL2VA/video_vae/config.json plus source FL2VA/video_vae/source/config.json (z_channels 24,
+
+    // use_vit_decoder true, vit_decoder_kwargs num_layers 36, heads 32, dim_head 64.
+
+    // Only latents_mean/latents_std are shortened to one value (data, not geometry).
     const wrapper =
         \\{"_class_name": "MiniMaxH3VideoVAE", "mode": "standalone", "source_path": "source",
         \\ "source_class_name": "AutoencoderKLLegacy", "vae_clip_length": 17, "vae_token_drop": 3,
