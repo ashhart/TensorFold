@@ -1,5 +1,4 @@
-//! GIF to RGBA, first frame only: GIF87a/GIF89a LZW, global/local palettes,
-//! transparency and interlacing. The other frames of an animated GIF are ignored.
+//! GIF to RGBA, first frame only: GIF87a/GIF89a LZW, palettes, transparency and interlacing; later frames ignored.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const picture = @import("picture.zig");
