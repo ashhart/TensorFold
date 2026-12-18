@@ -153,6 +153,7 @@ pub const mel = @import("mel.zig");
 pub const kv_pool = @import("kv_pool.zig");
 pub const kv_defrag = @import("kv_defrag/root.zig");
 pub const kv_brain_store = @import("kv_brain_store/root.zig");
+pub const kv_offload_tier = @import("kv_offload_tier/root.zig");
 pub const adaptive_effort = @import("adaptive_effort/root.zig");
 pub const kv_ring_window = @import("kv_ring_window/root.zig");
 pub const loop_order = @import("loop_order.zig");
@@ -291,6 +292,7 @@ test {
     _ = vision_embed_cache;
     _ = kv_brain;
     _ = kv_compress_lossless;
+    _ = kv_offload_tier;
     _ = turn_branch_ledger;
 }
 
