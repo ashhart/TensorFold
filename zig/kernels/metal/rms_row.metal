@@ -1,4 +1,4 @@
-// MLX's one-row RMS norm (ops/embed_norm.metal, glm_glue.metal and nemotron_glue.metal include it; sources.zig inlines it at load).
+// MLX's one-row RMS norm, shared by embed_norm, glm_glue and nemotron_glue (sources.zig inlines it).
 inline void tf_rms_row_strided(const device bfloat* src, const device bfloat* gain, device bfloat* dst, float eps,
                                uint width, uint x_stride, uint y_stride, uint w_stride,
                                uint row, uint t, uint sg, uint lane, threadgroup float* sg_sums, threadgroup float* inv_rms) {

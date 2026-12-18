@@ -2,7 +2,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-#include "../rms_row.metal"
+#include "rms_row.metal"
 
 // Embedding rows of the 4-bit table, bf16(scale * q + bias) rounded once as MLX's dequantize; a thread a byte.
 kernel void tf_embed_q4(const device uint* ids [[buffer(0)]],
