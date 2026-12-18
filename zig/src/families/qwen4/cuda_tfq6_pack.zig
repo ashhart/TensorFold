@@ -71,7 +71,10 @@ pub fn Pack(comptime C: type) type {
             const path = try std.fs.path.join(a, &.{ dir, name });
             defer a.free(path);
             const file = try std.Io.Dir.cwd().openFile(io, path, .{});
-            defer file.close(io);
+            defer {
+                if (comptime @import("builtin").os.tag == .linux) _ = std.os.linux.fadvise(file.handle, 0, 0, std.os.linux.POSIX_FADV.DONTNEED);
+                file.close(io);
+            }
             const len = try inspect(io, file);
             if (v2b) try preflight(io, file, len, name, p);
             return std.math.add(usize, len, metadata_bytes);
@@ -109,7 +112,10 @@ pub fn Pack(comptime C: type) type {
             const path = try std.fs.path.join(a, &.{ dir, name });
             defer a.free(path);
             const file = try std.Io.Dir.cwd().openFile(io, path, .{});
-            defer file.close(io);
+            defer {
+                if (comptime @import("builtin").os.tag == .linux) _ = std.os.linux.fadvise(file.handle, 0, 0, std.os.linux.POSIX_FADV.DONTNEED);
+                file.close(io);
+            }
             const len = try inspect(io, file);
             const cost = try std.math.add(usize, len, metadata_bytes);
             if (cost > remaining.*) return error.Qwen4WeightsDoNotFit;
