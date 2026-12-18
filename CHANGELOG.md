@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server(warm): add opt-in idle-peer post-think shadow prefill controller with SHA-256 Turn-2 KV handoff (#10384)
+
 - docs(dsv41): add three-GB10 TFQ and DSpark CUDA recipe and TP=3 upstreaming checklist (#10380)
 
 Add native 100% bit-exact Mistral 5 Nano BF16/MXFP4 inference support to the standalone Vulkan engine (`engines/vulkan_tf`).
