@@ -180,7 +180,7 @@ const Bare = struct {
     fn call(ctx: *anyopaque, a: Allocator, req: client.Request) client.CallError!seal.Reply {
         const self: *Bare = @ptrCast(@alignCast(ctx));
         const ids = try a.dupe(u32, &.{ 5, 6, 7, 8 });
-        _ = req;
+        const drafted = req.draft == true;
         return .{
             .token_evidence = .token_ids,
             .token_ids = if (self.full_ids) ids else ids[0..2],
@@ -188,6 +188,8 @@ const Bare = struct {
             .content = "same",
             .content_sha256 = seal.sha256Hex("same"),
             .completion_tokens = 4,
+            .drafts_enabled = drafted,
+            .drafted_tokens = if (drafted) 4 else 0,
         };
     }
 };
@@ -226,6 +228,164 @@ test "verify evidence: --timeout accepts 1 to 3600 seconds and defaults to 120" 
     }
     try t.expect(verify.parseArgs(&.{ "--model", "m", "--timeout" }) == null);
     try t.expect(verify.parseArgs(&.{ "--check-seal", "s.json", "--timeout", "5" }) == null);
+}
+
+const DraftCase = struct {
+    plain_enabled: ?bool = false,
+    plain_drafted: ?u64 = 0,
+    cand_enabled: ?bool = true,
+    cand_drafted: ?u64 = 4,
+
+    fn responder(self: *DraftCase) client.Responder {
+        return .{ .ctx = self, .call_fn = call };
+    }
+
+    fn call(ctx: *anyopaque, a: Allocator, req: client.Request) client.CallError!seal.Reply {
+        const self: *DraftCase = @ptrCast(@alignCast(ctx));
+        const ids = try a.dupe(u32, &.{ 5, 6, 7, 8 });
+        const is_cand = req.draft == true;
+        return .{
+            .token_evidence = .token_ids,
+            .token_ids = ids,
+            .token_sha256 = seal.tokenIdsSha256Hex(ids),
+            .content = "same",
+            .content_sha256 = seal.sha256Hex("same"),
+            .completion_tokens = 4,
+            .drafts_enabled = if (is_cand) self.cand_enabled else self.plain_enabled,
+            .drafted_tokens = if (is_cand) self.cand_drafted else self.plain_drafted,
+        };
+    }
+};
+
+test "verify evidence: drafted_equals_plain fails closed on --no-drafts, zero drafts, or absent telemetry" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var only_draft = verify.CheckMask.none;
+    only_draft.drafted_equals_plain = true;
+    const opts: verify.Options = .{ .model = "m", .max_tokens = 4, .checks = only_draft };
+
+    // 1. Active drafting with identical tokens passes.
+    var active: DraftCase = .{};
+    const ok = try verify.runSuite(a, opts, active.responder(), null);
+    try t.expectEqualStrings("PASS", ok.verdict);
+    try t.expect(ok.checks[0].passed);
+
+    // 2. Server started with --no-drafts reports drafts=false and drafted=0: must fail closed.
+    var no_drafts: DraftCase = .{ .cand_enabled = false, .cand_drafted = 0 };
+    const r_off = try verify.runSuite(a, opts, no_drafts.responder(), null);
+    try t.expectEqualStrings("FAIL", r_off.verdict);
+    try t.expect(!r_off.checks[0].passed);
+    try t.expectEqual(seal.DiffKind.missing_evidence, r_off.checks[0].diff.?.kind);
+    try t.expectEqualStrings("server has drafting disabled", r_off.checks[0].diff.?.detail);
+    const enc = try seal.encodeJsonAlloc(a, r_off);
+    try t.expectEqual(seal.VerifySealStatus.valid, (try seal.verifySealJson(a, enc)).status);
+
+    // 3. Server reports drafts=true but drafted=0 (e.g., no drafter attached): must fail closed.
+    var zero_drafts: DraftCase = .{ .cand_enabled = true, .cand_drafted = 0 };
+    const r_zero = try verify.runSuite(a, opts, zero_drafts.responder(), null);
+    try t.expectEqualStrings("FAIL", r_zero.verdict);
+    try t.expectEqual(seal.DiffKind.missing_evidence, r_zero.checks[0].diff.?.kind);
+    try t.expectEqualStrings("zero tokens drafted; drafting was inactive", r_zero.checks[0].diff.?.detail);
+
+    // 4. Server omits speculative.drafted telemetry: must fail closed.
+    var no_telemetry: DraftCase = .{ .cand_enabled = true, .cand_drafted = null };
+    const r_miss = try verify.runSuite(a, opts, no_telemetry.responder(), null);
+    try t.expectEqualStrings("FAIL", r_miss.verdict);
+    try t.expectEqual(seal.DiffKind.missing_evidence, r_miss.checks[0].diff.?.kind);
+    try t.expectEqualStrings("missing speculative.drafted telemetry", r_miss.checks[0].diff.?.detail);
+
+    // 5. Wire parser reads tensorfold.drafts and speculative.drafted and rejects bad container types.
+    const with_spec = try std.fmt.allocPrint(
+        a,
+        "{{\"choices\":[{s}}}],\"tensorfold\":{{{s},\"drafts\":true}},{s},\"speculative\":{{\"drafted\":7}}}}",
+        .{ message, ids_4, usage_4 },
+    );
+    const parsed_ok = try parse(a, with_spec, .{});
+    try t.expectEqual(@as(?bool, true), parsed_ok.drafts_enabled);
+    try t.expectEqual(@as(?u64, 7), parsed_ok.drafted_tokens);
+
+    const bad_drafts = try body(a, "", ids_4 ++ ",\"drafts\":\"yes\"", usage_4);
+    try t.expectError(error.InvalidResponse, parse(a, bad_drafts, .{}));
+    const bad_spec = try std.fmt.allocPrint(
+        a,
+        "{{\"choices\":[{s}}}],\"tensorfold\":{{{s}}},{s},\"speculative\":42}}",
+        .{ message, ids_4, usage_4 },
+    );
+    try t.expectError(error.InvalidResponse, parse(a, bad_spec, .{}));
+}
+
+test "verify evidence: speculative.drafted requires non-negative integer when present" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Absent speculative object or absent drafted key remains null so requireDraftEvidence fails closed.
+    const no_spec = try body(a, "", ids_4, usage_4);
+    try t.expectEqual(@as(?u64, null), (try parse(a, no_spec, .{})).drafted_tokens);
+    const empty_spec = try std.fmt.allocPrint(
+        a,
+        "{{\"choices\":[{s}}}],\"tensorfold\":{{{s}}},{s},\"speculative\":{{}}}}",
+        .{ message, ids_4, usage_4 },
+    );
+    try t.expectEqual(@as(?u64, null), (try parse(a, empty_spec, .{})).drafted_tokens);
+
+    for ([_][]const u8{ "null", "\"7\"", "true", "1.5", "-1", "{}", "[]" }) |bad_val| {
+        const raw = try std.fmt.allocPrint(
+            a,
+            "{{\"choices\":[{s}}}],\"tensorfold\":{{{s}}},{s},\"speculative\":{{\"drafted\":{s}}}}}",
+            .{ message, ids_4, usage_4, bad_val },
+        );
+        try t.expectError(error.InvalidResponse, parse(a, raw, .{}));
+    }
+}
+
+test "verify evidence: requireDraftEvidence rejects disabled flag with positive count and dirty plain baseline" {
+    const ids = [_]u32{ 5, 6, 7, 8 };
+    const base: seal.Reply = .{
+        .token_evidence = .token_ids,
+        .token_ids = &ids,
+        .token_sha256 = seal.tokenIdsSha256Hex(&ids),
+        .content = "same",
+        .content_sha256 = seal.sha256Hex("same"),
+        .completion_tokens = 4,
+    };
+
+    var plain_clean = base;
+    plain_clean.drafts_enabled = false;
+    plain_clean.drafted_tokens = 0;
+
+    var cand_disabled_pos = base;
+    cand_disabled_pos.drafts_enabled = false;
+    cand_disabled_pos.drafted_tokens = 5;
+    const d_off = seal.requireDraftEvidence(plain_clean, cand_disabled_pos) orelse return error.TestUnexpectedResult;
+    try t.expectEqual(seal.DiffKind.missing_evidence, d_off.kind);
+    try t.expectEqualStrings("server has drafting disabled", d_off.detail);
+
+    var cand_active = base;
+    cand_active.drafts_enabled = true;
+    cand_active.drafted_tokens = 4;
+
+    var plain_flag = base;
+    plain_flag.drafts_enabled = true;
+    plain_flag.drafted_tokens = 0;
+    const d_flag = seal.requireDraftEvidence(plain_flag, cand_active) orelse return error.TestUnexpectedResult;
+    try t.expectEqual(seal.DiffKind.missing_evidence, d_flag.kind);
+    try t.expectEqualStrings("baseline plain request unexpectedly used drafting", d_flag.detail);
+
+    var plain_count = base;
+    plain_count.drafts_enabled = false;
+    plain_count.drafted_tokens = 2;
+    const d_cnt = seal.requireDraftEvidence(plain_count, cand_active) orelse return error.TestUnexpectedResult;
+    try t.expectEqual(seal.DiffKind.missing_evidence, d_cnt.kind);
+    try t.expectEqualStrings("baseline plain request unexpectedly used drafting", d_cnt.detail);
+
+    var plain_null_pos = base;
+    plain_null_pos.drafts_enabled = null;
+    plain_null_pos.drafted_tokens = 1;
+    const d_null = seal.requireDraftEvidence(plain_null_pos, cand_active) orelse return error.TestUnexpectedResult;
+    try t.expectEqual(seal.DiffKind.missing_evidence, d_null.kind);
+    try t.expectEqualStrings("baseline plain request unexpectedly used drafting", d_null.detail);
 }
 
 test {

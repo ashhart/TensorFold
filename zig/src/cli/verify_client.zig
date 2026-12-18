@@ -238,6 +238,8 @@ pub fn parseCompletionResponse(a: Allocator, body: []const u8, want: Want) CallE
     var server_token_sha256: ?[]const u8 = null;
     var server_token_sha_short: ?[]const u8 = null;
     var logit_sha: ?[64]u8 = null;
+    var drafts_enabled: ?bool = null;
+    var drafted_tokens: ?u64 = null;
 
     if (root.get("tensorfold")) |tf_val| {
         if (tf_val == .object) {
@@ -263,6 +265,18 @@ pub fn parseCompletionResponse(a: Allocator, body: []const u8, want: Want) CallE
                 if (v != .string or !seal.isLowerHex64(v.string)) return error.InvalidResponse;
                 logit_sha = v.string[0..64].*;
             }
+            if (tf_obj.get("drafts")) |v| {
+                if (v != .bool) return error.InvalidResponse;
+                drafts_enabled = v.bool;
+            }
+        }
+    }
+
+    if (root.get("speculative")) |spec_val| {
+        if (spec_val != .object) return error.InvalidResponse;
+        if (spec_val.object.get("drafted")) |v| {
+            if (v != .integer or v.integer < 0) return error.InvalidResponse;
+            drafted_tokens = @intCast(v.integer);
         }
     }
 
@@ -325,6 +339,8 @@ pub fn parseCompletionResponse(a: Allocator, body: []const u8, want: Want) CallE
         .prompt_tokens = prompt_tokens,
         .completion_tokens = completion_tokens,
         .cached_tokens = cached_tokens,
+        .drafts_enabled = drafts_enabled,
+        .drafted_tokens = drafted_tokens,
     };
 }
 
