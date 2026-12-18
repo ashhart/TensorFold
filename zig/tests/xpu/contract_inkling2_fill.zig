@@ -77,6 +77,32 @@ pub const Data = struct {
         d.* = .{};
     }
 
+    /// Every ring row no row of its stream reads (keys lo..pos of each) set to NaN: a kernel that reads one fails.
+    pub fn plantUnread(d: *Data, lay: Layout) usize {
+        const ring: usize = lay.layer.ring;
+        const window: usize = lay.layer.window;
+        var planted: usize = 0;
+        for (0..lay.streams) |st| {
+            const s = lay.segs[st];
+            if (s.n == 0) continue;
+            const first: usize = @intCast(s.p0);
+            const last = first + @as(usize, @intCast(s.n)) - 1;
+            const lo = if (window > 0) (first + 1) -| window else 0;
+            if (last - lo + 1 >= ring) continue;
+            for (0..ring) |slot| {
+                const p = lo + (slot + ring - lo % ring) % ring; // the position in lo.. that slot holds
+                if (p <= last) continue;
+                for (0..kv) |h| {
+                    const at = ((st * kv + h) * ring + slot) * D;
+                    @memset(d.kc[at..][0..D], 0x7fc0);
+                    @memset(d.vc[at..][0..D], 0x7fc0);
+                    planted += 1;
+                }
+            }
+        }
+        return planted;
+    }
+
     /// q, k clipped as prep leaves them, v rms-normed, the table rel . proj rounded once; stress: gate 4's rows.
     pub fn make(d: *Data, a: std.mem.Allocator, lay: Layout, fill: g.Fill, seed: u64) !void {
         const rows = lay.rows;
