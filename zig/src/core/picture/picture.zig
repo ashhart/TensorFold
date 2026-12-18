@@ -1,4 +1,4 @@
-//! Pictures as 0.6.6's images.py loaded them: PNG, JPEG, WebP, GIF, BMP or TIFF bytes to RGB, EXIF-oriented, alpha over white.
+//! PNG, JPEG, WebP, GIF, BMP or TIFF bytes to RGB, EXIF-oriented, alpha over white (as images.py loaded them).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -139,7 +139,7 @@ pub fn effectiveLimitsWithDefaults(defaults: Limits) Limits {
     return defaults;
 }
 
-/// PNG, JPEG, WebP, GIF, BMP or TIFF bytes as loaded: decoded, ImageOps.exif_transpose, then any alpha pasted over white.
+/// PNG, JPEG, WebP, GIF, BMP or TIFF bytes to RGB: decoded, ImageOps.exif_transpose, alpha pasted over white.
 pub fn decode(io: std.Io, a: Allocator, bytes: []const u8) Error!Rgb {
     return decodeWithLimits(io, a, bytes, effectiveLimits());
 }
