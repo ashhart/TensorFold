@@ -123,6 +123,14 @@ pub fn addTo(
         );
         m.addImport("zonos_request", b.createModule(.{ .root_source_file = source, .target = target, .optimize = optimize, .imports = &.{.{ .name = "zonos3", .module = zonos3 }} }));
     } else m.addImport("zonos_request", b.createModule(.{ .root_source_file = b.path("zig/src/families/zonos3/request.zig"), .target = target, .optimize = optimize }));
+    if (if (m.import_table.get("native_engines")) |engines| engines.import_table.get("ace_music") else null) |ace_music| {
+        const src = b.addWriteFiles().add("ace_music_request.zig", "pub const release = @import(\"ace_music\").release;\n");
+        m.addImport("ace_music_request", b.createModule(.{ .root_source_file = src, .target = target, .optimize = optimize, .imports = &.{.{ .name = "ace_music", .module = ace_music }} }));
+    } else {
+        const rel_mod = b.createModule(.{ .root_source_file = b.path("zig/src/families/ace_music/release.zig"), .target = target, .optimize = optimize });
+        const src = b.addWriteFiles().add("ace_music_request.zig", "pub const release = @import(\"ace_music_release\");\n");
+        m.addImport("ace_music_request", b.createModule(.{ .root_source_file = src, .target = target, .optimize = optimize, .imports = &.{.{ .name = "ace_music_release", .module = rel_mod }} }));
+    }
     const family = if (m.import_table.get("native_engines")) |engines| engines.import_table.get("drama3") else null;
     if (family) |drama3| {
         const source = b.addWriteFiles().add("drama_prompt.zig",

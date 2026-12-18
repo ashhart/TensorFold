@@ -89,13 +89,7 @@ const Host = struct {
         h.gpa.destroy(h);
     }
 };
-fn earlyHcCascadeRefusal(o: api.Open) ?[]const u8 {
-    if (std.mem.eql(u8, o.model_type, "fish_omni") or std.mem.eql(u8, o.model_type, "zonos3") or
-        std.mem.eql(u8, o.model_type, "kimi_k3") or std.mem.eql(u8, o.model_type, "kimi_k31") or
-        std.mem.eql(u8, o.model_type, "mistral_large5") or std.mem.eql(u8, o.model_type, "nemochonk"))
-        return o.hcCascadeRefusal();
-    return null;
-}
+const earlyHcCascadeRefusal = metal_families.earlyHcCascadeRefusal;
 /// The engine for `o.dir`, or null with `problem` set when no Metal engine reads the checkpoint.
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     const report = @import("sys").optional_libraries.atBoundary();
@@ -115,6 +109,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     }
     if (std.mem.eql(u8, o.model_type, "fish_omni")) return @import("drama_open.zig").openMetal(a, gpa, io, o, problem);
     if (std.mem.eql(u8, o.model_type, "zonos3")) return @import("zonos_open.zig").openMetal(a, gpa, io, o, problem);
+    if (std.mem.eql(u8, o.model_type, "ace_music_v1_flash")) return @import("ace_music_open.zig").openMetal(a, gpa, io, o, problem);
     if (o.cfg_enabled or o.cfg_batched) {
         problem.* = "--cfg-* guidance requires a Drama 3 speech model";
         return null;

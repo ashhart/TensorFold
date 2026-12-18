@@ -72,6 +72,7 @@ pub const entries = [_]Entry{
     .{ .model_type = "qwen4_moe_text", .formats = @import("qwen4").family.native_host.formats, .vision = true },
     .{ .model_type = "fish_omni", .formats = &.{ "fp8-block128", "nvfp4" } },
     .{ .model_type = "zonos3", .formats = &.{"bf16"} },
+    .{ .model_type = "ace_music_v1_flash", .formats = &.{"bf16"}, .name = "ACE-Music-V1-Flash", .one_mac = true, .refuses_learn = true },
     .{ .model_type = "nemotron_h", .formats = affine_widths, .name = "Nemotron", .one_mac = true, .v3_slide = true },
     .{ .model_type = "nemotron_h_puzzle", .formats = affine_widths, .name = "Nemotron 3.5 Bolt", .one_mac = true },
     .{ .model_type = "qwen4_exp", .formats = &flashnext_formats, .vision = true, .refuses_recall = true },
@@ -191,6 +192,14 @@ pub fn supportsQwenMtp(model_type: []const u8, dense: bool) bool {
 /// Whether `model_type` refuses `--recall` before checkpoint load.
 pub fn refusesRecall(model_type: []const u8) bool {
     return if (find(model_type)) |entry| entry.refuses_recall else false;
+}
+
+/// Refuses `--hc-cascade*` before dispatching early-exit Metal families that skip the shared post-Qwen4 gate.
+pub fn earlyHcCascadeRefusal(o: api.Open) ?[]const u8 {
+    for ([_][]const u8{ "fish_omni", "zonos3", "ace_music_v1_flash", "kimi_k3", "kimi_k31", "mistral_large5", "nemochonk" }) |t| {
+        if (std.mem.eql(u8, o.model_type, t)) return o.hcCascadeRefusal();
+    }
+    return null;
 }
 
 test "Metal capabilities: family table lists every unique model_type in families order" {

@@ -1,6 +1,7 @@
 //! Method and path dispatch, as ``do_GET``, ``do_POST`` and ``do_DELETE`` route them.
 const speech = @import("speech.zig");
 const speech_edit = @import("speech_edit.zig");
+const music = @import("music.zig");
 const images = @import("images_generations.zig");
 const videos = @import("videos_generations.zig");
 const embeddings = @import("embeddings.zig");
@@ -172,6 +173,7 @@ fn get(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, "/metrics") or std.mem.eql(u8, route, "/v1/metrics")) return status.metrics(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/load")) return @import("load_metrics.zig").get(srv, conn, a);
     if (std.mem.eql(u8, route, "/dashboard")) return status.dashboard(srv, conn, a);
+    if (std.mem.eql(u8, route, "/music")) return music.view(srv, conn, a);
     if (std.mem.eql(u8, route, "/stats")) return status.stats(srv, conn, a);
     if (std.mem.eql(u8, route, "/myelin")) return myelin_routes.view(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/myelin/status")) return myelin_routes.status(srv, conn, a);
@@ -262,6 +264,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     };
     const is_edit = std.mem.eql(u8, route, speech_edit.route) or std.mem.eql(u8, route, speech_edit.align_route);
     const is_speech = std.mem.eql(u8, route, "/v1/audio/speech") or is_edit;
+    const is_music = std.mem.eql(u8, route, "/v1/audio/music");
     const is_voices = srv.config.voice.manage and std.mem.eql(u8, route, "/v1/voices");
     const is_images = std.mem.eql(u8, route, "/v1/images/generations");
     const is_videos = @import("video_route.zig").creates(conn.path);
@@ -292,7 +295,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
         discardBody(conn, a);
         return videos.reject(conn, a);
     }
-    if (!is_voices and !is_ocr and !is_rerank and !is_embedding and !is_speech and !is_images and !is_videos and !is_slide and !is_slide_consolidate and !is_pin and imprint_op == null and handover_post == null and !is_anthropic and !is_responses and !is_input_tokens and !is_decisions and !is_systemone and !is_chat and !is_ollama_chat and !is_ollama_generate and !is_ollama_embed and !is_ollama_embeddings and !is_ollama_show and !std.mem.endsWith(u8, route, "/completions")) {
+    if (!is_voices and !is_ocr and !is_rerank and !is_embedding and !is_speech and !is_music and !is_images and !is_videos and !is_slide and !is_slide_consolidate and !is_pin and imprint_op == null and handover_post == null and !is_anthropic and !is_responses and !is_input_tokens and !is_decisions and !is_systemone and !is_chat and !is_ollama_chat and !is_ollama_generate and !is_ollama_embed and !is_ollama_embeddings and !is_ollama_show and !std.mem.endsWith(u8, route, "/completions")) {
         discardBody(conn, a);
         return unknown(conn, a);
     }
@@ -310,6 +313,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     if (entered.refusal) |refusal| return refuse(conn, a, is_anthropic, refusal);
     if (is_edit) return speech_edit.post(srv, conn, a, std.mem.eql(u8, route, speech_edit.align_route)) catch {};
     if (std.mem.eql(u8, route, "/v1/audio/speech")) return speech.post(srv, conn, a) catch {};
+    if (is_music) return music.post(srv, conn, a) catch {};
     if (is_voices) return voice_routes.post(srv, conn, a);
     if (is_images) return images.post(srv, conn, a) catch {};
     if (is_videos) return videos.post(srv, conn, a, &entered.held);

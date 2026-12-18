@@ -24,6 +24,7 @@ pub const Capability = enum {
     decides,
     pictures,
     video,
+    music,
     greedy_only,
     slide_conversations,
     folded_memory,
@@ -57,7 +58,7 @@ test "engine capability reader: every Info boolean is published from its actual 
 test "engine capability reader: optional user features expose presence without reading their payload" {
     const Info = @import("engine_api.zig").Info;
     inline for (.{
-        Capability.vision, Capability.speech, Capability.embeddings, Capability.readouts, Capability.rerank, Capability.video,
+        Capability.vision, Capability.speech, Capability.embeddings, Capability.readouts, Capability.rerank, Capability.video, Capability.music,
     }) |key| {
         var info: Info = .{};
         try std.testing.expect(!info.capability(key));

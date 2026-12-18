@@ -107,13 +107,17 @@ pub const HfText = struct {
             };
             return t;
         }
-        const opened = try files.openTextTokenizer(io, a, gpa, try @import("zonos_request").release.tokenizerAt(a, io, dir), dir, probe, pa, problem);
+        const tok_dir = if (@import("ace_music_request").release.present(io, dir))
+            try @import("ace_music_request").release.tokenizerAt(a, io, dir)
+        else
+            try @import("zonos_request").release.tokenizerAt(a, io, dir);
+        const opened = try files.openTextTokenizer(io, a, gpa, tok_dir, dir, probe, pa, problem);
         t.tok = opened.tok;
         t.release_tokenizer_json = if (opened.release) |b| b.json else null;
         errdefer t.tok.deinit();
         // each request renders its chat up to three times, and a chat's earlier messages come back every turn
         t.tok.memo = try tokenizer.Memo.create(std.heap.smp_allocator, 64 << 20);
-        const config = readJson(io, a, dir, "tokenizer_config.json");
+        const config = readJson(io, a, tok_dir, "tokenizer_config.json");
         // a Clef checkpoint's tokenizer splits words with the regex this field publishes, not tokenizer.json's
         const clef = if (std.fs.path.join(a, &.{ dir, "joint_head_config.json" })) |head| if (std.Io.Dir.cwd().access(io, head, .{})) |_| true else |_| false else |_| false;
         if (clef and config == .object) if (config.object.get("pretokenize_regex")) |re| {
