@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ernie5_5: split two-rank DSpark head and Markov picks across vocabulary halves (#8618, thanks @Bizuayeu)
+
 core(verify): add 262K-1M full-window exactness qualification matrix and canonical receipt contract
 
 tools(release): add Hugging Face pack-pin integrity and release provenance metadata verifier
