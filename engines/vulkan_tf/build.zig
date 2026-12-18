@@ -62,19 +62,28 @@ pub fn build(b: *std.Build) void {
     const weights_moe_safety_run = b.addRunArtifact(b.addTest(.{ .root_module = weights_moe_safety_mod }));
     b.step("test-weights-moe-safety-host", "Verify quantized weight geometry, MoE loaders, shard map ownership, and scratch layout without a GPU").dependOn(&weights_moe_safety_run.step);
 
+    const unicode_mod = b.createModule(.{
+        .root_source_file = b.path("../../zig/src/core/tokenizer/unicode.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
     const exe_mod = b.createModule(.{
-        .root_source_file = b.path("src/main.zig"),
+        .root_source_file = b.path("src/vulkan_tf_entry.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
     });
+    exe_mod.addImport("unicode", unicode_mod);
     linkPlatformLibs(exe_mod, target.result.os.tag);
 
     const exe = b.addExecutable(.{
         .name = "vulkan_tf",
         .root_module = exe_mod,
     });
-    b.installArtifact(exe);
+    const install_exe = b.addInstallArtifact(exe, .{});
+    b.getInstallStep().dependOn(&install_exe.step);
+    b.step("exe", "Build and install vulkan_tf executable").dependOn(&install_exe.step);
     b.step("check-exe", "Compile the actual executable without creating a Vulkan device").dependOn(&exe.step);
 
     const lib_mod = b.createModule(.{
@@ -83,6 +92,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
+    lib_mod.addImport("unicode", unicode_mod);
     linkPlatformLibs(lib_mod, target.result.os.tag);
 
     const lib = b.addLibrary(.{
@@ -167,6 +177,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     tests_mod.addImport("mla_published_fixture", mla_fixture);
+    tests_mod.addImport("unicode", unicode_mod);
     linkPlatformLibs(tests_mod, target.result.os.tag);
     const host_compile = b.addTest(.{ .root_module = tests_mod });
     const tests = b.addRunArtifact(host_compile);

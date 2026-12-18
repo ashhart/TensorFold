@@ -229,6 +229,12 @@ pub fn fGt(self: *Builder, a: u32, b: u32) u32 {
     return self.binOp(Op.f_ord_greater_than, self.typeBool(), a, b);
 }
 
+pub fn isNan(self: *Builder, x: u32) u32 {
+    const id = self.allocId();
+    self.emitInst(&self.body, Op.is_nan, &.{ self.typeBool(), id, x });
+    return id;
+}
+
 pub fn fGe(self: *Builder, a: u32, b: u32) u32 {
     return self.binOp(Op.f_ord_greater_than_equal, self.typeBool(), a, b);
 }
