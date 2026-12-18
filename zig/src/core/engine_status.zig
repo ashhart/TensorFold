@@ -38,6 +38,8 @@ pub const Status = struct {
     fsr: ?FsrCache = null,
     /// Requests in prefill or decode, and those waiting for a lane.
     running: u32 = 0,
+    prefilling: ?u32 = null, // active requests whose prompt pass is running; null if split is unknown
+    decoding: ?u32 = null,
     waiting: u32 = 0,
     decode_tokens_per_second: f64 = 0,
     prefill_tokens_per_second: f64 = 0,
