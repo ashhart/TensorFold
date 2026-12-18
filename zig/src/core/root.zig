@@ -286,6 +286,7 @@ test {
     _ = cow_prefix_tree;
     _ = vision_embed_cache;
     _ = kv_brain;
+    _ = kv_compress_lossless;
     _ = turn_branch_ledger;
 }
 
