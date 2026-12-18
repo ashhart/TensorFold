@@ -142,6 +142,7 @@ fn smallModel(gpa: std.mem.Allocator) !*small_model.Model {
     m.expert_buffers = owned;
     m.weights = .{ .embed = embed, .embed_norm = en, .norm = norm, .unembed = unembed, .output_query = oq, .attn_queries = aqs, .mlp_queries = mqs, .layers = layers };
     m.pipes = try small_model.Pipelines.load(gpa, device);
+    m.q8_dense = null;
     return m;
 }
 fn promptIds(gpa: std.mem.Allocator, text: []const u8, minimum: usize, vocab: u32) ![]u32 {

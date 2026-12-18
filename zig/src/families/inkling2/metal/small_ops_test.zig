@@ -49,3 +49,39 @@ test "Small router FP64 reference picks top-8 of 384 experts in ascending index 
     for (weights) |v| sum += v;
     try t.expectApproxEqAbs(8.0, sum, 1e-6);
 }
+
+test "Small global decode chunk tiers stay bounded and match single-row decode across boundaries" {
+    const fallback: u32 = 16384;
+    try t.expectEqual(p.DecodeChunk{ .chunk = 64, .limit = 4096 }, p.globalDecodeChunk(1, fallback));
+    try t.expectEqual(p.DecodeChunk{ .chunk = 64, .limit = 4096 }, p.globalDecodeChunk(4096, fallback));
+    try t.expectEqual(p.DecodeChunk{ .chunk = 256, .limit = 16384 }, p.globalDecodeChunk(4097, fallback));
+    try t.expectEqual(p.DecodeChunk{ .chunk = 256, .limit = 16384 }, p.globalDecodeChunk(16384, fallback));
+    try t.expectEqual(p.DecodeChunk{ .chunk = 1024, .limit = 65536 }, p.globalDecodeChunk(16385, fallback));
+    try t.expectEqual(p.DecodeChunk{ .chunk = 1024, .limit = 65536 }, p.globalDecodeChunk(65536, fallback));
+    try t.expectEqual(p.DecodeChunk{ .chunk = 4096, .limit = 262144 }, p.globalDecodeChunk(65537, fallback));
+    try t.expectEqual(p.DecodeChunk{ .chunk = 4096, .limit = 262144 }, p.globalDecodeChunk(262144, fallback));
+    try t.expectEqual(p.DecodeChunk{ .chunk = fallback, .limit = std.math.maxInt(usize) }, p.globalDecodeChunk(262145, fallback));
+
+    const cases = [_]struct { start: usize, rows: usize, splits: usize }{
+        .{ .start = 0, .rows = 16, .splits = 1 },
+        .{ .start = 4095, .rows = 4, .splits = 2 },
+        .{ .start = 16380, .rows = 16, .splits = 2 },
+        .{ .start = 65535, .rows = 1, .splits = 1 },
+        .{ .start = 262140, .rows = 8, .splits = 2 },
+        .{ .start = 1048560, .rows = 16, .splits = 1 },
+    };
+    for (cases) |c| {
+        var sub: usize = 0;
+        var splits: usize = 0;
+        while (sub < c.rows) : (splits += 1) {
+            const cur = c.start + sub;
+            const tier = p.globalDecodeChunk(cur + 1, fallback);
+            const take = @min(c.rows - sub, tier.limit - cur);
+            try t.expect(take >= 1);
+            try t.expect((cur + take + tier.chunk - 1) / tier.chunk <= 64);
+            for (0..take) |i| try t.expectEqual(tier.chunk, p.globalDecodeChunk(cur + i + 1, fallback).chunk);
+            sub += take;
+        }
+        try t.expectEqual(c.splits, splits);
+    }
+}

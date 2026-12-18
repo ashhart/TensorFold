@@ -242,19 +242,13 @@ fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: 
         const layer0 = cache.attentionLayer(&m.weight_plan, v.cache_slot, rows);
         const start = cache.len;
         const total_pos = start + rows;
-        const use_nax_prompt = m.pipes.attention.units and m.pipes.nax != null and rows >= 2;
+        const use_gqa2 = m.pipes.nax != null and rows <= state.window_rows;
+        const use_nax_prompt = m.pipes.attention.units and m.pipes.nax != null and rows > state.window_rows;
         const use_prompt_nax_otf = use_nax_prompt and rows >= 64;
-        const use_gqa2 = m.pipes.nax != null and rows == 1;
         const chunk: u32 = if (use_prompt_nax_otf)
-            (if (layer0.window > 0)
-                ap.tile_keys
-            else if (total_pos <= 65536) 1024 else if (total_pos <= 262144) 4096 else layer0.chunk)
+            (if (layer0.window > 0) ap.tile_keys else if (total_pos <= 65536) 1024 else if (total_pos <= 262144) 4096 else layer0.chunk)
         else if (use_nax_prompt)
-            (if (layer0.window > 0)
-                ap.tile_keys
-            else if (total_pos <= 4096) 64 else if (total_pos <= 16384) 256 else if (total_pos <= 65536) 1024 else if (total_pos <= 262144) 4096 else layer0.chunk)
-        else if (use_gqa2)
-            (if (layer0.window > 0) ap.tile_keys else if (total_pos <= 4096) 64 else if (total_pos <= 16384) 256 else if (total_pos <= 65536) 1024 else layer0.chunk)
+            (if (layer0.window > 0) ap.tile_keys else small_ops.plan.globalDecodeChunk(total_pos, layer0.chunk).chunk)
         else
             layer0.chunk;
         const layer = ap.Layer{ .window = layer0.window, .ring = @intCast(cache.ring(v.cache_slot)), .chunk = chunk, .tau = layer0.tau };
@@ -294,9 +288,24 @@ fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: 
         const pml = at(s.part_ml, base * state.heads * state.max_attention_stride * 8);
         if (use_gqa2) {
             const nax = &m.pipes.nax.?;
-            nax.encodeAttnGqa2(e, rr, layer, stride, at(s.q_prep, base * state.query_width * 2), cache.keys(v.cache_slot), cache.values(v.cache_slot), at(s.rel_prep, base * state.rel_width * 2), r(w.attn.rel_projection), at(s.segs, si * @sizeOf(ap.Seg)), po, pml, at(s.pos, base * 4), at(s.seg_of, base * 4));
-            e.barrier();
-            attention.mergeRaw(&m.pipes.attention, e, rr, layer, stride, 1, meta, a(po), a(pml), a(at(s.sink, base * state.heads * 2)), a(at(s.gate, base * state.query_width * 2)), a(at(s.att, base * state.query_width * 2)));
+            var sub: usize = 0;
+            while (sub < rows) {
+                const cur = start + sub;
+                const tier = if (layer0.window > 0) small_ops.plan.DecodeChunk{ .chunk = ap.tile_keys, .limit = std.math.maxInt(usize) } else small_ops.plan.globalDecodeChunk(cur + 1, layer0.chunk);
+                const take = @min(rows - sub, tier.limit - cur);
+                const sb = base + sub;
+                const sl = ap.Layer{ .window = layer0.window, .ring = layer.ring, .chunk = tier.chunk, .tau = layer0.tau };
+                const ss = ap.slotsFor(sl, cur + take);
+                if (ss > state.max_attention_stride) return error.Inkling2Partials;
+                const sr = ap.Rows{ .rows = @intCast(take), .heads = state.heads, .kv_heads = state.kv_heads, .last_pos = @intCast(cur + take - 1), .streams = 1, .prompt = false };
+                const spo = at(po.buf, po.off + sub * state.heads * state.max_attention_stride * ap.head_dim * 4);
+                const spml = at(pml.buf, pml.off + sub * state.heads * state.max_attention_stride * 8);
+                const sm = attention.RowMeta{ .pos = a(at(s.pos, sb * 4)), .seg_of = a(at(s.seg_of, sb * 4)), .segs = meta.segs };
+                nax.encodeAttnGqa2(e, sr, sl, ss, at(s.q_prep, sb * state.query_width * 2), cache.keys(v.cache_slot), cache.values(v.cache_slot), at(s.rel_prep, sb * state.rel_width * 2), r(w.attn.rel_projection), at(s.segs, si * @sizeOf(ap.Seg)), spo, spml, at(s.pos, sb * 4), at(s.seg_of, sb * 4));
+                e.barrier();
+                attention.mergeRaw(&m.pipes.attention, e, sr, sl, ss, 1, sm, a(spo), a(spml), a(at(s.sink, sb * state.heads * 2)), a(at(s.gate, sb * state.query_width * 2)), a(at(s.att, sb * state.query_width * 2)));
+                sub += take;
+            }
         } else if (use_prompt_nax_otf) {
             const nax = &m.pipes.nax.?;
             const need_merge = nax.encodePromptNaxOtf(e, rr, layer, stride, at(s.pos, base * 4), at(s.seg_of, base * 4), at(s.segs, si * @sizeOf(ap.Seg)), at(s.q_prep, base * state.query_width * 2), cache.keys(v.cache_slot), cache.values(v.cache_slot), at(s.rel_prep, base * state.rel_width * 2), r(w.attn.rel_projection), po, pml, at(s.sink, base * state.heads * 2), at(s.gate, base * state.query_width * 2), at(s.att, base * state.query_width * 2));
@@ -384,32 +393,7 @@ fn visit(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const la
             nax.encodeDensePrefill(e, at(s.q_norm, 0), r(w.attn.sink), at(s.sink, 0), r32, state.heads, state.hidden);
             nax.encodeDensePrefill(e, at(s.q_norm, 0), r(w.attn.gate), at(s.gate, 0), r32, state.query_width, state.hidden);
         } else {
-            try dense_units.encode6(&nax.dense, e, .{
-                .xq = at(s.q_norm, 0),
-                .xk = knorm,
-                .xv = vnorm,
-                .wq = r(w.attn.wq),
-                .wk = r(w.attn.wk),
-                .wv = r(w.attn.wv),
-                .wr = r(w.attn.wr),
-                .ws = r(w.attn.sink),
-                .wg = r(w.attn.gate),
-                .yq = at(s.q_raw, 0),
-                .yk = at(s.k_raw, 0),
-                .yv = at(s.v_raw, 0),
-                .yr = at(s.rel_raw, 0),
-                .ys = at(s.sink, 0),
-                .yg = at(s.gate, 0),
-            }, .{
-                .rows = @intCast(rows),
-                .k = state.hidden,
-                .nq = state.query_width,
-                .nk = state.kv_width,
-                .nv = state.kv_width,
-                .nr = state.rel_width,
-                .ns = state.heads,
-                .ng = state.query_width,
-            });
+            try dense_units.encode6(&nax.dense, e, .{ .xq = at(s.q_norm, 0), .xk = knorm, .xv = vnorm, .wq = r(w.attn.wq), .wk = r(w.attn.wk), .wv = r(w.attn.wv), .wr = r(w.attn.wr), .ws = r(w.attn.sink), .wg = r(w.attn.gate), .yq = at(s.q_raw, 0), .yk = at(s.k_raw, 0), .yv = at(s.v_raw, 0), .yr = at(s.rel_raw, 0), .ys = at(s.sink, 0), .yg = at(s.gate, 0) }, .{ .rows = @intCast(rows), .k = state.hidden, .nq = state.query_width, .nk = state.kv_width, .nv = state.kv_width, .nr = state.rel_width, .ns = state.heads, .ng = state.query_width });
         }
     } else {
         project(m, e, w.attn.wq, at(s.q_norm, 0), at(s.q_raw, 0), rows);
@@ -505,7 +489,7 @@ pub fn run(m: *const Model, s: *state.Scratch, cache: *state.Cache, ids: []const
 
 pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, ids: []const u32, options: Options) !void {
     const rows = ids.len;
-    if (rows == 0 or rows > s.rows or segments.len == 0 or segments.len > state.max_segments or (!options.all and segments.len != 1)) return error.Inkling2RowsExceeded;
+    if (rows == 0 or rows > s.rows or segments.len == 0 or segments.len > state.max_segments or (!options.all and segments.len != 1) or (options.all and s.rows > state.batch_rows and rows > 1)) return error.Inkling2RowsExceeded;
     var total: usize = 0;
     for (segments) |seg| {
         if (seg.rows == 0 or seg.rows > seg.cache.max_chunk_rows or seg.cache.len + seg.rows > seg.cache.capacity) return error.Inkling2ContextFull;
