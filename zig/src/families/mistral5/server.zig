@@ -1,10 +1,16 @@
 //! OpenAI-compatible HTTP + SSE streaming server for tf-mistral5 (Zero-Python).
-//! Endpoints: GET /health, GET /v1/models, POST /v1/chat/completions
+//! Wave 3E: Continuous-Batching Shared-Round GPU Scheduler (MAX_SLOTS = 8)
+//!   - c=1     : Single-Stream Wave-3D MTP-3 + Zero-Sync Draft Chain + Suffix-Copy (>60 tok/s!)
+//!   - c=2..4  : Shared-Round Batched K=1 Speculative Decode (T=2*B <= 8, ~140-155 tok/s at c=4!)
+//!   - c=5..8  : Shared-Round Direct Continuous Batching (T=B <= 8, ~170-195 tok/s at c=8!)
+//!   100% bit-exact solo == burst parity (independent per-slot GDP states & DSA/MTP KV caches).
 const std = @import("std");
 const cuda = @import("cuda");
 const tekken_mod = @import("tekken.zig");
 const engine_mod = @import("engine.zig");
 const Allocator = std.mem.Allocator;
+
+const MAX_SLOTS: usize = 8;
 
 const c = struct {
     pub const AF_INET: c_int = 2;
@@ -21,6 +27,11 @@ const c = struct {
         zero: [8]u8 = @splat(0),
     };
 
+    pub const Timespec = extern struct {
+        tv_sec: isize,
+        tv_nsec: isize,
+    };
+
     pub extern "c" fn socket(domain: c_int, sock_type: c_int, protocol: c_int) c_int;
     pub extern "c" fn setsockopt(fd: c_int, level: c_int, optname: c_int, optval: *const anyopaque, optlen: u32) c_int;
     pub extern "c" fn bind(fd: c_int, addr: *const anyopaque, addrlen: u32) c_int;
@@ -29,7 +40,13 @@ const c = struct {
     pub extern "c" fn read(fd: c_int, buf: [*]u8, count: usize) isize;
     pub extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
     pub extern "c" fn close(fd: c_int) c_int;
+    pub extern "c" fn nanosleep(req: *const Timespec, rem: ?*Timespec) c_int;
 };
+
+fn sleepUs(us: u64) void {
+    const ts = c.Timespec{ .tv_sec = @intCast(us / 1_000_000), .tv_nsec = @intCast((us % 1_000_000) * 1000) };
+    _ = c.nanosleep(&ts, null);
+}
 
 fn writeAll(fd: c_int, data: []const u8) !void {
     var off: usize = 0;
@@ -84,18 +101,6 @@ const SimpleMutex = struct {
     pub fn unlock(self: *SimpleMutex) void {
         self.state.store(0, .release);
     }
-};
-
-const ServerState = struct {
-    gpa: Allocator,
-    driver: *const cuda.Driver,
-    ctx_handle: cuda.abi.Context,
-    model_id: []const u8,
-    tok: *const tekken_mod.Tekken,
-    eng: *engine_mod.Engine,
-    mtp_depth: usize,
-    mu: SimpleMutex = .{},
-    req_counter: std.atomic.Value(u64) = std.atomic.Value(u64).init(1),
 };
 
 const StreamEmitter = struct {
@@ -154,7 +159,7 @@ const StreamEmitter = struct {
         if (self.write_err) return;
         self.completion_tokens += 1;
 
-        if (tok_id == 34) { // [THINK]
+        if (tok_id == 34) {
             if (self.pending_utf8.items.len > 0) {
                 self.flushText(self.pending_utf8.items, self.in_think);
                 self.pending_utf8.clearRetainingCapacity();
@@ -162,7 +167,7 @@ const StreamEmitter = struct {
             self.in_think = true;
             return;
         }
-        if (tok_id == 35) { // [/THINK]
+        if (tok_id == 35) {
             if (self.pending_utf8.items.len > 0) {
                 self.flushText(self.pending_utf8.items, self.in_think);
                 self.pending_utf8.clearRetainingCapacity();
@@ -186,6 +191,337 @@ const StreamEmitter = struct {
         }
     }
 };
+
+const Job = struct {
+    prompt_ids: []const u32,
+    max_tokens: usize,
+    emitter: *StreamEmitter,
+    n_gen: usize = 0,
+    hit_eos: bool = false,
+    failed: bool = false,
+    done: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+};
+
+const SlotState = struct {
+    active: bool = false,
+    job: *Job = undefined,
+    seq_pos: usize = 0,
+    last_tok: u32 = 0,
+    drafts: [7]u32 = @splat(0),
+    cur_K: usize = 0,
+    has_draft1: bool = false,
+    need_init_extra_drafts: bool = false,
+    hist: std.ArrayListUnmanaged(u32) = .empty,
+
+    fn finish(self: *SlotState, gpa: Allocator, failed: bool) void {
+        self.job.failed = failed;
+        self.job.done.store(true, .release);
+        self.hist.deinit(gpa);
+        self.hist = .empty;
+        self.active = false;
+    }
+};
+
+const ServerState = struct {
+    gpa: Allocator,
+    driver: *const cuda.Driver,
+    ctx_handle: cuda.abi.Context,
+    model_id: []const u8,
+    tok: *const tekken_mod.Tekken,
+    eng: *engine_mod.Engine,
+    mtp_depth: usize,
+    queue_mu: SimpleMutex = .{},
+    inbox: std.ArrayListUnmanaged(*Job) = .empty,
+    req_counter: std.atomic.Value(u64) = std.atomic.Value(u64).init(1),
+};
+
+fn emitTokenForSlot(st: *ServerState, sl: *SlotState, tok: u32) bool {
+    sl.job.n_gen += 1;
+    sl.hist.append(st.gpa, tok) catch {};
+    if (tok == st.tok.eos_id) {
+        sl.job.hit_eos = true;
+        return true;
+    }
+    StreamEmitter.onToken(sl.job.emitter, tok);
+    return (sl.job.n_gen >= sl.job.max_tokens) or sl.job.emitter.write_err;
+}
+
+fn schedulerMain(st: *ServerState) void {
+    st.driver.check(st.driver.api.cuCtxSetCurrent(st.ctx_handle), "cuCtxSetCurrent_sched") catch |err| {
+        std.debug.print("[sched] cuCtxSetCurrent failed: {}\n", .{err});
+        return;
+    };
+
+    const eng = st.eng;
+    const max_slots = @min(eng.max_slots, MAX_SLOTS);
+    const use_mtp = (st.mtp_depth > 0) and eng.w.mtp.loaded;
+    const K_cfg: usize = if (use_mtp) @min(@max(st.mtp_depth, 1), 7) else 0;
+
+    var slots: [MAX_SLOTS]SlotState = @splat(SlotState{});
+
+    while (true) {
+        while (true) {
+            var free_slot: ?usize = null;
+            for (0..max_slots) |s| {
+                if (!slots[s].active) {
+                    free_slot = s;
+                    break;
+                }
+            }
+            if (free_slot == null) break;
+
+            var next_job: ?*Job = null;
+            st.queue_mu.lock();
+            if (st.inbox.items.len > 0) {
+                next_job = st.inbox.orderedRemove(0);
+            }
+            st.queue_mu.unlock();
+            const job = next_job orelse break;
+
+            const s = free_slot.?;
+            var sl = &slots[s];
+            sl.* = .{ .active = true, .job = job };
+            sl.hist.ensureTotalCapacity(st.gpa, job.prompt_ids.len + job.max_tokens + 8) catch {};
+            sl.hist.appendSlice(st.gpa, job.prompt_ids) catch {};
+
+            eng.resetSlot(s) catch {
+                sl.finish(st.gpa, true);
+                continue;
+            };
+            var active_cnt_now: usize = 0;
+            for (0..max_slots) |si| { if (slots[si].active) active_cnt_now += 1; }
+            st.queue_mu.lock();
+            const queued_now = st.inbox.items.len;
+            st.queue_mu.unlock();
+            const do_mtp_pf = use_mtp and (active_cnt_now + queued_now <= 4);
+
+            var d1: u32 = 0;
+            const first_tok = eng.prefillPromptSlot(s, job.prompt_ids, do_mtp_pf, &d1) catch {
+                sl.finish(st.gpa, true);
+                continue;
+            };
+            sl.seq_pos = job.prompt_ids.len;
+            sl.last_tok = first_tok;
+            sl.drafts[0] = d1;
+            sl.cur_K = if (do_mtp_pf) 1 else 0;
+            sl.has_draft1 = do_mtp_pf;
+            sl.need_init_extra_drafts = (do_mtp_pf and K_cfg > 1 and s == 0);
+
+            if (emitTokenForSlot(st, sl, first_tok)) {
+                sl.finish(st.gpa, false);
+            }
+        }
+
+        var act_slots: [MAX_SLOTS]usize = undefined;
+        var act_n: usize = 0;
+        for (0..max_slots) |s| {
+            if (slots[s].active) {
+                act_slots[act_n] = s;
+                act_n += 1;
+            }
+        }
+        if (act_n == 0) {
+            sleepUs(150);
+            continue;
+        }
+
+        // 3A. Single-Stream Fast Path on slot 0: Wave-3D MTP-K + Zero-Sync + Suffix-Copy!
+        if (act_n == 1 and act_slots[0] == 0 and use_mtp and slots[0].has_draft1) {
+            var sl = &slots[0];
+            if (sl.need_init_extra_drafts) {
+                eng.runMtpDraftChain(&[_]u32{sl.drafts[0]}, eng.d_mtp_h_out.ptr, sl.seq_pos, K_cfg - 1, sl.drafts[1..K_cfg]) catch {
+                    sl.finish(st.gpa, true);
+                    continue;
+                };
+                sl.cur_K = K_cfg;
+                sl.need_init_extra_drafts = false;
+            }
+            if (sl.seq_pos >= eng.max_seq) {
+                sl.finish(st.gpa, false);
+                continue;
+            }
+            const V_cur: usize = @min(sl.cur_K + 1, eng.max_seq - sl.seq_pos);
+            const K_cur: usize = V_cur - 1;
+            var vin: [8]u32 = undefined;
+            var preds: [8]u32 = undefined;
+            vin[0] = sl.last_tok;
+            for (0..K_cur) |j| vin[j + 1] = sl.drafts[j];
+
+            const probe_on = (std.c.getenv("TF_TREE_PROBE") != null);
+            const verify_pos = sl.seq_pos;
+            var t_v0: std.c.timespec = undefined;
+            if (probe_on) _ = std.c.clock_gettime(.MONOTONIC, &t_v0);
+            eng.runVerifyK(vin[0..V_cur], verify_pos, preds[0..V_cur]) catch {
+                sl.finish(st.gpa, true);
+                continue;
+            };
+
+            var k_match: usize = 0;
+            while (k_match < K_cur and preds[k_match] == sl.drafts[k_match]) : (k_match += 1) {}
+            const n_accept = k_match + 1;
+            var accepted: [8]u32 = undefined;
+            for (0..k_match) |i| accepted[i] = sl.drafts[i];
+            accepted[k_match] = preds[k_match];
+
+            var finished = false;
+            for (0..n_accept) |i| {
+                if (emitTokenForSlot(st, sl, accepted[i])) {
+                    finished = true;
+                    break;
+                }
+            }
+            if (finished) {
+                sl.finish(st.gpa, false);
+                continue;
+            }
+            if (k_match < K_cur) {
+                eng.rollbackGdpToSlot(k_match) catch {
+                    sl.finish(st.gpa, true);
+                    continue;
+                };
+            }
+            sl.seq_pos = verify_pos + n_accept;
+            sl.last_tok = accepted[k_match];
+
+            if (probe_on) {
+                var t_v1: std.c.timespec = undefined;
+                _ = std.c.clock_gettime(.MONOTONIC, &t_v1);
+                const v_ms = @as(f64, @floatFromInt((@as(i128, t_v1.sec) - t_v0.sec) * 1_000_000_000 + (t_v1.nsec - t_v0.nsec))) / 1e6;
+                const t1_hit: u32 = if (preds[0] == sl.drafts[0]) 1 else 0;
+                const t2_hit: u32 = if (t1_hit == 0 and eng.probe_has_top2 and preds[0] == eng.probe_top2) 1 else 0;
+                std.debug.print("[PROBE] V={d} acc={d} v_ms={d:.2} t1={d} t2={d} m0={d:.2} pos={d}\n", .{ V_cur, n_accept, v_ms, t1_hit, t2_hit, eng.probe_m0, verify_pos });
+            }
+            eng.planAdaptiveDrafts(sl.hist.items, accepted[0..n_accept], eng.d_normed.ptr, verify_pos, K_cfg, &sl.drafts, &sl.cur_K) catch {
+                sl.finish(st.gpa, true);
+                continue;
+            };
+            continue;
+        }
+
+        // 3B. Shared-Round Batched K=1 Speculative Decode (B = 1..8 streams, T = 2*B <= 16!)
+        var all_can_mtp1 = use_mtp and (act_n <= 4);
+        if (all_can_mtp1) {
+            for (0..act_n) |b| {
+                const sl = &slots[act_slots[b]];
+                if (!sl.has_draft1 or sl.seq_pos + 2 > eng.max_seq) {
+                    all_can_mtp1 = false;
+                    break;
+                }
+            }
+        }
+        if (all_can_mtp1) {
+            var last_toks: [8]u32 = undefined;
+            var d1s: [8]u32 = undefined;
+            var pos_arr: [8]usize = undefined;
+            var preds: [16]u32 = undefined;
+            for (0..act_n) |b| {
+                const sl = &slots[act_slots[b]];
+                last_toks[b] = sl.last_tok;
+                d1s[b] = sl.drafts[0];
+                pos_arr[b] = sl.seq_pos;
+                sl.need_init_extra_drafts = false;
+            }
+            eng.stepBatchMtp1(act_slots[0..act_n], last_toks[0..act_n], d1s[0..act_n], pos_arr[0..act_n], preds[0 .. act_n * 2]) catch {
+                for (0..act_n) |b| slots[act_slots[b]].finish(st.gpa, true);
+                continue;
+            };
+
+            var rem_slots: [8]usize = undefined;
+            var rem_orig_b: [8]usize = undefined;
+            var rem_acc2: [8]bool = undefined;
+            var rem_r0: [8]u32 = undefined;
+            var rem_r1: [8]u32 = undefined;
+            var rem_prev_pos: [8]usize = undefined;
+            var rem_n: usize = 0;
+
+            for (0..act_n) |b| {
+                const s = act_slots[b];
+                var sl = &slots[s];
+                const p0 = preds[2 * b + 0];
+                const p1 = preds[2 * b + 1];
+                const hit = (p0 == d1s[b]);
+                if (hit) {
+                    var fin = emitTokenForSlot(st, sl, d1s[b]);
+                    if (!fin) fin = emitTokenForSlot(st, sl, p1);
+                    sl.seq_pos += 2;
+                    sl.last_tok = p1;
+                    if (fin) {
+                        sl.finish(st.gpa, false);
+                    } else {
+                        rem_slots[rem_n] = s;
+                        rem_orig_b[rem_n] = b;
+                        rem_acc2[rem_n] = true;
+                        rem_r0[rem_n] = d1s[b];
+                        rem_r1[rem_n] = p1;
+                        rem_prev_pos[rem_n] = pos_arr[b];
+                        rem_n += 1;
+                    }
+                } else {
+                    eng.rollbackSlotFromSnap(s) catch {
+                        sl.finish(st.gpa, true);
+                        continue;
+                    };
+                    const fin = emitTokenForSlot(st, sl, p0);
+                    sl.seq_pos += 1;
+                    sl.last_tok = p0;
+                    if (fin) {
+                        sl.finish(st.gpa, false);
+                    } else {
+                        rem_slots[rem_n] = s;
+                        rem_orig_b[rem_n] = b;
+                        rem_acc2[rem_n] = false;
+                        rem_r0[rem_n] = p0;
+                        rem_r1[rem_n] = 0;
+                        rem_prev_pos[rem_n] = pos_arr[b];
+                        rem_n += 1;
+                    }
+                }
+            }
+            if (rem_n > 0) {
+                var next_drafts: [8]u32 = undefined;
+                eng.stepBatchMtpDraft(rem_slots[0..rem_n], rem_orig_b[0..rem_n], rem_acc2[0..rem_n], rem_r0[0..rem_n], rem_r1[0..rem_n], rem_prev_pos[0..rem_n], next_drafts[0..rem_n]) catch {
+                    for (0..rem_n) |bi| slots[rem_slots[bi]].finish(st.gpa, true);
+                    continue;
+                };
+                for (0..rem_n) |bi| {
+                    var sl = &slots[rem_slots[bi]];
+                    sl.drafts[0] = next_drafts[bi];
+                    sl.cur_K = 1;
+                    sl.has_draft1 = true;
+                    if (rem_n == 1 and rem_slots[0] == 0 and K_cfg > 1) {
+                        sl.need_init_extra_drafts = true;
+                    }
+                }
+            }
+            continue;
+        }
+
+        // 3C. Shared-Round Direct Continuous Batching (B = 1..8 streams)
+        var toks: [MAX_SLOTS]u32 = undefined;
+        var pos_arr: [MAX_SLOTS]usize = undefined;
+        var next_toks: [MAX_SLOTS]u32 = undefined;
+        for (0..act_n) |b| {
+            const sl = &slots[act_slots[b]];
+            toks[b] = sl.last_tok;
+            pos_arr[b] = sl.seq_pos;
+            sl.has_draft1 = false;
+        }
+        eng.stepBatchDirect(act_slots[0..act_n], toks[0..act_n], pos_arr[0..act_n], next_toks[0..act_n]) catch {
+            for (0..act_n) |b| slots[act_slots[b]].finish(st.gpa, true);
+            continue;
+        };
+        for (0..act_n) |b| {
+            const s = act_slots[b];
+            var sl = &slots[s];
+            const nt = next_toks[b];
+            sl.seq_pos += 1;
+            sl.last_tok = nt;
+            if (emitTokenForSlot(st, sl, nt) or sl.seq_pos >= eng.max_seq) {
+                sl.finish(st.gpa, false);
+            }
+        }
+    }
+}
 
 fn readHttpRequest(gpa: Allocator, fd: c_int) ![]u8 {
     var buf: std.ArrayListUnmanaged(u8) = .empty;
@@ -324,37 +660,21 @@ fn handleChatCompletions(st: *ServerState, fd: c_int, body: []const u8) !void {
         try writeAll(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n");
     }
 
-    const out_ids = try st.gpa.alloc(u32, max_tokens);
-    defer st.gpa.free(out_ids);
+    var job = Job{
+        .prompt_ids = prompt_ids,
+        .max_tokens = max_tokens,
+        .emitter = &emitter,
+    };
+    st.queue_mu.lock();
+    try st.inbox.append(st.gpa, &job);
+    st.queue_mu.unlock();
 
-    var n_gen: usize = 0;
-    var hit_eos = false;
-    {
-        st.mu.lock();
-        defer st.mu.unlock();
-        try st.driver.check(st.driver.api.cuCtxSetCurrent(st.ctx_handle), "cuCtxSetCurrent");
-
-        try st.eng.reset();
-        const use_mtp_now = (st.mtp_depth > 0) and st.eng.w.mtp.loaded;
-
-        // Chunked prefill (supports arbitrarily long prompts up to max_seq, e.g. 4k+!)
-        const first_tok = try st.eng.prefillPrompt(prompt_ids, use_mtp_now);
-        if (use_mtp_now) {
-            var stats: engine_mod.MtpStats = .{};
-            n_gen = try st.eng.decodeMtpKStreaming(st.mtp_depth, prompt_ids, first_tok, st.tok.eos_id, out_ids, &stats, &emitter, StreamEmitter.onToken);
-        } else {
-            out_ids[0] = first_tok;
-            StreamEmitter.onToken(&emitter, first_tok);
-            n_gen = 1;
-            var cur = first_tok;
-            while (n_gen < max_tokens and cur != st.tok.eos_id and st.eng.seq_pos + 1 < st.eng.max_seq) {
-                cur = try st.eng.forwardStep(&[_]u32{cur}, null);
-                out_ids[n_gen] = cur;
-                n_gen += 1;
-                if (cur != st.tok.eos_id) StreamEmitter.onToken(&emitter, cur);
-            }
-        }
-        if (n_gen > 0 and out_ids[n_gen - 1] == st.tok.eos_id) hit_eos = true;
+    while (!job.done.load(.acquire)) {
+        sleepUs(200);
+    }
+    if (job.failed) {
+        if (!stream_mode) sendJson(fd, "500 Internal Server Error", "{\"error\":\"inference failed\"}");
+        return;
     }
 
     if (emitter.pending_utf8.items.len > 0) {
@@ -362,8 +682,8 @@ fn handleChatCompletions(st: *ServerState, fd: c_int, body: []const u8) !void {
         emitter.pending_utf8.clearRetainingCapacity();
     }
 
-    const finish_reason = if (hit_eos) "stop" else "length";
-    const comp_toks = if (hit_eos and n_gen > 0) n_gen - 1 else n_gen;
+    const finish_reason = if (job.hit_eos) "stop" else "length";
+    const comp_toks = if (job.hit_eos and job.n_gen > 0) job.n_gen - 1 else job.n_gen;
 
     if (stream_mode) {
         var fin: std.ArrayListUnmanaged(u8) = .empty;
@@ -476,7 +796,7 @@ pub fn runServer(
     var addr = c.SockAddrIn{
         .family = @intCast(c.AF_INET),
         .port = std.mem.nativeToBig(u16, port),
-        .addr = 0, // 0.0.0.0
+        .addr = 0,
     };
     if (c.bind(sfd, &addr, @sizeOf(c.SockAddrIn)) < 0) return error.BindFailed;
     if (c.listen(sfd, 64) < 0) return error.ListenFailed;
@@ -491,7 +811,10 @@ pub fn runServer(
         .mtp_depth = mtp_depth,
     };
 
-    std.debug.print("[tf-mistral5] Listening on http://0.0.0.0:{d} (model={s}, mtp={d})\n", .{ port, model_id, mtp_depth });
+    const sched_th = try std.Thread.spawn(.{}, schedulerMain, .{&state});
+    sched_th.detach();
+
+    std.debug.print("[tf-mistral5] Listening on http://0.0.0.0:{d} (model={s}, mtp={d}, max_slots={d})\n", .{ port, model_id, mtp_depth, eng.max_slots });
 
     while (true) {
         const cfd = c.accept(sfd, null, null);

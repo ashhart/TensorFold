@@ -111,7 +111,7 @@ fn findFatbin(gpa: Allocator, explicit: ?[]const u8) ![]u8 {
     return error.FatbinNotFound;
 }
 
-fn cmdParity(gpa: Allocator, model_dir: []const u8, fixtures_dir: []const u8, fatbin_path: ?[]const u8, qmode: weights_mod.QuantMode, mtp_depth: usize, use_graphs: bool, expert_map_path: ?[]const u8) !u8 {
+fn cmdParity(gpa: Allocator, model_dir: []const u8, fixtures_dir: []const u8, fatbin_path: ?[]const u8, qmode: weights_mod.QuantMode, mtp_depth: usize, use_graphs: bool, expert_map_path: ?[]const u8, draft_vocab: usize) !u8 {
     const t_total = nowNs();
     var cfg = try config.ModelConfig.loadFromDir(gpa, model_dir);
     defer cfg.deinit(gpa);
@@ -133,7 +133,9 @@ fn cmdParity(gpa: Allocator, model_dir: []const u8, fixtures_dir: []const u8, fa
 
     var em_opt: ?emap.ExpertKeepMap = if (expert_map_path) |p| try emap.ExpertKeepMap.load(gpa, p) else null;
     defer if (em_opt) |*em| em.deinit();
-    var weights = try weights_mod.ModelWeights.load(gpa, &driver, ctx.handle, &kernels, &cfg, &index, qmode, true, mtp_depth > 0, 12, if (em_opt) |*em| em else null);
+    const dsl = if (mtp_depth > 0 and draft_vocab > 0 and draft_vocab < cfg.vocab_size) try tok.buildDraftShortlist(gpa, draft_vocab) else null;
+    defer if (dsl) |sl| gpa.free(sl);
+    var weights = try weights_mod.ModelWeights.load(gpa, &driver, ctx.handle, &kernels, &cfg, &index, qmode, true, mtp_depth > 0, 12, if (em_opt) |*em| em else null, dsl);
     defer weights.deinit();
     std.debug.print("Loaded {d:.2} GiB to GPU in {d:.2} s (quant={s}, mtp={d})\n", .{
         @as(f64, @floatFromInt(weights.total_bytes)) / (1024.0 * 1024.0 * 1024.0),
@@ -214,7 +216,7 @@ fn cmdParity(gpa: Allocator, model_dir: []const u8, fixtures_dir: []const u8, fa
     return if (matches == 16) 0 else 1;
 }
 
-fn cmdBench(gpa: Allocator, model_dir: []const u8, prompt_text: []const u8, max_tokens: usize, reps: usize, fatbin_path: ?[]const u8, qmode: weights_mod.QuantMode, mtp_depth: usize, verify_mtp: bool, use_graphs: bool, chat_mode: bool, ssd_experts: bool, ssd_cache_gib: ?f64, expert_map_path: ?[]const u8) !u8 {
+fn cmdBench(gpa: Allocator, model_dir: []const u8, prompt_text: []const u8, max_tokens: usize, reps: usize, fatbin_path: ?[]const u8, qmode: weights_mod.QuantMode, mtp_depth: usize, verify_mtp: bool, use_graphs: bool, chat_mode: bool, ssd_experts: bool, ssd_cache_gib: ?f64, expert_map_path: ?[]const u8, draft_vocab: usize) !u8 {
     var cfg = try config.ModelConfig.loadFromDir(gpa, model_dir);
     defer cfg.deinit(gpa);
     var tok = try tekken_mod.Tekken.load(gpa, model_dir);
@@ -236,7 +238,9 @@ fn cmdBench(gpa: Allocator, model_dir: []const u8, prompt_text: []const u8, max_
     const eff_graphs = use_graphs and !ssd_experts;
     var em_opt: ?emap.ExpertKeepMap = if (expert_map_path) |p| try emap.ExpertKeepMap.load(gpa, p) else null;
     defer if (em_opt) |*em| em.deinit();
-    var weights = try weights_mod.ModelWeights.load(gpa, &driver, ctx.handle, &kernels, &cfg, &index, qmode, !ssd_experts, mtp_depth > 0 or verify_mtp, 12, if (em_opt) |*em| em else null);
+    const dsl = if ((mtp_depth > 0 or verify_mtp) and draft_vocab > 0 and draft_vocab < cfg.vocab_size) try tok.buildDraftShortlist(gpa, draft_vocab) else null;
+    defer if (dsl) |sl| gpa.free(sl);
+    var weights = try weights_mod.ModelWeights.load(gpa, &driver, ctx.handle, &kernels, &cfg, &index, qmode, !ssd_experts, mtp_depth > 0 or verify_mtp, 12, if (em_opt) |*em| em else null, dsl);
     defer weights.deinit();
     std.debug.print("Loaded {d:.2} GiB in {d:.2} s (quant={s}, mtp={d}, graphs={}, ssd_experts={})\n", .{
         @as(f64, @floatFromInt(weights.total_bytes)) / (1024.0 * 1024.0 * 1024.0),
@@ -361,6 +365,7 @@ fn cmdServe(
     ssd_experts: bool,
     ssd_cache_gib: ?f64,
     expert_map_path: ?[]const u8,
+    draft_vocab: usize,
 ) !u8 {
     var cfg = try config.ModelConfig.loadFromDir(gpa, model_dir);
     defer cfg.deinit(gpa);
@@ -383,7 +388,9 @@ fn cmdServe(
     const eff_graphs = use_graphs and !ssd_experts;
     var em_opt: ?emap.ExpertKeepMap = if (expert_map_path) |p| try emap.ExpertKeepMap.load(gpa, p) else null;
     defer if (em_opt) |*em| em.deinit();
-    var w = try weights_mod.ModelWeights.load(gpa, &driver, ctx.handle, &kernels, &cfg, &index, quant, !ssd_experts, mtp_depth > 0, 12, if (em_opt) |*em| em else null);
+    const dsl = if (mtp_depth > 0 and draft_vocab > 0 and draft_vocab < cfg.vocab_size) try tok.buildDraftShortlist(gpa, draft_vocab) else null;
+    defer if (dsl) |sl| gpa.free(sl);
+    var w = try weights_mod.ModelWeights.load(gpa, &driver, ctx.handle, &kernels, &cfg, &index, quant, !ssd_experts, mtp_depth > 0, 12, if (em_opt) |*em| em else null, dsl);
     defer w.deinit();
     std.debug.print("Loaded {d:.2} GiB in {d:.2} s (quant={s}, mtp={d}, graphs={}, max_seq={d}, ssd_experts={})\n", .{
         @as(f64, @floatFromInt(w.total_bytes)) / (1024.0 * 1024.0 * 1024.0),
@@ -402,7 +409,7 @@ fn cmdServe(
     defer if (ssd_cache) |sc| sc.deinit();
 
     const max_batch_s: usize = if (ssd_experts) 16 else 1024;
-    var eng = try engine_mod.Engine.init(gpa, &driver, &cfg, &kernels, &w, max_seq, max_batch_s, eff_graphs);
+    var eng = try engine_mod.Engine.initWithSlots(gpa, &driver, &cfg, &kernels, &w, max_seq, max_batch_s, eff_graphs, 8);
     defer eng.deinit();
     eng.ssd_cache = ssd_cache;
 
@@ -438,7 +445,7 @@ fn cmdProfileRoutes(
     var kernels = try kernels_mod.Kernels.init(&driver, fatbin);
     defer kernels.deinit();
 
-    var weights = try weights_mod.ModelWeights.load(gpa, &driver, ctx.handle, &kernels, &cfg, &index, qmode, !ssd_experts, use_mtp, 12, null);
+    var weights = try weights_mod.ModelWeights.load(gpa, &driver, ctx.handle, &kernels, &cfg, &index, qmode, !ssd_experts, use_mtp, 12, null, null);
     defer weights.deinit();
 
 var ssd_cache: ?*residency_mod.SSDExpertCache = null;
@@ -524,7 +531,7 @@ var ssd_cache: ?*residency_mod.SSDExpertCache = null;
 
     const c_out = try gpa.dupeSentinel(u8, out_path, 0);
     defer gpa.free(c_out);
-    const fd = std.c.open(c_out.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, @as(std.c.mode_t, 0o644));
+    const fd = std.c.open(c_out.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, @as(std.c.mode_t, @as(c_uint, 0o644)));
     if (fd < 0) return error.WriteFailed;
     defer _ = std.c.close(fd);
     var written: usize = 0;
@@ -563,6 +570,7 @@ pub fn main(init: std.process.Init) !u8 {
     var ssd_experts: bool = false;
     var ssd_cache_gib: ?f64 = null;
     var expert_map_path: ?[]const u8 = null;
+    var draft_vocab: usize = 98304;
     var corpus_path: []const u8 = "";
     var out_path: []const u8 = "";
 
@@ -600,6 +608,7 @@ pub fn main(init: std.process.Init) !u8 {
         else if (std.mem.eql(u8, k, "--max-seq")) max_seq = try std.fmt.parseInt(usize, v, 10)
         else if (std.mem.eql(u8, k, "--ssd-cache-gib")) ssd_cache_gib = try std.fmt.parseFloat(f64, v)
         else if (std.mem.eql(u8, k, "--expert-map")) expert_map_path = v
+        else if (std.mem.eql(u8, k, "--draft-vocab")) draft_vocab = try std.fmt.parseInt(usize, v, 10)
         else if (std.mem.eql(u8, k, "--corpus")) corpus_path = v
         else if (std.mem.eql(u8, k, "--out")) out_path = v
         else if (std.mem.eql(u8, k, "--quant")) {
@@ -615,15 +624,15 @@ pub fn main(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, cmd, "tekken-test")) {
         return cmdTekkenTest(gpa, model_dir, fixtures);
     } else if (std.mem.eql(u8, cmd, "parity")) {
-        return cmdParity(gpa, model_dir, fixtures_dir, fatbin_path, qmode, mtp_depth, use_graphs, expert_map_path);
+        return cmdParity(gpa, model_dir, fixtures_dir, fatbin_path, qmode, mtp_depth, use_graphs, expert_map_path, draft_vocab);
     } else if (std.mem.eql(u8, cmd, "generate")) {
-        return cmdBench(gpa, model_dir, prompt, max_tokens, 1, fatbin_path, qmode, mtp_depth, verify_mtp, use_graphs, chat_mode, ssd_experts, ssd_cache_gib, expert_map_path);
+        return cmdBench(gpa, model_dir, prompt, max_tokens, 1, fatbin_path, qmode, mtp_depth, verify_mtp, use_graphs, chat_mode, ssd_experts, ssd_cache_gib, expert_map_path, draft_vocab);
     } else if (std.mem.eql(u8, cmd, "serve")) {
-        return cmdServe(gpa, model_dir, port, max_seq, fatbin_path, qmode, mtp_depth, use_graphs, ssd_experts, ssd_cache_gib, expert_map_path);
+        return cmdServe(gpa, model_dir, port, max_seq, fatbin_path, qmode, mtp_depth, use_graphs, ssd_experts, ssd_cache_gib, expert_map_path, draft_vocab);
     } else if (std.mem.eql(u8, cmd, "profile-routes")) {
         return cmdProfileRoutes(gpa, model_dir, corpus_path, out_path, fatbin_path, qmode, mtp_depth > 0, ssd_experts, ssd_cache_gib);
     } else if (std.mem.eql(u8, cmd, "bench")) {
-        return cmdBench(gpa, model_dir, prompt, max_tokens, reps, fatbin_path, qmode, mtp_depth, verify_mtp, use_graphs, chat_mode, ssd_experts, ssd_cache_gib, expert_map_path);
+        return cmdBench(gpa, model_dir, prompt, max_tokens, reps, fatbin_path, qmode, mtp_depth, verify_mtp, use_graphs, chat_mode, ssd_experts, ssd_cache_gib, expert_map_path, draft_vocab);
     }
     std.debug.print("Unknown subcommand: {s}\n{s}", .{ cmd, usage });
     return 2;

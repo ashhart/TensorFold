@@ -400,4 +400,54 @@ pub const Tekken = struct {
         n += 1;
         return try self.encodeMessages(msgs[0..n], "low");
     }
+
+    pub fn buildDraftShortlist(self: *const Tekken, gpa: Allocator, max_n: usize) ![]u32 {
+        const cap = @min(max_n, @as(usize, self.vocab_size));
+        var list: std.ArrayListUnmanaged(u32) = .empty;
+        errdefer list.deinit(gpa);
+        try list.ensureTotalCapacity(gpa, cap);
+
+        // Always keep all special tokens (0..num_special-1) and 256 raw byte tokens
+        const base_keep = @min(@as(usize, self.num_special) + 256, cap);
+        for (0..base_keep) |id| {
+            try list.append(gpa, @intCast(id));
+        }
+
+        // Add frequency-ordered Latin/ASCII/European/Code/Math BPE merges up to cap
+        var id: usize = base_keep;
+        while (id < self.vocab_size and list.items.len < cap) : (id += 1) {
+            const bytes = self.id_to_bytes[id];
+            var ok = true;
+            var bi: usize = 0;
+            while (bi < bytes.len) {
+                const b = bytes[bi];
+                if (b < 0x80) {
+                    bi += 1;
+                } else if (b >= 0xC2 and b <= 0xC9 and bi + 1 < bytes.len and (bytes[bi + 1] & 0xC0) == 0x80) {
+                    // Latin-1 Supplement / Latin Extended-A/B (German umlauts, French/Spanish/etc.)
+                    bi += 2;
+                } else if (b == 0xE2 and bi + 2 < bytes.len and (bytes[bi + 1] & 0xC0) == 0x80 and (bytes[bi + 2] & 0xC0) == 0x80) {
+                    // General punctuation, Euro sign, arrows, math operators (U+2000..U+2FFF)
+                    bi += 3;
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) try list.append(gpa, @intCast(id));
+        }
+        // If still under cap, fill with lowest remaining ranks
+        if (list.items.len < cap) {
+            var present = try gpa.alloc(bool, self.vocab_size);
+            defer gpa.free(present);
+            @memset(present, false);
+            for (list.items) |v| present[v] = true;
+            var rid: usize = base_keep;
+            while (rid < self.vocab_size and list.items.len < cap) : (rid += 1) {
+                if (!present[rid]) try list.append(gpa, @intCast(rid));
+            }
+            std.mem.sort(u32, list.items, {}, std.sort.asc(u32));
+        }
+        return try list.toOwnedSlice(gpa);
+    }
 };

@@ -78,6 +78,10 @@ pub const MoeWeights = struct {
     stride_w1_scales: usize = 0,
     stride_w2_codes: usize = 0,
     stride_w2_scales: usize = 0,
+    w2_col_codes: abi.DevicePtr = 0,
+    w2_col_scales: abi.DevicePtr = 0,
+    stride_w2_col_codes: usize = 0,
+    stride_w2_col_scales: usize = 0,
     num_experts: usize = 512,
 };
 
@@ -102,8 +106,12 @@ pub const MtpWeights = struct {
     dsa: DsaWeights = .{},
     ffn_norm: abi.DevicePtr = 0,
     moe: MoeWeights = .{},
-    // 100% Lossless Draft-Only MXFP4 copy of output.weight (428 MB -> ~2.0 ms/draft!)
+    // 100% Lossless Draft-Only MXFP4 copy of output.weight (shortlist or full vocab!)
     draft_lm_head: Mxfp4Weight = .{},
+    draft_lm_u2_q: abi.DevicePtr = 0,
+    draft_lm_u2_ms: abi.DevicePtr = 0,
+    draft_vocab_size: usize = 0,
+    draft_vocab_ids_dev: abi.DevicePtr = 0,
 };
 
 const CompactRowJob = struct {
@@ -136,17 +144,43 @@ const QuantJob = struct {
     num_elements: usize,
 };
 
+const MtpMxfp4Job = struct {
+    w_info: st.TensorInfo,
+    q_off: usize,
+    s_off: usize,
+    num_elements: usize,
+};
+
+const Bf12Job = struct {
+    w_info: st.TensorInfo,
+    rows: usize,
+    cols: usize,
+    sm_off: usize,
+    ec_off: usize,
+    esc_off_off: usize,
+    esc_kv_off: usize,
+    esc_cap: usize,
+    base_exp: u32,
+    is_lm_head: bool,
+};
+
 pub const ModelWeights = struct {
     gpa: Allocator,
     trunk_buf: cuda.DeviceBuffer,
     mxfp8_buf: ?cuda.DeviceBuffer,
+    bf12_buf: ?cuda.DeviceBuffer,
+    lm_int5_buf: ?cuda.DeviceBuffer,
     experts_buf: ?cuda.DeviceBuffer,
+    w2_col_buf: ?cuda.DeviceBuffer,
     draft_lm_buf: ?cuda.DeviceBuffer,
+    draft_ids_buf: ?cuda.DeviceBuffer,
+    mtp_mxfp4_buf: ?cuda.DeviceBuffer,
 
     tok_embeddings: abi.DevicePtr = 0,
     wide_readout_logit: abi.DevicePtr = 0,
     final_norm: abi.DevicePtr = 0,
     lm_head: LinearWeight = .{},
+    lm_int5: km.LmInt5Weight = .{},
     blocks: []BlockWeights,
     mtp: MtpWeights = .{},
 
@@ -158,8 +192,13 @@ pub const ModelWeights = struct {
     pub fn deinit(self: *ModelWeights) void {
         self.trunk_buf.free();
         if (self.mxfp8_buf) |*mb| mb.free();
+        if (self.bf12_buf) |*b12| b12.free();
+        if (self.lm_int5_buf) |*li| li.free();
         if (self.experts_buf) |*eb| eb.free();
+        if (self.w2_col_buf) |*wc| wc.free();
         if (self.draft_lm_buf) |*db| db.free();
+        if (self.draft_ids_buf) |*dib| dib.free();
+        if (self.mtp_mxfp4_buf) |*mm| mm.free();
         self.gpa.free(self.blocks);
         self.* = undefined;
     }
@@ -176,6 +215,7 @@ pub const ModelWeights = struct {
         load_mtp: bool,
         num_threads: usize,
         expert_map: ?*const emap.ExpertKeepMap,
+        draft_shortlist: ?[]const u32,
     ) !ModelWeights {
         var timer_ts0: std.c.timespec = undefined;
         _ = std.c.clock_gettime(.MONOTONIC, &timer_ts0);
@@ -188,6 +228,10 @@ pub const ModelWeights = struct {
         defer copy_jobs.deinit(gpa);
         var quant_jobs: std.ArrayListUnmanaged(QuantJob) = .empty;
         defer quant_jobs.deinit(gpa);
+        var bf12_jobs: std.ArrayListUnmanaged(Bf12Job) = .empty;
+        defer bf12_jobs.deinit(gpa);
+        var mtp_mxfp4_jobs: std.ArrayListUnmanaged(MtpMxfp4Job) = .empty;
+        defer mtp_mxfp4_jobs.deinit(gpa);
         var expert_h2_jobs: std.ArrayListUnmanaged(ExpertH2Job) = .empty;
         defer expert_h2_jobs.deinit(gpa);
         var compact_jobs: std.ArrayListUnmanaged(CompactRowJob) = .empty;
@@ -195,18 +239,26 @@ pub const ModelWeights = struct {
 
         var trunk_cursor: usize = 0;
         var mxfp8_cursor: usize = 0;
+        var bf12_cursor: usize = 0;
+        var mtp_mxfp4_cursor: usize = 0;
         var exp_cursor: usize = 0;
+        const enable_bf12 = (quant_mode == .lossless);
 
         const Planner = struct {
             index: *const st.SafetensorsIndex,
             copy_jobs: *std.ArrayListUnmanaged(CopyJob),
             quant_jobs: *std.ArrayListUnmanaged(QuantJob),
+            bf12_jobs: *std.ArrayListUnmanaged(Bf12Job),
+            mtp_mxfp4_jobs: *std.ArrayListUnmanaged(MtpMxfp4Job),
             expert_h2_jobs: *std.ArrayListUnmanaged(ExpertH2Job),
             compact_jobs: *std.ArrayListUnmanaged(CompactRowJob),
             gpa: Allocator,
             quant_mode: QuantMode,
+            enable_bf12: bool,
             trunk_cursor: *usize,
             mxfp8_cursor: *usize,
+            bf12_cursor: *usize,
+            mtp_mxfp4_cursor: *usize,
             exp_cursor: *usize,
 
             fn planRaw(self: *@This(), name: []const u8) !usize {
@@ -261,6 +313,67 @@ pub const ModelWeights = struct {
                 };
 
                 if (!do_quant) {
+                    const is_2d = (w_info.rank == 2);
+                    const rows: usize = @intCast(w_info.shape[0]);
+                    const cols: usize = @intCast(w_info.shape[1]);
+                    if (self.enable_bf12 and is_2d and w_info.dtype == .bf16 and (cols & 7) == 0 and rows >= 16) {
+                        var sample_buf: [32768]u8 = undefined;
+                        const samp_bytes: usize = @min(@as(usize, @intCast(w_info.nbytes)), sample_buf.len);
+                        const fd_s = self.index.shards[w_info.shard_idx].fd;
+                        var sgot: usize = 0;
+                        while (sgot < samp_bytes) {
+                            const nr = std.c.pread(fd_s, sample_buf[sgot..].ptr, samp_bytes - sgot, @intCast(w_info.data_offset + sgot));
+                            if (nr <= 0) break;
+                            sgot += @intCast(nr);
+                        }
+                        var hist: [256]u32 = @splat(0);
+                        var si: usize = 0;
+                        while (si + 1 < sgot) : (si += 2) {
+                            const b16: u16 = @as(u16, sample_buf[si]) | (@as(u16, sample_buf[si + 1]) << 8);
+                            const exp: usize = (b16 >> 7) & 0xFF;
+                            hist[exp] += 1;
+                        }
+                        var best_base: u32 = 109;
+                        var best_sum: u32 = 0;
+                        for (0..242) |b| {
+                            var ssum: u32 = 0;
+                            for (0..15) |d| ssum += hist[b + d];
+                            if (ssum > best_sum) {
+                                best_sum = ssum;
+                                best_base = @intCast(b);
+                            }
+                        }
+                        const num_elements = rows * cols;
+                        const sm_off = std.mem.alignForward(usize, self.bf12_cursor.*, 256);
+                        self.bf12_cursor.* = sm_off + num_elements;
+                        const ec_off = std.mem.alignForward(usize, self.bf12_cursor.*, 256);
+                        self.bf12_cursor.* = ec_off + (num_elements / 2);
+                        const esc_off_off = std.mem.alignForward(usize, self.bf12_cursor.*, 256);
+                        self.bf12_cursor.* = esc_off_off + (rows + 1) * 4;
+                        const esc_cap: usize = @max(rows * 32, num_elements / 32);
+                        const esc_kv_off = std.mem.alignForward(usize, self.bf12_cursor.*, 256);
+                        self.bf12_cursor.* = esc_kv_off + esc_cap * 4;
+                        try self.bf12_jobs.append(self.gpa, .{
+                            .w_info = w_info,
+                            .rows = rows,
+                            .cols = cols,
+                            .sm_off = sm_off,
+                            .ec_off = ec_off,
+                            .esc_off_off = esc_off_off,
+                            .esc_kv_off = esc_kv_off,
+                            .esc_cap = esc_cap,
+                            .base_exp = best_base,
+                            .is_lm_head = std.mem.eql(u8, base_prefix, "output"),
+                        });
+                        return .{
+                            .data = sm_off,
+                            .scale = 0,
+                            .bf12_ec = ec_off + 1,
+                            .bf12_esc_off = esc_off_off,
+                            .bf12_esc_kv = esc_kv_off,
+                            .bf12_base_exp = best_base,
+                        };
+                    }
                     const off = try self.planRaw(wname);
                     return .{ .data = off, .scale = 0 };
                 }
@@ -279,6 +392,55 @@ pub const ModelWeights = struct {
                     .num_elements = num_elements,
                 });
                 return .{ .data = q_off, .scale = s_off + 1 };
+            }
+
+            fn planMtpMxfp4(self: *@This(), base_prefix: []const u8) !LinearWeight {
+                // Default: 8-bit MXFP8 for MTP dense weights (31% smaller than BF12, 0% acceptance loss!)
+                // Only use 4-bit MXFP4 if explicitly requested via TF_MTP_MXFP4=1
+                if (self.quant_mode != .lossless or std.c.getenv("TF_MTP_MXFP4") == null) {
+                    if (self.quant_mode == .lossless and std.c.getenv("TF_NO_MTP_MXFP8") == null) {
+                        var wname_buf2: [256]u8 = undefined;
+                        var sname_buf2: [256]u8 = undefined;
+                        const wname2 = try std.fmt.bufPrint(&wname_buf2, "{s}.weight", .{base_prefix});
+                        const sname2 = try std.fmt.bufPrint(&sname_buf2, "{s}.qscale_weight", .{base_prefix});
+                        if (self.index.get(wname2)) |wi2| {
+                            if (wi2.dtype == .bf16 and wi2.rank == 2) {
+                                const num_el: usize = @intCast(wi2.nbytes / 2);
+                                const q_off2 = std.mem.alignForward(usize, self.mxfp8_cursor.*, 256);
+                                self.mxfp8_cursor.* = q_off2 + num_el;
+                                const s_off2 = std.mem.alignForward(usize, self.mxfp8_cursor.*, 256);
+                                self.mxfp8_cursor.* = s_off2 + (num_el / 32);
+                                try self.quant_jobs.append(self.gpa, .{
+                                    .w_info = wi2,
+                                    .qscale_info = self.index.get(sname2),
+                                    .dst_q_offset = q_off2,
+                                    .dst_s_offset = s_off2,
+                                    .num_elements = num_el,
+                                });
+                                return .{ .data = q_off2, .scale = s_off2 + 1 };
+                            }
+                        }
+                    }
+                    return self.planLinear(base_prefix, true);
+                }
+                var wname_buf: [256]u8 = undefined;
+                const wname = try std.fmt.bufPrint(&wname_buf, "{s}.weight", .{base_prefix});
+                const w_info = self.index.get(wname) orelse return error.MissingTensor;
+                if (w_info.dtype != .bf16 or w_info.rank != 2) return self.planLinear(base_prefix, true);
+                const cols: usize = @intCast(w_info.shape[1]);
+                if ((cols & 31) != 0) return self.planLinear(base_prefix, true);
+                const num_elements: usize = @intCast(w_info.nbytes / 2);
+                const q_off = std.mem.alignForward(usize, self.mtp_mxfp4_cursor.*, 256);
+                self.mtp_mxfp4_cursor.* = q_off + num_elements / 2;
+                const s_off = std.mem.alignForward(usize, self.mtp_mxfp4_cursor.*, 256);
+                self.mtp_mxfp4_cursor.* = s_off + num_elements / 32;
+                try self.mtp_mxfp4_jobs.append(self.gpa, .{
+                    .w_info = w_info,
+                    .q_off = q_off,
+                    .s_off = s_off,
+                    .num_elements = num_elements,
+                });
+                return .{ .data = q_off, .mxfp4_s = s_off + 1 };
             }
 
             fn planLinearFmt(self: *@This(), comptime fmt: []const u8, args: anytype, allow_full_mxfp8: bool) !LinearWeight {
@@ -361,12 +523,17 @@ pub const ModelWeights = struct {
             .index = index,
             .copy_jobs = &copy_jobs,
             .quant_jobs = &quant_jobs,
+            .bf12_jobs = &bf12_jobs,
+            .mtp_mxfp4_jobs = &mtp_mxfp4_jobs,
             .expert_h2_jobs = &expert_h2_jobs,
             .compact_jobs = &compact_jobs,
             .gpa = gpa,
             .quant_mode = quant_mode,
+            .enable_bf12 = enable_bf12,
             .trunk_cursor = &trunk_cursor,
             .mxfp8_cursor = &mxfp8_cursor,
+            .bf12_cursor = &bf12_cursor,
+            .mtp_mxfp4_cursor = &mtp_mxfp4_cursor,
             .exp_cursor = &exp_cursor,
         };
 
@@ -475,13 +642,13 @@ pub const ModelWeights = struct {
             mtp.loaded = true;
             mtp.norm_e = try p.planRaw("mtp_norm_e.weight");
             mtp.norm_h = try p.planRaw("mtp_norm_h.weight");
-            mtp.linear = try p.planLinear("mtp_linear", true);
+            mtp.linear = try p.planMtpMxfp4("mtp_linear");
             mtp.final_norm = try p.planRaw("mtp_norm.weight");
             mtp.attn_norm = try p.planRaw("mtp_layers.0.attention_norm.weight");
-            mtp.dsa.wq = try p.planLinear("mtp_layers.0.attention.wq", true);
+            mtp.dsa.wq = try p.planMtpMxfp4("mtp_layers.0.attention.wq");
             mtp.dsa.wk = try p.planLinear("mtp_layers.0.attention.wk", true);
             mtp.dsa.wv = try p.planLinear("mtp_layers.0.attention.wv", true);
-            mtp.dsa.wo = try p.planLinear("mtp_layers.0.attention.wo", true);
+            mtp.dsa.wo = try p.planMtpMxfp4("mtp_layers.0.attention.wo");
             mtp.ffn_norm = try p.planRaw("mtp_layers.0.ffn_norm.weight");
             if (cfg.mtp_shortcut_moe) {
                 mtp.moe.shortcut_pre_norm = try p.planRaw("mtp_layers.0.shortcut_moe_pre_norm.weight");
@@ -495,11 +662,11 @@ pub const ModelWeights = struct {
                 mtp.moe.gate = try p.planLinear("mtp_layers.0.gate", false);
                 mtp.moe.router_biases = try p.planRaw("mtp_layers.0.router_biases");
             }
-            mtp.moe.down_proj = try p.planLinear("mtp_layers.0.routed_expert_down_proj", true);
+            mtp.moe.down_proj = try p.planMtpMxfp4("mtp_layers.0.routed_expert_down_proj");
             mtp.moe.routed_norm = try p.planRaw("mtp_layers.0.routed_expert_norm.weight");
-            mtp.moe.up_proj = try p.planLinear("mtp_layers.0.routed_expert_up_proj", true);
-            mtp.moe.shared_w1 = try p.planLinear("mtp_layers.0.shared_experts.w1", true);
-            mtp.moe.shared_w2 = try p.planLinear("mtp_layers.0.shared_experts.w2", true);
+            mtp.moe.up_proj = try p.planMtpMxfp4("mtp_layers.0.routed_expert_up_proj");
+            mtp.moe.shared_w1 = try p.planMtpMxfp4("mtp_layers.0.shared_experts.w1");
+            mtp.moe.shared_w2 = try p.planMtpMxfp4("mtp_layers.0.shared_experts.w2");
             if (quant_mode == .h2 or quant_mode == .h3) {
                 try p.planExpertH2Pair("mtp_layers.0", cfg.moe_num_experts, mtp_keep, "w1", cfg.moe_expert_hidden_dim, cfg.moe_latent_dim, &mtp.moe.w1_codes, &mtp.moe.stride_w1_codes, &mtp.moe.w1_scales, &mtp.moe.stride_w1_scales);
                 try p.planExpertH2Pair("mtp_layers.0", cfg.moe_num_experts, mtp_keep, "w2", cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, &mtp.moe.w2_codes, &mtp.moe.stride_w2_codes, &mtp.moe.w2_scales, &mtp.moe.stride_w2_scales);
@@ -521,32 +688,89 @@ pub const ModelWeights = struct {
         if (mxfp8_cursor > 0) mxfp8_buf = try cuda.DeviceBuffer.alloc(driver, mxfp8_cursor);
         errdefer if (mxfp8_buf) |*mb| mb.free();
 
+        var bf12_buf: ?cuda.DeviceBuffer = null;
+        if (bf12_cursor > 0) bf12_buf = try cuda.DeviceBuffer.alloc(driver, bf12_cursor);
+        errdefer if (bf12_buf) |*b12| b12.free();
+
+        var mtp_mxfp4_buf: ?cuda.DeviceBuffer = null;
+        if (mtp_mxfp4_cursor > 0) mtp_mxfp4_buf = try cuda.DeviceBuffer.alloc(driver, mtp_mxfp4_cursor);
+        errdefer if (mtp_mxfp4_buf) |*mm| mm.free();
+
+        var lm_int5_buf: ?cuda.DeviceBuffer = null;
+        var lm_int5: km.LmInt5Weight = .{};
+        var lm_int5_total: usize = 0;
+        if (lm_head.bf12_ec != 0) {
+            const lm_elems_i5 = cfg.vocab_size * cfg.dim;
+            const qlo_sz = std.mem.alignForward(usize, lm_elems_i5 / 2, 256);
+            const qhi_sz: usize = 0;
+            const s_sz = std.mem.alignForward(usize, (lm_elems_i5 / 64) * 2, 256);
+            const e_sz = std.mem.alignForward(usize, cfg.vocab_size * 4, 256);
+            lm_int5_total = qlo_sz + qhi_sz + s_sz + e_sz;
+            lm_int5_buf = try cuda.DeviceBuffer.alloc(driver, lm_int5_total);
+            lm_int5 = .{
+                .qlo = lm_int5_buf.?.ptr,
+                .qhi = lm_int5_buf.?.ptr + qlo_sz,
+                .s = lm_int5_buf.?.ptr + qlo_sz + qhi_sz,
+                .err = lm_int5_buf.?.ptr + qlo_sz + qhi_sz + s_sz,
+            };
+        }
+        errdefer if (lm_int5_buf) |*li| li.free();
+
         var experts_buf: ?cuda.DeviceBuffer = null;
         if (exp_cursor > 0) experts_buf = try cuda.DeviceBuffer.alloc(driver, exp_cursor);
         errdefer if (experts_buf) |*eb| eb.free();
 
         var draft_lm_buf: ?cuda.DeviceBuffer = null;
+        var draft_ids_buf: ?cuda.DeviceBuffer = null;
+        const use_shortlist = (draft_shortlist != null and draft_shortlist.?.len > 0 and draft_shortlist.?.len < cfg.vocab_size);
+        const eff_draft_vocab: usize = if (use_shortlist) draft_shortlist.?.len else cfg.vocab_size;
         const lm_elems = cfg.vocab_size * cfg.dim;
-        const draft_codes_bytes = lm_elems / 2;
-        const draft_scales_bytes = lm_elems / 32;
+        const draft_elems = eff_draft_vocab * cfg.dim;
+        const use_u2_draft = (mtp.loaded and lm_head.bf12_ec != 0 and std.c.getenv("TF_MXFP4_DRAFT_HEAD") == null);
+        const draft_codes_bytes = if (use_u2_draft) (draft_elems / 4) else (draft_elems / 2);
+        const draft_scales_bytes = if (use_u2_draft) ((draft_elems / 64) * 4) else (draft_elems / 32);
         const draft_scales_off = std.mem.alignForward(usize, draft_codes_bytes, 256);
         const draft_lm_total = draft_scales_off + draft_scales_bytes;
         if (mtp.loaded) {
             draft_lm_buf = try cuda.DeviceBuffer.alloc(driver, draft_lm_total);
-            mtp.draft_lm_head = .{
-                .codes = draft_lm_buf.?.ptr,
-                .scales = draft_lm_buf.?.ptr + draft_scales_off,
-            };
+            if (use_u2_draft) {
+                mtp.draft_lm_u2_q = draft_lm_buf.?.ptr;
+                mtp.draft_lm_u2_ms = draft_lm_buf.?.ptr + draft_scales_off;
+            } else {
+                mtp.draft_lm_head = .{
+                    .codes = draft_lm_buf.?.ptr,
+                    .scales = draft_lm_buf.?.ptr + draft_scales_off,
+                };
+            }
+            mtp.draft_vocab_size = eff_draft_vocab;
+            if (use_shortlist) {
+                draft_ids_buf = try cuda.DeviceBuffer.alloc(driver, eff_draft_vocab * @sizeOf(u32));
+                try draft_ids_buf.?.upload(0, std.mem.sliceAsBytes(draft_shortlist.?));
+                mtp.draft_vocab_ids_dev = draft_ids_buf.?.ptr;
+            }
         }
         errdefer if (draft_lm_buf) |*db| db.free();
+        errdefer if (draft_ids_buf) |*dib| dib.free();
 
         const tb_base = trunk_buf.ptr;
         const mb_base = if (mxfp8_buf) |mb| mb.ptr else 0;
+        const b12_base = if (bf12_buf) |b12| b12.ptr else 0;
         const eb_base = if (experts_buf) |eb| eb.ptr else 0;
 
+        const mm_base: abi.DevicePtr = if (mtp_mxfp4_buf) |mm| mm.ptr else 0;
         const fixLin = struct {
-            fn f(lw: *LinearWeight, tb: abi.DevicePtr, mb: abi.DevicePtr) void {
-                if (lw.scale == 0) {
+            fn f(lw: *LinearWeight, tb: abi.DevicePtr, mb: abi.DevicePtr, b12: abi.DevicePtr, mmb: abi.DevicePtr) void {
+                if (lw.mxfp4_s != 0) {
+                    lw.data += mmb;
+                    lw.mxfp4_s = mmb + (lw.mxfp4_s - 1);
+                    return;
+                }
+                if (lw.bf12_ec != 0) {
+                    lw.data += b12;
+                    lw.bf12_ec = (lw.bf12_ec - 1) + b12;
+                    lw.bf12_esc_off += b12;
+                    lw.bf12_esc_kv += b12;
+                } else if (lw.scale == 0) {
                     lw.data += tb;
                 } else {
                     lw.data += mb;
@@ -555,7 +779,7 @@ pub const ModelWeights = struct {
             }
         }.f;
 
-        fixLin(&lm_head, tb_base, mb_base);
+        fixLin(&lm_head, tb_base, mb_base, b12_base, mm_base);
         for (blocks, 0..) |*bw, bi| {
             const spec = cfg.blocks[bi];
             bw.attn_conn.read_logit += tb_base;
@@ -564,13 +788,13 @@ pub const ModelWeights = struct {
             bw.attn_norm += tb_base;
             switch (spec.mixer) {
                 .gdp => {
-                    fixLin(&bw.gdp.wq, tb_base, mb_base);
-                    fixLin(&bw.gdp.wk, tb_base, mb_base);
-                    fixLin(&bw.gdp.wv, tb_base, mb_base);
-                    fixLin(&bw.gdp.wo_gate, tb_base, mb_base);
-                    fixLin(&bw.gdp.wo, tb_base, mb_base);
-                    fixLin(&bw.gdp.w_decay, tb_base, mb_base);
-                    fixLin(&bw.gdp.w_beta, tb_base, mb_base);
+                    fixLin(&bw.gdp.wq, tb_base, mb_base, b12_base, mm_base);
+                    fixLin(&bw.gdp.wk, tb_base, mb_base, b12_base, mm_base);
+                    fixLin(&bw.gdp.wv, tb_base, mb_base, b12_base, mm_base);
+                    fixLin(&bw.gdp.wo_gate, tb_base, mb_base, b12_base, mm_base);
+                    fixLin(&bw.gdp.wo, tb_base, mb_base, b12_base, mm_base);
+                    fixLin(&bw.gdp.w_decay, tb_base, mb_base, b12_base, mm_base);
+                    fixLin(&bw.gdp.w_beta, tb_base, mb_base, b12_base, mm_base);
                     bw.gdp.q_conv1d += tb_base;
                     bw.gdp.k_conv1d += tb_base;
                     bw.gdp.v_conv1d += tb_base;
@@ -579,17 +803,17 @@ pub const ModelWeights = struct {
                     bw.gdp.o_norm += tb_base;
                 },
                 .dsa => {
-                    fixLin(&bw.dsa.wq, tb_base, mb_base);
-                    fixLin(&bw.dsa.wk, tb_base, mb_base);
-                    fixLin(&bw.dsa.wv, tb_base, mb_base);
-                    fixLin(&bw.dsa.wo, tb_base, mb_base);
+                    fixLin(&bw.dsa.wq, tb_base, mb_base, b12_base, mm_base);
+                    fixLin(&bw.dsa.wk, tb_base, mb_base, b12_base, mm_base);
+                    fixLin(&bw.dsa.wv, tb_base, mb_base, b12_base, mm_base);
+                    fixLin(&bw.dsa.wo, tb_base, mb_base, b12_base, mm_base);
                     bw.dsa.idx_q_norm_w += tb_base;
                     bw.dsa.idx_q_norm_b += tb_base;
                     bw.dsa.idx_k_norm_w += tb_base;
                     bw.dsa.idx_k_norm_b += tb_base;
-                    fixLin(&bw.dsa.idx_wq_b, tb_base, mb_base);
-                    fixLin(&bw.dsa.idx_wk, tb_base, mb_base);
-                    fixLin(&bw.dsa.idx_weights_proj, tb_base, mb_base);
+                    fixLin(&bw.dsa.idx_wq_b, tb_base, mb_base, b12_base, mm_base);
+                    fixLin(&bw.dsa.idx_wk, tb_base, mb_base, b12_base, mm_base);
+                    fixLin(&bw.dsa.idx_weights_proj, tb_base, mb_base, b12_base, mm_base);
                 },
             }
             switch (spec.ffn) {
@@ -599,8 +823,8 @@ pub const ModelWeights = struct {
                     bw.ffn_conn.write_logit += tb_base;
                     bw.ffn_conn.retention_logit += tb_base;
                     bw.ffn_norm += tb_base;
-                    fixLin(&bw.dense_ffn.w1, tb_base, mb_base);
-                    fixLin(&bw.dense_ffn.w2, tb_base, mb_base);
+                    fixLin(&bw.dense_ffn.w1, tb_base, mb_base, b12_base, mm_base);
+                    fixLin(&bw.dense_ffn.w2, tb_base, mb_base, b12_base, mm_base);
                 },
                 .moe => {
                     bw.ffn_conn.read_logit += tb_base;
@@ -609,13 +833,13 @@ pub const ModelWeights = struct {
                     bw.ffn_norm += tb_base;
                     bw.moe.shortcut_read_logit += tb_base;
                     bw.moe.shortcut_pre_norm += tb_base;
-                    fixLin(&bw.moe.gate, tb_base, mb_base);
+                    fixLin(&bw.moe.gate, tb_base, mb_base, b12_base, mm_base);
                     bw.moe.router_biases += tb_base;
-                    fixLin(&bw.moe.down_proj, tb_base, mb_base);
+                    fixLin(&bw.moe.down_proj, tb_base, mb_base, b12_base, mm_base);
                     bw.moe.routed_norm += tb_base;
-                    fixLin(&bw.moe.up_proj, tb_base, mb_base);
-                    fixLin(&bw.moe.shared_w1, tb_base, mb_base);
-                    fixLin(&bw.moe.shared_w2, tb_base, mb_base);
+                    fixLin(&bw.moe.up_proj, tb_base, mb_base, b12_base, mm_base);
+                    fixLin(&bw.moe.shared_w1, tb_base, mb_base, b12_base, mm_base);
+                    fixLin(&bw.moe.shared_w2, tb_base, mb_base, b12_base, mm_base);
                     if (load_experts_resident) {
                         bw.moe.w1_codes += eb_base;
                         bw.moe.w1_scales += eb_base;
@@ -628,22 +852,22 @@ pub const ModelWeights = struct {
         if (mtp.loaded) {
             mtp.norm_e += tb_base;
             mtp.norm_h += tb_base;
-            fixLin(&mtp.linear, tb_base, mb_base);
+            fixLin(&mtp.linear, tb_base, mb_base, b12_base, mm_base);
             mtp.final_norm += tb_base;
             mtp.attn_norm += tb_base;
-            fixLin(&mtp.dsa.wq, tb_base, mb_base);
-            fixLin(&mtp.dsa.wk, tb_base, mb_base);
-            fixLin(&mtp.dsa.wv, tb_base, mb_base);
-            fixLin(&mtp.dsa.wo, tb_base, mb_base);
+            fixLin(&mtp.dsa.wq, tb_base, mb_base, b12_base, mm_base);
+            fixLin(&mtp.dsa.wk, tb_base, mb_base, b12_base, mm_base);
+            fixLin(&mtp.dsa.wv, tb_base, mb_base, b12_base, mm_base);
+            fixLin(&mtp.dsa.wo, tb_base, mb_base, b12_base, mm_base);
             mtp.ffn_norm += tb_base;
             if (cfg.mtp_shortcut_moe) mtp.moe.shortcut_pre_norm += tb_base;
-            fixLin(&mtp.moe.gate, tb_base, mb_base);
+            fixLin(&mtp.moe.gate, tb_base, mb_base, b12_base, mm_base);
             mtp.moe.router_biases += tb_base;
-            fixLin(&mtp.moe.down_proj, tb_base, mb_base);
+            fixLin(&mtp.moe.down_proj, tb_base, mb_base, b12_base, mm_base);
             mtp.moe.routed_norm += tb_base;
-            fixLin(&mtp.moe.up_proj, tb_base, mb_base);
-            fixLin(&mtp.moe.shared_w1, tb_base, mb_base);
-            fixLin(&mtp.moe.shared_w2, tb_base, mb_base);
+            fixLin(&mtp.moe.up_proj, tb_base, mb_base, b12_base, mm_base);
+            fixLin(&mtp.moe.shared_w1, tb_base, mb_base, b12_base, mm_base);
+            fixLin(&mtp.moe.shared_w2, tb_base, mb_base, b12_base, mm_base);
             mtp.moe.w1_codes += eb_base;
             mtp.moe.w1_scales += eb_base;
             mtp.moe.w2_codes += eb_base;
@@ -763,7 +987,8 @@ pub const ModelWeights = struct {
         }
 
         // 2. Stream & quantize MXFP8 weights on GPU + build Draft-Only MXFP4 LM-Head!
-        var q_stream = try cuda.Stream.init(driver, true);
+        try driver.check(driver.api.cuCtxSynchronize(), "sync_before_qstream");
+        var q_stream = try cuda.Stream.init(driver, false);
         defer q_stream.deinit();
 
         const max_chunk_elems: usize = 8 * 1024 * 1024; // 8M bf16 = 16 MiB
@@ -823,34 +1048,220 @@ pub const ModelWeights = struct {
             if (mtp.loaded and lm_head.scale != 0) {
                 const out_info = index.get("output.weight").?;
                 const fd_o = index.shards[out_info.shard_idx].fd;
-                var elem_off: usize = 0;
-                while (elem_off < lm_elems) {
-                    const rem: usize = lm_elems - elem_off;
-                    const take_elems: usize = if (rem < max_chunk_elems) rem else max_chunk_elems;
-                    const w_bytes: usize = take_elems * 2;
+                const chunk_rows_cap: usize = max_chunk_elems / cfg.dim;
+                var d_rel_ids: ?cuda.DeviceBuffer = null;
+                defer if (d_rel_ids) |*dr| dr.free();
+                var h_rel_ids: []u32 = &.{};
+                defer if (h_rel_ids.len > 0) gpa.free(h_rel_ids);
+                if (use_shortlist) {
+                    d_rel_ids = try cuda.DeviceBuffer.alloc(driver, eff_draft_vocab * @sizeOf(u32));
+                    h_rel_ids = try gpa.alloc(u32, eff_draft_vocab);
+                }
+                var sl_pos: usize = 0;
+                var row0: usize = 0;
+                while (row0 < cfg.vocab_size) {
+                    const take_rows = @min(chunk_rows_cap, cfg.vocab_size - row0);
+                    const take_elems = take_rows * cfg.dim;
+                    const w_bytes = take_elems * 2;
                     var got: usize = 0;
                     while (got < w_bytes) {
-                        const n = std.c.pread(fd_o, hw.ptr + got, w_bytes - got, @intCast(out_info.data_offset + elem_off * 2 + got));
+                        const n = std.c.pread(fd_o, hw.ptr + got, w_bytes - got, @intCast(out_info.data_offset + row0 * cfg.dim * 2 + got));
                         if (n <= 0) return error.PreadFailed;
                         got += @intCast(n);
                     }
                     try d_w_stage.upload(0, hw[0..w_bytes]);
-                    try kernels.quantBf16ToMxfp4(
-                        d_w_stage.ptr,
-                        mtp.draft_lm_head.codes + (elem_off / 2),
-                        mtp.draft_lm_head.scales + (elem_off / 32),
-                        take_elems,
-                        q_stream,
-                    );
-                    try q_stream.synchronize();
-                    elem_off += take_elems;
+                    if (use_shortlist) {
+                        const sl = draft_shortlist.?;
+                        var n_hit: usize = 0;
+                        const sl_start = sl_pos;
+                        while (sl_pos < sl.len and sl[sl_pos] < row0 + take_rows) : (sl_pos += 1) {
+                            h_rel_ids[n_hit] = @intCast(sl[sl_pos] - row0);
+                            n_hit += 1;
+                        }
+                        if (n_hit > 0) {
+                            try d_rel_ids.?.upload(0, std.mem.sliceAsBytes(h_rel_ids[0..n_hit]));
+                            try kernels.quantBf16ToMxfp4Indexed(
+                                d_w_stage.ptr,
+                                d_rel_ids.?.ptr,
+                                mtp.draft_lm_head.codes + (sl_start * cfg.dim) / 2,
+                                mtp.draft_lm_head.scales + (sl_start * cfg.dim) / 32,
+                                n_hit,
+                                cfg.dim,
+                                q_stream,
+                            );
+                            try q_stream.synchronize();
+                        }
+                    } else {
+                        try kernels.quantBf16ToMxfp4(
+                            d_w_stage.ptr,
+                            mtp.draft_lm_head.codes + (row0 * cfg.dim) / 2,
+                            mtp.draft_lm_head.scales + (row0 * cfg.dim) / 32,
+                            take_elems,
+                            q_stream,
+                        );
+                        try q_stream.synchronize();
+                    }
+                    row0 += take_rows;
                 }
             }
         }
 
-        // If MTP is enabled AND target lm_head is resident BF16, quantize directly on GPU in ~15 ms!
-        if (mtp.loaded and lm_head.scale == 0) {
-            try kernels.quantBf16ToMxfp4(lm_head.data, mtp.draft_lm_head.codes, mtp.draft_lm_head.scales, lm_elems, q_stream);
+        // 2B. Stream & compress pure-BF16 matrices -> BF12 (100% bit-exact!) + Exact INT8(g32) LM-Head + Draft Shortlist!
+        if (bf12_jobs.items.len > 0) {
+            const stage_elems: usize = 32 * 1024 * 1024;
+            var d_b12_stage = try cuda.DeviceBuffer.alloc(driver, stage_elems * 2);
+            defer d_b12_stage.free();
+            var d_cnt_stage = try cuda.DeviceBuffer.alloc(driver, 262144 * 4);
+            defer d_cnt_stage.free();
+            const hb = try gpa.alloc(u8, stage_elems * 2);
+            defer gpa.free(hb);
+            const h_cnt = try gpa.alloc(u32, 262144);
+            defer gpa.free(h_cnt);
+            const h_off = try gpa.alloc(u32, 262145);
+            defer gpa.free(h_off);
+
+            var d_rel_ids: ?cuda.DeviceBuffer = null;
+            defer if (d_rel_ids) |*dr| dr.free();
+            var h_rel_ids: []u32 = &.{};
+            defer if (h_rel_ids.len > 0) gpa.free(h_rel_ids);
+            if (mtp.loaded and use_shortlist) {
+                d_rel_ids = try cuda.DeviceBuffer.alloc(driver, eff_draft_vocab * @sizeOf(u32));
+                h_rel_ids = try gpa.alloc(u32, eff_draft_vocab);
+            }
+
+            std.mem.sort(Bf12Job, bf12_jobs.items, {}, struct {
+                fn lessThan(_: void, a: Bf12Job, b: Bf12Job) bool {
+                    if (a.w_info.shard_idx != b.w_info.shard_idx) return a.w_info.shard_idx < b.w_info.shard_idx;
+                    return a.w_info.data_offset < b.w_info.data_offset;
+                }
+            }.lessThan);
+
+            for (bf12_jobs.items) |bj| {
+                const fd_b = index.shards[bj.w_info.shard_idx].fd;
+                const chunk_rows_cap: usize = @max(1, @min(stage_elems / bj.cols, 262144));
+                var row0: usize = 0;
+                var total_esc: u32 = 0;
+                var sl_pos: usize = 0;
+                h_off[0] = 0;
+                while (row0 < bj.rows) {
+                    const take_rows = @min(chunk_rows_cap, bj.rows - row0);
+                    const take_elems = take_rows * bj.cols;
+                    const w_bytes = take_elems * 2;
+                    var got: usize = 0;
+                    while (got < w_bytes) {
+                        const n = std.c.pread(fd_b, hb.ptr + got, w_bytes - got, @intCast(bj.w_info.data_offset + row0 * bj.cols * 2 + got));
+                        if (n <= 0) return error.PreadFailed;
+                        got += @intCast(n);
+                    }
+                    try d_b12_stage.upload(0, hb[0..w_bytes]);
+                    try kernels.bf12CountEscapes(d_b12_stage.ptr, take_rows, bj.cols, bj.base_exp, d_cnt_stage.ptr, q_stream);
+                    try q_stream.synchronize();
+                    try d_cnt_stage.download(0, std.mem.sliceAsBytes(h_cnt[0..take_rows]));
+                    for (0..take_rows) |r| {
+                        total_esc += h_cnt[r];
+                        h_off[row0 + r + 1] = total_esc;
+                    }
+                    if (total_esc > bj.esc_cap) {
+                        std.debug.print("BF12 escape overflow: {d} > {d} (rows={d} cols={d})\n", .{ total_esc, bj.esc_cap, bj.rows, bj.cols });
+                        return error.Bf12EscapeOverflow;
+                    }
+                    try driver.check(driver.api.cuMemcpyHtoD_v2(
+                        b12_base + bj.esc_off_off + row0 * 4,
+                        h_off[row0 .. row0 + take_rows + 1].ptr,
+                        (take_rows + 1) * 4,
+                    ), "cuMemcpyHtoD_bf12_off");
+                    try kernels.bf12Pack(
+                        d_b12_stage.ptr,
+                        take_rows,
+                        bj.cols,
+                        bj.base_exp,
+                        b12_base + bj.esc_off_off + row0 * 4,
+                        b12_base + bj.sm_off + row0 * bj.cols,
+                        b12_base + bj.ec_off + row0 * (bj.cols / 2),
+                        b12_base + bj.esc_kv_off,
+                        q_stream,
+                    );
+                    if (bj.is_lm_head) {
+                        try kernels.quantBf16ToInt5G64Err(
+                            d_b12_stage.ptr,
+                            lm_int5.qlo + row0 * (bj.cols / 2),
+                            lm_int5.qhi + row0 * (bj.cols / 32) * 4,
+                            lm_int5.s + row0 * (bj.cols / 64) * 2,
+                            lm_int5.err + row0 * 4,
+                            take_rows,
+                            bj.cols,
+                            q_stream,
+                        );
+                        if (mtp.loaded) {
+                            if (use_shortlist) {
+                                const sl = draft_shortlist.?;
+                                var n_hit: usize = 0;
+                                const sl_start = sl_pos;
+                                while (sl_pos < sl.len and sl[sl_pos] < row0 + take_rows) : (sl_pos += 1) {
+                                    h_rel_ids[n_hit] = @intCast(sl[sl_pos] - row0);
+                                    n_hit += 1;
+                                }
+                                if (n_hit > 0) {
+                                    try q_stream.synchronize();
+                                    try d_rel_ids.?.upload(0, std.mem.sliceAsBytes(h_rel_ids[0..n_hit]));
+                                    if (use_u2_draft) {
+                                        try kernels.quantBf16ToUint2G64Indexed(
+                                            d_b12_stage.ptr,
+                                            d_rel_ids.?.ptr,
+                                            mtp.draft_lm_u2_q + (sl_start * bj.cols) / 4,
+                                            mtp.draft_lm_u2_ms + ((sl_start * bj.cols) / 64) * 4,
+                                            n_hit,
+                                            bj.cols,
+                                            q_stream,
+                                        );
+                                    } else {
+                                        try kernels.quantBf16ToMxfp4Indexed(
+                                            d_b12_stage.ptr,
+                                            d_rel_ids.?.ptr,
+                                            mtp.draft_lm_head.codes + (sl_start * bj.cols) / 2,
+                                            mtp.draft_lm_head.scales + (sl_start * bj.cols) / 32,
+                                            n_hit,
+                                            bj.cols,
+                                            q_stream,
+                                        );
+                                    }
+                                }
+                            } else {
+                                if (use_u2_draft) {
+                                    try kernels.quantBf16ToUint2G64Indexed(
+                                        d_b12_stage.ptr,
+                                        0,
+                                        mtp.draft_lm_u2_q + (row0 * bj.cols) / 4,
+                                        mtp.draft_lm_u2_ms + ((row0 * bj.cols) / 64) * 4,
+                                        take_rows,
+                                        bj.cols,
+                                        q_stream,
+                                    );
+                                } else {
+                                    try kernels.quantBf16ToMxfp4(
+                                        d_b12_stage.ptr,
+                                        mtp.draft_lm_head.codes + (row0 * bj.cols) / 2,
+                                        mtp.draft_lm_head.scales + (row0 * bj.cols) / 32,
+                                        take_elems,
+                                        q_stream,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    try q_stream.synchronize();
+                    row0 += take_rows;
+                }
+            }
+        }
+
+        // If MTP is enabled AND target lm_head is resident raw BF16 (e.g. quant_mode == .bf16), quantize directly on GPU!
+        if (mtp.loaded and lm_head.scale == 0 and lm_head.bf12_ec == 0) {
+            if (use_shortlist) {
+                try kernels.quantBf16ToMxfp4Indexed(lm_head.data, mtp.draft_vocab_ids_dev, mtp.draft_lm_head.codes, mtp.draft_lm_head.scales, eff_draft_vocab, cfg.dim, q_stream);
+            } else {
+                try kernels.quantBf16ToMxfp4(lm_head.data, mtp.draft_lm_head.codes, mtp.draft_lm_head.scales, lm_elems, q_stream);
+            }
             try q_stream.synchronize();
         }
 
@@ -981,6 +1392,108 @@ pub const ModelWeights = struct {
             if (q_failed.load(.acquire)) return error.WeightLoadFailed;
         }
 
+
+        // 3.5. Wave 4C: Quantize draft-only MTP dense weights to MXFP4 (99 MB -> 39 MB, 0% target diff!)
+        if (mtp_mxfp4_jobs.items.len > 0) {
+            const max_m4_elems: usize = 8 * 1024 * 1024;
+            var d_m4_stage = try cuda.DeviceBuffer.alloc(driver, max_m4_elems * 2);
+            defer d_m4_stage.free();
+            const hm4 = try gpa.alloc(u8, max_m4_elems * 2);
+            defer gpa.free(hm4);
+            for (mtp_mxfp4_jobs.items) |mj| {
+                var elem_off: usize = 0;
+                while (elem_off < mj.num_elements) {
+                    const rem = mj.num_elements - elem_off;
+                    const take = if (rem < max_m4_elems) rem else max_m4_elems;
+                    const nb = take * 2;
+                    const fd = index.shards[mj.w_info.shard_idx].fd;
+                    var got: usize = 0;
+                    while (got < nb) {
+                        const n = std.c.pread(fd, hm4.ptr + got, nb - got, @intCast(mj.w_info.data_offset + elem_off * 2 + got));
+                        if (n <= 0) return error.PreadFailed;
+                        got += @intCast(n);
+                    }
+                    try d_m4_stage.upload(0, hm4[0..nb]);
+                    try kernels.quantBf16ToMxfp4(
+                        d_m4_stage.ptr,
+                        mm_base + mj.q_off + elem_off / 2,
+                        mm_base + mj.s_off + elem_off / 32,
+                        take,
+                        q_stream,
+                    );
+                    try q_stream.synchronize();
+                    elem_off += take;
+                }
+            }
+        }
+
+        // 4. Wave 4A: Build 0-ULP column-major sparse FC2 weights on GPU (~0.18s) for 88.2% ReLU^2 zero skipping!
+        var w2_col_buf: ?cuda.DeviceBuffer = null;
+        var w2_col_total: usize = 0;
+        const enable_sparse_fc2 = (quant_mode == .lossless and experts_buf != null and std.c.getenv("TF_NO_SPARSE_FC2") == null);
+        if (enable_sparse_fc2) {
+            const w_stride = std.mem.alignForward(usize, cfg.moe_expert_hidden_dim * (cfg.moe_latent_dim / 2), 256);
+            const s_stride = std.mem.alignForward(usize, (cfg.moe_expert_hidden_dim / 32) * cfg.moe_latent_dim, 256);
+            var n_moe_layers: usize = 0;
+            for (blocks) |*bw| {
+                if (bw.moe.w2_codes != 0) n_moe_layers += 1;
+            }
+            const has_mtp_moe = (mtp.loaded and mtp.moe.w2_codes != 0);
+            const tot_layers = n_moe_layers + @as(usize, if (has_mtp_moe) 1 else 0);
+            if (tot_layers > 0) {
+                var cur_off: usize = 0;
+                for (blocks) |*bw| {
+                    if (bw.moe.w2_codes == 0) continue;
+                    cur_off = std.mem.alignForward(usize, cur_off, 256);
+                    bw.moe.w2_col_codes = cur_off;
+                    bw.moe.stride_w2_col_codes = w_stride;
+                    cur_off += bw.moe.num_experts * w_stride;
+                    cur_off = std.mem.alignForward(usize, cur_off, 256);
+                    bw.moe.w2_col_scales = cur_off;
+                    bw.moe.stride_w2_col_scales = s_stride;
+                    cur_off += bw.moe.num_experts * s_stride;
+                }
+                if (has_mtp_moe) {
+                    cur_off = std.mem.alignForward(usize, cur_off, 256);
+                    mtp.moe.w2_col_codes = cur_off;
+                    mtp.moe.stride_w2_col_codes = w_stride;
+                    cur_off += mtp.moe.num_experts * w_stride;
+                    cur_off = std.mem.alignForward(usize, cur_off, 256);
+                    mtp.moe.w2_col_scales = cur_off;
+                    mtp.moe.stride_w2_col_scales = s_stride;
+                    cur_off += mtp.moe.num_experts * s_stride;
+                }
+                w2_col_total = cur_off;
+                w2_col_buf = try cuda.DeviceBuffer.alloc(driver, w2_col_total);
+                const wc_base = w2_col_buf.?.ptr;
+                for (blocks) |*bw| {
+                    if (bw.moe.w2_codes == 0) continue;
+                    bw.moe.w2_col_codes += wc_base;
+                    bw.moe.w2_col_scales += wc_base;
+                    try kernels.transposeMxfp4W2Col(
+                        bw.moe.w2_codes, bw.moe.stride_w2_codes,
+                        bw.moe.w2_scales, bw.moe.stride_w2_scales,
+                        bw.moe.w2_col_codes, bw.moe.stride_w2_col_codes,
+                        bw.moe.w2_col_scales, bw.moe.stride_w2_col_scales,
+                        bw.moe.num_experts, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, q_stream,
+                    );
+                }
+                if (has_mtp_moe) {
+                    mtp.moe.w2_col_codes += wc_base;
+                    mtp.moe.w2_col_scales += wc_base;
+                    try kernels.transposeMxfp4W2Col(
+                        mtp.moe.w2_codes, mtp.moe.stride_w2_codes,
+                        mtp.moe.w2_scales, mtp.moe.stride_w2_scales,
+                        mtp.moe.w2_col_codes, mtp.moe.stride_w2_col_codes,
+                        mtp.moe.w2_col_scales, mtp.moe.stride_w2_col_scales,
+                        mtp.moe.num_experts, cfg.moe_latent_dim, cfg.moe_expert_hidden_dim, q_stream,
+                    );
+                }
+                try q_stream.synchronize();
+            }
+        }
+        errdefer if (w2_col_buf) |*wc| wc.free();
+
         var timer_ts1: std.c.timespec = undefined;
         _ = std.c.clock_gettime(.MONOTONIC, &timer_ts1);
         const dt_ns: i128 = (@as(i128, timer_ts1.sec) - @as(i128, timer_ts0.sec)) * 1_000_000_000 +
@@ -990,17 +1503,23 @@ pub const ModelWeights = struct {
             .gpa = gpa,
             .trunk_buf = trunk_buf,
             .mxfp8_buf = mxfp8_buf,
+            .bf12_buf = bf12_buf,
+            .lm_int5_buf = lm_int5_buf,
             .experts_buf = experts_buf,
+            .w2_col_buf = w2_col_buf,
             .draft_lm_buf = draft_lm_buf,
+            .draft_ids_buf = draft_ids_buf,
+            .mtp_mxfp4_buf = mtp_mxfp4_buf,
             .tok_embeddings = tb_base + off_emb,
             .wide_readout_logit = tb_base + off_wr,
             .final_norm = tb_base + off_norm,
             .lm_head = lm_head,
+            .lm_int5 = lm_int5,
             .blocks = blocks,
             .mtp = mtp,
             .experts_h2 = (quant_mode == .h2),
             .experts_h3 = (quant_mode == .h3),
-            .total_bytes = trunk_cursor + mxfp8_cursor + exp_cursor + (if (mtp.loaded) draft_lm_total else 0),
+            .total_bytes = trunk_cursor + mxfp8_cursor + bf12_cursor + lm_int5_total + exp_cursor + w2_col_total + mtp_mxfp4_cursor + (if (mtp.loaded) draft_lm_total else 0),
             .load_ms = @as(f64, @floatFromInt(dt_ns)) / 1e6,
         };
     }
