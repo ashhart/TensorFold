@@ -9,6 +9,7 @@ const sampled: lanes.Sampling = .{ .seed = 37, .temperature = 0.8, .top_k = 64, 
 /// The reference drives the forward in windows of this many rows; the lanes serve in `served_rows` (fitted).
 const prompt_rows = 64;
 const served_rows = 1024; // a 2k prompt then spans two chunks at least (the restore test cuts partway)
+const server_rows = 2048; // the server's chunk width (xpu_inkling2_host.zig), before the fit to free memory
 const lane_slots = 4;
 const spare_slots = 2;
 
@@ -537,36 +538,60 @@ pub fn main(init: std.process.Init) !void {
     const ids = try gpa.alloc(u32, raw.len);
     defer gpa.free(ids);
     for (ids, raw) |*x, v| x.* = @intCast(v);
-    const context: u32 = @intCast(std.mem.alignForward(usize, ids.len + 64, 256));
-    const o = try open.Opened.open(gpa, io, dir, ordinal, context, lane_slots + spare_slots, served_rows, 0, true, null);
+    { // the first open closes before the server-width one opens: one model on the card at a time
+        const context: u32 = @intCast(std.mem.alignForward(usize, ids.len + 64, 256));
+        const o = try open.Opened.open(gpa, io, dir, ordinal, context, lane_slots + spare_slots, served_rows, 0, true, null);
+        defer o.deinit();
+        const g = try r.glue.Geometry.fromText(o.c.text);
+        var b = B.init(gpa, .{ .stream = o.stream, .k = &o.kern, .loaded = &o.loaded, .x = &o.x, .ex = o.experts(), .pool = &o.pool, .state = &o.view.state, .context = context, .vocab = g.vocab, .unpadded = g.unpadded_vocab, .encoder = .{ .ctx = o, .encode = encodeRows, .free = freeRows } });
+        defer b.deinit();
+        const rg: Rig = .{ .gpa = gpa, .o = o, .b = &b };
+        if (gen) |n| {
+            const out = try gpa.alloc(u32, n);
+            defer gpa.free(out);
+            try reference(&rg, ids, out);
+            for (out) |t| std.debug.print("{d} ", .{t});
+            std.debug.print("\n", .{});
+            return;
+        }
+        try servedIsDriven(&rg, ids);
+        try pictured(&rg, ids);
+        std.debug.print("SERVING served chunk: {d} rows fitted ({d} wanted)\n", .{ o.rows, served_rows });
+        for ([_]u32{ 61, o.rows - 3 }) |at| { // across the driver's 64-row window, then across the served chunk
+            if (ids.len < at + 40) return error.PromptTooShort;
+            try pictureAcross(&rg, ids, at);
+        }
+        if (pic_dir) |d| try towerMatchesRunner(&rg, io, d);
+        try pictureFaults(&rg, ids);
+        try concurrent(&rg, ids);
+        for ([_]u32{ 17, 64, 300 }) |cut| try resumed(&rg, ids[0..@min(ids.len, 600)], cut, null);
+        pass("resumed = fresh (greedy, cuts 17, 64, 300)");
+        try resumed(&rg, ids[0..@min(ids.len, 600)], 100, sampled);
+        pass("resumed = fresh (seeded)");
+        try restored(&rg, ids[0..200]);
+        try budget(&rg, ids);
+        try copied(&rg, ids[0..64], null);
+        pass("copied drafts, rollback and keep (greedy)");
+        try copied(&rg, ids[0..64], sampled);
+        pass("copied drafts, rollback and keep (seeded)");
+    }
+    try acrossServerChunk(gpa, io, dir, ordinal, ids);
+    std.debug.print("SERVING ALL PASS\n", .{});
+}
+
+/// Reopened for one stream, whose chunk is the server's widest (streams share it): a picture across its last row.
+fn acrossServerChunk(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, ordinal: ?u32, ids: []const u32) !void {
+    const context: u32 = @intCast(std.mem.alignForward(usize, server_rows + 128, 256));
+    const o = try open.Opened.open(gpa, io, dir, ordinal, context, 1, server_rows, 0, true, null);
     defer o.deinit();
     const g = try r.glue.Geometry.fromText(o.c.text);
     var b = B.init(gpa, .{ .stream = o.stream, .k = &o.kern, .loaded = &o.loaded, .x = &o.x, .ex = o.experts(), .pool = &o.pool, .state = &o.view.state, .context = context, .vocab = g.vocab, .unpadded = g.unpadded_vocab, .encoder = .{ .ctx = o, .encode = encodeRows, .free = freeRows } });
     defer b.deinit();
     const rg: Rig = .{ .gpa = gpa, .o = o, .b = &b };
-    if (gen) |n| {
-        const out = try gpa.alloc(u32, n);
-        defer gpa.free(out);
-        try reference(&rg, ids, out);
-        for (out) |t| std.debug.print("{d} ", .{t});
-        std.debug.print("\n", .{});
-        return;
-    }
-    try servedIsDriven(&rg, ids);
-    try pictured(&rg, ids);
-    for ([_]u32{ 61, 1021 }) |at| if (ids.len >= at + 40) try pictureAcross(&rg, ids, at);
-    if (pic_dir) |d| try towerMatchesRunner(&rg, io, d);
-    try pictureFaults(&rg, ids);
-    try concurrent(&rg, ids);
-    for ([_]u32{ 17, 64, 300 }) |cut| try resumed(&rg, ids[0..@min(ids.len, 600)], cut, null);
-    pass("resumed = fresh (greedy, cuts 17, 64, 300)");
-    try resumed(&rg, ids[0..@min(ids.len, 600)], 100, sampled);
-    pass("resumed = fresh (seeded)");
-    try restored(&rg, ids[0..200]);
-    try budget(&rg, ids);
-    try copied(&rg, ids[0..64], null);
-    pass("copied drafts, rollback and keep (greedy)");
-    try copied(&rg, ids[0..64], sampled);
-    pass("copied drafts, rollback and keep (seeded)");
-    std.debug.print("SERVING ALL PASS\n", .{});
+    const long = try gpa.alloc(u32, o.rows + 64); // the prompt's ids over again, past the chunk
+    defer gpa.free(long);
+    for (long, 0..) |*x, i| x.* = ids[i % ids.len];
+    std.debug.print("SERVING server chunk: {d} rows fitted ({d} wanted)\n", .{ o.rows, server_rows });
+    try pictureAcross(&rg, long, o.rows - 3);
+    pass("picture across the server-width chunk: served = driver, resumed = fresh");
 }
