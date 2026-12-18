@@ -25,7 +25,7 @@ const { EditedFilesCard } = load('src/components/turn/EditedFilesCard.tsx', {
   '../../lib/ipc': { api: {} }, '../../lib/icons': { Icon: 'icon' }, '../../lib/fileicon': { FileGlyph: 'file' },
   '../../lib/format': { basename: (value: string) => value.split('/').at(-1) },
   '../../lib/turn-blocks': { editTotals: (edits: unknown[]) => ({ files: edits.length, additions: 3, deletions: 1 }) },
-  '../../lib/thread-workspace': { effectiveThreadCwd: () => '/synthetic', effectiveThreadWorkspace: () => null },
+  '../../lib/thread-workspace': { effectiveThreadCwd: () => '/synthetic', effectiveThreadWorkspace: () => null, threadUsesLocalWorkspaceTools: () => true },
   '../thread-panel/ReviewChangesModal': { ReviewChangesModal: 'review' },
 })
 check('Actual edited-file counts keep numeric meaning without an English suffix', () => {

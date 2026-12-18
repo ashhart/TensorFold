@@ -29,7 +29,7 @@ function compile(source: string, exports: string[], dependencies: Record<string,
 const printer = ts.createPrinter()
 const providerSource = readSource('provider-runtime.ts')
 const ipcSource = readSource('ipc/workspace-ipc.ts')
-const routeNames = ['selectedProviderAccountId', 'runtimeProvider', 'resolveProjectProvider']
+const routeNames = ['ambientProviderAccountId', 'selectedProviderAccountId', 'runtimeProvider', 'resolveProjectProvider']
 const functions = routeNames.map((name) => {
   const declaration = find(providerSource, (node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name)
   return printer.printNode(ts.EmitHint.Unspecified, declaration, providerSource).replace(/^export /, '')

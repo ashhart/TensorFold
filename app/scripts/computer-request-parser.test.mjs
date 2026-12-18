@@ -39,7 +39,7 @@ while let line = readLine() {
     const build = spawnSync('swiftc', ['-O', '-swift-version', '5', '-o', 'parser-probe', ...names, 'main.swift'], { cwd: root, encoding: 'utf8', timeout: 90_000, maxBuffer: 1024 * 1024 })
     assert.equal(build.status, 0, `production parser must compile: ${build.stderr}`)
     const parse = (delta) => {
-      const result = spawnSync(path.join(root, 'parser-probe'), [], { cwd: root, input: `${JSON.stringify({ id: 7, cmd: 'scroll', ...delta })}\n`, encoding: 'utf8', timeout: 5_000, maxBuffer: 1024 * 1024 })
+      const result = spawnSync(path.join(root, 'parser-probe'), [], { cwd: root, input: `${JSON.stringify({ id: 7, pid: 1, cmd: 'scroll', ...delta })}\n`, encoding: 'utf8', timeout: 5_000, maxBuffer: 1024 * 1024 })
       assert.equal(result.status, 0, `parser must reject ${JSON.stringify(delta)} without terminating (${result.signal ?? result.error?.code ?? result.status})`)
       const lines = result.stdout.trim().split('\n')
       assert.equal(lines.length, 1, 'one request produces one JSON-line reply')

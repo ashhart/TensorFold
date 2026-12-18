@@ -4,5 +4,11 @@
   "Search match opened.": "Đã mở kết quả tìm kiếm.",
   "Conversation unavailable": "Cuộc trò chuyện không khả dụng",
   "This conversation was archived or deleted, or it has not loaded yet.": "Cuộc trò chuyện này đã được lưu trữ hoặc xóa, hoặc chưa được tải.",
-  "Back to Home": "Về Trang chủ"
+  "Back to Home": "Về Trang chủ",
+  "This provider owns a separate session history. Start a new chat with an API model to edit messages safely.": "Nhà cung cấp này quản lý lịch sử phiên riêng. Hãy bắt đầu cuộc trò chuyện mới với mô hình API để chỉnh sửa tin nhắn an toàn.",
+  "An agent named {value0} is already in this room.": "Đã có một tác nhân tên {value0} trong phòng này.",
+  "Review this outcome on the Orchestrator that ran it; this Mac cannot record it.": "Xem lại kết quả này trên Orchestrator đã chạy nó; máy Mac này không thể ghi lại.",
+  "Saved on remote host": "Đã lưu trên máy chủ từ xa",
+  "{value0} on remote host": "{value0} trên máy chủ từ xa",
+  "Workspace tools run on the Orchestrator host.": "Các công cụ không gian làm việc chạy trên máy chủ Orchestrator."
 }

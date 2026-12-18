@@ -24,7 +24,7 @@ try {
     const { ThreadPanel } = load('src/components/ThreadPanel.tsx', {
       react: hooks.hooks, 'react/jsx-runtime': jsx, clsx: (...values: unknown[]) => values.filter(Boolean).join(' '),
       '../lib/store': { useStore }, '../lib/icons': { Icon: 'icon' },
-      '../lib/thread-workspace': { effectiveThreadCwd: () => '/workspace', effectiveThreadWorkspace: () => null },
+      '../lib/thread-workspace': { effectiveThreadCwd: () => '/workspace', effectiveThreadWorkspace: () => null, threadUsesLocalWorkspaceTools: () => true },
       '../lib/thread-changes': { changeTotals: () => ({ files: 0, additions: 0, deletions: 0 }), threadChangeTurns: () => [] },
       '../lib/work-pane': { WORK_PANE_TABS: [{ id: 'details', label: 'Details' }], resolveWorkPaneTab: () => 'details', workPaneOpen: () => true, workPaneTabsFor: () => ['details'] },
       './thread-panel/ChangesTab': { ChangesTab: 'changes-tab' }, './thread-panel/ThreadDetails': { ThreadDetails: 'thread-details' },

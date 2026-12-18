@@ -35,7 +35,7 @@ function mount(target: string) {
 
 let panel = mount('orchestrator')
 let tree = await panel.render()
-assert.deepEqual(calls, [], 'An Orchestrator project does not ask the local host for memory it always refuses')
+assert.deepEqual([...calls], [], 'An Orchestrator project does not ask the local host for memory it always refuses')
 assert.match(text(tree), /owning host/, 'the panel says where this memory is managed')
 assert.equal(buttons(tree).length, 0, 'no memory action is offered for an Orchestrator project')
 moveTo('local')
@@ -60,7 +60,7 @@ calls.length = 0
 holds.shift()!()
 await settle()
 tree = panel.view()
-assert.deepEqual(calls, [], 'A local action that finishes after the move to an Orchestrator starts no new local memory reads')
+assert.deepEqual([...calls], [], 'A local action that finishes after the move to an Orchestrator starts no new local memory reads')
 assert.match(text(tree), /owning host/)
 assert.doesNotMatch(text(tree), /Moved to Trash/)
 moveTo('local')

@@ -30,7 +30,7 @@ assert.equal(doc.activeElement.name, 'approve', 'A parent re-render with a new o
 render(true, () => closed.push('busy'))
 assert.deepEqual(focused, ['dialog', 'approve'], 'focus never left the dialog for the element behind it')
 press('Escape')
-assert.deepEqual(closed, [], 'Escape is ignored while the message is sending')
+assert.deepEqual([...closed], [], 'Escape is ignored while the message is sending')
 render(false, () => closed.push('latest'))
 press('Escape')
 assert.deepEqual(closed, ['latest'], 'Escape calls the latest onClose')
