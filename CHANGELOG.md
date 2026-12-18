@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server,core: support selective single-prefix prompt cache forget (#10095, fixes #3197)
+
 - core(solospec): add opt-in SoloSpec adapter loader and LiteTree verification contract (Slice 01) (#10029)
 
 - server,core: support selective single-prefix prompt cache forget (#10095, fixes #3197)
