@@ -33,7 +33,7 @@ probabilities, as vLLM does), and `usage.input_tokens` counts every read.
 | Weights: BF16 stacked, FP8 and NVFP4 parts | `weights.zig`, `weights_packed.zig` |
 | One pass over packed groups (a trunk, branches over it) | `model.zig`, `project.zig`, `scaled.zig` |
 | Norms, YaRN rotary, the Llama 4 query scale, SiLU, readout, activation quantizers | `zig/kernels/cuda/nemotron_decision.cu` |
-| Attention over segment tables | `zig/kernels/cuda/nemotron_decision_bf16attn.cuh` |
+| Attention over segment tables | `zig/kernels/cuda/nemotron_decision_bf16attn.cuh`, opt-in `nemotron_decision_fp8.cuh` |
 | The engine | `zig/src/native/nemotron_decision.zig` |
 | Prompt pieces and answers | `zig/src/server/nemotron_prompt.zig`, `nemotron_systemone.zig` |
 | Kernel contract | `zig/tests/cuda/contract_nemotron_decision*.zig`, `zig/src/core/contract/nemotron_decision_records.zig` |
@@ -46,6 +46,12 @@ go through the final norm, and only the candidate code rows of `lm_head` are rea
 The NVFP4 checkpoint runs each projection in its stored format through cuBLASLt: per-tensor FP8 W8A8 with the static
 input scale, or NVFP4 W4A4 with group-16 e4m3 block scales (weights tiled 128x4 at load). The norms and SiLU write
 the next projection's codes directly.
+
+## Switches
+
+| Switch | Default | Effect |
+|---|---|---|
+| `TF_NEMOTRON_DECISION_FP8_ATTENTION=1` | off | FP8 attention (e4m3 Q.K and P.V, FP32 online softmax), sm_120a-class builds only; approximate |
 
 ## Accuracy and speed
 
