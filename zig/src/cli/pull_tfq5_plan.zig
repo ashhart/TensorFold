@@ -51,6 +51,7 @@ pub const TpSlice = struct {
 /// Computes exact 128-aligned Col-TP or Row-TP super-block bounds for `(rank, world)`.
 pub fn computeTpSlice(r: u32, c: u32, orig_r: u32, orig_c: u32, tp_dim: TpDim, node: NodeSpec) !TpSlice {
     if (r == 0 or c == 0 or (r % block_align) != 0 or (c % block_align) != 0) return error.InvalidTfq5Geometry;
+    if (node.world > 1 and node.rank >= node.world) return error.BadTfq5Node;
     const nbr = r / block_align;
     const nbc = c / block_align;
     if (node.world <= 1 or tp_dim == .none) {
@@ -61,7 +62,7 @@ pub fn computeTpSlice(r: u32, c: u32, orig_r: u32, orig_c: u32, tp_dim: TpDim, n
             return .{ .tp_dim = .none, .br0 = 0, .br1 = nbr, .bc0 = 0, .bc1 = nbc, .r_local = r, .c_local = c, .orig_r_local = orig_r, .orig_c_local = orig_c, .nbr_total = nbr, .nbc_total = nbc };
         }
         const br0: u32 = @intCast((@as(u64, nbr) * node.rank) / node.world);
-        const br1: u32 = @intCast((@as(u64, nbr) * (node.rank + 1)) / node.world);
+        const br1: u32 = @intCast((@as(u64, nbr) * (@as(u64, node.rank) + 1)) / node.world);
         const r_loc = (br1 - br0) * block_align;
         const hi = @min(orig_r, br1 * block_align);
         const lo = br0 * block_align;
@@ -71,7 +72,7 @@ pub fn computeTpSlice(r: u32, c: u32, orig_r: u32, orig_c: u32, tp_dim: TpDim, n
         return .{ .tp_dim = .none, .br0 = 0, .br1 = nbr, .bc0 = 0, .bc1 = nbc, .r_local = r, .c_local = c, .orig_r_local = orig_r, .orig_c_local = orig_c, .nbr_total = nbr, .nbc_total = nbc };
     }
     const bc0: u32 = @intCast((@as(u64, nbc) * node.rank) / node.world);
-    const bc1: u32 = @intCast((@as(u64, nbc) * (node.rank + 1)) / node.world);
+    const bc1: u32 = @intCast((@as(u64, nbc) * (@as(u64, node.rank) + 1)) / node.world);
     const c_loc = (bc1 - bc0) * block_align;
     const hi = @min(orig_c, bc1 * block_align);
     const lo = bc0 * block_align;
@@ -96,11 +97,12 @@ pub fn parseProfileSpec(raw: []const u8) !ProfileSpec {
         return .{ .budget_gib = v };
     }
     if (parseSuffixNum(s, &.{ "bpw", "b" })) |v| {
-        const x2_f = @round(v * 2.0);
-        if (!std.math.isFinite(v) or @abs(x2_f - v * 2.0) > 1e-4) return error.BadTfq5Profile;
-        const x2: i32 = @intFromFloat(x2_f);
-        if (x2 < 3 or x2 > 10) return error.BadTfq5Profile;
-        return .{ .uniform_rate_x2 = @intCast(x2) };
+        const scaled = v * 2.0;
+        const x2_f = @round(scaled);
+        if (!std.math.isFinite(v) or !std.math.isFinite(scaled) or x2_f < 3.0 or x2_f > 10.0 or @abs(x2_f - scaled) > 1e-4) {
+            return error.BadTfq5Profile;
+        }
+        return .{ .uniform_rate_x2 = @intFromFloat(x2_f) };
     }
     const stripped = stripTfqPrefix(s);
     if (std.mem.indexOf(u8, s, "..") != null or stripped.len == 0) return error.BadTfq5Profile;
@@ -155,24 +157,27 @@ pub fn tensorSliceBytes(t: TensorEntry, re: RateEntry, node: NodeSpec) !u64 {
     var w_bytes: u64 = 0;
     var bm_bytes: u64 = 0;
     if (re.per_rowblk_rate) {
-        for (re.rowblk_rates[sl.br0..sl.br1]) |rb| w_bytes += nbc_loc * 256 * rb * 4;
-        bm_bytes = manifest.align8(nbr_loc) + (nbr_loc + 1) * 8;
+        for (re.rowblk_rates[sl.br0..sl.br1]) |rb| {
+            w_bytes = try addU64(w_bytes, try mulU64(nbc_loc * 256, @as(u64, rb) * 4));
+        }
+        bm_bytes = try addU64(manifest.align8(nbr_loc), try mulU64(nbr_loc + 1, 8));
     } else {
-        w_bytes = nbr_loc * nbc_loc * 256 * re.rate_x2 * 4;
+        w_bytes = try mulU64(try mulU64(nbr_loc, nbc_loc), 256 * @as(u64, re.rate_x2) * 4);
     }
-    const sc_bytes = nbr_loc * nbc_loc * 2;
+    const sc_bytes = try mulU64(try mulU64(nbr_loc, nbc_loc), 2);
     const su_bytes: u64 = if (re.su_byte_off != null) @as(u64, sl.c_local) * 2 else 0;
     const sv_bytes: u64 = if (re.sv_byte_off != null) @as(u64, sl.r_local) * 2 else 0;
-    return w_bytes + sc_bytes + su_bytes + sv_bytes + bm_bytes;
+    return try addU64(try addU64(try addU64(try addU64(w_bytes, sc_bytes), su_bytes), sv_bytes), bm_bytes);
 }
 
 /// Resolves preset, uniform rate (`3.0b`), or GiB budget (`96g`) to per-tensor `rate_x2` assignments.
 pub fn resolveAllocation(a: Allocator, m: Manifest, profile_str: []const u8, node: NodeSpec) !Allocation {
     const spec = try parseProfileSpec(profile_str);
     const chosen = try a.alloc(u8, m.tensors.len);
-    var fixed: u64 = manifest.align16k(64 + @as(u64, m.tensors.len) * 128) + 2 * align_16k;
-    if (m.tables) |tb| fixed += tb.bytes;
-    for (m.residuals) |rs| fixed += rs.bytes;
+    const meta_bytes = try addU64(64, try mulU64(@as(u64, m.tensors.len), 128));
+    var fixed: u64 = try addU64(manifest.align16k(meta_bytes), 2 * align_16k);
+    if (m.tables) |tb| fixed = try addU64(fixed, tb.bytes);
+    for (m.residuals) |rs| fixed = try addU64(fixed, rs.bytes);
 
     switch (spec) {
         .uniform_rate_x2 => |r2| {
@@ -180,7 +185,7 @@ pub fn resolveAllocation(a: Allocator, m: Manifest, profile_str: []const u8, nod
             for (m.tensors, 0..) |t, i| {
                 const re = t.findRate(r2) orelse return error.RateNotAvailable;
                 chosen[i] = re.rate_x2;
-                total += try tensorSliceBytes(t, re, node);
+                total = try addU64(total, try tensorSliceBytes(t, re, node));
             }
             return .{ .rates = chosen, .estimated_bytes = total, .avg_bpw = avgBpw(m, chosen) };
         },
@@ -190,7 +195,7 @@ pub fn resolveAllocation(a: Allocator, m: Manifest, profile_str: []const u8, nod
             for (m.tensors, 0..) |t, i| {
                 const r2 = pickPresetRate(t, pr, m.num_layers);
                 chosen[i] = r2;
-                total += try tensorSliceBytes(t, t.findRate(r2).?, node);
+                total = try addU64(total, try tensorSliceBytes(t, t.findRate(r2).?, node));
             }
             return .{ .rates = chosen, .estimated_bytes = total, .avg_bpw = avgBpw(m, chosen) };
         },
@@ -199,13 +204,20 @@ pub fn resolveAllocation(a: Allocator, m: Manifest, profile_str: []const u8, nod
 }
 
 fn solveBudget(a: Allocator, m: Manifest, target_gib: f64, fixed: u64, chosen: []u8, node: NodeSpec) !Allocation {
-    const budget_bytes: u64 = @intFromFloat(@round(target_gib * @as(f64, @floatFromInt(@as(u64, 1) << 30))));
+    const scaled_budget = @round(target_gib * @as(f64, @floatFromInt(@as(u64, 1) << 30)));
+    const max_u64_f: f64 = @floatFromInt(std.math.maxInt(u64));
+    const budget_bytes: u64 = if (scaled_budget <= 0.0)
+        0
+    else if (!std.math.isFinite(scaled_budget) or scaled_budget >= max_u64_f)
+        std.math.maxInt(u64)
+    else
+        @intFromFloat(scaled_budget);
     const idx = try a.alloc(usize, m.tensors.len);
     var cur = fixed;
     for (m.tensors, 0..) |t, i| {
         idx[i] = 0;
         chosen[i] = t.rates[0].rate_x2;
-        cur += try tensorSliceBytes(t, t.rates[0], node);
+        cur = try addU64(cur, try tensorSliceBytes(t, t.rates[0], node));
     }
     const exceeded = cur > budget_bytes;
     while (!exceeded) {
@@ -219,7 +231,7 @@ fn solveBudget(a: Allocator, m: Manifest, target_gib: f64, fixed: u64, chosen: [
             const b_lo = try tensorSliceBytes(t, lo, node);
             const b_hi = try tensorSliceBytes(t, hi, node);
             const delta: u64 = if (b_hi > b_lo) b_hi - b_lo else 1;
-            if (cur + delta > budget_bytes) continue;
+            if (delta > budget_bytes - cur) continue;
             const d_snr = if (hi.snr_db > lo.snr_db and lo.snr_db > 0.0) (hi.snr_db - lo.snr_db) else (6.0206 * @max(0.05, hi.bpw - lo.bpw));
             const params = @as(f64, @floatFromInt(@as(u64, t.orig_r) * t.orig_c));
             const eff = (d_snr * params * sensitivity(t, m.num_layers)) / @as(f64, @floatFromInt(delta));
@@ -253,7 +265,7 @@ fn sensitivity(t: TensorEntry, num_layers: u32) f64 {
     else
         1.10;
     if (t.layer_idx) |li| {
-        if (num_layers > 0 and (li <= 1 or li + 2 >= num_layers)) return base * 1.35;
+        if (num_layers > 0 and (li <= 1 or @as(u64, li) + 2 >= num_layers)) return base * 1.35;
     }
     return base;
 }
@@ -273,8 +285,8 @@ fn pickPresetRate(t: TensorEntry, pr: PresetEntry, num_layers: u32) u8 {
             break;
         };
         if (pr.boundary_boost_x2 > 0 and num_layers > 2) {
-            if (t.layer_idx) |li| if (li == 0 or li + 1 == num_layers) {
-                want = @min(@as(u8, 10), want + pr.boundary_boost_x2);
+            if (t.layer_idx) |li| if (li == 0 or @as(u64, li) + 1 == num_layers) {
+                want = @min(@as(u8, 10), want +| pr.boundary_boost_x2);
             };
         }
     }
@@ -358,21 +370,35 @@ pub fn planTensorRanges(a: Allocator, t: TensorEntry, re: RateEntry, node: NodeS
     var sc_tot: u64 = 0;
     for (sl.br0..sl.br1) |br| {
         const blk_b: u64 = 256 * @as(u64, if (re.per_rowblk_rate) re.rowblk_rates[br] else re.rate_x2) * 4;
-        const w_off: u64 = if (re.per_rowblk_rate)
-            re.words_byte_off + re.rowblk_word_offs[br] * 4 + @as(u64, sl.bc0) * blk_b
+        const w_rel: u64 = if (re.per_rowblk_rate)
+            try addU64(try mulU64(re.rowblk_word_offs[br], 4), try mulU64(@as(u64, sl.bc0), blk_b))
         else
-            re.words_byte_off + (@as(u64, br) * sl.nbc_total + sl.bc0) * blk_b;
-        const w_len = nbc_loc * blk_b;
+            try mulU64(try addU64(try mulU64(@as(u64, br), sl.nbc_total), sl.bc0), blk_b);
+        const w_off = try addU64(re.words_byte_off, w_rel);
+        const w_len = try mulU64(nbc_loc, blk_b);
+        _ = try addU64(w_off, w_len);
         try raw_w.append(a, .{ .off = w_off, .len = w_len });
-        w_tot += w_len;
+        w_tot = try addU64(w_tot, w_len);
 
-        const sc_off = re.scales_byte_off + (@as(u64, br) * sl.nbc_total + sl.bc0) * 2;
-        const sc_len = nbc_loc * 2;
+        const sc_rel = try mulU64(try addU64(try mulU64(@as(u64, br), sl.nbc_total), sl.bc0), 2);
+        const sc_off = try addU64(re.scales_byte_off, sc_rel);
+        const sc_len = try mulU64(nbc_loc, 2);
+        _ = try addU64(sc_off, sc_len);
         try raw_sc.append(a, .{ .off = sc_off, .len = sc_len });
-        sc_tot += sc_len;
+        sc_tot = try addU64(sc_tot, sc_len);
     }
-    const su_r: ?ByteRange = if (re.su_byte_off) |off| .{ .off = off + @as(u64, sl.bc0) * block_align * 2, .len = @as(u64, sl.c_local) * 2 } else null;
-    const sv_r: ?ByteRange = if (re.sv_byte_off) |off| .{ .off = off + @as(u64, sl.br0) * block_align * 2, .len = @as(u64, sl.r_local) * 2 } else null;
+    const su_r: ?ByteRange = if (re.su_byte_off) |off| blk: {
+        const su_off = try addU64(off, @as(u64, sl.bc0) * block_align * 2);
+        const su_len: u64 = @as(u64, sl.c_local) * 2;
+        _ = try addU64(su_off, su_len);
+        break :blk .{ .off = su_off, .len = su_len };
+    } else null;
+    const sv_r: ?ByteRange = if (re.sv_byte_off) |off| blk: {
+        const sv_off = try addU64(off, @as(u64, sl.br0) * block_align * 2);
+        const sv_len: u64 = @as(u64, sl.r_local) * 2;
+        _ = try addU64(sv_off, sv_len);
+        break :blk .{ .off = sv_off, .len = sv_len };
+    } else null;
     return .{
         .slice = sl,
         .words = try coalesceRanges(a, raw_w.items, max_run_bytes),
@@ -391,14 +417,24 @@ pub fn coalesceRanges(a: Allocator, in: []const ByteRange, max_len: u64) ![]Byte
         if (r.len == 0) continue;
         if (out.items.len > 0) {
             const last = &out.items[out.items.len - 1];
-            if (last.off + last.len == r.off and last.len + r.len <= max_len) {
-                last.len += r.len;
+            const last_end = std.math.add(u64, last.off, last.len) catch null;
+            const next_len = std.math.add(u64, last.len, r.len) catch null;
+            if (last_end != null and last_end.? == r.off and next_len != null and next_len.? <= max_len) {
+                last.len = next_len.?;
                 continue;
             }
         }
         try out.append(a, r);
     }
     return out.items;
+}
+
+fn addU64(x: u64, y: u64) error{InvalidTfq5Manifest}!u64 {
+    return std.math.add(u64, x, y) catch error.InvalidTfq5Manifest;
+}
+
+fn mulU64(x: u64, y: u64) error{InvalidTfq5Manifest}!u64 {
+    return std.math.mul(u64, x, y) catch error.InvalidTfq5Manifest;
 }
 
 /// Exact XXH64 hash matching `tfq_profiles.py` (`seed = 0`).
