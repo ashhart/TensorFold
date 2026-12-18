@@ -1,4 +1,4 @@
-//! `zig build -Dgpu=<gpu>`: one stripped server for one hardware GPU, every model family, nothing else.
+//! `zig build -Dgpu=<gpu>`: one stripped server for one hardware GPU, plus the Clef 2 library on Spark.
 const std = @import("std");
 const catalog = @import("cuda_kernels.zig");
 const product_gpu = @import("product_gpu.zig");
@@ -119,6 +119,28 @@ fn cudaServer(b: *std.Build, o: Options, build_options: *std.Build.Step.Options,
     return cudaProduct(b, o.target, o.optimize, o.nvcc, o.prebuilt, build_options, sm);
 }
 
+/// Clef 2 calls host-side cuBLAS, so its CUDA implementation lives beside the server.
+fn installClefCuda(b: *std.Build, nvcc: ?[]const u8, version: ?std.Build.LazyPath, guard: ?*std.Build.Step, prebuilt: ?[]const u8) void {
+    const name = "libclef_cuda.so";
+    const library = if (nvcc) |tool| blk: {
+        // sm_121a: the fast tier's block-scaled tensor-core instructions are architecture-specific.
+        const run = b.addSystemCommand(&.{ tool, "-gencode=arch=compute_121a,code=sm_121a", "-std=c++17", "-O3", "-Xcompiler=-fPIC", "--shared", "--cudart=shared" });
+        if (guard) |g| run.step.dependOn(g);
+        run.addFileInput(version.?);
+        run.addFileArg(b.path("tools/clef2_cuda/clef_cuda.cu"));
+        for ([_][]const u8{ "common", "attention", "delta", "delta_fused", "experts", "flash", "mix_fast", "moe_mx8", "ple" }) |header|
+            run.addFileInput(b.path(b.fmt("tools/clef2_cuda/{s}.cuh", .{header})));
+        run.addArgs(&.{ "-lcublas", "-o" });
+        break :blk run.addOutputFileArg(name);
+    } else if (prebuilt) |dir| blk: {
+        // Existing fatbin bundles without Clef 2 still build the server.
+        const path = b.pathJoin(&.{ dir, name });
+        std.Io.Dir.cwd().access(b.graph.io, path, .{}) catch return;
+        break :blk b.graph.cwdRelativePath(path);
+    } else return;
+    b.getInstallStep().dependOn(&b.addInstallFile(library, "native/bin/" ++ name).step);
+}
+
 /// The CUDA server; with neither nvcc nor prebuilt images, every image is an empty file, for a compile-only check.
 fn cudaProduct(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, nvcc: ?[]const u8, prebuilt: ?[]const u8, build_options: *std.Build.Step.Options, sm: []const u8) *std.Build.Step.Compile {
     const cuda_build = @import("cuda.zig");
@@ -128,6 +150,8 @@ fn cudaProduct(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         break :blk run.captureStdOut(.{});
     } else null;
     const compiler_check: ?*std.Build.Step = if (version) |v| @import("cuda_compiler.zig").checkStep(b, v, sm, false) else null;
+    if (std.mem.eql(u8, sm, "121") and target.result.os.tag == .linux and (target.query.isNative() or prebuilt != null))
+        installClefCuda(b, nvcc, version, compiler_check, prebuilt);
     const target_sm = catalog.Target.parse(sm);
     var images: [catalog.kernels.len]?std.Build.LazyPath = @splat(null);
     const check = b.addRunArtifact(b.addExecutable(.{ .name = "check-product-fatbins", .root_module = b.createModule(.{ .root_source_file = b.path("zig/build/check_product_fatbins.zig"), .target = b.graph.host }) }));
