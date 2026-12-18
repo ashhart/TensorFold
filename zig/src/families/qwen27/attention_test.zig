@@ -75,3 +75,17 @@ test "M3 Ultra unlocks 2048-row linear chains without 4x pob over-allocation" {
     const lim_default = attn.Limits{ .rows = 2048, .streams = 1, .keys = 32768, .shared_prefix = true, .geometry = .{ .heads = 16, .kv_heads = 4 } };
     try std.testing.expectEqual(@as(usize, 4) * 3 * 2048 * 16 * 256 * 4, mem_layout.init(lim_default).sizes[pob_idx]);
 }
+
+test "checkPrompt bounds shared_prefix fallback tiles by prefix_tiles" {
+    const lim = attn.Limits{ .rows = 2048, .streams = 1, .keys = 32768, .shared_prefix = true, .geometry = .{ .heads = 16, .kv_heads = 4, .wide_prompt = true } };
+    const lay = mem_layout.init(lim);
+    try std.testing.expect(lay.prefix_tiles < lay.tiles);
+    const s = attn.Scratch{ .buffers = undefined, .limits = lim, .tiles = lay.tiles, .prefix_tiles = lay.prefix_tiles, .chunks = lay.chunks, .tail_chunks = lay.tail_chunks, .chunk_rows = lay.chunk_rows };
+    try s.checkPrompt(lay.chunks, lay.prefix_tiles, true);
+    try std.testing.expectError(error.AttentionLimits, s.checkPrompt(1, lay.prefix_tiles + 1, true));
+    const lim_unshared = attn.Limits{ .rows = 2048, .streams = 1, .keys = 32768, .shared_prefix = false, .geometry = .{ .heads = 16, .kv_heads = 4, .shared_prefix = false, .fuse_chain = true, .wide_prompt = true } };
+    const lay_u = mem_layout.init(lim_unshared);
+    const su = attn.Scratch{ .buffers = undefined, .limits = lim_unshared, .tiles = lay_u.tiles, .prefix_tiles = lay_u.prefix_tiles, .chunks = lay_u.chunks, .tail_chunks = lay_u.tail_chunks, .chunk_rows = lay_u.chunk_rows };
+    try su.checkPrompt(lay_u.chunks, lay_u.tiles, false);
+    try std.testing.expectError(error.AttentionLimits, su.checkPrompt(1, lay_u.tiles + 1, false));
+}

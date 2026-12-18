@@ -5,13 +5,20 @@ const twins = @import("kernel_sources").qwen27_paged;
 
 pub const second = "kt < kbeg + TF_PAGE_TOKENS ? v0 : v1";
 pub const wrong = "kt < kbeg + TF_PAGE_TOKENS ? v0 : v0";
+pub const stream_second = "q27_page_base(vs, caches[0], kt, hk)";
+pub const stream_wrong = "q27_page_base(vs, caches[0], kt & ~TF_PAGE_TOKENS, hk)";
 pub const scan = "if (simd_any(inf != 0) && lane == 0) atomic_fetch_or";
 pub const no_scan = "if (false && lane == 0) atomic_fetch_or";
 
 pub fn fault(a: std.mem.Allocator, text: []const u8) ![]u8 {
     const count = std.mem.count(u8, text, second);
     if (count != 4 and count != 8) return error.ControlEdit;
-    return std.mem.replaceOwned(u8, a, text, second, wrong);
+    const first = try std.mem.replaceOwned(u8, a, text, second, wrong);
+    const stream_count = std.mem.count(u8, first, stream_second);
+    if (stream_count == 0) return first;
+    defer a.free(first);
+    if (stream_count != 4) return error.ControlEdit;
+    return std.mem.replaceOwned(u8, a, first, stream_second, stream_wrong);
 }
 
 pub fn served(comptime n: usize) []const c.Shape {
@@ -42,11 +49,13 @@ pub fn pack(a: std.mem.Allocator, flat: []const u16, heads: usize, rows: usize, 
 
 test "paged prompt controls mutate each real M5 and simdgroup step and scan" {
     const a = std.testing.allocator;
-    for ([_][]const u8{ twins.attention_prompt, twins.attention_prompt_sg }) |text| {
+    for ([_][]const u8{ twins.attention_prompt, twins.attention_prompt_sg }, [_]usize{ 4, 0 }) |text, want_stream| {
         const bad = try fault(a, text);
         defer a.free(bad);
         try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, bad, second));
         try std.testing.expectEqual(@as(usize, 4), std.mem.count(u8, bad, wrong));
+        try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, bad, stream_second));
+        try std.testing.expectEqual(want_stream, std.mem.count(u8, bad, stream_wrong));
         try std.testing.expect(std.mem.indexOf(u8, bad, "q27_nonfinite_paged") != null);
     }
     const joined = try std.mem.concat(a, u8, &.{ twins.attention_prompt, twins.attention_prompt_sg });
@@ -54,6 +63,7 @@ test "paged prompt controls mutate each real M5 and simdgroup step and scan" {
     const joined_bad = try fault(a, joined);
     defer a.free(joined_bad);
     try std.testing.expectEqual(@as(usize, 8), std.mem.count(u8, joined_bad, wrong));
+    try std.testing.expectEqual(@as(usize, 4), std.mem.count(u8, joined_bad, stream_wrong));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, twins.attention_prompt, scan));
     const bad_scan = try std.mem.replaceOwned(u8, a, twins.attention_prompt, scan, no_scan);
     defer a.free(bad_scan);

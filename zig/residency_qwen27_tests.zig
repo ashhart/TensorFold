@@ -213,6 +213,7 @@ test "residency owner Qwen27: native inventory and lazy owners match every alloc
             var inputs: [1]mtl.ane.Surface = undefined;
             var outputs: [1]mtl.ane.Surface = undefined;
             if (auxiliary) {
+                h.runner.gdn.chunk_nax = .{ .pack = undefined, .wy = undefined, .recur = undefined, .scratch = try owned.take(), .max_r = 64 };
                 vision.held = .{ try owned.take(), try owned.take(), try owned.take() };
                 back.vision = &vision;
                 share.partial = try owned.take();

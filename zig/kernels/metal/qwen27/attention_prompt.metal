@@ -208,7 +208,6 @@ kernel void q27_attn_prompt(device const bfloat* QA [[buffer(0)]], device const 
 Q27_PROMPT(8, false, "q27_attn_prompt_")
 Q27_PROMPT(8, true, "q27_attn_prompt_masked_")
 
-#if !defined(TF_PAGE_TOKENS)
 // Streaming FlashAttention-2 prompt kernel: loops over [0..seen_tg), writing bf16 directly without split-KV scratch.
 template <int SG, bool MASKED>
 kernel void q27_attn_prompt_stream(device const bfloat* QA [[buffer(0)]], device const Q27AttnReadPtrs* caches [[buffer(1)]], constant Q27PromptArgs& args [[buffer(2)]],
@@ -270,7 +269,6 @@ Q27_PROMPT_STREAM(4, false, "q27_attn_prompt_stream_")
 Q27_PROMPT_STREAM(4, true, "q27_attn_prompt_stream_masked_")
 Q27_PROMPT_STREAM(8, false, "q27_attn_prompt_stream_")
 Q27_PROMPT_STREAM(8, true, "q27_attn_prompt_stream_masked_")
-#endif
 
 // flag[0] = 1 if a value some row must not see isn't finite: keys start + 1 to start + rows, a simdgroup a key.
 kernel void q27_attn_prompt_scan(device const Q27AttnReadPtrs* caches [[buffer(0)]], constant Q27PromptArgs& args [[buffer(1)]],
