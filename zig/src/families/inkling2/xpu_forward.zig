@@ -140,6 +140,7 @@ pub fn Forward(comptime Dev: type) type {
 
         /// The 48 visits and the final mix over the chains' rows (`loaded`: `Xpu.Loaded`); `head` asks for logits.
         pub fn run(k: *const Kernels, s: Dev.Stream, loaded: anytype, state: *const State, x: *const Scratch, ex: Experts, chains: []const Chain, head: Head) !void {
+            if (comptime @hasDecl(Dev, "replay")) try Dev.replay.healthy();
             var recorded = state.*;
             if (!head.record) recorded.log = null;
             const st = &recorded;
