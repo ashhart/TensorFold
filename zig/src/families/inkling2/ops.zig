@@ -256,12 +256,12 @@ pub fn topk(k: *const Kernels, s: cuda.Stream, scores: u64, bias: u64, pick: u64
     try go(k.topk, s, .{ .x = @intCast(rows) }, topkThreads(experts), &a);
 }
 
-/// Decode conv uses 1 warp (32 channels) per CTA with hoisted tap weights when rows <= 32 (4x CTA count, bit-exact).
+/// Decode conv uses 1 warp (32 channels) per CTA with hoisted taps when rows <= 32 (4x CTAs, bit-exact).
 pub fn useConvV2(rows: i32) bool {
     return rows > 0 and rows <= 32;
 }
 
-/// A short convolution over each of `streams` streams' rows, their states carried (ops.cu's tf_ink2_conv / conv_v2).
+/// Short convolution over each stream's rows, states carried (ops.cu's tf_ink2_conv / conv_v2).
 pub fn conv(k: *const Kernels, s: cuda.Stream, c: ConvArgs, streams: usize) !void {
     var a: cuda.Args = .{};
     a.add(c);
