@@ -33,7 +33,7 @@ inline TfDecWalk tf_dec_walk_init(uint lane) {
   return w;
 }
 
-// A tile's three walk words: one aligned uint each, or two ushorts each when the trellis base is not 4-byte aligned.
+// A tile's walk words: aligned uint loads, or pairs of ushorts when the trellis is not 4-byte aligned.
 template <uint H, bool Aligned4>
 inline void tf_dec_load(const device uchar* ptr, TfDecWalk w,
                         thread uint& p0, thread uint& p1, thread uint& p2) {
