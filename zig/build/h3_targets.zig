@@ -1,5 +1,5 @@
 const std = @import("std");
-pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module, sources: *std.Build.Module) void {
+pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module, sources: *std.Build.Module, test_step: *std.Build.Step) void {
     // H3 video VAE decoder/encoder CLIs (our fork's h3-vae-zig work)
     const h3_kernels = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/h3/kernels.zig") });
     const h3_core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } } });
@@ -21,6 +21,9 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             .{ .name = "kernel_sources", .module = sources },
         },
     });
+    const vae_video_config = b.addRunArtifact(b.addTest(.{ .root_module = h3_vae_video_mod, .filters = &.{"video vae config:"} }));
+    b.step("test-h3-vae-video-config", "The video VAE config admission against the published MiniMax-H3 fixture, and every difference refused").dependOn(&vae_video_config.step);
+    test_step.dependOn(&vae_video_config.step);
     const h3_vae_decode = b.addExecutable(.{ .name = "tf-h3-vae-decode", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/h3_vae_decode.zig"),
         .target = target,

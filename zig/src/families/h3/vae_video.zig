@@ -522,3 +522,49 @@ fn blendTail(a: []const f32, frames: usize, a_h: usize, a_w: usize, piece: []f32
         }
     }
 }
+
+test "video vae config: the published MiniMax-H3 fixture admits, and every difference refuses" {
+    // The positive fixture mirrors the published model MiniMaxAI/MiniMax-H3 at
+    // revision 12253298adb81e36757eabebb81d2ba1c0cc70cc: the wrapper
+    // FL2VA/video_vae/config.json and its source
+    // FL2VA/video_vae/source/config.json (z_channels 24, use_vit_decoder true,
+    // vit_decoder_kwargs num_layers 36, heads 32, dim_head 64). Only the
+    // latents_mean/latents_std arrays are shortened to one value each; the
+    // parser reads them as data, not as geometry.
+    const wrapper =
+        \\{"_class_name": "MiniMaxH3VideoVAE", "mode": "standalone", "source_path": "source",
+        \\ "source_class_name": "AutoencoderKLLegacy", "vae_clip_length": 17, "vae_token_drop": 3,
+        \\ "vae_tile_size": 256, "vae_tile_overlap_min": 64, "latent_channels": 24,
+        \\ "latents_mean": [0.5], "latents_std": [0.5]}
+    ;
+    const source =
+        \\{"_class_name": "AutoencoderKLLegacy", "z_channels": 24, "use_vit_decoder": true,
+        \\ "vit_decoder_kwargs": {"num_layers": 36, "heads": 32, "dim_head": 64,
+        \\ "rope_dim_ratio": 0.75, "rope_theta": 100.0}}
+    ;
+    const c = try Decoder.parseConfig(wrapper, source);
+    try std.testing.expectEqual(@as(usize, 17), c.clip_length);
+    try std.testing.expectEqual(@as(usize, 3), c.token_drop);
+    try std.testing.expectEqual(@as(usize, 24), c.latent_channels);
+    try std.testing.expectEqual(@as(usize, 36), c.layers);
+    try std.testing.expectEqual(@as(usize, 32), c.heads);
+    try std.testing.expectEqual(@as(usize, 64), c.head_dim);
+    try std.testing.expectEqual(@as(f32, 0.5), c.latents_mean[0]);
+    {
+        const mutated = try std.mem.replaceOwned(u8, std.testing.allocator, source, "\"use_vit_decoder\": true", "\"use_vit_decoder\": false");
+        defer std.testing.allocator.free(mutated);
+        try std.testing.expectError(error.NotVitDecoder, Decoder.parseConfig(wrapper, mutated));
+    }
+    for ([_]struct { change: []const u8, expected: anyerror }{
+        .{ .change = "\"z_channels\": 24 => \"z_channels\": 25", .expected = error.UnsupportedGeometry },
+        .{ .change = "\"num_layers\": 36 => \"num_layers\": 35", .expected = error.UnsupportedGeometry },
+        .{ .change = "\"heads\": 32 => \"heads\": 31", .expected = error.UnsupportedGeometry },
+        .{ .change = "\"dim_head\": 64 => \"dim_head\": 63", .expected = error.UnsupportedGeometry },
+        .{ .change = "\"num_layers\": 36, => \"num_layers_x\": 36,", .expected = error.BadConfig },
+    }) |case| {
+        const at = std.mem.indexOf(u8, case.change, " => ").?;
+        const mutated = try std.mem.replaceOwned(u8, std.testing.allocator, source, case.change[0..at], case.change[at + 4 ..]);
+        defer std.testing.allocator.free(mutated);
+        try std.testing.expectError(case.expected, Decoder.parseConfig(wrapper, mutated));
+    }
+}
