@@ -248,7 +248,7 @@ pub fn Attention(comptime Dev: type) type {
             try Dev.dispatch(k.rel_table, s, .{ r.rows * k.geometry.heads, 1, 1 }, .{ rel, proj, tab });
         }
 
-        /// Up to `decode_rows` rows run ink2_attn and ink2_merge (chunk partials), more run ink2_attn_pf in windows.
+        /// Up to `decode_rows` rows use ink2_attn + ink2_merge (partials), more use ink2_attn_pf in windows.
         pub fn attend(k: *const Kernels, s: Dev.Stream, r: Rows, l: Layer, p: Partials, q: Ptr, kv: Cache, tab: Ptr, sink: Ptr, gate: Ptr, out: Ptr) !void {
             const g = k.geometry;
             try ringFits(l, r.rows);

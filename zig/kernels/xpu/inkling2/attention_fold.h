@@ -8,7 +8,7 @@
 #define FOLD_CHUNKS(n) (n)  // chunks folded of a row's n: a control plants one fewer
 #endif
 #ifndef FOLD_DEAD
-#define FOLD_DEAD(base, rows) ((base) >= (rows))  // a pass with no live slot is skipped: a control plants a live one
+#define FOLD_DEAD(base, rows) ((base) >= (rows))  // skip a pass with no live slot; a control plants a live one
 #endif
 #ifndef FOLD_SINK
 #define FOLD_SINK(s) (s)  // the sink's raw logit: a control plants none
@@ -21,8 +21,8 @@
 #else
 #define QV(t, ds) qb[t][ds]
 #endif
-// The prompt's attention in one launch, ink2_attn_pq's and ink2_merge's arithmetic in the same order, once a variant.
-#define NP (16 * NT)  // pairs a pass: NT tiles of 16, NH passes a work-group, KU 8-key sets a sub-group, QSLM q in SLM
+// Prompt attention in one launch: ink2_attn_pq and ink2_merge arithmetic in the same order, once per variant.
+#define NP (16 * NT)  // pairs/pass: NT 16-tiles, NH passes/WG, KU 8-key sets/SG, QSLM q in SLM
 #define TOKS (NP * NH / GROUP)
 #define NPG (NP / 8)
 #define TILE (KU * 64)
@@ -193,7 +193,7 @@ KERNEL(128) void NAME(global const ushort *Q, global const ushort *KC, global co
         }
         barrier(CLK_LOCAL_MEM_FENCE);
       }
-      // this chunk's partial of every slot folded into the running one with ink2_merge's statements, in the same order
+      // fold this chunk's partial per slot into running state using ink2_merge's statements in the same order
 #pragma unroll
       for (int t = 0; t < NT; t++) {
         if (!live[t]) continue;
