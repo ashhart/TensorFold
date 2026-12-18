@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server(metrics): expose additive requests_prefilling and requests_decoding gauges (#10413)
+
 - Standalone `engines/mlx_tf`: add Metal 4 staging, bounded QK4 pack-cache readback, Tekken BPE encoding init, and scoped Mistral tool handling (#10403)
 
 - feat(web): add Split-TTFT, 3-tier residency, and exactness seal live HUD on Monitor (#10399)
