@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal(nemotron): merge expert_up and expert_down into shared template and rowdot header (#9926, thanks @lxman)
+
 - server(router): enforce witnessDenial for scoped keys on completions routes (#10221, thanks @Coinupbtc)
 
 - metal(nemotron): merge expert_up and expert_down into shared template and rowdot header (#9926, thanks @lxman)
