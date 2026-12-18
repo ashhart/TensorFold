@@ -17,6 +17,8 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_Q27_PHASE_TRACE` | release, tool, test | logs |
 | `TF_Q27_POCKET_OFF` | release, tool, test | other |
 | `TF_Q27_PROFILE` | release, tool, test | logs |
+| `TF_Q27_PROFILE_PREFILL` | release, tool, test | logs |
+| `TF_Q27_Q8_RM` | release, tool, test | other |
 | `TF_Q27_QK` | release, tool, test | other |
 | `TF_Q27_STACK_ROWS` | release, tool, test | other |
 | `TF_Q27_TAIL` | release, tool, test | other |

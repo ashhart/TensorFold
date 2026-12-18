@@ -10,7 +10,8 @@ pub const fast_source: []const u8 = @embedFile("../../../kernels/metal/qwen4/gdn
     @embedFile("../../../kernels/metal/qwen4/gdn_batch.metal");
 pub const BatchSlot = extern struct { cs: u64, s: u64, cso: u64, so: u64, row0: u32, rows: u32 };
 pub const chunk_nax_source: []const u8 = @embedFile("../../../kernels/metal/qwen4/gdn_chunk_nax.metal") ++
-    @embedFile("../../../kernels/metal/qwen4/gdn_chunk_nax_recur.metal");
+    @embedFile("../../../kernels/metal/qwen4/gdn_chunk_nax_recur.metal") ++
+    @embedFile("../../../kernels/metal/qwen4/gdn_chunk_nax_q27.metal");
 const ChunkNaxArgs = extern struct {
     nk: u32,
     nv: u32,

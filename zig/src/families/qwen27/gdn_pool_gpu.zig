@@ -9,7 +9,6 @@ const Ref = @import("projection.zig").Ref;
 const Tensor = @import("gpu_weights.zig").Tensor;
 const profile = @import("core").gpu_profile;
 const Kernels = @import("gdn_library.zig").Kernels;
-const runtime_sources = @import("qwen_runtime_sources");
 
 const ChunkNaxArgs = extern struct {
     nk: u32,
@@ -41,12 +40,14 @@ const ChunkNax = struct {
     max_r: usize,
 
     fn load(device: metal.Device, shape: abi.Shape, capacity: usize) ?ChunkNax {
+        if (comptime !@hasDecl(metal.Library, "fromSourceNoLog")) return null;
         if (!device.tensorUnits()) return null;
         if (shape.c.dk != 128 or shape.c.dv != 128 or shape.c.k_heads == 0 or shape.c.v_heads % shape.c.k_heads != 0) return null;
-        if (std.c.getenv("TF_Q27_GDN_CHUNK")) |v| if (std.mem.eql(u8, std.mem.span(v), "0")) return null;
+        if (!(@import("sys").environment.read(bool, "TF_Q27_GDN_CHUNK", true) catch true)) return null;
+        const runtime_sources = @import("qwen_runtime_sources");
         const pool = metal.objc.Pool.push();
         defer pool.pop();
-        const src = runtime_sources.gdn_chunk_nax ++ "\n" ++ runtime_sources.gdn_chunk_nax_recur;
+        const src = runtime_sources.gdn_chunk_nax ++ "\n" ++ runtime_sources.gdn_chunk_nax_recur ++ "\n" ++ runtime_sources.gdn_chunk_nax_q27;
         const lib = metal.Library.fromSourceNoLog(device, src, metal.CompileOptions.mlx()) catch return null;
         defer lib.deinit();
         const pack = metal.Pipeline.initOptional(device, lib, "q27_gdn_chunk_pack", false) catch return null;

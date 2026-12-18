@@ -8,7 +8,8 @@ const fused_router_mod = @import("metal_fused_router.zig");
 const st = @import("core").safetensors;
 const Reader = @import("reader.zig").Reader;
 
-pub const source: []const u8 = @embedFile("../../../kernels/metal/qwen4/moe_exl3.metal");
+pub const source: []const u8 = @embedFile("../../../kernels/metal/qwen4/moe_exl3.metal") ++
+    @embedFile("../../../kernels/metal/qwen4/moe_exl3_ops.metal");
 pub const nax_source: []const u8 = @embedFile("../../../kernels/metal/qwen4/moe_exl3_nax.metal") ++
     @embedFile("../../../kernels/metal/qwen4/moe_exl3_nax_fused.metal");
 
