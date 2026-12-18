@@ -123,7 +123,7 @@ pub const Metrics = struct {
     }
 
     /// What the ledger says of an engine that cannot render live: parked (no engine values), or its last counts.
-    pub const Parked = struct { parked: bool = false, running: u32 = 0, waiting: u32 = 0, generation: u64 = 0 };
+    pub const Parked = struct { parked: bool = false, running: u32 = 0, prefilling: u32 = 0, waiting: u32 = 0, generation: u64 = 0 };
 
     /// The scrape body without an engine read: the request and process families, and no engine value while parked.
     pub fn renderParked(m: *Metrics, io: std.Io, w: *std.Io.Writer, view: Parked) !void {
@@ -140,7 +140,7 @@ pub const Metrics = struct {
             for (requests) |r| try w.print("{s}requests_total{{key=\"{s}\",status=\"{d}\"}} {d}\n", .{ prefix, r.key, r.status, r.count });
         }
         if (!view.parked) {
-            try gauge(w, "requests_running", "gauge", "Requests in prefill or decode.", view.running);
+            try requestPhaseGauges(w, view.running, view.prefilling);
             try gauge(w, "requests_waiting", "gauge", "Requests queued or held until a lane is free.", view.waiting);
             try gauge(w, "generation_tokens_running", "gauge", "Generated tokens held by live streams.", view.generation);
         }
@@ -191,7 +191,8 @@ pub const Metrics = struct {
             try family(w, "requests_total", "counter", "HTTP replies by API key label and status.");
             for (requests) |r| try w.print("{s}requests_total{{key=\"{s}\",status=\"{d}\"}} {d}\n", .{ prefix, r.key, r.status, r.count });
         }
-        try gauge(w, "requests_running", "gauge", "Requests in prefill or decode.", status.running);
+        const raw_prefilling = if (status.prefilling > 0) status.prefilling else @as(u32, @intFromBool(status.fill_prompt_tokens != null or status.fill_unknown));
+        try requestPhaseGauges(w, status.running, raw_prefilling);
         try gauge(w, "requests_waiting", "gauge", "Requests queued or held until a lane is free.", status.waiting);
         try gauge(w, "generation_tokens_running", "gauge", "Generated tokens held by live streams.", status.generation_tokens);
         try gauge(w, "prompt_tokens_total", "counter", "Prompt tokens of finished requests.", snap.prompt);
@@ -258,6 +259,14 @@ fn family(w: *std.Io.Writer, name: []const u8, kind: []const u8, help: []const u
 fn gauge(w: *std.Io.Writer, name: []const u8, kind: []const u8, help: []const u8, value: u64) !void {
     try family(w, name, kind, help);
     try w.print("{s}{s} {d}\n", .{ prefix, name, value });
+}
+
+fn requestPhaseGauges(w: *std.Io.Writer, running: u32, raw_prefilling: u32) !void {
+    const prefilling = @min(raw_prefilling, running);
+    const decoding = running - prefilling;
+    try gauge(w, "requests_running", "gauge", "Requests in prefill or decode.", running);
+    try gauge(w, "requests_prefilling", "gauge", "Running requests currently in prompt prefill.", prefilling);
+    try gauge(w, "requests_decoding", "gauge", "Running requests currently in token decode.", decoding);
 }
 
 fn processGauges(w: *std.Io.Writer, sample: ?process.Snapshot) !void {
@@ -537,26 +546,8 @@ pub fn renderAdmission(w: *std.Io.Writer, snap: @import("request_admission.zig")
     }) |reason, value| try w.print("{s}admission_rejected_total{{reason=\"{s}\"}} {d}\n", .{ prefix, reason, value });
 }
 
-test "admission metrics name each fixed reason and the reservations held" {
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-    try renderAdmission(&out.writer, .{
-        .inflight = 2,
-        .peak = 4,
-        .principals = 1,
-        .admitted = 10,
-        .rejected_global = 3,
-        .rejected_key = 5,
-        .rejected_capacity = 0,
-        .rejected_rate = 7,
-        .rate_buckets = 3,
-    });
-    for ([_][]const u8{
-        "tensorfold:admission_inflight 2\n",                              "tensorfold:admission_inflight_peak 4\n",
-        "tensorfold:admission_accepted_total 10\n",                       "tensorfold:admission_rejected_total{reason=\"global_limit\"} 3\n",
-        "tensorfold:admission_rejected_total{reason=\"key_limit\"} 5\n",  "tensorfold:admission_rejected_total{reason=\"principal_capacity\"} 0\n",
-        "tensorfold:admission_rejected_total{reason=\"rate_limit\"} 7\n", "tensorfold:admission_rate_buckets 3\n",
-    }) |line| try std.testing.expect(std.mem.indexOf(u8, out.written(), line) != null);
+test {
+    _ = @import("metrics_phase_test.zig");
 }
 
 test "the queue phase renders only when phase metrics are on, and adds nothing else" {

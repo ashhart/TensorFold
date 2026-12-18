@@ -410,3 +410,72 @@ test "a request holding a lane lowers the free lanes" {
     try std.testing.expectEqual(@as(?u32, 1), watch.free);
     try std.testing.expectEqual(@as(u32, 2), ledger.read().capacity.?.lanes_free);
 }
+
+test "lane host tracks prefilling and decoding phases across idle, prefill, decode, and mixed states" {
+    var rig: Rig = undefined;
+    try rig.init(.{ .lanes = 2 });
+    defer rig.deinit();
+    var ledger: Ledger = .init(std.testing.io);
+    defer ledger.detach(false);
+    ledger.attach(rig.host.engine());
+
+    const idle = ledger.read().requests.?;
+    try std.testing.expectEqual(@as(u32, 0), idle.running);
+    try std.testing.expectEqual(@as(u32, 0), idle.prefilling);
+
+    const prompt = [_]u32{ 2, 7, 1, 8, 2, 8 };
+    const rb: Request = .{ .prompt = &prompt, .max_tokens = 4 };
+    var b_done: Box = .{};
+
+    const Probe = struct {
+        rig: *Rig,
+        ledger: *Ledger,
+        rb: *const Request,
+        b_sink: api.Sink,
+        saw_prefill_only: bool = false,
+        saw_decode_only: bool = false,
+        saw_mixed: bool = false,
+        submitted_b: bool = false,
+        a_done: std.atomic.Value(bool) = .init(false),
+
+        fn onPrefill(ctx: *anyopaque, _: *lanes.Stream, _: usize) void {
+            const p: *@This() = @ptrCast(@alignCast(ctx));
+            const r = p.ledger.read().requests.?;
+            var st: api.Status = .{};
+            p.rig.host.engine().status(&st, &.{});
+            if (r.running == 1 and r.prefilling == 1 and st.running == 1 and st.prefilling == 1) p.saw_prefill_only = true;
+            if (r.running == 2 and r.prefilling == 1 and st.running == 2 and st.prefilling == 1) p.saw_mixed = true;
+        }
+
+        fn onA(ctx: *anyopaque, _: Id, e: *const Event) void {
+            const p: *@This() = @ptrCast(@alignCast(ctx));
+            if (e.* == .tokens and !p.submitted_b) {
+                const r = p.ledger.read().requests.?;
+                var st: api.Status = .{};
+                p.rig.host.engine().status(&st, &.{});
+                if (r.running == 1 and r.prefilling == 0 and st.running == 1 and st.prefilling == 0) p.saw_decode_only = true;
+                p.submitted_b = true;
+                p.rig.host.engine().submit(2, p.rb, p.b_sink) catch {};
+            } else if (e.* == .finished) {
+                p.a_done.store(true, .release);
+            }
+        }
+    };
+
+    var probe: Probe = .{ .rig = &rig, .ledger = &ledger, .rb = &rb, .b_sink = b_done.sink() };
+    rig.target.prefill_hook = Probe.onPrefill;
+    rig.target.prefill_hook_ctx = &probe;
+    try rig.host.start();
+    const ra: Request = .{ .prompt = &prompt, .max_tokens = 16 };
+    try rig.host.engine().submit(1, &ra, .{ .ctx = &probe, .event = Probe.onA });
+    while (!probe.a_done.load(.acquire)) std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+    _ = b_done.wait();
+    rig.host.lock();
+    rig.host.unlock();
+    const end = ledger.read().requests.?;
+    try std.testing.expect(probe.saw_prefill_only);
+    try std.testing.expect(probe.saw_decode_only);
+    try std.testing.expect(probe.saw_mixed);
+    try std.testing.expectEqual(@as(u32, 0), end.running);
+    try std.testing.expectEqual(@as(u32, 0), end.prefilling);
+}
