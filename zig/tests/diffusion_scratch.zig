@@ -5,9 +5,11 @@ const diff = @import("diffusion_cuda");
 const qwen_image = @import("qwen_image");
 const ideogram46 = @import("ideogram46");
 const metrics = @import("diffusion_metrics.zig");
+const vae_ownership = @import("diffusion_vae_ownership.zig");
 
 test {
     _ = metrics;
+    _ = vae_ownership;
 }
 
 const FakePool = struct {
