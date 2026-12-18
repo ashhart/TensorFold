@@ -51,6 +51,11 @@ pub fn lfm2Module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
     return b.createModule(.{ .root_source_file = b.path("zig/src/families/lfm2/lfm2.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core } } });
 }
 
+/// Nemotron 3.5 Decision on CUDA: config, weights, kernels and the bidirectional read that scores its codes.
+pub fn nemotronDecisionModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, cuda: *std.Build.Module, core: *std.Build.Module) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = b.path("zig/src/families/nemotron_decision/nemotron_decision.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core } } });
+}
+
 /// Unlimited-OCR-2 on CUDA, rooted at zig/src to share the Metal family's host files.
 pub fn uocrCuda(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module) *std.Build.Module {
     const m = b.createModule(.{ .root_source_file = b.path("zig/src/uocr_cuda.zig"), .target = target, .optimize = optimize, .link_libc = true });
@@ -96,6 +101,7 @@ pub fn engines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             .{ .name = "drama3", .module = @import("drama3_host.zig").module(b, target, optimize, cuda, core) },
             .{ .name = "zonos3", .module = @import("zonos3.zig").module(b, target, optimize, cuda, core, lanes) },
             .{ .name = "lfm2", .module = lfm2Module(b, target, optimize, cuda, core) },
+            .{ .name = "nemotron_decision", .module = nemotronDecisionModule(b, target, optimize, cuda, core) },
             .{ .name = "core", .module = core },
             .{ .name = "tensorfold", .module = core },
             .{ .name = "flashnext", .module = flashnextModule(b, target, optimize, cuda, core, lanes, qwen_vision, api) },
