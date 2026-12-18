@@ -1,4 +1,4 @@
-//! Contract suite for Qwen4 Metal 3 last_only GDN recurrence (0-ULP vs frozen main qwen4_gdn_chain + planted control).
+//! Contract suite for Qwen4 Metal 3 last_only GDN recurrence (0-ULP vs main qwen4_gdn_chain + planted control).
 const std = @import("std");
 const mtl = @import("metal");
 const ct = @import("contract");
