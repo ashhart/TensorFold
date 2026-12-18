@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- feat(web): add live speculative acceptance, prefix-cache hit ratio, and per-phase queue HUD on Monitor (#10448)
+
 - Tools: add pure-stdlib `tools/release_changelog_audit.py` and `tools/verify_carry_credit.py` CLIs with unit tests to guard release changelogs and carried contributor commit credit (#10447).
 
 - Docs: add zero-chore recipes for Mistral 5 NemoChonk 95B-A7B (Vulkan and Metal), SoloSpec quickstart and `tensorfold verify` exactness seals, and 1–4× GB10 / RTX 5090 serving (#10438).
