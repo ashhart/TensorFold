@@ -6,6 +6,7 @@ import { providerModelGroups } from './provider-accounts'
 import { statsModelLabel } from './turn-stats-line'
 import { formatBytes } from './engine-format'
 import { formatContextTokens } from './provider-model-metadata'
+import { memoryFitStatus, resolveAvailableMemoryBytes, type MemoryFitStatus } from './memory-fit'
 
 export interface ModelPickerChoice {
   key: string
@@ -21,13 +22,16 @@ export interface ModelPickerChoice {
   disabledReason: string | null
   capabilityLabels?: string[]
   capabilityCheckedAt?: number
+  memoryFit?: MemoryFitStatus | null
+  modelBytes?: number | null
+  availableBytes?: number | null
 }
 
 export function modelChoiceKey(providerId: string, model: string, accountId: string | null): string {
   return JSON.stringify([providerId, accountId, model])
 }
 
-/** The caller supplies policy-allowed providers, including for the recent list. */
+// The caller supplies policy-allowed providers, including for the recent list.
 export function modelPickerChoices(providers: readonly Provider[], engine: EngineSnapshot | null, fitOptions: { requirements?: ModelTaskRequirements; qualifications?: readonly ModelQualificationReport[] } = {}): ModelPickerChoice[] {
   return [...providers].sort((a, b) => Number(b.source === 'tensorfold') - Number(a.source === 'tensorfold'))
     .flatMap((provider) => providerModelGroups(provider).flatMap((group) => group.models.map((model): ModelPickerChoice => {
@@ -56,12 +60,16 @@ export function modelPickerChoices(providers: readonly Provider[], engine: Engin
         installed?.memoryFloorBytes != null ? `${formatBytes(installed.memoryFloorBytes)} memory` : null,
       ].filter(Boolean).join(' · ') : ''
       const state = !builtIn ? null : disabledReason ? 'Unavailable' : loading ? 'Loading' : ready ? 'Ready' : engine ? 'Loads on first message' : 'Checking engine'
+      const modelBytes = builtIn ? (installed?.memoryFloorBytes ?? installed?.weightsBytes ?? null) : null
+      const availableBytes = builtIn ? resolveAvailableMemoryBytes(status) : null
+      const memoryFit = builtIn ? memoryFitStatus(modelBytes, availableBytes, installed?.fitsMemory !== false) : null
       return {
         key: modelChoiceKey(provider.id, model, group.accountId), provider, model, accountId: group.accountId,
         groupId: group.id, groupLabel: group.label,
         label: installed?.title ?? statsModelLabel(model, provider, engine?.suggestions),
         detail: facts || (builtIn ? 'Runs with the built-in TensorFold engine' : `${local ? 'On this Mac' : 'Planning only'}${group.accountId ? ` · ${group.label}` : ` · ${provider.name}`}`),
         state, local, disabledReason: disabledReason ?? fit.disabledReason, capabilityLabels: fit.labels, capabilityCheckedAt: qualification?.checkedAt,
+        memoryFit, modelBytes, availableBytes,
       }
     })))
 }
@@ -72,7 +80,7 @@ export function filterModelChoices(choices: readonly ModelPickerChoice[], query:
     `${choice.label} ${choice.model} ${choice.provider.name} ${choice.groupLabel} ${choice.detail}`.toLocaleLowerCase().includes(word)))
 }
 
-/** Resolve against the exact selectable account/model routes, not a provider's default list. */
+// Resolve against the exact selectable account/model routes, not a provider's default list.
 export function recentModelChoices(choices: readonly ModelPickerChoice[], recent: readonly RecentModel[], activeKey: string): ModelPickerChoice[] {
   const byKey = new Map(choices.map((choice) => [choice.key, choice]))
   const seen = new Set<string>([activeKey])
