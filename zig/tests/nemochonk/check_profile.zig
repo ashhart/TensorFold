@@ -126,8 +126,8 @@ pub fn runProfile(
             mtp_ms = @as(f64, @floatFromInt(nowNs(io) - t0)) / 1e6 / @as(f64, @floatFromInt(iters));
         }
 
-        std.debug.print("  rows={d}: GDP(32)={d:.2}ms  DSA(8)={d:.2}ms  DenseFFN(4)={d:.2}ms  MoE(28)={d:.2}ms  LMHead={d:.2}ms  |  FullTarget={d:.2}ms  MTP(1+head)={d:.2}ms\n", .{
-            rows, gdp_ms, dsa_ms, dense_ffn_ms, moe_ms, head_ms, full_ms, mtp_ms,
+        std.debug.print("  rows={d}: GDP({d})={d:.2}ms  DSA({d})={d:.2}ms  DenseFFN({d})={d:.2}ms  MoE({d})={d:.2}ms  LMHead={d:.2}ms  |  FullTarget={d:.2}ms  MTP(1+head)={d:.2}ms\n", .{
+            rows, c.num_gdp, gdp_ms, c.num_dsa, dsa_ms, c.num_dense_ffn, dense_ffn_ms, c.num_moe, moe_ms, head_ms, full_ms, mtp_ms,
         });
 
         // Sub-breakdown
@@ -139,8 +139,8 @@ pub fn runProfile(
             const enc = cb.compute(.serial);
             for (model.blocks) |*blk| if (blk.mixer == .gdp) {
                 const g = &blk.mixer.gdp;
-                k.dense(enc, sc.ref("x_mixer"), g.qkvg_fused, sc.ref("qkvg"), false, .{ .K = @intCast(H), .N = c.gdpQkvgDbDim(), .rows = rows, .x_stride = @intCast(H), .y_stride = c.gdpQkvgDbDim() });
-                k.dense(enc, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), false, .{ .K = c.gdpOutDim(), .N = @intCast(H), .rows = rows, .x_stride = c.gdpOutDim(), .y_stride = @intCast(H) });
+                k.denseWv(enc, sc.ref("x_mixer"), g.qkvg_fused, sc.ref("qkvg"), false, .{ .K = @intCast(H), .N = c.gdpQkvgDbDim(), .rows = rows, .x_stride = @intCast(H), .y_stride = c.gdpQkvgDbDim() }, sc.ref("lbf11_xp"));
+                k.denseWv(enc, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), false, .{ .K = c.gdpOutDim(), .N = @intCast(H), .rows = rows, .x_stride = c.gdpOutDim(), .y_stride = @intCast(H) }, sc.ref("lbf11_xp"));
             };
             enc.end();
             try runCmd(cb);
@@ -156,7 +156,7 @@ pub fn runProfile(
             for (model.blocks) |*blk| if (blk.mixer == .gdp) {
                 const g = &blk.mixer.gdp;
                 const gw = nc.kernels.GdpWeights{ .conv_q = g.conv_q.gpuAddress(), .conv_k = g.conv_k.gpuAddress(), .conv_v = g.conv_v.gpuAddress(), .A_log = g.A_log.gpuAddress(), .dt_bias = g.dt_bias.gpuAddress(), .o_norm = g.o_norm.gpuAddress() };
-                k.gdpDec(enc, sc.ref("qkvg"), sc.ref("gdp_y"), sc.ref("gseg"), sc.nseg, state.gdpState(blk.spec.gdp_idx), gw, .{ .log_rows = state.limits.log_rows, .eps = c.norm_eps });
+                k.gdpDec(enc, sc.ref("qkvg"), sc.ref("gdp_y"), sc.ref("gseg"), sc.nseg, state.gdpState(blk.spec.gdp_idx), gw, .{ .log_rows = state.limits.log_rows, .eps = c.norm_eps, .h_num = c.gdp_heads, .decay_lower_bound = c.gdp_decay_lower_bound });
             };
             enc.end();
             try runCmd(cb);
@@ -171,8 +171,8 @@ pub fn runProfile(
             const enc = cb.compute(.serial);
             for (model.blocks) |*blk| if (blk.ffn == .moe) {
                 const m = &blk.ffn.moe;
-                k.dense(enc, sc.ref("x_ffn"), m.shared_w1, sc.ref("sh_act"), false, .{ .K = @intCast(H), .N = c.moe_inter, .rows = rows, .x_stride = @intCast(H), .y_stride = c.moe_inter, .clamp_scale = c.clamp_scale });
-                k.dense(enc, sc.ref("sh_act"), m.shared_w2, sc.ref("s_out"), false, .{ .K = c.moe_inter, .N = @intCast(H), .rows = rows, .x_stride = c.moe_inter, .y_stride = @intCast(H) });
+                k.denseWv(enc, sc.ref("x_ffn"), m.shared_w1, sc.ref("sh_act"), false, .{ .K = @intCast(H), .N = c.moe_inter, .rows = rows, .x_stride = @intCast(H), .y_stride = c.moe_inter, .clamp_scale = c.clamp_scale }, sc.ref("lbf11_xp"));
+                k.denseWv(enc, sc.ref("sh_act"), m.shared_w2, sc.ref("s_out"), false, .{ .K = c.moe_inter, .N = @intCast(H), .rows = rows, .x_stride = c.moe_inter, .y_stride = @intCast(H) }, sc.ref("lbf11_xp"));
             };
             enc.end();
             try runCmd(cb);
@@ -190,11 +190,11 @@ pub fn runProfile(
                 if (rows <= 5) {
                     k.gateDown(enc, sc.ref("x_shortcut"), m.gate_down_fused, sc.ref("rlogits"), sc.ref("lat_in"), .{ .K = @intCast(H), .N_gate = c.experts, .N_down = c.latent, .rows = rows });
                 } else {
-                    k.dense(enc, sc.ref("x_shortcut"), m.gate, sc.ref("rlogits"), true, .{ .K = @intCast(H), .N = c.experts, .rows = rows, .x_stride = @intCast(H), .y_stride = c.experts });
-                    k.dense(enc, sc.ref("x_shortcut"), m.down_proj, sc.ref("lat_in"), false, .{ .K = @intCast(H), .N = c.latent, .rows = rows, .x_stride = @intCast(H), .y_stride = c.latent });
+                    k.denseWv(enc, sc.ref("x_shortcut"), m.gate, sc.ref("rlogits"), true, .{ .K = @intCast(H), .N = c.experts, .rows = rows, .x_stride = @intCast(H), .y_stride = c.experts }, sc.ref("lbf11_xp"));
+                    k.denseWv(enc, sc.ref("x_shortcut"), m.down_proj, sc.ref("lat_in"), false, .{ .K = @intCast(H), .N = c.latent, .rows = rows, .x_stride = @intCast(H), .y_stride = c.latent }, sc.ref("lbf11_xp"));
                 }
-                k.routeTopk(enc, sc.ref("rlogits"), m.router_biases, sc.ref("tids"), sc.ref("tw"), rows, .{ .experts = c.experts, .topk = c.topk, .routed_scale = c.routed_scale });
-                k.dense(enc, sc.ref("lat_norm"), m.up_proj, sc.ref("f_out"), false, .{ .K = c.latent, .N = @intCast(H), .rows = rows, .x_stride = c.latent, .y_stride = @intCast(H) });
+                k.routeTopk(enc, sc.ref("rlogits"), m.router_biases, sc.ref("tids"), sc.ref("tw"), rows, .{ .experts = c.experts, .topk = c.topk, .routed_scale = c.routed_scale, .bias_on_logits = @intFromBool(c.router_bias_on_logits) });
+                k.denseWv(enc, sc.ref("lat_norm"), m.up_proj, sc.ref("f_out"), false, .{ .K = c.latent, .N = @intCast(H), .rows = rows, .x_stride = c.latent, .y_stride = @intCast(H) }, sc.ref("lbf11_xp"));
             };
             enc.end();
             try runCmd(cb);
@@ -238,8 +238,8 @@ pub fn runProfile(
             const enc = cb.compute(.serial);
             for (model.blocks) |*blk| if (blk.mixer == .gdp) {
                 const g = &blk.mixer.gdp;
-                k.dense(enc, sc.ref("x_mixer"), g.qkvg_fused, sc.ref("qkvg"), false, .{ .K = @intCast(H), .N = c.gdpQkvgDbDim(), .rows = pf_rows, .x_stride = @intCast(H), .y_stride = c.gdpQkvgDbDim() });
-                k.dense(enc, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), false, .{ .K = c.gdpOutDim(), .N = @intCast(H), .rows = pf_rows, .x_stride = c.gdpOutDim(), .y_stride = @intCast(H) });
+                nc.layer.denseUnpack(k, enc, sc.ref("x_mixer"), g.qkvg_fused, sc.ref("qkvg"), false, .{ .K = @intCast(H), .N = c.gdpQkvgDbDim(), .rows = pf_rows, .x_stride = @intCast(H), .y_stride = c.gdpQkvgDbDim() }, sc.ref("lbf11_xp"), sc.ref("lbf11_unpack"));
+                k.denseWv(enc, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), false, .{ .K = c.gdpOutDim(), .N = @intCast(H), .rows = pf_rows, .x_stride = c.gdpOutDim(), .y_stride = @intCast(H) }, sc.ref("lbf11_xp"));
             };
             enc.end();
             try runCmd(cb);
@@ -255,7 +255,7 @@ pub fn runProfile(
             for (model.blocks) |*blk| if (blk.mixer == .gdp) {
                 const g = &blk.mixer.gdp;
                 const gw = nc.kernels.GdpWeights{ .conv_q = g.conv_q.gpuAddress(), .conv_k = g.conv_k.gpuAddress(), .conv_v = g.conv_v.gpuAddress(), .A_log = g.A_log.gpuAddress(), .dt_bias = g.dt_bias.gpuAddress(), .o_norm = g.o_norm.gpuAddress() };
-                const ca = nc.round.gdpChunkArgs(pf_rows, 0, c.norm_eps).args;
+                const ca = nc.round.gdpChunkArgs(pf_rows, 0, c.norm_eps, c.gdp_heads, c.gdp_decay_lower_bound).args;
                 k.gdpChunkNax(enc, sc.ref("qkvg"), sc.ref("gdp_chunk_scr"), sc.ref("gdp_u"), g.o_norm, sc.ref("gdp_y"), state.gdpState(blk.spec.gdp_idx), gw, ca);
             };
             enc.end();
@@ -298,12 +298,12 @@ pub fn runProfile(
             const enc = cb.compute(.serial);
             for (model.blocks) |*blk| if (blk.ffn == .moe) {
                 const m = &blk.ffn.moe;
-                k.dense(enc, sc.ref("x_shortcut"), m.gate, sc.ref("rlogits"), true, .{ .K = @intCast(H), .N = c.experts, .rows = pf_rows, .x_stride = @intCast(H), .y_stride = c.experts });
-                k.routeTopk(enc, sc.ref("rlogits"), m.router_biases, sc.ref("tids"), sc.ref("tw"), pf_rows, .{ .experts = c.experts, .topk = c.topk, .routed_scale = c.routed_scale });
-                k.dense(enc, sc.ref("x_shortcut"), m.down_proj, sc.ref("lat_in"), false, .{ .K = @intCast(H), .N = c.latent, .rows = pf_rows, .x_stride = @intCast(H), .y_stride = c.latent });
-                k.dense(enc, sc.ref("lat_norm"), m.up_proj, sc.ref("f_out"), false, .{ .K = c.latent, .N = @intCast(H), .rows = pf_rows, .x_stride = c.latent, .y_stride = @intCast(H) });
-                k.dense(enc, sc.ref("x_ffn"), m.shared_w1, sc.ref("sh_act"), false, .{ .K = @intCast(H), .N = c.moe_inter, .rows = pf_rows, .x_stride = @intCast(H), .y_stride = c.moe_inter, .clamp_scale = c.clamp_scale });
-                k.dense(enc, sc.ref("sh_act"), m.shared_w2, sc.ref("s_out"), false, .{ .K = c.moe_inter, .N = @intCast(H), .rows = pf_rows, .x_stride = c.moe_inter, .y_stride = @intCast(H) });
+                k.denseWv(enc, sc.ref("x_shortcut"), m.gate, sc.ref("rlogits"), true, .{ .K = @intCast(H), .N = c.experts, .rows = pf_rows, .x_stride = @intCast(H), .y_stride = c.experts }, sc.ref("lbf11_xp"));
+                k.routeTopk(enc, sc.ref("rlogits"), m.router_biases, sc.ref("tids"), sc.ref("tw"), pf_rows, .{ .experts = c.experts, .topk = c.topk, .routed_scale = c.routed_scale, .bias_on_logits = @intFromBool(c.router_bias_on_logits) });
+                k.denseWv(enc, sc.ref("x_shortcut"), m.down_proj, sc.ref("lat_in"), false, .{ .K = @intCast(H), .N = c.latent, .rows = pf_rows, .x_stride = @intCast(H), .y_stride = c.latent }, sc.ref("lbf11_xp"));
+                k.denseWv(enc, sc.ref("lat_norm"), m.up_proj, sc.ref("f_out"), false, .{ .K = c.latent, .N = @intCast(H), .rows = pf_rows, .x_stride = c.latent, .y_stride = @intCast(H) }, sc.ref("lbf11_xp"));
+                k.denseWv(enc, sc.ref("x_ffn"), m.shared_w1, sc.ref("sh_act"), false, .{ .K = @intCast(H), .N = c.moe_inter, .rows = pf_rows, .x_stride = @intCast(H), .y_stride = c.moe_inter, .clamp_scale = c.clamp_scale }, sc.ref("lbf11_xp"));
+                k.denseWv(enc, sc.ref("sh_act"), m.shared_w2, sc.ref("s_out"), false, .{ .K = c.moe_inter, .N = @intCast(H), .rows = pf_rows, .x_stride = c.moe_inter, .y_stride = @intCast(H) }, sc.ref("lbf11_xp"));
             };
             enc.end();
             try runCmd(cb);
@@ -326,7 +326,7 @@ pub fn runProfile(
         var pf_g_wy: f64 = 0;
         var pf_g_rec: f64 = 0;
         var pf_g_on: f64 = 0;
-        const ca = nc.round.gdpChunkArgs(pf_rows, 0, model.c.norm_eps).args;
+        const ca = nc.round.gdpChunkArgs(pf_rows, 0, model.c.norm_eps, c.gdp_heads, c.gdp_decay_lower_bound).args;
         t0 = nowNs(io);
         {
             const pool = mtl.objc.Pool.push();
@@ -341,7 +341,7 @@ pub fn runProfile(
                 enc.setValue(state.gdpState(blk.spec.gdp_idx), 2);
                 enc.setValue(nc.layer.gdpWeightsOf(g), 3);
                 enc.setValue(ca, 4);
-                enc.dispatchGroups(mtl.Size.of(24, ca.nc, 1), mtl.Size.of(128, 1, 1));
+                enc.dispatchGroups(mtl.Size.of(ca.h_num, ca.nc, 1), mtl.Size.of(128, 1, 1));
             };
             enc.end();
             try runCmd(cb);
@@ -357,7 +357,7 @@ pub fn runProfile(
                 enc.setPipeline(k.gdp_chunk_wy.?);
                 enc.setBuffer(sc.gdp_chunk_scr, 0, 0);
                 enc.setValue(ca, 1);
-                enc.dispatchGroups(mtl.Size.of(24, ca.nc, 1), mtl.Size.of(128, 1, 1));
+                enc.dispatchGroups(mtl.Size.of(ca.h_num, ca.nc, 1), mtl.Size.of(128, 1, 1));
             };
             enc.end();
             try runCmd(cb);
@@ -376,7 +376,7 @@ pub fn runProfile(
                 enc.setBuffer(sc.gdp_u, 0, 2);
                 enc.setValue(state.gdpState(blk.spec.gdp_idx), 3);
                 enc.setValue(ca, 4);
-                enc.dispatchGroups(mtl.Size.of(2, 24, 1), mtl.Size.of(128, 1, 1));
+                enc.dispatchGroups(mtl.Size.of(2, ca.h_num, 1), mtl.Size.of(128, 1, 1));
             };
             enc.end();
             try runCmd(cb);
@@ -395,17 +395,19 @@ pub fn runProfile(
                 enc.setBuffer(g.o_norm.buf, g.o_norm.off, 1);
                 enc.setBuffer(sc.gdp_y, 0, 2);
                 enc.setValue(ca.eps, 3);
-                enc.dispatchGroups(mtl.Size.of(24, ca.rows, 1), mtl.Size.of(32, 1, 1));
+                enc.dispatchGroups(mtl.Size.of(ca.h_num, ca.rows, 1), mtl.Size.of(32, 1, 1));
             };
             enc.end();
             try runCmd(cb);
         }
         pf_g_on = @as(f64, @floatFromInt(nowNs(io) - t0)) / 1e6;
         std.debug.print("    -> GDP_nax split: qkv={d:.1}ms  wy={d:.1}ms  recur={d:.1}ms  onorm={d:.1}ms\n", .{ pf_g_qkv, pf_g_wy, pf_g_rec, pf_g_on });
-        std.debug.print("  GDP_proj={d:.1}ms  GDP_nax={d:.1}ms  DSA(8)={d:.1}ms  DenseFFN(4)={d:.1}ms  MoE_dense={d:.1}ms  MoE_routed_nax~={d:.1}ms  |  Sum={d:.1}ms ({d:.0} tok/s)\n", .{
+        std.debug.print("  GDP_proj={d:.1}ms  GDP_nax={d:.1}ms  DSA({d})={d:.1}ms  DenseFFN({d})={d:.1}ms  MoE_dense={d:.1}ms  MoE_routed_nax~={d:.1}ms  |  Sum={d:.1}ms ({d:.0} tok/s)\n", .{
             pf_gdp_proj,
             pf_gdp_kern,
+            c.num_dsa,
             pf_dsa,
+            c.num_dense_ffn,
             pf_dffn,
             pf_moe_dense,
             pf_moe_all - pf_moe_dense,

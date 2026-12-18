@@ -44,6 +44,8 @@ pub const TreeBeamArgs = extern struct {
     has_lut: u32,
     node_prune: f32,
     stop_thresh: f32,
+    verify_base_ms: f32 = 0.0,
+    verify_slope_ms: f32 = 0.0,
 };
 
 pub const TreeStateHdr = extern struct {
@@ -192,6 +194,25 @@ pub const Pipelines = struct {
         e.dispatchGroups(mtl.Size.of((total + 127) / 128, 1, 1), mtl.Size.of(128, 1, 1));
     }
 
+    pub fn unpackBf16(p: *const Pipelines, e: mtl.ComputeEncoder, lw: Lbf11Weight, dst: Ref, K: u32, N: u32) void {
+        const a = Lbf11Args{
+            .K = K,
+            .N = N,
+            .rows = 1,
+            .x_stride = K,
+            .y_stride = N,
+            .e_base = lw.e_base,
+            .base_pair = lw.base_pair,
+        };
+        e.setPipeline(p.unpack_bf16);
+        e.setBuffer(lw.data.buf, lw.data.off, 0);
+        e.setBuffer(lw.esc.buf, lw.esc.off, 1);
+        e.setBuffer(lw.row_esc.buf, lw.row_esc.off, 2);
+        e.setBuffer(dst.buf, dst.off, 3);
+        e.setValue(a, 4);
+        e.dispatchGroups(mtl.Size.of((N + 3) / 4, 1, 1), mtl.Size.of(128, 1, 1));
+    }
+
     pub fn dense(
         p: *const Pipelines,
         e: mtl.ComputeEncoder,
@@ -217,7 +238,7 @@ pub const Pipelines = struct {
             .e_base = lw.e_base,
             .base_pair = lw.base_pair,
         };
-        if (rows >= 9 and rows <= 16 and N > 12288) {
+        if (rows >= 9 and rows <= 16) {
             if (xp_wv) |xp| {
                 const ti: usize = if (rows <= 12) 0 else 1;
                 p.xpackWave(e, x, xp, a);
