@@ -100,16 +100,7 @@ pub const ProbeBackend = struct {
         if (self.measureAllFn) |run_all| return run_all(self.ctx, probe_bytes);
         const ram = try self.measureRamFn(self.ctx, probe_bytes);
         if (!std.math.isFinite(ram.bw_gbps) or ram.bw_gbps <= 0.0) return error.InvalidMeasurement;
-        if (ram.timed_out) {
-            return .{
-                .ram_bw_gbps = ram.bw_gbps,
-                .nvme_bw_gbps = fallback_nvme_bw_gbps,
-                .probe_bytes = probe_bytes,
-                .probed = false,
-                .nvme_direct_io = false,
-                .timed_out = true,
-            };
-        }
+        if (ram.timed_out) return ramTimeoutResult(ram.bw_gbps, probe_bytes);
         const nvme = try self.measureNvmeFn(self.ctx, probe_bytes);
         if (!std.math.isFinite(nvme.bw_gbps) or nvme.bw_gbps <= 0.0) return error.InvalidMeasurement;
         return .{
@@ -211,6 +202,7 @@ pub const RealProbe = struct {
     forced_first_name: ?[]const u8 = null,
     last_created_name_len: usize = 0,
     last_created_name: [64]u8 = undefined,
+    last_worker_detached: bool = false,
 
     pub fn backend(self: *RealProbe) ProbeBackend {
         return .{
@@ -233,6 +225,7 @@ pub const RealProbe = struct {
         const aligned_bytes = std.mem.alignBackward(usize, probe_bytes, cache.direct_alignment);
         if (aligned_bytes < min_probe_bytes) return error.InvalidProbeSize;
         self.last_created_name_len = 0;
+        self.last_worker_detached = false;
 
         if (self.hooks != null) {
             var cancel_flag = std.atomic.Value(bool).init(false);
@@ -292,10 +285,11 @@ pub const RealProbe = struct {
             };
         }
 
-        self.copyCreatedName(job);
+        if (!job.done.isSet()) job.cancel.store(true, .release);
         if (job.done.isSet()) {
-            const outcome = job.outcome;
             thread.join();
+            self.copyCreatedName(job);
+            const outcome = job.outcome;
             job.release();
             if (outcome) |res| {
                 if (elapsedSince(watch_io, null, start_ns) >= self.max_duration_ns and !res.timed_out) {
@@ -308,7 +302,8 @@ pub const RealProbe = struct {
             } else |err| return err;
         }
 
-        job.cancel.store(true, .release);
+        self.copyCreatedName(job);
+        self.last_worker_detached = true;
         thread.detach();
         job.release();
         return fallbackResult(aligned_bytes);
@@ -427,6 +422,10 @@ fn notifyStage(fault_hook: ?IoFaultHook, io: std.Io, stage: IoStage) void {
     if (fault_hook) |fh| if (fh.onStageFn) |cb| cb(fh.ctx, io, stage);
 }
 
+fn ramTimeoutResult(ram_bw_gbps: f64, probe_bytes: usize) ProbeResult {
+    return .{ .ram_bw_gbps = ram_bw_gbps, .nvme_bw_gbps = fallback_nvme_bw_gbps, .probe_bytes = probe_bytes, .probed = false, .nvme_direct_io = false, .timed_out = true };
+}
+
 fn overBudget(ctx: RunCtx, start_ns: u64) bool {
     return ctx.cancel.load(.acquire) or elapsedSince(ctx.io, ctx.hooks, start_ns) >= ctx.max_duration_ns;
 }
@@ -434,16 +433,7 @@ fn overBudget(ctx: RunCtx, start_ns: u64) bool {
 fn runSharedCore(ctx: RunCtx, aligned_bytes: usize) !ProbeResult {
     const start_ns = ctx.start_ns orelse nowNs(ctx.io, ctx.hooks);
     const ram = try runRamCore(ctx, aligned_bytes, start_ns);
-    if (ram.timed_out or overBudget(ctx, start_ns)) {
-        return .{
-            .ram_bw_gbps = ram.bw_gbps,
-            .nvme_bw_gbps = fallback_nvme_bw_gbps,
-            .probe_bytes = aligned_bytes,
-            .probed = false,
-            .nvme_direct_io = false,
-            .timed_out = true,
-        };
-    }
+    if (ram.timed_out or overBudget(ctx, start_ns)) return ramTimeoutResult(ram.bw_gbps, aligned_bytes);
     const nvme = try runNvmeCore(ctx, aligned_bytes, start_ns);
     const expired = nvme.timed_out or overBudget(ctx, start_ns);
     return .{
@@ -457,6 +447,7 @@ fn runSharedCore(ctx: RunCtx, aligned_bytes: usize) !ProbeResult {
 }
 
 fn runRamCore(ctx: RunCtx, probe_bytes: usize, budget_start: u64) !RamSample {
+    if (overBudget(ctx, budget_start)) return .{ .bw_gbps = fallback_ram_bw_gbps, .timed_out = true };
     const src = try ctx.gpa.alignedAlloc(u8, .fromByteUnits(64), probe_bytes);
     defer ctx.gpa.free(src);
     const dst = try ctx.gpa.alignedAlloc(u8, .fromByteUnits(64), probe_bytes);
@@ -501,12 +492,14 @@ fn runRamCore(ctx: RunCtx, probe_bytes: usize, budget_start: u64) !RamSample {
     return .{ .bw_gbps = moved / ns, .timed_out = timed_out };
 }
 
+fn nvmeTimeout(direct_io: bool) NvmeSample {
+    return .{ .bw_gbps = fallback_nvme_bw_gbps, .direct_io = direct_io, .timed_out = true };
+}
+
 fn runNvmeCore(ctx: RunCtx, probe_bytes: usize, budget_start: u64) !NvmeSample {
     const aligned_bytes = std.mem.alignBackward(usize, probe_bytes, cache.direct_alignment);
     if (aligned_bytes == 0) return error.InvalidProbeSize;
-    if (overBudget(ctx, budget_start)) {
-        return .{ .bw_gbps = fallback_nvme_bw_gbps, .direct_io = false, .timed_out = true };
-    }
+    if (overBudget(ctx, budget_start)) return nvmeTimeout(false);
     const buf = try ctx.gpa.alignedAlloc(u8, .fromByteUnits(cache.direct_alignment), aligned_bytes);
     defer ctx.gpa.free(buf);
     for (buf, 0..) |*b, i| b.* = @truncate((i *% 73) ^ 0x5A);
@@ -542,27 +535,22 @@ fn runNvmeCore(ctx: RunCtx, probe_bytes: usize, budget_start: u64) !NvmeSample {
         defer wf.close(ctx.io);
         var written: usize = 0;
         while (written < aligned_bytes) {
-            if (overBudget(ctx, budget_start)) {
-                return .{ .bw_gbps = fallback_nvme_bw_gbps, .direct_io = false, .timed_out = true };
-            }
+            if (overBudget(ctx, budget_start)) return nvmeTimeout(false);
             const step = @min(io_chunk_bytes, aligned_bytes - written);
             try wf.writeStreamingAll(ctx.io, buf[written .. written + step]);
             notifyStage(ctx.fault_hook, ctx.io, .during_setup_write);
             written += step;
             notifyPhase(ctx.hooks, .after_setup_write);
         }
-        if (overBudget(ctx, budget_start)) {
-            return .{ .bw_gbps = fallback_nvme_bw_gbps, .direct_io = false, .timed_out = true };
-        }
+        if (overBudget(ctx, budget_start)) return nvmeTimeout(false);
         notifyStage(ctx.fault_hook, ctx.io, .before_setup_sync);
+        if (overBudget(ctx, budget_start)) return nvmeTimeout(false);
         try wf.sync(ctx.io);
         notifyStage(ctx.fault_hook, ctx.io, .during_setup_sync);
         notifyPhase(ctx.hooks, .after_setup_sync);
     }
 
-    if (overBudget(ctx, budget_start)) {
-        return .{ .bw_gbps = fallback_nvme_bw_gbps, .direct_io = false, .timed_out = true };
-    }
+    if (overBudget(ctx, budget_start)) return nvmeTimeout(false);
 
     var df = try direct_file.DirectFile.openInDir(ctx.io, ctx.dir, name);
     defer df.close(ctx.io);
@@ -577,6 +565,10 @@ fn runNvmeCore(ctx: RunCtx, probe_bytes: usize, budget_start: u64) !NvmeSample {
         }
         const step = @min(io_chunk_bytes, aligned_bytes - total_read);
         notifyStage(ctx.fault_hook, ctx.io, .before_nvme_read);
+        if (overBudget(ctx, budget_start)) {
+            timed_out = true;
+            break;
+        }
         const got = try df.readPositionalAll(ctx.io, buf[total_read .. total_read + step], @intCast(total_read));
         notifyStage(ctx.fault_hook, ctx.io, .during_nvme_read);
         if (got < step) return error.UnexpectedEof;
@@ -588,9 +580,7 @@ fn runNvmeCore(ctx: RunCtx, probe_bytes: usize, budget_start: u64) !NvmeSample {
             break;
         }
     }
-    if (total_read == 0) {
-        return .{ .bw_gbps = fallback_nvme_bw_gbps, .direct_io = df.isDirect(), .timed_out = true };
-    }
+    if (total_read == 0) return nvmeTimeout(df.isDirect());
     const ns: f64 = @floatFromInt(@max(elapsedSince(ctx.io, ctx.hooks, t0), 1));
     const moved: f64 = @floatFromInt(total_read);
     return .{ .bw_gbps = moved / ns, .direct_io = df.isDirect(), .timed_out = timed_out };
