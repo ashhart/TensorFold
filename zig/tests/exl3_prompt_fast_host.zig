@@ -48,7 +48,25 @@ fn frozen(name: []const u8, expected: []const u8, planner: bool) !void {
     var lines = std.mem.splitScalar(u8, text, '\n');
     var in_plan = false;
     var in_h4 = false;
+    var in_routed = false;
+    var in_wide = false;
+    var in_direct32 = false;
     while (lines.next()) |line| {
+        // Refactored narrow loops and the new direct launch are covered by numerical replacement gates.
+        if (planner) {
+            if (std.mem.startsWith(u8, line, "template <uint H, uint W, bool Mul1")) in_routed = true;
+            if (in_routed and std.mem.eql(u8, line, "template <uint H, uint W>")) in_routed = false;
+            if (std.mem.startsWith(u8, line, "template <uint H, bool Mul1")) in_wide = true;
+            if (in_wide and std.mem.eql(u8, line, "template <uint W>")) in_wide = false;
+            if (std.mem.startsWith(u8, line, "#define TF_R32_STEP")) in_direct32 = true;
+            if (std.mem.eql(u8, line, "#undef TF_R32_STEP")) {
+                in_direct32 = false;
+                _ = lines.next();
+                continue;
+            }
+            if (in_routed or in_wide or in_direct32) continue;
+            if (std.mem.indexOf(u8, line, "if (desc.halves == 5u)  { tf_exl3_fast_routed_step") != null) continue;
+        }
         if (std.mem.startsWith(u8, line, "// H4 exact begin:")) in_h4 = true;
         if (std.mem.eql(u8, line, "// H4 exact end.")) {
             in_h4 = false;
@@ -69,7 +87,7 @@ fn frozen(name: []const u8, expected: []const u8, planner: bool) !void {
     try t.expectEqualStrings(expected, &std.fmt.bytesToHex(hash, .lower));
 }
 test "EXL3 fast default: every retained compute body equals literal main" {
-    try frozen("exl3_fast_moe.metal", "d346b621842676c530842f704b14ec98c969bdbeab4a18e03bf6765a671246a0", true);
+    try frozen("exl3_fast_moe.metal", "e0f01abce336cf047bd2dc7c792006ba5147eec2a1b928ac156e64010ffad1e6", true);
     try frozen("exl3_fast_moe128.metal", "2a3e49c69efc6a4537d63b14853f98f91b2d3b670cd87bc2392c44b64e1b2352", false);
 }
 test "EXL3 fast default: every single result bit and unequal lengths are rejected" {

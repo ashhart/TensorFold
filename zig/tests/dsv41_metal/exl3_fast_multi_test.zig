@@ -224,7 +224,7 @@ fn testShape(k: usize, n: usize) !usize {
         _ = try compareCase(&fp, queue, &set, x, routes, ref_buf, got_buf, plan_buf, k, n, rows, mixed[0..rows]);
         cases += 1;
     }
-    std.debug.print("MULTI_ROUTED_0ULP shape k={d} n={d} cases={d} worst_abs=0.0 bits=identical\n", .{ k, n, cases });
+    std.debug.print("multi routed zero ULP shape k={d} n={d} cases={d} worst_abs=0.0 bits=identical\n", .{ k, n, cases });
     return cases;
 }
 
@@ -287,7 +287,7 @@ fn testFallback(k: usize, n: usize) !usize {
         _ = try compareCase(&fp, queue, &set, x, routes, ref_buf, got_buf, plan_buf, k, n, 4, distinct[0..4]);
         cases += 1;
     }
-    std.debug.print("MULTI_ROUTED_FALLBACK k={d} n={d} cases={d} worst_abs=0.0 bits=identical\n", .{ k, n, cases });
+    std.debug.print("multi routed fallback k={d} n={d} cases={d} worst_abs=0.0 bits=identical\n", .{ k, n, cases });
     return cases;
 }
 
@@ -346,7 +346,7 @@ fn testUnalignedAndH8(k: usize, n: usize) !usize {
         _ = try compareCaseBuckets(&fp, queue, &aligned, x, routes, ref_buf, got_buf, plan_buf, k, n, rows, h8[0..rows], .{ 0, 0, 0, 1, 0 });
         cases += 1;
     }
-    std.debug.print("MULTI_ROUTED_UNALIGNED_MOD4_2 k={d} n={d} cases={d} worst_abs=0.0 bits=identical\n", .{ k, n, cases });
+    std.debug.print("multi routed unaligned 2mod4 k={d} n={d} cases={d} worst_abs=0.0 bits=identical\n", .{ k, n, cases });
     return cases;
 }
 
@@ -357,7 +357,7 @@ test "dsv41 metal exl3 fast: coalesced multi-row routed MoE is bit-identical to 
     total += try testShape(1536, 4096);
     total += try testFallback(4096, 1536);
     total += try testUnalignedAndH8(4096, 1536);
-    std.debug.print("MULTI_ROUTED_TOTAL cases={d} worst_abs=0.0\n", .{total});
+    std.debug.print("multi routed total cases={d} worst_abs=0.0\n", .{total});
 }
 
 fn resetSlot(r: *fixture.Rig, to: *const pkg.kv.Slot, from: *const pkg.kv.Slot) !void {
@@ -450,6 +450,6 @@ test "dsv41 metal exl3 fast: colliding-bias layer rows 2,4,8 match rows 1 bit-ex
         for (pre1, pren) |u, v| bit_bad += @intFromBool(@as(u32, @bitCast(u)) != @as(u32, @bitCast(v)));
         try testing.expectEqual(@as(f32, 0.0), max_abs);
         try testing.expectEqual(@as(usize, 0), bit_bad);
-        std.debug.print("LAYER_MULTI_ROWS chunk={d} steps={d} max_abs=0.0 bits=identical\n", .{ chunk, n });
+        std.debug.print("layer multi rows chunk={d} steps={d} max_abs=0.0 bits=identical\n", .{ chunk, n });
     }
 }
