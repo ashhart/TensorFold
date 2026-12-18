@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda(sm_110): add opt-in bit-exact 262K sparse block-union pre-pass (`thor_union`, `TF_THOR_UNION`) (#10358, thanks @mcclanahanaman)
+
 - dsv41(metal): prune top-512 decode index keys past 16,384 via exact chunk bounds (#5110, thanks @BlivionIaG)
 
 - server(router): enforce witnessDenial for scoped keys on completions routes (#10221, thanks @Coinupbtc)
