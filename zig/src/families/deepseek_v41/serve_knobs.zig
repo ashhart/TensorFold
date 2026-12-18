@@ -170,9 +170,18 @@ pub fn streamScratch(cfg: *const Config, limit: i64, rows: i64) u64 {
     return @intCast(most);
 }
 
-pub const PrefillMode = enum { full, replay };
+pub const PrefillMode = enum { full, replay, cone };
 
-/// TF_DSV41_PREFILL: the prompt's prefill mode (full | replay); unset is `full`.
+/// TF_DSV41_PREFILL=cone's refusals: the setting, by name, that the first slice leaves out; else null.
+pub fn coneRefusal(own_prefill: bool, tail: PromptTail, pf4k_on: bool, tbo_on: bool) ?[]const u8 {
+    if (!own_prefill) return "TF_DSV41_OWN_PREFILL=0";
+    if (tail != .verify) return "TF_DSV41_PROMPT_TAIL=prefill";
+    if (pf4k_on) return "TF_DSV41_PF_4K=1";
+    if (tbo_on) return "TF_DSV41_PF_TBO=1";
+    return null;
+}
+
+/// TF_DSV41_PREFILL: the prompt's prefill mode (full | replay | cone, ced.zig); unset is `full`.
 pub fn prefillMode(get: Get) !PrefillMode {
     return @fromBackingInt(@intCast(try @import("sys").environment.value(u8, "TF_DSV41_PREFILL", get("TF_DSV41_PREFILL"), 0)));
 }

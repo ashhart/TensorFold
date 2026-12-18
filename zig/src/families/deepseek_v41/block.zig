@@ -94,6 +94,8 @@ pub const Options = struct {
     mhc_site_rows: i64 = 0,
     /// TF_DSV41_PF_TBO: CED encoder segments two at a time, the second a layer behind on the side stream (`branches`)
     pf_tbo: bool = false,
+    /// "s.ced.*"'s rows: CED replay's ring (ced.ring); TF_DSV41_PREFILL=cone: the decoder's cone (cone.rows)
+    stash_rows: i64 = @import("forward_types.zig").ring,
     /// TF_DSV41_STREAM_RB (0 off; 1 / 2 / 4): the long-context stream top-k as the row-blocked twin `_stream_rb<N>`
     stream_rb: i64 = 0,
     /// TF_DSV41_INDEX_BOUND: decode index scores and top-k as row-bounded twins that stop at each row's visible end

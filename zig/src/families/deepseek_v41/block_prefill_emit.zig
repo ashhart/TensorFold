@@ -81,7 +81,13 @@ pub fn emitPrefill(a: std.mem.Allocator, cfg: *const Config, w: *const block.Wid
 }
 
 fn emitPart(a: std.mem.Allocator, cfg: *const Config, w: *const block.Widths, o: block.Options, layers: []const u32, n: i64, start: i64, head: bool, part: Part) ![]calls.Call {
-    return emitMarked(a, cfg, w, o, layers, n, start, head, part, null);
+    return emitMarked(a, cfg, w, o, layers, n, start, head, part, null, null);
+}
+
+/// TF_DSV41_PREFILL=cone's decoder pass: `n` rows from `start`, every row's window from position `lo` (ced.zig).
+pub fn emitCone(a: std.mem.Allocator, cfg: *const Config, w: *const block.Widths, o: block.Options, layers: []const u32, n: i64, start: i64, lo: i64) ![]calls.Call {
+    if (layers.len == 0 or lo < 0 or lo > start) return error.Unsupported;
+    return emitMarked(a, cfg, w, o, layers, n, start, false, .decoder, null, lo);
 }
 
 pub const tbo_min: i64 = 512; // TF_DSV41_PF_TBO: micro-batches of at least this many rows (smaller run alone)
@@ -160,8 +166,8 @@ pub fn emitTbo(a: std.mem.Allocator, cfg: *const Config, w: *const block.Widths,
     if (o.pool) |pl| if (pl.split) return error.Unsupported;
     var ma: std.ArrayList(usize) = .empty;
     var mb: std.ArrayList(usize) = .empty;
-    const pa = try emitMarked(a, cfg, w, o, layers, na, start, false, .encoder, &ma);
-    const pb = try emitMarked(a, cfg, w, o, layers, nb, start + na, false, .encoder, &mb);
+    const pa = try emitMarked(a, cfg, w, o, layers, na, start, false, .encoder, &ma, null);
+    const pb = try emitMarked(a, cfg, w, o, layers, nb, start + na, false, .encoder, &mb, null);
     if (ma.items.len != mb.items.len) return error.Unsupported;
     // the phases: alternating attention / MoE parts, the last the encoder's end (D's site + compressor)
     const nph = ma.items.len + 1;
@@ -218,7 +224,7 @@ pub fn emitTbo(a: std.mem.Allocator, cfg: *const Config, w: *const block.Widths,
     return out.items;
 }
 
-fn emitMarked(a: std.mem.Allocator, cfg: *const Config, w: *const block.Widths, o: block.Options, layers: []const u32, n: i64, start: i64, head: bool, part: Part, marks: ?*std.ArrayList(usize)) ![]calls.Call {
+fn emitMarked(a: std.mem.Allocator, cfg: *const Config, w: *const block.Widths, o: block.Options, layers: []const u32, n: i64, start: i64, head: bool, part: Part, marks: ?*std.ArrayList(usize), lo: ?i64) ![]calls.Call {
     if (n < 1 or n > o.prefill_rows or n > rowsCap(o)) return error.Unsupported;
     var e: E = .{ .a = a, .cfg = cfg, .w = w, .o = o, .n = n, .start = start, .marks = marks };
     const W: i64 = cfg.window;
@@ -227,7 +233,7 @@ fn emitMarked(a: std.mem.Allocator, cfg: *const Config, w: *const block.Widths, 
     const stage: i64 = @intCast(std.math.ceilPowerOfTwo(u64, @intCast(o.prefill_rows + W - 1)) catch return error.Unsupported);
     const ring = if (staged) stage else 2 * W;
     if (ring < n + W - 1) return error.Unsupported; // attn_pf: the ring must hold the rows and their windows
-    var s: Seg = .{ .e = &e, .staged = staged, .ring = ring, .short = n <= 16, .part = part };
+    var s: Seg = .{ .e = &e, .staged = staged, .ring = ring, .short = n <= 16, .part = part, .lo = lo };
     try s.run(layers, head);
     if (o.holdsDeferred(n)) calls.holdDeferred(e.out.items);
     return e.out.items;

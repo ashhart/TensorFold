@@ -12,6 +12,8 @@ const Config = @import("config.zig").Config;
 // CED replay's programs on the same emitter (TF_DSV41_PREFILL=replay)
 test {
     _ = @import("ced_test.zig");
+    _ = @import("cone.zig");
+    _ = @import("cone_test.zig");
     _ = @import("multi_test.zig");
     _ = @import("pf4k_test.zig");
     _ = @import("pfovl_test.zig");
@@ -82,6 +84,10 @@ test "serve knob readers: PF_DENSE modes, prefill rows, prefetch ahead, prefill 
     try testing.expectEqual(@as(?u32, 1024), try pk.prefillRows(&Fake.get));
     try testing.expect((try pk.prefetchAhead(&Fake.get)));
     try testing.expectEqual(pk.PrefillMode.replay, try pk.prefillMode(&Fake.get));
+    Fake.pairs = &.{.{ "TF_DSV41_PREFILL", "cone" }};
+    try testing.expectEqual(pk.PrefillMode.cone, try pk.prefillMode(&Fake.get));
+    Fake.pairs = &.{.{ "TF_DSV41_PREFILL", "suffix" }};
+    try testing.expectError(error.InvalidEnvironment, pk.prefillMode(&Fake.get));
     Fake.pairs = &.{ .{ "TF_DSV41_PF_DENSE", "fused" }, .{ "TF_DSV41_PF_DENSE_CFG", "3,16" } };
     const p = (try pk.pfDense(aa, testing.io, &Fake.get)).?;
     try testing.expectEqual(@as(?[2]u32, .{ 3, 16 }), p.override);
@@ -277,4 +283,16 @@ test "float linear projections are opt-in" {
     Fake.pairs = &.{.{ "TF_DSV41_FLOAT_LINEAR", " 1 " }};
     try testing.expect((try pk.floatLinear(&Fake.get)));
     Fake.pairs = &.{};
+}
+
+test "the prefill mode joins the TP settings agreement: cuda_model sets family_settings from prefillMode after fromEnv" {
+    const t = std.testing;
+    const src = @embedFile("cuda_model.zig");
+    const from_env = std.mem.indexOf(u8, src, "m.tcfg = try tp.Config.fromEnv();") orelse return error.TestUnexpectedResult;
+    const mode = std.mem.indexOf(u8, src, "const prefill_mode = try @import(\"serve_knobs.zig\").prefillMode(") orelse return error.TestUnexpectedResult;
+    const set = std.mem.indexOf(u8, src, "m.tcfg.family_settings = switch (prefill_mode)") orelse return error.TestUnexpectedResult;
+    const open = std.mem.indexOf(u8, src, "m.session.open(&m.driver, m.tcfg, image)") orelse return error.TestUnexpectedResult;
+    try t.expect(from_env < mode and mode < set and set < open); // set after the env read, before the bootstrap that agrees on it
+    try t.expect(std.mem.indexOf(u8, src, "\"TF_DSV41_PREFILL=\" ++ @tagName(md)") != null);
+    try t.expect(std.mem.indexOf(u8, src, ".full => \"\"") != null); // full leaves the digest as upstream's default (the lever is off)
 }

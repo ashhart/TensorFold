@@ -139,14 +139,14 @@ pub const Sessions = struct {
                 s.bounded_bytes += len;
             }
         }
-        // CED replay: the stash ring (planned in replay mode only; one ring: a prompt's prefill runs on one slot alone)
-        for (ced.roles) |role| if (plan.sizes.get(role)) |len| {
+        // CED replay's stash ring (a prompt's prefill runs on one slot alone); a cone call's entries carry none
+        const replay = pf.state(f).mode == .replay;
+        if (replay) for (ced.roles) |role| if (plan.sizes.get(role)) |len| {
             if (f.runner.addressOf(role) == null) return error.Unbound;
             try list.append(na, .{ .role = role, .len = len });
             s.bounded_bytes += len;
         };
         // full mode with drafts: the drafter's rings; replay mode: the decoder replay rewrites what the drafter reads
-        const replay = pf.state(f).mode == .replay;
         if (!replay and shape.ds_blocks > 0) {
             const rr: u64 = @intCast(dspark_emit.ringRows(f.cfg));
             for (plan.sizes.keys(), plan.sizes.values()) |role, size| {
@@ -405,9 +405,9 @@ pub const Sessions = struct {
     /// sessions.Entry.kind: a prompt's replay point (a turn's end is 0)
     const prompt_kind: u32 = 1;
 
-    /// The entries' tag (sessions.Tag's CED field): replay entries never resume full ones, nor full ones replay's.
-    fn tag(s: *const Sessions) u32 {
-        return if (pf.state(s.f).mode == .replay) ced.tag else ced.tag_fast;
+    /// The entries' tag (sessions.Tag's CED field): replay's, cone's and full mode's entries never resume one another.
+    pub fn tag(s: *const Sessions) u32 {
+        return @import("cone.zig").tagOf(pf.state(s.f).mode);
     }
 
     /// The slot empty, its pages back (a session entry may hold them), its reservation gone.
