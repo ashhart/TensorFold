@@ -1,8 +1,9 @@
-//! tf-inkling2-forward-xpu: Inkling 2's forward on a card: `smoke DIR`, `bar DIR REF PROMPT`, `trace DIR REF PROMPT`.
+//! tf-inkling2-forward-xpu: Inkling 2's forward on a card: smoke, bar, trace, taps, time, chunks, digest, reopen.
 const std = @import("std");
 const r = @import("inkling2_run");
 const open = @import("inkling2_forward_open.zig");
 const bar = @import("inkling2_forward_bar.zig");
+const dig = @import("inkling2_forward_digest.zig");
 const chunks = @import("inkling2_forward_chunks.zig");
 
 const F = open.F;
@@ -20,7 +21,9 @@ pub fn main(init: std.process.Init) !void {
     const is_taps = std.mem.eql(u8, mode, "taps");
     const is_time = std.mem.eql(u8, mode, "time");
     const is_chunks = std.mem.eql(u8, mode, "chunks");
-    const is_bar = is_chunks or is_trace or is_time or is_taps or std.mem.eql(u8, mode, "bar");
+    const is_digest = std.mem.eql(u8, mode, "digest");
+    const is_reopen = std.mem.eql(u8, mode, "reopen");
+    const is_bar = is_digest or is_reopen or is_chunks or is_trace or is_time or is_taps or std.mem.eql(u8, mode, "bar");
     if (!is_bar and !std.mem.eql(u8, mode, "smoke")) return error.Usage;
     const ref = if (is_bar) args.next() orelse return error.Usage else "";
     const prompt = if (is_bar) args.next() orelse return error.Usage else "";
@@ -38,7 +41,9 @@ pub fn main(init: std.process.Init) !void {
     };
     var widest: u32 = 64;
     for (sizes[0..n_sizes]) |s| widest = @max(widest, s);
-    const context: u32 = if (is_bar) @intCast(std.mem.alignForward(usize, ids.len + 64, 256)) else 1024;
+    const fed = if (is_digest) dig.wrap_tokens else ids.len;
+    const context: u32 = if (is_bar) @intCast(std.mem.alignForward(usize, fed + 64, 256)) else 1024;
+    if (is_reopen) return dig.reopen(gpa, io, dir, ordinal, context, ids[0..@min(ids.len, 600)]);
     const o = try open.open(gpa, io, dir, ordinal, context, if (is_chunks) 1 else 2, widest);
     defer o.deinit();
     const t = o.c.text;
@@ -48,6 +53,7 @@ pub fn main(init: std.process.Init) !void {
         const g = try r.glue.Geometry.fromText(t);
         return chunks.run(rg, g.vocab, ids, sizes[0..n_sizes], o.rows);
     }
+    if (is_digest) return dig.queuedReplayed(rg, try r.glue.Geometry.fromText(t), ids);
     if (is_time) return bar.timing(rg, F, io, ids);
     if (is_taps) return bar.taps(rg, io, ref, prompt, ids);
     if (is_trace) return bar.trace(rg, io, ref, prompt, ids);
