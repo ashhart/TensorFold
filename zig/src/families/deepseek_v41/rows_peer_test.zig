@@ -154,7 +154,7 @@ fn rowMultiple(vals: []const i64, rs: []const u32) bool {
 }
 
 /// A grid or integer number a peer's rows scale, by call, place and argument (`every`: that place in each record).
-const RowField = struct { call: []const u8, place: Place, arg: u32 = none, at: u32 = 0, every: u32 = 0 };
+const RowField = struct { call: []const u8, place: Place, arg: u32 = none, at: u32 = 0, every: u32 = 0, optional: bool = false };
 
 /// Every grid or integer field that may follow the rows; any other must keep its R = 1 value at every bucket.
 const row_fields = [_]RowField{
@@ -170,6 +170,7 @@ const row_fields = [_]RowField{
     .{ .call = "_pool_norm", .place = .int, .arg = 5 }, // n
     .{ .call = "_site", .place = .int, .arg = 4 }, // g_rank: n x D
     .{ .call = "_site", .place = .int, .arg = 13 }, // R
+    .{ .call = "tensorfold_exl3_experts_v1.group", .place = .int, .arg = 4, .optional = true }, // n (unfolded)
     .{ .call = "tensorfold_exl3_experts_v1.rot_in", .place = .int, .arg = 7 }, // n
     .{ .call = "tensorfold_exl3_experts_v1.gateup_epilogue", .place = .int, .arg = 6 }, // n
     .{ .call = "tensorfold_exl3_experts_v1.gateup_epilogue", .place = .int, .arg = 7 }, // P: n x slots
@@ -235,12 +236,12 @@ fn sameOverRows(a: std.mem.Allocator, progs: []const []const calls.Call, rs: []c
             if (m.place != x0.num.place or m.arg != x0.num.arg or m.at != x0.num.at) return error.RowKind;
             v.* = m.v;
         }
+        if (same(vals[0..n])) continue;
         if (allowanceOf(name, x0.num)) |kind| {
             for (vals[0..n], rs) |v, r| if (v != want(kind, r)) return error.RowAllowance;
             used[@backingInt(kind)] = true;
             continue;
         }
-        if (same(vals[0..n])) continue;
         if (!rowMultiple(vals[0..n], rs)) return error.RowControl;
         switch (x0.num.place) {
             .shape, .stride, .offset => {},
@@ -294,7 +295,7 @@ test "row mode: a peer's rows change a window's program only in row sizes, the a
     var wide_used: [2]bool = @splat(false);
     try checkRows(a, progs[0..rs.len], rs, &wide_used, &hits);
     try testing.expect(wide_used[@backingInt(Allowed.router_tile)]);
-    for (hits, row_fields) |h, f| if (!h) {
+    for (hits, row_fields) |h, f| if (!h and !f.optional) {
         std.debug.print("row field {s} {t} arg {d} never scales\n", .{ f.call, f.place, f.arg });
         return error.TestUnexpectedResult;
     };
@@ -492,4 +493,41 @@ test "row mode: a selection change beyond its key count, or a key count off its 
         .{ .k = kt, .arg = 7, .x = .{ .i = try intAt(far[kt], 7) + 2 }, .err = error.KeyCount }, // off plan
     };
     for (plants) |pl| try testing.expectError(pl.err, sameOverContext(a, near, try withArg(a, far, pl.k, pl.arg, pl.x), en, ef));
+}
+
+test "row mode: batch.rowOptions pins attention split and router tile across every row bucket (#8506)" {
+    const batch = @import("batch.zig");
+    const fwd = @import("forward.zig");
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const w = try widths(a);
+    var rb: [rowtab.buckets.len]u32 = undefined;
+    const rs = rowBuckets(&rb);
+    var progs: [rowtab.buckets.len][]const calls.Call = undefined;
+    for ([_]bool{ true, false }) |r1| {
+        var f: fwd.Forward = undefined;
+        f.opts = served(r1);
+        f.opts.rows = false;
+        f.opts.mhc_pf_rows = 8;
+        const o = batch.rowOptions(&f);
+        try testing.expect(o.rows and o.batch_invariant and o.mhc_pf_rows == 0);
+        for (rs, progs[0..rs.len]) |R, *p| p.* = try program(a, &w, o, R, 1000);
+        var used: [2]bool = @splat(false);
+        var hits: [row_fields.len]bool = @splat(false);
+        try checkRows(a, progs[0..rs.len], rs, &used, &hits);
+        // Zero peer-dependent attention-split or router-tile switches across buckets 1..16.
+        try testing.expect(!used[@backingInt(Allowed.attn_split)]);
+        try testing.expect(!used[@backingInt(Allowed.router_tile)]);
+        try testing.expect(hits[rowField("tensorfold_exl3_experts_v1.group", .{ .v = 1, .place = .int, .arg = 4 }).?]);
+        for (progs[0..rs.len]) |cs| for (cs) |c| {
+            if (r1 and std.mem.eql(u8, c.name, attn_call)) try testing.expectEqual(@as(i64, 1), c.args[23].arg.i);
+            if (std.mem.eql(u8, c.name, router_call)) {
+                try testing.expectEqual(@as(i64, 1), c.args[10].arg.i);
+                try testing.expectEqual(@as(i64, 2), c.args[11].arg.i);
+                try testing.expectEqual(@as(i64, 0), c.args[12].arg.i);
+                try testing.expectEqual(false, c.args[19].arg.b);
+            }
+        };
+    }
 }

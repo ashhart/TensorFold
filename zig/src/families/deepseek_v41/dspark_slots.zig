@@ -102,10 +102,20 @@ pub const SlotPass = struct {
     pub const scr_mem = scr_acc + 48;
     pub const scr_len = scr_mem + 16 * 48;
 
+    /// Multi-slot DSpark pass options: pin batch-invariant dispatch so slot grouping preserves solo order.
+    pub fn slotOptions(f: *const fwd.Forward) @import("block.zig").Options {
+        var o = f.opts;
+        o.batch_invariant = true;
+        o.preserve_grouped_dense = true;
+        o.mhc_pf_rows = 0;
+        return o;
+    }
+
     /// The roles several-slot passes add to the forward's plan: stacked rings, each pass size's statics and rows.
     pub fn plan(a: std.mem.Allocator, f: *const fwd.Forward, p: *buffers.Plan, nslots: u32, group: u32) !void {
         const n: i64 = f.cfg.dspark_block;
-        for (1..group + 1) |k| try p.add(try emit.emitPassSlots(a, f.cfg, f.widths, f.opts, n, @intCast(k), nslots));
+        const so = slotOptions(f);
+        for (1..group + 1) |k| try p.add(try emit.emitPassSlots(a, f.cfg, f.widths, so, n, @intCast(k), nslots));
         // the overlapped ingests' own scratch, at a row window's most rows a slot
         const ovl = try overlapFromEnv();
         if (ovl) try p.add(try emit.sideRoles(a, try emit.emitIngestAt(a, f.cfg, f.widths, f.opts, rowtab.seg_max, 0, .{ .ring_slots = nslots })));
@@ -191,7 +201,8 @@ pub const SlotPass = struct {
         @memset(x.valid, 0);
         const a = x.arena.allocator();
         x.programs = try a.alloc([]const calls.Call, group);
-        for (x.programs, 1..) |*pg, k| pg.* = try emit.emitPassSlots(a, f.cfg, f.widths, f.opts, @intCast(n), @intCast(k), nslots);
+        const so = slotOptions(f);
+        for (x.programs, 1..) |*pg, k| pg.* = try emit.emitPassSlots(a, f.cfg, f.widths, so, @intCast(n), @intCast(k), nslots);
         const mode = try dsd.modeFromEnv();
         if (mode != .host) {
             const r = f.runner;

@@ -27,6 +27,11 @@ pub fn runOneChain(b: *Batch, sg: iface.Segment, ch: []u32, sampler: ?*samp.GpuS
     if (sg.logprobs) |k| try lp.rows(b.f, 0, ch[0..rows], k, sg.logrows);
 }
 
+/// Caps multi-stream shared forwards at the 16-row decode tile boundary when batch-invariant.
+pub fn packCap(cap: u32, batch_invariant: bool) u32 {
+    return if (batch_invariant) @min(cap, rowtab.seg_max) else cap;
+}
+
 /// Target.window: multi-stream rounds with branched trees reserve primary slots and run with `more = i > 0`.
 pub fn targetWindow(b: *Batch, segments: []const iface.Segment, choices: [][]u32, sampler: ?*samp.GpuSampler, grammar: ?*gg.Masks) !void {
     if (segments.len == 0 or segments.len > 16) return error.Slots;
@@ -70,7 +75,7 @@ pub fn targetWindow(b: *Batch, segments: []const iface.Segment, choices: [][]u32
     }
 
     var ranges: [16][2]usize = undefined;
-    const nf = try rowtab.pack(mix[0..segments.len], b.cap, &ranges);
+    const nf = try rowtab.pack(mix[0..segments.len], packCap(b.cap, batch.rowOptions(b.f).batch_invariant), &ranges);
     var ids: [64]u32 = undefined;
     var picks: [64]u32 = undefined;
     for (ranges[0..nf], 0..) |rg, j| {
