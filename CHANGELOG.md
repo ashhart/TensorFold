@@ -3323,8 +3323,6 @@ Tools: fail closed on incomplete filtered restart checks in exact_restarts. Than
 
 - flashnext(hip): load and serve EXL3 checkpoints behind strict opt-in TF_FLASHNEXT_HIP_EXL3 (thanks @jayleaton)
 
-- MiniMax M3 CUDA: opt-in `--moe-top-k` served routed-expert width, EMNLP 2026 "Watch Your Norms" Eq. 4 zero-training rescaling (selection and norm stay checkpoint-wide; bit-identical when unset).
-
 - metal core: export artifact_resolution and drafter_release so Mac CLI tests compile (thanks @karthikodes)
 
 - Qwen4 CUDA: opt-in EXL3 routed-expert and grouped shared-projection overlap with strict startup flag validation and fail-closed side-stream completion checks (off by default). Thanks to @aakaash9.
