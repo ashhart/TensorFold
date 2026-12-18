@@ -84,7 +84,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     reclaim.addImport("glm_pair", paired);
     const reclaim_step = b.step("test-learn-reclaim-host", "CLI and environment policy through Rows, Imprint and GLM paired disk accounting");
     reclaim_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = reclaim, .filters = &.{"learn reclaim:"} })).step);
-    reclaim_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "stable profile:", "parse and capabilities share the table", "learned disk floor parses once", "an engine is asked for what the flags say", "--spill-gib asks the engine", "prompt cache disk:", "prompt precision: parsing" } })).step);
+    reclaim_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "stable profile:", "parse and capabilities share the table", "learned disk floor parses once", "an engine is asked for what the flags say", "--spill-gib asks the engine", "--moe-top-k:", "prompt cache disk:", "prompt precision: parsing" } })).step);
     reclaim_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native_modules.api, .filters = &.{"prompt_imprint_test."} })).step);
     b.step("test-responses-owner-host", "Stored and running Responses stay with their creating API key").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "Responses owner:", "a whole response keeps", "the cancel route's path", "a held name", "with API keys only", "auth scopes:" } })).step);
     const owner_socket = b.addTest(.{ .root_module = server_tests, .filters = &.{"Responses owner socket:"} });
