@@ -360,8 +360,7 @@ Both readers write block text in one Markdown flavour, the one Mistral's page Ma
 
 ### Pages and budgets
 
-- Images are PNG, JPEG, WebP, GIF, BMP or TIFF, one page each, up to the 32 MiB body limit and the reader's decoded-pixel limit:
-  GIFs use their first frame; BMP is uncompressed 24/32-bit and TIFF is baseline uncompressed 8-bit grayscale, RGB or RGBA.
+- Images are PNG, JPEG or WebP, one page each, up to the 32 MiB body limit and the reader's decoded-pixel limit:
   16 megapixels and 8192 pixels a side for dots.mocr, 32 megapixels for GLM-OCR; a larger image is bad input. An
   image whose header and decoded pixels disagree is refused as bad input.
 - PDFs need `--vision-pdf`. PDFium renders each selected page at up to 144 DPI, at most 2048 pixels a side and
