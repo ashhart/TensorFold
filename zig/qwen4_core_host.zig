@@ -1,5 +1,6 @@
 //! Minimal shader-free public core surface for the Qwen4 host fixtures.
 pub const safetensors = @import("src/core/safetensors.zig");
+pub const joint_schema = @import("src/core/joint_schema/joint_schema.zig");
 pub const checkpoint = @import("src/core/checkpoint.zig");
 pub const Checkpoint = checkpoint.Checkpoint;
 pub const checkpoint_host = checkpoint; // the DFlash2 drafter binding reads it under the engine module's name
