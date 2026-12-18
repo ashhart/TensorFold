@@ -57,7 +57,7 @@ fn rowPath(f: *const Fixture, y: *[rows * n]u16) void {
 
 const Plant = enum { none, tile_order, stride_64 };
 
-/// tf_lane_reg at TF_BITS 8 (gemma4/lane_projection.metal), line for line: fetch, unpack, product, two FMAs, store.
+/// tf_lane_reg at TF_BITS 8 (core/lane_projection.metal), line for line: fetch, unpack, product, two FMAs, store.
 fn regLane(f: *const Fixture, y: *[rows * n]u16, written: *[rows * n]u8, plant: Plant) !void {
     const l = lane.Layout{ .n = n, .k = k, .format = .{ .bits = 8, .group = 64 }, .reg = true, .precompute_sums = true };
     var w: [n * k / 4]u32 = undefined;

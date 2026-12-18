@@ -275,3 +275,17 @@ test "Kimi and DeepSeek-V4.1 MXFP4 experts share core/fp4_e8m0.h and core/mxfp4_
     try std.testing.expect(std.mem.indexOf(u8, dsv41.experts, "#include \"../core/mxfp4_experts.h\"\n") != null);
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(std.testing.io, "zig/kernels/metal/deepseek_v41/experts_kimi.metal", .{}));
 }
+
+test "Gemma 4 fused lane projection folds into core without duplicate file" {
+    const core_lane = @embedFile("core/lane_projection.metal");
+    for ([_][]const u8{
+        "#ifdef TF_FUSED",
+        "#ifdef TF_EPILOGUE",
+        "#ifndef TF_TPT",
+        "#if TF_INLINE_SUMS",
+        "#if TF_ROW_BLOCKS",
+    }) |tok| {
+        try std.testing.expect(std.mem.indexOf(u8, core_lane, tok) != null);
+    }
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(std.testing.io, "zig/kernels/metal/gemma4/lane_projection.metal", .{}));
+}
