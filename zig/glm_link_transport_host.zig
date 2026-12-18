@@ -247,8 +247,11 @@ test "GLM link transport: Kind.draft_shared carries a 3-stream round in one broa
     // Unknown slots pass through the codec, then the engine refuses them before any device operation.
     var unknown: @import("glm").engine.Engine = undefined;
     unknown.mtp = true;
+    unknown.has_drafter = false;
     unknown.seqs = .empty;
     try t.expectError(error.UnknownSlot, unknown.draftShared(dec));
+    unknown.has_drafter = true;
+    try t.expectError(error.NoDraftHead, unknown.draftShared(dec));
     try t.expectEqual(@as(usize, 0), dec[1].depth);
     for ([_]u32{ 16, 17, 255 }) |depth| {
         const saved = got[1];

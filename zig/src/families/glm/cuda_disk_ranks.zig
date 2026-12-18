@@ -15,7 +15,7 @@ const kind = @backingInt(follow.Kind.disk); // each op crosses the follow link a
 
 /// This rank's image shape (every sequence of the engine has the same).
 pub fn shape(e: *const Engine) !image.Shape {
-    return image.Shape.of(&e.cur.st, &e.c, e.capacity, e.mtp);
+    return image.Shape.of(&e.cur.st, &e.c, e.capacity, e.mtpHead());
 }
 
 /// The words of a kept state on this rank: its position, head rows, ring bases, KDA copy bits and layout (unsplit).

@@ -108,7 +108,7 @@ pub fn mtpMode(f: *const fw.Forward, ids: []const i32, hidden: []const u64, prop
 
 /// Refuse malformed cohorts before any bind, keep, cache update or device enqueue.
 pub fn validate(e: *const Engine, parts: []const DraftPart) !void {
-    if (!e.mtp) return error.NoDraftHead;
+    if (!e.mtpHead()) return error.NoDraftHead;
     if (parts.len == 0 or parts.len > engine.max_shared) return error.WindowTooWide;
     var rows: usize = 0;
     for (parts, 0..) |p, i| {
@@ -137,7 +137,8 @@ pub fn validate(e: *const Engine, parts: []const DraftPart) !void {
         if (at > st.capacity or grow > st.capacity - at) return error.PastCapacity;
     }
     if (e.w.mtp == null) return error.NoMtpHead;
-    if (e.bm.prefill or rows > e.bm.rows) return error.BadWindow;
+    const bm = if (e.bm) |*b| b else return error.NoDraftHead;
+    if (bm.prefill or rows > bm.rows) return error.BadWindow;
 }
 
 /// Segmented MTP absorb and chained level draws across `parts` on this TP rank.
@@ -170,20 +171,21 @@ pub fn draftShared(e: *Engine, parts: []const DraftPart) !void {
     var d0: usize = 0;
     while (d0 < parts.len and parts[order[d0]].depth > 0) : (d0 += 1) {}
     const D = e.c.hidden;
+    const bm = if (e.bm) |*b| b else return error.NoDraftHead;
     var one: [1]fw.Rank = undefined;
-    var f = e.view(&e.bm, &one);
+    var f = e.view(bm, &one);
     var segs: [engine.max_shared]fw.Seg = undefined;
     var ids_buf: [fw.window_rows]u32 = undefined;
     var rows: usize = 0;
     for (order[0..parts.len], 0..) |idx, i| {
         const p = parts[idx];
-        try e.copy(e.bm.hin + rows * D * 2, hiddens[idx], p.follow.len * D * 2);
+        try e.copy(bm.hin + rows * D * 2, hiddens[idx], p.follow.len * D * 2);
         @memcpy(ids_buf[rows..][0..p.follow.len], p.follow);
         segs[i] = .{ .st = &seqs[idx].st, .row0 = rows, .rows = p.follow.len, .propose = p.depth > 0, .image_slot = p.slot };
         rows += p.follow.len;
     }
-    one[0] = .{ .w = &e.w, .st = segs[0].st, .b = &e.bm, .segs = segs[0..parts.len] };
-    try f.mtpMode(@ptrCast(ids_buf[0..rows]), &.{e.bm.hin}, max_depth > 0);
+    one[0] = .{ .w = &e.w, .st = segs[0].st, .b = bm, .segs = segs[0..parts.len] };
+    try f.mtpMode(@ptrCast(ids_buf[0..rows]), &.{bm.hin}, max_depth > 0);
     for (segs[0..parts.len]) |g| try g.st.setMtpLen(e.stream, g.st.mtp_len + g.rows);
     if (max_depth == 0) {
         if (e.images) |v| try v.activate(e.slot);
@@ -192,7 +194,7 @@ pub fn draftShared(e: *Engine, parts: []const DraftPart) !void {
     var live = d0;
     for (0..max_depth) |j| {
         while (live > 0 and parts[order[live - 1]].depth <= j) : (live -= 1) {}
-        try drawLevel(e, e.bm.logits, order[0..live], parts, &seqs, j);
+        try drawLevel(e, bm.logits, order[0..live], parts, &seqs, j);
         var next_live = live;
         while (next_live > 0 and parts[order[next_live - 1]].depth <= j + 1) : (next_live -= 1) {}
         if (next_live > 0) {
@@ -200,8 +202,8 @@ pub fn draftShared(e: *Engine, parts: []const DraftPart) !void {
                 ids_buf[r] = parts[idx].out[j];
                 segs[r] = .{ .st = &seqs[idx].st, .row0 = r, .rows = 1, .propose = true, .image_slot = parts[idx].slot };
             }
-            one[0] = .{ .w = &e.w, .st = segs[0].st, .b = &e.bm, .segs = segs[0..next_live] };
-            try f.mtp(@ptrCast(ids_buf[0..next_live]), &.{e.bm.fnormed});
+            one[0] = .{ .w = &e.w, .st = segs[0].st, .b = bm, .segs = segs[0..next_live] };
+            try f.mtp(@ptrCast(ids_buf[0..next_live]), &.{bm.fnormed});
             for (order[0..next_live]) |idx| {
                 try seqs[idx].st.setMtpLen(e.stream, seqs[idx].st.mtp_len + 1);
                 seqs[idx].in_head += 1;

@@ -30,7 +30,7 @@ test "GLM snapshots: a short prefix fits 4 GiB even with a 524288-token configur
     e.local = &.{};
     e.share_pages = false;
     e.c = w.config;
-    e.mtp, e.snap_drafter = .{ true, false }; // the MTP head, no DFlash2 ring (cuda_drafter_snap)
+    e.mtp, e.has_drafter, e.snap_drafter = .{ true, false, false }; // the MTP head, no DFlash2 ring (cuda_drafter_snap)
     e.resident_snaps = false; // this sizing case measures full copies
     e.capacity = seq.st.capacity;
     for ([_]u32{ 2048, 34816, 266240 }) |at| {
@@ -419,7 +419,7 @@ test "GLM snapshots: 0.3 GiB fits the first default TP2 prefix at 256K but not a
     e.cur = &seq;
     e.local = &.{};
     e.c = w.config;
-    e.mtp, e.snap_drafter = .{ true, false }; // the MTP head, no DFlash2 ring (cuda_drafter_snap)
+    e.mtp, e.has_drafter, e.snap_drafter = .{ true, false, false }; // the MTP head, no DFlash2 ring (cuda_drafter_snap)
     e.resident_snaps = false; // this sizing case measures full copies
     e.capacity = seq.st.capacity;
     const minimum = glm.native.snap_min_bytes(&e);
@@ -546,4 +546,40 @@ test "GLM snapshots: with the engine's own sequence on pages too, a prefix's siz
 test "GLM snapshots: TF_KV_SHARE's adapter reads GLM's decls as the store it replaced: the 2,048 grid, a lookahead of 1" {
     const r = adapter.cacheRules(glm.native);
     try std.testing.expect(r.planned and r.grid == 2048 and r.lookahead == 1 and r.min_prompt == 0 and r.warm == .off and !r.fork);
+}
+
+test "GLM snapshots: has_drafter omits the MTP head from bytes, keepAs, restore and seal" {
+    var d = rec.init();
+    var f: Fixture = undefined;
+    try f.init(&d, 0, 2, true);
+    defer f.deinit();
+    try glm.snapshots.prepare(&f.e, 64 << 20);
+    try f.mark(4096, 4096, 0x33);
+    try glm.snapshots.keepAs(&f.e, 10);
+    const len_with_mtp = f.e.snaps.get(10).?.len;
+    glm.snapshots.drop(&f.e, 10);
+    f.e.mtp = false;
+    const without_mtp = glm.snapshots.bytes(&f.e, 4096);
+    f.e.resident_snaps = true;
+    const resident_without_mtp = glm.snapshots.residentBytes(&f.e, 4096);
+    f.e.mtp = true;
+    f.e.has_drafter = true;
+    try t.expectEqual(resident_without_mtp, glm.snapshots.residentBytes(&f.e, 4096));
+    f.e.resident_snaps = false;
+    try t.expectEqual(without_mtp, glm.snapshots.bytes(&f.e, 4096));
+    f.seq.st.deinit();
+    f.seq.st = try glm.forward.State.make(t.allocator, &d, &f.w, 16448, false, null, false);
+    try f.mark(4096, 0, 0x5a);
+    const saved = try t.allocator.dupe(u8, rec.bytes(f.seq.st.arena.buf.ptr, f.seq.st.arena.buf.len));
+    defer t.allocator.free(saved);
+    const exact_plan = try glm.snapshots.layout.Plan.init(&f.seq.st, &f.e.c, 4096, null, 0);
+    try glm.snapshots.keepAs(&f.e, 1);
+    try t.expectEqual(exact_plan.len, f.e.snaps.get(1).?.len);
+    try t.expect(f.e.snaps.get(1).?.len < len_with_mtp);
+    try f.mark(1024, 0, 0xa5);
+    try glm.snapshots.restore(&f.e, 1);
+    try f.expectPrefix(saved, 4096, 0);
+    try glm.snapshots.blankAs(&f.e, 2, 4096);
+    try t.expectError(error.DiskWords, glm.snapshots.seal(&f.e, 2, 1, .{ 4096, 0 }, 0));
+    try glm.snapshots.seal(&f.e, 2, 0, .{ 4096, 0 }, 0);
 }

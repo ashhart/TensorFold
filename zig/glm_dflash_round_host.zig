@@ -112,7 +112,7 @@ fn bf16(n: usize, k: usize) glm.dflash.Lin {
     return .{ .bf16 = .{ .w = 0, .n = n, .k = k } };
 }
 
-fn recordRound(one_sync: bool) !Round {
+fn recordRound(one_sync: bool, standalone_draft_head: bool) !Round {
     const g = t.allocator;
     const pred = try g.alloc(u16, 19 * glm.dflash.RANK);
     defer g.free(pred);
@@ -172,14 +172,21 @@ fn recordRound(one_sync: bool) !Round {
         e.settings.dflash2_one_sync = one_sync;
     }
     e.w.embed = 0;
-    e.w.mtp = .{
-        .enorm = 0,
-        .hnorm = 0,
-        .eh = 0,
-        .norm = 0,
-        .layer = undefined,
-        .draft = .{ .q4 = .{ .w = 0, .s = 0, .b = 0, .n = 77440, .npad = 77440, .k = 4096 } },
-    };
+    const draft_head: glm.tfq3.DraftHead = .{ .q4 = .{ .w = 0, .s = 0, .b = 0, .n = 77440, .npad = 77440, .k = 4096 } };
+    if (standalone_draft_head) {
+        e.w.draft_head = draft_head;
+        e.w.mtp = null;
+    } else {
+        e.w.draft_head = null;
+        e.w.mtp = .{
+            .enorm = 0,
+            .hnorm = 0,
+            .eh = 0,
+            .norm = 0,
+            .layer = undefined,
+            .draft = draft_head,
+        };
+    }
     inline for (@typeInfo(glm.glue.Kernels).@"struct".field_names, 1..) |name, i| {
         @field(e.m.glue, name) = .{ .d = &d, .handle = @ptrFromInt(i) };
     }
@@ -268,8 +275,8 @@ fn expectCompleteRound(round: *const Round, expected_operations: []const Operati
 }
 
 test "glm dflash round: actual TP2 draft keeps bytes and proposals with one opt-in wait" {
-    const before = try recordRound(false);
-    const after = try recordRound(true);
+    const before = try recordRound(false, false);
+    const after = try recordRound(true, false);
     try expectCompleteRound(&before, &.{ .candidate_wait, .candidate_copy, .hidden_wait, .hidden_copy });
     try expectCompleteRound(&after, &.{ .candidate_wait, .candidate_copy, .hidden_copy });
     try t.expectEqualSlices(u8, std.mem.sliceAsBytes(&before.cand), std.mem.sliceAsBytes(&after.cand));
@@ -278,4 +285,14 @@ test "glm dflash round: actual TP2 draft keeps bytes and proposals with one opt-
     try t.expectEqualSlices(u8, std.mem.sliceAsBytes(&before.probs), std.mem.sliceAsBytes(&after.probs));
     try t.expectEqual(@as(usize, 2), before.syncs);
     try t.expectEqual(@as(usize, 1), after.syncs);
+}
+
+test "glm dflash round: standalone draft_head runs without loading MTP layer weights" {
+    const with_mtp = try recordRound(false, false);
+    const draft_only = try recordRound(false, true);
+    try expectCompleteRound(&draft_only, &.{ .candidate_wait, .candidate_copy, .hidden_wait, .hidden_copy });
+    try t.expectEqualSlices(u8, std.mem.sliceAsBytes(&with_mtp.cand), std.mem.sliceAsBytes(&draft_only.cand));
+    try t.expectEqualSlices(u8, std.mem.sliceAsBytes(&with_mtp.gh), std.mem.sliceAsBytes(&draft_only.gh));
+    try t.expectEqualSlices(u8, std.mem.sliceAsBytes(&with_mtp.out), std.mem.sliceAsBytes(&draft_only.out));
+    try t.expectEqualSlices(u8, std.mem.sliceAsBytes(&with_mtp.probs), std.mem.sliceAsBytes(&draft_only.probs));
 }
