@@ -112,7 +112,7 @@ pub const Host = struct {
     closing: bool = false,
     broken: bool = false,
 
-    const vtable: api.Engine.VTable = .{
+    pub const vtable: api.Engine.VTable = .{
         .info = info,
         .submit = submitText,
         .submit_image = submitImage,
@@ -191,6 +191,36 @@ pub const Host = struct {
         return .{ .active = used.device, .pinned = used.host, .peak = used.peak };
     }
 
+    /// Whether `slot` was cancelled, the host is draining, or a previous device failure stopped serving.
+    pub fn stopped(h: *Host, slot: usize) bool {
+        h.lock();
+        defer h.unlock();
+        return h.cancelled[slot] or h.closing or h.broken;
+    }
+
+    pub fn checkStop(h: *Host, slot: usize) error{Cancelled}!void {
+        if (h.stopped(slot)) return error.Cancelled;
+    }
+
+    pub fn complete(h: *Host, slot: usize, outcome: anyerror!void) void {
+        outcome catch |e| {
+            if (e == error.Cancelled) {
+                h.finish(slot, .cancelled, "");
+                return;
+            }
+            h.fail(slot, e);
+            return;
+        };
+        h.finish(slot, .stop, "");
+    }
+
+    pub fn runDenoiseSteps(h: *Host, slot: usize, steps: u32, step_fn: anytype) !void {
+        for (0..steps) |s_idx| {
+            try h.checkStop(slot);
+            try step_fn.run(s_idx);
+        }
+    }
+
     fn run(h: *Host) void {
         h.ctx.makeCurrent() catch |e| {
             h.lock();
@@ -216,11 +246,7 @@ pub const Host = struct {
                 h.finish(slot, if (broken) .failed else .cancelled, if (broken) "the picture engine failed earlier" else "");
                 continue;
             }
-            h.processJob(slot) catch |e| {
-                h.fail(slot, e);
-                continue;
-            };
-            h.finish(slot, .stop, "");
+            h.complete(slot, h.processJob(slot));
         }
     }
 
@@ -281,9 +307,12 @@ pub const Host = struct {
         defer arena_state.deinit();
         const a = arena_state.allocator();
 
+        try h.checkStop(slot);
         const do_cfg = r.guidance > 1.001;
         const emb_c = try h.encodeCached(r.prompt);
+        try h.checkStop(slot);
         const emb_u: ?[]const u16 = if (do_cfg) (if (r.negative.len == 0) h.empty else try h.encodeCached(r.negative)) else null;
+        try h.checkStop(slot);
 
         const lh: usize = r.height / qi.config.pixels_per_row;
         const lw: usize = r.width / qi.config.pixels_per_row;
@@ -293,21 +322,41 @@ pub const Host = struct {
         const pref = try h.model.preparePrefixes(emb_c, emb_u, lh, lw);
         const len_c = pref.cond;
         const len_u = pref.uncond;
+        if (h.stopped(slot)) {
+            h.model.stream.synchronize() catch {};
+            return error.Cancelled;
+        }
 
         const host_x = try a.alloc(u16, n_elem);
         fillNormalBf16(r.seed, host_x);
         var x_dev = try cuda.DeviceBuffer.fromHost(&h.driver, std.mem.sliceAsBytes(host_x));
         defer x_dev.free();
+        defer h.model.stream.synchronize() catch {};
 
         const sigmas = try qi.simpleFluxSigmas(a, r.steps, 0.69);
-        for (0..r.steps) |s_idx| {
-            const t_bf16 = bf16ToF32(f32ToBf16(bf16ToF32(f32ToBf16(sigmas[s_idx] * 1000.0)) / 1000.0));
-            try h.model.forwardStep(x_dev.ptr, t_bf16, lh, lw, len_c, len_u);
-            try h.model.eulerStep(x_dev.ptr, n_tok, r.guidance, sigmas[s_idx + 1] - sigmas[s_idx], do_cfg);
-        }
+        const Stepper = struct {
+            host: *Host,
+            x_ptr: u64,
+            sigmas: []const f32,
+            lh: usize,
+            lw: usize,
+            len_c: usize,
+            len_u: usize,
+            n_tok: usize,
+            guidance: f32,
+            do_cfg: bool,
+            fn run(st: @This(), s_idx: usize) !void {
+                const t_bf16 = bf16ToF32(f32ToBf16(bf16ToF32(f32ToBf16(st.sigmas[s_idx] * 1000.0)) / 1000.0));
+                try st.host.model.forwardStep(st.x_ptr, t_bf16, st.lh, st.lw, st.len_c, st.len_u);
+                try st.host.model.eulerStep(st.x_ptr, st.n_tok, st.guidance, st.sigmas[s_idx + 1] - st.sigmas[s_idx], st.do_cfg);
+            }
+        };
+        try h.runDenoiseSteps(slot, r.steps, Stepper{ .host = h, .x_ptr = x_dev.ptr, .sigmas = sigmas, .lh = lh, .lw = lw, .len_c = len_c, .len_u = len_u, .n_tok = n_tok, .guidance = r.guidance, .do_cfg = do_cfg });
         try h.model.stream.synchronize();
+        try h.checkStop(slot);
 
         const rgb = try h.vae.decodeRgb(a, x_dev.ptr, lh, lw);
+        try h.checkStop(slot);
         const png_bytes = try qi.png.encode(r.alloc, rgb, r.width, r.height);
         defer r.alloc.free(png_bytes);
         try r.png.appendSlice(r.alloc, png_bytes);

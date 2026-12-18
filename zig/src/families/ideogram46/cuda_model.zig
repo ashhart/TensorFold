@@ -20,7 +20,7 @@ pub fn seconds() f64 {
     return @as(f64, @floatFromInt(ts.sec)) + @as(f64, @floatFromInt(ts.nsec)) * 1e-9;
 }
 
-const QuantState = struct {
+pub const QuantState = struct {
     qk: fp4.QuantKernels,
     fp4_gemms: fp4.Fp4Gemms,
     delayed_amax_buf: cuda.DeviceBuffer,
@@ -115,82 +115,64 @@ pub const Model = struct {
     final_out: cuda.DeviceBuffer,
     v_f32_dev: cuda.DeviceBuffer,
 
+    /// Allocate `Model` at its final heap address before any `&m.gemms.lt` reference is taken.
+    pub fn initHeapShell(gpa: std.mem.Allocator, d: *const cuda.Driver) !*Model {
+        const empty = diff.scratch.empty(d);
+        const m = try gpa.create(Model);
+        m.* = undefined;
+        m.gpa = gpa;
+        m.d = d;
+        m.quant = null;
+        m.max_l = 0;
+        m.max_cond = 0;
+        m.max_n_tok = 0;
+        m.prepared_cond = 0;
+        m.prepared_l = 0;
+        m.step_has_delayed_amax = false;
+        m.amax_ping = 0;
+        const info = @typeInfo(Model).@"struct";
+        inline for (info.field_names, info.field_types) |name, T| {
+            if (T == cuda.DeviceBuffer) @field(m.*, name) = empty;
+        }
+        return m;
+    }
+
+    /// Rebind every cached cuBLASLt and NVFP4 owner pointer to `m.gemms.lt`.
+    pub fn rebindOwnerPointers(m: *Model) void {
+        var git = m.gemms.plans.valueIterator();
+        while (git.next()) |plan| plan.lt = &m.gemms.lt;
+        if (m.quant) |*q| {
+            q.fp4_gemms.lt = &m.gemms.lt;
+            var fit = q.fp4_gemms.plans.valueIterator();
+            while (fit.next()) |plan| plan.lt = &m.gemms.lt;
+        }
+    }
+
     pub fn load(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dit_dir: []const u8, precision: fp4.Precision) !*Model {
         const d = ctx.d;
-        var stream = try cuda.Stream.init(d, true);
-        errdefer stream.deinit();
-        var k = try ks.Kernels.load(d);
-        errdefer k.unload();
-        var gemms = try cuda.vit.Gemms.init(gpa, d);
-        errdefer gemms.deinit();
-        var quant: ?QuantState = if (precision != .bf16) try QuantState.init(gpa, ctx, &gemms.lt) else null;
-        errdefer if (quant) |*q| q.deinit();
+        const m = try initHeapShell(gpa, d);
+        errdefer gpa.destroy(m);
 
-        const qk_ptr: ?*const fp4.QuantKernels = if (quant) |*q| &q.qk else null;
-        const weights = try wts.load(gpa, io, d, stream, dit_dir, precision, qk_ptr);
-        errdefer weights.deinit();
+        m.stream = try cuda.Stream.init(d, true);
+        errdefer m.stream.deinit();
+        m.k = try ks.Kernels.load(d);
+        errdefer m.k.unload();
+        m.gemms = try cuda.vit.Gemms.init(gpa, d);
+        errdefer m.gemms.deinit();
+        m.quant = if (precision != .bf16) try QuantState.init(gpa, ctx, &m.gemms.lt) else null;
+        errdefer if (m.quant) |*q| q.deinit();
+
+        const qk_ptr: ?*const fp4.QuantKernels = if (m.quant) |*q| &q.qk else null;
+        m.w = try wts.load(gpa, io, d, m.stream, dit_dir, precision, qk_ptr);
+        errdefer m.w.deinit();
+        rebindOwnerPointers(m);
+        errdefer m.freeFixedBuffers();
 
         var inv_freq: [cfg.rope_half]f32 = undefined;
         for (0..cfg.rope_half) |j| {
             const p = @as(f64, @floatFromInt(2 * j)) / @as(f64, @floatFromInt(D));
             inv_freq[j] = @floatCast(1.0 / std.math.pow(f64, cfg.rope_theta, p));
         }
-
-        const empty = diff.scratch.empty(d);
-        const m = try gpa.create(Model);
-        errdefer gpa.destroy(m);
-        m.* = .{
-            .gpa = gpa,
-            .d = d,
-            .stream = stream,
-            .k = k,
-            .gemms = gemms,
-            .quant = quant,
-            .w = weights,
-            .inv_freq_buf = empty,
-            .t_emb_in = empty,
-            .t_mlp_1 = empty,
-            .t_mlp_2 = empty,
-            .adaln_in = empty,
-            .adaln_silu = empty,
-            .mod_buf = empty,
-            .final_scale = empty,
-            .fp4_q_buf = empty,
-            .fp4_s_buf = empty,
-            .llm_feat_dev = empty,
-            .llm_norm_dev = empty,
-            .llm_proj_dev = empty,
-            .ind_dev = empty,
-            .pos_ids_dev = empty,
-            .cos_dev = empty,
-            .sin_dev = empty,
-            .ref_lat_f32_dev = empty,
-            .ref_lat_bf16_dev = empty,
-            .ref_proj_dev = empty,
-            .cond_bias_dev = empty,
-            .z_f32_dev = empty,
-            .x_lat_dev = empty,
-            .x_proj_dev = empty,
-            .h_buf = empty,
-            .xn_buf = empty,
-            .qkv_buf = empty,
-            .q_buf = empty,
-            .k_buf = empty,
-            .v_buf = empty,
-            .k_fp8_buf = empty,
-            .k_sc_buf = empty,
-            .v_fp8_buf = empty,
-            .v_sc_buf = empty,
-            .attn_out = empty,
-            .proj_buf = empty,
-            .w13_out_buf = empty,
-            .act_buf = empty,
-            .final_norm_out = empty,
-            .final_out = empty,
-            .v_f32_dev = empty,
-        };
-        if (m.quant) |*q| q.fp4_gemms.lt = &m.gemms.lt;
-        errdefer m.freeFixedBuffers();
 
         m.inv_freq_buf = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(&inv_freq));
         m.t_emb_in = try cuda.DeviceBuffer.alloc(d, H * 2);
@@ -528,46 +510,61 @@ pub const Model = struct {
         try ks.addBias(&m.k, m.stream, m.w.final_lin_b, m.final_out.ptr, l_total, cfg.in_channels);
     }
 
-    pub fn runDiffusion(
-        m: *Model,
-        z0_f32: []align(1) const f32,
-        t_pairs: []const [2]f32,
-        cond_len: usize,
-        l_total: usize,
-        v0_out_host: ?[]f32,
-        z_final_out_host: []f32,
-        layer0_dump_host: ?[]f32,
-    ) !void {
+    pub const CancelCheck = struct {
+        ctx: *anyopaque,
+        cancelled: *const fn (*anyopaque) bool,
+
+        pub fn isCancelled(cc: ?CancelCheck) bool {
+            return if (cc) |c| c.cancelled(c.ctx) else false;
+        }
+    };
+
+    pub fn runStepLoop(steps: usize, cancel_check: ?CancelCheck, step: anytype) !void {
+        for (0..steps) |step_idx| {
+            if (CancelCheck.isCancelled(cancel_check)) return error.Cancelled;
+            try step.run(step_idx);
+        }
+    }
+
+    pub fn runDiffusion(m: *Model, z0_f32: []align(1) const f32, t_pairs: []const [2]f32, cond_len: usize, l_total: usize, v0_out_host: ?[]f32, z_final_out_host: []f32, layer0_dump_host: ?[]f32) !void {
+        return m.runDiffusionCancelable(z0_f32, t_pairs, cond_len, l_total, v0_out_host, z_final_out_host, layer0_dump_host, null);
+    }
+
+    pub fn runDiffusionCancelable(m: *Model, z0_f32: []align(1) const f32, t_pairs: []const [2]f32, cond_len: usize, l_total: usize, v0_out_host: ?[]f32, z_final_out_host: []f32, layer0_dump_host: ?[]f32, cancel_check: ?CancelCheck) !void {
         if (cond_len == 0 or cond_len >= l_total or t_pairs.len == 0) return error.InvalidShape;
         if (cond_len != m.prepared_cond or l_total != m.prepared_l) return error.InvalidShape;
         const n_tok = l_total - cond_len;
         const need = try diff.scratch.checkedMul(n_tok, cfg.in_channels);
         if (z0_f32.len != need or z_final_out_host.len != need) return error.InvalidShape;
         if (v0_out_host) |v0| if (v0.len != need) return error.InvalidShape;
+        if (CancelCheck.isCancelled(cancel_check)) return error.Cancelled;
 
         m.step_has_delayed_amax = false;
         m.amax_ping = 0;
         try m.z_f32_dev.uploadAsync(0, std.mem.sliceAsBytes(z0_f32), m.stream.handle);
+        defer m.stream.synchronize() catch {};
 
-        for (t_pairs, 0..) |pair, step_idx| {
-            const delta = pair[1] - pair[0];
-            try m.forwardStep(pair[0], cond_len, l_total, if (step_idx == 0) layer0_dump_host else null);
-            try ks.sliceVEulerF32(
-                &m.k,
-                m.stream,
-                m.final_out.ptr,
-                if (step_idx == 0 and v0_out_host != null) m.v_f32_dev.ptr else 0,
-                m.z_f32_dev.ptr,
-                cond_len,
-                n_tok,
-                delta,
-            );
-            if (step_idx == 0 and v0_out_host != null) {
-                try m.stream.synchronize();
-                try cuda.memory.download(m.d, m.v_f32_dev.ptr, std.mem.sliceAsBytes(v0_out_host.?));
+        const Stepper = struct {
+            m: *Model,
+            t_pairs: []const [2]f32,
+            cond_len: usize,
+            l_total: usize,
+            n_tok: usize,
+            v0_out_host: ?[]f32,
+            layer0_dump_host: ?[]f32,
+            fn run(st: @This(), step_idx: usize) !void {
+                const pair = st.t_pairs[step_idx];
+                try st.m.forwardStep(pair[0], st.cond_len, st.l_total, if (step_idx == 0) st.layer0_dump_host else null);
+                try ks.sliceVEulerF32(&st.m.k, st.m.stream, st.m.final_out.ptr, if (step_idx == 0 and st.v0_out_host != null) st.m.v_f32_dev.ptr else 0, st.m.z_f32_dev.ptr, st.cond_len, st.n_tok, pair[1] - pair[0]);
+                if (step_idx == 0 and st.v0_out_host != null) {
+                    try st.m.stream.synchronize();
+                    try cuda.memory.download(st.m.d, st.m.v_f32_dev.ptr, std.mem.sliceAsBytes(st.v0_out_host.?));
+                }
             }
-        }
+        };
+        try runStepLoop(t_pairs.len, cancel_check, Stepper{ .m = m, .t_pairs = t_pairs, .cond_len = cond_len, .l_total = l_total, .n_tok = n_tok, .v0_out_host = v0_out_host, .layer0_dump_host = layer0_dump_host });
         try m.stream.synchronize();
+        if (CancelCheck.isCancelled(cancel_check)) return error.Cancelled;
         try cuda.memory.download(m.d, m.z_f32_dev.ptr, std.mem.sliceAsBytes(z_final_out_host));
     }
 };
