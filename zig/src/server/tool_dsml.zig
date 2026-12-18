@@ -86,6 +86,42 @@ fn allSpace(s: []const u8) bool {
     return reply_text.pyStrip(s).len == 0;
 }
 
+pub const Aborted = union(enum) { no, wait, skip: usize };
+
+/// Returns the byte after an aborted orphan parameter opener (no ``="``), ``.wait`` if incomplete, or ``.no``.
+pub fn abortedParamEnd(text: []const u8, i: usize, sp: *const Spelling) Aborted {
+    if (sp.param_open.len < 3) return .no;
+    const prefix = sp.param_open[0 .. sp.param_open.len - 2]; // strips trailing ``="``
+    const rest = text[i..];
+    if (!std.mem.startsWith(u8, rest, prefix)) return .no;
+    if (std.mem.startsWith(u8, rest, sp.param_open)) return .no; // valid opener handled normally
+    const after = prefix.len;
+    if (after >= rest.len) return .wait;
+    if (rest[after] == '=' or rest[after] == '"') return .no; // malformed key/flag stays rejected
+    const lim = @min(rest.len, after + 64);
+    for (rest[after..lim], after..) |c, off| {
+        if (c == '>') return .{ .skip = i + off + 1 };
+        if (c == '=' or c == '"' or c == '\n' or c == '\r') return .no;
+    }
+    return if (rest.len < after + 64) .wait else .no;
+}
+
+fn onlySpaceOrAbortedParams(s: []const u8, sp: *const Spelling) bool {
+    var i: usize = 0;
+    while (i < s.len) {
+        const sp_n = reply_text.spaceAt(s, i);
+        if (sp_n > 0) {
+            i += sp_n;
+            continue;
+        }
+        switch (abortedParamEnd(s, i, sp)) {
+            .skip => |next| i = next,
+            else => return false,
+        }
+    }
+    return true;
+}
+
 /// Every invoke of a block's inside in spelling ``sp``, or Invalid when anything in it is not a well-formed invoke.
 pub fn calls(a: Allocator, block: []const u8, sp: *const Spelling) Error![]Call {
     var out: std.ArrayList(Call) = .empty;
@@ -129,7 +165,9 @@ pub fn calls(a: Allocator, block: []const u8, sp: *const Spelling) Error![]Call 
             }
         }
         try residue.appendSlice(a, body[kept..]);
-        if (!allSpace(residue.items)) return error.Invalid;
+        if (!allSpace(residue.items)) {
+            if (arguments.count() == 0 or !onlySpaceOrAbortedParams(residue.items, sp)) return error.Invalid;
+        }
         try out.append(a, .{ .name = reply_text.pyStrip(block[name_start..q]), .arguments = .{ .object = arguments } });
     }
     if (out.items.len == 0 or !allSpace(block[at..])) return error.Invalid;
