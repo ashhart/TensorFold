@@ -103,8 +103,10 @@ pub fn steps(b: *std.Build) void {
         .optimize = .Debug,
         .link_libc = true,
     });
-    consumers.addImport("cuda", consumers_base.import_table.get("cuda").?);
+    const cuda_mod = consumers_base.import_table.get("cuda").?;
+    consumers.addImport("cuda", cuda_mod);
     consumers.addImport("core", consumers_base.import_table.get("core").?);
+    consumers.addImport("diffusion_cuda", @import("diffusion_cuda.zig").module(b, target, .Debug, cuda_mod));
     consumers.addImport("gpu_memory", @import("gpu_memory.zig").module(b, target));
     const controls = b.addOptions();
     controls.addOption(bool, "controls", true);
