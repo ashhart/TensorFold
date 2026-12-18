@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM CUDA: gate q4 cluster split-K on `sm_90+` GPUs so Ampere (`sm_80`) paths do not dispatch unsupported cluster kernels. Thanks @Analyst4m456!
+
 - core(metal_vm): add macOS NSProcessInfo latency-critical guard and page-aligned tail VM eviction (#10011)
 
 - Added exactness-sealed autotune knob dispatch with canonical blacklist identity and per-bucket idle scheduler winner tracking.
