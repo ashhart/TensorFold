@@ -6,16 +6,20 @@ const sources = @import("kernel_sources");
 const rig_ = @import("rig.zig");
 
 const limits = contract.limits;
+pub const MathFunctions = enum { fast, precise };
 
 /// A registered pipeline's declaration, function, source here, pre-M5 source (empty: none) and non-MLX language.
-pub const Launch = struct { decl: limits.MetalLaunch, function: []const u8, here: []const u8, pre_m5: []const u8, language: ?[2]u32 = null };
+pub const Launch = struct { decl: limits.MetalLaunch, function: []const u8, here: []const u8, pre_m5: []const u8, language: ?[2]u32 = null, math_functions: MathFunctions = .fast };
 
 /// The pipeline under the language its loader compiles with.
 fn pipeline(device: mtl.Device, l: Launch) !mtl.Pipeline {
-    const v = l.language orelse return rig_.pipeline(device, l.here, l.function);
-    const lib = try mtl.Library.fromSource(device, l.here, .{ .language = mtl.types.languageVersion(v[0], v[1]) });
-    defer lib.deinit();
-    return mtl.Pipeline.init(device, lib, l.function, false);
+    var options = mtl.CompileOptions.mlx();
+    if (l.language) |v| options.language = mtl.types.languageVersion(v[0], v[1]);
+    options.math_functions = switch (l.math_functions) {
+        .fast => .fast,
+        .precise => .precise,
+    };
+    return rig_.pipelineWith(device, l.here, l.function, options);
 }
 
 /// The pre-M5 text of a source that includes nax.h (frags.source's branch for GPUs without tensor units).
