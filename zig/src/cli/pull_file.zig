@@ -69,7 +69,11 @@ fn download(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out:
     if (e.sha256 != null) {
         if (fileStat(io, partial_path)) |size| resume_from = size else |_| {}
     }
-    if (resume_from >= e.size) resume_from = 0;
+    var restart = false;
+    if (resume_from >= e.size) {
+        resume_from = 0;
+        restart = true;
+    }
     if (resume_from > 0 and (auth.fileContains(a, io, partial_path) catch true)) return error.HubCredentialBody;
 
     var headers: [1]std.http.Header = undefined;
@@ -87,11 +91,12 @@ fn download(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out:
     defer req.deinit();
     const status = response.head.status;
     if (status != .ok and status != .partial_content) return error.HubStatus;
-    var restart = false;
+    if (status == .partial_content and contentRangeStart(response.head) != resume_from) return error.HubStatus;
     if (resume_from > 0 and status != .partial_content) {
         restart = true; // the hub ignored the range; start over
         resume_from = 0;
     }
+    if (resume_from == 0) restart = true;
     // Read access too: a resumed blob feeds its on-disk prefix into the same digest.
     const file = try w.createFile(io, partial_path, .{ .read = true, .truncate = restart });
     defer file.close(io);
@@ -162,6 +167,25 @@ fn download(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out:
     try std.Io.Dir.cwd().rename(partial_path, std.Io.Dir.cwd(), final_path, io);
     try out.print("  {s}: {d:.2} MiB\n", .{ e.path, @as(f64, @floatFromInt(total)) / (1 << 20) });
     return final_name;
+}
+
+/// The first byte a 206 says it carries (Content-Range: bytes FIRST-LAST/SIZE).
+fn contentRangeStart(head: std.http.Client.Response.Head) ?u64 {
+    var found: ?u64 = null;
+    var it = head.iterateHeaders();
+    while (it.next()) |h| {
+        if (!std.ascii.eqlIgnoreCase(h.name, "content-range")) continue;
+        if (found != null) return null;
+        const v = std.mem.trim(u8, h.value, " \t");
+        if (!std.mem.startsWith(u8, v, "bytes ")) return null;
+        const rest = std.mem.trimStart(u8, v[6..], " \t");
+        const dash = std.mem.indexOfScalar(u8, rest, '-') orelse return null;
+        const start_s = rest[0..dash];
+        if (start_s.len == 0) return null;
+        for (start_s) |ch| if (!std.ascii.isDigit(ch)) return null;
+        found = std.fmt.parseInt(u64, start_s, 10) catch return null;
+    }
+    return found;
 }
 
 /// Write only the proven-safe prefix, retaining ambiguous bytes at `offset - held` until later input.
