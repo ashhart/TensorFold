@@ -37,7 +37,8 @@ __device__ __forceinline__ void group(const int* __restrict__ IDS, const int* __
                 if (b >= 0 && b < MW * 32) atomicOr(&bm[b >> 5], 1u << (b & 31));
             }
         } else {
-            const int nb = (p0 + r + 1 + 3) >> 2;
+            const long long end_key = static_cast<long long>(p0) + r + 1;
+            const int nb = end_key > 0 ? static_cast<int>(min(static_cast<long long>(MW * 32), (end_key + 3) >> 2)) : 0;
             for (int w = tid; w < MW; w += T) {
                 if (32 * w < nb) atomicOr(&bm[w], nb - 32 * w >= 32 ? FULL : (1u << (nb - 32 * w)) - 1u);
             }
@@ -74,7 +75,16 @@ __device__ __forceinline__ void group(const int* __restrict__ IDS, const int* __
     }
     __syncthreads();
     const int excl = x - c + (wp ? wsum[wp - 1] : 0);
-    const int U = min(wsum[T / 32 - 1], UMAX);
+    const int total = wsum[T / 32 - 1];
+    if (total > UMAX) {
+        if (tid == 0) {
+            SEQK[g] = -total;
+            CUQ[g] = r0;
+            if (r0 + nr == rows) CUQ[g + 1] = rows;
+        }
+        return;
+    }
+    const int U = total;
     int* const pt = PT + static_cast<long long>(g) * UMAX;
     int run = excl;
 #pragma unroll
@@ -84,7 +94,7 @@ __device__ __forceinline__ void group(const int* __restrict__ IDS, const int* __
         int k = run;
         while (m) {
             const int blk = 32 * (w0 + u) + __ffs(m) - 1;
-            if (k < UMAX) pt[k] = blk;
+            pt[k] = blk;
             ++k;
             m &= m - 1;
         }

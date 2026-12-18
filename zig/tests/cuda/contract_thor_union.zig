@@ -172,6 +172,7 @@ const UnionCase = struct {
         try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = self.seqk, .len = lay.seqk_len * @sizeOf(i32) }).download(0, std.mem.sliceAsBytes(got_seqk));
         try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = self.cuq, .len = lay.cuq_len * @sizeOf(i32) }).download(0, std.mem.sliceAsBytes(got_cuq));
         try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = self.bits, .len = lay.bits_len * @sizeOf(u32) }).download(0, std.mem.sliceAsBytes(got_bits));
+        thor_union.checkSeqk(got_seqk) catch return rule;
         if (!std.mem.eql(i32, got_seqk, self.want_seqk.items)) return rule;
         if (!std.mem.eql(i32, got_cuq, self.want_cuq.items)) return rule;
         for (0..lay.groups) |gi| {
@@ -221,8 +222,44 @@ pub fn run(gpu: check.Gpu) !void {
     defer control.deinit();
     var tally: g.Tally = .{};
     try g.runAll(gpu.gpa, &.{ real.kernel(), control.kernel() }, 0x7432, &tally);
+    try checkOverflow(gpu, stream, f);
     std.debug.print("SUMMARY thor_union: {d} pass, {d} fail; {d} controls red, {d} missed\n", .{
         tally.passed, tally.failed, tally.caught, tally.missed,
     });
     try check.expect(tally.problems() == 0, "Thor sparse union contract: {d} failures", .{tally.problems()});
+}
+
+fn checkOverflow(gpu: check.Gpu, stream: cuda.Stream, f: cuda.Function) !void {
+    var rig: Rig = .{ .gpu = gpu, .s = stream };
+    defer rig.deinit();
+    const lay = thor_union.layout(1);
+    const nkr = [1]i32{0};
+    const spr = [1]i32{0};
+    const pos0 = [1]i32{@intCast(thor_union.max_keys - 1)};
+    const ids_dev = try rig.input(std.mem.sliceAsBytes(&nkr));
+    const nkr_dev = try rig.input(std.mem.sliceAsBytes(&nkr));
+    const spr_dev = try rig.input(std.mem.sliceAsBytes(&spr));
+    const pos0_dev = try rig.input(std.mem.sliceAsBytes(&pos0));
+    const pt_dev = try rig.output(lay.pt_len * @sizeOf(i32));
+    const seqk_dev = try rig.output(lay.seqk_len * @sizeOf(i32));
+    const cuq_dev = try rig.output(lay.cuq_len * @sizeOf(i32));
+    const bits_dev = try rig.output(lay.bits_len * @sizeOf(u32));
+    var args: cuda.Args = .{};
+    args.add(ids_dev);
+    args.add(nkr_dev);
+    args.add(spr_dev);
+    args.add(pos0_dev);
+    args.add(@as(c_int, 1));
+    args.add(@as(c_int, 0));
+    args.add(pt_dev);
+    args.add(seqk_dev);
+    args.add(cuq_dev);
+    args.add(bits_dev);
+    try cuda.launch.launch(f, .{ .grid = .{ .x = 1, .y = 1, .z = 1 }, .block = .{ .x = thor_union.threads } }, stream, &args);
+    try stream.synchronize();
+    var got_seqk = [1]i32{0};
+    try (cuda.DeviceBuffer{ .d = gpu.d, .ptr = seqk_dev, .len = @sizeOf(i32) }).download(0, std.mem.sliceAsBytes(&got_seqk));
+    try check.expect(got_seqk[0] == -@as(i32, @intCast(thor_union.max_blocks)), "Thor overflow SEQK: got {d}, want -{d}", .{
+        got_seqk[0], thor_union.max_blocks,
+    });
 }
