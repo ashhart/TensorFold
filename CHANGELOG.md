@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: support row-major BF16 lexical weights in the joint schema head via versioned `tf_js_lex_sums_v2` ABI. Thanks @aakaash9!
+
 - Core: add deterministic exact sliding-window and sink-token KV ring manager.
 
 - Core: add 100% bit-exact lossless BF16/FP16 KV page compression codec.
