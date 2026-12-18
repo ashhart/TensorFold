@@ -29,5 +29,14 @@
  "Strength scales the added direction. Large values can degrade replies.": "強度控制所加方向的幅度。較大的值可能降低回答品質。",
  "The strength must be above 0 and at most {value0}.": "強度必須大於 0 且不超過 {value0}。",
  "This build's TensorFold engine does not offer control vectors yet, so the engine in use cannot take one.": "此版本的 TensorFold 引擎尚未支援控制向量，因此目前使用的引擎無法接收它。",
- "With a control vector in force, replies are steered toward the style or topic the file encodes. Only add-style vectors are supported; the engine refuses project vectors and files it cannot validate.": "控制向量生效時，回答會被引導向檔案所編碼的風格或主題。僅支援加法（add）類型的向量；引擎會拒絕 project 類型的向量以及無法驗證的檔案。"
+ "With a control vector in force, replies are steered toward the style or topic the file encodes. Only add-style vectors are supported; the engine refuses project vectors and files it cannot validate.": "控制向量生效時，回答會被引導向檔案所編碼的風格或主題。僅支援加法（add）類型的向量；引擎會拒絕 project 類型的向量以及無法驗證的檔案。",
+ "Day-0 Hugging Face fallback": "Day-0 Hugging Face 回退",
+ "Runs unsupported Day-0 Hugging Face architectures through local Python transformers when native TensorFold has no kernel for the model type. Native TensorFold models always stay on the native engine and are never downgraded.": "當原生 TensorFold 尚未提供該模型類型的核心時，透過本機 Python transformers 執行尚未支援的 Day-0 Hugging Face 架構。原生 TensorFold 模型始終留在原生引擎上，絕不會降級。",
+ "This build's TensorFold engine does not offer Day-0 Hugging Face fallback yet.": "此版本內建的 TensorFold 引擎尚未提供 Day-0 Hugging Face 回退。",
+ "Enable Day-0 Hugging Face Transformers fallback": "啟用 Day-0 Hugging Face Transformers 回退",
+ "In force in the loaded engine (--hf-fallback).": "已在目前載入的引擎中生效（--hf-fallback）。",
+ "Enabled · Passes --hf-fallback at the next engine launch.": "已啟用 · 下次啟動引擎時傳入 --hf-fallback。",
+ "Off by default · Only native TensorFold models run.": "預設關閉 · 僅執行原生 TensorFold 模型。",
+ "Device mode": "裝置模式",
+ "Auto-detected by the local transformers runtime ({value0}).": "由本機 transformers 執行環境自動偵測（{value0}）。"
 }

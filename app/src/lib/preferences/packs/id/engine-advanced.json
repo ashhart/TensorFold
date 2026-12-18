@@ -29,5 +29,14 @@
  "Strength scales the added direction. Large values can degrade replies.": "Kekuatan mengalikan arah yang ditambahkan. Nilai besar dapat menurunkan kualitas balasan.",
  "The strength must be above 0 and at most {value0}.": "Kekuatan harus lebih besar dari 0 dan tidak lebih dari {value0}.",
  "This build's TensorFold engine does not offer control vectors yet, so the engine in use cannot take one.": "Mesin TensorFold pada build ini belum menawarkan vektor kendali, jadi mesin yang dipakai tidak dapat menerimanya.",
- "With a control vector in force, replies are steered toward the style or topic the file encodes. Only add-style vectors are supported; the engine refuses project vectors and files it cannot validate.": "Dengan vektor kendali berlaku, balasan diarahkan ke gaya atau topik yang dikodekan berkas itu. Hanya vektor jenis penambahan (add) yang didukung; mesin menolak vektor project dan berkas yang tidak dapat divalidasinya."
+ "With a control vector in force, replies are steered toward the style or topic the file encodes. Only add-style vectors are supported; the engine refuses project vectors and files it cannot validate.": "Dengan vektor kendali berlaku, balasan diarahkan ke gaya atau topik yang dikodekan berkas itu. Hanya vektor jenis penambahan (add) yang didukung; mesin menolak vektor project dan berkas yang tidak dapat divalidasinya.",
+ "Day-0 Hugging Face fallback": "Fallback Day-0 Hugging Face",
+ "Runs unsupported Day-0 Hugging Face architectures through local Python transformers when native TensorFold has no kernel for the model type. Native TensorFold models always stay on the native engine and are never downgraded.": "Menjalankan arsitektur Day-0 Hugging Face yang belum didukung melalui Python transformers lokal saat TensorFold native belum memiliki kernel untuk tipe model tersebut. Model TensorFold native selalu tetap di mesin native dan tidak pernah diturunkan.",
+ "This build's TensorFold engine does not offer Day-0 Hugging Face fallback yet.": "Mesin TensorFold pada build ini belum menyediakan fallback Day-0 Hugging Face.",
+ "Enable Day-0 Hugging Face Transformers fallback": "Aktifkan fallback Day-0 Hugging Face Transformers",
+ "In force in the loaded engine (--hf-fallback).": "Aktif di mesin yang dimuat (--hf-fallback).",
+ "Enabled · Passes --hf-fallback at the next engine launch.": "Aktif · Meneruskan --hf-fallback saat mesin dijalankan berikutnya.",
+ "Off by default · Only native TensorFold models run.": "Nonaktif secara bawaan · Hanya model TensorFold native yang berjalan.",
+ "Device mode": "Mode perangkat",
+ "Auto-detected by the local transformers runtime ({value0}).": "Dideteksi otomatis oleh runtime transformers lokal ({value0})."
 }
