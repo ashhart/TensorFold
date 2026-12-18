@@ -271,12 +271,15 @@ fn fp8Bf16Lut(scale: f32) ![256]?u16 {
     return lut;
 }
 
-fn dequantFp8Bytes(a: Allocator, bytes: []const u8, scale: f32) ![]const u8 {
+fn dequantFp8Bytes(a: Allocator, bytes: []const u8, scale: f32) ![]u8 {
     const lut = try fp8Bf16Lut(scale);
-    const out = try a.alloc(u16, bytes.len);
+    const out = try a.alloc(u8, bytes.len * 2);
     errdefer a.free(out);
-    for (bytes, out) |b, *dst| dst.* = lut[b] orelse return error.NonFiniteFp8Weight;
-    return std.mem.sliceAsBytes(out);
+    for (bytes, 0..) |b, i| {
+        const bits = lut[b] orelse return error.NonFiniteFp8Weight;
+        std.mem.writeInt(u16, out[2 * i ..][0..2], bits, .little);
+    }
+    return out;
 }
 
 fn bf16(x: f64) u16 {
