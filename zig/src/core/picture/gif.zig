@@ -154,7 +154,7 @@ pub fn decodeWithLimits(a: Allocator, bytes: []const u8, limits: picture.Limits)
                 if (n != 4 or off + 4 > bytes.len) return error.Invalid;
                 const f = bytes[off];
                 off += 4;
-                transparent = if (f & 1 != 0) bytes[off - 2] else null;
+                transparent = if (f & 1 != 0) bytes[off - 1] else null;
             }
             try skipSubBlocks(bytes, &off);
             continue;
@@ -271,4 +271,21 @@ test "GIF rejects out-of-range palette indices without panicking or leaking" {
         };
         try std.testing.expectError(error.Invalid, picture.decode(std.testing.io, std.testing.allocator, &bytes));
     }
+}
+
+test "GIF89a transparency uses graphic control byte 3 instead of delay high byte" {
+    // 2x1 GIF89a: palette [red, blue], GCE delay=0x0100 (high byte 1), transparent index=0, pixels [0, 1].
+    const bytes = [_]u8{
+        'G',  'I',  'F',  '8',  '9',  'a',
+        0x02, 0x00, 0x01, 0x00, 0x80, 0x00,
+        0x00, 0xFF, 0x00, 0x00, 0x00, 0x00,
+        0xFF, 0x21, 0xF9, 0x04, 0x01, 0x00,
+        0x01, 0x00, 0x00, 0x2C, 0x00, 0x00,
+        0x00, 0x00, 0x02, 0x00, 0x01, 0x00,
+        0x00, 0x02, 0x02, 0x44, 0x0A, 0x00,
+        0x3B,
+    };
+    var rgb = try picture.decode(std.testing.io, std.testing.allocator, &bytes);
+    defer rgb.deinit(std.testing.allocator);
+    try std.testing.expectEqualSlices(u8, &.{ 255, 255, 255, 0, 0, 255 }, rgb.pixels);
 }

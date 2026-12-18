@@ -66,7 +66,7 @@ pub const Rgb = struct {
 
 pub const Format = enum { png, jpeg, webp, gif, bmp, tiff, unknown };
 
-/// The format Pillow would open the bytes as (0.6.6 opened PNG, JPEG and WebP; native also opens GIF, BMP and TIFF).
+/// The format Pillow opens (0.6.6 opened PNG, JPEG and WebP; native also opens GIF, BMP and TIFF).
 pub fn sniff(bytes: []const u8) Format {
     if (std.mem.startsWith(u8, bytes, png.signature)) return .png;
     if (std.mem.startsWith(u8, bytes, "\xff\xd8\xff")) return .jpeg;
@@ -236,6 +236,8 @@ test {
     _ = jpeg;
     _ = webp;
     _ = gif;
+    _ = bmp;
+    _ = tiff;
     _ = resample;
     _ = tags;
     _ = identity;
