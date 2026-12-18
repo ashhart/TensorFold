@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal(nemotron): merge expert_up and expert_down into shared template and rowdot header (#9926, thanks @lxman)
+
 - metal(affine_mm): add opt-in branchless 6-bit bit-OR unpack (#4970, thanks @leolaporte)
 
 - cuda: add opt-in DSpark-16 proposal backend for GB10 (#7870, thanks @aakaash9)
