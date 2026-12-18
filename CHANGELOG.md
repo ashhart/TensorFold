@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 XPU: zero out-of-range attention value rows per tile with planted NaN contract controls (#10379)
+
 - Add opt-in block-per-row CUDA group-limited MoE routing kernel with byte-equality contract (Carries #8992, thanks @ajensenwaud).
 
 - macOS build: probe `metal --version` in `hasMetalCompiler` so hosts without an installed Metal toolchain detect it cleanly (#10385)
