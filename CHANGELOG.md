@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41(metal): carry replay suffix floor through attention metadata (#3672, thanks @gilby)
+
 - Server tool-choice defaults: apply default `tool_choice` cleanly when tools are supplied without an explicit override (#10430)
 
 ## 1.4.6
