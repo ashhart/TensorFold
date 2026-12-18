@@ -36,6 +36,9 @@ pub const Kernels = struct {
     f_embed_wide_init: cuda.Function,
     f_wide_read_rms: cuda.Function,
     f_wide_write: cuda.Function,
+    f_wide_write_read_rms: cuda.Function,
+    f_wide_write_read_rms_dual: cuda.Function,
+    f_gather_rows_bf16: cuda.Function,
     f_rms_norm: cuda.Function,
     f_layer_norm: cuda.Function,
     f_bf16_gemv: cuda.Function,
@@ -223,6 +226,9 @@ pub const Kernels = struct {
             .f_embed_wide_init = try module.function("m5_embed_wide_init"),
             .f_wide_read_rms = try module.function("m5_wide_read_rms"),
             .f_wide_write = try module.function("m5_wide_write"),
+            .f_wide_write_read_rms = try module.function("m5_wide_write_read_rms"),
+            .f_wide_write_read_rms_dual = try module.function("m5_wide_write_read_rms_dual"),
+            .f_gather_rows_bf16 = try module.function("m5_gather_rows_bf16"),
             .f_rms_norm = try module.function("m5_rms_norm"),
             .f_layer_norm = try module.function("m5_layer_norm"),
             .f_bf16_gemv = try module.function("m5_bf16_gemv"),
@@ -464,6 +470,36 @@ pub const Kernels = struct {
         args.add(@as(i32, @intCast(num_streams)));
         args.add(max_forget);
         try launch(self.f_wide_write, .{ .x = @intCast((D + 255) / 256), .y = @intCast(T) }, .{ .x = 256 }, &args, stream);
+    }
+
+
+    pub fn wideWriteReadRms(self: *const Kernels, streams: abi.DevicePtr, upd1: abi.DevicePtr, upd2: abi.DevicePtr, write_logit: abi.DevicePtr, retention_logit: abi.DevicePtr, read_logit: abi.DevicePtr, norm_w: abi.DevicePtr, out: abi.DevicePtr, T: usize, D: usize, num_streams: usize, max_forget: f32, eps: f32, stream: cuda.Stream) !void {
+        var args: cuda.Args = .{};
+        args.add(streams); args.add(upd1); args.add(upd2);
+        args.add(write_logit); args.add(retention_logit);
+        args.add(read_logit); args.add(norm_w); args.add(out);
+        args.add(@as(i32, @intCast(T))); args.add(@as(i32, @intCast(D)));
+        args.add(@as(i32, @intCast(num_streams))); args.add(max_forget); args.add(eps);
+        try launch(self.f_wide_write_read_rms, .{ .x = @intCast(T) }, .{ .x = 256 }, &args, stream);
+    }
+
+    pub fn wideWriteReadRmsDual(self: *const Kernels, streams: abi.DevicePtr, upd1: abi.DevicePtr, upd2: abi.DevicePtr, write_logit: abi.DevicePtr, retention_logit: abi.DevicePtr, read_logit0: abi.DevicePtr, norm_w0: abi.DevicePtr, out0: abi.DevicePtr, read_logit1: abi.DevicePtr, norm_w1: abi.DevicePtr, out1: abi.DevicePtr, T: usize, D: usize, num_streams: usize, max_forget: f32, eps: f32, stream: cuda.Stream) !void {
+        var args: cuda.Args = .{};
+        args.add(streams); args.add(upd1); args.add(upd2);
+        args.add(write_logit); args.add(retention_logit);
+        args.add(read_logit0); args.add(norm_w0); args.add(out0);
+        args.add(read_logit1); args.add(norm_w1); args.add(out1);
+        args.add(@as(i32, @intCast(T))); args.add(@as(i32, @intCast(D)));
+        args.add(@as(i32, @intCast(num_streams))); args.add(max_forget); args.add(eps);
+        try launch(self.f_wide_write_read_rms_dual, .{ .x = @intCast(T) }, .{ .x = 256 }, &args, stream);
+    }
+
+
+    pub fn gatherRowsBf16(self: *const Kernels, src: abi.DevicePtr, dst: abi.DevicePtr, src_rows: abi.DevicePtr, T_kv: usize, D: usize, stream: cuda.Stream) !void {
+        var args: cuda.Args = .{};
+        args.add(src); args.add(dst); args.add(src_rows);
+        args.add(@as(i32, @intCast(T_kv))); args.add(@as(i32, @intCast(D)));
+        try launch(self.f_gather_rows_bf16, .{ .x = @intCast(T_kv) }, .{ .x = 256 }, &args, stream);
     }
 
     pub fn rmsNorm(self: *const Kernels, in_ptr: abi.DevicePtr, weight: abi.DevicePtr, out_ptr: abi.DevicePtr, T: usize, D: usize, eps: f32, stream: cuda.Stream) !void {
@@ -937,8 +973,7 @@ pub const Kernels = struct {
         args.add(x_latent); args.add(u_count); args.add(u_mask); args.add(u_slots);
         args.add(u_w1); args.add(u_s1); args.add(mid_out);
         args.add(@as(i32, @intCast(H_exp))); args.add(@as(i32, @intCast(D_lat))); args.add(clamp_scale);
-        try launch(self.f_moe_mxfp4_fc1_grouped, .{ .x = @intCast((H_exp + 31) / 32), .y = @intCast(max_u) }, .{ .x = 256 }, &args, stream);
-        try launch(self.f_moe_mxfp4_fc1_multi, .{ .x = @intCast((H_exp + 31) / 32), .y = @intCast(max_u / 2) }, .{ .x = 256 }, &args, stream);
+        try launch(self.f_moe_mxfp4_fc1_grouped, .{ .x = @intCast((H_exp + 127) / 128), .y = @intCast(max_u) }, .{ .x = 256 }, &args, stream);
     }
 
     pub fn moeMxfp4Fc2Grouped(self: *const Kernels, mid_in: abi.DevicePtr, u_count: abi.DevicePtr, u_mask: abi.DevicePtr, u_slots: abi.DevicePtr, u_w2: abi.DevicePtr, u_s2: abi.DevicePtr, topk_weights: abi.DevicePtr, moe_part: abi.DevicePtr, max_u: usize, D_lat: usize, H_exp: usize, stream: cuda.Stream) !void {
@@ -965,14 +1000,14 @@ pub const Kernels = struct {
         args.add(mid_in); args.add(u_count); args.add(u_mask); args.add(u_slots);
         args.add(u_w2); args.add(u_s2); args.add(topk_weights); args.add(moe_part);
         args.add(@as(i32, @intCast(D_lat))); args.add(@as(i32, @intCast(H_exp)));
-        try launch(self.f_moe_mxfp4_fc2_sparse_grouped, .{ .x = @intCast((D_lat + 127) / 128), .y = @intCast(max_u) }, .{ .x = 256 }, &args, stream);
+        try launch(self.f_moe_mxfp4_fc2_sparse_grouped, .{ .x = @intCast((D_lat + 127) / 128), .y = @intCast(max_u) }, .{ .x = 512 }, &args, stream);
     }
 
     pub fn moeMxfp4Fc2SparsePart(self: *const Kernels, mid_in: abi.DevicePtr, w2_ptrs: abi.DevicePtr, s2_ptrs: abi.DevicePtr, topk_weights: abi.DevicePtr, moe_part: abi.DevicePtr, T_topk: usize, D_lat: usize, H_exp: usize, stream: cuda.Stream) !void {
         var args: cuda.Args = .{};
         args.add(mid_in); args.add(w2_ptrs); args.add(s2_ptrs); args.add(topk_weights); args.add(moe_part);
         args.add(@as(i32, @intCast(T_topk))); args.add(@as(i32, @intCast(D_lat))); args.add(@as(i32, @intCast(H_exp)));
-        try launch(self.f_moe_mxfp4_fc2_sparse_part, .{ .x = @intCast((D_lat + 127) / 128), .y = @intCast(T_topk) }, .{ .x = 256 }, &args, stream);
+        try launch(self.f_moe_mxfp4_fc2_sparse_part, .{ .x = @intCast((D_lat + 127) / 128), .y = @intCast(T_topk) }, .{ .x = 512 }, &args, stream);
     }
 
     pub fn quantBf16ToUint2G64Indexed(self: *const Kernels, src: abi.DevicePtr, rel_ids: abi.DevicePtr, dst_q: abi.DevicePtr, dst_ms: abi.DevicePtr, n_rows: usize, K: usize, stream: cuda.Stream) !void {

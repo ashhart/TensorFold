@@ -391,7 +391,7 @@ fn schedulerMain(st: *ServerState) void {
                 const t2_hit: u32 = if (t1_hit == 0 and eng.probe_has_top2 and preds[0] == eng.probe_top2) 1 else 0;
                 std.debug.print("[PROBE] V={d} acc={d} v_ms={d:.2} t1={d} t2={d} m0={d:.2} pos={d}\n", .{ V_cur, n_accept, v_ms, t1_hit, t2_hit, eng.probe_m0, verify_pos });
             }
-            eng.planAdaptiveDrafts(sl.hist.items, accepted[0..n_accept], eng.d_normed.ptr, verify_pos, K_cfg, &sl.drafts, &sl.cur_K) catch {
+            eng.planAdaptiveDrafts(sl.hist.items, sl.job.prompt_ids.len, accepted[0..n_accept], eng.d_normed.ptr, verify_pos, K_cfg, &sl.drafts, &sl.cur_K) catch {
                 sl.finish(st.gpa, true);
                 continue;
             };

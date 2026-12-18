@@ -115,6 +115,7 @@ pub const Engine = struct {
     mtp_graphs: [8]?cuda.graph.Exec = .{ null, null, null, null, null, null, null, null },
     batch_direct_graphs: [8]?cuda.graph.Exec = .{ null, null, null, null, null, null, null, null },
     batch_mtp1_graphs: [8]?cuda.graph.Exec = .{ null, null, null, null, null, null, null, null },
+    batch_mtp_draft_graphs: [4][5]?cuda.graph.Exec = .{ .{ null, null, null, null, null }, .{ null, null, null, null, null }, .{ null, null, null, null, null }, .{ null, null, null, null, null } },
 
     // Pinned host transfer buffers
     h_tok_pin: cuda.HostBuffer,
@@ -345,6 +346,7 @@ pub const Engine = struct {
         for (&self.mtp_graphs) |*mg| if (mg.*) |*ge| ge.deinit();
         for (&self.batch_direct_graphs) |*bg| if (bg.*) |*ge| ge.deinit();
         for (&self.batch_mtp1_graphs) |*bg| if (bg.*) |*ge| ge.deinit();
+        for (&self.batch_mtp_draft_graphs) |*row| for (row) |*bg| if (bg.*) |*ge| ge.deinit();
         self.h_tok_pin.free();
         self.h_pos_pin.free();
         self.h_arg_pin.free();
@@ -482,13 +484,17 @@ pub const Engine = struct {
         var first_moe_captured = false;
         var moe_idx: usize = 0;
 
+        var pre_normed = false;
+        var final_normed = false;
         for (cfg.blocks, 0..) |spec, bi| {
             const bw = &self.w.blocks[bi];
 
             var ssd_ptrs_buf: [64]residency_mod.ExpertPtrs = undefined;
             var ssd_prefetched = false;
             if (spec.ffn == .moe and cfg.moe_shortcut_pos1) {
-                try k.wideReadRms(self.d_streams.ptr, bw.moe.shortcut_read_logit, bw.moe.shortcut_pre_norm, self.d_shortcut.ptr, T, D, cfg.num_residuals, cfg.norm_eps, self.stream);
+                if (!pre_normed) {
+                    try k.wideReadRms(self.d_streams.ptr, bw.moe.shortcut_read_logit, bw.moe.shortcut_pre_norm, self.d_shortcut.ptr, T, D, cfg.num_residuals, cfg.norm_eps, self.stream);
+                }
                 if (self.ssd_cache) |cache| {
                     // SHORTCUT-MoE ASYNC NVMe OVERLAP: route NOW and kick off 8 O_DIRECT NVMe workers
                     // BEFORE GDP/DSA + Shared Expert execute on GPU!
@@ -519,7 +525,10 @@ pub const Engine = struct {
                 }
             }
 
-            try k.wideReadRms(self.d_streams.ptr, bw.attn_conn.read_logit, bw.attn_norm, self.d_normed.ptr, T, D, cfg.num_residuals, cfg.norm_eps, self.stream);
+            if (!pre_normed) {
+                try k.wideReadRms(self.d_streams.ptr, bw.attn_conn.read_logit, bw.attn_norm, self.d_normed.ptr, T, D, cfg.num_residuals, cfg.norm_eps, self.stream);
+            }
+            pre_normed = false;
 
             switch (spec.mixer) {
                 .gdp => {
@@ -694,20 +703,36 @@ pub const Engine = struct {
                 },
             }
 
-            try k.wideWrite(self.d_streams.ptr, self.d_mixer_out.ptr, 0, bw.attn_conn.write_logit, bw.attn_conn.retention_logit, T, D, cfg.num_residuals, cfg.max_forget, self.stream);
+            if (spec.ffn == .none) {
+                try k.wideWrite(self.d_streams.ptr, self.d_mixer_out.ptr, 0, bw.attn_conn.write_logit, bw.attn_conn.retention_logit, T, D, cfg.num_residuals, cfg.max_forget, self.stream);
+            } else {
+                try k.wideWriteReadRms(self.d_streams.ptr, self.d_mixer_out.ptr, 0, bw.attn_conn.write_logit, bw.attn_conn.retention_logit, bw.ffn_conn.read_logit, bw.ffn_norm, self.d_normed.ptr, T, D, cfg.num_residuals, cfg.max_forget, cfg.norm_eps, self.stream);
+            }
 
             switch (spec.ffn) {
                 .none => {},
                 .dense => {
-                    try k.wideReadRms(self.d_streams.ptr, bw.ffn_conn.read_logit, bw.ffn_norm, self.d_normed.ptr, T, D, cfg.num_residuals, cfg.norm_eps, self.stream);
                     try k.linear(self.d_normed.ptr, bw.dense_ffn.w1, self.d_ffn_mid.ptr, T, cfg.hidden_dim, D, false, self.stream);
                     try k.clampedRelu2(self.d_ffn_mid.ptr, self.d_ffn_mid.ptr, T * cfg.hidden_dim, cfg.clamp_scale, self.stream);
                     try k.linear(self.d_ffn_mid.ptr, bw.dense_ffn.w2, self.d_shared_out.ptr, T, D, cfg.hidden_dim, false, self.stream);
-                    try k.wideWrite(self.d_streams.ptr, self.d_shared_out.ptr, 0, bw.ffn_conn.write_logit, bw.ffn_conn.retention_logit, T, D, cfg.num_residuals, cfg.max_forget, self.stream);
+                    if (self.ssd_cache == null and bi + 1 < cfg.blocks.len) {
+                        const nspec = cfg.blocks[bi + 1];
+                        const nbw = &self.w.blocks[bi + 1];
+                        if (nspec.ffn == .moe and cfg.moe_shortcut_pos1) {
+                            try k.wideWriteReadRmsDual(self.d_streams.ptr, self.d_shared_out.ptr, 0, bw.ffn_conn.write_logit, bw.ffn_conn.retention_logit, nbw.moe.shortcut_read_logit, nbw.moe.shortcut_pre_norm, self.d_shortcut.ptr, nbw.attn_conn.read_logit, nbw.attn_norm, self.d_normed.ptr, T, D, cfg.num_residuals, cfg.max_forget, cfg.norm_eps, self.stream);
+                        } else {
+                            try k.wideWriteReadRms(self.d_streams.ptr, self.d_shared_out.ptr, 0, bw.ffn_conn.write_logit, bw.ffn_conn.retention_logit, nbw.attn_conn.read_logit, nbw.attn_norm, self.d_normed.ptr, T, D, cfg.num_residuals, cfg.max_forget, cfg.norm_eps, self.stream);
+                        }
+                        pre_normed = true;
+                    } else if (self.ssd_cache == null and bi + 1 == cfg.blocks.len) {
+                        try k.wideWriteReadRms(self.d_streams.ptr, self.d_shared_out.ptr, 0, bw.ffn_conn.write_logit, bw.ffn_conn.retention_logit, self.w.wide_readout_logit, self.w.final_norm, self.d_normed.ptr, T, D, cfg.num_residuals, cfg.max_forget, cfg.norm_eps, self.stream);
+                        final_normed = true;
+                    } else {
+                        try k.wideWrite(self.d_streams.ptr, self.d_shared_out.ptr, 0, bw.ffn_conn.write_logit, bw.ffn_conn.retention_logit, T, D, cfg.num_residuals, cfg.max_forget, self.stream);
+                    }
                 },
                 .moe => {
                     const m = bw.moe;
-                    try k.wideReadRms(self.d_streams.ptr, bw.ffn_conn.read_logit, bw.ffn_norm, self.d_normed.ptr, T, D, cfg.num_residuals, cfg.norm_eps, self.stream);
                     const router_in = if (cfg.moe_shortcut_pos1) self.d_shortcut.ptr else self.d_normed.ptr;
                     const shared_h = cfg.moe_expert_hidden_dim * cfg.moe_num_shared;
 
@@ -867,7 +892,19 @@ pub const Engine = struct {
                         try k.clampedRelu2(self.d_ffn_mid.ptr, self.d_ffn_mid.ptr, T * shared_h, cfg.clamp_scale, self.stream);
                         try k.linear(self.d_ffn_mid.ptr, m.shared_w2, self.d_shared_out.ptr, T, D, shared_h, false, self.stream);
 
-                        try k.wideWrite(self.d_streams.ptr, self.d_shared_out.ptr, self.d_routed_out.ptr, bw.ffn_conn.write_logit, bw.ffn_conn.retention_logit, T, D, cfg.num_residuals, cfg.max_forget, self.stream);
+                        if (bi + 1 < cfg.blocks.len) {
+                            const nspec = cfg.blocks[bi + 1];
+                            const nbw = &self.w.blocks[bi + 1];
+                            if (nspec.ffn == .moe and cfg.moe_shortcut_pos1) {
+                                try k.wideWriteReadRmsDual(self.d_streams.ptr, self.d_shared_out.ptr, self.d_routed_out.ptr, bw.ffn_conn.write_logit, bw.ffn_conn.retention_logit, nbw.moe.shortcut_read_logit, nbw.moe.shortcut_pre_norm, self.d_shortcut.ptr, nbw.attn_conn.read_logit, nbw.attn_norm, self.d_normed.ptr, T, D, cfg.num_residuals, cfg.max_forget, cfg.norm_eps, self.stream);
+                            } else {
+                                try k.wideWriteReadRms(self.d_streams.ptr, self.d_shared_out.ptr, self.d_routed_out.ptr, bw.ffn_conn.write_logit, bw.ffn_conn.retention_logit, nbw.attn_conn.read_logit, nbw.attn_norm, self.d_normed.ptr, T, D, cfg.num_residuals, cfg.max_forget, cfg.norm_eps, self.stream);
+                            }
+                            pre_normed = true;
+                        } else {
+                            try k.wideWriteReadRms(self.d_streams.ptr, self.d_shared_out.ptr, self.d_routed_out.ptr, bw.ffn_conn.write_logit, bw.ffn_conn.retention_logit, self.w.wide_readout_logit, self.w.final_norm, self.d_normed.ptr, T, D, cfg.num_residuals, cfg.max_forget, cfg.norm_eps, self.stream);
+                            final_normed = true;
+                        }
                     }
                     moe_idx += 1;
                 },
@@ -881,7 +918,9 @@ pub const Engine = struct {
             }
         }
 
-        try k.wideReadRms(self.d_streams.ptr, self.w.wide_readout_logit, self.w.final_norm, self.d_normed.ptr, T, D, cfg.num_residuals, cfg.norm_eps, self.stream);
+        if (!final_normed) {
+            try k.wideReadRms(self.d_streams.ptr, self.w.wide_readout_logit, self.w.final_norm, self.d_normed.ptr, T, D, cfg.num_residuals, cfg.norm_eps, self.stream);
+        }
         if (parity) |pc| pc.after_norm = try self.dumpBf16AsF32(self.d_normed.ptr, T * D);
 
         if (!compute_logits) return;
@@ -1331,7 +1370,7 @@ pub const Engine = struct {
             self.seq_pos = verify_pos + n_accept;
             last_tok = accepted[k_match];
 
-            try self.planAdaptiveDrafts(hist.items, accepted[0..n_accept], self.d_normed.ptr, verify_pos, K, &drafts, &cur_K);
+            try self.planAdaptiveDrafts(hist.items, L, accepted[0..n_accept], self.d_normed.ptr, verify_pos, K, &drafts, &cur_K);
         }
         return count;
     }
@@ -1374,15 +1413,16 @@ pub const Engine = struct {
 
     // ==================== Wave 3D: Zero-Sync Draft Chain + Suffix-Copy Proposer ====================
 
-    pub fn findSuffixCopy(hist: []const u32, out_copy: []u32) usize {
+    pub const SuffixCopyMatch = struct { count: usize = 0, match_len: usize = 0, from_prompt: bool = false };
+
+    pub fn findSuffixCopy(hist: []const u32, prompt_len: usize, out_copy: []u32) SuffixCopyMatch {
         const n = hist.len;
-        if (n < 6 or out_copy.len == 0) return 0;
-        // Search longest matching suffix length L in {6, 5, 4, 3, 2}, preferring most recent match!
-        const lens = [_]usize{ 6, 5, 4, 3, 2 };
+        if (n < 7 or out_copy.len == 0) return .{};
+        // Search longest matching suffix length L in {6, 5, 4, 3} (skip noisy 2-grams!), preferring most recent match!
+        const lens = [_]usize{ 6, 5, 4, 3 };
         for (lens) |L| {
             if (n <= L + 2) continue;
             const tail = hist[n - L .. n];
-            // Scan backwards from n - L - 1 down to 0
             var pos: usize = n - L - 1;
             while (true) {
                 if (std.mem.eql(u32, hist[pos .. pos + L], tail)) {
@@ -1390,14 +1430,14 @@ pub const Engine = struct {
                     if (avail >= 2) {
                         const take = @min(avail, out_copy.len);
                         @memcpy(out_copy[0..take], hist[pos + L .. pos + L + take]);
-                        return take;
+                        return .{ .count = take, .match_len = L, .from_prompt = (pos + L < prompt_len) };
                     }
                 }
                 if (pos == 0) break;
                 pos -= 1;
             }
         }
-        return 0;
+        return .{};
     }
 
     /// Zero-sync GPU draft chain: executes Step 0 (n_accept rows) + Steps 1..K-1 (T=1) on GPU with ONLY 1 host sync!
@@ -1499,6 +1539,7 @@ pub const Engine = struct {
     pub fn planAdaptiveDrafts(
         self: *Engine,
         hist: []const u32,
+        prompt_len: usize,
         accepted: []const u32,
         h_dev_src: abi.DevicePtr,
         verify_pos: usize,
@@ -1510,24 +1551,10 @@ pub const Engine = struct {
         const dyn_on = (parseEnvUsize("TF_DYNAMIC_K", 0) != 0) and (K_cfg >= 2) and (self.route_saliency == null);
 
         var copy_buf: [7]u32 = undefined;
-        const n_copy = if (self.route_saliency == null) findSuffixCopy(hist, &copy_buf) else 0;
+        const copy_m = if (self.route_saliency == null) findSuffixCopy(hist, prompt_len, &copy_buf) else SuffixCopyMatch{};
+        const n_copy = copy_m.count;
 
         if (!dyn_on) {
-            if (n_copy >= 2) {
-                const d0 = try self.runMtpStep(accepted, h_dev_src, verify_pos);
-                if (d0 == copy_buf[0]) {
-                    const take_k = @min(n_copy, 7);
-                    @memcpy(out_drafts[0..take_k], copy_buf[0..take_k]);
-                    out_cur_K.* = take_k;
-                    return;
-                }
-                out_drafts[0] = d0;
-                if (K_cfg > 1) {
-                    try self.runMtpDraftChain(&[_]u32{d0}, self.d_mtp_h_out.ptr, verify_pos + n_accept, K_cfg - 1, out_drafts[1..K_cfg]);
-                }
-                out_cur_K.* = K_cfg;
-                return;
-            }
             if (std.c.getenv("TF_TREE_PROBE") != null) {
                 var p_t2: u32 = 0;
                 var p_m0: f32 = 0.0;
@@ -1542,7 +1569,27 @@ pub const Engine = struct {
                 out_cur_K.* = K_cfg;
                 return;
             }
+            // Zero-extra-sync MTP + N-Gram Consensus (100% bit-exact lossless!):
+            // Always run ONE single GPU draft chain (never 2 syncs on false positives!).
+            // Trigger verbatim copy up to K=7 when:
+            //   (a) >=4-token exact suffix match AND MTP d0 agrees (high-precision RAG/code/needle quote!), OR
+            //   (b)  3-token exact suffix match AND MTP d0+d1 both agree (consensus filter against prose false positives!).
             try self.runMtpDraftChain(accepted, h_dev_src, verify_pos, K_cfg, out_drafts[0..K_cfg]);
+            if (n_copy > K_cfg and out_drafts[0] == copy_buf[0]) {
+                var all_agree = true;
+                for (0..K_cfg) |j| {
+                    if (out_drafts[j] != copy_buf[j]) {
+                        all_agree = false;
+                        break;
+                    }
+                }
+                if ((copy_m.from_prompt and copy_m.match_len >= 4) or (copy_m.match_len >= 3 and all_agree)) {
+                    const take_k = @min(n_copy, 7);
+                    @memcpy(out_drafts[0..take_k], copy_buf[0..take_k]);
+                    out_cur_K.* = take_k;
+                    return;
+                }
+            }
             out_cur_K.* = K_cfg;
             return;
         }
@@ -2000,56 +2047,18 @@ pub const Engine = struct {
         for (0..T) |i| out_preds[i] = @intCast(h_arg[i]);
     }
 
-    /// Batched MTP-1 Draft step for B <= 4 streams right after stepBatchMtp1!
-    /// Populates mtp_kv for all accepted rows AND runs ONE shared batched MTP MoE + 64k Draft-Head pass!
-    pub fn stepBatchMtpDraft(
-        self: *Engine,
-        slots: []const usize,
-        orig_b_idx: []const usize,      // index into previous stepBatchMtp1 batch (fixes rem_n != act_n!)
-        accepted_2: []const bool,       // true if stream b accepted both tokens (2 rows), false if 1 row
-        tok_r0: []const u32,
-        tok_r1: []const u32,
-        prev_pos: []const usize,
-        out_drafts: []u32,
-    ) !void {
-        const B = slots.len;
+    fn enqueueBatchMtpDraftCore(self: *Engine, B: usize, T_kv: usize) !void {
         const cfg = self.cfg;
         const k = self.k;
         const mtp = self.w.mtp;
         const D = cfg.dim;
         const dsa_q_dim = cfg.n_heads * cfg.head_dim;
         const dsa_kv_dim = cfg.n_kv_heads * cfg.head_dim;
-        const h_tok = self.h_tok_pin.slice(i32);
-        const h_pos = self.h_pos_pin.slice(i32);
-        const h_arg = self.h_arg_pin.slice(i32);
 
-        // Pack ALL accepted rows into [0..T_kv-1] so KV write happens in 1 batched pass,
-        // and pack each stream's LAST accepted row at [0..B-1] for Q/Attn/MoE/Draft-Head!
-        // Even cleaner: put the B last rows first [0..B-1], and any extra t=0 rows (for accepted_2 streams) at [B..T_kv-1]!
-        var T_kv: usize = B;
-        for (0..B) |b| {
-            const ob = orig_b_idx[b];
-            const h_row_last: usize = if (accepted_2[b]) (2 * ob + 1) else (2 * ob + 0);
-            try self.d_mtp_h_in.copyFrom(b * D * 2, self.d_normed.ptr + h_row_last * D * 2, D * 2, self.stream.handle);
-            h_tok[b] = @intCast(if (accepted_2[b]) tok_r1[b] else tok_r0[b]);
-            h_pos[b] = @intCast(slots[b]);
-            h_pos[16 + b] = @intCast(if (accepted_2[b]) (prev_pos[b] + 1) else prev_pos[b]);
-        }
-        for (0..B) |b| {
-            if (accepted_2[b]) {
-                const ob2 = orig_b_idx[b];
-                try self.d_mtp_h_in.copyFrom(T_kv * D * 2, self.d_normed.ptr + (2 * ob2 + 0) * D * 2, D * 2, self.stream.handle);
-                h_tok[T_kv] = @intCast(tok_r0[b]);
-                h_pos[T_kv] = @intCast(slots[b]);
-                h_pos[16 + T_kv] = @intCast(prev_pos[b]);
-                T_kv += 1;
-            }
-        }
-        try self.d_mtp_tok.uploadAsync(0, std.mem.sliceAsBytes(h_tok[0..T_kv]), self.stream.handle);
-        try self.d_batch_row_slots.uploadAsync(0, std.mem.sliceAsBytes(h_pos[0..T_kv]), self.stream.handle);
-        try self.d_batch_row_pos.uploadAsync(0, std.mem.sliceAsBytes(h_pos[16 .. 16 + T_kv]), self.stream.handle);
+        // 0. Gather T_kv target hidden rows from d_normed -> d_mtp_h_in inside graph!
+        try k.gatherRowsBf16(self.d_normed.ptr, self.d_mtp_h_in.ptr, self.d_batch_slots.ptr, T_kv, D, self.stream);
 
-        // 1. KV write for all T_kv rows (note: causal pos for row b is prev_pos+1, extra row is prev_pos -> both written before attn!)
+        // 1. KV write for all T_kv rows (causal pos for row b is prev_pos+1, extra row is prev_pos -> both written before attn!)
         try k.mtpEmbedConcatNorm(self.d_mtp_tok.ptr, self.w.tok_embeddings, self.d_mtp_h_in.ptr, mtp.norm_e, mtp.norm_h, self.d_mtp_concat.ptr, T_kv, D, cfg.norm_eps, self.stream);
         try k.linear(self.d_mtp_concat.ptr, mtp.linear, self.d_mtp_x.ptr, T_kv, D, 2 * D, false, self.stream);
         try k.rmsNorm(self.d_mtp_x.ptr, mtp.attn_norm, self.d_normed.ptr, T_kv, D, cfg.norm_eps, self.stream);
@@ -2134,6 +2143,75 @@ pub const Engine = struct {
             if (mtp.draft_vocab_ids_dev != 0) {
                 try k.mapVocabIdsN(self.d_argmax.ptr, mtp.draft_vocab_ids_dev, B, self.stream);
             }
+        }
+    }
+
+    fn captureBatchMtpDraftGraph(self: *Engine, B: usize, T_kv: usize) !cuda.graph.Exec {
+        try self.stream.synchronize();
+        try cuda.graph.beginCapture(self.stream, .thread_local);
+        errdefer {
+            if (cuda.graph.endCapture(self.stream)) |g_err| {
+                var gg = g_err;
+                gg.deinit();
+            } else |_| {}
+        }
+        try self.enqueueBatchMtpDraftCore(B, T_kv);
+        var g = try cuda.graph.endCapture(self.stream);
+        defer g.deinit();
+        const exec = try g.instantiate();
+        try exec.upload(self.stream);
+        try self.stream.synchronize();
+        return exec;
+    }
+
+    /// Batched MTP-1 Draft step for B <= 4 streams right after stepBatchMtp1 (CUDA-Graphed by (B, T_kv)!)
+    pub fn stepBatchMtpDraft(
+        self: *Engine,
+        slots: []const usize,
+        orig_b_idx: []const usize,
+        accepted_2: []const bool,
+        tok_r0: []const u32,
+        tok_r1: []const u32,
+        prev_pos: []const usize,
+        out_drafts: []u32,
+    ) !void {
+        const B = slots.len;
+        const h_tok = self.h_tok_pin.slice(i32);
+        const h_pos = self.h_pos_pin.slice(i32);
+        const h_arg = self.h_arg_pin.slice(i32);
+
+        var T_kv: usize = B;
+        for (0..B) |b| {
+            const ob = orig_b_idx[b];
+            const h_row_last: usize = if (accepted_2[b]) (2 * ob + 1) else (2 * ob + 0);
+            h_tok[b] = @intCast(if (accepted_2[b]) tok_r1[b] else tok_r0[b]);
+            h_pos[b] = @intCast(slots[b]);
+            h_pos[16 + b] = @intCast(if (accepted_2[b]) (prev_pos[b] + 1) else prev_pos[b]);
+            h_pos[32 + b] = @intCast(h_row_last);
+        }
+        for (0..B) |b| {
+            if (accepted_2[b]) {
+                const ob2 = orig_b_idx[b];
+                h_tok[T_kv] = @intCast(tok_r0[b]);
+                h_pos[T_kv] = @intCast(slots[b]);
+                h_pos[16 + T_kv] = @intCast(prev_pos[b]);
+                h_pos[32 + T_kv] = @intCast(2 * ob2 + 0);
+                T_kv += 1;
+            }
+        }
+        try self.d_mtp_tok.uploadAsync(0, std.mem.sliceAsBytes(h_tok[0..T_kv]), self.stream.handle);
+        try self.d_batch_row_slots.uploadAsync(0, std.mem.sliceAsBytes(h_pos[0..T_kv]), self.stream.handle);
+        try self.d_batch_row_pos.uploadAsync(0, std.mem.sliceAsBytes(h_pos[16 .. 16 + T_kv]), self.stream.handle);
+        try self.d_batch_slots.uploadAsync(0, std.mem.sliceAsBytes(h_pos[32 .. 32 + T_kv]), self.stream.handle);
+
+        if (self.use_graphs and B >= 1 and B <= 4 and T_kv >= B and T_kv <= 2 * B and self.ssd_cache == null) {
+            const extra = T_kv - B;
+            if (self.batch_mtp_draft_graphs[B - 1][extra] == null) {
+                self.batch_mtp_draft_graphs[B - 1][extra] = try self.captureBatchMtpDraftGraph(B, T_kv);
+            }
+            try self.batch_mtp_draft_graphs[B - 1][extra].?.launchOn(self.stream);
+        } else {
+            try self.enqueueBatchMtpDraftCore(B, T_kv);
         }
         try self.d_argmax.downloadAsync(0, std.mem.sliceAsBytes(h_arg[0..B]), self.stream.handle);
         try self.stream.synchronize();
