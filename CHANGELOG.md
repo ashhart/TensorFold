@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: add deterministic exact sliding-window and sink-token KV ring manager.
+
 - Core: add 100% bit-exact lossless BF16/FP16 KV page compression codec.
 
 - Core: add deterministic MoE expert hot-set prefetch and residency planner.
