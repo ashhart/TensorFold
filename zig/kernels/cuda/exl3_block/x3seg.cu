@@ -175,7 +175,7 @@ struct LinTable {
     int n;
 };
 
-// Branchless exact IEEE-754 double(bf16)^2 for all 65536 bit patterns via INT32 + FP32 (<=15 mantissa bits -> lo == 0).
+// Branchless exact double(bf16)^2 for all 65536 bit patterns via INT32 + FP32 (<=15 mantissa bits, lo == 0).
 __device__ __forceinline__ double bf16_sq_f64(uint16_t b) {
     const uint32_t m = b & 0x7fffu;
     const bool sub = (m < 0x0080u);
