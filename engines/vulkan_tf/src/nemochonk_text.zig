@@ -281,13 +281,16 @@ fn skipWs(s: []const u8, start: usize) usize {
     return i;
 }
 
-fn balancedJsonEnd(s: []const u8, start: usize) ?usize {
-    if (start >= s.len) return null;
+const JsonScan = union(enum) { end: usize, broken: usize, incomplete };
+
+/// Scan balanced JSON from `start`, aborting at a subsequent `[TOOL_CALLS]` boundary outside strings.
+fn scanJson(s: []const u8, start: usize) JsonScan {
+    if (start >= s.len) return .incomplete;
     const open_ch = s[start];
     const close_ch: u8 = switch (open_ch) {
         '{' => '}',
         '[' => ']',
-        else => return null,
+        else => return .{ .broken = start },
     };
     var depth: usize = 0;
     var in_str = false;
@@ -304,17 +307,18 @@ fn balancedJsonEnd(s: []const u8, start: usize) ?usize {
                 in_str = false;
             }
         } else {
+            if (depth > 0 and std.mem.startsWith(u8, s[i..], "[TOOL_CALLS]")) return .{ .broken = i };
             if (ch == '"') {
                 in_str = true;
             } else if (ch == open_ch) {
                 depth += 1;
             } else if (ch == close_ch) {
                 depth -= 1;
-                if (depth == 0) return i + 1;
+                if (depth == 0) return .{ .end = i + 1 };
             }
         }
     }
-    return null;
+    return .incomplete;
 }
 
 fn stripGluedCallId(name: []const u8) []const u8 {
@@ -335,72 +339,91 @@ pub fn parseOneMistralToolCall(
     const id_tag = "[CALL_ID]";
 
     if (!std.mem.startsWith(u8, buf, open_tag)) return null;
-    const body_start = skipWs(buf, open_tag.len);
-    if (body_start >= buf.len) return null;
+    var start: usize = 0;
+    while (true) {
+        const body_start = skipWs(buf, start + open_tag.len);
+        if (body_start >= buf.len) return null;
 
-    // Pick whichever delimiter comes first: [ARGS], '(', or '{'
-    const args_pos = std.mem.indexOfPos(u8, buf, body_start, args_tag);
-    const paren_pos = std.mem.indexOfScalarPos(u8, buf, body_start, '(');
-    const brace_pos = std.mem.indexOfScalarPos(u8, buf, body_start, '{');
+        const next_tag = std.mem.indexOfPos(u8, buf, body_start, open_tag);
+        const search_end = next_tag orelse buf.len;
+        // Pick whichever delimiter comes first before any next [TOOL_CALLS]: [ARGS], '(', or '{'.
+        const args_pos = std.mem.indexOfPos(u8, buf[0..search_end], body_start, args_tag);
+        const paren_pos = std.mem.indexOfScalarPos(u8, buf[0..search_end], body_start, '(');
+        const brace_pos = std.mem.indexOfScalarPos(u8, buf[0..search_end], body_start, '{');
 
-    var best: usize = buf.len;
-    var mode: u8 = 0; // 1=[ARGS], 2=paren, 3=bare
-    if (args_pos) |p| if (p < best) {
-        best = p;
-        mode = 1;
-    };
-    if (paren_pos) |p| if (p < best) {
-        best = p;
-        mode = 2;
-    };
-    if (brace_pos) |p| if (p < best) {
-        best = p;
-        mode = 3;
-    };
-    if (mode == 0) return null;
+        var best: usize = search_end;
+        var mode: u8 = 0; // 1=[ARGS], 2=paren, 3=bare
+        if (args_pos) |p| if (p < best) {
+            best = p;
+            mode = 1;
+        };
+        if (paren_pos) |p| if (p < best) {
+            best = p;
+            mode = 2;
+        };
+        if (brace_pos) |p| if (p < best) {
+            best = p;
+            mode = 3;
+        };
+        if (mode == 0) {
+            start = next_tag orelse return null;
+            continue;
+        }
 
-    var name_end = best;
-    var call_id_slice: []const u8 = "";
-    if (std.mem.indexOfPos(u8, buf, body_start, id_tag)) |id_pos| {
-        if (id_pos < best) {
+        var name_end = best;
+        var call_id_slice: []const u8 = "";
+        if (std.mem.indexOfPos(u8, buf[0..best], body_start, id_tag)) |id_pos| {
             name_end = id_pos;
             call_id_slice = std.mem.trim(u8, buf[id_pos + id_tag.len .. best], " \t\r\n");
         }
+        const name_slice = stripGluedCallId(std.mem.trim(u8, buf[body_start..name_end], " \t\r\n"));
+        if (name_slice.len == 0) {
+            start = next_tag orelse return null;
+            continue;
+        }
+
+        const json_start = switch (mode) {
+            1 => skipWs(buf, best + args_tag.len),
+            2 => skipWs(buf, best + 1),
+            else => best,
+        };
+        if (json_start >= buf.len) return null;
+        const json_end = switch (scanJson(buf, json_start)) {
+            .end => |v| v,
+            .broken => |at| {
+                start = std.mem.indexOfPos(u8, buf, at, open_tag) orelse return null;
+                continue;
+            },
+            .incomplete => return null,
+        };
+        var consumed = json_end;
+        if (mode == 2) {
+            const close_p = skipWs(buf, json_end);
+            if (close_p >= buf.len) return null;
+            if (buf[close_p] != ')') {
+                start = std.mem.indexOfPos(u8, buf, close_p, open_tag) orelse return null;
+                continue;
+            }
+            consumed = close_p + 1;
+        }
+
+        const id_owned = if (call_id_slice.len > 0)
+            try a.dupe(u8, call_id_slice)
+        else
+            try std.fmt.allocPrint(a, "call_{d}", .{next_call_idx});
+        errdefer a.free(id_owned);
+
+        const name_owned = try a.dupe(u8, name_slice);
+        errdefer a.free(name_owned);
+
+        const args_owned = try a.dupe(u8, buf[json_start..json_end]);
+        errdefer a.free(args_owned);
+
+        return .{
+            .call = .{ .id = id_owned, .name = name_owned, .args_json = args_owned },
+            .consumed = consumed,
+        };
     }
-    const name_slice = stripGluedCallId(std.mem.trim(u8, buf[body_start..name_end], " \t\r\n"));
-    if (name_slice.len == 0) return null;
-
-    const json_start = switch (mode) {
-        1 => skipWs(buf, best + args_tag.len),
-        2 => skipWs(buf, best + 1),
-        else => best,
-    };
-    if (json_start >= buf.len) return null;
-    const json_end = balancedJsonEnd(buf, json_start) orelse return null;
-    var consumed = json_end;
-    if (mode == 2) {
-        const close_p = skipWs(buf, json_end);
-        if (close_p >= buf.len) return null;
-        if (buf[close_p] != ')') return null;
-        consumed = close_p + 1;
-    }
-
-    const id_owned = if (call_id_slice.len > 0)
-        try a.dupe(u8, call_id_slice)
-    else
-        try std.fmt.allocPrint(a, "call_{d}", .{next_call_idx});
-    errdefer a.free(id_owned);
-
-    const name_owned = try a.dupe(u8, name_slice);
-    errdefer a.free(name_owned);
-
-    const args_owned = try a.dupe(u8, buf[json_start..json_end]);
-    errdefer a.free(args_owned);
-
-    return .{
-        .call = .{ .id = id_owned, .name = name_owned, .args_json = args_owned },
-        .consumed = consumed,
-    };
 }
 
 fn testTekken(a: std.mem.Allocator) !NemochonkTokenizer {
@@ -478,4 +501,43 @@ test "parseOneMistralToolCall round-trips serialized tool calls" {
     try std.testing.expectEqualStrings("lookup", res.call.name);
     try std.testing.expectEqualStrings("{\"city\":\"Paris\",\"days\":3}", res.call.args_json);
     try std.testing.expectEqual(raw.len, res.consumed);
+}
+
+test "parseOneMistralToolCall recovers subsequent call after unbalanced JSON containers" {
+    const a = std.testing.allocator;
+    const broken_first = "[TOOL_CALLS]eval[ARGS]{\"a\":[{\"x\":\"1\"}[TOOL_CALLS]read[ARGS]{\"path\":\"package.json\"}";
+    const res = (try parseOneMistralToolCall(a, broken_first, 0)).?;
+    defer {
+        a.free(res.call.id);
+        a.free(res.call.name);
+        a.free(res.call.args_json);
+    }
+    try std.testing.expectEqualStrings("read", res.call.name);
+    try std.testing.expectEqualStrings("{\"path\":\"package.json\"}", res.call.args_json);
+    try std.testing.expectEqual(broken_first.len, res.consumed);
+
+    const broken_paren = "[TOOL_CALLS]eval({\"a\":[{\"x\":\"1\"}[TOOL_CALLS]read[ARGS]{\"path\":\"main.zig\"}";
+    const res2 = (try parseOneMistralToolCall(a, broken_paren, 1)).?;
+    defer {
+        a.free(res2.call.id);
+        a.free(res2.call.name);
+        a.free(res2.call.args_json);
+    }
+    try std.testing.expectEqualStrings("read", res2.call.name);
+    try std.testing.expectEqualStrings("{\"path\":\"main.zig\"}", res2.call.args_json);
+    try std.testing.expectEqual(broken_paren.len, res2.consumed);
+}
+
+test "parseOneMistralToolCall preserves literal [TOOL_CALLS] inside JSON string arguments" {
+    const a = std.testing.allocator;
+    const tag_in_str = "[TOOL_CALLS]read[ARGS]{\"path\":\"a[TOOL_CALLS]b\"}";
+    const res = (try parseOneMistralToolCall(a, tag_in_str, 0)).?;
+    defer {
+        a.free(res.call.id);
+        a.free(res.call.name);
+        a.free(res.call.args_json);
+    }
+    try std.testing.expectEqualStrings("read", res.call.name);
+    try std.testing.expectEqualStrings("{\"path\":\"a[TOOL_CALLS]b\"}", res.call.args_json);
+    try std.testing.expectEqual(tag_in_str.len, res.consumed);
 }
