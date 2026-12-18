@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal(nemotron): merge expert_up and expert_down into shared template and rowdot header (#9926, thanks @lxman)
+
 - server(router): enforce strict HTTP/1.1 response and chunked framing in relay (carry #10216) (#10300).
 
 build(release): validate ELF section layouts and contain release-paths heuristic exemptions to validated executable/signature spans
