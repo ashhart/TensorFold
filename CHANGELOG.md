@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+drama3: add chunked codec path with drained reuse and lane-attributed errors
+
 perf(hip): pair gfx1151 affine WMMA prefill row tiles
 
 - dsv41(metal): prune top-512 decode index keys past 16,384 via exact chunk bounds (#5110, thanks @BlivionIaG)
