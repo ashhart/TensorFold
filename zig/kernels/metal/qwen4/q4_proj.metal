@@ -1,4 +1,4 @@
-// On-the-fly group-64/32 affine int4 (Q4_1, half2 scale+bias) quantization and r1..r16 Metal decode/verify projections for Qwen4.
+// On-the-fly g64/g32 affine int4 (Q4_1, half2 scale+bias) quant and r1..r16 Metal decode/verify projections.
 #include <metal_stdlib>
 using namespace metal;
 
@@ -87,7 +87,7 @@ inline float q4_u4_dot8_raw(uint w, float4 xe, float4 xo) {
     return dot(lo, xe) + dot(hi, xo);
 }
 
-// Single-row Q4 GEMV: 4 SGs x 2 cols/SG = 8 cols/TG, 16 weights/lane (uint2, single group for g64/g32), 256-weight tail.
+// Single-row Q4 GEMV: 4 SGs x 2 cols = 8 cols/TG, 16 weights/lane (uint2, single group), 256-weight tail.
 [[kernel, max_total_threads_per_threadgroup(128)]] void qwen4_q4_gemv_r1(
     const device bfloat* X [[buffer(0)]], const device uint* Wq [[buffer(1)]], const device half2* SB [[buffer(2)]],
     device bfloat* Y [[buffer(3)]], constant Qwen4Q4Args& a [[buffer(4)]],

@@ -5,12 +5,7 @@ const wo = @import("core").weight_only;
 pub const source: []const u8 = @embedFile("../../../kernels/metal/qwen4/q4_proj.metal");
 pub const nax_source: []const u8 = @embedFile("../../../kernels/metal/qwen4/q4_nax.metal");
 
-/// TF_QWEN4_Q4_BACKBONE modes (0 = off, default).
-/// 1: Q4_g64 (4.5 bpw) on large dense (640 < n < 65536), shared_expert, and HC (keeps lm_head/routers/kv/indexer/inj higher precision).
-/// 2: Q4_g64 on large dense and shared_expert only (keeps HC in Q8/BF16).
-/// 3: Q4_g64 on linear_attn, shared_expert, and HC (keeps self_attn q_proj n=12288 in Q8/BF16).
-/// 4: Q4_g32 (5.0 bpw) on same set as mode 1.
-/// 5: Q4_g32 on HC and q_proj (n=12288), Q4_g64 on the rest of mode 1.
+/// TF_QWEN4_Q4_BACKBONE: 0=off, 1=g64 dense+shared+HC, 2=no HC, 3=no q_proj, 4=g32 all, 5=g32 HC+q_proj else g64.
 pub const env_name = "TF_QWEN4_Q4_BACKBONE";
 
 const QuantArgs = extern struct { n: u32, k: u32, gshift: u32, pad0: u32 = 0 };
@@ -320,9 +315,7 @@ pub fn Cache(comptime M: type) type {
             if (c.nax) |nax| {
                 if (k >= 512 and (n & 31) == 0) {
                     if (c.getOrQuantNax(enc, nax, w_buf, n, k, gshift)) |ne| {
-                        // Choose split-K solely from (n, k) (never rows) so r=1 and r=2..16 share identical reduction order.
-                        // nax_mode 1..4 = dense NAX only (scalar hc_up); 5..8 = dense NAX + NAX hc_up.
-                        // sub = (nax_mode - 1) & 3: 0=sk8/sk4, 1=sk16/sk8/sk4, 2=sk16/sk8/sk8, 3=sk8/sk8/sk8.
+                        // Split-K uses (n,k) only for row parity; nax_mode 5..8 adds HC up, sub=(mode-1)&3 picks sk.
                         const sub = (c.nax_mode - 1) & 3;
                         const sk16_pipe = if (gshift == 5) nax.g32_sk16 else nax.g64_sk16;
                         const use_sk16 = (sub == 1 or sub == 2) and n <= 2560 and k >= 2048 and sk16_pipe != null;

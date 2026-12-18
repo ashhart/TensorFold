@@ -1,4 +1,4 @@
-// Metal 4 NAX tile-major affine Q4 (group-64/32, interleaved half4 scale+bias) quant, 1..16-row matmul, and fused HC up-mix.
+// Metal 4 NAX tile-major affine Q4 (g64/g32, half4 scale+bias) quant, 1..16-row matmul, and fused HC up-mix.
 #include <metal_stdlib>
 #if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
 #include <metal_tensor>
@@ -18,9 +18,7 @@ inline half q4_nax_h16(float x) {
     return isfinite(x) ? half(clamp(x, -65504.0f, 65504.0f)) : half(x);
 }
 
-// SB layout per (nt, kg) 32x64 tile:
-// - g64 (16 half4 = 128 B): [0..7] Sc, [8..15] Bi
-// - g32 (32 half4 = 256 B): [0..7] Sc0, [8..15] Bi0, [16..23] Sc1, [24..31] Bi1
+// SB per (nt, kg) 32x64 tile: g64 16 half4 [Sc, Bi]; g32 32 half4 [Sc0, Bi0, Sc1, Bi1].
 template <bool G32>
 inline void q4_nax_quant_impl(
     const device bfloat* W, device uint4* Wlo, device half4* SB,
@@ -248,8 +246,7 @@ Q4_NAX_GEMV_K(qwen4_q4_nax_g32_sk4, true, 4u, 128)
 Q4_NAX_GEMV_K(qwen4_q4_nax_g32_sk8, true, 8u, 256)
 Q4_NAX_GEMV_K(qwen4_q4_nax_g32_sk16, true, 16u, 512)
 
-// Fused NAX Q4 HC up-mix (streams=4, hidden % 32 == 0, k % 64 == 0, rows=1..16).
-// Grid=(hidden/32, 1, 1), TG=(128, 1, 1): sg=0..3 owns stream s=sg on W quantized as [4*hidden, k].
+// Fused NAX Q4 HC up-mix (4 streams, hidden%32==0, k%64==0, rows 1..16); grid=(hidden/32,1,1), sg owns stream s.
 template <bool G32>
 inline void q4_nax_hc_up_impl(
     const device bfloat* LOW, const device uint4* Wlo, const device half4* SB,
