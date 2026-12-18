@@ -103,7 +103,7 @@ pub fn main(init: std.process.Init) !void {
     const neural_calls = oracle.calls;
     const neural_end = draft.committedEnd();
 
-    // RUN B: the plant gives the context's 26-token ending an earlier occurrence — a `.raw` hit past confident_match.
+    // RUN B: planted earlier match of the 26-token ending gives a `.raw` hit past confident_match.
     try runner.reset(0);
     try draft.reset();
     oracle.calls = 0;
