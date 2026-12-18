@@ -9,6 +9,7 @@ pub const dense = @import("cuda").qlinear.block.dense;
 pub const kv_glue = @import("kernels_kv_glue.zig");
 pub const replay = @import("kernels_replay.zig");
 pub const ops = @import("kernels_ops.zig");
+pub const engram_fp8 = @import("engram_fp8.zig");
 pub const release = @import("kernels_release.zig");
 /// sampling.cu (its own module, loaded by the keyed sampler)
 pub const sampling = @import("sampling_kernels.zig");
@@ -90,6 +91,7 @@ pub const Kernels = struct {
     exl3: exl3.Functions,
     dense: dense.Functions,
     ops: ops.Functions,
+    engram_fp8: ?engram_fp8.Functions = null,
     sms: usize,
     rel: ?Release = null,
     tfq6_moe: ?*Tfq6Moe = null,
@@ -132,6 +134,7 @@ pub const Kernels = struct {
         k.dense = try dense.Functions.resolve(k.mods[4], k.mods[5], k.mods[6]);
         const m = k.mods;
         k.ops = try ops.Functions.resolve(m[7], m[8], m[9], m[10], m[11], .{ m[12], m[13], m[14], m[15] }, m[16], m[17], m[18], m[20], m[21], m[22], m[23], m[25], m[29], optin);
+        k.engram_fp8 = try engram_fp8.Functions.resolve(m[11], optin);
         k.sms = @intCast(try ctx.attribute(.multiprocessor_count));
         try k.loadLin2(d, blk: {
             var lm = try dense.lin2ModeWk(env("TF_DSV41_LIN2"), env("TF_DSV41_LIN2_PF"), env("TF_DSV41_LIN2_WK"));

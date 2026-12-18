@@ -516,3 +516,6 @@ template __global__ void dsv41_rg::narrow_kernel<16, 1>(const dsv41_rg::Args);
 template __global__ void dsv41_rg::narrow_kernel<16, 2>(const dsv41_rg::Args);
 template __global__ void dsv41_rg::narrow_kernel<16, 4>(const dsv41_rg::Args);
 template __global__ void dsv41_rg::narrow_kernel<16, 8>(const dsv41_rg::Args);
+
+#include "engram_fp8_dec.cuh"
+#include "engram_fp8_qmma.cuh"

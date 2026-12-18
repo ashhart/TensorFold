@@ -9,6 +9,14 @@ const Emitter = block.Emitter;
 /// The width table's names, under a block, of the projections `names.plainOf` covers.
 pub const projections = [_][]const u8{ "wq_a", "comp_wkv", "comp_wgate", "ix_wk", "ix_wq_b" };
 
+pub fn isEngramWkv(w: []const u8) bool {
+    return std.mem.endsWith(u8, w, ".engram.wkv");
+}
+
+pub fn engramFp8Bytes(rows: usize, cols: usize) usize {
+    return std.mem.alignForward(usize, rows * cols, 256) + rows * @sizeOf(f32);
+}
+
 /// plain_fp64.BK: the K step `_plain` accumulates in, ascending, whatever the row count.
 const plain_bk: i64 = 256;
 
@@ -21,6 +29,25 @@ pub fn plain(e: *Emitter, p: Emitter.Proj) !void {
     // `_plain` has no output stride of its own: it stores at OUT + row * N + output, so N is `y`'s row stride
     const stride = y.stride[0];
     const out = try e.view(y.role, .bf16, &.{ e.n, n }, &.{ stride, 1 }, y.offset + 2 * @as(i64, @intCast(p.col)));
+    if (e.o.engram_wkv_fp8 and isEngramWkv(p.w) and p.x.t.dt == .bf16 and (p.k & 31) == 0) {
+        const packed_bytes: i64 = @intCast(engramFp8Bytes(p.n, p.k));
+        const scratch: @import("block_calls.zig").Arg = if (e.n > 16)
+            try e.buf("L.engram.x8", .{}, .u8, &.{@intCast(engramFp8Bytes(@intCast(e.n), p.k))})
+        else
+            .none;
+        try e.ext("tf_dsv41_engram_fp8_v1.gemm", &.{
+            p.x,
+            try e.weight("{s}.plain", .{p.w}, .u8, &.{packed_bytes}),
+            out,
+            scratch,
+            .{ .i = e.n },
+            .{ .i = n },
+            .{ .i = k },
+            .{ .i = p.x.t.stride[0] },
+            .{ .i = stride },
+        });
+        return;
+    }
     try e.triton("_plain", .{ e.n, n, 1 }, &.{
         .{ .name = "X", .arg = p.x },                                                 .{ .name = "x_rs", .arg = .{ .i = p.x.t.stride[0] } },
         .{ .name = "W", .arg = try e.weight("{s}.plain", .{p.w}, .f32, &.{ n, k }) }, .{ .name = "w_rs", .arg = .{ .i = k } },
@@ -90,4 +117,39 @@ test "aot-needs enumerates the float width table only when TF_DSV41_FLOAT_LINEAR
         try std.testing.expect(!ts[0].plain("L2.attn.wq_a"));
         if (count == 2) try std.testing.expect(ts[1].plain("L2.attn.wq_a"));
     }
+}
+
+test "engram_wkv_fp8 emits native FP8 decode and prefill calls while keeping default and attn on _plain" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg: Config = .{};
+    var w: block.Widths = .{};
+    try w.dense.put(a, "L1.engram.wkv", 0);
+    try w.dense.put(a, "L2.attn.comp_wgate", 0);
+
+    var e_dec: Emitter = .{ .a = a, .cfg = &cfg, .w = &w, .o = .{ .engram_wkv_fp8 = true }, .n = 4, .start = 0 };
+    const x_dec = try e_dec.buf("L.engram.rows", .{}, .bf16, &.{ 4, 6144 });
+    const y_dec = try e_dec.buf("L.engram.kv", .{}, .bf16, &.{ 4, 12800 });
+    try plain(&e_dec, .{ .w = "L1.engram.wkv", .x = x_dec, .y = y_dec, .k = 6144, .n = 12800 });
+    const x_att = try e_dec.buf("L.xn", .{}, .bf16, &.{ 4, 5120 });
+    const y_att = try e_dec.buf("L.comp", .{}, .bf16, &.{ 4, 512 });
+    try plain(&e_dec, .{ .w = "L2.attn.comp_wgate", .x = x_att, .y = y_att, .k = 5120, .n = 512 });
+    try std.testing.expectEqual(@as(usize, 2), e_dec.out.items.len);
+    try std.testing.expectEqualStrings("tf_dsv41_engram_fp8_v1.gemm", e_dec.out.items[0].name);
+    try std.testing.expectEqual(@as(i64, @intCast(engramFp8Bytes(12800, 6144))), e_dec.out.items[0].args[1].arg.t.shape[0]);
+    try std.testing.expect(e_dec.out.items[0].args[3].arg == .none);
+    try std.testing.expectEqualStrings("_plain", e_dec.out.items[1].name);
+
+    var e_pf: Emitter = .{ .a = a, .cfg = &cfg, .w = &w, .o = .{ .engram_wkv_fp8 = true }, .n = 64, .start = 0 };
+    const x_pf = try e_pf.buf("L.engram.rows", .{}, .bf16, &.{ 64, 6144 });
+    const y_pf = try e_pf.buf("L.engram.kv", .{}, .bf16, &.{ 64, 12800 });
+    try plain(&e_pf, .{ .w = "L1.engram.wkv", .x = x_pf, .y = y_pf, .k = 6144, .n = 12800 });
+    try std.testing.expectEqualStrings("tf_dsv41_engram_fp8_v1.gemm", e_pf.out.items[0].name);
+    try std.testing.expect(e_pf.out.items[0].args[3].arg == .t);
+    try std.testing.expectEqual(@as(i64, @intCast(engramFp8Bytes(64, 6144))), e_pf.out.items[0].args[3].arg.t.shape[0]);
+
+    var e_off: Emitter = .{ .a = a, .cfg = &cfg, .w = &w, .o = .{ .engram_wkv_fp8 = false }, .n = 4, .start = 0 };
+    try plain(&e_off, .{ .w = "L1.engram.wkv", .x = x_dec, .y = y_dec, .k = 6144, .n = 12800 });
+    try std.testing.expectEqualStrings("_plain", e_off.out.items[0].name);
 }

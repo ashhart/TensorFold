@@ -108,6 +108,8 @@ pub const Options = struct {
     kv_norm_store: bool = false,
     /// TF_DSV41_CUDA_FUSE_DEC: native CUDA Engram _fuse_dec epilogue (default off).
     cuda_fuse_dec: bool = false,
+    /// TF_DSV41_ENGRAM_WKV_FP8: quantize plain engram.wkv to FP8 E4M3 + per-row FP32 scale (default off).
+    engram_wkv_fp8: bool = false,
     /// `r1` off but a twin's bindings that always take its trailing arguments, at their off values (same launches)
     r1_sig: bool = false,
     /// MHC_TAIL_SPIN (SM cycles a CTA waits for the last arrival)

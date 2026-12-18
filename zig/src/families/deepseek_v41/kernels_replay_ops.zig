@@ -338,3 +338,15 @@ pub fn engramFuseDec(o: ops.Ops, args: []const Arg, kwargs: []const Kw) !bool {
     );
     return true;
 }
+
+/// tf_dsv41_engram_fp8_v1.gemm: opt-in FP8 E4M3 Engram wkv decode/QMMA projection.
+pub fn engramFp8(engram_fp8: ?@import("engram_fp8.zig").Functions, s: @import("cuda").Stream, args: []const Arg, kwargs: []const Kw) !bool {
+    const ef = &(engram_fp8 orelse return error.Unsupported);
+    const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "x", "w", "out", "scratch", "m", "n", "k", "x_rs", "y_rs" } };
+    const x = try c.tensor(0);
+    const w = try c.tensor(1);
+    const out = try c.tensor(2);
+    if (x.dtype != .bf16 or w.dtype != .u8 or out.dtype != .bf16) return error.WrongArgument;
+    try @import("engram_fp8.zig").gemm(ef, s, x.ptr, w.ptr, out.ptr, try c.ptrOrNull(3), try c.usz(4), try c.usz(5), try c.usz(6), try c.usz(7), try c.usz(8));
+    return true;
+}
