@@ -35,7 +35,7 @@ fn image(cx: *Cx, block: Value) errors.Refused!Value {
     var url: []const u8 = undefined;
     if (source.typeIs("base64")) {
         const media = try string(cx, source.get("media_type"), "image.source.media_type", false);
-        const ok = for ([_][]const u8{ "image/jpeg", "image/png", "image/gif", "image/webp" }) |m| {
+        const ok = for ([_][]const u8{ "image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp", "image/tiff" }) |m| {
             if (std.mem.eql(u8, m, media)) break true;
         } else false;
         if (!ok) return cx.refuse("unsupported image media_type");

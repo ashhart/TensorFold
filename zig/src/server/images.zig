@@ -182,7 +182,7 @@ pub fn dataBytesOf(cx: *Cx, url: []const u8, max: usize, comptime noun: []const 
     return out;
 }
 
-pub const Format = enum { png, jpeg, gif, webp, other };
+pub const Format = enum { png, jpeg, gif, webp, bmp, tiff, other };
 
 /// The image's format from its first bytes, before any decoder sees it.
 pub fn sniff(bytes: []const u8) Format {
@@ -190,6 +190,8 @@ pub fn sniff(bytes: []const u8) Format {
     if (std.mem.startsWith(u8, bytes, "\xff\xd8\xff")) return .jpeg;
     if (std.mem.startsWith(u8, bytes, "GIF87a") or std.mem.startsWith(u8, bytes, "GIF89a")) return .gif;
     if (bytes.len >= 12 and std.mem.eql(u8, bytes[0..4], "RIFF") and std.mem.eql(u8, bytes[8..12], "WEBP")) return .webp;
+    if (std.mem.startsWith(u8, bytes, "BM")) return .bmp;
+    if (std.mem.startsWith(u8, bytes, "II\x2a\x00") or std.mem.startsWith(u8, bytes, "MM\x00\x2a")) return .tiff;
     return .other;
 }
 
@@ -273,9 +275,9 @@ pub fn expandWithLimits(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Tex
         ii += 1;
         const bytes = try sourceBytes(cx, fetch, p.url, limits.bytes, bytes_total, deadline);
         bytes_total += bytes.len;
-        switch (sniff(bytes)) { // the Python frontend's formats (images.py: JPEG, PNG, WebP)
-            .png, .jpeg, .webp => {},
-            .gif, .other => return cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} is not PNG, JPEG or WebP; send one of those", .{i + 1})),
+        switch (sniff(bytes)) { // the Python frontend's formats (images.py)
+            .png, .jpeg, .webp, .gif, .bmp, .tiff => {},
+            .other => return cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} is not PNG, JPEG, WebP, GIF, BMP or TIFF; send one of those", .{i + 1})),
         }
         if (@import("resource_limits").enabled()) {
             if (@import("ocr/size.zig").of(bytes)) |wh| {
