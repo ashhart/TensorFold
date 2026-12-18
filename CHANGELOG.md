@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Native bit-exact Metal 4 engine, lossless LBF11 BF16 weight packing, dynamic Tree-MTP speculative decoding, Tekken v15 tokenization, and multi-turn tool calling for Mistral 5 Nano (`NemoChonk-Nano-95B-A7B-Preview`).
+
 Add native 100% bit-exact Mistral 5 Nano BF16/MXFP4 inference support to the standalone Vulkan engine (`engines/vulkan_tf`).
 
 - dsv41(metal): prune top-512 decode index keys past 16,384 via exact chunk bounds (#5110, thanks @BlivionIaG)
