@@ -118,6 +118,8 @@ pub fn engines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             .{ .name = "ricursive_cuda", .module = @import("ricursive_cuda.zig").module(b, target, optimize, cuda, core, lanes) },
             .{ .name = "ernie5_5_cuda", .module = @import("ernie5_5_cuda.zig").served(b, target, optimize, cuda, core, lanes, api, @import("tp.zig").moduleWith(b, target, optimize, cuda, verbs)) },
             .{ .name = "uocr_cuda", .module = uocrCuda(b, target, optimize, cuda, core, lanes) },
+            // Clef-2 at --tp 2|4: the decision split's rank session
+            .{ .name = "tp", .module = @import("tp.zig").moduleWith(b, target, optimize, cuda, verbs) },
         },
     });
     mod.addImport("qwen4", qwen4);
