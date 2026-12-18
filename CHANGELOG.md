@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Added a deterministic cross-vendor swarm router with exactness-seal pinning, safe lease cleanup, and strict cache-bypass audit header parsing.
+
 - core: add hybrid CPU/GPU MoE cold-expert planner and exact-order FP32 merge (#10106)
 
 - core: add SPF prefill scheduler, runtime concurrency cap, and committed-work preemption (#10097)
