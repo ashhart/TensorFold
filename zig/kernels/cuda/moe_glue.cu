@@ -339,7 +339,7 @@ __device__ __forceinline__ void score_row(const float* logits, const float* bias
     }
     __syncthreads();
     if (live && !((s_kept >> (e / gs)) & 1u)) v = -INFINITY;
-    for (int k = 0; k < topk; ++k) { // the largest value, then the lowest id among equals; buffers alternate a pick
+    for (int k = 0; k < topk; ++k) { // largest value, then lowest id among equals; buffers alternate a pick
         const unsigned key = live ? ordered(v) : 0u;
         const unsigned top = __reduce_max_sync(0xFFFFFFFFu, key);
         const unsigned mine = live && key == top ? static_cast<unsigned>(e) : 0xFFFFFFFFu;
