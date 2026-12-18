@@ -351,10 +351,9 @@ pub fn keepTree(e: anytype, c: *cache.Caches, tokens: []const u32, path: []const
     const tp = try hip.Launcher.FnTreePath.from(path);
     const last: c_int = @intCast(path[path.len - 1]);
     // 1. Linear layers: copy conv tail from `last`, and replay GDN along `path` (or snapshot copy fallback).
-    const sparse_total = l.sparse * (2 * l.kv_bytes + l.raw_bytes + l.pooled_bytes);
     const plan = if (m.gdn) |slots| slots.planFor(c.id) else null;
     try e.lib.fn_tree_linear_keep(
-        @ptrFromInt(c.mem.base() + sparse_total),
+        @ptrFromInt(c.restBase()),
         @ptrFromInt(c.window.base()),
         @intCast(l.linear),
         @intCast(cache.max_window),
@@ -366,7 +365,7 @@ pub fn keepTree(e: anytype, c: *cache.Caches, tokens: []const u32, path: []const
     );
     if (plan) |p| {
         try e.lib.fn_gdn_replay_tree(
-            @ptrFromInt(c.mem.base() + sparse_total),
+            @ptrFromInt(c.restBase()),
             @ptrFromInt(p.kept.base()),
             @intCast(p.kept_stride),
             @intCast(l.conv_bytes),
@@ -385,7 +384,7 @@ pub fn keepTree(e: anytype, c: *cache.Caches, tokens: []const u32, path: []const
     if (!is_prefix and path.len > 1) {
         const sparse_bytes = 2 * l.kv_bytes + l.raw_bytes + l.pooled_bytes;
         try e.lib.fn_tree_kv_keep(
-            @ptrFromInt(c.mem.base()),
+            @ptrFromInt(c.sparseBase()),
             @intCast(l.sparse),
             @intCast(sparse_bytes),
             @intCast(l.kv_bytes),

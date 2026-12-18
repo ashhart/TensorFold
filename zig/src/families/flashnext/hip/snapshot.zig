@@ -88,9 +88,18 @@ fn copyOut(x: Copy, c: *const cache.Caches, at: usize, ratio: usize, side: ?u64,
     const out = try take(n, gpa);
     errdefer give(out, gpa);
     var off: usize = 0;
+    const sparse_total = c.layout.sparse * c.layout.sparseBytes();
     for (list.items, 0..) |r, i| {
-        const src = if (side != null and i + 1 == list.items.len) side.? else c.mem.base() + r.offset;
-        if (r.len > 0) try down(x, out[off..][0..r.len], src);
+        if (r.len > 0) {
+            if (side != null and i + 1 == list.items.len) {
+                try down(x, out[off..][0..r.len], side.?);
+            } else if (c.host_kv) |h| {
+                if (r.offset < sparse_total)
+                    @memcpy(out[off..][0..r.len], h.host.bytes[r.offset..][0..r.len])
+                else
+                    try down(x, out[off..][0..r.len], c.restBase() + (r.offset - sparse_total));
+            } else try down(x, out[off..][0..r.len], c.mem.base() + r.offset);
+        }
         off += r.len;
     }
     return out;
@@ -108,9 +117,17 @@ fn copyIn(
     defer list.deinit(gpa);
     try regions(c, at, ratio, &list, gpa);
     var off: usize = 0;
+    const sparse_total = c.layout.sparse * c.layout.sparseBytes();
     for (list.items) |r| {
         if (off + r.len > bytes.len) return error.SnapshotMismatch;
-        if (r.len > 0) try up(x, c.mem.base() + r.offset, bytes[off..][0..r.len]);
+        if (r.len > 0) {
+            if (c.host_kv) |h| {
+                if (r.offset < sparse_total)
+                    @memcpy(h.host.bytes[r.offset..][0..r.len], bytes[off..][0..r.len])
+                else
+                    try up(x, c.restBase() + (r.offset - sparse_total), bytes[off..][0..r.len]);
+            } else try up(x, c.mem.base() + r.offset, bytes[off..][0..r.len]);
+        }
         off += r.len;
     }
     if (off != bytes.len) return error.SnapshotMismatch;

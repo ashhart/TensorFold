@@ -122,6 +122,8 @@ pub const Engine = struct {
         e.io = io;
         e.o = o;
         e.tail = null;
+        e.anchor = null;
+        e.gdn = null;
         e.stopped = false;
         e.driver = try hip.Runtime.open();
         errdefer e.driver.close();
@@ -133,6 +135,7 @@ pub const Engine = struct {
         e.act = if (caps.act == .f16) .f16 else .bf16;
         e.stream = try hip.Stream.init(&e.driver);
         errdefer e.stream.deinit();
+        if (o.policy.kv == .host) try @import("kv_host.zig").admit(&e.driver, &e.lib, e.stream);
         e.comm = null;
         // RCCL's init waits for every rank: none enters it unless every rank got this far
         _ = try steps.done(.{ 0, 0 }, .first);
@@ -268,7 +271,9 @@ pub const Engine = struct {
     pub fn caches(e: *Engine, cap: usize) !cache.Caches {
         var buf: [config.max_layers]bool = undefined;
         const m = &e.weights.model;
-        return cache.Caches.initWith(e.gpa, &e.driver, m.dims, try e.kinds(&buf), cap, e.act, e.eos, m.taps.ringBytes(m.dims.hidden), e.pool.pages);
+        const tap = m.taps.ringBytes(m.dims.hidden);
+        if (e.o.policy.kv == .host) return cache.Caches.initHost(e.gpa, &e.driver, &e.lib, e.stream, m.dims, try e.kinds(&buf), cap, e.act, e.eos, tap);
+        return cache.Caches.initWith(e.gpa, &e.driver, m.dims, try e.kinds(&buf), cap, e.act, e.eos, tap, e.pool.pages);
     }
 
     /// Device bytes a stream takes at `cap` positions: its caches, window snapshots, the head's caches and its rows.
@@ -277,10 +282,7 @@ pub const Engine = struct {
         const ks = e.kinds(&buf) catch return std.math.maxInt(usize);
         const m = &e.weights.model;
         const l = cache.Layout.of(m.dims, ks, cap, e.act);
-        const extra = if (m.taps.n > 0) cache.Caches.tapBytes(m.taps.ringBytes(m.dims.hidden)) else if (m.mtp) |h| blk: {
-            const hl = cache.Layout.of(h.dims, &.{false}, cap, e.act);
-            break :blk hl.bytes() + hl.cinBytes() + 4;
-        } else 0;
+        const extra = if (m.taps.n > 0) cache.Caches.tapBytes(m.taps.ringBytes(m.dims.hidden)) else if (m.mtp) |h| @import("kv_host.zig").headBytes(e.o.policy.kv, cache.Layout.of(h.dims, &.{false}, cap, e.act)) else 0;
         return @import("kv_pages.zig").slotBytes(e, l) + l.windowBytes() + l.cinBytes() + extra + cache.max_window * m.dims.wide() * e.act.size();
     }
 
@@ -327,17 +329,10 @@ pub const Engine = struct {
             var c = try e.caches(@max(e.o.capacity, rows) + cache.max_window);
             defer c.deinit(e.gpa);
             const segs = [_]forward.Seg{.{ .c = &c, .tokens = tokens, .pos = pos }};
-            break :out try forward.run(
-                o,
-                &e.weights.model,
-                &e.host,
-                &segs,
-                false,
-                try forward.stage(&e.weights.model, &e.host, &segs, false),
-            );
+            break :out try forward.run(o, &e.weights.model, &e.host, &segs, false, try forward.stage(&e.weights.model, &e.host, &segs, false));
         };
         if (e.weights.model.mtp) |*h| {
-            var hc = try head_mod.caches(e.gpa, &e.driver, h, @max(e.o.capacity, rows) + cache.max_window, e.act, e.eos);
+            var hc = try head_mod.cachesWith(e.gpa, &e.driver, &e.lib, e.stream, h, @max(e.o.capacity, rows) + cache.max_window, e.act, e.eos, e.o.policy.kv == .host);
             defer hc.deinit(e.gpa);
             var ones = try hip.DeviceBuffer.alloc(&e.driver, rows * e.cfg.hc_count * e.act.size());
             defer ones.free();

@@ -33,6 +33,8 @@ pub const Path = struct {
 pub const Policy = struct {
     /// Device KV on pages of one shared pool (HIP virtual memory): `auto` when the asked streams' windows do not fit.
     pub const KvPages = enum { auto, on, off };
+    /// KV cache placement: device VRAM (`device`, default) or mapped host RAM (`host`).
+    pub const Kv = enum { device, host };
 
     matrix: Choice = .auto,
     attention: Attention = .auto,
@@ -59,6 +61,8 @@ pub const Policy = struct {
     rccl_lib: Path = .{},
     /// KV ranges backed by a shared page pool as streams grow (`auto`: when flat KV admits too few). Local.
     kv_pages: KvPages = .auto,
+    /// KV placement (`device`: VRAM default; `host`: mapped host RAM for sparse KV). Local.
+    kv: Kv = .device,
 
     pub const Error = error{ UnknownKey, BadValue, StepNotAligned };
 
@@ -132,6 +136,8 @@ pub const Policy = struct {
             try p.rccl_lib.set(value);
         } else if (eql(u8, key, "kv_pages")) {
             p.kv_pages = try parseEnum(KvPages, value);
+        } else if (eql(u8, key, "kv")) {
+            p.kv = try parseEnum(Kv, value);
         } else return error.UnknownKey;
     }
 
@@ -148,6 +154,7 @@ pub const Policy = struct {
         if (p.gfx12_wmma) try w.writeAll(",gfx12_wmma=1");
         if (p.idx_wmma) try w.writeAll(",idx_wmma=1");
         if (p.kv_pages != .auto) try w.print(",kv_pages={t}", .{p.kv_pages});
+        if (p.kv != .device) try w.print(",kv={t}", .{p.kv});
         if (p.graph_fail >= 0) try w.print(",graph_fail={d}", .{p.graph_fail});
         if (p.rccl_lib.slice()) |path| try w.print(",rccl_lib={s}", .{path});
         try w.print("; mtp drafts {d} under {d}, {d} snapshots", .{ p.mtp.drafts, p.mtp.confidence, p.slots });
@@ -341,4 +348,21 @@ test "kv_pages parses auto, on and off and formats non-default choices" {
     try p.apply("kv_pages=off");
     try std.testing.expectEqual(Policy.KvPages.off, p.kv_pages);
     try std.testing.expectError(error.BadValue, p.apply("kv_pages=maybe"));
+}
+
+test "kv parses device and host, keeping default device formatting unchanged" {
+    var p: Policy = .{};
+    try std.testing.expectEqual(Policy.Kv.device, p.kv);
+    var base_buf: [256]u8 = undefined;
+    const base_text = try std.fmt.bufPrint(&base_buf, "{f}", .{p});
+    try std.testing.expect(std.mem.indexOf(u8, base_text, ",kv=") == null);
+    try p.apply("kv=device");
+    var dev_buf: [256]u8 = undefined;
+    try std.testing.expectEqualStrings(base_text, try std.fmt.bufPrint(&dev_buf, "{f}", .{p}));
+    try p.apply("kv=host");
+    try std.testing.expectEqual(Policy.Kv.host, p.kv);
+    var host_buf: [256]u8 = undefined;
+    const host_text = try std.fmt.bufPrint(&host_buf, "{f}", .{p});
+    try std.testing.expect(std.mem.indexOf(u8, host_text, ",kv=host") != null);
+    try std.testing.expectError(error.BadValue, p.apply("kv=nvme"));
 }
