@@ -76,6 +76,8 @@ pub fn compileTarget(b: *std.Build, target: std.Build.ResolvedTarget, metal: *st
     host.addImport("build_options", options);
     host.addImport("core", core);
     @import("zonos3_metal.zig").addNative(b, target, .debug, metal, host, lanes, b.addWriteFiles().add("empty.metallib", ""));
+    host.addImport("kernel_sources", engine.import_table.get("kernel_sources").?);
+    @import("ace_music_metal.zig").addNative(b, target, .debug, metal, host);
     host.addImport("tokenizer", tokenizer);
     host.addImport("drama3", drama);
     // native/metal_slide.zig imports living: the engine module's own (a file belongs to one module)
