@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server(warm): add opt-in idle-peer post-think shadow prefill controller with SHA-256 Turn-2 KV handoff (#10384)
+
 - Inkling 2 XPU: zero out-of-range attention value rows per tile with planted NaN contract controls (#10379)
 
 - Add opt-in block-per-row CUDA group-limited MoE routing kernel with byte-equality contract (Carries #8992, thanks @ajensenwaud).
