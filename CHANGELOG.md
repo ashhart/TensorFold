@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: add deterministic zero-bubble continuous batching slot compactor and chunked prefill/decode slicer.
+
 - core(gumbel_verify): add certified progressive-bitplane and Shared-Gumbel exact LM-head verifier core (#10003)
 
 - qwen,cuda: wire Jacobian lens recording with safe ring and media ownership (#10098, refs #3788)
