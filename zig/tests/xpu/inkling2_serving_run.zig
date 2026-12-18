@@ -252,7 +252,7 @@ fn restored(rg: *const Rig, prompt: []const u32) !void {
 /// The tower's host input for a generated picture, and the prompt around its placeholders.
 const Generated = struct { pixels: []f32, gh: u32, gw: u32, prompt: []u32 };
 
-fn generated(rg: *const Rig, ids: []const u32) !Generated {
+fn generated(rg: *const Rig, ids: []const u32, at: u32) !Generated {
     const w = 90;
     const h = 70;
     var rgb: [w * h * 3]u8 = undefined;
@@ -263,10 +263,10 @@ fn generated(rg: *const Rig, ids: []const u32) !Generated {
     const gh: u32 = (h + 39) / 40;
     const gw: u32 = (w + 39) / 40;
     const tokens = gh * gw;
-    const prompt = try rg.gpa.alloc(u32, 20 + tokens + 30);
-    @memcpy(prompt[0..20], ids[0..20]);
-    @memset(prompt[20..][0..tokens], rg.o.c.image_token);
-    @memcpy(prompt[20 + tokens ..], ids[20..50]);
+    const prompt = try rg.gpa.alloc(u32, at + tokens + 30);
+    @memcpy(prompt[0..at], ids[0..at]);
+    @memset(prompt[at..][0..tokens], rg.o.c.image_token);
+    @memcpy(prompt[at + tokens ..], ids[at..][0..30]);
     return .{ .pixels = pixels, .gh = gh, .gw = gw, .prompt = prompt };
 }
 
@@ -301,7 +301,7 @@ fn towerMatchesRunner(rg: *const Rig, io: std.Io, dir: []const u8) !void {
 
 /// A served picture prompt (the backend's tower, the lanes) equals the forward fed the tower's rows directly.
 fn pictured(rg: *const Rig, ids: []const u32) !void {
-    const g = try generated(rg, ids);
+    const g = try generated(rg, ids, 20);
     defer rg.gpa.free(g.pixels);
     defer rg.gpa.free(g.prompt);
     const tokens = g.gh * g.gw;
@@ -328,6 +328,44 @@ fn pictured(rg: *const Rig, ids: []const u32) !void {
     defer rg.gpa.free(again);
     try same("seeded picture twice", sampled_got, again);
     pass("served picture, seeded, repeatable");
+}
+
+/// A picture across a prompt chunk's last row: served = the driver, and resumed inside or after it = fresh.
+fn pictureAcross(rg: *const Rig, ids: []const u32, at: u32) !void {
+    const g = try generated(rg, ids, at);
+    defer rg.gpa.free(g.pixels);
+    defer rg.gpa.free(g.prompt);
+    const tokens = g.gh * g.gw;
+    const image: lanes.stream.Image = .{ .pixels = g.pixels, .gh = g.gh, .gw = g.gw, .at = at, .tokens = tokens, .hash = 0x5eed + at };
+    var rows = try rg.o.tower.?.encode(g.pixels, g.gh, g.gw);
+    defer rows.free();
+    const want = try rg.gpa.alloc(u32, 12);
+    defer rg.gpa.free(want);
+    try referenceRows(rg, g.prompt, want, &.{.{ .at = at, .rows = tokens, .ptr = rows.buf.ptr }}, null);
+    const got = try serveImages(rg, g.prompt, 12, null, .{}, null, &.{image});
+    defer rg.gpa.free(got);
+    try same("served picture across a chunk = driver", want, got);
+    for ([_]u32{ at + 2, at + tokens + 4 }) |cut| {
+        var keeper: Keeper = .{ .b = rg.b };
+        defer if (keeper.saved) |x| rg.b.dropState(x);
+        {
+            var s = try lanes.Stream.init(rg.gpa, .{ .id = "snapshot", .prompt = g.prompt, .max_new = 1, .reuse = .{ .marks = &.{cut} }, .images = &.{image} });
+            defer s.deinit(rg.gpa);
+            s.reuse.hook = .{ .ptr = &keeper, .at = Keeper.at };
+            var cfg = try config(rg);
+            defer cfg.deinit(rg.gpa);
+            var clock: lanes.fake.FixedClock = .{};
+            var e = lanes.Engine.init(rg.gpa, &cfg, rg.b.backend(), clock.clock());
+            defer e.deinit();
+            try e.addStream(&s);
+            while (!s.finished) try e.step();
+        }
+        const saved = keeper.saved orelse return error.SnapshotNotSaved;
+        const again = try serveImages(rg, g.prompt, 12, null, .{ .saved = saved, .at = cut }, null, &.{image});
+        defer rg.gpa.free(again);
+        try same("resumed picture prompt = fresh", want, again);
+    }
+    std.debug.print("SERVING picture rows {d}..{d}: served = driver, resumed at {d} and {d} = fresh: PASS\n", .{ at, at + tokens, at + 2, at + tokens + 4 });
 }
 
 /// Priced copies that alternate whole matches, a first-row rejection and a prefix match.
@@ -415,6 +453,7 @@ pub fn main(init: std.process.Init) !void {
     }
     try servedIsDriven(&rg, ids);
     try pictured(&rg, ids);
+    for ([_]u32{ 61, 1021 }) |at| if (ids.len >= at + 40) try pictureAcross(&rg, ids, at);
     if (pic_dir) |d| try towerMatchesRunner(&rg, io, d);
     try concurrent(&rg, ids);
     for ([_]u32{ 17, 64, 300 }) |cut| try resumed(&rg, ids[0..@min(ids.len, 600)], cut, null);
