@@ -79,7 +79,7 @@ pub fn charge(b: *const Metal, s: *lanes.Stream, before: f64) void {
 
 /// The pass's next chunk, its drafter's absorb before its marks; true once the prompt is in. `_: u32` keeps its grid.
 pub fn chunk(b: *Metal, s: *lanes.Stream, f: *Fill, _: u32) !bool {
-    const paused = if (std.c.getenv("TF_Q27_PROFILE_PREFILL") != null) tf.gpu_profile.pause(null) else tf.gpu_profile.pause(b.runner.trace); // prompt passes run unprofiled unless TF_Q27_PROFILE_PREFILL is set
+    const paused = if (try @import("sys").environment.read(bool, "TF_Q27_PROFILE_PREFILL", false)) tf.gpu_profile.pause(null) else tf.gpu_profile.pause(b.runner.trace); // prompt passes run unprofiled unless TF_Q27_PROFILE_PREFILL=1
     defer paused.end();
     const ids = s.prompt();
     const slot = f.slot;

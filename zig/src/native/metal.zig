@@ -104,8 +104,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = "--prefill-from serves Qwen3.8-27B only (#1594 step 2b): serve this model without it";
         return null;
     }
-    const q27_yarn_ok = q27_eng.isSenseNova(o.model_type) or q27_eng.ownsQwen27(a, io, o.model_type, o.dir);
-    if (o.prompt_int8 or (o.rope_yarn != null and !q27_yarn_ok)) {
+    if (o.prompt_int8 or (o.rope_yarn != null and !q27_eng.isSenseNova(o.model_type) and !q27_eng.ownsQwen27(a, io, o.model_type, o.dir))) {
         problem.* = if (o.prompt_int8) prompt_int8_refusal else "--rope-yarn: the Metal engine has no YaRN rope; serve without --rope-yarn";
         return null;
     }

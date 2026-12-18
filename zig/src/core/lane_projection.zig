@@ -47,7 +47,7 @@ pub const Layout = struct {
     y_stride: ?usize = null,
     /// Reg layouts: the kernel adds its rows' group sums with the sums pass's loop (no sums dispatch, same words).
     inline_sums: bool = false,
-    /// Optional 16-row block reuse for 8-bit g64 sk=1 reg kernels (1, 2, or 4); default 1 keeps existing source identical.
+    /// Optional 16-row reuse for 8-bit g64 sk=1 reg kernels (1, 2, or 4); default 1 keeps existing source identical.
     reg_rm: u8 = 1,
 
     pub fn validate(l: Layout) !void {

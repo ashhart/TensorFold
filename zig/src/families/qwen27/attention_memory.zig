@@ -13,8 +13,7 @@ pub const Layout = struct {
         const tiles = (limits.rows * limits.geometry.group() + 15) / 16 + limits.streams;
         const chunks = @max((limits.keys + 511) / 512, (planning.fine_until + 128 + planning.fine_chunk - 1) / planning.fine_chunk); // fine chunks below fine_until
         const rp: usize = tiles * 16;
-        // On tensor units (`shared_prefix`), prompt chains use streaming FlashAttention (zero PO scratch),
-        // so `poa/pma/pla` only needs to cover decode/tree rows.
+        // With shared_prefix, prompt chains use streaming FlashAttention, so poa/pma/pla only cover decode/tree rows.
         const prefix_rows = if (limits.shared_prefix) @min(limits.rows, @max(planning.max_rows, limits.streams * 16)) else limits.rows;
         const prefix_tiles: u32 = @intCast((prefix_rows * limits.geometry.group() + 15) / 16 + limits.streams);
         const a: usize = if (limits.shared_prefix) hk * @as(usize, chunks) * (@as(usize, prefix_tiles) * 16) else 0;

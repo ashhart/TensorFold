@@ -209,8 +209,7 @@ Q27_PROMPT(8, false, "q27_attn_prompt_")
 Q27_PROMPT(8, true, "q27_attn_prompt_masked_")
 
 #if !defined(TF_PAGE_TOKENS)
-// Streaming FlashAttention-2 prompt kernel: loops over all causal keys [0 .. seen_tg) and writes normalized bf16 directly to OUT.
-// Eliminates the O(rows * context) split-KV partial buffer and the second-pass merge kernel.
+// Streaming FlashAttention-2 prompt kernel: loops over [0..seen_tg), writing bf16 directly without split-KV scratch.
 template <int SG, bool MASKED>
 kernel void q27_attn_prompt_stream(device const bfloat* QA [[buffer(0)]], device const Q27AttnReadPtrs* caches [[buffer(1)]], constant Q27PromptArgs& args [[buffer(2)]],
     device bfloat* OUT [[buffer(3)]],

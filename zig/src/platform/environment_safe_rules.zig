@@ -151,6 +151,11 @@ pub const rules = [_]Rule{
     .{ .name = "TF_X_DECODE_FEEDBACK", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 is refused until a CUDA family decodes through the token feedback ring)" },
     .{ .name = "TF_METAL4_SPIN_US", .scope = .metal, .kind = .u32, .min = 1, .max = 50_000, .zero_ok = true, .blank_default = false, .forms = "0 (default, off) or a Metal 4 event spin-wait ceiling in microseconds from 1 to 50000" },
     .{ .name = "TF_LOOP_GUARD_STRICT", .scope = .common, .kind = .toggle, .forms = "0, 1, true, false, on or off (any case; default 0 enables standard loop-guard thresholds)" },
+    .{ .name = "TF_EXL3_FUSE_ROT", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 fuses Hadamard input rotation in Qwen27 Metal 4 EXL3 MoE prefill)" },
+    .{ .name = "TF_Q27_ATTN_SG", .scope = .metal, .kind = .u32, .only = &.{ 2, 4, 8 }, .blank_default = false, .forms = "2, 4 or 8 simdgroups for Qwen27 streaming prompt attention (unset: 4)" },
+    .{ .name = "TF_Q27_GDN_CHUNK", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 1; 0 disables Qwen27 Metal 4 chunked-WY GDN prefill)" },
+    .{ .name = "TF_Q27_PROFILE_PREFILL", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 keeps Qwen27 GPU profiling active during prompt prefill passes)" },
+    .{ .name = "TF_Q27_Q8_RM", .scope = .metal, .kind = .u32, .only = &.{ 1, 2, 4, 6, 8 }, .blank_default = false, .forms = "1, 2, 4, 6 or 8 row-block reuse factor for Qwen27 8-bit g64 sk=1 prefill (unset: 4)" },
 } ++ @import("environment_metal_idle_hold_rules.zig").rules;
 
 pub fn cases(comptime Case: type) @TypeOf(Cases(Case).all) {
@@ -168,6 +173,19 @@ fn Cases(comptime Case: type) type {
             .{ .name = "TF_LOOP_GUARD_STRICT", .raw = "1", .n = 1 },
             .{ .name = "TF_LOOP_GUARD_STRICT", .raw = "true", .n = 1 },
             .{ .name = "TF_LOOP_GUARD_STRICT", .raw = "off", .n = 0 },
+            .{ .name = "TF_EXL3_FUSE_ROT", .raw = "0", .n = 0 },
+            .{ .name = "TF_EXL3_FUSE_ROT", .raw = "1", .n = 1 },
+            .{ .name = "TF_Q27_ATTN_SG", .raw = "2", .n = 2 },
+            .{ .name = "TF_Q27_ATTN_SG", .raw = "4", .n = 4 },
+            .{ .name = "TF_Q27_ATTN_SG", .raw = "8", .n = 8 },
+            .{ .name = "TF_Q27_GDN_CHUNK", .raw = "0", .n = 0 },
+            .{ .name = "TF_Q27_GDN_CHUNK", .raw = "1", .n = 1 },
+            .{ .name = "TF_Q27_PROFILE_PREFILL", .raw = "0", .n = 0 },
+            .{ .name = "TF_Q27_PROFILE_PREFILL", .raw = "1", .n = 1 },
+            .{ .name = "TF_Q27_Q8_RM", .raw = "1", .n = 1 },
+            .{ .name = "TF_Q27_Q8_RM", .raw = "4", .n = 4 },
+            .{ .name = "TF_Q27_Q8_RM", .raw = "8", .n = 8 },
+            .{ .name = "TF_PROMPT_ROWS", .raw = "4096", .n = 4096 },
         };
     };
 }
