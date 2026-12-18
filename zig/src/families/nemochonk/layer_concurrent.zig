@@ -40,21 +40,21 @@ pub fn runGdpMoeConcurrent(
     if (sc.gdp_chunk_ok and !sc.force_seq_gdp and k.gdp_chunk_recur_nax != null) {
         const gst = x.st.gdpState(gdp_idx);
         const gw = layer.gdpWeightsOf(g);
-        const ca = round.gdpChunkArgs(rows, sc.gdp_chunk_slot, c.norm_eps).args;
+        const ca = round.gdpChunkArgs(rows, sc.gdp_chunk_slot, c.norm_eps, c.gdp_heads, c.gdp_decay_lower_bound).args;
 
         e.setPipeline(k.gdp_chunk_qkv.?);
         layer.bindRefs(e, .{ sc.ref("qkvg"), sc.ref("gdp_chunk_scr") });
         e.setValue(gst, 2);
         e.setValue(gw, 3);
         e.setValue(ca, 4);
-        e.dispatchGroups(mtl.Size.of(24, ca.nc, 1), mtl.Size.of(128, 1, 1));
+        e.dispatchGroups(mtl.Size.of(ca.h_num, ca.nc, 1), mtl.Size.of(128, 1, 1));
         layer.encodeMoeTopk(x, e, m, rows);
         layer.sync(e);
 
         e.setPipeline(k.gdp_chunk_wy.?);
         e.setBuffer(sc.gdp_chunk_scr, 0, 0);
         e.setValue(ca, 1);
-        e.dispatchGroups(mtl.Size.of(24, ca.nc, 1), mtl.Size.of(128, 1, 1));
+        e.dispatchGroups(mtl.Size.of(ca.h_num, ca.nc, 1), mtl.Size.of(128, 1, 1));
         layer.stepRoutedStage(x, e, m, rows, &stage);
         layer.sync(e);
 
@@ -67,24 +67,23 @@ pub fn runGdpMoeConcurrent(
         layer.bindRefs(e, .{ sc.ref("qkvg"), sc.ref("gdp_chunk_scr"), sc.ref("gdp_u") });
         e.setValue(gst, 3);
         e.setValue(ca, 4);
-        e.dispatchGroups(mtl.Size.of(2, 24, 1), mtl.Size.of(128, 1, 1));
+        e.dispatchGroups(mtl.Size.of(2, ca.h_num, 1), mtl.Size.of(128, 1, 1));
         layer.stepRoutedStage(x, e, m, rows, &stage);
         layer.sync(e);
 
-        // Advance tiny GDP tail (onorm -> wo -> wideWriteRead), then overlap shared_w1/w2 with xp_w2_nax/combine!
         e.setPipeline(k.gdp_onorm);
         layer.bindRefs(e, .{ sc.ref("gdp_u"), g.o_norm, sc.ref("gdp_y") });
         e.setValue(ca.eps, 3);
-        e.dispatchGroups(mtl.Size.of(24, ca.rows, 1), mtl.Size.of(32, 1, 1));
+        e.dispatchGroups(mtl.Size.of(ca.h_num, ca.rows, 1), mtl.Size.of(32, 1, 1));
         layer.sync(e);
 
-        k.dense(e, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), false, .{
+        k.denseWv(e, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), false, .{
             .K = c.gdpOutDim(),
             .N = H,
             .rows = rows,
             .x_stride = c.gdpOutDim(),
             .y_stride = H,
-        });
+        }, sc.ref("lbf11_xp"));
         layer.sync(e);
 
         k.wideWriteRead(e, sc.ref("streams"), sc.ref("m_out"), null, attn_conn.write_logit, attn_conn.ret_logit, ffn_conn.read_logit, ffn_norm, sc.ref("x_ffn"), null, null, null, wide_args);
@@ -100,17 +99,19 @@ pub fn runGdpMoeConcurrent(
         k.gdpDec(e, sc.ref("qkvg"), sc.ref("gdp_y"), sc.ref("gseg"), sc.nseg, x.st.gdpState(gdp_idx), layer.gdpWeightsOf(g), .{
             .log_rows = x.st.limits.log_rows,
             .eps = c.norm_eps,
+            .h_num = c.gdp_heads,
+            .decay_lower_bound = c.gdp_decay_lower_bound,
         });
         layer.encodeMoeTopk(x, e, m, rows);
         layer.sync(e);
 
-        k.dense(e, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), false, .{
+        k.denseWv(e, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), false, .{
             .K = c.gdpOutDim(),
             .N = H,
             .rows = rows,
             .x_stride = c.gdpOutDim(),
             .y_stride = H,
-        });
+        }, sc.ref("lbf11_xp"));
         layer.stepRoutedStage(x, e, m, rows, &stage);
         layer.sync(e);
 
@@ -127,14 +128,14 @@ pub fn runGdpMoeConcurrent(
     } else {
         const gst = x.st.gdpState(gdp_idx);
         const gw = layer.gdpWeightsOf(g);
-        const ga = kernels.GdpArgs{ .log_rows = x.st.limits.log_rows, .eps = c.norm_eps };
+        const ga = kernels.GdpArgs{ .log_rows = x.st.limits.log_rows, .eps = c.norm_eps, .h_num = c.gdp_heads, .decay_lower_bound = c.gdp_decay_lower_bound };
 
         e.setPipeline(k.gdp_conv);
         layer.bindRefs(e, .{ sc.ref("qkvg"), sc.ref("gdp_gb"), sc.ref("gseg") });
         e.setValue(gst, 3);
         e.setValue(gw, 4);
         e.setValue(ga, 5);
-        e.dispatchGroups(mtl.Size.of(24, sc.nseg, 1), mtl.Size.of(256, 1, 1));
+        e.dispatchGroups(mtl.Size.of(ga.h_num, sc.nseg, 1), mtl.Size.of(256, 1, 1));
         layer.encodeMoeTopk(x, e, m, rows);
         layer.sync(e);
 
@@ -142,24 +143,24 @@ pub fn runGdpMoeConcurrent(
         layer.bindRefs(e, .{ sc.ref("qkvg"), sc.ref("gdp_gb"), sc.ref("gdp_u"), sc.ref("gseg") });
         e.setValue(gst, 4);
         e.setValue(ga, 5);
-        e.dispatchGroups(mtl.Size.of(24 * 4, sc.nseg, 1), mtl.Size.of(128, 1, 1));
+        e.dispatchGroups(mtl.Size.of(ga.h_num * 4, sc.nseg, 1), mtl.Size.of(128, 1, 1));
         layer.stepRoutedStage(x, e, m, rows, &stage);
         layer.sync(e);
 
         e.setPipeline(k.gdp_onorm);
         layer.bindRefs(e, .{ sc.ref("gdp_u"), g.o_norm, sc.ref("gdp_y") });
         e.setValue(ga.eps, 3);
-        e.dispatchGroups(mtl.Size.of(24, rows, 1), mtl.Size.of(32, 1, 1));
+        e.dispatchGroups(mtl.Size.of(ga.h_num, rows, 1), mtl.Size.of(32, 1, 1));
         layer.stepRoutedStage(x, e, m, rows, &stage);
         layer.sync(e);
 
-        k.dense(e, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), false, .{
+        k.denseWv(e, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), false, .{
             .K = c.gdpOutDim(),
             .N = H,
             .rows = rows,
             .x_stride = c.gdpOutDim(),
             .y_stride = H,
-        });
+        }, sc.ref("lbf11_xp"));
         layer.stepRoutedStage(x, e, m, rows, &stage);
         layer.sync(e);
 
@@ -221,6 +222,9 @@ pub fn runDsaMoeConcurrent(
         .splits = splits,
         .qkv_stride = stride,
         .has_ix = @intFromBool(has_ix),
+        .n_heads = c.attn_heads,
+        .ix_heads = c.ix_heads,
+        .ix_w_scale = c.ixWeightScale(),
     };
     var stage: u8 = 0;
 
@@ -233,13 +237,13 @@ pub fn runDsaMoeConcurrent(
             .y_stride = H,
             .eps = c.ix_norm_eps,
         });
-        k.dense(e, sc.ref("x_mixer"), ix.weights_proj, sc.ref("ix_w"), false, .{
+        k.denseWv(e, sc.ref("x_mixer"), ix.weights_proj, sc.ref("ix_w"), false, .{
             .K = H,
             .N = c.ix_heads,
             .rows = rows,
             .x_stride = H,
             .y_stride = c.ix_heads,
-        });
+        }, sc.ref("lbf11_xp"));
     };
     layer.encodeMoeGateDown(x, e, m, rows);
     layer.sync(e);
@@ -249,13 +253,13 @@ pub fn runDsaMoeConcurrent(
     const ln_b = if (d.indexer) |*ix| ix.k_norm_b else sc.ref("dsa_qkv");
     k.dsaKvIxWrite(e, sc.ref("dsa_qkv"), .{ .buf = kv_cache }, ln_w, ln_b, .{ .buf = ix_cache }, mrows, dsa_args);
     if (d.indexer) |*ix| if (sparse_active) {
-        k.dense(e, sc.ref("ix_qn"), ix.wq_b, sc.ref("ix_q"), false, .{
+        k.denseWv(e, sc.ref("ix_qn"), ix.wq_b, sc.ref("ix_q"), false, .{
             .K = H,
             .N = c.ix_heads * c.ix_dim,
             .rows = rows,
             .x_stride = H,
             .y_stride = c.ix_heads * c.ix_dim,
-        });
+        }, sc.ref("lbf11_xp"));
     };
     layer.encodeMoeTopk(x, e, m, rows);
     layer.sync(e);
@@ -280,7 +284,7 @@ pub fn runDsaMoeConcurrent(
         }
     }
 
-    // Prefill (rows >= 16, non-sparse, splits=1): advance tiny moe_plan so dsaMqaDirect overlaps xp_w1_nax and.
+    // Prefill (rows >= 16, non-sparse, splits=1): advance tiny moe_plan so dsaMqaDirect overlaps xp_w1_nax!
     const prefill_dsa_sched = (rows >= 16 and !sparse_active and splits == 1 and stage == 0);
     if (prefill_dsa_sched) {
         layer.stepRoutedStage(x, e, m, rows, &stage);
@@ -306,13 +310,13 @@ pub fn runDsaMoeConcurrent(
     }
 
     // DSA wo(dsa_y -> m_out) (and next routed MoE stage unless deferred to overlap shared_w1 on prefill)
-    k.dense(e, sc.ref("dsa_y"), d.wo, sc.ref("m_out"), false, .{
+    k.denseWv(e, sc.ref("dsa_y"), d.wo, sc.ref("m_out"), false, .{
         .K = q_dim,
         .N = H,
         .rows = rows,
         .x_stride = q_dim,
         .y_stride = H,
-    });
+    }, sc.ref("lbf11_xp"));
     if (!prefill_dsa_sched) layer.stepRoutedStage(x, e, m, rows, &stage);
     layer.sync(e);
 

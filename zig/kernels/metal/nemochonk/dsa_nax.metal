@@ -23,6 +23,9 @@ struct DsaArgs {
   uint has_ix;
   uint row_base;
   uint scores_stride;
+  uint n_heads;
+  uint ix_heads;
+  float ix_w_scale;
 };
 
 // Load 32 K or V vectors (kv_part: 0=K, 1=V) of [32, 256] into sm_kv using 128 threads (64 elems/thread).
@@ -63,13 +66,14 @@ inline void nc_dsa_load_kv32(
     device const uint* topk_idx [[buffer(3)]],
     device bfloat* out [[buffer(4)]],
     constant DsaArgs& a [[buffer(5)]],
-    uint tg_r [[threadgroup_position_in_grid]],
+    uint2 tg [[threadgroup_position_in_grid]],
     uint tid [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
   using namespace mpp::tensor_ops;
-  const uint r0 = tg_r * 2u;
-  if (r0 >= a.rows) return;
+  const uint r0 = tg.x * 2u;
+  const uint h_base = tg.y * 16u;
+  if (r0 >= a.rows || h_base >= a.n_heads) return;
   const uint r1 = min(r0 + 1u, a.rows - 1u);
   const bool has_r1 = (r0 + 1u) < a.rows;
 
@@ -110,8 +114,8 @@ inline void nc_dsa_load_kv32(
   if (share_kv) {
     const uint n_keys = max(c0, c1);
     const ulong slot_base = ulong(mr0.slot) * a.slot_keys;
-    device bfloat* q0_base = const_cast<device bfloat*>(qkv + ulong(r0) * a.qkv_stride);
-    device bfloat* q1_base = const_cast<device bfloat*>(qkv + ulong(r1) * a.qkv_stride);
+    device bfloat* q0_base = const_cast<device bfloat*>(qkv + ulong(r0) * a.qkv_stride + h_base * HEAD_DIM);
+    device bfloat* q1_base = const_cast<device bfloat*>(qkv + ulong(r1) * a.qkv_stride + h_base * HEAD_DIM);
     tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tq0(q0_base, dextents<int32_t, 2>(HEAD_DIM, N_HEADS));
     tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tq1(q1_base, dextents<int32_t, 2>(HEAD_DIM, N_HEADS));
 
@@ -235,8 +239,8 @@ inline void nc_dsa_load_kv32(
 
     auto obf = op_pv.template get_destination_cooperative_tensor<
         metal::remove_addrspace_t<decltype(p0s)>, metal::remove_addrspace_t<decltype(v0s)>, bfloat>();
-    device bfloat* y0 = out + ulong(r0) * (N_HEADS * HEAD_DIM);
-    device bfloat* y1 = out + ulong(r1) * (N_HEADS * HEAD_DIM);
+    device bfloat* y0 = out + ulong(r0) * (a.n_heads * HEAD_DIM) + h_base * HEAD_DIM;
+    device bfloat* y1 = out + ulong(r1) * (a.n_heads * HEAD_DIM) + h_base * HEAD_DIM;
     #pragma clang loop unroll(full)
     for (ushort i = 0; i < a0.get_capacity(); ++i) obf[i] = a0.is_valid_element(i) ? bfloat(a0[i] * sm_a0[uint(a0.get_multidimensional_index(i)[1])]) : bfloat(0.0f);
     { tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> ty(y0 + 0, dextents<int32_t, 2>(HEAD_DIM, N_HEADS)); obf.store(ty); }
@@ -275,7 +279,7 @@ inline void nc_dsa_load_kv32(
     const uint n_keys = sparse ? a.topk : c_end;
     const ulong slot_base = ulong(mr.slot) * a.slot_keys;
     device const uint* idx_row = topk_idx + ulong(r) * a.topk;
-    device bfloat* q_base = const_cast<device bfloat*>(qkv + ulong(r) * a.qkv_stride);
+    device bfloat* q_base = const_cast<device bfloat*>(qkv + ulong(r) * a.qkv_stride + h_base * HEAD_DIM);
     tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tq(q_base, dextents<int32_t, 2>(HEAD_DIM, N_HEADS));
 
     auto o0 = op_pv.template get_destination_cooperative_tensor<
@@ -334,7 +338,7 @@ inline void nc_dsa_load_kv32(
     threadgroup_barrier(mem_flags::mem_threadgroup);
     auto obf = op_pv.template get_destination_cooperative_tensor<
         metal::remove_addrspace_t<decltype(p0s)>, metal::remove_addrspace_t<decltype(v0s)>, bfloat>();
-    device bfloat* y_base = out + ulong(r) * (N_HEADS * HEAD_DIM);
+    device bfloat* y_base = out + ulong(r) * (a.n_heads * HEAD_DIM) + h_base * HEAD_DIM;
     #pragma clang loop unroll(full)
     for (ushort i = 0; i < o0.get_capacity(); ++i) obf[i] = o0.is_valid_element(i) ? bfloat(o0[i] * sm_a0[uint(o0.get_multidimensional_index(i)[1])]) : bfloat(0.0f);
     { tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> ty(y_base + 0, dextents<int32_t, 2>(HEAD_DIM, N_HEADS)); obf.store(ty); }

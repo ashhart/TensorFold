@@ -23,6 +23,7 @@ pub const RouteArgs = extern struct {
     experts: u32,
     topk: u32,
     routed_scale: f32,
+    bias_on_logits: u32 = 0,
 };
 
 pub const TopkPlanArgs = extern struct {
@@ -32,6 +33,7 @@ pub const TopkPlanArgs = extern struct {
     I: u32,
     L: u32,
     routed_scale: f32,
+    bias_on_logits: u32 = 0,
 };
 
 pub const DenseArgs = extern struct {
@@ -97,6 +99,8 @@ pub const seg_commit: u32 = 1;
 pub const GdpArgs = extern struct {
     log_rows: u32,
     eps: f32,
+    h_num: u32 = 24,
+    decay_lower_bound: f32 = -1e30,
 };
 
 pub const GdpState = extern struct {
@@ -122,6 +126,8 @@ pub const GdpChunkArgs = extern struct {
     nc: u32,
     slot: u32,
     eps: f32,
+    h_num: u32 = 24,
+    decay_lower_bound: f32 = -1e30,
     off_q: u64,
     off_k: u64,
     off_v: u64,
@@ -149,6 +155,9 @@ pub const DsaArgs = extern struct {
     has_ix: u32,
     row_base: u32 = 0,
     scores_stride: u32 = 0,
+    n_heads: u32 = 16,
+    ix_heads: u32 = 4,
+    ix_w_scale: f32 = 0.04419417382415922,
 };
 
 /// A 2D projection weight in exact native BF16 (16B-aligned Private+Untracked GPU buffer).
@@ -165,6 +174,7 @@ pub const DenseWeight = struct {
     N: u32,
     K: u32,
     lbf11: ?Lbf11Weight = null,
+    raw_freed: bool = false,
 
     pub fn rowsN(self: DenseWeight) u32 {
         return self.N;
@@ -193,6 +203,8 @@ pub const TreeGdpArgs = extern struct {
     eps: f32,
     save_snap: u32,
     accepted_node: i32,
+    h_num: u32 = 24,
+    decay_lower_bound: f32 = -1e30,
 };
 
 pub const DsaTreeArgs = extern struct {
@@ -207,6 +219,7 @@ pub const DsaTreeArgs = extern struct {
     has_ix: u32,
     n_accept: u32,
     q_off: u32 = 0,
+    n_heads: u32 = 16,
 };
 
 pub const TreePickArgs = extern struct {
