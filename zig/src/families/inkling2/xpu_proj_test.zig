@@ -45,3 +45,13 @@ test "inkling2 xpu proj: the output and head weights are uniform tiles and a wro
     var buf: [8]p.Seg = undefined;
     try t.expectError(error.Inkling2Tiles, p.tiles(p.attention(24, 8, false, &buf), &short));
 }
+
+test "inkling2 xpu proj: a width or an output column past what ink2_proj_p addresses is refused" {
+    const wide = try t.allocator.alloc(p.Tile, p.max_ld / 16);
+    defer t.allocator.free(wide);
+    try t.expectError(error.Inkling2Tiles, p.uniform(p.max_ld, wide));
+    try p.uniform(p.max_ld - 16, wide[1..]);
+    var one: [1]p.Tile = undefined;
+    try t.expectError(error.Inkling2Tiles, p.tiles(&.{.{ .xi = 0, .j = 16, .oc = p.max_oc }}, &one));
+    try p.tiles(&.{.{ .xi = 0, .j = 16, .oc = p.max_oc - 1 }}, &one);
+}
