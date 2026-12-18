@@ -171,7 +171,10 @@ pub const Store = struct {
         if (c_lo == 0 and c_hi == full_k) return w;
         const path = s.nonmoe_path orelse return null;
         var f = try std.Io.Dir.cwd().openFile(io, path, .{});
-        defer f.close(io);
+        defer {
+            core.checkpoint_file_cache.release(f.handle);
+            f.close(io);
+        }
         const stat = try f.stat(io);
         const len: usize = std.math.cast(usize, stat.size) orelse return error.InvalidTfq3Shard;
         var map = try std.Io.File.MemoryMap.create(io, f, .{ .len = len, .protection = .{ .read = true, .write = false }, .populate = false });

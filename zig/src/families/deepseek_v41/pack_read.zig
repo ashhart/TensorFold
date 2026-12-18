@@ -30,7 +30,10 @@ pub const Reader = struct {
     pub fn close(r: *Reader) void {
         if (r.owns_file) switch (r.file) {
             .direct => |*f| f.close(),
-            .buffered => |f| f.close(r.io),
+            .buffered => |f| {
+                core.checkpoint_file_cache.release(f.handle);
+                f.close(r.io);
+            },
         };
         if (r.scratch.len > 0) r.gpa.free(r.scratch);
         r.* = undefined;

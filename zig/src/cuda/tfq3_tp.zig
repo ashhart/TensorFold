@@ -143,7 +143,10 @@ pub fn uploadTfpwLayerHybrid(
     expect_layer: ?u32,
 ) !tfq3.OwnedMoeLayer {
     var f = try std.Io.Dir.cwd().openFile(io, path, .{});
-    defer f.close(io);
+    defer {
+        @import("file_cache.zig").drop(f);
+        f.close(io);
+    }
     const stat = try f.stat(io);
     const len: usize = std.math.cast(usize, stat.size) orelse return error.InvalidTfq3Shard;
     var map = try std.Io.File.MemoryMap.create(io, f, .{ .len = len, .protection = .{ .read = true, .write = false }, .populate = false });
