@@ -124,4 +124,5 @@ pub const rules = [_]Rule{
     .{ .name = "TF_DSV41_HEAD_FP8", .scope = .dsv41, .kind = .word, .blank_default = false, .words = &.{ "0", "false", "off", "bf16", "1", "true", "on", "fp8", "mxfp4", "fp4", "4" }, .word_values = &.{ 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2 }, .forms = "0, false, off, bf16, 1, true, on, fp8, mxfp4, fp4 or 4 (opt-in release head quantization; default bf16)" },
     .{ .name = "TF_DSV41_CUDA_FUSE_DEC", .scope = .dsv41, .kind = .flag, .blank_default = false, .forms = "0 or 1 (opt-in native CUDA Engram _fuse_dec epilogue; default 0)" },
     .{ .name = "TF_DSV41_HEAD_K4", .scope = .dsv41, .kind = .flag, .blank_default = false, .forms = "0 or 1 (opt-in calibrated 4-bit DSpark Markov head; default 0)" },
+    .{ .name = "TF_DSV41_ENGRAM_WKV_FP8", .scope = .dsv41, .kind = .flag, .blank_default = false, .forms = "0 or 1 (opt-in FP8 E4M3 quantization and CUDA kernels for plain engram.wkv; default 0)" },
 };

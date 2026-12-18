@@ -425,6 +425,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_ENGRAM_VERIFY` | tool, test | other |
 | `TF_DSV41_ENGRAM_WAIT_S` | tool, test | other |
 | `TF_DSV41_ENGRAM_WARM` | tool, test | other |
+| `TF_DSV41_ENGRAM_WKV_FP8` | tool, test | other |
 | `TF_DSV41_EXL3_REGLEAN` | tool, test | other |
 | `TF_DSV41_EXPERT_TOPP` | tool, test | other |
 | `TF_DSV41_EX_STACKS` | tool, test | other |

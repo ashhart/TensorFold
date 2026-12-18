@@ -259,6 +259,7 @@ pub const Model = struct {
         const fi_on = try forms_inplace.enabledFor(m.cfg.format);
         const lazy_on = try longpf.lazyFor();
         m.weights = .{ .gpa = gpa, .digest = false, .pair_stacks = ex_on, .pipeline = true };
+        const engram_wkv_fp8 = try @import("engram_fp8.zig").initWeights(&m.weights, &m.kernels, m.tcfg.rank);
         // TF_DSV41_PREPARED (prepared.zig): each layer's host images read back instead of rebuilt from the pack
         if (prepared_boot == null and !cuda_stage.isStaged(o)) cache = try prepared.Cache.fromEnv(gpa, io, &m.pack, try prepared.keyFor(&m.cfg, m.tcfg.rank, world, blocks, o.drafts));
         var t_build: i96 = 0;
@@ -341,7 +342,7 @@ pub const Model = struct {
         const topp = try @import("sys").environment.read(?f64, "TF_DSV41_EXPERT_TOPP", null);
         // TF_DSV41_R1=1, or the eight separate R1 knobs (the knob reader's r1)
         const r1 = try @import("serve_knobs.zig").r1(&@import("serve_knobs.zig").env);
-        m.f = fwd.Forward.init(gpa, &m.cfg, &m.widths, .{ .world = world, .rank = m.tcfg.rank, .expert_topp = topp, .r1 = r1, .taps = o.drafts, .front_stage = o.front_stage }, &m.runner, comm);
+        m.f = fwd.Forward.init(gpa, &m.cfg, &m.widths, .{ .world = world, .rank = m.tcfg.rank, .expert_topp = topp, .r1 = r1, .taps = o.drafts, .front_stage = o.front_stage, .engram_wkv_fp8 = engram_wkv_fp8 }, &m.runner, comm);
         try @import("engine_hooks.zig").open(&m.f); // the forward's later-layer hooks and prefill state
         cuda_stage.configureForward(&m.f, backbone, o);
         try @import("serve_knobs_apply.zig").applyFor(&m.f, a, io, m.tcfg.rank, o.own_prefill);

@@ -27,6 +27,8 @@ pub const Weights = struct {
     pipeline: bool = false,
     dirty: bool = false,
     poisoned: bool = false,
+    engram_wkv_fp8: bool = false,
+    engram_quant_fn: ?cuda.Function = null,
     pub fn finish(w: *Weights) !void {
         if (w.dirty) try w.driver.?.synchronize();
         w.dirty = false;
@@ -82,12 +84,22 @@ pub const Weights = struct {
         };
         if (!w.pipeline) try w.finish();
     }
+    fn isEngramWkvFp8(w: *const Weights, n: named.Named) bool {
+        if (!w.engram_wkv_fp8 or w.engram_quant_fn == null) return false;
+        if (n.kind != .f32 or n.rank != 2) return false;
+        if (!@import("dsv41_kernels").engram_fp8.isEngramWkvPlain(n.name)) return false;
+        if (n.shape[0] == 0 or n.shape[1] == 0 or (n.shape[1] & 31) != 0) return false;
+        return n.bytes.len == n.shape[0] * n.shape[1] * @sizeOf(f32);
+    }
+    fn devLen(w: *const Weights, n: named.Named) usize {
+        return if (w.isEngramWkvFp8(n)) @import("dsv41_kernels").engram_fp8.packedBytes(n.shape[0], n.shape[1]) else n.bytes.len;
+    }
     fn transfer(w: *Weights, d: *const cuda.Driver, items: []const named.Named) !void {
         var total: usize = 0;
         for (items, 0..) |n, i| {
             if (w.map.contains(n.name)) return error.DuplicateWeight;
             for (items[0..i]) |old| if (std.mem.eql(u8, old.name, n.name)) return error.DuplicateWeight;
-            total = try std.math.add(usize, total, n.bytes.len);
+            total = try std.math.add(usize, total, w.devLen(n));
         }
         const held = try std.math.add(usize, w.bytes, total);
         try w.map.ensureUnusedCapacity(w.gpa, @intCast(items.len));
@@ -108,25 +120,34 @@ pub const Weights = struct {
         for (items, 0..) |n, i| {
             var sha: [32]u8 = @splat(0);
             if (w.digest) std.crypto.hash.sha2.Sha256.hash(n.bytes, &sha, .{});
-            w.map.putAssumeCapacity(keys[i], .{ .ptr = buf.ptr + offset, .len = n.bytes.len, .kind = n.kind, .sha256 = sha, .shape = n.shape, .rank = n.rank });
-            offset += n.bytes.len;
+            const dlen = w.devLen(n);
+            const dkind: named.Kind = if (w.isEngramWkvFp8(n)) .u8 else n.kind;
+            w.map.putAssumeCapacity(keys[i], .{ .ptr = buf.ptr + offset, .len = dlen, .kind = dkind, .sha256 = sha, .shape = n.shape, .rank = n.rank });
+            offset += dlen;
         }
         w.bytes = held;
         published = true;
         offset = 0;
         for (items) |n| {
-            var from: usize = 0;
-            while (from < n.bytes.len) {
-                const len = @min(n.bytes.len - from, @import("host_stage.zig").upload_chunk);
+            if (w.isEngramWkvFp8(n)) {
                 const s = &w.sources[if (w.pipeline) w.slot else 0];
-                const copy = try s.take(d, len);
-                @memcpy(copy, n.bytes[from..][0..len]);
-                w.dirty = true;
-                try s.copyTo(buf, offset + from, .{ .d = d, .handle = null });
+                try @import("dsv41_kernels").engram_fp8.uploadQuantized(d, s, &w.dirty, w.engram_quant_fn.?, n.bytes, buf.ptr + offset, n.shape[0], n.shape[1], @import("host_stage.zig").upload_chunk);
                 if (w.pipeline) w.slot ^= 1;
-                from += len;
+                offset += w.devLen(n);
+            } else {
+                var from: usize = 0;
+                while (from < n.bytes.len) {
+                    const len = @min(n.bytes.len - from, @import("host_stage.zig").upload_chunk);
+                    const s = &w.sources[if (w.pipeline) w.slot else 0];
+                    const copy = try s.take(d, len);
+                    @memcpy(copy, n.bytes[from..][0..len]);
+                    w.dirty = true;
+                    try s.copyTo(buf, offset + from, .{ .d = d, .handle = null });
+                    if (w.pipeline) w.slot ^= 1;
+                    from += len;
+                }
+                offset += n.bytes.len;
             }
-            offset += n.bytes.len;
         }
     }
     pub fn get(w: *const Weights, name: []const u8) ?Tensor {

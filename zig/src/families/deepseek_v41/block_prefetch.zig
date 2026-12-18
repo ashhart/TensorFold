@@ -8,8 +8,13 @@ const L2Site = block.Emitter.L2Site;
 
 /// l2pf._lin_tensors: every projection's suh and svh, then their trellis words; a float projection's matrix whole.
 pub fn linSrcs(e: *Emitter, out: *std.ArrayList(L2Src), ws: []const []const u8, ks: []const i64, ns: []const i64) !void {
+    const fl = @import("float_linear.zig");
     for (ws, ks, ns) |w, k, n| if (e.w.plain(w)) {
-        try out.append(e.a, .{ .kind = .weight, .name = try e.fmt("{s}.plain", .{w}), .bytes = @intCast(4 * k * n) });
+        const bytes: u64 = if (e.o.engram_wkv_fp8 and fl.isEngramWkv(w) and (k & 31) == 0)
+            @intCast(fl.engramFp8Bytes(@intCast(n), @intCast(k)))
+        else
+            @intCast(4 * k * n);
+        try out.append(e.a, .{ .kind = .weight, .name = try e.fmt("{s}.plain", .{w}), .bytes = bytes });
     } else try out.appendSlice(e.a, &.{
         .{ .kind = .weight, .name = try e.fmt("{s}.suh", .{w}), .bytes = @intCast(2 * k) },
         .{ .kind = .weight, .name = try e.fmt("{s}.svh", .{w}), .bytes = @intCast(2 * n) },
