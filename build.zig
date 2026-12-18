@@ -87,6 +87,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/workspace_draft_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/cow_prefix_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/bos_sink_guard_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/zero_trust_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/tier_hud_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/kv_defrag_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/hetero_tp_plan_host.zig").steps(b, selected_optimize orelse .debug);

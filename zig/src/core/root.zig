@@ -7,6 +7,7 @@ pub const slot_compactor = @import("slot_compactor/root.zig");
 pub const moe_hetero = @import("moe_hetero/root.zig");
 pub const weight_readout = @import("weight_readout/root.zig");
 pub const mode_sampling = @import("mode_sampling/root.zig");
+pub const zero_trust = @import("zero_trust/root.zig");
 
 pub const startup_receipt = @import("profile").startup_receipt;
 pub const benchmark_group = @import("benchmark_group.zig");
@@ -168,6 +169,7 @@ pub const cuda_vmm_sleep_cuda = @import("cuda_vmm_sleep_cuda.zig");
 pub const turn_branch_ledger = @import("turn_branch_ledger/root.zig");
 
 test {
+    _ = zero_trust;
     _ = bos_sink_guard;
     _ = metal_vm;
     _ = ue8m0_codec;
