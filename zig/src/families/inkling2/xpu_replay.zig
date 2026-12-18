@@ -48,6 +48,11 @@ var count: usize = 0;
 var tick: u64 = 0;
 var open: ?usize = null; // the entry being captured
 var stuck = false; // a capture that would not end: the list may still record instead of running
+/// Graphs captured and replays appended since the process started: what a driver reads to see replay fire.
+pub var captured: u64 = 0;
+pub var played: u64 = 0;
+/// False: every call is queued launch by launch (a driver's queued half of a queued-against-replayed comparison).
+pub var enabled = true;
 
 fn load(s: xpu.Stream) ?Fns {
     if (tried) return fns;
@@ -66,6 +71,7 @@ fn load(s: xpu.Stream) ?Fns {
 }
 
 fn usable(s: xpu.Stream) ?Fns {
+    if (!enabled) return null;
     const f = load(s) orelse return null;
     if (bound == null) bound = s.list;
     return if (bound == s.list) f else null;
@@ -101,6 +107,7 @@ pub fn play(s: xpu.Stream, key: Key) !bool {
     tick += 1;
     entries[i].used = tick;
     try s.ctx.d.check(f.append(s.list, entries[i].exec, null, null, 0, null), "zeCommandListAppendGraphExt");
+    played += 1;
     return true;
 }
 
@@ -154,6 +161,7 @@ pub fn finish(s: xpu.Stream) !bool {
         e.dead = true;
         return err;
     };
+    captured += 1;
     return true;
 }
 
