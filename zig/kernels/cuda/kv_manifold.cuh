@@ -203,27 +203,26 @@ __device__ __constant__ float kS4dHalfNormSq16[16] = {
     3.1788205f, 3.1788205f, 3.1788205f, 3.1788205f, 4.4596240f,
 };
 
+// Pre-packed FP8 E4M3FNx4 constants for all 16 S4D-2b positive shapes (1-cycle constant load, 0 runtime FP8 cvts).
+__device__ __constant__ uint32_t kS4dShapes16Fp8[16] = {
+    0x2C2C2C2Cu, 0x2E2E2E39u, 0x2E2E392Eu, 0x2E392E2Eu,
+    0x392E2E2Eu, 0x30303C3Cu, 0x303C303Cu, 0x3C30303Cu,
+    0x303C3C30u, 0x3C303C30u, 0x3C3C3030u, 0x31313141u,
+    0x31314131u, 0x31413131u, 0x41313131u, 0x3C3C3C3Cu,
+};
+
 // 64-byte warp-register FP8x4 LUT for S4D-2b: lanes 0..15 hold all 16 positive shapes (4 FP8 E4M3 coords / lane).
-// Sign bit of IEEE FP8 E4M3FN is bit 7 of each byte, so applying 4 sign bits is a single bitwise XOR.
+// Sign bit of IEEE FP8 E4M3FN is bit 7 of each byte; SWAR multiply spreads bits 4..7 to bits 7,15,23,31 in 2 ops.
 struct WarpLutS4dFp8 {
     uint32_t shape_fp8x4;
 
     __device__ __forceinline__ explicit WarpLutS4dFp8(int lane) {
-        if (lane < 16) {
-            const uint32_t b0 = (uint32_t)__nv_cvt_float_to_fp8(kS4dShapes16[lane][0], __NV_SATFINITE, __NV_E4M3);
-            const uint32_t b1 = (uint32_t)__nv_cvt_float_to_fp8(kS4dShapes16[lane][1], __NV_SATFINITE, __NV_E4M3);
-            const uint32_t b2 = (uint32_t)__nv_cvt_float_to_fp8(kS4dShapes16[lane][2], __NV_SATFINITE, __NV_E4M3);
-            const uint32_t b3 = (uint32_t)__nv_cvt_float_to_fp8(kS4dShapes16[lane][3], __NV_SATFINITE, __NV_E4M3);
-            shape_fp8x4 = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
-        } else {
-            shape_fp8x4 = 0u;
-        }
+        shape_fp8x4 = (lane < 16) ? kS4dShapes16Fp8[lane] : 0u;
     }
 
     __device__ __forceinline__ uint32_t decode4_fp8(uint32_t byte_code) const {
         const uint32_t mag = __shfl_sync(0xffffffffu, shape_fp8x4, (int)(byte_code & 15u));
-        const uint32_t sgn = ((byte_code & 0x10u) << 3) | ((byte_code & 0x20u) << 10) |
-                             ((byte_code & 0x40u) << 17) | ((byte_code & 0x80u) << 24);
+        const uint32_t sgn = ((byte_code >> 4) * 0x10204080u) & 0x80808080u;
         return mag ^ sgn;
     }
 };
