@@ -224,8 +224,16 @@ pub fn moe(e: *E, L: u32) !void {
     });
     if (group_rot) try e.appendLast(&.{ uids, ucount, members });
     const r = e.w.experts.get(L) orelse return error.NoWidth;
-    const gu = try block.k2Range(r[0][0], r[0][1]);
-    const dn = try block.k2Range(r[1][0], r[1][1]);
+    const gu_ld = block.k2Range(r[0][0], r[0][1]) catch null;
+    const dn_ld = block.k2Range(r[1][0], r[1][1]) catch null;
+    const gu = gu_ld orelse block.groupedK2Range(r[0][0], r[0][1]) catch {
+        std.log.warn("dsv41: layer {d} gate/up expert k2 range [{d}, {d}] has no kernel instance (max 16)", .{ L, r[0][0], r[0][1] });
+        return error.NoInstance;
+    };
+    const dn = dn_ld orelse block.groupedK2Range(r[1][0], r[1][1]) catch {
+        std.log.warn("dsv41: layer {d} down expert k2 range [{d}, {d}] has no kernel instance (max 16)", .{ L, r[1][0], r[1][1] });
+        return error.NoInstance;
+    };
     const svh_g = try e.buf("{s}.svh_g", .{pre}, .f16, &.{ Et, I });
     const svh_u = try e.buf("{s}.svh_u", .{pre}, .f16, &.{ Et, I });
     const suh_d = try e.buf("{s}.suh_d", .{pre}, .f16, &.{ Et, I });
@@ -241,7 +249,7 @@ pub fn moe(e: *E, L: u32) !void {
     const cw = if (!fold) try e.buf("L.wts16", .{}, .f32, &.{ n, slots }) else wts;
     const out = try e.buf("L.moe", .{}, if (e.o.r1 and backbone) .bf16 else .f32, &.{ n, D });
     const limit: Arg = .{ .f = E.dec(e.cfg.swiglu_limit) };
-    if (e.o.x3ld_epi) {
+    if (e.o.x3ld_epi and gu_ld != null and dn_ld != null) {
         // TF_DSV41_X3LD_EPI: the same x3ld work with the epilogues in its tail behind a last-arrival ticket; same bits
         const mt = std.math.divCeil(i64, n, 16) catch unreachable;
         const ticket = try e.buf("{s}.epi", .{sc}, .i32, &.{@max(P * mt * @divExact(I, 128), n * @divExact(D, 128))});
@@ -259,20 +267,36 @@ pub fn moe(e: *E, L: u32) !void {
         });
         return;
     }
-    try e.ext("tf_dsv41_x3ld_v1.grouped", &.{
-        xg,              xu,
-        tp_g,            tp_u,
-        k2_g,            k2_u,
-        uids,            ucount,
-        members,         z,
-        .{ .i = 2 },     .{ .i = D },
-        .{ .i = I },     .{ .i = P },
-        .{ .i = 4 },     .{ .i = slots },
-        .{ .i = 2 },     .{ .i = 8 },
-        .{ .i = 1 },     .{ .i = 0 },
-        .{ .i = gu[0] }, .{ .i = gu[1] },
-        .{ .b = false },
-    });
+    if (gu_ld != null) {
+        try e.ext("tf_dsv41_x3ld_v1.grouped", &.{
+            xg,              xu,
+            tp_g,            tp_u,
+            k2_g,            k2_u,
+            uids,            ucount,
+            members,         z,
+            .{ .i = 2 },     .{ .i = D },
+            .{ .i = I },     .{ .i = P },
+            .{ .i = 4 },     .{ .i = slots },
+            .{ .i = 2 },     .{ .i = 8 },
+            .{ .i = 1 },     .{ .i = 0 },
+            .{ .i = gu[0] }, .{ .i = gu[1] },
+            .{ .b = false },
+        });
+    } else {
+        try e.ext("tensorfold_exl3_experts_v1.grouped", &.{
+            xg,              xu,
+            tp_g,            tp_u,
+            k2_g,            k2_u,
+            uids,            ucount,
+            members,         z,
+            .{ .i = 2 },     .{ .i = D },
+            .{ .i = I },     .{ .i = P },
+            .{ .i = 4 },     .{ .i = slots },
+            .{ .i = 2 },     .{ .i = 8 },
+            .{ .i = 4 },     .{ .i = 1 },
+            .{ .i = gu[0] }, .{ .i = gu[1] },
+        });
+    }
     try e.ext("tensorfold_exl3_experts_v1.gateup_epilogue", &.{
         z,               pick,
         svh_g,           svh_u,
@@ -282,11 +306,19 @@ pub fn moe(e: *E, L: u32) !void {
         .{ .i = slots }, .{ .i = Et },
         limit,           .{ .i = 1 },
     });
-    try e.ext("tf_dsv41_x3ld_v1.grouped", &.{
-        xd,          xd,          tp_d,        tp_d,        k2_d,            k2_d,            uids,            ucount,
-        members,     z,           .{ .i = 1 }, .{ .i = I }, .{ .i = D },     .{ .i = P },     .{ .i = 1 },     .{ .i = slots },
-        .{ .i = 2 }, .{ .i = 8 }, .{ .i = 1 }, .{ .i = 0 }, .{ .i = dn[0] }, .{ .i = dn[1] }, .{ .b = false },
-    });
+    if (dn_ld != null) {
+        try e.ext("tf_dsv41_x3ld_v1.grouped", &.{
+            xd,          xd,          tp_d,        tp_d,        k2_d,            k2_d,            uids,            ucount,
+            members,     z,           .{ .i = 1 }, .{ .i = I }, .{ .i = D },     .{ .i = P },     .{ .i = 1 },     .{ .i = slots },
+            .{ .i = 2 }, .{ .i = 8 }, .{ .i = 1 }, .{ .i = 0 }, .{ .i = dn[0] }, .{ .i = dn[1] }, .{ .b = false },
+        });
+    } else {
+        try e.ext("tensorfold_exl3_experts_v1.grouped", &.{
+            xd,          xd,          tp_d,        tp_d,        k2_d,            k2_d,            uids,        ucount,
+            members,     z,           .{ .i = 1 }, .{ .i = I }, .{ .i = D },     .{ .i = P },     .{ .i = 1 }, .{ .i = slots },
+            .{ .i = 2 }, .{ .i = 8 }, .{ .i = 4 }, .{ .i = 1 }, .{ .i = dn[0] }, .{ .i = dn[1] },
+        });
+    }
     try e.ext("tensorfold_exl3_experts_v1.down_combine", &.{
         z,               pick,
         svh_d,           y,
