@@ -1,4 +1,4 @@
-//! A verbatim copy carries the window on real Metal state: the serving loop's Copies extension (SuffixLookup + skipsDrafter, as qwen27_slots wires it) sits the neural call out for one Generation round, the target verifies the copied rows and absorbs their taps, the next rounds draft neurally, and tokens/state/timing match an always-neural run.
+//! The serving loop's Copies extension carries a window alone: the drafter sits a round out, taps absorb, drafting resumes, and tokens/state match.
 const std = @import("std");
 const mtl = @import("metal");
 const tf = @import("tensorfold");
@@ -103,7 +103,7 @@ pub fn main(init: std.process.Init) !void {
     const neural_calls = oracle.calls;
     const neural_end = draft.committedEnd();
 
-    // RUN B: the first round's copy is verbatim enough to carry the window alone; the plant gives the context's own 26-token ending, pending included, an earlier occurrence followed by the target's real continuation (a `.raw` hit past confident_match).
+    // RUN B: the plant gives the context's own 26-token ending an earlier occurrence followed by real continuation — a `.raw` hit past confident_match.
     try runner.reset(0);
     try draft.reset();
     oracle.calls = 0;
