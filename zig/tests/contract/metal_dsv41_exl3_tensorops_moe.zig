@@ -152,7 +152,7 @@ pub const Proj = struct {
             p.sv[k][e] = &.{};
             p.bias[k][e] = &.{};
         };
-        p.pipes = try lane.Pipes.loadWith(device, .{ .fast_moe = true, .prefill_tensorops = true });
+        p.pipes = try lane.Pipes.loadWith(device, .{ .fast_moe = true, .prefill_tensorops = .turbo });
         errdefer p.pipes.deinit();
         if (v.mode == .control) {
             const text = try std.mem.replaceOwned(u8, a, sources.core_exl3_tensorops_moe, control_from, control_to);
@@ -542,7 +542,7 @@ test "dsv41 exl3 suite: the switch off loads no MoE pipelines and takes the byte
     try std.testing.expect(again.tensorops_moe == null);
     again.deinit();
     if (!device.tensorUnits()) return error.SkipZigTest;
-    var on = try lane.Pipes.loadWith(device, .{ .prefill_tensorops = true });
+    var on = try lane.Pipes.loadWith(device, .{ .prefill_tensorops = .turbo });
     defer on.deinit();
     try std.testing.expect(on.tensorops_moe != null);
     try std.testing.expect(device.allocated() - base_bytes >= took + moe.x_rot_bytes + moe.plan_bytes);
