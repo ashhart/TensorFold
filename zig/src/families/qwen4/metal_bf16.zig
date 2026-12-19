@@ -2,6 +2,7 @@
 const std = @import("std");
 const wo = @import("core").weight_only;
 const Q8 = @import("metal_q8.zig").Cache;
+const Lbf11 = @import("metal_lbf11.zig").Cache;
 
 pub const source: []const u8 = @embedFile("../../../kernels/metal/qwen4/bf16_proj.metal") ++
     @embedFile("../../../kernels/metal/qwen4/bf16_proj_fused.metal");
@@ -98,6 +99,7 @@ pub fn Kernels(comptime M: type) type {
         pipes: [names.len]M.Pipeline = undefined,
         nax: ?NaxPipes = null,
         q8: ?Q8(M) = null,
+        lbf11: ?Lbf11(M) = null,
         count: usize = 0,
 
         pub fn load(device: M.Device, metal4: bool) !Self {
@@ -121,6 +123,7 @@ pub fn Kernels(comptime M: type) type {
                 if (pipe.simdWidth() != 32 or pipe.maxThreads() < need) return error.WeightOnlyThreads;
             }
             out.nax = NaxPipes.load(device, metal4);
+            if (metal4) out.lbf11 = Lbf11(M).load(std.heap.page_allocator, device);
             return out;
         }
 
@@ -129,6 +132,7 @@ pub fn Kernels(comptime M: type) type {
         }
 
         pub fn deinit(k: *Self) void {
+            if (k.lbf11) |*l| l.deinit();
             if (k.q8) |*q| q.deinit();
             if (k.nax) |*n| n.deinit();
             for (k.pipes[0..k.count]) |pipe| pipe.deinit();
@@ -198,6 +202,7 @@ pub fn Kernels(comptime M: type) type {
                 return;
             };
             if (k.q8) |*q8| if (q8.tryEncodeAct(enc, p, x_buf, x_off, w_buf, y_buf, y_off, ldy, col_off, act_mode, streams, with_barrier)) return;
+            if (k.lbf11) |*lb| if (lb.tryEncodeAct(enc, p, x_buf, x_off, w_buf, y_buf, y_off, ldy, col_off, act_mode, streams, with_barrier)) return;
             const use_ksplit = n <= 640 and kdim >= 1024;
             const row_idx: usize = if (rows == 1) 0 else if (rows <= 4) 1 else if (rows <= 8) 2 else 3;
             const pipe_idx: usize = (if (use_ksplit) @as(usize, 4) else 0) + row_idx;
@@ -240,6 +245,7 @@ pub fn Kernels(comptime M: type) type {
                 return;
             };
             if (k.q8) |*q8| if (q8.tryGuSwiglu(enc, p, x_buf, x_off, wg_buf, wu_buf, act_buf, act_off, with_barrier)) return;
+            if (k.lbf11) |*lb| if (lb.tryGuSwiglu(enc, p, x_buf, x_off, wg_buf, wu_buf, act_buf, act_off, with_barrier)) return;
             const pipe_idx: usize = 20 + @as(usize, if (rows == 1) 0 else if (rows <= 4) 1 else if (rows <= 8) 2 else 3);
             enc.setPipeline(k.pipes[pipe_idx]);
             enc.setBuffer(x_buf, x_off, 0);

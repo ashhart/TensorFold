@@ -49,7 +49,7 @@ fn routedTiles(rows: usize) usize {
     return roundedTiles(rows * moe.top) + moe.experts;
 }
 /// Rows one expert pass takes: the widest TF_QWEN4_TFP6_PREFILL_ROWS prompt pass (verify batches stop at 128).
-pub const max_rows = 256;
+pub const max_rows = 8192;
 /// Whether Experts.load takes `rows`: bucketing, routing and mixing are per row, the projections per 16-row tile.
 pub fn launchable(rows: usize, hidden: usize, inter: usize) bool {
     return rows > 0 and rows <= max_rows and hidden % 128 == 0 and inter % 128 == 0;
@@ -57,10 +57,12 @@ pub fn launchable(rows: usize, hidden: usize, inter: usize) bool {
 pub fn scratchBytes(rows: usize) usize {
     return routedTiles(rows) * @sizeOf(Tile) + rows * moe.top * @sizeOf(u32);
 }
-/// The block plan's work buffers before M5 and the check's snapshot: zero unless they will be allocated.
-pub fn blockScratch(hidden: usize, inter: usize, rows: usize, tensor_units: bool) !usize {
+/// The block plan's work buffers before M5, on Metal 4 decode/verify, and the check's snapshot.
+pub fn blockScratch(hidden: usize, inter: usize, rows: usize, tensor_units: bool, metal4: bool) !usize {
     const on = try blocksEnabled();
-    return plan.switchScratch(hidden, inter, rows, on, on and try checks.enabled(), tensor_units);
+    const base = plan.switchScratch(hidden, inter, rows, on, on and try checks.enabled(), tensor_units);
+    const m4_extra = if (metal4 and tensor_units and !plan.runs(on, tensor_units)) plan.scratch(hidden, inter, @min(rows, 16), true) else 0;
+    return base + m4_extra;
 }
 
 pub fn hasFirst(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
@@ -119,8 +121,12 @@ pub fn Experts(comptime M: type) type {
             const tight_tiles = try schedule.enabled();
             // One policy with tfp6Bytes: the block plan with the switch on before M5, its check with both on, any chip.
             const active = plan.runs(on, device.tensorUnits());
+            const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4");
+            const m4_blocks = if (has_m4) g.backend.queue.isMetal4() and device.tensorUnits() else false;
+            const use_blocks = active or m4_blocks;
             const checking = on and try checks.enabled();
-            const scratch = scratchBytes(rows) + plan.switchScratch(g.c.hidden, g.c.intermediate, rows, on, checking, device.tensorUnits());
+            const m4_extra = if (m4_blocks and !active) plan.scratch(g.c.hidden, g.c.intermediate, @min(rows, 16), true) else 0;
+            const scratch = scratchBytes(rows) + plan.switchScratch(g.c.hidden, g.c.intermediate, rows, on, checking, device.tensorUnits()) + m4_extra;
             if (scratch > budget) return error.Qwen4PathDoesNotFit;
             var remaining = budget - scratch;
             const options = M.CompileOptions.mlx();
@@ -129,20 +135,24 @@ pub fn Experts(comptime M: type) type {
             var blocks: ?[block_names.len]M.Pipeline = null;
             errdefer if (blocks) |made| for (made) |pipe| pipe.deinit();
             if (!device.tensorUnits() or !naxPipes(device, options, pipes[0..4])) {
-                const lib = try M.Library.fromSource(device, if (active) block_source else source, .{ .language = M.types.languageVersion(3, 1) });
+                const lib = try M.Library.fromSource(device, if (use_blocks) block_source else source, .{ .language = M.types.languageVersion(3, 1) });
                 defer lib.deinit();
                 try build(device, lib, 0, pipes[0..4], false);
                 errdefer for (pipes[0..4]) |pipe| pipe.deinit();
-                if (active) blocks = try blockPipes(device, lib);
+                if (use_blocks) blocks = try blockPipes(device, lib);
+            } else if (m4_blocks) {
+                const blib = try M.Library.fromSource(device, block_source, .{ .language = M.types.languageVersion(3, 1) });
+                defer blib.deinit();
+                blocks = try blockPipes(device, blib);
             }
             errdefer for (pipes[0..4]) |pipe| pipe.deinit();
-            const route = try M.Library.fromSource(device, if (on) group_source else @import("limits_sources.zig").moe_source, options);
+            const route = try M.Library.fromSource(device, if (on or m4_blocks) group_source else @import("limits_sources.zig").moe_source, options);
             defer route.deinit();
             try build(device, route, 4, pipes[4..], false);
             errdefer for (pipes[4..]) |pipe| pipe.deinit();
             var route_group: ?M.Pipeline = null;
             errdefer if (route_group) |pipe| pipe.deinit();
-            if (on and moe.experts <= 256) {
+            if ((on or m4_blocks) and moe.experts <= 256) {
                 const pipe = try M.Pipeline.init(device, route, "q4_route_group", false);
                 if (pipe.maxThreads() >= 1024 and pipe.simdWidth() == 32) route_group = pipe else pipe.deinit();
             }
@@ -163,7 +173,7 @@ pub fn Experts(comptime M: type) type {
                 remaining -= layer.residentBytes();
             }
             var work: ?[3]M.Buffer = null;
-            const few = @min(rows, block_rows);
+            const few = @min(rows, if (active) block_rows else @as(usize, 16));
             if (blocks != null) {
                 const sizes = blockBytes(few, g.c.hidden, g.c.intermediate);
                 const xq = try g.backend.allocate(sizes[0]);

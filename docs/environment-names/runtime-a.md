@@ -303,6 +303,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_KV_POISON` | release, tool, test | other |
 | `TF_KV_SHARE` | release, tool, test | other |
 | `TF_LANE_TRACE` | release, tool, test | writes |
+| `TF_LBF11` | release, tool, test | other |
 | `TF_LFM3_METAL_WARM_TURNS` | release, tool, test | other |
 | `TF_LFM3_PARALLEL_REPAIR` | release, tool, test | other |
 | `TF_LILICORR_DEVICE` | release, tool, test | other |
