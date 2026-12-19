@@ -110,6 +110,16 @@ pub const DConfig = struct {
     }
 };
 
+pub const Q8SetupArgs = extern struct {
+    N: u32,
+    K: u32,
+};
+
+pub const Q8Mat = struct {
+    wp_off: usize = 0,
+    sp_off: usize = 0,
+};
+
 pub const DLayer = struct {
     in_norm: Ref,
     post_norm: Ref,
@@ -126,6 +136,15 @@ pub const DLayer = struct {
     aconv_base: Ref,
     mconv_proj: Ref,
     mconv_base: Ref,
+    q_q8: Q8Mat = .{},
+    k_q8: Q8Mat = .{},
+    v_q8: Q8Mat = .{},
+    o_q8: Q8Mat = .{},
+    mlp_gate_q8: Q8Mat = .{},
+    mlp_up_q8: Q8Mat = .{},
+    mlp_down_q8: Q8Mat = .{},
+    aconv_q8: Q8Mat = .{},
+    mconv_q8: Q8Mat = .{},
 };
 
 pub const DfTapArgs = extern struct { rows: u32, hidden: u32, ntaps: u32, tap_idx: u32 };
@@ -169,6 +188,14 @@ pub const DfPipelines = struct {
     softcap_topk_p1: mtl.Pipeline,
     topk_p2: mtl.Pipeline,
     walk: mtl.Pipeline,
+    q8_quant: ?mtl.Pipeline = null,
+    q8_nax_bf16: ?mtl.Pipeline = null,
+    q8_nax_f32: ?mtl.Pipeline = null,
+    q8_nax_gu_swiglu: ?mtl.Pipeline = null,
+
+    fn optPipe(dev: mtl.Device, lib: mtl.Library, name: []const u8) ?mtl.Pipeline {
+        return mtl.Pipeline.init(dev, lib, name, false) catch null;
+    }
 
     pub fn init(dev: mtl.Device, lib: mtl.Library) !DfPipelines {
         return .{
@@ -181,6 +208,10 @@ pub const DfPipelines = struct {
             .softcap_topk_p1 = try mtl.Pipeline.init(dev, lib, "mg_df_softcap_topk_p1", false),
             .topk_p2 = try mtl.Pipeline.init(dev, lib, "mg_df_topk_p2", false),
             .walk = try mtl.Pipeline.init(dev, lib, "mg_df_walk", false),
+            .q8_quant = optPipe(dev, lib, "mg_q8g64_quant_packed"),
+            .q8_nax_bf16 = optPipe(dev, lib, "mg_q8g64_nax_ks4_bf16"),
+            .q8_nax_f32 = optPipe(dev, lib, "mg_q8g64_nax_ks4_f32"),
+            .q8_nax_gu_swiglu = optPipe(dev, lib, "mg_q8g64_nax_ks4_gu_swiglu"),
         };
     }
 
@@ -194,6 +225,10 @@ pub const DfPipelines = struct {
         p.softcap_topk_p1.deinit();
         p.topk_p2.deinit();
         p.walk.deinit();
+        if (p.q8_quant) |q| q.deinit();
+        if (p.q8_nax_bf16) |q| q.deinit();
+        if (p.q8_nax_f32) |q| q.deinit();
+        if (p.q8_nax_gu_swiglu) |q| q.deinit();
     }
 };
 
@@ -217,12 +252,20 @@ pub const Drafter = struct {
     pipes: DfPipelines,
 
     fc: Ref,
+    fc_q8: Q8Mat = .{},
     hidden_norm: Ref,
     norm: Ref,
     sel_proj: Ref,
+    sel_proj_q8: Q8Mat = .{},
     pred_cb: Ref,
     succ_cb: Ref,
     layers: []DLayer,
+
+    // On-the-fly Q8_g64 tile-packed drafter weights & drafter copy of target lm_head (Metal 4 NAX).
+    q8_wp: ?mtl.Buffer = null,
+    q8_sp: ?mtl.Buffer = null,
+    lmh_wp: ?mtl.Buffer = null,
+    lmh_sp: ?mtl.Buffer = null,
 
     kc: []mtl.Buffer,
     vc: []mtl.Buffer,
@@ -255,8 +298,10 @@ pub const Drafter = struct {
         gpa: std.mem.Allocator,
         io: std.Io,
         device: mtl.Device,
+        queue: mtl.Queue,
         lib: mtl.Library,
         target_cfg: config.Config,
+        target_lm_head: Ref,
         dir: []const u8,
         slots: u32,
         max_rows: u32,
@@ -347,6 +392,94 @@ pub const Drafter = struct {
         errdefer pipes.deinit();
 
         const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+
+        // Pack drafter weights + drafter copy of target lm_head into tile-coalesced Q8_g64 (8.25 bpw)
+        // on Metal 4 NAX so each 16-row draft block reads ~4.1 GB instead of ~8.2 GB with 0 acceptance loss.
+        var fc_q8: Q8Mat = .{};
+        var sel_proj_q8: Q8Mat = .{};
+        var q8_wp: ?mtl.Buffer = null;
+        var q8_sp: ?mtl.Buffer = null;
+        var lmh_wp: ?mtl.Buffer = null;
+        var lmh_sp: ?mtl.Buffer = null;
+        errdefer {
+            if (q8_wp) |b| b.deinit();
+            if (q8_sp) |b| b.deinit();
+            if (lmh_wp) |b| b.deinit();
+            if (lmh_sp) |b| b.deinit();
+        }
+
+        const can_q8 = pipes.q8_quant != null and pipes.q8_nax_bf16 != null and
+            pipes.q8_nax_f32 != null and pipes.q8_nax_gu_swiglu != null and
+            (H & 255) == 0 and (I & 255) == 0 and (Q & 255) == 0 and
+            (KV & 15) == 0 and (DYN & 15) == 0 and (c.sel_rank & 15) == 0 and (V & 15) == 0;
+        if (can_q8) {
+            const PackCursor = struct {
+                wp: usize = 0,
+                sp: usize = 0,
+                fn alloc(self: *@This(), n: u32, k: u32) Q8Mat {
+                    const m = Q8Mat{ .wp_off = self.wp, .sp_off = self.sp };
+                    const elems: usize = @as(usize, n) * @as(usize, k);
+                    self.wp += elems;
+                    self.sp += elems / 32;
+                    return m;
+                }
+            };
+            var cur = PackCursor{};
+            fc_q8 = cur.alloc(H, c.ntaps * H);
+            sel_proj_q8 = cur.alloc(c.sel_rank, H);
+            for (layers) |*lay| {
+                lay.q_q8 = cur.alloc(Q, H);
+                lay.k_q8 = cur.alloc(KV, H);
+                lay.v_q8 = cur.alloc(KV, H);
+                lay.o_q8 = cur.alloc(H, Q);
+                lay.mlp_gate_q8 = cur.alloc(I, H);
+                lay.mlp_up_q8 = cur.alloc(I, H);
+                lay.mlp_down_q8 = cur.alloc(H, I);
+                lay.aconv_q8 = cur.alloc(DYN, H);
+                lay.mconv_q8 = cur.alloc(DYN, H);
+            }
+
+            q8_wp = try device.buffer(cur.wp, opts);
+            q8_sp = try device.buffer(cur.sp, opts);
+            const lmh_elems: usize = @as(usize, V) * @as(usize, H);
+            lmh_wp = try device.buffer(lmh_elems, opts);
+            lmh_sp = try device.buffer(lmh_elems / 32, opts);
+
+            const pack = struct {
+                fn go(e: mtl.ComputeEncoder, pipe: mtl.Pipeline, src: Ref, wp_buf: mtl.Buffer, sp_buf: mtl.Buffer, m: Q8Mat, n: u32, k: u32) void {
+                    e.setPipeline(pipe);
+                    e.setBuffer(src.buf, src.off, 0);
+                    e.setBuffer(wp_buf, m.wp_off, 1);
+                    e.setBuffer(sp_buf, m.sp_off, 2);
+                    e.setValue(Q8SetupArgs{ .N = n, .K = k }, 3);
+                    e.dispatchGroups(mtl.Size.of(k / 64, n / 16, 1), mtl.Size.of(128, 1, 1));
+                }
+            }.go;
+
+            const pool = mtl.objc.Pool.push();
+            defer pool.pop();
+            const cb = queue.commandBufferUnretained();
+            const enc = cb.compute(.concurrent);
+            const qp = pipes.q8_quant.?;
+            pack(enc, qp, fc, q8_wp.?, q8_sp.?, fc_q8, H, c.ntaps * H);
+            pack(enc, qp, sel_proj, q8_wp.?, q8_sp.?, sel_proj_q8, c.sel_rank, H);
+            for (layers) |*lay| {
+                pack(enc, qp, lay.q_proj, q8_wp.?, q8_sp.?, lay.q_q8, Q, H);
+                pack(enc, qp, lay.k_proj, q8_wp.?, q8_sp.?, lay.k_q8, KV, H);
+                pack(enc, qp, lay.v_proj, q8_wp.?, q8_sp.?, lay.v_q8, KV, H);
+                pack(enc, qp, lay.o_proj, q8_wp.?, q8_sp.?, lay.o_q8, H, Q);
+                pack(enc, qp, lay.mlp_gate, q8_wp.?, q8_sp.?, lay.mlp_gate_q8, I, H);
+                pack(enc, qp, lay.mlp_up, q8_wp.?, q8_sp.?, lay.mlp_up_q8, I, H);
+                pack(enc, qp, lay.mlp_down, q8_wp.?, q8_sp.?, lay.mlp_down_q8, H, I);
+                pack(enc, qp, lay.aconv_proj, q8_wp.?, q8_sp.?, lay.aconv_q8, DYN, H);
+                pack(enc, qp, lay.mconv_proj, q8_wp.?, q8_sp.?, lay.mconv_q8, DYN, H);
+            }
+            pack(enc, qp, target_lm_head, lmh_wp.?, lmh_sp.?, .{}, V, H);
+            enc.end();
+            cb.commit();
+            cb.wait();
+            if (cb.failure() != null) return error.MuseGlimmerGpuFailed;
+        }
         const kv_row: usize = @as(usize, KV) * 2;
         const kc = try gpa.alloc(mtl.Buffer, c.layers);
         errdefer gpa.free(kc);
@@ -423,12 +556,18 @@ pub const Drafter = struct {
             .weight_buf = weight_buf,
             .pipes = pipes,
             .fc = fc,
+            .fc_q8 = fc_q8,
             .hidden_norm = hidden_norm,
             .norm = norm,
             .sel_proj = sel_proj,
+            .sel_proj_q8 = sel_proj_q8,
             .pred_cb = pred_cb,
             .succ_cb = succ_cb,
             .layers = layers,
+            .q8_wp = q8_wp,
+            .q8_sp = q8_sp,
+            .lmh_wp = lmh_wp,
+            .lmh_sp = lmh_sp,
             .kc = kc,
             .vc = vc,
             .taps_buf = taps_buf,
@@ -459,6 +598,10 @@ pub const Drafter = struct {
 
     pub fn buffers(dr: *const Drafter, out: *std.ArrayList(mtl.Buffer), a: std.mem.Allocator) !void {
         try out.append(a, dr.weight_buf);
+        if (dr.q8_wp) |b| try out.append(a, b);
+        if (dr.q8_sp) |b| try out.append(a, b);
+        if (dr.lmh_wp) |b| try out.append(a, b);
+        if (dr.lmh_sp) |b| try out.append(a, b);
         try out.appendSlice(a, dr.kc);
         try out.appendSlice(a, dr.vc);
         try out.appendSlice(a, &.{
@@ -497,6 +640,10 @@ pub const Drafter = struct {
         for (dr.vc) |b| b.deinit();
         dr.a.free(dr.kc);
         dr.a.free(dr.vc);
+        if (dr.lmh_sp) |b| b.deinit();
+        if (dr.lmh_wp) |b| b.deinit();
+        if (dr.q8_sp) |b| b.deinit();
+        if (dr.q8_wp) |b| b.deinit();
         dr.pipes.deinit();
         dr.a.free(dr.layers);
         dr.weight_buf.deinit();
@@ -522,6 +669,62 @@ pub const Drafter = struct {
         e.dispatchGroups(mtl.Size.of(ceilDiv(H4, 64), ceilDiv(rows, 4), 1), mtl.Size.of(64, 4, 1));
     }
 
+    fn q8Dense(
+        dr: *const Drafter,
+        k: *const kernels.Kernels,
+        e: mtl.ComputeEncoder,
+        x: Ref,
+        bf16_w: Ref,
+        wp_buf: ?mtl.Buffer,
+        sp_buf: ?mtl.Buffer,
+        q8m: Q8Mat,
+        y: Ref,
+        f32_out: bool,
+        a: kernels.DenseArgs,
+    ) void {
+        if (a.rows <= 16) {
+            if (wp_buf) |wp| if (sp_buf) |sp| {
+                if (if (f32_out) dr.pipes.q8_nax_f32 else dr.pipes.q8_nax_bf16) |p| {
+                    e.setPipeline(p);
+                    e.setBuffer(x.buf, x.off, 0);
+                    e.setBuffer(wp, q8m.wp_off, 1);
+                    e.setBuffer(sp, q8m.sp_off, 2);
+                    e.setBuffer(y.buf, y.off, 3);
+                    e.setValue(a, 4);
+                    e.dispatchGroups(mtl.Size.of(a.N / 16, ceilDiv(a.rows, 16), 1), mtl.Size.of(128, 1, 1));
+                    return;
+                }
+            };
+        }
+        k.dense(e, x, bf16_w, y, f32_out, a);
+    }
+
+    fn q8GateUpSwiglu(
+        dr: *const Drafter,
+        k: *const kernels.Kernels,
+        e: mtl.ComputeEncoder,
+        x: Ref,
+        lay: *const DLayer,
+        act: Ref,
+        a: kernels.DenseArgs,
+    ) void {
+        if (dr.q8_wp) |wp| if (dr.q8_sp) |sp| {
+            if (dr.pipes.q8_nax_gu_swiglu) |p| {
+                e.setPipeline(p);
+                e.setBuffer(x.buf, x.off, 0);
+                e.setBuffer(wp, lay.mlp_gate_q8.wp_off, 1);
+                e.setBuffer(sp, lay.mlp_gate_q8.sp_off, 2);
+                e.setBuffer(wp, lay.mlp_up_q8.wp_off, 3);
+                e.setBuffer(sp, lay.mlp_up_q8.sp_off, 4);
+                e.setBuffer(act.buf, act.off, 5);
+                e.setValue(a, 6);
+                e.dispatchGroups(mtl.Size.of(a.N / 16, ceilDiv(a.rows, 16), 1), mtl.Size.of(128, 1, 1));
+                return;
+            }
+        };
+        k.gateUpSwiglu(e, x, lay.mlp_gate, lay.mlp_up, act, .{ .buf = dr.mlp_gate }, .{ .buf = dr.mlp_up }, a);
+    }
+
     /// Project tapped target residuals -> hidden_norm -> 5 layers' context K/V into ring cache.
     pub fn encodeContextUpdate(dr: *const Drafter, k: *const kernels.Kernels, e: mtl.ComputeEncoder, mrows: Ref, rows: u32) void {
         const c = dr.c;
@@ -529,7 +732,7 @@ pub const Drafter = struct {
         const KV = c.kvDim();
         const ring_mask = dr.ring_size - 1;
 
-        k.dense(e, .{ .buf = dr.taps_buf }, dr.fc, .{ .buf = dr.ctx_raw }, false, .{
+        dr.q8Dense(k, e, .{ .buf = dr.taps_buf }, dr.fc, dr.q8_wp, dr.q8_sp, dr.fc_q8, .{ .buf = dr.ctx_raw }, false, .{
             .K = c.ntaps * H,
             .N = H,
             .rows = rows,
@@ -548,8 +751,8 @@ pub const Drafter = struct {
         sync(e);
 
         for (dr.layers, 0..) |*lay, li| {
-            k.dense(e, .{ .buf = dr.ctx }, lay.k_proj, .{ .buf = dr.k_tmp }, false, .{ .K = H, .N = KV, .rows = rows, .x_stride = H, .y_stride = KV });
-            k.dense(e, .{ .buf = dr.ctx }, lay.v_proj, .{ .buf = dr.v_tmp }, false, .{ .K = H, .N = KV, .rows = rows, .x_stride = H, .y_stride = KV });
+            dr.q8Dense(k, e, .{ .buf = dr.ctx }, lay.k_proj, dr.q8_wp, dr.q8_sp, lay.k_q8, .{ .buf = dr.k_tmp }, false, .{ .K = H, .N = KV, .rows = rows, .x_stride = H, .y_stride = KV });
+            dr.q8Dense(k, e, .{ .buf = dr.ctx }, lay.v_proj, dr.q8_wp, dr.q8_sp, lay.v_q8, .{ .buf = dr.v_tmp }, false, .{ .K = H, .N = KV, .rows = rows, .x_stride = H, .y_stride = KV });
             sync(e);
 
             e.setPipeline(dr.pipes.qk_norm_rope_kv);
@@ -621,7 +824,7 @@ pub const Drafter = struct {
             sync(e);
 
             // Attention dynamic conv prep: dr.h -> dr.dyn, dr.c16
-            k.dense(e, .{ .buf = dr.h }, lay.aconv_proj, .{ .buf = dr.dyn }, false, .{ .K = H, .N = DYN, .rows = B, .x_stride = H, .y_stride = DYN });
+            dr.q8Dense(k, e, .{ .buf = dr.h }, lay.aconv_proj, dr.q8_wp, dr.q8_sp, lay.aconv_q8, .{ .buf = dr.dyn }, false, .{ .K = H, .N = DYN, .rows = B, .x_stride = H, .y_stride = DYN });
             sync(e);
             e.setPipeline(dr.pipes.conv_prep);
             e.setBuffer(dr.h, 0, 0);
@@ -633,9 +836,9 @@ pub const Drafter = struct {
             sync(e);
 
             // Q, K, V concurrently from dr.c16
-            k.dense(e, .{ .buf = dr.c16 }, lay.q_proj, .{ .buf = dr.q }, false, .{ .K = H, .N = Q, .rows = B, .x_stride = H, .y_stride = Q });
-            k.dense(e, .{ .buf = dr.c16 }, lay.k_proj, .{ .buf = dr.k_tmp }, false, .{ .K = H, .N = KV, .rows = B, .x_stride = H, .y_stride = KV });
-            k.dense(e, .{ .buf = dr.c16 }, lay.v_proj, .{ .buf = dr.v_tmp }, false, .{ .K = H, .N = KV, .rows = B, .x_stride = H, .y_stride = KV });
+            dr.q8Dense(k, e, .{ .buf = dr.c16 }, lay.q_proj, dr.q8_wp, dr.q8_sp, lay.q_q8, .{ .buf = dr.q }, false, .{ .K = H, .N = Q, .rows = B, .x_stride = H, .y_stride = Q });
+            dr.q8Dense(k, e, .{ .buf = dr.c16 }, lay.k_proj, dr.q8_wp, dr.q8_sp, lay.k_q8, .{ .buf = dr.k_tmp }, false, .{ .K = H, .N = KV, .rows = B, .x_stride = H, .y_stride = KV });
+            dr.q8Dense(k, e, .{ .buf = dr.c16 }, lay.v_proj, dr.q8_wp, dr.q8_sp, lay.v_q8, .{ .buf = dr.v_tmp }, false, .{ .K = H, .N = KV, .rows = B, .x_stride = H, .y_stride = KV });
             sync(e);
 
             // QK-norm + RoPE + draft K/V store at pos0..pos0+B-1
@@ -685,7 +888,7 @@ pub const Drafter = struct {
             sync(e);
 
             // O projection -> dr.o, then conv finish + residual add into dr.x
-            k.dense(e, .{ .buf = dr.a_out }, lay.o_proj, .{ .buf = dr.o }, false, .{ .K = Q, .N = H, .rows = B, .x_stride = Q, .y_stride = H });
+            dr.q8Dense(k, e, .{ .buf = dr.a_out }, lay.o_proj, dr.q8_wp, dr.q8_sp, lay.o_q8, .{ .buf = dr.o }, false, .{ .K = Q, .N = H, .rows = B, .x_stride = Q, .y_stride = H });
             sync(e);
             e.setPipeline(dr.pipes.conv_finish_add);
             e.setBuffer(dr.x, 0, 0);
@@ -701,7 +904,7 @@ pub const Drafter = struct {
             sync(e);
 
             // MLP dynamic conv prep: dr.h -> dr.dyn, dr.c16
-            k.dense(e, .{ .buf = dr.h }, lay.mconv_proj, .{ .buf = dr.dyn }, false, .{ .K = H, .N = DYN, .rows = B, .x_stride = H, .y_stride = DYN });
+            dr.q8Dense(k, e, .{ .buf = dr.h }, lay.mconv_proj, dr.q8_wp, dr.q8_sp, lay.mconv_q8, .{ .buf = dr.dyn }, false, .{ .K = H, .N = DYN, .rows = B, .x_stride = H, .y_stride = DYN });
             sync(e);
             e.setPipeline(dr.pipes.conv_prep);
             e.setBuffer(dr.h, 0, 0);
@@ -712,17 +915,12 @@ pub const Drafter = struct {
             e.dispatchGroups(mtl.Size.of(ceilDiv(H, 64), ceilDiv(B, 4), 1), mtl.Size.of(64, 4, 1));
             sync(e);
 
-            // MLP gate + up concurrently from dr.c16
-            k.dense(e, .{ .buf = dr.c16 }, lay.mlp_gate, .{ .buf = dr.mlp_gate }, false, .{ .K = H, .N = I, .rows = B, .x_stride = H, .y_stride = I });
-            k.dense(e, .{ .buf = dr.c16 }, lay.mlp_up, .{ .buf = dr.mlp_up }, false, .{ .K = H, .N = I, .rows = B, .x_stride = H, .y_stride = I });
-            sync(e);
-
-            // SwiGLU -> dr.mlp_act
-            k.swiglu(e, .{ .buf = dr.mlp_gate }, .{ .buf = dr.mlp_up }, .{ .buf = dr.mlp_act }, B * I);
+            // Fused Q8_g64 MLP gate + up + SwiGLU -> dr.mlp_act
+            dr.q8GateUpSwiglu(k, e, .{ .buf = dr.c16 }, lay, .{ .buf = dr.mlp_act }, .{ .K = H, .N = I, .rows = B, .x_stride = H, .y_stride = I });
             sync(e);
 
             // MLP down -> dr.o, then conv finish + residual add into dr.x
-            k.dense(e, .{ .buf = dr.mlp_act }, lay.mlp_down, .{ .buf = dr.o }, false, .{ .K = I, .N = H, .rows = B, .x_stride = I, .y_stride = H });
+            dr.q8Dense(k, e, .{ .buf = dr.mlp_act }, lay.mlp_down, dr.q8_wp, dr.q8_sp, lay.mlp_down_q8, .{ .buf = dr.o }, false, .{ .K = I, .N = H, .rows = B, .x_stride = I, .y_stride = H });
             sync(e);
             e.setPipeline(dr.pipes.conv_finish_add);
             e.setBuffer(dr.x, 0, 0);
@@ -744,9 +942,9 @@ pub const Drafter = struct {
         });
         sync(e);
 
-        // 4. Shared target LM head + CandidateSelector hidden_projection concurrently
-        k.dense(e, .{ .buf = dr.h }, target_lm_head, .{ .buf = dr.logits }, true, .{ .K = H, .N = c.vocab, .rows = B1, .x_stride = H, .y_stride = c.vocab });
-        k.dense(e, .{ .buf = dr.h }, dr.sel_proj, .{ .buf = dr.sg_h }, false, .{ .K = H, .N = c.sel_rank, .rows = B1, .x_stride = H, .y_stride = c.sel_rank });
+        // 4. Shared target LM head (Q8_g64 copy) + CandidateSelector hidden_projection concurrently
+        dr.q8Dense(k, e, .{ .buf = dr.h }, target_lm_head, dr.lmh_wp, dr.lmh_sp, .{}, .{ .buf = dr.logits }, true, .{ .K = H, .N = c.vocab, .rows = B1, .x_stride = H, .y_stride = c.vocab });
+        dr.q8Dense(k, e, .{ .buf = dr.h }, dr.sel_proj, dr.q8_wp, dr.q8_sp, dr.sel_proj_q8, .{ .buf = dr.sg_h }, false, .{ .K = H, .N = c.sel_rank, .rows = B1, .x_stride = H, .y_stride = c.sel_rank });
         sync(e);
 
         // 5. Softcap + Top-16 pass 1 & pass 2

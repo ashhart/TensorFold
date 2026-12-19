@@ -122,10 +122,10 @@ pub fn encode(
         });
         sync(e);
 
-        // Attention: tiled prefill for single-slot large batches, fixed-split FlashDecoding otherwise
-        // so 16-row speculative verify is 0-ULP bit-exact with 1-row plain decode at every position.
+        // Attention + fused sigmoid output gate: Metal 4 NAX 16:1 GQA FlashAttention for single-slot prefill,
+        // fixed-split FlashDecoding otherwise so 16-row speculative verify is 0-ULP bit-exact with 1-row plain decode.
         if (sc.single_slot and rows > 16) {
-            k.attnPrefill(e, sc.ref("q"), k_cache, v_cache, sc.ref("mrows"), sc.ref("attn_out"), .{
+            k.attnPrefill(e, sc.ref("q"), k_cache, v_cache, sc.ref("mrows"), sc.ref("g"), sc.ref("attn_out"), .{
                 .rows = rows,
                 .n_heads = c.n_heads,
                 .n_kv = c.n_kv,
@@ -144,6 +144,7 @@ pub fn encode(
                 k_cache,
                 v_cache,
                 sc.ref("mrows"),
+                sc.ref("g"),
                 sc.ref("attn_out"),
                 sc.ref("part_o"),
                 sc.ref("part_m"),
@@ -161,10 +162,6 @@ pub fn encode(
                 },
             );
         }
-        sync(e);
-
-        // Sigmoid output gate: attn_out *= sigmoid(g)
-        k.sigmoidMul(e, sc.ref("g"), sc.ref("attn_out"), rows * Q);
         sync(e);
 
         // O projection -> sc.o
@@ -191,13 +188,14 @@ pub fn encode(
         });
         sync(e);
 
-        // MLP gate + up projections concurrently from sc.x
-        k.dense(e, sc.ref("x"), lay.mlp_gate, sc.ref("mlp_gate"), false, .{ .K = H, .N = I, .rows = rows, .x_stride = H, .y_stride = I });
-        k.dense(e, sc.ref("x"), lay.mlp_up, sc.ref("mlp_up"), false, .{ .K = H, .N = I, .rows = rows, .x_stride = H, .y_stride = I });
-        sync(e);
-
-        // SwiGLU activation: silu(gate) * up -> mlp_act
-        k.swiglu(e, sc.ref("mlp_gate"), sc.ref("mlp_up"), sc.ref("mlp_act"), rows * I);
+        // Fused MLP gate + up + SwiGLU activation -> mlp_act
+        k.gateUpSwiglu(e, sc.ref("x"), lay.mlp_gate, lay.mlp_up, sc.ref("mlp_act"), sc.ref("mlp_gate"), sc.ref("mlp_up"), .{
+            .K = H,
+            .N = I,
+            .rows = rows,
+            .x_stride = H,
+            .y_stride = I,
+        });
         sync(e);
 
         // MLP down projection -> sc.o
