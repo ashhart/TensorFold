@@ -55,7 +55,11 @@ pub const Hook = struct {
             if (!qkv_fused) try hook.quant.quant(e, weight.qkv, frame.get(.input), sums, frame.get(.dims), projected, rows);
             if (!zba_fused) try hook.quant.quant(e, weight.zba, frame.get(.input), sums, frame.get(.dims), frame.get(.mixed), rows);
             e.barrier();
-        } else frame.nrm_ctx = null;
+        } else if (frame.nrm_ctx) |nc| {
+            frame.nrm_ctx = null;
+            try hook.quant.normShift(e, nc.h, nc.r, nc.wt, nc.eps, frame.get(.dims), nc.ho, frame.get(.input), frame.get(.sums), nc.width, nc.rows, nc.shift);
+            e.barrier();
+        }
         if (hook.entry) |entry| try entry.transfer(hook.glue, e, projected, frame.get(.mixed));
         var operands = try refs(weight, frame);
         operands.out_sums = hook.out_sums;
