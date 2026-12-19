@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- diffusion(cuda): native Zig/CUDA pipelines for Qwen-Image-2.1 and Ideogram 4.6 dev with /v1/images/edits and Windows-clean server tests (#10360, carries #10087, thanks @sauerlandtreffi)
+
 - Myelin Day-0 (Metal): add universal Day-0 auto-onboarding engine with hybrid GatedDeltaNet/MoE/quantized support, live 0-ULP GPU kernel autotuning with per-chip `.myelin` caches, and `tensorfold serve` auto-pull with `--no-pull` opt-out (#10641)
 
 - metal(lbf11): compose ResourceOptions.private and shared with untracked bitflags in lbf11.zig (#10654)
