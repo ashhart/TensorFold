@@ -303,6 +303,8 @@ test {
     _ = @import("decisions_test.zig");
     _ = @import("systemone.zig");
     _ = @import("systemone_test.zig");
+    _ = @import("nemotron_systemone.zig");
+    _ = @import("nemotron_prompt.zig");
     _ = @import("rerank_test.zig");
     _ = @import("score_routes_test.zig");
     _ = @import("rerank_ids_test.zig");
