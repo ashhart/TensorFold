@@ -49,6 +49,12 @@ const G = struct {
         g.projects += 1;
         try g.inner.project(w, x, y);
     }
+    pub fn supportsFusedArgmax(g: *const G, w: n.Model.Matrix) bool {
+        return g.inner.supportsFusedArgmax(w);
+    }
+    pub fn projectArgmax(g: *G, s: *n.Scratch, w: n.Model.Matrix, x: Tensor, output: B.Buffer, offset: usize) !void {
+        try g.inner.projectArgmax(s, w, x, output, offset);
+    }
     pub fn hcNorm(g: *G, w: n.Model.Norm, x: Tensor, sums: Tensor, y: Tensor, eps: f32) !void {
         try g.inner.hcNorm(w, x, sums, y, eps);
     }
@@ -92,15 +98,16 @@ const Loader = struct {
     }
 };
 const E = @import("engine.zig").Engine(G);
-/// The target picks 0 except where position % 7 is 3: some drafts land, some do not.
+/// The target picks 0 except where position % 7 is 3: some drafts land, some do not; sampled rows draw by key.
 const D = struct {
     rows: usize = 16,
     out: [256]u32 = @splat(0),
     pub const bytes = @import("drafted_lanes_test.zig").D.bytes;
     pub fn deinitDrained(_: *D) void {}
-    pub fn draw(d: *D, x: E.Tensor, off: usize, positions: []const u64, _: ?L.Sampling, _: []const u32) !void {
+    pub fn draw(d: *D, x: E.Tensor, off: usize, positions: []const u64, sampling: ?L.Sampling, _: []const u32) !void {
         try t.expectEqual(x.rows, positions.len);
-        for (positions, 0..) |position, r| d.out[off / 4 + r] = if (position % 7 == 3) 9 else 0;
+        const seed = if (sampling) |s| if (s.temperature > 0) s.seed else null else null;
+        for (positions, 0..) |position, r| d.out[off / 4 + r] = if (seed) |k| @intCast(1 + (k +% position *% 5) % 13) else if (position % 7 == 3) 9 else 0;
     }
     pub fn read(d: *D, off: usize, out: []u32) !void {
         @memcpy(out, d.out[off / 4 ..][0..out.len]);
@@ -319,4 +326,54 @@ test "Qwen4 MTP prompt: a 40-row prompt pass copies its ring rows in at most two
     try t.expectEqual(@as(u64, 1), new.skips);
     // Omitting the unused queries also saves one pack copy per row.
     try t.expectEqual(old.prompt_copies - 39 - 39, new.prompt_copies);
+}
+
+const Fused = struct { calls: usize, drafts: u64, replies: u64, drafted: u64, accepted: u64 };
+fn fusedRun(pack: *const Pack, sampling: ?L.Sampling, fused: bool) !Fused {
+    var p: cfg.Problem = .{};
+    var b: B = .{};
+    const e = try E.open(a, t.io, pack.path, &b, .{ .capacity = 64, .window = 8, .streams = 1, .budget = std.math.maxInt(u64) }, &p, Loader{});
+    defer e.close() catch unreachable;
+    e.gpu.inner.fused_argmax = fused;
+    var d: D = .{};
+    var adapter = try A.init(a, e, &d);
+    defer adapter.deinitDrained();
+    const head = try M.load(a, e, &adapter, 3, 64, std.math.maxInt(u64), &p);
+    defer head.deinitDrained();
+    var record: Record = .{ .inner = head.drafter() };
+    var wrap = try L.drafted.Drafted.init(a, adapter.backend(), record.drafter());
+    defer wrap.deinit();
+    var config = try L.Config.init(a, wrap.facts(adapter.facts()), 8, 7);
+    defer config.deinit(a);
+    config.timed = false;
+    var clock: L.backend.WallClock = .{ .io = t.io };
+    var core = L.Engine.init(a, &config, wrap.backend(), clock.clock());
+    defer core.deinit();
+    var buf: [64]u32 = undefined;
+    var s = try L.Stream.init(a, .{ .id = "s", .prompt = promptOf(&buf, 24, 0), .max_new = 12, .drafts = true, .sampling = sampling });
+    defer s.deinit(a);
+    try core.addStream(&s);
+    while (core.activeCount() > 0) try core.step();
+    return .{ .calls = e.gpu.inner.fused_calls, .drafts = record.hash.final(), .replies = digest(&.{std.mem.sliceAsBytes(s.emitted())}), .drafted = s.drafted, .accepted = s.accepted };
+}
+
+test "Qwen4 MTP sampled drafts: nonzero weights take the fused argmax for greedy and temperature-0 holds only" {
+    var pack = try Pack.open();
+    defer pack.close();
+    const zero_t: L.Sampling = .{ .seed = 7, .temperature = 0, .top_k = 0, .top_p = 1 };
+    const greedy = try fusedRun(&pack, null, false);
+    try t.expectEqual(@as(usize, 0), greedy.calls);
+    for ([_]?L.Sampling{ null, zero_t }) |s| {
+        const fused = try fusedRun(&pack, s, true);
+        try t.expect(fused.calls > 0 and fused.drafted > 0);
+        try t.expectEqual(greedy.drafts, fused.drafts);
+        try t.expectEqual(greedy.replies, fused.replies);
+    }
+    const sampled: L.Sampling = .{ .seed = 7, .temperature = 0.8, .top_k = 0, .top_p = 1 };
+    const plain = try fusedRun(&pack, sampled, false);
+    const fused = try fusedRun(&pack, sampled, true);
+    try t.expectEqual(@as(usize, 0), fused.calls);
+    try t.expectEqual(plain.drafts, fused.drafts);
+    try t.expectEqual(plain.replies, fused.replies);
+    try t.expect(fused.drafted > 0 and fused.accepted + 3 >= fused.drafted);
 }
