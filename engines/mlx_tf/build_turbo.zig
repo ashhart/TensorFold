@@ -98,4 +98,10 @@ pub fn addSteps(
     });
     b.step("check-audit-macos", "Compile audited Metal/C-API modules for macOS arm64 without linking").dependOn(&audit_macos.step);
     @import("build_muse_glimmer.zig").addSteps(b, test_step);
+    const sl_tests = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/shortlist.zig"), .target = target, .optimize = optimize }) });
+    const tp_tests = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/tree_prune.zig"), .target = target, .optimize = optimize }) });
+    const sl_step = b.step("test-shortlist-host", "Check UTF-8 shortlist and cost-model tree pruning");
+    sl_step.dependOn(&b.addRunArtifact(sl_tests).step);
+    sl_step.dependOn(&b.addRunArtifact(tp_tests).step);
+    test_step.dependOn(sl_step);
 }

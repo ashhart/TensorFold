@@ -297,6 +297,7 @@ pub const Context = struct {
         if (self.residency) |res| {
             if (objc.responds(res, "removeAllocation:")) {
                 objc.send(void, res, "removeAllocation:", .{buf.id});
+                if (self.life.cmd_used == 0) objc.send(void, res, "commit", .{});
             }
         }
         buf.deinit();

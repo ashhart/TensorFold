@@ -115,6 +115,10 @@ pub const Methods = struct {
     }
 
     pub fn dispatchBf16(self: *const Model, enc: *mtl.Encoder, x: BufferRef, m: Bf16Matrix, y: BufferRef, ldx: u32, ldo: u32, rows: u32, add_residual: bool) void {
+        if (rows <= 16) if (m.lbf11) |lb| if (self.p.lbf11) |*lp| {
+            lp.encode(enc, x, lb, y, rows, ldx, ldo, add_residual);
+            return;
+        };
         const params = AffineParams{
             .rows = rows,
             .N = m.n,

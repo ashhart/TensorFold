@@ -52,13 +52,22 @@ pub fn blitFillZeroSync(self: *Context, dst: Buffer, off: usize, byte_len: usize
     objc.send(void, cb, "waitUntilCompleted", .{});
 }
 
+/// Transient Shared staging buffer excluded from the Metal 4 residency set (used only on m3_queue blit).
+pub fn allocStagingBuffer(self: *const Context, byte_len: usize) Error!Buffer {
+    const aligned_len = @max((byte_len + 15) & ~@as(usize, 15), 16);
+    const id = objc.send(?Id, self.device, "newBufferWithLength:options:", .{ aligned_len, resource_hazard_untracked }) orelse return error.BufferAllocFailed;
+    const gpu_addr = objc.send(u64, id, "gpuAddress", .{});
+    const ptr = objc.send([*]u8, id, "contents", .{});
+    return .{ .id = id, .gpu_addr = gpu_addr, .ptr = ptr, .len = aligned_len, .is_private = false };
+}
+
 /// Upload CPU bytes directly into a newly allocated Private + Hazard-Untracked GPU buffer.
 pub fn stagePrivateBuffer(self: *Context, src_bytes: []const u8) Error!Buffer {
     const priv = try self.allocBufferPrivate(src_bytes.len);
     errdefer self.freeBuffer(priv);
     if (src_bytes.len > 0) {
-        const stg = try self.allocBuffer(src_bytes.len);
-        defer self.freeBuffer(stg);
+        const stg = try allocStagingBuffer(self, src_bytes.len);
+        defer stg.deinit();
         @memcpy(stg.ptr[0..src_bytes.len], src_bytes);
         self.blitCopySync(stg, 0, priv, 0, src_bytes.len);
     }
@@ -75,15 +84,15 @@ pub const StagedPrivate = struct {
     pub fn commitAndFreeStaging(self: *StagedPrivate, ctx: *Context) void {
         if (self.staging) |stg| {
             ctx.blitCopySync(stg, 0, self.priv, 0, self.bytes);
-            ctx.freeBuffer(stg);
+            stg.deinit();
             self.staging = null;
             self.work = self.priv;
         }
     }
 
-    pub fn abortStaging(self: *StagedPrivate, ctx: *Context) void {
+    pub fn abortStaging(self: *StagedPrivate, _: *Context) void {
         if (self.staging) |stg| {
-            ctx.freeBuffer(stg);
+            stg.deinit();
             self.staging = null;
         }
     }
@@ -94,7 +103,7 @@ pub fn beginStagedPrivate(self: *Context, byte_len: usize) Error!StagedPrivate {
     const force_shared = (std.c.getenv("MLX_TF_SHARED_WEIGHTS") != null);
     if (!force_shared) {
         if (self.allocBufferPrivate(byte_len)) |priv| {
-            if (self.allocBuffer(byte_len)) |stg| {
+            if (allocStagingBuffer(self, byte_len)) |stg| {
                 return .{
                     .priv = priv,
                     .staging = stg,

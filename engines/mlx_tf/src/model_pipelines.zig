@@ -139,9 +139,12 @@ pub const Pipelines = struct {
     moe_swiglu_gu_qk4_dual: ?Pipeline = null,
     moe_down_combine_qk4: ?Pipeline = null,
     moe_topk_select_sg: ?Pipeline = null,
+    lbf11: ?@import("lbf11.zig").GemvPipelines = null,
 
     pub fn compile(ctx: *mtl.Context, arch: cfg_mod.Arch, has_tfq3: bool, has_tfq5: bool, has_swiglu_moe: bool) !Pipelines {
-        return compileOn(ctx, arch, has_tfq3, has_tfq5, has_swiglu_moe);
+        var p = try compileOn(ctx, arch, has_tfq3, has_tfq5, has_swiglu_moe);
+        p.lbf11 = @import("lbf11.zig").GemvPipelines.load(ctx) catch null;
+        return p;
     }
 
     /// `compile` over any context with mtl's calls: a failure releases every library and pipeline taken before it.
@@ -519,6 +522,7 @@ pub const Pipelines = struct {
         if (self.moe_swiglu_gu_qk4_dual) |p| p.deinit();
         if (self.moe_down_combine_qk4) |p| p.deinit();
         if (self.moe_topk_select_sg) |p| p.deinit();
+        if (self.lbf11) |*lb| lb.deinit();
         if (self.qk_m5_lib) |l| l.deinit();
         if (self.qk_prefill_lib) |l| l.deinit();
         if (self.nax_affine_lib) |l| l.deinit();
