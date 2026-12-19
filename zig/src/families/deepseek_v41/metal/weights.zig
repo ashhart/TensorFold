@@ -7,6 +7,7 @@ const experts = @import("experts.zig");
 const mapped = @import("mapped.zig");
 const x3w = @import("weights_exl3.zig");
 const tfq6w = @import("weights_tfq6.zig");
+const sources = @import("kernel_sources");
 pub const Tfq6Desc = tfq6w.ExpertDesc;
 
 const Config = host.config.Config;
@@ -410,8 +411,11 @@ pub const Top = struct {
     /// the release's bf16 head; unread when `head_x3` holds an EXL3 pack's head
     head: Ref,
     head_x3: ?x3w.Matrix = null,
+    /// Lossless LBF11 packed copy of BF16 head.weight (memcmp == 0, -30% DRAM); null off tensor-unit GPUs or EXL3.
+    head_lbf11: ?mtl.lbf11.PackedWeight = null,
 
     pub fn deinit(t: *Top) void {
+        if (t.head_lbf11) |*h| h.deinit();
         t.arena.deinit();
     }
 };
@@ -441,7 +445,25 @@ pub fn loadTopFrom(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *
     errdefer arena.deinit();
     try l.fill(io, arena.contents()[0..l.size]);
     if (head) |h| try x3w.checkMarker(h, arena.contents()[0..l.size]);
-    return .{ .arena = arena, .embed = off[0].ref(arena), .head = if (head == null) off[1].ref(arena) else .{ .buf = arena }, .norm = off[2].ref(arena), .head_x3 = if (head) |h| x3w.matrix(h, arena) else null };
+    const head_ref = if (head == null) off[1].ref(arena) else Ref{ .buf = arena };
+    var head_lbf11: ?mtl.lbf11.PackedWeight = null;
+    if (head == null and device.tensorUnits() and c.vocab >= 128 and c.hidden >= 256 and (c.hidden & 7) == 0 and
+        (@import("sys").environment.read(bool, "TF_DSV41_LBF11", true) catch true))
+    {
+        if (mtl.lbf11.Packer.load(device, sources.lbf11_pack)) |packer_val| {
+            var packer = packer_val;
+            defer packer.deinit();
+            head_lbf11 = packer.packBuffer(device, head_ref.buf, head_ref.off, c.vocab, c.hidden) catch null;
+        } else |_| {}
+    }
+    return .{
+        .arena = arena,
+        .embed = off[0].ref(arena),
+        .head = head_ref,
+        .norm = off[2].ref(arena),
+        .head_x3 = if (head) |h| x3w.matrix(h, arena) else null,
+        .head_lbf11 = head_lbf11,
+    };
 }
 
 test "fp8 projection shapes omit indexer on non-index layers and include it when present" {
