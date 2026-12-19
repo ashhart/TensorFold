@@ -62,7 +62,6 @@ pub fn runGdpMoeConcurrent(
             layer.stepRoutedStage(x, e, m, rows, &stage);
             layer.sync(e);
         }
-        // Overlap chunkwise NAX GDP recurrence with routed xp_w1_nax.
         e.setPipeline(k.gdp_chunk_recur_nax.?);
         layer.bindRefs(e, .{ sc.ref("qkvg"), sc.ref("gdp_chunk_scr"), sc.ref("gdp_u") });
         e.setValue(gst, 3);
@@ -96,26 +95,72 @@ pub fn runGdpMoeConcurrent(
         layer.encodeMoeSharedW2(x, e, m, rows);
         layer.stepRoutedStage(x, e, m, rows, &stage);
     } else if (rows <= 16) {
-        k.gdpDec(e, sc.ref("qkvg"), sc.ref("gdp_y"), sc.ref("gseg"), sc.nseg, x.st.gdpState(gdp_idx), layer.gdpWeightsOf(g), .{
-            .log_rows = x.st.limits.log_rows,
-            .eps = c.norm_eps,
-            .h_num = c.gdp_heads,
-            .decay_lower_bound = c.gdp_decay_lower_bound,
-        });
-        layer.encodeMoeTopk(x, e, m, rows);
-        layer.sync(e);
+        const use_dec8 = (sc.gdp_commit_nokept and sc.nseg == 1 and g.wo.lbf11 != null and c.gdp_heads == 24 and c.gdp_decay_lower_bound == -12.0);
+        const wv_y = (sc.gdp_commit_nokept and rows >= 6 and rows <= 16 and g.wo.lbf11 != null and c.gdp_heads == 24 and c.gdp_decay_lower_bound == -12.0);
+        if (use_dec8) {
+            k.gdpDec8Wv(e, sc.ref("qkvg"), sc.ref("gdp_u"), sc.ref("gdp_head_ss"), sc.ref("gseg"), x.st.gdpState(gdp_idx), layer.gdpWeightsOf(g), .{
+                .log_rows = 0,
+                .eps = c.norm_eps,
+            });
+            layer.encodeMoeTopk(x, e, m, rows);
+            layer.sync(e);
+            if (rows <= 2) {
+                k.gwoOnormWv(e, sc.ref("gdp_u"), sc.ref("gdp_head_ss"), g.o_norm, g.wo, sc.ref("m_out"), rows, c.gdpOutDim(), H, c.norm_eps);
+                layer.stepRoutedStage(x, e, m, rows, &stage);
+                layer.sync(e);
+            } else {
+                k.gdpOnorm2d(e, sc.ref("gdp_u"), sc.ref("gdp_head_ss"), g.o_norm, sc.ref("gdp_y"), rows, c.norm_eps, wv_y);
+                layer.sync(e);
+                k.denseEx(e, sc.ref("gdp_y"), sc.ref("gdp_y"), if (wv_y) .wv else .bf16, g.wo, sc.ref("m_out"), false, false, .{
+                    .K = c.gdpOutDim(),
+                    .N = H,
+                    .rows = rows,
+                    .x_stride = c.gdpOutDim(),
+                    .y_stride = H,
+                }, sc.ref("lbf11_xp"));
+                layer.stepRoutedStage(x, e, m, rows, &stage);
+                layer.sync(e);
+            }
+        } else {
+            if (sc.gdp_commit_nokept) {
+                k.gdpDecFast(e, sc.ref("qkvg"), sc.ref("gdp_y"), sc.ref("gseg"), sc.nseg, x.st.gdpState(gdp_idx), layer.gdpWeightsOf(g), .{
+                    .log_rows = x.st.limits.log_rows,
+                    .eps = c.norm_eps,
+                    .h_num = c.gdp_heads,
+                    .decay_lower_bound = c.gdp_decay_lower_bound,
+                }, wv_y);
+            } else {
+                k.gdpDec(e, sc.ref("qkvg"), sc.ref("gdp_y"), sc.ref("gseg"), sc.nseg, x.st.gdpState(gdp_idx), layer.gdpWeightsOf(g), .{
+                    .log_rows = x.st.limits.log_rows,
+                    .eps = c.norm_eps,
+                    .h_num = c.gdp_heads,
+                    .decay_lower_bound = c.gdp_decay_lower_bound,
+                });
+            }
+            layer.encodeMoeTopk(x, e, m, rows);
+            layer.sync(e);
 
-        k.denseWv(e, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), false, .{
-            .K = c.gdpOutDim(),
-            .N = H,
+            k.denseEx(e, sc.ref("gdp_y"), sc.ref("gdp_y"), if (wv_y) .wv else .bf16, g.wo, sc.ref("m_out"), false, false, .{
+                .K = c.gdpOutDim(),
+                .N = H,
+                .rows = rows,
+                .x_stride = c.gdpOutDim(),
+                .y_stride = H,
+            }, sc.ref("lbf11_xp"));
+            layer.stepRoutedStage(x, e, m, rows, &stage);
+            layer.sync(e);
+        }
+
+        k.wideWriteReadFast(e, sc.ref("streams"), sc.ref("m_out"), null, ffn_norm, sc.ref("x_ffn"), null, null, sc.ref("x_ffn_aux"), null, .{
+            .D = H,
             .rows = rows,
-            .x_stride = c.gdpOutDim(),
-            .y_stride = H,
-        }, sc.ref("lbf11_xp"));
-        layer.stepRoutedStage(x, e, m, rows, &stage);
-        layer.sync(e);
-
-        k.wideWriteRead(e, sc.ref("streams"), sc.ref("m_out"), null, attn_conn.write_logit, attn_conn.ret_logit, ffn_conn.read_logit, ffn_norm, sc.ref("x_ffn"), null, null, null, wide_args);
+            .eps = c.norm_eps,
+            .flags = layer.wideAuxFlags(rows, false, false, x.has_aux, false),
+            .ww = attn_conn.ww,
+            .rt = attn_conn.rt,
+            .f1 = ffn_conn.rd,
+            .f2 = .{ 0, 0, 0 },
+        });
         layer.stepRoutedStage(x, e, m, rows, &stage);
         layer.sync(e);
 
@@ -274,7 +319,7 @@ pub fn runDsaMoeConcurrent(
             sub_a.rows = sub_r;
             sub_a.row_base = rb;
             sub_a.scores_stride = s_stride;
-            k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, mrows, sc.ref("ix_scores"), active_len, sub_a);
+            k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, mrows, sc.ref("ix_scores"), active_len, sc.nseg == 1, sub_a);
             layer.stepRoutedStage(x, e, m, rows, &stage);
             layer.sync(e);
             k.dsaIxTopk(e, sc.ref("ix_scores"), mrows, sc.ref("topk_idx"), sub_a);
@@ -284,9 +329,8 @@ pub fn runDsaMoeConcurrent(
         }
     }
 
-    // Prefill (rows >= 16, non-sparse, splits=1): advance tiny moe_plan so dsaMqaDirect overlaps xp_w1_nax!
-    const prefill_dsa_sched = (rows >= 16 and !sparse_active and splits == 1 and stage == 0);
-    if (prefill_dsa_sched) {
+    // Prefill (rows >= 16, splits=1): advance tiny plan+gather so MQA||xp_w1, wo||xp_w2, bridge||combine, sh_w1||up!
+    if (rows >= 16 and splits == 1 and stage == 0) {
         layer.stepRoutedStage(x, e, m, rows, &stage);
         layer.sync(e);
         if (stage == 1) {
@@ -309,7 +353,7 @@ pub fn runDsaMoeConcurrent(
         layer.sync(e);
     }
 
-    // DSA wo(dsa_y -> m_out) (and next routed MoE stage unless deferred to overlap shared_w1 on prefill)
+    // DSA wo(dsa_y -> m_out) || next routed MoE stage (xp_w2_nax on prefill!)
     k.denseWv(e, sc.ref("dsa_y"), d.wo, sc.ref("m_out"), false, .{
         .K = q_dim,
         .N = H,
@@ -317,15 +361,24 @@ pub fn runDsaMoeConcurrent(
         .x_stride = q_dim,
         .y_stride = H,
     }, sc.ref("lbf11_xp"));
-    if (!prefill_dsa_sched) layer.stepRoutedStage(x, e, m, rows, &stage);
+    layer.stepRoutedStage(x, e, m, rows, &stage);
     layer.sync(e);
 
-    // Bridge (m_out -> x_ffn)
+    // Bridge (m_out -> x_ffn) || next routed MoE stage (combine_norm on prefill!)
     switch (bridge) {
-        .wide => |wb| k.wideWriteRead(e, sc.ref("streams"), sc.ref("m_out"), null, wb.attn_conn.write_logit, wb.attn_conn.ret_logit, wb.ffn_conn.read_logit, wb.ffn_norm, sc.ref("x_ffn"), null, null, null, wide_args),
+        .wide => |wb| k.wideWriteReadFast(e, sc.ref("streams"), sc.ref("m_out"), null, wb.ffn_norm, sc.ref("x_ffn"), null, null, sc.ref("x_ffn_aux"), null, .{
+            .D = H,
+            .rows = rows,
+            .eps = c.norm_eps,
+            .flags = layer.wideAuxFlags(rows, false, false, x.has_aux, false),
+            .ww = wb.attn_conn.ww,
+            .rt = wb.attn_conn.rt,
+            .f1 = wb.ffn_conn.rd,
+            .f2 = .{ 0, 0, 0 },
+        }),
         .mtp => |mb| k.addRmsNorm(e, sc.ref("mtp_res"), sc.ref("m_out"), null, mb.ffn_norm, sc.ref("x_ffn"), wide_args),
     }
-    if (!prefill_dsa_sched) layer.stepRoutedStage(x, e, m, rows, &stage);
+    layer.stepRoutedStage(x, e, m, rows, &stage);
     layer.sync(e);
 
     // Shared expert w1 || next routed MoE stage

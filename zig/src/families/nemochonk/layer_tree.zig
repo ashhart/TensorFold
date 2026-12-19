@@ -9,7 +9,7 @@ const Ctx = layer.Ctx;
 const Ref = kernels.Ref;
 
 pub fn encodeDsaProjTo(x: Ctx, e: mtl.ComputeEncoder, d: *const weights.Dsa, dst: Ref, rows: u32, stride: u32) void {
-    x.k.denseWv(e, x.sc.ref("x_mixer"), d.qkv_fused, dst, false, .{
+    x.k.denseEx(e, x.sc.ref("x_mixer"), x.sc.ref("x_mixer_aux"), x.auxMode(rows), d.qkv_fused, dst, false, false, .{
         .K = x.c.hidden,
         .N = stride,
         .rows = rows,
@@ -35,6 +35,7 @@ pub fn runGdpMoeTreeConcurrent(
     const sc = x.sc;
     const H = c.hidden;
     const rows = sc.rows;
+    _ = wide_args;
     const g_arena = x.st.gdp[gdp_idx];
     const gst = x.st.gdpState(gdp_idx);
     const gw = layer.gdpWeightsOf(g);
@@ -64,13 +65,16 @@ pub fn runGdpMoeTreeConcurrent(
     layer.stepRoutedStage(x, e, m, rows, &stage);
     layer.sync(e);
 
-    // Wave 4: GDP tree_onorm || MoE xp_w2_rp5_slab
-    k.gdpTreeOnorm(e, sc.ref("gdp_u"), g.o_norm, sc.ref("gdp_y"), ta);
+    // Wave 4: GDP tree_onorm (fused wave-packed gdp_y for r>=6!) || MoE xp_w2_rp5_slab
+    const wv_y = (rows >= 6 and rows <= 16 and g.wo.lbf11 != null);
+    var ta_on = ta;
+    if (wv_y) ta_on.save_snap |= 2;
+    k.gdpTreeOnorm(e, sc.ref("gdp_u"), g.o_norm, sc.ref("gdp_y"), ta_on);
     layer.stepRoutedStage(x, e, m, rows, &stage);
     layer.sync(e);
 
     // Wave 5: GDP wo || MoE combine_norm
-    k.denseWv(e, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), false, .{
+    k.denseEx(e, sc.ref("gdp_y"), sc.ref("gdp_y"), if (wv_y) .wv else .bf16, g.wo, sc.ref("m_out"), false, false, .{
         .K = c.gdpOutDim(),
         .N = H,
         .rows = rows,
@@ -80,8 +84,17 @@ pub fn runGdpMoeTreeConcurrent(
     layer.stepRoutedStage(x, e, m, rows, &stage);
     layer.sync(e);
 
-    // Wave 6: WideWriteRead || MoE up_proj
-    k.wideWriteRead(e, sc.ref("streams"), sc.ref("m_out"), null, attn_conn.write_logit, attn_conn.ret_logit, ffn_conn.read_logit, ffn_norm, sc.ref("x_ffn"), null, null, null, wide_args);
+    // Wave 6: WideWriteReadFast (inline scales + fused x_ffn_aux!) || MoE up_proj
+    k.wideWriteReadFast(e, sc.ref("streams"), sc.ref("m_out"), null, ffn_norm, sc.ref("x_ffn"), null, null, sc.ref("x_ffn_aux"), null, .{
+        .D = H,
+        .rows = rows,
+        .eps = c.norm_eps,
+        .flags = layer.wideAuxFlags(rows, false, false, x.has_aux, false),
+        .ww = attn_conn.ww,
+        .rt = attn_conn.rt,
+        .f1 = ffn_conn.rd,
+        .f2 = .{ 0, 0, 0 },
+    });
     layer.stepRoutedStage(x, e, m, rows, &stage);
     layer.sync(e);
 
@@ -189,7 +202,7 @@ pub fn runDsaMoeTreeConcurrent(
             .ix_heads = c.ix_heads,
             .ix_w_scale = c.ixWeightScale(),
         };
-        k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, ia);
+        k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, true, ia);
         layer.stepRoutedStage(x, e, m, rows, &stage);
         layer.sync(e);
         k.dsaIxTopk(e, sc.ref("ix_scores"), ix_mrows, sc.ref("topk_idx"), ia);
@@ -220,7 +233,16 @@ pub fn runDsaMoeTreeConcurrent(
 
     // Wave 6: FFN bridge || routed MoE
     switch (bridge) {
-        .wide => |wb| k.wideWriteRead(e, sc.ref("streams"), sc.ref("m_out"), null, wb.attn_conn.write_logit, wb.attn_conn.ret_logit, wb.ffn_conn.read_logit, wb.ffn_norm, sc.ref("x_ffn"), null, null, null, wide_args),
+        .wide => |wb| k.wideWriteReadFast(e, sc.ref("streams"), sc.ref("m_out"), null, wb.ffn_norm, sc.ref("x_ffn"), null, null, sc.ref("x_ffn_aux"), null, .{
+            .D = H,
+            .rows = rows,
+            .eps = c.norm_eps,
+            .flags = layer.wideAuxFlags(rows, false, false, x.has_aux, false),
+            .ww = wb.attn_conn.ww,
+            .rt = wb.attn_conn.rt,
+            .f1 = wb.ffn_conn.rd,
+            .f2 = .{ 0, 0, 0 },
+        }),
         .mtp => |mb| k.addRmsNorm(e, sc.ref("mtp_res"), sc.ref("m_out"), null, mb.ffn_norm, sc.ref("x_ffn"), wide_args),
     }
     layer.stepRoutedStage(x, e, m, rows, &stage);
@@ -316,7 +338,7 @@ pub fn runDsaTree(
             .ix_heads = c.ix_heads,
             .ix_w_scale = c.ixWeightScale(),
         };
-        k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, ia);
+        k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, true, ia);
         layer.sync(e);
         k.dsaIxTopk(e, sc.ref("ix_scores"), ix_mrows, sc.ref("topk_idx"), ia);
         layer.sync(e);

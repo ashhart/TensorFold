@@ -3,8 +3,10 @@ const std = @import("std");
 const mtl = @import("metal");
 
 const abi = @import("kernels_abi.zig");
+const lmh = @import("kernels_lbf11_lmh.zig");
 pub const Ref = abi.Ref;
 pub const Lbf11Weight = abi.Lbf11Weight;
+pub const XMode = abi.XMode;
 
 pub const Lbf11Args = extern struct {
     K: u32,
@@ -15,6 +17,7 @@ pub const Lbf11Args = extern struct {
     clamp_scale: f32 = 0.0,
     e_base: u32,
     base_pair: u32,
+    flags: u32 = 0,
 };
 
 pub const Lbf11GateDownArgs = extern struct {
@@ -68,6 +71,7 @@ pub const Lbf11Meta = extern struct {
 };
 
 pub const rbs = [_]u32{ 1, 2, 3, 4, 5, 8, 12, 16 };
+const wv_rbs = [_]u32{ 8, 12, 16 };
 
 pub const Pipelines = struct {
     hist: mtl.Pipeline,
@@ -90,12 +94,31 @@ pub const Pipelines = struct {
     shortlist_top6: [6]mtl.Pipeline,
     shortlist_top6_reduce: mtl.Pipeline,
 
+    // Intra-TG Split-K (SK=2,3,4) + Xf32/WV + Greedy Fast LMHead!
+    sk2_bf: [8]mtl.Pipeline,
+    sk2_xf: [5]mtl.Pipeline,
+    sk2_wv: [3]mtl.Pipeline,
+    sk3_bf: [8]mtl.Pipeline,
+    sk4_bf: [8]mtl.Pipeline,
+    sk4_xf: [5]mtl.Pipeline,
+    sk4_wv: [3]mtl.Pipeline,
+    sk4_gd_bf: [8]mtl.Pipeline,
+    sk4_gd_xf: [5]mtl.Pipeline,
+    sk4_gd_wv: [3]mtl.Pipeline,
+    lmh_g_bf: [5]mtl.Pipeline,
+    lmh_g_xf: [5]mtl.Pipeline,
+    lmh_g_wv: [2]mtl.Pipeline,
+    gwo_onorm_wv: [2]mtl.Pipeline,
+
     nax_tree_bf16: ?mtl.Pipeline = null,
     nax_tree_f32: ?mtl.Pipeline = null,
     lmh_nax16: ?mtl.Pipeline = null,
+    lmh_nax16_greedy: ?mtl.Pipeline = null,
+    lmh_nax16_db32: ?mtl.Pipeline = null,
     tree_beam_init: mtl.Pipeline,
     tree_beam_step: mtl.Pipeline,
     tree_finalize: mtl.Pipeline,
+    tap: mtl.Pipeline,
 
     pub fn load(device: mtl.Device, lib: mtl.Library) !Pipelines {
         var p: Pipelines = undefined;
@@ -114,7 +137,29 @@ pub const Pipelines = struct {
             p.gemv_f32[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&b, "nc_lbf11_gemv_f32_r{d}", .{rb}), false);
             p.gate_down[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&b, "nc_lbf11_gate_down_r{d}", .{rb}), false);
             p.lmhead[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&b, "nc_lbf11_lmhead_argmax_r{d}", .{rb}), false);
+            p.sk2_bf[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&b, "nc_lbf11_sk2_bf_bf16_r{d}", .{rb}), false);
+            p.sk3_bf[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&b, "nc_lbf11_sk3_bf_bf16_r{d}", .{rb}), false);
+            p.sk4_bf[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&b, "nc_lbf11_sk4_bf_bf16_r{d}", .{rb}), false);
+            p.sk4_gd_bf[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&b, "nc_lbf11_sk4_gd_bf_r{d}", .{rb}), false);
         }
+        for (0..5) |i| {
+            var b: [64]u8 = undefined;
+            const rb = i + 1;
+            p.sk2_xf[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&b, "nc_lbf11_sk2_xf_bf16_r{d}", .{rb}), false);
+            p.sk4_xf[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&b, "nc_lbf11_sk4_xf_bf16_r{d}", .{rb}), false);
+            p.sk4_gd_xf[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&b, "nc_lbf11_sk4_gd_xf_r{d}", .{rb}), false);
+            p.lmh_g_bf[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&b, "nc_lbf11_lmh_g_bf_r{d}", .{rb}), false);
+            p.lmh_g_xf[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&b, "nc_lbf11_lmh_g_xf_r{d}", .{rb}), false);
+        }
+        for (wv_rbs, 0..) |rb, i| {
+            var b: [64]u8 = undefined;
+            p.sk2_wv[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&b, "nc_lbf11_sk2_wv_bf16_r{d}", .{rb}), false);
+            p.sk4_wv[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&b, "nc_lbf11_sk4_wv_bf16_r{d}", .{rb}), false);
+            p.sk4_gd_wv[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&b, "nc_lbf11_sk4_gd_wv_r{d}", .{rb}), false);
+        }
+        p.lmh_g_wv[0] = try mtl.Pipeline.init(device, lib, "nc_lbf11_lmh_g_wv_r8", false);
+        p.lmh_g_wv[1] = try mtl.Pipeline.init(device, lib, "nc_lbf11_lmh_g_wv_r12", false);
+
         p.xpack_wv = try mtl.Pipeline.init(device, lib, "nc_lbf11_xpack_wv", false);
         for ([_]u32{ 12, 16 }, 0..) |rb, i| {
             var b: [64]u8 = undefined;
@@ -127,12 +172,17 @@ pub const Pipelines = struct {
             p.shortlist_top6[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&b, "nc_lbf11_shortlist_top6_r{d}", .{i + 1}), false);
         }
         p.shortlist_top6_reduce = try mtl.Pipeline.init(device, lib, "nc_lbf11_shortlist_top6_reduce", false);
-        p.nax_tree_bf16 = mtl.Pipeline.init(device, lib, "nc_lbf11_nax_tree_bf16", false) catch null;
-        p.nax_tree_f32 = mtl.Pipeline.init(device, lib, "nc_lbf11_nax_tree_f32", false) catch null;
-        p.lmh_nax16 = mtl.Pipeline.init(device, lib, "nc_lbf11_lmh_nax16_argmax", false) catch null;
+        p.nax_tree_bf16 = @import("kernels_load.zig").loadOptionalNax(mtl.Pipeline, device, lib, "nc_lbf11_nax_tree_bf16");
+        p.nax_tree_f32 = @import("kernels_load.zig").loadOptionalNax(mtl.Pipeline, device, lib, "nc_lbf11_nax_tree_f32");
+        p.lmh_nax16 = @import("kernels_load.zig").loadOptionalNax(mtl.Pipeline, device, lib, "nc_lbf11_lmh_nax16_argmax");
+        p.gwo_onorm_wv[0] = try mtl.Pipeline.init(device, lib, "nc_lbf11_gwo_onorm_wv_r1", false);
+        p.gwo_onorm_wv[1] = try mtl.Pipeline.init(device, lib, "nc_lbf11_gwo_onorm_wv_r2", false);
+        p.lmh_nax16_greedy = @import("kernels_load.zig").loadOptionalNax(mtl.Pipeline, device, lib, "nc_lbf11_lmh_nax16_greedy");
+        p.lmh_nax16_db32 = @import("kernels_load.zig").loadOptionalNax(mtl.Pipeline, device, lib, "nc_lbf11_lmh_nax16_db32");
         p.tree_beam_init = try mtl.Pipeline.init(device, lib, "nc_tree_beam_init", false);
         p.tree_beam_step = try mtl.Pipeline.init(device, lib, "nc_tree_beam_step", false);
         p.tree_finalize = try mtl.Pipeline.init(device, lib, "nc_tree_finalize", false);
+        p.tap = try mtl.Pipeline.init(device, lib, "nc_tap", false);
         return p;
     }
 
@@ -150,24 +200,45 @@ pub const Pipelines = struct {
             p.gemv_f32[i].deinit();
             p.gate_down[i].deinit();
             p.lmhead[i].deinit();
+            p.sk2_bf[i].deinit();
+            p.sk3_bf[i].deinit();
+            p.sk4_bf[i].deinit();
+            p.sk4_gd_bf[i].deinit();
         }
-        p.xpack_wv.deinit();
+        for (0..5) |i| {
+            p.sk2_xf[i].deinit();
+            p.sk4_xf[i].deinit();
+            p.sk4_gd_xf[i].deinit();
+            p.lmh_g_bf[i].deinit();
+            p.lmh_g_xf[i].deinit();
+        }
+        for (0..3) |i| {
+            p.sk2_wv[i].deinit();
+            p.sk4_wv[i].deinit();
+            p.sk4_gd_wv[i].deinit();
+        }
         for (0..2) |i| {
+            p.lmh_g_wv[i].deinit();
             p.tree_wv_bf16[i].deinit();
             p.tree_wv_f32[i].deinit();
             p.lmhead_wv[i].deinit();
         }
+        p.xpack_wv.deinit();
         for (0..6) |i| p.shortlist_top6[i].deinit();
         p.shortlist_top6_reduce.deinit();
         if (p.nax_tree_bf16) |pl| pl.deinit();
         if (p.nax_tree_f32) |pl| pl.deinit();
         if (p.lmh_nax16) |pl| pl.deinit();
+        for (0..2) |i| p.gwo_onorm_wv[i].deinit();
+        if (p.lmh_nax16_greedy) |pl| pl.deinit();
+        if (p.lmh_nax16_db32) |pl| pl.deinit();
         p.tree_beam_init.deinit();
         p.tree_beam_step.deinit();
         p.tree_finalize.deinit();
+        p.tap.deinit();
     }
 
-    fn rbIndex(rows: u32) usize {
+    pub fn rbIndex(rows: u32) usize {
         if (rows <= 1) return 0;
         if (rows <= 5) return rows - 1;
         if (rows <= 8) return 5;
@@ -175,7 +246,26 @@ pub const Pipelines = struct {
         return 7;
     }
 
-    fn bind5(e: mtl.ComputeEncoder, a0: Ref, a1: Ref, a2: Ref, a3: Ref, a4: Ref) void {
+    pub fn wvIndex(rows: u32) usize {
+        if (rows <= 8) return 0;
+        if (rows <= 12) return 1;
+        return 2;
+    }
+
+    fn selectSk(K: u32, N: u32, rows: u32, out_f32: bool) u32 {
+        if (out_f32) return 1;
+        const nw = ((K >> 3) + 31) >> 5;
+        if (nw == 3 and N >= 1024) return if (rows <= 5) 1 else 3;
+        if (nw >= 12 and N >= 1024 and N <= 20480 and (nw % 4 == 0)) {
+            if (rows <= 2 and N <= 12288) return 4;
+            if (rows <= 5 and N <= 4736) return 4;
+            return 2;
+        }
+        if (nw >= 6 and N >= 1024 and N <= 20480 and (nw % 2 == 0)) return 2;
+        return 1;
+    }
+
+    pub fn bind5(e: mtl.ComputeEncoder, a0: Ref, a1: Ref, a2: Ref, a3: Ref, a4: Ref) void {
         e.setBuffer(a0.buf, a0.off, 0);
         e.setBuffer(a1.buf, a1.off, 1);
         e.setBuffer(a2.buf, a2.off, 2);
@@ -213,13 +303,45 @@ pub const Pipelines = struct {
         e.dispatchGroups(mtl.Size.of((N + 3) / 4, 1, 1), mtl.Size.of(128, 1, 1));
     }
 
-    pub fn dense(
+    pub fn naxTree(
         p: *const Pipelines,
         e: mtl.ComputeEncoder,
         x: Ref,
         lw: Lbf11Weight,
         y: Ref,
         out_f32: bool,
+        K: u32,
+        N: u32,
+        rows: u32,
+        x_stride: u32,
+        y_stride: u32,
+    ) void {
+        const a = Lbf11Args{
+            .K = K,
+            .N = N,
+            .rows = rows,
+            .x_stride = x_stride,
+            .y_stride = y_stride,
+            .clamp_scale = 0.0,
+            .e_base = lw.e_base,
+            .base_pair = lw.base_pair,
+        };
+        e.setPipeline(if (out_f32) p.nax_tree_f32.? else p.nax_tree_bf16.?);
+        bind5(e, x, lw.data, lw.esc, lw.row_esc, y);
+        e.setValue(a, 5);
+        e.dispatchGroups(mtl.Size.of((N + 63) / 64, (rows + 15) / 16, 1), mtl.Size.of(256, 1, 1));
+    }
+
+    /// Extended LBF11 dense GEMV supporting Intra-TG Split-K (SK=2,3,4), Xf32, X_wv, and fused out_wv.
+    pub fn denseEx(
+        p: *const Pipelines,
+        e: mtl.ComputeEncoder,
+        x: Ref,
+        x_mode: XMode,
+        lw: Lbf11Weight,
+        y: Ref,
+        out_f32: bool,
+        out_wv: bool,
         K: u32,
         N: u32,
         rows: u32,
@@ -237,8 +359,83 @@ pub const Pipelines = struct {
             .clamp_scale = clamp_scale,
             .e_base = lw.e_base,
             .base_pair = lw.base_pair,
+            .flags = if (out_wv) 1 else 0,
         };
-        if (rows >= 9 and rows <= 16) {
+        const sk = selectSk(K, N, rows, out_f32);
+        if (sk == 2) {
+            if (x_mode == .xf32 and rows <= 2) {
+                e.setPipeline(p.sk2_xf[rows - 1]);
+                bind5(e, x, lw.data, lw.esc, lw.row_esc, y);
+                e.setValue(a, 5);
+                e.dispatchGroups(mtl.Size.of(N, 1, 1), mtl.Size.of(64, 1, 1));
+                return;
+            }
+            if (x_mode == .wv and rows >= 6 and rows <= 16) {
+                e.setPipeline(p.sk2_wv[wvIndex(rows)]);
+                bind5(e, x, lw.data, lw.esc, lw.row_esc, y);
+                e.setValue(a, 5);
+                e.dispatchGroups(mtl.Size.of(N, 1, 1), mtl.Size.of(64, 1, 1));
+                return;
+            }
+            if (x_mode == .bf16 and rows >= 8 and rows <= 16) {
+                if (xp_wv) |xp| {
+                    p.xpackWave(e, x, xp, a);
+                    if (e.dispatchType() == .concurrent) e.barrier();
+                    e.setPipeline(p.sk2_wv[wvIndex(rows)]);
+                    bind5(e, xp, lw.data, lw.esc, lw.row_esc, y);
+                    e.setValue(a, 5);
+                    e.dispatchGroups(mtl.Size.of(N, 1, 1), mtl.Size.of(64, 1, 1));
+                    return;
+                }
+            }
+            e.setPipeline(p.sk2_bf[rbIndex(rows)]);
+            bind5(e, x, lw.data, lw.esc, lw.row_esc, y);
+            e.setValue(a, 5);
+            e.dispatchGroups(mtl.Size.of(N, 1, 1), mtl.Size.of(64, 1, 1));
+            return;
+        }
+        if (sk == 3) {
+            e.setPipeline(p.sk3_bf[rbIndex(rows)]);
+            bind5(e, x, lw.data, lw.esc, lw.row_esc, y);
+            e.setValue(a, 5);
+            e.dispatchGroups(mtl.Size.of(N, 1, 1), mtl.Size.of(96, 1, 1));
+            return;
+        }
+        if (sk == 4) {
+            if (x_mode == .xf32 and rows <= 2) {
+                e.setPipeline(p.sk4_xf[rows - 1]);
+                bind5(e, x, lw.data, lw.esc, lw.row_esc, y);
+                e.setValue(a, 5);
+                e.dispatchGroups(mtl.Size.of(N, 1, 1), mtl.Size.of(128, 1, 1));
+                return;
+            }
+            if (x_mode == .wv and rows >= 6 and rows <= 16) {
+                e.setPipeline(p.sk4_wv[wvIndex(rows)]);
+                bind5(e, x, lw.data, lw.esc, lw.row_esc, y);
+                e.setValue(a, 5);
+                e.dispatchGroups(mtl.Size.of(N, 1, 1), mtl.Size.of(128, 1, 1));
+                return;
+            }
+            if (x_mode == .bf16 and rows >= 8 and rows <= 16) {
+                if (xp_wv) |xp| {
+                    p.xpackWave(e, x, xp, a);
+                    if (e.dispatchType() == .concurrent) e.barrier();
+                    e.setPipeline(p.sk4_wv[wvIndex(rows)]);
+                    bind5(e, xp, lw.data, lw.esc, lw.row_esc, y);
+                    e.setValue(a, 5);
+                    e.dispatchGroups(mtl.Size.of(N, 1, 1), mtl.Size.of(128, 1, 1));
+                    return;
+                }
+            }
+            e.setPipeline(p.sk4_bf[rbIndex(rows)]);
+            bind5(e, x, lw.data, lw.esc, lw.row_esc, y);
+            e.setValue(a, 5);
+            e.dispatchGroups(mtl.Size.of(N, 1, 1), mtl.Size.of(128, 1, 1));
+            return;
+        }
+
+        // Fallback SK=1 (tiny N or FP32 output)
+        if (x_mode == .bf16 and rows >= 9 and rows <= 16 and N > 12288) {
             if (xp_wv) |xp| {
                 const ti: usize = if (rows <= 12) 0 else 1;
                 p.xpackWave(e, x, xp, a);
@@ -257,10 +454,29 @@ pub const Pipelines = struct {
         e.dispatchGroups(mtl.Size.of((N + 3) / 4, 1, 1), mtl.Size.of(128, 1, 1));
     }
 
-    pub fn gateDown(
+    pub fn dense(
         p: *const Pipelines,
         e: mtl.ComputeEncoder,
         x: Ref,
+        lw: Lbf11Weight,
+        y: Ref,
+        out_f32: bool,
+        K: u32,
+        N: u32,
+        rows: u32,
+        x_stride: u32,
+        y_stride: u32,
+        clamp_scale: f32,
+        xp_wv: ?Ref,
+    ) void {
+        p.denseEx(e, x, .bf16, lw, y, out_f32, false, K, N, rows, x_stride, y_stride, clamp_scale, xp_wv);
+    }
+
+    pub fn gateDownEx(
+        p: *const Pipelines,
+        e: mtl.ComputeEncoder,
+        x: Ref,
+        x_mode: XMode,
         lw: Lbf11Weight,
         y_gate: Ref,
         y_down: Ref,
@@ -277,6 +493,21 @@ pub const Pipelines = struct {
             .e_base = lw.e_base,
             .base_pair = lw.base_pair,
         };
+        const nw = ((K >> 3) + 31) >> 5;
+        if (nw >= 4 and (nw % 4 == 0)) {
+            if (x_mode == .xf32 and rows <= 2) {
+                e.setPipeline(p.sk4_gd_xf[rows - 1]);
+            } else if (x_mode == .wv and rows >= 6 and rows <= 16) {
+                e.setPipeline(p.sk4_gd_wv[wvIndex(rows)]);
+            } else {
+                e.setPipeline(p.sk4_gd_bf[rbIndex(rows)]);
+            }
+            bind5(e, x, lw.data, lw.esc, lw.row_esc, y_gate);
+            e.setBuffer(y_down.buf, y_down.off, 5);
+            e.setValue(a, 6);
+            e.dispatchGroups(mtl.Size.of(N_gate + N_down, 1, 1), mtl.Size.of(128, 1, 1));
+            return;
+        }
         e.setPipeline(p.gate_down[rbIndex(rows)]);
         bind5(e, x, lw.data, lw.esc, lw.row_esc, y_gate);
         e.setBuffer(y_down.buf, y_down.off, 5);
@@ -284,136 +515,73 @@ pub const Pipelines = struct {
         e.dispatchGroups(mtl.Size.of((N_gate + N_down + 3) / 4, 1, 1), mtl.Size.of(128, 1, 1));
     }
 
-    pub fn lmheadArgmax(
+    pub fn gateDown(
         p: *const Pipelines,
         e: mtl.ComputeEncoder,
-        join_n: mtl.Pipeline,
         x: Ref,
         lw: Lbf11Weight,
-        parts: Ref,
-        out: Ref,
-        rows: u32,
+        y_gate: Ref,
+        y_down: Ref,
         K: u32,
-        V: u32,
-        xp_wv: ?Ref,
-        sa: Lbf11SampleArgs,
+        N_gate: u32,
+        N_down: u32,
+        rows: u32,
     ) void {
-        const a = Lbf11Args{
-            .K = K,
-            .N = V,
-            .rows = rows,
-            .x_stride = K,
-            .y_stride = V,
-            .e_base = lw.e_base,
-            .base_pair = lw.base_pair,
-        };
-        const nparts: u32 = if (V >= 131072) 4096 else 1024;
-        if (rows >= 9 and rows <= 12) {
-            if (xp_wv) |xp| {
-                p.xpackWave(e, x, xp, a);
-                if (e.dispatchType() == .concurrent) e.barrier();
-                e.setPipeline(p.lmhead_wv[0]);
-                bind5(e, xp, lw.data, lw.esc, lw.row_esc, parts);
-                e.setValue(a, 5);
-                e.setValue(sa, 6);
-                e.dispatchGroups(mtl.Size.of(nparts, 1, 1), mtl.Size.of(128, 1, 1));
-                if (e.dispatchType() == .concurrent) e.barrier();
-                e.setPipeline(join_n);
-                e.setBuffer(parts.buf, parts.off, 0);
-                e.setBuffer(out.buf, out.off, 1);
-                e.setValue(nparts, 2);
-                e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
-                return;
-            }
-        }
-        if (rows >= 13 and rows <= 16) {
-            if (p.lmh_nax16) |pl| {
-                e.setPipeline(pl);
-                bind5(e, x, lw.data, lw.esc, lw.row_esc, parts);
-                e.setValue(a, 5);
-                e.setValue(sa, 6);
-                e.dispatchGroups(mtl.Size.of(nparts, 1, 1), mtl.Size.of(128, 1, 1));
-                if (e.dispatchType() == .concurrent) e.barrier();
-                e.setPipeline(join_n);
-                e.setBuffer(parts.buf, parts.off, 0);
-                e.setBuffer(out.buf, out.off, 1);
-                e.setValue(nparts, 2);
-                e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
-                return;
-            }
-        }
-        e.setPipeline(p.lmhead[rbIndex(rows)]);
-        bind5(e, x, lw.data, lw.esc, lw.row_esc, parts);
-        e.setValue(a, 5);
-        e.setValue(sa, 6);
-        e.dispatchGroups(mtl.Size.of(nparts, 1, 1), mtl.Size.of(128, 1, 1));
-        if (e.dispatchType() == .concurrent) e.barrier();
-        e.setPipeline(join_n);
-        e.setBuffer(parts.buf, parts.off, 0);
-        e.setBuffer(out.buf, out.off, 1);
-        e.setValue(nparts, 2);
-        e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
+        p.gateDownEx(e, x, .bf16, lw, y_gate, y_down, K, N_gate, N_down, rows);
     }
 
-    pub fn shortlistTop6(
+    pub fn gwoOnormWv(
         p: *const Pipelines,
         e: mtl.ComputeEncoder,
-        x: Ref,
+        gdp_u_wv: Ref,
+        head_ss: Ref,
+        o_norm: Ref,
         lw: Lbf11Weight,
-        p_vals: Ref,
-        p_ids: Ref,
-        p_lse: Ref,
-        out_ids: Ref,
-        out_probs: Ref,
+        y: Ref,
         rows: u32,
         K: u32,
-        V_short: u32,
+        N: u32,
+        eps: f32,
     ) void {
         const a = Lbf11Args{
             .K = K,
-            .N = V_short,
+            .N = N,
             .rows = rows,
             .x_stride = K,
-            .y_stride = V_short,
+            .y_stride = N,
+            .clamp_scale = eps,
             .e_base = lw.e_base,
             .base_pair = lw.base_pair,
         };
-        const ntg: u32 = if (rows == 1 or rows == 3 or rows == 6) 1024 else 512;
-        const rb: usize = if (rows <= 1) 0 else @min(rows, 6) - 1;
-        e.setPipeline(p.shortlist_top6[rb]);
-        bind5(e, x, lw.data, lw.esc, lw.row_esc, p_vals);
-        e.setBuffer(p_ids.buf, p_ids.off, 5);
-        e.setBuffer(p_lse.buf, p_lse.off, 6);
+        const ri: usize = if (rows <= 1) 0 else 1;
+        e.setPipeline(p.gwo_onorm_wv[ri]);
+        e.setBuffer(gdp_u_wv.buf, gdp_u_wv.off, 0);
+        e.setBuffer(head_ss.buf, head_ss.off, 1);
+        e.setBuffer(o_norm.buf, o_norm.off, 2);
+        e.setBuffer(lw.data.buf, lw.data.off, 3);
+        e.setBuffer(lw.esc.buf, lw.esc.off, 4);
+        e.setBuffer(lw.row_esc.buf, lw.row_esc.off, 5);
+        e.setBuffer(y.buf, y.off, 6);
         e.setValue(a, 7);
-        e.dispatchGroups(mtl.Size.of(ntg, 1, 1), mtl.Size.of(128, 1, 1));
-        if (e.dispatchType() == .concurrent) e.barrier();
-        e.setPipeline(p.shortlist_top6_reduce);
-        bind5(e, p_vals, p_ids, p_lse, out_ids, out_probs);
-        e.setValue(ntg, 5);
-        e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
+        e.dispatchGroups(mtl.Size.of(N, 1, 1), mtl.Size.of(64, 1, 1));
+    }
+
+    pub fn lmheadSampleEx(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, x_aux: ?Ref, x_mode: XMode, lw: Lbf11Weight, parts: Ref, out: Ref, join_n: mtl.Pipeline, rows: u32, K: u32, V: u32, xp_wv: ?Ref, sa: Lbf11SampleArgs) void {
+        lmh.lmheadSampleEx(p, e, x, x_aux, x_mode, lw, parts, out, join_n, rows, K, V, xp_wv, sa);
+    }
+    pub fn lmheadArgmax(p: *const Pipelines, e: mtl.ComputeEncoder, join_n: mtl.Pipeline, x: Ref, lw: Lbf11Weight, parts: Ref, out: Ref, rows: u32, K: u32, V: u32, xp_wv: ?Ref, sa: Lbf11SampleArgs) void {
+        lmh.lmheadArgmax(p, e, join_n, x, lw, parts, out, rows, K, V, xp_wv, sa);
+    }
+    pub fn shortlistTop6(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, lw: Lbf11Weight, p_vals: Ref, p_ids: Ref, p_lse: Ref, out_ids: Ref, out_probs: Ref, rows: u32, K: u32, V_short: u32) void {
+        lmh.shortlistTop6(p, e, x, lw, p_vals, p_ids, p_lse, out_ids, out_probs, rows, K, V_short);
     }
     pub fn treeBeamInit(p: *const Pipelines, e: mtl.ComputeEncoder, s_ids: Ref, s_probs: Ref, lut: Ref, st: Ref, d_ids: Ref, h_idx: Ref, anc: Ref, a: TreeBeamArgs) void {
-        e.setPipeline(p.tree_beam_init);
-        bind5(e, s_ids, s_probs, lut, st, d_ids);
-        e.setBuffer(h_idx.buf, h_idx.off, 5);
-        e.setBuffer(anc.buf, anc.off, 6);
-        e.setValue(a, 7);
-        e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(32, 1, 1));
+        lmh.treeBeamInit(p, e, s_ids, s_probs, lut, st, d_ids, h_idx, anc, a);
     }
-
     pub fn treeBeamStep(p: *const Pipelines, e: mtl.ComputeEncoder, s_ids: Ref, s_probs: Ref, lut: Ref, st: Ref, d_ids: Ref, h_idx: Ref, anc: Ref, a: TreeBeamArgs) void {
-        e.setPipeline(p.tree_beam_step);
-        bind5(e, s_ids, s_probs, lut, st, d_ids);
-        e.setBuffer(h_idx.buf, h_idx.off, 5);
-        e.setBuffer(anc.buf, anc.off, 6);
-        e.setValue(a, 7);
-        e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(32, 1, 1));
+        lmh.treeBeamStep(p, e, s_ids, s_probs, lut, st, d_ids, h_idx, anc, a);
     }
-
     pub fn treeFinalize(p: *const Pipelines, e: mtl.ComputeEncoder, st: Ref, a: TreeBeamArgs) void {
-        e.setPipeline(p.tree_finalize);
-        e.setBuffer(st.buf, st.off, 0);
-        e.setValue(a, 1);
-        e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(32, 1, 1));
+        lmh.treeFinalize(p, e, st, a);
     }
 };

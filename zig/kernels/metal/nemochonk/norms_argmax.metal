@@ -31,7 +31,6 @@ inline uint2 nc_pack_bf4(float4 v) {
 inline float4 nc_round_bf4(float4 v) {
   return float4(float(bfloat(v.x)), float(bfloat(v.y)), float(bfloat(v.z)), float(bfloat(v.w)));
 }
-
 // 16B uint4 vectorized single-pass RMSNorm: 1 threadgroup (256 threads) per row.
 [[kernel, max_total_threads_per_threadgroup(256)]] void nc_rms_norm(
     device const bfloat* x [[buffer(0)]],
@@ -68,7 +67,6 @@ inline float4 nc_round_bf4(float4 v) {
     cnt++;
   }
 }
-
 // 16B uint4 vectorized single-pass Residual add (res += upd [+ extra]) + RMSNorm -> out (for MTP).
 [[kernel, max_total_threads_per_threadgroup(256)]] void nc_add_rms_norm(
     device bfloat* res [[buffer(0)]],
@@ -118,7 +116,6 @@ inline float4 nc_round_bf4(float4 v) {
     cnt++;
   }
 }
-
 // Single-pass register-cached 16B uint4 LayerNorm with weight + bias (for DSA indexer q_input_norm [3072]).
 [[kernel, max_total_threads_per_threadgroup(256)]] void nc_layer_norm(
     device const bfloat* x [[buffer(0)]],
@@ -169,7 +166,6 @@ inline float4 nc_round_bf4(float4 v) {
     cnt++;
   }
 }
-
 // Concat [e_n (D), h_n (D)] -> out (2*D) for MTP input projection.
 kernel void nc_concat2(device const bfloat* a_in [[buffer(0)]],
                        device const bfloat* b_in [[buffer(1)]],
@@ -453,9 +449,10 @@ struct TopkPlanArgs {
   uint L;
   float routed_scale;
   uint bias_on_logits;
+  uint bucket_stride;
 };
 
-// Fused Router Top-K + Route Plan for decode/verify rows 2..16 (1 TG x 512 th = 16 SGs; eliminates 57.
+// Fused Router Top-K + 4-Bucket Concurrent Plan for decode/verify rows 2..16 (1 TG x 512 th = 16 SGs).
 [[kernel, max_total_threads_per_threadgroup(512)]] void nc_router_topk_plan(
     device const float* logits [[buffer(0)]],
     device const float* bias [[buffer(1)]],
@@ -467,12 +464,14 @@ struct TopkPlanArgs {
     device uint* where [[buffer(7)]],
     device uint4* tiles [[buffer(8)]],
     device uint* ind_args [[buffer(9)]],
-    constant TopkPlanArgs& a [[buffer(10)]],
+    device uint4* tiles_b [[buffer(10)]],
+    device uint* ind_p4 [[buffer(11)]],
+    constant TopkPlanArgs& a [[buffer(12)]],
     uint t [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
   threadgroup atomic_uint count[512], cursor[512];
-  threadgroup uint start[512], part_n[16], part_s[16], part_t[16], sm_ids[256];
+  threadgroup uint start[512], part_n[16], part_s[16], part_t[16], part_b[16], sm_ids[256];
   atomic_store_explicit(&count[t], 0u, memory_order_relaxed);
   atomic_store_explicit(&cursor[t], 0u, memory_order_relaxed);
   threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -527,17 +526,23 @@ struct TopkPlanArgs {
 
   const uint n = t < a.experts ? atomic_load_explicit(&count[t], memory_order_relaxed) : 0u;
   const uint nt_e = (n + 31u) >> 5;
+  // Bit-packed 4-bucket prefix sum: b0(m=1..2):bits0..9, b1(m=3..4):10..18, b2(m=5..8):19..25, b3(m>=9):26..31.
+  const uint b_inc = (n == 0u) ? 0u : ((n <= 2u) ? 1u : ((n <= 4u) ? (1u << 10) : ((n <= 8u) ? (1u << 19) : (1u << 26))));
   const uint before_n = simd_prefix_exclusive_sum(n);
   const uint before_s = simd_prefix_exclusive_sum(n > 0 ? 1u : 0u);
   const uint before_t = simd_prefix_exclusive_sum(nt_e);
+  const uint before_b = simd_prefix_exclusive_sum(b_inc);
   if (lane == 31) {
     part_n[sg] = before_n + n;
     part_s[sg] = before_s + (n > 0 ? 1u : 0u);
     part_t[sg] = before_t + nt_e;
+    part_b[sg] = before_b + b_inc;
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  uint base_n = 0, base_s = 0, base_t = 0;
-  for (uint g = 0; g < sg; ++g) { base_n += part_n[g]; base_s += part_s[g]; base_t += part_t[g]; }
+  uint base_n = 0, base_s = 0, base_t = 0, base_b = 0;
+  for (uint g = 0; g < 16u; ++g) {
+    if (g < sg) { base_n += part_n[g]; base_s += part_s[g]; base_t += part_t[g]; base_b += part_b[g]; }
+  }
   const uint s_off = base_n + before_n;
   if (t < a.experts) start[t] = s_off;
   if (t < a.experts && n > 0) {
@@ -545,6 +550,12 @@ struct TopkPlanArgs {
     slots[3 * sidx + 0] = t;
     slots[3 * sidx + 1] = s_off;
     slots[3 * sidx + 2] = n;
+    const uint pre_b = base_b + before_b;
+    const uint bi = (n <= 2u) ? 0u : ((n <= 4u) ? 1u : ((n <= 8u) ? 2u : 3u));
+    const uint bpos = (bi == 0u) ? (pre_b & 0x3FFu)
+                    : ((bi == 1u) ? ((pre_b >> 10) & 0x1FFu)
+                    : ((bi == 2u) ? ((pre_b >> 19) & 0x7Fu) : ((pre_b >> 26) & 0x3Fu)));
+    if (bpos < a.bucket_stride) tiles_b[bi * a.bucket_stride + bpos] = uint4(t, s_off, n, 0u);
     const uint t0 = base_t + before_t;
     for (uint ti = 0; ti < nt_e; ++ti) {
       const uint r0 = ti * 32u;
@@ -552,14 +563,26 @@ struct TopkPlanArgs {
     }
   }
   if (t == 511u) {
-    uint total_s = 0, total_t = 0;
-    for (uint g = 0; g < 16u; ++g) { total_s += part_s[g]; total_t += part_t[g]; }
+    uint total_s = 0, total_t = 0, total_b = 0;
+    for (uint g = 0; g < 16u; ++g) { total_s += part_s[g]; total_t += part_t[g]; total_b += part_b[g]; }
     nslots[0] = total_s;
     nslots[1] = total_t;
     ind_args[0] = (a.I + 15u) / 16u; ind_args[1] = total_s; ind_args[2] = 1u; ind_args[3] = 0u;
     ind_args[4] = (a.L + 3u) / 4u;   ind_args[5] = total_s; ind_args[6] = 1u; ind_args[7] = 0u;
     ind_args[8] = (a.I + 63u) / 64u; ind_args[9] = total_t; ind_args[10] = 1u; ind_args[11] = 0u;
     ind_args[12] = (a.L + 63u) / 64u; ind_args[13] = total_t; ind_args[14] = 1u; ind_args[15] = 0u;
+    const uint nb0 = min(total_b & 0x3FFu, a.bucket_stride);
+    const uint nb1 = min((total_b >> 10) & 0x1FFu, a.bucket_stride);
+    const uint nb2 = min((total_b >> 19) & 0x7Fu, a.bucket_stride);
+    const uint nb3 = min((total_b >> 26) & 0x3Fu, a.bucket_stride);
+    ind_p4[0] = (a.I + 15u) / 16u; ind_p4[1] = nb0; ind_p4[2] = 1u; ind_p4[3] = 0u;
+    ind_p4[4] = (a.I + 15u) / 16u; ind_p4[5] = nb1; ind_p4[6] = 1u; ind_p4[7] = 0u;
+    ind_p4[8] = (a.I + 31u) / 32u; ind_p4[9] = nb2; ind_p4[10] = 1u; ind_p4[11] = 0u;
+    ind_p4[12] = (a.I + 31u) / 32u; ind_p4[13] = nb3; ind_p4[14] = 1u; ind_p4[15] = 0u;
+    ind_p4[28] = (a.L + 1u) / 2u;   ind_p4[29] = nb0; ind_p4[30] = 1u; ind_p4[31] = 0u;
+    ind_p4[32] = (a.L + 3u) / 4u;   ind_p4[33] = nb1; ind_p4[34] = 1u; ind_p4[35] = 0u;
+    ind_p4[36] = (a.L + 3u) / 4u;   ind_p4[37] = nb2;   ind_p4[38] = 1u; ind_p4[39] = 0u;
+    ind_p4[40] = (a.L + 31u) / 32u; ind_p4[41] = nb3; ind_p4[42] = 1u; ind_p4[43] = 0u;
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
   const uint total_p = a.rows * a.topk;

@@ -41,6 +41,8 @@ const Host = struct {
     shards: ?family.shards.Shards = null,
     graph: ?family.graph.Graph = null,
     metal: ?*M = null,
+    dflash2: ?*family.dflash2.Drafter = null,
+    drafted: ?lanes.drafted.Drafted = null,
     cache: ?api.prompt_cache.Store = null,
     config: ?lanes.Config = null,
     clock: lanes.backend.WallClock = undefined,
@@ -54,6 +56,8 @@ const Host = struct {
         if (h.cache) |*store| store.deinit();
         if (h.core) |*core| core.deinit();
         if (h.config) |*config| config.deinit(h.a);
+        if (h.drafted) |*d| d.deinit();
+        if (h.dflash2) |df| df.deinit();
         if (h.metal) |m| m.deinit();
         if (h.graph) |*graph| graph.deinit();
         if (h.shards) |*shards| shards.deinit();
@@ -69,7 +73,8 @@ const Host = struct {
     fn snapBytes(ptr: *anyopaque, at: u32) u64 {
         const h: *Host = @ptrCast(@alignCast(ptr));
         const m = h.metal.?;
-        return family.snapshot.bound(&h.graph.?.c, at, m.use_mtp);
+        const df2: u64 = if (h.dflash2) |d| d.snapBytes(at) else 0;
+        return family.snapshot.bound(&h.graph.?.c, at, m.use_mtp) + df2;
     }
 
     fn snapSave(ptr: *anyopaque, owner: ?*anyopaque, at: u32) !api.prompt_cache.Saved {
@@ -77,9 +82,16 @@ const Host = struct {
         const stream: *lanes.Stream = @ptrCast(@alignCast(owner orelse return error.NemochonkSnapshotOwner));
         const m = h.metal.?;
         try m.finishPendingDraft();
+        try m.flushPendingCommit();
         const slot = try m.find(stream);
         if (m.state.streams[slot].pos != at or at > stream.prompt_len) return error.NemochonkSnapshotPosition;
         const saved = try family.snapshot.save(h.a, &m.state, slot, at, m.hLastBytes(slot), m.logits(slot), m.slots[slot].last_argmax);
+        if (h.dflash2) |d| {
+            saved.df2 = d.snapSave(h.a, stream, at, if (m.taps) |*ts| ts else null, slot) catch |err| {
+                saved.deinit(h.a);
+                return err;
+            };
+        }
         return @as(api.prompt_cache.Saved, @ptrCast(saved));
     }
 
@@ -88,8 +100,19 @@ const Host = struct {
         const stream: *lanes.Stream = @ptrCast(@alignCast(owner orelse return error.NemochonkSnapshotOwner));
         const snap: *const family.snapshot.Snap = @ptrCast(@alignCast(saved));
         const m = h.metal.?;
+        if (h.dflash2 != null and snap.at > 0 and snap.df2 == null and stream.drafts) return error.SnapshotIncompatible;
         const slot = m.find(stream) catch try m.acquire(stream);
         try family.snapshot.restore(&m.state, slot, snap, m.hLastBytes(slot), m.logits(slot));
+        if (h.dflash2) |d| {
+            if (snap.at > 0) {
+                if (snap.df2) |*df2| {
+                    d.snapRestore(stream, df2) catch |err| {
+                        m.state.reset(slot);
+                        return err;
+                    };
+                }
+            }
+        }
         m.slots[slot].last_argmax = snap.last_argmax;
         m.slots[slot].mtp_pos = if (snap.at > 0) snap.at - 1 else 0;
         m.slots[slot].held_count = 0;
@@ -158,7 +181,11 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     const cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * GiB) else GiB;
 
     const env = @import("sys").environment;
-    const use_mtp = o.drafts and (env.read(bool, "TF_NEMOCHONK_MTP", c.mtp != null) catch (c.mtp != null));
+    const drafter_dir: ?[]const u8 = if (o.drafts) o.drafter else null;
+    const use_dflash2 = drafter_dir != null;
+    const use_shortlist = use_dflash2 and (env.read(bool, "TF_NEMOCHONK_DFLASH2_SHORTLIST", true) catch true);
+    const prefer_lbf11_nax = env.read(bool, "TF_NEMOCHONK_DFLASH2_LBF11_NAX", true) catch true;
+    const use_mtp = o.drafts and !use_dflash2 and (env.read(bool, "TF_NEMOCHONK_MTP", c.mtp != null) catch (c.mtp != null));
     const def_priv = defaultPrivateExperts();
     const private_experts = env.read(bool, "TF_NEMOCHONK_PRIVATE_EXPERTS", def_priv) catch def_priv;
 
@@ -179,6 +206,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         h.shards = try family.shards.Shards.open(gpa, io, gpu.device, o.dir);
         h.graph = try family.graph.Graph.load(gpa, io, o.dir, gpu.device, load_q, h.shards.?.source(), .{
             .load_mtp = use_mtp,
+            .build_shortlist = use_shortlist,
             .private_experts = private_experts,
             .lbf11_k = &gpu.k,
         });
@@ -205,16 +233,37 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     );
     const m = h.metal.?;
 
-    const model_facts = m.facts();
-    h.config = try lanes.Config.init(gpa, model_facts, family.backend.window, if (use_mtp) family.backend.window - 1 else 0);
+    if (drafter_dir) |ddir| {
+        h.dflash2 = try family.dflash2.Drafter.init(
+            gpa,
+            io,
+            gpu.device,
+            gpu.queue,
+            gpu.lib,
+            &gpu.k,
+            &h.graph.?.model,
+            ddir,
+            .{ .use_shortlist = use_shortlist, .prefer_lbf11_nax = prefer_lbf11_nax },
+        );
+        m.on_release = .{ .ctx = h.dflash2.?, .func = family.dflash2.Drafter.releaseStream };
+        m.on_restore = .{ .ctx = h.dflash2.?, .func = family.dflash2.Drafter.restoreFromSnap };
+        h.drafted = try lanes.drafted.Drafted.init(gpa, m.backend(), h.dflash2.?.drafter());
+    }
+
+    const active_backend = if (h.drafted) |*d| d.backend() else m.backend();
+    const model_facts = if (h.drafted) |*d| d.facts(m.facts()) else m.facts();
+    const max_drafts: u32 = if (use_dflash2 or use_mtp) family.backend.window - 1 else 0;
+    h.config = try lanes.Config.init(gpa, model_facts, family.backend.window, max_drafts);
     if (model_facts.head_trees) {
         h.config.?.head_lanes = family.backend.window - 1;
         h.config.?.head_depth = @max(1, model_facts.drafts);
     }
     h.clock = .{ .io = io };
-    h.core = lanes.Engine.init(gpa, &h.config.?, m.backend(), h.clock.clock());
+    h.core = lanes.Engine.init(gpa, &h.config.?, active_backend, h.clock.clock());
 
-    const policy = if (use_mtp)
+    const policy = if (use_dflash2)
+        "Mistral 5 native Metal (exact BF16/LBF11 dense+KV, native MXFP4 routed experts, DFlash2 drafter)"
+    else if (use_mtp)
         "Mistral 5 native Metal (exact BF16 dense+KV, native MXFP4 routed experts, exact MTP)"
     else
         "Mistral 5 native Metal (exact BF16 dense+KV, native MXFP4 routed experts, plain decode)";
@@ -231,6 +280,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         .warm_turns = cache > 0,
         .plain_only = !o.drafts,
         .policy = policy,
+        .draft_sources = .{ .drafter = if (use_dflash2) .{ .kind = "DFlash2", .name = o.drafter_name orelse drafter_dir.? } else null },
     });
     h.host.?.explain = .{ .text = words };
     h.host.?.health = .{ .ctx = h, .read = Host.healthy };
@@ -266,6 +316,14 @@ fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.NemochonkContextLimit => "NemoChonk: prompt plus reply exceeds configured --context",
         error.ContextFull => "NemoChonk: sequence length exceeds configured --context",
         error.SnapshotIncompatible => "NemoChonk: cached prompt state is incompatible with current engine settings",
+        error.NotNemochonkDFlash2 => "NemoChonk: --drafter directory is not a valid DFlash2DraftModel checkpoint",
+        error.UnsupportedNemochonkDFlash2 => "NemoChonk: --drafter geometry does not match NemoChonk-Nano-95B",
         else => null,
     };
+}
+
+test "nemochonk metal refusal accepts --drafter while still refusing unsupported flags" {
+    const t = std.testing;
+    try t.expectEqual(@as(?[]const u8, null), refusal(.{ .dir = "m", .drafter = "df2" }));
+    try t.expect(refusal(.{ .dir = "m", .tp = 2 }) != null);
 }
