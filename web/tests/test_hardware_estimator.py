@@ -302,7 +302,7 @@ def test_verified_cpu_vulkan_derives_native_kv_slope_and_resident_budget_across_
     pinned_rev = "93760be4f1f69842a46bc13dbdc0f19e291392a3"
     expected_cpu_kv = round((32_768 * 12_288) / (1024**3), 4)
     expected_cpu_fixed = round((248_320 * 2 + 18 * (16 * 128 * 128 * 4 + 3 * 6144 * 2)) / (1024**3), 4)
-    expected_vk_kv = round((7_168 * 12_288) / (1024**3), 4)
+    expected_vk_kv = round((8_192 * 12_288) / (1024**3), 4)
     expected_vk_fixed = round((2 * 18 * 16 * 128 * 128 * 4 + 2 * (3 * 3 * 6144 * 4 + 15 * 3 * 6144 * 2)) / (1024**3), 4)
 
     mapping_variants = [
@@ -339,7 +339,7 @@ def test_verified_cpu_vulkan_derives_native_kv_slope_and_resident_budget_across_
         vk_item = vk_rep.ranked[0]
         assert vk_item.cost_basis == "native_state_lower_bound"
         assert vk_item.resident_gb == 1.60
-        assert vk_item.effective_context_tokens == 7_168
+        assert vk_item.effective_context_tokens == 8_192
         assert vk_item.context_kv_gb == expected_vk_kv
         assert vk_item.fixed_state_gb == expected_vk_fixed
         assert vk_item.required_memory_gb == round(1.60 + expected_vk_kv + expected_vk_fixed, 2)
