@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(lsc_context): add standalone byte-exact hysteretic round-boundary KV trimming, canonical tool JSON serialization, assistant byte seals, and frozen per-session UTC timestamps (#10528, refs #10491)
+
 - core(espa_expert_stream): add 4 KiB-aligned inclusive GPU/Host/SSD MoE expert cache, 1-anchor/layer LRU eviction, and alternating A/B wave prefill scheduler (#10524, refs #10492)
 
 - tokenizer: preserve masked request spans across byte-shifting normalizers (#10442, carries #10350, thanks @cantkow)
