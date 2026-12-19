@@ -526,10 +526,6 @@ fn routed(x: MoeKernels, s: cuda.Stream, c: *const Config, w: *const weights.Moe
     try x.ex.prompt(s, .down_f32, .{ .x = b.up, .stride = c.moe.inter }, view, b.plan, b.y, items, pairs, tile, -1);
 }
 
-fn borrowed(k: Kernels, ptr: u64, len: usize) cuda.DeviceBuffer {
-    return .{ .d = k.d, .ptr = ptr, .len = len, .borrowed = true };
-}
-
 /// A latent MoE half over h into out: every expert in one plan, the owners' partials added, latent norm, fc2, shared.
 pub fn moeFfn(k: Kernels, x: MoeKernels, s: cuda.Stream, c: *const Config, w: *const weights.Moe, b: MoeBufs, h: u64, out: u64, n: usize) !void {
     const m = c.moe;
@@ -552,14 +548,13 @@ pub fn moeFfn(k: Kernels, x: MoeKernels, s: cuda.Stream, c: *const Config, w: *c
 }
 
 /// Rank i's routed experts at world 2: its picks as its experts' ids (the others -1), its slots into its fp32 partial.
-pub fn moeRank(k: Kernels, x: MoeKernels, s: cuda.Stream, c: *const Config, w: *const weights.Moe, b: MoeBufs, i: usize, n: usize) !void {
+pub fn moeRank(_: Kernels, x: MoeKernels, s: cuda.Stream, c: *const Config, w: *const weights.Moe, b: MoeBufs, i: usize, n: usize) !void {
     const m = c.moe;
     const pairs = n * m.topk;
     const own = m.experts / 2;
     try x.moe.own(s, .{ .ids = b.ids, .ids_out = b.own, .pairs = pairs, .first = i * own, .count = own });
-    try borrowed(k, b.y, pairs * m.latent * 4).fill8(0, s.handle);
     try routed(x, s, c, w, i * (m.experts / 2), m.experts / 2, b.own, b, n);
-    try x.glue.combine(s, b.y, .f32, b.wts, b.halves + i * n * m.latent * 4, .f32, n, m.topk, m.latent);
+    try x.moe.combine(s, .{ .y = b.y, .wts = b.wts, .own = b.own, .out = b.halves + i * n * m.latent * 4, .rows = n, .slots = m.topk, .dims = m.latent });
 }
 
 /// The owners' partials added (the all-reduce at world 2), the latent norm and fc2 into the pair's first slot.

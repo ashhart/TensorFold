@@ -59,13 +59,30 @@ pub fn Plan(comptime window: u32, comptime max_rows: u32) type {
     };
 }
 
+fn ctxCanReset(ctx: anytype) bool {
+    const T = @TypeOf(ctx);
+    const Base = if (@typeInfo(T) == .pointer) @typeInfo(T).pointer.child else T;
+    if (comptime @hasDecl(Base, "canReset")) return ctx.canReset();
+    return true;
+}
+
 /// Encode every chunk into one command buffer and wait once; `owner.encodeChunk` ends each chunk with a barrier.
 pub fn appendAll(ctx: anytype, owner: anytype, chunks: []const Chunk) !void {
     if (chunks.len == 0) return;
-    var cb = ctx.beginCommandBuffer();
-    var enc = cb.beginCompute();
-    for (chunks) |c| owner.encodeChunk(&enc, c);
+    if (!ctxCanReset(ctx)) return error.ModelBusy;
+    const cb_raw = ctx.beginCommandBuffer();
+    var cb = if (@typeInfo(@TypeOf(cb_raw)) == .error_union) try cb_raw else cb_raw;
+    const enc_raw = cb.beginCompute();
+    var enc = if (@typeInfo(@TypeOf(enc_raw)) == .error_union) try enc_raw else enc_raw;
+    var enc_ended = false;
+    errdefer if (!enc_ended) enc.end();
+    for (chunks) |c| {
+        const res = owner.encodeChunk(&enc, c);
+        if (@typeInfo(@TypeOf(res)) == .error_union) try res;
+    }
     enc.end();
-    cb.commit();
+    enc_ended = true;
+    const commit_raw = cb.commit();
+    if (@typeInfo(@TypeOf(commit_raw)) == .error_union) try commit_raw;
     try ctx.waitIdle();
 }

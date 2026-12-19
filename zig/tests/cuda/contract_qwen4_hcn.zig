@@ -25,15 +25,45 @@ const served = [_]c.Shape{
 };
 
 pub const Kind = enum { downact, upmix };
-pub const Entry = struct { name: []const u8, kind: Kind, format: core.weight_only.Format, control: bool = false };
+pub const Entry = struct { name: []const u8, kind: Kind, format: core.weight_only.Format, control: bool = false, symbol: ?[:0]const u8 = null, shapes: []const c.Shape = &served };
 
-pub const entries = [_]Entry{
+const fixed = [_]Entry{
     .{ .name = "qwen4_hc tf_qwen4_hcn_downact_k256 (bf16)", .kind = .downact, .format = .bf16 },
     .{ .name = "qwen4_hc tf_qwen4_hcn_downact_k256 (mlx8)", .kind = .downact, .format = .mlx8 },
     .{ .name = "qwen4_projection tf_qwen4_hcn_upmix_k256 (bf16)", .kind = .upmix, .format = .bf16 },
     .{ .name = "qwen4_projection tf_qwen4_hcn_upmix_k256 (mlx8)", .kind = .upmix, .format = .mlx8 },
+    .{ .name = "control: tf_qwen4_hcn_downact_k256_bad_sums rounding BF16 weight partials", .kind = .downact, .format = .bf16, .control = true },
     .{ .name = "control: tf_qwen4_hcn_downact_k256_bad_sums rounding group partials to bf16", .kind = .downact, .format = .mlx8, .control = true },
     .{ .name = "control: tf_qwen4_hcn_upmix_k256_raw gating up rows before bf16 rounding", .kind = .upmix, .format = .mlx8, .control = true },
+};
+
+// A full tile and its shortest partial last row group, for every shape dispatch selects.
+pub const entries = fixed ++ blk: {
+    @setEvalBranchQuota(5000);
+    var tiles: [40]Entry = undefined;
+    var i: usize = 0;
+    for (.{ core.weight_only.Format.bf16, core.weight_only.Format.f16 }) |format| {
+        for (.{ Kind.downact, Kind.upmix }) |kind| {
+            const op = if (kind == .downact) "downinj" else "upmix";
+            for (.{ 1, 2, 4, 8, 16 }) |m| {
+                const symbol = std.fmt.comptimePrint("tf_qwen4_hcn_{s}_{s}_m{d}", .{ op, @tagName(format), m });
+                const full: c.Shape = .{ .rows = m, .n = dims, .k = low };
+                const partial: c.Shape = .{ .rows = m / 2 + 1, .n = dims, .k = low };
+                for (.{ false, true }) |control| {
+                    tiles[i] = .{
+                        .name = if (control) "control: " ++ symbol ++ " missing output" else "qwen4_projection " ++ symbol,
+                        .kind = kind,
+                        .format = format,
+                        .symbol = symbol,
+                        .control = control,
+                        .shapes = if (m <= 2) &.{full} else &.{ full, partial },
+                    };
+                    i += 1;
+                }
+            }
+        }
+    }
+    break :blk tiles;
 };
 
 fn noSums(_: c.Shape) usize {
@@ -48,7 +78,7 @@ pub fn spec(e: Entry) c.Spec {
         .out = .raw,
         .nan = .{ .stated = "every output byte equal to the launches it replaces, planted non-finite rows included" },
         .replaces = if (e.kind == .downact) "tf_qwen4_projection then qwen4_hc_activation" else "tf_qwen4_projection then fn_hc_dense_mix8",
-        .served = &served,
+        .served = e.shapes,
     };
 }
 
@@ -114,12 +144,23 @@ pub const Case = struct {
         self.s_ptr = try self.rig.input(std.mem.sliceAsBytes(scales));
         self.b_len = biases.len * 2;
         self.b_ptr = try self.rig.input(std.mem.sliceAsBytes(biases));
-        if (self.entry.format == .bf16) {
+        if (self.entry.format != .mlx8) {
             const wt = try a.alloc(u16, n_out * k_in);
             defer a.free(wt);
-            for (wt) |*v| v.* = c.toBf16(r.float(f32) - 0.5);
+            for (wt) |*v| {
+                const f = r.float(f32) - 0.5;
+                v.* = if (self.entry.format == .bf16) c.toBf16(f) else @bitCast(@as(f16, @floatCast(f)));
+            }
             self.w_len = wt.len * 2;
-            self.w_ptr = try self.rig.input(std.mem.sliceAsBytes(wt));
+            if (self.entry.symbol == null and self.entry.kind == .downact and (m == 15 or m == 17)) {
+                // Weight bytes can start at an odd address. Also test a halfword that is not vector aligned.
+                const offset: usize = if (m == 15) 1 else 2;
+                const bytes = try a.alloc(u8, self.w_len + offset);
+                defer a.free(bytes);
+                @memset(bytes[0..offset], 0);
+                @memcpy(bytes[offset..], std.mem.sliceAsBytes(wt));
+                self.w_ptr = (try self.rig.input(bytes)) + offset;
+            } else self.w_ptr = try self.rig.input(std.mem.sliceAsBytes(wt));
         } else {
             const wt = try a.alloc(u8, n_out * k_in);
             defer a.free(wt);
@@ -145,7 +186,7 @@ pub const Case = struct {
             self.x_len = self.norm_len;
             self.mid_len = m * low * 2;
             self.mid_ptr = try self.rig.scratch(self.mid_len);
-            self.out_len = m * low * 2;
+            self.out_len = m * (if (self.entry.symbol != null) @as(usize, low + streams) else low) * 2;
         } else {
             const x_low = try a.alloc(u16, m * low);
             defer a.free(x_low);
@@ -174,6 +215,30 @@ pub const Case = struct {
     pub fn run(self: *Case) !void {
         const m = self.shape.rows;
         const mlx8: c_int = @intFromBool(self.entry.format == .mlx8);
+        if (self.entry.symbol != null) {
+            const down = self.entry.kind == .downact;
+            const blocks: u32 = if (down) 260 else 1024;
+            const grid = blocks - @as(u32, @intFromBool(self.entry.control));
+            // The nonfinite gate feeds at least five rows, even to a one-row kernel.
+            const tile = self.entry.shapes[0].rows;
+            var start: usize = 0;
+            while (start < m) : (start += tile) {
+                var args: cuda.Args = .{};
+                args.add(self.x_ptr + start * (if (down) @as(usize, wide) else low) * 2);
+                args.add(self.w_ptr);
+                if (down) {
+                    args.add(self.out_ptr + start * low * 2);
+                    args.add(self.w_ptr + (low - streams) * wide * 2);
+                    args.add(self.out_ptr + (m * low + start * streams) * 2);
+                } else {
+                    args.add(self.norm_ptr + start * wide * 2);
+                    args.add(self.out_ptr + start * dims * 2);
+                }
+                args.add(@as(c_int, @intCast(@min(tile, m - start))));
+                try cuda.launch.launch(self.func, .{ .grid = .{ .x = grid }, .block = .{ .x = if (down) 32 else 128 } }, self.rig.s, &args);
+            }
+            return self.rig.s.synchronize();
+        }
         var args: cuda.Args = .{};
         args.add(self.x_ptr);
         args.add(self.w_ptr);
@@ -212,6 +277,14 @@ pub const Case = struct {
             const p: core.weight_only.Params = .{ .rows = @intCast(m), .n = low, .k = wide, .group = 64, .format = self.entry.format, .scale_kind = .bf16, .global_scale = 1 };
             try self.proj.encode(self.rig.s, p, .{ .buffer = &bx, .len = bx.len }, .{ .buffer = &bw, .len = bw.len }, .{ .buffer = &bs, .len = bs.len }, .{ .buffer = &bb, .len = bb.len }, .{ .buffer = &bmid, .len = bmid.len });
             try self.act.encode(self.rig.s, .{ .rows = @intCast(m), .cols = low, .streams = streams, .injection = 0 }, .{ .buffer = &bmid, .len = bmid.len }, .{ .buffer = &bout, .len = bout.len });
+            if (self.entry.symbol != null) {
+                // Inject with distinct weights from the final four columns of the down projection.
+                var inj = p;
+                inj.n = streams;
+                const part = streams * wide * 2;
+                try self.proj.encode(self.rig.s, inj, .{ .buffer = &bx, .len = bx.len }, .{ .buffer = &bw, .offset = bw.len - part, .len = part }, .{ .buffer = &bs, .len = bs.len }, .{ .buffer = &bb, .len = bb.len }, .{ .buffer = &bmid, .len = bmid.len });
+                try self.act.encode(self.rig.s, .{ .rows = @intCast(m), .cols = streams, .streams = streams, .injection = 1 }, .{ .buffer = &bmid, .len = bmid.len }, .{ .buffer = &bout, .offset = m * low * 2, .len = m * streams * 2 });
+            }
         } else {
             const p: core.weight_only.Params = .{ .rows = @intCast(m), .n = wide, .k = low, .group = 64, .format = self.entry.format, .scale_kind = .bf16, .global_scale = 1 };
             try self.proj.encode(self.rig.s, p, .{ .buffer = &bx, .len = bx.len }, .{ .buffer = &bw, .len = bw.len }, .{ .buffer = &bs, .len = bs.len }, .{ .buffer = &bb, .len = bb.len }, .{ .buffer = &bmid, .len = bmid.len });
@@ -267,7 +340,7 @@ pub const Suite = struct {
                 .proj = proj,
                 .act = act,
                 .hc = &self.hc,
-                .func = switch (e.kind) {
+                .func = if (e.symbol) |symbol| try proj.module.function(symbol) else switch (e.kind) {
                     .downact => if (e.control) down_bad else down_ok,
                     .upmix => if (e.control) up_bad else up_ok,
                 },

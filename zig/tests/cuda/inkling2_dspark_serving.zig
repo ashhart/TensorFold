@@ -87,6 +87,10 @@ fn cohort(gpu: check.Gpu, backend: lanes.backend.Backend, facts: lanes.Model, pr
         if (!live) break;
         if (steps == 4096) return error.DSparkServingTimedOut;
         try runner.step();
+        if (drafts and !runner.alone and !facts.shared_heads) {
+            for (&streams) |*s| if (!s.finished and s.next != null and s.next.?.count > 0)
+                return error.DSparkUnpricedSharedHold;
+        }
         steps += 1;
     }
     var out: [4]Result = undefined;
@@ -168,7 +172,18 @@ pub fn run(gpu: check.Gpu, model: []const u8, ids_path: []const u8) !void {
     const prompts = [4][]const u32{ short, chat, long, short[3..] };
     const plain = try cohort(gpu, loaded.backend, loaded.facts, prompts, false, .{ .{}, .{}, .{}, .{} }, 32);
     defer for (plain) |r| r.deinit(gpu.gpa);
-    const proposed = try cohort(gpu, drafted.backend(), drafted.facts(loaded.facts), prompts, true, .{ .{}, .{}, .{}, .{} }, 32);
+    const served = drafted.facts(loaded.facts);
+    if (served.shared_heads) return error.DSparkUnpricedSharedHead;
+    const shared = try cohort(gpu, drafted.backend(), served, prompts, true, .{ .{}, .{}, .{}, .{} }, 32);
+    defer for (shared) |r| r.deinit(gpu.gpa);
+    for (plain, shared) |want, got| {
+        if (!std.mem.eql(u32, want.ids, got.ids)) return error.DSparkChangedConcurrentTokens;
+    }
+    check.pass("Mini CUDA DSpark served four-stream equality with no shared head grants", .{});
+    // Exercise the batched head separately from the served policy, retaining the positive acceptance controls.
+    var forced = served;
+    forced.shared_heads = true;
+    const proposed = try cohort(gpu, drafted.backend(), forced, prompts, true, .{ .{}, .{}, .{}, .{} }, 32);
     defer for (proposed) |r| r.deinit(gpu.gpa);
     var accepted: u64 = 0;
     for (plain, proposed) |want, got| {
@@ -176,10 +191,10 @@ pub fn run(gpu: check.Gpu, model: []const u8, ids_path: []const u8) !void {
         accepted += got.accepted;
     }
     if (accepted == 0) return error.DSparkConcurrentNotExercised;
-    check.pass("Mini CUDA DSpark four-stream greedy/sampled target equality, {d} accepted", .{accepted});
+    check.pass("Mini CUDA DSpark forced batched head greedy/sampled target equality, {d} accepted", .{accepted});
     // Identical prompts and sampling settings must give the same draft acceptance in separate batched slots.
     const identical = [4][]const u32{ short, short, short, short };
-    const repeated = try cohort(gpu, drafted.backend(), drafted.facts(loaded.facts), identical, true, .{ .{}, .{}, .{}, .{} }, 64);
+    const repeated = try cohort(gpu, drafted.backend(), forced, identical, true, .{ .{}, .{}, .{}, .{} }, 64);
     defer for (repeated) |r| r.deinit(gpu.gpa);
     for ([_][2]usize{ .{ 0, 2 }, .{ 1, 3 } }) |pair| {
         const first = repeated[pair[0]];

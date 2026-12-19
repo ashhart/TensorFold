@@ -171,3 +171,67 @@ test "top-level model.*/lm_head.* checkpoints with plain shards admit while stri
     defer a.free(hf_fused_hc);
     try std.testing.expect((try index.admitHip(a, hf_fused_hc, &c)).required_names < prefixed.required_names);
 }
+
+test "admitHip admits MLX affine PLE alongside layer-level weight_scale while refusing ambiguous shards" {
+    const a = std.testing.allocator;
+    var c = try config.parse(a, @embedFile("fixtures/config.json"));
+    defer c.deinit();
+    const bytes = @embedFile("fixtures/index.json");
+    const base_hip = try index.admitHip(a, bytes, &c);
+    try std.testing.expect(!base_hip.fp8_ple);
+
+    // 1. MLX affine PLE shards with a layer-level weight_scale stay affine under HIP admission.
+    const mlx_with_shared = try std.mem.replaceOwned(
+        u8,
+        a,
+        bytes,
+        "\"weight_map\":{",
+        "\"weight_map\":{\"language_model.model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale\":\"model-00001-of-00030.safetensors\",",
+    );
+    defer a.free(mlx_with_shared);
+    const inv_mlx = try index.admitHip(a, mlx_with_shared, &c);
+    try std.testing.expect(!inv_mlx.fp8_ple);
+    try std.testing.expectEqual(base_hip.required_names, inv_mlx.required_names);
+    try std.testing.expectEqual(index.NgramLayout.sharded, inv_mlx.ngram_layout);
+
+    // 2. Genuine FP8 PLE shards (no per-shard scales/biases) with layer-level weight_scale admit as FP8.
+    var fp8_shared = try a.dupe(u8, mlx_with_shared);
+    defer a.free(fp8_shared);
+    for (0..c.ngram_shards) |si| {
+        var b1: [64]u8 = undefined;
+        var b2: [64]u8 = undefined;
+        const t1 = try std.mem.replaceOwned(u8, a, fp8_shared, try std.fmt.bufPrint(&b1, "ngram_embedding.shard_{d}.scales", .{si}), try std.fmt.bufPrint(&b2, "ngram_other.s_{d}", .{si}));
+        defer a.free(t1);
+        const t2 = try std.mem.replaceOwned(u8, a, t1, try std.fmt.bufPrint(&b1, "ngram_embedding.shard_{d}.biases", .{si}), try std.fmt.bufPrint(&b2, "ngram_other.b_{d}", .{si}));
+        a.free(fp8_shared);
+        fp8_shared = t2;
+    }
+    const inv_fp8 = try index.admitHip(a, fp8_shared, &c);
+    try std.testing.expect(inv_fp8.fp8_ple);
+
+    // 3. Ambiguous per-shard weight_scale or weight_scale_inv alongside MLX scales/biases is still refused.
+    const ambig_sc = try std.mem.replaceOwned(
+        u8,
+        a,
+        bytes,
+        "\"weight_map\":{",
+        "\"weight_map\":{\"language_model.model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight_scale\":\"model-00001-of-00030.safetensors\",",
+    );
+    defer a.free(ambig_sc);
+    try std.testing.expectError(error.IncompleteFlashAffine, index.admitHip(a, ambig_sc, &c));
+
+    const ambig_si = try std.mem.replaceOwned(
+        u8,
+        a,
+        bytes,
+        "\"weight_map\":{",
+        "\"weight_map\":{\"language_model.model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight_scale_inv\":\"model-00001-of-00030.safetensors\",",
+    );
+    defer a.free(ambig_si);
+    try std.testing.expectError(error.IncompleteFlashAffine, index.admitHip(a, ambig_si, &c));
+
+    // 4. Partial MLX shard (scales without biases) alongside layer-level weight_scale is still refused.
+    const half_mlx = try std.mem.replaceOwned(u8, a, mlx_with_shared, "ngram_embedding.shard_0.biases", "ngram_other.b_0");
+    defer a.free(half_mlx);
+    try std.testing.expectError(error.IncompleteFlashAffine, index.admitHip(a, half_mlx, &c));
+}

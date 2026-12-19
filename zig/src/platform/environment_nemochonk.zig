@@ -1,0 +1,16 @@
+//! NemoChonk Metal registry rows and valid cases, split from environment.zig to keep it under 600 lines.
+const Rule = @import("environment.zig").Rule;
+
+pub const rules = [_]Rule{
+    .{ .name = "TF_NEMOCHONK_MTP", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 1 when MTP weights exist)" },
+    .{ .name = "TF_NEMOCHONK_PRIVATE_EXPERTS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 1 when host RAM >= 128 GiB)" },
+};
+
+pub fn cases(comptime Case: type) []const Case {
+    return &.{
+        .{ .name = "TF_NEMOCHONK_MTP", .raw = "0", .n = 0 },
+        .{ .name = "TF_NEMOCHONK_MTP", .raw = "1", .n = 1 },
+        .{ .name = "TF_NEMOCHONK_PRIVATE_EXPERTS", .raw = "0", .n = 0 },
+        .{ .name = "TF_NEMOCHONK_PRIVATE_EXPERTS", .raw = "1", .n = 1 },
+    };
+}

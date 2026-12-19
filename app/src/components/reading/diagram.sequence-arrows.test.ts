@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { parseDiagram } from './diagram'
 
 const spaced = parseDiagram('sequenceDiagram\nparticipant A as Reader\nA ->> B: Ask a question\nB -->> A : Reply')
+if (!spaced.ok) assert.fail(spaced.error)
 assert.equal(spaced.ok, true, 'Spaces around a sequence arrow are accepted like spaces around a flowchart arrow')
-if (!spaced.ok) throw new Error(spaced.error)
 assert.deepEqual(spaced.model.nodes.map((node) => [node.id, node.label]), [['A', 'Reader'], ['B', 'B']])
 assert.deepEqual(spaced.model.edges, [
   { from: 'A', to: 'B', label: 'Ask a question', dashed: false },

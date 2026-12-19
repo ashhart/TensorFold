@@ -208,3 +208,18 @@ test "answer-phase loop guard catches short and long cycles without cutting norm
         try std.testing.expect(!s.think_open and s.answer_from.? == 5 and s.answer_long_loop.upto == 40);
     }
 }
+
+test "strict loop guard catches short thinking/answer cycles early while default stays off" {
+    const ll = @import("long_loop.zig");
+    var think_buf: [120]u32 = undefined;
+    for (0..40) |i| think_buf[i] = @intCast(500 + i);
+    for (40..think_buf.len) |i| think_buf[i] = @intCast(10 + ((i - 40) % 4));
+    try std.testing.expectEqual(@as(?u32, null), ll.shortCycleAt(&think_buf, &.{}, think_buf.len));
+    try std.testing.expectEqual(@as(?u32, 4), ll.strictThinkShortCycle(&think_buf, &.{}, think_buf.len));
+
+    var ans_buf: [140]u32 = undefined;
+    for (0..40) |i| ans_buf[i] = @intCast(700 + i);
+    for (40..ans_buf.len) |i| ans_buf[i] = @intCast(20 + ((i - 40) % 3));
+    try std.testing.expectEqual(@as(?u32, null), ll.answerShortCycleAt(&ans_buf, &.{}, ans_buf.len));
+    try std.testing.expectEqual(@as(?u32, 3), ll.strictAnswerShortCycle(&ans_buf, &.{}, ans_buf.len));
+}

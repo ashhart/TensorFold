@@ -137,9 +137,17 @@ pub fn validateSharedGroup(group: []const GroupProj) !struct { k: u32, orig_k: u
     return .{ .k = k0, .orig_k = ok0, .su = su0 };
 }
 
+/// Rows one tf_tfq6_decode_a16_rows_* block takes (kTfq6RowsMax).
+pub const rows_max: usize = 8;
+
 fn rateIndex(rate_x2: u8) !usize {
     if (!tfq6.validRateX2(rate_x2)) return error.InvalidTfq6Rate;
     return @as(usize, rate_x2 - 1);
+}
+
+fn rowsRateIndex(rate_x2: u8) !usize {
+    if (!tfq6.validRateX2(rate_x2) or rate_x2 < 3) return error.InvalidTfq6Rate;
+    return @as(usize, rate_x2 - 3);
 }
 
 const decode_a16_names = [12][:0]const u8{
@@ -149,6 +157,12 @@ const decode_a16_names = [12][:0]const u8{
     "tf_tfq6_decode_a16_r7",  "tf_tfq6_decode_a16_r8",
     "tf_tfq6_decode_a16_r9",  "tf_tfq6_decode_a16_r10",
     "tf_tfq6_decode_a16_r11", "tf_tfq6_decode_a16_r12",
+};
+const decode_a16_rows_names = [10][:0]const u8{
+    "tf_tfq6_decode_a16_rows_r3",  "tf_tfq6_decode_a16_rows_r4",  "tf_tfq6_decode_a16_rows_r5",
+    "tf_tfq6_decode_a16_rows_r6",  "tf_tfq6_decode_a16_rows_r7",  "tf_tfq6_decode_a16_rows_r8",
+    "tf_tfq6_decode_a16_rows_r9",  "tf_tfq6_decode_a16_rows_r10", "tf_tfq6_decode_a16_rows_r11",
+    "tf_tfq6_decode_a16_rows_r12",
 };
 const decode_a8_names = [12][:0]const u8{
     "tf_tfq6_decode_a8_r1",  "tf_tfq6_decode_a8_r2",
@@ -175,6 +189,7 @@ pub const Kernels = struct {
     rmsnorm_fwht_a8: Function,
     reduce_sv: Function,
     decode_a16: [12]Function,
+    decode_a16_rows: [10]Function,
     decode_a8: [12]Function,
     prefill_a8: [12]Function,
     decode_a16_mixed: Function,
@@ -220,6 +235,7 @@ pub const Kernels = struct {
         var mod = try Module.load(d, kernels.tfq6);
         errdefer mod.unload();
         var da16: [12]Function = undefined;
+        var rows16: [10]Function = undefined;
         var da8: [12]Function = undefined;
         var pf8: [12]Function = undefined;
         for (0..12) |i| {
@@ -227,6 +243,7 @@ pub const Kernels = struct {
             da8[i] = try mod.function(decode_a8_names[i]);
             pf8[i] = try mod.function(prefill_a8_names[i]);
         }
+        for (0..10) |i| rows16[i] = try mod.function(decode_a16_rows_names[i]);
         return .{
             .d = d,
             .mod = mod,
@@ -234,6 +251,7 @@ pub const Kernels = struct {
             .rmsnorm_fwht_a8 = try mod.function("tf_tfq6_rmsnorm_fwht128_a8"),
             .reduce_sv = try mod.function("tf_tfq6_reduce_sv"),
             .decode_a16 = da16,
+            .decode_a16_rows = rows16,
             .decode_a8 = da8,
             .prefill_a8 = pf8,
             .decode_a16_mixed = try mod.function("tf_tfq6_decode_a16_mixed"),
@@ -331,35 +349,44 @@ pub const Kernels = struct {
         return (k.partials orelse return error.Tfq6ScratchNotReserved).ptr;
     }
 
+    /// The arguments tf_tfq6_decode_a16_* and tf_tfq6_decode_a16_rows_* share.
+    fn decodeA16Args(w: DenseWeight, x: u64, out: u64, parts: u64, ldx: usize, ldo: usize, split_k: u32, in_f32: bool, out_f32: bool) launch_.Args {
+        var a: launch_.Args = .{};
+        inline for (.{ w.words, w.scales, w.su, w.sv, x, out, parts }) |v| a.add(v);
+        if (w.isMixed()) {
+            a.add(w.rowblk_rates);
+            a.add(w.rowblk_word_offs);
+        }
+        inline for (.{ w.n, w.k, w.orig_n, w.orig_k, @as(u32, @intCast(ldx)), @as(u32, @intCast(ldo)), split_k }) |v| a.add(v);
+        a.add(@as(u32, @intFromBool(in_f32)));
+        a.add(@as(u32, @intFromBool(out_f32)));
+        return a;
+    }
+
     /// Normative A16 Split-K decode (uniform rates `3..12` or `FLAG_PER_ROWBLK_RATE` mixed).
     pub fn matvecDecodeA16(k: *const Kernels, stream: Stream, w: DenseWeight, x: u64, ldx: usize, out: u64, ldo: usize, rows: usize, split_k_req: u32, in_f32: bool, out_f32: bool) !void {
         if (w.prefersA8()) return k.denseA8(stream, w, x, ldx, out, ldo, rows, in_f32, out_f32);
         if (rows == 0 or w.n == 0 or w.k == 0 or (w.n % 128) != 0 or (w.k % 128) != 0 or ldx < w.effK() or ldo < w.effN()) return error.InvalidTfq6Geometry;
         const split_k: u32 = if (split_k_req == 0) pickSplitK(w.n, w.k, rows) else @min(split_k_req, w.k >> 7);
         const parts_ptr = try k.requirePartials(rows, w.n, split_k);
-        var a: launch_.Args = .{};
-        a.add(w.words);
-        a.add(w.scales);
-        a.add(w.su);
-        a.add(w.sv);
-        a.add(x);
-        a.add(out);
-        a.add(parts_ptr);
-        if (w.isMixed()) {
-            a.add(w.rowblk_rates);
-            a.add(w.rowblk_word_offs);
-        }
-        a.add(w.n);
-        a.add(w.k);
-        a.add(w.orig_n);
-        a.add(w.orig_k);
-        a.add(@as(u32, @intCast(ldx)));
-        a.add(@as(u32, @intCast(ldo)));
-        a.add(split_k);
-        a.add(@as(u32, @intFromBool(in_f32)));
-        a.add(@as(u32, @intFromBool(out_f32)));
+        var a = decodeA16Args(w, x, out, parts_ptr, ldx, ldo, split_k, in_f32, out_f32);
         const f = if (w.isMixed()) k.decode_a16_mixed else k.decode_a16[try rateIndex(w.rate_x2)];
         try launch_.launch(f, .{ .grid = .{ .x = w.n >> 7, .y = split_k, .z = @intCast(rows) }, .block = .{ .x = 256 } }, stream, &a);
+        if (split_k > 1) try k.launchReduceSv(stream, parts_ptr, w.sv, out, w.n, w.orig_n, ldo, rows, split_k, out_f32);
+    }
+
+    /// A16 decode reading weights once for 2-8 rows, matching one-row bytes; rates 1-2 and mixed go row by row.
+    pub fn matvecDecodeA16Rows(k: *const Kernels, stream: Stream, w: DenseWeight, x: u64, ldx: usize, out: u64, ldo: usize, rows: usize, split_k_req: u32, in_f32: bool, out_f32: bool) !void {
+        const split_k: u32 = if (split_k_req == 0) pickSplitK(w.n, w.k, 1) else @min(split_k_req, w.k >> 7);
+        if (rows <= 1 or w.prefersA8() or w.isMixed() or w.rate_x2 < 3) return k.matvecDecodeA16(stream, w, x, ldx, out, ldo, rows, split_k, in_f32, out_f32);
+        if (w.n == 0 or w.k == 0 or (w.n % 128) != 0 or (w.k % 128) != 0 or ldx < w.effK() or ldo < w.effN()) return error.InvalidTfq6Geometry;
+        const parts_ptr = try k.requirePartials(rows, w.n, split_k);
+        const groups = (rows + rows_max - 1) / rows_max;
+        var a = decodeA16Args(w, x, out, parts_ptr, ldx, ldo, split_k, in_f32, out_f32);
+        a.add(@as(u32, @intCast(rows)));
+        a.add(@as(u32, @intCast((rows + groups - 1) / groups)));
+        const f = k.decode_a16_rows[try rowsRateIndex(w.rate_x2)];
+        try launch_.launch(f, .{ .grid = .{ .x = w.n >> 7, .y = split_k, .z = @intCast(groups) }, .block = .{ .x = 256 } }, stream, &a);
         if (split_k > 1) try k.launchReduceSv(stream, parts_ptr, w.sv, out, w.n, w.orig_n, ldo, rows, split_k, out_f32);
     }
 

@@ -1,6 +1,7 @@
 //! Host-only prompt snapshot eviction measurement; it neither imports a device backend nor changes the engine.
 const std = @import("std");
 pub fn steps(b: *std.Build) void {
+    @import("imprint_forget_host.zig").steps(b);
     const target = b.graph.host;
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true });
     const cache = b.createModule(.{ .root_source_file = b.path("zig/src/core/prompt_cache.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
@@ -19,12 +20,17 @@ pub fn steps(b: *std.Build) void {
     const existing = b.addTest(.{ .root_module = cache_debug });
     const prompt_cache = b.step("test-prompt-cache-host", "The snapshot store's existing host suite without a device backend");
     _ = @import("shard_helper.zig").attach(b, prompt_cache, existing, 4);
+    const message_starts = b.step("test-prompt-head-message-starts-host", "Early message starts and default tail cuts in Debug and ReleaseSafe");
+    for ([_]*std.Build.Module{ cache_debug, cache }) |module| {
+        const focused = b.addTest(.{ .root_module = module, .filters = &.{ "head message starts:", "cuts picks the latest" } });
+        message_starts.dependOn(&b.addRunArtifact(focused).step);
+    }
     const budget_tests = b.addTest(.{ .root_module = cache_debug, .filters = &.{"cache budget fallback:"} });
     b.step("test-prompt-cache-budget-host", "Affordable legal cold checkpoints and exact state reuse without devices").dependOn(&b.addRunArtifact(budget_tests).step);
     const miss_tests = b.addTest(.{ .root_module = cache_debug, .filters = &.{"miss reasons:"} });
     b.step("test-prompt-cache-miss-host", "Prompt-cache miss attribution without a device backend").dependOn(&b.addRunArtifact(miss_tests).step);
     const paged = b.createModule(.{ .root_source_file = b.path("zig/src/core/prompt_radix.zig"), .target = target, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes_debug }} });
-    b.step("test-paged-prompt-cache-host", "Paged prompt lookup, ownership, eviction and miss reasons without a device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = paged, .filters = &.{"paged miss why:"} })).step);
+    b.step("test-paged-prompt-cache-host", "Paged prompt lookup, ownership, eviction and miss reasons without a device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = paged, .filters = &.{ "paged miss why:", "head message starts:" } })).step);
     const store_tests = b.addTest(.{ .root_module = cache_debug, .filters = &.{ "prompt_cache", "prompt_radix" } });
     b.step("test-cache-store-host", "Snapshot store lookup, lifetime, reservation and eviction tests without devices").dependOn(&b.addRunArtifact(store_tests).step);
     const agent = b.addExecutable(.{ .name = "tf-cache-agent-replay", .root_module = b.createModule(.{ .root_source_file = b.path("zig/cache_agent_replay.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = imports }) });

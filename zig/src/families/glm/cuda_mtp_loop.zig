@@ -47,6 +47,9 @@ fn Native(comptime E: type, comptime F: type) type {
             if (sums and !e.structured and e.cur.sampling == null and e.local.len == 0)
                 return e.greedyChance(e.bm.logits);
             try e.draw(e.bm.logits, 1, e.cur.st.pos + 1 + j, 0, token);
+            if (sums and e.cur.sampling != null and e.share.rank == 0) {
+                return .{ .token = token[0], .chance = try chance.scoreOne(e) };
+            }
             return .{ .token = token[0] };
         }
 

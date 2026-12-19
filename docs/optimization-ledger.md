@@ -35,7 +35,14 @@ CUDA candidate bytes, parity and served/speed qualification are pending.
 Qwen3.8-27B on Thor has an experimental cuBLASLt path for 4,096-row NVFP4 gate/up prefill ([#7431](https://github.com/ashhart/TensorFold/issues/7431)).
 Operator byte equality and timing were measured on Thor. Served token identity and prompt latency are pending.
 
+Qwen4 CUDA ranks all 256 expert logits per row in parallel, then normalizes the eight selected logits in order.
+
+Qwen4 CUDA can fuse the two hyper-connection projection stages for 1–16 rows with `TF_QWEN4_FAST_PROJ=1`.
+
 Qwen4 CUDA EXL3 can batch selected expert pairs in groups of 16 during prefill. [#7520](https://github.com/ashhart/TensorFold/pull/7520)
+
+Qwen4 CUDA can save a GDN layer's three convolution taps across all rows with one launch. GB10 byte checks passed.
+Served throughput and full model exactness remain pending.
 
 Four B70 ranks share selected Qwen4 FP8 sparse attention indices on long prompt chunks. [#6432](https://github.com/ashhart/TensorFold/pull/6432)
 
@@ -175,7 +182,7 @@ This is inference-time SSD read-ahead, separate from row 21's checkpoint load re
 | 14. CUDA graphs | yes | yes | yes | yes |
 | 15. MTP | no (no head) | no (no head) | no (no head) | yes |
 | 16. DFlash(2) | yes | yes | yes | yes |
-| 17. DSpark | open [#1394] | yes | yes | yes |
+| 17. DSpark | open [#1394] | yes | [GB10 opt-in](recipes/qwen4-dspark16-cuda.md) | yes |
 | 18. Copy drafts | done M¹ | done X[#1696] | done¹ | yes |
 | 19. Shared drafts | done [#1779] | no (no head) | no (no head) | yes |
 | 20. Solo chunks | yes | yes | yes | yes |

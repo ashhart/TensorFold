@@ -4,6 +4,8 @@ const Model = @import("model.zig").Model;
 const Tokenizer = @import("tokenizer.zig").Tokenizer;
 const appendJsonEscaped = @import("server_request.zig").appendJsonEscaped;
 const batch_mod = @import("batch.zig");
+const day0_model = @import("day0_model.zig");
+const day0_server = @import("day0_server.zig");
 const drafter_mod = @import("drafter.zig");
 pub const findInkling2SystemPrefixEnd = @import("server_inkling.zig").findInkling2SystemPrefixEnd;
 pub const formatInkling2ChatRequest = @import("server_request.zig").formatInkling2ChatRequest;
@@ -91,6 +93,7 @@ pub const Backend = union(enum) {
     standard: *Model,
     inkling2: *inkling2.Inkling2Model,
     qwen4: qwen4.Backend,
+    day0: *day0_model.Day0Model,
 };
 
 pub const ServerEngine = struct {
@@ -200,6 +203,10 @@ pub const ServerEngine = struct {
         return .{ .a = a, .backend = .{ .qwen4 = backend }, .tok = tok, .model_name = model_name, .enable_prefix_cache = false };
     }
 
+    pub fn initDay0(a: std.mem.Allocator, ctx: *gpu.Context, model: *day0_model.Day0Model, tok: *Tokenizer, model_name: []const u8) ServerEngine {
+        return .{ .a = a, .ctx = ctx, .backend = .{ .day0 = model }, .tok = tok, .model_name = model_name, .enable_prefix_cache = false, .wave_unsupported = true };
+    }
+
     pub fn initSlots(self: *ServerEngine, count: usize) !void {
         if (count <= 1) return;
         if (self.backend != .inkling2) return error.Unsupported;
@@ -238,6 +245,7 @@ pub const ServerEngine = struct {
             .standard => |m| @tagName(m.c.arch),
             .inkling2 => "inkling2_loop",
             .qwen4 => "qwen4_moe",
+            .day0 => |m| m.cfg.modelTypeSlice(),
         };
     }
 
@@ -246,6 +254,7 @@ pub const ServerEngine = struct {
             .standard => |m| m.max_context,
             .inkling2 => |m| m.max_context,
             .qwen4 => |m| m.context,
+            .day0 => |m| m.max_context,
         };
     }
 
@@ -253,7 +262,7 @@ pub const ServerEngine = struct {
         return switch (self.backend) {
             .standard => |m| m.use_wmma,
             .inkling2 => |m| m.use_wmma,
-            .qwen4 => false,
+            .qwen4, .day0 => false,
         };
     }
 
@@ -261,7 +270,7 @@ pub const ServerEngine = struct {
         return switch (self.backend) {
             .standard => self.drafter != null,
             .inkling2 => |m| m.hasDSpark(),
-            .qwen4 => false,
+            .qwen4, .day0 => false,
         };
     }
 
@@ -269,7 +278,7 @@ pub const ServerEngine = struct {
         return switch (self.backend) {
             .standard => |m| self.enable_prefix_cache and m.c.numShortConvLayers() == 0,
             .inkling2 => self.enable_prefix_cache,
-            .qwen4 => false,
+            .qwen4, .day0 => false,
         };
     }
 
@@ -277,7 +286,7 @@ pub const ServerEngine = struct {
         return switch (self.backend) {
             .standard => |m| m.w.qk4_packed_tensors > 0,
             .inkling2 => |m| !m.use_tfq3,
-            .qwen4 => false,
+            .qwen4, .day0 => false,
         };
     }
 
@@ -285,7 +294,7 @@ pub const ServerEngine = struct {
         return switch (self.backend) {
             .standard => |m| m.w.tfq3_tensors > 0,
             .inkling2 => |m| m.use_tfq3,
-            .qwen4 => false,
+            .qwen4, .day0 => false,
         };
     }
 
@@ -363,7 +372,7 @@ pub const ServerEngine = struct {
     pub fn ensurePrefixCache(self: *ServerEngine) ?*pcache_mod.HybridPrefixCache {
         const m = switch (self.backend) {
             .standard => |sm| sm,
-            .inkling2, .qwen4 => return null,
+            .inkling2, .qwen4, .day0 => return null,
         };
         if (!self.enable_prefix_cache or m.c.numShortConvLayers() > 0) return null;
         if (self.prefix_cache == null) {
@@ -385,7 +394,7 @@ pub const ServerEngine = struct {
     pub fn ensureWaveRunner(self: *ServerEngine, n: usize) !?*batch_mod.WaveRunner {
         const m = switch (self.backend) {
             .standard => |sm| sm,
-            .inkling2, .qwen4 => return null,
+            .inkling2, .qwen4, .day0 => return null,
         };
         if (self.wave_unsupported) return null;
         if (self.wave_runner == null) {
@@ -469,6 +478,13 @@ pub const ServerEngine = struct {
                 self.maxContext(),
                 if (self.slots) |*t| t.slots.len else 1,
             });
+            defer self.a.free(txt);
+            sendJson(sock, 200, txt);
+            return;
+        }
+
+        if (std.mem.eql(u8, method, "GET") and std.mem.eql(u8, path, "/v1/myelin/status")) {
+            const txt = try day0_server.renderMyelinStatus(self.a, self);
             defer self.a.free(txt);
             sendJson(sock, 200, txt);
             return;

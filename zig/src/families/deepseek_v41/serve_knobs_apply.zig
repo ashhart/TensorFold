@@ -24,6 +24,7 @@ const prefillRows = pk.prefillRows;
 const routerGroupRot = pk.routerGroupRot;
 const streamRb = pk.streamRb;
 const x3ldEpi = pk.x3ldEpi;
+const cudaFuseDec = pk.cudaFuseDec;
 
 /// The knobs onto a forward before its buffer plan, on every rank; R1 is read where the forward is made (`r1`).
 pub fn apply(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32) !void {
@@ -31,6 +32,7 @@ pub fn apply(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32) !void {
     f.opts.kv_norm_store = try kvNormStore(&env);
     f.opts.router_group_rot = try routerGroupRot(&env);
     f.opts.x3ld_epi = try x3ldEpi(&env);
+    f.opts.cuda_fuse_dec = try cudaFuseDec(&env);
     f.opts.pfd = try pfDense(a, io, &env);
     // TF_DSV41_PF_4K: the forward's own options keep 2,048-row segments; 4,096-row ones use the prefill workspace
     const big = try pf4k(&env);
@@ -97,6 +99,7 @@ pub fn apply(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32) !void {
     log.info("router grouping/rotation fusion: {s}", .{if (f.opts.router_group_rot) "on" else "off"});
     if (f.opts.index_bound) log.info("index bound: decode index scores stop at each row's own keys (_scores_b)", .{});
     if (f.opts.x3ld_epi) log.info("x3ld epilogues: gateup_epilogue / down_combine fused into the decode expert streamer (TF_DSV41_X3LD_EPI)", .{});
+    if (f.opts.cuda_fuse_dec) log.info("Engram CUDA fuse_dec: native CUDA epilogue enabled (TF_DSV41_CUDA_FUSE_DEC)", .{});
     if (f.opts.stream_rb == 1) log.info("stream top-k: _stream_pf (the next tile's key loads issued ahead)", .{});
     if (f.opts.stream_rb > 1) log.info("stream top-k: {d} rows a program (_stream_rb{d})", .{ f.opts.stream_rb, f.opts.stream_rb });
     if (f.opts.pf_tbo) log.info("prefill tbo: encoder segments two at a time on two streams, x3gm on at most {d} SMs (0: all){s}", .{ dk.exl3.gm_sms_cap, if (f.opts.pf_overlap > 0) "; TF_DSV41_PF_OVERLAP is off under it" else "" });

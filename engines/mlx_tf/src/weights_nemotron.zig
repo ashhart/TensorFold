@@ -3,6 +3,7 @@ const weights = @import("weights.zig");
 const mtl = @import("metal4.zig");
 const st = @import("safetensors.zig");
 const std = @import("std");
+const small_chk = @import("weights_small_check.zig");
 const tfq3_mod = @import("tfq3.zig");
 const Buffer = weights.Buffer;
 const ModelConfig = weights.ModelConfig;
@@ -12,6 +13,7 @@ const RawQuant = weights.RawQuant;
 const SbDType = weights.SbDType;
 const align64 = weights.align64;
 const allocTracked = weights.allocTracked;
+const allocTrackedPrivateStage = weights.allocTrackedPrivateStage;
 const copyAsF32 = weights.copyAsF32;
 const copyInto = weights.copyInto;
 const getLayer = weights.getLayer;
@@ -102,26 +104,10 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
     // 2. Small non-quantized weights (norms, Mamba-2 params, MoE routers)
     {
         const fn_t = try ckpt.get("backbone.norm_f.weight");
-        var small_bytes: usize = align64(fn_t.bytes.len);
-        for (0..c.num_layers) |li| {
-            small_bytes += align64(c.hidden_size * 2); // norm.weight
-            switch (c.layer_kinds[li]) {
-                .mamba => {
-                    small_bytes += align64(c.mambaConvDim() * c.conv_kernel * 2); // conv1d.weight
-                    small_bytes += align64(c.mambaConvDim() * 2); // conv1d.bias
-                    small_bytes += align64(c.mamba_num_heads * 4); // A_log f32
-                    small_bytes += align64(c.mamba_num_heads * 2); // dt_bias bf16
-                    small_bytes += align64(c.mamba_num_heads * 2); // D bf16
-                    small_bytes += align64(c.mambaInterDim() * 2); // norm.weight bf16
-                },
-                .moe => {
-                    small_bytes += align64(c.n_routed_experts * c.hidden_size * 2); // gate.weight bf16
-                    small_bytes += align64(c.n_routed_experts * 4); // e_score_correction_bias f32
-                },
-                else => {},
-            }
-        }
-        const small_buf = try allocTracked(w, ctx, small_bytes);
+        const small_bytes = try small_chk.checkedSmallBytesNemotron(c, fn_t.bytes.len);
+        var small_stage = try allocTrackedPrivateStage(w, ctx, small_bytes);
+        errdefer small_stage.abortStaging(ctx);
+        const small_buf = small_stage.work;
         var off: usize = 0;
         w.final_norm = copyInto(small_buf, &off, fn_t.bytes);
 
@@ -160,6 +146,7 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
                 },
             }
         }
+        small_stage.commitAndFreeStaging(ctx);
     }
 
     // 3. Per-layer packed qk weights (Mamba-2 / Sparse MoE / NoPE GQA Attention)
@@ -183,11 +170,15 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
                 const out_srcs = [1]RawQuant{out_q};
                 const in_bytes = try measureLinear(&in_srcs, mamba_in_n, c.hidden_size, keep_bf16);
                 const out_bytes = try measureLinear(&out_srcs, c.hidden_size, mamba_inter, keep_bf16);
-                const lbuf: ?Buffer = if (in_bytes + out_bytes > 0) try allocTracked(w, ctx, in_bytes + out_bytes) else null;
+                const layer_bytes = std.math.add(usize, in_bytes, out_bytes) catch return error.IntegerOverflow;
+                var lstage: ?mtl.Context.StagedPrivate = if (layer_bytes > 0) try allocTrackedPrivateStage(w, ctx, layer_bytes) else null;
+                errdefer if (lstage) |*stg| stg.abortStaging(ctx);
+                const lbuf: ?Buffer = if (lstage) |stg| stg.work else null;
                 var off: usize = 0;
 
                 w.layers[li].mamba.in_proj = try packLinearInto(lbuf, &off, &in_srcs, mamba_in_n, c.hidden_size, keep_bf16);
                 w.layers[li].mamba.out_proj = try packLinearInto(lbuf, &off, &out_srcs, c.hidden_size, mamba_inter, keep_bf16);
+                if (lstage) |*stg| stg.commitAndFreeStaging(ctx);
             },
             .moe => {
                 if (!qk4_moe) return error.InvalidConfig;
@@ -197,9 +188,11 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
                 const sd_srcs = [1]RawQuant{sd_q};
                 const su_bytes = try measureLinear(&su_srcs, c.moe_shared_intermediate_size, c.hidden_size, keep_bf16);
                 const sd_bytes = try measureLinear(&sd_srcs, c.hidden_size, c.moe_shared_intermediate_size, keep_bf16);
-                const fc1_total = c.n_routed_experts * fc1_stride;
-                const fc2_total = c.n_routed_experts * fc2_stride;
-                const lbuf = try allocTracked(w, ctx, su_bytes + sd_bytes + fc1_total + fc2_total);
+                const fc1_total = std.math.mul(usize, c.n_routed_experts, fc1_stride) catch return error.IntegerOverflow;
+                const fc2_total = std.math.mul(usize, c.n_routed_experts, fc2_stride) catch return error.IntegerOverflow;
+                const sh_bytes = std.math.add(usize, su_bytes, sd_bytes) catch return error.IntegerOverflow;
+                const exp_bytes = std.math.add(usize, fc1_total, fc2_total) catch return error.IntegerOverflow;
+                const lbuf = try allocTracked(w, ctx, std.math.add(usize, sh_bytes, exp_bytes) catch return error.IntegerOverflow);
                 var off: usize = 0;
 
                 w.layers[li].moe.shared_up = try packLinearInto(lbuf, &off, &su_srcs, c.moe_shared_intermediate_size, c.hidden_size, keep_bf16);
@@ -232,11 +225,15 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
                 const o_srcs = [1]RawQuant{o_q};
                 const qkv_bytes = try measureLinear(&qkv_srcs, attn_qkv_n, c.hidden_size, keep_bf16);
                 const o_bytes = try measureLinear(&o_srcs, c.hidden_size, attn_o_k, keep_bf16);
-                const lbuf: ?Buffer = if (qkv_bytes + o_bytes > 0) try allocTracked(w, ctx, qkv_bytes + o_bytes) else null;
+                const layer_bytes = std.math.add(usize, qkv_bytes, o_bytes) catch return error.IntegerOverflow;
+                var lstage: ?mtl.Context.StagedPrivate = if (layer_bytes > 0) try allocTrackedPrivateStage(w, ctx, layer_bytes) else null;
+                errdefer if (lstage) |*stg| stg.abortStaging(ctx);
+                const lbuf: ?Buffer = if (lstage) |stg| stg.work else null;
                 var off: usize = 0;
 
                 w.layers[li].full.qkv_proj = try packLinearInto(lbuf, &off, &qkv_srcs, attn_qkv_n, c.hidden_size, keep_bf16);
                 w.layers[li].full.o_proj = try packLinearInto(lbuf, &off, &o_srcs, c.hidden_size, attn_o_k, keep_bf16);
+                if (lstage) |*stg| stg.commitAndFreeStaging(ctx);
             },
             .linear, .short_conv => unreachable,
         }
@@ -257,7 +254,9 @@ fn checkNemotronSources(c: ModelConfig, ckpt: *const st.Checkpoint, keep_bf16: b
     }
     // add_rms_norm_sums reads `hidden` BF16 weights from final_norm, which is copied raw.
     try requireElems(try ckpt.get("backbone.norm_f.weight"), true, c.hidden_size);
-    const conv_w = std.math.mul(usize, c.mambaConvDim(), c.conv_kernel) catch return error.InvalidCheckpoint;
+    const conv_dim = small_chk.checkedMambaConvDim(c) catch return error.InvalidCheckpoint;
+    const inter_dim = small_chk.checkedMambaInterDim(c) catch return error.InvalidCheckpoint;
+    const conv_w = std.math.mul(usize, conv_dim, c.conv_kernel) catch return error.InvalidCheckpoint;
     const gate_w = std.math.mul(usize, c.n_routed_experts, c.hidden_size) catch return error.InvalidCheckpoint;
     var nb: [160]u8 = undefined;
     for (0..c.num_layers) |li| {
@@ -265,11 +264,11 @@ fn checkNemotronSources(c: ModelConfig, ckpt: *const st.Checkpoint, keep_bf16: b
         switch (c.layer_kinds[li]) {
             .mamba => {
                 try requireElems(try getLayer(ckpt, &nb, "backbone.", li, "mixer.conv1d.weight"), true, conv_w);
-                try requireElems(try getLayer(ckpt, &nb, "backbone.", li, "mixer.conv1d.bias"), true, c.mambaConvDim());
+                try requireElems(try getLayer(ckpt, &nb, "backbone.", li, "mixer.conv1d.bias"), true, conv_dim);
                 try requireElems(try getLayer(ckpt, &nb, "backbone.", li, "mixer.A_log"), false, c.mamba_num_heads);
                 try requireElems(try getLayer(ckpt, &nb, "backbone.", li, "mixer.dt_bias"), true, c.mamba_num_heads);
                 try requireElems(try getLayer(ckpt, &nb, "backbone.", li, "mixer.D"), true, c.mamba_num_heads);
-                try requireElems(try getLayer(ckpt, &nb, "backbone.", li, "mixer.norm.weight"), true, c.mambaInterDim());
+                try requireElems(try getLayer(ckpt, &nb, "backbone.", li, "mixer.norm.weight"), true, inter_dim);
             },
             .moe => {
                 try requireElems(try getLayer(ckpt, &nb, "backbone.", li, "mixer.gate.weight"), true, gate_w);

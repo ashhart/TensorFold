@@ -101,7 +101,7 @@ pub const Manifest = struct {
         const sch = getStr(obj, "schema") orelse return error.InvalidTfq5Manifest;
         if (!std.mem.eql(u8, sch, schema_version)) return error.UnsupportedTfq5Schema;
         const model_name = getStr(obj, "model_name") orelse "";
-        const num_layers: u32 = @intCast(getU64(obj, "num_layers") orelse 0);
+        const num_layers: u32 = std.math.cast(u32, getU64(obj, "num_layers") orelse 0) orelse return error.InvalidTfq5Manifest;
         const tables: ?FileEntry = if (obj.get("tables")) |tv| switch (tv) {
             .null => null,
             .object => |to| try parseFileEntry(to),
@@ -174,10 +174,12 @@ fn parsePreset(a: Allocator, name: []const u8, o: std.json.ObjectMap) !PresetEnt
             try tensor_rates.append(a, .{ .name = kv.key_ptr.*, .rate_x2 = std.math.cast(u8, r) orelse return error.InvalidTfq5Manifest });
         }
     };
+    const default_rate = std.math.cast(u8, getU64(o, "default_rate_x2") orelse 6) orelse return error.InvalidTfq5Manifest;
+    const boost = std.math.cast(u8, getU64(o, "boundary_boost_x2") orelse 0) orelse return error.InvalidTfq5Manifest;
     return .{
         .name = name,
-        .default_rate_x2 = @intCast(getU64(o, "default_rate_x2") orelse 6),
-        .boundary_boost_x2 = @intCast(getU64(o, "boundary_boost_x2") orelse 0),
+        .default_rate_x2 = default_rate,
+        .boundary_boost_x2 = boost,
         .prefer_mixed = getBool(o, "prefer_mixed") orelse false,
         .role_rates = role_rates.items,
         .tensor_rates = tensor_rates.items,
@@ -242,7 +244,9 @@ fn parseRate(a: Allocator, rate_x2: u8, r: u32, c: u32, o: std.json.ObjectMap) !
             const rv = std.math.cast(u8, asU64(rr_v.array.items[br]) orelse return error.InvalidTfq5Manifest) orelse return error.InvalidTfq5Manifest;
             if (rv < 3 or rv > 10) return error.InvalidTfq5Manifest;
             rb_rates[br] = rv;
-            acc += @as(u64, nbc) * 256 * rv;
+            const row_words = std.math.mul(u64, @as(u64, nbc) * 256, rv) catch return error.InvalidTfq5Manifest;
+            acc = std.math.add(u64, acc, row_words) catch return error.InvalidTfq5Manifest;
+            _ = std.math.mul(u64, acc, 4) catch return error.InvalidTfq5Manifest;
             rb_offs[br + 1] = asU64(ro_v.array.items[br + 1]) orelse return error.InvalidTfq5Manifest;
             if (rb_offs[br + 1] != acc) return error.InvalidTfq5Manifest;
         }
@@ -251,7 +255,7 @@ fn parseRate(a: Allocator, rate_x2: u8, r: u32, c: u32, o: std.json.ObjectMap) !
         .rate_x2 = rate_x2,
         .bpw = getF64(o, "bpw") orelse (@as(f64, @floatFromInt(rate_x2)) * 0.5),
         .snr_db = getF64(o, "snr_db") orelse 0.0,
-        .flags = @intCast(getU64(o, "flags") orelse 0),
+        .flags = std.math.cast(u32, getU64(o, "flags") orelse 0) orelse return error.InvalidTfq5Manifest,
         .per_rowblk_rate = per_rb,
         .shard = getStr(o, "shard") orelse return error.InvalidTfq5Manifest,
         .scales_byte_off = getU64(o, "scales_byte_off") orelse return error.InvalidTfq5Manifest,

@@ -354,3 +354,19 @@ test "warm prefix: ERNIE and Hy4 spanless-to-masked marker transition declines s
         try t.expectEqual(@as(u32, 1002), eng.bg_prompt[0]);
     }
 }
+
+test "warm prefix: shadow_prefill export defaults off and maps reasoning echo to dual branches" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg = warm.shadow_prefill.Config{};
+    try t.expect(!cfg.enabled);
+    const turn1 = (try json.parse(a, "[{\"role\":\"user\",\"content\":\"Hi\"}]")).ok;
+    try t.expectEqual(warm.shadow_prefill.BranchMode.stripped_think, warm.shadowBranchFor(turn1, null));
+    try t.expectEqual(warm.shadow_prefill.BranchMode.keep_reply, warm.shadowBranchFor(turn1, false));
+}
+
+test {
+    _ = @import("shadow_prefill_test.zig");
+}

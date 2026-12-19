@@ -360,3 +360,52 @@ test "pull tfq5: XXH64 corruption rejection on weights and tables" {
     const out_bad2 = try std.fs.path.join(a, &.{ fx.root, "out_bad2" });
     try std.testing.expectError(error.ChecksumMismatch, pull_tfq5.executePull(a, io, null, .{ .local = fx.root }, .{ .profile = "2.0b", .node = .{}, .dir = out_bad2 }));
 }
+
+test "pull tfq5: extreme profile specs and malformed manifest integers return errors without panic" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    for ([_][]const u8{ "1e20b", "-1e20b", "1e308b", "1e308bpw" }) |bad_rate| {
+        try std.testing.expectError(error.BadTfq5Profile, plan.parseProfileSpec(bad_rate));
+    }
+
+    const base_rate = "\"6\":{\"shard\":\"s.tffp5\",\"scales_byte_off\":0,\"scales_bytes\":2,\"words_byte_off\":0,\"words_bytes\":6144}";
+    const bad_manifests = [_][]const u8{
+        "{\"schema\":\"tfq-profiles-v1\",\"num_layers\":5000000000,\"tensors\":{\"t\":{\"R\":128,\"C\":128,\"rates\":{" ++ base_rate ++ "}}}}",
+        "{\"schema\":\"tfq-profiles-v1\",\"profiles\":{\"p\":{\"default_rate_x2\":300}},\"tensors\":{\"t\":{\"R\":128,\"C\":128,\"rates\":{" ++ base_rate ++ "}}}}",
+        "{\"schema\":\"tfq-profiles-v1\",\"profiles\":{\"p\":{\"boundary_boost_x2\":300}},\"tensors\":{\"t\":{\"R\":128,\"C\":128,\"rates\":{" ++ base_rate ++ "}}}}",
+        "{\"schema\":\"tfq-profiles-v1\",\"tensors\":{\"t\":{\"R\":128,\"C\":128,\"rates\":{\"6\":{\"flags\":5000000000,\"shard\":\"s.tffp5\",\"scales_byte_off\":0,\"scales_bytes\":2,\"words_byte_off\":0,\"words_bytes\":6144}}}}}",
+    };
+    for (bad_manifests) |bad_json| {
+        try std.testing.expectError(error.InvalidTfq5Manifest, plan.Manifest.parse(a, bad_json));
+    }
+
+    const edge_json =
+        "{\"schema\":\"tfq-profiles-v1\",\"num_layers\":4,\"profiles\":{\"boost\":{\"default_rate_x2\":200,\"boundary_boost_x2\":100}}," ++
+        "\"tensors\":{\"t\":{\"R\":128,\"C\":128,\"layer_idx\":4294967295,\"rates\":{" ++ base_rate ++ "}}}}";
+    const edge_m = try plan.Manifest.parse(a, edge_json);
+    const huge_budget = try plan.resolveAllocation(a, edge_m, "1e20g", .{});
+    try std.testing.expect(!huge_budget.budget_exceeded);
+    try std.testing.expectEqual(@as(u8, 6), huge_budget.rates[0]);
+    const boosted = try plan.resolveAllocation(a, edge_m, "boost", .{});
+    try std.testing.expectEqual(@as(u8, 6), boosted.rates[0]);
+
+    const boundary_boost_json =
+        "{\"schema\":\"tfq-profiles-v1\",\"num_layers\":4,\"profiles\":{\"boost\":{\"default_rate_x2\":200,\"boundary_boost_x2\":100}}," ++
+        "\"tensors\":{\"t\":{\"R\":128,\"C\":128,\"layer_idx\":0,\"rates\":{" ++ base_rate ++ "}}}}";
+    const bb_m = try plan.Manifest.parse(a, boundary_boost_json);
+    const bb_alloc = try plan.resolveAllocation(a, bb_m, "boost", .{});
+    try std.testing.expectEqual(@as(u8, 6), bb_alloc.rates[0]);
+
+    const huge_fixed_json =
+        "{\"schema\":\"tfq-profiles-v1\",\"tables\":{\"filename\":\"t.bin\",\"bytes\":9223372036854775807}," ++
+        "\"residuals\":[{\"filename\":\"r.bin\",\"bytes\":9223372036854775807}]," ++
+        "\"tensors\":{\"t\":{\"R\":128,\"C\":128,\"rates\":{" ++ base_rate ++ "}}}}";
+    const hf_m = try plan.Manifest.parse(a, huge_fixed_json);
+    try std.testing.expectError(error.InvalidTfq5Manifest, plan.resolveAllocation(a, hf_m, "3.0b", .{}));
+
+    var overflow_rate = edge_m.tensors[0].rates[0];
+    overflow_rate.words_byte_off = std.math.maxInt(u64) - 16;
+    try std.testing.expectError(error.InvalidTfq5Manifest, plan.planTensorRanges(a, edge_m.tensors[0], overflow_rate, .{}));
+}

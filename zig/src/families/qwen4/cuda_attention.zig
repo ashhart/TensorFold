@@ -186,3 +186,31 @@ pub fn Kernels(comptime cuda: type) type {
         }
     };
 }
+
+pub fn traceIndexed(g: anytype, layer: usize, geometry: Geometry, p: Call, z: Sizes, base_pos: usize, rows: usize, out_width: usize, views: anytype) !void {
+    try g.note(layer, "self_attn", "rotary_frequencies", views[6], 1, @max(@as(usize, 1), g.c.rotary / 2), .f32, 0);
+    try g.note(layer, "self_attn", "position_base", views[1], 1, 1, .i32, 0);
+    try g.note(layer, "self_attn", "query", views[7], rows, g.c.heads * 256, .bf16, 0);
+    var key = views[8];
+    key.offset += base_pos * g.c.kv_heads * 256 * 2;
+    try g.note(layer, "self_attn", "key", key, rows, g.c.kv_heads * 256, .bf16, 0);
+    var value = views[9];
+    value.offset += base_pos * g.c.kv_heads * 256 * 2;
+    try g.note(layer, "self_attn", "value", value, rows, g.c.kv_heads * 256, .bf16, 0);
+    try g.note(layer, "self_attn", "index_query", views[10], rows, g.c.index_heads * g.c.index_dim, .bf16, 0);
+    const plan = try @import("attention_plan.zig").Plan.init(geometry, p);
+    for (0..plan.pool_count) |i| {
+        var pooled = views[12];
+        pooled.offset += (plan.first_pool + i) * g.c.index_dim * 2;
+        try g.note(layer, "self_attn", "pooled", pooled, 1, g.c.index_dim, .bf16, (plan.first_pool + i + 1) * g.c.index_ratio - 1);
+    }
+    for (0..rows) |r| if (plan.needs_scores and plan.sparse[r] != 0) {
+        var scores = views[13];
+        scores.offset += r * z.score_stride * 4;
+        try g.note(layer, "self_attn", "scores", scores, 1, @intCast(plan.complete[r]), .f32, r);
+    };
+    try g.note(layer, "self_attn", "parts_output", views[17], rows, g.c.heads * z.chunks * 256, .f32, 0);
+    try g.note(layer, "self_attn", "parts_max", views[18], rows, g.c.heads * z.chunks, .f32, 0);
+    try g.note(layer, "self_attn", "parts_denominator", views[19], rows, g.c.heads * z.chunks, .f32, 0);
+    try g.note(layer, "self_attn", "attention", views[20], rows, out_width, .bf16, 0);
+}

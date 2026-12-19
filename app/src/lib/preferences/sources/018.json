@@ -32,5 +32,20 @@
  "Strength scales the added direction. Large values can degrade replies.",
  "The strength must be above 0 and at most {value0}.",
  "This build's TensorFold engine does not offer control vectors yet, so the engine in use cannot take one.",
- "With a control vector in force, replies are steered toward the style or topic the file encodes. Only add-style vectors are supported; the engine refuses project vectors and files it cannot validate."
+ "With a control vector in force, replies are steered toward the style or topic the file encodes. Only add-style vectors are supported; the engine refuses project vectors and files it cannot validate.",
+ "Day-0 Hugging Face fallback",
+ "Runs unsupported Day-0 Hugging Face architectures through local Python transformers when native TensorFold has no kernel for the model type. Native TensorFold models always stay on the native engine and are never downgraded.",
+ "This build's TensorFold engine does not offer Day-0 Hugging Face fallback yet.",
+ "Enable Day-0 Hugging Face Transformers fallback",
+ "In force in the loaded engine (--hf-fallback).",
+ "Enabled · Passes --hf-fallback at the next engine launch.",
+ "Off by default · Only native TensorFold models run.",
+ "Device mode",
+ "Auto-detected by the local transformers runtime ({value0}).",
+ "This provider owns a separate session history. Start a new chat with an API model to edit messages safely.",
+ "An agent named {value0} is already in this room.",
+ "Review this outcome on the Orchestrator that ran it; this Mac cannot record it.",
+ "Workspace tools run on the Orchestrator host.",
+ "Saved on remote host",
+ "{value0} on remote host"
 ]

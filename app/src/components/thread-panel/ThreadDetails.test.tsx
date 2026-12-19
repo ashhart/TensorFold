@@ -105,7 +105,7 @@ const fakeGit: GitStatus = { branch: 'main', files: [{ path: 'README.md', status
 const remoteMarkup = renderToStaticMarkup(React.createElement(ThreadDetails, { thread: baseThread, git: fakeGit, onChanged: () => {} }))
 assert.equal(gitToolsRendered, 0, 'GitToolsSection must not mount for an orchestrator-owned thread')
 assert.match(remoteMarkup, /Remote Box/)
-assert.match(remoteMarkup, /Workspace tools run on this host/)
+assert.match(remoteMarkup, /Workspace tools run on the Orchestrator host/)
 
 const remoteCard = renderToStaticMarkup(React.createElement(FilesChangedCard, { thread: baseThread, git: fakeGit, onChanged: () => {} }))
 assert.equal(remoteCard, '', 'FilesChangedCard must not render local revert/diff controls for an orchestrator-owned thread')

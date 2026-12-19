@@ -58,6 +58,25 @@ pub const PrefixSnapshot = struct {
         if (self.dspark_snap) |*ds| ds.deinit(ctx);
         self.* = .{};
     }
+
+    fn pushBufs(dst: []Buffer, len: *usize, slice: []const Buffer) void {
+        @memcpy(dst[len.*..][0..slice.len], slice);
+        len.* += slice.len;
+    }
+
+    pub fn collectDmaOperands(self: *const PrefixSnapshot, m: *const Inkling2Model, out: *[192]Buffer) []const Buffer {
+        var n: usize = 0;
+        for ([_][]const Buffer{ &self.global_k_bufs, &self.global_v_bufs, &.{ self.local_kv_buf, self.conv_hist_buf, m.conv_hist_buf }, &m.visit_k_buf, &m.visit_v_buf }) |s| pushBufs(out, &n, s);
+        if (self.dspark_snap) |ds| pushBufs(out, &n, &.{ ds.local_kv, ds.global_k, ds.global_v, ds.newest_f_buf });
+        if (m.dspark_drafter) |*dr| switch (dr.*) {
+            .dspark => |*d| {
+                pushBufs(out, &n, &d.kv_cache_bufs);
+                pushBufs(out, &n, &.{d.scratch_buf});
+            },
+            .dflash2 => |*d| pushBufs(out, &n, &d.kv_cache_bufs),
+        };
+        return out[0..n];
+    }
 };
 
 pub const SharedPrefixHeader = extern struct {

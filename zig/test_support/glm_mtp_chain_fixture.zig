@@ -41,6 +41,8 @@ const Engine = struct {
     bm: struct { logits: u64 = 9000, fnormed: u64 = 9100, ids: u64 },
     mtp_pick: ?cuda.Function,
     m: struct { glue: struct { top1: cuda.Function, top1_sums: cuda.Function } },
+    smp: @FieldType(glm.engine.Engine, "smp") = undefined,
+    prompt_out: glm.prompt_logprobs.Output = undefined,
     stream: cuda.Stream,
     waiter: struct {
         pub fn synchronize(_: @This(), s: cuda.Stream) !void {
@@ -70,6 +72,7 @@ const Engine = struct {
         e.f.syncs += 1;
         e.f.reads += 1;
         out[0] = glm.mtp_chance.pick(&e.f.words(), false).token;
+        e.f.drawn = out[0];
     }
 };
 
@@ -106,6 +109,9 @@ pub const Fixture = struct {
     id: u32 = 0,
     previous: u32 = 17,
     syncs: usize = 0,
+    scores: usize = 0,
+    drawn: u32 = 0,
+    score_words: [glm.prompt_logprobs.row_words]u32 align(16) = undefined,
     reads: usize = 0,
     checks: usize = 0,
     gathers: usize = 0,
@@ -139,6 +145,11 @@ pub const Fixture = struct {
         f.fwd = .{ .f = f };
         f.group = .{ .f = f };
         f.e = .{ .f = f, .d = &f.d, .cur = &f.cur, .pairs = .{ .d = &f.d, .ptr = @intFromPtr(&f.storage[8]), .len = 256 * 4 }, .bm = .{ .ids = @intFromPtr(&f.id) }, .mtp_pick = fun(f, 3), .m = .{ .glue = .{ .top1 = fun(f, 1), .top1_sums = fun(f, 2) } }, .stream = .{ .d = &f.d, .handle = @ptrFromInt(99) }, .group = &f.group };
+        f.e.smp.draws.logprob_rows_fn = fun(f, 4);
+        f.e.smp.full.ptr = f.e.bm.logits;
+        f.e.smp.vocab = 65536;
+        f.e.smp.tok.ptr = @intFromPtr(&f.drawn);
+        f.e.prompt_out = .{ .host = .{ .d = &f.d, .bytes = std.mem.asBytes(&f.score_words) }, .address = @intFromPtr(&f.score_words) };
         f.e.share.rank = rank;
         f.e.share.vocab = .{ .lo = rank * 32768, .hi = (rank + 1) * 32768 };
         f.e.settings.mtp_chain = on;
@@ -201,6 +212,14 @@ pub const Fixture = struct {
                 const pair_ptr = arg(u64, params, 0);
                 ptr(arg(u64, params, 2))[0] = glm_mtp_pick_host(ptr(pair_ptr), 2);
                 f.picks += 1;
+            },
+            4 => {
+                if (bx != 1024 or arg(u64, params, 0) != f.e.smp.full.ptr or arg(u32, params, 1) != f.e.smp.vocab) return 1;
+                if (arg(u64, params, 2) != @intFromPtr(&f.drawn) or f.drawn != glm.mtp_chance.pick(&f.words(), false).token) return 1;
+                if (arg(u32, params, 3) != 0 or arg(u32, params, 4) != 0 or arg(u64, params, 5) != @intFromPtr(&f.score_words)) return 1;
+                f.score_words[0] = @bitCast(@as(f32, @log(4.0)));
+                f.score_words[1] = @bitCast(@as(f32, 0));
+                f.scores += 1;
             },
             else => return 1,
         }

@@ -100,17 +100,33 @@ __device__ __forceinline__ Tfq6LaneDesc tfq6_make_lane_desc(uint32_t r2, uint32_
     return { p0, p1, 2u * static_cast<uint32_t>(kB[r2]), static_cast<uint32_t>(kBias[r2]) * 0x01010101u, f_mask, __uint_as_float(kUnit[r2]) };
 }
 
+// The words of tfq6_decode_steps_i8, loaded apart so a caller can issue several steps' loads first.
+template <uint32_t RATE_X2>
+__device__ __forceinline__ void tfq6_load_steps(const uint32_t* __restrict__ tw, uint32_t lane, uint32_t& w0, uint32_t& w1) {
+    using R = Tfq6RateTraits<RATE_X2>;
+    w0 = (R::w_tot >= 32u || lane < R::w_tot) ? __ldg(tw + lane) : 0u;
+    w1 = 0u;
+    if constexpr (R::w_tot > 32u) {
+        if (lane < (R::w_tot - 32u)) w1 = __ldg(tw + 32u + lane);
+    }
+}
+
+template <uint32_t RATE_X2>
+__device__ __forceinline__ void tfq6_decode_words_i8(uint32_t w0, uint32_t w1, uint32_t lane, uint32_t& pk_lo, uint32_t& pk_hi);
+
 // Warp-cooperative 1..2-LDG pure-ALU zero-LUT IH-4 SWAR decode (s_lo=lane, s_hi=lane+32, 0 scatter LDGs).
 template <uint32_t RATE_X2>
 __device__ __forceinline__ void tfq6_decode_steps_i8(
     const uint32_t* __restrict__ tw, uint32_t lane, uint32_t& pk_lo, uint32_t& pk_hi
 ) {
+    uint32_t w0, w1;
+    tfq6_load_steps<RATE_X2>(tw, lane, w0, w1);
+    tfq6_decode_words_i8<RATE_X2>(w0, w1, lane, pk_lo, pk_hi);
+}
+
+template <uint32_t RATE_X2>
+__device__ __forceinline__ void tfq6_decode_words_i8(uint32_t w0, uint32_t w1, uint32_t lane, uint32_t& pk_lo, uint32_t& pk_hi) {
     using R = Tfq6RateTraits<RATE_X2>;
-    uint32_t w0 = (R::w_tot >= 32u || lane < R::w_tot) ? __ldg(tw + lane) : 0u;
-    uint32_t w1 = 0u;
-    if constexpr (R::w_tot > 32u) {
-        if (lane < (R::w_tot - 32u)) w1 = __ldg(tw + 32u + lane);
-    }
 
     uint32_t b_lo = 14u + (lane + 1u) * R::kS_c;
     uint32_t widx_lo = b_lo >> 5;

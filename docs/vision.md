@@ -76,7 +76,7 @@ with urlopen(request) as response:
 Tool results (`role: "tool"`) take `image_url` parts the same way, as agents send screenshots; the model's chat
 template renders them inside the tool response.
 Remote image URLs are off by default, so a server other machines can reach never fetches URLs on a client's behalf.
-Start the server with `--vision-urls` to accept public HTTPS URLs on port 443 that serve `image/jpeg`, `image/png` or `image/webp`; plain HTTP, other ports, private, loopback, link-local and metadata addresses, file URLs and redirects to any of them are still refused.
+Start the server with `--vision-urls` to accept public HTTPS URLs on port 443 that serve `image/jpeg`, `image/png`, `image/webp`, `image/gif`, `image/bmp` or `image/tiff`; plain HTTP, other ports, private, loopback, link-local and metadata addresses, file URLs and redirects to any of them are still refused.
 For a local image, send a data URL as above.
 `stream: true` uses the usual text completion stream.
 Image output is not generated.
@@ -103,7 +103,7 @@ only.
 
 ## Limits and state
 
-Requests accept up to four JPEG, PNG or WebP images by default. `--vision-max-images N` sets a positive
+Requests accept up to four JPEG, PNG, WebP, GIF, BMP or TIFF images by default. GIFs use their first frame; BMP is uncompressed 24/32-bit and TIFF is baseline uncompressed 8-bit grayscale, RGB or RGBA. `--vision-max-images N` sets a positive
 image-count limit when serving with `--vision`, on both backends:
 
 ```bash
@@ -227,7 +227,7 @@ Route and transport bounds that stay independent of these flags:
   or a fragment; every address the host resolves to public (no private, loopback, link-local, carrier-grade NAT,
   documentation, multicast or metadata address, and for IPv6 global unicast only, without 6to4 or Teredo); TLS
   verified for the host against the system's certificates, on the address that was checked; up to 3 redirects,
-  each checked again; a declared `image/jpeg`, `image/png` or `image/webp`, uncompressed; by default 10 MiB an image
+  each checked again; a declared `image/jpeg`, `image/png`, `image/webp`, `image/gif`, `image/bmp` or `image/tiff`, uncompressed; by default 10 MiB an image
   and 20 MiB a request across data URLs and downloads (scaled by `--vision-max-image-bytes`, up to 64 MiB per image and
   128 MiB per request); 10 s a download and 30 s a request's downloads. The refusals are
   0.6.6's words; a TLS failure, like any other failed connection, is "image download failed or timed out". Host

@@ -75,6 +75,57 @@ test "FX120 ledger preserves exact successful IDs failure state and reverse rele
     try std.testing.expectEqualSlices(usize, &.{ 3, 2, 1 }, ctx.released[0..3]);
 }
 
+const OverflowLedgerContext = struct {
+    created: usize = 0,
+    released: [264]usize = undefined,
+    release_count: usize = 0,
+
+    pub fn compileSource(self: *@This(), _: []const u8, _: u8) !LedgerTestResource {
+        self.created += 1;
+        return .{ .id = self.created };
+    }
+    pub fn release(self: *@This(), resource: LedgerTestResource) void {
+        self.released[self.release_count] = resource.id;
+        self.release_count += 1;
+    }
+};
+
+test "ledger full refuses optional resource by dropping it instead of asserting" {
+    const L = Ledger(*OverflowLedgerContext, LedgerTestResource, LedgerTestResource);
+    var ctx = OverflowLedgerContext{};
+    var own = L{ .ctx = &ctx };
+    for (0..L.capacity) |_| _ = try own.compile("source", @as(u8, 0));
+    try std.testing.expect(own.optional(.{ .id = 999 }) == null);
+    try std.testing.expectEqual(L.capacity, own.len);
+    try std.testing.expectEqual(@as(usize, 1), ctx.release_count);
+    try std.testing.expectEqual(@as(usize, 999), ctx.released[0]);
+    own.release();
+    try std.testing.expectEqual(L.capacity + 1, ctx.release_count);
+    for (0..L.capacity) |i| try std.testing.expectEqual(L.capacity - i, ctx.released[1 + i]);
+}
+
+test "ledger full returns LedgerFull and drops direct library and pipeline acquisitions" {
+    const L = Ledger(*OverflowLedgerContext, LedgerTestResource, LedgerTestResource);
+    var ctx = OverflowLedgerContext{};
+    var own = L{ .ctx = &ctx };
+    try std.testing.expect(own.hasRoom(L.capacity));
+    try std.testing.expect(!own.hasRoom(L.capacity + 1));
+    for (0..L.capacity - 1) |_| _ = try own.compile("source", @as(u8, 0));
+    try std.testing.expect(own.hasRoom(1));
+    try std.testing.expect(!own.hasRoom(2));
+    _ = try own.compile("last", @as(u8, 0));
+    try std.testing.expect(own.hasRoom(0));
+    try std.testing.expect(!own.hasRoom(1));
+    try std.testing.expectError(error.LedgerFull, own.library(.{ .id = 901 }));
+    try std.testing.expectError(error.LedgerFull, own.pipeline(.{ .id = 902 }));
+    try std.testing.expectEqual(L.capacity, own.len);
+    try std.testing.expectEqual(@as(usize, 2), ctx.release_count);
+    try std.testing.expectEqualSlices(usize, &.{ 901, 902 }, ctx.released[0..2]);
+    own.release();
+    try std.testing.expectEqual(L.capacity + 2, ctx.release_count);
+    for (0..L.capacity) |i| try std.testing.expectEqual(L.capacity - i, ctx.released[2 + i]);
+}
+
 /// Resources a context hands out; `ctx.release(r)` when the context defines it, otherwise `r.deinit()`.
 pub fn Ledger(comptime Ctx: type, comptime Library: type, comptime Pipeline: type) type {
     return struct {
@@ -86,38 +137,48 @@ pub fn Ledger(comptime Ctx: type, comptime Library: type, comptime Pipeline: typ
         held: [capacity]Held = undefined,
         len: usize = 0,
 
-        fn keep(l: *Self, h: Held) void {
-            std.debug.assert(l.len < capacity);
+        fn keep(l: *Self, h: Held) error{LedgerFull}!void {
+            if (l.len >= capacity) return error.LedgerFull;
             l.held[l.len] = h;
             l.len += 1;
         }
 
-        pub fn library(l: *Self, lib: Library) Library {
-            l.keep(.{ .library = lib });
+        pub fn hasRoom(l: *const Self, count: usize) bool {
+            return count <= capacity -| l.len;
+        }
+
+        pub fn library(l: *Self, lib: Library) error{LedgerFull}!Library {
+            l.keep(.{ .library = lib }) catch |err| {
+                l.drop(lib);
+                return err;
+            };
             return lib;
         }
 
-        pub fn pipeline(l: *Self, p: Pipeline) Pipeline {
-            l.keep(.{ .pipeline = p });
+        pub fn pipeline(l: *Self, p: Pipeline) error{LedgerFull}!Pipeline {
+            l.keep(.{ .pipeline = p }) catch |err| {
+                l.drop(p);
+                return err;
+            };
             return p;
         }
 
-        /// A pipeline that may be absent (an optional kernel): kept only when made.
+        /// A pipeline that may be absent (an optional kernel): kept only when made and room exists.
         pub fn optional(l: *Self, p: ?Pipeline) ?Pipeline {
-            if (p) |made| _ = l.pipeline(made);
-            return p;
+            const made = p orelse return null;
+            return l.pipeline(made) catch null;
         }
 
         /// A mandatory library compiled through the context and kept.
         pub fn compile(l: *Self, source: []const u8, precision: anytype) !Library {
             if (l.len >= capacity) return error.LedgerFull;
-            return l.library(try l.ctx.compileSource(source, precision));
+            return try l.library(try l.ctx.compileSource(source, precision));
         }
 
         /// A mandatory pipeline made through the context and kept.
         pub fn make(l: *Self, lib: Library, name: []const u8) !Pipeline {
             if (l.len >= capacity) return error.LedgerFull;
-            return l.pipeline(try l.ctx.makePipeline(lib, name));
+            return try l.pipeline(try l.ctx.makePipeline(lib, name));
         }
 
         /// An optional pipeline: null when the context cannot make it, kept when it can.

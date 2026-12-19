@@ -4,6 +4,8 @@ import * as providerAccounts from '../../lib/provider-accounts'
 import * as turnStats from '../../lib/turn-stats-line'
 import * as modelPicker from '../../lib/model-picker'
 import * as favorites from '../../lib/favorite-models'
+import * as format from '../../lib/engine-format'
+import * as memoryFit from '../../lib/memory-fit'
 import { isExternalProvider } from '../../../shared/provider-trust'
 import { find, harness, jsx, load } from '../reading/reading-test-harness'
 
@@ -15,11 +17,14 @@ Object.defineProperty(globalThis, 'requestAnimationFrame', { configurable: true,
 
 try {
   const hooks = harness()
+  const { MemoryFitBadge } = load('src/components/models/MemoryFitBadge.tsx', {
+    'react/jsx-runtime': jsx, clsx, '../../lib/engine-format': format, '../../lib/memory-fit': memoryFit,
+  })
   const { ModelPickerMenu } = load('src/components/composer/ModelPickerMenu.tsx', {
     react: hooks.hooks, 'react/jsx-runtime': jsx, clsx, '../../lib/icons': { Icon: 'icon' }, '../../../shared/provider-trust': { isExternalProvider },
     '../../lib/ipc': { api: { platform: 'darwin' } }, '../ui': { Menu: 'menu-fixture' }, '../../lib/provider-accounts': providerAccounts,
     '../../lib/provider-usage': { modelUsageLabel: () => null }, '../../lib/provider-model-metadata': { effortDisplayLabel: () => '', providerEffortOptions: () => [], providerIconName: () => 'cpu' },
-    './UsagePill': { UsagePill: 'usage-pill' }, './RateLimitBar': { RateLimitBar: 'rate-limit-bar' }, '../models/EngineStatus': { EngineDot: 'engine-dot' },
+    './UsagePill': { UsagePill: 'usage-pill' }, './RateLimitBar': { RateLimitBar: 'rate-limit-bar' }, '../models/EngineStatus': { EngineDot: 'engine-dot' }, '../models/MemoryFitBadge': { MemoryFitBadge },
     '../../lib/store': { useStore: (selector: any) => selector({ setView() {} }) }, '../../lib/learning': { useLearning: () => ({ snapshot: null }), learningBusy: () => false },
     '../../lib/engine': { useEngine: () => ({ snapshot: engine }) }, '../../lib/turn-stats-line': turnStats, '../../lib/model-picker': modelPicker,
     '../../lib/favorite-models': { ...favorites, useFavoriteModels: () => ({ favorites: [], ready: true, error: null, isFavorite: () => false, toggle() {} }) },

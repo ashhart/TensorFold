@@ -314,7 +314,10 @@ pub fn uploadMoePathSlice(
     count: u32,
 ) !OwnedMoeLayer {
     var f = try std.Io.Dir.cwd().openFile(io, path, .{});
-    defer f.close(io);
+    defer {
+        @import("file_cache.zig").drop(f);
+        f.close(io);
+    }
     const len: usize = std.math.cast(usize, (try f.stat(io)).size) orelse return error.InvalidTfq6Shard;
     var map = try std.Io.File.MemoryMap.create(io, f, .{ .len = len, .protection = .{ .read = true, .write = false }, .populate = false });
     defer map.destroy(io);

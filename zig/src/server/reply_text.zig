@@ -9,11 +9,12 @@ pub const Markers = struct { open: []const u8, close: []const u8, optional: bool
 pub const think_markers: Markers = .{ .open = "", .close = "</think>" };
 /// MiniMax-M3's adaptive thinking: the reply writes `<mm:think>...</mm:think>` itself, or `</mm:think>` alone.
 pub const mm_markers: Markers = .{ .open = "", .close = "</mm:think>" };
-/// The opener a reply writes itself when its template leaves the think block to it (Kolibri 1's and MiniMax-M3's do).
+/// Mistral 5 Tekken v15 thinking: the reply writes `[THINK]...[/THINK]` itself.
+pub const mistral_markers: Markers = .{ .open = "", .close = "[/THINK]" };
+/// Opener written by a reply when its template leaves thinking open (Kolibri 1, MiniMax-M3, Mistral 5).
 const think_open = "<think>";
-
 fn openerOf(m: Markers) []const u8 {
-    return if (std.mem.eql(u8, m.close, mm_markers.close)) "<mm:think>" else think_open;
+    return if (std.mem.eql(u8, m.close, mm_markers.close)) "<mm:think>" else if (std.mem.eql(u8, m.close, mistral_markers.close)) "[THINK]" else think_open;
 }
 pub const channel_markers: Markers = .{ .open = "<|channel>thought", .close = "<channel|>" };
 /// (opener, closer) of a tool call's markup: Qwen's, Gemma 4's, DeepSeek-V4's DSML block, LFM2's, V4.1's spaced DSML.
@@ -35,10 +36,12 @@ pub const shared_openers: Openers = .{ .calls = &calls, .leads = &leads };
 const mm_calls = calls ++ [_][2][]const u8{.{ "]<]minimax[>[<tool_call>", "]<]minimax[>[</tool_call>" }};
 const mm_leads = leads ++ [_][]const []const u8{&.{}};
 const mm_openers: Openers = .{ .calls = &mm_calls, .leads = &mm_leads };
-
-/// The openers for a server's markers: MiniMax-M3's block only where the markers are MiniMax-M3's.
+/// Mistral 5 servers also watch `[TOOL_CALLS]`, rewritten to `<tool_call>` by tool_mistral.zig.
+const mistral_calls = calls ++ [_][2][]const u8{.{ "[TOOL_CALLS]", "\x00" }};
+const mistral_openers: Openers = .{ .calls = &mistral_calls, .leads = &mm_leads };
+/// The openers for a server's markers: family-specific blocks only where those markers are active.
 pub fn openersOf(m: Markers) Openers {
-    return if (std.mem.eql(u8, m.close, mm_markers.close)) mm_openers else shared_openers;
+    return if (std.mem.eql(u8, m.close, mm_markers.close)) mm_openers else if (std.mem.eql(u8, m.close, mistral_markers.close)) mistral_openers else shared_openers;
 }
 
 /// Whether the text after an opener is a call's payload, may still become one, or is prose that names the opener.

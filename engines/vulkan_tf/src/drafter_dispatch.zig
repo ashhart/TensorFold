@@ -14,6 +14,7 @@ const Pipeline = drafter.Pipeline;
 const ceilDiv = drafter.ceilDiv;
 
 pub fn dispatchQ4(self: *const DFlashDrafter, enc: *gpu.Encoder, x_ref: BufferRef, lw: LinearWeight, y_ref: BufferRef, rows: u32, x_f16_ready: bool) DispatchResult {
+    if (rows == 0) return .{};
     if (lw.kind == .qk4) {
         const tier = self.selectQk4Tier(rows);
         switch (tier) {
@@ -124,6 +125,7 @@ pub fn dispatchTargetHeadSlice(
     row_count: u32,
     x_f16_ready: bool,
 ) DispatchResult {
+    if (rows == 0 or row_count == 0) return .{};
     const lm = self.target.w.lm_head;
     const k: usize = lm.k;
     const rs: usize = row_start;

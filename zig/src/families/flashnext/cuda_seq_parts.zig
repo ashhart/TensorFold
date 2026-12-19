@@ -43,18 +43,23 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return b;
         }
 
-        /// Drains the engine stream before destroying a held decode graph; skips draining when none is held.
-        fn clearRoundGraph(e: *Engine) !void {
-            if (e.round_graph.exec == null) return;
+        /// Drains the engine stream before destroying held decode/window graphs; skips drain when none are held.
+        fn clearGraphs(e: *Engine) !void {
+            const held_round = e.round_graph.exec != null;
+            const held_win = e.graphs.hasHeld();
+            if (!held_round and !held_win) return;
             const d = cuda.keyed_graph.drain(e.stream.*);
-            if (d.drained) e.round_graph.clear();
+            if (d.drained) {
+                if (held_round) e.round_graph.clear();
+                if (held_win) e.graphs.clear(e.gpa);
+            }
             if (d.err) |err| return err;
         }
 
         /// A contiguous sequence whose fixed buffers are views of `block` and KV caches are views of `kv_block`.
         pub fn newSeqInWithKv(e: *Engine, cap: usize, block: cuda.DeviceBuffer, kv_block: cuda.DeviceBuffer) !Seq {
             if (block.len < seqPartsBytes(e.heads) or kv_block.len < kvPartsBytes(cap, e.heads)) return error.UnexpectedTensor;
-            try clearRoundGraph(e);
+            try clearGraphs(e);
             if (cap == 0 or cap > prompt.max_tokens) return error.UnexpectedTensor;
             _ = try prompt.seqBytesPaged(cap, 0, e.heads);
             var seq: Seq = .{
@@ -101,7 +106,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// A contiguous sequence whose fixed buffers are views of `block`.
         pub fn newSeqIn(e: *Engine, cap: usize, block: cuda.DeviceBuffer) !Seq {
             if (block.len < seqPartsBytes(e.heads)) return error.UnexpectedTensor;
-            try clearRoundGraph(e);
+            try clearGraphs(e);
             if (cap == 0 or cap > prompt.max_tokens) return error.UnexpectedTensor;
             _ = try prompt.seqBytesPaged(cap, 0, e.heads);
             var seq: Seq = .{

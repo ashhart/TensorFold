@@ -20,11 +20,15 @@ const pick_rule = "picks by fp32 logit + bias, larger first, ties to the lower i
 const score_rule = "picks by fp32 sigmoid(logit) + bias, larger first, ties to the lower id, a NaN never picked; weights the score";
 
 /// A routing's fixed form; shape: rows, experts (n), top-k (k). score: sigmoid + bias ranked (plant: the logit form).
-pub const Route = struct { name: []const u8, shared: bool, normalize: bool = false, scale: f32 = 1, warp: bool, score: bool = false, shared_slots: usize = 1, plant: bool = false, groups: usize = 1, keep: usize = 1, experts: usize = 0, high: bool = false }; // high: the highest of equal groups kept (planted)
+pub const Route = struct { name: []const u8, shared: bool, normalize: bool = false, scale: f32 = 1, warp: bool, score: bool = false, shared_slots: usize = 1, plant: bool = false, groups: usize = 1, keep: usize = 1, experts: usize = 0, high: bool = false, groups_row: bool = false }; // high: the highest of equal groups kept (planted)
 
 const nemotron: []const c.Shape = &.{ .{ .rows = 16, .n = 128, .k = 6 }, .{ .rows = 300, .n = 128, .k = 6 } };
 const bolt: []const c.Shape = &.{ .{ .rows = 16, .n = 496, .k = 9 }, .{ .rows = 300, .n = 496, .k = 9 } };
-const ling: []const c.Shape = &.{ .{ .rows = 16, .n = 512, .k = 8 }, .{ .rows = 300, .n = 512, .k = 8 } };
+/// Ling: 1 and 8 rows take the row form (moe_glue.row_form_rows), 16 and 300 the warp form.
+const ling: []const c.Shape = &.{
+    .{ .rows = 1, .n = 512, .k = 8 },  .{ .rows = 8, .n = 512, .k = 8 },
+    .{ .rows = 16, .n = 512, .k = 8 }, .{ .rows = 300, .n = 512, .k = 8 },
+};
 const groups256: []const c.Shape = &.{ .{ .rows = 16, .n = 256, .k = 8 }, .{ .rows = 300, .n = 256, .k = 8 } };
 
 pub const routes = [_]Route{
@@ -34,16 +38,17 @@ pub const routes = [_]Route{
     .{ .name = "cuda moe top-k tf_moe_topk_sigmoid_score_warp_128 (Nemotron: 128 experts, top 6 normalized x2.5 + 2 shared)", .shared = true, .shared_slots = 2, .normalize = true, .scale = 2.5, .warp = true, .score = true },
     .{ .name = "cuda moe top-k tf_moe_topk_sigmoid_score_warp (Bolt: 496 experts, top 9 normalized x2.5)", .shared = false, .normalize = true, .scale = 2.5, .warp = true, .score = true },
     .{ .name = "control: score top-k ranking logit + bias (tf_moe_topk_sigmoid_warp)", .shared = false, .normalize = true, .scale = 2.5, .warp = true, .score = true, .plant = true },
-    .{ .name = "cuda moe top-k tf_moe_topk_sigmoid_score_groups (Ling-3.1: 512 experts, 4 of 8 groups, top 8 normalized x2.5 + shared)", .shared = true, .normalize = true, .scale = 2.5, .warp = true, .score = true, .groups = 8, .keep = 4, .experts = 512 },
+    .{ .name = "cuda moe top-k tf_moe_topk_sigmoid_score_groups, and _row up to 8 rows (512 experts, 4 of 8 groups, top 8 x2.5 + shared)", .shared = true, .normalize = true, .scale = 2.5, .warp = true, .score = true, .groups = 8, .keep = 4, .experts = 512, .groups_row = true },
     .{ .name = "cuda moe top-k tf_moe_topk_sigmoid_score_groups (256 experts, 4 of 8 groups, top 8 normalized x2.5 + shared)", .shared = true, .normalize = true, .scale = 2.5, .warp = true, .score = true, .groups = 8, .keep = 4, .experts = 256 },
     .{ .name = "control: group-limited top-k ranking every group (tf_moe_topk_sigmoid_score_warp)", .shared = true, .normalize = true, .scale = 2.5, .warp = true, .score = true, .plant = true, .groups = 8, .keep = 4, .experts = 512 },
-    .{ .name = "control: group-limited top-k keeping the highest of equal groups (tf_ctl_moe_topk_score_groups_high)", .shared = true, .normalize = true, .scale = 2.5, .warp = true, .score = true, .groups = 8, .keep = 4, .experts = 512, .high = true },
+    .{ .name = "control: group-limited top-k keeping the highest of equal groups (tf_ctl_moe_topk_score_groups_high)", .shared = true, .normalize = true, .scale = 2.5, .warp = true, .score = true, .groups = 8, .keep = 4, .experts = 512, .high = true, .groups_row = true },
 };
 
 pub fn topkSpec(r: Route) c.Spec {
     const served: []const c.Shape = if (r.groups > 1) (if (r.experts == 512) ling else groups256) else if (r.score) (if (r.shared or r.plant) nemotron else bolt) else if (!r.warp) &.{ .{ .rows = 16, .n = 4096, .k = 64 }, .{ .rows = 33, .n = 513, .k = 6 } } else if (r.normalize) &.{ .{ .rows = 16, .n = 256, .k = 8 }, .{ .rows = 300, .n = 256, .k = 8 } } else &.{ .{ .rows = 16, .n = 384, .k = 6 }, .{ .rows = 300, .n = 384, .k = 6 } };
     const tiles: [3]c.Tile = if (r.warp) .{ .{ .size = 8 }, .{ .size = 32, .min = 8 }, .{} } else .{ .{}, .{ .size = 256, .min = 513 }, .{} };
-    return .{ .name = r.name, .accum = .none, .depth = noSums, .out = .raw, .nan = .{ .stated = if (r.score) score_rule else pick_rule }, .tiles = tiles, .served = served };
+    const replaces: ?[]const u8 = if (r.groups_row) "tf_moe_topk_sigmoid_score_groups at the same rows, bit for bit" else null;
+    return .{ .name = r.name, .accum = .none, .depth = noSums, .out = .raw, .replaces = replaces, .nan = .{ .stated = if (r.score) score_rule else pick_rule }, .tiles = tiles, .served = served };
 }
 
 pub const TopK = struct {
@@ -83,7 +88,7 @@ pub const TopK = struct {
     fn form(self: *const TopK) glue.Route {
         const r = self.route;
         const grouped = r.plant and r.groups > 1; // the group plant runs the ungrouped score form
-        return .{ .experts = self.shape.n, .topk = self.shape.k, .shared = r.shared, .normalize = r.normalize, .scale = r.scale, .score = r.score and (!r.plant or grouped), .shared_slots = r.shared_slots, .groups = if (r.plant) 1 else r.groups, .keep = if (r.plant) 1 else r.keep };
+        return .{ .experts = self.shape.n, .topk = self.shape.k, .shared = r.shared, .normalize = r.normalize, .scale = r.scale, .score = r.score and (!r.plant or grouped), .shared_slots = r.shared_slots, .groups = if (r.plant) 1 else r.groups, .keep = if (r.plant) 1 else r.keep, .groups_row = r.groups_row and !r.plant };
     }
 
     pub fn prepare(self: *TopK, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
@@ -100,6 +105,7 @@ pub const TopK = struct {
         if (self.route.high and self.ctl == null) {
             var m = self.g.*;
             m.topk_groups_fn = try self.g.mod.function("tf_ctl_moe_topk_score_groups_high");
+            m.topk_groups_row_fn = try self.g.mod.function("tf_ctl_moe_topk_score_groups_row_high");
             self.ctl = m;
         }
         const ne = shape.n;
@@ -147,6 +153,9 @@ pub const TopK = struct {
             if (self.route.groups == 1) return null;
             const s = self.shape;
             if (!g.quiet) std.debug.print("INFO {t} {s}: {d}x{d}x{d}, {t} fill: {d} of {d} rows skipped (near-tied group cut), {d} exact group ties checked\n", .{ at, self.route.name, s.rows, s.n, s.k, self.fill, self.near, s.rows, self.ties });
+            if (self.route.groups_row and glue.rowForm(self.form(), s.rows)) {
+                if (try self.sameAsWarp()) |why| return why;
+            }
             return self.cutRows();
         }
         const a = self.rig.gpu.gpa;
@@ -261,6 +270,22 @@ pub const TopK = struct {
         try self.fns().topk(self.rig.s, self.dev[0] + m * s.n * 4, self.dev[1], self.form(), self.dev[2] + m * row, self.dev[3] + m * row, s.rows - m);
         const at = std.mem.indexOfDiff(u8, whole, try self.rig.outputBytes()) orelse return null;
         return try std.fmt.bufPrint(&self.msg, "rows {d} and {d} as two calls: byte {d} differs from one call of {d}", .{ m, s.rows - m, at, s.rows });
+    }
+
+    /// Exact byte equality against the baseline warp kernel at the same rows (zero tolerance, zero skipped rows).
+    fn sameAsWarp(self: *TopK) !?[]const u8 {
+        const s = self.shape;
+        const a = self.rig.gpu.gpa;
+        const whole = try a.dupe(u8, try self.rig.outputBytes());
+        defer a.free(whole);
+        const row = self.slots() * 4;
+        for (self.dev[2..4]) |p| try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = p, .len = s.rows * row }).fill8(0xff, self.rig.s.handle);
+        var warp = self.form();
+        warp.groups_row = false;
+        try self.g.topk(self.rig.s, self.dev[0], self.dev[1], warp, self.dev[2], self.dev[3], s.rows);
+        try self.rig.s.synchronize();
+        const at = std.mem.indexOfDiff(u8, whole, try self.rig.outputBytes()) orelse return null;
+        return try std.fmt.bufPrint(&self.msg, "row form vs warp baseline ({d} rows): byte {d} differs", .{ s.rows, at });
     }
 };
 

@@ -3,7 +3,7 @@ import { find, harness, jsx, load, settle } from './reading/reading-test-harness
 
 const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
 const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
-const listeners = new Map<string, (event: any) => void>()
+const listeners = new Map<string, (event?: any) => void>()
 Object.defineProperty(globalThis, 'document', { configurable: true, value: { body: {}, querySelector: () => null, getElementById: () => null } })
 Object.defineProperty(globalThis, 'window', { configurable: true, value: {
   addEventListener: (name: string, callback: any) => listeners.set(name, callback),

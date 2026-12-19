@@ -12,6 +12,8 @@ import * as turnStats from '../../lib/turn-stats-line'
 let uiLocale = 'en'
 import * as modelPicker from '../../lib/model-picker'
 import * as favorites from '../../lib/favorite-models'
+import * as format from '../../lib/engine-format'
+import * as memoryFit from '../../lib/memory-fit'
 import { isExternalProvider } from '../../../shared/provider-trust'
 import type { Provider, EngineSnapshot } from '../../lib/types'
 
@@ -30,13 +32,17 @@ let cursor = 0, slots: any[] = []
 let preferenceOwner: string | null = null
 let picked: any[] = [], closes = 0, preferenceError: string | null = null
 const jsx = { jsx: (type: any, props: any, key: any) => React.createElement(type, { ...props, ...(key == null ? {} : { key }) }), jsxs: (type: any, props: any, key: any) => React.createElement(type, { ...props, ...(key == null ? {} : { key }) }), Fragment: React.Fragment }
+const badgeMod = { exports: {} as any }
+const badgeImports: Record<string, any> = { 'react/jsx-runtime': jsx, clsx: { default: clsx }, '../../lib/engine-format': format, '../../lib/memory-fit': memoryFit }
+new Function('require', 'module', 'exports', ts.transpileModule(readFileSync(path.join(__dirname, '../models/MemoryFitBadge.tsx'), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText)((id: string) => { assert.ok(id in badgeImports, id); return badgeImports[id] }, badgeMod, badgeMod.exports)
+const { MemoryFitBadge } = badgeMod.exports
 const imports: Record<string, any> = {
   '../bots/BotComposerSettings': { useBotComposerSettings: () => undefined },
   '../../lib/preferences/useAuthoredText': { useAuthoredText: () => uiLocale === 'en' ? fixtureText : (source: string, params = {}) => authoredText(uiLocale, source, params) },
   react: { useEffect() {}, useId: () => 'picker-fixture', useState(initial: any) { const index = cursor++; if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial; return [slots[index], (value: any) => { slots[index] = typeof value === 'function' ? value(slots[index]) : value }] }, useRef(initial: any) { const index = cursor++; if (!(index in slots)) slots[index] = { current: initial }; return slots[index] } },
   'react/jsx-runtime': jsx, clsx: { default: clsx }, '../../lib/icons': { Icon: () => null }, '../../../shared/provider-trust': { isExternalProvider }, '../ui': { Menu: 'menu-fixture' },
   '../../lib/provider-accounts': providerAccounts, '../../lib/provider-usage': { modelUsageLabel: () => null }, '../../lib/provider-model-metadata': { providerIconName: () => 'cpu' },
-  './UsagePill': { UsagePill: () => null }, './RateLimitBar': { RateLimitBar: () => null }, '../models/EngineStatus': { EngineDot: () => null },
+  './UsagePill': { UsagePill: () => null }, './RateLimitBar': { RateLimitBar: () => null }, '../models/EngineStatus': { EngineDot: () => null }, '../models/MemoryFitBadge': { MemoryFitBadge },
   '../../lib/store': { useStore: (selector: any) => selector({ setView() {} }) }, '../../lib/learning': { useLearning: () => ({ snapshot: null }), learningBusy: () => false },
   '../../lib/engine': { useEngine: () => ({ snapshot: engine }) }, '../../lib/ipc': { api: { platform: 'darwin' } }, '../../lib/turn-stats-line': turnStats, '../../lib/model-picker': modelPicker,
   '../../lib/favorite-models': { ...favorites, useFavoriteModels(owner: string | null) { preferenceOwner = owner; const current = preference.get(); return { favorites: current, ready: true, error: preferenceError,

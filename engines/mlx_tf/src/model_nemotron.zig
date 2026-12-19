@@ -4,9 +4,6 @@ const ArgmaxParams = owner_mod.ArgmaxParams;
 const AttnFlashParams = owner_mod.AttnFlashParams;
 const Buffer = owner_mod.Buffer;
 const GateParams = owner_mod.GateParams;
-const MambaConvParams = owner_mod.MambaConvParams;
-const MambaNormParams = owner_mod.MambaNormParams;
-const MambaSsmParams = owner_mod.MambaSsmParams;
 const Model = owner_mod.Model;
 const MoeBatchedParams = owner_mod.MoeBatchedParams;
 const MoeBucketParams = owner_mod.MoeBucketParams;
@@ -85,65 +82,20 @@ pub const Methods = struct {
                     self.dispatchQk(&enc, self.normed_buf.view(0), lw.mamba.in_proj, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, 1);
                     enc.barrier();
 
-                    enc.setPipeline(self.p.mamba2_conv_silu.?);
-                    enc.setBuffer(self.proj_big_buf, 0, 0);
-                    enc.setRef(lw.mamba.conv_weight, 1);
-                    enc.setRef(lw.mamba.conv_bias, 2);
-                    enc.setRef(h_in_ref, 3);
-                    enc.setBuffer(self.mamba_conv_out_buf, 0, 4);
-                    enc.setRef(h_out_ref, 5);
-                    enc.setValue(MambaConvParams{
-                        .rows = rows,
-                        .inter_dim = mamba_inter,
-                        .conv_dim = mamba_conv,
-                        .in_proj_stride = mamba_in_stride,
-                        .commit_hist = if (commit_immediately) 1 else 0,
-                    }, 6);
-                    enc.dispatchThreads(.{ .width = mamba_conv, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
-                    enc.barrier();
-
-                    enc.setPipeline(self.p.mamba2_ssm_scan.?);
-                    enc.setBuffer(self.mamba_conv_out_buf, 0, 0);
-                    enc.setBuffer(self.proj_big_buf, 0, 1);
-                    enc.setRef(lw.mamba.a_log, 2);
-                    enc.setRef(lw.mamba.dt_bias, 3);
-                    enc.setRef(lw.mamba.d_skip, 4);
-                    enc.setRef(st_ref, 5);
-                    enc.setBuffer(self.mamba_ssm_out_buf, 0, 6);
-                    enc.setValue(MambaSsmParams{
-                        .rows = rows,
-                        .num_heads = @intCast(c.mamba_num_heads),
-                        .head_dim = @intCast(c.mamba_head_dim),
-                        .n_groups = @intCast(c.mamba_n_groups),
-                        .d_state = @intCast(c.ssm_state_size),
-                        .conv_dim = mamba_conv,
-                        .in_proj_stride = mamba_in_stride,
-                        .dt_offset = mamba_inter + mamba_conv,
-                        .commit_state = if (commit_immediately) 1 else 0,
-                        .dt_min = c.dt_min,
-                        .dt_max = c.dt_max,
-                    }, 7);
-                    enc.dispatchGroups(.{ .width = c.mamba_num_heads, .height = c.mamba_head_dim / 4, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
-                    enc.barrier();
-
-                    enc.setPipeline(self.p.mamba2_norm_gate_sums.?);
-                    enc.setBuffer(self.mamba_ssm_out_buf, 0, 0);
-                    enc.setBuffer(self.proj_big_buf, 0, 1);
-                    enc.setRef(lw.mamba.mamba_norm, 2);
-                    enc.setBuffer(self.act_buf, 0, 3);
-                    enc.setBuffer(self.sums_buf, 0, 4);
-                    enc.setValue(MambaNormParams{
-                        .rows = rows,
-                        .inter_dim = mamba_inter,
-                        .n_groups = @intCast(c.mamba_n_groups),
-                        .group_size = @intCast(c.mambaInterDim() / c.mamba_n_groups),
-                        .in_proj_stride = mamba_in_stride,
-                        .sums_stride = norm_sums_stride,
-                        .eps = c.rms_eps,
-                    }, 5);
-                    enc.dispatchGroups(.{ .width = c.mamba_n_groups, .height = rows, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
-                    enc.barrier();
-
+                    @import("model_mamba2.zig").dispatchRecurrence(
+                        self,
+                        &enc,
+                        lw.mamba,
+                        h_in_ref,
+                        h_out_ref,
+                        st_ref,
+                        rows,
+                        mamba_inter,
+                        mamba_conv,
+                        mamba_in_stride,
+                        norm_sums_stride,
+                        commit_immediately,
+                    );
                     self.dispatchQk(&enc, self.act_buf.view(0), lw.mamba.out_proj, self.sums_buf.view(0), self.delta_buf.view(0), rows, 1);
                     enc.barrier();
                 },

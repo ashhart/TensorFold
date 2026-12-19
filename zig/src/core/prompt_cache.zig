@@ -176,7 +176,7 @@ pub const Store = struct {
     pub const keepBornFrame = images.keepBornFrame;
 
     pub fn init(gpa: Allocator, family: Snapshots, rules: Rules, budget: u64) Store {
-        return .{ .gpa = gpa, .family = family, .rules = rules, .budget = budget, .eviction = @import("prompt_cache_decay.zig").fromEnv() };
+        return .{ .gpa = gpa, .family = family, .rules = @import("prompt_message_starts.zig").configured(rules), .budget = budget, .eviction = @import("prompt_cache_decay.zig").fromEnv() };
     }
 
     pub fn deinit(s: *Store) void {
@@ -237,7 +237,7 @@ pub const Store = struct {
         for (s.entries.items) |e| if (e.saved == saved and !e.expired and e.borrowers > 0) return true;
         return false;
     }
-
+    pub const forgetPrefix = @import("prompt_forget.zig").forget;
     pub const expired = lifetime.expired;
     pub const collectExpired = lifetime.collect;
     pub const release = lifetime.release;

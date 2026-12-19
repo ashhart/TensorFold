@@ -3,9 +3,11 @@ import { pullPercent } from './engine-format'
 import type { PullProgress } from './types'
 
 const GB = 1_000_000_000
-const pull = (receivedBytes: number, totalBytes: number | null, state: PullProgress['state'] = 'running'): PullProgress => ({
-  repo: 'Fixture/Model', revision: null, state, phase: '', receivedBytes, totalBytes, lastLine: null, message: null, startedAt: 0, finishedAt: null,
-})
+function pull(receivedBytes: number, totalBytes: number | null, state: PullProgress['state'] = 'running'): PullProgress {
+  return {
+    repo: 'Fixture/Model', revision: null, state, phase: '', receivedBytes, totalBytes, lastLine: null, message: null, startedAt: 0, finishedAt: null,
+  }
+}
 
 // pull_percent_never_reports_100_before_the_last_byte: 200 MB of a 40 GB download are still missing.
 {

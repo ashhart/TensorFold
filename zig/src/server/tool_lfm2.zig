@@ -110,7 +110,7 @@ fn pythonCalls(
 ) Allocator.Error!bool {
     while (true) {
         const name = p.name();
-        if (name.len == 0 or !p.eat('(')) return false;
+        if (!safeName(name) or !p.eat('(')) return false;
         const tool = schemas.get(try std.ascii.allocLowerString(a, name)) orelse return false;
         const args = (try arguments(a, p, schemas, name, tool.properties.keys())) orelse return false;
         if (!try tool_schema.valid(a, .{ .object = args }, tool.root)) return false;
@@ -130,16 +130,16 @@ fn push(a: Allocator, list: *std.ArrayList([]const u8), name: []const u8, args: 
     try list.append(a, out.items);
 }
 
-/// One call as a DSML invoke, its arguments in order.
+fn safeName(text: []const u8) bool {
+    return text.len > 0 and std.mem.indexOfScalar(u8, text, '"') == null and std.mem.indexOf(u8, text, "\u{ff5c}DSML\u{ff5c}") == null;
+}
+
+/// One call as a DSML invoke, its arguments in order as ASCII JSON so decoded text cannot inject markup.
 fn invoke(a: Allocator, out: *std.ArrayList(u8), name: []const u8, args: *json.Object) Allocator.Error!void {
     try out.print(a, "\n<\u{ff5c}DSML\u{ff5c}invoke name=\"{s}\">", .{name});
     for (args.keys(), args.values()) |k, v| {
-        if (v == .string) {
-            try out.print(a, "<\u{ff5c}DSML\u{ff5c}parameter name=\"{s}\" string=\"true\">{s}</\u{ff5c}DSML\u{ff5c}parameter>", .{ k, v.string });
-        } else {
-            const spelled = json.stringify(a, v, .{ .ascii = false }) catch return error.OutOfMemory;
-            try out.print(a, "<\u{ff5c}DSML\u{ff5c}parameter name=\"{s}\" string=\"false\">{s}</\u{ff5c}DSML\u{ff5c}parameter>", .{ k, spelled });
-        }
+        const spelled = json.stringify(a, v, .{ .ascii = true }) catch return error.OutOfMemory;
+        try out.print(a, "<\u{ff5c}DSML\u{ff5c}parameter name=\"{s}\" string=\"false\">{s}</\u{ff5c}DSML\u{ff5c}parameter>", .{ k, spelled });
     }
     try out.appendSlice(a, "</\u{ff5c}DSML\u{ff5c}invoke>");
 }
@@ -161,7 +161,7 @@ fn jsonCalls(
             .err => return false,
         };
         const name = call.get("name") orelse return false;
-        if (name != .string or name.string.len == 0) return false;
+        if (name != .string or !safeName(name.string)) return false;
         const tool = schemas.get(try std.ascii.allocLowerString(a, name.string)) orelse return false;
         var given = call.get("arguments") orelse call.get("parameters") orelse Value{ .object = try json.newObject(a) };
         if (given == .string) given = switch (try json.parseText(a, given.string)) {
@@ -171,7 +171,7 @@ fn jsonCalls(
         if (given != .object) return false;
         const args = try json.newObject(a);
         for (given.object.keys(), given.object.values()) |k, v| {
-            if (std.mem.indexOfScalar(u8, k, '"') != null or !tool_params.finiteDecoded(v)) return false;
+            if (!safeName(k) or !tool_params.finiteDecoded(v)) return false;
             const raw = json.stringify(a, v, .{ .ascii = false }) catch return error.OutOfMemory;
             try args.put(a, k, try coerce(a, v, raw, try tool_params.schemaOf(schemas, name.string, k, a)));
         }
@@ -206,7 +206,7 @@ fn arguments(
             positional += 1;
             break :blk order[positional - 1];
         };
-        if (std.mem.indexOfScalar(u8, key, '"') != null or args.contains(key)) return null;
+        if (!safeName(key) or args.contains(key)) return null;
         const raw = p.value() orelse return null;
         const v = (try literal(a, raw)) orelse return null;
         try args.put(a, key, try coerce(a, v, raw, try tool_params.schemaOf(schemas, name, key, a)));

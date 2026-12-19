@@ -135,6 +135,7 @@ pub const Fake = struct {
     caches: std.AutoHashMapUnmanaged(*lanes.Stream, *Cache) = .empty,
     seen: std.AutoHashMapUnmanaged(*lanes.Stream, []reuse.Seen) = .empty,
     fills: std.AutoHashMapUnmanaged(*lanes.Stream, prefill.Fill) = .empty,
+    record: @import("cuda_record_readback.zig").State = .{}, // inactive unless a test arms it
     pub fn seenOf(f: *Fake, _: anytype) ![]reuse.Seen {
         return f.gpa.alloc(reuse.Seen, 0);
     }

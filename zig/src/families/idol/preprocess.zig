@@ -45,12 +45,16 @@ pub fn decode(io: std.Io, a: Allocator, bytes: []const u8) !Image {
         },
         .webp => rgba = webpAlpha(bytes),
         .jpeg => {},
+        .gif, .bmp, .tiff => {},
         .unknown => return error.UnsupportedPhoto,
     }
     const s = switch (format) {
         .png => try picture.png.decode(a, bytes),
         .jpeg => try picture.jpeg.decode(io, a, bytes),
         .webp => try picture.webp.decode(io, a, bytes),
+        .gif => try picture.gif.decodeWithLimits(a, bytes, .{}),
+        .bmp => try picture.bmp.decodeWithLimits(a, bytes, .{}),
+        .tiff => try picture.tiff.decodeWithLimits(a, bytes, .{}),
         .unknown => unreachable,
     };
     const ch: usize = if (rgba) 4 else 3;

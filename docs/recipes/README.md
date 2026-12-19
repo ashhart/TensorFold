@@ -25,6 +25,7 @@ For agent-assisted contributions, read the [TensorFold contributor skill](SKILL.
 | Inkling 2 Mini Derisked | [Native Metal, NVFP4](inkling-2-mini-metal.md) |
 | Qwen3.8 Flash Next | [MLX prefill and CUDA](qwen3.8-flash-next.md), [native CUDA](flash-next-cuda.md), [native HIP](flash-next-hip.md), [CUDA images](flash-next-vision.md), [exact SSD residency on Metal](fluid-subgraph-residency.md) |
 | Qwen4 dense | [Native preparation, device qualification pending](qwen4-dense.md) |
+| Qwen4 DSpark-16 | [Optional CUDA proposal backend on Linux GB10](qwen4-dspark16-cuda.md) |
 | Ternary Bonsai 2 27B | [MLX](ternary-bonsai-2.md) |
 | GLM-5.3 (MLX 4-bit) | [Host admission only: config, weight map, named refusals](glm-5.3-mlx.md) |
 | GLM-5.3-Flash | [MLX on a 256 GB Mac, two-rank CUDA](glm-5.3-flash.md), [native CUDA](glm-5.3-flash-cuda.md) |
@@ -49,6 +50,11 @@ For agent-assisted contributions, read the [TensorFold contributor skill](SKILL.
 | Ling-3.0-tiny | [Native CPU on aarch64 Linux, the Q4_K_M GGUF, exact greedy decode from token IDs](ling-3.0-tiny-cpu.md) |
 | SenseNova-Loop-9B | [Native Metal with BF16/AWQ and images; CUDA BF16 text with opt-in MTP](sensenova-loop-9b.md) |
 | Qwen4-35B-A3B | [Which CUDA build serves `qwen4_moe`, measured on one GB10](qwen4-35b-a3b-cuda.md) |
+| Mistral 5 NemoChonk 95B-A7B | [Native Radeon Vulkan (`engines/vulkan_tf`, exact BF16 + MXFP4) and Apple Silicon Metal (`engines/mlx_tf`)](nemochonk-95b.md) |
+
+[SoloSpec self-drafting quickstart](solospec-quickstart.md) covers the SoloSpec adapter contract, host gates, and `tensorfold verify` SHA-256 exactness seals and greedy parity checks.
+
+[Multi-GPU GB10 (1–4× DGX Spark) & RTX 5090 serving](multi-gpu-spark-cluster.md) covers preflight diagnostics, `tensorfold cluster init` / `join`, multi-rank `tensorfold serve`, exact memory budgeting, and troubleshooting.
 
 [Persisted serving-state identities](persisted-serving-keys.md) lists the disk owners, their compatibility keys and stale-state host checks.
 

@@ -63,15 +63,17 @@ test "Qwen4 scratch lifetime: real Ops allocations fit the reservation for HC GD
         pub fn captured(_: *@This(), _: usize) !void {}
     };
     var state: State = .{};
-    for ([_]usize{ 16, 64, 256, 512, 2048 }) |rows| {
-        const bound = (try admission.Plan.make(&c, .cuda, 0, .{ .capacity = 32768, .prefill_window = rows, .budget = std.math.maxInt(u64) }, &problem)).scratch;
+    for ([_]usize{ 16, 64, 128, 256, 512, 2048 }) |rows| {
+        const bound = (try admission.Plan.make(&c, .cuda, 0, .{ .capacity = 32768, .prefill_window = rows, .streams = 8, .budget = std.math.maxInt(u64) }, &problem)).scratch;
         var b: B = .{};
         var arena = try Arena.open(&b, bound, bound);
         defer arena.close() catch unreachable;
         const residual = try arena.take(rows, c.wide(), .bf16);
         const mark = arena.used;
         var o: Ops = .{ .gpu = &g, .model = &model, .scratch = &arena, .host = t.allocator, .problem = &problem, .hidden = residual, .layer_mark = mark };
-        for ([_]bool{ false, true }) |indexed| {
+        for ([_]bool{ false, true }) |indexed| for ([_]@import("arena.zig").HeadRows{ .all, .last, .none }) |selection| {
+            if (selection == .all and rows > 128) continue;
+            o.head_rows = selection;
             try arena.rewind(mark);
             if (indexed) {
                 layers[0].mixer = .{ .indexed = .{ .q = matrix(2 * c.heads * 256, c.hidden), .k = matrix(c.kv_heads * 256, c.hidden), .v = matrix(c.kv_heads * 256, c.hidden), .index = matrix((c.index_heads + 1) * c.index_dim, c.hidden), .out = matrix(c.hidden, c.heads * 256), .qn = undefined, .kn = undefined, .iqn = undefined, .ikn = undefined } };
@@ -88,8 +90,9 @@ test "Qwen4 scratch lifetime: real Ops allocations fit the reservation for HC GD
             const normed = try o.hcNorm(0, .readout, residual, c.hidden, c.eps);
             const low = try o.hcActivate(try o.hcProject(0, .readout, .down, normed), c.streams);
             const mixed = try o.hcMix(try o.hcProject(0, .readout, .up, low), normed, c.streams);
-            _ = try o.head(mixed);
+            const output = try o.head(mixed);
+            if (selection != .none) try t.expectEqual((try selection.range(rows)).count, output.rows);
             try t.expect(arena.peak <= bound);
-        }
+        };
     }
 }

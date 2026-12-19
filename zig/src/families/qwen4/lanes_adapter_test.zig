@@ -37,6 +37,9 @@ pub const Fixture = struct {
     d: *D,
     adapter: *A,
     pub fn open() !Fixture {
+        return openWindow(4);
+    }
+    fn openWindow(window: usize) !Fixture {
         var mem: std.heap.ArenaAllocator = .init(a);
         errdefer mem.deinit();
         const m = mem.allocator();
@@ -52,7 +55,7 @@ pub const Fixture = struct {
         const b = try a.create(support.B);
         b.* = .{};
         errdefer a.destroy(b);
-        const e = try E.open(a, std.testing.io, path, b, .{ .capacity = 64, .window = 4, .streams = 4, .budget = std.math.maxInt(u64) }, &p, support.Loader{});
+        const e = try E.open(a, std.testing.io, path, b, .{ .capacity = 64, .window = window, .streams = 4, .budget = std.math.maxInt(u64) }, &p, support.Loader{});
         errdefer e.close() catch unreachable;
         const d = try a.create(D);
         d.* = .{};
@@ -105,7 +108,10 @@ test "Qwen4 lanes: shared verify, prefix rejection, stale handles and cold-cut p
     bad[1].positions = &.{99};
     try t.expectError(error.Qwen4DrawPosition, b.verify(&bad, &verified));
     try t.expectEqual(begins, f.e.gpu.begins);
+    try t.expect(!f.b.saw_verify_projection);
     try b.verify(&windows, &verified);
+    try t.expectEqual(E.Gpu.kind == .cuda, f.b.saw_verify_projection);
+    try t.expect(!f.b.verify_projection);
     try t.expectEqualSlices(u32, if (E.Gpu.kind == .metal) &.{ 3, 3 } else &.{}, left.prefill_widths.items);
     try t.expectEqualSlices(u32, if (E.Gpu.kind == .metal) &.{2} else &.{}, right.prefill_widths.items);
     try t.expectEqual(@as(usize, 4), f.e.gpu.project_rows);
@@ -118,6 +124,47 @@ test "Qwen4 lanes: shared verify, prefix rejection, stale handles and cold-cut p
     try t.expectError(error.Qwen4StaleDrawHandle, b.read(lh));
     try t.expectEqual(@as(u32, 0), try b.read(rh));
     b.release(&right);
+}
+test "Qwen4 lanes: mixed verify uses the total row count and clears the scope on error" {
+    const Case = struct { total: usize, fail: bool = false };
+    for ([_]Case{ .{ .total = 8 }, .{ .total = 9 }, .{ .total = 16 }, .{ .total = 17 }, .{ .total = 9, .fail = true } }) |case| {
+        const total = case.total;
+        var f = try Fixture.openWindow(16);
+        defer f.close();
+        const b = f.adapter.backend();
+        const prompt: [9]u32 = @splat(1);
+        var left = try L.Stream.init(a, .{ .id = "left", .prompt = &prompt, .max_new = 20 });
+        defer left.deinit(a);
+        var right = try L.Stream.init(a, .{ .id = "right", .prompt = &prompt, .max_new = 20 });
+        defer right.deinit(a);
+        try b.prefill(&left);
+        defer b.release(&left);
+        try b.prefill(&right);
+        defer b.release(&right);
+        try t.expect(!f.b.saw_verify_projection);
+
+        const n = @min(8, total - 1);
+        const tokens: [8]u32 = @splat(2);
+        const positions = [_]u64{ 10, 11, 12, 13, 14, 15, 16, 17, 18 };
+        const windows = [_]L.backend.Window{
+            .{ .stream = &left, .pending = 1, .held = 0, .tokens = tokens[0 .. n - 1], .parents = null, .positions = positions[0..n] },
+            .{ .stream = &right, .pending = 1, .held = 0, .tokens = tokens[0 .. total - n - 1], .parents = null, .positions = positions[0 .. total - n] },
+        };
+        var sampled: [17]u32 = undefined;
+        var drafts: [15]u32 = undefined;
+        var verified = [_]L.backend.Verified{
+            .{ .sampled = sampled[0..n], .drafts = drafts[0 .. n - 1] },
+            .{ .sampled = sampled[n..total], .drafts = drafts[n - 1 .. total - 2] },
+        };
+        if (case.fail) {
+            f.e.gpu.fail_rows = total;
+            try t.expectError(error.PlantedProjection, b.verify(&windows, &verified));
+        } else {
+            try b.verify(&windows, &verified);
+        }
+        try t.expectEqual(E.Gpu.kind == .cuda and total <= 16, f.b.saw_verify_projection);
+        try t.expect(!f.b.verify_projection);
+    }
 }
 test "Qwen4 lanes: kept full-prompt logits resume without replay and cancelled fills keep only completed rows" {
     var f = try Fixture.open();

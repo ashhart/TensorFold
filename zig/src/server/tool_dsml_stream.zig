@@ -30,6 +30,7 @@ pub const Dsml = struct {
     output_start: usize = 0, // deltas belonging to earlier blocks stay if this one is invalid
     index_start: i64 = -1,
     streamed_start: bool = false,
+    skipped_orphan: bool = false,
 };
 
 /// The reply's ``text`` so far: the deltas the open DSML block adds, and what the Streamer should do next.
@@ -95,6 +96,7 @@ fn name(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Erro
     try s.begin(d.name, out);
     d.sent += 1;
     d.at = at + 2;
+    d.skipped_orphan = false;
     d.stage = .params;
     return .more;
 }
@@ -112,12 +114,22 @@ fn params(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Er
         return .more;
     }
     if (close == .whole) {
+        if (d.skipped_orphan and !s.args_open) return .invalid;
         try send(s, out, if (s.args_open) "}" else "{}");
         d.at = i + d.sp.invoke_close.len;
         d.stage = .invokes;
         return .more;
     }
-    return if (param == .part or close == .part) .wait else .rejected;
+    if (param == .part or close == .part) return .wait;
+    switch (tool_dsml.abortedParamEnd(text, i, d.sp)) {
+        .skip => |next| {
+            d.skipped_orphan = true;
+            d.at = next;
+            return .more;
+        },
+        .wait => return .wait,
+        .no => return .rejected,
+    }
 }
 
 /// A parameter's key: the bytes to the first quote, then its ``string`` flag; its JSON key goes out.

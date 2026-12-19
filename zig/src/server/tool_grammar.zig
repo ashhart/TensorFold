@@ -95,6 +95,30 @@ fn probed(srv: *Server, cx: *Cx) errors.Refused![]const u8 {
     };
 }
 
+/// A call body's proposal grammar, activated only after a single-token opener; unavailable hints stay optional.
+pub fn draftHint(srv: *Server, cx: *Cx, tools: []const Value, compiler: ?*api.grammar.Compiler) errors.Refused!?api.DraftHint {
+    const c = compiler orelse return null;
+    if (tools.len == 0) return null;
+    const s = style(try probed(srv, cx)) orelse return null;
+    const text = try optional(cx.a, s, tools, false, false);
+    if (text.len > max_text) return null;
+    const tag = (try json.parse(cx.a, text)).ok.get("format").?.get("tags").?.array[0];
+    const after = srv.text.tokenId(tag.strField("begin").?) orelse return null;
+    const body = try node(cx.a, "sequence", &.{.{ "elements", try list(cx.a, &.{
+        tag.get("content").?, try constant(cx.a, tag.strField("end").?),
+    }) }});
+    const source = try json.stringify(cx.a, try node(cx.a, "structural_tag", &.{.{ "format", body }}), .{ .compact = true });
+    var scratch: Cx = .{ .a = cx.a };
+    @import("grammar.zig").checkNesting(&scratch, .structural_tag, source, "tools") catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Refused => return null,
+    };
+    var err: [512]u8 = undefined;
+    if (source.len > max_text) return null;
+    const compiled = c.compile(srv.io, .structural_tag, source, &err) catch return null;
+    return .{ .compiled = compiled, .after = after };
+}
+
 fn lfmBuild(cx: *Cx, tools: []const Value, parallel: bool) errors.Refused![]const u8 {
     return lfm2.build(cx.a, tools, parallel) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,

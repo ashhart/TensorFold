@@ -39,6 +39,21 @@ class RowTests(unittest.TestCase):
         self.assertEqual((row["status"], row["error"]), (400, "n must be 1"))
         self.assertEqual(reply_row(500, {})["error"], "HTTP 500")
 
+    def test_json_and_stream_preserve_unknown_draft_counts(self):
+        for key in ("accepted", "drafted"):
+            for value in (None, -1, False, "0", 0.0):
+                with self.subTest(key=key, value=value):
+                    payload = doc(accepted=0, drafted=0)
+                    if value is None:
+                        del payload["speculative"][key]
+                    else:
+                        payload["speculative"][key] = value
+                    stream = io.BytesIO(b"".join(fake_served_api.streamed(payload)))
+                    stream.status = 200
+                    rows = reply_row(200, payload), conformance.stream_row(stream)
+                    self.assertEqual([row[key] for row in rows], [None, None])
+                    self.assertTrue(same(*rows))
+
 
 class ComparisonTests(unittest.TestCase):
     def test_same_needs_two_full_hashes(self):
@@ -77,6 +92,57 @@ class ComparisonTests(unittest.TestCase):
         both_drafted = drafted_gate({"greedy": [(good, good)]})
         self.assertFalse(both_drafted["passed"])
         self.assertIn("plain replies drafted 3 tokens", both_drafted["line"])
+
+    def test_drafted_gate_rejects_bad_counts_before_peers_can_mask_them(self):
+        plain, good = reply_row(200, doc(accepted=0, drafted=0)), reply_row(200, doc(accepted=2, drafted=5))
+        impossible = reply_row(200, doc(accepted=2, drafted=0))
+        for pair in [(plain, impossible), (plain, {**good, "accepted": None}), ({**plain, "drafted": None}, good),
+                     ({**plain, "accepted": 1}, good), (plain, {**good, "drafted": -1}),
+                     ({**plain, "accepted": False}, good), (plain, {**good, "accepted": 2.0})]:
+            with self.subTest(pair=pair):
+                gate = drafted_gate({"greedy": [pair, (plain, good)]})
+                self.assertFalse(gate["passed"], gate)
+                self.assertIn("invalid draft counts", gate["line"])
+                self.assertEqual(gate["counts"]["equal"], 2)
+        valid = drafted_gate({"greedy": [(plain, plain), (plain, good)]})
+        self.assertTrue(valid["passed"])
+        self.assertIn("2 of 5 drafts accepted", valid["line"])
+
+    def test_concurrent_checks_each_solo_and_batch_reply_on_both_arms(self):
+        plan = conformance.Plan({**json.loads(PROFILE.read_text()), "levels": [2]}, None)
+
+        def run(fault, arm):
+            def reply(body):
+                return reply_row(200, doc() if body["draft"] else doc(accepted=0, drafted=0))
+
+            def send(client, bodies, delays=None):
+                rows = [reply(body) for body in bodies]
+                kind = "mixed" if delays else "regular"
+                if fault == kind and bodies[0]["draft"] == arm and not bodies[0]["temperature"]:
+                    if arm:
+                        rows[-1]["drafted"] = 0
+                    else:
+                        del rows[-1]["accepted"]
+                return rows
+
+            client = mock.Mock()
+            client.post.side_effect = reply
+            runner = conformance.Runner(client, plan)
+            if fault == "solo":
+                runner.solo(next(iter(plan.prompts)), "greedy", arm)["drafted"] = None
+            with mock.patch.object(conformance, "together", send), \
+                    mock.patch.object(conformance, "watched", lambda client, call: (call(), [2])):
+                return runner.concurrent()
+
+        clean = run(None, True)
+        self.assertTrue(clean["passed"])
+        for fault in ("regular", "mixed", "solo"):
+            for arm in (True, False):
+                with self.subTest(fault=fault, draft=arm):
+                    gate = run(fault, arm)
+                    self.assertFalse(gate["passed"], gate)
+                    self.assertIn("invalid draft counts", gate["line"])
+                    self.assertEqual(gate["counts"], clean["counts"])
 
     def test_seeded_and_overlap_problems(self):
         a, b = reply_row(200, doc()), reply_row(200, doc(sha="b" * 64))

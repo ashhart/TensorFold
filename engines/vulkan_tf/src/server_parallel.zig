@@ -4,6 +4,7 @@ const Tokenizer = @import("tokenizer.zig").Tokenizer;
 const WaveEmit = @import("server_parallel_emit.zig").WaveEmit(Tokenizer, net.Socket, net.sendAll);
 const appendJsonEscaped = @import("server_request.zig").appendJsonEscaped;
 const batch_mod = @import("batch.zig");
+const day0_server = @import("day0_server.zig");
 const getJsonBool = @import("server_request.zig").getJsonBool;
 const getJsonF32 = @import("server_request.zig").getJsonF32;
 const getJsonU32 = @import("server_request.zig").getJsonU32;
@@ -235,6 +236,11 @@ pub const Methods = struct {
                 var sctx = SeqCtx{ .emit = &emit, .sid = sid };
                 const st = switch (self.backend) {
                     .qwen4 => unreachable,
+                    .day0 => |m| try day0_server.runCompletion(m, full_ids.items, .{
+                        .max_tokens = specs[sid].max_tokens,
+                        .sampling = specs[sid].sampling,
+                        .stop_on_eos = true,
+                    }, SeqCtx.cb, &sctx),
                     .standard => |m| try m.generate(full_ids.items, .{
                         .max_tokens = specs[sid].max_tokens,
                         .sampling = specs[sid].sampling,

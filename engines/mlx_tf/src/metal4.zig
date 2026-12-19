@@ -30,7 +30,8 @@ pub const Range = extern struct { location: usize, length: usize };
 
 // Metal resource & stage constants
 const resource_storage_shared: usize = 0;
-const resource_hazard_untracked: usize = 1 << 8;
+pub const resource_storage_private: usize = 2 << 4;
+pub const resource_hazard_untracked: usize = 1 << 8;
 const stage_dispatch: usize = 1 << 27; // MTLStageDispatch
 const visibility_device: usize = 1; // MTL4VisibilityOptionDevice
 
@@ -44,8 +45,10 @@ pub const Buffer = struct {
     gpu_addr: u64,
     ptr: [*]u8,
     len: usize,
+    is_private: bool = false,
 
     pub fn slice(self: Buffer, comptime T: type, count: usize) []T {
+        std.debug.assert(!self.is_private);
         return @as([*]T, @ptrCast(@alignCast(self.ptr)))[0..count];
     }
 
@@ -94,46 +97,7 @@ pub const Fence = struct {
     }
 };
 
-pub const Timeline = struct {
-    heap: Id,
-    device: Id,
-    names: [][32]u8,
-    count: usize = 0,
-
-    pub fn init(a: std.mem.Allocator, ctx: *const Context, capacity: usize) !Timeline {
-        const desc = objc.allocInit("MTL4CounterHeapDescriptor");
-        defer objc.release(desc);
-        objc.send(void, desc, "setType:", .{@as(isize, 1)}); // timestamp
-        objc.send(void, desc, "setCount:", .{capacity});
-        var err: ?Id = null;
-        const heap = objc.send(?Id, ctx.device, "newCounterHeapWithDescriptor:error:", .{ desc, &err }) orelse return error.NoMetal4Support;
-        return .{
-            .heap = heap,
-            .device = ctx.device,
-            .names = try a.alloc([32]u8, capacity),
-        };
-    }
-
-    pub fn reset(self: *Timeline) void {
-        self.count = 0;
-    }
-
-    pub fn readTicks(self: *const Timeline, out: []u64) void {
-        const range = Range{ .location = 0, .length = self.count };
-        const data = objc.send(Id, self.heap, "resolveCounterRange:", .{range});
-        const words: [*]align(1) const u64 = @ptrCast(objc.send([*]const u8, data, "bytes", .{}));
-        for (out[0..self.count], 0..) |*dst, i| dst.* = words[i];
-    }
-
-    pub fn frequencyHz(self: *const Timeline) f64 {
-        return @floatFromInt(objc.send(u64, self.device, "queryTimestampFrequency", .{}));
-    }
-
-    pub fn deinit(self: *Timeline, a: std.mem.Allocator) void {
-        a.free(self.names);
-        objc.release(self.heap);
-    }
-};
+pub const Timeline = @import("metal4_stage.zig").Timeline;
 
 pub const Stats = struct { command_buffers: u32 = 0, dispatches: u32 = 0, barriers: u32 = 0, fences: u32 = 0 };
 pub const BackendApi = enum { metal4_device, metal4_none, metal3_serial, metal3_concurrent };
@@ -298,6 +262,13 @@ pub const Context = struct {
         }
         return .{ .id = id, .gpu_addr = gpu_addr, .ptr = ptr, .len = aligned_len };
     }
+
+    pub const StagedPrivate = @import("metal4_stage.zig").StagedPrivate;
+    pub const allocBufferPrivate = @import("metal4_stage.zig").allocBufferPrivate;
+    pub const blitCopySync = @import("metal4_stage.zig").blitCopySync;
+    pub const blitFillZeroSync = @import("metal4_stage.zig").blitFillZeroSync;
+    pub const stagePrivateBuffer = @import("metal4_stage.zig").stagePrivateBuffer;
+    pub const beginStagedPrivate = @import("metal4_stage.zig").beginStagedPrivate;
 
     /// Wrap an existing page-aligned (16 KiB) mmap region as a zero-copy unified-memory Metal buffer.
     pub fn allocBufferNoCopy(self: *Context, ptr: [*]u8, byte_len: usize) Error!Buffer {

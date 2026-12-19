@@ -10,7 +10,7 @@ const guarded = @import("contract_guarded.zig");
 pub const guard = guarded.guard;
 
 /// The image a kernel lives in: the Qwen3.8-27B glue, TP, gate 5's controls, gates 1 to 4's, or Inkling 2's three.
-pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, flashnext_fp8, flashnext35_gdnexact, flashnext35_ctrlfast, flashnext_ultra, tfq6, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt };
+pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, flashnext_fp8, flashnext35_gdnexact, flashnext35_ctrlfast, flashnext_ultra, tfq6, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt, glue2, glue2_tiny, glue2_up, c_sum, c_round, c_recip, c_tie, c_slice, c_fold, c_math, probe_glue };
 
 pub fn blob(i: Image) []const u8 {
     return switch (i) {
@@ -30,8 +30,19 @@ pub fn blob(i: Image) []const u8 {
         .inkling2_upstream => &images.inkling2_upstream,
         .inkling2_controls => &images.inkling2_controls,
         .builtins => &images.contract_probe,
+        .probe_glue => &images.contract_probe_glue,
         .prep_rsqrt => &images.contract_inkling2_prep_rsqrt,
         .prep_sqrt => &images.contract_inkling2_prep_sqrt,
+        .glue2 => &images.inkling2_glue,
+        .glue2_tiny => &images.inkling2_glue_tiny,
+        .glue2_up => &images.contract_inkling2_glue_upstream,
+        .c_sum => &images.contract_inkling2_glue_c_sum,
+        .c_round => &images.contract_inkling2_glue_c_round,
+        .c_recip => &images.contract_inkling2_glue_c_recip,
+        .c_tie => &images.contract_inkling2_glue_c_tie,
+        .c_slice => &images.contract_inkling2_glue_c_slice,
+        .c_fold => &images.contract_inkling2_glue_c_fold,
+        .c_math => &images.contract_inkling2_glue_c_math,
     };
 }
 
@@ -57,8 +68,19 @@ pub const Dev = struct {
     inkling2_upstream: xpu.Module,
     inkling2_controls: xpu.Module,
     builtins: xpu.Module,
+    probe_glue: xpu.Module,
     prep_rsqrt: xpu.Module,
     prep_sqrt: xpu.Module,
+    glue2: xpu.Module,
+    glue2_tiny: xpu.Module,
+    glue2_up: xpu.Module,
+    c_sum: xpu.Module,
+    c_round: xpu.Module,
+    c_recip: xpu.Module,
+    c_tie: xpu.Module,
+    c_slice: xpu.Module,
+    c_fold: xpu.Module,
+    c_math: xpu.Module,
 
     /// Opens the card `ordinal` names, else the first Arc card, and loads every image; `self` stays where it is.
     pub fn init(self: *Dev, ordinal: ?u32) !void {
@@ -83,7 +105,18 @@ pub const Dev = struct {
         self.inkling2 = try self.load(.inkling2);
         self.inkling2_upstream = try self.load(.inkling2_upstream);
         self.inkling2_controls = try self.load(.inkling2_controls);
+        self.glue2 = try self.load(.glue2);
+        self.glue2_tiny = try self.load(.glue2_tiny);
+        self.glue2_up = try self.load(.glue2_up);
+        self.c_sum = try self.load(.c_sum);
+        self.c_round = try self.load(.c_round);
+        self.c_recip = try self.load(.c_recip);
+        self.c_tie = try self.load(.c_tie);
+        self.c_slice = try self.load(.c_slice);
+        self.c_fold = try self.load(.c_fold);
+        self.c_math = try self.load(.c_math);
         self.builtins = try self.load(.builtins);
+        self.probe_glue = try self.load(.probe_glue);
         self.prep_rsqrt = try self.load(.prep_rsqrt);
         self.prep_sqrt = try self.load(.prep_sqrt);
     }
@@ -104,7 +137,18 @@ pub const Dev = struct {
         self.tfq6.unload();
         self.prep_sqrt.unload();
         self.prep_rsqrt.unload();
+        self.probe_glue.unload();
         self.builtins.unload();
+        self.c_math.unload();
+        self.c_fold.unload();
+        self.c_slice.unload();
+        self.c_tie.unload();
+        self.c_recip.unload();
+        self.c_round.unload();
+        self.c_sum.unload();
+        self.glue2_up.unload();
+        self.glue2_tiny.unload();
+        self.glue2.unload();
         self.inkling2_controls.unload();
         self.inkling2_upstream.unload();
         self.inkling2.unload();
@@ -138,8 +182,19 @@ pub const Dev = struct {
             .inkling2_upstream => &self.inkling2_upstream,
             .inkling2_controls => &self.inkling2_controls,
             .builtins => &self.builtins,
+            .probe_glue => &self.probe_glue,
             .prep_rsqrt => &self.prep_rsqrt,
             .prep_sqrt => &self.prep_sqrt,
+            .glue2 => &self.glue2,
+            .glue2_tiny => &self.glue2_tiny,
+            .glue2_up => &self.glue2_up,
+            .c_sum => &self.c_sum,
+            .c_round => &self.c_round,
+            .c_recip => &self.c_recip,
+            .c_tie => &self.c_tie,
+            .c_slice => &self.c_slice,
+            .c_fold => &self.c_fold,
+            .c_math => &self.c_math,
         };
     }
 

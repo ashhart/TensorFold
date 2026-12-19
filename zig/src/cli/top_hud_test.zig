@@ -12,6 +12,8 @@ const FakeFetcher = struct {
     metrics_body: []const u8 = "",
     models_status: u16 = 200,
     models_body: []const u8 = "",
+    status_status: u16 = 404,
+    status_body: []const u8 = "",
     fail_all: bool = false,
     calls: u32 = 0,
 
@@ -26,6 +28,7 @@ const FakeFetcher = struct {
         if (std.mem.eql(u8, path, "/health")) return .{ .status = self.health_status, .body = try a.dupe(u8, self.health_body) };
         if (std.mem.eql(u8, path, "/metrics")) return .{ .status = self.metrics_status, .body = try a.dupe(u8, self.metrics_body) };
         if (std.mem.eql(u8, path, "/v1/models")) return .{ .status = self.models_status, .body = try a.dupe(u8, self.models_body) };
+        if (std.mem.eql(u8, path, "/v1/status")) return .{ .status = self.status_status, .body = try a.dupe(u8, self.status_body) };
         return .{ .status = 404, .body = try a.dupe(u8, "") };
     }
 };
@@ -410,6 +413,11 @@ const LoopbackMock = struct {
             while (!self.stop.load(.acquire)) std.Io.sleep(self.io, .fromMilliseconds(10), .awake) catch return;
             return;
         }
+        if (std.mem.eql(u8, path, "/v1/status")) {
+            w.interface.writeAll("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") catch return;
+            w.interface.flush() catch {};
+            return;
+        }
         const body = if (std.mem.eql(u8, path, "/health"))
             "{\"status\":\"ok\",\"model\":\"Test-7B\",\"backend\":\"cpu\",\"exact\":true,\"live\":{\"decode_tokens_per_second\":55.0,\"prefill_tokens_per_second\":620.0}}"
         else if (std.mem.eql(u8, path, "/metrics"))
@@ -501,7 +509,7 @@ test "top CLI: multi-tick loop, partial 401/503, and missing memory limit render
     var err_w: std.Io.Writer.Allocating = .init(a);
     defer err_w.deinit();
     try std.testing.expectEqual(@as(u8, 0), try hud.runWithFetcher(a, std.testing.io, &out.writer, &err_w.writer, opts, fake.fetcher(), 2));
-    try std.testing.expectEqual(@as(u32, 6), fake.calls);
+    try std.testing.expectEqual(@as(u32, 8), fake.calls);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "6.00 GiB used (peak 7.00 GiB, limit n/a)") != null);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), auth_val) == null);
     try std.testing.expect(std.mem.indexOf(u8, err_w.written(), auth_val) == null);
@@ -558,4 +566,30 @@ test "top HUD: iterative string-aware JSON depth guard bounds /health and /v1/mo
     var qsnap = try hud.buildSnapshot(a, quoted.items, null, null);
     defer qsnap.deinit(a);
     try std.testing.expect(qsnap.health_ok);
+}
+
+test "top HUD: /v1/status polls roofline and autotune receipts and degrades on 404" {
+    const a = std.testing.allocator;
+    const seal = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    var fake: FakeFetcher = .{
+        .health_body = "{\"status\":\"ok\",\"model\":\"Qwen3-32B\",\"backend\":\"metal\",\"exact\":true}",
+        .status_status = 200,
+        .status_body = "{\"roofline\":{\"bandwidth_gbps\":412.5,\"silicon_ceiling_gbps\":500.0},\"autotune\":{\"state\":\"idle\",\"verified_speedup_percent\":5.4,\"exactness_seal_sha256\":\"" ++ seal ++ "\"}}",
+    };
+    var snap = try hud.pollOnce(a, fake.fetcher());
+    defer snap.deinit(a);
+    try std.testing.expect(snap.health_ok and snap.status_ok and snap.roofline.autotune_verified);
+    try std.testing.expectApproxEqAbs(@as(f64, 82.5), snap.roofline.silicon_ceiling_pct.?, 0.01);
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    try render.renderHud(&out.writer, snap, false);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "Roofline: Ceiling 82.5%   Seal [VERIFIED:0123456789ab]   Tune +5.4% verified") != null);
+    fake.status_status = 404;
+    var degraded = try hud.pollOnce(a, fake.fetcher());
+    defer degraded.deinit(a);
+    try std.testing.expect(degraded.health_ok and !degraded.status_ok and degraded.roofline.silicon_ceiling_pct == null);
+}
+
+test {
+    _ = render.roofline;
 }

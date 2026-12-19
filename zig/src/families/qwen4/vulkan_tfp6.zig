@@ -71,7 +71,10 @@ pub const Layer = struct {
 
     fn init(a: Allocator, io: std.Io, dev: *const vk.Device, cmd: *vk.Commands, staging: vk.Buffer, path: []const u8, room: u64, timeout: u64) !Layer {
         const f = try std.Io.Dir.cwd().openFile(io, path, .{});
-        defer f.close(io);
+        defer {
+            core.checkpoint_file_cache.release(f.handle);
+            f.close(io);
+        }
         const len = try shardSize(try f.stat(io));
         if (len > room) return error.VulkanTfq6NoRoom;
         var map = try std.Io.File.MemoryMap.create(io, f, .{

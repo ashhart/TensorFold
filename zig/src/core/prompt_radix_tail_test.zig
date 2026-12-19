@@ -432,3 +432,152 @@ test "a tail that fails to hold, to copy or to allocate takes nothing and leaves
     }
     try testing.expect(k >= 3 and k < 32); // the tail's key, its images, its ids and the entry each failed once
 }
+
+test "forget one: partial-page tails and page-only paths forget by tokens and exact salt" {
+    for ([_]bool{ false, true }) |page_only| {
+        var f: Fake = .{};
+        var s = try open(&f, unplanned, .{ .legacy = !page_only, .tails = true });
+        defer s.deinit();
+        const p = seq(10);
+        var q = p;
+        q[1] += 50;
+        const mine = [_]u32{ 0, 1 };
+        const other = [_]u32{ 2, 3 };
+        var path: [1]u32 = undefined;
+        f.take(&mine);
+        try testing.expect(s.keep(.of(&p), 6, null, &mine, &path).held);
+        f.end(&mine);
+        f.take(&other);
+        try testing.expect(s.keep(.salted(&q, 77), 6, null, &other, &path).held);
+        f.end(&other);
+        const before = s.tree.held();
+        try testing.expectEqual(@as(usize, 0), (try s.forgetPrefix(p[0..2], 77)).states);
+        const gone = try s.forgetPrefix(p[0..2], null);
+        try testing.expectEqual(@as(usize, 1), gone.states);
+        try testing.expectEqual(before - s.tree.held(), gone.bytes);
+        try testing.expect(s.find(.of(&p)) == null);
+        try testing.expectEqual(@as(u32, 6), s.find(.salted(&q, 77)).?.at());
+        _ = try s.forgetPrefix(q[0..2], 77);
+        try testing.expectEqual(@as(usize, 0), s.tree.heldPages());
+    }
+}
+
+test "forget one: a page-only store without snapshots still drops the selected page path" {
+    var f: Fake = .{};
+    var s = try open(&f, unplanned, .{ .legacy = false });
+    defer s.deinit();
+    const p = seq(10);
+    const mine = [_]u32{ 0, 1 };
+    var path: [2]u32 = undefined;
+    f.take(&mine);
+    _ = s.keep(.of(&p), 8, null, &mine, &path);
+    f.end(&mine);
+    try testing.expect(s.tree.heldPages() > 0);
+    const gone = try s.forgetPrefix(p[0..3], null);
+    try testing.expectEqual(@as(usize, 0), gone.states);
+    try testing.expect(gone.bytes > 0);
+    try testing.expectEqual(@as(usize, 0), s.tree.heldPages());
+}
+
+test "forget one: page-only compressed node preserves shared prefix pages before the selection boundary" {
+    var f: Fake = .{};
+    var s = try open(&f, unplanned, .{ .legacy = false });
+    defer s.deinit();
+    const a = seq(10);
+    var b = a;
+    b[4] += 50;
+    const mine = [_]u32{ 0, 1 };
+    var path: [2]u32 = undefined;
+    f.take(&mine);
+    try testing.expect(s.keep(.of(&a), 8, null, &mine, &path).held);
+    f.end(&mine);
+    var b_path: [1]u32 = undefined;
+    f.take(mine[0..1]);
+    try testing.expectEqual(@as(usize, 1), s.keep(.of(&b), 4, null, mine[0..1], &b_path).shared);
+    f.end(mine[0..1]);
+    var before_b = try Resume.of(&s, .of(&b));
+    try testing.expectEqual(@as(u32, 4), before_b.plan.from);
+    try testing.expectEqualSlices(u32, &.{0}, before_b.adopt.items);
+    before_b.end(&s, &f);
+    const gone = try s.forgetPrefix(a[0..5], null);
+    try testing.expectEqual(@as(usize, 0), gone.states);
+    try testing.expectEqual(@as(u64, 1), gone.bytes);
+    try testing.expectEqual(@as(usize, 1), s.tree.heldPages());
+    try testing.expectEqual(@as(u32, 1), f.refs[0]);
+    try testing.expectEqual(@as(u32, 0), f.refs[1]);
+    var after_b = try Resume.of(&s, .of(&b));
+    try testing.expectEqual(@as(u32, 4), after_b.plan.from);
+    try testing.expectEqualSlices(u32, &.{0}, after_b.adopt.items);
+    after_b.end(&s, &f);
+    var after_a = try Resume.of(&s, .of(&a));
+    try testing.expectEqual(@as(u32, 4), after_a.plan.from);
+    try testing.expectEqualSlices(u32, &.{0}, after_a.adopt.items);
+    after_a.end(&s, &f);
+    _ = try s.forgetPrefix(a[0..4], null);
+    try testing.expectEqual(@as(usize, 0), s.tree.heldPages());
+    try testing.expectEqual(@as(u32, 0), f.refs[0]);
+}
+
+test "forget one: page-only ancestor pruning stops before shorter shared pages, with tails and lookahead" {
+    var f: Fake = .{};
+    var s = try open(&f, unplanned, .{ .legacy = false });
+    defer s.deinit();
+    const a = seq(10);
+    var c = a;
+    c[4] += 30;
+    var b = a;
+    b[4] += 60;
+    const pa = [_]u32{ 0, 1 };
+    const pc_ids = [_]u32{ 0, 2 };
+    var path: [2]u32 = undefined;
+    f.take(&pa);
+    try testing.expect(s.keep(.of(&a), 8, null, &pa, &path).held);
+    f.end(&pa);
+    f.take(&pc_ids);
+    try testing.expect(s.keep(.of(&c), 8, null, &pc_ids, &path).held);
+    f.end(&pc_ids);
+    _ = try s.forgetPrefix(c[0..5], null);
+    _ = try s.forgetPrefix(a[0..5], null);
+    try testing.expectEqual(@as(usize, 1), s.tree.heldPages());
+    try testing.expectEqual(@as(u32, 1), f.refs[0]);
+    try testing.expectEqual(@as(u32, 0), f.refs[1]);
+    try testing.expectEqual(@as(u32, 0), f.refs[2]);
+    var rb = try Resume.of(&s, .of(&b));
+    try testing.expectEqual(@as(u32, 4), rb.plan.from);
+    try testing.expectEqualSlices(u32, &.{0}, rb.adopt.items);
+    rb.end(&s, &f);
+
+    var ft: Fake = .{};
+    var st = try open(&ft, unplanned, .{ .legacy = false, .tails = true });
+    defer st.deinit();
+    var tpath: [1]u32 = undefined;
+    ft.take(&pa);
+    try testing.expect(st.keep(.of(&a), 6, null, &pa, &tpath).held);
+    ft.end(&pa);
+    const tgone = try st.forgetPrefix(a[0..5], null);
+    try testing.expectEqual(@as(usize, 1), tgone.states);
+    try testing.expect(st.find(.of(&a)) == null);
+    try testing.expectEqual(@as(usize, 1), st.tree.heldPages());
+    var rtb = try Resume.of(&st, .of(&b));
+    try testing.expectEqual(@as(u32, 4), rtb.plan.from);
+    try testing.expectEqualSlices(u32, &.{0}, rtb.adopt.items);
+    rtb.end(&st, &ft);
+
+    var fl: Fake = .{};
+    const la_rules: radix.Rules = .{ .page = 4, .lookahead = 1, .min_gap = 1, .min_prompt = 0 };
+    var sl = try open(&fl, la_rules, .{ .legacy = false });
+    defer sl.deinit();
+    var lb = a;
+    lb[5] += 80;
+    fl.take(&pa);
+    try testing.expect(sl.keep(.of(&a), 8, null, &pa, &path).held);
+    fl.end(&pa);
+    _ = try sl.forgetPrefix(a[0..6], null);
+    try testing.expectEqual(@as(usize, 1), sl.tree.heldPages());
+    var rlb = try Resume.of(&sl, .of(&lb));
+    try testing.expectEqual(@as(u32, 4), rlb.plan.from);
+    try testing.expectEqualSlices(u32, &.{0}, rlb.adopt.items);
+    rlb.end(&sl, &fl);
+    _ = try sl.forgetPrefix(a[0..5], null);
+    try testing.expectEqual(@as(usize, 0), sl.tree.heldPages());
+}

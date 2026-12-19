@@ -276,6 +276,109 @@ extern "C" __global__ void __launch_bounds__(256) tf_moe_topk_sigmoid_score_grou
     score_warp<PER, true>(logits, bias, pick, wts, rows, ne, topk, shared, normalize, scale, slices, groups, keep);
 }
 
+// score_warp's group-limited picks, a block a row and an expert a thread; each group is whole warps, ne <= 512.
+template <bool HIGH = false>
+__device__ __forceinline__ void score_row(const float* logits, const float* bias, int* pick, float* wts, int rows,
+                                          int ne, int topk, int shared, int normalize, float scale, int slices,
+                                          int groups, int keep) {
+    __shared__ float s_a[16], s_b[16], s_x[32];
+    __shared__ unsigned s_key[2][16], s_id[2][16], s_kept;
+    __shared__ int s_pick[32];
+    const int e = threadIdx.x, warp = e >> 5, lane = e & 31, nw = blockDim.x >> 5;
+    const int64_t r = blockIdx.x;
+    const bool live = e < ne;
+    const float* lg = logits + r * ne;
+    float part[MAXSK];
+    const float b = live && bias != nullptr ? bias[e] : 0.f;
+#pragma unroll
+    for (int s = 0; s < MAXSK; ++s) part[s] = live && s < slices ? lg[static_cast<int64_t>(s) * rows * ne + e] : 0.f;
+    float l = part[0];
+#pragma unroll
+    for (int s = 1; s < MAXSK; ++s)
+        if (s < slices) l = __fadd_rn(l, part[s]);
+    const float x = live ? tf_glue::tf_sigmoid(l) : 0.f;
+    const float vj = __fadd_rn(x, b);
+    float v = live && vj == vj ? vj : -INFINITY;
+    const int gs = ne / groups, wpg = gs >> 5;
+    { // each warp's best two, then each group's from its warps, as keep_groups merges lanes
+        float a = v, c = -INFINITY;
+        for (int m = 16; m > 0; m >>= 1) {
+            const float oa = __shfl_xor_sync(0xFFFFFFFFu, a, m), oc = __shfl_xor_sync(0xFFFFFFFFu, c, m);
+            c = fmaxf(fminf(a, oa), fmaxf(c, oc));
+            a = fmaxf(a, oa);
+        }
+        if (lane == 0) s_a[warp] = a, s_b[warp] = c;
+    }
+    __syncthreads();
+    if (warp == 0) {
+        float gscore = -INFINITY;
+        bool on = lane < groups;
+        if (on) {
+            float a = s_a[lane * wpg], c = s_b[lane * wpg];
+            for (int w = 1; w < wpg; ++w) {
+                const float oa = s_a[lane * wpg + w], oc = s_b[lane * wpg + w];
+                c = fmaxf(fminf(a, oa), fmaxf(c, oc));
+                a = fmaxf(a, oa);
+            }
+            gscore = __fadd_rn(a, c);
+        }
+        unsigned kept = 0u;
+        for (int k = 0; k < keep; ++k) { // keep_groups' rule: the largest sum, then the lowest group among equals
+            const unsigned key = on ? ordered(gscore) : 0u;
+            const unsigned top = __reduce_max_sync(0xFFFFFFFFu, key);
+            unsigned id = __reduce_min_sync(0xFFFFFFFFu, on && key == top ? static_cast<unsigned>(lane) : 32u);
+            if constexpr (HIGH) {
+                const unsigned hi = __reduce_max_sync(0xFFFFFFFFu, on && key == top ? lane + 1u : 0u);
+                id = hi == 0u ? 32u : hi - 1u;
+            }
+            if (id >= 32u) break;
+            kept |= 1u << id;
+            if (lane == static_cast<int>(id)) on = false;
+        }
+        if (lane == 0) s_kept = kept;
+    }
+    __syncthreads();
+    if (live && !((s_kept >> (e / gs)) & 1u)) v = -INFINITY;
+    for (int k = 0; k < topk; ++k) { // largest value, then lowest id among equals; buffers alternate a pick
+        const unsigned key = live ? ordered(v) : 0u;
+        const unsigned top = __reduce_max_sync(0xFFFFFFFFu, key);
+        const unsigned mine = live && key == top ? static_cast<unsigned>(e) : 0xFFFFFFFFu;
+        const unsigned id = __reduce_min_sync(0xFFFFFFFFu, mine);
+        if (lane == 0) s_key[k & 1][warp] = top, s_id[k & 1][warp] = id;
+        __syncthreads();
+        const unsigned wk = lane < nw ? s_key[k & 1][lane] : 0u;
+        const unsigned wt = __reduce_max_sync(0xFFFFFFFFu, wk);
+        const unsigned bi = __reduce_min_sync(0xFFFFFFFFu, lane < nw && wk == wt ? s_id[k & 1][lane] : ~0u);
+        if (static_cast<unsigned>(e) == bi) s_x[k] = x, s_pick[k] = e, v = -INFINITY;
+    }
+    __syncthreads();
+    if (warp != 0) return;
+    const int slots = topk + shared;
+    const float xk = lane < topk ? s_x[lane] : 0.f;
+    float sum = 0.f;
+    for (int k = 0; k < topk; ++k) sum = __fadd_rn(sum, __shfl_sync(0xFFFFFFFFu, xk, k));
+    if (lane < topk) {
+        pick[r * slots + lane] = s_pick[lane];
+        wts[r * slots + lane] = __fmul_rn(normalize ? __fdiv_rn(xk, __fadd_rn(sum, 1e-20f)) : xk, scale);
+    }
+    if (lane < shared) pick[r * slots + topk + lane] = ne + lane, wts[r * slots + topk + lane] = 1.f;
+}
+
+#define TF_MOE_ROW_ARGS                                                                                        \
+    const float *logits, const float *bias, int *pick, float *wts, int rows, int ne, int topk, int shared,   \
+        int normalize, float scale, int slices, int groups, int keep
+#define TF_MOE_ROW_PASS logits, bias, pick, wts, rows, ne, topk, shared, normalize, scale, slices, groups, keep
+extern "C" __global__ void __launch_bounds__(512) tf_moe_topk_sigmoid_score_groups_row(TF_MOE_ROW_ARGS) {
+    score_row(TF_MOE_ROW_PASS);
+}
+
+// The row form's planted control: the highest of equal groups kept.
+extern "C" __global__ void __launch_bounds__(512) tf_ctl_moe_topk_score_groups_row_high(TF_MOE_ROW_ARGS) {
+    score_row<true>(TF_MOE_ROW_PASS);
+}
+#undef TF_MOE_ROW_ARGS
+#undef TF_MOE_ROW_PASS
+
 // The contract's planted control for the tie rule: tf_moe_topk_sigmoid_score_groups keeping the highest equal group.
 extern "C" __global__ void __launch_bounds__(256) tf_ctl_moe_topk_score_groups_high(const float* logits, const float* bias,
                                                                                     int* pick, float* wts, int rows, int ne,

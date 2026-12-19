@@ -3,6 +3,7 @@ const drafter = @import("drafter.zig");
 const kops = @import("kernels_ops.zig");
 const os = @import("os.zig");
 const samp_mod = @import("sampler.zig");
+const st = @import("safetensors.zig");
 const std = @import("std");
 const DFlashDrafter = drafter.DFlashDrafter;
 const DflashAttnParams = drafter.DflashAttnParams;
@@ -27,6 +28,7 @@ pub fn proposeBlock(self: *DFlashDrafter, pending: u32, max_drafts: u32) !DraftB
 
     const c = self.c;
     const bs = c.block_size;
+    if (bs < 2) return error.InvalidConfig;
     const mask_rows = bs - 1;
     const win: u64 = c.window_size;
 
@@ -317,7 +319,7 @@ pub fn proposeBlock(self: *DFlashDrafter, pending: u32, max_drafts: u32) !DraftB
         block.topk_scores[i] = out_entries[i].score;
     }
 
-    if (self.has_selector and c.selector_rank <= 256) {
+    if (self.has_selector and c.selector_rank > 0 and c.selector_rank <= 256) {
         const proj_n: usize = @as(usize, mask_rows) * c.selector_rank;
         try self.ctx.download(self.sel_proj_out_buf, 0, std.mem.sliceAsBytes(self.cand_proj[0..proj_n]));
         self.selectBestChain(pending, block.len, 1.2, 0.7, block.tokens[0..block.len]);
@@ -496,7 +498,7 @@ pub fn buildBilinearTree(self: *const DFlashDrafter, root_tok: u32, max_nodes: u
 
 pub fn proposeTree(self: *DFlashDrafter, pending: u32, max_nodes: u32, tree: *DraftTree) !void {
     const blk = try self.proposeBlock(pending, self.c.block_size - 1);
-    if (self.has_selector) {
+    if (self.has_selector and self.c.selector_rank > 0 and self.c.selector_rank <= 256) {
         self.buildBilinearTree(pending, max_nodes, 1.2, 0.7, tree);
         return;
     }
@@ -511,14 +513,17 @@ pub fn proposeTree(self: *DFlashDrafter, pending: u32, max_nodes: u32, tree: *Dr
 
 pub fn edgeScore(self: *const DFlashDrafter, parent_tok: u32, child_tok: u32, depth: usize) f64 {
     const rank: usize = self.c.selector_rank;
-    if (@as(usize, parent_tok) * rank + rank > self.pred_codebook.len or
-        @as(usize, child_tok) * rank + rank > self.succ_codebook.len)
-    {
-        return 0.0;
-    }
-    const p_row = self.pred_codebook[@as(usize, parent_tok) * rank ..][0..rank];
-    const s_row = self.succ_codebook[@as(usize, child_tok) * rank ..][0..rank];
-    const h_row = self.cand_proj[depth * rank ..][0..rank];
+    if (rank == 0) return 0.0;
+    const p_off = std.math.mul(usize, parent_tok, rank) catch return 0.0;
+    const p_end = std.math.add(usize, p_off, rank) catch return 0.0;
+    const s_off = std.math.mul(usize, child_tok, rank) catch return 0.0;
+    const s_end = std.math.add(usize, s_off, rank) catch return 0.0;
+    const h_off = std.math.mul(usize, depth, rank) catch return 0.0;
+    const h_end = std.math.add(usize, h_off, rank) catch return 0.0;
+    if (p_end > self.pred_codebook.len or s_end > self.succ_codebook.len or h_end > self.cand_proj.len) return 0.0;
+    const p_row = self.pred_codebook[p_off..p_end];
+    const s_row = self.succ_codebook[s_off..s_end];
+    const h_row = self.cand_proj[h_off..h_end];
     var acc: f64 = 0.0;
     for (0..rank) |r| {
         const pv: f32 = @bitCast(@as(u32, p_row[r]) << 16);
@@ -526,6 +531,27 @@ pub fn edgeScore(self: *const DFlashDrafter, parent_tok: u32, child_tok: u32, de
         acc += @as(f64, pv) * @as(f64, h_row[r]) * @as(f64, sv);
     }
     return acc;
+}
+
+pub fn loadCodebookBf16(a: std.mem.Allocator, t: st.Tensor) ![]u16 {
+    if (t.dtype != .bf16 and t.dtype != .f32 and t.dtype != .f16) return error.UnsupportedDType;
+    const n = t.checkedElemCount() catch return error.InvalidConfig;
+    const need_bytes = std.math.mul(usize, n, t.dtype.byteSize()) catch return error.InvalidConfig;
+    if (t.bytes.len != need_bytes) return error.InvalidConfig;
+    const out = try a.alloc(u16, n);
+    switch (t.dtype) {
+        .bf16 => @memcpy(std.mem.sliceAsBytes(out), t.bytes),
+        .f32 => for (0..n) |i| {
+            const v: f32 = @bitCast(std.mem.readInt(u32, t.bytes[i * 4 ..][0..4], .little));
+            out[i] = drafter.f32ToBf16(v);
+        },
+        .f16 => for (0..n) |i| {
+            const bits = std.mem.readInt(u16, t.bytes[i * 2 ..][0..2], .little);
+            out[i] = drafter.f32ToBf16(@as(f32, @floatCast(@as(f16, @bitCast(bits)))));
+        },
+        else => unreachable,
+    }
+    return out;
 }
 
 test "drafter: a mask token id past the target vocabulary refuses before any device work" {

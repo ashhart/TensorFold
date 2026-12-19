@@ -331,6 +331,17 @@ pub fn findFreeShadows(b: *const Batch, primary: u32, reserved_mask: u16, out: *
     return n_free;
 }
 
+/// Maximum total rows a parallel shadow-slot tree forward may emit (16 in batch-invariant rounds).
+pub fn parallelTreeCap(cap: u32, batch_invariant: bool) u32 {
+    return @import("batch_target.zig").packCap(cap, batch_invariant);
+}
+
+/// True when a parsed tree fits parallel shadow-slot execution within the active forward row cap.
+pub fn parallelTreeEligible(n_branches: usize, n_free: usize, total_rows: usize, cap: u32, batch_invariant: bool, has_logprobs: bool) bool {
+    const tree_cap = parallelTreeCap(cap, batch_invariant);
+    return n_branches >= 2 and n_free >= n_branches - 1 and total_rows <= tree_cap and !has_logprobs;
+}
+
 /// Execute a tree segment via parallel shadow slots in one forward, falling back to serial chains when needed.
 pub fn targetTreeWindow(b: *Batch, sg: iface.Segment, choice_out: []u32, sampler: ?*samp.GpuSampler, grammar: ?*gg.Masks, more: bool, reserved_mask: u16) !void {
     var masked: [gg.max_rows]gg.Row = undefined;
@@ -343,7 +354,8 @@ pub fn targetTreeWindow(b: *Batch, sg: iface.Segment, choice_out: []u32, sampler
     var free_slots: [max_branches]u32 = undefined;
     const n_free = findFreeShadows(b, sg.slot, reserved_mask, &free_slots);
 
-    if (parsed.n_branches >= 2 and n_free >= parsed.n_branches - 1 and parsed.total_rows <= b.cap and sg.logprobs == null) {
+    const batch_inv = @import("batch.zig").rowOptions(b.f).batch_invariant;
+    if (parallelTreeEligible(parsed.n_branches, n_free, parsed.total_rows, b.cap, batch_inv, sg.logprobs != null)) {
         if (!more) try b.settle();
         const masked_rows = try treeMaskedRows(&masked, sg, parsed);
         var forked: usize = 0;

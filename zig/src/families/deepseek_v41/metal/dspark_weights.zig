@@ -3,6 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const host = @import("dsv41");
 const weights = @import("weights.zig");
+const x3w = @import("weights_exl3.zig");
 const dspark_head = @import("dspark_head.zig");
 const admission = @import("load_admission.zig");
 
@@ -17,6 +18,8 @@ pub const Weights = struct {
     stages: []weights.Layer,
     arena: mtl.Buffer,
     main_proj: weights.Fp8,
+    /// an EXL3 pack's `main_proj` trellis group; null when the release keeps it as FP8
+    main_proj_x3: ?weights.X3Matrix = null,
     /// fp32, as every norm on the device
     main_norm: Ref,
     norm: Ref,
@@ -36,6 +39,12 @@ pub const Weights = struct {
         w.a.free(w.markov_head);
         if (w.conf) |v| w.a.free(v);
         if (w.head) |*h| h.deinit();
+    }
+
+    /// `main_proj`'s K: the trellis group's when an EXL3 pack holds it, else the FP8 projection's.
+    pub fn mainProjK(w: *const Weights) u32 {
+        if (w.main_proj_x3) |m| return @intCast(m.k);
+        return w.main_proj.k;
     }
 
     /// The host half of the heads as the family's chain takes them.
@@ -109,6 +118,7 @@ pub fn load(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const P
     try admission.checkDrafts(c, true);
     var w: Weights = undefined;
     w.a = a;
+    w.main_proj_x3 = null;
     w.stages = try a.alloc(weights.Layer, c.mtp_layers);
     errdefer a.free(w.stages);
     var made: usize = 0;
@@ -121,16 +131,31 @@ pub fn load(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const P
     defer l.items.deinit(a);
     var first: [32]u8 = undefined;
     var last: [32]u8 = undefined;
+    var mb: [96]u8 = undefined;
     const b0 = try blockOf(0, &first);
     const bl = try blockOf(c.mtp_layers - 1, &last);
-    const proj = try l.fp8(b0, host.names.dspark_main_proj, @as(u32, @intCast(c.dspark_targets.len)) * c.hidden, c.hidden);
+    const main_k = @as(u32, @intCast(c.dspark_targets.len)) * c.hidden;
+    // an EXL3 pack keeps main_proj as a trellis group; the release keeps it as an FP8 projection
+    var proj: weights.Fp8Place = undefined;
+    var proj3: ?x3w.Placed = null;
+    if (c.format == .exl3) {
+        proj3 = try x3w.group(&l, try std.fmt.bufPrint(&mb, "{s}.{s}", .{ b0, host.names.dspark_main_proj }), main_k, c.hidden);
+    } else {
+        proj = try l.fp8(b0, host.names.dspark_main_proj, main_k, c.hidden);
+    }
     const mn = try l.native(b0, try spec(c, "main_norm.weight"));
     const nn = try l.native(bl, try spec(c, "norm.weight"));
     const arena = try device.buffer(@max(l.size, 256), mtl.ResourceOptions.shared);
     errdefer arena.deinit();
     try l.fill(io, arena.contents()[0..l.size]);
     w.arena = arena;
-    w.main_proj = weights.fix(arena, proj);
+    if (proj3) |p| {
+        try x3w.checkMarker(p, arena.contents()[0..l.size]);
+        w.main_proj_x3 = x3w.matrix(p, arena);
+        w.main_proj = .{ .w = .{ .buf = arena }, .s = .{ .buf = arena }, .k = 0, .n = 0 };
+    } else {
+        w.main_proj = weights.fix(arena, proj);
+    }
     w.main_norm = mn.ref(arena);
     w.norm = nn.ref(arena);
     var nb: [96]u8 = undefined;
@@ -193,4 +218,5 @@ test "markov heads: embed/head names and markov_w1/w2 aliases, with f16 rounded 
 
 test {
     _ = dspark_head;
+    _ = @import("dspark_exl3_test.zig");
 }

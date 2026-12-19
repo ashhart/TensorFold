@@ -31,6 +31,7 @@ pub const Group = enum {
     tfq6,
     inkling2_norms,
     dsv41_route,
+    affine_pair,
 };
 pub const group_count = @typeInfo(Group).@"enum".field_names.len;
 
