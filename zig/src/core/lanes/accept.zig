@@ -63,6 +63,49 @@ pub fn targetPick(picks: []const u32, parents: []const i32, row: u32) u32 {
 
 pub const Tree = struct { tokens: []u32, parents: []i32 };
 
+pub const Chain = struct { tokens: []u32, indices: []usize };
+
+pub const TreeChain = struct { indices: []const usize = &.{}, len: usize = 0 };
+
+pub const PlannedTokens = struct { tokens: []const u32, parents: ?[]const i32 = null, chain: TreeChain = .{} };
+
+/// First-child trunk starting from the pending root (`-1`), keeping each node's original tree index.
+pub fn principalChain(gpa: Allocator, tokens: []const u32, parents: []const i32) !Chain {
+    const n = @min(tokens.len, parents.len);
+    var out_t: std.ArrayList(u32) = .empty;
+    errdefer out_t.deinit(gpa);
+    var out_i: std.ArrayList(usize) = .empty;
+    errdefer out_i.deinit(gpa);
+    var expected: i32 = -1;
+    for (0..n) |i| {
+        if (parents[i] != expected) continue;
+        try out_t.append(gpa, tokens[i]);
+        try out_i.append(gpa, i);
+        expected = @intCast(i);
+    }
+    return .{ .tokens = try out_t.toOwnedSlice(gpa), .indices = try out_i.toOwnedSlice(gpa) };
+}
+
+/// Duplicate host draft tokens, flattening a branching tree to its principal chain when `flatten` is set.
+pub fn planTokens(gpa: Allocator, tokens: []const u32, parents: ?[]const i32, flatten: bool) !PlannedTokens {
+    const tree_p = if (parents) |ps| if (!isChain(ps)) ps else null else null;
+    if (tree_p != null and flatten) {
+        const ch = try principalChain(gpa, tokens, tree_p.?);
+        return .{ .tokens = ch.tokens, .chain = .{ .indices = ch.indices, .len = tokens.len } };
+    }
+    return .{
+        .tokens = try gpa.dupe(u32, tokens),
+        .parents = if (tree_p) |ps| try gpa.dupe(i32, ps) else null,
+    };
+}
+
+/// Remap per-node tree chances onto the indices selected by `principalChain`.
+pub fn gatherChances(gpa: Allocator, raw: []const f64, indices: []const usize) ![]f64 {
+    const out = try gpa.alloc(f64, indices.len);
+    for (out, indices) |*o, idx| o.* = raw[idx];
+    return out;
+}
+
 /// The first `budget` nodes, dropping orphaned subtrees and nodes whose parents do not precede them.
 pub fn sanitizeTree(gpa: Allocator, tokens: []const u32, parents: []const i32, budget: usize) !Tree {
     const n = @min(budget, @min(tokens.len, parents.len));
@@ -108,4 +151,22 @@ test "sanitize drops orphans" {
     defer gpa.free(t.parents);
     try std.testing.expectEqualSlices(u32, &.{ 1, 2 }, t.tokens);
     try std.testing.expectEqualSlices(i32, &.{ -1, 0 }, t.parents);
+}
+
+test "principal chain extracts first-child trunk and remaps chances" {
+    const gpa = std.testing.allocator;
+    const ch = try principalChain(gpa, &.{ 10, 20, 30, 40, 50, 60 }, &.{ -1, -1, 0, -1, 2, 1 });
+    defer gpa.free(ch.tokens);
+    defer gpa.free(ch.indices);
+    try std.testing.expectEqualSlices(u32, &.{ 10, 30, 50 }, ch.tokens);
+    try std.testing.expectEqualSlices(usize, &.{ 0, 2, 4 }, ch.indices);
+
+    const probs = try gatherChances(gpa, &.{ 0.9, 0.4, 0.7, 0.2, 0.5, 0.3 }, ch.indices);
+    defer gpa.free(probs);
+    try std.testing.expectEqualSlices(f64, &.{ 0.9, 0.7, 0.5 }, probs);
+
+    const empty = try principalChain(gpa, &.{ 10, 20 }, &.{ 0, 1 });
+    defer gpa.free(empty.tokens);
+    defer gpa.free(empty.indices);
+    try std.testing.expectEqual(@as(usize, 0), empty.tokens.len);
 }

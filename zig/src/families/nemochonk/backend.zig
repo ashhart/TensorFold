@@ -238,15 +238,27 @@ pub const Metal = struct {
     const mtp_lane_costs = mtp_window_costs;
     const mtp_prior = [_]f64{ 0.72, 0.56, 0.42, 0.30, 0.22, 0.16 };
 
-    pub fn facts(m: *const Metal) lanes.Model {
-        const is_large = (m.graph.c.hidden >= 4096);
-        const pf_rows = prefillRows(&m.graph.c);
-        if (m.use_mtp) {
+    pub fn sharedBatchRows(logits_rows_max: u32) u32 {
+        return @min(logits_rows_max, @as(u32, @intCast(gpu_rows)));
+    }
+
+    pub fn activeSlots(slots: []const Slot) u32 {
+        var n: u32 = 0;
+        for (slots) |slot| if (slot.stream != null) {
+            n += 1;
+        };
+        return n;
+    }
+
+    pub fn modelFacts(hidden: u32, streams: u32, logits_rows_max: u32, use_mtp: bool) lanes.Model {
+        const is_large = (hidden >= 4096);
+        const batch_rows = sharedBatchRows(logits_rows_max);
+        if (use_mtp) {
             return .{
                 .exact_width = window,
                 .hidden_rows = true,
-                .batch_rows = pf_rows,
-                .max_streams = @intCast(m.slots.len),
+                .batch_rows = batch_rows,
+                .max_streams = streams,
                 .streams_exact = true,
                 .copy_drafts = true,
                 .context_copies = true,
@@ -256,6 +268,7 @@ pub const Metal = struct {
                 .speculate_early = false,
                 .plain_guard = false,
                 .head_trees = false,
+                .shared_trees = false,
                 .drafts = 15,
                 .mtp_step_ms = if (is_large) 1.05 else 0.58,
                 .window_costs = if (is_large) &flash_window_costs else &mtp_window_costs,
@@ -266,11 +279,16 @@ pub const Metal = struct {
         return .{
             .exact_width = window,
             .hidden_rows = true,
-            .batch_rows = pf_rows,
-            .max_streams = @intCast(m.slots.len),
+            .batch_rows = batch_rows,
+            .max_streams = streams,
             .streams_exact = true,
+            .shared_trees = false,
             .copy_drafts = true,
         };
+    }
+
+    pub fn facts(m: *const Metal) lanes.Model {
+        return modelFacts(m.graph.c.hidden, @intCast(m.slots.len), m.scratch.logits_rows_max, m.use_mtp);
     }
 
     const vtable: be.Backend.VTable = .{
@@ -471,6 +489,7 @@ pub const Metal = struct {
             m.slots[slot].start = m.state.streams[slot].pos;
             m.slots[slot].first = total;
             m.slots[slot].verified = n;
+            m.slots[slot].tree_verified = false;
             total += n;
         }
         if (pipelined) {
