@@ -540,6 +540,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/inflight_prefix_host.zig").steps(b, test_step);
     @import("zig/build/draft_tree_budget_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/spec_arbiter_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/exact_lm_prune_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/host_ci.zig").steps(b);
     @import("zig/build/shared_filtered_tests.zig").wire(b);
     @import("zig/build/test_reads.zig").wire(b); // tests declare the files they read
