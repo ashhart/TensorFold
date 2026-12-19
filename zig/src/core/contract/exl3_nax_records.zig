@@ -28,19 +28,21 @@ const widths = [_]Spec{
     .{ .cb = "mcg", .h = 16, .tag = "16" },
 };
 
-const nax_kernels: [widths.len * 5]M = blk: {
-    @setEvalBranchQuota(20000);
-    var out: [widths.len * 5]M = undefined;
+const nax_kernels: [widths.len * 6]M = blk: {
+    @setEvalBranchQuota(25000);
+    var out: [widths.len * 6]M = undefined;
     var i: usize = 0;
     for (widths) |w| {
         const stem = nax_base ++ "tf_exl3_nax_" ++ w.cb ++ "_" ++ w.tag ++ "_";
-        const tg_wide: u32 = 512 * w.h + 8192;
-        const tg_pf: u32 = 256 * w.h + 4096;
+        const tg_wide: u32 = 8192;
+        const tg_pf_seq: u32 = 256 * w.h + 16384;
         for ([_][]const u8{ "m8", "m16", "m32", "m64" }) |tier| {
             out[i] = .{ .name = stem ++ tier, .threads = 256, .tg_memory = tg_wide, .reserved = 256, .offline = false };
             i += 1;
         }
-        out[i] = .{ .name = stem ++ "prefill", .threads = 128, .tg_memory = tg_pf, .reserved = 128, .offline = false };
+        out[i] = .{ .name = stem ++ "prefill", .threads = 128, .tg_memory = 4096, .reserved = 128, .offline = false };
+        i += 1;
+        out[i] = .{ .name = stem ++ "prefill_seq", .threads = 256, .tg_memory = tg_pf_seq, .reserved = 256, .offline = false };
         i += 1;
     }
     break :blk out;
@@ -52,6 +54,6 @@ pub const records = [_]M{
 } ++ nax_kernels;
 
 test "shared core EXL3 NAX and dequant launches fit every Apple family" {
-    try std.testing.expectEqual(@as(usize, 92), records.len);
+    try std.testing.expectEqual(@as(usize, 110), records.len);
     try std.testing.expectEqual(@as(usize, 0), try @import("registry.zig").checkMetal(std.testing.allocator, &records, true));
 }
