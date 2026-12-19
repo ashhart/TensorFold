@@ -1,7 +1,11 @@
 //! A family adds records only for symbols the common registry does not already own.
 const std = @import("std");
 fn has(comptime prior: anytype, comptime record: anytype) bool {
-    for (prior) |r| if (std.mem.eql(u8, r.launch.image, record.launch.image) and std.mem.eql(u8, r.launch.symbol, record.launch.symbol)) return true;
+    for (prior) |r| {
+        // Skip impossible matches before spending comptime branches on byte comparisons.
+        if (r.launch.image.len != record.launch.image.len) continue;
+        if (std.mem.eql(u8, r.launch.image, record.launch.image) and std.mem.eql(u8, r.launch.symbol, record.launch.symbol)) return true;
+    }
     return false;
 }
 fn count(comptime prior: anytype, comptime additional: anytype) usize {
