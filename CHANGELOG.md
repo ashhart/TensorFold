@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal(lbf11): compose ResourceOptions.private and shared with untracked bitflags in lbf11.zig (#10654)
+
 - server, inkling2: fix parser panics, combiner recursion DoS, WAV resampling amplification, and vision shard validation (#10628)
 
 - core(auto_serve_tuner): add closed-loop pure-integer zero-flag serving self-tuner with A-B-B-A hysteresis and OOM rails (#10584)
