@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal: fix macOS native core test compilation for dory, flashnext, and uocr (#10622, thanks @karthikodes)
+
 - metal(flashnext): wire Flash Next to the shared DFlash2 runtime and record evaluation (#10581, carries #9929, refs #1484, thanks @jamesadcock)
 
 - core(ling_route_ref): add Ling-3.2-Flash config admission, 1M YaRN/NTK RoPE, and sigmoid+bias MoE reference (#10635, refs #10412)
