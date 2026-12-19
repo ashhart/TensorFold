@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- glm: warm turns on Metal and CUDA with yield-before-restore and DFlash2 state (#10536, refs #3109)
+
 - core(qsa_tc_index): add BF16 MMA QSA indexer scoring reference, tile planner, and parity checks (#10552, refs #10120)
 
 - core(batch_invariance): add strict canonical batch-invariant reductions and SHA-256 cross-batch exactness auditor (#10551)
