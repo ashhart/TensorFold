@@ -256,6 +256,41 @@ test "intra-batch chained-digest collision on nonempty index preserves all prior
     try testing.expectEqual(@as(u32, 2), ins.inserted_blocks);
 }
 
+test "release hashes each block once and keeps all pins on a late miss beyond capacity" {
+    const Counter = struct {
+        var calls: usize = 0;
+
+        fn chain(
+            revision: radix.Digest,
+            format: u32,
+            parent: radix.Digest,
+            block: []const u32,
+            width: u32,
+        ) radix.HashError!radix.Digest {
+            calls += 1;
+            return block_hash.chainBlockDigest(revision, format, parent, block, width);
+        }
+    };
+    const gpa = testing.allocator;
+    const width = 16;
+    var index = try radix.PrefixIndex.init(gpa, .{ .block_tokens = width, .max_entries = 2 });
+    defer index.deinit(gpa);
+    var tokens: [3 * width]u32 = undefined;
+    fillDeterministicTokens(&tokens, 0xA11C_0002);
+    const rev = makeDigest(0x87);
+    _ = try index.insertPrefix(insertParams(tokens[0 .. 2 * width], rev, 1, &.{ 10, 20 }, null));
+    const params = matchParams(&tokens, rev, 1);
+    try testing.expectEqual(2, (try index.acquirePrefix(params, null, null)).matched_blocks);
+
+    try testing.expectError(error.BlockNotFound, index.releasePrefix(params, 3));
+    try testing.expectEqual(2, index.stats().pinned_entries);
+    index.chain_override_for_test = Counter.chain;
+    Counter.calls = 0;
+    try testing.expectEqual(2, try index.releasePrefix(params, 2));
+    try testing.expectEqual(0, index.stats().pinned_entries);
+    try testing.expectEqual(2, Counter.calls);
+}
+
 test "explicit maxInt(u64) tick followed by automatic-tick insert and acquire preserves LRU order" {
     const gpa = testing.allocator;
     const block_tokens: u32 = 16;
