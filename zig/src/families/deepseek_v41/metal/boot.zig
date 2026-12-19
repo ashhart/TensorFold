@@ -10,6 +10,7 @@ const rope = @import("rope.zig");
 const scratch = @import("scratch.zig");
 const forward = @import("forward.zig");
 const round_prof = @import("round_clock_prof.zig");
+
 const serve = @import("serve.zig");
 const target_ = @import("target.zig");
 const vision = @import("vision.zig");
@@ -28,6 +29,9 @@ const Allocator = std.mem.Allocator;
 
 /// The drafts of a pass after a window that verified the checkpoint's whole block (TF_DSV41_DSPARK_BLOCK's default).
 pub const default_block = 7;
+
+/// K slices for one-row EXL3 projections when TF_EXL3_ROW_SPLIT_K is unset: the exact split-K walk.
+pub const default_split_k: u32 = 16;
 
 /// The files a boot reads beside the shards: the Engram token map (here or under TF_DSV41_ASSETS).
 pub const token_map = "engram-token-map.bin";
@@ -130,7 +134,7 @@ pub const Boot = struct {
         errdefer b.queue.deinit();
         const exl3_fast_on = try environment.read(bool, "TF_EXL3_FAST", true);
         const exl3_moe128 = try environment.read(?bool, "TF_EXL3_FAST_MOE128", null);
-        const row_split_k = try environment.read(u32, "TF_EXL3_ROW_SPLIT_K", 0);
+        const row_split_k = try environment.read(u32, "TF_EXL3_ROW_SPLIT_K", default_split_k);
         const prefill_tensorops: Mode = @fromBackingInt(@intCast(try environment.read(u8, "TF_EXL3_PREFILL_TENSOROPS", 0)));
         const exl3_reglean = try environment.read(bool, "TF_DSV41_EXL3_REGLEAN", false);
         const fast_decode_on = try environment.read(bool, "TF_EXL3_FAST_DECODE", true);
