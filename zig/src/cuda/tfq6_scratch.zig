@@ -54,7 +54,7 @@ pub const Methods = struct {
         try k.reserveMoeBatch(moe_rt.default_batch_slots);
     }
 
-    /// Room for X ahead: gate's and up's codes [pairs][width], then their scales; none past the staged loop's width.
+    /// Room for X ahead: gate/up codes [pairs][width] then scales; none past the staged loop's width.
     pub fn reserveMoeXq(k: *Kernels, max_pairs: usize, width: usize) !void {
         if (width == 0 or width % 128 != 0) return error.InvalidTfq6Geometry;
         if (width > moe_rt.xq_max_width) return; // the former loop takes such widths and ignores X ahead

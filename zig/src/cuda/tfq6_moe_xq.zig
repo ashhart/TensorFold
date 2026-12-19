@@ -4,7 +4,7 @@ const Stream = @import("stream.zig").Stream;
 const base = @import("tfq6.zig");
 const MoeLayer = @import("tfq6_moe.zig").MoeLayer;
 
-// the staged loop's blocks of 128 (TFQ6_MOE_A8_STAGE_NBC): wider projections take the former loop, which ignores xq
+// staged loop 128-blocks (TFQ6_MOE_A8_STAGE_NBC): wider projections take the former loop and ignore xq
 pub const xq_max_width: u32 = 16 * 128;
 
 /// Kernels.moe_xq's regions: gate's codes, gate's scales, up's codes, up's scales (down's act reuses gate's two).

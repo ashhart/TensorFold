@@ -1,7 +1,7 @@
 //! TFQ v6's A8 MoE launches on CUDA: the X-ahead prepasses and the two batched kernels that read them.
 const registry = @import("registry.zig");
 
-/// nvcc 13.0's usage (`kernel-contract-limits` on the sm_80/86/89/120/121 images), the compiler of the release fatbins.
+/// nvcc 13.0 usage (`kernel-contract-limits` on sm_80/86/89/120/121 images), compiler of the release fatbins.
 pub const cuda = [_]registry.CudaRecord{
     .{ .launch = .{ .name = "tfq6 moe tf_tfq6_moe_prep_x_a8_pf", .symbol = "tf_tfq6_moe_prep_x_a8_pf", .image = "tfq6", .threads = 256, .min_sm = 80 }, .usage = .{ .{ .regs = 28, .static = 0, .bound = 256 }, .{ .regs = 28, .static = 0, .bound = 256 }, .{ .regs = 28, .static = 0, .bound = 256 }, .{ .regs = 40, .static = 0, .bound = 256 }, .{ .regs = 40, .static = 0, .bound = 256 } } },
     .{ .launch = .{ .name = "tfq6 moe tf_tfq6_moe_a8_xq", .symbol = "tf_tfq6_moe_a8_xq", .image = "tfq6", .threads = 256, .min_sm = 80 }, .usage = .{ .{ .regs = 23, .static = 0, .bound = 256 }, .{ .regs = 24, .static = 0, .bound = 256 }, .{ .regs = 24, .static = 0, .bound = 256 }, .{ .regs = 28, .static = 0, .bound = 256 }, .{ .regs = 28, .static = 0, .bound = 256 } } },
