@@ -192,10 +192,10 @@ pub fn hostSteps(b: *std.Build) void {
     const tfq_step = b.step("test-dsv41-tfq-moe-host", "DeepSeek-V4.1 Metal: native TFQ shard descriptor, detection, Args ABI, and entrypoint analysis");
     tfq_step.dependOn(&tfq_moe_run.step);
     tfq_step.dependOn(&tfq_compile.step);
-    const mv_dir = "zig/src/families/deepseek_v41/metal/";
-    const fake = b.createModule(.{ .root_source_file = b.path(mv_dir ++ "mv_fake_metal.zig"), .target = b.graph.host });
-    const mv = b.createModule(.{ .root_source_file = b.path(mv_dir ++ "mv.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "metal", .module = fake }, .{ .name = "kernel_sources", .module = sources } } });
-    const mv_root = b.createModule(.{ .root_source_file = b.path(mv_dir ++ "mv_test.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "mv", .module = mv }, .{ .name = "metal", .module = fake } } });
+    const mv_dir = "zig/src/core/";
+    const fake = b.createModule(.{ .root_source_file = b.path(mv_dir ++ "metal_mv_fake_metal.zig"), .target = b.graph.host });
+    const mv = b.createModule(.{ .root_source_file = b.path(mv_dir ++ "metal_mv.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "metal", .module = fake }, .{ .name = "kernel_sources", .module = sources } } });
+    const mv_root = b.createModule(.{ .root_source_file = b.path(mv_dir ++ "metal_mv_test.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "mv", .module = mv }, .{ .name = "metal", .module = fake } } });
     b.step("test-dsv41-metal-mv-host", "DeepSeek-V4.1 Metal mv pipeline loading releases what it made when a later pipeline fails").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mv_root })).step);
     const tail = b.step("test-deepseek-v41-tail", "DeepSeek-V4.1 3-node disaggregated stage, C1 KV sync, C2 idle reconnect, A3 headless prefill, and Metal tail checks");
     tail.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{ "EXL3 tail", "EXL3 stage" } })).step);
