@@ -12,6 +12,7 @@ const Kernels = @import("kernels.zig").Kernels;
 const kernels = @import("kernels.zig");
 const prefill_mod = @import("backend_prefill.zig");
 const tree_mod = @import("backend_tree.zig");
+const vision = @import("vision.zig");
 
 pub const gpu_rows: usize = 1024;
 pub fn prefillRows(c: *const @import("config.zig").Config) u32 {
@@ -40,6 +41,9 @@ pub const Slot = struct {
     tree_verified: bool = false,
     /// GPU argmax of last target row (valid when no grammar mask & greedy).
     last_argmax: u32 = 0,
+    vis_emb: ?mtl.Buffer = null,
+    vis_spans: std.ArrayList(vision.VisSpan) = .empty,
+    vis_encoded: bool = false,
 };
 
 pub const Metal = struct {
@@ -58,6 +62,8 @@ pub const Metal = struct {
     slot_h_last: mtl.Buffer,
     /// Per-slot saved verify target h_final [slots, window, H] bf16 (for MTP sync after verify/keep).
     slot_verify_h: mtl.Buffer,
+    vis_scratch: ?vision.VisScratch = null,
+    vis_image_tokens: u32 = 0,
     resident: ?mtl.ResidencySet,
     draft_ev: mtl.Event,
     draft_seq: u64 = 0,
@@ -78,6 +84,21 @@ pub const Metal = struct {
         capacity: u32,
         use_mtp: bool,
         source_buffers: []const mtl.Buffer,
+    ) !*Metal {
+        return initWith(a, graph, device, queue, k, streams, capacity, use_mtp, source_buffers, 0);
+    }
+
+    pub fn initWith(
+        a: std.mem.Allocator,
+        graph: *Graph,
+        device: mtl.Device,
+        queue: mtl.Queue,
+        k: *const Kernels,
+        streams: u32,
+        capacity: u32,
+        use_mtp: bool,
+        source_buffers: []const mtl.Buffer,
+        vis_image_tokens: u32,
     ) !*Metal {
         if (streams == 0 or streams > 8 or capacity == 0) return error.InvalidNemochonkCapacity;
         const m = try a.create(Metal);
@@ -106,6 +127,22 @@ pub const Metal = struct {
         const values = try a.alloc(f32, c.vocab);
         errdefer a.free(values);
 
+        var vis_scratch: ?vision.VisScratch = null;
+        errdefer if (vis_scratch) |*vs| vs.deinit();
+        var vis_slots_ready: usize = 0;
+        errdefer for (slots[0..vis_slots_ready]) |*sl| {
+            if (sl.vis_emb) |b| b.deinit();
+        };
+        const vis_on = (graph.model.vision != null and c.vision != null and vis_image_tokens > 0);
+        if (vis_on) {
+            vis_scratch = try vision.VisScratch.init(device, &c.vision.?, c.hidden, vision.max_vis_patches);
+            const emb_bytes = @as(usize, vis_image_tokens) * c.hidden * 2;
+            for (slots) |*sl| {
+                sl.vis_emb = try device.buffer(emb_bytes, opts);
+                vis_slots_ready += 1;
+            }
+        }
+
         var buffers: std.ArrayList(mtl.Buffer) = .empty;
         defer buffers.deinit(a);
         try buffers.appendSlice(a, source_buffers);
@@ -115,6 +152,8 @@ pub const Metal = struct {
         try buffers.append(a, last);
         try buffers.append(a, slot_h_last);
         try buffers.append(a, slot_verify_h);
+        if (vis_scratch) |*vs| try vs.buffers(&buffers, a);
+        for (slots) |sl| if (sl.vis_emb) |b| try buffers.append(a, b);
 
         const draft_ev = try device.event();
         errdefer draft_ev.deinit();
@@ -140,6 +179,8 @@ pub const Metal = struct {
             .last = last,
             .slot_h_last = slot_h_last,
             .slot_verify_h = slot_verify_h,
+            .vis_scratch = vis_scratch,
+            .vis_image_tokens = if (vis_on) vis_image_tokens else 0,
             .resident = resident,
             .draft_ev = draft_ev,
             .values = values,
@@ -187,6 +228,11 @@ pub const Metal = struct {
             m.queue.removeResidencySet(r);
             r.deinit();
         }
+        for (m.slots) |*sl| {
+            sl.vis_spans.deinit(m.a);
+            if (sl.vis_emb) |b| b.deinit();
+        }
+        if (m.vis_scratch) |*vs| vs.deinit();
         m.slot_verify_h.deinit();
         m.slot_h_last.deinit();
         m.last.deinit();
@@ -318,6 +364,13 @@ pub const Metal = struct {
         return m.slot_h_last.slice(u8, m.slots.len * row_bytes)[@as(usize, slot) * row_bytes ..][0..row_bytes];
     }
 
+    fn resetSlot(slot: *Slot, stream: ?*lanes.Stream) void {
+        const ve = slot.vis_emb;
+        var vs = slot.vis_spans;
+        vs.clearRetainingCapacity();
+        slot.* = .{ .stream = stream, .vis_emb = ve, .vis_spans = vs };
+    }
+
     pub fn acquire(m: *Metal, s: *lanes.Stream) !u32 {
         if (!m.healthy.load(.acquire)) return error.NemochonkEngineFailed;
         if (s.prompt_len > m.state.limits.max_ctx) return error.ContextFull;
@@ -325,8 +378,8 @@ pub const Metal = struct {
             if (slot.stream == null) {
                 const idx: u32 = @intCast(i);
                 m.state.reset(idx);
-                slot.* = .{ .stream = s };
-                errdefer slot.* = .{};
+                resetSlot(slot, s);
+                errdefer resetSlot(slot, null);
                 if (s.reuse.saved) |ptr| {
                     const snap: *const @import("snapshot.zig").Snap = @ptrCast(@alignCast(ptr));
                     try @import("snapshot.zig").restore(&m.state, idx, snap, m.hLastBytes(idx), m.logits(idx));
@@ -537,6 +590,6 @@ pub const Metal = struct {
         m.flushPendingCommit() catch {};
         const slot = m.find(s) catch return;
         m.state.reset(slot);
-        m.slots[slot] = .{};
+        resetSlot(&m.slots[slot], null);
     }
 };

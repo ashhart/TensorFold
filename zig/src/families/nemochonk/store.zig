@@ -32,7 +32,7 @@ pub const DType = enum {
 pub const Tensor = struct {
     ref: Ref,
     dtype: DType,
-    shape: [3]u32 = .{ 1, 1, 1 },
+    shape: [4]u32 = .{ 1, 1, 1, 1 },
     rank: u8 = 1,
 
     pub fn count(t: Tensor) usize {

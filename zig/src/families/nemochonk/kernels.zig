@@ -120,6 +120,7 @@ pub const Kernels = struct {
     dsa_tree_mqa_split: mtl.Pipeline,
     dsa_tree_mqa_merge: mtl.Pipeline,
     dsa_tree_commit_kv: mtl.Pipeline,
+    vis: loader.VisionPipelines,
 
     pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {
         return loader.init(device, lib);

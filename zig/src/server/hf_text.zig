@@ -590,4 +590,5 @@ test {
     _ = @import("hf_post_processor_test.zig");
     _ = @import("dory_chat_test.zig");
     _ = @import("deepseek_chat_test.zig");
+    _ = nemochonk_text;
 }
