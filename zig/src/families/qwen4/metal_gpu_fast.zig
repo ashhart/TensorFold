@@ -18,11 +18,12 @@ fn braw(comptime V: type, b: anytype) V {
 }
 
 fn mlx4FastEnabled(g: anytype) bool {
-    return g.c.quant.mode == .exl3 and g.c.quant.default.format != .bf16 and g.projection != null and g.projection.?.scalar.hasFastMlx4();
+    return enabled(g) and g.c.quant.mode == .exl3 and g.c.quant.default.format != .bf16 and g.projection != null and g.projection.?.scalar.hasFastMlx4();
 }
 
-fn allowNax(g: anytype) bool {
-    return if (comptime @hasField(@TypeOf(g.*), "last_state_only")) g.last_state_only else false;
+fn allowNax(_: anytype) bool {
+    // Keep one row-invariant MLX4 reduction order across fresh, resumed, concurrent, and chunk-tail rows.
+    return false;
 }
 
 pub fn tryFastMlx4(g: anytype, w: anytype, x: anytype, y: anytype) !bool {
@@ -113,7 +114,7 @@ pub fn sharedGuSwiglu(g: anytype, gate_m: anytype, up_m: anytype, x: anytype, ac
     const G = @TypeOf(g.*);
     const Bf16 = Bf16Mod.Kernels(G.Metal);
     const Proj = G.ProjectionKernels;
-    if (x.rows == 0 or gate_m.exl3_halves != 0 or up_m.exl3_halves != 0 or gate_m.params.n != up_m.params.n or gate_m.params.k != up_m.params.k) return false;
+    if (x.rows == 0 or gate_m.exl3_halves != 0 or up_m.exl3_halves != 0 or gate_m.params.n != up_m.params.n or gate_m.params.k != up_m.params.k or gate_m.params.format != up_m.params.format or gate_m.params.group != up_m.params.group or gate_m.params.scale_kind != up_m.params.scale_kind or act.rows != x.rows or act.width != gate_m.params.n) return false;
     var gp = gate_m.params;
     var up = up_m.params;
     gp.rows = @intCast(x.rows);
@@ -137,7 +138,6 @@ fn hcFusedDispatch(g: anytype, hc: anytype, rows: usize, normed_buf: anytype, no
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(G.Metal);
     const Proj = G.ProjectionKernels;
-    const Hc = G.HcKernels;
     if (hc.down.exl3_halves != 0 or hc.up.exl3_halves != 0) return false;
     var down_p = hc.down.params;
     down_p.rows = @intCast(rows);
@@ -175,6 +175,7 @@ fn hcFusedDispatch(g: anytype, hc: anytype, rows: usize, normed_buf: anytype, no
         inj_bf16 = (normed_off & 15) == 0 and Bf16.canHandle(inj_p, normed_off);
         if (!inj_bf16 and !Proj.Kernels.canFastMlx4(inj_p, norm_v, braw(Proj.View, iw.weight), braw(Proj.View, iw.scales), braw(Proj.View, iw.biases))) return false;
     }
+    _ = up_tmp;
     const enc = try g.encoder();
     try proj.encodeActOpt(enc, down_p, norm_v, braw(Proj.View, hc.down.weight), braw(Proj.View, hc.down.scales), braw(Proj.View, hc.down.biases), low_v, 0, 0, 1, @intCast(g.c.streams), allowNax(g), inject_out == null);
     if (inject_out) |inj| {
@@ -183,22 +184,6 @@ fn hcFusedDispatch(g: anytype, hc: anytype, rows: usize, normed_buf: anytype, no
             fast.encodeAct(enc, inj_p, normed_buf, normed_off, iw.weight, inj.buffer, inj.offset, inj.width, 0, 2, @intCast(g.c.streams), true);
         } else {
             try proj.encodeActOpt(enc, inj_p, norm_v, braw(Proj.View, iw.weight), braw(Proj.View, iw.scales), braw(Proj.View, iw.biases), try tview(Proj.View, inj), 0, 0, 2, @intCast(g.c.streams), allowNax(g), true);
-        }
-    }
-    if (allowNax(g) and rows >= 32 and proj.mlx4_nax16 != null) {
-        if (up_tmp) |up_t| {
-            const step = @min(up_t.rows, @as(usize, 128));
-            var from: usize = 0;
-            while (from < rows) : (from += step) {
-                const chunk = @min(step, rows - from);
-                var cup = up_p;
-                cup.rows = @intCast(chunk);
-                const up_slice = try up_t.subRows(0, chunk);
-                try proj.encodeOpt(enc, cup, try tview(Proj.View, try low.subRows(from, chunk)), braw(Proj.View, hc.up.weight), braw(Proj.View, hc.up.scales), braw(Proj.View, hc.up.biases), try tview(Proj.View, up_slice), 0, 0, true, true);
-                const norm_hc: Hc.View = .{ .buffer = normed_buf, .offset = normed_off + from * g.c.wide() * 2, .len = chunk * g.c.wide() * 2 };
-                try g.hc.?.encode(enc, .mix, .{ .rows = chunk }, &.{ try tview(Hc.View, up_slice), norm_hc, try tview(Hc.View, try mixed.subRows(from, chunk)) });
-            }
-            return true;
         }
     }
     try proj.encodeMlx4HcUpMix(enc, up_p, low_v, braw(Proj.View, hc.up.weight), braw(Proj.View, hc.up.scales), braw(Proj.View, hc.up.biases), norm_v, try tview(Proj.View, mixed), @intCast(g.c.hidden), @intCast(g.c.streams), true);

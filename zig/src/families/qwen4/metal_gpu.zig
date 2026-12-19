@@ -31,10 +31,9 @@ pub fn Gpu(comptime M: type) type {
         const Self = @This();
         pub const Metal = M;
         pub const Storage = B;
-        pub const ProjectionKernels = Projection;
+        pub const ProjectionKernels = core.weight_only_metal_adapter(core.weight_only, M);
         pub const hc_cascade_ops = @import("metal_gpu_hc_cascade.zig");
         pub const batch_ops = @import("metal_gpu_batch.zig");
-        pub const ProjectionKernels = core.weight_only_metal_adapter(core.weight_only, M);
         pub const HcKernels = Hc;
         pub const kind: @import("native_admission.zig").Backend = .metal;
         pub const has_exl3 = Exl3 != void; // false if core lacks exl3_projection; EXL3 packs then refuse at open
