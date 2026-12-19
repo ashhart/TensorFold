@@ -550,4 +550,5 @@ test {
     _ = @import("stream_tool_wire_test.zig");
     _ = @import("stream_tool_order_test.zig");
     _ = @import("stream_tool_capability_test.zig");
+    _ = @import("mode_sampling_developer_test.zig");
 }
