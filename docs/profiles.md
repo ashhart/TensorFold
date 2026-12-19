@@ -56,8 +56,8 @@ Coverage includes:
   `TF_FLASHNEXT_KV_PAGES`, at `--tp` above 1, or with `TF_FLASHNEXT_KEEP_INPASS=1` (its states keep at a pass's marks),
   it refuses to load by name; `--prompt-cache-gib 0` leaves it off, and the startup line names no prompt cache.
 - Every CUDA family whose host prompt cache the CUDA host builds (Nemotron, Nemotron Omni, GLM, MiniMax M3, Qwen3.5
-  dense/MoE, Flash Next, Bienenelfe-1, Gemma 4, Spark2.5, Dory, LFM2.5-24B-A2B, Muse Spark Open, Ripple,
-  Inkling 2 Mini):
+  dense/MoE, Flash Next, Bienenelfe-1, Gemma 4, Spark2.5, Dory, LFM2.5-24B-A2B, Muse Spark Open, Ling,
+  Ripple, Inkling 2 Mini):
   `TENSORFOLD_PROMPT_CACHE_KEEP_OTHERS`, exact `1` only.
 - Flash Next on CUDA: `TF_FLASHNEXT_KV_PAGES`, `TF_FLASHNEXT_KV_PAGES_ALL`.
 - Flash Next on CUDA: `TF_FLASHNEXT_PENALTIES`, presence and frequency penalties served by default, where exact `0`

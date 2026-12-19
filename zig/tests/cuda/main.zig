@@ -119,7 +119,7 @@ const aot_fallback_tests = @import("aot_fallback_tests.zig");
 const qwen_draft_frames = @import("qwen_draft_frames.zig");
 const ripple = @import("ripple_commands.zig");
 
-const usage = @import("main_usage.zig").usage;
+const usage = @import("main_usage.zig").usage ++ @import("ling_cmds.zig").usage;
 
 pub fn main(init: std.process.Init) !u8 {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
@@ -135,7 +135,6 @@ pub fn main(init: std.process.Init) !u8 {
     const gpu: check.Gpu = .{ .d = &driver, .ctx = &ctx, .gpa = init.gpa, .io = init.io };
     const cmd = args[1];
     const rest = args[2..];
-
     try dump.begin(init.gpa, cmd);
     run(gpu, cmd, rest) catch |e| {
         if (std.mem.eql(u8, cmd, "cached-plans-tp2")) cuda.tp_watch.fatal(@errorName(e));
@@ -204,6 +203,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
         if (rest.len != 2) return error.Qwen4DeviceArguments;
         return @import("qwen4_exl3_logits.zig").run(gpu, rest[0], rest[1]);
     }
+    if (try @import("ling_cmds.zig").run(gpu, cmd, rest)) return;
     if (std.mem.eql(u8, cmd, "qwen4")) {
         if (rest.len != 0) return error.Qwen4DeviceArguments;
         return @import("qwen4_tests.zig").run(gpu);
