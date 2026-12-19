@@ -7,6 +7,7 @@ pub const slot_compactor = @import("slot_compactor/root.zig");
 pub const moe_hetero = @import("moe_hetero/root.zig");
 pub const weight_readout = @import("weight_readout/root.zig");
 pub const mode_sampling = @import("mode_sampling/root.zig");
+pub const kv_exponent_pack = @import("kv_exponent_pack/root.zig");
 pub const zero_trust = @import("zero_trust/root.zig");
 pub const edit_copy_drafter = @import("edit_copy_drafter/root.zig");
 
