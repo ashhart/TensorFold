@@ -74,6 +74,7 @@ fn balancedJsonEnd(s: []const u8, start: usize) ?usize {
 }
 
 fn appendJsonStr(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
+    const hex = "0123456789abcdef";
     try out.append(a, '"');
     for (s) |c| switch (c) {
         '"' => try out.appendSlice(a, "\\\""),
@@ -81,6 +82,7 @@ fn appendJsonStr(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) !
         '\n' => try out.appendSlice(a, "\\n"),
         '\r' => try out.appendSlice(a, "\\r"),
         '\t' => try out.appendSlice(a, "\\t"),
+        0x00...0x08, 0x0b, 0x0c, 0x0e...0x1f => try out.appendSlice(a, &.{ '\\', 'u', '0', '0', hex[c >> 4], hex[c & 0x0f] }),
         else => try out.append(a, c),
     };
     try out.append(a, '"');
@@ -148,31 +150,30 @@ pub fn rewrite(a: std.mem.Allocator, text: []const u8) ![]const u8 {
 
         if (text[body_start] == '[') {
             const arr_end = balancedJsonEnd(text, body_start) orelse break;
-            const parsed = std.json.parseFromSlice(std.json.Value, a, text[body_start..arr_end], .{}) catch {
+            const parsed = std.json.parseFromSlice(std.json.Value, a, text[body_start..arr_end], .{}) catch |err| {
+                if (err == error.OutOfMemory) return error.OutOfMemory;
                 at = std.mem.indexOfPos(u8, text, arr_end, open_tag) orelse break;
                 continue;
             };
             defer parsed.deinit();
             if (parsed.value == .array and parsed.value.array.items.len > 0) {
+                if (!rewrote) try out.ensureTotalCapacity(a, text.len);
                 try out.appendSlice(a, text[pos..at]);
                 for (parsed.value.array.items) |item| {
                     if (item != .object) continue;
                     const nm = if (item.object.get("name")) |v| (if (v == .string) v.string else "") else "";
                     if (nm.len == 0) continue;
-                    var args_buf: std.ArrayList(u8) = .empty;
-                    defer args_buf.deinit(a);
                     if (item.object.get("arguments")) |av| {
                         if (av == .string) {
-                            try args_buf.appendSlice(a, av.string);
+                            try appendToolCall(a, &out, nm, av.string);
                         } else {
                             const encoded = try std.json.Stringify.valueAlloc(a, av, .{});
                             defer a.free(encoded);
-                            try args_buf.appendSlice(a, encoded);
+                            try appendToolCall(a, &out, nm, encoded);
                         }
                     } else {
-                        try args_buf.appendSlice(a, "{}");
+                        try appendToolCall(a, &out, nm, "{}");
                     }
-                    try appendToolCall(a, &out, nm, args_buf.items);
                 }
                 rewrote = true;
                 pos = arr_end;
@@ -186,6 +187,7 @@ pub fn rewrite(a: std.mem.Allocator, text: []const u8) ![]const u8 {
         if (scanSingle(text, body_start)) |call| {
             const name = trimSpaces(call.name);
             if (name.len > 0) {
+                if (!rewrote) try out.ensureTotalCapacity(a, text.len);
                 try out.appendSlice(a, text[pos..at]);
                 try appendToolCall(a, &out, name, call.args_json);
                 rewrote = true;
@@ -202,6 +204,7 @@ pub fn rewrite(a: std.mem.Allocator, text: []const u8) ![]const u8 {
         return text;
     }
     try out.appendSlice(a, text[pos..]);
+    if (out.items.len == out.capacity) return out.items;
     return out.toOwnedSlice(a);
 }
 
@@ -222,4 +225,31 @@ test "tool_mistral: ARGS, paren, bare JSON, glued call_id strip, parallel, and p
     const s4 = "[TOOL_CALLS]read[ARGS]{\"p\":\"inc";
     const r4 = try rewrite(a, s4);
     try std.testing.expectEqualStrings(s4, r4);
+}
+
+fn rewriteArrayCase(a: std.mem.Allocator) !void {
+    const src = "[TOOL_CALLS][{\"name\":\"read\",\"arguments\":\"{\\\"p\\\":1}\"},{\"name\":\"ping\"}]";
+    const out = try rewrite(a, src);
+    defer if (out.ptr != src.ptr) a.free(out);
+    try std.testing.expectEqualStrings(
+        "<tool_call>{\"name\":\"read\",\"arguments\":{\"p\":1}}</tool_call><tool_call>{\"name\":\"ping\",\"arguments\":{}}</tool_call>",
+        out,
+    );
+}
+
+test "tool_mistral: escapes control bytes in names and propagates OOM on array tool calls" {
+    const a = std.testing.allocator;
+    const ctrl = try rewrite(a, "[TOOL_CALLS]bad\x08\x00name[ARGS]{}");
+    defer a.free(ctrl);
+    try std.testing.expectEqualStrings(
+        "<tool_call>{\"name\":\"bad\\u0008\\u0000name\",\"arguments\":{}}</tool_call>",
+        ctrl,
+    );
+    const json_part = ctrl["<tool_call>".len .. ctrl.len - "</tool_call>".len];
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, json_part, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("bad\x08\x00name", parsed.value.object.get("name").?.string);
+
+    var no_resize = std.testing.FailingAllocator.init(a, .{ .resize_fail_index = 0 });
+    try std.testing.checkAllAllocationFailures(no_resize.allocator(), rewriteArrayCase, .{});
 }

@@ -21,6 +21,17 @@ pub const Owned = struct {
         return b;
     }
 
+    pub fn releaseBuf(o: *Owned, target: mtl.Buffer, size: usize) void {
+        for (o.bufs.items, 0..) |b, idx| {
+            if (b.id == target.id) {
+                b.deinit();
+                _ = o.bufs.swapRemove(idx);
+                if (o.bytes >= size) o.bytes -= size;
+                return;
+            }
+        }
+    }
+
     pub fn deinit(o: *Owned) void {
         for (o.bufs.items) |b| b.deinit();
         o.bufs.deinit(o.gpa);

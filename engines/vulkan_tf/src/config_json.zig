@@ -28,6 +28,18 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !ModelConfig {
     const root = parsed.value.object;
     const tc = if (root.get("text_config")) |v| (if (v == .object) v.object else return error.InvalidConfig) else root;
 
+    if (tc.get("model_type")) |mv| {
+        if (mv == .string and (std.mem.eql(u8, mv.string, "nemochonk") or
+            std.mem.eql(u8, mv.string, "mistral5") or
+            std.mem.eql(u8, mv.string, "mistral_next")))
+        {
+            return @import("config_mistral5.zig").parse(tc);
+        }
+    }
+    if (tc.get("num_hidden_layers") == null and tc.get("n_layers") != null and tc.get("dim") != null) {
+        return @import("config_mistral5.zig").parse(tc);
+    }
+
     const published: ?ergo_fields.Fields = if (ergo_fields.matches(tc)) try ergo_fields.parse(tc) else null;
     const mtype = if (tc.get("model_type")) |mv| (if (mv == .string) mv.string else return error.InvalidConfig) else "qwen3_5";
     const num_layers = try getUsize(tc, "num_hidden_layers");

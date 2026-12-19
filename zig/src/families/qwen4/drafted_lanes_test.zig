@@ -193,3 +193,78 @@ test "Qwen4 drafted lanes: an explicit depth drafts at four live streams, replie
         try t.expect(holds.shared > 0);
     }
 }
+
+test "Qwen4 drafted lanes: unpriced host-sync MTP defaults lone-only and keeps shared_heads false at explicit depth" {
+    const M = @import("mtp_drafter.zig").Drafter(E, A, L);
+    const nh = @import("native_host.zig");
+    const cfg = @import("config.zig");
+    var mem: std.heap.ArenaAllocator = .init(a);
+    defer mem.deinit();
+    const m = mem.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const text = try @import("mtp_fixture.zig").native(m, "\"mtp_num_hidden_layers\": 1");
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, text, &p);
+    defer c.deinit();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = text });
+    try @import("reader_fixture.zig").writeRouted(tmp.dir, t.io, m, &c, true);
+    const path = try std.fmt.allocPrint(m, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var b: support.B = .{};
+    const e = try E.open(a, t.io, path, &b, .{ .capacity = 64, .window = 8, .streams = 4, .budget = std.math.maxInt(u64) }, &p, support.Loader{});
+    defer e.close() catch unreachable;
+    var d: D = .{};
+    var adapter = try A.init(a, e, &d);
+    defer adapter.deinitDrained();
+    const head = try M.load(a, e, &adapter, 4, e.o.window, std.math.maxInt(u64), &p);
+    defer head.deinitDrained();
+    try t.expect(head.lone_only);
+    try t.expect(!head.drafter().facts().shared_heads);
+    const target_facts = adapter.facts();
+    for ([_]?u32{ null, 1, 4, 15 }) |depth| for ([_]@import("native_admission.zig").Backend{ .cuda, .metal }) |kind| {
+        head.lone_only = false;
+        nh.configureMtp(head, target_facts, depth, kind);
+        try t.expect(head.lone_only);
+        try t.expect(!head.drafter().facts().shared_heads);
+    };
+    var wrap = try L.drafted.Drafted.init(a, adapter.backend(), head.drafter());
+    defer wrap.deinit();
+    var wide_facts = wrap.facts(target_facts);
+    wide_facts.max_streams = 16;
+    wide_facts.streams_exact = true;
+    try t.expect(!wide_facts.shared_heads);
+    var wide_cfg = try L.Config.init(a, wide_facts, 8, 7);
+    defer wide_cfg.deinit(a);
+    try wide_cfg.checkSharedPrices();
+    wide_facts.shared_heads = true;
+    var forced_cfg = try L.Config.init(a, wide_facts, 8, 7);
+    defer forced_cfg.deinit(a);
+    try t.expectError(error.UnpricedSharedDrafts, forced_cfg.checkSharedPrices());
+}
+
+test "Qwen4 drafted lanes: configureMtp keeps concurrent rounds plain while lone rounds still draft" {
+    const nh = @import("native_host.zig");
+    const prices = [_]L.config.Cost{.{ .width = 1, .ms = 1 }};
+    const Fake = struct { lone_only: bool = false };
+    const plain = try reply(false, 1, 0);
+    defer a.free(plain);
+    var unpriced: Fake = .{};
+    nh.configureMtp(&unpriced, L.Model{}, 4, .cuda);
+    try t.expect(unpriced.lone_only);
+    for ([_]usize{ 1, 4 }) |streams| {
+        var holds: Holds = .{};
+        const out = try replies(streams, true, 4, 0x7fffffff, !unpriced.lone_only, &holds);
+        defer free(out);
+        for (out) |o| try t.expectEqualSlices(u32, plain, o);
+        try t.expectEqual(@as(usize, 0), holds.shared);
+        if (streams == 1) try t.expect(holds.lone > 0);
+    }
+    var lone_priced: Fake = .{};
+    nh.configureMtp(&lone_priced, L.Model{ .window_costs = &prices, .window_costs_lone = true }, 4, .cuda);
+    try t.expect(lone_priced.lone_only);
+    var shared_priced: Fake = .{};
+    nh.configureMtp(&shared_priced, L.Model{ .shared_costs = &prices }, 4, .cuda);
+    try t.expect(!shared_priced.lone_only);
+    nh.configureMtp(&shared_priced, L.Model{ .shared_costs = &prices }, null, .cuda);
+    try t.expect(shared_priced.lone_only);
+}

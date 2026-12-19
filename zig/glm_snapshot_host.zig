@@ -547,3 +547,49 @@ test "GLM snapshots: TF_KV_SHARE's adapter reads GLM's decls as the store it rep
     const r = adapter.cacheRules(glm.native);
     try std.testing.expect(r.planned and r.grid == 2048 and r.lookahead == 1 and r.min_prompt == 0 and r.warm == .off and !r.fork);
 }
+
+test "GLM snapshots: resident copy-out with DFlash2 ring reads home slot and restores exact ring and origin" {
+    var d = rec.init();
+    var f: Fixture = undefined;
+    try f.init(&d, 0, 1, true);
+    defer f.deinit();
+    const slot1 = try f.addSequence();
+    const seq1 = f.e.seqs.items[slot1].?;
+    var dr: glm.dflash.Drafter = undefined;
+    dr.gpa = t.allocator;
+    dr.d = &d;
+    dr.slots = .empty;
+    defer {
+        for (dr.slots.items) |*sl| if (sl.ring) |*r| r.free();
+        dr.slots.deinit(t.allocator);
+    }
+    const ring0 = try cuda.DeviceBuffer.alloc(&d, glm.dflash.ring_bytes);
+    const ring1 = try cuda.DeviceBuffer.alloc(&d, glm.dflash.ring_bytes);
+    try dr.slots.appendSlice(t.allocator, &.{ .{ .ring = ring0, .from = 0, .v_rows = 2 }, .{ .ring = ring1, .from = 999, .v_rows = 5 } });
+    for (rec.bytes(ring0.ptr, ring0.len), 0..) |*b, i| b.* = @truncate(i *% 31 +% 7);
+    @memset(rec.bytes(ring1.ptr, ring1.len), 0xCC);
+    const expected_ring = try t.allocator.dupe(u8, rec.bytes(ring0.ptr, ring0.len));
+    defer t.allocator.free(expected_ring);
+    f.e.drafter = &dr;
+    f.e.snap_drafter = true;
+    f.e.resident_snaps = true;
+    f.e.pass_len = 3072;
+    try f.e.prepareSnapshots(3 * f.e.stateBytes(4096));
+    f.e.slot = 0;
+    f.e.cur = &f.seq;
+    try f.mark(3072, 3072, 41);
+    const id = try f.e.keepState();
+    try t.expectEqual(@as(?u32, 0), f.e.snaps.get(id).?.home);
+    try t.expectEqual(@as(?i64, 3072 - glm.dflash.WIN), f.e.snaps.get(id).?.drafter_from);
+    // Restore on slot 1: copies out slot 0's resident prefix and DFlash2 ring, then restores slot 1.
+    f.e.slot = slot1;
+    f.e.cur = seq1;
+    @memset(rec.bytes(seq1.st.arena.buf.ptr, seq1.st.arena.buf.len), 0xE9);
+    try f.e.restoreState(id);
+    try expectSamePrefix(f.e.c, &f.seq.st, &seq1.st, 3072, 3072);
+    try t.expectEqual(@as(?u32, null), f.e.snaps.get(id).?.home);
+    try t.expectEqual(@as(i64, 3072 - glm.dflash.WIN), dr.slots.items[slot1].from);
+    try t.expectEqual(@as(usize, 0), dr.slots.items[slot1].v_rows);
+    try t.expectEqualSlices(u8, expected_ring, rec.bytes(ring1.ptr, ring1.len));
+    f.e.cur = &f.seq;
+}

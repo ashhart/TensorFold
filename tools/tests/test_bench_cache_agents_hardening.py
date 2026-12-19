@@ -51,6 +51,7 @@ class BenchCacheAgentsHardeningTests(unittest.TestCase):
 
     def test_load_enforces_preparse_depth_finite_floats_unique_keys_and_file_bounds(self):
         limit = bench._MAX_RECEIPT_JSON_DEPTH
+        self.assertLess(limit, 500)
         deep = self.root / "deep.json"
         deep.write_text('{"a":' + "[" * limit + "0" + "]" * limit + "}", encoding="utf-8")
         with (

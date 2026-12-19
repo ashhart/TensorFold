@@ -106,3 +106,13 @@ test "Qwen4 PLE native contract: Metal preserves a representable negative SiLU" 
 test "Qwen4 PLE native contract: CUDA preserves a representable negative SiLU" {
     try negativeSilu(true);
 }
+test "Qwen4 PLE native contract: Metal signed root avoids the sign intrinsic" {
+    var c = try common.configuration(a, .{ .rows = 1, .hidden = 2048, .streams = 4 });
+    defer c.deinit();
+    const src = try @import("../../src/families/qwen4/metal_ple.zig").source(a, &c);
+    defer a.free(src);
+    try std.testing.expect(std.mem.indexOf(u8, src, "metal::sign(") == null);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, src, "const float g2 = "));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, src, "const float g2 = float(q4_bf16((g1 > 0.0f ? root : (g1 < 0.0f ? -root : g1))));"));
+    try std.testing.expect(std.mem.indexOf(u8, src, "float(q4_bf16(gd)) / metal::precise::sqrt(float(D))") != null);
+}

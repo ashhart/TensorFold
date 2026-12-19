@@ -58,6 +58,7 @@ pub const Checkpoint = struct {
     a: std.mem.Allocator,
     tensors: std.StringHashMapUnmanaged(Tensor) = .empty,
     maps: std.ArrayList([]const u8) = .empty,
+    shard_paths: std.ArrayList([]u8) = .empty,
 
     // Open an indexed multi-shard checkpoint directory or a single model.safetensors directory.
     pub fn openDir(a: std.mem.Allocator, dir: []const u8) !Checkpoint {
@@ -112,6 +113,9 @@ pub const Checkpoint = struct {
             os.unmapFile(file);
             return err;
         };
+        if (self.a.dupe(u8, path)) |pdup| {
+            self.shard_paths.append(self.a, pdup) catch self.a.free(pdup);
+        } else |_| {}
         if (file.len < 8) return error.InvalidCheckpoint;
         const header_len = std.mem.readInt(u64, file[0..8], .little);
         if (header_len > file.len - 8) return error.InvalidCheckpoint;
@@ -186,8 +190,14 @@ pub const Checkpoint = struct {
         var it = self.tensors.keyIterator();
         while (it.next()) |k| self.a.free(k.*);
         self.tensors.deinit(self.a);
+        const dropped = self.maps.items.len > 0;
         for (self.maps.items) |m| os.unmapFile(m);
         self.maps.deinit(self.a);
+        for (self.shard_paths.items) |p| {
+            if (dropped) os.dropFileCache(self.a, p);
+            self.a.free(p);
+        }
+        self.shard_paths.deinit(self.a);
     }
 };
 

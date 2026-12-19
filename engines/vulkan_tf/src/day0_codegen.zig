@@ -62,6 +62,8 @@ pub const KernelKey = struct {
     group: u16 = 0,
     norm_add_one: bool = false,
     is_layernorm: bool = false,
+    embed_rms_norm: bool = false,
+    weightless_qk_norm: bool = false,
     act: admit.Act = .silu,
     deltanet_stage: u8 = 1,
 
@@ -305,8 +307,8 @@ pub fn synthesize(a: std.mem.Allocator, raw_key: KernelKey, g: Day0Genome, caps:
             2 => try dsd.buildDeltaNetNormGate(a, key.dtype, g),
             else => return error.InvalidDay0Genome,
         },
-        .day0_rope_kv => try dsa.buildRopeKvWrite(a, key.dtype),
-        .day0_embed => try spv_k.buildEmbed(a, key.dtype),
+        .day0_rope_kv => try dsa.buildRopeKvWrite(a, key.dtype, key.weightless_qk_norm),
+        .day0_embed => try spv_k.buildEmbed(a, key.dtype, key.embed_rms_norm),
         .day0_act_mul => try spv_k.buildActMul(a, key.dtype, key.act),
         .day0_logit_post => try spv_k.buildLogitPost(a, key.dtype),
         .day0_argmax => try spv_k.buildArgmax(a, key.dtype),
@@ -337,8 +339,9 @@ pub fn dispatchGeometry(raw_key: KernelKey, g: Day0Genome, m_rows: u32) [3]u32 {
         .day0_attn => .{ @max(key.n, 1), 1, 1 },
         .day0_prefill => .{ @max(key.n, 1), @max(m_rows, 1), 1 },
         .day0_deltanet => .{ @max(key.n, 1), @max(m_rows, 1), 1 },
-        .day0_rope_kv => .{ ceilDiv(@max(key.k / 2, 1), 64), @max(key.n, 1), 1 },
-        .day0_embed, .day0_act_mul, .day0_logit_post => .{ ceilDiv(@max(key.k, 1), 256), 1, 1 },
+        .day0_rope_kv => .{ if (key.weightless_qk_norm) 1 else ceilDiv(@max(key.k / 2, 1), 64), @max(key.n, 1), 1 },
+        .day0_embed => .{ if (key.embed_rms_norm) 1 else ceilDiv(@max(key.k, 1), 256), 1, 1 },
+        .day0_act_mul, .day0_logit_post => .{ ceilDiv(@max(key.k, 1), 256), 1, 1 },
         .day0_argmax => .{ 1, 1, 1 },
     };
 }

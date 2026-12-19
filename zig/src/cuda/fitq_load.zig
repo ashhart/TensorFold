@@ -126,6 +126,11 @@ pub fn load(d: *const Driver) !Kernels {
             k.dec8_grid[bi][v] = k.sms * @max(try f.occupancy(fitq.dec_threads, fitq.decShared(1)), 1);
         }
     }
+    inline for (fitq.wn_codes, 0..) |c, wi| {
+        const f = try k.dec_mod.function("tf_fitq_dec_narrow_wn_" ++ @tagName(c) ++ "_1");
+        k.wn_fns[wi] = f;
+        k.wn_grid[wi] = k.sms * @max(try f.occupancy(fitq.dec_threads, fitq.wnShared(1)), 1);
+    }
     k.rot_static_max = 0;
     inline for (0..fitq.rot_blocks) |b| {
         const bs = 1 << b;

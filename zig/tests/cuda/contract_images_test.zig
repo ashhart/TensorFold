@@ -68,3 +68,7 @@ test "contract image: EXLR8 projection and dense launches select distinct matchi
     for ([_][]const u8{ "exlr8_dens", "EXLR8", "exlr8_controls" }) |name|
         try std.testing.expectError(error.UnknownContractImage, resolve(name));
 }
+
+test "contract image: Thor sparse union selects its own embedded image" {
+    try std.testing.expectEqualStrings("thor_union", try resolve("thor_union"));
+}

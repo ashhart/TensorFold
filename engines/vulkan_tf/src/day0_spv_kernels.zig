@@ -376,8 +376,8 @@ fn loadPostAddHidden(b: *Builder, dtype: FloatDType, h_row: u32, ho_row: u32, id
     return b.loadVar(out_v, tf32);
 }
 
-/// Emits token embedding gather with optional Gemma/Granite scale multiplier.
-pub fn buildEmbed(a: std.mem.Allocator, dtype: FloatDType) ![]u32 {
+/// Emits token embedding gather with optional scale multiplier or weightless RMSNorm (Muse-Glimmer).
+pub fn buildEmbed(a: std.mem.Allocator, dtype: FloatDType, embed_rms_norm: bool) ![]u32 {
     var b = Builder.init(a, 256, 1, 1);
     defer b.deinit();
     const table_addr = b.loadSlot(0);
@@ -385,13 +385,44 @@ pub fn buildEmbed(a: std.mem.Allocator, dtype: FloatDType) ![]u32 {
     const token_id = b.loadSlotU32Lo(2);
     const hidden = b.loadSlotU32Hi(2);
     const scale = b.loadSlotF32Lo(3);
-    const gid = b.globalIdX();
-    const oob = b.ifBegin(b.uGe(gid, hidden));
-    b.ret();
-    b.ifEnd(oob);
-    const row_addr = b.addr2D(table_addr, token_id, hidden, gid, dtype.byteShift());
-    const v = b.fmul(dsb.loadFloatElem(&b, dtype, row_addr, b.constU32(0)), scale);
-    dsb.storeFloatElem(&b, dtype, out_addr, gid, v);
+    if (!embed_rms_norm) {
+        const gid = b.globalIdX();
+        const oob = b.ifBegin(b.uGe(gid, hidden));
+        b.ret();
+        b.ifEnd(oob);
+        const row_addr = b.addr2D(table_addr, token_id, hidden, gid, dtype.byteShift());
+        const v = b.fmul(dsb.loadFloatElem(&b, dtype, row_addr, b.constU32(0)), scale);
+        dsb.storeFloatElem(&b, dtype, out_addr, gid, v);
+        return try b.finish();
+    }
+    const tu32 = b.typeU32();
+    const tf32 = b.typeF32();
+    const eps = b.loadSlotF32Hi(3);
+    const lid = b.localIdX();
+    const red_lds = b.declareWorkgroupArray(tf32, 32);
+    const row_base = b.addr2D(table_addr, token_id, hidden, b.constU32(0), dtype.byteShift());
+    const ss_v = b.declVarInit(tf32, b.constF32(0.0));
+    const iv = b.declVarInit(tu32, lid);
+    const lp1 = b.loopBegin();
+    const d1 = b.loadVar(iv, tu32);
+    b.loopCond(lp1, b.uLt(d1, hidden));
+    const v1 = dsb.loadFloatElem(&b, dtype, row_base, d1);
+    b.storeVar(ss_v, b.fma(v1, v1, b.loadVar(ss_v, tf32)));
+    b.loopContinue(lp1);
+    b.storeVar(iv, b.uadd(b.loadVar(iv, tu32), b.constU32(256)));
+    b.loopEnd(lp1);
+    const tot = dsb.emitWorkgroupSum(&b, b.loadVar(ss_v, tf32), 256, lid, red_lds);
+    const rstd = b.inverseSqrt(b.fadd(b.fdiv(tot, b.uToF(tf32, hidden)), eps));
+    const eff = b.fmul(scale, rstd);
+    b.storeVar(iv, lid);
+    const lp2 = b.loopBegin();
+    const d2 = b.loadVar(iv, tu32);
+    b.loopCond(lp2, b.uLt(d2, hidden));
+    const v2 = dsb.loadFloatElem(&b, dtype, row_base, d2);
+    dsb.storeFloatElem(&b, dtype, out_addr, d2, b.fmul(v2, eff));
+    b.loopContinue(lp2);
+    b.storeVar(iv, b.uadd(b.loadVar(iv, tu32), b.constU32(256)));
+    b.loopEnd(lp2);
     return try b.finish();
 }
 

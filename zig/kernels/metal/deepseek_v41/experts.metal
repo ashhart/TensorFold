@@ -1,5 +1,5 @@
 // DeepSeek V4.1 routed experts: the plan, down and combine of experts_kimi, a gate/up with the reference's rounding.
-#include "experts_kimi.metal"
+#include "../core/mxfp4_experts.h"
 
 #ifndef TF_CTL
 #define TF_CTL 0

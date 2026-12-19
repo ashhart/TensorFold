@@ -5,8 +5,9 @@ const Builder = dsb.Builder;
 const FloatDType = dsb.FloatDType;
 const Day0Genome = dsb.Day0Genome;
 
-/// Emits table-driven RoPE + exact BF16/FP16 KV write (supports default/linear/llama3/yarn/longrope/NoPE).
-pub fn buildRopeKvWrite(a: std.mem.Allocator, dtype: FloatDType) ![]u32 {
+/// Emits table-driven RoPE + exact BF16/FP16 KV write (supports optional weightless QK-norm + qk_scale).
+pub fn buildRopeKvWrite(a: std.mem.Allocator, dtype: FloatDType, weightless_qk_norm: bool) ![]u32 {
+    if (weightless_qk_norm) return buildWeightlessQkNormRopeKv(a, dtype);
     var b = Builder.init(a, 64, 1, 1);
     defer b.deinit();
 
@@ -82,6 +83,109 @@ pub fn buildRopeKvWrite(a: std.mem.Allocator, dtype: FloatDType) ![]u32 {
         dsb.storeFloatElem(&b, dtype, vc_dst, idx1, dsb.loadFloatElem(&b, dtype, v_head, idx1));
     }
     b.ifEnd(if_q);
+
+    return try b.finish();
+}
+
+fn buildWeightlessQkNormRopeKv(a: std.mem.Allocator, dtype: FloatDType) ![]u32 {
+    var b = Builder.init(a, 64, 1, 1);
+    defer b.deinit();
+
+    const tu32 = b.typeU32();
+    const tu64 = b.typeU64();
+    const tf32 = b.typeF32();
+    const q_addr = b.loadSlot(0);
+    const k_addr = b.loadSlot(1);
+    const v_addr = b.loadSlot(2);
+    const kc_addr = b.loadSlot(3);
+    const vc_addr = b.loadSlot(4);
+    const inv_freq_addr = b.loadSlot(5);
+    const heads = b.loadSlotU32Lo(6);
+    const kv_heads = b.loadSlotU32Hi(6);
+    const head_dim = b.loadSlotU32Lo(7);
+    const rot_dim = b.loadSlotU32Hi(7);
+    const pos = b.loadSlotU32Lo(8);
+    const max_seq = b.loadSlotU32Hi(8);
+    const mscale = b.loadSlotF32Lo(9);
+    const no_rope = b.loadSlotU32Hi(9);
+    const eps = b.loadSlotF32Lo(10);
+    const qk_scale = b.loadSlotF32Hi(10);
+
+    const h = b.workgroupIdY();
+    const oob_h = b.ifBegin(b.uGe(h, b.uadd(heads, kv_heads)));
+    b.ret();
+    b.ifEnd(oob_h);
+
+    const lid = b.localIdX();
+    const half_d = b.shr32(head_dim, b.constU32(1));
+    const half_rot = b.shr32(rot_dim, b.constU32(1));
+    const is_q = b.uLt(h, heads);
+    const red_lds = b.declareWorkgroupArray(tf32, 32);
+
+    const src_v = b.declVar(tu64);
+    var if_src = b.ifBegin(is_q);
+    b.storeVar(src_v, b.addr2D(q_addr, h, head_dim, b.constU32(0), dtype.byteShift()));
+    b.elseBegin(&if_src);
+    b.storeVar(src_v, b.addr2D(k_addr, b.usub(h, heads), head_dim, b.constU32(0), dtype.byteShift()));
+    b.ifEnd(if_src);
+    const src_head = b.loadVar(src_v, tu64);
+
+    const ss_v = b.declVarInit(tf32, b.constF32(0.0));
+    const dv = b.declVarInit(tu32, lid);
+    const lp_ss = b.loopBegin();
+    const ds = b.loadVar(dv, tu32);
+    b.loopCond(lp_ss, b.uLt(ds, half_d));
+    const x0 = dsb.loadFloatElem(&b, dtype, src_head, ds);
+    const x1 = dsb.loadFloatElem(&b, dtype, src_head, b.uadd(ds, half_d));
+    b.storeVar(ss_v, b.fma(x1, x1, b.fma(x0, x0, b.loadVar(ss_v, tf32))));
+    b.loopContinue(lp_ss);
+    b.storeVar(dv, b.uadd(b.loadVar(dv, tu32), b.constU32(64)));
+    b.loopEnd(lp_ss);
+
+    const tot = dsb.emitWorkgroupSum(&b, b.loadVar(ss_v, tf32), 64, lid, red_lds);
+    const rstd = b.inverseSqrt(b.fadd(b.fdiv(tot, b.uToF(tf32, head_dim)), eps));
+    const norm_scale = b.select(tf32, is_q, b.fmul(rstd, qk_scale), rstd);
+
+    b.storeVar(dv, lid);
+    const lp_wr = b.loopBegin();
+    const d = b.loadVar(dv, tu32);
+    b.loopCond(lp_wr, b.uLt(d, half_d));
+    const in_rot = b.uLt(d, half_rot);
+    const do_rot = b.logicalAnd(b.iEqual(no_rope, b.constU32(0)), in_rot);
+    const idx0 = b.select(tu32, in_rot, d, b.uadd(rot_dim, b.shl32(b.usub(d, half_rot), b.constU32(1))));
+    const idx1 = b.select(tu32, in_rot, b.uadd(d, half_rot), b.uadd(idx0, b.constU32(1)));
+
+    const r0 = dsb.roundFloatElem(&b, dtype, b.fmul(dsb.loadFloatElem(&b, dtype, src_head, idx0), norm_scale));
+    const r1 = dsb.roundFloatElem(&b, dtype, b.fmul(dsb.loadFloatElem(&b, dtype, src_head, idx1), norm_scale));
+    const y0_v = b.declVarInit(tf32, r0);
+    const y1_v = b.declVarInit(tf32, r1);
+    const if_rot = b.ifBegin(do_rot);
+    const freq = b.loadF32(b.addrF32(inv_freq_addr, d));
+    const angle = b.fmul(b.uToF(tf32, pos), freq);
+    const c_val = b.fmul(b.cos(angle), mscale);
+    const s_val = b.fmul(b.sin(angle), mscale);
+    b.storeVar(y0_v, b.fsub(b.fmul(r0, c_val), b.fmul(r1, s_val)));
+    b.storeVar(y1_v, b.fadd(b.fmul(r1, c_val), b.fmul(r0, s_val)));
+    b.ifEnd(if_rot);
+
+    var if_st = b.ifBegin(is_q);
+    dsb.storeFloatElem(&b, dtype, src_head, idx0, b.loadVar(y0_v, tf32));
+    dsb.storeFloatElem(&b, dtype, src_head, idx1, b.loadVar(y1_v, tf32));
+    b.elseBegin(&if_st);
+    const kh = b.usub(h, heads);
+    const v_head = b.addr2D(v_addr, kh, head_dim, b.constU32(0), dtype.byteShift());
+    const kv_row = b.uadd(b.umul(kh, max_seq), pos);
+    const kc_dst = b.addr2D(kc_addr, kv_row, head_dim, b.constU32(0), dtype.byteShift());
+    const vc_dst = b.addr2D(vc_addr, kv_row, head_dim, b.constU32(0), dtype.byteShift());
+    dsb.storeFloatElem(&b, dtype, kc_dst, idx0, b.loadVar(y0_v, tf32));
+    dsb.storeFloatElem(&b, dtype, kc_dst, idx1, b.loadVar(y1_v, tf32));
+    dsb.storeFloatElem(&b, dtype, vc_dst, idx0, dsb.loadFloatElem(&b, dtype, v_head, idx0));
+    dsb.storeFloatElem(&b, dtype, vc_dst, idx1, dsb.loadFloatElem(&b, dtype, v_head, idx1));
+    b.ifEnd(if_st);
+
+    b.loopContinue(lp_wr);
+    b.storeVar(dv, b.uadd(b.loadVar(dv, tu32), b.constU32(64)));
+    b.loopEnd(lp_wr);
 
     return try b.finish();
 }
@@ -268,7 +372,7 @@ pub fn buildAttnDecode(a: std.mem.Allocator, dtype: FloatDType, g: Day0Genome) !
     return try b.finish();
 }
 
-/// Emits causal GQA prefill attention over exact BF16/FP16 KV cache (sliding window + clamped softcap).
+/// Emits causal GQA prefill attention over exact BF16/FP16 KV (sliding window, softcap, sigmoid gate).
 pub fn buildAttnPrefill(a: std.mem.Allocator, dtype: FloatDType, g: Day0Genome) ![]u32 {
     const sg_sz: u32 = @max(@as(u32, 32), g.subgroup_size);
     const wg_x: u32 = sg_sz;
@@ -281,15 +385,17 @@ pub fn buildAttnPrefill(a: std.mem.Allocator, dtype: FloatDType, g: Day0Genome) 
     const kc_addr = b.loadSlot(1);
     const vc_addr = b.loadSlot(2);
     const out_addr = b.loadSlot(3);
-    const heads = b.loadSlotU32Lo(4);
-    const kv_heads = b.loadSlotU32Hi(4);
-    const head_dim = b.loadSlotU32Lo(5);
-    const seq_m = b.loadSlotU32Hi(5);
-    const pos_start = b.loadSlotU32Lo(6);
-    const max_seq = b.loadSlotU32Hi(6);
-    const window = b.loadSlotU32Lo(7);
-    const scale = b.loadSlotF32Lo(8);
-    const softcap = b.loadSlotF32Hi(8);
+    const gate_addr = b.loadSlot(4);
+    const heads = b.loadSlotU32Lo(5);
+    const kv_heads = b.loadSlotU32Hi(5);
+    const head_dim = b.loadSlotU32Lo(6);
+    const seq_m = b.loadSlotU32Hi(6);
+    const pos_start = b.loadSlotU32Lo(7);
+    const max_seq = b.loadSlotU32Hi(7);
+    const window = b.loadSlotU32Lo(8);
+    const gate_mode = b.loadSlotU32Hi(8);
+    const scale = b.loadSlotF32Lo(9);
+    const softcap = b.loadSlotF32Hi(9);
 
     const qh = b.workgroupIdX();
     const qi = b.workgroupIdY();
@@ -371,7 +477,17 @@ pub fn buildAttnPrefill(a: std.mem.Allocator, dtype: FloatDType, g: Day0Genome) 
     const lp_o = b.loopBegin();
     const od = b.loadVar(ov, tu32);
     b.loopCond(lp_o, b.uLt(od, head_dim));
-    dsb.storeFloatElem(&b, dtype, out_head, od, b.fmul(b.loadWorkgroup(o_sh, od), inv_l));
+    const res_v = b.declVarInit(tf32, b.fmul(b.loadWorkgroup(o_sh, od), inv_l));
+    const if_g1 = b.ifBegin(b.iEqual(gate_mode, b.constU32(1)));
+    const g_head = b.addr2D(gate_addr, q_row_idx, head_dim, od, dtype.byteShift());
+    const gv1 = dsb.emitSigmoid(&b, dsb.loadFloatElem(&b, dtype, g_head, b.constU32(0)));
+    b.storeVar(res_v, b.fmul(b.loadVar(res_v, tf32), gv1));
+    b.ifEnd(if_g1);
+    const if_g2 = b.ifBegin(b.iEqual(gate_mode, b.constU32(2)));
+    const gv2 = dsb.emitSigmoid(&b, dsb.loadFloatElem(&b, dtype, gate_addr, q_row_idx));
+    b.storeVar(res_v, b.fmul(b.loadVar(res_v, tf32), gv2));
+    b.ifEnd(if_g2);
+    dsb.storeFloatElem(&b, dtype, out_head, od, b.loadVar(res_v, tf32));
     b.loopContinue(lp_o);
     b.storeVar(ov, b.uadd(b.loadVar(ov, tu32), b.constU32(sg_sz)));
     b.loopEnd(lp_o);

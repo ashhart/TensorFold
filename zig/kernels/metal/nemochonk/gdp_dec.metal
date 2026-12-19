@@ -89,7 +89,7 @@
       const float neg_A = -precise::exp(float(w.A_log[h]));
       const float dt_b = float(w.dt_bias[h]);
       device const bfloat* qkvg_row = qkvg + ulong(seg.first + r) * QKVG_STRIDE;
-      t_gb[r * 4u + 0u] = precise::exp(neg_A * nc_softplus(float(qkvg_row[D_OFF + h]) + dt_b));
+      t_gb[r * 4u + 0u] = precise::exp(nc_gdp_log_decay(neg_A, float(qkvg_row[D_OFF + h]), dt_b, a.decay_lower_bound));
       t_gb[r * 4u + 1u] = nc_sigmoid(float(qkvg_row[B_OFF + h * NH + 0u]));
       t_gb[r * 4u + 2u] = nc_sigmoid(float(qkvg_row[B_OFF + h * NH + 1u]));
       t_gb[r * 4u + 3u] = nc_sigmoid(float(qkvg_row[B_OFF + h * NH + 2u]));
@@ -222,7 +222,7 @@
       if (!commit) lxr[ch_lc[c]] = bfloat(x);
     }
     if (t == 0u) {
-      const float ge = precise::exp(neg_A * nc_softplus(float(qkvg_row[D_OFF + h]) + dt_b));
+      const float ge = precise::exp(nc_gdp_log_decay(neg_A, float(qkvg_row[D_OFF + h]), dt_b, a.decay_lower_bound));
       t_gb[0] = ge;
       t_gb[1] = nc_sigmoid(float(qkvg_row[B_OFF + h * NH + 0u]));
       t_gb[2] = nc_sigmoid(float(qkvg_row[B_OFF + h * NH + 1u]));
@@ -373,7 +373,7 @@
     const float neg_A = -precise::exp(float(w.A_log[h]));
     const float dt_b = float(w.dt_bias[h]);
     device const bfloat* qkvg_row = qkvg + ulong(seg.first + r) * QKVG_STRIDE;
-    t_gb[r * 4u + 0u] = precise::exp(neg_A * nc_softplus(float(qkvg_row[D_OFF + h]) + dt_b));
+    t_gb[r * 4u + 0u] = precise::exp(nc_gdp_log_decay(neg_A, float(qkvg_row[D_OFF + h]), dt_b, a.decay_lower_bound));
     t_gb[r * 4u + 1u] = nc_sigmoid(float(qkvg_row[B_OFF + h * NH + 0u]));
     t_gb[r * 4u + 2u] = nc_sigmoid(float(qkvg_row[B_OFF + h * NH + 1u]));
     t_gb[r * 4u + 3u] = nc_sigmoid(float(qkvg_row[B_OFF + h * NH + 2u]));

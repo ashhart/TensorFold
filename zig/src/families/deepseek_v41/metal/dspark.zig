@@ -31,6 +31,12 @@ pub const Run = plan_.Run;
 
 pub const Error = error{ Slots, NotAPrefix, DuplicateSlot, BadOutput, PastLimit, NoDspark };
 
+/// Whether a DSpark block of `n` positions starting at `start` stays inside `positions` RoPE table rows.
+pub fn fitsTables(start: u64, n: u32, positions: usize) bool {
+    const need: u64 = n;
+    return need <= positions and start <= @as(u64, positions) - need;
+}
+
 /// A slot's committed rows from the target: bf16 [rows][targets * hidden] at `off` of `buf` (the slot's taps).
 pub const Taps = struct { buf: mtl.Buffer, off: usize = 0, rows: u32 };
 
@@ -386,7 +392,7 @@ pub const Pass = struct {
             if (a.slot >= x.runs.len) return error.Slots;
             x.runs[a.slot].cut(a.start);
             for (asks[0..j]) |o| if (o.slot == a.slot) return error.DuplicateSlot;
-            if (a.start + n > x.tables.positions or a.anchor >= x.c.vocab) return error.PastLimit;
+            if (!fitsTables(a.start, n, x.tables.positions) or a.anchor >= x.c.vocab) return error.PastLimit;
             try x.plan.writeBlock(x.c, @intCast(j), a.slot, a.start, x.runs[a.slot], n);
             host.dspark.blockIds(.{ .block = n, .noise = x.c.dspark_noise_token }, a.anchor, ids[j * n ..][0..n]);
             for (0..n) |i| l.at[j * n + i] = @intCast(a.start + i);

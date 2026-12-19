@@ -415,6 +415,113 @@ test "dsv41 metal index longctx: isolated GPU timing old vs dynamic decode and s
     }
 }
 
+const R1Bench = struct {
+    pipes: *const ix.Pipelines,
+    q: ix.Ref,
+    qs: ix.Ref,
+    w: ix.Ref,
+    ik: ix.Ref,
+    scalar_s: ix.Ref,
+    new_s: ix.Ref,
+    cm: ix.Ref,
+    call: ix.Call,
+
+    fn scalar(self: R1Bench, e: mtl.ComputeEncoder) void {
+        const ch = if (self.call.chunk != 0) self.call.chunk else ix.decChunkOf(self.call.rows, self.call.keys);
+        const args = DecArgs{ .rows = self.call.rows, .keys = self.call.keys, .start = self.call.start, .ratio = self.call.ratio, .chunk = ch, .out_stride = self.call.keys, .w_stride = self.call.w_stride, .ik_stride = self.call.ik_stride, .mask_stride = self.call.mask_stride, .w_scale = self.call.w_scale };
+        e.setPipeline(self.pipes.dec);
+        for ([_]ix.Ref{ self.q, self.qs, self.w, self.ik, self.scalar_s, self.cm }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
+        e.setValue(args, 6);
+        e.dispatchGroups(mtl.Size.of((self.call.keys + ch - 1) / ch, self.call.rows, 1), mtl.Size.of(256, 1, 1));
+    }
+
+    fn r1(self: R1Bench, e: mtl.ComputeEncoder) void {
+        ix.encodeDecode(self.pipes, e, self.q, self.qs, self.w, self.ik, self.new_s, self.cm, self.call) catch @panic("r1 encodeDecode");
+    }
+};
+
+fn benchR1(io: std.Io, queue: mtl.Queue, reps: usize, comptime launch: anytype, ctx: anytype) !f64 {
+    var samples: [3]f64 = undefined;
+    for (&samples) |*out| {
+        const t0 = std.Io.Clock.awake.now(io);
+        const pass = fixture.Pass.begin(queue);
+        for (0..reps) |_| launch(ctx, pass.e);
+        try fixture.Pass.finish(pass);
+        const ns: f64 = @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds());
+        out.* = ns / 1000.0 / @as(f64, @floatFromInt(reps));
+    }
+    return median(&samples);
+}
+
+test "dsv41 metal index longctx: r=1 key-major MMA decode matches scalar and top-512" {
+    const device = try mtl.Device.init();
+    defer device.deinit();
+    const queue = try device.queue();
+    defer queue.deinit();
+    var pipes = try ix.Pipelines.load(device);
+    defer pipes.deinit();
+    const ref_pipe = try ix.loadTopk512(device);
+    defer ref_pipe.deinit();
+    const cases = [_]struct { keys: u32, stride: u32, masked: bool, chunk: u32 }{
+        .{ .keys = 16384, .stride = 68, .masked = false, .chunk = 0 },
+        .{ .keys = 16384, .stride = 68, .masked = true, .chunk = 0 },
+        .{ .keys = 65536, .stride = 68, .masked = false, .chunk = 0 },
+        .{ .keys = 65536, .stride = 68, .masked = true, .chunk = 0 },
+        .{ .keys = 262144, .stride = 68, .masked = false, .chunk = 0 },
+        .{ .keys = 262144, .stride = 68, .masked = true, .chunk = 0 },
+        .{ .keys = 1048576, .stride = 68, .masked = false, .chunk = 0 },
+        .{ .keys = 1048576, .stride = 68, .masked = true, .chunk = 0 },
+        .{ .keys = 16391, .stride = 69, .masked = true, .chunk = 32 },
+    };
+    for (cases) |cs| {
+        var rig = try DecRig.init(device, cs.keys, cs.stride, 1);
+        defer rig.deinit();
+        const blocks: u32 = (cs.keys + 7) / 8;
+        const cm = if (cs.masked) try device.buffer(blocks, mtl.ResourceOptions.shared) else null;
+        defer if (cm) |b| b.deinit();
+        if (cm) |b| {
+            for (bytesOf(b, blocks), 0..) |*x, i| x.* = @intFromBool((i % 3) != 0);
+        }
+        const call: ix.Call = .{ .rows = 1, .keys = cs.keys, .start = cs.keys, .ratio = 1, .chunk = cs.chunk, .ik_stride = cs.stride, .mask_stride = if (cs.masked) blocks else 0 };
+        const cm_ref = if (cm) |b| ref(b) else ref(rig.ref_s);
+        const bench = R1Bench{ .pipes = &pipes, .q = ref(rig.q), .qs = ref(rig.qs), .w = ref(rig.w), .ik = ref(rig.ik), .scalar_s = ref(rig.ref_s), .new_s = ref(rig.dec_s), .cm = cm_ref, .call = call };
+        const pass = fixture.Pass.begin(queue);
+        bench.scalar(pass.e);
+        bench.r1(pass.e);
+        pass.e.barrier();
+        try fixture.Pass.finish(pass);
+        const want = f32s(rig.ref_s, cs.keys);
+        const got = f32s(rig.dec_s, cs.keys);
+        var max_abs: f32 = 0;
+        var max_ulp: u32 = 0;
+        for (want, got) |x, y| {
+            if (std.math.isNan(x) or std.math.isNan(y)) continue;
+            max_abs = @max(max_abs, @abs(x - y));
+            const ux: u32 = @bitCast(x);
+            const uy: u32 = @bitCast(y);
+            max_ulp = @max(max_ulp, if (ux > uy) ux - uy else uy - ux);
+        }
+        try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(want), std.mem.sliceAsBytes(got));
+        const vis = try device.buffer(4, mtl.ResourceOptions.shared);
+        defer vis.deinit();
+        i32s(vis, 1)[0] = @intCast(cs.keys);
+        const sel_want = try device.buffer(512 * 4, mtl.ResourceOptions.shared);
+        defer sel_want.deinit();
+        const sel_got = try device.buffer(512 * 4, mtl.ResourceOptions.shared);
+        defer sel_got.deinit();
+        const topk = fixture.Pass.begin(queue);
+        topkSingle(ref_pipe, topk.e, rig.ref_s, vis, sel_want, 1, cs.keys);
+        topkSingle(ref_pipe, topk.e, rig.dec_s, vis, sel_got, 1, cs.keys);
+        try fixture.Pass.finish(topk);
+        try testing.expectEqualSlices(i32, i32s(sel_want, 512), i32s(sel_got, 512));
+        const reps: usize = if (cs.keys >= 1048576) 1 else 2;
+        const old = try benchR1(testing.io, queue, reps, R1Bench.scalar, bench);
+        const new = try benchR1(testing.io, queue, reps, R1Bench.r1, bench);
+        std.debug.print("TIME dsv41 ix dec r1 keys {d} stride {d} masked {any} chunk {d}: scalar {d:.1} us, r1 {d:.1} us, speedup {d:.2}x\n", .{ cs.keys, cs.stride, cs.masked, cs.chunk, old, new, old / new });
+        std.debug.print("PASS dsv41 ix dec r1 keys {d} masked {any}: max_abs {d:.1}, max_ulp {d}, top-512 512/512 exact\n", .{ cs.keys, cs.masked, max_abs, max_ulp });
+    }
+}
+
 test {
     _ = @import("index_longctx_ext_test.zig");
 }

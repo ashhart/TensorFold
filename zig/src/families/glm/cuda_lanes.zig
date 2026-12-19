@@ -19,6 +19,7 @@ pub const max_rows = fw.window_rows;
 const max_held = dflash.BLOCK - 1; // a DFlash2 block's drafts (the MTP head's chains stop at max_drafts)
 const copy_policy = @import("cuda_copy_policy.zig");
 const facts_mod = @import("cuda_lanes_facts.zig");
+const prefill_stop = @import("cuda_prefill_stop.zig");
 /// A refused request's words: the server answers with these rather than failing its pass on a rank.
 pub const over_capacity_why = "this request's prompt, reply and verify window do not fit the engine's context window: lower the prompt or max_tokens";
 pub const over_table_why = "this request's keys and values exceed the engine's KV page table or pool: lower the prompt or max_tokens";
@@ -222,13 +223,13 @@ pub const Lanes = struct {
     }
 
     fn cancelled(ptr: ?*anyopaque) bool {
-        return @import("cuda_prefill_stop.zig").stop(@ptrCast(@alignCast(ptr.?)));
+        return prefill_stop.stop(@ptrCast(@alignCast(ptr.?)));
     }
-
-    // -- the vtable ---------------------------------------------------------------------------------------------
-
     fn prefillFn(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
-        const self = of(ptr);
+        return prefill(of(ptr), s);
+    }
+    pub fn prefill(self: anytype, s: *lanes.Stream) !void {
+        try prefill_stop.beforeOpen(s);
         const from = try self.opening(s);
         try self.images(s, from);
         var sink: Sink = .{ .gpa = self.x.e.gpa, .s = s };
@@ -237,7 +238,7 @@ pub const Lanes = struct {
         defer self.x.e.prompt_logprobs = null;
         try self.promptProcessor(s);
         var keeps: share_mod.Keeps = undefined;
-        const first = try self.x.prefill(s.prompt(), from, .{ .ptr = s, .check = cancelled }, self.marksOf(s, &keeps));
+        const first = self.x.prefill(s.prompt(), from, .{ .ptr = s, .check = cancelled }, self.marksOf(s, &keeps)) catch |err| return prefill_stop.finishError(s, err);
         self.lanes.getPtr(s).?.first = self.take(first);
     }
 
@@ -281,6 +282,7 @@ pub const Lanes = struct {
     }
     pub fn prefillStep(self: anytype, s: *lanes.Stream, cap: u32) !bool {
         const going: ?usize = if (self.lanes.getPtr(s)) |l| l.fill else null;
+        if (going == null) try prefill_stop.beforeOpen(s);
         const from = if (going == null) try self.opening(s) else null;
         if (going == null) try self.images(s, from);
         const l = self.lanes.getPtr(s).?;
@@ -293,7 +295,7 @@ pub const Lanes = struct {
         defer self.x.e.prompt_logprobs = null;
         try self.promptProcessor(s);
         var keeps: share_mod.Keeps = undefined;
-        const step = try self.x.chunkCapped(s.prompt(), at, !@import("cuda_prompt_solo.zig").othersDecode(&self.lanes, s), from, .{ .ptr = s, .check = cancelled }, self.marksOf(s, &keeps), cap); // the lane host's row cap
+        const step = self.x.chunkCapped(s.prompt(), at, !@import("cuda_prompt_solo.zig").othersDecode(&self.lanes, s), from, .{ .ptr = s, .check = cancelled }, self.marksOf(s, &keeps), cap) catch |err| return prefill_stop.finishError(s, err); // the lane host's row cap
         if (step.first) |first| {
             lanes.prefill_widths.completed(self.x.e.gpa, s, step.rows);
             l.first = self.take(first);
@@ -513,7 +515,6 @@ pub const Lanes = struct {
         if (handle >= self.next or self.next - handle > ring) return error.NoSuchToken;
         return self.drawn[handle % ring];
     }
-
     /// Each window in its own forward on its stream's sequence (the core sends one when no forward is shared).
     fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) anyerror!void {
         const self = of(ptr);
@@ -525,7 +526,6 @@ pub const Lanes = struct {
             l.calibration.observe(&l.chances, o.drafts[0..w.held], o.sampled, chance.prior(w.stream));
         }
     }
-
     fn keepFn(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) anyerror!void {
         const self = of(ptr);
         for (windows, paths) |w, path| {
@@ -534,9 +534,7 @@ pub const Lanes = struct {
             _ = try self.bind(w.stream, path.len);
         }
     }
-
     pub const draftRound = @import("cuda_mtp_lanes.zig").draftLanes;
-
     fn draftFn(ptr: *anyopaque, requests: []const be.DraftRequest) anyerror!void {
         const self = of(ptr);
         if (self.x.e.drafter != null) return self.draftBlock(requests);

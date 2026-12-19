@@ -239,34 +239,43 @@ pub fn encodeMtpExLogits(
     });
     sync(e);
 
-    // 2. Fused dual pre-norms: attention_norm -> x_mixer AND shortcut_moe_pre_norm -> x_shortcut
-    k.dualRmsNorm(e, sc.ref("mtp_res"), mtp.attn_norm, sc.ref("x_mixer"), mtp.moe.shortcut_norm, sc.ref("x_shortcut"), rows, norm_args);
-    sync(e);
-
-    // 3+4+5. MTP DSA attention + residual add/ffn_norm + Latent Shortcut MoE (overlapped on concurrent encoders!)
+    // 2-5. MTP DSA attention + residual add/ffn_norm + MoE (shortcut concurrent or sequential).
     const arena = st.mtp_dsa.?;
-    if (e.dispatchType() == .concurrent) {
-        layer.runDsaMoeConcurrent(
-            x,
-            e,
-            &mtp.dsa,
-            arena.kv,
-            arena.ix,
-            mrows_ref,
-            rows,
-            max_pos,
-            true,
-            .{ .mtp = .{ .ffn_norm = mtp.ffn_norm } },
-            &mtp.moe,
-            wide_args,
-        );
+    if (mtp.moe.shortcut_norm) |sn| {
+        k.dualRmsNorm(e, sc.ref("mtp_res"), mtp.attn_norm, sc.ref("x_mixer"), sn, sc.ref("x_shortcut"), rows, norm_args);
         sync(e);
+        if (e.dispatchType() == .concurrent) {
+            layer.runDsaMoeConcurrent(
+                x,
+                e,
+                &mtp.dsa,
+                arena.kv,
+                arena.ix,
+                mrows_ref,
+                rows,
+                max_pos,
+                true,
+                .{ .mtp = .{ .ffn_norm = mtp.ffn_norm } },
+                &mtp.moe,
+                wide_args,
+            );
+            sync(e);
+        } else {
+            layer.runDsa(x, e, &mtp.dsa, arena.kv, arena.ix, mrows_ref, rows, max_pos, true);
+            sync(e);
+            k.addRmsNorm(e, sc.ref("mtp_res"), sc.ref("m_out"), null, mtp.ffn_norm, sc.ref("x_ffn"), wide_args);
+            sync(e);
+            layer.runMoe(x, e, &mtp.moe, rows);
+            sync(e);
+        }
     } else {
+        k.rmsNorm(e, sc.ref("mtp_res"), mtp.attn_norm, sc.ref("x_mixer"), rows, norm_args);
+        sync(e);
         layer.runDsa(x, e, &mtp.dsa, arena.kv, arena.ix, mrows_ref, rows, max_pos, true);
         sync(e);
         k.addRmsNorm(e, sc.ref("mtp_res"), sc.ref("m_out"), null, mtp.ffn_norm, sc.ref("x_ffn"), wide_args);
         sync(e);
-        layer.runMoe(x, e, &mtp.moe, rows);
+        layer.runMoeFrom(x, e, &mtp.moe, sc.ref("x_ffn"), rows);
         sync(e);
     }
 
@@ -439,6 +448,8 @@ pub fn encodeTreeCommit(
         .eps = c.norm_eps,
         .save_snap = 0,
         .accepted_node = accepted_node,
+        .h_num = c.gdp_heads,
+        .decay_lower_bound = c.gdp_decay_lower_bound,
     };
     for (0..c.num_gdp) |gi| {
         const g_arena = st.gdp[gi];
@@ -463,6 +474,7 @@ pub fn encodeTreeCommit(
                 .qkv_stride = stride,
                 .has_ix = @intFromBool(has_ix),
                 .n_accept = n_accept,
+                .n_heads = c.attn_heads,
             });
         }
     }
@@ -503,28 +515,37 @@ pub fn encodeMtpTreeLevel(
         .y_stride = H,
     });
     sync(e);
-    k.dualRmsNorm(e, sc.ref("mtp_res"), mtp.attn_norm, sc.ref("x_mixer"), mtp.moe.shortcut_norm, sc.ref("x_shortcut"), rows, norm_args);
-    sync(e);
-
     const arena = st.mtp_dsa.?;
-    layer_tree.runDsaMoeTreeConcurrent(
-        x,
-        e,
-        &mtp.dsa,
-        arena.kv,
-        arena.ix,
-        qkv_all_ref,
-        q_off,
-        anc_ref,
-        ix_mrows_ref,
-        slot,
-        prefix_len,
-        rows,
-        true,
-        .{ .mtp = .{ .ffn_norm = mtp.ffn_norm } },
-        &mtp.moe,
-        wide_args,
-    );
+    if (mtp.moe.shortcut_norm) |sn| {
+        k.dualRmsNorm(e, sc.ref("mtp_res"), mtp.attn_norm, sc.ref("x_mixer"), sn, sc.ref("x_shortcut"), rows, norm_args);
+        sync(e);
+        layer_tree.runDsaMoeTreeConcurrent(
+            x,
+            e,
+            &mtp.dsa,
+            arena.kv,
+            arena.ix,
+            qkv_all_ref,
+            q_off,
+            anc_ref,
+            ix_mrows_ref,
+            slot,
+            prefix_len,
+            rows,
+            true,
+            .{ .mtp = .{ .ffn_norm = mtp.ffn_norm } },
+            &mtp.moe,
+            wide_args,
+        );
+    } else {
+        k.rmsNorm(e, sc.ref("mtp_res"), mtp.attn_norm, sc.ref("x_mixer"), rows, norm_args);
+        sync(e);
+        layer_tree.runDsaTree(x, e, &mtp.dsa, arena.kv, arena.ix, qkv_all_ref, q_off, anc_ref, ix_mrows_ref, slot, prefix_len, rows, true);
+        sync(e);
+        k.addRmsNorm(e, sc.ref("mtp_res"), sc.ref("m_out"), null, mtp.ffn_norm, sc.ref("x_ffn"), wide_args);
+        sync(e);
+        layer.runMoeFrom(x, e, &mtp.moe, sc.ref("x_ffn"), rows);
+    }
     sync(e);
     k.addRmsNorm(e, sc.ref("mtp_res"), sc.ref("f_out"), sc.ref("s_out"), mtp.final_norm, out_h_ref, wide_args);
 }

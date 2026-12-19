@@ -325,7 +325,7 @@ pub fn expandWithLimits(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Tex
             const o = v.video.?;
             const clip = clips[kv];
             kv += 1;
-            for (clip.groups, clip.times, 0..) |g, secs, gi| {
+            if (o.group_separator) |sep| try @import("video_group_sep.zig").append(cx.a, cx, text, v, o, clip, sep, &out_ids, &key, &imgs) else for (clip.groups, clip.times, 0..) |g, secs, gi| {
                 if (clip.labels.len > gi) { // the family's own words before the group, its time among them
                     const words = text.encodePlain(cx.a, clip.labels[gi]) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else cx.fail(.server, "the tokenizer could not encode a video group's label", .{});
                     try out_ids.appendSlice(cx.a, words);

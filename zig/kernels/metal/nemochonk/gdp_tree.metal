@@ -7,6 +7,8 @@ struct TreeGdpArgs {
   float eps;        // 1e-5
   uint save_snap;   // 1 = save per-node S_tree & conv_tree for O(0) commit
   int accepted_node;// used by nc_gdp_tree_commit (-1 = no-op)
+  uint h_num;       // number of GDP heads (24 Nano, 40 Flash)
+  float decay_lower_bound;
 };
 
 // Stage 1: Tree conv1d + SiLU + L2-norm Q/K + decay/beta + per-node conv_tree snapshot!
@@ -100,7 +102,7 @@ struct TreeGdpArgs {
     const float dt_b = float(w.dt_bias[h]);
     device const bfloat* qr = qkvg + ulong(r) * QKVG_STRIDE;
     t_gb[ulong(r) * H_NUM + h] = float4(
-        precise::exp(neg_A * nc_softplus(float(qr[D_OFF + h]) + dt_b)),
+        precise::exp(nc_gdp_log_decay(neg_A, float(qr[D_OFF + h]), dt_b, a.decay_lower_bound)),
         nc_sigmoid(float(qr[B_OFF + h * NH + 0u])),
         nc_sigmoid(float(qr[B_OFF + h * NH + 1u])),
         nc_sigmoid(float(qr[B_OFF + h * NH + 2u])));

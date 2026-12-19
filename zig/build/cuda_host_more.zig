@@ -150,6 +150,17 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     cli_step.dependOn(&loop_cli.step);
     step.dependOn(&cli_run.step);
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{"plan"} })).step); // plan's verdict tests in the plain `zig build test` gate
+    const day0_cuda_step = b.step("test-myelin-day0-cuda-host", "Day-0 CUDA Myelin codegen, admission, 0-ULP gate, cache transfer and fallback dispatch (Debug & ReleaseSafe)");
+    const day0_dbg = b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"day0 cuda:"} }));
+    const day0_rs_cuda = @import("cuda_runtime.zig").runtime(b, host, .ReleaseSafe, &.{});
+    const day0_rs = b.addRunArtifact(b.addTest(.{ .root_module = day0_rs_cuda, .filters = &.{"day0 cuda:"} }));
+    day0_cuda_step.dependOn(&day0_dbg.step);
+    day0_cuda_step.dependOn(&day0_rs.step);
+    if (host.result.os.tag != .windows) {
+        const day0_fb = b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"day0 cuda fallback:"} }));
+        day0_cuda_step.dependOn(&day0_fb.step);
+    }
+    step.dependOn(day0_cuda_step);
     @import("jacobian_lens_record_host.zig").steps(b, host, cuda, mods, native, server_tests, test_optimize);
 }
 
