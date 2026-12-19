@@ -231,6 +231,28 @@ const ForceHub = struct {
             _ = self.tokens_forced.fetchAdd(slice.len, .monotonic);
         }
     }
+
+    /// Group Think (turn-share): publica un trozo del texto EN CURSO de la lane a las
+    /// demas vivas, sin marcarla terminada (la lane sigue decodificando y puede repetir).
+    fn publishTurn(self: *ForceHub, lane_idx: usize, text: []const u8) void {
+        if (text.len == 0 or lane_idx >= self.n) return;
+        var tmp = std.heap.ArenaAllocator.init(self.gpa);
+        defer tmp.deinit();
+        const ta = tmp.allocator();
+        const body = utf8Floor(text, 160);
+        const note = std.fmt.allocPrint(ta, "\n<<{d}/{d} {s}>>\n", .{ lane_idx + 1, self.n, body }) catch return;
+        const ids = self.encode(self.encode_ctx, ta, note) orelse return;
+        const cap = @min(ids.len, max_inject);
+        if (cap == 0) return;
+        const slice = ids[0..cap];
+        _ = self.digests.fetchAdd(1, .monotonic);
+        for (self.queues, 0..) |*q, j| {
+            if (j == lane_idx) continue;
+            if (self.done[j].load(.acquire)) continue;
+            q.push(slice, lane_idx) catch continue;
+            _ = self.tokens_forced.fetchAdd(slice.len, .monotonic);
+        }
+    }
 };
 
 const LiveJobs = struct {
@@ -514,7 +536,34 @@ fn prepareAligned(srv: *Server, cx: *Cx, input: chat.Input, gone: Cancel) chat.F
     }
 }
 
-fn oneLane(srv: *Server, cx: *Cx, sys: ?[]const u8, text: []const u8, max_tokens: u32, thinking: bool, gone: Cancel, inject: ?*anyopaque) error{ Refused, OutOfMemory, Failed, Cancelled }!LaneOut {
+/// Group Think (turn-share): sink del engine que cada `every` tokens publica el
+/// texto reciente de la lane a las hermanas vivas (ForceHub.publishTurn).
+const TurnShare = struct {
+    hub: *ForceHub,
+    idx: usize,
+    every: u32,
+    srv: *Server,
+    arena: Allocator,
+    buf: std.ArrayList(u32) = .empty,
+
+    fn call(_: *anyopaque, _: Value) error{Closed}!void {}
+
+    fn tokens(ctx: *anyopaque, _: usize, ids: []const u32) error{Closed}!void {
+        const self: *TurnShare = @ptrCast(@alignCast(ctx));
+        self.buf.appendSlice(self.arena, ids) catch return error.Closed;
+        if (self.buf.items.len < self.every) return;
+        const txt = self.srv.text.decode(self.arena, self.buf.items) catch return;
+        // si el trozo es un digest recibido (marcador <<i/n), no re-emitir (evita eco)
+        if (std.mem.indexOf(u8, txt, "<<") == null) self.hub.publishTurn(self.idx, txt);
+        self.buf.clearRetainingCapacity();
+    }
+
+    fn sink(self: *TurnShare) chat.Sink {
+        return .{ .ctx = self, .call = call, .tokens = tokens };
+    }
+};
+
+fn oneLane(srv: *Server, cx: *Cx, sys: ?[]const u8, text: []const u8, max_tokens: u32, thinking: bool, gone: Cancel, inject: ?*anyopaque, share: ?*TurnShare) error{ Refused, OutOfMemory, Failed, Cancelled }!LaneOut {
     const a = cx.a;
     const user = try json.newObject(a);
     try user.put(a, "role", .{ .string = "user" });
@@ -547,7 +596,9 @@ fn oneLane(srv: *Server, cx: *Cx, sys: ?[]const u8, text: []const u8, max_tokens
         if (e == error.OutOfMemory) return error.OutOfMemory;
         return if (cx.message.len > 0) error.Refused else error.Failed;
     };
-    const reply = chat.generate(srv, cx, prepared, null, gone) catch |e| {
+    var sink: ?chat.Sink = null;
+    if (share) |ss| sink = ss.sink();
+    const reply = chat.generate(srv, cx, prepared, sink, gone) catch |e| {
         if (e == error.Cancelled) return error.Cancelled;
         if (e == error.OutOfMemory) return error.OutOfMemory;
         return if (cx.message.len > 0) error.Refused else error.Failed;
@@ -572,6 +623,7 @@ const Worker = struct {
     inject: ?*anyopaque = null,
     hub: ?*ForceHub = null,
     hub_idx: usize = 0,
+    share_every: u32 = 0,
     out: ?LaneOut = null,
     err: bool = false,
     cancelled: bool = false,
@@ -580,7 +632,15 @@ const Worker = struct {
         var arena = std.heap.ArenaAllocator.init(self.srv.gpa);
         defer arena.deinit();
         var cx: Cx = .{ .a = arena.allocator() };
-        const got = oneLane(self.srv, &cx, self.sys, self.text, self.max_tokens, false, self.gone, self.inject) catch |e| {
+        var ts: TurnShare = undefined;
+        var share_ptr: ?*TurnShare = null;
+        if (self.hub) |h| {
+            if (self.share_every > 0) {
+                ts = .{ .hub = h, .idx = self.hub_idx, .every = self.share_every, .srv = self.srv, .arena = cx.a };
+                share_ptr = &ts;
+            }
+        }
+        const got = oneLane(self.srv, &cx, self.sys, self.text, self.max_tokens, false, self.gone, self.inject, share_ptr) catch |e| {
             self.cancelled = e == error.Cancelled;
             self.err = true;
             return;
@@ -603,12 +663,12 @@ const Worker = struct {
 };
 
 /// sys and prompts stay on the request arena; workers join before that arena dies.
-fn parallelLanes(srv: *Server, a: Allocator, sys: []const u8, prompts: []const []const u8, max_tokens: u32, gone: Cancel, job_id: u64, force: bool, force_stats: *ForceStats) error{ OutOfMemory, Failed, Cancelled }![]LaneOut {
+fn parallelLanes(srv: *Server, a: Allocator, sys: []const u8, prompts: []const []const u8, max_tokens: u32, gone: Cancel, job_id: u64, force: bool, force_stats: *ForceStats, share_every: u32) error{ OutOfMemory, Failed, Cancelled }![]LaneOut {
     const n = prompts.len;
     if (n == 0) return &.{};
     var hub_storage: ForceHub = undefined;
     var hub: ?*ForceHub = null;
-    if (force and n >= 2) {
+    if ((force or share_every > 0) and n >= 2) {
         hub_storage = try ForceHub.init(srv.io, srv.gpa, n, encodeServer, @ptrCast(@alignCast(srv)));
         hub = &hub_storage;
         live_jobs.attach(srv.io, srv.gpa);
@@ -642,6 +702,7 @@ fn parallelLanes(srv: *Server, a: Allocator, sys: []const u8, prompts: []const [
             .inject = if (hub) |h| @ptrCast(&h.queues[wi]) else null,
             .hub = hub,
             .hub_idx = wi,
+            .share_every = share_every,
         };
         th.* = std.Thread.spawn(.{ .stack_size = 8 << 20 }, Worker.run, .{w}) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.Failed;
         spawned += 1;
@@ -758,10 +819,12 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
     if (intOr(rf, "job_id", 0) > 0) job_id = @intCast(intOr(rf, "job_id", 0));
     const sync_s = rf.strField("sync") orelse "";
     const want_force = decision.raid and decision.k >= 3 and std.ascii.eqlIgnoreCase(sync_s, "force");
+    const want_wave = decision.raid and decision.k >= 2 and std.ascii.eqlIgnoreCase(sync_s, "wave");
+    const share_every: u32 = @intCast(@max(@as(i64, 0), intOr(rf, "share_tokens", intOr(raw, "share_tokens", 0))));
     var force_stats: ForceStats = .{};
     if (!decision.raid) {
         const thinking = json.truthyField(rf, "thinking") or json.truthyField(raw, "enable_thinking");
-        const lane = oneLane(srv, cx, null, document, stripe, thinking, gone, null) catch |e| return propagate(cx, e, "raidflash lane failed");
+        const lane = oneLane(srv, cx, null, document, stripe, thinking, gone, null, null) catch |e| return propagate(cx, e, "raidflash lane failed");
         sisters = try a.alloc(LaneOut, 1);
         sisters[0] = lane;
         merged = lane.content;
@@ -774,21 +837,37 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
         // nixl: flag heredado de Qwen4; se acepta y se devuelve tal cual, sin efecto en 1.4.2.
         const skip_seed = json.truthyField(rf, "skip_seed") or json.truthyField(raw, "skip_seed");
         if (decision.seed_tokens > 0 and !skip_seed) {
-            seed = oneLane(srv, cx, sys, "Prepara el ENCARGO. No escribas secciones.", decision.seed_tokens, false, gone, null) catch |e| return propagate(cx, e, "raidflash seed failed");
+            seed = oneLane(srv, cx, sys, "Prepara el ENCARGO. No escribas secciones.", decision.seed_tokens, false, gone, null, null) catch |e| return propagate(cx, e, "raidflash seed failed");
         }
         const n_sec: u32 = prefixBytes(live.len);
         const width = @max(decision.k, 1);
         var bag: std.ArrayList(LaneOut) = .empty;
         try bag.ensureTotalCapacity(a, n_sec);
+        var digest: []const u8 = "";
         var offset: u32 = 0;
         while (offset < n_sec) {
             const end = @min(offset + width, n_sec);
             const chunk = live[offset..end];
             const prompts = try a.alloc([]const u8, chunk.len);
             for (prompts, chunk, 0..) |*slot, sec, i| {
-                slot.* = try sisterPrompt(a, offset + @as(u32, @intCast(i)), n_sec, sec);
+                const base = try sisterPrompt(a, offset + @as(u32, @intCast(i)), n_sec, sec);
+                slot.* = if (want_wave and digest.len > 0)
+                    try std.fmt.allocPrint(a, "{s}\n\nSECCIONES YA ESCRITAS por otras lanes (no las repitas, no las contradigas; si citas cifras o terminos, coinciden con ellas):\n{s}", .{ base, digest })
+                else
+                    base;
             }
-            try bag.appendSlice(a, try parallelLanes(srv, a, sys, prompts, stripe, gone, job_id, want_force, &force_stats));
+            const lane_batch = try parallelLanes(srv, a, sys, prompts, stripe, gone, job_id, want_force, &force_stats, share_every);
+            try bag.appendSlice(a, lane_batch);
+            if (want_wave) {
+                var db: std.ArrayList(u8) = .empty;
+                for (lane_batch, 0..) |la, i| {
+                    const at = la.content;
+                    if (at.len == 0) continue;
+                    const title = live[offset + @as(u32, @intCast(i))];
+                    try db.appendSlice(a, try std.fmt.allocPrint(a, "## {d}. {s}: {s}\n", .{ offset + @as(u32, @intCast(i)) + 1, title, utf8Floor(at, 220) }));
+                }
+                digest = db.items;
+            }
             offset = end;
         }
         sisters = bag.items;
@@ -798,7 +877,7 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
         merged = try std.mem.join(a, "\n\n", texts.items);
         if (needsJudge(decision.why)) {
             const jp = try judgePrompt(a, decision.why, live, sisters);
-            const judge = oneLane(srv, cx, sys, jp, stripe, false, gone, null) catch |e| return propagate(cx, e, "raidflash judge failed");
+            const judge = oneLane(srv, cx, sys, jp, stripe, false, gone, null, null) catch |e| return propagate(cx, e, "raidflash judge failed");
             seed.prompt_tokens += judge.prompt_tokens;
             seed.cached_tokens += judge.cached_tokens;
             seed.completion_tokens += judge.completion_tokens;
