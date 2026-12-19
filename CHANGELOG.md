@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- h3(cuda): guard empty Vision uploads and skip h3p_splice launch when image pad count is zero (#10598)
+
 - dsv41(metal): enable compensated-TwoSum EXL3 fast decode by default with SIMD fallback, 1,200-cell qualification suite, and `TF_EXL3_FAST_DECODE=0` opt-out (#10537, carries #10193, thanks @EugeneClaw)
 
 - feat(engines/vulkan_tf): add Linux POSIX_FADV_DONTNEED shard eviction, validated Mistral 5 Tekken v15, tool calls, and opt-in loop guard (#10601)
