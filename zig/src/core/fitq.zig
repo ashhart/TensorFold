@@ -196,7 +196,8 @@ pub const Header = struct {
         const digests = try a.alloc([32]u8, head.entries.len);
         const w = try payload_checks.integrity(head.text, head.meta, head.tensors, head.entries, digests, why);
         try logSkipped(a, path, head.skipped);
-        return .{ .arena = arena, .head = head, .file_bytes = len, .partial = try layerSet(a, head.meta, why), .weights_sha256 = w };
+        const partial = try layerSet(a, head.meta, why);
+        return .{ .arena = arena, .head = head, .file_bytes = len, .partial = partial, .weights_sha256 = w };
     }
 
     pub fn deinit(self: *Header) void {
