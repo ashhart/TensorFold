@@ -5,6 +5,7 @@ const nemotron = @import("nemotron");
 const qwen35 = @import("qwen35");
 pub const deepseek_release_message = "DeepSeek-V4.1 is not served by this release's CUDA server; its native Metal path remains experimental";
 const glm_model_type = "glm5_next"; // GLM-5.3-Flash's (glm.cuda_native.model_type): its Options take mtp_confidence
+const minimax_model_type = "minimax_m3_vl"; // MiniMax-M3.1-Flash's model_type: its Options take moe_top_k
 
 pub const Targets = struct { built_sm: ?u32, sms: []const u32, with_kernels: bool = true };
 pub const productStartup = @import("cuda_sm70_refusal.zig").productStartup;
@@ -45,6 +46,8 @@ pub fn backend(o: api.Open) ?[]const u8 {
             !std.mem.eql(u8, o.model_type, nemotron.omni.model_type) and !std.mem.eql(u8, o.model_type, nemotron.transcribe.model_type))
             return "--mtp-drafts: this CUDA family's drafts are not tunable; serve it without --mtp-drafts or --mtp-confidence";
     }
+    if (o.moe_top_k != null and !std.mem.eql(u8, o.model_type, minimax_model_type))
+        return "--moe-top-k: only MiniMax-M3's CUDA server sets a routed-expert width; serve without --moe-top-k";
     if (o.policy.len > 0) return "--policy is not supported by this CUDA build";
     if (@import("disk_spill.zig").refusal(o, "")) |why| return why;
     if (o.rope_yarn != null and !std.mem.eql(u8, o.model_type, "qwen3_5") and !std.mem.eql(u8, o.model_type, "qwen3_5_moe") and !std.mem.eql(u8, o.model_type, "sensenova_loop"))

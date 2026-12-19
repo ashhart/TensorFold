@@ -217,20 +217,25 @@ pub const Route = struct {
     kern: *const Kernels,
     /// control: the device sees the experts in reverse order, so its ties go to the higher id
     reversed: bool = false,
+    /// --moe-top-k's served width: each row's first `emit` of its top-`topk` picks; normalization stays `topk`-wide
+    emit: usize = topk,
+    /// control: served picks renormalized over their own mass where production keeps the `topk` denominator
+    renormed: bool = false,
+    name: [128]u8 = undefined,
     shape: c.Shape = undefined,
     l: []f32 = &.{},
     bias: []f32 = &.{},
     dev: [2]u64 = @splat(0),
     out: [2]u64 = @splat(0),
 
-    pub fn spec(self: *const Route) c.Spec {
+    pub fn spec(self: *Route) c.Spec {
         var s = routeSpec();
-        if (self.reversed) s.name = "control: MiniMax route breaks its ties to the higher expert";
+        if (self.reversed) s.name = "control: MiniMax route breaks its ties to the higher expert" else if (self.renormed) s.name = "control: MiniMax route renormalizes the served picks over their own mass" else if (self.emit != topk) s.name = std.fmt.bufPrint(&self.name, "cuda minimax tf_mm3_route serving {d} of each row's {d} picks", .{ self.emit, topk }) catch s.name;
         return s;
     }
 
     pub fn control(self: *const Route) ?g.Gate {
-        return if (self.reversed) .shapes else null;
+        return if (self.reversed or self.renormed) .shapes else null;
     }
 
     pub fn free(self: *Route, a: std.mem.Allocator) void {
@@ -242,7 +247,7 @@ pub const Route = struct {
 
     /// Logits in quarters of [-2, 2], biases 0, 1/64 or 1/32: ties everywhere; non-finite: NaN, +Inf, -Inf, a NaN bias.
     pub fn prepare(self: *Route, a: std.mem.Allocator, rig: *rig_.Rig, shape: c.Shape, fill: g.Fill, rng: std.Random) !bool {
-        if (shape.rows == 0 or shape.n < 16 or shape.n > 256 or shape.k != topk) return false;
+        if (shape.rows == 0 or shape.n < 16 or shape.n > 256 or shape.k != topk or self.emit == 0 or self.emit > topk) return false;
         self.free(a);
         self.shape = shape;
         const n = shape.n;
@@ -267,55 +272,61 @@ pub const Route = struct {
             std.mem.reverse(f32, db);
         }
         self.dev = .{ try ref.input(rig, dl), try ref.input(rig, db) };
-        self.out = .{ try rig.output(shape.rows * topk * 4), try rig.output(shape.rows * topk * 4) };
+        self.out = .{ try rig.output(shape.rows * self.emit * 4), try rig.output(shape.rows * self.emit * 4) };
         return true;
     }
 
     pub fn run(self: *Route, rig: *rig_.Rig) !void {
-        try kern.route(self.kern, rig.s, self.dev[0], self.dev[1], self.out[0], self.out[1], self.shape.rows, self.shape.n, topk);
+        try kern.route(self.kern, rig.s, self.dev[0], self.dev[1], self.out[0], self.out[1], self.shape.rows, self.shape.n, topk, self.emit);
     }
 
     pub fn count(self: *const Route) usize {
-        return self.shape.rows * topk * 8;
+        return self.shape.rows * self.emit * 8;
     }
 
     pub fn check(self: *const Route, _: std.mem.Allocator, got: []const u8, msg: []u8) !?[]const u8 {
         const n = self.shape.n;
-        const wts = got[self.shape.rows * topk * 4 ..];
+        const emit = self.emit;
+        const wts = got[self.shape.rows * emit * 4 ..];
         for (0..self.shape.rows) |r| {
-            var ids: [topk]usize = undefined;
-            var ws: [topk]f64 = undefined;
-            for (&ids, &ws, 0..) |*id, *w, k| {
-                const raw = ref.readI32(got, r * topk + k);
-                if (raw < 0 or raw >= n) return try std.fmt.bufPrint(msg, "row {d} slot {d}: expert {d} out of range", .{ r, k, raw });
-                id.* = if (self.reversed) n - 1 - @as(usize, @intCast(raw)) else @intCast(raw);
-                w.* = ref.readF32(wts, r * topk + k);
-            }
-            if (self.reversed) { // back to ascending ids, weights with them
-                std.mem.reverse(usize, &ids);
-                std.mem.reverse(f64, &ws);
-            }
             const l = self.l[r * n ..][0..n];
+            // the production oracle: the row's top-`topk` picks by sigmoid + bias, first `emit` packed ascending
+            var sel: [topk]usize = undefined;
+            select(l, self.bias, &sel);
             var total: f64 = 0;
-            for (ids, 0..) |p, k| {
-                if (k > 0 and p <= ids[k - 1]) return try std.fmt.bufPrint(msg, "row {d}: ids not strictly ascending ({d} after {d})", .{ r, p, ids[k - 1] });
-                const ch = choice(l[p], self.bias[p]);
-                if (std.math.isNan(ch)) return try std.fmt.bufPrint(msg, "row {d}: expert {d} picked with a NaN score", .{ r, p });
-                total += score(l[p]);
-                for (0..n) |e| {
-                    if (std.mem.indexOfScalar(usize, &ids, e) != null) continue;
-                    const o = choice(l[e], self.bias[e]);
-                    if (std.math.isNan(o)) continue;
-                    if (o > ch + 0x1p-20 * (@abs(ch) + 1)) return try std.fmt.bufPrint(msg, "row {d}: expert {d} ({d:.6}) picked over {d} ({d:.6})", .{ r, p, ch, e, o });
-                    if (e < p and l[e] == l[p] and self.bias[e] == self.bias[p]) return try std.fmt.bufPrint(msg, "row {d}: expert {d} picked ahead of tied expert {d}", .{ r, p, e });
-                }
+            for (sel) |e| total += score(l[e]);
+            var want_ids: [topk]usize = sel;
+            std.mem.sort(usize, want_ids[0..emit], {}, std.sort.asc(usize));
+            var mass = total;
+            if (self.renormed) {
+                mass = 0;
+                for (want_ids[0..emit]) |e| mass += score(l[e]);
             }
-            for (ids, ws, 0..) |p, w, k| {
-                const want = score(l[p]) / total;
+            for (0..emit) |k| {
+                const raw = ref.readI32(got, r * emit + k);
+                if (raw < 0 or raw >= n) return try std.fmt.bufPrint(msg, "row {d} slot {d}: expert {d} out of range", .{ r, k, raw });
+                const id: usize = if (self.reversed) n - 1 - @as(usize, @intCast(raw)) else @intCast(raw);
+                if (id != want_ids[k]) return try std.fmt.bufPrint(msg, "row {d} slot {d}: expert {d} where the top-{d} serve expects {d}", .{ r, k, id, emit, want_ids[k] });
+                const w = ref.readF32(wts, r * emit + k);
+                const want = score(l[id]) / mass;
                 if (!(@abs(w - want) <= 0x1p-20 * want + 0x1p-140)) return try std.fmt.bufPrint(msg, "row {d} slot {d}: weight {e:.8} where float64 gives {e:.8}", .{ r, k, w, want });
             }
         }
         return null;
+    }
+
+    /// A row's `sel.len` best experts by sigmoid(logit) + bias, ties to the lower id; a NaN choice is never picked.
+    fn select(l: []const f32, bias: []const f32, sel: []usize) void {
+        for (sel, 0..) |*id, k| {
+            var best: ?usize = null;
+            for (l, 0..) |_, e| {
+                if (std.mem.indexOfScalar(usize, sel[0..k], e) != null) continue;
+                const ch = choice(l[e], bias[e]);
+                if (std.math.isNan(ch)) continue;
+                if (best == null or ch > choice(l[best.?], bias[best.?])) best = e;
+            }
+            id.* = best.?;
+        }
     }
 
     fn score(l: f32) f64 {
@@ -329,7 +340,7 @@ pub const Route = struct {
 
 /// Rows x the slot's outputs (routed, shared) x top-k: the forward's fp32 down rows.
 pub fn partialSpec() c.Spec {
-    const served = &[_]c.Shape{ .{ .rows = 16, .n = 2 * hidden, .k = topk }, .{ .rows = 1, .n = 2 * hidden, .k = topk }, .{ .rows = 32, .n = 2 * hidden, .k = topk }, .{ .rows = 256, .n = 2 * hidden, .k = topk } };
+    const served = &[_]c.Shape{ .{ .rows = 16, .n = 2 * hidden, .k = topk }, .{ .rows = 1, .n = 2 * hidden, .k = topk }, .{ .rows = 32, .n = 2 * hidden, .k = topk }, .{ .rows = 256, .n = 2 * hidden, .k = topk }, .{ .rows = 32, .n = 2 * hidden, .k = 3 }, .{ .rows = 16, .n = 2 * hidden, .k = 1 } };
     return .{ .name = "cuda minimax tf_mm3_moe_partial (fp32 down rows)", .accum = .f32, .depth = partialDepth, .out = .f32, .served = served };
 }
 
@@ -397,8 +408,8 @@ pub const Partial = struct {
             }
         };
         if (fill == .nonfinite) {
-            self.ey[(0 * k + 1) * h + 5] = ref.nan;
-            if (rows > 1) self.ey[(1 * k + 2) * h + 9] = ref.inf;
+            self.ey[(0 * k + @min(1, k - 1)) * h + 5] = ref.nan;
+            if (rows > 1) self.ey[(1 * k + @min(2, k - 1)) * h + 9] = ref.inf;
             if (rows > 2) self.wts[2 * k] = -ref.inf;
             if (rows > 3) self.sy[3 * h + 7] = ref.nan;
         }

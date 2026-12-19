@@ -177,10 +177,10 @@ extern "C" __global__ void tf_mm3_router(const bf16* __restrict__ X, const float
   if (lane == 0) L[(size_t)r * experts + e] = acc;
 }
 
-// A row's top-k of sigmoid + bias (ties to the lower id), weights score / their sum, in ascending id; a warp a row
+// A row's top-`topk` of sigmoid + bias, weights score / their sum, ascending id; emits the top `emit` <= `topk`.
 extern "C" __global__ void tf_mm3_route(const float* __restrict__ L, const float* __restrict__ bias,
                                         int* __restrict__ PICK, float* __restrict__ WTS, int rows, int experts,
-                                        int topk) {
+                                        int topk, int emit) {
   constexpr int PER = 8;
   const int row = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5), lane = threadIdx.x & 31;
   if (row >= rows) return;
@@ -229,7 +229,7 @@ extern "C" __global__ void tf_mm3_route(const float* __restrict__ L, const float
   float total = 0.0f;
   for (int k = 0; k < topk; ++k) total += w[k];
   for (int k = 0; k < topk; ++k) w[k] = w[k] / total;
-  for (int j = 1; j < topk; ++j)
+  for (int j = 1; j < emit; ++j)
     for (int m = j; m > 0 && ids[m] < ids[m - 1]; --m) {
       const int ti = ids[m];
       ids[m] = ids[m - 1];
@@ -238,9 +238,9 @@ extern "C" __global__ void tf_mm3_route(const float* __restrict__ L, const float
       w[m] = w[m - 1];
       w[m - 1] = tw;
     }
-  for (int k = 0; k < topk; ++k) {
-    PICK[row * topk + k] = ids[k];
-    WTS[row * topk + k] = w[k];
+  for (int k = 0; k < emit; ++k) {
+    PICK[row * emit + k] = ids[k];
+    WTS[row * emit + k] = w[k];
   }
 }
 

@@ -71,6 +71,10 @@ fn fitAdmission(a: std.mem.Allocator, c: *const fl.config.Config, left: u64, o: 
 }
 
 pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
+    if (o.moe_top_k != null) {
+        problem.* = "--moe-top-k: the MiniMax-M3 Metal path cannot serve a routed width yet (CUDA only)";
+        return null;
+    }
     if (try o.slideRefusal(a, "Macs")) |why| {
         problem.* = why;
         return null;
