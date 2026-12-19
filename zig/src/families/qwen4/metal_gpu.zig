@@ -63,7 +63,7 @@ pub fn Gpu(comptime M: type) type {
         }
         pub const Metal = M;
         pub const Storage = B;
-        pub const ProjectionKernels = Projection;
+        pub const ProjectionKernels = core.weight_only_metal_adapter(core.weight_only, M);
         pub const hc_cascade_ops = @import("metal_gpu_hc_cascade.zig");
         pub const batch_ops = @import("metal_gpu_batch.zig");
         pub const HcKernels = Hc;
