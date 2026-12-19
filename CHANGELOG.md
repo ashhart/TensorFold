@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(cuda): add TFQ (FITQ 1.0) planner, SM 8.0-12.1 capability checks, discrete-VRAM vs host-RAM budgeter, and bit-exact host oracle (#10643)
+
 - server, inkling2: fix parser panics, combiner recursion DoS, WAV resampling amplification, and vision shard validation (#10628)
 
 - core(auto_serve_tuner): add closed-loop pure-integer zero-flag serving self-tuner with A-B-B-A hysteresis and OOM rails (#10584)
