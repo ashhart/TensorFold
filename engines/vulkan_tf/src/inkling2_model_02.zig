@@ -109,7 +109,14 @@ pub fn savePrefixSnapshot(self: *Inkling2Model, a: std.mem.Allocator, tokens: []
     if (self.dspark_drafter) |*ds| {
         snap.dspark_snap = try ds.saveSnapshot(cb);
     }
-    try cb.commit();
+    var dma_ops_buf: [192]gpu.Buffer = undefined;
+    const dma_ops = snap.collectDmaOperands(self, &dma_ops_buf);
+    try self.ctx.reserveTransfer(dma_ops);
+    cb.commit() catch |err| {
+        if (self.ctx.uncertain_submission) self.ctx.transferSubmitted(dma_ops);
+        return err;
+    };
+    self.ctx.transferSubmitted(dma_ops);
     try self.ctx.waitIdle();
     return snap;
 }

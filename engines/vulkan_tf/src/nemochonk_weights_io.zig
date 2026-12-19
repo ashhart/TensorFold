@@ -31,20 +31,23 @@ pub const SlabArena = struct {
         self.slabs.deinit(self.a);
     }
 
-    fn align64(n: usize) usize {
-        return (n + 63) & ~@as(usize, 63);
+    fn align64(n: usize) !usize {
+        const sum = std.math.add(usize, n, 63) catch return error.AllocFailed;
+        return sum & ~@as(usize, 63);
     }
 
     pub fn alloc(self: *SlabArena, byte_len: usize) !struct { buf: Buffer, off: usize, ref: BufferRef } {
-        const need = align64(@max(byte_len, 64));
+        const need = try align64(@max(byte_len, 64));
         if (need > self.slab_size) {
             const buf = try self.ctx.allocDeviceBuffer(need);
+            errdefer self.ctx.freeBuffer(buf);
             try self.slabs.append(self.a, buf);
             self.total_bytes += buf.len;
             return .{ .buf = buf, .off = 0, .ref = buf.view(0) };
         }
-        if (self.cur == null or self.off + need > self.cur.?.len) {
+        if (self.cur == null or need > self.cur.?.len - self.off) {
             const buf = try self.ctx.allocDeviceBuffer(self.slab_size);
+            errdefer self.ctx.freeBuffer(buf);
             try self.slabs.append(self.a, buf);
             self.cur = buf;
             self.off = 0;
@@ -116,7 +119,7 @@ pub const ShardReader = struct {
     }
 
     pub fn readAt(self: *ShardReader, off: usize, dst: []u8) !void {
-        if (off + dst.len > self.len) return error.InvalidCheckpoint;
+        if (off > self.len or dst.len > self.len - off) return error.InvalidCheckpoint;
         if (comptime is_windows) {
             if (self.cur_pos != off) {
                 if (win.SetFilePointerEx(self.handle, @intCast(off), null, 0) == 0) return error.IoFailed;
@@ -201,8 +204,8 @@ pub const ShardMeta = struct {
         defer rd.close();
         var len_buf: [8]u8 = undefined;
         try rd.readAt(0, &len_buf);
-        const hlen: usize = @intCast(std.mem.readInt(u64, &len_buf, .little));
-        if (hlen == 0 or 8 + hlen > rd.len) return error.InvalidCheckpoint;
+        const hlen = std.math.cast(usize, std.mem.readInt(u64, &len_buf, .little)) orelse return error.InvalidCheckpoint;
+        if (rd.len < 8 or hlen == 0 or hlen > rd.len - 8) return error.InvalidCheckpoint;
 
         const hdr_bytes = try gpa.alloc(u8, hlen);
         defer gpa.free(hdr_bytes);
@@ -220,9 +223,10 @@ pub const ShardMeta = struct {
             if (entry.value_ptr.* != .object) continue;
             const offs = entry.value_ptr.object.get("data_offsets") orelse continue;
             if (offs != .array or offs.array.items.len != 2) continue;
-            const s0: usize = @intCast(offs.array.items[0].integer);
-            const s1: usize = @intCast(offs.array.items[1].integer);
-            if (s1 < s0 or data_base + s1 > rd.len) return error.InvalidCheckpoint;
+            if (offs.array.items[0] != .integer or offs.array.items[1] != .integer) return error.InvalidCheckpoint;
+            const s0 = std.math.cast(usize, offs.array.items[0].integer) orelse return error.InvalidCheckpoint;
+            const s1 = std.math.cast(usize, offs.array.items[1].integer) orelse return error.InvalidCheckpoint;
+            if (s1 < s0 or s1 > rd.len - data_base) return error.InvalidCheckpoint;
             try self.locs.put(a, try a.dupe(u8, name), .{
                 .shard_idx = sidx,
                 .file_off = data_base + s0,
@@ -344,6 +348,7 @@ pub const StreamPlanner = struct {
     fn uploadSlice(ctx: *gpu.Context, buf: Buffer, off: usize, data: []const u8) !void {
         if (buf.ptr) |ptr| {
             @memcpy(ptr[off .. off + data.len], data);
+            ctx.flushMapped(buf, off, data.len);
         } else {
             try ctx.upload(buf, off, data);
         }

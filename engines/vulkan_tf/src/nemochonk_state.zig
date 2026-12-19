@@ -79,7 +79,8 @@ pub const Pipelines = struct {
 
     pub fn init(a: std.mem.Allocator, ctx: *gpu.Context) !Pipelines {
         if (!ctx.caps.has_wmma_bf16_f32) return error.UnsupportedBf16Wmma;
-        var p: Pipelines = undefined;
+        var p: Pipelines = std.mem.zeroes(Pipelines);
+        errdefer p.deinit(ctx);
         p.embed_wide = try buildPipe(ctx, a, try kwide.buildEmbedWide(a), "nc_embed_wide");
         p.wide_read_norm = try buildPipe(ctx, a, try kwide.buildWideReadNorm(a), "nc_wide_read");
         p.wide_write_read = try buildPipe(ctx, a, try kwide.buildWideWriteRead(a), "nc_wide_wr");
@@ -175,17 +176,17 @@ pub const Pipelines = struct {
 };
 
 pub const GdpState = struct {
-    S: Buffer, // [24, 64, 128] f32 (768 KiB)
-    conv: Buffer, // [24, 3, 704] bf16 (101 KiB)
-    log_g: Buffer, // [LOG_ROWS, 24] f32
-    log_k: Buffer, // [LOG_ROWS, 24, 3, 128] f32
-    log_u: Buffer, // [LOG_ROWS, 24, 3, 64] f32
-    log_x: Buffer, // [LOG_ROWS, 24, 704] bf16
+    S: Buffer = .{}, // [24, 64, 128] f32 (768 KiB)
+    conv: Buffer = .{}, // [24, 3, 704] bf16 (101 KiB)
+    log_g: Buffer = .{}, // [LOG_ROWS, 24] f32
+    log_k: Buffer = .{}, // [LOG_ROWS, 24, 3, 128] f32
+    log_u: Buffer = .{}, // [LOG_ROWS, 24, 3, 64] f32
+    log_x: Buffer = .{}, // [LOG_ROWS, 24, 704] bf16
 };
 
 pub const DsaState = struct {
-    kv: Buffer, // [max_ctx, 1024B exact bf16]
-    ix: Buffer, // [max_ctx, 132B fp8]
+    kv: Buffer = .{}, // [max_ctx, 1024B exact bf16]
+    ix: Buffer = .{}, // [max_ctx, 132B fp8]
 };
 
 pub const State = struct {
@@ -203,36 +204,22 @@ pub const State = struct {
     total_bytes: u64 = 0,
 
     pub fn init(a: std.mem.Allocator, ctx: *gpu.Context, c: Config, max_ctx: u32, has_mtp: bool) !State {
+        const gdp = try a.alloc(GdpState, c.num_gdp);
+        var owned_gdp = false;
+        errdefer if (!owned_gdp) a.free(gdp);
+        @memset(gdp, .{});
+        const dsa = try a.alloc(DsaState, c.num_dsa);
+        @memset(dsa, .{});
         var st = State{
             .a = a,
             .ctx = ctx,
             .c = c,
             .max_ctx = max_ctx,
-            .gdp = try a.alloc(GdpState, c.num_gdp),
-            .dsa = try a.alloc(DsaState, c.num_dsa),
+            .gdp = gdp,
+            .dsa = dsa,
         };
-        var gdp_ok: usize = 0;
-        var dsa_ok: usize = 0;
-        errdefer {
-            if (st.mtp_dsa) |m| {
-                ctx.freeBuffer(m.kv);
-                ctx.freeBuffer(m.ix);
-            }
-            for (st.dsa[0..dsa_ok]) |d| {
-                ctx.freeBuffer(d.kv);
-                ctx.freeBuffer(d.ix);
-            }
-            for (st.gdp[0..gdp_ok]) |g| {
-                ctx.freeBuffer(g.S);
-                ctx.freeBuffer(g.conv);
-                ctx.freeBuffer(g.log_g);
-                ctx.freeBuffer(g.log_k);
-                ctx.freeBuffer(g.log_u);
-                ctx.freeBuffer(g.log_x);
-            }
-            a.free(st.dsa);
-            a.free(st.gdp);
-        }
+        owned_gdp = true;
+        errdefer st.deinit();
 
         const s_bytes: usize = kgdp.H_NUM * kgdp.DV * kgdp.DK * 4;
         const conv_bytes: usize = kgdp.H_NUM * (kgdp.TAPS - 1) * kgdp.HEAD_CH * 2;
@@ -242,15 +229,12 @@ pub const State = struct {
         const lx_bytes: usize = LOG_ROWS * kgdp.H_NUM * kgdp.HEAD_CH * 2;
 
         for (st.gdp) |*g| {
-            g.* = .{
-                .S = try ctx.allocDeviceBuffer(s_bytes),
-                .conv = try ctx.allocDeviceBuffer(conv_bytes),
-                .log_g = try ctx.allocDeviceBuffer(lg_bytes),
-                .log_k = try ctx.allocDeviceBuffer(lk_bytes),
-                .log_u = try ctx.allocDeviceBuffer(lu_bytes),
-                .log_x = try ctx.allocDeviceBuffer(lx_bytes),
-            };
-            gdp_ok += 1;
+            g.S = try ctx.allocDeviceBuffer(s_bytes);
+            g.conv = try ctx.allocDeviceBuffer(conv_bytes);
+            g.log_g = try ctx.allocDeviceBuffer(lg_bytes);
+            g.log_k = try ctx.allocDeviceBuffer(lk_bytes);
+            g.log_u = try ctx.allocDeviceBuffer(lu_bytes);
+            g.log_x = try ctx.allocDeviceBuffer(lx_bytes);
             st.total_bytes += s_bytes + conv_bytes + lg_bytes + lk_bytes + lu_bytes + lx_bytes;
         }
 
@@ -258,20 +242,16 @@ pub const State = struct {
         const kv_bytes: usize = @as(usize, max_ctx) * kv_row;
         const ix_bytes: usize = @as(usize, max_ctx) * kdsa.FP8_IX_ROW;
         for (st.dsa) |*d| {
-            d.* = .{
-                .kv = try ctx.allocDeviceBuffer(kv_bytes),
-                .ix = try ctx.allocDeviceBuffer(ix_bytes),
-            };
-            dsa_ok += 1;
+            d.kv = try ctx.allocDeviceBuffer(kv_bytes);
+            d.ix = try ctx.allocDeviceBuffer(ix_bytes);
             st.total_bytes += kv_bytes + ix_bytes;
         }
 
         if (has_mtp) {
             const mkv_bytes: usize = @as(usize, max_ctx) * kdsa.BF16_KV_ROW;
-            st.mtp_dsa = .{
-                .kv = try ctx.allocDeviceBuffer(mkv_bytes),
-                .ix = try ctx.allocDeviceBuffer(ix_bytes),
-            };
+            st.mtp_dsa = .{};
+            st.mtp_dsa.?.kv = try ctx.allocDeviceBuffer(mkv_bytes);
+            st.mtp_dsa.?.ix = try ctx.allocDeviceBuffer(ix_bytes);
             st.total_bytes += mkv_bytes + ix_bytes;
         }
 
@@ -320,31 +300,37 @@ pub const State = struct {
 
 /// Exact full-state prompt prefix snapshot (saves GDP S+conv + DSA kv+ix + MTP kv+ix + last h_final & argmax).
 pub const PrefixSnapshot = struct {
-    tokens: []u32,
-    pos: u32,
-    mtp_pos: u32,
-    last_argmax: u32,
-    h_last: []u8, // [H * 2] bf16
-    gdp_s: [][]u8,
-    gdp_conv: [][]u8,
-    dsa_kv: [][]u8,
-    dsa_ix: [][]u8,
+    tokens: []u32 = &.{},
+    pos: u32 = 0,
+    mtp_pos: u32 = 0,
+    last_argmax: u32 = 0,
+    h_last: []u8 = &.{}, // [H * 2] bf16
+    gdp_s: [][]u8 = &.{},
+    gdp_conv: [][]u8 = &.{},
+    dsa_kv: [][]u8 = &.{},
+    dsa_ix: [][]u8 = &.{},
     mtp_kv: ?[]u8 = null,
     mtp_ix: ?[]u8 = null,
 
     pub fn save(a: std.mem.Allocator, ctx: *gpu.Context, st: *const State, tokens: []const u32, h_last_buf: Buffer, h_last_off: usize, last_argmax: u32) !PrefixSnapshot {
         const H: usize = st.c.hidden;
         var snap = PrefixSnapshot{
-            .tokens = try a.dupe(u32, tokens),
             .pos = st.pos,
             .mtp_pos = st.mtp_pos,
             .last_argmax = last_argmax,
-            .h_last = try a.alloc(u8, H * 2),
-            .gdp_s = try a.alloc([]u8, st.gdp.len),
-            .gdp_conv = try a.alloc([]u8, st.gdp.len),
-            .dsa_kv = try a.alloc([]u8, st.dsa.len),
-            .dsa_ix = try a.alloc([]u8, st.dsa.len),
         };
+        errdefer snap.deinit(a);
+
+        snap.tokens = try a.dupe(u32, tokens);
+        snap.h_last = try a.alloc(u8, H * 2);
+        snap.gdp_s = try a.alloc([]u8, st.gdp.len);
+        @memset(snap.gdp_s, &.{});
+        snap.gdp_conv = try a.alloc([]u8, st.gdp.len);
+        @memset(snap.gdp_conv, &.{});
+        snap.dsa_kv = try a.alloc([]u8, st.dsa.len);
+        @memset(snap.dsa_kv, &.{});
+        snap.dsa_ix = try a.alloc([]u8, st.dsa.len);
+        @memset(snap.dsa_ix, &.{});
         try ctx.download(h_last_buf, h_last_off, snap.h_last);
 
         for (st.gdp, 0..) |g, i| {
@@ -396,18 +382,18 @@ pub const PrefixSnapshot = struct {
     }
 
     pub fn deinit(self: *PrefixSnapshot, a: std.mem.Allocator) void {
-        a.free(self.tokens);
-        a.free(self.h_last);
-        for (self.gdp_s) |b| a.free(b);
-        for (self.gdp_conv) |b| a.free(b);
-        for (self.dsa_kv) |b| a.free(b);
-        for (self.dsa_ix) |b| a.free(b);
-        a.free(self.gdp_s);
-        a.free(self.gdp_conv);
-        a.free(self.dsa_kv);
-        a.free(self.dsa_ix);
-        if (self.mtp_kv) |b| a.free(b);
-        if (self.mtp_ix) |b| a.free(b);
+        if (self.tokens.len > 0) a.free(self.tokens);
+        if (self.h_last.len > 0) a.free(self.h_last);
+        for (self.gdp_s) |b| if (b.len > 0) a.free(b);
+        for (self.gdp_conv) |b| if (b.len > 0) a.free(b);
+        for (self.dsa_kv) |b| if (b.len > 0) a.free(b);
+        for (self.dsa_ix) |b| if (b.len > 0) a.free(b);
+        if (self.gdp_s.len > 0) a.free(self.gdp_s);
+        if (self.gdp_conv.len > 0) a.free(self.gdp_conv);
+        if (self.dsa_kv.len > 0) a.free(self.dsa_kv);
+        if (self.dsa_ix.len > 0) a.free(self.dsa_ix);
+        if (self.mtp_kv) |b| if (b.len > 0) a.free(b);
+        if (self.mtp_ix) |b| if (b.len > 0) a.free(b);
     }
 };
 
@@ -416,59 +402,59 @@ pub const Scratch = struct {
     rows_max: u32,
     ix_rows_max: u32,
     logits_rows_max: u32,
-    ids: Buffer, // [rows_max + 8] u32
-    streams: Buffer, // [rows_max, 3, H] bf16
-    x_mixer: Buffer, // [rows_max, H] bf16
-    x_shortcut: Buffer, // [rows_max, H] bf16
-    x_ffn: Buffer, // [rows_max, H] bf16
-    m_out: Buffer, // [rows_max, H] bf16
-    f_out: Buffer, // [rows_max, H] bf16
-    s_out: Buffer, // [rows_max, H] bf16
-    h_final: Buffer, // [rows_max, H] bf16
-    qkvg: Buffer, // [rows_max, 18528] bf16
-    gdp_y: Buffer, // [rows_max, 1536] bf16
-    dsa_qkv: Buffer, // [rows_max, 4736] bf16
-    dsa_y: Buffer, // [rows_max, 4096] bf16
-    ix_qn: Buffer, // [rows_max, H] bf16
-    ix_q: Buffer, // [rows_max, 512] bf16
-    ix_w: Buffer, // [rows_max, 4] bf16
-    ix_scores: Buffer, // [ix_rows_max, max_ctx] f32
-    topk_idx: Buffer, // [rows_max, 2048] u32
-    dsa_partial: Buffer, // [16, 16, 16, 258] f32
-    dense_act: Buffer, // [rows_max, 12288] bf16
-    rlogits: Buffer, // [rows_max, 512] f32
-    tids: Buffer, // [rows_max * 10] u32
-    tw: Buffer, // [rows_max * 10] f32
-    slots: Buffer, // [512 * 3] u32
-    nslots: Buffer, // [4] u32
-    pairs: Buffer, // [rows_max * 10] u32
-    where: Buffer, // [rows_max * 10] u32
-    xp_tiles: Buffer, // [tiles_max] v4u32
-    xp_ind: Buffer, // [16] u32 (4 VkDispatchIndirectCommand)
-    lat_in: Buffer, // [rows_max, 768] bf16
-    xp_act: Buffer, // [rows_max * 10, 4096] bf16
-    xp_out: Buffer, // [rows_max * 10, 768] bf16
-    lat_norm: Buffer, // [rows_max, 768] bf16
-    sh_act: Buffer, // [rows_max, 4096] bf16
+    ids: Buffer = .{}, // [rows_max + 8] u32
+    streams: Buffer = .{}, // [rows_max, 3, H] bf16
+    x_mixer: Buffer = .{}, // [rows_max, H] bf16
+    x_shortcut: Buffer = .{}, // [rows_max, H] bf16
+    x_ffn: Buffer = .{}, // [rows_max, H] bf16
+    m_out: Buffer = .{}, // [rows_max, H] bf16
+    f_out: Buffer = .{}, // [rows_max, H] bf16
+    s_out: Buffer = .{}, // [rows_max, H] bf16
+    h_final: Buffer = .{}, // [rows_max, H] bf16
+    qkvg: Buffer = .{}, // [rows_max, 18528] bf16
+    gdp_y: Buffer = .{}, // [rows_max, 1536] bf16
+    dsa_qkv: Buffer = .{}, // [rows_max, 4736] bf16
+    dsa_y: Buffer = .{}, // [rows_max, 4096] bf16
+    ix_qn: Buffer = .{}, // [rows_max, H] bf16
+    ix_q: Buffer = .{}, // [rows_max, 512] bf16
+    ix_w: Buffer = .{}, // [rows_max, 4] bf16
+    ix_scores: Buffer = .{}, // [ix_rows_max, max_ctx] f32
+    topk_idx: Buffer = .{}, // [rows_max, 2048] u32
+    dsa_partial: Buffer = .{}, // [16, 16, 16, 258] f32
+    dense_act: Buffer = .{}, // [rows_max, 12288] bf16
+    rlogits: Buffer = .{}, // [rows_max, 512] f32
+    tids: Buffer = .{}, // [rows_max * 10] u32
+    tw: Buffer = .{}, // [rows_max * 10] f32
+    slots: Buffer = .{}, // [512 * 3] u32
+    nslots: Buffer = .{}, // [4] u32
+    pairs: Buffer = .{}, // [rows_max * 10] u32
+    where: Buffer = .{}, // [rows_max * 10] u32
+    xp_tiles: Buffer = .{}, // [tiles_max] v4u32
+    xp_ind: Buffer = .{}, // [16] u32 (4 VkDispatchIndirectCommand)
+    lat_in: Buffer = .{}, // [rows_max, 768] bf16
+    xp_act: Buffer = .{}, // [rows_max * 10, 4096] bf16
+    xp_out: Buffer = .{}, // [rows_max * 10, 768] bf16
+    lat_norm: Buffer = .{}, // [rows_max, 768] bf16
+    sh_act: Buffer = .{}, // [rows_max, 4096] bf16
     // MTP scratch
-    mtp_sync_ids: Buffer, // [rows_max + 8] u32
-    mtp_cat: Buffer, // [rows_max, 2*H] bf16
-    mtp_res: Buffer, // [rows_max, H] bf16
-    mtp_h_out: Buffer, // [rows_max, H] bf16
-    mtp_h_b: Buffer, // [H] bf16
-    mtp_h_in: Buffer, // [16, H] bf16
-    mtp_h_pool: Buffer, // [16, H] bf16
+    mtp_sync_ids: Buffer = .{}, // [rows_max + 8] u32
+    mtp_cat: Buffer = .{}, // [rows_max, 2*H] bf16
+    mtp_res: Buffer = .{}, // [rows_max, H] bf16
+    mtp_h_out: Buffer = .{}, // [rows_max, H] bf16
+    mtp_h_b: Buffer = .{}, // [H] bf16
+    mtp_h_in: Buffer = .{}, // [16, H] bf16
+    mtp_h_pool: Buffer = .{}, // [16, H] bf16
     // Tree MTP shared DFS stack + masks + top-3 readback
-    gdp_tree_S: Buffer, // [3, 24, 64, 128] f32 (2.25 MiB)
-    gdp_tree_conv: Buffer, // [3, 24, 3, 704] bf16 (303 KiB)
-    tree_mask: Buffer, // [18] u32 (host)
-    copy_idx: Buffer, // [16] u32 (host)
-    tree_top3_part: Buffer, // [4, 128, 32B]
-    tree_top3: Buffer, // [4, 32B] Top3Row (host)
+    gdp_tree_S: Buffer = .{}, // [3, 24, 64, 128] f32 (2.25 MiB)
+    gdp_tree_conv: Buffer = .{}, // [3, 24, 3, 704] bf16 (303 KiB)
+    tree_mask: Buffer = .{}, // [18] u32 (host)
+    copy_idx: Buffer = .{}, // [16] u32 (host)
+    tree_top3_part: Buffer = .{}, // [4, 128, 32B]
+    tree_top3: Buffer = .{}, // [4, 32B] Top3Row (host)
     // Head + Argmax
-    logits: Buffer, // [logits_rows_max, vocab] f32
-    argmax_part: Buffer, // [logits_rows_max, 128] v2u32
-    tokens: Buffer, // [rows_max + 8] u32 (host-cached for instant CPU readback!)
+    logits: Buffer = .{}, // [logits_rows_max, vocab] f32
+    argmax_part: Buffer = .{}, // [logits_rows_max, 128] v2u32
+    tokens: Buffer = .{}, // [rows_max + 8] u32 (host-cached for instant CPU readback!)
     total_bytes: u64 = 0,
 
     pub fn init(ctx: *gpu.Context, c: *const Config, rows_max: u32, max_ctx: u32) !Scratch {
@@ -479,12 +465,13 @@ pub const Scratch = struct {
         const logits_rows: u32 = 16;
         const tiles_max: usize = P / kmxfp4.XP_TM + c.experts + 16;
 
-        var sc: Scratch = undefined;
-        sc.ctx = ctx;
-        sc.rows_max = rows_max;
-        sc.ix_rows_max = ix_rows;
-        sc.logits_rows_max = logits_rows;
-        sc.total_bytes = 0;
+        var sc = Scratch{
+            .ctx = ctx,
+            .rows_max = rows_max,
+            .ix_rows_max = ix_rows,
+            .logits_rows_max = logits_rows,
+        };
+        errdefer sc.deinit();
 
         sc.ids = try ctx.allocHostBuffer((R + 8) * 4);
         sc.streams = try ctx.allocDeviceBuffer(R * 3 * H * 2);

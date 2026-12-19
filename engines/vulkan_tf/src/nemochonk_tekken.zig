@@ -275,6 +275,7 @@ pub const Tekken = struct {
         }
 
         const n_vocab = if (vocab_size > num_special) vocab_size - num_special else @as(u32, @intCast(vocab_list.items.len));
+        const total_vocab = std.math.add(u32, num_special, n_vocab) catch return error.InvalidTekken;
         const vocab_bytes = try a.alloc([]const u8, n_vocab);
         @memset(vocab_bytes, "");
         var ranks: std.StringHashMapUnmanaged(u32) = .empty;
@@ -282,7 +283,7 @@ pub const Tekken = struct {
         for (vocab_list.items) |it| {
             if (it.rank < n_vocab) {
                 vocab_bytes[it.rank] = it.bytes;
-                ranks.putAssumeCapacity(it.bytes, it.rank);
+                try ranks.put(a, it.bytes, it.rank);
             }
         }
 
@@ -313,7 +314,7 @@ pub const Tekken = struct {
         return .{
             .arena = arena,
             .num_special = num_special,
-            .vocab_size = num_special + n_vocab,
+            .vocab_size = total_vocab,
             .vocab_bytes = vocab_bytes,
             .ranks = ranks,
             .specials = specials,
@@ -487,8 +488,9 @@ pub const Tekken = struct {
             n += 1;
         }
         // Always include all 256 raw byte tokens immediately after specials
-        const byte_end: usize = @min(@as(usize, t.num_special) + 256, vocab);
-        for (t.num_special..byte_end) |id| {
+        const byte_start: usize = @min(@as(usize, t.num_special), vocab);
+        const byte_end: usize = @min(byte_start +| 256, vocab);
+        for (byte_start..byte_end) |id| {
             if (n >= target) break;
             if (!picked[id]) {
                 out[n] = @intCast(id);

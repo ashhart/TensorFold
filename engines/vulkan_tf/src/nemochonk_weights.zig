@@ -344,7 +344,7 @@ pub const ModelWeights = struct {
 
         // Embedding + Final Readout + Target/Draft LM Head
         const tok_emb = try ctx.allocDeviceBuffer(@as(usize, c.vocab) * H * 2);
-        errdefer ctx.freeBuffer(tok_emb);
+        errdefer if (!m.head_ready) ctx.freeBuffer(tok_emb);
         try pl.scheduleToBuf("tok_embeddings.weight", @as(usize, c.vocab) * H * 2, tok_emb, 0);
 
         const frl = try pl.scheduleRaw("wide_residual_readout.read_logit", 6);
@@ -352,15 +352,15 @@ pub const ModelWeights = struct {
 
         const lmh_bytes = StreamPlanner.denseBytes(c.vocab, c.hidden);
         const lmh_buf = try ctx.allocDeviceBuffer(lmh_bytes);
-        errdefer ctx.freeBuffer(lmh_buf);
+        errdefer if (!m.head_ready) ctx.freeBuffer(lmh_buf);
 
         var draft_dw: ?DenseWeight = null;
         var draft_buf: ?Buffer = null;
         var draft_map_buf: ?Buffer = null;
         var vocab_to_slot: ?[]u32 = null;
         defer if (vocab_to_slot) |vs| a.free(vs);
-        errdefer if (draft_buf) |b| ctx.freeBuffer(b);
-        errdefer if (draft_map_buf) |b| ctx.freeBuffer(b);
+        errdefer if (!m.head_ready) if (draft_buf) |b| ctx.freeBuffer(b);
+        errdefer if (!m.head_ready) if (draft_map_buf) |b| ctx.freeBuffer(b);
 
         var tee_opt: ?wio.ShortlistTee = null;
         if (opts.load_mtp and c.mtp != null) {
@@ -379,12 +379,15 @@ pub const ModelWeights = struct {
             vocab_to_slot = vs;
 
             const db = try ctx.allocDeviceBuffer(StreamPlanner.denseBytes(@intCast(short_ids.len), c.hidden));
-            const mb = try ctx.allocDeviceBuffer(short_ids.len * 4);
-            const mb_bytes = std.mem.sliceAsBytes(short_ids);
-            if (mb.ptr) |ptr| @memcpy(ptr[0..mb_bytes.len], mb_bytes) else try ctx.upload(mb, 0, mb_bytes);
-
             draft_buf = db;
+            const mb = try ctx.allocDeviceBuffer(short_ids.len * 4);
             draft_map_buf = mb;
+            const mb_bytes = std.mem.sliceAsBytes(short_ids);
+            if (mb.ptr) |ptr| {
+                @memcpy(ptr[0..mb_bytes.len], mb_bytes);
+                ctx.flushMapped(mb, 0, mb_bytes.len);
+            } else try ctx.upload(mb, 0, mb_bytes);
+
             draft_dw = .{ .ref = db.view(0), .N = @intCast(short_ids.len), .K = c.hidden };
             tee_opt = .{
                 .vocab_to_slot = vs,
@@ -408,15 +411,24 @@ pub const ModelWeights = struct {
         m.head_ready = true;
 
         if (opts.load_mtp and c.mtp != null) {
+            const mtp_norm_e = try pl.scheduleRaw("mtp_norm_e.weight", H * 2);
+            const mtp_norm_h = try pl.scheduleRaw("mtp_norm_h.weight", H * 2);
+            const mtp_linear = try pl.scheduleDense("mtp_linear.weight", c.hidden, 2 * c.hidden);
+            const mtp_attn_norm = try pl.scheduleRaw("mtp_layers.0.attention_norm.weight", H * 2);
+            const mtp_dsa = try planDsa(&c, "mtp_layers.0", true, &pl);
+            const mtp_ffn_norm = try pl.scheduleRaw("mtp_layers.0.ffn_norm.weight", H * 2);
+            var mtp_moe = try planMoe(&c, "mtp_layers.0", false, ctx, &pl);
+            errdefer if (m.mtp == null) mtp_moe.deinit(ctx);
+            const mtp_final_norm = try pl.scheduleRaw("mtp_norm.weight", H * 2);
             m.mtp = .{
-                .norm_e = try pl.scheduleRaw("mtp_norm_e.weight", H * 2),
-                .norm_h = try pl.scheduleRaw("mtp_norm_h.weight", H * 2),
-                .linear = try pl.scheduleDense("mtp_linear.weight", c.hidden, 2 * c.hidden),
-                .attn_norm = try pl.scheduleRaw("mtp_layers.0.attention_norm.weight", H * 2),
-                .dsa = try planDsa(&c, "mtp_layers.0", true, &pl),
-                .ffn_norm = try pl.scheduleRaw("mtp_layers.0.ffn_norm.weight", H * 2),
-                .moe = try planMoe(&c, "mtp_layers.0", false, ctx, &pl),
-                .final_norm = try pl.scheduleRaw("mtp_norm.weight", H * 2),
+                .norm_e = mtp_norm_e,
+                .norm_h = mtp_norm_h,
+                .linear = mtp_linear,
+                .attn_norm = mtp_attn_norm,
+                .dsa = mtp_dsa,
+                .ffn_norm = mtp_ffn_norm,
+                .moe = mtp_moe,
+                .final_norm = mtp_final_norm,
             };
         }
 
