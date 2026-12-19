@@ -2,4 +2,4 @@
 const guard = @import("../threadgroup_source.zig");
 
 pub const vision = guard.normalize(@embedFile("../prefill/gemm_nax.metal") ++ @embedFile("../prefill/gemm_nax_kernel.metal") ++
-    @embedFile("../prefill/vision_glue.metal") ++ @embedFile("vision_gemm.metal") ++ @embedFile("vision.metal"));
+    @embedFile("../prefill/vision_glue.metal") ++ @embedFile("../prefill/vision_heads.h") ++ @embedFile("vision_gemm.metal") ++ @embedFile("vision.metal"));
