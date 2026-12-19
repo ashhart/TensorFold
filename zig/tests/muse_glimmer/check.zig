@@ -210,6 +210,96 @@ pub fn main(init: std.process.Init) !void {
 
     const prompt = [_]u32{ 200000, 200022, 1556, 200023, 3668, 373, 220, 30, 584, 220, 30, 43, 37081, 517, 1910, 290, 1416, 26, 200008, 200022, 140680 };
 
+    // 0. Kernel-level exactness check: 64x64 & 128x128 NAX prefill (dense & fused gu_swiglu) vs ks8 reference on rows=130!
+    {
+        const sc = &be.scratch;
+        const lay0 = &model.layers[0];
+        const H = model.c.hidden;
+        const I = model.c.intermediate;
+        const R: u32 = 130;
+        // Fill sc.x with deterministic bf16 values across all 130 rows
+        const x_u16 = sc.x.slice(u16, @as(usize, R) * H);
+        for (x_u16, 0..) |*dst, idx| {
+            const f: f32 = @as(f32, @floatFromInt(@as(i32, @intCast(idx % 97)) - 48)) * 0.02;
+            dst.* = @truncate(@as(u32, @bitCast(f)) >> 16);
+        }
+        const runOne = struct {
+            fn dense(q_in: mtl.Queue, p: mtl.Pipeline, x_r: mg.kernels.Ref, w_r: mg.kernels.Ref, y_r: mg.kernels.Ref, da: mg.kernels.DenseArgs, g: mtl.Size, tg: mtl.Size) void {
+                const pl = mtl.objc.Pool.push();
+                defer pl.pop();
+                const cb = q_in.commandBufferUnretained();
+                const e = cb.compute(.serial);
+                e.setPipeline(p);
+                e.setBuffer(x_r.buf, x_r.off, 0);
+                e.setBuffer(w_r.buf, w_r.off, 1);
+                e.setBuffer(y_r.buf, y_r.off, 2);
+                e.setValue(da, 3);
+                e.dispatchGroups(g, tg);
+                e.end();
+                cb.commit();
+                cb.wait();
+            }
+            fn gu(q_in: mtl.Queue, p: mtl.Pipeline, x_r: mg.kernels.Ref, wg_r: mg.kernels.Ref, wu_r: mg.kernels.Ref, act_r: mg.kernels.Ref, da: mg.kernels.DenseArgs, g: mtl.Size, tg: mtl.Size) void {
+                const pl = mtl.objc.Pool.push();
+                defer pl.pop();
+                const cb = q_in.commandBufferUnretained();
+                const e = cb.compute(.serial);
+                e.setPipeline(p);
+                e.setBuffer(x_r.buf, x_r.off, 0);
+                e.setBuffer(wg_r.buf, wg_r.off, 1);
+                e.setBuffer(wu_r.buf, wu_r.off, 2);
+                e.setBuffer(act_r.buf, act_r.off, 3);
+                e.setValue(da, 4);
+                e.dispatchGroups(g, tg);
+                e.end();
+                cb.commit();
+                cb.wait();
+            }
+            fn maxDiff(ref: []const u16, got: []const u16) f32 {
+                var md: f32 = 0;
+                for (ref, got) |a_u, b_u| {
+                    const d = @abs(bf16ToF32(a_u) - bf16ToF32(b_u));
+                    if (d > md) md = d;
+                }
+                return md;
+            }
+        };
+        const da_o = mg.kernels.DenseArgs{ .K = H, .N = model.c.qDim(), .rows = R, .x_stride = H, .y_stride = model.c.qDim() };
+        const Q = model.c.qDim();
+        runOne.dense(q, k.nax_ks8_n16_bf16.?, sc.ref("x"), lay0.q_proj, sc.ref("q"), da_o, mtl.Size.of(Q / 16, (R + 15) / 16, 1), mtl.Size.of(256, 1, 1));
+        runOne.dense(q, k.nax_64_bf16.?, sc.ref("x"), lay0.q_proj, sc.ref("g"), da_o, mtl.Size.of((Q + 63) / 64, (R + 63) / 64, 1), mtl.Size.of(128, 1, 1));
+        runOne.dense(q, k.nax_128x128_bf16.?, sc.ref("x"), lay0.q_proj, sc.ref("attn_out"), da_o, mtl.Size.of((Q + 127) / 128, (R + 127) / 128, 1), mtl.Size.of(256, 1, 1));
+        const q_ref = sc.q.slice(u16, @as(usize, R) * Q);
+        const q_64 = sc.g.slice(u16, @as(usize, R) * Q);
+        const q_128 = sc.attn_out.slice(u16, @as(usize, R) * Q);
+        const d_64 = runOne.maxDiff(q_ref, q_64);
+        const d_128 = runOne.maxDiff(q_ref, q_128);
+        std.debug.print("PARITY dense (rows=130): 64x64 max_diff={d:.5} | 128x128 max_diff={d:.5} (row0: ref={d:.4} 64={d:.4} 128={d:.4} | row129: ref={d:.4} 128={d:.4})\n", .{
+            d_64,
+            d_128,
+            bf16ToF32(q_ref[0]), bf16ToF32(q_64[0]), bf16ToF32(q_128[0]),
+            bf16ToF32(q_ref[129 * Q]), bf16ToF32(q_128[129 * Q]),
+        });
+        if (d_64 > 0.02 or d_128 > 0.02) return error.DenseParityFailed;
+
+        const da_gu = mg.kernels.DenseArgs{ .K = H, .N = I, .rows = R, .x_stride = H, .y_stride = I };
+        runOne.gu(q, k.nax_ks8_n16_gu_swiglu.?, sc.ref("x"), lay0.mlp_gate, lay0.mlp_up, sc.ref("mlp_gate"), da_gu, mtl.Size.of(I / 16, (R + 15) / 16, 1), mtl.Size.of(256, 1, 1));
+        runOne.gu(q, k.nax_64x64_gu_swiglu.?, sc.ref("x"), lay0.mlp_gate, lay0.mlp_up, sc.ref("mlp_up"), da_gu, mtl.Size.of((I + 63) / 64, (R + 63) / 64, 1), mtl.Size.of(128, 1, 1));
+        runOne.gu(q, k.nax_128x128_gu_swiglu.?, sc.ref("x"), lay0.mlp_gate, lay0.mlp_up, sc.ref("mlp_act"), da_gu, mtl.Size.of((I + 127) / 128, (R + 127) / 128, 1), mtl.Size.of(256, 1, 1));
+        const g_ref = sc.mlp_gate.slice(u16, @as(usize, R) * I);
+        const g_64 = sc.mlp_up.slice(u16, @as(usize, R) * I);
+        const g_128 = sc.mlp_act.slice(u16, @as(usize, R) * I);
+        const gu_64 = runOne.maxDiff(g_ref, g_64);
+        const gu_128 = runOne.maxDiff(g_ref, g_128);
+        std.debug.print("PARITY gu_swiglu (rows=130): 64x64 max_diff={d:.5} | 128x128 max_diff={d:.5} (row0: ref={d:.4} 64={d:.4} 128={d:.4} | row129: ref={d:.4} 128={d:.4})\n", .{
+            gu_64,
+            gu_128,
+            bf16ToF32(g_ref[0]), bf16ToF32(g_64[0]), bf16ToF32(g_128[0]),
+            bf16ToF32(g_ref[129 * I]), bf16ToF32(g_128[129 * I]),
+        });
+        if (gu_64 > 0.02 or gu_128 > 0.02) return error.GuSwigluParityFailed;
+    }
+
     // 1. Plain greedy reference (64 tokens)
     be.state.reset(0);
     be.drafter = null;

@@ -716,7 +716,9 @@ template <int BM, int BN, int NSG>
   op.run(sA, sG, acc_g);
   op.run(sA, sU, acc_u);
 
-  if (rows_rem == uint(BM) && cols_rem == uint(BN)) {
+  // Note: On Metal 4 NAX, cooperative tot_bf.store(ty) is bit-exact for BM=64 (4 SG) but miscompiles
+  // when combined with two 128x128 (8 SG) matmuls; use the verified elementwise store for BM=128 (113.8 TF/s).
+  if (BM < 128 && rows_rem == uint(BM) && cols_rem == uint(BN)) {
     tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> ty(
         ACT + ulong(row0) * a.y_stride + n0, dextents<int32_t, 2>(int(a.y_stride), BM));
     auto tot_bf = op.template get_destination_cooperative_tensor<

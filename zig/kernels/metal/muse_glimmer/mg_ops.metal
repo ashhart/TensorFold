@@ -128,7 +128,8 @@ struct FusedNormArgs {
     uint t [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float part[8];
+  threadgroup float part_u[8];
+  threadgroup float part_h[8];
   if (r >= a.rows) return;
   const uint D4 = a.D >> 2;
   device uint2* rr = reinterpret_cast<device uint2*>(res + ulong(r) * a.y_stride);
@@ -155,9 +156,9 @@ struct FusedNormArgs {
     }
   }
   ss_u = simd_sum(ss_u);
-  if (lane == 0u) part[sg] = ss_u;
+  if (lane == 0u) part_u[sg] = ss_u;
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  const float tot_u = (part[0] + part[1] + part[2] + part[3]) + (part[4] + part[5] + part[6] + part[7]);
+  const float tot_u = (part_u[0] + part_u[1] + part_u[2] + part_u[3]) + (part_u[4] + part_u[5] + part_u[6] + part_u[7]);
   const float rstd_u = rsqrt(tot_u / float(a.D) + a.post_eps);
 
   float ss_h = 0.0f;
@@ -198,9 +199,9 @@ struct FusedNormArgs {
     }
   }
   ss_h = simd_sum(ss_h);
-  if (lane == 0u) part[sg] = ss_h;
+  if (lane == 0u) part_h[sg] = ss_h;
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  const float tot_h = (part[0] + part[1] + part[2] + part[3]) + (part[4] + part[5] + part[6] + part[7]);
+  const float tot_h = (part_h[0] + part_h[1] + part_h[2] + part_h[3]) + (part_h[4] + part_h[5] + part_h[6] + part_h[7]);
   const float rstd_h = rsqrt(tot_h / float(a.D) + a.pre_eps);
 
   if (D4 <= 1792u) {

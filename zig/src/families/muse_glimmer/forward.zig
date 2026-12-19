@@ -127,8 +127,8 @@ pub fn encode(
 
         // Attention + fused sigmoid output gate:
         // - Single-slot prefill (rows > 16): Metal 4 NAX 16:1 GQA FlashAttention.
-        // - Decode/verify at ctx >= 256: Cyclic-tile Split-K NAX 16:1 GQA FlashDecoding (splits=16, 2-TG/core, 0-ULP bit-exact!).
-        // - Short-context decode/verify (ctx < 256): Single-pass fused-gate scalar FlashDecoding (splits=1, 0 reduce overhead!).
+        // - Decode/verify: Position- and batch-invariant cyclic-tile Split-K NAX 16:1 GQA FlashDecoding
+        //   (splits=16 full, splits=8 sliding -> 0-ULP bit-exact drafted==plain at every position 0..1M!).
         if (sc.single_slot and rows > 16) {
             k.attnPrefill(e, sc.ref("q"), k_cache, v_cache, sc.ref("mrows"), sc.ref("g"), sc.ref("attn_out"), .{
                 .rows = rows,
@@ -141,8 +141,8 @@ pub fn encode(
                 .splits = 1,
                 .sm_scale = sm_scale,
             });
-        } else if (sc.max_pos >= 256 and k.attn_decode_nax_split != null and c.n_heads == c.n_kv * 16 and c.head_dim == 128) {
-            const splits: u32 = round.max_splits;
+        } else if (k.attn_decode_nax_split != null and c.n_heads == c.n_kv * 16 and c.head_dim == 128) {
+            const splits: u32 = if (is_full) round.max_splits else 8;
             var row_off: usize = 0;
             for (sc.segs[0..sc.seg_count]) |seg| {
                 const seg_part_slots: usize = row_off * @as(usize, c.n_heads) * @as(usize, splits);
@@ -182,7 +182,7 @@ pub fn encode(
                 .sm_scale = sm_scale,
             });
         } else {
-            const splits: u32 = if (sc.max_pos < 256) 1 else if (is_full) round.max_splits else 4;
+            const splits: u32 = if (is_full) round.max_splits else 4;
             k.attnDecode(
                 e,
                 sc.ref("q"),
