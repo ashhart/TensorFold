@@ -1,4 +1,4 @@
-//! Host test steps of the small CUDA families (Spark 2.5, the Liquid families, dots.mocr) and the dense engine.
+//! Host test steps for small CUDA families (Spark 2.5, Liquid, dots.mocr, Nemotron Decision) and dense engine.
 const std = @import("std");
 
 pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module, all: *std.Build.Step) void {
@@ -10,4 +10,8 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     @import("cuda_dense.zig").host(b, dense, all);
     @import("nanbeige43_cuda.zig").host(b, @import("nanbeige43_cuda.zig").module(b, host, .debug, cuda, core, lanes, dense), all);
     @import("dots_mocr_cuda.zig").host(b, @import("dots_mocr_cuda.zig").module(b, host, .debug, cuda, core, lanes, dense), all);
+    const nd = @import("cuda_engines.zig").nemotronDecisionModule(b, host, .debug, cuda, core);
+    const nd_run = b.addRunArtifact(b.addTest(.{ .root_module = nd }));
+    b.step("test-nemotron-decision-host", "Nemotron Decision on CUDA: config refusals, rotary frequencies, segments (no GPU)").dependOn(&nd_run.step);
+    all.dependOn(&nd_run.step);
 }
