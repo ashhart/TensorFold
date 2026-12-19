@@ -245,7 +245,7 @@ fn fakeStream(a: std.mem.Allocator, probe: *Probe, ids: []const u32) !lanes.Stre
 
 /// A decoder with no device: the cancel tests stop before any kernel, weight or buffer, so those stay undefined.
 fn fakeDecoder(cap: usize, rows: usize) decoder_mod.Decoder {
-    return .{ .gpa = undefined, .device = undefined, .queue = undefined, .k = undefined, .w = undefined, .cap = cap, .rows = rows };
+    return .{ .gpa = undefined, .device = undefined, .queue = undefined, .k = undefined, .w = undefined, .cap = cap, .rows = rows, .grouped_prompt = false };
 }
 
 /// A model with no device: the cancel tests read only `gpa`, the decoder's sizes and the stream and prompt slots.
@@ -270,13 +270,13 @@ test "uocr: a request cancelled before image encoding stops before the tower" {
 
 test "uocr: a request cancelled between encoding and the prefill keeps the model unclaimed" {
     const a = std.testing.allocator;
-    var probe: Probe = .{ .cancel_after = 2 };
+    var probe: Probe = .{ .cancel_after = 1 };
     var ids = [_]u32{ cfg.image_token, 10, 11 };
     var s = try fakeStream(a, &probe, &ids);
     defer s.deinit(a);
     var m = fakeModel(a);
     try std.testing.expectError(error.Cancelled, Model.prefillFn(&m, &s));
-    try std.testing.expectEqual(@as(usize, 3), probe.at); // the first check, then before and after the (empty) encode
+    try std.testing.expectEqual(@as(usize, 2), probe.at); // checks before and after the (empty) encode
     try std.testing.expect(m.stream == null and m.prompt == null);
 }
 
