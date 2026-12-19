@@ -40,6 +40,7 @@ pub const Call = struct {
     gate: bool = true,
     phase_scratch: bool = false,
     retain_scratch: bool = false,
+    compact_index: bool = false,
 };
 const shared: u32 = (16 + 32) * (256 + 8) * 2 + 16 * (32 + 8) * 2;
 pub const Sizes = struct { bytes: [23]usize, score_stride: usize, chunks: usize, sparse: bool };
@@ -70,10 +71,12 @@ fn sized(g: Geometry, p: Call, live_context: bool) !Sizes {
     const query = try mul(&.{ p.rows, g.heads, 256, 2 });
     const key = try mul(&.{ p.capacity, g.kv, 256, 2 });
     const part = try mul(&.{ p.rows, g.heads, chunks, 4 });
+    const pos_bytes: usize = if (p.compact_index) 8 else 4;
+    const index_bytes = if (p.compact_index) try mul(&.{ try std.math.add(usize, g.ratio - 1, p.rows), g.index_dim, 2 }) else try mul(&.{ p.capacity, g.index_dim, 2 });
     return .{ .score_stride = stride, .chunks = chunks, .sparse = sparse, .bytes = .{
-        try mul(&.{ p.rows, g.projectionWidth(), 2 }),    4,                                    1024,                          1024,                                                 g.index_dim * 4,                           g.index_dim * 4,                                                          @max(@as(usize, 4), g.rotary * 2),
-        query,                                            key,                                  key,                           try mul(&.{ p.rows, g.index_heads, g.index_dim, 2 }), try mul(&.{ p.capacity, g.index_dim, 2 }), @max(@as(usize, 2), try mul(&.{ p.capacity / g.ratio, g.index_dim, 2 })), if (sparse) try mul(&.{ p.rows, stride, 4 }) else 4,
-        if (sparse) try mul(&.{ p.rows, idw, 4 }) else 4, if (sparse) p.rows * 4 else 4,        if (sparse) p.rows * 4 else 4, try std.math.mul(usize, part, 256),                   part,                                      part,                                                                     query,
+        try mul(&.{ p.rows, g.projectionWidth(), 2 }),    pos_bytes,                            1024,                          1024,                                                 g.index_dim * 4, g.index_dim * 4,                                                          @max(@as(usize, 4), g.rotary * 2),
+        query,                                            key,                                  key,                           try mul(&.{ p.rows, g.index_heads, g.index_dim, 2 }), index_bytes,     @max(@as(usize, 2), try mul(&.{ p.capacity / g.ratio, g.index_dim, 2 })), if (sparse) try mul(&.{ p.rows, stride, 4 }) else 4,
+        if (sparse) try mul(&.{ p.rows, idw, 4 }) else 4, if (sparse) p.rows * 4 else 4,        if (sparse) p.rows * 4 else 4, try std.math.mul(usize, part, 256),                   part,            part,                                                                     query,
         query,                                            try mul(&.{ p.rows, g.heads, 8, 4 }),
     } };
 }
@@ -81,7 +84,7 @@ pub fn Kernels(comptime cuda: type) type {
     return struct {
         const Self = @This();
         pub const View = struct { buffer: *const cuda.DeviceBuffer, offset: usize = 0, len: usize };
-        pub const names = [_][:0]const u8{ "fn_attn_prep", "fn_qsa_pool", "fn_qsa_scores", "fn_qsa_select", "fn_attn_chunks_one", "fn_attn_merge", "fn_attn_gate" };
+        pub const names = [_][:0]const u8{ "fn_attn_prep", "fn_qsa_pool", "fn_qsa_scores", "fn_qsa_select", "fn_attn_chunks_one", "fn_attn_merge", "fn_attn_gate", "fn_qsa_pool_media", "fn_copy_cols" };
         attention: cuda.Module,
         batch: cuda.Module,
         f: [names.len]cuda.Function = undefined,
@@ -91,9 +94,9 @@ pub fn Kernels(comptime cuda: type) type {
             var b = try cuda.Module.load(d, batch);
             errdefer b.unload();
             var out: Self = .{ .attention = a, .batch = b };
-            const threads = [_]usize{ 256, 128, 256, 1024, 128, 256, 256 };
+            const threads = [_]usize{ 256, 128, 256, 1024, 128, 256, 256, 128, 256 };
             for (names, threads, 0..) |name, n, i| {
-                out.f[i] = try (if (i == 3) b else a).function(name);
+                out.f[i] = try (if (i == 3 or i == 8) b else a).function(name);
                 if (try out.f[i].attribute(.max_threads_per_block) < n) return error.Qwen4AttentionThreads;
             }
             try out.f[4].allowDynamicShared(shared);
@@ -140,7 +143,7 @@ pub fn Kernels(comptime cuda: type) type {
             for (7..23) |i| for (0..i) |j| {
                 if (p.phase_scratch) {
                     if (!scratch.active(i, z, p) or !scratch.active(j, z, p)) continue;
-                    if (scratch.slot(i)) |a_slot| if (scratch.slot(j)) |b_slot| {
+                    if (scratch.slotFor(i, p)) |a_slot| if (scratch.slotFor(j, p)) |b_slot| {
                         if (!planned.requests[a_slot].intersects(planned.requests[b_slot])) continue;
                     };
                 }
@@ -152,12 +155,37 @@ pub fn Kernels(comptime cuda: type) type {
             ptrs(&a, &.{ pointers[0], pointers[1], pointers[2], pointers[3], pointers[4], pointers[6], pointers[7], pointers[8], pointers[9], pointers[10], pointers[11] });
             a.add(p.eps);
             ints(&a, &.{ g.projectionWidth(), g.heads, g.kv, g.index_heads, g.index_dim, g.rotary / 2 });
-            try k.go(s, 0, .{ p.rows, g.heads + g.kv + g.index_heads + 1, 1 }, 256, &a);
-            a = .{};
-            ptrs(&a, &.{ pointers[11], pointers[12], pointers[1], pointers[5], pointers[6] });
-            a.add(p.eps);
-            ints(&a, &.{ p.rows, g.index_dim, g.rotary / 2, g.ratio });
-            try k.go(s, 1, .{ p.rows / g.ratio + 2, 1, 1 }, 128, &a);
+            const prep_heads = g.heads + g.kv + g.index_heads + @as(usize, if (p.compact_index) 0 else 1);
+            try k.go(s, 0, .{ p.rows, prep_heads, 1 }, 256, &a);
+            if (p.compact_index) {
+                const pre_tail = p.start % g.ratio;
+                const base_block = p.start / g.ratio;
+                const ik_col = g.projectionWidth() - g.index_dim;
+                a = .{};
+                a.add(pointers[0] + ik_col * 2);
+                a.add(@as(c_longlong, @intCast(g.projectionWidth())));
+                a.add(pointers[11] + pre_tail * g.index_dim * 2);
+                a.add(@as(c_longlong, @intCast(g.index_dim)));
+                a.add(@as(c_int, @intCast(g.index_dim)));
+                try k.go(s, 8, .{ (g.index_dim + 255) / 256, p.rows, 1 }, 256, &a);
+                const completed = (pre_tail + p.rows) / g.ratio;
+                if (completed > 0) {
+                    const local_pos = pointers[1] + 4;
+                    a = .{};
+                    ptrs(&a, &.{ pointers[11], pointers[12] + base_block * g.index_dim * 2, local_pos, pointers[5], pointers[6] });
+                    a.add(p.eps);
+                    ints(&a, &.{ p.rows, g.index_dim, g.rotary / 2, g.ratio });
+                    a.add(local_pos);
+                    ints(&a, &.{ 0, base_block * g.ratio });
+                    try k.go(s, 7, .{ completed, 1, 1 }, 128, &a);
+                }
+            } else {
+                a = .{};
+                ptrs(&a, &.{ pointers[11], pointers[12], pointers[1], pointers[5], pointers[6] });
+                a.add(p.eps);
+                ints(&a, &.{ p.rows, g.index_dim, g.rotary / 2, g.ratio });
+                try k.go(s, 1, .{ p.rows / g.ratio + 2, 1, 1 }, 128, &a);
+            }
             if (z.sparse) {
                 a = .{};
                 ptrs(&a, &.{ pointers[10], pointers[12], pointers[1], pointers[13] });

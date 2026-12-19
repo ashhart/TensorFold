@@ -85,7 +85,7 @@ pub const Plan = struct {
         // Wide passes keep last-only state and at most one logit row; all-row heads use the verify window.
         const logit_rows = try verifyRows(o);
         const scratch = try std.math.add(usize, extra_scratch, try scratchBytes(c, g, backend, .{ .rows = rows, .call_rows = call_rows, .logit_rows = logit_rows, .streams = o.streams, .capacity = o.capacity }));
-        const layout = layout_opt orelse try @import("state_layout.zig").Layout.of(c, o.capacity);
+        const layout = layout_opt orelse try @import("state_layout.zig").Layout.ofBackend(c, backend, o.capacity);
         const state = try layout.deviceBytes(o.window);
         const logits = try std.math.mul(usize, c.vocab, 2);
         const slots = try std.math.mul(u64, o.streams, try std.math.add(usize, state, logits));
@@ -147,13 +147,13 @@ pub fn conservativeScratchBytes(c: *const cfg.Config, g: qsa.Geometry, backend: 
         scratch = try std.math.add(usize, scratch, try std.math.mul(usize, count, 2));
     }
     // Reserve the largest live-context workspace; an early short prompt must not undercharge later decode.
-    const call: qsa.Call = .{ .rows = s.call_rows, .start = s.capacity -| s.call_rows, .capacity = s.capacity, .eps = c.eps };
+    const call: qsa.Call = .{ .rows = s.call_rows, .start = s.capacity -| s.call_rows, .capacity = s.capacity, .eps = c.eps, .compact_index = backend == .cuda };
     if (backend != .cuda) {
         const z = try @import("metal_attention.zig").sizes(g, call);
         for ([_]usize{ 6, 7, 10, 13, 14, 15, 16, 17 }) |i| scratch = try std.math.add(usize, scratch, try std.math.add(usize, z.bytes[i], 15));
     } else {
         const z = try qsa.sizes(g, call);
-        for ([_]usize{ 1, 7, 10, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 }) |i| scratch = try std.math.add(usize, scratch, try std.math.add(usize, z.bytes[i], 15));
+        for ([_]usize{ 1, 7, 10, 11, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 }) |i| scratch = try std.math.add(usize, scratch, try std.math.add(usize, z.bytes[i], 15));
     }
     return scratch;
 }

@@ -24,7 +24,7 @@ const G = struct {
     pub fn indexed(g: *G, arena: *Arena, _: Model.Indexed, _: anytype, _: usize, x: Tensor, _: Tensor) !void {
         var problem: cfg.Problem = .{};
         const geometry = try admission.check(g.c, .cuda, &problem);
-        const call: @import("cuda_attention.zig").Call = .{ .rows = x.rows, .start = 32768 - x.rows, .capacity = 32768, .eps = g.c.eps, .gate = false, .phase_scratch = true, .retain_scratch = true };
+        const call: @import("cuda_attention.zig").Call = .{ .rows = x.rows, .start = 32768 - x.rows, .capacity = 32768, .eps = g.c.eps, .gate = false, .phase_scratch = true, .retain_scratch = true, .compact_index = true };
         const layout = try @import("cuda_scratch.zig").layout(try @import("cuda_attention.zig").sizes(geometry, call), call);
         const mark = arena.used;
         defer arena.rewind(mark) catch unreachable;
