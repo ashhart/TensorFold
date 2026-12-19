@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server, inkling2: fix parser panics, combiner recursion DoS, WAV resampling amplification, and vision shard validation (#10628)
+
 - metal: fix macOS native core test compilation for dory, flashnext, and uocr (#10622, thanks @karthikodes)
 
 - metal(flashnext): wire Flash Next to the shared DFlash2 runtime and record evaluation (#10581, carries #9929, refs #1484, thanks @jamesadcock)
