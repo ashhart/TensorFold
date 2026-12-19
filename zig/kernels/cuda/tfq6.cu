@@ -517,7 +517,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void tf_tfq6_moe_gu_swiglu_a8_ba
             sm.y[g+8u][c0]=au[2]; sm.y[g+8u][c0+1]=au[3]; sm.y[g+8u][c0+8]=au[6]; sm.y[g+8u][c0+9]=au[7];
         }
     } else if (nbc <= TFQ6_MOE_A8_STAGE_NBC && (flags & 8u) == 0u) {
-        // each projection staged, its X from xq_* when given (flags bit 3 keeps the former loop below, the reference)
+        // each projection staged, X from xq_* when given (flags bit 3 keeps the former reference loop below)
         float ag[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, au[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
         tfq6m_proj_a8_staged<true>(g_rw, g_sc, su_sv, em.gate_su_off, g_su, x, x_stride, dims, in_f32, s_slots, top_k, nbc, em.gate_rate_x2, tl.nb, sh.st, ag, warp, lane, xq_g, xs_g);
         __syncthreads();

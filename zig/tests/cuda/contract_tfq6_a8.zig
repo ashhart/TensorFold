@@ -276,7 +276,7 @@ pub const Case = struct {
         return self.pairs * (self.width() + self.width() / 128 * 4);
     }
 
-    /// The prepass's regions as tfq6_common.cuh makes them, each pair's (its su or none); a skipped pair's left 0xff.
+    /// Prepass regions matching tfq6_common.cuh per pair (own su or none); skipped pairs remain 0xff.
     fn expected(self: *Case) ![]u8 {
         const w = self.width();
         const nbc = w / 128;

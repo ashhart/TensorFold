@@ -1,4 +1,4 @@
-//! `tfq6-a8-staged`: match the former A8 MoE loop byte for byte with X quantized in the loop and, where it fits, ahead.
+//! `tfq6-a8-staged`: match former A8 MoE loop byte-for-byte with X quantized in-loop and ahead where it fits.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");
