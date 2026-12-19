@@ -50,6 +50,8 @@ pub const Options = struct {
     drafts: bool = true,
     drafter: bool = false, // the release's DSpark head (dspark/) drafts each stream's next block
     vision: ?vision.Limits = null, // --vision: the last rank's tower, every rank's image rows
+    /// --moe-top-k: served routed experts per token (0: checkpoint's); selection and norm stay topk-wide.
+    moe_top_k: u32 = 0,
 };
 
 pub const Engine = struct {
@@ -87,6 +89,8 @@ pub const Engine = struct {
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);
         var c = try cfg.Config.read(gpa, io, dir);
+        c.moe_topk = o.moe_top_k;
+        try cfg.validate(&c);
         const total_layers = c.layers;
         if (o.layers > 0) {
             if (o.layers > c.layers) return error.BadLayers;
@@ -141,6 +145,13 @@ pub const Engine = struct {
         for (e.spans, 0..) |*sp, q| sp.* = (try shard.Share.of(&c, q, world)).vocab;
         if (o.vision) |lim| e.images = try vision.Images.init(gpa, io, d, dir, lim, rank + 1 == world);
         errdefer if (e.images) |v| v.deinit();
+        // the ready exchange's bytes: this checkpoint at its served routed width; differing-width ranks refuse
+        var ready_hash = std.crypto.hash.sha2.Sha256.init(.{});
+        ready_hash.update("MiniMax-M3 routed-width v1");
+        ready_hash.update(&(try @import("core").checkpoint_identity.fullIdentity(gpa, io, dir)));
+        const served_width: u64 = c.served();
+        ready_hash.update(std.mem.asBytes(&served_width));
+        e.checkpoint_digest = ready_hash.finalResult();
         try e.bind(0);
         try e.stream.synchronize();
         return e;

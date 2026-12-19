@@ -20,7 +20,7 @@ pub const Set = struct {
     preps: [4]ref.Gated(norm.Prep) = undefined,
     swiglus: [2]ref.Gated(moe.Swiglu) = undefined,
     router: ref.Gated(moe.Router) = undefined,
-    routes: [2]ref.Checked(moe.Route) = undefined,
+    routes: [5]ref.Checked(moe.Route) = undefined,
     partials: [2]ref.Gated(moe.Partial) = undefined,
     top1s: [2]ref.Checked(pick.Top1) = undefined,
     markovs: [2]ref.Gated(pick.Markov) = undefined,
@@ -38,7 +38,8 @@ pub const Set = struct {
         for (&set.preps, [_]norm.Form{ .full, .draft, .absorb, .full }, 0..) |*x, f, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .form = f, .late = i == 3 } };
         for (&set.swiglus, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .minus = i == 1 } };
         set.router = .{ .rig = rig, .k = .{ .kern = k } };
-        for (&set.routes, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .reversed = i == 1 } };
+        // the full-width serve, its packing control, two reduced widths and the normalization control
+        for (&set.routes, [5]moe.Route{ .{ .kern = k }, .{ .kern = k, .reversed = true }, .{ .kern = k, .emit = 3 }, .{ .kern = k, .emit = 3, .renormed = true }, .{ .kern = k, .emit = 1 } }) |*x, v| x.* = .{ .rig = rig, .k = v };
         for (&set.partials, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .shifted = i == 1 } };
         for (&set.top1s, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .f32_in = i == 1 } };
         for (&set.markovs, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .late = i == 1 } };
