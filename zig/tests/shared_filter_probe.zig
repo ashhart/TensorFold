@@ -10,6 +10,14 @@ test "also: second matching filter passes" {
     try std.testing.expect(true);
 }
 
+test "myprobe's ok: apostrophe filter survives response-file sanitization" {
+    try std.testing.expect(true);
+}
+
+test "myprobe's planted: shared prefix stays unselected by runtime filter" {
+    if (probe_opts.fail) return error.PlantedApostropheFilterFailure;
+}
+
 test "planted: unselected failure must not run unless filtered in" {
     if (probe_opts.fail) return error.PlantedFilterFailure;
 }
