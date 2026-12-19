@@ -209,8 +209,8 @@ zig/src/core/weight_only_wide_metal_impl.zig	b9787b92475d6e7adbdd50dca161e8b9b5e
 zig/src/families/qwen4/metal_gpu.zig	150100110a0dd72e5bc295aa51534bc2a1e02dca21ea1f356052023d0c3c716f	raw	#6547: small-M dispatch and unchanged per-row projection arithmetic; a verifier_plan field (verifier layout and token staging) with no arithmetic change; #7856: pub const batch_ops export for 0-ULP multi-stream batched QSA/PLE/GDN
 zig/kernels/metal/core/weight_only.h	9efe60daf3148b25550d182c7c6f834499710ace16e445c959a27964c60a190e	raw	#6547: small-M dispatch and unchanged per-row projection arithmetic
 zig/kernels/metal/core/weight_only.metal	c3420b21a2f45a7533707eaf92736ee2d37769b5a4ca5bdf841439b362c0b212	raw	#6547: small-M dispatch and unchanged per-row projection arithmetic
-zig/kernels/metal/core/weight_only_wide.h	b1a30cd3fc7c76bae7bf6b46b5b8ab5cbcd53fb5b9779eda626b702fc1ae29c4	raw	#6547: small-M dispatch and unchanged per-row projection arithmetic
-zig/kernels/metal/core/weight_only_wide.metal	ccd0817873b2c2da9d69358d17b69f67d89bed413d8df2b5dd6ed21bd7f1f554	raw	#6547: small-M dispatch and unchanged per-row projection arithmetic
+zig/kernels/metal/core/weight_only_wide.h	72e01bd294ecec1cbf8450aa14e923d4a510f85e4d56f7755d296ffd9a80894b	raw	#6547: small-M dispatch and unchanged per-row projection arithmetic
+zig/kernels/metal/core/weight_only_wide.metal	a32423e6210137e2525ca02c3aa463f768ea5fb44fc687c4778d767ca99e8921	raw	#6547: small-M dispatch and unchanged per-row projection arithmetic
 zig/kernels/metal/core/exl3_projection.metal	7d953c5c824b98cd9b2195111f9057d6c738086a9fa7b8eb6d101f4556e15967	raw	Opt-in shared small-row EXL3 projection; serial M=1 chain; device qualification pending
 zig/kernels/metal/core/exl3_rows.metal	a59884dbd5f0f9db68b67182f8c3d8f65671c97754548695bed869cb279fa427	raw	Opt-in shared small-row EXL3 projection; serial M=1 chain; device qualification pending
 zig/kernels/metal/core/exl3_small_m.metal	d912b01ea169dd6e2f772238b19c5589b9cc09760237e1d7aec4845113db2a0e	raw	Opt-in shared small-row EXL3 projection; serial M=1 chain; device qualification pending

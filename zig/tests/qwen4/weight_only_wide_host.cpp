@@ -23,7 +23,7 @@ static float half_value(unsigned short bits) {
 #include "../../kernels/metal/core/weight_only_wide.h"
 // Planted faults, off at 0: 1 reverses each virtual lane's FMA order, 2 runs the in-register tree steps before the
 // shuffles, 3 adds the group partials in reverse order. Each must change some output that the gate compares.
-enum { plant_lanes = 1, plant_tree = 2, plant_groups = 3 };
+enum { plant_lanes = 1, plant_tree = 2, plant_groups = 3, plant_single = 4 };
 static float epilogue(float total, int control, int repetition) {
     if (control == 1 && isnan(total)) total = 0;
     if (control == 2) total += float(repetition);
@@ -67,6 +67,18 @@ static float wide_column(const unsigned short* x, const unsigned char* w, const 
                          TfWeightOnly p, int row, int col, int control, int plant) {
     const int groups = (p.k + p.group - 1) / p.group;
     float total = 0;
+    if (tf_wo_wide_single(p) && (plant == 0 || plant == plant_single || plant == plant_groups)) {
+        for (int base = 0; base < groups; base += 32) {
+            float partial[32];
+            for (int lane = 0; lane < 32; ++lane)
+                partial[lane] = tf_wo_wide_group(x, w, s, b, p, col, (base + lane) * 64, control);
+            for (int g = 0; g < 32; ++g) {
+                if (plant == plant_single && g == 31) continue;
+                total = tf_wo_wide_round(total + partial[plant == plant_groups ? 31 - g : g], control);
+            }
+        }
+        return total;
+    }
     for (int base = 0; base < groups; base += 8) {
         float partial[8];
         for (int quad = 0; quad < 8; ++quad) {
