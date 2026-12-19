@@ -163,12 +163,54 @@ pub fn writeCallName(a: Allocator, item: *json.Object, declared: ?Value, name: [
     } else try item.put(a, "name", .{ .string = name });
 }
 
-fn flushThought(a: Allocator, out: *std.ArrayList(*json.Object), thought: *std.ArrayList(u8)) Allocator.Error!void {
+const AssistantRun = struct {
+    owner: ?*json.Object = null,
+    reasoning: std.ArrayList(u8) = .empty,
+    has_reasoning: bool = false,
+    calls: std.ArrayList(Value) = .empty,
+
+    fn bind(r: *AssistantRun, a: Allocator, target: *json.Object) Allocator.Error!void {
+        if (r.owner == target) return;
+        try r.flush(a);
+        r.owner = target;
+    }
+
+    fn appendReasoning(r: *AssistantRun, a: Allocator, target: *json.Object, text: []const u8) Allocator.Error!void {
+        try r.bind(a, target);
+        if (!r.has_reasoning) {
+            if (target.get("reasoning_content")) |v| {
+                try r.reasoning.appendSlice(a, v.string);
+            } else try target.put(a, "reasoning_content", .{ .string = "" });
+            r.has_reasoning = true;
+        }
+        try r.reasoning.appendSlice(a, text);
+    }
+
+    fn appendCall(r: *AssistantRun, a: Allocator, target: *json.Object, call: Value) Allocator.Error!void {
+        try r.bind(a, target);
+        if (r.calls.items.len == 0) {
+            if (target.get("tool_calls")) |existing| {
+                if (existing == .array) try r.calls.appendSlice(a, existing.array);
+            } else try target.put(a, "tool_calls", .{ .array = &.{} });
+        }
+        try r.calls.append(a, call);
+    }
+
+    fn flush(r: *AssistantRun, a: Allocator) Allocator.Error!void {
+        const target = r.owner orelse return;
+        if (r.has_reasoning) try target.put(a, "reasoning_content", .{ .string = r.reasoning.items });
+        if (r.calls.items.len > 0) try target.put(a, "tool_calls", .{ .array = r.calls.items });
+        r.* = .{};
+    }
+};
+
+fn flushThought(a: Allocator, out: *std.ArrayList(*json.Object), thought: *std.ArrayList(u8), run: *AssistantRun) Allocator.Error!void {
     if (thought.items.len == 0) return;
-    const text = try a.dupe(u8, thought.items);
-    thought.clearRetainingCapacity();
     const role = if (out.items.len > 0) (Value{ .object = out.items[out.items.len - 1] }).strField("role") orelse "" else "";
     if (out.items.len == 0 or !std.mem.eql(u8, role, "assistant")) {
+        try run.flush(a);
+        const text = try a.dupe(u8, thought.items);
+        thought.clearRetainingCapacity();
         const m = try json.newObject(a);
         try m.put(a, "role", .{ .string = "assistant" });
         try m.put(a, "content", .{ .string = "" });
@@ -177,8 +219,8 @@ fn flushThought(a: Allocator, out: *std.ArrayList(*json.Object), thought: *std.A
         return;
     }
     const last = out.items[out.items.len - 1];
-    const prior = if (last.get("reasoning_content")) |v| v.string else "";
-    try last.put(a, "reasoning_content", .{ .string = try std.mem.concat(a, u8, &.{ prior, text }) });
+    try run.appendReasoning(a, last, thought.items);
+    thought.clearRetainingCapacity();
 }
 
 /// Input items (output items too) as chat messages: a turn's reasoning, text and calls are one assistant message.
@@ -190,6 +232,7 @@ pub fn messagesMode(cx: *Cx, items: []const Value, strict: bool) errors.Refused!
     const a = cx.a;
     var out: std.ArrayList(*json.Object) = .empty;
     var thought: std.ArrayList(u8) = .empty;
+    var run: AssistantRun = .{};
     for (items) |item| {
         if (item != .object) return cx.refuse("each input item must be an object");
         var kind: ?Value = item.get("type");
@@ -201,7 +244,8 @@ pub fn messagesMode(cx: *Cx, items: []const Value, strict: bool) errors.Refused!
                 if (std.mem.eql(u8, r, role)) break true;
             } else false;
             if (!ok or item.get("role").? != .string) return cx.refuse("a message's role must be user, assistant, system or developer");
-            if (strict and !std.mem.eql(u8, role, "assistant")) try flushThought(a, &out, &thought);
+            if (strict and !std.mem.eql(u8, role, "assistant")) try flushThought(a, &out, &thought, &run);
+            try run.flush(a);
             const m = try json.newObject(a);
             try m.put(a, "role", .{ .string = role });
             try m.put(a, "content", try content(cx, item.get("content")));
@@ -235,6 +279,7 @@ pub fn messagesMode(cx: *Cx, items: []const Value, strict: bool) errors.Refused!
             }
             const last_role = if (out.items.len > 0) (Value{ .object = out.items[out.items.len - 1] }).strField("role") orelse "" else "";
             if (out.items.len == 0 or !std.mem.eql(u8, last_role, "assistant")) {
+                try run.flush(a);
                 const m = try json.newObject(a);
                 try m.put(a, "role", .{ .string = "assistant" });
                 try m.put(a, "content", .{ .string = "" });
@@ -242,20 +287,18 @@ pub fn messagesMode(cx: *Cx, items: []const Value, strict: bool) errors.Refused!
             }
             const last = out.items[out.items.len - 1];
             if (thought.items.len > 0) {
-                const prior = if (last.get("reasoning_content")) |v| v.string else "";
-                try last.put(a, "reasoning_content", .{ .string = try std.mem.concat(a, u8, &.{ prior, thought.items }) });
+                try run.appendReasoning(a, last, thought.items);
                 thought.clearRetainingCapacity();
             }
-            const existing = last.get("tool_calls");
-            const before: []const Value = if (existing != null and existing.? == .array) existing.?.array else &.{};
-            try last.put(a, "tool_calls", .{ .array = try std.mem.concat(a, Value, &.{ before, &.{.{ .object = call }} }) });
+            try run.appendCall(a, last, .{ .object = call });
         } else if (std.mem.eql(u8, k, "function_call_output") or std.mem.eql(u8, k, "custom_tool_call_output")) {
             const call_id = item.strField("call_id") orelse return cx.refuse("a tool call output item needs the call_id of its call");
             const m = try json.newObject(a);
             try m.put(a, "role", .{ .string = "tool" });
             try m.put(a, "tool_call_id", .{ .string = call_id });
             try m.put(a, "content", try output(cx, item.get("output")));
-            if (strict) try flushThought(a, &out, &thought);
+            if (strict) try flushThought(a, &out, &thought, &run);
+            try run.flush(a);
             try out.append(a, m);
         } else if (std.mem.eql(u8, k, "reasoning")) {
             var texts: std.ArrayList(u8) = .empty;
@@ -281,7 +324,8 @@ pub fn messagesMode(cx: *Cx, items: []const Value, strict: bool) errors.Refused!
             return cx.fail(.request, "input items of type {s} are not supported: send messages, function_call, custom_tool_call, tool outputs and reasoning items", .{try pyrepr.repr(a, kind)});
         } else return cx.fail(.request, "input items of type {s} are not supported: send messages, function_call, function_call_output and reasoning items", .{try pyrepr.repr(a, kind)});
     }
-    try flushThought(a, &out, &thought);
+    try flushThought(a, &out, &thought, &run);
+    try run.flush(a);
     const result = try a.alloc(Value, out.items.len);
     for (out.items, result) |m, *slot| slot.* = .{ .object = m };
     return result;
@@ -455,4 +499,49 @@ test "background Responses: pending reasoning stays ahead of following user and 
 
 test {
     _ = @import("responses_tools_test.zig");
+}
+
+test "security: responses_translate handles consecutive tool calls and reasoning in linear memory" {
+    const gpa = std.testing.allocator;
+    var parse_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer parse_arena.deinit();
+    const pa = parse_arena.allocator();
+    var calls_json: std.ArrayList(u8) = .empty;
+    try calls_json.append(pa, '[');
+    const n_calls: usize = 2000;
+    for (0..n_calls) |i| {
+        if (i > 0) try calls_json.append(pa, ',');
+        try calls_json.print(pa, "{{\"type\":\"function_call\",\"call_id\":\"c{d}\",\"name\":\"f\",\"arguments\":\"{{}}\"}}", .{i});
+    }
+    try calls_json.append(pa, ']');
+    const call_items = (try json.parse(pa, calls_json.items)).ok.array;
+    const cap_buf = try gpa.alloc(u8, 8 << 20);
+    defer gpa.free(cap_buf);
+    var fba = std.heap.FixedBufferAllocator.init(cap_buf);
+    var cx: Cx = .{ .a = fba.allocator() };
+    const got = try messagesMode(&cx, call_items, false);
+    try std.testing.expectEqual(@as(usize, 1), got.len);
+    const tc = got[0].get("tool_calls").?.array;
+    try std.testing.expectEqual(n_calls, tc.len);
+    try std.testing.expectEqualStrings("c0", tc[0].strField("id").?);
+    try std.testing.expectEqualStrings("c1999", tc[n_calls - 1].strField("id").?);
+    var alt_json: std.ArrayList(u8) = .empty;
+    try alt_json.append(pa, '[');
+    const chunk: [2048]u8 = @splat('r');
+    const n_alt: usize = 400;
+    for (0..n_alt) |i| {
+        if (i > 0) try alt_json.append(pa, ',');
+        try alt_json.print(pa, "{{\"type\":\"reasoning\",\"content\":[{{\"text\":\"{s}\"}}]}},{{\"type\":\"function_call\",\"call_id\":\"a{d}\",\"name\":\"g\",\"arguments\":\"{{}}\"}}", .{ chunk, i });
+    }
+    try alt_json.append(pa, ']');
+    const alt_items = (try json.parse(pa, alt_json.items)).ok.array;
+    fba.reset();
+    var cx2: Cx = .{ .a = fba.allocator() };
+    const got2 = try messagesMode(&cx2, alt_items, false);
+    try std.testing.expectEqual(@as(usize, 1), got2.len);
+    try std.testing.expectEqual(n_alt * chunk.len, got2[0].strField("reasoning_content").?.len);
+    try std.testing.expectEqual(n_alt, got2[0].get("tool_calls").?.array.len);
+    const keys = got2[0].object.keys();
+    try std.testing.expectEqualStrings("reasoning_content", keys[2]);
+    try std.testing.expectEqualStrings("tool_calls", keys[3]);
 }
