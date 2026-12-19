@@ -168,3 +168,58 @@ pub fn ple(
         c.history = ngram.after(c.history, call.tokens);
     }
 }
+
+/// Batched multi-row anchored BF16 PLE layer (2 launches across all bucketed slots and rows, 0-ULP bit-exact).
+pub fn pleBatchAnchored(
+    o: Ops,
+    m: *const model.Model,
+    host: *forward.Host,
+    st: *const @import("anchor.zig").State,
+    h: Tensor,
+    in: forward.Inputs,
+    slots: usize,
+    rows: usize,
+) !void {
+    const d = m.dims;
+    const mark = o.arena.mark();
+    defer o.arena.release(mark);
+    const kv = try pleEmbedKv(o, m, host, in, 0, rows);
+    const gated = try take(o, m.act, rows * d.wide());
+    const cin_new = try take(o, m.act, rows * d.wide());
+    try o.l.fn_ple_gate(
+        @ptrFromInt(kv.ptr),
+        @ptrFromInt(h.ptr),
+        @ptrFromInt(m.ple.key_scale),
+        @ptrFromInt(m.ple.query_scale),
+        @ptrFromInt(m.ple.conv_scale),
+        @ptrFromInt(gated.ptr),
+        @ptrFromInt(cin_new.ptr),
+        @backingInt(m.act),
+        @intCast(rows),
+        @intCast(d.streams),
+        @intCast(d.hidden),
+        d.eps,
+        o.stream,
+    );
+    const rr = st.roundRef();
+    try hip.launches.flashnext_decode.pleConvAnchorBatchBf16(
+        o.l,
+        in.ple_cins,
+        in.ple_tails,
+        rr.first,
+        rr.count,
+        rr.prev_n,
+        rr.prev_idx,
+        @ptrFromInt(cin_new.ptr),
+        @ptrFromInt(m.ple.conv),
+        @ptrFromInt(gated.ptr),
+        @ptrFromInt(h.ptr),
+        @ptrFromInt(h.ptr),
+        @intCast(slots),
+        @intCast(cache.max_window),
+        @intCast(d.wide()),
+        @intCast(d.ple_taps),
+        @intCast(d.ngram),
+        o.stream,
+    );
+}

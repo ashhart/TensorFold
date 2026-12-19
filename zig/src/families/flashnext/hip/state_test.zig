@@ -478,3 +478,100 @@ test "QSA default: eligible batched shapes retain the receiving main fallback wi
     try std.testing.expectEqual(@as(usize, 0), arena.used);
     try std.testing.expectEqual(@as(usize, 0), arena.peak);
 }
+
+test "slotBucket collapses anchored multi-stream counts to 1/2/4/8 and preserves >8" {
+    const anchor = @import("anchor.zig");
+    try std.testing.expectEqual(@as(usize, 0), anchor.State.slotBucket(0));
+    try std.testing.expectEqual(@as(usize, 1), anchor.State.slotBucket(1));
+    try std.testing.expectEqual(@as(usize, 2), anchor.State.slotBucket(2));
+    try std.testing.expectEqual(@as(usize, 4), anchor.State.slotBucket(3));
+    try std.testing.expectEqual(@as(usize, 4), anchor.State.slotBucket(4));
+    for ([_]usize{ 5, 6, 7, 8 }) |n| try std.testing.expectEqual(@as(usize, 8), anchor.State.slotBucket(n));
+    try std.testing.expectEqual(@as(usize, 9), anchor.State.slotBucket(9));
+    try std.testing.expectEqual(@as(usize, 48), anchor.State.slotBucket(48));
+    try std.testing.expectEqual(@as(usize, 63), anchor.State.slotBucket(63));
+}
+
+test "graph_key collapses slot IDs, buckets anchored 3->4 and 5..7->8, tracks pending_kept for m8, and clears >8 allSingle" {
+    const anchor = @import("anchor.zig");
+    const gk = @import("graph_key.zig");
+    const fw = @import("forward.zig");
+    var layers: [4]model.Layer = undefined;
+    var m: model.Model = undefined;
+    m.dims = blk: {
+        var v = dims();
+        v.streams = 4;
+        v.hidden = 256;
+        v.heads = 16;
+        v.kv_heads = 2;
+        v.head_dim = 256;
+        v.index_heads = 4;
+        v.index_dim = 128;
+        v.rotary = 64;
+        v.index_ratio = 4;
+        v.index_top = 512;
+        v.ple_taps = 4;
+        v.ngram = 4;
+        break :blk v;
+    };
+    m.act = .bf16;
+    m.layers = &layers;
+    m.ple.layer = 1;
+    var slots_buf: [12]anchor.StreamBuf = @splat(.{});
+    var st: anchor.State = undefined;
+    st.slots = &slots_buf;
+    m.anchor = &st;
+
+    var cs: [10]cache.Caches = undefined;
+    for (&cs, 0..) |*c, i| {
+        c.* = undefined;
+        c.id = @intCast(i);
+        c.layout = std.mem.zeroes(cache.Layout);
+        c.layout.cap = 256;
+        c.layout.tail_rows = 12;
+        c.mem = .{ .r = undefined, .ptr = @ptrFromInt(4096 + i * 4096), .len = 4096 };
+        c.cin = .{ .r = undefined, .ptr = @ptrFromInt(65536 + i * 4096), .len = 4096 };
+    }
+    const t1 = [_]u32{1};
+    const t2 = [_]u32{ 1, 2 };
+    const t3 = [_]u32{ 1, 2, 3 };
+    const t5 = [_]u32{ 1, 2, 3, 4, 5 };
+
+    // 3 anchored slots (2+2+2=6) and 4 slots on other IDs (1+1+1+3=6) share bucket=4, rows=6, m8=true.
+    const seg3 = [_]fw.Seg{
+        .{ .c = &cs[0], .tokens = &t2, .pos = 10 },
+        .{ .c = &cs[1], .tokens = &t2, .pos = 20 },
+        .{ .c = &cs[2], .tokens = &t2, .pos = 30 },
+    };
+    const seg4 = [_]fw.Seg{
+        .{ .c = &cs[4], .tokens = &t1, .pos = 10 },
+        .{ .c = &cs[5], .tokens = &t1, .pos = 20 },
+        .{ .c = &cs[6], .tokens = &t1, .pos = 30 },
+        .{ .c = &cs[7], .tokens = &t3, .pos = 40 },
+    };
+    const k3 = gk.build(&m, &st, &seg3, false);
+    const k4 = gk.build(&m, &st, &seg4, false);
+    try std.testing.expect(k3.slot_agnostic and k3.anchored and k3.m8);
+    try std.testing.expectEqual(@as(u32, 4), k3.count);
+    try std.testing.expectEqual(@as(u16, 6), k3.total_rows);
+    try std.testing.expect(std.meta.eql(k3, k4));
+
+    // Pending kept > 8 flips m8 to false so gdn_conv_anchor (16-step) never reuses m8 graph
+    slots_buf[0].pending_kept = 9;
+    const k3_wide = gk.build(&m, &st, &seg3, false);
+    try std.testing.expect(!k3_wide.m8);
+
+    // >8 allSingle streams with stale pending_kept stay non-anchored (Engine.round flushes pending first)
+    var seg9: [9]fw.Seg = undefined;
+    for (&seg9, 0..) |*s, i| s.* = .{ .c = &cs[i], .tokens = &t1, .pos = 10 };
+    const k9 = gk.build(&m, &st, &seg9, false);
+    try std.testing.expect(k9.slot_agnostic and !k9.anchored);
+    try std.testing.expectEqual(@as(u32, 9), k9.count);
+
+    // Tree and 1-stream rounds stay per-slot
+    const k_tree = gk.build(&m, &st, &seg3, true);
+    try std.testing.expect(!k_tree.slot_agnostic and k_tree.tree);
+    const seg1 = [_]fw.Seg{.{ .c = &cs[3], .tokens = &t5, .pos = 10 }};
+    const k1 = gk.build(&m, &st, &seg1, false);
+    try std.testing.expect(!k1.slot_agnostic);
+}

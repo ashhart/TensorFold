@@ -121,10 +121,13 @@ pub const Staged = struct {
     local: usize = 0,
     tap_slot: usize = 0,
     tap_desc: usize = 0,
+    tap_slots: usize = 0,
     sparse_slots: usize = 0,
     sparse_slot_stride: usize = 0,
     ple_tails: usize = 0,
+    ple_cins: usize = 0,
     ple_tail_count: usize = 0,
+    ple_anchor_batch: bool = false,
     words: usize = 0,
     scales: usize = 0,
     biases: usize = 0,
@@ -164,9 +167,12 @@ pub const Inputs = struct {
     local: u64,
     tap_slot: u64 = 0,
     tap_desc: u64 = 0,
+    tap_slots: usize = 0,
     sparse_slots: u64 = 0,
     sparse_slot_stride: usize = 0,
     ple_tails: u64 = 0,
+    ple_cins: u64 = 0,
+    ple_anchor_batch: bool = false,
     words: u64,
     scales: u64,
     biases: u64,
@@ -243,19 +249,31 @@ pub fn stageWith(m: *const model.Model, host: *Host, segs: []const Seg, window: 
         };
         if (n_qsa == 0) batch_qsa = false;
     }
-    const anchor_pending = if (m.anchor) |st| st.anyPending(segs) else false;
-    var batch_ple = window and !has_tree and !anchor_pending and segs.len > 1 and rows == segs.len and
+    const gdn = @import("gdn_replay.zig");
+    const anchor = @import("anchor.zig");
+    const anchored_round = if (m.anchor) |st| !has_tree and (!gdn.allSingle(segs) or (segs.len <= anchor.eager_slot_cap and st.anyPending(segs))) else false;
+    var batch_ple = window and !has_tree and !anchored_round and segs.len > 1 and rows == segs.len and
         m.act == .bf16 and (d.wide() & 7) == 0 and d.ple_taps > 0 and d.ngram > 0;
     if (batch_ple) for (segs) |g| if (g.tokens.len != 1 or (g.c.tail() & 15) != 0) {
         batch_ple = false;
         break;
     };
+    var batch_ple_anchor = window and !has_tree and anchored_round and segs.len > 1 and m.anchor != null and
+        m.act == .bf16 and (d.wide() & 7) == 0 and d.ple_taps > 0 and d.ngram > 0;
+    if (batch_ple_anchor) for (segs) |g| if (g.tokens.len == 0 or g.tokens.len > cache.max_window or g.c.layout.tail_rows > 16 or ((g.c.tail() | g.c.cin.base()) & 15) != 0) {
+        batch_ple_anchor = false;
+        break;
+    };
+    const ple_slots: usize = if (batch_ple_anchor) anchor.State.slotBucket(segs.len) else segs.len;
+    const tap_slots: usize = if (has_taps) (if (anchored_round and segs.len > 1) anchor.State.slotBucket(segs.len) else segs.len) else 0;
     const Slot = hip.launches.flashnext_decode.FnSparseSlot;
     var s: Staged = .{
         .from = std.mem.alignForward(usize, host.used, 16),
         .is_tree = has_tree,
+        .tap_slots = tap_slots,
         .sparse_slot_stride = if (batch_qsa) rows else 0,
-        .ple_tail_count = if (batch_ple) segs.len else 0,
+        .ple_tail_count = if (batch_ple or batch_ple_anchor) ple_slots else 0,
+        .ple_anchor_batch = batch_ple_anchor,
     };
     var used: usize = 0;
     inline for (.{
@@ -267,9 +285,10 @@ pub fn stageWith(m: *const model.Model, host: *Host, segs: []const Seg, window: 
         .{ "tree", if (has_tree) rows * tree.stride * 4 else 0 },
         .{ "local", n16 * 4 },
         .{ "tap_slot", if (has_taps) rows * 4 else 0 },
-        .{ "tap_desc", if (has_taps) segs.len * 8 else 0 },
+        .{ "tap_desc", tap_slots * 8 },
         .{ "sparse_slots", if (batch_qsa) n_qsa * rows * @sizeOf(Slot) else 0 },
-        .{ "ple_tails", if (batch_ple) segs.len * 8 else 0 },
+        .{ "ple_tails", if (batch_ple or batch_ple_anchor) ple_slots * 8 else 0 },
+        .{ "ple_cins", if (batch_ple_anchor) ple_slots * 8 else 0 },
         .{ "words", n16 * t.wordBytes() },
         .{ "scales", n16 * t.tableBytes() },
         .{ "biases", n16 * t.tableBytes() },
@@ -336,9 +355,19 @@ pub fn stageWith(m: *const model.Model, host: *Host, segs: []const Seg, window: 
             qi += 1;
         }
     }
-    if (batch_ple) {
-        const dst_tails = @as([*]u64, @ptrCast(@alignCast(span[s.ple_tails..].ptr)))[0..segs.len];
+    if (has_taps and tap_slots > segs.len) {
+        const descs: [*]u64 = @ptrCast(@alignCast(span[s.tap_desc..].ptr));
+        @memset(descs[segs.len..tap_slots], 0);
+    }
+    if (batch_ple or batch_ple_anchor) {
+        const dst_tails = @as([*]u64, @ptrCast(@alignCast(span[s.ple_tails..].ptr)))[0..ple_slots];
         for (segs, 0..) |g, si| dst_tails[si] = g.c.tail();
+        @memset(dst_tails[segs.len..ple_slots], 0);
+    }
+    if (batch_ple_anchor) {
+        const dst_cins = @as([*]u64, @ptrCast(@alignCast(span[s.ple_cins..].ptr)))[0..ple_slots];
+        for (segs, 0..) |g, si| dst_cins[si] = g.c.cin.base();
+        @memset(dst_cins[segs.len..ple_slots], 0);
     }
     // a window's scores walk every block its caches hold: the launch is the same at any position
     if (window) for (segs) |g| {
@@ -395,9 +424,12 @@ pub fn send(o: Ops, host: *Host, s: Staged) !Inputs {
         .local = dst + s.local,
         .tap_slot = dst + s.tap_slot,
         .tap_desc = dst + s.tap_desc,
+        .tap_slots = s.tap_slots,
         .sparse_slots = if (s.sparse_slot_stride > 0) dst + s.sparse_slots else 0,
         .sparse_slot_stride = s.sparse_slot_stride,
         .ple_tails = if (s.ple_tail_count > 0) dst + s.ple_tails else 0,
+        .ple_cins = if (s.ple_anchor_batch) dst + s.ple_cins else 0,
+        .ple_anchor_batch = s.ple_anchor_batch,
         .words = dst + s.words,
         .scales = dst + s.scales,
         .biases = dst + s.biases,
@@ -415,7 +447,7 @@ pub fn qsaBatchSeg(d: model.Dims, g: Seg) bool {
 fn recordTap(o: Ops, m: *const model.Model, segs: []const Seg, in: Inputs, window: bool, mixed: Tensor, rows: usize, layer: usize) !void {
     const ti = m.taps.of(layer) orelse return;
     if (window) {
-        const p: hip.plan_ops.Plan = .{ .args = .{ .pos = if (in.tree != 0) in.slot else in.pos, .slot = in.tap_slot, .desc = in.tap_desc, .pages = 1 }, .rows = rows, .slots = segs.len };
+        const p: hip.plan_ops.Plan = .{ .args = .{ .pos = if (in.tree != 0) in.slot else in.pos, .slot = in.tap_slot, .desc = in.tap_desc, .pages = 1 }, .rows = rows, .slots = in.tap_slots };
         return hip.plan_ops.tap(o, mixed, p, m.dims.hidden, ti, m.taps.n, m.taps.rows);
     }
     var off: usize = 0;
@@ -466,7 +498,9 @@ pub fn run(ops: Ops, m: *const model.Model, host: *Host, segs: []const Seg, wind
         } else 0;
         if (i == m.ple.layer) {
             if (staged.later) |ids| try gatherLater(o, host, staged, in, ids);
-            if (in.ple_tails != 0) {
+            if (in.ple_anchor_batch and in.ple_cins != 0 and in.ple_tails != 0 and m.anchor != null and m.anchor.?.active) {
+                try ple_layer.pleBatchAnchored(o, m, host, m.anchor.?, h, in, @import("anchor.zig").State.slotBucket(segs.len), rows);
+            } else if (in.ple_tails != 0) {
                 try ple_layer.pleBatch(o, m, host, h, in, rows);
             } else {
                 var off: usize = 0;
