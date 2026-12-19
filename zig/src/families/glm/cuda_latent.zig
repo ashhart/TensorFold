@@ -182,7 +182,7 @@ fn fuses(m: glue.Mla, rows: usize, hb: usize, lw: usize, scales: u64, t: Table, 
     return true;
 }
 
-/// Chunks and merge as one launch (glm_glue_attn_ovn.cuh): a block a row and 32 heads walks the chunks, no partials.
+/// Chunks and merge in one launch (glm_glue_attn_ovn.cuh): one block per row and 32 heads walks chunks.
 fn fused(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, scales: u64, t: Table, pos: u64, tokens: u64, counts: u64, out: u64, rows: usize, heads: usize, lw: usize, nch: usize, w: usize, scale: f32, sparse: bool) !void {
     if (lw != 512) return error.LatentShape;
     const f = if (scales == 0) set.glue.chunks_32_fused else if (t.pt != 0) set.glue.chunks_32_fp8_paged_fused else set.glue.chunks_32_fp8_fused;
