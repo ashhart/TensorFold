@@ -166,15 +166,19 @@ pub const Kernels = struct {
         a: DenseArgs,
         xp_wv: ?Ref,
     ) void {
-        const is_dense_ffn = (a.N == 12288 or a.K == 12288);
-        const use_lbf = if (is_dense_ffn) (a.rows <= 8 or (a.rows <= 16 and w.raw_freed)) else ((a.rows <= 12) or (a.rows <= 16 and ((a.N <= 4736 and a.K <= 4096) or a.N >= 65536 or w.raw_freed)));
-        if (use_lbf) if (w.lbf11) |lw| {
+        if (abi.selectLbf11(w.lbf11 != null, w.raw_freed, a)) {
+            const lw = w.lbf11.?;
+            if (a.rows > 16) {
+                if (out_wv) @panic("packed row batching requires linear output");
+                k.lbf11.densePackedRows(e, x, lw, y, out_f32, a, xp_wv);
+                return;
+            }
             const use_aux = (x_aux != null) and ((x_mode == .xf32 and a.rows <= 2) or (x_mode == .wv and a.rows >= 6 and a.rows <= 16));
             const xin = if (use_aux) x_aux.? else x;
             const xm: XMode = if (use_aux) x_mode else .bf16;
             k.lbf11.denseEx(e, xin, xm, lw, y, out_f32, out_wv, a.K, a.N, a.rows, a.x_stride, a.y_stride, a.clamp_scale, xp_wv);
             return;
-        };
+        }
         k.denseRaw(e, x, w, y, out_f32, a);
     }
 
@@ -199,6 +203,7 @@ pub const Kernels = struct {
             k.lbf11.gateDownEx(e, xin, xm, lw, y_gate, y_down, a.K, a.N_gate, a.N_down, a.rows);
             return;
         };
+        if (w.raw_freed) @panic("raw gate/down weight is unavailable");
         if (a.rows >= 17 and (a.K % 64 == 0)) if (k.bf16_nax_gate_down) |p| {
             e.setPipeline(p);
             bind(e, .{ x, w.w, y_gate, y_down });

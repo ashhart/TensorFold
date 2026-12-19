@@ -63,6 +63,11 @@ pub const DenseArgs = extern struct {
     clamp_scale: f32 = 0.0,
 };
 
+pub fn selectLbf11(has_lbf11: bool, raw_freed: bool, a: DenseArgs) bool {
+    // Keep one weight representation throughout a supported decode/verify window.
+    return has_lbf11 and (raw_freed or a.rows <= 16);
+}
+
 pub const GateDownArgs = extern struct {
     K: u32,
     N_gate: u32,
@@ -251,3 +256,21 @@ pub const TreePickArgs = extern struct {
     next_lane: [16]u32 = @splat(0),
     next_dst: [16]u32 = @splat(0),
 };
+
+test "packed-only projections retain their valid representation" {
+    const testing = @import("std").testing;
+    var a = DenseArgs{ .K = 64, .N = 64, .rows = 1, .x_stride = 64, .y_stride = 64 };
+    for ([_]u32{ 1, 8, 12, 16, 17, 32, 64 }) |rows| {
+        a.rows = rows;
+        try testing.expect(selectLbf11(true, true, a));
+    }
+    try testing.expect(!selectLbf11(false, false, a));
+    try testing.expect(!selectLbf11(true, false, a));
+    a.N = 65536;
+    a.rows = 12;
+    try testing.expect(selectLbf11(true, false, a));
+    a.N = 12288;
+    try testing.expect(selectLbf11(true, false, a));
+    a.rows = 8;
+    try testing.expect(selectLbf11(true, false, a));
+}

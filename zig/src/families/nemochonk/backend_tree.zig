@@ -28,6 +28,7 @@ pub const TreeCfg = struct {
     cal: f32 = 1.15,
     d1_bn: u32 = 2,
     use_cost_prune: bool = true,
+    chain_only: bool = false,
 };
 
 pub const PendingCommit = struct { slot: u32, prefix_len: u32, accepted_node: i32, n_accept: u32 };
@@ -59,6 +60,41 @@ const TreeStateFull = extern struct {
 comptime {
     if (@sizeOf(lbf.TreeStateHdr) != 168 or @sizeOf(TreeCand) != 32 or @offsetOf(TreeStateFull, "cands") != 168)
         @compileError("TreeStateFull ABI mismatch with wide_res.metal TreeState");
+}
+
+/// Shared verification accepts linear draft paths. Follow the best child at each depth.
+fn selectChain(candidates: []const TreeCand, limit: u32) TreeOut {
+    var result = TreeOut{};
+    var parent: i32 = -1;
+    while (result.count < @min(limit, 15)) {
+        var best: ?usize = null;
+        for (candidates, 0..) |candidate, i| {
+            if (candidate.parent != parent) continue;
+            if (best == null or candidate.cum_p > candidates[best.?].cum_p) best = i;
+        }
+        const i = best orelse break;
+        result.tokens[result.count] = candidates[i].token;
+        result.parents[result.count] = @as(i32, @intCast(result.count)) - 1;
+        result.count += 1;
+        parent = @intCast(i);
+    }
+    result.levels = result.count;
+    return result;
+}
+
+test "shared MTP selects a continuous chain from competing siblings" {
+    const candidates = [_]TreeCand{
+        .{ .token = 11, .parent = -1, .depth = 0, .cum_p = 0.8, .h_slot = 0, ._pad = 0, .anc = 0 },
+        .{ .token = 99, .parent = -1, .depth = 0, .cum_p = 0.7, .h_slot = 0, ._pad = 0, .anc = 0 },
+        .{ .token = 12, .parent = 0, .depth = 1, .cum_p = 0.6, .h_slot = 0, ._pad = 0, .anc = 0 },
+        .{ .token = 98, .parent = 0, .depth = 1, .cum_p = 0.5, .h_slot = 0, ._pad = 0, .anc = 0 },
+        .{ .token = 13, .parent = 2, .depth = 2, .cum_p = 0.4, .h_slot = 0, ._pad = 0, .anc = 0 },
+    };
+    const result = selectChain(&candidates, 4);
+    try std.testing.expectEqualSlices(u32, &.{ 11, 12, 13 }, result.tokens[0..result.count]);
+    try std.testing.expectEqualSlices(i32, &.{ -1, 0, 1 }, result.parents[0..result.count]);
+    try std.testing.expectEqual(@as(u32, 1), selectChain(&candidates, 1).count);
+    try std.testing.expectEqual(@as(u32, 0), selectChain(&candidates, 0).count);
 }
 
 // Calibrated exact LBF11+MXFP4 FullTarget verify latency (ms) by rows = 1 + M_draft.
@@ -339,6 +375,9 @@ pub fn growDynamicTree(
         try runCb(cb);
     }
 
+    if (cfg.chain_only) {
+        return selectChain(st_full.cands[0..@min(st_hdr.ncands, 160)], cfg.max_depth);
+    }
     if (cfg.use_cost_prune) {
         return selectOptimalTree(st_full, max_nodes, cfg.cal, draft_ms);
     }
@@ -355,7 +394,7 @@ pub fn draftPlan(depth: u32, room: u32, multi_stream: bool) TreeCfg {
     if (multi_stream) {
         const want: u32 = if (depth == 0 or room == 0) 0 else @min(@min(depth, 4), room);
         return .{
-            .max_nodes = want,
+            .max_nodes = if (want == 0) 0 else 15,
             .max_depth = @intCast(@min(want, 4)),
             .beam_w0 = 1,
             .beam_w = 1,
@@ -363,6 +402,7 @@ pub fn draftPlan(depth: u32, room: u32, multi_stream: bool) TreeCfg {
             .node_prune = 0.0,
             .cb1_levels = 4,
             .use_cost_prune = false,
+            .chain_only = true,
         };
     }
     const want: u32 = if (depth == 0 or room == 0) 0 else @min(@as(u32, 15), room);
@@ -476,18 +516,6 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
     for (toks[0..rows]) |id| if (id >= m.graph.c.vocab) return error.NemochonkTokenOutOfRange;
 
     try m.scratch.loadTree(&m.state, slot, toks[0..rows], parents);
-    const is_greedy = (w.stream.sampling == null or w.stream.sampling.?.temperature <= 0);
-    const gpu_gumbel = !is_greedy and w.masks.len == 0 and o.rows.len == 0 and m.graph.model.head.lm_head.lbf11 != null and blk_g: {
-        const sp = w.stream.sampling.?;
-        break :blk_g (sp.top_p >= 1.0 and sp.top_k == 0 and sp.min_p <= 0.0);
-    };
-    const argmax_only = (is_greedy or gpu_gumbel) and w.masks.len == 0 and o.rows.len == 0;
-    var sa = kernels.Lbf11SampleArgs{};
-    if (gpu_gumbel) {
-        const sp = w.stream.sampling.?;
-        sa.inv_t = @floatCast(1.0 / @max(sp.temperature, 1e-6));
-        for (0..rows) |r| sa.key_base[r] = lanes.sampling.keyBase(sp.seed, w.positions[r]);
-    }
     {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
@@ -499,8 +527,6 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
         }
         forward.encodeTarget(&m.graph.model, m.k, &m.state, &m.scratch, enc, .{
             .logits_rows = @intCast(rows),
-            .logits_only_argmax = argmax_only,
-            .sample_args = sa,
             .taps = m.tapCtx(),
         });
         enc.end();
@@ -519,15 +545,12 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
     const all_hf = m.scratch.h_final.slice(u8, rows * H * 2);
     if (w.held > 0) @memcpy(o.drafts[0..w.held], rec.held[0..w.held]);
     if (w.tokens.len > 0) @memcpy(o.drafts[w.held..][0..w.tokens.len], w.tokens);
-    if (argmax_only) {
-        @memcpy(o.sampled, all_toks);
-    } else {
-        const all_logits = m.scratch.logits.slice(f32, rows * vocab);
-        const words = (vocab + 31) / 32;
-        for (o.sampled, 0..) |*sampled, r| {
-            const mask = if (w.masks.len >= (r + 1) * words) w.masks[r * words ..][0..words] else &.{};
-            sampled.* = try prefill_mod.draw(m, w.stream, all_logits[r * vocab ..][0..vocab], all_toks[r], w.positions[r], mask);
-        }
+    // Draw from the same full-precision logits and sampler used by ordinary decode.
+    const all_logits = m.scratch.logits.slice(f32, rows * vocab);
+    const words = (vocab + 31) / 32;
+    for (o.sampled, 0..) |*sampled, r| {
+        const mask = if (w.masks.len >= (r + 1) * words) w.masks[r * words ..][0..words] else &.{};
+        sampled.* = try prefill_mod.draw(m, w.stream, all_logits[r * vocab ..][0..vocab], all_toks[r], w.positions[r], mask);
     }
     if (m.use_mtp) {
         const dst_base = @as(usize, slot) * window * H * 2;

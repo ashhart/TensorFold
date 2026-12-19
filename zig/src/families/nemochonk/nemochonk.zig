@@ -8,6 +8,7 @@ pub const graph = @import("graph.zig");
 pub const state = @import("state.zig");
 pub const round = @import("round.zig");
 pub const layer = @import("layer.zig");
+pub const layer_tree = @import("layer_tree.zig");
 pub const forward = @import("forward.zig");
 pub const snapshot = @import("snapshot.zig");
 pub const backend = @import("backend.zig");
@@ -23,6 +24,8 @@ pub const dflash2_forward = @import("dflash2_forward.zig");
 pub const dflash2 = @import("dflash2.zig");
 
 test {
+    _ = @import("kernels_abi.zig");
+    _ = backend_tree;
     _ = config;
     _ = @import("kernels_load.zig");
     _ = taps;
