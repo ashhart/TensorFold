@@ -170,7 +170,7 @@ fn moeShape(c: *cfg.Config) void {
     for (0..c.layers) |layer| c.kinds[layer] = if (layer % 4 == 3) .indexed_attention else .linear_attention;
 }
 
-test "plan: wide prefill_window requires Metal 4 EXL3 and never fires for TFP6 or non-EXL3" {
+test "plan: wide prefill_window requires Metal 4 EXL3 or TFQ and never fires for dense or Metal 3" {
     var p: cfg.Problem = .{};
     var c = try cfg.parse(t.allocator, @import("device_fixture.zig").config, &p);
     defer c.deinit();
@@ -179,9 +179,11 @@ test "plan: wide prefill_window requires Metal 4 EXL3 and never fires for TFP6 o
     const base: plan.Options = .{ .context = 32768, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0 };
     var m4 = base;
     m4.metal4 = true;
-    // TFP6 must stay at prefill_window = 16 (<= 128) even with Metal 4 and >= 64 GiB available.
+    // TFQ with Metal 4 off stays at prefill_window = 16, and with Metal 4 on selects wide prefill_window.
+    const tfp6_m3_fit = try plan.fit(&c, .{ .weights = 20 << 30, .tfp6 = true }, base, available, &p);
+    try t.expectEqual(@as(usize, 16), tfp6_m3_fit.plan.rows);
     const tfp6_fit = try plan.fit(&c, .{ .weights = 20 << 30, .tfp6 = true }, m4, available, &p);
-    try t.expectEqual(@as(usize, 16), tfp6_fit.plan.rows);
+    try t.expectEqual(@as(usize, 8192), tfp6_fit.plan.rows);
     // Non-EXL3 formats (BF16 MoE / EXLR8 / dense) stay at prefill_window = 16 even with Metal 4.
     const non_exl3_fit = try plan.fit(&c, .{ .weights = 20 << 30 }, m4, available, &p);
     try t.expectEqual(@as(usize, 16), non_exl3_fit.plan.rows);
@@ -207,7 +209,7 @@ test "plan: TF_QWEN4_TFP6_PREFILL_ROWS widens only TFP6 prompt passes, on Metal 
     const tfp6: plan.Inventory = .{ .weights = 20 << 30, .tfp6 = true };
     for ([_]bool{ false, true }) |metal4| {
         var o: plan.Options = .{ .context = 32768, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0, .metal4 = metal4 };
-        try t.expectEqual(@as(usize, 16), (try plan.fit(&c, tfp6, o, available, &p)).plan.rows);
+        try t.expectEqual(@as(usize, if (metal4) 8192 else 16), (try plan.fit(&c, tfp6, o, available, &p)).plan.rows);
         for ([_]usize{ 32, 64, 128, 256 }) |rows| {
             o.tfp6_prefill_rows = rows;
             try t.expectEqual(if (metal4) rows else 16, (try plan.fit(&c, tfp6, o, available, &p)).plan.rows); // 975-M1
@@ -245,12 +247,17 @@ test "plan: a wider TFQ pass charges its scratch, and a budget short of 256 rows
     const tfp6: plan.Inventory = .{ .weights = 20 << 30, .tfp6 = true };
     var o: plan.Options = .{ .context = 32768, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0, .metal4 = true };
     var need: [5]u64 = undefined;
-    for ([_]usize{ 0, 32, 64, 128, 256 }, 0..) |rows, i| {
+    var m3 = o;
+    m3.metal4 = false;
+    const base_fit = try plan.fit(&c, tfp6, m3, @as(u64, 128) << 30, &p);
+    try t.expectEqual(@as(usize, 16), base_fit.plan.rows);
+    need[0] = base_fit.plan.device + base_fit.draw;
+    for ([_]usize{ 32, 64, 128, 256 }, 1..) |rows, i| {
         o.tfp6_prefill_rows = rows;
         const f = try plan.fit(&c, tfp6, o, @as(u64, 128) << 30, &p);
-        try t.expectEqual(@max(rows, 16), f.plan.rows);
+        try t.expectEqual(rows, f.plan.rows);
         need[i] = f.plan.device + f.draw;
-        if (i > 0) try t.expect(need[i] > need[i - 1]);
+        try t.expect(need[i] > need[i - 1]);
     }
     o.tfp6_prefill_rows = 256;
     try t.expectEqual(@as(usize, 256), (try plan.fit(&c, tfp6, o, need[4], &p)).plan.rows);
