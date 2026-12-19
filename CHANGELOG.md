@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal(glm): share KDA decode window and parts helpers via glm_kda_common (#10501, carries #10452, thanks @lxman)
+
 - core(edit_copy_drafter): add bounded rolling suffix-copy index and pure-integer neural speculative arbiter (#10475)
 
 - core,server: add memory pressure governor with dynamic chunk shrink and bounded HTTP 429 admission (#10082)
