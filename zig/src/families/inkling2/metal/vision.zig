@@ -1,5 +1,6 @@
 //! Inkling 2 Mini's image tower on Metal: BF16 activations and weights, FP32 accumulators, BF16 text-width output.
 const std = @import("std");
+const st = @import("core").safetensors;
 const mtl = @import("metal");
 const sources = @import("inkling2_metal");
 const frags = @import("../../../core/frags.zig");
@@ -144,11 +145,10 @@ pub const Tower = struct {
         defer if (index) |b| gpa.free(b);
         if (index) |json| {
             doc = try std.json.parseFromSlice(std.json.Value, gpa, json, .{});
-            const map = doc.?.value.object.get("weight_map") orelse return error.BadCheckpointIndex;
-            if (map != .object) return error.BadCheckpointIndex;
-            var it = map.object.iterator();
+            const map = st.index.weightMap(doc.?.value) catch return error.BadCheckpointIndex;
+            var it = map.iterator();
             while (it.next()) |e| {
-                if (!std.mem.startsWith(u8, e.key_ptr.*, prefix) or e.value_ptr.* != .string) continue;
+                if (!std.mem.startsWith(u8, e.key_ptr.*, prefix)) continue;
                 const name = e.value_ptr.string;
                 const seen = for (files.items) |f| {
                     if (std.mem.eql(u8, f, name)) break true;
@@ -428,3 +428,23 @@ pub const Tower = struct {
         e.dispatchThreads(mtl.Size.of(width, rows, 1), mtl.Size.of(256, 1, 1));
     }
 };
+
+test "inkling2 vision: readShards rejects non-object index JSON and traversal shard paths" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(root);
+    const bad = [_][]const u8{
+        "[]",
+        "null",
+        "{\"weight_map\":{\"model.visual.a\":\"../victim.safetensors\"}}",
+        "{\"weight_map\":{\"model.visual.a\":\"/etc/passwd\"}}",
+    };
+    for (bad) |body| {
+        try tmp.dir.writeFile(t.io, .{ .sub_path = "model.safetensors.index.json", .data = body });
+        var checkpoint = ck.Checkpoint.init(t.allocator);
+        defer checkpoint.deinit();
+        try t.expectError(error.BadCheckpointIndex, Tower.readShards(&checkpoint, t.io, root, undefined, false));
+    }
+}

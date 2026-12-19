@@ -53,3 +53,33 @@ test "serving draft hint: final ASCII serialization fits at the byte boundary an
     }
     try std.testing.expectEqual(g.compiles, g.frees);
 }
+
+test "security: serving draft hint omits strict tool schemas whose wrapper exceeds JSON nesting" {
+    const old = lanes.grammar_fake.install();
+    defer _ = lanes.grammar.swapLibrary(old);
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    var g: fixture.Grammar = .{};
+    var c = g.compiler();
+    var text: support.Text = .{ .form = .xml };
+    var stub: support.Stub = .{};
+    const srv = try Server.init(a, std.testing.io, stub.engine(), text.text(), .{ .served_name = "m", .model_ids = &.{"m"} }, null);
+    defer srv.deinit();
+    var cx: @import("errors.zig").Cx = .{ .a = mem };
+    var deep = try json.newObject(mem);
+    for (0..895) |_| {
+        const next = try json.newObject(mem);
+        try next.put(mem, "a", .{ .object = deep });
+        deep = next;
+    }
+    const function = try json.newObject(mem);
+    try function.put(mem, "name", .{ .string = "nested" });
+    try function.put(mem, "strict", .{ .bool = true });
+    try function.put(mem, "parameters", .{ .object = deep });
+    const offered: []const json.Value = &.{.{ .object = function }};
+    const hint = try tools.draftHint(srv, &cx, offered, &c);
+    try std.testing.expect(hint == null);
+    try std.testing.expectEqual(@as(usize, 0), g.compiles);
+    try std.testing.expectEqual(@as(usize, 0), cx.message.len);
+}

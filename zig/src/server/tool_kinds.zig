@@ -31,6 +31,8 @@ fn insertKind(kinds: *Kinds, kind: Kind) void {
 
 /// How deep a chain of references may go before the schema is left alone.
 const max_ref_depth = 32;
+const max_depth = 128;
+const max_steps = 4096;
 
 /// What a reference resolved to: still being resolved, or the kinds it names.
 const Resolution = union(enum) {
@@ -48,12 +50,24 @@ const Resolver = struct {
     memo: std.StringHashMapUnmanaged(Resolution) = .empty,
     /// The references resolved so far.
     resolved: usize = 0,
+    ref_depth: usize = 0,
     depth: usize = 0,
+    steps: usize = 0,
+    exhausted: bool = false,
 
     /// The kinds the schema accepts: its own kinds and its combiners' kinds.
     fn kinds(self: *Resolver, schema: Value) Allocator.Error!?Kinds {
+        if (self.exhausted or self.depth >= max_depth or self.steps >= max_steps) {
+            self.exhausted = true;
+            return null;
+        }
+        self.depth += 1;
+        defer self.depth -= 1;
+        self.steps += 1;
         const own = try self.ownKinds(schema);
+        if (self.exhausted) return null;
         const combined = try self.combinedKinds(schema);
+        if (self.exhausted) return null;
         const named = intersectKinds(own, combined) orelse return null;
         var result = named;
         if (result.contains(.number)) result.insert(.integer);
@@ -84,7 +98,10 @@ const Resolver = struct {
             if (branches != .array) continue;
             var either: ?Kinds = null;
             for (branches.array) |branch| {
-                const branch_kinds = (try self.kinds(branch)) orelse continue;
+                const branch_kinds = (try self.kinds(branch)) orelse {
+                    if (self.exhausted) return null;
+                    continue;
+                };
                 if (branch_kinds.count() == 0) continue;
                 either = if (either) |e| e.unionWith(branch_kinds) else branch_kinds;
             }
@@ -94,7 +111,10 @@ const Resolver = struct {
             if (branches == .array) {
                 var all: ?Kinds = null;
                 for (branches.array) |branch| {
-                    const branch_kinds = (try self.kinds(branch)) orelse continue;
+                    const branch_kinds = (try self.kinds(branch)) orelse {
+                        if (self.exhausted) return null;
+                        continue;
+                    };
                     if (branch_kinds.count() == 0) continue;
                     all = if (all) |a| a.intersectWith(branch_kinds) else branch_kinds;
                 }
@@ -106,7 +126,7 @@ const Resolver = struct {
 
     /// The kinds the reference points at, or null when it names none.
     fn refKinds(self: *Resolver, ref: []const u8) Allocator.Error!?Kinds {
-        if (self.depth >= max_ref_depth) return null;
+        if (self.exhausted or self.ref_depth >= max_ref_depth) return null;
         if (self.memo.getEntry(ref)) |entry| switch (entry.value_ptr.*) {
             .in_progress => return null,
             .done => |found| return found,
@@ -117,9 +137,13 @@ const Resolver = struct {
         };
         try self.memo.put(self.a, ref, .in_progress);
         self.resolved += 1;
-        self.depth += 1;
-        defer self.depth -= 1;
+        self.ref_depth += 1;
+        defer self.ref_depth -= 1;
         const found = try self.kinds(target);
+        if (self.exhausted) {
+            _ = self.memo.remove(ref);
+            return null;
+        }
         try self.memo.put(self.a, ref, .{ .done = found });
         return found;
     }
@@ -128,7 +152,9 @@ const Resolver = struct {
 /// The kinds a schema accepts, with every reference it points into resolved once.
 pub fn schemaKinds(a: Allocator, value: Value, root: Value) Allocator.Error!?Kinds {
     var resolver: Resolver = .{ .a = a, .root = root };
-    return resolver.kinds(value);
+    defer resolver.memo.deinit(a);
+    const result = try resolver.kinds(value);
+    return if (resolver.exhausted) null else result;
 }
 
 /// The kinds a schema's type names: one name, or a list of them.
@@ -268,4 +294,41 @@ test "a chain of definitions is resolved once each, not once per path" {
     // each definition is resolved once, so the work grows with the definitions and not with the paths
     try std.testing.expect(resolver.resolved <= depth + 1);
     try std.testing.expect(resolver.resolved > 1);
+}
+
+test "security: schemaKinds bounds nested combiners, chained refs and wide fan-out" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var nested: std.ArrayList(u8) = .empty;
+    for (0..200) |_| try nested.appendSlice(a, "{\"anyOf\":[");
+    try nested.appendSlice(a, "{\"type\":\"integer\"}");
+    for (0..200) |_| try nested.appendSlice(a, "]}");
+    const deep_schema = (try json.parse(a, nested.items)).ok;
+    try std.testing.expectEqual(@as(?Kinds, null), try schemaKinds(a, deep_schema, deep_schema));
+    var defs: std.ArrayList(u8) = .empty;
+    try defs.appendSlice(a, "{\"$defs\":{");
+    for (0..24) |i| {
+        if (i > 0) try defs.appendSlice(a, ",");
+        try defs.print(a, "\"D{d}\":", .{i});
+        for (0..40) |_| try defs.appendSlice(a, "{\"anyOf\":[");
+        if (i + 1 == 24)
+            try defs.appendSlice(a, "{\"type\":\"integer\"}")
+        else
+            try defs.print(a, "{{\"$ref\":\"#/$defs/D{d}\"}}", .{i + 1});
+        for (0..40) |_| try defs.appendSlice(a, "]}");
+    }
+    try defs.appendSlice(a, "}}");
+    const root = (try json.parse(a, defs.items)).ok;
+    const entry = (try json.parse(a, "{\"$ref\":\"#/$defs/D0\"}")).ok;
+    try std.testing.expectEqual(@as(?Kinds, null), try schemaKinds(a, entry, root));
+    var wide: std.ArrayList(u8) = .empty;
+    try wide.appendSlice(a, "{\"anyOf\":[");
+    for (0..4500) |i| {
+        if (i > 0) try wide.appendSlice(a, ",");
+        try wide.appendSlice(a, "{\"type\":\"integer\"}");
+    }
+    try wide.appendSlice(a, ",{\"type\":\"string\"}]}");
+    const wide_schema = (try json.parse(a, wide.items)).ok;
+    try std.testing.expectEqual(@as(?Kinds, null), try schemaKinds(a, wide_schema, wide_schema));
 }

@@ -98,11 +98,10 @@ fn readShards(checkpoint: *ck.Checkpoint, io: std.Io, dir: []const u8, device: m
     defer if (doc) |d| d.deinit();
     if (index) |json| {
         doc = try std.json.parseFromSlice(std.json.Value, gpa, json, .{});
-        const map = doc.?.value.object.get("weight_map") orelse return error.BadCheckpointIndex;
-        if (map != .object) return error.BadCheckpointIndex;
-        var it = map.object.iterator();
+        const map = st.index.weightMap(doc.?.value) catch return error.BadCheckpointIndex;
+        var it = map.iterator();
         while (it.next()) |e| {
-            if (!std.mem.startsWith(u8, e.key_ptr.*, "model.visual.") or e.value_ptr.* != .string) continue;
+            if (!std.mem.startsWith(u8, e.key_ptr.*, "model.visual.")) continue;
             const name = e.value_ptr.string;
             const seen = for (files.items) |f| {
                 if (std.mem.eql(u8, f, name)) break true;
@@ -307,4 +306,24 @@ test "exl3 vision: dequantNvfp4Matrix refuses mismatched scale and global metada
     const g_bad: f32 = -1.0;
     try std.testing.expectError(error.UnexpectedVisionTensor, dequantNvfp4Matrix(&codes, 2, 32, .f8_e4m3, &.{ 1, 2 }, &bad_scales, .f32, &.{1}, std.mem.asBytes(&g_ok), &dst));
     try std.testing.expectError(error.UnexpectedVisionTensor, dequantNvfp4Matrix(&codes, 2, 32, .f8_e4m3, &.{ 2, 2 }, &good_scales, .f32, &.{1}, std.mem.asBytes(&g_bad), &dst));
+}
+
+test "exl3 vision: readShards rejects non-object index JSON and traversal shard paths" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(root);
+    const bad = [_][]const u8{
+        "[]",
+        "null",
+        "{\"weight_map\":{\"model.visual.a\":\"../victim.safetensors\"}}",
+        "{\"weight_map\":{\"model.visual.a\":\"/etc/passwd\"}}",
+    };
+    for (bad) |body| {
+        try tmp.dir.writeFile(t.io, .{ .sub_path = "model.safetensors.index.json", .data = body });
+        var checkpoint = ck.Checkpoint.init(t.allocator);
+        defer checkpoint.deinit();
+        try t.expectError(error.BadCheckpointIndex, readShards(&checkpoint, t.io, root, undefined));
+    }
 }

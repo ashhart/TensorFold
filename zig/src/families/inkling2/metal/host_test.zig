@@ -39,6 +39,7 @@ test {
     _ = @import("affine4_test.zig");
     _ = @import("backend.zig");
     _ = @import("images.zig");
+    _ = @import("vision.zig");
     _ = @import("vision_image_test.zig");
     _ = @import("tree_test.zig");
     _ = @import("tfq3.zig");

@@ -33,21 +33,31 @@ pub const Spec = struct {
         const root = try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
         if (root != .object) return error.BadTextRows;
         const o = root.object;
-        const phonemes = (o.get("phonemes") orelse return error.BadTextRows).object;
-        const listed = (phonemes.get("symbols") orelse return error.BadTextRows).array.items;
+        const phonemes_val = o.get("phonemes") orelse return error.BadTextRows;
+        if (phonemes_val != .object) return error.BadTextRows;
+        const phonemes = phonemes_val.object;
+        const symbols_val = phonemes.get("symbols") orelse return error.BadTextRows;
+        if (symbols_val != .array) return error.BadTextRows;
+        const listed = symbols_val.array.items;
         const symbols = try a.alloc(u21, listed.len);
         for (symbols, listed) |*s, v| {
             if (v != .string or (std.unicode.utf8CountCodepoints(v.string) catch 0) != 1) return error.BadTextRows;
             s.* = std.unicode.utf8Decode(v.string) catch return error.BadTextRows;
         }
-        const pauses = ((o.get("pauses") orelse return error.BadTextRows).object.get("ids") orelse return error.BadTextRows).array.items;
+        const pauses_val = o.get("pauses") orelse return error.BadTextRows;
+        if (pauses_val != .object) return error.BadTextRows;
+        const ids_val = pauses_val.object.get("ids") orelse return error.BadTextRows;
+        if (ids_val != .array) return error.BadTextRows;
+        const pauses = ids_val.array.items;
         const pause_ids = try a.alloc(u32, pauses.len);
-        for (pause_ids, pauses) |*id, v| id.* = @intCast(v.integer);
+        for (pause_ids, pauses) |*id, v| id.* = try jsonU32(v);
+        const start_val = o.get("start") orelse return error.BadTextRows;
+        if (start_val != .object) return error.BadTextRows;
         const spec: Spec = .{
-            .open_id = @intCast((phonemes.get("open_id") orelse return error.BadTextRows).integer),
-            .close_id = @intCast((phonemes.get("close_id") orelse return error.BadTextRows).integer),
+            .open_id = try jsonU32(phonemes.get("open_id") orelse return error.BadTextRows),
+            .close_id = try jsonU32(phonemes.get("close_id") orelse return error.BadTextRows),
             .symbols = symbols,
-            .start_id = @intCast(((o.get("start") orelse return error.BadTextRows).object.get("id") orelse return error.BadTextRows).integer),
+            .start_id = try jsonU32(start_val.object.get("id") orelse return error.BadTextRows),
             .pause_ids = pause_ids,
         };
         // the rows follow the padding row: the group ids, the symbols, the start row, the pauses
@@ -57,6 +67,11 @@ pub const Spec = struct {
         return spec;
     }
 };
+
+fn jsonU32(v: std.json.Value) error{BadTextRows}!u32 {
+    if (v != .integer or v.integer < 0 or v.integer > std.math.maxInt(u32)) return error.BadTextRows;
+    return @intCast(v.integer);
+}
 
 /// A marker (U+E000..U+E00A) at byte `i`: its last byte.
 fn markerAt(s: []const u8, i: usize) ?u8 {
@@ -180,5 +195,27 @@ test "markers become their rows' ids, the text around them encoded on its own" {
     for (bad) |c| {
         try t.expectError(error.Refused, payload(&cx, Bytes.text(), spec, c[0]));
         try t.expect(std.mem.indexOf(u8, cx.message, c[1]) != null);
+    }
+}
+
+test "security: zonos token spec load rejects malformed JSON types and out-of-range ids" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(t.io, "text_rows");
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(root);
+    const cases = [_][]const u8{
+        "{\"phonemes\":[]}",
+        "{\"phonemes\":{\"symbols\":\"x\"}}",
+        "{\"phonemes\":{\"symbols\":[],\"open_id\":-1,\"close_id\":8198},\"pauses\":{\"ids\":[]},\"start\":{\"id\":8199}}",
+        "{\"phonemes\":{\"symbols\":[],\"open_id\":4294967296,\"close_id\":8198},\"pauses\":{\"ids\":[]},\"start\":{\"id\":8199}}",
+        "{\"phonemes\":{\"symbols\":[],\"open_id\":8197,\"close_id\":8198},\"pauses\":{\"ids\":[\"bad\"]},\"start\":{\"id\":8199}}",
+    };
+    for (cases) |body| {
+        try tmp.dir.writeFile(t.io, .{ .sub_path = "text_rows/pause_tokens_s5000.json", .data = body });
+        var arena: std.heap.ArenaAllocator = .init(t.allocator);
+        defer arena.deinit();
+        try t.expectError(error.BadTextRows, Spec.load(arena.allocator(), t.io, root));
     }
 }
