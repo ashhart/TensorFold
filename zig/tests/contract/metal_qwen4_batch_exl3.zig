@@ -544,7 +544,7 @@ pub const Suite = struct {
             if (only == null or std.mem.indexOf(u8, label, only.?) != null) {
                 const base = sources.core_exl3_nax;
                 const src = if (mode == .production) try a.dupe(u8, base) else blk: {
-                    const needle = "run_pair(l2, x2, l3, x3, ko, acc1);";
+                    const needle = "if (count > 16u) flush8(16u, min(8u, count - 16u), 16);";
                     if (std.mem.indexOf(u8, base, needle) == null) return error.Qwen4ContractSourceChanged;
                     break :blk try std.mem.replaceOwned(u8, a, base, needle, "// planted control");
                 };

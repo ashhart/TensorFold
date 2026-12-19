@@ -398,7 +398,7 @@ pub const Pipelines = struct {
                 e.setBuffer(repacked, repacked_off, 1);
                 exl3.bind(e, sums, 2);
                 e.setValue(na, 3);
-                e.dispatchGroups(mtl.Size.of(m.n / 32, (rows + 31) / 32, 1), mtl.Size.of(128, 1, 1));
+                e.dispatchGroups(mtl.Size.of(m.n / 32, (rows + 63) / 64, 1), mtl.Size.of(128, 1, 1));
             },
             .seq_128x64 => {
                 e.setPipeline(kp.prefill_seq);
