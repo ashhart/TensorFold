@@ -31,6 +31,7 @@ pub fn source(a: std.mem.Allocator, label: []const u8) ![]u8 {
     if (std.mem.startsWith(u8, label, "qwen4-native draw ")) return a.dupe(u8, @import("metal_draw.zig").fast_argmax_source);
     if (std.mem.startsWith(u8, label, "qwen4-native mtp-chain ")) return a.dupe(u8, @import("metal_mtp_chain.zig").source);
     if (std.mem.startsWith(u8, label, "qwen4-native qsa-splitk ")) return a.dupe(u8, @import("metal_qsa_splitk.zig").source);
+    if (std.mem.startsWith(u8, label, "qwen4-native sf-moe ")) return a.dupe(u8, @import("metal_safetensors_moe_kernels.zig").source);
     if (std.mem.startsWith(u8, label, "qwen4-native moe ")) return moe(a, @backingInt(control));
     if (std.mem.startsWith(u8, label, "qwen4-native nvfp4 ")) return @import("metal_nvfp4_experts.zig").source(a);
     const tfq6 = @import("metal_tfq6_sources.zig");
