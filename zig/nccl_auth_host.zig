@@ -40,6 +40,8 @@ const allowed = [_]Site{
     // serving: tp_watch.start, then tp_group.Group.open
     .{ .path = "zig/src/families/nemotron/cuda_engine.zig", .func = "init", .why = .authenticated },
     .{ .path = "zig/src/families/nemotron/cuda_worker.zig", .func = "serve", .why = .authenticated },
+    // Muse Glimmer 1.5 TP=2/4: native.open runs tp_watch.start (TF_RANK_SECRET_FILE) before tp.Comm.open
+    .{ .path = "zig/src/families/muse_glimmer/tp.zig", .func = "open", .why = .authenticated },
     // Ripple TP2: tp2_native.open and the TP2 device test run tp_watch.start before Model.load opens the group
     .{ .path = "zig/src/families/ricursive/tp2_forward.zig", .func = "load", .why = .authenticated },
     // the fabric's Bootstrap proves the key on every connection; the id is broadcast over it

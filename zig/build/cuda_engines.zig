@@ -114,6 +114,7 @@ pub fn engines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             .{ .name = "nanbeige43_cuda", .module = @import("nanbeige43_cuda.zig").module(b, target, optimize, cuda, core, lanes, dense) },
             .{ .name = "dots_mocr_cuda", .module = @import("dots_mocr_cuda.zig").module(b, target, optimize, cuda, core, lanes, dense) },
             .{ .name = "muse_spark", .module = @import("muse.zig").moduleOver(b, target, optimize, cuda, core, lanes, @import("tp.zig").moduleWith(b, target, optimize, cuda, verbs)) },
+            .{ .name = "muse_glimmer", .module = @import("muse_glimmer.zig").module(b, target, optimize, cuda, core, lanes) },
             .{ .name = "hy4_flash_fp8", .module = @import("hy4_flash_fp8.zig").moduleShared(b, target, optimize, cuda, core, lanes, @import("tp.zig").moduleWith(b, target, optimize, cuda, verbs), api) },
             .{ .name = "ricursive_cuda", .module = @import("ricursive_cuda.zig").module(b, target, optimize, cuda, core, lanes) },
             .{ .name = "ernie5_5_cuda", .module = @import("ernie5_5_cuda.zig").served(b, target, optimize, cuda, core, lanes, api, @import("tp.zig").moduleWith(b, target, optimize, cuda, verbs)) },
