@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- glm(cuda): add opt-in TF_GLM_MULTI_FILL batched prompt passes for marked and resumed prompts (#10317, carries #8513, thanks @BadAd84)
+
 - Synthesize Tekken v15 tokenizer.json for xgrammar and add Mistral v15 tool grammar (Carries #10680) (#10710)
 
 - Fix Xcode 26.6 Metal 4 cooperative_tensor compile failure in nemochonk/dsa_nax.metal (#10708)
