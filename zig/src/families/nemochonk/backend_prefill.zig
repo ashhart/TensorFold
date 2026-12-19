@@ -8,6 +8,7 @@ const forward = @import("forward.zig");
 const layer = @import("layer.zig");
 const kernels = @import("kernels.zig");
 const backend = @import("backend.zig");
+const vision = @import("vision.zig");
 
 const Metal = backend.Metal;
 const Slot = backend.Slot;
@@ -40,6 +41,29 @@ pub fn step(ptr: *anyopaque, s: *lanes.Stream, max_rows: u32) !bool {
     const is_final = (end == s.prompt_len);
     const prompt = s.prompt();
     for (prompt[pos..end]) |id| if (id >= m.graph.c.vocab) return error.NemochonkTokenOutOfRange;
+
+    if (s.images.len > 0 and !m.slots[slot].vis_encoded) {
+        const vw = &(m.graph.model.vision orelse return error.NemochonkTextOnly);
+        const vs = &(m.vis_scratch orelse return error.NemochonkTextOnly);
+        const vemb = m.slots[slot].vis_emb orelse return error.NemochonkTextOnly;
+        try m.finishPendingDraft();
+        try vision.encodeSlotImages(
+            m.a,
+            m.queue,
+            m.k,
+            &m.graph.c,
+            vw,
+            vs,
+            vemb,
+            &m.slots[slot].vis_spans,
+            m.vis_image_tokens,
+            &m.healthy,
+            s.images,
+            s.prompt_len,
+            pos,
+        );
+        m.slots[slot].vis_encoded = true;
+    }
 
     // If resuming from a prompt-cache snapshot at `pos`, bridge MTP row `pos - 1` using saved h_last +.
     const need_bridge = m.use_mtp and pos > 0 and m.slots[slot].mtp_pos < pos;
@@ -79,7 +103,12 @@ pub fn step(ptr: *anyopaque, s: *lanes.Stream, max_rows: u32) !bool {
     try m.finishPendingDraft();
     const cb = m.queue.commandBufferUnretained();
     const enc = cb.compute(.concurrent);
-    forward.encodeTarget(&m.graph.model, m.k, &m.state, &m.scratch, enc, .{ .logits_rows = if (is_final) 1 else 0 });
+    forward.encodeTarget(&m.graph.model, m.k, &m.state, &m.scratch, enc, .{
+        .logits_rows = if (is_final) 1 else 0,
+        .vis_emb = m.slots[slot].vis_emb,
+        .vis_spans = m.slots[slot].vis_spans.items,
+        .chunk_start = pos,
+    });
     if (mtp_rows > 0) {
         layer.sync(enc);
         forward.encodeMtpEx(

@@ -8,6 +8,7 @@ const layer = @import("layer.zig");
 const layer_tree = @import("layer_tree.zig");
 const State = @import("state.zig").State;
 const Scratch = @import("round.zig").Scratch;
+const vision = @import("vision.zig");
 
 const Ref = kernels.Ref;
 const sync = layer.sync;
@@ -21,6 +22,10 @@ pub const ForwardOpts = struct {
     logits_rows: u32 = 1,
     /// Optional early stop after block index (inclusive) for layer-by-layer parity verification.
     stop_after_block: ?u32 = null,
+    /// Optional Pixtral vision embeddings and spans for prefill token scattering.
+    vis_emb: ?mtl.Buffer = null,
+    vis_spans: []const vision.VisSpan = &.{},
+    chunk_start: u32 = 0,
 };
 
 fn argmaxF32Sync(
@@ -61,9 +66,12 @@ pub fn encodeTarget(
     const wide_args = kernels.WideArgs{ .D = H, .rows = rows, .eps = c.norm_eps, .max_forget = c.max_forget };
     const is_concurrent = (e.dispatchType() == .concurrent);
 
-    // 1. Token embeddings -> 3 wide residual streams.
+    // 1. Token embeddings -> 3 wide residual streams (+ optional Pixtral vision scatter).
     k.embedWide(e, sc.ref("ids"), m.head.tok_emb, sc.ref("streams"), rows, H);
     sync(e);
+    if (opts.vis_emb) |vemb| if (opts.vis_spans.len > 0) {
+        if (vision.scatterSpans(k, e, vemb, sc.ref("streams"), opts.vis_spans, opts.chunk_start, rows, H)) sync(e);
+    };
 
     // 2. Initial wide read for block 0 (mixer + optional shortcut).
     const b0 = &m.blocks[0];

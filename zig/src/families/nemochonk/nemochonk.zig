@@ -12,6 +12,7 @@ pub const forward = @import("forward.zig");
 pub const snapshot = @import("snapshot.zig");
 pub const backend = @import("backend.zig");
 pub const backend_tree = @import("backend_tree.zig");
+pub const vision = @import("vision.zig");
 
 test {
     _ = config;

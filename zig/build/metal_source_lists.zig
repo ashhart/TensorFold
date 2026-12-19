@@ -43,6 +43,7 @@ pub const nemochonk_kernels = [_][]const u8{
     "dsa.metal",
     "dsa_nax.metal",
     "dsa_tree.metal",
+    "vision.metal",
 };
 
 /// Muse Glimmer 1.5 kernels: one metallib, sharing mg_common.h.
