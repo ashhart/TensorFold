@@ -409,6 +409,17 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const q4_route_run = b.addRunArtifact(b.addTest(.{ .root_module = q4_route_root, .filters = &.{"qwen4 route exact:"} }));
     q4_route_run.has_side_effects = true;
     b.step("test-qwen4-route-exact-contract", "Qwen4 32-lane q4_route against main's insertion sort on this GPU: ids and weights byte for byte").dependOn(&q4_route_run.step);
+    const q4_wide_paired_root = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/metal_weight_only_wide_paired.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{
+        .{ .name = "metal", .module = metal_mod },
+        .{ .name = "tensorfold", .module = engine },
+        .{ .name = "kernel_sources", .module = sources },
+        .{ .name = "contract", .module = module(b, target, optimize) },
+    } });
+    const q4_wide_paired = b.addTest(.{ .root_module = q4_wide_paired_root, .filters = &.{"qwen4 wide paired:"} });
+    b.step("compile-qwen4-wide-paired", "Compile paired Metal wide vs scalar weight-only projection test without running a GPU").dependOn(&q4_wide_paired.step);
+    const q4_wide_paired_run = b.addRunArtifact(q4_wide_paired);
+    q4_wide_paired_run.has_side_effects = true;
+    b.step("test-qwen4-wide-paired", "Paired wide vs scalar Metal weight-only projection bytes across Qwen4 geometry and edges on this GPU").dependOn(&q4_wide_paired_run.step);
     const ling_kda_gpu = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/ling_kda_gpu.zig"),
         .target = target,

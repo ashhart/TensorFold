@@ -102,6 +102,7 @@ pub const quant = @import("core/quant/quant.zig");
 pub const exl3_format = @import("core/exl3_format.zig");
 pub const exl3_ngram = @import("core/exl3_ngram.zig");
 pub const exl3_load = @import("core/exl3_load.zig");
+pub const exl3_fast_dispatch = @import("core/exl3_fast_dispatch.zig");
 pub const exl3_projection = @import("core/exl3_projection.zig");
 pub const exl3_fast = @import("core/exl3_fast.zig");
 pub const exl3_fast_decode = @import("core/exl3_fast_decode.zig");

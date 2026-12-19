@@ -68,3 +68,5 @@ zig/src/families/qwen4/metal_gpu.zig	148db2092290de88319fe82f0d2f2ef6d703a9dca41
 zig/src/platform/environment.zig	3b7b8120df428cd85856c5814f99df51a71a90a0a2dadf7f5f28085e5e7eb593	0	#7816 refuses blank TF_QWEN4_FAST_PROJ, #10113 clarifies GB10 auto BF16 doc, and appends environment_nemochonk.zig rules without touching raw gradient-serving.tsv pins
 zig/src/cuda/module.zig	e1b877440e70cdd59eac888898f086a1555682556e06105721ae93ddbe413fd2	0	#10113: additive Module.optionalFunction lookup for exact-order BF16 projection images
 zig/src/platform/environment_valid_cases.zig	5dd5cdeafb63912858f1939a5e185d9e64abf203111d2f5dadc9a5fb9d384645	0	appends environment_nemochonk.zig valid cases without touching raw gradient-serving.tsv pins
+zig/src/platform/environment_test.zig	f969c9da4a6789c1cd3b404fcc3b94bc1fd3507940c1962e5371b3ee578cb51f	0	#7773: TF_QWEN4_METAL_PROJECTION={scalar,wide,auto} strict env coverage (unset/blank keeps wide)
+zig/src/core/weight_only_wide_metal_impl.zig	dfc48b966325b6faf37b1b8d81b19b68962700029d40758f223d68ffff295f63	0	#7773: resolveBody preserves unset/blank wide default; explicit auto picks Ultra wide vs non-Ultra scalar (arithmetic unchanged)
