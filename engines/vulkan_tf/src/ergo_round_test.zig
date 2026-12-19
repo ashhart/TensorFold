@@ -5,6 +5,7 @@ const k = @import("kernels_ergo.zig");
 const shared = @import("kernels_ops.zig");
 const phase = @import("ergo_rope64.zig");
 const weight_loader = @import("weights.zig");
+const spv = @import("spv.zig");
 const t = std.testing;
 
 test "Ergo round: FP32 coefficients from FP64 trig precede BF16 rotated QK" {
@@ -111,6 +112,7 @@ test "Ergo round: router epsilon is added to the denominator" {
 
 fn record(name: []const u8, words: []u32) !void {
     defer t.allocator.free(words);
+    try spv.validateModule(words);
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(std.mem.sliceAsBytes(words), &digest, .{});
     std.debug.print("SHADER {s} words={d} sha={s}\n", .{ name, words.len, std.fmt.bytesToHex(digest, .lower) });
