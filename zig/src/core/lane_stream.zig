@@ -135,6 +135,7 @@ pub fn open(h: *LaneHost, job: *Job) bool {
         .key = if (memory_active) &.{} else r.cache_key,
         .cache_salt = r.cacheSalt(),
         .memory_active = memory_active,
+        .inject = r.inject,
     }) catch {
         freeProposer(h, job);
         recalls.release(job);

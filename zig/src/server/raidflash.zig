@@ -1,7 +1,8 @@
 //! In-engine RAIDFLASH occupancy packer for TensorFold 1.4.2 (DeepSeek-V4.1 port).
 //! Seed, sister lanes, judge and concat are engine.submit in this process (shared GPU/KV).
 //! HTTP is only the client door: POST /v1/raidflash/complete and GET /health.raidflash.
-//! Chat /v1/chat/completions stays k=1. No /reason, inject, ForceHub, or sister HTTP.
+//! Chat /v1/chat/completions stays k=1. No /reason or sister HTTP.
+//! STREAM-1 (P1b v2): inject_queue + ForceHub + POST /v1/raidflash/inject (cross-lane forcing).
 //! 1.4.2 has no tfkv.zig: the health block reports seats and k_codo only.
 const std = @import("std");
 const json = @import("json");
@@ -11,6 +12,7 @@ const routes = @import("routes.zig");
 const chat = @import("chat.zig");
 const messages = @import("messages.zig");
 const openai = @import("openai.zig");
+const inject_queue = @import("inject_queue.zig");
 const occupancy = @import("engine_api").occupancy;
 const clock = @import("clock.zig");
 const Server = @import("server.zig").Server;
@@ -142,6 +144,218 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator) void {
         return routes.sendValue(conn, a, cx.status(), openai.wrapError(a, err) catch return);
     };
     routes.sendValue(conn, a, 200, out);
+}
+
+// ======================================================================
+// STREAM-1 (P1b v2): cross-lane inject / ForceHub.
+// Cuando /complete corre con raid k>=3 y "sync":"force", un ForceHub reparte
+// el digest de la lane que termina (su conclusion, 160 bytes) como tokens
+// forzados en las colas de las demas lanes vivas (el engine las drena en
+// forcedNext -> s.force). POST /v1/raidflash/inject permite a un cliente
+// empujar tokens a una lane concreta de un job vivo (job_id que devuelve /complete).
+// ======================================================================
+
+pub const ForceStats = struct { digests_injected: usize = 0, tokens_forced: usize = 0 };
+
+fn encodeServer(ctx: *anyopaque, a: Allocator, text: []const u8) ?[]u32 {
+    const srv: *Server = @ptrCast(@alignCast(ctx));
+    return srv.text.encode(a, text, false) catch null;
+}
+
+const ForceHub = struct {
+    const max_inject = 64;
+    io: std.Io,
+    gpa: Allocator,
+    n: usize,
+    queues: []inject_queue.InjectQueue,
+    done: []std.atomic.Value(bool),
+    encode: *const fn (*anyopaque, Allocator, []const u8) ?[]u32,
+    encode_ctx: *anyopaque,
+    digests: std.atomic.Value(usize) = .init(0),
+    tokens_forced: std.atomic.Value(usize) = .init(0),
+
+    fn init(
+        io: std.Io,
+        gpa: Allocator,
+        n: usize,
+        encode: *const fn (*anyopaque, Allocator, []const u8) ?[]u32,
+        encode_ctx: *anyopaque,
+    ) !ForceHub {
+        const queues = try gpa.alloc(inject_queue.InjectQueue, n);
+        errdefer gpa.free(queues);
+        const done = try gpa.alloc(std.atomic.Value(bool), n);
+        errdefer gpa.free(done);
+        for (queues) |*q| q.* = inject_queue.InjectQueue.init(io, gpa);
+        for (done) |*d| d.* = .init(false);
+        return .{
+            .io = io,
+            .gpa = gpa,
+            .n = n,
+            .queues = queues,
+            .done = done,
+            .encode = encode,
+            .encode_ctx = encode_ctx,
+        };
+    }
+
+    fn deinit(self: *ForceHub) void {
+        for (self.queues) |*q| q.deinit();
+        self.gpa.free(self.queues);
+        self.gpa.free(self.done);
+    }
+
+    fn stats(self: *ForceHub) ForceStats {
+        return .{
+            .digests_injected = self.digests.load(.monotonic),
+            .tokens_forced = self.tokens_forced.load(.monotonic),
+        };
+    }
+
+    fn publish(self: *ForceHub, lane_idx: usize, text: []const u8) void {
+        if (text.len == 0 or lane_idx >= self.n) return;
+        self.done[lane_idx].store(true, .release);
+        var tmp = std.heap.ArenaAllocator.init(self.gpa);
+        defer tmp.deinit();
+        const ta = tmp.allocator();
+        const body = utf8Floor(text, 160);
+        const note = std.fmt.allocPrint(ta, "\n<<{d}/{d} {s}>>\n", .{ lane_idx + 1, self.n, body }) catch return;
+        const ids = self.encode(self.encode_ctx, ta, note) orelse return;
+        const cap = @min(ids.len, max_inject);
+        if (cap == 0) return;
+        const slice = ids[0..cap];
+        _ = self.digests.fetchAdd(1, .monotonic);
+        for (self.queues, 0..) |*q, j| {
+            if (j == lane_idx) continue;
+            if (self.done[j].load(.acquire)) continue;
+            q.push(slice, lane_idx) catch continue;
+            _ = self.tokens_forced.fetchAdd(slice.len, .monotonic);
+        }
+    }
+};
+
+const LiveJobs = struct {
+    mutex: std.Io.Mutex = .init,
+    io: std.Io = undefined,
+    gpa: Allocator = undefined,
+    ready: bool = false,
+    items: std.ArrayList(Item) = .empty,
+
+    const Item = struct { job_id: u64, qs: []*inject_queue.InjectQueue };
+
+    fn attach(self: *LiveJobs, io: std.Io, gpa: Allocator) void {
+        if (self.ready) return;
+        self.io = io;
+        self.gpa = gpa;
+        self.ready = true;
+    }
+
+    fn register(self: *LiveJobs, job_id: u64, queues: []inject_queue.InjectQueue) void {
+        if (!self.ready) return;
+        const qs = self.gpa.alloc(*inject_queue.InjectQueue, queues.len) catch return;
+        for (queues, qs) |*q, *d| d.* = q;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        var i: usize = 0;
+        while (i < self.items.items.len) {
+            if (self.items.items[i].job_id == job_id) {
+                self.gpa.free(self.items.items[i].qs);
+                _ = self.items.orderedRemove(i);
+            } else i += 1;
+        }
+        self.items.append(self.gpa, .{ .job_id = job_id, .qs = qs }) catch {
+            self.gpa.free(qs);
+        };
+    }
+
+    fn unregister(self: *LiveJobs, job_id: u64) void {
+        if (!self.ready) return;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        var i: usize = 0;
+        while (i < self.items.items.len) {
+            if (self.items.items[i].job_id == job_id) {
+                self.gpa.free(self.items.items[i].qs);
+                _ = self.items.orderedRemove(i);
+            } else i += 1;
+        }
+    }
+
+    fn push(self: *LiveJobs, job_id: u64, lane: usize, tokens: []const u32) error{ NotFound, Canceled }!usize {
+        if (!self.ready) return error.NotFound;
+        self.mutex.lock(self.io) catch return error.Canceled;
+        defer self.mutex.unlock(self.io);
+        for (self.items.items) |it| {
+            if (it.job_id != job_id) continue;
+            if (lane >= it.qs.len) return error.NotFound;
+            it.qs[lane].push(tokens, lane) catch return error.Canceled;
+            return tokens.len;
+        }
+        return error.NotFound;
+    }
+};
+
+var live_jobs: LiveJobs = .{};
+
+pub fn isInjectRoute(route: []const u8) bool {
+    return std.mem.eql(u8, route, "/v1/raidflash/inject") or std.mem.endsWith(u8, route, "/raidflash/inject");
+}
+
+fn jsonInjectOk(a: Allocator, job_id: u64, lane: i64, n: usize) !Value {
+    const o = try json.newObject(a);
+    try o.put(a, "ok", .{ .bool = true });
+    try o.put(a, "job_id", try json.intValue(a, job_id));
+    try o.put(a, "lane", try json.intValue(a, @as(u64, @intCast(lane))));
+    try o.put(a, "injected", try json.intValue(a, n));
+    return .{ .object = o };
+}
+
+pub fn postInject(srv: *Server, conn: *Conn, a: Allocator) void {
+    var cx: Cx = .{ .a = a };
+    const body = http_body.readJson(conn, &cx) catch {
+        const err = openai.errorBody(a, &cx, "document") catch return;
+        return routes.sendValue(conn, a, cx.status(), openai.wrapError(a, err) catch return);
+    };
+    const rf = body.get("raidflash") orelse body;
+    const job_id: u64 = @intCast(@max(@as(i64, 0), intOr(rf, "job_id", intOr(body, "job_id", 0))));
+    const lane_i = intOr(rf, "lane", intOr(body, "lane", 1));
+    if (job_id == 0 or lane_i < 1) {
+        cx.message = "raidflash inject: job_id and lane>=1 required";
+        const err = openai.errorBody(a, &cx, "document") catch return;
+        return routes.sendValue(conn, a, 400, openai.wrapError(a, err) catch return);
+    }
+    const lane: usize = @intCast(lane_i - 1);
+    var ids: []u32 = &.{};
+    if (rf.get("tokens") orelse body.get("tokens")) |tv| {
+        if (tv == .array and tv.array.len > 0) {
+            ids = a.alloc(u32, tv.array.len) catch return;
+            for (tv.array, ids) |item, *slot| slot.* = @intCast(@max(@as(i64, 0), item.int64() orelse 0));
+        }
+    }
+    if (ids.len == 0) {
+        const text = rf.strField("tokens_text") orelse body.strField("tokens_text") orelse "";
+        if (text.len == 0) {
+            cx.message = "raidflash inject: tokens or tokens_text required";
+            const err = openai.errorBody(a, &cx, "document") catch return;
+            return routes.sendValue(conn, a, 400, openai.wrapError(a, err) catch return);
+        }
+        ids = srv.text.encode(a, text, false) catch {
+            cx.message = "raidflash inject: tokenizer failed";
+            const err = openai.errorBody(a, &cx, "document") catch return;
+            return routes.sendValue(conn, a, 400, openai.wrapError(a, err) catch return);
+        };
+    }
+    if (ids.len > ForceHub.max_inject) ids = ids[0..ForceHub.max_inject];
+    const n = live_jobs.push(job_id, lane, ids) catch |e| {
+        if (e == error.NotFound) {
+            const body404 = std.fmt.allocPrint(a, "{{\"error\":{{\"message\":\"raidflash inject: no live job\"}}}}", .{}) catch return;
+            return conn.sendJson(404, body404);
+        }
+        cx.message = "raidflash inject failed";
+        const err = openai.errorBody(a, &cx, "document") catch return;
+        return routes.sendValue(conn, a, 500, openai.wrapError(a, err) catch return);
+    };
+    const ok = jsonInjectOk(a, job_id, lane_i, n) catch return;
+    routes.sendValue(conn, a, 200, ok);
 }
 
 const LaneOut = struct {
@@ -300,7 +514,7 @@ fn prepareAligned(srv: *Server, cx: *Cx, input: chat.Input, gone: Cancel) chat.F
     }
 }
 
-fn oneLane(srv: *Server, cx: *Cx, sys: ?[]const u8, text: []const u8, max_tokens: u32, thinking: bool, gone: Cancel) error{ Refused, OutOfMemory, Failed, Cancelled }!LaneOut {
+fn oneLane(srv: *Server, cx: *Cx, sys: ?[]const u8, text: []const u8, max_tokens: u32, thinking: bool, gone: Cancel, inject: ?*anyopaque) error{ Refused, OutOfMemory, Failed, Cancelled }!LaneOut {
     const a = cx.a;
     const user = try json.newObject(a);
     try user.put(a, "role", .{ .string = "user" });
@@ -326,6 +540,7 @@ fn oneLane(srv: *Server, cx: *Cx, sys: ?[]const u8, text: []const u8, max_tokens
         .temperature = 0,
         .fields = .{ .object = fields },
         .own = true,
+        .inject = inject,
     };
     const prepared = prepareAligned(srv, cx, input, gone) catch |e| {
         if (e == error.Cancelled) return error.Cancelled;
@@ -354,6 +569,9 @@ const Worker = struct {
     text: []const u8,
     max_tokens: u32,
     gone: Cancel,
+    inject: ?*anyopaque = null,
+    hub: ?*ForceHub = null,
+    hub_idx: usize = 0,
     out: ?LaneOut = null,
     err: bool = false,
     cancelled: bool = false,
@@ -362,11 +580,12 @@ const Worker = struct {
         var arena = std.heap.ArenaAllocator.init(self.srv.gpa);
         defer arena.deinit();
         var cx: Cx = .{ .a = arena.allocator() };
-        const got = oneLane(self.srv, &cx, self.sys, self.text, self.max_tokens, false, self.gone) catch |e| {
+        const got = oneLane(self.srv, &cx, self.sys, self.text, self.max_tokens, false, self.gone, self.inject) catch |e| {
             self.cancelled = e == error.Cancelled;
             self.err = true;
             return;
         };
+        if (self.hub) |h| h.publish(self.hub_idx, got.content);
         const c = self.srv.gpa.dupe(u8, got.content) catch {
             self.err = true;
             return;
@@ -384,9 +603,24 @@ const Worker = struct {
 };
 
 /// sys and prompts stay on the request arena; workers join before that arena dies.
-fn parallelLanes(srv: *Server, a: Allocator, sys: []const u8, prompts: []const []const u8, max_tokens: u32, gone: Cancel) error{ OutOfMemory, Failed, Cancelled }![]LaneOut {
+fn parallelLanes(srv: *Server, a: Allocator, sys: []const u8, prompts: []const []const u8, max_tokens: u32, gone: Cancel, job_id: u64, force: bool, force_stats: *ForceStats) error{ OutOfMemory, Failed, Cancelled }![]LaneOut {
     const n = prompts.len;
     if (n == 0) return &.{};
+    var hub_storage: ForceHub = undefined;
+    var hub: ?*ForceHub = null;
+    if (force and n >= 2) {
+        hub_storage = try ForceHub.init(srv.io, srv.gpa, n, encodeServer, @ptrCast(@alignCast(srv)));
+        hub = &hub_storage;
+        live_jobs.attach(srv.io, srv.gpa);
+        live_jobs.register(job_id, hub_storage.queues);
+    }
+    defer if (hub) |h| {
+        live_jobs.unregister(job_id);
+        const st = h.stats();
+        force_stats.digests_injected += st.digests_injected;
+        force_stats.tokens_forced += st.tokens_forced;
+        h.deinit();
+    };
     const workers = try a.alloc(Worker, n);
     const threads = try a.alloc(std.Thread, n);
     var spawned: usize = 0;
@@ -398,8 +632,17 @@ fn parallelLanes(srv: *Server, a: Allocator, sys: []const u8, prompts: []const [
             if (w.out) |o| srv.gpa.free(o.content);
         }
     }
-    for (workers, threads, prompts) |*w, *th, prompt| {
-        w.* = .{ .srv = srv, .sys = sys, .text = prompt, .max_tokens = max_tokens, .gone = gone };
+    for (workers, threads, prompts, 0..) |*w, *th, prompt, wi| {
+        w.* = .{
+            .srv = srv,
+            .sys = sys,
+            .text = prompt,
+            .max_tokens = max_tokens,
+            .gone = gone,
+            .inject = if (hub) |h| @ptrCast(&h.queues[wi]) else null,
+            .hub = hub,
+            .hub_idx = wi,
+        };
         th.* = std.Thread.spawn(.{ .stack_size = 8 << 20 }, Worker.run, .{w}) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.Failed;
         spawned += 1;
     }
@@ -510,9 +753,15 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
     var sisters: []LaneOut = &.{};
     var merged: []const u8 = "";
     var judged = false;
+    // STREAM-1: job_id estable (document ^ k ^ n_sec) para el hub de force y /v1/raidflash/inject.
+    var job_id: u64 = std.hash.Wyhash.hash(0x72616964, document) ^ (@as(u64, decision.k) << 32) ^ @as(u64, live.len);
+    if (intOr(rf, "job_id", 0) > 0) job_id = @intCast(intOr(rf, "job_id", 0));
+    const sync_s = rf.strField("sync") orelse "";
+    const want_force = decision.raid and decision.k >= 3 and std.ascii.eqlIgnoreCase(sync_s, "force");
+    var force_stats: ForceStats = .{};
     if (!decision.raid) {
         const thinking = json.truthyField(rf, "thinking") or json.truthyField(raw, "enable_thinking");
-        const lane = oneLane(srv, cx, null, document, stripe, thinking, gone) catch |e| return propagate(cx, e, "raidflash lane failed");
+        const lane = oneLane(srv, cx, null, document, stripe, thinking, gone, null) catch |e| return propagate(cx, e, "raidflash lane failed");
         sisters = try a.alloc(LaneOut, 1);
         sisters[0] = lane;
         merged = lane.content;
@@ -525,7 +774,7 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
         // nixl: flag heredado de Qwen4; se acepta y se devuelve tal cual, sin efecto en 1.4.2.
         const skip_seed = json.truthyField(rf, "skip_seed") or json.truthyField(raw, "skip_seed");
         if (decision.seed_tokens > 0 and !skip_seed) {
-            seed = oneLane(srv, cx, sys, "Prepara el ENCARGO. No escribas secciones.", decision.seed_tokens, false, gone) catch |e| return propagate(cx, e, "raidflash seed failed");
+            seed = oneLane(srv, cx, sys, "Prepara el ENCARGO. No escribas secciones.", decision.seed_tokens, false, gone, null) catch |e| return propagate(cx, e, "raidflash seed failed");
         }
         const n_sec: u32 = prefixBytes(live.len);
         const width = @max(decision.k, 1);
@@ -539,7 +788,7 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
             for (prompts, chunk, 0..) |*slot, sec, i| {
                 slot.* = try sisterPrompt(a, offset + @as(u32, @intCast(i)), n_sec, sec);
             }
-            try bag.appendSlice(a, try parallelLanes(srv, a, sys, prompts, stripe, gone));
+            try bag.appendSlice(a, try parallelLanes(srv, a, sys, prompts, stripe, gone, job_id, want_force, &force_stats));
             offset = end;
         }
         sisters = bag.items;
@@ -549,7 +798,7 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
         merged = try std.mem.join(a, "\n\n", texts.items);
         if (needsJudge(decision.why)) {
             const jp = try judgePrompt(a, decision.why, live, sisters);
-            const judge = oneLane(srv, cx, sys, jp, stripe, false, gone) catch |e| return propagate(cx, e, "raidflash judge failed");
+            const judge = oneLane(srv, cx, sys, jp, stripe, false, gone, null) catch |e| return propagate(cx, e, "raidflash judge failed");
             seed.prompt_tokens += judge.prompt_tokens;
             seed.cached_tokens += judge.cached_tokens;
             seed.completion_tokens += judge.completion_tokens;
@@ -559,7 +808,7 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
     }
     const skip_seed = json.truthyField(rf, "skip_seed") or json.truthyField(raw, "skip_seed");
     const nixl = json.truthyField(rf, "nixl") or json.truthyField(raw, "nixl");
-    return finish(srv, a, raw, decision, kind, live, seed, sisters, merged, judged, t0, skip_seed, nixl, lease.n_users, lease.user_index);
+    return finish(srv, a, raw, decision, kind, live, seed, sisters, merged, judged, t0, skip_seed, nixl, lease.n_users, lease.user_index, job_id, force_stats);
 }
 
 fn finish(
@@ -578,6 +827,8 @@ fn finish(
     nixl: bool,
     n_users: u32,
     user_index: u32,
+    job_id: u64,
+    force_stats: ForceStats,
 ) Allocator.Error!Value {
     var prompt_tokens: usize = seed.prompt_tokens;
     var completion_tokens: usize = seed.completion_tokens;
@@ -619,6 +870,9 @@ fn finish(
     try block.put(a, "k", try json.intValue(a, decision.k));
     try block.put(a, "n_sections", try json.intValue(a, live.len));
     try block.put(a, "waves", try json.intValue(a, waves));
+    try block.put(a, "job_id", try json.intValue(a, job_id));
+    try block.put(a, "force_digests", try json.intValue(a, force_stats.digests_injected));
+    try block.put(a, "force_tokens", try json.intValue(a, force_stats.tokens_forced));
     try block.put(a, "mode", .{ .string = if (decision.raid) "raid" else "vanilla" });
     try block.put(a, "why", .{ .string = decision.why });
     try block.put(a, "kind", .{ .string = kind });
@@ -657,4 +911,70 @@ fn finish(
     try o.put(a, "usage", .{ .object = usage });
     try o.put(a, "raidflash", .{ .object = block });
     return .{ .object = o };
+}
+
+fn encodeBytes(_: *anyopaque, a: Allocator, text: []const u8) ?[]u32 {
+    const out = a.alloc(u32, text.len) catch return null;
+    for (text, out) |c, *slot| slot.* = c;
+    return out;
+}
+
+test "RAIDFLASH ForceHub: publish inyecta en vivas y salta las ya cerradas" {
+    const a = std.testing.allocator;
+    var dummy: u8 = 0;
+    var hub = try ForceHub.init(std.testing.io, a, 3, encodeBytes, @ptrCast(&dummy));
+    defer hub.deinit();
+
+    hub.publish(0, "alpha");
+    try std.testing.expect(!hub.queues[0].hasPending());
+    try std.testing.expect(hub.queues[1].hasPending());
+    try std.testing.expect(hub.queues[2].hasPending());
+    const st0 = hub.stats();
+    try std.testing.expectEqual(@as(usize, 1), st0.digests_injected);
+    try std.testing.expect(st0.tokens_forced > 0);
+
+    var drained: std.ArrayList(u32) = .empty;
+    defer drained.deinit(a);
+    try std.testing.expect(hub.queues[1].drain(a, &drained));
+    try std.testing.expect(std.mem.indexOf(u32, drained.items, &[_]u32{ 'a', 'l', 'p', 'h', 'a' }) != null);
+    try std.testing.expect(hub.queues[2].drain(a, &drained));
+
+    hub.publish(2, "beta");
+    try std.testing.expect(hub.queues[1].hasPending());
+    try std.testing.expect(!hub.queues[0].hasPending());
+    try std.testing.expect(!hub.queues[2].hasPending());
+
+    hub.publish(1, "gamma");
+    try std.testing.expect(!hub.queues[0].hasPending());
+    try std.testing.expect(!hub.queues[2].hasPending());
+    const st1 = hub.stats();
+    try std.testing.expectEqual(@as(usize, 3), st1.digests_injected);
+}
+
+test "RAIDFLASH LiveJobs: push a lane viva, NotFound si el job ya no esta" {
+    const a = std.testing.allocator;
+    var live: LiveJobs = .{};
+    live.attach(std.testing.io, a);
+    defer live.items.deinit(a);
+    const qs = try a.alloc(inject_queue.InjectQueue, 2);
+    defer a.free(qs);
+    for (qs) |*q| q.* = inject_queue.InjectQueue.init(std.testing.io, a);
+    defer for (qs) |*q| q.deinit();
+
+    live.register(42, qs);
+    defer live.unregister(42);
+    try std.testing.expectEqual(@as(usize, 2), try live.push(42, 1, &.{ 9, 8 }));
+    try std.testing.expect(qs[1].hasPending());
+    try std.testing.expect(!qs[0].hasPending());
+    try std.testing.expectError(error.NotFound, live.push(99, 0, &.{1}));
+    try std.testing.expectError(error.NotFound, live.push(42, 9, &.{1}));
+    live.unregister(42);
+    try std.testing.expectError(error.NotFound, live.push(42, 1, &.{1}));
+}
+
+test "RAIDFLASH isInjectRoute: complete no, inject si" {
+    try std.testing.expect(isInjectRoute("/v1/raidflash/inject"));
+    try std.testing.expect(isInjectRoute("/raidflash/inject"));
+    try std.testing.expect(!isInjectRoute("/v1/raidflash/complete"));
+    try std.testing.expect(!isInjectRoute("/v1/chat/completions"));
 }

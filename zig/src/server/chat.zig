@@ -36,6 +36,8 @@ pub const Input = struct {
     trace: ?*@import("request_trace.zig").Trace = null, // the request's journal records; null when the journal is off
     /// The server's own request (a compaction summary, a lesson's wordings): it never takes --instruct-sampling's set.
     own: bool = false,
+    /// P1b v2: the server's injection queue for this request (raidflash cross-branch mid-flight); null: none.
+    inject: ?*anyopaque = null,
     messages: Value = .{ .array = &.{} },
     tools: []const Value = &.{},
     prompt: ?Prompt = null,
@@ -388,6 +390,7 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
         .rewind_len = @intCast(rendered.rewind_len),
         .user_end = @intCast(rendered.user_end),
         .shared_prefixes = shared.items,
+        .inject = input.inject,
         .message_starts = rendered.message_starts,
         // a cut before the conversation's own text: fresh sessions resume their whole harness
         .chunks = try srv.chunks.request(a, rendered.ids, system_len),

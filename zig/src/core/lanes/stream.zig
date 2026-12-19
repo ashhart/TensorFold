@@ -157,6 +157,7 @@ pub const Spec = struct {
     key: []const u32 = &.{},
     cache_salt: ?u64 = null, // effective cache key and its exact optional salt
     memory_active: bool = false, // Folded Memory Weights v3 state injected as virtual prefix
+    inject: ?*anyopaque = null, // P1b v2: the server's InjectQueue (cross-branch mid-flight)
 };
 pub const Stream = struct {
     embedding: ?@import("embedding.zig").Batch = null,
@@ -217,6 +218,7 @@ pub const Stream = struct {
     context: std.ArrayList(u32) = .empty,
     pending: ?u32 = null,
     force: std.ArrayList(u32) = .empty,
+    inject: ?*anyopaque = null, // P1b v2: the server's injection queue for this stream (null: none)
     cache_len: u64 = 0,
     finished: bool = false,
     reason: Reason = .none,
@@ -308,6 +310,7 @@ pub const Stream = struct {
             .key = spec.key,
             .cache_salt = spec.cache_salt,
             .memory_active = spec.memory_active,
+            .inject = spec.inject,
         };
         // under a grammar a forced close ends at the think end: the grammar takes the reply from the next token
         if (spec.grammar) |g| if (g.after) |end| if (std.mem.indexOfScalar(u32, s.think_close, end)) |at| {

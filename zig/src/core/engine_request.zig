@@ -40,6 +40,7 @@ pub const Request = struct {
     /// Prompt prefix lengths worth keeping for a later turn: the rendered history, then shared system blocks.
     history_len: u32 = 0,
     shared_prefixes: []const u32 = &.{},
+    inject: ?*anyopaque = null, // P1b v2: server's InjectQueue for this request (cross-branch mid-flight)
     /// Where the latest user message's text starts: a state kept before it lets an edit of that turn resume (0: none).
     rewind_len: u32 = 0,
     /// End of the latest user message in this prompt (0: unknown); background reply passes leave it unknown.
