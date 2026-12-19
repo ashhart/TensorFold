@@ -45,6 +45,17 @@ pub const nemochonk_kernels = [_][]const u8{
     "dsa_tree.metal",
 };
 
+/// Muse Glimmer 1.5 kernels: one metallib, sharing mg_common.h.
+pub const muse_glimmer_dir = "zig/kernels/metal/muse_glimmer";
+pub const muse_glimmer_headers = [_][]const u8{"mg_common.h"};
+pub const muse_glimmer_kernels = [_][]const u8{
+    "mg_dense.metal",
+    "mg_ops.metal",
+    "mg_attn.metal",
+    "mg_dflash2.metal",
+    "mg_vision.metal",
+};
+
 /// Packed Nemotron kernels for compilers refusing uint4b_format (one AOT unit and its templates).
 pub const nemotron_packed = [_][]const u8{
     "zig/kernels/metal/nemotron/coop_packed.metal",
