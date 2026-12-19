@@ -86,7 +86,7 @@ pub const VideoOffer = struct {
     /// The tokens around each group's image tokens; the group's time follows as text.
     group_open: u32,
     group_close: u32,
-    /// When set, `group_open` opens the whole video, `group_separator` separates consecutive groups, and `group_close` closes the video (Muse Glimmer).
+    /// When set, `group_open`/`group_close` wrap the video with `group_separator` between groups.
     group_separator: ?u32 = null,
     time_first: ?u32 = null, // Qwen video groups place the timestamp before the rows marked by this token
     /// The groups take the place of the template's own group_open and group_close around the video token.

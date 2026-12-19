@@ -53,6 +53,7 @@ pub const Config = struct {
             .object => |obj| obj,
             else => return error.BadConfig,
         } else top;
+        if (text_obj.get("quantization_config") != null) return error.UnsupportedQuantization;
 
         if (boolean(text_obj, "attention_bias") or boolean(text_obj, "tie_word_embeddings")) {
             return error.UnsupportedConfig;

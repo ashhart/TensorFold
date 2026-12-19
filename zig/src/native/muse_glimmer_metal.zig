@@ -194,6 +194,9 @@ pub fn refusal(o: api.Open) ?[]const u8 {
     const count = requestedLanes(o);
     if (count == 0 or count > 8) return "Muse Glimmer 1.5: --parallel must be 1 through 8";
     if (o.keep) |n| if (n < 0) return "Muse Glimmer 1.5: --checkpoint-slots must be nonnegative";
+    if (o.kv8) return "Muse Glimmer 1.5: --kv8 is unsupported; Metal serving uses exact BF16 KV only";
+    if (o.precision != null) return "Muse Glimmer 1.5: --precision is unsupported; Metal serving uses exact BF16 only";
+    if (o.speed_up != null) return "Muse Glimmer 1.5: --speed-up is unsupported on this native Metal adapter";
     if (o.prompt_cache_gib) |n| if (!std.math.isFinite(n) or n < 0 or n > 1024)
         return "Muse Glimmer 1.5: --prompt-cache-gib must be a finite budget from 0 through 1024";
     return null;
@@ -238,6 +241,15 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         const load_pool = mtl.objc.Pool.push();
         defer load_pool.pop();
         h.shards = try family.shards.Shards.openOpts(gpa, io, gpu.device, o.dir, load_vision);
+        try checkMemoryFit(
+            h.shards.?.cfg,
+            h.shards.?.totalMappedBytes(),
+            streams,
+            @intCast(capacity),
+            gpu.device.maxBufferLength(),
+            gpu.device.maxWorkingSet(),
+            problem,
+        );
         h.model = try family.weights.Model.load(gpa, h.shards.?.cfg, h.shards.?.source());
         if (load_vision) {
             const vt = try gpa.create(family.vision.VisionTower);
@@ -376,6 +388,68 @@ fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.ContextFull => "Muse Glimmer 1.5: sequence length exceeds configured --context",
         error.UnsupportedQuantization => "Muse Glimmer 1.5: this Metal engine serves BF16 checkpoints only",
         error.NotDFlash2 => "Muse Glimmer 1.5: --drafter must be a DFlash2DraftModel checkpoint (e.g. Muse-Glimmer-1.5-30B-assistant)",
+        error.MuseGlimmerMemoryLimit => "Muse Glimmer 1.5: checkpoint weights plus requested --context KV exceed Metal memory limits",
         else => null,
     };
+}
+
+pub fn checkMemoryFit(
+    c: family.config.Config,
+    mapped_weights: u64,
+    streams: u32,
+    max_ctx: u32,
+    max_buf: u64,
+    max_ws: u64,
+    problem: *[]const u8,
+) !void {
+    const ring_size = family.state.State.ringSizeFor(c, family.backend.gpu_rows);
+    const kv_row: u64 = @as(u64, c.n_kv) * c.head_dim * 2;
+    const full_buf: u64 = @as(u64, streams) * max_ctx * kv_row;
+    const slide_buf: u64 = @as(u64, streams) * ring_size * kv_row;
+    if (max_buf > 0 and (full_buf > max_buf or slide_buf > max_buf)) {
+        problem.* = "Muse Glimmer 1.5: requested --context and --parallel exceed Metal maxBufferLength";
+        return error.MuseGlimmerMemoryLimit;
+    }
+    const kv_total: u64 = @as(u64, streams) * family.state.State.kvBytesPerStream(c, max_ctx, ring_size);
+    if (max_ws > 0 and mapped_weights + kv_total > max_ws) {
+        problem.* = "Muse Glimmer 1.5: weights plus requested --context KV exceed Metal recommendedMaxWorkingSetSize";
+        return error.MuseGlimmerMemoryLimit;
+    }
+}
+
+test "muse_glimmer_metal refusal rejects lossy kv8, precision, speed_up, and bad flags" {
+    const base = api.Open{ .dir = "d", .model_type = "muse_glimmer" };
+    try std.testing.expect(refusal(base) == null);
+    var bad = base;
+    bad.kv8 = true;
+    try std.testing.expect(refusal(bad) != null);
+    bad = base;
+    bad.precision = .full;
+    try std.testing.expect(refusal(bad) != null);
+    bad = base;
+    bad.speed_up = "fast";
+    try std.testing.expect(refusal(bad) != null);
+    bad = base;
+    bad.tp = 2;
+    try std.testing.expect(refusal(bad) != null);
+    bad = base;
+    bad.lanes = 9;
+    bad.lanes_fixed = true;
+    try std.testing.expect(refusal(bad) != null);
+}
+
+test "muse_glimmer_metal checkMemoryFit rejects buffers over maxBufferLength and working set" {
+    var c = family.config.Config{
+        .layers = 52,
+        .full_count = 13,
+        .sliding_count = 39,
+        .n_kv = 2,
+        .head_dim = 128,
+        .sliding_window = 2048,
+    };
+    c.max_pos = 1_048_576;
+    var problem: []const u8 = "";
+    try checkMemoryFit(c, 60 * GiB, 1, 1_048_576, 4 * GiB, 192 * GiB, &problem);
+    try std.testing.expectError(error.MuseGlimmerMemoryLimit, checkMemoryFit(c, 60 * GiB, 1, 1_048_576, 256 << 20, 192 * GiB, &problem));
+    try std.testing.expectError(error.MuseGlimmerMemoryLimit, checkMemoryFit(c, 60 * GiB, 4, 1_048_576, 4 * GiB, 96 * GiB, &problem));
 }
