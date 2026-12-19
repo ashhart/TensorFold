@@ -97,10 +97,11 @@ fn usable(io: std.Io, candidate: []const u8, self_identity: Identity) bool {
     return !self_identity.same(identity);
 }
 
-/// Resolves `tensorfold-dsv41` next to `self_dir` first, then in non-empty `PATH` entries, avoiding self-exec.
+/// Resolves `tensorfold-dsv41` beside `self_dir`, `self_exe` realpath, then `PATH`, avoiding self-exec.
 pub fn resolveExecutable(a: Allocator, io: std.Io, self_dir: ?[]const u8, self_exe: ?[]const u8, path_env: ?[]const u8) !?[]u8 {
     if (comptime builtin.os.tag == .windows) return null;
-    const self_file = std.Io.Dir.cwd().openFile(io, self_exe orelse return null, .{ .path_only = true }) catch return null;
+    const exe = self_exe orelse return null;
+    const self_file = std.Io.Dir.cwd().openFile(io, exe, .{ .path_only = true }) catch return null;
     defer self_file.close(io);
     const stat = self_file.stat(io) catch return null;
     if (stat.kind != .file) return null;
@@ -108,6 +109,18 @@ pub fn resolveExecutable(a: Allocator, io: std.Io, self_dir: ?[]const u8, self_e
 
     if (self_dir) |d| {
         if (try tryDir(a, io, d, self_identity)) |found| return found;
+    }
+    if (std.Io.Dir.cwd().realPathFileAlloc(io, exe, a)) |real_exe| {
+        defer a.free(real_exe);
+        if (std.fs.path.dirname(real_exe)) |real_dir| {
+            const same_dir = if (self_dir) |d| std.mem.eql(u8, d, real_dir) else false;
+            if (!same_dir) {
+                if (try tryDir(a, io, real_dir, self_identity)) |found| return found;
+            }
+        }
+    } else |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {},
     }
     if (path_env) |p| {
         var it = std.mem.splitScalar(u8, p, std.fs.path.delimiter);

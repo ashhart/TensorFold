@@ -7,6 +7,8 @@ import math
 import re
 from dataclasses import asdict, dataclass
 
+from .live_hud import parse_live_hud
+from .serving_telemetry import parse_serving_telemetry, streams_from_phase_queue
 from .tier_residency import parse_tier_residency
 
 COUNTERS = ("completion_tokens_total", "decode_seconds_total", "prompt_tokens_total", "prefill_seconds_total",
@@ -47,6 +49,8 @@ class Health:
     source: str = "health"                     # "health", or "metrics" when /health is bare behind an API key
     load: dict | None = None                   # TensorFold's GET /v1/load: model, parked, lanes and the queue
     tier_residency: dict | None = None         # live VRAM/RAM/SSD expert residency and fit card when reported
+    live_hud: dict | None = None               # live split-TTFT, 3-tier residency, and exactness seal telemetry
+    serving_telemetry: dict | None = None      # speculative acceptance, prefix-cache reuse, and per-phase queue
     parked: bool = False                       # the idle unload has closed the engine; the next request reloads it
     raw: dict | None = None
     error: str | None = None
@@ -87,16 +91,19 @@ def parse_health(body: dict) -> Health:
     live = body.get("live") if isinstance(body.get("live"), dict) else None
     ctx = _num(body, "context_length", "max_model_len")
     counters = {k: value for k in COUNTERS if (value := _num(body, k)) is not None} or None
+    decode_tps = _num(live, "decode_tokens_per_second") if live else None
     return Health(ok=True, status="starting" if body.get("warming") else "running", model=body.get("model"),
                   model_ids=body.get("model_ids"), warming=bool(body.get("warming")),
                   connections=int(_num(live or {}, "connections") or _num(body, "requests_running") or 0),
                   waiting=int(_num(live or {}, "waiting") or _num(body, "requests_waiting") or 0),
-                  decode_tps=_num(live, "decode_tokens_per_second") if live else None,
+                  decode_tps=decode_tps,
                   prefill_tps=_num(live, "prefill_tokens_per_second") if live else None,
                   memory=body.get("memory") or None, context_length=int(ctx) if ctx else None,
                   counters=counters, kv_fill=kv_fill(body), streams=streams_of(body),
                   kept_prompts=int(body["kept_prompts"]) if isinstance(body.get("kept_prompts"), int) else None,
                   tier_residency=parse_tier_residency(body.get("tier_residency")),
+                  live_hud=parse_live_hud(body, decode_tps=decode_tps),
+                  serving_telemetry=parse_serving_telemetry(body),
                   raw=body)
 
 
@@ -227,3 +234,36 @@ def mark_unauthorized(h: Health, key: str) -> None:
     h.status = "unauthorized"
     h.error = ("the engine refuses the API key TensorFold Web holds" if key else
                "the engine requires an API key TensorFold Web does not have")
+
+
+def apply_metrics_supplement(h: Health, m: dict[str, float], metrics_text: str | None = None) -> None:
+    """Enrich an open /health snapshot with /metrics counters, gauges, and normalized serving telemetry."""
+    if "process_footprint_bytes" in m and not h.memory:
+        h.memory = {"footprint": int(m["process_footprint_bytes"])}
+    h.kv_fill = h.kv_fill if h.kv_fill is not None else kv_fill({}, m)
+    h.preemptions = h.preemptions if h.preemptions is not None else m.get("preemptions_total")
+    h.prompt_cache = prompt_cache_of(m)
+    h.totals = totals_of(m)
+    if m.get("mtp_drafted_total") and h.draft_acceptance is None:
+        h.draft_acceptance = min(1.0, max(0.0, m.get("mtp_accepted_total", 0.0) / m["mtp_drafted_total"]))
+    h.serving_telemetry = parse_serving_telemetry(h.raw, metrics=m, metrics_text=metrics_text, load=h.load)
+    if h.streams is None:
+        h.streams = streams_from_phase_queue(h.serving_telemetry)
+
+
+def apply_keyed_metrics(h: Health, m: dict[str, float], metrics_text: str | None = None) -> None:
+    """Populate a bare keyed /health reading from /metrics and normalized serving telemetry."""
+    h.source = "metrics"
+    found = {METRICS[k]: v for k, v in m.items() if k in METRICS}
+    h.counters = found or None
+    h.connections = int(m.get("num_requests_running", 0))
+    h.waiting = int(m.get("num_requests_waiting", 0))
+    if "process_footprint_bytes" in m:
+        h.memory = {"footprint": int(m["process_footprint_bytes"])}
+    h.kv_fill = kv_fill({}, m)
+    h.preemptions = m.get("preemptions_total")
+    h.prompt_cache = prompt_cache_of(m)
+    h.totals = totals_of(m)
+    h.serving_telemetry = parse_serving_telemetry(h.raw, metrics=m, metrics_text=metrics_text, load=h.load)
+    if h.streams is None:
+        h.streams = streams_from_phase_queue(h.serving_telemetry)

@@ -7,7 +7,6 @@ import math
 import os
 from pathlib import Path
 import random
-import statistics
 import struct
 import time
 import urllib.error
@@ -16,6 +15,52 @@ import urllib.request
 
 WORKLOAD = Path(__file__).with_name("workload.json")
 ARMS = ("default", "stock-recall", "short-recall")
+
+
+def _nonneg_int(value):
+    return type(value) is int and value >= 0
+
+
+def _nonneg_finite(value):
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
+
+
+def _pos_finite(value):
+    return _nonneg_finite(value) and value > 0
+
+
+def _finite_median(values):
+    if not values:
+        return None
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        med = ordered[mid]
+    else:
+        lo, hi = ordered[mid - 1], ordered[mid]
+        med = lo + (hi - lo) / 2
+    return med if _pos_finite(med) else None
+
+
+def _reject_nonfinite(token):
+    raise ValueError(f"nonfinite JSON constant: {token}")
+
+
+def _loads_strict(raw):
+    return json.loads(raw, parse_constant=_reject_nonfinite)
+
+
+def _optional_dict(value, label):
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"{label} must be a JSON object")
+    return value
 
 
 def http_request(url, data=None, headers=None):
@@ -63,16 +108,25 @@ def stream_case(base, model, case, limit):
             if raw == b"[DONE]":
                 done = True
                 break
-            obj = json.loads(raw)
+            obj = _loads_strict(raw)
+            if not isinstance(obj, dict):
+                raise ValueError(f"{case['id']}: SSE chunk must be a JSON object")
             if obj.get("error"):
                 raise RuntimeError(obj["error"])
-            if obj.get("usage"):
-                usage.update(obj["usage"])
-            runtime.update(obj.get("tensorfold") or obj.get("runtime") or {})
-            speculative.update(obj.get("speculative") or {})
-            for choice in obj.get("choices", []):
+            usage.update(_optional_dict(obj.get("usage"), f"{case['id']}: usage"))
+            tf_data = obj.get("tensorfold") if obj.get("tensorfold") is not None else obj.get("runtime")
+            runtime.update(_optional_dict(tf_data, f"{case['id']}: runtime"))
+            speculative.update(_optional_dict(obj.get("speculative"), f"{case['id']}: speculative"))
+            choices = obj.get("choices")
+            if choices is None:
+                choices = []
+            elif not isinstance(choices, list):
+                raise ValueError(f"{case['id']}: choices must be a list")
+            for choice in choices:
+                if not isinstance(choice, dict):
+                    raise ValueError(f"{case['id']}: choice must be a JSON object")
                 finish = choice.get("finish_reason") or finish
-                delta = choice.get("delta") or {}
+                delta = _optional_dict(choice.get("delta"), f"{case['id']}: delta")
                 if delta.get("content") or delta.get("reasoning_content") or choice.get("text"):
                     last = time.perf_counter()
                     if first is None:
@@ -81,13 +135,17 @@ def stream_case(base, model, case, limit):
     ids = runtime.get("token_ids")
     if not done or not finish or not isinstance(ids, list) or not ids:
         raise ValueError(f"{case['id']}: incomplete stream or absent token IDs")
-    count = usage["completion_tokens"]
-    if count != len(ids):
+    if not all(type(tok) is int and 0 <= tok < 2**32 for tok in ids):
+        raise ValueError(f"{case['id']}: invalid token IDs")
+    count = usage.get("completion_tokens")
+    if type(count) is not int or count != len(ids):
         raise ValueError(f"{case['id']}: completion count {count} differs from {len(ids)} IDs")
     seconds = runtime.get("seconds", runtime.get("decode_s"))
-    if not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds <= 0:
+    if not _pos_finite(seconds):
         raise ValueError(f"{case['id']}: missing server decode time")
+    proposer = _optional_dict(speculative.get("proposer"), f"{case['id']}: proposer")
     span = last - first if first is not None and last != first else None
+    wall = end - start
     return {
         "id": case["id"], "split": case["split"], "family": case["family"],
         "prompt_tokens": usage.get("prompt_tokens"), "tokens": count, "finish": finish,
@@ -95,9 +153,9 @@ def stream_case(base, model, case, limit):
         "token_ids": ids, "decode_seconds": seconds, "decode_tps": (count - 1) / seconds,
         "delivery_seconds": span, "delivery_tps": (count - 1) / span if span else None,
         "ttft_seconds": first - start if first is not None else None,
-        "end_to_end_seconds": end - start, "end_to_end_tps": count / (end - start),
+        "end_to_end_seconds": wall, "end_to_end_tps": count / wall if wall > 0 else None,
         "speculative": speculative,
-        "recall": (speculative.get("proposer") or {}).get("recall"),
+        "recall": proposer.get("recall"),
     }
 
 
@@ -105,9 +163,17 @@ SHORT_COUNTS = ("proposals", "proposed", "accepted")
 
 
 def short_delta(before, after):
-    if "short" not in before or "short" not in after:
+    if not isinstance(before, dict) or not isinstance(after, dict):
         raise ValueError("candidate needs short-mode counters from GET /v1/recall")
-    counts = {k: after["short"][k] - before["short"][k] for k in SHORT_COUNTS}
+    b_short, a_short = before.get("short"), after.get("short")
+    if not isinstance(b_short, dict) or not isinstance(a_short, dict):
+        raise ValueError("candidate needs short-mode counters from GET /v1/recall")
+    counts = {}
+    for k in SHORT_COUNTS:
+        bv, av = b_short.get(k), a_short.get(k)
+        if not _nonneg_int(bv) or not _nonneg_int(av):
+            raise ValueError("inconsistent short Recall counters")
+        counts[k] = av - bv
     if min(counts.values()) < 0 or counts["accepted"] > counts["proposed"]:
         raise ValueError("inconsistent short Recall counters")
     return counts
@@ -115,19 +181,22 @@ def short_delta(before, after):
 
 def run(args):
     source = WORKLOAD.read_bytes()
-    fixture = json.loads(source)
+    fixture = _loads_strict(source)
     cases = fixture["cases"]
     if len(set(c["id"] for c in cases)) != len(cases) or len(set(c["prompt"] for c in cases)) != len(cases):
         raise ValueError("duplicate workload IDs or prompts")
     before = record_state(args.base)
+    if not isinstance(before, dict):
+        raise ValueError("invalid Recall state response")
     training = args.command == "seed"
+    before_ids = before.get("ids")
     if training:
-        if before.get("state") != "on" or before.get("ids") != 0:
+        if before.get("state") != "on" or type(before_ids) is not int or before_ids != 0:
             raise ValueError("seeding requires an empty writable Recall record")
     elif args.arm == "default":
         if before.get("state") != "off":
             raise ValueError("default measurement requires Recall off")
-    elif before.get("state") != "read-only" or not before.get("ids"):
+    elif before.get("state") != "read-only" or type(before_ids) is not int or before_ids <= 0:
         raise ValueError("Recall measurement requires a populated read-only record")
     cases = [c for c in cases if (c["split"] == "train") == training]
     if not training:
@@ -156,34 +225,46 @@ def run(args):
         total = short_delta(before, report["after"])
         if any(total[k] != sum(r["short_recall"][k] for r in report["rows"]) for k in SHORT_COUNTS):
             raise ValueError("per-case short counters do not reconcile with the block")
-    if training and report["after"].get("ids", 0) <= 0:
+    after_ids = report["after"].get("ids") if isinstance(report["after"], dict) else None
+    if training and (type(after_ids) is not int or after_ids <= 0):
         raise ValueError("the seed run did not populate Recall")
-    if not training and report["after"].get("ids") != before.get("ids"):
+    if not training and (type(after_ids) is not type(before_ids) or after_ids != before_ids):
         raise ValueError("the evaluation modified the frozen Recall record")
     with args.out.open("x", encoding="utf-8") as out:
-        json.dump(report, out, indent=2)
+        json.dump(report, out, indent=2, allow_nan=False)
         out.write("\n")
 
 
 def compare(paths):
-    reports = [json.loads(p.read_text(encoding="utf-8")) for p in paths]
-    fixtures = {r["workload_sha256"] for r in reports}
-    models = {r["model"] for r in reports}
-    if len(fixtures) != 1 or len(models) != 1 or any(r["mode"] != "measure" for r in reports):
+    if not paths:
+        raise ValueError("expected at least one measurement report")
+    reports = [_loads_strict(p.read_text(encoding="utf-8")) for p in paths]
+    if not all(isinstance(r, dict) for r in reports):
+        raise ValueError("expected JSON object measurement reports")
+    fixtures = {r.get("workload_sha256") for r in reports}
+    models = {r.get("model") for r in reports}
+    if len(fixtures) != 1 or len(models) != 1 or any(r.get("mode") != "measure" for r in reports):
         raise ValueError("expected measurements with a shared workload and model")
-    expected = {c["id"] for c in json.loads(WORKLOAD.read_bytes())["cases"] if c["split"] != "train"}
+    expected = {c["id"] for c in _loads_strict(WORKLOAD.read_bytes())["cases"] if c["split"] != "train"}
     if next(iter(fixtures)) != hashlib.sha256(WORKLOAD.read_bytes()).hexdigest():
         raise ValueError("measurements use another workload")
     blocks, ids, result = {}, {}, {}
-    sizes = {(r["before"].get("ids"), r["before"].get("tokenizer")) for r in reports if r["arm"] != "default"}
+    sizes = set()
+    for r in reports:
+        if r.get("arm") not in ARMS or type(r.get("block")) is not int or not isinstance(r.get("before"), dict):
+            raise ValueError("malformed measurement report metadata")
+        if r["arm"] != "default":
+            sizes.add((r["before"].get("ids"), r["before"].get("tokenizer")))
     if len(sizes) != 1:
         raise ValueError("the read-only inputs differ in tokenizer or record size")
     for r in reports:
         key = (r["block"], r["arm"])
         if key in blocks:
             raise ValueError(f"duplicate measurement {key}")
-        rows = r["rows"]
-        if len(rows) != len(expected) or {x["id"] for x in rows} != expected:
+        rows = r.get("rows")
+        if not isinstance(rows, list) or not all(isinstance(x, dict) for x in rows):
+            raise ValueError("malformed rows in measurement report")
+        if len(rows) != len(expected) or {x.get("id") for x in rows} != expected:
             raise ValueError("incomplete block")
         blocks[key] = rows
         for x in rows:
@@ -193,7 +274,7 @@ def compare(paths):
                     or any(type(token) is not int or not 0 <= token < 2 ** 32 for token in tokens)):
                 raise ValueError(f"invalid token evidence for {x['id']} in {key}")
             key_id = x["id"]
-            value = (tokens, x["finish"])
+            value = (tokens, x.get("finish"))
             if ids.setdefault(key_id, value) != value:
                 raise ValueError(f"token or finish mismatch for {key_id} in {key}")
     block_ids = sorted({b for b, _ in blocks})
@@ -208,31 +289,54 @@ def compare(paths):
             rates = []
             all_rows = []
             for b in block_ids:
-                rows = [x for x in blocks[b, arm] if x["split"] == split]
+                rows = [x for x in blocks[b, arm] if x.get("split") == split]
                 all_rows.extend(rows)
+
                 def rate(time_key, offset=0):
-                    eligible = [x for x in rows if x[time_key] is not None]
+                    if not rows:
+                        return None
+                    eligible = [x for x in rows if _pos_finite(x.get(time_key))]
                     if len(eligible) != len(rows):
                         return None
-                    return sum(x["tokens"] - offset for x in eligible) / sum(x[time_key] for x in eligible)
+                    try:
+                        denom = sum(x[time_key] for x in eligible)
+                    except OverflowError:
+                        return None
+                    if not _pos_finite(denom):
+                        return None
+                    try:
+                        value = sum(x["tokens"] - offset for x in eligible) / denom
+                    except OverflowError:
+                        return None
+                    return value if _nonneg_finite(value) else None
+
                 rates.append({"block": b, "decode": rate("decode_seconds", 1), "delivery": rate("delivery_seconds", 1),
                               "end_to_end": rate("end_to_end_seconds")})
+            has_short = bool(all_rows) and all(isinstance(x.get("short_recall"), dict) for x in all_rows)
             group[arm] = {
                 "block_tps": rates, "token_count": sum(x["tokens"] for x in all_rows),
-                "recall": {k: sum((x["recall"] or {}).get(k, 0) for x in all_rows)
+                "recall": {k: sum((x["recall"] or {}).get(k, 0) for x in all_rows if isinstance(x.get("recall"), dict))
                            for k in ("lookups", "proposals", "proposed", "accepted")},
-                "recall_rows_with_telemetry": sum(x["recall"] is not None for x in all_rows),
+                "recall_rows_with_telemetry": sum(isinstance(x.get("recall"), dict) for x in all_rows),
                 "short_recall": ({k: sum(x["short_recall"][k] for x in all_rows) for k in SHORT_COUNTS}
-                                 if all("short_recall" in x for x in all_rows) else None),
+                                 if has_short else None),
             }
         for control in ("default", "stock-recall"):
             for metric in ("decode", "delivery", "end_to_end"):
                 pairs = zip(group["short-recall"]["block_tps"], group[control]["block_tps"])
-                ratios = [a[metric] / b[metric] for a, b in pairs if a[metric] and b[metric]]
+                ratios = []
+                for a, b in pairs:
+                    if _pos_finite(a[metric]) and _pos_finite(b[metric]):
+                        try:
+                            ratio = a[metric] / b[metric]
+                        except OverflowError:
+                            continue
+                        if _pos_finite(ratio):
+                            ratios.append(ratio)
                 group[f"{metric}_ratio_vs_{control}"] = {
-                    "block_ratios": ratios, "median": statistics.median(ratios) if ratios else None,
+                    "block_ratios": ratios, "median": _finite_median(ratios),
                 }
-    print(json.dumps({"parity": True, "cases": len(ids), "blocks": block_ids, "results": result}, indent=2))
+    print(json.dumps({"parity": True, "cases": len(ids), "blocks": block_ids, "results": result}, indent=2, allow_nan=False))
 
 
 def main():

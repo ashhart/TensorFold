@@ -35,7 +35,7 @@ pub fn Experts(comptime C: type) type {
             var remaining = budget - workspace;
             try g.backend.enter();
             const driver = g.backend.driver;
-            const route = try g.activation.?.module.function("q4_route");
+            const route = try g.activation.?.module.function("q4_route_ranked");
             const mix = try g.activation.?.module.function("q4_mix");
             var kernels = try T.Kernels.load(driver);
             errdefer kernels.unload();

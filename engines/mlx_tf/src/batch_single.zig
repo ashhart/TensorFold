@@ -11,9 +11,14 @@ const GdnScanParams = owner_mod.GdnScanParams;
 const MlpActParams = owner_mod.MlpActParams;
 const NormParams = owner_mod.NormParams;
 
+pub fn selectSingleStreamGdnScratch(m: anytype) struct { buf: @TypeOf(m.gdn_prefill_buf), lay: @TypeOf(m.gdn_pf_vl) } {
+    return .{ .buf = m.gdn_prefill_buf, .lay = m.gdn_pf_vl };
+}
+
 pub const Methods = struct {
     pub fn executeForkedSingleStream(self: *ForkBatchEngine, sid: usize, prefix_len: u32, rows: u32, want_logits: bool) !void {
         const m = self.m;
+        if (rows == 0 or rows > m.max_rows) return error.BatchTooLarge;
         const c = m.c;
         const gdn_qkv_dim: u32 = @intCast(c.gdnQkvDim());
         const gdn_val_dim: u32 = @intCast(c.gdnValDim());
@@ -50,12 +55,13 @@ pub const Methods = struct {
             if (lw.kind == .linear) {
                 const state_ref = self.gdn_states_buf.view(lin_idx * self.state_layer_stride + sid * m.gdn_state_stride);
                 const hist_ref = self.gdn_hists_buf.view(lin_idx * self.hist_layer_stride + sid * m.gdn_hist_stride);
-                const q_ref = m.gdn_verify_buf.view(m.gdn_vl.q_off);
-                const k_ref = m.gdn_verify_buf.view(m.gdn_vl.k_off);
-                const v_ref = m.gdn_verify_buf.view(m.gdn_vl.v_off);
-                const dec_ref = m.gdn_verify_buf.view(m.gdn_vl.decay_off);
-                const mix_ref = m.gdn_verify_buf.view(m.gdn_vl.mix_off);
-                const qkv_ref = m.gdn_verify_buf.view(m.gdn_vl.qkv_off);
+                const gdn_scratch = selectSingleStreamGdnScratch(m);
+                const q_ref = gdn_scratch.buf.view(gdn_scratch.lay.q_off);
+                const k_ref = gdn_scratch.buf.view(gdn_scratch.lay.k_off);
+                const v_ref = gdn_scratch.buf.view(gdn_scratch.lay.v_off);
+                const dec_ref = gdn_scratch.buf.view(gdn_scratch.lay.decay_off);
+                const mix_ref = gdn_scratch.buf.view(gdn_scratch.lay.mix_off);
+                const qkv_ref = gdn_scratch.buf.view(gdn_scratch.lay.qkv_off);
                 lin_idx += 1;
 
                 m.dispatchQkPub(&enc, m.normed_buf.view(0), lw.linear.in_proj_all, m.sums_buf.view(0), m.proj_big_buf.view(0), rows, 1);

@@ -105,7 +105,8 @@ pub fn close(e: *Engine, round: *const Open, comptime independent: bool, comptim
     for (whos, heads.items) |*w, i| w.* = win.who(plans[i].stream);
     const budgets = try a.alloc(i64, heads.items.len);
     const next_ctx = ctx.ofPlans(plans);
-    if (calibration)
+    // A zero-depth request still absorbs verified rows for a stream that later runs alone.
+    if (calibration or !e.cfg.shared_heads)
         @memset(budgets, 0)
     else if (e.cfg.allocate_shared_drafts)
         try @import("shared_drafts.zig").budgets(e, plans, heads.items, budgets)

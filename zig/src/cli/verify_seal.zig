@@ -55,6 +55,8 @@ pub const Reply = struct {
     prompt_tokens: u64 = 0,
     completion_tokens: u64 = 0,
     cached_tokens: u64 = 0,
+    drafts_enabled: ?bool = null,
+    drafted_tokens: ?u64 = null,
 };
 
 pub const DiffKind = enum {
@@ -213,6 +215,28 @@ pub fn requireEvidence(expected: Reply, actual: Reply, need_logprobs: bool, lane
         .actual_len = actual.token_ids.len,
         .detail = if (tokens_ok) "requested logprobs are missing" else "token evidence does not cover every token",
     };
+}
+
+fn missingDraftDiff(expected: Reply, actual: Reply, detail: []const u8) Diff {
+    return .{
+        .kind = .missing_evidence,
+        .expected_len = expected.token_ids.len,
+        .actual_len = actual.token_ids.len,
+        .expected_sha256 = &expected.token_sha256,
+        .actual_sha256 = &actual.token_sha256,
+        .detail = detail,
+    };
+}
+
+/// Draft verification fails closed unless the candidate actually ran drafting and the baseline did not.
+pub fn requireDraftEvidence(plain: Reply, drafted: Reply) ?Diff {
+    if (drafted.drafts_enabled == false) return missingDraftDiff(plain, drafted, "server has drafting disabled");
+    const count = drafted.drafted_tokens orelse return missingDraftDiff(plain, drafted, "missing speculative.drafted telemetry");
+    if (count == 0) return missingDraftDiff(plain, drafted, "zero tokens drafted; drafting was inactive");
+    if (plain.drafts_enabled == true or (plain.drafted_tokens orelse 0) > 0) {
+        return missingDraftDiff(plain, drafted, "baseline plain request unexpectedly used drafting");
+    }
+    return null;
 }
 
 /// Compares baseline vs candidate byte-for-byte: tokens, token SHA-256, content bytes and the logprob digest.

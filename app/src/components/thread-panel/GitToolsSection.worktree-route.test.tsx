@@ -28,7 +28,8 @@ function mount(workspace: unknown, remote: boolean) {
   const git = { branch: 'main', files: [], additions: 0, deletions: 0 }
   const render = () => { const tree = hooks.render(() => GitToolsSection({ thread, cwd: '/workspace/main', workspace, remote, git, onChanged: () => { changed++ } })); hooks.flush(); return tree }
   const toggle = () => find(render(), (node) => node.type === 'button' && !!find(node, (icon) => icon.type === 'icon' && icon.props.name === 'chevronDown'))
-  const row = (key: string) => find(render(), (node) => node.type === 'button' && node.key === key)
+  const hasKey = (node: any, key: string) => node.key === key || node.key === `.$${key}` || String(node.key ?? '').endsWith(`:$${key}`)
+  const row = (key: string) => find(render(), (node) => node.type === 'button' && hasKey(node, key))
   const openList = async () => { toggle().props.onClick(); render(); await settle(); render() }
   return { hooks, log, render, row, openList, changed: () => changed }
 }

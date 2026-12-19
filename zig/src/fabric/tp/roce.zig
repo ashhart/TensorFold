@@ -351,7 +351,7 @@ pub const Roce = struct {
 
     /// The proxy loop: spin on the doorbell, post each new sequence (at most two pending), reap while idle, then nap.
     fn proxyLoop(r: *Roce) void {
-        if (r.cpu) |cpu| pin(cpu);
+        if (r.cpu) |cpu| pin(r.me, cpu);
         var idle: u64 = 0;
         while (r.running.load(.monotonic)) {
             if (r.word(w_abort).load(.monotonic) != 0) return;
@@ -388,7 +388,7 @@ pub const Roce = struct {
     }
 
     fn launchAt(r: *Roce, mode: Mode, in: DevicePtr, out: DevicePtr, n: usize, lens: DevicePtr, chunk: u64, stream: collective.Stream) Error!void {
-        if (r.aborted.load(.acquire)) return error.Aborted;
+        if (r.failed()) try r.check();
         if (n > r.slot_bytes and (lens == 0 or !r.chunk_abi)) return error.Unsupported;
         if (n == 0) return;
         const d = r.d orelse return error.Unsupported;
@@ -518,9 +518,39 @@ pub const Roce = struct {
     }
 };
 
-fn pin(cpu: u32) void {
+fn pin(rank: u32, cpu: u32) void {
     if (@import("builtin").os.tag != .linux) return;
     var set: std.os.linux.cpu_set_t = @splat(0);
     set[cpu / @bitSizeOf(usize)] |= @as(usize, 1) << @intCast(cpu % @bitSizeOf(usize));
-    std.os.linux.sched_setaffinity(0, &set) catch log.warn("tp roce: could not pin the proxy to CPU {d}", .{cpu});
+    std.os.linux.sched_setaffinity(0, &set) catch {
+        log.warn("tp roce: could not pin the proxy to CPU {d}", .{cpu});
+        return;
+    };
+    log.info("[tensorfold] tp: roce proxy rank {d} pinned to CPU {d}", .{ rank, cpu });
+}
+
+test "roce launch: a failed or poisoned transport refuses new launches instead of issuing silent no-ops" {
+    const t = std.testing;
+    const slot = 4096;
+    const region = try t.allocator.alignedAlloc(u8, .fromByteUnits(page), Roce.regionBytes(slot));
+    defer t.allocator.free(region);
+    @memset(region, 0);
+    var r: Roce = undefined;
+    r.me = 0;
+    r.slot_bytes = slot;
+    r.region = region;
+    r.d = null;
+    r.last_seq = 0;
+    r.aborted = .init(false);
+    // Healthy host-only transport reaches the missing-device check; poisoned or failed transports fail before launch.
+    try t.expectError(error.Unsupported, r.allGatherBytes(0, 0, 4, null));
+    r.word(w_failed + 1).store(1, .release);
+    r.word(w_failed).store(1, .release);
+    try t.expectError(error.PeerFailed, r.allGatherBytes(0, 0, 4, null));
+    r.word(w_failed).store(0, .release);
+    r.word(w_proxy_failed).store(1, .release);
+    try t.expectError(error.BackendFailed, r.allGatherBytes(0, 0, 4, null));
+    r.word(w_proxy_failed).store(0, .release);
+    r.aborted.store(true, .release);
+    try t.expectError(error.Aborted, r.allGatherBytes(0, 0, 4, null));
 }

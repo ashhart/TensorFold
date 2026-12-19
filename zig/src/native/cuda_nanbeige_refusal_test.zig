@@ -8,7 +8,7 @@ fn why(o: api.Open) []const u8 {
     return refusal.backend(o) orelse refusal.family(F, o) orelse "";
 }
 
-test "Nanbeige4.3-3B on CUDA: loop, drafter, rank, cache-format and prompt-precision flags are refused by name" {
+test "Nanbeige4.3-3B on CUDA: loop, rank, cache-format and prompt-precision flags are refused by name, --drafter taken" {
     const t = std.testing;
     const base: api.Open = .{ .dir = "d", .model_type = F.model_type };
     try t.expectEqualStrings("", why(base));
@@ -25,8 +25,10 @@ test "Nanbeige4.3-3B on CUDA: loop, drafter, rank, cache-format and prompt-preci
     o.loop_passes = 3;
     try t.expectStringStartsWith(why(o), "--loop-passes");
     o = base;
+    // its DFlash2 is bound at open (cuda_dense/dflash2.zig refuses another target's by name)
     o.drafter = "Nanbeige/Nanbeige4.3-3B-Dflash2";
-    try t.expectEqualStrings("--drafter: Nanbeige4.3-3B on CUDA loads no drafter; serve it without --drafter", why(o));
+    try t.expectEqualStrings("", why(o));
+    try t.expect(F.takes_drafter);
     o = base;
     o.tp = 2;
     try t.expectEqualStrings(refusal.no_ranks, why(o));

@@ -1,4 +1,4 @@
-import type { EngineModelComparisonInput, EngineModelComparisonSnapshot, EngineModelPreviewResult, SaveEngineModelProfilesInput, EngineConnection, EngineControlVectorSnapshot, EngineEnvOverrides, EngineEvent, EngineLearningSnapshot, EngineInstalledModel, EngineSnapshot, EngineStatus, HubModelSummary, ModelPreflight, PullProgress, Settings } from '../agent/types'
+import type { EngineModelComparisonInput, EngineModelComparisonSnapshot, EngineModelPreviewResult, SaveEngineModelProfilesInput, EngineConnection, EngineControlVectorSnapshot, EngineEnvOverrides, EngineEvent, EngineHfFallbackSnapshot, EngineLearningSnapshot, EngineInstalledModel, EngineSnapshot, EngineStatus, HubModelSummary, ModelPreflight, PullProgress, Settings } from '../agent/types'
 import type { EngineModelLibrarySnapshot, EngineLibraryScanOptions } from '../agent/types'
 
 export type Invoke = (channel: string, ...args: unknown[]) => Promise<any>
@@ -32,6 +32,8 @@ export function enginePreload(invoke: Invoke, subscribe: Subscribe) {
     engineChooseControlVector: (): Promise<EngineControlVectorSnapshot> => invoke('engine:chooseControlVector'),
     engineSetControlVector: (input: { enabled?: boolean; alpha?: number }): Promise<EngineControlVectorSnapshot> => invoke('engine:setControlVector', input),
     engineClearControlVector: (): Promise<EngineControlVectorSnapshot> => invoke('engine:clearControlVector'),
+    engineHfFallback: (): Promise<EngineHfFallbackSnapshot> => invoke('engine:hfFallback'),
+    engineSetHfFallback: (enabled: boolean): Promise<EngineHfFallbackSnapshot> => invoke('engine:setHfFallback', enabled),
     engineLearning: (): Promise<EngineLearningSnapshot> => invoke('engine:learning'),
     engineSetLearning: (enabled: boolean, model?: string): Promise<EngineLearningSnapshot> => invoke('engine:setLearning', { enabled, model }),
     engineEnvOverrides: (): Promise<EngineEnvOverrides> => invoke('engine:envOverrides'),

@@ -200,6 +200,7 @@ pub const Builder = struct {
     pub const workgroupElemPtr = @import("spv_builder_memory.zig").workgroupElemPtr;
     pub const loadWorkgroup = @import("spv_builder_memory.zig").loadWorkgroup;
     pub const storeWorkgroup = @import("spv_builder_memory.zig").storeWorkgroup;
+    pub const atomicAddWorkgroup = @import("spv_builder_memory.zig").atomicAddWorkgroup;
     pub const workgroupBarrier = @import("spv_builder_memory.zig").workgroupBarrier;
     pub const subgroupBarrier = @import("spv_builder_memory.zig").subgroupBarrier;
     // Function-scope local variables emitted at the top of the entry block
@@ -280,6 +281,7 @@ pub const Builder = struct {
     pub const fEq = @import("spv_builder_arithmetic.zig").fEq;
     pub const fNe = @import("spv_builder_arithmetic.zig").fNe;
     pub const fGt = @import("spv_builder_arithmetic.zig").fGt;
+    pub const isNan = @import("spv_builder_arithmetic.zig").isNan;
     pub const fGe = @import("spv_builder_arithmetic.zig").fGe;
     pub const fLt = @import("spv_builder_arithmetic.zig").fLt;
     pub const fLe = @import("spv_builder_arithmetic.zig").fLe;
@@ -328,6 +330,7 @@ pub const Builder = struct {
     // GroupNonUniform subgroup operations
     pub const subgroupFAdd = @import("spv_builder_subgroups.zig").subgroupFAdd;
     pub const subgroupIAdd = @import("spv_builder_subgroups.zig").subgroupIAdd;
+    pub const subgroupExclusiveIAdd = @import("spv_builder_subgroups.zig").subgroupExclusiveIAdd;
     pub const subgroupFMax = @import("spv_builder_subgroups.zig").subgroupFMax;
     pub const subgroupFMin = @import("spv_builder_subgroups.zig").subgroupFMin;
     pub const subgroupUMax = @import("spv_builder_subgroups.zig").subgroupUMax;

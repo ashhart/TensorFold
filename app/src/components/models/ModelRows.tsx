@@ -10,6 +10,8 @@ import { VERDICT_BADGES, canDownload, formatBytes, pullPercent, type VerdictBadg
 import type { EngineInstalledModel, EngineStatus, HubModelSummary, ModelPreflight, PullProgress } from '../../lib/types'
 import { repoDisplayName } from '../../lib/turn-stats-line'
 import { downloadEstimate, downloadStateLabel, isDownloadPending } from './download-display'
+import { MemoryFitBadge } from './MemoryFitBadge'
+import { resolveAvailableMemoryBytes } from '../../lib/memory-fit'
 
 // Rows for the Models page: installed checkpoints, downloads in flight, and Hub repos with preflight badges.
 
@@ -87,6 +89,7 @@ export function InstalledRow({ model, status, onLoad, onUnload, onDelete, onTask
           <button type="button" onClick={onSettings} disabled={!onSettings} aria-label={tx("Details for {value0}", { value0: name })} className="block max-w-full break-words rounded text-left text-[15px] font-medium text-ink hover:text-accent focus-visible:outline-2 focus-visible:outline-accent disabled:text-ink">{name}</button>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-2">
             <Badge badge={badge} />
+            <MemoryFitBadge modelBytes={model.memoryFloorBytes ?? model.weightsBytes} availableBytes={resolveAvailableMemoryBytes(status)} hasKvHeadroom={model.fitsMemory !== false} hideUnknownFit />
             {model.weightsBytes != null && <span>{formatBytes(model.weightsBytes)} {tx("on disk")}</span>}
             {model.memoryFloorBytes != null && <span>{formatBytes(model.memoryFloorBytes)} {tx("memory")}</span>}
           </div>
@@ -198,6 +201,7 @@ export function HubRow({ title, repo, note, summary, preflight, pull, onCheck, o
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <span className="truncate text-[14px] font-medium text-ink">{title ?? repo}</span>
             {badges.map((badge) => <Badge key={badge.label} badge={badge} />)}
+            {result && ['ok', 'installed', 'too-big'].includes(result.verdict) && <MemoryFitBadge modelBytes={result.memoryFloorBytes ?? result.totalBytes} availableBytes={result.memoryLimitBytes} hasKvHeadroom={result.fitsMemory !== false} hideUnknownFit />}
             {preflight?.loading && <span className="text-[12px] text-ink-2">{tx("Checking…")}</span>}
           </div>
           {title && <div className="mt-0.5 truncate font-mono text-[12px] text-ink-2" title={repo}>{repo}</div>}

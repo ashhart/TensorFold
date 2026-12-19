@@ -70,6 +70,7 @@ pub const Session = struct {
         errdefer if (s.mail) |*m| m.deinit();
         errdefer if (s.roce) |rr| rr.deinit();
         errdefer if (s.roce_multi) |rr| rr.deinit();
+        const roce_cpu: ?u32 = if (cfg.backend == .roce) cfg.resolvedRoceCpu() else null;
         switch (cfg.backend) {
             .nccl => {},
             .mailbox => if (try mailbox.possible(&b, kernel_image, cfg.mailbox_ranks)) {
@@ -78,7 +79,7 @@ pub const Session = struct {
             } else if (cfg.rank == 0) {
                 log.warn("[tensorfold] tp: TF_COMM_BACKEND=mailbox needs 2 to {d} ranks on one host and the kernel; every rank uses NCCL", .{@min(cfg.mailbox_ranks, mailbox.max_world)});
             },
-            .roce => if (cfg.world == 2) try s.openRoce(d, &b, kernel_image) else try @import("roce_multi_session.zig").open(s, d, &b, kernel_image),
+            .roce => if (cfg.world == 2) try s.openRoce(d, &b, kernel_image, roce_cpu) else try @import("roce_multi_session.zig").open(s, d, &b, kernel_image, roce_cpu),
         }
         try s.agreeVar(&b);
         cuda.p2p_report.afterInit(&diag, .{ .lib = &s.lib, .comm = s.nccl.comm, .d = d }); // after the probes' NCCL calls
@@ -86,7 +87,7 @@ pub const Session = struct {
         errdefer s.plan.close();
         s.plan.spin_ns = cfg.plan_spin_ns;
         s.plan.pin = cfg.plan_pin;
-        s.plan.avoid = cfg.roce_cpu;
+        s.plan.avoid = if (s.roce != null or s.roce_multi != null) roce_cpu else null;
         if (cfg.failfast) {
             s.fate = Fate.init(cfg, b.release());
             errdefer s.fate.?.close();
@@ -97,12 +98,12 @@ pub const Session = struct {
     }
 
     /// RoCE for the small exchanges, probed against NCCL at load; on failure every rank obeys TF_TP_ROCE_FALLBACK.
-    fn openRoce(s: *Session, d: *const cuda.Driver, b: *Bootstrap, image: []const u8) !void {
+    fn openRoce(s: *Session, d: *const cuda.Driver, b: *Bootstrap, image: []const u8, roce_cpu: ?u32) !void {
         const cfg = s.cfg;
         var specs: [roce_verbs.max_hcas]roce_verbs.HcaSpec = undefined;
         var n_specs: usize = 0;
         if (cfg.roce_wire == .verbs) n_specs = try roce_pick.resolve(cfg, b, &specs);
-        const opts: roce.Options = .{ .wire = if (cfg.roce_wire == .shm) .shm else .verbs, .hcas = specs[0..n_specs], .traffic_class = cfg.roce_tc, .cpu = cfg.roce_cpu, .max_bytes = cfg.mailbox_max_bytes, .timeout_ns = cfg.mailbox_timeout_ns, .fast = cfg.roce_fast, .blocks = cfg.roce_blocks };
+        const opts: roce.Options = .{ .wire = if (cfg.roce_wire == .shm) .shm else .verbs, .hcas = specs[0..n_specs], .traffic_class = cfg.roce_tc, .cpu = roce_cpu, .max_bytes = cfg.mailbox_max_bytes, .timeout_ns = cfg.mailbox_timeout_ns, .fast = cfg.roce_fast, .blocks = cfg.roce_blocks };
         const r = roce.Roce.init(d, b, image, opts) catch |e| return s.roceFallback(e);
         s.roce = r;
         if (cfg.roce_chunked_bytes > 0 and !r.chunk_abi) {

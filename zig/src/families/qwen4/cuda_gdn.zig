@@ -84,6 +84,16 @@ pub fn saveConvCols(comptime C: type, copy_cols: ?C.Function, backend: anytype, 
         try C.launch.launch(f, .{ .grid = .{ .x = @as(u32, @intCast((width / 2 + 255) / 256)), .y = @as(u32, @intCast(count)) }, .block = .{ .x = @as(u32, 256) } }, backend.stream, &a);
     }
 }
+pub const SavePlan = struct { stride: u64, input_stride: u64, width: u32 };
+/// Vector strides are in uint4 words. The kernel writes three taps per frame with 32-bit intra-frame indices.
+pub fn savePlan(p: Params, z: Sizes, d: wo.Range, x: wo.Range, c: wo.Range) ?SavePlan {
+    const width = z.conv_state / 3;
+    const input_stride = z.projection / p.rows;
+    const stride = if (p.row_stride == 0) z.conv_state else p.row_stride;
+    if ((d.address | x.address | c.address | width | input_stride | stride) & 15 != 0) return null;
+    if (z.conv_state / 16 > std.math.maxInt(u32) or overlaps(d, c) or overlaps(d, x)) return null;
+    return .{ .stride = @intCast(stride / 16), .input_stride = @intCast(input_stride / 16), .width = @intCast(width / 16) };
+}
 fn overlaps(a: wo.Range, b: wo.Range) bool {
     if (a.len == 0 or b.len == 0) return false;
     return if (a.address <= b.address) b.address - a.address < a.len else a.address - b.address < b.len;

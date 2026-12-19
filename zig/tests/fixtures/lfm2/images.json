@@ -309,12 +309,12 @@
   {
    "name": "truncated",
    "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAA0AAAAHCAIAAABcElBNAAABCUlEQVR4nAXBQUrDQBQA0P9/ps0knUyo2kWpYtGFdqtX0BPo1lO4Ulx5AS/hTkEEj+BCulMUXAuC3Vhimk6S/6fjewgECZqx71nAQWdrjfMYevtpv+/SPNgdiBOdbdY9BXvrWOnx61nXOCXJTBhT+BJ5/JlQ304P57pRLZKCXbx6OXk2C3bGk1Npw83QUBUTcNX4z7uimRVtTmpbRy0HrlMNplPLohsvy4L4D0NVcg4e3UBQEG4OMhgNkYacJJeZYijN4uHjWJvyYnoUxLU+6aQZvt1+C8UkFFk5P70OxJWXEdwHLAZP7+Q1R7TR1iR2FcX1KpnXDCxLQh+plVMBbQ==",
-   "problem": "image bytes are invalid or unsupported; use JPEG, PNG or WebP"
+   "problem": "image bytes are invalid or unsupported; use JPEG, PNG, WebP, GIF, BMP or TIFF"
   },
   {
    "name": "garbage",
    "url": "data:image/png;base64,AAAA",
-   "problem": "image bytes are invalid or unsupported; use JPEG, PNG or WebP"
+   "problem": "image bytes are invalid or unsupported; use JPEG, PNG, WebP, GIF, BMP or TIFF"
   },
   {
    "name": "empty",

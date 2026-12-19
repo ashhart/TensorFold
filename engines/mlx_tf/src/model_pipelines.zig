@@ -10,8 +10,9 @@ const shaders = owner_mod.shaders;
 const Ledger = @import("model_pipelines_ledger.zig").Ledger;
 
 pub const Pipelines = struct {
-    libs: [6]mtl.Library, // qk_universal, norm_ops, attention, mlp_ops, sample, affine_any
+    libs: [7]mtl.Library, // qk_universal, norm_ops, attention, mlp_ops, sample, affine_any
     gdn_lib: ?mtl.Library = null,
+    gdn_chunk_nax_lib: ?mtl.Library = null,
     mamba_lib: ?mtl.Library = null,
     moe_lib: ?mtl.Library = null,
     qk_m5_lib: ?mtl.Library = null,
@@ -51,6 +52,12 @@ pub const Pipelines = struct {
     qmm_affine_any: Pipeline,
     qmv_1_u6: Pipeline,
     qmv_1_u6_argmax: Pipeline,
+    qmv_turbo_u4_g64_r1: Pipeline,
+    qmv_turbo_u4_g64_r2: Pipeline,
+    qmv_turbo_u4_g64_r4: Pipeline,
+    qmv_turbo_u6_g64_r1: Pipeline,
+    qmv_turbo_u6_g64_r2: Pipeline,
+    qmv_turbo_u6_g64_r4: Pipeline,
     qmv_1_u8: Pipeline,
     qmv_1_u8_argmax: Pipeline,
     bf16_linear_mv1: Pipeline,
@@ -80,6 +87,8 @@ pub const Pipelines = struct {
     gdn_conv_scan_split_1: ?Pipeline = null,
     gdn_scan_record_corr: ?Pipeline = null,
     gdn_rewind_dual: ?Pipeline = null,
+    gdn_chunk_wy_nax: ?Pipeline = null,
+    gdn_chunk_recur_nax: ?Pipeline = null,
     attn_qk_rope_store: Pipeline,
     attn_qk_rope_store_forked: Pipeline,
     attn_flash_fused: Pipeline,
@@ -110,6 +119,7 @@ pub const Pipelines = struct {
     mamba2_conv_silu: ?Pipeline = null,
     mamba2_ssm_scan: ?Pipeline = null,
     mamba2_norm_gate_sums: ?Pipeline = null,
+    mamba2_dec1_fused: ?Pipeline = null,
     moe_gate_logits: ?Pipeline = null,
     moe_topk_select: ?Pipeline = null,
     relu2_sums: ?Pipeline = null,
@@ -167,18 +177,18 @@ pub const Pipelines = struct {
         var attn_nax_hd128: ?Pipeline = null;
         var has_tensor_ops = false;
 
-        if (!ctx.force_simd) {
+        if (!ctx.force_simd and own.hasRoom(5)) {
             if (ctx.compileSourceM4(shaders.qk, .fast)) |l_qk| {
                 const p16 = ctx.makePipeline(l_qk, "qk_16") catch null;
                 const p32 = if (p16 != null) ctx.makePipeline(l_qk, "qk_32") catch null else null;
                 const p48 = if (p32 != null) ctx.makePipeline(l_qk, "qk_48") catch null else null;
                 const p64 = if (p48 != null) ctx.makePipeline(l_qk, "qk_64") catch null else null;
-                if (p16 != null and p32 != null and p48 != null and p64 != null) {
-                    qk_m5_lib = own.library(l_qk);
-                    qk_16 = own.optional(p16);
-                    qk_32 = own.optional(p32);
-                    qk_48 = own.optional(p48);
-                    qk_64 = own.optional(p64);
+                if (p16 != null and p32 != null and p48 != null and p64 != null and own.hasRoom(5)) {
+                    qk_m5_lib = try own.library(l_qk);
+                    qk_16 = try own.pipeline(p16.?);
+                    qk_32 = try own.pipeline(p32.?);
+                    qk_48 = try own.pipeline(p48.?);
+                    qk_64 = try own.pipeline(p64.?);
                     if (arch == .nemotron_h or has_swiglu_moe) {
                         moe_qk16 = own.maybe(l_qk, "moe_expert_qk16_batched");
                     }
@@ -195,37 +205,44 @@ pub const Pipelines = struct {
                 }
             } else |_| {}
         }
-        if (has_tensor_ops and (owner_mod.Model.use_nosplit or owner_mod.Model.use_batched_moe)) {
+        if (has_tensor_ops and (owner_mod.Model.use_nosplit or owner_mod.Model.use_batched_moe) and own.hasRoom(1)) {
             if (ctx.compileSourceM4(shaders.qk_prefill, .fast)) |lib| {
-                qk_prefill_lib = own.library(lib);
-                qk_64_nosplit = own.maybe(lib, "qk_64_nosplit");
-                if (arch == .nemotron_h or has_swiglu_moe) {
-                    moe_qk64 = own.maybe(lib, "moe_expert_qk64_batched");
-                }
-                if (has_swiglu_moe) moe_swiglu_qk64 = own.maybe(lib, "moe_swiglu_qk64_batched");
+                if (own.library(lib)) |kept| {
+                    qk_prefill_lib = kept;
+                    qk_64_nosplit = own.maybe(kept, "qk_64_nosplit");
+                    if (arch == .nemotron_h or has_swiglu_moe) {
+                        moe_qk64 = own.maybe(kept, "moe_expert_qk64_batched");
+                    }
+                    if (has_swiglu_moe) moe_swiglu_qk64 = own.maybe(kept, "moe_swiglu_qk64_batched");
+                } else |_| {}
             } else |_| {}
         }
-        if (has_tensor_ops) {
+        if (has_tensor_ops and own.hasRoom(1)) {
             if (ctx.compileSourceM4(shaders.nax_affine, .fast)) |l_nax_aff| {
-                nax_affine_lib = own.library(l_nax_aff);
-                qmm_nax_u8_16 = own.maybe(l_nax_aff, "qmm_nax_u8_16");
-                qmm_nax_u8_32 = own.maybe(l_nax_aff, "qmm_nax_u8_32");
-                qmm_nax_u6_16 = own.maybe(l_nax_aff, "qmm_nax_u6_16");
-                bf16_nax_16 = own.maybe(l_nax_aff, "bf16_linear_nax_16");
-                bf16_nax_32 = own.maybe(l_nax_aff, "bf16_linear_nax_32");
+                if (own.library(l_nax_aff)) |kept| {
+                    nax_affine_lib = kept;
+                    qmm_nax_u8_16 = own.maybe(kept, "qmm_nax_u8_16");
+                    qmm_nax_u8_32 = own.maybe(kept, "qmm_nax_u8_32");
+                    qmm_nax_u6_16 = own.maybe(kept, "qmm_nax_u6_16");
+                    bf16_nax_16 = own.maybe(kept, "bf16_linear_nax_16");
+                    bf16_nax_32 = own.maybe(kept, "bf16_linear_nax_32");
+                } else |_| {}
             } else |_| {}
         }
-        if (has_tensor_ops) {
+        if (has_tensor_ops and own.hasRoom(1)) {
             if (ctx.compileSourceM4(shaders.attn_nax_prefill, .fast)) |l_anax| {
-                attn_nax_lib = own.library(l_anax);
-                attn_nax_hd256 = own.maybe(l_anax, "attn_nax_hd256_prefill");
-                attn_nax_hd128 = own.maybe(l_anax, "attn_nax_hd128_prefill");
+                if (own.library(l_anax)) |kept| {
+                    attn_nax_lib = kept;
+                    attn_nax_hd256 = own.maybe(kept, "attn_nax_hd256_prefill");
+                    attn_nax_hd128 = own.maybe(kept, "attn_nax_hd128_prefill");
+                } else |_| {}
             } else |_| {}
         }
         ctx.has_tensor_ops = has_tensor_ops;
+        const l_turbo = try own.compile(shaders.turbo_gemv, .fast);
 
         var p = Pipelines{
-            .libs = .{ l_qku, l_norm, l_attn, l_mlp, l_sample, l_aff },
+            .libs = .{ l_qku, l_norm, l_attn, l_mlp, l_sample, l_aff, l_turbo },
             .qk_m5_lib = qk_m5_lib,
             .qk_prefill_lib = qk_prefill_lib,
             .nax_affine_lib = nax_affine_lib,
@@ -260,6 +277,12 @@ pub const Pipelines = struct {
             .qmm_affine_any = try own.make(l_aff, "qmm_affine_any"),
             .qmv_1_u6 = try own.make(l_aff, "qmv_1_u6"),
             .qmv_1_u6_argmax = try own.make(l_aff, "qmv_1_u6_argmax"),
+            .qmv_turbo_u4_g64_r1 = try own.make(l_turbo, "qmv_turbo_u4_g64_r1"),
+            .qmv_turbo_u4_g64_r2 = try own.make(l_turbo, "qmv_turbo_u4_g64_r2"),
+            .qmv_turbo_u4_g64_r4 = try own.make(l_turbo, "qmv_turbo_u4_g64_r4"),
+            .qmv_turbo_u6_g64_r1 = try own.make(l_turbo, "qmv_turbo_u6_g64_r1"),
+            .qmv_turbo_u6_g64_r2 = try own.make(l_turbo, "qmv_turbo_u6_g64_r2"),
+            .qmv_turbo_u6_g64_r4 = try own.make(l_turbo, "qmv_turbo_u6_g64_r4"),
             .qmv_1_u8 = try own.make(l_aff, "qmv_1_u8"),
             .qmv_1_u8_argmax = try own.make(l_aff, "qmv_1_u8_argmax"),
             .bf16_linear_mv1 = try own.make(l_aff, "bf16_linear_mv1"),
@@ -320,6 +343,15 @@ pub const Pipelines = struct {
             p.gdn_conv_scan_split_1 = try own.make(l_gdn, "gdn_conv_scan_split_1");
             p.gdn_scan_record_corr = try own.make(l_gdn, "gdn_scan_record_corr");
             p.gdn_rewind_dual = try own.make(l_gdn, "gdn_rewind_dual");
+            if (has_tensor_ops and own.hasRoom(1)) {
+                if (ctx.compileSourceM4(shaders.gdn_chunk_nax, .fast)) |l_gcn| {
+                    if (own.library(l_gcn)) |kept| {
+                        p.gdn_chunk_nax_lib = kept;
+                        p.gdn_chunk_wy_nax = own.maybe(kept, "gdn_chunk_wy_nax");
+                        p.gdn_chunk_recur_nax = own.maybe(kept, "gdn_chunk_recur_nax");
+                    } else |_| {}
+                } else |_| {}
+            }
         }
         if (arch == .nemotron_h or has_swiglu_moe) {
             const l_moe = try own.compile(shaders.moe, .fast);
@@ -337,6 +369,7 @@ pub const Pipelines = struct {
                 p.mamba2_conv_silu = try own.make(l_mamba, "mamba2_conv_silu");
                 p.mamba2_ssm_scan = try own.make(l_mamba, "mamba2_ssm_scan");
                 p.mamba2_norm_gate_sums = try own.make(l_mamba, "mamba2_norm_gate_sums");
+                p.mamba2_dec1_fused = try own.make(l_mamba, "mamba2_dec1_fused");
                 p.relu2_sums = try own.make(l_moe, "relu2_sums");
                 p.qmv_1_relu2 = try own.make(l_moe, "qmv_1_relu2");
                 p.moe_combine_shared = try own.make(l_moe, "moe_combine_shared");
@@ -400,6 +433,12 @@ pub const Pipelines = struct {
         self.qmm_affine_any.deinit();
         self.qmv_1_u6.deinit();
         self.qmv_1_u6_argmax.deinit();
+        self.qmv_turbo_u4_g64_r1.deinit();
+        self.qmv_turbo_u4_g64_r2.deinit();
+        self.qmv_turbo_u4_g64_r4.deinit();
+        self.qmv_turbo_u6_g64_r1.deinit();
+        self.qmv_turbo_u6_g64_r2.deinit();
+        self.qmv_turbo_u6_g64_r4.deinit();
         self.qmv_1_u8.deinit();
         self.qmv_1_u8_argmax.deinit();
         self.bf16_linear_mv1.deinit();
@@ -429,6 +468,8 @@ pub const Pipelines = struct {
         if (self.gdn_conv_scan_split_1) |p| p.deinit();
         if (self.gdn_scan_record_corr) |p| p.deinit();
         if (self.gdn_rewind_dual) |p| p.deinit();
+        if (self.gdn_chunk_wy_nax) |p| p.deinit();
+        if (self.gdn_chunk_recur_nax) |p| p.deinit();
         self.attn_qk_rope_store.deinit();
         self.attn_qk_rope_store_forked.deinit();
         self.attn_flash_fused.deinit();
@@ -458,6 +499,7 @@ pub const Pipelines = struct {
         if (self.mamba2_conv_silu) |p| p.deinit();
         if (self.mamba2_ssm_scan) |p| p.deinit();
         if (self.mamba2_norm_gate_sums) |p| p.deinit();
+        if (self.mamba2_dec1_fused) |p| p.deinit();
         if (self.moe_gate_logits) |p| p.deinit();
         if (self.moe_topk_select) |p| p.deinit();
         if (self.relu2_sums) |p| p.deinit();
@@ -482,6 +524,7 @@ pub const Pipelines = struct {
         if (self.nax_affine_lib) |l| l.deinit();
         if (self.attn_nax_lib) |l| l.deinit();
         if (self.gdn_lib) |l| l.deinit();
+        if (self.gdn_chunk_nax_lib) |l| l.deinit();
         if (self.mamba_lib) |l| l.deinit();
         if (self.moe_lib) |l| l.deinit();
         for (self.libs) |l| l.deinit();

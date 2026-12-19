@@ -21,7 +21,8 @@ function mount() {
   const { ProjectSkills } = load('src/components/ProjectSkills.tsx', { react: hooks.hooks, 'react/jsx-runtime': jsx, '../lib/ipc': { api }, '../lib/icons': { Icon: 'icon' } })
   const render = () => { const tree = hooks.render(() => ProjectSkills({ projectId: 'project-a' })); hooks.flush(); return tree }
   const buttons = () => nodes(render()).filter((node) => node.type === 'button')
-  const row = (skill: string) => find(render(), (node) => node.type === 'div' && node.key === `ps_project-a_${skill}`)
+  const hasKey = (node: any, key: string) => node.key === key || node.key === `.$${key}` || String(node.key ?? '').endsWith(`:$${key}`)
+  const row = (skill: string) => find(render(), (node) => node.type === 'div' && hasKey(node, `ps_project-a_${skill}`))
   const action = (skill: string, label: string) => find(row(skill), (node) => node.type === 'button' && text(node) === label)
   return { hooks, mutations, pendingMutations, pendingReads, render, buttons, action }
 }

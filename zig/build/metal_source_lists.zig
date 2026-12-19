@@ -1,17 +1,44 @@
 /// Our Metal sources, compiled into one metallib that executables embed.
 pub const kernels = [_][]const u8{
     "zig/kernels/metal/runtime_tests.metal",
-    "zig/kernels/metal/nemotron/expert_up.metal",
-    "zig/kernels/metal/nemotron/expert_down.metal",
+    "zig/kernels/metal/nemotron/expert_rows_aot.metal",
     "zig/kernels/metal/nemotron/add_norm_moe_xs.metal", // for the hand-authored <4096,512,1> (add_norm_moe_xs_bolt) instantiation
 };
 
 /// Generated Nemotron kernels, also compiled under fast math as a control.
+pub const kernel_deps = [_][]const u8{
+    "zig/kernels/metal/nemotron/rowdot.h",
+    "zig/kernels/metal/nemotron/expert_rows.metal",
+};
+
 pub const generated = kernels[1..];
 
 /// Kimi K3's kernels: one metallib, sharing kimi_common.h.
 pub const kimi_dir = "zig/kernels/metal/kimi";
 pub const kimi_kernels = [_][]const u8{ "dense.metal", "dense_mma.metal", "norms.metal", "experts.metal", "kda.metal", "mla.metal", "synth.metal" };
+
+/// NemoChonk (Mistral 5 Nano) kernels: one metallib, sharing nc_common.h.
+pub const nemochonk_dir = "zig/kernels/metal/nemochonk";
+pub const nemochonk_headers = [_][]const u8{ "nc_common.h", "dense_common.h", "experts_common.h", "gdp_common.h", "lbf11_common.h" };
+pub const nemochonk_kernels = [_][]const u8{
+    "wide_res.metal",
+    "norms_argmax.metal",
+    "dense_bf16.metal",
+    "dense_bf16_nax.metal",
+    "lbf11_pack.metal",
+    "lbf11_dense.metal",
+    "lbf11_nax.metal",
+    "experts.metal",
+    "experts_nax.metal",
+    "gdp_dec.metal",
+    "gdp_round.metal",
+    "gdp_chunk_wy.metal",
+    "gdp_chunk_nax.metal",
+    "gdp_tree.metal",
+    "dsa.metal",
+    "dsa_nax.metal",
+    "dsa_tree.metal",
+};
 
 /// Packed Nemotron kernels for compilers refusing uint4b_format (one AOT unit and its templates).
 pub const nemotron_packed = [_][]const u8{

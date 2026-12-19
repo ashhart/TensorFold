@@ -155,7 +155,7 @@ for (const outcome of ['completed', 'failed', 'cancelled'] as const) {
   assert.equal(launched, before + 1)
   assert.equal(emitter.getMission(resumed.id).status, 'running')
   await assert.rejects(() => execute(null, inc.id, 'mitigation-a'), /already being executed/)
-  const saves = incidentSaves, sends = emitted.length
+  const saves: number = incidentSaves, sends = emitted.length
   emitter.replaceMission(missions.pauseMission(emitter.getMission(resumed.id)))
   assert.equal(inc.mitigations[0].missionId, resumed.id, 'paused missions retain the link for resume')
   assert.equal(incidentSaves, saves)

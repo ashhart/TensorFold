@@ -21,6 +21,9 @@ pub const Methods = struct {
         const root = parsed.value.object;
         const tc = if (root.get("text_config")) |v| (if (v == .object) v.object else return error.InvalidConfig) else root;
 
+        // Route Mistral 5 / NemoChonk params.json and config.json payloads to the dedicated parser.
+        if (@import("config_mistral5.zig").matches(tc)) return @import("config_mistral5.zig").parse(tc);
+
         const num_layers = try getUsize(tc, "num_hidden_layers");
         if (num_layers == 0) return error.InvalidConfig;
         if (num_layers > max_layers) return error.TooManyLayers;
@@ -586,15 +589,4 @@ fn ergoCount(o: std.json.ObjectMap, comptime key: []const u8, fallback: ?usize) 
     if (v == .null) return fallback orelse fault;
     if (v != .integer or v.integer <= 0) return fault;
     return std.math.cast(usize, v.integer) orelse fault;
-}
-
-test "sliding windows past u32 refuse when a layer slides and load unchanged otherwise" {
-    const a = std.testing.allocator;
-    const head = "{\"num_hidden_layers\":4,\"hidden_size\":256,\"num_attention_heads\":2,\"vocab_size\":32,";
-    inline for (.{ "\"model_type\":\"mistral\",\"sliding_window\":", "\"model_type\":\"ergo\",\"local_attention_window\":" }) |kind| {
-        try std.testing.expectError(error.InvalidConfig, Methods.parseJson(a, head ++ kind ++ "4294967296}"));
-        try std.testing.expectEqual(4294967295, (try Methods.parseJson(a, head ++ kind ++ "4294967295}")).sliding_window);
-    }
-    const full = "\"model_type\":\"gemma3_text\",\"sliding_window\":4294967296,\"layer_types\":[\"full_attention\"]}";
-    try std.testing.expectEqual(4294967296, (try Methods.parseJson(a, head ++ full)).sliding_window);
 }

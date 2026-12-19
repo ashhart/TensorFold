@@ -169,6 +169,53 @@ def test_codex_probe_requires_completed_output(monkeypatch, reply, ok, detail):
     assert detail in result["checks"][1]["detail"]
 
 
+@pytest.mark.parametrize("recipe, arguments, ok", [
+    ("opencode", '{"city":"Paris"}', True),
+    ("opencode", '{"city":"Paris","units":"C"}', True),
+    ("opencode", '{"city":', False),
+    ("opencode", {"city": "Paris"}, False),
+    ("opencode", "null", False),
+    ("opencode", "{}", False),
+    ("opencode", '{"city":12}', False),
+    ("claude-code", {"city": "Paris"}, True),
+    ("claude-code", {"city": "Paris", "units": "C"}, True),
+    ("claude-code", '{"city":"Paris"}', False),
+    ("claude-code", None, False),
+    ("claude-code", {}, False),
+    ("claude-code", {"city": 12}, False),
+])
+def test_connect_requires_weather_arguments_in_the_protocol_format(monkeypatch, recipe, arguments, ok):
+    def respond(request):
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "fixture", "context_length": 65536}]})
+        body = json.loads(request.content)
+        if body.get("stream"):
+            if recipe == "opencode":
+                stream = _event({"choices": [{"delta": {"content": "ready"}, "finish_reason": "stop"}]})
+            else:
+                delta = _event({"type": "content_block_delta", "delta": {"text": "ready"}})
+                stream = b"event: message_start\n\n" + delta + b"event: message_stop\n\n"
+            return httpx.Response(200, content=stream, headers={"Content-Type": "text/event-stream"})
+        if recipe == "opencode":
+            assert request.url.path == "/v1/chat/completions"
+            call = {"type": "function", "function": {"name": "get_weather", "arguments": arguments}}
+            return httpx.Response(200, json={"choices": [{"message": {"tool_calls": [call]}}]})
+        assert request.url.path == "/v1/messages"
+        use = {"type": "tool_use", "name": "get_weather", "input": arguments}
+        return httpx.Response(200, json={"content": [{"type": "text", "text": "Checking"}, use]})
+
+    result = _connect_test(monkeypatch, recipe, respond)
+    tool = next(c for c in result["checks"] if c["id"] in ("tool_call", "anthropic_tools"))
+    assert all(c["ok"] for c in result["checks"] if c is not tool)
+    assert result["ok"] is tool["ok"] is ok
+    assert "get_weather" in tool["detail"]
+    if ok:
+        expected = arguments if recipe == "opencode" else json.dumps(arguments)
+        assert tool["detail"] == f"get_weather({expected})"
+    else:
+        assert "city" in tool["detail"] or "JSON" in tool["detail"]
+
+
 def _connect_test(monkeypatch, recipe, respond):
     client_type = httpx.Client
     monkeypatch.setattr(recipes, "httpx", SimpleNamespace(

@@ -25,22 +25,17 @@ namespace dsv41_x3seg {  // program p = (nb, split) of the last segment with p0 
 constexpr int MAXSEG = 8;
 enum DType : int { F16 = 0, BF16 = 1, F32 = 2 };
 
-// -- upstream linear.cu's helpers, verbatim -------------------------------------------------------------------------
-__device__ __forceinline__ void load4(const void* p, int dtype, size_t i, float (&v)[4]) {
-    if (dtype == F32) {
-        const float4 u = *reinterpret_cast<const float4*>(static_cast<const float*>(p) + i);
-        v[0] = u.x; v[1] = u.y; v[2] = u.z; v[3] = u.w;
-    } else if (dtype == BF16) {
-        const uint2 u = *reinterpret_cast<const uint2*>(static_cast<const __nv_bfloat16*>(p) + i);
-        const float2 a = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&u.x));
-        const float2 b = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&u.y));
-        v[0] = a.x; v[1] = a.y; v[2] = b.x; v[3] = b.y;
-    } else {
-        const uint2 u = *reinterpret_cast<const uint2*>(static_cast<const half*>(p) + i);
-        const float2 a = __half22float2(*reinterpret_cast<const half2*>(&u.x));
-        const float2 b = __half22float2(*reinterpret_cast<const half2*>(&u.y));
-        v[0] = a.x; v[1] = a.y; v[2] = b.x; v[3] = b.y;
-    }
+__device__ __forceinline__ void unpack_bf16x4(uint2 u, float (&v)[4]) {
+    v[0] = __uint_as_float(u.x << 16);
+    v[1] = __uint_as_float(u.x & 0xffff0000u);
+    v[2] = __uint_as_float(u.y << 16);
+    v[3] = __uint_as_float(u.y & 0xffff0000u);
+}
+
+__device__ __forceinline__ void unpack_f16x4(uint2 u, float (&v)[4]) {
+    const float2 a = __half22float2(*reinterpret_cast<const half2*>(&u.x));
+    const float2 b = __half22float2(*reinterpret_cast<const half2*>(&u.y));
+    v[0] = a.x; v[1] = a.y; v[2] = b.x; v[3] = b.y;
 }
 
 __device__ __forceinline__ void store4(void* p, int dtype, size_t i, const float (&v)[4]) {
@@ -68,6 +63,36 @@ __device__ __forceinline__ void finish(float (&v)[4], int lane, const half* svh,
         v[j] = v[j] * HAD_SCALE * __half2float(__ldg(svh + col + j));
         if (bias) v[j] += __half2float(__ldg(bias + col + j));
     }
+}
+
+__device__ __forceinline__ void load4_act(const void* p, int dtype, size_t i, float (&v)[4]) {
+    if (dtype == BF16) {
+        unpack_bf16x4(tf_common::ld_u2_evict_last(static_cast<const __nv_bfloat16*>(p) + i), v);
+    } else if (dtype == F16) {
+        unpack_f16x4(tf_common::ld_u2_evict_last(static_cast<const half*>(p) + i), v);
+    } else {
+        const float4 u = tf_common::ld_f4_evict_last(static_cast<const float*>(p) + i);
+        v[0] = u.x; v[1] = u.y; v[2] = u.z; v[3] = u.w;
+    }
+}
+
+__device__ __forceinline__ void load4_ro(const void* p, int dtype, size_t i, float (&v)[4]) {
+    if (dtype == F32) {
+        const float4 u = __ldg(reinterpret_cast<const float4*>(static_cast<const float*>(p) + i));
+        v[0] = u.x; v[1] = u.y; v[2] = u.z; v[3] = u.w;
+    } else if (dtype == BF16) {
+        unpack_bf16x4(__ldg(reinterpret_cast<const uint2*>(static_cast<const __nv_bfloat16*>(p) + i)), v);
+    } else {
+        unpack_f16x4(__ldg(reinterpret_cast<const uint2*>(static_cast<const half*>(p) + i)), v);
+    }
+}
+
+__device__ __forceinline__ void store4_xh(half* p, size_t i, const float (&v)[4]) {
+    half2 a = __floats2half2_rn(v[0], v[1]), b = __floats2half2_rn(v[2], v[3]);
+    uint2 u;
+    u.x = *reinterpret_cast<uint32_t*>(&a);
+    u.y = *reinterpret_cast<uint32_t*>(&b);
+    tf_common::st_u2_evict_last(p + i, u);
 }
 
 template <int K2>
@@ -150,17 +175,55 @@ struct LinTable {
     int n;
 };
 
+// Branchless exact double(bf16)^2 for all 65536 bit patterns via INT32 + FP32 (<=15 mantissa bits, lo == 0).
+__device__ __forceinline__ double bf16_sq_f64(uint16_t b) {
+    const uint32_t m = b & 0x7fffu;
+    const bool sub = (m < 0x0080u);
+    const uint32_t u_sub = __float_as_uint(__fsub_rn(__uint_as_float(0x3f800000u | (m << 16)), 1.0f));
+    const uint32_t u = sub ? u_sub : (m << 16);
+    const float fn = __uint_as_float(0x3f800000u | (u & 0x007f0000u));
+    const uint32_t su = __float_as_uint(__fmul_rn(fn, fn));
+    const uint32_t base = sub ? 390u : 642u;
+    uint32_t hi = (su >> 3) + ((base + 2u * (u >> 23)) << 20);
+    if (m == 0u) hi = 0u;
+    if (m >= 0x7f80u) hi = (m == 0x7f80u) ? 0x7ff00000u : 0x7ff80000u;
+    return __hiloint2double(static_cast<int>(hi), 0);
+}
+
+__device__ __forceinline__ double f32_to_f64_exact(float f) {
+    const uint32_t u = __float_as_uint(f);
+    const uint32_t mag = u & 0x7fffffffu;
+    if (__builtin_expect(mag - 0x00800000u < 0x7f000000u, 1)) {
+        const uint32_t hi = (u & 0x80000000u) | ((mag >> 3) + 0x38000000u);
+        const uint32_t lo = u << 29;
+        return __hiloint2double(static_cast<int>(hi), static_cast<int>(lo));
+    }
+    if (mag == 0u) return __hiloint2double(static_cast<int>(u & 0x80000000u), 0);
+    return static_cast<double>(f);
+}
+
 // Triton's rmsnorm rn for row `xr` (bf16, K) by 128 threads, in its sm_120 / sm_121 PTX's float64 order
 __device__ __forceinline__ double row_rn(const __nv_bfloat16* xr, int K, float inv_k, float eps) {
     __shared__ double ws[4];
     const int t = threadIdx.x;
+    const uint16_t* xru = reinterpret_cast<const uint16_t*>(xr);
     double A[4] = {0.0, 0.0, 0.0, 0.0};
-    for (int c = 0; c < K; c += 512) {
+    const int K_full = K & ~511;
+    for (int c = 0; c < K_full; c += 512) {
+        const uint16_t b0 = xru[c + t];
+        const uint16_t b1 = xru[c + t + 128];
+        const uint16_t b2 = xru[c + t + 256];
+        const uint16_t b3 = xru[c + t + 384];
+        A[0] = __dadd_rn(A[0], bf16_sq_f64(b0));
+        A[1] = __dadd_rn(A[1], bf16_sq_f64(b1));
+        A[2] = __dadd_rn(A[2], bf16_sq_f64(b2));
+        A[3] = __dadd_rn(A[3], bf16_sq_f64(b3));
+    }
+    if (K_full < K) {
 #pragma unroll
         for (int i = 0; i < 4; ++i) {
-            const int e = c + t + 128 * i;
-            const double v = e < K ? static_cast<double>(__bfloat162float(xr[e])) : 0.0;
-            A[i] = __dadd_rn(A[i], __dmul_rn(v, v));
+            const int e = K_full + t + 128 * i;
+            if (e < K) A[i] = __dadd_rn(A[i], bf16_sq_f64(xru[e]));
         }
     }
     double s = __dadd_rn(__dadd_rn(__dadd_rn(A[0], A[1]), A[2]), A[3]);
@@ -168,45 +231,55 @@ __device__ __forceinline__ double row_rn(const __nv_bfloat16* xr, int K, float i
     for (int o = 16; o > 0; o >>= 1) s = __dadd_rn(s, __shfl_xor_sync(0xffffffffu, s, o));
     if ((t & 31) == 0) ws[t >> 5] = s;
     __syncthreads();
-    const double w0 = __dadd_rn(ws[0], ws[2]), w1 = __dadd_rn(ws[1], ws[3]);
-    const double ss = __dadd_rn(w0, w1);
-    const double a = __dadd_rn(__dmul_rn(ss, static_cast<double>(inv_k)), static_cast<double>(eps));
-    double rn;
-    asm("rsqrt.approx.f64 %0, %1;" : "=d"(rn) : "d"(a));
-    return rn;
+    if (t == 0) {
+        const double w0 = __dadd_rn(ws[0], ws[2]), w1 = __dadd_rn(ws[1], ws[3]);
+        const double ss = __dadd_rn(w0, w1);
+        const double a = __dadd_rn(__dmul_rn(ss, f32_to_f64_exact(inv_k)), f32_to_f64_exact(eps));
+        double rn;
+        asm("rsqrt.approx.f64 %0, %1;" : "=d"(rn) : "d"(a));
+        ws[0] = rn;
+    }
+    __syncthreads();
+    return ws[0];
 }
 
 __global__ void __launch_bounds__(128) seg_rot_in_kernel(const RotTable tab) {  // upstream rot_in, z = segment
     pdl_wait();                                               // x belongs to the kernels before (every CTA waits)
     pdl_trigger();
-    RotSeg s = tab.s[0];
-#pragma unroll
-    for (int i = 1; i < MAXSEG; ++i)
-        if (i == (int)blockIdx.z) s = tab.s[i];
+    const RotSeg s = tab.s[blockIdx.z];
     const int blk = blockIdx.x * 4 + (threadIdx.x >> 5), row = blockIdx.y, lane = threadIdx.x & 31;
+    const bool active = (blk * 128 < s.K);
+    const int k = blk * 128 + 4 * lane;
+
+    // Issue x (coherent L2::evict_last), suh (nc L2::evict_first), and nw (__ldg) upfront in parallel.
+    float v[4] = {0.f, 0.f, 0.f, 0.f};
+    float w[4] = {0.f, 0.f, 0.f, 0.f};
+    uint2 suh_u2 = make_uint2(0u, 0u);
+    if (active) {
+        load4_act(s.x, s.x_dtype, (size_t)row * s.ld + k, v);
+        suh_u2 = tf_common::ld_u2_nc_evict_first(s.suh + k);
+        if (s.nw != nullptr) load4_ro(s.nw, s.nw_dtype, k, w);
+    }
+
     double rn = 0.0;
     if (s.nw != nullptr)                                      // the whole CTA (uniform: its segment and row)
         rn = row_rn(static_cast<const __nv_bfloat16*>(s.x) + (size_t)row * s.ld, s.K, s.inv_k, s.eps);
-    if (blk * 128 >= s.K) return;
-    const int k = blk * 128 + 4 * lane;
-    float v[4], sc[4];
-    load4(s.x, s.x_dtype, (size_t)row * s.ld + k, v);
+    if (!active) return;
+
     if (s.nw != nullptr) {                                    // _rms_row's y = (x * rn) * w -> fp32 -> bf16
-        float w[4];
-        load4(s.nw, s.nw_dtype, k, w);
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
-            const double y = __dmul_rn(__dmul_rn(rn, static_cast<double>(v[j])), static_cast<double>(w[j]));
+            const double y = __dmul_rn(__dmul_rn(rn, f32_to_f64_exact(v[j])), f32_to_f64_exact(w[j]));
             v[j] = __bfloat162float(__float2bfloat16_rn(__double2float_rn(y)));
         }
     }
-    load4(s.suh, F16, k, sc);
-#pragma unroll
-    for (int j = 0; j < 4; ++j) v[j] *= sc[j];
+    const float2 s0 = __half22float2(*reinterpret_cast<const half2*>(&suh_u2.x));
+    const float2 s1 = __half22float2(*reinterpret_cast<const half2*>(&suh_u2.y));
+    v[0] *= s0.x; v[1] *= s0.y; v[2] *= s1.x; v[3] *= s1.y;
     fwht128(v, lane);
 #pragma unroll
     for (int j = 0; j < 4; ++j) v[j] *= HAD_SCALE;
-    store4(s.xh, F16, (size_t)row * s.K + k, v);
+    store4_xh(s.xh, (size_t)row * s.K + k, v);
 }
 
 // upstream's linear_kernel<K2, CB, WK> at its segment's (nb, split, NB); MINB bounds registers only, never values

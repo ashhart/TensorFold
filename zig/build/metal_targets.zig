@@ -30,7 +30,7 @@ pub fn mlxMetalStd(b: *std.Build) []const u8 {
 /// Whether this Mac has the offline Metal compiler (Xcode's toolchain, not the Command Line Tools alone).
 fn hasMetalCompiler(b: *std.Build) bool {
     b.graph.poisonCache(); // installing Xcode changes the answer
-    if (b.runFallible(&.{ "xcrun", "-sdk", "macosx", "-f", "metal" }, .{ .stderr_behavior = .ignore }) == .success) return true;
+    if (b.runFallible(&.{ "xcrun", "-sdk", "macosx", "metal", "--version" }, .{ .stderr_behavior = .ignore }) == .success) return true;
     std.log.warn("skipping offline Metal shader checks: xcrun finds no metal compiler (install Xcode)", .{});
     return false;
 }
@@ -41,6 +41,7 @@ pub fn metallib(b: *std.Build, name: []const u8, sources: []const []const u8, fl
     for (sources) |src| {
         const cc = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metal" });
         cc.addArgs(flags);
+        for (metal_lists.kernel_deps) |dep| cc.addFileInput(b.path(dep));
         cc.addArg("-c");
         cc.addFileArg(b.path(src));
         cc.addArg("-o");
@@ -161,6 +162,33 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     const kimi_bytes = embedded(b, if (shaders) kimi_lib else no_shaders, "kimi.metallib");
     engines.addImport("kimi_k3", kimi);
     engines.addImport("kimi_metallib", kimi_bytes);
+
+    // NemoChonk (Mistral 5 Nano): family module, metallib, and parity/bench tool.
+    const nc_build = @import("metal_nemochonk.zig");
+    const nc_lib = nc_build.metallib(b, &mlx_flags);
+    b.getInstallStep().dependOn(&b.addInstallFile(nc_lib, "lib/nemochonk.metallib").step);
+    const nc_mod = nc_build.module(b, target, optimize, metal, mods.engine, mods.lanes);
+    const nc_bytes = embedded(b, if (shaders) nc_lib else no_shaders, "nemochonk.metallib");
+    engines.addImport("nemochonk", nc_mod);
+    engines.addImport("nemochonk_metallib", nc_bytes);
+    {
+        const check_mod = b.createModule(.{
+            .root_source_file = b.path("zig/tests/nemochonk/check.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "nemochonk", .module = nc_mod }, .{ .name = "nemochonk_metallib", .module = nc_bytes } },
+        });
+        const check_exe = b.addExecutable(.{ .name = "tf-nemochonk-check", .root_module = check_mod });
+        b.installArtifact(check_exe);
+        const check_step = b.step("tf-nemochonk-check", "NemoChonk-95B live parity check and throughput benchmark");
+        check_step.dependOn(&b.addInstallArtifact(check_exe, .{}).step);
+        if (no_compiler) |fail| check_step.dependOn(fail);
+        const nc_test_step = b.step("test-nemochonk", "NemoChonk host unit tests");
+        const nc_run = b.addRunArtifact(b.addTest(.{ .root_module = nc_mod }));
+        nc_test_step.dependOn(&nc_run.step);
+        test_step.dependOn(&nc_run.step);
+    }
     const kimi_programs = [_]struct { name: []const u8, path: []const u8, about: []const u8 }{
         .{ .name = "tf-k3-check", .path = "zig/tests/kimi_k3/check.zig", .about = "Kimi K3 kernels and layers on synthetic weights at real shapes" },
         .{ .name = "tf-k3-serve-check", .path = "zig/tests/kimi_k3/serve.zig", .about = "Kimi native lane adapter on a cut-down synthetic Metal graph" },
@@ -342,6 +370,7 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     const row_tests = b.addRunArtifact(b.addTest(.{ .root_module = row_mod }));
     test_step.dependOn(&row_tests.step);
     b.step("test-row-projection-host", "Row projection shapes and the kernel chosen at each window width").dependOn(&row_tests.step);
+    core_checks.ggufRow(b, target, optimize, metal, sources, row_mod, test_step);
     core_checks.tileQmm(b, target, optimize, metal, sources, test_step);
     core_checks.kvPages(b, target, optimize, metal, sources, test_step);
     core_checks.w4a8Nax(b, target, optimize, metal, sources, test_step);
@@ -554,6 +583,8 @@ pub fn distMetalServer(b: *std.Build, target: std.Build.ResolvedTarget, draft_id
     @import("speech_metal.zig").add(b, target, .fast, m.metal, engines, m.lanes, mlxMetalStd(b), true, no_shaders, null, null);
     engines.addImport("kimi_k3", kimiModule(b, target, .fast, m.metal, m.engine, m.lanes));
     engines.addImport("kimi_metallib", embedded(b, kimiMetallib(b, &flags), "kimi.metallib"));
+    engines.addImport("nemochonk", @import("metal_nemochonk.zig").module(b, target, .fast, m.metal, m.engine, m.lanes));
+    engines.addImport("nemochonk_metallib", embedded(b, @import("metal_nemochonk.zig").metallib(b, &flags), "nemochonk.metallib"));
     return metal_server.nativeServer(b, target, .fast, m.metal, m.engine, m.living, api, engines, build_options, null, null);
 }
 

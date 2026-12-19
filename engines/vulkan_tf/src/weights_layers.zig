@@ -463,12 +463,18 @@ pub fn loadLinearAttnLayer(arena: *WeightArena, pctx: *PackContext, ckpt: *const
 pub fn loadShortConvLayer(arena: *WeightArena, pctx: *PackContext, ckpt: *const st.Checkpoint, prefix: []const u8, li: usize, c: ModelConfig) !ShortConvLayerWeights {
     var nb: [160]u8 = undefined;
     try requireBiasRows(ckpt, prefix, li, &.{ "conv.in_proj.bias", "conv.conv.bias", "conv.out_proj.bias" }, &.{ 3 * c.hidden_size, c.hidden_size, c.hidden_size });
+    const cw = try getLayer(ckpt, &nb, prefix, li, "conv.conv.weight");
+    const need_cw = std.math.mul(usize, c.hidden_size, c.conv_l_cache) catch return error.ShapeMismatch;
+    if ((cw.checkedElemCount() catch return error.ShapeMismatch) != need_cw) return error.ShapeMismatch;
+    if (cw.dtype != .bf16 and cw.dtype != .f16 and cw.dtype != .f32) return error.UnsupportedDType;
+    const need_cw_bytes = std.math.mul(usize, need_cw, cw.dtype.byteSize()) catch return error.ShapeMismatch;
+    if (cw.bytes.len != need_cw_bytes) return error.ShapeMismatch;
+
     var out = ShortConvLayerWeights{};
     out.in_proj = try loadLinearLayer(arena, pctx, ckpt, prefix, li, "conv.in_proj", 3 * c.hidden_size, c.hidden_size);
     out.out_proj = try loadLinearLayer(arena, pctx, ckpt, prefix, li, "conv.out_proj", c.hidden_size, c.hidden_size);
 
-    const cw = try getLayer(ckpt, &nb, prefix, li, "conv.conv.weight");
-    if (cw.shape[0] == c.conv_l_cache and cw.shape[cw.rank - 1] == c.hidden_size and c.conv_l_cache != c.hidden_size) {
+    if (cw.rank >= 2 and cw.shape[0] == c.conv_l_cache and cw.shape[cw.rank - 1] == c.hidden_size and c.conv_l_cache != c.hidden_size) {
         const tmp = try arena.a.alloc(u16, c.hidden_size * c.conv_l_cache);
         defer arena.a.free(tmp);
         for (0..c.hidden_size) |ch| {

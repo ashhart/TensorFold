@@ -11,6 +11,8 @@ pub fn gate(a: std.mem.Allocator, io: std.Io, device: mtl.Device, offline: ?[]co
     problems += try @import("metal_sensenova_mhc.zig").limits(a, io, device, offline, only);
     problems += try @import("metal_sensenova_linear.zig").limits(a, device, only);
     problems += try @import("metal_mistral_contrastive.zig").limits(a, device, only);
+    problems += try @import("metal_qwen4_nax_q8_dense.zig").limits(device, only);
+    problems += try @import("metal_qwen4_nax_mr.zig").limits(device, only);
     return problems;
 }
 

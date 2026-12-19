@@ -9,7 +9,7 @@ const Allocator = std.mem.Allocator;
 
 const magic = "TFDSV41P";
 // the image layout; the pack identity's v3 framing moves every key's folder, so old folders are never read
-const version: u32 = 2;
+pub const version: u32 = 2;
 const page: u64 = 4096;
 
 /// What the images depend on besides the pack's bytes.
@@ -45,6 +45,13 @@ test "a serving key carries the release format and its rank's cuts; EXL3 keys ke
 /// The builders' source, so a change to how images are made never reads an old folder.
 const sources = [_][]const u8{ @embedFile("named.zig"), @embedFile("plan.zig"), @embedFile("partition.zig"), @embedFile("stage.zig"), @embedFile("pack.zig"), @embedFile("pack_read.zig"), @embedFile("projection.zig"), @embedFile("names.zig"), @embedFile("plan_release.zig"), @embedFile("stage_release.zig"), @embedFile("release_shard.zig"), @import("core").exl3_layout.source_bytes, @import("prepare.zig").source_bytes };
 
+pub fn sourcesDigest() [32]u8 {
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    for (sources) |s| h.update(s);
+    for ([_][]const u8{ @embedFile("prepared_only.zig"), @embedFile("prepared_geometry.zig"), @embedFile("prepared_json.zig"), @embedFile("config.zig") }) |s| h.update(s);
+    return h.finalResult();
+}
+
 pub const Stats = struct { hits: u32 = 0, misses: u32 = 0, written: u32 = 0, read_bytes: u64 = 0, read_ns: u64 = 0, write_ns: u64 = 0 };
 
 pub const Cache = struct {
@@ -54,6 +61,7 @@ pub const Cache = struct {
     root: []u8,
     write: bool,
     verify: bool,
+    only: bool = false,
     /// The pack's content identity the key holds for other owners (``packDigest`` reuses verified digests)
     pack_digest: [32]u8,
     stats: Stats = .{},
@@ -61,7 +69,12 @@ pub const Cache = struct {
     /// The cache TF_DSV41_PREPARED names, or null when unset.
     pub fn fromEnv(gpa: Allocator, io: Io, p: *const pack_mod.Pack, key: Key) !?Cache {
         const dir = (try @import("sys").environment.path("TF_DSV41_PREPARED", @import("sys").environment.Process.get(.{}, "TF_DSV41_PREPARED"))) orelse return null;
-        return try open(gpa, io, dir, try packDigest(io, p), key, try @import("sys").environment.read(bool, "TF_DSV41_PREPARED_WRITE", false), try @import("sys").environment.read(bool, "TF_DSV41_PREPARED_VERIFY", false));
+        var c = try open(gpa, io, dir, try packDigest(io, p), key, try @import("sys").environment.read(bool, "TF_DSV41_PREPARED_WRITE", false), try @import("sys").environment.read(bool, "TF_DSV41_PREPARED_VERIFY", false));
+        errdefer c.deinit();
+        @import("prepared_only.zig").write(&c, p, key) catch |err| {
+            if (!quiet) std.log.warn("dsv41 prepared: manifest publication failed ({t}); checkpoint loading continues", .{err});
+        };
+        return c;
     }
 
     pub fn open(gpa: Allocator, io: Io, dir: []const u8, pack_digest: [32]u8, key: Key, write: bool, verify: bool) !Cache {
@@ -113,12 +126,14 @@ pub const Cache = struct {
         var pbuf: [std.fs.max_path_bytes]u8 = undefined;
         const t0 = Io.Clock.awake.now(c.io).toNanoseconds();
         const file = Io.Dir.cwd().openFile(c.io, try c.path(&pbuf, tag, ""), .{}) catch {
+            if (c.only) return @import("prepared_only.zig").entryFailure(tag);
             c.stats.misses += 1;
             return false;
         };
         defer file.close(c.io);
         defer @import("core").checkpoint.cache.drop(file);
-        const got = readInto(b.gpa, c.io, file, b, c.verify, expected) catch |e| {
+        const got = readInto(b.gpa, c.io, file, b, c.verify or c.only, expected) catch |e| {
+            if (c.only) return @import("prepared_only.zig").entryFailure(tag);
             if (!quiet) std.log.warn("dsv41 prepared: {s} unusable ({t}); building it from the pack", .{ pbuf[0 .. c.root.len + tag.len + 5], e });
             c.stats.misses += 1;
             return false;
@@ -488,25 +503,6 @@ test "prepared metadata corruption is a clean miss with no partial publication" 
     }
 }
 
-test "Pack identity: a boot with the prepared cache reads the pack's bytes once, not again for sessions" {
-    const a = std.testing.allocator;
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
-    defer a.free(root);
-    var pack = pack_mod.Pack.init(a);
-    defer pack.deinit();
-    pack.dir = "/nonexistent-dsv41-pack";
-    try pack.files.append(pack.arena.allocator(), "absent.safetensors");
-    const key: Key = .{ .rank = 0, .world = 1, .o_groups = 1, .blocks = &.{}, .dspark = false };
-    var cache = try Cache.open(a, io, root, @splat(7), key, false, false);
-    defer cache.deinit();
-    const want: [32]u8 = @splat(7);
-    try std.testing.expectEqualSlices(u8, &want, &try packIdentity(io, &pack, &cache));
-    try std.testing.expectError(error.FileNotFound, packIdentity(io, &pack, null));
-}
-
 test "prepared digest: cold reads every shard and warm reads none" {
     try @import("prepared_digest_test.zig").reuse(packDigestWithCache, ShardReader);
 }
@@ -565,23 +561,6 @@ test "prepared digest: v3 identity moves the folder and images keep their versio
     try std.testing.expectEqual(@as(usize, 0), miss.out.items.len);
 }
 
-test "prepared: a release key moves with its resolved cuts, even at the same shape" {
-    const gpa = std.testing.allocator;
-    const io = std.testing.io;
-    var c: @import("config.zig").Config = .{};
-    c.format = .release_fp8;
-    const cuts = try @import("release_shard.zig").Cuts.of(&c, 1, 4);
-    var moved = cuts;
-    moved.width.lo += 64;
-    const digest: [32]u8 = @splat(7);
-    var roots: [3][]const u8 = undefined;
-    for ([_]?@import("release_shard.zig").Cuts{ cuts, moved, cuts }, &roots) |k, *r| {
-        const key: Key = .{ .rank = 1, .world = 4, .o_groups = 8, .blocks = &.{ 0, 1 }, .dspark = false, .format = .release_fp8, .cuts = k };
-        var cache = try Cache.open(gpa, io, "/nonexistent-prepared", digest, key, false, false);
-        r.* = try gpa.dupe(u8, cache.root);
-        cache.deinit();
-    }
-    defer for (roots) |r| gpa.free(r);
-    try std.testing.expect(!std.mem.eql(u8, roots[0], roots[1]));
-    try std.testing.expectEqualStrings(roots[0], roots[2]);
+test {
+    _ = @import("prepared_only_test.zig");
 }

@@ -250,14 +250,25 @@ pub fn engram(s: *Seg, L: u32) !void {
     // image positions (TF_DSV41_IMAGES=native): the gate times vision.window's keep (0 there)
     const keep: ?Arg = if (e.o.image_keep) try e.buf("w.engram.keep", .{}, .f32, &.{n}) else null;
     if (keep) |k| try e.glue("image_keep", &.{k});
-    try e.triton("_fuse_dec", .{ n, 1, 1 }, &.{
-        .{ .name = "X", .arg = try e.streams() },                              .{ .name = "x_stride", .arg = .{ .i = 4 * D } },
-        .{ .name = "KV", .arg = kv },                                          .{ .name = "kv_stride", .arg = .{ .i = N } },
-        .{ .name = "QK", .arg = qk },                                          .{ .name = "KEEP", .arg = keep orelse qk },
-        .{ .name = "GATE", .arg = qk },                                        .{ .name = "eps", .arg = .{ .f = E.dec(e.cfg.eps) } },
-        .{ .name = "clamp", .arg = .{ .f = E.dec(e.cfg.engram_gate_clamp) } }, .{ .name = "sqrt_d", .arg = .{ .f = @sqrt(@as(f64, @floatFromInt(D))) } },
-        .{ .name = "D", .arg = .{ .i = D } },                                  .{ .name = "BK", .arg = .{ .i = 64 } },
-        .{ .name = "UB", .arg = .{ .i = 1024 } },                              .{ .name = "HAS_KEEP", .arg = .{ .b = keep != null } },
-        .{ .name = "HAS_GATE", .arg = .{ .b = false } },
-    });
+    const x = try e.streams();
+    const eps: Arg = .{ .f = E.dec(e.cfg.eps) };
+    const clamp: Arg = .{ .f = E.dec(e.cfg.engram_gate_clamp) };
+    const sqrt_d: Arg = .{ .f = @sqrt(@as(f64, @floatFromInt(D))) };
+    if (e.o.cuda_fuse_dec and e.cfg.hc_mult == 4 and N >= 5 * D and @rem(D, 8) == 0) {
+        try e.ext("tf_dsv41_glue_v1.engram_fuse_dec", &.{
+            x,   .{ .i = 4 * D }, kv,     .{ .i = N }, qk,                     keep orelse .none, .none,
+            eps, clamp,           sqrt_d, .{ .i = D }, .{ .b = keep != null }, .{ .b = false },
+        });
+    } else {
+        try e.triton("_fuse_dec", .{ n, 1, 1 }, &.{
+            .{ .name = "X", .arg = x },                      .{ .name = "x_stride", .arg = .{ .i = 4 * D } },
+            .{ .name = "KV", .arg = kv },                    .{ .name = "kv_stride", .arg = .{ .i = N } },
+            .{ .name = "QK", .arg = qk },                    .{ .name = "KEEP", .arg = keep orelse qk },
+            .{ .name = "GATE", .arg = qk },                  .{ .name = "eps", .arg = eps },
+            .{ .name = "clamp", .arg = clamp },              .{ .name = "sqrt_d", .arg = sqrt_d },
+            .{ .name = "D", .arg = .{ .i = D } },            .{ .name = "BK", .arg = .{ .i = 64 } },
+            .{ .name = "UB", .arg = .{ .i = 1024 } },        .{ .name = "HAS_KEEP", .arg = .{ .b = keep != null } },
+            .{ .name = "HAS_GATE", .arg = .{ .b = false } },
+        });
+    }
 }

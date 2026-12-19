@@ -26,7 +26,7 @@ import type { LocalTtsDiscovery, VoiceSynthesisResult, VoiceTranscriptionInput, 
 import type { KokoroStatus, KokoroSynthesisInput } from '../electron/agent/types'
 import type { OrchestrationEvent } from '../electron/agent/types'
 import type { RoomManualMemoryCommand, RoomMergeResult } from '../electron/agent/types'
-import type { EngineModelComparisonInput, EngineModelComparisonSnapshot, EngineModelPreviewResult, SaveEngineModelProfilesInput, EngineConnection, EngineControlVectorSnapshot, EngineEnvOverrides, EngineEvent, EngineLearningSnapshot, EngineInstalledModel, EngineSnapshot, EngineStatus, HubModelSummary, ModelPreflight, PullProgress } from '../electron/agent/types'
+import type { EngineModelComparisonInput, EngineModelComparisonSnapshot, EngineModelPreviewResult, SaveEngineModelProfilesInput, EngineConnection, EngineControlVectorSnapshot, EngineEnvOverrides, EngineEvent, EngineHfFallbackSnapshot, EngineLearningSnapshot, EngineInstalledModel, EngineSnapshot, EngineStatus, HubModelSummary, ModelPreflight, PullProgress } from '../electron/agent/types'
 import type { MobileBridgePairing, MobileBridgeStatus } from '../electron/agent/types/mobile-bridge'
 
 import type { EngineModelLibrarySnapshot, EngineLibraryScanOptions } from '../electron/agent/types'
@@ -510,6 +510,8 @@ export interface TensorFoldStudioApi extends ClusterWorkspaceApi, InputHistoryAp
   engineChooseControlVector(): Promise<EngineControlVectorSnapshot>
   engineSetControlVector(input: { enabled?: boolean; alpha?: number }): Promise<EngineControlVectorSnapshot>
   engineClearControlVector(): Promise<EngineControlVectorSnapshot>
+  engineHfFallback(): Promise<EngineHfFallbackSnapshot>
+  engineSetHfFallback(enabled: boolean): Promise<EngineHfFallbackSnapshot>
   engineLearning(): Promise<EngineLearningSnapshot>
   engineSetLearning(enabled: boolean, model?: string): Promise<EngineLearningSnapshot>
   // Advanced: environment variables passed through to every engine process at its next launch.

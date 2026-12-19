@@ -143,37 +143,41 @@ pub const Methods = struct {
         errdefer m.freeScratch();
 
         m.tokens_buf = try m.allocScratch(max_rows * 4);
-        m.h_buf = try m.allocScratch(@as(usize, max_rows) * c.hidden_size * 2);
-        m.normed_buf = try m.allocScratch(@as(usize, max_rows) * c.hidden_size * 2);
-        m.sums_buf = try m.allocScratch(max_groups * sums_stride * 4);
-        m.proj_big_buf = try m.allocScratch(@as(usize, max_rows) * max_proj_out * 2);
-        m.delta_buf = try m.allocScratch(@as(usize, max_rows) * c.hidden_size * 2);
-        m.act_buf = try m.allocScratch(@as(usize, max_rows) * max_act_dim * 2);
+        m.h_buf = try m.allocScratchPrivate(@as(usize, max_rows) * c.hidden_size * 2);
+        m.normed_buf = try m.allocScratchPrivate(@as(usize, max_rows) * c.hidden_size * 2);
+        m.sums_buf = try m.allocScratchPrivate(max_groups * sums_stride * 4);
+        m.proj_big_buf = try m.allocScratchPrivate(@as(usize, max_rows) * max_proj_out * 2);
+        m.delta_buf = try m.allocScratchPrivate(@as(usize, max_rows) * c.hidden_size * 2);
+        m.act_buf = try m.allocScratchPrivate(@as(usize, max_rows) * max_act_dim * 2);
 
-        m.gdn_scan_out_buf = try m.allocScratch(@max(@as(usize, 256), @as(usize, max_rows) * c.gdnValDim() * 2));
+        m.gdn_scan_out_buf = try m.allocScratchPrivate(@max(@as(usize, 256), @as(usize, max_rows) * c.gdnValDim() * 2));
+        if (c.arch == .qwen35_hybrid and p.gdn_chunk_wy_nax != null and p.gdn_chunk_recur_nax != null and max_rows >= 32 and c.gdn_k_dim == 128 and c.gdn_v_dim == 128) {
+            const gcl = owner_mod.gdnChunkNaxLayout(@intCast(c.gdn_k_heads), @intCast(c.gdn_v_heads), max_rows);
+            m.gdn_chunk_scr_buf = try m.allocScratchPrivate(gcl.bytes);
+        }
         m.conv_windows_buf = try m.allocScratch(@as(usize, max_rows) * 16);
         m.scan_steps_buf = try m.allocScratch(@as(usize, max_rows) * 4);
         m.keep_rows_buf = try m.allocScratch(@as(usize, max_rows) * 4);
 
         const rope_pairs = @max(@as(usize, 32), @max(c.rope_dims / 2, c.maxHeadDim() / 2));
         const local_rope_pairs = @max(@as(usize, 32), c.head_dim / 2);
-        m.attn_q_buf = try m.allocScratch(kv_sb.attn_q_bytes);
+        m.attn_q_buf = try m.allocScratchPrivate(kv_sb.attn_q_bytes);
         m.inv_freq_buf = try m.allocScratch(if (c.arch == .ergo) @as(usize, max_rows) * rope_pairs * 8 else rope_pairs * 4);
         m.inv_freq_local_buf = try m.allocScratch(local_rope_pairs * 4);
         m.positions_buf = try m.allocScratch(@as(usize, max_rows) * 4);
         m.kv_slots_buf = try m.allocScratch(@as(usize, max_rows) * 4);
         m.seq_lens_buf = try m.allocScratch(@as(usize, max_rows) * 4);
         m.tree_masks_buf = try m.allocScratch(@as(usize, verify_rows) * 16);
-        m.partial_acc_buf = try m.allocScratch(kv_sb.partial_acc_bytes);
-        m.partial_ml_buf = try m.allocScratch(kv_sb.partial_ml_bytes);
-        m.kv_tmp_k_buf = try m.allocScratch(kv_sb.kv_tmp_bytes);
-        m.kv_tmp_v_buf = try m.allocScratch(kv_sb.kv_tmp_bytes);
+        m.partial_acc_buf = try m.allocScratchPrivate(kv_sb.partial_acc_bytes);
+        m.partial_ml_buf = try m.allocScratchPrivate(kv_sb.partial_ml_bytes);
+        m.kv_tmp_k_buf = try m.allocScratchPrivate(kv_sb.kv_tmp_bytes);
+        m.kv_tmp_v_buf = try m.allocScratchPrivate(kv_sb.kv_tmp_bytes);
 
         // Batched logits & argmax buffers (sized for verify_rows <= 128; prefill writes only 1 row!)
         const argmax_slots = @max(@as(usize, verify_rows) * chunks, w.lm_head.tiles32());
         m.logits_buf = try m.allocScratch(@as(usize, verify_rows) * c.vocab_size * 2);
-        m.argmax_val_buf = try m.allocScratch(argmax_slots * 4);
-        m.argmax_idx_buf = try m.allocScratch(argmax_slots * 4);
+        m.argmax_val_buf = try m.allocScratchPrivate(argmax_slots * 4);
+        m.argmax_idx_buf = try m.allocScratchPrivate(argmax_slots * 4);
         m.out_tok_buf = try m.allocScratch(@as(usize, max_rows) * 4);
         m.out_val_buf = try m.allocScratch(@as(usize, max_rows) * 4);
 
@@ -193,29 +197,29 @@ pub const Methods = struct {
         m.mamba_state_buf = try m.allocScratch(@max(@as(usize, 256), n_mamba * m.mamba_state_stride));
         m.mamba_hist_buf = try m.allocScratch(@max(@as(usize, 256), n_mamba * m.mamba_hist_stride));
         m.mamba_hist_alt_buf = try m.allocScratch(@max(@as(usize, 256), n_mamba * m.mamba_hist_stride));
-        m.mamba_conv_out_buf = try m.allocScratch(@max(@as(usize, 256), if (is_nem) @as(usize, max_rows) * c.mambaConvDim() * 2 else 0));
-        m.mamba_ssm_out_buf = try m.allocScratch(@max(@as(usize, 256), if (is_nem) @as(usize, max_rows) * c.mambaInterDim() * 2 else 0));
-        m.moe_logits_buf = try m.allocScratch(moe_sb.logits);
-        m.moe_inds_buf = try m.allocScratch(moe_sb.inds);
-        m.moe_weights_buf = try m.allocScratch(moe_sb.weights);
-        m.moe_act_buf = try m.allocScratch(moe_sb.act);
-        m.moe_out_buf = try m.allocScratch(moe_sb.out);
-        m.moe_offsets_buf = try m.allocScratch(moe_sb.offsets);
-        m.moe_counts_buf = try m.allocScratch(moe_sb.counts);
-        m.moe_buckets_buf = try m.allocScratch(moe_sb.buckets);
-        m.moe_x_buf = try m.allocScratch(moe_sb.x);
-        m.moe_sums_buf = try m.allocScratch(moe_sb.sums);
-        m.moe_shared_gate_buf = try m.allocScratch(moe_sb.shared_gate);
-        m.moe_shared_out_buf = try m.allocScratch(moe_sb.shared_out);
-        m.mla_q_raw_buf = try m.allocScratch(@max(@as(usize, 256), if (c.use_mla and c.q_lora_rank > 0) @as(usize, max_rows) * c.q_lora_rank * 2 else 0));
-        m.mla_q_norm_buf = try m.allocScratch(@max(@as(usize, 256), if (c.use_mla and c.q_lora_rank > 0) @as(usize, max_rows) * c.q_lora_rank * 2 else 0));
-        m.mla_kv_a_buf = try m.allocScratch(@max(@as(usize, 256), if (c.use_mla) @as(usize, max_rows) * c.mlaKvAOut() * 2 else 0));
-        m.mla_kv_lat_buf = try m.allocScratch(@max(@as(usize, 256), if (c.use_mla) @as(usize, max_rows) * c.kv_lora_rank * 2 else 0));
-        m.mla_kpe_buf = try m.allocScratch(@max(@as(usize, 256), if (c.use_mla) @as(usize, max_rows) * c.qk_rope_head_dim * 2 else 0));
+        m.mamba_conv_out_buf = try m.allocScratchPrivate(@max(@as(usize, 256), if (is_nem) @as(usize, max_rows) * c.mambaConvDim() * 2 else 0));
+        m.mamba_ssm_out_buf = try m.allocScratchPrivate(@max(@as(usize, 256), if (is_nem) @as(usize, max_rows) * c.mambaInterDim() * 2 else 0));
+        m.moe_logits_buf = try m.allocScratchPrivate(moe_sb.logits);
+        m.moe_inds_buf = try m.allocScratchPrivate(moe_sb.inds);
+        m.moe_weights_buf = try m.allocScratchPrivate(moe_sb.weights);
+        m.moe_act_buf = try m.allocScratchPrivate(moe_sb.act);
+        m.moe_out_buf = try m.allocScratchPrivate(moe_sb.out);
+        m.moe_offsets_buf = try m.allocScratchPrivate(moe_sb.offsets);
+        m.moe_counts_buf = try m.allocScratchPrivate(moe_sb.counts);
+        m.moe_buckets_buf = try m.allocScratchPrivate(moe_sb.buckets);
+        m.moe_x_buf = try m.allocScratchPrivate(moe_sb.x);
+        m.moe_sums_buf = try m.allocScratchPrivate(moe_sb.sums);
+        m.moe_shared_gate_buf = try m.allocScratchPrivate(moe_sb.shared_gate);
+        m.moe_shared_out_buf = try m.allocScratchPrivate(moe_sb.shared_out);
+        m.mla_q_raw_buf = try m.allocScratchPrivate(@max(@as(usize, 256), if (c.use_mla and c.q_lora_rank > 0) @as(usize, max_rows) * c.q_lora_rank * 2 else 0));
+        m.mla_q_norm_buf = try m.allocScratchPrivate(@max(@as(usize, 256), if (c.use_mla and c.q_lora_rank > 0) @as(usize, max_rows) * c.q_lora_rank * 2 else 0));
+        m.mla_kv_a_buf = try m.allocScratchPrivate(@max(@as(usize, 256), if (c.use_mla) @as(usize, max_rows) * c.mlaKvAOut() * 2 else 0));
+        m.mla_kv_lat_buf = try m.allocScratchPrivate(@max(@as(usize, 256), if (c.use_mla) @as(usize, max_rows) * c.kv_lora_rank * 2 else 0));
+        m.mla_kpe_buf = try m.allocScratchPrivate(@max(@as(usize, 256), if (c.use_mla) @as(usize, max_rows) * c.qk_rope_head_dim * 2 else 0));
         m.lfm_hist_buf = try m.allocScratch(@max(@as(usize, 256), c.numShortConvLayers() * m.lfm_hist_stride));
-        m.ergo_res_buf = try m.allocScratch(@max(@as(usize, 256), if (is_ergo) @as(usize, max_rows) * c.hidden_size * 4 else 0));
-        m.ergo_expert_f32_buf = try m.allocScratch(@max(@as(usize, 256), if (is_ergo) @as(usize, max_rows) * c.num_experts_per_tok * c.hidden_size * 4 else 0));
-        m.ergo_moe_tiles_buf = try m.allocScratch(@max(@as(usize, 256), if (is_ergo) tfq5_mod.moeMaxTilesUsize(max_rows, c.num_experts_per_tok, c.n_routed_experts) * @sizeOf(tfq5_mod.MoeTile) else 0));
+        m.ergo_res_buf = try m.allocScratchPrivate(@max(@as(usize, 256), if (is_ergo) @as(usize, max_rows) * c.hidden_size * 4 else 0));
+        m.ergo_expert_f32_buf = try m.allocScratchPrivate(@max(@as(usize, 256), if (is_ergo) @as(usize, max_rows) * c.num_experts_per_tok * c.hidden_size * 4 else 0));
+        m.ergo_moe_tiles_buf = try m.allocScratchPrivate(@max(@as(usize, 256), if (is_ergo) tfq5_mod.moeMaxTilesUsize(max_rows, c.num_experts_per_tok, c.n_routed_experts) * @sizeOf(tfq5_mod.MoeTile) else 0));
         const n_ergo_local = c.numErgoLocalLayers();
         m.ergo_local_k_buf = try m.allocScratch(@max(@as(usize, 256), n_ergo_local * m.ergo_local_kv_stride));
         m.ergo_local_v_buf = try m.allocScratch(@max(@as(usize, 256), n_ergo_local * m.ergo_local_kv_stride));
@@ -228,10 +232,10 @@ pub const Methods = struct {
 
         if (m.w.tfq3_store != null) {
             const max_tfq3_k = @max(c.hidden_size, max_act_dim);
-            m.tfq3_xrot_buf = try m.allocScratch(@as(usize, max_rows) * max_tfq3_k * 2);
+            m.tfq3_xrot_buf = try m.allocScratchPrivate(@as(usize, max_rows) * max_tfq3_k * 2);
             const max_yr_n: usize = @max(@as(usize, 4096), @min(max_proj_out, 16384));
             m.tfq3_yr_elems = 8 * 4 * max_yr_n;
-            m.tfq3_yr_buf = try m.allocScratch(m.tfq3_yr_elems * 4);
+            m.tfq3_yr_buf = try m.allocScratchPrivate(m.tfq3_yr_elems * 4);
         }
 
         // Precompute f64 RoPE inverse frequencies (default, Llama 3, linear, YaRN, and Gemma 3-4 dual/proportional)

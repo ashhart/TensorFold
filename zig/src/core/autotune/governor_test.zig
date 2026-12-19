@@ -21,6 +21,7 @@ const fast300 = fx.fast300;
 const policy: gov.Policy = .{ .warmup_steps = 2, .measured_steps = 3 };
 
 test {
+    _ = @import("assignment_regression_test.zig");
     _ = @import("idle_scheduler_test.zig");
     _ = @import("scheduler_regression_test.zig");
     _ = @import("tune_plan_test.zig");
@@ -299,5 +300,20 @@ test "every allocation failure in run, encode, save and load is clean and leak-f
         };
         try testing.expect(fail_index > 4);
         break;
+    }
+}
+
+test "zero reference or candidate latency cannot promote a dispatch assignment" {
+    for ([_]bool{ false, true }) |reference| {
+        var p = store.Profile.init(try storeKey());
+        defer p.deinit(testing.allocator);
+        var f: Fake = .{ .plans = &.{.{ .cfg = fast300, .ns = 0 }} };
+        if (reference) f.ref_ns = 0;
+        try gov.prepare(testing.allocator, &p, 1);
+        try testing.expectError(error.TrialFailed, gov.run(testing.allocator, f.runner(), &p, .cuda, .mixed, &.{fast300}, .{
+            .warmup_steps = 0,
+            .measured_steps = 1,
+        }));
+        try testing.expectEqual(@as(usize, 0), p.winners.items.len);
     }
 }

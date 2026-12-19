@@ -106,6 +106,8 @@ pub const Options = struct {
     x3ld_epi: bool = false,
     /// KV-only RMS feeding SWA store; separately gated, default off.
     kv_norm_store: bool = false,
+    /// TF_DSV41_CUDA_FUSE_DEC: native CUDA Engram _fuse_dec epilogue (default off).
+    cuda_fuse_dec: bool = false,
     /// `r1` off but a twin's bindings that always take its trailing arguments, at their off values (same launches)
     r1_sig: bool = false,
     /// MHC_TAIL_SPIN (SM cycles a CTA waits for the last arrival)
@@ -122,6 +124,10 @@ pub const Options = struct {
     index_budget: i64 = 256 << 20,
     /// a row-mode program (batch.zig, rowmode.zig): row blocks score the context bucket's keys; no streamed top-k
     rows: bool = false,
+    /// Opt-in batch-invariant dispatch (Refs #8506): pins row-count-sensitive kernel switches when true.
+    batch_invariant: bool = false,
+    /// Preserve solo m<=16 grouped release projections in 16-row-capped multi-slot rounds so solo and batch match.
+    preserve_grouped_dense: bool = false,
 
     /// TF_DSV41_MHC_DEFER_AT(_ROWS): a program of `rows` rows issues its deferred launches at the next exchange.
     pub fn holdsDeferred(o: Options, rows: i64) bool {
@@ -571,6 +577,14 @@ pub fn initWindow(a: std.mem.Allocator, cfg: *const Config, w: *const Widths, o:
 pub fn k2Range(lo: u32, hi: u32) ![2]i64 {
     if (lo < 2 or lo > hi) return error.NoInstance;
     const ranges = [_][2]u32{ .{ 8, 8 }, .{ 2, 10 }, .{ 2, 12 } };
+    for (ranges) |r| if (r[0] <= lo and hi <= r[1]) return .{ r[0], r[1] };
+    return error.NoInstance;
+}
+
+/// Upstream grouped_kernel range covering [lo, hi] (2..16), used when shared experts exceed x3ld's hi=12 cap.
+pub fn groupedK2Range(lo: u32, hi: u32) ![2]i64 {
+    if (lo < 2 or lo > hi) return error.NoInstance;
+    const ranges = [_][2]u32{ .{ 8, 8 }, .{ 2, 10 }, .{ 2, 16 } };
     for (ranges) |r| if (r[0] <= lo and hi <= r[1]) return .{ r[0], r[1] };
     return error.NoInstance;
 }

@@ -2,6 +2,7 @@
 const std = @import("std");
 const model = @import("model.zig");
 const halves = @import("halves.zig");
+const draft_halves = @import("draft_halves.zig");
 const snap = @import("snap.zig");
 const tp = @import("tp.zig");
 
@@ -13,7 +14,9 @@ fn refused(e: anyerror) bool {
     };
 }
 
-pub fn loop(gpa: std.mem.Allocator, m: *model.Model, link: *tp.Session) !void {
+/// `chain`: rank's half of a DSpark block's head and picks (TF_ERNIE55_DRAFT_HALVES), agreed on rank 0.
+pub fn loop(gpa: std.mem.Allocator, m: *model.Model, link: *tp.Session, chain: ?*const draft_halves.Chain) !void {
+    var halved: ?bool = null;
     var streams: std.AutoHashMapUnmanaged(u64, model.Stream) = .empty;
     var kept: std.AutoHashMapUnmanaged(u64, *snap.Saved) = .empty;
     defer {
@@ -67,6 +70,14 @@ pub fn loop(gpa: std.mem.Allocator, m: *model.Model, link: *tp.Session) !void {
                 if (!try link.agree(m.s, ok)) st.len = 0;
             },
             .drop => |o| if (kept.fetchRemove(o.sid)) |e| snap.drop(gpa, e.value),
+            .draft => |o| {
+                // both ranks halve the blocks only when this one holds its half: rank 0 asks on its first
+                if (halved == null) halved = try link.agree(m.s, chain != null);
+                if (halved.?) {
+                    try chain.?.lift(m);
+                    try chain.?.run(m, std.math.cast(u32, o.pending) orelse return error.BadPlan);
+                }
+            },
         }
     }
 }

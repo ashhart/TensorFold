@@ -188,7 +188,7 @@ class ClientTests(unittest.TestCase):
             digest = "b" if second and plain else "a"
             counters = {"accepted": int(second and not plain), "drafted": int(second and not plain)}
             chunks = [{"choices": [{"text": "reply"}], "speculative": counters}]
-            return response(usage(), chunks=chunks, runtime={"token_sha256": digest * 64})
+            return response(usage(3 if second and plain else 0), chunks=chunks, runtime={"token_sha256": digest * 64})
 
         argv = ["bench_concurrent.py", "http://localhost", "fixture", "--levels", "2,1", "--reps", "1",
                 "--temperatures", "1,0", "--seed", "1234", "--serial"]
@@ -200,12 +200,58 @@ class ClientTests(unittest.TestCase):
         for cell in cells:
             with self.subTest(prompt=cell["prompt"], streams=cell["streams"], temperature=cell["temperature"]):
                 if cell["temperature"] and cell["streams"] == 2:
+                    self.assertEqual(cell["cache_pairs"]["alone_vs_serial"], {"cold/cold": 1, "cold/reused": 1})
                     self.assertEqual(cell["serial"], {"equal": 1, "unequal": 1, "failed": 0,
                                                       "accepted": 1, "plain_drafted": 0})
                 else:
+                    self.assertEqual(cell["cache_pairs"]["alone_vs_serial"], {"cold/cold": 1})
                     self.assertEqual(cell["serial"], {"equal": 1, "unequal": 0, "failed": 0,
                                                       "accepted": 0, "plain_drafted": 0,
                                                       "vacuous": "the drafted runs accepted no draft"})
+
+    def comparison_report(self, replies, *flags, reps=1):
+        # One prompt, a discovery request and a warm-up before the references and measured streams.
+        responses = [io.BytesIO(b'{"data":[]}'), response(usage()), *replies]
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "report.json"
+            argv = ["bench_concurrent.py", "http://fixture.test", "fixture", "--levels", "2", "--reps", str(reps),
+                    "--temperatures", "0", "--output", str(output), *flags]
+            with (patch.object(sys, "argv", argv), patch.object(bench_concurrent, "PROMPTS", [self.item]),
+                  patch.object(bench_concurrent.urllib.request, "urlopen", side_effect=responses) as send,
+                  contextlib.redirect_stdout(io.StringIO()) as out):
+                bench_concurrent.main()
+            self.assertEqual(send.call_count, len(responses))
+            cell, = json.loads(output.read_text())["cells"]
+        self.assertEqual(json.loads(out.getvalue()).get("cache_pairs"), cell.get("cache_pairs"))
+        return cell
+
+    def test_cache_pairs_keep_solo_reuse_separate_from_equal_tokens(self):
+        replies = [response(usage(7)), response(usage(False))] + [response(usage()) for _ in range(4)]
+        cell = self.comparison_report(replies, "--alone", "--serial", reps=2)
+        self.assertEqual(cell["alone"]["equal"], 4)
+        self.assertEqual(cell["serial"]["equal"], 1)
+        self.assertEqual(cell["cache_pairs"], {"concurrent_vs_alone": {"cold/reused": 4},
+                                               "alone_vs_serial": {"reused/unverified": 1}})
+        for rep in cell["reps"]:
+            for pair in rep["comparisons"]:
+                for arm, cached, state in [("concurrent", 0, "cold"), ("alone", 7, "reused"),
+                                           ("serial", None, "unverified")]:
+                    row = pair[arm]
+                    self.assertEqual((row["prompt_tokens"], row["cached_tokens"], row["cache_state"]),
+                                     (8, cached, state))
+
+    def test_truncated_solo_is_unverified_and_unrequested_serial_stays_absent(self):
+        cell = self.comparison_report([response(usage(), done=False), response(usage()), response(usage())], "--alone")
+        self.assertEqual(cell["cache_pairs"], {"concurrent_vs_alone": {"cold/unverified": 2}})
+        self.assertEqual(cell["alone"]["failed"], 2)
+        for pair in cell["reps"][0]["comparisons"]:
+            self.assertEqual(pair["alone"]["cache_state"], "unverified")
+            self.assertTrue(all(value is None for value in pair["serial"].values()))
+
+    def test_no_cache_comparisons_without_references(self):
+        cell = self.comparison_report([response(usage()), response(usage())])
+        self.assertNotIn("cache_pairs", cell)
+        self.assertNotIn("comparisons", cell["reps"][0])
 
     def test_concurrent_report_retains_full_pairs_and_real_http_intervals(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -220,6 +266,8 @@ class ClientTests(unittest.TestCase):
             report = json.loads(output.read_text())
         for cell in report["cells"]:
             rep = cell["reps"][0]
+            self.assertEqual(cell["cache_pairs"], {"concurrent_vs_alone": {"cold/cold": 2},
+                                                    "alone_vs_serial": {"cold/cold": 1}})
             self.assertEqual(len(rep["comparisons"]), 2)
             self.assertEqual(len(rep["client_intervals"]), 2)
             for pair in rep["comparisons"]:

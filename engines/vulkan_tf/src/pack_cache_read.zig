@@ -212,6 +212,7 @@ pub const Methods = struct {
                     cache.deinit();
                     return null;
                 }
+                ctx.flushMapped(db, 0, slab_len);
             } else {
                 const sb = staging orelse blk: {
                     const allocated = ctx.allocHostBuffer(stage_bytes) catch |err| {

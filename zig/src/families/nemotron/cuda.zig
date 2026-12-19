@@ -51,6 +51,10 @@ test {
     _ = @import("cuda_lanes.zig");
     _ = @import("cuda_shared_grants_test.zig");
     _ = vision;
+    _ = audio;
+    _ = @import("cuda_modelopt.zig");
+    _ = @import("cuda_salm.zig");
+    _ = @import("cuda_salm_env_test.zig");
     _ = @import("cuda_sm89_test.zig");
     _ = @import("config.zig");
     _ = @import("cuda_draft_config.zig");

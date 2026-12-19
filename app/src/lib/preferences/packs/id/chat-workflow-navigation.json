@@ -4,5 +4,11 @@
   "Search match opened.": "Hasil pencarian telah dibuka.",
   "Conversation unavailable": "Percakapan tidak tersedia",
   "This conversation was archived or deleted, or it has not loaded yet.": "Percakapan ini telah diarsipkan atau dihapus, atau belum dimuat.",
-  "Back to Home": "Kembali ke Beranda"
+  "Back to Home": "Kembali ke Beranda",
+  "This provider owns a separate session history. Start a new chat with an API model to edit messages safely.": "Penyedia ini mengelola riwayat sesi terpisah. Mulai obrolan baru dengan model API untuk mengedit pesan dengan aman.",
+  "An agent named {value0} is already in this room.": "Agen bernama {value0} sudah ada di ruangan ini.",
+  "Review this outcome on the Orchestrator that ran it; this Mac cannot record it.": "Tinjau hasil ini di Orchestrator yang menjalankannya; Mac ini tidak dapat mencatatnya.",
+  "Saved on remote host": "Disimpan di host jarak jauh",
+  "{value0} on remote host": "{value0} di host jarak jauh",
+  "Workspace tools run on the Orchestrator host.": "Alat ruang kerja berjalan di host Orchestrator."
 }

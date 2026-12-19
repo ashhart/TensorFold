@@ -29,5 +29,14 @@
  "Strength scales the added direction. Large values can degrade replies.": "強度は加算する方向の倍率です。値が大きいと返答の品質が低下することがあります。",
  "The strength must be above 0 and at most {value0}.": "強度は 0 より大きく、{value0} 以下にしてください。",
  "This build's TensorFold engine does not offer control vectors yet, so the engine in use cannot take one.": "このビルドの TensorFold エンジンはまだコントロールベクターに対応していないため、現在のエンジンでは渡せません。",
- "With a control vector in force, replies are steered toward the style or topic the file encodes. Only add-style vectors are supported; the engine refuses project vectors and files it cannot validate.": "コントロールベクターが有効な間、返答はファイルが表すスタイルやトピックの方向へ誘導されます。対応しているのは加算（add）方式のベクターのみで、エンジンは project 方式のベクターと検証できないファイルを拒否します。"
+ "With a control vector in force, replies are steered toward the style or topic the file encodes. Only add-style vectors are supported; the engine refuses project vectors and files it cannot validate.": "コントロールベクターが有効な間、返答はファイルが表すスタイルやトピックの方向へ誘導されます。対応しているのは加算（add）方式のベクターのみで、エンジンは project 方式のベクターと検証できないファイルを拒否します。",
+ "Day-0 Hugging Face fallback": "Day-0 Hugging Face フォールバック",
+ "Runs unsupported Day-0 Hugging Face architectures through local Python transformers when native TensorFold has no kernel for the model type. Native TensorFold models always stay on the native engine and are never downgraded.": "ネイティブ TensorFold に対応するカーネルがない未サポートの Day-0 Hugging Face アーキテクチャを、ローカルの Python transformers 経由で実行します。ネイティブの TensorFold モデルは常にネイティブエンジンで動作し、ダウングレードされることはありません。",
+ "This build's TensorFold engine does not offer Day-0 Hugging Face fallback yet.": "このビルドの TensorFold エンジンでは、Day-0 Hugging Face フォールバックはまだ提供されていません。",
+ "Enable Day-0 Hugging Face Transformers fallback": "Day-0 Hugging Face Transformers フォールバックを有効にする",
+ "In force in the loaded engine (--hf-fallback).": "読み込み済みのエンジンで有効です (--hf-fallback)。",
+ "Enabled · Passes --hf-fallback at the next engine launch.": "有効 · 次回のエンジン起動時に --hf-fallback を渡します。",
+ "Off by default · Only native TensorFold models run.": "既定でオフ · ネイティブ TensorFold モデルのみ実行されます。",
+ "Device mode": "デバイスモード",
+ "Auto-detected by the local transformers runtime ({value0}).": "ローカルの transformers ランタイムによって自動検出されます ({value0})。"
 }

@@ -69,12 +69,16 @@ pub fn fetch(a: Allocator, io: std.Io, targets: []const Target, runs: []const Ru
         if ((try f.length(io)) != t.size) try f.setLength(io, t.size);
     }
     const bodies = try a.alloc(Auth.Body, targets.len);
+    defer a.free(bodies);
     for (bodies) |*body| body.* = .init(auth);
-    defer for (bodies) |*body| body.deinit(a);
+    defer for (bodies) |*body| body.deinit(std.heap.page_allocator);
     const positions = try a.alloc(u64, targets.len);
+    defer a.free(positions);
     @memset(positions, 0);
     const links = try a.alloc(Link, targets.len);
+    defer a.free(links);
     for (links) |*l| l.* = .{};
+    defer for (links) |l| if (l.url) |u| std.heap.page_allocator.free(u);
     var max: u64 = 0;
     var left: u64 = 0;
     for (runs) |r| {

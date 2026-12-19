@@ -52,6 +52,9 @@ pub fn assemble(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     return m;
 }
 pub fn steps(b: *std.Build) void {
+    const prepared_admission = b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, "prepared_admission_test.zig", false), .filters = &.{"prepared admission:"} }));
+    prepared_admission.setCwd(b.path("."));
+    b.step("test-dsv41-prepared-admission-host", "Prepared pack ownership through actual CUDA admission refusals").dependOn(&prepared_admission.step);
     @import("dsv41_latent_q2.zig").steps(b);
     const real = @import("dsv41_images.zig").images(b, b.option([]const u8, "dsv41-nvcc", "Optional family nvcc compiler"), b.option([]const u8, "dsv41-fatbins", "Optional complete family prebuilt image directory"));
     _ = @import("dsv41_images.zig").module(b, b.graph.host, .Debug, runtime(b, b.graph.host, false), null);

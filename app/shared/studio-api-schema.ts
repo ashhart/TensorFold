@@ -466,6 +466,8 @@ export const STUDIO_API_SCHEMA = {
   engineChooseControlVector: 'method',
   engineSetControlVector: 'method',
   engineClearControlVector: 'method',
+  engineHfFallback: 'method',
+  engineSetHfFallback: 'method',
   engineTeach: 'method',
   engineCancelTeach: 'method',
   engineDelete: 'method',

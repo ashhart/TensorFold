@@ -88,7 +88,10 @@ pub const Store5 = struct {
         c_len: u32,
     ) !?cuda.tfq5.DenseWeight {
         var f = try std.Io.Dir.cwd().openFile(io, path, .{});
-        defer f.close(io);
+        defer {
+            if (comptime @import("builtin").os.tag == .linux) _ = std.os.linux.fadvise(f.handle, 0, 0, std.os.linux.POSIX_FADV.DONTNEED);
+            f.close(io);
+        }
         const stat = try f.stat(io);
         const len: usize = std.math.cast(usize, stat.size) orelse return error.InvalidTfq5Shard;
         var map = try std.Io.File.MemoryMap.create(io, f, .{ .len = len, .protection = .{ .read = true, .write = false }, .populate = false });

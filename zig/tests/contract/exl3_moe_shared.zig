@@ -25,7 +25,7 @@ pub const Shared = struct {
         const end = s.eout.off + s.moe_scratch.eout_bytes;
         @memset(s.buf.contents()[s.act.off - rig.guard .. s.act.off], 0xa5);
         @memset(s.buf.contents()[end..s.meta.off], 0xa5);
-        try s.writeRows(&cfg, 97, rows, 8192);
+        try s.writeRows(&cfg, 97, rows, 8192, 0);
         return .{ .scratch = s, .saved = try a.dupe(u8, s.buf.contents()[end..s.x3.off]), .end = end };
     }
 

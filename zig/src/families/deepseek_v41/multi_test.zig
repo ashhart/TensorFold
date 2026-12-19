@@ -304,3 +304,48 @@ test "every tensor a piece run or replay run hands Triton is 16-byte aligned (Tr
         }
     }
 }
+
+test "TF_DSV41_CUDA_FUSE_DEC stays off by default and switches decode and prefill Engram epilogue when set" {
+    const env = @import("sys").env;
+    const pf = @import("forward_prefill.zig");
+    _ = env.unsetenv("TF_DSV41_CUDA_FUSE_DEC");
+    defer _ = env.unsetenv("TF_DSV41_CUDA_FUSE_DEC");
+    _ = env.unsetenv("TF_DSV41_LAYER_HASH");
+    _ = env.unsetenv("TF_DSV41_PF_TBO");
+    _ = env.unsetenv("TF_DSV41_PF_OVERLAP");
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg: Config = .{};
+    const w = try widths(a);
+    const cases = [_]struct { val: ?[:0]const u8, want: bool }{
+        .{ .val = null, .want = false },
+        .{ .val = "0", .want = false },
+        .{ .val = "1", .want = true },
+    };
+    for (cases) |case| {
+        if (case.val) |val| {
+            try testing.expectEqual(@as(c_int, 0), env.setenv("TF_DSV41_CUDA_FUSE_DEC", val, 1));
+        } else {
+            _ = env.unsetenv("TF_DSV41_CUDA_FUSE_DEC");
+        }
+        var f = @import("forward.zig").Forward.init(a, &cfg, &w, options(), undefined, undefined);
+        var state: pf.State = .{};
+        f.prefill_state = &state;
+        try @import("serve_knobs_apply.zig").apply(&f, a, testing.io, 0);
+        try testing.expectEqual(case.want, f.opts.cuda_fuse_dec);
+        const want = if (case.want) "tf_dsv41_glue_v1.engram_fuse_dec" else "_fuse_dec";
+        const other = if (case.want) "_fuse_dec" else "tf_dsv41_glue_v1.engram_fuse_dec";
+        for ([_][]const calls.Call{
+            try block.emit(a, &cfg, &w, f.opts, &.{1}, 3, 16, false),
+            try bp.emitPrefill(a, &cfg, &w, f.opts, &.{1}, 64, 0, false),
+        }) |cs| {
+            var seen: usize = 0;
+            for (cs) |c| {
+                try testing.expect(!std.mem.eql(u8, c.name, other));
+                if (std.mem.eql(u8, c.name, want)) seen += 1;
+            }
+            try testing.expectEqual(@as(usize, 1), seen);
+        }
+    }
+}

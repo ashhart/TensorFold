@@ -18,6 +18,7 @@ export class EngineFeatures {
   private doc: EngineCapabilities | null = null
   private cortheonValue: boolean | null = null
   private glpValue: boolean | null = null
+  private hfFallbackValue: boolean | null = null
   private learningValue = false
 
   constructor(private readonly deps: EngineFeaturesDeps) {}
@@ -29,6 +30,9 @@ export class EngineFeatures {
 
   // Whether the engine in use lists --glp among its serve flags; null until asked.
   get glp(): boolean | null { return this.glpValue }
+
+  // Whether the engine in use lists --hf-fallback among its serve flags; null until asked.
+  get hfFallback(): boolean | null { return this.hfFallbackValue }
 
   get learning(): boolean { return this.learningValue }
 
@@ -43,8 +47,9 @@ export class EngineFeatures {
         const flags = (await this.capabilities()).flags
         this.cortheonValue = flags.includes('--cortheon')
         this.glpValue = flags.includes('--glp')
+        this.hfFallbackValue = flags.includes('--hf-fallback')
         this.learningValue = flags.includes('--slide') && flags.includes('--slide-graph') && os.platform() === 'darwin' && os.arch() === 'arm64'
-      } catch { this.cortheonValue = false; this.glpValue = false }
+      } catch { this.cortheonValue = false; this.glpValue = false; this.hfFallbackValue = false }
     }
   }
 

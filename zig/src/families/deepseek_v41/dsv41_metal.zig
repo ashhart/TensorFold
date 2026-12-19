@@ -42,6 +42,7 @@ pub const dspark_plan = impl.dspark_plan;
 pub const dspark_stage = impl.dspark_stage;
 pub const dspark_weights = impl.dspark_weights;
 pub const engram = impl.engram;
+pub const engram_safetensors = impl.engram_safetensors;
 pub const snapshots = impl.snapshots;
 pub const picks = impl.picks;
 pub const pick = impl.pick;

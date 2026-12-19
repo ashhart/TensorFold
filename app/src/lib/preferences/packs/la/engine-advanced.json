@@ -29,5 +29,14 @@
  "Strength scales the added direction. Large values can degrade replies.": "Fortitudo directionem additam multiplicat. Valores magni responsa deteriorare possunt.",
  "The strength must be above 0 and at most {value0}.": "Fortitudo maior quam 0 et non maior quam {value0} esse debet.",
  "This build's TensorFold engine does not offer control vectors yet, so the engine in use cannot take one.": "Hic motor TensorFold nondum vectorem rectum praebet, ideo motor praesens eum non accipiet.",
- "With a control vector in force, replies are steered toward the style or topic the file encodes. Only add-style vectors are supported; the engine refuses project vectors and files it cannot validate.": "Cum vector recto valente, responsa ad stilum vel argumentum quod tabula codificat diriguntur. Soli vectores additivi (add) sustinentur; motor vectores project et tabulas quas validare non potest recusat."
+ "With a control vector in force, replies are steered toward the style or topic the file encodes. Only add-style vectors are supported; the engine refuses project vectors and files it cannot validate.": "Cum vector recto valente, responsa ad stilum vel argumentum quod tabula codificat diriguntur. Soli vectores additivi (add) sustinentur; motor vectores project et tabulas quas validare non potest recusat.",
+ "Day-0 Hugging Face fallback": "Subsidium Day-0 Hugging Face",
+ "Runs unsupported Day-0 Hugging Face architectures through local Python transformers when native TensorFold has no kernel for the model type. Native TensorFold models always stay on the native engine and are never downgraded.": "Architecturas Day-0 Hugging Face nondum sustentas per Python transformers locale currit cum TensorFold nativum nucleum pro eo genere non habet. Exemplaria TensorFold nativa semper in machina nativa manent neque umquam deprimuntur.",
+ "This build's TensorFold engine does not offer Day-0 Hugging Face fallback yet.": "Machina TensorFold huius editionis subsidium Day-0 Hugging Face nondum praebet.",
+ "Enable Day-0 Hugging Face Transformers fallback": "Subsidium Day-0 Hugging Face Transformers admitte",
+ "In force in the loaded engine (--hf-fallback).": "In machina onerata viget (--hf-fallback).",
+ "Enabled · Passes --hf-fallback at the next engine launch.": "Admissum · Proxime machina orta --hf-fallback tradit.",
+ "Off by default · Only native TensorFold models run.": "Ex more clausum · Sola exemplaria TensorFold nativa currunt.",
+ "Device mode": "Modus instrumenti",
+ "Auto-detected by the local transformers runtime ({value0}).": "A systemate transformers locali sponte electus ({value0})."
 }

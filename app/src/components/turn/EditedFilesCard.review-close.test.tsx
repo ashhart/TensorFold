@@ -10,7 +10,7 @@ const { EditedFilesCard } = load('src/components/turn/EditedFilesCard.tsx', {
   react: hook.hooks, 'react/jsx-runtime': jsx, '../../lib/store': { useStore: Object.assign((select: (value: typeof state) => unknown) => select(state), { getState: () => state }) },
   '../../lib/ipc': { api }, '../../lib/icons': { Icon: () => null }, '../../lib/fileicon': { FileGlyph: () => null }, '../../lib/format': { basename: (value: string) => value.split('/').at(-1) },
   '../../lib/turn-blocks': { editTotals: (edits: unknown[]) => ({ files: edits.length, additions: 2, deletions: 1 }) },
-  '../../lib/thread-workspace': { effectiveThreadCwd: () => '/workspace', effectiveThreadWorkspace: () => null },
+  '../../lib/thread-workspace': { effectiveThreadCwd: () => '/workspace', effectiveThreadWorkspace: () => null, threadUsesLocalWorkspaceTools: () => true },
   '../thread-panel/ReviewChangesModal': { ReviewChangesModal },
 })
 const edits = [{ path: 'src/a.ts', counted: false }, { path: 'src/b.ts', counted: false }]

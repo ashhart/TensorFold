@@ -8,7 +8,7 @@ const Audio = lanes.stream.Audio;
 const Sampling = lanes.Sampling;
 const Penalties = lanes.Penalties;
 
-/// The request's stop strings, checked on the engine's thread after each committed token (the server decodes the tail).
+/// Stop strings checked on the engine thread after each committed token; the server decodes the tail.
 pub const Stop = struct {
     ctx: *anyopaque,
     check: *const fn (ctx: *anyopaque, emitted: []const u32) bool,
@@ -29,6 +29,8 @@ pub const Request = struct {
     stop: ?Stop = null,
     /// Optional text codec for shadow suffix copies (null: raw token suffix lookup only).
     copy_codec: ?lanes.proposer.TextCodec = null,
+    /// Request-local static patterns, borrowed until finished and accepted only by ordinary target verification.
+    draft_patterns: ?lanes.proposer.Proposer = null,
     /// false: one token a round and no drafts, the serial reference drafted replies must equal.
     drafts: bool = true,
     draft_token_ids: []const u32 = &.{},
@@ -39,7 +41,7 @@ pub const Request = struct {
     /// Prompt prefix lengths worth keeping for a later turn: the rendered history, then shared system blocks.
     history_len: u32 = 0,
     shared_prefixes: []const u32 = &.{},
-    /// Where the latest user message's text starts: a state kept before it lets an edit of that turn resume (0: none).
+    /// Latest user text start: a state kept before it lets an edited turn resume (0: none).
     rewind_len: u32 = 0,
     /// End of the latest user message in this prompt (0: unknown); background reply passes leave it unknown.
     user_end: u32 = 0,
@@ -47,30 +49,32 @@ pub const Request = struct {
     chunks: []const u32 = &.{},
     /// Where each message the chat template renders begins, sorted, past 0; empty for raw prompts (never a cut).
     message_starts: []const u32 = &.{},
-    /// Decoded intervals [start,end), sorted, nonempty and strictly separated; an empty list uses prompt arithmetic.
+    /// Sorted, nonempty, separated decode intervals [start,end); an empty list uses prompt arithmetic.
     decode_spans: []const [2]u32 = &.{},
     /// Most reply tokens inside a think block before the engine writes ``think_close`` (0: no limit).
     think_budget: u32 = 0,
     think_close: []const u32 = &.{},
     think_end: ?u32 = null,
-    /// Reply tokens after ``think_end`` at most, within ``max_tokens`` (0: ``max_tokens`` alone; Info.answer_limit).
+    /// Reply token cap after ``think_end``, within ``max_tokens`` (0: ``max_tokens`` alone; Info.answer_limit).
     answer_max: u32 = 0,
     /// The offered tools as JSON text, for drafters that propose a call's structure; empty: no tools.
     tools_json: []const u8 = "",
     /// Set only when ``Info`` says the engine enforces it.
     call: ?CallGate = null,
     structure: ?Structure = null,
+    /// Proposals only, never a binding mask; ignored with a structure or when drafts are disabled.
+    draft_hint: ?@import("engine_request_controls.zig").DraftHint = null,
     /// Stop a short exact cycle while the think block is open.
     loop_guard: bool = false,
     /// With ``loop_guard``: the reply ends where the guard fires, with no forced close and no answer after it.
     loop_stop: bool = false,
-    /// The prompt row (the assistant header's last) where routed lessons decide whether they act (null: none acts).
+    /// Prompt row (assistant header's last) where routed lessons decide whether to act (null: none).
     decide: ?u32 = null,
-    /// The model as shipped: no learned neuron acts on its rows, no prompt state is kept or reused (a lesson's writer).
+    /// The shipped model: no learned neuron acts, no prompt state is kept or reused (a lesson's writer).
     untaught: bool = false,
     /// Logprob rows for each reply token with this many best tokens (0..20), when ``Info.logprobs``; null: none.
     logprobs: ?u8 = null,
-    /// Rows for each prompt token after the first, with ranks and this many best tokens, when ``Info.prompt_logprobs``.
+    /// Rows after the first prompt token, with ranks and this many best tokens, when ``Info.prompt_logprobs``.
     prompt_logprobs: ?u8 = null,
     /// Images whose rows replace placeholder tokens of ``prompt``, in order; only when ``Info.vision`` is set.
     images: []const Image = &.{},
@@ -79,7 +83,7 @@ pub const Request = struct {
     /// The prompt as the prompt cache matches it (each image's placeholders by its content); empty: ``prompt``.
     cache_key: []const u32 = &.{},
     handoff: ?@import("lane_export.zig").Handoff = null, // kv_transfer_params.mcdma_handoff (#1594 step 2b)
-    /// A streamed reply's tokens its client has not read yet (the server's mailbox counts them); null: not watched.
+    /// Unread streamed tokens counted by the server's mailbox; null: not watched.
     unread: ?*const std.atomic.Value(u32) = null,
     /// ``cache_key`` is salted (cache_salt): the lane host neither drafts from nor adds to Recall's shared record.
     salted: bool = false,
@@ -111,7 +115,7 @@ pub const Request = struct {
         return r.embedding != null or r.readout != null;
     }
 
-    /// The prompt length its kept states count as: its own, or for a warm pass the request whose reply it prefills.
+    /// Kept states' prompt length: its own, or for a warm pass the request whose reply it prefills.
     pub fn bornLen(r: *const Request) u32 {
         return if (r.born > 0) r.born else @intCast(r.prompt.len);
     }

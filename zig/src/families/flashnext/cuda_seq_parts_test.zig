@@ -80,6 +80,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.eos = 7;
             engine.chunk = 16;
             engine.round_graph = .{};
+            engine.graphs = .{};
             engine.heads = .full;
             engine.carve = null;
 
@@ -133,6 +134,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.eos = 7;
             engine.chunk = 16;
             engine.round_graph = .{};
+            engine.graphs = .{};
             engine.heads = .full;
             engine.carve = null;
 
@@ -181,6 +183,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.eos = 7;
             engine.chunk = 16;
             engine.round_graph = .{};
+            engine.graphs = .{};
             engine.heads = .full;
             const room = carve_mod.planeBytes(.key, 2048, .full) + carve_mod.planeBytes(.value, 2048, .full);
             const host = try a.alignedAlloc(u8, .fromByteUnits(std.heap.page_size_min), room);
@@ -373,7 +376,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var fresh = try Parts.takeKv(&parts.kvs, &d, 4096);
             try std.testing.expectEqual(@as(usize, 1), PoolMock.allocs);
             try std.testing.expectEqual(@as(usize, 4), PoolMock.frees);
-            try std.testing.expectEqual(@as(usize, 0), parts.kvs.items.len);
+            try std.testing.expectEqual(@as(usize, 0), parts.kvs.list.items.len);
+            try std.testing.expectEqual(@as(usize, 0), parts.kvs.bytes);
             fresh.free();
             try std.testing.expectEqual(@as(usize, 5), PoolMock.frees);
         }
@@ -391,6 +395,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.eos = 7;
             engine.chunk = 16;
             engine.round_graph = .{};
+            engine.graphs = .{};
             engine.heads = .full;
             engine.carve = null;
 
@@ -429,7 +434,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectError(error.NotReady, seq_parts.openPooled(&engine, a, &parts, 512, &ps_err, &pk_err));
             try std.testing.expect(ps_err == null and pk_err == null);
             try std.testing.expectEqual(@as(usize, 1), parts.seqs.items.len);
-            try std.testing.expectEqual(@as(usize, 1), parts.kvs.items.len);
+            try std.testing.expectEqual(@as(usize, 1), parts.kvs.list.items.len);
             try std.testing.expectError(error.UnexpectedTensor, seq_parts.openPooled(&engine, a, &parts, 0, &ps_err, &pk_err));
 
             // Carveout active: skips part_kv so newSeqIn claims carveout planes.
@@ -462,6 +467,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.eos = 7;
             engine.chunk = 16;
             engine.round_graph = .{};
+            engine.graphs = .{};
             engine.heads = .full;
             engine.carve = null;
 
@@ -498,8 +504,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const b = try cuda.DeviceBuffer.alloc(&d, 512);
                 Parts.give(&parts.kvs, a, b);
             }
-            try std.testing.expectEqual(@as(usize, 64), parts.kvs.items.len);
+            try std.testing.expectEqual(@as(usize, 64), parts.kvs.list.items.len);
             try std.testing.expectEqual(@as(usize, 6), PoolMock.frees);
+            // Fixed-size seqs pool caps idle blocks at 4.
+            for (0..6) |_| {
+                const sb = try cuda.DeviceBuffer.alloc(&d, 256);
+                Parts.give(&parts.seqs, a, sb);
+            }
+            try std.testing.expectEqual(@as(usize, 4), parts.seqs.items.len);
 
             parts.deinit(a);
             try std.testing.expectEqual(PoolMock.allocs, PoolMock.frees);
@@ -546,6 +558,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.eos = 7;
             engine.chunk = 16;
             engine.round_graph = .{};
+            engine.graphs = .{};
             engine.heads = .full;
             engine.carve = null;
 

@@ -50,7 +50,7 @@ test "DeepSeek strict env: the shared table holds every runtime setting in its f
         try t.expect(std.mem.startsWith(u8, r.name, "TF_DSV41_") or std.mem.eql(u8, r.name, "TF_EXPERIMENTAL") or std.mem.eql(u8, r.name, "TF_TP_KERNEL_IMAGE") or std.mem.eql(u8, r.name, "TF_SESSIONS_DISK_URING"));
         counts[@backingInt(group(r))] += 1;
     };
-    try t.expectEqual([4]usize{ 95, 51, 34, 54 }, counts);
+    try t.expectEqual([4]usize{ 97, 51, 34, 55 }, counts);
     try t.expectEqual(e.Kind.path, e.rule("TF_DSV41_LAYER_HASH").kind);
 }
 
@@ -261,4 +261,21 @@ test "DeepSeek strict env: TF_DSV41_DENSE_MXFP4 and TF_DSV41_HEAD_FP8 are opt-in
     }
     for ([_][]const u8{ "", " ", "\t", "2", "8", "FP8", "mxfp4 ", "bad" }) |raw|
         try check("TF_DSV41_HEAD_FP8", raw, false);
+}
+
+test "DeepSeek strict env: prepared-only is opt-in and its selector accepts a complete hexadecimal key" {
+    try t.expect(!try e.value(bool, "TF_DSV41_PREPARED_ONLY", null, false));
+    try t.expect(!try e.value(bool, "TF_DSV41_PREPARED_ONLY", "0", false));
+    try check("TF_DSV41_PREPARED_ONLY", "1", true);
+    try check("TF_DSV41_PREPARED_ONLY", "2", false);
+    try check("TF_DSV41_PREPARED_KEY", "00000000000000000000000000000000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true);
+}
+
+test "DeepSeek strict env: TF_DSV41_CUDA_FUSE_DEC is opt-in default-off and refuses invalid text" {
+    try t.expectEqual(@as(?u64, null), try e.parse("TF_DSV41_CUDA_FUSE_DEC", null));
+    try t.expectEqual(false, try e.value(bool, "TF_DSV41_CUDA_FUSE_DEC", null, false));
+    try check("TF_DSV41_CUDA_FUSE_DEC", "0", true);
+    try check("TF_DSV41_CUDA_FUSE_DEC", "1", true);
+    for ([_][]const u8{ "", " ", "\t", "2", "true", "on", "bad" }) |raw|
+        try check("TF_DSV41_CUDA_FUSE_DEC", raw, false);
 }

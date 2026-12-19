@@ -13,6 +13,9 @@ pub fn release(fd: anytype) void { // a C fd or a File handle (a pointer on Wind
         defer std.posix.munmap(map);
         // std.posix.msync treats EBUSY as unreachable; a cache hint must also tolerate locked pages and I/O errors.
         _ = platform.c.msync(map.ptr, map.len, platform.c.MSF.SYNC | platform.c.MSF.INVALIDATE);
+    } else if (builtin.os.tag == .linux) {
+        if (fd < 0) return;
+        _ = std.os.linux.fadvise(fd, 0, 0, std.os.linux.POSIX_FADV.DONTNEED);
     }
 }
 
@@ -107,4 +110,21 @@ test "empty shards need no mapping to release their cache" {
     defer file.close(io);
     release(file.handle);
     try std.testing.expectEqual(@as(u64, 0), try file.length(io));
+}
+
+test "linux POSIX_FADV_DONTNEED release preserves file bytes and ignores invalid fds" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data = "linux-fadv-dontneed-shard-payload";
+    try tmp.dir.writeFile(io, .{ .sub_path = "shard.bin", .data = data });
+    const file = try tmp.dir.openFile(io, "shard.bin", .{});
+    defer file.close(io);
+    release(file.handle);
+    release(@as(i32, -1));
+    const stored = try tmp.dir.readFileAlloc(io, "shard.bin", a, .limited(data.len + 1));
+    defer a.free(stored);
+    try std.testing.expectEqualSlices(u8, data, stored);
 }

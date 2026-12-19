@@ -121,7 +121,7 @@ __device__ __forceinline__ void gdn_conv_plan1_128_body(const GdnConvPlan1Args a
         }
         const float sample = gcp_load_kind(a.x, a.kind, x_row_base + ch);
         acc += sample * taps[kept];
-        const float yv = acc / (1.f + expf(-acc));
+        const float yv = acc * (1.f / (1.f + expf(-acc)));
         if (is_q) sq_q[d] = yv * yv;
         else sq_k[d] = yv * yv;
 
@@ -138,7 +138,7 @@ __device__ __forceinline__ void gdn_conv_plan1_128_body(const GdnConvPlan1Args a
             }
             const float vsample = gcp_load_kind(a.x, a.kind, x_row_base + v_ch);
             vacc += vsample * vtaps[kept];
-            v_sh[tid] = vacc / (1.f + expf(-vacc));
+            v_sh[tid] = vacc * (1.f / (1.f + expf(-vacc)));
             if (kept > 0) {
                 for (int tap = 0; tap < kept - 1; ++tap) {
                     conv_state[static_cast<long long>(tap) * a.channels + v_ch] = vhist[tap + 1];

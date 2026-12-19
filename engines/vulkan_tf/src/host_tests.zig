@@ -5,6 +5,9 @@ test {
     _ = @import("c_api.zig");
     _ = @import("config.zig");
     _ = @import("convert.zig");
+    _ = @import("day0_admit_test.zig");
+    _ = @import("day0_spv_test.zig");
+    _ = @import("day0_tuner_test.zig");
     _ = @import("dflash2_ink2.zig");
     _ = @import("argmax_spv_test.zig");
     _ = @import("drafter.zig");
@@ -37,6 +40,7 @@ test {
     _ = @import("main.zig");
     _ = @import("model.zig");
     _ = @import("model_test.zig");
+    _ = @import("nemochonk_text.zig");
     _ = @import("pack_cache.zig");
     _ = @import("paged_kv.zig");
     _ = @import("prefix_cache.zig");

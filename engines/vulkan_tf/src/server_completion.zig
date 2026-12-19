@@ -4,6 +4,7 @@ const ServerEngine = @import("server.zig").ServerEngine;
 const StopMatcher = @import("server_request.zig").StopMatcher;
 const Tokenizer = @import("tokenizer.zig").Tokenizer;
 const appendJsonEscaped = @import("server_request.zig").appendJsonEscaped;
+const day0_server = @import("day0_server.zig");
 const findInkling2SharedPrefixBytes = @import("server_inkling.zig").findInkling2SharedPrefixBytes;
 const findInkling2SystemPrefixEnd = @import("server_inkling.zig").findInkling2SystemPrefixEnd;
 const formatInkling2ChatRequest = @import("server_request.zig").formatInkling2ChatRequest;
@@ -321,6 +322,7 @@ pub const Methods = struct {
         var stats: model_mod.GenStats = .{};
         switch (self.backend) {
             .qwen4 => |backend| stats = try backend.generate(backend.ctx, prompt_ids, max_tokens_clamped, EmitCtx.onTok, &emit_ctx),
+            .day0 => |m| stats = try day0_server.runCompletion(m, prompt_ids, gen_opts, EmitCtx.onTok, &emit_ctx),
             .standard => |m| {
                 if (vis_embs_all.items.len > 0) {
                     try m.reset();

@@ -6,6 +6,7 @@ const follow = @import("cuda_follow.zig");
 const fw = @import("cuda_forward.zig");
 const dflash = @import("dflash.zig");
 const sampler = @import("cuda_sampler.zig");
+const chance = @import("cuda_mtp_chance.zig");
 const prompt_lp = @import("cuda_prompt_logprobs.zig");
 const share_mod = @import("cuda_share.zig");
 const cuda = @import("cuda");
@@ -30,6 +31,7 @@ pub const Lane = struct {
     draft_failed: bool = false, // a partially executed shared draft cannot be retried before release
     held: [@max(max_held, engine.max_drafts)]u32 = undefined,
     chances: [@max(max_held, engine.max_drafts)]f64 = undefined, // each held draft's chance: DFlash2's selector's, or the MTP head's (--mtp-confidence)
+    calibration: chance.Calibration = .{},
     held_n: usize = 0,
     first: ?u64 = null,
     fill: ?usize = null, // a prompt pass going a chunk at a time: where its next chunk starts
@@ -514,7 +516,14 @@ pub const Lanes = struct {
 
     /// Each window in its own forward on its stream's sequence (the core sends one when no forward is shared).
     fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) anyerror!void {
-        return @import("cuda_lane_verify.zig").run(of(ptr), windows, out);
+        const self = of(ptr);
+        try @import("cuda_lane_verify.zig").run(self, windows, out);
+        if (self.mtp_confidence == null or self.copy_confidence or self.x.e.drafter != null) return;
+        for (windows, out) |w, o| {
+            if (w.held == 0 or sampler.check(w.stream.sampling) == null) continue;
+            const l = self.lanes.getPtr(w.stream) orelse return error.UnknownStream;
+            l.calibration.observe(&l.chances, o.drafts[0..w.held], o.sampled, chance.prior(w.stream));
+        }
     }
 
     fn keepFn(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) anyerror!void {
@@ -561,13 +570,14 @@ pub const Lanes = struct {
     fn chancesFn(ptr: *anyopaque, s: *lanes.Stream, out: []f64) anyerror!bool {
         const self = of(ptr);
         if (self.x.e.drafter == null and self.mtp_confidence == null) return false;
-        if (self.x.e.drafter == null and s.sampling != null) return false; // a sampled draw's chance is a placeholder 1
+        const sampled = self.x.e.drafter == null and sampler.check(s.sampling) != null;
+        if (self.x.e.drafter == null and s.sampling != null and self.copy_confidence) return false;
         const l = self.lanes.getPtr(s) orelse return false;
         if (l.held_n == 0) return false;
         const n = @min(out.len, l.held_n);
         var chain: f64 = 1; // a draft lands only if every one before it does: the selector's chances chained
-        for (out[0..n], l.chances[0..n]) |*c, p| {
-            chain *= p;
+        for (out[0..n], l.chances[0..n], 0..) |*c, p, j| {
+            chain *= if (sampled) l.calibration.estimate(j, p, chance.prior(s)) else p;
             c.* = chain;
         }
         if (self.mtp_confidence != null and self.copy_confidence and self.x.e.drafter == null) copy_policy.confidence(self.mtp_confidence, out[0..n]);
