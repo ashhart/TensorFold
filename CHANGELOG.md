@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Update hardware estimator Vulkan SDPA context ceiling from 7168 to 8192 to match native Vulkan state (#10758)
+
 - Add NemoChonk multi-image ordering and follow-up chat prompt tests (Carries #10749) (#10756)
 
 - Add NemoChonk single-image tokenization and drafted-vs-plain parity tests (Carries #10745) (#10754)
