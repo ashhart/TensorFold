@@ -28,12 +28,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "shaders", .module = shaders_mod },
         },
     });
-    exe_mod.linkSystemLibrary("objc", .{});
-    exe_mod.linkFramework("Metal", .{});
-    exe_mod.linkFramework("Foundation", .{});
-    exe_mod.linkFramework("ImageIO", .{});
-    exe_mod.linkFramework("CoreGraphics", .{});
-    exe_mod.linkFramework("CoreFoundation", .{});
+    linkApple(exe_mod);
 
     const exe = b.addExecutable(.{
         .name = "mlx_tf",
@@ -50,12 +45,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "shaders", .module = shaders_mod },
         },
     });
-    lib_mod.linkSystemLibrary("objc", .{});
-    lib_mod.linkFramework("Metal", .{});
-    lib_mod.linkFramework("Foundation", .{});
-    lib_mod.linkFramework("ImageIO", .{});
-    lib_mod.linkFramework("CoreGraphics", .{});
-    lib_mod.linkFramework("CoreFoundation", .{});
+    linkApple(lib_mod);
 
     const lib = b.addLibrary(.{
         .name = "mlxtf",
@@ -211,9 +201,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
     });
-    prefill_gpu_module.linkSystemLibrary("objc", .{});
-    prefill_gpu_module.linkFramework("Metal", .{});
-    prefill_gpu_module.linkFramework("Foundation", .{});
+    linkMetal(prefill_gpu_module);
     const prefill_gpu = b.addRunArtifact(b.addExecutable(.{ .name = "prefill_exact_gpu", .root_module = prefill_gpu_module }));
     if (b.option([]const u8, "prefill-model", "Local model directory for exact prefill GPU qualification")) |dir| prefill_gpu.addArg(dir);
     b.step("prefill-exact-gpu", "Compare full logit/token traces against default prefill on an M5 with local model weights").dependOn(&prefill_gpu.step);
@@ -226,11 +214,18 @@ pub fn build(b: *std.Build) void {
     }) }));
     b.step("test-sampler-topk-host", "Compare bounded top-k with receiving-base probability bits and RNG state").dependOn(&sampler_topk.step);
     test_step.dependOn(&sampler_topk.step);
-    const completion_cleanup = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+    const completion_cleanup_mod = b.createModule(.{
         .root_source_file = b.path("src/server_completion_cleanup_test.zig"),
         .target = b.graph.host,
         .optimize = if (host_safe) .ReleaseSafe else .Debug,
-    }) }));
+        .link_libc = b.graph.host.result.os.tag == .macos,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    });
+    if (b.graph.host.result.os.tag == .macos) linkApple(completion_cleanup_mod);
+    const completion_cleanup = b.addRunArtifact(b.addTest(.{
+        .root_module = completion_cleanup_mod,
+        .filters = &.{ "chat text cleanup:", "chat tool rewrite:", "sse writer:", "stop scan:", "completion:" },
+    }));
     b.step("test-completion-cleanup-host", "Check chat text ownership at every allocation failure without Metal").dependOn(&completion_cleanup.step);
     test_step.dependOn(&completion_cleanup.step);
     const vision_cleanup = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
@@ -560,9 +555,7 @@ pub fn build(b: *std.Build) void {
         },
     });
     test_tfq5_mod.addImport("mla_published_fixture", mla_fixture);
-    test_tfq5_mod.linkSystemLibrary("objc", .{});
-    test_tfq5_mod.linkFramework("Metal", .{});
-    test_tfq5_mod.linkFramework("Foundation", .{});
+    linkMetal(test_tfq5_mod);
     const test_tfq5 = b.addTest(.{ .root_module = test_tfq5_mod });
     test_step.dependOn(&b.addRunArtifact(test_tfq5).step);
 
@@ -571,14 +564,10 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{
-            .{ .name = "shaders", .module = shaders_mod },
-        },
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
     });
     test_ergo_mod.addImport("mla_published_fixture", mla_fixture);
-    test_ergo_mod.linkSystemLibrary("objc", .{});
-    test_ergo_mod.linkFramework("Metal", .{});
-    test_ergo_mod.linkFramework("Foundation", .{});
+    linkMetal(test_ergo_mod);
     const test_ergo = b.addTest(.{ .root_module = test_ergo_mod });
     test_step.dependOn(&b.addRunArtifact(test_ergo).step);
 
@@ -587,14 +576,23 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{
-            .{ .name = "shaders", .module = shaders_mod },
-        },
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
     });
-    test_nax_mod.linkSystemLibrary("objc", .{});
-    test_nax_mod.linkFramework("Metal", .{});
-    test_nax_mod.linkFramework("Foundation", .{});
+    linkMetal(test_nax_mod);
     const test_nax = b.addTest(.{ .root_module = test_nax_mod });
     test_step.dependOn(&b.addRunArtifact(test_nax).step);
     @import("build_turbo.zig").addSteps(b, target, optimize, shaders_mod, test_step);
+}
+
+fn linkMetal(mod: *std.Build.Module) void {
+    mod.linkSystemLibrary("objc", .{});
+    mod.linkFramework("Metal", .{});
+    mod.linkFramework("Foundation", .{});
+}
+
+fn linkApple(mod: *std.Build.Module) void {
+    linkMetal(mod);
+    mod.linkFramework("ImageIO", .{});
+    mod.linkFramework("CoreGraphics", .{});
+    mod.linkFramework("CoreFoundation", .{});
 }
