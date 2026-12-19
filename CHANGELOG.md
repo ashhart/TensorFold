@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(boot_manifest): add cached-weight integrity manifest and coalesced shard read planner (#10568)
+
 - h3(cuda): guard empty Vision uploads and skip h3p_splice launch when image pad count is zero (#10598)
 
 - nemochonk(cuda): native bit-exact LBF11 BF16 + MXFP4 CUDA SM12.1 engine using shared common MMA primitives (#10488)
