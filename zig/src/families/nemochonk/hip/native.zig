@@ -53,7 +53,11 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dev: hip.D
     errdefer back.deinit();
     const own = try gpa.create(Owner);
     errdefer gpa.destroy(own);
-    const startup = try std.fmt.allocPrint(gpa, "NemoChonk EXL3: 1 lane, context {d}, {d} of {d} experts a layer in VRAM, the rest in host memory", .{ o.window, e.resident, e.c.experts });
+    var free: usize = 0;
+    var total: usize = 0;
+    try hip.runtime.check(e.r.api.hipMemGetInfo(&free, &total));
+    const gib: f64 = 1 << 30;
+    const startup = try std.fmt.allocPrint(gpa, "NemoChonk EXL3: 1 lane, context {d}, {d} of {d} experts a layer in VRAM, the rest in host memory; {d:.2} GiB VRAM free", .{ o.window, e.resident, e.c.experts, @as(f64, @floatFromInt(free)) / gib });
     own.* = .{ .e = e, .back = back, .startup = startup };
     return .{
         .backend = back.backend(),

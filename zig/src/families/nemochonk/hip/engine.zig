@@ -14,9 +14,9 @@ const GiB = 1 << 30;
 /// What `load` sizes: the token window, the prompt rows one forward takes, and the KV kind.
 pub const Options = struct { window: usize, prompt_rows: usize = 256, kv: c_int = nc.kv_fp8 };
 
-/// Bytes an expert's w1 and w2 take at 3.12 bpw (2,378,760), and what the trunk, the head and slack keep free.
+/// An expert's w1 and w2 at 3.12 bpw; the trunk keeps 3.02 GiB of tensors, 0.26 GiB of expert suh/svh, 1.2 GiB slack.
 const expert_bytes = 2378760;
-const trunk_bytes = 6 * GiB;
+const trunk_bytes = 9 * GiB / 2;
 /// The scratch one forward of `prompt_rows` rows takes, the indexer's scores at the window's end included.
 fn arenaBytes(o: Options) usize {
     return GiB + o.prompt_rows * o.window * 4;

@@ -292,13 +292,13 @@ const Loader = struct {
         return t;
     }
 
-    fn moe(l: *const Loader, base: []const u8, c: *const config.Config, resident: usize) !Moe {
+    fn moe(l: *const Loader, base: []const u8, c: *const config.Config, resident: usize, rank: ?[]const u8) !Moe {
         const gate = try l.ck.get(try l.name("{s}.ffn.gate.weight", .{base}));
         if (gate.dtype != .f16 or gate.rank != 2 or gate.shape[0] != c.experts or gate.shape[1] != c.hidden) return error.UnexpectedNemochonkTensor;
         const keep = @min(resident, c.experts);
-        // the first `keep` ids stay on the device until a routing profile ranks them
+        // the first `keep` of the rank stay on the device
         const ids = try l.a.alloc(u32, c.experts);
-        for (ids, 0..) |*e, i| e.* = @intCast(i);
+        for (ids, 0..) |*e, i| e.* = if (rank) |r| std.mem.readInt(u16, r[i * 2 ..][0..2], .little) else @intCast(i);
         return .{
             .reader = try l.reader(try l.name("{s}.ffn.shortcut_moe_reader", .{base})),
             .pre_norm = try l.vector(try l.name("{s}.ffn.shortcut_moe_pre_norm.weight", .{base})),
@@ -314,7 +314,7 @@ const Loader = struct {
         };
     }
 
-    fn layer(l: *const Loader, b: config.BlockSpec, c: *const config.Config, resident: usize) !Layer {
+    fn layer(l: *const Loader, b: config.BlockSpec, c: *const config.Config, o: Options) !Layer {
         const stem = try l.name("model.language_model.layers.{d}", .{b.block_idx});
         var out: Layer = .{
             .attention = try l.connection(try l.name("{s}.attention_connection", .{stem}), c.max_forget),
@@ -336,15 +336,18 @@ const Loader = struct {
                 .w1 = try l.exl3(try l.name("{s}.ffn.w1", .{stem})),
                 .w2 = try l.exl3(try l.name("{s}.ffn.w2", .{stem})),
             } },
-            .moe => .{ .moe = try l.moe(stem, c, resident) },
+            .moe => .{ .moe = try l.moe(stem, c, o.resident, if (o.rank) |rk| rk[b.moe_idx * c.experts * 2 ..][0 .. c.experts * 2] else null) },
             .none => unreachable,
         };
         return out;
     }
 };
 
-/// What `load` reads: all blocks or `blocks`, the experts a layer keeps in VRAM, whether prompts stage host experts.
-pub const Options = struct { resident: usize, blocks: ?usize = null, stage: bool = false };
+/// Each MoE layer's experts, most routed first (u16 little endian, [num_moe, experts]): VRAM keeps the first ones.
+pub const route_rank = @embedFile("route_rank.bin");
+
+/// What `load` reads: blocks, experts a layer keeps in VRAM, prompt staging, VRAM's expert order (null: id order).
+pub const Options = struct { resident: usize, blocks: ?usize = null, stage: bool = false, rank: ?[]const u8 = route_rank };
 
 /// The text model's weights from `ck` onto `r`'s device; the drafter (MTP) is not read yet.
 pub fn load(gpa: Allocator, r: *const hip.Runtime, ck: *core.checkpoint.Checkpoint, c: *const config.Config, o: Options) !Weights {
@@ -354,10 +357,11 @@ pub fn load(gpa: Allocator, r: *const hip.Runtime, ck: *core.checkpoint.Checkpoi
     defer arena.deinit();
     const l: Loader = .{ .a = arena.allocator(), .ck = ck, .up = .{ .r = r, .buffers = &w.buffers, .gpa = gpa }, .w = &w, .r = r };
     const blocks = c.blocks()[0..@min(o.blocks orelse c.blocks().len, c.blocks().len)];
+    if (o.rank) |rk| if (rk.len != @as(usize, c.num_moe) * c.experts * 2) return error.NemochonkRouteRank;
     w.layers = try gpa.alloc(Layer, blocks.len);
     for (blocks, w.layers) |b, *out| {
         _ = arena.reset(.retain_capacity);
-        out.* = try l.layer(b, c, o.resident);
+        out.* = try l.layer(b, c, o);
     }
     w.readout = try l.reader("model.language_model.wide_residual_readout");
     w.norm = try l.vector("model.language_model.norm.weight");

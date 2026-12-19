@@ -460,3 +460,107 @@ test "NemoChonk host expert copy: DMA vs a gather kernel from mapped host memory
         }
     }
 }
+
+/// Adds each MoE layer's picks over `ids` (chunks of 256 rows from position 0) to `counts` [num_moe, experts].
+fn routeCounts(m: *Model, ids: []const u32, counts: []u64) !void {
+    const d = m.c.hidden;
+    try m.st.reset();
+    var at: usize = 0;
+    while (at < ids.len) {
+        const rows = @min(m.most, ids.len - at);
+        const x = try gpa.alloc(f32, rows * d);
+        defer gpa.free(x);
+        try forward.embedRows(&m.w, ids[at..][0..rows], d, x);
+        var dx = try m.g.upload(x);
+        defer dx.free();
+        m.g.arena.reset();
+        const o = m.g.ops();
+        const s = @intFromPtr(m.s.ptr);
+        try forward.begin(o, s, @intFromPtr(dx.ptr), rows, d);
+        var layer: usize = 0;
+        for (m.w.layers) |l| {
+            const mark = o.arena.mark();
+            var route: ffn.Route = undefined;
+            const moe = l.ffn == .moe;
+            try forward.block(o, l, &m.c, s, &m.st, rows, if (moe) &route else null, m.w.staging);
+            if (moe) {
+                try m.g.stream.synchronize();
+                const pick = try m.g.download(i32, route.pick, rows * m.c.topk);
+                defer gpa.free(pick);
+                for (pick) |e| counts[layer * m.c.experts + @as(usize, @intCast(e))] += 1;
+                layer += 1;
+            }
+            o.arena.release(mark);
+        }
+        m.st.pos += rows;
+        m.st.flip ^= 1;
+        at += rows;
+    }
+}
+
+/// The share of `counts`' picks outside each layer's VRAM set: `rank`'s first `resident` experts, or ids under it.
+fn hostShare(counts: []const u64, rank: ?[]const u64, experts: usize, resident: usize) !f64 {
+    var host: u64 = 0;
+    var total: u64 = 0;
+    const order = try gpa.alloc(u32, experts);
+    defer gpa.free(order);
+    for (0..counts.len / experts) |layer| {
+        const c = counts[layer * experts ..][0..experts];
+        for (order, 0..) |*e, i| e.* = @intCast(i);
+        if (rank) |r| {
+            const by = r[layer * experts ..][0..experts];
+            std.mem.sort(u32, order, by, struct {
+                fn more(v: []const u64, a: u32, b: u32) bool {
+                    return v[a] > v[b] or (v[a] == v[b] and a < b);
+                }
+            }.more);
+        }
+        for (order, 0..) |e, i| {
+            total += c[e];
+            if (i >= resident) host += c[e];
+        }
+    }
+    return @as(f64, @floatFromInt(host)) / @as(f64, @floatFromInt(total));
+}
+
+test "NemoChonk routing: host share by placement over texts (TF_NEMOCHONK_ROUTE_TEXTS, colon-separated paths)" {
+    const dir = checkpointDir() orelse return error.SkipZigTest;
+    const list = std.mem.span(std.c.getenv("TF_NEMOCHONK_ROUTE_TEXTS") orelse return error.SkipZigTest);
+    const m = try Model.open(dir, 8192, nc.kv_fp8, 256);
+    defer m.close();
+    var tok = try core.tokenizer.loadTokenizer(io, gpa, dir);
+    defer tok.deinit();
+    const per = m.c.num_moe * m.c.experts;
+    var texts: std.ArrayList([]u64) = .empty;
+    defer {
+        for (texts.items) |c| gpa.free(c);
+        texts.deinit(gpa);
+    }
+    var it = std.mem.splitScalar(u8, list, ':');
+    while (it.next()) |path| {
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 22));
+        defer gpa.free(bytes);
+        const ids = try tok.encode(gpa, bytes);
+        defer gpa.free(ids);
+        const counts = try gpa.alloc(u64, per);
+        @memset(counts, 0);
+        try texts.append(gpa, counts);
+        try routeCounts(m, ids[0..@min(ids.len, 4096)], counts);
+        std.debug.print("  nemochonk routing {s}: {d} tokens\n", .{ path, @min(ids.len, 4096) });
+    }
+    const all = try gpa.alloc(u64, per);
+    defer gpa.free(all);
+    @memset(all, 0);
+    for (texts.items) |c| for (all, c) |*a, v| {
+        a.* += v;
+    };
+    const others = try gpa.alloc(u64, per);
+    defer gpa.free(others);
+    for ([_]usize{ 362, 386 }) |r| for (texts.items, 0..) |c, i| {
+        for (others, all, c) |*x, a, v| x.* = a - v;
+        std.debug.print("  nemochonk routing text {d}, {d} resident: host share ids {d:.3}, own profile {d:.3}, other texts {d:.3}\n", .{ i, r, try hostShare(c, null, m.c.experts, r), try hostShare(c, c, m.c.experts, r), try hostShare(c, others, m.c.experts, r) });
+    };
+    const out = try std.Io.Dir.cwd().createFile(io, "nemochonk-route-counts.bin", .{});
+    defer out.close(io);
+    try out.writeStreamingAll(io, std.mem.sliceAsBytes(all));
+}
