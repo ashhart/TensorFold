@@ -169,13 +169,20 @@ pub const ShardMeta = struct {
         errdefer sm.deinit();
         const a = sm.arena.allocator();
 
-        const index_bytes = blk: {
+        const index_bytes_opt: ?[]const u8 = blk: {
             const p1 = try std.fs.path.join(a, &.{ dir, "consolidated.safetensors.index.json" });
-            break :blk os.mapFile(gpa, p1) catch {
-                const p2 = try std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" });
-                break :blk try os.mapFile(gpa, p2);
-            };
+            if (os.mapFile(gpa, p1)) |b1| break :blk b1 else |_| {}
+            const p2 = try std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" });
+            if (os.mapFile(gpa, p2)) |b2| break :blk b2 else |_| {}
+            break :blk null;
         };
+        if (index_bytes_opt == null) {
+            const single = try std.fs.path.join(a, &.{ dir, "model.safetensors" });
+            try sm.paths.append(a, single);
+            try sm.scanHeader(gpa, single, 0);
+            return sm;
+        }
+        const index_bytes = index_bytes_opt.?;
         defer os.unmapFile(index_bytes);
 
         const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, index_bytes, .{});
@@ -265,6 +272,7 @@ pub const CopyJob = struct {
     dst_buf: Buffer,
     dst_off: usize,
     tee: ?ShortlistTee = null,
+    host_dst: ?[]u8 = null,
 };
 
 pub const StreamPlanner = struct {
@@ -279,6 +287,10 @@ pub const StreamPlanner = struct {
     }
 
     pub fn scheduleRaw(self: *StreamPlanner, name: []const u8, expected_bytes: usize) !BufferRef {
+        return self.scheduleRawHost(name, expected_bytes, null);
+    }
+
+    pub fn scheduleRawHost(self: *StreamPlanner, name: []const u8, expected_bytes: usize, host_dst: ?[]u8) !BufferRef {
         const loc = try self.meta.find(name, expected_bytes);
         const slot = try self.arena.alloc(loc.byte_len);
         try self.copies.append(self.a, .{
@@ -287,6 +299,7 @@ pub const StreamPlanner = struct {
             .len = loc.byte_len,
             .dst_buf = slot.buf,
             .dst_off = slot.off,
+            .host_dst = host_dst,
         });
         return slot.ref;
     }
@@ -409,6 +422,9 @@ pub const StreamPlanner = struct {
                     while (done < cj.len) {
                         const n = @min(bounce.len, cj.len - done);
                         try rd.readAt(cj.src_off + done, bounce[0..n]);
+                        if (cj.host_dst) |hd| {
+                            if (done + n <= hd.len) @memcpy(hd[done .. done + n], bounce[0..n]);
+                        }
                         try uploadSlice(self.ctx, cj.dst_buf, cj.dst_off + done, bounce[0..n]);
                         done += n;
                     }

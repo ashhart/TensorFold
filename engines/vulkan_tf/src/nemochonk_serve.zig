@@ -432,9 +432,14 @@ pub fn cmdServe(a: std.mem.Allocator, model_dir: []const u8, rest: []const [:0]c
 
     var m = try NemochonkModel.init(a, &ctx, model_dir, cf.max_ctx, .{
         .load_mtp = cf.use_mtp,
+        .load_draft_head = cf.use_mtp or cf.draft_dir != null,
     }, cf.use_mtp, cf.draft_depth);
     defer m.deinit();
     const model_name = custom_name orelse m.w.c.variantName();
+    if (cf.draft_dir) |dd| {
+        try m.loadDFlash2(dd);
+        if (cf.linear_dflash) m.dflash2.?.tree_mode = false;
+    }
     m.use_copy_draft = cf.use_copy;
     m.use_tree_mtp = cf.use_tree;
     m.tree_beam = cf.tree_beam;
@@ -446,7 +451,7 @@ pub fn cmdServe(a: std.mem.Allocator, model_dir: []const u8, rest: []const [:0]c
     const srv = try net.openListen(host, port);
     defer net.closeSock(srv);
 
-    outPrint("TensorFold vulkan_tf HTTP server listening on http://{s}:{d} (model={s}, device={s}, arch=nemochonk_mxfp4, load_ms={d:.1}, vram_gib={d:.2}, wmma={any}, uma={any}, mtp={any}, depth={d}, max_context={d})\n", .{
+    outPrint("TensorFold vulkan_tf HTTP server listening on http://{s}:{d} (model={s}, device={s}, arch=nemochonk_mxfp4, load_ms={d:.1}, vram_gib={d:.2}, wmma={any}, uma={any}, mtp={any}, dflash2={any}, df2_tree={any}, depth={d}, max_context={d})\n", .{
         host,
         port,
         model_name,
@@ -456,6 +461,8 @@ pub fn cmdServe(a: std.mem.Allocator, model_dir: []const u8, rest: []const [:0]c
         ctx.caps.has_wmma_bf16_f32,
         ctx.caps.is_uma,
         m.use_mtp,
+        m.use_dflash2,
+        if (m.dflash2) |df| df.tree_mode else false,
         m.draft_depth,
         cf.max_ctx,
     });

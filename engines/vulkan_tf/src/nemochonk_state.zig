@@ -1,177 +1,66 @@
-//! NemoChonk Vulkan pipelines, recurrent GDP/DSA state, prefix snapshots, and scratch buffers.
+//! NemoChonk recurrent GDP/DSA state, prefix snapshots, and scratch buffers (MAX_CHUNK_ROWS=2048).
 const std = @import("std");
 const gpu = @import("gpu.zig");
 const nc_cfg = @import("nemochonk_config.zig");
-const kwide = @import("nemochonk_kernels_wide.zig");
-const knorm = @import("nemochonk_kernels_norm.zig");
-const kroute = @import("nemochonk_kernels_route.zig");
-const kdense = @import("nemochonk_kernels_dense.zig");
-const kdense_gemv = @import("nemochonk_kernels_dense_gemv.zig");
-const kdense_multi = @import("nemochonk_kernels_dense_multi.zig");
-const khead = @import("nemochonk_kernels_head.zig");
-const ktop3 = @import("nemochonk_kernels_head_top3.zig");
 const kmxfp4 = @import("nemochonk_kernels_mxfp4.zig");
-const kmxfp4_batch = @import("nemochonk_kernels_mxfp4_batch.zig");
-const kmxfp4_wmma = @import("nemochonk_kernels_mxfp4_wmma.zig");
 const kgdp = @import("nemochonk_kernels_gdp.zig");
+const kgdp_qkv = @import("nemochonk_kernels_gdp_qkv.zig");
 const kdsa = @import("nemochonk_kernels_dsa.zig");
-const kdsa_mqa = @import("nemochonk_kernels_dsa_mqa.zig");
+pub const Pipelines = @import("nemochonk_pipes.zig").Pipelines;
 
 const Buffer = gpu.Buffer;
-const Pipeline = gpu.Pipeline;
 const Config = nc_cfg.Config;
 
-pub const MAX_CHUNK_ROWS: u32 = 1024;
+pub const MAX_CHUNK_ROWS: u32 = 2048;
 pub const LOG_ROWS: u32 = 16;
 
-pub const Pipelines = struct {
-    // Wide / Norms / Router / Argmax
-    embed_wide: Pipeline,
-    wide_read_norm: Pipeline,
-    wide_write_read: Pipeline,
-    wide_write: Pipeline,
-    add_rms_norm: Pipeline,
-    layer_norm: Pipeline,
-    mtp_prep: Pipeline,
-    dual_rms_norm: Pipeline,
-    router_topk: Pipeline,
-    argmax_part: Pipeline,
-    argmax_join: Pipeline,
-    // Exact BF16 Dense GEMV (M=1 & specialized M in {2,3,4,5,6,8,10,12}) + tv4u32 WMMA (64x64 & 128x128) + fused.
-    gemv_r1: [2]Pipeline,
-    gemv_multi: [MULTI_MS.len][2]Pipeline,
-    gemm_wmma64: [2]Pipeline,
-    gemm_wmma128: [2]Pipeline,
-    head_argmax_r1: Pipeline,
-    head_argmax_multi: [MULTI_MS.len]Pipeline,
-    head_top3: [4]Pipeline,
-    top3_join: Pipeline,
-    dsa_kv_compact: Pipeline,
-    copy_rows_bf16: Pipeline,
-    // MXFP4 Routed Experts
-    xp_w1_r1: Pipeline,
-    xp_w2_r1: Pipeline,
-    xp_combine_r1: Pipeline,
-    xp_route_plan: Pipeline,
-    xp_w1_batched: Pipeline,
-    xp_w2_batched: Pipeline,
-    xp_w1_wmma: Pipeline,
-    xp_w2_wmma: Pipeline,
-    xp_combine: Pipeline,
-    // GDP & DSA
-    gdp_dec: Pipeline,
-    dsa_kv_ix_write: Pipeline,
-    dsa_ix_scores: Pipeline,
-    dsa_ix_topk: Pipeline,
-    dsa_mqa_direct: Pipeline,
-    dsa_mqa_attend: Pipeline,
-    dsa_mqa_merge: Pipeline,
+pub const TREE_STACK_SLOTS: usize = 7;
 
-    pub const MULTI_MS = [_]u32{ 2, 3, 4, 5, 6, 7, 8 };
-    pub fn multiIdx(rows: u32) ?usize {
-        return if (rows >= 2 and rows <= 8) @as(usize, rows - 2) else null;
-    }
+pub const GdpWyOffs = struct {
+    q: usize = 0,
+    k: usize = 0,
+    v: usize = 0,
+    w: usize = 0,
+    u: usize = 0,
+    kdt: usize = 0,
+    m: usize = 0,
+    lg: usize = 0,
+    bt: usize = 0,
+    gend: usize = 0,
+    total: usize = 0,
 
-    fn buildPipe(ctx: *gpu.Context, a: std.mem.Allocator, spv_words: []u32, name: []const u8) !Pipeline {
-        defer a.free(spv_words);
-        return ctx.createPipeline(spv_words, name, true);
-    }
-
-    pub fn init(a: std.mem.Allocator, ctx: *gpu.Context) !Pipelines {
-        if (!ctx.caps.has_wmma_bf16_f32) return error.UnsupportedBf16Wmma;
-        var p: Pipelines = std.mem.zeroes(Pipelines);
-        errdefer p.deinit(ctx);
-        p.embed_wide = try buildPipe(ctx, a, try kwide.buildEmbedWide(a), "nc_embed_wide");
-        p.wide_read_norm = try buildPipe(ctx, a, try kwide.buildWideReadNorm(a), "nc_wide_read");
-        p.wide_write_read = try buildPipe(ctx, a, try kwide.buildWideWriteRead(a), "nc_wide_wr");
-        p.wide_write = try buildPipe(ctx, a, try kwide.buildWideWrite(a), "nc_wide_w");
-        p.add_rms_norm = try buildPipe(ctx, a, try knorm.buildAddRmsNorm(a), "nc_add_rms");
-        p.layer_norm = try buildPipe(ctx, a, try knorm.buildLayerNorm(a), "nc_ln");
-        p.mtp_prep = try buildPipe(ctx, a, try knorm.buildMtpPrep(a), "nc_mtp_prep");
-        p.dual_rms_norm = try buildPipe(ctx, a, try knorm.buildDualRmsNorm(a), "nc_dual_rms");
-        p.router_topk = try buildPipe(ctx, a, try kroute.buildRouterTopk(a), "nc_router");
-        p.argmax_part = try buildPipe(ctx, a, try kroute.buildArgmaxF32Part(a), "nc_argm_p");
-        p.argmax_join = try buildPipe(ctx, a, try kroute.buildArgmaxF32Join(a), "nc_argm_j");
-
-        inline for (.{ false, true }, 0..) |f32o, oi| {
-            p.gemv_r1[oi] = try buildPipe(ctx, a, try kdense_gemv.buildDenseGemvR1(a, f32o), "nc_gemv1");
-            p.gemm_wmma64[oi] = try buildPipe(ctx, a, try kdense.buildDenseWmma64(a, f32o), "nc_wmma64_bf16");
-            p.gemm_wmma128[oi] = try buildPipe(ctx, a, try kdense.buildDenseWmma128(a, f32o), "nc_wmma128_bf16");
-            inline for (MULTI_MS, 0..) |m_val, mi| {
-                p.gemv_multi[mi][oi] = try buildPipe(ctx, a, try kdense_multi.buildDenseGemvMulti(a, m_val, f32o), "nc_gemvm");
+    pub fn compute(max_rows: u32) GdpWyOffs {
+        const nc: usize = (max_rows + kgdp_qkv.C_TOK - 1) / kgdp_qkv.C_TOK;
+        const H: usize = kgdp.H_NUM;
+        var o = GdpWyOffs{};
+        var cur: usize = 0;
+        const align256 = struct {
+            fn f(x: usize) usize {
+                return (x + 255) & ~@as(usize, 255);
             }
-        }
-        p.head_argmax_r1 = try buildPipe(ctx, a, try khead.buildLmHeadArgmax(a, 1), "nc_head1");
-        inline for (MULTI_MS, 0..) |m_val, mi| {
-            p.head_argmax_multi[mi] = try buildPipe(ctx, a, try khead.buildLmHeadArgmax(a, m_val), "nc_headm");
-        }
-        inline for (0..4) |ti| {
-            p.head_top3[ti] = try buildPipe(ctx, a, try ktop3.buildLmHeadTop3(a, @intCast(ti + 1)), "nc_top3");
-        }
-        p.top3_join = try buildPipe(ctx, a, try ktop3.buildTop3Join(a), "nc_top3_j");
-        p.dsa_kv_compact = try buildPipe(ctx, a, try kdsa.buildDsaKvCompact(a), "nc_dsa_cmp");
-        p.copy_rows_bf16 = try buildPipe(ctx, a, try knorm.buildCopyRowsBf16(a), "nc_copy_r");
-
-        p.xp_w1_r1 = try buildPipe(ctx, a, try kmxfp4.buildXpW1R1(a), "nc_xpw1_1");
-        p.xp_w2_r1 = try buildPipe(ctx, a, try kmxfp4.buildXpW2R1(a), "nc_xpw2_1");
-        p.xp_combine_r1 = try buildPipe(ctx, a, try kmxfp4.buildXpCombineNormR1(a), "nc_xpc_1");
-        p.xp_route_plan = try buildPipe(ctx, a, try kmxfp4.buildRoutePlan(a), "nc_rplan");
-        p.xp_w1_batched = try buildPipe(ctx, a, try kmxfp4_batch.buildXpW1Batched(a), "nc_xpw1_b");
-        p.xp_w2_batched = try buildPipe(ctx, a, try kmxfp4_batch.buildXpW2Batched(a), "nc_xpw2_b");
-        p.xp_w1_wmma = try buildPipe(ctx, a, try kmxfp4_wmma.buildXpWmma(a, true), "nc_xpw1_w");
-        p.xp_w2_wmma = try buildPipe(ctx, a, try kmxfp4_wmma.buildXpWmma(a, false), "nc_xpw2_w");
-        p.xp_combine = try buildPipe(ctx, a, try kmxfp4_wmma.buildXpCombineNorm(a), "nc_xpc");
-
-        p.gdp_dec = try buildPipe(ctx, a, try kgdp.buildGdpDec(a), "nc_gdp_dec");
-        p.dsa_kv_ix_write = try buildPipe(ctx, a, try kdsa.buildDsaKvIxWrite(a), "nc_dsa_wr");
-        p.dsa_ix_scores = try buildPipe(ctx, a, try kdsa.buildDsaIxScores(a), "nc_dsa_sc");
-        p.dsa_ix_topk = try buildPipe(ctx, a, try kdsa.buildDsaIxTopk(a), "nc_dsa_tk");
-        p.dsa_mqa_direct = try buildPipe(ctx, a, try kdsa_mqa.buildDsaMqaDirect(a), "nc_mqa_d");
-        p.dsa_mqa_attend = try buildPipe(ctx, a, try kdsa_mqa.buildDsaMqaAttend(a), "nc_mqa_a");
-        p.dsa_mqa_merge = try buildPipe(ctx, a, try kdsa_mqa.buildDsaMqaMerge(a), "nc_mqa_m");
-        return p;
-    }
-
-    pub fn deinit(self: *Pipelines, ctx: *gpu.Context) void {
-        ctx.destroyPipeline(self.embed_wide);
-        ctx.destroyPipeline(self.wide_read_norm);
-        ctx.destroyPipeline(self.wide_write_read);
-        ctx.destroyPipeline(self.wide_write);
-        ctx.destroyPipeline(self.add_rms_norm);
-        ctx.destroyPipeline(self.layer_norm);
-        ctx.destroyPipeline(self.mtp_prep);
-        ctx.destroyPipeline(self.dual_rms_norm);
-        ctx.destroyPipeline(self.router_topk);
-        ctx.destroyPipeline(self.argmax_part);
-        ctx.destroyPipeline(self.argmax_join);
-        for (0..2) |oi| {
-            ctx.destroyPipeline(self.gemv_r1[oi]);
-            ctx.destroyPipeline(self.gemm_wmma64[oi]);
-            ctx.destroyPipeline(self.gemm_wmma128[oi]);
-            for (0..MULTI_MS.len) |mi| ctx.destroyPipeline(self.gemv_multi[mi][oi]);
-        }
-        ctx.destroyPipeline(self.head_argmax_r1);
-        for (0..MULTI_MS.len) |mi| ctx.destroyPipeline(self.head_argmax_multi[mi]);
-        for (0..4) |ti| ctx.destroyPipeline(self.head_top3[ti]);
-        ctx.destroyPipeline(self.top3_join);
-        ctx.destroyPipeline(self.dsa_kv_compact);
-        ctx.destroyPipeline(self.copy_rows_bf16);
-        ctx.destroyPipeline(self.xp_w1_r1);
-        ctx.destroyPipeline(self.xp_w2_r1);
-        ctx.destroyPipeline(self.xp_combine_r1);
-        ctx.destroyPipeline(self.xp_route_plan);
-        ctx.destroyPipeline(self.xp_w1_batched);
-        ctx.destroyPipeline(self.xp_w2_batched);
-        ctx.destroyPipeline(self.xp_w1_wmma);
-        ctx.destroyPipeline(self.xp_w2_wmma);
-        ctx.destroyPipeline(self.xp_combine);
-        ctx.destroyPipeline(self.gdp_dec);
-        ctx.destroyPipeline(self.dsa_kv_ix_write);
-        ctx.destroyPipeline(self.dsa_ix_scores);
-        ctx.destroyPipeline(self.dsa_ix_topk);
-        ctx.destroyPipeline(self.dsa_mqa_direct);
-        ctx.destroyPipeline(self.dsa_mqa_attend);
-        ctx.destroyPipeline(self.dsa_mqa_merge);
+        }.f;
+        o.q = cur;
+        cur = align256(cur + H * nc * kgdp_qkv.C_QT * kgdp.DK * 2);
+        o.k = cur;
+        cur = align256(cur + H * nc * kgdp_qkv.C_STEP * kgdp.DK * 2);
+        o.v = cur;
+        cur = align256(cur + H * nc * kgdp_qkv.C_STEP * kgdp.DV * 2);
+        o.w = cur;
+        cur = align256(cur + H * nc * kgdp_qkv.C_STEP * kgdp.DK * 2);
+        o.u = cur;
+        cur = align256(cur + H * nc * kgdp_qkv.C_STEP * kgdp.DV * 2);
+        o.kdt = cur;
+        cur = align256(cur + H * nc * kgdp.DK * kgdp_qkv.C_STEP * 2);
+        o.m = cur;
+        cur = align256(cur + H * nc * kgdp_qkv.C_QT * kgdp_qkv.C_STEP * 2);
+        o.lg = cur;
+        cur = align256(cur + H * nc * kgdp_qkv.C_STEP * 4);
+        o.bt = cur;
+        cur = align256(cur + H * nc * kgdp_qkv.C_STEP * 4);
+        o.gend = cur;
+        cur = align256(cur + H * nc * 4);
+        o.total = cur;
+        return o;
     }
 };
 
@@ -186,7 +75,7 @@ pub const GdpState = struct {
 
 pub const DsaState = struct {
     kv: Buffer = .{}, // [max_ctx, 1024B exact bf16]
-    ix: Buffer = .{}, // [max_ctx, 132B fp8]
+    ix: Buffer = .{}, // [max_ctx, 256B exact bf16]
 };
 
 fn mulSz(a: usize, b: usize) !usize {
@@ -264,7 +153,7 @@ pub const State = struct {
 
         if (st.dsa.len > 0 or has_mtp) {
             const kv_bytes = try mulSz(@as(usize, max_ctx), kdsa.BF16_KV_ROW);
-            const ix_bytes = try mulSz(@as(usize, max_ctx), kdsa.FP8_IX_ROW);
+            const ix_bytes = try mulSz(@as(usize, max_ctx), kdsa.BF16_IX_ROW);
             const per_dsa = try addU64(kv_bytes, ix_bytes);
             for (st.dsa) |*d| {
                 d.kv = try ctx.allocDeviceBuffer(kv_bytes);
@@ -322,7 +211,21 @@ pub const State = struct {
     }
 };
 
-/// Exact full-state prompt prefix snapshot (saves GDP S+conv + DSA kv+ix + MTP kv+ix + last h_final & argmax).
+/// Exact DFlash2 KV-ring snapshot for lossless prompt-cache reuse across multi-turn requests.
+pub const Df2RingSnap = struct {
+    from: u32,
+    end: u32,
+    layers: u32,
+    row_bytes: u32,
+    counts: [8]u32,
+    data: []u8,
+
+    pub fn deinit(self: *Df2RingSnap, a: std.mem.Allocator) void {
+        a.free(self.data);
+    }
+};
+
+/// Exact full-state prompt prefix snapshot (saves GDP S+conv + DSA kv+ix + MTP kv+ix + optional DFlash2 rings + last h_final & argmax).
 pub const PrefixSnapshot = struct {
     tokens: []u32 = &.{},
     pos: u32 = 0,
@@ -335,6 +238,7 @@ pub const PrefixSnapshot = struct {
     dsa_ix: [][]u8 = &.{},
     mtp_kv: ?[]u8 = null,
     mtp_ix: ?[]u8 = null,
+    df2: ?Df2RingSnap = null,
 
     pub fn save(a: std.mem.Allocator, ctx: *gpu.Context, st: *const State, tokens: []const u32, h_last_buf: Buffer, h_last_off: usize, last_argmax: u32) !PrefixSnapshot {
         const H: usize = st.c.hidden;
@@ -366,7 +270,7 @@ pub const PrefixSnapshot = struct {
 
         const kv_row: usize = kdsa.BF16_KV_ROW;
         const kv_used: usize = @as(usize, st.pos) * kv_row;
-        const ix_used: usize = @as(usize, st.pos) * kdsa.FP8_IX_ROW;
+        const ix_used: usize = @as(usize, st.pos) * kdsa.BF16_IX_ROW;
         for (st.dsa, 0..) |d, i| {
             snap.dsa_kv[i] = try a.alloc(u8, kv_used);
             snap.dsa_ix[i] = try a.alloc(u8, ix_used);
@@ -376,7 +280,7 @@ pub const PrefixSnapshot = struct {
 
         if (st.mtp_dsa) |md| {
             const mkv_used: usize = @as(usize, st.mtp_pos) * kdsa.BF16_KV_ROW;
-            const mix_used: usize = @as(usize, st.mtp_pos) * kdsa.FP8_IX_ROW;
+            const mix_used: usize = @as(usize, st.mtp_pos) * kdsa.BF16_IX_ROW;
             snap.mtp_kv = try a.alloc(u8, mkv_used);
             snap.mtp_ix = try a.alloc(u8, mix_used);
             if (mkv_used > 0) try ctx.download(md.kv, 0, snap.mtp_kv.?);
@@ -418,6 +322,7 @@ pub const PrefixSnapshot = struct {
         if (self.dsa_ix.len > 0) a.free(self.dsa_ix);
         if (self.mtp_kv) |b| if (b.len > 0) a.free(b);
         if (self.mtp_ix) |b| if (b.len > 0) a.free(b);
+        if (self.df2) |*d| d.deinit(a);
     }
 };
 
@@ -437,6 +342,9 @@ pub const Scratch = struct {
     h_final: Buffer = .{}, // [rows_max, H] bf16
     qkvg: Buffer = .{}, // [rows_max, 18528] bf16
     gdp_y: Buffer = .{}, // [rows_max, 1536] bf16
+    gdp_u: Buffer = .{},
+    gdp_wy_offs: GdpWyOffs = .{},
+    gdp_wy: Buffer = .{},
     dsa_qkv: Buffer = .{}, // [rows_max, 4736] bf16
     dsa_y: Buffer = .{}, // [rows_max, 4096] bf16
     ix_qn: Buffer = .{}, // [rows_max, H] bf16
@@ -456,6 +364,7 @@ pub const Scratch = struct {
     xp_tiles: Buffer = .{}, // [tiles_max] v4u32
     xp_ind: Buffer = .{}, // [16] u32 (4 VkDispatchIndirectCommand)
     lat_in: Buffer = .{}, // [rows_max, 768] bf16
+    xp_x_sorted: Buffer = .{},
     xp_act: Buffer = .{}, // [rows_max * 10, 4096] bf16
     xp_out: Buffer = .{}, // [rows_max * 10, 768] bf16
     lat_norm: Buffer = .{}, // [rows_max, 768] bf16
@@ -512,8 +421,13 @@ pub const Scratch = struct {
             const h_num: usize = c.gdp_heads;
             sc.qkvg = try ctx.allocDeviceBuffer(try mulSz3(R, c.gdpQkvgDbDim(), 2));
             sc.gdp_y = try ctx.allocDeviceBuffer(try mulSz3(R, c.gdpOutDim(), 2));
-            sc.gdp_tree_S = try ctx.allocDeviceBuffer(try mulSz(h_num, 3 * kgdp.DV * kgdp.DK * 4));
-            sc.gdp_tree_conv = try ctx.allocDeviceBuffer(try mulSz(h_num, 3 * (kgdp.TAPS - 1) * kgdp.HEAD_CH * 2));
+            sc.gdp_u = try ctx.allocDeviceBuffer(try mulSz3(R, c.gdpOutDim(), 4));
+            if (c.gdp_heads == kgdp.H_NUM) {
+                sc.gdp_wy_offs = GdpWyOffs.compute(rows_max);
+                sc.gdp_wy = try ctx.allocDeviceBuffer(sc.gdp_wy_offs.total);
+            }
+            sc.gdp_tree_S = try ctx.allocDeviceBuffer(try mulSz(h_num, TREE_STACK_SLOTS * kgdp.DV * kgdp.DK * 4));
+            sc.gdp_tree_conv = try ctx.allocDeviceBuffer(try mulSz(h_num, TREE_STACK_SLOTS * (kgdp.TAPS - 1) * kgdp.HEAD_CH * 2));
         }
         if (c.num_dsa > 0 or c.mtp != null) {
             const ix_q_dim = try mulSz(c.ix_heads, c.ix_dim);
@@ -538,17 +452,18 @@ pub const Scratch = struct {
             const P = try mulSz(R, c.topk);
             const p_u32 = try mulSz(P, 4);
             const r_lat = try mulSz3(R, latent, 2);
-            const tiles_max = try addSz(try addSz(P / kmxfp4.XP_TM, experts), 16);
+            const tiles_max = @max(try addSz(try addSz(P / kmxfp4.XP_TM, experts), 16), 3 * @as(usize, kmxfp4.XP_BUCKET_STRIDE));
             sc.rlogits = try ctx.allocDeviceBuffer(try mulSz3(R, experts, 4));
             sc.tids = try ctx.allocDeviceBuffer(p_u32);
             sc.tw = try ctx.allocDeviceBuffer(p_u32);
-            sc.slots = try ctx.allocDeviceBuffer(try mulSz(experts, 12));
+            sc.slots = try ctx.allocDeviceBuffer(try mulSz(@max(experts, kmxfp4.XP_BUCKET_STRIDE), 12));
             sc.nslots = try ctx.allocDeviceBuffer(16);
             sc.pairs = try ctx.allocDeviceBuffer(p_u32);
             sc.where = try ctx.allocDeviceBuffer(p_u32);
             sc.xp_tiles = try ctx.allocDeviceBuffer(try mulSz(tiles_max, 16));
-            sc.xp_ind = try ctx.allocDeviceBuffer(64);
+            sc.xp_ind = try ctx.allocDeviceBuffer(128);
             sc.lat_in = try ctx.allocDeviceBuffer(r_lat);
+            sc.xp_x_sorted = try ctx.allocDeviceBuffer(try mulSz3(P, latent, 2));
             sc.xp_act = try ctx.allocDeviceBuffer(try mulSz3(P, moe_inter, 2));
             sc.xp_out = try ctx.allocDeviceBuffer(try mulSz3(P, latent, 2));
             sc.lat_norm = try ctx.allocDeviceBuffer(r_lat);
@@ -562,7 +477,7 @@ pub const Scratch = struct {
             sc.mtp_h_out = try ctx.allocDeviceBuffer(rh_b);
             sc.mtp_h_b = try ctx.allocDeviceBuffer(try mulSz(H, 2));
             sc.mtp_h_in = try ctx.allocDeviceBuffer(h16);
-            sc.mtp_h_pool = try ctx.allocDeviceBuffer(h16);
+            sc.mtp_h_pool = try ctx.allocDeviceBuffer(try mulSz(h16, 2));
             sc.copy_idx = try ctx.allocHostBuffer(16 * 4);
             sc.tree_top3_part = try ctx.allocDeviceBuffer(4 * 128 * 32);
             sc.tree_top3 = try ctx.allocHostBuffer(4 * 32);

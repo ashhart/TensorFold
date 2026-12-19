@@ -503,14 +503,33 @@ pub const Tekken = struct {
             if (n >= target) break;
             const id: usize = @as(usize, t.num_special) + r;
             if (id >= vocab or picked[id] or bytes.len == 0) continue;
-            var all_ascii = true;
-            for (bytes) |ch| {
-                if (ch >= 0x80) {
-                    all_ascii = false;
+            var ok_tok = true;
+            var bi: usize = 0;
+            while (bi < bytes.len) {
+                const b0 = bytes[bi];
+                if (b0 < 0x80) {
+                    bi += 1;
+                    continue;
+                }
+                const clen = std.unicode.utf8ByteSequenceLength(b0) catch {
+                    ok_tok = false;
+                    break;
+                };
+                if (bi + clen > bytes.len) {
+                    ok_tok = false;
                     break;
                 }
+                const cp = std.unicode.utf8Decode(bytes[bi .. bi + clen]) catch {
+                    ok_tok = false;
+                    break;
+                };
+                if (!((cp >= 0x00A0 and cp <= 0x024F) or (cp >= 0x2000 and cp <= 0x22FF))) {
+                    ok_tok = false;
+                    break;
+                }
+                bi += clen;
             }
-            if (all_ascii) {
+            if (ok_tok) {
                 out[n] = @intCast(id);
                 picked[id] = true;
                 n += 1;

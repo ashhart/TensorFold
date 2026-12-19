@@ -10,6 +10,7 @@ const nc_conc = @import("nemochonk_layers_concurrent.zig");
 const nc_fwd = @import("nemochonk_forward.zig");
 const nc_ver = @import("nemochonk_verify.zig");
 const nc_common = @import("nemochonk_kernels_common.zig");
+const nc_df2 = @import("nemochonk_dflash2.zig");
 const samp = @import("sampler.zig");
 const model_mod = @import("model.zig");
 
@@ -49,6 +50,8 @@ pub const NemochonkModel = struct {
     tree_max_depth: u32 = 4,
     tree_stop_thresh: f32 = 0.12,
     use_copy_draft: bool = true,
+    dflash2: ?*nc_df2.DFlash2Drafter = null,
+    use_dflash2: bool = true,
     load_ms: f64 = 0.0,
     /// Host logits scratch for stochastic sampling (T > 0) or golden parity
     host_logits: []f32,
@@ -111,7 +114,13 @@ pub const NemochonkModel = struct {
         };
     }
 
+    pub fn loadDFlash2(self: *NemochonkModel, dir: []const u8) !void {
+        if (self.dflash2) |old| old.deinit();
+        self.dflash2 = try nc_df2.DFlash2Drafter.init(self.a, self, dir);
+    }
+
     pub fn deinit(self: *NemochonkModel) void {
+        if (self.dflash2) |df| df.deinit();
         for (&self.snaps) |*s| if (s.*) |*sn| sn.deinit(self.a);
         self.live_tokens.deinit(self.a);
         self.a.free(self.host_logits);
@@ -122,7 +131,8 @@ pub const NemochonkModel = struct {
     }
 
     pub fn totalVramBytes(self: *const NemochonkModel) u64 {
-        return self.w.total_vram_bytes + self.st.total_bytes + self.sc.total_bytes;
+        const dfb: u64 = if (self.dflash2) |df| df.total_vram_bytes else 0;
+        return self.w.total_vram_bytes + self.st.total_bytes + self.sc.total_bytes + dfb;
     }
 
     // Kernel dispatch helpers
@@ -134,6 +144,7 @@ pub const NemochonkModel = struct {
         skip_embed: bool = false,
         continue_next: bool = false,
         argmax_only: bool = false,
+        capture_taps: bool = false,
         tree: nc_layers.TreeCfg = .{},
     };
 
@@ -157,22 +168,22 @@ pub const NemochonkModel = struct {
             enc.setBuffer(self.w.head.tok_emb, 0, 1);
             enc.setBuffer(self.sc.streams, 0, 2);
             enc.setU32Pair(H, rows, 3);
-            enc.dispatchGroups(nc_common.ceilDiv(H / 4, 256), rows, 1);
+            enc.dispatchGroups(nc_common.ceilDiv(H / 8, 256), rows, 1);
             enc.barrier();
 
             // 2. Initial read for start_block
             const b0 = &self.w.blocks[opts.start_block];
-            const b0_srl: ?BufferRef = if (b0.ffn == .moe) b0.ffn.moe.shortcut_read_logit else null;
-            const b0_snw: ?BufferRef = if (b0.ffn == .moe) b0.ffn.moe.shortcut_norm else null;
-            const b0_has_sc = b0_srl != null and b0_snw != null;
+            const b0_has_sc = b0.ffn == .moe and b0.ffn.moe.shortcut_read_logit != null and b0.ffn.moe.shortcut_norm != null;
+            const b0_srd: ?[3]f32 = if (b0_has_sc) b0.ffn.moe.shortcut_rd else null;
+            const b0_snw: ?BufferRef = if (b0_has_sc) b0.ffn.moe.shortcut_norm else null;
             nc_layers.encodeWideReadNorm(
                 self,
                 enc,
-                b0.attn_conn.read_logit,
+                b0.attn_conn.rd,
                 b0.attn_norm,
                 self.sc.x_mixer.view(0),
-                if (b0_has_sc) b0_srl else null,
-                if (b0_has_sc) b0_snw else null,
+                b0_srd,
+                b0_snw,
                 if (b0_has_sc) self.sc.x_shortcut.view(0) else null,
                 rows,
             );
@@ -190,7 +201,7 @@ pub const NemochonkModel = struct {
                 const fc = blk.ffn_conn.?;
                 const fn_w = blk.ffn_norm.?;
                 if (blk.ffn.moe.shortcut_norm != null) {
-                    const mid = nc_layers.MidNorm{ .wide = .{ .attn_conn = blk.attn_conn, .ffn_read_logit = fc.read_logit, .ffn_norm = fn_w } };
+                    const mid = nc_layers.MidNorm{ .wide = .{ .attn_conn = blk.attn_conn, .ffn_read_sc = fc.rd, .ffn_norm = fn_w } };
                     switch (blk.mixer) {
                         .gdp => |*g| nc_conc.encodeGdpMoeConcurrent(self, enc, blk.spec.gdp_idx, g, mid, &blk.ffn.moe, rows, commit, kept, opts.tree),
                         .dsa => |*d| nc_conc.encodeDsaMoeConcurrent(self, enc, d, self.st.dsa[blk.spec.dsa_idx], mid, &blk.ffn.moe, rows, pos_start, blk.spec.use_sparse, opts.tree),
@@ -200,7 +211,7 @@ pub const NemochonkModel = struct {
                         .gdp => |*g| nc_layers.encodeGdp(self, enc, blk.spec.gdp_idx, g, rows, commit, kept, opts.tree),
                         .dsa => |*d| nc_layers.encodeDsa(self, enc, d, self.st.dsa[blk.spec.dsa_idx], rows, pos_start, blk.spec.use_sparse, opts.tree),
                     }
-                    nc_layers.encodeWideWriteRead(self, enc, self.sc.m_out.view(0), null, blk.attn_conn, fc.read_logit, fn_w, self.sc.x_ffn.view(0), null, null, null, rows);
+                    nc_layers.encodeWideWriteRead(self, enc, self.sc.m_out.view(0), null, blk.attn_conn, fc.rd, fn_w, self.sc.x_ffn.view(0), null, null, null, rows);
                     nc_layers.encodeMoeFrom(self, enc, &blk.ffn.moe, self.sc.x_ffn.view(0), rows);
                 }
                 last_upd = self.sc.f_out.view(0);
@@ -214,7 +225,7 @@ pub const NemochonkModel = struct {
                 if (blk.ffn == .dense) {
                     const fc = blk.ffn_conn.?;
                     const fn_w = blk.ffn_norm.?;
-                    nc_layers.encodeWideWriteRead(self, enc, self.sc.m_out.view(0), null, blk.attn_conn, fc.read_logit, fn_w, self.sc.x_ffn.view(0), null, null, null, rows);
+                    nc_layers.encodeWideWriteRead(self, enc, self.sc.m_out.view(0), null, blk.attn_conn, fc.rd, fn_w, self.sc.x_ffn.view(0), null, null, null, rows);
                     nc_layers.encodeDenseFfn(self, enc, &blk.ffn.dense, rows);
                     last_upd = self.sc.f_out.view(0);
                     last_extra = null;
@@ -224,23 +235,24 @@ pub const NemochonkModel = struct {
 
             if (bi < last_block or (opts.continue_next and bi + 1 < self.w.blocks.len)) {
                 const nxt = &self.w.blocks[bi + 1];
-                const nxt_srl: ?BufferRef = if (nxt.ffn == .moe) nxt.ffn.moe.shortcut_read_logit else null;
-                const nxt_snw: ?BufferRef = if (nxt.ffn == .moe) nxt.ffn.moe.shortcut_norm else null;
-                const nxt_has_sc = nxt_srl != null and nxt_snw != null;
+                const nxt_has_sc = nxt.ffn == .moe and nxt.ffn.moe.shortcut_read_logit != null and nxt.ffn.moe.shortcut_norm != null;
+                const nxt_srd: ?[3]f32 = if (nxt_has_sc) nxt.ffn.moe.shortcut_rd else null;
+                const nxt_snw: ?BufferRef = if (nxt_has_sc) nxt.ffn.moe.shortcut_norm else null;
                 nc_layers.encodeWideWriteRead(
                     self,
                     enc,
                     last_upd,
                     last_extra,
                     last_conn,
-                    nxt.attn_conn.read_logit,
+                    nxt.attn_conn.rd,
                     nxt.attn_norm,
                     self.sc.x_mixer.view(0),
-                    if (nxt_has_sc) nxt_srl else null,
-                    if (nxt_has_sc) nxt_snw else null,
+                    nxt_srd,
+                    nxt_snw,
                     if (nxt_has_sc) self.sc.x_shortcut.view(0) else null,
                     rows,
                 );
+                if (opts.capture_taps) if (self.dflash2) |df| df.encodeTap(enc, self.sc.x_mixer.view(0), rows, bi);
                 if (bi == last_block) return;
             } else if (opts.stop_after_block != null) {
                 nc_layers.encodeWideWrite(self, enc, last_upd, last_extra, last_conn, rows);
@@ -252,7 +264,7 @@ pub const NemochonkModel = struct {
                     last_upd,
                     last_extra,
                     last_conn,
-                    self.w.head.read_logit,
+                    self.w.head.read_sc,
                     self.w.head.norm,
                     self.sc.h_final.view(0),
                     null,
@@ -260,6 +272,7 @@ pub const NemochonkModel = struct {
                     null,
                     rows,
                 );
+                if (opts.capture_taps) if (self.dflash2) |df| df.encodeTap(enc, self.sc.h_final.view(0), rows, bi);
             }
         }
 
@@ -267,7 +280,7 @@ pub const NemochonkModel = struct {
         if (lr > 0) {
             const row0 = rows - lr;
             const h_ref = self.sc.h_final.view(@as(usize, row0) * H * 2);
-            if (opts.argmax_only and (lr == 1 or nc_state.Pipelines.multiIdx(lr) != null)) {
+            if (opts.argmax_only and lr >= 1 and lr <= 16) {
                 nc_layers.encodeLmHeadArgmax(self, enc, h_ref, self.w.head.lm_head, self.sc.tokens.view(0), lr, null);
             } else {
                 nc_layers.encodeDense(self, enc, h_ref, self.w.head.lm_head, self.sc.logits.view(0), true, lr, H, c.vocab, 0.0);
