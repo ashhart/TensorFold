@@ -5,6 +5,7 @@ const check = @import("check.zig");
 export fn ernieChecks(gpu: *const check.Gpu, path: [*:0]const u8, tokens: usize, rank: c_int, world: c_int) c_int {
     inline for (.{
         @import("ernie5_5_layer_hca.zig"),
+        @import("ernie5_5_hca_rows.zig"),
         @import("ernie5_5_layer_dsa.zig"),
         @import("ernie5_5_layer_moe.zig"),
         @import("ernie5_5_model.zig"),
