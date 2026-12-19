@@ -615,6 +615,8 @@ is invalid where the registry row does not admit it (same as other strict family
 | `TF_NEMOCHONK_PRIVATE_EXPERTS` | Exactly `0` or `1` | `1` when host RAM ≥ 128 GiB | Metal only: keep routed experts in private host memory instead of sharing the global pool. |
 | `TF_NEMOCHONK_GRAPHS` | Exactly `0` or `1` | `1` | CUDA only: capture replay graphs for steady decode; `0` forces eager launches. |
 | `TF_NEMOCHONK_SHORTLIST` | Exactly `0` or `1` | `1` | CUDA only: use the 64K expert shortlist path; `0` keeps the full routed table. |
+| `TF_NEMOCHONK_DFLASH2_SHORTLIST` | Exactly `0` or `1` | `1` | Metal only: `1` uses the exact BF16 ASCII_64K shortlist inside the DFlash2 drafter; `0` keeps the full routed table there. |
+| `TF_NEMOCHONK_DFLASH2_LBF11_NAX` | Exactly `0` or `1` | `1` | Metal only: `1` uses bit-exact Metal 4 LBF11 NAX for 6..16-row DFlash2 projections; `0` keeps the legacy path. |
 
 See [NemoChonk 95B recipe](recipes/nemochonk-95b.md) for architecture context; CUDA kernels landed in #10647.
 
