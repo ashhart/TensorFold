@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- nemochonk(cuda): native bit-exact LBF11 BF16 + MXFP4 CUDA SM12.1 engine using shared common MMA primitives (#10488)
+
 - core: add bounded session affinity routing, 2Q/TinyLFU prefix pinning, and atomic hot-root promotion (#10143)
 
 - feat(engines/vulkan_tf): add Linux POSIX_FADV_DONTNEED shard eviction, validated Mistral 5 Tekken v15, tool calls, and opt-in loop guard (#10601)
