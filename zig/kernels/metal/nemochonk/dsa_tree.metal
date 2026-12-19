@@ -89,13 +89,18 @@ struct DsaTreeArgs {
   // 1. Committed prefix exact BF16 KV slice for this split.
   const bool sparse = (a.use_sparse != 0u && a.prefix_len > a.topk);
   const uint n_pref = sparse ? a.topk : a.prefix_len;
-  const uint chunk = (n_pref + a.splits - 1u) / a.splits;
+  const ulong mask = anc_mask[r];
+  const uint live_count = popcount(uint(mask)) + popcount(uint(mask >> 32));
+  const uint active_len = a.prefix_len + live_count;
+  const uint row_splits = min(a.splits, active_len <= 64u ? 1u : (active_len <= 256u ? 4u : 16u));
+  const uint n_keys = n_pref + live_count;
+  const uint chunk = (n_keys + row_splits - 1u) / row_splits;
   const uint k_beg = split * chunk;
-  const uint k_end = min(n_pref, k_beg + chunk);
+  const uint k_end = min(n_keys, k_beg + chunk);
   const ulong slot_base = ulong(a.slot) * a.slot_keys;
   device const uint* idx_row = topk_idx + ulong(r) * a.topk;
 
-  for (uint idx = k_beg; idx < k_end; ++idx) {
+  for (uint idx = k_beg; idx < min(n_pref, k_end); ++idx) {
     const uint key_pos = sparse ? idx_row[idx] : idx;
     device const bfloat* kvp = kv_cache + (slot_base + key_pos) * DSA_BF16_KV_ELEMS;
     sk[t] = float(kvp[t]);
@@ -103,12 +108,14 @@ struct DsaTreeArgs {
     attend_one();
   }
 
-  // 2. Live tree ancestors (handled cleanly on split == 0 using u64 ancestor bitmask!).
-  if (split == 0u) {
-    const ulong mask = anc_mask[r];
+  // 2. Live ancestors occupy the same logical key positions as a serial decode.
+  if (k_end > n_pref) {
     const uint total_tree = a.q_off + a.rows;
+    uint logical_key = n_pref;
     for (uint j = 0u; j < total_tree; ++j) {
       if (((mask >> j) & 1ul) != 0ul) {
+        const uint pos = logical_key++;
+        if (pos < k_beg || pos >= k_end) continue;
         device const bfloat* kvp = qkv + ulong(j) * a.qkv_stride + a.n_heads * DSA_HEAD_DIM;
         sk[t] = float(kvp[t]);
         sv[t] = float(kvp[256u + t]);
@@ -157,7 +164,7 @@ struct DsaTreeArgs {
       acc = fma(base[s * p_stride + t], w, acc);
     }
   }
-  out[ulong(r) * (a.n_heads * DSA_HEAD_DIM) + h * DSA_HEAD_DIM + t] = bfloat(ltot > 0.0f ? (acc / ltot) : 0.0f);
+  out[ulong(r) * (a.n_heads * DSA_HEAD_DIM) + h * DSA_HEAD_DIM + t] = bfloat(acc * (ltot > 0.0f ? (1.0f / ltot) : 0.0f));
 }
 
 // Stage 3: Commit ONLY accepted path nodes [accept_ids[0..n_accept-1]] to exact BF16 KV & BF16 ix_cache.

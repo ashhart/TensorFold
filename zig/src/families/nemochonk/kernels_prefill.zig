@@ -18,6 +18,7 @@ fn bind(e: mtl.ComputeEncoder, refs: anytype) void {
 }
 
 pub fn denseRaw(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, y: Ref, out_f32: bool, a: DenseArgs) void {
+    if (w.raw_freed) @panic("raw projection weight is unavailable");
     if ((a.K % 64 == 0) and (a.N >= 64) and (a.x_stride == a.K)) {
         if (a.rows >= 64) {
             const gx128 = (a.N + 127) / 128;
@@ -47,21 +48,12 @@ pub fn denseRaw(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight
                 return;
             }
         } else if (a.rows >= 6) {
-            if (a.N <= 12288 or a.rows <= 8) {
-                const ti: usize = if (a.rows <= 8) 0 else if (a.rows <= 12) 1 else 2;
-                e.setPipeline(if (out_f32) k.bf16_u4_tree_f32[ti] else k.bf16_u4_tree_bf16[ti]);
-                bind(e, .{ x, w.w, y });
-                e.setValue(a, 3);
-                e.dispatchGroups(mtl.Size.of((a.N + 3) / 4, 1, 1), mtl.Size.of(128, 1, 1));
-                return;
-            }
-            if (if (out_f32) k.bf16_nax_tree_f32 else k.bf16_nax_tree_bf16) |p| {
-                e.setPipeline(p);
-                bind(e, .{ x, w.w, y });
-                e.setValue(a, 3);
-                e.dispatchGroups(mtl.Size.of((a.N + 63) / 64, (a.rows + 15) / 16, 1), mtl.Size.of(128, 1, 1));
-                return;
-            }
+            const ti: usize = if (a.rows <= 8) 0 else if (a.rows <= 12) 1 else 2;
+            e.setPipeline(if (out_f32) k.bf16_u4_tree_f32[ti] else k.bf16_u4_tree_bf16[ti]);
+            bind(e, .{ x, w.w, y });
+            e.setValue(a, 3);
+            e.dispatchGroups(mtl.Size.of((a.N + 3) / 4, 1, 1), mtl.Size.of(128, 1, 1));
+            return;
         }
     } else if (a.rows >= 17 and (a.K % 8 == 0)) {
         e.setPipeline(if (out_f32) k.bf16_thin_n_f32 else k.bf16_thin_n_bf16);
@@ -135,6 +127,7 @@ pub fn dsaMqaDirect(
 }
 
 pub fn lmheadArgmaxRaw(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, parts: Ref, out: Ref, rows: u32, K: u32, V: u32) void {
+    if (w.raw_freed) @panic("raw head weight is unavailable");
     const a = DenseArgs{ .K = K, .N = V, .rows = rows, .x_stride = K, .y_stride = V };
     var nparts: u32 = if (V >= 131072) 2048 else 1024;
     if (rows >= 6 and rows <= 16) {
@@ -169,6 +162,7 @@ pub fn lmheadArgmaxR1(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: Dense
 
 /// Exact BF16 draft-head shortlist Top-4 (ids, softmax probs) for 1..4 parent rows in ONE 2-stage pass.
 pub fn shortlistTop4(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, p_vals: Ref, p_ids: Ref, p_lse: Ref, out_ids: Ref, out_probs: Ref, rows: u32, K: u32, V_short: u32) void {
+    if (w.raw_freed) @panic("raw head weight is unavailable");
     const a = DenseArgs{ .K = K, .N = V_short, .rows = rows, .x_stride = K, .y_stride = V_short };
     const ntg: u32 = 512;
     const rb: usize = if (rows <= 1) 0 else @min(rows, 4) - 1;
@@ -184,6 +178,7 @@ pub fn shortlistTop4(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseW
 }
 
 pub fn shortlistTop8R1(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, p_vals: Ref, p_ids: Ref, p_lse: Ref, out_ids: Ref, out_probs: Ref, K: u32, V_short: u32) void {
+    if (w.raw_freed) @panic("raw head weight is unavailable");
     const a = DenseArgs{ .K = K, .N = V_short, .rows = 1, .x_stride = K, .y_stride = V_short };
     const ntg: u32 = 512;
     e.setPipeline(k.bf16_shortlist_top8_r1);
