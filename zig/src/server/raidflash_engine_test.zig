@@ -109,9 +109,9 @@ test "RAIDFLASH engine: document required, hola k=1, N files RAID, judge debug/c
     const hz = horizon.get("raidflash") orelse return error.NoRaidflashBlock;
     try t.expectEqualStrings("raid", hz.strField("mode") orelse "");
     try t.expectEqualStrings("raid_horizon", hz.strField("why") orelse "");
-    try t.expectEqual(@as(i64, 6), hz.get("k").?.int64().?);
-    try t.expectEqual(@as(i64, 6), hz.get("n_sections").?.int64().?);
-    try t.expect(engine.calls.load(.monotonic) >= 7);
+    try t.expectEqual(@as(i64, 8), hz.get("k").?.int64().?);
+    try t.expectEqual(@as(i64, 8), hz.get("n_sections").?.int64().?);
+    try t.expect(engine.calls.load(.monotonic) >= 9);
 
     engine.calls.store(0, .monotonic);
     const files_doc = try padDoc(a, "ENCARGO informe solar compartido");
@@ -186,22 +186,23 @@ test "RAIDFLASH switcher: seats repartidos entre jobs; ledger busy -> espera en 
     const blob_doc = try padDoc(a, "ENCARGO blob largo sin secciones");
     const blob_body = try std.fmt.allocPrint(a, "{{\"document\":\"{s}\",\"stripe_tokens\":256}}", .{blob_doc});
 
-    // solo: 1 job, k = k_codo (6) de los 8 seats
+    // solo: 1 job, k = k_codo (8) de los 8 seats
     const solo = try complete(srv, a, blob_body);
     const rf1 = solo.get("raidflash") orelse return error.NoRaidflashBlock;
     try t.expectEqual(@as(i64, 1), rf1.get("n_users").?.int64().?);
     try t.expectEqual(@as(i64, 0), rf1.get("user_index").?.int64().?);
-    try t.expectEqual(@as(i64, 6), rf1.get("k").?.int64().?);
+    try t.expectEqual(@as(i64, 8), rf1.get("k").?.int64().?);
 
-    // otro job en vuelo (lease de 6 de 8): al mio le quedan los 2 libres -> share de 2
+    // otro job en vuelo (ledger busy=4 de 8): al mio le quedan los 4 libres -> share de 4
+    srv.load.cur.requests = api.load_ledger.Requests{ .running = 4 };
     const held = try raidflash.seats.acquire(srv, .{});
     defer raidflash.seats.release(t.io, held);
-    try t.expectEqual(@as(u32, 6), held.granted);
+    try t.expectEqual(@as(u32, 4), held.granted);
     const rest = try complete(srv, a, blob_body);
     const rf2 = rest.get("raidflash") orelse return error.NoRaidflashBlock;
     try t.expectEqual(@as(i64, 2), rf2.get("n_users").?.int64().?);
     try t.expectEqual(@as(i64, 1), rf2.get("user_index").?.int64().?);
-    try t.expectEqual(@as(i64, 2), rf2.get("k").?.int64().?);
+    try t.expectEqual(@as(i64, 4), rf2.get("k").?.int64().?);
 
     // ledger marcado busy (otros usuarios del engine: running+waiting = 8) -> sin seats: espera en la cola
     srv.load.cur.requests = api.load_ledger.Requests{ .running = 8 };
@@ -229,7 +230,7 @@ test "RAIDFLASH switcher: seats repartidos entre jobs; ledger busy -> espera en 
     while (waited < 6) : (waited += 1) std.Io.sleep(t.io, .fromMilliseconds(50), .awake) catch {};
     try t.expect(!done.load(.acquire)); // sigue en la cola: no hay seats
 
-    // se libera el engine (busy = 0) -> la cola lo despierta y corre con su share (2 seats libres)
+    // se libera el engine (busy = 0) -> la cola lo despierta y corre con su share (4 seats libres)
     srv.load.cur.requests = api.load_ledger.Requests{ .running = 0 };
     var w2: usize = 0;
     while (!done.load(.acquire) and w2 < 300) : (w2 += 1) std.Io.sleep(t.io, .fromMilliseconds(20), .awake) catch {};
