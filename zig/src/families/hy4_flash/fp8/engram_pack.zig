@@ -96,11 +96,8 @@ fn locate(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, tname: []const 
             defer gpa.free(text);
             var parsed = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
             defer parsed.deinit();
-            if (parsed.value != .object) return error.BadIndex;
-            const wm = parsed.value.object.get("weight_map") orelse return error.BadIndex;
-            if (wm != .object) return error.BadIndex;
-            const sv = wm.object.get(tname) orelse return error.MissingEngramTable;
-            if (sv != .string) return error.BadIndex;
+            const wm = try @import("checkpoint_config").index.weightMap(parsed.value);
+            const sv = wm.get(tname) orelse return error.MissingEngramTable;
             break :blk try std.fs.path.join(gpa, &.{ model_dir, sv.string });
         } else |e| switch (e) {
             error.FileNotFound => break :blk try std.fs.path.join(gpa, &.{ model_dir, "model.safetensors" }),
@@ -428,4 +425,32 @@ test "an NVFP4 build's e4m3 table packs as stored: its codes, then its bf16 scal
     try testing.expectEqual(@as(u32, 0x3C07) << 16, std.mem.readInt(u32, row[ep.dim..][0..4], .little));
     // with engram_fp8_embedding false the bf16 reader would take these e4m3 rows as bf16: refused, nothing leaked
     try testing.expectError(error.Fp8EngramNeedsPack, locateBf16Table(a, io, root, 1));
+}
+
+test "locate refuses shard path traversal in model.safetensors.index.json" {
+    const a = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "model");
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(root);
+    const model = try std.fs.path.join(a, &.{ root, "model" });
+    defer a.free(model);
+    const t = "model.layers.1.engram_layer.multi_head_embedding.embedding.weight";
+    const hjson = try std.fmt.allocPrint(a, "{{\"{s}\":{{\"dtype\":\"BF16\",\"shape\":[1,96],\"data_offsets\":[0,192]}}}}", .{t});
+    defer a.free(hjson);
+    const shard = try a.alloc(u8, 8 + hjson.len + 192);
+    defer a.free(shard);
+    @memset(shard, 0);
+    std.mem.writeInt(u64, shard[0..8], hjson.len, .little);
+    @memcpy(shard[8..][0..hjson.len], hjson);
+    try tmp.dir.writeFile(io, .{ .sub_path = "victim.safetensors", .data = shard });
+    const bad = [_][]const u8{ "../victim.safetensors", "/etc/passwd" };
+    for (bad) |name| {
+        const idx = try std.fmt.allocPrint(a, "{{\"weight_map\":{{\"{s}\":\"{s}\"}}}}", .{ t, name });
+        defer a.free(idx);
+        try tmp.dir.writeFile(io, .{ .sub_path = "model/model.safetensors.index.json", .data = idx });
+        try testing.expectError(error.BadIndex, locateBf16Table(a, io, model, 1));
+    }
 }

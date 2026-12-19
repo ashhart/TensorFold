@@ -89,13 +89,8 @@ fn shards(arena: std.mem.Allocator, io: std.Io, dir: []const u8) ![]const []cons
     const index = try std.fs.path.join(arena, &.{ dir, names.index_file });
     if (std.Io.Dir.cwd().readFileAlloc(io, index, arena, .limited(16 << 20))) |text| {
         const doc = try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{});
-        const map = if (doc == .object) doc.object.get("weight_map") else null;
-        if (map == null or map.? != .object) return error.BadIndex;
-        var it = map.?.object.iterator();
-        while (it.next()) |kv| {
-            if (kv.value_ptr.* != .string) return error.BadIndex;
-            try files.put(arena, kv.value_ptr.string, {});
-        }
+        const map = try core.safetensors.index.weightMap(doc);
+        for (map.values()) |v| try files.put(arena, v.string, {});
     } else |err| {
         if (err != error.FileNotFound) return err;
         try files.put(arena, names.single_file, {});
@@ -131,4 +126,19 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []co
         return error.UnexpectedTensors;
     }
     return w;
+}
+
+test "moss image cuda weights: shards refuses shard path traversal in weight_map" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    for ([_][]const u8{ "{\"weight_map\":{\"w\":\"../victim.safetensors\"}}", "{\"weight_map\":{\"w\":\"/etc/passwd\"}}" }) |idx| {
+        var arena = std.heap.ArenaAllocator.init(a);
+        defer arena.deinit();
+        try tmp.dir.writeFile(io, .{ .sub_path = names.index_file, .data = idx });
+        try std.testing.expectError(error.BadIndex, shards(arena.allocator(), io, dir));
+    }
 }
