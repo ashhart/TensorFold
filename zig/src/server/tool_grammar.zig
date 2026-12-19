@@ -15,7 +15,7 @@ const Cx = errors.Cx;
 const Allocator = std.mem.Allocator;
 
 /// The template's call envelope, with XML parameters or JSON arguments.
-pub const Style = enum { xml, json, gemma, glm, minimax, deepseek };
+pub const Style = enum { xml, json, gemma, glm, minimax, deepseek, mistral };
 
 const probe = "tfprobe_fn";
 const key = "tfprobe_k";
@@ -29,6 +29,7 @@ const value_blanks = 32;
 /// The style of `rendered`, a turn that calls `probe` with {key: "v"}; null: markup this grammar does not write.
 pub fn style(rendered: []const u8) ?Style {
     if (deepseek.isStyle(rendered, probe, key)) return .deepseek;
+    if (std.mem.indexOf(u8, rendered, "[TOOL_CALLS]" ++ probe ++ "[ARGS]{") != null) return .mistral;
     if (std.mem.indexOf(u8, rendered, "<|tool_call>call:" ++ probe ++ "{") != null) return .gemma;
     if (std.mem.indexOf(u8, rendered, mm ++ "<invoke name=\"" ++ probe ++ "\">") != null) return .minimax;
     const at = std.mem.lastIndexOf(u8, rendered, "<tool_call>") orelse return null;
@@ -227,16 +228,17 @@ fn more(a: Allocator, ws: Value, one: Value) Allocator.Error!Value {
 
 /// A call tag for the non-DSML styles: the opener all calls share, what follows it in each call, the closer.
 fn callTag(a: Allocator, s: Style, tools: []const Value, all: bool) Allocator.Error!Value {
-    const open: []const u8 = if (s == .gemma) "<|tool_call>" else "<tool_call>";
+    const open: []const u8 = if (s == .gemma) "<|tool_call>" else if (s == .mistral) "[TOOL_CALLS]" else "<tool_call>";
     const bodies = try a.alloc(Value, tools.len);
     var close: []const u8 = "";
     for (tools, bodies) |t, *b| {
         const parts = (try anyCall(a, s, &.{t}, all)).get("elements").?.array;
-        close = parts[parts.len - 1].strField("value").?;
+        close = if (s == .mistral) "" else parts[parts.len - 1].strField("value").?;
+        const body_end = if (s == .mistral) parts.len else parts.len - 1;
         var body: std.ArrayList(Value) = .empty;
         const rest = parts[0].strField("value").?[open.len..];
         if (rest.len > 0) try body.append(a, try constant(a, rest));
-        try body.appendSlice(a, parts[1 .. parts.len - 1]);
+        try body.appendSlice(a, parts[1..body_end]);
         b.* = try node(a, "sequence", &.{.{ "elements", .{ .array = body.items } }});
     }
     const content = if (bodies.len == 1) bodies[0] else try node(a, "or", &.{.{ "elements", .{ .array = bodies } }});
@@ -282,6 +284,10 @@ fn call(a: Allocator, s: Style, name: []const u8, schema: Value, constrained: bo
         .glm => try list(a, &.{
             try constant(a, try std.fmt.allocPrint(a, "<tool_call>{s}", .{name})), try arguments(a, schema, "glm_xml"),
             try constant(a, "</tool_call>"),
+        }),
+        .mistral => try list(a, &.{
+            try constant(a, try std.fmt.allocPrint(a, "[TOOL_CALLS]{s}[ARGS]", .{name})),
+            try arguments(a, schema, "json"),
         }),
     };
     return node(a, "sequence", &.{.{ "elements", elements }});
@@ -332,6 +338,7 @@ test "the probe call's markup picks the style" {
     try std.testing.expectEqual(Style.gemma, style("<|tool_call>call:tfprobe_fn{tfprobe_k:<|\"|>v<|\"|>}<tool_call|>").?);
     try std.testing.expectEqual(Style.glm, style("</think><tool_call>tfprobe_fn<arg_key>tfprobe_k</arg_key><arg_value>v</arg_value></tool_call>").?);
     try std.testing.expectEqual(Style.minimax, style("</mm:think>" ++ mm ++ "<tool_call>\n" ++ mm ++ "<invoke name=\"tfprobe_fn\">" ++ mm ++ "<tfprobe_k>v" ++ mm ++ "</tfprobe_k>" ++ mm ++ "</invoke>\n" ++ mm ++ "</tool_call>").?);
+    try std.testing.expectEqual(Style.mistral, style("[INST]x[/INST][TOOL_CALLS]tfprobe_fn[ARGS]{\"tfprobe_k\":\"v\"}</s>").?);
 }
 
 test "MiniMax-M3's grammar: one call block, invokes in minimax_m3_xml, more of them only with parallel calls" {
@@ -378,6 +385,24 @@ test "GLM required tools keep their name, schema and parallel policy" {
     const many = try build(a, picked, tools.array, true);
     try std.testing.expect(std.mem.indexOf(u8, many, "<tool_call>clock") != null);
     try std.testing.expect(std.mem.indexOf(u8, many, "\"type\":\"star\"") != null);
+}
+
+test "Mistral v15 required and optional tool grammars emit [TOOL_CALLS]name[ARGS] with JSON schema" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const picked = style("[INST]x[/INST][TOOL_CALLS]tfprobe_fn[ARGS]{\"tfprobe_k\":\"v\"}</s>") orelse return error.TestExpectedStyle;
+    try std.testing.expectEqual(Style.mistral, picked);
+    const tools = (try json.parse(a, "[{\"name\":\"weather\",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}},{\"name\":\"clock\"}]")).ok;
+    const single = try build(a, picked, tools.array[0..1], false);
+    for ([_][]const u8{ "[TOOL_CALLS]weather[ARGS]", "json_schema", "city" }) |text| try std.testing.expect(std.mem.indexOf(u8, single, text) != null);
+    try std.testing.expect(std.mem.indexOf(u8, single, "clock") == null);
+    try std.testing.expect(std.mem.indexOf(u8, single, "\"type\":\"star\"") == null);
+    const many = try build(a, picked, tools.array, true);
+    try std.testing.expect(std.mem.indexOf(u8, many, "[TOOL_CALLS]clock[ARGS]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, many, "\"type\":\"star\"") != null);
+    const opt = try optional(a, picked, tools.array, true, false);
+    for ([_][]const u8{ "\"begin\":\"[TOOL_CALLS]\"", "\"end\":\"\"", "weather[ARGS]" }) |text| try std.testing.expect(std.mem.indexOf(u8, opt, text) != null);
 }
 
 test {
