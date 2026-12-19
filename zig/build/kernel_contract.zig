@@ -27,6 +27,13 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
     b.step("test-kernel-seed-host", "Named contract fixtures keep their seed when entries are inserted").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = contract, .filters = &.{"contract seed:"} })).step);
     const step = b.step("test-kernel-contract", "The kernel contract's host tests: gate logic, controls, every launch against every chip");
     step.dependOn(&run.step);
+    // Vulkan records' shared bytes against their shaders' declared storage, and the served/edge chunk fixtures: no SDK
+    const vk_shared = b.createModule(.{ .root_source_file = b.path("zig/tests/vulkan/shared_source.zig"), .target = b.graph.host, .optimize = .debug, .imports = &.{.{ .name = "contract", .module = contract }} });
+    for ([_][2][]const u8{ .{ "sdpa_decode_native_comp", "zig/kernels/vulkan/sdpa_decode_native.comp" }, .{ "sdpa_prefill_tile_comp", "zig/kernels/vulkan/sdpa_prefill_tile.comp" }, .{ "vulkan_build_zig", "zig/build/vulkan.zig" } }) |f| vk_shared.addAnonymousImport(f[0], .{ .root_source_file = b.path(f[1]) });
+    const served = b.createModule(.{ .root_source_file = b.path("zig/tests/vulkan/contract_attention_served.zig"), .target = b.graph.host, .optimize = .debug });
+    const vk_step = b.step("test-vulkan-shared-source-host", "Vulkan shared bytes against shader sources, and the attention chunk fixtures (no SDK or GPU)");
+    for ([_]*std.Build.Module{ vk_shared, served }) |m| vk_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
+    step.dependOn(vk_step);
     const draft_bits = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/qwen4_dflash2_bits.zig"),
         .target = b.graph.host,

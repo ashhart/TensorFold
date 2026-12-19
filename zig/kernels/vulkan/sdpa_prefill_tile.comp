@@ -1,0 +1,152 @@
+#version 450
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+
+// BF16 row sharing around main's score dot, softmax tree, 16-key PV partials and final division.
+layout(push_constant) uniform PrefillArgs {
+    uint rows; uint query_heads; uint kv_heads; uint total_keys;
+    uint capacity; uint head_dim; float scale; uint pad;
+} p;
+
+float widen(uint16_t x) { return uintBitsToFloat(uint(x) << 16u); }
+uint16_t narrow(float x) {
+    uint bits = floatBitsToUint(x);
+    if ((bits & 0x7fffffffu) > 0x7f800000u) return uint16_t((bits >> 16u) | 0x40u);
+    return uint16_t((bits + 0x7fffu + ((bits >> 16u) & 1u)) >> 16u);
+}
+float maximum(float a, float b) { return isnan(a) ? a : (isnan(b) ? b : max(a, b)); }
+
+#if defined(TILE_SCORES)
+layout(local_size_x = 8, local_size_y = 16) in;
+layout(set = 0, binding = 0, std430) readonly buffer Query { uint16_t x[]; } q;
+layout(set = 0, binding = 1, std430) readonly buffer Key { uint16_t x[]; } k;
+layout(set = 0, binding = 2, std430) writeonly buffer Scores { float x[]; } out_scores;
+shared float query_tile[16 * 256];
+shared float key_tile[8 * 256];
+
+void main() {
+    uint lid = gl_LocalInvocationIndex;
+    uint kh = gl_WorkGroupID.z;
+    uint row0 = gl_WorkGroupID.y * 4u;
+    uint key0 = gl_WorkGroupID.x * 8u;
+    for (uint i = lid; i < 16u * 256u; i += 128u) {
+        uint h = kh * 4u + (i / 256u) / 4u;
+        uint row = row0 + (i / 256u) % 4u;
+        query_tile[i] = 0.0;
+        if (row < p.rows) query_tile[i] = p.scale * widen(q.x[(row * 8u + h) * 256u + i % 256u]);
+    }
+    for (uint i = lid; i < 8u * 256u; i += 128u) {
+        uint key = key0 + i / 256u;
+        key_tile[i] = 0.0;
+        if (key < p.total_keys) key_tile[i] = widen(k.x[(kh * p.capacity + key) * 256u + i % 256u]);
+    }
+    barrier();
+    uint qr = gl_LocalInvocationID.y;
+    uint row = row0 + qr % 4u;
+    uint h = kh * 4u + qr / 4u;
+    uint key = key0 + gl_LocalInvocationID.x;
+    uint end = p.total_keys - p.rows + row + 1u;
+    if (row < p.rows && key < end) {
+        float s = 0.0;
+        for (uint d = 0u; d < 256u; ++d) s += query_tile[qr * 256u + d] * key_tile[gl_LocalInvocationID.x * 256u + d];
+#ifdef TILE_CONTROL
+        if (key == 0u) s += 1024.0;
+#endif
+        out_scores.x[(row * 8u + h) * p.total_keys + key] = s;
+    }
+}
+#elif defined(TILE_SOFTMAX)
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0, std430) buffer Weights { float x[]; } w;
+layout(set = 0, binding = 1, std430) writeonly buffer Statistics { float x[]; } st;
+shared float reduction[256];
+
+void main() {
+    uint group = gl_WorkGroupID.y * 8u + gl_WorkGroupID.x;
+    uint end = p.total_keys - p.rows + gl_WorkGroupID.y + 1u;
+    uint tid = gl_LocalInvocationID.x;
+    uint base = group * p.total_keys;
+    float m = -3.4028234663852886e38;
+    for (uint key = tid; key < end; key += 256u) m = maximum(m, w.x[base + key]);
+    reduction[tid] = m;
+    barrier();
+    for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+        if (tid < stride) reduction[tid] = maximum(reduction[tid], reduction[tid + stride]);
+        barrier();
+    }
+    m = reduction[0];
+    float sum = 0.0;
+    for (uint key = tid; key < end; key += 256u) {
+        float e = exp(w.x[base + key] - m);
+        w.x[base + key] = e;
+        sum += e;
+    }
+    reduction[tid] = sum;
+    barrier();
+    for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+        if (tid < stride) reduction[tid] += reduction[tid + stride];
+        barrier();
+    }
+    if (tid == 0u) {
+        st.x[group * 2u] = m;
+#ifdef TILE_CONTROL
+        st.x[group * 2u + 1u] = reduction[0] + 1.0;
+#else
+        st.x[group * 2u + 1u] = reduction[0];
+#endif
+    }
+}
+#elif defined(TILE_VALUES)
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0, std430) readonly buffer Weights { float x[]; } w;
+layout(set = 0, binding = 1, std430) readonly buffer Statistics { float x[]; } st;
+layout(set = 0, binding = 2, std430) readonly buffer Values { uint16_t x[]; } v;
+layout(set = 0, binding = 3, std430) writeonly buffer Output { uint16_t x[]; } y;
+shared float weight_tile[16 * 16];
+shared float value_tile[16 * 16];
+
+void main() {
+    uint qr = gl_LocalInvocationID.y;
+    uint dim = gl_WorkGroupID.x * 16u + gl_LocalInvocationID.x;
+    uint kh = gl_WorkGroupID.z;
+    uint row0 = gl_WorkGroupID.y * 4u;
+    uint row = row0 + qr % 4u;
+    uint h = kh * 4u + qr / 4u;
+    uint prefix = p.total_keys - p.rows;
+    uint end = prefix + row + 1u;
+    uint group = row * 8u + h;
+    float m = 0.0;
+    float denom = 1.0;
+    if (row < p.rows) { m = st.x[group * 2u]; denom = st.x[group * 2u + 1u]; }
+    bool transport = end == 1u && !isnan(m) && !isinf(m);
+    float acc = 0.0;
+    uint stop = prefix + min(row0 + 4u, p.rows);
+    for (uint key0 = 0u; key0 < stop; key0 += 16u) {
+        uint lane = gl_LocalInvocationID.x;
+        uint key = key0 + lane;
+        weight_tile[qr * 16u + lane] = 0.0;
+        if (row < p.rows && key < end) weight_tile[qr * 16u + lane] = w.x[group * p.total_keys + key];
+        uint vk = key0 + qr;
+        value_tile[qr * 16u + lane] = 0.0;
+        if (vk < p.total_keys) value_tile[qr * 16u + lane] = widen(v.x[(kh * p.capacity + vk) * 256u + dim]);
+        barrier();
+        if (row < p.rows && !transport && key0 < end) {
+            if (key0 + 16u <= end) {
+                float block_sum = 0.0;
+                for (uint j = 0u; j < 16u; ++j) block_sum += weight_tile[qr * 16u + j] * value_tile[j * 16u + lane];
+                acc += block_sum;
+            } else {
+                for (uint j = 0u; j < end - key0; ++j) acc += weight_tile[qr * 16u + j] * value_tile[j * 16u + lane];
+            }
+        }
+        barrier();
+    }
+    if (row < p.rows) {
+        uint16_t result = transport ? v.x[kh * p.capacity * 256u + dim] : narrow(acc / denom);
+#ifdef TILE_CONTROL
+        if (row == 0u && h == 0u && dim == 0u) result = uint16_t(uint(result) ^ 1u);
+#endif
+        y.x[(row * 8u + h) * 256u + dim] = result;
+    }
+}
+#endif
