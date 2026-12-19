@@ -39,7 +39,6 @@ pub const CudaBackend = struct {
     on_release: ?struct { ctx: *anyopaque, func: *const fn (*anyopaque, *lanes.Stream) void } = null,
     on_restore: ?struct { ctx: *anyopaque, func: *const fn (*anyopaque, *lanes.Stream, *const @import("snapshot.zig").Snap) anyerror!void } = null,
     adaptive_topk: bool,
-    /// Per-slot host last FP32 logits [slots, vocab] f32.
     last: []f32,
     slot_h_last: []u8,
     slot_verify_h: cuda.DeviceBuffer,
@@ -57,19 +56,7 @@ pub const CudaBackend = struct {
         }
     }
 
-    pub fn init(
-        a: std.mem.Allocator,
-        d: *const cuda.Driver,
-        ctx: cuda.Context,
-        stream: cuda.Stream,
-        model: *weights.Model,
-        k: *const Kernels,
-        streams: u32,
-        capacity: u32,
-        use_mtp: bool,
-        use_graphs: bool,
-        adaptive_topk: bool,
-    ) !*CudaBackend {
+    pub fn init(a: std.mem.Allocator, d: *const cuda.Driver, ctx: cuda.Context, stream: cuda.Stream, model: *weights.Model, k: *const Kernels, streams: u32, capacity: u32, use_mtp: bool, use_graphs: bool, adaptive_topk: bool) !*CudaBackend {
         if (streams == 0 or streams > 8 or capacity == 0) return error.InvalidNemochonkCapacity;
         const m = try a.create(CudaBackend);
         errdefer a.destroy(m);
@@ -596,9 +583,7 @@ pub const CudaBackend = struct {
 
     fn held(ptr: *anyopaque, s: *lanes.Stream, out: []u32) !void {
         const m = self(ptr);
-        const slot = try m.find(s);
-        if (out.len > m.slots[slot].held_count) return error.TooFewDrafts;
-        @memcpy(out, m.slots[slot].held[0..out.len]);
+        try helpers.copyHeldSlots(m.slots, try m.find(s), out);
     }
 
     fn release(ptr: *anyopaque, s: *lanes.Stream) void {
