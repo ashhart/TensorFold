@@ -12,6 +12,7 @@ const srv_mod = @import("server.zig");
 const conv_mod = @import("convert.zig");
 const tfq3_conv = @import("tfq3_convert.zig");
 const vision_mod = @import("vision.zig");
+const safety = @import("c_api_safety.zig");
 comptime {
     _ = @import("c_api_generate.zig"); // its exports are part of the C API
 }
@@ -96,6 +97,48 @@ pub export fn mlxtf_load(
     return mlxtf_load_ex(model_dir_c, dflash_dir_c, cross_draft_dir_c, max_context, max_streams, 0, 0);
 }
 
+const LiveLoadHooks = struct {
+    pub fn initContext(_: @This(), n: usize) !mtl.Context {
+        return mtl.Context.init(n);
+    }
+    pub fn loadTokenizer(_: @This(), a: std.mem.Allocator, dir: []const u8) !Tokenizer {
+        return Tokenizer.load(a, dir);
+    }
+    pub fn initModel(_: @This(), a: std.mem.Allocator, ctx: *mtl.Context, dir: []const u8, ctx_len: u32, capture: bool) !Model {
+        return Model.init(a, ctx, dir, .{ .max_context = ctx_len, .capture_taps = capture });
+    }
+    pub fn archName(_: @This(), m: *const Model) []const u8 {
+        return @tagName(m.c.arch);
+    }
+    pub fn isErgo(_: @This(), m: *const Model) bool {
+        return m.c.arch == .ergo;
+    }
+    pub fn initCopyDec(_: @This(), a: std.mem.Allocator, cap: usize) !spec_mod.AdaptiveSpecDecoder {
+        return spec_mod.AdaptiveSpecDecoder.init(a, cap);
+    }
+    pub fn initErgoDspark(_: @This(), a: std.mem.Allocator, ctx: *mtl.Context, m: *Model, dir: []const u8) !ergo_dspark_mod.ErgoDspark {
+        return ergo_dspark_mod.ErgoDspark.init(a, ctx, m, dir, .{});
+    }
+    pub fn initErgoDsparkDec(_: @This(), a: std.mem.Allocator, ed: *ergo_dspark_mod.ErgoDspark) ergo_dspark_mod.ErgoDsparkDecoder {
+        return ergo_dspark_mod.ErgoDsparkDecoder.init(a, ed);
+    }
+    pub fn initDflash(_: @This(), a: std.mem.Allocator, ctx: *mtl.Context, m: *Model, dir: []const u8) !draft_mod.Drafter {
+        return draft_mod.Drafter.init(a, ctx, m, dir);
+    }
+    pub fn initDflashDec(_: @This(), a: std.mem.Allocator, d: *draft_mod.Drafter, k: u32) !draft_mod.HybridDFlashDecoder {
+        return draft_mod.HybridDFlashDecoder.init(a, d, k);
+    }
+    pub fn initCrossModel(_: @This(), a: std.mem.Allocator, ctx: *mtl.Context, dir: []const u8, ctx_len: u32) !Model {
+        return Model.init(a, ctx, dir, .{ .max_context = ctx_len });
+    }
+    pub fn initCrossDec(_: @This(), a: std.mem.Allocator, m: *Model, cm: *Model, k: u32) !cross_mod.CrossModelDecoder {
+        return cross_mod.CrossModelDecoder.init(a, m, cm, k);
+    }
+    pub fn tryInitVision(_: @This(), a: std.mem.Allocator, ctx: *mtl.Context, dir: []const u8) ?vision_mod.VisionEncoder {
+        return vision_mod.VisionEncoder.tryInit(a, ctx, dir) catch null;
+    }
+};
+
 pub export fn mlxtf_load_ex(
     model_dir_c: ?[*:0]const u8,
     dflash_dir_c: ?[*:0]const u8,
@@ -129,58 +172,17 @@ pub export fn mlxtf_load_ex(
         }
     };
 
-    const eng = a.create(MlxTfEngine) catch return null;
-    errdefer a.destroy(eng);
-
-    var ctx = mtl.Context.init(1024) catch return null;
-    if (force_simd != 0) ctx.force_simd = true;
-    eng.* = .{
-        .a = a,
-        .ctx = ctx,
-        .tok = undefined,
-        .model = undefined,
-        .copy_dec = undefined,
-        .max_streams = max_streams,
-    };
-    errdefer eng.ctx.deinit();
-
-    const dname = eng.ctx.deviceName();
-    const dn = @min(dname.len, eng.device_cstr.len - 1);
-    @memcpy(eng.device_cstr[0..dn], dname[0..dn]);
-
-    eng.tok = Tokenizer.load(a, model_dir) catch return null;
-    errdefer eng.tok.deinit();
-
-    const ctx_len = if (max_context == 0) 8192 else max_context;
-    eng.model = Model.init(a, &eng.ctx, model_dir, .{
-        .max_context = ctx_len,
-        .capture_taps = (dflash_dir != null),
-    }) catch return null;
-    errdefer eng.model.deinit();
-
-    const aname = @tagName(eng.model.c.arch);
-    const an = @min(aname.len, eng.arch_cstr.len - 1);
-    @memcpy(eng.arch_cstr[0..an], aname[0..an]);
-
-    eng.copy_dec = spec_mod.AdaptiveSpecDecoder.init(a, 127) catch return null;
-    errdefer eng.copy_dec.deinit();
-
-    if (dflash_dir) |dd| {
-        if (eng.model.c.arch == .ergo) {
-            eng.ergo_dspark = ergo_dspark_mod.ErgoDspark.init(a, &eng.ctx, &eng.model, dd, .{}) catch return null;
-            eng.ergo_dspark_dec = ergo_dspark_mod.ErgoDsparkDecoder.init(a, &eng.ergo_dspark.?);
-        } else {
-            eng.dflash = draft_mod.Drafter.init(a, &eng.ctx, &eng.model, dd) catch return null;
-            eng.dflash_dec = draft_mod.HybridDFlashDecoder.init(a, &eng.dflash.?, 15) catch return null;
-        }
-    } else if (cross_dir) |cd| {
-        eng.cross_model = Model.init(a, &eng.ctx, cd, .{ .max_context = ctx_len }) catch return null;
-        eng.cross_dec = cross_mod.CrossModelDecoder.init(a, &eng.model, &eng.cross_model.?, 5) catch return null;
-    }
-
-    eng.vision = vision_mod.VisionEncoder.tryInit(a, &eng.ctx, model_dir) catch null;
-
-    return eng;
+    return safety.loadEngineWith(
+        MlxTfEngine,
+        LiveLoadHooks{},
+        a,
+        model_dir,
+        dflash_dir,
+        cross_dir,
+        max_context,
+        max_streams,
+        force_simd != 0,
+    ) catch null;
 }
 
 pub export fn mlxtf_free(eng: ?*MlxTfEngine) callconv(.c) void {

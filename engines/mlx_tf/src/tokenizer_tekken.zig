@@ -49,7 +49,8 @@ pub fn loadTekkenJson(a: std.mem.Allocator, raw: []const u8) !Tokenizer {
         break :blk 131072;
     } else 131072;
     if (root.get("vocab")) |vv| if (vv == .array) {
-        if (num_special + vv.array.items.len > vocab_size) vocab_size = num_special + vv.array.items.len;
+        const min_vocab = std.math.add(usize, num_special, vv.array.items.len) catch return error.InvalidTokenizer;
+        if (min_vocab > vocab_size) vocab_size = min_vocab;
     };
     if (vocab_size > Tokenizer.max_vocab_entries) return error.InvalidTokenizer;
 
@@ -77,8 +78,9 @@ pub fn loadTekkenJson(a: std.mem.Allocator, raw: []const u8) !Tokenizer {
             if (rk != .integer or rk.integer < 0 or ts != .string) continue;
             const id: usize = @intCast(rk.integer);
             if (id >= vocab_size) continue;
+            const owned_bytes = try a.dupe(u8, ts.string);
             if (self.id_to_bytes[id].len > 0) a.free(self.id_to_bytes[id]);
-            self.id_to_bytes[id] = try a.dupe(u8, ts.string);
+            self.id_to_bytes[id] = owned_bytes;
             if (std.mem.eql(u8, ts.string, "<s>")) self.bos_id = @intCast(id);
             if (std.mem.eql(u8, ts.string, "[THINK]")) self.has_think_token = true;
             if (ts.string.len > 0 and !std.mem.startsWith(u8, ts.string, "<SPECIAL_")) {

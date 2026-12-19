@@ -70,4 +70,30 @@ pub fn addSteps(
     const run_pack_cache = b.addRunArtifact(test_pack_cache);
     test_step.dependOn(&run_pack_cache.step);
     b.step("test-pack-cache-host", "Check .mlxtf pack cache private-buffer readback and save invariants without Metal").dependOn(&run_pack_cache.step);
+
+    const test_audit_safety = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/audit_safety_host_test.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+        }),
+        .filters = &.{"audit safety:"},
+    });
+    const run_audit_safety = b.addRunArtifact(test_audit_safety);
+    test_step.dependOn(&run_audit_safety.step);
+    b.step("test-audit-safety-host", "Check memory-safety, lifetime, and bounds fixes without Metal").dependOn(&run_audit_safety.step);
+
+    const audit_macos = b.addObject(.{
+        .name = "audit-macos-check",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/audit_macos_check.zig"),
+            .target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos }),
+            .optimize = .Debug,
+            .link_libc = true,
+            .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+        }),
+    });
+    b.step("check-audit-macos", "Compile audited Metal/C-API modules for macOS arm64 without linking").dependOn(&audit_macos.step);
 }

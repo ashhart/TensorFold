@@ -9,6 +9,7 @@
 const std = @import("std");
 const st = @import("safetensors.zig");
 const model_mod = @import("model.zig");
+const convert_out = @import("convert_out.zig");
 
 const nowMs = model_mod.nowMs;
 
@@ -43,14 +44,7 @@ pub const ConvertStats = struct {
     elapsed_ms: f64 = 0,
 };
 
-const OutTensor = struct {
-    name: []const u8,
-    dtype_str: []const u8,
-    shape: [6]usize = @splat(0),
-    rank: usize = 0,
-    data: []u8,
-    owned: bool = true,
-};
+const OutTensor = convert_out.OutTensor;
 
 inline fn bf16ToF32(bits: u16) f32 {
     return @bitCast(@as(u32, bits) << 16);
@@ -252,13 +246,7 @@ pub fn convertModel(a: std.mem.Allocator, src_dir: []const u8, dst_dir: []const 
     }.lt);
 
     var out_tensors: std.ArrayList(OutTensor) = .empty;
-    defer {
-        for (out_tensors.items) |ot| {
-            a.free(ot.name);
-            if (ot.owned) a.free(ot.data);
-        }
-        out_tensors.deinit(a);
-    }
+    defer convert_out.deinitAll(a, &out_tensors);
 
     var stats = ConvertStats{};
     const q = dispatch_get_global_queue(0, 0);
@@ -289,12 +277,13 @@ pub fn convertModel(a: std.mem.Allocator, src_dir: []const u8, dst_dir: []const 
             const groups = cols / opts.group_size;
             const words_per_row = (cols / 32) * opts.bits;
 
+            var own_bufs = true;
             const codes_buf = try a.alloc(u8, rows * words_per_row * 4);
-            errdefer a.free(codes_buf);
+            errdefer if (own_bufs) a.free(codes_buf);
             const scales_buf = try a.alloc(u8, rows * groups * 2);
-            errdefer a.free(scales_buf);
+            errdefer if (own_bufs) a.free(scales_buf);
             const biases_buf = try a.alloc(u8, rows * groups * 2);
-            errdefer a.free(biases_buf);
+            errdefer if (own_bufs) a.free(biases_buf);
 
             var job = RowQuantJob{
                 .t = t,
@@ -314,33 +303,14 @@ pub fn convertModel(a: std.mem.Allocator, src_dir: []const u8, dst_dir: []const 
             var sb_shape = t.shape;
             sb_shape[t.rank - 1] = groups;
 
-            try out_tensors.append(a, .{
-                .name = try std.fmt.allocPrint(a, "{s}.weight", .{base}),
-                .dtype_str = "U32",
-                .shape = w_shape,
-                .rank = t.rank,
-                .data = codes_buf,
-                .owned = true,
-            });
-            try out_tensors.append(a, .{
-                .name = try std.fmt.allocPrint(a, "{s}.scales", .{base}),
-                .dtype_str = "BF16",
-                .shape = sb_shape,
-                .rank = t.rank,
-                .data = scales_buf,
-                .owned = true,
-            });
-            try out_tensors.append(a, .{
-                .name = try std.fmt.allocPrint(a, "{s}.biases", .{base}),
-                .dtype_str = "BF16",
-                .shape = sb_shape,
-                .rank = t.rank,
-                .data = biases_buf,
-                .owned = true,
-            });
+            const out_bytes = codes_buf.len + scales_buf.len + biases_buf.len;
+            own_bufs = false;
+            try convert_out.commitQuantized(a, &out_tensors, base, t.rank, w_shape, sb_shape, codes_buf, scales_buf, biases_buf);
             stats.tensors_quantized += 1;
-            stats.bytes_out += codes_buf.len + scales_buf.len + biases_buf.len;
+            stats.bytes_out += out_bytes;
         } else {
+            var key_owned = true;
+            errdefer if (key_owned) a.free(norm_key);
             // Preserve unquantized tensor (applying Qwen3.5/3.8 sanitization if raw HF)
             var shape = t.shape;
             if (std.mem.indexOf(u8, norm_key, "conv1d.weight") != null and t.rank == 3 and t.shape[2] != 1) {
@@ -352,26 +322,16 @@ pub fn convertModel(a: std.mem.Allocator, src_dir: []const u8, dst_dir: []const 
                 const buf = try a.alloc(u8, n * 2);
                 const dst = @as([*]u16, @ptrCast(@alignCast(buf.ptr)))[0..n];
                 for (0..n) |i| dst[i] = f32ToBf16(readElemF32(t, i) + 1.0);
-                try out_tensors.append(a, .{
-                    .name = norm_key,
-                    .dtype_str = "BF16",
-                    .shape = shape,
-                    .rank = t.rank,
-                    .data = buf,
-                    .owned = true,
-                });
-                stats.bytes_out += buf.len;
+                const out_len = buf.len;
+                key_owned = false;
+                try convert_out.commitOwned(a, &out_tensors, norm_key, "BF16", shape, t.rank, buf);
+                stats.bytes_out += out_len;
             } else {
                 const buf = try a.dupe(u8, t.bytes);
-                try out_tensors.append(a, .{
-                    .name = norm_key,
-                    .dtype_str = dtypeName(t.dtype),
-                    .shape = shape,
-                    .rank = t.rank,
-                    .data = buf,
-                    .owned = true,
-                });
-                stats.bytes_out += buf.len;
+                const out_len = buf.len;
+                key_owned = false;
+                try convert_out.commitOwned(a, &out_tensors, norm_key, dtypeName(t.dtype), shape, t.rank, buf);
+                stats.bytes_out += out_len;
             }
         }
     }
