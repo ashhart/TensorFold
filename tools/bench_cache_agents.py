@@ -216,6 +216,7 @@ class History(Evidence):
     def __init__(self):
         super().__init__()
         self.content, self.reasoning = [], []
+        self.terminal = self.stopped = False
 
     def add(self, choice):
         if type(choice) is not dict:
@@ -234,6 +235,8 @@ class History(Evidence):
         if any(v is not None and not isinstance(v, str) for v in (text, content, reasoning)):
             raise ValueError("invalid_choice_text")
         kinds = super().add(choice)
+        self.stopped = not self.terminal and choice.get("finish_reason") == "stop"
+        self.terminal |= choice.get("finish_reason") is not None
         self.content.append(text or content or "")
         self.reasoning.append(reasoning or "")
         return kinds
@@ -245,7 +248,7 @@ class History(Evidence):
         return out
 
 
-def stream(base, body, timeout, api_key):
+def stream(base, body, timeout, api_key, *, details=False):
     base = _validate_base(base)
     timeout = _validate_timeout(timeout)
     if not isinstance(body, dict):
@@ -259,9 +262,12 @@ def stream(base, body, timeout, api_key):
     reply.json_decoder = _loads_strict
     reply.evidence = History()
     error = None
+    elapsed = None
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             reply.read(_bounded_lines(response))
+            if details:
+                elapsed = time.perf_counter() - sent
         if reply.end != "done":
             error = "server_stream_error" if reply.end == "error" else "incomplete_stream"
     except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001
@@ -278,6 +284,10 @@ def stream(base, body, timeout, api_key):
         if math.isfinite(delta_s):
             ttft_s = max(0.0, delta_s)
     row = {**evidence, "error": error, "completion": reply.completion(), "ttft_s": ttft_s}
+    if details:
+        row.update(stopped=complete and reply.evidence.stopped,
+                   first_content_s=reply.receipt()["first_content_s"] if complete else None,
+                   elapsed_s=elapsed if complete else None)
     return row, reply.evidence.message()
 
 
