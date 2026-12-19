@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41(metal): add 0-ULP key-major MMA r=1 long-context indexer decode kernel (#10495, carries #10465, thanks @EugeneClaw)
+
 - build(cuda): pin the 6-unit --use_fast_math allowlist catalog guard across CUDA kernel sets (#10489, refs #6884)
 
 - native(qwen27_witness): admit qwen3_5_moe 122B Metal witness path and fold routing geometry into engine digest (#10494, refs #5177)
