@@ -64,12 +64,12 @@ pub fn encodeGdpMoeConcurrent(
         enc.barrier();
 
         // Stage 5: shared_w1 || xp_combine_r1
-        encodeDense(self, enc, self.sc.x_ffn.view(0), moe.shared_w1, self.sc.sh_act.view(0), false, rows, H, I, c.clamp_scale);
+        if (moe.shared_w1) |sw1| encodeDense(self, enc, self.sc.x_ffn.view(0), sw1, self.sc.sh_act.view(0), false, rows, H, I, c.clamp_scale);
         dispatchXpCombine(self, enc, moe, rows);
         enc.barrier();
 
         // Stage 6: shared_w2 || up_proj
-        encodeDense(self, enc, self.sc.sh_act.view(0), moe.shared_w2, self.sc.s_out.view(0), false, rows, I, H, 0.0);
+        if (moe.shared_w2) |sw2| encodeDense(self, enc, self.sc.sh_act.view(0), sw2, self.sc.s_out.view(0), false, rows, I, H, 0.0);
         encodeDense(self, enc, self.sc.lat_norm.view(0), moe.up_proj, self.sc.f_out.view(0), false, rows, L, H, 0.0);
         enc.barrier();
     } else {
@@ -84,12 +84,12 @@ pub fn encodeGdpMoeConcurrent(
         enc.barrier();
 
         // Stage 5: shared_w1 || xp_w2
-        encodeDense(self, enc, self.sc.x_ffn.view(0), moe.shared_w1, self.sc.sh_act.view(0), false, rows, H, I, c.clamp_scale);
+        if (moe.shared_w1) |sw1| encodeDense(self, enc, self.sc.x_ffn.view(0), sw1, self.sc.sh_act.view(0), false, rows, H, I, c.clamp_scale);
         dispatchXpW2(self, enc, moe, rows);
         enc.barrier();
 
         // Stage 6: shared_w2 || xp_combine
-        encodeDense(self, enc, self.sc.sh_act.view(0), moe.shared_w2, self.sc.s_out.view(0), false, rows, I, H, 0.0);
+        if (moe.shared_w2) |sw2| encodeDense(self, enc, self.sc.sh_act.view(0), sw2, self.sc.s_out.view(0), false, rows, I, H, 0.0);
         dispatchXpCombine(self, enc, moe, rows);
         enc.barrier();
 
@@ -174,11 +174,11 @@ pub fn encodeDsaMoeConcurrent(
         if (rows == 1) encodeDense(self, enc, self.sc.lat_norm.view(0), moe.up_proj, self.sc.f_out.view(0), false, rows, L, H, 0.0) else dispatchXpCombine(self, enc, moe, rows);
         enc.barrier();
 
-        encodeDense(self, enc, self.sc.x_ffn.view(0), moe.shared_w1, self.sc.sh_act.view(0), false, rows, H, I, c.clamp_scale);
+        if (moe.shared_w1) |sw1| encodeDense(self, enc, self.sc.x_ffn.view(0), sw1, self.sc.sh_act.view(0), false, rows, H, I, c.clamp_scale);
         if (rows > 1) encodeDense(self, enc, self.sc.lat_norm.view(0), moe.up_proj, self.sc.f_out.view(0), false, rows, L, H, 0.0);
         enc.barrier();
 
-        encodeDense(self, enc, self.sc.sh_act.view(0), moe.shared_w2, self.sc.s_out.view(0), false, rows, I, H, 0.0);
+        if (moe.shared_w2) |sw2| encodeDense(self, enc, self.sc.sh_act.view(0), sw2, self.sc.s_out.view(0), false, rows, I, H, 0.0);
         enc.barrier();
     } else {
         encodeDense(self, enc, self.sc.dsa_y.view(0), d.wo, self.sc.m_out.view(0), false, rows, c.dsaOutDim(), H, 0.0);
@@ -189,11 +189,11 @@ pub fn encodeDsaMoeConcurrent(
         if (rows == 1) dispatchXpCombine(self, enc, moe, rows) else dispatchXpW2(self, enc, moe, rows);
         enc.barrier();
 
-        encodeDense(self, enc, self.sc.x_ffn.view(0), moe.shared_w1, self.sc.sh_act.view(0), false, rows, H, I, c.clamp_scale);
+        if (moe.shared_w1) |sw1| encodeDense(self, enc, self.sc.x_ffn.view(0), sw1, self.sc.sh_act.view(0), false, rows, H, I, c.clamp_scale);
         if (rows == 1) encodeDense(self, enc, self.sc.lat_norm.view(0), moe.up_proj, self.sc.f_out.view(0), false, rows, L, H, 0.0) else dispatchXpCombine(self, enc, moe, rows);
         enc.barrier();
 
-        encodeDense(self, enc, self.sc.sh_act.view(0), moe.shared_w2, self.sc.s_out.view(0), false, rows, I, H, 0.0);
+        if (moe.shared_w2) |sw2| encodeDense(self, enc, self.sc.sh_act.view(0), sw2, self.sc.s_out.view(0), false, rows, I, H, 0.0);
         if (rows > 1) encodeDense(self, enc, self.sc.lat_norm.view(0), moe.up_proj, self.sc.f_out.view(0), false, rows, L, H, 0.0);
         enc.barrier();
     }

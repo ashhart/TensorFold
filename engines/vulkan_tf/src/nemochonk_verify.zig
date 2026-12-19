@@ -324,9 +324,9 @@ pub fn runProfile(self: *NemochonkModel) !void {
         }
     }
 
-    // 1024-tok Prefill Per-Component Breakdown
-    std.debug.print("\n--- Per-Component Prefill Profile (rows=1024, avg of 2) ---\n", .{});
-    const pf_rows: u32 = 1024;
+    // Prefill Per-Component Breakdown
+    const pf_rows: u32 = self.sc.rows_max;
+    std.debug.print("\n--- Per-Component Prefill Profile (rows={d}, avg of 2) ---\n", .{pf_rows});
     const pf_iters: usize = 2;
     const dummy = try self.a.alloc(u32, pf_rows);
     defer self.a.free(dummy);
@@ -421,9 +421,9 @@ pub fn runProfile(self: *NemochonkModel) !void {
                 const moe = &blk.ffn.moe;
                 nc_layers.encodeDense(self, &enc, self.sc.x_shortcut.view(0), moe.gate, self.sc.rlogits.view(0), true, pf_rows, H, c.experts, 0.0);
                 nc_layers.encodeDense(self, &enc, self.sc.x_shortcut.view(0), moe.down_proj, self.sc.lat_in.view(0), false, pf_rows, H, L, 0.0);
-                nc_layers.encodeDense(self, &enc, self.sc.x_ffn.view(0), moe.shared_w1, self.sc.sh_act.view(0), false, pf_rows, H, I, c.clamp_scale);
+                if (moe.shared_w1) |sw1| nc_layers.encodeDense(self, &enc, self.sc.x_ffn.view(0), sw1, self.sc.sh_act.view(0), false, pf_rows, H, I, c.clamp_scale);
                 enc.barrier();
-                nc_layers.encodeDense(self, &enc, self.sc.sh_act.view(0), moe.shared_w2, self.sc.s_out.view(0), false, pf_rows, I, H, 0.0);
+                if (moe.shared_w2) |sw2| nc_layers.encodeDense(self, &enc, self.sc.sh_act.view(0), sw2, self.sc.s_out.view(0), false, pf_rows, I, H, 0.0);
                 nc_layers.encodeDense(self, &enc, self.sc.lat_norm.view(0), moe.up_proj, self.sc.f_out.view(0), false, pf_rows, L, H, 0.0);
                 enc.barrier();
             };
@@ -484,7 +484,7 @@ pub fn runProfile(self: *NemochonkModel) !void {
     std.debug.print("  DenseFFN={d:.1}ms  MoE_dense={d:.1}ms  MoE_routed={d:.1}ms  WideRes={d:.1}ms\n", .{
         pf_dffn / fi, pf_moe_dense / fi, pf_moe_routed / fi, pf_wide / fi,
     });
-    std.debug.print("  Full 1024-tok Prefill={d:.1}ms ({d:.1} tok/s)\n", .{
-        pf_full / fi, 1024.0 / ((pf_full / fi) / 1000.0),
+    std.debug.print("  Full {d}-tok Prefill={d:.1}ms ({d:.1} tok/s)\n", .{
+        pf_rows, pf_full / fi, @as(f64, @floatFromInt(pf_rows)) / ((pf_full / fi) / 1000.0),
     });
 }

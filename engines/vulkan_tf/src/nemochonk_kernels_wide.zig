@@ -82,10 +82,10 @@ pub fn buildWideReadNorm(a: std.mem.Allocator) ![]u32 {
     const s1_base = b.addr2D(streams, b.uadd(r3, b.constU32(1)), d4_lim, b.constU32(0), 3);
     const s2_base = b.addr2D(streams, b.uadd(r3, b.constU32(2)), d4_lim, b.constU32(0), 3);
 
-    // D=3072 -> D4=768 = 3 iterations of 256 threads; support up to 4 iterations (D <= 4096) in registers.
-    var m1_reg: [4][4]u32 = undefined;
-    var m2_reg: [4][4]u32 = undefined;
-    inline for (0..4) |c| {
+    // Support up to 8 iterations of 256*4 = 1024 elements (D <= 8192, covers Nano 3072 and Flash 5632).
+    var m1_reg: [8][4]u32 = undefined;
+    var m2_reg: [8][4]u32 = undefined;
+    inline for (0..8) |c| {
         inline for (0..4) |j| {
             m1_reg[c][j] = b.declVarInit(tf32, b.constF32(0.0));
             m2_reg[c][j] = b.declVarInit(tf32, b.constF32(0.0));
@@ -94,7 +94,7 @@ pub fn buildWideReadNorm(a: std.mem.Allocator) ![]u32 {
     const ss1_v = b.declVarInit(tf32, b.constF32(0.0));
     const ss2_v = b.declVarInit(tf32, b.constF32(0.0));
 
-    inline for (0..4) |c| {
+    inline for (0..8) |c| {
         const d4 = b.uadd(t, b.constU32(c * 256));
         const if_in = b.ifBegin(b.uLt(d4, d4_lim));
         const v0 = nc.emitUnpackBf16x4(&b, b.loadV2U32(b.addrOff(s0_base, b.shlU64(b.u32ToU64(d4), 3))));
@@ -141,7 +141,7 @@ pub fn buildWideReadNorm(a: std.mem.Allocator) ![]u32 {
     const o1_base = b.addr2D(out1_ptr, r, d4_lim, b.constU32(0), 3);
     const o2_base = b.addr2D(out2_ptr, r, d4_lim, b.constU32(0), 3);
 
-    inline for (0..4) |c| {
+    inline for (0..8) |c| {
         const d4 = b.uadd(t, b.constU32(c * 256));
         const if_in = b.ifBegin(b.uLt(d4, d4_lim));
         const w1 = nc.emitUnpackBf16x4(&b, b.loadV2U32(b.addrOff(nw1_ptr, b.shlU64(b.u32ToU64(d4), 3))));
@@ -232,9 +232,9 @@ pub fn buildWideWriteRead(a: std.mem.Allocator) ![]u32 {
     const upd_base = b.addr2D(upd_ptr, r, d4_lim, b.constU32(0), 3);
     const ext_base = b.addr2D(ext_ptr, r, d4_lim, b.constU32(0), 3);
 
-    var m1_reg: [4][4]u32 = undefined;
-    var m2_reg: [4][4]u32 = undefined;
-    inline for (0..4) |c| {
+    var m1_reg: [8][4]u32 = undefined;
+    var m2_reg: [8][4]u32 = undefined;
+    inline for (0..8) |c| {
         inline for (0..4) |j| {
             m1_reg[c][j] = b.declVarInit(tf32, b.constF32(0.0));
             m2_reg[c][j] = b.declVarInit(tf32, b.constF32(0.0));
@@ -243,7 +243,7 @@ pub fn buildWideWriteRead(a: std.mem.Allocator) ![]u32 {
     const ss1_v = b.declVarInit(tf32, b.constF32(0.0));
     const ss2_v = b.declVarInit(tf32, b.constF32(0.0));
 
-    inline for (0..4) |c| {
+    inline for (0..8) |c| {
         const d4 = b.uadd(t, b.constU32(c * 256));
         const if_in = b.ifBegin(b.uLt(d4, d4_lim));
         const boff = b.shlU64(b.u32ToU64(d4), 3);
@@ -314,7 +314,7 @@ pub fn buildWideWriteRead(a: std.mem.Allocator) ![]u32 {
     const o1_base = b.addr2D(out1_ptr, r, d4_lim, b.constU32(0), 3);
     const o2_base = b.addr2D(out2_ptr, r, d4_lim, b.constU32(0), 3);
 
-    inline for (0..4) |c| {
+    inline for (0..8) |c| {
         const d4 = b.uadd(t, b.constU32(c * 256));
         const if_in = b.ifBegin(b.uLt(d4, d4_lim));
         const boff = b.shlU64(b.u32ToU64(d4), 3);

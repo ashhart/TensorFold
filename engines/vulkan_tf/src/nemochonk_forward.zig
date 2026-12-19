@@ -209,7 +209,7 @@ pub fn generate(
 
     while (cursor < prompt_ids.len) {
         const rem = prompt_ids.len - cursor;
-        const take = @min(rem, MAX_CHUNK_ROWS);
+        const take = @min(rem, self.sc.rows_max);
         const is_last = (cursor + take == prompt_ids.len);
         try prefillChunkEx(self, prompt_ids[cursor .. cursor + take], is_last, sampling.temperature == 0.0);
         last_chunk_len = take;

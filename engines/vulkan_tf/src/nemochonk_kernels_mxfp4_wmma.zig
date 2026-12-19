@@ -270,12 +270,12 @@ pub fn buildXpCombineNorm(a: std.mem.Allocator) ![]u32 {
     b.ifEnd(if_k);
     b.workgroupBarrier();
 
-    var vals: [4]u32 = undefined;
-    inline for (0..4) |c| vals[c] = b.declVarInit(tf32, b.constF32(0.0));
+    var vals: [16]u32 = undefined;
+    inline for (0..16) |c| vals[c] = b.declVarInit(tf32, b.constF32(0.0));
     const ss_v = b.declVarInit(tf32, b.constF32(0.0));
     const k_v = b.declVar(tu32);
 
-    inline for (0..4) |c| {
+    inline for (0..16) |c| {
         const d = b.uadd(t, b.constU32(c * 256));
         const if_in = b.ifBegin(b.uLt(d, n_dim));
         const s_v = b.declVarInit(tf32, b.constF32(0.0));
@@ -307,7 +307,7 @@ pub fn buildXpCombineNorm(a: std.mem.Allocator) ![]u32 {
     inline for (1..8) |i| tot = b.fadd(tot, b.loadWorkgroup(part, b.constU32(i)));
     const rstd = b.inverseSqrt(b.fadd(b.fdiv(tot, b.uToF(tf32, n_dim)), eps));
 
-    inline for (0..4) |c| {
+    inline for (0..16) |c| {
         const d = b.uadd(t, b.constU32(c * 256));
         const if_in = b.ifBegin(b.uLt(d, n_dim));
         const wv = b.loadBf16AsF32(b.addrU16(nw, d));

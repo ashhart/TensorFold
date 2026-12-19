@@ -246,7 +246,10 @@ pub const NemochonkTokenizer = struct {
                         var abuf: std.ArrayList(u8) = .empty;
                         defer abuf.deinit(a);
                         const args: []const u8 = if (fn_obj.object.get("arguments")) |av| switch (av) {
-                            .string => |st| if (st.len > 0) st else "{}",
+                            .string => |st| blk: {
+                                const trimmed = std.mem.trim(u8, st, " \t\r\n");
+                                break :blk if (trimmed.len > 0) trimmed else "{}";
+                            },
                             .null => "{}",
                             else => blk: {
                                 try appendCompactJson(a, &abuf, av);

@@ -3,6 +3,7 @@ const std = @import("std");
 const gpu = @import("gpu.zig");
 const os = @import("os.zig");
 const nc_model = @import("nemochonk_model.zig");
+const nc_cfg = @import("nemochonk_config.zig");
 const nc_text = @import("nemochonk_text.zig");
 const samp = @import("sampler.zig");
 const net = @import("server_net.zig").net;
@@ -68,44 +69,52 @@ pub fn parseCommonFlags(args: []const [:0]const u8) !CommonFlags {
     return f;
 }
 
-pub fn cmdGenerate(a: std.mem.Allocator, model_dir: []const u8, rest: []const [:0]const u8) !u8 {
-    const cf = try parseCommonFlags(rest);
-    var prompt: []const u8 = "Hello";
-    var max_tokens: usize = 128;
-    var temp: f32 = 0.0;
-    var top_p: f32 = 1.0;
-    var top_k: u32 = 0;
-    var min_p: f32 = 0.0;
-    var seed: u64 = 42;
-    var no_chat = false;
+pub const GenerateFlags = struct {
+    prompt: []const u8 = "Hello",
+    max_tokens: usize = 128,
+    temp: f32 = nc_cfg.DEFAULT_TEMPERATURE,
+    top_p: f32 = nc_cfg.DEFAULT_TOP_P,
+    top_k: u32 = nc_cfg.DEFAULT_TOP_K,
+    min_p: f32 = nc_cfg.DEFAULT_MIN_P,
+    seed: u64 = 42,
+    no_chat: bool = false,
+};
 
+pub fn parseGenerateFlags(rest: []const [:0]const u8) !GenerateFlags {
+    var f = GenerateFlags{};
     var i: usize = 0;
     while (i < rest.len) : (i += 1) {
         if (std.mem.eql(u8, rest[i], "--prompt") and i + 1 < rest.len) {
             i += 1;
-            prompt = rest[i];
+            f.prompt = rest[i];
         } else if (std.mem.eql(u8, rest[i], "--max-tokens") and i + 1 < rest.len) {
             i += 1;
-            max_tokens = try std.fmt.parseInt(usize, rest[i], 10);
+            f.max_tokens = try std.fmt.parseInt(usize, rest[i], 10);
         } else if (std.mem.eql(u8, rest[i], "--temp") and i + 1 < rest.len) {
             i += 1;
-            temp = try std.fmt.parseFloat(f32, rest[i]);
+            f.temp = try std.fmt.parseFloat(f32, rest[i]);
         } else if (std.mem.eql(u8, rest[i], "--top-p") and i + 1 < rest.len) {
             i += 1;
-            top_p = try std.fmt.parseFloat(f32, rest[i]);
+            f.top_p = try std.fmt.parseFloat(f32, rest[i]);
         } else if (std.mem.eql(u8, rest[i], "--top-k") and i + 1 < rest.len) {
             i += 1;
-            top_k = try std.fmt.parseInt(u32, rest[i], 10);
+            f.top_k = try std.fmt.parseInt(u32, rest[i], 10);
         } else if (std.mem.eql(u8, rest[i], "--min-p") and i + 1 < rest.len) {
             i += 1;
-            min_p = try std.fmt.parseFloat(f32, rest[i]);
+            f.min_p = try std.fmt.parseFloat(f32, rest[i]);
         } else if (std.mem.eql(u8, rest[i], "--seed") and i + 1 < rest.len) {
             i += 1;
-            seed = try std.fmt.parseInt(u64, rest[i], 10);
+            f.seed = try std.fmt.parseInt(u64, rest[i], 10);
         } else if (std.mem.eql(u8, rest[i], "--no-chat")) {
-            no_chat = true;
+            f.no_chat = true;
         }
     }
+    return f;
+}
+
+pub fn cmdGenerate(a: std.mem.Allocator, model_dir: []const u8, rest: []const [:0]const u8) !u8 {
+    const cf = try parseCommonFlags(rest);
+    const gf = try parseGenerateFlags(rest);
 
     var ctx = try gpu.Context.init(a, cf.dev_idx);
     defer ctx.deinit();
@@ -123,20 +132,21 @@ pub fn cmdGenerate(a: std.mem.Allocator, model_dir: []const u8, rest: []const [:
     m.tree_max_depth = cf.tree_max_depth;
     m.tree_stop_thresh = cf.tree_stop_thresh;
 
-    errPrint("NemoChonk loaded in {d:.1} ms | VRAM={d:.2} GiB | precision=exact_bf16_mxfp4 kv=bf16 mtp={} depth={d}\n", .{
+    errPrint("{s} loaded in {d:.1} ms | VRAM={d:.2} GiB | precision=exact_bf16_mxfp4 kv=bf16 mtp={} depth={d}\n", .{
+        m.w.c.variantName(),
         m.load_ms,
         @as(f64, @floatFromInt(m.totalVramBytes())) / (1024.0 * 1024.0 * 1024.0),
         m.use_mtp,
         m.draft_depth,
     });
 
-    const prompt_ids = if (no_chat)
-        try tok.encode(a, prompt, true)
+    const prompt_ids = if (gf.no_chat)
+        try tok.encode(a, gf.prompt, true)
     else blk: {
         var wrapped: std.ArrayList(u8) = .empty;
         defer wrapped.deinit(a);
         try wrapped.appendSlice(a, "<s>[INST]");
-        try wrapped.appendSlice(a, prompt);
+        try wrapped.appendSlice(a, gf.prompt);
         try wrapped.appendSlice(a, "[/INST]");
         break :blk try tok.encode(a, wrapped.items, false);
     };
@@ -152,12 +162,12 @@ pub fn cmdGenerate(a: std.mem.Allocator, model_dir: []const u8, rest: []const [:
         }
     };
     var sc = StreamCtx{ .tok = &tok };
-    const st = try m.generate(prompt_ids, max_tokens, .{
-        .temperature = temp,
-        .top_p = top_p,
-        .top_k = top_k,
-        .min_p = min_p,
-        .seed = seed,
+    const st = try m.generate(prompt_ids, gf.max_tokens, .{
+        .temperature = gf.temp,
+        .top_p = gf.top_p,
+        .top_k = gf.top_k,
+        .min_p = gf.min_p,
+        .seed = gf.seed,
     }, false, StreamCtx.onTok, &sc);
 
     os.writeStdout("\n");
@@ -217,7 +227,7 @@ pub fn cmdModelBench(a: std.mem.Allocator, model_dir: []const u8, rest: []const 
     m.tree_stop_thresh = cf.tree_stop_thresh;
 
     outPrint("========================================================================\n", .{});
-    outPrint("NemoChonk-Nano-95B-A7B Vulkan Benchmark (Device: {s})\n", .{ctx.caps.name[0..ctx.caps.name_len]});
+    outPrint("{s} Vulkan Benchmark (Device: {s})\n", .{ m.w.c.variantName(), ctx.caps.name[0..ctx.caps.name_len] });
     outPrint("Cold load: {d:.1} ms | VRAM: {d:.2} GiB (weights={d:.2} state={d:.2} scratch={d:.2})\n", .{
         m.load_ms,
         @as(f64, @floatFromInt(m.totalVramBytes())) / (1024.0 * 1024.0 * 1024.0),

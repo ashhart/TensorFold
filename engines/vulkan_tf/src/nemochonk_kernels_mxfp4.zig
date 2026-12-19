@@ -228,13 +228,13 @@ pub fn buildXpCombineNormR1(a: std.mem.Allocator) ![]u32 {
     b.ifEnd(if_w);
     b.workgroupBarrier();
 
-    // L=768 -> 3 iterations of 256 threads (support up to 4 -> L <= 1024)
-    var vals: [4]u32 = undefined;
-    inline for (0..4) |c| vals[c] = b.declVarInit(tf32, b.constF32(0.0));
+    // Support up to 16 iterations of 256 threads (L <= 4096, covers Nano 768 and Flash 1536).
+    var vals: [16]u32 = undefined;
+    inline for (0..16) |c| vals[c] = b.declVarInit(tf32, b.constF32(0.0));
     const ss_v = b.declVarInit(tf32, b.constF32(0.0));
     const k_v = b.declVar(tu32);
 
-    inline for (0..4) |c| {
+    inline for (0..16) |c| {
         const d = b.uadd(t, b.constU32(c * 256));
         const if_in = b.ifBegin(b.uLt(d, n_dim));
         const s_v = b.declVarInit(tf32, b.constF32(0.0));
@@ -263,7 +263,7 @@ pub fn buildXpCombineNormR1(a: std.mem.Allocator) ![]u32 {
     inline for (1..8) |i| tot = b.fadd(tot, b.loadWorkgroup(part, b.constU32(i)));
     const rstd = b.inverseSqrt(b.fadd(b.fdiv(tot, b.uToF(tf32, n_dim)), eps));
 
-    inline for (0..4) |c| {
+    inline for (0..16) |c| {
         const d = b.uadd(t, b.constU32(c * 256));
         const if_in = b.ifBegin(b.uLt(d, n_dim));
         const wv = b.loadBf16AsF32(b.addrU16(nw, d));
