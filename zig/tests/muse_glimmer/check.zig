@@ -186,7 +186,7 @@ pub fn main(init: std.process.Init) !void {
     var drafter: ?*mg.dflash2.Drafter = null;
     if (draft_dir) |dd| {
         const ring_size = mg.state.State.ringSizeFor(model.c, mg.backend.gpu_rows);
-        drafter = try mg.dflash2.Drafter.init(a, io, dev, lib, model.c, dd, 1, mg.backend.gpu_rows, ring_size);
+        drafter = try mg.dflash2.Drafter.init(a, io, dev, q, lib, model.c, model.lm_head, dd, 1, mg.backend.gpu_rows, ring_size);
     }
     defer if (drafter) |dr| dr.deinit();
 
@@ -197,7 +197,7 @@ pub fn main(init: std.process.Init) !void {
     defer src_bufs.deinit(a);
     try shards.buffers(&src_bufs, a);
 
-    const be = try mg.backend.Metal.init(a, &model, drafter, null, dev, q, &k, 1, 8192, src_bufs.items);
+    const be = try mg.backend.Metal.init(a, &model, drafter, null, dev, q, &k, 1, 16384, src_bufs.items);
     defer be.deinit();
 
     std.debug.print("Loaded {s} in {d:.1} ms (mapped {d:.2} GiB, {d} layers, drafter={s})\n", .{
@@ -299,7 +299,7 @@ pub fn main(init: std.process.Init) !void {
                 mismatches += 1;
             }
         }
-        std.debug.print("DFlash-2 spec 63 tok in {d:.3} s ({d:.2} tok/s, {d:.2}x speedup) | rounds={d}, avg_accept={d:.2} tok/round | avg draft={d:.1} ms, verify={d:.1} ms | mismatches={d}/{d}\n", .{
+        std.debug.print("DFlash-2 spec (Q8_g64) 63 tok in {d:.3} s ({d:.2} tok/s, {d:.2}x speedup) | rounds={d}, avg_accept={d:.2} tok/round | avg draft={d:.1} ms, verify={d:.1} ms | mismatches={d}/{d}\n", .{
             spec_s,
             63.0 / spec_s,
             plain_s / spec_s,
@@ -310,5 +310,34 @@ pub fn main(init: std.process.Init) !void {
             mismatches,
             spec_gen.len,
         });
+    }
+
+    // 3. Long-context prefill throughput benchmark (2048 & 12288 tokens)
+    {
+        const p_lens = [_]u32{ 2048, 12288 };
+        const buf_ids = try a.alloc(u32, 12288);
+        defer a.free(buf_ids);
+        for (buf_ids, 0..) |*id, i| id.* = prompt[i % prompt.len];
+        for (p_lens) |plen| {
+            be.state.reset(0);
+            const tp0 = std.Io.Clock.awake.now(io);
+            var pos: u32 = 0;
+            while (pos < plen) {
+                const chunk = @min(mg.backend.gpu_rows, plen - pos);
+                const is_last = (pos + chunk == plen);
+                try be.runTarget(&.{.{ .slot = 0, .rows = chunk }}, buf_ids[pos .. pos + chunk], if (is_last) 1 else 0, null);
+                be.state.advance(0, chunk);
+                pos += chunk;
+            }
+            const tp1 = std.Io.Clock.awake.now(io);
+            const ps = @as(f64, @floatFromInt(tp1.nanoseconds - tp0.nanoseconds)) / 1e9;
+            std.debug.print("Prefill {d} tok (drafter={s}) in {d:.3} s ({d:.1} tok/s) | argmax={d}\n", .{
+                plen,
+                if (be.drafter != null) "on" else "off",
+                ps,
+                @as(f64, @floatFromInt(plen)) / ps,
+                be.scratch.tokens.slice(u32, 1)[0],
+            });
+        }
     }
 }

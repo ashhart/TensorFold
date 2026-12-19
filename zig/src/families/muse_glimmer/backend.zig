@@ -12,26 +12,26 @@ const dflash2 = @import("dflash2.zig");
 const vision = @import("vision.zig");
 const snapshot = @import("snapshot.zig");
 
-pub const gpu_rows: u32 = 1024;
+pub const gpu_rows: u32 = 2048;
 pub const window: u32 = 16;
 
 const df_window_costs = [_]lanes.config.Cost{
-    .{ .width = 1, .ms = 115.0 },
-    .{ .width = 2, .ms = 118.0 },
-    .{ .width = 3, .ms = 120.0 },
-    .{ .width = 4, .ms = 122.0 },
-    .{ .width = 5, .ms = 125.0 },
-    .{ .width = 6, .ms = 128.0 },
-    .{ .width = 7, .ms = 131.0 },
-    .{ .width = 8, .ms = 134.0 },
-    .{ .width = 9, .ms = 137.0 },
-    .{ .width = 10, .ms = 140.0 },
-    .{ .width = 11, .ms = 142.0 },
-    .{ .width = 12, .ms = 144.0 },
-    .{ .width = 13, .ms = 146.0 },
-    .{ .width = 14, .ms = 148.0 },
-    .{ .width = 15, .ms = 150.0 },
-    .{ .width = 16, .ms = 152.0 },
+    .{ .width = 1, .ms = 69.0 },
+    .{ .width = 2, .ms = 69.2 },
+    .{ .width = 3, .ms = 69.4 },
+    .{ .width = 4, .ms = 69.6 },
+    .{ .width = 5, .ms = 69.8 },
+    .{ .width = 6, .ms = 70.0 },
+    .{ .width = 7, .ms = 70.1 },
+    .{ .width = 8, .ms = 70.2 },
+    .{ .width = 9, .ms = 70.4 },
+    .{ .width = 10, .ms = 70.6 },
+    .{ .width = 11, .ms = 70.8 },
+    .{ .width = 12, .ms = 71.0 },
+    .{ .width = 13, .ms = 71.1 },
+    .{ .width = 14, .ms = 71.2 },
+    .{ .width = 15, .ms = 71.4 },
+    .{ .width = 16, .ms = 71.5 },
 };
 
 const df_prior = [_]f64{ 0.85, 0.80, 0.78, 0.75, 0.72, 0.70, 0.68, 0.65, 0.62, 0.60, 0.58, 0.55, 0.52, 0.50, 0.48 };
@@ -180,7 +180,7 @@ pub const Metal = struct {
                 .plain_guard = false,
                 .draft_streams = true,
                 .drafts = B - 1,
-                .mtp_step_ms = 23.8,
+                .mtp_step_ms = 5.5,
                 .window_costs = df_window_costs[0..B],
                 .draft_prior = df_prior[0..@min(B - 1, df_prior.len)],
             };
