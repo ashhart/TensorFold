@@ -9,6 +9,13 @@ const B = G.Storage;
 const P = struct {
     const Self = @This();
     pub const Engine = F.engine.Engine(G);
+    pub const Vision = if (@hasDecl(@import("core"), "qwen_vl")) @import("qwen4_cuda_vision.zig").Vision else void;
+    pub fn visionBytes(_: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, hidden: usize, slots: usize, vo: Api.VisionOpen, prob: *F.Problem) !u64 {
+        return Vision.planBytes(a, io, dir, hidden, slots, vo, prob);
+    }
+    pub fn openVision(p: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, hidden: usize, slots: usize, vo: Api.VisionOpen, prob: *F.Problem) !*Vision {
+        return Vision.open(a, io, &p.storage, dir, hidden, slots, vo, prob);
+    }
     pub const Drawer = F.cuda_draw.Drawer(C, L, B);
     pub const DSpark = @import("qwen4_dspark16.zig");
     pub const DraftKernels = F.cuda_dflash2_kernels.Kernels(C);
@@ -19,10 +26,12 @@ const P = struct {
     driver: C.Driver,
     context: C.Context,
     storage: B,
+    wants_vision: bool,
     pub fn open(a: std.mem.Allocator, _: std.Io, o: Api.Open) !*Self {
         const p = try a.create(Self);
         errdefer a.destroy(p);
         p.a = a;
+        p.wants_vision = o.vision != null;
         const device = try @import("sys").environment.device(o.device, @import("sys").environment.rawText("TF_CUDA_DEVICE"));
         p.driver = try C.Driver.open();
         errdefer p.driver.close();
@@ -33,6 +42,115 @@ const P = struct {
         const stream = try C.Stream.init(&p.driver, true);
         p.storage = .{ .driver = &p.driver, .context = &p.context, .stream = stream };
         return p;
+    }
+    const JS = @import("qwen35").joint_schema;
+    const schema = @import("core").joint_schema;
+    fn limits(cap: usize) JS.plan.Bounds {
+        return .{ .rows = @min(cap, 16384), .questions = 64, .options = 1024, .piece = F.native_admission.serving_window };
+    }
+    pub fn decisionBytes(a: std.mem.Allocator, io: std.Io, o: Api.Open, cap: usize, uses_tfp6: bool) !u64 {
+        const path = try std.fs.path.join(a, &.{ o.dir, "joint_head_config.json" });
+        defer a.free(path);
+        std.Io.Dir.cwd().access(io, path, .{}) catch |err| return if (err == error.FileNotFound and o.vision == null) 0 else err;
+        if (o.drafts or o.lanes != 1) return error.Clef2NeedsOneLaneWithoutDrafts;
+        if (o.vision != null and uses_tfp6) return error.Clef2VisionRequiresBf16;
+        var why: schema.Problem = .{};
+        var hd = try schema.load.open(a, io, o.dir, &why);
+        defer hd.close(io);
+        var arena = std.heap.ArenaAllocator.init(a);
+        defer arena.deinit();
+        const cfg = hd.weights.cfg;
+        if (cfg.hidden_size != 2048 or cfg.width != 1024 or cfg.heads != 16 or cfg.layers != 4 or cfg.routing_layers != 2 or cfg.feedforward != 4096) return error.UnknownDecisionShape;
+        const extra: u64 = try Precision.admission(cap, uses_tfp6, C.kernels.built_sm, @import("builtin").os.tag == .linux);
+        return (try schema.device.bytes(arena.allocator(), &hd.weights)) + JS.plan.bytes(cfg, limits(cap), 1) + extra;
+    }
+
+    const Precision = @import("clef_precision.zig").Precision;
+    const Joint = struct {
+        precision: ?Precision = null,
+        record: Engine.Tensor = undefined,
+        head: *JS.Head,
+        stream: C.Stream,
+        fn from(ctx: *anyopaque) *Joint {
+            return @ptrCast(@alignCast(ctx));
+        }
+        fn begin(ctx: *anyopaque, spec: *const L.readout.Spec, ids: []const u32, vision: ?Engine.State.Vision, rows_out: *?*const Engine.Tensor) anyerror!*anyopaque {
+            const j = from(ctx);
+            if (vision) |frame| {
+                const v = if (j.precision) |*prec| prec else return error.Clef2VisionRequiresBf16;
+                try v.runVision(ids, frame);
+            } else if (j.precision) |*v| try v.run(ids);
+            errdefer if (j.precision) |*v| v.release();
+            const state = try JS.state.open(j.head, .{ .question_spans = spec.question_spans, .question_types = spec.question_types, .option_spans = spec.option_spans, .option_question = spec.option_question, .prompt = ids }, j.stream);
+            if (j.precision) |*v| {
+                const width = j.head.cfg.hidden_size;
+                const bytes = ids.len * width * @sizeOf(u16);
+                j.record = .{
+                    .buffer = .{ .d = j.head.d, .ptr = v.rows, .len = bytes, .borrowed = true },
+                    .offset = 0,
+                    .rows = ids.len,
+                    .width = width,
+                    .kind = .bf16,
+                    .allocation_bytes = bytes,
+                };
+                rows_out.* = &j.record;
+            }
+            return @ptrCast(state);
+        }
+        fn consume(ctx: *anyopaque, st: *anyopaque, t: Engine.Tensor, start: usize, n: usize) anyerror!void {
+            const j = from(ctx);
+            if (t.rows != n or t.width != j.head.cfg.hidden_size or t.kind != .bf16) return error.InvalidDecisionRows;
+            try JS.consume(j.head, @ptrCast(@alignCast(st)), t.buffer.ptr + t.offset, start, n, j.stream);
+        }
+        fn finish(ctx: *anyopaque, st: *anyopaque, out: []u16) anyerror!void {
+            const j = from(ctx);
+            try JS.finish(j.head, @ptrCast(@alignCast(st)), out, j.stream);
+        }
+        fn release(ctx: *anyopaque, st: *anyopaque) void {
+            const j = from(ctx);
+            C.completion.drain(j.head.d, j.stream, "Clef-2 readout drain");
+            if (j.precision) |*v| v.release();
+            JS.state.close(j.head, @ptrCast(@alignCast(st)));
+        }
+        fn deinit(ctx: *anyopaque) void {
+            const j = from(ctx);
+            if (j.precision) |*v| v.deinit();
+            const a = j.head.gpa;
+            j.head.deinit();
+            a.destroy(j);
+        }
+    };
+    pub fn attachDecision(p: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, e: *Engine, adapter: anytype, uses_tfp6: bool) !void {
+        var why: schema.Problem = .{};
+        var hd = try schema.load.open(a, io, dir, &why);
+        defer hd.close(io);
+        if (e.model.head.params.format != .bf16 or e.c.hidden != hd.weights.cfg.hidden_size or e.c.vocab != 248320) return error.Clef2IncompatibleBackbone;
+        var precision: ?Precision = null;
+        try Precision.validateRoute(uses_tfp6, e.gpu.tfp6 != null, e.reader.stats.routed.isBf16());
+        if (!uses_tfp6) {
+            const bin = try std.process.executableDirPathAlloc(io, a);
+            defer a.free(bin);
+            const path = try std.fs.path.join(a, &.{ bin, "libclef_cuda.so" });
+            defer a.free(path);
+            precision = try Precision.init(path, e);
+        }
+        errdefer if (precision) |*v| v.deinit();
+        if (p.wants_vision) {
+            const v = if (precision) |*prec| prec else return error.Clef2VisionRequiresBf16;
+            try v.bindVision();
+        }
+        const j = try a.create(Joint);
+        errdefer a.destroy(j);
+        var w = try JS.weights.Weights.upload(a, &p.driver, &hd.file, &hd.weights);
+        errdefer w.deinit();
+        const b = limits(e.o.capacity);
+        j.* = .{ .stream = p.storage.stream, .head = try JS.Head.init(a, &p.driver, w, b, e.model.head.weight.ptr, e.c.vocab) };
+        j.head.row_major = true;
+        j.precision = precision;
+        if (j.precision != null) {
+            std.log.info("Clef-2 BF16 full-record CUDA", .{});
+        }
+        adapter.joint = .{ .ptr = j, .info = .{ .vision = p.wants_vision, .max_rows = @intCast(b.rows), .max_questions = @intCast(b.questions), .max_options = @intCast(b.options) }, .open = Joint.begin, .consume = Joint.consume, .finish = Joint.finish, .close = Joint.release, .deinit = Joint.deinit };
     }
     pub fn defaultContext(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const F.Config) usize {
         if (c.experts > 0) {
@@ -111,7 +229,17 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
         problem.* = why;
         return null;
     }
-    if (F.native_host.refusal(o)) |why| {
+    var base = o;
+    if (o.vision != null and P.Vision != void) {
+        const config = try std.fs.path.join(gpa, &.{ o.dir, "joint_head_config.json" });
+        defer gpa.free(config);
+        std.Io.Dir.cwd().access(io, config, .{}) catch {
+            problem.* = "Qwen4 CUDA: --vision requires a Clef-2 BF16 decision checkpoint";
+            return null;
+        };
+        base.vision = null;
+    }
+    if (F.native_host.refusal(base)) |why| {
         problem.* = why;
         return null;
     }

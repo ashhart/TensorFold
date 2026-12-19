@@ -16,6 +16,10 @@ const Provider = struct {
     calls: usize = 0,
     seen_options: usize = 0,
     seen_untaught: bool = false,
+    vision: ?api.Vision = null,
+    seen_images: usize = 0,
+    seen_at: u32 = 0,
+    seen_question: u32 = 0,
 
     fn engine(p: *Provider) api.Engine {
         return .{ .ctx = p, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory } };
@@ -24,7 +28,7 @@ const Provider = struct {
         return @ptrCast(@alignCast(ptr));
     }
     fn info(ptr: *anyopaque) api.Info {
-        return .{ .text_generation = false, .context_window = cast(ptr).window, .readouts = .{ .max_rows = 16384, .max_questions = 64, .max_options = 1024 } };
+        return .{ .text_generation = false, .context_window = cast(ptr).window, .vision = cast(ptr).vision, .readouts = .{ .vision = cast(ptr).vision != null, .max_rows = 16384, .max_questions = 64, .max_options = 1024 } };
     }
     fn submit(ptr: *anyopaque, id: api.Id, ask: *const api.Request, sink: api.Sink) api.SubmitError!void {
         const p = cast(ptr);
@@ -33,6 +37,13 @@ const Provider = struct {
         if (p.mode == .refuse) return p.refusal;
         p.seen_options = spec.option_spans.len;
         p.seen_untaught = ask.untaught;
+        p.seen_images = ask.images.len;
+        p.seen_question = spec.question_spans[0][0];
+        if (ask.images.len > 0) {
+            const im = ask.images[0];
+            p.seen_at = im.at;
+            if (!std.mem.eql(u32, ask.prompt[im.at - 1 ..][0..4], &.{ 248053, 248056, 248056, 248054 })) return error.InvalidRequest;
+        }
         for (spec.logits, 0..) |*l, j| l.* = if (p.mode == .nan) 0x7fc0 else @intCast(@as(u32, @bitCast(@as(f32, @floatFromInt(j)))) >> 16);
         sink.event(sink.ctx, id, &.{ .finished = .{ .reason = if (p.mode == .fail) .stop else .length } });
     }
@@ -270,4 +281,51 @@ test "Clef System One: the engine's submit refusals are 400s for the request's f
             return error.TestUnexpectedResult;
         }
     }
+}
+
+test "Clef System One: prepared images reach the readout with correct marker offsets and no silent fallback" {
+    const TestVision = struct {
+        fn prepare(_: *anyopaque, _: std.mem.Allocator, _: []const u8, _: u32) anyerror!api.PreparedImage {
+            return .{ .gh = 2, .gw = 4, .tokens = 2, .pixels = &.{}, .hash = 7 };
+        }
+    };
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var p: Provider = .{};
+    const srv = try server(&p);
+    defer srv.deinit();
+    const state =
+        \\{"model":"m","state":"X","questions":{"q":{"type":"noul"}}
+    ;
+    try t.expectEqual(@as(u16, 200), (try post(a, srv, state ++ "}")).status);
+    const plain = p.seen_question;
+    p.vision = .{ .ctx = &p, .prepare = TestVision.prepare, .image_token = 248056, .markers = &.{ 248053, 248056, 248054 }, .image_tokens = 64, .max_images = 2 };
+    srv.info = p.engine().info();
+    const two =
+        \\,"images":["data:,%FF%D8%FFa","data:,%FF%D8%FFb"]}
+    ;
+    try t.expectEqual(@as(u16, 200), (try post(a, srv, state ++ two)).status);
+    try t.expectEqual(@as(usize, 2), p.seen_images);
+    try t.expectEqual(@as(u32, @import("clef_encode.zig").prefix_text.len + 1), p.seen_at);
+    try t.expectEqual(plain + 9, p.seen_question);
+    for ([_][]const u8{
+        \\,"images":["https://example.org/a.png"]}
+        ,
+        \\,"images":[null]}
+        ,
+        \\,"images":["data:,invalid"]}
+        ,
+        \\,"videos":["data:,invalid"]}
+        ,
+    }) |tail| try t.expectEqual(@as(u16, 400), (try post(a, srv, try std.mem.concat(a, u8, &.{ state, tail }))).status);
+    // ByteText encodes X as one token. Reserve it to simulate a literal pad in the state.
+    srv.info.vision.?.image_token = 'X';
+    srv.info.vision.?.markers = &.{ 248053, 'X', 248054 };
+    try t.expectEqual(@as(u16, 400), (try post(a, srv, state ++ two)).status);
+    srv.info = p.engine().info();
+    try t.expectEqual(@as(usize, 2), p.calls);
+    try t.expectEqual(@as(u16, 200), (try post(a, srv, state ++ "}")).status);
+    try t.expectEqual(@as(usize, 0), p.seen_images);
+    try t.expectEqual(plain, p.seen_question);
 }
