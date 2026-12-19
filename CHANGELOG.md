@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add bounded session affinity routing, 2Q/TinyLFU prefix pinning, and atomic hot-root promotion (#10143)
+
 - core: add silicon-ceiling roofline calculator, compute-aware cold-load telemetry, and exactness-sealed HUD formatting (#10140)
 
 - vulkan_tf: add pure-Zig Vulkan 1.3 Myelin Day-0 auto-onboarding and 0-ULP SPIR-V self-tuner (#10481)
