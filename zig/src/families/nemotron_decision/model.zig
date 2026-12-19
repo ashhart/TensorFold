@@ -1,4 +1,4 @@
-//! One bidirectional pass over packed decision reads: groups of a trunk (attending to itself) and branches over it.
+//! One bidirectional pass over packed decision reads: groups of a self-attending trunk and branches over it.
 const std = @import("std");
 const cuda = @import("cuda");
 const Config = @import("config.zig").Config;
@@ -106,7 +106,7 @@ pub const Model = struct {
         @memcpy(logits, out);
     }
 
-    /// What `upload` placed: the row count, segments and tiles, readouts and candidates, and their device addresses.
+    /// What `upload` placed: row count, segments, tiles, readouts, candidates, and their device addresses.
     const Placed = struct { rows: usize, tiles: usize, readouts: usize, cands: usize, ids: u64, pos: u64, seg: u64, tile: u64, rrows: u64, cand: u64, crow: u64 };
 
     fn upload(m: *Model, groups: []const Group, counts: []const usize, labels: []const u32) !Placed {
@@ -168,7 +168,7 @@ pub const Model = struct {
 /// Where `pack` put the pass's index arrays (each array's first word in the host rows) and their sizes.
 pub const Packed = struct { rows: usize, tiles: usize, readouts: usize, cands: usize, words: usize, at: [7]usize };
 
-/// The pass's index rows into `host`: token ids, positions, segments, tiles, readout rows, candidates and their rows.
+/// Pass index rows into `host`: token ids, positions, segments, tiles, readout rows, candidates and rows.
 pub fn pack(groups: []const Group, counts: []const usize, labels: []const u32, vocab: usize, rows_most: usize, host: []i32) !Packed {
     var rows: usize = 0;
     var segs: usize = 0;
@@ -245,7 +245,7 @@ pub fn tableLayout(rows: usize, dim: usize) struct { sin: usize, qscale: usize, 
     return .{ .sin = 2 * rows * dim, .qscale = qscale, .inv = inv, .bytes = inv + 4 * 64 };
 }
 
-/// The pass's index rows: ids, positions, segments (4 a segment), tiles (2 each), readouts, candidates and their rows.
+/// Pass index rows: ids, positions, segments (4/seg), tiles (2 each), readouts, candidates and their rows.
 fn indexBytes(rows: usize) usize {
     const segs = rows; // every segment holds at least one row
     const tiles = rows;

@@ -1,4 +1,4 @@
-//! Nemotron Decision's reads (the checkpoint's `prepare_decisions`): its template, state and question pieces, codes.
+//! Nemotron Decision reads (checkpoint's `prepare_decisions`): template, state/question pieces, and codes.
 const std = @import("std");
 const json = @import("json");
 const errors = @import("errors.zig");
@@ -40,7 +40,7 @@ pub const Settings = struct {
         return parse(a, try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20)));
     }
 
-    /// decision.json checked whole: every field present and typed, ids under 2^32, temperatures positive and finite.
+    /// Whole decision.json check: all fields present and typed, ids < 2^32, temperatures positive and finite.
     pub fn parse(a: Allocator, text: []const u8) !Settings {
         const doc = try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
         if (doc != .object) return error.BadDecisionJson;
@@ -166,12 +166,12 @@ fn dumps(a: Allocator, v: Value) Allocator.Error![]const u8 {
     return out.written();
 }
 
-/// `sanitize_control_tokens=True`: an added token spelled in the content is plain text, tokenized apart from its sides.
+/// `sanitize_control_tokens=True`: added token spelled in content is plain text, tokenized apart from sides.
 fn encode(cx: *Cx, text: model_text.Text, head: []const u8, content_raw: []const u8, tail: []const u8) errors.Refused![]u32 {
     const a = cx.a;
     const content = try unmark(a, content_raw);
     var out: std.ArrayList(u32) = .empty;
-    var pending: std.ArrayList(u8) = .empty; // normal text not yet tokenized: the head, then content between tokens
+    var pending: std.ArrayList(u8) = .empty; // untokenized normal text: head, then content between tokens
     try pending.appendSlice(a, head);
     var i: usize = 0;
     var from: usize = 0;
@@ -219,7 +219,7 @@ fn controlAt(text: model_text.Text, s: []const u8) usize {
     return best;
 }
 
-/// The content with the sanitizer's private markers (U+F0000, U+F0001) dropped, as `mark_control_tokens` drops them.
+/// Content with sanitizer private markers (U+F0000, U+F0001) dropped, matching `mark_control_tokens`.
 fn unmark(a: Allocator, s: []const u8) Allocator.Error![]const u8 {
     if (std.mem.indexOf(u8, s, "\u{F0000}") == null and std.mem.indexOf(u8, s, "\u{F0001}") == null) return s;
     var out: std.ArrayList(u8) = .empty;

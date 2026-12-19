@@ -146,7 +146,7 @@ pub fn softmax(a: Allocator, logits: []const f64, temperature: f64) Allocator.Er
     return out;
 }
 
-/// `Question.answer`: noul's P(true); choice's first best and its confidence; score's mean level, legend, confidence.
+/// `Question.answer`: noul P(true); choice first best + confidence; score mean level, legend, confidence.
 pub fn answer(a: Allocator, q: prompt.Question, logits: []const f64, temperature: f64) Allocator.Error!Value {
     const p = try softmax(a, logits, temperature);
     const o = try json.newObject(a);

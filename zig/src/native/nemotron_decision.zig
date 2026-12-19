@@ -9,7 +9,7 @@ pub const name = "nemotron_decision";
 pub const model_type = "ministral3";
 pub const family: api.Family = .{ .model_type = model_type, .formats = &.{"bf16"} };
 
-/// Whether `dir`'s config names the decision architecture, or any ministral3 folder under --slide (refused by name).
+/// True if `dir` names the decision architecture, or any ministral3 folder under --slide (refused by name).
 pub fn claims(a: Allocator, io: std.Io, o: api.Open) bool {
     if (!std.mem.eql(u8, o.model_type, model_type)) return false;
     if (o.slide) return true;
@@ -61,7 +61,7 @@ const Engine = struct {
         if (d.pictures.len > 0) return refuse(d, "this engine reads text only");
         for (d.branches) |b| if (d.trunk.len + b.len > e.window)
             return refuse(d, std.fmt.allocPrint(a, "a decision read exceeds the {d}-token window", .{e.window}) catch return error.Failed);
-        // one read is a shared trunk with all its branches, or one branch: either fits the window and the pass limits
+        // one read is a shared trunk with its branches, or one branch: either fits window and pass limits
         if (d.trunk.len > 0) {
             var total = d.trunk.len;
             for (d.branches) |b| total += b.len;
