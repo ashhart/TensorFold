@@ -11,9 +11,10 @@ pub const default_d_most: u32 = 7;
 pub const seed_min_tokens: u32 = 16;
 pub const short_think_tokens: u32 = 80;
 pub const short_think_k: u32 = 4;
-/// Auto packer (sin k explícito): codo 6 = tope de asientos del DSV4.1 TP3 (--parallel 6);
-/// con 2+ usuarios los asientos se reparten. (El codo medido en GB10/Qwen4 también fue 6.)
-pub const k_codo_packer: u32 = 6;
+/// Auto packer (sin k explícito): codo 8 = asientos del DSV4.1 TP3 con --parallel 8
+/// (2026-12-18: se relanzó con PARALLEL=8 y el motor abrió "slots: 8 live");
+/// con 2+ usuarios los asientos se reparten.
+pub const k_codo_packer: u32 = 8;
 /// n_sections * stripe_tokens below this: TTFT of k lanes costs more than C1.
 pub const min_raid_decode: u32 = 200;
 /// Bytes of shared ENCARGO before synthetic stripes are worth it (~100 tok).
@@ -433,12 +434,12 @@ test "thinking short k" {
 test "seed then sisters" {
     const p = seedThenSisters(1, 0, 8, 8);
     try std.testing.expectEqual(@as(u32, 1), p.seed_k);
-    try std.testing.expectEqual(@as(u32, 6), p.sister_k);
+    try std.testing.expectEqual(@as(u32, 8), p.sister_k);
     try std.testing.expectEqual(@as(u32, 16), p.seed_tokens);
 }
 
-test "packer codo 6" {
-    try std.testing.expectEqual(@as(u32, 6), chooseK(.packer, 1, 0, 8, false, 0, 8));
+test "packer codo 8" {
+    try std.testing.expectEqual(@as(u32, 8), chooseK(.packer, 1, 0, 8, false, 0, 8));
     try std.testing.expectEqual(@as(u32, 4), chooseK(.packer, 1, 0, 8, false, 0, 4));
     try std.testing.expectEqual(@as(u32, 4), chooseK(.packer, 1, 0, 4, false, 0, 8));
 }
@@ -552,9 +553,9 @@ test "splitSuperblock: cubre [0,n) sin overlap" {
     try std.testing.expectEqual(@as(u32, 1), tiny);
 }
 
-test "efiEmpty: k_codo_job es codo 6" {
+test "efiEmpty: k_codo_job es codo 8" {
     const e = efiEmpty(8);
     try std.testing.expectEqual(@as(u32, 8), e.seats);
-    try std.testing.expectEqual(@as(u32, 6), e.k_codo_job);
+    try std.testing.expectEqual(@as(u32, 8), e.k_codo_job);
     try std.testing.expect(!e.probed);
 }
