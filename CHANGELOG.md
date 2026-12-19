@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(kv_exponent_pack): add lossless bit-exact BF16/FP16 exponent-plane KV page compression with random-access tiles (#10549)
+
 - core(spec_arbiter): add pure-integer zero-drift adaptive speculative strategy arbiter (#10548)
 
 - core(tool_prewarm): add speculative tool-call boilerplate compiler, multi-session LRU drafter, and exact verifier (#10546)
