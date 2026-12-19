@@ -169,6 +169,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/multi_stream_spec_host.zig").steps(b, optimize, test_step);
     @import("zig/build/solospec_forge_host.zig").steps(b, optimize, test_step);
     @import("zig/build/tool_prewarm_host.zig").steps(b, optimize, test_step);
+    @import("zig/build/batch_invariance_host.zig").steps(b, optimize, test_step);
     @import("zig/build/wsp_readout.zig").steps(b, test_step);
     @import("zig/build/w4a16_gate_up_host.zig").tests(b, test_step);
     const sioq_host = b.step(
