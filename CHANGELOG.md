@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mlx_tf: fix single-alloc chat ownership and host completion test wiring (#10530)
+
 - mlx_tf: guard pipeline ledger capacity and drafter backlog admission (#10523)
 
 - mlx_tf: harden vision work retention, C API LIFO teardown, atomic store conversion, and loader/tokenizer bounds (#10521)
