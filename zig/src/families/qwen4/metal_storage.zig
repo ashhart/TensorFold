@@ -92,6 +92,10 @@ pub fn Backend(comptime metal: type) type {
             buffer.deinit();
         }
         /// After the command session finished: the held stages go.
+        pub fn isMetal4Queue(self: *const Self) bool {
+            const has_m4 = comptime @hasDecl(metal, "Queue") and @hasDecl(metal.Queue, "isMetal4");
+            return has_m4 and self.queue.isMetal4();
+        }
         pub fn deinit(self: *Self) void {
             self.stages.deinit();
         }
