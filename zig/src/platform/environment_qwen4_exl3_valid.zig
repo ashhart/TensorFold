@@ -1,6 +1,7 @@
-//! Valid parse cases for Qwen4 EXL3 environment settings.
-pub fn cases(comptime Case: type) @TypeOf(Cases(Case).all) {
-    return Cases(Case).all;
+//! Valid parse cases for Qwen4 EXL3 environment settings, then Clef-2's fast-tier cases.
+pub fn cases(comptime Case: type) []const Case {
+    const clef = @import("environment_clef_fast.zig").cases(Case);
+    return comptime &(Cases(Case).all ++ clef[0..clef.len].*);
 }
 
 fn Cases(comptime Case: type) type {

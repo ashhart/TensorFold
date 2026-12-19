@@ -40,11 +40,24 @@ test "Qwen4 native serve admission: unsupported switches name their refusal befo
     const native = @import("native_host.zig");
     const base: Api.Open = .{ .dir = "fixture", .model_type = "qwen4" };
     try t.expectEqual(@as(?[]const u8, null), native.refusal(base));
+    // --tp 2 or 4 is the Clef-2 decision split on CUDA (other checkpoints refused); never Metal, never rank >= --tp
+    var split = base;
+    split.tp = 2;
+    split.rank = 1;
+    try t.expectEqual(@as(?[]const u8, null), native.refusal(split));
+    try t.expect(native.refusalFor(split, .metal) != null);
+    split.rank = 2;
+    try t.expect(native.refusal(split) != null);
+    split.tp = 4;
+    split.rank = 3;
+    try t.expectEqual(@as(?[]const u8, null), native.refusal(split));
+    split.rank = 4;
+    try t.expect(native.refusal(split) != null);
     const Case = struct { field: []const u8, value: Api.Open };
     const cases = [_]Case{
         .{ .field = "--tp", .value = blk: {
             var v = base;
-            v.tp = 2;
+            v.tp = 3;
             break :blk v;
         } },
         .{ .field = "--prompt-precision", .value = blk: {

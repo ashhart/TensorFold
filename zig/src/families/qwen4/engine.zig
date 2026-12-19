@@ -78,9 +78,7 @@ pub fn Engine(comptime G: type) type {
             e.c = try cfg.parse(a, e.config_text, p);
             e.stage = .config;
             _ = try admission.check(&e.c, G.kind, p);
-            if (o.loops) |req| {
-                if (req < 1 or req > loop_cfg.max_trained_passes_limit) return p.reject("--loops must be 1 through 4");
-            }
+            if (o.loops) |req| if (req < 1 or req > loop_cfg.max_trained_passes_limit) return p.reject("--loops must be 1 through 4");
             var discovered = try loop_w.discover(a, io, dir, e.c.root);
             defer if (discovered) |*d| d.deinit(a);
             const bundle_passes: ?usize = if (discovered == null) blk: {
@@ -95,7 +93,6 @@ pub fn Engine(comptime G: type) type {
             else
                 (if (o.loops) |req| @as(usize, req) else (bundle_passes orelse 1));
             if (want_passes > 1 and discovered == null) return p.reject("loop4hc sidecar missing");
-
             const LoopPlan = struct {
                 adapter: loop_cfg.Adapter,
                 schedule: loop_cfg.Schedule,
@@ -108,9 +105,7 @@ pub fn Engine(comptime G: type) type {
                 if (comptime !@hasDecl(G, "loadLoop4Hc")) return p.reject("loop4hc requires Metal in this slice");
                 const adp = discovered.?.adapter;
                 const num_passes = loop_cfg.passes(adp, want_passes) catch return p.reject("--loops");
-                if (adp.num_hidden_layers != e.c.layers or adp.hidden_size != e.c.hidden or adp.hc_count != e.c.streams) {
-                    return p.reject("loop4hc geometry mismatch");
-                }
+                if (adp.num_hidden_layers != e.c.layers or adp.hidden_size != e.c.hidden or adp.hc_count != e.c.streams) return p.reject("loop4hc geometry mismatch");
                 if (adp.query_dim == 0 or adp.query_dim > metal_loop.max_query_dim or
                     adp.entry_rank == 0 or adp.entry_rank > metal_loop.max_rank or
                     adp.mixer_rank == 0 or adp.mixer_rank > metal_loop.max_rank)
@@ -217,7 +212,7 @@ pub fn Engine(comptime G: type) type {
                     try e.gpu.loadExlr8(a, s);
                 } else if (use_safetensors_moe) {
                     if (!@hasDecl(G, "loadSafetensorsMoe")) return error.Qwen4RoutedLayer;
-                    try e.gpu.loadSafetensorsMoe(a, &e.reader, e.plan.rows, p);
+                    try e.gpu.loadSafetensorsMoe(a, &e.reader, e.plan.rows, o.decision_only, p);
                     if (G.kind == .cuda) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
                 } else if (use_bf16_moe) {
                     if (!@hasDecl(G, "loadBf16Moe")) return error.Qwen4RoutedLayer;
@@ -594,7 +589,10 @@ pub fn Engine(comptime G: type) type {
             slot.phase.reset();
         }
         pub const NoDraw = struct {
-            pub fn encode(_: @This(), _: *G, _: Tensor, _: []const Segment) !void {}
+            decision_rows: ?*?Tensor = null,
+            pub fn encode(draw: @This(), _: *G, rows: Tensor, _: []const Segment) !void {
+                if (draw.decision_rows) |out| out.* = rows;
+            }
         };
     };
 }
