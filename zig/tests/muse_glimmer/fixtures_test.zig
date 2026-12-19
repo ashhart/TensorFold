@@ -31,7 +31,7 @@ test "prepareImage decodes committed shapes.png fixture with exact 8x16 grid and
         try std.testing.expectEqualSlices(f32, t0, t1);
     }
 
-    // Left-center patch (red circle) must have higher R than B; right-center patch (blue square) must have higher B than R.
+    // Left-center patch (red circle) has R > B; right-center patch (blue square) has B > R.
     const P2: usize = @as(usize, vcfg.patch_size) * @as(usize, vcfg.patch_size);
     const left_p: usize = 4 * 16 + 4; // row 4, col 4 (inside red circle)
     const right_p: usize = 4 * 16 + 11; // row 4, col 11 (inside blue square)

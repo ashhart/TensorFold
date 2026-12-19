@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end multimodal smoke test for Muse Glimmer 1.5 image (PNG/JPEG/WebP) and video (MP4) fixtures.
-
-Uses only the Python standard library. Run against a live TensorFold server started with `--vision`:
-
-    python3 zig/tests/muse_glimmer/fixtures/smoke_multimodal.py \
-        --base-url http://127.0.0.1:8888/v1 --api-key apikey
-"""
+"""Stdlib end-to-end multimodal smoke test for Muse Glimmer 1.5 image and video fixtures."""
 
 import argparse
 import base64
