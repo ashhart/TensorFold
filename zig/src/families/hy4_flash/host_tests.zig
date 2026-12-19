@@ -15,6 +15,7 @@ test {
     _ = @import("rope.zig");
     _ = @import("rank_weights.zig");
     _ = @import("cuda_model.zig");
+    _ = @import("cuda_model_load.zig");
     _ = @import("index_recall.zig");
     _ = @import("forward.zig");
     _ = @import("exl3_weights.zig");
