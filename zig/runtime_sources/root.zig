@@ -28,7 +28,7 @@ fn generateInternal(a: std.mem.Allocator, units: bool, generation: u32, os_major
             std.mem.eql(u8, e.name, "bf16-proj") or std.mem.eql(u8, e.name, "gdn-fast") or std.mem.eql(u8, e.name, "moe-exl3"))
         {
             try s.raw("qwen4", e.name, e.text);
-        } else if (std.mem.startsWith(u8, e.name, "dflash2-q")) {
+        } else if (std.mem.startsWith(u8, e.name, "dflash2-q") or std.mem.eql(u8, e.name, "safetensors-moe")) {
             try s.add("qwen4", e.name, e.text, .{ .language = mtl.mlx().language, .math_functions = .precise });
         } else if ((std.mem.eql(u8, e.name, "nax-q8-hc") or std.mem.eql(u8, e.name, "nax-q8-dense")) and nax_q8.available(device)) {
             try s.add("qwen4", e.name, e.text, nax_q8.compileOptions(mtl));
