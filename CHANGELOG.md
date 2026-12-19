@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(cuda): add TFQ (FITQ 1.0) planner, SM 8.0-12.1 capability checks, discrete-VRAM vs host-RAM budgeter, and bit-exact host oracle (#10643)
+
 - h3(cuda): guard empty Vision uploads and skip h3p_splice launch when image pad count is zero (#10598)
 
 - nemochonk(cuda): native bit-exact LBF11 BF16 + MXFP4 CUDA SM12.1 engine using shared common MMA primitives (#10488)
