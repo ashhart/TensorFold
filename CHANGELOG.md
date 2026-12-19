@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Synthesize Tekken v15 tokenizer.json for xgrammar and add Mistral v15 tool grammar (Carries #10680) (#10710)
+
 - Fix Xcode 26.6 Metal 4 cooperative_tensor compile failure in nemochonk/dsa_nax.metal (#10708)
 
 - dsv41(metal4): add 0-ULP Metal 4 NAX 64x64x32 prefill indexer and lossless LBF11 BF16 LM head (#10685)
