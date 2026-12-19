@@ -1,4 +1,3 @@
-import fcntl
 import os
 from pathlib import Path
 import subprocess
@@ -22,7 +21,10 @@ class PoolTest(unittest.TestCase):
                 pool.initialize(self.root, *dims)
             self.assertFalse(self.root.exists())
 
+    @unittest.skipUnless(pool.supported(), pool.UNSUPPORTED)
     def test_live_layout_cannot_be_replaced(self):
+        import fcntl
+
         pool.initialize(self.root, 192, 64, 16)
         with self.assertRaises(FileExistsError):
             pool.initialize(self.root, 96, 64, 16)
@@ -36,6 +38,7 @@ class PoolTest(unittest.TestCase):
             self.assertEqual(16, pool.status(self.root)["observed_reserved_mib"])
         self.assertEqual(0, pool.status(self.root)["observed_reserved_mib"])
 
+    @unittest.skipUnless(pool.supported(), pool.UNSUPPORTED)
     def test_missing_or_aliased_unit(self):
         pool.initialize(self.root, 128, 64, 16)
         path = self.root / "unit-4"
@@ -50,6 +53,7 @@ class PoolTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             pool.status(self.root)
 
+    @unittest.skipUnless(pool.supported(), pool.UNSUPPORTED)
     def test_crash_returns_credits(self):
         pool.initialize(self.root, 192, 64, 16)
         child = ("import fcntl,sys,time; f = open(sys.argv[1], 'rb'); "
@@ -72,6 +76,7 @@ class PoolTest(unittest.TestCase):
             with self.subTest(raw_dims=dims), self.assertRaises(ValueError):
                 pool.dimensions(*dims)
 
+    @unittest.skipUnless(pool.supported(), pool.UNSUPPORTED)
     def test_status_rejects_regular_file_and_handles_short_reads(self):
         regular_file = self.root.parent / "not-a-dir"
         regular_file.write_text("x", encoding="utf-8")
