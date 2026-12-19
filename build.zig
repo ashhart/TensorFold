@@ -544,6 +544,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/spec_arbiter_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/exact_lm_prune_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/vocab_shortlist_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/pack_integrity_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/host_ci.zig").steps(b);
     @import("zig/build/shared_filtered_tests.zig").wire(b);
     @import("zig/build/test_reads.zig").wire(b); // tests declare the files they read
