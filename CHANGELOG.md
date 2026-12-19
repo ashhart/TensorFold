@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(gdn_fast_wy): add chunkwise WY GatedDeltaNet exact reference, TF32 parity harness, and default-off tile planner (#10583, refs #10407)
+
 - tools: quote executable and script paths via shlex.join in the quality receipt test launcher (#10634, thanks @garvrao80)
 
 - tools: preserve CRLF bytes in the Prompt16 baseline hardening fixture (#10625, thanks @garvrao80)
