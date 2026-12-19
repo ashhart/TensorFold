@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Synthesize Tekken v15 tokenizer.json for xgrammar and add Mistral v15 tool grammar (Carries #10680) (#10710)
+
 - Fix Xcode 26.6 Metal 4 cooperative_tensor compile failure in nemochonk/dsa_nax.metal (#10708)
 
 - metal(core): share FLUX.2 fp32 VAE kernels across idol_vae and moss_image_decoder (Carries #10534) (#10721)
