@@ -27,15 +27,19 @@ pub const nemochonk_dir = "zig/kernels/metal/nemochonk";
 pub const nemochonk_headers = [_][]const u8{ "nc_common.h", "dense_common.h", "experts_common.h", "gdp_common.h", "lbf11_common.h" };
 pub const nemochonk_kernels = [_][]const u8{
     "wide_res.metal",
+    "wide_res_fast.metal",
     "norms_argmax.metal",
     "dense_bf16.metal",
     "dense_bf16_nax.metal",
     "lbf11_pack.metal",
     "lbf11_dense.metal",
+    "lbf11_sk.metal",
     "lbf11_nax.metal",
     "experts.metal",
     "experts_nax.metal",
+    "experts_nax_dec.metal",
     "gdp_dec.metal",
+    "gdp_dec8.metal",
     "gdp_round.metal",
     "gdp_chunk_wy.metal",
     "gdp_chunk_nax.metal",
@@ -43,6 +47,8 @@ pub const nemochonk_kernels = [_][]const u8{
     "dsa.metal",
     "dsa_nax.metal",
     "dsa_tree.metal",
+    "dflash2.metal",
+    "dflash2_lbf11.metal",
 };
 
 /// Muse Glimmer 1.5 kernels: one metallib, sharing mg_common.h.

@@ -3,6 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const weights = @import("weights.zig");
 const kernels = @import("kernels.zig");
+const pack = @import("weights_pack.zig");
 const lbf = @import("kernels_lbf11.zig");
 
 const DenseWeight = kernels.DenseWeight;
@@ -71,22 +72,55 @@ pub fn packModel(
 ) !void {
     var list = try collectWeights(gpa, m);
     defer list.deinit(gpa);
-    const num = list.items.len;
+    try packList(gpa, device, queue, k, &m.owned, list.items);
+
+    // Release raw BF16 GDP.qkvg_fused buffers on large models (-13.9 GiB) and unpack on-the-fly for prefill.
+    if (m.c.hidden >= 4096) {
+        for (m.blocks[0..m.ready]) |*blk| {
+            if (blk.mixer == .gdp) {
+                const dw = &blk.mixer.gdp.qkvg_fused;
+                if (dw.lbf11 != null and !dw.raw_freed) {
+                    const bytes: usize = @as(usize, dw.N) * @as(usize, dw.K) * 2;
+                    m.owned.releaseBuf(dw.w.buf, bytes);
+                    dw.w = m.head.norm;
+                    dw.raw_freed = true;
+                }
+            }
+        }
+    }
+}
+
+pub fn packList(
+    gpa: std.mem.Allocator,
+    device: mtl.Device,
+    queue: mtl.Queue,
+    k: *const kernels.Kernels,
+    owned: *pack.Owned,
+    items: []*DenseWeight,
+) !void {
+    const num = items.len;
     if (num == 0) return;
 
     const row_esc_offs = try gpa.alloc(usize, num);
     defer gpa.free(row_esc_offs);
+    const row_esc4_offs = try gpa.alloc(usize, num);
+    defer gpa.free(row_esc4_offs);
     var total_row_esc: usize = 0;
+    var total_row_esc4: usize = 0;
     var max_N: u32 = 1;
-    for (list.items, 0..) |dw, i| {
+    for (items, 0..) |dw, i| {
         row_esc_offs[i] = total_row_esc;
         total_row_esc += align16(@as(usize, dw.N + 1) * 4);
+        row_esc4_offs[i] = total_row_esc4;
+        total_row_esc4 += align16(@as(usize, dw.N) * 16);
         if (dw.N > max_N) max_N = dw.N;
     }
 
     const priv_opts = mtl.ResourceOptions.private | mtl.ResourceOptions.untracked;
     const shared_opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
-    const row_esc_buf = try m.owned.allocBuf(device, total_row_esc);
+    const row_esc_buf = try device.buffer(@max(total_row_esc, 16), priv_opts);
+    defer row_esc_buf.deinit();
+    const row_esc4_buf = try owned.allocBuf(device, @max(total_row_esc4, 16));
 
     const hist_all = try device.buffer(num * 256 * 4, priv_opts);
     defer hist_all.deinit();
@@ -109,7 +143,7 @@ pub fn packModel(
 
         const enc = cb.compute(.serial);
         const lp = &k.lbf11;
-        for (list.items, 0..) |dw, i| {
+        for (items, 0..) |dw, i| {
             const N = dw.N;
             const K = dw.K;
             const nk = [2]u32{ N, K };
@@ -171,21 +205,21 @@ pub fn packModel(
     const esc_offs = try gpa.alloc(usize, num);
     defer gpa.free(esc_offs);
     for (metas, 0..) |meta, i| {
-        const dw = list.items[i];
+        const dw = items[i];
         const nelem: u64 = @as(u64, dw.N) * @as(u64, dw.K);
         // Always pack heads; skip dense matrices with >12% escapes where raw BF16 is faster.
-        const is_head = (dw == &m.head.lm_head or dw == &m.head.draft_head);
+        const is_head = (dw.N >= 32768);
         use_lbf[i] = is_head or (@as(u64, meta.total_esc) * 100 <= nelem * 12);
         esc_offs[i] = total_esc;
         if (use_lbf[i]) total_esc += align16(@max(@as(usize, meta.total_esc), 16));
     }
-    const esc_buf = try m.owned.allocBuf(device, @max(total_esc, 16));
+    const esc_buf = try owned.allocBuf(device, @max(total_esc, 16));
 
     // Allocate chunked Private|Untracked wave slabs (<= 512 MiB per Metal buffer) and populate Lbf11Weight.
     var cur_buf: ?mtl.Buffer = null;
     var cur_off: usize = 0;
     var cur_cap: usize = 0;
-    for (list.items, 0..) |dw, i| {
+    for (items, 0..) |dw, i| {
         if (!use_lbf[i]) continue;
         const meta = metas[i];
         const dbytes = align16(@as(usize, dw.N) * @as(usize, meta.n_waves) * wave_bytes);
@@ -194,18 +228,18 @@ pub fn packModel(
             var j = i + 1;
             while (j < num) : (j += 1) {
                 if (!use_lbf[j]) continue;
-                const nb = align16(@as(usize, list.items[j].N) * @as(usize, metas[j].n_waves) * wave_bytes);
+                const nb = align16(@as(usize, items[j].N) * @as(usize, metas[j].n_waves) * wave_bytes);
                 if (rem + nb > data_chunk_cap) break;
                 rem += nb;
             }
-            cur_buf = try m.owned.allocBuf(device, rem);
+            cur_buf = try owned.allocBuf(device, rem);
             cur_off = 0;
             cur_cap = rem;
         }
         dw.lbf11 = .{
             .data = Lbf11Ref{ .buf = cur_buf.?, .off = cur_off },
             .esc = Lbf11Ref{ .buf = esc_buf, .off = esc_offs[i] },
-            .row_esc = Lbf11Ref{ .buf = row_esc_buf, .off = row_esc_offs[i] },
+            .row_esc = Lbf11Ref{ .buf = row_esc4_buf, .off = row_esc4_offs[i] },
             .e_base = meta.e_base,
             .base_pair = meta.base_pair,
         };
@@ -220,35 +254,21 @@ pub fn packModel(
         const enc = cb.compute(.concurrent);
         const lp = &k.lbf11;
         enc.setPipeline(lp.pack_rows);
-        for (list.items, 0..) |dw, i| {
+        for (items, 0..) |dw, i| {
             const lw = dw.lbf11 orelse continue;
             const nk = [2]u32{ dw.N, dw.K };
             enc.setBuffer(dw.w.buf, dw.w.off, 0);
             enc.setBuffer(meta_all, i * @sizeOf(Lbf11Meta), 1);
-            enc.setBuffer(lw.row_esc.buf, lw.row_esc.off, 2);
+            enc.setBuffer(row_esc_buf, row_esc_offs[i], 2);
             enc.setBuffer(lw.data.buf, lw.data.off, 3);
             enc.setBuffer(lw.esc.buf, lw.esc.off, 4);
-            enc.setValue(nk, 5);
+            enc.setBuffer(lw.row_esc.buf, lw.row_esc.off, 5);
+            enc.setValue(nk, 6);
             enc.dispatchGroups(mtl.Size.of((dw.N + 3) / 4, 1, 1), mtl.Size.of(128, 1, 1));
         }
         enc.end();
         cb.commit();
         cb.wait();
         if (cb.failure() != null) return error.NemochonkGpuFailed;
-    }
-
-    // Release raw BF16 GDP.qkvg_fused buffers on large models (-13.9 GiB) and unpack on-the-fly for prefill.
-    if (m.c.hidden >= 4096) {
-        for (m.blocks[0..m.ready]) |*blk| {
-            if (blk.mixer == .gdp) {
-                const dw = &blk.mixer.gdp.qkvg_fused;
-                if (dw.lbf11 != null and !dw.raw_freed) {
-                    const bytes: usize = @as(usize, dw.N) * @as(usize, dw.K) * 2;
-                    m.owned.releaseBuf(dw.w.buf, bytes);
-                    dw.w = m.head.norm;
-                    dw.raw_freed = true;
-                }
-            }
-        }
     }
 }

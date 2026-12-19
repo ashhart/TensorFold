@@ -127,77 +127,176 @@ kernel void nc_dsa_ix_scores(device const bfloat* q_ix [[buffer(0)]],
   }
 }
 
-// Fast exact top-2048 selection using 256-bin IEEE float radix threshold (sub-batch row r_loc -> global row r).
-kernel void nc_dsa_ix_topk(device const float* scores [[buffer(0)]],
-                           device const DsaRow* mrows [[buffer(1)]],
-                           device uint* topk_idx [[buffer(2)]],
-                           constant DsaArgs& a [[buffer(3)]],
-                           uint r_loc [[threadgroup_position_in_grid]],
-                           uint t [[thread_index_in_threadgroup]]) {
-  threadgroup atomic_uint hist[256];
+// Fast exact top-2048 selection: 2-pass 11-bit radix (optional 10-bit tie pass) + float4 + 1-pass extract.
+inline uint nc_f32_ord(float v) {
+  const uint fb = as_type<uint>(v);
+  return (fb & 0x80000000u) ? (~fb) : (fb ^ 0x80000000u);
+}
+
+[[kernel, max_total_threads_per_threadgroup(256)]] void nc_dsa_ix_topk(
+    device const float* scores [[buffer(0)]],
+    device const DsaRow* mrows [[buffer(1)]],
+    device uint* topk_idx [[buffer(2)]],
+    constant DsaArgs& a [[buffer(3)]],
+    uint r_loc [[threadgroup_position_in_grid]],
+    uint t [[thread_index_in_threadgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup atomic_uint hist[2048];
+  threadgroup uint sg_tot[8];
   threadgroup atomic_uint out_cnt;
-  threadgroup uint thresh_prefix;
+  threadgroup atomic_uint eq_cnt;
+  threadgroup uint sm_chosen;
+  threadgroup uint sm_cnt;
+  threadgroup uint sm_target;
   if (r_loc >= a.rows) return;
   const uint r = a.row_base + r_loc;
-  const uint c_end = mrows[r].pos + 1;
+  const uint c_end = mrows[r].pos + 1u;
   device uint* dst = topk_idx + ulong(r) * a.topk;
   if (c_end <= a.topk) {
-    for (uint j = t; j < c_end; j += 256) dst[j] = j;
+    for (uint j = t; j < c_end; j += 256u) dst[j] = j;
     return;
   }
-  const uint stride = (a.scores_stride != 0) ? a.scores_stride : a.slot_keys;
+  const uint stride = (a.scores_stride != 0u) ? a.scores_stride : a.slot_keys;
   device const float* sr = scores + ulong(r_loc) * stride;
-  if (t == 0) thresh_prefix = 0u;
+  device const float4* sr4 = reinterpret_cast<device const float4*>(sr);
+  const uint n4 = c_end >> 2;
+  const uint tail_base = n4 << 2;
+
+  auto find_bin_desc = [&](uint nbins, uint cur_target) {
+    const uint per_t = nbins >> 8;
+    const uint hi_bin = nbins - 1u - t * per_t;
+    uint my_sum = 0u;
+    for (uint k = 0u; k < per_t; ++k) {
+      my_sum += atomic_load_explicit(&hist[hi_bin - k], memory_order_relaxed);
+    }
+    const uint excl = simd_prefix_exclusive_sum(my_sum);
+    if (lane == 31u) sg_tot[sg] = excl + my_sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint sg_off = 0u;
+    for (uint g = 0u; g < sg; ++g) sg_off += sg_tot[g];
+    const uint base = sg_off + excl;
+    if (base < cur_target && base + my_sum >= cur_target) {
+      uint acc = base;
+      for (uint k = 0u; k < per_t; ++k) {
+        const uint b = hi_bin - k;
+        const uint c = atomic_load_explicit(&hist[b], memory_order_relaxed);
+        if (acc + c >= cur_target) {
+          sm_chosen = b;
+          sm_cnt = c;
+          sm_target = cur_target - acc;
+          break;
+        }
+        acc += c;
+      }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  };
+
   uint target = a.topk;
   uint matched_prefix = 0u;
   uint matched_mask = 0u;
 
-  for (int shift = 24; shift >= 0; shift -= 8) {
-    atomic_store_explicit(&hist[t], 0u, memory_order_relaxed);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint j = t; j < c_end; j += 256) {
-      const uint fb = as_type<uint>(sr[j]);
-      const uint ord = (fb & 0x80000000u) ? (~fb) : (fb ^ 0x80000000u);
-      if ((ord & matched_mask) == matched_prefix) {
-        const uint bin = (ord >> uint(shift)) & 0xFFu;
-        atomic_fetch_add_explicit(&hist[bin], 1u, memory_order_relaxed);
-      }
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (t == 0) {
-      uint acc = 0u;
-      uint chosen = 0u;
-      for (int b = 255; b >= 0; --b) {
-        const uint c = atomic_load_explicit(&hist[b], memory_order_relaxed);
-        if (acc + c >= target) { chosen = uint(b); target -= acc; break; }
-        acc += c;
-      }
-      thresh_prefix = chosen;
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    matched_prefix |= (thresh_prefix << uint(shift));
-    matched_mask |= (0xFFu << uint(shift));
-  }
-  const uint kth = matched_prefix;
-  if (t == 0) atomic_store_explicit(&out_cnt, 0u, memory_order_relaxed);
+  // Pass 1: top 11 bits [31:21] (2048 bins).
+  for (uint b = t; b < 2048u; b += 256u) atomic_store_explicit(&hist[b], 0u, memory_order_relaxed);
   threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (uint j4 = t; j4 < n4; j4 += 256u) {
+    const float4 fv = sr4[j4];
+    atomic_fetch_add_explicit(&hist[nc_f32_ord(fv.x) >> 21u], 1u, memory_order_relaxed);
+    atomic_fetch_add_explicit(&hist[nc_f32_ord(fv.y) >> 21u], 1u, memory_order_relaxed);
+    atomic_fetch_add_explicit(&hist[nc_f32_ord(fv.z) >> 21u], 1u, memory_order_relaxed);
+    atomic_fetch_add_explicit(&hist[nc_f32_ord(fv.w) >> 21u], 1u, memory_order_relaxed);
+  }
+  if (tail_base + t < c_end) {
+    atomic_fetch_add_explicit(&hist[nc_f32_ord(sr[tail_base + t]) >> 21u], 1u, memory_order_relaxed);
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  find_bin_desc(2048u, target);
+  matched_prefix = sm_chosen << 21u;
+  matched_mask = 0xFFE00000u;
+  target = sm_target;
 
-  for (uint j = t; j < c_end; j += 256) {
-    const uint fb = as_type<uint>(sr[j]);
-    const uint ord = (fb & 0x80000000u) ? (~fb) : (fb ^ 0x80000000u);
-    if (ord > kth) {
-      const uint pos = atomic_fetch_add_explicit(&out_cnt, 1u, memory_order_relaxed);
-      if (pos < a.topk) dst[pos] = j;
+  // Pass 2: middle 11 bits [20:10] (2048 bins) unless Pass 1 already exact.
+  if (sm_cnt > 1u && target < sm_cnt) {
+    for (uint b = t; b < 2048u; b += 256u) atomic_store_explicit(&hist[b], 0u, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint j4 = t; j4 < n4; j4 += 256u) {
+      const float4 fv = sr4[j4];
+      const uint o0 = nc_f32_ord(fv.x), o1 = nc_f32_ord(fv.y), o2 = nc_f32_ord(fv.z), o3 = nc_f32_ord(fv.w);
+      if ((o0 & matched_mask) == matched_prefix) atomic_fetch_add_explicit(&hist[(o0 >> 10u) & 0x7FFu], 1u, memory_order_relaxed);
+      if ((o1 & matched_mask) == matched_prefix) atomic_fetch_add_explicit(&hist[(o1 >> 10u) & 0x7FFu], 1u, memory_order_relaxed);
+      if ((o2 & matched_mask) == matched_prefix) atomic_fetch_add_explicit(&hist[(o2 >> 10u) & 0x7FFu], 1u, memory_order_relaxed);
+      if ((o3 & matched_mask) == matched_prefix) atomic_fetch_add_explicit(&hist[(o3 >> 10u) & 0x7FFu], 1u, memory_order_relaxed);
     }
+    if (tail_base + t < c_end) {
+      const uint o = nc_f32_ord(sr[tail_base + t]);
+      if ((o & matched_mask) == matched_prefix) atomic_fetch_add_explicit(&hist[(o >> 10u) & 0x7FFu], 1u, memory_order_relaxed);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    find_bin_desc(2048u, target);
+    matched_prefix |= (sm_chosen << 10u);
+    matched_mask |= (0x7FFu << 10u);
+    target = sm_target;
+  }
+
+  // Pass 3: low 10 bits [9:0] (1024 bins) ONLY on rare 22-bit boundary collision.
+  if (sm_cnt > 1u && target < sm_cnt) {
+    for (uint b = t; b < 1024u; b += 256u) atomic_store_explicit(&hist[b], 0u, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint j4 = t; j4 < n4; j4 += 256u) {
+      const float4 fv = sr4[j4];
+      const uint o0 = nc_f32_ord(fv.x), o1 = nc_f32_ord(fv.y), o2 = nc_f32_ord(fv.z), o3 = nc_f32_ord(fv.w);
+      if ((o0 & matched_mask) == matched_prefix) atomic_fetch_add_explicit(&hist[o0 & 0x3FFu], 1u, memory_order_relaxed);
+      if ((o1 & matched_mask) == matched_prefix) atomic_fetch_add_explicit(&hist[o1 & 0x3FFu], 1u, memory_order_relaxed);
+      if ((o2 & matched_mask) == matched_prefix) atomic_fetch_add_explicit(&hist[o2 & 0x3FFu], 1u, memory_order_relaxed);
+      if ((o3 & matched_mask) == matched_prefix) atomic_fetch_add_explicit(&hist[o3 & 0x3FFu], 1u, memory_order_relaxed);
+    }
+    if (tail_base + t < c_end) {
+      const uint o = nc_f32_ord(sr[tail_base + t]);
+      if ((o & matched_mask) == matched_prefix) atomic_fetch_add_explicit(&hist[o & 0x3FFu], 1u, memory_order_relaxed);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    find_bin_desc(1024u, target);
+    matched_prefix |= sm_chosen;
+    matched_mask = 0xFFFFFFFFu;
+    target = sm_target;
+  }
+
+  // Single-pass extraction: strictly greater directly to dst; boundary ties stashed in hist[] if needed.
+  const bool take_all_eq = (target >= sm_cnt);
+  if (t == 0u) {
+    atomic_store_explicit(&out_cnt, 0u, memory_order_relaxed);
+    atomic_store_explicit(&eq_cnt, 0u, memory_order_relaxed);
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  for (uint j = t; j < c_end; j += 256) {
-    const uint fb = as_type<uint>(sr[j]);
-    const uint ord = (fb & 0x80000000u) ? (~fb) : (fb ^ 0x80000000u);
-    if (ord == kth) {
+  threadgroup uint* eq_buf = reinterpret_cast<threadgroup uint*>(hist);
+
+  auto emit_one = [&](uint ord, uint j) {
+    const uint key = ord & matched_mask;
+    if (key > matched_prefix || (take_all_eq && key == matched_prefix)) {
       const uint pos = atomic_fetch_add_explicit(&out_cnt, 1u, memory_order_relaxed);
       if (pos < a.topk) dst[pos] = j;
+    } else if (!take_all_eq && key == matched_prefix) {
+      const uint ep = atomic_fetch_add_explicit(&eq_cnt, 1u, memory_order_relaxed);
+      if (ep < target && ep < 2048u) eq_buf[ep] = j;
     }
+  };
+
+  for (uint j4 = t; j4 < n4; j4 += 256u) {
+    const float4 fv = sr4[j4];
+    const uint j0 = j4 << 2;
+    emit_one(nc_f32_ord(fv.x), j0 + 0u);
+    emit_one(nc_f32_ord(fv.y), j0 + 1u);
+    emit_one(nc_f32_ord(fv.z), j0 + 2u);
+    emit_one(nc_f32_ord(fv.w), j0 + 3u);
+  }
+  if (tail_base + t < c_end) emit_one(nc_f32_ord(sr[tail_base + t]), tail_base + t);
+
+  if (!take_all_eq) {
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint base = atomic_load_explicit(&out_cnt, memory_order_relaxed);
+    const uint need = min(target, a.topk - min(base, a.topk));
+    for (uint i = t; i < need; i += 256u) dst[base + i] = eq_buf[i];
   }
 }
 

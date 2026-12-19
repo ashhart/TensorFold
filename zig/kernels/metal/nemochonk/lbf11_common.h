@@ -13,6 +13,7 @@ struct Lbf11Args {
   float clamp_scale;
   uint e_base;    // optimal contiguous 7-exponent window base (e.g. 116 -> [116..122], 97.6% hit)
   uint base_pair; // (e_base << 7) | (e_base << 23)
+  uint flags;     // bit0: write Y in wave-packed [wv, r, lane] layout (for r>=8 fused sh_act/dense_act!)
 };
 
 struct Lbf11GateDownArgs {
@@ -105,27 +106,26 @@ inline uint4 nc_lbf11_unpack8_sub8(
 }
 
 inline void nc_lbf11_top6_ins(float v, uint tok, thread float (&bv)[6], thread uint (&bi)[6]) {
-  if (v > bv[5] || (v == bv[5] && tok < bi[5])) {
-    int pos = 5;
-    while (pos > 0 && (v > bv[pos - 1] || (v == bv[pos - 1] && tok < bi[pos - 1]))) {
-      bv[pos] = bv[pos - 1]; bi[pos] = bi[pos - 1];
-      --pos;
-    }
-    bv[pos] = v; bi[pos] = tok;
+  if (v < bv[5] || (v == bv[5] && tok >= bi[5])) return;
+  int p = 5;
+  while (p > 0 && (v > bv[p - 1] || (v == bv[p - 1] && tok < bi[p - 1]))) {
+    bv[p] = bv[p - 1]; bi[p] = bi[p - 1]; --p;
   }
+  bv[p] = v; bi[p] = tok;
 }
 
 struct Lbf11SampleArgs {
-  float inv_t;
+  float inv_t;        // 0.0f = greedy argmax; >0.0f = exact Gumbel-max (inv_t = 1/T)
   uint _pad;
-  ulong key_base[16];
+  ulong key_base[16]; // per-row Philox/splitmix64 seed for deterministic GPU sampling
 };
 
-inline float nc_gumbel_score(float v, float inv_t, ulong key_base, uint n) {
-  ulong x = key_base ^ ulong(n);
-  x ^= x >> 30; x *= 0xBF58476D1CE4E5B9ul;
-  x ^= x >> 27; x *= 0x94D049BB133111EBul;
-  x ^= x >> 31;
-  const float u = min((float(uint(x >> 40)) + 0.5f) * (1.0f / 16777216.0f), as_type<float>(0x3F7FFFFFu));
-  return v * inv_t - precise::log(-precise::log(u));
+// Exact deterministic Gumbel-max score: logit * inv_t - log(-log(u)), u in (0, 1).
+inline float nc_gumbel_score(float logit, float inv_t, ulong key_base, uint tok) {
+  ulong x = key_base + ulong(tok) * 0x9E3779B97F4A7C15ul;
+  x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ul;
+  x = (x ^ (x >> 27)) * 0x94D049BB133111EBul;
+  x ^= (x >> 31);
+  const float u = float((x >> 40) + 1ul) * 5.960464477539063e-8f;
+  return logit * inv_t - precise::log(-precise::log(u));
 }

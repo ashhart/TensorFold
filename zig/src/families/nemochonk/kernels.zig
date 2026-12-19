@@ -4,10 +4,13 @@ const mtl = @import("metal");
 const abi = @import("kernels_abi.zig");
 const loader = @import("kernels_load.zig");
 const lbf = @import("kernels_lbf11.zig");
+const prefill_k = @import("kernels_prefill.zig");
 pub const Lbf11SampleArgs = lbf.Lbf11SampleArgs;
 
 pub const Ref = abi.Ref;
 pub const WideArgs = abi.WideArgs;
+pub const WideFastArgs = abi.WideFastArgs;
+pub const XMode = abi.XMode;
 pub const NormArgs = abi.NormArgs;
 pub const RouteArgs = abi.RouteArgs;
 pub const TopkPlanArgs = abi.TopkPlanArgs;
@@ -36,6 +39,8 @@ pub const Kernels = struct {
     embed_single: mtl.Pipeline,
     wide_read_norm: mtl.Pipeline,
     wide_write_read: mtl.Pipeline,
+    wide_read_norm_fast: mtl.Pipeline,
+    wide_write_read_fast: mtl.Pipeline,
     wide_write: mtl.Pipeline,
     gather_bf16_rows: mtl.Pipeline,
     tree_pick_draft_ids: mtl.Pipeline,
@@ -72,6 +77,9 @@ pub const Kernels = struct {
     bf16_nax_bf16: ?mtl.Pipeline = null,
     bf16_nax_f32: ?mtl.Pipeline = null,
     bf16_lmh_nax16_argmax: ?mtl.Pipeline = null,
+    bf16_nax_gate_down: ?mtl.Pipeline = null,
+    bf16_thin_n_bf16: mtl.Pipeline,
+    bf16_thin_n_f32: mtl.Pipeline,
 
     // Checkpoint native MXFP4 routed experts (Private contiguous slab + Shared fallback).
     xp_w1_r1: mtl.Pipeline,
@@ -86,16 +94,24 @@ pub const Kernels = struct {
     xp_w2_rp4: mtl.Pipeline,
     xp_w1_rp5_slab: mtl.Pipeline,
     xp_w2_rp5_slab: mtl.Pipeline,
+    xp_w1_m14_slab: mtl.Pipeline,
+    xp_w2_m14_slab: mtl.Pipeline,
+    xp_w2_m18_slab: mtl.Pipeline,
+    xp_w1_nax_b32: [2]?mtl.Pipeline = .{ null, null },
+    xp_w2_nax_b32: [2]?mtl.Pipeline = .{ null, null },
     xp_w1_gemv4_slab: mtl.Pipeline,
     xp_w2_gemv2_slab: mtl.Pipeline,
     xp_w1_nax: ?mtl.Pipeline = null,
     xp_w2_nax: ?mtl.Pipeline = null,
-    xp_w1_nax_slab: [5]?mtl.Pipeline = .{ null, null, null, null, null },
-    xp_w2_nax_slab: [5]?mtl.Pipeline = .{ null, null, null, null, null },
+    xp_w1_nax_slab: [7]?mtl.Pipeline = .{ null, null, null, null, null, null, null },
+    xp_w2_nax_slab: [7]?mtl.Pipeline = .{ null, null, null, null, null, null, null },
     xp_combine_norm: mtl.Pipeline,
 
     // 3-Householder Gated Delta Product (decode, chunkwise NAX prefill, speculative tree).
     gdp_dec: mtl.Pipeline,
+    gdp_dec_fast: mtl.Pipeline,
+    gdp_dec8_wv: mtl.Pipeline,
+    gdp_onorm_2d: mtl.Pipeline,
     gdp_dec4_commit: mtl.Pipeline,
     gdp_onorm_tail: mtl.Pipeline,
     gdp_conv: mtl.Pipeline,
@@ -106,15 +122,18 @@ pub const Kernels = struct {
     gdp_chunk_recur_nax: ?mtl.Pipeline = null,
     gdp_tree_conv: mtl.Pipeline,
     gdp_tree_step: mtl.Pipeline,
+    gdp_tree_step_r8: mtl.Pipeline,
     gdp_tree_onorm: mtl.Pipeline,
     gdp_tree_commit: mtl.Pipeline,
 
     // Exact BF16 NoPE DSA Sparse MQA (decode, NAX prefill, speculative tree).
     dsa_kv_ix_write: mtl.Pipeline,
     dsa_ix_scores: mtl.Pipeline,
+    dsa_ix_scores_nax: ?mtl.Pipeline = null,
     dsa_ix_topk: mtl.Pipeline,
     dsa_mqa_direct: mtl.Pipeline,
     dsa_mqa_nax: ?mtl.Pipeline = null,
+    dsa_mqa_nax_sparse: ?mtl.Pipeline = null,
     dsa_mqa_attend: mtl.Pipeline,
     dsa_mqa_merge: mtl.Pipeline,
     dsa_tree_mqa_split: mtl.Pipeline,
@@ -134,12 +153,33 @@ pub const Kernels = struct {
     }
 
     /// Exact native BF16 dense projection: NAX direct (128x128 / 64x64 / 16x64 tree) or roofline uint4 GEMV.
-    pub fn denseWv(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, y: Ref, out_f32: bool, a: DenseArgs, xp_wv: ?Ref) void {
-        if (a.rows <= 8 or (a.rows <= 12 and a.N > 12288) or (a.rows <= 16 and (a.N >= 65536 or w.raw_freed))) if (w.lbf11) |lw| {
-            k.lbf11.dense(e, x, lw, y, out_f32, a.K, a.N, a.rows, a.x_stride, a.y_stride, a.clamp_scale, xp_wv);
+    pub fn denseEx(
+        k: *const Kernels,
+        e: mtl.ComputeEncoder,
+        x: Ref,
+        x_aux: ?Ref,
+        x_mode: XMode,
+        w: DenseWeight,
+        y: Ref,
+        out_f32: bool,
+        out_wv: bool,
+        a: DenseArgs,
+        xp_wv: ?Ref,
+    ) void {
+        const is_dense_ffn = (a.N == 12288 or a.K == 12288);
+        const use_lbf = if (is_dense_ffn) (a.rows <= 8 or (a.rows <= 16 and w.raw_freed)) else ((a.rows <= 12) or (a.rows <= 16 and ((a.N <= 4736 and a.K <= 4096) or a.N >= 65536 or w.raw_freed)));
+        if (use_lbf) if (w.lbf11) |lw| {
+            const use_aux = (x_aux != null) and ((x_mode == .xf32 and a.rows <= 2) or (x_mode == .wv and a.rows >= 6 and a.rows <= 16));
+            const xin = if (use_aux) x_aux.? else x;
+            const xm: XMode = if (use_aux) x_mode else .bf16;
+            k.lbf11.denseEx(e, xin, xm, lw, y, out_f32, out_wv, a.K, a.N, a.rows, a.x_stride, a.y_stride, a.clamp_scale, xp_wv);
             return;
         };
         k.denseRaw(e, x, w, y, out_f32, a);
+    }
+
+    pub fn denseWv(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, y: Ref, out_f32: bool, a: DenseArgs, xp_wv: ?Ref) void {
+        k.denseEx(e, x, null, .bf16, w, y, out_f32, false, a, xp_wv);
     }
 
     pub fn dense(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, y: Ref, out_f32: bool, a: DenseArgs) void {
@@ -147,52 +187,23 @@ pub const Kernels = struct {
     }
 
     fn denseRaw(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, y: Ref, out_f32: bool, a: DenseArgs) void {
-        if ((a.K % 64 == 0) and (a.N >= 64)) {
-            if (a.rows >= 64) {
-                if (if (out_f32) k.bf16_nax_f32 else k.bf16_nax_bf16) |p| {
-                    e.setPipeline(p);
-                    bind(e, .{ x, w.w, y });
-                    e.setValue(a, 3);
-                    e.dispatchGroups(mtl.Size.of((a.N + 127) / 128, (a.rows + 127) / 128, 1), mtl.Size.of(256, 1, 1));
-                    return;
-                }
-            } else if (a.rows >= 17) {
-                if (if (out_f32) k.bf16_nax_64_f32 else k.bf16_nax_64_bf16) |p| {
-                    e.setPipeline(p);
-                    bind(e, .{ x, w.w, y });
-                    e.setValue(a, 3);
-                    e.dispatchGroups(mtl.Size.of((a.N + 63) / 64, (a.rows + 63) / 64, 1), mtl.Size.of(128, 1, 1));
-                    return;
-                }
-            } else if (a.rows >= 6) {
-                if (a.N <= 12288 or a.rows <= 8) {
-                    const ti: usize = if (a.rows <= 8) 0 else if (a.rows <= 12) 1 else 2;
-                    e.setPipeline(if (out_f32) k.bf16_u4_tree_f32[ti] else k.bf16_u4_tree_bf16[ti]);
-                    bind(e, .{ x, w.w, y });
-                    e.setValue(a, 3);
-                    e.dispatchGroups(mtl.Size.of((a.N + 3) / 4, 1, 1), mtl.Size.of(128, 1, 1));
-                    return;
-                }
-                if (if (out_f32) k.bf16_nax_tree_f32 else k.bf16_nax_tree_bf16) |p| {
-                    e.setPipeline(p);
-                    bind(e, .{ x, w.w, y });
-                    e.setValue(a, 3);
-                    e.dispatchGroups(mtl.Size.of((a.N + 63) / 64, (a.rows + 15) / 16, 1), mtl.Size.of(128, 1, 1));
-                    return;
-                }
-            }
-        }
-        const rb: usize = if (a.rows <= 1) 0 else @min(a.rows, 5) - 1;
-        e.setPipeline(if (out_f32) k.bf16_gemv_f32[rb] else k.bf16_gemv_bf16[rb]);
-        bind(e, .{ x, w.w, y });
-        e.setValue(a, 3);
-        e.dispatchGroups(mtl.Size.of((a.N + 7) / 8, 1, 1), mtl.Size.of(128, 1, 1));
+        prefill_k.denseRaw(k, e, x, w, y, out_f32, a);
     }
 
     /// Fused exact BF16 router gate (F32) + down_proj (BF16) in 1 dispatch for decode (rows <= 5).
-    pub fn gateDown(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, y_gate: Ref, y_down: Ref, a: GateDownArgs) void {
+    pub fn gateDownEx(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, x_aux: ?Ref, x_mode: XMode, w: DenseWeight, y_gate: Ref, y_down: Ref, a: GateDownArgs) void {
         if (a.rows <= 16) if (w.lbf11) |lw| {
-            k.lbf11.gateDown(e, x, lw, y_gate, y_down, a.K, a.N_gate, a.N_down, a.rows);
+            const use_aux = (x_aux != null) and ((x_mode == .xf32 and a.rows <= 2) or (x_mode == .wv and a.rows >= 6 and a.rows <= 16));
+            const xin = if (use_aux) x_aux.? else x;
+            const xm: XMode = if (use_aux) x_mode else .bf16;
+            k.lbf11.gateDownEx(e, xin, xm, lw, y_gate, y_down, a.K, a.N_gate, a.N_down, a.rows);
+            return;
+        };
+        if (a.rows >= 17 and (a.K % 64 == 0)) if (k.bf16_nax_gate_down) |p| {
+            e.setPipeline(p);
+            bind(e, .{ x, w.w, y_gate, y_down });
+            e.setValue(a, 4);
+            e.dispatchGroups(mtl.Size.of((a.N_gate + a.N_down + 63) / 64, (a.rows + 63) / 64, 1), mtl.Size.of(128, 1, 1));
             return;
         };
         if (a.rows >= 6 and a.rows <= 16) {
@@ -208,6 +219,10 @@ pub const Kernels = struct {
         bind(e, .{ x, w.w, y_gate, y_down });
         e.setValue(a, 4);
         e.dispatchGroups(mtl.Size.of((a.N_gate + a.N_down + 7) / 8, 1, 1), mtl.Size.of(128, 1, 1));
+    }
+
+    pub fn gateDown(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, y_gate: Ref, y_down: Ref, a: GateDownArgs) void {
+        k.gateDownEx(e, x, null, .bf16, w, y_gate, y_down, a);
     }
 
     pub fn embedWide(k: *const Kernels, e: mtl.ComputeEncoder, ids: Ref, tok_emb: Ref, streams: Ref, rows: u32, D: u32) void {
@@ -241,6 +256,44 @@ pub const Kernels = struct {
         bind(e, .{ streams, upd, extra orelse upd, wl, ret, rl1, nw1, out1, rl2 orelse rl1, nw2 orelse nw1, out2 orelse out1 });
         e.setValue(a, 11);
         e.dispatchGroups(mtl.Size.of(a.rows, 1, 1), mtl.Size.of(256, 1, 1));
+    }
+
+    pub fn wideReadNormFast(
+        k: *const Kernels,
+        e: mtl.ComputeEncoder,
+        streams: Ref,
+        nw1: Ref,
+        out1: Ref,
+        nw2: ?Ref,
+        out2: ?Ref,
+        out1_aux: ?Ref,
+        out2_aux: ?Ref,
+        args: WideFastArgs,
+    ) void {
+        e.setPipeline(k.wide_read_norm_fast);
+        bind(e, .{ streams, nw1, out1, nw2 orelse nw1, out2 orelse out1, out1_aux orelse out1, out2_aux orelse out1 });
+        e.setValue(args, 7);
+        e.dispatchGroups(mtl.Size.of(args.rows, 1, 1), mtl.Size.of(256, 1, 1));
+    }
+
+    pub fn wideWriteReadFast(
+        k: *const Kernels,
+        e: mtl.ComputeEncoder,
+        streams: Ref,
+        upd: Ref,
+        extra: ?Ref,
+        nw1: Ref,
+        out1: Ref,
+        nw2: ?Ref,
+        out2: ?Ref,
+        out1_aux: ?Ref,
+        out2_aux: ?Ref,
+        args: WideFastArgs,
+    ) void {
+        e.setPipeline(k.wide_write_read_fast);
+        bind(e, .{ streams, upd, extra orelse upd, nw1, out1, nw2 orelse nw1, out2 orelse out1, out1_aux orelse out1, out2_aux orelse out1 });
+        e.setValue(args, 9);
+        e.dispatchGroups(mtl.Size.of(args.rows, 1, 1), mtl.Size.of(256, 1, 1));
     }
 
     pub fn wideWrite(k: *const Kernels, e: mtl.ComputeEncoder, streams: Ref, upd: Ref, extra: ?Ref, wl: Ref, ret: Ref, args: WideArgs) void {
@@ -303,10 +356,10 @@ pub const Kernels = struct {
         e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(32, 1, 1));
     }
 
-    pub fn routeTopkPlan(k: *const Kernels, e: mtl.ComputeEncoder, logits: Ref, bias: Ref, tids: Ref, tw: Ref, slots: Ref, nslots: Ref, pairs: Ref, where: Ref, tiles: Ref, ind: Ref, a: TopkPlanArgs) void {
+    pub fn routeTopkPlan(k: *const Kernels, e: mtl.ComputeEncoder, logits: Ref, bias: Ref, tids: Ref, tw: Ref, slots: Ref, nslots: Ref, pairs: Ref, where: Ref, tiles: Ref, ind: Ref, tiles_b: Ref, ind_p4: Ref, a: TopkPlanArgs) void {
         e.setPipeline(k.router_topk_plan);
-        bind(e, .{ logits, bias, tids, tw, slots, nslots, pairs, where, tiles, ind });
-        e.setValue(a, 10);
+        bind(e, .{ logits, bias, tids, tw, slots, nslots, pairs, where, tiles, ind, tiles_b, ind_p4 });
+        e.setValue(a, 12);
         e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(512, 1, 1));
     }
 
@@ -322,6 +375,14 @@ pub const Kernels = struct {
     }
 
     /// Fused exact BF16 LMHead + Argmax for 1..16 rows (ZERO FP32 logits buffer write/read!).
+    pub fn lmheadSampleEx(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, x_aux: ?Ref, x_mode: XMode, w: DenseWeight, parts: Ref, out: Ref, rows: u32, K: u32, V: u32, xp_wv: ?Ref, sa: Lbf11SampleArgs) void {
+        if (rows <= 16) if (w.lbf11) |lw| {
+            k.lbf11.lmheadSampleEx(e, x, x_aux, x_mode, lw, parts, out, k.argmax_f32_join_n, rows, K, V, xp_wv, sa);
+            return;
+        };
+        k.lmheadSampleWv(e, x, w, parts, out, rows, K, V, xp_wv, sa);
+    }
+
     pub fn lmheadSampleWv(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, parts: Ref, out: Ref, rows: u32, K: u32, V: u32, xp_wv: ?Ref, sa: Lbf11SampleArgs) void {
         if (rows <= 16) if (w.lbf11) |lw| {
             k.lbf11.lmheadArgmax(e, k.argmax_f32_join_n, x, lw, parts, out, rows, K, V, xp_wv, sa);
@@ -339,66 +400,16 @@ pub const Kernels = struct {
     }
 
     fn lmheadArgmaxRaw(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, parts: Ref, out: Ref, rows: u32, K: u32, V: u32) void {
-        const a = DenseArgs{ .K = K, .N = V, .rows = rows, .x_stride = K, .y_stride = V };
-        var nparts: u32 = if (V >= 131072) 2048 else 1024;
-        if (rows >= 6 and rows <= 16) {
-            const ti: usize = if (rows <= 8) 0 else if (rows <= 12) 1 else 2;
-            nparts = 4096;
-            e.setPipeline(k.bf16_lmhead_tree[ti]);
-            bind(e, .{ x, w.w, parts });
-            e.setValue(a, 3);
-            e.dispatchGroups(mtl.Size.of(nparts, 1, 1), mtl.Size.of(128, 1, 1));
-            if (e.dispatchType() == .concurrent) e.barrier();
-            e.setPipeline(k.argmax_f32_join_n);
-            bind(e, .{ parts, out });
-            e.setValue(nparts, 2);
-            e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
-            return;
-        }
-        const rb: usize = if (rows <= 1) 0 else @min(rows, 5) - 1;
-        e.setPipeline(k.bf16_lmhead_argmax[rb]);
-        bind(e, .{ x, w.w, parts });
-        e.setValue(a, 3);
-        e.dispatchGroups(mtl.Size.of(nparts, 1, 1), mtl.Size.of(128, 1, 1));
-        if (e.dispatchType() == .concurrent) e.barrier();
-        e.setPipeline(k.argmax_f32_join_n);
-        bind(e, .{ parts, out });
-        e.setValue(nparts, 2);
-        e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
+        prefill_k.lmheadArgmaxRaw(k, e, x, w, parts, out, rows, K, V);
     }
-
     pub fn lmheadArgmaxR1(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, parts: Ref, out: Ref, K: u32, V: u32) void {
-        k.lmheadArgmax(e, x, w, parts, out, 1, K, V);
+        prefill_k.lmheadArgmaxR1(k, e, x, w, parts, out, K, V);
     }
-
-    /// Exact BF16 draft-head shortlist Top-4 (ids, softmax probs) for 1..4 parent rows in ONE 2-stage pass.
     pub fn shortlistTop4(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, p_vals: Ref, p_ids: Ref, p_lse: Ref, out_ids: Ref, out_probs: Ref, rows: u32, K: u32, V_short: u32) void {
-        const a = DenseArgs{ .K = K, .N = V_short, .rows = rows, .x_stride = K, .y_stride = V_short };
-        const ntg: u32 = 512;
-        const rb: usize = if (rows <= 1) 0 else @min(rows, 4) - 1;
-        e.setPipeline(k.bf16_shortlist_top4[rb]);
-        bind(e, .{ x, w.w, p_vals, p_ids, p_lse });
-        e.setValue(a, 5);
-        e.dispatchGroups(mtl.Size.of(ntg, 1, 1), mtl.Size.of(128, 1, 1));
-        if (e.dispatchType() == .concurrent) e.barrier();
-        e.setPipeline(k.bf16_shortlist_top4_reduce);
-        bind(e, .{ p_vals, p_ids, p_lse, out_ids, out_probs });
-        e.setValue(ntg, 5);
-        e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
+        prefill_k.shortlistTop4(k, e, x, w, p_vals, p_ids, p_lse, out_ids, out_probs, rows, K, V_short);
     }
-
     pub fn shortlistTop8R1(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, p_vals: Ref, p_ids: Ref, p_lse: Ref, out_ids: Ref, out_probs: Ref, K: u32, V_short: u32) void {
-        const a = DenseArgs{ .K = K, .N = V_short, .rows = 1, .x_stride = K, .y_stride = V_short };
-        const ntg: u32 = 512;
-        e.setPipeline(k.bf16_shortlist_top8_r1);
-        bind(e, .{ x, w.w, p_vals, p_ids, p_lse });
-        e.setValue(a, 5);
-        e.dispatchGroups(mtl.Size.of(ntg, 1, 1), mtl.Size.of(128, 1, 1));
-        if (e.dispatchType() == .concurrent) e.barrier();
-        e.setPipeline(k.bf16_shortlist_top8_reduce);
-        bind(e, .{ p_vals, p_ids, p_lse, out_ids, out_probs });
-        e.setValue(ntg, 5);
-        e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(256, 1, 1));
+        prefill_k.shortlistTop8R1(k, e, x, w, p_vals, p_ids, p_lse, out_ids, out_probs, K, V_short);
     }
 
     pub fn shortlistTop6(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, p_vals: Ref, p_ids: Ref, p_lse: Ref, out_ids: Ref, out_probs: Ref, rows: u32, K: u32, V_short: u32) void {
@@ -414,48 +425,10 @@ pub const Kernels = struct {
     }
 
     pub fn gdpRound(k: *const Kernels, e: mtl.ComputeEncoder, qkvg: Ref, gb: Ref, u_buf: Ref, o_norm: Ref, y: Ref, segs: Ref, nseg: u32, rows: u32, st: GdpState, w: GdpWeights, a: GdpArgs) void {
-        e.setPipeline(k.gdp_conv);
-        bind(e, .{ qkvg, gb, segs });
-        e.setValue(st, 3);
-        e.setValue(w, 4);
-        e.setValue(a, 5);
-        e.dispatchGroups(mtl.Size.of(a.h_num, nseg, 1), mtl.Size.of(256, 1, 1));
-        if (e.dispatchType() == .concurrent) e.barrier();
-        e.setPipeline(k.gdp_state);
-        bind(e, .{ qkvg, gb, u_buf, segs });
-        e.setValue(st, 4);
-        e.setValue(a, 5);
-        e.dispatchGroups(mtl.Size.of(a.h_num, 64, nseg), mtl.Size.of(32, 1, 1));
-        if (e.dispatchType() == .concurrent) e.barrier();
-        e.setPipeline(k.gdp_onorm);
-        bind(e, .{ u_buf, o_norm, y });
-        e.setValue(a.eps, 3);
-        e.dispatchGroups(mtl.Size.of(a.h_num, rows, 1), mtl.Size.of(32, 1, 1));
+        prefill_k.gdpRound(k, e, qkvg, gb, u_buf, o_norm, y, segs, nseg, rows, st, w, a);
     }
-
     pub fn gdpChunkNax(k: *const Kernels, e: mtl.ComputeEncoder, qkvg: Ref, scr: Ref, u_buf: Ref, o_norm: Ref, y: Ref, st: GdpState, w: GdpWeights, ca: GdpChunkArgs) void {
-        e.setPipeline(k.gdp_chunk_qkv.?);
-        bind(e, .{ qkvg, scr });
-        e.setValue(st, 2);
-        e.setValue(w, 3);
-        e.setValue(ca, 4);
-        e.dispatchGroups(mtl.Size.of(ca.h_num, ca.nc, 1), mtl.Size.of(128, 1, 1));
-        if (e.dispatchType() == .concurrent) e.barrier();
-        e.setPipeline(k.gdp_chunk_wy.?);
-        e.setBuffer(scr.buf, scr.off, 0);
-        e.setValue(ca, 1);
-        e.dispatchGroups(mtl.Size.of(ca.h_num, ca.nc, 1), mtl.Size.of(128, 1, 1));
-        if (e.dispatchType() == .concurrent) e.barrier();
-        e.setPipeline(k.gdp_chunk_recur_nax.?);
-        bind(e, .{ qkvg, scr, u_buf });
-        e.setValue(st, 3);
-        e.setValue(ca, 4);
-        e.dispatchGroups(mtl.Size.of(2, ca.h_num, 1), mtl.Size.of(128, 1, 1));
-        if (e.dispatchType() == .concurrent) e.barrier();
-        e.setPipeline(k.gdp_onorm);
-        bind(e, .{ u_buf, o_norm, y });
-        e.setValue(ca.eps, 3);
-        e.dispatchGroups(mtl.Size.of(ca.h_num, ca.rows, 1), mtl.Size.of(32, 1, 1));
+        prefill_k.gdpChunkNax(k, e, qkvg, scr, u_buf, o_norm, y, st, w, ca);
     }
 
     pub fn gdpDec(k: *const Kernels, e: mtl.ComputeEncoder, qkvg: Ref, y: Ref, segs: Ref, nseg: u32, st: GdpState, w: GdpWeights, a: GdpArgs) void {
@@ -465,6 +438,38 @@ pub const Kernels = struct {
         e.setValue(w, 4);
         e.setValue(a, 5);
         e.dispatchGroups(mtl.Size.of(a.h_num, nseg, 1), mtl.Size.of(512, 1, 1));
+    }
+
+    pub fn gdpDec8Wv(k: *const Kernels, e: mtl.ComputeEncoder, qkvg: Ref, gdp_u_wv: Ref, head_ss: Ref, segs: Ref, st: GdpState, w: GdpWeights, a: GdpArgs) void {
+        e.setPipeline(k.gdp_dec8_wv);
+        bind(e, .{ qkvg, gdp_u_wv, head_ss, segs });
+        e.setValue(st, 4);
+        e.setValue(w, 5);
+        e.setValue(a, 6);
+        e.dispatchGroups(mtl.Size.of(a.h_num * 8, 1, 1), mtl.Size.of(128, 1, 1));
+    }
+
+    pub fn gdpOnorm2d(k: *const Kernels, e: mtl.ComputeEncoder, gdp_u_wv: Ref, head_ss: Ref, o_norm: Ref, gdp_y: Ref, rows: u32, eps: f32, out_wv: bool) void {
+        const a = GdpArgs{ .log_rows = if (out_wv) 1 else 0, .eps = eps };
+        e.setPipeline(k.gdp_onorm_2d);
+        bind(e, .{ gdp_u_wv, head_ss, o_norm, gdp_y });
+        e.setValue(a, 4);
+        e.dispatchGroups(mtl.Size.of(24, rows, 1), mtl.Size.of(64, 1, 1));
+    }
+
+    pub fn gwoOnormWv(k: *const Kernels, e: mtl.ComputeEncoder, gdp_u_wv: Ref, head_ss: Ref, o_norm: Ref, w: DenseWeight, y: Ref, rows: u32, K: u32, N: u32, eps: f32) void {
+        k.lbf11.gwoOnormWv(e, gdp_u_wv, head_ss, o_norm, w.lbf11.?, y, rows, K, N, eps);
+    }
+
+    pub fn gdpDecFast(k: *const Kernels, e: mtl.ComputeEncoder, qkvg: Ref, y: Ref, segs: Ref, nseg: u32, st: GdpState, w: GdpWeights, a: GdpArgs, write_wv: bool) void {
+        var ga = a;
+        if (write_wv) ga.log_rows |= 0x8000_0000;
+        e.setPipeline(k.gdp_dec_fast);
+        bind(e, .{ qkvg, y, segs });
+        e.setValue(st, 3);
+        e.setValue(w, 4);
+        e.setValue(ga, 5);
+        e.dispatchGroups(mtl.Size.of(ga.h_num, nseg, 1), mtl.Size.of(512, 1, 1));
     }
 
     pub fn gdpDec4Commit(k: *const Kernels, e: mtl.ComputeEncoder, qkvg: Ref, u_buf: Ref, o_norm: Ref, y: Ref, segs: Ref, st: GdpState, w: GdpWeights, a: GdpArgs) void {
@@ -489,11 +494,8 @@ pub const Kernels = struct {
         e.dispatchGroups(mtl.Size.of(a.rows, 1, 1), mtl.Size.of(256, 1, 1));
     }
 
-    pub fn dsaIxScores(k: *const Kernels, e: mtl.ComputeEncoder, q_ix: Ref, w_ix: Ref, ix: Ref, mrows: Ref, scores: Ref, active_len: u32, a: DsaArgs) void {
-        e.setPipeline(k.dsa_ix_scores);
-        bind(e, .{ q_ix, w_ix, ix, mrows, scores });
-        e.setValue(a, 5);
-        e.dispatchGroups(mtl.Size.of((active_len + 31) / 32, a.rows, 1), mtl.Size.of(128, 1, 1));
+    pub fn dsaIxScores(k: *const Kernels, e: mtl.ComputeEncoder, q_ix: Ref, w_ix: Ref, ix: Ref, mrows: Ref, scores: Ref, active_len: u32, single_slot: bool, a: DsaArgs) void {
+        prefill_k.dsaIxScores(k, e, q_ix, w_ix, ix, mrows, scores, active_len, single_slot, a);
     }
 
     pub fn dsaIxTopk(k: *const Kernels, e: mtl.ComputeEncoder, scores: Ref, mrows: Ref, topk_idx: Ref, a: DsaArgs) void {
@@ -504,17 +506,7 @@ pub const Kernels = struct {
     }
 
     pub fn dsaMqaDirect(k: *const Kernels, e: mtl.ComputeEncoder, qkv: Ref, kv: Ref, mrows: Ref, topk_idx: Ref, out: Ref, a: DsaArgs) void {
-        if (a.rows >= 32) if (k.dsa_mqa_nax) |p| {
-            e.setPipeline(p);
-            bind(e, .{ qkv, kv, mrows, topk_idx, out });
-            e.setValue(a, 5);
-            e.dispatchGroups(mtl.Size.of((a.rows + 1) / 2, (a.n_heads + 15) / 16, 1), mtl.Size.of(128, 1, 1));
-            return;
-        };
-        e.setPipeline(k.dsa_mqa_direct);
-        bind(e, .{ qkv, kv, mrows, topk_idx, out });
-        e.setValue(a, 5);
-        e.dispatchGroups(mtl.Size.of(a.rows, (a.n_heads + 15) / 16, 1), mtl.Size.of(256, 1, 1));
+        prefill_k.dsaMqaDirect(k, e, qkv, kv, mrows, topk_idx, out, a);
     }
 
     pub fn dsaMqaAttend(k: *const Kernels, e: mtl.ComputeEncoder, qkv: Ref, kv: Ref, mrows: Ref, topk_idx: Ref, partial: Ref, a: DsaArgs) void {
@@ -555,7 +547,7 @@ pub const Kernels = struct {
     }
 
     pub fn gdpTreeStep(k: *const Kernels, e: mtl.ComputeEncoder, t_qk: Ref, t_v: Ref, t_gb: Ref, qkvg: Ref, parents: Ref, s_comm: Ref, s_tree: Ref, gdp_u: Ref, a: TreeGdpArgs) void {
-        e.setPipeline(k.gdp_tree_step);
+        e.setPipeline(if (a.rows <= 8) k.gdp_tree_step_r8 else k.gdp_tree_step);
         bind(e, .{ t_qk, t_v, t_gb, qkvg, parents, s_comm, s_tree, gdp_u });
         e.setValue(a, 8);
         e.dispatchGroups(mtl.Size.of(a.h_num, 64, 1), mtl.Size.of(32, 1, 1));
@@ -575,14 +567,12 @@ pub const Kernels = struct {
         e.setValue(a, 3);
         e.dispatchGroups(mtl.Size.of(a.h_num, 1, 1), mtl.Size.of(256, 1, 1));
     }
-
     pub fn dsaTreeMqaSplit(k: *const Kernels, e: mtl.ComputeEncoder, qkv: Ref, kv_cache: Ref, topk_idx: Ref, anc_mask: Ref, partial: Ref, a: DsaTreeArgs) void {
         e.setPipeline(k.dsa_tree_mqa_split);
         bind(e, .{ qkv, kv_cache, topk_idx, anc_mask, partial });
         e.setValue(a, 5);
         e.dispatchGroups(mtl.Size.of(a.splits, a.rows, (a.n_heads + 15) / 16), mtl.Size.of(256, 1, 1));
     }
-
     pub fn dsaTreeMqaMerge(k: *const Kernels, e: mtl.ComputeEncoder, partial: Ref, out: Ref, a: DsaTreeArgs) void {
         e.setPipeline(k.dsa_tree_mqa_merge);
         bind(e, .{ partial, out });

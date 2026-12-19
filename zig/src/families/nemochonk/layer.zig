@@ -17,9 +17,26 @@ pub const Ctx = struct {
     k: *const Kernels,
     st: *const State,
     sc: *const Scratch,
+    has_aux: bool = false,
+
+    pub inline fn auxMode(x: Ctx, rows: u32) kernels.XMode {
+        if (!x.has_aux or rows > 16) return .bf16;
+        if (rows <= 2) return .xf32;
+        if (rows <= 5) return .bf16;
+        return .wv;
+    }
 };
 
-/// Emit a buffer memory barrier only when encoding into a concurrent Metal compute encoder. On serial encoders.
+pub inline fn wideAuxFlags(rows: u32, has_extra: bool, has_read2: bool, want_aux1: bool, want_aux2: bool) u32 {
+    var f: u32 = 0;
+    if (has_extra) f |= 1;
+    if (has_read2) f |= 2;
+    if (want_aux1 and rows <= 2) f |= 8 else if (want_aux1 and rows >= 6 and rows <= 16) f |= 4;
+    if (want_aux2 and has_read2 and rows <= 2) f |= 32 else if (want_aux2 and has_read2 and rows >= 6 and rows <= 16) f |= 16;
+    return f;
+}
+
+/// Emit a buffer memory barrier only when encoding into a concurrent Metal compute encoder. On serial encoders Metal
 pub inline fn sync(e: mtl.ComputeEncoder) void {
     if (e.dispatchType() == .concurrent) e.barrier();
 }
@@ -50,13 +67,12 @@ pub fn encodeGdpProj(x: Ctx, e: mtl.ComputeEncoder, g: *const weights.Gdp) void 
     const H = c.hidden;
     const stride = c.gdpQkvgDbDim();
 
-    denseUnpack(k, e, sc.ref("x_mixer"), g.qkvg_fused, sc.ref("qkvg"), false, .{
-        .K = H,
-        .N = stride,
-        .rows = sc.rows,
-        .x_stride = H,
-        .y_stride = stride,
-    }, x.sc.ref("lbf11_xp"), sc.ref("lbf11_unpack"));
+    const da = kernels.DenseArgs{ .K = H, .N = stride, .rows = sc.rows, .x_stride = H, .y_stride = stride };
+    if (sc.rows >= 17 and g.qkvg_fused.raw_freed) {
+        denseUnpack(k, e, sc.ref("x_mixer"), g.qkvg_fused, sc.ref("qkvg"), false, da, sc.ref("lbf11_xp"), sc.ref("lbf11_unpack"));
+    } else {
+        k.denseEx(e, sc.ref("x_mixer"), sc.ref("x_mixer_aux"), x.auxMode(sc.rows), g.qkvg_fused, sc.ref("qkvg"), false, false, da, sc.ref("lbf11_xp"));
+    }
 }
 
 pub fn gdpWeightsOf(g: *const weights.Gdp) kernels.GdpWeights {
@@ -167,10 +183,38 @@ pub fn runGdp(x: Ctx, e: mtl.ComputeEncoder, gdp_idx: u32, g: *const weights.Gdp
     encodeGdpProj(x, e, g);
     sync(e);
 
+    const use_dec8 = (!sc.is_tree and sc.gdp_commit_nokept and sc.nseg == 1 and sc.rows <= 16 and g.wo.lbf11 != null);
+    const wv_y = (!sc.is_tree and sc.gdp_commit_nokept and sc.rows >= 6 and sc.rows <= 16 and g.wo.lbf11 != null);
+    if (use_dec8) {
+        k.gdpDec8Wv(e, sc.ref("qkvg"), sc.ref("gdp_u"), sc.ref("gdp_head_ss"), sc.ref("gseg"), x.st.gdpState(gdp_idx), gdpWeightsOf(g), .{
+            .log_rows = 0,
+            .eps = c.norm_eps,
+        });
+        sync(e);
+        if (sc.rows <= 2) {
+            k.gwoOnormWv(e, sc.ref("gdp_u"), sc.ref("gdp_head_ss"), g.o_norm, g.wo, sc.ref("m_out"), sc.rows, c.gdpOutDim(), H, c.norm_eps);
+            return;
+        }
+        k.gdpOnorm2d(e, sc.ref("gdp_u"), sc.ref("gdp_head_ss"), g.o_norm, sc.ref("gdp_y"), sc.rows, c.norm_eps, wv_y);
+        sync(e);
+        k.denseEx(e, sc.ref("gdp_y"), sc.ref("gdp_y"), if (wv_y) .wv else .bf16, g.wo, sc.ref("m_out"), false, false, .{
+            .K = c.gdpOutDim(),
+            .N = H,
+            .rows = sc.rows,
+            .x_stride = c.gdpOutDim(),
+            .y_stride = H,
+        }, sc.ref("lbf11_xp"));
+        return;
+    }
     if (sc.is_tree) {
         @import("layer_tree.zig").encodeGdpTreeCore(x, e, gdp_idx, g);
     } else if (sc.gdp_chunk_ok and !sc.force_seq_gdp and k.gdp_chunk_recur_nax != null) {
         encodeGdpChunkSync(x, e, gdp_idx, g);
+    } else if (sc.gdp_commit_nokept) {
+        k.gdpDecFast(e, sc.ref("qkvg"), sc.ref("gdp_y"), sc.ref("gseg"), sc.nseg, x.st.gdpState(gdp_idx), gdpWeightsOf(g), .{
+            .log_rows = x.st.limits.log_rows,
+            .eps = c.norm_eps,
+        }, wv_y);
     } else if (sc.rows <= 16) {
         k.gdpDec(e, sc.ref("qkvg"), sc.ref("gdp_y"), sc.ref("gseg"), sc.nseg, x.st.gdpState(gdp_idx), gdpWeightsOf(g), .{
             .log_rows = x.st.limits.log_rows,
@@ -183,7 +227,7 @@ pub fn runGdp(x: Ctx, e: mtl.ComputeEncoder, gdp_idx: u32, g: *const weights.Gdp
     }
     sync(e);
 
-    k.denseWv(e, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), false, .{
+    k.denseEx(e, sc.ref("gdp_y"), sc.ref("gdp_y"), if (wv_y) .wv else .bf16, g.wo, sc.ref("m_out"), false, false, .{
         .K = c.gdpOutDim(),
         .N = H,
         .rows = sc.rows,
@@ -194,7 +238,7 @@ pub fn runGdp(x: Ctx, e: mtl.ComputeEncoder, gdp_idx: u32, g: *const weights.Gdp
 
 pub fn encodeDsaProj(x: Ctx, e: mtl.ComputeEncoder, d: *const weights.Dsa, rows: u32, stride: u32) void {
     const H = x.c.hidden;
-    x.k.denseWv(e, x.sc.ref("x_mixer"), d.qkv_fused, x.sc.ref("dsa_qkv"), false, .{
+    x.k.denseEx(e, x.sc.ref("x_mixer"), x.sc.ref("x_mixer_aux"), x.auxMode(rows), d.qkv_fused, x.sc.ref("dsa_qkv"), false, false, .{
         .K = H,
         .N = stride,
         .rows = rows,
@@ -280,7 +324,7 @@ pub fn runDsa(
             sub_a.rows = sub_r;
             sub_a.row_base = rb;
             sub_a.scores_stride = s_stride;
-            k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, mrows, sc.ref("ix_scores"), active_len, sub_a);
+            k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, mrows, sc.ref("ix_scores"), active_len, sc.nseg == 1, sub_a);
             sync(e);
             k.dsaIxTopk(e, sc.ref("ix_scores"), mrows, sc.ref("topk_idx"), sub_a);
             sync(e);
@@ -310,7 +354,8 @@ pub fn runDenseFfn(x: Ctx, e: mtl.ComputeEncoder, df: *const weights.DenseFfn, r
     const c = x.c;
     const k = x.k;
     const sc = x.sc;
-    k.denseWv(e, sc.ref("x_ffn"), df.w1, sc.ref("dense_act"), false, .{
+    const wv_act = (rows >= 6 and rows <= 8 and df.w1.lbf11 != null and df.w2.lbf11 != null);
+    k.denseEx(e, sc.ref("x_ffn"), sc.ref("x_ffn_aux"), x.auxMode(rows), df.w1, sc.ref("dense_act"), false, wv_act, .{
         .K = c.hidden,
         .N = c.dense_inter,
         .rows = rows,
@@ -319,7 +364,7 @@ pub fn runDenseFfn(x: Ctx, e: mtl.ComputeEncoder, df: *const weights.DenseFfn, r
         .clamp_scale = c.clamp_scale,
     }, x.sc.ref("lbf11_xp"));
     sync(e);
-    k.denseWv(e, sc.ref("dense_act"), df.w2, sc.ref("f_out"), false, .{
+    k.denseEx(e, sc.ref("dense_act"), sc.ref("dense_act"), if (wv_act) .wv else .bf16, df.w2, sc.ref("f_out"), false, false, .{
         .K = c.dense_inter,
         .N = c.hidden,
         .rows = rows,

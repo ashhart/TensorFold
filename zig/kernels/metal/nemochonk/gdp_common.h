@@ -73,3 +73,11 @@ struct GdpChunkArgs {
   ulong off_bt;
   ulong off_gend;
 };
+
+
+inline void nc_load_conv_taps(device const bfloat* cwp, thread float4& t0, thread float4& t1, thread float4& t2, thread float4& t3) {
+  const float4 c0 = nc_load_bf16x4(cwp + 0u), c1 = nc_load_bf16x4(cwp + 4u);
+  const float4 c2 = nc_load_bf16x4(cwp + 8u), c3 = nc_load_bf16x4(cwp + 12u);
+  t0 = float4(c0.x, c1.x, c2.x, c3.x); t1 = float4(c0.y, c1.y, c2.y, c3.y);
+  t2 = float4(c0.z, c1.z, c2.z, c3.z); t3 = float4(c0.w, c1.w, c2.w, c3.w);
+}
