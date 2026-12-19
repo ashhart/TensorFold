@@ -85,3 +85,27 @@ inline float tf_vis_max(float v, threadgroup float* part, uint n, uint lane, uin
     const ulong i = ulong(at.y) * width + at.x;                                                                    \
     y[i] = bfloat(float(y[i]) + float(b[at.x]));                                                                   \
   }
+
+// Kernel NAME: x[i] = bf16(x[i] + y[i]), 1D in-place bf16 elementwise add.
+#define TF_VIS_ADD(NAME)                                                                                           \
+  [[kernel]] void NAME(device bfloat* x [[buffer(0)]], const device bfloat* y [[buffer(1)]],                       \
+      uint i [[thread_position_in_grid]]) {                                                                        \
+    x[i] = bfloat(float(x[i]) + float(y[i]));                                                                      \
+  }
+
+// erf to fp32's need for bf16 outputs (Abramowitz and Stegun 7.1.26, |error| < 1.5e-7).
+inline float tf_vis_erf(float x) {
+  const float a = fabs(x), t = 1.0f / (1.0f + 0.3275911f * a);
+  const float poly = t * (0.254829592f + t * (-0.284496736f + t * (1.421413741f + t * (-1.453152027f + t * 1.061405429f))));
+  const float e = 1.0f - poly * metal::precise::exp(-a * a);
+  return x < 0.0f ? -e : e;
+}
+
+inline float tf_vis_gelu_erf(float v) { return 0.5f * v * (1.0f + tf_vis_erf(v * 0.70710678118654752f)); }
+
+// x * sigmoid(1.702 * x) in bf16 ops (CLIP / Step-5 quick_gelu).
+inline bfloat tf_vis_quick_gelu(float v) {
+  const float a = tf_vis_bf(1.702f * v);
+  const float sg = tf_vis_bf(1.0f / (1.0f + metal::precise::exp(-a)));
+  return bfloat(v * sg);
+}
