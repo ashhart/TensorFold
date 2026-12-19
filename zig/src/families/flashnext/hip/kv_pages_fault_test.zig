@@ -385,3 +385,27 @@ test "HIP KV retirement: replacement allocation or completion failure keeps page
         try std.testing.expect(!shared.pending);
     }
 }
+
+test "HIP KV retirement: pre-map and post-map quiesce failures quarantine pool with exact ownership" {
+    for ([_]usize{ 1, 2 }) |offset| {
+        start();
+        defer finish();
+        var r = Calls.runtime();
+        const shared = try pages.Shared.initDevice(std.testing.allocator, &r, Calls.virtual(), 128);
+        defer shared.deinit();
+        const slot = try pages.Slot.init(shared, layout());
+        defer {
+            resetFaults();
+            slot.release();
+            slot.deinit();
+        }
+        try slot.admit(256, 16);
+        const before = calls.mapped.count();
+        calls.sync_fail_at = calls.syncs + offset;
+        try std.testing.expectError(error.HipFailed, slot.cover(100));
+        try std.testing.expect(shared.failed and shared.pending);
+        try std.testing.expectEqual(before, calls.mapped.count());
+        try ownership(slot);
+        try std.testing.expectError(error.KvRetirement, slot.cover(100));
+    }
+}
