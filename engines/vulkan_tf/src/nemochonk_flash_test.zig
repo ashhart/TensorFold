@@ -379,7 +379,7 @@ test "nemochonk flash: dynamic 40-head Flash-422B and dense Hybrid-24B State and
 
     var sc_f = try nc_state.Scratch.init(&ctx, &fc, 16, 64);
     defer sc_f.deinit();
-    try std.testing.expectEqual(@as(usize, 3 * 40 * 64 * 128 * 4), sc_f.gdp_tree_S.len);
+    try std.testing.expectEqual(@as(usize, nc_state.TREE_STACK_SLOTS * 40 * 64 * 128 * 4), sc_f.gdp_tree_S.len);
     try std.testing.expectEqual(@as(usize, 16 * 32 * 16 * 258 * 4), sc_f.dsa_partial.len);
     try std.testing.expectEqual(@as(usize, 16 * 8 * 128 * 2), sc_f.ix_q.len);
     try std.testing.expectEqual(@as(usize, 16 * 1536 * 2), sc_f.lat_in.len);

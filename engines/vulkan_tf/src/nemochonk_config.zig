@@ -248,7 +248,7 @@ pub const Config = struct {
         }
         const dsa_cnt: u64 = @as(u64, c.num_dsa) + @intFromBool(mtp_on);
         if (dsa_cnt > 0) {
-            const kv_row: u64 = 1024 + 132;
+            const kv_row: u64 = 1024 + 256;
             total = try addU64(total, try mulU64(dsa_cnt, try mulU64(max_ctx, kv_row)));
         }
         const R: u64 = c.prefillChunkRows();
