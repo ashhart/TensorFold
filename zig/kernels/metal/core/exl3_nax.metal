@@ -1,4 +1,4 @@
-// Dense Metal 4 NAX K-contiguous EXL3 projection kernels (3.0..8.0 bpw, mul1 & mcg) + one-shot GPU K-repack.
+// Dense Metal 4 NAX K-contiguous EXL3 projection kernels (2.0..8.0 bpw, mul1 & mcg) + one-shot GPU K-repack.
 #include <metal_stdlib>
 #pragma METAL fp contract(off)
 #if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
@@ -436,15 +436,22 @@ inline void tf_exl3_nax_prefill_impl(const device half* X, const device uchar* t
   [[kernel, max_total_threads_per_threadgroup(256)]] void tf_exl3_nax_##NAME##_m64(const device half* X [[buffer(0)]], const device uchar* w [[buffer(1)]], device float* s [[buffer(2)]], constant TfExl3NaxArgs& a [[buffer(3)]], uint tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]], ushort ln [[thread_index_in_simdgroup]]) { threadgroup uint sm[8u*16u*(H)]; threadgroup float pt[8u*8u*32u]; tf_exl3_nax_wide_impl<(H),(MCG),4u>(X,w,s,a,tg,sg,ln,pt,sm); } \
   [[kernel, max_total_threads_per_threadgroup(128)]] void tf_exl3_nax_##NAME##_prefill(const device half* X [[buffer(0)]], const device uchar* w [[buffer(1)]], device float* s [[buffer(2)]], constant TfExl3NaxArgs& a [[buffer(3)]], uint2 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]], ushort ln [[thread_index_in_simdgroup]]) { threadgroup uint sm[4u*16u*(H)]; threadgroup float pt[4u*8u*32u]; tf_exl3_nax_prefill_impl<(H),(MCG)>(X,w,s,a,tg,sg,ln,pt,sm); }
 
+TF_EXL3_NAX_SET(mul1_4,  4u,  false)
+TF_EXL3_NAX_SET(mcg_4,   4u,  true)
+TF_EXL3_NAX_SET(mul1_5,  5u,  false)
+TF_EXL3_NAX_SET(mcg_5,   5u,  true)
 TF_EXL3_NAX_SET(mul1_6,  6u,  false)
 TF_EXL3_NAX_SET(mcg_6,   6u,  true)
 TF_EXL3_NAX_SET(mul1_7,  7u,  false)
+TF_EXL3_NAX_SET(mcg_7,   7u,  true)
 TF_EXL3_NAX_SET(mul1_8,  8u,  false)
 TF_EXL3_NAX_SET(mcg_8,   8u,  true)
 TF_EXL3_NAX_SET(mul1_10, 10u, false)
 TF_EXL3_NAX_SET(mcg_10,  10u, true)
 TF_EXL3_NAX_SET(mul1_12, 12u, false)
 TF_EXL3_NAX_SET(mcg_12,  12u, true)
+TF_EXL3_NAX_SET(mul1_14, 14u, false)
+TF_EXL3_NAX_SET(mcg_14,  14u, true)
 TF_EXL3_NAX_SET(mul1_16, 16u, false)
 TF_EXL3_NAX_SET(mcg_16,  16u, true)
 #undef TF_EXL3_NAX_SET
