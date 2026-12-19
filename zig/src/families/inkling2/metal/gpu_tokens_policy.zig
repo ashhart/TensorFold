@@ -21,3 +21,8 @@ pub fn target(enabled: bool, prepared: bool, drafter: bool) bool {
 pub fn request(enabled: bool, prepared: bool, drafter: bool, stream: *const lanes.Stream) bool {
     return target(enabled, prepared, drafter) and stream.grammar == null and stream.logprobs == null;
 }
+
+/// Unconstrained verify rows draw synchronously on GPU with a drafter/tap consumer; grammar and logprobs stay on host.
+pub fn verifyDraws(prepared: bool, drafter: bool, stream: *const lanes.Stream) bool {
+    return (prepared or drafter) and stream.grammar == null and stream.logprobs == null;
+}
