@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tier residency hardware probe: fix worker teardown UAF, allocator leak, and cancellation waiter hang under load (#10445)
+
 - DeepSeek-V4.1 CUDA: align router glue paired output indexing and launch sizing (#10437)
 
 - Tool parsing: recover malformed DSML invoke wrappers cleanly across streaming and final tool parses (#10446)
