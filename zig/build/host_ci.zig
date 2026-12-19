@@ -153,6 +153,7 @@ const linux_fast = [_][]const u8{
     "test-tokenizer-host",
     "test-workspace-draft-host",
     "test-moe-expert-prefetch-host",
+    "test-espa-expert-stream-host",
     "test-turn-branch-ledger-host",
 };
 
@@ -462,6 +463,7 @@ const macos_fast = [_][]const u8{
     "test-metal-fitq-host",
     "test-tokenizer-host",
     "test-moe-expert-prefetch-host",
+    "test-espa-expert-stream-host",
     "test-turn-branch-ledger-host",
 };
 

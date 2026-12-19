@@ -16,6 +16,7 @@ pub const metal_vm = @import("metal_vm/root.zig");
 pub const ue8m0_codec = @import("ue8m0_codec/root.zig");
 pub const tier_hud = @import("tier_hud/root.zig");
 pub const moe_expert_prefetch = @import("moe_expert_prefetch/root.zig");
+pub const espa_expert_stream = @import("espa_expert_stream/root.zig");
 pub const prefill_sched = @import("prefill_sched/root.zig");
 pub const fair_scheduler = @import("fair_scheduler/root.zig");
 pub const kv_compress_lossless = @import("kv_compress_lossless/root.zig");
@@ -178,6 +179,7 @@ test {
     _ = metal_vm;
     _ = ue8m0_codec;
     _ = moe_expert_prefetch;
+    _ = espa_expert_stream;
     _ = prefill_sched;
     _ = fair_scheduler;
     _ = rope_words;
