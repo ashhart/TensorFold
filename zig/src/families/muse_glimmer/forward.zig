@@ -81,7 +81,18 @@ pub fn encode(
         if (patched) sync(e);
     }
 
-    // 2. Transformer layers (3:1 sliding RoPE / full NoPE + gated attention + sandwich Gemma norms + SwiGLU)
+    // 2. Transformer layers (3:1 sliding RoPE / full NoPE + gated attention + sandwich Gemma norms + SwiGLU).
+    // Pre-attention Gemma RMSNorm for layer 0: sc.h -> sc.x (subsequent layers fuse post_norm_add + next pre_norm).
+    k.rmsNormGemma(e, sc.ref("h"), m.layers[0].input_norm, sc.ref("x"), .{
+        .D = H,
+        .rows = rows,
+        .x_stride = H,
+        .y_stride = H,
+        .eps = c.rms_norm_eps,
+    });
+    sync(e);
+
+    const dummy_tap = sc.ref("h");
     for (m.layers, 0..) |*lay, li| {
         const is_full = c.is_full[li];
         const kv_idx = c.layer_kv_idx[li];
@@ -91,21 +102,13 @@ pub fn encode(
         const ring_mask: u32 = if (is_full) 0 else (st.limits.ring_size - 1);
         const window: u32 = if (is_full) 0 else c.sliding_window;
 
-        // Pre-attention Gemma RMSNorm: sc.h -> sc.x
-        k.rmsNormGemma(e, sc.ref("h"), lay.input_norm, sc.ref("x"), .{
-            .D = H,
+        // Fused Q, K, V, Gate projections from sc.x (single dispatch for rows <= 32, 128x128 NAX for prefill)
+        k.qkvg(e, sc.ref("x"), lay.q_proj, lay.k_proj, lay.v_proj, lay.gate_proj, sc.ref("q"), sc.ref("k"), sc.ref("v"), sc.ref("g"), .{
+            .K = H,
+            .Q = Q,
+            .KV = KV,
             .rows = rows,
-            .x_stride = H,
-            .y_stride = H,
-            .eps = c.rms_norm_eps,
         });
-        sync(e);
-
-        // Q, K, V, Gate projections concurrently from sc.x
-        k.dense(e, sc.ref("x"), lay.q_proj, sc.ref("q"), false, .{ .K = H, .N = Q, .rows = rows, .x_stride = H, .y_stride = Q });
-        k.dense(e, sc.ref("x"), lay.k_proj, sc.ref("k"), false, .{ .K = H, .N = KV, .rows = rows, .x_stride = H, .y_stride = KV });
-        k.dense(e, sc.ref("x"), lay.v_proj, sc.ref("v"), false, .{ .K = H, .N = KV, .rows = rows, .x_stride = H, .y_stride = KV });
-        k.dense(e, sc.ref("x"), lay.gate_proj, sc.ref("g"), false, .{ .K = H, .N = Q, .rows = rows, .x_stride = H, .y_stride = Q });
         sync(e);
 
         // QK-norm + qk_scale on Q + RoPE (when theta > 0) + KV cache store
@@ -122,7 +125,10 @@ pub fn encode(
         });
         sync(e);
 
-        // Attention + fused sigmoid gate: NAX prefill for single-slot >16 rows, else fixed-split decode.
+        // Attention + fused sigmoid output gate:
+        // - Single-slot prefill (rows > 16): Metal 4 NAX 16:1 GQA FlashAttention.
+        // - Decode/verify: Position- and batch-invariant cyclic-tile Split-K NAX 16:1 GQA FlashDecoding
+        //   (splits=16 full, splits=8 sliding -> 0-ULP bit-exact drafted==plain at every position 0..1M).
         if (sc.single_slot and rows > 16) {
             k.attnPrefill(e, sc.ref("q"), k_cache, v_cache, sc.ref("mrows"), sc.ref("g"), sc.ref("attn_out"), .{
                 .rows = rows,
@@ -133,6 +139,46 @@ pub fn encode(
                 .ring_mask = ring_mask,
                 .window = window,
                 .splits = 1,
+                .sm_scale = sm_scale,
+            });
+        } else if (k.attn_decode_nax_split != null and c.n_heads == c.n_kv * 16 and c.head_dim == 128) {
+            const splits: u32 = if (is_full) round.max_splits else 8;
+            var row_off: usize = 0;
+            for (sc.segs[0..sc.seg_count]) |seg| {
+                const seg_part_slots: usize = row_off * @as(usize, c.n_heads) * @as(usize, splits);
+                k.attnDecodeNaxSplitOnly(
+                    e,
+                    sc.ref("q").at(row_off * @as(usize, Q) * 2),
+                    k_cache,
+                    v_cache,
+                    sc.ref("mrows").at(row_off * @sizeOf(kernels.RowMeta)),
+                    sc.ref("part_o").at(seg_part_slots * @as(usize, c.head_dim) * 4),
+                    sc.ref("part_m").at(seg_part_slots * 4),
+                    sc.ref("part_l").at(seg_part_slots * 4),
+                    .{
+                        .rows = seg.rows,
+                        .n_heads = c.n_heads,
+                        .n_kv = c.n_kv,
+                        .head_dim = c.head_dim,
+                        .kv_stride_slot = kv_stride,
+                        .ring_mask = ring_mask,
+                        .window = window,
+                        .splits = splits,
+                        .sm_scale = sm_scale,
+                    },
+                );
+                row_off += seg.rows;
+            }
+            sync(e);
+            k.attnReduceOnly(e, sc.ref("part_o"), sc.ref("part_m"), sc.ref("part_l"), sc.ref("g"), sc.ref("attn_out"), .{
+                .rows = rows,
+                .n_heads = c.n_heads,
+                .n_kv = c.n_kv,
+                .head_dim = c.head_dim,
+                .kv_stride_slot = kv_stride,
+                .ring_mask = ring_mask,
+                .window = window,
+                .splits = splits,
                 .sm_scale = sm_scale,
             });
         } else {
@@ -167,23 +213,17 @@ pub fn encode(
         k.dense(e, sc.ref("attn_out"), lay.o_proj, sc.ref("o"), false, .{ .K = Q, .N = H, .rows = rows, .x_stride = Q, .y_stride = H });
         sync(e);
 
-        // Post-attention Gemma RMSNorm (post_norm_eps) + residual add into sc.h
-        k.postNormAdd(e, sc.ref("h"), sc.ref("o"), lay.post_attn_norm, .{
+        // Fused post-attention Gemma RMSNorm + residual add into sc.h + pre-FFN Gemma RMSNorm -> sc.x
+        k.postNormAddPreNorm(e, sc.ref("h"), sc.ref("o"), lay.post_attn_norm, lay.pre_ffn_norm, sc.ref("x"), dummy_tap, .{
             .D = H,
             .rows = rows,
             .x_stride = H,
             .y_stride = H,
-            .eps = c.post_norm_eps,
-        });
-        sync(e);
-
-        // Pre-FFN Gemma RMSNorm: sc.h -> sc.x
-        k.rmsNormGemma(e, sc.ref("h"), lay.pre_ffn_norm, sc.ref("x"), .{
-            .D = H,
-            .rows = rows,
-            .x_stride = H,
-            .y_stride = H,
-            .eps = c.rms_norm_eps,
+            .post_eps = c.post_norm_eps,
+            .pre_eps = c.rms_norm_eps,
+            .ntaps = 0,
+            .tap_idx = 0xffffffff,
+            .pre_is_gemma = 1,
         });
         sync(e);
 
@@ -201,33 +241,58 @@ pub fn encode(
         k.dense(e, sc.ref("mlp_act"), lay.mlp_down, sc.ref("o"), false, .{ .K = I, .N = H, .rows = rows, .x_stride = I, .y_stride = H });
         sync(e);
 
-        // Post-FFN Gemma RMSNorm (post_norm_eps) + residual add into sc.h
-        k.postNormAdd(e, sc.ref("h"), sc.ref("o"), lay.post_ffn_norm, .{
-            .D = H,
-            .rows = rows,
-            .x_stride = H,
-            .y_stride = H,
-            .eps = c.post_norm_eps,
-        });
-        sync(e);
-
-        // Capture residual tap for DFlash-2 drafter if this layer is tapped.
-        if (opt.drafter) |dr| {
-            if (dr.c.tapIndexOf(li)) |tap_idx| {
-                dr.encodeTap(e, sc.ref("h"), rows, tap_idx);
-                sync(e);
+        // Fused post-FFN Gemma RMSNorm + residual add + optional DFlash-2 tap + next layer input_norm
+        const tap_idx: u32 = if (opt.drafter) |dr| (dr.c.tapIndexOf(li) orelse 0xffffffff) else 0xffffffff;
+        const tap_ref: kernels.Ref = if (opt.drafter) |dr| .{ .buf = dr.taps_buf } else dummy_tap;
+        const ntaps: u32 = if (opt.drafter) |dr| dr.c.ntaps else 0;
+        if (li + 1 < m.layers.len) {
+            k.postNormAddPreNorm(e, sc.ref("h"), sc.ref("o"), lay.post_ffn_norm, m.layers[li + 1].input_norm, sc.ref("x"), tap_ref, .{
+                .D = H,
+                .rows = rows,
+                .x_stride = H,
+                .y_stride = H,
+                .post_eps = c.post_norm_eps,
+                .pre_eps = c.rms_norm_eps,
+                .ntaps = ntaps,
+                .tap_idx = tap_idx,
+                .pre_is_gemma = 1,
+            });
+            sync(e);
+        } else if (opt.logits_rows == rows) {
+            // Fuse final layer post-FFN norm + add + optional DFlash-2 tap + final plain RMSNorm -> sc.x
+            k.postNormAddPreNorm(e, sc.ref("h"), sc.ref("o"), lay.post_ffn_norm, m.final_norm, sc.ref("x"), tap_ref, .{
+                .D = H,
+                .rows = rows,
+                .x_stride = H,
+                .y_stride = H,
+                .post_eps = c.post_norm_eps,
+                .pre_eps = c.rms_norm_eps,
+                .ntaps = ntaps,
+                .tap_idx = tap_idx,
+                .pre_is_gemma = 0,
+            });
+            sync(e);
+        } else {
+            k.postNormAdd(e, sc.ref("h"), sc.ref("o"), lay.post_ffn_norm, .{
+                .D = H,
+                .rows = rows,
+                .x_stride = H,
+                .y_stride = H,
+                .eps = c.post_norm_eps,
+            });
+            sync(e);
+            if (opt.drafter) |dr| {
+                if (dr.c.tapIndexOf(li)) |ti| {
+                    dr.encodeTap(e, sc.ref("h"), rows, ti);
+                    sync(e);
+                }
             }
         }
     }
 
-    // 2b. Update DFlash-2 drafter context KV cache from captured taps.
-    if (opt.drafter) |dr| {
-        dr.encodeContextUpdate(k, e, sc.ref("mrows"), rows);
-    }
-
-    // 3. Final plain RMSNorm (no +1 offset) + LM head + output_multiplier + tanh softcap + argmax
+    // 2b + 3. Final plain RMSNorm (if not already fused) + LM head + softcap/argmax, overlapped with DFlash-2 context update
     const lrows = opt.logits_rows;
-    if (lrows > 0) {
+    if (lrows > 0 and lrows != rows) {
         const first_row: usize = rows - lrows;
         const h_tail = sc.ref("h").at(first_row * H * 2);
         k.rmsNormPlain(e, h_tail, m.final_norm, sc.ref("x"), .{
@@ -238,7 +303,8 @@ pub fn encode(
             .eps = c.rms_norm_eps,
         });
         sync(e);
-
+    }
+    if (lrows > 0) {
         k.dense(e, sc.ref("x"), m.lm_head, sc.ref("logits"), true, .{
             .K = H,
             .N = c.vocab,
@@ -246,13 +312,20 @@ pub fn encode(
             .x_stride = H,
             .y_stride = c.vocab,
         });
-        sync(e);
-
+    }
+    if (opt.drafter) |dr| {
+        dr.encodeContextFc(k, e, rows);
+    }
+    if (lrows > 0 or opt.drafter != null) sync(e);
+    if (lrows > 0) {
         k.softcapArgmax(e, sc.ref("logits"), sc.ref("tokens"), .{
             .vocab = c.vocab,
             .rows = lrows,
             .out_mult = c.output_multiplier,
             .softcap = c.final_logit_softcapping,
         });
+    }
+    if (opt.drafter) |dr| {
+        dr.encodeContextKv(k, e, sc.ref("mrows"), rows);
     }
 }

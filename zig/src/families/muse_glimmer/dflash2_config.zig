@@ -170,6 +170,7 @@ pub const DfAttnArgs = extern struct {
     window: u32,
     ring_size: u32,
     ring_mask: u32,
+    splits: u32,
     sm_scale: f32,
 };
 pub const DfTopkP1Args = extern struct { vocab: u32, rows: u32, chunks: u32, out_mult: f32, softcap: f32 };
@@ -183,6 +184,8 @@ pub const DfPipelines = struct {
     conv_prep: mtl.Pipeline,
     conv_finish_add: mtl.Pipeline,
     attn: mtl.Pipeline,
+    attn_nax: ?mtl.Pipeline = null,
+    attn_reduce: ?mtl.Pipeline = null,
     softcap_topk_p1: mtl.Pipeline,
     topk_p2: mtl.Pipeline,
     walk: mtl.Pipeline,
@@ -190,12 +193,15 @@ pub const DfPipelines = struct {
     q8_nax_bf16: ?mtl.Pipeline = null,
     q8_nax_f32: ?mtl.Pipeline = null,
     q8_nax_gu_swiglu: ?mtl.Pipeline = null,
+    q4_quant: ?mtl.Pipeline = null,
+    q4_nax_f32: ?mtl.Pipeline = null,
 
     fn optPipe(dev: mtl.Device, lib: mtl.Library, name: []const u8) ?mtl.Pipeline {
         return mtl.Pipeline.init(dev, lib, name, false) catch null;
     }
 
     pub fn init(dev: mtl.Device, lib: mtl.Library) !DfPipelines {
+        const use_nax = dev.tensorUnits();
         return .{
             .tap = try mtl.Pipeline.init(dev, lib, "mg_df_tap", false),
             .block_embed = try mtl.Pipeline.init(dev, lib, "mg_df_block_embed", false),
@@ -203,13 +209,17 @@ pub const DfPipelines = struct {
             .conv_prep = try mtl.Pipeline.init(dev, lib, "mg_df_conv_prep", false),
             .conv_finish_add = try mtl.Pipeline.init(dev, lib, "mg_df_conv_finish_add", false),
             .attn = try mtl.Pipeline.init(dev, lib, "mg_df_attn", false),
+            .attn_nax = if (use_nax) optPipe(dev, lib, "mg_df_attn_nax") else null,
+            .attn_reduce = if (use_nax) optPipe(dev, lib, "mg_df_attn_reduce") else null,
             .softcap_topk_p1 = try mtl.Pipeline.init(dev, lib, "mg_df_softcap_topk_p1", false),
             .topk_p2 = try mtl.Pipeline.init(dev, lib, "mg_df_topk_p2", false),
             .walk = try mtl.Pipeline.init(dev, lib, "mg_df_walk", false),
-            .q8_quant = if (dev.tensorUnits()) optPipe(dev, lib, "mg_q8g64_quant_packed") else null,
-            .q8_nax_bf16 = if (dev.tensorUnits()) optPipe(dev, lib, "mg_q8g64_nax_ks4_bf16") else null,
-            .q8_nax_f32 = if (dev.tensorUnits()) optPipe(dev, lib, "mg_q8g64_nax_ks4_f32") else null,
-            .q8_nax_gu_swiglu = if (dev.tensorUnits()) optPipe(dev, lib, "mg_q8g64_nax_ks4_gu_swiglu") else null,
+            .q8_quant = if (use_nax) optPipe(dev, lib, "mg_q8g64_quant_packed") else null,
+            .q8_nax_bf16 = if (use_nax) optPipe(dev, lib, "mg_q8g64_nax_ks8_bf16") else null,
+            .q8_nax_f32 = if (use_nax) optPipe(dev, lib, "mg_q8g64_nax_ks8_f32") else null,
+            .q8_nax_gu_swiglu = if (use_nax) optPipe(dev, lib, "mg_q8g64_nax_ks8_gu_swiglu") else null,
+            .q4_quant = if (use_nax) optPipe(dev, lib, "mg_q4g64_quant_packed") else null,
+            .q4_nax_f32 = if (use_nax) optPipe(dev, lib, "mg_q4g64_nax_ks8_f32") else null,
         };
     }
 
@@ -220,6 +230,8 @@ pub const DfPipelines = struct {
         p.conv_prep.deinit();
         p.conv_finish_add.deinit();
         p.attn.deinit();
+        if (p.attn_nax) |an| an.deinit();
+        if (p.attn_reduce) |ar| ar.deinit();
         p.softcap_topk_p1.deinit();
         p.topk_p2.deinit();
         p.walk.deinit();
@@ -227,6 +239,8 @@ pub const DfPipelines = struct {
         if (p.q8_nax_bf16) |q| q.deinit();
         if (p.q8_nax_f32) |q| q.deinit();
         if (p.q8_nax_gu_swiglu) |q| q.deinit();
+        if (p.q4_quant) |q| q.deinit();
+        if (p.q4_nax_f32) |q| q.deinit();
     }
 };
 
