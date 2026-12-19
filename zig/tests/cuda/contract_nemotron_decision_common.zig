@@ -84,7 +84,7 @@ pub fn rbf(x: f32) f32 {
     return gm.rbf(x);
 }
 
-/// A block of 256 threads' fp32 values as tf_common::block_sum_serial sums them: butterflies, then 0 plus each warp.
+/// 256-thread fp32 block sum matching tf_common::block_sum_serial: butterflies, then warp 0 plus each warp.
 pub fn blockSum(v: *[threads]f32) f32 {
     var o: usize = 16;
     while (o > 0) : (o >>= 1) {
