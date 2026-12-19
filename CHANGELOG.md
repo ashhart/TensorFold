@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add silicon-ceiling roofline calculator, compute-aware cold-load telemetry, and exactness-sealed HUD formatting (#10140)
+
 - vulkan_tf: add pure-Zig Vulkan 1.3 Myelin Day-0 auto-onboarding and 0-ULP SPIR-V self-tuner (#10481)
 
 - Metal Inkling 2 EXL3: share `runtime_conv` and collapse register epilogue helpers cleanly (#10454)
