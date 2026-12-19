@@ -310,7 +310,7 @@ pub fn isTitleRequest(messages: Value, has_tools: bool) bool {
     if (has_tools or messages != .array or messages.array.len == 0) return false;
     const first = messages.array[0];
     const role = first.get("role") orelse return false;
-    if (role != .string or !std.mem.eql(u8, role.string, "system")) return false;
+    if (role != .string or (!std.mem.eql(u8, role.string, "system") and !std.mem.eql(u8, role.string, "developer"))) return false;
     var size: usize = 0;
     for (messages.array) |m| {
         const c = m.get("content");
