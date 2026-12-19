@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ernie5_5(cuda): fold gathered VHA sum and HCA inverse RoPE into prompt output kernels (#10543, carries #10511, thanks @Bizuayeu)
+
 - cuda(myelin): own recorded NVRTC options in OptionRecorder instead of storing dangling stack slices (#10595)
 
 - server: fix speech-edit OOB crash, DoS amplifications, and grammar nesting bypasses (#10596)
