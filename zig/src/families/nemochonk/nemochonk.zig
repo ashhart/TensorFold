@@ -31,4 +31,5 @@ test {
     _ = dflash2_probs;
     _ = dflash2;
     _ = @import("dflash2_test.zig");
+    _ = @import("backend_test.zig");
 }
