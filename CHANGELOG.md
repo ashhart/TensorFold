@@ -4,6 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mlx_tf: eliminate tokenizer and tool-call hot-loop allocations and harden ReleaseFast bounds (#10587)
 - core(prefix_tree_cow): add tenant-isolated copy-on-write prefix KV page tree and content-addressed block dedup (#10562)
 
 - core(pack_integrity): local Ed25519 release attestation and recipe pack-pin verifier (#10561)
