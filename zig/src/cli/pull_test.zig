@@ -447,3 +447,105 @@ test "pull refuses cache mutation while rm holds the cache directory" {
     try std.testing.expect(std.mem.indexOf(u8, err.written(), "Busy") != null);
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(io, try std.fs.path.join(a, &.{ root, "models--Org--Flash" }), .{}));
 }
+
+const ParamsHub = struct {
+    fake: FakeHub,
+    params_body: []const u8,
+    params_oid: [40]u8,
+    tekken_body: []const u8 = "{}",
+    tekken_oid: [40]u8,
+    bulk_requests: std.atomic.Value(u32) = .init(0),
+
+    const sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2";
+    const prefix = "/Org/NemoParams/resolve/" ++ sha ++ "/";
+
+    fn route(fake: *FakeHub, conn: std.Io.net.Stream, head: []const u8) ?bool {
+        const self: *ParamsHub = @fieldParentPtr("fake", fake);
+        var fields = std.mem.tokenizeScalar(u8, head, ' ');
+        _ = fields.next();
+        const path = fields.next() orelse return false;
+        if (std.mem.eql(u8, path, "/api/models/Org/NemoParams/revision/main")) {
+            fake.respond(conn, "{\"sha\":\"" ++ sha ++ "\"}");
+            return true;
+        }
+        if (std.mem.startsWith(u8, path, "/api/models/Org/NemoParams/tree/" ++ sha ++ "?")) {
+            var buf: [1024]u8 = undefined;
+            fake.respond(conn, std.fmt.bufPrint(&buf,
+                \\[
+                \\  {{"type":"file","path":"params.json","size":{d},"oid":"{s}"}},
+                \\  {{"type":"file","path":"tekken.json","size":{d},"oid":"{s}"}},
+                \\  {{"type":"file","path":"consolidated-00001.safetensors","size":{d},"lfs":{{"oid":"{s}"}}}}
+                \\]
+            , .{
+                self.params_body.len, self.params_oid,
+                self.tekken_body.len, self.tekken_oid,
+                fake.weights.len,     fake.weights_sha_hex,
+            }) catch return false);
+            return true;
+        }
+        if (std.mem.eql(u8, path, prefix ++ "params.json")) {
+            fake.respond(conn, self.params_body);
+            return true;
+        }
+        if (std.mem.eql(u8, path, prefix ++ "tekken.json")) {
+            fake.respond(conn, self.tekken_body);
+            return true;
+        }
+        if (std.mem.startsWith(u8, path, prefix)) {
+            _ = self.bulk_requests.fetchAdd(1, .monotonic);
+            fake.respond(conn, fake.weights);
+            return true;
+        }
+        return null;
+    }
+};
+
+test "pull admits raw Mistral 5 params.json checkpoints without config.json and refuses non-Mistral params.json" {
+    var client_io: TestClient = undefined;
+    client_io.init();
+    defer client_io.deinit();
+    var arena = std.heap.ArenaAllocator.init(client_io.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = client_io.io();
+
+    const hub = @import("hub.zig");
+    const m5_params = "{\"dim\":4096,\"hybrid_layer_pattern\":\"M-M*E\",\"gdp\":{\"n_qk_heads\":32}}";
+    const has_m5 = hub.family("mistral_large5") != null;
+    const cases = [_]struct { body: []const u8, conv: bool = false, ok: bool, expect_err: ?[]const u8 }{
+        .{ .body = m5_params, .ok = has_m5, .expect_err = if (has_m5) null else "model_type mistral_large5" },
+        .{ .body = m5_params, .conv = true, .ok = true, .expect_err = null },
+        .{ .body = "{\"dim\":4096}", .ok = false, .expect_err = "not a supported Mistral 5" },
+        .{ .body = "not-json", .ok = false, .expect_err = "params.json must be a JSON object" },
+    };
+    for (cases, 0..) |case, i| {
+        const root = try std.fmt.allocPrint(a, ".tf-pull-params-{d}-{d}", .{ std.Io.Clock.awake.now(io).toNanoseconds(), i });
+        defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
+        var server: ParamsHub = .{
+            .fake = FakeHub.open() catch return error.SkipZigTest,
+            .params_body = case.body,
+            .params_oid = FakeHub.gitHex(case.body),
+            .tekken_oid = FakeHub.gitHex("{}"),
+        };
+        server.fake.route = ParamsHub.route;
+        server.fake.start();
+        defer server.fake.stopServer();
+        const env = try testEnv(a, try server.fake.endpoint(a));
+        var out: std.Io.Writer.Allocating = .init(a);
+        var err_out: std.Io.Writer.Allocating = .init(a);
+        const rc = if (case.conv)
+            try pull.runForConversion(a, io, &out.writer, &err_out.writer, &env, root, "Org/NemoParams")
+        else
+            try pull.run(a, io, &out.writer, &err_out.writer, &env, root, "Org/NemoParams");
+        if (case.ok) {
+            try std.testing.expectEqual(@as(u8, 0), rc);
+            try std.testing.expect(std.mem.indexOf(u8, out.written(), "mistral_large5") != null);
+            const snap_params = try std.fs.path.join(a, &.{ root, "models--Org--NemoParams/snapshots/" ++ ParamsHub.sha ++ "/params.json" });
+            try std.Io.Dir.cwd().access(io, snap_params, .{});
+        } else {
+            try std.testing.expectEqual(@as(u8, 1), rc);
+            try std.testing.expect(std.mem.indexOf(u8, err_out.written(), case.expect_err.?) != null);
+            try std.testing.expectEqual(@as(u32, 0), server.bulk_requests.load(.monotonic));
+        }
+    }
+}
