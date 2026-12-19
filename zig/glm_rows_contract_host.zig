@@ -493,3 +493,31 @@ test "GLM window contract: qmv and qmvp entries share one template across all 15
     try std.testing.expectEqual(@as(usize, 12), qmv_count);
     try std.testing.expectEqual(@as(usize, 3), qmvp_count);
 }
+
+test "GLM window contract: moe_gateup and moe_down entries share two templates across all 6 shapes" {
+    var gateup_count: usize = 0;
+    var down_count: usize = 0;
+    for (sources.glm.all, 0..) |kernel, i| {
+        const is_gu = std.mem.startsWith(u8, kernel.key, "moe_gateup_");
+        const is_dn = std.mem.startsWith(u8, kernel.key, "moe_down_");
+        if (!is_gu and !is_dn) continue;
+        if (is_gu) gateup_count += 1 else down_count += 1;
+        try std.testing.expectEqual(@as(usize, 1), kernel.functions.len);
+        const fn_name = kernel.functions[0];
+        for (sources.glm.all[i + 1 ..]) |other| {
+            try std.testing.expect(!std.mem.eql(u8, fn_name, other.functions[0]));
+        }
+        var needle_buf: [256]u8 = undefined;
+        const host_needle = try std.fmt.bufPrint(&needle_buf, "[[host_name(\"{s}\")]]", .{fn_name});
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, kernel.source, host_needle));
+        if (is_gu) {
+            try std.testing.expect(std.mem.indexOf(u8, kernel.source, "[[kernel]] void tf_glm5_fused_moe_gateup(") != null);
+        } else {
+            try std.testing.expect(std.mem.indexOf(u8, kernel.source, "SLB, typename OUT_T>") != null);
+            const out_needle = if (std.mem.eql(u8, kernel.key, "moe_down_2h")) ", 8, float>)" else ", 8, bfloat16_t>)";
+            try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, kernel.source, out_needle));
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 3), gateup_count);
+    try std.testing.expectEqual(@as(usize, 3), down_count);
+}
