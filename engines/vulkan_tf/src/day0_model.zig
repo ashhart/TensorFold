@@ -105,6 +105,9 @@ pub const Day0Config = struct {
     q_norm_full: bool = false,
     norm_layout: NormLayout = .pre_norm,
     norm_add_one: bool = false,
+    final_norm_plain: bool = false,
+    embed_rms_norm: bool = false,
+    weightless_qk_norm: bool = false,
     is_layernorm: bool = false,
     scale_embeddings: f32 = 1.0,
     residual_scale: f32 = 1.0,
@@ -128,6 +131,7 @@ pub const Day0Config = struct {
 
     pub fn effectiveAttnScale(c: Day0Config) f32 {
         if (c.attn_scale > 0.0) return c.attn_scale;
+        if (c.weightless_qk_norm) return 1.0 / @sqrt(@as(f32, @floatFromInt(c.head_dim)));
         return c.qk_scale_factor / @sqrt(@as(f32, @floatFromInt(c.head_dim)));
     }
 
@@ -164,6 +168,7 @@ pub const Day0Pipelines = struct {
     logit_post: gpu.Pipeline = .{},
     argmax: gpu.Pipeline = .{},
     gemv_scalar_fallback: gpu.Pipeline = .{},
+    final_norm_plain: ?gpu.Pipeline = null,
     gdn_conv: ?gpu.Pipeline = null,
     gdn_step: ?gpu.Pipeline = null,
     gdn_norm_gate: ?gpu.Pipeline = null,
@@ -196,6 +201,7 @@ pub const Day0Pipelines = struct {
         ctx.destroyPipeline(self.logit_post);
         ctx.destroyPipeline(self.argmax);
         ctx.destroyPipeline(self.gemv_scalar_fallback);
+        if (self.final_norm_plain) |p| ctx.destroyPipeline(p);
         if (self.gdn_conv) |p| ctx.destroyPipeline(p);
         if (self.gdn_step) |p| ctx.destroyPipeline(p);
         if (self.gdn_norm_gate) |p| ctx.destroyPipeline(p);
@@ -215,8 +221,14 @@ pub const Day0KvCache = struct {
     pos: u32 = 0,
 
     pub fn init(ctx: *gpu.Context, cfg: Day0Config, capacity: u32) !Day0KvCache {
-        const layer_bytes = @as(usize, cfg.kv_heads) * capacity * cfg.head_dim * cfg.kv_dtype.elemBytes();
-        const total_kv = @max(@as(usize, 64), layer_bytes * @max(cfg.attn_layers, 1));
+        const heads_cap = std.math.mul(usize, cfg.kv_heads, capacity) catch return error.OutOfDeviceMemory;
+        const elems = std.math.mul(usize, heads_cap, cfg.head_dim) catch return error.OutOfDeviceMemory;
+        const layer_bytes = std.math.mul(usize, elems, cfg.kv_dtype.elemBytes()) catch return error.OutOfDeviceMemory;
+        const raw_total = std.math.mul(usize, layer_bytes, @max(cfg.attn_layers, 1)) catch return error.OutOfDeviceMemory;
+        const total_kv = @max(@as(usize, 64), raw_total);
+        const both_kv = std.math.mul(usize, total_kv, 2) catch return error.OutOfDeviceMemory;
+        const heap = gpu.deviceLocalHeapBytes(&ctx.mem_props);
+        if (heap > 0 and ctx.device_bytes_allocated +| both_kv > heap) return error.OutOfDeviceMemory;
         const kb = try ctx.allocDeviceBuffer(total_kv);
         errdefer ctx.freeBuffer(kb);
         const vb = try ctx.allocDeviceBuffer(total_kv);
