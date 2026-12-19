@@ -300,3 +300,200 @@ test "queued cache: progress image warm policy belongs to the target through wra
     const unchanged = try run(true, false, .{ .image = true, .warm_images = true });
     try t.expectEqual(@as(usize, 1), unchanged.warm_chunks);
 }
+
+const SizedSnaps = struct {
+    const State = struct { at: u32 };
+    gpa: std.mem.Allocator,
+    live: usize = 0,
+    mtp_overhead: u64 = 64,
+    base: u64 = 640,
+    fn of(ptr: *anyopaque) *SizedSnaps {
+        return @ptrCast(@alignCast(ptr));
+    }
+    fn snapshots(s: *SizedSnaps) pc.Snapshots {
+        return .{ .ptr = s, .vtable = &.{ .bytes = bytes, .save = save, .restore = restore, .drop = drop, .charged = charged } };
+    }
+    fn bytes(ptr: *anyopaque, _: u32) u64 {
+        const s = of(ptr);
+        return s.base + s.mtp_overhead;
+    }
+    fn save(ptr: *anyopaque, _: ?*anyopaque, at: u32) !pc.Saved {
+        const s = of(ptr);
+        const st = try s.gpa.create(State);
+        st.* = .{ .at = at };
+        s.live += 1;
+        return st;
+    }
+    fn restore(_: *anyopaque, _: ?*anyopaque, _: pc.Saved) !void {}
+    fn drop(ptr: *anyopaque, saved: pc.Saved) void {
+        const s = of(ptr);
+        const st: *State = @ptrCast(@alignCast(saved));
+        s.gpa.destroy(st);
+        s.live -= 1;
+    }
+    fn charged(ptr: *anyopaque, saved: pc.Saved) u64 {
+        const s = of(ptr);
+        const st: *const State = @ptrCast(@alignCast(saved));
+        return if (st.at <= 20) s.base + s.mtp_overhead else s.base;
+    }
+};
+
+fn seedEntry(store: *pc.Store, tokens: []const u32, born: u32, at: u32) !*pc.Entry {
+    try t.expect(store.keepBorn(tokens, born, at, null, &.{}, &.{}));
+    for (store.entries.items) |e| if (!e.expired and e.at == at and std.mem.eql(u32, e.tokens, tokens[0..at])) return e;
+    return error.SeedEntryMissing;
+}
+
+const WarmArrivalBackend = struct {
+    host: *api.LaneHost,
+    fg_job: ?*api.LaneHost.Job = null,
+    warm2_job: ?*api.LaneHost.Job = null,
+    fn of(ptr: *anyopaque) *WarmArrivalBackend {
+        return @ptrCast(@alignCast(ptr));
+    }
+    fn backend(self: *WarmArrivalBackend) lanes.backend.Backend {
+        return .{ .ptr = self, .vtable = &.{ .prefill = prefill, .first = first, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .release = release } };
+    }
+    fn prefill(ptr: *anyopaque, s: *lanes.Stream) !void {
+        const self = of(ptr);
+        s.cached = s.reuse.at;
+        if (self.fg_job) |j| {
+            self.host.lock();
+            defer self.host.unlock();
+            try self.host.queued.append(a, j);
+            if (self.warm2_job) |w2| try self.host.queued.append(a, w2);
+        }
+    }
+    fn first(_: *anyopaque, _: *lanes.Stream, _: u64) !u64 {
+        return 1;
+    }
+    fn queue(_: *anyopaque, _: *lanes.Stream, _: lanes.backend.Feed, _: u64) !u64 {
+        return 1;
+    }
+    fn read(_: *anyopaque, _: u64) !u32 {
+        return 1;
+    }
+    fn verify(_: *anyopaque, _: []const lanes.backend.Window, _: []lanes.backend.Verified) !void {}
+    fn keep(_: *anyopaque, _: []const lanes.backend.Window, _: []const []const u32) !void {}
+    fn draft(_: *anyopaque, _: []const lanes.backend.DraftRequest) !void {}
+    fn release(_: *anyopaque, _: *lanes.Stream) void {}
+};
+
+fn noopEvent(_: *anyopaque, _: api.Id, _: *const api.Event) void {}
+
+test "queued cache: warm end preserves pre-reply anchor for queued and idle resends across thinking modes" {
+    const warm_mod = @import("lane_host_warm.zig");
+    const Mode = enum { queued_off, queued_on, idle_off, idle_on };
+    for ([_]Mode{ .queued_off, .queued_on, .idle_off, .idle_on }) |mode| {
+        const stripped = mode == .queued_on or mode == .idle_on;
+        const with_queued = mode == .queued_off or mode == .queued_on;
+        var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+        defer cfg.deinit(a);
+        var host: api.LaneHost = undefined;
+        var wb: WarmArrivalBackend = .{ .host = &host };
+        var clock: lanes.fake.FixedClock = .{};
+        var core = lanes.Engine.init(a, &cfg, wb.backend(), clock.clock());
+        defer core.deinit();
+        var snaps: SizedSnaps = .{ .gpa = a };
+        var store = pc.Store.init(a, snaps.snapshots(), .{ .lookahead = 0, .chunk = 16, .min_prompt = 0, .warm = .on }, 2048);
+        defer store.deinit();
+        host = api.LaneHost.init(a, t.io, &core, .{ .lanes = 2, .warm_turns = true, .prompt_cache = true });
+        host.cache = &store;
+        defer host.queued.deinit(a);
+        defer host.admitted.deinit(a);
+
+        // Prompt (22 tokens, history mark 20), reply-end (25), yielded warm chunk (28), full warm end (29).
+        var fg_words: [22]u32 = undefined;
+        var reply_words: [26]u32 = undefined;
+        var warm_words: [29]u32 = undefined;
+        for (&fg_words, 0..) |*w, i| w.* = @intCast(10 + i);
+        @memcpy(reply_words[0..22], &fg_words);
+        for (reply_words[22..], 0..) |*w, i| w.* = @intCast(500 + i);
+        @memcpy(warm_words[0..20], fg_words[0..20]);
+        if (stripped) {
+            for (warm_words[20..], 0..) |*w, i| w.* = @intCast(700 + i);
+        } else {
+            @memcpy(warm_words[20..26], reply_words[20..26]);
+            for (warm_words[26..], 0..) |*w, i| w.* = @intCast(800 + i);
+        }
+
+        // Seed 3 compacted states: pre-reply 20 (oldest), reply-end 25, and yielded warm 28.
+        const pre = try seedEntry(&store, &fg_words, 22, 20);
+        const rep = try seedEntry(&store, &reply_words, 22, 25);
+        _ = try seedEntry(&store, &warm_words, 22, 28);
+        pre.borrowers += 1;
+        store.resumed(pre, &fg_words, true);
+        _ = store.keepBorn(&reply_words, 22, 25, null, &.{}, &.{});
+        try t.expect(pre.used < rep.used);
+        try t.expectEqual(@as(usize, 3), store.entries.items.len);
+
+        const fg_req: api.Request = .{ .prompt = &fg_words, .max_tokens = 4, .history_len = 20 };
+        const warm_req: api.Request = .{ .prompt = &warm_words, .max_tokens = 0, .background = true, .history_len = warm_words.len, .born = 22 };
+        var fg_job: api.LaneHost.Job = .{ .host = &host, .id = 2, .request = &fg_req, .sink = .{ .ctx = &host, .event = noopEvent } };
+        var warm2_job: api.LaneHost.Job = .{ .host = &host, .id = 3, .request = &warm_req, .sink = .{ .ctx = &host, .event = noopEvent } };
+        const warm_job = try a.create(api.LaneHost.Job);
+        warm_job.* = .{ .host = &host, .id = 1, .request = &warm_req, .sink = .{ .ctx = &host, .event = noopEvent } };
+        try host.admitted.append(a, warm_job);
+        if (with_queued) {
+            wb.fg_job = &fg_job;
+            wb.warm2_job = &warm2_job;
+        }
+
+        // Open warm stream through production LaneHost.setup (resumes yielded 28), then run warm_mod.pass.
+        const began = host.setup(warm_job) orelse return error.WarmSetupFailed;
+        try t.expectEqual(@as(u32, 28), warm_job.stream.reuse.at);
+        try t.expect(warm_mod.pass(&host, warm_job, began));
+
+        // The pre-reply anchor at 20 must survive so the follow-up resend never degrades to cold ends_inside.
+        const hit = store.find(&fg_words, &.{}, &.{}) orelse return error.PreReplyAnchorEvicted;
+        try t.expectEqual(@as(u32, 20), hit.at);
+        var probe: [30]u32 = undefined;
+        @memcpy(probe[0..29], &warm_words);
+        probe[29] = 999;
+        try t.expectEqual(@as(u32, 29), (store.find(&probe, &.{}, &.{}) orelse return error.WarmEndMissing).at);
+        try t.expect(store.held <= store.budget);
+    }
+}
+
+test "queued cache: warm end without post-reply intermediates still yields its own history before other conversations" {
+    const warm_mod = @import("lane_host_warm.zig");
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(a);
+    var host: api.LaneHost = undefined;
+    var wb: WarmArrivalBackend = .{ .host = &host };
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(a, &cfg, wb.backend(), clock.clock());
+    defer core.deinit();
+    var snaps: SizedSnaps = .{ .gpa = a };
+    var store = pc.Store.init(a, snaps.snapshots(), .{ .lookahead = 0, .chunk = 16, .min_prompt = 0, .warm = .on }, 2048);
+    defer store.deinit();
+    host = api.LaneHost.init(a, t.io, &core, .{ .lanes = 2, .warm_turns = true, .prompt_cache = true });
+    host.cache = &store;
+    defer host.queued.deinit(a);
+    defer host.admitted.deinit(a);
+
+    var other_words: [22]u32 = undefined;
+    var fg_words: [22]u32 = undefined;
+    var warm_words: [29]u32 = undefined;
+    for (&other_words, 0..) |*w, i| w.* = @intCast(300 + i);
+    for (&fg_words, 0..) |*w, i| w.* = @intCast(10 + i);
+    @memcpy(warm_words[0..20], fg_words[0..20]);
+    for (warm_words[20..], 0..) |*w, i| w.* = @intCast(800 + i);
+
+    // Budget holds two 704-byte pre-reply entries; seed other + pre-reply (1408) with no post-reply state.
+    _ = try seedEntry(&store, &other_words, 22, 20);
+    _ = try seedEntry(&store, &fg_words, 22, 20);
+    store.budget = 1408;
+
+    const warm_req: api.Request = .{ .prompt = &warm_words, .max_tokens = 0, .background = true, .history_len = warm_words.len, .born = 22 };
+    const warm_job = try a.create(api.LaneHost.Job);
+    warm_job.* = .{ .host = &host, .id = 1, .request = &warm_req, .sink = .{ .ctx = &host, .event = noopEvent } };
+    try host.admitted.append(a, warm_job);
+
+    const began = host.setup(warm_job) orelse return error.WarmSetupFailed;
+    try t.expect(warm_mod.pass(&host, warm_job, began));
+    // With no post-reply intermediate to reclaim, warm_end evicts its own pre-reply history, keeping other alive.
+    try t.expect(store.find(&other_words, &.{}, &.{}) != null);
+    try t.expect(store.find(&fg_words, &.{}, &.{}) == null);
+    try t.expect(store.held <= store.budget);
+}

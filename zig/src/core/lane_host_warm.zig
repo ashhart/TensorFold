@@ -33,22 +33,29 @@ pub fn pass(h: *LaneHost, job: *Job, began: i96) bool {
     };
     observed.rows_to = job.request.prompt.len;
     h.prefilled(job, began);
-    if (job.promptStore()) |store| {
+    if (job.promptStore()) |store| if (keepsEnd(store, job)) {
         const previous_remote = store.keep_remote;
         store.keep_remote = job.stream.reuse.remote and !job.stream.reuse_failed;
         defer store.keep_remote = previous_remote;
-        const previous_salt = store.salt;
-        store.salt = job.request.cacheSalt();
-        defer store.salt = previous_salt;
-        if (job.request_gen == 0) {
-            store.next_request += 1;
-            job.request_gen = store.next_request | (if (job.request.isWarmContinuation()) Store.continuation_bit else 0);
+        const previous_spliced = store.keep_spliced;
+        store.keep_spliced = job.stream.reuse.spliced and !job.stream.reuse_failed;
+        defer store.keep_spliced = previous_spliced;
+        if (job.request.scope == 0) {
+            @import("lane_cache_queue.zig").keepWarm(h, job, &job.stream, @intCast(job.request.prompt.len));
+        } else {
+            const previous_salt = store.salt;
+            store.salt = job.request.cacheSalt();
+            defer store.salt = previous_salt;
+            if (job.request_gen == 0) {
+                store.next_request += 1;
+                job.request_gen = store.next_request | (if (job.request.isWarmContinuation()) Store.continuation_bit else 0);
+            }
+            const previous_gen = store.request_gen;
+            store.request_gen = job.request_gen;
+            defer store.request_gen = previous_gen;
+            _ = store.keepBornFrame(job.cacheKey(), job.request.bornLen(), @intCast(job.request.prompt.len), &job.stream, job.request.chunks, h.spans(job.request), job.request.images, job.frame);
         }
-        const previous_gen = store.request_gen;
-        store.request_gen = job.request_gen;
-        defer store.request_gen = previous_gen;
-        _ = if (keepsEnd(store, job)) store.keepBornFrame(job.cacheKey(), job.request.bornLen(), @intCast(job.request.prompt.len), &job.stream, job.request.chunks, h.spans(job.request), job.request.images, job.frame) else false;
-    }
+    };
     be.release(&job.stream);
     h.remove(job);
     h.finish(job, .length, "");

@@ -86,7 +86,12 @@ pub fn lookup(h: *LaneHost, job: *Job) !pc.Lookup {
 
 /// Complete a promised keep without spending room another admitted pass has already claimed.
 pub fn keep(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32) void {
-    keepAt(h, job, stream, at, false, false);
+    keepAt(h, job, stream, at, false, false, false);
+}
+
+/// Keep a completed warm pass's end under queue protection and same-turn pre-reply anchor preservation.
+pub fn keepWarm(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32) void {
+    keepAt(h, job, stream, at, false, false, true);
 }
 
 /// A cancelled pass releases its unused promise; a warm pass can also hand its prefix to a queued follow-up.
@@ -101,7 +106,7 @@ pub fn interrupted(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32) void {
         h.unlock();
     }
     job.cache_promise = .{};
-    keepAt(h, job, stream, at, true, handoff);
+    keepAt(h, job, stream, at, true, handoff, false);
 }
 
 fn takesPrefix(h: *const LaneHost, current: *const Job, next: *const Job, at: u32) bool {
@@ -118,7 +123,7 @@ fn takesPrefix(h: *const LaneHost, current: *const Job, next: *const Job, at: u3
     return store.wouldServe(next.cacheKey(), r.chunks, h.spans(r), current.cacheKey(), h.spans(current.request), at);
 }
 
-fn keepAt(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32, cancelled: bool, handoff: bool) void {
+fn keepAt(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32, cancelled: bool, handoff: bool, warm_end: bool) void {
     const store = h.cache orelse return;
     if (store.confidential_keep and job.request.keep_s == 0) return; // opt-in only: it asked no keep
     const previous_salt = store.salt;
@@ -144,7 +149,7 @@ fn keepAt(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32, cancelled: bool,
     const keep_others = store.keep_others;
     store.keep_others = keep_others or handoff;
     defer store.keep_others = keep_others;
-    const planned = cancelled or handoff or std.mem.indexOfScalar(u32, job.marks, at) != null;
+    const planned = cancelled or handoff or warm_end or std.mem.indexOfScalar(u32, job.marks, at) != null;
     if (cancelled) {
         const bytes = store.family.vtable.bytes(store.family.ptr, at);
         const can = reserve.evictable(store, null, job.cacheKey());
@@ -169,12 +174,85 @@ fn keepAt(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32, cancelled: bool,
         return;
     };
     defer media.release(h.gpa, query, job.request.audios);
+    const pin = if ((warm_end or cancelled) and job.request.isWarmContinuation())
+        findWarmPreReplyAnchor(store, job.cacheKey(), job.request.bornLen(), at, h.spans(job.request), query, job.frame, snapshot.promised)
+    else
+        null;
+    if (pin) |e| e.borrowers += 1;
+    defer if (pin) |e| {
+        e.borrowers -= 1;
+    };
     _ = store.keepBornFrame(job.cacheKey(), job.request.bornLen(), at, stream, job.request.chunks, h.spans(job.request), query, job.frame);
     if (store.confidential_keep) store.confine(serials, job.request.keep_s);
     if (!planned) return;
     job.cache_promise.bytes -|= store.held -| held;
     job.cache_promise.slots -|= store.entries.items.len -| slots;
     if (job.marks.len == 0 or at >= job.marks[job.marks.len - 1]) job.cache_promise = .{};
+}
+
+/// Pin a warm continuation's pre-reply anchor when superseded same-turn post-reply entries already fit `at`.
+fn findWarmPreReplyAnchor(
+    store: *pc.Store,
+    keyed: []const u32,
+    born: u32,
+    at: u32,
+    spans: []const @import("cache_modes.zig").Span,
+    query: []const @import("lanes").stream.Image,
+    frame: u32,
+    promised: reserve.Room,
+) ?*pc.Entry {
+    if (born == 0 or born >= at or at > keyed.len) return null;
+    const modes = @import("cache_modes.zig");
+    const cache_images = @import("cache_images.zig");
+    const prev_q, const prev_f = .{ store.image_query, store.image_frame };
+    store.image_query, store.image_frame = .{ query, frame };
+    defer {
+        store.image_query, store.image_frame = .{ prev_q, prev_f };
+    }
+    var anchor: ?*pc.Entry = null;
+    for (store.entries.items) |e| {
+        if (e.expired or e.salt != store.salt or e.at == 0 or e.at >= born) continue;
+        if (e.tokens.len > born or !std.mem.eql(u32, keyed[0..e.tokens.len], e.tokens)) continue;
+        if (!modes.equal(e.decode_spans, spans, e.at) or !cache_images.matches(store, e)) continue;
+        if (anchor == null or e.at > anchor.?.at or (e.at == anchor.?.at and e.born == born and anchor.?.born != born)) anchor = e;
+    }
+    const kept = anchor orelse return null;
+    const policy = @import("prompt_cache_policy.zig");
+    var oldest_other: u64 = std.math.maxInt(u64);
+    for (store.entries.items) |e| {
+        if (e == kept or e.expired or e.borrowers > 0 or e.spill_pins > 0) continue;
+        if (store.reservation_guard) |g| if (g.protects(store, e)) continue;
+        const same_turn = e.salt == store.salt and e.born == born and e.at >= born and
+            e.tokens.len >= kept.tokens.len and std.mem.eql(u32, e.tokens[0..kept.tokens.len], kept.tokens);
+        if (same_turn) continue;
+        if (policy.extended(store, e)) {
+            oldest_other = 0;
+            break;
+        }
+        if (e.used < oldest_other) oldest_other = e.used;
+    }
+    var post_bytes: u64 = 0;
+    var post_slots: usize = 0;
+    for (store.entries.items) |e| {
+        if (e == kept or e.expired or e.borrowers > 0 or e.spill_pins > 0) continue;
+        if (e.shared or e.branched or e.intermediate or e.rewind) continue;
+        if (store.reservation_guard) |g| if (g.protects(store, e)) continue;
+        if (e.salt != store.salt or e.born != born or e.at < born or e.at == store.active_rewind_at) continue;
+        const on_warm = e.at < at and e.tokens.len < keyed.len and std.mem.eql(u32, keyed[0..e.tokens.len], e.tokens);
+        const sibling = !store.keep_others and e.tokens.len >= kept.tokens.len and
+            std.mem.eql(u32, e.tokens[0..kept.tokens.len], kept.tokens) and e.used < oldest_other;
+        if (!on_warm and !sibling) continue;
+        post_bytes +|= e.bytes;
+        post_slots +|= 1;
+    }
+    if (post_slots == 0) return null;
+    const bytes = store.family.vtable.bytes(store.family.ptr, at);
+    const limit = store.budget -| promised.bytes;
+    const slots = store.most -| promised.slots;
+    const held = store.held +| if (store.family.vtable.trim == null) store.spare() else 0;
+    if (bytes > limit or slots == 0) return null;
+    if (held -| post_bytes +| bytes > limit or store.entries.items.len -| post_slots >= slots) return null;
+    return kept;
 }
 
 fn extends(current: *const Job, job: *const Job, e: *const pc.Entry) bool {
