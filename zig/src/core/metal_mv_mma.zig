@@ -1,4 +1,4 @@
-//! DeepSeek V4.1 prompt matvecs on simdgroup MMA: bit-equal to mv.zig at >= 16 rows and K >= 32.
+//! Prompt matvecs on Metal simdgroup MMA: bit-equal to metal_mv.zig at >= 16 rows and K >= 32.
 const std = @import("std");
 const mtl = @import("metal");
 const sources = @import("kernel_sources");
@@ -19,16 +19,8 @@ pub const Pipelines = struct {
     f32: mtl.Pipeline,
     bf16: mtl.Pipeline,
 
-    const shader_body = blk: {
-        const raw = sources.dsv41.mv_mma;
-        const start = (std.mem.indexOf(u8, raw, "#include") orelse 0);
-        var buf: [raw.len - start]u8 = undefined;
-        @memcpy(&buf, raw[start..]);
-        break :blk buf;
-    };
-
     pub fn load(device: mtl.Device) !Pipelines {
-        return loadSource(device, &shader_body);
+        return loadSource(device, sources.dsv41.mv_mma);
     }
 
     /// The same kernels from other text: the contract's planted controls prefix a TF_CTL define.
@@ -54,7 +46,7 @@ pub fn check(c: Call) !void {
     if (c.rows == 0 or c.k == 0 or c.n == 0) return error.BadMvMmaShape;
 }
 
-/// x [rows][k] bf16, w [n][k] bf16, y [rows][n]; each output equals mv.zig bit for bit.
+/// x [rows][k] bf16, w [n][k] bf16, y [rows][n]; each output equals metal_mv.zig bit for bit.
 pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, c: Call) !void {
     try check(c);
     e.setPipeline(if (c.out == .f32) p.f32 else p.bf16);
