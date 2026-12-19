@@ -81,14 +81,19 @@ pub const FastKind = enum {
     }
 };
 
+/// Selects the prefill (`rows > 64`) reduction kernel: `split_k4` matches main bit-for-bit; `seq_128x64` is sequential.
+pub const PrefillMode = enum { split_k4, seq_128x64 };
+
 pub const KindPipes = struct {
     m8: mtl.Pipeline,
     m16: mtl.Pipeline,
     m32: mtl.Pipeline,
     m64: mtl.Pipeline,
     prefill: mtl.Pipeline,
+    prefill_seq: mtl.Pipeline,
 
     pub fn deinit(self: *KindPipes) void {
+        self.prefill_seq.deinit();
         self.prefill.deinit();
         self.m64.deinit();
         self.m32.deinit();
@@ -286,11 +291,13 @@ pub const Pipelines = struct {
             var b2: [64]u8 = undefined;
             var b3: [64]u8 = undefined;
             var b4: [64]u8 = undefined;
+            var b5: [64]u8 = undefined;
             const n8 = try std.fmt.bufPrintSentinel(&b0, "tf_exl3_nax_{s}_m8", .{@tagName(k)}, 0);
             const n16 = try std.fmt.bufPrintSentinel(&b1, "tf_exl3_nax_{s}_m16", .{@tagName(k)}, 0);
             const n32 = try std.fmt.bufPrintSentinel(&b2, "tf_exl3_nax_{s}_m32", .{@tagName(k)}, 0);
             const n64 = try std.fmt.bufPrintSentinel(&b3, "tf_exl3_nax_{s}_m64", .{@tagName(k)}, 0);
             const npf = try std.fmt.bufPrintSentinel(&b4, "tf_exl3_nax_{s}_prefill", .{@tagName(k)}, 0);
+            const npfs = try std.fmt.bufPrintSentinel(&b5, "tf_exl3_nax_{s}_prefill_seq", .{@tagName(k)}, 0);
             const m8 = try mtl.Pipeline.init(device, lib, n8, false);
             errdefer m8.deinit();
             const m16 = try mtl.Pipeline.init(device, lib, n16, false);
@@ -300,7 +307,9 @@ pub const Pipelines = struct {
             const m64 = try mtl.Pipeline.init(device, lib, n64, false);
             errdefer m64.deinit();
             const pf = try mtl.Pipeline.init(device, lib, npf, false);
-            kinds[i] = .{ .m8 = m8, .m16 = m16, .m32 = m32, .m64 = m64, .prefill = pf };
+            errdefer pf.deinit();
+            const pfs = try mtl.Pipeline.init(device, lib, npfs, false);
+            kinds[i] = .{ .m8 = m8, .m16 = m16, .m32 = m32, .m64 = m64, .prefill = pf, .prefill_seq = pfs };
             built += 1;
         }
         return .{ .repack = repack, .kinds = kinds };
@@ -332,7 +341,7 @@ pub const Pipelines = struct {
         e.dispatchGroups(mtl.Size.of(m.k / 16, m.n / 32, 1), mtl.Size.of(32, 1, 1));
     }
 
-    /// Stage 2 without a trailing barrier: NAX K-contiguous matmul of FP16 `rotated` [rows, m.k] into FP32 `sums`.
+    /// Stage 2 without a trailing barrier: NAX K-contiguous matmul using main's bit-exact `split_k4` prefill.
     pub fn encodeMatmul(
         self: *const Pipelines,
         e: mtl.ComputeEncoder,
@@ -343,6 +352,22 @@ pub const Pipelines = struct {
         rotated: exl3.View,
         sums: exl3.View,
         rows: usize,
+    ) !void {
+        return self.encodeMatmulPrefill(e, m, kind, repacked, repacked_off, rotated, sums, rows, .split_k4);
+    }
+
+    /// Stage 2 without a trailing barrier, choosing the prefill (`rows > 64`) kernel (`split_k4` or `seq_128x64`).
+    pub fn encodeMatmulPrefill(
+        self: *const Pipelines,
+        e: mtl.ComputeEncoder,
+        m: exl3.Matrix,
+        kind: FastKind,
+        repacked: mtl.Buffer,
+        repacked_off: usize,
+        rotated: exl3.View,
+        sums: exl3.View,
+        rows: usize,
+        prefill_mode: PrefillMode,
     ) !void {
         try m.validate();
         if (FastKind.from(m.codebook, m.width.halves) != kind) return error.UnsupportedExl3Width;
@@ -366,13 +391,23 @@ pub const Pipelines = struct {
             exl3.bind(e, sums, 2);
             e.setValue(na, 3);
             e.dispatchGroups(mtl.Size.of(m.n / 32, 1, 1), mtl.Size.of(256, 1, 1));
-        } else {
-            e.setPipeline(kp.prefill);
-            exl3.bind(e, rotated, 0);
-            e.setBuffer(repacked, repacked_off, 1);
-            exl3.bind(e, sums, 2);
-            e.setValue(na, 3);
-            e.dispatchGroups(mtl.Size.of(m.n / 32, (rows + 31) / 32, 1), mtl.Size.of(128, 1, 1));
+        } else switch (prefill_mode) {
+            .split_k4 => {
+                e.setPipeline(kp.prefill);
+                exl3.bind(e, rotated, 0);
+                e.setBuffer(repacked, repacked_off, 1);
+                exl3.bind(e, sums, 2);
+                e.setValue(na, 3);
+                e.dispatchGroups(mtl.Size.of(m.n / 32, (rows + 31) / 32, 1), mtl.Size.of(128, 1, 1));
+            },
+            .seq_128x64 => {
+                e.setPipeline(kp.prefill_seq);
+                exl3.bind(e, rotated, 0);
+                e.setBuffer(repacked, repacked_off, 1);
+                exl3.bind(e, sums, 2);
+                e.setValue(na, 3);
+                e.dispatchGroups(mtl.Size.of(m.n / 64, (rows + 127) / 128, 1), mtl.Size.of(256, 1, 1));
+            },
         }
     }
 

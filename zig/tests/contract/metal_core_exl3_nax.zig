@@ -24,6 +24,11 @@ const full_served = [_]c.Shape{
     .{ .rows = 65, .n = 128, .k = 384 },
 };
 
+const seq_pf_served = [_]c.Shape{
+    .{ .rows = 65, .n = 128, .k = 384 },
+    .{ .rows = 129, .n = 128, .k = 256 },
+};
+
 const quick_served = [_]c.Shape{
     .{ .rows = 5, .n = 128, .k = 256 },
     .{ .rows = 17, .n = 128, .k = 256 },
@@ -52,6 +57,7 @@ const WidthProbe = struct {
     name: []const u8,
     kind: nax.FastKind,
     full: bool,
+    prefill: nax.PrefillMode = .split_k4,
     ctl: Ctl = .none,
     base_pipes: *const ex.Pipelines,
     nax_pipes: *const nax.Pipelines,
@@ -191,12 +197,19 @@ const WidthProbe = struct {
         const pass = p.rig.begin();
         try np.encodeRepack(pass.e, p.m, p.repacked.buf, p.repacked.off);
         pass.e.barrier();
-        try np.encode(p.base_pipes, pass.e, p.m, p.kind, p.repacked.buf, p.repacked.off, view(p.x, 0), view(p.y, 0), view(p.scratch, 0), .{
-            .count = p.shape.rows,
-            .x_stride = p.shape.k,
-            .y_stride = p.shape.n,
-            .output = .bf16,
-        });
+        const r = ex.Rows{ .count = p.shape.rows, .x_stride = p.shape.k, .y_stride = p.shape.n, .output = .bf16 };
+        if (p.prefill == .split_k4) {
+            try np.encode(p.base_pipes, pass.e, p.m, p.kind, p.repacked.buf, p.repacked.off, view(p.x, 0), view(p.y, 0), view(p.scratch, 0), r);
+        } else {
+            const rot = view(p.scratch, 0);
+            const sums = view(p.scratch, try ex.rotatedBytes(p.m.k, r.count));
+            try nax.encodeRotateIn(p.base_pipes, pass.e, p.m, view(p.x, 0), rot, r);
+            pass.e.barrier();
+            try np.encodeMatmulPrefill(pass.e, p.m, p.kind, p.repacked.buf, p.repacked.off, rot, sums, r.count, p.prefill);
+            pass.e.barrier();
+            try nax.encodeRotateOut(p.base_pipes, pass.e, p.m, sums, view(p.y, 0), r);
+            pass.e.barrier();
+        }
         try p.rig.finish(pass);
     }
 
@@ -259,7 +272,7 @@ const WidthProbe = struct {
                 .depth = depth,
                 .ops = 4,
                 .out = .bf16,
-                .served = if (p.full) &full_served else &quick_served,
+                .served = if (p.prefill == .seq_128x64) &seq_pf_served else if (p.full) &full_served else &quick_served,
                 .sums = .{ .f16 = 4, .bf16 = 0, .exact = false, .why = sums_why },
             },
             .ctx = p,
@@ -443,6 +456,7 @@ pub const Suite = struct {
         errdefer s.destroy();
         if (!device.tensorUnits()) return s;
 
+        const seq_kinds = [_]nax.FastKind{ .mul1_4, .mul1_5, .mcg_7, .mul1_8, .mul1_12, .mul1_14, .mcg_16 };
         var any_nax = only == null or std.mem.indexOf(u8, base ++ "composable stages", only.?) != null;
         if (!any_nax) for (std.enums.values(nax.FastKind)) |k| {
             var buf: [64]u8 = undefined;
@@ -451,6 +465,9 @@ pub const Suite = struct {
                 any_nax = true;
                 break;
             }
+        };
+        if (!any_nax) inline for (seq_kinds) |k| {
+            if (std.mem.indexOf(u8, base ++ "prefill_seq " ++ @tagName(k), only.?) != null) any_nax = true;
         };
         if (!any_nax) for (controls) |ctl| {
             if (std.mem.indexOf(u8, ctl.name, only.?) != null) {
@@ -469,6 +486,17 @@ pub const Suite = struct {
                 const p = try a.create(WidthProbe);
                 errdefer a.destroy(p);
                 p.* = try WidthProbe.init(a, device, queue, &s.base_pipes.?, &s.nax_pipes.?, label, k, isFull(k), .none);
+                errdefer p.deinit();
+                try contract.register(a, &s.widths, kernels, p, p.kernel());
+            }
+        }
+        inline for (seq_kinds) |k| {
+            const label = base ++ "prefill_seq " ++ @tagName(k);
+            if (only == null or std.mem.indexOf(u8, label, only.?) != null) {
+                const p = try a.create(WidthProbe);
+                errdefer a.destroy(p);
+                p.* = try WidthProbe.init(a, device, queue, &s.base_pipes.?, &s.nax_pipes.?, label, k, false, .none);
+                p.prefill = .seq_128x64;
                 errdefer p.deinit();
                 try contract.register(a, &s.widths, kernels, p, p.kernel());
             }
