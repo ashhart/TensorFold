@@ -23,6 +23,7 @@ pub const fair_scheduler = @import("fair_scheduler/root.zig");
 pub const kv_compress_lossless = @import("kv_compress_lossless/root.zig");
 pub const roofline_banner = @import("roofline_banner/root.zig");
 pub const warm_pool = @import("warm_pool/root.zig");
+pub const moe_grouped_fc1 = @import("moe_grouped_fc1/root.zig");
 pub const chunked_write = @import("chunked_write.zig");
 pub const weight_only = @import("weight_only.zig");
 pub const profile = @import("profile");
@@ -182,6 +183,7 @@ test {
     _ = metal_vm;
     _ = roofline_banner;
     _ = warm_pool;
+    _ = moe_grouped_fc1;
     _ = ue8m0_codec;
     _ = moe_expert_prefetch;
     _ = espa_expert_stream;
