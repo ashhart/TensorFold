@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal(core): share metal_mv and metal_mv_mma across deepseek_v41 and inkling2 (Carries #10667) (#10715)
+
 - loaders: guard checkpoint index weight_map against shard path traversal and metadata panics (#10665)
 
 - dsv41 draft: measured round timing and exponential backoff for TF_DSV41_DRAFT_AUTOSKIP (Carries #10690) (#10716)
