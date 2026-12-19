@@ -93,35 +93,22 @@ pub const Pipelines = struct {
         p.down_reduce = try mtl.Pipeline.init(device, lib, "tfq6_dsv41_down_reduce_out", false);
         errdefer p.down_reduce.deinit();
         p.down_combpost = try mtl.Pipeline.init(device, lib, "tfq6_dsv41_down_reduce_combpost", false);
-        p.pf_tiles = mtl.Pipeline.init(device, lib, "tfq6_dsv41_pf_tiles", false) catch null;
-        p.pf_gu_nax = mtl.Pipeline.init(device, lib, "tfq6_dsv41_pf_gu_nax", false) catch null;
-        p.pf_down_nax = mtl.Pipeline.init(device, lib, "tfq6_dsv41_pf_down_nax", false) catch null;
+        p.pf_tiles = loadOptionalNax(mtl.Pipeline, device, lib, "tfq6_dsv41_pf_tiles");
+        p.pf_gu_nax = loadOptionalNax(mtl.Pipeline, device, lib, "tfq6_dsv41_pf_gu_nax");
+        p.pf_down_nax = loadOptionalNax(mtl.Pipeline, device, lib, "tfq6_dsv41_pf_down_nax");
         return p;
     }
 
+    fn loadOptionalNax(comptime Pipe: type, device: anytype, lib: anytype, name: []const u8) ?Pipe {
+        if (!device.tensorUnits()) return null;
+        return Pipe.init(device, lib, name, false) catch null;
+    }
+
     pub fn deinit(p: *Pipelines) void {
-        p.prep_x.deinit();
-        p.gu_m1.deinit();
-        p.gu_8sg_m1.deinit();
-        p.gu_8sg_m2.deinit();
-        p.gu_8sg_m23.deinit();
-        p.gu_8sg_mu.deinit();
-        p.gu_reduce.deinit();
-        p.down_m1.deinit();
-        p.down_tr8_ks3_m1.deinit();
-        p.down_tr8_ks3_mu.deinit();
-        p.down_tr8_ks6_m1.deinit();
-        p.down_tr8_ks6_m2.deinit();
-        p.down_tr8_ks6_m23.deinit();
-        p.down_tr8_ks6_mu.deinit();
-        p.down_ks1.deinit();
-        p.down_ks2.deinit();
-        p.down_multi.deinit();
-        p.down_reduce.deinit();
-        p.down_combpost.deinit();
-        if (p.pf_tiles) |x| x.deinit();
-        if (p.pf_gu_nax) |x| x.deinit();
-        if (p.pf_down_nax) |x| x.deinit();
+        inline for (@typeInfo(Pipelines).@"struct".field_names, @typeInfo(Pipelines).@"struct".field_types) |name, T| {
+            if (T == mtl.Pipeline) @field(p, name).deinit();
+            if (T == ?mtl.Pipeline) if (@field(p, name)) |x| x.deinit();
+        }
     }
 };
 
@@ -577,17 +564,26 @@ test "dsv41 tfq moe: Args ABI and scratch layout sizing" {
     pipes.pf_down_nax = dummy_pipe;
     var a16_layer: tfq6w.Layer = undefined;
     a16_layer.all_a8 = false;
-    try std.testing.expect(!canUsePrefillNax(&a16_layer, 256, &pipes));
     var a8_layer: tfq6w.Layer = undefined;
     a8_layer.all_a8 = true;
-    try std.testing.expect(!canUsePrefillNax(&a8_layer, 64, &pipes));
+    try std.testing.expect(!canUsePrefillNax(&a16_layer, 256, &pipes) and !canUsePrefillNax(&a8_layer, 64, &pipes));
     try std.testing.expect(canUsePrefillNax(&a8_layer, 65, &pipes));
-    pipes.pf_tiles = null;
-    try std.testing.expect(!canUsePrefillNax(&a8_layer, 65, &pipes));
-    pipes.pf_tiles = dummy_pipe;
-    pipes.pf_gu_nax = null;
-    try std.testing.expect(!canUsePrefillNax(&a8_layer, 65, &pipes));
-    pipes.pf_gu_nax = dummy_pipe;
-    pipes.pf_down_nax = null;
-    try std.testing.expect(!canUsePrefillNax(&a8_layer, 65, &pipes));
+    inline for (.{ "pf_tiles", "pf_gu_nax", "pf_down_nax" }) |field| {
+        @field(pipes, field) = null;
+        try std.testing.expect(!canUsePrefillNax(&a8_layer, 65, &pipes));
+        @field(pipes, field) = dummy_pipe;
+    }
+    const Dev = struct {
+        ok: bool,
+        pub fn tensorUnits(s: @This()) bool {
+            return s.ok;
+        }
+    };
+    const Fake = struct {
+        pub fn init(_: Dev, _: void, _: []const u8, _: bool) !@This() {
+            return .{};
+        }
+    };
+    try std.testing.expect(Pipelines.loadOptionalNax(Fake, Dev{ .ok = false }, {}, "nax") == null);
+    try std.testing.expect(Pipelines.loadOptionalNax(Fake, Dev{ .ok = true }, {}, "nax") != null);
 }
