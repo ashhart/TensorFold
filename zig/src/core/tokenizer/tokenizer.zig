@@ -584,6 +584,7 @@ test {
     _ = @import("spiece_proto_test.zig");
     _ = @import("unigram_load_test.zig");
     _ = @import("umt5_clean_test.zig");
+    _ = split_barrier;
 }
 
 /// The first Split whose pattern is a regex, in a pre-tokenizer or its sequence.
@@ -594,8 +595,4 @@ fn firstSplit(p: *steps.PreTokenizer) ?*@FieldType(steps.PreTokenizer, "split") 
         else => {},
     }
     return null;
-}
-
-test {
-    _ = split_barrier;
 }
