@@ -303,7 +303,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
 }
 
 // Both body checks compile the native Clef-2 adapter with the same joint head as CUDA serving.
-fn jointHead(b: *std.Build, root: *std.Build.Module, target: std.Build.ResolvedTarget, core: *std.Build.Module, cu: *std.Build.Module) void {
+pub fn jointHead(b: *std.Build, root: *std.Build.Module, target: std.Build.ResolvedTarget, core: *std.Build.Module, cu: *std.Build.Module) void {
     const joint = b.createModule(.{ .root_source_file = b.path("zig/src/cuda/joint_schema/joint_schema.zig"), .target = target });
     joint.addImport("cuda", cu);
     joint.addImport("core", core);
