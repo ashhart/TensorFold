@@ -21,6 +21,20 @@ fn moeDown(comptime key: []const u8, comptime name: [:0]const u8, comptime args:
     return .{ .key = key, .functions = &.{name}, .source = source };
 }
 
+/// A gemv_t entry: the shared gemv_t.metal template at "<T, BM, BN, SM, SN, TM, TN>" under its host name.
+fn gemvT(comptime key: []const u8, comptime name: [:0]const u8, comptime args: []const u8) Kernel {
+    const source = @embedFile("gemv_t.metal") ++ "\ntemplate [[host_name(\"" ++ name ++
+        "\")]] [[kernel]] decltype(tf_glm5_gemv_t_rows" ++ args ++ ") tf_glm5_gemv_t_rows" ++ args ++ ";\n";
+    return .{ .key = key, .functions = &.{name}, .source = source };
+}
+
+/// A gemv_scores entry: the shared gemv_scores.metal template at "<T, BM, BN, SM, SN, TM, TN>" under its host name.
+fn gemvScores(comptime key: []const u8, comptime name: [:0]const u8, comptime args: []const u8) Kernel {
+    const source = @embedFile("gemv_scores.metal") ++ "\ntemplate [[host_name(\"" ++ name ++
+        "\")]] [[kernel]] decltype(tf_glm5_gemv_rows" ++ args ++ ") tf_glm5_gemv_rows" ++ args ++ ";\n";
+    return .{ .key = key, .functions = &.{name}, .source = source };
+}
+
 pub const Kernel = struct { key: []const u8, functions: []const [:0]const u8, source: []const u8 };
 
 pub const all = [_]Kernel{
@@ -39,11 +53,11 @@ pub const all = [_]Kernel{
     qmv("qmvp_4096_4096", "custom_kernel_tf_glm5_qmv_rows64_partial_d2ceb8772a__4096_4096_4_bfloat16_t_uint32_t_bfloat16_t_bfloat16_t_float", "<4096, 4096, 4, float>"),
     qmv("qmvp_8192_4096", "custom_kernel_tf_glm5_qmv_rows64_partial_d2ceb8772a__8192_4096_4_bfloat16_t_uint32_t_bfloat16_t_bfloat16_t_float", "<8192, 4096, 4, float>"),
     qmv("qmvp_6144_4096", "custom_kernel_tf_glm5_qmv_rows64_partial_d2ceb8772a__6144_4096_4_bfloat16_t_uint32_t_bfloat16_t_bfloat16_t_float", "<6144, 4096, 4, float>"),
-    .{ .key = "gemv_t_igate", .functions = &.{"custom_kernel_tf_glm5_gemv_t_rows_c310753f1d__bfloat16_t_1_2_8_4_4_4_bfloat16_t_bfloat16_t_bfloat16_t"}, .source = @embedFile("gemv_t_igate.metal") },
-    .{ .key = "gemv_t_values", .functions = &.{"custom_kernel_tf_glm5_gemv_t_rows_c310753f1d__bfloat16_t_1_4_8_4_4_4_bfloat16_t_bfloat16_t_bfloat16_t"}, .source = @embedFile("gemv_t_values.metal") },
-    .{ .key = "gemv_scores_lt4", .functions = &.{"custom_kernel_tf_glm5_gemv_rows_49bf57fb01__bfloat16_t_1_8_1_32_1_4_bfloat16_t_bfloat16_t_bfloat16_t"}, .source = @embedFile("gemv_scores_lt4.metal") },
-    .{ .key = "gemv_scores_le32", .functions = &.{"custom_kernel_tf_glm5_gemv_rows_49bf57fb01__bfloat16_t_1_8_1_32_4_4_bfloat16_t_bfloat16_t_bfloat16_t"}, .source = @embedFile("gemv_scores_le32.metal") },
-    .{ .key = "gemv_scores", .functions = &.{"custom_kernel_tf_glm5_gemv_rows_49bf57fb01__bfloat16_t_4_1_1_32_4_4_bfloat16_t_bfloat16_t_bfloat16_t"}, .source = @embedFile("gemv_scores.metal") },
+    gemvT("gemv_t_igate", "custom_kernel_tf_glm5_gemv_t_rows_c310753f1d__bfloat16_t_1_2_8_4_4_4_bfloat16_t_bfloat16_t_bfloat16_t", "<bfloat16_t, 1, 2, 8, 4, 4, 4>"),
+    gemvT("gemv_t_values", "custom_kernel_tf_glm5_gemv_t_rows_c310753f1d__bfloat16_t_1_4_8_4_4_4_bfloat16_t_bfloat16_t_bfloat16_t", "<bfloat16_t, 1, 4, 8, 4, 4, 4>"),
+    gemvScores("gemv_scores_lt4", "custom_kernel_tf_glm5_gemv_rows_49bf57fb01__bfloat16_t_1_8_1_32_1_4_bfloat16_t_bfloat16_t_bfloat16_t", "<bfloat16_t, 1, 8, 1, 32, 1, 4>"),
+    gemvScores("gemv_scores_le32", "custom_kernel_tf_glm5_gemv_rows_49bf57fb01__bfloat16_t_1_8_1_32_4_4_bfloat16_t_bfloat16_t_bfloat16_t", "<bfloat16_t, 1, 8, 1, 32, 4, 4>"),
+    gemvScores("gemv_scores", "custom_kernel_tf_glm5_gemv_rows_49bf57fb01__bfloat16_t_4_1_1_32_4_4_bfloat16_t_bfloat16_t_bfloat16_t", "<bfloat16_t, 4, 1, 1, 32, 4, 4>"),
     .{ .key = "hc_expand_10", .functions = &.{"custom_kernel_tf_glm5_fused_hc_expand_cc77af98f2__4096_1_0_0_0_bfloat16_t_bfloat16_t_float_float_floatc_bfloat16_t_float_float"}, .source = @embedFile("hc_expand_10.metal") },
     .{ .key = "kda_rows", .functions = &.{"custom_kernel_tf_glm5_kda_rows_918a341e71__64_128_4_32_4_4_bfloat16_t_bfloat16_t_float_uint32_t_bfloat16_t_bfloat16_t_uint32_t_bfloat16_t_bfloat16_t_float_float_float_float_floatc_floatc_bfloat16_t_float_bfloat16_t"}, .source = @embedFile("kda_rows.metal") ++ "\ntemplate [[host_name(\"custom_kernel_tf_glm5_kda_rows_918a341e71__64_128_4_32_4_4_bfloat16_t_bfloat16_t_float_uint32_t_bfloat16_t_bfloat16_t_uint32_t_bfloat16_t_bfloat16_t_float_float_float_float_floatc_floatc_bfloat16_t_float_bfloat16_t\")]] [[kernel]] decltype(custom_kernel_tf_glm5_kda_rows_918a341e71__64_128_4_32_4_4_bfloat16_t_bfloat16_t_float_uint32_t_bfloat16_t_bfloat16_t_uint32_t_bfloat16_t_bfloat16_t_float_float_float_float_floatc_floatc_bfloat16_t_float_bfloat16_t<64, 128, 4, 32, 4, 4>) custom_kernel_tf_glm5_kda_rows_918a341e71__64_128_4_32_4_4_bfloat16_t_bfloat16_t_float_uint32_t_bfloat16_t_bfloat16_t_uint32_t_bfloat16_t_bfloat16_t_float_float_float_float_floatc_floatc_bfloat16_t_float_bfloat16_t<64, 128, 4, 32, 4, 4>;\n" },
     .{ .key = "kda_rows_tp", .functions = &.{"custom_kernel_tf_glm5_kda_rows_918a341e71__32_128_4_32_4_4_bfloat16_t_bfloat16_t_float_uint32_t_bfloat16_t_bfloat16_t_uint32_t_bfloat16_t_bfloat16_t_float_float_float_float_floatc_floatc_bfloat16_t_float_bfloat16_t"}, .source = @embedFile("kda_rows.metal") ++ "\ntemplate [[host_name(\"custom_kernel_tf_glm5_kda_rows_918a341e71__32_128_4_32_4_4_bfloat16_t_bfloat16_t_float_uint32_t_bfloat16_t_bfloat16_t_uint32_t_bfloat16_t_bfloat16_t_float_float_float_float_floatc_floatc_bfloat16_t_float_bfloat16_t\")]] [[kernel]] decltype(custom_kernel_tf_glm5_kda_rows_918a341e71__64_128_4_32_4_4_bfloat16_t_bfloat16_t_float_uint32_t_bfloat16_t_bfloat16_t_uint32_t_bfloat16_t_bfloat16_t_float_float_float_float_floatc_floatc_bfloat16_t_float_bfloat16_t<32, 128, 4, 32, 4, 4>) custom_kernel_tf_glm5_kda_rows_918a341e71__64_128_4_32_4_4_bfloat16_t_bfloat16_t_float_uint32_t_bfloat16_t_bfloat16_t_uint32_t_bfloat16_t_bfloat16_t_float_float_float_float_floatc_floatc_bfloat16_t_float_bfloat16_t<32, 128, 4, 32, 4, 4>;\n" },
