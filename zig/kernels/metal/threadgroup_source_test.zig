@@ -275,3 +275,35 @@ test "Kimi and DeepSeek-V4.1 MXFP4 experts share core/fp4_e8m0.h and core/mxfp4_
     try std.testing.expect(std.mem.indexOf(u8, dsv41.experts, "#include \"../core/mxfp4_experts.h\"\n") != null);
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(std.testing.io, "zig/kernels/metal/deepseek_v41/experts_kimi.metal", .{}));
 }
+
+test "MiniMax-M3 and Ricursive DFlash2 drafters share core/dflash2.metal kernels" {
+    const sources = @import("sources.zig");
+    const core = @embedFile("core/dflash2.metal");
+    const mm_raw = @embedFile("minimax_m3/dflash2.metal");
+    const rc_raw = @embedFile("ricursive/dflash2.metal");
+
+    for ([_][]const u8{
+        "[[kernel]] void TF_DF_PREP(",
+        "[[kernel]] void TF_DF_SILU(",
+        "[[kernel]] void TF_DF_TOPK(",
+        "[[kernel]] void TF_DF_WALK(",
+    }) |sym| {
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, core, sym));
+        try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, mm_raw, sym));
+        try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, rc_raw, sym));
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.minimax_m3_dflash2, sym));
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.ricursive_dflash2, sym));
+    }
+    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, mm_raw, "TF_DF_PREP_ROPE_FLAG"));
+    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, mm_raw, "TF_DF_WALK_BF16_ROUND"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, rc_raw, "#define TF_DF_PREP_ROPE_FLAG 1"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, rc_raw, "#define TF_DF_WALK_BF16_ROUND 1"));
+    for ([_][]const u8{
+        "if (a.rope == 0) {",
+        "const float s = g < 0.0f ? e * y : y;",
+        "const bool down = (i & k) == 0;",
+        "prev = UI[e * a.top + bi];\n      seq[1 + e] = prev;",
+    }) |anchor| {
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.ricursive_dflash2, anchor));
+    }
+}
