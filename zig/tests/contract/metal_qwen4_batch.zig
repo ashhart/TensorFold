@@ -93,7 +93,7 @@ const GdnBatchCase = struct {
 
     pub fn run(c: *GdnBatchCase) !void {
         const total = c.shape.rows;
-        const all_single = total >= 16;
+        const all_single = c.k_ref.fast_batch_step == null or total >= 16;
         const rps: usize = if (all_single) 1 else 2;
         const b: usize = total / rps;
         const p_seg: family.cuda_gdn.Params = .{ .rows = rps, .keys = 1, .values = 2, .eps = 1e-6, .gate = .silu, .row_stride = 0, .weight_flags = 3 };
@@ -173,8 +173,9 @@ const GdnBatchCase = struct {
         const vt = &struct {
             const v = g.hooks(GdnBatchCase);
         }.v;
+        const served: []const spec.Shape = if (c.k_ref.fast_batch_step != null) &gdn_batch_shapes else gdn_batch_shapes[1..];
         return .{
-            .spec = .{ .name = name, .accum = .none, .depth = depthK, .ops = 16, .out = .bf16, .served = &gdn_batch_shapes },
+            .spec = .{ .name = name, .accum = .none, .depth = depthK, .ops = 16, .out = .bf16, .served = served },
             .ctx = c,
             .vt = vt,
             .control = if (c.mode == .bad) .shapes else null,
@@ -351,10 +352,14 @@ const QsaBatchCase = struct {
     }
 };
 
+const gdn_last_only = @import("metal_qwen4_gdn_last_only.zig");
+
 pub const Suite = struct {
     a: std.mem.Allocator,
     gdn: [2]GdnBatchCase = undefined,
     gdn_made: usize = 0,
+    last_only: [2]gdn_last_only.Case = undefined,
+    last_only_made: usize = 0,
     qsa: [2]QsaBatchCase = undefined,
     qsa_made: usize = 0,
 
@@ -362,12 +367,12 @@ pub const Suite = struct {
         const s = try a.create(Suite);
         s.* = .{ .a = a };
         errdefer s.destroy();
-        if (device.tensorUnits()) inline for (std.enums.values(Mode)) |mode| {
+        inline for (std.enums.values(Mode)) |mode| {
             const label = "metal Qwen4 batch_gdn " ++ @tagName(mode);
             if (only == null or std.mem.indexOf(u8, label, only.?) != null) {
                 const text = try family.metal_gdn.source(a, 1, 2, .silu);
                 defer a.free(text);
-                var k = try family.metal_gdn.Kernels(mtl).loadMetal4(device, text, 1, 2, .silu, true);
+                var k = try family.metal_gdn.Kernels(mtl).loadMetal4(device, text, 1, 2, .silu, device.tensorUnits());
                 errdefer k.deinit();
                 var bad_r1: ?mtl.Pipeline = null;
                 var bad_step: ?mtl.Pipeline = null;
@@ -380,14 +385,23 @@ pub const Suite = struct {
                     const mlib = try mtl.Library.fromSource(device, mut, mtl.CompileOptions.mlx());
                     defer mlib.deinit();
                     bad_r1 = try mtl.Pipeline.init(device, mlib, "qwen4_gdn_batch_r1_split", false);
-                    bad_step = try mtl.Pipeline.init(device, mlib, "qwen4_gdn_step_batch", false);
+                    if (k.fast_batch_step != null) bad_step = try mtl.Pipeline.init(device, mlib, "qwen4_gdn_step_batch", false);
                 }
                 const c = &s.gdn[s.gdn_made];
                 c.* = .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .k_ref = k, .bad_r1 = bad_r1, .bad_step = bad_step, .mode = mode };
                 s.gdn_made += 1;
                 try out.append(a, c.kernel(label));
             }
-        };
+        }
+        inline for (std.enums.values(gdn_last_only.Mode)) |mode| {
+            const label = "metal Qwen4 last_only_gdn " ++ @tagName(mode);
+            if (only == null or std.mem.indexOf(u8, label, only.?) != null) {
+                const c = &s.last_only[s.last_only_made];
+                c.* = try gdn_last_only.initCase(a, device, queue, mode);
+                s.last_only_made += 1;
+                try out.append(a, c.kernel(label));
+            }
+        }
         inline for (std.enums.values(Mode)) |mode| {
             const label = "metal Qwen4 batch_qsa " ++ @tagName(mode);
             if (only == null or std.mem.indexOf(u8, label, only.?) != null) {
@@ -428,6 +442,7 @@ pub const Suite = struct {
 
     pub fn destroy(s: *Suite) void {
         for (s.qsa[0..s.qsa_made]) |*c| c.deinit();
+        for (s.last_only[0..s.last_only_made]) |*c| c.deinit();
         for (s.gdn[0..s.gdn_made]) |*c| c.deinit();
         s.a.destroy(s);
     }
