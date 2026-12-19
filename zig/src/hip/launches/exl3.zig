@@ -13,7 +13,7 @@ const cdiv = util.cdiv;
 const invalid = util.invalid;
 
 /// The trellis widths with a linear (half-bits a weight, 2 to 8 bits), and the waves a block splits K over.
-pub const widths = [_]u32{ 4, 6, 8, 10, 12, 16 };
+pub const widths = [_]u32{ 4, 6, 8, 10, 12, 14, 16 };
 pub const wave_counts = [_]u32{ 4, 8 };
 
 pub const Fns = struct {
@@ -223,8 +223,9 @@ test "exl3 launches: shapes in whole blocks, CUDA's wave counts, and LDS for at 
     try std.testing.expectEqual(@as(u32, 4), waves(1024 - 128, 64 * 128));
     try std.testing.expectEqual(@as(u32, 4 * 128 * 4), sharedBytes(4, 1));
     try std.testing.expectEqual(@as(u32, 8 * 8 * 128 * 4), sharedBytes(8, 64));
-    try std.testing.expectEqual(@as(?usize, 5), widthIndex(16));
-    try std.testing.expectEqual(@as(?usize, null), widthIndex(14));
+    try std.testing.expectEqual(@as(?usize, 5), widthIndex(14));
+    try std.testing.expectEqual(@as(?usize, 6), widthIndex(16));
+    try std.testing.expectEqual(@as(?usize, null), widthIndex(2));
 }
 
 test "exl3 launches: routed counts, byte spans and the plain domain stay within the kernels' signed arguments" {

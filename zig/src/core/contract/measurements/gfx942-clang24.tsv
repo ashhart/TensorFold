@@ -508,6 +508,8 @@ tf_exl3_linear_k10_w4	312	68	56	5120	0	64	128
 tf_exl3_linear_k10_w8	318	66	62	10240	0	64	256
 tf_exl3_linear_k12_w4	312	68	56	6144	0	64	128
 tf_exl3_linear_k12_w8	320	66	64	12288	0	64	256
+tf_exl3_linear_k14_w4	316	68	60	7168	0	64	128
+tf_exl3_linear_k14_w8	322	66	66	14336	0	64	256
 tf_exl3_linear_k16_w4	316	68	60	8192	0	64	128
 tf_exl3_linear_k16_w8	322	66	66	16384	0	64	256
 tf_exl3_linear_k4_w4	304	68	48	2048	0	64	128
@@ -518,6 +520,7 @@ tf_exl3_linear_k8_w4	308	68	52	4096	0	64	128
 tf_exl3_linear_k8_w8	314	66	58	8192	0	64	256
 tf_exl3_linear_routed_k10	73	32	0	5120	0	64	128
 tf_exl3_linear_routed_k12	74	34	0	6144	0	64	128
+tf_exl3_linear_routed_k14	76	34	0	7168	0	64	128
 tf_exl3_linear_routed_k16	100	33	0	8192	0	64	128
 tf_exl3_linear_routed_k4	55	32	0	2048	0	64	128
 tf_exl3_linear_routed_k6	68	32	0	3072	0	64	128
