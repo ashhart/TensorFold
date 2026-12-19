@@ -140,7 +140,7 @@ pub const Case = struct {
                 }
             },
             .stress => {
-                // integer dots exact in fp32 in any order, past fp16's range: halves that cancel but for eight terms
+                // integer dots exact in fp32 in any order, past fp16 range: halves canceling except 8 terms
                 const h = D / 2;
                 for (0..x_rows) |rr| for (0..h) |i| {
                     const v: f32 = @floatFromInt(1 + rng.uintLessThan(u32, 255));
@@ -205,7 +205,7 @@ pub const Case = struct {
         return common.same(try self.rig.outputBytes(), want, elem, &self.msg);
     }
 
-    /// Gate 4: each candidate's dot in float64 (or `acc`), then fp32 and the logit's bf16, as the kernel stores it.
+    /// Gate 4: each candidate dot in float64 (or `acc`), then fp32 and bf16 logit as the kernel stores it.
     fn logits(self: *Case, acc: ?c.Accum, order: g.Order, out: []f64, mag: ?[]f64) !void {
         const t = try self.arena.allocator().alloc(f64, D);
         for (0..self.r) |j| {

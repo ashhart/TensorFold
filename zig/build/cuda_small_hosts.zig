@@ -1,4 +1,4 @@
-//! Host test steps of the small CUDA families (Spark 2.5, Liquid, dots.mocr, Nemotron Decision) and the dense engine.
+//! Host test steps for small CUDA families (Spark 2.5, Liquid, dots.mocr, Nemotron Decision) and dense engine.
 const std = @import("std");
 
 pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module, all: *std.Build.Step) void {

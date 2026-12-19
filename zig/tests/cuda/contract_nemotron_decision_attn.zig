@@ -27,7 +27,7 @@ const served = [_]c.Shape{
 };
 
 pub const Case = struct {
-    /// own: state_sees_own_question, a trunkless group of reads; shared: state_sees_no_questions, a trunk and branches.
+    /// own: state_sees_own_question (trunkless reads); shared: state_sees_no_questions (trunk + branches).
     pub const Which = enum { own, shared };
     rig: common.Rig,
     arena: std.heap.ArenaAllocator,
