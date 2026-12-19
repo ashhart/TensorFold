@@ -3,6 +3,7 @@ import http.server
 import json
 import math
 import os
+import shlex
 import socket
 import sys
 import threading
@@ -10,6 +11,14 @@ import threading
 VOCAB = 32
 PROVENANCE = {"head": "0123456789abcdef0123456789abcdef01234567", "binary_sha256": "b" * 64, "device": "stub-0",
               "checkpoint": "toy@0001", "switch": "default"}
+
+
+def write_launcher(folder, *, python=sys.executable, script=__file__):
+    fake = folder / "tensorfold"
+    command = shlex.join([str(python), str(script)])
+    fake.write_text(f'#!/bin/sh\nexec {command} "$@"\n', encoding="utf-8")
+    fake.chmod(0o755)
+    return fake
 
 
 def word(t):
