@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- deepseek_v41(cuda): wire opt-in TF_DSV41_HEAD_K4 4-bit Markov head with 8-wide SIMD markovZ, reclaiming 90.7 MiB/rank while keeping committed tokens bit-exact (#10555, refs #7504)
+
 - Add bit-exact 1-8 row warp-partitioned-N split-K CUDA decode for FITQ t4/t5/t6 dense projections with five-SM contract records (#10560, refs #7489)
 
 - core(prefix_tree_cow): add tenant-isolated copy-on-write prefix KV page tree and content-addressed block dedup (#10562)
