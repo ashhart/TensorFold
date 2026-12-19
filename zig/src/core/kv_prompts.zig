@@ -1,4 +1,4 @@
-//! TF_KV_SHARE: what a family on the core pool calls of one prompt store over its pages (native/cuda_prompt_pages.zig).
+//! TF_KV_SHARE: what a family on the core pool calls of one prompt store over its pages (native/prompt_pages.zig).
 const std = @import("std");
 const kv = @import("kv_pool.zig");
 pub const why = @import("lanes").paged_why;

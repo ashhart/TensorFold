@@ -323,7 +323,7 @@ test "flashnext message starts: total override reaches copied and shared-page st
         try t.expectEqualSlices(u32, want, try startsOf(a, cp.marks, &messages));
         var shared: SharedFake = .{ .pool = try @import("core").kv_pool.Pool.init(t.allocator, 64, 1) };
         defer shared.pool.deinit();
-        const adapter = (try @import("cuda_prompt_pages.zig").Adapter.open(SharedFake, t.allocator, &shared, 128, 16)).?;
+        const adapter = (try @import("prompt_pages.zig").Adapter.open(SharedFake, t.allocator, &shared, 128, 16)).?;
         defer adapter.close();
         try t.expectEqual(c.total, adapter.store.rules.message_starts);
         try t.expectEqual(head, adapter.store.rules.head_message_starts);

@@ -403,7 +403,7 @@ const States = struct {
     const vtable: radix.Snapshots.VTable = .{ .bytes = bytes, .save = save, .restore = restore, .drop = drop };
 };
 
-/// The shared store over GLM's pool as native/cuda_prompt_pages.zig opens it from GLM's decls, without the server.
+/// The shared store over GLM's pool as native/prompt_pages.zig opens it from GLM's decls, without the server.
 const Store = struct {
     gpa: std.mem.Allocator,
     store: radix.Store,
