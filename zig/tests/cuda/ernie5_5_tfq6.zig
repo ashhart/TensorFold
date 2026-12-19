@@ -302,6 +302,8 @@ pub fn run(gpu: check.Gpu) !void {
     var k = try cuda.tfq6.Kernels.load(gpu.d);
     defer k.unload();
     try k.reserveMoeBatch(rows * topk);
+    // A8 calls quantize X ahead (prep_x_a8_pf, a8_xq); tfq6-a8-staged checks byte-for-byte parity
+    try k.reserveMoeXq(rows * topk, @max(dims, inter));
     var s = try cuda.Stream.init(gpu.d, false);
     defer s.deinit();
 
@@ -438,6 +440,7 @@ fn model(gpu: check.Gpu, a: std.mem.Allocator, a8: bool, held: *bool) !Run {
         try check.expect(false, "ernie5_5-tfq6: {s}: a model on TFQ v6 experts opened without the module", .{name});
     } else |e| try check.expect(e == error.Tfq6Kernels, "ernie5_5-tfq6: {s}: without the module: {s}", .{ name, @errorName(e) });
     try k.withTfq6(gpu.d, model_rows * w.config.moe.topk);
+    if (!ernie.forward.routed_act_fp32 and a8) try k.tfq.?.reserveMoeXq(model_rows * w.config.moe.topk, @max(w.config.moe.latent, w.config.moe.inter));
     var m = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, model_rows, positions, false);
     defer m.deinit();
     var mv = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, model_rows, positions, true);
