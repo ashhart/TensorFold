@@ -56,6 +56,7 @@ pub fn addSteps(
     const run_tool_mistral = b.addRunArtifact(test_tool_mistral);
     test_step.dependOn(&run_tool_mistral.step);
     b.step("test-tool-mistral-host", "Check Mistral 5 [TOOL_CALLS] rewriter").dependOn(&run_tool_mistral.step);
+    @import("build_mistral5_parity.zig").add(b, test_step, shaders_mod);
 
     const test_pack_cache = b.addTest(.{
         .root_module = b.createModule(.{

@@ -1,4 +1,4 @@
-//! Native Mistral 5 (Tekken v11/v15) `[TOOL_CALLS]` rewriter to canonical `<tool_call>` JSON blocks.
+//! Native Mistral 5 (Tekken v11/v15) `[TOOL_CALLS]` rewriter and multi-turn serializer.
 const std = @import("std");
 
 pub const ChatStyle = enum { qwen, llama3, mistral, mistral5, gemma, gemma4, deepseek, glm, lfm2 };
@@ -6,6 +6,12 @@ pub const ChatStyle = enum { qwen, llama3, mistral, mistral5, gemma, gemma4, dee
 const open_tag = "[TOOL_CALLS]";
 const id_tag = "[CALL_ID]";
 const args_tag = "[ARGS]";
+
+pub const JsonScan = union(enum) {
+    end: usize,
+    broken: usize,
+    incomplete,
+};
 
 fn skipSpaces(s: []const u8, start: usize) usize {
     var i = start;
@@ -41,16 +47,21 @@ fn stripGluedCallId(raw_name: []const u8) []const u8 {
     return raw_name;
 }
 
-fn balancedJsonEnd(s: []const u8, start: usize) ?usize {
-    if (start >= s.len) return null;
-    const open_ch = s[start];
-    const close_ch: u8 = if (open_ch == '{') '}' else if (open_ch == '[') ']' else return null;
+/// Scan balanced JSON from `start`, aborting at an unquoted nested `[TOOL_CALLS]` boundary.
+pub fn scanJson(text: []const u8, start: usize) JsonScan {
+    if (start >= text.len) return .incomplete;
+    const open_ch = text[start];
+    const close_ch: u8 = switch (open_ch) {
+        '{' => '}',
+        '[' => ']',
+        else => return .{ .broken = start },
+    };
     var depth: usize = 0;
     var in_str = false;
     var esc = false;
     var i = start;
-    while (i < s.len) : (i += 1) {
-        const c = s[i];
+    while (i < text.len) : (i += 1) {
+        const c = text[i];
         if (in_str) {
             if (esc) {
                 esc = false;
@@ -60,17 +71,18 @@ fn balancedJsonEnd(s: []const u8, start: usize) ?usize {
                 in_str = false;
             }
         } else {
+            if (depth > 0 and std.mem.startsWith(u8, text[i..], open_tag)) return .{ .broken = i };
             if (c == '"') {
                 in_str = true;
             } else if (c == open_ch) {
                 depth += 1;
             } else if (c == close_ch) {
                 depth -= 1;
-                if (depth == 0) return i + 1;
+                if (depth == 0) return .{ .end = i + 1 };
             }
         }
     }
-    return null;
+    return .incomplete;
 }
 
 fn appendJsonStr(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
@@ -97,13 +109,77 @@ fn appendToolCall(a: std.mem.Allocator, out: *std.ArrayList(u8), raw_name: []con
     try out.appendSlice(a, "}</tool_call>");
 }
 
-const ScanSingle = struct { name: []const u8, args_json: []const u8, end: usize };
+/// Serialize OpenAI tool-call `arguments` preserving both JSON `.object` and `.string` payloads.
+pub fn serializeToolCallArgs(a: std.mem.Allocator, args_val: ?std.json.Value) ![]u8 {
+    const av = args_val orelse return a.dupe(u8, "{}");
+    return switch (av) {
+        .null => a.dupe(u8, "{}"),
+        .string => |s| {
+            const trimmed = trimSpaces(s);
+            return a.dupe(u8, if (trimmed.len > 0) trimmed else "{}");
+        },
+        else => std.json.Stringify.valueAlloc(a, av, .{}),
+    };
+}
 
-fn scanSingle(text: []const u8, body_start: usize) ?ScanSingle {
+/// Render an assistant message with OpenAI `tool_calls` into Mistral `[TOOL_CALLS]<name>[ARGS]<args>`.
+pub fn formatAssistantMessageWithToolCalls(
+    a: std.mem.Allocator,
+    strings: *std.ArrayList([]u8),
+    content: []const u8,
+    tool_calls_val: ?std.json.Value,
+) !?[]const u8 {
+    const tcv = tool_calls_val orelse return null;
+    if (tcv != .array or tcv.array.items.len == 0) return null;
+
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    try out.appendSlice(a, content);
+
+    var wrote_any = false;
+    for (tcv.array.items) |tc| {
+        if (tc != .object) continue;
+        const fn_obj = if (tc.object.get("function")) |fv|
+            (if (fv == .object) fv.object else continue)
+        else
+            tc.object;
+        const name_val = fn_obj.get("name") orelse continue;
+        if (name_val != .string) continue;
+        const name = trimSpaces(name_val.string);
+        if (name.len == 0) continue;
+
+        const args_json = try serializeToolCallArgs(a, fn_obj.get("arguments"));
+        defer a.free(args_json);
+        try out.appendSlice(a, open_tag);
+        try out.appendSlice(a, name);
+        try out.appendSlice(a, args_tag);
+        try out.appendSlice(a, args_json);
+        wrote_any = true;
+    }
+
+    if (!wrote_any) {
+        out.deinit(a);
+        return null;
+    }
+    const owned = try out.toOwnedSlice(a);
+    errdefer a.free(owned);
+    try strings.append(a, owned);
+    return owned;
+}
+
+const ScanSingle = union(enum) {
+    parsed: struct { name: []const u8, args_json: []const u8, end: usize },
+    pending,
+    skip: usize,
+};
+
+fn scanSingle(text: []const u8, body_start: usize) ScanSingle {
     var i = body_start;
+    var saw_id = false;
     while (i < text.len) : (i += 1) {
-        if (std.mem.startsWith(u8, text[i..], open_tag)) return null;
+        if (std.mem.startsWith(u8, text[i..], open_tag)) return .{ .skip = i };
         if (std.mem.startsWith(u8, text[i..], id_tag)) {
+            saw_id = true;
             i += id_tag.len - 1;
             continue;
         }
@@ -111,30 +187,42 @@ fn scanSingle(text: []const u8, body_start: usize) ?ScanSingle {
             const hdr = text[body_start..i];
             const name_raw = if (std.mem.indexOf(u8, hdr, id_tag)) |idp| hdr[0..idp] else hdr;
             const js = skipSpaces(text, i + args_tag.len);
-            const je = balancedJsonEnd(text, js) orelse return null;
-            return .{ .name = name_raw, .args_json = text[js..je], .end = je };
+            if (js >= text.len) return .pending;
+            if (text[js] != '{') return .{ .skip = js };
+            return switch (scanJson(text, js)) {
+                .end => |je| .{ .parsed = .{ .name = name_raw, .args_json = text[js..je], .end = je } },
+                .broken => |next_tc| .{ .skip = next_tc },
+                .incomplete => .pending,
+            };
         }
-        if (text[i] == '(') {
-            const hdr = text[body_start..i];
-            const name_raw = if (std.mem.indexOf(u8, hdr, id_tag)) |idp| hdr[0..idp] else hdr;
+        if (!saw_id and text[i] == '(') {
+            const name_raw = text[body_start..i];
             const js = skipSpaces(text, i + 1);
-            if (js < text.len and text[js] == '{') {
-                const je = balancedJsonEnd(text, js) orelse return null;
-                const after = skipSpaces(text, je);
-                if (after < text.len and text[after] == ')') {
-                    return .{ .name = name_raw, .args_json = text[js..je], .end = after + 1 };
-                }
+            if (js >= text.len) return .pending;
+            if (text[js] != '{') return .{ .skip = js };
+            const je = switch (scanJson(text, js)) {
+                .end => |v| v,
+                .broken => |next_tc| return .{ .skip = next_tc },
+                .incomplete => return .pending,
+            };
+            const after = skipSpaces(text, je);
+            if (after >= text.len) return .pending;
+            if (text[after] == ')') {
+                return .{ .parsed = .{ .name = name_raw, .args_json = text[js..je], .end = after + 1 } };
             }
-            return null;
+            return .{ .skip = after };
         }
-        if (text[i] == '{') {
-            const hdr = text[body_start..i];
-            const name_raw = if (std.mem.indexOf(u8, hdr, id_tag)) |idp| hdr[0..idp] else hdr;
-            const je = balancedJsonEnd(text, i) orelse return null;
-            return .{ .name = name_raw, .args_json = text[i..je], .end = je };
+        if (!saw_id and text[i] == '{') {
+            const name_raw = text[body_start..i];
+            return switch (scanJson(text, i)) {
+                .end => |je| .{ .parsed = .{ .name = name_raw, .args_json = text[i..je], .end = je } },
+                .broken => |next_tc| .{ .skip = next_tc },
+                .incomplete => .pending,
+            };
         }
+        if (text[i] == '\n') return .{ .skip = i + 1 };
     }
-    return null;
+    return .pending;
 }
 
 pub fn rewrite(a: std.mem.Allocator, text: []const u8) ![]const u8 {
@@ -149,11 +237,20 @@ pub fn rewrite(a: std.mem.Allocator, text: []const u8) ![]const u8 {
         if (body_start >= text.len) break;
 
         if (text[body_start] == '[') {
-            const arr_end = balancedJsonEnd(text, body_start) orelse break;
-            const parsed = std.json.parseFromSlice(std.json.Value, a, text[body_start..arr_end], .{}) catch |err| {
-                if (err == error.OutOfMemory) return error.OutOfMemory;
-                at = std.mem.indexOfPos(u8, text, arr_end, open_tag) orelse break;
-                continue;
+            const arr_end = switch (scanJson(text, body_start)) {
+                .end => |v| v,
+                .broken => |next_tc| {
+                    at = std.mem.indexOfPos(u8, text, next_tc, open_tag) orelse break;
+                    continue;
+                },
+                .incomplete => break,
+            };
+            const parsed = std.json.parseFromSlice(std.json.Value, a, text[body_start..arr_end], .{}) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => {
+                    at = std.mem.indexOfPos(u8, text, arr_end, open_tag) orelse break;
+                    continue;
+                },
             };
             defer parsed.deinit();
             if (parsed.value == .array and parsed.value.array.items.len > 0) {
@@ -163,17 +260,9 @@ pub fn rewrite(a: std.mem.Allocator, text: []const u8) ![]const u8 {
                     if (item != .object) continue;
                     const nm = if (item.object.get("name")) |v| (if (v == .string) v.string else "") else "";
                     if (nm.len == 0) continue;
-                    if (item.object.get("arguments")) |av| {
-                        if (av == .string) {
-                            try appendToolCall(a, &out, nm, av.string);
-                        } else {
-                            const encoded = try std.json.Stringify.valueAlloc(a, av, .{});
-                            defer a.free(encoded);
-                            try appendToolCall(a, &out, nm, encoded);
-                        }
-                    } else {
-                        try appendToolCall(a, &out, nm, "{}");
-                    }
+                    const args_json = try serializeToolCallArgs(a, item.object.get("arguments"));
+                    defer a.free(args_json);
+                    try appendToolCall(a, &out, nm, args_json);
                 }
                 rewrote = true;
                 pos = arr_end;
@@ -184,19 +273,25 @@ pub fn rewrite(a: std.mem.Allocator, text: []const u8) ![]const u8 {
             continue;
         }
 
-        if (scanSingle(text, body_start)) |call| {
-            const name = trimSpaces(call.name);
-            if (name.len > 0) {
-                if (!rewrote) try out.ensureTotalCapacity(a, text.len);
-                try out.appendSlice(a, text[pos..at]);
-                try appendToolCall(a, &out, name, call.args_json);
-                rewrote = true;
-                pos = call.end;
-                at = std.mem.indexOfPos(u8, text, pos, open_tag) orelse break;
+        switch (scanSingle(text, body_start)) {
+            .pending => break,
+            .skip => |next_from| {
+                at = std.mem.indexOfPos(u8, text, next_from, open_tag) orelse break;
                 continue;
-            }
+            },
+            .parsed => |call| {
+                const name = trimSpaces(call.name);
+                if (name.len > 0) {
+                    try out.appendSlice(a, text[pos..at]);
+                    try appendToolCall(a, &out, name, call.args_json);
+                    rewrote = true;
+                    pos = call.end;
+                    at = std.mem.indexOfPos(u8, text, pos, open_tag) orelse break;
+                    continue;
+                }
+                at = std.mem.indexOfPos(u8, text, call.end, open_tag) orelse break;
+            },
         }
-        at = std.mem.indexOfPos(u8, text, body_start, open_tag) orelse break;
     }
 
     if (!rewrote) {
