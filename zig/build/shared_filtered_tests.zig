@@ -63,6 +63,7 @@ pub fn checks(b: *std.Build) void {
     filtered_only_mod.addOptions("filter_probe", filtered_only_opts);
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = filtered_only_mod, .filters = &.{"keep:"} })).step);
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = filtered_only_mod, .filters = &.{"also:"} })).step);
+    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = filtered_only_mod, .filters = &.{"myprobe's ok:"} })).step);
 
     // Planted failure probe verifies --tf-filter skips unselected failures and catches selected ones.
     const fail_opts = b.addOptions();
@@ -139,8 +140,9 @@ pub fn wire(b: *std.Build) void {
     while (it.next()) |entry| {
         const key = entry.key_ptr.*;
         const group = entry.value_ptr.*;
-        // Sharing filters or explicit runtime filter/shard arguments requires the custom runner.
-        if (!group.has_runtime_args and (!group.has_filtered or group.compiles.count() < 2)) continue;
+        // Sharing filters, runtime filter/shard args, or apostrophe filters requires the custom runner.
+        const has_quote_filter = groupHasQuoteFilter(group.runs.items);
+        if (!group.has_runtime_args and !has_quote_filter and (!group.has_filtered or group.compiles.count() < 2)) continue;
         if (!sameCompileDeps(group.runs.items)) continue;
 
         const first_compile = group.runs.items[0].producer.?;
@@ -189,13 +191,36 @@ pub fn wire(b: *std.Build) void {
     }
 }
 
+/// Returns a quote-free substring of `flt` so Windows `@responsefile` args never hit Zig's `'` tokenizer bug.
+fn safeCompileFilter(flt: []const u8) []const u8 {
+    if (std.mem.indexOfScalar(u8, flt, '\'') == null) return flt;
+    var best: []const u8 = "";
+    var it = std.mem.splitScalar(u8, flt, '\'');
+    while (it.next()) |part| {
+        const trimmed = std.mem.trim(u8, part, " ");
+        if (trimmed.len > best.len) best = trimmed;
+    }
+    return best;
+}
+
+fn groupHasQuoteFilter(runs: []*Step.Run) bool {
+    for (runs) |run| {
+        for (run.producer.?.filters) |flt| {
+            if (std.mem.indexOfScalar(u8, flt, '\'') != null) return true;
+        }
+    }
+    return false;
+}
+
 fn unionFilters(a: std.mem.Allocator, runs: []*Step.Run) []const []const u8 {
     var seen: std.StringHashMapUnmanaged(void) = .empty;
     var out: std.ArrayList([]const u8) = .empty;
     for (runs) |run| {
         for (run.producer.?.filters) |flt| {
-            if (!(seen.getOrPut(a, flt) catch @panic("OOM")).found_existing) {
-                out.append(a, flt) catch @panic("OOM");
+            const safe = safeCompileFilter(flt);
+            if (safe.len == 0) return &.{};
+            if (!(seen.getOrPut(a, safe) catch @panic("OOM")).found_existing) {
+                out.append(a, safe) catch @panic("OOM");
             }
         }
     }
