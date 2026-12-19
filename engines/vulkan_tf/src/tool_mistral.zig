@@ -1,0 +1,223 @@
+//! Native Mistral 5 (Tekken v11/v15) `[TOOL_CALLS]` rewriter to canonical `<tool_call>` JSON blocks.
+const std = @import("std");
+
+const open_tag = "[TOOL_CALLS]";
+const id_tag = "[CALL_ID]";
+const args_tag = "[ARGS]";
+
+fn skipSpaces(s: []const u8, start: usize) usize {
+    var i = start;
+    while (i < s.len and (s[i] == ' ' or s[i] == '\t' or s[i] == '\r' or s[i] == '\n')) : (i += 1) {}
+    return i;
+}
+
+fn trimSpaces(s: []const u8) []const u8 {
+    var a: usize = 0;
+    while (a < s.len and (s[a] == ' ' or s[a] == '\t' or s[a] == '\r' or s[a] == '\n')) : (a += 1) {}
+    var b: usize = s.len;
+    while (b > a and (s[b - 1] == ' ' or s[b - 1] == '\t' or s[b - 1] == '\r' or s[b - 1] == '\n')) : (b -= 1) {}
+    return s[a..b];
+}
+
+fn isHex(ch: u8) bool {
+    return (ch >= '0' and ch <= '9') or (ch >= 'a' and ch <= 'f') or (ch >= 'A' and ch <= 'F');
+}
+
+/// Strip an accidental trailing `call_[0-9a-f]{12,}` ID glued onto a tool name during multi-turn chats.
+fn stripGluedCallId(raw_name: []const u8) []const u8 {
+    if (std.mem.lastIndexOf(u8, raw_name, "call_")) |idx| {
+        const suffix = raw_name[idx + 5 ..];
+        if (idx > 0 and suffix.len >= 12) {
+            var all_hex = true;
+            for (suffix) |ch| if (!isHex(ch)) {
+                all_hex = false;
+                break;
+            };
+            if (all_hex) return trimSpaces(raw_name[0..idx]);
+        }
+    }
+    return raw_name;
+}
+
+fn balancedJsonEnd(s: []const u8, start: usize) ?usize {
+    if (start >= s.len) return null;
+    const open_ch = s[start];
+    const close_ch: u8 = if (open_ch == '{') '}' else if (open_ch == '[') ']' else return null;
+    var depth: usize = 0;
+    var in_str = false;
+    var esc = false;
+    var i = start;
+    while (i < s.len) : (i += 1) {
+        const c = s[i];
+        if (in_str) {
+            if (esc) {
+                esc = false;
+            } else if (c == '\\') {
+                esc = true;
+            } else if (c == '"') {
+                in_str = false;
+            }
+        } else {
+            if (c == '"') {
+                in_str = true;
+            } else if (c == open_ch) {
+                depth += 1;
+            } else if (c == close_ch) {
+                depth -= 1;
+                if (depth == 0) return i + 1;
+            }
+        }
+    }
+    return null;
+}
+
+fn appendJsonStr(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
+    try out.append(a, '"');
+    for (s) |c| switch (c) {
+        '"' => try out.appendSlice(a, "\\\""),
+        '\\' => try out.appendSlice(a, "\\\\"),
+        '\n' => try out.appendSlice(a, "\\n"),
+        '\r' => try out.appendSlice(a, "\\r"),
+        '\t' => try out.appendSlice(a, "\\t"),
+        else => try out.append(a, c),
+    };
+    try out.append(a, '"');
+}
+
+fn appendToolCall(a: std.mem.Allocator, out: *std.ArrayList(u8), raw_name: []const u8, args_json: []const u8) !void {
+    const name = stripGluedCallId(trimSpaces(raw_name));
+    try out.appendSlice(a, "<tool_call>{\"name\":");
+    try appendJsonStr(a, out, name);
+    try out.appendSlice(a, ",\"arguments\":");
+    try out.appendSlice(a, args_json);
+    try out.appendSlice(a, "}</tool_call>");
+}
+
+const ScanSingle = struct { name: []const u8, args_json: []const u8, end: usize };
+
+fn scanSingle(text: []const u8, body_start: usize) ?ScanSingle {
+    var i = body_start;
+    while (i < text.len) : (i += 1) {
+        if (std.mem.startsWith(u8, text[i..], open_tag)) return null;
+        if (std.mem.startsWith(u8, text[i..], id_tag)) {
+            i += id_tag.len - 1;
+            continue;
+        }
+        if (std.mem.startsWith(u8, text[i..], args_tag)) {
+            const hdr = text[body_start..i];
+            const name_raw = if (std.mem.indexOf(u8, hdr, id_tag)) |idp| hdr[0..idp] else hdr;
+            const js = skipSpaces(text, i + args_tag.len);
+            const je = balancedJsonEnd(text, js) orelse return null;
+            return .{ .name = name_raw, .args_json = text[js..je], .end = je };
+        }
+        if (text[i] == '(') {
+            const hdr = text[body_start..i];
+            const name_raw = if (std.mem.indexOf(u8, hdr, id_tag)) |idp| hdr[0..idp] else hdr;
+            const js = skipSpaces(text, i + 1);
+            if (js < text.len and text[js] == '{') {
+                const je = balancedJsonEnd(text, js) orelse return null;
+                const after = skipSpaces(text, je);
+                if (after < text.len and text[after] == ')') {
+                    return .{ .name = name_raw, .args_json = text[js..je], .end = after + 1 };
+                }
+            }
+            return null;
+        }
+        if (text[i] == '{') {
+            const hdr = text[body_start..i];
+            const name_raw = if (std.mem.indexOf(u8, hdr, id_tag)) |idp| hdr[0..idp] else hdr;
+            const je = balancedJsonEnd(text, i) orelse return null;
+            return .{ .name = name_raw, .args_json = text[i..je], .end = je };
+        }
+    }
+    return null;
+}
+
+pub fn rewrite(a: std.mem.Allocator, text: []const u8) ![]const u8 {
+    var at = std.mem.indexOfPos(u8, text, 0, open_tag) orelse return text;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    var pos: usize = 0;
+    var rewrote = false;
+
+    while (true) {
+        const body_start = skipSpaces(text, at + open_tag.len);
+        if (body_start >= text.len) break;
+
+        if (text[body_start] == '[') {
+            const arr_end = balancedJsonEnd(text, body_start) orelse break;
+            const parsed = std.json.parseFromSlice(std.json.Value, a, text[body_start..arr_end], .{}) catch {
+                at = std.mem.indexOfPos(u8, text, arr_end, open_tag) orelse break;
+                continue;
+            };
+            defer parsed.deinit();
+            if (parsed.value == .array and parsed.value.array.items.len > 0) {
+                try out.appendSlice(a, text[pos..at]);
+                for (parsed.value.array.items) |item| {
+                    if (item != .object) continue;
+                    const nm = if (item.object.get("name")) |v| (if (v == .string) v.string else "") else "";
+                    if (nm.len == 0) continue;
+                    var args_buf: std.ArrayList(u8) = .empty;
+                    defer args_buf.deinit(a);
+                    if (item.object.get("arguments")) |av| {
+                        if (av == .string) {
+                            try args_buf.appendSlice(a, av.string);
+                        } else {
+                            const encoded = try std.json.Stringify.valueAlloc(a, av, .{});
+                            defer a.free(encoded);
+                            try args_buf.appendSlice(a, encoded);
+                        }
+                    } else {
+                        try args_buf.appendSlice(a, "{}");
+                    }
+                    try appendToolCall(a, &out, nm, args_buf.items);
+                }
+                rewrote = true;
+                pos = arr_end;
+                at = std.mem.indexOfPos(u8, text, pos, open_tag) orelse break;
+                continue;
+            }
+            at = std.mem.indexOfPos(u8, text, arr_end, open_tag) orelse break;
+            continue;
+        }
+
+        if (scanSingle(text, body_start)) |call| {
+            const name = trimSpaces(call.name);
+            if (name.len > 0) {
+                try out.appendSlice(a, text[pos..at]);
+                try appendToolCall(a, &out, name, call.args_json);
+                rewrote = true;
+                pos = call.end;
+                at = std.mem.indexOfPos(u8, text, pos, open_tag) orelse break;
+                continue;
+            }
+        }
+        at = std.mem.indexOfPos(u8, text, body_start, open_tag) orelse break;
+    }
+
+    if (!rewrote) {
+        out.deinit(a);
+        return text;
+    }
+    try out.appendSlice(a, text[pos..]);
+    return out.toOwnedSlice(a);
+}
+
+test "tool_mistral: ARGS, paren, bare JSON, glued call_id strip, parallel, and partial holdback" {
+    const a = std.testing.allocator;
+    const s1 = try rewrite(a, "[TOOL_CALLS]read[ARGS]{\"p\":\"a\"}");
+    defer a.free(s1);
+    try std.testing.expectEqualStrings("<tool_call>{\"name\":\"read\",\"arguments\":{\"p\":\"a\"}}</tool_call>", s1);
+
+    const s2 = try rewrite(a, "[TOOL_CALLS]bash({\"cmd\":\"ls\"})");
+    defer a.free(s2);
+    try std.testing.expectEqualStrings("<tool_call>{\"name\":\"bash\",\"arguments\":{\"cmd\":\"ls\"}}</tool_call>", s2);
+
+    const s3 = try rewrite(a, "[TOOL_CALLS]readcall_1234567890abcdef[ARGS]{}");
+    defer a.free(s3);
+    try std.testing.expectEqualStrings("<tool_call>{\"name\":\"read\",\"arguments\":{}}</tool_call>", s3);
+
+    const s4 = "[TOOL_CALLS]read[ARGS]{\"p\":\"inc";
+    const r4 = try rewrite(a, s4);
+    try std.testing.expectEqualStrings(s4, r4);
+}

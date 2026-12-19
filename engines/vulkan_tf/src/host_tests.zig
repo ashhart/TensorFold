@@ -70,4 +70,8 @@ test {
     _ = @import("weights_moe_safety_test.zig");
     _ = @import("xdna_npu.zig");
     _ = @import("think_budget.zig");
+    _ = @import("file_cache.zig");
+    _ = @import("loop_guard.zig");
+    _ = @import("tool_mistral.zig");
+    _ = @import("mistral5_test.zig");
 }
