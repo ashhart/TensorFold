@@ -177,18 +177,18 @@ pub const Pipelines = struct {
         var attn_nax_hd128: ?Pipeline = null;
         var has_tensor_ops = false;
 
-        if (!ctx.force_simd) {
+        if (!ctx.force_simd and own.hasRoom(5)) {
             if (ctx.compileSourceM4(shaders.qk, .fast)) |l_qk| {
                 const p16 = ctx.makePipeline(l_qk, "qk_16") catch null;
                 const p32 = if (p16 != null) ctx.makePipeline(l_qk, "qk_32") catch null else null;
                 const p48 = if (p32 != null) ctx.makePipeline(l_qk, "qk_48") catch null else null;
                 const p64 = if (p48 != null) ctx.makePipeline(l_qk, "qk_64") catch null else null;
-                if (p16 != null and p32 != null and p48 != null and p64 != null) {
-                    qk_m5_lib = own.library(l_qk);
-                    qk_16 = own.optional(p16);
-                    qk_32 = own.optional(p32);
-                    qk_48 = own.optional(p48);
-                    qk_64 = own.optional(p64);
+                if (p16 != null and p32 != null and p48 != null and p64 != null and own.hasRoom(5)) {
+                    qk_m5_lib = try own.library(l_qk);
+                    qk_16 = try own.pipeline(p16.?);
+                    qk_32 = try own.pipeline(p32.?);
+                    qk_48 = try own.pipeline(p48.?);
+                    qk_64 = try own.pipeline(p64.?);
                     if (arch == .nemotron_h or has_swiglu_moe) {
                         moe_qk16 = own.maybe(l_qk, "moe_expert_qk16_batched");
                     }
@@ -205,31 +205,37 @@ pub const Pipelines = struct {
                 }
             } else |_| {}
         }
-        if (has_tensor_ops and (owner_mod.Model.use_nosplit or owner_mod.Model.use_batched_moe)) {
+        if (has_tensor_ops and (owner_mod.Model.use_nosplit or owner_mod.Model.use_batched_moe) and own.hasRoom(1)) {
             if (ctx.compileSourceM4(shaders.qk_prefill, .fast)) |lib| {
-                qk_prefill_lib = own.library(lib);
-                qk_64_nosplit = own.maybe(lib, "qk_64_nosplit");
-                if (arch == .nemotron_h or has_swiglu_moe) {
-                    moe_qk64 = own.maybe(lib, "moe_expert_qk64_batched");
-                }
-                if (has_swiglu_moe) moe_swiglu_qk64 = own.maybe(lib, "moe_swiglu_qk64_batched");
+                if (own.library(lib)) |kept| {
+                    qk_prefill_lib = kept;
+                    qk_64_nosplit = own.maybe(kept, "qk_64_nosplit");
+                    if (arch == .nemotron_h or has_swiglu_moe) {
+                        moe_qk64 = own.maybe(kept, "moe_expert_qk64_batched");
+                    }
+                    if (has_swiglu_moe) moe_swiglu_qk64 = own.maybe(kept, "moe_swiglu_qk64_batched");
+                } else |_| {}
             } else |_| {}
         }
-        if (has_tensor_ops) {
+        if (has_tensor_ops and own.hasRoom(1)) {
             if (ctx.compileSourceM4(shaders.nax_affine, .fast)) |l_nax_aff| {
-                nax_affine_lib = own.library(l_nax_aff);
-                qmm_nax_u8_16 = own.maybe(l_nax_aff, "qmm_nax_u8_16");
-                qmm_nax_u8_32 = own.maybe(l_nax_aff, "qmm_nax_u8_32");
-                qmm_nax_u6_16 = own.maybe(l_nax_aff, "qmm_nax_u6_16");
-                bf16_nax_16 = own.maybe(l_nax_aff, "bf16_linear_nax_16");
-                bf16_nax_32 = own.maybe(l_nax_aff, "bf16_linear_nax_32");
+                if (own.library(l_nax_aff)) |kept| {
+                    nax_affine_lib = kept;
+                    qmm_nax_u8_16 = own.maybe(kept, "qmm_nax_u8_16");
+                    qmm_nax_u8_32 = own.maybe(kept, "qmm_nax_u8_32");
+                    qmm_nax_u6_16 = own.maybe(kept, "qmm_nax_u6_16");
+                    bf16_nax_16 = own.maybe(kept, "bf16_linear_nax_16");
+                    bf16_nax_32 = own.maybe(kept, "bf16_linear_nax_32");
+                } else |_| {}
             } else |_| {}
         }
-        if (has_tensor_ops) {
+        if (has_tensor_ops and own.hasRoom(1)) {
             if (ctx.compileSourceM4(shaders.attn_nax_prefill, .fast)) |l_anax| {
-                attn_nax_lib = own.library(l_anax);
-                attn_nax_hd256 = own.maybe(l_anax, "attn_nax_hd256_prefill");
-                attn_nax_hd128 = own.maybe(l_anax, "attn_nax_hd128_prefill");
+                if (own.library(l_anax)) |kept| {
+                    attn_nax_lib = kept;
+                    attn_nax_hd256 = own.maybe(kept, "attn_nax_hd256_prefill");
+                    attn_nax_hd128 = own.maybe(kept, "attn_nax_hd128_prefill");
+                } else |_| {}
             } else |_| {}
         }
         ctx.has_tensor_ops = has_tensor_ops;
@@ -337,11 +343,13 @@ pub const Pipelines = struct {
             p.gdn_conv_scan_split_1 = try own.make(l_gdn, "gdn_conv_scan_split_1");
             p.gdn_scan_record_corr = try own.make(l_gdn, "gdn_scan_record_corr");
             p.gdn_rewind_dual = try own.make(l_gdn, "gdn_rewind_dual");
-            if (has_tensor_ops) {
+            if (has_tensor_ops and own.hasRoom(1)) {
                 if (ctx.compileSourceM4(shaders.gdn_chunk_nax, .fast)) |l_gcn| {
-                    p.gdn_chunk_nax_lib = own.library(l_gcn);
-                    p.gdn_chunk_wy_nax = own.maybe(l_gcn, "gdn_chunk_wy_nax");
-                    p.gdn_chunk_recur_nax = own.maybe(l_gcn, "gdn_chunk_recur_nax");
+                    if (own.library(l_gcn)) |kept| {
+                        p.gdn_chunk_nax_lib = kept;
+                        p.gdn_chunk_wy_nax = own.maybe(kept, "gdn_chunk_wy_nax");
+                        p.gdn_chunk_recur_nax = own.maybe(kept, "gdn_chunk_recur_nax");
+                    } else |_| {}
                 } else |_| {}
             }
         }

@@ -147,4 +147,5 @@ test "the last mandatory pipeline after NAX libraries fails with every NAX resou
 
 test {
     _ = @import("model_qk.zig");
+    _ = @import("model_pipelines_ledger.zig");
 }
