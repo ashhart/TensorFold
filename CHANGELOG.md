@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add NemoChonk multi-image ordering and follow-up chat prompt tests (Carries #10749) (#10756)
+
 - Add NemoChonk single-image tokenization and drafted-vs-plain parity tests (Carries #10745) (#10754)
 
 - Fix changed-image prefix-cache checks in `tools/image_cache_turns.py` to prime image A before checking image B (Carries #10743) (#10753)
