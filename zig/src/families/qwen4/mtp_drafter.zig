@@ -431,49 +431,58 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             lane.absorbed = finish; // a hold drafts only from a finished row
             if (!finish) d.prompt_skips += 1;
         }
-        /// The routed MLP of the head's last row: host routing, each picked expert's own projections, host combine.
+        /// Project one row directly into `dst` when non-Vulkan alignment allows, otherwise stage via copy.
+        fn projectInto(d: *Self, o: *Ops, matrix: Model.Matrix, x: T, dst: T) !void {
+            if (x.rows != 1 or x.width != matrix.params.k or x.kind != .bf16 or dst.rows != 1 or dst.width != matrix.params.n or dst.kind != .bf16) return error.Qwen4ProjectionShape;
+            if (G.kind != .vulkan) return d.e.gpu.project(matrix, x, dst);
+            const tmp = try o.project(matrix, x);
+            try d.e.backend.copy(dst.buffer, dst.offset, tmp.buffer, tmp.offset, dst.width * 2);
+        }
+        /// Routed MLP of the head's last row: packed host routing, picked expert projections, packed combine.
         fn experts(d: *Self, o: *Ops, x: T) !T {
             const c = &d.c;
             const l = d.head.layer;
             const y = try d.arena().take(x.rows, c.hidden, .bf16);
             try d.e.backend.zero(y.buffer, y.offset, try y.bytes());
             const last = try x.row(x.rows - 1);
-            const logits = try o.project(l.router.?, last);
-            const gate = try o.project(l.shared_router.?, last);
+            const packed_out = try d.arena().take(c.top_k + 1, c.hidden, .bf16);
+            const route_mark = d.arena().used;
+            const route_pack = try d.arena().take(1, c.experts + 1, .bf16);
+            try d.projectInto(o, l.router.?, last, .{ .buffer = route_pack.buffer, .offset = route_pack.offset, .rows = 1, .width = c.experts, .kind = .bf16 });
+            try d.projectInto(o, l.shared_router.?, last, .{ .buffer = route_pack.buffer, .offset = route_pack.offset + c.experts * 2, .rows = 1, .width = 1, .kind = .bf16 });
             const dense = l.dense.?;
-            const shared = try o.project(dense.down, try o.swiglu(try o.project(dense.gate, last), try o.project(dense.up, last)));
+            const shared_act = try o.swiglu(try o.project(dense.gate, last), try o.project(dense.up, last));
+            try d.projectInto(o, dense.down, shared_act, try packed_out.row(c.top_k));
             try d.e.gpu.submit();
-            const scores = try d.a.alloc(u16, c.experts);
-            defer d.a.free(scores);
-            try d.read(logits, scores);
-            var g: [1]u16 = undefined;
-            try d.read(gate, &g);
+            const route_host = try d.a.alloc(u16, c.experts + 1);
+            defer d.a.free(route_host);
+            try d.read(route_pack, route_host);
+            try d.arena().rewind(route_mark);
+            const scores = route_host[0..c.experts];
+            const g = route_host[c.experts];
             const picks = try d.a.alloc(usize, c.top_k);
             defer d.a.free(picks);
             const weights = try d.a.alloc(f32, c.top_k);
             defer d.a.free(weights);
             host.route(scores, picks, weights);
             try d.e.gpu.begin();
-            const outs = try d.a.alloc(T, c.top_k);
-            defer d.a.free(outs);
-            for (picks, outs) |e, *out| {
+            const expert_mark = d.arena().used;
+            for (picks, 0..) |e, i| {
                 const w = d.head.experts[e];
-                out.* = try o.project(w.down, try o.swiglu(try o.project(w.gate, last), try o.project(w.up, last)));
+                const act = try o.swiglu(try o.project(w.gate, last), try o.project(w.up, last));
+                try d.projectInto(o, w.down, act, try packed_out.row(i));
+                try d.arena().rewind(expert_mark);
             }
             try d.e.gpu.submit();
             const values = try d.a.alloc(u16, (c.top_k + 2) * c.hidden);
             defer d.a.free(values);
+            try d.read(packed_out, values[0 .. (c.top_k + 1) * c.hidden]);
             const views = try d.a.alloc([]const u16, c.top_k);
             defer d.a.free(views);
-            for (outs, views, 0..) |out, *v, i| {
-                const row = values[i * c.hidden ..][0..c.hidden];
-                try d.read(out, row);
-                v.* = row;
-            }
+            for (views, 0..) |*v, i| v.* = values[i * c.hidden ..][0..c.hidden];
             const base = values[c.top_k * c.hidden ..][0..c.hidden];
-            try d.read(shared, base);
             const result = values[(c.top_k + 1) * c.hidden ..][0..c.hidden];
-            host.combine(views, weights, base, g[0], result);
+            host.combine(views, weights, base, g, result);
             try d.e.gpu.begin();
             try d.e.backend.write(y.buffer, y.offset + (x.rows - 1) * c.hidden * 2, std.mem.sliceAsBytes(result));
             return y;
