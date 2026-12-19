@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tokenizer: preserve masked request spans across byte-shifting normalizers (#10442, carries #10350, thanks @cantkow)
+
 - Core: add preemption-triggered lossless KV spill planner and torn-file-proof eviction registry (#10483)
 
 - vulkan_tf: refresh validated Ergo and shared shader golden hashes (#10531)
