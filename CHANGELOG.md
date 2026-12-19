@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Diffusion (CUDA): add native Ideogram 4.6 dev and Qwen-Image-2.1 pipelines with `/v1/images/edits` serving and transactional VAE conv3x3 weight ownership (#10360, carries #10087, thanks @sauerlandtreffi)
+
 - qwen4(mtp): keep unpriced host-sync MTP in lone rounds when --mtp-drafts sets an explicit depth (#10490)
 
 - Mistral 5 Flash-422B (Metal 4): add bit-exact dynamic geometry, logit-space routing, non-shortcut Tree-MTP with Bayesian prefix selection, double-buffered NAX MXFP4 experts, and on-the-fly LBF11 prefill unpack (#10486)
