@@ -34,6 +34,18 @@ test "EXL3 walk isolation: actual core and DeepSeek defaults never acquire walk 
                 p.proj.row_walk_rot_mul1 == null and p.proj.split_partials == null);
             try legacy(m.state.hashes[0]);
             try legacy(m.state.hashes[1]);
+            try t.expect(p.fast_decode != null);
+            try t.expectEqual(@as(usize, 4), m.state.libraries);
+            try t.expectEqual(@as(usize, 0), m.state.walk_libraries + m.state.walk_pipes);
+        }
+        try clean();
+        m.state = .{ .poison_walk = true };
+        {
+            var p = try lane.Pipes.loadWith(.{}, .{ .split_k = k orelse 0, .fast_decode = false });
+            defer p.deinit();
+            try t.expect(p.fast_decode == null);
+            try legacy(m.state.hashes[0]);
+            try legacy(m.state.hashes[1]);
             try t.expectEqual(@as(usize, 3), m.state.libraries);
             try t.expectEqual(@as(usize, 0), m.state.walk_libraries + m.state.walk_pipes);
         }
