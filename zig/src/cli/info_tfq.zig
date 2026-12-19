@@ -59,6 +59,12 @@ fn validTables(io: std.Io, dir: std.Io.Dir) bool {
         std.mem.readInt(u32, head[4..8], .little) == fmt.format_version;
 }
 
+/// True when `name` resolves through symlinks to a regular file; other targets are refused before opening.
+fn resolvedRegular(io: std.Io, dir: std.Io.Dir, name: []const u8) bool {
+    const stat = dir.statFile(io, name, .{}) catch return false;
+    return stat.kind == .file;
+}
+
 fn validRecord(comptime Header: type, io: std.Io, dir: std.Io.Dir, name: []const u8, magic: u32, count_offset: usize) bool {
     const file = dir.openFile(io, name, .{}) catch return false;
     defer file.close(io);
@@ -69,7 +75,7 @@ fn validRecord(comptime Header: type, io: std.Io, dir: std.Io.Dir, name: []const
         std.mem.readInt(u32, head[count_offset..][0..4], .little) != 0;
 }
 
-/// True for valid PWV3 tables plus a regular TFPN nonmoe or TFPW layer v3 header with a nonzero count.
+/// True for valid PWV3 tables plus a regular or symlinked TFPN nonmoe or TFPW layer v3 header with a nonzero count.
 pub fn hasTfq3(io: std.Io, dir_path: []const u8) bool {
     var dir = std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return false;
     defer dir.close(io);
@@ -81,7 +87,8 @@ pub fn hasTfq3(io: std.Io, dir_path: []const u8) bool {
     if (!validTables(io, dir)) return false;
     var entries = dir.iterate();
     while (entries.next(io) catch return false) |entry| {
-        if (entry.kind != .file) continue;
+        if (entry.kind != .file and entry.kind != .sym_link) continue;
+        if (!resolvedRegular(io, dir, entry.name)) continue;
         if (std.mem.eql(u8, entry.name, "nonmoe.tffpw")) {
             if (validRecord(fmt.NonMoeHeader, io, dir, entry.name, fmt.magic_nonmoe, 8)) return true;
         } else if (isLayerRecordName(entry.name)) {
@@ -131,6 +138,22 @@ fn writeTables(tmp: *std.testing.TmpDir) !void {
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "pw_v3_tables.bin", .data = &bytes });
 }
 
+fn writePullSnapshot(a: std.mem.Allocator, tmp: *std.testing.TmpDir, record_name: []const u8, record_bytes: []const u8) ![]const u8 {
+    const io = std.testing.io;
+    try tmp.dir.createDirPath(io, "blobs");
+    try tmp.dir.createDirPath(io, "snapshots/abc");
+    try tmp.dir.writeFile(io, .{ .sub_path = "blobs/config", .data = "{\"model_type\":\"glm5_next\"}" });
+    try tmp.dir.symLink(io, "../../blobs/config", "snapshots/abc/config.json", .{});
+    const tables = tablesFixture();
+    try tmp.dir.writeFile(io, .{ .sub_path = "blobs/tables", .data = &tables });
+    try tmp.dir.symLink(io, "../../blobs/tables", "snapshots/abc/pw_v3_tables.bin", .{});
+    try tmp.dir.writeFile(io, .{ .sub_path = "blobs/record", .data = record_bytes });
+    var link_buf: [128]u8 = undefined;
+    const link = try std.fmt.bufPrint(&link_buf, "snapshots/abc/{s}", .{record_name});
+    try tmp.dir.symLink(io, "../../blobs/record", link, .{});
+    return try tmp.dir.realPathFileAlloc(io, "snapshots/abc", a);
+}
+
 fn infoOf(a: std.mem.Allocator, dir: []const u8) ![]const u8 {
     var out: std.Io.Writer.Allocating = .init(a);
     try std.testing.expectEqual(@as(u8, 0), try info.run(a, std.testing.io, &out.writer, null, null, dir));
@@ -153,6 +176,15 @@ fn expectFullPrecision(a: std.mem.Allocator, dir: []const u8) !void {
     const out = try infoOf(a, dir);
     try std.testing.expect(has(out, "format: full precision\n"));
     try std.testing.expect(lacks(out, "format: TFQ3"));
+}
+
+fn expectFullPrecisionFor(tmp: *std.testing.TmpDir) !void {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    try std.testing.expect(!hasTfq3(std.testing.io, dir));
+    try expectFullPrecision(a, dir);
 }
 
 test "info prints family and TFQ format for split GLM-5.3 TFQ checkpoints" {
@@ -511,5 +543,55 @@ test "info prints family TFQ3 only after existing format priorities and only for
         try t.expect(has(out, "glm_moe_dsa"));
         try t.expect(has(out, "format: full precision\n"));
         try t.expect(lacks(out, "format: TFQ3"));
+    }
+}
+
+test "info prints family and TFQ3 format for pull-style symlink TFPN and TFPW records" {
+    const t = std.testing;
+    for ([_][]const u8{ "nonmoe.tffpw", "layer_03.tffpw" }) |name| {
+        var tmp = t.tmpDir(.{});
+        defer tmp.cleanup();
+        var arena = std.heap.ArenaAllocator.init(t.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const tfpn = tfpnFixture();
+        const tfpw = tfpwFixture(1);
+        const bytes: []const u8 = if (std.mem.eql(u8, name, "nonmoe.tffpw")) @as([]const u8, &tfpn) else @as([]const u8, &tfpw);
+        const dir = try writePullSnapshot(a, &tmp, name, bytes);
+        try t.expect(hasTfq3(t.io, dir));
+        const out = try infoOf(a, dir);
+        try t.expect(has(out, "family: GLM-5.3-Flash (glm5_next)"));
+        try t.expect(has(out, "format: TFQ3\n"));
+        try t.expect(has(out, "row signs: unmarked"));
+        try t.expect(lacks(out, "format: full precision"));
+        if (std.mem.eql(u8, name, "nonmoe.tffpw")) {
+            try t.expect(has(out, "serve refuses: GLM TFQ3 nonmoe tensor lm_head (154880x4096) exceeds 16384 rows"));
+        } else try t.expect(lacks(out, "serve refuses"));
+    }
+}
+
+test "info prints family full precision for dangling, looping, directory and special symlink targets" {
+    const t = std.testing;
+    for ([_][]const u8{ "nonmoe.tffpw", "layer_03.tffpw" }) |name| {
+        for ([_][]const u8{ "dangling", "loop", "directory", "special" }) |kind| {
+            if (@import("builtin").os.tag == .windows and std.mem.eql(u8, kind, "special")) continue;
+            var tmp = t.tmpDir(.{});
+            defer tmp.cleanup();
+            try writeGlmConfig(&tmp, "glm5_next");
+            try writeTables(&tmp);
+            if (std.mem.eql(u8, kind, "dangling")) {
+                try tmp.dir.symLink(t.io, "missing-blob", name, .{});
+            } else if (std.mem.eql(u8, kind, "loop")) {
+                try tmp.dir.symLink(t.io, "loop_b", "loop_a", .{});
+                try tmp.dir.symLink(t.io, "loop_a", "loop_b", .{});
+                try tmp.dir.symLink(t.io, "loop_a", name, .{});
+            } else if (std.mem.eql(u8, kind, "directory")) {
+                try tmp.dir.createDirPath(t.io, "record_dir");
+                try tmp.dir.symLink(t.io, "record_dir", name, .{ .is_directory = true });
+            } else {
+                try tmp.dir.symLink(t.io, "/dev/null", name, .{});
+            }
+            try expectFullPrecisionFor(&tmp);
+        }
     }
 }
