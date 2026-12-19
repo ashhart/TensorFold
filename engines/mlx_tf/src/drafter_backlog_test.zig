@@ -156,3 +156,150 @@ test "drafter backlog: the flush keeps the window clamp on failure and each chun
     const tail = std.mem.trimEnd(u8, project, " \n};");
     try t.expect(std.mem.endsWith(u8, tail, "enc.barrier()"));
 }
+
+const GuardedCtx = struct {
+    can_reset: bool = true,
+    begun: usize = 0,
+    encoded: usize = 0,
+    ended: usize = 0,
+    committed: usize = 0,
+    waited: usize = 0,
+
+    pub fn canReset(self: *const @This()) bool {
+        return self.can_reset;
+    }
+    pub fn beginCommandBuffer(self: *@This()) Cb {
+        self.begun += 1;
+        return .{ .ctx = self };
+    }
+    pub fn waitIdle(self: *@This()) !void {
+        self.waited += 1;
+    }
+    const Cb = struct {
+        ctx: *GuardedCtx,
+        pub fn beginCompute(cb: *Cb) Enc {
+            return .{ .ctx = cb.ctx };
+        }
+        pub fn commit(cb: *Cb) void {
+            cb.ctx.committed += 1;
+        }
+    };
+    const Enc = struct {
+        ctx: *GuardedCtx,
+        pub fn end(e: *Enc) void {
+            e.ctx.ended += 1;
+        }
+    };
+    pub fn encodeChunk(self: *@This(), enc: *Enc, _: backlog.Chunk) void {
+        std.debug.assert(enc.ctx == self);
+        self.encoded += 1;
+    }
+};
+
+test "drafter backlog: appendAll refuses busy or poisoned context before beginCommandBuffer" {
+    const plan = try backlog.Plan(2048, 64).make(2047 + 200, 2000, 2040);
+    var busy = GuardedCtx{ .can_reset = false };
+    try t.expectError(error.ModelBusy, backlog.appendAll(&busy, &busy, plan.chunks()));
+    try t.expectEqual(@as(usize, 0), busy.begun);
+    try t.expectEqual(@as(usize, 0), busy.encoded);
+    try t.expectEqual(@as(usize, 0), busy.ended);
+    try t.expectEqual(@as(usize, 0), busy.committed);
+    try t.expectEqual(@as(usize, 0), busy.waited);
+
+    var ready = GuardedCtx{ .can_reset = true };
+    try backlog.appendAll(&ready, &ready, plan.chunks());
+    try t.expectEqual(@as(usize, 1), ready.begun);
+    try t.expectEqual(plan.len, ready.encoded);
+    try t.expectEqual(@as(usize, 1), ready.ended);
+    try t.expectEqual(@as(usize, 1), ready.committed);
+    try t.expectEqual(@as(usize, 1), ready.waited);
+}
+
+test "drafter backlog: runContextAppend and propose gate on ctx.canReset before GPU work" {
+    const ctx_src = @embedFile("drafter_context.zig");
+    const run_fn = ctx_src[std.mem.indexOf(u8, ctx_src, "pub fn runContextAppend").?..std.mem.indexOf(u8, ctx_src, "pub fn encodeContextProject").?];
+    const run_guard = std.mem.indexOf(u8, run_fn, "self.ctx.canReset()") orelse return error.MissingRunContextGuard;
+    const run_begin = std.mem.indexOf(u8, run_fn, "self.ctx.beginCommandBuffer()").?;
+    try t.expect(run_guard < run_begin);
+
+    const prop_src = @embedFile("drafter_propose.zig");
+    const prop_fn = prop_src[std.mem.indexOf(u8, prop_src, "pub fn propose(").?..];
+    const prop_guard = std.mem.indexOf(u8, prop_fn, "self.ctx.canReset()") orelse return error.MissingProposeGuard;
+    const prop_stage = std.mem.indexOf(u8, prop_fn, "self.tokens_buf.slice(").?;
+    const prop_begin = std.mem.indexOf(u8, prop_fn, "self.ctx.beginCommandBuffer()").?;
+    try t.expect(prop_guard < prop_stage and prop_stage < prop_begin);
+}
+
+const FallibleCtx = struct {
+    fail_begin: bool = false,
+    fail_compute: bool = false,
+    fail_chunk_at: ?usize = null,
+    fail_commit: bool = false,
+    begun: usize = 0,
+    computed: usize = 0,
+    encoded: usize = 0,
+    ended: usize = 0,
+    committed: usize = 0,
+    waited: usize = 0,
+
+    pub fn beginCommandBuffer(self: *@This()) !Cb {
+        self.begun += 1;
+        if (self.fail_begin) return error.BeginFailed;
+        return .{ .ctx = self };
+    }
+    pub fn waitIdle(self: *@This()) !void {
+        self.waited += 1;
+    }
+    const Cb = struct {
+        ctx: *FallibleCtx,
+        pub fn beginCompute(cb: *Cb) !Enc {
+            cb.ctx.computed += 1;
+            if (cb.ctx.fail_compute) return error.ComputeFailed;
+            return .{ .ctx = cb.ctx };
+        }
+        pub fn commit(cb: *Cb) !void {
+            cb.ctx.committed += 1;
+            if (cb.ctx.fail_commit) return error.CommitFailed;
+        }
+    };
+    const Enc = struct {
+        ctx: *FallibleCtx,
+        pub fn end(e: *Enc) void {
+            e.ctx.ended += 1;
+        }
+    };
+    pub fn encodeChunk(self: *@This(), enc: *Enc, _: backlog.Chunk) !void {
+        std.debug.assert(enc.ctx == self);
+        if (self.fail_chunk_at == self.encoded) return error.EncodeFailed;
+        self.encoded += 1;
+    }
+};
+
+test "drafter backlog: fallible encodeChunk ends encoder without committing or waiting" {
+    const plan = try backlog.Plan(2048, 64).make(2047 + 200, 2000, 2040);
+    var mid = FallibleCtx{ .fail_chunk_at = 1 };
+    try t.expectError(error.EncodeFailed, backlog.appendAll(&mid, &mid, plan.chunks()));
+    try t.expectEqual(@as(usize, 1), mid.begun);
+    try t.expectEqual(@as(usize, 1), mid.computed);
+    try t.expectEqual(@as(usize, 1), mid.encoded);
+    try t.expectEqual(@as(usize, 1), mid.ended);
+    try t.expectEqual(@as(usize, 0), mid.committed);
+    try t.expectEqual(@as(usize, 0), mid.waited);
+
+    var bad_begin = FallibleCtx{ .fail_begin = true };
+    try t.expectError(error.BeginFailed, backlog.appendAll(&bad_begin, &bad_begin, plan.chunks()));
+    try t.expectEqual(@as(usize, 0), bad_begin.computed);
+    try t.expectEqual(@as(usize, 0), bad_begin.ended);
+
+    var bad_compute = FallibleCtx{ .fail_compute = true };
+    try t.expectError(error.ComputeFailed, backlog.appendAll(&bad_compute, &bad_compute, plan.chunks()));
+    try t.expectEqual(@as(usize, 0), bad_compute.encoded);
+    try t.expectEqual(@as(usize, 0), bad_compute.ended);
+
+    var bad_commit = FallibleCtx{ .fail_commit = true };
+    try t.expectError(error.CommitFailed, backlog.appendAll(&bad_commit, &bad_commit, plan.chunks()));
+    try t.expectEqual(plan.len, bad_commit.encoded);
+    try t.expectEqual(@as(usize, 1), bad_commit.ended);
+    try t.expectEqual(@as(usize, 1), bad_commit.committed);
+    try t.expectEqual(@as(usize, 0), bad_commit.waited);
+}
