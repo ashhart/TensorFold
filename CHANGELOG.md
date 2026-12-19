@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Keep NemoChonk Metal target verification row-invariant across 1..16 rows, guard packed-only LBF11 projections, flush kept linear state before snapshots, and emit linear chains for multi-stream MTP (#10746)
+
 - Fix NemoChonk Tekken streamed multi-byte UTF-8 emoji hold-back, `[MODEL_SETTINGS]` JSON spacing, and `nemochonk-cuda-check` selftest compile (#10735)
 
 - Share DFlash2 prep, SiLU, top-k, and walk Metal kernels across MiniMax-M3 and Ricursive (#10731)
