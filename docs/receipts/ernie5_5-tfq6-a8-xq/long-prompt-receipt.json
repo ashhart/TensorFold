@@ -1,0 +1,187 @@
+{
+  "claim": "A8 calls quantize each pair's X once a projection ahead of the batched kernels, so ERNIE 5.5's prompts and decode on the A8 experts run faster on two GB10s at TP=2, with identical tokens.",
+  "control": {
+    "alt_token_sha256": "1312b3aa32bb42d27329d1d7951a55e59c64e487c690ac0f04bd182af2c39b21",
+    "base_token_sha256": "3c1ed96ccf1862dc57128b726cf1676c44b517eb9ef47fe09209a1020b6dbacc",
+    "diverged": true,
+    "prompt_id": "cold8k_seeded"
+  },
+  "draft_check": null,
+  "environment": {
+    "arch": "aarch64",
+    "base_binary_sha256": "7b558634517770f0de1bc875d24cd0669f629bcdcd7afe19a1d081ed825a702c",
+    "checkpoint_id": "Bizuayeu/ERNIE-5.5-Flash-Preview-TFQ6-Uniform4-A8@0480c984d3675eb2b309cc9fd5f2b49521337052",
+    "chip": "gb10",
+    "draft": false,
+    "head_binary_sha256": "7207a9f4d93f5b81c011ff35d54726276807e80540d5943900f757d3ed9450de",
+    "os": "linux",
+    "rank_groups": [
+      "gb10-pair"
+    ],
+    "topology": "2x GB10 (sm_121), TP=2 over RoCE",
+    "world_size": 2
+  },
+  "exactness_sha256": "5361bde7b93a5c51e0ef04904fe4ab68235e49db58661cdd68c9114c899c1aca",
+  "generated_at_utc": "2026-12-19T06:08:58Z",
+  "git": {
+    "base_sha": "66283fe674da02f84baad91b39fb1d0180c48b47",
+    "head_sha": "744fd7afbc7da3821b72ed7c5a3977b87ebca0f7"
+  },
+  "order": [
+    "base",
+    "head",
+    "head",
+    "base"
+  ],
+  "pack_id": "tf-ernie5_5-cold-8k-v1",
+  "pack_sha256": "63524570c1c6a4e00328ec6d1f10a9f7fc95c028c4f76db84d276c2c98ecdbaf",
+  "prompts": {
+    "cold8k_greedy_a": {
+      "base": {
+        "cache_state": "cold",
+        "cached_tokens": 0,
+        "complete": true,
+        "output_sha256": "a1d93cb00a0e9a730bcf92f1cd8d54e48ea867c1670718a03d8d587993105792",
+        "prompt_tokens": 7973,
+        "tok_s": 17.897,
+        "token_sha": "e46bf804742b",
+        "token_sha256": "e46bf804742bd1cf370b0352176d7e8ba976ee11bb02efcdfe82ba4dfd3eb3cc",
+        "tokens": 36,
+        "tool_calls": 0,
+        "tool_sha256": null,
+        "ttft_s": 10.4002,
+        "wall_s": 12.4117
+      },
+      "head": {
+        "cache_state": "cold",
+        "cached_tokens": 0,
+        "complete": true,
+        "output_sha256": "a1d93cb00a0e9a730bcf92f1cd8d54e48ea867c1670718a03d8d587993105792",
+        "prompt_tokens": 7973,
+        "tok_s": 18.604,
+        "token_sha": "e46bf804742b",
+        "token_sha256": "e46bf804742bd1cf370b0352176d7e8ba976ee11bb02efcdfe82ba4dfd3eb3cc",
+        "tokens": 36,
+        "tool_calls": 0,
+        "tool_sha256": null,
+        "ttft_s": 9.5574,
+        "wall_s": 11.4925
+      },
+      "token_equal": true
+    },
+    "cold8k_greedy_b": {
+      "base": {
+        "cache_state": "cold",
+        "cached_tokens": 0,
+        "complete": true,
+        "output_sha256": "d8461bddeebb50fad8480fb9b7d77ce273611a8f4c3409fa77e7692f6492be01",
+        "prompt_tokens": 7971,
+        "tok_s": 17.964,
+        "token_sha": "b4c0757f0180",
+        "token_sha256": "b4c0757f0180f57cf65cca619542abbe0bd17099ca4032ad21707508cf809c0d",
+        "tokens": 44,
+        "tool_calls": 0,
+        "tool_sha256": null,
+        "ttft_s": 10.3802,
+        "wall_s": 12.8296
+      },
+      "head": {
+        "cache_state": "cold",
+        "cached_tokens": 0,
+        "complete": true,
+        "output_sha256": "d8461bddeebb50fad8480fb9b7d77ce273611a8f4c3409fa77e7692f6492be01",
+        "prompt_tokens": 7971,
+        "tok_s": 18.54,
+        "token_sha": "b4c0757f0180",
+        "token_sha256": "b4c0757f0180f57cf65cca619542abbe0bd17099ca4032ad21707508cf809c0d",
+        "tokens": 44,
+        "tool_calls": 0,
+        "tool_sha256": null,
+        "ttft_s": 9.4938,
+        "wall_s": 11.867
+      },
+      "token_equal": true
+    },
+    "cold8k_seeded": {
+      "base": {
+        "cache_state": "cold",
+        "cached_tokens": 0,
+        "complete": true,
+        "output_sha256": "b5eecbc2d082930d934a8d8c31b73f7165e9434ada1fc0a8d18857b72c329d5a",
+        "prompt_tokens": 7969,
+        "tok_s": 16.605,
+        "token_sha": "3c1ed96ccf18",
+        "token_sha256": "3c1ed96ccf1862dc57128b726cf1676c44b517eb9ef47fe09209a1020b6dbacc",
+        "tokens": 64,
+        "tool_calls": 0,
+        "tool_sha256": null,
+        "ttft_s": 10.3895,
+        "wall_s": 14.2438
+      },
+      "head": {
+        "cache_state": "cold",
+        "cached_tokens": 0,
+        "complete": true,
+        "output_sha256": "b5eecbc2d082930d934a8d8c31b73f7165e9434ada1fc0a8d18857b72c329d5a",
+        "prompt_tokens": 7969,
+        "tok_s": 17.079,
+        "token_sha": "3c1ed96ccf18",
+        "token_sha256": "3c1ed96ccf1862dc57128b726cf1676c44b517eb9ef47fe09209a1020b6dbacc",
+        "tokens": 64,
+        "tool_calls": 0,
+        "tool_sha256": null,
+        "ttft_s": 9.5409,
+        "wall_s": 13.2883
+      },
+      "token_equal": true
+    }
+  },
+  "rank_group_digests": {
+    "gb10-pair:base": "85c02fdbc4abf06452b4c9579b2aa826f3bd628087b6687e763f6dddcad77624",
+    "gb10-pair:head": "74545f1e6e3f76591f44d3e97b15707de3e680709aa9e734f8735e2597671a3f"
+  },
+  "receipt_sha256": "f3cb2337d394313f37ce6ca1585849af64858eb9c1351a8f49afee204028fd55",
+  "rounds": [
+    {
+      "agg_tok_s": 3.6467,
+      "arm": "base",
+      "index": 0
+    },
+    {
+      "agg_tok_s": 3.9291,
+      "arm": "head",
+      "index": 1
+    },
+    {
+      "agg_tok_s": 3.9292,
+      "arm": "head",
+      "index": 2
+    },
+    {
+      "agg_tok_s": 3.6428,
+      "arm": "base",
+      "index": 3
+    }
+  ],
+  "schema": 1,
+  "summary": {
+    "base_noise_pct": 0.107,
+    "gain_pct": 7.803,
+    "mean_base_tok_s": 3.645,
+    "mean_head_tok_s": 3.929
+  },
+  "workload": {
+    "base_median_prefill_tok_s": 605.2592,
+    "base_median_ttft_s": 10.3926,
+    "cold_cache": true,
+    "concurrency": 1,
+    "head_median_prefill_tok_s": 652.4914,
+    "head_median_ttft_s": 9.53515,
+    "profile": "prefill",
+    "prompt_lengths": {
+      "cold8k_greedy_a": 7973,
+      "cold8k_greedy_b": 7971,
+      "cold8k_seeded": 7969
+    }
+  }
+}
