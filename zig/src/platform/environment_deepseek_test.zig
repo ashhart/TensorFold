@@ -226,15 +226,19 @@ test "DeepSeek runtime: Hybrid Spark settings refuse blank text at startup by na
     };
 }
 
-test "DeepSeek runtime: TF_EXL3_PREFILL_TENSOROPS is exactly 0 or 1 and refuses blank text at startup" {
+test "DeepSeek runtime: TF_EXL3_PREFILL_TENSOROPS is 0/1/twosum/turbo and refuses invalid text at startup" {
     const name = "TF_EXL3_PREFILL_TENSOROPS";
     try t.expectEqual(@as(?u64, 0), try e.parse(name, "0"));
     try t.expectEqual(@as(?u64, 1), try e.parse(name, "1"));
-    try t.expect(!try e.value(bool, name, null, false));
-    try t.expect(try e.value(bool, name, "1", false));
-    for ([_][]const u8{ "", " ", "\t", " \t\r\n", "2", "on", " 1" }) |raw| {
+    try t.expectEqual(@as(?u64, 1), try e.parse(name, "twosum"));
+    try t.expectEqual(@as(?u64, 2), try e.parse(name, "turbo"));
+    try t.expectEqual(@as(u8, 0), try e.value(u8, name, null, 0));
+    try t.expectEqual(@as(u8, 1), try e.value(u8, name, "1", 0));
+    try t.expectEqual(@as(u8, 1), try e.value(u8, name, "twosum", 0));
+    try t.expectEqual(@as(u8, 2), try e.value(u8, name, "turbo", 0));
+    for ([_][]const u8{ "", " ", "\t", " \t\r\n", "2", "all", " 1" }) |raw| {
         try t.expectError(error.InvalidEnvironment, e.parse(name, raw));
-        try t.expectError(error.InvalidEnvironment, e.value(bool, name, raw, false));
+        try t.expectError(error.InvalidEnvironment, e.value(u8, name, raw, 0));
         const fx: Fixture = .{ .name = name, .raw = raw };
         try t.expectError(error.InvalidEnvironment, e.checkScope(.metal, fx));
         const why = (try e.refusal(t.allocator, fx, .{ .metal = true })).?;

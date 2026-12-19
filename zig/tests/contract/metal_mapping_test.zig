@@ -287,7 +287,7 @@ test "Metal launch map: the opt-in EXL3 TensorOps prefill launches are M5-only a
         try std.testing.expect(!launches.supported(.{ .units = false }, d));
         try std.testing.expect(launches.supported(.{ .units = true }, d));
     }
-    try std.testing.expectEqual(@as(usize, 27), count);
+    try std.testing.expectEqual(@as(usize, 49), count);
 }
 
 test "Metal launch map: gguf row projection launches resolve on every Metal GPU" {

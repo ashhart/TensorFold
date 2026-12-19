@@ -277,4 +277,180 @@ TF_EXL3_TO_DENSE(tf_exl3_to_dense_h12_bm16, 12u, 16)
 TF_EXL3_TO_DENSE(tf_exl3_to_dense_h12_bm32, 12u, 32)
 
 #undef TF_EXL3_TO_DENSE
+
+// TwoSum helpers for the m_half dense path: fresh zeroed tileC per op.run, then Knuth TwoSum into high/low.
+template <int N, typename CT>
+inline void tf_exl3_to_zero_twosum(thread CT& cT) {
+#pragma clang loop unroll(full)
+  for (ushort e = 0u; e < ushort(N); ++e) cT[e] = 0.0f;
+}
+
+template <int N, typename CT>
+inline void tf_exl3_to_fold_twosum(thread float (&high)[N], thread float (&low)[N], thread CT& cT) {
+#pragma clang loop unroll(full)
+  for (ushort e = 0u; e < ushort(N); ++e) {
+    const float v = cT[e], next = high[e] + v, borrowed = next - high[e];
+    low[e] += (high[e] - (next - borrowed)) + (v - borrowed);
+    high[e] = next;
+  }
+}
+
+// m_half: two K-tiles per barrier, shared across the two 32-row groups; no K reduction in the epilogue.
+template <int BM, uint GROUPS, uint MGROUPS, uint WORK, typename CoopTensor>
+inline void tf_exl3_to_dense_epilogue_groups(thread CoopTensor& cT, threadgroup float* red, const device ushort* sv,
+                                             uint sv_signs, const device half* bias, uint has_bias, device void* y,
+                                             ulong y_stride, uint n_base, uint m0_base, uint m_group, uint n_half,
+                                             uint rows, uint output_f32, uint sg, uint lane) {
+  using namespace mpp::tensor_ops;
+  constexpr uint half_elems = uint(BM) * 64u;
+  constexpr uint rows_per_sg = uint(BM) / WORK;
+  for (uint mg = 0u; mg < MGROUPS; ++mg) {
+    if (m_group == mg) {
+      tensor<threadgroup float, extents<int32_t, 64, BM>, tensor_inline> tOut(
+          (threadgroup float*)(red + n_half * half_elems), extents<int32_t, 64, BM>());
+      cT.store(tOut);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sg < WORK) {
+      for (uint ri = 0u; ri < rows_per_sg; ++ri) {
+        const uint r = sg + ri * WORK;
+        const uint row = m0_base + mg * uint(BM) + r;
+        if (row >= rows) continue;
+        float out_v[4];
+        out_v[0] = red[r * 64u + lane];
+        out_v[1] = red[r * 64u + lane + 32u];
+        out_v[2] = red[half_elems + r * 64u + lane];
+        out_v[3] = red[half_elems + r * 64u + lane + 32u];
+        tf_exl3_to_hadamard(out_v, lane);
+        for (uint q = 0u; q < 4u; ++q) {
+          const uint n = n_base + lane + 32u * q;
+          float out = (out_v[q] * 0.08838834764831845f) * tf_exl3_to_scale(sv, n, sv_signs);
+          if (has_bias != 0u) out += float(bias[n]);
+          const ulong at = ulong(row) * y_stride + n;
+          if (output_f32 != 0u) reinterpret_cast<device float*>(y)[at] = out;
+          else reinterpret_cast<device bfloat*>(y)[at] = bfloat(out);
+        }
+      }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+}
+
+// The plain m_half K-loop: two K-tiles per barrier, both row groups consume both, no fold.
+template <uint B, int BM, bool Fast, typename Op, typename CT>
+inline void tf_exl3_to_dense_mhalf_kloop(const device uchar* trellis, constant TfExl3ToDenseArgs& a,
+                                        threadgroup half* r0, threadgroup half* r8,
+                                        uint bn, uint n_half, uint m_half, int m0, uint lane,
+                                        tensor<device half, dextents<int32_t, 2>, tensor_inline> tA,
+                                        tensor<threadgroup half, extents<int32_t, 16, 64>, tensor_inline> tB0,
+                                        tensor<threadgroup half, extents<int32_t, 16, 64>, tensor_inline> tB1,
+                                        thread Op& op, thread CT& cT) {
+  const uint tile_n = bn * 8u + n_half * 4u + (lane >> 3);
+  for (uint ks = 0u; ks < a.k / 32u; ++ks) {
+    const uint k_tile = ks * 2u + m_half;
+    const device uchar* tile = trellis + ulong(k_tile) * a.tile_k_stride + ulong(tile_n) * a.tile_n_stride;
+    tf_exl3_to_unpack<B, Fast>(tile, lane, a.aligned4, a.codebook, r0, r8);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    auto sA0k = TfExl3ToDenseSlice<BM>::run(tA, int(ks * 32u), int(m0));
+    auto sA1k = TfExl3ToDenseSlice<BM>::run(tA, int(ks * 32u + 16u), int(m0));
+    op.run(sA0k, tB0, cT);
+    op.run(sA1k, tB1, cT);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+}
+
+// The TwoSum m_half K-loop: every op.run starts from a fresh zeroed tileC and folds into high/low.
+template <uint B, int BM, bool Fast, typename Op, typename CT>
+inline void tf_exl3_to_dense_mhalf_twosum_kloop(const device uchar* trellis, constant TfExl3ToDenseArgs& a,
+                                               threadgroup half* r0, threadgroup half* r8,
+                                               uint bn, uint n_half, uint m_half, int m0, uint lane,
+                                               tensor<device half, dextents<int32_t, 2>, tensor_inline> tA,
+                                               tensor<threadgroup half, extents<int32_t, 16, 64>, tensor_inline> tB0,
+                                               tensor<threadgroup half, extents<int32_t, 16, 64>, tensor_inline> tB1,
+                                               thread Op& op, thread CT& cT,
+                                               thread float (&high)[2 * BM], thread float (&low)[2 * BM]) {
+  constexpr int N = 2 * BM;
+  const uint tile_n = bn * 8u + n_half * 4u + (lane >> 3);
+  for (uint ks = 0u; ks < a.k / 32u; ++ks) {
+    const uint k_tile = ks * 2u + m_half;
+    const device uchar* tile = trellis + ulong(k_tile) * a.tile_k_stride + ulong(tile_n) * a.tile_n_stride;
+    tf_exl3_to_unpack<B, Fast>(tile, lane, a.aligned4, a.codebook, r0, r8);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    auto sA0k = TfExl3ToDenseSlice<BM>::run(tA, int(ks * 32u), int(m0));
+    auto sA1k = TfExl3ToDenseSlice<BM>::run(tA, int(ks * 32u + 16u), int(m0));
+    tf_exl3_to_zero_twosum<N>(cT);
+    op.run(sA0k, tB0, cT);
+    tf_exl3_to_fold_twosum<N>(high, low, cT);
+    tf_exl3_to_zero_twosum<N>(cT);
+    op.run(sA1k, tB1, cT);
+    tf_exl3_to_fold_twosum<N>(high, low, cT);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+}
+
+// One m_half implementation for both modes: BM=32/TwoSum=false is Lane 3 bm64; BM=16/TwoSum=true is Lane 2 bm32t.
+template <uint H, int BM, bool TwoSum>
+inline void tf_exl3_to_dense_impl_mhalf(const device uchar* trellis, device half* x_rot, const device ushort* sv,
+                                       const device half* bias, device void* y, constant TfExl3ToDenseArgs& a,
+                                       threadgroup half* wt, threadgroup float* red, uint sg, uint lane, uint2 tg) {
+  using namespace mpp::tensor_ops;
+  constexpr uint B = H / 2u;
+  constexpr int N = 2 * BM;
+  const uint bn = tg.x, m0_base = tg.y * (uint(BM) * 2u);
+  const uint n_half = sg >> 1, m_half = sg & 1u;
+  const uint m0 = m0_base + m_half * uint(BM);
+  threadgroup half* wt_sg = wt + n_half * 2048u + m_half * 1024u;
+  threadgroup half* r0 = wt_sg + ((lane >> 3) * 16u + (lane & 7u)) * 16u;
+  threadgroup half* r8 = r0 + 128u;
+  constexpr auto desc = matmul2d_descriptor(BM, 64, 16, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+  matmul2d<desc, execution_simdgroup> op;
+  tensor<device half, dextents<int32_t, 2>, tensor_inline> tA(x_rot, dextents<int32_t, 2>(int(a.k), int(a.rows_padded)));
+  tensor<threadgroup half, extents<int32_t, 16, 64>, tensor_inline> tB0(
+      (threadgroup half*)(wt + n_half * 2048u), extents<int32_t, 16, 64>());
+  tensor<threadgroup half, extents<int32_t, 16, 64>, tensor_inline> tB1(
+      (threadgroup half*)(wt + n_half * 2048u + 1024u), extents<int32_t, 16, 64>());
+  auto sA0 = tA.slice<16, BM>(0, int(m0));
+  auto cT = op.template get_destination_cooperative_tensor<decltype(sA0), decltype(tB0), float>();
+  const bool fast = a.aligned4 != 0u && a.codebook == 2u;
+  if constexpr (TwoSum) {
+    float high[N], low[N];
+#pragma clang loop unroll(full)
+    for (ushort e = 0u; e < ushort(N); ++e) { high[e] = 0.0f; low[e] = 0.0f; }
+    if (fast) tf_exl3_to_dense_mhalf_twosum_kloop<B, BM, true>(trellis, a, r0, r8, bn, n_half, m_half, int(m0), lane, tA, tB0, tB1, op, cT, high, low);
+    else tf_exl3_to_dense_mhalf_twosum_kloop<B, BM, false>(trellis, a, r0, r8, bn, n_half, m_half, int(m0), lane, tA, tB0, tB1, op, cT, high, low);
+#pragma clang loop unroll(full)
+    for (ushort e = 0u; e < ushort(N); ++e) cT[e] = high[e] + low[e];
+  } else {
+    for (ushort e = 0; e < 2u * uint(BM); ++e) cT[e] = 0.0f;
+    if (fast) tf_exl3_to_dense_mhalf_kloop<B, BM, true>(trellis, a, r0, r8, bn, n_half, m_half, int(m0), lane, tA, tB0, tB1, op, cT);
+    else tf_exl3_to_dense_mhalf_kloop<B, BM, false>(trellis, a, r0, r8, bn, n_half, m_half, int(m0), lane, tA, tB0, tB1, op, cT);
+  }
+  tf_exl3_to_dense_epilogue_groups<BM, 4, 2, 4>(cT, red, sv, a.sv_signs, bias, a.has_bias, y, a.y_stride, bn * 128u,
+                                            m0_base, m_half, n_half, a.rows, a.output_f32, sg, lane);
+}
+
+#define TF_EXL3_TO_DENSE_MHALF(NAME, H, BM, TwoSum)                                                               \
+  [[kernel, max_total_threads_per_threadgroup(128)]] void NAME(                                                     \
+      const device uchar* trellis [[buffer(0)]], device half* x_rot [[buffer(1)]],                                   \
+      const device ushort* sv [[buffer(2)]], const device half* bias [[buffer(3)]],                                  \
+      device void* y [[buffer(4)]], constant TfExl3ToDenseArgs& a [[buffer(5)]],                                     \
+      uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],                           \
+      uint2 tg [[threadgroup_position_in_grid]]) {                                                                   \
+    threadgroup TfExl3ToDenseSmem<BM> smem;                                                                          \
+    tf_exl3_to_dense_impl_mhalf<H, BM, TwoSum>(trellis, x_rot, sv, bias, y, a, smem.wt, smem.red, sg, lane, tg);     \
+  }
+
+TF_EXL3_TO_DENSE_MHALF(tf_exl3_to_dense_h4_bm64, 4u, 32, false)
+TF_EXL3_TO_DENSE_MHALF(tf_exl3_to_dense_h6_bm64, 6u, 32, false)
+TF_EXL3_TO_DENSE_MHALF(tf_exl3_to_dense_h8_bm64, 8u, 32, false)
+TF_EXL3_TO_DENSE_MHALF(tf_exl3_to_dense_h10_bm64, 10u, 32, false)
+TF_EXL3_TO_DENSE_MHALF(tf_exl3_to_dense_h12_bm64, 12u, 32, false)
+TF_EXL3_TO_DENSE_MHALF(tf_exl3_to_dense_h4_bm32t, 4u, 16, true)
+TF_EXL3_TO_DENSE_MHALF(tf_exl3_to_dense_h6_bm32t, 6u, 16, true)
+TF_EXL3_TO_DENSE_MHALF(tf_exl3_to_dense_h8_bm32t, 8u, 16, true)
+TF_EXL3_TO_DENSE_MHALF(tf_exl3_to_dense_h10_bm32t, 10u, 16, true)
+TF_EXL3_TO_DENSE_MHALF(tf_exl3_to_dense_h12_bm32t, 12u, 16, true)
+
+#undef TF_EXL3_TO_DENSE_MHALF
+
 #endif

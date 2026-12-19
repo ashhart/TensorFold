@@ -12,6 +12,8 @@ const reglean = @import("exl3_reglean.zig");
 const glue = @import("glue.zig");
 const x3_dec = @import("exl3_decode_lane.zig");
 
+pub const Mode = x3_to.Mode;
+
 const Ref = glue.Ref;
 
 /// #7911's tensor-unit MoE reads the same expert tables the exact kernels do.
@@ -33,8 +35,8 @@ pub const LoadOptions = struct {
     moe128: ?bool = null,
     /// TF_EXL3_ROW_SPLIT_K: K slices for the opt-in Split-K Compensated TwoSum; 0 keeps the default.
     split_k: u32 = 0,
-    /// TF_EXL3_PREFILL_TENSOROPS: eligible dense and routed-MoE launches take the tensor-unit path (default off).
-    prefill_tensorops: bool = false,
+    /// TF_EXL3_PREFILL_TENSOROPS: off, twosum (BK=16 TwoSum), or turbo (Stage 3B-Plus) prefill; default off.
+    prefill_tensorops: Mode = .off,
     /// TF_DSV41_EXL3_REGLEAN: the register-lean exact slot kernels on Apple10+ GPUs (default off).
     reglean: bool = false,
     /// TF_EXL3_FAST_DECODE: compensated-TwoSum mul1 SWAR 1-8-row decode; default on; =0 exact.
@@ -79,13 +81,13 @@ pub const Pipes = struct {
         else
             null;
         errdefer if (fp) |*q| q.deinit();
-        var to: ?x3_to.Pipelines = if (opts.prefill_tensorops and device.tensorUnits())
-            try x3_to.Pipelines.load(device)
+        var to: ?x3_to.Pipelines = if (opts.prefill_tensorops != .off and device.tensorUnits())
+            try x3_to.Pipelines.loadWith(device, opts.prefill_tensorops)
         else
             null;
         errdefer if (to) |*tp| tp.deinit();
-        var tom: ?x3_to_moe.Pipelines = if (opts.prefill_tensorops and device.tensorUnits())
-            try x3_to_moe.Pipelines.load(device)
+        var tom: ?x3_to_moe.Pipelines = if (opts.prefill_tensorops != .off and device.tensorUnits())
+            try x3_to_moe.Pipelines.loadWith(device, opts.prefill_tensorops)
         else
             null;
         errdefer if (tom) |*tp| tp.deinit();
@@ -504,7 +506,7 @@ test "an EXL3 config's scratch holds its widest launch and the release's takes n
 
 test "EXL3 scratch caps the vocab head and exact experts at 16 rows" {
     const c: Config = .{};
-    try std.testing.expectEqual(false, (LoadOptions{}).prefill_tensorops);
+    try std.testing.expectEqual(Mode.off, (LoadOptions{}).prefill_tensorops);
     try std.testing.expectEqual(true, (LoadOptions{}).fast_decode);
     const bytes = try scratchBytes(&c);
     try std.testing.expectEqual(@as(usize, 34_209_792), bytes);
