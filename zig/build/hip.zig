@@ -200,6 +200,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     @import("dots_mocr.zig").hipTests(b, host.hip, host.native.import_table.get("dots_mocr").?, test_step);
     b.step("test-dots-native-host", "dots.mocr registry, reasoning, and unsupported flags without GPU execution").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.native, .filters = &.{ "dots refuses", "every registered family", "a HIP family declares replies without reasoning" } })).step);
     @import("lighton_hip.zig").host(b, host.lighton, test_step);
+    @import("nemochonk_hip.zig").host(b, host.hip.import_table.get("core").?, test_step);
     const qwen_vision_host = b.addRunArtifact(b.addTest(.{ .root_module = host.family.import_table.get("qwen_hip_vision").? }));
     b.step("test-qwen-vision-hip-host", "Qwen HIP vision settings, layouts and memory admission without devices").dependOn(&qwen_vision_host.step);
     test_step.dependOn(&qwen_vision_host.step);
