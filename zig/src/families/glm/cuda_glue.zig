@@ -11,7 +11,7 @@ pub const Mla = struct {
     fuse_rows: usize = 0, // attention launches of this many rows or more, 32-head blocks: chunks and merge in one
     skip: bool = false, // chunk launches stop at the chunk's last live key tile
 
-    /// TF_GLM_OVN_MLA_FUSEMERGE: unset or 0 off; 1 to prompt_rows fuses from the prompt rows, a larger N from N rows.
+    /// TF_GLM_OVN_MLA_FUSEMERGE: unset/0 off; 1..prompt_rows fuses from prompt rows, larger N from N rows.
     pub fn read() !Mla {
         return from(try @import("sys").environment.read(u64, fuse_switch, 0));
     }
@@ -119,7 +119,7 @@ pub const Kernels = struct {
     chunks_32_fp8_paged: cuda.Function,
     merge: cuda.Function,
     scores: cuda.Function,
-    // TF_GLM_OVN_MLA_FUSEMERGE's forms (glm_glue_attn_ovn.cuh), looked up only with the knob on, else null handles.
+    // TF_GLM_OVN_MLA_FUSEMERGE forms (glm_glue_attn_ovn.cuh), looked up only with knob on, else null handles.
     chunks_16_skip: cuda.Function,
     chunks_32_skip: cuda.Function,
     chunks_16_fp8_skip: cuda.Function,
@@ -134,7 +134,7 @@ pub const Kernels = struct {
         return loadOvn(m, Mla.wanted());
     }
 
-    /// As load; the TF_GLM_OVN forms (chunks_16_skip on) looked up only with `ovn`, else null handles (none loads).
+    /// As load; TF_GLM_OVN forms (chunks_16_skip on) looked up only with `ovn`, else null handles (none loads).
     pub fn loadOvn(m: cuda.Module, ovn: bool) !Kernels {
         const from = comptime std.meta.fieldIndex(Kernels, "chunks_16_skip").?;
         var k: Kernels = undefined;
