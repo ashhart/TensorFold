@@ -427,8 +427,9 @@ pub inline fn quantGroup64Bf16(src: [*]align(1) const u16, dst_codes: [*]u8) str
     return .{ .s = s_bf, .b = b_bf };
 }
 
-pub fn allocTracked(w: *ModelWeights, ctx: *mtl.Context, size: usize) !Buffer {
+pub fn allocTracked(w: anytype, ctx: anytype, size: usize) !Buffer {
     const b = try ctx.allocBuffer(size);
+    errdefer ctx.freeBuffer(b);
     try w.buffers.append(w.a, b);
     w.total_bytes += b.len;
     return b;
