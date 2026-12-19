@@ -36,6 +36,9 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, fa
     const routed = b.step("test-flashnext-routed-plan-host", "One-rank routed plans exclude the shared placeholder with identical launch descriptors");
     routed.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{"CUDA routed plan:"} })).step);
     all.dependOn(routed);
+    const fp8_switch = b.step("test-flashnext-fp8-switch-host", "Flash Next FP8 64-row decode-vs-prompt dispatch and bit-exact host parity");
+    fp8_switch.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{"Flash Next FP8 switch:"} })).step);
+    all.dependOn(fp8_switch);
     const moe = b.step("test-moetile-host", "Shared down slot fixtures, launch dispatch and contract records without a GPU");
     all.dependOn(moe);
     moe.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{ "shared down stride", "experts FACT layout" } })).step);
