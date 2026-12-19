@@ -3,6 +3,8 @@ const std = @import("std");
 const hip = @import("hip");
 const config = @import("../config.zig");
 const weights = @import("weights.zig");
+const point = @import("probe.zig").mark;
+const project = @import("project.zig").project;
 
 const nc = hip.launches.nemochonk;
 const ops = hip.ops;
@@ -40,8 +42,8 @@ fn relu2(o: Ops, x: Tensor, n: usize, clamp: f32) ops.Error!Tensor {
 
 /// w2(relu2(w1 x)) of `rows` rows: fp32 [rows, w2.n].
 pub fn dense(o: Ops, w1: Projection, w2: Projection, x: Tensor, rows: usize, clamp: f32) ops.Error!Tensor {
-    const h = try o.project(x, w1, rows, true);
-    return o.project(try relu2(o, h, rows * w1.n, clamp), w2, rows, true);
+    const h = try project(o, x, w1, rows, true);
+    return project(o, try relu2(o, h, rows * w1.n, clamp), w2, rows, true);
 }
 
 /// Each pair's expert output from one tier: fp32 [pairs, latent], zero for a pair whose expert is elsewhere.
@@ -88,38 +90,42 @@ pub const Route = struct { pick: u64, wts: u64 };
 /// The routed branch's input: the shortcut reader of `pre` (the streams of `pre_kind` before the mixer), normed.
 pub fn shortcut(o: Ops, m: weights.Moe, s: Shape, pre: u64, pre_kind: c_int, rows: usize) ops.Error!Tensor {
     const kind = act(o);
-    const read: Tensor = .{ .ptr = try o.arena.take(rows * s.d * 2), .kind = kind };
-    try nc.wideRead(o.l, pre, pre_kind, m.reader, read.ptr, @backingInt(kind), rows, s.d, o.stream);
     const x_sc: Tensor = .{ .ptr = try o.arena.take(rows * s.d * 2), .kind = kind };
-    try o.rms(read, m.pre_norm, x_sc, rows, s.d, s.eps);
+    try nc.readNorm(o.l, pre, pre_kind, m.reader, m.pre_norm, x_sc.ptr, @backingInt(kind), rows, s.d, s.eps, o.stream);
     return x_sc;
 }
 
 /// The shortcut MoE: routed experts on `x_sc` (`shortcut`), the shared one on `x_ffn`; fp32 [rows, d].
 pub fn moe(o: Ops, m: weights.Moe, s: Shape, x_sc: Tensor, x_ffn: Tensor, rows: usize, route: ?*Route, stage: ?hip.memory.DeviceBuffer) !Tensor {
     const kind = act(o);
-    const logits = try o.project(x_sc, m.gate, rows, true);
+    const logits = try project(o, x_sc, m.gate, rows, true);
     const pairs = rows * s.top_k;
     const pick = try o.arena.of(i32, pairs);
     const wts = try o.arena.of(f32, pairs);
     try nc.route(o.l, logits.ptr, m.bias, pick, wts, rows, s.experts, s.top_k, s.scale, o.stream);
     if (route) |r| r.* = .{ .pick = pick, .wts = wts };
-    const z = try o.project(x_sc, m.down, rows, false);
+    point("moe.route");
+    const z = try project(o, x_sc, m.down, rows, false);
+    point("moe.down");
     // a prompt's host experts are read once each, from VRAM; a decode row reads its few over PCIe
     const host: ?weights.Tier = if (m.host) |h| (if (rows > 1 and stage != null) try staged(o, h, stage.?, pick, pairs) else h) else null;
     // each tier writes its pairs and zeros elsewhere: the first present one's output, plus the other's
     const first = m.vram orelse host.?;
     const y = try tier(o, first, s, z, pick, pairs);
+    point("moe.vram");
     if (m.vram != null) if (host) |h| {
         const yh: Tensor = .{ .ptr = try tier(o, h, s, z, pick, pairs), .kind = .f32 };
         try o.add(.{ .ptr = y, .kind = .f32 }, yh, .{ .ptr = y, .kind = .f32 }, pairs * s.latent);
+        point("moe.host");
     };
     const sum: Tensor = .{ .ptr = try o.arena.take(rows * s.latent * 2), .kind = kind };
     try o.moeCombine(y, wts, sum, rows, s.top_k, s.latent);
     const normed: Tensor = .{ .ptr = try o.arena.take(rows * s.latent * 2), .kind = kind };
     try o.rms(sum, m.latent_norm, normed, rows, s.latent, s.eps);
-    const routed = try o.project(normed, m.up, rows, true);
+    const routed = try project(o, normed, m.up, rows, true);
+    point("moe.up");
     const shared = try dense(o, m.shared_w1, m.shared_w2, x_ffn, rows, s.clamp);
     try o.add(routed, shared, routed, rows * s.d);
+    point("moe.shared");
     return routed;
 }

@@ -13,6 +13,13 @@ fn launch(comptime symbol: []const u8, u: [limits.rdna.len][3]u32) Record {
     return launchAt(symbol, 256, u);
 }
 
+/// The K-split EXL3 linear (nemochonk/exl3_split.hpp) at 4 waves, its 8 rows' sums in dynamic LDS.
+fn split(comptime symbol: []const u8, u: [limits.rdna.len][3]u32) Record {
+    var r = launchAt(symbol, 128, u);
+    r.launch.dynamic = 4 * 8 * 128 * 4;
+    return r;
+}
+
 pub const records = [_]Record{
     launch("tf_nc_wide_read", .{ .{ 9, 17, 0 }, .{ 9, 18, 0 }, .{ 9, 17, 0 }, .{ 9, 18, 0 } }),
     launch("tf_nc_wide_write", .{ .{ 10, 19, 0 }, .{ 9, 19, 0 }, .{ 9, 19, 0 }, .{ 9, 20, 0 } }),
@@ -25,4 +32,9 @@ pub const records = [_]Record{
     launch("tf_nc_index_score", .{ .{ 27, 15, 2064 }, .{ 27, 18, 2064 }, .{ 27, 15, 2064 }, .{ 27, 14, 2064 } }),
     launchAt("tf_nc_select", 1024, .{ .{ 16, 28, 9224 }, .{ 16, 28, 9224 }, .{ 16, 28, 9224 }, .{ 16, 26, 9224 } }),
     launch("tf_nc_attend", .{ .{ 38, 29, 10240 }, .{ 38, 29, 10240 }, .{ 38, 29, 10240 }, .{ 38, 29, 10240 } }),
+    split("tf_nc_linear_split_k10", .{ .{ 213, 37, 5120 }, .{ 213, 37, 5120 }, .{ 213, 37, 5120 }, .{ 213, 39, 5120 } }),
+    split("tf_nc_linear_split_k14", .{ .{ 217, 37, 7168 }, .{ 217, 37, 7168 }, .{ 217, 37, 7168 }, .{ 217, 39, 7168 } }),
+    launchAt("tf_nc_finish_split", 128, .{ .{ 15, 14, 0 }, .{ 15, 18, 0 }, .{ 15, 14, 0 }, .{ 15, 16, 0 } }),
+    launch("tf_nc_gemv", .{ .{ 43, 27, 0 }, .{ 43, 27, 0 }, .{ 43, 27, 0 }, .{ 43, 27, 0 } }),
+    launch("tf_nc_read_norm", .{ .{ 26, 22, 16416 }, .{ 26, 22, 16416 }, .{ 26, 22, 16416 }, .{ 23, 26, 16416 } }),
 };

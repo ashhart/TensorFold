@@ -92,6 +92,37 @@ tf_nc_wide_read(const void* streams, int s_kind, float a0, float a1, float a2, v
     store(out, kind, r * d + c, p0 + p1 + p2);
 }
 
+// rms(tf_nc_wide_read's row) * weight: the read rounded to `kind`, each thread's squares then the waves' in order.
+extern "C" __global__ void __launch_bounds__(256)
+tf_nc_read_norm(const void* streams, int s_kind, float a0, float a1, float a2, const float* weight, void* out, int kind,
+                int d, float eps) {
+    __shared__ float row_v[4096];
+    __shared__ float part[8];
+    const long long r = blockIdx.x;
+    const float q0 = rounded(a0, s_kind), q1 = rounded(a1, s_kind), q2 = rounded(a2, s_kind);
+    float sum = 0.f;
+#pragma unroll 4
+    for (int c = threadIdx.x; c < d; c += 256) {
+        const long long at = r * kStreams * d + c;
+        const float p0 = rounded(load(streams, s_kind, at) * q0, s_kind);
+        const float p1 = rounded(load(streams, s_kind, at + d) * q1, s_kind);
+        const float p2 = rounded(load(streams, s_kind, at + 2 * d) * q2, s_kind);
+        const float v = rounded(p0 + p1 + p2, kind);
+        row_v[c] = v;
+        sum += v * v;
+    }
+#pragma unroll
+    for (int mask = 16; mask > 0; mask >>= 1) sum += __shfl_xor(sum, mask, 32);
+    if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = sum;
+    __syncthreads();
+    float total = 0.f;
+#pragma unroll
+    for (int w = 0; w < 8; ++w) total += part[w];
+    const float inv = rsqrtf(total / static_cast<float>(d) + eps);
+#pragma unroll 4
+    for (int c = threadIdx.x; c < d; c += 256) store(out, kind, r * d + c, row_v[c] * inv * weight[c]);
+}
+
 // streams_s = g_s * streams_s + w_s * u in fp32, rounded to `s_kind` (u of `kind`); g_s zero writes w_s * u alone.
 extern "C" __global__ void __launch_bounds__(256)
 tf_nc_wide_write(void* streams, int s_kind, const void* u, int kind, float g0, float g1, float g2, float w0, float w1,
@@ -385,3 +416,39 @@ tf_nc_attend(const void* q, int q_kind, const void* kc, const float* kscale, con
     for (int j = 0; j < n; ++j) acc += p[j] * kv_load(vc, vscale, kv_kind, li[j], kHead, tid);
     store(out, kind, at, acc / total);
 }
+
+// y [M, n] = x [M, k] . w [n, k] (fp16) for decode rows (M <= 8, k % 256 == 0): a wave a column, 16-byte weight loads.
+extern "C" __global__ void __launch_bounds__(256)
+tf_nc_gemv(const void* x, int x_kind, const __half* w, void* y, int y_kind, int M, int n, int k) {
+    const int col = blockIdx.x * 8 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
+    if (col >= n) return;
+    const uint4* wr = reinterpret_cast<const uint4*>(w + (long long)col * k);
+    float acc[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+#pragma unroll 2
+    for (int v = lane; v < (k >> 3); v += 32) {
+        const uint4 q = wr[v];
+        const __half* h = reinterpret_cast<const __half*>(&q);
+        float wf[8];
+#pragma unroll
+        for (int j = 0; j < 8; ++j) wf[j] = __half2float(h[j]);
+#pragma unroll
+        for (int r = 0; r < 8; ++r) {
+            if (r >= M) break;
+            const long long at = (long long)r * k + 8 * v;
+            float s = acc[r];
+#pragma unroll
+            for (int j = 0; j < 8; ++j) s = fmaf(load(x, x_kind, at + j), wf[j], s);
+            acc[r] = s;
+        }
+    }
+#pragma unroll
+    for (int r = 0; r < 8; ++r) {
+        if (r >= M) break;
+        float s = acc[r];
+#pragma unroll
+        for (int off = 16; off > 0; off >>= 1) s += __shfl_xor(s, off, 32);
+        if (lane == 0) store(y, y_kind, (long long)r * n + col, s);
+    }
+}
+
+#include "nemochonk/exl3_split.hpp"

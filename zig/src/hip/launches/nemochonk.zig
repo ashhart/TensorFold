@@ -11,6 +11,7 @@ const Error = util.Error;
 const dim = util.dim;
 const cdiv = util.cdiv;
 const invalid = util.invalid;
+const exl3 = @import("exl3.zig");
 
 /// The residual streams a row holds, and the most experts and picks the router's block takes.
 pub const streams = 3;
@@ -29,6 +30,8 @@ const norm_width = 4096;
 /// The KV cache's kinds: bf16 as the activations, or e4m3 with an fp32 scale a row.
 pub const kv_bf16: c_int = 2;
 pub const kv_fp8: c_int = 3;
+/// The EXL3 widths (half-bits) with a K-split linear: 5 and 7 bits.
+pub const split_widths = [_]u32{ 10, 14 };
 
 pub const Fns = struct {
     wide_read: Function,
@@ -42,9 +45,15 @@ pub const Fns = struct {
     index_score: Function,
     select: Function,
     attend: Function,
+    /// The K-split EXL3 linear (4 waves, 5 and 7 bits) and its in-order finish.
+    linear_split: [split_widths.len]Function,
+    finish_split: Function,
+    /// The fp16 matrix-vector product for decode rows.
+    gemv: Function,
+    read_norm: Function,
 
     pub fn load(m: Module) Error!Fns {
-        return .{
+        var f: Fns = .{
             .wide_read = try m.function("tf_nc_wide_read"),
             .wide_write = try m.function("tf_nc_wide_write"),
             .relu2 = try m.function("tf_nc_relu2"),
@@ -56,7 +65,13 @@ pub const Fns = struct {
             .index_score = try m.function("tf_nc_index_score"),
             .select = try m.function("tf_nc_select"),
             .attend = try m.function("tf_nc_attend"),
+            .linear_split = undefined,
+            .finish_split = try m.function("tf_nc_finish_split"),
+            .gemv = try m.function("tf_nc_gemv"),
+            .read_norm = try m.function("tf_nc_read_norm"),
         };
+        inline for (split_widths, 0..) |k2, i| f.linear_split[i] = try m.function(std.fmt.comptimePrint("tf_nc_linear_split_k{d}", .{k2}));
+        return f;
     }
 };
 
@@ -240,4 +255,91 @@ pub fn attend(l: *const Launcher, q: u64, q_kind: c_int, kv: Kv, list: u64, coun
 
 test "nemochonk launches: shapes within the kernels' arguments" {
     try std.testing.expect(rowsFit(1, 3072) and !rowsFit(0, 3072) and !rowsFit(1, 0) and !rowsFit(1 << 16, 3072));
+}
+
+/// K slices for an EXL3 linear of `rows` rows at 4 waves: enough blocks for the card, 2+ tiles a wave; 1 for none.
+pub fn slices(halves: u32, rows: usize, k: usize, n: usize) usize {
+    if (std.mem.indexOfScalar(u32, &split_widths, halves) == null or rows > 8 or !exl3.fits(rows, k, n)) return 1;
+    const nb = n / 128;
+    const per = k / 16 / 4;
+    if (nb >= 64) return 1;
+    var best: usize = 1;
+    for (2..33) |sk| {
+        if (per % sk != 0 or per / sk < 2) continue;
+        best = sk;
+        if (nb * sk >= 128) break;
+    }
+    return best;
+}
+
+/// part [sk, rows, n] fp32 = raw sums of xh @ W over each of `sk` K slices; `finishSplit` makes y of them.
+pub fn linearSplit(l: *const Launcher, xh: u64, t: exl3.Trellis, part: u64, rows: usize, k: usize, n: usize, sk: usize, s: S) Error!void {
+    const wi = std.mem.indexOfScalar(u32, &split_widths, t.halves) orelse return invalid("nemochonk linear split width");
+    if (!exl3.fits(rows, k, n) or rows > 8 or sk < 2 or (k / 16 / 4) % sk != 0) return invalid("nemochonk linear split");
+    const most: u64 = std.math.maxInt(c_longlong);
+    if (t.stride_k > most or t.stride_nb > most) return invalid("nemochonk linear split strides");
+    var a: Args = .{};
+    try a.add(xh);
+    try a.add(t.words);
+    try a.add(@as(c_longlong, @intCast(t.stride_k)));
+    try a.add(@as(c_longlong, @intCast(t.stride_nb)));
+    try a.add(part);
+    try a.add(@as(c_int, @intCast(rows)));
+    try a.add(@as(c_int, @intCast(k)));
+    try a.add(@as(c_int, @intCast(n)));
+    try l.go(l.nemochonk.linear_split[wi], dim(n / 128, sk, 1), dim(128, 1, 1), exl3.sharedBytes(4, rows), s, &a);
+}
+
+/// y [rows, n] (kind 0 fp32, 2 bf16) = (sum of part's `sk` slices in order) H / sqrt(128) * svh.
+pub fn finishSplit(l: *const Launcher, part: u64, sk: usize, svh: u64, y: u64, y_kind: c_int, rows: usize, n: usize, s: S) Error!void {
+    if (!exl3.fits(rows, 128, n) or sk == 0 or (y_kind != 0 and y_kind != 2)) return invalid("nemochonk finish split");
+    var a: Args = .{};
+    try a.add(part);
+    try a.add(@as(c_int, @intCast(sk)));
+    try a.add(svh);
+    try a.add(y);
+    try a.add(y_kind);
+    try a.add(@as(c_int, @intCast(rows)));
+    try a.add(@as(c_int, @intCast(n)));
+    try l.go(l.nemochonk.finish_split, dim(cdiv(n / 128, 4), rows, 1), dim(128, 1, 1), 0, s, &a);
+}
+
+/// True when `gemv` takes x [rows, k] by an fp16 w [n, k]: decode rows and whole 256-wide K steps.
+pub fn gemvFits(rows: usize, n: usize, k: usize) bool {
+    return rows > 0 and rows <= 8 and n > 0 and n <= std.math.maxInt(c_int) and k > 0 and k % 256 == 0 and k <= std.math.maxInt(c_int);
+}
+
+/// y [rows, n] (kind 0 fp32, 1 fp16, 2 bf16) = x [rows, k] . w [n, k] fp16, fp32 sums.
+pub fn gemv(l: *const Launcher, x: u64, x_kind: c_int, w: u64, y: u64, y_kind: c_int, rows: usize, n: usize, k: usize, s: S) Error!void {
+    if (!gemvFits(rows, n, k) or x_kind < 0 or x_kind > 2 or y_kind < 0 or y_kind > 2) return invalid("nemochonk gemv");
+    var a: Args = .{};
+    try a.add(x);
+    try a.add(x_kind);
+    try a.add(w);
+    try a.add(y);
+    try a.add(y_kind);
+    try a.add(@as(c_int, @intCast(rows)));
+    try a.add(@as(c_int, @intCast(n)));
+    try a.add(@as(c_int, @intCast(k)));
+    try l.go(l.nemochonk.gemv, dim(cdiv(n, 8), 1, 1), dim(256, 1, 1), 0, s, &a);
+}
+
+/// The widest row `readNorm` takes.
+pub const read_norm_width = 4096;
+
+/// out [rows, d] of `kind` = rms(wideRead(streams, alpha)) * weight (fp32) in one launch, a block a row.
+pub fn readNorm(l: *const Launcher, src: u64, s_kind: c_int, alpha: [streams]f32, weight: u64, out: u64, kind: c_int, rows: usize, d: usize, eps: f32, s: S) Error!void {
+    if (!rowsFit(rows, d) or d > read_norm_width or kind < 1 or kind > 2 or s_kind < 0 or s_kind > 2) return invalid("nemochonk read norm");
+    var a: Args = .{};
+    try a.add(src);
+    try a.add(s_kind);
+    try a.add(alpha[0]);
+    try a.add(alpha[1]);
+    try a.add(alpha[2]);
+    try a.add(weight);
+    try a.add(out);
+    try a.add(kind);
+    try a.add(@as(c_int, @intCast(d)));
+    try a.add(eps);
+    try l.go(l.nemochonk.read_norm, dim(rows, 1, 1), dim(256, 1, 1), 0, s, &a);
 }

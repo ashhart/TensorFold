@@ -85,6 +85,45 @@ test "NemoChonk ops: the wide read and write equal torch's sums bit for bit, fp3
     try wideCase(t, 2);
 }
 
+test "NemoChonk ops: the fused read and norm are within a step of the wide read then the wide rms, fp32 and bf16 streams" {
+    const t = try Rig.open(1 << 20);
+    defer t.close();
+    var rng: rig.Rng = .{ .state = 0x9C05 };
+    const s = try gpa.alloc(f32, rows * nc.streams * d);
+    defer gpa.free(s);
+    for (s) |*v| v.* = @floatCast(rng.normal());
+    const sb = try gpa.alloc(u16, s.len);
+    defer gpa.free(sb);
+    for (s, sb) |v, *h| h.* = bf16Bits(v);
+    const w = try gpa.alloc(f32, d);
+    defer gpa.free(w);
+    for (w) |*v| v.* = @floatCast(1 + 0.1 * rng.normal());
+    var dw = try t.upload(w);
+    defer dw.free();
+    const alpha = [nc.streams]f32{ 0.25, 0.3, 0.75 };
+    const k = t.kind();
+    for ([_]c_int{ 0, 2 }) |s_kind| {
+        var ds = if (s_kind == 2) try t.upload(sb) else try t.upload(s);
+        defer ds.free();
+        var dr = try t.alloc(rows * d * 2);
+        defer dr.free();
+        var want = try t.alloc(rows * d * 2);
+        defer want.free();
+        var got = try t.alloc(rows * d * 2);
+        defer got.free();
+        try nc.wideRead(&t.on, at(ds), s_kind, alpha, at(dr), k, rows, d, t.stream.handle);
+        try t.on.tf_rms(@ptrFromInt(at(dr)), @ptrFromInt(at(dw)), @ptrFromInt(at(want)), k, rows, d, 1e-5, t.stream.handle);
+        try nc.readNorm(&t.on, at(ds), s_kind, alpha, at(dw), at(got), k, rows, d, 1e-5, t.stream.handle);
+        try t.stream.synchronize();
+        const a1 = try rig.download(u16, want);
+        defer gpa.free(a1);
+        const a2 = try rig.download(u16, got);
+        defer gpa.free(a2);
+        // another order of the same fp32 squares: at most one bf16 or fp16 step apart
+        for (a1, a2) |x, y| try std.testing.expect(@abs(@as(i32, x) - @as(i32, y)) <= 1);
+    }
+}
+
 test "NemoChonk ops: a zero gamma writes the update alone over NaN streams" {
     const t = try Rig.open(1 << 20);
     defer t.close();

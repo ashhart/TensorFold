@@ -3,6 +3,7 @@ const std = @import("std");
 const hip = @import("hip");
 const config = @import("../config.zig");
 const weights = @import("weights.zig");
+const point = @import("probe.zig").mark;
 const embed = @import("embed.zig");
 const ffn = @import("ffn.zig");
 const mixer = @import("mixer.zig");
@@ -47,10 +48,8 @@ pub fn begin(o: Ops, s: u64, x: u64, rows: usize, d: usize) ops.Error!void {
 
 /// norm(reader(streams)) in the activation kind, as each branch's input.
 fn branchInput(o: Ops, alpha: [streams]f32, norm: u64, s: u64, rows: usize, d: usize, eps: f32) ops.Error!Tensor {
-    const read: Tensor = .{ .ptr = try o.arena.take(rows * d * 2), .kind = act(o) };
-    try nc.wideRead(o.l, s, streamKind(o), alpha, read.ptr, @backingInt(read.kind), rows, d, o.stream);
     const x: Tensor = .{ .ptr = try o.arena.take(rows * d * 2), .kind = act(o) };
-    try o.rms(read, norm, x, rows, d, eps);
+    try nc.readNorm(o.l, s, streamKind(o), alpha, norm, x.ptr, @backingInt(x.kind), rows, d, eps, o.stream);
     return x;
 }
 
@@ -59,25 +58,35 @@ pub fn block(o: Ops, l: weights.Layer, c: *const config.Config, s: u64, st: *con
     const sh = ffn.Shape.of(c);
     const d = sh.d;
     const sk = streamKind(o);
+    point("other");
     // the routed branch reads the streams before the mixer writes them
     const x_sc = switch (l.ffn) {
         .moe => |m| try ffn.shortcut(o, m, sh, s, sk, rows),
         else => null,
     };
+    point("moe.shortcut");
     const x_mix = try branchInput(o, l.attention.alpha, l.attention_norm, s, rows, d, sh.eps);
+    point("read+norm");
     const u_mix = switch (l.mixer) {
         .gdp => |g| try mixer.gdp(o, g, c, st.gdp[l.slot], st.flip, x_mix, rows),
         .dsa => |a| try mixer.dsa(o, a, c, st.dsa[l.slot], st.kv, st.pos, x_mix, rows),
     };
     try nc.wideWrite(o.l, s, sk, u_mix.ptr, @backingInt(u_mix.kind), l.attention.gamma, l.attention.w, rows, d, o.stream);
+    point("write");
     if (l.ffn == .none) return;
     const x_ffn = try branchInput(o, l.ffn_connection.alpha, l.ffn_norm, s, rows, d, sh.eps);
+    point("read+norm");
     const u = switch (l.ffn) {
-        .dense => |f| try ffn.dense(o, f.w1, f.w2, x_ffn, rows, sh.clamp),
+        .dense => |f| blk: {
+            const y = try ffn.dense(o, f.w1, f.w2, x_ffn, rows, sh.clamp);
+            point("dense");
+            break :blk y;
+        },
         .moe => |m| try ffn.moe(o, m, sh, x_sc.?, x_ffn, rows, route, stage),
         .none => unreachable,
     };
     try nc.wideWrite(o.l, s, sk, u.ptr, @backingInt(u.kind), l.ffn_connection.gamma, l.ffn_connection.w, rows, d, o.stream);
+    point("write");
 }
 
 /// Logits [rows, vocab] fp32: the head on norm(readout(streams)).

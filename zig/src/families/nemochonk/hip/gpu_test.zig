@@ -8,6 +8,8 @@ const weights = @import("weights.zig");
 const ffn = @import("ffn.zig");
 const forward = @import("forward.zig");
 const state = @import("state.zig");
+const probe = @import("probe.zig");
+const project = @import("project.zig").project;
 
 const rig = @import("gpu_rig_test.zig");
 const Gpu = rig.Gpu;
@@ -21,6 +23,50 @@ const rel = rig.rel;
 const nc = hip.launches.nemochonk;
 const gpa = std.testing.allocator;
 const io = std.testing.io;
+
+test "NemoChonk decode projections equal the generic ones (K-split EXL3 z, down, shared w2; fp16 decay, beta, gate)" {
+    const dir = checkpointDir() orelse return error.SkipZigTest;
+    const c = try config_hf.loadFromDir(gpa, io, dir);
+    var ck = try core.checkpoint.Checkpoint.openModel(gpa, io, dir);
+    defer ck.close();
+    var first: usize = 0;
+    while (c.blocks()[first].ffn != .moe) first += 1;
+    const g = try Gpu.open(256 << 20);
+    defer g.close();
+    var w = try weights.load(gpa, &g.r, &ck, &c, .{ .resident = 0, .blocks = first + 1 });
+    defer w.deinit();
+    const m = w.layers[first].ffn.moe;
+    const cases = [_]weights.Projection{ w.layers[0].mixer.gdp.z, m.down, m.shared_w2, w.layers[0].mixer.gdp.decay, w.layers[0].mixer.gdp.beta, m.gate };
+    const o = g.ops();
+    for (cases) |p| for ([_]usize{ 1, 2 }) |rows| {
+        const bits: u32 = if (p.exl3) |h| h.halves / 2 else 16;
+        const sk: usize = if (p.exl3) |h| nc.slices(h.halves, rows, p.k, p.n) else 0;
+        try std.testing.expect(if (p.exl3 != null) sk > 1 else nc.gemvFits(rows, p.n, p.k));
+        const x = try gpa.alloc(f32, rows * p.k);
+        defer gpa.free(x);
+        for (x, 0..) |*v, i| v.* = @sin(@as(f32, @floatFromInt(i)) * 0.37) * 0.5;
+        var dx = try g.upload(x);
+        defer dx.free();
+        g.arena.reset();
+        const xt: hip.ops.Tensor = .{ .ptr = @intFromPtr(dx.ptr), .kind = .f32 };
+        const one = try o.project(xt, p, rows, true);
+        const split = try project(o, xt, p, rows, true);
+        try g.stream.synchronize();
+        const a1 = try g.download(f32, one.ptr, rows * p.n);
+        defer gpa.free(a1);
+        const a2 = try g.download(f32, split.ptr, rows * p.n);
+        defer gpa.free(a2);
+        var d2: f64 = 0;
+        var n2: f64 = 0;
+        for (a1, a2) |u, v| {
+            d2 += (u - v) * (u - v);
+            n2 += u * u;
+        }
+        const r = @sqrt(d2 / n2);
+        std.debug.print("  nemochonk decode projection {d}x{d} ({d} bits, {d} rows, {d} slices): relative rms {e:.3}\n", .{ p.k, p.n, bits, rows, sk, r });
+        try std.testing.expect(r < 1e-5);
+    };
+}
 
 test "NemoChonk MoE layer: routed (VRAM and host tiers) and shared experts equal the float64 formula" {
     const dir = checkpointDir() orelse return error.SkipZigTest;
@@ -283,5 +329,134 @@ test "NemoChonk profile: seconds a block kind takes, 256 prompt rows and one dec
         std.debug.print("  nemochonk profile {d} rows: {d:.4} s;", .{ rows, sum });
         for (names, t) |n, v| if (v > 0) std.debug.print(" {s} {d:.4}", .{ n, v });
         std.debug.print("\n", .{});
+    }
+}
+
+/// GPU milliseconds of each probe label over one decode token, largest first.
+fn breakdown(m: *Model, dx: u64) !void {
+    var p: probe.Probe = .{ .stream = m.g.stream, .events = try gpa.alloc(hip.Event, 2048), .labels = try gpa.alloc([]const u8, 2048) };
+    defer gpa.free(p.labels);
+    defer gpa.free(p.events);
+    for (p.events, 0..) |*e, i| e.* = hip.Event.init(&m.g.r, true) catch |err| {
+        for (p.events[0..i]) |*x| x.deinit();
+        return err;
+    };
+    defer for (p.events) |*e| e.deinit();
+    probe.on = &p;
+    defer probe.on = null;
+    try decodeOnce(m, dx);
+    probe.mark("head");
+    try m.g.stream.synchronize();
+    var names: std.StringArrayHashMapUnmanaged([2]f64) = .empty;
+    defer names.deinit(gpa);
+    var total: f64 = 0;
+    for (1..p.n) |i| {
+        const ms: f64 = try hip.Event.elapsedMs(p.events[i - 1], p.events[i]);
+        total += ms;
+        const e = try names.getOrPutValue(gpa, p.labels[i], .{ 0, 0 });
+        e.value_ptr[0] += ms;
+        e.value_ptr[1] += 1;
+    }
+    const Ctx = struct {
+        v: [][2]f64,
+        pub fn lessThan(c: @This(), a: usize, b: usize) bool {
+            return c.v[a][0] > c.v[b][0];
+        }
+    };
+    names.sort(Ctx{ .v = names.values() });
+    std.debug.print("  nemochonk decode breakdown: {d:.2} ms GPU over {d} points\n", .{ total, p.n });
+    for (names.keys(), names.values()) |k, v| std.debug.print("    {s:<20} {d:7.3} ms  x{d:<3} {d:6.1} us each\n", .{ k, v[0], v[1], v[0] / v[1] * 1e3 });
+}
+
+/// One decode token's forward from the device token embedding `dx`, its logits left on the device.
+fn decodeOnce(m: *Model, dx: u64) !void {
+    const o = m.g.ops();
+    m.g.arena.reset();
+    const s = @intFromPtr(m.s.ptr);
+    try forward.begin(o, s, dx, 1, m.c.hidden);
+    _ = try forward.run(o, &m.w, &m.c, s, &m.st, 1, 1);
+}
+
+test "NemoChonk decode graph: launches a token and direct vs replayed time (TF_NEMOCHONK_PROFILE)" {
+    const dir = checkpointDir() orelse return error.SkipZigTest;
+    if (std.c.getenv("TF_NEMOCHONK_PROFILE") == null) return error.SkipZigTest;
+    const m = try Model.open(dir, 4096, nc.kv_fp8, 8);
+    defer m.close();
+    const x = try gpa.alloc(f32, m.c.hidden);
+    defer gpa.free(x);
+    try forward.embedRows(&m.w, &.{19639}, m.c.hidden, x);
+    var dx = try m.g.upload(x);
+    defer dx.free();
+    const n = 32;
+    for (0..4) |_| try decodeOnce(m, @intFromPtr(dx.ptr));
+    try m.g.stream.synchronize();
+    const t0 = std.Io.Clock.awake.now(io);
+    for (0..n) |_| try decodeOnce(m, @intFromPtr(dx.ptr));
+    try m.g.stream.synchronize();
+    const direct: f64 = @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds());
+    try breakdown(m, @intFromPtr(dx.ptr));
+    try hip.graph.beginCapture(m.g.stream, .thread_local);
+    decodeOnce(m, @intFromPtr(dx.ptr)) catch |err| {
+        if (hip.graph.endCapture(m.g.stream)) |g| {
+            var gg = g;
+            gg.deinit();
+        } else |_| {}
+        return err;
+    };
+    var g = try hip.graph.endCapture(m.g.stream);
+    defer g.deinit();
+    const nodes = try gpa.alloc(hip.graph.Node, 8192);
+    defer gpa.free(nodes);
+    const count = (try g.nodes(nodes)).len;
+    var e = try g.instantiate();
+    defer e.deinit();
+    try e.upload(m.g.stream);
+    try e.launchOn(m.g.stream);
+    try m.g.stream.synchronize();
+    const t1 = std.Io.Clock.awake.now(io);
+    for (0..n) |_| try e.launchOn(m.g.stream);
+    try m.g.stream.synchronize();
+    const replay: f64 = @floatFromInt(t1.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds());
+    std.debug.print("  nemochonk decode: {d} nodes a token; direct {d:.2} ms, graph {d:.2} ms a token\n", .{ count, direct / n * 1e-6, replay / n * 1e-6 });
+}
+
+test "NemoChonk host expert copy: DMA vs a gather kernel from mapped host memory (TF_NEMOCHONK_PROFILE)" {
+    if (std.c.getenv("TF_NEMOCHONK_PROFILE") == null) return error.SkipZigTest;
+    const g = try Gpu.open(64 << 20);
+    defer g.close();
+    // a decode layer's host share: about 3 experts, w1 and w2 of 1,179,648 bytes each
+    const piece: usize = 1179648;
+    const pieces = 6;
+    var host = try hip.memory.HostBuffer.allocMapped(&g.r, 32 * piece);
+    defer host.free();
+    @memset(host.bytes, 0x5a);
+    const base = try host.device();
+    var dst = try hip.memory.DeviceBuffer.alloc(&g.r, 32 * piece);
+    defer dst.free();
+    var srcs: [pieces]u64 = undefined;
+    for (&srcs, 0..) |*a, i| a.* = base + (i * 5 % 32) * piece;
+    var dsrcs = try g.upload(&srcs);
+    defer dsrcs.free();
+    var e0 = try hip.Event.init(&g.r, true);
+    defer e0.deinit();
+    var e1 = try hip.Event.init(&g.r, true);
+    defer e1.deinit();
+    const o = g.ops();
+    const reps = 20;
+    for (0..3) |mode| {
+        for (0..2) |pass| {
+            try e0.record(g.stream);
+            for (0..reps) |_| switch (mode) {
+                0 => for (srcs, 0..) |a, i| try dst.copyFromAsync(i * piece, a, piece, g.stream),
+                1 => try hip.plan_ops.gather(o, @intFromPtr(dsrcs.ptr), @intFromPtr(dst.ptr), piece / 4, pieces),
+                else => try dst.copyFromAsync(0, base, pieces * piece, g.stream),
+            };
+            try e1.record(g.stream);
+            try e1.synchronize();
+            if (pass == 0) continue;
+            const ms: f64 = try hip.Event.elapsedMs(e0, e1);
+            const names = [3][]const u8{ "DMA, 6 pieces", "gather kernel", "DMA, one copy" };
+            std.debug.print("  nemochonk host copy {s}: {d:.1} us a layer, {d:.1} GB/s\n", .{ names[mode], ms * 1e3 / reps, @as(f64, pieces * piece * reps) / (ms * 1e-3) / 1e9 });
+        }
     }
 }
