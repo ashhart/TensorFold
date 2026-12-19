@@ -256,7 +256,7 @@ pub fn generate(
     var rng = samp.Rng.init(sampling.seed);
     var gen_hist: std.ArrayListUnmanaged(u32) = .empty;
     defer gen_hist.deinit(self.a);
-    try gen_hist.ensureTotalCapacity(self.a, prompt_ids.len + max_tokens);
+    try gen_hist.ensureTotalCapacity(self.a, @min(@as(usize, self.st.max_ctx), prompt_ids.len +| max_tokens));
     try gen_hist.appendSlice(self.a, prompt_ids);
 
     var cur_tok: u32 = if (sampling.temperature == 0.0) self.last_argmax else blk: {

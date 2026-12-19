@@ -225,7 +225,7 @@ pub fn decodeGreedyTreeMtp(
 
     var all_hist: std.ArrayList(u32) = .empty;
     defer all_hist.deinit(self.a);
-    try all_hist.ensureTotalCapacity(self.a, prompt_ids.len + max_tokens);
+    try all_hist.ensureTotalCapacity(self.a, @min(@as(usize, self.st.max_ctx), prompt_ids.len +| max_tokens));
     try all_hist.appendSlice(self.a, prompt_ids);
     try all_hist.append(self.a, first_tok);
 

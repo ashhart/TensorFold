@@ -324,6 +324,18 @@ pub fn build(b: *std.Build) void {
     linkPlatformLibs(memory_mod, target.result.os.tag);
     const memory_run = b.addRunArtifact(b.addTest(.{ .root_module = memory_mod, .filters = &.{"Inkling memory:"} }));
     b.step("test-inkling2-memory-host", "Inkling load budget, warm cache, KV transaction, OOM response and effort checks without a Vulkan device").dependOn(&memory_run.step);
+
+    const audit_mod = b.createModule(.{
+        .root_source_file = b.path("src/audit_safety_host_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    });
+    audit_mod.addImport("unicode", unicode_mod);
+    linkPlatformLibs(audit_mod, b.graph.host.result.os.tag);
+    const audit_run = b.addRunArtifact(b.addTest(.{ .root_module = audit_mod, .filters = &.{"audit safety:"} }));
+    b.step("test-audit-safety-host", "Verify vulkan_tf DMA lifetime, partial-init cleanup, bounds, and cache-flush guards without a GPU").dependOn(&audit_run.step);
+    test_step.dependOn(&audit_run.step);
 }
 
 fn linkPlatformLibs(mod: *std.Build.Module, os_tag: std.Target.Os.Tag) void {

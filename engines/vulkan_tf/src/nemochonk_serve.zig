@@ -17,7 +17,7 @@ const outPrint = nc_cli.outPrint;
 const errPrint = nc_cli.errPrint;
 const parseCommonFlags = nc_cli.parseCommonFlags;
 
-const NcEmitCtx = struct {
+pub const NcEmitCtx = struct {
     const Phase = enum { normal, thinking, tool_call };
 
     a: std.mem.Allocator,
@@ -35,7 +35,7 @@ const NcEmitCtx = struct {
     tool_calls: std.ArrayList(nc_text.ParsedToolCall) = .empty,
     hit_stop: bool = false,
 
-    fn deinit(self: *NcEmitCtx) void {
+    pub fn deinit(self: *NcEmitCtx) void {
         self.pending.deinit(self.a);
         self.tool_buf.deinit(self.a);
         self.full_text.deinit(self.a);
@@ -92,11 +92,15 @@ const NcEmitCtx = struct {
         }
     }
 
-    fn flushToolCalls(self: *NcEmitCtx) void {
+    pub fn flushToolCalls(self: *NcEmitCtx) void {
         while (self.tool_buf.items.len > 0) {
             const parsed = nc_text.parseOneMistralToolCall(self.a, self.tool_buf.items, self.tool_calls.items.len) catch return orelse break;
             const idx = self.tool_calls.items.len;
-            self.tool_calls.append(self.a, parsed.call) catch return;
+            self.tool_calls.append(self.a, parsed.call) catch {
+                var owned = parsed.call;
+                owned.deinit(self.a);
+                return;
+            };
             if (self.stream) self.writeToolCallDelta(idx, parsed.call);
             const rem = self.tool_buf.items[parsed.consumed..];
             std.mem.copyForwards(u8, self.tool_buf.items[0..rem.len], rem);
@@ -174,6 +178,11 @@ const NcEmitCtx = struct {
     }
 };
 
+pub fn sliceHttpBody(req: []const u8, he: usize, content_len: usize) []const u8 {
+    if (he >= req.len) return &.{};
+    return req[he .. he + @min(req.len - he, content_len)];
+}
+
 fn handleRequest(a: std.mem.Allocator, sock: net.Socket, m: *NemochonkModel, tok: *const NemochonkTokenizer, model_name: []const u8, enable_prefix_cache: bool) void {
     var req: std.ArrayList(u8) = .empty;
     defer req.deinit(a);
@@ -192,7 +201,7 @@ fn handleRequest(a: std.mem.Allocator, sock: net.Socket, m: *NemochonkModel, tok
             }
         }
         if (hdr_end) |he| {
-            if (req.items.len >= he + content_len) break;
+            if (req.items.len - he >= content_len) break;
         }
     }
     const he = hdr_end orelse return;
@@ -201,7 +210,7 @@ fn handleRequest(a: std.mem.Allocator, sock: net.Socket, m: *NemochonkModel, tok
     var parts = std.mem.splitScalar(u8, req_line, ' ');
     const method = parts.next() orelse return;
     const path = parts.next() orelse return;
-    const body = req.items[he..@min(req.items.len, he + content_len)];
+    const body = sliceHttpBody(req.items, he, content_len);
 
     if (std.mem.eql(u8, method, "OPTIONS")) {
         _ = net.sendAll(sock, "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nConnection: close\r\n\r\n");
