@@ -19,6 +19,8 @@ pub const draft_vocab: u32 = 32768;
 pub const ForwardOpts = struct {
     logits_only_argmax: bool = false,
     sample_args: kernels.Lbf11SampleArgs = .{},
+    /// Skip the post-LM-head greedy argmax when the caller encodes GPU masking/sampling right after.
+    skip_argmax: bool = false,
     /// Compute FP32 logits for the last `logits_rows` rows (0 = skip lm_head, e.g. intermediate prefill chunk).
     logits_rows: u32 = 1,
     /// Optional early stop after block index (inclusive) for layer-by-layer parity verification.
@@ -27,28 +29,6 @@ pub const ForwardOpts = struct {
     taps: ?taps_mod.TapCtx = null,
     vis: vision.ScatterOpts = .{},
 };
-
-fn argmaxF32Sync(
-    k: *const kernels.Kernels,
-    e: mtl.ComputeEncoder,
-    logits: Ref,
-    parts: Ref,
-    out: Ref,
-    rows: u32,
-    V: u32,
-) void {
-    e.setPipeline(k.argmax_f32_part);
-    e.setBuffer(logits.buf, logits.off, 0);
-    e.setBuffer(parts.buf, parts.off, 1);
-    e.setValue(V, 2);
-    e.dispatchGroups(mtl.Size.of(128, rows, 1), mtl.Size.of(256, 1, 1));
-    sync(e);
-
-    e.setPipeline(k.argmax_f32_join);
-    e.setBuffer(parts.buf, parts.off, 0);
-    e.setBuffer(out.buf, out.off, 1);
-    e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(128, 1, 1));
-}
 
 /// Encode the entire 40-block target forward pass (with fused cross-block wide residual write+read AND concurrent
 pub fn encodeTarget(
@@ -251,7 +231,7 @@ pub fn encodeTarget(
                 .y_stride = c.vocab,
             }, sc.ref("lbf11_xp"));
             sync(e);
-            argmaxF32Sync(k, e, sc.ref("logits"), sc.ref("argmax_part"), sc.ref("tokens"), lr, c.vocab);
+            if (!opts.skip_argmax) k.argmaxF32(e, sc.ref("logits"), sc.ref("argmax_part"), sc.ref("tokens"), lr, c.vocab);
         }
     }
 }
@@ -341,7 +321,7 @@ pub fn encodeMtpExLogits(
             const part_dst = sc.ref("argmax_part").at(lrow * 128 * 8);
             k.dense(e, last_h, head_w, logits_dst, true, .{ .K = H, .N = c.vocab, .rows = 1, .x_stride = H, .y_stride = c.vocab });
             sync(e);
-            argmaxF32Sync(k, e, logits_dst, part_dst, tok_dst, 1, c.vocab);
+            k.argmaxF32(e, logits_dst, part_dst, tok_dst, 1, c.vocab);
         }
     }
 }
