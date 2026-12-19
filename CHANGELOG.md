@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- exl3 metal: add 0-ULP fast decode bedrock, overlap schedule, coalesced multi-row MoE, and contracts (#9959, carries #9936, thanks @EugeneClaw)
+
 - vulkan_tf: refresh validated Ergo and shared shader golden hashes (#10531)
 
 - mlx_tf: fix single-alloc chat ownership and host completion test wiring (#10530)
