@@ -36,8 +36,11 @@ test "dsv41 metal exl3 fast: full layer (gate_fast + moe16/moe128 + fused epilog
     defer p_w8.deinit();
     var p_128 = try pkg.pipelines.Pipelines.loadWith(a, r.device, &r.c, .{ .exl3_fast = true, .exl3_moe128 = true });
     defer p_128.deinit();
+    var p_fd = try pkg.pipelines.Pipelines.loadWith(a, r.device, &r.c, .{ .exl3_fast = true, .exl3_moe128 = false, .fast_decode = true });
+    defer p_fd.deinit();
     try testing.expect(!p_w8.x3.?.fast.?.prefer_moe128);
     try testing.expect(p_128.x3.?.fast.?.prefer_moe128);
+    try testing.expect(p_fd.x3.?.fast_decode != null);
 
     const p0: u32 = 1101;
     const w = &r.layers[1];
@@ -69,6 +72,7 @@ test "dsv41 metal exl3 fast: full layer (gate_fast + moe16/moe128 + fused epilog
         for ([_]struct { name: []const u8, p: *const pkg.pipelines.Pipelines }{
             .{ .name = "16-col W=8", .p = &p_w8 },
             .{ .name = "128-col moe128", .p = &p_128 },
+            .{ .name = "fast decode", .p = &p_fd },
         }) |mode| {
             fixture.fillPast(&r.c, &r.slot, p0, 7);
             @memcpy(r.io[0].slice(u16, rows * 4 * H), x_in);
