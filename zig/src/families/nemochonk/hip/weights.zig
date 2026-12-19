@@ -1,0 +1,272 @@
+//! NemoChonk's EXL3 weights on one HIP device: wide residual scalars, norms, FFNs, two-tier expert stacks, the head.
+const std = @import("std");
+const hip = @import("hip");
+const core = @import("core");
+const config = @import("../config.zig");
+const embed = @import("embed.zig");
+
+const quant = core.quant;
+const Tensor = core.checkpoint.Tensor;
+const Allocator = std.mem.Allocator;
+pub const Projection = quant.Projection;
+pub const streams = hip.launches.nemochonk.streams;
+
+/// A wide residual connection's scalars as the kernels take them: read alpha, write gamma and w.
+pub const Connection = struct { alpha: [streams]f32, gamma: [streams]f32, w: [streams]f32 };
+
+/// One tier of a layer's routed experts: a stack of w1 and w2, and each model id's slot in it (int32, -1 elsewhere).
+pub const Tier = struct { w1: Projection, w2: Projection, remap: u64, count: usize };
+
+pub const Moe = struct {
+    reader: [streams]f32,
+    pre_norm: u64,
+    gate: Projection,
+    bias: u64,
+    down: Projection,
+    latent_norm: u64,
+    up: Projection,
+    shared_w1: Projection,
+    shared_w2: Projection,
+    vram: Tier,
+    host: ?Tier,
+};
+
+pub const Dense = struct { w1: Projection, w2: Projection };
+pub const Ffn = union(enum) { none, dense: Dense, moe: Moe };
+
+pub const Layer = struct {
+    attention: Connection,
+    attention_norm: u64,
+    ffn_connection: Connection,
+    ffn_norm: u64,
+    ffn: Ffn,
+};
+
+/// The token embedding as the checkpoint maps it: row codec words, fp16 signs, bits a weight.
+pub const Embedding = struct { trellis: []const u8, words: usize, signs: []f16, k: u8 };
+
+pub const Weights = struct {
+    gpa: Allocator,
+    buffers: std.ArrayList(hip.memory.DeviceBuffer) = .empty,
+    hosts: std.ArrayList(hip.memory.HostBuffer) = .empty,
+    layers: []Layer = &.{},
+    readout: [streams]f32 = @splat(0),
+    norm: u64 = 0,
+    head: Projection = undefined,
+    embedding: Embedding = undefined,
+
+    pub fn deinit(w: *Weights) void {
+        for (w.buffers.items) |*b| b.free();
+        for (w.hosts.items) |*h| h.free();
+        w.buffers.deinit(w.gpa);
+        w.hosts.deinit(w.gpa);
+        w.gpa.free(w.layers);
+        if (w.embedding.signs.len > 0) w.gpa.free(w.embedding.signs);
+        w.* = undefined;
+    }
+};
+
+fn flat(bytes: []const u8) Tensor {
+    var shape: [core.safetensors.max_rank]usize = @splat(1);
+    shape[0] = bytes.len;
+    return .{ .dtype = .u8, .rank = 1, .shape = shape, .bytes = bytes };
+}
+
+fn sigmoid(x: f32) f32 {
+    return 1 / (1 + @exp(-x));
+}
+
+const Loader = struct {
+    a: Allocator,
+    ck: *core.checkpoint.Checkpoint,
+    up: hip.Upload,
+    w: *Weights,
+    r: *const hip.Runtime,
+
+    fn name(l: *const Loader, comptime f: []const u8, args: anytype) ![]const u8 {
+        return std.fmt.allocPrint(l.a, f, args);
+    }
+
+    fn put(l: *const Loader, t: Tensor) !u64 {
+        return (try l.up.uploader().tensor(t)).ptr;
+    }
+
+    fn floats(l: *const Loader, n: []const u8) ![]f32 {
+        const t = try quant.convert.float32(l.a, try l.ck.get(n));
+        const v = try l.a.alloc(f32, t.bytes.len / 4);
+        @memcpy(std.mem.sliceAsBytes(v), t.bytes);
+        return v;
+    }
+
+    /// A norm's weight on the device as fp32, as tf_rms takes it.
+    fn vector(l: *const Loader, n: []const u8) !u64 {
+        return l.put(flat(std.mem.sliceAsBytes(try l.floats(n))));
+    }
+
+    fn three(l: *const Loader, n: []const u8) ![streams]f32 {
+        const v = try l.floats(n);
+        if (v.len != streams) return error.UnexpectedNemochonkTensor;
+        return v[0..streams].*;
+    }
+
+    fn reader(l: *const Loader, stem: []const u8) ![streams]f32 {
+        var alpha = try l.three(try l.name("{s}.read_logit", .{stem}));
+        for (&alpha) |*x| x.* = sigmoid(x.*);
+        return alpha;
+    }
+
+    fn connection(l: *const Loader, stem: []const u8, max_forget: f32) !Connection {
+        var c: Connection = .{ .alpha = try l.reader(try l.name("{s}.reader", .{stem})), .gamma = undefined, .w = undefined };
+        const keep = try l.three(try l.name("{s}.writer.retention_logit", .{stem}));
+        const write = try l.three(try l.name("{s}.writer.write_logit", .{stem}));
+        for (0..streams) |i| {
+            c.gamma[i] = 1 - max_forget * sigmoid(-keep[i]);
+            c.w[i] = 2 * sigmoid(write[i]);
+        }
+        return c;
+    }
+
+    /// One mul1 trellis matrix `stem`, its words, suh and svh as stored.
+    fn stored(l: *const Loader, stem: []const u8) !struct { tr: Tensor, suh: Tensor, svh: Tensor, halves: u8, k: usize, n: usize } {
+        const marker = try l.ck.get(try l.name("{s}.mul1", .{stem}));
+        if (marker.bytes.len != 4 or std.mem.readInt(u32, marker.bytes[0..4], .little) != core.exl3_format.Mul1Mul) return error.UnsupportedExl3Codebook;
+        const tr = try l.ck.get(try l.name("{s}.trellis", .{stem}));
+        if (tr.dtype != .i16 or tr.rank != 3) return error.UnexpectedNemochonkTensor;
+        const halves = quant.exl3.halvesOf(tr.shape[2]) orelse return error.UnsupportedExl3Width;
+        if (hip.launches.exl3.widthIndex(halves) == null) return error.UnsupportedExl3Width;
+        const k = tr.shape[0] * 16;
+        const n = tr.shape[1] * 16;
+        const suh = try l.ck.get(try l.name("{s}.suh", .{stem}));
+        const svh = try l.ck.get(try l.name("{s}.svh", .{stem}));
+        if (suh.numel() != k or svh.numel() != n) return error.UnexpectedNemochonkTensor;
+        return .{ .tr = tr, .suh = suh, .svh = svh, .halves = halves, .k = k, .n = n };
+    }
+
+    fn exl3(l: *const Loader, stem: []const u8) !Projection {
+        const m = try l.stored(stem);
+        return .{ .n = @intCast(m.n), .k = @intCast(m.k), .exl3 = .{
+            .trellis = try l.put(m.tr),
+            .suh = try l.put(m.suh),
+            .svh = try l.put(m.svh),
+            .halves = m.halves,
+        } };
+    }
+
+    /// Experts `ids` of a layer's `which` as one stack, words in VRAM or in mapped host memory; suh and svh in VRAM.
+    fn stack(l: *const Loader, base: []const u8, which: []const u8, ids: []const u32, host: bool) !Projection {
+        const first = try l.stored(try l.name("{s}.ffn.experts.{d}.{s}", .{ base, ids[0], which }));
+        const tw = first.tr.bytes.len;
+        const suh = try l.a.alloc(u8, ids.len * first.k * 2);
+        const svh = try l.a.alloc(u8, ids.len * first.n * 2);
+        var words: []u8 = undefined;
+        var at: u64 = 0;
+        if (host) {
+            var h = try hip.memory.HostBuffer.allocMapped(l.r, ids.len * tw);
+            errdefer h.free();
+            words = h.bytes;
+            at = try h.device();
+            try l.w.hosts.append(l.w.gpa, h);
+        } else words = try l.a.alloc(u8, ids.len * tw);
+        for (ids, 0..) |e, i| {
+            const m = if (i == 0) first else try l.stored(try l.name("{s}.ffn.experts.{d}.{s}", .{ base, e, which }));
+            if (m.halves != first.halves or m.k != first.k or m.n != first.n) return error.UnevenExl3Experts;
+            @memcpy(words[i * tw ..][0..tw], m.tr.bytes);
+            @memcpy(suh[i * first.k * 2 ..][0 .. first.k * 2], m.suh.bytes);
+            @memcpy(svh[i * first.n * 2 ..][0 .. first.n * 2], m.svh.bytes);
+        }
+        if (!host) at = try l.put(flat(words));
+        return .{ .n = @intCast(first.n), .k = @intCast(first.k), .exl3 = .{
+            .trellis = at,
+            .suh = try l.put(flat(suh)),
+            .svh = try l.put(flat(svh)),
+            .halves = first.halves,
+            .experts = @intCast(ids.len),
+        } };
+    }
+
+    fn tier(l: *const Loader, base: []const u8, ids: []const u32, experts: usize, host: bool) !Tier {
+        const remap = try l.a.alloc(i32, experts);
+        @memset(remap, -1);
+        for (ids, 0..) |e, i| remap[e] = @intCast(i);
+        return .{
+            .w1 = try l.stack(base, "w1", ids, host),
+            .w2 = try l.stack(base, "w2", ids, host),
+            .remap = try l.put(flat(std.mem.sliceAsBytes(remap))),
+            .count = ids.len,
+        };
+    }
+
+    fn moe(l: *const Loader, base: []const u8, c: *const config.Config, resident: usize) !Moe {
+        const gate = try l.ck.get(try l.name("{s}.ffn.gate.weight", .{base}));
+        if (gate.dtype != .f16 or gate.rank != 2 or gate.shape[0] != c.experts or gate.shape[1] != c.hidden) return error.UnexpectedNemochonkTensor;
+        const keep = @min(resident, c.experts);
+        // the first `keep` ids stay on the device until a routing profile ranks them
+        const ids = try l.a.alloc(u32, c.experts);
+        for (ids, 0..) |*e, i| e.* = @intCast(i);
+        return .{
+            .reader = try l.reader(try l.name("{s}.ffn.shortcut_moe_reader", .{base})),
+            .pre_norm = try l.vector(try l.name("{s}.ffn.shortcut_moe_pre_norm.weight", .{base})),
+            .gate = .{ .n = c.experts, .k = c.hidden, .handle = .{ .dense = .{ .weight = try l.put(gate), .dtype = .f16 } } },
+            .bias = try l.vector(try l.name("{s}.ffn.router_biases", .{base})),
+            .down = try l.exl3(try l.name("{s}.ffn.routed_expert_down_proj", .{base})),
+            .latent_norm = try l.vector(try l.name("{s}.ffn.routed_expert_norm.weight", .{base})),
+            .up = try l.exl3(try l.name("{s}.ffn.routed_expert_up_proj", .{base})),
+            .shared_w1 = try l.exl3(try l.name("{s}.ffn.shared_w1", .{base})),
+            .shared_w2 = try l.exl3(try l.name("{s}.ffn.shared_w2", .{base})),
+            .vram = try l.tier(base, ids[0..keep], c.experts, false),
+            .host = if (keep < c.experts) try l.tier(base, ids[keep..], c.experts, true) else null,
+        };
+    }
+
+    fn layer(l: *const Loader, b: config.BlockSpec, c: *const config.Config, resident: usize) !Layer {
+        const stem = try l.name("model.language_model.layers.{d}", .{b.block_idx});
+        var out: Layer = .{
+            .attention = try l.connection(try l.name("{s}.attention_connection", .{stem}), c.max_forget),
+            .attention_norm = try l.vector(try l.name("{s}.attention_norm.weight", .{stem})),
+            .ffn_connection = undefined,
+            .ffn_norm = 0,
+            .ffn = .none,
+        };
+        if (b.ffn == .none) return out;
+        out.ffn_connection = try l.connection(try l.name("{s}.ffn_connection", .{stem}), c.max_forget);
+        out.ffn_norm = try l.vector(try l.name("{s}.ffn_norm.weight", .{stem}));
+        out.ffn = switch (b.ffn) {
+            .dense => .{ .dense = .{
+                .w1 = try l.exl3(try l.name("{s}.ffn.w1", .{stem})),
+                .w2 = try l.exl3(try l.name("{s}.ffn.w2", .{stem})),
+            } },
+            .moe => .{ .moe = try l.moe(stem, c, resident) },
+            .none => unreachable,
+        };
+        return out;
+    }
+};
+
+/// What `load` reads: every block, or the first `blocks` (a test's slice), and the experts a layer keeps in VRAM.
+pub const Options = struct { resident: usize, blocks: ?usize = null };
+
+/// The text model's weights from `ck` onto `r`'s device; mixers and the drafter are not read yet.
+pub fn load(gpa: Allocator, r: *const hip.Runtime, ck: *core.checkpoint.Checkpoint, c: *const config.Config, o: Options) !Weights {
+    var w: Weights = .{ .gpa = gpa };
+    errdefer w.deinit();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const l: Loader = .{ .a = arena.allocator(), .ck = ck, .up = .{ .r = r, .buffers = &w.buffers, .gpa = gpa }, .w = &w, .r = r };
+    const blocks = c.blocks()[0..@min(o.blocks orelse c.blocks().len, c.blocks().len)];
+    w.layers = try gpa.alloc(Layer, blocks.len);
+    for (blocks, w.layers) |b, *out| {
+        _ = arena.reset(.retain_capacity);
+        out.* = try l.layer(b, c, o.resident);
+    }
+    w.readout = try l.reader("model.language_model.wide_residual_readout");
+    w.norm = try l.vector("model.language_model.norm.weight");
+    w.head = try l.exl3("lm_head");
+    const tr = try ck.get("model.language_model.embed_tokens.trellis");
+    const sg = try ck.get("model.language_model.embed_tokens.signs");
+    const k = embed.bitsOf(tr.shape[1], c.hidden) orelse return error.UnexpectedNemochonkTensor;
+    if (tr.shape[0] != c.vocab or sg.numel() != c.hidden) return error.UnexpectedNemochonkTensor;
+    const signs = try gpa.alloc(f16, c.hidden);
+    @memcpy(std.mem.sliceAsBytes(signs), sg.bytes);
+    w.embedding = .{ .trellis = tr.bytes, .words = tr.shape[1], .signs = signs, .k = k };
+    return w;
+}

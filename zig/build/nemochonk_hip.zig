@@ -19,3 +19,17 @@ pub fn kernels(b: *std.Build, kernel_module: *std.Build.Module) void {
     run.has_side_effects = true; // the checkpoint folder comes from the environment, which the step's cache does not see
     b.step("nemochonk-hip-kernel-test", "NemoChonk's HIP kernels against their host references (TF_NEMOCHONK_EXL3)").dependOn(&run.step);
 }
+
+/// The family's GPU checks on real weights (TF_NEMOCHONK_EXL3), run by nemochonk-hip-kernel-test with the kernels'.
+pub fn gpuTests(b: *std.Build, target: std.Build.ResolvedTarget, hip: *std.Build.Module) void {
+    const m = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/nemochonk/hip_gpu_root.zig"),
+        .target = target,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "hip", .module = hip }, .{ .name = "core", .module = hip.import_table.get("core").? } },
+    });
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"NemoChonk"} }));
+    run.has_side_effects = true;
+    b.top_level_steps.get("nemochonk-hip-kernel-test").?.step.dependOn(&run.step);
+    b.step("nemochonk-hip-gpu-test", "NemoChonk's MoE layer and forward on real weights (TF_NEMOCHONK_EXL3)").dependOn(&run.step);
+}
