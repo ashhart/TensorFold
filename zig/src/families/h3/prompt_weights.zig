@@ -52,12 +52,9 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, dir: []const
     const path = try std.fs.path.join(arena, &.{ dir, "model.safetensors.index.json" });
     const text = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(64 << 20));
     const doc = std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}) catch return error.H3BadShardIndex;
-    if (doc != .object) return error.H3BadShardIndex;
-    const map = doc.object.get("weight_map") orelse return error.H3BadShardIndex;
-    if (map != .object) return error.H3BadShardIndex;
+    const map = @import("checkpoint_config").index.plainWeightMap(doc) catch return error.H3BadShardIndex;
     var files: std.StringArrayHashMapUnmanaged(void) = .empty;
-    for (map.object.keys(), map.object.values()) |name, file| {
-        if (file != .string or std.mem.indexOf(u8, file.string, "/") != null) return error.H3BadShardIndex;
+    for (map.keys(), map.values()) |name, file| {
         if (wanted.accepts(name)) try files.put(arena, file.string, {});
     }
     if (files.count() == 0) return error.MissingTensor;

@@ -98,32 +98,55 @@ pub const Loader = struct {
 
     pub fn init(gpa: std.mem.Allocator, r: *rt.Runtime, dir: []const u8) !Loader {
         var l: Loader = .{ .gpa = gpa, .r = r };
+        errdefer l.cleanupInit();
         const index = try readFile(gpa, dir, "model.safetensors.index.json");
         defer gpa.free(index);
         const parsed = try std.json.parseFromSlice(std.json.Value, gpa, index, .{});
         defer parsed.deinit();
+        const map = try st.index.weightMap(parsed.value);
         var shards: std.StringArrayHashMapUnmanaged(void) = .empty;
         defer shards.deinit(gpa);
-        var it = parsed.value.object.get("weight_map").?.object.iterator();
-        while (it.next()) |e| try shards.put(gpa, e.value_ptr.string, {});
+        for (map.values()) |e| try shards.put(gpa, e.string, {});
         for (shards.keys()) |shard| try l.addShard(dir, shard);
         return l;
+    }
+
+    fn cleanupInit(l: *Loader) void {
+        var closed: [256]c_int = undefined;
+        var n_closed: usize = 0;
+        var it = l.map.iterator();
+        while (it.next()) |e| {
+            const fd = e.value_ptr.fd;
+            if (std.mem.indexOfScalar(c_int, closed[0..n_closed], fd) == null) {
+                _ = close(fd);
+                if (n_closed < closed.len) {
+                    closed[n_closed] = fd;
+                    n_closed += 1;
+                }
+            }
+            l.gpa.free(e.key_ptr.*);
+        }
+        l.map.deinit(l.gpa);
+        l.releaseStage();
     }
 
     /// The shard's tensors by name; its fd stays open for `load` once the header is read.
     pub fn addShard(l: *Loader, dir: []const u8, shard: []const u8) !void {
         const fd = try openPath(l.gpa, dir, shard);
+        var inserted = false;
+        errdefer if (!inserted) {
+            _ = close(fd);
+        };
         var arena = std.heap.ArenaAllocator.init(l.gpa);
         defer arena.deinit();
-        const data, const names = shardHeader(arena.allocator(), fd) catch |e| {
-            _ = close(fd);
-            return e;
-        };
+        const data, const names = try shardHeader(arena.allocator(), fd);
         try l.map.ensureUnusedCapacity(l.gpa, @intCast(names.count()));
         for (names.keys(), names.values()) |name, e| {
             const t: Info = .{ .fd = fd, .off = data + e.begin, .len = e.end - e.begin, .dtype = dtypeName(e.dtype) };
             l.map.putAssumeCapacity(try l.gpa.dupe(u8, name), t);
+            inserted = true;
         }
+        if (!inserted) _ = close(fd);
     }
 
     fn staging(l: *Loader) ![]u8 {
@@ -261,4 +284,39 @@ test "loader staging: taken on first use, freed by releaseStage, taken again aft
     l.releaseStage();
     _ = try l.staging();
     l.releaseStage();
+}
+
+test "loader init refuses malformed index JSON, shard path traversal, and cleans up on error" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "model");
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(root);
+    const model = try std.fs.path.join(a, &.{ root, "model" });
+    defer a.free(model);
+    const hdr = "{\"w\":{\"dtype\":\"BF16\",\"shape\":[2],\"data_offsets\":[0,4]}}";
+    var shard: [8 + hdr.len + 4]u8 = @splat(0);
+    std.mem.writeInt(u64, shard[0..8], hdr.len, .little);
+    @memcpy(shard[8..][0..hdr.len], hdr);
+    try tmp.dir.writeFile(io, .{ .sub_path = "victim.safetensors", .data = &shard });
+    try tmp.dir.writeFile(io, .{ .sub_path = "model/ok.safetensors", .data = &shard });
+    const bad = [_][]const u8{
+        "{\"weight_map\":{\"w\":\"../victim.safetensors\"}}",
+        "{\"weight_map\":{\"w\":\"/etc/passwd\"}}",
+        "[]",
+        "{}",
+        "{\"weight_map\":[]}",
+        "{\"weight_map\":{\"w\":7}}",
+    };
+    for (bad) |idx| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "model/model.safetensors.index.json", .data = idx });
+        try std.testing.expectError(error.BadIndex, Loader.init(a, undefined, model));
+    }
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "model/model.safetensors.index.json",
+        .data = "{\"weight_map\":{\"w\":\"ok.safetensors\",\"m\":\"missing.safetensors\"}}",
+    });
+    try std.testing.expectError(error.OpenFailed, Loader.init(a, undefined, model));
 }
