@@ -2,6 +2,7 @@
 const speech = @import("speech.zig");
 const speech_edit = @import("speech_edit.zig");
 const images = @import("images_generations.zig");
+const images_edits = @import("images_edits.zig");
 const videos = @import("videos_generations.zig");
 const embeddings = @import("embeddings.zig");
 const std = @import("std");
@@ -271,6 +272,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     const is_speech = std.mem.eql(u8, route, "/v1/audio/speech") or is_edit;
     const is_voices = srv.config.voice.manage and std.mem.eql(u8, route, "/v1/voices");
     const is_images = std.mem.eql(u8, route, "/v1/images/generations");
+    const is_image_edit = std.mem.eql(u8, route, "/v1/images/edits");
     const is_videos = @import("video_route.zig").creates(conn.path);
     const is_embedding = std.mem.eql(u8, route, "/v1/embeddings");
     const is_anthropic = anthropic.route(conn.path);
@@ -299,7 +301,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
         discardBody(conn, a);
         return videos.reject(conn, a);
     }
-    if (!is_voices and !is_ocr and !is_rerank and !is_embedding and !is_speech and !is_images and !is_videos and !is_slide and !is_slide_consolidate and !is_pin and imprint_op == null and handover_post == null and !is_anthropic and !is_responses and !is_input_tokens and !is_decisions and !is_systemone and !is_chat and !is_ollama_chat and !is_ollama_generate and !is_ollama_embed and !is_ollama_embeddings and !is_ollama_show and !std.mem.endsWith(u8, route, "/completions")) {
+    if (!is_voices and !is_ocr and !is_rerank and !is_embedding and !is_speech and !is_images and !is_image_edit and !is_videos and !is_slide and !is_slide_consolidate and !is_pin and imprint_op == null and handover_post == null and !is_anthropic and !is_responses and !is_input_tokens and !is_decisions and !is_systemone and !is_chat and !is_ollama_chat and !is_ollama_generate and !is_ollama_embed and !is_ollama_embeddings and !is_ollama_show and !std.mem.endsWith(u8, route, "/completions")) {
         discardBody(conn, a);
         return unknown(conn, a);
     }
@@ -319,6 +321,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, "/v1/audio/speech")) return speech.post(srv, conn, a) catch {};
     if (is_voices) return voice_routes.post(srv, conn, a);
     if (is_images) return images.post(srv, conn, a) catch {};
+    if (is_image_edit) return images_edits.post(srv, conn, a) catch {};
     if (is_videos) return videos.post(srv, conn, a, &entered.held);
     if (is_embedding) return embeddings.post(srv, conn, a);
     if (is_ollama_chat) return ollama.chat(srv, conn, a);

@@ -21,16 +21,16 @@ const Cx = errors.Cx;
 const Allocator = std.mem.Allocator;
 
 /// The most bytes one prompt may hold.
-const max_prompt_bytes = 16 * 1024;
+pub const max_prompt_bytes = 16 * 1024;
 /// The API's own caps, which the engine's ``ImageInfo`` may only tighten.
-const max_side: u16 = 1536;
-const max_pixels: u32 = 1572864;
-const max_steps: u32 = 200;
-const default_side: u16 = 1024;
+pub const max_side: u16 = 1536;
+pub const max_pixels: u32 = 1572864;
+pub const max_steps: u32 = 200;
+pub const default_side: u16 = 1024;
 const default_steps: u32 = 50;
 const default_guidance: f32 = 3;
 /// The seed of a request that names none, as on main: picture i uses it plus i, so `n: 1` is unchanged.
-const default_seed: u64 = 42;
+pub const default_seed: u64 = 42;
 
 /// The body fields this route answers; `quality` and every other key are refused by name.
 const served_fields = [_][]const u8{ "model", "prompt", "n", "size", "response_format", "negative_prompt", "seed", "steps", "guidance", "stream", "preview_interval", "loras" };
@@ -102,7 +102,7 @@ pub fn post(srv: *Server, c: *Conn, a: Allocator) !void {
         for (0..plan.count) |index| {
             png.clearRetainingCapacity();
             var result: api.ImageResult = .{};
-            const completed = progress.generate(srv, c, &cx, imageRequest(srv, plan, plan.seeds[index], &result, &png), plan.preview_interval, index, &writer) catch |e| {
+            const completed = progress.generate(srv, c, &cx, imageRequest(srv, plan, plan.seeds[index], &.{}, &result, &png), plan.preview_interval, index, &writer) catch |e| {
                 if (writer.started) return writer.refused(&cx, id, e);
                 return refused(c, a, &cx, id, e);
             };
@@ -121,13 +121,13 @@ pub fn post(srv: *Server, c: *Conn, a: Allocator) !void {
     reply(srv, c, &cx, received, &plan, data) catch |e| return refused(c, a, &cx, id, e);
 }
 
-fn listed(names: []const []const u8, key: []const u8) bool {
+pub fn listed(names: []const []const u8, key: []const u8) bool {
     for (names) |name| if (std.mem.eql(u8, name, key)) return true;
     return false;
 }
 
 /// The refusal an error left in `cx`: out of memory is the server's 500, not an empty request error.
-fn refused(c: *Conn, a: Allocator, cx: *Cx, id: []const u8, e: errors.Refused) void {
+pub fn refused(c: *Conn, a: Allocator, cx: *Cx, id: []const u8, e: errors.Refused) void {
     if (e == error.OutOfMemory) {
         cx.kind = .server;
         cx.message = "out of memory";
@@ -145,7 +145,7 @@ fn checkFields(cx: *Cx, body: Value) errors.Refused!void {
 }
 
 /// One side of `size`: a positive multiple of 16 within `most`, or the refusal naming the value and the limit.
-fn sideOf(cx: *Cx, text: []const u8, most: u16) errors.Refused!u16 {
+pub fn sideOf(cx: *Cx, text: []const u8, most: u16) errors.Refused!u16 {
     const n = std.fmt.parseInt(u32, text, 10) catch {
         const sent = try pyrepr.repr(cx.a, .{ .string = text });
         return cx.fail(.request, "size {s} must be a positive multiple of 16", .{sent});
@@ -156,7 +156,7 @@ fn sideOf(cx: *Cx, text: []const u8, most: u16) errors.Refused!u16 {
 }
 
 /// The ids of valid UTF-8 text, through the server's own tokenizer.
-fn encode(cx: *Cx, srv: *Server, text: []const u8) errors.Refused![]const u32 {
+pub fn encode(cx: *Cx, srv: *Server, text: []const u8) errors.Refused![]const u32 {
     return srv.text.encodePlain(cx.a, text) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.Template => cx.other("the tokenizer cannot encode this prompt"),
@@ -203,13 +203,13 @@ pub fn prepare(srv: *Server, cx: *Cx, cap: api.ImageInfo, raw: Value) errors.Ref
         if (seed.? > std.math.maxInt(u64) - @as(u64, @intCast(count - 1)))
             return cx.refuse("seed plus n - 1 must fit in an unsigned 64-bit integer");
     }
-    var steps: u32 = default_steps;
+    var steps: u32 = cap.default_steps;
     const steps_most = @min(max_steps, cap.max_steps);
     if (raw.get("steps")) |v| {
         const given = v.int64() orelse return cx.refuse("steps must be an integer");
         if (given < 1 or given > steps_most) return cx.fail(.request, "steps must be from 1 to {d}", .{steps_most});
         steps = @intCast(given);
-    } else if (default_steps > steps_most) return cx.fail(.request, "the default steps {d} exceeds this model's limit of {d}: send steps explicitly", .{ default_steps, steps_most });
+    } else if (steps > steps_most) return cx.fail(.request, "the default steps {d} exceeds this model's limit of {d}: send steps explicitly", .{ steps, steps_most });
     var stream = false;
     if (raw.get("stream")) |v| {
         if (v != .bool) return cx.refuse("stream must be a boolean");
@@ -224,11 +224,10 @@ pub fn prepare(srv: *Server, cx: *Cx, cap: api.ImageInfo, raw: Value) errors.Ref
         if (!cap.previews) return cx.refuse("preview_interval is not supported by this image engine");
         interval = @intCast(n);
     }
-    var guidance: f32 = default_guidance;
+    var guidance: f32 = cap.default_guidance;
     if (raw.get("guidance")) |v| {
         const given = v.float64() orelse return cx.refuse("guidance must be a number");
-        if (!std.math.isFinite(given) or given < 1 or given > std.math.floatMax(f32)) return cx.refuse("guidance must be a finite number from 1");
-        guidance = @floatCast(given);
+        guidance = try parseGuidance(cx, cap, given);
     }
     const asked = raw.strField("prompt") orelse return cx.refuse("prompt must be a non-empty string");
     if (!std.unicode.utf8ValidateSlice(asked)) return cx.refuse("prompt must be valid UTF-8 text");
@@ -240,6 +239,7 @@ pub fn prepare(srv: *Server, cx: *Cx, cap: api.ImageInfo, raw: Value) errors.Ref
         return cx.fail(.request, "a prompt of {d} tokens exceeds the maximum allowed length of {d} tokens", .{ prompt_ids.len, cap.max_prompt_tokens });
     // the negative prompt is a second prompt, so it gets the prompt's limits and the prompt's sentences
     const excluded = reply_text.pyStrip(negative);
+    try checkNegative(cx, cap, excluded);
     if (excluded.len > max_prompt_bytes) return cx.fail(.request, "prompt must be at most {d} bytes", .{max_prompt_bytes});
     const negative_ids = if (excluded.len == 0) &[_]u32{} else try encode(cx, srv, excluded);
     if (negative_ids.len > cap.max_prompt_tokens)
@@ -252,7 +252,7 @@ pub fn prepare(srv: *Server, cx: *Cx, cap: api.ImageInfo, raw: Value) errors.Ref
     return .{ .prompt = prompt_ids, .negative = negative_ids, .width = width, .height = height, .steps = steps, .guidance = guidance, .seeds = seeds, .count = @intCast(count), .stream = stream, .preview_interval = interval, .loras = loras };
 }
 
-fn imageRequest(srv: *Server, plan: Plan, seed: u64, result: *api.ImageResult, png: *std.ArrayList(u8)) api.ImageRequest {
+fn imageRequest(srv: *Server, plan: Plan, seed: u64, refs: []const []const u8, result: *api.ImageResult, png: *std.ArrayList(u8)) api.ImageRequest {
     return .{
         .prompt = plan.prompt,
         .negative = plan.negative,
@@ -265,19 +265,24 @@ fn imageRequest(srv: *Server, plan: Plan, seed: u64, result: *api.ImageResult, p
         .png = png,
         .alloc = srv.gpa,
         .loras = plan.loras,
+        .reference_images = refs,
     };
 }
 
 /// Submits once and waits for ``finished``; nothing has been written to the connection when it returns.
-fn generate(srv: *Server, c: *Conn, cx: *Cx, plan: Plan, seed: u64, result: *api.ImageResult, png: *std.ArrayList(u8)) errors.Refused!void {
+pub fn generate(srv: *Server, c: *Conn, cx: *Cx, plan: Plan, seed: u64, result: *api.ImageResult, png: *std.ArrayList(u8)) errors.Refused!void {
     const engine_id = srv.next_id.fetchAdd(1, .monotonic);
     return generateSubmitted(srv, c, cx, plan, seed, engine_id, result, png);
 }
 
 /// Runs one already-numbered picture; background cancellation addresses that same engine id.
 pub fn generateSubmitted(srv: *Server, c: *Conn, cx: *Cx, plan: Plan, seed: u64, engine_id: api.Id, result: *api.ImageResult, png: *std.ArrayList(u8)) errors.Refused!void {
+    return generateWithRefs(srv, c, cx, plan, seed, engine_id, &.{}, result, png);
+}
+
+pub fn generateWithRefs(srv: *Server, c: *Conn, cx: *Cx, plan: Plan, seed: u64, engine_id: api.Id, refs: []const []const u8, result: *api.ImageResult, png: *std.ArrayList(u8)) errors.Refused!void {
     if (c.peerGone()) return cx.fail(.capacity, "the client left before the picture was ready", .{});
-    const request = imageRequest(srv, plan, seed, result, png);
+    const request = imageRequest(srv, plan, seed, refs, result, png);
     var box: Mailbox = .{ .io = srv.io, .gpa = srv.gpa };
     defer box.deinit();
     if (srv.keepalive) |k| k.begin();
@@ -298,7 +303,7 @@ pub fn generateSubmitted(srv: *Server, c: *Conn, cx: *Cx, plan: Plan, seed: u64,
 }
 
 /// One finished picture copied into the response arena before the next picture reuses its PNG buffer.
-fn picture(a: Allocator, seed: u64, result: *const api.ImageResult, png: []const u8) !Value {
+pub fn picture(a: Allocator, seed: u64, result: *const api.ImageResult, png: []const u8) !Value {
     const kept = png[0..@min(result.bytes, png.len)];
     const b64 = try a.alloc(u8, std.base64.standard.Encoder.calcSize(kept.len));
     const encoded = std.base64.standard.Encoder.encode(b64, kept);
@@ -309,7 +314,7 @@ fn picture(a: Allocator, seed: u64, result: *const api.ImageResult, png: []const
 }
 
 /// All requested pictures in index order; a failed sequence has never written a partial success reply.
-fn reply(srv: *Server, c: *Conn, cx: *Cx, received: i96, plan: *const Plan, data: []Value) !void {
+pub fn reply(srv: *Server, c: *Conn, cx: *Cx, received: i96, plan: *const Plan, data: []Value) !void {
     const a = cx.a;
     const out = try json.newObject(a);
     try out.put(a, "created", try json.intValue(a, std.Io.Clock.real.now(srv.io).toSeconds()));
@@ -325,4 +330,16 @@ fn send(c: *Conn, a: Allocator, cx: *Cx, id: []const u8) void {
     const wrapped = openai.wrapError(a, err) catch return;
     if (cx.kind == .capacity) return routes.sendDraining(c, json.stringify(a, wrapped, .{}) catch return);
     routes.sendValue(c, a, cx.status(), wrapped);
+}
+
+/// Validate guidance in f64 before narrowing to f32, enforcing engine CFG support.
+pub fn parseGuidance(cx: *Cx, cap: api.ImageInfo, given: f64) errors.Refused!f32 {
+    if (!std.math.isFinite(given) or given < 1 or given > std.math.floatMax(f32)) return cx.refuse("guidance must be a finite number from 1");
+    if (!cap.supports_cfg and given != 1.0) return cx.refuse("guidance other than 1 is not supported by this image engine");
+    return @floatCast(given);
+}
+
+/// Reject non-empty negative_prompt when the image engine does not support classifier-free guidance.
+pub fn checkNegative(cx: *Cx, cap: api.ImageInfo, excluded: []const u8) errors.Refused!void {
+    if (!cap.supports_cfg and excluded.len > 0) return cx.refuse("negative_prompt is not supported by this image engine");
 }

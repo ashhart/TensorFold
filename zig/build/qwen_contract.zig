@@ -56,10 +56,19 @@ fn imageTests(b: *std.Build, core: *std.Build.Module, all: *std.Build.Step) void
     });
     const facade = b.createModule(.{ .root_source_file = files.add("image_cuda.zig", "pub const kernels = @import(\"kernels\");"), .target = b.graph.host });
     facade.addImport("kernels", kernels);
+    for ([_][]const u8{
+        "fatbin_qwen_image",
+        "fatbin_qwen_image_vae",
+        "fatbin_qwen_image_nvfp4",
+        "fatbin_ideogram46",
+        "fatbin_ideogram46_vae",
+        "fatbin_ideogram46_nvfp4",
+    }) |name| if (kernels.import_table.get(name)) |m| facade.addImport(name, m);
+    const diff_mod = @import("diffusion_cuda.zig").module(b, b.graph.host, .debug, facade);
     const tests = b.createModule(.{
         .root_source_file = b.path("zig/tests/cuda/contract_images_test.zig"),
         .target = b.graph.host,
-        .imports = &.{ .{ .name = "cuda", .module = facade }, .{ .name = "core", .module = core } },
+        .imports = &.{ .{ .name = "cuda", .module = facade }, .{ .name = "core", .module = core }, .{ .name = "diffusion_cuda", .module = diff_mod } },
     });
     @import("cuda_contract_deepseek.zig").inert(b, tests);
     const opts = b.addOptions();
