@@ -10,7 +10,7 @@ const Config = config.Config;
 const Role = names.Role;
 
 /// Halves (2 * bits) the HIP EXL3 linear kernels are built for (`zig/src/hip/launches/exl3.zig` widths).
-pub const hip_halves = [_]u16{ 4, 6, 8, 10, 12, 16 };
+pub const hip_halves = [_]u16{ 4, 6, 8, 10, 12, 14, 16 };
 pub const roles = std.enums.values(Role).len;
 
 pub const Report = struct {
