@@ -39,7 +39,7 @@ pub fn source(a: std.mem.Allocator, l: Layout) ![]u8 {
     defer a.free(base);
     std.debug.assert(std.mem.endsWith(u8, base, ks.core_lane_projection));
     const head = base[0 .. base.len - ks.core_lane_projection.len];
-    return std.fmt.allocPrint(a, "{s}#define TF_FUSED 1\n#define TF_TPT {d}\n#define TF_XROWS {d}\n#define TF_ROW_TILE {d}\n#define TF_THREADS {d}\n{s}{s}struct tf_fused {{ const device bfloat* a0; const device bfloat* a1; const device bfloat* a2; const device bfloat* a3; const device bfloat* a4; const device bfloat* a5; device bfloat* o0; device bfloat* o1; float4 f; int4 i; }};\n{s}{s}", .{ head, l.tilesPerGroup(), l.x_rows, l.row_tile, l.threads, if (l.epilogue) "#define TF_EPILOGUE 1\n" else "", l.defines, l.source, ks.gemma4_lane_projection });
+    return std.fmt.allocPrint(a, "{s}#define TF_FUSED 1\n#define TF_TPT {d}\n#define TF_XROWS {d}\n#define TF_ROW_TILE {d}\n#define TF_THREADS {d}\n{s}{s}struct tf_fused {{ const device bfloat* a0; const device bfloat* a1; const device bfloat* a2; const device bfloat* a3; const device bfloat* a4; const device bfloat* a5; device bfloat* o0; device bfloat* o1; float4 f; int4 i; }};\n{s}{s}", .{ head, l.tilesPerGroup(), l.x_rows, l.row_tile, l.threads, if (l.epilogue) "#define TF_EPILOGUE 1\n" else "", l.defines, l.source, ks.core_lane_projection });
 }
 
 pub const Args = struct { a: [6]lane.Ref, o: [2]lane.Ref, f: [4]f32 = .{ 0, 0, 0, 0 }, i: [4]i32 = .{ 0, 0, 0, 0 } };
