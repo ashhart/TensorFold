@@ -75,3 +75,20 @@ pub fn launch(
     const grid: launch_.Dim3 = .{ .x = l.dims >> 7, .y = slots };
     try launch_.launch(k.moe_down_group, .{ .grid = grid, .block = .{ .x = 256 } }, stream, &a);
 }
+
+/// One-row gate/up as two blocks per row block (tf_tfq6_moe_gu_half), then activation (tf_tfq6_moe_gu_finish).
+pub fn launchGuHalf(k: *const base.Kernels, stream: Stream, l: MoeLayer, x: u64, picks: u64, act: u64, pre: u64, slots: u32, top_k: u32, pick_stride: u32, x_stride: usize, mode: tfq6.MoeActMode, param0: f32, param1: f32, flags: u32) !void {
+    {
+        var a: launch_.Args = .{};
+        inline for (.{ l.words, l.scales, l.su_sv, l.metas, x, picks, pre }) |v| a.add(v);
+        inline for (.{ l.dims, l.inter, l.experts, top_k, pick_stride, @as(u32, @intCast(x_stride)), flags }) |v| a.add(v);
+        try launch_.launch(k.moe_gu_half, .{ .grid = .{ .x = l.inter >> 7, .y = slots, .z = 2 }, .block = .{ .x = 256 } }, stream, &a);
+    }
+    var a: launch_.Args = .{};
+    inline for (.{ l.su_sv, l.metas, picks, pre, act }) |v| a.add(v);
+    inline for (.{ l.inter, l.experts, top_k, pick_stride, @backingInt(mode) }) |v| a.add(v);
+    a.add(param0);
+    a.add(param1);
+    a.add(flags);
+    try launch_.launch(k.moe_gu_finish, .{ .grid = .{ .x = l.inter >> 7, .y = slots }, .block = .{ .x = 32 } }, stream, &a);
+}
