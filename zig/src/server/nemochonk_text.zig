@@ -67,6 +67,7 @@ pub const NemochonkText = struct {
             .template_source = source,
             .special = special,
             .added = added,
+            .grammar_tokenizer_json = grammarTokenizerJson,
         } };
     }
 
@@ -163,6 +164,65 @@ pub const NemochonkText = struct {
 
     fn special(ctx: *anyopaque, id: u32) bool {
         return self(ctx).tok.isSpecial(id);
+    }
+
+    fn byteToUnicode(b: u8) u21 {
+        if ((b >= 33 and b <= 126) or (b >= 161 and b <= 172) or b >= 174) return b;
+        if (b <= 32) return 256 + @as(u21, b);
+        if (b <= 160) return 289 + @as(u21, b - 127);
+        return 323; // 0xAD
+    }
+
+    fn appendByteLevelJson(a: A, out: *std.ArrayList(u8), raw: []const u8) A.Error!void {
+        var u8buf: [4]u8 = undefined;
+        for (raw) |b| {
+            const cp = byteToUnicode(b);
+            if (cp == '"') {
+                try out.appendSlice(a, "\\\"");
+            } else if (cp == '\\') {
+                try out.appendSlice(a, "\\\\");
+            } else {
+                const n = std.unicode.utf8Encode(cp, &u8buf) catch unreachable;
+                try out.appendSlice(a, u8buf[0..n]);
+            }
+        }
+    }
+
+    /// Synthesizes a ByteLevel HF tokenizer.json for xgrammar, keeping </s>, [TOOL_CALLS], and [ARGS].
+    fn grammarTokenizerJson(ctx: *anyopaque, a: A) A.Error![]u8 {
+        const t = self(ctx);
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(a);
+        try out.ensureTotalCapacity(a, @as(usize, t.tok.vocab_size) * 40 + 128);
+        try out.appendSlice(a, "{\"version\":\"1.0\",\"model\":{\"vocab\":{}},\"added_tokens\":[");
+        var first = true;
+        var num_buf: [16]u8 = undefined;
+        for (0..t.tok.num_special) |i| {
+            const id: u32 = @intCast(i);
+            const s = t.tok.specials[i].str;
+            const keep = (id == t.eos[0]) or std.mem.eql(u8, s, "[TOOL_CALLS]") or std.mem.eql(u8, s, "[ARGS]");
+            if (!keep) continue;
+            if (!first) try out.append(a, ',');
+            first = false;
+            try out.appendSlice(a, "{\"id\":");
+            try out.appendSlice(a, std.fmt.bufPrint(&num_buf, "{d}", .{id}) catch unreachable);
+            try out.appendSlice(a, ",\"content\":\"");
+            try appendByteLevelJson(a, &out, s);
+            try out.appendSlice(a, "\"}");
+        }
+        var id: u32 = @intCast(t.tok.num_special);
+        while (id < t.tok.vocab_size) : (id += 1) {
+            const raw = t.tok.tokenBytes(id) orelse continue;
+            if (!first) try out.append(a, ',');
+            first = false;
+            try out.appendSlice(a, "{\"id\":");
+            try out.appendSlice(a, std.fmt.bufPrint(&num_buf, "{d}", .{id}) catch unreachable);
+            try out.appendSlice(a, ",\"content\":\"");
+            try appendByteLevelJson(a, &out, raw);
+            try out.appendSlice(a, "\"}");
+        }
+        try out.appendSlice(a, "],\"decoder\":{\"type\":\"ByteLevel\"}}");
+        return out.toOwnedSlice(a);
     }
 
     fn source(_: *anyopaque) []const u8 {
@@ -323,3 +383,48 @@ pub const NemochonkText = struct {
         return .{ .text = bytes.items, .spans = spans.items, .segments = cuts };
     }
 };
+
+test "nemochonk grammarTokenizerJson keeps eos and tool markers and encodes ByteLevel pieces" {
+    const gpa = std.testing.allocator;
+    const raw =
+        \\{"config":{"default_num_special_tokens":6,"default_vocab_size":10},
+        \\"special_tokens":[
+        \\{"rank":0,"token_str":"<unk>","is_control":true},
+        \\{"rank":1,"token_str":"<s>","is_control":true},
+        \\{"rank":2,"token_str":"</s>","is_control":true},
+        \\{"rank":3,"token_str":"[INST]","is_control":true},
+        \\{"rank":4,"token_str":"[TOOL_CALLS]","is_control":true},
+        \\{"rank":5,"token_str":"[ARGS]","is_control":true}
+        \\],
+        \\"vocab":[
+        \\{"rank":0,"token_bytes":"IA=="},
+        \\{"rank":1,"token_bytes":"Ilw="},
+        \\{"rank":2,"token_bytes":"Cg=="},
+        \\{"rank":3,"token_bytes":"rQ=="}
+        \\]}
+    ;
+    var nt: NemochonkText = .{ .gpa = gpa, .tok = try Tekken.parse(gpa, raw) };
+    defer nt.tok.deinit();
+    const out = (try nt.text().grammarTokenizerJson(gpa)) orelse return error.ExpectedGrammarJson;
+    defer gpa.free(out);
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const parsed = (try json.parse(arena.allocator(), out)).ok;
+    const dec = parsed.get("decoder") orelse return error.MissingDecoder;
+    try std.testing.expectEqualStrings("ByteLevel", dec.strField("type") orelse "");
+    const added = (parsed.get("added_tokens") orelse return error.MissingAdded).array;
+    try std.testing.expectEqual(@as(usize, 7), added.len);
+    const want = [_]struct { []const u8, []const u8 }{
+        .{ "2", "</s>" },
+        .{ "4", "[TOOL_CALLS]" },
+        .{ "5", "[ARGS]" },
+        .{ "6", "Ġ" },
+        .{ "7", "\"\\" },
+        .{ "8", "Ċ" },
+        .{ "9", "Ń" },
+    };
+    for (added, want) |entry, exp| {
+        try std.testing.expectEqualStrings(exp[0], entry.get("id").?.int);
+        try std.testing.expectEqualStrings(exp[1], entry.strField("content") orelse "");
+    }
+}
