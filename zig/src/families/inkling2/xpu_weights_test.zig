@@ -1,4 +1,4 @@
-//! Inkling 2 Mini's XPU text weights without a device: the release's header over a recording allocator and uploader.
+//! Inkling 2 Mini XPU text weights without device: release header over recording allocator/uploader.
 const std = @import("std");
 const core = @import("core");
 const st = core.safetensors;
@@ -156,7 +156,7 @@ test "inkling2 xpu weights: one aligned arena, each tensor uploaded once, the jo
     }
     const layers = r.c.text.layers;
     try t.expectEqual(text_tensors - parts + layers + 4, Dev.copies.items.len);
-    // every upload is 256-aligned inside the arena, none overlaps another, and the arena ends where the last one does
+    // every upload is 256-aligned in the arena, non-overlapping, and the arena ends at the last one
     std.mem.sort(Dev.Copy, Dev.copies.items, {}, struct {
         fn lt(_: void, a: Dev.Copy, b: Dev.Copy) bool {
             return a.dst < b.dst;
@@ -170,7 +170,7 @@ test "inkling2 xpu weights: one aligned arena, each tensor uploaded once, the jo
     }
     try t.expect(end <= arena_ptr + loaded.arena);
     try t.expect(arena_ptr + loaded.arena - end < 256);
-    // layer 0 (sliding): q 3,072 rows, rel 384, gate 3,072, sink 24 (32 with the pad), k 1,024, v 1,024 at K = 2,304
+    // layer 0 (sliding): q 3072 rows, rel 384, gate 3072, sink 24 (32 padded), k 1024, v 1024 at K=2304
     const k: usize = r.c.text.hidden;
     const rows = 8608;
     try t.expectEqual(@as(u32, rows / 16), loaded.attn[0].n_tiles);

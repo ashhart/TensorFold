@@ -1,4 +1,4 @@
-// Planted faults of the Inkling 2 experts contract: the decode kernels with one rounding, order or input rule changed.
+// Planted faults of Inkling 2 experts contract: decode kernels with one rounding/order/input rule changed.
 #define EXPERTS_NO_KERNELS
 #include "experts.cl"
 

@@ -1,4 +1,4 @@
-//! Inkling 2's routed experts on the Intel GPU, decode path (experts.cl): the launch plan over a device (see Experts).
+//! Inkling 2 routed experts on Intel GPU, decode path (experts.cl): launch plan over a device.
 const std = @import("std");
 pub const pack = @import("xpu_experts_pack.zig");
 
@@ -46,7 +46,7 @@ pub const Matrix = struct { w: Ptr, s: Ptr, f: Ptr };
 /// A layer's experts: the stored format and its two matrices.
 pub const Layer = struct { nvfp4: bool, gate_up: Matrix, down: Matrix };
 
-/// The call's working memory: the group list, the activations [group][row][inter] bf16 and the grouped down outputs.
+/// Call scratch: group list, activations [group][row][inter] bf16, and grouped down outputs.
 pub const Scratch = struct { grp: Ptr, act: Ptr, down: Ptr };
 
 /// `p` moved `bytes` on.
@@ -59,7 +59,7 @@ fn groups(g: Geometry, rows: u32) usize {
     return @min(g.experts, rows * g.topk);
 }
 
-/// Bytes of the activations [group][row][inter] and of the grouped down outputs [group][row][hidden] of `rows` rows.
+/// Bytes of activations [group][row][inter] and grouped down outputs [group][row][hidden] for `rows`.
 pub fn actBytes(g: Geometry, rows: u32) usize {
     return groups(g, rows) * rows * g.inter * 2;
 }
@@ -123,7 +123,7 @@ pub fn Experts(comptime Dev: type) type {
             .{ "mx_dn", "ink2_mxfp8_down", 64 },
         };
 
-        /// The gate_up launch: SwiGLU (epi 1) or the raw sums (epi 0) of `rows` token rows over the `count` groups of
+        /// gate_up launch: SwiGLU (epi 1) or raw sums (epi 0) of `rows` token rows over `count` groups.
         pub fn gateUp(k: *const Kernels, s: Dev.Stream, l: Layer, grp: Ptr, x: Ptr, out: Ptr, epi: u32, rows: u32, count: u32) !void {
             const g = k.geometry;
             const kern = if (l.nvfp4) k.nv_gu else k.mx_gu;
@@ -159,7 +159,7 @@ pub fn Experts(comptime Dev: type) type {
             });
         }
 
-        /// A window's rows regathered: `dst` row g is `src` row `idx[g]`, `count` rows of `c` bf16 (a multiple of 8).
+        /// Window rows regathered: `dst` row g is `src` row `idx[g]`, `count` rows of `c` bf16 (x8).
         pub fn gather(k: *const Kernels, s: Dev.Stream, src: Ptr, idx: Ptr, dst: Ptr, count: u32, c: u32) !void {
             try Dev.dispatch(k.rows, s, .{ (c / 8 + 63) / 64, count, 1 }, .{ src, idx, dst, @as(i32, @intCast(c / 8)) });
         }

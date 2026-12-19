@@ -6,8 +6,7 @@
 
 #include "ink2_exp_prompt.hpp"
 
-// gate_up|down, then 64 or 32 (private B tiles, rows a sub-group) or shared, shared8 (B tiles through local memory),
-// the output file, nin, nout (the stored rows) and the planted fault (0: none); a last word mx: MXFP8 (shared only).
+// Args: gate_up|down, 64|32|shared|shared8, out, nin, nout, fault (0: none), optional mx (MXFP8 shared).
 int main(int argc, char **argv) {
     if (argc < 7) {
         std::fprintf(stderr, "usage: %s gate_up|down 64|32|shared|shared8 OUT.zebin NIN NOUT CTL [mx]\n", argv[0]);

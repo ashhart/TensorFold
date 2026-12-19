@@ -1,4 +1,4 @@
-//! Inkling 2's XPU image tower under the contract: the GEMM, LayerNorm, patch embedding, activation and residual ops.
+//! Inkling 2 XPU image tower contract: GEMM, LayerNorm, patch embedding, activation, residual ops.
 const std = @import("std");
 const k_ = @import("contract_inkling2_vision_case.zig");
 const Case = k_.Case;

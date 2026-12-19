@@ -45,7 +45,7 @@ pub const Geometry = struct {
     pub const compiled_vocab = 201024;
     pub const compiled_unpadded = 200058;
 
-    /// The geometry of a config's draft head; refuses a checkpoint without one or one the kernels are not built for.
+    /// Geometry of a config's draft head; refuses checkpoints without one or unsupported kernel shapes.
     pub fn fromConfig(c: *const config.Config) error{Inkling2Drafter}!Geometry {
         const m = c.mtp orelse return error.Inkling2Drafter;
         if (c.text.hidden != compiled_hidden or c.text.vocab != compiled_vocab or c.text.unpadded_vocab != compiled_unpadded) return error.Inkling2Drafter;
@@ -67,7 +67,7 @@ pub const Geometry = struct {
         };
     }
 
-    /// Chunks of draft logits a step scans: dspark.cl STEPCH columns each over the real tokens (padding is masked).
+    /// Chunks of draft logits scanned per step: dspark.cl STEPCH columns over real tokens (padding masked).
     pub fn chunks(g: Geometry) u32 {
         return (g.unpadded_vocab + step_chunk - 1) / step_chunk;
     }
@@ -77,24 +77,24 @@ pub const Geometry = struct {
         return std.mem.alignForward(u32, g.window + ring_extra, 64);
     }
 
-    /// A layer's ring at a context of `cap` tokens: local layers the window ring, a global layer the whole context.
+    /// Layer ring at context `cap`: local layers use window ring, global layers use whole context.
     pub fn ring(g: Geometry, layer: u32, cap: u32) u32 {
         return if (g.local[layer]) g.localRing() else std.mem.alignForward(u32, cap, 64);
     }
 
-    /// Chunks of one attention call over at most `cap` context keys and a block: the splits the partials are sized for.
+    /// Chunks of one attention call over <= `cap` context keys and a block (sizes the partials buffer).
     pub fn splits(cap: u32) u32 {
         return (cap + block + key_chunk - 1) / key_chunk + 1;
     }
 
-    /// Device bytes of one slot's drafter state: the rings of every layer (K and V), f_rnn and the saved window taps.
+    /// Device bytes for one slot's drafter state: K/V rings per layer, f_rnn, and saved window taps.
     pub fn slotBytes(g: Geometry, cap: u32) u64 {
         var n: u64 = @as(u64, g.hidden) * 2 + @as(u64, taps) * win_rows * g.hidden * 2;
         for (0..g.layers) |l| n += 2 * @as(u64, kv_heads) * g.ring(@intCast(l), cap) * head_dim * 2;
         return n;
     }
 
-    /// Device bytes of the split partials at a context of `cap` tokens (shared by the slots: one draft runs at a time).
+    /// Device bytes of split partials at context `cap` (shared across slots; one draft runs at a time).
     pub fn contextBytes(cap: u32) u64 {
         return @as(u64, kv_heads) * splits(cap) * block * 3 * (head_dim * 4 + 2 * 4);
     }
@@ -114,7 +114,7 @@ pub const Geometry = struct {
 /// What a launch of the plan is: one of dspark.cl's kernels, or a projection through ink2_proj (X2's GEMMs).
 pub const Launch = enum { mix, addnorm, embed, prep, attn, merge, silu, rnn_in, gates, step_a, step_b, gemm };
 
-/// Absorbing committed rows: per layer a mix, the context K and V projection, a prep. Returns the steps (3 a layer).
+/// Absorb committed rows: per layer a mix, context K/V projection, and prep. Returns steps (3 per layer).
 pub fn absorbPlan(g: Geometry, out: []Launch) usize {
     var i: usize = 0;
     for (0..g.layers) |_| {

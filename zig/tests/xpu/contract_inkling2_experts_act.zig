@@ -93,7 +93,7 @@ pub const Sweep = struct {
         try X.pack.pack(codes, scales, &fac, sweep_n, sweep_k, pc, ps);
         const m: X.Matrix = .{ .w = try self.rig.input(std.mem.sliceAsBytes(pc)), .s = try self.rig.input(ps), .f = try self.rig.input(std.mem.sliceAsBytes(&fac)) };
         self.d.lay = .{ .nvfp4 = true, .gate_up = m, .down = m };
-        // the values: x row i is the bf16 pattern i * 8191 mod 65536 (a bijection over all 65,536 rows), in column 0
+        // values: x row i is bf16 pattern i * 8191 mod 65536 (bijection over all 65,536 rows), col 0
         self.x = try a.alloc(u16, self.rows * sweep_k);
         @memset(self.x, 0);
         for (0..self.rows) |i| self.x[i * sweep_k] = @truncate(i * 8191);

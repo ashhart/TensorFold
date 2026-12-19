@@ -1,4 +1,4 @@
-// Planted faults for the Inkling 2 tower contract: one -DFAULT_x builds the product tower with a single rule changed.
+// Planted faults for Inkling 2 tower contract: -DFAULT_x builds the product tower with one rule changed.
 #ifdef FAULT_KBLOCK
 #define K_AT(i, n) ((n) - 1 - (i))
 #endif

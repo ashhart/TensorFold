@@ -12,12 +12,11 @@ using Ops = std::vector<std::function<void()>>;
 
 // Arithmetic: inkling_pack.zig's identity, W1 + m (W3 - W1) + 128 e as bf16 bits, the zero slot made +-0 as fp16.
 
-// A sub-group is 64 (or 32) rows by 32 columns, two 16-column tiles, K in steps of 16 with the next step's B ready.
+// Sub-group: 64 (or 32) rows x 32 cols, two 16-col tiles, K in steps of 16 with next B ready.
 
 // Private: a work-group is 8 sub-groups side by side (rows x 256), each building its own B tiles in registers.
 
-// Shared: 16 sub-groups, 4 in rows by 4 in columns (256 x 128); each builds 2 of a 64-k chunk's 32 B tiles into
-// local memory, all read them back, one barrier a chunk.
+// Shared: 16 SGs (4x4, 256x128); each builds 2 of 32 B tiles per 64-k chunk into SLM, 1 barrier/chunk.
 
 // Grid (NOUT / columns, row tiles): row tile y is seg[3y .. 3y + 2] = {expert, first row, rows}, rows by expert.
 
@@ -36,7 +35,7 @@ class InkPrompt : public ELFCodeGenerator<hw> {
         mov(1, h.ud(7), (bw - 1) | ((bh - 1) << 8) | ((count - 1) << 16));
     }
 
-    // tanh by series near zero and by exp elsewhere, saturated beyond 9, NaN kept: the OpenCL tanh_fast, lane for lane.
+    // tanh by series near 0 and exp elsewhere, saturated past 9, NaN kept: OpenCL tanh_fast lane-for-lane.
     void tanhFast(const GRF &r, const GRF &a, const GRF &t0, const GRF &t1, const GRF &t2, const GRF &k) {
         mul(16, t0.f(), a.f(), a.f());                           // a2
         mad(16, t1.f(), k.f(1), k.f(0), t0.f());                 // 2/15 + (-17/315) a2
@@ -60,9 +59,7 @@ class InkPrompt : public ELFCodeGenerator<hw> {
         sel(16 | f2[0], r.f(), r.f(), t2.f());
     }
 
-    // The ops that build one B tile into dst from its codes (2 GRF at cg) and scale byte `byte` of sreg.
-    // tmp: 7 + 2 nrot registers (the dwords rotate over nrot temporaries pairs, for independent chains);
-    // fl: the SIMD32 flag of the zero slot, fz[0] that of a zero scale.
+    // Build one B tile into dst from codes (2 GRF at cg) and scale `byte` of sreg; tmp 7+2*nrot, flags fl/fz.
     Ops decodeOps(GRF dst, GRF cg, GRF sreg, int byte, int tmp, int nrot, FlagRegister fl, FlagRegister fz,
                   Subregister fa, Subregister fa128) {
         Ops ops;
@@ -100,8 +97,7 @@ class InkPrompt : public ELFCodeGenerator<hw> {
         return ops;
     }
 
-    // MXFP8: one B tile into dst from its codes (4 GRF at cg, pack8's byte order k0 k2 k1 k3 in each lane dword) times
-    // the scale S (fp32 2^(e - 119), the fp16 halves carry 2^-8); tmp: 3 nrot registers. Exact: e4m3 x 2^k fits bf16.
+    // MXFP8 B tile from codes (4 GRF, pack8 k0 k2 k1 k3) * scale S (fp32 2^(e-119)); exact e4m3*2^k -> bf16.
     Ops decodeOps8(GRF dst, GRF cg, GRF S, int tmp, int nrot) {
         Ops ops;
         for (int d = 0; d < 8; d++) {
@@ -114,7 +110,7 @@ class InkPrompt : public ELFCodeGenerator<hw> {
             ops.push_back([=] { shl(16, X.ud(), X.ud(), 7); });
             ops.push_back([=] { and_(16, F0.ud(), X.ud(), 0x40004000u); });
             ops.push_back([=] { add(16, X.ud(), X.ud(), F0.ud()); });
-            // the fp16 halves (value * 2^-8); a mixed-precision mov reads hf at dword offsets only, hence the shift
+            // fp16 halves (val * 2^-8); mixed-precision mov reads hf at dword offsets only, hence shift
             ops.push_back([=] { shr(16, F1.ud(), X.ud(), 16); });
             ops.push_back([=] { mov(16, F0.f(), X.hf(0)(2)); });
             ops.push_back([=] { mov(16, F1.f(), F1.hf(0)(2)); });
@@ -126,7 +122,7 @@ class InkPrompt : public ELFCodeGenerator<hw> {
         return ops;
     }
 
-    // The scale of e8m0 byte `byte` of sreg as fp32 2^(e - 119) into S: e + 8 into the exponent, 255 NaN, 247-254 inf.
+    // Scale e8m0 `byte` of sreg as fp32 2^(e-119) into S: e+8 in exponent, 255 NaN, 247-254 inf.
     void scale8(GRF S, GRF sreg, int byte) {
         mov(16, S.ud(), sreg.ub(byte)(4));
         cmp(16 | ge | f3[0], null.ud(), S.ud(), 247);
@@ -145,7 +141,7 @@ class InkPrompt : public ELFCodeGenerator<hw> {
             mov(16, dst.bf(0)(2), src.f());
     }
 
-    // The epilogue of a sub-group's MB x 2 accumulator blocks at columns n0, rows row0 (clipped at row end - 1 = rl).
+    // Epilogue of sub-group MB x 2 accumulator blocks at cols n0, rows row0 (clipped at row end - 1 = rl).
     void epilogueOut(std::function<GRF(int, int)> acc, int MB, int nout, bool swiglu, Subregister EPI, Subregister C,
                      Subregister n0, Subregister row0, Subregister rl0, GRF hC, GRF t, GRF OB, int X, GRF k) {
         Label lBf, lEnd;
@@ -221,12 +217,10 @@ class InkPrompt : public ELFCodeGenerator<hw> {
     }
 
 public:
-    // Planted faults: 1 stores clipped at the window, 2 bf16 truncated, 3 gate and up unrounded; 0 is the baseline.
+    // Planted faults: 1 window-clipped stores, 2 bf16 truncated, 3 gate/up unrounded; 0 baseline.
     int ctl;
 
-    // nin, nout: K and the stored rows; mt: 64 or 32 rows a sub-group; swiglu: gate_up's epilogue; shared: 0 (private)
-    // or the sub-groups that share each B tile (4 or 8, a work-group of 64 shared rows by 128 columns); mx: MXFP8
-    // codes (inkling_pack.zig's pack8), shared only.
+    // nin/nout: K/rows; mt: 64/32 rows/SG; swiglu: gate_up; shared: 0/4/8 SGs; mx: MXFP8 pack8 (shared).
     InkPrompt(Product product, int nin, int nout, int mt, bool swiglu, int shared, const char *name, bool mx = false, int control = 0)
         : ELFCodeGenerator<hw>(product), ctl(control) {
         newArgument("A", ExternalArgumentType::GlobalPtr);

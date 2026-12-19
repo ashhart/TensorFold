@@ -159,7 +159,7 @@ pub const Pipe = struct {
             var pool: [NE]i32 = undefined;
             for (&pool, 0..) |*p, i| p.* = @intCast(i);
             rnd.shuffle(i32, &pool);
-            if (r % 2 == 1) std.mem.sort(i32, pool[0..topk], {}, std.sort.asc(i32)); // some rows list their experts in
+            if (r % 2 == 1) std.mem.sort(i32, pool[0..topk], {}, std.sort.asc(i32)); // some rows sorted
             @memcpy(self.picks[r * topk ..][0..topk], pool[0..topk]);
         }
         self.d.gu = try self.upload(a, &self.gu, 2 * inter, hidden);

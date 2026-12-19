@@ -66,7 +66,7 @@ fn seedOf(v: u32, side: u32, slot_seed: u32) u32 {
     return (v * 2 + side) * 131 + slot_seed;
 }
 
-/// Mismatching bytes between slot `slot` and the pattern seeded `slot_seed`: kept rows of each head, every conv state.
+/// Mismatching bytes between `slot` and `slot_seed` pattern: kept head rows and every conv state.
 fn check(st: *S, slot: u32, at: u32, slot_seed: u32, buf: []u8) !u64 {
     const sh = &st.shape;
     var bad: u64 = 0;

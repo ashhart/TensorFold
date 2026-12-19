@@ -126,7 +126,7 @@ pub fn spec(o: Options) c.Spec {
         .accum = if (o.out == .act) .none else .f32,
         .depth = depth,
         .ops = if (o.out == .act) 8 else 1,
-        .mids = if (o.out == .act) 6 else 0, // gate and up round to bf16 first: a flipped rounding moves either by an
+        .mids = if (o.out == .act) 6 else 0, // gate/up round to bf16 first: flipped rounding shifts output
         .out = if (o.out == .raw) .f32 else .bf16,
         .served = served(o),
     };
@@ -305,7 +305,7 @@ pub const Matrix = struct {
         try self.decodeWeights();
         const full: u32 = (@as(u32, 1) << @intCast(rows)) - 1;
         self.masks = .{ full, full & 0x55, full & 0xaa };
-        if (rows == 1 or fill == .stress) self.masks = @splat(full); // a lone row, and gate 4's float64 rows: every
+        if (rows == 1 or fill == .stress) self.masks = @splat(full); // lone row and gate 4 float64 rows
         try self.upload(a);
         return true;
     }
@@ -400,7 +400,7 @@ pub const Matrix = struct {
         return if (self.o.out == .raw) 0 else 1;
     }
 
-    /// One launch of the plan's kernel (or the control's) on x at `x`, the list at `grp`, for `rows` rows into `out`.
+    /// One launch of plan (or control) kernel on `x`, group list `grp`, for `rows` rows into `out`.
     fn launch(self: *Matrix, x: ?*anyopaque, grp: ?*anyopaque, out: ?*anyopaque, rows: u32) !void {
         self.kern.geometry = self.geometry();
         const s = self.rig.dev.s;
@@ -483,7 +483,7 @@ pub const Matrix = struct {
         }
     };
 
-    /// The bytes the card should write, from the model: untouched elements (a masked row) keep the output's poison.
+    /// Expected bytes from model: untouched elements (masked rows) keep the output poison.
     fn expected(self: *Matrix) ![]u8 {
         const a = self.arena.allocator();
         const sz = self.shape;
@@ -523,7 +523,7 @@ pub const Matrix = struct {
         return out;
     }
 
-    /// Gates 1 and 3: the card's bytes are the model's, and (gate 1) the planted values reach some outputs but not all.
+    /// Gates 1 and 3: card bytes match model, and (gate 1) planted values reach some outputs only.
     pub fn check(self: *Matrix, at: g.Gate) !?[]const u8 {
         const want = try self.expected();
         const got = try self.rig.outputBytes();
@@ -565,7 +565,7 @@ pub const Matrix = struct {
         }
     }
 
-    /// The gate and up sums' error reaches SwiGLU through its slope (mag), and its tanh may flush denormals: add both.
+    /// Gate/up sum error reaches SwiGLU via slope (mag), and tanh may flush denormals: add both.
     pub fn bounds(self: *Matrix, _: []const f64, mag: []const f64, allow: []f64) !void {
         if (self.o.out != .act) return;
         const gm = c.gamma(@floatFromInt(depth(self.shape)), 0x1p-24);

@@ -1,4 +1,4 @@
-//! Inkling 2's XPU DSpark kernels under the contract: every registration (host model, baseline bytes, rows, controls).
+//! Inkling 2 XPU DSpark contract: registrations (host model, baseline bytes, rows, controls).
 const std = @import("std");
 const k_ = @import("contract_inkling2_dspark_case.zig");
 
@@ -7,7 +7,7 @@ pub const Options = k_.Options;
 const c = k_.c;
 const g = k_.g;
 
-/// Per kernel: its host model (where there is one), the frozen baseline's bytes, each row apart; then the controls.
+/// Per kernel: host model (when present), frozen baseline bytes, each row apart; then controls.
 pub const registrations = blk: {
     var list: [64]Options = undefined;
     var n: usize = 0;

@@ -19,7 +19,7 @@ inline ushort to_bf(float f) {
   return (ushort)(u >> 16);
 }
 
-// Two bytes of an e4m3 word (bytes b and b + 2) as one half2 of value * 2^-8: exponent and mantissa move up 7 bits.
+// Two bytes of an e4m3 word (b and b+2) as one half2 of value * 2^-8: exp and mantissa shift up 7 bits.
 inline float2 fp8_pair(uint w, uint b) {
   const uint t = (w >> (8 * b)) & 0x00FF00FFu;
   return convert_float2(as_half2(((t & 0x007F007Fu) << 7) | ((t & 0x00800080u) << 8)));
@@ -65,7 +65,7 @@ inline ushort swiglu(float gate, float up) {
   return to_bf(r);
 }
 
-// An output value v of stored row lane: raw fp32 (epi 0), bf16, or for gate_up the SwiGLU of the (gate, up) lane pair.
+// Output v of stored row lane: raw fp32 (epi 0), bf16, or for gate_up SwiGLU of (gate, up) lane pair.
 #define EXP_STORE(SWI, out, o, epi, v, lane)                                    \
   if ((SWI) && (epi) != 0) {                                                    \
     const float u2 = intel_sub_group_shuffle_down(v, v, 1u);                    \
