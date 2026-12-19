@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(cuda): load split FP16 expert weights and host FP16 hidden norms in EXL3 MTP heads and stop prompt-only CUDA MTP passes after cache writes (#10506, carries #7813, thanks @aakaash9)
+
 - vulkan_tf: add bit-exact Mistral 5 Flash-422B/24B support, dynamic SPIR-V kernels, sampling defaults, and VRAM guards (#10613)
 
 - core(contract): raise comptime branch quota in registry_union from 8M to 32M (#10527)
