@@ -249,11 +249,12 @@ pub const uocr_decoder = vision_helpers ++ @embedFile("uocr/decoder.metal");
 /// Qwen3-ASR's own steps (the binding embeds them as a metallib; the contract compiles this text).
 pub const qwen3_asr = @embedFile("qwen3_asr/qwen3_asr.metal");
 /// MOSS-Image's image decoder: its own float32 steps, without a template.
-pub const moss_image_decoder = @embedFile("moss_image_decoder.metal");
+const core_flux2_vae = @embedFile("core/flux2_vae.metal");
+pub const moss_image_decoder = @embedFile("moss_image_decoder.metal") ++ "\n" ++ core_flux2_vae;
 /// Idol's decoders' own steps and attention (families/idol/decoder_kernels.zig); projections, norms: the denoiser's.
 pub const idol_decoder = @embedFile("idol_decoder.metal");
 /// Idol's image encoder (FLUX.2's VAE encoder) in fp32.
-pub const idol_vae = @embedFile("idol_vae.metal");
+pub const idol_vae = @embedFile("idol_vae.metal") ++ "\n" ++ core_flux2_vae;
 /// Idol's DINOv3 ViT-H+/16 image encoder: the prefill GEMM template, then its own bf16 steps and attention.
 pub const idol_dino = @embedFile("prefill/gemm_nax.metal") ++ vision_helpers ++ @embedFile("idol_dino.metal");
 /// Idol's background remover (BiRefNet: Swin-L and its ASPP-deformable decoder) in fp32.
