@@ -56,9 +56,12 @@ pub const muse_glimmer_dir = "zig/kernels/metal/muse_glimmer";
 pub const muse_glimmer_headers = [_][]const u8{"mg_common.h"};
 pub const muse_glimmer_kernels = [_][]const u8{
     "mg_dense.metal",
+    "mg_dense_fused.metal",
     "mg_ops.metal",
     "mg_attn.metal",
+    "mg_attn_nax.metal",
     "mg_dflash2.metal",
+    "mg_dflash2_attn_nax.metal",
     "mg_dflash2_q8.metal",
     "mg_vision.metal",
 };

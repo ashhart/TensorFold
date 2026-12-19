@@ -81,8 +81,7 @@ pub fn encode(
         if (patched) sync(e);
     }
 
-    // 2. Transformer layers (3:1 sliding RoPE / full NoPE + gated attention + sandwich Gemma norms + SwiGLU).
-    // Pre-attention Gemma RMSNorm for layer 0: sc.h -> sc.x (subsequent layers fuse post_norm_add + next pre_norm).
+    // 2. Transformer layers: layer 0 pre-norm (subsequent layers fuse post_norm_add + next pre_norm).
     k.rmsNormGemma(e, sc.ref("h"), m.layers[0].input_norm, sc.ref("x"), .{
         .D = H,
         .rows = rows,
@@ -125,10 +124,7 @@ pub fn encode(
         });
         sync(e);
 
-        // Attention + fused sigmoid output gate:
-        // - Single-slot prefill (rows > 16): Metal 4 NAX 16:1 GQA FlashAttention.
-        // - Decode/verify: Position- and batch-invariant cyclic-tile Split-K NAX 16:1 GQA FlashDecoding
-        //   (splits=16 full, splits=8 sliding -> 0-ULP bit-exact drafted==plain at every position 0..1M).
+        // Attention + fused sigmoid gate: NAX prefill (>16 rows single-slot), else position-invariant Split-K NAX.
         if (sc.single_slot and rows > 16) {
             k.attnPrefill(e, sc.ref("q"), k_cache, v_cache, sc.ref("mrows"), sc.ref("g"), sc.ref("attn_out"), .{
                 .rows = rows,
@@ -243,7 +239,7 @@ pub fn encode(
 
         // Fused post-FFN Gemma RMSNorm + residual add + optional DFlash-2 tap + next layer input_norm
         const tap_idx: u32 = if (opt.drafter) |dr| (dr.c.tapIndexOf(li) orelse 0xffffffff) else 0xffffffff;
-        const tap_ref: kernels.Ref = if (opt.drafter) |dr| .{ .buf = dr.taps_buf } else dummy_tap;
+        const tap_ref: kernels.Ref = if (opt.drafter) |dr| .{ .buf = dr.sc.taps_buf } else dummy_tap;
         const ntaps: u32 = if (opt.drafter) |dr| dr.c.ntaps else 0;
         if (li + 1 < m.layers.len) {
             k.postNormAddPreNorm(e, sc.ref("h"), sc.ref("o"), lay.post_ffn_norm, m.layers[li + 1].input_norm, sc.ref("x"), tap_ref, .{
@@ -290,7 +286,7 @@ pub fn encode(
         }
     }
 
-    // 2b + 3. Final plain RMSNorm (if not already fused) + LM head + softcap/argmax, overlapped with DFlash-2 context update
+    // 2b + 3. Final plain RMSNorm (if not fused) + LM head + softcap/argmax overlapped with DFlash-2 update.
     const lrows = opt.logits_rows;
     if (lrows > 0 and lrows != rows) {
         const first_row: usize = rows - lrows;

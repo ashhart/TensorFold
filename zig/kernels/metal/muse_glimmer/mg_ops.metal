@@ -114,8 +114,7 @@ struct FusedNormArgs {
   uint pre_is_gemma; // 1 = Gemma (1+w), 0 = plain (w)
 };
 
-// 3b. Fused Gemma post-norm + residual add + optional DFlash-2 tap + next pre-norm (0-ULP bit-exact, register-cached!).
-// Eliminates 103 kernel launches, 103 barriers, 5 tap dispatches, and 103 full sc.h DRAM round-trips per forward pass.
+// 3b. Fused Gemma post-norm + residual add + optional DFlash-2 tap + next pre-norm (register-cached).
 [[kernel, max_total_threads_per_threadgroup(256)]] void mg_post_norm_add_pre_norm(
     device bfloat* res [[buffer(0)]],
     device const bfloat* upd [[buffer(1)]],
@@ -311,8 +310,7 @@ struct FusedNormArgs {
   }
 }
 
-// 5. Fused QK-norm (weightless FP32) + qk_scale on Q + NeoX half-split RoPE (when theta > 0) + KV cache store.
-// Grid: (n_heads + n_kv, rows, 1), TG: (64, 1, 1) — each thread owns pair (i, i + head_dim/2) for head_dim=128.
+// 5. Fused QK-norm (weightless FP32) + qk_scale on Q + NeoX RoPE (when theta > 0) + KV cache store.
 [[kernel, max_total_threads_per_threadgroup(64)]] void mg_qk_norm_rope_kv(
     device bfloat* q [[buffer(0)]],
     device const bfloat* k_in [[buffer(1)]],
@@ -425,8 +423,7 @@ struct FusedNormArgs {
   o[gid] = mg_pack_bf4(out);
 }
 
-// 8. Final logits scaling + tanh softcapping + exact argmax per row.
-// Grid: (rows, 1, 1), TG: (256, 1, 1).
+// 8. Final logits scaling + tanh softcapping + exact argmax per row; Grid: (rows, 1, 1), TG: (256, 1, 1).
 [[kernel, max_total_threads_per_threadgroup(256)]] void mg_softcap_argmax(
     device float* logits [[buffer(0)]],
     device uint* tokens [[buffer(1)]],

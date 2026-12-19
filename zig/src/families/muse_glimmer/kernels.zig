@@ -230,8 +230,7 @@ pub const Kernels = struct {
         e.setBuffer(w.buf, w.off, 1);
         e.setBuffer(y.buf, y.off, 2);
         e.setValue(a, 3);
-        // Hardware-pipelined dynamic-K NAX prefill GEMM (rows >= 33):
-        // 128x128 (8 SGs) sustains 103.4 TF/s on M5 Ultra; 64x64 (4 SGs) sustains 93.2 TF/s for smaller rows/N.
+        // Dynamic-K NAX prefill GEMM (rows >= 33): 128x128 (8 SGs) or 64x64 (4 SGs).
         if (a.rows >= 128 and a.N >= 1024 and !f32_out) {
             if (k.nax_128x128_bf16) |p| {
                 e.setPipeline(p);
@@ -246,8 +245,7 @@ pub const Kernels = struct {
                 return;
             }
         }
-        // Uniform K-split=8 Metal 4 NAX BM=16/32, BN=16, K=32 (0-ULP bit-exact across rows=1..32!).
-        // Hits 845-938 GB/s across all target shapes and reads weights ONCE for up to 32 rows (2 concurrent streams!).
+        // Uniform K-split=8 Metal 4 NAX BM=16/32, BN=16, K=32 (0-ULP bit-exact across rows=1..32).
         if (a.rows <= 32 and (a.K & 255) == 0 and (a.N & 15) == 0) {
             if (a.rows > 16) {
                 if (if (f32_out) k.nax_ks8_m32_n16_f32 else k.nax_ks8_m32_n16_bf16) |p| {
