@@ -5,6 +5,7 @@ pub const synth = @import("synth.zig");
 pub const load = @import("load.zig");
 pub const pack = @import("pack.zig");
 pub const state = @import("state.zig");
+pub const hca_rows = @import("hca_rows.zig");
 pub const weights = @import("weights.zig");
 pub const forward = @import("forward.zig");
 pub const model = @import("model.zig");
