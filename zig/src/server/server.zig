@@ -152,6 +152,7 @@ pub const Server = struct {
     /// Recall's record (--recall), which GET and DELETE /v1/recall read and empty; main opens and closes it.
     recall: ?*api.recall_store.Store = null,
     witness: ?*@import("witness.zig").State = null, // serve owns GET /v1/execution/witness state; null: off
+    e2e_v4: ?*@import("e2e_v4.zig").State = null, // ephemeral X25519 keypair for GET /v1/e2e/key; null: off or witness.e2e
     /// --vision-image-cache-mib's prepared images; null when the flag is off.
     image_cache: ?*@import("image_cache.zig").Cache = null,
     /// Reads what the template and tokenizer decide once: late system role, think markers, efforts, the forced close.

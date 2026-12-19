@@ -21,7 +21,9 @@ const tokens = @import("tokens.zig");
 const decisions = @import("decisions.zig");
 const systemone = @import("systemone.zig");
 const status = @import("status_routes.zig");
+const capabilities = @import("capabilities_route.zig");
 const witness = @import("witness.zig");
+const e2e_v4 = @import("e2e_v4.zig");
 const memory = @import("memory_routes.zig");
 const slide = @import("slide.zig");
 const myelin_routes = @import("myelin.zig");
@@ -200,6 +202,8 @@ fn get(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, "/v1/slide/inflight")) return @import("slide_memory.zig").inflightStatus(srv, conn, a);
     if (std.mem.eql(u8, route, recall.path)) return recall.get(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/benchmark/manifest")) return status.manifestRoute(srv, conn, a) catch {};
+    if (std.mem.eql(u8, route, capabilities.path)) return capabilities.route(srv, conn, a);
+    if (std.mem.eql(u8, route, e2e_v4.path)) return e2e_v4.route(srv, conn, a);
     if (std.mem.eql(u8, route, witness.path)) return witness.route(srv, conn, a);
     if (route.len == 0 or std.mem.eql(u8, route, "/health")) return status.health(srv, conn, a) catch {};
     if (videos.looksLike(conn.path)) {
