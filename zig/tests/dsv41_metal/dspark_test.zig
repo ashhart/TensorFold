@@ -479,11 +479,35 @@ test "dsv41 metal dspark: refusals (rows past the taps, a position past the tabl
     try testing.expectError(error.NotAPrefix, ds.pass.ingest(0, 0, .{ .buf = buf, .rows = 4 }, &.{ 0, 2 }));
     try testing.expectError(error.NotAPrefix, ds.pass.ingest(0, 0, .{ .buf = buf, .rows = 4 }, &.{ 3, 4 }));
     try testing.expectError(error.Slots, ds.pass.ingest(5, 0, .{ .buf = buf, .rows = 4 }, &.{0}));
-    try testing.expectError(error.PastLimit, ds.pass.prepare(&.{Ds.ask(0, 1, limit - 2, null)}));
+    try testing.expectError(error.PastLimit, ds.pass.prepare(&.{Ds.ask(0, 1, ds.r.tables.positions - 2, null)}));
     var c = fixture.dsparkConfig();
     try pkg.pipelines.check(&c);
     c.dspark_experts = 12;
     try testing.expectError(error.UnsupportedDspark, pkg.pipelines.check(&c));
+}
+
+test "dsv41 metal dspark: decode-ahead headroom at limit - 2 and limit matches float64" {
+    const a = testing.allocator;
+    const ds = try Ds.init(a, testing.io, limit, 73, 1);
+    defer ds.deinit();
+    try ds.ingest(0, limit - 40, 38, 74);
+    const ask_near = [_]pkg.dspark.Ask{Ds.ask(0, 19, limit - 2, null)};
+    const got_near = ds.pass.context(0, limit - 2);
+    try testing.expectEqual(@as(u64, limit - 40), got_near.first);
+    try testing.expectEqual(@as(u32, 38), got_near.count);
+    try testing.expectEqual(
+        @as(usize, 0),
+        try stagewise(a, ds, &ask_near, .{ .first = &.{got_near.first}, .count = &.{got_near.count} }, false),
+    );
+    try ds.ingest(0, limit - 2, 2, 75);
+    const ask_at = [_]pkg.dspark.Ask{Ds.ask(0, 23, limit, null)};
+    const got_at = ds.pass.context(0, limit);
+    try testing.expectEqual(@as(u64, limit - 40), got_at.first);
+    try testing.expectEqual(@as(u32, 40), got_at.count);
+    try testing.expectEqual(
+        @as(usize, 0),
+        try stagewise(a, ds, &ask_at, .{ .first = &.{got_at.first}, .count = &.{got_at.count} }, false),
+    );
 }
 
 test "dsv41 metal dspark: a block of 7 with a narrow 5: the narrow pass equals a block of 5's, a wide one makes 7 drafts" {

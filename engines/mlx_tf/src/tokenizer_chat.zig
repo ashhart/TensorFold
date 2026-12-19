@@ -9,6 +9,15 @@ fn addLen(total: *usize, n: usize) error{OutOfMemory}!void {
     total.* = std.math.add(usize, total.*, n) catch return error.OutOfMemory;
 }
 
+fn takeOwned(a: std.mem.Allocator, out: *std.ArrayList(u8)) ![]u8 {
+    if (out.items.len == out.capacity) {
+        const owned = out.items;
+        out.* = .empty;
+        return owned;
+    }
+    return out.toOwnedSlice(a);
+}
+
 fn lastSystemIndex(msgs: []const ChatMessage) ?usize {
     var i = msgs.len;
     while (i > 0) {
@@ -442,7 +451,7 @@ pub const Methods = struct {
                 }
             },
         }
-        return out.toOwnedSlice(a);
+        return takeOwned(a, &out);
     }
 
     pub fn formatChatMessages(a: std.mem.Allocator, msgs: []const ChatMessage, add_gen_prompt: bool, enable_thinking: bool) ![]u8 {
@@ -472,6 +481,6 @@ pub const Methods = struct {
                 try out.appendSlice(a, "<|im_start|>assistant\n<think>\n\n</think>\n\n");
             }
         }
-        return out.toOwnedSlice(a);
+        return takeOwned(a, &out);
     }
 };

@@ -56,7 +56,7 @@ pub const DenseFfn = struct {
 
 pub const Moe = struct {
     shortcut_read_logit: ?Ref = null, // null for MTP single-stream
-    shortcut_norm: Ref, // [3072] BF16
+    shortcut_norm: ?Ref = null, // null for non-shortcut MTP
     gate_down_fused: DenseWeight, // [1280, 3072] exact BF16 (512 gate | 768 down_proj)
     gate: DenseWeight, // zero-copy slice [0..512] of gate_down_fused
     router_biases: Ref, // [512] F32
@@ -162,7 +162,7 @@ fn loadDsa(c: *const Config, prefix: []const u8, has_indexer: bool, src: store.S
     };
 }
 
-fn loadMoe(c: *const Config, prefix: []const u8, has_wide: bool, src: store.Source, device: mtl.Device, queue: mtl.Queue, p: *Packer, opts: LoadOptions) !Moe {
+fn loadMoe(c: *const Config, prefix: []const u8, has_wide: bool, has_shortcut: bool, src: store.Source, device: mtl.Device, queue: mtl.Queue, p: *Packer, opts: LoadOptions) !Moe {
     var b: [160]u8 = undefined;
     const H = c.hidden;
     const L = c.latent;
@@ -170,7 +170,7 @@ fn loadMoe(c: *const Config, prefix: []const u8, has_wide: bool, src: store.Sour
     const E = c.experts;
 
     const srl: ?Ref = if (has_wide) try p.copyPrivate(try src.get(try fmt(&b, "{s}.shortcut_moe_reader.read_logit", .{prefix}), .bf16, &.{3})) else null;
-    const sn = try p.copyPrivate(try src.get(try fmt(&b, "{s}.shortcut_moe_pre_norm.weight", .{prefix}), .bf16, &.{H}));
+    const sn: ?Ref = if (has_shortcut) try p.copyPrivate(try src.get(try fmt(&b, "{s}.shortcut_moe_pre_norm.weight", .{prefix}), .bf16, &.{H})) else null;
     const gate = try src.get(try fmt(&b, "{s}.gate.weight", .{prefix}), .bf16, &.{ E, H });
     const rb = try p.copyPrivate(try src.get(try fmt(&b, "{s}.router_biases", .{prefix}), .f32, &.{E}));
     const dp = try src.get(try fmt(&b, "{s}.routed_expert_down_proj.weight", .{prefix}), .bf16, &.{ L, H });
@@ -346,7 +346,7 @@ pub const Model = struct {
                     const fs = spec.ffn_sub;
                     fn_ref = try packer.copyPrivate(try src.get(try fmt(&b, "layers.{d}.ffn_norm.weight", .{fs}), .bf16, &.{H}));
                     fc_opt = try loadWideConn(src, &packer, fs, "ffn");
-                    break :blk .{ .moe = try loadMoe(&c, try fmt(&b, "layers.{d}", .{fs}), true, src, device, queue, &packer, opts) };
+                    break :blk .{ .moe = try loadMoe(&c, try fmt(&b, "layers.{d}", .{fs}), true, true, src, device, queue, &packer, opts) };
                 },
             };
 
@@ -398,7 +398,7 @@ pub const Model = struct {
             const man = try packer.copyPrivate(try src.get("mtp_layers.0.attention_norm.weight", .bf16, &.{H}));
             const mdsa = try loadDsa(&c, "mtp_layers.0", true, src, &packer);
             const mfn = try packer.copyPrivate(try src.get("mtp_layers.0.ffn_norm.weight", .bf16, &.{H}));
-            const mmoe = try loadMoe(&c, "mtp_layers.0", false, src, device, queue, &packer, opts);
+            const mmoe = try loadMoe(&c, "mtp_layers.0", false, c.mtp.?.shortcut_moe, src, device, queue, &packer, opts);
             const mnorm = try packer.copyPrivate(try src.get("mtp_norm.weight", .bf16, &.{H}));
             m.mtp = .{
                 .norm_e = ne,

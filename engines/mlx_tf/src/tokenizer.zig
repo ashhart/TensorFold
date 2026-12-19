@@ -250,30 +250,36 @@ pub const Tokenizer = struct {
         }
     }
 
+    fn byteLevelStep(piece: []const u8, i: usize) struct { seq: usize, cp: ?u21 } {
+        const seq = std.unicode.utf8ByteSequenceLength(piece[i]) catch return .{ .seq = 1, .cp = null };
+        if (i + seq > piece.len) return .{ .seq = 1, .cp = null };
+        const cp = std.unicode.utf8Decode(piece[i .. i + seq]) catch return .{ .seq = 1, .cp = null };
+        return .{ .seq = seq, .cp = cp };
+    }
+
     pub fn decodeByteLevel(self: *const Tokenizer, piece: []const u8) ![]u8 {
-        var out: std.ArrayList(u8) = .empty;
-        errdefer out.deinit(self.a);
+        var total: usize = 0;
         var i: usize = 0;
         while (i < piece.len) {
-            const seq_len = std.unicode.utf8ByteSequenceLength(piece[i]) catch {
-                try out.append(self.a, piece[i]);
-                i += 1;
-                continue;
-            };
-            if (i + seq_len > piece.len) break;
-            const cp = std.unicode.utf8Decode(piece[i .. i + seq_len]) catch {
-                try out.append(self.a, piece[i]);
-                i += 1;
-                continue;
-            };
-            if (cp < 512 and self.cp_valid[cp]) {
-                try out.append(self.a, self.cp_to_byte[cp]);
-            } else {
-                try out.appendSlice(self.a, piece[i .. i + seq_len]);
-            }
-            i += seq_len;
+            const stp = byteLevelStep(piece, i);
+            total += if (stp.cp != null and stp.cp.? < 512 and self.cp_valid[stp.cp.?]) 1 else stp.seq;
+            i += stp.seq;
         }
-        return out.toOwnedSlice(self.a);
+        const out = try self.a.alloc(u8, total);
+        var w: usize = 0;
+        i = 0;
+        while (i < piece.len) {
+            const stp = byteLevelStep(piece, i);
+            if (stp.cp != null and stp.cp.? < 512 and self.cp_valid[stp.cp.?]) {
+                out[w] = self.cp_to_byte[stp.cp.?];
+                w += 1;
+            } else {
+                @memcpy(out[w..][0..stp.seq], piece[i .. i + stp.seq]);
+                w += stp.seq;
+            }
+            i += stp.seq;
+        }
+        return out;
     }
 
     pub fn decodeMetaspace(self: *const Tokenizer, piece: []const u8) ![]u8 {
@@ -284,19 +290,27 @@ pub const Tokenizer = struct {
                 return out;
             } else |_| {}
         }
-        var out: std.ArrayList(u8) = .empty;
-        errdefer out.deinit(self.a);
+        var total: usize = 0;
         var i: usize = 0;
         while (i < piece.len) {
+            const is_ms = i + 3 <= piece.len and piece[i] == 0xE2 and piece[i + 1] == 0x96 and piece[i + 2] == 0x81;
+            total += 1;
+            i += if (is_ms) 3 else 1;
+        }
+        const out = try self.a.alloc(u8, total);
+        var w: usize = 0;
+        i = 0;
+        while (i < piece.len) {
             if (i + 3 <= piece.len and piece[i] == 0xE2 and piece[i + 1] == 0x96 and piece[i + 2] == 0x81) {
-                try out.append(self.a, ' ');
+                out[w] = ' ';
                 i += 3;
             } else {
-                try out.append(self.a, piece[i]);
+                out[w] = piece[i];
                 i += 1;
             }
+            w += 1;
         }
-        return out.toOwnedSlice(self.a);
+        return out;
     }
 
     /// O(1) decode of one token ID to raw UTF-8 bytes.

@@ -165,12 +165,19 @@ pub fn packModel(
     }
 
     const metas = meta_all.slice(Lbf11Meta, num);
+    const use_lbf = try gpa.alloc(bool, num);
+    defer gpa.free(use_lbf);
     var total_esc: usize = 0;
     const esc_offs = try gpa.alloc(usize, num);
     defer gpa.free(esc_offs);
     for (metas, 0..) |meta, i| {
+        const dw = list.items[i];
+        const nelem: u64 = @as(u64, dw.N) * @as(u64, dw.K);
+        // Always pack heads; skip dense matrices with >12% escapes where raw BF16 is faster.
+        const is_head = (dw == &m.head.lm_head or dw == &m.head.draft_head);
+        use_lbf[i] = is_head or (@as(u64, meta.total_esc) * 100 <= nelem * 12);
         esc_offs[i] = total_esc;
-        total_esc += align16(@max(@as(usize, meta.total_esc), 16));
+        if (use_lbf[i]) total_esc += align16(@max(@as(usize, meta.total_esc), 16));
     }
     const esc_buf = try m.owned.allocBuf(device, @max(total_esc, 16));
 
@@ -179,12 +186,14 @@ pub fn packModel(
     var cur_off: usize = 0;
     var cur_cap: usize = 0;
     for (list.items, 0..) |dw, i| {
+        if (!use_lbf[i]) continue;
         const meta = metas[i];
         const dbytes = align16(@as(usize, dw.N) * @as(usize, meta.n_waves) * wave_bytes);
         if (cur_buf == null or cur_off + dbytes > cur_cap) {
             var rem: usize = dbytes;
             var j = i + 1;
             while (j < num) : (j += 1) {
+                if (!use_lbf[j]) continue;
                 const nb = align16(@as(usize, list.items[j].N) * @as(usize, metas[j].n_waves) * wave_bytes);
                 if (rem + nb > data_chunk_cap) break;
                 rem += nb;
@@ -203,7 +212,7 @@ pub fn packModel(
         cur_off += dbytes;
     }
 
-    // Batch 2: pack all ~280 matrices into 352B 16B-aligned LBF11 waves in parallel on GPU!
+    // Batch 2: pack qualifying matrices into 352B 16B-aligned LBF11 waves in parallel on GPU!
     {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
@@ -212,7 +221,7 @@ pub fn packModel(
         const lp = &k.lbf11;
         enc.setPipeline(lp.pack_rows);
         for (list.items, 0..) |dw, i| {
-            const lw = dw.lbf11.?;
+            const lw = dw.lbf11 orelse continue;
             const nk = [2]u32{ dw.N, dw.K };
             enc.setBuffer(dw.w.buf, dw.w.off, 0);
             enc.setBuffer(meta_all, i * @sizeOf(Lbf11Meta), 1);
@@ -226,5 +235,20 @@ pub fn packModel(
         cb.commit();
         cb.wait();
         if (cb.failure() != null) return error.NemochonkGpuFailed;
+    }
+
+    // Release raw BF16 GDP.qkvg_fused buffers on large models (-13.9 GiB) and unpack on-the-fly for prefill.
+    if (m.c.hidden >= 4096) {
+        for (m.blocks[0..m.ready]) |*blk| {
+            if (blk.mixer == .gdp) {
+                const dw = &blk.mixer.gdp.qkvg_fused;
+                if (dw.lbf11 != null and !dw.raw_freed) {
+                    const bytes: usize = @as(usize, dw.N) * @as(usize, dw.K) * 2;
+                    m.owned.releaseBuf(dw.w.buf, bytes);
+                    dw.w = m.head.norm;
+                    dw.raw_freed = true;
+                }
+            }
+        }
     }
 }

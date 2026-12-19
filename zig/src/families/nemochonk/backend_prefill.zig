@@ -26,7 +26,8 @@ pub fn step(ptr: *anyopaque, s: *lanes.Stream, max_rows: u32) !bool {
         return error.Cancelled;
     }
     if (pos == s.prompt_len) return true;
-    var end = @min(s.prompt_len, pos + @min(gpu_rows, if (max_rows == 0) gpu_rows else max_rows));
+    const chunk_cap = backend.prefillRows(&m.graph.c);
+    var end = @min(s.prompt_len, pos + @min(chunk_cap, if (max_rows == 0) chunk_cap else max_rows));
     for (s.chunks) |cut| if (cut > pos) {
         end = @min(end, cut);
         break;

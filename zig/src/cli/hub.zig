@@ -32,6 +32,8 @@ const titles = [_]struct { model_type: []const u8, title: []const u8 }{
     .{ .model_type = "mistral_contrastive", .title = "Mistral Multimodal Embed 1B" },
     .{ .model_type = "mistral_large5", .title = "Mistral 5 Nano (NemoChonk-95B)" },
     .{ .model_type = "nemochonk", .title = "Mistral 5 Nano (NemoChonk-95B)" },
+    .{ .model_type = "muse_glimmer", .title = "Muse Glimmer 1.5 (30B)" },
+    .{ .model_type = "muse_glimmer_text", .title = "Muse Glimmer 1.5 (30B)" },
 };
 
 fn displayTitle(model_type: []const u8) []const u8 {

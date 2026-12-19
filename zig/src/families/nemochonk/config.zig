@@ -21,7 +21,7 @@ pub const MtpConfig = struct {
     n_layers: u32 = 1,
     depth: u32 = 3,
     is_moe: bool = true,
-    shortcut_moe: bool = true,
+    shortcut_moe: bool = false,
     dsa_topk: u32 = 2048,
     dsa_n_heads: u32 = 4,
     dsa_head_dim: u32 = 128,
@@ -55,6 +55,7 @@ pub const Config = struct {
     gdp_v_dim: u32 = 64,
     gdp_conv: u32 = 4,
     gdp_householder: u32 = 3,
+    gdp_decay_lower_bound: f32 = -1e30,
 
     // DSA sparse MQA
     attn_heads: u32 = 16,
@@ -74,6 +75,7 @@ pub const Config = struct {
     latent: u32 = 768,
     shared_experts: u32 = 1,
     routed_scale: f32 = 3.16,
+    router_bias_on_logits: bool = false,
     shortcut_moe: bool = true,
 
     // Optional MTP drafter
@@ -116,6 +118,9 @@ pub const Config = struct {
     pub fn dsaOutDim(c: *const Config) u32 {
         return c.attn_heads * c.head_dim;
     }
+    pub fn ixWeightScale(c: *const Config) f32 {
+        return 1.0 / @sqrt(@as(f32, @floatFromInt(c.ix_dim * c.ix_heads)));
+    }
 
     pub fn loadFromDir(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Config {
         const path = try std.fs.path.join(gpa, &.{ dir, "params.json" });
@@ -143,6 +148,7 @@ fn getFloat(obj: std.json.ObjectMap, key: []const u8, default: f32) !f32 {
     return switch (v) {
         .float => |f| @floatCast(f),
         .integer => |i| @floatFromInt(i),
+        .null => default,
         else => error.BadNemochonkConfig,
     };
 }
@@ -187,6 +193,12 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !Config {
         c.gdp_v_dim = try getInt(g, "v_head_dim", c.gdp_v_dim);
         c.gdp_conv = try getInt(g, "conv_kernel_size", c.gdp_conv);
         c.gdp_householder = try getInt(g, "num_householder", c.gdp_householder);
+        if (g.get("decay")) |dv| if (dv == .object) {
+            c.gdp_decay_lower_bound = try getFloat(dv.object, "lower_bound", c.gdp_decay_lower_bound);
+        };
+        if (g.get("decay_lower_bound")) |_| {
+            c.gdp_decay_lower_bound = try getFloat(g, "decay_lower_bound", c.gdp_decay_lower_bound);
+        }
     } else return error.BadNemochonkConfig;
 
     // Parse wide residual section
@@ -210,6 +222,9 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !Config {
         c.shared_experts = try getInt(m, "num_shared_experts", c.shared_experts);
         c.latent = try getInt(m, "expert_latent_dim", c.latent);
         c.shortcut_moe = try getBool(m, "shortcut_moe_pos1", c.shortcut_moe);
+        if (m.get("router_bias_space")) |rbv| if (rbv == .string) {
+            c.router_bias_on_logits = std.mem.eql(u8, rbv.string, "logit");
+        };
     }
 
     // Parse DSA section
@@ -333,7 +348,7 @@ test "parse NemoChonk-Nano-95B pattern" {
         \\  "n_heads": 16, "n_kv_heads": 1, "norm_eps": 1e-5, "vocab_size": 262144,
         \\  "squared_relu_tanh_clamp_scale": 16.0, "unemb_logits_in_fp32": true,
         \\  "hybrid_layer_pattern": "M-M-M*EMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEM*EMEM-M-",
-        \\  "gdp": {"n_qk_heads": 24, "n_v_heads": 24, "qk_head_dim": 128, "v_head_dim": 64, "conv_kernel_size": 4, "num_householder": 3},
+        \\  "gdp": {"n_qk_heads": 24, "n_v_heads": 24, "qk_head_dim": 128, "v_head_dim": 64, "conv_kernel_size": 4, "num_householder": 3, "decay": {"activation": "softplus", "lower_bound": null}},
         \\  "residual": {"wide_residual": {"num_residuals": 3, "retention": {"max_forget": 0.1}}},
         \\  "moe": {"num_experts": 512, "num_experts_per_tok": 10, "routed_scale": 3.16, "expert_hidden_dim": 4096, "num_shared_experts": 1, "expert_latent_dim": 768, "shortcut_moe_pos1": true},
         \\  "dsa": {"topk": 2048, "n_heads": 4, "head_dim": 128, "norm_eps": 1e-6, "fp8_indexer": true, "fp8_kv_cache": true},
@@ -353,5 +368,32 @@ test "parse NemoChonk-Nano-95B pattern" {
     try std.testing.expectEqual(MixerKind.dsa, c.blocks()[3].mixer);
     try std.testing.expectEqual(FfnKind.moe, c.blocks()[3].ffn);
     try std.testing.expectEqual(@as(u32, 5), c.blocks()[3].ffn_sub);
-    try std.testing.expect(c.mtp != null);
+    try std.testing.expect(c.mtp != null and c.mtp.?.shortcut_moe);
+}
+
+test "parse Flash-422B params.json" {
+    const sample =
+        \\{
+        \\  "dim": 5632, "n_layers": 92, "head_dim": 256, "hidden_dim": 22528,
+        \\  "n_heads": 32, "n_kv_heads": 1, "norm_eps": 1e-5, "vocab_size": 262144,
+        \\  "hybrid_layer_pattern": "M-M-M*EMEMEM*EMEMEM*EMEMEM*EMEMEM*EMEMEM*EMEMEM*EMEMEMEM*EMEMEM*EMEMEM*EMEMEM*EMEMEM*EMEM-M-",
+        \\  "squared_relu_tanh_clamp_scale": 16.0, "unemb_logits_in_fp32": true,
+        \\  "gdp": {"n_qk_heads": 40, "n_v_heads": 40, "qk_head_dim": 128, "v_head_dim": 64, "conv_kernel_size": 4, "num_householder": 3, "decay": {"activation": "softplus", "lower_bound": -20.0}},
+        \\  "moe": {"num_experts": 512, "num_experts_per_tok": 10, "routed_scale": 3.16, "expert_hidden_dim": 7168, "expert_latent_dim": 1536, "shortcut_moe_pos1": true, "router_bias_space": "logit"},
+        \\  "residual": {"wide_residual": {"num_residuals": 3, "retention": {"max_forget": 0.1}}},
+        \\  "dsa": {"topk": 2048, "n_heads": 8, "head_dim": 128, "norm_eps": 1e-6},
+        \\  "mtp": {"n_layers": 1, "depth": 3, "is_moe": true, "dsa": {"topk": 2048, "n_heads": 8, "head_dim": 128}}
+        \\}
+    ;
+    const c = try parse(std.testing.allocator, sample);
+    try std.testing.expectEqual(@as(u32, 5632), c.hidden);
+    try std.testing.expectEqual(@as(u32, 52), c.num_blocks);
+    try std.testing.expectEqual(@as(u32, 40), c.num_gdp);
+    try std.testing.expectEqual(@as(u32, 12), c.num_dsa);
+    try std.testing.expectEqual(@as(u32, 36), c.num_moe);
+    try std.testing.expectEqual(@as(u32, 4), c.num_dense_ffn);
+    try std.testing.expectEqual(@as(f32, -20.0), c.gdp_decay_lower_bound);
+    try std.testing.expect(c.router_bias_on_logits);
+    try std.testing.expect(!c.mtp.?.shortcut_moe);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.03125), c.ixWeightScale(), 1e-6);
 }

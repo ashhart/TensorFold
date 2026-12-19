@@ -68,6 +68,8 @@ pub fn steps(b: *std.Build) void {
     const headk4 = b.step("test-dsv41-headk4-host", "HeadK4 opt-in 4-bit Markov head: off builds nothing, calibration, bf16 parity, exact commits");
     const k4_unit = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/draft/headk4_test.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true });
     headk4.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = k4_unit })).step);
+    const k4_unit_safe = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/draft/headk4_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
+    headk4.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = k4_unit_safe })).step);
     const k4_lanes = @import("dsv41_cuda.zig").module(b, b.graph.host, "draft_host_test.zig", false);
     headk4.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = k4_lanes, .filters = &.{"HeadK4 lanes:"} })).step);
     const warm_turns_mod = @import("dsv41_cuda.zig").module(b, b.graph.host, "warm_turns_test.zig", false);

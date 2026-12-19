@@ -135,7 +135,7 @@ pub const Kernels = struct {
 
     /// Exact native BF16 dense projection: NAX direct (128x128 / 64x64 / 16x64 tree) or roofline uint4 GEMV.
     pub fn denseWv(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, y: Ref, out_f32: bool, a: DenseArgs, xp_wv: ?Ref) void {
-        if (a.rows <= 8 or (a.rows <= 12 and a.N > 12288) or (a.rows <= 16 and a.N >= 65536)) if (w.lbf11) |lw| {
+        if (a.rows <= 8 or (a.rows <= 12 and a.N > 12288) or (a.rows <= 16 and (a.N >= 65536 or w.raw_freed))) if (w.lbf11) |lw| {
             k.lbf11.dense(e, x, lw, y, out_f32, a.K, a.N, a.rows, a.x_stride, a.y_stride, a.clamp_scale, xp_wv);
             return;
         };
@@ -191,7 +191,7 @@ pub const Kernels = struct {
 
     /// Fused exact BF16 router gate (F32) + down_proj (BF16) in 1 dispatch for decode (rows <= 5).
     pub fn gateDown(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, y_gate: Ref, y_down: Ref, a: GateDownArgs) void {
-        if (a.rows <= 8) if (w.lbf11) |lw| {
+        if (a.rows <= 16) if (w.lbf11) |lw| {
             k.lbf11.gateDown(e, x, lw, y_gate, y_down, a.K, a.N_gate, a.N_down, a.rows);
             return;
         };
@@ -419,18 +419,18 @@ pub const Kernels = struct {
         e.setValue(st, 3);
         e.setValue(w, 4);
         e.setValue(a, 5);
-        e.dispatchGroups(mtl.Size.of(24, nseg, 1), mtl.Size.of(256, 1, 1));
+        e.dispatchGroups(mtl.Size.of(a.h_num, nseg, 1), mtl.Size.of(256, 1, 1));
         if (e.dispatchType() == .concurrent) e.barrier();
         e.setPipeline(k.gdp_state);
         bind(e, .{ qkvg, gb, u_buf, segs });
         e.setValue(st, 4);
         e.setValue(a, 5);
-        e.dispatchGroups(mtl.Size.of(24, 64, nseg), mtl.Size.of(32, 1, 1));
+        e.dispatchGroups(mtl.Size.of(a.h_num, 64, nseg), mtl.Size.of(32, 1, 1));
         if (e.dispatchType() == .concurrent) e.barrier();
         e.setPipeline(k.gdp_onorm);
         bind(e, .{ u_buf, o_norm, y });
         e.setValue(a.eps, 3);
-        e.dispatchGroups(mtl.Size.of(24, rows, 1), mtl.Size.of(32, 1, 1));
+        e.dispatchGroups(mtl.Size.of(a.h_num, rows, 1), mtl.Size.of(32, 1, 1));
     }
 
     pub fn gdpChunkNax(k: *const Kernels, e: mtl.ComputeEncoder, qkvg: Ref, scr: Ref, u_buf: Ref, o_norm: Ref, y: Ref, st: GdpState, w: GdpWeights, ca: GdpChunkArgs) void {
@@ -439,23 +439,23 @@ pub const Kernels = struct {
         e.setValue(st, 2);
         e.setValue(w, 3);
         e.setValue(ca, 4);
-        e.dispatchGroups(mtl.Size.of(24, ca.nc, 1), mtl.Size.of(128, 1, 1));
+        e.dispatchGroups(mtl.Size.of(ca.h_num, ca.nc, 1), mtl.Size.of(128, 1, 1));
         if (e.dispatchType() == .concurrent) e.barrier();
         e.setPipeline(k.gdp_chunk_wy.?);
         e.setBuffer(scr.buf, scr.off, 0);
         e.setValue(ca, 1);
-        e.dispatchGroups(mtl.Size.of(24, ca.nc, 1), mtl.Size.of(128, 1, 1));
+        e.dispatchGroups(mtl.Size.of(ca.h_num, ca.nc, 1), mtl.Size.of(128, 1, 1));
         if (e.dispatchType() == .concurrent) e.barrier();
         e.setPipeline(k.gdp_chunk_recur_nax.?);
         bind(e, .{ qkvg, scr, u_buf });
         e.setValue(st, 3);
         e.setValue(ca, 4);
-        e.dispatchGroups(mtl.Size.of(2, 24, 1), mtl.Size.of(128, 1, 1));
+        e.dispatchGroups(mtl.Size.of(2, ca.h_num, 1), mtl.Size.of(128, 1, 1));
         if (e.dispatchType() == .concurrent) e.barrier();
         e.setPipeline(k.gdp_onorm);
         bind(e, .{ u_buf, o_norm, y });
         e.setValue(ca.eps, 3);
-        e.dispatchGroups(mtl.Size.of(24, ca.rows, 1), mtl.Size.of(32, 1, 1));
+        e.dispatchGroups(mtl.Size.of(ca.h_num, ca.rows, 1), mtl.Size.of(32, 1, 1));
     }
 
     pub fn gdpDec(k: *const Kernels, e: mtl.ComputeEncoder, qkvg: Ref, y: Ref, segs: Ref, nseg: u32, st: GdpState, w: GdpWeights, a: GdpArgs) void {
@@ -464,7 +464,7 @@ pub const Kernels = struct {
         e.setValue(st, 3);
         e.setValue(w, 4);
         e.setValue(a, 5);
-        e.dispatchGroups(mtl.Size.of(24, nseg, 1), mtl.Size.of(512, 1, 1));
+        e.dispatchGroups(mtl.Size.of(a.h_num, nseg, 1), mtl.Size.of(512, 1, 1));
     }
 
     pub fn gdpDec4Commit(k: *const Kernels, e: mtl.ComputeEncoder, qkvg: Ref, u_buf: Ref, o_norm: Ref, y: Ref, segs: Ref, st: GdpState, w: GdpWeights, a: GdpArgs) void {
@@ -473,13 +473,13 @@ pub const Kernels = struct {
         e.setValue(st, 3);
         e.setValue(w, 4);
         e.setValue(a, 5);
-        e.dispatchGroups(mtl.Size.of(24 * 4, 1, 1), mtl.Size.of(128, 1, 1));
+        e.dispatchGroups(mtl.Size.of(a.h_num * 4, 1, 1), mtl.Size.of(128, 1, 1));
         if (e.dispatchType() == .concurrent) e.barrier();
         e.setPipeline(k.gdp_onorm_tail);
         bind(e, .{ qkvg, u_buf, o_norm, y, segs });
         e.setValue(st, 5);
         e.setValue(a, 6);
-        e.dispatchGroups(mtl.Size.of(24 * 4, 1, 1), mtl.Size.of(64, 1, 1));
+        e.dispatchGroups(mtl.Size.of(a.h_num * 4, 1, 1), mtl.Size.of(64, 1, 1));
     }
 
     pub fn dsaKvIxWrite(k: *const Kernels, e: mtl.ComputeEncoder, qkv: Ref, kv: Ref, ln_w: Ref, ln_b: Ref, ix: Ref, mrows: Ref, a: DsaArgs) void {
@@ -508,27 +508,27 @@ pub const Kernels = struct {
             e.setPipeline(p);
             bind(e, .{ qkv, kv, mrows, topk_idx, out });
             e.setValue(a, 5);
-            e.dispatchGroups(mtl.Size.of((a.rows + 1) / 2, 1, 1), mtl.Size.of(128, 1, 1));
+            e.dispatchGroups(mtl.Size.of((a.rows + 1) / 2, (a.n_heads + 15) / 16, 1), mtl.Size.of(128, 1, 1));
             return;
         };
         e.setPipeline(k.dsa_mqa_direct);
         bind(e, .{ qkv, kv, mrows, topk_idx, out });
         e.setValue(a, 5);
-        e.dispatchGroups(mtl.Size.of(a.rows, 1, 1), mtl.Size.of(256, 1, 1));
+        e.dispatchGroups(mtl.Size.of(a.rows, (a.n_heads + 15) / 16, 1), mtl.Size.of(256, 1, 1));
     }
 
     pub fn dsaMqaAttend(k: *const Kernels, e: mtl.ComputeEncoder, qkv: Ref, kv: Ref, mrows: Ref, topk_idx: Ref, partial: Ref, a: DsaArgs) void {
         e.setPipeline(k.dsa_mqa_attend);
         bind(e, .{ qkv, kv, mrows, topk_idx, partial });
         e.setValue(a, 5);
-        e.dispatchGroups(mtl.Size.of(a.splits, a.rows, 1), mtl.Size.of(256, 1, 1));
+        e.dispatchGroups(mtl.Size.of(a.splits, a.rows, (a.n_heads + 15) / 16), mtl.Size.of(256, 1, 1));
     }
 
     pub fn dsaMqaMerge(k: *const Kernels, e: mtl.ComputeEncoder, partial: Ref, out: Ref, a: DsaArgs) void {
         e.setPipeline(k.dsa_mqa_merge);
         bind(e, .{ partial, out });
         e.setValue(a, 2);
-        e.dispatchGroups(mtl.Size.of(16, a.rows, 1), mtl.Size.of(256, 1, 1));
+        e.dispatchGroups(mtl.Size.of(a.n_heads, a.rows, 1), mtl.Size.of(256, 1, 1));
     }
 
     pub fn gatherBf16Rows(k: *const Kernels, e: mtl.ComputeEncoder, src: Ref, ids: Ref, dst: Ref, rows: u32, K: u32) void {
@@ -551,21 +551,21 @@ pub const Kernels = struct {
         e.setValue(st, 6);
         e.setValue(w, 7);
         e.setValue(a, 8);
-        e.dispatchGroups(mtl.Size.of(24, 1, 1), mtl.Size.of(256, 1, 1));
+        e.dispatchGroups(mtl.Size.of(a.h_num, 1, 1), mtl.Size.of(256, 1, 1));
     }
 
     pub fn gdpTreeStep(k: *const Kernels, e: mtl.ComputeEncoder, t_qk: Ref, t_v: Ref, t_gb: Ref, qkvg: Ref, parents: Ref, s_comm: Ref, s_tree: Ref, gdp_u: Ref, a: TreeGdpArgs) void {
         e.setPipeline(k.gdp_tree_step);
         bind(e, .{ t_qk, t_v, t_gb, qkvg, parents, s_comm, s_tree, gdp_u });
         e.setValue(a, 8);
-        e.dispatchGroups(mtl.Size.of(24, 64, 1), mtl.Size.of(32, 1, 1));
+        e.dispatchGroups(mtl.Size.of(a.h_num, 64, 1), mtl.Size.of(32, 1, 1));
     }
 
     pub fn gdpTreeOnorm(k: *const Kernels, e: mtl.ComputeEncoder, gdp_u: Ref, o_norm: Ref, y: Ref, a: TreeGdpArgs) void {
         e.setPipeline(k.gdp_tree_onorm);
         bind(e, .{ gdp_u, o_norm, y });
         e.setValue(a, 3);
-        e.dispatchGroups(mtl.Size.of(24, a.rows, 1), mtl.Size.of(32, 1, 1));
+        e.dispatchGroups(mtl.Size.of(a.h_num, a.rows, 1), mtl.Size.of(32, 1, 1));
     }
 
     pub fn gdpTreeCommit(k: *const Kernels, e: mtl.ComputeEncoder, s_tree: Ref, conv_tree: Ref, st: GdpState, a: TreeGdpArgs) void {
@@ -573,21 +573,21 @@ pub const Kernels = struct {
         bind(e, .{ s_tree, conv_tree });
         e.setValue(st, 2);
         e.setValue(a, 3);
-        e.dispatchGroups(mtl.Size.of(24, 1, 1), mtl.Size.of(256, 1, 1));
+        e.dispatchGroups(mtl.Size.of(a.h_num, 1, 1), mtl.Size.of(256, 1, 1));
     }
 
     pub fn dsaTreeMqaSplit(k: *const Kernels, e: mtl.ComputeEncoder, qkv: Ref, kv_cache: Ref, topk_idx: Ref, anc_mask: Ref, partial: Ref, a: DsaTreeArgs) void {
         e.setPipeline(k.dsa_tree_mqa_split);
         bind(e, .{ qkv, kv_cache, topk_idx, anc_mask, partial });
         e.setValue(a, 5);
-        e.dispatchGroups(mtl.Size.of(a.splits, a.rows, 1), mtl.Size.of(256, 1, 1));
+        e.dispatchGroups(mtl.Size.of(a.splits, a.rows, (a.n_heads + 15) / 16), mtl.Size.of(256, 1, 1));
     }
 
     pub fn dsaTreeMqaMerge(k: *const Kernels, e: mtl.ComputeEncoder, partial: Ref, out: Ref, a: DsaTreeArgs) void {
         e.setPipeline(k.dsa_tree_mqa_merge);
         bind(e, .{ partial, out });
         e.setValue(a, 2);
-        e.dispatchGroups(mtl.Size.of(16, a.rows, 1), mtl.Size.of(256, 1, 1));
+        e.dispatchGroups(mtl.Size.of(a.n_heads, a.rows, 1), mtl.Size.of(256, 1, 1));
     }
 
     pub fn dsaTreeCommitKv(k: *const Kernels, e: mtl.ComputeEncoder, qkv: Ref, accept_ids: Ref, kv_cache: Ref, ix_ln_w: Ref, ix_ln_b: Ref, ix_cache: Ref, a: DsaTreeArgs) void {

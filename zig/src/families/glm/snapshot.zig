@@ -7,6 +7,9 @@ const fwd = @import("forward.zig");
 const Ref = @import("weights.zig").Ref;
 const walk = @import("../../core/state_walk.zig").Walk(Ref, Ref.at);
 
+/// Optional Metal DFlash2 tap ring kept alongside a snapshot, freed independently on drop.
+pub const Dflash = struct { buf: mtl.Buffer, bytes: usize, from: u64 };
+
 /// One kept state: `at` prompt tokens of one stream, in one buffer (an id both Macs of a pair name it by).
 pub const Snap = struct {
     id: u32,
@@ -19,6 +22,11 @@ pub const Snap = struct {
     held: ?[2]u32 = null, // resident in a shared pool after its slot left: the blocks (start, count) holding its prefix
     used: u64 = 0, // the slots' use clock at its last keep or restore (kept.pick)
     activation: cfg.Activation = .bf16,
+    dflash: ?Dflash = null, // single-Mac DFlash2 tap ring (excluded from disk images and resident spills)
+
+    pub fn dflashBytes(s: *const Snap) usize {
+        return if (s.dflash) |d| d.bytes else 0;
+    }
 };
 
 fn stBytes(c: *const cfg.Config) usize {
@@ -52,6 +60,10 @@ pub fn bytes(c: *const cfg.Config, at: u32, resident: bool) usize {
 }
 
 /// `n` bytes (a multiple of 4) from `src` to `dst` on the GPU.
+pub fn copyWords(x: *const fwd.Ctx, e: mtl.ComputeEncoder, src: Ref, dst: Ref, n: usize) void {
+    words(x, e, src, dst, n);
+}
+
 fn words(x: *const fwd.Ctx, e: mtl.ComputeEncoder, src: Ref, dst: Ref, n: usize) void {
     e.setPipeline(x.k.copy_u32);
     e.setBuffer(src.buf, src.off, 0);
@@ -138,10 +150,10 @@ pub fn path(buf: []u8, dir: []const u8, key: u64, rank: u32) ![:0]const u8 {
     return std.fmt.bufPrintSentinel(buf, "{s}/{x:0>16}.r{d}.bin", .{ dir, key, rank }, 0);
 }
 pub fn writeFile(snap: *const Snap, file: [:0]const u8) !void {
-    try @import("snapshot_file.zig").writeTyped(file, snap.at, snap.activation, snap.buf.contents()[0..snap.bytes]);
+    try @import("snapshot_file.zig").writeTyped(file, snap.at, snap.activation, snap.buf.contents()[0 .. snap.bytes - snap.dflashBytes()]);
 }
 pub fn readFile(snap: *Snap, file: [:0]const u8) !void {
-    try @import("snapshot_file.zig").readTyped(file, snap.at, snap.activation, snap.buf.contents()[0..snap.bytes]);
+    try @import("snapshot_file.zig").readTyped(file, snap.at, snap.activation, snap.buf.contents()[0 .. snap.bytes - snap.dflashBytes()]);
 }
 test {
     _ = @import("snapshot_file.zig");

@@ -55,6 +55,15 @@ pub fn mtpMost(comptime F: type, tp: u32) u32 {
     return if (@hasDecl(F, "mtp_max_drafts") and tp == 1) F.mtp_max_drafts else 3;
 }
 
+/// Why `policy.kv == .host` is refused on `F` at `tp` ranks, or null when allowed (`kv=device` is always allowed).
+pub fn kvRefused(comptime F: type, policy: @import("hip").Policy, tp: u32) ?[]const u8 {
+    if (policy.kv != .host) return null;
+    if (!(@hasDecl(F, "supports_kv_host") and F.supports_kv_host))
+        return "kv=host is currently supported only for Flash Next on HIP; serve with kv=device";
+    if (tp != 1) return "kv=host on HIP serves on one GPU (--tp 1); serve with kv=device or --tp 1";
+    return null;
+}
+
 /// The family's offer, or the empty one (text, the host's defaults) when its Loaded carries none.
 pub fn offerOf(loaded: anytype) Offer {
     return if (comptime @hasField(@TypeOf(loaded), "offer")) loaded.offer else .{};
@@ -133,4 +142,17 @@ test "a family takes three MTP drafts unless it declares `mtp_max_drafts`, and t
     try std.testing.expectEqual(@as(u32, 7), mtpMost(Deep, 1));
     try std.testing.expectEqual(@as(u32, 3), mtpMost(Deep, 2));
     try std.testing.expectEqual(@as(u32, 3), mtpMost(Plain, 2));
+}
+
+test "kv=host is allowed only on single-GPU families that declare supports_kv_host; kv=device stays allowed" {
+    const HostKv = struct {
+        pub const supports_kv_host = true;
+    };
+    var host_p: @import("hip").Policy = .{};
+    try host_p.apply("kv=host");
+    try std.testing.expect(kvRefused(Plain, .{}, 1) == null);
+    try std.testing.expect(kvRefused(Plain, .{}, 2) == null);
+    try std.testing.expect(kvRefused(HostKv, host_p, 1) == null);
+    try std.testing.expect(std.mem.indexOf(u8, kvRefused(HostKv, host_p, 2).?, "--tp 1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, kvRefused(Plain, host_p, 1).?, "kv=device") != null);
 }

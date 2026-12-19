@@ -24,6 +24,22 @@ pub fn caches(
     return cache.Caches.init(gpa, d, h.dims, &.{false}, cap, act, eos);
 }
 
+/// The head's caches under explicit `host_kv`: mapped host sparse KV when true, device VRAM otherwise.
+pub fn cachesWith(
+    gpa: std.mem.Allocator,
+    d: *const hip.Runtime,
+    l: *const hip.Launcher,
+    stream: hip.Stream,
+    h: *const model.Head,
+    cap: usize,
+    act: model.Kind,
+    eos: i64,
+    host_kv: bool,
+) !cache.Caches {
+    if (host_kv) return cache.Caches.initHost(gpa, d, l, stream, h.dims, &.{false}, cap, act, eos, 0);
+    return caches(gpa, d, h, cap, act, eos);
+}
+
 /// `segs`' tokens over `streams` from each segment's `pos`; `prompt`: a chunk's rows, caches only, outputs unread.
 pub fn run(
     ops: Ops,

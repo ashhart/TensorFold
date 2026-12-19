@@ -1,21 +1,26 @@
 // Shared constants and ABI structs for NemoChonk 3-Householder Gated Delta Product kernels.
 #pragma once
 #include "nc_common.h"
-constant constexpr uint H_NUM = 24;
 constant constexpr uint DK = 128;
 constant constexpr uint DV = 64;
 constant constexpr uint NH = 3;
 constant constexpr uint TAPS = 4;
 constant constexpr uint HEAD_CH = DK + NH * DK + NH * DV; // 704
 constant constexpr uint Q_OFF = 0;
-constant constexpr uint K_OFF = H_NUM * DK;               // 3072
-constant constexpr uint V_OFF = K_OFF + H_NUM * NH * DK;  // 12288
-constant constexpr uint G_OFF = V_OFF + H_NUM * NH * DV;  // 16896
-constant constexpr uint D_OFF = G_OFF + H_NUM * DV;       // 18432 (decay [24])
-constant constexpr uint B_OFF = D_OFF + H_NUM;            // 18456 (beta [72])
-constant constexpr uint QKVG_STRIDE = B_OFF + H_NUM * NH; // 18528
 constant constexpr uint SEG_COMMIT = 1;
 constant constexpr float Q_SCALE = 0.08838834764831845f;  // 128^-0.5
+
+#define H_NUM (a.h_num)
+#define K_OFF (a.h_num * DK)
+#define V_OFF (a.h_num * (DK + NH * DK))
+#define G_OFF (a.h_num * (DK + NH * DK + NH * DV))
+#define D_OFF (a.h_num * (DK + NH * DK + NH * DV + DV))
+#define B_OFF (a.h_num * (DK + NH * DK + NH * DV + DV + 1u))
+#define QKVG_STRIDE (a.h_num * (DK + NH * DK + NH * DV + DV + 1u + NH))
+
+inline float nc_gdp_log_decay(float neg_A, float d_val, float dt_b, float lb) {
+  return max(neg_A * nc_softplus(d_val + dt_b), lb);
+}
 
 struct GdpSeg {
   uint first;
@@ -28,6 +33,8 @@ struct GdpSeg {
 struct GdpArgs {
   uint log_rows;
   float eps;
+  uint h_num;
+  float decay_lower_bound;
 };
 
 struct GdpState {
@@ -53,6 +60,8 @@ struct GdpChunkArgs {
   uint nc;
   uint slot;
   float eps;
+  uint h_num;
+  float decay_lower_bound;
   ulong off_q;
   ulong off_k;
   ulong off_v;

@@ -271,8 +271,8 @@ fn same(pack: *const Pack, case: Case) !Run {
     try t.expectEqual(old.replies, new.replies);
     try t.expectEqual(old.passes, new.passes);
     try t.expect(new.drafted > 0 and old.skips == 0);
-    // each skipped MLP: router and shared gate read, 8 experts and the shared expert read, 2 more submits
-    try t.expectEqual(old.prompt_reads - new.prompt_reads, new.skips * 11);
+    // each skipped MLP saves 1 packed router/gate read, 1 packed experts/shared read, and 2 submits
+    try t.expectEqual(old.prompt_reads - new.prompt_reads, new.skips * 2);
     try t.expectEqual(old.prompt_submits - new.prompt_submits, new.skips * 2);
     return new;
 }

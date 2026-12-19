@@ -1,5 +1,6 @@
 //! Automatic Day-0 Vulkan fallback routing, CLI commands, and `/v1/myelin/status` JSON telemetry.
 const std = @import("std");
+const admit = @import("day0_admit.zig");
 const cfg_mod = @import("config.zig");
 const df = @import("day0_forward.zig");
 const dm = @import("day0_model.zig");
@@ -12,6 +13,12 @@ const appendJsonEscaped = @import("server_request.zig").appendJsonEscaped;
 const srv_mod = @import("server.zig");
 const tok_mod = @import("tokenizer.zig");
 const Allocator = std.mem.Allocator;
+
+/// Returns official model-card sampling defaults for a Day-0 model_type (greedy fallback otherwise).
+pub fn defaultSamplingParams(model_type: []const u8) samp_mod.SamplingParams {
+    const d = admit.defaultSampling(model_type);
+    return .{ .temperature = d.temperature, .top_p = d.top_p, .top_k = d.top_k };
+}
 
 /// Returns true when `model_dir` is a HuggingFace checkpoint needing zero-flag Day-0 auto-onboarding.
 pub fn shouldFallbackDay0(a: Allocator, model_dir: []const u8) bool {
@@ -117,7 +124,9 @@ pub fn cmdGenerateDay0(a: Allocator, model_dir: []const u8, rest: []const [:0]co
     var max_context: u32 = 8192;
     var use_chat = true;
     var dev_idx: ?u32 = null;
-    var sp = samp_mod.SamplingParams{};
+    var temp_override: ?f32 = null;
+    var top_p_override: ?f32 = null;
+    var top_k_override: ?u32 = null;
 
     var i: usize = 0;
     while (i < rest.len) : (i += 1) {
@@ -134,7 +143,13 @@ pub fn cmdGenerateDay0(a: Allocator, model_dir: []const u8, rest: []const [:0]co
             use_chat = false;
         } else if (std.mem.eql(u8, rest[i], "--temp") and i + 1 < rest.len) {
             i += 1;
-            sp.temperature = try std.fmt.parseFloat(f32, rest[i]);
+            temp_override = try std.fmt.parseFloat(f32, rest[i]);
+        } else if (std.mem.eql(u8, rest[i], "--top-p") and i + 1 < rest.len) {
+            i += 1;
+            top_p_override = try std.fmt.parseFloat(f32, rest[i]);
+        } else if (std.mem.eql(u8, rest[i], "--top-k") and i + 1 < rest.len) {
+            i += 1;
+            top_k_override = try std.fmt.parseInt(u32, rest[i], 10);
         } else if (std.mem.eql(u8, rest[i], "--device") and i + 1 < rest.len) {
             i += 1;
             dev_idx = try std.fmt.parseInt(u32, rest[i], 10);
@@ -145,6 +160,10 @@ pub fn cmdGenerateDay0(a: Allocator, model_dir: []const u8, rest: []const [:0]co
     defer arena.deinit();
     var why: []const u8 = "";
     const ac = (try dm.Day0Model.admitted(arena.allocator(), model_dir, &why)) orelse return 2;
+    var sp = defaultSamplingParams(ac.model_type);
+    if (temp_override) |v| sp.temperature = v;
+    if (top_p_override) |v| sp.top_p = v;
+    if (top_k_override) |v| sp.top_k = v;
 
     var ctx = try gpu.Context.init(a, dev_idx);
     defer ctx.deinit();

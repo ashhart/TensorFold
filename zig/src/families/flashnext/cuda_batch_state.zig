@@ -153,8 +153,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             prompt: bool = false,
             /// The last row's scores also in seq.logits (a sync, a vocab-row copy).
             host_logits: bool = true,
-            /// Prompt cache marks inside this pass: each one's states go to its kept buffer.
-            marks: [max_marks]Mark = .{ .{}, .{} },
+            marks: [max_marks]Mark = .{ .{}, .{} }, // Prompt cache marks: states go to each kept buffer.
+            next: []const u32 = &.{}, // ids likely to start the next prompt pass
             /// TF_FLASHNEXT_GRAPH_TAIL: a lone verify's copies and row best in its graph.
             tail: ?*const @import("cuda_graph_tail.zig").NS(S).Tail = null,
         };

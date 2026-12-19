@@ -1,4 +1,4 @@
-//! The execution witness's Qwen3.8-27B-class Metal path: 9B/27B text and drafted 27B + DFlash2.
+//! The execution witness's Qwen3.8-27B-class Metal path: 9B/27B/122B MoE text and drafted 27B + DFlash2.
 const std = @import("std");
 const mtl = @import("metal");
 const api = @import("engine_api");
@@ -10,20 +10,26 @@ const Sha256 = std.crypto.hash.sha2.Sha256;
 const Allocator = std.mem.Allocator;
 const field = weights_witness.field;
 
+/// The path of a qualified Ornith-1.5-122B (`qwen3_5_moe`) Metal load.
+pub const moe_122b_path = "qwen3_5-122b-moe/metal/tp1/mlx-q4g64/text";
+
 /// The path of a qualified drafted Qwen3.8-27B Metal load (`text+dflash2`).
 pub const drafted_27b_path = "qwen3_5-27b/metal/tp1/mlx-q4g64/text+dflash2";
 
 /// The path of a qualified geometry (`q.model.supported`), every module affine 4-bit in groups of 64; else null.
 pub fn pathOf(c: q.config.Config, widths_tag: u64) ?[]const u8 {
-    if (widths_tag != 0 or c.looped or c.tied_head or c.ranks != 1 or c.vocab != 248320) return null;
+    if (widths_tag != 0 or c.looped or c.exl3 or c.tied_head or c.ranks != 1 or c.vocab != 248320) return null;
     if (c.experts == 0 and c.hidden == 4096 and c.layers == 32) return "qwen3_5-9b/metal/tp1/mlx-q4g64/text";
     if (c.experts == 0 and c.hidden == 5120 and c.layers == 64) return "qwen3_5-27b/metal/tp1/mlx-q4g64/text";
+    if (c.experts == 256 and c.top_k == 8 and c.moe_intermediate == 1024 and c.intermediate == 1024 and
+        c.hidden == 3072 and c.layers == 48 and c.heads == 32 and c.kv_heads == 2 and c.k_heads == 16 and c.v_heads == 64)
+        return moe_122b_path;
     return null;
 }
 
 /// The path of a qualified drafted Qwen3.8-27B load with a stock DFlash2 drafter; else null.
 pub fn draftedPathOf(c: q.config.Config, widths_tag: u64, dc: q.dflash.config.Config) ?[]const u8 {
-    if (widths_tag != 0 or c.looped or c.tied_head or c.ranks != 1 or c.vocab != 248320) return null;
+    if (widths_tag != 0 or c.looped or c.exl3 or c.tied_head or c.ranks != 1 or c.vocab != 248320) return null;
     if (c.experts != 0 or c.hidden != 5120 or c.layers != 64) return null;
     if (dc.variant != .dflash2) return null;
     dc.requireStock() catch return null;
@@ -133,8 +139,8 @@ pub const Qwen27 = struct {
     device: []const u8 = "",
     tensor_units: bool = false,
     profile: disk_identity.Profile = .{ .family = "qwen3_5", .backend = "metal" },
-    /// Context, streams, a pass's prompt rows, verify window, KV pages, K/V growth step, copies and the lone path.
-    words: [8]u64 = @splat(0),
+    /// Context, streams, prompt rows, verify window, KV pages/step, copies, lone path, experts, top_k, moe width.
+    words: [11]u64 = @splat(0),
     /// Non-null when serving drafted Qwen3.8-27B + DFlash2.
     draft: ?DraftFacts = null,
     /// The load's library builds, watched from before the weights load until `bind`.
@@ -181,7 +187,7 @@ fn stopWatching(w: *Witness) ?[32]u8 {
 }
 
 /// The facts the host gives once loaded, given directly for an undrafted path.
-pub fn set(w: *Witness, path: []const u8, kernel_digest: [32]u8, device: []const u8, tensor_units: bool, words: [8]u64) void {
+pub fn set(w: *Witness, path: []const u8, kernel_digest: [32]u8, device: []const u8, tensor_units: bool, words: [11]u64) void {
     w.path = path;
     w.backend.kernels = kernel_digest;
     w.backend.device = device;
@@ -191,7 +197,7 @@ pub fn set(w: *Witness, path: []const u8, kernel_digest: [32]u8, device: []const
 }
 
 /// The facts the host gives once loaded, given directly for the drafted 27B + DFlash2 path.
-pub fn setDrafted(w: *Witness, path: []const u8, kernel_digest: [32]u8, device: []const u8, tensor_units: bool, words: [8]u64, draft: DraftFacts) void {
+pub fn setDrafted(w: *Witness, path: []const u8, kernel_digest: [32]u8, device: []const u8, tensor_units: bool, words: [11]u64, draft: DraftFacts) void {
     set(w, path, kernel_digest, device, tensor_units, words);
     w.backend.draft = draft;
 }
@@ -251,7 +257,7 @@ pub fn bind(w: *Witness, h: anytype) bool {
     if (m.ane != null or m.idle_release != null or m.steer != null or h.mtp != null or h.sn_mtp != null or h.vision != null) return false;
     const name = w.arena.allocator().dupe(u8, std.mem.span(m.device.name())) catch return false;
     const paged = q.decode_round.pagesOn() catch return false;
-    const words = [8]u64{ h.host.info_.context_window, h.runner.slots, h.back.chunk, h.back.window, @intFromBool(paged), h.runner.kv_step orelse 0, @intFromBool(h.back.copies), @intFromBool(h.host.lone != null) };
+    const words = [11]u64{ h.host.info_.context_window, h.runner.slots, h.back.chunk, h.back.window, @intFromBool(paged), h.runner.kv_step orelse 0, @intFromBool(h.back.copies), @intFromBool(h.host.lone != null), @intCast(m.config.experts), @intCast(m.config.top_k), @intCast(m.config.moe_intermediate) };
     if (h.draft) |d| {
         if (!w.has_extra) return false;
         const dm = d.model.dflash() orelse return false;

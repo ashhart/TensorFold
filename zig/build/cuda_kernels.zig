@@ -314,6 +314,47 @@ pub const standalone = [_]Kernel{
     .{ .name = "h3_image_prompt", .flags = &.{"-O3"}, .min_sm = 80 },
 };
 
+/// Exact legacy TFQ units built with `--use_fast_math`; every other CUDA unit stays off fast math.
+pub const fast_math_allowlist = [_][]const u8{ "tfq3", "tfq3_moe", "tfq3_grouped", "tfq4", "tfq5", "tfq6" };
+
+/// Whether `flags` enables nvcc fast-math or non-IEEE sub-flags (`ftz`, `prec-div`, `prec-sqrt`).
+pub fn hasFastMathFlags(flags: []const []const u8) bool {
+    for (flags) |f| {
+        if (std.mem.eql(u8, f, "--use_fast_math") or std.mem.eql(u8, f, "-use_fast_math") or
+            std.mem.eql(u8, f, "--ftz=true") or std.mem.eql(u8, f, "-ftz=true") or
+            std.mem.eql(u8, f, "--prec-div=false") or std.mem.eql(u8, f, "-prec-div=false") or
+            std.mem.eql(u8, f, "--prec-sqrt=false") or std.mem.eql(u8, f, "-prec-sqrt=false"))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Checks `units` carries fast-math flags on exactly `allowlist` (no unexpected, missing or duplicate units).
+pub fn checkFastMathAllowlist(
+    units: []const Kernel,
+    allowlist: []const []const u8,
+) error{ UnexpectedFastMathUnit, MissingFastMathUnit, DuplicateFastMathUnit }!void {
+    var matched: usize = 0;
+    for (units, 0..) |k, i| {
+        if (!hasFastMathFlags(k.flags)) continue;
+        for (allowlist) |allowed| {
+            if (std.mem.eql(u8, k.name, allowed)) break;
+        } else return error.UnexpectedFastMathUnit;
+        for (units[0..i]) |prev| {
+            if (hasFastMathFlags(prev.flags) and std.mem.eql(u8, prev.name, k.name)) return error.DuplicateFastMathUnit;
+        }
+        matched += 1;
+    }
+    for (allowlist, 0..) |allowed, i| {
+        for (allowlist[0..i]) |prev| {
+            if (std.mem.eql(u8, prev, allowed)) return error.DuplicateFastMathUnit;
+        }
+    }
+    if (matched != allowlist.len) return error.MissingFastMathUnit;
+}
+
 /// torch.utils.cpp_extension's own nvcc flags (torch 2.13): C++20 and which half/bf16 operators the headers define.
 pub const torch_flags = [_][]const u8{
     "-D__CUDA_NO_HALF_OPERATORS__",
@@ -371,6 +412,60 @@ test "native_fp units: exactly fp8_experts, qmmf and prompt16 (without the flag 
         } else return error.UnexpectedNativeFpUnit;
     }
     try std.testing.expectEqual(want.len, seen);
+}
+
+test "use_fast_math allowlist: exact 6 TFQ units only; no FP8, BF16, FP16, EXL3, FITQ, Qwen4 or standalone unit" {
+    const want = [_][]const u8{ "tfq3", "tfq3_moe", "tfq3_grouped", "tfq4", "tfq5", "tfq6" };
+    try std.testing.expectEqual(want.len, fast_math_allowlist.len);
+    for (want, fast_math_allowlist) |a, b| try std.testing.expectEqualStrings(a, b);
+    try checkFastMathAllowlist(&kernels, &fast_math_allowlist);
+    try checkFastMathAllowlist(&standalone, &.{});
+    try std.testing.expect(!hasFastMathFlags(&torch_flags));
+    const ieee_units = [_][]const u8{
+        "fp8_experts",      "qmmf",         "prompt16", "experts_bf16",
+        "qwen4_projection", "qwen4_gdn",    "qwen4_hc", "qwen4_ple",
+        "exl3_linear",      "exl3_experts", "fitq_dec", "fitq_pre",
+        "fitq_moe",         "fitq_mix",
+    };
+    for (ieee_units) |name| {
+        const k = for (kernels) |k| {
+            if (std.mem.eql(u8, k.name, name)) break k;
+        } else return error.MissingKernel;
+        try std.testing.expect(!hasFastMathFlags(k.flags));
+    }
+}
+
+test "use_fast_math allowlist: planted controls reject unlisted fast-math, sub-flags, missing and duplicate units" {
+    const ok_units = [_]Kernel{
+        .{ .name = "tfq3", .flags = &.{ "-O3", "--use_fast_math" } },
+        .{ .name = "fp8_experts", .flags = &.{"-O3"} },
+    };
+    try checkFastMathAllowlist(&ok_units, &.{"tfq3"});
+    const bad_flags = [_][]const u8{
+        "--use_fast_math",  "-use_fast_math",  "--ftz=true",        "-ftz=true",
+        "--prec-div=false", "-prec-div=false", "--prec-sqrt=false", "-prec-sqrt=false",
+    };
+    for (bad_flags) |flag| {
+        const planted = [_]Kernel{
+            .{ .name = "tfq3", .flags = &.{ "-O3", "--use_fast_math" } },
+            .{ .name = "qwen4_projection", .flags = &.{ "-O3", flag } },
+        };
+        try std.testing.expectError(error.UnexpectedFastMathUnit, checkFastMathAllowlist(&planted, &.{"tfq3"}));
+    }
+    const dropped = [_]Kernel{
+        .{ .name = "tfq3", .flags = &.{"-O3"} },
+        .{ .name = "fp8_experts", .flags = &.{"-O3"} },
+    };
+    try std.testing.expectError(error.MissingFastMathUnit, checkFastMathAllowlist(&dropped, &.{"tfq3"}));
+    const dup_units = [_]Kernel{
+        .{ .name = "tfq3", .flags = &.{ "-O3", "--use_fast_math" } },
+        .{ .name = "tfq3", .flags = &.{ "-O3", "--use_fast_math" } },
+    };
+    try std.testing.expectError(error.DuplicateFastMathUnit, checkFastMathAllowlist(&dup_units, &.{"tfq3"}));
+    try std.testing.expectError(error.DuplicateFastMathUnit, checkFastMathAllowlist(&ok_units, &.{ "tfq3", "tfq3" }));
+    const on = nativeFp(std.testing.allocator, .{ .name = "fp8_experts", .flags = &.{"-O3"}, .native_fp = true }, true);
+    defer std.testing.allocator.free(on.flags);
+    try std.testing.expect(!hasFastMathFlags(on.flags));
 }
 
 test "catalog: each kernel name once; tfq5 and ck_lane take sm_<n>a on sm_120 and sm_121, plain sm_89" {

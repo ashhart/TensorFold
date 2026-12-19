@@ -31,7 +31,7 @@ fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, layer: u32) !*fixture
     r.layers = try a.alloc(pkg.weights.Layer, 1);
     r.layers[0] = try pkg.weights.loadFrom(a, io, r.device, &pack, &r.c, layer, null);
     r.top = null;
-    r.tables = try pkg.rope.Tables.init(r.device, &r.c, limit);
+    r.tables = try pkg.rope.Tables.init(r.device, &r.c, pkg.rope.tablePositions(limit, &r.c));
     r.s = try pkg.scratch.Scratch.init(r.device, &r.c, limit);
     r.slot = try pkg.kv.Slot.init(a, r.device, &r.c, limit);
     const sizes = [4]usize{ 16 * 4 * r.c.hidden * 2, 16 * 4 * r.c.hidden * 2, 16 * 16, 16 * 16 };

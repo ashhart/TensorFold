@@ -94,7 +94,7 @@ kernel void nc_embed_one(device const uint* ids [[buffer(0)]],
 
   const uint D = a.D, D8 = D >> 3;
   device const uint4* base = reinterpret_cast<device const uint4*>(streams + ulong(r) * 3u * D);
-  float4 m1a[2], m1b[2], m2a[2], m2b[2];
+  float4 m1a[4], m1b[4], m2a[4], m2b[4];
   float ss1 = 0.0f, ss2 = 0.0f;
   uint cnt = 0;
   for (uint d8 = t; d8 < D8; d8 += 256u) {
@@ -172,7 +172,7 @@ kernel void nc_embed_one(device const uint* ids [[buffer(0)]],
   device uint4* base = reinterpret_cast<device uint4*>(streams + ulong(r) * 3u * D);
   device const uint4* upd = reinterpret_cast<device const uint4*>(update + ulong(r) * D);
   device const uint4* ext = reinterpret_cast<device const uint4*>(extra_update + ulong(r) * D);
-  float4 m1a[2], m1b[2], m2a[2], m2b[2];
+  float4 m1a[4], m1b[4], m2a[4], m2b[4];
   float ss1 = 0.0f, ss2 = 0.0f;
   uint cnt = 0;
   for (uint d8 = t; d8 < D8; d8 += 256u) {
@@ -326,6 +326,8 @@ struct TreeBeamArgs {
   uint has_lut;
   float node_prune;
   float stop_thresh;
+  float verify_base_ms;
+  float verify_slope_ms;
 };
 
 [[kernel, max_total_threads_per_threadgroup(32)]] void nc_tree_beam_init(
@@ -465,15 +467,27 @@ struct TreeBeamArgs {
     }
     const uint tmp = ord[i]; ord[i] = ord[best]; ord[best] = tmp;
   }
-  if (M > 11u) {
-    float ev12 = 0.0f;
-    for (uint i = 11u; i < M; ++i) ev12 += st->cands[ord[i]].cum_p;
-    if (ev12 < 0.32f) M = 11u;
-  }
-  if (M > 7u) {
-    float ev8 = 0.0f;
-    for (uint i = 7u; i < M; ++i) ev8 += st->cands[ord[i]].cum_p;
-    if (ev8 < 0.24f) M = 7u;
+  if (a.verify_slope_ms > 0.0f) {
+    float best_rate = 0.0f;
+    uint best_M = 1u;
+    float acc_e = 1.0f;
+    for (uint i = 0u; i < M; ++i) {
+      acc_e += st->cands[ord[i]].cum_p;
+      const float rate = acc_e / (a.verify_base_ms + a.verify_slope_ms * float(i + 1u));
+      if (rate > best_rate) { best_rate = rate; best_M = i + 1u; }
+    }
+    M = best_M;
+  } else {
+    if (M > 11u) {
+      float ev12 = 0.0f;
+      for (uint i = 11u; i < M; ++i) ev12 += st->cands[ord[i]].cum_p;
+      if (ev12 < 0.32f) M = 11u;
+    }
+    if (M > 7u) {
+      float ev8 = 0.0f;
+      for (uint i = 7u; i < M; ++i) ev8 += st->cands[ord[i]].cum_p;
+      if (ev8 < 0.24f) M = 7u;
+    }
   }
   uint ch[16];
   for (uint i = 0u; i < M; ++i) ch[i] = ord[i];
