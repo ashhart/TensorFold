@@ -1,10 +1,20 @@
 import argparse
 from contextlib import contextmanager
-import fcntl
 import json
 import os
 import stat
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
+UNSUPPORTED = "Shared cache pools require fcntl.flock, O_NOFOLLOW and O_NONBLOCK"
+
+
+def supported():
+    return hasattr(fcntl, "flock") and hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_NONBLOCK")
 
 
 def dimensions(unit, units, floor):
@@ -22,6 +32,8 @@ def initialize(root, total, minimum, unit):
     if unit <= 0 or total % unit or minimum % unit:
         raise ValueError("Use whole multiples of the unit for total and minimum MiB")
     size, count, floor = dimensions(unit, total // unit, minimum // unit)
+    if not supported():
+        raise ValueError(UNSUPPORTED)
     root.mkdir(mode=0o700)
     for name in ["demand", *(f"unit-{i}" for i in range(count))]:
         (root / name).touch(mode=0o600, exist_ok=False)
@@ -54,6 +66,8 @@ def _read_bounded(fd, limit):
 
 
 def status(root):
+    if not supported():
+        raise ValueError(UNSUPPORTED)
     root = Path(root)
     info = os.lstat(root)
     if not stat.S_ISDIR(info.st_mode):
