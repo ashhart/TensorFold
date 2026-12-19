@@ -126,12 +126,8 @@ pub fn Io(comptime core: type) type {
                     } else return e;
                     fs.map = try std.json.parseFromSlice(std.json.Value, fs.gpa, text, .{ .allocate = .alloc_always });
                 }
-                const root = fs.map.?.value;
-                if (root != .object) return error.BadIndex;
-                const weights = root.object.get("weight_map") orelse return error.BadIndex;
-                if (weights != .object) return error.BadIndex;
-                const file = weights.object.get(name) orelse return null;
-                if (file != .string) return error.BadIndex;
+                const weights = try @import("checkpoint_config").index.weightMap(fs.map.?.value);
+                const file = weights.get(name) orelse return null;
                 return try std.fs.path.join(a, &.{ fs.dir, file.string });
             }
 
@@ -281,4 +277,61 @@ fn words(bytes: []const u8) []align(1) const u32 {
 
 fn halves(bytes: []const u8) []align(1) const u16 {
     return std.mem.bytesAsSlice(u16, bytes);
+}
+
+test "living shards: writePending refuses shard path traversal in weight_map" {
+    const FakeCore = struct {
+        pub const safetensors = struct {
+            pub const DType = enum { u32, bf16 };
+            pub const File = struct {
+                pub fn open(_: std.mem.Allocator, _: std.Io, _: []const u8) !@This() {
+                    return error.TraversalReachedOpen;
+                }
+                pub fn get(_: *const @This(), _: []const u8) ?Tensor {
+                    return null;
+                }
+                pub fn close(_: *@This(), _: std.Io) void {}
+            };
+            pub const Tensor = struct {
+                bytes: []const u8 = &.{},
+                pub fn dim(_: Tensor, _: usize) usize {
+                    return 0;
+                }
+            };
+        };
+        pub const shard_edit = struct {
+            pub const Replacement = struct { name: []const u8, dtype: safetensors.DType, shape: []const usize, bytes: []const u8 };
+            pub const save_guard = struct {
+                pub fn finish(_: std.Io, _: []const u8) !void {}
+                pub fn begin(_: std.Io, _: []const u8) !void {}
+            };
+            pub fn configIntIn(_: std.mem.Allocator, _: std.Io, _: []const u8, _: ?[]const u8, _: []const u8) !?usize {
+                return null;
+            }
+            pub fn grow(_: std.mem.Allocator, _: std.Io, _: []const u8, _: []const Replacement) !void {}
+            pub fn overwrite(_: std.mem.Allocator, _: std.Io, _: []const u8, _: []const Replacement) !void {}
+            pub fn rewrite(_: std.mem.Allocator, _: std.Io, _: []const u8, _: []const Replacement) !usize {
+                return 0;
+            }
+            pub fn setConfigIn(_: std.mem.Allocator, _: std.Io, _: []const u8, _: ?[]const u8, _: []const struct { []const u8, i64 }) !void {}
+        };
+    };
+    const F = @import("families.zig").qwen3_5;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    var every: family.Layers = .empty;
+    every.set(0);
+    const lay = Layout.fromExperts(64, 64, 1, every);
+    var buf: [64 * 64]f32 = @splat(0);
+    const key = "language_model.model.layers.0.mlp.gate_proj.weight";
+    for ([_][]const u8{ "../victim.safetensors", "/etc/passwd" }) |shard| {
+        const idx = try std.fmt.allocPrint(a, "{{\"weight_map\":{{\"{s}\":\"{s}\"}}}}", .{ key, shard });
+        defer a.free(idx);
+        try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = idx });
+        try std.testing.expectError(error.BadIndex, Io(FakeCore).writePending(a, io, dir, F, lay, &.{0}, 64, &.{ &buf, &buf }, &buf));
+    }
 }
