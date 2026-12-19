@@ -77,7 +77,7 @@ fn encode(queue: mtl.Queue, cache: *const state.Cache, snap_buf: mtl.Buffer, sna
 pub fn save(device: mtl.Device, queue: mtl.Queue, cache: *const state.Cache) !Snap {
     if (cache.pending != null) return error.Inkling2CacheTransaction;
     const size = bytesFor(cache, cache.len);
-    const buf = try device.buffer(@intCast(@max(size, 16)), mtl.ResourceOptions.private);
+    const buf = try device.buffer(@intCast(@max(size, 16)), mtl.ResourceOptions.private_untracked);
     errdefer buf.deinit();
     try encode(queue, cache, buf, null, "save");
     return .{ .buf = buf, .at = cache.len, .bytes = size };

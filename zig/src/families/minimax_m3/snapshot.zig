@@ -45,7 +45,7 @@ pub fn bytes(c: *const cfg.Config, at: usize) u64 {
 /// Copy `cache`'s state at its length into a new snapshot.
 pub fn save(device: mtl.Device, queue: mtl.Queue, c: *const cfg.Config, cache: *const st.Cache) !Snap {
     const n = bytes(c, cache.len);
-    const buf = try device.buffer(@intCast(@max(n, 16)), mtl.ResourceOptions.private);
+    const buf = try device.buffer(@intCast(@max(n, 16)), mtl.ResourceOptions.private_untracked);
     errdefer buf.deinit();
     try copy(queue, c, cache, buf, true);
     if (cache.follow) |f| f.join(f.ctx, buf);
