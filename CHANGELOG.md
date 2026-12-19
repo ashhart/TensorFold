@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web,cli: strip reopened reasoning blocks from quality-suite answers and update `catalog.zig` current quality digest (#9481)
+
 - core(batch_invariance): add strict canonical batch-invariant reductions and SHA-256 cross-batch exactness auditor (#10551)
 
 - core(exact_lm_prune): add bit-exact two-stage Cauchy-Schwarz pruned LM-head foundation (#10550)
