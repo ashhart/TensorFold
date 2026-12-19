@@ -197,7 +197,7 @@ const RequestFake = struct {
 test "shared request starts: only the existing opt-in accepts a snapshot-owned tail; never adopts a partial page" {
     const env = @import("sys").env;
     const name = RequestFake.request_starts_switch;
-    const old = if (@import("core").profile.lookup(name)) |v| try testing.allocator.dupeSentinel(u8, v, 0) else null;
+    const old = if (@import("sys").getenv(name)) |v| try testing.allocator.dupeSentinel(u8, v, 0) else null;
     defer if (old) |v| {
         _ = env.setenv(name, v, 1);
         testing.allocator.free(v);

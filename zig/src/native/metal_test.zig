@@ -27,6 +27,14 @@ test "slide admission: Metal entry points refuse before checkpoint or device acc
             const want = "Kimi: learned states and on-disk prompt states are not implemented";
             try @import("slide_open_test.zig").message(open, f.model_type, want);
             try @import("slide_open_test.zig").message(kimi.open, f.model_type, want);
+        } else if (std.mem.eql(u8, f.model_type, "mistral_large5") or std.mem.eql(u8, f.model_type, "nemochonk")) {
+            const want = "NemoChonk: learned states and on-disk prompt states are not implemented";
+            try @import("slide_open_test.zig").message(open, f.model_type, want);
+            try @import("slide_open_test.zig").message(@import("nemochonk_metal.zig").open, f.model_type, want);
+        } else if (std.mem.eql(u8, f.model_type, "muse_glimmer") or std.mem.eql(u8, f.model_type, "muse_glimmer_text")) {
+            const want = "Muse Glimmer 1.5: learned states and on-disk prompt states are not implemented";
+            try @import("slide_open_test.zig").message(open, f.model_type, want);
+            try @import("slide_open_test.zig").message(@import("muse_glimmer_metal.zig").open, f.model_type, want);
         } else try check(open, "Macs", &.{f.model_type});
     }
     try check(@import("gemma4.zig").open, "Macs", &.{"gemma4"});
