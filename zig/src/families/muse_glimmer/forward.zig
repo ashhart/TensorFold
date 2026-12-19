@@ -122,8 +122,8 @@ pub fn encode(
         });
         sync(e);
 
-        // Attention: tiled prefill for single-slot large batches, split-K FlashDecoding otherwise.
-        const eff_len: u32 = if (is_full) (sc.max_pos + 1) else @min(sc.max_pos + 1, c.sliding_window);
+        // Attention: tiled prefill for single-slot large batches, fixed-split FlashDecoding otherwise
+        // so 16-row speculative verify is 0-ULP bit-exact with 1-row plain decode at every position.
         if (sc.single_slot and rows > 16) {
             k.attnPrefill(e, sc.ref("q"), k_cache, v_cache, sc.ref("mrows"), sc.ref("attn_out"), .{
                 .rows = rows,
@@ -137,14 +137,7 @@ pub fn encode(
                 .sm_scale = sm_scale,
             });
         } else {
-            const splits: u32 = if (rows >= 8 or eff_len <= 128)
-                1
-            else if (eff_len <= 512)
-                4
-            else if (eff_len <= 2048)
-                8
-            else
-                round.max_splits;
+            const splits: u32 = if (is_full) round.max_splits else 4;
             k.attnDecode(
                 e,
                 sc.ref("q"),
