@@ -36,11 +36,11 @@ pub fn main() !void {
         if (l.ffn == .moe) l.ffn.moe.exl3 = null;
     }
     const w: glm.weights.Weights = .{ .gpa = a, .config = c, .share = try glm.shard.Share.of(&c, 0, 1), .layers = &layers };
-    var prompt = try glm.forward.Buffers.init(&d, &w, glm.forward.prefill_rows, true, check.capacity);
+    var prompt = try glm.forward.Buffers.init(&d, &w, glm.forward.prefill_rows, true, check.capacity, .{});
     defer prompt.deinit();
-    var decode = try glm.forward.Buffers.init(&d, &w, glm.forward.window_rows, false, check.capacity);
+    var decode = try glm.forward.Buffers.init(&d, &w, glm.forward.window_rows, false, check.capacity, .{});
     defer decode.deinit();
-    var verify = try glm.forward.Buffers.init(&d, &w, glm.forward.window_rows, false, check.capacity);
+    var verify = try glm.forward.Buffers.init(&d, &w, glm.forward.window_rows, false, check.capacity, .{});
     defer verify.deinit();
     var whole = try glm.forward.State.init(a, &d, &w, check.capacity);
     defer whole.deinit();
