@@ -12,7 +12,7 @@ pub const Rope = struct {
     beta_slow: f64,
     mscale: f64,
     mscale_all_dim: f64,
-    llama4_beta: f64, // Ministral 3's query scale past each original window: 1 + beta * log(1 + floor(p / original))
+    llama4_beta: f64, // Ministral 3 query scale past original window: 1 + beta * log(1 + floor(p / original))
     truncate: bool,
 };
 

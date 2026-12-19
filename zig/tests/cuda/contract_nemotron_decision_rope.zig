@@ -157,7 +157,7 @@ pub const Case = struct {
         try self.rig.s.synchronize();
     }
 
-    /// The kernel's steps on the host: products and the sum each rounded to bf16, then q times its position's scale.
+    /// Kernel steps on host: products and sum each rounded to bf16, then q times its position's scale.
     fn rope(self: *const Case, out: []u16) void {
         const b = common.gm.f32ToBf16;
         const v = common.val;

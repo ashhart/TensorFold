@@ -1,4 +1,4 @@
-// Nemotron 3.5 Decision's glue (families/nemotron_decision/kernels.zig): torch's bf16 rounding over fp32 sums.
+// Nemotron 3.5 Decision's glue (nemotron_decision kernels): torch's bf16 rounding over fp32 sums.
 
 #include <cuda_bf16.h>
 #include <math.h>
@@ -47,7 +47,7 @@ extern "C" __global__ void __launch_bounds__(NT) tf_nd_add_rms(__nv_bfloat16* __
     }
 }
 
-// Block a row, warp a head: q|k|v rotated by the bf16 CS/SN tables at POS (torch's three roundings), q times QS[p].
+// Block a row, warp a head: q|k|v rotated by bf16 CS/SN at POS (torch's three roundings), q times QS[p].
 extern "C" __global__ void __launch_bounds__(NT) tf_nd_rope(const __nv_bfloat16* __restrict__ QKV, const int* __restrict__ POS,
                                                               const __nv_bfloat16* __restrict__ CS, const __nv_bfloat16* __restrict__ SN,
                                                               const __nv_bfloat16* __restrict__ QS, __nv_bfloat16* __restrict__ Q,
@@ -84,7 +84,7 @@ extern "C" __global__ void __launch_bounds__(NT) tf_nd_rope(const __nv_bfloat16*
     }
 }
 
-// Thread a (position, frequency): torch's rotary tables on the device (cosf, sinf, logf), each rounded to bf16 once.
+// Thread a (position, freq): torch's rotary tables on device (cosf, sinf, logf), each rounded to bf16 once.
 extern "C" __global__ void __launch_bounds__(NT) tf_nd_rope_table(const float* __restrict__ INV, __nv_bfloat16* __restrict__ CS,
                                                                     __nv_bfloat16* __restrict__ SN, __nv_bfloat16* __restrict__ QS,
                                                                     int P, int half, float att, float beta, float orig) {
@@ -144,7 +144,7 @@ nd_rows(const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ k
 #include "prefill_attention_rows.cuh"
 }
 
-// Packed segments: SEG[s] = (row0, rows, trunk row0, trunk rows); TILE[b] = (segment, first row); keys trunk ++ own.
+// Packed segments: SEG[s]=(row0, rows, trunk_row0, trunk_rows); TILE[b]=(segment, first_row); keys trunk++own.
 template <int D, int WARPS, int HPC, int NS>
 __global__ void __launch_bounds__(32 * WARPS, 1)
 nd_seg_kernel(const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ kc, const __nv_bfloat16* __restrict__ vc,

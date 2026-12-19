@@ -65,7 +65,7 @@ pub const Kernels = struct {
         try go(k.rope_fn, s, rows, 1, threads, 0, &a);
     }
 
-    /// cos, sin [positions, 2 half] and the query scale [positions] (bf16) from inv [half] (fp32), as torch makes them.
+    /// cos, sin [positions, 2*half] and query scale [positions] (bf16) from inv [half] (fp32), matching torch.
     pub fn ropeTable(k: *const Kernels, s: cuda.Stream, inv: u64, cos: u64, sin: u64, qscale: u64, positions: usize, half: usize, att: f32, beta: f32, original: f32) !void {
         var a: cuda.Args = .{};
         for ([_]u64{ inv, cos, sin, qscale }) |p| a.add(p);
