@@ -1,4 +1,4 @@
-//! TF_KV_SHARE: GLM's side of the shared prompt store (native/cuda_prompt_pages.zig) over rank 0's KV pages.
+//! TF_KV_SHARE: GLM's side of the shared prompt store (native/prompt_pages.zig) over rank 0's KV pages.
 const std = @import("std");
 const kp = @import("core").kv_prompts;
 const kv = @import("core").kv_pool;
