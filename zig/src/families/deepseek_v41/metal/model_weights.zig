@@ -88,6 +88,7 @@ pub const Model = struct {
             if (l.tfq6) |t| try bufs.appendSlice(a, &.{ t.shard_buf, t.desc_buf });
         }
         try bufs.append(a, top.arena);
+        if (top.head_lbf11) |hl| try bufs.appendSlice(a, &.{ hl.data, hl.esc, hl.row_esc });
         var weights_bytes: u64 = 0;
         for (bufs.items) |b| weights_bytes += @as(u64, b.length());
         const effective = if (limit) |l| l else safeResidencyLimit(device.maxWorkingSet(), mtl.ResidencySet.totalRam(), weights_bytes);
@@ -119,7 +120,7 @@ pub const Model = struct {
 
     pub fn report(m: *const Model) Report {
         const s = m.map.stats;
-        var arena: u64 = m.top.arena.length();
+        var arena: u64 = m.top.arena.length() + (if (m.top.head_lbf11) |hl| hl.data.length() + hl.esc.length() + hl.row_esc.length() else 0);
         var tfq_shards: u32 = 0;
         var tfq_bytes: u64 = 0;
         for (m.layers) |l| {
