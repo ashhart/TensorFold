@@ -27,4 +27,3 @@ test "NemoChonk env: MTP is checked on Metal and CUDA; graphs/shortlist CUDA onl
     try t.expect(try e.refusal(t.allocator, Fixture{ .name = "TF_NEMOCHONK_GRAPHS", .raw = "0" }, .{ .metal = true }) == null);
     try e.checkScope(.metal, Fixture{ .name = "TF_NEMOCHONK_PRIVATE_EXPERTS", .raw = "1" });
 }
-
