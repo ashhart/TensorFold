@@ -312,3 +312,34 @@ test "queue epoch: lastBuffer names the buffer a copy went into, open or just co
     try s.drain();
     try T.expect(s.lastBuffer() == null);
 }
+
+test "queue epoch: the encode cap commits a full buffer and reopens, keeping queue order" {
+    Fake.reset();
+    var s = Session.init(a, .{});
+    defer s.deinit() catch unreachable;
+    try s.begin();
+    for (0..Session.encode_cap) |_| _ = try s.encoder();
+    try T.expectEqual(@as(usize, 1), Fake.st.made);
+    _ = try s.encoder(); // encode_cap + 1 rolls the open buffer and serves a fresh one
+    try T.expectEqual(@as(usize, 2), Fake.st.made);
+    try T.expectEqual(@as(usize, 1), s.pending.items.len);
+    Fake.st.done[0] = true;
+    for (0..Session.encode_cap) |_| _ = try s.encoder();
+    _ = try s.encoder(); // the second roll retires the first buffer in its poll
+    try T.expectEqual(@as(usize, 3), Fake.st.made);
+    try T.expectEqual(@as(usize, 0), Fake.st.refs[0]);
+    try T.expectEqual(@as(usize, 1), s.pending.items.len);
+    try s.submit();
+    try T.expectEqual(@as(usize, 2), s.pending.items.len);
+    try T.expectEqual(@as(usize, 0), s.encodes);
+    try s.drain();
+    try T.expectEqual(@as(usize, 0), Fake.st.refs[1]);
+    try T.expectEqual(@as(usize, 0), Fake.st.refs[2]);
+    try T.expectEqual(@as(usize, 0), Fake.st.pools);
+    try s.begin();
+    for (0..7) |_| _ = try s.encoder();
+    try T.expectEqual(@as(usize, 7), s.encodes);
+    s.discard();
+    try T.expectEqual(@as(usize, 0), s.encodes);
+    try s.drain();
+}
