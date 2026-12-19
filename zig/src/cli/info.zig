@@ -121,6 +121,8 @@ pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.
         }
     } else if (@import("info_tfq.zig").hasSplitShards(io, dir)) {
         try out.writeAll("format: TFQ\n");
+    } else if (std.mem.eql(u8, model_type, "glm5_next") and @import("info_tfq.zig").hasTfq3(io, dir)) {
+        try out.writeAll("format: TFQ3\n");
     } else {
         try out.print("format: full precision\n", .{});
     }
