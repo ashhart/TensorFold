@@ -133,6 +133,48 @@ class GLMGenerationTest(unittest.TestCase):
         self.assertEqual(sum(line.startswith('    moeDown("moe_down_') for line in committed_lines), 3)
         self.assertFalse(any('.key = "moe_gateup_' in line or '.key = "moe_down_' in line for line in committed_lines))
 
+    def test_gemv_templates_unify_gemv_t_and_gemv_scores_tilings(self):
+        inp = [Arg("X", "bfloat16", 64, 2), Arg("M", "bfloat16", 64, 2)]
+        out = [Arg("OUT", "bfloat16", 64, 2)]
+        body = "  OUT[0] = X[0];\n"
+        gt1 = glm.Spec("gemv_t_igate", "tf_glm5_gemv_t_rows_x", body, inp, out,
+                       template=[("T", "bfloat16"), ("BM", 1), ("BN", 2), ("SM", 8), ("SN", 4), ("TM", 4), ("TN", 4)],
+                       shares="gemv_t")
+        gt2 = glm.Spec("gemv_t_values", "tf_glm5_gemv_t_rows_x", body, inp, out,
+                       template=[("T", "bfloat16"), ("BM", 1), ("BN", 4), ("SM", 8), ("SN", 4), ("TM", 4), ("TN", 4)],
+                       shares="gemv_t")
+        gt_fn1, gt_t1 = glm.rendered(gt1)
+        gt_fn2, gt_t2 = glm.rendered(gt2)
+        gt_tpl = glm.gemv_t_template(gt_t1)
+        self.assertEqual(gt_tpl, glm.gemv_t_template(gt_t2))
+        self.assertTrue(gt_tpl.startswith(glm.GEMV_T_HEADER))
+        self.assertIn("[[kernel]] void tf_glm5_gemv_t_rows(", gt_tpl)
+        self.assertEqual(
+            glm.gemv_t_instantiation(gt2, gt_fn2),
+            f'gemvT("gemv_t_values", "{gt_fn2}", "<bfloat16_t, 1, 4, 8, 4, 4, 4>")',
+        )
+
+        gs1 = glm.Spec("gemv_scores_lt4", "tf_glm5_gemv_rows_y", body, inp, out,
+                       template=[("T", "bfloat16"), ("BM", 1), ("BN", 8), ("SM", 1), ("SN", 32), ("TM", 1), ("TN", 4)],
+                       shares="gemv_scores")
+        gs2 = glm.Spec("gemv_scores", "tf_glm5_gemv_rows_y", body, inp, out,
+                       template=[("T", "bfloat16"), ("BM", 4), ("BN", 1), ("SM", 1), ("SN", 32), ("TM", 4), ("TN", 4)],
+                       shares="gemv_scores")
+        gs_fn1, gs_t1 = glm.rendered(gs1)
+        gs_fn2, gs_t2 = glm.rendered(gs2)
+        gs_tpl = glm.gemv_scores_template(gs_t1)
+        self.assertEqual(gs_tpl, glm.gemv_scores_template(gs_t2))
+        self.assertTrue(gs_tpl.startswith(glm.GEMV_SCORES_HEADER))
+        self.assertIn("[[kernel]] void tf_glm5_gemv_rows(", gs_tpl)
+        self.assertEqual(
+            glm.gemv_scores_instantiation(gs2, gs_fn2),
+            f'gemvScores("gemv_scores", "{gs_fn2}", "<bfloat16_t, 4, 1, 1, 32, 4, 4>")',
+        )
+        committed_lines = glm.NAMES.read_text().splitlines()
+        self.assertEqual(sum(line.startswith('    gemvT("gemv_t_') for line in committed_lines), 2)
+        self.assertEqual(sum(line.startswith('    gemvScores("gemv_scores') for line in committed_lines), 3)
+        self.assertFalse(any('.key = "gemv_' in line for line in committed_lines))
+
 
 class PrefillGenerationTest(unittest.TestCase):
     def text(self, header, threads=128):
