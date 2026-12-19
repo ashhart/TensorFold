@@ -140,7 +140,16 @@ const cases = [_]Case{
     .{ .style = .minimax, .ok = true, .what = "minimax after text", .reply = "Let me check.\n" ++ mm("lookup", mp("q", "hi") ++ mp("n", "2")) },
     .{ .style = .minimax, .ok = true, .what = "minimax free names", .reply = mm("now", mp("tz", "UTC") ++ mp("extra", "1")) },
     .{ .style = .minimax, .ok = false, .what = "minimax missing n", .reply = mm("lookup", mp("q", "hi")) },
+    .{ .style = .mistral, .ok = true, .what = "mistral now tz", .reply = mistral("now", "{\"tz\": \"UTC\"}") },
+    .{ .style = .mistral, .ok = true, .what = "mistral after text", .reply = "Let me check.\n" ++ mistral("lookup", "{\"q\": \"hi\", \"n\": 2}") },
+    .{ .style = .mistral, .ok = true, .what = "mistral nested", .reply = mistral("now", "{\"tz\": \"UTC\", \"opts\": " ++ nested ++ "}") },
+    .{ .style = .mistral, .ok = false, .what = "mistral n as text", .reply = mistral("lookup", "{\"q\": \"hi\", \"n\": \"two\"}") },
+    .{ .style = .mistral, .ok = false, .what = "mistral extra", .reply = mistral("lookup", "{\"q\": \"hi\", \"n\": 2, \"x\": 1}") },
+    .{ .style = .mistral, .ok = false, .what = "mistral no n", .reply = mistral("lookup", "{\"q\": \"hi\"}") },
 };
+fn mistral(comptime name: []const u8, comptime args: []const u8) []const u8 {
+    return "[TOOL_CALLS]" ++ name ++ "[ARGS]" ++ args;
+}
 fn mm(comptime name: []const u8, comptime params: []const u8) []const u8 {
     return "]<]minimax[>[<tool_call>\n" ++ "]<]minimax[>[<invoke name=\"" ++ name ++ "\">" ++ params ++ "]<]minimax[>[</invoke>\n" ++ "]<]minimax[>[</tool_call>";
 }
