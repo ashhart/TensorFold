@@ -76,4 +76,5 @@ test {
     _ = @import("loop_guard.zig");
     _ = @import("tool_mistral.zig");
     _ = @import("mistral5_test.zig");
+    _ = @import("lbf11_shortlist_test.zig");
 }

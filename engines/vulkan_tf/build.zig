@@ -336,6 +336,20 @@ pub fn build(b: *std.Build) void {
     const audit_run = b.addRunArtifact(b.addTest(.{ .root_module = audit_mod, .filters = &.{"audit safety:"} }));
     b.step("test-audit-safety-host", "Verify vulkan_tf DMA lifetime, partial-init cleanup, bounds, and cache-flush guards without a GPU").dependOn(&audit_run.step);
     test_step.dependOn(&audit_run.step);
+
+    const lbf11_dbg = b.createModule(.{
+        .root_source_file = b.path("src/lbf11_shortlist_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lbf11_safe = b.createModule(.{
+        .root_source_file = b.path("src/lbf11_shortlist_test.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    });
+    const lbf11_step = b.step("test-lbf11-shortlist-host", "Bit-exact LBF11 BF16 weight codec and Higham-certified ASCII_32K shortlist (Debug and ReleaseSafe)");
+    lbf11_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lbf11_dbg })).step);
+    lbf11_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lbf11_safe })).step);
 }
 
 fn linkPlatformLibs(mod: *std.Build.Module, os_tag: std.Target.Os.Tag) void {
