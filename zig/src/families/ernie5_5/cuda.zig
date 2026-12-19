@@ -6,6 +6,7 @@ pub const load = @import("load.zig");
 pub const pack = @import("pack.zig");
 pub const state = @import("state.zig");
 pub const hca_rows = @import("hca_rows.zig");
+pub const hca_local = @import("hca_local.zig");
 pub const weights = @import("weights.zig");
 pub const forward = @import("forward.zig");
 pub const model = @import("model.zig");
@@ -25,6 +26,7 @@ pub const dspark_cuda = @import("cuda_dspark.zig");
 
 test {
     _ = @import("backend.zig");
+    _ = hca_local;
     _ = @import("load_test.zig");
     _ = @import("pack_test.zig");
     _ = @import("work_rows_test.zig");

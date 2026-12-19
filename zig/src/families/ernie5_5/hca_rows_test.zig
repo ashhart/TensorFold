@@ -59,7 +59,7 @@ fn checkChunk(store: state.Store, p0: usize, n: usize) !void {
 test "HCA rows: sequential chunks, wrapped windows, compression and page boundaries" {
     const store: state.Store = .{ .positions = 40960, .chunk = 2048 };
     var pos: usize = 0;
-    for ([_]usize{ 2048, 2048, 2048, 1856, 1280, 1024, 1023, 9, 1 }) |n| {
+    for ([_]usize{ 2048, 2048, 2048, 1856, 1280, 1024, 832, 256, 10, 1023, 9, 1 }) |n| {
         try checkChunk(store, pos, n);
         pos += n;
     }
@@ -90,4 +90,9 @@ test "HCA rows: reject shifted row, alias, whole-batch stride and mismatched exc
     try t.expectError(error.InvalidRows, mismatch.validate(2048, 448, 1));
     try t.expectError(error.InvalidRows, rows.plan(0, 448, 1));
     try t.expectError(error.InvalidRows, rows.plan(2048, 448, 2));
+    const left = try rows.plan(2048, 448, 0);
+    var asymmetric = good;
+    asymmetric.local = false;
+    try t.expectError(error.InvalidRows, asymmetric.validate(2048, 448, 1));
+    try t.expect(left.transfers().len != asymmetric.transfers().len);
 }
