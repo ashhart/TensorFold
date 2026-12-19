@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 CUDA: add opt-in `TF_QWEN4_AGG_PREFILL=1` cross-session aggregate prefill scheduling with streamed drafter taps, minimal LM-head windows, and solo byte-parity host tests (#10474).
+
 - tools: enforce pre-parse JSON depth, finite-float, unique-key, URL, and atomic-write guards in `bench_cache_agents.py` (#9891)
 
 - tools: enforce pre-parse JSON depth, finite-number, boolean, and drafter-counter guards in `cuda_prefill_ledger.py` (#9556)
