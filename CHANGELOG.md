@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 XPU: add prompt projections, routed experts, loop/weights/state, DSpark kernels, and image tower under the kernel contract (#10540, carries #8471, #8472, #8473, #8474, thanks @Mirrdhyn)
+
 - core(sampled_block_verify): exact FP64 sampled block and multi-branch speculative verifier (#10585, refs #7697)
 
 - core(auto_serve_tuner): add closed-loop pure-integer zero-flag serving self-tuner with A-B-B-A hysteresis and OOM rails (#10584)
