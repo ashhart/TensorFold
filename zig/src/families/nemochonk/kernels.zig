@@ -133,9 +133,9 @@ pub const Kernels = struct {
         inline for (refs, 0..) |r, idx| e.setBuffer(r.buf, r.off, idx);
     }
 
-    /// Exact native BF16 dense projection: NAX direct (128x128 / 64x64 / 16x64 tree) or roofline uint4 GEMV.
+    /// Exact native BF16 dense projection: NAX direct (128x128 / 64x64) or 0-ULP uint4/LBF11 GEMV for rows <= 16.
     pub fn denseWv(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, y: Ref, out_f32: bool, a: DenseArgs, xp_wv: ?Ref) void {
-        if (a.rows <= 8 or (a.rows <= 12 and a.N > 12288) or (a.rows <= 16 and (a.N >= 65536 or w.raw_freed))) if (w.lbf11) |lw| {
+        if (a.rows <= 16) if (w.lbf11) |lw| {
             k.lbf11.dense(e, x, lw, y, out_f32, a.K, a.N, a.rows, a.x_stride, a.y_stride, a.clamp_scale, xp_wv);
             return;
         };
@@ -165,21 +165,12 @@ pub const Kernels = struct {
                     return;
                 }
             } else if (a.rows >= 6) {
-                if (a.N <= 12288 or a.rows <= 8) {
-                    const ti: usize = if (a.rows <= 8) 0 else if (a.rows <= 12) 1 else 2;
-                    e.setPipeline(if (out_f32) k.bf16_u4_tree_f32[ti] else k.bf16_u4_tree_bf16[ti]);
-                    bind(e, .{ x, w.w, y });
-                    e.setValue(a, 3);
-                    e.dispatchGroups(mtl.Size.of((a.N + 3) / 4, 1, 1), mtl.Size.of(128, 1, 1));
-                    return;
-                }
-                if (if (out_f32) k.bf16_nax_tree_f32 else k.bf16_nax_tree_bf16) |p| {
-                    e.setPipeline(p);
-                    bind(e, .{ x, w.w, y });
-                    e.setValue(a, 3);
-                    e.dispatchGroups(mtl.Size.of((a.N + 63) / 64, (a.rows + 15) / 16, 1), mtl.Size.of(128, 1, 1));
-                    return;
-                }
+                const ti: usize = if (a.rows <= 8) 0 else if (a.rows <= 12) 1 else 2;
+                e.setPipeline(if (out_f32) k.bf16_u4_tree_f32[ti] else k.bf16_u4_tree_bf16[ti]);
+                bind(e, .{ x, w.w, y });
+                e.setValue(a, 3);
+                e.dispatchGroups(mtl.Size.of((a.N + 3) / 4, 1, 1), mtl.Size.of(128, 1, 1));
+                return;
             }
         }
         const rb: usize = if (a.rows <= 1) 0 else @min(a.rows, 5) - 1;

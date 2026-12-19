@@ -228,6 +228,7 @@ pub const Pipelines = struct {
         clamp_scale: f32,
         xp_wv: ?Ref,
     ) void {
+        _ = xp_wv;
         const a = Lbf11Args{
             .K = K,
             .N = N,
@@ -238,18 +239,6 @@ pub const Pipelines = struct {
             .e_base = lw.e_base,
             .base_pair = lw.base_pair,
         };
-        if (rows >= 9 and rows <= 16) {
-            if (xp_wv) |xp| {
-                const ti: usize = if (rows <= 12) 0 else 1;
-                p.xpackWave(e, x, xp, a);
-                if (e.dispatchType() == .concurrent) e.barrier();
-                e.setPipeline(if (out_f32) p.tree_wv_f32[ti] else p.tree_wv_bf16[ti]);
-                bind5(e, xp, lw.data, lw.esc, lw.row_esc, y);
-                e.setValue(a, 5);
-                e.dispatchGroups(mtl.Size.of((N + 3) / 4, 1, 1), mtl.Size.of(128, 1, 1));
-                return;
-            }
-        }
         const idx = rbIndex(rows);
         e.setPipeline(if (out_f32) p.gemv_f32[idx] else p.gemv_bf16[idx]);
         bind5(e, x, lw.data, lw.esc, lw.row_esc, y);
@@ -308,28 +297,13 @@ pub const Pipelines = struct {
             .base_pair = lw.base_pair,
         };
         const nparts: u32 = if (V >= 131072) 4096 else 1024;
-        if (rows >= 9 and rows <= 12) {
+        if (rows >= 9 and rows <= 16) {
             if (xp_wv) |xp| {
+                const ti: usize = if (rows <= 12) 0 else 1;
                 p.xpackWave(e, x, xp, a);
                 if (e.dispatchType() == .concurrent) e.barrier();
-                e.setPipeline(p.lmhead_wv[0]);
+                e.setPipeline(p.lmhead_wv[ti]);
                 bind5(e, xp, lw.data, lw.esc, lw.row_esc, parts);
-                e.setValue(a, 5);
-                e.setValue(sa, 6);
-                e.dispatchGroups(mtl.Size.of(nparts, 1, 1), mtl.Size.of(128, 1, 1));
-                if (e.dispatchType() == .concurrent) e.barrier();
-                e.setPipeline(join_n);
-                e.setBuffer(parts.buf, parts.off, 0);
-                e.setBuffer(out.buf, out.off, 1);
-                e.setValue(nparts, 2);
-                e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
-                return;
-            }
-        }
-        if (rows >= 13 and rows <= 16) {
-            if (p.lmh_nax16) |pl| {
-                e.setPipeline(pl);
-                bind5(e, x, lw.data, lw.esc, lw.row_esc, parts);
                 e.setValue(a, 5);
                 e.setValue(sa, 6);
                 e.dispatchGroups(mtl.Size.of(nparts, 1, 1), mtl.Size.of(128, 1, 1));
