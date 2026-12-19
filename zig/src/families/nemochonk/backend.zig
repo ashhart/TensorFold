@@ -341,8 +341,8 @@ pub const Metal = struct {
         .keep = prefill_mod.keep,
         .draft = tree_mod.draft,
         .tree = tree_mod.treeFn,
-        .held = held,
-        .release = release,
+        .held = prefill_mod.held,
+        .release = prefill_mod.release,
     };
 
     pub fn backend(m: *Metal) be.Backend {
@@ -589,24 +589,5 @@ pub const Metal = struct {
             }
             prefill_mod.windowPosition(&m.state, sl, rec.*, @intCast(o.sampled.len));
         }
-    }
-
-    fn held(ptr: *anyopaque, s: *lanes.Stream, out: []u32) !void {
-        const m = fromPtr(ptr);
-        try m.finishPendingDraft();
-        const slot = try m.find(s);
-        if (out.len > m.slots[slot].held_count) return error.TooFewDrafts;
-        @memcpy(out, m.slots[slot].held[0..out.len]);
-    }
-
-    fn release(ptr: *anyopaque, s: *lanes.Stream) void {
-        const m = fromPtr(ptr);
-        defer if (m.on_release) |cb| cb.func(cb.ctx, s);
-        m.finishPendingDraft() catch {};
-        m.flushPendingCommit() catch {};
-        const slot = m.find(s) catch return;
-        if (m.taps) |*ts| ts.clearSlot(slot);
-        m.state.reset(slot);
-        prefill_mod.resetSlot(&m.slots[slot], null);
     }
 };
