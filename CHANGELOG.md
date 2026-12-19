@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- inkling2(metal): wire --no-drafts to SuffixLookup copy drafting, keep DSpark copy_first with copy_match=12, and add copy parity tests (#10498, carries #5023, thanks @gilby)
+
 - Add pure-integer `reasoning_effort="auto"` budget estimator, NLL convergence monitor, and two-stage soft thinking landing under `core/reasoning_auto` (#10532, refs #7696)
 
 - core(lsc_context): add standalone byte-exact hysteretic round-boundary KV trimming, canonical tool JSON serialization, assistant byte seals, and frozen per-session UTC timestamps (#10528, refs #10491)
