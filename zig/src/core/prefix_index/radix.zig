@@ -274,6 +274,8 @@ pub const PrefixIndex = struct {
 
         // Release never advances the clock, so its rank scratch can hold one slot per verified depth.
         const slots = self.staging.rank_scratch;
+        // Verified depths map to distinct entries absent a digest fixpoint, so the count must fit the scratch.
+        if (block_count > slots.len) return error.InvalidBlockCount;
         const width: usize = @as(usize, self.block_tokens);
         var scratch_acct = MatchAccounting{};
         var prev = block_hash.zero_digest;
