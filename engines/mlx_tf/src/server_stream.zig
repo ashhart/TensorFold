@@ -104,7 +104,7 @@ pub const Methods = struct {
                     .temperature = getJsonF32(so, "temperature", default_temp),
                     .top_p = getJsonF32(so, "top_p", 1.0),
                     .top_k = shape.getJsonU32(so, "top_k", 0),
-                    .min_p = getJsonF32(so, "min_p", 0.0),
+                    .min_p = @import("config_mistral5.zig").resolveMinP(if (self.model) |m| m.c.arch else null, so),
                     .seed = @intCast(getJsonUsize(so, "seed", 42 + i)),
                 },
             };

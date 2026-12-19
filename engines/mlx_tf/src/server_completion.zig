@@ -100,7 +100,7 @@ pub const Methods = struct {
             .temperature = getJsonF32(obj, "temperature", 0.0),
             .top_p = getJsonF32(obj, "top_p", 1.0),
             .top_k = shape.getJsonU32(obj, "top_k", 0),
-            .min_p = getJsonF32(obj, "min_p", 0.0),
+            .min_p = @import("config_mistral5.zig").resolveMinP(if (self.model) |m| m.c.arch else null, obj),
             .seed = @intCast(getJsonUsize(obj, "seed", 42)),
             .repetition_penalty = if (rep_pen > 0.0) rep_pen else 1.0,
             .frequency_penalty = freq_pen,
@@ -156,6 +156,9 @@ pub const Methods = struct {
                     var tool_call_id: []const u8 = "";
                     if (mo.get("tool_call_id")) |tcv| {
                         if (tcv == .string) tool_call_id = tcv.string;
+                    }
+                    if (std.mem.eql(u8, role, "assistant") and (self.tok.chat_style == .mistral5 or self.tok.chat_style == .mistral)) {
+                        if (try tool_mistral.formatAssistantMessageWithToolCalls(self.a, &tmp_strs, content, mo.get("tool_calls"))) |with_tc| content = with_tc;
                     }
                     msgs[i] = .{ .role = role, .content = content, .tool_call_id = tool_call_id };
                 }

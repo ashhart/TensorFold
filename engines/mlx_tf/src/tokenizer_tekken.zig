@@ -44,15 +44,18 @@ pub fn loadTekkenJson(a: std.mem.Allocator, raw: []const u8) !Tokenizer {
     const root = parsed.value.object;
     const cfg_obj = if (root.get("config")) |cv| (if (cv == .object) cv.object else null) else null;
     const num_special: usize = if (cfg_obj) |co| blk: {
-        if (co.get("default_num_special_tokens")) |v| if (v == .integer and v.integer > 0) {
+        if (co.get("default_num_special_tokens")) |v| {
+            if (v != .integer or v.integer <= 0) return error.InvalidTokenizer;
             break :blk std.math.cast(usize, v.integer) orelse return error.InvalidTokenizer;
-        };
+        }
         break :blk 1000;
     } else 1000;
+    if (num_special > Tokenizer.max_vocab_entries) return error.InvalidTokenizer;
     var vocab_size: usize = if (cfg_obj) |co| blk: {
-        if (co.get("default_vocab_size")) |v| if (v == .integer and v.integer > 0) {
+        if (co.get("default_vocab_size")) |v| {
+            if (v != .integer or v.integer <= 0) return error.InvalidTokenizer;
             break :blk std.math.cast(usize, v.integer) orelse return error.InvalidTokenizer;
-        };
+        }
         break :blk 131072;
     } else 131072;
     if (root.get("vocab")) |vv| if (vv == .array) {
