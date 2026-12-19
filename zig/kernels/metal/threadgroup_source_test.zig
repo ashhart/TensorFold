@@ -249,3 +249,17 @@ test "Inkling 2 EXL3 shares runtime_conv and collapses register EXL3 epilogues" 
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, ex.experts_exl3_pre_m5, "inline void exl3_epi_reg_rot_in("));
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(std.testing.io, "zig/kernels/metal/inkling2_exl3/experts_exl3_prefill_epi_fast.metal", .{}));
 }
+
+test "Gemma 4 fused lane projection folds into core without duplicate file" {
+    const core_lane = @embedFile("core/lane_projection.metal");
+    for ([_][]const u8{
+        "#ifdef TF_FUSED",
+        "#ifdef TF_EPILOGUE",
+        "#ifndef TF_TPT",
+        "#if TF_INLINE_SUMS",
+        "#if TF_ROW_BLOCKS",
+    }) |tok| {
+        try std.testing.expect(std.mem.indexOf(u8, core_lane, tok) != null);
+    }
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(std.testing.io, "zig/kernels/metal/gemma4/lane_projection.metal", .{}));
+}
