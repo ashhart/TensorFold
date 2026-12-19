@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fix changed-image prefix-cache checks in `tools/image_cache_turns.py` to prime image A before checking image B (Carries #10743) (#10753)
+
 - Update the NemoChonk Nano recipe with native Metal serving instructions (Carries #10744) (#10752)
 
 ## 1.4.7
