@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(metal): add Metal 4 roofline primitives, checked Private|untracked arena, and safe untracked buffers (#10660)
+
 - deepseek_v41(metal): gate TFQ MoE prefill NAX pipelines on device.tensorUnits() for M1-M4 Macs (#10672)
 
 - Myelin Day-0 (Metal): add universal Day-0 auto-onboarding engine with hybrid GatedDeltaNet/MoE/quantized support, live 0-ULP GPU kernel autotuning with per-chip `.myelin` caches, and `tensorfold serve` auto-pull with `--no-pull` opt-out (#10641)
