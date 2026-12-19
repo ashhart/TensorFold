@@ -186,7 +186,7 @@ pub fn main(init: std.process.Init) !void {
     var drafter: ?*mg.dflash2.Drafter = null;
     if (draft_dir) |dd| {
         const ring_size = mg.state.State.ringSizeFor(model.c, mg.backend.gpu_rows);
-        drafter = try mg.dflash2.Drafter.init(a, io, dev, q, lib, model.c, model.lm_head, dd, 1, mg.backend.gpu_rows, ring_size);
+        drafter = try mg.dflash2.Drafter.init(a, io, dev, q, lib, model.c, model.lm_head, dd, 2, mg.backend.gpu_rows, ring_size);
     }
     defer if (drafter) |dr| dr.deinit();
 
@@ -197,7 +197,7 @@ pub fn main(init: std.process.Init) !void {
     defer src_bufs.deinit(a);
     try shards.buffers(&src_bufs, a);
 
-    const be = try mg.backend.Metal.init(a, &model, drafter, null, dev, q, &k, 1, 16384, src_bufs.items);
+    const be = try mg.backend.Metal.init(a, &model, drafter, null, dev, q, &k, 2, 16384, src_bufs.items);
     defer be.deinit();
 
     std.debug.print("Loaded {s} in {d:.1} ms (mapped {d:.2} GiB, {d} layers, drafter={s})\n", .{
@@ -209,6 +209,97 @@ pub fn main(init: std.process.Init) !void {
     });
 
     const prompt = [_]u32{ 200000, 200022, 1556, 200023, 3668, 373, 220, 30, 584, 220, 30, 43, 37081, 517, 1910, 290, 1416, 26, 200008, 200022, 140680 };
+
+    // 0. Kernel-level exactness check: 64x64 & 128x128 NAX prefill (dense & fused gu_swiglu) vs ks8 reference on rows=130.
+    if (k.nax_ks8_n16_bf16 != null and k.nax_64_bf16 != null and k.nax_128x128_bf16 != null and
+        k.nax_ks8_n16_gu_swiglu != null and k.nax_64x64_gu_swiglu != null and k.nax_128x128_gu_swiglu != null)
+    {
+        const sc = &be.scratch;
+        const lay0 = &model.layers[0];
+        const H = model.c.hidden;
+        const I = model.c.intermediate;
+        const R: u32 = 130;
+        const x_u16 = sc.x.slice(u16, @as(usize, R) * H);
+        for (x_u16, 0..) |*dst, idx| {
+            const f: f32 = @as(f32, @floatFromInt(@as(i32, @intCast(idx % 97)) - 48)) * 0.02;
+            dst.* = @truncate(@as(u32, @bitCast(f)) >> 16);
+        }
+        const runOne = struct {
+            fn dense(q_in: mtl.Queue, p: mtl.Pipeline, x_r: mg.kernels.Ref, w_r: mg.kernels.Ref, y_r: mg.kernels.Ref, da: mg.kernels.DenseArgs, g: mtl.Size, tg: mtl.Size) void {
+                const pl = mtl.objc.Pool.push();
+                defer pl.pop();
+                const cb = q_in.commandBufferUnretained();
+                const e = cb.compute(.serial);
+                e.setPipeline(p);
+                e.setBuffer(x_r.buf, x_r.off, 0);
+                e.setBuffer(w_r.buf, w_r.off, 1);
+                e.setBuffer(y_r.buf, y_r.off, 2);
+                e.setValue(da, 3);
+                e.dispatchGroups(g, tg);
+                e.end();
+                cb.commit();
+                cb.wait();
+            }
+            fn gu(q_in: mtl.Queue, p: mtl.Pipeline, x_r: mg.kernels.Ref, wg_r: mg.kernels.Ref, wu_r: mg.kernels.Ref, act_r: mg.kernels.Ref, da: mg.kernels.DenseArgs, g: mtl.Size, tg: mtl.Size) void {
+                const pl = mtl.objc.Pool.push();
+                defer pl.pop();
+                const cb = q_in.commandBufferUnretained();
+                const e = cb.compute(.serial);
+                e.setPipeline(p);
+                e.setBuffer(x_r.buf, x_r.off, 0);
+                e.setBuffer(wg_r.buf, wg_r.off, 1);
+                e.setBuffer(wu_r.buf, wu_r.off, 2);
+                e.setBuffer(act_r.buf, act_r.off, 3);
+                e.setValue(da, 4);
+                e.dispatchGroups(g, tg);
+                e.end();
+                cb.commit();
+                cb.wait();
+            }
+            fn maxDiff(ref: []const u16, got: []const u16) f32 {
+                var md: f32 = 0;
+                for (ref, got) |a_u, b_u| {
+                    const d = @abs(bf16ToF32(a_u) - bf16ToF32(b_u));
+                    if (d > md) md = d;
+                }
+                return md;
+            }
+        };
+        const da_o = mg.kernels.DenseArgs{ .K = H, .N = model.c.qDim(), .rows = R, .x_stride = H, .y_stride = model.c.qDim() };
+        const Q = model.c.qDim();
+        runOne.dense(q, k.nax_ks8_n16_bf16.?, sc.ref("x"), lay0.q_proj, sc.ref("q"), da_o, mtl.Size.of(Q / 16, (R + 15) / 16, 1), mtl.Size.of(256, 1, 1));
+        runOne.dense(q, k.nax_64_bf16.?, sc.ref("x"), lay0.q_proj, sc.ref("g"), da_o, mtl.Size.of((Q + 63) / 64, (R + 63) / 64, 1), mtl.Size.of(128, 1, 1));
+        runOne.dense(q, k.nax_128x128_bf16.?, sc.ref("x"), lay0.q_proj, sc.ref("attn_out"), da_o, mtl.Size.of((Q + 127) / 128, (R + 127) / 128, 1), mtl.Size.of(256, 1, 1));
+        const q_ref = sc.q.slice(u16, @as(usize, R) * Q);
+        const q_64 = sc.g.slice(u16, @as(usize, R) * Q);
+        const q_128 = sc.attn_out.slice(u16, @as(usize, R) * Q);
+        const d_64 = runOne.maxDiff(q_ref, q_64);
+        const d_128 = runOne.maxDiff(q_ref, q_128);
+        std.debug.print("PARITY dense (rows=130): 64x64 max_diff={d:.5} | 128x128 max_diff={d:.5} (row0: ref={d:.4} 64={d:.4} 128={d:.4} | row129: ref={d:.4} 128={d:.4})\n", .{
+            d_64,
+            d_128,
+            bf16ToF32(q_ref[0]), bf16ToF32(q_64[0]), bf16ToF32(q_128[0]),
+            bf16ToF32(q_ref[129 * Q]), bf16ToF32(q_128[129 * Q]),
+        });
+        if (d_64 > 0.02 or d_128 > 0.02) return error.DenseParityFailed;
+
+        const da_gu = mg.kernels.DenseArgs{ .K = H, .N = I, .rows = R, .x_stride = H, .y_stride = I };
+        runOne.gu(q, k.nax_ks8_n16_gu_swiglu.?, sc.ref("x"), lay0.mlp_gate, lay0.mlp_up, sc.ref("mlp_gate"), da_gu, mtl.Size.of(I / 16, (R + 15) / 16, 1), mtl.Size.of(256, 1, 1));
+        runOne.gu(q, k.nax_64x64_gu_swiglu.?, sc.ref("x"), lay0.mlp_gate, lay0.mlp_up, sc.ref("mlp_up"), da_gu, mtl.Size.of((I + 63) / 64, (R + 63) / 64, 1), mtl.Size.of(128, 1, 1));
+        runOne.gu(q, k.nax_128x128_gu_swiglu.?, sc.ref("x"), lay0.mlp_gate, lay0.mlp_up, sc.ref("mlp_act"), da_gu, mtl.Size.of((I + 127) / 128, (R + 127) / 128, 1), mtl.Size.of(256, 1, 1));
+        const g_ref = sc.mlp_gate.slice(u16, @as(usize, R) * I);
+        const g_64 = sc.mlp_up.slice(u16, @as(usize, R) * I);
+        const g_128 = sc.mlp_act.slice(u16, @as(usize, R) * I);
+        const gu_64 = runOne.maxDiff(g_ref, g_64);
+        const gu_128 = runOne.maxDiff(g_ref, g_128);
+        std.debug.print("PARITY gu_swiglu (rows=130): 64x64 max_diff={d:.5} | 128x128 max_diff={d:.5} (row0: ref={d:.4} 64={d:.4} 128={d:.4} | row129: ref={d:.4} 128={d:.4})\n", .{
+            gu_64,
+            gu_128,
+            bf16ToF32(g_ref[0]), bf16ToF32(g_64[0]), bf16ToF32(g_128[0]),
+            bf16ToF32(g_ref[129 * I]), bf16ToF32(g_128[129 * I]),
+        });
+        if (gu_64 > 0.02 or gu_128 > 0.02) return error.GuSwigluParityFailed;
+    }
 
     // 1. Plain greedy reference (64 tokens)
     be.state.reset(0);
@@ -324,10 +415,12 @@ pub fn main(init: std.process.Init) !void {
             var pos: u32 = 0;
             while (pos < plen) {
                 const chunk = @min(mg.backend.gpu_rows, plen - pos);
-                const is_last = (pos + chunk == plen);
-                try be.runTarget(&.{.{ .slot = 0, .rows = chunk }}, buf_ids[pos .. pos + chunk], if (is_last) 1 else 0, null);
+                const end = pos + chunk;
+                const is_last = (end == plen);
+                const update_dr = if (be.drafter) |dr| (end + dr.c.sliding_window > plen) else false;
+                try be.runTargetOpts(&.{.{ .slot = 0, .rows = chunk }}, buf_ids[pos..end], if (is_last) 1 else 0, null, update_dr);
                 be.state.advance(0, chunk);
-                pos += chunk;
+                pos = end;
             }
             const tp1 = std.Io.Clock.awake.now(io);
             const ps = @as(f64, @floatFromInt(tp1.nanoseconds - tp0.nanoseconds)) / 1e9;
@@ -338,6 +431,57 @@ pub fn main(init: std.process.Init) !void {
                 @as(f64, @floatFromInt(plen)) / ps,
                 be.scratch.tokens.slice(u32, 1)[0],
             });
+        }
+
+        // 4. Long-context 16-row verify + DFlash-2 draft benchmark at 12K ctx + 2-stream 32-row shared-W parity & speed check
+        {
+            var block16: [16]u32 = undefined;
+            for (&block16, 0..) |*b, i| b.* = prompt[i % prompt.len];
+            var ref16: [16]u32 = undefined;
+            const tv12_0 = std.Io.Clock.awake.now(io);
+            for (0..5) |_| {
+                try be.runTarget(&.{.{ .slot = 0, .rows = 16 }}, &block16, 16, null);
+            }
+            const tv12_1 = std.Io.Clock.awake.now(io);
+            @memcpy(&ref16, be.scratch.tokens.slice(u32, 16));
+            const ms_12k = @as(f64, @floatFromInt(tv12_1.nanoseconds - tv12_0.nanoseconds)) / 1e6 / 5.0;
+            var draft_12k_ms: f64 = 0;
+            if (be.drafter != null) {
+                var d15: [15]u32 = undefined;
+                const td12_0 = std.Io.Clock.awake.now(io);
+                for (0..5) |_| try be.runDraft(0, block16[0], 12288, &d15);
+                const td12_1 = std.Io.Clock.awake.now(io);
+                draft_12k_ms = @as(f64, @floatFromInt(td12_1.nanoseconds - td12_0.nanoseconds)) / 1e6 / 5.0;
+            }
+            std.debug.print("Verify 16-row @ 12K ctx: {d:.2} ms | Draft @ 12K ctx: {d:.2} ms\n", .{ ms_12k, draft_12k_ms });
+
+            // 2-stream 32-row shared-W verify parity & speed check (both slots at prompt=21)
+            be.state.reset(0);
+            be.state.reset(1);
+            try be.runTarget(&.{.{ .slot = 0, .rows = prompt.len }}, &prompt, 1, null);
+            be.state.advance(0, prompt.len);
+            try be.runTarget(&.{.{ .slot = 1, .rows = prompt.len }}, &prompt, 1, null);
+            be.state.advance(1, prompt.len);
+
+            try be.runTarget(&.{.{ .slot = 0, .rows = 16 }}, &block16, 16, null);
+            @memcpy(&ref16, be.scratch.tokens.slice(u32, 16));
+
+            var block32: [32]u32 = undefined;
+            @memcpy(block32[0..16], &block16);
+            @memcpy(block32[16..32], &block16);
+            const t2s_0 = std.Io.Clock.awake.now(io);
+            for (0..5) |_| {
+                try be.runTarget(&.{ .{ .slot = 0, .rows = 16 }, .{ .slot = 1, .rows = 16 } }, &block32, 32, null);
+            }
+            const t2s_1 = std.Io.Clock.awake.now(io);
+            const ms_2s = @as(f64, @floatFromInt(t2s_1.nanoseconds - t2s_0.nanoseconds)) / 1e6 / 5.0;
+            const got32 = be.scratch.tokens.slice(u32, 32);
+            var mm32: usize = 0;
+            for (0..16) |i| {
+                if (got32[i] != ref16[i] or got32[16 + i] != ref16[i]) mm32 += 1;
+            }
+            std.debug.print("2-stream 32-row shared-W verify: {d:.2} ms (mismatches={d}/16 vs 1-stream)\n", .{ ms_2s, mm32 });
+            if (mm32 != 0) return error.TwoStreamParityFailed;
         }
     }
 }

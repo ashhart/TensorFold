@@ -16,22 +16,22 @@ pub const gpu_rows: u32 = 2048;
 pub const window: u32 = 16;
 
 const df_window_costs = [_]lanes.config.Cost{
-    .{ .width = 1, .ms = 69.0 },
-    .{ .width = 2, .ms = 69.2 },
-    .{ .width = 3, .ms = 69.4 },
-    .{ .width = 4, .ms = 69.6 },
-    .{ .width = 5, .ms = 69.8 },
-    .{ .width = 6, .ms = 70.0 },
-    .{ .width = 7, .ms = 70.1 },
-    .{ .width = 8, .ms = 70.2 },
-    .{ .width = 9, .ms = 70.4 },
-    .{ .width = 10, .ms = 70.6 },
-    .{ .width = 11, .ms = 70.8 },
-    .{ .width = 12, .ms = 71.0 },
-    .{ .width = 13, .ms = 71.1 },
-    .{ .width = 14, .ms = 71.2 },
-    .{ .width = 15, .ms = 71.4 },
-    .{ .width = 16, .ms = 71.5 },
+    .{ .width = 1, .ms = 64.5 },
+    .{ .width = 2, .ms = 64.6 },
+    .{ .width = 3, .ms = 64.7 },
+    .{ .width = 4, .ms = 64.8 },
+    .{ .width = 5, .ms = 64.9 },
+    .{ .width = 6, .ms = 65.0 },
+    .{ .width = 7, .ms = 65.0 },
+    .{ .width = 8, .ms = 65.1 },
+    .{ .width = 9, .ms = 65.1 },
+    .{ .width = 10, .ms = 65.2 },
+    .{ .width = 11, .ms = 65.2 },
+    .{ .width = 12, .ms = 65.3 },
+    .{ .width = 13, .ms = 65.3 },
+    .{ .width = 14, .ms = 65.4 },
+    .{ .width = 15, .ms = 65.4 },
+    .{ .width = 16, .ms = 65.5 },
 };
 
 const df_prior = [_]f64{ 0.85, 0.80, 0.78, 0.75, 0.72, 0.70, 0.68, 0.65, 0.62, 0.60, 0.58, 0.55, 0.52, 0.50, 0.48 };
@@ -180,7 +180,7 @@ pub const Metal = struct {
                 .plain_guard = false,
                 .draft_streams = true,
                 .drafts = B - 1,
-                .mtp_step_ms = 5.5,
+                .mtp_step_ms = 4.4,
                 .window_costs = df_window_costs[0..B],
                 .draft_prior = df_prior[0..@min(B - 1, df_prior.len)],
             };
@@ -258,6 +258,10 @@ pub const Metal = struct {
     }
 
     pub fn runTarget(m: *Metal, segments: []const round.Segment, ids: []const u32, logits_rows: u32, vis: ?forward.VisOverride) !void {
+        return m.runTargetOpts(segments, ids, logits_rows, vis, true);
+    }
+
+    pub fn runTargetOpts(m: *Metal, segments: []const round.Segment, ids: []const u32, logits_rows: u32, vis: ?forward.VisOverride, update_drafter: bool) !void {
         for (ids) |id| if (id >= m.model.c.vocab) return error.MuseGlimmerTokenOutOfRange;
         try m.scratch.load(&m.state, segments, ids);
         const pool = mtl.objc.Pool.push();
@@ -266,7 +270,7 @@ pub const Metal = struct {
         const enc = cb.compute(.concurrent);
         forward.encode(m.model, m.k, &m.state, &m.scratch, enc, .{
             .logits_rows = logits_rows,
-            .drafter = m.drafter,
+            .drafter = if (update_drafter) m.drafter else null,
             .vis = vis,
         });
         enc.end();
@@ -437,7 +441,23 @@ pub const Metal = struct {
             .chunk_pos = pos,
         } else null;
         const prompt = s.prompt();
-        try m.runTarget(&.{.{ .slot = slot, .rows = rows }}, prompt[pos..end], if (is_final) 1 else 0, vis_opt);
+        // Skip DFlash-2 context updates on prefill chunks strictly outside the drafter's 2048-token sliding
+        // window of both the prompt end and every prompt-cache snapshot mark (those ring slots are overwritten).
+        var update_drafter = (m.drafter != null);
+        if (m.drafter) |dr| {
+            const win = dr.c.sliding_window;
+            if (end + win <= s.prompt_len) {
+                var mark_in_win = false;
+                for (s.reuse.marks) |cut| {
+                    if (cut >= end and cut < end + win) {
+                        mark_in_win = true;
+                        break;
+                    }
+                }
+                if (!mark_in_win) update_drafter = false;
+            }
+        }
+        try m.runTargetOpts(&.{.{ .slot = slot, .rows = rows }}, prompt[pos..end], if (is_final) 1 else 0, vis_opt, update_drafter);
         lanes.prefill_widths.completed(m.a, s, rows);
         if (is_final) {
             m.storeLast(slot, 0);
