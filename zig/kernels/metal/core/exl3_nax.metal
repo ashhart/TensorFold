@@ -47,13 +47,13 @@ inline half tf_exl3_nax_mcg_half(ushort s) {
   return p.x + p.y;
 }
 
-// 0-ULP exact paired mul1 codebook via ushort2 byte-sum and packed FP16 exponent bit-OR (0x64006400).
+// 0-ULP exact paired mul1 via single-XOR FP16 sign-cancel (t ^ 0xE5FF6400 -> exact bsum-511, shift=-511, C=0x1D12).
 inline half2 tf_exl3_nax_mul1_h2(ushort s0, ushort s1) {
   const uint x0 = uint(s0) * 0x83DCD12Du, x1 = uint(s1) * 0x83DCD12Du;
-  const ushort2 t0 = as_type<ushort2>((x0 & 0x00FF00FFu) + ((x0 >> 8u) & 0x00FF00FFu));
-  const ushort2 t1 = as_type<ushort2>((x1 & 0x00FF00FFu) + ((x1 >> 8u) & 0x00FF00FFu));
-  const uint h = as_type<uint>(ushort2(t0.x + t0.y, t1.x + t1.y)) | 0x64006400u;
-  return fma(as_type<half2>(h), half2(as_type<half>(ushort(0x1EEE))), half2(as_type<half>(ushort(0xC931))));
+  const half2 p0 = as_type<half2>(((x0 & 0x00FF00FFu) + ((x0 >> 8u) & 0x00FF00FFu)) ^ 0xE5FF6400u);
+  const half2 p1 = as_type<half2>(((x1 & 0x00FF00FFu) + ((x1 >> 8u) & 0x00FF00FFu)) ^ 0xE5FF6400u);
+  const half sc = as_type<half>(ushort(0x1EEE)), of = as_type<half>(ushort(0x1D12));
+  return half2(fma(p0.x + p0.y, sc, of), fma(p1.x + p1.y, sc, of));
 }
 
 template <uint B>
@@ -209,13 +209,14 @@ inline void tf_exl3_nax_small_impl(const device half* X, const device uchar* tre
   if (MAX_M > 8u && count > 8u) { threadgroup_barrier(mem_flags::mem_threadgroup); flush8(live1, 8u, count - 8u, 4); }
 }
 
-// 1x-weight-read SK=8 dense EXL3 NAX for 17..32 (M_BANKS=2) and 33..64 (M_BANKS=4) rows, 0-ULP exact to m16.
+// 1x-weight-read SK=8 dense EXL3 NAX using matmul2d(TM, 32, 16) + tA.slice<16, TM> (0-ULP exact to m16).
 template <uint HALVES, bool IS_MCG, uint M_BANKS>
 inline void tf_exl3_nax_wide_impl(const device half* X, const device uchar* trellis_k, device float* sums,
                                   constant TfExl3NaxArgs& a, uint tg_x, ushort sg, ushort lane,
                                   threadgroup float* part, threadgroup uint* smem) {
   constexpr uint SK = 8u, W32 = 4u * HALVES, RING = 128u * HALVES, E0 = HALVES >> 1;
   constexpr uint TILE_B = 32u * HALVES, U4P = 4u * HALVES, U4S = 2u * HALVES;
+  constexpr int TM = int(16u * M_BANKS);
   const uint count = a.rows, w0 = 32u * tg_x, K = a.k, k_tiles = K >> 4;
   const uint steps = k_tiles / SK, k_sg = uint(sg) * steps;
   const short2 home = tf_exl3_nax_frag_home(lane);
@@ -230,47 +231,17 @@ inline void tf_exl3_nax_wide_impl(const device half* X, const device uchar* trel
   const ulong n_stride = ulong(k_tiles) * ulong(TILE_B);
   const device uchar* r0 = trellis_k + ulong(tg_x) * n_stride + ulong(k_sg) * ulong(TILE_B);
   threadgroup uint* st = smem + uint(sg) * (4u * W32);
-  const bool l0 = hy < count, l1 = (8u + hy) < count, l2 = (16u + hy) < count, l3 = (24u + hy) < count;
-  const bool l4 = (M_BANKS > 2u) && ((32u + hy) < count), l5 = (M_BANKS > 2u) && ((40u + hy) < count);
-  const bool l6 = (M_BANKS > 2u) && ((48u + hy) < count), l7 = (M_BANKS > 2u) && ((56u + hy) < count);
-  const device half* xbase = X + hx + 16u * k_sg;
-  const device half* x0 = xbase + ulong(l0 ? hy : 0u) * K;
-  const device half* x1 = xbase + ulong(l1 ? (8u + hy) : 0u) * K;
-  const device half* x2 = xbase + ulong(l2 ? (16u + hy) : 0u) * K;
-  const device half* x3 = xbase + ulong(l3 ? (24u + hy) : 0u) * K;
-  const device half* x4 = xbase + ulong(l4 ? (32u + hy) : 0u) * K;
-  const device half* x5 = xbase + ulong(l5 ? (40u + hy) : 0u) * K;
-  const device half* x6 = xbase + ulong(l6 ? (48u + hy) : 0u) * K;
-  const device half* x7 = xbase + ulong(l7 ? (56u + hy) : 0u) * K;
   using namespace mpp::tensor_ops;
-  constexpr auto shape = matmul2d_descriptor(16, 32, 16, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+  constexpr auto shape = matmul2d_descriptor(TM, 32, 16, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
   matmul2d<shape, execution_simdgroup> op;
-  auto left = op.template get_left_input_cooperative_tensor<half, half, float>();
+  tensor<device half, dextents<int32_t, 2>, tensor_inline> tA(
+      const_cast<device half*>(X), dextents<int32_t, 2>(int(K), int(count)));
+  auto a0 = tA.slice<16, TM>(0, 0);
   auto right = op.template get_right_input_cooperative_tensor<half, half, float>();
-  auto acc0 = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(left)>, metal::remove_addrspace_t<decltype(right)>, float>();
-  auto acc1 = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(left)>, metal::remove_addrspace_t<decltype(right)>, float>();
-  auto acc2 = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(left)>, metal::remove_addrspace_t<decltype(right)>, float>();
-  auto acc3 = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(left)>, metal::remove_addrspace_t<decltype(right)>, float>();
+  auto acc = op.template get_destination_cooperative_tensor<decltype(a0), metal::remove_addrspace_t<decltype(right)>, float>();
   #pragma clang loop unroll(full)
-  for (short e = 0; e < 16; ++e) {
-    acc0[e] = 0.0f; acc1[e] = 0.0f;
-    if constexpr (M_BANKS > 2u) { acc2[e] = 0.0f; acc3[e] = 0.0f; }
-  }
-  auto run_pair = [&](bool la, const device half* pa, bool lb, const device half* pb, uint ko, thread decltype(acc0)& ac) {
-    const half4 a0 = la ? *(const device half4*)(pa + ko) : half4(half(0.0));
-    const half4 a1 = lb ? *(const device half4*)(pb + ko) : half4(half(0.0));
-    left[0] = a0[0]; left[1] = a0[1]; left[2] = a0[2]; left[3] = a0[3];
-    left[4] = a1[0]; left[5] = a1[1]; left[6] = a1[2]; left[7] = a1[3];
-    op.run(left, right, ac);
-  };
-  auto mma_all = [&](uint ko) {
-    run_pair(l0, x0, l1, x1, ko, acc0);
-    run_pair(l2, x2, l3, x3, ko, acc1);
-    if constexpr (M_BANKS > 2u) {
-      run_pair(l4, x4, l5, x5, ko, acc2);
-      run_pair(l6, x6, l7, x7, ko, acc3);
-    }
-  };
+  for (ushort e = 0; e < acc.get_capacity(); ++e) acc[e] = 0.0f;
+  int k_off = int(16u * k_sg);
   const uint pairs = steps & ~1u;
   if (pairs > 0u) {
     const device uint4* rp = reinterpret_cast<const device uint4*>(r0);
@@ -289,12 +260,13 @@ inline void tf_exl3_nax_wide_impl(const device half* X, const device uchar* trel
       }
       simdgroup_barrier(mem_flags::mem_threadgroup);
       tf_exl3_nax_decode<HALVES, IS_MCG>(st, W32, s0, s1, s2, s3, s4, rs, right);
-      mma_all(0u);
+      auto sa0 = tA.slice<16, TM>(k_off, 0);
+      op.run(sa0, right, acc);
       tf_exl3_nax_decode<HALVES, IS_MCG>(st + 2u * W32, W32, s0, s1, s2, s3, s4, rs, right);
-      mma_all(16u);
+      auto sa1 = tA.slice<16, TM>(k_off + 16, 0);
+      op.run(sa1, right, acc);
+      k_off += 32;
       simdgroup_barrier(mem_flags::mem_threadgroup);
-      x0 += 32u; x1 += 32u; x2 += 32u; x3 += 32u;
-      if constexpr (M_BANKS > 2u) { x4 += 32u; x5 += 32u; x6 += 32u; x7 += 32u; }
     }
   }
   if ((steps & 1u) != 0u) {
@@ -303,20 +275,17 @@ inline void tf_exl3_nax_wide_impl(const device half* X, const device uchar* trel
     if (U4S >= 32u || lane < U4S) sp[lane] = rp[lane];
     simdgroup_barrier(mem_flags::mem_threadgroup);
     tf_exl3_nax_decode<HALVES, IS_MCG>(st, W32, s0, s1, s2, s3, s4, rs, right);
-    mma_all(0u);
+    auto sa0 = tA.slice<16, TM>(k_off, 0);
+    op.run(sa0, right, acc);
   }
-  auto flush8 = [&](bool live, uint row_off, uint n_rows, uint bank, short base_e, bool pre_bar) {
-    if (pre_bar) threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (live) {
+  auto flush8 = [&](uint row_off, uint n_rows, short base_e) {
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if ((row_off + hy) < count) {
       const uint b = (uint(sg) * 8u + hy) * 32u + hx;
+      #pragma clang loop unroll(full)
       for (short e = 0; e < 4; ++e) {
-        float v0 = 0.0f, v1 = 0.0f;
-        if (bank == 0u) { v0 = acc0[base_e + e]; v1 = acc0[base_e + 8 + e]; }
-        else if (bank == 1u) { v0 = acc1[base_e + e]; v1 = acc1[base_e + 8 + e]; }
-        else if (M_BANKS > 2u && bank == 2u) { v0 = acc2[base_e + e]; v1 = acc2[base_e + 8 + e]; }
-        else if (M_BANKS > 2u) { v0 = acc3[base_e + e]; v1 = acc3[base_e + 8 + e]; }
-        part[b + uint(e)] = v0;
-        part[b + 16u + uint(e)] = v1;
+        part[b + uint(e)] = acc[base_e + e];
+        part[b + 16u + uint(e)] = acc[base_e + 8 + e];
       }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -326,28 +295,28 @@ inline void tf_exl3_nax_wide_impl(const device half* X, const device uchar* trel
       sums[ulong(row_off + r) * a.n + w0 + lane] = v;
     }
   };
-  flush8(l0, 0u, min(8u, count), 0u, 0, true);
-  if (count > 8u) flush8(l1, 8u, min(8u, count - 8u), 0u, 4, true);
-  if (count > 16u) flush8(l2, 16u, min(8u, count - 16u), 1u, 0, true);
-  if (count > 24u) flush8(l3, 24u, min(8u, count - 24u), 1u, 4, true);
+  flush8(0u, min(8u, count), 0);
+  if (count > 8u) flush8(8u, min(8u, count - 8u), 4);
+  if (count > 16u) flush8(16u, min(8u, count - 16u), 16);
+  if (count > 24u) flush8(24u, min(8u, count - 24u), 20);
   if constexpr (M_BANKS > 2u) {
-    if (count > 32u) flush8(l4, 32u, min(8u, count - 32u), 2u, 0, true);
-    if (count > 40u) flush8(l5, 40u, min(8u, count - 40u), 2u, 4, true);
-    if (count > 48u) flush8(l6, 48u, min(8u, count - 48u), 3u, 0, true);
-    if (count > 56u) flush8(l7, 56u, count - 56u, 3u, 4, true);
+    if (count > 32u) flush8(32u, min(8u, count - 32u), 32);
+    if (count > 40u) flush8(40u, min(8u, count - 40u), 36);
+    if (count > 48u) flush8(48u, min(8u, count - 48u), 48);
+    if (count > 56u) flush8(56u, count - 56u, 52);
   }
 }
 
-// Dense M_TILE=32 SK=4 double-buffered uint4 TG-SRAM EXL3 prefill (grid=(N/32, ceil(rows/32)), bit-exact with main).
+// Dense M_TILE=64 SK=4 double-buffered uint4 TG-SRAM EXL3 prefill (grid=(N/32, ceil(rows/64)), 0-ULP exact to main).
 template <uint HALVES, bool IS_MCG>
 inline void tf_exl3_nax_prefill_impl(const device half* X, const device uchar* trellis_k, device float* sums,
                                      constant TfExl3NaxArgs& a, uint2 tg, ushort sg, ushort lane,
                                      threadgroup float* part, threadgroup uint* smem) {
   constexpr uint SK = 4u, W32 = 4u * HALVES, RING = 128u * HALVES, E0 = HALVES >> 1;
   constexpr uint TILE_B = 32u * HALVES, U4P = 4u * HALVES;
-  const uint n_idx = tg.x, m0 = tg.y * 32u, w0 = 32u * n_idx, K = a.k, k_tiles = K >> 4;
+  const uint n_idx = tg.x, m0 = tg.y * 64u, w0 = 32u * n_idx, K = a.k, k_tiles = K >> 4;
   if (m0 >= a.rows) return;
-  const uint chunk = min(32u, a.rows - m0), steps = k_tiles / SK, k_sg = uint(sg) * steps;
+  const uint chunk = min(64u, a.rows - m0), steps = k_tiles / SK, k_sg = uint(sg) * steps;
   const short2 home = tf_exl3_nax_frag_home(lane);
   const uint hx = uint(home.x), hy = uint(home.y);
   const uint p0 = (4u * hy + ((hx & 4u) >> 1)) * 8u + 2u * (hx >> 3);
@@ -361,38 +330,20 @@ inline void tf_exl3_nax_prefill_impl(const device half* X, const device uchar* t
   const device uchar* r0 = trellis_k + ulong(n_idx) * n_stride + ulong(k_sg) * ulong(TILE_B);
   threadgroup uint* st = smem + uint(sg) * (4u * W32);
   using namespace mpp::tensor_ops;
-  constexpr auto shape = matmul2d_descriptor(16, 32, 16, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+  constexpr auto shape = matmul2d_descriptor(64, 32, 16, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
   matmul2d<shape, execution_simdgroup> op;
-  auto left = op.template get_left_input_cooperative_tensor<half, half, float>();
+  tensor<device half, dextents<int32_t, 2>, tensor_inline> tA(
+      const_cast<device half*>(X + ulong(m0) * K), dextents<int32_t, 2>(int(K), int(chunk)));
+  auto a0 = tA.slice<16, 64>(0, 0);
   auto right = op.template get_right_input_cooperative_tensor<half, half, float>();
-  const bool has_hi = chunk > 16u, live0 = hy < chunk, live1 = (hy + 8u) < chunk;
-  const bool live2 = (hy + 16u) < chunk, live3 = (hy + 24u) < chunk;
-  const device half* x0 = X + ulong(live0 ? (m0 + hy) : 0u) * K + hx + 16u * k_sg;
-  const device half* x1 = X + ulong(live1 ? (m0 + hy + 8u) : 0u) * K + hx + 16u * k_sg;
-  const device half* x2 = X + ulong(live2 ? (m0 + hy + 16u) : 0u) * K + hx + 16u * k_sg;
-  const device half* x3 = X + ulong(live3 ? (m0 + hy + 24u) : 0u) * K + hx + 16u * k_sg;
-  auto acc0 = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(left)>, metal::remove_addrspace_t<decltype(right)>, float>();
-  auto acc1 = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(left)>, metal::remove_addrspace_t<decltype(right)>, float>();
+  auto acc = op.template get_destination_cooperative_tensor<decltype(a0), metal::remove_addrspace_t<decltype(right)>, float>();
   #pragma clang loop unroll(full)
-  for (short e = 0; e < 16; ++e) { acc0[e] = 0.0f; acc1[e] = 0.0f; }
+  for (ushort e = 0; e < 64; ++e) acc[e] = 0.0f;
   const device uint4* rp0 = reinterpret_cast<const device uint4*>(r0);
   uint4 reg0 = (U4P >= 32u || lane < U4P) ? rp0[lane] : uint4(0u);
   uint4 reg1 = (U4P > 32u && lane < (U4P - 32u)) ? rp0[32u + lane] : uint4(0u);
   r0 += 2u * TILE_B;
-  auto mma2 = [&](uint k_off) {
-    const half4 lx0 = live0 ? *(const device half4*)(x0 + k_off) : half4(half(0.0));
-    const half4 lx1 = live1 ? *(const device half4*)(x1 + k_off) : half4(half(0.0));
-    left[0] = lx0[0]; left[1] = lx0[1]; left[2] = lx0[2]; left[3] = lx0[3];
-    left[4] = lx1[0]; left[5] = lx1[1]; left[6] = lx1[2]; left[7] = lx1[3];
-    op.run(left, right, acc0);
-    if (has_hi) {
-      const half4 lx2 = live2 ? *(const device half4*)(x2 + k_off) : half4(half(0.0));
-      const half4 lx3 = live3 ? *(const device half4*)(x3 + k_off) : half4(half(0.0));
-      left[0] = lx2[0]; left[1] = lx2[1]; left[2] = lx2[2]; left[3] = lx2[3];
-      left[4] = lx3[0]; left[5] = lx3[1]; left[6] = lx3[2]; left[7] = lx3[3];
-      op.run(left, right, acc1);
-    }
-  };
+  int k_off = int(16u * k_sg);
   for (uint step = 0u; step < steps; step += 2u) {
     threadgroup uint4* sp = reinterpret_cast<threadgroup uint4*>(st);
     if (U4P >= 32u || lane < U4P) sp[lane] = reg0;
@@ -405,18 +356,22 @@ inline void tf_exl3_nax_prefill_impl(const device half* X, const device uchar* t
     }
     simdgroup_barrier(mem_flags::mem_threadgroup);
     tf_exl3_nax_decode<HALVES, IS_MCG>(st, W32, s0, s1, s2, s3, s4, rs, right);
-    mma2(0u);
+    auto sa0 = tA.slice<16, 64>(k_off, 0);
+    op.run(sa0, right, acc);
     tf_exl3_nax_decode<HALVES, IS_MCG>(st + 2u * W32, W32, s0, s1, s2, s3, s4, rs, right);
-    mma2(16u);
+    auto sa1 = tA.slice<16, 64>(k_off + 16, 0);
+    op.run(sa1, right, acc);
+    k_off += 32;
     simdgroup_barrier(mem_flags::mem_threadgroup);
-    x0 += 32u; x1 += 32u; x2 += 32u; x3 += 32u;
   }
-  auto flush8 = [&](bool live, uint row_off, uint n_rows, bool hi, short base_e) {
-    if (live) {
+  auto flush8 = [&](uint row_off, uint n_rows, short base_e) {
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if ((row_off + hy) < chunk) {
       const uint b = (uint(sg) * 8u + hy) * 32u + hx;
+      #pragma clang loop unroll(full)
       for (short e = 0; e < 4; ++e) {
-        part[b + uint(e)] = hi ? acc1[base_e + e] : acc0[base_e + e];
-        part[b + 16u + uint(e)] = hi ? acc1[base_e + 8 + e] : acc0[base_e + 8 + e];
+        part[b + uint(e)] = acc[base_e + e];
+        part[b + 16u + uint(e)] = acc[base_e + 8 + e];
       }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -425,13 +380,15 @@ inline void tf_exl3_nax_prefill_impl(const device half* X, const device uchar* t
       for (uint o = 1u; o < SK; ++o) v += part[(o * 8u + r) * 32u + lane];
       sums[ulong(m0 + row_off + r) * a.n + w0 + lane] = v;
     }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
   };
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  flush8(live0, 0u, min(8u, chunk), false, 0);
-  if (chunk > 8u) flush8(live1, 8u, min(8u, chunk - 8u), false, 4);
-  if (chunk > 16u) flush8(live2, 16u, min(8u, chunk - 16u), true, 0);
-  if (chunk > 24u) flush8(live3, 24u, chunk - 24u, true, 4);
+  flush8(0u, min(8u, chunk), 0);
+  if (chunk > 8u) flush8(8u, min(8u, chunk - 8u), 4);
+  if (chunk > 16u) flush8(16u, min(8u, chunk - 16u), 16);
+  if (chunk > 24u) flush8(24u, min(8u, chunk - 24u), 20);
+  if (chunk > 32u) flush8(32u, min(8u, chunk - 32u), 32);
+  if (chunk > 40u) flush8(40u, min(8u, chunk - 40u), 36);
+  if (chunk > 48u) flush8(48u, min(8u, chunk - 48u), 48);
+  if (chunk > 56u) flush8(56u, chunk - 56u, 52);
 }
 
 // Cooperative consecutive-stream EXL3 tile decode into wt[col * 64 + k_off + rk] for BM=128 BN=64 BK=64 prefill.
