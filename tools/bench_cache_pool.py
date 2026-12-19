@@ -175,6 +175,8 @@ def main():
         cli.error("Reserve a positive budget for both servers")
     if args.rounds < 1:
         cli.error("Use at least one full round")
+    if args.shared and not cache_pool.supported():
+        cli.error(cache_pool.UNSUPPORTED)
     args.logs.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix="tfpool-", dir="/tmp") as tmp:
         exercise(args, Path(tmp))

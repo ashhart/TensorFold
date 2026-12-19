@@ -205,6 +205,8 @@ def main(argv: list[str] | None = None):
         cli.error(f"server binary not found: {args.exe}")
     if not args.model.is_dir():
         cli.error(f"model directory not found: {args.model}")
+    if args.shared and not cache_pool.supported():
+        cli.error(cache_pool.UNSUPPORTED)
     args.logs.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix="tfstress-") as tmp:
         stress(args, Path(tmp))

@@ -1,6 +1,7 @@
 """Regression tests for bench_cache_pool reply validation, sample checks, and budget guards."""
 import contextlib
 import io
+import runpy
 import sys
 import tempfile
 import types
@@ -9,7 +10,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import bench_cache_contention
+import bench_cache_fanout
 import bench_cache_pool as pool_bench
+import cache_pool
 
 
 def valid_response(**overrides):
@@ -27,6 +31,34 @@ def valid_response(**overrides):
 
 
 class BenchCachePoolGuardTests(unittest.TestCase):
+    def test_pool_imports_without_fcntl_but_refuses_init_and_status(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(sys.modules, {"fcntl": None}):
+            root = Path(directory) / "pool"
+            init = ["init", str(root), "--total-mib", "192", "--minimum-mib", "64"]
+            for command in (init, ["status", str(root)]):
+                stderr = io.StringIO()
+                with self.subTest(command=command[0]), patch.object(sys, "argv", ["cache_pool.py", *command]), \
+                        contextlib.redirect_stderr(stderr):
+                    with self.assertRaises(SystemExit) as caught:
+                        runpy.run_path(cache_pool.__file__, run_name="__main__")
+                    self.assertEqual(caught.exception.code, 2)
+                    self.assertIn("flock", stderr.getvalue())
+                    self.assertFalse(root.exists())
+
+    def test_shared_benchmarks_without_locking_fail_before_creating_logs(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(cache_pool, "fcntl", None):
+            for bench in (pool_bench, bench_cache_contention, bench_cache_fanout):
+                logs = Path(directory) / bench.__name__
+                argv = [bench.__name__, sys.executable, directory, str(logs), "--shared"]
+                stderr = io.StringIO()
+                with self.subTest(bench=bench.__name__), patch.object(sys, "argv", argv), \
+                        contextlib.redirect_stderr(stderr), patch("subprocess.Popen", side_effect=AssertionError):
+                    with self.assertRaises(SystemExit) as caught:
+                        bench.main()
+                    self.assertEqual(caught.exception.code, 2)
+                    self.assertIn("flock", stderr.getvalue())
+                    self.assertFalse(logs.exists())
+
     def test_record_rejects_nonfinite_values(self):
         for bad in (float("nan"), float("inf"), float("-inf")):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
