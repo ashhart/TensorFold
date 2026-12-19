@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- xpu(inkling2): zero unread tile value rows in ink2_attn and ink2_attn_pf (#10529, carries #10354, thanks @Mirrdhyn)
+
 - hip(flashnext): add compute-kernel mapped-host probe and kv=host sparse KV placement (#10522, fixes #7974)
 
 - Diffusion (CUDA): add native Ideogram 4.6 dev and Qwen-Image-2.1 pipelines with `/v1/images/edits` serving and transactional VAE conv3x3 weight ownership (#10360, carries #10087, thanks @sauerlandtreffi)
