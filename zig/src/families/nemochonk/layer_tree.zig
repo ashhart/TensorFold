@@ -2,6 +2,7 @@
 const mtl = @import("metal");
 const weights = @import("weights.zig");
 const kernels = @import("kernels.zig");
+const DsaArena = @import("state.zig").DsaArena;
 const layer = @import("layer.zig");
 const conc = @import("layer_concurrent.zig");
 
@@ -114,8 +115,7 @@ pub fn runDsaMoeTreeConcurrent(
     x: Ctx,
     e: mtl.ComputeEncoder,
     d: *const weights.Dsa,
-    kv_cache: mtl.Buffer,
-    ix_cache: mtl.Buffer,
+    arena: DsaArena,
     qkv_all: Ref,
     q_off: u32,
     anc_mask: Ref,
@@ -203,16 +203,16 @@ pub fn runDsaMoeTreeConcurrent(
             .ix_heads = c.ix_heads,
             .ix_w_scale = c.ixWeightScale(),
         };
-        k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, true, ia);
+        k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = arena.ix }, arena.ixScaleRef(), ix_mrows, sc.ref("ix_scores"), prefix_len, true, ia);
         layer.stepRoutedStage(x, e, m, rows, &stage);
         layer.sync(e);
-        k.dsaIxTopk(e, sc.ref("ix_scores"), ix_mrows, sc.ref("topk_idx"), ia);
+        k.dsaIxTopk(e, sc.ref("ix_scores"), ix_mrows, sc.ref("topk_idx"), prefix_len, sc.dsaTopkScratch(), ia);
         layer.stepRoutedStage(x, e, m, rows, &stage);
         layer.sync(e);
     }
 
     // Wave 3: Tree MQA Split (attends committed BF16 KV + live ancestors via anc_mask) || routed MoE
-    k.dsaTreeMqaSplit(e, qkv_all, .{ .buf = kv_cache }, sc.ref("topk_idx"), anc_mask, sc.ref("dsa_partial"), ta);
+    k.dsaTreeMqaSplit(e, qkv_all, .{ .buf = arena.kv }, sc.ref("topk_idx"), anc_mask, sc.ref("dsa_partial"), ta);
     layer.stepRoutedStage(x, e, m, rows, &stage);
     layer.sync(e);
 
@@ -265,8 +265,7 @@ pub fn runDsaTree(
     x: Ctx,
     e: mtl.ComputeEncoder,
     d: *const weights.Dsa,
-    kv_cache: mtl.Buffer,
-    ix_cache: mtl.Buffer,
+    arena: DsaArena,
     qkv_all: Ref,
     q_off: u32,
     anc_mask: Ref,
@@ -340,12 +339,12 @@ pub fn runDsaTree(
             .ix_heads = c.ix_heads,
             .ix_w_scale = c.ixWeightScale(),
         };
-        k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, true, ia);
+        k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = arena.ix }, arena.ixScaleRef(), ix_mrows, sc.ref("ix_scores"), prefix_len, true, ia);
         layer.sync(e);
-        k.dsaIxTopk(e, sc.ref("ix_scores"), ix_mrows, sc.ref("topk_idx"), ia);
+        k.dsaIxTopk(e, sc.ref("ix_scores"), ix_mrows, sc.ref("topk_idx"), prefix_len, sc.dsaTopkScratch(), ia);
         layer.sync(e);
     };
-    k.dsaTreeMqaSplit(e, qkv_all, .{ .buf = kv_cache }, sc.ref("topk_idx"), anc_mask, sc.ref("dsa_partial"), ta);
+    k.dsaTreeMqaSplit(e, qkv_all, .{ .buf = arena.kv }, sc.ref("topk_idx"), anc_mask, sc.ref("dsa_partial"), ta);
     layer.sync(e);
     k.dsaTreeMqaMerge(e, sc.ref("dsa_partial"), sc.ref("dsa_y"), ta);
     layer.sync(e);

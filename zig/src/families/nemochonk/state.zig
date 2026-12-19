@@ -8,6 +8,7 @@ pub const Limits = struct {
     slots: u32 = 1,
     log_rows: u32 = 8,
     max_ctx: u32 = 8192,
+    ix_q8: bool = false,
 };
 
 pub const Stream = struct {
@@ -27,10 +28,15 @@ const GdpArena = struct {
     conv_tree: mtl.Buffer,
 };
 
-const DsaArena = struct {
+pub const DsaArena = struct {
     kv: mtl.Buffer, // [slots, max_ctx, 1024B exact bf16]
-    ix: mtl.Buffer, // [slots, max_ctx, 256B exact bf16]
+    ix: mtl.Buffer, // [slots, max_ctx, 256B bf16 or 128B int8 when ix_q8]
+    ix_scale: ?mtl.Buffer = null, // [slots, max_ctx, 4B f32] when ix_q8
     qkv_tree: mtl.Buffer, // [16, 4736] bf16 live tree QKV snapshot
+
+    pub fn ixScaleRef(d: DsaArena) ?kernels.Ref {
+        return if (d.ix_scale) |b| .{ .buf = b } else null;
+    }
 };
 
 pub const State = struct {
@@ -58,11 +64,13 @@ pub const State = struct {
             if (s.mtp_dsa) |m| {
                 m.kv.deinit();
                 m.ix.deinit();
+                if (m.ix_scale) |b| b.deinit();
                 m.qkv_tree.deinit();
             }
             for (s.dsa[0..dsa_ok]) |d| {
                 d.kv.deinit();
                 d.ix.deinit();
+                if (d.ix_scale) |b| b.deinit();
                 d.qkv_tree.deinit();
             }
             for (s.gdp[0..gdp_ok]) |g| {
@@ -117,26 +125,34 @@ pub const State = struct {
 
         const kv_row_bytes: usize = 1024;
         const kv_bytes = n * limits.max_ctx * kv_row_bytes;
-        const ix_bytes = n * limits.max_ctx * 256;
+        const ix_row_bytes: usize = if (limits.ix_q8) 128 else 256;
+        const ix_bytes = n * limits.max_ctx * ix_row_bytes;
+        const ix_scale_bytes = n * limits.max_ctx * 4;
         const qkv_tree_bytes: usize = 16 * c.dsaQkvIxDim() * 2;
         for (s.dsa) |*d| {
-            d.* = .{
-                .kv = try device.buffer(kv_bytes, opts),
-                .ix = try device.buffer(ix_bytes, opts),
-                .qkv_tree = try device.buffer(qkv_tree_bytes, priv_opts),
-            };
+            const kv_b = try device.buffer(kv_bytes, opts);
+            errdefer kv_b.deinit();
+            const ix_b = try device.buffer(ix_bytes, opts);
+            errdefer ix_b.deinit();
+            const ixs_b: ?mtl.Buffer = if (limits.ix_q8) try device.buffer(ix_scale_bytes, opts) else null;
+            errdefer if (ixs_b) |b| b.deinit();
+            const qt_b = try device.buffer(qkv_tree_bytes, priv_opts);
+            d.* = .{ .kv = kv_b, .ix = ix_b, .ix_scale = ixs_b, .qkv_tree = qt_b };
             dsa_ok += 1;
-            s.total_bytes += kv_bytes + ix_bytes + qkv_tree_bytes;
+            s.total_bytes += kv_bytes + ix_bytes + (if (limits.ix_q8) ix_scale_bytes else 0) + qkv_tree_bytes;
         }
 
         if (has_mtp) {
             const mkv_bytes = n * limits.max_ctx * 1024;
-            s.mtp_dsa = .{
-                .kv = try device.buffer(mkv_bytes, opts),
-                .ix = try device.buffer(ix_bytes, opts),
-                .qkv_tree = try device.buffer(qkv_tree_bytes, priv_opts),
-            };
-            s.total_bytes += mkv_bytes + ix_bytes + qkv_tree_bytes;
+            const mkv_b = try device.buffer(mkv_bytes, opts);
+            errdefer mkv_b.deinit();
+            const mix_b = try device.buffer(ix_bytes, opts);
+            errdefer mix_b.deinit();
+            const mixs_b: ?mtl.Buffer = if (limits.ix_q8) try device.buffer(ix_scale_bytes, opts) else null;
+            errdefer if (mixs_b) |b| b.deinit();
+            const mqt_b = try device.buffer(qkv_tree_bytes, priv_opts);
+            s.mtp_dsa = .{ .kv = mkv_b, .ix = mix_b, .ix_scale = mixs_b, .qkv_tree = mqt_b };
+            s.total_bytes += mkv_bytes + ix_bytes + (if (limits.ix_q8) ix_scale_bytes else 0) + qkv_tree_bytes;
         }
 
         for (0..limits.slots) |slot| s.reset(@intCast(slot));
@@ -185,19 +201,27 @@ pub const State = struct {
         for (s.gdp) |g| {
             try out.appendSlice(a, &.{ g.S, g.conv, g.log_g, g.log_k, g.log_u, g.log_x, g.S_tree, g.conv_tree });
         }
-        for (s.dsa) |d| try out.appendSlice(a, &.{ d.kv, d.ix, d.qkv_tree });
-        if (s.mtp_dsa) |m| try out.appendSlice(a, &.{ m.kv, m.ix, m.qkv_tree });
+        for (s.dsa) |d| {
+            try out.appendSlice(a, &.{ d.kv, d.ix, d.qkv_tree });
+            if (d.ix_scale) |b| try out.append(a, b);
+        }
+        if (s.mtp_dsa) |m| {
+            try out.appendSlice(a, &.{ m.kv, m.ix, m.qkv_tree });
+            if (m.ix_scale) |b| try out.append(a, b);
+        }
     }
 
     pub fn deinit(s: *State) void {
         if (s.mtp_dsa) |m| {
             m.kv.deinit();
             m.ix.deinit();
+            if (m.ix_scale) |b| b.deinit();
             m.qkv_tree.deinit();
         }
         for (s.dsa) |d| {
             d.kv.deinit();
             d.ix.deinit();
+            if (d.ix_scale) |b| b.deinit();
             d.qkv_tree.deinit();
         }
         for (s.gdp) |g| {

@@ -4,7 +4,9 @@ const mtl = @import("metal");
 const config = @import("config.zig");
 const weights = @import("weights.zig");
 const kernels = @import("kernels.zig");
-const State = @import("state.zig").State;
+const state_mod = @import("state.zig");
+const State = state_mod.State;
+const DsaArena = state_mod.DsaArena;
 const round = @import("round.zig");
 const Scratch = round.Scratch;
 
@@ -255,8 +257,7 @@ pub fn runDsa(
     x: Ctx,
     e: mtl.ComputeEncoder,
     d: *const weights.Dsa,
-    kv_cache: mtl.Buffer,
-    ix_cache: mtl.Buffer,
+    arena: DsaArena,
     mrows: Ref,
     rows: u32,
     max_pos: u32,
@@ -307,7 +308,7 @@ pub fn runDsa(
 
     const ln_w = if (d.indexer) |*ix| ix.k_norm_w else sc.ref("dsa_qkv");
     const ln_b = if (d.indexer) |*ix| ix.k_norm_b else sc.ref("dsa_qkv");
-    k.dsaKvIxWrite(e, sc.ref("dsa_qkv"), .{ .buf = kv_cache }, ln_w, ln_b, .{ .buf = ix_cache }, mrows, dsa_args);
+    k.dsaKvIxWrite(e, sc.ref("dsa_qkv"), .{ .buf = arena.kv }, ln_w, ln_b, .{ .buf = arena.ix }, arena.ixScaleRef(), mrows, dsa_args);
     if (d.indexer) |*ix| if (sparse_active) {
         k.denseWv(e, sc.ref("ix_qn"), ix.wq_b, sc.ref("ix_q"), false, .{
             .K = H,
@@ -328,18 +329,18 @@ pub fn runDsa(
             sub_a.rows = sub_r;
             sub_a.row_base = rb;
             sub_a.scores_stride = s_stride;
-            k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, mrows, sc.ref("ix_scores"), active_len, sc.nseg == 1, sub_a);
+            k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = arena.ix }, arena.ixScaleRef(), mrows, sc.ref("ix_scores"), active_len, sc.nseg == 1, sub_a);
             sync(e);
-            k.dsaIxTopk(e, sc.ref("ix_scores"), mrows, sc.ref("topk_idx"), sub_a);
+            k.dsaIxTopk(e, sc.ref("ix_scores"), mrows, sc.ref("topk_idx"), active_len, sc.dsaTopkScratch(), sub_a);
             sync(e);
             rb += sub_r;
         }
     }
 
     if (splits == 1) {
-        k.dsaMqaDirect(e, sc.ref("dsa_qkv"), .{ .buf = kv_cache }, mrows, sc.ref("topk_idx"), sc.ref("dsa_y"), dsa_args);
+        k.dsaMqaDirect(e, sc.ref("dsa_qkv"), .{ .buf = arena.kv }, mrows, sc.ref("topk_idx"), sc.ref("dsa_y"), dsa_args);
     } else {
-        k.dsaMqaAttend(e, sc.ref("dsa_qkv"), .{ .buf = kv_cache }, mrows, sc.ref("topk_idx"), sc.ref("dsa_partial"), dsa_args);
+        k.dsaMqaAttend(e, sc.ref("dsa_qkv"), .{ .buf = arena.kv }, mrows, sc.ref("topk_idx"), sc.ref("dsa_partial"), dsa_args);
         sync(e);
         k.dsaMqaMerge(e, sc.ref("dsa_partial"), sc.ref("dsa_y"), dsa_args);
     }

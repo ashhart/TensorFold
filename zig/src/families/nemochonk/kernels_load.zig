@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const Kernels = @import("kernels.zig").Kernels;
 const lbf = @import("kernels_lbf11.zig");
 const comp_k = @import("kernels_moe_comp.zig");
+const dsa_k = @import("kernels_dsa.zig");
 
 /// Loads a Metal 4 NAX pipeline only on Apple10/M5+ (tensorUnits), avoiding M1-M4 emulated matmul2d.
 pub fn loadOptionalNax(comptime PipelineT: type, device: anytype, lib: anytype, name: []const u8) ?PipelineT {
@@ -171,6 +172,7 @@ pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {
     k.dsa_tree_commit_kv = try mtl.Pipeline.init(device, lib, "nc_dsa_tree_commit_kv", false);
 
     k.vis = try VisionPipelines.init(device, lib);
+    k.dsa_long = try dsa_k.Pipelines.load(device, lib);
     return k;
 }
 
@@ -178,6 +180,7 @@ pub fn deinit(k: *Kernels) void {
     k.vis.deinit();
     k.lbf11.deinit();
     k.comp.deinit();
+    k.dsa_long.deinit();
     for (0..3) |i| k.bf16_lmhead_tree[i].deinit();
     inline for (@typeInfo(Kernels).@"struct".field_names, @typeInfo(Kernels).@"struct".field_types) |f, T| {
         if (T == mtl.Pipeline) @field(k, f).deinit();
@@ -212,7 +215,7 @@ test "nemochonk NAX loader skips emulated matmul2d pipelines on M1-M4 (tensorUni
     try std.testing.expect(loadOptionalNax(FakePipe, FakeDevice{ .has_nax = true }, &m5_calls, "nc_gdp_chunk_recur_nax") != null);
     try std.testing.expectEqual(@as(usize, 1), m5_calls.calls);
 
-    for ([_][]const u8{ @embedFile("kernels_load.zig"), @embedFile("kernels_lbf11.zig"), @embedFile("dflash2_kernels.zig") }) |src| {
+    for ([_][]const u8{ @embedFile("kernels_load.zig"), @embedFile("kernels_lbf11.zig"), @embedFile("kernels_dsa.zig"), @embedFile("dflash2_kernels.zig") }) |src| {
         var it = std.mem.splitScalar(u8, src, '\n');
         while (it.next()) |line| {
             const trimmed = std.mem.trimStart(u8, line, " \t");

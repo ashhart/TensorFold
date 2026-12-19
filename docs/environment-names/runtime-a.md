@@ -352,6 +352,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_NEMOCHONK_DFLASH2_SHORTLIST` | release, tool, test | other |
 | `TF_NEMOCHONK_DFLASH2_TREE` | release, tool, test | other |
 | `TF_NEMOCHONK_GRAPHS` | test | other |
+| `TF_NEMOCHONK_IX_Q8` | release, tool, test | other |
 | `TF_NEMOCHONK_MTP` | release, tool, test | other |
 | `TF_NEMOCHONK_PRIVATE_EXPERTS` | release, tool, test | other |
 | `TF_NEMOCHONK_SHORTLIST` | test | other |

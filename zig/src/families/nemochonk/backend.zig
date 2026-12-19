@@ -89,9 +89,10 @@ pub const Metal = struct {
         streams: u32,
         capacity: u32,
         use_mtp: bool,
+        ix_q8: bool,
         source_buffers: []const mtl.Buffer,
     ) !*Metal {
-        return initWith(a, graph, device, queue, k, streams, capacity, use_mtp, source_buffers, 0);
+        return initWith(a, graph, device, queue, k, streams, capacity, use_mtp, ix_q8, source_buffers, 0);
     }
 
     pub fn initWith(
@@ -103,6 +104,7 @@ pub const Metal = struct {
         streams: u32,
         capacity: u32,
         use_mtp: bool,
+        ix_q8: bool,
         source_buffers: []const mtl.Buffer,
         vis_image_tokens: u32,
     ) !*Metal {
@@ -111,11 +113,7 @@ pub const Metal = struct {
         errdefer a.destroy(m);
         const c = graph.c;
         const mtp_on = use_mtp and graph.model.mtp != null;
-        var state = try State.init(a, device, c, .{
-            .slots = streams,
-            .log_rows = window,
-            .max_ctx = capacity,
-        }, mtp_on);
+        var state = try State.init(a, device, c, .{ .slots = streams, .log_rows = window, .max_ctx = capacity, .ix_q8 = ix_q8 }, mtp_on);
         errdefer state.deinit();
         var scratch = try round.Scratch.init(device, &c, prefillRows(&c), capacity);
         errdefer scratch.deinit();

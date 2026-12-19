@@ -129,7 +129,7 @@ kernel void nc_dsa_ix_scores(device const bfloat* q_ix [[buffer(0)]],
 
 // Fast exact top-2048 selection: 2-pass 11-bit radix (optional 10-bit tie pass) + float4 + 1-pass extract.
 inline uint nc_f32_ord(float v) {
-  const uint fb = as_type<uint>(v);
+  const uint fb = as_type<uint>(isnan(v) ? -INFINITY : v);
   return (fb & 0x80000000u) ? (~fb) : (fb ^ 0x80000000u);
 }
 

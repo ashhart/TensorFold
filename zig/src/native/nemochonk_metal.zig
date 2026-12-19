@@ -183,7 +183,7 @@ const Host = struct {
         const h: *Host = @ptrCast(@alignCast(ptr));
         const m = h.metal.?;
         const df2: u64 = if (h.dflash2) |d| d.snapBytes(at) else 0;
-        return family.snapshot.bound(&h.graph.?.c, at, m.use_mtp) + df2;
+        return family.snapshot.bound(&h.graph.?.c, at, m.use_mtp, m.state.limits.ix_q8) + df2;
     }
 
     fn snapSave(ptr: *anyopaque, owner: ?*anyopaque, at: u32) !api.prompt_cache.Saved {
@@ -302,6 +302,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     const use_mtp = o.drafts and !use_dflash2 and (env.read(bool, "TF_NEMOCHONK_MTP", c.mtp != null) catch (c.mtp != null));
     const def_priv = defaultPrivateExperts();
     const private_experts = env.read(bool, "TF_NEMOCHONK_PRIVATE_EXPERTS", def_priv) catch def_priv;
+    const ix_q8 = env.read(bool, "TF_NEMOCHONK_IX_Q8", false) catch false;
 
     const h = try gpa.create(Host);
     h.* = .{ .a = gpa, .io = io };
@@ -345,6 +346,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         streams,
         @intCast(capacity),
         use_mtp,
+        ix_q8,
         source_bufs.items,
         vis_tokens,
     );

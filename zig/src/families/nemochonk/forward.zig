@@ -93,8 +93,7 @@ pub fn encodeTarget(
                             x,
                             e,
                             d,
-                            arena.kv,
-                            arena.ix,
+                            arena,
                             .{ .buf = arena.qkv_tree },
                             0,
                             sc.ref("tree_anc_mask"),
@@ -112,8 +111,7 @@ pub fn encodeTarget(
                             x,
                             e,
                             d,
-                            arena.kv,
-                            arena.ix,
+                            arena,
                             sc.ref("mrows"),
                             rows,
                             sc.max_pos,
@@ -135,7 +133,7 @@ pub fn encodeTarget(
                 .gdp => |*g| layer.runGdp(x, e, blk.spec.gdp_idx, g),
                 .dsa => |*d| {
                     const arena = st.dsa[blk.spec.dsa_idx];
-                    layer.runDsa(x, e, d, arena.kv, arena.ix, sc.ref("mrows"), rows, sc.max_pos, blk.spec.use_sparse);
+                    layer.runDsa(x, e, d, arena, sc.ref("mrows"), rows, sc.max_pos, blk.spec.use_sparse);
                 },
             }
             sync(e);
@@ -275,8 +273,7 @@ pub fn encodeMtpExLogits(
                 x,
                 e,
                 &mtp.dsa,
-                arena.kv,
-                arena.ix,
+                arena,
                 mrows_ref,
                 rows,
                 max_pos,
@@ -287,7 +284,7 @@ pub fn encodeMtpExLogits(
             );
             sync(e);
         } else {
-            layer.runDsa(x, e, &mtp.dsa, arena.kv, arena.ix, mrows_ref, rows, max_pos, true);
+            layer.runDsa(x, e, &mtp.dsa, arena, mrows_ref, rows, max_pos, true);
             sync(e);
             k.addRmsNorm(e, sc.ref("mtp_res"), sc.ref("m_out"), null, mtp.ffn_norm, sc.ref("x_ffn"), wide_args);
             sync(e);
@@ -297,7 +294,7 @@ pub fn encodeMtpExLogits(
     } else {
         k.rmsNorm(e, sc.ref("mtp_res"), mtp.attn_norm, sc.ref("x_mixer"), rows, norm_args);
         sync(e);
-        layer.runDsa(x, e, &mtp.dsa, arena.kv, arena.ix, mrows_ref, rows, max_pos, true);
+        layer.runDsa(x, e, &mtp.dsa, arena, mrows_ref, rows, max_pos, true);
         sync(e);
         k.addRmsNorm(e, sc.ref("mtp_res"), sc.ref("m_out"), null, mtp.ffn_norm, sc.ref("x_ffn"), wide_args);
         sync(e);
@@ -483,7 +480,7 @@ pub fn encodeTreeCommit(
             const stride = if (has_ix) c.dsaQkvIxDim() else c.dsaQkvDim();
             const ln_w = if (d.indexer) |*ix| ix.k_norm_w else sc.ref("dsa_qkv");
             const ln_b = if (d.indexer) |*ix| ix.k_norm_b else sc.ref("dsa_qkv");
-            k.dsaTreeCommitKv(e, .{ .buf = d_arena.qkv_tree }, sc.ref("tree_accept_ids"), .{ .buf = d_arena.kv }, ln_w, ln_b, .{ .buf = d_arena.ix }, .{
+            k.dsaTreeCommitKv(e, .{ .buf = d_arena.qkv_tree }, sc.ref("tree_accept_ids"), .{ .buf = d_arena.kv }, ln_w, ln_b, .{ .buf = d_arena.ix }, d_arena.ixScaleRef(), .{
                 .rows = sc.rows,
                 .slot = slot,
                 .slot_keys = st.limits.max_ctx,
@@ -537,8 +534,7 @@ pub fn encodeMtpTreeLevel(
             x,
             e,
             &mtp.dsa,
-            arena.kv,
-            arena.ix,
+            arena,
             qkv_all_ref,
             q_off,
             anc_ref,
@@ -554,7 +550,7 @@ pub fn encodeMtpTreeLevel(
     } else {
         k.rmsNorm(e, sc.ref("mtp_res"), mtp.attn_norm, sc.ref("x_mixer"), rows, norm_args);
         sync(e);
-        layer_tree.runDsaTree(x, e, &mtp.dsa, arena.kv, arena.ix, qkv_all_ref, q_off, anc_ref, ix_mrows_ref, slot, prefix_len, rows, true);
+        layer_tree.runDsaTree(x, e, &mtp.dsa, arena, qkv_all_ref, q_off, anc_ref, ix_mrows_ref, slot, prefix_len, rows, true);
         sync(e);
         k.addRmsNorm(e, sc.ref("mtp_res"), sc.ref("m_out"), null, mtp.ffn_norm, sc.ref("x_ffn"), wide_args);
         sync(e);

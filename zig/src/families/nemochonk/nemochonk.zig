@@ -35,6 +35,8 @@ test {
     _ = draw32;
     _ = @import("backend_prefill.zig");
     _ = @import("kernels_lbf11_lmh.zig");
+    _ = @import("kernels_dsa.zig");
+    _ = snapshot;
     _ = taps;
     _ = dflash2_config;
     _ = dflash2_kernels;

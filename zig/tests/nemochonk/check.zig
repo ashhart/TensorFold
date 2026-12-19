@@ -7,6 +7,7 @@ const nc_lib = @import("nemochonk_metallib");
 const check_bench = @import("check_bench.zig");
 const check_profile = @import("check_profile.zig");
 const check_sample = @import("check_sample.zig");
+const check_long = @import("check_long.zig");
 
 fn bf16ToF32(bits: u16) f32 {
     return @bitCast(@as(u32, bits) << 16);
@@ -112,6 +113,8 @@ pub fn main(init: std.process.Init) !void {
     var do_profile: bool = false;
     var do_nax_parity: bool = false;
     var do_sample_parity: bool = false;
+    var do_long: bool = false;
+    var ix_q8: bool = if (std.c.getenv("TF_NEMOCHONK_IX_Q8")) |p| std.mem.eql(u8, std.mem.span(p), "1") else false;
     var use_metal4: bool = true;
     var prefill_len: u32 = 1024;
     var chunk_size: u32 = 1024;
@@ -141,6 +144,10 @@ pub fn main(init: std.process.Init) !void {
             do_nax_parity = true;
         } else if (std.mem.eql(u8, args[i], "--sample-parity")) {
             do_sample_parity = true;
+        } else if (std.mem.eql(u8, args[i], "--long")) {
+            do_long = true;
+        } else if (std.mem.eql(u8, args[i], "--ix-q8")) {
+            ix_q8 = true;
         } else if (std.mem.eql(u8, args[i], "--prefill") and i + 1 < args.len) {
             i += 1;
             prefill_len = try std.fmt.parseInt(u32, args[i], 10);
@@ -166,6 +173,13 @@ pub fn main(init: std.process.Init) !void {
 
     if (do_sample_parity) {
         try check_sample.runSampleParity(gpa, device, queue, &k);
+        if (model_dir_opt == null and !do_long) {
+            pool0.pop();
+            return;
+        }
+    }
+    if (do_long) {
+        try check_long.runLongDsaCheck(gpa, io, device, queue, &k);
         if (model_dir_opt == null) {
             pool0.pop();
             return;
@@ -173,7 +187,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     const model_dir = model_dir_opt orelse {
-        std.debug.print("usage: tf-nemochonk-check --model <dir> (or set TF_NEMOCHONK_MODEL)\n", .{});
+        std.debug.print("usage: tf-nemochonk-check --model <dir> (or --long, or set TF_NEMOCHONK_MODEL)\n", .{});
         return error.MissingModelDir;
     };
     const cfg = try nc.config.Config.loadFromDir(gpa, io, model_dir);
@@ -219,6 +233,7 @@ pub fn main(init: std.process.Init) !void {
         .slots = 1,
         .max_ctx = max_ctx,
         .log_rows = 16,
+        .ix_q8 = ix_q8,
     }, model.mtp != null);
     defer state.deinit();
     var sc = try nc.round.Scratch.init(device, &cfg, rows_max, max_ctx);

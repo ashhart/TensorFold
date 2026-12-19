@@ -55,7 +55,7 @@ pub fn runProfile(
             const enc = cb.compute(.serial);
             for (model.blocks) |*blk| if (blk.mixer == .dsa) {
                 const arena = state.dsa[blk.spec.dsa_idx];
-                nc.layer.runDsa(x, enc, &blk.mixer.dsa, arena.kv, arena.ix, sc.ref("mrows"), rows, sc.max_pos, blk.spec.use_sparse);
+                nc.layer.runDsa(x, enc, &blk.mixer.dsa, arena, sc.ref("mrows"), rows, sc.max_pos, blk.spec.use_sparse);
             };
             enc.end();
             try runCmd(cb);
@@ -271,7 +271,7 @@ pub fn runProfile(
             const enc = cb.compute(.serial);
             for (model.blocks) |*blk| if (blk.mixer == .dsa) {
                 const arena = state.dsa[blk.spec.dsa_idx];
-                nc.layer.runDsa(x, enc, &blk.mixer.dsa, arena.kv, arena.ix, sc.ref("mrows"), pf_rows, sc.max_pos, blk.spec.use_sparse);
+                nc.layer.runDsa(x, enc, &blk.mixer.dsa, arena, sc.ref("mrows"), pf_rows, sc.max_pos, blk.spec.use_sparse);
             };
             enc.end();
             try runCmd(cb);
