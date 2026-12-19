@@ -44,6 +44,19 @@ pub fn fill(out: []f32, c: *const Config, kind: Kind, positions: usize) void {
     };
 }
 
+/// Extra RoPE rows past a slot's KV limit so DSpark blocks and early chains stay in-bounds at context end.
+pub const min_spec_headroom: usize = 64;
+
+/// Speculative decode-ahead RoPE rows required beyond a slot's KV limit for DSpark and early-draft chains.
+pub fn specHeadroom(c: *const Config) usize {
+    return @max(min_spec_headroom, @as(usize, c.dspark_block) * 2 + 16);
+}
+
+/// Total RoPE table rows to allocate for KV limit `limit` (KV positions plus speculative decode-ahead headroom).
+pub fn tablePositions(limit: usize, c: *const Config) usize {
+    return limit + specHeadroom(c);
+}
+
 /// Both kinds' tables on the device.
 pub const Tables = struct {
     window: mtl.Buffer,
@@ -69,3 +82,49 @@ pub const Tables = struct {
         return if (kind == .window) t.window else t.compressed;
     }
 };
+
+test "dsv41 metal rope: speculative decode-ahead headroom covers limit boundary and 1M context" {
+    const dspark = @import("dspark.zig");
+    const early = @import("early.zig");
+    var c: Config = .{};
+    for ([_]u32{ 5, 7, 16 }) |block| {
+        c.dspark_block = block;
+        const limit: usize = 4096;
+        try std.testing.expect(!dspark.fitsTables(limit - 2, block, limit));
+        try std.testing.expect(!dspark.fitsTables(limit, block, limit));
+        try std.testing.expect(!early.fitsTables(limit - block, block, block, limit));
+
+        const pos = tablePositions(limit, &c);
+        try std.testing.expect(pos >= limit + min_spec_headroom);
+        try std.testing.expect(dspark.fitsTables(limit - 2, block, pos));
+        try std.testing.expect(dspark.fitsTables(limit, block, pos));
+        try std.testing.expect(early.fitsTables(limit - block, block, block, pos));
+        try std.testing.expect(early.fitsTables(limit - (block + 1), block + 1, block, pos));
+        try std.testing.expect(!dspark.fitsTables(pos - 2, block, pos));
+        try std.testing.expect(!early.fitsTables(pos - block, block, block, pos));
+        try std.testing.expect(!dspark.fitsTables(std.math.maxInt(u64), block, pos));
+        try std.testing.expect(!early.fitsTables(std.math.maxInt(u64), block, block, pos));
+    }
+
+    const ctx_1m: usize = @intCast(c.rope.max_positions);
+    const pos_1m = tablePositions(ctx_1m, &c);
+    try std.testing.expect(pos_1m >= ctx_1m + min_spec_headroom);
+    try std.testing.expect(dspark.fitsTables(ctx_1m, c.dspark_block, pos_1m));
+    try std.testing.expect(early.fitsTables(ctx_1m - c.dspark_block, c.dspark_block, c.dspark_block, pos_1m));
+
+    const small_limit: usize = 64;
+    const total = tablePositions(small_limit, &c);
+    const buf = try std.testing.allocator.alloc(f32, total * 64);
+    defer std.testing.allocator.free(buf);
+    for ([_]Kind{ .window, .compressed }) |kind| {
+        fill(buf, &c, kind, total);
+        const f = freqs(&c, kind);
+        for (small_limit - 2..small_limit + c.dspark_block) |p| {
+            for (0..32) |i| {
+                const ang = @as(f32, @floatFromInt(p)) * f[i];
+                try std.testing.expectEqual(@cos(ang), buf[p * 64 + i]);
+                try std.testing.expectEqual(@sin(ang), buf[p * 64 + 32 + i]);
+            }
+        }
+    }
+}
