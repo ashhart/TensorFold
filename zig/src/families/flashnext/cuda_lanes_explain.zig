@@ -42,6 +42,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 error.FlashNextStatePagesNeedKvPages => "TF_FLASHNEXT_STATE_PAGES puts pool lanes' states on pages: set TF_FLASHNEXT_KV_PAGES too",
                 error.FlashNextStatePagesWithShare => "TF_KV_SHARE keeps each lane's states in its own buffer, not on pool pages: unset TF_FLASHNEXT_STATE_PAGES or TF_KV_SHARE",
                 error.PieceOverPage => "TF_FLASHNEXT_STATE_PAGES: a page must hold a lane's largest piece (a layer's 3 MiB state); the log above names the smallest page that does",
+                error.LogprobsWithDFlash2 => "logprobs are not supported with --drafter (DFlash2) on Flash Next CUDA: serve without logprobs or without --drafter",
+                error.LogprobsWithPenalties => "logprobs are not supported with presence_penalty or frequency_penalty on Flash Next CUDA: send neither, or ask for no logprobs",
                 error.UnsupportedCheckpoint => "the checkpoint differs from the supported Flash Next CUDA layout; the log names its config field",
                 error.DecodeGraphWithDenseSplit => "TF_FLASHNEXT_DECODE_GRAPH is not qualified with the dense split: unset it or set TF_FLASHNEXT_SPLIT_DENSE=0",
                 error.RankDisconnected, error.RankTimeout, error.RemoteRank, error.BadRankFrame => "a tensor-parallel rank failed; restart all ranks from the same checkpoint before retrying",
