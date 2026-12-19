@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ernie5_5(cuda): price greedy DSpark verify rows with the bundled confidence head at `TF_ERNIE55_CONFIDENCE=1` (default `0`, blank refused) (#10586, carries #7559, refs #4926, thanks @Bizuayeu)
+
 - ernie5_5(cuda): fold gathered VHA sum and HCA inverse RoPE into prompt output kernels (#10543, carries #10511, thanks @Bizuayeu)
 
 - cuda(myelin): own recorded NVRTC options in OptionRecorder instead of storing dangling stack slices (#10595)
