@@ -68,12 +68,14 @@ pub const Kernels = struct {
     tree_gemv_bf16_r16: mtl.Pipeline,
     tree_gemv_f32_r8: mtl.Pipeline,
     tree_gemv_f32_r16: mtl.Pipeline,
-    nax_16_bf16: ?mtl.Pipeline = null,
-    nax_16_f32: ?mtl.Pipeline = null,
+    nax_ks4_bf16: ?mtl.Pipeline = null,
+    nax_ks4_f32: ?mtl.Pipeline = null,
+    nax_ks4_gu_swiglu: ?mtl.Pipeline = null,
     nax_64_bf16: ?mtl.Pipeline = null,
     nax_64_f32: ?mtl.Pipeline = null,
     nax_128_bf16: ?mtl.Pipeline = null,
     nax_128_f32: ?mtl.Pipeline = null,
+    nax_prefill_gu_swiglu: ?mtl.Pipeline = null,
     embed_rms_norm: mtl.Pipeline,
     rms_norm_gemma: mtl.Pipeline,
     post_norm_add: mtl.Pipeline,
@@ -85,6 +87,7 @@ pub const Kernels = struct {
     attn_decode_split: mtl.Pipeline,
     attn_reduce: mtl.Pipeline,
     attn_prefill: mtl.Pipeline,
+    attn_prefill_nax: ?mtl.Pipeline = null,
 
     fn pipe(dev: mtl.Device, lib: mtl.Library, name: []const u8) !mtl.Pipeline {
         return mtl.Pipeline.init(dev, lib, name, false);
@@ -113,12 +116,14 @@ pub const Kernels = struct {
         k.tree_gemv_f32_r8 = try pipe(dev, lib, "mg_bf16_tree_gemv_f32_r8");
         k.tree_gemv_f32_r16 = try pipe(dev, lib, "mg_bf16_tree_gemv_f32_r16");
 
-        k.nax_16_bf16 = optPipe(dev, lib, "mg_bf16_nax_16_bf16");
-        k.nax_16_f32 = optPipe(dev, lib, "mg_bf16_nax_16_f32");
+        k.nax_ks4_bf16 = optPipe(dev, lib, "mg_bf16_nax_ks4_bf16");
+        k.nax_ks4_f32 = optPipe(dev, lib, "mg_bf16_nax_ks4_f32");
+        k.nax_ks4_gu_swiglu = optPipe(dev, lib, "mg_bf16_nax_ks4_gu_swiglu");
         k.nax_64_bf16 = optPipe(dev, lib, "mg_bf16_nax_64_bf16");
         k.nax_64_f32 = optPipe(dev, lib, "mg_bf16_nax_64_f32");
         k.nax_128_bf16 = optPipe(dev, lib, "mg_bf16_nax_128_bf16");
         k.nax_128_f32 = optPipe(dev, lib, "mg_bf16_nax_128_f32");
+        k.nax_prefill_gu_swiglu = optPipe(dev, lib, "mg_bf16_nax_prefill_gu_swiglu");
 
         k.embed_rms_norm = try pipe(dev, lib, "mg_embed_rms_norm");
         k.rms_norm_gemma = try pipe(dev, lib, "mg_rms_norm_gemma");
@@ -131,6 +136,7 @@ pub const Kernels = struct {
         k.attn_decode_split = try pipe(dev, lib, "mg_attn_decode_split");
         k.attn_reduce = try pipe(dev, lib, "mg_attn_reduce");
         k.attn_prefill = try pipe(dev, lib, "mg_attn_prefill");
+        k.attn_prefill_nax = optPipe(dev, lib, "mg_attn_prefill_nax");
         return k;
     }
 
@@ -141,12 +147,14 @@ pub const Kernels = struct {
         k.tree_gemv_bf16_r16.deinit();
         k.tree_gemv_f32_r8.deinit();
         k.tree_gemv_f32_r16.deinit();
-        if (k.nax_16_bf16) |p| p.deinit();
-        if (k.nax_16_f32) |p| p.deinit();
+        if (k.nax_ks4_bf16) |p| p.deinit();
+        if (k.nax_ks4_f32) |p| p.deinit();
+        if (k.nax_ks4_gu_swiglu) |p| p.deinit();
         if (k.nax_64_bf16) |p| p.deinit();
         if (k.nax_64_f32) |p| p.deinit();
         if (k.nax_128_bf16) |p| p.deinit();
         if (k.nax_128_f32) |p| p.deinit();
+        if (k.nax_prefill_gu_swiglu) |p| p.deinit();
         k.embed_rms_norm.deinit();
         k.rms_norm_gemma.deinit();
         k.post_norm_add.deinit();
@@ -158,6 +166,7 @@ pub const Kernels = struct {
         k.attn_decode_split.deinit();
         k.attn_reduce.deinit();
         k.attn_prefill.deinit();
+        if (k.attn_prefill_nax) |p| p.deinit();
     }
 
     pub fn dense(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, f32_out: bool, a: DenseArgs) void {
@@ -165,17 +174,26 @@ pub const Kernels = struct {
         e.setBuffer(w.buf, w.off, 1);
         e.setBuffer(y.buf, y.off, 2);
         e.setValue(a, 3);
-        if (a.rows >= 64) {
-            if (if (f32_out) k.nax_128_f32 else k.nax_128_bf16) |p| {
-                e.setPipeline(p);
-                e.dispatchGroups(mtl.Size.of(ceilDiv(a.N, 128), ceilDiv(a.rows, 128), 1), mtl.Size.of(256, 1, 1));
-                return;
-            }
-        }
+        // Hardware-pipelined dynamic-K NAX prefill GEMM (rows >= 17).
         if (a.rows >= 17) {
+            if (a.N >= 1024) {
+                if (if (f32_out) k.nax_128_f32 else k.nax_128_bf16) |p| {
+                    e.setPipeline(p);
+                    e.dispatchGroups(mtl.Size.of(ceilDiv(a.N, 128), ceilDiv(a.rows, 64), 1), mtl.Size.of(128, 1, 1));
+                    return;
+                }
+            }
             if (if (f32_out) k.nax_64_f32 else k.nax_64_bf16) |p| {
                 e.setPipeline(p);
                 e.dispatchGroups(mtl.Size.of(ceilDiv(a.N, 64), ceilDiv(a.rows, 64), 1), mtl.Size.of(128, 1, 1));
+                return;
+            }
+        }
+        // Uniform K-split=4 Metal 4 NAX decode/verify GEMM (0-ULP bit-exact across rows=1..16).
+        if (a.rows <= 16 and (a.K & 63) == 0 and (a.N & 31) == 0) {
+            if (if (f32_out) k.nax_ks4_f32 else k.nax_ks4_bf16) |p| {
+                e.setPipeline(p);
+                e.dispatchGroups(mtl.Size.of(a.N / 32, ceilDiv(a.rows, 16), 1), mtl.Size.of(128, 1, 1));
                 return;
             }
         }
@@ -199,6 +217,48 @@ pub const Kernels = struct {
         // Fallback when NAX is unavailable: loop gemv r5 in 5-row strides handled inside mg_bf16_gemv.
         e.setPipeline(if (f32_out) k.gemv_f32[4] else k.gemv_bf16[4]);
         e.dispatchGroups(mtl.Size.of(ceilDiv(a.N, 8), 1, 1), mtl.Size.of(128, 1, 1));
+    }
+
+    pub fn gateUpSwiglu(
+        k: *const Kernels,
+        e: mtl.ComputeEncoder,
+        x: Ref,
+        w_gate: Ref,
+        w_up: Ref,
+        act: Ref,
+        fallback_gate: Ref,
+        fallback_up: Ref,
+        a: DenseArgs,
+    ) void {
+        if (a.rows >= 17) {
+            if (k.nax_prefill_gu_swiglu) |p| {
+                e.setPipeline(p);
+                e.setBuffer(x.buf, x.off, 0);
+                e.setBuffer(w_gate.buf, w_gate.off, 1);
+                e.setBuffer(w_up.buf, w_up.off, 2);
+                e.setBuffer(act.buf, act.off, 3);
+                e.setValue(a, 4);
+                e.dispatchGroups(mtl.Size.of(ceilDiv(a.N, 128), ceilDiv(a.rows, 64), 1), mtl.Size.of(256, 1, 1));
+                return;
+            }
+        }
+        if (a.rows <= 16 and (a.K & 63) == 0 and (a.N & 31) == 0) {
+            if (k.nax_ks4_gu_swiglu) |p| {
+                e.setPipeline(p);
+                e.setBuffer(x.buf, x.off, 0);
+                e.setBuffer(w_gate.buf, w_gate.off, 1);
+                e.setBuffer(w_up.buf, w_up.off, 2);
+                e.setBuffer(act.buf, act.off, 3);
+                e.setValue(a, 4);
+                e.dispatchGroups(mtl.Size.of(a.N / 32, ceilDiv(a.rows, 16), 1), mtl.Size.of(128, 1, 1));
+                return;
+            }
+        }
+        // Fallback for non-Metal 4 hardware.
+        k.dense(e, x, w_gate, fallback_gate, false, a);
+        k.dense(e, x, w_up, fallback_up, false, a);
+        if (e.dispatchType() == .concurrent) e.barrier();
+        k.swiglu(e, fallback_gate, fallback_up, act, a.rows * a.N);
     }
 
     pub fn embedRmsNorm(k: *const Kernels, e: mtl.ComputeEncoder, ids: Ref, embed: Ref, out: Ref, a: NormArgs) void {
@@ -249,18 +309,26 @@ pub const Kernels = struct {
         e.dispatchGroups(mtl.Size.of(a.n_heads + a.n_kv, a.rows, 1), mtl.Size.of(64, 1, 1));
     }
 
-    pub fn attnPrefill(k: *const Kernels, e: mtl.ComputeEncoder, q: Ref, k_cache: Ref, v_cache: Ref, mrows: Ref, out: Ref, a: AttnArgs) void {
-        e.setPipeline(k.attn_prefill);
+    pub fn attnPrefill(k: *const Kernels, e: mtl.ComputeEncoder, q: Ref, k_cache: Ref, v_cache: Ref, mrows: Ref, gate: Ref, out: Ref, a: AttnArgs) void {
         e.setBuffer(q.buf, q.off, 0);
         e.setBuffer(k_cache.buf, k_cache.off, 1);
         e.setBuffer(v_cache.buf, v_cache.off, 2);
         e.setBuffer(mrows.buf, mrows.off, 3);
-        e.setBuffer(out.buf, out.off, 4);
-        e.setValue(a, 5);
+        e.setBuffer(gate.buf, gate.off, 4);
+        e.setBuffer(out.buf, out.off, 5);
+        e.setValue(a, 6);
+        if (a.n_heads == a.n_kv * 16 and a.head_dim == 128) {
+            if (k.attn_prefill_nax) |p| {
+                e.setPipeline(p);
+                e.dispatchGroups(mtl.Size.of(a.n_kv, ceilDiv(a.rows, 2), 1), mtl.Size.of(128, 1, 1));
+                return;
+            }
+        }
+        e.setPipeline(k.attn_prefill);
         e.dispatchGroups(mtl.Size.of(a.n_heads, ceilDiv(a.rows, 4), 1), mtl.Size.of(128, 1, 1));
     }
 
-    pub fn attnDecode(k: *const Kernels, e: mtl.ComputeEncoder, q: Ref, k_cache: Ref, v_cache: Ref, mrows: Ref, out: Ref, part_o: Ref, part_m: Ref, part_l: Ref, a: AttnArgs) void {
+    pub fn attnDecode(k: *const Kernels, e: mtl.ComputeEncoder, q: Ref, k_cache: Ref, v_cache: Ref, mrows: Ref, gate: Ref, out: Ref, part_o: Ref, part_m: Ref, part_l: Ref, a: AttnArgs) void {
         e.setPipeline(k.attn_decode_split);
         e.setBuffer(q.buf, q.off, 0);
         e.setBuffer(k_cache.buf, k_cache.off, 1);
@@ -270,7 +338,8 @@ pub const Kernels = struct {
         e.setBuffer(part_o.buf, part_o.off, 5);
         e.setBuffer(part_m.buf, part_m.off, 6);
         e.setBuffer(part_l.buf, part_l.off, 7);
-        e.setValue(a, 8);
+        e.setBuffer(gate.buf, gate.off, 8);
+        e.setValue(a, 9);
         e.dispatchGroups(mtl.Size.of(ceilDiv(a.n_heads, 4), a.rows, a.splits), mtl.Size.of(128, 1, 1));
         if (a.splits > 1) {
             if (e.dispatchType() == .concurrent) e.barrier();
@@ -278,8 +347,9 @@ pub const Kernels = struct {
             e.setBuffer(part_o.buf, part_o.off, 0);
             e.setBuffer(part_m.buf, part_m.off, 1);
             e.setBuffer(part_l.buf, part_l.off, 2);
-            e.setBuffer(out.buf, out.off, 3);
-            e.setValue(a, 4);
+            e.setBuffer(gate.buf, gate.off, 3);
+            e.setBuffer(out.buf, out.off, 4);
+            e.setValue(a, 5);
             e.dispatchGroups(mtl.Size.of(ceilDiv(a.n_heads, 4), a.rows, 1), mtl.Size.of(128, 1, 1));
         }
     }
