@@ -123,11 +123,13 @@ fn runWithProgress(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.
         },
     };
 
-    // The family check runs on model_index.json for a Diffusers pipeline, else config.json, before any weight moves.
+    // The family check runs on model_index.json, config.json, or Mistral params.json before any weight moves.
     var config: ?Entry = null;
+    var params: ?Entry = null;
     var index: ?Entry = null;
     for (entries) |e| {
         if (std.mem.eql(u8, e.path, "config.json")) config = e;
+        if (std.mem.eql(u8, e.path, "params.json")) params = e;
         if (std.mem.eql(u8, e.path, "model_index.json")) index = e;
     }
     if (index != null) {
@@ -138,16 +140,21 @@ fn runWithProgress(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.
         const paths = try a.alloc([]const u8, entries.len);
         for (paths, entries) |*path, e| path.* = e.path;
         if (!try admitPipelineIndex(a, out, err_out, auth, repo, bytes, paths)) return 1;
-    } else {
-        if (config == null) {
-            try err_out.print("{s}: the hub tree has no config.json; refusing\n", .{repo});
-            return 1;
-        }
+    } else if (config != null) {
         const config_bytes = fetchOne(a, &client, auth, repo, sha, "config.json") catch |e| switch (e) {
             error.HubDenied => return auth.refuse(err_out, repo),
             else => return e,
         };
         if (!try admitConfig(a, out, err_out, auth, repo, config_bytes, sizes.admission)) return 1;
+    } else if (params != null) {
+        const params_bytes = fetchOne(a, &client, auth, repo, sha, "params.json") catch |e| switch (e) {
+            error.HubDenied => return auth.refuse(err_out, repo),
+            else => return e,
+        };
+        if (!try admitParams(a, out, err_out, auth, repo, params_bytes, sizes.admission)) return 1;
+    } else {
+        try err_out.print("{s}: the hub tree has no config.json; refusing\n", .{repo});
+        return 1;
     }
 
     const repo_dir = try std.fs.path.join(a, &.{ root, try hub.repoDirName(a, repo) });
@@ -253,6 +260,12 @@ fn day0Admit(a: Allocator, config_bytes: []const u8, why: *[]const u8) !?bool {
         return (try core.myelin_day0_admit.config(a, config_bytes, why)) != null;
     }
     return null;
+}
+
+/// Admits raw Mistral 5 / NemoChonk checkpoints that ship params.json instead of config.json.
+pub fn admitParams(a: Allocator, out: *std.Io.Writer, err_out: *std.Io.Writer, auth: Auth, repo: []const u8, params_bytes: []const u8, admission: Admission) !bool {
+    const cfg = (try @import("pull_params.zig").syntheticConfig(a, err_out, repo, params_bytes)) orelse return false;
+    return admitConfig(a, out, err_out, auth, repo, cfg, admission);
 }
 
 /// Admits a hub tree's model_index.json and every subcomponent it names before any weight moves.
