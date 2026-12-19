@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Reuse verified prefix-index arena slots during `releasePrefix` instead of re-hashing every block a second time (#10730)
+
 - metal(core): share metal_mv and metal_mv_mma across deepseek_v41 and inkling2 (Carries #10667) (#10715)
 
 - loaders: guard checkpoint index weight_map against shard path traversal and metadata panics (#10665)
