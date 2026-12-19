@@ -350,19 +350,19 @@ pub const Runner = struct {
             const idx = try a.alloc(u32, T + n);
             defer a.free(idx);
             @memcpy(idx[0..T], ids);
-            if (vision) |v| @memcpy(idx[T..], v.pads);
+            if (vision) |v| if (n > 0) @memcpy(idx[T..], v.pads);
             try r.copy(std.mem.sliceAsBytes(idx), s.at(.idx));
-            if (vision) |v| {
+            if (vision) |v| if (n > 0) {
                 try r.copy(std.mem.sliceAsBytes(v.rows), s.at(.vision));
                 for (v.deepstack, 0..) |d, i| try r.copy(std.mem.sliceAsBytes(d), s.at(.deep) + i * n * H * 2);
-            }
+            };
         }
         {
             var table = try Dev.upload(r, embed);
             defer table.buf.free();
             errdefer cuda.completion.drain(&r.driver, r.stream, "H3 prompt embedding did not drain");
             try r.indexed("h3p_embed", table.buf.ptr, s.at(.idx), s.at(.x), T, H);
-            if (vision) |_| try r.indexed("h3p_splice", s.at(.x), s.at(.vision), s.at(.idx) + T * 4, n, H);
+            if (n > 0) try r.indexed("h3p_splice", s.at(.x), s.at(.vision), s.at(.idx) + T * 4, n, H);
             // the table leaves the device once the gather and splice have run
             try r.stream.synchronize();
         }
@@ -545,4 +545,8 @@ pub const Runner = struct {
 
 test "condition projection keeps bias when the actual-row heuristic cannot fuse it" {
     try @import("prompt_cuda_products_test.zig").check(Products, Products.run);
+}
+
+test "encode handles empty vision, mixed multi-image DeepStack offsets, and malformed vision fail-closed" {
+    try @import("prompt_cuda_vision_test.zig").check(Runner, Vision, LayerSet, kernel_names);
 }
