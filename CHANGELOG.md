@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: harden picture, tokenizer, and template parsers against panics and DoS (#10602)
+
 - core(boot_manifest): add cached-weight integrity manifest and coalesced shard read planner (#10568)
 
 - h3(cuda): guard empty Vision uploads and skip h3p_splice launch when image pad count is zero (#10598)
