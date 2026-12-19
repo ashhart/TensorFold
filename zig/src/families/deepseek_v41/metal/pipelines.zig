@@ -87,7 +87,7 @@ pub const Pipelines = struct {
     pub const LoadOptions = struct {
         exl3_fast: bool = false,
         exl3_moe128: ?bool = null,
-        /// TF_EXL3_ROW_SPLIT_K: K slices for the opt-in Split-K Compensated TwoSum; 0 keeps the default.
+        /// Split-K Compensated TwoSum slices; 0 keeps tf_exl3_matmul_row (the server passes TF_EXL3_ROW_SPLIT_K).
         split_k: u32 = 0,
         /// TF_EXL3_PREFILL_TENSOROPS: off, twosum (BK=16 TwoSum), or turbo (Stage 3B-Plus) EXL3 prefill.
         prefill_tensorops: Mode = .off,

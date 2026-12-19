@@ -33,7 +33,7 @@ pub const LoadOptions = struct {
     fast_moe: bool = false,
     /// Optional `TF_EXL3_FAST_MOE128={0,1}` override; `null` uses chip-aware auto-dispatch.
     moe128: ?bool = null,
-    /// TF_EXL3_ROW_SPLIT_K: K slices for the opt-in Split-K Compensated TwoSum; 0 keeps the default.
+    /// Split-K Compensated TwoSum slices; 0 keeps tf_exl3_matmul_row (the server passes TF_EXL3_ROW_SPLIT_K).
     split_k: u32 = 0,
     /// TF_EXL3_PREFILL_TENSOROPS: off, twosum (BK=16 TwoSum), or turbo (Stage 3B-Plus) prefill; default off.
     prefill_tensorops: Mode = .off,

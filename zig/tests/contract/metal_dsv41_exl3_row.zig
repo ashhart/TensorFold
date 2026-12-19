@@ -489,7 +489,7 @@ test "dsv41 exl3 suite: an early error restores borrowed split scratch before pr
     try p.run();
 }
 
-test "dsv41 exl3 suite: TF_EXL3_ROW_SPLIT_K defaults to 0, so the default path is untouched" {
+test "dsv41 exl3 suite: pipelines loaded without a split count keep the row path untouched" {
     const device = try mtl.Device.init();
     defer device.deinit();
     const a = std.testing.allocator;
