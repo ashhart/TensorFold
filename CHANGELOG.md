@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: enforce pre-parse JSON depth, finite-float, unique-key, URL, and atomic-write guards in `bench_cache_agents.py` (#9891)
+
 - tools: enforce pre-parse JSON depth, finite-number, boolean, and drafter-counter guards in `cuda_prefill_ledger.py` (#9556)
 
 - web: send the relay's engine-unreachable answer as valid JSON (#9635)
