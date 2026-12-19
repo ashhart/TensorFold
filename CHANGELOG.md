@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add bit-exact 1-8 row warp-partitioned-N split-K CUDA decode for FITQ t4/t5/t6 dense projections with five-SM contract records (#10560, refs #7489)
+
 - core(prefix_tree_cow): add tenant-isolated copy-on-write prefix KV page tree and content-addressed block dedup (#10562)
 
 - core(pack_integrity): local Ed25519 release attestation and recipe pack-pin verifier (#10561)
