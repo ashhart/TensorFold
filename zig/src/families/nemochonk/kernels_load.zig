@@ -4,6 +4,12 @@ const mtl = @import("metal");
 const Kernels = @import("kernels.zig").Kernels;
 const lbf = @import("kernels_lbf11.zig");
 
+/// Loads a Metal 4 NAX pipeline only on Apple10/M5+ (tensorUnits), avoiding M1-M4 emulated matmul2d.
+pub fn loadOptionalNax(comptime PipelineT: type, device: anytype, lib: anytype, name: []const u8) ?PipelineT {
+    if (!device.tensorUnits()) return null;
+    return PipelineT.init(device, lib, name, false) catch null;
+}
+
 pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {
     var k: Kernels = undefined;
     k.embed_wide = try mtl.Pipeline.init(device, lib, "nc_embed_wide", false);
@@ -49,13 +55,13 @@ pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {
         k.bf16_lmhead_tree[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&tb, "nc_bf16_u4_lmhead_argmax_r{d}", .{rb}), false);
     }
     k.lbf11 = try lbf.Pipelines.load(device, lib);
-    k.bf16_nax_tree_bf16 = mtl.Pipeline.init(device, lib, "nc_bf16_nax_tree_bf16", false) catch null;
-    k.bf16_nax_tree_f32 = mtl.Pipeline.init(device, lib, "nc_bf16_nax_tree_f32", false) catch null;
-    k.bf16_nax_64_bf16 = mtl.Pipeline.init(device, lib, "nc_bf16_nax_64_bf16", false) catch null;
-    k.bf16_nax_64_f32 = mtl.Pipeline.init(device, lib, "nc_bf16_nax_64_f32", false) catch null;
-    k.bf16_nax_bf16 = mtl.Pipeline.init(device, lib, "nc_bf16_nax_direct_bf16", false) catch null;
-    k.bf16_nax_f32 = mtl.Pipeline.init(device, lib, "nc_bf16_nax_direct_f32", false) catch null;
-    k.bf16_lmh_nax16_argmax = mtl.Pipeline.init(device, lib, "nc_bf16_lmh_nax16_argmax", false) catch null;
+    k.bf16_nax_tree_bf16 = loadOptionalNax(mtl.Pipeline, device, lib, "nc_bf16_nax_tree_bf16");
+    k.bf16_nax_tree_f32 = loadOptionalNax(mtl.Pipeline, device, lib, "nc_bf16_nax_tree_f32");
+    k.bf16_nax_64_bf16 = loadOptionalNax(mtl.Pipeline, device, lib, "nc_bf16_nax_64_bf16");
+    k.bf16_nax_64_f32 = loadOptionalNax(mtl.Pipeline, device, lib, "nc_bf16_nax_64_f32");
+    k.bf16_nax_bf16 = loadOptionalNax(mtl.Pipeline, device, lib, "nc_bf16_nax_direct_bf16");
+    k.bf16_nax_f32 = loadOptionalNax(mtl.Pipeline, device, lib, "nc_bf16_nax_direct_f32");
+    k.bf16_lmh_nax16_argmax = loadOptionalNax(mtl.Pipeline, device, lib, "nc_bf16_lmh_nax16_argmax");
 
     k.xp_w1_r1 = try mtl.Pipeline.init(device, lib, "nc_xp_w1_r1", false);
     k.xp_w2_r1 = try mtl.Pipeline.init(device, lib, "nc_xp_w2_r1", false);
@@ -71,13 +77,13 @@ pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {
     k.xp_w2_rp5_slab = try mtl.Pipeline.init(device, lib, "nc_xp_w2_rp5_slab", false);
     k.xp_w1_gemv4_slab = try mtl.Pipeline.init(device, lib, "nc_xp_w1_gemv4_slab", false);
     k.xp_w2_gemv2_slab = try mtl.Pipeline.init(device, lib, "nc_xp_w2_gemv2_slab", false);
-    k.xp_w1_nax = mtl.Pipeline.init(device, lib, "nc_xp_w1_nax", false) catch null;
-    k.xp_w2_nax = mtl.Pipeline.init(device, lib, "nc_xp_w2_nax", false) catch null;
+    k.xp_w1_nax = loadOptionalNax(mtl.Pipeline, device, lib, "nc_xp_w1_nax");
+    k.xp_w2_nax = loadOptionalNax(mtl.Pipeline, device, lib, "nc_xp_w2_nax");
     const tms = [_]u32{ 8, 16, 32, 64, 128 };
     for (tms, 0..) |tm, i| {
         var b: [64]u8 = undefined;
-        k.xp_w1_nax_slab[i] = mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&b, "nc_xp_w1_nax{d}_slab", .{tm}), false) catch null;
-        k.xp_w2_nax_slab[i] = mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&b, "nc_xp_w2_nax{d}_slab", .{tm}), false) catch null;
+        k.xp_w1_nax_slab[i] = loadOptionalNax(mtl.Pipeline, device, lib, try std.fmt.bufPrint(&b, "nc_xp_w1_nax{d}_slab", .{tm}));
+        k.xp_w2_nax_slab[i] = loadOptionalNax(mtl.Pipeline, device, lib, try std.fmt.bufPrint(&b, "nc_xp_w2_nax{d}_slab", .{tm}));
     }
     k.xp_combine_norm = try mtl.Pipeline.init(device, lib, "nc_xp_combine_norm", false);
 
@@ -87,9 +93,9 @@ pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {
     k.gdp_conv = try mtl.Pipeline.init(device, lib, "nc_gdp_conv", false);
     k.gdp_state = try mtl.Pipeline.init(device, lib, "nc_gdp_state", false);
     k.gdp_onorm = try mtl.Pipeline.init(device, lib, "nc_gdp_onorm", false);
-    k.gdp_chunk_qkv = mtl.Pipeline.init(device, lib, "nc_gdp_chunk_qkv", false) catch null;
-    k.gdp_chunk_wy = mtl.Pipeline.init(device, lib, "nc_gdp_chunk_wy", false) catch null;
-    k.gdp_chunk_recur_nax = mtl.Pipeline.init(device, lib, "nc_gdp_chunk_recur_nax", false) catch null;
+    k.gdp_chunk_qkv = loadOptionalNax(mtl.Pipeline, device, lib, "nc_gdp_chunk_qkv");
+    k.gdp_chunk_wy = loadOptionalNax(mtl.Pipeline, device, lib, "nc_gdp_chunk_wy");
+    k.gdp_chunk_recur_nax = loadOptionalNax(mtl.Pipeline, device, lib, "nc_gdp_chunk_recur_nax");
     k.gdp_tree_conv = try mtl.Pipeline.init(device, lib, "nc_gdp_tree_conv", false);
     k.gdp_tree_step = try mtl.Pipeline.init(device, lib, "nc_gdp_tree_step", false);
     k.gdp_tree_onorm = try mtl.Pipeline.init(device, lib, "nc_gdp_tree_onorm", false);
@@ -99,7 +105,7 @@ pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {
     k.dsa_ix_scores = try mtl.Pipeline.init(device, lib, "nc_dsa_ix_scores", false);
     k.dsa_ix_topk = try mtl.Pipeline.init(device, lib, "nc_dsa_ix_topk", false);
     k.dsa_mqa_direct = try mtl.Pipeline.init(device, lib, "nc_dsa_mqa_direct", false);
-    k.dsa_mqa_nax = mtl.Pipeline.init(device, lib, "nc_dsa_mqa_nax", false) catch null;
+    k.dsa_mqa_nax = loadOptionalNax(mtl.Pipeline, device, lib, "nc_dsa_mqa_nax");
     k.dsa_mqa_attend = try mtl.Pipeline.init(device, lib, "nc_dsa_mqa_attend", false);
     k.dsa_mqa_merge = try mtl.Pipeline.init(device, lib, "nc_dsa_mqa_merge", false);
     k.dsa_tree_mqa_split = try mtl.Pipeline.init(device, lib, "nc_dsa_tree_mqa_split", false);
@@ -116,5 +122,48 @@ pub fn deinit(k: *Kernels) void {
         if (T == ?mtl.Pipeline) if (@field(k, f)) |p| p.deinit();
         if (T == [4]mtl.Pipeline or T == [5]mtl.Pipeline) for (@field(k, f)) |p| p.deinit();
         if (T == [5]?mtl.Pipeline) for (@field(k, f)) |opt| if (opt) |p| p.deinit();
+    }
+}
+
+test "nemochonk NAX loader skips emulated matmul2d pipelines on M1-M4 (tensorUnits=false) and loads on M5+" {
+    const FakeDevice = struct {
+        has_nax: bool,
+        pub fn tensorUnits(self: @This()) bool {
+            return self.has_nax;
+        }
+    };
+    const Counter = struct {
+        calls: usize = 0,
+    };
+    const FakePipe = struct {
+        tag: u32 = 1,
+        pub fn init(_: FakeDevice, c: *Counter, _: []const u8, _: bool) !@This() {
+            c.calls += 1;
+            return .{};
+        }
+    };
+    var m3_calls: Counter = .{};
+    const m3_pipe = loadOptionalNax(FakePipe, FakeDevice{ .has_nax = false }, &m3_calls, "nc_gdp_chunk_recur_nax");
+    try std.testing.expect(m3_pipe == null);
+    try std.testing.expectEqual(@as(usize, 0), m3_calls.calls);
+
+    var m5_calls: Counter = .{};
+    const m5_pipe = loadOptionalNax(FakePipe, FakeDevice{ .has_nax = true }, &m5_calls, "nc_gdp_chunk_recur_nax");
+    try std.testing.expect(m5_pipe != null);
+    try std.testing.expectEqual(@as(usize, 1), m5_calls.calls);
+
+    // Source contract: neither kernels_load.zig nor kernels_lbf11.zig may unguardedly init a NAX pipeline.
+    for ([_][]const u8{ @embedFile("kernels_load.zig"), @embedFile("kernels_lbf11.zig") }) |src| {
+        var it = std.mem.splitScalar(u8, src, '\n');
+        while (it.next()) |line| {
+            const trimmed = std.mem.trimStart(u8, line, " \t");
+            if (std.mem.startsWith(u8, trimmed, "test \"")) break;
+            if (std.mem.startsWith(u8, trimmed, "//")) continue;
+            if (std.mem.indexOf(u8, trimmed, "mtl.Pipeline." ++ "init(") != null and
+                std.mem.indexOf(u8, trimmed, "nax") != null)
+            {
+                return error.UnguardedNaxPipelineLoad;
+            }
+        }
     }
 }
