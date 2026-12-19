@@ -1,12 +1,13 @@
 //! POST /v1/images/generations and /v1/images/edits capability checks: supports_cfg refusal and edits parsing.
 const std = @import("std");
+const platform = @import("sys");
 const api = @import("engine_api");
 const server = @import("root.zig");
 const errors = @import("errors.zig");
 const images = @import("images_generations.zig");
 const routes = @import("routes.zig");
 const Conn = @import("http_conn.zig").Conn;
-const Bytes = @import("speech_stream_test.zig").Bytes;
+const Bytes = @import("test_text_bytes.zig").Bytes;
 
 const t = std.testing;
 const gpa = t.allocator;
@@ -69,55 +70,41 @@ const EditStub = struct {
     }
 };
 
-fn writeAll(fd: std.c.fd_t, data: []const u8) !void {
-    var sent: usize = 0;
-    while (sent < data.len) {
-        const n = std.c.write(fd, data.ptr + sent, data.len - sent);
-        if (n <= 0) return error.WriteFailed;
-        sent += @intCast(n);
-    }
+fn captureReply(ctx: *anyopaque, data: []const u8) error{Closed}!void {
+    const wire: *std.ArrayList(u8) = @ptrCast(@alignCast(ctx));
+    wire.appendSlice(gpa, data) catch return error.Closed;
 }
 
 fn dispatch(stub: *EditStub, route: []const u8, content_type: []const u8, body: []const u8) ![]u8 {
-    var pair: [2]std.c.fd_t = undefined;
-    if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &pair) != 0) return error.SocketPair;
-    defer _ = std.c.close(pair[0]);
+    var pair: [2]platform.posix.socket_t = undefined;
+    if (@import("builtin").os.tag == .windows) {
+        try platform.posix.socketpair(&pair);
+    } else if (platform.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &pair) != 0) {
+        return error.SocketPair;
+    }
+    defer _ = platform.posix.system.close(pair[0]);
+    defer _ = platform.posix.system.close(pair[1]);
     var text: Bytes = .{};
-    const srv = server.Server.init(gpa, t.io, stub.engine(), text.text(), .{ .served_name = "test-model", .model_ids = &.{"test-model"} }, null) catch |e| {
-        _ = std.c.close(pair[1]);
-        return e;
-    };
+    const srv = try server.Server.init(gpa, t.io, stub.engine(), text.text(), .{ .served_name = "test-model", .model_ids = &.{"test-model"} }, null);
     defer srv.deinit();
 
-    const Worker = struct {
-        fn run(s: *server.Server, fd: std.c.fd_t) void {
-            defer _ = std.c.close(fd);
-            var conn = Conn.init(gpa, fd, "test") catch return;
-            defer conn.deinit();
-            var arena = std.heap.ArenaAllocator.init(gpa);
-            defer arena.deinit();
-            conn.timeouts = .{ .idle_ms = 2000, .read_ms = 2000, .write_ms = 2000 };
-            const got = conn.readRequest(arena.allocator(), false) catch return;
-            if (got == .ready) routes.dispatch(s, &conn, arena.allocator());
-            if (conn.close) _ = std.c.shutdown(fd, 1);
-        }
-    };
-    const th = try std.Thread.spawn(.{}, Worker.run, .{ srv, pair[1] });
-    defer th.join();
-
-    var head: [256]u8 = undefined;
-    try writeAll(pair[0], try std.fmt.bufPrint(&head, "{s} HTTP/1.1\r\nHost: localhost\r\nContent-Type: {s}\r\nContent-Length: {d}\r\n\r\n", .{ route, content_type, body.len }));
-    try writeAll(pair[0], body);
-
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(gpa);
-    var buf: [4096]u8 = undefined;
-    while (true) {
-        const n = std.c.read(pair[0], &buf, buf.len);
-        if (n <= 0) break;
-        try out.appendSlice(gpa, buf[0..@intCast(n)]);
-    }
-    return out.toOwnedSlice(gpa);
+    const input = try std.fmt.allocPrint(
+        gpa,
+        "{s} HTTP/1.1\r\nHost: localhost\r\nContent-Type: {s}\r\nContent-Length: {d}\r\n\r\n{s}",
+        .{ route, content_type, body.len, body },
+    );
+    var conn: Conn = .{ .fd = pair[1], .peer = "test", .buf = input, .end = input.len, .gpa = gpa };
+    defer conn.deinit();
+    conn.timeouts = .{ .idle_ms = 2000, .read_ms = 2000, .write_ms = 2000 };
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    if (try conn.readRequest(a, false) != .ready) return error.BadRequest;
+    var wire: std.ArrayList(u8) = .empty;
+    errdefer wire.deinit(gpa);
+    conn.write_hooks = .{ .ctx = &wire, .write = captureReply };
+    routes.dispatch(srv, &conn, a);
+    return wire.toOwnedSlice(gpa);
 }
 
 test "images cfg capability: rejects f64 guidance slightly above 1.0 before narrowing" {
