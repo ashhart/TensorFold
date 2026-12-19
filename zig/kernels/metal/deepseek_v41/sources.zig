@@ -57,7 +57,7 @@ pub const gate_fast = @embedFile("gate_fast.metal");
 /// DeepSeek-V4.1 candidate blocks: block maxima, the newest block pinned, an exact top-2048 as a byte mask.
 pub const cand = segs_h ++ @embedFile("cand.metal");
 /// DeepSeek V4.1's indexer scores: FP4 query and key dots in one stated order, causal and block masks.
-pub const index = segs_h ++ @embedFile("index.metal");
+pub const index = segs_h ++ @embedFile("index.metal") ++ "\n" ++ @embedFile("index_nax.metal");
 /// DeepSeek V4.1 Engram: FP8 row dequantisation, F16 wkv, the gate and the residual add.
 pub const engram = @embedFile("engram.metal");
 /// DeepSeek-V4.1's MoE route: the top-k of sqrt(softplus(logit)) + bias, per row (deepseek_v41/route.metal).

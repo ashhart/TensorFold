@@ -372,5 +372,9 @@ pub fn head(x: *const Ctx, e: mtl.ComputeEncoder, top: *const weights.Top, d: *c
     // an EXL3 pack's head is the target's shared trellis group; its `top.head` is a stub, never read
     if (top.head_x3) |m| return x.x3Proj(e, m, b.hfn, b.logits, true);
     if (c.format == .exl3) return error.MissingProjection;
+    if (top.head_lbf11) |hl| if (x.p.lbf11) |*lb| if (x.rows <= 16) {
+        lb.encode(e, b.hfn.buf, b.hfn.off, hl, b.logits.buf, b.logits.off, x.rows, c.hidden, c.vocab, 0, 0, 1, true, false);
+        return;
+    };
     try g.mv(gp, e, b.hfn, top.head, b.logits, x.rows, c.hidden, c.vocab, true);
 }
