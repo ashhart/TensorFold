@@ -4,6 +4,8 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 
 | Name | Scope | Tags |
 | --- | --- | --- |
+| `TF_DSV41_IX_NAX` | release, tool, test | other |
+| `TF_DSV41_LBF11` | release, tool, test | other |
 | `TF_DSV41_ROWS_CAP` | tool, test | other |
 | `TF_DSV41_SAMPLED_CAL` | tool, test | other |
 | `TF_DSV41_SAMPLING` | tool, test | other |
