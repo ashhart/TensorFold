@@ -84,6 +84,7 @@ pub const Lanes = struct {
     release_requested: [16]bool = @splat(false),
     warm_stats: @import("warm_turns.zig").Accounting = .{},
     autoskip: u8 = 0,
+    autoskip_measured: bool = false, // the trim commit supplies the round time
     pub const init = @import("lane_owner.zig").init;
     pub const deinit = @import("lane_owner.zig").deinit;
     pub fn drop(x: *Lanes, st: *St) void {
@@ -131,7 +132,10 @@ pub const Lanes = struct {
     }
     /// Put the DSpark depth in charge of the engine's rows, unless the core's measured allocator is opted in.
     pub fn attach(x: *Lanes, e: *lanes.Engine) void {
-        if (!x.opts.lane_alloc) e.trim = x.policy.rows();
+        if (!x.opts.lane_alloc) {
+            e.trim = x.policy.rows();
+            x.autoskip_measured = true;
+        }
     }
     /// What the engine's Config reads of this model: 16 rows a slot, `batch_rows` a shared forward, the table's costs.
     pub fn model(x: *Lanes, arena: Allocator, batch_rows: u32) !lanes.Model {
@@ -365,8 +369,11 @@ pub const Lanes = struct {
             if (x.policy.depth.set.hybrid.enabled) st.hybrid.recordWindow(tokens.len, parents, st.mtp_n);
         }
         if (x.spec != null) x.armSpec(windows, segs);
+        var began: ?i96 = null;
+        if (x.autoskip == 1 and !x.autoskip_measured) began = std.Io.Clock.awake.now(std.Options.debug_io).nanoseconds;
         try x.target.window(segs, choices);
-        try @import("lanes_autoskip.zig").observe(x, windows, segs, choices);
+        const win_ms: f64 = if (began) |start| @as(f64, @floatFromInt(std.Io.Clock.awake.now(std.Options.debug_io).nanoseconds - start)) / 1_000_000.0 else 0.0;
+        try @import("lanes_autoskip.zig").observe(x, windows, segs, choices, win_ms);
         for (windows) |w| {
             const st = try x.get(w.stream);
             st.base = st.len;
