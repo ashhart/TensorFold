@@ -66,6 +66,8 @@ test {
     _ = @import("kernel_tests/exl3.zig");
     _ = @import("kernel_tests/exl3_routed.zig");
     _ = @import("kernel_tests/exl3_serving.zig");
+    _ = @import("kernel_tests/nemochonk_exl3.zig");
+    _ = @import("kernel_tests/nemochonk_tiers.zig");
     _ = @import("kernel_tests/tfq6_wmma.zig");
     _ = @import("kernel_tests/dsv41.zig");
     _ = @import("kernel_tests/dsv41_route.zig");
