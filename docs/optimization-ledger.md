@@ -46,6 +46,9 @@ Served throughput and full model exactness remain pending.
 
 Four B70 ranks share selected Qwen4 FP8 sparse attention indices on long prompt chunks. [#6432](https://github.com/ashhart/TensorFold/pull/6432)
 
+Qwen4 CUDA can commit a verified recurrent frame by index. The frame moves only if neither side fits the next run.
+The default backend keeps its allocation size and copy path. [#7815](https://github.com/ashhart/TensorFold/pull/7815)
+
 Inkling 2, Spark2.5, Llama and Ricursive Metal have prepared one-row BF16 output sharing. OUT=4 is the default;
 OUT=2/8 and the legacy OUT=1 remain selectable. Linux host parsing and planted-control checks are green. The macOS
 recording checks, Metal bit-equality, served token identity and tokens/s are not yet measured, so this is not a `done`

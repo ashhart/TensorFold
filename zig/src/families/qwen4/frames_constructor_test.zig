@@ -45,11 +45,12 @@ const Host = struct {
 test "Qwen4 frames: default State and Slot contain no replay metadata" {
     // Frozen main shape checks also reject a new field that fits in existing padding, including in cross-compiles.
     comptime {
-        if (@typeInfo(E.State).@"struct".field_names.len != 16 or @sizeOf(E.State) != 66272 or @alignOf(E.State) != 8)
+        if (@typeInfo(E.State).@"struct".field_names.len != 17 or @sizeOf(E.State) != 66272 or @alignOf(E.State) != 8)
             @compileError("Qwen4 frames: main State shape changed");
         if (@typeInfo(E.Slot).@"struct".field_names.len != 7 or @sizeOf(E.Slot) != 66360 or @alignOf(E.Slot) != 8)
             @compileError("Qwen4 frames: main Slot shape changed");
     }
+    try t.expect(@FieldType(E.State, "cursor") == void);
     try t.expect(!@hasField(E.State, "replay"));
     try t.expect(!@hasField(E.State, "generation"));
     try t.expect(!@hasField(E.Slot, "replay"));
