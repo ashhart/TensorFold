@@ -81,6 +81,58 @@ class GLMGenerationTest(unittest.TestCase):
         self.assertEqual(sum(line.startswith('    qmv("qmv') for line in committed_lines), 15)
         self.assertFalse(any('.key = "qmv' in line for line in committed_lines))
 
+    def test_moe_templates_unify_gateup_and_down_shapes(self):
+        gu_body = "  ACT[0] = bfloat(0.0f);\n"
+        gu_in = [Arg("X", "bfloat16", 64, 2)]
+        gu1 = glm.Spec("moe_gateup_1", "tf_glm5_fused_moe_gateup_x", gu_body, gu_in, [Arg("ACT", "bfloat16", 64, 3)],
+                       template=[("K", 4096), ("N", 2048), ("RPS", 4), ("TOPK", 8), ("MAXR", 16), ("MAXU", 128),
+                                 ("PART", 1), ("SB", 4), ("SV", 16), ("SLB", 8)], shares="moe_gateup")
+        gu2h = glm.Spec("moe_gateup_2h", "tf_glm5_fused_moe_gateup_x", gu_body, gu_in, [Arg("ACT", "bfloat16", 64, 3)],
+                        template=[("K", 4096), ("N", 1024), ("RPS", 4), ("TOPK", 8), ("MAXR", 16), ("MAXU", 128),
+                                  ("PART", 2), ("SB", 4), ("SV", 16), ("SLB", 8)], shares="moe_gateup")
+        gu_fn1, gu_t1 = glm.rendered(gu1)
+        gu_fn2, gu_t2 = glm.rendered(gu2h)
+        gu_tpl = glm.moe_gateup_template(gu_t1)
+        self.assertEqual(gu_tpl, glm.moe_gateup_template(gu_t2))
+        self.assertTrue(gu_tpl.startswith(glm.MOE_GATEUP_HEADER))
+        self.assertNotIn(glm.GENERATED_HEADER, gu_tpl)
+        self.assertIn("[[kernel]] void tf_glm5_fused_moe_gateup(", gu_tpl)
+        self.assertEqual(
+            glm.moe_gateup_instantiation(gu2h, gu_fn2),
+            f'moeGateup("moe_gateup_2h", "{gu_fn2}", "<4096, 1024, 4, 8, 16, 128, 2, 4, 16, 8>")',
+        )
+
+        dn_in = [Arg("ACT", "bfloat16", 64, 3), Arg("DW", "uint32", 64, 3), Arg("DS", "bfloat16", 64, 3),
+                 Arg("DB", "bfloat16", 64, 3), Arg("SDW", "uint32", 64, 2), Arg("SDS", "bfloat16", 64, 2),
+                 Arg("SDB", "bfloat16", 64, 2), Arg("UIDS", "int32", 64), Arg("UMEM", "int32", 64, 2),
+                 Arg("UCOUNT", "int32", 8)]
+        dn_body = "  if (lane == 0) Y[(size_t(r) * SLOTS + slot) * N + row0 + j] = bfloat(v);\n"
+        dnp_body = "  if (lane == 0) Y[(size_t(r) * SLOTS + slot) * N + row0 + j] = v;\n"
+        dn1 = glm.Spec("moe_down_1", "tf_glm5_fused_moe_down_x", dn_body, dn_in, [Arg("Y", "bfloat16", 64, 3)],
+                       template=[("K", 2048), ("N", 4096), ("RPS", 4), ("TOPK", 8), ("MAXR", 16), ("MAXU", 128),
+                                 ("PART", 1), ("SB", 4), ("SV", 16), ("SLB", 8)], shares="moe_down")
+        dn2h = glm.Spec("moe_down_2h", "tf_glm5_fused_moe_down_partial_y", dnp_body, dn_in, [Arg("Y", "float32", 64, 3)],
+                        template=[("K", 1024), ("N", 4096), ("RPS", 4), ("TOPK", 8), ("MAXR", 16), ("MAXU", 128),
+                                  ("PART", 2), ("SB", 4), ("SV", 16), ("SLB", 8)], shares="moe_down")
+        dn_fn1, dn_t1 = glm.rendered(dn1)
+        dn_fn2, dn_t2 = glm.rendered(dn2h)
+        dn_tpl = glm.moe_down_template(dn_t1)
+        self.assertEqual(dn_tpl, glm.moe_down_template(dn_t2))
+        self.assertTrue(dn_tpl.startswith(glm.MOE_DOWN_HEADER))
+        self.assertIn("typename OUT_T", dn_tpl)
+        self.assertEqual(
+            glm.moe_down_instantiation(dn1, dn_fn1),
+            f'moeDown("moe_down_1", "{dn_fn1}", "<2048, 4096, 4, 8, 16, 128, 1, 4, 16, 8, bfloat16_t>")',
+        )
+        self.assertEqual(
+            glm.moe_down_instantiation(dn2h, dn_fn2),
+            f'moeDown("moe_down_2h", "{dn_fn2}", "<1024, 4096, 4, 8, 16, 128, 2, 4, 16, 8, float>")',
+        )
+        committed_lines = glm.NAMES.read_text().splitlines()
+        self.assertEqual(sum(line.startswith('    moeGateup("moe_gateup_') for line in committed_lines), 3)
+        self.assertEqual(sum(line.startswith('    moeDown("moe_down_') for line in committed_lines), 3)
+        self.assertFalse(any('.key = "moe_gateup_' in line or '.key = "moe_down_' in line for line in committed_lines))
+
 
 class PrefillGenerationTest(unittest.TestCase):
     def text(self, header, threads=128):
