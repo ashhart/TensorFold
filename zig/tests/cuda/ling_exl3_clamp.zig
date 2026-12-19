@@ -1,4 +1,4 @@
-//! `ling-exl3-clamp DIR [LAYER]`: an EXL3 MoE layer's grouped gate-up in Ling's clamp order vs float64 on its own g, u.
+//! `ling-exl3-clamp DIR [LAYER]`: EXL3 MoE grouped gate-up in Ling clamp order vs f64 on its g, u.
 const std = @import("std");
 const cuda = @import("cuda");
 const ling = @import("ling_cuda");
@@ -130,7 +130,7 @@ pub fn run(gpu: check.Gpu, rest: []const [:0]const u8) !void {
         for (0..pairs * ni) |i| {
             const gg: f64 = gv[i];
             const uu: f64 = uv[i];
-            // the K-split order g and u were summed in moves each by its 128-block's scale (the Hadamard mixes them)
+            // K-split sum order shifts g and u by each 128-block scale (Hadamard mixes them)
             var bg: f64 = 0;
             var bu: f64 = 0;
             for (i / 128 * 128..i / 128 * 128 + 128) |j| {

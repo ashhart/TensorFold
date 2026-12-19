@@ -1,4 +1,4 @@
-//! The Ling loader against its checkpoint: each projection's y = W x vs float64 from the file, small tensors as bytes.
+//! Ling loader vs checkpoint: each projection y = W x vs f64 from file, small tensors checked as bytes.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -89,7 +89,7 @@ pub const Mat = struct {
     }
 };
 
-/// y = x W^T in float64 for `rows` bf16 rows, and the bound: 2^-7 of |y| (bf16 out) and 2^-12 of sum |x w| (fp32 sums).
+/// f64 y = x W^T for `rows` bf16 rows; bound: 2^-7 |y| (bf16 out) + 2^-12 sum|xw| (fp32 sums).
 pub fn reference(a: std.mem.Allocator, m: Mat, x: []const u16, rows: usize) !struct { want: []f64, tol: []f64 } {
     const want = try a.alloc(f64, rows * m.n);
     const tol = try a.alloc(f64, rows * m.n);

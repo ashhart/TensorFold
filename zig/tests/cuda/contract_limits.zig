@@ -35,6 +35,14 @@ const thor_union_image = struct {
     pub const bytes align(16) = @embedFile("fatbin_thor_union").*;
 };
 
+const ling_glue_image = struct {
+    pub const bytes align(16) = @embedFile("fatbin_ling_glue").*;
+};
+
+const ling_act_image = struct {
+    pub const bytes align(16) = @embedFile("fatbin_ling_act").*;
+};
+
 /// The named embedded image; only contract_controls may select the planted controls.
 pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "flashnext_gdn_vsplit")) return kk.flashnext_gdn_vsplit;
@@ -50,8 +58,8 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "ricursive_tp2")) return kk.ricursive_tp2;
     if (std.mem.eql(u8, name, "ricursive_tp2_draft")) return kk.ricursive_tp2_draft;
     if (std.mem.eql(u8, name, "roce_gather")) return kk.roce_gather;
-    if (std.mem.eql(u8, name, "ling_glue")) return kk.ling_glue;
-    if (std.mem.eql(u8, name, "ling_act")) return kk.ling_act;
+    if (std.mem.eql(u8, name, "ling_glue")) return &ling_glue_image.bytes;
+    if (std.mem.eql(u8, name, "ling_act")) return &ling_act_image.bytes;
     if (std.mem.eql(u8, name, "h3")) return &h3_image.bytes;
     if (std.mem.eql(u8, name, "flashnext_hcn")) return kk.flashnext_hcn;
     if (std.mem.eql(u8, name, "h3_image_decoder")) return &h3_image_decoder.bytes;

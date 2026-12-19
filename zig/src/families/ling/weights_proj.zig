@@ -57,7 +57,7 @@ pub const Store = struct {
         return p;
     }
 
-    /// `parts` back to back in one buffer the store owns (an EXL3 layer's expert trellises: one allocation, not 512).
+    /// Pack `parts` contiguously in one store-owned buffer (EXL3 expert trellises: one alloc, not 512).
     pub fn keepAll(s: *Store, parts: []const []const u8, name: []const u8) !u64 {
         var total: usize = 0;
         for (parts) |p| total += p.len;
@@ -138,18 +138,18 @@ pub const Reader = struct {
         return error.UnexpectedTensor;
     }
 
-    /// Linear `module` [n, k] in the format its config gives it; a file tensor of another format or shape is refused.
+    /// Load linear `module` [n, k] in its configured format; mismatched tensor format or shape is refused.
     pub fn linear(r: *Reader, module: []const u8, n: usize, k: usize) !Proj {
         if (k % cuda.qmmf.group != 0) return error.UnexpectedTensor;
         return switch (r.c.format(module)) {
             .bf16 => r.bf16(module, n, k),
             .fp8_block128, .nvfp4 => error.LingFormat, // weights.load refuses these checkpoints first
-            // an EXL3 pack keeps what exllamav3 left unquantized (b_proj, kv_b_proj, the head gate) as bf16 weights
+            // EXL3 packs keep unquantized tensors (b_proj, kv_b_proj, head gate) as bf16 weights
             .exl3 => if (r.ck.has(try r.name(module, "trellis"))) .{ .exl3 = try r.exl3Linear(module, n, k) } else r.bf16(module, n, k),
         };
     }
 
-    /// One EXL3 group as main's exl3_load admits it: trellis int16 [k/16][n/16][16 bits], fp16 suh [k] and svh [n].
+    /// One EXL3 group as exl3_load admits it: trellis int16 [k/16][n/16][16 bits], fp16 suh [k], svh [n].
     pub const Group = struct { trellis: Tensor, suh: Tensor, svh: Tensor, halves: u32, codebook: cuda.exl3.Codebook, n: usize };
 
     /// `want`: the config's declared codebook, which every group's markers must agree with (null: markers alone).
@@ -187,7 +187,7 @@ pub const Reader = struct {
         return .{ .trellis = t, .suh = suh, .svh = svh, .halves = @intCast(halves), .codebook = codebook, .n = np };
     }
 
-    /// An n-by-k EXL3 projection, its trellis as stored (exl3.Dense reads the stored layout), on qlinear's exl3 arm.
+    /// n-by-k EXL3 projection with stored trellis (exl3.Dense reads it) on qlinear's exl3 arm.
     fn exl3Linear(r: *Reader, module: []const u8, n: usize, k: usize) !cuda.exl3.Weight {
         const g = try Reader.exl3Group(r.ck, module, n, k, r.c.codebook);
         const st = cuda.exl3.strides(k, g.n, g.halves, false);
@@ -287,7 +287,7 @@ pub const Reader = struct {
         return r.store.keep(host.items, out_name);
     }
 
-    /// Layer i's routed experts 0..count [width, dims], one format; `cut`: a TP rank's span of the width (EXL3 only).
+    /// Layer i routed experts 0..count [width, dims], one format; `cut` is TP rank width span (EXL3 only).
     pub fn experts(r: *Reader, i: u32, count: usize, width: usize, dims: usize, limit: f32, cut: ?Span) !Routed {
         const names = @import("names.zig");
         var b: [192]u8 = undefined;
@@ -314,7 +314,7 @@ pub const Reader = struct {
         }
     }
 
-    /// experts.Layer's exl3 form (main's exl3_grouped): trellises as stored, pointers and half-bit widths per expert.
+    /// experts.Layer exl3 form (exl3_grouped): stored trellises, pointers, and half-bit widths per expert.
     fn exl3Experts(r: *Reader, i: u32, count: usize, ni: usize, d: usize, limit: f32, cut: ?Span) !cuda.experts.Layer {
         const w = if (cut) |s| s.len() else ni; // a rank's width: gate and up by tile columns, down by tile rows
         var arena = std.heap.ArenaAllocator.init(r.gpa);

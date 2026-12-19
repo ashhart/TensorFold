@@ -1,4 +1,4 @@
-//! `ling-size-check DIR RANK WORLD`: a rank's weights loaded on the GPU, each buffer against weights_size's census.
+//! `ling-size-check DIR RANK WORLD`: load rank weights on GPU and check each buffer vs weights_size.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");

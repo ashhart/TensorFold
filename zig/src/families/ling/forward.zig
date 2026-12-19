@@ -126,7 +126,7 @@ pub const Forward = struct {
         try o.add(b.x, b.y, b.x, rows * D);
     }
 
-    /// TP=2: every rank's partial b.y gathered (rank order) and summed in fp32 once, bf16, into b.y; TP=1: nothing.
+    /// TP=2: gather partial b.y in rank order and sum once in fp32 to bf16 in b.y; TP=1: no-op.
     fn reduce(f: *const Forward, rows: usize) !void {
         const g = f.g.tp orelse return;
         if (g.world != 2) return error.BadWorld;

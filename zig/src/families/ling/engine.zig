@@ -1,4 +1,4 @@
-//! Ling-3.1-flash's CUDA engine (TP=1 or a TP=2 rank): a sequence per slot, prompt chunks, verify windows, kept states.
+//! Ling-3.1-flash CUDA engine (TP=1 or TP=2 rank): sequence per slot, prompt chunks, verify windows, kept states.
 const std = @import("std");
 const cuda = @import("cuda");
 const glm = @import("glm_cuda");
@@ -333,7 +333,7 @@ pub const Engine = struct {
         return .{ .at = stop, .first = first };
     }
 
-    /// A verify window: `ids` (pending token, then drafts) at the committed position; `out[r]` drawn at pos + 1 + r.
+    /// Verify window: `ids` (pending token, then drafts) at committed pos; `out[r]` drawn at pos + 1 + r.
     pub fn verify(e: *Engine, ids: []const u32, out: []u32) !void {
         if (ids.len == 0 or ids.len > window_rows) return error.WindowTooWide;
         try e.send(.verify, .{ .kind = 0 }, ids);

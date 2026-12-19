@@ -1,4 +1,4 @@
-//! Ling-3.1's launches on the shared modules: grouped sigmoid routing (moe_glue), MLA (cuda.mla), its SwiGLU order.
+//! Ling-3.1 launches on shared modules: grouped sigmoid routing (moe_glue), MLA (cuda.mla), SwiGLU order.
 const std = @import("std");
 const cuda = @import("cuda");
 const glm = @import("glm_cuda");
@@ -27,7 +27,7 @@ pub const Kernels = struct {
         errdefer k.mla.unload();
         k.moe = try cuda.moe_glue.MoeGlue.load(d);
         errdefer k.moe.unload();
-        k.act = try cuda.Module.load(d, cuda.kernels.ling_act);
+        k.act = try cuda.Module.load(d, @import("ling_fatbins.zig").ling_act);
         errdefer k.act.unload();
         k.swiglu = .{ try k.act.function("tf_ling_swiglu_512"), try k.act.function("tf_ling_swiglu_64") };
         return k;
@@ -49,7 +49,7 @@ pub fn clampOf(limit: f32) f32 {
     return if (limit == 0) std.math.inf(f32) else limit;
 }
 
-/// glue.swiglu in Ling's order: [gate | up] -> bf16(min(bf16(silu(g)), L) * clip(u, -L, L)), 64-sums in `xs`; 0: none.
+/// Ling SwiGLU: [gate | up] -> bf16(min(bf16(silu(g)), L) * clip(u, -L, L)), 64-sums in `xs`; 0: none.
 pub fn swiglu(k: *const Kernels, stream: cuda.Stream, gu: u64, out: u64, xs: u64, limit: f32, rows: usize, w: usize) !void {
     const block: usize = if (w % 512 == 0) 512 else if (w % 64 == 0) 64 else return error.NoSwigluBlock;
     const f, const threads: u32 = if (block == 512) .{ k.swiglu[0], 128 } else .{ k.swiglu[1], 64 };
@@ -58,7 +58,7 @@ pub fn swiglu(k: *const Kernels, stream: cuda.Stream, gu: u64, out: u64, xs: u64
     try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(rows), .y = @intCast(w / block) }, .block = .{ .x = threads } }, stream, &a);
 }
 
-/// Group-limited routing on moe_glue's score form: top_k by sigmoid + bias in kept groups, normed, x scale, + shared.
+/// Group-limited routing on moe_glue scores: top_k by sigmoid+bias in kept groups, normed, scaled, + shared.
 pub fn select(k: *const Kernels, stream: cuda.Stream, logits: u64, bias: u64, pick: u64, wts: u64, rows: usize, top_k: usize, experts: usize, scale: f32, norm: bool, groups: Groups) !void {
     const r: cuda.moe_glue.Route = .{ .experts = experts, .topk = top_k, .shared = true, .normalize = norm, .scale = scale, .score = true, .groups = groups.n, .keep = groups.keep };
     try k.moe.topk(stream, logits, bias, r, pick, wts, rows);
