@@ -10,6 +10,7 @@ const exclusions = [_]Exclusion{
     .{ .path = "kernel_sources.zonos3", .reason = "the engine loads prebuilt ZONOS3 metallibs; these texts are for kernel contracts" },
     .{ .path = "kernel_sources.qwen3_asr", .reason = "the binding embeds a prebuilt Qwen3-ASR metallib; this text is for kernel contracts" },
     .{ .path = "kernel_sources.packed_metallib", .reason = "prebuilt binary bytes, not a runtime source export" },
+    .{ .path = "kernel_sources.rms_row", .reason = "include-only fragment inlined into ops/embed_norm and glm_glue; never compiled alone" },
     .{ .path = "kernel_sources.core_w4a8_nax", .reason = "isolated W4A8/W8A8 NAX operators with no engine loader yet; register them once one serves them" },
     .{ .path = "kernel_sources.nemotron_paged.glue_names", .reason = "pipeline symbols, not Metal source" },
     .{ .path = "kernel_sources.nemotron_paged.partial_names", .reason = "pipeline symbols, not Metal source" },

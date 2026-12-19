@@ -75,7 +75,7 @@ pub const lfm3_projection_dual = @embedFile("lfm3/projectiondual.metal");
 pub const lfm3_projection = @embedFile("lfm3/projection.metal");
 
 /// Our glue kernels around them: embedding, MLX's RMS arithmetic, argmax, layout moves.
-pub const nemotron_glue = core_copy_u32 ++ @embedFile("nemotron_glue.metal");
+pub const nemotron_glue = core_copy_u32 ++ inlined(@embedFile("nemotron_glue.metal"), "rms_row.metal", rms_row);
 pub const core_row_projection = rowProjection(@embedFile("core/row_projection.metal"));
 pub const core_row_projection_legacy = rowProjection(@embedFile("core/row_projection_legacy.metal"));
 /// A row projection source with the helpers and the indexed kernel and instances it shares with the other put in.
@@ -149,6 +149,9 @@ pub const train_mixers = @embedFile("train_mixers.metal");
 /// The NAX helpers the prefill files include (`#include "../nax.h"`, inlined before compiling).
 pub const nax = @embedFile("nax.h");
 
+/// MLX's single-row RMS norm shared by ops/embed_norm.metal and glm_glue.metal (`#include`d, inlined at load).
+pub const rms_row = @embedFile("rms_row.metal");
+
 /// Flash Next 6-bit (group 32) prompt projections on the tensor units: dense and sorted-expert gather.
 pub const flashnext_qmm6 = @embedFile("prefill/qmm6_nax.metal") ++ @embedFile("prefill/qmm6_nax_b.metal");
 /// Flash Next's prompt products at any MLX width (WB and WG defined before it; nax.h inlined at load).
@@ -185,7 +188,7 @@ pub const flashnext_rotary_prepare = @embedFile("prefill/fn_rotary_prepare.metal
 /// A source file of MLX-exact kernels: compiled as one library, its kernels found by name.
 pub const File = struct { name: []const u8, text: []const u8 };
 pub const elementwise = @embedFile("ops/elementwise.metal");
-pub const embed_norm = @embedFile("ops/embed_norm.metal");
+pub const embed_norm = inlined(@embedFile("ops/embed_norm.metal"), "../rms_row.metal", rms_row);
 
 /// Prompt-chunk kernels (tools/zig/prefill_*.py), bit-identical to MLX 0.32.3's prefill kernels.
 pub const prefill = [_]File{
@@ -217,7 +220,7 @@ pub const flashnext_gx_mb2 = @embedFile("decode/fn_gx_mb2.metal");
 /// GLM-5.3-Flash's decode kernels from our Python family (tools/zig/gen_glm_kernels.py).
 pub const glm = @import("glm/kernels.zig");
 /// GLM-5.3-Flash's glue: MLX's arithmetic where the Python family calls MLX ops; selection, argmax, small steps.
-pub const glm_glue = core_copy_u32 ++ @embedFile("glm_glue.metal");
+pub const glm_glue = core_copy_u32 ++ inlined(@embedFile("glm_glue.metal"), "rms_row.metal", rms_row);
 /// Fused MTP embedding+enorm+hnorm prep and fused 4-bit/64 greedy LM head+top1 kernels.
 pub const glm_mtp_opt = @embedFile("glm_mtp_opt.metal");
 /// GLM-5.3-Flash opt-in float32 activation kernels: linear, hyper-connections, KDA, MLA and draw.
@@ -290,7 +293,7 @@ pub const core_affine_nonfinite = @embedFile("core/affine_mm_nonfinite.h");
 pub const core_hc_boundary = @embedFile("core/hc_boundary.metal");
 /// MLX's precise row softmax and its embedding and RMS kernels, as the replicas in ops/ write them.
 pub const ops_softmax = @embedFile("ops/softmax.metal");
-pub const ops_embed_norm = @embedFile("ops/embed_norm.metal");
+pub const ops_embed_norm = embed_norm;
 /// The Flash Next checked-in kernels' embedded texts (flashnext_checked.py).
 pub const flashnext_gen = @import("flashnext/sources_gen.zig");
 /// Flash Next TFQ3 (2D-AffineCoset/half4) routed MoE decode and prefill kernels.
