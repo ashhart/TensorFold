@@ -1,8 +1,12 @@
 # Qwen4 EXL3 split MTP head on CUDA
 
+## Carry status
+
+The supplied receipt is historical author evidence from PR #7813 measuring the original base commit (`0abae97dbf7ef0e958ec9d5d0bed41a36557f219`) and code commit (`379f3f6fc274c9e83e2b0b23d1dc7b7300430d0b`). It does not measure this rebased carry on a newer `main` or the trailing lean-factoring commit (`cuda_packed_copy.zig`). The unchanged payload is preserved verbatim as `author-perf-receipt.json`; a current performance gate requires a fresh canonical `perf-receipt.json` generated for the exact receiving base and measured code head.
+
 ## Current GB10 checks
 
-The [decode receipt](perf-receipt.json) compares `0abae97dbf7ef0e958ec9d5d0bed41a36557f219` with `379f3f6fc274c9e83e2b0b23d1dc7b7300430d0b` on one GB10 using EXL3 5.05 bpw (revision `b1c8344a`), stock projections, automatic drafts and one stream. Both builds used Zig 0.17.0 and CUDA 13.0.88. Context capacity was 1,048,576 with prompt caching disabled.
+The [historical decode receipt](author-perf-receipt.json) compares `0abae97dbf7ef0e958ec9d5d0bed41a36557f219` with `379f3f6fc274c9e83e2b0b23d1dc7b7300430d0b` on one GB10 using EXL3 5.05 bpw (revision `b1c8344a`), stock projections, automatic drafts and one stream. Both builds used Zig 0.17.0 and CUDA 13.0.88. Context capacity was 1,048,576 with prompt caching disabled.
 
 | Revision | First run | Second run | Mean tok/s |
 |---|---:|---:|---:|
@@ -24,7 +28,7 @@ A [cold prompt check](cold.json) used the first N IDs of repeated `[8029, 13053,
 
 Cold time to first token increased by 2.8% at both lengths.
 
-Run `python3 tools/perf_receipt.py verify docs/receipts/qwen4-exl3-mtp-gb10/perf-receipt.json` to check the receipt. To reproduce the decode run, build the two revisions above with `zig build -Dgpu=spark -Dnvcc="$(command -v nvcc)"`. Use the public checkpoint in the receipt and the native binaries as `BASE_BIN` and `HEAD_BIN`.
+Run `python3 tools/perf_receipt.py verify docs/receipts/qwen4-exl3-mtp-gb10/author-perf-receipt.json` to check the historical receipt. To reproduce the decode run, build the two revisions above with `zig build -Dgpu=spark -Dnvcc="$(command -v nvcc)"`. Use the public checkpoint in the receipt and the native binaries as `BASE_BIN` and `HEAD_BIN`.
 
 ```sh
 unset TF_QWEN4_FAST_PROJ
