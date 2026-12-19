@@ -31,7 +31,7 @@ fn mapped(gpa: std.mem.Allocator, io: std.Io, d: std.Io.Dir) !u64 {
     var total: u64 = 0;
     var it = map.?.object.iterator();
     while (it.next()) |e| {
-        if (e.value_ptr.* != .string) return error.InvalidWeightMap;
+        if (e.value_ptr.* != .string or !@import("checkpoint_config").index.shardName(e.value_ptr.string)) return error.InvalidWeightMap;
         if ((try seen.getOrPut(gpa, e.value_ptr.string)).found_existing) continue;
         const st = try d.statFile(io, e.value_ptr.string, .{});
         if (st.kind != .file) return error.InvalidWeightFile;
@@ -516,4 +516,21 @@ test "CUDA cache default on discrete CUDA keeps eight GiB of host snapshots on a
     try std.testing.expectEqual(@as(u64, 4 * GiB), hostCacheBudget(null, 8 * GiB, 88 * GiB, 56 * GiB, false));
     try std.testing.expectEqual(@as(u64, 32 * GiB), hostCacheBudget(32, 700 * GiB, 88 * GiB, 56 * GiB, false));
     try std.testing.expectEqual(@as(u64, 0), hostCacheBudget(0, 700 * GiB, 88 * GiB, 56 * GiB, false));
+}
+
+test "CUDA cache default: weightBytes refuses shard path traversal in weight_map" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "model");
+    try tmp.dir.writeFile(io, .{ .sub_path = "victim.safetensors", .data = "0123456789ab" });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(root);
+    const model = try std.fs.path.join(a, &.{ root, "model" });
+    defer a.free(model);
+    for ([_][]const u8{ "{\"weight_map\":{\"w\":\"../victim.safetensors\"}}", "{\"weight_map\":{\"w\":\"/etc/passwd\"}}" }) |idx| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "model/model.safetensors.index.json", .data = idx });
+        try std.testing.expectError(error.InvalidWeightMap, checkedWeightBytes(a, io, model));
+    }
 }

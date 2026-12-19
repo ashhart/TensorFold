@@ -356,7 +356,8 @@ pub fn refuseTrellisSidecar(a: std.mem.Allocator, path: [:0]const u8, prefix: []
 fn shardOf(a: std.mem.Allocator, io: std.Io, dir: []const u8, name: []const u8) ![:0]const u8 {
     const index = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" }), a, .limited(1 << 26));
     const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, index, .{});
-    const file = parsed.object.get("weight_map").?.object.get(name) orelse return error.MissingHy4EngramTable;
+    const map = try core.safetensors.index.weightMap(parsed);
+    const file = map.get(name) orelse return error.MissingHy4EngramTable;
     return std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ dir, file.string }, 0);
 }
 
@@ -424,4 +425,26 @@ pub fn allocScratch(cx: *Context) !Scratch {
     sc.lm_logits = try zeros(cx, @as(usize, cx.text.vocab_size) * 4);
     sc.lm_pad = try zeros(cx, std.mem.alignForward(usize, @as(usize, cx.text.vocab_size), 128) * 4);
     return sc;
+}
+
+test "shardOf refuses malformed index JSON and shard path traversal" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(dir);
+    const bad = [_][]const u8{
+        "{\"weight_map\":{\"t\":\"../victim.safetensors\"}}",
+        "{\"weight_map\":{\"t\":\"/etc/passwd\"}}",
+        "[]",
+        "{}",
+        "{\"weight_map\":[]}",
+        "{\"weight_map\":{\"t\":7}}",
+    };
+    for (bad) |idx| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = idx });
+        try std.testing.expectError(error.BadIndex, shardOf(arena.allocator(), io, dir, "t"));
+    }
 }

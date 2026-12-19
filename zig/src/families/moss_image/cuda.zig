@@ -21,6 +21,7 @@ pub const ids = @import("cuda_encoder.zig").ids;
 pub const rotary = @import("cuda_encoder.zig").rotary;
 
 test {
+    _ = weights;
     _ = @import("cuda_kernels.zig");
     _ = @import("cuda_model.zig");
     _ = @import("lora.zig");

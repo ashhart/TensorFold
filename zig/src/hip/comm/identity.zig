@@ -53,10 +53,8 @@ fn weightsDigest(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) ![32]u8 {
     if (std.Io.Dir.cwd().readFileAlloc(io, index_path, a, .limited(1 << 26))) |text| {
         h.update(text);
         const root = try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
-        if (root != .object) return error.BadIndex;
-        const map = root.object.get("weight_map") orelse return error.BadIndex;
-        if (map != .object) return error.BadIndex;
-        for (map.object.values()) |v| if (v == .string) try names.append(a, v.string);
+        const map = try @import("checkpoint_config").index.weightMap(root);
+        for (map.values()) |v| try names.append(a, v.string);
     } else |err| switch (err) {
         error.FileNotFound => try names.append(a, "model.safetensors"),
         else => return err,
@@ -163,4 +161,26 @@ test "a checkpoint's identity follows its contents, not its path: config, header
     try std.testing.expect(!std.mem.eql(u8, &ids[0].config, &ids[3].config));
     try std.testing.expectEqualSlices(u8, &ids[0].weights, &ids[3].weights);
     try std.testing.expect(!std.mem.eql(u8, &ids[4].weights, &ids[5].weights));
+}
+
+test "hip identity: weightsDigest refuses shard path traversal and non-string entries" {
+    const io = std.testing.io;
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeCheckpoint(io, tmp.dir, ".", "{}", &.{ 1, 2, 3, 4 });
+    try tmp.dir.createDirPath(io, "model");
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(root);
+    const model = try std.fs.path.join(a, &.{ root, "model" });
+    defer a.free(model);
+    const bad = [_][]const u8{
+        "{\"weight_map\":{\"w\":\"../model.safetensors\"}}",
+        "{\"weight_map\":{\"w\":\"/etc/passwd\"}}",
+        "{\"weight_map\":{\"w\":7}}",
+    };
+    for (bad) |idx| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "model/model.safetensors.index.json", .data = idx });
+        try std.testing.expectError(error.BadIndex, weightsDigest(a, io, model));
+    }
 }

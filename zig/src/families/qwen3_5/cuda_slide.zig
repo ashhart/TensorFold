@@ -44,13 +44,10 @@ pub fn linked(arena: std.mem.Allocator, io: std.Io, dir: []const u8) !?[]const u
         else => return e,
     };
     const index = try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{});
-    if (index != .object) return error.BadIndex;
-    const map = index.object.get("weight_map") orelse return error.BadIndex;
-    if (map != .object) return error.BadIndex;
-    var it = map.object.iterator();
+    const map = try core.safetensors.index.weightMap(index);
+    var it = map.iterator();
     while (it.next()) |kv| {
         if (family.expertLayer(kv.key_ptr.*) == null) continue;
-        if (kv.value_ptr.* != .string) return error.BadIndex;
         for (names.items) |n| {
             if (std.mem.eql(u8, n, kv.value_ptr.string)) break;
         } else try names.append(arena, kv.value_ptr.string);
@@ -127,4 +124,28 @@ test "the 27B's layout: every layer widened, all but the last learning, a writte
     const lay = try layout(5120, 64, 17408 + 64, 64);
     try std.testing.expectEqual(@as(usize, 17408), lay.width);
     try std.testing.expect(lay.widen.isSet(63) and !lay.learn.isSet(63) and lay.learn.isSet(12));
+}
+
+test "qwen3_5 cuda slide: linked refuses shard path traversal in weight_map" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "model");
+    try tmp.dir.writeFile(io, .{ .sub_path = "target.safetensors", .data = "x" });
+    try tmp.dir.symLink(io, "target.safetensors", "victim.safetensors", .{});
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(root);
+    const model = try std.fs.path.join(a, &.{ root, "model" });
+    defer a.free(model);
+    const bad = [_][]const u8{
+        "{\"weight_map\":{\"language_model.model.layers.0.mlp.gate_proj.weight\":\"../victim.safetensors\"}}",
+        "{\"weight_map\":{\"language_model.model.layers.0.mlp.gate_proj.weight\":\"/etc/passwd\"}}",
+    };
+    for (bad) |idx| {
+        var arena = std.heap.ArenaAllocator.init(a);
+        defer arena.deinit();
+        try tmp.dir.writeFile(io, .{ .sub_path = "model/model.safetensors.index.json", .data = idx });
+        try std.testing.expectError(error.BadIndex, linked(arena.allocator(), io, model));
+    }
 }
