@@ -37,7 +37,7 @@ fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []con
     return ling.native.open(gpa, io, ctx, dir, null, .{ .context = 256, .drafts = false });
 }
 
-/// What one failed open left: the error, host leaks, the fake driver's live, bad releases, frees with work pending.
+/// Failed open summary: error, host leaks, fake driver live handles, bad releases, frees while pending.
 const Left = struct { err: ?anyerror, leaked: bool, live: usize, bad: usize, early: usize, stuck: usize, pending: bool };
 
 fn failed(io: std.Io, ctx: *const cuda.Context, dir: []const u8, keep: bool, call: ?u64, alloc: ?usize) Left {
@@ -55,7 +55,7 @@ fn failed(io: std.Io, ctx: *const cuda.Context, dir: []const u8, keep: bool, cal
 
 const Sticky = struct { tried: usize = 0, bad: usize = 0, held: usize = 0, pending: usize = 0 };
 
-/// Call k and every one after it failing (the open alone): no free with work pending, leaks only past a failed drain.
+/// Fail call k onward during open: no free with work pending, leaks allowed only past a failed drain.
 fn sticky(io: std.Io, ctx: *const cuda.Context, dir: []const u8, calls: u64, every: usize) Sticky {
     fake.mode(true, true);
     defer fake.mode(true, false);
@@ -96,7 +96,7 @@ pub fn run(gpu: check.Gpu, rest: []const [:0]const u8) !void {
     const clean = try open(counter.allocator(), gpu.io, &ctx, dir);
     const opened = fake.count(); // the open's own calls: close's are not failure points
     clean.target.dropState(try clean.target.keepState());
-    // past the terminal drain the open makes bind(0)'s calls (as many as slot 1's sequence here) and its final sync
+    // past terminal drain, open makes bind(0) calls (same count as slot 1 sequence) plus final sync
     const armed = opened - (try admit(&clean)) - 1;
     const calls = fake.count();
     const allocs = counter.allocations;

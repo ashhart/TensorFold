@@ -1,4 +1,4 @@
-//! Ling-3.1-flash's TP=1 layer graph on CUDA: the kernels it launches, the launches its blocks share, derived weights.
+//! Ling-3.1-flash TP=1 layer graph on CUDA: launched kernels, shared block launches, and derived weights.
 const std = @import("std");
 const cuda = @import("cuda");
 const glm = @import("glm_cuda");
@@ -27,7 +27,7 @@ pub const Modules = struct {
     pattn: cuda.Function, // tf_ling_pattn: MLA prompt rows in the expanded form
     x3: *Exl3,
 
-    /// main's shared EXL3 kernels, heap-held (the grouped view points at its kernels): dense rows, grouped experts.
+    /// Shared EXL3 kernels, heap-held (grouped view points to them): dense rows and grouped experts.
     pub const Exl3 = struct {
         dense: cuda.exl3.Dense,
         experts: cuda.exl3_experts.Experts,
@@ -40,7 +40,7 @@ pub const Modules = struct {
         var m: Modules = undefined;
         var n: usize = 0;
         errdefer for (m.mods[0..n]) |*x| x.unload();
-        for (&m.mods, [_][]const u8{ k.glm_glue, k.glm_kda, k.glm_ops, k.experts, k.ling_glue }) |*x, image| {
+        for (&m.mods, [_][]const u8{ k.glm_glue, k.glm_kda, k.glm_ops, k.experts, @import("ling_fatbins.zig").ling_glue }) |*x, image| {
             x.* = try cuda.Module.load(d, image);
             n += 1;
         }
@@ -167,7 +167,7 @@ pub const Ops = struct {
     }
 };
 
-/// An MLA layer's kv_b as the absorbed path reads it, bf16: keys wk [heads][nope][lw] and values wv [heads][v][lw].
+/// MLA layer kv_b for absorbed path (bf16): keys wk [heads][nope][lw] and values wv [heads][v][lw].
 pub const Absorb = struct { wk: u64, wv: u64 };
 
 /// What the graph derives from the loaded weights: absorbed kv_b, each layer's slot, the rope table, a zero bias.
@@ -224,7 +224,7 @@ pub const Graph = struct {
     }
 };
 
-/// `b` freed, after draining `s` if work is `pending` on it; a failed drain leaks it (the device may still read it).
+/// Free `b` after draining `s` if `pending`; a failed drain leaks it while the device may still read it.
 fn freeDrained(s: cuda.Stream, b: *cuda.DeviceBuffer, pending: bool) void {
     if (!pending or weights.drains(s)) b.free();
 }

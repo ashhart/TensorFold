@@ -34,7 +34,7 @@ fn spec() c.Spec {
     return .{ .name = "cuda ling ling_glue tf_ling_pattn (expanded MLA prompt rows: 192-wide q.k, 128-wide v, 512-key blocks carried)", .accum = .f32, .depth = depth, .ops = 8, .out = .bf16, .served = &shapes, .sums = .{ .f16 = 0, .bf16 = 0, .exact = false, .why = soft_why } };
 }
 
-/// tf_ling_pattn as block_mla_prompt.attend calls it: rows at positions at + r over keys 0..at + r, block by block.
+/// tf_ling_pattn as block_mla_prompt.attend calls it: rows at at+r over keys 0..at+r block by block.
 pub const Pattn = struct {
     rig: rig_.Rig,
     f: cuda.Function,
@@ -72,7 +72,7 @@ pub const Pattn = struct {
 
     const vt = g.hooks(Pattn);
 
-    /// Queries, keys and values in [-1, 1); row r at position k - rows + r, so the last block holds the rows' own keys.
+    /// Q/K/V in [-1, 1); row r at pos k - rows + r so the final block holds the rows' own keys.
     pub fn prepare(self: *Pattn, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
         if (shape.n % dv != 0 or shape.rows == 0 or shape.k < shape.rows) return false;
         self.free();
@@ -173,7 +173,7 @@ pub const Pattn = struct {
         }
     }
 
-    /// float64 o = sum p v / sum p, p = exp(s - max); bound: bf16 out and p (2^-8 each), 200 2^-24 scale sum |q k|.
+    /// f64 o = sum(p*v)/sum(p), p = exp(s-max); bound: bf16 o and p (2^-8 each), 200*2^-24*scale*sum|qk|.
     pub fn reference(self: *Pattn, want: []f64, mag: []f64) !void {
         const a = self.rig.gpu.gpa;
         a.free(self.tol);

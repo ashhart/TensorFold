@@ -1,4 +1,4 @@
-//! `ling-forward-synth DIR REF`: a synthetic checkpoint's logits vs ling_forward.py's; cuts, windows, batches exact.
+//! `ling-forward-synth DIR REF`: synthetic checkpoint logits vs ling_forward.py; cuts/windows/batches exact.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");

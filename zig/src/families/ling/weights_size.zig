@@ -1,4 +1,4 @@
-//! A TP rank's weight bytes before a load: weights.load's walk over the headers, each store buffer as it allocates.
+//! TP rank weight bytes before load: weights.load header walk tracking each allocated store buffer.
 const std = @import("std");
 const core = @import("core");
 const cuda = @import("cuda");
@@ -26,12 +26,12 @@ pub fn exl3Cut(k: usize, np: usize, tile: usize, out: ?usize, in: ?usize) Parts 
     return .{ .trellis = (k / 16) * (n / 16) * tile, .suh = k * 2, .svh = n * 2 };
 }
 
-/// A bf16 lane weight of `rows` x `cols`: rows padded to whole 128-row blocks (modelopt.padded), as bf16Of stores it.
+/// bf16 lane weight `rows` x `cols`: rows padded to 128-row blocks (modelopt.padded), as bf16Of stores.
 pub fn plain(rows: usize, cols: usize) usize {
     return cuda.modelopt.padded(rows) * cols * 2;
 }
 
-/// The walk: `sink.put(name, bytes)` for each buffer weights.load keeps for rank `rank` of `world`, under its name.
+/// Walk calling `sink.put(name, bytes)` for each buffer weights.load keeps for `rank` of `world`.
 pub fn Walk(comptime Sink: type) type {
     return struct {
         ck: *core.Checkpoint,
@@ -165,7 +165,7 @@ pub fn Walk(comptime Sink: type) type {
             if (w.c.head_gate) try w.cutLin(i, .mla_gate, true);
         }
 
-        /// Reader.exl3Experts: per projection, the trellises in one buffer, then the pointer, k2, suh and svh tables.
+        /// Reader.exl3Experts: per projection, contiguous trellises plus pointer, k2, suh, and svh tables.
         fn experts(w: *W, i: u32) !void {
             const c = w.c;
             const ni: usize = c.moe_inter;

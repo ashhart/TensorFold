@@ -1,7 +1,7 @@
 //! Ling-3.1-flash's own launches: ling_glue's and ling_act's.
 const registry = @import("registry.zig");
 
-/// nvcc 13.0's usage (host /usr/local/cuda-13.0, five-SM fatbins); 13.2 pending, 13.3 in measurements/pending_133.zig.
+/// nvcc 13.0 usage (five-SM fatbins); 13.2 pending, 13.3 in measurements/pending_133.zig.
 pub const records = [_]registry.CudaRecord{
     .{ .launch = .{ .name = "ling_act tf_ling_swiglu_512", .symbol = "tf_ling_swiglu_512", .image = "ling_act", .threads = 128, .min_sm = 80 }, .usage = .{ .{ .regs = 23, .static = 0, .bound = 128 }, .{ .regs = 23, .static = 0, .bound = 128 }, .{ .regs = 23, .static = 0, .bound = 128 }, .{ .regs = 22, .static = 0, .bound = 128 }, .{ .regs = 22, .static = 0, .bound = 128 } }, .later_pending = true },
     .{ .launch = .{ .name = "ling_act tf_ling_swiglu_64", .symbol = "tf_ling_swiglu_64", .image = "ling_act", .threads = 64, .min_sm = 80 }, .usage = .{ .{ .regs = 20, .static = 8, .bound = 64 }, .{ .regs = 20, .static = 8, .bound = 64 }, .{ .regs = 20, .static = 8, .bound = 64 }, .{ .regs = 20, .static = 8, .bound = 64 }, .{ .regs = 20, .static = 8, .bound = 64 } }, .later_pending = true },
