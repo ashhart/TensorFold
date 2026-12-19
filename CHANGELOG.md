@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(prefix_tree_cow): add tenant-isolated copy-on-write prefix KV page tree and content-addressed block dedup (#10562)
+
 - core(pack_integrity): local Ed25519 release attestation and recipe pack-pin verifier (#10561)
 
 - core(vocab_shortlist): add bit-exact adaptive multilingual shortlist and batched MTP spec-tree budget planner (#10556)
