@@ -17,6 +17,7 @@ const lfm3_k = @import("contract_lfm3.zig");
 const glm_shared_k = @import("contract_glm_shared.zig");
 const glm_post_k = @import("contract_glm_gather_post.zig");
 const roce_sum_k = @import("contract_roce_sum.zig");
+const muse_glimmer_k = @import("contract_muse_glimmer.zig");
 
 const g = core.contract.gates;
 const ergo_k = @import("contract_ergo.zig");
@@ -41,6 +42,7 @@ pub const Set = struct {
     glm_shared: glm_shared_k.Set = .{},
     glm_post: glm_post_k.Set = .{},
     roce_sum: roce_sum_k.Set = .{}, // Flash Next TP2's FP32 rank sum over RoCE
+    muse_glimmer: muse_glimmer_k.Set = .{},
     lfm3: lfm3_k.Set = .{}, // LFM3's 7-tap conv and commit
 
     /// Every registration onto `kernels`; the embed controls' symbols come from the contract_controls image `ctl_mod`.
@@ -75,6 +77,7 @@ pub const Set = struct {
         try self.glm_shared.add(gpu, s, ctl_mod, kernels);
         try self.glm_post.add(gpu, s, ctl_mod, kernels);
         try self.roce_sum.add(gpu, s, kernels);
+        try self.muse_glimmer.add(gpu, s, ctl_mod, kernels);
         try self.ergo.add(gpu, s, kernels);
     }
 
@@ -82,6 +85,7 @@ pub const Set = struct {
         self.ergo.deinit();
         self.glm_shared.deinit();
         self.glm_post.deinit();
+        self.muse_glimmer.deinit();
         self.roce_sum.deinit();
         self.mhc_sums.deinit();
         self.loop.deinit();
