@@ -55,6 +55,7 @@ pub fn decode(a: Allocator, data: []const u8) picture.Error!picture.Samples {
 }
 
 pub fn decodeWithLimits(a: Allocator, data: []const u8, limits: picture.Limits) picture.Error!picture.Samples {
+    if (data.len < signature.len or !std.mem.eql(u8, data[0..signature.len], signature)) return error.Invalid;
     var arena_state = std.heap.ArenaAllocator.init(a);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -408,4 +409,17 @@ fn sample(row: []const u8, i: usize, depth: u8) u16 {
 /// An 8- or 16-bit channel as 8 bits: a 16-bit one's high byte.
 fn high(row: []const u8, i: usize, depth: u8) u8 {
     return if (depth == 16) row[2 * i] else row[i];
+}
+
+fn rejectShortPng(input: []const u8) !void {
+    try std.testing.expectError(error.Invalid, decodeWithLimits(std.testing.allocator, input, .{}));
+}
+
+test "security: png.decodeWithLimits rejects short and non-PNG inputs without underflow panic" {
+    const isolate = @import("sys").isolate;
+    const inputs = [_][]const u8{ "", "PNG", "\x89PNG\r\n\x1a", "NOTAPNG!\x00\x00\x00\x00IEND" };
+    for (inputs) |input| {
+        const outcome = try isolate.run(rejectShortPng, .{input});
+        try std.testing.expectEqual(isolate.Outcome.passed, outcome);
+    }
 }
