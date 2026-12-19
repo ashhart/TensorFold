@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ernie5_5(cuda): widen prompt chunks to 2,048 rows with 1,024-row TP=2 cap beside live decoders (#10648, carries #8038, thanks @Bizuayeu)
+
 - nemochonk(cuda): native bit-exact LBF11 BF16 + MXFP4 CUDA SM12.1 engine using shared common MMA primitives (#10488)
 
 - core: add bounded session affinity routing, 2Q/TinyLFU prefix pinning, and atomic hot-root promotion (#10143)
