@@ -178,7 +178,7 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
             .target = target,
             .optimize = optimize,
             .link_libc = true,
-            .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "nemochonk", .module = nc_mod }, .{ .name = "nemochonk_metallib", .module = nc_bytes } },
+            .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "nemochonk", .module = nc_mod }, .{ .name = "nemochonk_metallib", .module = nc_bytes }, .{ .name = "lanes", .module = mods.lanes } },
         });
         const check_exe = b.addExecutable(.{ .name = "tf-nemochonk-check", .root_module = check_mod });
         b.installArtifact(check_exe);

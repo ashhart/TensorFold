@@ -13,6 +13,7 @@ pub const forward = @import("forward.zig");
 pub const snapshot = @import("snapshot.zig");
 pub const backend = @import("backend.zig");
 pub const backend_tree = @import("backend_tree.zig");
+pub const draw32 = @import("draw32.zig");
 pub const taps = @import("taps.zig");
 pub const backend_taps = @import("backend_taps.zig");
 pub const dflash2_config = @import("dflash2_config.zig");
@@ -28,6 +29,8 @@ test {
     _ = backend_tree;
     _ = config;
     _ = @import("kernels_load.zig");
+    _ = draw32;
+    _ = @import("backend_prefill.zig");
     _ = taps;
     _ = dflash2_config;
     _ = dflash2_kernels;

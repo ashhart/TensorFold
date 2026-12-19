@@ -32,6 +32,9 @@ pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {
     k.argmax_f32_part = try mtl.Pipeline.init(device, lib, "nc_argmax_f32_part", false);
     k.argmax_f32_join = try mtl.Pipeline.init(device, lib, "nc_argmax_f32_join", false);
     k.argmax_f32_join_n = try mtl.Pipeline.init(device, lib, "nc_argmax_f32_join_n", false);
+    k.grammar_mask_f32 = try mtl.Pipeline.init(device, lib, "nc_grammar_mask_f32", false);
+    k.sample_full_f32 = try mtl.Pipeline.init(device, lib, "tf_sample_full_f32", false);
+    if (k.sample_full_f32.maxThreads() < 1024) return error.NemochonkSamplerThreads;
 
     for (0..5) |i| {
         const rb = i + 1;

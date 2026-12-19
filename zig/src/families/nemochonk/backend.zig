@@ -14,6 +14,7 @@ const prefill_mod = @import("backend_prefill.zig");
 const tree_mod = @import("backend_tree.zig");
 const taps_mod = @import("taps.zig");
 const backend_taps = @import("backend_taps.zig");
+const draw32 = @import("draw32.zig");
 
 pub const gpu_rows: usize = 2048;
 pub fn prefillRows(c: *const @import("config.zig").Config) u32 {
@@ -265,6 +266,7 @@ pub const Metal = struct {
                 .max_streams = streams,
                 .streams_exact = true,
                 .copy_drafts = true,
+                .root_copies = true,
                 .context_copies = true,
                 .copy_match = 6,
                 .mtp = true,
@@ -288,6 +290,7 @@ pub const Metal = struct {
             .streams_exact = true,
             .shared_trees = false,
             .copy_drafts = true,
+            .root_copies = true,
         };
     }
 
@@ -304,9 +307,9 @@ pub const Metal = struct {
         .prefill_features = backend_taps.prefillFeatures,
         .prompt_held = backend_taps.promptHeld,
         .reports_fill = true,
-        .first = first,
-        .first_masked = firstMasked,
-        .queue = queueOne,
+        .first = prefill_mod.first,
+        .first_masked = prefill_mod.firstMasked,
+        .queue = prefill_mod.queueOne,
         .read = read,
         .verify = verify,
         .keep = keep,
@@ -385,7 +388,15 @@ pub const Metal = struct {
         return error.NoFreeNemochonkSlot;
     }
 
-    pub fn runTarget(m: *Metal, segments: []const round.Segment, ids: []const u32, logits_rows: u32) !void {
+    pub fn runTargetDraw(
+        m: *Metal,
+        segments: []const round.Segment,
+        ids: []const u32,
+        logits_rows: u32,
+        logits_only_argmax: bool,
+        sample_args: kernels.Lbf11SampleArgs,
+        draw_plan: ?*const draw32.Plan,
+    ) !void {
         try m.finishPendingDraft();
         try m.flushPendingCommit();
         for (ids) |id| if (id >= m.graph.c.vocab) return error.NemochonkTokenOutOfRange;
@@ -394,7 +405,25 @@ pub const Metal = struct {
         defer pool.pop();
         const cb = m.queue.commandBufferUnretained();
         const enc = cb.compute(.concurrent);
-        forward.encodeTarget(&m.graph.model, m.k, &m.state, &m.scratch, enc, .{ .logits_rows = logits_rows, .taps = m.tapCtx() });
+        forward.encodeTarget(&m.graph.model, m.k, &m.state, &m.scratch, enc, .{
+            .logits_rows = logits_rows,
+            .logits_only_argmax = logits_only_argmax,
+            .sample_args = sample_args,
+            .skip_argmax = (draw_plan != null),
+            .taps = m.tapCtx(),
+        });
+        if (draw_plan) |plan| {
+            draw32.encodeMaskAndDraw(
+                m.k,
+                enc,
+                m.scratch.ref("logits"),
+                m.scratch.ref("grammar_bits"),
+                m.scratch.ref("argmax_part"),
+                m.scratch.ref("tokens"),
+                plan,
+                m.graph.c.vocab,
+            );
+        }
         enc.end();
         cb.commit();
         cb.wait();
@@ -404,47 +433,20 @@ pub const Metal = struct {
         }
     }
 
+    pub fn runTarget(m: *Metal, segments: []const round.Segment, ids: []const u32, logits_rows: u32) !void {
+        return m.runTargetDraw(segments, ids, logits_rows, false, .{}, null);
+    }
+
     pub fn storeLast(m: *Metal, slot: u32, row: usize) void {
         const v = m.graph.c.vocab;
         @memcpy(m.logits(slot), m.scratch.logits.slice(f32, (row + 1) * v)[row * v ..][0..v]);
         m.slots[slot].last_argmax = m.scratch.tokens.slice(u32, row + 1)[row];
     }
 
-    fn answer(m: *Metal, token: u32) !u64 {
+    pub fn answer(m: *Metal, token: u32) !u64 {
         m.next = try std.math.add(u64, m.next, 1);
         m.answers[m.next % m.answers.len] = .{ .handle = m.next, .token = token };
         return m.next;
-    }
-
-    fn first(ptr: *anyopaque, s: *lanes.Stream, pos: u64) !u64 {
-        return firstMasked(ptr, s, pos, &.{});
-    }
-
-    fn firstMasked(ptr: *anyopaque, s: *lanes.Stream, pos: u64, mask: []const u32) !u64 {
-        const m = fromPtr(ptr);
-        const slot = try m.find(s);
-        if (pos != m.state.streams[slot].pos) return error.NemochonkPosition;
-        return m.answer(try prefill_mod.draw(m, s, m.logits(slot), m.slots[slot].last_argmax, pos, mask));
-    }
-
-    fn queueOne(ptr: *anyopaque, s: *lanes.Stream, feed: be.Feed, pos: u64) !u64 {
-        const m = fromPtr(ptr);
-        const slot = try m.find(s);
-        if (pos != @as(u64, m.state.streams[slot].pos) + 1) return error.NemochonkPosition;
-        const token = switch (feed) {
-            .value => |id| id,
-            .handle => |h| try read(ptr, h),
-        };
-        const prev_pos = m.state.streams[slot].pos;
-        try m.runTarget(&.{.{ .slot = slot, .rows = 1, .commit = true }}, &.{token}, 1);
-        m.storeLast(slot, 0);
-        if (m.taps) |*ts| ts.recordOne(slot, prev_pos);
-        if (m.use_mtp) {
-            const H: usize = m.graph.c.hidden;
-            @memcpy(m.hLastBytes(slot), m.scratch.h_final.slice(u8, H * 2));
-        }
-        m.state.advance(slot, 1, true, 1);
-        return m.answer(try prefill_mod.draw(m, s, m.logits(slot), m.slots[slot].last_argmax, pos, &.{}));
     }
 
     pub fn readHandle(m: *Metal, handle: u64) !u32 {
@@ -496,11 +498,14 @@ pub const Metal = struct {
             m.slots[slot].tree_verified = false;
             total += n;
         }
+        const vocab = m.graph.c.vocab;
+        const words = draw32.maskWords(vocab);
+        var gpu_done = false;
         if (pipelined) {
             const pd = m.pending_draft.?;
             m.pending_draft = null;
             defer if (pd.retained) mtl.objc.release(pd.cb.id);
-            if (ids[0] >= m.graph.c.vocab) return error.NemochonkTokenOutOfRange;
+            if (ids[0] >= vocab) return error.NemochonkTokenOutOfRange;
             m.scratch.ids.slice(u32, 1)[0] = ids[0];
             _ = try m.scratch.loadMeta(&m.state, segments[0..1]);
             const pool = mtl.objc.Pool.push();
@@ -508,7 +513,8 @@ pub const Metal = struct {
             const cb = m.queue.commandBufferUnretained();
             cb.waitForEvent(m.draft_ev, pd.seq);
             const enc = cb.compute(.concurrent);
-            forward.encodeTarget(&m.graph.model, m.k, &m.state, &m.scratch, enc, .{ .logits_rows = @intCast(total) });
+            const argmax_only = draw32.isGreedy(windows[0].stream.sampling) and windows[0].masks.len == 0 and out[0].rows.len == 0;
+            forward.encodeTarget(&m.graph.model, m.k, &m.state, &m.scratch, enc, .{ .logits_rows = @intCast(total), .logits_only_argmax = argmax_only });
             enc.end();
             cb.commit();
             cb.wait();
@@ -518,24 +524,34 @@ pub const Metal = struct {
             }
             const drafted = m.scratch.ids.slice(u32, pd.depth + 1)[1 .. pd.depth + 1];
             @memcpy(m.slots[pd.slot].held[0..pd.depth], drafted);
+            gpu_done = argmax_only;
+        } else if (draw32.allGreedyUnmasked(windows, out, vocab)) {
+            try m.runTargetDraw(segments[0..windows.len], ids[0..total], @intCast(total), true, .{}, null);
+            gpu_done = true;
+        } else if (draw32.canGpuDrawWindows(windows, out)) {
+            const plan = draw32.Plan.initWindows(windows, vocab, m.scratch.grammar_bits.slice(u32, total * words));
+            try m.runTargetDraw(segments[0..windows.len], ids[0..total], @intCast(total), false, .{}, &plan);
+            gpu_done = true;
         } else try m.runTarget(segments[0..windows.len], ids[0..total], @intCast(total));
 
-        const vocab = m.graph.c.vocab;
         const H: usize = m.graph.c.hidden;
-        const all_logits = m.scratch.logits.slice(f32, total * vocab);
+        const all_logits = if (gpu_done) &[_]f32{} else m.scratch.logits.slice(f32, total * vocab);
         const all_toks = m.scratch.tokens.slice(u32, total);
         const all_hf = m.scratch.h_final.slice(u8, total * H * 2);
-        const words = (vocab + 31) / 32;
 
         for (windows, out, segments[0..windows.len]) |w, o, segment| {
             const sl = segment.slot;
             const rec = &m.slots[sl];
             if (w.held > 0) @memcpy(o.drafts[0..w.held], rec.held[0..w.held]);
             if (w.tokens.len > 0) @memcpy(o.drafts[w.held..][0..w.tokens.len], w.tokens);
-            for (o.sampled, 0..) |*sampled, r| {
-                const row = rec.first + r;
-                const mask = if (w.masks.len >= (r + 1) * words) w.masks[r * words ..][0..words] else &.{};
-                sampled.* = try prefill_mod.draw(m, w.stream, all_logits[row * vocab ..][0..vocab], all_toks[row], w.positions[r], mask);
+            if (gpu_done) {
+                @memcpy(o.sampled, all_toks[rec.first..][0..o.sampled.len]);
+            } else {
+                for (o.sampled, 0..) |*sampled, r| {
+                    const row = rec.first + r;
+                    const mask = if (w.masks.len >= (r + 1) * words) w.masks[r * words ..][0..words] else &.{};
+                    sampled.* = try prefill_mod.draw(m, w.stream, all_logits[row * vocab ..][0..vocab], all_toks[row], w.positions[r], mask);
+                }
             }
             if (m.taps) |*ts| ts.recordVerify(sl, rec.first, rec.start, @intCast(o.sampled.len));
             // Save verify h_final rows for MTP sync in `draft()`!

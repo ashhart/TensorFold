@@ -29,6 +29,7 @@ pub const nemochonk_kernels = [_][]const u8{
     "wide_res.metal",
     "wide_res_fast.metal",
     "norms_argmax.metal",
+    "grammar_mask.metal",
     "dense_bf16.metal",
     "dense_bf16_nax.metal",
     "lbf11_pack.metal",
