@@ -303,14 +303,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                             const qk = row0 * h.nk * gdn.dk * 4;
                             const v = row0 * h.valueDim() * 4;
                             const gb = row0 * h.nv * 2 * 4;
-                            if (lk.log == 0) {
-                                try self.copy(lk.proj, proj, l.rows * pw * 2);
-                                try self.copy(lk.hist, l.seq.conv[li].ptr, (gdn.taps - 1) * cd * 2);
-                            }
                             if (lk.log != 0) {
                                 try late.front(self.k, self.stream, lw, proj, l.seq.conv[li].ptr, l.rows, s.gq + qk, lk);
                                 try late.chain(self.k, self.stream, s.gq + qk, lk, l.seq.state[li].ptr, l.rows, s.ys + v);
                             } else {
+                                try self.copy(lk.proj, proj, l.rows * pw * 2);
+                                try self.copy(lk.hist, l.seq.conv[li].ptr, (gdn.taps - 1) * cd * 2);
                                 try gdn_launch.front(self, g, lw, proj, l.seq.conv[li].ptr, l.rows, s.gq + qk, s.gk + qk, s.gv + v, s.ggb + gb);
                                 try gdn_launch.chain(self, g, h, s.gq + qk, s.gk + qk, s.gv + v, s.ggb + gb, l.seq.state[li].ptr, lk.state_out, l.rows, s.ys + v);
                             }
