@@ -104,6 +104,7 @@ pub const Bf16Matrix = struct {
     ref: BufferRef, // BF16 [n, k]
     n: u32,
     k: u32,
+    lbf11: ?@import("lbf11.zig").PackedWeight = null,
 };
 pub const Tfq3Matrix = struct {
     words: BufferRef, // U32 packed TFQ3 stream

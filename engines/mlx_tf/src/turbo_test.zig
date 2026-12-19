@@ -400,3 +400,63 @@ const MambaDec1FusedParams = extern struct {
 fn align256(n: u64) u64 {
     return (n + 255) & ~@as(u64, 255);
 }
+
+test "metal4_turbo: lossless LBF11 BF16 pack/unpack (memcmp == 0) and GEMV parity (r=1,4) on Metal GPU" {
+    var ctx = try mtl.Context.init(128);
+    defer ctx.deinit();
+    const lbf11 = @import("lbf11.zig");
+
+    const N: u32 = 512;
+    const K: u32 = 1024;
+    const w_bytes: usize = @as(usize, N) * K * 2;
+    const w_buf = try ctx.allocBuffer(w_bytes);
+    defer ctx.freeBuffer(w_buf);
+    var rng: u64 = 0x9e3779b97f4a7c15;
+    const w_u16 = w_buf.slice(u16, @as(usize, N) * K);
+    for (w_u16, 0..) |*dst, idx| {
+        rng = rng *% 6364136223846793005 +% 1442695040888963407;
+        const sign: u16 = @intCast((rng >> 63) << 15);
+        const exp: u16 = if ((idx & 31) == 0) @as(u16, 118 + @as(u16, @intCast((rng >> 40) & 7))) else @as(u16, 122 + @as(u16, @intCast((rng >> 40) & 1)));
+        const mant: u16 = @intCast((rng >> 20) & 0x7f);
+        dst.* = sign | (exp << 7) | mant;
+    }
+
+    var packer = try lbf11.Packer.load(&ctx);
+    defer packer.deinit();
+    const pw = try packer.packRef(&ctx, w_buf.view(0), N, K);
+    defer pw.free(&ctx);
+    try std.testing.expect(try packer.verifyBitExact(&ctx, w_buf.ptr[0..w_bytes], pw));
+    try std.testing.expect(pw.packedBytes() < w_bytes * 78 / 100);
+
+    var gp = try lbf11.GemvPipelines.load(&ctx);
+    defer gp.deinit();
+    const x_buf = try ctx.allocBuffer(4 * K * 2);
+    defer ctx.freeBuffer(x_buf);
+    for (x_buf.slice(u16, 4 * K)) |*xv| xv.* = f32ToBf16(nextRand(&rng) * 0.5);
+    const y_buf = try ctx.allocBuffer(4 * N * 2);
+    defer ctx.freeBuffer(y_buf);
+    ctx.commitResidency();
+
+    for ([_]u32{ 1, 4 }) |rows| {
+        var cb = ctx.beginCommandBuffer();
+        var enc = cb.beginCompute();
+        gp.encode(&enc, x_buf.view(0), pw, y_buf.view(0), rows, K, N, false);
+        enc.end();
+        cb.commit();
+        try ctx.waitIdle();
+
+        const x_u16 = x_buf.slice(u16, rows * K);
+        const y_u16 = y_buf.slice(u16, rows * N);
+        var max_diff: f32 = 0.0;
+        for (0..rows) |r| {
+            for (0..N) |n| {
+                var ref: f32 = 0.0;
+                for (0..K) |k| ref += bf16ToF32(x_u16[r * K + k]) * bf16ToF32(w_u16[n * K + k]);
+                const got = bf16ToF32(y_u16[r * N + n]);
+                const ref_bf = bf16ToF32(f32ToBf16(ref));
+                max_diff = @max(max_diff, @abs(got - ref_bf));
+            }
+        }
+        try std.testing.expect(max_diff <= 0.02);
+    }
+}
