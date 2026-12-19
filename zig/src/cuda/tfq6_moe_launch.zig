@@ -331,7 +331,7 @@ pub fn launchMoe(
             const gu_fn = if (run_a8) k.moe_gu_a8_batched else if (tile_bm == tile_bm_mid) k.moe_gu_mid_m else k.moe_gu_batched;
             const dn_fn = if (run_a8) k.moe_down_a8_batched else if (tile_bm == tile_bm_mid) k.moe_down_mid_m else k.moe_down_batched;
             const pairs: u32 = @intCast(take * top_k);
-            // with Kernels.moe_xq's room, an A8 call quantizes each pair's X once a projection ahead of its kernels
+            // with Kernels.moe_xq room, an A8 call quantizes each pair's X once ahead of its kernels
             const xq_on = run_a8 and k.moe_xq != null and pairs <= k.moe_xq_pairs and
                 @max(l.dims, l.inter) <= k.moe_xq_width and l.dims <= xqm.xq_max_width and l.inter <= xqm.xq_max_width;
             const xq: [4]u64 = if (xq_on) xqm.xqRegions(k) else .{ 0, 0, 0, 0 };

@@ -1,4 +1,4 @@
-// TFQ v6 A8 MoE projection, staged: X quantized once a block of 128 (or xq's codes copied), the next words read ahead.
+// TFQ v6 A8 MoE staged projection: X quantized per 128-block (or xq copied), next words read ahead.
 #pragma once
 #include "tfq6_moe.cuh"
 
@@ -169,7 +169,7 @@ __device__ __forceinline__ void tfq6m_proj_a8_staged(
     }
 }
 
-// A warp a (pair, block of 128): down's act row as its staged loop makes it; q [pairs][inter], qs [pairs][inter/128].
+// Warp per (pair, 128-block): down's act row in staged order; q [pairs][inter], qs [pairs][inter/128].
 extern "C" __global__ __launch_bounds__(256) void tf_tfq6_moe_a8_xq(
     const void* __restrict__ act, uint32_t inter, uint32_t in_f32,
     const int32_t* __restrict__ picks, uint32_t top_k, uint32_t pick_stride,
