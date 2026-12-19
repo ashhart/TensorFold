@@ -25,32 +25,56 @@ __device__ __forceinline__ void tfq6m_fma4_asc(float4 w, float4 vx, float& acc) 
     acc = fmaf(w.w, vx.w, acc);
 }
 
-template <uint32_t M_FIXED, bool HIGH_RATE, uint32_t TC8_UNROLL = 4u>
+// GROUP_LOADS: low rates load 8 steps before decoding; nbc prefetches TFQ6M_AHEAD blocks ahead. Same sums.
+template <uint32_t M_FIXED, bool HIGH_RATE, uint32_t TC8_UNROLL = 4u, bool GROUP_LOADS = false>
 __device__ __forceinline__ void tfq6m_small_chunk_step(
     const uint32_t* __restrict__ row_w, const uint16_t* __restrict__ row_sc,
     uint32_t bc_base, uint32_t clen, const Tfq6LaneDesc& d,
     const float (*row_x)[128], uint32_t warp, uint32_t lane,
-    float (&acc_lo)[M_FIXED], float (&acc_hi)[M_FIXED]
+    float (&acc_lo)[M_FIXED], float (&acc_hi)[M_FIXED], uint32_t nbc = 0u
 ) {
     uint32_t t = lane & 3u;
+    uint32_t blk_words = d.tw() << 6;
     for (uint32_t k = 0u; k < clen; ++k) {
         uint32_t bc = bc_base + k;
-        const uint32_t* blk_w = row_w + static_cast<uint64_t>(bc) * (d.tw() << 6);
+        const uint32_t* blk_w = row_w + static_cast<uint64_t>(bc) * blk_words;
+        if (bc + TFQ6M_AHEAD < nbc) tfq6m_prefetch_block(blk_w + TFQ6M_AHEAD * blk_words, blk_words, warp * 32u + lane);
         float fsc = __half2float(*reinterpret_cast<const __half*>(&row_sc[bc])) * d.unit;
         float blo[M_FIXED], bhi[M_FIXED];
         #pragma unroll
         for (uint32_t m = 0u; m < M_FIXED; ++m) { blo[m] = 0.0f; bhi[m] = 0.0f; }
-        #pragma unroll TC8_UNROLL
-        for (uint32_t tc8 = 0u; tc8 < 8u; ++tc8) {
-            uint32_t pk_lo, pk_hi;
-            tfq6_decode_steps_i8_dyn<HIGH_RATE>(blk_w + (8u * tc8 + warp) * d.tw(), d, lane, pk_lo, pk_hi);
-            float4 w_lo = tfq6_unpack_i8_f4(pk_lo);
-            float4 w_hi = tfq6_unpack_i8_f4(pk_hi);
+        if constexpr (GROUP_LOADS && TC8_UNROLL >= 4u && !HIGH_RATE) { // high rates' words would spill
+            uint32_t w0[8], w1[8];
             #pragma unroll
-            for (uint32_t m = 0u; m < M_FIXED; ++m) {
-                float4 vx = *reinterpret_cast<const float4*>(row_x[k * M_FIXED + m] + tc8 * 16u + t * 4u);
-                tfq6m_fma4_asc(w_lo, vx, blo[m]);
-                tfq6m_fma4_asc(w_hi, vx, bhi[m]);
+            for (uint32_t i = 0u; i < 8u; ++i) {
+                tfq6_load_steps_dyn<HIGH_RATE>(blk_w + (8u * i + warp) * d.tw(), d, lane, w0[i], w1[i]);
+            }
+            #pragma unroll
+            for (uint32_t i = 0u; i < 8u; ++i) {
+                uint32_t pk_lo, pk_hi;
+                tfq6_decode_words_i8_dyn<HIGH_RATE>(w0[i], w1[i], d, lane, pk_lo, pk_hi);
+                float4 w_lo = tfq6_unpack_i8_f4(pk_lo);
+                float4 w_hi = tfq6_unpack_i8_f4(pk_hi);
+                #pragma unroll
+                for (uint32_t m = 0u; m < M_FIXED; ++m) {
+                    float4 vx = *reinterpret_cast<const float4*>(row_x[k * M_FIXED + m] + i * 16u + t * 4u);
+                    tfq6m_fma4_asc(w_lo, vx, blo[m]);
+                    tfq6m_fma4_asc(w_hi, vx, bhi[m]);
+                }
+            }
+        } else {
+            #pragma unroll TC8_UNROLL
+            for (uint32_t tc8 = 0u; tc8 < 8u; ++tc8) {
+                uint32_t pk_lo, pk_hi;
+                tfq6_decode_steps_i8_dyn<HIGH_RATE>(blk_w + (8u * tc8 + warp) * d.tw(), d, lane, pk_lo, pk_hi);
+                float4 w_lo = tfq6_unpack_i8_f4(pk_lo);
+                float4 w_hi = tfq6_unpack_i8_f4(pk_hi);
+                #pragma unroll
+                for (uint32_t m = 0u; m < M_FIXED; ++m) {
+                    float4 vx = *reinterpret_cast<const float4*>(row_x[k * M_FIXED + m] + tc8 * 16u + t * 4u);
+                    tfq6m_fma4_asc(w_lo, vx, blo[m]);
+                    tfq6m_fma4_asc(w_hi, vx, bhi[m]);
+                }
             }
         }
         #pragma unroll

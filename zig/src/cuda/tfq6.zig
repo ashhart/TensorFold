@@ -10,6 +10,11 @@ const stream_ = @import("stream.zig");
 const kernels = @import("kernels.zig");
 const memory = @import("memory.zig");
 pub const moe_rt = @import("tfq6_moe.zig");
+pub const moe_group = @import("tfq6_moe_group.zig");
+pub const moe_plan = @import("tfq6_moe_plan.zig");
+
+/// The plan kernels of tfq6_moe_plan.cuh.
+pub const PlanFns = struct { plan: Function, gu: Function, down: Function };
 
 pub const MoeLayer = moe_rt.MoeLayer;
 pub const OwnedMoeLayer = moe_rt.OwnedMoeLayer;
@@ -198,7 +203,12 @@ pub const Kernels = struct {
     moe_own_picks: Function,
     moe_bucket: Function,
     moe_gu: Function,
+    moe_gu_half: Function,
+    moe_gu_finish: Function,
     moe_down: Function,
+    moe_gu_group: Function, // a window's experts grouped by expert (tfq6_moe_group.zig)
+    moe_down_group: Function,
+    moe_plan: ?PlanFns = null, // several streams' rows grouped by expert (tfq6_moe_plan.zig)
     moe_ergo_up_relu2: Function,
     moe_ergo_finalize: Function,
     moe_gu_mid_m: Function,
@@ -260,7 +270,16 @@ pub const Kernels = struct {
             .moe_own_picks = try mod.function("tf_tfq6_moe_own_picks"),
             .moe_bucket = try mod.function("tf_tfq6_moe_bucket_tokens"),
             .moe_gu = try mod.function("tf_tfq6_moe_gu_swiglu"),
+            .moe_gu_half = try mod.function("tf_tfq6_moe_gu_half"),
+            .moe_gu_finish = try mod.function("tf_tfq6_moe_gu_finish"),
             .moe_down = try mod.function("tf_tfq6_moe_down"),
+            .moe_gu_group = try mod.function("tf_tfq6_moe_gu_group"),
+            .moe_down_group = try mod.function("tf_tfq6_moe_down_group"),
+            .moe_plan = .{
+                .plan = try mod.function("tf_tfq6_moe_plan"),
+                .gu = try mod.function("tf_tfq6_moe_gu_plan"),
+                .down = try mod.function("tf_tfq6_moe_down_plan"),
+            },
             .moe_ergo_up_relu2 = try mod.function("tf_tfq6_moe_ergo_up_relu2"),
             .moe_ergo_finalize = try mod.function("tf_tfq6_moe_ergo_finalize"),
             .moe_gu_mid_m = try mod.function("tf_tfq6_moe_gu_swiglu_mid_m"),
