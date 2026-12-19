@@ -15,4 +15,5 @@ pub const backend_tree = @import("backend_tree.zig");
 
 test {
     _ = config;
+    _ = @import("kernels_load.zig");
 }

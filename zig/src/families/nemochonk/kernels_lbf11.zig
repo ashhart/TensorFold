@@ -127,9 +127,9 @@ pub const Pipelines = struct {
             p.shortlist_top6[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&b, "nc_lbf11_shortlist_top6_r{d}", .{i + 1}), false);
         }
         p.shortlist_top6_reduce = try mtl.Pipeline.init(device, lib, "nc_lbf11_shortlist_top6_reduce", false);
-        p.nax_tree_bf16 = mtl.Pipeline.init(device, lib, "nc_lbf11_nax_tree_bf16", false) catch null;
-        p.nax_tree_f32 = mtl.Pipeline.init(device, lib, "nc_lbf11_nax_tree_f32", false) catch null;
-        p.lmh_nax16 = mtl.Pipeline.init(device, lib, "nc_lbf11_lmh_nax16_argmax", false) catch null;
+        p.nax_tree_bf16 = @import("kernels_load.zig").loadOptionalNax(mtl.Pipeline, device, lib, "nc_lbf11_nax_tree_bf16");
+        p.nax_tree_f32 = @import("kernels_load.zig").loadOptionalNax(mtl.Pipeline, device, lib, "nc_lbf11_nax_tree_f32");
+        p.lmh_nax16 = @import("kernels_load.zig").loadOptionalNax(mtl.Pipeline, device, lib, "nc_lbf11_lmh_nax16_argmax");
         p.tree_beam_init = try mtl.Pipeline.init(device, lib, "nc_tree_beam_init", false);
         p.tree_beam_step = try mtl.Pipeline.init(device, lib, "nc_tree_beam_step", false);
         p.tree_finalize = try mtl.Pipeline.init(device, lib, "nc_tree_finalize", false);
