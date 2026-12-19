@@ -139,7 +139,7 @@ test "Qwen4 safetensors experts: both target epilogues keep NVFP4 decode across 
     var be: B = .{ .driver = &d, .stream = .{ .d = &d } };
     var gpu = .{ .backend = &be };
     var layers: [1]@typeInfo(@FieldType(E, "layers")).pointer.child = undefined;
-    var e: E = .{ .a = a, .router_mod = {}, .router = .{}, .kernels = .{ .nvfp4 = .{} }, .plan_buf = undefined, .plan = .{}, .route_fn = 1, .mix_fn = 2, .layers = &layers, .max_rows = 2048, .experts = 256, .hidden = 128, .intermediate = 128 };
+    var e: E = .{ .a = a, .router_mod = {}, .router = .{}, .kernels = .{ .nvfp4 = .{} }, .plan_buf = undefined, .plan = .{}, .route_fn = 1, .mix_fn = 2, .layers = &layers, .max_rows = 2048, .experts = 256, .hidden = 128, .intermediate = 128, .row_major = false };
     for (std.enums.values(C.experts.Format)) |format| {
         e.kernels = switch (format) {
             .nvfp4 => .{ .nvfp4 = .{} },
