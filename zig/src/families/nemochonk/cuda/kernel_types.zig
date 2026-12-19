@@ -7,6 +7,9 @@ pub const GemvSet = struct {
     f32: [6]cuda.Function,
     mma_bf16: cuda.Function,
     mma_f32: cuda.Function,
+    mma_gd: cuda.Function,
+    thin_n_bf16: cuda.Function,
+    thin_n_f32: cuda.Function,
 };
 
 pub const Lbf11GemvSet = struct {
@@ -14,6 +17,16 @@ pub const Lbf11GemvSet = struct {
     f32: [6]cuda.Function,
     bf16_1rw: [5]cuda.Function,
     f32_1rw: [5]cuda.Function,
+    sk2: [6]cuda.Function,
+    sk3: [6]cuda.Function,
+    sk4: [6]cuda.Function,
+    sk4_gd: [6]cuda.Function,
+    mma_bf16: cuda.Function,
+    mma_f32: cuda.Function,
+    mma_gd: cuda.Function,
+    lmh_reg: [5]cuda.Function, // r2, r3, r4, r5, r8
+    lmh_mma: cuda.Function,
+    lmh_join_mr: cuda.Function,
 };
 
 pub const Ref = struct {
@@ -92,6 +105,17 @@ pub const WideArgs = extern struct {
     max_forget: f32,
     has_extra: u32 = 0,
     has_read2: u32 = 0,
+};
+
+pub const WideFastArgs = extern struct {
+    D: u32,
+    rows: u32,
+    eps: f32,
+    flags: u32 = 0,
+    ww: [3]f32 = .{ 0, 0, 0 },
+    rt: [3]f32 = .{ 0, 0, 0 },
+    f1: [3]f32 = .{ 0, 0, 0 },
+    f2: [3]f32 = .{ 0, 0, 0 },
 };
 
 pub const NormArgs = extern struct {
@@ -216,6 +240,15 @@ pub const PlanArgs = extern struct {
     experts: u32,
     I: u32,
     L: u32,
+};
+
+pub const PlanBucketArgs = extern struct {
+    pairs: u32,
+    experts: u32,
+    I: u32,
+    L: u32,
+    b_stride: u32,
+    verify_mode: u32 = 0,
 };
 
 pub const XpArgs = extern struct {

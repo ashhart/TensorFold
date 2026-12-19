@@ -290,8 +290,9 @@ __device__ __forceinline__ void nc_w1_rp4_smem_run(
   }
 }
 
-// Batched MXFP4 w1 (MTP verify): 32 rows/block, smem X[4][768], CUDA Graph safe. Grid: ((N+31)/32, max_slots, 1).
-extern "C" __global__ void __launch_bounds__(128) nc_xp_w1_rp4(
+// Batched MXFP4 w1 (MTP verify): MAX_M=4 skips count>4 for concurrent MMA16; MAX_M=0 handles arbitrary count.
+template <uint32_t MAX_M>
+__device__ __forceinline__ void nc_xp_w1_rp4_impl(
     const __nv_bfloat16* __restrict__ X,
     const ExpertPtrs* __restrict__ table,
     const uint32_t* __restrict__ slots,
@@ -300,6 +301,8 @@ extern "C" __global__ void __launch_bounds__(128) nc_xp_w1_rp4(
     __nv_bfloat16* __restrict__ act,
     XpArgs a) {
   if (blockIdx.y >= nslots[0]) return;
+  const uint32_t count = slots[3u * blockIdx.y + 2u];
+  if constexpr (MAX_M > 0u) { if (count > MAX_M) return; }
   __shared__ uint4 sm_x[4][96];
   const uint32_t tid = threadIdx.x;
   const uint32_t sg = tid >> 5;
@@ -311,7 +314,6 @@ extern "C" __global__ void __launch_bounds__(128) nc_xp_w1_rp4(
   const uint32_t c = lane & 7u;
   const uint32_t e = slots[3u * blockIdx.y + 0u];
   const uint32_t first = slots[3u * blockIdx.y + 1u];
-  const uint32_t count = slots[3u * blockIdx.y + 2u];
   const ExpertPtrs w = table[e];
   const uint32_t rowb = a.K >> 1;
   const uint32_t groups = a.K >> 5;
@@ -335,8 +337,23 @@ extern "C" __global__ void __launch_bounds__(128) nc_xp_w1_rp4(
       else if (rn == 3u) nc_w1_rp4_smem_run<3>(sm_x, wp0, ws0, wp1, ws1, act, groups, a.N, first + r0, n0, has1, c, a.clamp_scale);
       else nc_w1_rp4_smem_run<4>(sm_x, wp0, ws0, wp1, ws1, act, groups, a.N, first + r0, n0, has1, c, a.clamp_scale);
     }
+    if constexpr (MAX_M > 0u) break;
     __syncthreads();
   }
+}
+
+extern "C" __global__ void __launch_bounds__(128) nc_xp_w1_rp4(
+    const __nv_bfloat16* __restrict__ X, const ExpertPtrs* __restrict__ table,
+    const uint32_t* __restrict__ slots, const uint32_t* __restrict__ nslots,
+    const uint32_t* __restrict__ pairs, __nv_bfloat16* __restrict__ act, XpArgs a) {
+  nc_xp_w1_rp4_impl<0u>(X, table, slots, nslots, pairs, act, a);
+}
+
+extern "C" __global__ void __launch_bounds__(128) nc_xp_w1_rp4_m4(
+    const __nv_bfloat16* __restrict__ X, const ExpertPtrs* __restrict__ table,
+    const uint32_t* __restrict__ slots, const uint32_t* __restrict__ nslots,
+    const uint32_t* __restrict__ pairs, __nv_bfloat16* __restrict__ act, XpArgs a) {
+  nc_xp_w1_rp4_impl<4u>(X, table, slots, nslots, pairs, act, a);
 }
 
 template <int RN>
@@ -395,8 +412,9 @@ __device__ __forceinline__ void nc_w2_rp4_2row_run(
   }
 }
 
-// Batched MXFP4 w2 (MTP verify): 8 rows/block (2 rows/warp), smem fast path for rn==1. Grid: ((N+7)/8, max_slots.
-extern "C" __global__ void __launch_bounds__(128) nc_xp_w2_rp4(
+// Batched MXFP4 w2 (MTP verify): MAX_M=4 skips count>4 for concurrent MMA16; MAX_M=0 handles arbitrary count.
+template <uint32_t MAX_M>
+__device__ __forceinline__ void nc_xp_w2_rp4_impl(
     const __nv_bfloat16* __restrict__ act,
     const ExpertPtrs* __restrict__ table,
     const uint32_t* __restrict__ slots,
@@ -406,6 +424,8 @@ extern "C" __global__ void __launch_bounds__(128) nc_xp_w2_rp4(
     XpArgs a) {
   (void)pairs;
   if (blockIdx.y >= nslots[0]) return;
+  const uint32_t count = slots[3u * blockIdx.y + 2u];
+  if constexpr (MAX_M > 0u) { if (count > MAX_M) return; }
   __shared__ uint4 sm_x[512];
   const uint32_t tid = threadIdx.x;
   const uint32_t sg = tid >> 5;
@@ -416,7 +436,6 @@ extern "C" __global__ void __launch_bounds__(128) nc_xp_w2_rp4(
   const bool has1 = n1 < a.N;
   const uint32_t e = slots[3u * blockIdx.y + 0u];
   const uint32_t first = slots[3u * blockIdx.y + 1u];
-  const uint32_t count = slots[3u * blockIdx.y + 2u];
   const ExpertPtrs w = table[e];
   const uint32_t rowb = a.K >> 1;
   const uint32_t groups = a.K >> 5;
@@ -460,6 +479,7 @@ extern "C" __global__ void __launch_bounds__(128) nc_xp_w2_rp4(
           if (has1) xout[base + n1] = __float2bfloat16(v1);
         }
       }
+      if constexpr (MAX_M > 0u) break;
       __syncthreads();
     } else if (live0) {
       if (rn == 2u) {
@@ -473,5 +493,20 @@ extern "C" __global__ void __launch_bounds__(128) nc_xp_w2_rp4(
         nc_w2_rp4_2row_run<4>(xp, wp0, ws0, wp1, ws1, xout, groups, a.N, first + r0, n0, has1, lane);
       }
     }
+    if constexpr (MAX_M > 0u) break;
   }
+}
+
+extern "C" __global__ void __launch_bounds__(128) nc_xp_w2_rp4(
+    const __nv_bfloat16* __restrict__ act, const ExpertPtrs* __restrict__ table,
+    const uint32_t* __restrict__ slots, const uint32_t* __restrict__ nslots,
+    const uint32_t* __restrict__ pairs, __nv_bfloat16* __restrict__ xout, XpArgs a) {
+  nc_xp_w2_rp4_impl<0u>(act, table, slots, nslots, pairs, xout, a);
+}
+
+extern "C" __global__ void __launch_bounds__(128) nc_xp_w2_rp4_m4(
+    const __nv_bfloat16* __restrict__ act, const ExpertPtrs* __restrict__ table,
+    const uint32_t* __restrict__ slots, const uint32_t* __restrict__ nslots,
+    const uint32_t* __restrict__ pairs, __nv_bfloat16* __restrict__ xout, XpArgs a) {
+  nc_xp_w2_rp4_impl<4u>(act, table, slots, nslots, pairs, xout, a);
 }

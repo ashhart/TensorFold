@@ -1,4 +1,4 @@
-// 100% bit-exact GPU Beam-3 Speculative Tree MTP drafter & DSA path compactor for NemoChonk CUDA SM12.1.
+// 100% bit-exact adaptive cost-pruned GPU Speculative Tree-MTP drafter & DSA path compactor for CUDA SM12.1.
 const std = @import("std");
 const cuda = @import("cuda");
 const weights = @import("weights.zig");
@@ -10,38 +10,121 @@ const Scratch = @import("round.zig").Scratch;
 const Stream = cuda.Stream;
 const Ref = kernels.Ref;
 
+// Measured target verify latency (ms) by rows = 1 + M_draft (bit-exact LBF11 + MXFP4 + CUDA Graphs).
+pub const verify_ms = [17]f32{
+    26.61, 26.61, 30.25, 32.66, 34.62, 37.84, 40.30, 42.50, 44.50,
+    51.00, 54.50, 58.00, 61.31, 62.60, 63.80, 65.00, 66.20,
+};
+
 pub const TreeConfig = struct {
-    max_nodes: u32 = 7, // draft nodes M (total verify rows = M + 1 = 8)
-    beam: u32 = 3, // max children explored per expanded node
-    max_depth: u32 = 4, // max speculative depth levels (0..max_depth-1)
-    stop_thresh: f32 = 0.16, // cumulative path probability pruning threshold
+    max_nodes: u32 = 7, // max draft nodes M (rows = M + 1; <= 7 keeps 0-ULP register-exact verify!)
+    beam0: u32 = 4, // children kept at root (depth 0)
+    beam: u32 = 3, // children kept per expanded deep node
+    max_depth: u32 = 3, // adaptive max speculative depth (early-stops when frontier collapses!)
+    expand_max: u32 = 2, // max frontier nodes expanded per deep MTP call (<= 4)
+    node_prune: f32 = 0.04, // minimum cumulative probability to keep a candidate
+    stop_thresh: f32 = 0.22, // minimum frontier probability to pay another deep MTP draft level
+    cal: f32 = 1.12, // draft-to-target acceptance calibration factor
+    use_cost_prune: bool = true,
 };
 
 pub const TreePlan = struct {
     len: u32 = 0, // number of draft nodes M (0..15)
-    tokens: [16]u32 = @splat(0), // draft tokens[0..len]
+    tokens: [16]u32 = @splat(0),
     parents: [16]i32 = @splat(-1), // draft-indexed parents: -1 = pending row 0, 0..i-1 = draft parent
-    probs: [16]f32 = @splat(0), // cumulative path probabilities for each draft node
+    probs: [16]f32 = @splat(0),
     levels_run: u32 = 0,
 };
 
 const NodeMeta = struct {
     token: u32,
-    draft_idx: i32, // -1 for root, 0..M-1 for draft nodes
+    cand_idx: i32,
     prob: f32,
-    h_slot: u32, // index into sc.mtp_h_pool (0..15)
-    anc_mask: u32, // ancestor bitmask inside [mtp_base .. mtp_base + 15]
+    h_slot: u32,
+    anc_mask: u32,
 };
 
-const Cand = struct {
-    parent_draft: i32,
-    parent_h_slot: u32,
-    parent_anc: u32,
+const TreeCand = struct {
     token: u32,
-    prob: f32,
+    parent_cand: i32, // -1 for root children, or index into all_cands
+    depth: u32,
+    cum_p: f32,
+    h_slot: u32,
+    anc_mask: u32,
 };
 
-// Absorb prefix target rows into MTP KV and grow a probability-pruned Beam-3 speculative tree from the last row.
+// Throughput-optimal CPU tree selection (<2us); any prefix of (cum_p desc, depth asc) is parent-closed.
+pub fn selectOptimalTree(cands: []const TreeCand, max_nodes: u32, cal: f32, draft_ms: f32, levels_run: u32) TreePlan {
+    var plan = TreePlan{ .levels_run = levels_run };
+    const nc = @min(cands.len, 64);
+    const max_m = @min(@as(usize, @min(max_nodes, 15)), nc);
+    if (max_m == 0) return plan;
+
+    var ord: [64]u32 = undefined;
+    for (0..nc) |i| ord[i] = @intCast(i);
+    for (0..max_m) |i| {
+        var best = i;
+        for (i + 1..nc) |j| {
+            const ca = cands[ord[j]];
+            const cb = cands[ord[best]];
+            if (ca.cum_p > cb.cum_p or (ca.cum_p == cb.cum_p and ca.depth < cb.depth)) best = j;
+        }
+        const tmp = ord[i];
+        ord[i] = ord[best];
+        ord[best] = tmp;
+    }
+
+    var best_m: usize = 1;
+    var best_tps: f32 = 1.0 / (draft_ms + verify_ms[1]);
+    var ev: f32 = 0.0;
+    for (0..max_m) |i| {
+        ev += cal * cands[ord[i]].cum_p;
+        const m = i + 1;
+        const tps = (1.0 + ev) / (draft_ms + verify_ms[m + 1]);
+        if (tps > best_tps) {
+            best_tps = tps;
+            best_m = m;
+        }
+    }
+    if (best_m == 0) return plan;
+
+    // Topological sort: depth asc, then cum_p desc (guarantees parent index < child index).
+    var ch: [16]u32 = undefined;
+    for (0..best_m) |i| ch[i] = ord[i];
+    for (1..best_m) |i| {
+        const key = ch[i];
+        const ck = cands[key];
+        var j: usize = i;
+        while (j > 0) : (j -= 1) {
+            const cj = cands[ch[j - 1]];
+            if (cj.depth > ck.depth or (cj.depth == ck.depth and cj.cum_p < ck.cum_p)) {
+                ch[j] = ch[j - 1];
+            } else break;
+        }
+        ch[j] = key;
+    }
+
+    plan.len = @intCast(best_m);
+    for (0..best_m) |i| {
+        const ci = cands[ch[i]];
+        plan.tokens[i] = ci.token;
+        plan.probs[i] = ci.cum_p;
+        var np: i32 = -1;
+        if (ci.parent_cand >= 0) {
+            const up: u32 = @intCast(ci.parent_cand);
+            for (0..i) |k_idx| {
+                if (ch[k_idx] == up) {
+                    np = @intCast(k_idx);
+                    break;
+                }
+            }
+        }
+        plan.parents[i] = np;
+    }
+    return plan;
+}
+
+// Absorb `sync_rows - 1` accepted target rows and grow an adaptive cost-pruned speculative tree.
 pub fn absorbAndDraftTree(
     m: *const weights.Model,
     k: *const kernels.Kernels,
@@ -64,69 +147,54 @@ pub fn absorbAndDraftTree(
     const h_bytes: usize = H * 2;
     const d = sc.d;
 
-    // Step 0: Absorb committed prefix rows [0 .. sync_rows - 2] into permanent MTP DSA KV cache.
-    if (sync_rows > 1) {
-        const pre = sync_rows - 1;
-        const mr = sc.h_mtp_mrows.slice(kernels.DsaRow)[0..pre];
-        for (0..pre) |i| mr[i] = .{ .slot = slot, .pos = mtp_start + @as(u32, @intCast(i)) };
-        try sc.uploadMtpMeta(sync_ids[0..pre], mr, s);
-        try forward.encodeMtpEx(
-            m,
-            k,
-            st,
-            sc,
-            s,
-            sc.ref("mtp_sync_ids"),
-            sc.ref("h_final"),
-            sc.ref("mtp_mrows"),
-            sc.ref("mtp_h_out"),
-            null,
-            pre,
-            mtp_start + pre - 1,
-        );
-    }
-
-    // Level 0 (root): run CUDA-graphed MTP top-4 softmax on (pending_tok, h_root) at mtp_root.
+    // Single CUDA-graphed absorb + root top-4 pass over all `sync_rows` committed rows in sc.h_final!
     const mtp_root: u32 = mtp_start + sync_rows - 1;
     const mtp_base: u32 = mtp_root + 1;
-    const h_root_src = sc.h_final.ptr + @as(usize, sync_rows - 1) * h_bytes;
-    try d.check(d.api.cuMemcpyDtoDAsync_v2(sc.mtp_h_in.ptr, h_root_src, h_bytes, s.handle), "cuMemcpyDtoDAsync");
-
-    const id0 = [_]u32{sync_ids[sync_rows - 1]};
-    const mr0 = [_]kernels.DsaRow{.{ .slot = slot, .pos = mtp_root }};
-    try sc.uploadMtpMeta(&id0, &mr0, s);
-    try graphs.runMtpTop4(m, k, st, sc, s, 1, mtp_root);
-    try d.check(d.api.cuMemcpyDtoDAsync_v2(sc.mtp_h_pool.ptr, sc.mtp_h_out.ptr, h_bytes, s.handle), "cuMemcpyDtoDAsync");
+    const mr = sc.h_mtp_mrows.slice(kernels.DsaRow)[0..sync_rows];
+    for (0..sync_rows) |i| mr[i] = .{ .slot = slot, .pos = mtp_start + @as(u32, @intCast(i)) };
+    try sc.uploadMtpMeta(sync_ids[0..sync_rows], mr, s);
+    try graphs.runMtpTop4(m, k, st, sc, s, sync_rows, mtp_root, true);
+    try d.check(d.api.cuMemcpyDtoDAsync_v2(
+        sc.mtp_h_pool.ptr,
+        sc.mtp_h_out.ptr + @as(usize, sync_rows - 1) * h_bytes,
+        h_bytes,
+        s.handle,
+    ), "cuMemcpyDtoDAsync");
 
     const h_top = sc.h_draft_top4.slice(kernels.DraftTop4Out);
     try d.check(d.api.cuMemcpyDtoHAsync_v2(h_top.ptr, sc.draft_top4.ptr, @sizeOf(kernels.DraftTop4Out), s.handle), "cuMemcpyDtoHAsync");
     try s.synchronize();
     plan.levels_run = 1;
 
-    var frontier: [16]NodeMeta = undefined;
+    var all_cands: [64]TreeCand = undefined;
+    var n_all: usize = 0;
+    var frontier: [8]NodeMeta = undefined;
     var f_len: u32 = 0;
-    const b0: u32 = @min(@min(cfg.beam, 4), max_nodes);
+
+    const b0: u32 = @min(cfg.beam0, 4);
     for (0..b0) |j| {
         const tok = h_top[0].ids[j];
         const prob = h_top[0].probs[j];
         if (tok >= m.c.vocab) continue;
-        if (j > 0 and prob < cfg.stop_thresh) break;
-        const idx = plan.len;
-        plan.tokens[idx] = tok;
-        plan.parents[idx] = -1;
-        plan.probs[idx] = prob;
-        plan.len += 1;
-        frontier[f_len] = .{ .token = tok, .draft_idx = @intCast(idx), .prob = prob, .h_slot = 0, .anc_mask = 0 };
-        f_len += 1;
+        if (j > 0 and prob < cfg.node_prune) break;
+        const ci: usize = n_all;
+        all_cands[ci] = .{ .token = tok, .parent_cand = -1, .depth = 0, .cum_p = prob, .h_slot = 0, .anc_mask = 0 };
+        n_all += 1;
+        if (prob >= cfg.stop_thresh and f_len < frontier.len) {
+            frontier[f_len] = .{ .token = tok, .cand_idx = @intCast(ci), .prob = prob, .h_slot = 0, .anc_mask = 0 };
+            f_len += 1;
+        }
     }
 
     var next_kv_slot: u32 = 0;
     var next_h_slot: u32 = 1;
     var depth: u32 = 1;
+    var draft_ms: f32 = 1.65;
+    const exp_cap: u32 = @min(@max(cfg.expand_max, 1), 4);
 
-    while (depth < cfg.max_depth and plan.len < max_nodes and f_len > 0) : (depth += 1) {
-        // Expand up to 4 highest-probability frontier nodes in ONE CUDA-graphed batched MTP pass.
-        const expand_n: u32 = @min(f_len, @min(@as(u32, 4), 15 - next_kv_slot));
+    while (depth < cfg.max_depth and f_len > 0 and next_kv_slot < 15 and next_h_slot < 16) : (depth += 1) {
+        const max_here: u32 = if (depth >= 3) 1 else exp_cap;
+        const expand_n: u32 = @min(f_len, @min(max_here, @min(15 - next_kv_slot, 16 - next_h_slot)));
         if (expand_n == 0) break;
 
         var exp_ids: [4]u32 = undefined;
@@ -152,81 +220,72 @@ pub fn absorbAndDraftTree(
         }
 
         try sc.uploadMtpMeta(exp_ids[0..expand_n], exp_mr[0..expand_n], s);
-        try graphs.runMtpTop4(m, k, st, sc, s, expand_n, mtp_base + next_kv_slot - 1);
+        try graphs.runMtpTop4(m, k, st, sc, s, expand_n, mtp_base + next_kv_slot - 1, false);
         for (0..expand_n) |i| {
-            if (exp_h_out[i] < 16) {
-                try d.check(d.api.cuMemcpyDtoDAsync_v2(
-                    sc.mtp_h_pool.ptr + @as(usize, exp_h_out[i]) * h_bytes,
-                    sc.mtp_h_out.ptr + i * h_bytes,
-                    h_bytes,
-                    s.handle,
-                ), "cuMemcpyDtoDAsync");
-            }
+            try d.check(d.api.cuMemcpyDtoDAsync_v2(
+                sc.mtp_h_pool.ptr + @as(usize, exp_h_out[i]) * h_bytes,
+                sc.mtp_h_out.ptr + i * h_bytes,
+                h_bytes,
+                s.handle,
+            ), "cuMemcpyDtoDAsync");
         }
         try d.check(d.api.cuMemcpyDtoHAsync_v2(h_top.ptr, sc.draft_top4.ptr, expand_n * @sizeOf(kernels.DraftTop4Out), s.handle), "cuMemcpyDtoHAsync");
         try s.synchronize();
         plan.levels_run += 1;
+        draft_ms += 1.45;
 
-        var cands: [16]Cand = undefined;
-        var n_cands: usize = 0;
+        var nxt: [16]NodeMeta = undefined;
+        var n_nxt: usize = 0;
         const per_node: u32 = @min(cfg.beam, 4);
         for (0..expand_n) |i| {
             const par = frontier[i];
             for (0..per_node) |j| {
                 const tok = h_top[i].ids[j];
                 const cp = par.prob * h_top[i].probs[j];
-                if (tok >= m.c.vocab or cp < cfg.stop_thresh) continue;
-                if (n_cands < cands.len) {
-                    cands[n_cands] = .{
-                        .parent_draft = par.draft_idx,
-                        .parent_h_slot = exp_h_out[i],
-                        .parent_anc = exp_anc[i],
+                if (tok >= m.c.vocab or cp < cfg.node_prune or n_all >= all_cands.len) continue;
+                const ci: usize = n_all;
+                all_cands[ci] = .{
+                    .token = tok,
+                    .parent_cand = par.cand_idx,
+                    .depth = depth,
+                    .cum_p = cp,
+                    .h_slot = exp_h_out[i],
+                    .anc_mask = exp_anc[i],
+                };
+                n_all += 1;
+                if (cp >= cfg.stop_thresh and n_nxt < nxt.len) {
+                    nxt[n_nxt] = .{
                         .token = tok,
+                        .cand_idx = @intCast(ci),
                         .prob = cp,
+                        .h_slot = exp_h_out[i],
+                        .anc_mask = exp_anc[i],
                     };
-                    n_cands += 1;
+                    n_nxt += 1;
                 }
             }
         }
-        if (n_cands == 0) break;
+        if (n_nxt == 0) break;
 
-        // Sort candidates by descending cumulative probability.
-        for (0..n_cands) |a| {
+        for (0..n_nxt) |a| {
             var best = a;
-            for (a + 1..n_cands) |b| if (cands[b].prob > cands[best].prob) {
+            for (a + 1..n_nxt) |b| if (nxt[b].prob > nxt[best].prob) {
                 best = b;
             };
             if (best != a) {
-                const tmp = cands[a];
-                cands[a] = cands[best];
-                cands[best] = tmp;
+                const tmp = nxt[a];
+                nxt[a] = nxt[best];
+                nxt[best] = tmp;
             }
         }
-
-        f_len = 0;
-        const room = max_nodes - plan.len;
-        const take = @min(@as(u32, @intCast(n_cands)), room);
-        for (0..take) |ci| {
-            const c = cands[ci];
-            const idx = plan.len;
-            plan.tokens[idx] = c.token;
-            plan.parents[idx] = c.parent_draft;
-            plan.probs[idx] = c.prob;
-            plan.len += 1;
-            if (f_len < 4 and c.parent_h_slot < 16) {
-                frontier[f_len] = .{
-                    .token = c.token,
-                    .draft_idx = @intCast(idx),
-                    .prob = c.prob,
-                    .h_slot = c.parent_h_slot,
-                    .anc_mask = c.parent_anc,
-                };
-                f_len += 1;
-            }
-        }
+        f_len = @intCast(@min(n_nxt, frontier.len));
+        for (0..f_len) |i| frontier[i] = nxt[i];
     }
 
-    return plan;
+    if (cfg.use_cost_prune) {
+        return selectOptimalTree(all_cands[0..n_all], max_nodes, cfg.cal, draft_ms, plan.levels_run);
+    }
+    return selectOptimalTree(all_cands[0..n_all], max_nodes, 100.0, 0.0, plan.levels_run);
 }
 
 // Compact DSA KV + IX caches along a non-contiguous accepted tree path (no-op for contiguous chains!).
@@ -266,7 +325,7 @@ pub fn compactDsaPath(
     }
 }
 
-// Run either GPU Beam-3 speculative tree drafting (lone stream, depth >= 2) or linear CUDA-graphed draft chain.
+// Run adaptive cost-pruned speculative tree drafting (lone stream, depth >= 2) or graphed linear draft chain.
 pub fn runDraftSlot(
     m: *const weights.Model,
     k: *const kernels.Kernels,
@@ -290,9 +349,6 @@ pub fn runDraftSlot(
     if (use_tree and depth >= 2 and m.head.draft_lm_head != null) {
         const plan = try absorbAndDraftTree(m, k, st, sc, s, slot, sync_ids, mtp_start, .{
             .max_nodes = @min(depth, 7),
-            .beam = 3,
-            .max_depth = 4,
-            .stop_thresh = 0.16,
         }, graphs);
         rec.mtp_pos = mtp_start + sync_rows;
         rec.held_count = plan.len;

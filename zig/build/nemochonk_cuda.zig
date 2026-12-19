@@ -8,8 +8,10 @@ const Unit = struct {
 
 pub const units = [_]Unit{
     .{ .key = "wide_res", .src = "nc_wide_res.cu" },
+    .{ .key = "wide_res_fast", .src = "nc_wide_res_fast.cu" },
     .{ .key = "route", .src = "nc_route.cu" },
     .{ .key = "dsa", .src = "nc_dsa.cu" },
+    .{ .key = "dsa_mma", .src = "nc_dsa_mma.cu" },
     .{ .key = "gdp_dec", .src = "nc_gdp_dec.cu" },
     .{ .key = "gdp_seq", .src = "nc_gdp_seq.cu" },
     .{ .key = "gdp_chunk", .src = "nc_gdp_chunk.cu" },
@@ -19,6 +21,8 @@ pub const units = [_]Unit{
     .{ .key = "dense_mma", .src = "nc_dense_mma.cu" },
     .{ .key = "lbf11_pack", .src = "nc_lbf11_pack.cu" },
     .{ .key = "lbf11_gemv", .src = "nc_lbf11_gemv.cu" },
+    .{ .key = "lbf11_sk", .src = "nc_lbf11_sk.cu" },
+    .{ .key = "dflash2", .src = "nc_dflash2.cu" },
 };
 
 const headers = [_][]const u8{

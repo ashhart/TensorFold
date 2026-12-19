@@ -1,4 +1,4 @@
-// GDP, DSA sparse attention (with BF16 MMA prefill), and MXFP4 routed-expert CUDA launch wrappers.
+// GDP, DSA sparse attention (with Blackwell MMA), Wide Residual fast, and MXFP4 routed-expert CUDA launch wrappers.
 const cuda = @import("cuda");
 const kt = @import("kernel_types.zig");
 
@@ -6,15 +6,52 @@ const Stream = cuda.Stream;
 const Args = cuda.Args;
 const launch = cuda.launch.launch;
 const Ref = kt.Ref;
+const WideFastArgs = kt.WideFastArgs;
 const GdpArgs = kt.GdpArgs;
 const GdpState = kt.GdpState;
 const GdpWeights = kt.GdpWeights;
 const GdpChunkArgs = kt.GdpChunkArgs;
 const DsaArgs = kt.DsaArgs;
 const PlanArgs = kt.PlanArgs;
+const PlanBucketArgs = kt.PlanBucketArgs;
 const XpArgs = kt.XpArgs;
 
 pub const Ops = struct {
+    pub fn wideReadNormFast(k: anytype, s: Stream, streams: Ref, nw1: Ref, o1: Ref, nw2: ?Ref, o2: ?Ref, wa: WideFastArgs) !void {
+        var args = Args{};
+        args.add(streams.ptr);
+        args.add(nw1.ptr);
+        args.add(o1.ptr);
+        args.add(if (nw2) |w| w.ptr else nw1.ptr);
+        args.add(if (o2) |o| o.ptr else o1.ptr);
+        args.add(wa);
+        try launch(k.wide_read_norm_fast, .{ .grid = .{ .x = wa.rows }, .block = .{ .x = 256 } }, s, &args);
+    }
+
+    pub fn wideWriteReadFast(
+        k: anytype,
+        s: Stream,
+        streams: Ref,
+        upd: Ref,
+        extra: ?Ref,
+        nw1: Ref,
+        o1: Ref,
+        nw2: ?Ref,
+        o2: ?Ref,
+        wa: WideFastArgs,
+    ) !void {
+        var args = Args{};
+        args.add(streams.ptr);
+        args.add(upd.ptr);
+        args.add(if (extra) |x| x.ptr else upd.ptr);
+        args.add(nw1.ptr);
+        args.add(o1.ptr);
+        args.add(if (nw2) |w| w.ptr else nw1.ptr);
+        args.add(if (o2) |o| o.ptr else o1.ptr);
+        args.add(wa);
+        try launch(k.wide_write_read_fast, .{ .grid = .{ .x = wa.rows }, .block = .{ .x = 256 } }, s, &args);
+    }
+
     pub fn gdpDec(k: anytype, s: Stream, qkvg: Ref, y: Ref, gseg: Ref, nseg: u32, gst: GdpState, gw: GdpWeights, ga: GdpArgs) !void {
         var args = Args{};
         args.add(qkvg.ptr);
@@ -127,13 +164,24 @@ pub const Ops = struct {
         try launch(k.dsa_ix_scores, .{ .grid = .{ .x = (active_len + 3) / 4, .y = da.rows }, .block = .{ .x = 128 } }, s, &args);
     }
 
+    pub fn dsaIxScoresMma(k: anytype, s: Stream, q_ix: Ref, w_ix: Ref, ix_cache: Ref, mrows: Ref, scores: Ref, active_len: u32, da: DsaArgs) !void {
+        var args = Args{};
+        args.add(q_ix.ptr);
+        args.add(w_ix.ptr);
+        args.add(ix_cache.ptr);
+        args.add(mrows.ptr);
+        args.add(scores.ptr);
+        args.add(da);
+        try launch(k.dsa_ix_scores_mma, .{ .grid = .{ .x = (active_len + 63) / 64, .y = (da.rows + 63) / 64 }, .block = .{ .x = 256 } }, s, &args);
+    }
+
     pub fn dsaIxTopk(k: anytype, s: Stream, scores: Ref, mrows: Ref, topk_idx: Ref, da: DsaArgs) !void {
         var args = Args{};
         args.add(scores.ptr);
         args.add(mrows.ptr);
         args.add(topk_idx.ptr);
         args.add(da);
-        try launch(k.dsa_ix_topk, .{ .grid = .{ .x = da.rows }, .block = .{ .x = 256 } }, s, &args);
+        try launch(k.dsa_ix_topk_fast, .{ .grid = .{ .x = da.rows }, .block = .{ .x = 256 } }, s, &args);
     }
 
     pub fn dsaMqaPrefillMma(k: anytype, s: Stream, qkv: Ref, kv_cache: Ref, mrows: Ref, topk_idx: Ref, out: Ref, da: DsaArgs) !void {
@@ -144,7 +192,7 @@ pub const Ops = struct {
         args.add(topk_idx.ptr);
         args.add(out.ptr);
         args.add(da);
-        try launch(k.dsa_mqa_prefill_mma, .{ .grid = .{ .x = da.rows }, .block = .{ .x = 128 } }, s, &args);
+        try launch(k.dsa_mqa_prefill_sparse, .{ .grid = .{ .x = da.rows }, .block = .{ .x = 256 } }, s, &args);
     }
 
     pub fn dsaMqaDirect(k: anytype, s: Stream, qkv: Ref, kv_cache: Ref, mrows: Ref, topk_idx: Ref, out: Ref, da: DsaArgs) !void {
@@ -219,7 +267,29 @@ pub const Ops = struct {
         try launch(k.route_plan, .{ .grid = .{ .x = 1 }, .block = .{ .x = 512 } }, s, &args);
     }
 
-    pub fn xpW1Rp4(k: anytype, s: Stream, x: Ref, table: Ref, slots: Ref, nslots: Ref, pairs: Ref, act: Ref, max_slots: u32, xa: XpArgs) !void {
+    pub fn routePlanBuckets(k: anytype, s: Stream, tids: Ref, slots: Ref, nslots: Ref, pairs: Ref, where: Ref, tiles_b: Ref, pa: PlanBucketArgs) !void {
+        var args = Args{};
+        args.add(tids.ptr);
+        args.add(slots.ptr);
+        args.add(nslots.ptr);
+        args.add(pairs.ptr);
+        args.add(where.ptr);
+        args.add(tiles_b.ptr);
+        args.add(pa);
+        try launch(k.route_plan_buckets, .{ .grid = .{ .x = 1 }, .block = .{ .x = 512 } }, s, &args);
+    }
+
+    pub fn xpGatherX(k: anytype, s: Stream, x: Ref, pairs: Ref, x_sorted: Ref, xa: XpArgs) !void {
+        var args = Args{};
+        args.add(x.ptr);
+        args.add(pairs.ptr);
+        args.add(x_sorted.ptr);
+        args.add(xa);
+        const total = xa.rows * xa.topk;
+        try launch(k.xp_gather_x, .{ .grid = .{ .x = (total + 3) / 4 }, .block = .{ .x = 128 } }, s, &args);
+    }
+
+    pub fn xpW1Rp4(k: anytype, s: Stream, x: Ref, table: Ref, slots: Ref, nslots: Ref, pairs: Ref, act: Ref, max_slots: u32, xa: XpArgs, m4_only: bool) !void {
         var args = Args{};
         args.add(x.ptr);
         args.add(table.ptr);
@@ -228,10 +298,11 @@ pub const Ops = struct {
         args.add(pairs.ptr);
         args.add(act.ptr);
         args.add(xa);
-        try launch(k.xp_w1_rp4, .{ .grid = .{ .x = (xa.N + 31) / 32, .y = max_slots }, .block = .{ .x = 128 } }, s, &args);
+        const f = if (m4_only) k.xp_w1_rp4_m4 else k.xp_w1_rp4;
+        try launch(f, .{ .grid = .{ .x = (xa.N + 31) / 32, .y = max_slots }, .block = .{ .x = 128 } }, s, &args);
     }
 
-    pub fn xpW2Rp4(k: anytype, s: Stream, act: Ref, table: Ref, slots: Ref, nslots: Ref, pairs: Ref, xout: Ref, max_slots: u32, xa: XpArgs) !void {
+    pub fn xpW2Rp4(k: anytype, s: Stream, act: Ref, table: Ref, slots: Ref, nslots: Ref, pairs: Ref, xout: Ref, max_slots: u32, xa: XpArgs, m4_only: bool) !void {
         var args = Args{};
         args.add(act.ptr);
         args.add(table.ptr);
@@ -240,22 +311,31 @@ pub const Ops = struct {
         args.add(pairs.ptr);
         args.add(xout.ptr);
         args.add(xa);
-        try launch(k.xp_w2_rp4, .{ .grid = .{ .x = (xa.N + 7) / 8, .y = max_slots }, .block = .{ .x = 128 } }, s, &args);
+        const f = if (m4_only) k.xp_w2_rp4_m4 else k.xp_w2_rp4;
+        try launch(f, .{ .grid = .{ .x = (xa.N + 7) / 8, .y = max_slots }, .block = .{ .x = 128 } }, s, &args);
     }
 
-    pub fn xpW1Mma(k: anytype, s: Stream, x: Ref, table: Ref, tiles: Ref, nslots: Ref, pairs: Ref, act: Ref, max_tiles: u32, xa: XpArgs) !void {
+    pub fn xpW1MmaBucket(k: anytype, s: Stream, bucket: u32, x: Ref, table: Ref, tiles: Ref, nslots: Ref, pairs: ?Ref, act: Ref, max_tiles: u32, xa: XpArgs) !void {
+        if (max_tiles == 0) return;
         var args = Args{};
         args.add(x.ptr);
         args.add(table.ptr);
         args.add(tiles.ptr);
         args.add(nslots.ptr);
-        args.add(pairs.ptr);
+        args.add(if (pairs) |p| p.ptr else @as(u64, 0));
         args.add(act.ptr);
         args.add(xa);
-        try launch(k.xp_w1_mma, .{ .grid = .{ .x = (xa.N + 63) / 64, .y = max_tiles }, .block = .{ .x = 256 } }, s, &args);
+        const f = switch (bucket) {
+            0 => k.xp_w1_mma16,
+            1 => k.xp_w1_mma32,
+            else => k.xp_w1_mma64,
+        };
+        const nth: u32 = if (bucket == 0) 128 else 256;
+        try launch(f, .{ .grid = .{ .x = (xa.N + 63) / 64, .y = max_tiles }, .block = .{ .x = nth } }, s, &args);
     }
 
-    pub fn xpW2Mma(k: anytype, s: Stream, act: Ref, table: Ref, tiles: Ref, nslots: Ref, xout: Ref, max_tiles: u32, xa: XpArgs) !void {
+    pub fn xpW2MmaBucket(k: anytype, s: Stream, bucket: u32, act: Ref, table: Ref, tiles: Ref, nslots: Ref, xout: Ref, max_tiles: u32, xa: XpArgs) !void {
+        if (max_tiles == 0) return;
         var args = Args{};
         args.add(act.ptr);
         args.add(table.ptr);
@@ -263,7 +343,13 @@ pub const Ops = struct {
         args.add(nslots.ptr);
         args.add(xout.ptr);
         args.add(xa);
-        try launch(k.xp_w2_mma, .{ .grid = .{ .x = (xa.N + 63) / 64, .y = max_tiles }, .block = .{ .x = 256 } }, s, &args);
+        const f = switch (bucket) {
+            0 => k.xp_w2_mma16,
+            1 => k.xp_w2_mma32,
+            else => k.xp_w2_mma64,
+        };
+        const nth: u32 = if (bucket == 0) 128 else 256;
+        try launch(f, .{ .grid = .{ .x = (xa.N + 63) / 64, .y = max_tiles }, .block = .{ .x = nth } }, s, &args);
     }
 
     pub fn xpCombineNorm(k: anytype, s: Stream, xout: Ref, where: Ref, tw: Ref, nw: Ref, ynorm: Ref, xa: XpArgs) !void {
@@ -275,5 +361,11 @@ pub const Ops = struct {
         args.add(ynorm.ptr);
         args.add(xa);
         try launch(k.xp_combine_norm, .{ .grid = .{ .x = xa.rows }, .block = .{ .x = 256 } }, s, &args);
+    }
+
+    pub fn xpLutSelftest(k: anytype, s: Stream, mismatches: Ref) !void {
+        var args = Args{};
+        args.add(mismatches.ptr);
+        try launch(k.xp_lut_selftest, .{ .grid = .{ .x = 256 }, .block = .{ .x = 256 } }, s, &args);
     }
 };

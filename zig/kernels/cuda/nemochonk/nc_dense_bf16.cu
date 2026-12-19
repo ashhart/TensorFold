@@ -237,19 +237,15 @@ extern "C" __global__ void __launch_bounds__(128) nc_bf16_gemv_f32_r1(
   nc_bf16_gemv_r1_impl<float>(X, W, Y, a);
 }
 
-#define NC_BF16_2RW_DEF(FN, T, RB) \
-  extern "C" __global__ void __launch_bounds__(128) FN( \
+#define NC_BF16_2RW_DEF(SYM, T, RB) \
+  extern "C" __global__ void __launch_bounds__(128) SYM( \
       const __nv_bfloat16* __restrict__ X, const __nv_bfloat16* __restrict__ W, T* __restrict__ Y, DenseArgs a) { \
     nc_bf16_gemv_2rw_impl<T, RB>(X, W, Y, a); \
   }
-NC_BF16_2RW_DEF(nc_bf16_gemv_bf16_r2, __nv_bfloat16, 2)
-NC_BF16_2RW_DEF(nc_bf16_gemv_bf16_r3, __nv_bfloat16, 3)
-NC_BF16_2RW_DEF(nc_bf16_gemv_bf16_r4, __nv_bfloat16, 4)
-NC_BF16_2RW_DEF(nc_bf16_gemv_bf16_r5, __nv_bfloat16, 5)
-NC_BF16_2RW_DEF(nc_bf16_gemv_f32_r2, float, 2)
-NC_BF16_2RW_DEF(nc_bf16_gemv_f32_r3, float, 3)
-NC_BF16_2RW_DEF(nc_bf16_gemv_f32_r4, float, 4)
-NC_BF16_2RW_DEF(nc_bf16_gemv_f32_r5, float, 5)
+NC_BF16_2RW_DEF(nc_bf16_gemv_bf16_r2, __nv_bfloat16, 2) NC_BF16_2RW_DEF(nc_bf16_gemv_bf16_r3, __nv_bfloat16, 3)
+NC_BF16_2RW_DEF(nc_bf16_gemv_bf16_r4, __nv_bfloat16, 4) NC_BF16_2RW_DEF(nc_bf16_gemv_bf16_r5, __nv_bfloat16, 5)
+NC_BF16_2RW_DEF(nc_bf16_gemv_f32_r2, float, 2) NC_BF16_2RW_DEF(nc_bf16_gemv_f32_r3, float, 3)
+NC_BF16_2RW_DEF(nc_bf16_gemv_f32_r4, float, 4) NC_BF16_2RW_DEF(nc_bf16_gemv_f32_r5, float, 5)
 
 extern "C" __global__ void __launch_bounds__(128) nc_bf16_gemv_bf16_r8(
     const __nv_bfloat16* __restrict__ X, const __nv_bfloat16* __restrict__ W, __nv_bfloat16* __restrict__ Y, DenseArgs a) {
@@ -363,17 +359,14 @@ __device__ __forceinline__ void nc_bf16_gd_2rw_impl(
   }
 }
 
-#define NC_BF16_GD_DEF(FN, RB) \
-  extern "C" __global__ void __launch_bounds__(128) FN( \
+#define NC_BF16_GD_DEF(SYM, RB) \
+  extern "C" __global__ void __launch_bounds__(128) SYM( \
       const __nv_bfloat16* __restrict__ X, const __nv_bfloat16* __restrict__ W, \
       float* __restrict__ Y_gate, __nv_bfloat16* __restrict__ Y_down, GateDownArgs a) { \
     nc_bf16_gd_2rw_impl<RB>(X, W, Y_gate, Y_down, a); \
   }
-NC_BF16_GD_DEF(nc_bf16_gate_down_r2, 2)
-NC_BF16_GD_DEF(nc_bf16_gate_down_r3, 3)
-NC_BF16_GD_DEF(nc_bf16_gate_down_r4, 4)
-NC_BF16_GD_DEF(nc_bf16_gate_down_r5, 5)
-NC_BF16_GD_DEF(nc_bf16_gate_down_r8, 8)
+NC_BF16_GD_DEF(nc_bf16_gate_down_r2, 2) NC_BF16_GD_DEF(nc_bf16_gate_down_r3, 3) NC_BF16_GD_DEF(nc_bf16_gate_down_r4, 4)
+NC_BF16_GD_DEF(nc_bf16_gate_down_r5, 5) NC_BF16_GD_DEF(nc_bf16_gate_down_r8, 8)
 
 // Exact fused BF16 LM-head + argmax (r=1, K <= 4096): stages FP32 X bank-conflict-free, streams 2 rows/warp.
 struct ArgmaxPartOut {
@@ -451,4 +444,29 @@ extern "C" __global__ void __launch_bounds__(256) nc_bf16_lmhead_argmax_r1(
     }
     part[blockIdx.x] = { rv, ri };
   }
+}
+
+// Vectorized in-place clamped squared ReLU on BF16 tensor (used after cuBLAS BF16 GEMM during prefill).
+extern "C" __global__ void __launch_bounds__(256) nc_clamped_relu2_inplace(
+    __nv_bfloat16* __restrict__ Y,
+    uint32_t total_elems,
+    float clamp_scale) {
+  const uint32_t vec_idx = blockIdx.x * 256u + threadIdx.x;
+  const uint32_t vec_n = total_elems >> 3;
+  if (vec_idx >= vec_n) return;
+  uint4* p = reinterpret_cast<uint4*>(Y) + vec_idx;
+  const uint4 v = *p;
+  float4 a = nc_bf16x4(make_uint2(v.x, v.y));
+  float4 b = nc_bf16x4(make_uint2(v.z, v.w));
+  a.x = nc_clamped_relu2(a.x, clamp_scale);
+  a.y = nc_clamped_relu2(a.y, clamp_scale);
+  a.z = nc_clamped_relu2(a.z, clamp_scale);
+  a.w = nc_clamped_relu2(a.w, clamp_scale);
+  b.x = nc_clamped_relu2(b.x, clamp_scale);
+  b.y = nc_clamped_relu2(b.y, clamp_scale);
+  b.z = nc_clamped_relu2(b.z, clamp_scale);
+  b.w = nc_clamped_relu2(b.w, clamp_scale);
+  const uint2 pa = nc_pack_bf4(a);
+  const uint2 pb = nc_pack_bf4(b);
+  *p = make_uint4(pa.x, pa.y, pb.x, pb.y);
 }

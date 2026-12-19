@@ -13,7 +13,7 @@ pub const families: []const api.Family = &.{
     .{ .model_type = "mistral_large5", .formats = &.{ "mxfp4", "mxfp8", "bf16" } },
     .{ .model_type = "nemochonk", .formats = &.{ "mxfp4", "mxfp8", "bf16" } },
 };
-pub const serves: []const []const u8 = &.{ "--context", "--parallel", "--prompt-cache-gib", "--checkpoint-slots", "--no-drafts" };
+pub const serves: []const []const u8 = &.{ "--context", "--parallel", "--prompt-cache-gib", "--checkpoint-slots", "--no-drafts", "--drafter" };
 
 pub fn chip(_: A) ?[]const u8 {
     return null;
@@ -27,6 +27,8 @@ const Host = struct {
     k: ?family.kernels.Kernels = null,
     model: ?family.weights.Model = null,
     be_impl: ?*family.backend.CudaBackend = null,
+    dflash2: ?*family.dflash2.Drafter = null,
+    drafted: ?lanes.drafted.Drafted = null,
     config: ?lanes.Config = null,
     clock: lanes.backend.WallClock = undefined,
     core: ?lanes.Engine = null,
@@ -42,6 +44,8 @@ const Host = struct {
         if (h.cache) |*c| c.deinit();
         if (h.core) |*c| c.deinit();
         if (h.config) |*cfg| cfg.deinit(h.a);
+        if (h.drafted) |*dr| dr.deinit();
+        if (h.dflash2) |df| df.deinit();
         if (h.be_impl) |m| m.deinit();
         if (h.model) |*m| m.deinit();
         if (h.k) |*k| k.deinit();
@@ -59,7 +63,8 @@ const Host = struct {
     fn snapBytes(ptr: *anyopaque, at: u32) u64 {
         const h: *const Host = @ptrCast(@alignCast(ptr));
         const m = h.be_impl.?;
-        return family.snapshot.bound(&m.model.c, at, m.state.mtp_dsa != null);
+        const df2: u64 = if (h.dflash2) |d| d.snapBytes(at) else 0;
+        return family.snapshot.bound(&m.model.c, at, m.state.mtp_dsa != null) + df2;
     }
 
     fn snapSave(ptr: *anyopaque, owner: ?*anyopaque, at: u32) !api.prompt_cache.Saved {
@@ -70,6 +75,12 @@ const Host = struct {
         const slot = try m.find(stream);
         if (m.state.streams[slot].pos != at or at > stream.prompt_len) return error.NemochonkSnapshotPosition;
         const saved = try family.snapshot.save(h.a, &m.state, slot, at, m.hLastBytes(slot), m.logits(slot), m.slots[slot].last_argmax);
+        if (h.dflash2) |d| {
+            saved.df2 = d.snapSave(h.a, stream, at, if (m.taps) |*ts| ts else null, slot) catch |err| {
+                saved.deinit(h.a);
+                return err;
+            };
+        }
         return @as(api.prompt_cache.Saved, @ptrCast(saved));
     }
 
@@ -78,9 +89,21 @@ const Host = struct {
         const stream: *lanes.Stream = @ptrCast(@alignCast(owner orelse return error.NemochonkSnapshotOwner));
         const snap: *const family.snapshot.Snap = @ptrCast(@alignCast(saved));
         const m = h.be_impl.?;
+        if (h.dflash2 != null and snap.at > 0 and snap.df2 == null and stream.drafts) return error.SnapshotIncompatible;
         try m.ensureCtx();
         const slot = m.find(stream) catch try m.acquire(stream);
         try family.snapshot.restore(&m.state, slot, snap, m.hLastBytes(slot), m.logits(slot));
+        if (h.dflash2) |d| {
+            if (snap.at > 0) {
+                if (snap.df2) |*df2| {
+                    d.snapRestore(stream, df2) catch |err| {
+                        m.state.reset(slot, m.stream.handle) catch {};
+                        m.stream.synchronize() catch {};
+                        return err;
+                    };
+                }
+            }
+        }
         m.slots[slot].last_argmax = snap.last_argmax;
         m.slots[slot].mtp_pos = if (snap.at > 0) snap.at - 1 else 0;
         m.slots[slot].held_count = 0;
@@ -146,8 +169,11 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     const streams = requestedLanes(o);
     const cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * GiB) else GiB;
 
+    const drafter_dir = if (o.drafts) o.drafter else null;
+    const use_dflash2 = (drafter_dir != null);
     const env = @import("sys").environment;
-    const use_mtp = o.drafts and (env.read(bool, "TF_NEMOCHONK_MTP", c.mtp != null) catch (c.mtp != null));
+    const use_mtp = o.drafts and !use_dflash2 and (env.read(bool, "TF_NEMOCHONK_MTP", c.mtp != null) catch (c.mtp != null));
+    const use_shortlist = env.read(bool, "TF_NEMOCHONK_SHORTLIST", true) catch true;
     const use_graphs = env.read(bool, "TF_NEMOCHONK_GRAPHS", true) catch true;
     const dev_ord: c_int = @intCast(o.device orelse 0);
 
@@ -165,7 +191,10 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     var sh = try family.shards.Shards.open(gpa, io, o.dir);
     defer sh.deinit();
 
-    h.model = try family.weights.Model.load(gpa, io, d, h.stream.?, &h.k.?, c, &sh, .{ .load_mtp = use_mtp });
+    h.model = try family.weights.Model.load(gpa, io, d, h.stream.?, &h.k.?, c, &sh, .{
+        .load_mtp = use_mtp,
+        .build_shortlist = use_shortlist and (use_mtp or use_dflash2),
+    });
 
     h.be_impl = try family.backend.CudaBackend.init(
         gpa,
@@ -180,23 +209,39 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         use_graphs,
     );
     const m = h.be_impl.?;
+    if (drafter_dir) |ddir| {
+        h.dflash2 = try family.dflash2.Drafter.init(gpa, io, d, h.ctx.?, h.stream.?, &h.k.?, &h.model.?, ddir, .{
+            .use_shortlist = use_shortlist,
+            .shortlist_vocab = 65536,
+            .tree_mode = true,
+        });
+        m.on_release = .{ .ctx = h.dflash2.?, .func = family.dflash2.Drafter.releaseStream };
+        m.on_restore = .{ .ctx = h.dflash2.?, .func = family.dflash2.Drafter.restoreFromSnap };
+        h.drafted = try lanes.drafted.Drafted.init(gpa, m.backend(), h.dflash2.?.drafter());
+    }
     const boot_ms = @as(f64, @floatFromInt(std.Io.Clock.awake.now(io).nanoseconds - t0)) / 1e6;
-    const total_vram = h.model.?.total_vram_bytes + m.state.total_bytes + m.scratch.total_bytes;
-    std.log.info("nemochonk_cuda: ready in {d:.0} ms ({d:.2} GiB VRAM, exact bf16+mxfp4, ctx={d}, mtp={}, graphs={})", .{
+    const df_vram: u64 = if (h.dflash2) |df| df.fixedBytes() else 0;
+    const total_vram = h.model.?.total_vram_bytes + m.state.total_bytes + m.scratch.total_bytes + df_vram;
+    std.log.info("nemochonk_cuda: ready in {d:.0} ms ({d:.2} GiB VRAM, exact bf16+mxfp4, ctx={d}, mtp={}, dflash2={}, graphs={})", .{
         boot_ms,
         @as(f64, @floatFromInt(total_vram)) / GiB,
         capacity,
         use_mtp,
+        use_dflash2,
         use_graphs,
     });
 
-    const model_facts = m.facts();
-    h.config = try lanes.Config.init(gpa, model_facts, family.backend.window, if (use_mtp) 3 else 0);
+    const active_backend = if (h.drafted) |*dr| dr.backend() else m.backend();
+    const model_facts = if (h.drafted) |*dr| dr.facts(m.facts()) else m.facts();
+    const max_drafts: u32 = if (use_dflash2) family.backend.window - 1 else if (use_mtp) 3 else 0;
+    h.config = try lanes.Config.init(gpa, model_facts, family.backend.window, max_drafts);
     h.clock = .{ .io = io };
-    h.core = lanes.Engine.init(gpa, &h.config.?, m.backend(), h.clock.clock());
+    h.core = lanes.Engine.init(gpa, &h.config.?, active_backend, h.clock.clock());
 
-    const policy = if (use_mtp)
-        "Mistral 5 Nano native CUDA SM12.1 (bit-exact LBF11 BF16 dense/head + exact BF16 KV + native MXFP4 experts + ASCII_32K MTP + CUDA Graphs)"
+    const policy = if (use_dflash2)
+        "Mistral 5 Nano native CUDA SM12.1 (bit-exact LBF11 BF16 dense/head + exact BF16 KV + native MXFP4 experts + DFlash2 + CUDA Graphs)"
+    else if (use_mtp)
+        "Mistral 5 Nano native CUDA SM12.1 (bit-exact LBF11 BF16 dense/head + exact BF16 KV + native MXFP4 experts + 32K UTF-8 MTP + CUDA Graphs)"
     else
         "Mistral 5 Nano native CUDA SM12.1 (bit-exact LBF11 BF16 dense/head + exact BF16 KV + native MXFP4 experts + CUDA Graphs)";
 
@@ -204,7 +249,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         .name = "mistral_large5",
         .lanes = streams,
         .context_window = @intCast(capacity),
-        .prefill_step = 1024,
+        .prefill_step = 2048,
         .structures = true,
         .thinking_budget = true,
         .reasoning = true,
@@ -212,6 +257,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         .warm_turns = cache > 0,
         .plain_only = !o.drafts,
         .policy = policy,
+        .draft_sources = .{ .drafter = if (use_dflash2) .{ .kind = "DFlash2", .name = o.drafter_name orelse drafter_dir.? } else null },
     });
     h.host.?.explain = .{ .text = words };
     h.host.?.health = .{ .ctx = h, .read = Host.healthy };
@@ -247,6 +293,8 @@ fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.NemochonkContextLimit => "NemoChonk CUDA: prompt plus reply exceeds configured --context",
         error.ContextFull => "NemoChonk CUDA: sequence length exceeds configured --context",
         error.SnapshotIncompatible => "NemoChonk CUDA: cached prompt state is incompatible with current engine settings",
+        error.NotNemochonkDFlash2 => "NemoChonk CUDA: --drafter directory is not a valid DFlash2DraftModel checkpoint",
+        error.UnsupportedNemochonkDFlash2 => "NemoChonk CUDA: --drafter geometry does not match NemoChonk-Nano-95B",
         else => null,
     };
 }
