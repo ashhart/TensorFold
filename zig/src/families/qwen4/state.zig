@@ -102,9 +102,21 @@ pub fn State(comptime B: type) type {
             if (range.offset > s.layout.kv_bytes or range.bytes > s.layout.kv_bytes - range.offset) return error.Qwen4StateRange;
             return .{ .buffer = s.buffer, .offset = range.offset, .len = range.bytes };
         }
-        /// A drafter's cache goes back to `to` rows; later writes replace the rows and pooled blocks past it.
+        /// Rewind a drafter cache to `to`; compact QSA permits block-boundary or intra-block rewinds only.
         pub fn rewind(s: *Self, to: usize) !void {
             if (s.phase != .ready or to > s.pos) return error.Qwen4StatePhase;
+            if (s.layout.compact_index and to < s.pos) {
+                const ratio: usize = s.layout.ratio;
+                if (to % ratio != 0 and to / ratio != s.pos / ratio) return error.Qwen4StatePhase;
+                const keep_bytes = (to % ratio) * s.c.index_dim * 2;
+                s.poison();
+                for (s.layout.layers[0..s.layout.count]) |layer| {
+                    if (layer.index.bytes == 0) continue;
+                    const view = try s.current(layer.index);
+                    if (keep_bytes < view.len) try s.backend.zero(view.buffer, view.offset + keep_bytes, view.len - keep_bytes);
+                }
+                s.phase = .ready;
+            }
             s.pos = to;
         }
         pub fn canBegin(s: *const Self, rows: usize) !void {
@@ -140,7 +152,8 @@ pub fn State(comptime B: type) type {
         pub fn advanced(s: *Self, tokens: []const u32) !void {
             try s.admit(tokens.len);
             for (s.layout.layers[0..s.layout.count], 0..) |layer, i| {
-                if ((layer.conv.bytes != 0 or layer.ple.bytes != 0) and !s.recorded[i]) return error.Qwen4StateMissingRow;
+                const need = layer.conv.bytes != 0 or layer.ple.bytes != 0 or (s.layout.compact_index and layer.index.bytes != 0);
+                if (need and !s.recorded[i]) return error.Qwen4StateMissingRow;
             }
             for (tokens) |token| if (token >= s.c.vocab) return error.TokenOutOfRange;
             @memcpy(s.tokens[s.base_pos..][0..tokens.len], tokens);

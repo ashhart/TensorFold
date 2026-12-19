@@ -51,7 +51,7 @@ pub fn bytes(c: *const cfg.Config, g: qsa.Geometry, s: @import("native_admission
     const largest_projection = @max(2 * g.heads * 256, @max(g.kv * 256, (g.index_heads + 1) * g.index_dim));
     try b.add(s.rows, largest_projection, 2, 2, 2);
     try b.add(s.rows, g.heads * 256, 2, 2, 2);
-    const call: qsa.Call = .{ .rows = s.call_rows, .start = s.capacity - s.call_rows, .capacity = s.capacity, .eps = c.eps, .gate = false, .phase_scratch = true, .retain_scratch = true };
+    const call: qsa.Call = .{ .rows = s.call_rows, .start = s.capacity - s.call_rows, .capacity = s.capacity, .eps = c.eps, .gate = false, .phase_scratch = true, .retain_scratch = true, .compact_index = true };
     const workspace = try @import("cuda_scratch.zig").layout(try qsa.sizes(g, call), call);
     try b.add(1, try life.aligned(workspace.stats.peak, 4), 1, 2, 2);
     try b.add(s.rows, c.hidden, 2, 2, 2);
