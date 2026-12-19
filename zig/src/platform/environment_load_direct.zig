@@ -1,4 +1,4 @@
-//! TF_LOAD_DIRECT: the direct loader's existing exact-zero switch, and Metal's strict default-off cache bypass.
+//! Direct and fallback loader settings; the direct loader keeps its existing platform-specific semantics.
 const std = @import("std");
 const environment = @import("environment.zig");
 
@@ -17,7 +17,7 @@ pub fn metal() environment.Error!bool {
     return environment.value(bool, "TF_LOAD_DIRECT", (environment.Process{}).get("TF_LOAD_DIRECT"), false);
 }
 
-/// Checked when a Metal backend starts, before any checkpoint is read; other backends keep `enabled`'s reading.
+/// Loader registry rows; Metal checks the cache bypass and every backend validates explicit bridge settings.
 pub fn rules(comptime Rule: type) @TypeOf(Rules(Rule).all) {
     return Rules(Rule).all;
 }
@@ -26,14 +26,20 @@ fn Rules(comptime Rule: type) type {
     return struct {
         const all = [_]Rule{
             .{ .name = "TF_LOAD_DIRECT", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 on Metal (default 0 keeps cached checkpoint reads; 1 reads copied shards past the file cache)" },
-        };
+        } ++ @import("environment_hf_fallback.zig").rules(Rule);
     };
 }
 
-pub fn cases(comptime Case: type) []const Case {
-    return &.{
-        .{ .name = "TF_LOAD_DIRECT", .raw = "0", .n = 0 },
-        .{ .name = "TF_LOAD_DIRECT", .raw = "1", .n = 1 },
+pub fn cases(comptime Case: type) @TypeOf(Cases(Case).all) {
+    return Cases(Case).all;
+}
+
+fn Cases(comptime Case: type) type {
+    return struct {
+        const all = [_]Case{
+            .{ .name = "TF_LOAD_DIRECT", .raw = "0", .n = 0 },
+            .{ .name = "TF_LOAD_DIRECT", .raw = "1", .n = 1 },
+        } ++ @import("environment_hf_fallback.zig").cases(Case);
     };
 }
 

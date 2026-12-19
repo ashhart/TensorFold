@@ -25,6 +25,7 @@ pub const fit = @import("fit.zig");
 pub const fit_source = @import("fit_source.zig");
 pub const model_ref = @import("model_ref.zig");
 pub const run_cmd = @import("run_cmd.zig");
+pub const hf_fallback = @import("hf_fallback.zig");
 pub const dsv41_handoff = @import("dsv41_handoff.zig");
 pub const doctor = @import("doctor.zig");
 pub const update = @import("update.zig");

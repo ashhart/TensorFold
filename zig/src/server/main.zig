@@ -51,7 +51,7 @@ const usage_line = "usage: tensorfold serve [-h] [--config FILE.toml] [--host HO
     " [--compact-at COMPACT_AT] [--compact-keep COMPACT_KEEP]" ++
     " [--compact-memory COMPACT_MEMORY] [--slide] [--slide-graph SLIDE_GRAPH] [--slide-drift-gate] [--slide-forget] [--parallel PARALLEL]" ++
     " [--cortheon] [--execution-witness] [--myelin] [--myelin-cache-dir DIR] [--myelin-no-cache] [--myelin-day0]" ++
-    " [--no-update-check] [--backend {auto,mlx,cuda}] [--device DEVICE]" ++
+    " [--hf-fallback] [--hf-fallback-device {auto,cuda,mps,rocm,cpu}] [--hf-fallback-cache-dir DIR] [--no-update-check] [--backend {auto,mlx,cuda}] [--device DEVICE]" ++
     " [--segments SEGMENTS] model\n";
 const not_lanes = "--recall drafts from a record in the lane engine's rounds, " ++
     "which this model's engine does not run: serve it without --recall, --recall-dir, " ++
@@ -219,6 +219,7 @@ pub fn main(init: std.process.Init) !u8 {
         if (e == error.OutOfMemory) return e;
         return fail(problem);
     };
+    if (try @import("hf_fallback_start.zig").start(init, args, dir, model_type, engines.servesFamily(model_type))) |code| return code;
     const explicit_none = if (args.drafter) |n| std.mem.eql(u8, n, "none") else false;
     const loop_cuda = std.mem.eql(u8, model_type, "sensenova_loop") and std.mem.eql(u8, backend, "cuda");
     const draft = drafter.loopSelection(model_type, backend, args.drafter, dir) orelse
