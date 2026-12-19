@@ -85,6 +85,7 @@ fn loaderSteps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Modul
 
 pub fn hostSteps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module, host_tests: *std.Build.Step) void {
     _ = loaderSteps(b, metal, engine, host_tests);
+    @import("exl3_walk_host.zig").compileRunner(b, metal, engine);
     const inventory = inventoryModule(b, metal, engine);
     const inventory_test = sharedInventoryTest(b, inventory);
     _ = modeSteps(b, inventory_test, host_tests);
@@ -94,6 +95,7 @@ pub fn hostSteps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Mod
 pub fn steps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module, host_tests: *std.Build.Step) void {
     const loader = loaderSteps(b, metal, engine, host_tests);
     const target = metal.resolved_target orelse b.graph.host;
+    @import("exl3_walk_host.zig").compileRunner(b, metal, engine);
     const inventory = inventoryModule(b, metal, engine);
     const inventory_test = sharedInventoryTest(b, inventory);
     const mode_run = modeSteps(b, inventory_test, host_tests);
