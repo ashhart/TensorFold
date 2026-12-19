@@ -1,4 +1,4 @@
-//! The Metal calls mv.zig's loader makes: pipelines live in std.testing.allocator, and one asked for fails.
+//! The Metal calls metal_mv.zig's loader makes: pipelines live in std.testing.allocator, and one asked for fails.
 const std = @import("std");
 
 pub var libraries: usize = 0;

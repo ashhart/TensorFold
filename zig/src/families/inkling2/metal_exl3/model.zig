@@ -27,8 +27,8 @@ const decode_tree_conv_w10_mod = @import("decode_tree_conv_w10.zig");
 const decode_gnr_w10_mod = @import("decode_gnr_w10.zig");
 const decode_prep_w10_mod = @import("decode_prep_w10.zig");
 const tree_ops = @import("tree_ops.zig");
-const mv = @import("mv.zig");
-const mv_mma = @import("mv_mma.zig");
+const mv = @import("../../../core/metal_mv.zig");
+const mv_mma = @import("../../../core/metal_mv_mma.zig");
 pub const Profile = @import("profile.zig").Profile;
 
 const mw = @import("model_weights.zig");
