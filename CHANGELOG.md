@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(vocab_shortlist): add bit-exact adaptive multilingual shortlist and batched MTP spec-tree budget planner (#10556)
+
 - qwen4(mtp): keep unpriced host-sync MTP in lone rounds when --mtp-drafts sets an explicit depth (#10490)
 
 - Mistral 5 Flash-422B (Metal 4): add bit-exact dynamic geometry, logit-space routing, non-shortcut Tree-MTP with Bayesian prefix selection, double-buffered NAX MXFP4 experts, and on-the-fly LBF11 prefill unpack (#10486)
