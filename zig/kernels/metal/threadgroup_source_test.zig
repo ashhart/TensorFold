@@ -336,3 +336,35 @@ test "Idol VAE encoder and MOSS-Image decoder share core/flux2_vae.metal kernels
         try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.moss_image_decoder, anchor));
     }
 }
+
+test "MiniMax-M3 and Ricursive DFlash2 drafters share core/dflash2.metal kernels" {
+    const sources = @import("sources.zig");
+    const core = @embedFile("core/dflash2.metal");
+    const mm_raw = @embedFile("minimax_m3/dflash2.metal");
+    const rc_raw = @embedFile("ricursive/dflash2.metal");
+
+    for ([_][]const u8{
+        "[[kernel]] void TF_DF_PREP(",
+        "[[kernel]] void TF_DF_SILU(",
+        "[[kernel]] void TF_DF_TOPK(",
+        "[[kernel]] void TF_DF_WALK(",
+    }) |sym| {
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, core, sym));
+        try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, mm_raw, sym));
+        try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, rc_raw, sym));
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.minimax_m3_dflash2, sym));
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.ricursive_dflash2, sym));
+    }
+    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, mm_raw, "TF_DF_PREP_ROPE_FLAG"));
+    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, mm_raw, "TF_DF_WALK_BF16_ROUND"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, rc_raw, "#define TF_DF_PREP_ROPE_FLAG 1"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, rc_raw, "#define TF_DF_WALK_BF16_ROUND 1"));
+    for ([_][]const u8{
+        "if (a.rope == 0) {",
+        "const float s = g < 0.0f ? e * y : y;",
+        "const bool down = (i & k) == 0;",
+        "prev = UI[e * a.top + bi];\n      seq[1 + e] = prev;",
+    }) |anchor| {
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.ricursive_dflash2, anchor));
+    }
+}
