@@ -185,6 +185,7 @@ test {
     _ = @import("cuda_drafter_sync_test.zig");
     _ = @import("mtp_resume_test.zig");
     _ = @import("mtp_prompt_test.zig");
+    _ = @import("mtp_sampled_test.zig");
     _ = @import("numeric_engine_test.zig");
     _ = @import("numeric_lanes_test.zig");
     _ = @import("aggregate_prefill_test.zig");
