@@ -50,6 +50,14 @@ pub fn operators(f: dk.ops.Functions) void {
     if (f.ds_accept_rows) |fun| note(fun, 32, 0, 1);
     if (f.engram_fuse_dec) |fun| note(fun, 128, 0, 1);
 }
+pub fn engramFp8(f: ?dk.engram_fp8.Functions) void {
+    if (f) |ef| {
+        for ([_]cuda.Function{ ef.quant_w, ef.quant_x }) |fun| note(fun, 256, 0, 1);
+        for ([_]cuda.Function{ ef.decode_r1, ef.decode_r2, ef.decode_r3, ef.decode_r4, ef.decode_r6, ef.decode_r8, ef.decode_r16 }) |fun| note(fun, 128, 0, 1);
+        note(ef.qmma_mid, 256, 36864, 1);
+        if (ef.qmma_big) |fun| note(fun, 256, 49152, 1);
+    }
+}
 fn gm(f: dk.exl3.Gm) void {
     note(f.f, f.threads, f.smem, 1);
     const e = &catalog.entries[@intFromPtr(f.f.handle.?) - 1];

@@ -81,6 +81,7 @@ pub fn plainOf(spec: GroupSpec) ?NativeSpec {
         .comp_wgate => "attn.compressor.wgate.weight",
         .ix_wk => "attn.indexer.wk.weight",
         .ix_wq_b => "attn.indexer.wq_b.weight",
+        .engram_wkv => "engram.wkv.weight",
         else => return null,
     };
     // `.half` is the indexer weights_proj's own storage rule: bf16 or fp16 in the pack, bf16 values in the forward

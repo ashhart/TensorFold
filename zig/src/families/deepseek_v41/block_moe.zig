@@ -337,7 +337,9 @@ pub fn engram(e: *E, L: u32) !void {
     const N: i64 = (@as(i64, e.cfg.engram_max_ngram) + 1) * D;
     const kv = try e.buf("L.engram.kv", .{}, .bf16, &.{ n, N });
     try e.glue("engram_rows", &.{ try e.buf("L.engram.rows", .{}, .bf16, &.{ n, K }), .{ .i = L } });
-    try e.upstream(try e.fmt("L{d}.engram.wkv", .{L}), try e.buf("L.engram.rows", .{}, .bf16, &.{ n, K }), K, N, kv);
+    const wkv = try e.fmt("L{d}.engram.wkv", .{L});
+    const rows = try e.buf("L.engram.rows", .{}, .bf16, &.{ n, K });
+    if (e.w.plain(wkv)) try e.plain(.{ .w = wkv, .x = rows, .y = kv, .k = @intCast(K), .n = @intCast(N) }) else try e.upstream(wkv, rows, K, N, kv);
     const qk = try e.weight("L{d}.engram.qk", .{L}, .f32, &.{ e.cfg.hc_mult, D });
     const x = try e.streams();
     const eps: Arg = .{ .f = E.dec(e.cfg.eps) };
