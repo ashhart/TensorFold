@@ -169,6 +169,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             e.stream = &s;
             e.n_layers = 0;
             e.collective = null;
+            e.head_int4 = null;
             e.table.dense = false;
             e.widths = @import("cuda_widths.zig").NS(S).default;
             e.batch_s = .{ .cap = 2, .pocket_act = 0x5000 };

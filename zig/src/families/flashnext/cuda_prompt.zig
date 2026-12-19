@@ -81,6 +81,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             mixer: HcW,
             head_q: Q4,
             head_screen: ?*@import("cuda_head_screen.zig").NS(S).Screen = null, // TF_FLASHNEXT_HEAD_SCREEN of BF16 head
+            /// The GPTQ int4 head when the checkpoint has one (then `head_q` is empty).
+            head_int4: ?@import("cuda_int4_experts.zig").NS(S).Head = null,
             eos: i64,
             layers: [layers_n]Layer,
             n_layers: usize,
@@ -166,9 +168,16 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 e.eos = try ple.eosOf(gpa, io, e.model_dir);
                 e.mixer = try loadHc(gpa, driver, &e.store, "language_model.model.hyper_connection_mixer", false);
                 errdefer e.mixer.free();
-                const head_tensor = try e.store.tensor("language_model.lm_head.weight");
+                const int4_head = @import("cuda_int4_experts.zig").NS(S);
+                e.head_int4 = null;
+                const head_route = try int4_head.headRoute(e.store.has("language_model.lm_head.qweight"), try @import("cuda_head.zig").enabled(), world);
+                errdefer if (e.head_int4) |*h| h.free();
                 var want_screen = false;
-                if (head_tensor.dtype == .bf16) {
+                const head_tensor = if (head_route == .gptq) undefined else try e.store.tensor("language_model.lm_head.weight");
+                if (head_route == .gptq) {
+                    e.head_int4 = try int4_head.loadHead(gpa, driver, &e.store, "language_model.lm_head", vocab, dims);
+                    e.head_q = Q4.empty(driver);
+                } else if (head_tensor.dtype == .bf16) {
                     if (!head_tensor.is(.bf16, &.{ vocab, dims })) return error.UnexpectedTensor;
                     want_screen = !try @import("cuda_head.zig").enabled() and try @import("cuda_head_screen.zig").NS(S).enabled();
                     e.head_q = try @import("cuda_projection.zig").dense(gpa, driver, if (try @import("cuda_head.zig").enabled()) try @import("cuda_head.zig").shard(head_tensor, world, rank) else head_tensor);
@@ -218,6 +227,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 e.heads = e.layers[0].heads;
                 for (e.layers[0..e.n_layers]) |*l| if (!l.heads.eql(e.heads)) return error.UnexpectedTensor;
+                var line: [160]u8 = undefined;
+                if (@import("cuda_blockfp8_load.zig").bootLine(&line)) |text| std.log.info("flashnext: {s}", .{text});
                 if (learned > 0) std.log.info("flashnext: the folder's Living Weights pockets hold {d} learned neurons beside the shared experts", .{learned});
                 e.store.loaded(); // every layer is on the device: no pinned staging, borrowed plane or open shard while serving
                 e.ngram = try ple.Ngram.init(gpa, io, e.model_dir);
@@ -226,6 +237,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer e.batch_k.deinit();
                 if (@import("cuda_tfq3.zig").NS(S).isTfq3(gpa, io, e.model_dir)) try e.batch_k.loadTfq3(driver);
                 if (@import("cuda_exl3.zig").NS(S).isExl3(gpa, io, e.model_dir)) try e.batch_k.loadExl3(driver);
+                var int4_served = e.head_int4 != null;
+                for (e.layers[0..e.n_layers]) |*l| if (l.native_experts) |ne| if (ne.int4 != null) {
+                    int4_served = true;
+                };
+                if (int4_served) try e.batch_k.loadInt4(driver, world);
                 e.batch_k.native_lane.fuse_split_n = fuse_split_n;
                 e.batch_s = null;
                 e.keep_rows = 0; // gpa.create skips the declared default: reserve sizes hc_part from it
@@ -251,6 +267,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 for (e.layers[0..e.n_layers]) |*l| l.free(e.gpa);
                 e.head_q.free();
                 if (e.head_screen) |sc| sc.deinit(e.gpa);
+                if (e.head_int4) |*h| h.free();
                 e.mixer.free();
                 e.table.deinit();
                 e.store.deinit();
@@ -286,7 +303,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// The resident weights a pass reads, with the taught layers' pockets.
             pub fn model(e: *Engine) batch.Model {
                 const m = e.pockets.mask();
-                return .{ .table_w = e.table.w.ptr, .table_s = e.table.s.ptr, .table_b = e.table.b.ptr, .table_dense = e.table.dense, .collective = e.collective, .layers = e.layers[0..e.n_layers], .mixer = e.mixer, .head = e.head_q, .screen = e.head_screen, .ngram = &e.ngram, .pocket = if (m != 0) .{ .ctx = e, .add = servePocket, .layers = m } else null, .loop = e.loop };
+                return .{ .table_w = e.table.w.ptr, .table_s = e.table.s.ptr, .table_b = e.table.b.ptr, .table_dense = e.table.dense, .collective = e.collective, .layers = e.layers[0..e.n_layers], .mixer = e.mixer, .head = e.head_q, .screen = e.head_screen, .head_int4 = if (e.head_int4) |*h| h.mat() else null, .ngram = &e.ngram, .pocket = if (m != 0) .{ .ctx = e, .add = servePocket, .layers = m } else null, .loop = e.loop };
             }
 
             /// The weights a pass of streams that read the model as shipped reads (untaught): the pockets left out.
@@ -398,7 +415,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 // head_local: the draft head's lanes on one GPU, a pass's rows split
                 const parts = @import("cuda_batch_state.zig").NS(S);
-                const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows, .exl3 = e.batch_k.exl3 != null, .tp = if (e.collective) |c| c.world else 1 };
+                const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .tail = @import("cuda_blockfp8_load.zig").tailRows(e.layers[0..e.n_layers]), .keep_rows = e.keep_rows, .exl3 = e.batch_k.exl3 != null, .tp = if (e.collective) |c| c.world else 1 };
                 e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, cap, z);
                 return &e.batch_s.?;
             }

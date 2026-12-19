@@ -43,6 +43,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (dense_split.axisOf(name)) |axis| return dense_split.residentBytesFor(e.dtype, e.dim(0), e.dim(1), axis, world);
             if (rank != 0 and std.mem.indexOf(u8, name, ".mlp.shared_expert.") != null) return 0;
             if (std.mem.indexOf(u8, name, ".mlp.experts.") != null) {
+                // GPTQ int4 experts: codes and fp16 scales upload as stored; qzeros are checked only
+                if (std.mem.endsWith(u8, name, ".qweight") or std.mem.endsWith(u8, name, ".scales")) {
+                    if (e.rank != 2 or bytes % world != 0) return error.UnexpectedTensor;
+                    return bytes / world;
+                }
                 if (std.mem.endsWith(u8, name, ".weight_scale_2")) return bytes;
                 if (!std.mem.endsWith(u8, name, ".weight")) return 0;
                 if (e.dtype != .u8 or e.rank != 2 or bytes % (8 * world) != 0) return error.UnexpectedTensor;
@@ -88,6 +93,27 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const norm: Entry = .{ .dtype = .bf16, .rank = 1, .shape = .{ 256, 1, 1, 1, 1 }, .begin = 0, .end = 512 };
             try std.testing.expectEqual(@as(u64, 1024), try tensorBytes("model.language_model.layers.3.self_attn.q_norm.weight", norm, 2, 1, false));
             try std.testing.expectEqual(@as(u64, 512), try tensorBytes("model.language_model.layers.0.linear_attn.norm.weight", norm, 2, 1, false));
+        }
+
+        test "rank estimates size GPTQ int4 routed experts as four bits plus an fp16 scale per 128 inputs, not as NVFP4" {
+            // one expert's gate (640 x 2560): qweight int32 [k / 8, n], scales f16 [k / 128, n], qzeros [k/128, n/8]
+            const n = 640;
+            const k = 2560;
+            const qweight: Entry = .{ .dtype = .i32, .rank = 2, .shape = .{ k / 8, n, 1, 1, 1 }, .begin = 0, .end = k / 8 * n * 4 };
+            const scales: Entry = .{ .dtype = .f16, .rank = 2, .shape = .{ k / 128, n, 1, 1, 1 }, .begin = 0, .end = k / 128 * n * 2 };
+            const qzeros: Entry = .{ .dtype = .i32, .rank = 2, .shape = .{ k / 128, n / 8, 1, 1, 1 }, .begin = 0, .end = k / 128 * n / 8 * 4 };
+            const base = "model.language_model.layers.0.mlp.experts.0.gate_proj";
+            // 0.5 bytes a weight and 2 bytes a group of 128: the whole expert at world 1, half of it a rank at world 2
+            const whole: u64 = n * k / 2 + n * k / 128 * 2;
+            try std.testing.expectEqual(whole, try tensorBytes(base ++ ".qweight", qweight, 1, 0, false) + try tensorBytes(base ++ ".scales", scales, 1, 0, false));
+            try std.testing.expectEqual(whole / 2, try tensorBytes(base ++ ".qweight", qweight, 2, 1, false) + try tensorBytes(base ++ ".scales", scales, 2, 1, false));
+            try std.testing.expectEqual(@as(u64, 0), try tensorBytes(base ++ ".qzeros", qzeros, 1, 0, false));
+            // the BF16 MTP experts beside them are host-only and weigh nothing on the device
+            const bf16: Entry = .{ .dtype = .bf16, .rank = 2, .shape = .{ n, k, 1, 1, 1 }, .begin = 0, .end = n * k * 2 };
+            try std.testing.expectEqual(@as(u64, 0), try tensorBytes("mtp.layers.0.mlp.experts.0.gate_proj.weight", bf16, 1, 0, false));
+            // the head's tensors are counted as stored
+            const head: Entry = .{ .dtype = .i32, .rank = 2, .shape = .{ k / 8, 248320, 1, 1, 1 }, .begin = 0, .end = k / 8 * 248320 * 4 };
+            try std.testing.expectEqual(@as(u64, k / 8 * 248320 * 4), try tensorBytes("lm_head.qweight", head, 1, 0, false));
         }
 
         test "rank estimates under the dense split count each rank's out-projection output rows, padded as BF16 packing pads" {
