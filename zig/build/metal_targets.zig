@@ -465,6 +465,8 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
 
     // These module tests include Metal device checks when the macOS host has a GPU.
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = metal })).step);
+    // the command buffer wait's bound counts awake time; `test` above runs it too
+    b.step("test-metal-wait", "The command buffer wait's bound counts awake time, not time the Mac slept").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = metal, .filters = &.{"Metal wait:"} })).step);
     const helpers = b.createModule(.{
         .root_source_file = b.path("zig/tests/common.zig"),
         .target = target,
