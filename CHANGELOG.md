@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(batch_invariance): add strict canonical batch-invariant reductions and SHA-256 cross-batch exactness auditor (#10551)
+
 - core(exact_lm_prune): add bit-exact two-stage Cauchy-Schwarz pruned LM-head foundation (#10550)
 
 - core(kv_exponent_pack): add lossless bit-exact BF16/FP16 exponent-plane KV page compression with random-access tiles (#10549)
