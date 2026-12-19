@@ -1,6 +1,5 @@
 //! PLE specializes maintained Flash Next bodies, with explicit F32 convolution weights and kept row tails.
 const std = @import("std");
-const edit = @import("../flashnext/geometry_source.zig");
 const cfg = @import("config.zig");
 const hc = @import("hc_layout.zig");
 const wo = @import("core").weight_only;
@@ -17,7 +16,10 @@ pub const rounding_helper =
     \\
 ;
 pub fn source(a: std.mem.Allocator, c: *const cfg.Config) ![]u8 {
-    return from(a, c, @embedFile("../../../kernels/metal/flashnext/q4_ple_gate_6b4b48a5b2338042.metal"), @embedFile("../../../kernels/metal/flashnext/q4_ple_conv_f30f7bbf4be76b4e.metal"));
+    return sourceWith(@import("flashnext_sources"), a, c);
+}
+pub fn sourceWith(comptime sources: type, a: std.mem.Allocator, c: *const cfg.Config) ![]u8 {
+    return fromWith(sources, a, c, @embedFile("../../../kernels/metal/flashnext/q4_ple_gate_6b4b48a5b2338042.metal"), @embedFile("../../../kernels/metal/flashnext/q4_ple_conv_f30f7bbf4be76b4e.metal"));
 }
 /// `text` with every implicit `bfloat(x)` cast spelled q4_bf16(x): the same operands and order, one rounding each.
 pub fn explicitRounding(a: std.mem.Allocator, text: []const u8) ![]u8 {
@@ -106,14 +108,20 @@ pub fn batchSource(a: std.mem.Allocator, c: *const cfg.Config) ![]u8 {
 }
 /// The gate and convolution library with every BF16 rounding through q4_bf16, defined once after the prelude.
 pub fn from(a: std.mem.Allocator, c: *const cfg.Config, original: []const u8, conv: []const u8) ![]u8 {
-    const implicit = try fromImplicit(a, c, original, conv);
+    return fromWith(@import("flashnext_sources"), a, c, original, conv);
+}
+pub fn fromWith(comptime sources: type, a: std.mem.Allocator, c: *const cfg.Config, original: []const u8, conv: []const u8) ![]u8 {
+    const implicit = try fromImplicitWith(sources, a, c, original, conv);
     defer a.free(implicit);
     const explicit = try explicitRounding(a, implicit);
     defer a.free(explicit);
-    return edit.once(a, explicit, prelude, prelude ++ rounding_helper);
+    return sources.geometry.once(a, explicit, prelude, prelude ++ rounding_helper);
 }
-/// `from` with the shared bodies' implicit casts kept: the arithmetic the explicit spelling must match token for token.
 pub fn fromImplicit(a: std.mem.Allocator, c: *const cfg.Config, original: []const u8, conv: []const u8) ![]u8 {
+    return fromImplicitWith(@import("flashnext_sources"), a, c, original, conv);
+}
+pub fn fromImplicitWith(comptime sources: type, a: std.mem.Allocator, c: *const cfg.Config, original: []const u8, conv: []const u8) ![]u8 {
+    const edit = sources.geometry;
     try (hc.Geometry{ .hidden = c.hidden, .streams = c.streams }).validate();
     if (c.ple_conv < 1 or c.ngram < 2) return error.Qwen4PleGeometry;
     var arena: std.heap.ArenaAllocator = .init(a);

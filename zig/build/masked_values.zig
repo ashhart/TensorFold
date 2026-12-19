@@ -15,6 +15,10 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const exe = b.addExecutable(.{ .name = "tf-masked-values", .root_module = root });
     root.addImport("masked_sources", b.createModule(.{ .root_source_file = b.path("zig/masked_value_sources.zig"), .imports = &.{.{ .name = "kernel_sources", .module = sources }} }));
     root.addImport("h3_kernels", b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/h3/kernels.zig") }));
+    // The source-only masked-value fixture has no serving API owner.
+    const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .optimize = optimize });
+    const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "lanes", .module = lanes }} });
+    root.addImport("engine_api", api);
     @import("qwen4.zig").metalNative(b, target, root);
     const install = b.addInstallArtifact(exe, .{});
     b.step("tf-masked-values", "Build the isolated prompt-mask fixtures from runtime sources only").dependOn(&install.step);

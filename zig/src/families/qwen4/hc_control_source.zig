@@ -1,8 +1,11 @@
 //! Planted contract faults transform actual HC output and accumulation statements; production text is unchanged.
 const std = @import("std");
-const edit = @import("../flashnext/geometry_source.zig");
 pub const Control = enum { production, nan, repeat, tail, sums };
 pub fn source(a: std.mem.Allocator, text: []const u8, control: Control) ![]u8 {
+    return sourceWith(@import("flashnext_sources"), a, text, control);
+}
+pub fn sourceWith(comptime sources: type, a: std.mem.Allocator, text: []const u8, control: Control) ![]u8 {
+    const edit = sources.geometry;
     if (control == .production) return a.dupe(u8, text);
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();
@@ -35,5 +38,5 @@ pub fn source(a: std.mem.Allocator, text: []const u8, control: Control) ![]u8 {
             out = try std.mem.replaceOwned(u8, mem, out, arg, try std.mem.concat(mem, u8, &.{ "constant uint& TF_REPEAT [[buffer(31)]], ", arg }));
         }
     }
-    return if (control == .repeat) @import("metal_control.zig").pack(a, out) else a.dupe(u8, out);
+    return if (control == .repeat) @import("metal_control.zig").packWith(sources, a, out) else a.dupe(u8, out);
 }

@@ -79,6 +79,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_QWEN4_INT8_DENSE` | release, tool, test | other |
 | `TF_QWEN4_INT8_MOE` | release, tool, test | other |
 | `TF_QWEN4_LAZY_MAPS` | release, tool, test | other |
+| `TF_QWEN4_KV_PAGES` | release, tool, test | other |
 | `TF_QWEN4_PLE_HOST_MIB` | release, tool, test | other |
 | `TF_QWEN4_PLE_POPULATE` | release, tool, test | other |
 | `TF_QWEN4_PLE_STAGING_BYTES` | release, tool, test | other |

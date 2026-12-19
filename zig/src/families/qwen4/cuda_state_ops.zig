@@ -87,7 +87,7 @@ pub fn Operations(comptime C: type, comptime Self: type) type {
                 const start: i32 = @intCast(state.base_pos);
                 try g.backend.write(buffers[1], views[1].offset, std.mem.asBytes(&start));
             }
-            try g.attention.?.encode(g.backend.stream, geometry, p, views);
+            try g.attention.?.encode(g.backend.stream, geometry, p, views, null);
             const y = output orelse return;
             if (g.trace != null) try @import("cuda_attention.zig").traceIndexed(g, layer, geometry, p, z, state.base_pos, x.rows, y.width, views);
             const attn_out: Tensor = .{ .buffer = views[20].buffer.*, .offset = views[20].offset, .rows = x.rows, .width = y.width, .kind = .bf16 };

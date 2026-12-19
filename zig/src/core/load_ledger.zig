@@ -42,8 +42,60 @@ pub const Requests = struct {
 /// The `work` group: prompt and output tokens as they are computed, and the engine time of their prompt calls.
 pub const Work = struct { prefill_compute: u64 = 0, prefill_cache: u64 = 0, decode: u64 = 0, prefill_busy_ns: u64 = 0 };
 
-/// A page pool's census in tokens; `run` is null when the family needs no contiguous run.
-pub const Pool = struct { capacity: u64 = 0, available: u64 = 0, reclaimable: u64 = 0, promised: u64 = 0, run: ?bool = null };
+/// A page pool's logical token counts; optional physical fields retain the family's page-class census.
+pub const Pool = struct {
+    /// Healthy-pool aggregate token capacity before active use; zero while quarantined.
+    capacity: u64 = 0,
+    /// Configured logical context limit, independent of physical pool sizing.
+    logical_context_tokens: ?u64 = null,
+    /// Maximum one-request length under the current physical plan; zero while quarantined.
+    effective_single_request_tokens: ?u64 = null,
+    /// Aggregate token-page capacity after standing-state pages, before active use.
+    aggregate_physical_tokens: ?u64 = null,
+    /// Whole-pool quarantine freezes scheduling even when the physical census has free pages.
+    quarantined: ?bool = null,
+    available: u64 = 0,
+    reclaimable: u64 = 0,
+    promised: u64 = 0,
+    run: ?bool = null,
+    physical_total_pages: ?u64 = null,
+    /// Free-list pages; includes pages already promised to streams.
+    physical_free_pages: ?u64 = null,
+    /// Free-list pages not promised; a subset of `physical_free_pages`.
+    physical_available_pages: ?u64 = null,
+    physical_reclaimable_pages: ?u64 = null,
+    /// Kept may overlap leased; it counts an additional non-lease holder.
+    physical_kept_pages: ?u64 = null,
+    /// Unique pages mapped by at least one lease; it may overlap kept.
+    physical_leased_pages: ?u64 = null,
+    /// Retired pages waiting for their readers to finish.
+    physical_pending_pages: ?u64 = null,
+    /// Promised pages are a subset of free-list pages and are excluded from available.
+    physical_promised_pages: ?u64 = null,
+    standing_state_pages: ?u64 = null,
+    standing_state_useful_bytes_per_lane: ?u64 = null,
+    standing_state_allocated_bytes_per_lane: ?u64 = null,
+    standing_state_padding_bytes_per_lane: ?u64 = null,
+    standing_state_frames_per_lane: ?u64 = null,
+    standing_state_lanes: ?u64 = null,
+    snapshot_pages: ?u64 = null,
+    active_token_pages: ?u64 = null,
+    /// Soft prefix-cache target; active streams can reclaim and borrow this room.
+    cache_target_pages: ?u64 = null,
+    /// Load-time host metadata payload lower bound; dynamic lease/radix/staging allocations are excluded.
+    host_metadata_lower_bound_bytes: ?u64 = null,
+    dynamic_radix_metadata_bytes: ?u64 = null,
+    dynamic_page_list_bytes: ?u64 = null,
+    retirement_capacity_bytes: ?u64 = null,
+    /// Sampled retained upload-source bytes; excludes active stages and has no custody breakdown or peak.
+    sampled_retained_upload_source_pinned_bytes: ?u64 = null,
+    /// Radix metadata refreshes performed by the pool observer since this host was opened.
+    radix_observer_invocations: ?u64 = null,
+    /// Thread CPU nanoseconds spent refreshing committed radix metadata estimates.
+    radix_observer_cpu_ns: ?u64 = null,
+    allocator_rounding_bytes: ?u64 = null,
+    device_resident_bytes: ?u64 = null,
+};
 
 /// The `capacity` group's host part; a paged mode also needs a published pool.
 pub const Capacity = struct { mode: Mode, lanes_free: u32 };

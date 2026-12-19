@@ -85,6 +85,17 @@ pub fn deviceBytes(a: loop_cfg.Adapter, num_passes: usize) !usize {
     return (try SlabLayout.init(a, num_passes)).bytes;
 }
 
+pub fn updateModeKey(h: *std.crypto.hash.sha2.Sha256, runtime: anytype) void {
+    h.update("loop4hc-v3.0\x00");
+    const passes: u32 = @intCast(runtime.schedule.num_passes);
+    h.update(std.mem.asBytes(&passes));
+    const split: u8 = @intFromBool(runtime.adapter.prompt_split);
+    h.update(&.{split});
+    const omega: u32 = @bitCast(runtime.adapter.loop_cd_omega);
+    h.update(std.mem.asBytes(&omega));
+    h.update(&runtime.weights.digest);
+}
+
 pub const RawEntry = struct {
     q_proj: []const f32,
     k_proj: []const f32,

@@ -247,6 +247,11 @@ test "Loop4-HC state layout: T=1..4 map 40/56/72/88 slots, Snapshot savedBytes a
         const sched = try loop_cfg.buildSchedule(adp, passes);
         const lay = try state_layout.Layout.ofSchedule(&c, &sched, 16);
         try t.expectEqual(want_slots, lay.count);
+        for (sched.slice(), 0..) |step, slot| {
+            const identity = lay.identity(slot);
+            try t.expectEqual(step.physical_layer, identity.physical_layer);
+            try t.expectEqual(step.pass_index, identity.pass_index);
+        }
         const sb0 = try lay.savedBytes(&c, 0);
         const sb8 = try lay.savedBytes(&c, 8);
         try t.expect(sb8 > sb0);
@@ -259,6 +264,16 @@ test "Loop4-HC state layout: T=1..4 map 40/56/72/88 slots, Snapshot savedBytes a
             defer snap.close() catch unreachable;
             try snap.capture(&st, @splat(42));
             try snap.restore(&st, @splat(42));
+
+            const other_schedule = try loop_cfg.buildSchedule(adp, 4);
+            const other_layout = try state_layout.Layout.ofSchedule(&c, &other_schedule, 16);
+            var incompatible = try state_mod.State(support.B).openWithLayout(a, &b, &c, other_layout, 4, std.math.maxInt(u64));
+            defer incompatible.close() catch unreachable;
+            try incompatible.reset();
+            const before = b.copies;
+            try t.expectError(error.Qwen4SnapshotDestination, snap.restore(&incompatible, @splat(42)));
+            try t.expectEqual(before, b.copies);
+            try t.expectEqual(@as(usize, 0), incompatible.pos);
         }
     }
     try t.expectEqual(@as(usize, 0), b.held);

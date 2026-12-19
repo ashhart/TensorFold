@@ -12,6 +12,10 @@ const cuda_solo = @import("cuda_solo.zig");
 const merge = @import("cuda_prefill_merge.zig");
 const ring = @import("cuda_ring.zig");
 const inline_anchor = @import("cuda_inline_anchor.zig");
+const policy = @import("cuda_prefill_policy.zig");
+pub const canShare = policy.canShare;
+pub const PrefixType = policy.PrefixType;
+pub const prefixPublicationMustAbort = policy.prefixPublicationMustAbort;
 
 /// Where a prompt pass from `at` cuts its chunk: grid_rows rows on, or the request's next chunk start before that.
 fn nextCut(len: usize, chunks: []const u32, at: usize, max_rows: u32) usize {
@@ -191,6 +195,9 @@ test "a yielded pass keeps its completed prefix and stops before the next chunk,
     };
     const FakePages = struct {
         fn log(_: *@This(), _: usize, _: usize) void {}
+        fn isQuarantined(_: *@This()) bool {
+            return false;
+        }
     };
     const FakeLanes = struct {
         gpa: std.mem.Allocator,
@@ -348,18 +355,6 @@ pub const Fill = struct {
     }
 };
 
-/// Whether `TF_QWEN_KV_SHARE` may serve `stream`: images require content-keyed words so identities never alias.
-pub fn canShare(has_prefix: bool, stream: *const lanes.Stream) bool {
-    return has_prefix and stream.chunks.len == 0 and (stream.images.len == 0 or stream.key.len == stream.prompt_len);
-}
-
-fn PrefixType(comptime T: type) type {
-    return switch (@typeInfo(T)) {
-        .pointer => |ptr| ptr.child,
-        else => T,
-    };
-}
-
 /// A prompt pass begins: its images encoded, a cache, a kept state restored where a cold pass cuts.
 fn opening(comptime traced: bool, self: anytype, stream: *lanes.Stream, stepped: bool) !Fill {
     const ids = stream.prompt();
@@ -466,6 +461,7 @@ fn opening(comptime traced: bool, self: anytype, stream: *lanes.Stream, stepped:
 
 /// One chunk's forward: through a served ring's rank 0 when the lanes have one (cuda_ring.zig), else as before.
 fn forwardChunk(self: anytype, cache: anytype, rows: usize, images: ?*const E.Images, ids: []const u32, kept: E.Keep) !void {
+    if (self.pages) |pages| if (pages.isQuarantined()) return error.PoolQuarantined;
     if (comptime @hasField(@TypeOf(self.*), "ring")) return ring.forward(self, cache, rows, images, true, ids, kept);
     return self.e.forward(&.{.{ .cache = cache, .rows = rows, .images = images }}, ids, kept);
 }
@@ -578,7 +574,7 @@ fn chunkMode(comptime traced: bool, self: anytype, stream: *lanes.Stream, f: *Fi
             else
                 p.keep(cache, key, stream.cache_salt, forward_end);
             keep_res catch |err| {
-                if (err == error.QwenLaneTable) return err; // its table maps pages it may not hold
+                if (prefixPublicationMustAbort(err)) return err; // the published table may name a page the lease cannot own
                 std.log.warn("qwen3_5: prompt pages not kept: {s}", .{@errorName(err)});
             };
         }

@@ -15,6 +15,8 @@ pub fn steps(b: *std.Build, optimize: std.builtin.OptimizeMode, parent: *std.Bui
         .link_libc = true,
         .imports = &.{
             .{ .name = "core", .module = core },
+            .{ .name = "engine_api", .module = api },
+            .{ .name = "flashnext_sources", .module = b.createModule(.{ .root_source_file = b.path("zig/qwen4_flashnext_sources.zig"), .target = host, .optimize = optimize }) },
             .{ .name = "hybrid_graph", .module = graph },
             .{ .name = "hybrid_ngram", .module = ngram },
         },

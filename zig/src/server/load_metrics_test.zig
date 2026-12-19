@@ -60,7 +60,40 @@ test "a live scrape shows each group once, beside the request counts metrics.zig
     s.requests = .{ .running = 3, .prefilling = 1, .decoding = 2, .waiting = 2, .waiting_prompt_tokens = 9000, .filling_left = 512, .started = 40, .requeued = 1, .yields = 2 };
     s.work = .{ .prefill_compute = 1000, .prefill_cache = 400, .decode = 300, .prefill_busy_ns = 1_500_000_000 };
     s.capacity = .{ .mode = .paged, .lanes_free = 1 };
-    s.pool = .{ .capacity = 4096, .available = 1024, .reclaimable = 512, .promised = 256 };
+    s.pool = .{
+        .capacity = 4096,
+        .logical_context_tokens = 8192,
+        .effective_single_request_tokens = 4096,
+        .aggregate_physical_tokens = 12288,
+        .quarantined = false,
+        .available = 1024,
+        .reclaimable = 512,
+        .promised = 256,
+        .physical_total_pages = 24,
+        .physical_free_pages = 6,
+        .physical_available_pages = 4,
+        .physical_reclaimable_pages = 3,
+        .physical_kept_pages = 4,
+        .physical_leased_pages = 7,
+        .physical_pending_pages = 1,
+        .physical_promised_pages = 2,
+        .standing_state_pages = 8,
+        .standing_state_useful_bytes_per_lane = 9000,
+        .standing_state_allocated_bytes_per_lane = 12288,
+        .standing_state_padding_bytes_per_lane = 3288,
+        .standing_state_frames_per_lane = 18,
+        .standing_state_lanes = 2,
+        .snapshot_pages = 5,
+        .active_token_pages = 7,
+        .cache_target_pages = 9,
+        .host_metadata_lower_bound_bytes = 65536,
+        .dynamic_radix_metadata_bytes = 32768,
+        .dynamic_page_list_bytes = 128,
+        .retirement_capacity_bytes = 256,
+        .sampled_retained_upload_source_pinned_bytes = 0,
+        .radix_observer_invocations = 7,
+        .radix_observer_cpu_ns = 1234,
+    };
     const status: api.Status = .{ .running = 3, .prefilling = 1, .decoding = 2, .waiting = 2, .preemptions = 3 };
     try m.render(std.testing.io, &out.writer, status, &.{}, .{}, null, 4096);
     try load_metrics.render(&out.writer, s, id);
@@ -81,10 +114,43 @@ test "a live scrape shows each group once, beside the request counts metrics.zig
         "tensorfold:scheduler_tokens_total{mode=\"decode\"} 300\n",
         "tensorfold:prefill_busy_seconds_total 1.5\n",
         "tensorfold:kv_capacity_mode{mode=\"paged\"} 1\n",
+        "# HELP tensorfold:kv_pool_reclaimable_tokens KV page-token equivalents",
+        "not reusable prefix length.",
+        "# HELP tensorfold:kv_pool_capacity_tokens Healthy-pool aggregate token capacity after standing recurrent-state pages and before active use; zero while quarantined.",
         "tensorfold:lanes_free 1\n",
         "tensorfold:kv_pool_available_tokens{pool=\"main\"} 1024\n",
+        "tensorfold:kv_pool_logical_context_tokens{pool=\"main\"} 8192\n",
+        "tensorfold:kv_pool_effective_single_request_tokens{pool=\"main\"} 4096\n",
+        "tensorfold:kv_pool_aggregate_physical_tokens{pool=\"main\"} 12288\n",
+        "tensorfold:kv_pool_quarantined{pool=\"main\"} 0\n",
+        "tensorfold:kv_pool_physical_total_pages{pool=\"main\"} 24\n",
+        "tensorfold:kv_pool_physical_free_pages{pool=\"main\"} 6\n",
+        "tensorfold:kv_pool_physical_available_pages{pool=\"main\"} 4\n",
+        "tensorfold:kv_pool_physical_kept_pages{pool=\"main\"} 4\n",
+        "tensorfold:kv_pool_physical_leased_pages{pool=\"main\"} 7\n",
+        "tensorfold:kv_pool_physical_pending_pages{pool=\"main\"} 1\n",
+        "tensorfold:kv_pool_physical_promised_pages{pool=\"main\"} 2\n",
+        "tensorfold:kv_pool_standing_state_pages{pool=\"main\"} 8\n",
+        "tensorfold:kv_pool_standing_state_useful_bytes_per_lane{pool=\"main\"} 9000\n",
+        "tensorfold:kv_pool_standing_state_allocated_bytes_per_lane{pool=\"main\"} 12288\n",
+        "tensorfold:kv_pool_standing_state_padding_bytes_per_lane{pool=\"main\"} 3288\n",
+        "tensorfold:kv_pool_standing_state_frames_per_lane{pool=\"main\"} 18\n",
+        "tensorfold:kv_pool_standing_state_lanes{pool=\"main\"} 2\n",
+        "tensorfold:kv_pool_snapshot_pages{pool=\"main\"} 5\n",
+        "tensorfold:kv_pool_active_token_pages{pool=\"main\"} 7\n",
+        "tensorfold:kv_pool_cache_target_pages{pool=\"main\"} 9\n",
+        "tensorfold:kv_pool_host_metadata_lower_bound_bytes{pool=\"main\"} 65536\n",
+        "tensorfold:kv_pool_dynamic_radix_metadata_bytes{pool=\"main\"} 32768\n",
+        "tensorfold:kv_pool_dynamic_page_list_bytes{pool=\"main\"} 128\n",
+        "tensorfold:kv_pool_retirement_capacity_bytes{pool=\"main\"} 256\n",
+        "tensorfold:cuda_sampled_retained_upload_source_pinned_bytes{pool=\"main\"} 0\n",
+        "tensorfold:kv_pool_radix_observer_invocations_total{pool=\"main\"} 7\n",
+        "tensorfold:kv_pool_radix_observer_cpu_nanoseconds_total{pool=\"main\"} 1234\n",
         "tensorfold:preemptions_total 3\n",
     }) |line| try std.testing.expect(has(body, line));
+    try std.testing.expect(has(body, "# TYPE tensorfold:kv_pool_radix_observer_invocations_total counter\n"));
+    try std.testing.expect(has(body, "# TYPE tensorfold:kv_pool_radix_observer_cpu_nanoseconds_total counter\n"));
+    try std.testing.expect(!has(body, "# TYPE tensorfold:kv_pool_radix_observer_invocations_total gauge\n"));
     try std.testing.expect(!has(body, "kv_pool_run_available"));
 }
 
@@ -128,22 +194,56 @@ test "the /v1/load object carries every group a host fills, and only server valu
     s.requests = .{ .running = 3, .prefilling = 1, .decoding = 2, .waiting = 2, .waiting_prompt_tokens = 9000, .filling_left = 512, .started = 40, .requeued = 1, .yields = 2 };
     s.work = .{ .prefill_compute = 1000, .prefill_cache = 400, .decode = 300, .prefill_busy_ns = 1_500_000 };
     s.capacity = .{ .mode = .paged, .lanes_free = 1 };
-    s.pool = .{ .capacity = 4096, .available = 1024, .reclaimable = 512, .promised = 256, .run = false };
+    s.pool = .{ .capacity = 4096, .logical_context_tokens = 8192, .effective_single_request_tokens = 4096, .aggregate_physical_tokens = 12288, .quarantined = false, .available = 1024, .reclaimable = 512, .promised = 256, .run = false, .physical_total_pages = 24, .physical_free_pages = 6, .physical_available_pages = 4, .physical_reclaimable_pages = 3, .physical_kept_pages = 4, .physical_leased_pages = 7, .physical_pending_pages = 1, .physical_promised_pages = 2, .standing_state_pages = 8, .standing_state_useful_bytes_per_lane = 9000, .standing_state_allocated_bytes_per_lane = 12288, .standing_state_padding_bytes_per_lane = 3288, .standing_state_frames_per_lane = 18, .standing_state_lanes = 2, .snapshot_pages = 5, .active_token_pages = 7, .cache_target_pages = 9, .host_metadata_lower_bound_bytes = 65536, .dynamic_radix_metadata_bytes = 32768, .dynamic_page_list_bytes = 128, .retirement_capacity_bytes = 256, .sampled_retained_upload_source_pinned_bytes = 0, .radix_observer_invocations = 7, .radix_observer_cpu_ns = 1234 };
     const live = try loadBody(a, s);
     for ([_][]const u8{
-        "\"instance\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"", "\"parked\":false",                   "\"chat_completions\":3",
-        "\"running\":3",                                     "\"prefilling\":1",                   "\"decoding\":2",
-        "\"waiting_prompt_tokens\":9000",                    "\"filling_prompt_tokens_left\":512", "\"mode\":\"paged\"",
-        "\"available_tokens\":1024",                         "\"run_available\":false",            "\"prefill_compute\":1000",
+        "\"instance\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"", "\"parked\":false",                              "\"chat_completions\":3",
+        "\"running\":3",                                     "\"prefilling\":1",                              "\"decoding\":2",
+        "\"waiting_prompt_tokens\":9000",                    "\"filling_prompt_tokens_left\":512",            "\"mode\":\"paged\"",
+        "\"available_tokens\":1024",                         "\"physical_total_pages\":24",                   "\"logical_context_tokens\":8192",
+        "\"effective_single_request_tokens\":4096",          "\"aggregate_physical_tokens\":12288",           "\"quarantined\":false",
+        "\"standing_state_pages\":8",                        "\"snapshot_pages\":5",                          "\"active_token_pages\":7",
+        "\"cache_target_pages\":9",                          "\"standing_state_useful_bytes_per_lane\":9000", "\"standing_state_allocated_bytes_per_lane\":12288",
+        "\"standing_state_padding_bytes_per_lane\":3288",    "\"standing_state_frames_per_lane\":18",         "\"standing_state_lanes\":2",
+        "\"run_available\":false",                           "\"host_metadata_lower_bound_bytes\":65536",     "\"prefill_compute\":1000",
         "\"busy_us\":{\"prefill\":1500}",
     }) |key| {
         if (!has(live, key)) std.debug.print("missing {s} in {s}\n", .{ key, live });
         try std.testing.expect(has(live, key));
     }
+    try std.testing.expect(has(live, "\"dynamic_radix_metadata_bytes\":32768"));
+    try std.testing.expect(has(live, "\"dynamic_page_list_bytes\":128"));
+    try std.testing.expect(has(live, "\"retirement_capacity_bytes\":256"));
+    try std.testing.expect(has(live, "\"physical_free_pages\":6"));
+    try std.testing.expect(has(live, "\"physical_available_pages\":4"));
+    try std.testing.expect(has(live, "\"physical_promised_pages\":2"));
+    try std.testing.expect(has(live, "\"sampled_retained_upload_source_pinned_bytes\":0"));
+    try std.testing.expect(has(live, "\"radix_observer_invocations\":7"));
+    try std.testing.expect(has(live, "\"radix_observer_cpu_ns\":1234"));
     const parked = try loadBody(a, snapshot(true));
     try std.testing.expect(has(parked, "\"parked\":true") and has(parked, "\"http_active\""));
     // as keys: a refusal label such as admission_capacity_exceeded is a server value, shown while parked too
     for ([_][]const u8{ "\"running\":", "\"prefilling\":", "\"decoding\":", "\"tokens\":", "\"capacity\":", "\"busy_us\":", "\"fill_unknown\":" }) |key| try std.testing.expect(!has(parked, key));
+}
+
+test "a quarantined pool reports zero schedulable capacity and retains physical census" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    var s = snapshot(false);
+    s.capacity = .{ .mode = .paged, .lanes_free = 1 };
+    s.pool = .{ .capacity = 0, .logical_context_tokens = 8192, .effective_single_request_tokens = 0, .aggregate_physical_tokens = 12288, .quarantined = true, .physical_total_pages = 24, .physical_free_pages = 10, .physical_available_pages = 10 };
+    try load_metrics.render(&out.writer, s, id);
+    const body = out.written();
+    for ([_][]const u8{
+        "tensorfold:kv_pool_capacity_tokens{pool=\"main\"} 0\n",
+        "tensorfold:kv_pool_logical_context_tokens{pool=\"main\"} 8192\n",
+        "tensorfold:kv_pool_effective_single_request_tokens{pool=\"main\"} 0\n",
+        "tensorfold:kv_pool_aggregate_physical_tokens{pool=\"main\"} 12288\n",
+        "tensorfold:kv_pool_quarantined{pool=\"main\"} 1\n",
+        "tensorfold:kv_pool_physical_total_pages{pool=\"main\"} 24\n",
+        "tensorfold:kv_pool_physical_free_pages{pool=\"main\"} 10\n",
+        "tensorfold:kv_pool_physical_available_pages{pool=\"main\"} 10\n",
+    }) |line| try std.testing.expect(has(body, line));
 }
 
 test "open connections exports gauge name, type and admitted count" {

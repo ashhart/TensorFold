@@ -31,8 +31,10 @@ fn ultra(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.
     core.addImport("metal", metal);
     core.addImport("kernel_sources", b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = target }));
     const root = source(b, "zig/mlx_qwen4_standalone.zig", target, optimize);
+    root.addImport("flashnext_sources", b.createModule(.{ .root_source_file = b.path("zig/qwen4_flashnext_sources.zig"), .target = target, .optimize = optimize, .link_libc = true }));
     root.addImport("metal", metal);
     root.addImport("core", core);
+    root.addImport("engine_api", core.import_table.get("engine_api").?);
     root.addImport("lanes", core.import_table.get("lanes").?);
     root.addImport("tokenizer", source(b, "zig/src/core/tokenizer/tokenizer.zig", target, optimize));
     root.addImport("hybrid_graph", b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/forward_graph.zig"), .target = target }));
@@ -55,9 +57,11 @@ const lib_path = "engines/mlx_tf/src/qwen4_lib.zig";
 pub fn steps(b: *std.Build, optimize: std.builtin.OptimizeMode, parent: *std.Build.Step) void {
     const host = b.graph.host;
     const tests = b.step("test-mlx-qwen4-host", "mlx_tf's Qwen4 routing, HTTP admission and flags, without Metal");
+    const core = hostCore(b, host, .Debug, "zig/qwen4_core_host.zig");
     const match = source(b, "zig/mlx_qwen4_match.zig", host, .Debug);
-    match.addImport("core", hostCore(b, host, .Debug, "zig/qwen4_core_host.zig"));
+    match.addImport("core", core);
     const cache = source(b, "zig/qwen4_standalone_cache.zig", host, .Debug);
+    cache.addImport("core", core);
     const frontend = source(b, "engines/mlx_tf/src/qwen4_serve.zig", host, .Debug);
     frontend.addImport("shaders", b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/kernels/embed.zig") }));
     const text = source(b, "zig/vulkan_qwen4_text.zig", host, .Debug);

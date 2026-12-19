@@ -13,7 +13,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget) void {
     const cuda = @import("cuda_runtime.zig").runtime(b, target, .Debug, &.{});
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .optimize = .Debug, .link_libc = true });
     const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .optimize = .Debug, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
-    const qwen = @import("qwen4.zig").module(b, target, .Debug, core);
+    const qwen = @import("qwen4.zig").module(b, target, .Debug, core, api);
     const cuda_memory = b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_memory.zig"), .target = target, .optimize = .Debug, .link_libc = true });
     const hip = b.createModule(.{ .root_source_file = b.path("zig/src/hip/root.zig"), .target = target, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda_memory", .module = cuda_memory } } });
     const metal_owner = b.createModule(.{ .root_source_file = b.path("zig/src/tensorfold.zig"), .target = target, .optimize = .Debug, .link_libc = true });

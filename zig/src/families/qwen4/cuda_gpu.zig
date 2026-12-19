@@ -102,6 +102,9 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             return (UtqWeights != void and g.utq != null) or (SafetensorsMoe != void and g.safetensors_moe != null);
         }
         pub fn load(a: std.mem.Allocator, b: *B, c: *const cfg.Config, p: *cfg.Problem, images: Images, rounding: core.hc_pointwise.Rounding) !Self {
+            return loadWithPaging(a, b, c, p, images, rounding, false);
+        }
+        pub fn loadWithPaging(a: std.mem.Allocator, b: *B, c: *const cfg.Config, p: *cfg.Problem, images: Images, rounding: core.hc_pointwise.Rounding, enable_paged: bool) !Self {
             try b.enter();
             if (b.stream.d != b.driver) return error.Qwen4DeviceContext;
             _ = try @import("native_admission.zig").check(c, .cuda, p);
@@ -123,7 +126,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             }
             if (linear) out.gdn = try Gdn.load(b.driver, images.gdn);
             if (sparse) {
-                out.attention = try Attention.load(b.driver, images.attention, images.batch);
+                out.attention = try Attention.loadWithPaging(b.driver, images.attention, images.batch, enable_paged);
                 out.copy_cols = out.attention.?.batch.function("fn_copy_cols") catch null;
                 const table = try a.alloc(f32, 3 + c.rotary / 2);
                 defer a.free(table);
@@ -135,6 +138,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             return out;
         }
         pub fn tfq5ScratchBytes(c: *const cfg.Config, rows: usize) !usize {
+            if (Routed == void) return 0;
             return Routed.scratchBytes(c, rows);
         }
         pub fn openReader(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, shared: @import("weights.zig").SharedExpert, p: *cfg.Problem) !@import("reader.zig").Reader {
@@ -532,13 +536,12 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         pub fn deltaStrip(g: *Self, w: Model.Linear, state: anytype, layer: usize, x: Tensor, y: Tensor, sums: Tensor, strip: ?Tensor) !void {
             return StateOps.deltaStrip(g, w, state, layer, x, y, sums, strip);
         }
-        fn stateView(v: anytype) Tensor {
-            return .{ .buffer = v.buffer, .offset = v.offset, .rows = 1, .width = (v.len + 3) / 4, .kind = .f32 };
-        }
         pub fn indexed(g: *Self, scratch: *Scratch, w: Model.Indexed, state: anytype, layer: usize, x: Tensor, y: Tensor) !void {
+            if (state.kvPages() != null) return @import("cuda_indexed.zig").indexed(C, g, scratch, w, state, layer, x, y);
             return g.indexedImpl(scratch, w, state, layer, x, y);
         }
         pub fn cacheIndexed(g: *Self, scratch: *Scratch, w: Model.Indexed, state: anytype, x: Tensor) !void {
+            if (state.kvPages() != null) return error.Qwen4PagedCacheOnlyUnsupported;
             return g.indexedImpl(scratch, w, state, 0, x, null);
         }
         fn indexedImpl(g: *Self, scratch: *Scratch, w: Model.Indexed, state: anytype, layer: usize, x: Tensor, output: ?Tensor) !void {
@@ -548,7 +551,12 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             return @import("cuda_ple_rows.zig").stage(C, g, a, weights, w, tokens, embedding, offset, problem);
         }
         pub fn ple(g: *Self, scratch: *Scratch, w: Model.Ple, state: anytype, layer: usize, projections: Tensor, h: Tensor, gated: Tensor, normed: Tensor, cin: Tensor) !void {
-            return StateOps.ple(g, scratch, w, state, layer, projections, h, gated, normed, cin);
+            try StateOps.ple(g, scratch, w, state, layer, projections, h, gated, normed, cin);
+            const l = state.layout.layers[layer];
+            if (g.trace != null and l.ple.bytes > 0) for (0..h.rows) |r| {
+                const history = try state.row(r, l.ple);
+                try g.note(layer, "linear_attn", "ple_history", history, 1, history.len / 2, .bf16, state.base_pos + r);
+            };
         }
     };
 }

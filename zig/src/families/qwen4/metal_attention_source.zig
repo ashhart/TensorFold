@@ -1,6 +1,5 @@
 //! QSA geometry changes retain the maintained norm, score, selection and softmax operation order.
 const std = @import("std");
-const edit = @import("../flashnext/geometry_source.zig");
 const qsa = @import("cuda_attention.zig");
 const root = "../../../kernels/metal/flashnext/";
 pub const parts: usize = 16;
@@ -25,13 +24,21 @@ pub fn validate(g: qsa.Geometry) !void {
     try g.validate();
     if (g.top > 512) return error.Qwen4MetalIndexBudget;
 }
-fn integer(a: std.mem.Allocator, text: []const u8, name: []const u8, old: usize, new: usize) ![]u8 {
+fn integer(comptime geometry: type, a: std.mem.Allocator, text: []const u8, name: []const u8, old: usize, new: usize) ![]u8 {
+    const edit = geometry;
     return edit.once(a, text, try std.fmt.allocPrint(a, "constexpr int {s} = {d};", .{ name, old }), try std.fmt.allocPrint(a, "constexpr int {s} = {d};", .{ name, new }));
 }
 pub fn source(a: std.mem.Allocator, g: qsa.Geometry) ![]u8 {
-    return from(a, g, files);
+    return sourceWith(@import("flashnext_sources"), a, g);
+}
+pub fn sourceWith(comptime sources: type, a: std.mem.Allocator, g: qsa.Geometry) ![]u8 {
+    return fromWith(sources, a, g, files);
 }
 pub fn from(a: std.mem.Allocator, g: qsa.Geometry, texts: [6][]const u8) ![]u8 {
+    return fromWith(@import("flashnext_sources"), a, g, texts);
+}
+pub fn fromWith(comptime sources: type, a: std.mem.Allocator, g: qsa.Geometry, texts: [6][]const u8) ![]u8 {
+    const edit = sources.geometry;
     try validate(g);
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();
@@ -41,22 +48,22 @@ pub fn from(a: std.mem.Allocator, g: qsa.Geometry, texts: [6][]const u8) ![]u8 {
         const threads: usize = if (i == 3) 1024 else if (i == 1) 128 else 256;
         body[i] = try edit.once(mem, try edit.reservedFunction(mem, text, old, "[[kernel]]", threads), old, name);
     }
-    body[0] = try integer(mem, body[0], "NQ", 24, g.heads);
-    body[0] = try integer(mem, body[0], "NKV", 2, g.kv);
-    body[0] = try integer(mem, body[0], "RD", 64, g.rotary);
-    body[0] = try integer(mem, body[0], "PW", 13952, g.projectionWidth());
-    body[0] = try integer(mem, body[0], "NI", 4, g.index_heads);
-    body[1] = try integer(mem, body[1], "RD", 64, g.rotary);
+    body[0] = try integer(edit, mem, body[0], "NQ", 24, g.heads);
+    body[0] = try integer(edit, mem, body[0], "NKV", 2, g.kv);
+    body[0] = try integer(edit, mem, body[0], "RD", 64, g.rotary);
+    body[0] = try integer(edit, mem, body[0], "PW", 13952, g.projectionWidth());
+    body[0] = try integer(edit, mem, body[0], "NI", 4, g.index_heads);
+    body[1] = try integer(edit, mem, body[1], "RD", 64, g.rotary);
     const pool_edits = [_][2][]const u8{
         .{ "size_t(4 * b)", "size_t(RATIO * b)" }, .{ "k < 4;", "k < RATIO;" },
         .{ "m * 0.25f", "m / float(RATIO)" },      .{ "tf_rotary_scalar(i, 4 * b,", "tf_rotary_scalar(i, RATIO * b," },
     };
     for (pool_edits) |e| body[1] = try edit.once(mem, body[1], e[0], e[1]);
     body[1] = try std.mem.concat(mem, u8, &.{ try std.fmt.allocPrint(mem, "constant constexpr int RATIO = {d};\n", .{g.ratio}), body[1] });
-    body[2] = try integer(mem, body[2], "HI", 4, g.index_heads);
-    body[2] = try integer(mem, body[2], "TOP", 512, g.top);
-    body[3] = try integer(mem, body[3], "TOP", 512, g.top);
-    body[3] = try integer(mem, body[3], "KW", 2051, try g.ids());
+    body[2] = try integer(edit, mem, body[2], "HI", 4, g.index_heads);
+    body[2] = try integer(edit, mem, body[2], "TOP", 512, g.top);
+    body[3] = try integer(edit, mem, body[3], "TOP", 512, g.top);
+    body[3] = try integer(edit, mem, body[3], "KW", 2051, try g.ids());
     const select_edits = [_][2][]const u8{
         .{ "j < 4;", "j < RATIO;" },                                                         .{ "keys[out * 4 + j] = 4 * (cid[i]) + j;", "keys[out * RATIO + j] = RATIO * (cid[i]) + j;" },
         .{ "keys[out * 4 + j] = 4 * (i) + j;", "keys[out * RATIO + j] = RATIO * (i) + j;" }, .{ "int k = 4 * nb;", "int k = RATIO * nb;" },
@@ -66,8 +73,8 @@ pub fn from(a: std.mem.Allocator, g: qsa.Geometry, texts: [6][]const u8) ![]u8 {
     if (std.mem.count(u8, body[3], select_edits[0][0]) != 2) return error.HybridGeometrySourceChanged;
     body[3] = try std.mem.replaceOwned(u8, mem, body[3], select_edits[0][0], select_edits[0][1]);
     for (select_edits[1..]) |e| body[3] = try edit.once(mem, body[3], e[0], e[1]);
-    body[4] = try integer(mem, body[4], "H", 24, g.heads);
-    body[4] = try integer(mem, body[4], "KVH", 2, g.kv);
+    body[4] = try integer(edit, mem, body[4], "H", 24, g.heads);
+    body[4] = try integer(edit, mem, body[4], "KVH", 2, g.kv);
     // Token-major caches share the state and snapshot layout with CUDA; only address strides change.
     body[4] = try edit.once(mem, body[4], "Kc + size_t(kvh) * cap * D + lane * PER", "Kc + size_t(kvh) * D + lane * PER");
     body[4] = try edit.once(mem, body[4], "Vc + size_t(kvh) * cap * D + lane * PER", "Vc + size_t(kvh) * D + lane * PER");
@@ -85,8 +92,8 @@ pub fn from(a: std.mem.Allocator, g: qsa.Geometry, texts: [6][]const u8) ![]u8 {
         \\    for (int i = 0; i < PER; i++) sc = fma(q[i], float(kb[key + i]), sc);
         \\#endif
     );
-    body[5] = try integer(mem, body[5], "H", 24, g.heads);
-    body[5] = try integer(mem, body[5], "PW", 13952, g.projectionWidth());
+    body[5] = try integer(edit, mem, body[5], "H", 24, g.heads);
+    body[5] = try integer(edit, mem, body[5], "PW", 13952, g.projectionWidth());
     body[5] = try edit.once(mem, body[5], try std.fmt.allocPrint(mem, "  constexpr int PW = {d};\n", .{g.projectionWidth()}), "");
     body[5] = try edit.once(mem, body[5], "  const float g = float(GP[r * PW + h * 2 * D + D + d]);\n  OUT[(size_t(r) * H + h) * D + d] = bfloat(float(bfloat(acc / total)) * bsig(g));", "  OUT[(size_t(r) * H + h) * D + d] = bfloat(acc / total);");
     // Output gating uses the same explicit rounding-policy operator on both backends.
@@ -114,7 +121,11 @@ pub fn from(a: std.mem.Allocator, g: qsa.Geometry, texts: [6][]const u8) ![]u8 {
     });
 }
 pub fn mropeSource(a: std.mem.Allocator, g: qsa.Geometry) ![]u8 {
-    const base = try source(a, g);
+    return mropeSourceWith(@import("flashnext_sources"), a, g);
+}
+pub fn mropeSourceWith(comptime sources: type, a: std.mem.Allocator, g: qsa.Geometry) ![]u8 {
+    const edit = sources.geometry;
+    const base = try sourceWith(sources, a, g);
     defer a.free(base);
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();

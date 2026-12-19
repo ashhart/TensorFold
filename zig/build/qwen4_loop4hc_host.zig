@@ -26,6 +26,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
         .link_libc = true,
         .imports = &.{
             .{ .name = "core", .module = core },
+            .{ .name = "engine_api", .module = api },
             .{ .name = "hybrid_graph", .module = graph },
             .{ .name = "hybrid_ngram", .module = ngram },
         },

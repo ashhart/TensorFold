@@ -1,7 +1,7 @@
 //! Compile-only native CUDA placement and contract bodies on both supported Linux architectures.
 const std = @import("std");
 export fn qwen4CudaDeviceGate(gpu: *const @import("tests/cuda/check.zig").Gpu) bool {
-    @import("tests/cuda/qwen4_tests.zig").execute(gpu.*) catch return false;
+    @import("tests/cuda/qwen4_tests.zig").execute(gpu.*, false) catch return false;
     return true;
 }
 const cuda = @import("cuda");
@@ -118,7 +118,7 @@ export fn qwen4CudaAttentionLoad(out: *Qsa, d: *const cuda.Driver, image: [*]con
     return true;
 }
 export fn qwen4CudaAttentionEncode(out: *Qsa, s: *const cuda.Stream, g: *const family.cuda_attention.Geometry, p: *const family.cuda_attention.Call, views: *const [23]Qsa.View) bool {
-    out.encode(s.*, g.*, p.*, views.*) catch return false;
+    out.encode(s.*, g.*, p.*, views.*, null) catch return false;
     return true;
 }
 export fn qwen4CudaAttentionClose(out: *Qsa, s: *const cuda.Stream) bool {

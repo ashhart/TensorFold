@@ -1,5 +1,6 @@
 //! The native QSA score shader executes under an owned CPU SIMD instrument.
 const std = @import("std");
+const sources = @import("qwen4_source_modules.zig");
 const gen = @import("../src/families/qwen4/metal_attention_source.zig");
 const ctl = @import("../src/families/qwen4/qsa_control_source.zig");
 const edit = @import("../src/families/flashnext/geometry_source.zig");
@@ -9,12 +10,12 @@ pub fn wire(b: *std.Build, module: *std.Build.Module) void {
     module.addCSourceFile(.{ .file = b.addWriteFiles().add("qwen4_qsa_scores_host.cpp", text), .flags = &.{ "-std=c++20", "-fno-exceptions", "-fno-fast-math", "-ffp-contract=off", "-fno-strict-aliasing" } });
 }
 pub fn generate(a: std.mem.Allocator) ![]const u8 {
-    const production = try gen.source(a, .{ .heads = 24, .kv = 4, .index_heads = 4, .index_dim = 128, .rotary = 64, .ratio = 8, .top = 128 });
+    const production = try gen.sourceWith(sources, a, .{ .heads = 24, .kv = 4, .index_heads = 4, .index_dim = 128, .rotary = 64, .ratio = 8, .top = 128 });
     var out: std.Io.Writer.Allocating = .init(a);
     try out.writer.writeAll("#define TF_METAL_STRICT_BFLOAT 1\n#include \"hc_native_support.h\"\n");
     try out.writer.writeAll(@import("../src/families/qwen4/metal_control.zig").declaration);
     for (std.enums.values(ctl.Control), 0..) |control, i| {
-        var text = try edit.function(try ctl.scores(a, production, control), "void qwen4_idx_scores(");
+        var text = try edit.function(try ctl.scoresWith(sources, a, production, control), "void qwen4_idx_scores(");
         for ([_][2][]const u8{
             .{ "const device ", "const " },                          .{ "device ", "" },                               .{ "const constant ", "const " }, .{ "constant ", "const " },
             .{ "void qwen4_idx_scores(", "Task qwen4_idx_scores(" }, .{ "simd_sum(dot)", "(co_await simd_sum(dot))" },

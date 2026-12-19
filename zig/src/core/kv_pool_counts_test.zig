@@ -4,6 +4,40 @@ const kv = @import("kv_pool.zig");
 const expect = std.testing.expect;
 const equal = std.testing.expectEqual;
 
+const QuarantineOnReclaim = struct {
+    pool: *kv.Pool,
+    id: u32,
+    calls: usize = 0,
+
+    fn call(ctx: *anyopaque, _: usize) bool {
+        const self: *@This() = @ptrCast(@alignCast(ctx));
+        self.calls += 1;
+        self.pool.release(self.id);
+        self.pool.quarantine();
+        return true;
+    }
+};
+
+const QuarantineOnTableCommit = struct {
+    pool: *kv.Pool,
+    fn write(ctx: *anyopaque, _: []const u32, _: usize) anyerror!void {
+        const self: *@This() = @ptrCast(@alignCast(ctx));
+        self.pool.quarantine();
+    }
+    fn table(self: *@This()) kv.Table {
+        return .{ .ctx = self, .write = write };
+    }
+};
+
+fn cacheOnePage(p: *kv.Pool) !u32 {
+    var cache: kv.Lease = .{};
+    try p.promise(&cache, 1);
+    const id = try p.take(&cache);
+    p.retain(id);
+    p.finish(&cache);
+    return id;
+}
+
 fn scan(p: *const kv.Pool) !void {
     var free: usize = 0;
     var kept: usize = 0;
@@ -66,9 +100,9 @@ test "page accounting: overlapping cache and multiple lease holders count unique
     try p.promise(&d, 1);
     _ = try p.take(&d);
     try scan(&p);
-    p.share(&d, 0, id);
+    try p.share(&d, 0, id);
     try scan(&p);
-    p.share(&d, 0, id);
+    try p.share(&d, 0, id);
     try scan(&p);
     try equal(@as(usize, 1), p.census().kept);
     try equal(@as(usize, 1), p.census().leased);
@@ -85,6 +119,96 @@ test "page accounting: overlapping cache and multiple lease holders count unique
     try std.testing.expectError(error.NotHeld, p.drop(id));
     try scan(&p);
     try expect(p.idle());
+}
+
+test "page quarantine during reclaim prevents promise and hold commits" {
+    {
+        var p = try kv.Pool.init(std.testing.allocator, 2, 4096);
+        defer p.deinit();
+        const id = try cacheOnePage(&p);
+        var callback: QuarantineOnReclaim = .{ .pool = &p, .id = id };
+        try p.joinReclaim(.{ .ctx = &callback, .call = QuarantineOnReclaim.call });
+        var request: kv.Lease = .{};
+        defer p.finish(&request);
+        try std.testing.expectError(error.LaneMemory, p.promise(&request, 2));
+        try equal(@as(usize, 1), callback.calls);
+        try equal(@as(usize, 0), request.promised);
+        try equal(@as(usize, 0), p.promised);
+        try expect(p.quarantined.load(.acquire));
+    }
+    {
+        var p = try kv.Pool.init(std.testing.allocator, 2, 4096);
+        defer p.deinit();
+        const id = try cacheOnePage(&p);
+        var callback: QuarantineOnReclaim = .{ .pool = &p, .id = id };
+        try p.joinReclaim(.{ .ctx = &callback, .call = QuarantineOnReclaim.call });
+        var held = [_]u32{ 99, 99 };
+        try expect(!p.hold(&held));
+        try equal(@as(usize, 1), callback.calls);
+        try equal(@as(u32, 99), held[0]);
+        try equal(@as(u32, 99), held[1]);
+        try expect(p.quarantined.load(.acquire));
+    }
+}
+
+test "quarantined pool refuses ownership commits but allows lifetime extension" {
+    var p = try kv.Pool.init(std.testing.allocator, 4, 4096);
+    defer p.deinit();
+    var lease: kv.Lease = .{};
+    defer p.finish(&lease);
+    try p.promise(&lease, 2);
+    const id = try p.take(&lease);
+    p.retain(id);
+    p.quarantine();
+
+    try std.testing.expectError(error.PoolQuarantined, p.share(&lease, 0, id));
+    try equal(@as(usize, 1), lease.ids.items.len);
+    try equal(id, lease.ids.items[0]);
+    try equal(@as(u32, 2), p.holders(id)); // rejection leaves both owners unchanged
+    // Adopt consumes the caller's extra hold even when quarantine rejects the commit.
+    try std.testing.expectError(error.PoolQuarantined, p.adopt(&lease, &.{id}));
+    try equal(@as(u32, 1), p.holders(id)); // the lease's original reference remains
+    try std.testing.expectError(error.PoolQuarantined, p.cover(&lease, 2, null));
+    try equal(@as(usize, 1), lease.ids.items.len);
+    try equal(@as(usize, 1), lease.promised);
+    const before_claim = p.census();
+    try expect(p.claimRun(&lease, 1) == null);
+    try equal(before_claim, p.census()); // rejected run claims do not consume promise pages
+    try equal(@as(u32, 1), p.holders(id));
+    p.retain(id); // a lifetime extension is safe even when scheduling is frozen
+    try equal(@as(u32, 2), p.holders(id));
+    p.drop(id) catch unreachable;
+}
+
+test "cover transactions do not report success when the table callback quarantines at commit" {
+    {
+        var p = try kv.Pool.init(std.testing.allocator, 4, 4096);
+        defer p.deinit();
+        var lease: kv.Lease = .{};
+        defer p.finish(&lease);
+        try p.promise(&lease, 1);
+        var callback: QuarantineOnTableCommit = .{ .pool = &p };
+        try std.testing.expectError(error.PoolQuarantined, p.cover(&lease, 1, callback.table()));
+        try expect(p.quarantined.load(.acquire));
+        try equal(@as(usize, 1), lease.ids.items.len);
+        try equal(@as(u32, 1), p.leased[lease.ids.items[0]]);
+        try equal(@as(usize, 0), lease.promised); // uncertain table reference keeps the committed lease
+        try equal(@as(usize, 0), p.promised);
+    }
+    {
+        var p = try kv.Pool.init(std.testing.allocator, 8, 4096);
+        defer p.deinit();
+        var lease: kv.Lease = .{};
+        defer p.finish(&lease);
+        try p.promise(&lease, 2);
+        var callback: QuarantineOnTableCommit = .{ .pool = &p };
+        try std.testing.expectError(error.PoolQuarantined, p.coverRun(&lease, 2, 2, callback.table()));
+        try expect(p.quarantined.load(.acquire));
+        try equal(@as(usize, 2), lease.ids.items.len);
+        for (lease.ids.items) |id| try equal(@as(u32, 1), p.leased[id]);
+        try equal(@as(usize, 0), lease.promised);
+        try equal(@as(usize, 0), p.promised);
+    }
 }
 
 const FailingTable = struct {
@@ -208,7 +332,7 @@ test "page accounting: deterministic mixed traffic agrees with an independent ow
                 held[id] -= 1;
             },
             3 => if (l.ids.items.len > 0 and p.refs[id] > 0 and std.mem.indexOfScalar(u32, l.ids.items, id) == null) {
-                p.share(l, rng.uintLessThan(usize, l.ids.items.len), id);
+                try p.share(l, rng.uintLessThan(usize, l.ids.items.len), id);
             },
             4 => if (p.refs[id] > 0 and std.mem.indexOfScalar(u32, l.ids.items, id) == null) {
                 p.retain(id);
@@ -244,4 +368,36 @@ test "page accounting: deterministic mixed traffic agrees with an independent ow
     };
     try expect(p.idle());
     try equal(@as(usize, pages), p.nfree);
+}
+
+test "quarantining a page pool prevents promises and reuse until the arena owner has drained" {
+    const t = std.testing;
+    var p = try kv.Pool.init(t.allocator, 2, 64);
+    defer p.deinit();
+    var live: kv.Lease = .{};
+    try p.promise(&live, 1);
+    const id = try p.take(&live);
+    var run: kv.Lease = .{};
+    try p.promise(&run, 1);
+
+    p.quarantine();
+    try t.expect(p.quarantined.load(.acquire));
+    try t.expect(!p.fits(1));
+    try t.expect(!p.reclaim(1));
+    try t.expectError(error.LaneMemory, p.promise(&live, 1));
+    try t.expectError(error.PoolQuarantined, p.take(&live));
+    try t.expect(p.claimRun(&run, 1) == null);
+    try t.expectError(error.PoolQuarantined, p.coverRun(&run, 1, 1, null));
+    var held: [1]u32 = undefined;
+    try t.expect(!p.hold(&held));
+    var adopted: kv.Lease = .{};
+    p.retain(id); // adoption consumes the caller's extra hold even when quarantine rejects it
+    try t.expectError(error.PoolQuarantined, p.adopt(&adopted, &.{id}));
+
+    // Cleanup may return its logical hold, but the quarantined arena cannot hand that page out again.
+    p.finish(&live);
+    p.finish(&run);
+    try t.expectEqual(@as(usize, 2), p.available());
+    try t.expectError(error.LaneMemory, p.promise(&adopted, 1));
+    try t.expect(p.idle());
 }

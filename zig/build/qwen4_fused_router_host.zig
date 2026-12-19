@@ -10,7 +10,11 @@ pub fn steps(b: *std.Build, optimize: std.builtin.OptimizeMode, parent: *std.Bui
             .target = b.graph.host,
             .optimize = optimize,
             .link_libc = true,
-            .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "hybrid_ngram", .module = ngram } },
+            .imports = &.{
+                .{ .name = "core", .module = core },
+                .{ .name = "hybrid_ngram", .module = ngram },
+                .{ .name = "flashnext_sources", .module = b.createModule(.{ .root_source_file = b.path("zig/qwen4_flashnext_sources.zig"), .target = b.graph.host, .optimize = optimize }) },
+            },
         }),
     });
     @import("qwen4_fused_router_metal_host.zig").wire(b, unit.root_module);

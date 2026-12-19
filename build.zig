@@ -443,6 +443,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/nemochonk_cuda.zig").steps(b, target, optimize, build_options_module);
     @import("zig/build/living_tools_host.zig").steps(b);
     cuda_build.hostTests(b, draft_ids, build_options, test_step, target.result.os.tag != .macos and metal_lib == null, selected_optimize orelse .debug);
+    @import("zig/build/cuda_runtime.zig").platformHostTests(b, test_step);
     @import("zig/build/flashnext_loop_host.zig").group(b);
     const loop_order = b.step("test-cuda-loop-order-host", "Legacy visit and cache-slot parity for the published CUDA loop configs");
     for ([_][]const u8{

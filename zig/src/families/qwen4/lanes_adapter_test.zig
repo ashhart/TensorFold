@@ -40,12 +40,17 @@ pub const Fixture = struct {
         return openWindow(4);
     }
     fn openWindow(window: usize) !Fixture {
+        return openWithWindowAndConfig(window, @embedFile("fixtures/native-dense.json"));
+    }
+    pub fn openWithConfig(text: []const u8) !Fixture {
+        return openWithWindowAndConfig(4, text);
+    }
+    fn openWithWindowAndConfig(window: usize, text: []const u8) !Fixture {
         var mem: std.heap.ArenaAllocator = .init(a);
         errdefer mem.deinit();
         const m = mem.allocator();
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
-        const text = @embedFile("fixtures/native-dense.json");
         var p: @import("config.zig").Problem = .{};
         var c = try @import("config.zig").parse(a, text, &p);
         defer c.deinit();
@@ -78,6 +83,80 @@ pub const Fixture = struct {
         f.mem.deinit();
     }
 };
+
+const VisionProbe = struct {
+    buf: support.B.Buffer,
+    pos3: [30]i32 = @splat(0),
+    fail_next: bool = false,
+    releases: usize = 0,
+    fn encode(ctx: *anyopaque, _: *L.Stream, _: usize, _: usize) anyerror!E.State.Vision {
+        const p: *@This() = @ptrCast(@alignCast(ctx));
+        if (p.fail_next) {
+            p.fail_next = false;
+            return error.PlantedVisionEncode;
+        }
+        return .{ .rows = p.buf, .spans = &.{}, .pos3 = &p.pos3, .frame_end = 0, .delta = 0 };
+    }
+    fn release(ctx: *anyopaque, _: usize) void {
+        const p: *@This() = @ptrCast(@alignCast(ctx));
+        p.releases += 1;
+    }
+};
+
+test "Qwen4 lanes: failed image encode releases its slot once and later requests still run" {
+    var f = try Fixture.open();
+    defer f.close();
+    var probe: VisionProbe = .{ .buf = try f.b.allocate(64), .fail_next = true };
+    defer f.b.release(probe.buf);
+    f.adapter.vision = .{ .ctx = &probe, .encode = VisionProbe.encode, .release = VisionProbe.release };
+    const b = f.adapter.backend();
+    const image = L.stream.Image{ .pixels = &.{}, .gh = 1, .gw = 1, .at = 2, .tokens = 1, .hash = 1 };
+    var failed = try L.Stream.init(a, .{ .id = "bad-image", .prompt = &.{ 1, 2, 3, 4 }, .images = &.{image}, .max_new = 2 });
+    defer failed.deinit(a);
+    try t.expectError(error.PlantedVisionEncode, b.prefill(&failed));
+    try t.expectEqual(@as(usize, 1), probe.releases);
+    try t.expect(f.e.healthy());
+
+    var healthy = try L.Stream.init(a, .{ .id = "after-image-error", .prompt = &.{ 1, 2, 3, 4 }, .max_new = 2 });
+    defer healthy.deinit(a);
+    try b.prefill(&healthy);
+    try t.expect(f.e.healthy());
+    try t.expectEqual(@as(usize, 4), (try f.adapter.find(&healthy)).slot.?.state.pos);
+    b.release(&healthy);
+}
+
+test "Qwen4 lanes: image prefill honors an off-grid prompt checkpoint mark" {
+    var f = try Fixture.open();
+    defer f.close();
+    var probe: VisionProbe = .{ .buf = try f.b.allocate(64) };
+    defer f.b.release(probe.buf);
+    f.adapter.vision = .{ .ctx = &probe, .encode = VisionProbe.encode, .release = VisionProbe.release };
+    const Hook = struct {
+        calls: usize = 0,
+        at: u32 = 0,
+        fn save(ctx: *anyopaque, _: *L.Stream, at: u32) void {
+            const h: *@This() = @ptrCast(@alignCast(ctx));
+            h.calls += 1;
+            h.at = at;
+        }
+    };
+    var hook: Hook = .{};
+    const image = L.stream.Image{ .pixels = &.{}, .gh = 1, .gw = 1, .at = 5, .tokens = 2, .hash = 2 };
+    var stream = try L.Stream.init(a, .{
+        .id = "image-mark",
+        .prompt = &.{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 },
+        .images = &.{image},
+        .max_new = 2,
+        .reuse = .{ .marks = &.{3}, .hook = .{ .ptr = &hook, .at = Hook.save } },
+    });
+    defer stream.deinit(a);
+    const b = f.adapter.backend();
+    try b.prefill(&stream);
+    try t.expectEqual(@as(usize, 1), hook.calls);
+    try t.expectEqual(@as(u32, 3), hook.at);
+    b.release(&stream);
+}
+
 test "Qwen4 lanes: shared verify, prefix rejection, stale handles and cold-cut prompt hooks use the actual native owner" {
     var f = try Fixture.open();
     defer f.close();

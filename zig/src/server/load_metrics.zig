@@ -132,9 +132,39 @@ pub fn object(a: Allocator, s: ledger.Snapshot, now_s: f64, model: []const u8) A
             const entry = try json.newObject(a);
             try entry.put(a, "name", .{ .string = "main" });
             try entry.put(a, "capacity_tokens", try json.intValue(a, p.capacity));
+            if (p.logical_context_tokens) |n| try entry.put(a, "logical_context_tokens", try json.intValue(a, n));
+            if (p.effective_single_request_tokens) |n| try entry.put(a, "effective_single_request_tokens", try json.intValue(a, n));
+            if (p.aggregate_physical_tokens) |n| try entry.put(a, "aggregate_physical_tokens", try json.intValue(a, n));
+            if (p.quarantined) |q| try entry.put(a, "quarantined", .{ .bool = q });
             try entry.put(a, "available_tokens", try json.intValue(a, p.available));
             try entry.put(a, "reclaimable_tokens", try json.intValue(a, p.reclaimable));
             try entry.put(a, "promised_tokens", try json.intValue(a, p.promised));
+            if (p.physical_total_pages) |n| try entry.put(a, "physical_total_pages", try json.intValue(a, n));
+            if (p.physical_free_pages) |n| try entry.put(a, "physical_free_pages", try json.intValue(a, n));
+            if (p.physical_available_pages) |n| try entry.put(a, "physical_available_pages", try json.intValue(a, n));
+            if (p.physical_reclaimable_pages) |n| try entry.put(a, "physical_reclaimable_pages", try json.intValue(a, n));
+            if (p.physical_kept_pages) |n| try entry.put(a, "physical_kept_pages", try json.intValue(a, n));
+            if (p.physical_leased_pages) |n| try entry.put(a, "physical_leased_pages", try json.intValue(a, n));
+            if (p.physical_pending_pages) |n| try entry.put(a, "physical_pending_pages", try json.intValue(a, n));
+            if (p.physical_promised_pages) |n| try entry.put(a, "physical_promised_pages", try json.intValue(a, n));
+            if (p.standing_state_pages) |n| try entry.put(a, "standing_state_pages", try json.intValue(a, n));
+            if (p.standing_state_useful_bytes_per_lane) |n| try entry.put(a, "standing_state_useful_bytes_per_lane", try json.intValue(a, n));
+            if (p.standing_state_allocated_bytes_per_lane) |n| try entry.put(a, "standing_state_allocated_bytes_per_lane", try json.intValue(a, n));
+            if (p.standing_state_padding_bytes_per_lane) |n| try entry.put(a, "standing_state_padding_bytes_per_lane", try json.intValue(a, n));
+            if (p.standing_state_frames_per_lane) |n| try entry.put(a, "standing_state_frames_per_lane", try json.intValue(a, n));
+            if (p.standing_state_lanes) |n| try entry.put(a, "standing_state_lanes", try json.intValue(a, n));
+            if (p.snapshot_pages) |n| try entry.put(a, "snapshot_pages", try json.intValue(a, n));
+            if (p.active_token_pages) |n| try entry.put(a, "active_token_pages", try json.intValue(a, n));
+            if (p.cache_target_pages) |n| try entry.put(a, "cache_target_pages", try json.intValue(a, n));
+            if (p.host_metadata_lower_bound_bytes) |n| try entry.put(a, "host_metadata_lower_bound_bytes", try json.intValue(a, n));
+            if (p.dynamic_radix_metadata_bytes) |n| try entry.put(a, "dynamic_radix_metadata_bytes", try json.intValue(a, n));
+            if (p.dynamic_page_list_bytes) |n| try entry.put(a, "dynamic_page_list_bytes", try json.intValue(a, n));
+            if (p.retirement_capacity_bytes) |n| try entry.put(a, "retirement_capacity_bytes", try json.intValue(a, n));
+            if (p.sampled_retained_upload_source_pinned_bytes) |n| try entry.put(a, "sampled_retained_upload_source_pinned_bytes", try json.intValue(a, n));
+            if (p.radix_observer_invocations) |n| try entry.put(a, "radix_observer_invocations", try json.intValue(a, n));
+            if (p.radix_observer_cpu_ns) |n| try entry.put(a, "radix_observer_cpu_ns", try json.intValue(a, n));
+            if (p.allocator_rounding_bytes) |n| try entry.put(a, "allocator_rounding_bytes", try json.intValue(a, n));
+            if (p.device_resident_bytes) |n| try entry.put(a, "device_resident_bytes", try json.intValue(a, n));
             if (p.run) |free| try entry.put(a, "run_available", .{ .bool = free });
             const pools = try a.alloc(Value, 1);
             pools[0] = .{ .object = entry };
@@ -157,14 +187,65 @@ pub fn object(a: Allocator, s: ledger.Snapshot, now_s: f64, model: []const u8) A
 
 fn pool(w: *std.Io.Writer, p: ledger.Pool) !void {
     const rows = [_]struct { []const u8, []const u8, u64 }{
-        .{ "kv_pool_capacity_tokens", "Tokens the page pool holds, at page granularity.", p.capacity },
-        .{ "kv_pool_available_tokens", "Tokens of free pages not promised to a stream.", p.available },
-        .{ "kv_pool_reclaimable_tokens", "Tokens of pages only the prompt store holds, which eviction can free.", p.reclaimable },
-        .{ "kv_pool_promised_tokens", "Tokens of pages reserved for a stream and not yet taken.", p.promised },
+        .{ "kv_pool_capacity_tokens", "Healthy-pool aggregate token capacity after standing recurrent-state pages and before active use; zero while quarantined.", p.capacity },
+        .{ "kv_pool_available_tokens", "KV page-token equivalents of free pages not promised to a stream.", p.available },
+        .{ "kv_pool_reclaimable_tokens", "KV page-token equivalents of pages held only by the prompt store and eligible for eviction; includes copied state and is not reusable prefix length.", p.reclaimable },
+        .{ "kv_pool_promised_tokens", "KV page-token equivalents reserved for a stream but not yet taken.", p.promised },
     };
     for (rows) |row| {
         try family(w, row[0], "gauge", row[1]);
         try w.print("{s}{s}{{pool=\"main\"}} {d}\n", .{ prefix, row[0], row[2] });
+    }
+    const limits = [_]struct { []const u8, []const u8, ?u64 }{
+        .{ "kv_pool_logical_context_tokens", "Configured logical context limit, independent of physical pool sizing.", p.logical_context_tokens },
+        .{ "kv_pool_effective_single_request_tokens", "Maximum one-request token length under the physical plan; zero while quarantined.", p.effective_single_request_tokens },
+        .{ "kv_pool_aggregate_physical_tokens", "Aggregate token-page capacity after standing-state pages, before active use.", p.aggregate_physical_tokens },
+    };
+    for (limits) |row| if (row[2]) |value| {
+        try family(w, row[0], "gauge", row[1]);
+        try w.print("{s}{s}{{pool=\"main\"}} {d}\n", .{ prefix, row[0], value });
+    };
+    if (p.quarantined) |q| {
+        try family(w, "kv_pool_quarantined", "gauge", "1 while uncertain queued work freezes all pool scheduling.");
+        try w.print("{s}kv_pool_quarantined{{pool=\"main\"}} {d}\n", .{ prefix, @intFromBool(q) });
+    }
+    const physical = [_]struct { []const u8, []const u8, ?u64 }{
+        .{ "kv_pool_physical_total_pages", "Physical pages allocated to the family pool, including standing state and prefix storage.", p.physical_total_pages },
+        .{ "kv_pool_physical_free_pages", "Free-list pages in the family pool; includes the promised pages reported separately.", p.physical_free_pages },
+        .{ "kv_pool_physical_available_pages", "Free-list pages not promised to a stream; physical_free_pages minus physical_promised_pages.", p.physical_available_pages },
+        .{ "kv_pool_physical_reclaimable_pages", "Physical pages held only by the prefix store and eligible for eviction.", p.physical_reclaimable_pages },
+        .{ "kv_pool_physical_kept_pages", "Pages with an additional non-lease holder; this count may overlap physical_leased_pages.", p.physical_kept_pages },
+        .{ "kv_pool_physical_leased_pages", "Unique pages mapped by at least one lease; this count may overlap physical_kept_pages.", p.physical_leased_pages },
+        .{ "kv_pool_physical_pending_pages", "Retired pages waiting for their readers to finish; these are not on the free list.", p.physical_pending_pages },
+        .{ "kv_pool_physical_promised_pages", "Physical pages promised to active lanes but not yet taken.", p.physical_promised_pages },
+        .{ "kv_pool_standing_state_pages", "Physical pages permanently leased for per-lane recurrent and rollback state.", p.standing_state_pages },
+        .{ "kv_pool_standing_state_useful_bytes_per_lane", "Useful recurrent and rollback state bytes held per lane, excluding page padding.", p.standing_state_useful_bytes_per_lane },
+        .{ "kv_pool_standing_state_allocated_bytes_per_lane", "Allocated recurrent and rollback state page bytes per lane, including padding.", p.standing_state_allocated_bytes_per_lane },
+        .{ "kv_pool_standing_state_padding_bytes_per_lane", "Page padding in standing recurrent state per lane.", p.standing_state_padding_bytes_per_lane },
+        .{ "kv_pool_standing_state_frames_per_lane", "Mutable, base, and row recurrent-state frames held per lane.", p.standing_state_frames_per_lane },
+        .{ "kv_pool_standing_state_lanes", "Lanes with standing recurrent-state page leases.", p.standing_state_lanes },
+        .{ "kv_pool_snapshot_pages", "Physical pages holding immutable recurrent-state and logit snapshots.", p.snapshot_pages },
+        .{ "kv_pool_active_token_pages", "Unique physical pages currently leased for attention KV and index rows.", p.active_token_pages },
+        .{ "kv_pool_cache_target_pages", "Soft prefix-cache target in physical pages; requests may borrow these pages after reclaiming cached prefixes.", p.cache_target_pages },
+        .{ "kv_pool_host_metadata_lower_bound_bytes", "Load-time payload lower bound including request and standing-state lease headers; excludes dynamic lease IDs, radix metadata, retirement capacity, staging and allocator rounding.", p.host_metadata_lower_bound_bytes },
+        .{ "kv_pool_dynamic_radix_metadata_bytes", "Estimated live radix node, payload-list and hold-map entry bytes; excludes map control/header bytes, snapshot payloads and allocator rounding.", p.dynamic_radix_metadata_bytes },
+        .{ "kv_pool_dynamic_page_list_bytes", "Allocated request and standing-state page-ID list capacity bytes.", p.dynamic_page_list_bytes },
+        .{ "kv_pool_retirement_capacity_bytes", "Allocated retirement array capacities plus a slot-map payload estimate; excludes allocator rounding.", p.retirement_capacity_bytes },
+        .{ "cuda_sampled_retained_upload_source_pinned_bytes", "Last pool-observer sample of pinned bytes in tracked retained upload-source nodes for this CUDA context; excludes active Stage.take and Buffer.allocKind allocations, has no active/in-flight/reusable/quarantined breakdown or peak, and may be stale until the next pool notification.", p.sampled_retained_upload_source_pinned_bytes },
+        .{ "kv_pool_allocator_rounding_bytes", "Allocator rounding beyond requested pool allocations; unavailable when the allocator exposes no per-allocation size.", p.allocator_rounding_bytes },
+        .{ "kv_pool_device_resident_bytes", "Physical device residency attributable to this pool; unavailable when the backend exposes no per-allocation residency query.", p.device_resident_bytes },
+    };
+    for (physical) |row| if (row[2]) |value| {
+        try family(w, row[0], "gauge", row[1]);
+        try w.print("{s}{s}{{pool=\"main\"}} {d}\n", .{ prefix, row[0], value });
+    };
+    if (p.radix_observer_invocations) |value| {
+        try family(w, "kv_pool_radix_observer_invocations_total", "counter", "Radix metadata observer refresh callbacks since engine startup, including callbacks that leave the cached estimate unchanged.");
+        try w.print("{s}kv_pool_radix_observer_invocations_total{{pool=\"main\"}} {d}\n", .{ prefix, value });
+    }
+    if (p.radix_observer_cpu_ns) |value| {
+        try family(w, "kv_pool_radix_observer_cpu_nanoseconds_total", "counter", "Thread CPU nanoseconds spent refreshing the cached radix metadata estimate since engine startup; absent when the platform has no thread CPU clock.");
+        try w.print("{s}kv_pool_radix_observer_cpu_nanoseconds_total{{pool=\"main\"}} {d}\n", .{ prefix, value });
     }
     if (p.run) |free| {
         try family(w, "kv_pool_run_available", "gauge", "1 when the family's required contiguous run of pages is free.");

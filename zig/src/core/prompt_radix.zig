@@ -1,5 +1,4 @@
 //! Prompt reuse as a radix tree over token pages: a request takes its longest match and resumes its deepest snapshot.
-
 const std = @import("std");
 const pc = @import("prompt_cache.zig");
 const tree_mod = @import("prompt_radix_tree.zig");
@@ -9,6 +8,7 @@ const tail_mod = @import("prompt_radix_tail.zig");
 const evict_mod = @import("prompt_radix_evict.zig");
 const flush_mod = @import("prompt_radix_flush.zig");
 const fork_mod = @import("kv_fork/forks.zig");
+const observer_mod = @import("prompt_radix_observer.zig");
 const sched = @import("prompt_radix_query.zig").Schedule(Query);
 const why = @import("lanes").paged_why;
 const Allocator = std.mem.Allocator;
@@ -26,7 +26,7 @@ pub const Tail = tail_mod.Tail;
 pub const Groups = parts.Groups;
 pub const PageDisk = @import("prompt_page_disk.zig");
 pub const PageShared = @import("prompt_page_shared.zig");
-
+pub const support = @import("prompt_radix_support.zig");
 /// The rules of prompt_cache.zig, paged: `page` set; a planned store cuts and resumes only on `grid`, a multiple of it.
 pub const Rules = pc.Rules;
 
@@ -38,24 +38,7 @@ pub const pagesOf = @import("prompt_radix_pages.zig").pagesOf;
 /// An image's exact identity: its position, rows, patch grid and content hash.
 pub const Identity = @import("cache_images.zig").Identity;
 
-/// Where a pass resumes and the marks it keeps at (in the caller's allocator), and its retained parts to map (C3).
-pub const Plan = struct {
-    from: u32 = 0,
-    why: why.Why = .{},
-    marks: []const u32 = &.{},
-    /// Each retained group's whole pages, held once for the stream: it adopts each at `base + i` (or releases it).
-    parts: []parts.Retained = &.{},
-    /// Partial pages to copy into pages of the stream's promise; `finish` ends them.
-    copies: []parts.Copy = &.{},
-
-    /// The plan's slices back to `a` (the ids' holds are the stream's to adopt or release).
-    pub fn deinit(p: Plan, a: Allocator) void {
-        a.free(p.marks);
-        for (p.parts) |r| a.free(r.ids);
-        a.free(p.parts);
-        a.free(p.copies);
-    }
-};
+pub const Plan = support.Plan;
 pub const Parts = parts;
 pub const PartHooks = parts.PartHooks;
 pub const Retained = parts.Retained;
@@ -93,7 +76,13 @@ pub const Query = struct {
 /// What a `clear` dropped: the states and the bytes of their pages and snapshots.
 pub const Cleared = flush_mod.Cleared;
 /// A paged store's `keep`: whether the mark holds a state, and how many leading ids the stream swaps for the store's.
-pub const Kept = struct { held: bool, shared: usize };
+pub const Kept = support.Kept;
+
+/// A cache owner can publish a reconciled census after tree mutations complete.
+pub const Observer = struct {
+    ctx: *anyopaque,
+    call: *const fn (ctx: *anyopaque, store: *const Store) void,
+};
 
 pub const Store = struct {
     pub const WhySchedule = sched;
@@ -115,7 +104,7 @@ pub const Store = struct {
     snapshot_tails: bool = false,
     /// The named pins on its states (kv_fork/forks.zig); none until the store's owner gives them room.
     forks: fork_mod.Forks = .{},
-
+    observer: ?Observer = null,
     const SHARED_KEYS = 64;
 
     pub fn init(gpa: Allocator, family: Snapshots, pages: Pages, rules: Rules) !Store {
@@ -205,6 +194,7 @@ pub const Store = struct {
 
     /// The tree may hold `limits` from now on: what passes them goes first.
     pub fn limit(s: *Store, limits: Limits) void {
+        defer observer_mod.noteChange(s);
         s.limits = limits;
         while (s.tree.snaps > limits.snaps) s.tree.evictAt(evict_mod.victim(&s.tree, .{ .tokens = &.{} }, null) orelse break);
         while (s.tree.heldPages() > limits.pages) if (!s.tree.evictLeaf()) break;
@@ -224,6 +214,7 @@ pub const Store = struct {
 
     /// Make one saved-state slot available before a checked disk state is imported.
     pub fn diskRoom(s: *Store, q: Query) bool {
+        defer observer_mod.noteChange(s);
         while (!s.page_only and s.tree.snaps >= s.limits.snaps) {
             if (!s.evictOne(keyOf(q, q.prompt_len), null)) return false;
         }
@@ -244,6 +235,7 @@ pub const Store = struct {
 
     /// Restores the longest state `prompt` resumes into `owner`, its pages into `adopt` (held once more); plans marks.
     pub fn begin(s: *Store, a: Allocator, q: Query, history_len: u32, shared: []const u32, owner: ?*anyopaque, adopt: *std.ArrayList(u32)) !Plan {
+        defer observer_mod.noteChange(s);
         const prompt = q.key;
         if (!s.on()) return .{ .marks = try a.alloc(u32, 0) };
         if (!sched.keyed(q)) { // a key that does not name the prompt's rows one word each reuses and keeps nothing
@@ -353,6 +345,7 @@ pub const Store = struct {
 
     /// A restored state: it is now the prompt's (a failed restore drops it).
     pub fn resumed(s: *Store, f: Found, prompt: []const u32, ok: bool) void {
+        defer observer_mod.noteChange(s);
         if (!ok) {
             s.tree.counts.failed += 1;
             fork_mod.lose(s, f.node);
@@ -390,6 +383,7 @@ pub const Store = struct {
 
     /// A kept state a peer could not resume goes, so later prompts do not ask for it again.
     pub fn forget(s: *Store, q: Query, at: u32) void {
+        defer observer_mod.noteChange(s);
         var cut = q;
         cut.key = q.key[0..@min(q.key.len, at + s.past())];
         cut.prompt_len = @intCast(cut.key.len);
@@ -467,6 +461,7 @@ pub const Store = struct {
 
     /// `keep` with retained groups' pages through `at` (one entry a part); at a tail `mine` ends with its partial page.
     pub fn keepParts(s: *Store, q: Query, at: u32, owner: ?*anyopaque, mine: []const u32, retained: []const Retained, path: []u32) Kept {
+        defer observer_mod.noteChange(s);
         const kept = s.keepPartsInner(q, at, owner, mine, retained, path);
         if (!kept.held) why.refused(s, q, at);
         return kept;
@@ -549,7 +544,7 @@ pub const Store = struct {
         if (!tailed) if (s.disk) |d| d.kept(q, node);
         if (!tailed) if (s.shm) |x| x.kept(q, node);
         t.counts.kept += 1;
-        return .{ .held = true, .shared = whole };
+        return .{ .held = true, .shared = whole, .inserted = true };
     }
 
     /// The entry `edge` already holds for a keep `r` rows past it under `full`: at its end, or the tail that matches.
@@ -567,6 +562,7 @@ pub const Store = struct {
 
     /// Evicts until `want` pool pages are free and not promised; false when the tree cannot give that many.
     pub fn reclaim(s: *Store, want: usize) bool {
+        defer observer_mod.noteChange(s);
         const pages = s.tree.pages;
         if (pages.vtable.available(pages.ptr) < want) if (s.disk) |d| d.pressure();
         if (pages.vtable.available(pages.ptr) < want) if (s.shm) |x| x.pressure();

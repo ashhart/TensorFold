@@ -9,6 +9,10 @@ test "Qwen stepped prefill: a cap (the flag's or fcfs's) cuts on the 128 grid in
     try @import("cuda_prefill_test.zig").capped(Lanes, Lanes.backend);
 }
 
+test "Qwen stepped prefill: quarantine between cuts prevents another engine forward" {
+    try @import("cuda_prefill_quarantine_test.zig").quarantineStopsForward();
+}
+
 test "CUDA prefill adapter: native off vtable and first-before-absorb lifecycle" {
     try @import("cuda_prefill_adapter_test.zig").backend(Lanes, Lanes.backend);
 }

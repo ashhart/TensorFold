@@ -1,20 +1,26 @@
 //! Frontend faults edit actual QSA normalization, rotary output and pooling stores.
 const std = @import("std");
-const edit = @import("../flashnext/geometry_source.zig");
 pub const Control = enum { production, nan, repeat, tail, sums };
 pub fn frontend(a: std.mem.Allocator, production: []const u8, control: Control) ![]u8 {
+    return frontendWith(@import("flashnext_sources"), a, production, control);
+}
+pub fn frontendWith(comptime sources: type, a: std.mem.Allocator, production: []const u8, control: Control) ![]u8 {
     const stores = [_][]const u8{ "Q[(r * NQ + head) * HD + d]", "IQ[(r * NI + head - NQ - NKV) * IHD + d]", "Kout[(r * NKV + head - NQ) * HD + d]", "OUT[j * DI + d]" };
-    return plant(a, production, control, &stores, &.{}, &.{ "qwen4_attn_prep(", "qwen4_idx_pool(" });
+    return plant(sources, a, production, control, &stores, &.{}, &.{ "qwen4_attn_prep(", "qwen4_idx_pool(" });
 }
 
-/// The staged prep's faults: its normed stores as the prep's, and the raw V and index-key copies its extra groups make.
+/// The staged prep's faults include its normalized stores and raw value/index-key copies.
 pub fn stage(a: std.mem.Allocator, production: []const u8, control: Control) ![]u8 {
+    return stageWith(@import("flashnext_sources"), a, production, control);
+}
+pub fn stageWith(comptime sources: type, a: std.mem.Allocator, production: []const u8, control: Control) ![]u8 {
     const staged = @import("metal_attention_stage.zig");
     const stores = [_][]const u8{ "Q[(r * NQ + head) * HD + d]", "IQ[(r * NI + head - NQ - NKV) * IHD + d]", "Kout[(r * NKV + head - NQ) * HD + d]" };
-    return plant(a, production, control, &stores, &staged.copies_stored, &.{staged.name ++ "("});
+    return plant(sources, a, production, control, &stores, &staged.copies_stored, &.{staged.name ++ "("});
 }
 
-fn plant(a: std.mem.Allocator, production: []const u8, control: Control, stores: []const []const u8, copies: []const [2][]const u8, kernels: []const []const u8) ![]u8 {
+fn plant(comptime sources: type, a: std.mem.Allocator, production: []const u8, control: Control, stores: []const []const u8, copies: []const [2][]const u8, kernels: []const []const u8) ![]u8 {
+    const edit = sources.geometry;
     if (control == .production) return a.dupe(u8, production);
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();
@@ -46,10 +52,14 @@ fn plant(a: std.mem.Allocator, production: []const u8, control: Control, stores:
         const helper = if (control == .nan) "inline float qwen4_qsa_control(float x, uint r) { return isnan(x) ? 0.0f : x; }\n" else "inline float qwen4_qsa_control(float x, uint r) { return x + float(r); }\n";
         text = try edit.once(mem, text, "using namespace metal;\n", try std.mem.concat(mem, u8, &.{ "using namespace metal;\n", helper }));
     }
-    return if (control == .repeat) @import("metal_control.zig").pack(a, text) else a.dupe(u8, text);
+    return if (control == .repeat) @import("metal_control.zig").packWith(sources, a, text) else a.dupe(u8, text);
 }
 
 pub fn scores(a: std.mem.Allocator, production: []const u8, control: Control) ![]u8 {
+    return scoresWith(@import("flashnext_sources"), a, production, control);
+}
+pub fn scoresWith(comptime sources: type, a: std.mem.Allocator, production: []const u8, control: Control) ![]u8 {
+    const edit = sources.geometry;
     if (control == .production) return a.dupe(u8, production);
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();
@@ -69,10 +79,14 @@ pub fn scores(a: std.mem.Allocator, production: []const u8, control: Control) ![
         const changed = try edit.once(mem, original, "uint simdgroup_index_in_threadgroup [[", "constant uint& TF_REPEAT [[buffer(31)]], uint simdgroup_index_in_threadgroup [[");
         text = try edit.once(mem, text, original, changed);
     }
-    return if (control == .repeat) @import("metal_control.zig").pack(a, text) else a.dupe(u8, text);
+    return if (control == .repeat) @import("metal_control.zig").packWith(sources, a, text) else a.dupe(u8, text);
 }
 
 pub fn selection(a: std.mem.Allocator, production: []const u8, control: Control) ![]u8 {
+    return selectionWith(@import("flashnext_sources"), a, production, control);
+}
+pub fn selectionWith(comptime sources: type, a: std.mem.Allocator, production: []const u8, control: Control) ![]u8 {
+    const edit = sources.geometry;
     if (control == .production) return a.dupe(u8, production);
     if (control == .sums) return error.QsaSelectionHasNoSums;
     var arena: std.heap.ArenaAllocator = .init(a);
@@ -88,10 +102,14 @@ pub fn selection(a: std.mem.Allocator, production: []const u8, control: Control)
     }) |item| text = try edit.once(mem, text, item[0], item[1]);
     const original = try edit.function(text, "void qwen4_idx_select(");
     const changed = try edit.once(mem, original, "uint simdgroup_index_in_threadgroup [[", "constant uint& TF_REPEAT [[buffer(31)]], uint simdgroup_index_in_threadgroup [[");
-    return @import("metal_control.zig").pack(a, try edit.once(mem, text, original, changed));
+    return @import("metal_control.zig").packWith(sources, a, try edit.once(mem, text, original, changed));
 }
 
 pub fn attention(a: std.mem.Allocator, production: []const u8, control: Control) ![]u8 {
+    return attentionWith(@import("flashnext_sources"), a, production, control);
+}
+pub fn attentionWith(comptime sources: type, a: std.mem.Allocator, production: []const u8, control: Control) ![]u8 {
+    const edit = sources.geometry;
     if (control == .production) return a.dupe(u8, production);
     if (control == .sums) return edit.once(a, production, "o[i] = fma(e, float(vb[key + i]), o[i] * f);", "o[i] = float(half(fma(e, float(vb[key + i]), o[i] * f)));");
     var arena: std.heap.ArenaAllocator = .init(a);
@@ -108,5 +126,5 @@ pub fn attention(a: std.mem.Allocator, production: []const u8, control: Control)
     if (control != .repeat) return a.dupe(u8, text);
     const original = try edit.function(text, "void qwen4_attn_merge(");
     const changed = try edit.once(mem, original, "uint3 thread_position_in_threadgroup [[", "constant uint& TF_REPEAT [[buffer(31)]], uint3 thread_position_in_threadgroup [[");
-    return @import("metal_control.zig").pack(a, try edit.once(mem, text, original, changed));
+    return @import("metal_control.zig").packWith(sources, a, try edit.once(mem, text, original, changed));
 }

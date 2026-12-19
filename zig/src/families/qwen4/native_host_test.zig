@@ -1,33 +1,39 @@
 //! The public host and capability surface run through owned recording storage, with no device or CPU serving fallback.
 const std = @import("std");
-const t = std.testing;
-const a = t.allocator;
-const Api = @import("core").api;
-const L = @import("core").lanes;
+pub const t = std.testing;
+pub const a = t.allocator;
+pub const Api = @import("core").api;
+pub const L = @import("core").lanes;
 const support = @import("engine_test.zig");
-const fixture = @import("lanes_adapter_test.zig");
-const P = struct {
+pub const fixture = @import("lanes_adapter_test.zig");
+pub const admission = @import("native_admission.zig");
+pub const P = struct {
     const Self = @This();
     pub const Engine = @import("engine.zig").Engine(support.G);
     pub const Drawer = fixture.D;
     a: std.mem.Allocator,
     storage: support.B = .{},
+    paged: bool = false,
+    context: i64 = 0,
     var opens: usize = 0;
     pub var freed: usize = 0;
-    var live: ?*Self = null;
+    pub var live: ?*Self = null;
     var pinned_room: u64 = std.math.maxInt(u64);
     pub fn pinnedRoom(_: *Self, _: std.mem.Allocator, _: std.Io) !u64 {
         return pinned_room;
     }
-    pub fn open(mem: std.mem.Allocator, _: std.Io, _: Api.Open) !*Self {
+    pub fn open(mem: std.mem.Allocator, _: std.Io, o: Api.Open) !*Self {
         opens += 1;
         const p = try mem.create(Self);
-        p.* = .{ .a = mem };
+        p.* = .{ .a = mem, .paged = o.device != null and o.device.? == 1, .context = o.context orelse 0 };
         live = p;
         return p;
     }
     pub fn room(_: *Self, _: std.mem.Allocator, _: std.Io) !u64 {
         return 256 << 20;
+    }
+    pub fn pagedKvRaw(p: *Self) ?[]const u8 {
+        return if (!p.paged) null else if (p.context < 256) "32" else "256";
     }
     pub fn loader(_: *Self) support.Loader {
         return .{};
@@ -41,6 +47,7 @@ const P = struct {
     pub fn close(p: *Self) !void {
         try p.storage.drain();
         try t.expectEqual(@as(usize, 0), p.storage.held);
+        p.storage.deinit();
         const mem = p.a;
         mem.destroy(p);
         freed += 1;
@@ -107,7 +114,7 @@ test "Qwen4 native host: advertised cache closes and reopens after a retired Met
     try @import("native_host_retire_test.zig").run(P);
 }
 
-const PV = struct {
+pub const PV = struct {
     const Self = @This();
     pub const Engine = P.Engine;
     pub const Drawer = P.Drawer;
@@ -122,12 +129,16 @@ const PV = struct {
     };
     a: std.mem.Allocator,
     storage: support.B = .{},
-    var live: ?*Self = null;
-    pub fn open(mem: std.mem.Allocator, _: std.Io, _: Api.Open) !*Self {
+    paged: bool = false,
+    pub var live: ?*Self = null;
+    pub fn open(mem: std.mem.Allocator, _: std.Io, o: Api.Open) !*Self {
         const p = try mem.create(Self);
-        p.* = .{ .a = mem };
+        p.* = .{ .a = mem, .paged = o.device == 1 };
         live = p;
         return p;
+    }
+    pub fn pagedKvRaw(p: *Self) ?[]const u8 {
+        return if (p.paged) "256" else null;
     }
     pub fn room(_: *Self, _: std.mem.Allocator, _: std.Io) !u64 {
         return 256 << 20;
@@ -210,14 +221,14 @@ test "Qwen4 native host: explicit embedding placement uses the platform pinned-m
     try t.expect(P.live == null);
 }
 
-const Box = struct {
+pub const Box = struct {
     done: std.atomic.Value(bool) = .init(false),
     tokens: [16]u32 = undefined,
     count: usize = 0,
     cached: u32 = 0,
     failed: bool = false,
     drafted: u64 = 0,
-    fn event(p: *anyopaque, _: Api.Id, e: *const Api.Event) void {
+    pub fn event(p: *anyopaque, _: Api.Id, e: *const Api.Event) void {
         const b: *Box = @ptrCast(@alignCast(p));
         switch (e.*) {
             .tokens => |ids| {
@@ -238,13 +249,11 @@ const Box = struct {
             else => {},
         }
     }
-    fn wait(b: *Box) !void {
-        const until = std.Io.Timestamp.now(std.testing.io, .awake).addDuration(.fromSeconds(15));
-        while (!b.done.load(.acquire)) {
-            if (std.Io.Timestamp.now(std.testing.io, .awake).nanoseconds > until.nanoseconds) return error.Qwen4HostTestTimeout;
-            try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
-        }
-        try t.expect(!b.failed);
+    pub fn wait(b: *Box) !void {
+        try @import("native_host_test_support.zig").waitFor(b, false);
+    }
+    pub fn waitFailed(b: *Box) !void {
+        try @import("native_host_test_support.zig").waitFor(b, true);
     }
 };
 test "Qwen4 native host: public requests share the core and kept prompt state through the serving factory" {
@@ -254,6 +263,10 @@ test "Qwen4 native host: public requests share the core and kept prompt state th
     defer arena.deinit();
     const path = try std.fmt.allocPrint(arena.allocator(), ".zig-cache/tmp/{s}", .{f.tmp.sub_path});
     const H = @import("native_host.zig").Host(P, Api, L);
+    var refused_problem: @import("config.zig").Problem = .{};
+    try t.expectError(error.UnsupportedQwen4, H.open(a, std.testing.io, .{ .dir = path, .model_type = "qwen4", .device = 1, .context = 48, .lanes = 2, .lanes_fixed = true, .drafts = true, .prompt_cache_gib = 0 }, &refused_problem));
+    try t.expectEqualStrings("TF_QWEN4_KV_PAGES currently requires drafts off; MTP and drafter page admission remain outside this slice", refused_problem.name());
+    try t.expect(P.live == null);
     var problem: @import("config.zig").Problem = .{};
     const opened = try H.open(a, std.testing.io, .{ .dir = path, .model_type = "qwen4", .context = 48, .lanes = 2, .lanes_fixed = true, .prompt_cache_gib = 0.01 }, &problem);
     defer opened.close(opened.ctx);

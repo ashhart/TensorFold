@@ -1,5 +1,6 @@
 //! The tiny fixture executes the generated Metal attention bodies on CPU, supplementing the real device gate.
 const std = @import("std");
+const sources = @import("qwen4_source_modules.zig");
 const gen = @import("../src/families/qwen4/metal_attention_source.zig");
 const edit = @import("../src/families/flashnext/geometry_source.zig");
 pub fn wire(b: *std.Build, module: *std.Build.Module) void {
@@ -8,7 +9,7 @@ pub fn wire(b: *std.Build, module: *std.Build.Module) void {
     module.addCSourceFile(.{ .file = b.addWriteFiles().add("qwen4_node_attention.cpp", text), .flags = &.{ "-std=c++20", "-fno-exceptions", "-fno-fast-math", "-ffp-contract=off", "-fno-strict-aliasing" } });
 }
 pub fn generate(a: std.mem.Allocator) ![]const u8 {
-    const all = try gen.source(a, .{ .heads = 1, .kv = 1, .index_heads = 1, .index_dim = 128, .rotary = 32, .ratio = 2, .top = 4 });
+    const all = try gen.sourceWith(sources, a, .{ .heads = 1, .kv = 1, .index_heads = 1, .index_dim = 128, .rotary = 32, .ratio = 2, .top = 4 });
     var text = try std.mem.concat(a, u8, &.{ try edit.function(all, "void qwen4_attn_parts("), "\n", try edit.function(all, "void qwen4_attn_merge(") });
     for ([_][2][]const u8{
         .{ "const device ", "const " },           .{ "device ", "" },                                      .{ "const constant ", "const " },               .{ "constant ", "const " },

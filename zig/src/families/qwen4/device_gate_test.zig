@@ -3,6 +3,27 @@ const std = @import("std");
 const n = @import("../../../tests/qwen4/numeric_gpu.zig");
 const D = @import("numeric_lanes_test.zig").D;
 const f = @import("device_fixture.zig");
+const PagedLoader = struct {
+    pub const config = f.paged_config;
+    pub const capacity = 512;
+    pub const reference = f.paged_cuda_reference;
+    pub const node_reference = f.paged_node_reference;
+    pub const node_profile = "CUDA paged fixture with four QSA index heads";
+    pub fn load(_: @This(), a: std.mem.Allocator, b: *n.B, c: *const @import("config.zig").Config, p: *@import("config.zig").Problem) !n.G {
+        return (n.Loader{}).load(a, b, c, p);
+    }
+};
+const DensePagedLoader = struct {
+    pub const config = f.paged_dense_qsa_config;
+    pub const capacity = 512;
+    // Keep two complete QSA pages within the host numeric oracle's 32-row limit.
+    pub const page_tokens = 16;
+    pub const reference = f.paged_cuda_reference;
+    pub const check_oracle = false; // compare resident and paged paths over this generated dense-QSA fixture
+    pub fn load(_: @This(), a: std.mem.Allocator, b: *n.B, c: *const @import("config.zig").Config, p: *@import("config.zig").Problem) !n.G {
+        return (n.Loader{}).load(a, b, c, p);
+    }
+};
 fn read(_: *n.B, buffer: n.B.Buffer, out: []u8) !void {
     @memcpy(out, buffer[0..out.len]);
 }
@@ -16,7 +37,43 @@ test "Qwen4 device gate: same capture, oracle, state seams and lane checks on th
     defer f.say = was;
     var b: n.B = .{};
     var d: D = .{};
-    try @import("device_gate.zig").Gate(n.G, D, @import("core").lanes, read).runAll(std.testing.allocator, std.testing.io, &b, n.Loader{}, &d);
+    @import("device_gate.zig").Gate(n.G, D, @import("core").lanes, read).runAll(std.testing.allocator, std.testing.io, &b, n.Loader{}, &d) catch |err| {
+        std.debug.print("resident Qwen4 device gate failed: {s}\n", .{@errorName(err)});
+        return err;
+    };
+    try std.testing.expectEqual(@as(usize, 0), b.held);
+}
+test "Qwen4 paged device gate: exact nodes, snapshots, rollback and lane checks on the host instrument" {
+    const was = swap(.failures);
+    defer f.say = was;
+    var b: n.B = .{};
+    var d: D = .{};
+    const node_gate = @import("node_gate.zig");
+    const resident_nodes = node_gate.run(n.G, read, std.testing.allocator, std.testing.io, &b, PagedLoader{}, .first) catch |err| {
+        std.debug.print("resident paged-fixture node gate failed: {s}\n", .{@errorName(err)});
+        return err;
+    };
+    const summary = node_gate.runPaged(n.G, read, std.testing.allocator, std.testing.io, &b, PagedLoader{}, .first) catch |err| {
+        std.debug.print("paged node gate failed: {s}\n", .{@errorName(err)});
+        return err;
+    };
+    if (summary.checked != resident_nodes.checked or summary.different != 0 or resident_nodes.different != 0) {
+        std.debug.print("paged node counts: resident checked={d} different={d}; paged checked={d} different={d}\n", .{
+            resident_nodes.checked, resident_nodes.different, summary.checked, summary.different,
+        });
+    }
+    try std.testing.expectEqual(@as(usize, 0), resident_nodes.different);
+    try std.testing.expectEqual(summary.checked, resident_nodes.checked);
+    try std.testing.expectEqual(@as(usize, 0), summary.different);
+    @import("device_gate.zig").Gate(n.G, D, @import("core").lanes, read).runPaged(std.testing.allocator, std.testing.io, &b, PagedLoader{}, &d) catch |err| {
+        std.debug.print("paged device gate failed: {s}\n", .{@errorName(err)});
+        return err;
+    };
+    @import("device_gate.zig").Gate(n.G, D, @import("core").lanes, read).runPaged(std.testing.allocator, std.testing.io, &b, DensePagedLoader{}, &d) catch |err| {
+        std.debug.print("dense paged device gate failed: {s}\n", .{@errorName(err)});
+        return err;
+    };
+    if (b.held != 0) std.debug.print("paged device gate retained {d} backend bytes\n", .{b.held});
     try std.testing.expectEqual(@as(usize, 0), b.held);
 }
 test "Qwen4 device gate: one wrong logit or GPU token cannot pass" {

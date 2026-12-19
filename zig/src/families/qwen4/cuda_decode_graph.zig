@@ -162,8 +162,9 @@ pub fn pleStagingFits(g: anytype, rows: usize) bool {
     return pleStagingRows(g.ple_staging.limit, g.c.ple_dim) >= rows;
 }
 
-fn stateBlocksGraph(state: anytype) bool {
+pub fn stateBlocksGraph(state: anytype) bool {
     const S = @typeInfo(@TypeOf(state)).pointer.child;
+    if (comptime @hasField(S, "paged")) if (state.paged != null) return true;
     if (comptime @hasDecl(S, "hasFrameRotation")) {
         if (state.hasFrameRotation()) return true;
     }

@@ -1,8 +1,6 @@
-//! Opt-in Qwen4 KV pages (TF_QWEN4_KV_PAGES): page layout, switch parse, and a plan whose pool is sized last; unused.
+//! Authoritative Qwen4 paged-KV geometry and TF_QWEN4_KV_PAGES numeric switch parsing.
 const std = @import("std");
 const cfg = @import("config.zig");
-const state_layout = @import("state_layout.zig");
-const admission = @import("native_admission.zig");
 
 pub const switch_name = "TF_QWEN4_KV_PAGES";
 
@@ -11,34 +9,95 @@ pub const table_entry_bytes: usize = @sizeOf(u32);
 
 pub const Part = enum { key, value, index, pooled };
 
+pub const Component = Part;
+
+/// A component's rows inside one physical page. Pooled rows are index blocks, not token rows.
+pub const Segment = struct {
+    offset: usize = 0,
+    row_bytes: usize = 0,
+    rows: usize = 0,
+
+    pub fn present(s: Segment) bool {
+        return s.rows != 0;
+    }
+};
+
+pub const LayerLayout = struct {
+    key: Segment = .{},
+    value: Segment = .{},
+    index: Segment = .{},
+    pooled: Segment = .{},
+};
+
+pub const Location = struct { page: usize, offset: usize, bytes: usize };
+
 /// One page: `tokens` rows of every full-attention layer, then the MTP head's when it pages; key, value, index, pooled.
 pub const Page = struct {
     tokens: usize,
+    page_tokens: u32,
     ratio: usize,
+    index_ratio: usize,
     /// Full-attention layers a page holds, in model order, as physical layer ids.
-    layers: [cfg.max_layers]u16 = undefined,
+    layers: [cfg.max_layers]u16 = @splat(0),
     count: usize = 0,
     /// 1: the MTP head's one attention layer follows the model's in every page (slot `count`); 0: no head layer.
     head: usize = 0,
     /// Bytes of each part in one layer's share, from state_layout's ranges at `tokens` rows.
     part: [4]usize = @splat(0),
+    /// Authoritative component geometry, indexed by physical model layer.
+    component_layers: [cfg.max_layers + 1]LayerLayout = @splat(.{}),
+    token_bytes: u64 = 0,
+    page_bytes: u64 = 0,
 
     /// `head_layers` 1 adds the MTP head's layer: the head runs the target's attention geometry as one indexed layer.
     pub fn of(c: *const cfg.Config, tokens: usize, head_layers: u1, p: *cfg.Problem) !Page {
         try checkTokens(c, tokens, p);
-        const l = try state_layout.Layout.of(c, tokens);
         if (head_layers == 1 and c.mtp_layers == 0) return refuse(p, "{s}: the model has no MTP head to page", .{switch_name});
-        var out: Page = .{ .tokens = tokens, .ratio = c.index_ratio, .head = head_layers };
-        for (l.layers[0..c.layers], 0..) |r, i| {
-            if (r.key.bytes == 0) continue;
-            const part = [4]usize{ r.key.bytes, r.value.bytes, r.index.bytes, r.pooled.bytes };
+        if (c.layers > cfg.max_layers) return refuse(p, "{s}: model layer count exceeds the page catalog", .{switch_name});
+        const kv_row = try std.math.mul(usize, try std.math.mul(usize, c.kv_heads, c.head_dim), 2);
+        const index_row = try std.math.mul(usize, c.index_dim, 2);
+        if (index_row % c.index_ratio != 0) return refuse(p, "{s}: index row bytes do not align to the compression ratio", .{switch_name});
+        var out: Page = .{ .tokens = tokens, .page_tokens = @intCast(tokens), .ratio = c.index_ratio, .index_ratio = c.index_ratio, .head = head_layers };
+        var end: usize = 0;
+        for (c.kinds[0..c.layers], 0..) |kind, i| {
+            if (kind != .indexed_attention) continue;
+            const part = [4]usize{
+                try std.math.mul(usize, tokens, kv_row),
+                try std.math.mul(usize, tokens, kv_row),
+                try std.math.mul(usize, tokens, index_row),
+                try std.math.mul(usize, tokens / c.index_ratio, index_row),
+            };
             if (out.count > 0 and !std.mem.eql(usize, &out.part, &part)) return refuse(p, "{s}: full-attention layers differ in KV shape", .{switch_name});
             out.part = part;
             out.layers[out.count] = @intCast(i);
+            out.component_layers[i] = .{
+                .key = try append(&end, tokens, kv_row),
+                .value = try append(&end, tokens, kv_row),
+                .index = try append(&end, tokens, index_row),
+                .pooled = try append(&end, tokens / c.index_ratio, index_row),
+            };
             out.count += 1;
         }
         if (out.count == 0) return refuse(p, "{s}: the model has no full-attention layer to page", .{switch_name});
+        if (head_layers == 1) {
+            const head_index = cfg.max_layers;
+            out.component_layers[head_index] = .{
+                .key = try append(&end, tokens, out.part[0] / tokens),
+                .value = try append(&end, tokens, out.part[1] / tokens),
+                .index = try append(&end, tokens, out.part[2] / tokens),
+                .pooled = try append(&end, tokens / c.index_ratio, out.part[3] / (tokens / c.index_ratio)),
+            };
+        }
+        if (end % tokens != 0) return refuse(p, "{s}: page bytes are not token aligned", .{switch_name});
+        out.page_bytes = end;
+        out.token_bytes = end / tokens;
         return out;
+    }
+
+    /// Layout constructor for page consumers that have no startup Problem buffer to populate.
+    pub fn layout(c: *const cfg.Config, tokens: usize) !Page {
+        var problem: cfg.Problem = .{};
+        return of(c, tokens, 0, &problem);
     }
 
     /// Bytes one full-attention layer's share of a page takes.
@@ -52,17 +111,17 @@ pub const Page = struct {
     }
 
     pub fn pageBytes(pg: *const Page) usize {
-        return pg.slots() * pg.layerBytes();
+        return @intCast(pg.page_bytes);
     }
 
     /// Bytes one position adds across every paged layer (a page holds whole pooled blocks, so this divides exactly).
     pub fn tokenBytes(pg: *const Page) usize {
-        return pg.pageBytes() / pg.tokens;
+        return @intCast(pg.token_bytes);
     }
 
     /// Rows of `part` a page holds: a position's row, or a pooled block's.
     pub fn rows(pg: *const Page, part: Part) usize {
-        return if (part == .pooled) pg.tokens / pg.ratio else pg.tokens;
+        return if (part == .pooled) pg.tokens / pg.index_ratio else pg.tokens;
     }
 
     pub fn rowBytes(pg: *const Page, part: Part) usize {
@@ -71,9 +130,14 @@ pub const Page = struct {
 
     /// Where `part` of the page's `at_slot`-th full-attention layer starts inside a page.
     pub fn offset(pg: *const Page, at_slot: usize, part: Part) usize {
-        var at = at_slot * pg.layerBytes();
-        for (pg.part[0..@backingInt(part)]) |bytes| at += bytes;
-        return at;
+        if (at_slot >= pg.slots()) return 0;
+        const layer = if (at_slot < pg.count) pg.component_layers[pg.layers[at_slot]] else pg.component_layers[cfg.max_layers];
+        return switch (part) {
+            .key => layer.key.offset,
+            .value => layer.value.offset,
+            .index => layer.index.offset,
+            .pooled => layer.pooled.offset,
+        };
     }
 
     /// The page slot of physical layer `layer`, or null when it is not a full-attention layer.
@@ -98,11 +162,48 @@ pub const Page = struct {
         return positions / pg.tokens + @intFromBool(positions % pg.tokens != 0);
     }
 
+    pub fn pages(pg: *const Page, positions: u64) usize {
+        const page: u64 = pg.page_tokens;
+        return @intCast(positions / page + @intFromBool(positions % page != 0));
+    }
+
+    pub fn pooledRows(pg: *const Page, tokens: u64) u64 {
+        return tokens / pg.index_ratio;
+    }
+
+    pub fn location(pg: *const Page, layer_index: usize, component: Part, row: usize) !Location {
+        if (layer_index > cfg.max_layers or (layer_index == cfg.max_layers and pg.head == 0)) return error.Qwen4PagedLayer;
+        const layer = pg.component_layers[layer_index];
+        const segment = switch (component) {
+            .key => layer.key,
+            .value => layer.value,
+            .index => layer.index,
+            .pooled => layer.pooled,
+        };
+        if (!segment.present()) return error.Qwen4PagedComponent;
+        const page = row / segment.rows;
+        const in_page = row % segment.rows;
+        const offset_ = try std.math.add(usize, segment.offset, try std.math.mul(usize, in_page, segment.row_bytes));
+        return .{ .page = page, .offset = offset_, .bytes = segment.row_bytes };
+    }
+
+    pub fn poolLayout(pg: *const Page, fixed_bytes: u64, snap_bytes: u64, run_bytes: u64) @import("core").kv_pool.Layout {
+        return .{ .fixed_bytes = fixed_bytes, .token_bytes = pg.token_bytes, .page_tokens = pg.page_tokens, .snap_bytes = snap_bytes, .run_bytes = run_bytes };
+    }
+
     /// Whole pages `bytes` take as one run, as core kv_groups.state rounds a stream's run_bytes.
     pub fn runFor(pg: *const Page, bytes: usize) usize {
         return bytes / pg.pageBytes() + @intFromBool(bytes % pg.pageBytes() != 0);
     }
 };
+
+fn append(end: *usize, rows: usize, row_bytes: usize) !Segment {
+    const aligned = (try std.math.add(usize, end.*, 15)) & ~@as(usize, 15);
+    const bytes = try std.math.mul(usize, rows, row_bytes);
+    const segment = Segment{ .offset = aligned, .row_bytes = row_bytes, .rows = rows };
+    end.* = try std.math.add(usize, aligned, bytes);
+    return segment;
+}
 
 /// Writes the switch's refusal into `p` and returns the named error.
 fn refuse(p: *cfg.Problem, comptime fmt: []const u8, args: anytype) error{BadQwen4KvPages} {
@@ -129,117 +230,4 @@ pub fn parse(raw: ?[]const u8, c: *const cfg.Config, p: *cfg.Problem) !usize {
     if (n == 0) return 0;
     try checkTokens(c, n, p);
     return n;
-}
-
-/// Paths the paged kernels do not cover refuse the switch by name: Metal, Vulkan, --loops, HC cascade, other shapes.
-pub fn refusal(c: *const cfg.Config, backend: admission.Backend, o: admission.Options, p: *cfg.Problem) !void {
-    if (backend != .cuda) return refuse(p, "{s}: CUDA only; unset it on {s}", .{ switch_name, @tagName(backend) });
-    if (o.loops != null) return refuse(p, "{s}: not with --loops; unset one of them", .{switch_name});
-    if (o.hc_cascade != null) return refuse(p, "{s}: not with the HC cascade; unset one of them", .{switch_name});
-    if (c.index_heads != 4 or c.head_dim != 256 or c.index_dim != 128)
-        return refuse(p, "{s}: the paged kernels take 4 indexer heads of 128 and head_dim 256 (this model: {d}, {d}, {d})", .{ switch_name, c.index_heads, c.index_dim, c.head_dim });
-}
-
-/// Where a lane's (window + 2) frames live: per lane from open (A), or a pool-page run a live stream holds (B).
-pub const Frames = enum { lane, run };
-
-/// The MTP head's bytes, fixed before the pool is sized: the same at every budget. A head that cannot load refuses.
-pub const Head = struct {
-    /// 1: the head's attention KV is a page layer after the model's; 0: no head.
-    layers: u1 = 0,
-    weights: u64 = 0,
-    /// The head's own prompt-pass scratch past a window (mtp_drafter.zig), 0 when it uses the engine's.
-    scratch: u64 = 0,
-    /// Bytes a lane's head holds outside the pages (its last row and anything else not KV).
-    lane: u64 = 0,
-};
-
-/// What the paged load fixes before it reads the budget. Every field is a setting, never a function of free memory.
-pub const Policy = struct {
-    tokens: usize,
-    frames: Frames = .lane,
-    head: Head = .{},
-    /// True when --prompt-cache-gib is given: the default cache, room / 10, would vary with free memory.
-    cache_fixed: bool = false,
-};
-
-/// The paged plan: fixed lanes, the reserved plan's rows and scratch, and a pool of whole pages sized from the rest.
-pub const Paged = struct {
-    lanes: usize,
-    rows: usize,
-    scratch: usize,
-    /// One stream's recurrent, convolution and lexical frames: (window + 2) frames, as the reserved plan holds.
-    frames: usize,
-    frames_at: Frames,
-    last_logits: usize,
-    /// One lane's page table: a u32 for each page a full window and one more forward take.
-    table: usize,
-    auxiliary: usize,
-    ane: u64,
-    weights: u64,
-    head: Head,
-    /// Everything but the pool: auxiliary, ANE, weights, scratch, the head, then the lanes' own bytes.
-    fixed: u64,
-    page_tokens: usize,
-    page_bytes: usize,
-    /// KV pages one stream maps at most.
-    lane_pages: usize,
-    /// Consecutive pages one live stream's frames take under `.run`; 0 under `.lane`.
-    run_pages: usize,
-    /// The pool: the only part sized from the budget, capped at every lane's most pages.
-    pages: usize,
-    pool: u64,
-    device: u64,
-    embedding: @import("input_embedding.zig").Bytes = .{},
-
-    /// Pages a request promises at admission, as core kv_pool.Layout.need: its rows, one verify window and its run.
-    pub fn need(pl: *const Paged, prompt: usize, max_tokens: usize, window: usize) usize {
-        const rows = prompt + max_tokens + window;
-        return rows / pl.page_tokens + @intFromBool(rows % pl.page_tokens != 0) + pl.run_pages;
-    }
-};
-
-/// `o.budget`: room read once at load less cache and draw; the head is charged here, not from a second reading.
-pub fn plan(c: *const cfg.Config, backend: admission.Backend, weights: u64, o: admission.Options, policy: Policy, p: *cfg.Problem) !Paged {
-    try refusal(c, backend, o, p);
-    const tokens = policy.tokens;
-    if (!policy.cache_fixed) return refuse(p, "{s}: needs --prompt-cache-gib; the default cache follows free memory", .{switch_name});
-    const page = try Page.of(c, tokens, policy.head.layers, p);
-    // The reserved plan without a budget: its rows, scratch and auxiliaries never read the budget.
-    var unbounded = o;
-    unbounded.budget = std.math.maxInt(u64);
-    const base = try admission.Plan.make(c, backend, weights, unbounded, p);
-    const l = try state_layout.Layout.of(c, o.capacity);
-    const frames = try std.math.mul(usize, o.window + 2, l.state_bytes);
-    const lane_pages = page.pagesFor(try std.math.add(usize, o.capacity, o.window));
-    const table = try std.math.mul(usize, lane_pages, table_entry_bytes);
-    const own = if (policy.frames == .lane) frames else 0;
-    const each = try std.math.add(u64, try std.math.add(usize, own, try std.math.add(usize, base.last_logits, table)), policy.head.lane);
-    const lanes_bytes = try std.math.mul(u64, o.streams, each);
-    const head = try std.math.add(u64, policy.head.weights, policy.head.scratch);
-    var fixed: u64 = 0;
-    for ([_]u64{ base.auxiliary, base.ane, weights, base.scratch, head, lanes_bytes }) |bytes| fixed = try std.math.add(u64, fixed, bytes);
-    const admitted = try std.math.add(u64, fixed, if (o.shared_pool) o.embedding.pinned else 0);
-    const page_bytes = page.pageBytes();
-    const run_pages = if (policy.frames == .run) page.runFor(frames) else 0;
-    const stream = try std.math.add(usize, lane_pages, run_pages);
-    // At least one full-length stream must fit, or every request at the full context would wait forever.
-    const one = try std.math.mul(u64, stream, page_bytes);
-    if (admitted > o.budget or o.budget - admitted < one) {
-        const hint = std.fmt.bufPrint(&p.fit_hint, "{s}={d}: fixed {d} B and one full-context stream's {d} pages of {d} B exceed the budget {d} B", .{ switch_name, tokens, admitted, stream, page_bytes, o.budget }) catch p.fit_hint[0..];
-        p.fit_hint_len = hint.len;
-        return error.Qwen4PathDoesNotFit;
-    }
-    const most = try std.math.mul(usize, o.streams, stream);
-    const pages: usize = @intCast(@min((o.budget - admitted) / page_bytes, most, std.math.maxInt(u32)));
-    const pool = try std.math.mul(u64, pages, page_bytes);
-    return .{ .lanes = o.streams, .rows = base.rows, .scratch = base.scratch, .frames = frames, .frames_at = policy.frames, .last_logits = base.last_logits, .table = table, .auxiliary = base.auxiliary, .ane = base.ane, .weights = weights, .head = policy.head, .fixed = fixed, .page_tokens = tokens, .page_bytes = page_bytes, .lane_pages = lane_pages, .run_pages = run_pages, .pages = pages, .pool = pool, .device = try std.math.add(u64, fixed, pool), .embedding = o.embedding };
-}
-
-/// The plan a load takes: 0 page tokens (switch unset) is Plan.make's reserved plan, untouched. Nothing calls it yet.
-pub const Choice = union(enum) { reserved: admission.Plan, paged: Paged };
-
-pub fn choose(c: *const cfg.Config, backend: admission.Backend, weights: u64, o: admission.Options, policy: Policy, p: *cfg.Problem) !Choice {
-    if (policy.tokens == 0) return .{ .reserved = try admission.Plan.make(c, backend, weights, o, p) };
-    return .{ .paged = try plan(c, backend, weights, o, policy, p) };
 }

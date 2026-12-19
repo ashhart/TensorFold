@@ -115,7 +115,7 @@ const World = struct {
             var path: [longest / page]u32 = undefined;
             const n = m / page;
             const kept = w.store.keep(q, m, null, l.ids.items[0..n], path[0..n]);
-            for (path[0..kept.shared], 0..) |id, i| w.pool.share(&l, i, id);
+            for (path[0..kept.shared], 0..) |id, i| try w.pool.share(&l, i, id);
         }
         try w.streams.append(gpa, .{ .lease = l, .key = q.key });
         return plan.from;

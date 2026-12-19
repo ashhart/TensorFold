@@ -17,7 +17,7 @@ pub fn steps(b: *std.Build) void {
         .optimize = .ReleaseSafe,
         .link_libc = true,
         .imports = &.{
-            .{ .name = "qwen4", .module = @import("qwen4.zig").module(b, target, .ReleaseSafe, core) },
+            .{ .name = "qwen4", .module = @import("qwen4.zig").module(b, target, .ReleaseSafe, core, api) },
             .{ .name = "metal", .module = device },
         },
     });

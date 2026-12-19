@@ -3,8 +3,12 @@ const std = @import("std");
 const cfg = @import("config.zig");
 pub const Oracle = struct { schema: u32, oracle: []const u8, tokens: []const u32, logits: [][]f64, picks: []const u32, trace: std.json.Value };
 pub const config = @embedFile("fixtures/native-dense.json");
+pub const paged_config = @embedFile("fixtures/paged-dense.json");
+pub const paged_dense_qsa_config = @embedFile("fixtures/paged-dense-qsa.json");
 pub const metal_reference = @embedFile("fixtures/native-metal-binary64.json");
 pub const cuda_reference = @embedFile("fixtures/native-cuda-binary64.json");
+pub const paged_cuda_reference = @embedFile("fixtures/paged-cuda-binary64.json");
+pub const paged_node_reference = @embedFile("fixtures/paged-cuda-nodes.json");
 pub const legacy_reference = @embedFile("fixtures/native-binary64.json");
 pub const reference = cuda_reference;
 /// Host tests set this: `failures` drops the gate's PASS receipts, `nothing` also a planted fault's FAIL lines.
@@ -14,6 +18,9 @@ pub const Fixture = struct {
     a: std.mem.Allocator,
     io: std.Io,
     pub fn open(a: std.mem.Allocator, io: std.Io) !Fixture {
+        return openWithConfig(a, io, config);
+    }
+    pub fn openWithConfig(a: std.mem.Allocator, io: std.Io, config_text: []const u8) !Fixture {
         const path = try std.fmt.allocPrint(a, ".qwen4-device-{d}", .{std.Io.Clock.real.now(io).toNanoseconds()});
         errdefer a.free(path);
         try std.Io.Dir.cwd().createDir(io, path, .default_dir);
@@ -21,11 +28,11 @@ pub const Fixture = struct {
         var dir = try std.Io.Dir.cwd().openDir(io, path, .{});
         defer dir.close(io);
         var problem: cfg.Problem = .{};
-        var c = try cfg.parse(a, config, &problem);
+        var c = try cfg.parse(a, config_text, &problem);
         defer c.deinit();
         var arena: std.heap.ArenaAllocator = .init(a);
         defer arena.deinit();
-        try dir.writeFile(io, .{ .sub_path = "config.json", .data = config });
+        try dir.writeFile(io, .{ .sub_path = "config.json", .data = config_text });
         try @import("reader_fixture.zig").writeDir(dir, io, arena.allocator(), &c, false, true, false);
         return .{ .path = path, .a = a, .io = io };
     }

@@ -46,9 +46,11 @@ pub fn stage(comptime C: type, g: anytype, a: std.mem.Allocator, weights: anytyp
     const staging = &g.ple_staging;
     const plan = try staging.plan(stride);
     if (comptime @hasField(@TypeOf(g.*), "decode_graph")) {
-        if (g.decode_graph) |*dg| if (dg.active and tokens.len <= @import("cuda_decode_graph.zig").max_rows and offset == 0) {
-            return g.backend.copy(embedding.buffer, to, dg.d_ple, 0, bytes);
-        };
+        if (comptime @FieldType(@TypeOf(g.*), "decode_graph") != void) {
+            if (g.decode_graph) |*dg| if (dg.active and tokens.len <= @import("cuda_decode_graph.zig").max_rows and offset == 0) {
+                return g.backend.copy(embedding.buffer, to, dg.d_ple, 0, bytes);
+            };
+        }
     }
     const heads = (c.ngram - 1) * c.ngram_heads;
     const width = c.ple_dim / heads;

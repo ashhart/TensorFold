@@ -45,8 +45,12 @@ pub fn answer(a: *Ask, s: *pc.Store) void {
 }
 
 pub fn answerShared(a: *Ask, s: *radix.Store) void {
+    answerSharedKey(a, s, a.prompt, a.salt);
+}
+
+pub fn answerSharedKey(a: *Ask, s: *radix.Store, key: []const u32, salt: ?u64) void {
     a.failed = null;
-    const out = s.forgetPrefix(a.prompt, a.salt) catch |err| {
+    const out = s.forgetPrefix(key, salt) catch |err| {
         a.failed = err;
         return;
     };

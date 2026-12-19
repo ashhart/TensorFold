@@ -32,7 +32,7 @@ pub fn chunk(b: anytype, ops: anytype, s: *Stream, at: usize, next: *usize) !usi
     const end = at + rows;
     flight.advanced(s, end, rows);
     if (s.reuse.hook) |hk| if (std.mem.indexOfScalar(u32, s.reuse.marks, @intCast(end)) != null) hk.at(hk.ptr, s, @intCast(end));
-    ops.mark(s, end);
+    try ops.mark(s, end);
     return end;
 }
 

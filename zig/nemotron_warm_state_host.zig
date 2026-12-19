@@ -160,7 +160,7 @@ const Ops = struct {
         return &.{};
     }
     pub fn landed(_: Ops, _: *lanes.Stream, _: usize) !void {}
-    pub fn mark(_: Ops, _: *lanes.Stream, _: usize) void {}
+    pub fn mark(_: Ops, _: *lanes.Stream, _: usize) !void {}
     pub fn end(_: Ops, _: *lanes.Stream, _: bool) void {}
     pub fn open(o: Ops, s: *lanes.Stream) !usize {
         try flight.checkpoint(s);

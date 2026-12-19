@@ -61,9 +61,16 @@ pub const Pass = struct {
     }
 
     /// At one of the store's marks the store takes the pages it lacks and the state; pages it held replace the lane's.
-    pub fn mark(p: *Pass, b: *Metal, s: *lanes.Stream, c: *st.Cache, at: usize) void {
+    pub fn mark(p: *Pass, b: *Metal, s: *lanes.Stream, c: *st.Cache, at: usize) !void {
+        return p.markWith(b, s, c, at, keep);
+    }
+
+    fn markWith(p: *Pass, b: anytype, s: *lanes.Stream, c: anytype, at: usize, keepFn: anytype) !void {
         if (!p.on or std.mem.indexOfScalar(u32, p.marks, @intCast(at)) == null) return;
-        p.keep(b, s, c, at) catch |e| std.log.warn("nemotron: prompt pages not kept: {s}", .{@errorName(e)});
+        keepFn(p, b, s, c, at) catch |e| {
+            if (e == error.PoolQuarantined) return e;
+            std.log.warn("nemotron: prompt pages not kept: {s}", .{@errorName(e)});
+        };
     }
 
     /// The store's keep of `s`'s rows to `at`: its question carries the request's starts (the one call site).
@@ -82,7 +89,7 @@ pub const Pass = struct {
         if (shared == n) p.kept += 1;
         if (std.mem.eql(u32, mine[0..shared], path[0..shared])) return;
         try b.drain(); // the chunk in flight writes the lane's pages: none goes back while it may
-        for (path[0..shared], mine[0..shared], 0..) |id, own, i| if (id != own) pg.lease.pages.share(pg.lease.lane, i, id);
+        for (path[0..shared], mine[0..shared], 0..) |id, own, i| if (id != own) try pg.lease.pages.share(pg.lease.lane, i, id);
     }
 
     /// The pass's line, and the plan's memory back.
@@ -95,3 +102,18 @@ pub const Pass = struct {
         p.* = .{};
     }
 };
+
+test "a quarantined prompt-page share leaves cleanup to the lane host" {
+    const a = std.testing.allocator;
+    var stream = try lanes.Stream.init(a, .{ .id = "quarantined-page-share", .prompt = &.{ 1, 2 }, .max_new = 1 });
+    defer stream.deinit(a);
+    const Fault = struct {
+        fn keep(_: *Pass, _: void, _: *lanes.Stream, _: void, _: usize) !void {
+            return error.PoolQuarantined;
+        }
+    };
+    var pass: Pass = .{ .on = true, .marks = &.{1} };
+    try pass.markWith({}, &stream, {}, 2, Fault.keep);
+    try std.testing.expectError(error.PoolQuarantined, pass.markWith({}, &stream, {}, 1, Fault.keep));
+    try std.testing.expect(!stream.finished);
+}

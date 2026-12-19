@@ -2,6 +2,7 @@
 const std = @import("std");
 const t = std.testing;
 const a = t.allocator;
+const flashnext_sources = @import("flashnext_sources");
 const gdn = @import("src/families/qwen4/cuda_gdn.zig");
 const ple = @import("src/families/qwen4/cuda_ple.zig");
 const prompt = @import("src/families/qwen4/cuda_prompt_state.zig");
@@ -12,9 +13,9 @@ const cases = [_]usize{ 1, 2, 3, 8, 9, 10, 15, 16, 17, 63, 64, 65, 127, 128, 129
 test "prompt recurrence retains the entire production loop and has exactly one post-loop state store" {
     const source = try prompt.cuda(a);
     defer a.free(source);
-    const base = try @import("src/families/flashnext/hybrid_sources.zig").Gdn.cuda(a, @embedFile("kernels/cuda/flashnext_gdn.cu"));
+    const base = try flashnext_sources.hybrid.Gdn.cuda(a, @embedFile("kernels/cuda/flashnext_gdn.cu"));
     defer a.free(base);
-    const edit = @import("src/families/flashnext/geometry_source.zig");
+    const edit = flashnext_sources.geometry;
     const loop = "for (int r = 0; r < rows; ++r)";
     const original = try edit.function(base, loop);
     const fallback = try edit.function(source, "qwen4_gdn_prompt(");
