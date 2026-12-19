@@ -280,14 +280,12 @@ kernel void nc_dsa_ix_topk(device const float* scores [[buffer(0)]],
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
 
-  const float inv0 = (l0 > 0.0f) ? (1.0f / l0) : 0.0f;
-  const float inv1 = (l1 > 0.0f) ? (1.0f / l1) : 0.0f;
   device bfloat* y0 = out + ulong(r) * (a.n_heads * HEAD_DIM) + h0 * HEAD_DIM + lane * 8;
   device bfloat* y1 = out + ulong(r) * (a.n_heads * HEAD_DIM) + h1 * HEAD_DIM + lane * 8;
   #pragma clang loop unroll(full)
   for (int i = 0; i < 8; ++i) {
-    y0[i] = bfloat(acc0[i] * inv0);
-    y1[i] = bfloat(acc1[i] * inv1);
+    y0[i] = bfloat(l0 > 0.0f ? (acc0[i] / l0) : 0.0f);
+    y1[i] = bfloat(l1 > 0.0f ? (acc1[i] / l1) : 0.0f);
   }
 }
 
@@ -327,9 +325,9 @@ kernel void nc_dsa_ix_topk(device const float* scores [[buffer(0)]],
   float m0 = -INFINITY, l0 = 0.0f;
   float m1 = -INFINITY, l1 = 0.0f;
 
-  const uint chunk = (n_keys + a.splits - 1) / a.splits;
+  const uint chunk = sparse ? ((n_keys + a.splits - 1) / a.splits) : 128u;
   const uint k_beg = split * chunk;
-  const uint k_end = min(n_keys, k_beg + chunk);
+  const uint k_end = (!sparse && split + 1u == a.splits) ? n_keys : min(n_keys, k_beg + chunk);
   const ulong slot_base = ulong(mr.slot) * a.slot_keys;
   device const uint* idx_row = topk_idx + ulong(r) * a.topk;
 

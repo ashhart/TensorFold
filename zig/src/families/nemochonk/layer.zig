@@ -223,8 +223,8 @@ pub fn runDsa(
     const stride = if (has_ix) c.dsaQkvIxDim() else qkv_dim;
     const q_dim = c.dsaOutDim();
     const active_len = max_pos + 1;
-    const splits: u32 = if (rows >= 64 or active_len <= 64) 1 else if (active_len <= 256) 4 else 16;
     const sparse_active = use_sparse and active_len > c.dsa_topk;
+    const splits: u32 = if (rows >= 64) 1 else if (sparse_active) 16 else if (active_len <= 128) 1 else @min(@as(u32, 16), (active_len + 127) / 128);
     const dsa_args = kernels.DsaArgs{
         .rows = rows,
         .slot_keys = x.st.limits.max_ctx,

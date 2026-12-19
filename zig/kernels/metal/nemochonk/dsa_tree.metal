@@ -86,33 +86,55 @@ struct DsaTreeArgs {
     threadgroup_barrier(mem_flags::mem_threadgroup);
   };
 
-  // 1. Committed prefix exact BF16 KV slice for this split.
+  // 1. Committed prefix + live tree ancestors in fixed 128-key blocks (aligned with nc_dsa_mqa_attend).
   const bool sparse = (a.use_sparse != 0u && a.prefix_len > a.topk);
-  const uint n_pref = sparse ? a.topk : a.prefix_len;
-  const uint chunk = (n_pref + a.splits - 1u) / a.splits;
-  const uint k_beg = split * chunk;
-  const uint k_end = min(n_pref, k_beg + chunk);
   const ulong slot_base = ulong(a.slot) * a.slot_keys;
   device const uint* idx_row = topk_idx + ulong(r) * a.topk;
+  const ulong mask = anc_mask[r];
+  const uint total_tree = a.q_off + a.rows;
 
-  for (uint idx = k_beg; idx < k_end; ++idx) {
-    const uint key_pos = sparse ? idx_row[idx] : idx;
-    device const bfloat* kvp = kv_cache + (slot_base + key_pos) * DSA_BF16_KV_ELEMS;
-    sk[t] = float(kvp[t]);
-    sv[t] = float(kvp[256u + t]);
-    attend_one();
-  }
-
-  // 2. Live tree ancestors (handled cleanly on split == 0 using u64 ancestor bitmask!).
-  if (split == 0u) {
-    const ulong mask = anc_mask[r];
-    const uint total_tree = a.q_off + a.rows;
+  if (!sparse) {
+    const uint k_beg = split * 128u;
+    const uint blk_hi = (split + 1u == a.splits) ? 0xFFFFFFFFu : (k_beg + 128u);
+    const uint k_end = min(a.prefix_len, blk_hi);
+    for (uint idx = k_beg; idx < k_end; ++idx) {
+      device const bfloat* kvp = kv_cache + (slot_base + idx) * DSA_BF16_KV_ELEMS;
+      sk[t] = float(kvp[t]);
+      sv[t] = float(kvp[256u + t]);
+      attend_one();
+    }
+    uint anc_pos = a.prefix_len;
     for (uint j = 0u; j < total_tree; ++j) {
       if (((mask >> j) & 1ul) != 0ul) {
-        device const bfloat* kvp = qkv + ulong(j) * a.qkv_stride + a.n_heads * DSA_HEAD_DIM;
-        sk[t] = float(kvp[t]);
-        sv[t] = float(kvp[256u + t]);
-        attend_one();
+        if (anc_pos >= k_beg && anc_pos < blk_hi) {
+          device const bfloat* kvp = qkv + ulong(j) * a.qkv_stride + a.n_heads * DSA_HEAD_DIM;
+          sk[t] = float(kvp[t]);
+          sv[t] = float(kvp[256u + t]);
+          attend_one();
+        }
+        ++anc_pos;
+      }
+    }
+  } else {
+    const uint n_pref = a.topk;
+    const uint chunk = (n_pref + a.splits - 1u) / a.splits;
+    const uint k_beg = split * chunk;
+    const uint k_end = min(n_pref, k_beg + chunk);
+    for (uint idx = k_beg; idx < k_end; ++idx) {
+      const uint key_pos = idx_row[idx];
+      device const bfloat* kvp = kv_cache + (slot_base + key_pos) * DSA_BF16_KV_ELEMS;
+      sk[t] = float(kvp[t]);
+      sv[t] = float(kvp[256u + t]);
+      attend_one();
+    }
+    if (split == 0u) {
+      for (uint j = 0u; j < total_tree; ++j) {
+        if (((mask >> j) & 1ul) != 0ul) {
+          device const bfloat* kvp = qkv + ulong(j) * a.qkv_stride + a.n_heads * DSA_HEAD_DIM;
+          sk[t] = float(kvp[t]);
+          sv[t] = float(kvp[256u + t]);
+          attend_one();
+        }
       }
     }
   }
