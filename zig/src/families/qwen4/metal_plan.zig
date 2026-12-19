@@ -87,7 +87,8 @@ pub fn fit(c: *const cfg.Config, i: Inventory, o: Options, available: u64, p: *c
             continue;
         }
         const all_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 16 };
-        const wide_prefill = o.metal4 and i.exl3 and !i.tfp6;
+        const tfp6_override = o.metal4 and i.tfp6 and o.tfp6_prefill_rows > 0;
+        const wide_prefill = o.metal4 and (i.exl3 or (i.tfp6 and !tfp6_override));
         const pw_start: usize = if (!wide_prefill)
             6
         else if (available >= @as(u64, 64) << 30)
@@ -100,7 +101,7 @@ pub fn fit(c: *const cfg.Config, i: Inventory, o: Options, available: u64, p: *c
             6;
         const tfp6_pw = [_]usize{ o.tfp6_prefill_rows, 16 };
         // pre-M5 Metal keeps every prompt pass at the 16-row state window (975-M1)
-        const tfp6_wide = !wide_prefill and o.metal4 and i.tfp6 and o.tfp6_prefill_rows > 0;
+        const tfp6_wide = tfp6_override;
         for (if (tfp6_wide) tfp6_pw[0..] else all_pw[pw_start..]) |pw| {
             const o_pw: admission.Options = .{ .capacity = capacity, .window = 16, .prefill_window = pw, .streams = streams, .budget = available - cache - draw, .embedding = i.embedding };
             const plan = admission.Plan.make(c, .metal, try i.at(c, try admission.maxBatchRows(o_pw)), o_pw, p) catch |err| {
