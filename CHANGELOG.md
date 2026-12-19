@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan(qwen3.5): raise context ceiling to 8192 keys with STREAM_GLOBAL decode and byte-identical tiled SDPA prefill/decode (#10612, carries #3640, fixes #3846, thanks @joshuaswarren)
+
 - h3(cuda): guard empty Vision uploads and skip h3p_splice launch when image pad count is zero (#10598)
 
 - dsv41(metal): enable compensated-TwoSum EXL3 fast decode by default with SIMD fallback, 1,200-cell qualification suite, and `TF_EXL3_FAST_DECODE=0` opt-out (#10537, carries #10193, thanks @EugeneClaw)
