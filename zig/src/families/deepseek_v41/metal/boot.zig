@@ -3,6 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const host = @import("dsv41");
 const pipelines = @import("pipelines.zig");
+const Mode = pipelines.Mode;
 const model_weights = @import("model_weights.zig");
 const dspark = @import("dspark.zig");
 const rope = @import("rope.zig");
@@ -130,7 +131,7 @@ pub const Boot = struct {
         const exl3_fast_on = try environment.read(bool, "TF_EXL3_FAST", true);
         const exl3_moe128 = try environment.read(?bool, "TF_EXL3_FAST_MOE128", null);
         const row_split_k = try environment.read(u32, "TF_EXL3_ROW_SPLIT_K", 0);
-        const prefill_tensorops = try environment.read(bool, "TF_EXL3_PREFILL_TENSOROPS", false);
+        const prefill_tensorops: Mode = @fromBackingInt(@intCast(try environment.read(u8, "TF_EXL3_PREFILL_TENSOROPS", 0)));
         const exl3_reglean = try environment.read(bool, "TF_DSV41_EXL3_REGLEAN", false);
         const fast_decode_on = try environment.read(bool, "TF_EXL3_FAST_DECODE", true);
         b.p = try pipelines.Pipelines.loadWith(a, b.device, c, .{ .exl3_fast = exl3_fast_on, .exl3_moe128 = exl3_moe128, .split_k = row_split_k, .prefill_tensorops = prefill_tensorops, .exl3_reglean = exl3_reglean, .fast_decode = fast_decode_on });

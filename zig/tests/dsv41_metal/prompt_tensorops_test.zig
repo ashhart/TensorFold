@@ -195,7 +195,7 @@ test "paired tiny EXL3 prompts match with TensorOps prefill off and on, with zer
     try testing.expect(device.tensorUnits());
     const off_x3 = if (f.r.p.x3) |*q| q else return error.Exl3PipelinesMissing;
     try testing.expect(off_x3.tensorops_moe == null);
-    var on = try pkg.pipelines.Pipelines.loadWith(a, device, &f.r.c, .{ .prefill_tensorops = true });
+    var on = try pkg.pipelines.Pipelines.loadWith(a, device, &f.r.c, .{ .prefill_tensorops = .turbo });
     defer on.deinit();
     const on_x3 = if (on.x3) |*q| q else return error.Exl3PipelinesMissing;
     try testing.expect(on_x3.tensorops_moe != null);
