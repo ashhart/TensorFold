@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA (`sm_110`): add opt-in Thor sparse block-union pre-pass (`TF_THOR_UNION`) with fail-closed union overflow rejection (#10516, carries #10358, thanks @mcclanahanaman)
+
 - core(prefix_tree_cow): add tenant-isolated copy-on-write prefix KV page tree and content-addressed block dedup (#10562)
 
 - core(pack_integrity): local Ed25519 release attestation and recipe pack-pin verifier (#10561)
