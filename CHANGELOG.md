@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- inkling2(cuda): add bit-exact 1-warp/CTA decode convolution kernel with hoisted tap weights (tf_ink2_conv_v2) (#10559, carries #7718, thanks @lotar)
+
 - metal(lbf11): add shared bit-exact lossless LBF11 BF16 packing and GEMV library (#10611)
 
 - core: harden picture, tokenizer, and template parsers against panics and DoS (#10602)
