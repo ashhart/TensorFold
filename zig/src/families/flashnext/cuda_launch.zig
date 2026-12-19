@@ -338,7 +338,6 @@ pub const Tri = struct {
     pub fn hcUpmixUp(t: Tri, act: u64, xs: u64, weight: u64, scales: u64, biases: u64, normed: u64, mixed: u64, xs_mixed: u64, up: u64, rows: usize, n: usize, k: usize, dims: usize, streams: usize) !void {
         return (t.glue("_qmm_upmix") orelse return error.TrainingOnCapturedGlue).hcUpmixUp(t.s, act, xs, weight, scales, biases, normed, mixed, xs_mixed, up, rows, n, k, dims, streams);
     }
-
     /// Prompt rows' attention, chunks merged in the program, ours only.
     pub fn attnFused(t: Tri, q: u64, kc: u64, vc: u64, pos: u64, out: u64, ids: u64, nk: u64, sparse: u64, rows: usize, h: Heads, pg: Pg) !void {
         return (t.glue("_chunks") orelse return error.NoGlue).attnFused(t.s, q, kc, vc, pos, out, ids, nk, sparse, rows, h, pg);
@@ -347,7 +346,6 @@ pub const Tri = struct {
     pub fn attnFusedG8Union4(t: Tri, q: u64, kc: u64, vc: u64, pos: u64, out: u64, ids: u64, nk: u64, sparse: u64, gate: glue_.attn_union.Gate, rows: usize, h: Heads, pg: Pg) !void {
         return (t.glue("_chunks") orelse return error.NoGlue).attnFusedG8Union4(t.s, q, kc, vc, pos, out, ids, nk, sparse, gate, rows, h, pg);
     }
-
     /// Whether every launch that reads or writes the caches is ours, so a stream's caches may be paged.
     pub fn pagesOwned(t: Tri) bool {
         return t.glue("_attn_prep") != null and t.glue("_pool") != null and t.glue("_scores") != null and t.glue("_chunks") != null;
