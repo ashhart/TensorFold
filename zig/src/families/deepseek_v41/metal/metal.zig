@@ -80,6 +80,7 @@ test {
     _ = prompt_scratch;
     _ = dspark;
     _ = dspark_plan;
+    _ = rope;
     _ = pass;
     _ = tree;
     _ = vision;
