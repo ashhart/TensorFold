@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next HIP: keep `gfx11` BF16 WMMA small-row indexer wave-uniform without scratch spills and quiesce paged KV map batches before async clears (Refs #10364, thanks @ossumpossum)
+
 - feat(engines/vulkan_tf): add Linux POSIX_FADV_DONTNEED shard eviction, validated Mistral 5 Tekken v15, tool calls, and opt-in loop guard (#10601)
 
 - qwen4(metal): add isolated FITQ 1.0 contract validator, folder reader, unified-memory planner, buffer packer, and FP32/BF16 oracle (#10570)
