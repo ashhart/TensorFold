@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(mtp): keep unpriced host-sync MTP in lone rounds when --mtp-drafts sets an explicit depth (#10490)
+
 - qwen4(metal4): add bit-exact 2.5 bpw mul1 EXL3 NAX kernels, vectorized decode GEMV, and contracts (#10499, carries #10416, thanks @cantkow)
 
 - core,server: add memory pressure governor with dynamic chunk shrink and bounded HTTP 429 admission (#10082)
