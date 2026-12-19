@@ -165,7 +165,11 @@ pub const Tekken = struct {
         return parse(gpa, raw);
     }
 
+    const max_tokens: u32 = 1 << 24;
+
     pub fn parse(gpa: Allocator, raw: []const u8) !Tekken {
+        const depth = @import("json_depth.zig");
+        if (depth.deeperThan(raw, depth.max_depth)) return error.InvalidTekken;
         var arena = std.heap.ArenaAllocator.init(gpa);
         errdefer arena.deinit();
         const a = arena.allocator();
@@ -240,7 +244,7 @@ pub const Tekken = struct {
                 }
             } else if (std.mem.eql(u8, key, "vocab")) {
                 if (try scanner.next() != .array_begin) return error.InvalidTekken;
-                try vocab_list.ensureTotalCapacity(gpa, 261144);
+                try vocab_list.ensureTotalCapacity(gpa, @min(@as(usize, 261144), raw.len / 16 + 16));
                 while (true) {
                     const peek = try scanner.peekNextTokenType();
                     if (peek == .array_end) {
@@ -258,8 +262,12 @@ pub const Tekken = struct {
                             const v = try scanner.next();
                             if (v == .number) rank = try std.fmt.parseInt(u32, v.number, 10);
                         } else if (std.mem.eql(u8, vk.string, "token_bytes")) {
-                            const v = try scanner.next();
-                            if (v == .string) b64 = v.string;
+                            const v = try scanner.nextAlloc(a, .alloc_if_needed);
+                            b64 = switch (v) {
+                                .string => |s| s,
+                                .allocated_string => |s| s,
+                                else => return error.InvalidTekken,
+                            };
                         } else {
                             try scanner.skipValue();
                         }
@@ -274,7 +282,10 @@ pub const Tekken = struct {
             }
         }
 
-        const n_vocab = if (vocab_size > num_special) vocab_size - num_special else @as(u32, @intCast(vocab_list.items.len));
+        if (num_special > max_tokens or vocab_size > max_tokens or vocab_list.items.len > max_tokens) return error.InvalidTekken;
+        const n_vocab: u32 = if (vocab_size > num_special) vocab_size - num_special else @intCast(vocab_list.items.len);
+        const total_vocab = std.math.add(u32, num_special, n_vocab) catch return error.InvalidTekken;
+        if (total_vocab > max_tokens) return error.InvalidTekken;
         const vocab_bytes = try a.alloc([]const u8, n_vocab);
         @memset(vocab_bytes, "");
         var ranks: std.StringHashMapUnmanaged(u32) = .empty;
@@ -282,7 +293,7 @@ pub const Tekken = struct {
         for (vocab_list.items) |it| {
             if (it.rank < n_vocab) {
                 vocab_bytes[it.rank] = it.bytes;
-                ranks.putAssumeCapacity(it.bytes, it.rank);
+                try ranks.put(a, it.bytes, it.rank);
             }
         }
 
@@ -371,17 +382,11 @@ pub const Tekken = struct {
             try out.append(a, t.num_special + piece[0]);
             return;
         }
-        // Standard Tiktoken/Tekken byte-pair merge loop (piece lengths are short, stack-first).
+        if (piece.len > 64) return t.bpeMergeHeap(a, piece, out);
+        // Short words stay stack-only; pieces past 64 bytes use bpeMergeHeap to avoid O(N^2) shifts.
         const Part = struct { start: usize, rank: u32 };
-        var stack_parts: [128]Part = undefined;
-        var heap_parts: ?[]Part = null;
-        defer if (heap_parts) |hp| a.free(hp);
-        const parts = if (piece.len + 1 <= stack_parts.len)
-            stack_parts[0 .. piece.len + 1]
-        else blk: {
-            heap_parts = try a.alloc(Part, piece.len + 1);
-            break :blk heap_parts.?;
-        };
+        var stack_parts: [65]Part = undefined;
+        const parts = stack_parts[0 .. piece.len + 1];
 
         const INF: u32 = std.math.maxInt(u32);
         var n: usize = piece.len;
@@ -423,6 +428,43 @@ pub const Tekken = struct {
 
         for (0..n) |i| {
             const seg = piece[parts[i].start..parts[i + 1].start];
+            const r = t.ranks.get(seg) orelse seg[0];
+            try out.append(a, t.num_special + r);
+        }
+    }
+
+    fn bpeMergeHeap(t: *const Tekken, a: Allocator, piece: []const u8, out: *std.ArrayList(u32)) Allocator.Error!void {
+        const Node = struct { end: usize, prev: usize, next: usize, alive: bool = true };
+        const Cand = struct { rank: u32, left: usize, right: usize, end: usize };
+        const Cmp = struct {
+            fn order(_: void, x: Cand, y: Cand) std.math.Order {
+                return if (x.rank != y.rank) std.math.order(x.rank, y.rank) else std.math.order(x.left, y.left);
+            }
+        };
+        const none = std.math.maxInt(usize);
+        const nodes = try a.alloc(Node, piece.len);
+        defer a.free(nodes);
+        for (nodes, 0..) |*nd, i| nd.* = .{ .end = i + 1, .prev = if (i == 0) none else i - 1, .next = if (i + 1 < piece.len) i + 1 else none };
+        var queue: std.PriorityQueue(Cand, void, Cmp.order) = .empty;
+        defer queue.deinit(a);
+        for (0..piece.len - 1) |i| if (t.ranks.get(piece[i .. i + 2])) |r| try queue.push(a, .{ .rank = r, .left = i, .right = i + 1, .end = i + 2 });
+        while (queue.pop()) |top| {
+            if (!nodes[top.left].alive or nodes[top.left].next != top.right or nodes[top.right].end != top.end) continue;
+            const next_idx = nodes[top.right].next;
+            nodes[top.left].end = top.end;
+            nodes[top.left].next = next_idx;
+            nodes[top.right].alive = false;
+            if (next_idx != none) nodes[next_idx].prev = top.left;
+            const prev_idx = nodes[top.left].prev;
+            if (prev_idx != none) if (t.ranks.get(piece[prev_idx..top.end])) |r| try queue.push(a, .{ .rank = r, .left = prev_idx, .right = top.left, .end = top.end });
+            if (next_idx != none) {
+                const merged_end = nodes[next_idx].end;
+                if (t.ranks.get(piece[top.left..merged_end])) |r| try queue.push(a, .{ .rank = r, .left = top.left, .right = next_idx, .end = merged_end });
+            }
+        }
+        var cur: usize = 0;
+        while (cur != none) : (cur = nodes[cur].next) {
+            const seg = piece[cur..nodes[cur].end];
             const r = t.ranks.get(seg) orelse seg[0];
             try out.append(a, t.num_special + r);
         }

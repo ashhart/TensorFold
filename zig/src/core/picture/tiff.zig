@@ -43,56 +43,59 @@ pub fn decodeWithLimits(a: Allocator, bytes: []const u8, limits: picture.Limits)
     const n = try rd16(bytes, ifd, little);
     const dir_bytes = std.math.mul(usize, n, 12) catch return error.Invalid;
     if (bytes.len - ifd - 2 < dir_bytes) return error.Invalid;
-    var entries: [96]Entry = undefined;
-    const m = @min(@as(usize, n), entries.len);
-    for (0..m) |i| {
-        const p = ifd + 2 + i * 12;
-        entries[i] = .{ .tag = try rd16(bytes, p, little), .typ = try rd16(bytes, p + 2, little), .count = try rd32(bytes, p + 4, little), .field = p + 8 };
-    }
     var width: u32 = 0;
     var height: u32 = 0;
     var spp: u32 = 1;
     var compression: u32 = 1;
     var photo: u32 = 2;
     var planar: u32 = 1;
-    var rows_per_strip: u32 = 0;
     var orientation: u32 = 1;
     var extra_samples: u32 = 2;
-    for (entries[0..m]) |e| switch (e.tag) {
-        256 => width = try valueAt(a, bytes, e, 0, little),
-        257 => height = try valueAt(a, bytes, e, 0, little),
-        274 => orientation = try valueAt(a, bytes, e, 0, little),
-        277 => spp = try valueAt(a, bytes, e, 0, little),
-        259 => compression = try valueAt(a, bytes, e, 0, little),
-        262 => photo = try valueAt(a, bytes, e, 0, little),
-        284 => planar = try valueAt(a, bytes, e, 0, little),
-        278 => rows_per_strip = try valueAt(a, bytes, e, 0, little),
-        338 => extra_samples = try valueAt(a, bytes, e, 0, little),
-        else => {},
-    };
+    var bps_e: ?Entry = null;
+    var offs_e: ?Entry = null;
+    var cnts_e: ?Entry = null;
+    for (0..n) |i| {
+        const p = ifd + 2 + i * 12;
+        const e: Entry = .{ .tag = try rd16(bytes, p, little), .typ = try rd16(bytes, p + 2, little), .count = try rd32(bytes, p + 4, little), .field = p + 8 };
+        switch (e.tag) {
+            256 => width = try valueAt(a, bytes, e, 0, little),
+            257 => height = try valueAt(a, bytes, e, 0, little),
+            258 => bps_e = e,
+            259 => compression = try valueAt(a, bytes, e, 0, little),
+            262 => photo = try valueAt(a, bytes, e, 0, little),
+            273 => offs_e = e,
+            274 => orientation = try valueAt(a, bytes, e, 0, little),
+            277 => spp = try valueAt(a, bytes, e, 0, little),
+            278 => _ = try valueAt(a, bytes, e, 0, little),
+            279 => cnts_e = e,
+            284 => planar = try valueAt(a, bytes, e, 0, little),
+            338 => extra_samples = try valueAt(a, bytes, e, 0, little),
+            else => {},
+        }
+    }
     if (width == 0 or height == 0) return error.Invalid;
     try limits.fits(width, height);
     if (compression != 1 or planar != 1) return error.Invalid;
     if (spp != 1 and spp != 3 and spp != 4) return error.Invalid;
     // BitsPerSample: every sample must be 8-bit.
-    if (findTag(entries[0..m], 258)) |e| {
+    if (bps_e) |e| {
         if (e.count != spp) return error.Invalid;
         for (0..e.count) |i| {
             if (try valueAt(a, bytes, e, i, little) != 8) return error.Invalid;
         }
     }
     if (photo != 2 and !(photo <= 1 and spp == 1)) return error.Invalid;
-    const offs_e = findTag(entries[0..m], 273) orelse return error.Invalid;
-    const cnts_e = findTag(entries[0..m], 279) orelse return error.Invalid;
-    if (offs_e.count == 0 or offs_e.count != cnts_e.count) return error.Invalid;
-    const strips = offs_e.count;
+    const strip_offs = offs_e orelse return error.Invalid;
+    const strip_cnts = cnts_e orelse return error.Invalid;
+    if (strip_offs.count == 0 or strip_offs.count != strip_cnts.count) return error.Invalid;
+    const strips = strip_offs.count;
     const want = @as(usize, width) * height * spp;
     const raw = try a.alloc(u8, want);
     errdefer a.free(raw);
     var made: usize = 0;
     for (0..strips) |i| {
-        const off = try valueAt(a, bytes, offs_e, i, little);
-        const cnt = try valueAt(a, bytes, cnts_e, i, little);
+        const off = try valueAt(a, bytes, strip_offs, i, little);
+        const cnt = try valueAt(a, bytes, strip_cnts, i, little);
         if (off > bytes.len or cnt > bytes.len - off) return error.Invalid;
         const take = @min(@as(usize, cnt), want - made);
         @memcpy(raw[made .. made + take], bytes[off .. off + take]);
@@ -121,11 +124,6 @@ pub fn decodeWithLimits(a: Allocator, bytes: []const u8, limits: picture.Limits)
         }
     }
     return .{ .width = width, .height = height, .channels = spp, .data = raw, .orientation = orientation };
-}
-
-fn findTag(entries: []const Entry, tag: u16) ?Entry {
-    for (entries) |e| if (e.tag == tag) return e;
-    return null;
 }
 
 test "TIFF rejects zero-count and overflowing IFD tags fail-closed" {
@@ -263,4 +261,56 @@ test "TIFF Orientation tag 274 passes through and transposes rotated pixels" {
         try std.testing.expectEqual(@as(usize, 3), rgb.height);
         try std.testing.expectEqualSlices(u8, &want, rgb.pixels);
     }
+}
+
+fn buildManyTagTiff(a: Allocator, extra_tags: u16, trailing_tag: ?struct { tag: u16, typ: u16, count: u32, val: u32 }, prefix_extra: bool) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    const base_count: u16 = 7 + @as(u16, @intFromBool(trailing_tag != null));
+    const n_entries: u16 = base_count + extra_tags;
+    const strip_off: u32 = 8 + 2 + @as(u32, n_entries) * 12 + 4;
+    try out.appendSlice(a, "II");
+    var hdr: [6]u8 = undefined;
+    writeTestU16(hdr[0..2], 42, true);
+    writeTestU32(hdr[2..6], 8, true);
+    try out.appendSlice(a, &hdr);
+    var cnt: [2]u8 = undefined;
+    writeTestU16(&cnt, n_entries, true);
+    try out.appendSlice(a, &cnt);
+    if (prefix_extra) {
+        for (0..extra_tags) |i| try appendIfdEntry(&out, a, true, @intCast(1000 + i), 3, 1, 0);
+    }
+    try appendIfdEntry(&out, a, true, 256, 4, 1, 1);
+    try appendIfdEntry(&out, a, true, 257, 4, 1, 1);
+    try appendIfdEntry(&out, a, true, 262, 3, 1, 2);
+    try appendIfdEntry(&out, a, true, 273, 4, 1, strip_off);
+    try appendIfdEntry(&out, a, true, 277, 3, 1, 3);
+    try appendIfdEntry(&out, a, true, 278, 4, 1, 1);
+    try appendIfdEntry(&out, a, true, 279, 4, 1, 3);
+    if (!prefix_extra) {
+        for (0..extra_tags) |i| try appendIfdEntry(&out, a, true, @intCast(1000 + i), 3, 1, 0);
+    }
+    if (trailing_tag) |t| try appendIfdEntry(&out, a, true, t.tag, t.typ, t.count, t.val);
+    try out.appendSlice(a, &.{ 0, 0, 0, 0, 10, 20, 30 });
+    return out.toOwnedSlice(a);
+}
+
+test "security: TIFF inspects IFD entries past 96 without dropping compression or bits-per-sample checks" {
+    const a = std.testing.allocator;
+    const smuggled_comp = try buildManyTagTiff(a, 96, .{ .tag = 259, .typ = 3, .count = 1, .val = 5 }, false);
+    defer a.free(smuggled_comp);
+    try std.testing.expectError(error.Invalid, picture.decode(std.testing.io, a, smuggled_comp));
+    const smuggled_planar = try buildManyTagTiff(a, 96, .{ .tag = 284, .typ = 3, .count = 1, .val = 2 }, false);
+    defer a.free(smuggled_planar);
+    try std.testing.expectError(error.Invalid, picture.decode(std.testing.io, a, smuggled_planar));
+    const smuggled_bps = try buildManyTagTiff(a, 96, .{ .tag = 258, .typ = 3, .count = 1, .val = 16 }, false);
+    defer a.free(smuggled_bps);
+    try std.testing.expectError(error.Invalid, picture.decode(std.testing.io, a, smuggled_bps));
+    const valid_many = try buildManyTagTiff(a, 96, null, true);
+    defer a.free(valid_many);
+    var rgb = try picture.decode(std.testing.io, a, valid_many);
+    defer rgb.deinit(a);
+    try std.testing.expectEqual(@as(usize, 1), rgb.width);
+    try std.testing.expectEqual(@as(usize, 1), rgb.height);
+    try std.testing.expectEqualSlices(u8, &.{ 10, 20, 30 }, rgb.pixels);
 }

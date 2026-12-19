@@ -131,3 +131,65 @@ test "security: a loop's filter takes a step for each item it tests" {
     try rendered("{% for b in range(100000) if b < 0 %}{% endfor %}done", .{ .steps = 50_000 }, "", "ran more than 50000 steps");
     try rendered("{% for b in range(10) if b is even %}{{ b }}{% endfor %}", .{ .steps = 50_000 }, "02468", null);
 }
+
+fn renderDoubledList() !void {
+    const double_len = "{% set ns = namespace(xs=[1]) %}{% for i in range(63) %}{% set ns.xs = ns.xs + ns.xs %}{% endfor %}{{ ns.xs | length }}";
+    try rendered(double_len, .{ .bytes = 8 << 20 }, "", "needs more than 8 MiB");
+}
+
+test "security: list doubling is held to the render byte cap and concatenated list multiplication stays exact" {
+    const isolate = @import("sys").isolate;
+    try std.testing.expectEqual(isolate.Outcome.passed, try isolate.run(renderDoubledList, .{}));
+    const double_eq = "{% set ns = namespace(a=[1], b=[1]) %}{% for i in range(20) %}{% set ns.a = ns.a + ns.a %}{% set ns.b = ns.b + ns.b %}{% endfor %}{{ ns.a == ns.b }}";
+    try rendered(double_eq, .{ .bytes = 8 << 20 }, "", "needs more than 8 MiB");
+    try rendered("{{ (([1] + [2]) * 3) | join(',') }}|{{ (([1, 2, 3][0:2]) * 2) | join(',') }}|{{ (([] + []) * 1000000000000000000) | length }}", null, "1,2,1,2,1,2|1,2,1,2|0", null);
+    try rendered("{{ ('a' * 1000000000000) | length }}", .{ .bytes = 8 << 20 }, "", "needs more than 8 MiB");
+    try rendered("{{ ([1] * 1000000000000) | length }}", .{ .bytes = 8 << 20 }, "", "needs more than 8 MiB");
+}
+
+test "security: unique deduplicates scalars linearly and counts fallback tuple steps against the budget" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const d = arena.allocator();
+    try rendered("{{ [1, true, 1.0, 0, false, 0.0, 'a', 'A', 'b', none, none] | unique | list }}", null, "[1, 0, 'a', 'b', None]", null);
+    var tuples = std.json.Array.init(d);
+    for (0..400) |i| {
+        var item = std.json.Array.init(d);
+        try item.append(.{ .integer = @intCast(i) });
+        try tuples.append(.{ .array = item });
+    }
+    var t = try template.compile(a, "{% set ns = namespace(ts=[]) %}{% for m in messages %}{% set ns.ts = ns.ts + [(m[0],)] %}{% endfor %}{{ ns.ts | unique | list | length }}", null);
+    defer t.deinit();
+    t.limits.steps = 20_000;
+    var diag = template.Diag{};
+    defer if (diag.msg.len > 0) a.free(diag.msg);
+    try std.testing.expectError(error.TemplateFailed, template.render(a, &t, .{ .array = tuples }, .null, .null, true, &diag));
+    try std.testing.expect(std.mem.indexOf(u8, diag.msg, "ran more than 20000 steps") != null);
+}
+
+test "security: rsplit and list provenance stay linear and exact on large inputs" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const d = arena.allocator();
+    var text: std.ArrayList(u8) = .empty;
+    for (0..4000) |i| {
+        if (i > 0) try text.appendSlice(d, "  ");
+        try text.appendSlice(d, "éa");
+    }
+    var ctx: std.json.ObjectMap = .empty;
+    try ctx.put(d, "s", .{ .string = text.items });
+    const out = try template.renderChat(a, "{{ s.rsplit() == s.split() }}|{{ s.rsplit(none, 2) | join(',') }}", .null, .null, .{ .object = ctx }, false, null);
+    defer a.free(out);
+    try std.testing.expect(std.mem.startsWith(u8, out, "True|"));
+    try std.testing.expect(std.mem.endsWith(u8, out, ",éa,éa"));
+    var msgs = std.json.Array.init(d);
+    for (0..3000) |i| try msgs.append(.{ .integer = @intCast(i) });
+    var t = try template.compile(a, "{% set ns = namespace(xs=[]) %}{% for m in messages %}{% set ns.xs = ns.xs + [m] %}{% endfor %}{{ ns.xs | tojson | length }}", null);
+    defer t.deinit();
+    const prov = try template.renderProvenance(a, &t, .{ .array = msgs }, .null, .null, false, null);
+    defer a.free(prov.s);
+    defer a.free(prov.spans);
+    try std.testing.expect(prov.s.len > 0);
+}
