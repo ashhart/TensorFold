@@ -1,6 +1,7 @@
 # Environment variable names
 
 Every environment variable the engine's Zig source reads, where it is read, and what setting it can do.
+
 [Environment validation](environment.md) documents each validated setting's accepted values; this page lists every name, validated or not, and is what to read when auditing what a build can be told to do from its environment.
 
 `TF_DSV41_FORESPARK` uses a strict `0`/`1` contract in the DeepSeek draft-settings reader. Unset is off; blank, padded and word values are refused. Its joint-round scope is described in [Environment validation](environment.md).
@@ -8,72 +9,113 @@ Every environment variable the engine's Zig source reads, where it is read, and 
 ## How the list stays complete
 
 `python3 tools/zig/env_names.py` rebuilds the list from the source and fails when this page disagrees with it. It finds
+
 reads by the lookup call, not by the name's spelling, in the non-test sources under `zig/src` (test files, `test` blocks and comments skipped):
 
 - `getenv` under any receiver (the C library's, `sys.getenv`, a family's own), the test runner's `testing.environ`,
+
   and `get` on an environment map (a value typed `Environ.Map` or `environment.Process`, or one unwrapped from it);
+
 - calls through a parameter typed as a function from a name to its value, such as `get: *const fn ([:0]const u8) ?[]const u8`;
+
 - the wrappers and validators `tools/zig/env_lookups.py` lists: each reads the variable one argument names, so its
+
   callers' names are reads too, including calls through a constant that aliases the wrapper function itself.
 
 The name argument must be written out: a string, an array of strings, or a constant naming one. Any other lookup is a
+
 computed one, and the check fails unless `env_lookups.py` lists it, either as a listed wrapper's read of its own name
+
 parameter (the parameter whole, its `.ptr`, or `buf[0..name.len :0]`) or with the names it reads; any other computed
+
 lookup inside a wrapper still fails. A listed array constant must hold only strings, or the check fails. As a
+
 cross-check, every literal shaped like a variable name (capitals, digits and an underscore) that no lookup reads must
+
 be explained in `env_lookups.py` (an error code, a kernel constant, a name set only for a child process). A name
+
 assembled at run time from pieces, or read only by a library the engine loads (NCCL, MCDMA), is not found.
 
 `--write` adds new reads as `untagged` and drops names nothing reads any more, keeping every other row's tags; the check
+
 then fails until each new row is tagged. When the scan itself has errors, `--write` leaves the page as it is. An
+
 allowlist entry nothing matches only warns, so a branch and the main it will be rebased onto can both pass.
 
 ## Scope
 
 A row's scope lists the programs whose build reaches a read of it. `zig build -Denv-graph=FILE` writes every compile
+
 step's modules and imports without building anything, and the check follows `@import`s from each step's root, test
+
 blocks counting only for tests. It configures `dist` (with a placeholder version, SDK path and host-only CUDA
+
 archives), so every host sees the same three release servers. It configures a second time with the opt-in backends
+
 (`-Dhip=true`), whose `native-hip` server and tools only that graph has; that graph adds tool and test scopes only:
 
 | Scope | Meaning |
+
 | --- | --- |
+
 | `release` | A `tensorfold-native` server the `dist` archives ship: macOS arm64 and both Linux CUDA builds. |
+
 | `tool` | Another executable: the `tf-*` developer programs and runners, and any server no archive ships. |
+
 | `test` | Only test builds: test steps, the test runner's environment, or a function only a test build option calls (`forgetFail`, behind `-Dslide-test-hooks`). |
 
 A read in a file no step reaches on the host running the check counts as `tool` when the file has `main`, else `test`.
+
 The validation table's startup sweep and the profile report read every row they list; they set a name's scope only when
+
 nothing else reads it. The check requires `release` exactly where a release build reaches a read, which every host sees
+
 alike, and `tool` and `test` wherever the host's own build graph finds them; some tool and test steps are configured
+
 on one host only, so `--write` keeps the `tool` and `test` scopes a row already has.
 
 ## Tags
 
 | Tag | Meaning |
+
 | --- | --- |
+
 | `writes-content` | Writes request or reply text, token ids, or model state computed from a request (logits, hidden rows, KV) to files: the value is where, or turns the writer on. |
+
 | `writes` | Writes other files: timings, kernel traces, caches of weights or downloads. |
+
 | `logs-content` | Adds lines to standard error or output that can carry request text or token ids. |
+
 | `logs` | Adds lines to standard error or output with counts, sizes, timings or settings only. |
+
 | `loads` | Opens a library, kernel image, directory, socket or other file the value names, or found under it. |
+
 | `learns` | Turns learning from chat turns on or widens it (with `--slide`). |
+
 | `other` | Changes sizes, limits, schedules, credentials or choices without writing, logging, loading a path or learning. |
 
 Every row was tagged by reading its reads and what the value then does. A line that only refuses a malformed value, or
+
 reports the setting's own value, does not count as logging.
 
 ## Settings that can change tokens
 
 A tag says what a setting writes, logs or loads. It does not say whether replies keep their bytes. Each setting here
+
 is off by default, and unset it leaves the default path and its tokens as they are. Set, its output is not qualified to
+
 equal the default path's, so replies and tokens can change. [Environment validation](environment.md) has each row.
 
 - `TF_ANE_COLUMNS` (a non-zero count): Qwen3.8-27B and Flash Next on Metal run that many prompt columns on the Neural
+
   Engine in fp16. On Flash Next these are whole 64-column groups of the prompt shared expert's gate and up columns.
+
   The load line reports `exact_output_qualified=false`.
+
 - `TF_QWEN4_EXPERT_BLOCKS` (`1`): Qwen4 TFP6 packs on Metal before M5 run the routed and shared experts by column
+
   block, with each 128-column block of activations quantized to int8 first; the default kernels there keep fp32
+
   activations. `TF_QWEN4_EXPERT_BLOCKS_CHECK=1` logs how many 16-bit words differ and refuses nothing.
 
 ## Variables
@@ -87,6 +129,9 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `COUNT` | tool | other |
 | `CUDA_VISIBLE_DEVICES` | release, tool, test | other |
 | `DRAMA_LOAD_LIMIT_GB` | release, tool, test | other |
+| `DUMP_CONV_IN` | test | writes-content |
+| `DUMP_GN1` | test | writes-content |
+| `DUMP_L0B0` | test | writes-content |
 | `DYLD_FALLBACK_LIBRARY_PATH` | release, tool, test | loads |
 | `DYLD_LIBRARY_PATH` | release, tool, test | loads |
 | `FLASHNEXT_LOAD_LIMIT_GB` | release, tool, test | other |
@@ -215,6 +260,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `PATH` | release, tool, test | loads |
 | `PLE_LAYERS` | tool, test | logs |
 | `PROCESSOR_IDENTIFIER` | tool, test | other |
+| `SKIP_BLOCKS` | tool, test | other |
 | `SPARK_LOAD_LIMIT_GB` | release, tool, test | other |
 | `STEP5_LOAD_LIMIT_GB` | release, tool, test | other |
 | `TEMP` | release, tool, test | writes |
@@ -534,9 +580,9 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_PREFILL_PIECES` | tool, test | other |
 | `TF_DSV41_PREFILL_ROWS` | tool, test | other |
 | `TF_DSV41_PREFILL_SHARE` | tool, test | other |
-| `TF_DSV41_PREPARED_ONLY` | tool, test | other |
-| `TF_DSV41_PREPARED_KEY` | tool, test | loads |
 | `TF_DSV41_PREPARED` | tool, test | loads |
+| `TF_DSV41_PREPARED_KEY` | tool, test | loads |
+| `TF_DSV41_PREPARED_ONLY` | tool, test | other |
 | `TF_DSV41_PREPARED_VERIFY` | tool, test | other |
 | `TF_DSV41_PREPARED_WRITE` | tool, test | writes |
 | `TF_DSV41_PROFILE` | tool, test | writes |
@@ -552,10 +598,4 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_ROUND_GRAPH_HEAD` | tool, test | other |
 | `TF_DSV41_ROUND_PROF` | tool, test | logs |
 | `TF_DSV41_ROUTER_GROUP_ROT` | tool, test | other |
-
-`TF_DSV41_PREPARED_ONLY=1` boots CUDA from verified prepared images and stored checkpoint metadata.
-It defaults to `0`. `TF_DSV41_PREPARED_KEY` selects one 64-digit hexadecimal folder key; without it exactly one
-key for this rank must exist. See [prepared-only boot](recipes/deepseek-v41-cuda.md#prepared-only-boot).
-
-The inventory continues in [runtime A](environment-names/runtime-a.md) and
-[runtime B](environment-names/runtime-b.md).
+| `TOKENS_INPUT` | tool, test | loads |
