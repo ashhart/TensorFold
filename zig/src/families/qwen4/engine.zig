@@ -554,15 +554,7 @@ pub fn Engine(comptime G: type) type {
             }
             try e.scratch.rewind(0);
             try batch.begin();
-            var ops: @import("gpu_ops.zig").Ops(G) = .{
-                .gpu = &e.gpu,
-                .model = &e.model,
-                .scratch = &e.scratch,
-                .host = e.a,
-                .problem = p,
-                .trace = null,
-                .fused_argmax = .{ .out_buffer = out_buffer, .out_offset = out_offset },
-            };
+            var ops: @import("gpu_ops.zig").Ops(G) = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .trace = null, .fused_argmax = .{ .out_buffer = out_buffer, .out_offset = out_offset } };
             var keeper: Keeper = .{ .e = e, .items = items };
             keeper.attach(&ops);
             _ = try graph.forward(&ops, geometry, &batch, tokens);
