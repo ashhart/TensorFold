@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda(myelin): own recorded NVRTC options in OptionRecorder instead of storing dangling stack slices (#10595)
+
 - server: fix speech-edit OOB crash, DoS amplifications, and grammar nesting bypasses (#10596)
 
 - vulkan_tf: add bit-exact Mistral 5 Flash-422B/24B support, dynamic SPIR-V kernels, sampling defaults, and VRAM guards (#10613)
