@@ -152,6 +152,7 @@ pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8
     @import("glm_launch_records.zig").records ++
     @import("glm_tap_records.zig").records ++
     @import("core_blocks_records.zig").records ++
+    @import("exl3_nax_records.zig").records ++
     @import("glm_dflash_records.zig").records ++
     @import("glm_mtp_records.zig").records ++
     @import("row_wide_records.zig").records ++
@@ -308,6 +309,7 @@ test {
     _ = @import("qmmf_quarter_records.zig");
     _ = @import("exl3_items_records.zig");
     _ = @import("exl3_mul1_prompt_records.zig");
+    _ = @import("exl3_nax_records.zig");
     _ = @import("mlx_tf_tfq5_records.zig");
     _ = @import("gguf_row_records.zig");
 }
