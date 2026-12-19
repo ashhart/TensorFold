@@ -57,7 +57,10 @@ pub fn decode(gpa: Allocator, bytes: []const u8) !Record {
     };
     errdefer record.arena.deinit();
     const a = record.arena.allocator();
-    const root = (try json.parse(a, bytes)).ok;
+    const root = switch (try json.parse(a, bytes)) {
+        .ok => |v| v,
+        .err => return error.BadConversationRecord,
+    };
     if (root != .object) return error.BadConversationRecord;
     const schema = (root.get("schema") orelse return error.BadConversationRecord).int64() orelse return error.BadConversationRecord;
     if (schema != 1) return error.BadConversationRecord;

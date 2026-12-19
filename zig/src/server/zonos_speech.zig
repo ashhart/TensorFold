@@ -142,6 +142,16 @@ pub fn clipAudio(cx: *errors.Cx, value: json.Value, comptime name: []const u8, c
 /// A clip at 44.1 kHz for the codec, and as sent (`source` at `rate`) for the speaker encoder and aligner to resample.
 pub const Clip = struct { audio: []const f32, source: []const f32, rate: u32 };
 
+fn resampleInputCap(from: u32, to: u32, max_out: usize) usize {
+    if (from == to) return max_out;
+    const g = std.math.gcd(from, to);
+    const orig: usize = from / g;
+    const new: usize = to / g;
+    const base_freq: f64 = @as(f64, @floatFromInt(@min(orig, new))) * 0.99;
+    const width: usize = @intFromFloat(@ceil(6.0 * @as(f64, @floatFromInt(orig)) / base_freq));
+    return ((max_out - 1) / new + 1) * orig + width;
+}
+
 pub fn clipSourced(cx: *errors.Cx, value: json.Value, comptime name: []const u8, cut: bool) errors.Refused!Clip {
     const what = error_prefix ++ " " ++ name;
     const text = value.str() orelse return cx.refuse(what ++ " must be a base64 string holding a WAV file");
@@ -156,21 +166,22 @@ pub fn clipSourced(cx: *errors.Cx, value: json.Value, comptime name: []const u8,
         else => cx.refuse(what ++ " must be a WAV file: PCM of 8, 16, 24 or 32 bits, or 32-bit float"),
     };
     if (clip.rate < 8000 or clip.rate > 192000 or clip.rate % 50 != 0) return cx.refuse(what ++ "'s sample rate must be a multiple of 50 Hz from 8000 to 192000");
-    const audio = try wav.resample(cx.a, clip.samples, clip.rate, rate);
+    for (clip.samples) |x| if (!std.math.isFinite(x)) return cx.refuse(what ++ " holds samples that are not finite");
+    const resample_in = if (cut) clip.samples[0..@min(clip.samples.len, resampleInputCap(clip.rate, rate, max_clip))] else clip.samples;
+    const audio = if (clip.rate == rate) resample_in else try wav.resample(cx.a, resample_in, clip.rate, rate);
     if (audio.len < min_clip) return cx.refuse(what ++ " must be at least half a second long");
+    const kept = if (cut) audio[0..@min(audio.len, max_clip)] else audio;
     var peak: f32 = 0;
-    for (audio) |x| {
+    for (kept) |x| {
         if (!std.math.isFinite(x)) return cx.refuse(what ++ " holds samples that are not finite");
         peak = @max(peak, @abs(x));
     }
-    if (peak > 1) for (audio) |*x| {
+    if (peak > 1) for (kept) |*x| {
         x.* /= peak;
     };
-    const kept = if (cut) audio[0..@min(audio.len, max_clip)] else audio;
     if (clip.rate == rate) return .{ .audio = kept, .source = kept, .rate = rate };
-    for (clip.samples) |x| if (!std.math.isFinite(x)) return cx.refuse(what ++ " holds samples that are not finite");
-    const seconds = if (cut) max_clip / rate else clip.samples.len;
-    return .{ .audio = kept, .source = clip.samples[0..@min(clip.samples.len, seconds * clip.rate)], .rate = clip.rate };
+    const source = if (cut) clip.samples[0..@min(clip.samples.len, @as(usize, max_clip / rate) * clip.rate)] else clip.samples;
+    return .{ .audio = kept, .source = source, .rate = clip.rate };
 }
 
 fn number(v: json.Value) ?f64 {
@@ -363,4 +374,79 @@ test "OpenAI's stock voice names are known, whatever their case; other names are
     try std.testing.expect(stockVoice("Nova"));
     try std.testing.expect(!stockVoice("nobody"));
     try std.testing.expect(!stockVoice(""));
+}
+
+fn testWav(a: Allocator, fmt_tag: u16, bits: u16, sample_rate: u32, payload: []const u8) ![]u8 {
+    const out = try a.alloc(u8, 44 + payload.len);
+    const data_len: u32 = @intCast(payload.len);
+    const block_align: u16 = bits / 8;
+    @memcpy(out[0..4], "RIFF");
+    std.mem.writeInt(u32, out[4..8], data_len + 36, .little);
+    @memcpy(out[8..16], "WAVEfmt ");
+    std.mem.writeInt(u32, out[16..20], 16, .little);
+    std.mem.writeInt(u16, out[20..22], fmt_tag, .little);
+    std.mem.writeInt(u16, out[22..24], 1, .little);
+    std.mem.writeInt(u32, out[24..28], sample_rate, .little);
+    std.mem.writeInt(u32, out[28..32], sample_rate * block_align, .little);
+    std.mem.writeInt(u16, out[32..34], block_align, .little);
+    std.mem.writeInt(u16, out[34..36], bits, .little);
+    @memcpy(out[36..40], "data");
+    std.mem.writeInt(u32, out[40..44], data_len, .little);
+    @memcpy(out[44..], payload);
+    const b64 = try a.alloc(u8, std.base64.standard.Encoder.calcSize(out.len));
+    _ = std.base64.standard.Encoder.encode(b64, out);
+    return b64;
+}
+
+test "security: zonos clipSourced caps resampling before cut, stays bit-exact, and refuses NaN early" {
+    const t = std.testing;
+    const Cap = struct {
+        max_alloc: usize,
+        const vtable: Allocator.VTable = .{ .alloc = alloc, .resize = resize, .remap = remap, .free = free };
+        fn allocator(c: *@This()) Allocator {
+            return .{ .ptr = c, .vtable = &vtable };
+        }
+        fn alloc(ptr: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+            const c: *@This() = @ptrCast(@alignCast(ptr));
+            return if (len > c.max_alloc) null else t.allocator.rawAlloc(len, alignment, ret_addr);
+        }
+        fn resize(_: *anyopaque, mem: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+            return t.allocator.rawResize(mem, alignment, new_len, ret_addr);
+        }
+        fn remap(_: *anyopaque, mem: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+            return t.allocator.rawRemap(mem, alignment, new_len, ret_addr);
+        }
+        fn free(_: *anyopaque, mem: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+            t.allocator.rawFree(mem, alignment, ret_addr);
+        }
+    };
+    var setup: std.heap.ArenaAllocator = .init(t.allocator);
+    defer setup.deinit();
+    const sa = setup.allocator();
+    const long_pcm = try sa.alloc(u8, 240 * 14700);
+    for (long_pcm, 0..) |*b, i| b.* = @intCast(96 + (i % 64));
+    const long_b64 = try testWav(sa, 1, 8, 14700, long_pcm);
+    var cap: Cap = .{ .max_alloc = 28 << 20 };
+    var work: std.heap.ArenaAllocator = .init(cap.allocator());
+    defer work.deinit();
+    var cx: errors.Cx = .{ .a = work.allocator() };
+    const cut_clip = try clipSourced(&cx, .{ .string = long_b64 }, "ref_audio", true);
+    try t.expectEqual(@as(usize, max_clip), cut_clip.audio.len);
+    try t.expectEqual(@as(usize, 60 * 14700), cut_clip.source.len);
+    const short_pcm = long_pcm[0 .. 61 * 14700];
+    const short_b64 = try testWav(sa, 1, 8, 14700, short_pcm);
+    var ref_cx: errors.Cx = .{ .a = sa };
+    const clipped = try clipSourced(&ref_cx, .{ .string = short_b64 }, "ref_audio", true);
+    const parsed_samples = try sa.alloc(f32, short_pcm.len);
+    for (short_pcm, parsed_samples) |b, *s| s.* = (@as(f32, @floatFromInt(b)) - 128.0) / 128.0;
+    const full = try @import("core").wav.resample(sa, parsed_samples, 14700, rate);
+    try t.expectEqualSlices(f32, full[0..max_clip], clipped.audio);
+    var nan_buf = try sa.alloc(u8, 14700 * 4);
+    @memset(nan_buf, 0);
+    std.mem.writeInt(u32, nan_buf[0..4], @bitCast(std.math.nan(f32)), .little);
+    const nan_b64 = try testWav(sa, 3, 32, 14700, nan_buf);
+    var nan_cx: errors.Cx = .{ .a = sa };
+    try t.expectError(error.Refused, clipSourced(&nan_cx, .{ .string = nan_b64 }, "ref_audio", true));
+    const full_clip = try clipSourced(&ref_cx, .{ .string = try testWav(sa, 1, 8, 14700, long_pcm[0..14700]) }, "audio_base64", false);
+    try t.expectEqual(@as(usize, 14700), full_clip.source.len);
 }

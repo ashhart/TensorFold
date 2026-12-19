@@ -25,8 +25,19 @@ pub fn options(a: Allocator, window: u32, raw: Value, out: *json.Object, cx: *Cx
             const key = entry.key_ptr.*;
             if (std.mem.eql(u8, key, "num_ctx")) {
                 const v = entry.value_ptr.*;
-                if (v == .int) if ((std.fmt.parseInt(i64, v.int, 10) catch 0) > @as(i64, @intCast(window)))
+                if (v == .int) {
+                    const requested = std.fmt.parseInt(i64, v.int, 10) catch |err| switch (err) {
+                        error.Overflow => if (v.int.len > 0 and v.int[0] != '-')
+                            return cx.refuse("num_ctx is above this model's context window")
+                        else
+                            continue,
+                        else => continue,
+                    };
+                    if (requested > @as(i64, @intCast(window)))
+                        return cx.refuse("num_ctx is above this model's context window");
+                } else if (v == .float and (!std.math.isFinite(v.float) or v.float > @as(f64, @floatFromInt(window)))) {
                     return cx.refuse("num_ctx is above this model's context window");
+                }
                 continue;
             }
             var known = std.mem.eql(u8, key, "num_predict");
@@ -378,7 +389,11 @@ fn duration(a: Allocator, seconds: Value) !Value {
         .int => std.fmt.parseFloat(f64, seconds.int) catch 0,
         else => 0,
     };
-    return json.intValue(a, @as(i64, @intFromFloat(@max(0, value) * 1e9)));
+    if (!std.math.isFinite(value) or value <= 0) return json.intValue(a, @as(i64, 0));
+    const nanos = value * 1e9;
+    if (!std.math.isFinite(nanos) or nanos >= @as(f64, 0x1p63))
+        return json.intValue(a, std.math.maxInt(i64));
+    return json.intValue(a, @as(i64, @intFromFloat(nanos)));
 }
 
 pub fn chat(srv: *Server, conn: *Conn, a: Allocator) void {

@@ -102,10 +102,20 @@ pub fn draftHint(srv: *Server, cx: *Cx, tools: []const Value, compiler: ?*api.gr
     const s = style(try probed(srv, cx)) orelse return null;
     const text = try optional(cx.a, s, tools, false, false);
     if (text.len > max_text) return null;
-    const tag = (try json.parse(cx.a, text)).ok.get("format").?.get("tags").?.array[0];
-    const after = srv.text.tokenId(tag.strField("begin").?) orelse return null;
+    const parsed = switch (try json.parse(cx.a, text)) {
+        .ok => |v| v,
+        .err => return null,
+    };
+    const format = parsed.get("format") orelse return null;
+    const tags = format.get("tags") orelse return null;
+    if (tags != .array or tags.array.len == 0) return null;
+    const tag = tags.array[0];
+    const begin = tag.strField("begin") orelse return null;
+    const content = tag.get("content") orelse return null;
+    const end = tag.strField("end") orelse return null;
+    const after = srv.text.tokenId(begin) orelse return null;
     const body = try node(cx.a, "sequence", &.{.{ "elements", try list(cx.a, &.{
-        tag.get("content").?, try constant(cx.a, tag.strField("end").?),
+        content, try constant(cx.a, end),
     }) }});
     const source = try json.stringify(cx.a, try node(cx.a, "structural_tag", &.{.{ "format", body }}), .{ .compact = true });
     var scratch: Cx = .{ .a = cx.a };
