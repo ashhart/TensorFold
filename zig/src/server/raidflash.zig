@@ -24,6 +24,12 @@ const Allocator = std.mem.Allocator;
 pub const path = "/v1/raidflash/complete";
 const stripe_cap: u32 = 8192;
 
+/// Tope de concesion: un request que pide `want` lanes no acapara mas asientos de los que necesita
+/// (asi otro usuario puede entrar en paralelo cuando quedan sillas libres). want == 0 = sin tope.
+fn capGrant(mine: u32, want: u32) u32 {
+    return if (want == 0) mine else @min(mine, want);
+}
+
 /// Switcher seats: reparto justo de los lanes del engine entre los jobs de /v1/raidflash/complete en vuelo.
 /// Seats = seatsOf(srv) (--parallel). Busy = lo que ve el ledger del engine (requests.running + requests.waiting:
 /// todas las rutas, chat incluido). free = seats - max(granted por el switcher, busy del ledger).
@@ -40,7 +46,7 @@ pub const Seats = struct {
 
     /// Con el mutex tomado: reparte los seats libres entre los claimants (los que esperan, granted == 0).
     /// null = a `me` le toca esperar (no hay seat libre o mi indice de claimant queda fuera del reparto).
-    fn grantLocked(s: *Seats, me: usize, parallel: u32, busy: u32, codo: u32) ?Lease {
+    fn grantLocked(s: *Seats, me: usize, parallel: u32, busy: u32, codo: u32, want: u32) ?Lease {
         if (me >= capacity or !s.slots[me].held or s.slots[me].granted != 0) return null;
         var committed: u32 = 0;
         for (s.slots) |x| committed += x.granted;
@@ -62,7 +68,8 @@ pub const Seats = struct {
         }
         if (claimants == 0) return null;
         const ks = occupancy.splitLanes(claimants, free, codo);
-        const mine: u32 = if (my_index < ks.len) ks[my_index] else 0;
+        const raw_mine: u32 = if (my_index < ks.len) ks[my_index] else 0;
+        const mine: u32 = capGrant(raw_mine, want);
         if (mine == 0) return null;
         s.slots[me].granted = mine;
         return .{ .slot = me, .granted = mine, .n_users = active, .user_index = my_active };
@@ -70,7 +77,7 @@ pub const Seats = struct {
 
     /// Toma lugar en la cola del switcher y espera hasta que haya seats para mi (cola como el prefill).
     /// Sin disponibilidad (free == 0) duerme y reintenta; si el cliente se fue (gone), sale con Cancelled.
-    pub fn acquire(s: *Seats, srv: *Server, gone: Cancel) error{Cancelled}!Lease {
+    pub fn acquire(s: *Seats, srv: *Server, gone: Cancel, want: u32) error{Cancelled}!Lease {
         const io = srv.io;
         const codo: u32 = occupancy.k_codo_packer;
         while (true) {
@@ -83,7 +90,7 @@ pub const Seats = struct {
                     const parallel = seatsOf(srv);
                     const snap = srv.load.read();
                     const busy: u32 = if (snap.requests) |q| q.running + q.waiting else 0;
-                    if (s.grantLocked(slot, parallel, busy, codo)) |lease| {
+                    if (s.grantLocked(slot, parallel, busy, codo, want)) |lease| {
                         s.mutex.unlock(io);
                         return lease;
                     }
@@ -820,7 +827,10 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
     const sections = try sectionsOf(a, rf, raw);
     // Switcher: cola + reparto justo. Espera hasta que haya seats libres (ledger: running+waiting de todos
     // los usuarios, chat incluido) y se queda con el share que le toca entre los claimants.
-    const lease = try seats.acquire(srv, gone);
+    // want: si el request pide k explicito, el switcher no le concede mas de k asientos (no acapara
+    // todas las sillas libres y deja entrar a otro usuario en paralelo).
+    const want: u32 = if (k_ask > 0) clampU32(k_ask, 1, occupancy.k_codo_packer) else 0;
+    const lease = try seats.acquire(srv, gone, want);
     defer seats.release(srv.io, lease);
     const mine = lease.granted;
     const k_explicit: ?u32 = if (k_ask > 0) clampU32(k_ask, 1, mine) else null;
@@ -1088,4 +1098,11 @@ test "RAIDFLASH stripMarkers: quita bloques <<...>> y corta sin cierre (anti-eco
     try std.testing.expectEqualStrings("antes  despues", stripMarkers(a, "antes <<1/4 Sol>> despues"));
     try std.testing.expectEqualStrings("", stripMarkers(a, "<<2/4 todo el texto>>"));
     try std.testing.expectEqualStrings("dos ", stripMarkers(a, "dos <<3/4 sin cierre"));
+}
+
+test "RAIDFLASH capGrant: el switcher no concede mas asientos que los pedidos (multi-usuario)" {
+    try std.testing.expectEqual(@as(u32, 4), capGrant(8, 4));   // pidio 4 de 8 libres -> 4 (deja 4 a otro)
+    try std.testing.expectEqual(@as(u32, 8), capGrant(8, 0));   // sin tope explicito -> lo que reparte splitLanes
+    try std.testing.expectEqual(@as(u32, 1), capGrant(1, 2));   // ya repartido < want -> no agranda
+    try std.testing.expectEqual(@as(u32, 4), capGrant(occupancy.splitLanes(1, 8, 8)[0], 4));
 }

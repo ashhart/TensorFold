@@ -193,9 +193,18 @@ test "RAIDFLASH switcher: seats repartidos entre jobs; ledger busy -> espera en 
     try t.expectEqual(@as(i64, 0), rf1.get("user_index").?.int64().?);
     try t.expectEqual(@as(i64, 8), rf1.get("k").?.int64().?);
 
+    // want cap: dos requests con k=4 explicito comparten las 8 sillas (el primero no las acapara)
+    const wc1 = try raidflash.seats.acquire(srv, .{}, 4);
+    try t.expectEqual(@as(u32, 4), wc1.granted);
+    const wc2 = try raidflash.seats.acquire(srv, .{}, 4);
+    try t.expectEqual(@as(u32, 4), wc2.granted);
+    try t.expectEqual(@as(u32, 2), wc2.n_users);
+    raidflash.seats.release(t.io, wc2);   // soltar ya: el resto del test necesita las 8 sillas
+    raidflash.seats.release(t.io, wc1);
+
     // otro job en vuelo (ledger busy=4 de 8): al mio le quedan los 4 libres -> share de 4
     srv.load.cur.requests = api.load_ledger.Requests{ .running = 4 };
-    const held = try raidflash.seats.acquire(srv, .{});
+    const held = try raidflash.seats.acquire(srv, .{}, 0);
     defer raidflash.seats.release(t.io, held);
     try t.expectEqual(@as(u32, 4), held.granted);
     const rest = try complete(srv, a, blob_body);
