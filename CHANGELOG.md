@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Keep NemoChonk Metal target verification row-invariant across 1..16 rows, guard packed-only LBF11 projections, flush kept linear state before snapshots, and emit linear chains for multi-stream MTP (#10746)
+
 - Serve concurrent drafted NemoChonk rounds as bounded linear chains instead of failing with HTTP 500 (`NemochonkWindow`) (#10733)
 
 - Reuse verified prefix-index arena slots during `releasePrefix` instead of re-hashing every block a second time (#10730)
