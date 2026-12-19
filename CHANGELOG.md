@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Admit Mistral 5 params.json checkpoints in tensorfold pull when config.json is absent (#10670)
+
 - ling(cuda): serve Ling-3.1-flash EXL3 packs on one or two GPUs with CUDA kernel contracts (#10659, carries #2340, thanks @ajensenwaud)
 
 - nemochonk(metal): add 8.5K NAX prefill, split-K LBF11 decode, and native 5-layer Tree-DFlash2 drafter with KV-ring cache resume (#10645)
