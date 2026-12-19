@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- muse_glimmer(cuda): add verbatim BF16/FP16 weight loader, hybrid 3:1 SWA/NoPE forward engine, and native CUDA server wiring (#10642, refs #10469)
+
 - metal(lbf11): compose ResourceOptions.private and shared with untracked bitflags in lbf11.zig (#10654)
 
 - server, inkling2: fix parser panics, combiner recursion DoS, WAV resampling amplification, and vision shard validation (#10628)
