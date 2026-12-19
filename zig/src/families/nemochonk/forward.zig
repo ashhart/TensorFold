@@ -6,6 +6,7 @@ const weights = @import("weights.zig");
 const kernels = @import("kernels.zig");
 const layer = @import("layer.zig");
 const layer_tree = @import("layer_tree.zig");
+const taps_mod = @import("taps.zig");
 const State = @import("state.zig").State;
 const Scratch = @import("round.zig").Scratch;
 
@@ -21,6 +22,8 @@ pub const ForwardOpts = struct {
     logits_rows: u32 = 1,
     /// Optional early stop after block index (inclusive) for layer-by-layer parity verification.
     stop_after_block: ?u32 = null,
+    /// Optional block-readout feature taps (x_mixer for bi < 39, h_final for bi == 39; null when no drafter).
+    taps: ?taps_mod.TapCtx = null,
 };
 
 fn argmaxF32Sync(
@@ -57,7 +60,8 @@ pub fn encodeTarget(
     const c = &m.c;
     const H = c.hidden;
     const rows = sc.rows;
-    const x = layer.Ctx{ .c = c, .k = k, .st = st, .sc = sc };
+    const use_aux = (rows <= 16);
+    const x = layer.Ctx{ .c = c, .k = k, .st = st, .sc = sc, .has_aux = use_aux };
     const wide_args = kernels.WideArgs{ .D = H, .rows = rows, .eps = c.norm_eps, .max_forget = c.max_forget };
     const is_concurrent = (e.dispatchType() == .concurrent);
 
@@ -67,9 +71,19 @@ pub fn encodeTarget(
 
     // 2. Initial wide read for block 0 (mixer + optional shortcut).
     const b0 = &m.blocks[0];
-    const b0_srl: ?Ref = if (b0.ffn == .moe) b0.ffn.moe.shortcut_read_logit else null;
-    const b0_snw: ?Ref = if (b0.ffn == .moe) b0.ffn.moe.shortcut_norm else null;
-    k.wideReadNorm(e, sc.ref("streams"), b0.attn_conn.read_logit, b0.attn_norm, sc.ref("x_mixer"), b0_srl, b0_snw, if (b0_srl != null) sc.ref("x_shortcut") else null, wide_args);
+    const b0_has_sc = (b0.ffn == .moe and b0.ffn.moe.shortcut_read_logit != null);
+    const b0_snw: ?Ref = if (b0_has_sc) b0.ffn.moe.shortcut_norm else null;
+    const b0_srd: [3]f32 = if (b0_has_sc) b0.ffn.moe.shortcut_rd else .{ 0, 0, 0 };
+    k.wideReadNormFast(e, sc.ref("streams"), b0.attn_norm, sc.ref("x_mixer"), b0_snw, if (b0_has_sc) sc.ref("x_shortcut") else null, sc.ref("x_mixer_aux"), if (b0_has_sc) sc.ref("x_shortcut_aux") else null, .{
+        .D = H,
+        .rows = rows,
+        .eps = c.norm_eps,
+        .flags = layer.wideAuxFlags(rows, false, b0_has_sc, use_aux, use_aux),
+        .ww = .{ 0, 0, 0 },
+        .rt = .{ 0, 0, 0 },
+        .f1 = b0.attn_conn.rd,
+        .f2 = b0_srd,
+    });
     sync(e);
 
     const last_block: u32 = opts.stop_after_block orelse (c.num_blocks - 1);
@@ -147,7 +161,16 @@ pub fn encodeTarget(
                 const fc = blk.ffn_conn.?;
                 const fn_w = blk.ffn_norm.?;
                 // Fused attention write + FFN read!
-                k.wideWriteRead(e, sc.ref("streams"), sc.ref("m_out"), null, blk.attn_conn.write_logit, blk.attn_conn.ret_logit, fc.read_logit, fn_w, sc.ref("x_ffn"), null, null, null, wide_args);
+                k.wideWriteReadFast(e, sc.ref("streams"), sc.ref("m_out"), null, fn_w, sc.ref("x_ffn"), null, null, sc.ref("x_ffn_aux"), null, .{
+                    .D = H,
+                    .rows = rows,
+                    .eps = c.norm_eps,
+                    .flags = layer.wideAuxFlags(rows, false, false, use_aux, false),
+                    .ww = blk.attn_conn.ww,
+                    .rt = blk.attn_conn.rt,
+                    .f1 = fc.rd,
+                    .f2 = .{ 0, 0, 0 },
+                });
                 sync(e);
                 switch (blk.ffn) {
                     .dense => |*df| {
@@ -170,16 +193,41 @@ pub fn encodeTarget(
         // Fused write + next block's dual read (or final readout on last block)!
         if (bi < last_block) {
             const nxt = &m.blocks[bi + 1];
-            const nxt_srl: ?Ref = if (nxt.ffn == .moe) nxt.ffn.moe.shortcut_read_logit else null;
-            const nxt_snw: ?Ref = if (nxt.ffn == .moe) nxt.ffn.moe.shortcut_norm else null;
-            k.wideWriteRead(e, sc.ref("streams"), last_upd, last_extra, last_conn.write_logit, last_conn.ret_logit, nxt.attn_conn.read_logit, nxt.attn_norm, sc.ref("x_mixer"), nxt_srl, nxt_snw, if (nxt_srl != null) sc.ref("x_shortcut") else null, wide_args);
+            const nxt_has_sc = (nxt.ffn == .moe and nxt.ffn.moe.shortcut_read_logit != null);
+            const nxt_snw: ?Ref = if (nxt_has_sc) nxt.ffn.moe.shortcut_norm else null;
+            const nxt_srd: [3]f32 = if (nxt_has_sc) nxt.ffn.moe.shortcut_rd else .{ 0, 0, 0 };
+            k.wideWriteReadFast(e, sc.ref("streams"), last_upd, last_extra, nxt.attn_norm, sc.ref("x_mixer"), nxt_snw, if (nxt_has_sc) sc.ref("x_shortcut") else null, sc.ref("x_mixer_aux"), if (nxt_has_sc) sc.ref("x_shortcut_aux") else null, .{
+                .D = H,
+                .rows = rows,
+                .eps = c.norm_eps,
+                .flags = layer.wideAuxFlags(rows, last_extra != null, nxt_has_sc, use_aux, use_aux),
+                .ww = last_conn.ww,
+                .rt = last_conn.rt,
+                .f1 = nxt.attn_conn.rd,
+                .f2 = nxt_srd,
+            });
             sync(e);
+            if (opts.taps) |tc| if (tc.plan.slotOf(bi)) |slot_k| {
+                taps_mod.encodeTap(tc, e, sc.ref("x_mixer"), rows, H, slot_k);
+            };
         } else if (opts.stop_after_block != null) {
             k.wideWrite(e, sc.ref("streams"), last_upd, last_extra, last_conn.write_logit, last_conn.ret_logit, wide_args);
             return;
         } else {
-            k.wideWriteRead(e, sc.ref("streams"), last_upd, last_extra, last_conn.write_logit, last_conn.ret_logit, m.head.read_logit, m.head.norm, sc.ref("h_final"), null, null, null, wide_args);
+            k.wideWriteReadFast(e, sc.ref("streams"), last_upd, last_extra, m.head.norm, sc.ref("h_final"), null, null, sc.ref("h_final_aux"), null, .{
+                .D = H,
+                .rows = rows,
+                .eps = c.norm_eps,
+                .flags = layer.wideAuxFlags(rows, last_extra != null, false, use_aux, false),
+                .ww = last_conn.ww,
+                .rt = last_conn.rt,
+                .f1 = m.head.read_sc,
+                .f2 = .{ 0, 0, 0 },
+            });
             sync(e);
+            if (opts.taps) |tc| if (tc.plan.slotOf(bi)) |slot_k| {
+                taps_mod.encodeTap(tc, e, sc.ref("h_final"), rows, H, slot_k);
+            };
         }
     }
 
@@ -189,7 +237,8 @@ pub fn encodeTarget(
         const row0 = rows - lr;
         const h_ref = sc.ref("h_final").at(@as(usize, row0) * H * 2);
         if (opts.logits_only_argmax and lr <= 16) {
-            k.lmheadSampleWv(e, h_ref, m.head.lm_head, sc.ref("argmax_part"), sc.ref("tokens"), lr, H, c.vocab, sc.ref("lbf11_xp"), opts.sample_args);
+            const h_aux: ?Ref = if (use_aux and lr == rows) sc.ref("h_final_aux") else null;
+            k.lmheadSampleEx(e, h_ref, h_aux, x.auxMode(lr), m.head.lm_head, sc.ref("argmax_part"), sc.ref("tokens"), lr, H, c.vocab, sc.ref("lbf11_xp"), opts.sample_args);
         } else {
             k.denseWv(e, h_ref, m.head.lm_head, sc.ref("logits"), true, .{
                 .K = H,
@@ -239,34 +288,43 @@ pub fn encodeMtpExLogits(
     });
     sync(e);
 
-    // 2. Fused dual pre-norms: attention_norm -> x_mixer AND shortcut_moe_pre_norm -> x_shortcut
-    k.dualRmsNorm(e, sc.ref("mtp_res"), mtp.attn_norm, sc.ref("x_mixer"), mtp.moe.shortcut_norm, sc.ref("x_shortcut"), rows, norm_args);
-    sync(e);
-
-    // 3+4+5. MTP DSA attention + residual add/ffn_norm + Latent Shortcut MoE (overlapped on concurrent encoders!)
+    // 2-5. MTP DSA attention + residual add/ffn_norm + MoE (shortcut concurrent or sequential).
     const arena = st.mtp_dsa.?;
-    if (e.dispatchType() == .concurrent) {
-        layer.runDsaMoeConcurrent(
-            x,
-            e,
-            &mtp.dsa,
-            arena.kv,
-            arena.ix,
-            mrows_ref,
-            rows,
-            max_pos,
-            true,
-            .{ .mtp = .{ .ffn_norm = mtp.ffn_norm } },
-            &mtp.moe,
-            wide_args,
-        );
+    if (mtp.moe.shortcut_norm) |sn| {
+        k.dualRmsNorm(e, sc.ref("mtp_res"), mtp.attn_norm, sc.ref("x_mixer"), sn, sc.ref("x_shortcut"), rows, norm_args);
         sync(e);
+        if (e.dispatchType() == .concurrent) {
+            layer.runDsaMoeConcurrent(
+                x,
+                e,
+                &mtp.dsa,
+                arena.kv,
+                arena.ix,
+                mrows_ref,
+                rows,
+                max_pos,
+                true,
+                .{ .mtp = .{ .ffn_norm = mtp.ffn_norm } },
+                &mtp.moe,
+                wide_args,
+            );
+            sync(e);
+        } else {
+            layer.runDsa(x, e, &mtp.dsa, arena.kv, arena.ix, mrows_ref, rows, max_pos, true);
+            sync(e);
+            k.addRmsNorm(e, sc.ref("mtp_res"), sc.ref("m_out"), null, mtp.ffn_norm, sc.ref("x_ffn"), wide_args);
+            sync(e);
+            layer.runMoe(x, e, &mtp.moe, rows);
+            sync(e);
+        }
     } else {
+        k.rmsNorm(e, sc.ref("mtp_res"), mtp.attn_norm, sc.ref("x_mixer"), rows, norm_args);
+        sync(e);
         layer.runDsa(x, e, &mtp.dsa, arena.kv, arena.ix, mrows_ref, rows, max_pos, true);
         sync(e);
         k.addRmsNorm(e, sc.ref("mtp_res"), sc.ref("m_out"), null, mtp.ffn_norm, sc.ref("x_ffn"), wide_args);
         sync(e);
-        layer.runMoe(x, e, &mtp.moe, rows);
+        layer.runMoeFrom(x, e, &mtp.moe, sc.ref("x_ffn"), rows);
         sync(e);
     }
 
@@ -439,6 +497,8 @@ pub fn encodeTreeCommit(
         .eps = c.norm_eps,
         .save_snap = 0,
         .accepted_node = accepted_node,
+        .h_num = c.gdp_heads,
+        .decay_lower_bound = c.gdp_decay_lower_bound,
     };
     for (0..c.num_gdp) |gi| {
         const g_arena = st.gdp[gi];
@@ -463,6 +523,7 @@ pub fn encodeTreeCommit(
                 .qkv_stride = stride,
                 .has_ix = @intFromBool(has_ix),
                 .n_accept = n_accept,
+                .n_heads = c.attn_heads,
             });
         }
     }
@@ -503,28 +564,37 @@ pub fn encodeMtpTreeLevel(
         .y_stride = H,
     });
     sync(e);
-    k.dualRmsNorm(e, sc.ref("mtp_res"), mtp.attn_norm, sc.ref("x_mixer"), mtp.moe.shortcut_norm, sc.ref("x_shortcut"), rows, norm_args);
-    sync(e);
-
     const arena = st.mtp_dsa.?;
-    layer_tree.runDsaMoeTreeConcurrent(
-        x,
-        e,
-        &mtp.dsa,
-        arena.kv,
-        arena.ix,
-        qkv_all_ref,
-        q_off,
-        anc_ref,
-        ix_mrows_ref,
-        slot,
-        prefix_len,
-        rows,
-        true,
-        .{ .mtp = .{ .ffn_norm = mtp.ffn_norm } },
-        &mtp.moe,
-        wide_args,
-    );
+    if (mtp.moe.shortcut_norm) |sn| {
+        k.dualRmsNorm(e, sc.ref("mtp_res"), mtp.attn_norm, sc.ref("x_mixer"), sn, sc.ref("x_shortcut"), rows, norm_args);
+        sync(e);
+        layer_tree.runDsaMoeTreeConcurrent(
+            x,
+            e,
+            &mtp.dsa,
+            arena.kv,
+            arena.ix,
+            qkv_all_ref,
+            q_off,
+            anc_ref,
+            ix_mrows_ref,
+            slot,
+            prefix_len,
+            rows,
+            true,
+            .{ .mtp = .{ .ffn_norm = mtp.ffn_norm } },
+            &mtp.moe,
+            wide_args,
+        );
+    } else {
+        k.rmsNorm(e, sc.ref("mtp_res"), mtp.attn_norm, sc.ref("x_mixer"), rows, norm_args);
+        sync(e);
+        layer_tree.runDsaTree(x, e, &mtp.dsa, arena.kv, arena.ix, qkv_all_ref, q_off, anc_ref, ix_mrows_ref, slot, prefix_len, rows, true);
+        sync(e);
+        k.addRmsNorm(e, sc.ref("mtp_res"), sc.ref("m_out"), null, mtp.ffn_norm, sc.ref("x_ffn"), wide_args);
+        sync(e);
+        layer.runMoeFrom(x, e, &mtp.moe, sc.ref("x_ffn"), rows);
+    }
     sync(e);
     k.addRmsNorm(e, sc.ref("mtp_res"), sc.ref("f_out"), sc.ref("s_out"), mtp.final_norm, out_h_ref, wide_args);
 }

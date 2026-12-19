@@ -92,6 +92,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             e.round_graph = .{};
             var drafter: df.Drafter = undefined;
             drafter.gpa = a;
+            drafter.absorb_graphs = .{};
             drafter.warm_state = .{
                 .engine = e,
                 .stream = stream.*,
@@ -116,20 +117,23 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var e: prompt.Engine = undefined;
             var drafter = try setup(&e, &stream, &driver);
             try std.testing.expectError(error.NotReady, failedUpload(&drafter, stream));
+            drafter.absorb_graphs.pending = .{ .d = &driver, .handle = @ptrFromInt(10) };
             for (0..2) |_| {
                 const drained = drafter.drainWarm();
                 try std.testing.expect(!drained.drained);
                 try std.testing.expectEqual(@as(?anyerror, error.NotReady), drained.err);
                 try std.testing.expectEqual(@as(usize, 0), Fault.frees);
-                try std.testing.expect(!Fault.destroyed[0]);
+                try std.testing.expect(!Fault.destroyed[0] and !Fault.destroyed[1]);
                 try std.testing.expect(drafter.warm_state.?.lane.graph_exec != null);
+                try std.testing.expect(drafter.absorb_graphs.pending != null);
                 try std.testing.expectEqual(@as(u32, 0), drafter.warm_state.?.lane.graph_chunks);
             }
             try std.testing.expectEqual(@as(usize, 6), Fault.waits);
             Fault.stream_fails = false;
             try std.testing.expectError(error.WarmFailure, drafter.finishWarm(error.WarmFailure));
             try std.testing.expect(drafter.warm_state == null);
-            try std.testing.expect(Fault.destroyed[0] and Fault.frees > 0);
+            try std.testing.expect(drafter.absorb_graphs.pending == null);
+            try std.testing.expect(Fault.destroyed[0] and Fault.destroyed[1] and Fault.frees > 0);
         }
 
         test "Flash Next DFlash2 final warm cleanup retries completion before returning a drain error" {
@@ -150,6 +154,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         fn unwind(drafter: *df.Drafter, e: *prompt.Engine, result: anyerror!void) !void {
             errdefer {
                 Fault.event('u');
+                drafter.absorb_graphs.clear(a);
                 e.graphs.clear(a);
             }
             try drafter.finishWarm(result);
@@ -160,7 +165,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const previous = cuda.copy_source.current();
             cuda.copy_source.setCurrent(@ptrFromInt(0x5555));
             defer cuda.copy_source.setCurrent(previous);
-            for ([_]bool{ false, true }) |window| {
+            const Kind = enum { block, window, absorb };
+            for (std.enums.values(Kind)) |kind| {
                 var driver = Fault.driver();
                 var stream: cuda.Stream = .{ .d = &driver, .handle = @ptrFromInt(1) };
                 var e: prompt.Engine = undefined;
@@ -177,10 +183,17 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (pid == 0) {
                     _ = std.c.close(fds[0]);
                     Fault.fd = fds[1];
-                    const result = if (window) blk: {
-                        e.graphs.window.pending = .{ .d = &driver, .handle = @ptrFromInt(10) };
-                        break :blk e.graphs.window.pending.?.upload(stream);
-                    } else failedUpload(&drafter, stream);
+                    const result = switch (kind) {
+                        .block => failedUpload(&drafter, stream),
+                        .window => blk: {
+                            e.graphs.window.pending = .{ .d = &driver, .handle = @ptrFromInt(10) };
+                            break :blk e.graphs.window.pending.?.upload(stream);
+                        },
+                        .absorb => blk: {
+                            drafter.absorb_graphs.pending = .{ .d = &driver, .handle = @ptrFromInt(10) };
+                            break :blk drafter.absorb_graphs.pending.?.upload(stream);
+                        },
+                    };
                     unwind(&drafter, &e, result) catch std.c._exit(72);
                     std.c._exit(9);
                 }
@@ -192,7 +205,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 var bytes: [32]u8 = undefined;
                 const n = std.c.read(fds[0], &bytes, bytes.len);
                 try std.testing.expect(n > 0);
-                try std.testing.expectEqualStrings(if (window) "scsc" else "scscsc", bytes[0..@intCast(n)]);
+                try std.testing.expectEqualStrings(if (kind == .block) "scscsc" else "scsc", bytes[0..@intCast(n)]);
             }
         }
     };

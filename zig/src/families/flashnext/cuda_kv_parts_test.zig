@@ -52,6 +52,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 r.engine.eos = 7;
                 r.engine.chunk = 16;
                 r.engine.round_graph = .{};
+                r.engine.graphs = .{};
                 r.engine.heads = .full;
                 r.engine.carve = null;
                 r.parts = .{ .on = true };
@@ -274,6 +275,66 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try t.expectEqual(@as(usize, 2), r.parts.kvs.list.items.len);
             try t.expectEqual(@as(usize, 800), r.idleKv());
             try t.expectEqual(@as(u64, 800), r.held());
+        }
+
+        test "Flash Next KV parts: opening a 340k stream drains before clearing held window graphs (#8067)" {
+            const Ev = enum { sync, ctx_sync, destroy };
+            const wg = @import("cuda_window_graph.zig").NS(S);
+            const Hook = struct {
+                var sync_fails = false;
+                var events: [16]Ev = undefined;
+                var len: usize = 0;
+                fn push(ev: Ev) void {
+                    if (len < events.len) {
+                        events[len] = ev;
+                        len += 1;
+                    }
+                }
+                fn streamSync(_: cuda.abi.Stream) callconv(.c) c_int {
+                    push(.sync);
+                    return if (sync_fails) cuda.abi.error_not_ready else 0;
+                }
+                fn ctxSync() callconv(.c) c_int {
+                    push(.ctx_sync);
+                    return if (sync_fails) cuda.abi.error_not_ready else 0;
+                }
+                fn execDestroy(_: cuda.abi.GraphExec) callconv(.c) c_int {
+                    push(.destroy);
+                    return 0;
+                }
+            };
+            var r: Rig = undefined;
+            r.init();
+            defer r.deinit();
+            r.d.api.cuStreamSynchronize = Hook.streamSync;
+            r.d.api.cuCtxSynchronize = Hook.ctxSync;
+            r.d.api.cuGraphExecDestroy = Hook.execDestroy;
+            r.stream = .{ .d = &r.d, .handle = @ptrFromInt(0x8067) };
+            const cap: usize = @min(340_032, prompt.max_tokens);
+            const block: cuda.DeviceBuffer = .{ .d = &r.d, .ptr = 0x1000_0000, .len = seq_parts.seqPartsBytes(.full), .borrowed = true };
+            const kv_block: cuda.DeviceBuffer = .{ .d = &r.d, .ptr = 0x2000_0000, .len = seq_parts.kvPartsBytes(cap, .full), .borrowed = true };
+            const sk: wg.SharedKey = .{ .lanes = 7, .rows = 21, .attn = false, .shape = 1, .moving = 1 };
+            const hk: wg.HeadManyKey = .{ .lanes = 7, .rows = 7, .scores = true, .shape = 2, .moving = 2 };
+            const rk: wg.RollbackKey = .{ .keep = 2, .shape = 3, .moving = 3 };
+            try r.engine.graphs.shared.map.put(t.allocator, wg.slotOf(sk), .{ .key = sk, .exec = .{ .d = &r.d, .handle = @ptrFromInt(0x11) } });
+            try r.engine.graphs.head_many.map.put(t.allocator, wg.slotOf(hk), .{ .key = hk, .exec = .{ .d = &r.d, .handle = @ptrFromInt(0x12) } });
+            try r.engine.graphs.rollback.map.put(t.allocator, wg.slotOf(rk), .{ .key = rk, .exec = .{ .d = &r.d, .handle = @ptrFromInt(0x13) } });
+            defer r.engine.graphs.clear(t.allocator);
+
+            // Failed drain keeps held executables intact and refuses the 340k sequence open.
+            Hook.sync_fails = true;
+            Hook.len = 0;
+            try t.expectError(error.NotReady, seq_parts.newSeqInWithKv(&r.engine, cap, block, kv_block));
+            try t.expectEqualSlices(Ev, &.{ .sync, .ctx_sync }, Hook.events[0..Hook.len]);
+            try t.expect(r.engine.graphs.hasHeld());
+
+            // Successful drain synchronizes once before destroying all held graph executables.
+            Hook.sync_fails = false;
+            Hook.len = 0;
+            var seq = try seq_parts.newSeqInWithKv(&r.engine, cap, block, kv_block);
+            defer seq.deinit(t.allocator);
+            try t.expectEqualSlices(Ev, &.{ .sync, .destroy, .destroy, .destroy }, Hook.events[0..Hook.len]);
+            try t.expect(!r.engine.graphs.hasHeld());
         }
     };
 }

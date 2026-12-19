@@ -297,6 +297,7 @@ pub const Methods = struct {
             owner_mod.ergo_mod.fillInvFreq(m.ergo_inv_freq[0 .. c.head_dim / 2], c.head_dim, c.rope_theta);
         }
 
+        @import("lbf11.zig").packModelWeights(ctx, &m.w);
         ctx.commitResidency();
         m.reset();
         return m;

@@ -37,7 +37,7 @@ class BenchPrompt16HardeningTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.source = self.root / "source.txt"
-        self.source.write_text("alpha beta gamma delta epsilon zeta eta theta iota kappa\n", encoding="utf-8")
+        self.source.write_bytes(b"alpha beta gamma delta epsilon zeta eta theta iota kappa\r\n")
 
     def test_tokenize_enforces_preparse_depth_strict_json_uint32_and_url_guards(self):
         deep = b'{"tokens":' + b"[" * 128 + b"0" + b"]" * 128 + b"}"
@@ -151,8 +151,8 @@ class BenchPrompt16HardeningTests(unittest.TestCase):
                     p16.main(mutated)
                 self.assertEqual(exited.exception.code, 2)
 
-        source_text = self.source.read_text(encoding="utf-8")
-        source_sha = hashlib.sha256(source_text.encode()).hexdigest()
+        # The benchmark preserves CRLF when hashing this UTF-8 fixture.
+        source_sha = hashlib.sha256(self.source.read_bytes()).hexdigest()
         ok_baseline = self.root / "ok_baseline.json"
         brackets = "[" * 200 + '"]' * 200
         ok_baseline.write_text(
@@ -201,6 +201,7 @@ class BenchPrompt16HardeningTests(unittest.TestCase):
         ):
             self.assertEqual(p16.main(cand_args), 0)
         written = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(written["source_sha256"], source_sha)
         self.assertTrue(written["all_token_ids_equal"])
         self.assertEqual(written["rows"][0]["token_sha256"], "a" * 64)
         self.assertEqual(list(self.root.glob(".*.tmp")), [])

@@ -134,13 +134,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     return o.e.stream.*;
                 }
 
-                /// Prompt rows [at, stop): the pass and its streams, then the head over rows.
-                pub fn prefillChunk(o: Self, seq: *prompt.Seq, d: *Draft, ids: []const u32, at: usize, stop: usize, marks: [parts.max_marks]parts.Mark) !void {
+                /// Prompt rows [at, stop) (keeping `marks`), their streams, then the head. `next` is Hooks.next.
+                pub fn prefillChunk(o: Self, seq: *prompt.Seq, d: *Draft, ids: []const u32, at: usize, stop: usize, marks: [parts.max_marks]parts.Mark, next: []const u32) !void {
                     if (stop > d.cap or stop <= at or stop - at > d.rows_cap) return error.PromptTooLong;
                     if (seq.fed != at or d.len != at or d.drafted != 0 or d.pending != 0) return error.PositionMismatch;
                     d.media = if (seq.media) |*m| m.view() else null;
                     const last = stop == ids.len;
-                    try o.forwardMain(seq, ids[at..stop], .{ .logits = if (last) .last else .none, .streams = d.streams.ptr, .prompt = true, .marks = marks });
+                    try o.forwardMain(seq, ids[at..stop], .{ .logits = if (last) .last else .none, .streams = d.streams.ptr, .prompt = true, .marks = marks, .next = next });
                     const head_to = @min(stop, ids.len - 1);
                     if (head_to > at) try o.forwardPrefill(d, ids[at + 1 .. head_to + 1], d.streams.ptr);
                     if (last) d.prompt_last = d.streams.ptr + (stop - 1 - at) * wide * 2;
@@ -152,7 +152,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     var at: usize = 0;
                     while (at < ids.len) {
                         const stop = @min(ids.len, at + @min(o.e.chunk, d.rows_cap));
-                        try o.prefillChunk(seq, d, ids, at, stop, .{ .{}, .{} });
+                        try o.prefillChunk(seq, d, ids, at, stop, .{ .{}, .{} }, ids[stop..@min(ids.len, stop + (stop - at))]);
                         at = stop;
                     }
                 }
@@ -362,7 +362,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         d.history = seq.history;
                         @memcpy(d.ids[0..n], ids);
                         if (keeps) try copyAsync(o.stream(), d.saved.ptr + d.layout.tail_at, seq.tail.ptr, ple_tail_n * wide * 2);
-                        w.* = .{ .seq = seq, .ids = ids, .keep = if (keeps) &d.keep else null, .streams = d.streams.ptr, .logits = d.logits.ptr };
+                        w.* = .{ .seq = seq, .ids = ids, .keep = if (keeps) &d.keep else null, .streams = d.streams.ptr, .logits = if (o.e.collective != null) d.logits.ptr else 0 };
                     }
                     try o.e.windowsBest(Tri, o.tri, wins, out, greedy_best);
                     var row0: usize = 0;

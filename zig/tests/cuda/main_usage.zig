@@ -119,7 +119,7 @@ pub const usage =
     \\  ernie5_5-mhc              ERNIE 5.5's mHC: pre side (mixes, Sinkhorn, collapse, norm), post side, hc_head, broadcast: contract gates 1-4, controls red
     \\  ernie5_5-hca              ERNIE 5.5's HCA compressor (a block's softmax pool, RMSNorm, GPT-J RoPE): contract gates 1-4, controls red
     \\  ernie5_5-hca-attn         ERNIE 5.5's HCA attention (window and compressed rows, fp32 sinks): contract gates 1-4, controls red
-    \\  ernie5_5-vha              ERNIE 5.5's VHA (the attention output's 64 heads mixed at rank 16): contract gates 1-4, controls red
+    \\  ernie5_5-vha              ERNIE 5.5's VHA, including gathered rank sums and inverse RoPE: contract gates 1-4, controls red
     \\  ernie5_5-inv-rope         ERNIE 5.5's inverse rope (the attention output's GPT-J pairs turned back): contract gates 1-4, controls red
     \\  ernie5_5-out-gate         ERNIE 5.5's output gate (z bf16(sigmoid(g)) as torch rounds it): contract gates 1-4, controls red
     \\  ernie5_5-long <ckpt> <tokens>  a release cut by layers through a long prompt: greedy draws on the stream's own rows, on shuffled pool pages whole and in chunks, and on two virtual ranks on pages, logits byte for byte
@@ -193,6 +193,7 @@ pub const usage =
     \\  qmm-prefill-many-bench    same-process A-B-A screening for the GB10 launch fusion
     \\  prompt-swiglu-contract    the lean gate/up SwiGLU pair against two products and the act kernel, controls red
     \\  thor-nvfp4-unpack-contract  Thor's packed NVFP4 prompt weight expansion and its planted scale control
+    \\  thor-union-contract         Thor's exact 262K sparse block-union pre-pass and its planted key control
     \\  thor-w4a16-contract        Thor's full gate/up and activation replacement, row bound, controls and cleanup
     \\  prompt-swiglu-bench       same-process A-B-A: the lean SwiGLU pair against two products and the act kernel
     \\  int4-contract             the GPTQ int4 experts and head through gates 1-4 on this GPU, each planted control red

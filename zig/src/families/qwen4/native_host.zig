@@ -33,14 +33,24 @@ pub fn refusalFor(o: anytype, backend: @import("native_admission.zig").Backend) 
 }
 /// The MTP head's draft cap per round when --mtp-drafts is not given.
 pub const default_mtp_depth: u32 = 4;
-/// An MTP head drafts shared rounds when an explicit depth is given; the default drafts lone rounds.
+/// Returns whether target facts bind measured shared-round costs.
+pub fn hasSharedPrices(target: anytype) bool {
+    return target.shared_costs.len > 0 or (!target.window_costs_lone and target.window_costs.len > 0);
+}
+/// Unpriced host-sync MTP stays in lone rounds even when --mtp-drafts sets an explicit depth.
 pub fn mtpLoneOnly(mtp_drafts: ?u32, kind: @import("native_admission.zig").Backend) bool {
+    _ = mtp_drafts;
     _ = kind;
-    return mtp_drafts == null;
+    return true;
+}
+/// Keeps unpriced host-sync MTP in lone rounds so --mtp-drafts never forces shared_heads = true.
+pub fn configureMtp(drafter: anytype, target: anytype, mtp_drafts: ?u32, kind: @import("native_admission.zig").Backend) void {
+    _ = kind;
+    drafter.lone_only = mtp_drafts == null or !hasSharedPrices(target);
 }
 
 pub fn configureDflash(drafter: anytype, target: anytype, shared_two: bool) void {
-    const priced = target.shared_costs.len > 0 or (!target.window_costs_lone and target.window_costs.len > 0);
+    const priced = hasSharedPrices(target);
     drafter.lone_only = !shared_two and !priced;
     drafter.pair_block = if (shared_two) @import("dflash2_drafter.zig").pair_rows else 0;
 }
@@ -193,7 +203,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const pinned: u64 = if (mode == .host) if (@hasDecl(P, "pinnedRoom")) platform.pinnedRoom(a, io) catch return p.reject("--embedding-residency host: available host memory cannot be measured") else 0 else 0;
                 const shared_pool = if (mode == .host) if (@hasDecl(P, "sharedPool")) try platform.sharedPool() else false else false;
                 const is_metal4 = if (@hasDecl(P, "isMetal4")) platform.isMetal4() else false;
-                const wide_prefill = (comptime E.Gpu.kind == .metal) and is_metal4 and c.experts > 0 and c.quant.mode == .exl3 and !uses_tfp6;
+                const wide_prefill = (comptime E.Gpu.kind == .metal) and is_metal4 and c.experts > 0 and (c.quant.mode == .exl3 or (uses_tfp6 and tfp6_rows == 0));
                 const cuda_wide = (comptime E.Gpu.kind == .cuda) and @import("prompt_rows.zig").cudaWidePrefill(c.experts, c.quant.mode, uses_tfp6);
                 const metal_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 0 };
                 const pw_memory: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
@@ -271,7 +281,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                     std.log.warn("Qwen4: MTP drafting is off ({s}); copied drafts remain", .{if (why.name().len > 0) why.name() else @errorName(err)});
                     break :mtp;
                 };
-                h.mtp.?.lone_only = mtpLoneOnly(o.mtp_drafts, E.Gpu.kind);
+                configureMtp(h.mtp.?, facts, o.mtp_drafts, E.Gpu.kind);
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.mtp.?.drafter());
                 h.wrap_ready = true;
                 facts = h.wrap.facts(facts);

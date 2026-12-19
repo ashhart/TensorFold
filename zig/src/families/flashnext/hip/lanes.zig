@@ -259,13 +259,16 @@ pub const Fx = struct {
         const caches = try e.lease(slot);
         errdefer e.unlease(caches);
         if (caches.paged) |pg| try pg.admit(total, prompt.len); // LaneMemory: the request waits for pages
-        var head: ?cache.Caches = if (m.taps.n == 0) if (m.mtp) |*h| try head_mod.caches(
+        var head: ?cache.Caches = if (m.taps.n == 0) if (m.mtp) |*h| try head_mod.cachesWith(
             f.gpa,
             &e.driver,
+            &e.lib,
+            e.stream,
             h,
             total,
             e.act,
             e.eos,
+            e.o.policy.kv == .host,
         ) else null else null;
         errdefer if (head) |*h| h.deinit(f.gpa);
         var streams = try hip.DeviceBuffer.alloc(&e.driver, cache.max_window * m.dims.wide() * m.act.size());

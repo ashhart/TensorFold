@@ -80,6 +80,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         }
         if (image.*) |file| fatbin_step.dependOn(&b.addInstallFile(file, b.fmt("fatbin/{s}.fatbin", .{k.name})).step);
     }
+    @import("muse_glimmer_cuda.zig").configure(b, nvcc, version, prebuilt, sms, compiler_check, fatbin_step);
     // check-pdl-loads: no global read above a dependent launch's wait (tools/pdl_early_loads.py)
     if (nvcc) |tool| {
         const check = b.addSystemCommand(&.{ "python3", "tools/pdl_early_loads.py", b.pathJoin(&.{ std.fs.path.dirname(tool) orelse ".", "cuobjdump" }) });
@@ -201,10 +202,11 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const controls = if (controls_file) |file| b.graph.cwdRelativePath(file) else if (nvcc) |tool| fatbin(b, tool, version.?, .{ .name = "contract_controls", .src = "contract_controls_set", .flags = &.{"-O3"}, .min_sm = 80 }, sms) else null;
     const volta_controls_k: Kernel = .{ .name = "contract_volta_controls", .flags = &.{"-O3"}, .min_sm = 70, .max_sm = 70 };
     const volta_controls = if (nvcc != null and catalog.anyImage(&.{volta_controls_k}, sms)) fatbin(b, nvcc.?, version.?, volta_controls_k, sms) else null;
-    const contract_images = @import("qwen_contract.zig").images(b, runner_exe, controls, volta_controls, h3_image, h3_image_fatbins, kernels, &images);
+    const contract_images = @import("qwen_contract.zig").images(b, runner_exe, controls, volta_controls, h3_image, h3_image_fatbins, kernels, &images, nvcc, version, sms);
     contract_images.dependOn(fatbin_step);
     @import("cuda_contract_deepseek.zig").images(b, runner_exe, contract_images, kernels, &images, prebuilt, nvcc, version, sms, opts.cuobjdump);
     @import("fp8_mma_exact.zig").hostCompile(b, runner_exe);
+    @import("thor_union.zig").hostCompile(b, runner_exe);
     @import("dsv41_serve.zig").install(b, target, optimize, cuda, nvcc != null or prebuilt != null);
     @import("hy4_cuda.zig").install(b, target, optimize, cuda, mods.core);
     const server_exe = nativeServer(b, target, optimize, cuda, mods.core, mods.lanes, mods.nemotron, mods.heat, mods.qwen35, mods.qwen_vision, mods.tokenizer, mods.living, build_options, true, strip);
@@ -301,7 +303,10 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     const host = b.graph.host;
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/build/check_fatbins.zig"), .target = host }) })).step);
     // the SASS profile rule (cuda_kernels.zig), compiler compatibility and the -Dgpu check of prebuilt images
-    for ([_][]const u8{ "zig/build/cuda_kernels.zig", "zig/build/cuda_compiler.zig", "zig/build/check_product_fatbins.zig", "zig/product_gpu_test.zig" }) |root|
+    const cuda_kernels_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/build/cuda_kernels.zig"), .target = host }) }));
+    b.step("test-cuda-kernels-host", "CUDA kernel catalog SASS profiles, native_fp and fast-math allowlist").dependOn(&cuda_kernels_test.step);
+    step.dependOn(&cuda_kernels_test.step);
+    for ([_][]const u8{ "zig/build/cuda_compiler.zig", "zig/build/check_product_fatbins.zig", "zig/product_gpu_test.zig" }) |root|
         step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path(root), .target = host }) })).step);
     // ReleaseSafe keeps every runtime check and takes seconds, not minutes (#2242).
     const cuda = runtime(b, host, .ReleaseSafe, &.{});
@@ -332,6 +337,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     // Keep core/cuda/lanes ReleaseSafe (#2242); fast family/living/vision host tests compile in debug.
     const mods = familyWith(b, host, .ReleaseSafe, .debug, cuda, draft_ids);
     @import("ernie5_5_cuda.zig").host(b, cuda, mods.core, mods.lanes, step);
+    @import("muse_glimmer_cuda.zig").host(b, host, cuda, mods.core, mods.lanes, step);
     exlr8_build.cudaContractHost(b, host, cuda, mods.core);
     const tfq3_loader = b.createModule(.{
         .root_source_file = b.path("zig/src/families/flashnext/cuda_tfq3.zig"),
@@ -577,6 +583,7 @@ pub fn distServerAt(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     if (prebuilt) |dir| for (kernels, &images) |k, *image| {
         image.* = @import("cuda_fatbin.zig").releaseImage(b, empty, dir, k, release_sms);
     };
+    @import("muse_glimmer_cuda.zig").configure(b, null, null, prebuilt, release_sms, null, null);
     const cuda = @import("cuda_runtime.zig").runtimeWithTargets(b, target, optimize, if (prebuilt != null) &images else &.{}, null, release_sms);
     const mods = family(b, target, optimize, cuda, draft_ids);
     return nativeServer(b, target, optimize, cuda, mods.core, mods.lanes, mods.nemotron, mods.heat, mods.qwen35, mods.qwen_vision, mods.tokenizer, mods.living, build_options, false, null);

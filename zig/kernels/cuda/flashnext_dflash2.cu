@@ -43,6 +43,27 @@ struct AttendArgs { uint32_t rows, window, ring, chunks; float scale; };
 struct ActArgs { uint32_t count; };
 struct TopkArgs { uint32_t rows, vocab, k, stride; };
 struct WalkArgs { uint32_t slots, rank, top, vocab; float softcap; };
+struct DraftSampleParam { uint64_t seed, pos; double temp; uint32_t active, pad; };
+struct AbsorbRow { uint64_t tap_src; uint32_t lane, pos; };
+struct AbsorbRings { uint64_t k[5], v[5]; };
+struct CtxBatchArgs { uint32_t rows, layer, ring; float eps, theta; };
+
+__device__ __forceinline__ uint64_t dflash_sm64_mix(uint64_t x) {
+  x ^= x >> 30;
+  x *= 0xBF58476D1CE4E5B9ULL;
+  x ^= x >> 27;
+  x *= 0x94D049BB133111EBULL;
+  return x ^ (x >> 31);
+}
+
+__device__ __forceinline__ float dflash_uniform24(uint64_t seed, uint32_t position, uint32_t id) {
+  const uint64_t base = dflash_sm64_mix(
+      dflash_sm64_mix(seed + 0x9E3779B97F4A7C15ULL) ^ ((uint64_t)position * 0xD1B54A32D192ED03ULL));
+  const uint64_t bits = dflash_sm64_mix(base ^ (uint64_t)id);
+  const uint32_t top = (uint32_t)(bits >> 40);
+  const float u = ((float)top + 0.5f) * (1.0f / 16777216.0f);
+  return fminf(u, __uint_as_float(0x3F7FFFFFu));
+}
 
 __device__ void head_norm_rope(const uint16_t* src, const uint16_t* weight, uint32_t pos, float eps, float theta,
                                uint16_t* dst, float* nrm) {
@@ -369,14 +390,19 @@ extern "C" __global__ void __launch_bounds__(256) tf_fn_df2_topk16(
   }
 }
 
-extern "C" __global__ void __launch_bounds__(256) tf_fn_df2_walk(
+template <bool SAMPLED>
+__device__ __forceinline__ void df2_walk_body(
     const float* __restrict__ uv, const uint32_t* __restrict__ ui, const uint16_t* __restrict__ h,
-    const uint16_t* __restrict__ A, const uint16_t* __restrict__ B, WalkArgs a, uint32_t* __restrict__ seq) {
+    const uint16_t* __restrict__ A, const uint16_t* __restrict__ B,
+    const DraftSampleParam* __restrict__ sample_param, WalkArgs a, uint32_t* __restrict__ seq) {
   __shared__ float part[8][TOPK];
   __shared__ uint32_t prev;
   const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
   if (t == 0) prev = seq[0];
   __syncthreads();
+  const DraftSampleParam sp =
+      (SAMPLED && sample_param != nullptr) ? *sample_param : DraftSampleParam{0ULL, 0ULL, 1.0, 0u, 0u};
+  const bool sampled = SAMPLED && (sp.active != 0u);
   for (uint32_t e = 0; e < a.slots; ++e) {
     if (prev >= a.vocab) {
       if (t == 0) seq[1 + e] = 0xffffffffu;
@@ -399,6 +425,12 @@ extern "C" __global__ void __launch_bounds__(256) tf_fn_df2_walk(
         float s = uv[e * a.top + c];
         for (uint32_t k = 0; k < a.rank / 32; ++k) s += part[k][c];
         if (a.softcap > 0.f) s = a.softcap * tanhf(s / a.softcap);
+        if (!isfinite(s)) continue;
+        if (sampled) {
+          const float u = dflash_uniform24(sp.seed, (uint32_t)(sp.pos + (uint64_t)e), cand);
+          const double gumbel = 0.7 * (-log(-log((double)u)));
+          s = (float)((double)s / sp.temp + gumbel);
+        }
         if (isfinite(s) && s > best) {
           best = s;
           best_id = cand;
@@ -409,4 +441,45 @@ extern "C" __global__ void __launch_bounds__(256) tf_fn_df2_walk(
     }
     __syncthreads();
   }
+}
+
+extern "C" __global__ void __launch_bounds__(256) tf_fn_df2_walk(
+    const float* __restrict__ uv, const uint32_t* __restrict__ ui, const uint16_t* __restrict__ h,
+    const uint16_t* __restrict__ A, const uint16_t* __restrict__ B, WalkArgs a, uint32_t* __restrict__ seq) {
+  df2_walk_body<false>(uv, ui, h, A, B, nullptr, a, seq);
+}
+
+extern "C" __global__ void __launch_bounds__(256) tf_fn_df2_walk_sampled(
+    const float* __restrict__ uv, const uint32_t* __restrict__ ui, const uint16_t* __restrict__ h,
+    const uint16_t* __restrict__ A, const uint16_t* __restrict__ B,
+    const DraftSampleParam* __restrict__ sample_param, WalkArgs a, uint32_t* __restrict__ seq) {
+  df2_walk_body<true>(uv, ui, h, A, B, sample_param, a, seq);
+}
+
+extern "C" __global__ void __launch_bounds__(256) tf_fn_df2_gather_taps(
+    const AbsorbRow* __restrict__ rows, uint32_t n_rows, uint32_t tap_elems, uint16_t* __restrict__ out) {
+  const uint32_t r = blockIdx.x;
+  if (r >= n_rows) return;
+  const uint4* src = reinterpret_cast<const uint4*>(rows[r].tap_src);
+  uint4* dst = reinterpret_cast<uint4*>(out + (size_t)r * tap_elems);
+  const uint32_t vecs = tap_elems >> 3;
+  for (uint32_t i = threadIdx.x; i < vecs; i += 256) dst[i] = src[i];
+}
+
+extern "C" __global__ void __launch_bounds__(32) tf_fn_df2_ctx_kv_batch(
+    const uint16_t* __restrict__ kr, const uint16_t* __restrict__ vr, const uint16_t* __restrict__ kw,
+    const AbsorbRow* __restrict__ rows, const AbsorbRings* __restrict__ rings, CtxBatchArgs a) {
+  __shared__ float nrm[128];
+  const int head = blockIdx.x, row = blockIdx.y;
+  if (head >= KVH || row >= (int)a.rows) return;
+  const AbsorbRow ar = rows[row];
+  const uint32_t pos = ar.pos, slot = pos % a.ring;
+  uint16_t* k_ring = reinterpret_cast<uint16_t*>(rings[ar.lane].k[a.layer]);
+  uint16_t* v_ring = reinterpret_cast<uint16_t*>(rings[ar.lane].v[a.layer]);
+  head_norm_rope(kr + ((size_t)row * KVH + head) * HD, kw, pos, a.eps, a.theta,
+                 k_ring + ((size_t)slot * KVH + head) * HD, nrm);
+  const uint16_t* vs = vr + ((size_t)row * KVH + head) * HD;
+  uint16_t* vd = v_ring + ((size_t)slot * KVH + head) * HD;
+#pragma unroll
+  for (int j = 0; j < 4; ++j) vd[threadIdx.x + 32 * j] = vs[threadIdx.x + 32 * j];
 }

@@ -12,8 +12,14 @@ const Kernels = @import("kernels.zig").Kernels;
 const kernels = @import("kernels.zig");
 const prefill_mod = @import("backend_prefill.zig");
 const tree_mod = @import("backend_tree.zig");
+const taps_mod = @import("taps.zig");
+const backend_taps = @import("backend_taps.zig");
 
-pub const gpu_rows: usize = 1024;
+pub const gpu_rows: usize = 2048;
+pub fn prefillRows(c: *const @import("config.zig").Config) u32 {
+    _ = c;
+    return @intCast(gpu_rows);
+}
 pub const window: u32 = 16;
 
 const PendingDraft = struct {
@@ -60,6 +66,9 @@ pub const Metal = struct {
     draft_seq: u64 = 0,
     pending_draft: ?PendingDraft = null,
     pending_commit: ?tree_mod.PendingCommit = null,
+    taps: ?backend_taps.TapStore = null,
+    on_release: ?struct { ctx: *anyopaque, func: *const fn (*anyopaque, *lanes.Stream) void } = null,
+    on_restore: ?struct { ctx: *anyopaque, func: *const fn (*anyopaque, *lanes.Stream, *const @import("snapshot.zig").Snap) anyerror!void } = null,
     values: []f32,
     answers: [4096]struct { handle: u64 = 0, token: u32 = 0 } = @splat(.{}),
     next: u64 = 0,
@@ -87,7 +96,7 @@ pub const Metal = struct {
             .max_ctx = capacity,
         }, mtp_on);
         errdefer state.deinit();
-        var scratch = try round.Scratch.init(device, &c, gpu_rows, capacity);
+        var scratch = try round.Scratch.init(device, &c, prefillRows(&c), capacity);
         errdefer scratch.deinit();
         const slots = try a.alloc(Slot, streams);
         errdefer a.free(slots);
@@ -179,6 +188,7 @@ pub const Metal = struct {
     pub fn deinit(m: *Metal) void {
         m.finishPendingDraft() catch {};
         m.flushPendingCommit() catch {};
+        if (m.taps) |*ts| ts.deinit(m.queue);
         m.draft_ev.deinit();
         if (m.resident) |r| {
             m.queue.removeResidencySet(r);
@@ -196,32 +206,46 @@ pub const Metal = struct {
 
     // Calibrated exact BF16 + native MXFP4 verify costs (ms) for concurrent Mixer||MoE + speculative tree verify.
     const mtp_window_costs = [_]lanes.config.Cost{
-        .{ .width = 1, .ms = 9.70 },
-        .{ .width = 2, .ms = 10.70 },
-        .{ .width = 3, .ms = 11.45 },
-        .{ .width = 4, .ms = 12.20 },
-        .{ .width = 5, .ms = 13.00 },
-        .{ .width = 6, .ms = 13.80 },
+        .{ .width = 1, .ms = 9.28 },
+        .{ .width = 2, .ms = 10.45 },
+        .{ .width = 3, .ms = 11.13 },
+        .{ .width = 4, .ms = 11.80 },
+        .{ .width = 5, .ms = 12.25 },
+        .{ .width = 6, .ms = 12.71 },
+        .{ .width = 8, .ms = 13.61 },
+        .{ .width = 12, .ms = 16.34 },
+        .{ .width = 16, .ms = 18.69 },
     };
-    const mtp_lane_costs = [_]lanes.config.Cost{
-        .{ .width = 1, .ms = 9.70 },
-        .{ .width = 2, .ms = 10.70 },
-        .{ .width = 3, .ms = 11.45 },
-        .{ .width = 4, .ms = 12.20 },
-        .{ .width = 5, .ms = 13.00 },
-        .{ .width = 6, .ms = 13.80 },
-        .{ .width = 8, .ms = 14.75 },
-        .{ .width = 12, .ms = 17.80 },
-        .{ .width = 16, .ms = 19.60 },
+    const flash_window_costs = [_]lanes.config.Cost{
+        .{ .width = 1, .ms = 29.70 },
+        .{ .width = 2, .ms = 33.55 },
+        .{ .width = 3, .ms = 36.40 },
+        .{ .width = 4, .ms = 39.00 },
+        .{ .width = 5, .ms = 41.20 },
+        .{ .width = 6, .ms = 43.30 },
     };
+    const flash_lane_costs = [_]lanes.config.Cost{
+        .{ .width = 1, .ms = 29.70 },
+        .{ .width = 2, .ms = 33.55 },
+        .{ .width = 3, .ms = 36.40 },
+        .{ .width = 4, .ms = 39.00 },
+        .{ .width = 5, .ms = 41.20 },
+        .{ .width = 6, .ms = 43.30 },
+        .{ .width = 8, .ms = 47.20 },
+        .{ .width = 12, .ms = 58.00 },
+        .{ .width = 16, .ms = 70.80 },
+    };
+    const mtp_lane_costs = mtp_window_costs;
     const mtp_prior = [_]f64{ 0.72, 0.56, 0.42, 0.30, 0.22, 0.16 };
 
     pub fn facts(m: *const Metal) lanes.Model {
+        const is_large = (m.graph.c.hidden >= 4096);
+        const pf_rows = prefillRows(&m.graph.c);
         if (m.use_mtp) {
             return .{
                 .exact_width = window,
                 .hidden_rows = true,
-                .batch_rows = gpu_rows,
+                .batch_rows = pf_rows,
                 .max_streams = @intCast(m.slots.len),
                 .streams_exact = true,
                 .copy_drafts = true,
@@ -233,16 +257,16 @@ pub const Metal = struct {
                 .plain_guard = false,
                 .head_trees = false,
                 .drafts = 15,
-                .mtp_step_ms = 0.58,
-                .window_costs = &mtp_window_costs,
-                .lane_costs = &mtp_lane_costs,
+                .mtp_step_ms = if (is_large) 1.05 else 0.58,
+                .window_costs = if (is_large) &flash_window_costs else &mtp_window_costs,
+                .lane_costs = if (is_large) &flash_lane_costs else &mtp_lane_costs,
                 .draft_prior = &mtp_prior,
             };
         }
         return .{
             .exact_width = window,
             .hidden_rows = true,
-            .batch_rows = gpu_rows,
+            .batch_rows = pf_rows,
             .max_streams = @intCast(m.slots.len),
             .streams_exact = true,
             .copy_drafts = true,
@@ -253,6 +277,10 @@ pub const Metal = struct {
         .prefill = prefill_mod.prefill,
         .prefill_step = prefill_mod.step,
         .cancel_prefill = prefill_mod.cancelPrefill,
+        .prepare_features = backend_taps.prepareFeatures,
+        .features = backend_taps.features,
+        .prefill_features = backend_taps.prefillFeatures,
+        .prompt_held = backend_taps.promptHeld,
         .reports_fill = true,
         .first = first,
         .first_masked = firstMasked,
@@ -273,6 +301,10 @@ pub const Metal = struct {
             .keep_full_lone = true,
             .vtable = &vtable,
         };
+    }
+
+    pub fn tapCtx(m: *const Metal) ?taps_mod.TapCtx {
+        return if (m.taps) |*ts| ts.encodeCtx(m.k.lbf11.tap) else null;
     }
 
     pub fn fromPtr(ptr: *anyopaque) *Metal {
@@ -301,14 +333,27 @@ pub const Metal = struct {
             if (slot.stream == null) {
                 const idx: u32 = @intCast(i);
                 m.state.reset(idx);
+                if (m.taps) |*ts| ts.clearSlot(idx);
                 slot.* = .{ .stream = s };
                 errdefer slot.* = .{};
                 if (s.reuse.saved) |ptr| {
                     const snap: *const @import("snapshot.zig").Snap = @ptrCast(@alignCast(ptr));
-                    try @import("snapshot.zig").restore(&m.state, idx, snap, m.hLastBytes(idx), m.logits(idx));
-                    slot.last_argmax = snap.last_argmax;
-                    slot.mtp_pos = if (snap.at > 0) snap.at - 1 else 0;
-                    slot.held_count = 0;
+                    const df2_ok = if (m.on_restore) |cb| blk: {
+                        if (cb.func(cb.ctx, s, snap)) |_| break :blk true else |_| break :blk false;
+                    } else true;
+                    if (df2_ok) {
+                        if (@import("snapshot.zig").restore(&m.state, idx, snap, m.hLastBytes(idx), m.logits(idx))) {
+                            slot.last_argmax = snap.last_argmax;
+                            slot.mtp_pos = if (snap.at > 0) snap.at - 1 else 0;
+                            slot.held_count = 0;
+                        } else |_| {
+                            if (m.on_release) |cb| cb.func(cb.ctx, s);
+                            m.state.reset(idx);
+                            s.reuse_failed = true;
+                        }
+                    } else {
+                        s.reuse_failed = true;
+                    }
                 }
                 s.cached = m.state.streams[idx].pos;
                 s.fill_at.store(m.state.streams[idx].pos, .release);
@@ -327,7 +372,7 @@ pub const Metal = struct {
         defer pool.pop();
         const cb = m.queue.commandBufferUnretained();
         const enc = cb.compute(.concurrent);
-        forward.encodeTarget(&m.graph.model, m.k, &m.state, &m.scratch, enc, .{ .logits_rows = logits_rows });
+        forward.encodeTarget(&m.graph.model, m.k, &m.state, &m.scratch, enc, .{ .logits_rows = logits_rows, .taps = m.tapCtx() });
         enc.end();
         cb.commit();
         cb.wait();
@@ -368,8 +413,10 @@ pub const Metal = struct {
             .value => |id| id,
             .handle => |h| try read(ptr, h),
         };
+        const prev_pos = m.state.streams[slot].pos;
         try m.runTarget(&.{.{ .slot = slot, .rows = 1, .commit = true }}, &.{token}, 1);
         m.storeLast(slot, 0);
+        if (m.taps) |*ts| ts.recordOne(slot, prev_pos);
         if (m.use_mtp) {
             const H: usize = m.graph.c.hidden;
             @memcpy(m.hLastBytes(slot), m.scratch.h_final.slice(u8, H * 2));
@@ -469,6 +516,7 @@ pub const Metal = struct {
                 const mask = if (w.masks.len >= (r + 1) * words) w.masks[r * words ..][0..words] else &.{};
                 sampled.* = try prefill_mod.draw(m, w.stream, all_logits[row * vocab ..][0..vocab], all_toks[row], w.positions[r], mask);
             }
+            if (m.taps) |*ts| ts.recordVerify(sl, rec.first, rec.start, @intCast(o.sampled.len));
             // Save verify h_final rows for MTP sync in `draft()`!
             if (m.use_mtp) {
                 const n = o.sampled.len;
@@ -509,9 +557,11 @@ pub const Metal = struct {
 
     fn release(ptr: *anyopaque, s: *lanes.Stream) void {
         const m = fromPtr(ptr);
+        defer if (m.on_release) |cb| cb.func(cb.ctx, s);
         m.finishPendingDraft() catch {};
         m.flushPendingCommit() catch {};
         const slot = m.find(s) catch return;
+        if (m.taps) |*ts| ts.clearSlot(slot);
         m.state.reset(slot);
         m.slots[slot] = .{};
     }

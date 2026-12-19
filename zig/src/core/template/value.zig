@@ -359,14 +359,53 @@ fn requestAt(x: Value, depth: usize) bool {
         .ns => |n| n.request_keys or for (n.map.values()) |item| {
             if (requestAt(item, depth + 1)) break true;
         } else false,
-        .list => |l| for (0..l.count()) |i| {
-            if (requestAt(l.at(i), depth + 1)) break true;
-        } else false,
+        .list => |l| listHasRequest(l, 0, l.count(), depth + 1),
         .iter => |it| for (it.items) |item| {
             if (requestAt(item, depth + 1)) break true;
         } else false,
         else => false,
     };
+}
+
+/// Heavy-light walk over a lazy concat/slice rope in O(N) time and O(log N) stack depth.
+fn listHasRequest(list: *const List, lo_init: usize, hi_init: usize, depth: usize) bool {
+    var node = list;
+    var lo = lo_init;
+    var hi = hi_init;
+    while (lo < hi) {
+        if (node.flat orelse (if (node.left == null) node.items else null)) |items| {
+            for (items[lo..hi]) |item| if (requestAt(item, depth)) return true;
+            return false;
+        }
+        const left = node.left.?;
+        if (node.right) |right| {
+            const split = left.count();
+            if (hi <= split) {
+                node = left;
+            } else if (lo >= split) {
+                lo -= split;
+                hi -= split;
+                node = right;
+            } else if (left == right and lo == 0 and hi == node.count()) {
+                node = left;
+                hi = split;
+            } else if (split - lo <= hi - split) {
+                if (listHasRequest(left, lo, split, depth)) return true;
+                hi -= split;
+                lo = 0;
+                node = right;
+            } else {
+                if (listHasRequest(right, 0, hi - split, depth)) return true;
+                hi = split;
+                node = left;
+            }
+        } else {
+            lo += node.start;
+            hi += node.start;
+            node = left;
+        }
+    }
+    return false;
 }
 
 pub fn key(rt: *Rt, d: *const Dict, text: []const u8) Error!Value {

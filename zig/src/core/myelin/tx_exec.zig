@@ -74,6 +74,7 @@ fn executeMatmulInstall(m: *rt.Myelin, p: *tx.PendingInstall, residency: ?mtl.Re
     if (out.passed_exact) m.state.total_exact_passes += 1;
 
     if (!out.passed_exact) {
+        m.state.total_rejected += 1;
         res.ok = false;
         res.outcome = .exactness_failed;
         res.setLog("0-ULP GPU memcmp failed; live pipeline untouched");
@@ -254,6 +255,7 @@ fn executeOpenInstall(m: *rt.Myelin, p: *tx.PendingInstall) sb.InstallResult {
     if (out.passed_exact) m.state.total_exact_passes += 1;
 
     if (!out.passed_exact) {
+        m.state.total_rejected += 1;
         res.ok = false;
         res.outcome = .exactness_failed;
         res.setLog("0-ULP multi-buffer GPU memcmp failed; live open kernel untouched");
@@ -275,6 +277,7 @@ fn executeOpenInstall(m: *rt.Myelin, p: *tx.PendingInstall) sb.InstallResult {
     }
 
     if (out.gain_pct < 0.5 and !p.spec_force) {
+        m.state.total_rejected += 1;
         res.ok = true;
         res.installed = false;
         res.outcome = .slower_than_incumbent;

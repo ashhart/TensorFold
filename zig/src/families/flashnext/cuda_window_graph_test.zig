@@ -18,7 +18,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var launches: usize = 0;
             var eager: usize = 0;
             var destroyed: usize = 0;
+            var graph_destroyed: usize = 0;
             var verdict: abi.ExecUpdateResult = .success;
+            var launch_fails = false;
+            var instantiate_fails = false;
+            var upload_fails = false;
             var current: [2]u64 = .{ 0, 0 };
             var graphs: [16][2]u64 = @splat(.{ 0, 0 });
             var execs: [16][2]u64 = @splat(.{ 0, 0 });
@@ -33,7 +37,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 launches = 0;
                 eager = 0;
                 destroyed = 0;
+                graph_destroyed = 0;
                 verdict = .success;
+                launch_fails = false;
+                instantiate_fails = false;
+                upload_fails = false;
                 current = .{ 0, 0 };
                 graphs = @splat(.{ 0, 0 });
                 execs = @splat(.{ 0, 0 });
@@ -76,6 +84,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return 0;
             }
             fn instantiate(e: *abi.GraphExec, graph: abi.Graph, _: u64) callconv(.c) abi.Result {
+                if (instantiate_fails) return 800; // CUDA_ERROR_NOT_PERMITTED -> GraphNotPermitted
                 instantiates += 1;
                 e.* = @ptrFromInt(instantiates);
                 execs[@intFromPtr(e.*)] = graphs[@intFromPtr(graph)];
@@ -88,12 +97,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return if (verdict == .success) 0 else 910; // CUDA_ERROR_GRAPH_EXEC_UPDATE_FAILURE
             }
             fn graphDestroy(_: abi.Graph) callconv(.c) abi.Result {
+                graph_destroyed += 1;
                 return 0;
             }
             fn upload(_: abi.GraphExec, _: abi.Stream) callconv(.c) abi.Result {
+                if (upload_fails) return 600; // CUDA_ERROR_NOT_READY -> NotReady
                 return 0;
             }
             fn launch(exec: abi.GraphExec, _: abi.Stream) callconv(.c) abi.Result {
+                if (launch_fails) return 600;
                 launches += 1;
                 emit(execs[@intFromPtr(exec)]);
                 return 0;
@@ -409,6 +421,179 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             paged_q.pg = .{ .pt = 0x7000_0000, .ps = 4, .ptok = 256 };
             const paged_lanes = [_]parts.Lane{ laneOf(&d, &paged_q, &c0), laneOf(&d, &q1, &c1) };
             try t.expect(!std.meta.eql(wg.slotOf(base), wg.slotOf(sharedKey(&paged_lanes))));
+        }
+
+        test "SharedKey.initStaged is slot-agnostic across lane pointers and <=8-row shapes, and separates distinct grids/taps/keeps" {
+            const windows = @import("cuda_prompt_windows.zig").NS(S);
+            // canGraphShared: non-pocket rounds graph even with reads == .all; pockets, TP, and media refuse
+            try t.expect(windows.canGraphShared(true, false, false, false, false, false));
+            try t.expect(!windows.canGraphShared(false, false, false, false, false, false));
+            try t.expect(!windows.canGraphShared(true, true, false, false, false, false));
+            try t.expect(!windows.canGraphShared(true, false, true, false, false, false));
+            try t.expect(!windows.canGraphShared(true, false, false, true, false, false));
+            try t.expect(!windows.canGraphShared(true, false, false, false, true, false));
+            try t.expect(windows.canGraphShared(true, false, false, false, true, true));
+
+            var d: cuda.Driver = undefined;
+            const q0: Seq = .at(1, 0x1000_0000);
+            const q1: Seq = .at(2, 0x2000_0000);
+            const q2: Seq = .at(9, 0x9000_0000);
+            var b0: [2 * linear_n + 4 * attn_n]cuda.DeviceBuffer = undefined;
+            var b1: [2 * linear_n + 4 * attn_n]cuda.DeviceBuffer = undefined;
+            var b2: [2 * linear_n + 4 * attn_n]cuda.DeviceBuffer = undefined;
+            var l_a = [_]parts.Lane{ laneOf(&d, &q0, &b0), laneOf(&d, &q1, &b1) };
+            l_a[0].rows = 4;
+            l_a[1].rows = 4;
+            l_a[0].taps = 0xAAAA_0000;
+            l_a[1].taps = 0xBBBB_0000;
+            var l_b = [_]parts.Lane{ laneOf(&d, &q2, &b2), laneOf(&d, &q0, &b0) };
+            l_b[0].rows = 2;
+            l_b[1].rows = 6;
+            l_b[0].taps = 0xCCCC_0000;
+            l_b[1].taps = 0xDDDD_0000;
+            var s: parts.Scratch = undefined;
+            s.h = 0x3000;
+            s.cap = 64;
+            const taps: parts.Taps = .{ .count = 2, .layers = .{ 1, 5, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff } };
+            const ka = wg.SharedKey.initStaged(&l_a, &s, 0x5000, 0x4000, 0x6000, taps, 0);
+            const kb = wg.SharedKey.initStaged(&l_b, &s, 0x5000, 0x4000, 0x6000, taps, 0);
+            // different gens, buffer addresses, and <=8 lane row splits (4+4 vs 2+6) produce the exact same key
+            try t.expectEqual(ka, kb);
+            // distinct from per-lane SharedKey.initTaps
+            try t.expect(!std.meta.eql(ka, wg.SharedKey.initTaps(&l_a, &s, 0x5000, 0x4000, 0x6000, true, taps)));
+            // negative controls: keeps_mask, taps, grid_rows > 8, or out pointer must change key
+            try t.expect(!std.meta.eql(ka, wg.SharedKey.initStaged(&l_a, &s, 0x5000, 0x4000, 0x6000, taps, 1)));
+            try t.expect(!std.meta.eql(ka, wg.SharedKey.initStaged(&l_a, &s, 0x5000, 0x4000, 0x6000, .{}, 0)));
+            try t.expect(!std.meta.eql(ka, wg.SharedKey.initStaged(&l_a, &s, 0x5000, 0x4000, 0x7000, taps, 0)));
+            l_b[1].rows = 9;
+            l_b[0].rows = 1;
+            const k_wide = wg.SharedKey.initStaged(&l_b, &s, 0x5000, 0x4000, 0x6000, taps, 0);
+            try t.expect(!std.meta.eql(ka, k_wide));
+            try t.expect(!std.meta.eql(wg.slotOf(ka), wg.slotOf(k_wide)));
+        }
+
+        test "canStageAll and gdnKeepsMask: positive and negative eligibility controls" {
+            const windows = @import("cuda_prompt_windows.zig").NS(S);
+            const Layer = @import("cuda_prompt_load.zig").NS(S).Layer;
+            const env = @import("sys").env;
+            _ = env.unsetenv("TF_FLASHNEXT_GDN_LANES");
+            var d: cuda.Driver = undefined;
+            const f: cuda.Function = .{ .d = &d, .handle = @ptrFromInt(1) };
+            var lw: Layer = undefined;
+            @memset(std.mem.asBytes(&lw), 0);
+            lw.linear = true;
+            lw.heads = .full;
+            const layers = [_]Layer{lw};
+            var conv = [_]cuda.DeviceBuffer{ .{ .d = &d, .ptr = 0x10000, .len = 0 }, .{ .d = &d, .ptr = 0x20000, .len = 0 } };
+            var st = [_]cuda.DeviceBuffer{ .{ .d = &d, .ptr = 0x30000, .len = 0 }, .{ .d = &d, .ptr = 0x40000, .len = 0 } };
+            var ls = [_]parts.Lane{
+                .{ .seq = .{ .conv = conv[0..1], .state = st[0..1], .kc = &.{}, .vc = &.{}, .ikc = &.{}, .pooled = &.{}, .tail = .{ .d = &d, .ptr = 0x50000, .len = 0 }, .history = &history, .cap = 4096, .scores = 0 }, .pos = 0, .rows = 4 },
+                .{ .seq = .{ .conv = conv[1..2], .state = st[1..2], .kc = &.{}, .vc = &.{}, .ikc = &.{}, .pooled = &.{}, .tail = .{ .d = &d, .ptr = 0x60000, .len = 0 }, .history = &history, .cap = 4096, .scores = 0 }, .pos = 0, .rows = 4 },
+            };
+            const FakeTri = struct {
+                fn_opt: ?cuda.Function,
+                pub fn pleConvLanesFn(tr: @This()) ?cuda.Function {
+                    return tr.fn_opt;
+                }
+            };
+            var sc: parts.Scratch = undefined;
+            sc.proj = 0x100000;
+            const FakePass = struct {
+                tri: FakeTri,
+                s: *parts.Scratch,
+                m: struct { collective: ?*const u8 = null, loop: ?*const u8 = null, layers: []const Layer },
+            };
+            var p: FakePass = .{ .tri = .{ .fn_opt = f }, .s = &sc, .m = .{ .layers = &layers } };
+            try t.expect(windows.canStageAll(&p, &ls));
+            try t.expectEqual(@as(u64, 0), windows.gdnKeepsMask(&p, &ls));
+            var keep: parts.Keep = .{};
+            keep.layers[0] = .{ .proj = 0x80000, .hist = 0x90000, .state_out = 0xA0000 };
+            ls[1].keep = &keep;
+            try t.expect(windows.canStageAll(&p, &ls));
+            try t.expectEqual(@as(u64, 1), windows.gdnKeepsMask(&p, &ls));
+            // negative controls
+            ls[0].streams = 0x1000;
+            try t.expect(!windows.canStageAll(&p, &ls));
+            ls[0].streams = 0;
+            ls[0].logits = 0x1000;
+            try t.expect(!windows.canStageAll(&p, &ls));
+            ls[0].logits = 0;
+            ls[0].rows = 64;
+            try t.expect(!windows.canStageAll(&p, &ls));
+            ls[0].rows = 4;
+            p.tri.fn_opt = null;
+            try t.expect(!windows.canStageAll(&p, &ls));
+            p.tri.fn_opt = f;
+            const dummy: u8 = 0;
+            p.m.loop = &dummy;
+            try t.expect(!windows.canStageAll(&p, &ls));
+            p.m.loop = null;
+            p.m.collective = &dummy;
+            try t.expect(!windows.canStageAll(&p, &ls));
+        }
+
+        test "shared graph cache: failed first launch, OOM insert, and capture/upload failures leave no stale or leaked handles" {
+            Fake.reset();
+            var d: cuda.Driver = undefined;
+            Fake.install(&d);
+            const previous = cuda.copy_source.current();
+            cuda.copy_source.setCurrent(@ptrFromInt(0x3254));
+            defer cuda.copy_source.setCurrent(previous);
+            const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
+            const k: wg.SharedKey = .{ .lanes = 2, .rows = 8, .attn = true, .shape = 0x57A6_ED01, .moving = 0x11 };
+
+            // 1. Failed first launch evicts the entry and destroys exec once; later capture/replay stay clean.
+            {
+                var c: wg.Cache(wg.SharedKey) = .{};
+                defer c.clear(t.allocator);
+                try c.run(t.allocator, stream, k, Pass{}); // eager warmup
+                Fake.launch_fails = true;
+                try t.expectError(error.NotReady, c.run(t.allocator, stream, k, Pass{}));
+                Fake.launch_fails = false;
+                try t.expectEqual(@as(usize, 1), Fake.destroyed);
+                try t.expectEqual(@as(u32, 0), c.map.count());
+                try t.expect(!c.off);
+                try c.run(t.allocator, stream, k, Pass{}); // recaptures and launches cleanly
+                try c.run(t.allocator, stream, k, Pass{}); // replays cleanly
+                try t.expectEqual(@as(usize, 2), Fake.launches);
+                c.clear(t.allocator);
+                try t.expectEqual(@as(usize, 2), Fake.destroyed); // first handle not destroyed twice
+                try t.expectEqual(Fake.records, Fake.graph_destroyed);
+            }
+
+            // 2. OOM during map reservation fails before capture and leaves map and pending empty.
+            {
+                Fake.reset();
+                var c: wg.Cache(wg.SharedKey) = .{};
+                defer c.clear(t.allocator);
+                try c.run(t.allocator, stream, k, Pass{}); // warm seen with real allocator
+                var fail_alloc = t.FailingAllocator.init(t.allocator, .{ .fail_index = 0 });
+                try t.expectError(error.OutOfMemory, c.run(fail_alloc.allocator(), stream, k, Pass{}));
+                try t.expectEqual(@as(usize, 0), Fake.records);
+                try t.expectEqual(@as(usize, 0), Fake.destroyed);
+                try t.expect(c.pending == null);
+                try t.expectEqual(@as(u32, 0), c.map.count());
+                try t.expectEqual(Fake.records, Fake.graph_destroyed);
+            }
+
+            // 3. Instantiate or upload failure frees temporary handles, flips off=true, and falls back eagerly.
+            inline for (.{ "instantiate", "upload" }) |where| {
+                Fake.reset();
+                var c: wg.Cache(wg.SharedKey) = .{};
+                defer c.clear(t.allocator);
+                try c.run(t.allocator, stream, k, Pass{}); // eager warmup
+                if (comptime std.mem.eql(u8, where, "instantiate")) Fake.instantiate_fails = true else Fake.upload_fails = true;
+                try c.run(t.allocator, stream, k, Pass{}); // fails capture, runs eagerly
+                Fake.instantiate_fails = false;
+                Fake.upload_fails = false;
+                try t.expect(c.off);
+                try t.expectEqual(@as(u32, 0), c.map.count());
+                try t.expectEqual(Fake.records, Fake.graph_destroyed);
+                try t.expectEqual(Fake.instantiates, Fake.destroyed);
+                try c.run(t.allocator, stream, k, Pass{}); // subsequent pass stays eager
+                try t.expectEqual(@as(usize, 3), Fake.eager);
+                try t.expectEqual(@as(usize, 0), Fake.launches);
+            }
         }
     };
 }

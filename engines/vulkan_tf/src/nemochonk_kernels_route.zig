@@ -19,6 +19,7 @@ pub fn buildRouterTopk(a: std.mem.Allocator) ![]u32 {
     const topk = b.loadSlotU32Hi(4);
     const routed_scale = b.loadSlotF32Lo(5);
     const rows = b.loadSlotU32Hi(5);
+    const bias_on_logits = b.iNotEqual(b.loadSlotU32Lo(6), b.constU32(0));
 
     const r = b.workgroupIdX();
     const lane = b.localIdX();
@@ -38,8 +39,10 @@ pub fn buildRouterTopk(a: std.mem.Allocator) ![]u32 {
         scores[j] = b.declVarInit(tf32, b.constF32(0.0));
         const id = b.uadd(lane, b.constU32(j * 32));
         const if_ok = b.ifBegin(b.uLt(id, experts));
-        const sc = nc.emitSigmoid(&b, b.loadF32(b.addrF32(lr, id)));
-        const ky_raw = b.fadd(sc, b.loadF32(b.addrF32(bias_ptr, id)));
+        const raw = b.loadF32(b.addrF32(lr, id));
+        const sc = nc.emitSigmoid(&b, raw);
+        const ky_base = b.select(tf32, bias_on_logits, raw, sc);
+        const ky_raw = b.fadd(ky_base, b.loadF32(b.addrF32(bias_ptr, id)));
         const ky = b.select(tf32, b.isNan(ky_raw), pos_inf, ky_raw);
         b.storeVar(keys[j], ky);
         b.storeVar(scores[j], sc);

@@ -114,7 +114,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         test "Flash Next DFlash2 drainWarmCleanup requires stream or context completion before freeing" {
             const Fake = struct {
-                const Ev = enum { sync, ctx_sync, graphs, round, lane, draft, seq };
+                const Ev = enum { sync, ctx_sync, absorb, graphs, round, lane, draft, seq };
                 var sync_fails = false;
                 var ctx_fails = false;
                 var events: [12]Ev = undefined;
@@ -133,6 +133,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     push(.ctx_sync);
                     return if (ctx_fails) cuda.abi.error_not_ready else 0;
                 }
+                const Absorb = struct {
+                    pub fn clear(_: *@This(), _: std.mem.Allocator) void {
+                        push(.absorb);
+                    }
+                };
                 const Graphs = struct {
                     pub fn clear(_: *@This(), _: std.mem.Allocator) void {
                         push(.graphs);
@@ -166,6 +171,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             d.api.cuStreamSynchronize = Fake.streamSync;
             d.api.cuCtxSynchronize = Fake.ctxSync;
             const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x12) };
+            var absorb: Fake.Absorb = .{};
             var graphs: Fake.Graphs = .{};
             var round: Fake.Round = .{};
             var lane: Fake.LaneStub = .{};
@@ -176,7 +182,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             Fake.sync_fails = true;
             Fake.ctx_fails = true;
             Fake.len = 0;
-            const both = dflash2.Drafter.drainWarmCleanup(stream, &graphs, &round, std.testing.allocator, std.testing.allocator, &lane, &draft, &seq);
+            const both = dflash2.Drafter.drainWarmCleanup(stream, &absorb, &graphs, &round, std.testing.allocator, std.testing.allocator, &lane, &draft, &seq);
             try std.testing.expect(!both.drained);
             try std.testing.expectEqual(@as(?anyerror, error.NotReady), both.err);
             try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .ctx_sync }, Fake.events[0..Fake.len]);
@@ -184,17 +190,96 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             // Context fallback succeeds: graphs clear before buffer teardown and stream error surfaces.
             Fake.ctx_fails = false;
             Fake.len = 0;
-            const fallback = dflash2.Drafter.drainWarmCleanup(stream, &graphs, &round, std.testing.allocator, std.testing.allocator, &lane, &draft, &seq);
+            const fallback = dflash2.Drafter.drainWarmCleanup(stream, &absorb, &graphs, &round, std.testing.allocator, std.testing.allocator, &lane, &draft, &seq);
             try std.testing.expect(fallback.drained);
             try std.testing.expectEqual(@as(?anyerror, error.NotReady), fallback.err);
-            try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .ctx_sync, .graphs, .round, .lane, .draft, .seq }, Fake.events[0..Fake.len]);
+            try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .ctx_sync, .absorb, .graphs, .round, .lane, .draft, .seq }, Fake.events[0..Fake.len]);
 
             // Stream sync succeeds: cleans up directly without context sync and returns no error.
             Fake.sync_fails = false;
             Fake.len = 0;
-            const ok = dflash2.Drafter.drainWarmCleanup(stream, &graphs, &round, std.testing.allocator, std.testing.allocator, &lane, &draft, &seq);
+            const ok = dflash2.Drafter.drainWarmCleanup(stream, &absorb, &graphs, &round, std.testing.allocator, std.testing.allocator, &lane, &draft, &seq);
             try std.testing.expect(ok.drained and ok.err == null);
-            try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .graphs, .round, .lane, .draft, .seq }, Fake.events[0..Fake.len]);
+            try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .absorb, .graphs, .round, .lane, .draft, .seq }, Fake.events[0..Fake.len]);
+        }
+
+        test "Flash Next DFlash2 GPU SampleParam, AbsorbRow/AbsorbKey ABI, and negative controls" {
+            const ops = @import("cuda_dflash2_ops.zig");
+            const lanes = @import("lanes");
+            try std.testing.expectEqual(@as(usize, 32), @sizeOf(ops.SampleParam));
+            try std.testing.expectEqual(@as(usize, 16), @sizeOf(ops.AbsorbRow));
+            try std.testing.expectEqual(@as(usize, 80), @sizeOf(ops.AbsorbRings));
+
+            // Greedy and temperature<=0 disable GPU Gumbel sampling (active == 0)
+            const g0 = ops.sampleParam(null, 42);
+            try std.testing.expectEqual(@as(u32, 0), g0.active);
+            const g1 = ops.sampleParam(.{ .temperature = 0, .seed = 99 }, 42);
+            try std.testing.expectEqual(@as(u32, 0), g1.active);
+
+            // Sampled requests populate seed, position, and floored f64 temp matching draft_tree.drawn
+            const s1 = ops.sampleParam(.{ .temperature = 0.8, .seed = 12345 }, 100);
+            try std.testing.expectEqual(@as(u32, 1), s1.active);
+            try std.testing.expectEqual(@as(u32, 0), s1.pad);
+            try std.testing.expectEqual(@as(u64, 12345), s1.seed);
+            try std.testing.expectEqual(@as(u64, 100), s1.position);
+            try std.testing.expectEqual(@as(f64, 0.8), s1.temp);
+            const s_tiny = ops.sampleParam(.{ .temperature = 1e-9, .seed = 7 }, 5);
+            try std.testing.expectEqual(@as(u32, 1), s_tiny.active);
+            try std.testing.expectEqual(@as(f64, 1e-6), s_tiny.temp);
+
+            // Closed-lane absorb guard matches single-lane path (stale seq_fed != fed0 + rows must not absorb)
+            try std.testing.expectEqual(@as(usize, 4), dflash2.Drafter.closedKeepRows(4, 10, 10, 14));
+            try std.testing.expectEqual(@as(usize, 0), dflash2.Drafter.closedKeepRows(4, 10, 10, 18));
+            try std.testing.expectEqual(@as(usize, 0), dflash2.Drafter.closedKeepRows(4, 10, 14, 14));
+            try std.testing.expectEqual(@as(usize, 0), dflash2.Drafter.closedKeepRows(0, 10, 10, 10));
+
+            // SplitMix64 uniform24 parity between flashnext_dflash2.cu formula and core/lanes/gpu_rule.uniform24
+            const sm64 = struct {
+                fn mix(x0: u64) u64 {
+                    var x = x0;
+                    x ^= x >> 30;
+                    x *%= 0xBF58476D1CE4E5B9;
+                    x ^= x >> 27;
+                    x *%= 0x94D049BB133111EB;
+                    return x ^ (x >> 31);
+                }
+                fn uniform24(seed: u64, pos: u32, id: u32) f32 {
+                    const base = mix(mix(seed +% 0x9E3779B97F4A7C15) ^ (@as(u64, pos) *% 0xD1B54A32D192ED03));
+                    const bits = mix(base ^ @as(u64, id));
+                    const top: u32 = @intCast(bits >> 40);
+                    return @min((@as(f32, @floatFromInt(top)) + 0.5) * (1.0 / 16777216.0), @as(f32, @bitCast(@as(u32, 0x3F7FFFFF))));
+                }
+            };
+            for ([_]u64{ 0, 1, 0xDEADBEEF_CAFEBABE }) |seed| {
+                for ([_]u32{ 0, 17, 4096 }) |pos| {
+                    for ([_]u32{ 0, 42, 248319 }) |tok| {
+                        const ref = @min(lanes.gpu_rule.uniform24(seed, pos, tok), @as(f32, @bitCast(@as(u32, 0x3F7FFFFF))));
+                        try std.testing.expectEqual(ref, sm64.uniform24(seed, pos, tok));
+                    }
+                }
+            }
+
+            // AbsorbKey separates single-stream vs batched graphs and keeps moving=0 for batched
+            const k_single: dflash2.AbsorbKey = .{ .rows = 8, .batch = false, .moving = 123 };
+            const k_batch: dflash2.AbsorbKey = .{ .rows = 8, .batch = true };
+            try std.testing.expect(!std.meta.eql(k_single, k_batch));
+            try std.testing.expectEqual(@as(u64, 0), k_batch.moving);
+
+            // Negative controls on absorbBatch / gatherTaps / ctxKvBatch bounds
+            var df: dflash2.Drafter = undefined;
+            var e: @import("cuda_prompt.zig").NS(S).Engine = undefined;
+            var driver = fixtures.fakeDriver();
+            const stream: cuda.Stream = .{ .d = &driver, .handle = null };
+            const one_row = [_]ops.AbsorbRow{.{}};
+            try std.testing.expectError(error.DFlash2Shape, df.absorbBatch(&e, stream, &one_row, &.{}));
+            var too_many_rings: [ops.max_absorb_lanes + 1]ops.AbsorbRings = @splat(.{});
+            try std.testing.expectError(error.DFlash2Shape, df.absorbBatch(&e, stream, &one_row, &too_many_rings));
+            var fake_k: ops.Kernels = undefined;
+            try std.testing.expectError(error.DFlash2Shape, ops.gatherTaps(&fake_k, stream, 0, 0, 0));
+            try std.testing.expectError(error.DFlash2Shape, ops.gatherTaps(&fake_k, stream, 0, 257, 0));
+            const c: cfg.Config = .{};
+            try std.testing.expectError(error.DFlash2Shape, ops.ctxKvBatch(&fake_k, stream, 0, 0, 0, 0, 0, 0, 0, &c));
+            try std.testing.expectError(error.DFlash2Shape, ops.ctxKvBatch(&fake_k, stream, 0, 0, 0, 0, 0, 4, cfg.layers_n, &c));
         }
 
         test "Flash Next DFlash2 drainClearGraph drains before destroying a held block graph" {
@@ -326,6 +411,100 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try dflash2.Drafter.drainClearGraph(stream, &lane);
                 try std.testing.expect(lane.graph_exec == null and Fake.destroyed);
             }
+        }
+
+        test "Flash Next DFlash2 FP64 sampled walk matches lanes.draft_tree FP64 proposal reference bit-for-bit" {
+            const ops = @import("cuda_dflash2_ops.zig");
+            const lanes = @import("lanes");
+            const dt = lanes.draft_tree;
+            const topk = cfg.top_k;
+            const slots = cfg.draft_rows;
+            const cap_u: f32 = @bitCast(@as(u32, 0x3F7FFFFF));
+
+            const fp64Chain = struct {
+                fn run(ids_in: []const u32, logits_in: []const f32, sp: ops.SampleParam, out: []u32) void {
+                    for (0..out.len) |r| {
+                        var best: f32 = -std.math.inf(f32);
+                        var pick: u32 = 0xffffffff;
+                        for (0..topk) |j| {
+                            const id = ids_in[r * topk + j];
+                            var s = logits_in[r * topk + j];
+                            if (!std.math.isFinite(s)) continue;
+                            if (sp.active != 0) {
+                                const u = @min(lanes.gpu_rule.uniform24(sp.seed, @intCast(sp.position + r), id), cap_u);
+                                const gumbel: f64 = 0.7 * (-@log(-@log(@as(f64, u))));
+                                s = @floatCast(@as(f64, s) / sp.temp + gumbel);
+                            }
+                            if (std.math.isFinite(s) and s > best) {
+                                best = s;
+                                pick = id;
+                            }
+                        }
+                        out[r] = pick;
+                    }
+                }
+            }.run;
+
+            var ids_buf: [slots * topk]u32 = undefined;
+            var logits_buf: [slots * topk]f32 = undefined;
+            var ref_chain: [slots]u32 = undefined;
+            var gpu_chain: [slots]u32 = undefined;
+            const empty_books = [_]u16{};
+
+            // 1. Exact equal-score ties: GPU FP64 walk and draft_tree both break ties to the earlier candidate.
+            {
+                for (0..slots) |r| {
+                    for (0..topk) |j| {
+                        ids_buf[r * topk + j] = @intCast(100 + r * 20 + j);
+                        logits_buf[r * topk + j] = -12.0;
+                    }
+                    // Same token id at j=0 and j=1 with equal logit gives identical uniform24 and identical score.
+                    ids_buf[r * topk + 1] = ids_buf[r * topk + 0];
+                    logits_buf[r * topk + 0] = 3.5;
+                    logits_buf[r * topk + 1] = 3.5;
+                }
+                const sm: lanes.sampling.Sampling = .{ .temperature = 0.7, .seed = 77 };
+                const cand: dt.Candidates = .{ .topk = topk, .rank = 0, .predecessor = &empty_books, .successor = &empty_books, .sampling = sm, .position = 41, .apart = .{ .ids = &ids_buf, .logits = &logits_buf, .projected = &.{} } };
+                try dt.chain(cand, 2, &ref_chain);
+                fp64Chain(&ids_buf, &logits_buf, ops.sampleParam(sm, 41), &gpu_chain);
+                try std.testing.expectEqualSlices(u32, &ref_chain, &gpu_chain);
+            }
+
+            // 2. Zero flips across all temperatures and near-tie margins (1e-3..1e-12): bit-exact FP64 parity.
+            for ([_]f64{ 0.05, 0.3, 0.7, 1.0, 2.0, 1e-6 }) |temp| {
+                const eff_t = @max(temp, 1e-6);
+                for ([_]f64{ 1e-3, 1e-4, 1e-5, 1e-6, 1e-9, 1e-12 }) |delta| {
+                    for (0..24) |trial| {
+                        const seed: u64 = 0xCAFE + trial * 31;
+                        const pos: u64 = 17 + trial * 7;
+                        for (0..slots) |r| {
+                            for (0..topk) |j| {
+                                ids_buf[r * topk + j] = @intCast(10 + r * 32 + j);
+                                logits_buf[r * topk + j] = -15.0;
+                            }
+                            const id_a = ids_buf[r * topk + 0];
+                            const id_b = ids_buf[r * topk + 1];
+                            const u_a = @min(lanes.gpu_rule.uniform24(seed, @intCast(pos + r), id_a), cap_u);
+                            const u_b = @min(lanes.gpu_rule.uniform24(seed, @intCast(pos + r), id_b), cap_u);
+                            const g_a = dt.noise_weight * (-@log(-@log(@as(f64, u_a))));
+                            const g_b = dt.noise_weight * (-@log(-@log(@as(f64, u_b))));
+                            const logit_a: f32 = 2.5;
+                            const logit_b: f32 = @floatCast(@as(f64, logit_a) + eff_t * (g_a - g_b - delta));
+                            logits_buf[r * topk + 0] = logit_a;
+                            logits_buf[r * topk + 1] = logit_b;
+                        }
+                        const sm: lanes.sampling.Sampling = .{ .temperature = temp, .seed = seed };
+                        const cand: dt.Candidates = .{ .topk = topk, .rank = 0, .predecessor = &empty_books, .successor = &empty_books, .sampling = sm, .position = pos, .apart = .{ .ids = &ids_buf, .logits = &logits_buf, .projected = &.{} } };
+                        try dt.chain(cand, 2, &ref_chain);
+                        fp64Chain(&ids_buf, &logits_buf, ops.sampleParam(sm, pos), &gpu_chain);
+                        try std.testing.expectEqualSlices(u32, &ref_chain, &gpu_chain);
+                    }
+                }
+            }
+        }
+
+        comptime {
+            _ = @import("cuda_dflash2_absorb_graph_test.zig").NS(S);
         }
     };
 }

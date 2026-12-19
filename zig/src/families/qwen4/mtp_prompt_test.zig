@@ -67,6 +67,18 @@ const G = struct {
     pub fn delta(g: *G, w: n.Model.Linear, state: anytype, layer: usize, x: Tensor, y: Tensor, z: Tensor) !void {
         try g.inner.delta(w, state, layer, x, y, z);
     }
+    /// Run the full numeric reference with dummy queries. Only the state of these rows survives.
+    pub fn cacheIndexed(g: *G, s: *n.Scratch, w: n.Model.Indexed, state: anytype, x: Tensor) !void {
+        const c = g.inner.c;
+        const width = c.heads * c.head_dim;
+        try t.expectEqual(2 * c.kv_heads * c.head_dim + (c.index_heads + 1) * c.index_dim, x.width);
+        const full = try s.take(x.rows, 2 * width + x.width, .bf16);
+        for (0..x.rows) |r| {
+            @memset(n.row(full, r)[0 .. 2 * width], 0);
+            @memcpy(n.row(full, r)[2 * width ..], n.row(x, r));
+        }
+        try g.inner.indexed(s, w, state, 0, full, try s.take(x.rows, width, .bf16));
+    }
     pub fn indexed(g: *G, s: *n.Scratch, w: n.Model.Indexed, state: anytype, layer: usize, x: Tensor, y: Tensor) !void {
         try g.inner.indexed(s, w, state, layer, x, y);
     }
@@ -271,8 +283,8 @@ fn same(pack: *const Pack, case: Case) !Run {
     try t.expectEqual(old.replies, new.replies);
     try t.expectEqual(old.passes, new.passes);
     try t.expect(new.drafted > 0 and old.skips == 0);
-    // each skipped MLP: router and shared gate read, 8 experts and the shared expert read, 2 more submits
-    try t.expectEqual(old.prompt_reads - new.prompt_reads, new.skips * 11);
+    // each skipped MLP saves 1 packed router/gate read, 1 packed experts/shared read, and 2 submits
+    try t.expectEqual(old.prompt_reads - new.prompt_reads, new.skips * 2);
     try t.expectEqual(old.prompt_submits - new.prompt_submits, new.skips * 2);
     return new;
 }
@@ -305,5 +317,6 @@ test "Qwen4 MTP prompt: a 40-row prompt pass copies its ring rows in at most two
     // rows 0-38, then row 39 alone: #6409 copied the 39 one by one and the last out; the target's copies are equal
     try t.expectEqual(@as(u64, 2), new.passes);
     try t.expectEqual(@as(u64, 1), new.skips);
-    try t.expectEqual(old.prompt_copies - 39, new.prompt_copies);
+    // Omitting the unused queries also saves one pack copy per row.
+    try t.expectEqual(old.prompt_copies - 39 - 39, new.prompt_copies);
 }

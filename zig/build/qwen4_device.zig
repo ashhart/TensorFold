@@ -12,6 +12,13 @@ pub fn metal(b: *std.Build) void {
     device.linkSystemLibrary("objc", .{});
     const core = deviceCore(b, target, lanes, api, device);
     const root = b.createModule(.{ .root_source_file = b.path("zig/qwen4_metal_device.zig"), .target = target, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "qwen4", .module = @import("qwen4.zig").module(b, target, .Debug, core) }, .{ .name = "lanes", .module = lanes }, .{ .name = "metal", .module = device } } });
+    const replay_root = b.createModule(.{ .root_source_file = b.path("zig/tests/qwen4/ple_replay.zig"), .target = target, .optimize = .Debug, .link_libc = true });
+    for (root.import_table.keys(), root.import_table.values()) |name, m| replay_root.addImport(name, m);
+    const replay = b.addExecutable(.{ .name = "tf-qwen4-ple-replay", .root_module = replay_root });
+    const replay_run = b.addRunArtifact(replay);
+    replay_run.addPassthruArgs();
+    replay_run.has_side_effects = true;
+    b.step("test-qwen4-ple-replay", "Replay the #7371 Qwen4 PLE gate fixture on this Mac GPU").dependOn(&replay_run.step);
     const exe = b.addExecutable(.{ .name = "qwen4-metal-device", .root_module = root });
     b.step("compile-qwen4-metal-device", "Compile the real Qwen4 Metal device gate without executing it").dependOn(&exe.step);
     const bench = b.addExecutable(.{ .name = "tf-qwen4-projection-bench", .root_module = b.createModule(.{ .root_source_file = b.path("zig/qwen4_projection_bench.zig"), .target = target, .optimize = .ReleaseFast, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "metal", .module = device } } }) });
@@ -21,6 +28,10 @@ pub fn metal(b: *std.Build) void {
     run.step.dependOn(sources);
     run.has_side_effects = true;
     b.step("test-qwen4-metal", "Run nonzero Qwen4 native Metal logits, picks and state exactness on a GPU").dependOn(&run.step);
+    const nvfp4 = b.createModule(.{ .root_source_file = b.path("zig/qwen4_metal_nvfp4_test.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{.{ .name = "metal", .module = device }} });
+    const nvfp4_run = b.addRunArtifact(b.addTest(.{ .root_module = nvfp4 }));
+    nvfp4_run.has_side_effects = true;
+    b.step("test-qwen4-metal-nvfp4", "Indexed NVFP4 expert kernels against the weight-only projection, bit for bit, on a GPU").dependOn(&nvfp4_run.step);
 }
 
 /// The device gate's core carries exl3_projection so `Gpu(M)` loads EXL3 packs as the served Metal build does.

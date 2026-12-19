@@ -146,16 +146,7 @@ struct QwvHeads {
 [[max_total_threads_per_threadgroup(256)]] [[kernel]] void qwv_heads(
     const device float* O [[buffer(0)]], device bfloat* out [[buffer(1)]], constant QwvHeads& p [[buffer(2)]],
     uint2 at [[thread_position_in_grid]]) {
-  const uint h = at.x / p.dim, d = at.x % p.dim;
-  out[ulong(p.r0 + at.y) * (p.heads * p.dim) + at.x] = bfloat(O[(ulong(h) * p.rows + at.y) * p.dim + d]);
-}
-
-// erf to fp32's need here (Abramowitz and Stegun 7.1.26, |error| < 1.5e-7, far under a bf16 output's step).
-inline float qwv_erf(float x) {
-  const float a = fabs(x), t = 1.0f / (1.0f + 0.3275911f * a);
-  const float poly = t * (0.254829592f + t * (-0.284496736f + t * (1.421413741f + t * (-1.453152027f + t * 1.061405429f))));
-  const float e = 1.0f - poly * metal::precise::exp(-a * a);
-  return x < 0.0f ? -e : e;
+  tf_vis_pack_heads(O, out, p, at);
 }
 
 struct QwvAct {
@@ -169,7 +160,7 @@ struct QwvAct {
     uint2 at [[thread_position_in_grid]]) {
   const ulong i = ulong(at.y) * p.width + at.x;
   const float v = float(y[i]) + float(b[at.x]);
-  const float inner = p.exact != 0 ? qwv_erf(v * 0.70710678118654752f) : TF_GELU_TANH_INNER(v);
+  const float inner = p.exact != 0 ? tf_vis_erf(v * 0.70710678118654752f) : TF_GELU_TANH_INNER(v);
   y[i] = bfloat(0.5f * v * (1.0f + inner));
 }
 

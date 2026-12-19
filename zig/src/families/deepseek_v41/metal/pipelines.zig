@@ -81,6 +81,7 @@ pub const Pipelines = struct {
     tfq6: ?tfq6.Pipelines = null,
     fold: fold.Pipelines,
     gate_fast: gate_fast.Pipelines,
+    lbf11: ?mtl.lbf11.GemvPipelines = null,
 
     pub const LoadOptions = struct {
         exl3_fast: bool = false,
@@ -91,8 +92,8 @@ pub const Pipelines = struct {
         prefill_tensorops: bool = false,
         /// TF_DSV41_EXL3_REGLEAN: the register-lean exact EXL3 slot kernels on Apple10+ GPUs.
         exl3_reglean: bool = false,
-        /// TF_EXL3_FAST_DECODE: 1-8-row compensated TwoSum mul1 SWAR dense and shared decode; 0 keeps the exact path.
-        fast_decode: bool = false,
+        /// TF_EXL3_FAST_DECODE: compensated-TwoSum mul1 SWAR 1-8-row decode; default on; =0 exact.
+        fast_decode: bool = true,
     };
 
     pub fn load(a: std.mem.Allocator, device: mtl.Device, c: *const Config) !Pipelines {
@@ -155,6 +156,11 @@ pub const Pipelines = struct {
         errdefer p.fold.deinit();
         p.gate_fast = try gate_fast.Pipelines.load(device);
         errdefer p.gate_fast.deinit();
+        p.lbf11 = if (device.tensorUnits() and (@import("sys").environment.read(bool, "TF_DSV41_LBF11", true) catch true))
+            mtl.lbf11.GemvPipelines.load(device, sources.lbf11_gemv) catch null
+        else
+            null;
+        errdefer if (p.lbf11) |*lb| lb.deinit();
         p.x3 = if (c.format == .exl3) try exl3.Pipes.loadWith(device, .{ .fast_moe = opts.exl3_fast, .moe128 = opts.exl3_moe128, .split_k = opts.split_k, .prefill_tensorops = opts.prefill_tensorops, .reglean = opts.exl3_reglean, .fast_decode = opts.fast_decode }) else null;
         return p;
     }
@@ -186,6 +192,7 @@ pub const Pipelines = struct {
         if (p.tfq6) |*t| t.deinit();
         p.glue_k.deinit();
         p.fold.deinit();
+        if (p.lbf11) |*lb| lb.deinit();
         p.gate_fast.deinit();
     }
 

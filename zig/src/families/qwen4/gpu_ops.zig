@@ -338,6 +338,10 @@ pub fn Ops(comptime G: type) type {
         }
         /// Different quantization recipes project separately; ordered row copies form the input pack.
         pub fn pack(o: *Self, x: Tensor, matrices: []const Model.Matrix) !Tensor {
+            return o.packColumns(x, matrices, matrices.len > 0 and matrices[0].exl3_halves != 0);
+        }
+        /// A multirow EXL3 input or an MTP cache pass can pack each product with one pitched device copy.
+        pub fn packColumns(o: *Self, x: Tensor, matrices: []const Model.Matrix, pitched: bool) !Tensor {
             var width: usize = 0;
             for (matrices) |m| width = try std.math.add(usize, width, @intCast(m.params.n));
             const out = try o.take(x.rows, width);
@@ -360,7 +364,7 @@ pub fn Ops(comptime G: type) type {
             for (matrices) |m| {
                 const y = try o.project(m, x);
                 const placed = if (comptime @hasDecl(G, "packColumns")) try o.gpu.packColumns(y, out, col) else false;
-                if (!placed) if (comptime @hasDecl(G, "copyCols")) try o.gpu.copyCols(out, col, y) else for (0..x.rows) |r| try o.scratch.backend.copy(out.buffer, out.offset + (r * width + col) * 2, y.buffer, y.offset + r * y.width * 2, y.width * 2);
+                if (!placed) if (@hasDecl(G, "copyPacked") and pitched and o.trace == null) try o.gpu.copyPacked(out, col, y) else if (comptime @hasDecl(G, "copyCols")) try o.gpu.copyCols(out, col, y) else for (0..x.rows) |r| try o.scratch.backend.copy(out.buffer, out.offset + (r * width + col) * 2, y.buffer, y.offset + r * y.width * 2, y.width * 2);
                 col += y.width;
                 try o.scratch.rewind(mark);
             }

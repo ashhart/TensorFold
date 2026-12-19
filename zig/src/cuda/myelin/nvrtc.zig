@@ -194,51 +194,132 @@ test "nvrtc mock compiles CUDA source to PTX and captures error logs fail-closed
     try std.testing.expectEqualStrings("syntax error: ;!", log[0..log_len]);
 }
 
+const OptionRecorder = struct {
+    var alloc: ?Allocator = null;
+    var seen: [8][]u8 = undefined;
+    var count: usize = 0;
+    var failed: bool = false;
+
+    fn begin(a: Allocator) void {
+        reset();
+        alloc = a;
+        failed = false;
+    }
+
+    fn reset() void {
+        if (alloc) |a| {
+            for (0..count) |i| a.free(seen[i]);
+        }
+        count = 0;
+        failed = false;
+    }
+
+    fn deinit() void {
+        reset();
+        alloc = null;
+    }
+
+    fn items() []const []u8 {
+        return seen[0..count];
+    }
+
+    fn ver(ma: *c_int, mi: *c_int) callconv(.c) Result {
+        ma.* = 13;
+        mi.* = 0;
+        return success;
+    }
+
+    fn create(p: *Program, _: [*:0]const u8, _: ?[*:0]const u8, _: c_int, _: ?[*]const [*:0]const u8, _: ?[*]const [*:0]const u8) callconv(.c) Result {
+        p.* = @ptrFromInt(0x10);
+        return success;
+    }
+
+    fn destroy(_: *Program) callconv(.c) Result {
+        return success;
+    }
+
+    fn compile(_: Program, n: c_int, opts: ?[*]const [*:0]const u8) callconv(.c) Result {
+        reset();
+        const a = alloc orelse {
+            failed = true;
+            return 1;
+        };
+        if (n < 0) {
+            failed = true;
+            return 5;
+        }
+        const raw: usize = @intCast(n);
+        if (raw > seen.len or (raw > 0 and opts == null)) {
+            failed = true;
+            return 5;
+        }
+        for (0..raw) |i| {
+            seen[i] = a.dupe(u8, std.mem.span(opts.?[i])) catch {
+                reset();
+                failed = true;
+                return 1;
+            };
+            count = i + 1;
+        }
+        return success;
+    }
+
+    fn logSz(_: Program, sz: *usize) callconv(.c) Result {
+        sz.* = 1;
+        return success;
+    }
+
+    fn logGet(_: Program, dst: [*]u8) callconv(.c) Result {
+        dst[0] = 0;
+        return success;
+    }
+
+    fn ptxSz(_: Program, sz: *usize) callconv(.c) Result {
+        sz.* = 2;
+        return success;
+    }
+
+    fn ptxGet(_: Program, dst: [*]u8) callconv(.c) Result {
+        dst[0] = '.';
+        dst[1] = 0;
+        return success;
+    }
+
+    fn nvrtc() Nvrtc {
+        return .{
+            .lib = undefined,
+            .api = .{
+                .nvrtcVersion = ver,
+                .nvrtcCreateProgram = create,
+                .nvrtcDestroyProgram = destroy,
+                .nvrtcCompileProgram = compile,
+                .nvrtcGetProgramLogSize = logSz,
+                .nvrtcGetProgramLog = logGet,
+                .nvrtcGetPTXSize = ptxSz,
+                .nvrtcGetPTX = ptxGet,
+            },
+        };
+    }
+};
+
+fn scrubStack(fill: u8) u8 {
+    var scratch: [2048]u8 = @splat(fill);
+    std.mem.doNotOptimizeAway(&scratch);
+    return scratch[0] ^ scratch[scratch.len - 1];
+}
+
 test "nvrtc compiles a candidate with IEEE subnormals, division and square root, never fast math" {
-    const Rec = struct {
-        var seen: [8][]const u8 = undefined;
-        var count: usize = 0;
-        fn ver(ma: *c_int, mi: *c_int) callconv(.c) Result {
-            ma.* = 13;
-            mi.* = 0;
-            return success;
-        }
-        fn create(p: *Program, _: [*:0]const u8, _: ?[*:0]const u8, _: c_int, _: ?[*]const [*:0]const u8, _: ?[*]const [*:0]const u8) callconv(.c) Result {
-            p.* = @ptrFromInt(0x10);
-            return success;
-        }
-        fn destroy(_: *Program) callconv(.c) Result {
-            return success;
-        }
-        fn compile(_: Program, n: c_int, opts: ?[*]const [*:0]const u8) callconv(.c) Result {
-            count = @intCast(n);
-            for (0..count) |i| seen[i] = std.mem.span(opts.?[i]);
-            return success;
-        }
-        fn logSz(_: Program, sz: *usize) callconv(.c) Result {
-            sz.* = 1;
-            return success;
-        }
-        fn logGet(_: Program, dst: [*]u8) callconv(.c) Result {
-            dst[0] = 0;
-            return success;
-        }
-        fn ptxSz(_: Program, sz: *usize) callconv(.c) Result {
-            sz.* = 2;
-            return success;
-        }
-        fn ptxGet(_: Program, dst: [*]u8) callconv(.c) Result {
-            dst[0] = '.';
-            dst[1] = 0;
-            return success;
-        }
-    };
-    const nv: Nvrtc = .{ .lib = undefined, .api = .{ .nvrtcVersion = Rec.ver, .nvrtcCreateProgram = Rec.create, .nvrtcDestroyProgram = Rec.destroy, .nvrtcCompileProgram = Rec.compile, .nvrtcGetProgramLogSize = Rec.logSz, .nvrtcGetProgramLog = Rec.logGet, .nvrtcGetPTXSize = Rec.ptxSz, .nvrtcGetPTX = Rec.ptxGet } };
+    OptionRecorder.begin(std.testing.allocator);
+    defer OptionRecorder.deinit();
+    const nv = OptionRecorder.nvrtc();
     var log: [8]u8 = undefined;
     var log_len: usize = 0;
     const ptx = try nv.compileToPtx(std.testing.allocator, "extern \"C\" __global__ void k() {}", 121, &log, &log_len);
     defer std.testing.allocator.free(ptx);
-    const opts = Rec.seen[0..Rec.count];
+    _ = @call(.never_inline, scrubStack, .{@as(u8, 0xaa)});
+    try std.testing.expect(!OptionRecorder.failed);
+    const opts = OptionRecorder.items();
+    try std.testing.expectEqual(@as(usize, 1 + ieee_options.len), opts.len);
     try std.testing.expectEqualStrings("--gpu-architecture=compute_121", opts[0]);
     for ([_][]const u8{ "--ftz=false", "--prec-div=true", "--prec-sqrt=true" }) |want| {
         for (opts) |o| {
@@ -248,4 +329,45 @@ test "nvrtc compiles a candidate with IEEE subnormals, division and square root,
     for (opts) |o| for ([_][]const u8{ "--use_fast_math", "-use_fast_math", "--ftz=true", "--prec-div=false", "--prec-sqrt=false" }) |bad| {
         try std.testing.expect(!std.mem.eql(u8, o, bad));
     };
+}
+
+test "nvrtc recorded compile options survive stack reuse across architectures without dangling or leaking" {
+    OptionRecorder.begin(std.testing.allocator);
+    defer OptionRecorder.deinit();
+    const nv = OptionRecorder.nvrtc();
+    var log: [16]u8 = undefined;
+    var log_len: usize = 0;
+
+    for ([_]u32{ 70, 90, 120, 121 }) |sm| {
+        const ptx = try nv.compileToPtx(std.testing.allocator, "extern \"C\" __global__ void k() {}", sm, &log, &log_len);
+        defer std.testing.allocator.free(ptx);
+        _ = @call(.never_inline, scrubStack, .{@as(u8, 0xa5)});
+        _ = @call(.never_inline, scrubStack, .{@as(u8, 0x5a)});
+        try std.testing.expect(!OptionRecorder.failed);
+        const opts = OptionRecorder.items();
+        try std.testing.expectEqual(@as(usize, 1 + ieee_options.len), opts.len);
+        var expect_buf: [48]u8 = undefined;
+        const expect_arch = try std.fmt.bufPrint(&expect_buf, "--gpu-architecture=compute_{d}", .{sm});
+        try std.testing.expectEqualStrings(expect_arch, opts[0]);
+        for (ieee_options, 0..) |want, i| {
+            try std.testing.expectEqualStrings(std.mem.span(want), opts[i + 1]);
+        }
+    }
+
+    try std.testing.expectError(error.InvalidArch, nv.compileToPtx(std.testing.allocator, "bad", 69, &log, &log_len));
+    try std.testing.expectError(error.InvalidArch, nv.compileToPtx(std.testing.allocator, "bad", 201, &log, &log_len));
+
+    // Bounds and mid-copy OOM paths must fail closed without leaking partial option copies.
+    try std.testing.expectEqual(@as(Result, 5), OptionRecorder.compile(null, -1, null));
+    try std.testing.expect(OptionRecorder.failed and OptionRecorder.items().len == 0);
+    try std.testing.expectEqual(@as(Result, 5), OptionRecorder.compile(null, 9, null));
+    try std.testing.expect(OptionRecorder.failed and OptionRecorder.items().len == 0);
+    try std.testing.expectEqual(@as(Result, 5), OptionRecorder.compile(null, 1, null));
+    try std.testing.expect(OptionRecorder.failed and OptionRecorder.items().len == 0);
+
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 2 });
+    OptionRecorder.begin(failing.allocator());
+    const rc = OptionRecorder.compile(null, @intCast(ieee_options.len), &ieee_options);
+    try std.testing.expectEqual(@as(Result, 1), rc);
+    try std.testing.expect(OptionRecorder.failed and OptionRecorder.items().len == 0);
 }

@@ -27,11 +27,11 @@ pub fn mlxMetalStd(b: *std.Build) []const u8 {
     return "metal3.1";
 }
 
-/// Whether this Mac has the offline Metal compiler (Xcode's toolchain, not the Command Line Tools alone).
+/// Whether this Mac has a working Metal shader compiler (Xcode's MetalToolchain, not a stub or CLT).
 fn hasMetalCompiler(b: *std.Build) bool {
-    b.graph.poisonCache(); // installing Xcode changes the answer
+    b.graph.poisonCache(); // installing Xcode or MetalToolchain changes the answer
     if (b.runFallible(&.{ "xcrun", "-sdk", "macosx", "metal", "--version" }, .{ .stderr_behavior = .ignore }) == .success) return true;
-    std.log.warn("skipping offline Metal shader checks: xcrun finds no metal compiler (install Xcode)", .{});
+    std.log.warn("skipping precompiled Metal shader checks: xcrun metal unavailable (run xcodebuild -downloadComponent MetalToolchain)", .{});
     return false;
 }
 
@@ -57,7 +57,7 @@ pub fn kimiMetallib(b: *std.Build, flags: []const []const u8) std.Build.LazyPath
         const cc = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metal" });
         cc.addArgs(flags);
         cc.addPrefixedDirectoryArg("-I", b.path(kimi_dir));
-        cc.addFileInput(b.path(kimi_dir ++ "/kimi_common.h"));
+        for (metal_lists.kimi_deps) |dep| cc.addFileInput(b.path(dep));
         cc.addArg("-c");
         cc.addFileArg(b.path(b.fmt("{s}/{s}", .{ kimi_dir, name })));
         cc.addArg("-o");
@@ -171,6 +171,7 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     const nc_bytes = embedded(b, if (shaders) nc_lib else no_shaders, "nemochonk.metallib");
     engines.addImport("nemochonk", nc_mod);
     engines.addImport("nemochonk_metallib", nc_bytes);
+    @import("metal_muse_glimmer.zig").addTargets(b, target, optimize, metal, mods.engine, mods.lanes, engines, test_step, &mlx_flags, shaders, no_shaders, no_compiler);
     {
         const check_mod = b.createModule(.{
             .root_source_file = b.path("zig/tests/nemochonk/check.zig"),
@@ -464,6 +465,8 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
 
     // These module tests include Metal device checks when the macOS host has a GPU.
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = metal })).step);
+    // the command buffer wait's bound counts awake time; `test` above runs it too
+    b.step("test-metal-wait", "The command buffer wait's bound counts awake time, not time the Mac slept").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = metal, .filters = &.{"Metal wait:"} })).step);
     const helpers = b.createModule(.{
         .root_source_file = b.path("zig/tests/common.zig"),
         .target = target,
@@ -585,6 +588,7 @@ pub fn distMetalServer(b: *std.Build, target: std.Build.ResolvedTarget, draft_id
     engines.addImport("kimi_metallib", embedded(b, kimiMetallib(b, &flags), "kimi.metallib"));
     engines.addImport("nemochonk", @import("metal_nemochonk.zig").module(b, target, .fast, m.metal, m.engine, m.lanes));
     engines.addImport("nemochonk_metallib", embedded(b, @import("metal_nemochonk.zig").metallib(b, &flags), "nemochonk.metallib"));
+    @import("metal_muse_glimmer.zig").addDist(b, target, m.metal, m.engine, m.lanes, engines, &flags);
     return metal_server.nativeServer(b, target, .fast, m.metal, m.engine, m.living, api, engines, build_options, null, null);
 }
 

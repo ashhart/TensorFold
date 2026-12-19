@@ -275,6 +275,7 @@ pub const Tekken = struct {
         }
 
         const n_vocab = if (vocab_size > num_special) vocab_size - num_special else @as(u32, @intCast(vocab_list.items.len));
+        const total_vocab = std.math.add(u32, num_special, n_vocab) catch return error.InvalidTekken;
         const vocab_bytes = try a.alloc([]const u8, n_vocab);
         @memset(vocab_bytes, "");
         var ranks: std.StringHashMapUnmanaged(u32) = .empty;
@@ -282,7 +283,7 @@ pub const Tekken = struct {
         for (vocab_list.items) |it| {
             if (it.rank < n_vocab) {
                 vocab_bytes[it.rank] = it.bytes;
-                ranks.putAssumeCapacity(it.bytes, it.rank);
+                try ranks.put(a, it.bytes, it.rank);
             }
         }
 
@@ -313,7 +314,7 @@ pub const Tekken = struct {
         return .{
             .arena = arena,
             .num_special = num_special,
-            .vocab_size = num_special + n_vocab,
+            .vocab_size = total_vocab,
             .vocab_bytes = vocab_bytes,
             .ranks = ranks,
             .specials = specials,
@@ -487,8 +488,9 @@ pub const Tekken = struct {
             n += 1;
         }
         // Always include all 256 raw byte tokens immediately after specials
-        const byte_end: usize = @min(@as(usize, t.num_special) + 256, vocab);
-        for (t.num_special..byte_end) |id| {
+        const byte_start: usize = @min(@as(usize, t.num_special), vocab);
+        const byte_end: usize = @min(byte_start +| 256, vocab);
+        for (byte_start..byte_end) |id| {
             if (n >= target) break;
             if (!picked[id]) {
                 out[n] = @intCast(id);
@@ -501,14 +503,33 @@ pub const Tekken = struct {
             if (n >= target) break;
             const id: usize = @as(usize, t.num_special) + r;
             if (id >= vocab or picked[id] or bytes.len == 0) continue;
-            var all_ascii = true;
-            for (bytes) |ch| {
-                if (ch >= 0x80) {
-                    all_ascii = false;
+            var ok_tok = true;
+            var bi: usize = 0;
+            while (bi < bytes.len) {
+                const b0 = bytes[bi];
+                if (b0 < 0x80) {
+                    bi += 1;
+                    continue;
+                }
+                const clen = std.unicode.utf8ByteSequenceLength(b0) catch {
+                    ok_tok = false;
+                    break;
+                };
+                if (bi + clen > bytes.len) {
+                    ok_tok = false;
                     break;
                 }
+                const cp = std.unicode.utf8Decode(bytes[bi .. bi + clen]) catch {
+                    ok_tok = false;
+                    break;
+                };
+                if (!((cp >= 0x00A0 and cp <= 0x024F) or (cp >= 0x2000 and cp <= 0x22FF))) {
+                    ok_tok = false;
+                    break;
+                }
+                bi += clen;
             }
-            if (all_ascii) {
+            if (ok_tok) {
                 out[n] = @intCast(id);
                 picked[id] = true;
                 n += 1;

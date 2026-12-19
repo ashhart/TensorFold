@@ -1,0 +1,29 @@
+// Native CUDA SM12.1 root module for Mistral 5 Nano (NemoChonk).
+pub const config = @import("config.zig");
+pub const kernel_types = @import("cuda/kernel_types.zig");
+pub const kernels = @import("cuda/kernels.zig");
+pub const shards = @import("cuda/shards.zig");
+pub const weight_types = @import("cuda/weight_types.zig");
+pub const weights_lbf11 = @import("cuda/weights_lbf11.zig");
+pub const weights = @import("cuda/weights.zig");
+pub const state = @import("cuda/state.zig");
+pub const round = @import("cuda/round.zig");
+pub const layer = @import("cuda/layer.zig");
+pub const taps = @import("cuda/taps.zig");
+pub const backend_taps = @import("cuda/backend_taps.zig");
+pub const forward = @import("cuda/forward.zig");
+pub const tree_draft = @import("cuda/tree_draft.zig");
+pub const dflash2_config = @import("cuda/dflash2_config.zig");
+pub const dflash2_kernels = @import("cuda/dflash2_kernels.zig");
+pub const dflash2_weights = @import("cuda/dflash2_weights.zig");
+pub const dflash2_state = @import("cuda/dflash2_state.zig");
+pub const dflash2_forward = @import("cuda/dflash2_forward.zig");
+pub const dflash2 = @import("cuda/dflash2.zig");
+pub const snapshot = @import("cuda/snapshot.zig");
+pub const backend = @import("cuda/backend.zig");
+
+test {
+    _ = config;
+    _ = taps;
+    _ = dflash2_config;
+}

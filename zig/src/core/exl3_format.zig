@@ -16,7 +16,7 @@ pub const Mul1ScaleBits: u16 = 0x1EEE; // fp16 bit pattern
 pub const Mul1BiasBits: u16 = 0xC931; // fp16 bit pattern
 pub const hadamard_dim = 128;
 
-/// Whole widths use twice the bit count; mul1 also admits odd half-bit units.
+/// Whole widths use twice the bit count; mul1 and mcg also admit odd half-bit units (layout ignores codebook).
 pub const Width = struct {
     halves: u16,
 

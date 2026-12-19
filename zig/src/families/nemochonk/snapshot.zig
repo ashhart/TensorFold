@@ -2,6 +2,7 @@
 const std = @import("std");
 const config = @import("config.zig");
 const state_mod = @import("state.zig");
+const df2_state = @import("dflash2_state.zig");
 
 const Config = config.Config;
 const A = std.mem.Allocator;
@@ -18,12 +19,15 @@ pub const Snap = struct {
     mtp_ix: []u8,
     h_last: []u8,
     last_logits: []f32,
+    df2: ?df2_state.Snap = null,
 
     pub fn charge(s: *const Snap) u64 {
-        return s.gdp_s.len + s.gdp_conv.len + s.dsa_kv.len + s.dsa_ix.len + s.mtp_kv.len + s.mtp_ix.len + s.h_last.len + s.last_logits.len * 4;
+        const d: u64 = if (s.df2) |*x| x.charge() else 0;
+        return s.gdp_s.len + s.gdp_conv.len + s.dsa_kv.len + s.dsa_ix.len + s.mtp_kv.len + s.mtp_ix.len + s.h_last.len + s.last_logits.len * 4 + d;
     }
 
     pub fn deinit(s: *const Snap, a: A) void {
+        if (s.df2) |*x| x.deinit(a);
         a.free(s.gdp_s);
         a.free(s.gdp_conv);
         a.free(s.dsa_kv);

@@ -139,6 +139,7 @@ pub const Backend = struct {
         s.cached = 0;
         if (s.images.len > 0 and e.ep != null) return error.VisionOnPair;
         var at: u32 = 0;
+        var restored_snap: ?*const snapshot.Snap = null;
         if (s.reuse.saved) |saved| { // a kept state of this prompt's prefix: the pass starts there
             const snap: *snapshot.Snap = @ptrCast(@alignCast(saved));
             if (snap.at < prompt.len and b.sl.usable(snap)) {
@@ -149,6 +150,7 @@ pub const Backend = struct {
                 };
                 at = snap.at;
                 s.cached = at;
+                restored_snap = snap;
             } else {
                 s.reuse_failed = true;
                 s.reuse_error = if (snap.at >= prompt.len) error.SnapshotNotPrefix else if (snap.stale) error.SnapshotStale else error.SnapshotMissing;
@@ -156,7 +158,9 @@ pub const Backend = struct {
         }
         // the images the restored state does not hold through the tower: the chunks inject their rows
         if (s.images.len > 0) try @import("prompt_images.zig").prepare(b, s, i, s.cached);
-        if (b.rounds) |r| _ = r.begin(i, at, b.by.count(), s.sampling != null); // after restore: drafter starts here
+        if (b.rounds) |r| {
+            if (restored_snap) |snap| @import("metal_dflash_snap.zig").restore(b.sl, r, i, snap, b.by.count(), s.sampling != null) else _ = r.begin(i, at, b.by.count(), s.sampling != null);
+        }
         s.fill_at.store(at, .monotonic);
         return .{ .stream = s, .slot = i, .at = at };
     }
@@ -212,7 +216,7 @@ pub const Backend = struct {
     /// The prompt cache's Snapshots functions: a stream's prompt state, mirrored to the peer by id.
     pub fn snapBytes(ptr: *anyopaque, at: u32) u64 {
         const b = self(ptr);
-        return snapshot.bytes(&b.sl.e.c, at, b.sl.resident());
+        return snapshot.bytes(&b.sl.e.c, at, b.sl.resident()) + @import("metal_dflash_snap.zig").bytesFor(b.rounds, at);
     }
 
     /// A disk read allocates a whole image, even when ordinary saves share the live MLA pool.
@@ -231,7 +235,12 @@ pub const Backend = struct {
         const id = b.sl.next_snap;
         if (at != b.sl.slots[i].s.pos or b.sl.slots[i].rows != 0) return error.SnapshotOutOfStep;
         try mirror.send(b.sl.e, .save, &.{ id, i, at });
-        return try b.sl.save(i, at, id, b.sl.resident());
+        const snap = try b.sl.save(i, at, id, b.sl.resident());
+        if (b.rounds) |r| @import("metal_dflash_snap.zig").capture(b.sl, r, i, at, snap) catch |err| {
+            b.sl.drop(snap.id);
+            return err;
+        };
+        return snap;
     }
 
     pub fn snapReclaim(_: *anyopaque, dir: [:0]const u8, key: u64) !u64 {
@@ -546,6 +555,7 @@ test "GLM disk charge: a whole read is larger than a resident save and charged a
     sl.learned = null;
     var b: Backend = undefined;
     b.sl = &sl;
+    b.rounds = null;
     const resident = Backend.snapBytes(&b, 130000);
     const whole = Backend.snapReadBytes(&b, 130000);
     try std.testing.expectEqual(@as(u64, snapshot.bytes(&e.c, 130000, false)), whole);

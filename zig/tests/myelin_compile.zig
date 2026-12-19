@@ -20,5 +20,6 @@ test {
         if (@TypeOf(v) == type and @typeInfo(v) == .@"struct") refAll(v);
     }
     const q = tf.qwen27;
-    inline for (.{ q.quant_gpu, q.gdn, q.attention, q.decode_round, q.moe_gpu, q.myelin_open, @import("day0_metal"), @import("qwen27_myelin"), tf.lane_projection }) |m| refAll(m);
+    const nm = @import("native_myelin");
+    inline for (.{ q.quant_gpu, q.gdn, q.attention, q.decode_round, q.moe_gpu, q.myelin_open, nm.day0_metal, nm.qwen27_myelin, tf.lane_projection }) |m| refAll(m);
 }

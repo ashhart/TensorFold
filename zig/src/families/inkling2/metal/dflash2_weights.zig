@@ -57,16 +57,18 @@ pub const Config = struct {
         const readInt = struct {
             fn of(o: std.json.ObjectMap, k: []const u8) !u32 {
                 const v = o.get(k) orelse return error.BadDFlash2Config;
-                if (v != .integer or v.integer <= 0) return error.BadDFlash2Config;
+                if (v != .integer or v.integer <= 0 or v.integer > std.math.maxInt(u32)) return error.BadDFlash2Config;
                 return @intCast(v.integer);
             }
             fn flt(o: std.json.ObjectMap, k: []const u8) !f32 {
                 const v = o.get(k) orelse return error.BadDFlash2Config;
-                return switch (v) {
+                const out: f32 = switch (v) {
                     .integer => |i| @floatFromInt(i),
                     .float => |f| @floatCast(f),
-                    else => error.BadDFlash2Config,
+                    else => return error.BadDFlash2Config,
                 };
+                if (!std.math.isFinite(out)) return error.BadDFlash2Config;
+                return out;
             }
         };
         const theta: f32 = if (root.get("rope_parameters")) |rp| blk: {
@@ -94,7 +96,7 @@ pub const Config = struct {
         const taps_v = dc.get("target_layer_ids") orelse return error.BadDFlash2Config;
         if (taps_v != .array or taps_v.array.items.len != taps_n) return error.UnsupportedDFlash2Config;
         for (taps_v.array.items, &c.taps) |item, *dst| {
-            if (item != .integer or item.integer < 0) return error.BadDFlash2Config;
+            if (item != .integer or item.integer < 0 or item.integer > std.math.maxInt(u32)) return error.BadDFlash2Config;
             dst.* = @intCast(item.integer);
         }
         if ((try readInt.of(root, "head_dim")) != head_dim or
@@ -291,4 +293,31 @@ test "DFlash2 config parser accepts Inkling-2-Mini-DFlash2 and refuses mismatche
     try std.testing.expectEqual(@as(u32, 200056), c.mask);
     try std.testing.expectEqual(@as(u32, 16), c.top_k);
     try std.testing.expectEqual(@as(f32, 30.0), c.softcap);
+}
+
+test "DFlash2 config parser rejects u32-overflowing integers and non-finite floats" {
+    const cases = [_][]const u8{
+        \\{"architectures":["DFlash2DraftModel"],"head_dim":128,"hidden_size":2304,"intermediate_size":6912,
+        \\"num_attention_heads":32,"num_hidden_layers":4294967296,"num_key_value_heads":8,"rms_norm_eps":1e-6,
+        \\"rope_parameters":{"rope_theta":10000.0},"sliding_window":2048,"vocab_size":201024,
+        \\"dflash_config":{"block_size":8,"conv_group_size":16,"conv_kernel_size":2,"final_logit_softcapping":30.0,
+        \\"mask_token_id":200056,"selector_rank":256,"selector_softcap_mode":"after_correction",
+        \\"selector_top_k":16,"target_layer_ids":[5,23,41,48]}}
+        ,
+        \\{"architectures":["DFlash2DraftModel"],"head_dim":128,"hidden_size":2304,"intermediate_size":6912,
+        \\"num_attention_heads":32,"num_hidden_layers":5,"num_key_value_heads":8,"rms_norm_eps":1e-6,
+        \\"rope_parameters":{"rope_theta":10000.0},"sliding_window":2048,"vocab_size":201024,
+        \\"dflash_config":{"block_size":8,"conv_group_size":16,"conv_kernel_size":2,"final_logit_softcapping":30.0,
+        \\"mask_token_id":200056,"selector_rank":256,"selector_softcap_mode":"after_correction",
+        \\"selector_top_k":16,"target_layer_ids":[5,23,41,4294967296]}}
+        ,
+        \\{"architectures":["DFlash2DraftModel"],"head_dim":128,"hidden_size":2304,"intermediate_size":6912,
+        \\"num_attention_heads":32,"num_hidden_layers":5,"num_key_value_heads":8,"rms_norm_eps":1e308,
+        \\"rope_parameters":{"rope_theta":10000.0},"sliding_window":2048,"vocab_size":201024,
+        \\"dflash_config":{"block_size":8,"conv_group_size":16,"conv_kernel_size":2,"final_logit_softcapping":30.0,
+        \\"mask_token_id":200056,"selector_rank":256,"selector_softcap_mode":"after_correction",
+        \\"selector_top_k":16,"target_layer_ids":[5,23,41,48]}}
+        ,
+    };
+    for (cases) |bad| try std.testing.expectError(error.BadDFlash2Config, Config.parse(std.testing.allocator, bad));
 }

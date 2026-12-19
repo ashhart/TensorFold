@@ -31,20 +31,23 @@ pub const SlabArena = struct {
         self.slabs.deinit(self.a);
     }
 
-    fn align64(n: usize) usize {
-        return (n + 63) & ~@as(usize, 63);
+    fn align64(n: usize) !usize {
+        const sum = std.math.add(usize, n, 63) catch return error.AllocFailed;
+        return sum & ~@as(usize, 63);
     }
 
     pub fn alloc(self: *SlabArena, byte_len: usize) !struct { buf: Buffer, off: usize, ref: BufferRef } {
-        const need = align64(@max(byte_len, 64));
+        const need = try align64(@max(byte_len, 64));
         if (need > self.slab_size) {
             const buf = try self.ctx.allocDeviceBuffer(need);
+            errdefer self.ctx.freeBuffer(buf);
             try self.slabs.append(self.a, buf);
             self.total_bytes += buf.len;
             return .{ .buf = buf, .off = 0, .ref = buf.view(0) };
         }
-        if (self.cur == null or self.off + need > self.cur.?.len) {
+        if (self.cur == null or need > self.cur.?.len - self.off) {
             const buf = try self.ctx.allocDeviceBuffer(self.slab_size);
+            errdefer self.ctx.freeBuffer(buf);
             try self.slabs.append(self.a, buf);
             self.cur = buf;
             self.off = 0;
@@ -116,7 +119,7 @@ pub const ShardReader = struct {
     }
 
     pub fn readAt(self: *ShardReader, off: usize, dst: []u8) !void {
-        if (off + dst.len > self.len) return error.InvalidCheckpoint;
+        if (off > self.len or dst.len > self.len - off) return error.InvalidCheckpoint;
         if (comptime is_windows) {
             if (self.cur_pos != off) {
                 if (win.SetFilePointerEx(self.handle, @intCast(off), null, 0) == 0) return error.IoFailed;
@@ -166,13 +169,20 @@ pub const ShardMeta = struct {
         errdefer sm.deinit();
         const a = sm.arena.allocator();
 
-        const index_bytes = blk: {
+        const index_bytes_opt: ?[]const u8 = blk: {
             const p1 = try std.fs.path.join(a, &.{ dir, "consolidated.safetensors.index.json" });
-            break :blk os.mapFile(gpa, p1) catch {
-                const p2 = try std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" });
-                break :blk try os.mapFile(gpa, p2);
-            };
+            if (os.mapFile(gpa, p1)) |b1| break :blk b1 else |_| {}
+            const p2 = try std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" });
+            if (os.mapFile(gpa, p2)) |b2| break :blk b2 else |_| {}
+            break :blk null;
         };
+        if (index_bytes_opt == null) {
+            const single = try std.fs.path.join(a, &.{ dir, "model.safetensors" });
+            try sm.paths.append(a, single);
+            try sm.scanHeader(gpa, single, 0);
+            return sm;
+        }
+        const index_bytes = index_bytes_opt.?;
         defer os.unmapFile(index_bytes);
 
         const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, index_bytes, .{});
@@ -201,8 +211,8 @@ pub const ShardMeta = struct {
         defer rd.close();
         var len_buf: [8]u8 = undefined;
         try rd.readAt(0, &len_buf);
-        const hlen: usize = @intCast(std.mem.readInt(u64, &len_buf, .little));
-        if (hlen == 0 or 8 + hlen > rd.len) return error.InvalidCheckpoint;
+        const hlen = std.math.cast(usize, std.mem.readInt(u64, &len_buf, .little)) orelse return error.InvalidCheckpoint;
+        if (rd.len < 8 or hlen == 0 or hlen > rd.len - 8) return error.InvalidCheckpoint;
 
         const hdr_bytes = try gpa.alloc(u8, hlen);
         defer gpa.free(hdr_bytes);
@@ -220,9 +230,10 @@ pub const ShardMeta = struct {
             if (entry.value_ptr.* != .object) continue;
             const offs = entry.value_ptr.object.get("data_offsets") orelse continue;
             if (offs != .array or offs.array.items.len != 2) continue;
-            const s0: usize = @intCast(offs.array.items[0].integer);
-            const s1: usize = @intCast(offs.array.items[1].integer);
-            if (s1 < s0 or data_base + s1 > rd.len) return error.InvalidCheckpoint;
+            if (offs.array.items[0] != .integer or offs.array.items[1] != .integer) return error.InvalidCheckpoint;
+            const s0 = std.math.cast(usize, offs.array.items[0].integer) orelse return error.InvalidCheckpoint;
+            const s1 = std.math.cast(usize, offs.array.items[1].integer) orelse return error.InvalidCheckpoint;
+            if (s1 < s0 or s1 > rd.len - data_base) return error.InvalidCheckpoint;
             try self.locs.put(a, try a.dupe(u8, name), .{
                 .shard_idx = sidx,
                 .file_off = data_base + s0,
@@ -261,6 +272,7 @@ pub const CopyJob = struct {
     dst_buf: Buffer,
     dst_off: usize,
     tee: ?ShortlistTee = null,
+    host_dst: ?[]u8 = null,
 };
 
 pub const StreamPlanner = struct {
@@ -275,6 +287,10 @@ pub const StreamPlanner = struct {
     }
 
     pub fn scheduleRaw(self: *StreamPlanner, name: []const u8, expected_bytes: usize) !BufferRef {
+        return self.scheduleRawHost(name, expected_bytes, null);
+    }
+
+    pub fn scheduleRawHost(self: *StreamPlanner, name: []const u8, expected_bytes: usize, host_dst: ?[]u8) !BufferRef {
         const loc = try self.meta.find(name, expected_bytes);
         const slot = try self.arena.alloc(loc.byte_len);
         try self.copies.append(self.a, .{
@@ -283,6 +299,7 @@ pub const StreamPlanner = struct {
             .len = loc.byte_len,
             .dst_buf = slot.buf,
             .dst_off = slot.off,
+            .host_dst = host_dst,
         });
         return slot.ref;
     }
@@ -344,6 +361,7 @@ pub const StreamPlanner = struct {
     fn uploadSlice(ctx: *gpu.Context, buf: Buffer, off: usize, data: []const u8) !void {
         if (buf.ptr) |ptr| {
             @memcpy(ptr[off .. off + data.len], data);
+            ctx.flushMapped(buf, off, data.len);
         } else {
             try ctx.upload(buf, off, data);
         }
@@ -404,6 +422,9 @@ pub const StreamPlanner = struct {
                     while (done < cj.len) {
                         const n = @min(bounce.len, cj.len - done);
                         try rd.readAt(cj.src_off + done, bounce[0..n]);
+                        if (cj.host_dst) |hd| {
+                            if (done + n <= hd.len) @memcpy(hd[done .. done + n], bounce[0..n]);
+                        }
                         try uploadSlice(self.ctx, cj.dst_buf, cj.dst_off + done, bounce[0..n]);
                         done += n;
                     }

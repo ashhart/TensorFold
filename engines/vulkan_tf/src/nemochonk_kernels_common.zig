@@ -39,13 +39,14 @@ pub fn emitRoundBf16(b: *Builder, x: u32) u32 {
     return b.bitcast(b.typeF32(), b.and32(rounded, b.constU32(0xFFFF0000)));
 }
 
-/// Clamped squared ReLU matching Mistral 5 reference (with BF16 rounding after tanh clamp).
+/// Clamped squared ReLU matching Mistral 5 reference (NaN-proof tanh input clamp + BF16 round).
 pub fn emitClampedRelu2(b: *Builder, x: u32, clamp_scale: u32) u32 {
     const tf32 = b.typeF32();
     const out_v = b.declVarInit(tf32, b.constF32(0.0));
     const if_pos = b.ifBegin(b.fGt(x, b.constF32(0.0)));
     const safe_cs = b.fMax(clamp_scale, b.constF32(1e-6));
-    const t = b.fmul(safe_cs, b.tanh(b.fdiv(x, safe_cs)));
+    const ratio = b.fMin(b.fdiv(x, safe_cs), b.constF32(15.0));
+    const t = b.fmul(safe_cs, b.tanh(ratio));
     const c = emitRoundBf16(b, t);
     b.storeVar(out_v, b.fmul(c, c));
     b.ifEnd(if_pos);
@@ -75,6 +76,15 @@ pub fn emitPackBf16x4(b: *Builder, x0: u32, x1: u32, x2: u32, x3: u32) u32 {
     const p0 = emitPackBf16x2(b, x0, x1);
     const p1 = emitPackBf16x2(b, x2, x3);
     return b.compositeConstruct(b.typeV2U32(), &.{ p0, p1 });
+}
+
+/// Pack eight f32 values into v4u32 containing eight BF16 values.
+pub fn emitPackBf16x8(b: *Builder, v: [8]u32) u32 {
+    const p0 = emitPackBf16x2(b, v[0], v[1]);
+    const p1 = emitPackBf16x2(b, v[2], v[3]);
+    const p2 = emitPackBf16x2(b, v[4], v[5]);
+    const p3 = emitPackBf16x2(b, v[6], v[7]);
+    return b.compositeConstruct(b.typeV4U32(), &.{ p0, p1, p2, p3 });
 }
 
 /// Unpack a u32 of two BF16 values into [2]f32 ids.

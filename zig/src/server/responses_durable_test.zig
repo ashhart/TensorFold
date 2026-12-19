@@ -152,3 +152,8 @@ test "durable Responses record decoding rejects malformed identity and parent fi
     try t.expectError(error.BadConversationRecord, codec.decode(t.allocator, "{}"));
     try t.expectError(error.BadConversationRecord, codec.decode(t.allocator, "{\"schema\":1}"));
 }
+
+test "security: durable Responses record decoding rejects malformed JSON without panicking" {
+    try t.expectError(error.BadConversationRecord, codec.decode(t.allocator, "{truncated"));
+    try t.expectError(error.BadConversationRecord, codec.decode(t.allocator, ""));
+}

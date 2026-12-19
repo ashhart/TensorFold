@@ -6,6 +6,7 @@ pub const Runtime = runtime.Runtime;
 pub const Error = runtime.Error;
 pub const Context = @import("context.zig").Context;
 pub const memory = @import("memory.zig");
+pub const mapped_host = @import("mapped_host.zig");
 pub const DeviceBuffer = memory.DeviceBuffer;
 pub const HostBuffer = memory.HostBuffer;
 pub const usage = memory.usage;

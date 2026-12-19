@@ -168,16 +168,23 @@ pub const TikToken = struct {
         const text = try std.Io.Dir.cwd().readFileAlloc(io, model, a, .limited(1 << 30));
         defer a.free(text);
         var size: usize = 0;
+        var line_count: usize = 0;
         var lines = std.mem.tokenizeScalar(u8, text, '\n');
-        while (lines.next()) |line| size += std.base64.standard.Decoder.calcSizeForSlice(line[0 .. std.mem.indexOfScalar(u8, line, ' ') orelse return error.BadModel]) catch return error.BadModel;
+        while (lines.next()) |line| {
+            const sp = std.mem.indexOfScalar(u8, line, ' ') orelse return error.BadModel;
+            const n = std.base64.standard.Decoder.calcSizeForSlice(line[0..sp]) catch return error.BadModel;
+            size = std.math.add(usize, size, n) catch return error.BadModel;
+            line_count += 1;
+            if (line_count > (1 << 24)) return error.BadModel;
+        }
         t.bytes = try a.alloc(u8, size);
         var at: usize = 0;
         lines = std.mem.tokenizeScalar(u8, text, '\n');
         while (lines.next()) |line| {
-            const sp = std.mem.indexOfScalar(u8, line, ' ').?;
-            const n = try std.base64.standard.Decoder.calcSizeForSlice(line[0..sp]);
-            try std.base64.standard.Decoder.decode(t.bytes[at .. at + n], line[0..sp]);
-            const rank = try std.fmt.parseInt(u32, std.mem.trim(u8, line[sp + 1 ..], " \r"), 10);
+            const sp = std.mem.indexOfScalar(u8, line, ' ') orelse return error.BadModel;
+            const n = std.base64.standard.Decoder.calcSizeForSlice(line[0..sp]) catch return error.BadModel;
+            std.base64.standard.Decoder.decode(t.bytes[at .. at + n], line[0..sp]) catch return error.BadModel;
+            const rank = std.fmt.parseInt(u32, std.mem.trim(u8, line[sp + 1 ..], " \r"), 10) catch return error.BadModel;
             if (rank != t.tokens.items.len) return error.BadModel;
             if (t.ranks.contains(t.bytes[at .. at + n])) return error.BadModel;
             try t.tokens.append(a, t.bytes[at .. at + n]);
@@ -190,14 +197,27 @@ pub const TikToken = struct {
         defer a.free(cfg_path);
         const cfg = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(1 << 26));
         defer a.free(cfg);
-        const parsed = try std.json.parseFromSlice(std.json.Value, a, cfg, .{});
+        const depth = @import("json_depth.zig");
+        if (depth.deeperThan(cfg, depth.max_depth)) return error.BadModel;
+        const parsed = std.json.parseFromSlice(std.json.Value, a, cfg, .{}) catch return error.BadModel;
         defer parsed.deinit();
-        const named = if (parsed.value.object.get("added_tokens_decoder")) |v| v.object else null;
+        if (parsed.value != .object) return error.BadModel;
+        const named: ?std.json.ObjectMap = if (parsed.value.object.get("added_tokens_decoder")) |v| switch (v) {
+            .object => |o| o,
+            .null => null,
+            else => return error.BadModel,
+        } else null;
         for (0..256) |k| {
-            const id = t.first_special + @as(u32, @intCast(k));
+            const id = std.math.add(u32, t.first_special, @intCast(k)) catch return error.BadModel;
             var buf: [16]u8 = undefined;
             const key = try std.fmt.bufPrint(&buf, "{d}", .{id});
-            const name = if (named) |m| (if (m.get(key)) |e| e.object.get("content").?.string else null) else null;
+            const name: ?[]const u8 = if (named) |m| blk: {
+                const e = m.get(key) orelse break :blk null;
+                if (e != .object) return error.BadModel;
+                const c = e.object.get("content") orelse return error.BadModel;
+                if (c != .string) return error.BadModel;
+                break :blk c.string;
+            } else null;
             try t.specials.append(a, if (name) |s| try a.dupe(u8, s) else try std.fmt.allocPrint(a, "<|reserved_token_{d}|>", .{id}));
         }
         return t;
@@ -214,6 +234,7 @@ pub const TikToken = struct {
     /// tiktoken's byte-pair merge of one piece: repeatedly the leftmost lowest-ranked adjacent pair.
     fn bpe(t: *const TikToken, p: []const u8, out: *std.ArrayList(u32)) !void {
         if (t.ranks.get(p)) |r| return out.append(t.a, r);
+        if (p.len > 64) return t.bpeHeap(p, out);
         const none = std.math.maxInt(u32);
         var starts: std.ArrayList(usize) = .empty;
         defer starts.deinit(t.a);
@@ -240,6 +261,41 @@ pub const TikToken = struct {
             if (at > 0) rank.items[at - 1] = get(t, p, starts.items, at - 1);
         }
         for (0..starts.items.len - 1) |i| try out.append(t.a, t.ranks.get(p[starts.items[i]..starts.items[i + 1]]) orelse return error.UnknownPiece);
+    }
+
+    fn bpeHeap(t: *const TikToken, p: []const u8, out: *std.ArrayList(u32)) !void {
+        const Node = struct { end: usize, prev: usize, next: usize, alive: bool = true };
+        const Cand = struct { rank: u32, left: usize, right: usize, end: usize };
+        const Cmp = struct {
+            fn order(_: void, x: Cand, y: Cand) std.math.Order {
+                return if (x.rank != y.rank) std.math.order(x.rank, y.rank) else std.math.order(x.left, y.left);
+            }
+        };
+        const none = std.math.maxInt(usize);
+        const nodes = try t.a.alloc(Node, p.len);
+        defer t.a.free(nodes);
+        for (nodes, 0..) |*nd, i| nd.* = .{ .end = i + 1, .prev = if (i == 0) none else i - 1, .next = if (i + 1 < p.len) i + 1 else none };
+        var queue: std.PriorityQueue(Cand, void, Cmp.order) = .empty;
+        defer queue.deinit(t.a);
+        for (0..p.len - 1) |i| if (t.ranks.get(p[i .. i + 2])) |r| try queue.push(t.a, .{ .rank = r, .left = i, .right = i + 1, .end = i + 2 });
+        while (queue.pop()) |top| {
+            if (!nodes[top.left].alive or nodes[top.left].next != top.right or nodes[top.right].end != top.end) continue;
+            const next_idx = nodes[top.right].next;
+            nodes[top.left].end = top.end;
+            nodes[top.left].next = next_idx;
+            nodes[top.right].alive = false;
+            if (next_idx != none) nodes[next_idx].prev = top.left;
+            const prev_idx = nodes[top.left].prev;
+            if (prev_idx != none) if (t.ranks.get(p[prev_idx..top.end])) |r| try queue.push(t.a, .{ .rank = r, .left = prev_idx, .right = top.left, .end = top.end });
+            if (next_idx != none) {
+                const merged_end = nodes[next_idx].end;
+                if (t.ranks.get(p[top.left..merged_end])) |r| try queue.push(t.a, .{ .rank = r, .left = top.left, .right = next_idx, .end = merged_end });
+            }
+        }
+        var cur: usize = 0;
+        while (cur != none) : (cur = nodes[cur].next) {
+            try out.append(t.a, t.ranks.get(p[cur..nodes[cur].end]) orelse return error.UnknownPiece);
+        }
     }
 
     fn ordinary(t: *const TikToken, s: []const u8, out: *std.ArrayList(u32)) !void {

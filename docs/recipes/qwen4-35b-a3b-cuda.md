@@ -62,3 +62,22 @@ engine scored 58/60 on a 60-question subset.
   flags on, and saw it refuse another ModelOpt NVFP4 export whose `quantization_config.quant_algo` is
   `MIXED_PRECISION` while Flash Next loaded it. Both are open questions in
   [#7380](https://github.com/ashhart/TensorFold/issues/7380), not addressed here.
+
+## Experimental aggregate prompt scheduling
+
+`TF_QWEN4_AGG_PREFILL=1` lets the shared lane host prefill up to 16 independent text prompts together on CUDA when
+`--parallel > 1` and wide single-stream prefill is not active (`prefill_window == 0`). The default is off. Idle bursts
+accept prompts up to 8,192 tokens (capped by `--context`), while concurrent arrivals alongside active decoding cap
+batched prompt length at 512 tokens so longer prompts stay on chunked fills without starving decode. Each segment keeps
+its solo window size, every forward fits the startup verify-row and scratch budgets, intermediate chunks skip LM-head
+projections, and the scheduler allocates no additional device scratch or stream states.
+
+Saved prefixes, interior request/cache cuts, images, traced forwards, wide-prefill checkpoints, and loop/cascade
+adapters keep their existing prompt path. Cancellation or yield between aggregate chunks drains pending work cleanly
+and releases newly leased lanes before the shared core retries requests individually. Attached drafters (MTP and
+DFlash2) receive streamed per-chunk taps so prompts longer than the feature ring absorb without overflow.
+
+Host regressions compare nonzero synthetic state and logit bytes with solo prefill across 2 and 4 uneven sessions,
+verify round-robin fairness under tight row budgets, exercise wide-prefill exclusion and active-decode bounds, and
+check drafter streaming and failure/cancellation cleanup. CUDA device exactness and throughput on target checkpoints
+remain to be confirmed before considering a default-on switch.

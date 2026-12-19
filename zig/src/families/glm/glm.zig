@@ -44,6 +44,7 @@ pub const metal_dflash_weights = @import("metal_dflash_weights.zig");
 pub const metal_dflash_backend = @import("metal_dflash_backend.zig");
 pub const metal_dflash_model = @import("metal_dflash_model.zig");
 pub const metal_dflash_taps = @import("metal_dflash_taps.zig");
+pub const metal_dflash_snap = @import("metal_dflash_snap.zig");
 pub const metal_dflash_rounds = @import("metal_dflash_rounds.zig");
 pub const metal_dflash_load = @import("metal_dflash_load.zig");
 pub const metal_dflash_prepared = @import("metal_dflash_prepared.zig");
@@ -98,6 +99,7 @@ test {
     _ = metal_dflash_backend;
     _ = metal_dflash_model;
     _ = metal_dflash_taps;
+    _ = metal_dflash_snap;
     _ = metal_dflash_rounds;
     _ = metal_dflash_load;
     _ = metal_dflash_prepared;

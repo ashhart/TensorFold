@@ -2,6 +2,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const lanes = @import("lanes");
+const headk4 = @import("headk4.zig");
 const Sampling = lanes.Sampling;
 
 extern "c" fn exp(x: f64) f64;
@@ -87,15 +88,17 @@ pub fn bf16(bits: u16) f32 {
 
 pub const toBf16 = @import("core").bf16_round.bits; // round to nearest even
 
-/// The Markov head's tables (bf16 [V, rank]) and the confidence head's projection (fp32 [hidden + rank]).
+/// The Markov head's tables (bf16 [V, rank] or opt-in K4) and confidence projection (fp32 [hidden + rank]).
 pub const Markov = struct {
     w1: []const u16, // markov_head.embed
     w2: []const u16, // markov_head.head
     rank: u32,
     conf: ?[]const f32 = null,
+    head4: ?*const headk4.Head = null,
 
-    /// markov_w2[id] . markov_w1[prev] (bf16 products, fp32 sum).
+    /// markov_w2[id] . markov_w1[prev] (bf16 or K4 products, fp32 sum).
     pub fn bias(m: Markov, prev: u32, id: u32) f32 {
+        if (m.head4) |h| return h.bias(prev, id);
         const a = m.w1[@as(usize, prev) * m.rank ..][0..m.rank];
         const b = m.w2[@as(usize, id) * m.rank ..][0..m.rank];
         var acc: f32 = 0.0;
@@ -133,6 +136,7 @@ pub const Markov = struct {
 
     /// A confidence from its hidden part (`hidDots`): the Markov part after `prev` added in order, then the sigmoid.
     pub fn confidenceAfter(m: Markov, hid_part: f32, d: usize, prev: u32) f32 {
+        if (m.head4) |h| return h.confidenceAfter(hid_part, d, prev);
         const cw = m.conf orelse return 0.5;
         var acc = hid_part;
         const me = m.w1[@as(usize, prev) * m.rank ..][0..m.rank];
@@ -147,6 +151,7 @@ const V = @Vector(vlanes, f32);
 
 /// z = base + Markov bias after `prev` (-inf where id < 0); candidates in vector lanes, each in rank order: same bits.
 pub fn markovZ(m: Markov, ids: []const i32, base: []const f32, prev: u32, z: []f32) void {
+    if (m.head4) |h| return h.markovZ(ids, base, prev, z);
     const a = m.w1[@as(usize, prev) * m.rank ..][0..m.rank];
     var c0: usize = 0;
     while (c0 < ids.len) : (c0 += vlanes) {

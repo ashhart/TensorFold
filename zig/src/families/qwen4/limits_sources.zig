@@ -32,6 +32,7 @@ pub fn source(a: std.mem.Allocator, label: []const u8) ![]u8 {
     if (std.mem.startsWith(u8, label, "qwen4-native mtp-chain ")) return a.dupe(u8, @import("metal_mtp_chain.zig").source);
     if (std.mem.startsWith(u8, label, "qwen4-native qsa-splitk ")) return a.dupe(u8, @import("metal_qsa_splitk.zig").source);
     if (std.mem.startsWith(u8, label, "qwen4-native moe ")) return moe(a, @backingInt(control));
+    if (std.mem.startsWith(u8, label, "qwen4-native nvfp4 ")) return @import("metal_nvfp4_experts.zig").source(a);
     const tfq6 = @import("metal_tfq6_sources.zig");
     if (std.mem.startsWith(u8, label, "qwen4-native group ")) return if (control == .production) a.dupe(u8, tfq6.group_source) else moeGroup(a, @backingInt(control));
     if (std.mem.startsWith(u8, label, "qwen4-native blocks ")) return if (control == .production) a.dupe(u8, tfq6.block_source) else error.UnknownQwen4Launch;

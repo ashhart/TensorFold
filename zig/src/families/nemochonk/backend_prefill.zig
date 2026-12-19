@@ -26,7 +26,8 @@ pub fn step(ptr: *anyopaque, s: *lanes.Stream, max_rows: u32) !bool {
         return error.Cancelled;
     }
     if (pos == s.prompt_len) return true;
-    var end = @min(s.prompt_len, pos + @min(gpu_rows, if (max_rows == 0) gpu_rows else max_rows));
+    const chunk_cap = backend.prefillRows(&m.graph.c);
+    var end = @min(s.prompt_len, pos + @min(chunk_cap, if (max_rows == 0) chunk_cap else max_rows));
     for (s.chunks) |cut| if (cut > pos) {
         end = @min(end, cut);
         break;
@@ -78,7 +79,7 @@ pub fn step(ptr: *anyopaque, s: *lanes.Stream, max_rows: u32) !bool {
     try m.finishPendingDraft();
     const cb = m.queue.commandBufferUnretained();
     const enc = cb.compute(.concurrent);
-    forward.encodeTarget(&m.graph.model, m.k, &m.state, &m.scratch, enc, .{ .logits_rows = if (is_final) 1 else 0 });
+    forward.encodeTarget(&m.graph.model, m.k, &m.state, &m.scratch, enc, .{ .logits_rows = if (is_final) 1 else 0, .taps = m.tapCtx() });
     if (mtp_rows > 0) {
         layer.sync(enc);
         forward.encodeMtpEx(
@@ -106,6 +107,7 @@ pub fn step(ptr: *anyopaque, s: *lanes.Stream, max_rows: u32) !bool {
 
     lanes.prefill_widths.completed(m.a, s, rows);
     if (is_final) m.storeLast(slot, 0);
+    if (m.taps) |*ts| try ts.recordChunk(s, slot, pos, rows, is_final);
     if (m.use_mtp) {
         m.slots[slot].mtp_pos = pos + mtp_rows;
         const src_h = m.scratch.h_final.slice(u8, @as(usize, rows) * H * 2)[@as(usize, rows - 1) * H * 2 ..][0 .. H * 2];

@@ -42,6 +42,7 @@ pub const Methods = struct {
 
     pub fn runContextAppend(self: *Drafter, ring_slot: u32, first_pos: u32, rows: u32) !void {
         const span = try bounds.contextSpan(window_size, max_ctx_batch, ring_slot, first_pos, rows);
+        if (!self.ctx.canReset()) return error.ModelBusy;
         var cb = self.ctx.beginCommandBuffer();
         var enc = cb.beginCompute();
         self.encodeContextProject(&enc, span);

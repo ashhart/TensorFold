@@ -39,6 +39,10 @@ pub fn attention(heads: u32, kv_heads: u32, dynamic: bool, out: *[8]Seg) []const
     return out[0..6];
 }
 
+/// ink2_proj_p's store: oc is read as a 16-bit word, and ld x row (rows up to 2^14) must fit 32 bits.
+pub const max_oc = 1 << 16;
+pub const max_ld = 1 << 18;
+
 fn tilesOf(j: u32) u32 {
     return (j + 15) / 16;
 }
@@ -53,6 +57,7 @@ pub fn rows(segs: []const Seg) usize {
 /// The tiles of segs in weight order, into out (rows(segs) / 16 of them).
 pub fn tiles(segs: []const Seg, out: []Tile) error{Inkling2Tiles}!void {
     if (out.len * 16 != rows(segs)) return error.Inkling2Tiles;
+    for (segs) |s| if (s.oc >= max_oc or s.j >= max_ld) return error.Inkling2Tiles;
     var t: usize = 0;
     for (segs) |s| {
         for (0..tilesOf(s.j)) |i| {
@@ -64,8 +69,34 @@ pub fn tiles(segs: []const Seg, out: []Tile) error{Inkling2Tiles}!void {
 
 /// The tiles of one weight of `j` rows (the output projection, the unembedding) on input 0, rows `j` apart.
 pub fn uniform(j: u32, out: []Tile) error{Inkling2Tiles}!void {
-    if (j % 16 != 0 or out.len * 16 != j) return error.Inkling2Tiles;
+    if (j % 16 != 0 or j >= max_ld or out.len * 16 != j) return error.Inkling2Tiles;
     for (out, 0..) |*e, i| e.* = .{ .xi = 0, .oc = 0, .ld = j, .jl = @intCast(16 * i) };
+}
+
+/// Tiles t0.. t0 + nt of the joined weight that read one input.
+pub const Run = struct { t0: u32, nt: u32 };
+
+/// The segments' tiles as runs of one input each (consecutive segments on the same input join), in weight order.
+pub fn runs(segs: []const Seg, out: *[8]Run) []const Run {
+    var n: usize = 0;
+    var t: u32 = 0;
+    for (segs, 0..) |s, i| {
+        const nt = tilesOf(s.j);
+        if (i > 0 and segs[i - 1].xi == s.xi) {
+            out[n - 1].nt += nt;
+        } else {
+            out[n] = .{ .t0 = t, .nt = nt };
+            n += 1;
+        }
+        t += nt;
+    }
+    return out[0..n];
+}
+
+/// The whole weight as one run (the output projection, the unembedding).
+pub fn whole(tile_count: u32, out: *[8]Run) []const Run {
+    out[0] = .{ .t0 = 0, .nt = tile_count };
+    return out[0..1];
 }
 
 /// First row of each segment in the concatenated weight (each padded to 16 rows).

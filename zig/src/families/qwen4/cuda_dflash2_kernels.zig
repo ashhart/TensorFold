@@ -14,6 +14,11 @@ const at_lens = 528;
 const at_vals = 2048;
 const at_ids = 3072;
 const small_bytes = 4096;
+const max_topk_pairs: usize = (small_bytes - at_vals) / 8;
+comptime {
+    std.debug.assert(at_lens == at_table + 16);
+    std.debug.assert(at_vals + max_topk_pairs * 8 <= small_bytes);
+}
 /// Upper bound charged beside the engine, including the largest per-call RoPE table.
 pub const device_bytes = small_bytes + hk.rope_table.max_bytes;
 
@@ -164,24 +169,63 @@ pub fn Kernels(comptime C: type) type {
                 try k.gather(s.values.ptr, kept, s.kv_heads, s.dim, s.cap, s.begin, addr(cv));
             }
             const table = [2]u64{ addr(ck), addr(cv) };
-            try k.b.write(k.small, at_table, std.mem.sliceAsBytes(&table));
             const lens = [1]i32{@intCast(kept)};
-            try k.b.write(k.small, at_lens, std.mem.sliceAsBytes(&lens));
+            var meta: [20]u8 = undefined;
+            @memcpy(meta[0..16], std.mem.sliceAsBytes(&table));
+            @memcpy(meta[16..20], std.mem.sliceAsBytes(&lens));
+            try k.b.write(k.small, at_table, &meta);
             try k.attention.run(k.b.stream, addr(qh), addr(kh), addr(vh), k.small.ptr + at_table, k.small.ptr + at_lens, addr(y), .{ .h = s.heads, .hk = s.kv_heads, .rows = rows, .block = rows, .window = s.window, .scale = s.scale, .causal = s.causal });
         }
         /// Inkling's top-16 (sorted, ties to the lower id), read back; a row it marks non-finite refuses.
         pub fn topk(k: *Self, logits: T, kk: u32, ids: []u32, values: []f32) !void {
-            const rows = logits.rows;
-            if (kk == 0 or kk > 16 or rows == 0 or rows * kk > 256 or ids.len != rows * kk or values.len != ids.len) return error.DraftOperatorShape;
-            var args: C.Args = .{};
-            args.add(addr(logits));
-            args.add(Topk{ .rows = @intCast(rows), .vocab = @intCast(logits.width), .k = kk, .stride = @intCast(logits.width) });
-            args.add(k.small.ptr + at_vals);
-            args.add(k.small.ptr + at_ids);
-            try k.launch(k.topk_fn, @intCast(rows), 1, 256, &args);
-            try k.b.read(k.small, at_vals, std.mem.sliceAsBytes(values));
-            try k.b.read(k.small, at_ids, std.mem.sliceAsBytes(ids));
-            for (ids, values) |id, v| if (id >= logits.width or !std.math.isFinite(v)) return error.DraftLatticeFinite;
+            return k.topkBatch(&.{logits}, kk, &.{ids}, &.{values});
+        }
+        /// Batched top-16 across multiple streams: enqueue every launch per 256-pair chunk, then one read.
+        pub fn topkBatch(k: *Self, logits_list: []const T, kk: u32, ids_list: []const []u32, vals_list: []const []f32) !void {
+            if (logits_list.len == 0 or logits_list.len != ids_list.len or logits_list.len != vals_list.len) return error.DraftOperatorShape;
+            if (kk == 0 or kk > 16) return error.DraftOperatorShape;
+            for (logits_list, ids_list, vals_list) |logits, ids, values| {
+                const rows = logits.rows;
+                if (rows == 0 or logits.width == 0 or logits.width > std.math.maxInt(u32) or logits.kind != .bf16) return error.DraftOperatorShape;
+                const pairs = std.math.mul(usize, rows, kk) catch return error.DraftOperatorShape;
+                if (pairs > max_topk_pairs or ids.len != pairs or values.len != pairs) return error.DraftOperatorShape;
+            }
+            var staging: [max_topk_pairs * 2]u32 = undefined;
+            var start: usize = 0;
+            while (start < logits_list.len) {
+                var end: usize = start;
+                var total: usize = 0;
+                while (end < logits_list.len) {
+                    const pairs = logits_list[end].rows * kk;
+                    if (total > 0 and total + pairs > max_topk_pairs) break;
+                    total += pairs;
+                    end += 1;
+                }
+                const vals_off: usize = at_vals;
+                const ids_off: usize = at_vals + total * 4;
+                var off: usize = 0;
+                for (logits_list[start..end]) |logits| {
+                    var args: C.Args = .{};
+                    args.add(addr(logits));
+                    args.add(Topk{ .rows = @intCast(logits.rows), .vocab = @intCast(logits.width), .k = kk, .stride = @intCast(logits.width) });
+                    args.add(k.small.ptr + vals_off + off * 4);
+                    args.add(k.small.ptr + ids_off + off * 4);
+                    try k.launch(k.topk_fn, @intCast(logits.rows), 1, 256, &args);
+                    off += logits.rows * kk;
+                }
+                try k.b.read(k.small, vals_off, std.mem.sliceAsBytes(staging[0 .. total * 2]));
+                const all_vals = std.mem.bytesAsSlice(f32, std.mem.sliceAsBytes(staging[0..total]));
+                const all_ids = staging[total .. total * 2];
+                off = 0;
+                for (logits_list[start..end], ids_list[start..end], vals_list[start..end]) |logits, ids, values| {
+                    const pairs = logits.rows * kk;
+                    @memcpy(values, all_vals[off..][0..pairs]);
+                    @memcpy(ids, all_ids[off..][0..pairs]);
+                    for (ids, values) |id, v| if (id >= logits.width or !std.math.isFinite(v)) return error.DraftLatticeFinite;
+                    off += pairs;
+                }
+                start = end;
+            }
         }
     };
 }

@@ -7,7 +7,7 @@ template <typename OutT, int RB>
     device const bfloat* X [[buffer(0)]],
     device const uchar* data [[buffer(1)]],
     device const uchar* esc [[buffer(2)]],
-    device const uint* row_esc [[buffer(3)]],
+    device const uint4* row_esc [[buffer(3)]],
     device OutT* Y [[buffer(4)]],
     constant Lbf11Args& a [[buffer(5)]],
     uint tg [[threadgroup_position_in_grid]],
@@ -21,7 +21,7 @@ template <typename OutT, int RB>
   const ulong xs4 = ulong(a.x_stride >> 3);
   device const uint4* X4 = reinterpret_cast<device const uint4*>(X);
   device const uchar* dp = data + ulong(n) * row_stride;
-  uint esc_cur = row_esc[n];
+  uint esc_cur = row_esc[n].x;
 
   float acc[RB];
   #pragma clang loop unroll(full)
@@ -55,7 +55,7 @@ template <typename OutT, int RB>
 
 #define NC_LBF11_GEMV(T, NAME, RB) \
   template [[host_name("nc_lbf11_gemv_" #NAME "_r" #RB)]] kernel void nc_lbf11_gemv_impl<T, RB>( \
-      device const bfloat*, device const uchar*, device const uchar*, device const uint*, device T*, \
+      device const bfloat*, device const uchar*, device const uchar*, device const uint4*, device T*, \
       constant Lbf11Args&, uint, uint, uint);
 NC_LBF11_GEMV(bfloat, bf16, 1) NC_LBF11_GEMV(bfloat, bf16, 2) NC_LBF11_GEMV(bfloat, bf16, 3)
 NC_LBF11_GEMV(bfloat, bf16, 4) NC_LBF11_GEMV(bfloat, bf16, 5) NC_LBF11_GEMV(bfloat, bf16, 8)
@@ -88,7 +88,7 @@ template <typename OutT, int RB>
     device const uint4* Xp [[buffer(0)]],
     device const uchar* data [[buffer(1)]],
     device const uchar* esc [[buffer(2)]],
-    device const uint* row_esc [[buffer(3)]],
+    device const uint4* row_esc [[buffer(3)]],
     device OutT* Y [[buffer(4)]],
     constant Lbf11Args& a [[buffer(5)]],
     uint tg [[threadgroup_position_in_grid]],
@@ -100,7 +100,7 @@ template <typename OutT, int RB>
   const uint n_waves = (blocks + 31u) >> 5;
   const ulong row_stride = ulong(n_waves) * LBF11_WAVE_BYTES;
   device const uchar* dp = data + ulong(n) * row_stride;
-  uint esc_cur = row_esc[n];
+  uint esc_cur = row_esc[n].x;
 
   float acc[RB];
   #pragma clang loop unroll(full)
@@ -134,7 +134,7 @@ template <typename OutT, int RB>
 
 #define NC_LBF11_WV(T, NAME, RB) \
   template [[host_name("nc_lbf11_tree_wv_" #NAME "_r" #RB)]] kernel void nc_lbf11_tree_wv_impl<T, RB>( \
-      device const uint4*, device const uchar*, device const uchar*, device const uint*, device T*, \
+      device const uint4*, device const uchar*, device const uchar*, device const uint4*, device T*, \
       constant Lbf11Args&, uint, uint, uint);
 NC_LBF11_WV(bfloat, bf16, 12) NC_LBF11_WV(bfloat, bf16, 16)
 NC_LBF11_WV(float, f32, 12)   NC_LBF11_WV(float, f32, 16)
@@ -145,7 +145,7 @@ template <int RB>
     device const bfloat* X [[buffer(0)]],
     device const uchar* data [[buffer(1)]],
     device const uchar* esc [[buffer(2)]],
-    device const uint* row_esc [[buffer(3)]],
+    device const uint4* row_esc [[buffer(3)]],
     device float* Y_gate [[buffer(4)]],
     device bfloat* Y_down [[buffer(5)]],
     constant Lbf11GateDownArgs& a [[buffer(6)]],
@@ -161,7 +161,7 @@ template <int RB>
   const ulong xs4 = ulong(blocks);
   device const uint4* X4 = reinterpret_cast<device const uint4*>(X);
   device const uchar* dp = data + ulong(n) * row_stride;
-  uint esc_cur = row_esc[n];
+  uint esc_cur = row_esc[n].x;
 
   float acc[RB];
   #pragma clang loop unroll(full)
@@ -195,7 +195,7 @@ template <int RB>
 
 #define NC_LBF11_GD(RB) \
   template [[host_name("nc_lbf11_gate_down_r" #RB)]] kernel void nc_lbf11_gate_down_impl<RB>( \
-      device const bfloat*, device const uchar*, device const uchar*, device const uint*, \
+      device const bfloat*, device const uchar*, device const uchar*, device const uint4*, \
       device float*, device bfloat*, constant Lbf11GateDownArgs&, uint, uint, uint);
 NC_LBF11_GD(1) NC_LBF11_GD(2) NC_LBF11_GD(3) NC_LBF11_GD(4) NC_LBF11_GD(5)
 NC_LBF11_GD(8) NC_LBF11_GD(12) NC_LBF11_GD(16)
@@ -206,7 +206,7 @@ template <int RB, bool WV_X>
     device const bfloat* X [[buffer(0)]],
     device const uchar* data [[buffer(1)]],
     device const uchar* esc [[buffer(2)]],
-    device const uint* row_esc [[buffer(3)]],
+    device const uint4* row_esc [[buffer(3)]],
     device uint2* parts [[buffer(4)]],
     constant Lbf11Args& a [[buffer(5)]],
     constant Lbf11SampleArgs& sa [[buffer(6)]],
@@ -228,7 +228,7 @@ template <int RB, bool WV_X>
   for (int r = 0; r < RB; ++r) { bv[r] = -INFINITY; bi[r] = 0xFFFFFFFFu; }
 
   for (uint n = lo_n + sg; n < hi_n; n += 4u) {
-    uint esc_cur = row_esc[n];
+    uint esc_cur = row_esc[n].x;
     device const uchar* dp = data + ulong(n) * row_stride;
     float acc[RB];
     #pragma clang loop unroll(full)
@@ -283,15 +283,15 @@ template <int RB, bool WV_X>
 
 #define NC_LBF11_LMH(RB) \
   template [[host_name("nc_lbf11_lmhead_argmax_r" #RB)]] kernel void nc_lbf11_lmhead_impl<RB, false>( \
-      device const bfloat*, device const uchar*, device const uchar*, device const uint*, device uint2*, \
+      device const bfloat*, device const uchar*, device const uchar*, device const uint4*, device uint2*, \
       constant Lbf11Args&, constant Lbf11SampleArgs&, uint, uint, uint, uint);
 NC_LBF11_LMH(1) NC_LBF11_LMH(2) NC_LBF11_LMH(3) NC_LBF11_LMH(4) NC_LBF11_LMH(5)
 NC_LBF11_LMH(8) NC_LBF11_LMH(12) NC_LBF11_LMH(16)
 template [[host_name("nc_lbf11_lmhead_wv_r12")]] kernel void nc_lbf11_lmhead_impl<12, true>(
-    device const bfloat*, device const uchar*, device const uchar*, device const uint*, device uint2*,
+    device const bfloat*, device const uchar*, device const uchar*, device const uint4*, device uint2*,
     constant Lbf11Args&, constant Lbf11SampleArgs&, uint, uint, uint, uint);
 template [[host_name("nc_lbf11_lmhead_wv_r16")]] kernel void nc_lbf11_lmhead_impl<16, true>(
-    device const bfloat*, device const uchar*, device const uchar*, device const uint*, device uint2*,
+    device const bfloat*, device const uchar*, device const uchar*, device const uint4*, device uint2*,
     constant Lbf11Args&, constant Lbf11SampleArgs&, uint, uint, uint, uint);
 
 // 5. LBF11 UNIFORM ASCII_64K SHORTLIST TOP-6 (r=1..6, returns Top-6 at L0 and Top-4 at L1+!).
@@ -300,7 +300,7 @@ template <int RB, int NC>
     device const bfloat* X [[buffer(0)]],
     device const uchar* data [[buffer(1)]],
     device const uchar* esc [[buffer(2)]],
-    device const uint* row_esc [[buffer(3)]],
+    device const uint4* row_esc [[buffer(3)]],
     device float* p_vals [[buffer(4)]], // [rows, ntg, 6]
     device uint* p_ids [[buffer(5)]],   // [rows, ntg, 6]
     device float2* p_lse [[buffer(6)]], // [rows, ntg] (max_v, sum_exp)
@@ -333,7 +333,7 @@ template <int RB, int NC>
     #pragma clang loop unroll(full)
     for (int c = 0; c < NC; ++c) {
       const uint nc = min(n0 + uint(c), a.N - 1u);
-      esc_cur[c] = row_esc[nc];
+      esc_cur[c] = row_esc[nc].x;
       dp[c] = data + ulong(nc) * row_stride;
     }
     float acc[NC][RB];
@@ -398,7 +398,7 @@ template <int RB, int NC>
 
 #define NC_LBF11_S6(RB, NC) \
   template [[host_name("nc_lbf11_shortlist_top6_r" #RB)]] kernel void nc_lbf11_shortlist_top6_impl<RB, NC>( \
-      device const bfloat*, device const uchar*, device const uchar*, device const uint*, \
+      device const bfloat*, device const uchar*, device const uchar*, device const uint4*, \
       device float*, device uint*, device float2*, constant Lbf11Args&, uint, uint, uint, uint);
 NC_LBF11_S6(1, 2) NC_LBF11_S6(2, 2) NC_LBF11_S6(3, 2) NC_LBF11_S6(4, 2) NC_LBF11_S6(5, 1) NC_LBF11_S6(6, 1)
 

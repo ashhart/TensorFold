@@ -88,7 +88,7 @@ pub fn run(gpu: check.Gpu) !void {
     defer m.deinit();
     var kb = try ernie.backend.Ernie.init(gpu.gpa, &m, 4);
     defer kb.deinit();
-    const dd = try ernie.drafter.Drafter.init(gpu.gpa, &m);
+    const dd = try ernie.drafter.Drafter.init(gpu.gpa, &m, false);
     defer dd.deinit();
     var wrapped = try lanes.drafted.Drafted.init(gpu.gpa, kb.backend(), dd.drafter());
     defer wrapped.deinit();
@@ -138,7 +138,7 @@ pub fn run(gpu: check.Gpu) !void {
     defer mv.deinit();
     var vb = try ernie.backend.Ernie.init(gpu.gpa, &mv, 4);
     defer vb.deinit();
-    const vd = try ernie.drafter.Drafter.init(gpu.gpa, &mv);
+    const vd = try ernie.drafter.Drafter.init(gpu.gpa, &mv, false);
     defer vd.deinit();
     var vw = try lanes.drafted.Drafted.init(gpu.gpa, vb.backend(), vd.drafter());
     defer vw.deinit();

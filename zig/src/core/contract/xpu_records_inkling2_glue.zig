@@ -193,4 +193,20 @@ pub const records = [_]Record{
         .launch = .{ .name = "contract probe rsqrt in the glue's module", .symbol = "probe_rsqrt", .image = "contract_probe_glue", .format = native, .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 },
         .usage = .{.{ .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 }},
     },
+    .{
+        .launch = .{ .name = "inkling2 glue ink2_proj_p", .symbol = "ink2_proj_p", .image = "inkling2_proj_p", .format = native, .threads = .{ 128, 1, 1 }, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 0, 0, 0 }, .sub_group = 16, .grf = 256 }}, // nGEN: group size unset
+    },
+    .{
+        .launch = .{ .name = "inkling2 planted glue ink2_proj_p, four K slices", .symbol = "ink2_proj_p", .image = "contract_inkling2_proj_p_slices", .format = native, .threads = .{ 128, 1, 1 }, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 0, 0, 0 }, .sub_group = 16, .grf = 256 }}, // nGEN: group size unset
+    },
+    .{
+        .launch = .{ .name = "inkling2 planted glue ink2_proj_p, bf16 by truncation", .symbol = "ink2_proj_p", .image = "contract_inkling2_proj_p_trunc", .format = native, .threads = .{ 128, 1, 1 }, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 0, 0, 0 }, .sub_group = 16, .grf = 256 }}, // nGEN: group size unset
+    },
+    .{
+        .launch = .{ .name = "inkling2 planted glue ink2_proj_p, bf16 denormals flushed", .symbol = "ink2_proj_p", .image = "contract_inkling2_proj_p_denorm", .format = native, .threads = .{ 128, 1, 1 }, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 0, 0, 0 }, .sub_group = 16, .grf = 256 }}, // nGEN: group size unset
+    },
 };

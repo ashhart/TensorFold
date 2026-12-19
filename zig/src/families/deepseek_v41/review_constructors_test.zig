@@ -163,3 +163,135 @@ test "Completion ownership: constructor unwind after a read retains the partial 
     mock.fail_sync = false;
     try f.drain();
 }
+
+fn enableHeadK4Case(a: std.mem.Allocator) !void {
+    const dspark = @import("draft/dspark.zig");
+    const gpu = @import("dspark_gpu.zig");
+    const vocab: usize = 8;
+    const rank: u32 = 32;
+    const hidden: usize = 4;
+    var d = mock.init();
+    var vt: @import("tp").collective.Collective.VTable = undefined;
+    vt.world = world;
+    var cfg: @import("config.zig").Config = .{ .vocab = vocab, .dspark_markov_rank = rank, .hidden = hidden, .window = 2, .dspark_block = 2 };
+    var widths: @import("block.zig").Widths = .{};
+    var weights: @import("cuda_weights.zig").Weights = .{ .gpa = a };
+    var runner: run.Runner = .{ .gpa = a, .d = &d, .stream = .{ .d = &d, .handle = null }, .kernels = undefined, .triton = undefined, .weights = &weights };
+    var f = fwd.Forward.init(a, &cfg, &widths, .{}, &runner, .{ .ptr = &d, .vtable = &vt });
+    defer {
+        f.arena.deinit();
+        f.init_owners.deinit(a);
+    }
+    const x = try a.create(gpu.GpuPass);
+    var owned = false;
+    errdefer if (!owned) a.destroy(x);
+    const w1 = try a.alloc(u16, vocab * rank);
+    errdefer if (!owned) a.free(w1);
+    const w2 = try a.alloc(u16, vocab * rank);
+    errdefer if (!owned) a.free(w2);
+    const conf = try a.alloc(f32, hidden + rank);
+    errdefer if (!owned) a.free(conf);
+    const h64 = try a.alloc(i64, 1);
+    errdefer if (!owned) a.free(h64);
+    const h32 = try a.alloc(i32, 1);
+    errdefer if (!owned) a.free(h32);
+    const cand = try a.alloc(i32, 2 * 4);
+    errdefer if (!owned) a.free(cand);
+    const cval = try a.alloc(f32, 2 * 4);
+    errdefer if (!owned) a.free(cval);
+    const hid = try a.alloc(f32, 2 * hidden);
+    errdefer if (!owned) a.free(hid);
+    for (w1, 0..) |*v, i| v.* = dspark.toBf16(if (i % 7 == 0) 0.875 else -0.125);
+    for (w2, 0..) |*v, i| v.* = dspark.toBf16(if (i % 5 == 0) -0.875 else 0.25);
+    for (conf, 0..) |*c, i| c.* = @as(f32, @floatFromInt(i % 5)) * 0.05;
+    x.* = .{
+        .gpa = a,
+        .f = &f,
+        .shape = .{ .block = 2, .noise = 0, .window = 2, .rank = rank, .hidden = hidden, .candidates = 4 },
+        .k = 4,
+        .ingest_rows = 2,
+        .markov = .{ .w1 = w1, .w2 = w2, .rank = rank, .conf = conf },
+        .w1 = w1,
+        .w2 = w2,
+        .conf = conf,
+        .arena = std.heap.ArenaAllocator.init(a),
+        .st = .{ .n = 2, .window = 2 },
+        .h64 = h64,
+        .h32 = h32,
+        .cand = cand,
+        .cval = cval,
+        .hid = hid,
+    };
+    owned = true;
+    defer x.deinit();
+    const ids = [_]i32{ 0, 1, -1, 3, 2, 4, 5, 7 };
+    const base = [_]f32{ 0.5, -0.2, 1.0, 0.3, -0.4, 0.8, 0.1, -0.1 };
+    const hbuf = [_]f32{ 0.1, -0.2, 0.3, 0.0, -0.1, 0.2, 0.4, -0.3 };
+    var d_bf: [2]u32 = undefined;
+    var q_bf: [2]f32 = undefined;
+    try dspark.chain(a, x.markov, &ids, &base, 4, 1, .{ .pos0 = 0 }, &hbuf, &d_bf, &q_bf);
+    try x.enableHeadK4(vocab, rank);
+    try x.enableHeadK4(vocab, rank);
+    try t.expectEqual(@as(usize, 0), x.w1.len);
+    try t.expectEqual(@as(usize, 0), x.w2.len);
+    try t.expect(x.head4 != null);
+    try t.expect(x.markov.head4 != null);
+    var d_k4: [2]u32 = undefined;
+    var q_k4: [2]f32 = undefined;
+    try dspark.chain(a, x.markov, &ids, &base, 4, 1, .{ .pos0 = 0 }, &hbuf, &d_k4, &q_k4);
+    try t.expectEqualSlices(u32, &d_bf, &d_k4);
+    for (q_bf, q_k4) |bf_q, k4_q| try t.expectEqual(@as(u32, @bitCast(bf_q)), @as(u32, @bitCast(k4_q)));
+}
+
+test "Completion ownership: GpuPass.enableHeadK4 frees bf16 copies, matches K4-exact chain and unwinds on OOM" {
+    try t.checkAllAllocationFailures(t.allocator, enableHeadK4Case, .{});
+}
+
+test "Completion ownership: GpuPass.enableHeadK4 keeps bf16 intact when shape or value is refused" {
+    const dspark = @import("draft/dspark.zig");
+    const gpu = @import("dspark_gpu.zig");
+    var d = mock.init();
+    var vt: @import("tp").collective.Collective.VTable = undefined;
+    vt.world = world;
+    var cfg: @import("config.zig").Config = .{ .vocab = 4, .dspark_markov_rank = 32, .hidden = 4, .window = 2, .dspark_block = 2 };
+    var widths: @import("block.zig").Widths = .{};
+    var weights: @import("cuda_weights.zig").Weights = .{ .gpa = t.allocator };
+    var runner: run.Runner = .{ .gpa = t.allocator, .d = &d, .stream = .{ .d = &d, .handle = null }, .kernels = undefined, .triton = undefined, .weights = &weights };
+    var f = fwd.Forward.init(t.allocator, &cfg, &widths, .{}, &runner, .{ .ptr = &d, .vtable = &vt });
+    defer {
+        f.arena.deinit();
+        f.init_owners.deinit(t.allocator);
+    }
+    const x = try t.allocator.create(gpu.GpuPass);
+    const w1 = try t.allocator.alloc(u16, 4 * 32);
+    const w2 = try t.allocator.alloc(u16, 4 * 32);
+    @memset(w1, dspark.toBf16(0.25));
+    @memset(w2, dspark.toBf16(0.25));
+    x.* = .{
+        .gpa = t.allocator,
+        .f = &f,
+        .shape = .{ .block = 2, .noise = 0, .window = 2, .rank = 32, .hidden = 4, .candidates = 4 },
+        .k = 4,
+        .ingest_rows = 2,
+        .markov = .{ .w1 = w1, .w2 = w2, .rank = 32, .conf = null },
+        .w1 = w1,
+        .w2 = w2,
+        .conf = null,
+        .arena = std.heap.ArenaAllocator.init(t.allocator),
+        .st = .{ .n = 2, .window = 2 },
+        .h64 = try t.allocator.alloc(i64, 1),
+        .h32 = try t.allocator.alloc(i32, 1),
+        .cand = try t.allocator.alloc(i32, 8),
+        .cval = try t.allocator.alloc(f32, 8),
+        .hid = try t.allocator.alloc(f32, 8),
+    };
+    defer x.deinit();
+    try t.expectError(error.HeadK4Shape, x.enableHeadK4(4, 16));
+    try t.expect(x.head4 == null);
+    try t.expectEqual(@as(usize, 4 * 32), x.w1.len);
+    w1[3] = 0x7FC0;
+    try t.expectError(error.HeadK4Value, x.enableHeadK4(4, 32));
+    try t.expect(x.head4 == null);
+    try t.expectEqual(@as(usize, 4 * 32), x.w1.len);
+    try t.expect(x.markov.head4 == null);
+}

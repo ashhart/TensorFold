@@ -103,10 +103,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const media = for (wins) |w| {
                 if (w.seq.media != null) break true;
             } else false;
-            if (window_graph.enabled() and reads == .none and p.m.pocket == null and e.collective == null and !media and (e.loop == null or loop_graphs.graphsOn())) {
-                // on one GPU: staged, then the pass as a graph keyed by every lane's buffers
+            if (canGraphShared(window_graph.enabled(), p.m.pocket != null, e.collective != null, media, e.loop != null, loop_graphs.graphsOn())) {
+                // on one GPU: staged, then graphed (slot-agnostic when multi-lane kernels read device tables)
                 const attn = @import("cuda_batch_lanes.zig").NS(S).useAttn(&p, ids.len);
-                var key = window_graph.SharedKey.initTapsBest(lanes, s, scores, @intFromPtr(p.m.layers.ptr), out, best_key, attn, taps);
+                var key = if (attn and canStageAll(&p, lanes))
+                    window_graph.SharedKey.initStagedBest(lanes, s, scores, @intFromPtr(p.m.layers.ptr), out, best_key, taps, gdnKeepsMask(&p, lanes))
+                else
+                    window_graph.SharedKey.initTapsBest(lanes, s, scores, @intFromPtr(p.m.layers.ptr), out, best_key, attn, taps);
                 if (e.loop) |lp| {
                     try loop_pass.ready(lp, s.cap);
                     var d: loop_graphs.Digest = .{};
@@ -127,6 +130,64 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (host) try cuda.memory.download(d, out + (at - 1) * vocab * 2, std.mem.sliceAsBytes(w.seq.logits)[0 .. vocab * 2]);
                 w.seq.fed += w.ids.len;
             }
+        }
+
+        /// Whether a shared verify pass may capture/replay a CUDA graph (pockets gated by `p.m.pocket != null`).
+        pub fn canGraphShared(enabled: bool, pocket_active: bool, collective: bool, media: bool, has_loop: bool, loop_graphs_on: bool) bool {
+            return enabled and !pocket_active and !collective and !media and (!has_loop or loop_graphs_on);
+        }
+
+        /// Whether multi-lane kernels (attn, GDN, PLE, taps) read device-staged tables with no per-lane copies.
+        pub fn canStageAll(p: anytype, lanes: []const batch.Lane) bool {
+            const gdn_lanes = @import("cuda_batch_gdn_lanes.zig").NS(S);
+            const ple_lanes = @import("cuda_batch_ple_lanes.zig").NS(S);
+            const wt = @import("cuda_prompt_wt.zig").NS(S);
+            const gdn = @import("cuda_gdn.zig").NS(S);
+            if (comptime !@hasDecl(@TypeOf(p.tri), "pleConvLanesFn")) return false;
+            if (!gdn_lanes.on() or lanes.len < 2 or lanes.len > gdn_lanes.gdn_lanes_max or lanes.len > ple_lanes.max_lanes) return false;
+            if (p.m.collective != null or p.m.loop != null or p.tri.pleConvLanesFn() == null) return false;
+            var has_linear = false;
+            for (p.m.layers) |*lw| {
+                if (!lw.linear) continue;
+                has_linear = true;
+                if (!lw.heads.eql(.full)) return false;
+            }
+            if (!has_linear) return false;
+            var row0: usize = 0;
+            for (lanes) |l| {
+                if (l.streams != 0 or l.logits != 0 or l.rows >= 64) return false;
+                if ((p.s.proj + row0 * gdn.proj_width * 2) % 16 != 0) return false;
+                row0 += l.rows;
+            }
+            for (p.m.layers, 0..) |*lw, layer| {
+                if (!lw.linear) continue;
+                const li = wt.linearIndex(layer);
+                for (lanes) |l| {
+                    if (li >= l.seq.conv.len or li >= l.seq.state.len) return false;
+                    const lk: batch.LayerKeep = if (l.keep) |kp| kp.layers[layer] else .{};
+                    if (lk.log != 0 and lk.state_out == 0) return false;
+                    if (l.seq.conv[li].ptr % 16 != 0 or lk.proj % 16 != 0 or lk.hist % 16 != 0) return false;
+                }
+            }
+            return true;
+        }
+
+        /// Bitmask of linear layers whose lanes require `fn_gdn_lanes_keep` rollback copies.
+        pub fn gdnKeepsMask(p: anytype, lanes: []const batch.Lane) u64 {
+            const wt = @import("cuda_prompt_wt.zig").NS(S);
+            var mask: u64 = 0;
+            for (p.m.layers, 0..) |*lw, layer| {
+                if (!lw.linear) continue;
+                const li = wt.linearIndex(layer);
+                for (lanes) |l| {
+                    const lk: batch.LayerKeep = if (l.keep) |kp| kp.layers[layer] else .{};
+                    if (lk.proj != 0 or lk.hist != 0) {
+                        mask |= @as(u64, 1) << @intCast(li);
+                        break;
+                    }
+                }
+            }
+            return mask;
         }
     };
 }

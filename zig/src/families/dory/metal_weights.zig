@@ -323,6 +323,7 @@ const Reader = struct {
         const su = try r.get(.f16, &.{k}, "{s}.suh", .{base});
         const sv = try r.get(.f16, &.{n}, "{s}.svh", .{base});
         const cb = try r.codebookTag(base);
+        if (tr.halves % 2 == 1 and cb == .mcg) return error.UnsupportedExl3Width; // mcg half: DSV4.1 only
         const m: exl3.Matrix = .{
             .trellis = .{ .buffer = tr.t.buffer, .offset = tr.t.offset },
             .suh = .{ .buffer = su.buffer, .offset = su.offset },

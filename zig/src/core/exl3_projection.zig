@@ -38,7 +38,7 @@ pub const Matrix = struct {
     pub fn validate(m: Matrix) !void {
         try shape(m.k, m.n);
         if (m.width.halves < 2 or m.width.halves > 16 or
-            (m.width.isHalf() and (m.codebook != .mul1 or m.width.halves > 7))) return error.UnsupportedExl3Width;
+            (m.width.isHalf() and ((m.codebook != .mul1 and m.codebook != .mcg) or m.width.halves > 7))) return error.UnsupportedExl3Width;
         const row_bytes = try std.math.mul(usize, m.n / 16, m.nStride());
         const k_stride = if (m.tile_k_stride == 0) row_bytes else m.tile_k_stride;
         if (m.nStride() < m.tileBytes() or m.nStride() % 2 != 0 or
@@ -544,7 +544,13 @@ test "stored per-matrix width and rectangular strides include public target shap
     m.width.halves = 5;
     try m.validate();
     m.codebook = .mcg;
+    try m.validate();
+    m.width.halves = 7;
+    try m.validate();
+    m.width.halves = 5;
+    m.codebook = .inst3;
     try std.testing.expectError(error.UnsupportedExl3Width, m.validate());
+    m.codebook = .mcg;
     m.width.halves = 16;
     m.k = 1280;
     m.n = 4096;

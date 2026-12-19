@@ -89,7 +89,11 @@ pub fn fused(e: *Emitter, tag: []const u8, ps: []const Emitter.Proj) !void {
 pub fn fusedWith(e: *Emitter, tag: []const u8, ps: []const Emitter.Proj, allow_fp8_grp: bool) !void {
     const m = e.n;
     // Grouped decode (m <= 16, 2..8 same-(k,n) projections): MXFP4 always; FP8 only when opted in.
-    if (@import("batch_invariance.zig").allowReleaseGroupedDense(m, e.o.batch_invariant) and ps.len >= 2 and ps.len <= 8) blk: {
+    const allow_grp = if (e.o.preserve_grouped_dense)
+        m <= 16
+    else
+        @import("batch_invariance.zig").allowReleaseGroupedDense(m, e.o.batch_invariant);
+    if (allow_grp and ps.len >= 2 and ps.len <= 8) blk: {
         const k0 = ps[0].k;
         const n0 = ps[0].n;
         const g = ps.len;

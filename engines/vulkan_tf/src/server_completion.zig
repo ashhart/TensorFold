@@ -4,6 +4,7 @@ const ServerEngine = @import("server.zig").ServerEngine;
 const StopMatcher = @import("server_request.zig").StopMatcher;
 const Tokenizer = @import("tokenizer.zig").Tokenizer;
 const appendJsonEscaped = @import("server_request.zig").appendJsonEscaped;
+const day0_server = @import("day0_server.zig");
 const findInkling2SharedPrefixBytes = @import("server_inkling.zig").findInkling2SharedPrefixBytes;
 const findInkling2SystemPrefixEnd = @import("server_inkling.zig").findInkling2SystemPrefixEnd;
 const formatInkling2ChatRequest = @import("server_request.zig").formatInkling2ChatRequest;
@@ -23,7 +24,9 @@ const samp_mod = @import("sampler.zig");
 const sendError = @import("server_http.zig").sendError;
 const sendFailure = @import("server_http.zig").sendFailure;
 const sendJson = @import("server_http.zig").sendJson;
+const loop_guard = @import("loop_guard.zig");
 const std = @import("std");
+const tool_mistral = @import("tool_mistral.zig");
 const vision_mod = @import("vision.zig");
 
 /// Joins a message's text parts into one string owned by `owned` and queues the parts' image sources.
@@ -95,10 +98,14 @@ pub const Methods = struct {
         }
 
         const rep_pen = getJsonF32(obj, "repetition_penalty", 1.0);
+        const def_samp: samp_mod.SamplingParams = if (self.backend == .day0)
+            day0_server.defaultSamplingParams(self.backend.day0.cfg.modelTypeSlice())
+        else
+            .{};
         const sampling = samp_mod.SamplingParams{
-            .temperature = getJsonF32(obj, "temperature", 0.0),
-            .top_p = getJsonF32(obj, "top_p", 1.0),
-            .top_k = getJsonU32(obj, "top_k", 0),
+            .temperature = getJsonF32(obj, "temperature", def_samp.temperature),
+            .top_p = getJsonF32(obj, "top_p", def_samp.top_p),
+            .top_k = getJsonU32(obj, "top_k", def_samp.top_k),
             .min_p = getJsonF32(obj, "min_p", 0.0),
             .seed = @intCast(getJsonUsize(obj, "seed", 42)),
             .repetition_penalty = if (rep_pen > 0.0) rep_pen else 1.0,
@@ -190,7 +197,11 @@ pub const Methods = struct {
                     if (user_text_flat.items.len > 0) try user_text_flat.append(self.a, '\n');
                     try user_text_flat.appendSlice(self.a, content);
                 }
-                msgs[i] = .{ .role = role, .content = content };
+                var tool_call_id: []const u8 = "";
+                if (mo.get("tool_call_id")) |tcv| {
+                    if (tcv == .string) tool_call_id = tcv.string;
+                }
+                msgs[i] = .{ .role = role, .content = content, .tool_call_id = tool_call_id };
             }
             if (image_sources.items.len == 0) {
                 const t_enc0 = os.nowMs();
@@ -295,6 +306,8 @@ pub const Methods = struct {
             .model_name = self.model_name,
             .is_chat = is_chat,
             .is_inkling2 = is_chat and (self.tok.chat_style == .inkling2),
+            .in_think = enable_thinking,
+            .loop_mode = loop_guard.mode(),
             .stream = stream,
             .stops = stop_matcher,
         };
@@ -321,6 +334,7 @@ pub const Methods = struct {
         var stats: model_mod.GenStats = .{};
         switch (self.backend) {
             .qwen4 => |backend| stats = try backend.generate(backend.ctx, prompt_ids, max_tokens_clamped, EmitCtx.onTok, &emit_ctx),
+            .day0 => |m| stats = try day0_server.runCompletion(m, prompt_ids, gen_opts, EmitCtx.onTok, &emit_ctx),
             .standard => |m| {
                 if (vis_embs_all.items.len > 0) {
                     try m.reset();
@@ -439,8 +453,18 @@ pub const Methods = struct {
             if (emit_ctx.full_text.items.len == 0 and emit_ctx.tool_calls.items.len > 0) {
                 try json_buf.appendSlice(self.a, ",\"content\":null");
             } else {
+                var out_text: []const u8 = emit_ctx.full_text.items;
+                var rw_buf: ?[]const u8 = null;
+                defer if (rw_buf) |rb| self.a.free(rb);
+                if (std.mem.indexOf(u8, out_text, "[TOOL_CALLS]") != null) {
+                    const rw = try tool_mistral.rewrite(self.a, out_text);
+                    if (rw.ptr != out_text.ptr) {
+                        rw_buf = rw;
+                        out_text = rw;
+                    }
+                }
                 try json_buf.appendSlice(self.a, ",\"content\":\"");
-                try appendJsonEscaped(self.a, &json_buf, emit_ctx.full_text.items);
+                try appendJsonEscaped(self.a, &json_buf, out_text);
                 try json_buf.append(self.a, '"');
             }
             if (emit_ctx.full_reasoning.items.len > 0) {

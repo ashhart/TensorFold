@@ -236,6 +236,19 @@ test "Qwen4 native host: public requests share the core and kept prompt state th
 const MtpCase = struct { mtp: bool, depth: ?u32, drafting: bool };
 pub fn unpricedMtpStartup() !void {
     try mtpCase(.{ .mtp = true, .depth = 2, .drafting = true });
+    try t.expect(P.live == null);
+    var forced = try L.Config.init(a, .{
+        .exact_width = 8,
+        .hidden_rows = true,
+        .streams_exact = true,
+        .max_streams = 16,
+        .mtp = true,
+        .speculate = true,
+        .drafts = 2,
+        .shared_heads = true,
+    }, 8, 7);
+    defer forced.deinit(a);
+    try t.expectError(error.UnpricedSharedDrafts, forced.checkSharedPrices());
 }
 fn mtpCase(case: MtpCase) !void {
     const H = @import("native_host.zig").Host(P, Api, L);
@@ -251,11 +264,6 @@ fn mtpCase(case: MtpCase) !void {
     try @import("reader_fixture.zig").writeRouted(tmp.dir, t.io, arena.allocator(), &c, case.mtp);
     const path = try std.fmt.allocPrint(arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
     const options: Api.Open = .{ .dir = path, .model_type = "qwen4_moe", .context = 48, .lanes = if (case.depth != null and case.depth.? > 0) 4 else 1, .lanes_fixed = true, .prompt_cache_gib = 0, .mtp_drafts = case.depth };
-    if (case.mtp and case.depth != null and case.depth.? > 0) {
-        try t.expectError(error.UnpricedSharedDrafts, H.open(a, t.io, options, &p));
-        try t.expect(P.live == null);
-        return;
-    }
     const opened = try H.open(a, t.io, options, &p);
     defer opened.close(opened.ctx);
     const info = opened.engine.info();
@@ -263,12 +271,15 @@ fn mtpCase(case: MtpCase) !void {
     try t.expect(info.draft_sources.copies);
     if (case.drafting) {
         const h: *H = @ptrCast(@alignCast(opened.ctx));
-        try t.expectEqual(@import("native_host.zig").mtpLoneOnly(case.depth, support.G.kind), h.mtp.?.lone_only);
+        try t.expect(h.mtp.?.lone_only);
+        try t.expect(!h.core.cfg.shared_heads);
+        try t.expectEqual(case.depth orelse @import("native_host.zig").default_mtp_depth, h.mtp.?.depth);
     }
 }
 test "Qwen4 native host: a pack's MTP head drafts by default; --mtp-drafts 0 or a pack without one keeps copied drafts" {
     for ([_]MtpCase{
         .{ .mtp = true, .depth = null, .drafting = true },
+        .{ .mtp = true, .depth = 2, .drafting = true },
         .{ .mtp = true, .depth = 0, .drafting = false },
         .{ .mtp = false, .depth = null, .drafting = false },
     }) |case| try mtpCase(case);
@@ -278,14 +289,26 @@ test "Qwen4 native host: a pack's MTP head drafts by default; --mtp-drafts 0 or 
     try t.expect(@import("native_host.zig").refusal(refused) == null);
 }
 
-test "Qwen4 native host: MTP defaults to lone rounds and allows shared rounds when an explicit depth is given" {
-    const mtpLoneOnly = @import("native_host.zig").mtpLoneOnly;
-    try t.expect(mtpLoneOnly(null, .cuda));
-    try t.expect(mtpLoneOnly(null, .metal));
-    try t.expect(!mtpLoneOnly(2, .cuda));
-    try t.expect(!mtpLoneOnly(2, .metal));
-    try t.expect(!mtpLoneOnly(15, .metal));
-    try t.expect(!mtpLoneOnly(0, .metal));
+test "Qwen4 native host: unpriced MTP stays lone-only at every depth and enables shared rounds only when priced" {
+    const nh = @import("native_host.zig");
+    try t.expect(nh.mtpLoneOnly(null, .cuda));
+    try t.expect(nh.mtpLoneOnly(null, .metal));
+    try t.expect(nh.mtpLoneOnly(2, .cuda));
+    try t.expect(nh.mtpLoneOnly(2, .metal));
+    try t.expect(nh.mtpLoneOnly(15, .metal));
+    try t.expect(nh.mtpLoneOnly(0, .metal));
+    const Fake = struct { lone_only: bool = false };
+    const prices = [_]L.config.Cost{.{ .width = 1, .ms = 1 }};
+    for ([_]?u32{ null, 2, 15 }) |depth| for ([_]bool{ false, true }) |priced| {
+        var d: Fake = .{};
+        nh.configureMtp(&d, L.Model{ .shared_costs = if (priced) &prices else &.{} }, depth, .cuda);
+        try t.expectEqual(depth == null or !priced, d.lone_only);
+    };
+    var d: Fake = .{};
+    nh.configureMtp(&d, L.Model{ .window_costs = &prices, .window_costs_lone = true }, 4, .metal);
+    try t.expect(d.lone_only);
+    nh.configureMtp(&d, L.Model{ .window_costs = &prices }, 4, .metal);
+    try t.expect(!d.lone_only);
 }
 
 fn cachedMtpReply(cut: u32, request_drafts: bool, head_present: bool) !void {

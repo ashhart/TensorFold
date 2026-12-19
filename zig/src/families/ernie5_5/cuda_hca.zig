@@ -118,6 +118,37 @@ pub fn vhaOutPartWith(f: cuda.Function, s: cuda.Stream, o: u64, v: u64, z: u64, 
     try partLaunch(f, s, .{ o, v, z, out }, rows, d, n);
 }
 
+/// A rank's VHA and inverse RoPE entries for single z inputs and gathered pairs.
+pub const SplitKernels = struct {
+    z: cuda.Function,
+    out: cuda.Function,
+    inv: cuda.Function,
+    gathered: cuda.Function,
+    back: cuda.Function,
+
+    pub fn load(h: *const Hca) !SplitKernels {
+        return .{
+            .z = try h.mod.function("tf_ernie55_vha_z_part"),
+            .out = try h.mod.function("tf_ernie55_vha_out_part"),
+            .inv = try h.mod.function("tf_ernie55_inv_rope_heads"),
+            .gathered = try h.mod.function("tf_ernie55_vha_gathered"),
+            .back = try h.mod.function("tf_ernie55_vha_gathered_back"),
+        };
+    }
+};
+
+/// Both ranks' fp32 z slots (16 consecutive values per col); HCA may turn its bf16 result back in one call.
+pub fn gatheredWith(f: cuda.Function, s: cuda.Stream, o: u64, v: u64, parts: u64, out: u64, rows: usize, d: usize, n: usize, back: ?Turn) !void {
+    if (parts % 16 != 0) return error.HcaShape;
+    if (back) |t| {
+        if (d != hca.head_dim) return error.HcaShape;
+        return partLaunch(f, s, .{ o, v, parts, t.freq, t.pos, out }, rows, d, n);
+    }
+    return partLaunch(f, s, .{ o, v, parts, out }, rows, d, n);
+}
+
+pub const Turn = struct { freq: u64, pos: u64 };
+
 fn partLaunch(f: cuda.Function, s: cuda.Stream, ptrs: anytype, rows: usize, d: usize, n: usize) !void {
     try hca.vhaPartCheck(rows, d, n);
     const cols = rows * d;

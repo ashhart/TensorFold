@@ -193,8 +193,10 @@ pub fn Experts(comptime M: type) type {
             const rot_out_combine = try M.Pipeline.init(device, elib, "qwen4_moe_exl3_rot_out_combine", false);
             errdefer rot_out_combine.deinit();
             if (route.maxThreads() < 32 or rot_gu_in.maxThreads() < 128 or swiglu_rot_in.maxThreads() < 128 or gu_matmul.simdWidth() != 32 or gu_matmul.maxThreads() < 256 or down_matmul.maxThreads() < 128 or rot_out_combine.maxThreads() < 256) return error.Qwen4RouteThreadLimit;
+            const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4");
+            const scratch_opts = if (comptime @hasDecl(@TypeOf(g.backend.*), "privateScratchOptions")) g.backend.privateScratchOptions() else M.ResourceOptions.private;
             const sc_bytes = try scratchBytes(g.c, rows);
-            const scratch = try device.buffer(sc_bytes, M.ResourceOptions.private);
+            const scratch = try device.buffer(sc_bytes, scratch_opts);
             errdefer g.backend.release(scratch);
             const zeros = try a.alloc(u8, r1_mod.counterBytes(g.c));
             defer a.free(zeros);
@@ -202,7 +204,6 @@ pub fn Experts(comptime M: type) type {
             const r1_cnt = try g.backend.upload(zeros);
             errdefer g.backend.release(r1_cnt);
 
-            const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4");
             const metal4 = if (has_m4) g.backend.metal4_kernels else false;
             var out: Self = .{
                 .a = a,
@@ -267,12 +268,9 @@ pub fn Experts(comptime M: type) type {
                             const n_pairs = n_tiles / 2;
                             const src_ks = n_tiles * tile_b;
                             const dst_ns = k_tiles * pair_b;
-                            for (0..k_tiles) |kt| {
-                                const src_row = kt * src_ks;
-                                for (0..n_pairs) |np| {
-                                    @memcpy(host_slab[toff + np * dst_ns + kt * pair_b ..][0..pair_b], tt.bytes[src_row + np * pair_b ..][0..pair_b]);
-                                }
-                            }
+                            for (0..n_pairs) |np| for (0..k_tiles) |kt| {
+                                @memcpy(host_slab[toff + np * dst_ns + kt * pair_b ..][0..pair_b], tt.bytes[kt * src_ks + np * pair_b ..][0..pair_b]);
+                            };
                         } else {
                             @memcpy(host_slab[toff..][0..tt.bytes.len], tt.bytes);
                         }
@@ -289,6 +287,8 @@ pub fn Experts(comptime M: type) type {
                             @intCast(info.codebook)
                         else if (pair_repack and info.halves == 16 and info.codebook == 2)
                             3
+                        else if (pair_repack and info.halves == 5 and info.codebook == 2)
+                            4
                         else
                             0;
                         if (cb_slot == 0 or (nax_cb != 0 and nax_cb != cb_slot)) nax_ok = false else nax_cb = cb_slot;
@@ -524,7 +524,9 @@ pub fn Experts(comptime M: type) type {
         }
 
         pub fn canFusedR1(s: *const Self, g: anytype, layer: usize, rows: usize) bool {
-            return rows == 1 and s.nax != null and s.nax.?.r1_fused != null and s.layers.items[layer].nax_cb != 0 and g.c.top_k > 0 and g.c.top_k <= 16 and g.c.hidden >= 128 and g.c.hidden % 128 == 0 and g.c.intermediate >= 128 and g.c.intermediate % 128 == 0;
+            const r1 = if (s.nax) |nax| nax.r1_fused orelse return false else return false;
+            const cb = s.layers.items[layer].nax_cb;
+            return rows == 1 and cb != 0 and cb <= r1.gu_swiglu.len and g.c.top_k > 0 and g.c.top_k <= 16 and g.c.hidden >= 128 and g.c.hidden % 128 == 0 and g.c.intermediate >= 128 and g.c.intermediate % 128 == 0;
         }
         pub fn encodeGuSwigluR1(s: *const Self, enc: M.ComputeEncoder, g: anytype, layer: usize, picks: anytype, with_barrier: bool) void {
             const l = s.layers.items[layer];

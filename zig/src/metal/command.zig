@@ -14,9 +14,11 @@ const sys = @import("sys");
 /// The host's wait for one command buffer: ten minutes, far past any healthy pass, then it fails by name.
 pub const wait_ms: u64 = 600_000;
 
-fn monotonicMs() u64 {
+/// The wait bound's clock: awake time only. macOS's CLOCK_MONOTONIC runs on while the Mac sleeps.
+fn awakeMs() u64 {
+    const id = if (@import("builtin").os.tag.isDarwin()) sys.c.CLOCK.UPTIME_RAW else sys.c.CLOCK.MONOTONIC;
     var t: sys.c.timespec = undefined;
-    _ = sys.c.clock_gettime(sys.c.CLOCK.MONOTONIC, &t);
+    _ = sys.c.clock_gettime(id, &t);
     return @as(u64, @intCast(t.sec)) * 1000 + @as(u64, @intCast(t.nsec)) / 1_000_000;
 }
 
@@ -173,11 +175,11 @@ pub const CommandBuffer = struct {
         if (self.slot()) |s| {
             if (!s.waitWithin(self.use, ms)) return error.MetalCommandTimeout;
         } else {
-            const t0 = monotonicMs();
+            const t0 = awakeMs();
             while (true) {
                 const now = self.status();
                 if (now == .completed or now == .@"error") break;
-                if (monotonicMs() -| t0 > ms) return error.MetalCommandTimeout;
+                if (awakeMs() -| t0 > ms) return error.MetalCommandTimeout;
                 const t: sys.c.timespec = .{ .sec = 0, .nsec = 20_000 };
                 _ = sys.c.nanosleep(&t, null);
             }
@@ -446,6 +448,16 @@ test "Metal submission stages: Metal 4 compute waits before dispatch and blit wa
     try std.testing.expectEqual(@as(?usize, metal4.stage_dispatch), Fake.calls[2].stages);
     try std.testing.expectEqualStrings("waitForFence:beforeEncoderStages:", Fake.calls[3].selector);
     try std.testing.expectEqual(@as(?usize, metal4.stage_blit), Fake.calls[3].stages);
+}
+
+test "Metal wait: the bound counts awake time, not time the Mac slept" {
+    if (!@import("builtin").os.tag.isDarwin()) return error.SkipZigTest;
+    // CLOCK_MONOTONIC would add every second this Mac slept since boot: a sleep mid-wait would read as a hung GPU.
+    var t: sys.c.timespec = undefined;
+    _ = sys.c.clock_gettime(sys.c.CLOCK.UPTIME_RAW, &t);
+    const up = @as(u64, @intCast(t.sec)) * 1000 + @as(u64, @intCast(t.nsec)) / 1_000_000;
+    const awake = awakeMs();
+    try std.testing.expect(awake >= up and awake - up < 1000);
 }
 
 test "Metal blit fills cover long buffers and high offsets without wrapping" {

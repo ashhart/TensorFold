@@ -26,10 +26,7 @@ struct GlmvRows {
 TF_VIS_BIAS(glmv_bias)
 
 // x += y (a block's residual)
-[[kernel]] void glmv_add(device bfloat* x [[buffer(0)]], const device bfloat* y [[buffer(1)]],
-                         uint i [[thread_position_in_grid]]) {
-  x[i] = bfloat(float(x[i]) + float(y[i]));
-}
+TF_VIS_ADD(glmv_add)
 
 // mx.fast.rms_norm, one threadgroup a row: w * bf16(x * rsqrt(mean(x^2) + eps))
 [[kernel]] void glmv_rms(const device bfloat* x [[buffer(0)]], const device bfloat* w [[buffer(1)]],
@@ -56,18 +53,9 @@ TF_VIS_BIAS(glmv_bias)
                                 constant GlmvRows& p [[buffer(4)]], uint row [[threadgroup_position_in_grid]],
                                 uint t [[thread_position_in_threadgroup]], uint n [[threads_per_threadgroup]],
                                 uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
-  threadgroup float part[33];
   const device bfloat* xr = x + ulong(row) * p.width;
   device bfloat* yr = y + ulong(row) * p.width;
-  float s = 0.0f;
-  for (uint i = t; i < p.width; i += n) s += float(xr[i]);
-  const float mean = tf_vis_sum(s, part, n, lane, sg) / float(p.width);
-  float v = 0.0f;
-  for (uint i = t; i < p.width; i += n) {
-    const float d = float(xr[i]) - mean;
-    v += d * d;
-  }
-  const float inv = metal::precise::rsqrt(tf_vis_sum(v, part, n, lane, sg) / float(p.width) + p.eps);
+  TF_VIS_LAYER_NORM_STATS(TF_VIS_ROW)
   for (uint i = t; i < p.width; i += n) {
     yr[i] = bfloat(tf_vis_bf(float(w[i]) * tf_vis_bf((float(xr[i]) - mean) * inv)) + float(b[i]));
   }

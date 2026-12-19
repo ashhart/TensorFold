@@ -1,4 +1,4 @@
-// Qwen3.5-2B: context 1-7168 (256 default); 2 exact-ID runs, lowest ties; exits 0/1/2/124; teacher-forced per-step.
+// Qwen3.5-2B: context 1-8192 (default 256); 2 exact-ID runs, lowest ties; exits 0/1/2/124; teacher-forced.
 const std = @import("std");
 const q35v = @import("qwen35_vulkan");
 const engine_mod = q35v.engine;
@@ -16,12 +16,7 @@ const teacher_forced_mode = receipt.teacher_forced_mode;
 const Engine = engine_mod.Engine;
 
 const usage = "usage: tf-qwen35-model [--vendor ID] [--timeout-ms MS] [--context N] [--teacher-forced] [--sequential-prefill] MODEL_DIR INPUT_IDS.npy ORACLE_DIR OUTPUT_DIR\n" ++
-    "  --help            show this text and exit without opening a loader or device\n" ++
-    "  --vendor ID       refuse a device whose Vulkan vendorID differs (decimal or 0x hex; no default)\n" ++
-    "  --timeout-ms MS   bound on every fence wait, 1 to 300000 (default 10000); a timeout ends the process\n" ++
-    "  --context N       KV context capacity to request, 1 to 7168 (default 256)\n" ++
-    "  --teacher-forced  feed each scored step's oracle id as the next input (labelled per-step mode; default off)\n" ++
-    "  --sequential-prefill  prefill one prompt token per Engine.prefill call (test-only; default is the canonical whole-prompt 64-row chunking)\n";
+    "  --help            show this text and exit without opening a loader or device\n" ++ "  --vendor ID       refuse a device whose Vulkan vendorID differs (decimal or 0x hex; no default)\n" ++ "  --timeout-ms MS   bound on every fence wait, 1 to 300000 (default 10000); a timeout ends the process\n" ++ "  --context N       KV context capacity to request, 1 to 8192 (default 256)\n" ++ "  --teacher-forced  feed each scored step's oracle id as the next input (labelled per-step mode; default off)\n" ++ "  --sequential-prefill  prefill one prompt token per Engine.prefill call (test-only; default is the canonical whole-prompt 64-row chunking)\n";
 
 const Elapsed = struct {
     io: std.Io,
@@ -236,31 +231,8 @@ fn bundle(opt_in: bool) engine_mod.ShaderBundle {
             .add_bf16_f32 = &q35s.add_bf16_f32,
             .swiglu_f32 = &q35s.swiglu_f32,
         },
-        .attention = .{
-            .rope_bf16 = &q35s.rope_bf16,
-            .sdpa_rows_bf16 = &q35s.sdpa_rows_bf16,
-            .gate_bf16 = &q35s.gate_bf16,
-            .rope_f32 = &q35s.rope_f32,
-            .rope_f32_kcache = &q35s.rope_f32_kcache,
-            .sdpa_rows_f32q = &q35s.sdpa_rows_f32q,
-            .gate_f32 = &q35s.gate_f32,
-        },
-        .gdn = .{
-            .conv_dw1d_bf16 = &q35s.conv_dw1d_bf16,
-            .gdn_conv_decode_bf16 = &q35s.gdn_conv_decode_bf16,
-            .gdn_split_bf16 = &q35s.gdn_split_bf16,
-            .prefill_recur_bf16 = &q35s.prefill_recur_bf16,
-            .gated_delta_decode_bf16 = &q35s.gated_delta_decode_bf16,
-            .fast_norm_gated_bf16 = &q35s.fast_norm_gated_bf16,
-            .fast_norm_gated_bf16_sg = &q35s.fast_norm_gated_bf16_sg,
-            .fast_norm_gated_f32_sg = &q35s.fast_norm_gated_f32_sg,
-            .copy_u16 = &q35s.copy_u16,
-            .conv_dw1d_f32 = &q35s.conv_dw1d_f32,
-            .gdn_split_f32 = &q35s.gdn_split_f32,
-            .prefill_recur_f32 = &q35s.prefill_recur_f32,
-            .fast_norm_gated_f32 = &q35s.fast_norm_gated_f32,
-            .copy_u32 = &q35s.gdn_copy_u32,
-        },
+        .attention = .{ .rope_bf16 = &q35s.rope_bf16, .sdpa_rows_bf16 = &q35s.sdpa_rows_bf16, .sdpa_rows_bf16_long = &q35s.sdpa_rows_bf16_long, .gate_bf16 = &q35s.gate_bf16, .rope_f32 = &q35s.rope_f32, .rope_f32_kcache = &q35s.rope_f32_kcache, .sdpa_rows_f32q = &q35s.sdpa_rows_f32q, .sdpa_rows_f32q_long = &q35s.sdpa_rows_f32q_long, .gate_f32 = &q35s.gate_f32, .sdpa_scores_tile_bf16 = &q35s.sdpa_scores_tile_bf16, .sdpa_scores_tile_f32q = &q35s.sdpa_scores_tile_f32q, .sdpa_softmax_rows = &q35s.sdpa_softmax_rows, .sdpa_pv_tile_bf16 = &q35s.sdpa_pv_tile_bf16, .sdpa_pv_tile_f32 = &q35s.sdpa_pv_tile_f32 },
+        .gdn = .{ .conv_dw1d_bf16 = &q35s.conv_dw1d_bf16, .gdn_conv_decode_bf16 = &q35s.gdn_conv_decode_bf16, .gdn_split_bf16 = &q35s.gdn_split_bf16, .prefill_recur_bf16 = &q35s.prefill_recur_bf16, .gated_delta_decode_bf16 = &q35s.gated_delta_decode_bf16, .fast_norm_gated_bf16 = &q35s.fast_norm_gated_bf16, .fast_norm_gated_bf16_sg = &q35s.fast_norm_gated_bf16_sg, .fast_norm_gated_f32_sg = &q35s.fast_norm_gated_f32_sg, .copy_u16 = &q35s.copy_u16, .conv_dw1d_f32 = &q35s.conv_dw1d_f32, .gdn_split_f32 = &q35s.gdn_split_f32, .prefill_recur_f32 = &q35s.prefill_recur_f32, .fast_norm_gated_f32 = &q35s.fast_norm_gated_f32, .copy_u32 = &q35s.gdn_copy_u32 },
         .greedy = .{ .finite_logits = &q35s.finite_logits, .finite_logits_sg = vk_api.greedy.bundleScan(&q35s.finite_logits_sg, opt_in), .argreduce_chunk = &q35s.argreduce_chunk, .argreduce_chunk_sg = vk_api.greedy.bundleScan(&q35s.argreduce_chunk_sg, vk_api.greedy.argreduceOptInProcess()), .argreduce_combine = &q35s.argreduce_combine, .argreduce_combine_sg = vk_api.greedy.bundleScan(&q35s.argreduce_combine_sg, vk_api.greedy.argreduceOptInProcess()) },
     };
 }
@@ -371,6 +343,11 @@ pub fn main(init: std.process.Init) !u8 {
     };
     defer engine.deinit();
     std.debug.print("MILESTONE engine-ready elapsed_ms={d} capacity={d} model_context={d} logits_bytes={d}\n", .{ clock.ms(), engine.capacity(), engine.modelContext(), engine.logitsLen() });
+    if (opts.vendor) |want| if (engine.vendorId() != want) {
+        std.debug.print("FAIL device: vendor 0x{x:0>4} is not the requested 0x{x:0>4}\n", .{ engine.vendorId(), want });
+        return 1;
+    };
+    if (std.c.getenv("TF_VK_DECODE_BENCH")) |env| return @import("qwen35_decode_bench.zig").run(init.io, engine, prompt, std.mem.span(env));
 
     const row_len: usize = @intCast(engine.logitsLen());
     const rows_a = try a.alloc(u8, expected.len * row_len);
@@ -460,7 +437,7 @@ pub fn main(init: std.process.Init) !u8 {
     return if (match_a and match_b and ids_equal and logits_equal) 0 else 1;
 }
 
-// Greedy: prefill in max_prefill_rows chunks (--sequential-prefill: per token, boundary evidence); ids_out.len draws.
+// Greedy: prefill in max_prefill_rows chunks (--sequential-prefill: per token); ids_out.len argreduce draws.
 fn greedyRun(e: *Engine, teacher_forced: bool, sequential: bool, prompt: []const u32, expected: []const u32, ids_out: []u32, rows_out: []u8, row_len: usize) !void {
     if (sequential) {
         for (prompt) |tok| try e.prefill(&.{tok});
@@ -520,15 +497,15 @@ test "parseArgs context and mode flags keep the anchor default and bound the con
     try testing.expect(!plain.teacher_forced);
     try testing.expect(!plain.sequential_prefill);
 
-    // the boundary sizes the corpus runs: 33, 65, 7105 all parse
-    for ([_][]const u8{ "33", "65", "7105", "7168" }) |n| {
+    // the boundary sizes the corpus runs: 33, 65, 8129 all parse
+    for ([_][]const u8{ "33", "65", "8129", "8192" }) |n| {
         const o = parseArgs(&.{ "--context", n, "--teacher-forced", "--sequential-prefill", "/m", "/i", "/o", "/out" }).?;
         try testing.expect(o.teacher_forced);
         try testing.expect(o.sequential_prefill);
     }
     // one past the backend's capacity is refused at the CLI, no device
-    try testing.expectEqual(@as(usize, 7168), q35v.backend.max_capacity);
-    try testing.expect(parseArgs(&.{ "--context", "7169", "/m", "/i", "/o", "/out" }) == null);
+    try testing.expectEqual(@as(usize, 8192), q35v.backend.max_capacity);
+    try testing.expect(parseArgs(&.{ "--context", "8193", "/m", "/i", "/o", "/out" }) == null);
     try testing.expect(parseArgs(&.{ "--context", "0", "/m", "/i", "/o", "/out" }) == null);
     try testing.expect(parseArgs(&.{ "--context", "-1", "/m", "/i", "/o", "/out" }) == null);
     try testing.expect(parseArgs(&.{ "--context", "abc", "/m", "/i", "/o", "/out" }) == null);
@@ -543,7 +520,7 @@ test "chunkCount spans the canonical 64-row chunks without a configurable size" 
     try testing.expectEqual(@as(usize, 2), chunkCount(65)); // boundary: two chunks
     try testing.expectEqual(@as(usize, 2), chunkCount(128));
     try testing.expectEqual(@as(usize, 3), chunkCount(129)); // boundary: three chunks
-    try testing.expectEqual(@as(usize, 112), chunkCount(7168)); // full context
+    try testing.expectEqual(@as(usize, 128), chunkCount(8192)); // full context
 }
 
 test "parseNpy takes exactly a v1 LE u32 rank-1 array" {

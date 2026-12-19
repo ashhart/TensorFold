@@ -56,6 +56,7 @@ pub fn addSteps(
     const run_tool_mistral = b.addRunArtifact(test_tool_mistral);
     test_step.dependOn(&run_tool_mistral.step);
     b.step("test-tool-mistral-host", "Check Mistral 5 [TOOL_CALLS] rewriter").dependOn(&run_tool_mistral.step);
+    @import("build_mistral5_parity.zig").add(b, test_step, shaders_mod);
 
     const test_pack_cache = b.addTest(.{
         .root_module = b.createModule(.{
@@ -70,4 +71,37 @@ pub fn addSteps(
     const run_pack_cache = b.addRunArtifact(test_pack_cache);
     test_step.dependOn(&run_pack_cache.step);
     b.step("test-pack-cache-host", "Check .mlxtf pack cache private-buffer readback and save invariants without Metal").dependOn(&run_pack_cache.step);
+
+    const test_audit_safety = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/audit_safety_host_test.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+        }),
+        .filters = &.{"audit safety:"},
+    });
+    const run_audit_safety = b.addRunArtifact(test_audit_safety);
+    test_step.dependOn(&run_audit_safety.step);
+    b.step("test-audit-safety-host", "Check memory-safety, lifetime, and bounds fixes without Metal").dependOn(&run_audit_safety.step);
+
+    const audit_macos = b.addObject(.{
+        .name = "audit-macos-check",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/audit_macos_check.zig"),
+            .target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos }),
+            .optimize = .Debug,
+            .link_libc = true,
+            .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+        }),
+    });
+    b.step("check-audit-macos", "Compile audited Metal/C-API modules for macOS arm64 without linking").dependOn(&audit_macos.step);
+    @import("build_muse_glimmer.zig").addSteps(b, test_step);
+    const sl_tests = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/shortlist.zig"), .target = target, .optimize = optimize }) });
+    const tp_tests = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/tree_prune.zig"), .target = target, .optimize = optimize }) });
+    const sl_step = b.step("test-shortlist-host", "Check UTF-8 shortlist and cost-model tree pruning");
+    sl_step.dependOn(&b.addRunArtifact(sl_tests).step);
+    sl_step.dependOn(&b.addRunArtifact(tp_tests).step);
+    test_step.dependOn(sl_step);
 }

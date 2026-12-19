@@ -92,6 +92,15 @@ pub fn walkLayoutK(c: *const cfg.Config, ns: Namespace, packed_ple: PackedPle, s
 }
 /// The MTP head's bare `mtp.` tensors, walked only by the drafter's loader; plain decoding never reads them.
 pub fn walkMtp(c: *const cfg.Config, sink: anytype, p: *cfg.Problem) !void {
+    return walkMtpLayout(c, false, sink, p);
+}
+/// An EXL3 pack may keep the head's experts apart, a 16-bit matrix a projection, where others fuse them in stacks.
+pub fn mtpSplit(c: *const cfg.Config, map: st.Header) bool {
+    const pre = "mtp.layers.0.mlp.experts.";
+    return c.quant.mode == .exl3 and !map.contains(pre ++ "gate_up_proj") and
+        map.contains(pre ++ "0.gate_proj.weight");
+}
+pub fn walkMtpLayout(c: *const cfg.Config, split: bool, sink: anytype, p: *cfg.Problem) !void {
     if (c.experts == 0) return p.reject("mtp");
     // Pinned V2b packs keep the MTP head's routers and hyper-connection mixers in BF16 beside Q8 projections.
     var w = Walker(@TypeOf(sink)){ .c = c, .sink = sink, .p = p, .packed_ple = .scaled_fp8, .tfp6 = c.tfq_v2b };
@@ -107,6 +116,15 @@ pub fn walkMtp(c: *const cfg.Config, sink: anytype, p: *cfg.Problem) !void {
     try w.proj(layer, "mlp.gate", c.experts, c.hidden);
     try w.proj(layer, "mlp.shared_expert_gate", 1, c.hidden);
     try w.shared(layer);
+    if (split) {
+        for (0..c.experts) |id| {
+            var b: [96]u8 = undefined;
+            try w.proj(layer, try std.fmt.bufPrint(&b, "mlp.experts.{d}.gate_proj", .{id}), c.intermediate, c.hidden);
+            try w.proj(layer, try std.fmt.bufPrint(&b, "mlp.experts.{d}.up_proj", .{id}), c.intermediate, c.hidden);
+            try w.proj(layer, try std.fmt.bufPrint(&b, "mlp.experts.{d}.down_proj", .{id}), c.hidden, c.intermediate);
+        }
+        return;
+    }
     // Fused per-expert stacks: rows [0, I) of gate_up are an expert's gate, [I, 2I) its up projection.
     try w.raw(layer, "mlp.experts.gate_up_proj", .expert_stack, &.{ c.experts, 2 * c.intermediate, c.hidden });
     try w.raw(layer, "mlp.experts.down_proj", .expert_stack, &.{ c.experts, c.hidden, c.intermediate });
@@ -116,7 +134,7 @@ pub fn admitMtp(a: std.mem.Allocator, c: *const cfg.Config, map: st.Header, p: *
     var sink = HeaderSink{ .a = a, .map = map, .p = p };
     defer sink.used.deinit(a);
     defer sink.projections.deinit(a);
-    try walkMtp(c, &sink, p);
+    try walkMtpLayout(c, mtpSplit(c, map), &sink, p);
 }
 fn Walker(comptime Sink: type) type {
     return struct {

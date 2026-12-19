@@ -45,6 +45,8 @@ pub const gemma4_fused = @embedFile("gemma4/fused.metal");
 pub const gemma4_prompt_attention = @embedFile("gemma4/prompt_attention.metal");
 /// The u32 copy kernels' macros (core/copy_u32.metal), ahead of the glue that instantiates them.
 pub const core_copy_u32 = @embedFile("core/copy_u32.metal");
+pub const lbf11_pack = @embedFile("core/lbf11_common.h") ++ @embedFile("core/lbf11_pack.metal");
+pub const lbf11_gemv = @embedFile("core/lbf11_common.h") ++ @embedFile("core/lbf11_gemv.metal");
 /// A hyper-connection stream's RMS from its partial sums (core/stream_rinv.metal), ahead of the HC glue that calls it.
 pub const core_stream_rinv = @embedFile("core/stream_rinv.metal");
 /// The prefill GEMM template and its one kernel macro, ahead of every family's gemm_nax instantiations.
@@ -68,7 +70,7 @@ pub const nemotron_prompt_masked = @import("nemotron/prompt_masked.zig");
 pub const lfm3 = @embedFile("lfm3/ops.metal");
 pub const lfm3_attention = @embedFile("lfm3/attention.metal");
 pub const lfm3_image_rows = @embedFile("lfm3/image_rows.metal");
-pub const lfm3_vision = @embedFile("lfm3/vision.metal");
+pub const lfm3_vision = @embedFile("prefill/vision_glue.metal") ++ @embedFile("lfm3/vision.metal");
 pub const lfm3_projection_dual = @embedFile("lfm3/projectiondual.metal");
 pub const lfm3_projection = @embedFile("lfm3/projection.metal");
 
@@ -234,7 +236,7 @@ pub const glm_softmax_rows = @embedFile("glm_softmax_rows.metal");
 /// GLM-5.3-Flash's image tower: the prefill GEMM template's projections and attention products, then its own steps.
 pub const glm_vision = vision_head_glue ++ @embedFile("glm_vision.metal");
 /// The Qwen-VL image tower (core/qwen_vl): the prefill GEMM template's products, then its own steps.
-pub const core_qwen_vision = vision_glue ++ @embedFile("core/qwen_vision.metal");
+pub const core_qwen_vision = vision_head_glue ++ @embedFile("core/qwen_vision.metal");
 /// Qwen-Image-2.1's transformer: the prefill attention template, then its own steps (projections: core_qwen_vision).
 pub const qwen_image = @embedFile("prefill/attention_nax.metal") ++ vision_helpers ++ @embedFile("qwen_image.metal");
 /// Idol's denoiser: the prefill GEMM template, then its own steps and head-64 attention.

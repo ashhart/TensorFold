@@ -36,13 +36,13 @@ pub fn buildAddRmsNorm(a: std.mem.Allocator) ![]u32 {
     const eb = b.addr2D(ext_ptr, r, d4_lim, b.constU32(0), 3);
     const yb = b.addr2D(y_ptr, r, d4_lim, b.constU32(0), 3);
 
-    var vr: [4][4]u32 = undefined;
-    inline for (0..4) |c| {
+    var vr: [8][4]u32 = undefined;
+    inline for (0..8) |c| {
         inline for (0..4) |j| vr[c][j] = b.declVarInit(tf32, b.constF32(0.0));
     }
     const ss_v = b.declVarInit(tf32, b.constF32(0.0));
 
-    inline for (0..4) |c| {
+    inline for (0..8) |c| {
         const d4 = b.uadd(t, b.constU32(c * 256));
         const if_in = b.ifBegin(b.uLt(d4, d4_lim));
         const boff = b.shlU64(b.u32ToU64(d4), 3);
@@ -77,7 +77,7 @@ pub fn buildAddRmsNorm(a: std.mem.Allocator) ![]u32 {
     inline for (1..8) |i| tot = b.fadd(tot, b.loadWorkgroup(part, b.constU32(i)));
     const rstd = b.inverseSqrt(b.fadd(b.fdiv(tot, b.uToF(tf32, dim)), eps));
 
-    inline for (0..4) |c| {
+    inline for (0..8) |c| {
         const d4 = b.uadd(t, b.constU32(c * 256));
         const if_in = b.ifBegin(b.uLt(d4, d4_lim));
         const boff = b.shlU64(b.u32ToU64(d4), 3);
@@ -127,9 +127,9 @@ pub fn buildMtpPrep(a: std.mem.Allocator) ![]u32 {
     const eb = b.addr2D(emb_ptr, tok, d4_lim, b.constU32(0), 3);
     const hb = b.addr2D(h_ptr, r, d4_lim, b.constU32(0), 3);
 
-    var ev: [4][4]u32 = undefined;
-    var hv: [4][4]u32 = undefined;
-    inline for (0..4) |c| {
+    var ev: [8][4]u32 = undefined;
+    var hv: [8][4]u32 = undefined;
+    inline for (0..8) |c| {
         inline for (0..4) |j| {
             ev[c][j] = b.declVarInit(tf32, b.constF32(0.0));
             hv[c][j] = b.declVarInit(tf32, b.constF32(0.0));
@@ -138,7 +138,7 @@ pub fn buildMtpPrep(a: std.mem.Allocator) ![]u32 {
     const sse_v = b.declVarInit(tf32, b.constF32(0.0));
     const ssh_v = b.declVarInit(tf32, b.constF32(0.0));
 
-    inline for (0..4) |c| {
+    inline for (0..8) |c| {
         const d4 = b.uadd(t, b.constU32(c * 256));
         const if_in = b.ifBegin(b.uLt(d4, d4_lim));
         const boff = b.shlU64(b.u32ToU64(d4), 3);
@@ -179,7 +179,7 @@ pub fn buildMtpPrep(a: std.mem.Allocator) ![]u32 {
     const dst0 = b.addr2D(cat_ptr, r, d4_2, b.constU32(0), 3);
     const dst1 = b.addr2D(cat_ptr, r, d4_2, d4_lim, 3);
 
-    inline for (0..4) |c| {
+    inline for (0..8) |c| {
         const d4 = b.uadd(t, b.constU32(c * 256));
         const if_in = b.ifBegin(b.uLt(d4, d4_lim));
         const boff = b.shlU64(b.u32ToU64(d4), 3);
@@ -204,7 +204,7 @@ pub fn buildMtpPrep(a: std.mem.Allocator) ![]u32 {
     return try b.finish();
 }
 
-/// Fused Dual RMSNorm on the same BF16 input (`mtp_res -> x_mixer AND x_shortcut`).
+/// Fused Dual (or single when slot6.hi == 0) RMSNorm on BF16 input (`mtp_res -> x_mixer [, x_shortcut]`).
 pub fn buildDualRmsNorm(a: std.mem.Allocator) ![]u32 {
     var b = Builder.init(a, 256, 1, 1);
     defer b.deinit();
@@ -219,6 +219,7 @@ pub fn buildDualRmsNorm(a: std.mem.Allocator) ![]u32 {
     const dim = b.loadSlotU32Lo(5);
     const rows = b.loadSlotU32Hi(5);
     const eps = b.loadSlotF32Lo(6);
+    const has_second = b.iNotEqual(b.loadSlotU32Hi(6), b.constU32(0));
 
     const r = b.workgroupIdX();
     const t = b.localIdX();
@@ -234,13 +235,13 @@ pub fn buildDualRmsNorm(a: std.mem.Allocator) ![]u32 {
     const y1b = b.addr2D(y1_ptr, r, d4_lim, b.constU32(0), 3);
     const y2b = b.addr2D(y2_ptr, r, d4_lim, b.constU32(0), 3);
 
-    var vr: [4][4]u32 = undefined;
-    inline for (0..4) |c| {
+    var vr: [8][4]u32 = undefined;
+    inline for (0..8) |c| {
         inline for (0..4) |j| vr[c][j] = b.declVarInit(tf32, b.constF32(0.0));
     }
     const ss_v = b.declVarInit(tf32, b.constF32(0.0));
 
-    inline for (0..4) |c| {
+    inline for (0..8) |c| {
         const d4 = b.uadd(t, b.constU32(c * 256));
         const if_in = b.ifBegin(b.uLt(d4, d4_lim));
         const boff = b.shlU64(b.u32ToU64(d4), 3);
@@ -264,18 +265,20 @@ pub fn buildDualRmsNorm(a: std.mem.Allocator) ![]u32 {
     inline for (1..8) |i| tot = b.fadd(tot, b.loadWorkgroup(part, b.constU32(i)));
     const rstd = b.inverseSqrt(b.fadd(b.fdiv(tot, b.uToF(tf32, dim)), eps));
 
-    inline for (0..4) |c| {
+    inline for (0..8) |c| {
         const d4 = b.uadd(t, b.constU32(c * 256));
         const if_in = b.ifBegin(b.uLt(d4, d4_lim));
         const boff = b.shlU64(b.u32ToU64(d4), 3);
         const w1 = nc.emitUnpackBf16x4(&b, b.loadV2U32(b.addrOff(w1_ptr, boff)));
-        const w2 = nc.emitUnpackBf16x4(&b, b.loadV2U32(b.addrOff(w2_ptr, boff)));
         const s0 = b.fmul(b.loadVar(vr[c][0], tf32), rstd);
         const s1 = b.fmul(b.loadVar(vr[c][1], tf32), rstd);
         const s2 = b.fmul(b.loadVar(vr[c][2], tf32), rstd);
         const s3 = b.fmul(b.loadVar(vr[c][3], tf32), rstd);
         b.storeV2U32(b.addrOff(y1b, boff), nc.emitPackBf16x4(&b, b.fmul(s0, w1[0]), b.fmul(s1, w1[1]), b.fmul(s2, w1[2]), b.fmul(s3, w1[3])));
+        const if_s2 = b.ifBegin(has_second);
+        const w2 = nc.emitUnpackBf16x4(&b, b.loadV2U32(b.addrOff(w2_ptr, boff)));
         b.storeV2U32(b.addrOff(y2b, boff), nc.emitPackBf16x4(&b, b.fmul(s0, w2[0]), b.fmul(s1, w2[1]), b.fmul(s2, w2[2]), b.fmul(s3, w2[3])));
+        b.ifEnd(if_s2);
         b.ifEnd(if_in);
     }
     return try b.finish();

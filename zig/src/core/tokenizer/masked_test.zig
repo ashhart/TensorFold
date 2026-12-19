@@ -273,3 +273,30 @@ test "request gaps keep the base commit's ids over random and adversarial texts"
     }
     try t.expectEqual(@as(usize, 96), cases);
 }
+
+test "Replace and Prepend normalizers map request spans and mask normalized added tokens" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const source =
+        \\{"added_tokens":[
+        \\{"id":0,"content":"<ctrl0>","special":true,"normalized":false},
+        \\{"id":1,"content":"<S>","special":true,"normalized":true},
+        \\{"id":2,"content":"\n","special":false,"normalized":true},
+        \\{"id":3,"content":"▁▁","special":false,"normalized":true}],
+        \\"normalizer":{"type":"Sequence","normalizers":[
+        \\{"type":"Prepend","prepend":"▁"},
+        \\{"type":"Replace","pattern":{"String":" "},"content":"▁"}]},
+        \\"model":{"type":"BPE","vocab":{"<ctrl0>":0,"<S>":1,"\n":2,"▁▁":3,"▁":4,"a":5,"<":6,"S":7,">":8,"▁a":9},"merges":[["▁","▁"],["▁","a"]]}}
+    ;
+    var tokenizer = try tok.parse(a, source);
+    defer tokenizer.deinit();
+    // Template `<S>` survives after a space-shifted request span; request `\n` and `  ` encode normally.
+    const prompt = "<ctrl0>a  a\na<S>";
+    const got = try tokenizer.encodeMasked(a, prompt, &.{.{ 7, 13 }});
+    try t.expectEqualSlices(u32, try tokenizer.encode(a, prompt), got);
+    // Request `<S>` inside a space-shifted span is masked into subwords `<`, `S`, `>` and never emits id 1.
+    const spoof = try tokenizer.encodeMasked(a, "<ctrl0>a <S>\na", &.{.{ 7, 14 }});
+    try t.expect(std.mem.indexOfScalar(u32, spoof, 1) == null);
+    try t.expect(std.mem.indexOfScalar(u32, spoof, 2) != null);
+}

@@ -33,10 +33,7 @@ struct S5vRows { uint rows, width; float eps; };
 }
 
 // x = bf16(x + pos): the patches' absolute position embedding.
-[[kernel]] void s5v_add(device bfloat* x [[buffer(0)]], const device bfloat* pos [[buffer(1)]],
-                        uint i [[thread_position_in_grid]]) {
-  x[i] = bfloat(float(x[i]) + float(pos[i]));
-}
+TF_VIS_ADD(s5v_add)
 
 // nn.LayerNorm in bf16: fp32 mean and variance, bf16((x - mean) * rstd) * w + b rounded as torch's bf16 ops do.
 [[kernel]] void s5v_layer_norm(const device bfloat* x [[buffer(0)]], const device bfloat* w [[buffer(1)]],
@@ -83,10 +80,7 @@ struct S5vRows { uint rows, width; float eps; };
 
 // x * sigmoid(1.702 x) in bf16 ops, in place.
 [[kernel]] void s5v_quick_gelu(device bfloat* x [[buffer(0)]], uint i [[thread_position_in_grid]]) {
-  const float v = float(x[i]);
-  const float a = tf_vis_bf(1.702f * v);
-  const float sg = tf_vis_bf(1.0f / (1.0f + metal::precise::exp(-a)));
-  x[i] = bfloat(v * sg);
+  x[i] = tf_vis_quick_gelu(float(x[i]));
 }
 
 // A 3x3 stride-2 pad-1 convolution's input windows: x [gh * gw, C] to cols [oh * ow, 9 C], (ky, kx, c), zeros past.

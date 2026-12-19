@@ -221,6 +221,10 @@ pub fn encodeHead(x: *const Ctx, e: mtl.ComputeEncoder, m: Model, b: *const Bufs
     g.rmsnorm(gp, e, b.hf, m.top.norm, b.hfn, x.rows, c.hidden, c.eps);
     e.barrier();
     if (m.top.head_x3) |h| return x.x3Proj(e, h, b.hfn, b.logits, true);
+    if (m.top.head_lbf11) |hl| if (x.p.lbf11) |*lb| if (x.rows <= 16) {
+        lb.encode(e, b.hfn.buf, b.hfn.off, hl, b.logits.buf, b.logits.off, x.rows, c.hidden, c.vocab, 0, 0, 1, true, false);
+        return;
+    };
     try g.mv(gp, e, b.hfn, m.top.head, b.logits, x.rows, c.hidden, c.vocab, true);
 }
 

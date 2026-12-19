@@ -1,18 +1,16 @@
 const std = @import("std");
 const frame = @import("frame.zig");
+const exp_pack = @import("exp_pack.zig");
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
-pub const Error = frame.Error || error{
+pub const Error = frame.Error || exp_pack.Error || error{
     SizeOverflow,
     OverlappingBuffers,
     DtypeMismatch,
     MetadataMismatch,
     LengthMismatch,
-    TruncatedPayload,
     InvalidRun,
-    TrailingPayload,
     ChecksumMismatch,
-    NonCanonicalPayload,
 };
 
 pub const EncodeReceipt = struct {
@@ -36,11 +34,32 @@ pub fn encodePage(raw: []const u8, dtype: frame.KvDtype, metadata_tag: u64, out:
     if (overlaps(raw, out)) return error.OverlappingBuffers;
     var digest: [32]u8 = undefined;
     Sha256.hash(raw, &digest, .{});
-    var writer: PlaneWriter = .{ .target = .{ .output = out[frame.HEADER_BYTES..bound] } };
-    const compressed = writer.plane(raw, 1) and writer.plane(raw, 0) and writer.at < raw.len;
-    const mode: frame.CodecMode = if (compressed) .byte_plane_rle else .raw_passthrough;
-    const payload_len = if (compressed) writer.at else raw.len;
-    if (!compressed) @memcpy(out[frame.HEADER_BYTES..bound], raw);
+    var rle_counter: PlaneWriter = .{ .target = .{ .count_only = raw.len } };
+    const rle_ok = rle_counter.plane(raw, 1) and rle_counter.plane(raw, 0) and rle_counter.at < raw.len;
+    const exp_plan = exp_pack.plan(raw, dtype);
+    var mode: frame.CodecMode = .raw_passthrough;
+    var payload_len: usize = raw.len;
+    if (rle_ok and rle_counter.at < payload_len) {
+        mode = .byte_plane_rle;
+        payload_len = rle_counter.at;
+    }
+    if (exp_plan.payload_len < payload_len) {
+        mode = .exp_plane_pack;
+        payload_len = exp_plan.payload_len;
+    }
+    const dst = out[frame.HEADER_BYTES .. frame.HEADER_BYTES + payload_len];
+    switch (mode) {
+        .raw_passthrough => @memcpy(dst, raw),
+        .byte_plane_rle => {
+            var writer: PlaneWriter = .{ .target = .{ .output = dst } };
+            const ok = writer.plane(raw, 1) and writer.plane(raw, 0) and writer.at == payload_len;
+            std.debug.assert(ok);
+        },
+        .exp_plane_pack => {
+            const ok = exp_pack.encode(raw, dtype, &exp_plan, .{ .output = dst });
+            std.debug.assert(ok);
+        },
+    }
     const header: frame.Header = .{
         .mode = mode,
         .dtype = dtype,
@@ -72,19 +91,28 @@ pub fn decodePage(encoded: []const u8, expected_dtype: frame.KvDtype, expected_m
             try decodePlane(payload, &at, page, 0);
             if (at != payload.len) return error.TrailingPayload;
         },
+        .exp_plane_pack => try exp_pack.decode(payload, header.dtype, page),
     }
     var digest: [32]u8 = undefined;
     Sha256.hash(page, &digest, .{});
     if (!std.mem.eql(u8, &digest, &header.raw_sha256)) return error.ChecksumMismatch;
-    if (header.mode == .byte_plane_rle) {
-        var verifier: PlaneWriter = .{ .target = .{ .expected = payload } };
-        if (!verifier.plane(page, 1) or !verifier.plane(page, 0) or verifier.at != payload.len)
-            return error.NonCanonicalPayload;
+    switch (header.mode) {
+        .raw_passthrough => {},
+        .byte_plane_rle => {
+            var verifier: PlaneWriter = .{ .target = .{ .expected = payload } };
+            if (!verifier.plane(page, 1) or !verifier.plane(page, 0) or verifier.at != payload.len)
+                return error.NonCanonicalPayload;
+        },
+        .exp_plane_pack => {
+            const p = exp_pack.plan(page, header.dtype);
+            if (p.payload_len != payload.len or !exp_pack.encode(page, header.dtype, &p, .{ .expected = payload }))
+                return error.NonCanonicalPayload;
+        },
     }
     return .{ .mode = header.mode, .raw_bytes = page.len, .encoded_bytes = encoded.len, .raw_sha256 = digest };
 }
 
-fn overlaps(a: []const u8, b: []const u8) bool {
+pub fn overlaps(a: []const u8, b: []const u8) bool {
     if (a.len == 0 or b.len == 0) return false;
     const x = @intFromPtr(a.ptr);
     const y = @intFromPtr(b.ptr);
@@ -92,7 +120,7 @@ fn overlaps(a: []const u8, b: []const u8) bool {
 }
 
 const PlaneWriter = struct {
-    target: union(enum) { output: []u8, expected: []const u8 },
+    target: union(enum) { output: []u8, expected: []const u8, count_only: usize },
     at: usize = 0,
 
     fn put(self: *PlaneWriter, byte: u8) bool {
@@ -103,6 +131,9 @@ const PlaneWriter = struct {
             },
             .expected => |expected| {
                 if (self.at == expected.len or expected[self.at] != byte) return false;
+            },
+            .count_only => |limit| {
+                if (self.at == limit) return false;
             },
         }
         self.at += 1;

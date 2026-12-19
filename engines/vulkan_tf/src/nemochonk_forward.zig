@@ -69,6 +69,10 @@ pub fn prefillChunk(self: *NemochonkModel, toks: []const u32, compute_last_logit
 }
 
 pub fn prefillChunkEx(self: *NemochonkModel, toks: []const u32, compute_last_logits: bool, argmax_only: bool) !void {
+    return prefillChunkTaps(self, toks, compute_last_logits, argmax_only, false);
+}
+
+pub fn prefillChunkTaps(self: *NemochonkModel, toks: []const u32, compute_last_logits: bool, argmax_only: bool, capture_taps: bool) !void {
     const rows: u32 = @intCast(toks.len);
     const ids_sl = self.sc.ids.slice(u32, rows);
     @memcpy(ids_sl, toks);
@@ -84,6 +88,7 @@ pub fn prefillChunkEx(self: *NemochonkModel, toks: []const u32, compute_last_log
                 .start_block = 0,
                 .stop_after_block = mid - 1,
                 .continue_next = true,
+                .capture_taps = capture_taps,
             });
             try cb1.commit();
             try self.ctx.waitIdle();
@@ -96,6 +101,7 @@ pub fn prefillChunkEx(self: *NemochonkModel, toks: []const u32, compute_last_log
                 .start_block = mid,
                 .skip_embed = true,
                 .argmax_only = argmax_only,
+                .capture_taps = capture_taps,
             });
             try cb2.commit();
             try self.ctx.waitIdle();
@@ -103,7 +109,7 @@ pub fn prefillChunkEx(self: *NemochonkModel, toks: []const u32, compute_last_log
     } else {
         const cb = self.ctx.beginCommandBuffer();
         var enc = cb.beginCompute();
-        self.encodeTarget(&enc, rows, self.st.pos, true, self.st.kept, .{ .logits_rows = if (compute_last_logits) 1 else 0, .argmax_only = argmax_only });
+        self.encodeTarget(&enc, rows, self.st.pos, true, self.st.kept, .{ .logits_rows = if (compute_last_logits) 1 else 0, .argmax_only = argmax_only, .capture_taps = capture_taps });
         try cb.commit();
         try self.ctx.waitIdle();
     }
@@ -164,13 +170,17 @@ pub fn generate(
     const H: usize = self.w.c.hidden;
     var prefix_matched: usize = 0;
 
-    // 1. Check saved prefix snapshots for exact prompt prefix reuse!
+    const use_df2 = self.use_dflash2 and self.dflash2 != null and sampling.temperature == 0.0;
+    // 1. Check saved prefix snapshots for exact prompt prefix (and exact repeat) reuse!
     if (enable_prefix_cache) {
+        const allow_exact = sampling.temperature == 0.0;
         var best_idx: ?usize = null;
         var best_len: usize = 0;
         for (&self.snaps, 0..) |*slot, si| {
             const sn = if (slot.*) |*s| s else continue;
-            if (sn.tokens.len > best_len and sn.tokens.len < prompt_ids.len and
+            if (use_df2 and sn.df2 == null) continue;
+            const len_ok = if (allow_exact) sn.tokens.len <= prompt_ids.len else sn.tokens.len < prompt_ids.len;
+            if (sn.tokens.len > best_len and len_ok and
                 std.mem.eql(u32, prompt_ids[0..sn.tokens.len], sn.tokens))
             {
                 best_idx = si;
@@ -179,6 +189,7 @@ pub fn generate(
         }
         if (best_idx) |si| {
             try self.snaps[si].?.restore(self.ctx, &self.st, self.sc.h_final);
+            if (use_df2) try self.dflash2.?.restoreSnap(&self.snaps[si].?.df2.?);
             self.last_argmax = self.snaps[si].?.last_argmax;
             prefix_matched = best_len;
             stats.cached_tokens = best_len;
@@ -187,11 +198,12 @@ pub fn generate(
 
     if (prefix_matched == 0) {
         self.st.reset();
+        if (self.dflash2) |df| df.reset();
     }
 
-    // 2. Chunked prefill of uncached prompt tokens (keeping MTP DSA cache exactly synced up to prompt_len - 1!)
-    const need_mtp = self.use_mtp and self.w.mtp != null and sampling.temperature == 0.0;
-    if (prefix_matched > 0 and need_mtp) {
+    // 2. Chunked prefill of uncached prompt tokens (keeping MTP/DFlash2 state exactly synced!)
+    const need_mtp = !use_df2 and self.use_mtp and self.w.mtp != null and sampling.temperature == 0.0;
+    if (prefix_matched > 0 and prefix_matched < prompt_ids.len and need_mtp) {
         // Bridge the boundary row (pos = prefix_matched - 1): sc.h_final[0] holds restored h_last!
         const bridge_tok = prompt_ids[prefix_matched];
         self.sc.ids.slice(u32, 1)[0] = bridge_tok;
@@ -205,13 +217,23 @@ pub fn generate(
     }
 
     var cursor: usize = prefix_matched;
-    var last_chunk_len: usize = 0;
+    var last_chunk_len: usize = if (prefix_matched == prompt_ids.len) 1 else 0;
 
     while (cursor < prompt_ids.len) {
         const rem = prompt_ids.len - cursor;
-        const take = @min(rem, MAX_CHUNK_ROWS);
+        const take = @min(rem, self.sc.rows_max);
         const is_last = (cursor + take == prompt_ids.len);
-        try prefillChunkEx(self, prompt_ids[cursor .. cursor + take], is_last, sampling.temperature == 0.0);
+        const chunk_pos: u32 = @intCast(cursor);
+        try prefillChunkTaps(self, prompt_ids[cursor .. cursor + take], is_last, sampling.temperature == 0.0, use_df2);
+        if (use_df2) {
+            const df = self.dflash2.?;
+            const keep_win: usize = df.loaded.config.maxSpan() + df.loaded.config.block;
+            const keep_from: usize = prompt_ids.len -| keep_win;
+            if (cursor + take > keep_from) {
+                if (cursor > df.end) df.from = @max(df.from, @as(u32, @intCast(cursor)));
+                try df.absorbChunk(self, chunk_pos, @intCast(take));
+            }
+        }
         last_chunk_len = take;
 
         if (need_mtp) {
@@ -238,7 +260,7 @@ pub fn generate(
     // Save snapshot for prefix caching when prompt >= 64 tokens (st.pos == plen, st.mtp_pos == plen - 1!)
     if (enable_prefix_cache and prompt_ids.len >= 64 and prompt_ids.len > prefix_matched + 32) {
         if (self.snaps[self.next_snap]) |*old| old.deinit(self.a);
-        self.snaps[self.next_snap] = PrefixSnapshot.save(
+        var saved = PrefixSnapshot.save(
             self.a,
             self.ctx,
             &self.st,
@@ -247,6 +269,10 @@ pub fn generate(
             (last_chunk_len - 1) * H * 2,
             self.last_argmax,
         ) catch null;
+        if (saved != null and use_df2) {
+            saved.?.df2 = self.dflash2.?.saveSnap(self.a) catch null;
+        }
+        self.snaps[self.next_snap] = saved;
         if (self.snaps[self.next_snap] != null) self.next_snap = (self.next_snap + 1) % self.snaps.len;
     }
 
@@ -256,7 +282,7 @@ pub fn generate(
     var rng = samp.Rng.init(sampling.seed);
     var gen_hist: std.ArrayListUnmanaged(u32) = .empty;
     defer gen_hist.deinit(self.a);
-    try gen_hist.ensureTotalCapacity(self.a, prompt_ids.len + max_tokens);
+    try gen_hist.ensureTotalCapacity(self.a, @min(@as(usize, self.st.max_ctx), prompt_ids.len +| max_tokens));
     try gen_hist.appendSlice(self.a, prompt_ids);
 
     var cur_tok: u32 = if (sampling.temperature == 0.0) self.last_argmax else blk: {
@@ -269,6 +295,13 @@ pub fn generate(
     if (cur_tok == 2 or !(if (cb) |f| f(user_data, cur_tok) else true) or max_tokens == 1) return stats;
 
     const t_dec0 = os.nowNs();
+
+    // 3. Native Vulkan DFlash2 Speculative Decode (100% bit-exact lossless adaptive K_eff!)
+    if (use_df2) {
+        try self.dflash2.?.decodeGreedy(self, cur_tok, max_tokens, cb, user_data, &stats);
+        stats.decode_ms = @as(f64, @floatFromInt(os.nowNs() - t_dec0)) / 1e6;
+        return stats;
+    }
 
     // 3A. Plain decode path (when !need_mtp)
     if (!need_mtp) {

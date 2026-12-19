@@ -1,4 +1,4 @@
-//! Validation tests for the 23 Inkling 2 Mini Metal EXL3 environment rules.
+//! Validation tests for the 25 Inkling 2 Mini Metal EXL3 and CUDA environment rules.
 const std = @import("std");
 const e = @import("environment.zig");
 const ink_rules = @import("environment_inkling2_rules.zig");
@@ -16,7 +16,7 @@ const Env = struct {
 
 test "environment: Inkling 2 Mini rules register with strict refusals" {
     const rules = ink_rules.rules(e.Rule);
-    try t.expectEqual(@as(usize, 24), rules.len);
+    try t.expectEqual(@as(usize, 25), rules.len);
     for (rules) |r| {
         try t.expect(r.scope == e.Scope.metal or r.scope == e.Scope.cuda);
         try t.expectEqual(@as(?u64, null), try e.parse(r.name, null));
@@ -96,4 +96,10 @@ test "environment: Inkling 2 Mini drafter numeric, word and path controls parse 
     try t.expectError(error.InvalidEnvironment, e.parse("TF_INK_DRAFTER", "other"));
     try t.expectEqualStrings("/tmp/vocab.u32", (try e.path("TF_INK_DF2_VOCAB", "/tmp/vocab.u32")).?);
     try t.expectError(error.InvalidEnvironment, e.path("TF_INK_DF2_VOCAB", "/tmp/bad\npath"));
+    for ([_]?[]const u8{ null, "", " \t", "0" }) |raw| try t.expectEqual(@as(u32, 0), try e.value(u32, "TF_INKLING2_SLIDING_V2", raw, 0));
+    try t.expectEqual(@as(u32, 1), try e.value(u32, "TF_INKLING2_SLIDING_V2", "1", 0));
+    try t.expectEqual(@as(u32, 2), try e.value(u32, "TF_INKLING2_SLIDING_V2", "2", 0));
+    for ([_][]const u8{ "3", "-1", "yes" }) |raw| {
+        try t.expectError(error.InvalidEnvironment, e.value(u32, "TF_INKLING2_SLIDING_V2", raw, 0));
+    }
 }

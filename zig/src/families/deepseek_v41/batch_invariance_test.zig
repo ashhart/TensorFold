@@ -403,3 +403,163 @@ test "dsv41 batch invariance: caller trace capacities at every boundary with dra
         try tr.verifyEmitted(out.tokens[0..out.token_count]);
     }
 }
+
+test "dsv41 batch invariance: dspark_emit and dspark_slots pin attnSplit and router across slot counts (#8506)" {
+    const dspark_emit = @import("dspark_emit.zig");
+    const dspark_slots = @import("dspark_slots.zig");
+    const fwd = @import("forward.zig");
+    const fixture = @import("slot_drafts_fixture.zig");
+    var fx: fixture.Fixture = .{ .arena = undefined };
+    try fx.init();
+    defer fx.arena.deinit();
+    const a = fx.arena.allocator();
+
+    // Legacy (batch_invariant=false): DSpark attention split flips 4 -> 1 across n <= 2 vs n >= 3.
+    var o_leg = fx.o;
+    o_leg.r1 = true;
+    const leg1 = try dspark_emit.emitPassSlots(a, &fx.cfg, &fx.w, o_leg, 1, 1, 4);
+    const leg3 = try dspark_emit.emitPassSlots(a, &fx.cfg, &fx.w, o_leg, 3, 1, 4);
+    var saw_leg_4 = false;
+    var saw_leg_1 = false;
+    for (leg1) |c| if (std.mem.eql(u8, c.name, "tf_dsv41_attn_cuda_v1.attn")) {
+        try testing.expectEqual(@as(i64, 4), c.args[23].arg.i);
+        saw_leg_4 = true;
+    };
+    for (leg3) |c| if (std.mem.eql(u8, c.name, "tf_dsv41_attn_cuda_v1.attn")) {
+        try testing.expectEqual(@as(i64, 1), c.args[23].arg.i);
+        saw_leg_1 = true;
+    };
+    try testing.expect(saw_leg_4 and saw_leg_1);
+
+    // Multi-slot slotOptions pins batch_invariant=true so split=1 and router=(1,2,0) for every n and slot count.
+    var f: fwd.Forward = undefined;
+    f.opts = o_leg;
+    f.opts.mhc_pf_rows = 4;
+    const o_inv = dspark_slots.SlotPass.slotOptions(&f);
+    try testing.expect(o_inv.batch_invariant and o_inv.mhc_pf_rows == 0);
+    for ([_]i64{ 1, 2, 3, 4 }) |n| for ([_]i64{ 1, 2, 4 }) |slots| {
+        if (n * slots > 16) continue;
+        const cs = try dspark_emit.emitPassSlots(a, &fx.cfg, &fx.w, o_inv, n, slots, 4);
+        for (cs) |c| {
+            if (std.mem.eql(u8, c.name, "tf_dsv41_attn_cuda_v1.attn")) try testing.expectEqual(@as(i64, 1), c.args[23].arg.i);
+            if (std.mem.eql(u8, c.name, "tf_dsv41_router_gemv_v2.route")) {
+                try testing.expectEqual(@as(i64, 1), c.args[10].arg.i);
+                try testing.expectEqual(@as(i64, 2), c.args[11].arg.i);
+                try testing.expectEqual(@as(i64, 0), c.args[12].arg.i);
+                try testing.expectEqual(false, c.args[19].arg.b);
+            }
+        }
+    };
+}
+
+test "dsv41 batch invariance: shared drafted rounds cap forwards at 16 rows under lookup/copy drafts (#8506)" {
+    const batch = @import("batch.zig");
+    const batch_target = @import("batch_target.zig");
+    const fwd = @import("forward.zig");
+    const rowtab = @import("rowtab.zig");
+
+    var f: fwd.Forward = undefined;
+    f.opts = .{ .r1 = true };
+    const ro = batch.rowOptions(&f);
+    try testing.expect(ro.rows and ro.batch_invariant);
+    for ([_]u32{ 8, 12, 16, 24, 32, 48, 64 }) |cap| {
+        try testing.expectEqual(cap, batch_target.packCap(cap, false));
+        try testing.expectEqual(@min(cap, rowtab.seg_max), batch_target.packCap(cap, ro.batch_invariant));
+    }
+
+    // 4 concurrent streams with long lookup/copy drafts (37 rows total and 24 rows total) never exceed 16 rows.
+    const cap_inv = batch_target.packCap(64, ro.batch_invariant);
+    const mixes = [_][4]rowtab.Seg{
+        .{
+            .{ .slot = 0, .start = 100, .rows = 16 },
+            .{ .slot = 1, .start = 200, .rows = 12 },
+            .{ .slot = 2, .start = 300, .rows = 6 },
+            .{ .slot = 3, .start = 400, .rows = 3 },
+        },
+        .{
+            .{ .slot = 0, .start = 100, .rows = 6 },
+            .{ .slot = 1, .start = 200, .rows = 6 },
+            .{ .slot = 2, .start = 300, .rows = 6 },
+            .{ .slot = 3, .start = 400, .rows = 6 },
+        },
+    };
+    for (mixes) |mix| {
+        var ranges: [16][2]usize = undefined;
+        const nf = try rowtab.pack(&mix, cap_inv, &ranges);
+        try testing.expect(nf >= 2);
+        var covered: usize = 0;
+        for (ranges[0..nf]) |rg| {
+            const total = rowtab.totalRows(mix[rg[0]..rg[1]]);
+            try testing.expect(total >= 1 and total <= rowtab.seg_max);
+            const bucket = rowtab.bucketRows(total, cap_inv).?;
+            try testing.expect(bucket <= rowtab.seg_max);
+            covered += rg[1] - rg[0];
+        }
+        try testing.expectEqual(mix.len, covered);
+    }
+}
+
+test "dsv41 batch invariance: multi-slot preserves solo MXFP4 wo_a grouped reduction and caps trees at 16 (#8506)" {
+    const batch = @import("batch.zig");
+    const batch_tree = @import("batch_tree.zig");
+    const fwd = @import("forward.zig");
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg: Config = .{};
+    var widths: block.Widths = .{};
+    const names = [_][]const u8{ "L0.attn.wo_a.0", "L0.attn.wo_a.1", "L0.attn.wo_a.2", "L0.attn.wo_a.3" };
+    for (names) |name| try widths.release.put(a, name, .mxfp4);
+
+    // Served world-4 wo_a shape (K=4096, N=1024, 4 groups): solo and batch.rowOptions match on mxfp4_grp.
+    var f: fwd.Forward = undefined;
+    f.opts = .{ .format = .release_fp8, .world = 4, .r1 = true };
+    const solo_opts = f.opts;
+    const batch_opts = batch.rowOptions(&f);
+    try testing.expect(batch_opts.batch_invariant and batch_opts.preserve_grouped_dense);
+    for ([_]i64{ 1, 4, 8, 16 }) |m| {
+        var e_solo: block.Emitter = .{ .a = a, .cfg = &cfg, .w = &widths, .o = solo_opts, .n = m, .start = 0 };
+        var e_batch: block.Emitter = .{ .a = a, .cfg = &cfg, .w = &widths, .o = batch_opts, .n = m, .start = 0 };
+        const xs = try e_solo.buf("L.o0", .{}, .bf16, &.{ m, 4096 });
+        const ys = try e_solo.buf("L.oa", .{}, .bf16, &.{ m, 4096 });
+        const xb = try e_batch.buf("L.o0", .{}, .bf16, &.{ m, 4096 });
+        const yb = try e_batch.buf("L.oa", .{}, .bf16, &.{ m, 4096 });
+        var ps_s: [4]block.Emitter.Proj = undefined;
+        var ps_b: [4]block.Emitter.Proj = undefined;
+        for (names, 0..) |name, i| {
+            ps_s[i] = .{ .w = name, .x = xs, .y = ys, .col = @intCast(i * 1024), .k = 4096, .n = 1024 };
+            ps_b[i] = .{ .w = name, .x = xb, .y = yb, .col = @intCast(i * 1024), .k = 4096, .n = 1024 };
+        }
+        try release_dense.fusedWith(&e_solo, "o", &ps_s, false);
+        try release_dense.fusedWith(&e_batch, "o", &ps_b, false);
+        try testing.expectEqual(e_solo.out.items.len, e_batch.out.items.len);
+        var saw_grp = false;
+        for (e_solo.out.items, e_batch.out.items) |cs, cb| {
+            try testing.expectEqualStrings(cs.name, cb.name);
+            if (std.mem.eql(u8, cs.name, release_dense.ext ++ ".mxfp4_grp")) {
+                try testing.expectEqual(@as(i64, 4), cs.args[2].arg.i);
+                try testing.expectEqual(cs.args[2].arg.i, cb.args[2].arg.i);
+                saw_grp = true;
+            }
+        }
+        try testing.expect(saw_grp);
+    }
+
+    // Branched tree exceeding 16 total rows (2x15=30 rows) is refused parallel batching under b.cap=64.
+    var parents: [16]i32 = undefined;
+    var draws: [16]u64 = undefined;
+    parents[0] = -1;
+    draws[0] = 10;
+    for (1..15) |i| {
+        parents[i] = @intCast(i - 1);
+        draws[i] = 10 + i;
+    }
+    parents[15] = 13;
+    draws[15] = 24;
+    const parsed = try batch_tree.parseBranches(&parents, &draws);
+    try testing.expectEqual(@as(u8, 2), parsed.n_branches);
+    try testing.expectEqual(@as(u32, 30), parsed.total_rows);
+    try testing.expectEqual(@as(u32, 16), batch_tree.parallelTreeCap(64, batch_opts.batch_invariant));
+    try testing.expect(!batch_tree.parallelTreeEligible(parsed.n_branches, 3, parsed.total_rows, 64, batch_opts.batch_invariant, false));
+    try testing.expect(batch_tree.parallelTreeEligible(2, 3, 16, 64, batch_opts.batch_invariant, false));
+}

@@ -17,6 +17,12 @@ const slot_plan_ints = 68;
 pub const raced = picks_.raced;
 pub const supported = picks_.supported;
 
+/// Whether a verify window plus its speculative next DSpark block stays inside `positions` RoPE rows.
+pub fn fitsTables(start: u64, win_len: usize, block: u32, positions: usize) bool {
+    const tail: u64 = std.math.add(u64, win_len, block) catch return false;
+    return tail <= positions and start <= @as(u64, positions) - tail;
+}
+
 pub const Stats = struct {
     /// chains queued behind a window (`keyed`: sampled windows); passes the lanes took, and those dropped
     queued: u64 = 0,
@@ -166,7 +172,7 @@ pub const Early = struct {
             total_rows += n;
         }
         if (G * B > R) return;
-        for (group) |g| if (g.start + g.tokens.len + B > x.tables.positions) return;
+        for (group) |g| if (!fitsTables(g.start, g.tokens.len, B, x.tables.positions)) return;
         ch.block = B;
         ch.gpu = gpu;
         ch.use_topk = gpu and x.mk != null and x.mk.?.topk > 0 and any_topk;

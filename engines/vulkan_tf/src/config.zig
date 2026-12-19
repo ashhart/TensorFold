@@ -3,7 +3,7 @@ const std = @import("std");
 const os = @import("os.zig");
 const gguf = @import("gguf.zig");
 
-pub const Arch = enum { qwen35_hybrid, qwen2_dense, nemotron_h, ergo };
+pub const Arch = enum { qwen35_hybrid, qwen2_dense, nemotron_h, ergo, nemochonk };
 pub const LayerKind = enum { linear, full, mamba, moe, short_conv };
 pub const QuantFormat = enum { affine, tfq3, tfq5, bf16 };
 pub const MoeStyle = enum { none, relu2_sigmoid, swiglu_softmax };
@@ -26,6 +26,15 @@ pub const ModelConfig = struct {
     gdn_k_dim: usize = 128,
     gdn_v_dim: usize = 128,
     conv_kernel: usize = 4,
+    // Mistral 5 / NemoChonk dynamic geometry
+    nc_num_residuals: usize = 3,
+    nc_gdp_heads: usize = 0,
+    nc_gdp_qk_dim: usize = 128,
+    nc_gdp_v_dim: usize = 64,
+    nc_gdp_householder: usize = 3,
+    nc_expert_latent_dim: usize = 0,
+    nc_dsa_topk: usize = 2048,
+    nc_dsa_ix_heads: usize = 4,
     // Mamba-2 geometry
     mamba_num_heads: usize = 0,
     mamba_head_dim: usize = 0,
@@ -263,7 +272,11 @@ pub const ModelConfig = struct {
     pub fn load(a: std.mem.Allocator, model_dir: []const u8) !ModelConfig {
         const path = try std.fs.path.join(a, &.{ model_dir, "config.json" });
         defer a.free(path);
-        const bytes = try os.mapFile(a, path);
+        const bytes = os.mapFile(a, path) catch |err| blk: {
+            const ppath = try std.fs.path.join(a, &.{ model_dir, "params.json" });
+            defer a.free(ppath);
+            break :blk os.mapFile(a, ppath) catch return err;
+        };
         defer os.unmapFile(bytes);
         return parseJsonBytes(a, bytes);
     }

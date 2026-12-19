@@ -15,12 +15,26 @@ pub const Result = struct {
     temp_buf: ?mtl.Buffer = null,
 };
 
-fn isPureAsciiB64(b64: []const u8) bool {
+/// Accept ASCII + Latin-1/Ext + Punctuation/Arrows/Math UTF-8 (curly quotes, contractions, em-dash, math).
+fn isDraftShortlistB64(b64: []const u8) bool {
     var dec: [256]u8 = undefined;
     const n = std.base64.standard.Decoder.calcSizeForSlice(b64) catch return false;
     if (n == 0 or n > dec.len) return false;
     std.base64.standard.Decoder.decode(dec[0..n], b64) catch return false;
-    for (dec[0..n]) |c| if (c >= 128) return false;
+    var i: usize = 0;
+    while (i < n) {
+        const b0 = dec[i];
+        if (b0 < 0x80) {
+            i += 1;
+            continue;
+        }
+        const len = std.unicode.utf8ByteSequenceLength(b0) catch return false;
+        if (i + len > n) return false;
+        const cp = std.unicode.utf8Decode(dec[i .. i + len]) catch return false;
+        const ok = (cp >= 0x00A0 and cp <= 0x024F) or (cp >= 0x2000 and cp <= 0x22FF);
+        if (!ok) return false;
+        i += len;
+    }
     return true;
 }
 
@@ -62,7 +76,7 @@ fn parseHybridShortlist(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, voc
         cur = q2 + 1;
         if (tid >= vocab) break;
         if (tid < keep_base) continue;
-        if (isPureAsciiB64(data[q1 + 1 .. q2])) {
+        if (isDraftShortlistB64(data[q1 + 1 .. q2])) {
             ids[count] = tid;
             count += 1;
         }

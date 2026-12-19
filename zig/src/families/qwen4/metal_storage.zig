@@ -59,6 +59,14 @@ pub fn Backend(comptime metal: type) type {
             @memcpy(buffer.contents()[0..bytes.len], bytes);
             return buffer;
         }
+        pub fn uploadPrivate(self: *Self, bytes: []const u8) !Buffer {
+            try self.check();
+            return metal.turbo_arena.stagePrivateBuffer(self.device, self.queue, bytes);
+        }
+        pub fn privateScratchOptions(self: *const Self) usize {
+            const has_m4 = comptime @hasDecl(metal, "Queue") and @hasDecl(metal.Queue, "isMetal4");
+            return if (has_m4 and self.queue.isMetal4()) metal.ResourceOptions.private_untracked else metal.ResourceOptions.private;
+        }
         /// The bytes go through a stage that is reused only after this blit's command buffer completed.
         pub fn write(self: *Self, to: Buffer, offset: usize, bytes: []const u8) !void {
             try self.span(to, offset, bytes.len);
@@ -92,6 +100,10 @@ pub fn Backend(comptime metal: type) type {
             buffer.deinit();
         }
         /// After the command session finished: the held stages go.
+        pub fn isMetal4Queue(self: *const Self) bool {
+            const has_m4 = comptime @hasDecl(metal, "Queue") and @hasDecl(metal.Queue, "isMetal4");
+            return has_m4 and self.queue.isMetal4();
+        }
         pub fn deinit(self: *Self) void {
             self.stages.deinit();
         }

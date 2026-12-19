@@ -22,6 +22,8 @@ pub const ResourceOptions = struct {
     pub const hazard_default: usize = 0 << 8;
     pub const untracked: usize = 1 << 8;
     pub const tracked: usize = 2 << 8;
+    pub const private_untracked: usize = private | untracked;
+    pub const shared_untracked: usize = shared | untracked;
 };
 
 pub const DispatchType = enum(usize) { serial = 0, concurrent = 1 };

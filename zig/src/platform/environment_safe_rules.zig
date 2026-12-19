@@ -59,6 +59,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_GEMMA4_CHUNK_SOLO", .scope = .gemma4, .kind = .size, .forms = "a solo prompt pass's rows, a multiple of 512 up to 4096" },
     .{ .name = "TF_GEMMA4_ARGMAX_GRAPH", .scope = .gemma4, .kind = .flag, .forms = "0 or 1 (1 puts a greedy round's argmax in the target graph; default 1)" },
     .{ .name = "TF_MINIMAX_Q8_GROUPED", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 groups MiniMax-M3's 8-bit decode experts; default 0)" },
+    .{ .name = "TF_THOR_UNION", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; opt-in Thor sm_110 262K sparse block-union pre-pass)" },
     .{ .name = "XPU_A8_BITS", .scope = .xpu, .kind = .bit_width, .forms = "4 or 8" },
     .{ .name = "XPU_TP", .scope = .xpu, .kind = .u32, .only = &.{ 1, 2, 4 }, .forms = "1, 2 or 4" },
     .{ .name = "XPU_DUMP_H", .scope = .xpu, .kind = .path, .forms = "a file path without control characters" },
@@ -114,6 +115,7 @@ pub const rules = [_]Rule{
     .{ .name = "FZ_BATCH_MTP_SERIAL", .scope = .flashnext, .kind = .flag, .blank_default = false, .forms = "0 or 1 (1 gives each stream its own draft buffers; default 0)" },
     .{ .name = "FZ_VERIFY_OVERLAP", .scope = .flashnext, .kind = .flag, .blank_default = false, .forms = "0 or 1 (0 verifies on a serial encoder; default 1)" },
     .{ .name = "FZ_SETTLE_SYNC", .scope = .flashnext, .kind = .flag, .blank_default = false, .forms = "0 or 1 (set drops the cross-round fence; default unset)" },
+    .{ .name = "TF_QWEN4_AGG_PREFILL", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; bounded cross-session aggregate Qwen4 CUDA text prefill up to 8192 tokens)" },
     .{ .name = "TF_QWEN4_DFLASH_SHARED_2", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 drafts a Qwen4 DFlash2 round of exactly two readers in one shared pass of 8 rows, 4 a reader)" },
     .{ .name = "TF_QWEN4_PREFILL_INVARIANT", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 runs Qwen4 Metal prompt chunks on the per-row kernels so any cut gives the same bits, and sizes wide prompt windows by chip tier)" },
     .{ .name = "TF_QWEN4_TFP6_PREFILL_ROWS", .scope = .metal, .kind = .u32, .only = &.{ 0, 32, 64, 128, 256 }, .blank_default = false, .forms = "0, 32, 64, 128 or 256 (default 0: TFQ Qwen4 Metal prompt passes keep 16 rows; 32-256 widen them; not bit-exact on Metal 4 tensor units)" },
@@ -151,6 +153,8 @@ pub const rules = [_]Rule{
     .{ .name = "TF_X_DECODE_FEEDBACK", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 is refused until a CUDA family decodes through the token feedback ring)" },
     .{ .name = "TF_METAL4_SPIN_US", .scope = .metal, .kind = .u32, .min = 1, .max = 50_000, .zero_ok = true, .blank_default = false, .forms = "0 (default, off) or a Metal 4 event spin-wait ceiling in microseconds from 1 to 50000" },
     .{ .name = "TF_LOOP_GUARD_STRICT", .scope = .common, .kind = .toggle, .forms = "0, 1, true, false, on or off (any case; default 0 enables standard loop-guard thresholds)" },
+    .{ .name = "TF_LBF11", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables 100% lossless LBF11 BF16 weight packing on Metal 4; default 1 on tensor-unit GPUs)" },
+    .{ .name = "TF_LING_SME2", .scope = .cpu, .kind = .flag, .forms = "0 or 1 (1: Ling CPU dense-row dots use four-way accumulators on aarch64 SME2 hosts; reduction order differs; needs FEAT_SME2)" },
 } ++ @import("environment_metal_idle_hold_rules.zig").rules;
 
 pub fn cases(comptime Case: type) @TypeOf(Cases(Case).all) {
@@ -168,6 +172,8 @@ fn Cases(comptime Case: type) type {
             .{ .name = "TF_LOOP_GUARD_STRICT", .raw = "1", .n = 1 },
             .{ .name = "TF_LOOP_GUARD_STRICT", .raw = "true", .n = 1 },
             .{ .name = "TF_LOOP_GUARD_STRICT", .raw = "off", .n = 0 },
+            .{ .name = "TF_LBF11", .raw = "0", .n = 0 },
+            .{ .name = "TF_LBF11", .raw = "1", .n = 1 },
         };
     };
 }

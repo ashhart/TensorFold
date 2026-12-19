@@ -33,6 +33,7 @@ pub fn kernels(a: std.mem.Allocator, text: []const u8) Error![]Kernel {
         const at = cur orelse continue;
         const u = &list.items[at].usage;
         if (field(line, "intel_reqd_sub_group_size")) |v| u.sub_group = try number(v);
+        if (field(line, "required_sub_group_size")) |v| u.sub_group = try number(v); // nGEN execution_env
         if (field(line, "grf_count")) |v| u.grf = try number(v);
         if (field(line, "slm_size")) |v| u.slm = try number(v);
         if (field(line, "spill_mem_size")) |v| u.spill = try number(v);

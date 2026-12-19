@@ -113,6 +113,15 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const mtp_startup = b.step("test-qwen4-mtp-startup-host", "Default MTP startup and unpriced explicit shared-depth refusal");
     mtp_startup.dependOn(&refusal_run.step);
     mtp_startup.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 native host: a pack's MTP head"} })).step);
+    b.step("test-qwen4-aggregate-prefill-host", "Opt-in Qwen4 CUDA aggregate prefill scheduling, drafter streaming and solo byte parity").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 aggregate prefill:"} })).step);
+    const drafter_sync = b.step("test-qwen4-drafter-sync-host", "Coalesced Qwen4 CUDA DFlash2/MTP host-readback regressions in Debug and ReleaseSafe");
+    const sync_filters: []const []const u8 = &.{ "Qwen4 DFlash2 CUDA", "Qwen4 DFlash2 batched lattices:", "Qwen4 MTP experts:" };
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |opt| {
+        const sync_unit = module(b, b.graph.host, opt, core);
+        sync_unit.root_source_file = b.path("zig/qwen4_drafter_sync_host.zig");
+        drafter_sync.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sync_unit, .filters = sync_filters })).step);
+    }
+    drafter_sync.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 MTP prompt:"} })).step);
     const step = b.step("test-qwen4-host", "Qwen4 explicit config admission and synthetic graph contracts");
     @import("qwen4_dflash2_noise_host.zig").wire(b, core, step);
     step.dependOn(&refusal_run.step);
@@ -193,12 +202,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     b.step("test-qwen4-metal-plan-host", "Unloaded Metal planning agrees with actual recording-host admission").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = plan_module, .filters = &.{"plan:"} })).step);
     parent.dependOn(step);
     const cu = @import("cuda_runtime.zig").runtime(b, b.graph.host, .debug, &.{});
-    const fitq_host = module(b, b.graph.host, .ReleaseSafe, core);
-    fitq_host.root_source_file = b.path("zig/qwen4_cuda_fitq_host.zig");
-    fitq_host.addImport("cuda", cu);
-    const fitq_step = b.step("test-qwen4-cuda-fitq-host", "Synthetic FITQ Qwen4 folders, mixed-rate admission and corruption refusals");
-    fitq_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fitq_host, .filters = &.{"Qwen4 CUDA FITQ:"} })).step);
-    parent.dependOn(fitq_step);
+    @import("qwen4_cuda_fitq_host.zig").steps(b, core, parent);
     const admission_host = b.createModule(.{ .root_source_file = b.path("zig/qwen4_cuda_admission_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "qwen4", .module = family } } });
     b.step("test-qwen4-cuda-admission-host", "Real TFQ release headers and named CUDA preflight refusals")
         .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = admission_host, .filters = &.{"Qwen4 CUDA TFQ admission:"} })).step);

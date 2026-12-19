@@ -182,7 +182,7 @@ pub fn dataBytesOf(cx: *Cx, url: []const u8, max: usize, comptime noun: []const 
     return out;
 }
 
-pub const Format = enum { png, jpeg, gif, webp, other };
+pub const Format = enum { png, jpeg, gif, webp, bmp, tiff, other };
 
 /// The image's format from its first bytes, before any decoder sees it.
 pub fn sniff(bytes: []const u8) Format {
@@ -190,6 +190,8 @@ pub fn sniff(bytes: []const u8) Format {
     if (std.mem.startsWith(u8, bytes, "\xff\xd8\xff")) return .jpeg;
     if (std.mem.startsWith(u8, bytes, "GIF87a") or std.mem.startsWith(u8, bytes, "GIF89a")) return .gif;
     if (bytes.len >= 12 and std.mem.eql(u8, bytes[0..4], "RIFF") and std.mem.eql(u8, bytes[8..12], "WEBP")) return .webp;
+    if (std.mem.startsWith(u8, bytes, "BM")) return .bmp;
+    if (std.mem.startsWith(u8, bytes, "II\x2a\x00") or std.mem.startsWith(u8, bytes, "MM\x00\x2a")) return .tiff;
     return .other;
 }
 
@@ -206,7 +208,7 @@ pub fn refusalForLimits(cx: *Cx, explain: ?*const fn (anyerror) ?[]const u8, i: 
         error.Oversized => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} exceeds the limits: {s} encoded, {d} pixels a side, {s}", .{ i + 1, try formatBytes(cx.a, limits.bytes.each), limits.picture.side, try @import("vision_limits_cli.zig").formatPixels(cx.a, limits.picture.pixels) })),
         error.Animated => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d}: animated and multipage images are unsupported; send a single frame", .{i + 1})),
         error.ImageTooSmall => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d}: the visual-token budget is too small for an image", .{i + 1})),
-        else => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} could not be decoded; send PNG, JPEG or WebP", .{i + 1})),
+        else => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} could not be decoded; send PNG, JPEG, WebP, GIF, BMP or TIFF", .{i + 1})),
     };
 }
 
@@ -273,9 +275,9 @@ pub fn expandWithLimits(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Tex
         ii += 1;
         const bytes = try sourceBytes(cx, fetch, p.url, limits.bytes, bytes_total, deadline);
         bytes_total += bytes.len;
-        switch (sniff(bytes)) { // the Python frontend's formats (images.py: JPEG, PNG, WebP)
-            .png, .jpeg, .webp => {},
-            .gif, .other => return cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} is not PNG, JPEG or WebP; send one of those", .{i + 1})),
+        switch (sniff(bytes)) { // the Python frontend's formats (images.py)
+            .png, .jpeg, .webp, .gif, .bmp, .tiff => {},
+            .other => return cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} is not PNG, JPEG, WebP, GIF, BMP or TIFF; send one of those", .{i + 1})),
         }
         if (@import("resource_limits").enabled()) {
             if (@import("ocr/size.zig").of(bytes)) |wh| {
@@ -323,7 +325,7 @@ pub fn expandWithLimits(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Tex
             const o = v.video.?;
             const clip = clips[kv];
             kv += 1;
-            for (clip.groups, clip.times, 0..) |g, secs, gi| {
+            if (o.group_separator) |sep| try @import("video_group_sep.zig").append(cx.a, cx, text, v, o, clip, sep, &out_ids, &key, &imgs) else for (clip.groups, clip.times, 0..) |g, secs, gi| {
                 if (clip.labels.len > gi) { // the family's own words before the group, its time among them
                     const words = text.encodePlain(cx.a, clip.labels[gi]) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else cx.fail(.server, "the tokenizer could not encode a video group's label", .{});
                     try out_ids.appendSlice(cx.a, words);
@@ -509,7 +511,7 @@ test "a prepare error the engine words is refused in the engine's words, others 
     var plain = worded;
     plain.explain = null;
     try std.testing.expectError(error.Refused, expand(plain, null, MarkText.text(), &cx, msgs, &[_]u32{9}, 0));
-    try std.testing.expectEqualStrings("image 1 could not be decoded; send PNG, JPEG or WebP", cx.message);
+    try std.testing.expectEqualStrings("image 1 could not be decoded; send PNG, JPEG, WebP, GIF, BMP or TIFF", cx.message);
 }
 
 test "--vision-urls: an https part's bytes come from the fetch, within what the request has left" {

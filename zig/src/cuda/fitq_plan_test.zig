@@ -138,3 +138,37 @@ test "fitq plan: segment validates vsum against code capability and checks align
     _ = try host.VsTab.of(&.{512});
     try std.testing.expectError(error.FitqShape, host.VsTab.of(&.{0}));
 }
+
+test "fitq plan: narrow_wn supports t4/t5/t6 only, scales splits across SMs, and bounds scratch" {
+    const t = std.testing;
+    for (std.enums.values(Code)) |c| {
+        const ok = (c == .t4 or c == .t5 or c == .t6);
+        try t.expectEqual(ok, host.wnCode(c));
+        if (!ok) try t.expectEqual(@as(usize, 0), host.wnAccBytes(c, 4096, 12288, 170));
+    }
+    try t.expectEqual(@as(u32, 1), host.wnSplits(64, 0, 170));
+    try t.expectEqual(@as(u32, 1), host.wnSplits(64, 32, 0));
+    try t.expectEqual(@as(u32, 1), host.wnSplits(4, 32, 170));
+    try t.expectEqual(@as(u32, 1), host.wnSplits(64, 1940, 170));
+    try t.expectEqual(@as(u32, 16), host.wnSplits(64, 8, 170));
+    try t.expectEqual(@as(u32, 16), host.wnSplits(64, 32, 170));
+    try t.expectEqual(@as(u32, 21), host.wnSplits(192, 32, 170));
+    try t.expectEqual(@as(u32, 6), host.wnSplits(192, 32, 48));
+    try t.expectEqual(host.wn_max_splits, host.wnSplits(512, 1, 170));
+    try t.expectEqual(host.narrowAccBytes(4096, 21), host.segAccBytes(.t5, 4096, 12288, 170));
+    try t.expectEqual(host.accBytes(248320), host.segAccBytes(.t6, 248320, 4096, 170));
+    var segs = [_]Seg{ blankSeg(8192, 4096), blankSeg(1024, 4096) };
+    const p = host.planWn(&segs, 8);
+    try t.expectEqual(host.Plan{ .units = 64 * 8 + 8 * 8, .blocks = 72 }, p);
+    try t.expectEqual(@as(i32, 8), segs[0].nks);
+    try t.expectEqual(@as(i32, 0), segs[0].unit0);
+    try t.expectEqual(@as(i32, 512), segs[0].units);
+    try t.expectEqual(@as(i32, 512), segs[1].unit0);
+    try t.expectEqual(@as(i32, 64), segs[1].units);
+    try t.expectEqual(@as(i32, 64), segs[1].b0);
+    var tiny = [_]Seg{blankSeg(256, 128)};
+    _ = host.planWn(&tiny, 16);
+    try t.expectEqual(@as(i32, 2), tiny[0].nks);
+    _ = host.planWn(&tiny, 0);
+    try t.expectEqual(@as(i32, 1), tiny[0].nks);
+}

@@ -5,6 +5,9 @@ test {
     _ = @import("c_api.zig");
     _ = @import("config.zig");
     _ = @import("convert.zig");
+    _ = @import("day0_admit_test.zig");
+    _ = @import("day0_spv_test.zig");
+    _ = @import("day0_tuner_test.zig");
     _ = @import("dflash2_ink2.zig");
     _ = @import("argmax_spv_test.zig");
     _ = @import("drafter.zig");
@@ -37,6 +40,8 @@ test {
     _ = @import("main.zig");
     _ = @import("model.zig");
     _ = @import("model_test.zig");
+    _ = @import("nemochonk_config.zig");
+    _ = @import("nemochonk_flash_test.zig");
     _ = @import("nemochonk_text.zig");
     _ = @import("pack_cache.zig");
     _ = @import("paged_kv.zig");
@@ -67,4 +72,11 @@ test {
     _ = @import("weights_moe_safety_test.zig");
     _ = @import("xdna_npu.zig");
     _ = @import("think_budget.zig");
+    _ = @import("file_cache.zig");
+    _ = @import("loop_guard.zig");
+    _ = @import("tool_mistral.zig");
+    _ = @import("shortlist.zig");
+    _ = @import("tree_prune.zig");
+    _ = @import("mistral5_test.zig");
+    _ = @import("lbf11_shortlist_test.zig");
 }

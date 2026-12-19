@@ -22,7 +22,7 @@ pub const formats: []const []const u8 = &.{ "fp8-block128", "mxfp4" };
 pub const default_context: i64 = 32768;
 pub const max_segments: u32 = 1;
 /// A prompt chunk's rows (the model's `rows`), the store's grid for a call's HCA rings.
-pub const prompt_rows: u32 = 1024;
+pub const prompt_rows: u32 = 2048;
 pub const window_rows: u32 = model.window_rows;
 /// --drafter names the checkpoint's folder: its bundled DSpark draft (model.mtp.*), as Inkling 2's (#5346).
 pub const takes_drafter = true;
@@ -254,17 +254,20 @@ pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, ptr: *anyopaque, dir: []c
         return error.MtpDepthZero;
     };
     if (own.w.draft != null) return error.DSparkAlreadyAttached;
+    // the confidence head prices greedy verify rows only at TF_ERNIE55_CONFIDENCE=1 (and never without the head)
+    const chances = try @import("sys").environment.read(bool, "TF_ERNIE55_CONFIDENCE", false);
     try own.w.loadDraft(io, own.m.d, dir);
-    const d = try drafter.Drafter.init(gpa, &own.m);
+    const d = try drafter.Drafter.init(gpa, &own.m, chances);
     errdefer d.deinit();
     if (halves and own.m.halves != null) {
         d.x.chain = try draft_halves.Chain.init(own.gpa, &own.m, own.w.draft.?.w1, own.w.draft.?.w2, d.x.rows);
         d.x.link = own.link;
     }
+    d.x.score = d.chances; // the hold is timed with the scoring on
     // the timed hold's first block agrees on the halves with the other rank
     const hold = try d.time(io);
     d.step_ms = hold / @as(f64, @floatFromInt(d.x.rows));
-    std.log.info("ernie5_5: the bundled DSpark draft: {d} layers, a {d}-row block, taps {any}, a hold {d:.2} ms, draft halves {}", .{ d.x.w.layers.len, d.x.rows, own.w.config.dspark.taps[0..own.w.config.dspark.taps_n], hold, d.x.halved orelse false });
+    std.log.info("ernie5_5: the bundled DSpark draft: {d} layers, a {d}-row block, taps {any}, a hold {d:.2} ms, draft halves {}, chances {}", .{ d.x.w.layers.len, d.x.rows, own.w.config.dspark.taps[0..own.w.config.dspark.taps_n], hold, d.x.halved orelse false, d.chances });
     return .{ .drafter = d.drafter(), .ctx = d, .close = closeDrafter, .reserve = reserveDrafter };
 }
 
@@ -310,6 +313,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.DSparkAlreadyAttached => "ERNIE 5.5's bundled DSpark draft is attached once",
         error.DraftShape => "the bundled DSpark draft needs a block of at most 7 rows and the target's MoE",
         error.NonFiniteLogits => "the model's logits were not finite for this request",
+        error.NonFiniteConfidence => "the DSpark draft's confidence head met a non-finite value for this request",
         error.Ernie55World => "--tp: ERNIE 5.5 on CUDA serves at 1 or 2 tensor-parallel ranks (--tp 2: rank 0 serves, rank 1 follows)",
         error.BadRank => "--rank: ERNIE 5.5 at --tp 2 takes rank 0 or 1",
         error.BadCheckpointDigest => "TENSORFOLD_CHECKPOINT_SHA256 must be a 64-character hex SHA-256 digest",

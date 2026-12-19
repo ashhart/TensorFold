@@ -4,6 +4,7 @@ const samp_mod = @import("sampler.zig");
 const spec_mod = @import("speculate.zig");
 const std = @import("std");
 const vision_mod = @import("vision.zig");
+const safety = @import("c_api_safety.zig");
 const MlxTfEngine = c_api.MlxTfEngine;
 const MlxTfGenOptions = c_api.MlxTfGenOptions;
 const MlxTfStats = c_api.MlxTfStats;
@@ -22,34 +23,39 @@ pub export fn mlxtf_generate_with_images(
     user_data: ?*anyopaque,
     out_stats: ?*MlxTfStats,
 ) callconv(.c) i32 {
-    if (num_images == 0 or image_paths == null) {
+    if (num_images == 0) {
         return mlxtf_generate(eng, prompt_ptr, prompt_len, opts_ptr, cb, user_data, out_stats);
     }
     const e = eng orelse return -1;
+    const paths_ptr = image_paths orelse return -11;
     const ve = if (e.vision) |*v| v else return -10;
     const opts = if (opts_ptr) |p| p.* else MlxTfGenOptions{};
     const raw_prompt: []const u8 = if (prompt_len == 0) "" else (prompt_ptr orelse return -5)[0..prompt_len];
+    if (num_images > safety.max_images) return -6;
     const t_all0 = nowMs();
 
-    var vis_embs: std.ArrayList(u16) = .empty;
-    defer vis_embs.deinit(e.a);
-    var img_counts: std.ArrayList(u32) = .empty;
-    defer img_counts.deinit(e.a);
-
-    const paths = image_paths.?[0..num_images];
-    for (paths) |p_c| {
-        const enc = ve.encodeImage(e.a, std.mem.span(p_c orelse return -11)) catch return -11;
-        defer enc.deinit(e.a);
-        vis_embs.appendSlice(e.a, enc.embs) catch return -12;
-        img_counts.append(e.a, enc.num_tokens) catch return -12;
-    }
+    var batch = safety.collectImages(
+        e.a,
+        ve,
+        paths_ptr[0..num_images],
+        e.model.max_context,
+        safety.max_images,
+        safety.max_emb_bytes,
+    ) catch |err| {
+        return switch (err) {
+            error.InvalidImagePath, error.EncodeFailed, error.InvalidImageEmbedding => -11,
+            error.TooManyImages, error.ContextLengthExceeded => -6,
+            error.EmbeddingBudgetExceeded, error.OutOfMemory => -12,
+        };
+    };
+    defer batch.deinit(e.a);
 
     const prompt_ids = vision_mod.buildMultimodalPrompt(
         e.a,
         &e.tok,
         ve.c,
         raw_prompt,
-        img_counts.items,
+        batch.counts.items,
         opts.use_chat_template != 0,
         opts.enable_thinking != 0,
     ) catch return -3;
@@ -59,8 +65,7 @@ pub export fn mlxtf_generate_with_images(
     const max_toks: u32 = @intCast(@min(@as(usize, opts.max_tokens), @as(usize, e.model.max_context) - prompt_ids.len));
 
     const stop_eos = (opts.stop_on_eos != 0);
-    const has_penalties = (opts.repetition_penalty != 1.0 and opts.repetition_penalty > 0.0) or
-        opts.frequency_penalty != 0.0 or opts.presence_penalty != 0.0;
+    const has_penalties = safety.hasActivePenalties(opts.repetition_penalty, opts.frequency_penalty, opts.presence_penalty);
     const need_logits = (opts.temperature > 1e-6) or has_penalties;
 
     const sp = samp_mod.SamplingParams{
@@ -69,7 +74,7 @@ pub export fn mlxtf_generate_with_images(
         .top_k = opts.top_k,
         .min_p = opts.min_p,
         .seed = opts.seed,
-        .repetition_penalty = if (opts.repetition_penalty > 0.0) opts.repetition_penalty else 1.0,
+        .repetition_penalty = safety.sanitizeRepetitionPenalty(opts.repetition_penalty),
         .frequency_penalty = opts.frequency_penalty,
         .presence_penalty = opts.presence_penalty,
     };
@@ -86,7 +91,7 @@ pub export fn mlxtf_generate_with_images(
     if (!e.ctx.canReset()) return -4;
     e.model.reset();
     const tp0 = nowMs();
-    var next_tok = e.model.prefillWithEmbeddings(prompt_ids, vis_embs.items, ve.c.image_token_id, 128) catch return -4;
+    var next_tok = e.model.prefillWithEmbeddings(prompt_ids, batch.embs.items, ve.c.image_token_id, 128) catch return -4;
     const prefill_ms = nowMs() - tp0;
     if (need_logits) {
         next_tok = e.model.sampleRowWithPenalties(0, sp, &rng, if (has_penalties) &counts else null) catch return -4;
@@ -177,8 +182,7 @@ pub export fn mlxtf_generate(
     var stats = spec_mod.SpecStats{};
     var prefill_ms: f64 = 0;
     const stop_eos = (opts.stop_on_eos != 0);
-    const has_penalties = (opts.repetition_penalty != 1.0 and opts.repetition_penalty > 0.0) or
-        opts.frequency_penalty != 0.0 or opts.presence_penalty != 0.0;
+    const has_penalties = safety.hasActivePenalties(opts.repetition_penalty, opts.frequency_penalty, opts.presence_penalty);
 
     if (!e.ctx.canReset()) return -4;
     if (opts.temperature <= 1e-6 and !has_penalties) {
@@ -227,7 +231,7 @@ pub export fn mlxtf_generate(
             .top_k = opts.top_k,
             .min_p = opts.min_p,
             .seed = opts.seed,
-            .repetition_penalty = if (opts.repetition_penalty > 0.0) opts.repetition_penalty else 1.0,
+            .repetition_penalty = safety.sanitizeRepetitionPenalty(opts.repetition_penalty),
             .frequency_penalty = opts.frequency_penalty,
             .presence_penalty = opts.presence_penalty,
         };

@@ -11,8 +11,8 @@ const fuse = @import("contract_fitq_fuse.zig");
 const experts = @import("contract_fitq_moe.zig");
 const fq = cuda.fitq;
 
-/// dec: 1..16-row decode; rot: producer; dec4: split-trellis _4v/_8v; once: 33..64-row _8p; pre8/pre1c: 66 KiB prefill.
-pub const Kind = enum { dec, rot, dec4, once, pre8, pre1c };
+/// dec: 1..16-row; rot: producer; dec4: _4v/_8v; wn: 1..8-row warp-N; once: _8p; pre8/pre1c: 66 KiB prefill.
+pub const Kind = enum { dec, rot, dec4, wn, once, pre8, pre1c };
 /// Planted faults: block skipped, sums left, NaN amax finite, half block, late phases, row value sum off by one.
 pub const Fault = enum { none, tail, stale, finite, half, phase, vsum };
 /// `narrow`: narrow driver (fitq_narrow.cuh); `spread`: producer with spread scratch (fitq_plan.rotSpread).
@@ -31,7 +31,14 @@ pub const entries = [_]Entry{
     .{ .kind = .dec, .fault = .finite }, .{ .kind = .dec4, .code = .t3p5 },
     .{ .kind = .dec4, .code = .t4 },     .{ .kind = .dec4, .code = .t5 },
     .{ .kind = .dec4, .code = .t6 },     .{ .kind = .dec4, .code = .t4, .fault = .vsum },
-} ++ narrow_entries ++ once_entries ++ pre8_entries ++ pre1c_entries;
+} ++ wn_entries ++ narrow_entries ++ once_entries ++ pre8_entries ++ pre1c_entries;
+
+/// Warp-partitioned-N 1..8-row decode (fitq_dec_wn.cuh) for t4/t5/t6, each with a planted late-phase control.
+const wn_entries = [_]Entry{
+    .{ .kind = .wn, .code = .t4 }, .{ .kind = .wn, .code = .t4, .fault = .phase },
+    .{ .kind = .wn, .code = .t5 }, .{ .kind = .wn, .code = .t5, .fault = .phase },
+    .{ .kind = .wn, .code = .t6 }, .{ .kind = .wn, .code = .t6, .fault = .phase },
+};
 
 /// Narrow driver across all 8 FITQ codes, plus one stale split-K control.
 const narrow_entries = blk: {
@@ -71,6 +78,7 @@ fn noDepth(_: c.Shape) usize {
 
 const dec_served = [_]c.Shape{ .{ .rows = 1, .n = 2048, .k = 2048 }, .{ .rows = 16, .n = 6144, .k = 2048 }, .{ .rows = 8, .n = 2048, .k = 6144 }, .{ .rows = 8, .n = 7168, .k = 7168 }, .{ .rows = 16, .n = 7168, .k = 7168 } };
 const dec4_served = [_]c.Shape{ .{ .rows = 4, .n = 2048, .k = 2048 }, .{ .rows = 4, .n = 6144, .k = 2048 }, .{ .rows = 8, .n = 2048, .k = 6144 }, .{ .rows = 3, .n = 512, .k = 2048 } };
+const wn_served = [_]c.Shape{ .{ .rows = 1, .n = 2048, .k = 2048 }, .{ .rows = 8, .n = 6144, .k = 2048 }, .{ .rows = 4, .n = 2048, .k = 6144 }, .{ .rows = 8, .n = 7168, .k = 7168 }, .{ .rows = 3, .n = 512, .k = 2048 } };
 const once_served = [_]c.Shape{ .{ .rows = 64, .n = 2048, .k = 2560 }, .{ .rows = 40, .n = 1024, .k = 4096 }, .{ .rows = 48, .n = 640, .k = 2560 }, .{ .rows = 33, .n = 2048, .k = 512 } };
 const pre8_served = [_]c.Shape{ .{ .rows = 128, .n = 2048, .k = 2048 }, .{ .rows = 192, .n = 2304, .k = 1152 }, .{ .rows = 65, .n = 640, .k = 192 }, .{ .rows = 257, .n = 2304, .k = 2304 } };
 const pre1c_served = [_]c.Shape{ .{ .rows = 128, .n = 1024, .k = 64 }, .{ .rows = 192, .n = 1024, .k = 128 }, .{ .rows = 65, .n = 640, .k = 192 }, .{ .rows = 257, .n = 2304, .k = 2304 } };
@@ -94,20 +102,36 @@ pub fn spec(e: Entry) c.Spec {
             .stale => if (e.narrow) "control: FITQ narrow decode sums left in the split-K scratch" else if (e.kind == .once) "control: FITQ once-read decode sums left in the split-K scratch" else "control: FITQ decode sums left in the split-K scratch",
             .finite => "control: FITQ decode with a non-finite absmax made finite",
             .phase => switch (e.code) {
-                inline else => |code| "control: FITQ " ++ @tagName(code) ++ " decode rows against its phases one step late",
+                inline else => |code| if (e.kind == .wn)
+                    "control: FITQ " ++ @tagName(code) ++ " wn decode rows against its phases one step late"
+                else
+                    "control: FITQ " ++ @tagName(code) ++ " decode rows against its phases one step late",
             },
             .vsum => switch (e.code) {
                 inline else => |code| "control: FITQ " ++ @tagName(code) ++ " 4-row decode with one row value sum off by one",
             },
             else => switch (e.code) {
-                inline else => |code| if (e.kind == .pre1c) "cuda fitq_pre tf_fitq_pre1c_" ++ @tagName(code) else if (e.kind == .pre8) "cuda fitq_pre tf_fitq_pre8_" ++ @tagName(code) else if (e.kind == .dec4) "cuda fitq_dec tf_fitq_dec_" ++ @tagName(code) ++ "_4v" else if (e.kind == .once) "cuda fitq_dec tf_fitq_dec_" ++ @tagName(code) ++ "_8p" else if (e.narrow) "cuda fitq_dec tf_fitq_dec_narrow_" ++ @tagName(code) else "cuda fitq_dec tf_fitq_dec_" ++ @tagName(code),
+                inline else => |code| if (e.kind == .pre1c)
+                    "cuda fitq_pre tf_fitq_pre1c_" ++ @tagName(code)
+                else if (e.kind == .pre8)
+                    "cuda fitq_pre tf_fitq_pre8_" ++ @tagName(code)
+                else if (e.kind == .dec4)
+                    "cuda fitq_dec tf_fitq_dec_" ++ @tagName(code) ++ "_4v"
+                else if (e.kind == .wn)
+                    "cuda fitq_dec tf_fitq_dec_narrow_wn_" ++ @tagName(code) ++ "_1"
+                else if (e.kind == .once)
+                    "cuda fitq_dec tf_fitq_dec_" ++ @tagName(code) ++ "_8p"
+                else if (e.narrow)
+                    "cuda fitq_dec tf_fitq_dec_narrow_" ++ @tagName(code)
+                else
+                    "cuda fitq_dec tf_fitq_dec_" ++ @tagName(code),
             },
         },
         .accum = .none,
         .depth = noDepth,
         .out = .bf16,
         .tiles = .{ .{ .size = 8 }, .{ .size = 128, .step = 16, .min = 16 }, .{ .size = 64, .step = 16, .min = 16 } },
-        .served = if (e.kind == .pre1c) &pre1c_served else if (e.kind == .pre8) &pre8_served else if (e.kind == .dec4) &dec4_served else if (e.kind == .once) &once_served else &dec_served,
+        .served = if (e.kind == .pre1c) &pre1c_served else if (e.kind == .pre8) &pre8_served else if (e.kind == .dec4) &dec4_served else if (e.kind == .wn) &wn_served else if (e.kind == .once) &once_served else &dec_served,
         .sums = .{ .f16 = 0, .bf16 = 0, .why = "int32 sums of int8 activations and u8 codes: exact in any order and split" },
     };
 }
@@ -177,7 +201,7 @@ pub const Case = struct {
         if (self.entry.kind == .rot) return self.prepareRot(s, fill, seed);
         const most: usize = if (self.entry.kind == .pre8 or self.entry.kind == .pre1c) 512 else if (self.entry.kind == .once) fq.verify_rows else fq.decode_rows;
         if (s.rows > most or s.k % 16 != 0 or s.k > fq.host.max_k) return false;
-        if (self.entry.kind == .dec4 and s.rows > 8) return false;
+        if ((self.entry.kind == .dec4 or self.entry.kind == .wn) and s.rows > 8) return false;
         return self.prepareDec(s, fill, seed);
     }
 
@@ -237,8 +261,17 @@ pub const Case = struct {
         var alt_rows = x;
         alt_rows.amax = try self.rig.input(std.mem.sliceAsBytes(finite));
         const nb = fq.host.rows128(n) / 128;
-        const acc_bytes = if (self.entry.narrow) fq.narrowAccBytes(n, fq.host.narrowSplitsMost((k + 63) / 64, nb, self.k.sms)) else fq.accBytes(n);
-        const acc = if (self.entry.narrow and self.entry.fault != .stale) try self.rig.scratch(acc_bytes) else try self.rig.input(try zeros(a, acc_bytes));
+        const wn_f = if (self.entry.kind == .wn) fq.host.wnSplits((k + 63) / 64, nb, self.k.sms) else 1;
+        const acc_bytes = if (self.entry.kind == .wn)
+            fq.narrowAccBytes(n, wn_f)
+        else if (self.entry.narrow)
+            fq.narrowAccBytes(n, fq.host.narrowSplitsMost((k + 63) / 64, nb, self.k.sms))
+        else
+            fq.accBytes(n);
+        const acc = if ((self.entry.narrow or self.entry.kind == .wn) and self.entry.fault != .stale)
+            try self.rig.scratch(acc_bytes)
+        else
+            try self.rig.input(try zeros(a, acc_bytes));
         const out: fq.Out = .{ .y = try self.rig.output(s.rows * s.n * 2), .ldo = n, .acc = acc, .cnt = try self.rig.input(try zeros(a, fq.countBytes(n))) };
         const m: fq.Matrix = .{
             .code = self.code,
@@ -254,7 +287,12 @@ pub const Case = struct {
         var t = [_]fq.Seg{try fq.segment(m, x, out)};
         t[0].g = self.g;
         const force: u32 = if (self.entry.fault == .stale) 4 else 0;
-        if (self.entry.narrow) _ = self.k.planNarrow(&t, self.code) else _ = fq.plan(&t, self.k.sms, force);
+        if (self.entry.kind == .wn)
+            _ = fq.host.planWn(&t, wn_f)
+        else if (self.entry.narrow)
+            _ = self.k.planNarrow(&t, self.code)
+        else
+            _ = fq.plan(&t, self.k.sms, force);
         var alt = t;
         alt[0].xamax = alt_rows.amax;
         if (self.entry.fault == .tail) {
@@ -343,6 +381,7 @@ pub const Case = struct {
             .tail, .finite => try self.k.decode(self.rig.s, self.code, &self.alt, rows),
             else => switch (self.entry.kind) {
                 .dec4 => try self.k.decode4(self.rig.s, self.code, &self.seg, rows, &self.vs),
+                .wn => try self.k.decodeNarrowWn(self.rig.s, self.code, &self.seg, rows),
                 .once => try self.k.decodeRoute(self.rig.s, self.code, &self.seg, rows, .once, false),
                 else => try self.k.decode(self.rig.s, self.code, &self.seg, rows),
             },
@@ -429,10 +468,13 @@ pub const Case = struct {
     }
 };
 
-test "FITQ contract: all 8 codes, dec4, narrow, once, pre8, pre1c, producer and controls" {
+test "FITQ contract: all 8 codes, dec4, wn, narrow, once, pre8, pre1c, producer and controls" {
     var controls: usize = 0;
     for (entries) |e| controls += @intFromBool(e.fault != .none);
-    try std.testing.expectEqual(@as(usize, 16), controls);
+    try std.testing.expectEqual(@as(usize, 19), controls);
+    try std.testing.expectEqualStrings("cuda fitq_dec tf_fitq_dec_narrow_wn_t4_1", spec(.{ .kind = .wn, .code = .t4 }).name);
+    try std.testing.expectEqualStrings("cuda fitq_dec tf_fitq_dec_narrow_wn_t5_1", spec(.{ .kind = .wn, .code = .t5 }).name);
+    try std.testing.expectEqualStrings("cuda fitq_dec tf_fitq_dec_narrow_wn_t6_1", spec(.{ .kind = .wn, .code = .t6 }).name);
     try std.testing.expectEqualStrings("cuda fitq_pre tf_fitq_pre1c_t4", spec(.{ .kind = .pre1c, .code = .t4 }).name);
     try std.testing.expectEqualStrings("cuda fitq_pre tf_fitq_pre8_t4", spec(.{ .kind = .pre8, .code = .t4 }).name);
     try std.testing.expectEqualStrings("cuda fitq_dec tf_fitq_dec_t4_8p", spec(.{ .kind = .once, .code = .t4 }).name);

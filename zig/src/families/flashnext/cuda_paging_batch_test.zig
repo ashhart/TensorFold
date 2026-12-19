@@ -41,6 +41,10 @@ pub fn NS(comptime _: flashnext_geom.Shape) type {
                 launches += 1;
                 return cuda.abi.success;
             }
+            fn notCapturing(_: cuda.abi.Stream, out: *cuda.abi.CaptureStatus) callconv(.c) cuda.abi.Result {
+                out.* = .none;
+                return cuda.abi.success;
+            }
         };
         const Fake = struct {
             pub fn readoutTilesOwned(_: @This()) bool {
@@ -97,6 +101,7 @@ pub fn NS(comptime _: flashnext_geom.Shape) type {
             const Layer = @typeInfo(LayerPtr).pointer.child;
             var driver: cuda.Driver = undefined;
             driver.api.cuLaunchKernel = C.launch;
+            driver.api.cuStreamIsCapturing = C.notCapturing;
             var k: B.Kernels = undefined;
             k.pdl = false;
             k.tiles.fact = fun(&driver, 1);

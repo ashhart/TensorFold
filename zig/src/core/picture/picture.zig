@@ -1,10 +1,13 @@
-//! Pictures as 0.6.6's images.py loaded them: PNG, JPEG or WebP bytes to RGB, EXIF-oriented, alpha over white.
+//! PNG, JPEG, WebP, GIF, BMP or TIFF bytes to RGB, EXIF-oriented, alpha over white (as images.py loaded them).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 pub const png = @import("png.zig");
 pub const jpeg = @import("jpeg.zig");
 pub const webp = @import("webp.zig");
+pub const gif = @import("gif.zig");
+pub const bmp = @import("bmp.zig");
+pub const tiff = @import("tiff.zig");
 pub const runtime = @import("runtime.zig");
 pub const resample = @import("resample.zig");
 pub const tags = @import("tags.zig");
@@ -61,13 +64,16 @@ pub const Rgb = struct {
     }
 };
 
-pub const Format = enum { png, jpeg, webp, unknown };
+pub const Format = enum { png, jpeg, webp, gif, bmp, tiff, unknown };
 
-/// The format Pillow would open the bytes as (0.6.6 opened PNG, JPEG and WebP).
+/// The format Pillow opens (0.6.6 opened PNG, JPEG and WebP; native also opens GIF, BMP and TIFF).
 pub fn sniff(bytes: []const u8) Format {
     if (std.mem.startsWith(u8, bytes, png.signature)) return .png;
     if (std.mem.startsWith(u8, bytes, "\xff\xd8\xff")) return .jpeg;
     if (bytes.len >= 12 and std.mem.startsWith(u8, bytes, "RIFF") and std.mem.eql(u8, bytes[8..12], "WEBP")) return .webp;
+    if (std.mem.startsWith(u8, bytes, "GIF87a") or std.mem.startsWith(u8, bytes, "GIF89a")) return .gif;
+    if (std.mem.startsWith(u8, bytes, "BM")) return .bmp;
+    if (std.mem.startsWith(u8, bytes, "II\x2a\x00") or std.mem.startsWith(u8, bytes, "MM\x00\x2a")) return .tiff;
     return .unknown;
 }
 
@@ -133,7 +139,7 @@ pub fn effectiveLimitsWithDefaults(defaults: Limits) Limits {
     return defaults;
 }
 
-/// PNG, JPEG or WebP bytes as 0.6.6 loaded them: decoded, ImageOps.exif_transpose, then any alpha pasted over white.
+/// PNG, JPEG, WebP, GIF, BMP or TIFF bytes to RGB: decoded, ImageOps.exif_transpose, alpha pasted over white.
 pub fn decode(io: std.Io, a: Allocator, bytes: []const u8) Error!Rgb {
     return decodeWithLimits(io, a, bytes, effectiveLimits());
 }
@@ -143,6 +149,9 @@ pub fn decodeWithLimits(io: std.Io, a: Allocator, bytes: []const u8, limits: Lim
         .png => try png.decodeWithLimits(a, bytes, limits),
         .jpeg => try jpeg.decodeWithLimits(io, a, bytes, limits),
         .webp => try webp.decodeWithLimits(io, a, bytes, limits),
+        .gif => try gif.decodeWithLimits(a, bytes, limits),
+        .bmp => try bmp.decodeWithLimits(a, bytes, limits),
+        .tiff => try tiff.decodeWithLimits(a, bytes, limits),
         .unknown => return error.Invalid,
     };
     defer a.free(s.data);
@@ -160,7 +169,7 @@ pub fn problem(err: Error) []const u8 {
         error.NoWebpLibrary => webp.missing,
         error.WebpLibraryVersion => webp.wrong_version,
         error.OutOfMemory => "out of memory decoding the image",
-        error.Invalid => "image bytes are invalid or unsupported; use JPEG, PNG or WebP",
+        error.Invalid => "image bytes are invalid or unsupported; use JPEG, PNG, WebP, GIF, BMP or TIFF",
     };
 }
 
@@ -226,6 +235,9 @@ test {
     _ = png;
     _ = jpeg;
     _ = webp;
+    _ = gif;
+    _ = bmp;
+    _ = tiff;
     _ = resample;
     _ = tags;
     _ = identity;

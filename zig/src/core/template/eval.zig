@@ -28,13 +28,14 @@ pub const Ctx = struct {
     depth: usize = 0,
     limits: Limits = .{},
     steps: u64 = 0,
+    virtual_list_bytes: usize = 0,
     /// The stack where the render began; frames differ too much in size for a count of levels to bound it.
     base: usize = 0,
     /// Where each request message's own output began (template.zig `renderMarked`); null: not recorded.
     marks: ?*Marks = null,
 
     /// One more statement list or loop-filter test: a step of the render, taken only while the stack has room.
-    fn enter(c: *Ctx) Error!void {
+    pub fn enter(c: *Ctx) Error!void {
         c.steps += 1;
         if (c.steps > c.limits.steps) return c.rt.fail("the chat template ran more than {d} steps", .{c.limits.steps});
         if (c.base == 0) c.base = @frameAddress();
@@ -425,14 +426,24 @@ fn binop(c: *Ctx, op: ast.BinOp, l: Value, r: Value) Error!Value {
         out.safe = safe;
         return .{ .str = out };
     }
-    if (op == .add and l == .list and r == .list and l.list.seq == r.list.seq and (l.list.seq == .list or l.list.seq == .tuple))
+    if (op == .add and l == .list and r == .list and l.list.seq == r.list.seq and (l.list.seq == .list or l.list.seq == .tuple)) {
+        const size = std.math.add(usize, l.list.count(), r.list.count()) catch return rt.fail("the chat template needs more than {d} MiB to render this request", .{c.limits.bytes >> 20});
+        const total_bytes = std.math.mul(usize, size, @sizeOf(Value)) catch std.math.maxInt(usize);
+        const added_bytes = std.math.mul(usize, @min(l.list.count(), r.list.count()), @sizeOf(Value)) catch std.math.maxInt(usize);
+        const next_virtual = std.math.add(usize, c.virtual_list_bytes, added_bytes) catch std.math.maxInt(usize);
+        if (size > std.math.maxInt(i64) or total_bytes > c.limits.bytes or next_virtual > c.limits.bytes)
+            return rt.fail("the chat template needs more than {d} MiB to render this request", .{c.limits.bytes >> 20});
+        c.virtual_list_bytes = next_virtual;
         return .{ .list = try l.list.concat(rt.a, r.list) };
+    }
     if (op == .mul and (l == .str or l == .list or r == .str or r == .list) and (isNum(l) or isNum(r)) and l != .float and r != .float) {
         const seq = if (isNum(l)) r else l;
         // an empty sequence stays empty at any count, and the loops below would still count it out
-        const empty = if (seq == .str) seq.str.s.len == 0 else seq.list.items.len == 0;
+        const empty = if (seq == .str) seq.str.s.len == 0 else seq.list.count() == 0;
         const n = if (empty) 0 else @max(0, intOf(if (isNum(l)) l else r));
         if (seq == .str) {
+            const total = std.math.mul(usize, seq.str.s.len, @intCast(n)) catch std.math.maxInt(usize);
+            if (total > c.limits.bytes) return rt.fail("the chat template needs more than {d} MiB to render this request", .{c.limits.bytes >> 20});
             var out: v.Buffer = .{};
             for (0..@intCast(n)) |_| try out.append(rt.a, seq.str);
             var text = out.str();
@@ -440,6 +451,9 @@ fn binop(c: *Ctx, op: ast.BinOp, l: Value, r: Value) Error!Value {
             return .{ .str = text };
         }
         if (seq.list.seq == .list or seq.list.seq == .tuple) {
+            const count = std.math.mul(usize, seq.list.count(), @intCast(n)) catch std.math.maxInt(usize);
+            const total = std.math.mul(usize, count, @sizeOf(Value)) catch std.math.maxInt(usize);
+            if (count > std.math.maxInt(i64) or total > c.limits.bytes) return rt.fail("the chat template needs more than {d} MiB to render this request", .{c.limits.bytes >> 20});
             var out: std.ArrayList(Value) = .empty;
             for (0..@intCast(n)) |_| try out.appendSlice(rt.a, try seq.list.values(rt.a));
             return rt.list(out.items, seq.list.seq);

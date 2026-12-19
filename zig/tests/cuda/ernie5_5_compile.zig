@@ -12,6 +12,7 @@ export fn ernieChecks(gpu: *const check.Gpu, path: [*:0]const u8, tokens: usize,
         @import("ernie5_5_upload.zig"),
         @import("contract_ernie5_5_index.zig"),
     }) |m| m.run(gpu.*) catch return 1;
+    @import("ernie5_5_dspark.zig").run(gpu.*, null) catch return 1;
     @import("ernie5_5_long.zig").run(gpu.*, std.mem.span(path), tokens) catch return 1;
     @import("ernie5_5_tp.zig").run(gpu.*, std.mem.span(path), rank, world) catch return 1;
     return 0;

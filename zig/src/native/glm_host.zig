@@ -191,6 +191,7 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: 
         h.slots.expire = .{ .ctx = h, .f = expireSnap }; // invalidate now, reclaim after restore borrowers release
         h.slots.borrowed = .{ .ctx = h, .f = borrowedState }; // an outstanding lookup spares its state's rows
     }
+    @import("planned_warm.zig").enable(&h.host);
     errdefer if (h.cache) |*store| store.deinit();
     if (learn) |l| if (l.conversations) {
         if (eng.ep != null) return error.LearnConversationsOnPair;

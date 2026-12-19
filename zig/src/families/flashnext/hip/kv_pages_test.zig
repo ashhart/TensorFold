@@ -12,9 +12,16 @@ const Record = struct {
     next: u64 = 1 << 40,
     quiesced: usize = 0,
     flushed: usize = 0,
-    /// The next clear fails once; the next `flush_fails` flushes report the device not yet flushed.
+    /// Next clear fails once; `fail_clear_at` fails 1-based clear; `flush_fails` fails that many flushes.
     fail_clear: bool = false,
+    fail_clear_at: usize = 0,
+    clears: usize = 0,
     flush_fails: usize = 0,
+    trace: std.ArrayList(u8) = .empty,
+
+    fn log(r: *Record, tag: u8) void {
+        r.trace.append(std.testing.allocator, tag) catch @panic("record trace oom");
+    }
 
     fn of(ctx: *anyopaque) *Record {
         return @ptrCast(@alignCast(ctx));
@@ -27,20 +34,32 @@ const Record = struct {
     fn free(_: *anyopaque, _: u64, _: usize) anyerror!void {}
     fn map(ctx: *anyopaque, at: u64, id: u32) anyerror!void {
         const r = of(ctx);
+        r.log('M');
         if (r.mapped.contains(at)) return error.MappedTwice;
         try r.mapped.put(std.testing.allocator, at, id);
     }
     fn clear(ctx: *anyopaque, _: u64) anyerror!void {
         const r = of(ctx);
-        if (!r.fail_clear) return;
-        r.fail_clear = false;
-        return error.ClearFailed;
+        r.clears += 1;
+        r.log('C');
+        if (r.fail_clear) {
+            r.fail_clear = false;
+            return error.ClearFailed;
+        }
+        if (r.fail_clear_at != 0 and r.clears == r.fail_clear_at) {
+            r.fail_clear_at = 0;
+            return error.ClearFailed;
+        }
     }
     fn unmap(ctx: *anyopaque, at: u64) anyerror!void {
-        if (!of(ctx).mapped.remove(at)) @panic("unmapped a page never mapped");
+        const r = of(ctx);
+        r.log('U');
+        if (!r.mapped.remove(at)) @panic("unmapped a page never mapped");
     }
     fn quiesce(ctx: *anyopaque) anyerror!void {
-        of(ctx).quiesced += 1;
+        const r = of(ctx);
+        r.quiesced += 1;
+        r.log('Q');
     }
     fn flush(ctx: *anyopaque) bool {
         const r = of(ctx);
@@ -78,7 +97,10 @@ fn testLayout() cache.Layout {
 test "a slot maps its fixed runs at once and a growing run's pages as positions reach them" {
     const l = testLayout();
     var rec: Record = .{};
-    defer rec.mapped.deinit(std.testing.allocator);
+    defer {
+        rec.mapped.deinit(std.testing.allocator);
+        rec.trace.deinit(std.testing.allocator);
+    }
     const s = try Shared.init(std.testing.allocator, 128, 64, rec.mapper());
     defer s.deinit();
     const slot = try Slot.init(s, l);
@@ -106,7 +128,10 @@ test "a slot maps its fixed runs at once and a growing run's pages as positions 
 test "a stream waits (LaneMemory) for the pages its reply needs until another stream's go back" {
     const l = testLayout();
     var rec: Record = .{};
-    defer rec.mapped.deinit(std.testing.allocator);
+    defer {
+        rec.mapped.deinit(std.testing.allocator);
+        rec.trace.deinit(std.testing.allocator);
+    }
     const fixed = pagesFor(l, 0, 64);
     const full = pagesFor(l, l.cap, 64) - fixed;
     const s = try Shared.init(std.testing.allocator, 2 * fixed + full + full / 2, 64, rec.mapper());
@@ -144,7 +169,10 @@ fn owned(slot: *const Slot, rec: *const Record) !void {
 test "a page whose clear fails is unmapped before the error and maps again only after a flush" {
     const l = testLayout();
     var rec: Record = .{};
-    defer rec.mapped.deinit(std.testing.allocator);
+    defer {
+        rec.mapped.deinit(std.testing.allocator);
+        rec.trace.deinit(std.testing.allocator);
+    }
     const s = try Shared.init(std.testing.allocator, 128, 64, rec.mapper());
     defer s.deinit();
     const slot = try Slot.init(s, l);
@@ -168,7 +196,10 @@ test "a page whose clear fails is unmapped before the error and maps again only 
 test "after a failed flush no page maps anywhere until a flush succeeds" {
     const l = testLayout();
     var rec: Record = .{};
-    defer rec.mapped.deinit(std.testing.allocator);
+    defer {
+        rec.mapped.deinit(std.testing.allocator);
+        rec.trace.deinit(std.testing.allocator);
+    }
     const s = try Shared.init(std.testing.allocator, 128, 64, rec.mapper());
     defer s.deinit();
     const slot = try Slot.init(s, l);
@@ -218,4 +249,78 @@ test "the served layout: 10 sparse layers' 262208 positions on 2 MiB pages" {
     const short = pagesFor(l, 4096, page) - pagesFor(l, 0, page);
     try std.testing.expect(short >= 10 * 6 and short <= 10 * 11);
     try std.testing.expect(pagesFor(l, 0, page) * page < 96 << 20);
+}
+
+test "a slot maps its fixed runs and quiesces around page-table updates before any async clear" {
+    const l = testLayout();
+    var rec: Record = .{};
+    defer {
+        rec.mapped.deinit(std.testing.allocator);
+        rec.trace.deinit(std.testing.allocator);
+    }
+    const s = try Shared.init(std.testing.allocator, 128, 64, rec.mapper());
+    defer s.deinit();
+    const slot = try Slot.init(s, l);
+    defer slot.deinit();
+    try slot.admit(l.cap, 16);
+    try slot.cover(100);
+    slot.release();
+    try slot.admit(l.cap, 100);
+    slot.release();
+    // Every map batch must begin on a quiesced device and finish every map before issuing clears.
+    var clears_in_flight = false;
+    var maps_open = false;
+    var quiesced = false;
+    for (rec.trace.items) |ev| switch (ev) {
+        'Q' => {
+            clears_in_flight = false;
+            maps_open = false;
+            quiesced = true;
+        },
+        'M' => {
+            try std.testing.expect(!clears_in_flight);
+            try std.testing.expect(quiesced or maps_open);
+            maps_open = true;
+            quiesced = false;
+        },
+        'C' => {
+            try std.testing.expect(!maps_open);
+            clears_in_flight = true;
+            quiesced = false;
+        },
+        'U' => {
+            try std.testing.expect(!clears_in_flight);
+            quiesced = false;
+        },
+        else => unreachable,
+    };
+}
+
+test "a page whose clear fails mid-batch retains cleared pages and unmaps remaining un-cleared pages" {
+    const l = testLayout();
+    var rec: Record = .{};
+    defer {
+        rec.mapped.deinit(std.testing.allocator);
+        rec.trace.deinit(std.testing.allocator);
+    }
+    const s = try Shared.init(std.testing.allocator, 128, 64, rec.mapper());
+    defer s.deinit();
+    const slot = try Slot.init(s, l);
+    try slot.admit(l.cap, 16);
+    const before = rec.mapped.count();
+    rec.fail_clear_at = rec.clears + 3;
+    try std.testing.expectError(error.ClearFailed, slot.cover(100));
+    try owned(slot, &rec);
+    try std.testing.expectEqual(before + 2, rec.mapped.count());
+    try std.testing.expect(s.pending and slot.covered < 100);
+    const flushed = rec.flushed;
+    try slot.cover(100);
+    try std.testing.expectEqual(flushed + 1, rec.flushed);
+    try owned(slot, &rec);
+    try std.testing.expect(!s.pending and slot.covered >= 100);
+    slot.release();
+    try std.testing.expectEqual(s.pool.total() - pagesFor(l, 0, 64), s.pool.available());
+    slot.deinit();
+    try std.testing.expectEqual(@as(usize, 0), rec.mapped.count());
+    try std.testing.expect(s.pool.idle());
 }

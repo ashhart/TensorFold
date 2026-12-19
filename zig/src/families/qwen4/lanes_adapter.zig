@@ -8,6 +8,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
     return struct {
         const Self = @This();
         pub const Stream = L.Stream;
+        pub const Features = be.Features;
         pub const Snap = @import("snapshot.zig").Snapshot(B);
         pub const VisionHook = struct {
             ctx: *anyopaque,
@@ -28,6 +29,8 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         lanes: []Lane,
         next_handle: u64 = 1,
         key: [32]u8,
+        aggregate_prefill: bool = false,
+        aggregate_table: be.Backend.VTable = undefined,
         mtp: ?MtpHooks = null,
         tap_reach: usize = 0,
         tap_readout: bool = false,
@@ -35,13 +38,14 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         pens: L.penalty_rows.Entries = .{},
         coupled_pens: coupled.StagedPenalties = .{},
         pub fn init(a: std.mem.Allocator, e: *E, d: *D) !Self {
+            const aggregate = if (E.Gpu.kind == .cuda) try @import("sys").environment.read(bool, "TF_QWEN4_AGG_PREFILL", false) else false;
             const lanes = try a.alloc(Lane, e.o.streams);
             @memset(lanes, .{});
             const identity = if (@hasField(E, "expert_identity")) e.expert_identity else null;
             var h = modelKeyHash(e.config_text, identity);
             if (@hasDecl(E, "loopModeKey")) e.loopModeKey(&h);
             if (@hasField(E, "hc_cascade")) if (e.hc_cascade) |*rt| @import("hc_cascade_forward.zig").modeKey(rt, &h);
-            return .{ .a = a, .e = e, .d = d, .lanes = lanes, .key = h.finalResult() };
+            return .{ .a = a, .e = e, .d = d, .lanes = lanes, .key = h.finalResult(), .aggregate_prefill = aggregate };
         }
         pub fn deinitDrained(l: *Self) void {
             l.coupled_pens.deinit(l.a);
@@ -56,7 +60,15 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             return .{ .exact_width = @intCast(l.e.o.window), .hidden_rows = true, .batch_rows = @intCast(l.e.plan.rows), .max_streams = @intCast(l.lanes.len), .streams_exact = l.lanes.len > 1, .copy_drafts = true };
         }
         pub fn backend(l: *Self) be.Backend {
-            return .{ .ptr = l, .penalties = @hasDecl(D, "penalize"), .vtable = &.{ .prefill = prefill, .prefill_step = step, .cancel_prefill = cancelPrefill, .first = first, .first_masked = firstMasked, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .release = release, .reports_fill = true, .prepare_features = prepareFeatures, .features = features } };
+            const plain: *const be.Backend.VTable = &.{ .prefill = prefill, .prefill_step = step, .cancel_prefill = cancelPrefill, .first = first, .first_masked = firstMasked, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .release = release, .reports_fill = true, .prepare_features = prepareFeatures, .features = features };
+            const agg = @import("aggregate_prefill.zig");
+            if (!agg.enabled(l)) return .{ .ptr = l, .penalties = @hasDecl(D, "penalize"), .vtable = plain };
+            l.aggregate_table = plain.*;
+            l.aggregate_table.prefill_many = prefillMany;
+            l.aggregate_table.prefill_many_features = prefillManyFeatures;
+            l.aggregate_table.many_rows = agg.manyRows(l);
+            l.aggregate_table.many_streams = agg.manyStreams(l);
+            return .{ .ptr = l, .penalties = @hasDecl(D, "penalize"), .vtable = &l.aggregate_table };
         }
         /// The one tap a drafter may read: the final hyper-connection streams, past the last layer.
         pub fn finalTap(l: *const Self) u32 {
@@ -67,8 +79,9 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             const l = self(p);
             if (@hasDecl(E, "keepFeatureSet") and l.tap_readout) return l.e.keepFeatureSet(taps, true);
             try l.e.keepFeatures(if (taps.len == 1 and taps[0] == l.finalTap()) &.{} else taps);
+            if (l.aggregate_prefill) _ = l.backend();
         }
-        fn kept(l: *const Self, taps: []const u32) bool {
+        pub fn kept(l: *const Self, taps: []const u32) bool {
             if (l.e.tap_count == 0) return taps.len == 1 and taps[0] == l.finalTap();
             return std.mem.eql(u32, taps, l.e.tapLayers());
         }
@@ -147,6 +160,12 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             if (snap.last_valid) try snap.restoreWithLogits(&slot.state, l.key, l.last(lane)) else try snap.restore(&slot.state, l.key);
             try l.e.gpu.submit();
             slot.has_logits = snap.last_valid;
+        }
+        fn prefillMany(p: *anyopaque, streams: []const *L.Stream) !bool {
+            return @import("aggregate_prefill.zig").run(self(p), streams);
+        }
+        fn prefillManyFeatures(p: *anyopaque, streams: []const *L.Stream, taps: []const u32, sink: be.FeatureSink) !bool {
+            return @import("aggregate_prefill.zig").runFeatures(self(p), streams, taps, sink);
         }
         fn prefill(p: *anyopaque, s: *L.Stream) !void {
             while (!try step(p, s, 0)) {}

@@ -88,7 +88,7 @@ pub fn copyOut(sl: *Slots, i: u32, at: u32, ids: *std.ArrayList(u32), gpa: std.m
     try ids.ensureUnusedCapacity(gpa, n); // an id is recorded once its copy is made, so a pair's ranks never disagree
     it = sl.snaps.valueIterator();
     while (it.next()) |snap| if (snap.*.home == i and snap.*.at > at and !snap.*.stale) {
-        if (!g.f(g.ctx, snap.*, snapshot.bytes(&sl.e.c, snap.*.at, false) - snap.*.bytes)) continue;
+        if (!g.f(g.ctx, snap.*, snapshot.bytes(&sl.e.c, snap.*.at, false) - (snap.*.bytes - snap.*.dflashBytes()))) continue;
         try whole(sl, snap.*);
         ids.appendAssumeCapacity(snap.*.id);
     };
@@ -120,7 +120,7 @@ fn whole(sl: *Slots, snap: *snapshot.Snap) !void {
     snap.buf.deinit();
     snap.buf = buf;
     if (snap.follow) |f| f.join(f.ctx, buf);
-    snap.bytes = n;
+    snap.bytes = n + snap.dflashBytes();
     snap.home = null;
     std.log.info("glm: a kept state of {d} tokens copied its prefixes out of slot {d} before the slot wrote below it ({d} MiB more)", .{ snap.at, home, (n - snapshot.bytes(&sl.e.c, snap.at, true)) >> 20 });
 }
@@ -187,6 +187,10 @@ pub fn drop(sl: *Slots, id: u32) void {
 }
 
 pub fn freeSnap(gpa: std.mem.Allocator, snap: *snapshot.Snap) void {
+    if (snap.dflash) |d| {
+        if (snap.follow) |f| f.leave(f.ctx, d.buf);
+        d.buf.deinit();
+    }
     if (snap.follow) |f| f.leave(f.ctx, snap.buf);
     snap.buf.deinit();
     gpa.destroy(snap);

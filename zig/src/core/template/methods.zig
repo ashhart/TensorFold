@@ -165,11 +165,16 @@ fn split(rt: *Rt, source: v.Str, sep_: ?Value, max_: ?Value, from_right: bool) E
             if (i == 0) break;
             const j = i;
             while (i > 0 and !sp.is(cps[i - 1])) i -= 1;
-            try parts.append(rt.a, s[uni.offset(s, i)..uni.offset(s, j)]);
+            const lo = @intFromPtr(cps[i].ptr) - @intFromPtr(s.ptr);
+            const hi = @intFromPtr(cps[j - 1].ptr) - @intFromPtr(s.ptr) + cps[j - 1].len;
+            try parts.append(rt.a, s[lo..hi]);
         }
         if (i > 0) {
             while (i > 0 and sp.is(cps[i - 1])) i -= 1;
-            if (i > 0) try parts.append(rt.a, s[0..uni.offset(s, i)]);
+            if (i > 0) {
+                const hi = @intFromPtr(cps[i - 1].ptr) - @intFromPtr(s.ptr) + cps[i - 1].len;
+                try parts.append(rt.a, s[0..hi]);
+            }
         }
         std.mem.reverse([]const u8, parts.items);
     }

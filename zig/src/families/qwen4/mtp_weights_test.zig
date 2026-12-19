@@ -57,13 +57,21 @@ test "Qwen4 MTP weights: the head's 31 tensors are admitted; a missing or re-enc
 }
 
 test "Qwen4 MTP weights: placement keeps every expert's gate, up and down bytes and the host embedding norm" {
+    try checkPlacement(false);
+}
+
+test "Qwen4 EXL3 MTP weights: the host widens the FP16 hidden norm and applies gamma once" {
+    try checkPlacement(true);
+}
+
+fn checkPlacement(half_hidden: bool) !void {
     var c = try routed();
     defer c.deinit();
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();
-    try @import("reader_fixture.zig").writeMtp(tmp.dir, t.io, arena.allocator(), &c);
+    try @import("reader_fixture.zig").writeMtp(tmp.dir, t.io, arena.allocator(), &c, half_hidden);
     const path = try std.fmt.allocPrint(arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
     const ck = try @import("core").checkpoint.Checkpoint.openModel(a, t.io, path);
     var r: @import("reader.zig").Reader = .{ .a = a, .checkpoint = ck, .header = .empty, .namespace = .causal, .stats = .{} };
@@ -95,5 +103,40 @@ test "Qwen4 MTP weights: placement keeps every expert's gate, up and down bytes 
         const stored: f32 = @bitCast(@as(u32, std.mem.readInt(u16, norm[2 * i ..][0..2], .little)) << 16);
         try t.expectEqual(1 + stored, v);
     }
+    if (half_hidden) {
+        try t.expectEqual(c.wide(), m.hidden_norm_host.len);
+        for (m.hidden_norm_host, 0..) |v, i| try t.expectEqual(@as(f32, if (i % 2 == 0) 0.5 else 1.25), v);
+    }
     try t.expect(m.hidden_norm.centered and m.readout.inject == null and m.layer.attention.inject != null);
+}
+
+test "Qwen4 EXL3 MTP weights: split experts require all three matrices at their stored shapes" {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    var c = try routed();
+    defer c.deinit();
+    var sink: Sink = .{ .a = arena.allocator() };
+    var p: cfg.Problem = .{};
+    const pre = "mtp.layers.0.mlp.experts.";
+    try weights.walkMtp(&c, &sink, &p);
+    try t.expect(sink.map.swapRemove(pre ++ "gate_up_proj"));
+    try t.expect(sink.map.swapRemove(pre ++ "down_proj"));
+    const alloc = arena.allocator();
+    for (0..c.experts) |id| {
+        for ([_][]const u8{ "gate", "up", "down" }, 0..) |proj, i| {
+            const name = try std.fmt.allocPrint(alloc, pre ++ "{d}.{s}_proj.weight", .{ id, proj });
+            const dims: [2]usize = if (i == 2) .{ c.hidden, c.intermediate } else .{ c.intermediate, c.hidden };
+            try sink.map.put(alloc, name, entry(.f16, &dims));
+        }
+    }
+    try t.expect(!weights.mtpSplit(&c, sink.map));
+    c.quant.mode = .exl3;
+    try weights.admitMtp(a, &c, sink.map, &p);
+    const bad = pre ++ "3.down_proj.weight";
+    try t.expect(sink.map.swapRemove(bad));
+    try t.expectError(error.UnsupportedQwen4, weights.admitMtp(a, &c, sink.map, &p));
+    try t.expectEqualStrings(bad, p.name());
+    try sink.map.put(alloc, bad, entry(.f16, &.{ c.hidden, c.intermediate + 1 }));
+    try t.expectError(error.UnsupportedQwen4, weights.admitMtp(a, &c, sink.map, &p));
+    try t.expectEqualStrings(bad, p.name());
 }

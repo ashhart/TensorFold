@@ -4,6 +4,8 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 
 | Name | Scope | Tags |
 | --- | --- | --- |
+| `TF_DSV41_IX_NAX` | release, tool, test | other |
+| `TF_DSV41_LBF11` | release, tool, test | other |
 | `TF_DSV41_ROWS_CAP` | tool, test | other |
 | `TF_DSV41_SAMPLED_CAL` | tool, test | other |
 | `TF_DSV41_SAMPLING` | tool, test | other |
@@ -50,6 +52,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_DSV41_WIN_PROF` | tool, test | logs |
 | `TF_DSV41_X3LD_EPI` | tool, test | other |
 | `TF_EDIT_CACHE` | release, tool, test | other |
+| `TF_ERNIE55_CONFIDENCE` | release, tool, test | other |
 | `TF_ERNIE55_DRAFT_HALVES` | release, tool, test | other |
 | `TF_ERNIE55_HEAD_HALVES` | release, tool, test | other |
 | `TF_ERNIE55_PDL` | release, tool, test | other |
@@ -274,6 +277,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_INKLING2_PREFILL_CHUNKS` | release, tool, test | other |
 | `TF_INKLING2_PROMPT_ROWS` | release, tool, test | other |
 | `TF_INKLING2_RELBIAS` | release, tool, test | other |
+| `TF_INKLING2_SLIDING_V2` | release, tool, test | other |
 | `TF_INKLING2_UNIT_SUMS` | release, tool, test | other |
 | `TF_INK_AUTO_DRAFTER` | release, tool, test | other |
 | `TF_INK_DF2_CHANCES` | release, tool, test | other |
@@ -302,12 +306,14 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_KV_POISON` | release, tool, test | other |
 | `TF_KV_SHARE` | release, tool, test | other |
 | `TF_LANE_TRACE` | release, tool, test | writes |
+| `TF_LBF11` | release, tool, test | other |
 | `TF_LFM3_METAL_WARM_TURNS` | release, tool, test | other |
 | `TF_LFM3_PARALLEL_REPAIR` | release, tool, test | other |
 | `TF_LILICORR_DEVICE` | release, tool, test | other |
 | `TF_LILICORR_DRAFTER` | release, tool, test | loads |
 | `TF_LILICORR_FIXTURE` | release, tool, test | loads |
 | `TF_LING_AVX2` | tool, test | other |
+| `TF_LING_SME2` | tool, test | other |
 | `TF_LOAD_DIRECT` | release, tool, test | other |
 | `TF_LOAD_PREFETCH` | release, tool, test | other |
 | `TF_LOOP_ADAPTER` | release, tool, test | loads |
@@ -330,8 +336,12 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_MTP_PLAIN_GUARD` | release, tool, test | other |
 | `TF_MTP_TREES` | release, tool, test | other |
 | `TF_NCCL_LIB` | release, tool, test | loads |
+| `TF_NEMOCHONK_DFLASH2_LBF11_NAX` | release, tool, test | other |
+| `TF_NEMOCHONK_DFLASH2_SHORTLIST` | release, tool, test | other |
+| `TF_NEMOCHONK_GRAPHS` | test | other |
 | `TF_NEMOCHONK_MTP` | release, tool, test | other |
 | `TF_NEMOCHONK_PRIVATE_EXPERTS` | release, tool, test | other |
+| `TF_NEMOCHONK_SHORTLIST` | test | other |
 | `TF_NEMOTRON_HEAD_FP8` | release, tool, test | other |
 | `TF_NEMOTRON_METAL_KV_PAGES` | release, tool, test | other |
 | `TF_NEMOTRON_RANK` | release, tool, test | other |

@@ -69,7 +69,7 @@ test "the scale rounds each row value once to bf16 after the product, as bf16 ro
     const s = try compile(device, scale);
     const n = 4099;
     const buf: Buf = .{ .b = try r.buffer(n * 2) };
-    const x = std.mem.bytesAsSlice(u16, buf.b.contents()[0 .. n * 2]);
+    const x: []u16 = @alignCast(std.mem.bytesAsSlice(u16, buf.b.contents()[0 .. n * 2]));
     var rng = std.Random.DefaultPrng.init(7);
     for (x) |*v| { // normal bf16 values of both signs whose products stay normal
         const exp: u16 = 32 + rng.random().uintLessThan(u16, 96);

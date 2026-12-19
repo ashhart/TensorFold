@@ -46,7 +46,16 @@ const served = [_]c.Shape{
     .{ .rows = max_lanes, .n = nv * dv, .k = dk },
 };
 
-pub fn spec(kind: Kind) c.Spec {
+pub fn spec(kind: Kind, fault: bool) c.Spec {
+    if (fault) return .{
+        .name = "control: cuda flashnext lanes' DeltaNet front fn_gdn_lanes_front swapped a_log/dt",
+        .accum = .none,
+        .depth = noSums,
+        .out = .raw,
+        .nan = .{ .stated = "control swaps a_log and dt_bias on fn_gdn_lanes_front" },
+        .replaces = "fn_gdn_front or fn_gdn_front_log a lane",
+        .served = &served,
+    };
     return switch (kind) {
         .keep => .{ .name = "cuda flashnext lanes' DeltaNet keep copies fn_gdn_lanes_keep", .accum = .none, .depth = noSums, .out = .raw, .nan = .{ .stated = "each kept lane's rows and conv window bit-equal to their copies; other lanes' none" }, .replaces = "a copy of each lane's rows and conv window", .served = &served },
         .front => .{ .name = "cuda flashnext lanes' DeltaNet front fn_gdn_lanes_front", .accum = .none, .depth = noSums, .out = .raw, .nan = .{ .stated = "every lane's q, k, v and gates (or log slots) bit-equal to its fn_gdn_front or fn_gdn_front_log" }, .replaces = "fn_gdn_front or fn_gdn_front_log a lane", .served = &served },
@@ -71,12 +80,14 @@ pub const Fns = struct {
 pub const Lanes = struct {
     rig: rig_.Rig,
     kind: Kind,
+    fault: bool = false,
     f: *const Fns,
     shape: c.Shape = .{ .rows = 0, .n = 0, .k = 0 },
     cfg: [max_lanes]Cfg = @splat(.{}),
     total_rows: usize = 0,
     /// proj, conv windows, cw, a_log, dt, ctl (keep / front / shift); q, k, v, gb, logs, ctl (chain).
     ins: [6]u64 = @splat(0),
+    dev_lanes: u64 = 0,
     out: u64 = 0,
     len: usize = 0,
     base: u64 = 0,
@@ -93,7 +104,7 @@ pub const Lanes = struct {
     }
 
     pub fn kernel(self: *Lanes) g.Kernel {
-        return .{ .spec = spec(self.kind), .ctx = self, .vt = &vt };
+        return .{ .spec = spec(self.kind, self.fault), .ctx = self, .vt = &vt, .control = if (self.fault) .shapes else null };
     }
 
     const vt = g.hooks(Lanes);
@@ -240,15 +251,17 @@ pub const Lanes = struct {
             },
         }
         self.out = try self.rig.output(self.len);
+        const t = self.table(self.out);
+        self.dev_lanes = try self.rig.input(std.mem.sliceAsBytes(t[0..self.shape.rows]));
         self.base = try self.rig.scratch(self.len);
         return true;
     }
 
-    /// The table cuda_batch_gdn_lanes.once builds for these lanes, its outputs in the region at `o`.
-    fn table(self: *const Lanes, o: u64) gdn_lanes.GdnLanes {
-        var t: gdn_lanes.GdnLanes = .{ .n = @intCast(self.shape.rows) };
+    /// The table cuda_batch_gdn_lanes.stage builds for these lanes, its outputs in the region at `o`.
+    fn table(self: *const Lanes, o: u64) [max_lanes]gdn_lanes.GdnLane {
+        var t: [max_lanes]gdn_lanes.GdnLane = @splat(.{});
         const late_at = o + self.total_rows * (2 * k_row + v_row + g_row);
-        for (self.lanes(), t.l[0..self.shape.rows], 0..) |x, *l, i| {
+        for (self.lanes(), t[0..self.shape.rows], 0..) |x, *l, i| {
             l.* = .{ .row0 = @intCast(x.row0), .rows = @intCast(x.rows) };
             const ctl = self.ins[5] + i * 16;
             switch (self.kind) {
@@ -301,32 +314,34 @@ pub const Lanes = struct {
         return w;
     }
 
-    /// The four launches as cuda_batch_gdn_lanes.once makes them.
+    /// The four launches as cuda_batch_gdn_lanes.once makes them (device-staged lane table).
     fn ours(self: *Lanes, o: u64) !void {
-        const t = self.table(o);
+        const dev_lanes = self.dev_lanes;
         const n: u32 = @intCast(self.shape.rows);
         const m = self.total_rows;
         var a: cuda.Args = .{};
         switch (self.kind) {
             .keep => {
-                a.add(t);
+                a.add(dev_lanes);
                 try cuda.launch.launch(self.f.lanes_keep, .{ .grid = .{ .x = 64, .y = n }, .block = .{ .x = 256 } }, self.rig.s, &a);
             },
             .front => {
-                for ([_]u64{ self.ins[2], self.ins[3], self.ins[4], o, o + m * k_row, o + 2 * m * k_row, o + m * (2 * k_row + v_row) }) |v| a.add(v);
+                const a_log = if (self.fault) self.ins[4] else self.ins[3];
+                const dt_bias = if (self.fault) self.ins[3] else self.ins[4];
+                for ([_]u64{ self.ins[2], a_log, dt_bias, o, o + m * k_row, o + 2 * m * k_row, o + m * (2 * k_row + v_row) }) |v| a.add(v);
                 a.add(cint(lr));
-                a.add(t);
-                try cuda.launch.launch(self.f.lanes_front, .{ .grid = .{ .x = @intCast(self.widest()), .y = nk + nv, .z = n }, .block = .{ .x = 256 } }, self.rig.s, &a);
+                a.add(dev_lanes);
+                try cuda.launch.launch(self.f.lanes_front, .{ .grid = .{ .x = @intCast(@max(@as(usize, 8), self.widest())), .y = nk + nv, .z = n }, .block = .{ .x = 256 } }, self.rig.s, &a);
             },
             .chain => {
                 for ([_]u64{ self.ins[0], self.ins[1], self.ins[2], self.ins[3], o }) |v| a.add(v);
                 a.add(cint(lr));
                 a.add(cint(parts.late_store));
-                a.add(t);
+                a.add(dev_lanes);
                 try cuda.launch.launch(self.f.lanes_chain, .{ .grid = .{ .x = nv, .y = dv / 16, .z = n }, .block = .{ .x = 128 } }, self.rig.s, &a);
             },
             .shift => {
-                a.add(t);
+                a.add(dev_lanes);
                 try cuda.launch.launch(self.f.lanes_shift, .{ .grid = .{ .x = (conv_c + 255) / 256, .y = n }, .block = .{ .x = 256 } }, self.rig.s, &a);
             },
         }
@@ -340,7 +355,7 @@ pub const Lanes = struct {
     fn theirs(self: *Lanes, o: u64) !void {
         const t = self.table(o);
         const m = self.total_rows;
-        for (self.lanes(), t.l[0..self.shape.rows]) |x, l| {
+        for (self.lanes(), t[0..self.shape.rows]) |x, l| {
             var a: cuda.Args = .{};
             const r0 = x.row0;
             switch (self.kind) {

@@ -42,6 +42,7 @@ pub const Model = struct {
     mix: Hc,
     head: Lane,
     embed: [3]Buf,
+    draft_taps: ?fz.external_draft.Taps = null,
     embed_w: ?[2]usize = null, // the embedding's width when not 6/32
     ple: Ple,
     t: Tmp,
@@ -293,6 +294,7 @@ pub const Model = struct {
                 try m.grouped(t.h[cur], t.h[1 - cur]);
             }
             cur = 1 - cur;
+            if (m.draft_taps) |taps| if (i > 0) taps.capture(r.enc, r.serial, i - 1, t.h[cur], 0, rows);
             try m.hcProject(t.h[cur], L.ahc, "qa_hc_down@ahc", "qa_hc_up@ahc", t.inj_a);
             var plain = false; // speed-up mode's DeltaNet exchange made the stream update
             if (L.linear and r.tp != null) { // TP: this Mac's 8 key heads and 24 value heads, then one partial-sum exchange

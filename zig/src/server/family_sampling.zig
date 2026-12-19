@@ -22,6 +22,10 @@ pub fn put(a: std.mem.Allocator, out: *json.Object, model_type: []const u8) !voi
         try out.put(a, "temperature", .{ .float = 1.0 });
         try out.put(a, "top_p", .{ .float = 1.0 });
         try out.put(a, "min_p", .{ .float = 0.005 });
+    } else if (std.mem.eql(u8, model_type, "muse_glimmer") or std.mem.eql(u8, model_type, "muse_glimmer_text")) {
+        try out.put(a, "temperature", .{ .float = 1.0 });
+        try out.put(a, "top_p", .{ .float = 0.95 });
+        try out.put(a, "top_k", try json.intValue(a, 64));
     }
 }
 
@@ -226,6 +230,12 @@ test "DeepSeek-V4.x serves its cards' sampling defaults; other families keep non
     try std.testing.expectEqual(@as(f64, 1.0), m5.get("temperature").?.float);
     try std.testing.expectEqual(@as(f64, 1.0), m5.get("top_p").?.float);
     try std.testing.expectEqual(@as(f64, 0.005), m5.get("min_p").?.float);
+    for ([_][]const u8{ "muse_glimmer", "muse_glimmer_text" }) |kind| {
+        const mg_def = (try resolve(a, kind, null, .{})).?;
+        try std.testing.expectEqual(@as(f64, 1.0), mg_def.get("temperature").?.float);
+        try std.testing.expectEqual(@as(f64, 0.95), mg_def.get("top_p").?.float);
+        try std.testing.expectEqual(@as(?i64, 64), mg_def.get("top_k").?.int64());
+    }
 }
 
 test "family sampling defaults sit under generation_config.json and the serve flags" {

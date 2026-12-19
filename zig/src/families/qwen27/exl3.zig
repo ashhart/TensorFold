@@ -306,6 +306,7 @@ fn loadMat(a: std.mem.Allocator, device: mtl.Device, ck: *const cp.Checkpoint, s
             return error.BadNativeTensor;
         const halves: u8 = std.math.cast(u8, trellis.shape[2] / 8) orelse return error.BadNativeTensor;
         const codebook = try codebookOf(ta, ck, module);
+        if (halves % 2 == 1 and codebook == .mcg) return error.UnsupportedExl3Width; // mcg half: DSV4.1 only
         const suh_name = try std.mem.concat(ta, u8, &.{ module, ".suh" });
         const su_packed = !ck.has(suh_name);
         const su_t = try ck.get(if (su_packed) try std.mem.concat(ta, u8, &.{ module, ".su" }) else suh_name);

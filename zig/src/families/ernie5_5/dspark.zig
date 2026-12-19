@@ -1,6 +1,7 @@
 //! ERNIE 5.5's bundled DSpark draft on the target's model: context keys from its taps, a block through its layers.
 const std = @import("std");
 const cuda = @import("cuda");
+const core = @import("core");
 const forward = @import("forward.zig");
 const model = @import("model.zig");
 const weights = @import("weights.zig");
@@ -66,6 +67,10 @@ pub const Draft = struct {
     link: ?*tp.Session = null, // rank 0's: it asks the other rank for its half of each block
     halved: ?bool = null, // whether the other rank holds its half (agreed on the first block that asks)
     words: std.ArrayList(i64) = .empty,
+    conf: []f32 = &.{}, // confidence_head [hidden + rank] (empty: the folder has none)
+    chance: []f64 = &.{}, // each block row's: sigmoid(conf . [head row ; the previous token's w1 row])
+    w1row: []u16 = &.{},
+    score: bool = false, // each block also scores its rows' chances (the drafter gives them to the depth rule)
 
     pub fn buf(x: *Draft, len: usize) !u64 {
         return x.keep(try DeviceBuffer.alloc(x.m.d, @max(len, 4)));
@@ -81,7 +86,8 @@ pub const Draft = struct {
         return b.ptr;
     }
 
-    pub fn init(gpa: std.mem.Allocator, m: *model.Model) !Draft {
+    /// `confidence`: read the folder's confidence head for the chances (false: none read, none allocated).
+    pub fn init(gpa: std.mem.Allocator, m: *model.Model, confidence: bool) !Draft {
         const c = &m.w.config;
         const w: *const weights.Draft = if (m.w.draft) |*d| d else return error.NoDraftHead;
         const rows: usize = c.dspark.block;
@@ -119,6 +125,16 @@ pub const Draft = struct {
         x.cnt_host = try gpa.alloc(i32, rows);
         x.picks_host = try gpa.alloc(i32, 2 * rows);
         x.head = try gpa.alloc(u16, rows * hidden);
+        if (confidence and w.confidence != 0) {
+            const wide = hidden + c.dspark.rank;
+            const raw = try gpa.alloc(u16, wide);
+            defer gpa.free(raw);
+            try (DeviceBuffer{ .d = m.d, .ptr = w.confidence, .len = wide * 2, .borrowed = true }).download(0, std.mem.sliceAsBytes(raw));
+            x.conf = try gpa.alloc(f32, wide);
+            for (x.conf, raw) |*f, h| f.* = core.bf16_round.value(h);
+            x.chance = try gpa.alloc(f64, rows);
+            x.w1row = try gpa.alloc(u16, c.dspark.rank);
+        }
         return x;
     }
 
@@ -131,6 +147,9 @@ pub const Draft = struct {
         x.gpa.free(x.head);
         if (x.chain) |*c| c.deinit();
         x.words.deinit(x.gpa);
+        x.gpa.free(x.conf);
+        x.gpa.free(x.chance);
+        x.gpa.free(x.w1row);
     }
 
     /// The context's store row base of draft layer i.
@@ -254,6 +273,18 @@ pub const Draft = struct {
         try (DeviceBuffer{ .d = m.d, .ptr = picks, .len = 2 * n * 4, .borrowed = true }).download(0, std.mem.sliceAsBytes(x.picks_host));
         for (x.picks_host[n..]) |f| if (f != 0) return error.NonFiniteLogits;
         for (out, x.picks_host[0..n]) |*o, p| o.* = @intCast(p);
+        if (x.score and x.conf.len > 0) try x.chances(pending, out);
+    }
+
+    /// Each block row's chance from the confidence head: its head row and the previous token's w1 row (pending first).
+    fn chances(x: *Draft, pending: u32, drafts: []const u32) !void {
+        const hidden: usize = x.m.w.config.hidden;
+        const rank = x.w1row.len;
+        for (x.chance, 0..) |*p, i| {
+            const prev: usize = if (i == 0) pending else drafts[i - 1];
+            try (DeviceBuffer{ .d = x.m.d, .ptr = x.w.w1 + prev * rank * 2, .len = rank * 2, .borrowed = true }).download(0, std.mem.sliceAsBytes(x.w1row));
+            p.* = try chance(x.conf, x.head[i * hidden ..][0..hidden], x.w1row);
+        }
     }
 
     /// Whether this block halves head and picks: rank 0 sends peer its pending token (agreeing once).
@@ -304,6 +335,22 @@ pub const Draft = struct {
         }
     }
 };
+
+/// A block row's chance from the confidence head: each BF16 product exact in f64; a non-finite input is refused.
+fn chance(conf: []const f32, head: []const u16, w1row: []const u16) error{NonFiniteConfidence}!f64 {
+    var z: f64 = 0;
+    for (conf[0..head.len], head) |a, h| z += @as(f64, a) * @as(f64, core.bf16_round.value(h));
+    for (conf[head.len..], w1row) |a, h| z += @as(f64, a) * @as(f64, core.bf16_round.value(h));
+    if (!std.math.isFinite(z)) return error.NonFiniteConfidence;
+    return 1 / (1 + @exp(-z));
+}
+
+test "a row's chance: BF16 products past f32's range cancel exactly, and a non-finite input is refused" {
+    const conf = [_]f32{ 0x1p100, 0x1p100, 0x1p100 };
+    try std.testing.expectEqual(@as(f64, 0.5), try chance(&conf, &.{ 0x7180, 0xf180 }, &.{0})); // 2^200 - 2^200
+    try std.testing.expectError(error.NonFiniteConfidence, chance(&conf, &.{ 0x7f80, 0 }, &.{0})); // +inf
+    try std.testing.expectError(error.NonFiniteConfidence, chance(&conf, &.{ 0, 0 }, &.{0x7fc0})); // NaN
+}
 
 test "a draft context: rows in order, a gap past its end starts it over, only the last window is held" {
     var c: Context = .{ .buf = undefined };

@@ -73,7 +73,7 @@ def main() -> int:
 
     refusals = [
         ("an HTTP error", "https://raw.githubusercontent.com/ashhart/TensorFold/main/assets/no-such-image.png", "image download returned HTTP 404"),
-        ("a page that isn't an image", "https://example.com/", "image URL content type must be JPEG, PNG or WebP"),
+        ("a page that isn't an image", "https://example.com/", "image URL content type must be JPEG, PNG, WebP, GIF, BMP or TIFF"),
         ("a host that resolves to a private address", "https://localtest.me/x.png", "image URLs must resolve only to public internet addresses"),
         ("a private address literal", "https://169.254.169.254/latest/meta-data", "image URLs must resolve only to public internet addresses"),
         ("localhost", "https://localhost/x.png", "image URLs must use public internet hosts"),

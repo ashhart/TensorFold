@@ -49,8 +49,12 @@ pub const Ref = struct { buf: mtl.Buffer, off: usize = 0 };
 
 pub const Pipelines = struct {
     score: mtl.Pipeline,
+    /// Metal 4 NAX 64x64x32 prefill indexer (0-ULP bit-exact; null off tensor-unit GPUs or TF_CTL != 0)
+    score_nax: ?mtl.Pipeline = null,
     /// decode's few rows: eight simdgroups a group over one decoded query (the same bits)
     dec: mtl.Pipeline,
+    /// one decode row over long keys: keys M and heads N on MMA, the same bits as `dec`
+    dec_r1: mtl.Pipeline,
     /// `dec` over the rows of several slots, each over its slot's keys (segs.zig's table)
     dec_segs: mtl.Pipeline,
     /// the parallel top-512's stage 1 over a row's slices and stage 2 over their candidates
@@ -66,10 +70,15 @@ pub const Pipelines = struct {
         const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
         defer lib.deinit();
         var p: Pipelines = undefined;
+        const use_nax = device.tensorUnits() and (@import("sys").environment.read(bool, "TF_DSV41_IX_NAX", true) catch true);
         p.score = try mtl.Pipeline.init(device, lib, "tf_dsv41_ix_scores", false);
         errdefer p.score.deinit();
+        p.score_nax = if (use_nax) mtl.Pipeline.initOptional(device, lib, "tf_dsv41_ix_scores_nax", false) catch null else null;
+        errdefer if (p.score_nax) |sn| sn.deinit();
         p.dec = try mtl.Pipeline.init(device, lib, "tf_dsv41_ix_scores_dec", false);
         errdefer p.dec.deinit();
+        p.dec_r1 = try mtl.Pipeline.init(device, lib, "tf_dsv41_ix_scores_dec_r1", false);
+        errdefer p.dec_r1.deinit();
         p.dec_segs = try mtl.Pipeline.init(device, lib, "tf_dsv41_ix_scores_dec_segs", false);
         errdefer p.dec_segs.deinit();
         const topk = try loadTopkParts(device);
@@ -80,7 +89,9 @@ pub const Pipelines = struct {
 
     pub fn deinit(p: *Pipelines) void {
         p.score.deinit();
+        if (p.score_nax) |sn| sn.deinit();
         p.dec.deinit();
+        p.dec_r1.deinit();
         p.dec_segs.deinit();
         p.topk_part.deinit();
         p.topk_merge.deinit();
@@ -137,7 +148,8 @@ pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, qs: Ref, w: Re
         .mask_stride = c.mask_stride,
         .w_scale = c.w_scale,
     };
-    e.setPipeline(p.score);
+    const use_nax = p.score_nax != null and c.rows >= 16 and c.keys >= 16;
+    e.setPipeline(if (use_nax) p.score_nax.? else p.score);
     e.setBuffer(q.buf, q.off, 0);
     e.setBuffer(qs.buf, qs.off, 1);
     e.setBuffer(w.buf, w.off, 2);
@@ -145,8 +157,12 @@ pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, qs: Ref, w: Re
     e.setBuffer(s.buf, s.off, 4);
     e.setBuffer(cm.buf, cm.off, 5);
     e.setValue(args, 6);
-    const chunks = (c.keys + args.chunk - 1) / args.chunk;
-    e.dispatchGroups(mtl.Size.of(chunks, (c.rows + rows_group - 1) / rows_group, 1), mtl.Size.of(32 * simdgroups, 1, 1));
+    if (use_nax) {
+        e.dispatchGroups(mtl.Size.of((c.keys + 63) / 64, (c.rows + 63) / 64, 1), mtl.Size.of(128, 1, 1));
+    } else {
+        const chunks = (c.keys + args.chunk - 1) / args.chunk;
+        e.dispatchGroups(mtl.Size.of(chunks, (c.rows + rows_group - 1) / rows_group, 1), mtl.Size.of(32 * simdgroups, 1, 1));
+    }
 }
 
 /// Decode's keys a threadgroup scores: enough threadgroups to fill the GPU, between 32 and 1024 keys.
@@ -189,6 +205,8 @@ pub fn encodeTopk512Parallel(p: *const Pipelines, orig: mtl.Pipeline, e: mtl.Com
 
 /// Decode's threadgroup: eight simdgroups taking a chunk's keys in turn over one decoded query.
 const dec_threads = 256;
+/// A row this long takes the key-major MMA decode; shorter rows keep the scalar query shared across heads.
+const dec_r1_min_keys = 16384;
 
 /// `encode` for decode's rows (a launch of one slot): multi-row long context uses MMA, else dynamic chunks.
 pub fn encodeDecode(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, qs: Ref, w: Ref, ik: Ref, s: Ref, cm: Ref, c: Call) !void {
@@ -196,7 +214,7 @@ pub fn encodeDecode(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, qs: Ref,
     if (c.chunk == 0 and c.keys >= 16384 and c.rows >= 2) return encode(p, e, q, qs, w, ik, s, cm, c);
     const chunk = if (c.chunk != 0) c.chunk else decChunkOf(c.rows, c.keys);
     const args = Args{ .rows = c.rows, .keys = c.keys, .start = c.start, .ratio = c.ratio, .chunk = chunk, .out_stride = c.keys, .w_stride = c.w_stride, .ik_stride = c.ik_stride, .mask_stride = c.mask_stride, .w_scale = c.w_scale };
-    e.setPipeline(p.dec);
+    e.setPipeline(if (c.rows == 1 and c.keys >= dec_r1_min_keys) p.dec_r1 else p.dec);
     for ([_]Ref{ q, qs, w, ik, s, cm }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
     e.setValue(args, 6);
     e.dispatchGroups(mtl.Size.of((c.keys + chunk - 1) / chunk, c.rows, 1), mtl.Size.of(dec_threads, 1, 1));

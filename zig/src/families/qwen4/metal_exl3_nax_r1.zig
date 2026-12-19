@@ -64,9 +64,9 @@ pub fn NaxPipes(comptime M: type) type {
         };
         bucket: M.Pipeline,
         route_bucket: M.Pipeline,
-        gu: [3][5]M.Pipeline,
-        down: [3][5]M.Pipeline,
-        gu_fused: ?[3][2]M.Pipeline = null,
+        gu: [4][5]M.Pipeline,
+        down: [4][5]M.Pipeline,
+        gu_fused: ?[4][2]M.Pipeline = null,
         r1_fused: ?R1Pipes = null,
 
         pub fn load(device: M.Device, nax_source: []const u8, metal4: bool) ?Self {
@@ -76,7 +76,7 @@ pub fn NaxPipes(comptime M: type) type {
             if (!metal4 or !device.tensorUnits()) return error.NaxUnsupported;
             const lib = try M.Library.fromSourceNoLog(device, nax_source, M.CompileOptions.mlx());
             defer lib.deinit();
-            const cbs = [_][]const u8{ "mcg", "mul1", "mul1_8bpw" };
+            const cbs = [_][]const u8{ "mcg", "mul1", "mul1_8bpw", "mul1_2p5bpw" };
             const shs = [_][]const u8{ "m1", "m8", "m16", "p32", "p64" };
             var out: Self = undefined;
             out.gu_fused = null;
@@ -86,7 +86,7 @@ pub fn NaxPipes(comptime M: type) type {
             out.route_bucket = try M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_route_bucket", false);
             var loaded: usize = 0;
             errdefer {
-                for (0..loaded) |i| if (i < 15) out.gu[i / 5][i % 5].deinit() else out.down[(i - 15) / 5][(i - 15) % 5].deinit();
+                for (0..loaded) |i| if (i < 20) out.gu[i / 5][i % 5].deinit() else out.down[(i - 20) / 5][(i - 20) % 5].deinit();
                 out.route_bucket.deinit();
             }
             inline for (cbs, 0..) |cb, c| inline for (shs, 0..) |sh, m| {
@@ -102,7 +102,7 @@ pub fn NaxPipes(comptime M: type) type {
                 if (dp.maxThreads() < 128) return error.NaxThreads;
             };
             if (out.bucket.maxThreads() < 256 or out.route_bucket.maxThreads() < 256) return error.NaxThreads;
-            var gf: [3][2]M.Pipeline = undefined;
+            var gf: [4][2]M.Pipeline = undefined;
             var lgf: usize = 0;
             const fused_ok = blk: {
                 inline for (cbs, 0..) |cb, c| inline for ([_][]const u8{ "p32", "p64" }, 0..) |sh, m| {
@@ -122,8 +122,8 @@ pub fn NaxPipes(comptime M: type) type {
         }
         pub fn deinit(n: *Self) void {
             if (n.r1_fused) |*r1| r1.deinit();
-            if (n.gu_fused) |*f| for (0..3) |c| for (0..2) |m| f[c][m].deinit();
-            for (0..3) |c| for (0..5) |m| {
+            if (n.gu_fused) |*f| for (0..4) |c| for (0..2) |m| f[c][m].deinit();
+            for (0..4) |c| for (0..5) |m| {
                 n.down[c][m].deinit();
                 n.gu[c][m].deinit();
             };

@@ -197,11 +197,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             defer rig.close();
             var c: wg.Cache(wg.Key) = .{};
             defer c.clear(t.allocator);
-            for (0..128) |i| try hold(&c, stream, 100 + i);
+            for (0..wg.max_graphs) |i| try hold(&c, stream, 100 + i);
             try t.expectEqual(@as(usize, 0), Fake.event_len);
             try c.run(t.allocator, stream, key(1, 999), Pass{}); // a new slot past the held graphs
             const ev = Fake.since(0);
-            try t.expectEqual(@as(usize, 129), ev.len);
+            try t.expectEqual(@as(usize, wg.max_graphs + 1), ev.len);
             try t.expectEqual(Fake.Event.sync, ev[0]);
             for (ev[1..]) |e| try t.expectEqual(Fake.Event.destroy, e);
             try t.expectEqual(@as(usize, 0), c.map.count());
@@ -213,7 +213,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             defer rig.close();
             var c: wg.Cache(wg.Key) = .{};
             defer c.clear(t.allocator);
-            for (0..513) |i| try c.run(t.allocator, stream, key(1, 100 + i), Pass{});
+            for (0..4 * wg.max_graphs + 1) |i| try c.run(t.allocator, stream, key(1, 100 + i), Pass{});
             try t.expectEqual(@as(usize, 0), Fake.event_len);
             try t.expectEqual(@as(usize, 1), c.seen.count());
         }

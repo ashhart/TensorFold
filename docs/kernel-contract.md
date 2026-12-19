@@ -912,7 +912,7 @@ a NaN score never wins a pick, and a row with no valid score picks id 0. The pla
 log over 16 rows a stream, a rewind past 16 rows, a key and value pair whose second buffers lie 2^32 elements or more
 after the first, before it, or an odd number of bytes from it (`launch.dispatch` sets integers as 32 bits), an embed
 epsilon other than 1e-6 (the mix has it written in), a mix over 9 states or 3 queries, a projection of more than 32
-rows (the prompt's nGEN kernel is not ported: that path is not checked), a head of more than 64 rows or whose tiles are
+rows on the decode kernel (a prompt runs `ink2_proj_p`), a head of more than 64 rows or whose tiles are
 not the vocabulary's. The embed does not bound its ids: the engine's open does. The engine is not wired: the XPU open
 still refuses Inkling 2.
 
@@ -1021,6 +1021,98 @@ On BF16 HIP builds (`gfx1100`, `gfx1151`, `gfx1201`), HIP also checks the wave32
 records in `hip_records_qwen3.zig`). Each replaces `dense_gemm_block<DotBF16, 8>` byte for byte on identical GPU buffers
 across served decode shapes and column/K tile edges, with one planted control (`tf_ctl_dense_dec1_fold64`, folding every
 64 K elements instead of every 128-element group) going red through `replaces` at gate 3 (`shapes`).
+
+XPU-DENSE-DPAS16 has a prompt form, `ink2_proj_p`, an nGEN kernel (`zig/tools/xpu/ink_proj_prompt.hpp`, built with
+`-Dngen-include`, one image for Mini and Mini-tiny) that takes any number of rows in one launch: 64 rows by 16 tiles of
+16 weight rows a work-group, K in steps of 16 with the same eight contiguous K slices as `ink2_proj`, each a chain of
+k16 DPAS calls from +0, the slices added in order in fp32 from -0, bf16 by round to nearest even with subnormals kept
+(bit 30 of cr0). It is checked three ways at tolerance 0: against the DPAS model of the slices, against the frozen
+baseline's `ink2_proj` run in windows of 32 rows, and against ours in the same windows, on 33 to 300 rows of the
+global and sliding layers' joined weights, the output projection and the head (Mini), and the same three layers'
+shapes on Mini-tiny, NaN, infinity and subnormal-only outputs among the inputs. A sub-group runs two tiles on the one
+input its first tile names, so the plan launches once only when every input's run of tiles is even; Mini-tiny's sink
+is one tile, so there each run launches alone (`xpu_proj.runs`). Six planted controls go red, three against each of
+the two references: four K slices, bf16 by truncation and bf16 denormals flushed.
+
+XPU checks Inkling 2's loop on the same card as three named baselines (kernels in `zig/kernels/xpu/inkling2/loop.cl`;
+launch plan in `families/inkling2/xpu_loop.zig`; registrations in `contract_inkling2_loop{,_case,_gates,_msg}.zig`;
+records in `xpu_records_inkling2_loop.zig`). XPU-GATE-DOWN (`ink2_gate_down`): the 2 * hidden inputs are the layer's
+mixed row and the message, each multiplied by its 1 / rms in fp32 and rounded to bf16 by the hardware's round to
+nearest even; sub-group p of the 12 chains the 32-input steps k = 32 p, 32 p + 384, ... as k16 DPAS calls from +0, the
+12 chains are added in order in fp32 and the sum is rounded once to bf16. XPU-GATE-UP-R64 (`ink2_gate_out` for decode
+rows, `ink2_gate_out_p` from 33 rows): forget and gain are each four k16 DPAS calls in input order from +0, then
+`(1 - tanh(f)) * h + tanh(g) * m` with no fused multiply-add, `tanh` the card's own (the prompt kernel's four lanes
+at a time, which gives the same bits). XPU-MSG (`ink2_message`): per state, the squares and the query products of the
+row add per work-item in column order (items i, i + 256, ...), then `sub_group_reduce_add`, then the 16 sub-group
+partials in order; the norm is `rsqrt(sum / C + 1e-6)`, the score `(dot * r) * rsqrt(C)`, the softmax the max, the sum
+of `exp(score - max)` in state order and each `exp / sum`; a message is the states added in order of
+`w * (x * r)` from +0, and its 1 / rms is `rsqrt(sum of squares / C + 1e-6)` by the same work-group sum. The images are
+built with `-cl-fp32-correctly-rounded-divide-sqrt`; `exp`, `rsqrt` and `tanh` come from `contract_probe_loop.cl`, built
+in the loop's own module on the exact fp32 argument the host model reaches. Each op has a registration against its host
+model (DPAS model of `xe2_dpas.zig`, fp32 chains), one against the kernels frozen from the `ink-xpu-baseline` engine
+(`contract_inkling2_loop_upstream.cl`), and its other path: each row alone, the decode gate output against the prompt
+one, a message layer by layer. All are byte comparisons with no tolerance, and NaN and infinity panels hold the same.
+The models equal the card here; no claim is made about `loop_model.zig`. The planted controls (19, all red at `shapes`)
+are the first and last gate-down chains swapped, the down projection cut to bf16, the four gate-up blocks chained last
+to first, the norm's last sub-group partial read as the first, the score's scale folded first, the states added last
+to first, a term scaled after its weight, the divides as multiplies by the inverse, and one build with `exp`, `rsqrt`
+and `tanh` a few ulp off, each against the host model and a part of them against the frozen kernels. Every launch of a
+case is preceded by an `ink2_gate_out` on scratch memory (and a one-row launch likewise): the gate down once gave a
+result that depended on the launch before it, because an integer divide of a stride compiled to a float emulation that
+left the rounding mode in a state the DPAS conversion then inherited. A planted control builds that old form
+(`FAULT_CR0`): it is red with the work before each launch, and the same registration with nothing before it passes,
+which is why the work stays. The plan refuses a width that is not a multiple of 64 or is over 2304, a loop config with
+another gate rank, more than 9 states, a message without rows or layers.
+
+XPU checks Inkling 2's DSpark drafter kernels on the same card as `XPU-DSPARK-*` baselines (kernels in
+`zig/kernels/xpu/inkling2/dspark.cl`; launch plan in `families/inkling2/xpu_dspark.zig`; registrations in
+`contract_inkling2_dspark{,_case,_norms,_attn,_head}.zig`; records in `xpu_records_inkling2_dspark.zig`). The drafter
+only has to be deterministic (the target's verify keeps the stream exact), so the contract pins the kernels' own bits,
+not an engine's. Against host models of the card's arithmetic, bit for bit: XPU-DSPARK-MIX (`dsp_mix`: the four taps
+added in order as `bf16 * alpha` from the first, squares per work-item in column order, then the sub-groups' butterfly
+and their partials in order, `rsqrt(sum / C + 1e-6)`, `(m * inv) * w` rounded to bf16), XPU-DSPARK-ADDNORM (`dsp_addnorm`:
+`resid = bf16(x + resid)` or `x`, the same norm), XPU-DSPARK-EMBED (`dsp_embed`: `w * (e * inv)`, the mask rows copied),
+XPU-DSPARK-SILU (`bf16(bf16(x / (1 + exp(-x))) * up)`), XPU-DSPARK-RNN-IN (a copy, exact), XPU-DSPARK-GATES (the gates
+and the candidate each rounded to bf16, `exp` and `tanh` the card's, the state `bf16(kept + blend)`) and XPU-DSPARK-STEP
+(`dsp_step_a` and `dsp_step_b`: the soft cap `30 * tanh(x / 30)` per column, each chunk's best with ties to the lowest id
+and padding never winning, the sum of `exp(v - best)` as a work-group sum, then the pick over the chunks and its chance
+`1 / z`). XPU-DSPARK-PREP (`dsp_prep`: the head's sum of squares as a work-group of 64 adds it, the card's rsqrt, `(x * inv) * w`
+rounded to bf16, the rope angle `pos * exp2(-(t / 64) * log2(1e6))` with the card's exp2, cos and sin, the stores at
+`pos % ring` from `keep_from` on) and XPU-DSPARK-ATTN (`dsp_attn` with `dsp_merge`: each key's eight-dim lane chains and
+the butterfly, the running maximum over four keys, the card's exp, then the chunks' maximum and fold in order) also have
+host models, and run against the baseline's frozen bytes (`contract_inkling2_dspark_upstream.cl`) and, for prep, each row
+alone. The plan's own rules are rows too: attention at `lowKey` for a local block at p = 1023..1026 (1024 context keys
+plus the 8 block keys, never 1025), prep at the plan's `keepFrom`. The tap mapping is a host test: each tap is the state
+before the last visit of an attention-residual block, and the last is the final norm; whether that equals SGLang's
+`partial` is the numeric comparison no row here can make. `exp`, `rsqrt` and `tanh` come from `contract_probe_dspark.cl` (with `exp2`, `cos` and `sin` for the rope), built in the drafter's
+module. The planted controls (23 registrations, all red at `shapes`) are a work-group's partials added last to first,
+the residual sum cut instead of rounded, silu's rounding dropped, the gate complement unrounded, a tie going to the
+highest id, the attention chunks folded last to first, and one build with `exp`, `rsqrt` and `tanh` a ten-thousandth
+off. Every launch is preceded by a `dsp_addnorm` on scratch memory. No planted control builds the gate-down's old form
+for this module: it has no integer divide of a stride, and no result here has been seen to depend on the launch before
+it; the work before each launch stays as the guard. The plan refuses a checkpoint without a draft head, or one whose
+width, heads, block, rank or last tap are not Mini's. The GEMMs between the kernels are ink2_proj's (X2), and the engine
+is not wired: drafted tokens equal to the undrafted stream is the engine-level bar and waits for the engine.
+
+Inkling 2's image tower has XPU kernels, one image `inkling2_vision` (`zig/kernels/xpu/inkling2/vision*.h`, launch plan
+`families/inkling2/xpu_vision.zig`, which reads every width, head count and depth from `vision_config`; registrations
+`contract_inkling2_vision*.zig`, records `xpu_records_inkling2_vision.zig`). Each torch op's output is rounded once to
+bf16 and its sums are fp32, as in `metal/vision.zig`, which is the structure reference only. Five baselines, each checked
+at tolerance 0 against a host model of the card's own arithmetic, and each run on Mini's shapes and Mini-tiny's.
+XPU-VIT-GEMM-DPAS16 is one chain of k16 DPAS calls over the whole K from +0 (patch rows K 1200, the projections, the
+MLP and the merger), fp32 sums or bf16 by round to nearest even; it is not `ink2_proj_p`, which needs K a multiple of
+256 and splits it in eight slices. XPU-VIT-LN is 256 strided partials a row, each sub-group reduced by the hardware's
+halves butterfly and the 16 partials added in order, `rsqrt` the card's. XPU-VIT-ROPE is the bias, bf16, and the 2D axial
+rotation of each adjacent pair (`v c + sign partner s`, products rounded to fp32 first). XPU-VIT-ATT is the fp32 fma
+chain over the head dimension in #5119's form, scale, softmax with the card's `exp` and one reciprocal, and the value
+chain in key order, in chunks of queries. XPU-VIT-MERGE's activation is the card's `erf` between the two bias-free
+projector products. The expected bits of `exp`, `erf` and `rsqrt` come from probe kernels in a separate image, not from
+a formula. Gates 1 to 4 and the planted inputs hold with the rows launched together and each row (or chunk) apart. Seven
+controls, one image each, go red: K blocks chained last to first, bf16 by truncation (the GEMM and the norm), a norm's
+last partial read as the first, a score dot walked down the head dimension, the rotary's partner sign, the merger's
+activation left unrounded and the position taps left unrounded. `tf-xpu-vision-run REFDIR PICTURE...` runs the whole
+tower and prints each layer's differences against the HF rows and the SHA-256 of each picture's projector rows; the
+engine and its `--vision` admission are not wired.
 
 On gfx12, HIP also checks the WMMA dense tile (`dense_wmma12_gemm`, both block geometries, fp32 and BF16 out). The
 small block meets its depth-k bound. The big block (64-deep K steps over swizzled LDS rows) replaces the 32-deep block
@@ -1331,6 +1423,16 @@ own z, with no all-reduce, and the split at head 16).
 A served single-rank path has to keep both splits: VHA's z as two 32-head halves, each summed from 0 and added once,
 and `wo_b`'s two fp32 halves added once. Otherwise one rank stops matching two; `ernie5_5-layer-hca` checks the whole
 HCA block on one rank and on two.
+
+For split prompts, `tf_ernie55_vha_gathered` must give the bytes of the fp32 rank sum followed by
+`tf_ernie55_vha_out_part`. It starts each of the 16 components at rank 0's value, adds rank 1's and scales by one.
+`tf_ernie55_vha_gathered_back` must match that chain followed by `tf_ernie55_inv_rope_heads`, with VHA rounded
+to bf16 before turning the last 64 dimensions and rounding again. The contract tests 32 heads at 9, 1,024 and
+2,048 rows, 512 dimensions for both kernels and 256 for the sum alone. Gate 1 plants NaN and positive infinity
+in the two parts and negative infinity in the residual. Gate 4 adds 2^20 and -2^20 + 24 with V set to 1/16,
+a residual of 1/4 and zero rotation. The exact result is 24.25, where bf16 loses the 24 and fp16 overflows.
+The two controls in `ernie5_5-vha` must fail the byte comparison on ordinary inputs, one reading rank 0 alone
+and the other turning the unrounded VHA output.
 
 CUDA also checks ERNIE 5.5's inverse rope on the attention output (`ernie5_5/hca.cu`, `tf_ernie55_inv_rope`): each of a
 token's 64 heads with its rope dims 448..511 turned back as GPT-J's pairs at the row's position (the HCA rope's YaRN

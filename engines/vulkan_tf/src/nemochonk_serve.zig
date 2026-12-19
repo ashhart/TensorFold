@@ -8,6 +8,7 @@ const shttp = @import("server_http.zig");
 const sreq = @import("server_request.zig");
 const semit = @import("server_emit.zig");
 const nc_model = @import("nemochonk_model.zig");
+const nc_cfg = @import("nemochonk_config.zig");
 const nc_text = @import("nemochonk_text.zig");
 const nc_cli = @import("nemochonk_cli.zig");
 
@@ -17,7 +18,7 @@ const outPrint = nc_cli.outPrint;
 const errPrint = nc_cli.errPrint;
 const parseCommonFlags = nc_cli.parseCommonFlags;
 
-const NcEmitCtx = struct {
+pub const NcEmitCtx = struct {
     const Phase = enum { normal, thinking, tool_call };
 
     a: std.mem.Allocator,
@@ -35,7 +36,7 @@ const NcEmitCtx = struct {
     tool_calls: std.ArrayList(nc_text.ParsedToolCall) = .empty,
     hit_stop: bool = false,
 
-    fn deinit(self: *NcEmitCtx) void {
+    pub fn deinit(self: *NcEmitCtx) void {
         self.pending.deinit(self.a);
         self.tool_buf.deinit(self.a);
         self.full_text.deinit(self.a);
@@ -92,11 +93,15 @@ const NcEmitCtx = struct {
         }
     }
 
-    fn flushToolCalls(self: *NcEmitCtx) void {
+    pub fn flushToolCalls(self: *NcEmitCtx) void {
         while (self.tool_buf.items.len > 0) {
             const parsed = nc_text.parseOneMistralToolCall(self.a, self.tool_buf.items, self.tool_calls.items.len) catch return orelse break;
             const idx = self.tool_calls.items.len;
-            self.tool_calls.append(self.a, parsed.call) catch return;
+            self.tool_calls.append(self.a, parsed.call) catch {
+                var owned = parsed.call;
+                owned.deinit(self.a);
+                return;
+            };
             if (self.stream) self.writeToolCallDelta(idx, parsed.call);
             const rem = self.tool_buf.items[parsed.consumed..];
             std.mem.copyForwards(u8, self.tool_buf.items[0..rem.len], rem);
@@ -174,6 +179,23 @@ const NcEmitCtx = struct {
     }
 };
 
+/// Resolve Mistral 5 request sampling params (model-card defaults: temp=1.0, top_p=1.0, min_p=0.005).
+pub fn resolveSamplingParams(obj: std.json.ObjectMap) samp.SamplingParams {
+    return .{
+        .temperature = sreq.getJsonF32(obj, "temperature", nc_cfg.DEFAULT_TEMPERATURE),
+        .top_p = sreq.getJsonF32(obj, "top_p", nc_cfg.DEFAULT_TOP_P),
+        .top_k = sreq.getJsonU32(obj, "top_k", nc_cfg.DEFAULT_TOP_K),
+        .min_p = sreq.getJsonF32(obj, "min_p", nc_cfg.DEFAULT_MIN_P),
+        .seed = @intCast(sreq.getJsonUsize(obj, "seed", 42)),
+        .repetition_penalty = sreq.getJsonF32(obj, "repetition_penalty", 1.0),
+    };
+}
+
+pub fn sliceHttpBody(req: []const u8, he: usize, content_len: usize) []const u8 {
+    if (he >= req.len) return &.{};
+    return req[he .. he + @min(req.len - he, content_len)];
+}
+
 fn handleRequest(a: std.mem.Allocator, sock: net.Socket, m: *NemochonkModel, tok: *const NemochonkTokenizer, model_name: []const u8, enable_prefix_cache: bool) void {
     var req: std.ArrayList(u8) = .empty;
     defer req.deinit(a);
@@ -192,7 +214,7 @@ fn handleRequest(a: std.mem.Allocator, sock: net.Socket, m: *NemochonkModel, tok
             }
         }
         if (hdr_end) |he| {
-            if (req.items.len >= he + content_len) break;
+            if (req.items.len - he >= content_len) break;
         }
     }
     const he = hdr_end orelse return;
@@ -201,7 +223,7 @@ fn handleRequest(a: std.mem.Allocator, sock: net.Socket, m: *NemochonkModel, tok
     var parts = std.mem.splitScalar(u8, req_line, ' ');
     const method = parts.next() orelse return;
     const path = parts.next() orelse return;
-    const body = req.items[he..@min(req.items.len, he + content_len)];
+    const body = sliceHttpBody(req.items, he, content_len);
 
     if (std.mem.eql(u8, method, "OPTIONS")) {
         _ = net.sendAll(sock, "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nConnection: close\r\n\r\n");
@@ -246,14 +268,7 @@ fn handleRequest(a: std.mem.Allocator, sock: net.Socket, m: *NemochonkModel, tok
         if (ctk == .object) enable_thinking = sreq.getJsonBool(ctk.object, "enable_thinking", enable_thinking);
     }
 
-    const sampling = samp.SamplingParams{
-        .temperature = sreq.getJsonF32(obj, "temperature", 0.0),
-        .top_p = sreq.getJsonF32(obj, "top_p", 1.0),
-        .top_k = sreq.getJsonU32(obj, "top_k", 0),
-        .min_p = sreq.getJsonF32(obj, "min_p", 0.0),
-        .seed = @intCast(sreq.getJsonUsize(obj, "seed", 42)),
-        .repetition_penalty = sreq.getJsonF32(obj, "repetition_penalty", 1.0),
-    };
+    const sampling = resolveSamplingParams(obj);
 
     const t_tok0 = os.nowNs();
     const prompt_ids = if (is_chat)
@@ -390,7 +405,7 @@ pub fn cmdServe(a: std.mem.Allocator, model_dir: []const u8, rest: []const [:0]c
     const cf = try parseCommonFlags(rest);
     var host: []const u8 = "127.0.0.1";
     var port: u16 = 8080;
-    var model_name: []const u8 = "NemoChonk-Nano-95B-A7B-Preview";
+    var custom_name: ?[]const u8 = null;
     var enable_prefix_cache = true;
 
     var i: usize = 0;
@@ -403,7 +418,7 @@ pub fn cmdServe(a: std.mem.Allocator, model_dir: []const u8, rest: []const [:0]c
             port = try std.fmt.parseInt(u16, rest[i], 10);
         } else if (std.mem.eql(u8, rest[i], "--name") and i + 1 < rest.len) {
             i += 1;
-            model_name = rest[i];
+            custom_name = rest[i];
         } else if (std.mem.eql(u8, rest[i], "--no-prefix-cache")) {
             enable_prefix_cache = false;
         }
@@ -417,8 +432,14 @@ pub fn cmdServe(a: std.mem.Allocator, model_dir: []const u8, rest: []const [:0]c
 
     var m = try NemochonkModel.init(a, &ctx, model_dir, cf.max_ctx, .{
         .load_mtp = cf.use_mtp,
+        .load_draft_head = cf.use_mtp or cf.draft_dir != null,
     }, cf.use_mtp, cf.draft_depth);
     defer m.deinit();
+    const model_name = custom_name orelse m.w.c.variantName();
+    if (cf.draft_dir) |dd| {
+        try m.loadDFlash2(dd);
+        if (cf.linear_dflash) m.dflash2.?.tree_mode = false;
+    }
     m.use_copy_draft = cf.use_copy;
     m.use_tree_mtp = cf.use_tree;
     m.tree_beam = cf.tree_beam;
@@ -430,7 +451,7 @@ pub fn cmdServe(a: std.mem.Allocator, model_dir: []const u8, rest: []const [:0]c
     const srv = try net.openListen(host, port);
     defer net.closeSock(srv);
 
-    outPrint("TensorFold vulkan_tf HTTP server listening on http://{s}:{d} (model={s}, device={s}, arch=nemochonk_mxfp4, load_ms={d:.1}, vram_gib={d:.2}, wmma={any}, uma={any}, mtp={any}, depth={d}, max_context={d})\n", .{
+    outPrint("TensorFold vulkan_tf HTTP server listening on http://{s}:{d} (model={s}, device={s}, arch=nemochonk_mxfp4, load_ms={d:.1}, vram_gib={d:.2}, wmma={any}, uma={any}, mtp={any}, dflash2={any}, df2_tree={any}, depth={d}, max_context={d})\n", .{
         host,
         port,
         model_name,
@@ -440,6 +461,8 @@ pub fn cmdServe(a: std.mem.Allocator, model_dir: []const u8, rest: []const [:0]c
         ctx.caps.has_wmma_bf16_f32,
         ctx.caps.is_uma,
         m.use_mtp,
+        m.use_dflash2,
+        if (m.dflash2) |df| df.tree_mode else false,
         m.draft_depth,
         cf.max_ctx,
     });

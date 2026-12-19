@@ -10,7 +10,7 @@ pub const Quality = struct { passed: u16, items: u16, receipt: []const u8 };
 
 /// The suite every quality figure here was measured with; a run under another digest is not comparable.
 pub const quality_digest = "d21a62442423";
-pub const current_quality_digest = "cb6d38c977a7";
+pub const current_quality_digest = "85e948ec6aa5";
 
 pub fn qualityIsLegacy(digest: []const u8) bool {
     return !std.mem.eql(u8, digest, current_quality_digest);

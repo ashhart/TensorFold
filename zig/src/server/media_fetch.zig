@@ -15,7 +15,7 @@ pub const timeout_s = 10;
 pub const total_s = 30;
 
 /// images_http.MEDIA_TYPES: the declared types an image URL may answer with.
-pub const image_media = [_][]const u8{ "image/jpeg", "image/png", "image/webp" };
+pub const image_media = [_][]const u8{ "image/jpeg", "image/png", "image/webp", "image/gif", "image/bmp", "image/tiff" };
 /// videos.py VIDEO_MEDIA_TYPES.
 pub const video_media = [_][]const u8{ "video/mp4", "video/webm", "video/quicktime", "video/x-matroska" };
 
@@ -181,7 +181,7 @@ pub fn answer(a: std.mem.Allocator, io: Io, r: *Io.Reader, max_bytes: usize, dea
     if (encoded) return fail(f, "compressed HTTP image responses are unsupported");
     for (media_types) |m| {
         if (std.mem.eql(u8, m, media)) break;
-    } else return fail(f, if (media_types.ptr == &image_media) "image URL content type must be JPEG, PNG or WebP" else try std.fmt.allocPrint(a, "media URL content type must be one of {s}", .{try std.mem.join(a, ", ", media_types)}));
+    } else return fail(f, if (media_types.ptr == &image_media) "image URL content type must be JPEG, PNG, WebP, GIF, BMP or TIFF" else try std.fmt.allocPrint(a, "media URL content type must be one of {s}", .{try std.mem.join(a, ", ", media_types)}));
     if (length) |n| if (n > max_bytes) return fail(f, too_big);
     var data: std.ArrayList(u8) = .empty;
     if (chunked) {
@@ -368,7 +368,7 @@ test "responses as images_http._request reads them: redirects, types, lengths, e
     const one = try fetchVia(a, io, "https://e.com/a.png", 10, far, &image_media, &f, fx);
     try std.testing.expectEqualStrings("\x89PNG!", one.data);
     try std.testing.expectEqualStrings("image/png", one.media);
-    try std.testing.expectEqualStrings("GET /a.png HTTP/1.1\r\nHost: e.com\r\nAccept: image/jpeg, image/png, image/webp\r\nAccept-Encoding: identity\r\nUser-Agent: TensorFold-native\r\nConnection: close\r\n\r\n", asked.items);
+    try std.testing.expectEqualStrings("GET /a.png HTTP/1.1\r\nHost: e.com\r\nAccept: image/jpeg, image/png, image/webp, image/gif, image/bmp, image/tiff\r\nAccept-Encoding: identity\r\nUser-Agent: TensorFold-native\r\nConnection: close\r\n\r\n", asked.items);
     const ch = try fetchVia(a, io, "https://e.com/chunked", 10, far, &image_media, &f, fx);
     try std.testing.expectEqualStrings("\xff\xd8\xffab", ch.data);
     try std.testing.expectEqualStrings("image/jpeg", ch.media);
@@ -385,7 +385,7 @@ test "responses as images_http._request reads them: redirects, types, lengths, e
         .{ "https://e.com/nowhere", "image redirect has no destination" },
         .{ "https://e.com/404", "image download returned HTTP 404" },
         .{ "https://e.com/gz", "compressed HTTP image responses are unsupported" },
-        .{ "https://e.com/html", "image URL content type must be JPEG, PNG or WebP" },
+        .{ "https://e.com/html", "image URL content type must be JPEG, PNG, WebP, GIF, BMP or TIFF" },
         .{ "https://e.com/big", "image response exceeds the encoded byte limit" },
         .{ "https://e.com/bigchunk", "image response exceeds the encoded byte limit" },
         .{ "https://e.com/bigeof", "image response exceeds the encoded byte limit" },

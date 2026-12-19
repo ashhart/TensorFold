@@ -1,4 +1,4 @@
-//! ``tensorfold-native``: ``capabilities --json`` for the Python switch, and ``serve MODEL [flags]`` with no Python.
+//! `tensorfold-native`: `capabilities --json` for the Python switch, and `serve MODEL [flags]` with no Python.
 const std = @import("std");
 const json = @import("json");
 const cli = @import("cli.zig");
@@ -51,7 +51,7 @@ const usage_line = "usage: tensorfold serve [-h] [--config FILE.toml] [--host HO
     " [--compact-at COMPACT_AT] [--compact-keep COMPACT_KEEP]" ++
     " [--compact-memory COMPACT_MEMORY] [--slide] [--slide-graph SLIDE_GRAPH] [--slide-drift-gate] [--slide-forget] [--parallel PARALLEL]" ++
     " [--cortheon] [--execution-witness] [--myelin] [--myelin-cache-dir DIR] [--myelin-no-cache] [--myelin-day0]" ++
-    " [--no-update-check] [--backend {auto,mlx,cuda}] [--device DEVICE]" ++
+    " [--no-pull] [--no-update-check] [--backend {auto,mlx,cuda}] [--device DEVICE]" ++
     " [--segments SEGMENTS] model\n";
 const not_lanes = "--recall drafts from a record in the lane engine's rounds, " ++
     "which this model's engine does not run: serve it without --recall, --recall-dir, " ++
@@ -61,6 +61,7 @@ const not_lanes = "--recall drafts from a record in the lane engine's rounds, " 
 pub const serves = engines.serves;
 
 pub const std_options = engines.std_options;
+pub const mem_governor_budget: u64 = if (@hasDecl(@import("build_options"), "mem_governor_budget")) @import("build_options").mem_governor_budget else 0;
 
 /// Read by the Metal wrapper at compile time: Metal 4 only in a binary whose engines use it.
 pub const tf_metal4 = engines.metal4;
@@ -210,7 +211,22 @@ pub fn main(init: std.process.Init) !u8 {
     };
     if (args.vision and !args.vision_video_tokens_set) videoDefault(a, io, &args);
     var problem: []const u8 = "";
-    const dir = try hub.resolve(a, io, init.environ_map, args.model, &problem) orelse return fail(problem);
+    const dir = try hub.resolve(a, io, init.environ_map, args.model, &problem) orelse blk: {
+        if (!canAutoPull(args)) return fail(problem);
+        log.line("{s} not in local cache — pulling from Hugging Face...", .{args.model});
+        var pull_out_buf: [16 << 10]u8 = undefined;
+        var pull_err_buf: [4 << 10]u8 = undefined;
+        var pull_out = std.Io.File.stdout().writerStreaming(io, &pull_out_buf);
+        var pull_err = std.Io.File.stderr().writerStreaming(io, &pull_err_buf);
+        defer pull_out.interface.flush() catch {};
+        defer pull_err.interface.flush() catch {};
+        const rc = try checkpoint_cli.pull.run(a, io, &pull_out.interface, &pull_err.interface, init.environ_map, null, args.model);
+        try pull_out.interface.flush();
+        try pull_err.interface.flush();
+        if (rc != 0) return rc;
+        problem = "";
+        break :blk try hub.resolve(a, io, init.environ_map, args.model, &problem) orelse return fail(problem);
+    };
     if (try drafter.servedAsModel(a, io, args.model, dir)) |line| return fail(line); // before its text: it has none
     if (!try drafter.validateFitqModel(a, io, dir, &problem)) return fail(problem);
     const backend = if (std.mem.eql(u8, args.backend, "auto")) @import("benchmark_server.zig").buildBackend() else args.backend;
@@ -228,9 +244,9 @@ pub fn main(init: std.process.Init) !u8 {
     if (draft.automatic) log.line("drafter {s}, found in the local cache (--drafter none serves without it)", .{draft.name.?});
     if (args.silence.refusal(model_type) orelse args.redraw.refusal(model_type)) |why| return fail(why);
     if (try @import("auto_fit_cli.zig").gate(a, io, dir, &args)) |why| return fail(why); // only under --auto-fit
-    // a current device profile's certain facts refuse a model this machine cannot run at all; otherwise nothing changes
-    if (device_cli.serveRefusal(a, io, init.environ_map, model_type)) |why| return fail(why);
-    // the model folder held while this process reads it, so a rollback refuses it: exclusive with --slide, else shared
+    // Device profile blocks unrunnable models; on macOS pass "" so family-only refusals reach Day-0.
+    if (device_cli.serveRefusal(a, io, init.environ_map, if (comptime @import("builtin").os.tag == .macos) "" else model_type)) |why| return fail(why);
+    // model folder held while this process reads it, so a rollback refuses it: exclusive with --slide, else shared
     var unheld: []const u8 = "";
     const held = api.originals.serving(a, dir, args.slide, &unheld) catch |e| switch (e) {
         error.OutOfMemory => |x| return x,
@@ -253,12 +269,12 @@ pub fn main(init: std.process.Init) !u8 {
     var text_arena: std.heap.ArenaAllocator = .init(gpa); // the text's problem, written on its own thread
     defer text_arena.deinit();
     var text_problem: []const u8 = "";
-    // --execution-witness: the running binary and the text files' stamps before the load, hashed once serving is ready
+    // --execution-witness: running binary and the text files' stamps before the load, hashed once serving is ready
     const witness_binary = if (args.execution_witness) witness.openBinary(a, io) else null;
     defer if (witness_binary) |b| b.close(io);
     const witness_text = if (args.execution_witness) witness.stampText(gpa, io, dir, args.chat_template) else null;
     defer if (witness_text) |w| w.deinit();
-    // --allow-switch: the backend's own ledger before the model loads: the per-domain baseline a close must return to
+    // --allow-switch: backend's own ledger before the model loads: the per-domain baseline a close must return to
     const owned_baseline: ?api.Owned = if (args.switching()) if (engines.owned) |read| read() else null else null;
     const up = startup.both(io, loadText, .{ gpa, io, dir, args.chat_template, text_arena.allocator(), &text_problem }, openEngine, .{ a, gpa, io, dir, model_type, &args, draft.automatic, &problem }) catch |e| {
         if (text_problem.len > 0) return fail(text_problem);
@@ -316,7 +332,7 @@ pub fn main(init: std.process.Init) !u8 {
     });
 }
 
-/// --vision without --vision-video-tokens: with no video library, the floor, so no stream sets rows aside for videos.
+/// --vision without --vision-video-tokens: with no video library, floor, so no stream sets rows aside for videos.
 fn videoDefault(a: std.mem.Allocator, io: std.Io, args: *cli.Args) void {
     const sys = @import("sys");
     const exe = std.process.executableDirPathAlloc(io, a) catch null;
@@ -348,7 +364,7 @@ const Reopen = struct {
     }
 };
 
-/// TF_SLIDE_FORGET_FAIL in a -Dslide-test-hooks build: the fact whose check a delete fails, so its put-back is seen.
+/// TF_SLIDE_FORGET_FAIL in a -Dslide-test-hooks build: fact whose check a delete fails, so its put-back is seen.
 fn forgetFail(env: *const std.process.Environ.Map) !u32 {
     return @intCast((try @import("sys").environment.parse("TF_SLIDE_FORGET_FAIL", env.get("TF_SLIDE_FORGET_FAIL"))) orelse 0);
 }
@@ -361,6 +377,17 @@ fn loadText(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, template: ?[]co
         if (problem.len == 0) problem.* = @errorName(e);
         return e;
     };
+}
+
+fn canAutoPull(args: cli.Args) bool {
+    if (args.no_pull or args.confidential) return false;
+    const at = std.mem.indexOfScalar(u8, args.model, '@');
+    const bare = if (at) |i| args.model[0..i] else args.model;
+    if (!hub.isRepoId(bare)) return false;
+    if (at) |i| {
+        if (!@import("checkpoint_config").index.revisionOk(args.model[i + 1 ..])) return false;
+    }
+    return true;
 }
 
 fn fail(message: []const u8) u8 {

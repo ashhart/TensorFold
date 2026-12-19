@@ -95,6 +95,7 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
         }
     }
     try add(a, &list, "moe", @import("moe_metal.zig").source);
+    try add(a, &list, "nvfp4-experts", try @import("metal_nvfp4_experts.zig").source(a));
     try add(a, &list, "bf16-proj", @import("metal_bf16.zig").source);
     try add(a, &list, "bf16-nax", @import("metal_bf16.zig").nax_source);
     try add(a, &list, "q8-proj", @import("metal_q8.zig").source);

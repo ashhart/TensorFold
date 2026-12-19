@@ -232,6 +232,17 @@ pub fn build(b: *std.Build) void {
     b.step("test-speculate-safety-host", "Verify speculative chain/tree slice bounds and lookahead clamping without a GPU").dependOn(&speculate_safety.step);
     test_step.dependOn(&speculate_safety.step);
     test_step.dependOn(&dynamic.step);
+    const day0_mod = b.createModule(.{
+        .root_source_file = b.path("src/day0_host_tests.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    });
+    day0_mod.addImport("unicode", unicode_mod);
+    linkPlatformLibs(day0_mod, b.graph.host.result.os.tag);
+    const day0_run = b.addRunArtifact(b.addTest(.{ .root_module = day0_mod }));
+    b.step("test-day0-host", "Verify Day-0 admission, pure-Zig SPIR-V synthesis, 0-ULP verifier, chip cache, and tuner without a GPU").dependOn(&day0_run.step);
+    test_step.dependOn(&day0_run.step);
     test_step.dependOn(&sampler_safety_test.step);
     test_step.dependOn(&weights_moe_safety_run.step);
     test_step.dependOn(&server_http_test.step);
@@ -313,6 +324,32 @@ pub fn build(b: *std.Build) void {
     linkPlatformLibs(memory_mod, target.result.os.tag);
     const memory_run = b.addRunArtifact(b.addTest(.{ .root_module = memory_mod, .filters = &.{"Inkling memory:"} }));
     b.step("test-inkling2-memory-host", "Inkling load budget, warm cache, KV transaction, OOM response and effort checks without a Vulkan device").dependOn(&memory_run.step);
+
+    const audit_mod = b.createModule(.{
+        .root_source_file = b.path("src/audit_safety_host_test.zig"),
+        .target = b.graph.host,
+        .optimize = if (host_safe) .ReleaseSafe else .Debug,
+        .link_libc = true,
+    });
+    audit_mod.addImport("unicode", unicode_mod);
+    linkPlatformLibs(audit_mod, b.graph.host.result.os.tag);
+    const audit_run = b.addRunArtifact(b.addTest(.{ .root_module = audit_mod, .filters = &.{"audit safety:"} }));
+    b.step("test-audit-safety-host", "Verify vulkan_tf DMA lifetime, partial-init cleanup, bounds, and cache-flush guards without a GPU").dependOn(&audit_run.step);
+    test_step.dependOn(&audit_run.step);
+
+    const lbf11_dbg = b.createModule(.{
+        .root_source_file = b.path("src/lbf11_shortlist_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lbf11_safe = b.createModule(.{
+        .root_source_file = b.path("src/lbf11_shortlist_test.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    });
+    const lbf11_step = b.step("test-lbf11-shortlist-host", "Bit-exact LBF11 BF16 weight codec and Higham-certified ASCII_32K shortlist (Debug and ReleaseSafe)");
+    lbf11_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lbf11_dbg })).step);
+    lbf11_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lbf11_safe })).step);
 }
 
 fn linkPlatformLibs(mod: *std.Build.Module, os_tag: std.Target.Os.Tag) void {

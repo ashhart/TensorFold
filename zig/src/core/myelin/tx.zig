@@ -104,6 +104,21 @@ pub const TxBridge = struct {
     }
 };
 
+pub fn observeAndDispatchDay0(
+    m: *rt.Myelin,
+    kind: open.OpenKind,
+    k: u32,
+    n: u32,
+    bits: u8,
+    group: u16,
+    source_text: []const u8,
+    baseline: mtl.Pipeline,
+    rows: u32,
+) open.OpenDispatch {
+    const key: open.OpenKey = .{ .kind = kind, .k = k, .n = n, .xs = (bits == 4), .bits = bits, .group = group };
+    return observeAndDispatchKey(m, key, source_text, baseline, rows);
+}
+
 /// Lock-free hot-path Open-Kernel dispatch (acquires open_mutex only on first registration of a new key).
 pub fn observeAndDispatchOpen(
     m: *rt.Myelin,
@@ -115,8 +130,25 @@ pub fn observeAndDispatchOpen(
     baseline: mtl.Pipeline,
     rows: u32,
 ) open.OpenDispatch {
-    if (!@import("exact.zig").openServes(rows)) return .{ .pipe = baseline }; // checked at one row; more rows run main's
-    const key: open.OpenKey = .{ .kind = kind, .k = k, .n = n, .xs = xs };
+    const bits: u8 = if (kind == .day0_qmv or kind == .day0_qmm or kind == .day0_qmv_gate_up) (if (xs) 4 else 8) else 0;
+    const group: u16 = if (bits > 0) 64 else 0;
+    const key: open.OpenKey = .{ .kind = kind, .k = k, .n = n, .xs = xs, .bits = bits, .group = group };
+    return observeAndDispatchKey(m, key, source_text, baseline, rows);
+}
+
+fn observeAndDispatchKey(
+    m: *rt.Myelin,
+    key: open.OpenKey,
+    source_text: []const u8,
+    baseline: mtl.Pipeline,
+    rows: u32,
+) open.OpenDispatch {
+    const ex = @import("exact.zig");
+    if (key.kind.isDay0()) {
+        if (!ex.day0OpenServes(key.kind, rows)) return .{ .pipe = baseline };
+    } else if (!ex.openServes(rows)) {
+        return .{ .pipe = baseline }; // non-Day0 Q27 helpers serve one row only
+    }
     for (m.tx.open_targets[0..m.tx.engine_open_count]) |*ot| {
         if (!std.meta.eql(ot.key, key)) continue;
         ot.calls.store(ot.calls.load(.monotonic) + 1, .monotonic);
@@ -127,8 +159,8 @@ pub fn observeAndDispatchOpen(
         }
         return .{ .pipe = baseline };
     }
+    var added_day0 = false;
     m.tx.open_mutex.lockUncancelable(m.io);
-    defer m.tx.open_mutex.unlock(m.io);
     if (m.tx.open_count < open.max_open_kernels) {
         const idx = m.tx.open_count;
         const sha = rc.sha256Hex(source_text);
@@ -149,7 +181,10 @@ pub fn observeAndDispatchOpen(
         };
         m.tx.open_count = idx + 1;
         m.tx.engine_open_count = idx + 1;
+        added_day0 = key.kind.isDay0();
     }
+    m.tx.open_mutex.unlock(m.io);
+    if (added_day0) m.signalBg();
     return .{ .pipe = baseline };
 }
 

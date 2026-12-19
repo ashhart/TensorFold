@@ -8,7 +8,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const mtp = @import("cuda_mtp.zig").NS(S);
         const mtp_bytes = @import("cuda_mtp_bytes.zig").NS(S);
         const draw_batch = @import("cuda_draw_batch.zig").NS(S);
+        const window_graph = @import("cuda_window_graph.zig").NS(S);
         const cfg = @import("cuda_dflash2_config.zig");
+        const ops = @import("cuda_dflash2_ops.zig");
         const weights_mod = @import("cuda_dflash2_weights.zig");
 
         pub const absorb_rows: usize = 256;
@@ -17,9 +19,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const layer_ring_bytes: usize = cfg.ring_size * cfg.kv_width * 2;
 
         const scratch_fields = [_][]const u8{
-            "ids",  "meta", "resid", "x",    "xc", "dyn", "q_raw",  "k_raw", "v_raw", "q",   "kb",  "vb",  "part",
-            "attn", "y",    "yc",    "gate", "up", "act", "logits", "hid",   "tval",  "tid", "seq", "fcx", "hctx",
-            "ck",   "cv",
+            "ids",  "meta",    "sample",          "resid",            "x",  "xc",  "dyn",    "q_raw", "k_raw", "v_raw", "q",   "kb",  "vb",   "part",
+            "attn", "y",       "yc",              "gate",             "up", "act", "logits", "hid",   "tval",  "tid",   "seq", "fcx", "hctx", "ck",
+            "cv",   "taps_in", "absorb_rows_dev", "absorb_rings_dev",
         };
 
         pub fn scratchSizes() [scratch_fields.len]usize {
@@ -30,6 +32,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return .{
                 n * 4,
                 32,
+                @sizeOf(ops.SampleParam),
                 n * cfg.hidden * 4,
                 n * cfg.hidden * bf,
                 n * cfg.hidden * bf,
@@ -56,6 +59,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 a * cfg.hidden * bf,
                 a * cfg.kv_width * bf,
                 a * cfg.kv_width * bf,
+                a * tap_row_bytes,
+                a * @sizeOf(ops.AbsorbRow),
+                ops.max_absorb_lanes * @sizeOf(ops.AbsorbRings),
             };
         }
 
@@ -93,6 +99,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const Scratch = struct {
             ids: cuda.DeviceBuffer,
             meta: cuda.DeviceBuffer,
+            sample: cuda.DeviceBuffer,
             resid: cuda.DeviceBuffer,
             x: cuda.DeviceBuffer,
             xc: cuda.DeviceBuffer,
@@ -119,6 +126,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             hctx: cuda.DeviceBuffer,
             ck: cuda.DeviceBuffer,
             cv: cuda.DeviceBuffer,
+            taps_in: cuda.DeviceBuffer,
+            absorb_rows_dev: cuda.DeviceBuffer,
+            absorb_rings_dev: cuda.DeviceBuffer,
             qmm_part: cuda.DeviceBuffer,
 
             pub fn init(d: *const cuda.Driver, need_qmm_part: bool) !Scratch {
@@ -220,5 +230,95 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 l.end = end;
             }
         };
+
+        pub const absorb_max_graphs: usize = 64;
+        pub const AbsorbKey = struct { rows: u32, batch: bool = false, moving: u64 = 0 };
+        pub const AbsorbGraphs = window_graph.CacheBounded(AbsorbKey, absorb_max_graphs);
+
+        /// Hash the moving pointers and start offset for a single-lane absorb graph key.
+        pub fn absorbMoving(taps_ptr: u64, lane: *const Lane, start: u64) u64 {
+            var h = std.hash.Wyhash.init(0);
+            h.update(std.mem.asBytes(&taps_ptr));
+            h.update(std.mem.asBytes(&start));
+            for (0..cfg.layers_n) |i| {
+                h.update(std.mem.asBytes(&lane.k[i].ptr));
+                h.update(std.mem.asBytes(&lane.v[i].ptr));
+            }
+            return h.final();
+        }
+
+        /// Collects per-lane kept tap rows and ring pointers for one batched DFlash2 absorb launch.
+        pub const AbsorbBatch = struct {
+            arows: [absorb_rows]ops.AbsorbRow = undefined,
+            arings: [ops.max_absorb_lanes]ops.AbsorbRings = undefined,
+            lanes: [ops.max_absorb_lanes]*Lane = undefined,
+            ends: [ops.max_absorb_lanes]u64 = undefined,
+            n_rows: usize = 0,
+            n_lanes: usize = 0,
+            ok: bool = true,
+
+            pub fn add(b: *AbsorbBatch, dl: *Lane, fed0: usize, keep_n: usize) !void {
+                const want_end: u64 = @intCast(fed0 + keep_n);
+                if (dl.end > want_end) return error.DraftContextGap;
+                if (dl.end == want_end) return;
+                const start: u64 = if (dl.end > fed0) dl.end else @intCast(fed0);
+                const done: usize = if (dl.end > fed0) @intCast(dl.end - fed0) else 0;
+                const count: usize = keep_n - done;
+                if (start > dl.end) dl.from = start;
+                if (b.n_rows + count > absorb_rows) {
+                    b.ok = false;
+                    return;
+                }
+                var rg: ops.AbsorbRings = .{};
+                for (0..cfg.layers_n) |li| {
+                    rg.k[li] = dl.k[li].ptr;
+                    rg.v[li] = dl.v[li].ptr;
+                }
+                b.arings[b.n_lanes] = rg;
+                b.lanes[b.n_lanes] = dl;
+                b.ends[b.n_lanes] = want_end;
+                for (0..count) |j| {
+                    b.arows[b.n_rows] = .{ .tap_src = dl.taps.ptr + (done + j) * tap_row_bytes, .lane = @intCast(b.n_lanes), .pos = @intCast(start + j) };
+                    b.n_rows += 1;
+                }
+                b.n_lanes += 1;
+            }
+
+            pub fn commit(b: *const AbsorbBatch) void {
+                for (b.lanes[0..b.n_lanes], b.ends[0..b.n_lanes]) |dl, end| dl.end = end;
+            }
+        };
+
+        /// Execute or graph-replay single-lane (`lane != null`) or batched (`lane == null`) DFlash2 absorb.
+        pub fn runAbsorb(drafter: anytype, e: anytype, stream: cuda.Stream, lane: ?*const Lane, taps_ptr: u64, start: u64, rows: usize, graphed: bool) !void {
+            const Pass = struct {
+                drafter: @TypeOf(drafter),
+                e: @TypeOf(e),
+                stream: cuda.Stream,
+                lane: ?*const Lane,
+                taps_ptr: u64,
+                start: u64,
+                rows: usize,
+                pub fn run(p: @This()) !void {
+                    const s = &p.drafter.scratch;
+                    if (p.lane == null) try ops.gatherTaps(&p.drafter.kernels, p.stream, s.absorb_rows_dev.ptr, p.rows, s.taps_in.ptr);
+                    try p.drafter.linear(p.e, p.stream, p.drafter.loaded.fc.native.?, if (p.lane == null) s.taps_in.ptr else p.taps_ptr, s.fcx.ptr, p.rows);
+                    try ops.norm16(&p.drafter.kernels, p.stream, s.fcx.ptr, p.drafter.loaded.hidden_norm, s.hctx.ptr, p.rows, &p.drafter.config);
+                    for (p.drafter.loaded.layers, 0..) |layer, i| {
+                        try p.drafter.linear(p.e, p.stream, layer.k_proj.native.?, s.hctx.ptr, s.ck.ptr, p.rows);
+                        try p.drafter.linear(p.e, p.stream, layer.v_proj.native.?, s.hctx.ptr, s.cv.ptr, p.rows);
+                        if (p.lane) |ln| {
+                            try ops.ctxKv(&p.drafter.kernels, p.stream, s.ck.ptr, s.cv.ptr, layer.k_norm, ln.k[i].ptr, ln.v[i].ptr, p.rows, p.start, &p.drafter.config);
+                        } else {
+                            try ops.ctxKvBatch(&p.drafter.kernels, p.stream, s.ck.ptr, s.cv.ptr, layer.k_norm, s.absorb_rows_dev.ptr, s.absorb_rings_dev.ptr, p.rows, i, &p.drafter.config);
+                        }
+                    }
+                }
+            };
+            const pass: Pass = .{ .drafter = drafter, .e = e, .stream = stream, .lane = lane, .taps_ptr = taps_ptr, .start = start, .rows = rows };
+            if (!graphed) return pass.run();
+            const key: AbsorbKey = if (lane) |ln| .{ .rows = @intCast(rows), .batch = false, .moving = absorbMoving(taps_ptr, ln, start) } else .{ .rows = @intCast(rows), .batch = true };
+            try drafter.absorb_graphs.run(drafter.gpa, stream, key, pass);
+        }
     };
 }

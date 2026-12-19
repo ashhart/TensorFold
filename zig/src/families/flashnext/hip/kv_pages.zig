@@ -20,7 +20,7 @@ pub const Mapper = struct {
     /// The page at `at` zeroed as a fresh allocation is: a stream never reads another's stale rows.
     clear: *const fn (ctx: *anyopaque, at: u64) anyerror!void,
     unmap: *const fn (ctx: *anyopaque, at: u64) anyerror!void,
-    /// Before unmapping (launches reading the pages done) and after mapping (the pages' clears done).
+    /// Before mapping or unmapping (prior work done) and after mapping and clearing (the clears done).
     quiesce: *const fn (ctx: *anyopaque) anyerror!void,
     /// After unmapping: the device forgets the old translations (false: not done, so no page maps again yet).
     flush: *const fn (ctx: *anyopaque) bool,
@@ -303,62 +303,109 @@ pub const Slot = struct {
         try s.mapRuns(len, &s.grow, true);
     }
 
+    fn rollbackMapped(s: *Slot, mapped: []const u32, growing: bool, needs_quiesce: bool) void {
+        if (mapped.len == 0) return;
+        const m = s.shared.mapper;
+        s.shared.pending = true;
+        if (needs_quiesce) m.quiesce(m.ctx) catch {
+            s.shared.failed = true;
+            return;
+        };
+        var i = mapped.len;
+        while (i > 0) {
+            i -= 1;
+            const p = mapped[i];
+            m.unmap(m.ctx, s.base + p * s.shared.page) catch {
+                s.shared.failed = true;
+                return;
+            };
+            s.ids[p] = none;
+            if (growing) _ = s.grown.pop();
+        }
+    }
+
     fn mapRuns(s: *Slot, len: usize, lease: *kv.Lease, growing: bool) !void {
         const page = s.shared.page;
         const m = s.shared.mapper;
         var covered: usize = s.layout.cap;
-        var made = false;
-        errdefer if (made) m.quiesce(m.ctx) catch {
-            s.shared.failed = true;
-            s.shared.pending = true;
-        };
+        var quiesced = false;
+        const start_grown = s.grown.items.len;
+        var fixed_mapped: std.ArrayList(u32) = .empty;
+        defer fixed_mapped.deinit(s.shared.gpa);
         var it: Runs = .{ .l = s.layout, .len = len };
         while (it.next()) |r| {
             if (r.grows != growing) continue;
             if (r.end > r.start) {
                 const last = (r.end - 1) / page;
                 for (r.start / page..last + 1) |p| if (s.ids[p] == none) {
-                    if (growing) try s.grown.ensureUnusedCapacity(s.shared.gpa, 1);
-                    if (lease.promised == 0) try s.shared.pool.promise(lease, 1);
-                    try s.shared.settle();
-                    const id = try s.shared.pool.take(lease);
+                    if (!quiesced) {
+                        m.quiesce(m.ctx) catch |err| {
+                            s.shared.failed = true;
+                            s.shared.pending = true;
+                            return err;
+                        };
+                        quiesced = true;
+                    }
+                    if (growing) {
+                        s.grown.ensureUnusedCapacity(s.shared.gpa, 1) catch |err| {
+                            s.rollbackMapped(s.grown.items[start_grown..], true, false);
+                            return err;
+                        };
+                    } else {
+                        fixed_mapped.ensureUnusedCapacity(s.shared.gpa, 1) catch |err| {
+                            s.rollbackMapped(fixed_mapped.items, false, false);
+                            return err;
+                        };
+                    }
+                    if (lease.promised == 0) s.shared.pool.promise(lease, 1) catch |err| {
+                        s.rollbackMapped(if (growing) s.grown.items[start_grown..] else fixed_mapped.items, growing, false);
+                        return err;
+                    };
+                    s.shared.settle() catch |err| {
+                        s.rollbackMapped(if (growing) s.grown.items[start_grown..] else fixed_mapped.items, growing, false);
+                        return err;
+                    };
+                    const id = s.shared.pool.take(lease) catch |err| {
+                        s.rollbackMapped(if (growing) s.grown.items[start_grown..] else fixed_mapped.items, growing, false);
+                        return err;
+                    };
                     const at = s.base + p * page;
                     m.map(m.ctx, at, id) catch |err| {
                         s.shared.pending = true;
                         if (err == error.MapRetained) {
                             s.ids[p] = id;
-                            if (growing) s.grown.appendAssumeCapacity(@intCast(p));
+                            if (growing) s.grown.appendAssumeCapacity(@intCast(p)) else fixed_mapped.appendAssumeCapacity(@intCast(p));
                             s.shared.failed = true;
+                            return err;
                         }
+                        s.rollbackMapped(if (growing) s.grown.items[start_grown..] else fixed_mapped.items, growing, false);
                         return err;
                     };
                     s.ids[p] = id;
-                    if (growing) s.grown.appendAssumeCapacity(@intCast(p));
-                    made = true;
-                    m.clear(m.ctx, at) catch |err| {
-                        s.shared.pending = true;
-                        m.quiesce(m.ctx) catch {
-                            s.shared.failed = true;
-                            return err;
-                        };
-                        m.unmap(m.ctx, at) catch {
-                            s.shared.failed = true;
-                            return err;
-                        };
-                        s.ids[p] = none;
-                        if (growing) _ = s.grown.pop();
-                        s.shared.pending = true;
-                        return err;
-                    };
+                    if (growing) s.grown.appendAssumeCapacity(@intCast(p)) else fixed_mapped.appendAssumeCapacity(@intCast(p));
                 };
             }
             if (growing) covered = @min(covered, coverage(r, page));
         }
-        if (made) m.quiesce(m.ctx) catch |err| {
-            s.shared.failed = true;
-            s.shared.pending = true;
-            return err;
-        };
+        const newly = if (growing) s.grown.items[start_grown..] else fixed_mapped.items;
+        if (newly.len > 0) {
+            m.quiesce(m.ctx) catch |err| {
+                s.shared.failed = true;
+                s.rollbackMapped(newly, growing, false);
+                return err;
+            };
+            for (newly, 0..) |p, idx| {
+                m.clear(m.ctx, s.base + p * page) catch |err| {
+                    s.rollbackMapped(newly[idx..], growing, true);
+                    return err;
+                };
+            }
+            m.quiesce(m.ctx) catch |err| {
+                s.shared.failed = true;
+                s.shared.pending = true;
+                return err;
+            };
+        }
         if (growing) s.covered = covered;
     }
 
@@ -401,10 +448,10 @@ pub const Slot = struct {
     }
 };
 
-/// kv_pages for `e`: off without VMM or above one rank; `auto` on when flat KV holds too few streams.
+/// kv_pages for `e`: off without VMM, on `kv=host`, or above one rank; `auto` when flat KV holds too few streams.
 pub fn resolve(e: *Engine, scratch: usize) !hip.Policy.KvPages {
     const asked = e.o.policy.kv_pages;
-    if (asked == .off or e.o.world > 1) return .off;
+    if (asked == .off or e.o.world > 1 or e.o.policy.kv == .host) return .off;
     if (hip.vmm.Vmm.open(&e.driver, e.ctx.device) == null) return if (asked == .on) error.NoVirtualMemory else .off;
     if (asked == .on) return .on;
     if (e.o.want <= 1) return .off;
@@ -412,8 +459,9 @@ pub fn resolve(e: *Engine, scratch: usize) !hip.Policy.KvPages {
     return if (room / e.streamBytes(e.o.capacity) < e.o.want) .on else .off;
 }
 
-/// A stream's cache bytes as admission counts them: on pages, its fixed runs and a page a growing run; else flat.
+/// A stream's device cache bytes: non-sparse state on `kv=host`, initial pages on VMM, else flat.
 pub fn slotBytes(e: *const Engine, l: cache.Layout) usize {
+    if (e.o.policy.kv == .host) return @max(l.restBytes(), 4);
     if (e.o.policy.kv_pages != .on) return l.bytes();
     return pagesFor(l, 1, hip.vmm.page_bytes) * hip.vmm.page_bytes;
 }
@@ -425,7 +473,7 @@ fn layoutOf(e: *const Engine) !cache.Layout {
 
 /// The pages behind every slot: the room past `streams` streams' other bytes (`per` each, `credited` already held).
 pub fn open(e: *Engine, streams: usize, per: usize, credited: u64) !void {
-    if (e.o.policy.kv_pages != .on) return;
+    if (e.o.policy.kv_pages != .on or e.o.policy.kv == .host) return;
     const v = hip.vmm.Vmm.open(&e.driver, e.ctx.device) orelse return error.NoVirtualMemory;
     const l = try layoutOf(e);
     const room = ((try hip.admission.budget(e.gpa, e.io, e.ctx)).room(hip.usage(false).device) +| credited) -| flush_bytes;
