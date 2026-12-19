@@ -201,6 +201,7 @@ fn watch(t: anytype, quiet: *const std.atomic.Value(bool), every_ns: u64) void {
 
 const StubRanks = struct {
     rank: u32 = 0,
+    world: u32 = 1,
     pub fn open(_: std.mem.Allocator, _: *const cuda.Driver, _: Options, _: Identity) !*StubRanks {
         return error.Clef2RanksNeedLinux;
     }
