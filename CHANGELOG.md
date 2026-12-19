@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- deepseek_v41(metal): add speculative decode-ahead RoPE table headroom past KV limit (#10554)
+
 - web,cli: strip reopened reasoning blocks from quality-suite answers and update `catalog.zig` current quality digest (#9481)
 
 - core(batch_invariance): add strict canonical batch-invariant reductions and SHA-256 cross-batch exactness auditor (#10551)
