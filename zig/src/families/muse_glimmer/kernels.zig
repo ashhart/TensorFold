@@ -179,13 +179,6 @@ pub const Kernels = struct {
                 return;
             }
         }
-        if (a.rows >= 9) {
-            if (if (f32_out) k.nax_16_f32 else k.nax_16_bf16) |p| {
-                e.setPipeline(p);
-                e.dispatchGroups(mtl.Size.of(ceilDiv(a.N, 64), ceilDiv(a.rows, 16), 1), mtl.Size.of(128, 1, 1));
-                return;
-            }
-        }
         if (a.rows <= 5) {
             const p = if (f32_out) k.gemv_f32[a.rows - 1] else k.gemv_bf16[a.rows - 1];
             const cols_per_tg: u32 = if (a.rows == 1) 16 else 8;
