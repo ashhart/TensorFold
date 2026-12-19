@@ -199,7 +199,11 @@ fn tmpPath(a: std.mem.Allocator, tmp: testing.TmpDir) ![]u8 {
     return std.fmt.allocPrint(a, "{s}/.zig-cache/tmp/{s}", .{ cwd, tmp.sub_path });
 }
 
+/// The host loader opens these tests' checkpoints; the Metal core (here through ref_test.zig) has none, so they skip.
+const host_loader = @hasDecl(Checkpoint, "openModel");
+
 test "every tensor of a tiny NVFP4, MXFP8 and bf16 checkpoint maps" {
+    if (comptime !host_loader) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -224,6 +228,7 @@ test "every tensor of a tiny NVFP4, MXFP8 and bf16 checkpoint maps" {
 
 /// The checkpoint at the `env` directory: 72 sublayers, an mlp last, its end tokens.
 fn pinnedMaps(env: [:0]const u8) !void {
+    if (comptime !host_loader) return error.SkipZigTest;
     const dir = (@import("sys").environment.Process{}).get(env) orelse return error.SkipZigTest;
     const c = try Config.read(testing.allocator, io, dir);
     var ck = try Checkpoint.openModel(testing.allocator, io, dir);
@@ -249,6 +254,7 @@ test "the pinned BF16 checkpoint (TF_DORY_BF16_DIR): 507 tensors, none left over
 
 /// The tiny NVFP4 checkpoint with `fault` planted refuses with `err`, the reason from `head` to `tail`.
 fn refuses(fault: Fault, err: anyerror, head: []const u8, tail: []const u8) !void {
+    if (comptime !host_loader) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     var tmp = testing.tmpDir(.{});
