@@ -380,12 +380,11 @@ pub const DfScratch = struct {
 
     pub fn appendBuffers(sc: *const DfScratch, out: *std.ArrayList(mtl.Buffer), a: std.mem.Allocator) !void {
         try out.appendSlice(a, &.{
-            sc.taps_buf, sc.ctx_raw,    sc.ctx,      sc.k_tmp,  sc.v_tmp,
-            sc.x,        sc.h,          sc.dyn,      sc.c16,    sc.q,
-            sc.a_out,    sc.part_o,     sc.part_m,   sc.part_l, sc.o,
-            sc.mlp_gate, sc.mlp_up,     sc.mlp_act,
-            sc.logits,   sc.p1_v,       sc.p1_i,     sc.uv,     sc.ui,
-            sc.sg_h,     sc.out_drafts,
+            sc.taps_buf, sc.ctx_raw, sc.ctx,     sc.k_tmp,  sc.v_tmp,
+            sc.x,        sc.h,       sc.dyn,     sc.c16,    sc.q,
+            sc.a_out,    sc.part_o,  sc.part_m,  sc.part_l, sc.o,
+            sc.mlp_gate, sc.mlp_up,  sc.mlp_act, sc.logits, sc.p1_v,
+            sc.p1_i,     sc.uv,      sc.ui,      sc.sg_h,   sc.out_drafts,
         });
     }
 
