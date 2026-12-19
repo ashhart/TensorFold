@@ -9,6 +9,7 @@ pub const types: u8 = 3;
 /// What an engine's readouts take: the kinds it computes and the bounds its memory plan holds.
 pub const Info = struct {
     kinds: []const Kind = &.{.joint_schema},
+    vision: bool = false,
     max_rows: u32,
     max_questions: u32,
     max_options: u32,
@@ -55,7 +56,8 @@ pub fn admit(engine: anytype, request: anytype) !void {
     const spec = request.readout orelse return error.NotAReadout;
     if (engine.text_generation or request.embedding != null or request.max_tokens != 0 or request.drafts or
         request.sampling != null or request.structure != null or request.logprobs != null or
-        request.prompt_logprobs != null or request.images.len != 0 or request.decode_spans.len != 0) return error.ReadoutGenerates;
+        request.prompt_logprobs != null or request.decode_spans.len != 0) return error.ReadoutGenerates;
+    if (request.images.len != 0 and (!cap.vision or engine.vision == null)) return error.ReadoutImagesUnsupported;
     try spec.validate(cap, request.prompt, engine.context_window);
 }
 

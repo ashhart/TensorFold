@@ -107,6 +107,9 @@ pub fn main(init: std.process.Init) !u8 {
         gemma_list.deinit(a);
     }
     var kernels: std.ArrayList(g.Kernel) = .empty;
+    var clef: @import("metal_clef.zig").Suite = .{};
+    defer clef.deinit();
+    try clef.collect(a, device, queue, o.only, &kernels);
     var tap_probes: [4]@import("metal_qwen4_tap_gather.zig").Probe = undefined;
     var tap_made: usize = 0;
     defer for (tap_probes[0..tap_made]) |*probe| probe.deinit();

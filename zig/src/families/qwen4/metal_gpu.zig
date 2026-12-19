@@ -1,6 +1,8 @@
 //! Dense graph operations on one Metal inference session; all layer arithmetic stays on the device.
 const std = @import("std");
 const cfg = @import("config.zig");
+pub const clef_sources = @import("metal_clef_sources.zig");
+pub const ClefVision = @import("metal_clef_vision.zig").Kernels;
 const core = @import("core");
 pub fn Gpu(comptime M: type) type {
     const B = @import("metal_storage.zig").Backend(M);
@@ -29,6 +31,33 @@ pub fn Gpu(comptime M: type) type {
     const HcCascade = @import("metal_hc_cascade.zig").Kernels(M);
     return struct {
         const Self = @This();
+        pub const has_clef = @hasDecl(M, "Pipeline") and @hasDecl(M, "CompileOptions") and @hasDecl(M, "built");
+        const decision = @import("metal_clef.zig");
+        const Clef = if (has_clef) decision.Kernels(M) else void;
+        pub const decision_window = if (has_clef and decision.tiled) decision.tile_rows else 0;
+        pub const decision_workspace = if (decision_window != 0) decision.tile_scratch + @import("metal_clef_record.zig").bytes(8192) else 0;
+        fn loadBf16(g: *Self) !void {
+            const b = g.backend;
+            g.bf16 = try Bf16.load(b.device, true);
+            const pn_rows = @min(@as(usize, 8192), g.c.context);
+            if (b.device.buffer(pn_rows * g.c.wide() * 2, M.ResourceOptions.private)) |pn| {
+                g.pre_normed = pn;
+                g.pre_normed_rows = pn_rows;
+            } else |_| {}
+        }
+        pub fn enableClef(g: *Self) !void {
+            if (!has_clef or g.bf16_moe == null or g.q8 != null or g.loop4hc != null or g.hc_cascade != null)
+                return error.Clef2MetalRequiresBf16;
+            try @import("metal_clef.zig").check(g.c);
+            // Match GB10 router and HC reductions independently of the queue.
+            if (comptime Bf16 != void) {
+                if (g.bf16 == null and g.backend.device.tensorUnits()) try g.loadBf16();
+            }
+            if (g.clef == null) g.clef = try Clef.load(g.backend.device);
+            if (comptime has_clef and @hasDecl(Attention, "enableClef")) {
+                if (g.attention) |*attention| try attention.enableClef();
+            }
+        }
         pub const Metal = M;
         pub const Storage = B;
         pub const hc_cascade_ops = @import("metal_gpu_hc_cascade.zig");
@@ -40,6 +69,7 @@ pub fn Gpu(comptime M: type) type {
         pub const has_ane = @hasDecl(M, "ane_share") and @hasDecl(M.ane, "available");
         const SharePtr = if (has_ane) ?*M.ane_share.Share else ?*const struct {};
         const AnePipes = if (has_ane) ?struct { lib: M.Library, pack: M.Pipeline, merge: M.Pipeline } else ?struct {};
+        clef: ?Clef = null,
         verifier_plan: @import("verifier_plan.zig").Plan = .{},
         experts: ?Routed = null,
         tfp6: ?Tfp6 = null,
@@ -94,14 +124,7 @@ pub fn Gpu(comptime M: type) type {
             const wide_text = try Projection.source(a, body, @embedFile("../../../kernels/metal/core/weight_only_wide.h"), @embedFile("../../../kernels/metal/core/weight_only_wide.metal"), false);
             defer a.free(wide_text);
             out.projection = try Projection.Kernels.load(b.device, projection_text, wide_text, false);
-            if (comptime Bf16 != void) if (metal4) {
-                out.bf16 = try Bf16.load(b.device, true);
-                const pn_rows = @min(@as(usize, 8192), c.context);
-                if (b.device.buffer(pn_rows * c.wide() * 2, M.ResourceOptions.private)) |pn| {
-                    out.pre_normed = pn;
-                    out.pre_normed_rows = pn_rows;
-                } else |_| {}
-            };
+            if (comptime Bf16 != void) if (metal4) try out.loadBf16();
             const activation_text = try Activation.source(a, body, hc_body, @embedFile("../../../kernels/metal/core/hc_activation.metal"), false);
             defer a.free(activation_text);
             out.activation = try Activation.Kernels.load(b.device, activation_text, false);
@@ -199,6 +222,7 @@ pub fn Gpu(comptime M: type) type {
             return hc_cascade_ops.expertsRoutedOnly(g, layer, x, picks, weights, acts, expert_out, y);
         }
         fn drop(g: *Self) void {
+            if (has_clef) if (g.clef) |*k| k.deinit();
             if (Exlr8 != void) if (g.exlr8) |*e| e.deinit();
             if (Routed != void) if (g.experts) |*e| e.deinit();
             if (Tfp6 != void) if (g.tfp6) |*e| e.deinit();
@@ -289,6 +313,15 @@ pub fn Gpu(comptime M: type) type {
             return if (comptime Bf16 != void) fast_ops.projectPair(g, w0, w1, x, y0, y1) else false;
         }
         pub fn projectPacked(g: *Self, matrices: []const Model.Matrix, x: Tensor, out: Tensor) !bool {
+            if (comptime has_clef) if (g.clef) |*k| {
+                var col: usize = 0;
+                for (matrices) |w| {
+                    try k.linear(try g.encoder(), w, x, out, col);
+                    col += @intCast(w.params.n);
+                }
+                if (col != out.width) return error.Clef2MetalShape;
+                return true;
+            };
             return if (comptime Bf16 != void) fast_ops.projectPacked(g, matrices, x, out) else false;
         }
         pub fn hcFused(g: *Self, hc: Model.Hc, h: Tensor, normed: Tensor, low: Tensor, mixed: Tensor, inject_out: ?Tensor, eps: f32) !bool {
@@ -341,6 +374,7 @@ pub fn Gpu(comptime M: type) type {
             }
         }
         pub fn hcActivation(g: *Self, x: Tensor, y: Tensor, streams: usize, injection: bool) !void {
+            if (comptime has_clef) if (g.clef) |*k| return k.activate(try g.encoder(), x, x, y, @intFromBool(injection));
             var from: usize = 0;
             while (from < x.rows) : (from += 128) {
                 const n = @min(@as(usize, 128), x.rows - from);
@@ -367,6 +401,7 @@ pub fn Gpu(comptime M: type) type {
             }
         }
         pub fn swiglu(g: *Self, gate: Tensor, up: Tensor, y: Tensor) !void {
+            if (comptime has_clef) if (g.clef) |*k| return k.activate(try g.encoder(), gate, up, y, 2);
             var from: usize = 0;
             while (from < gate.rows) : (from += 128) {
                 const n = @min(@as(usize, 128), gate.rows - from);
@@ -404,6 +439,10 @@ pub fn Gpu(comptime M: type) type {
                 g.ane_pipes = .{ .lib = lib, .pack = pack, .merge = merge };
             } else return error.NoAneShare;
         }
+        const Ane = @import("metal_gpu_ane.zig").Handoff(Self, Tensor, Lane);
+        pub const shareStart = Ane.shareStart;
+        pub const shareMerge = Ane.shareMerge;
+        pub const shareDrain = Ane.shareDrain;
         /// A projection's stored rows [skip, n): the GPU computes what the share does not own.
         pub fn projectTail(g: *Self, w: Model.Matrix, skip: usize, x: Tensor, y: Tensor) !void {
             const n: usize = @intCast(w.params.n);
@@ -434,49 +473,6 @@ pub fn Gpu(comptime M: type) type {
         fn tail(comptime V: type, b: M.Buffer, off: usize) V {
             return .{ .buffer = b, .offset = off, .len = b.length() - off };
         }
-        /// x's rows go to the ANE's input plane and the pass's buffer commits; the share's programs run on it.
-        pub fn shareStart(g: *Self, layer: usize, x: Tensor) !?[2]u64 {
-            if (comptime has_ane) {
-                const sh = g.share orelse return null;
-                const cmds = g.backend.commands orelse return error.Qwen4CommandSessionMissing;
-                const pair = sh.next(layer, 1);
-                const enc = try g.encoder();
-                enc.setPipeline(g.ane_pipes.?.pack);
-                enc.setBuffer(x.buffer, x.offset, 0);
-                enc.setBuffer(sh.inputs[0].buffer, 0, 1);
-                enc.setValue(@as(i32, 0), 2);
-                enc.setValue(@as(i32, @intCast(x.rows)), 3);
-                enc.setValue(@as(u32, @intCast(g.c.hidden)), 4);
-                enc.dispatchThreads(M.Size.of(128, g.c.hidden, 1), M.Size.of(128, 1, 1));
-                var lane = Lane{ .cb = cmds.commandBuffer().?, .enc = enc, .fence = .{ .id = sh.fence } };
-                try sh.signal(&lane, pair[0], .serial);
-                cmds.adopt(lane.cb, lane.enc);
-                return pair;
-            } else return null;
-        }
-        /// The merge waits on the program's output; act[i] = silu(gate)*up over ANE and GPU columns.
-        pub fn shareMerge(g: *Self, pair: [2]u64, gate: Tensor, up: Tensor, y: Tensor) !void {
-            if (comptime has_ane) {
-                const sh = g.share orelse return error.NoAneShare;
-                const cmds = g.backend.commands orelse return error.Qwen4CommandSessionMissing;
-                var lane = Lane{ .cb = cmds.commandBuffer().?, .enc = try g.encoder(), .fence = .{ .id = sh.fence } };
-                sh.wait(&lane, pair[1], .serial);
-                cmds.adopt(lane.cb, lane.enc);
-                const enc = try g.encoder();
-                enc.setPipeline(g.ane_pipes.?.merge);
-                enc.setBuffer(sh.outputs[0].buffer, 0, 0);
-                enc.setBuffer(gate.buffer, gate.offset, 1);
-                enc.setBuffer(up.buffer, up.offset, 2);
-                enc.setBuffer(y.buffer, y.offset, 3);
-                enc.setValue(@as(i32, @intCast(sh.columns)), 4);
-                enc.setValue(@as(i32, @intCast(y.width)), 5);
-                enc.dispatchThreads(M.Size.of(@intCast(y.width), @intCast(y.rows), 1), M.Size.of(256, 1, 1));
-            } else return error.NoAneShare;
-        }
-        /// After a pass: the handoff's committed buffers finished and its programs ran.
-        pub fn shareDrain(g: *Self) !void {
-            if (comptime has_ane) if (g.share) |sh| try sh.drain();
-        }
         fn stateView(comptime V: type, v: anytype) V {
             return .{ .buffer = v.buffer, .offset = v.offset, .len = v.len };
         }
@@ -486,6 +482,12 @@ pub fn Gpu(comptime M: type) type {
             try sink.view(try @import("node_trace.zig").label(&key, layer, scope, node), v, rows, width, element, first);
         }
         pub fn delta(g: *Self, w: Model.Linear, state: anytype, layer: usize, x: Tensor, y: Tensor, _: Tensor) !void {
+            if (comptime has_clef and @import("metal_clef_gdn.zig").enabled) {
+                if (g.clef) |*c| {
+                    if (c.delta) |*d| return d.encode(try g.encoder(), w, state, layer, x, y, c.record_rows);
+                    return error.Clef2MissingDelta;
+                }
+            }
             const l = state.layout.layers[layer];
             const last_only = g.last_state_only and x.rows > 1;
             const p: @import("cuda_gdn.zig").Params = .{ .rows = x.rows, .keys = g.c.key_heads, .values = g.c.value_heads, .eps = g.c.eps, .gate = if (g.c.gate == .silu) .silu else .sigmoid, .row_stride = if (last_only) 0 else state.layout.state_bytes, .weight_flags = @import("cuda_gdn.zig").weightFlags(w.conv_bf16, w.norm.mid_bf16) };

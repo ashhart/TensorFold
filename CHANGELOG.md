@@ -108,6 +108,14 @@ Add native 100% bit-exact Mistral 5 Nano BF16/MXFP4 inference support to the sta
 
 - Server tool-choice defaults: apply default `tool_choice` cleanly when tools are supplied without an explicit override (#10430)
 
+- Qwen4 CUDA supports Clef-2 BF16 text and JSON decisions on a single DGX Spark with the native joint head (#7944).
+
+- Clef-2 CUDA prefill reads stacked BF16 expert weights directly, avoiding repeated unpacking on each decision (#7947).
+
+- Clef-2 BF16 on a single DGX Spark accepts inline images and videos at `/v1/systemone` when started with `--vision` (#8460).
+
+- Metal serves single-lane Clef-2 BF16 decisions at `/v1/systemone`, including images and video with `--vision` (#8630).
+
 ## 1.4.6
 
 - Release build privacy check: allow exact non-executable `EM_CUDA` Mercury alias section pairs inside embedded CUDA cubins while keeping strict disjointness and full raw path scanning.

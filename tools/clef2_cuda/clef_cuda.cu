@@ -1,0 +1,299 @@
+// The server owns the checkpoint and consumes the final BF16 rows in order on its joint-head stream.
+#include "common.cuh"
+#include "ple.cuh"
+#include "experts.cuh"
+#include "delta.cuh"
+#include "attention.cuh"
+#include <cstdio>
+#include <cstdlib>
+#include <type_traits>
+#include <initializer_list>
+
+namespace clef {
+using Trace=void (*)(int,const char*,void*,int64_t,int);
+namespace residual {
+__global__ void embed(const B* rows,float* h){
+    int i=blockIdx.x*256+threadIdx.x;
+    h[i]=float(rows[(i/8192)*2048+(i%2048)]);
+}
+__global__ void add(float* h,const float* x){
+    int i=blockIdx.x*256+threadIdx.x;
+    h[i]+=x[i];
+}
+template<typename T> __global__ void inject(float* h,const T* x,const B* coeff,bool first) {
+    int i=blockIdx.x*256+threadIdx.x;
+    float b=float(x[(i/8192)*2048+(i%2048)]);
+    float w=float(coeff[i/2048]);
+    float v=__fmul_rn(b,w);
+    if constexpr(std::is_same_v<T,B>)v=float(B(v));
+    float sum=h[i]+v;
+    h[i]=first?float(B(sum)):sum;
+}
+__global__ void cast(const float* x,B* y){
+    int i=blockIdx.x*256+threadIdx.x;
+    y[i]=B(x[i]);
+}
+
+}
+// A tower result borrowed for this forward only. Its rows are contiguous BF16 on the current device.
+struct Vision {
+    const B* rows;
+    int count;
+    const int32_t* pos3;
+    int end, delta;
+    static bool pad(uint32_t id){return id==248056 || id==248057;}
+
+    void check(const uint32_t* ids,int n) const {
+        if(!rows || !pos3 || count<=0 || count>n || end<=0 || end>=n || delta>0 || delta<=-end)
+            throw std::runtime_error("Invalid Clef vision frame");
+        int matched=0,last=0;
+        for(int i=0;i<n;i++){
+            if(!pad(ids[i]))continue;
+            if(i==0 || i+1>=n || (ids[i-1]!=ids[i] && ids[i-1]!=248053) ||
+                (ids[i+1]!=ids[i] && ids[i+1]!=248054))throw std::runtime_error("Unframed image pad");
+            matched++;
+            last=i+1;
+        }
+        if(matched!=count || last!=end)throw std::runtime_error("Unmatched image rows");
+        for(int i=0;i<3*end;i++)
+            if(pos3[i]<0 || pos3[i]>=end+delta)throw std::runtime_error("Invalid Clef position");
+    }
+
+    // Permute the registered kernel's BF16 pairs once per record, reusing the embedding staging area.
+    B* positions(Ctx& c,B* staging,int n) const {
+        auto* cs=c.alloc<B>(n*64);
+        full_attn::rotary<<<(n+7)/8,256>>>(cs,n);
+        CUDA_TRY(cudaGetLastError());
+        CUDA_TRY(cudaMemcpy(staging,cs,n*64*sizeof(B),cudaMemcpyDeviceToHost));
+        B* mapped=staging+n*64;
+        for(int i=0;i<n;i++){
+            // Interleaved M-RoPE has 11 temporal, 11 height and 10 width frequencies.
+            for(int j=0;j<32;j++){
+                const int pos=i<end?pos3[i*3+j%3]:i+delta;
+                std::memcpy(mapped+i*64+j*2,staging+pos*64+j*2,2*sizeof(B));
+            }
+        }
+        CUDA_TRY(cudaMemcpy(cs,mapped,n*64*sizeof(B),cudaMemcpyHostToDevice));
+        return cs;
+    }
+
+    void inject(const uint32_t* ids,B* x) const {
+        int row=0;
+        for(int i=0;i<end;){
+            if(!pad(ids[i])){i++;continue;}
+            const int begin=i;
+            while(i<end && pad(ids[i]))i++;
+            CUDA_TRY(cudaMemcpy(x+begin*2048,rows+row*2048,(i-begin)*4096,cudaMemcpyDeviceToDevice));
+            row+=i-begin;
+        }
+    }
+};
+
+struct Model {
+    Table table;
+    Ctx c;
+    std::vector<void*> owned;
+    size_t bound_bytes=0;
+    bool busy=false;
+    ~Model(){for(auto p:owned)cudaFree(p);}
+    void clear(){
+        c.rewind(0);
+        busy=false;
+    }
+    B* forward(const uint32_t* ids,int n,Trace trace,const Vision* vision){
+        if(!ids || n<=0 || n>8192 || busy)throw std::runtime_error("Invalid Clef-2 record");
+        if(vision)vision->check(ids,n);
+        c.reserve((64ull<<20)+size_t(n)*(192ull<<10));
+        busy=true;
+        auto* result=c.alloc<B>(n*2048);
+        auto* h=c.alloc<float>(n*8192);
+        auto* mix32=c.alloc<float>(n*2048);
+        auto* x=c.alloc<B>(n*2048);
+        auto* b=c.alloc<B>(n*2048);
+        auto* coeff=c.alloc<B>(n*4);
+        auto show=[&](int layer,const char* stage,void* p,int width,bool fp32){
+            if(trace)trace(layer,stage,p,int64_t(n)*width,fp32);
+        };
+        const Weights root{table,""};
+        const auto& words=root.get("embed_tokens.weight");
+        if(words.dtype!=0 || words.count!=248320ull*2048)throw std::runtime_error("Invalid embedding");
+        std::vector<B> staging(n*2048);
+        const B* cs=vision ? vision->positions(c,staging.data(),n) : nullptr;
+        const auto start=c.mark();
+        for(int i=0;i<n;i++){
+            if(ids[i]>=248320)throw std::runtime_error("Token out of range");
+            if(vision && Vision::pad(ids[i]))continue;
+            const auto* row=static_cast<const B*>(words.ptr)+size_t(ids[i])*2048;
+            if(words.location==0)std::memcpy(staging.data()+i*2048,row,4096);
+            else CUDA_TRY(cudaMemcpy(staging.data()+i*2048,row,4096,cudaMemcpyDefault));
+        }
+        CUDA_TRY(cudaMemcpy(x,staging.data(),n*4096,cudaMemcpyHostToDevice));
+        // Only the input embeddings change. Layer 1's PLE still consumes the original placeholder ids.
+        if(vision)vision->inject(ids,x);
+        residual::embed<<<n*32,256>>>(x,h);
+        for(int layer=0;layer<40;layer++){
+            const Weights w{table,"layers."+std::to_string(layer)+"."};
+            if(layer==1){
+                ple_detail::gather(w,ids,staging.data(),n);
+                CUDA_TRY(cudaMemcpy(x,staging.data(),n*4096,cudaMemcpyHostToDevice));
+                auto* change=c.alloc<float>(n*8192);
+                ple_detail::apply(c,w,h,x,change,n);
+                show(layer,"p",change,8192,true);
+                residual::add<<<n*32,256>>>(h,change);
+                c.rewind(start);
+            }
+            auto project=[&](const char* prefix,const char* name){
+                if(layer==0){
+                    mix(c,w,h,x,coeff,n,prefix,true);
+                    show(layer,name,x,2048,false);
+                }else{
+                    mix(c,w,h,mix32,coeff,n,prefix,false);
+                    show(layer,name,mix32,2048,true);
+                    residual::cast<<<n*8,256>>>(mix32,x);
+                }
+                c.rewind(start);
+            };
+            project("attn_hyper_connection.","a");
+            if(layer%4==3)attention(c,w,x,b,n,cs);
+            else delta(c,w,x,b,n);
+            c.rewind(start);
+            show(layer,"b",b,2048,false);
+            residual::inject<<<n*32,256>>>(h,b,coeff,layer==0);
+            project("mlp_hyper_connection.","m");
+            if(layer){
+                moe(c,w,x,mix32,n);
+                show(layer,"e",mix32,2048,true);
+                residual::inject<<<n*32,256>>>(h,mix32,coeff,false);
+                show(layer,"out",h,8192,true);
+            }else{
+                moe(c,w,x,b,n);
+                show(layer,"e",b,2048,false);
+                residual::inject<<<n*32,256>>>(h,b,coeff,true);
+                if(trace){
+                    auto* rounded=c.alloc<B>(n*8192);
+                    residual::cast<<<n*32,256>>>(h,rounded);
+                    show(layer,"out",rounded,8192,false);
+                }
+            }
+            CUDA_TRY(cudaGetLastError());
+            c.rewind(start);
+        }
+        mix(c,root,h,mix32,nullptr,n,"hyper_connection_mixer.",false);
+        show(40,"f",mix32,2048,true);
+        residual::cast<<<n*8,256>>>(mix32,result);
+        CUDA_TRY(cudaGetLastError());
+        CUDA_TRY(cudaStreamSynchronize(nullptr));
+        return result;
+    }
+};
+template<class Fn> static int protect(Fn fn) noexcept{
+    try{fn();return 0;}
+    catch(const std::exception& ex){std::fprintf(stderr,"Clef-2 CUDA: %s\n",ex.what());}
+    catch(...){std::fprintf(stderr,"Clef-2 CUDA failure\n");}
+    return -1;
+}
+extern "C" uint32_t clef_precision_abi() noexcept{return 2;}
+extern "C" Model* clef_create() noexcept{
+    Model* p=nullptr;
+    protect([&]{p=new Model;});
+    return p;
+}
+extern "C" void clef_drop(Model* m) noexcept{delete m;}
+extern "C" void clef_clear(Model* m) noexcept{if(m)m->clear();}
+// Reject mismatched shapes before launching any fixed-width kernels.
+static void check_shape(const std::string& name,const int64_t* shape,int rank,int dtype,int loc){
+    const auto dot=name.find('.',7);
+    const auto key=name.rfind("layers.",0)==0?name.substr(dot+1):name;
+    auto expect=[&](std::initializer_list<int64_t> dims,int type=0){
+        if(dtype!=type || size_t(rank)!=dims.size() || !std::equal(dims.begin(),dims.end(),shape))
+            throw std::runtime_error("Unexpected dimensions for "+name);
+    };
+    if(key=="embed_tokens.weight")return expect({248320,2048});
+    if(key.find("ple.ple_embedding.ngram_embedding.shard_")==0)return expect({1250028,128});
+    if(key=="ple.ple_embedding.layer_multipliers")return expect({3},2);
+    if(key=="ple.ple_embedding.ngram_heads_vocab_sizes" || key=="ple.ple_embedding.ngram_heads_offsets")
+        return expect({16},2);
+    if(!loc)throw std::runtime_error("Unexpected host parameter "+name);
+    if(key=="mlp.experts.gate_up_proj")return expect({256,1024,2048});
+    if(key=="mlp.experts.down_proj")return expect({256,2048,512});
+    if(loc==2)throw std::runtime_error("Unexpected packed parameter "+name);
+    const auto sub=key.substr(key.find('.')+1);
+    if(sub=="hc_norm.weight" || key=="ple.norm_conv.weight" || key=="ple.norm_key.weight" ||
+       key=="ple.norm_query.weight")return expect({8192});
+    if(sub=="input_mix_weight_down.weight")return expect({256,8192});
+    if(sub=="input_mix_weight_up.weight")return expect({8192,256});
+    if(sub=="block_inject_weight.weight")return expect({4,8192});
+    if(key=="ple.key_proj.weight" || key=="linear_attn.in_proj_qkv.weight" ||
+       key=="self_attn.q_proj.weight")return expect({8192,2048});
+    if(key=="ple.value_proj.weight")return expect({2048,2048});
+    if(key=="ple.conv1d.weight" || key=="linear_attn.conv1d.weight")return expect({8192,1,4});
+    if(key=="linear_attn.A_log" || key=="linear_attn.dt_bias")return expect({32});
+    if(key=="linear_attn.in_proj_a.weight" || key=="linear_attn.in_proj_b.weight")return expect({32,2048});
+    if(key=="linear_attn.in_proj_z.weight")return expect({4096,2048});
+    if(key=="linear_attn.norm.weight" || key=="self_attn.indexer.q_layernorm.weight" ||
+       key=="self_attn.indexer.k_layernorm.weight")return expect({128});
+    if(key=="linear_attn.out_proj.weight" || key=="self_attn.o_proj.weight")return expect({2048,4096});
+    if(key=="self_attn.k_norm.weight" || key=="self_attn.q_norm.weight")return expect({256});
+    if(key=="self_attn.indexer.index_qk_proj.weight")return expect({640,2048});
+    if(key=="self_attn.k_proj.weight" || key=="self_attn.v_proj.weight" ||
+       key=="mlp.shared_expert.gate_proj.weight" || key=="mlp.shared_expert.up_proj.weight")
+        return expect({512,2048});
+    if(key=="mlp.shared_expert.down_proj.weight")return expect({2048,512});
+    if(key=="mlp.shared_expert_gate.weight")return expect({1,2048});
+    if(key=="mlp.gate.weight")return expect({256,2048});
+    throw std::runtime_error("Unexpected parameter "+name);
+}
+extern "C" int clef_bind(Model* m,const char* key,int64_t length,void* ptr,
+                           const int64_t* shape,int rank,int dtype,int loc) noexcept{
+    return protect([&]{
+        if(!m||!key||length<=0||length>512||!ptr||!shape||rank<1||rank>4||dtype<0||dtype>3||loc<0||loc>3)
+            throw std::runtime_error("Invalid checkpoint binding");
+        check_shape(std::string(key,length),shape,rank,dtype,loc);
+        size_t count=1;
+        for(int j=0;j<rank;j++){
+            if(shape[j]<=0||size_t(shape[j])>(1ull<<32)/count)throw std::runtime_error("Invalid checkpoint shape");
+            count*=shape[j];
+        }
+        if(loc==2 && (rank!=3||shape[0]!=256||shape[1]%32||shape[2]%32||dtype!=0))
+            throw std::runtime_error("Invalid expert layout");
+        if(loc==3){
+            size_t bytes=count*(dtype==0?2:dtype==2?8:4);
+            if(m->bound_bytes+bytes>(256ull<<20))throw std::runtime_error("Auxiliary weights exceed admission");
+            m->owned.push_back(nullptr);
+            CUDA_TRY(cudaMalloc(&m->owned.back(),bytes));
+            CUDA_TRY(cudaMemcpy(m->owned.back(),ptr,bytes,cudaMemcpyHostToDevice));
+            ptr=m->owned.back();
+            m->bound_bytes+=bytes;
+        }
+        if(!m->table.emplace(std::string(key,length),Entry{ptr,loc==2,dtype,loc,count}).second)
+            throw std::runtime_error("Duplicate parameter");
+    });
+}
+static int run(Model* m,const uint32_t* ids,int64_t n,void** out,Trace trace,const Vision* vision) noexcept{
+    return protect([&]{
+        if(!m||!out||!ids||n<1||n>8192||m->busy)throw std::runtime_error("Invalid record");
+        *out=nullptr;
+        try{
+            *out=m->forward(ids,int(n),trace,vision);
+        }catch(...){
+            // Drain the default stream on failure before Zig releases scratch or borrowed weights.
+            if(m->busy && cudaStreamSynchronize(nullptr)!=cudaSuccess){
+                const auto status=cudaDeviceSynchronize();
+                if(status!=cudaSuccess){
+                    std::fprintf(stderr,"Clef-2 CUDA drain failed: %s\n",cudaGetErrorString(status));
+                    std::_Exit(1);
+                }
+            }
+            throw;
+        }
+    });
+}
+extern "C" int clef_forward(Model* m,const uint32_t* ids,int64_t n,void** out,Trace trace) noexcept{
+    return run(m,ids,n,out,trace,nullptr);
+}
+extern "C" int clef_forward_vision_v1(Model* m,const uint32_t* ids,int64_t n,void** out,Trace trace,
+        const B* rows,int count,const int32_t* pos3,int end,int delta) noexcept{
+    const Vision vision{rows,count,pos3,end,delta};
+    return run(m,ids,n,out,trace,&vision);
+}
+}

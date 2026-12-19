@@ -63,6 +63,11 @@ pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
 
 fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comptime assemble: bool) !Launch {
     const fun = d.name[std.mem.lastIndexOfScalar(u8, d.name, ' ').? + 1 ..];
+    if (std.mem.startsWith(u8, d.name, "metal clef2 ")) {
+        if (!assemble) return undefined;
+        const text = @import("metal_clef.zig").source(fun);
+        return .{ .decl = d, .function = fun, .here = text, .pre_m5 = text, .math_functions = .precise };
+    }
     if (std.mem.startsWith(u8, d.name, "Metal FITQ ")) {
         if (!assemble) return undefined;
         return .{ .decl = d, .function = fun, .here = sources.core_fitq_rot_gemv, .pre_m5 = sources.core_fitq_rot_gemv, .language = .{ 3, 2 }, .math_functions = .precise };

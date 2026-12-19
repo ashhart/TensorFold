@@ -17,6 +17,7 @@ pub const metal_vm = @import("core/metal_vm/root.zig");
 pub const ue8m0_codec = @import("core/ue8m0_codec/root.zig");
 pub const chunked_write = @import("core/chunked_write.zig");
 pub const safetensors = @import("core/safetensors.zig");
+pub const joint_schema = @import("core/joint_schema/joint_schema.zig");
 /// torch.save archives and WAV files: Drama 3's codec and clips, through its `core` shim.
 pub const torch_pth = @import("core/torch_pth.zig");
 pub const wav = @import("core/wav.zig");

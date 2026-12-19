@@ -7,6 +7,7 @@ const Profile = @import("profile.zig").Profile;
 const Group = @import("profile.zig").Group;
 pub fn Ops(comptime G: type) type {
     const B = G.Storage;
+    const has_clef = @hasDecl(G, "has_clef") and G.has_clef;
     const Model = @import("model.zig").Model(B);
     const Scratch = arena_.Arena(B);
     return struct {
@@ -69,18 +70,22 @@ pub fn Ops(comptime G: type) type {
             }
             return .{ try o.project(a, x), try o.project(b, x) };
         }
+        pub fn projectInto(o: *Self, matrix: Model.Matrix, x: Tensor, y: Tensor) !void {
+            if (comptime has_clef) if (o.gpu.clef) |*k| return k.linear(try o.gpu.encoder(), matrix, x, y, 0);
+            return o.gpu.project(matrix, x, y);
+        }
         pub fn project(o: *Self, matrix: Model.Matrix, x: Tensor) !Tensor {
             if (x.rows == 0 or x.width != matrix.params.k or x.kind != .bf16) return o.refuse(matrix, x);
             const y = try o.take(x.rows, @intCast(matrix.params.n));
             const most: usize = if (@hasDecl(G, "projection_rows")) G.projection_rows else x.rows;
             if (x.rows <= most) {
-                try o.gpu.project(matrix, x, y);
+                try o.projectInto(matrix, x, y);
                 return y;
             }
             var from: usize = 0;
             while (from < x.rows) : (from += most) {
                 const rows = @min(most, x.rows - from);
-                try o.gpu.project(matrix, try x.subRows(from, rows), try y.subRows(from, rows));
+                try o.projectInto(matrix, try x.subRows(from, rows), try y.subRows(from, rows));
             }
             return y;
         }
@@ -94,59 +99,18 @@ pub fn Ops(comptime G: type) type {
         pub fn embed(o: *Self, tokens: []const u32, hidden: usize, streams: usize) !Tensor {
             try o.at(.embed);
             const h = try o.take(tokens.len, hidden * streams);
-            const bytes = try std.math.mul(usize, hidden, 2);
-            if (o.model.weights.input.buffer) |table| {
-                for (tokens, 0..) |token, r| {
-                    if (token >= o.model.c.vocab) return error.TokenOutOfRange;
-                    for (0..streams) |s| try o.scratch.backend.copy(h.buffer, h.offset + (r * streams + s) * bytes, table, token * bytes, bytes);
-                }
-            } else if (comptime @hasDecl(B, "beginStage")) {
-                var done = false;
-                if (comptime @hasDecl(G, "embedBroadcast")) {
-                    if (tokens.len >= 32 and streams > 1 and (hidden & 7) == 0) {
-                        const mark = o.scratch.used;
-                        if (o.take(tokens.len, hidden)) |tmp| {
-                            defer o.scratch.rewind(mark) catch {};
-                            const count1 = try std.math.mul(usize, tokens.len, hidden);
-                            const stage = try o.scratch.backend.beginStage(count1 * 2);
-                            var stage_owned = true;
-                            errdefer if (stage_owned) o.scratch.backend.release(stage);
-                            const dst: [*]u16 = @ptrCast(@alignCast(stage.contents()));
-                            try o.model.weights.lookupEmbedBatch(o.model.embedding, tokens, hidden, 1, dst[0..count1], o.problem);
-                            stage_owned = false;
-                            try o.scratch.backend.commitStage(tmp.buffer, tmp.offset, stage, count1 * 2);
-                            done = try o.gpu.embedBroadcast(tmp, h, hidden, streams);
-                        } else |_| {}
-                    }
-                }
-                if (!done) {
-                    const count = try std.math.mul(usize, tokens.len, try std.math.mul(usize, streams, hidden));
-                    const stage = try o.scratch.backend.beginStage(count * 2);
-                    var stage_owned = true;
-                    errdefer if (stage_owned) o.scratch.backend.release(stage);
-                    const dst: [*]u16 = @ptrCast(@alignCast(stage.contents()));
-                    try o.model.weights.lookupEmbedBatch(o.model.embedding, tokens, hidden, streams, dst[0..count], o.problem);
-                    stage_owned = false;
-                    try o.scratch.backend.commitStage(h.buffer, h.offset, stage, count * 2);
-                }
-            } else {
-                // Every stream's copy of every row goes up in one staged write.
-                const rows = try o.host.alloc(u16, try std.math.mul(usize, tokens.len, try std.math.mul(usize, streams, hidden)));
-                defer o.host.free(rows);
-                try o.model.weights.lookupEmbedBatch(o.model.embedding, tokens, hidden, streams, rows, o.problem);
-                try o.scratch.backend.write(h.buffer, h.offset, std.mem.sliceAsBytes(rows));
-            }
-            for (o.embed_patches) |pt| {
-                for (0..pt.count) |k| {
-                    const dst_r = pt.dst_row + k;
-                    const src_off = (pt.src_row + k) * bytes;
-                    for (0..streams) |s| try o.scratch.backend.copy(h.buffer, h.offset + (dst_r * streams + s) * bytes, pt.src, src_off, bytes);
-                }
-            }
+            try @import("gpu_embed.zig").fill(G, o, tokens, hidden, streams, h);
             try o.note(null, "", "embed", h);
-            o.hidden = h;
+            const residual = if (comptime has_clef) blk: {
+                const k = if (o.gpu.clef) |*v| v else break :blk h;
+                if (o.taps != null or o.trace != null or o.head_rows != .none) return error.Clef2NeedsDecisionRows;
+                const carry = try o.scratch.take(h.rows, h.width, .f32);
+                try k.expand(try o.gpu.encoder(), h, carry);
+                break :blk carry;
+            } else h;
+            o.hidden = residual;
             o.layer_mark = o.scratch.used;
-            return h;
+            return residual;
         }
         fn hc(o: *Self, layer: usize, b: graph.Boundary) *const Model.Hc {
             return switch (b) {
@@ -258,6 +222,19 @@ pub fn Ops(comptime G: type) type {
             try o.beginHc(b);
             o.trace_layer = if (b == .readout) null else layer;
             o.trace_scope = @import("node_trace.zig").hcScope(b);
+            if (comptime has_clef) if (o.gpu.clef) |*k| {
+                // Layer zero also labels the readout. Count completed layers to identify the first BF16 block.
+                const first = o.finished == 0;
+                const fp = try o.scratch.take(h.rows, h.width, .f32);
+                const proj = try o.take(h.rows, h.width);
+                try k.norm(try o.gpu.encoder(), h, o.hc(layer, b).norm, fp, proj, first);
+                const low = try o.hcActivate(try o.hcProject(layer, b, .down, proj), o.model.c.streams);
+                const high = try o.hcProject(layer, b, .up, low);
+                const mixed = try o.take(h.rows, o.model.c.hidden);
+                try k.combine(try o.gpu.encoder(), high, fp, mixed, first);
+                const inj = if (inject) try o.hcInjection(try o.hcProject(layer, b, .inject, proj), o.model.c.streams) else null;
+                return .{ .mixed = mixed, .injection = inj };
+            };
             const mark = o.scratch.used;
             const low = try o.take(h.rows, o.model.c.lowrank);
             const mixed = try o.take(h.rows, o.model.c.hidden);
@@ -281,12 +258,17 @@ pub fn Ops(comptime G: type) type {
             // The residual is the only live input after its boundary, so this is the declared exact in-place view.
             try o.at(o.part);
             o.pre_normed = false;
+            if (comptime has_clef) if (o.gpu.clef) |*k| {
+                try k.inject(try o.gpu.encoder(), h, branch, injection, o.finished == 0);
+                return h;
+            };
             try o.gpu.writeback(h, branch, injection, h);
             try o.note(o.trace_layer, o.trace_scope, "residual", h);
             if (comptime G.kind == .cuda) try o.scratch.rewind(o.layer_mark);
             return h;
         }
         pub fn writebackNext(o: *Self, h: Tensor, branch: Tensor, injection: Tensor, next_layer: usize, next_b: graph.Boundary) !Tensor {
+            if (comptime has_clef) if (o.gpu.clef != null) return o.writeback(h, branch, injection);
             if (comptime @hasDecl(G, "hcWritebackNorm")) {
                 if (o.trace == null) {
                     try o.at(o.part);
@@ -350,7 +332,7 @@ pub fn Ops(comptime G: type) type {
                 for (matrices) |m| {
                     if (x.width != m.params.k or x.kind != .bf16) return error.Qwen4ProjectionShape;
                     const n: usize = @intCast(m.params.n);
-                    try o.gpu.project(m, x, .{ .buffer = out.buffer, .offset = out.offset + col * 2, .rows = 1, .width = n, .kind = .bf16 });
+                    try o.projectInto(m, x, .{ .buffer = out.buffer, .offset = out.offset + col * 2, .rows = 1, .width = n, .kind = .bf16 });
                     col += n;
                 }
                 return out;
@@ -445,6 +427,17 @@ pub fn Ops(comptime G: type) type {
             try o.note(phys_layer, "ple", "embedding", embedding);
             const projections = try o.pack(embedding, &.{ w.key, w.value });
             try o.note(phys_layer, "ple", "projections", projections);
+            if (comptime has_clef) if (o.gpu.clef) |*k| {
+                const lane = if (@hasDecl(@TypeOf(state.*), "segments")) blk: {
+                    const segs = state.segments();
+                    if (segs.len != 1) return error.Clef2NeedsOneLaneWithoutDrafts;
+                    break :blk segs[0].state;
+                } else state;
+                const change = try o.scratch.take(h.rows, h.width, .f32);
+                const normalized = try o.take(h.rows, h.width);
+                try k.ple(try o.gpu.encoder(), w, lane, state_slot, projections, h, change, normalized, o.gpu.last_state_only);
+                return h;
+            };
             const gated = try o.take(h.rows, h.width);
             const normed = try o.take(h.rows, h.width);
             const tail_rows = (c.ple_conv - 1) * c.ngram;
@@ -553,7 +546,8 @@ pub fn Ops(comptime G: type) type {
                 try o.gpu.sharedExpertForward(layer, x, act, out);
                 break :blk out;
             };
-            const y = try o.take(x.rows, x.width);
+            const fp = has_clef and o.gpu.clef != null;
+            const y = try o.scratch.take(x.rows, x.width, if (fp) .f32 else .bf16);
             const top = o.model.c.top_k;
             const picks = try o.scratch.take(x.rows, top, .i32);
             const weights = try o.take(x.rows, top);

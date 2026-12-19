@@ -130,6 +130,7 @@ pub const cuda_pending = @import("nvfp4_prefill_records.zig").records ++
 pub const metal_before = @import("fitq_metal_records.zig").metal ++
     @import("w4a8_metal_records.zig").records ++ @import("fsr_records.zig").metal ++
     @import("tfq3_records.zig").metal ++
+    @import("clef_metal_records.zig").records ++
     @import("scale_index_records.zig").metal ++
     @import("lfm3_records.zig").metal;
 pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8_records.zig").metal ++ @import("penalties_records.zig").records ++
@@ -232,6 +233,7 @@ pub const landed_cuda = registry.cuda ++ @import("muse_cuda_records.zig").cuda +
     @import("qwen_decode_pending.zig").records ++
     @import("qwen_bf16_norm_records.zig").records ++
     @import("joint_cuda_records.zig").records ++
+    @import("clef_cuda_records.zig").records ++
     registry.glm_pending.sampling ++
     @import("glm_kv_pending.zig").records ++
     @import("mla_cuda_records.zig").records ++

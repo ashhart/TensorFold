@@ -547,6 +547,8 @@ test {
     _ = @import("cuda_open_refusal_test.zig");
     _ = @import("cuda_open.zig");
     _ = @import("cuda_vision_offer.zig");
+    _ = @import("clef_precision.zig");
+    _ = @import("qwen4_cuda_vision.zig");
     _ = @import("cuda_ledger.zig");
     _ = kv_pages;
     _ = drafted;
