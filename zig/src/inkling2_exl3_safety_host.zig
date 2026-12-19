@@ -1,8 +1,8 @@
 //! The actual EXL3 matvec constructors under counted Metal acquisition faults, without a device.
 const std = @import("std");
 const metal = @import("metal");
-const mv = @import("families/inkling2/metal_exl3/mv.zig");
-const mma = @import("families/inkling2/metal_exl3/mv_mma.zig");
+const mv = @import("core/metal_mv.zig");
+const mma = @import("core/metal_mv_mma.zig");
 const steps = @import("families/inkling2/metal_exl3/prefill_steps.zig");
 
 fn empty() !void {
