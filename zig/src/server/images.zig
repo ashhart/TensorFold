@@ -323,7 +323,19 @@ pub fn expandWithLimits(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Tex
             const o = v.video.?;
             const clip = clips[kv];
             kv += 1;
-            for (clip.groups, clip.times, 0..) |g, secs, gi| {
+            if (o.group_separator) |sep| {
+                try both(cx.a, &out_ids, &key, o.group_open);
+                for (clip.groups, 0..) |g, gi| {
+                    if (clip.labels.len > gi) {
+                        const words = text.encodePlain(cx.a, clip.labels[gi]) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else cx.fail(.server, "the tokenizer could not encode a video group's label", .{});
+                        try out_ids.appendSlice(cx.a, words);
+                        try key.appendSlice(cx.a, words);
+                    }
+                    try placeImage(cx.a, &out_ids, &key, &imgs, o.time_first orelse v.image_token, g, false);
+                    try out_ids.append(cx.a, if (gi + 1 < clip.groups.len) sep else o.group_close);
+                    try key.append(cx.a, image_key.close(g.hash));
+                }
+            } else for (clip.groups, clip.times, 0..) |g, secs, gi| {
                 if (clip.labels.len > gi) { // the family's own words before the group, its time among them
                     const words = text.encodePlain(cx.a, clip.labels[gi]) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else cx.fail(.server, "the tokenizer could not encode a video group's label", .{});
                     try out_ids.appendSlice(cx.a, words);
