@@ -70,7 +70,7 @@ pub const Pattern = union(enum) {
     }
 
     /// Splits `s` into matched and unmatched spans like tokenizers' Pattern::find_matches.
-    fn find(p: *const Pattern, ctx: *Context, s: []const u8) Error![]const Span {
+    pub fn find(p: *const Pattern, ctx: *Context, s: []const u8) Error![]const Span {
         ctx.spans.clearRetainingCapacity();
         if (s.len == 0) {
             try ctx.spans.append(ctx.a, .{ .start = 0, .end = 0, .matched = false });

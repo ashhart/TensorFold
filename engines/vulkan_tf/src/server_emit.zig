@@ -5,6 +5,7 @@ const Tokenizer = @import("tokenizer.zig").Tokenizer;
 const appendJsonEscaped = @import("server_request.zig").appendJsonEscaped;
 const net = @import("server_net.zig").net;
 const parseInkling2ToolPayload = @import("server_request.zig").parseInkling2ToolPayload;
+const loop_guard = @import("loop_guard.zig");
 const std = @import("std");
 
 /// Longest prefix of `text` that does not end inside a UTF-8 sequence; at most 3 trailing bytes are held.
@@ -42,6 +43,9 @@ pub const Emitter = struct {
             think_pending: std.ArrayList(u8) = .empty,
             sse: std.ArrayList(u8) = .empty,
             hit_stop: bool = false,
+            in_think: bool = false,
+            loop_mode: loop_guard.Mode = .off,
+            out_ids: std.ArrayList(u32) = .empty,
 
             pub fn deinit(s: *@This()) void {
                 s.pending.deinit(s.a);
@@ -53,6 +57,7 @@ pub const Emitter = struct {
                 s.ink2_tool_buf.deinit(s.a);
                 s.think_pending.deinit(s.a);
                 s.sse.deinit(s.a);
+                s.out_ids.deinit(s.a);
             }
 
             fn sendChunk(s: *@This()) void {
@@ -265,8 +270,21 @@ pub const Emitter = struct {
                 const s: *@This() = @ptrCast(@alignCast(raw.?));
                 if (s.hit_stop) return false;
                 const piece = s.tok.decodeToken(tok_id);
-                if (s.is_inkling2) return s.onInk2Piece(piece);
-                return s.emitContentText(piece);
+                const ok = if (s.is_inkling2) s.onInk2Piece(piece) else s.emitContentText(piece);
+                if (!ok) return false;
+                if (s.loop_mode != .off) {
+                    if (std.mem.eql(u8, piece, "<think>") or std.mem.eql(u8, piece, "[THINK]") or std.mem.eql(u8, piece, "<|content_thinking|>")) {
+                        s.in_think = true;
+                    } else if (std.mem.eql(u8, piece, "</think>") or std.mem.eql(u8, piece, "[/THINK]") or std.mem.eql(u8, piece, "<|content_text|>")) {
+                        s.in_think = false;
+                    }
+                    s.out_ids.append(s.a, tok_id) catch {};
+                    if (loop_guard.shouldStop(s.out_ids.items, s.in_think, s.loop_mode)) {
+                        s.hit_stop = true;
+                        return false;
+                    }
+                }
+                return true;
             }
 
             pub fn flushRemainder(s: *@This()) void {

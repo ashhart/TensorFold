@@ -131,7 +131,7 @@ inline short2 nc_nax_home(ushort l) {
     K_c[(p0 + 2u) * DK + tid] = bfloat(k_act[2] * ik2);
 
     if (tid == 0u) {
-      LG_c[p0 + 0u] = neg_A * nc_softplus(float(qkvg_row[D_OFF + h]) + dt_b);
+      LG_c[p0 + 0u] = nc_gdp_log_decay(neg_A, float(qkvg_row[D_OFF + h]), dt_b, a.decay_lower_bound);
       LG_c[p0 + 1u] = 0.0f;
       LG_c[p0 + 2u] = 0.0f;
       BT_c[p0 + 0u] = nc_sigmoid(float(qkvg_row[B_OFF + h * NH + 0]));

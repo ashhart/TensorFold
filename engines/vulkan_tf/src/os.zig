@@ -252,11 +252,14 @@ fn mapFileMode(a: std.mem.Allocator, path: []const u8, copy_on_write: bool) Erro
     }
 }
 
+pub const dropFileCache = @import("file_cache.zig").dropPath;
+
 pub fn unmapFile(bytes: []const u8) void {
     if (bytes.len == 0) return;
     if (comptime is_windows) {
         _ = win.UnmapViewOfFile(@ptrCast(bytes.ptr));
     } else {
+        @import("file_cache.zig").dropMapping(bytes);
         _ = posix.munmap(@ptrCast(@constCast(bytes.ptr)), bytes.len);
     }
 }

@@ -92,6 +92,10 @@ pub const Params = struct {
     silence_rounds: i64 = 16,
     window: usize = 4,
     confident_match: i64 = 24,
+    /// The verbatim bar for carrying a window alone: a `.raw` match of this much context (0: never).
+    skip_match: i64 = 10,
+    /// How many copied tokens the high bar needs: `min(asked, skip_span)` of them.
+    skip_span: i64 = 6,
     codec: ?TextCodec = null,
     prompt_len: usize = 0,
     /// Earlier positions of the query n-gram a lookup compares, newest first (0: all of them).
@@ -405,6 +409,23 @@ pub const SuffixLookup = struct {
 
     fn joined(history: []const u32, tail: []const u32, i: usize) u32 {
         return if (i < history.len) history[i] else tail[i - history.len];
+    }
+
+    fn allAnchor(tokens: []const u32, anchor: u32) bool {
+        for (tokens) |t| if (t != anchor) return false;
+        return true;
+    }
+
+    /// A `.raw` match of `skip_match` context and `min(asked, skip_span)` copies can carry the window alone.
+    pub fn skipsDrafter(s: *const SuffixLookup, history: []const u32, asked: u32) bool {
+        if (s.params.skip_match <= 0 or s.last_source != .raw or s.last_match < s.params.skip_match) return false;
+        const bar: usize = @intCast(s.params.skip_match);
+        if (history.len < bar or asked == 0) return false;
+        const anchor = history[history.len - 1];
+        if (allAnchor(history[history.len - bar ..], anchor)) return false;
+        const span: usize = @intCast(@min(asked, @as(u32, @intCast(@max(0, s.params.skip_span)))));
+        if (s.out.items.len < span) return false;
+        return !allAnchor(s.out.items, anchor);
     }
 
     pub fn observe(s: *SuffixLookup, proposed: i64, accepted: i64) !void {

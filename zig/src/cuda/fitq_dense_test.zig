@@ -63,3 +63,74 @@ test "fitq_dense: onceFits and wideSplit match SM wave planning rules" {
     _ = host.plan(&seg, 74, 0);
     try t.expect(seg[0].units > 0 and wideSplit(&seg, 74) == 9 and narrowRows(seg[0], .t4, 74) == null);
 }
+
+const FakeDrv = struct {
+    var next: u64 = 0x100000;
+    fn alloc(out: *u64, n: usize) callconv(.c) @import("abi.zig").Result {
+        next += std.mem.alignForward(usize, n, 1 << 20) + (1 << 20);
+        out.* = next;
+        return 0;
+    }
+    fn free(_: u64) callconv(.c) @import("abi.zig").Result {
+        return 0;
+    }
+    fn fill(_: u64, _: u8, _: usize) callconv(.c) @import("abi.zig").Result {
+        return 0;
+    }
+    fn upload(_: u64, _: ?*const anyopaque, _: usize) callconv(.c) @import("abi.zig").Result {
+        return 0;
+    }
+};
+
+test "fitq_dense: Kit plans narrow_wn tabs for t4/t5/t6 with non-overlapping scratch and refuses invalid wn calls" {
+    const t = std.testing;
+    const fitq = @import("fitq.zig");
+    try t.expectEqual(@as(u32, 4112), fitq.wnShared(1));
+    try t.expectEqual(@as(u32, 8208), fitq.wnShared(2));
+
+    var drv: @import("driver.zig").Driver = .{ .lib = undefined, .api = undefined };
+    drv.api.cuMemAlloc_v2 = FakeDrv.alloc;
+    drv.api.cuMemFree_v2 = FakeDrv.free;
+    drv.api.cuMemsetD8_v2 = FakeDrv.fill;
+    drv.api.cuMemcpyHtoD_v2 = FakeDrv.upload;
+    var kernels: fitq.Kernels = undefined;
+    kernels.sms = 170;
+    kernels.dec_grid = @splat(@splat(@splat(340)));
+
+    var qkv: Call = .{};
+    try qkv.add(testMat(.t5, 8192, 4096, 2048, 0x400, 0x1000), 0x10000, 8192);
+    try qkv.add(testMat(.t5, 1024, 4096, 2048, 0x400, 0x2000), 0x20000, 1024);
+    try qkv.add(testMat(.t5, 1024, 4096, 2048, 0x400, 0x3000), 0x30000, 1024);
+    const down = try Call.of(testMat(.t4, 4096, 12288, 2048, 0x500, 0x4000), 0x40000, 4096);
+    const plain = try Call.of(testMat(.plain8, 4096, 4096, 2048, 0x600, 0x5000), 0x50000, 4096);
+    const calls = [_]Call{ qkv, down, plain };
+
+    var kit = try dense.Kit.init(t.allocator, &drv, &kernels, 16, &calls);
+    defer kit.deinit();
+
+    const t_qkv = kit.at(0);
+    try t.expectEqual(@as(u8, 1), t_qkv.count);
+    const wn_qkv = t_qkv.l[0].wn_tab.?;
+    const s_qkv = kit.tabs.items[wn_qkv][0..3];
+    try t.expectEqual(@as(i32, 8), s_qkv[0].nks);
+    try t.expect(s_qkv[0].acc + host.narrowAccBytes(8192, @intCast(s_qkv[0].nks)) <= s_qkv[1].acc);
+    try t.expect(s_qkv[1].acc + host.narrowAccBytes(1024, @intCast(s_qkv[1].nks)) <= s_qkv[2].acc);
+    try t.expect(s_qkv[2].acc + host.narrowAccBytes(1024, @intCast(s_qkv[2].nks)) <= kit.cnt0);
+
+    const wn_down = kit.at(1).l[0].wn_tab.?;
+    const s_down = kit.tabs.items[wn_down][0];
+    try t.expectEqual(@as(i32, 21), s_down.nks);
+    try t.expect(s_down.acc + host.narrowAccBytes(4096, 21) <= kit.cnt0);
+    try t.expectEqual(@as(?u32, null), kit.at(2).l[0].wn_tab);
+
+    const stream: @import("stream.zig").Stream = .{ .d = &drv, .handle = null };
+    try t.expectError(error.FitqShape, kernels.decodeNarrowWn(stream, .t3p5, &.{s_down}, 4));
+    try t.expectError(error.FitqShape, kernels.decodeNarrowWn(stream, .t4, &.{s_down}, 0));
+    try t.expectError(error.FitqShape, kernels.decodeNarrowWn(stream, .t4, &.{s_down}, 9));
+    var bad = s_down;
+    bad.nks = 0;
+    try t.expectError(error.FitqShape, kernels.decodeNarrowWn(stream, .t4, &.{bad}, 4));
+    bad = s_down;
+    bad.acc = 0;
+    try t.expectError(error.FitqShape, kernels.decodeNarrowWn(stream, .t4, &.{bad}, 4));
+}

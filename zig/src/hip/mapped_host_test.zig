@@ -3,6 +3,9 @@ const std = @import("std");
 const abi = @import("abi.zig");
 const runtime = @import("runtime.zig");
 const memory = @import("memory.zig");
+const mapped_host = @import("mapped_host.zig");
+const Launcher = @import("launches.zig").Launcher;
+const Stream = @import("stream.zig").Stream;
 
 const Mock = struct {
     const alias: usize = 4096;
@@ -209,4 +212,257 @@ test "mapped host admission: ordinary pinned allocations keep their existing beh
     try std.testing.expectEqual(@as(c_uint, 0), Mock.flags);
     try std.testing.expectEqual(@as(usize, 0), Mock.mappings);
     try unchanged(before);
+}
+
+const KernelMock = struct {
+    const alias: u64 = 0x1000_0000;
+    const cast_fn: abi.Function = @ptrFromInt(0x2000);
+    const stream_handle: abi.Stream = @ptrFromInt(0x3000);
+    const Fault = enum {
+        none,
+        mapping,
+        null_mapping,
+        misaligned_mapping,
+        read_launch,
+        write_launch,
+        read_sync,
+        write_sync,
+        tail_read_sync,
+        tail_write_sync,
+        noop_read,
+        noop_write,
+        corrupt_read,
+        corrupt_write,
+    };
+    var fault: Fault = .none;
+    var host: []u8 = &.{};
+    var device: []u8 = &.{};
+    var kernel_reads: usize = 0;
+    var kernel_writes: usize = 0;
+    var stream_syncs: usize = 0;
+    var seen_offsets: [8]usize = @splat(0);
+    var seen_count: usize = 0;
+    var pending_sync_err: bool = false;
+
+    fn reset(f: Fault) runtime.Runtime {
+        std.debug.assert(host.len == 0 and device.len == 0);
+        fault = f;
+        kernel_reads = 0;
+        kernel_writes = 0;
+        stream_syncs = 0;
+        seen_offsets = @splat(0);
+        seen_count = 0;
+        pending_sync_err = false;
+        var r: runtime.Runtime = undefined;
+        r.api.hipHostMalloc = hostAlloc;
+        r.api.hipHostFree = hostFree;
+        r.api.hipHostGetDevicePointer = mapping;
+        r.api.hipMalloc = deviceAlloc;
+        r.api.hipFree = deviceFree;
+        r.api.hipMemcpyDtoD = copy;
+        r.api.hipMemcpyDtoH = download;
+        r.api.hipMemcpyHtoD = upload;
+        r.api.hipStreamSynchronize = sync;
+        r.api.hipModuleLaunchKernel = launchKernel;
+        return r;
+    }
+
+    fn launcherOf(r: *const runtime.Runtime) Launcher {
+        var l: Launcher = undefined;
+        l.r = r;
+        l.op.cast = .{ .r = r, .handle = cast_fn };
+        return l;
+    }
+
+    fn hostAlloc(out: *abi.DevicePtr, n: usize, _: c_uint) callconv(.c) abi.Result {
+        host = std.testing.allocator.alloc(u8, n) catch return 2;
+        @memset(host, 0x5c);
+        out.* = host.ptr;
+        return 0;
+    }
+
+    fn hostFree(p: abi.DevicePtr) callconv(.c) abi.Result {
+        std.debug.assert(@intFromPtr(p) == @intFromPtr(host.ptr));
+        std.testing.allocator.free(host);
+        host = &.{};
+        return 0;
+    }
+
+    fn mapping(out: *abi.DevicePtr, p: abi.DevicePtr, f: c_uint) callconv(.c) abi.Result {
+        std.debug.assert(@intFromPtr(p) == @intFromPtr(host.ptr) and f == 0);
+        if (fault == .mapping) return 700;
+        if (fault == .null_mapping) {
+            out.* = null;
+            return 0;
+        }
+        out.* = @ptrFromInt(if (fault == .misaligned_mapping) alias + 2 else alias);
+        return 0;
+    }
+
+    fn deviceAlloc(out: *abi.DevicePtr, n: usize) callconv(.c) abi.Result {
+        device = std.testing.allocator.alloc(u8, n) catch return 2;
+        @memset(device, 0);
+        out.* = device.ptr;
+        return 0;
+    }
+
+    fn deviceFree(p: abi.DevicePtr) callconv(.c) abi.Result {
+        std.debug.assert(@intFromPtr(p) == @intFromPtr(device.ptr));
+        std.testing.allocator.free(device);
+        device = &.{};
+        return 0;
+    }
+
+    fn copy(dst: abi.DevicePtr, src: abi.DevicePtr, n: usize) callconv(.c) abi.Result {
+        if (@intFromPtr(src) == alias) {
+            @memcpy(device[0..n], host[0..n]);
+        } else if (@intFromPtr(dst) == alias) {
+            @memcpy(host[0..n], device[0..n]);
+        } else return 700;
+        return 0;
+    }
+
+    fn download(dst: [*]u8, src: abi.DevicePtr, n: usize) callconv(.c) abi.Result {
+        std.debug.assert(@intFromPtr(src) == @intFromPtr(device.ptr));
+        @memcpy(dst[0..n], device[0..n]);
+        return 0;
+    }
+
+    fn upload(dst: abi.DevicePtr, src: [*]const u8, n: usize) callconv(.c) abi.Result {
+        std.debug.assert(@intFromPtr(dst) == @intFromPtr(device.ptr));
+        @memcpy(device[0..n], src[0..n]);
+        return 0;
+    }
+
+    fn sync(s: abi.Stream) callconv(.c) abi.Result {
+        if (s != null) {
+            std.debug.assert(s == stream_handle);
+            stream_syncs += 1;
+            if (pending_sync_err) {
+                pending_sync_err = false;
+                return 700;
+            }
+        }
+        return 0;
+    }
+
+    fn launchKernel(
+        func: abi.Function,
+        _: c_uint,
+        _: c_uint,
+        _: c_uint,
+        _: c_uint,
+        _: c_uint,
+        _: c_uint,
+        _: c_uint,
+        stream: abi.Stream,
+        params: ?[*]?*anyopaque,
+        _: ?[*]?*anyopaque,
+    ) callconv(.c) abi.Result {
+        std.debug.assert(func == cast_fn and stream == stream_handle);
+        const args = params orelse return 1;
+        const src = @as(*align(1) const u64, @ptrCast(args[0].?)).*;
+        const skind = @as(*align(1) const c_int, @ptrCast(args[1].?)).*;
+        const dst = @as(*align(1) const u64, @ptrCast(args[2].?)).*;
+        const dkind = @as(*align(1) const c_int, @ptrCast(args[3].?)).*;
+        const words: usize = @intCast(@as(*align(1) const c_longlong, @ptrCast(args[4].?)).*);
+        if (skind != 0 or dkind != 0 or words == 0) return 1;
+        const nbytes = words * @sizeOf(f32);
+        const dev_addr: u64 = @intFromPtr(device.ptr);
+        const end = alias + host.len;
+        if (src >= alias and src + nbytes <= end and dst == dev_addr) {
+            const off: usize = @intCast(src - alias);
+            if (seen_count < seen_offsets.len) {
+                seen_offsets[seen_count] = off;
+                seen_count += 1;
+            }
+            kernel_reads += 1;
+            if (fault == .read_launch) return 700;
+            if (fault == .read_sync or (fault == .tail_read_sync and off > 0)) {
+                pending_sync_err = true;
+                return 0;
+            }
+            if (fault == .noop_read) return 0;
+            @memcpy(device[0..nbytes], host[off..][0..nbytes]);
+            if (fault == .corrupt_read) device[nbytes - 1] ^= 1;
+            return 0;
+        }
+        if (src == dev_addr and dst >= alias and dst + nbytes <= end) {
+            const off: usize = @intCast(dst - alias);
+            kernel_writes += 1;
+            if (fault == .write_launch) return 700;
+            if (fault == .write_sync or (fault == .tail_write_sync and off > 0)) {
+                pending_sync_err = true;
+                return 0;
+            }
+            if (fault == .noop_write) return 0;
+            @memcpy(host[off..][0..nbytes], device[0..nbytes]);
+            if (fault == .corrupt_write) host[off + nbytes - 1] ^= 1;
+            return 0;
+        }
+        return 700;
+    }
+};
+
+test "mapped host kernel probe: exercises translated device alias at head and tail and restores bytes" {
+    for ([_]usize{ 16, 64, 4096 }) |len| {
+        const before = memory.usage(false);
+        var r = KernelMock.reset(.none);
+        const l = KernelMock.launcherOf(&r);
+        const stream: Stream = .{ .r = &r, .handle = KernelMock.stream_handle };
+        var host = try memory.HostBuffer.allocMapped(&r, len);
+        defer host.free();
+        for (host.bytes, 0..) |*b, i| b.* = @truncate(i *% 29 +% 7);
+        const snap = try std.testing.allocator.dupe(u8, host.bytes);
+        defer std.testing.allocator.free(snap);
+        try mapped_host.probeKernel(host, &l, stream);
+        const expect_windows: usize = if (len > 64) 2 else 1;
+        try std.testing.expectEqual(expect_windows, KernelMock.kernel_reads);
+        try std.testing.expectEqual(expect_windows, KernelMock.kernel_writes);
+        try std.testing.expectEqual(2 * expect_windows, KernelMock.stream_syncs);
+        try std.testing.expectEqual(@as(usize, 0), KernelMock.seen_offsets[0]);
+        if (len > 64) try std.testing.expectEqual(len - 64, KernelMock.seen_offsets[1]);
+        try std.testing.expectEqualSlices(u8, snap, host.bytes);
+        try std.testing.expectEqual(@as(usize, 0), KernelMock.device.len);
+        try std.testing.expectEqual(before.device, memory.usage(false).device);
+    }
+    try std.testing.expectEqual(@as(usize, 0), KernelMock.host.len);
+}
+
+test "mapped host kernel probe: catches compute-queue faults and coherency mismatches without leaks" {
+    const faults = [_]KernelMock.Fault{
+        .mapping,    .null_mapping, .misaligned_mapping, .read_launch,     .write_launch,
+        .read_sync,  .write_sync,   .tail_read_sync,     .tail_write_sync, .noop_read,
+        .noop_write, .corrupt_read, .corrupt_write,
+    };
+    for (faults) |f| {
+        const before = memory.usage(false);
+        var r = KernelMock.reset(.none);
+        const l = KernelMock.launcherOf(&r);
+        const stream: Stream = .{ .r = &r, .handle = KernelMock.stream_handle };
+        var host = try memory.HostBuffer.allocMapped(&r, 4096);
+        KernelMock.fault = f;
+        const result = mapped_host.probeKernel(host, &l, stream);
+        host.free();
+        try std.testing.expect(std.meta.isError(result));
+        try std.testing.expectEqual(@as(usize, 0), KernelMock.host.len);
+        try std.testing.expectEqual(@as(usize, 0), KernelMock.device.len);
+        try std.testing.expectEqual(before.device, memory.usage(false).device);
+        try std.testing.expectEqual(before.host, memory.usage(false).host);
+    }
+}
+
+test "mapped host kernel probe: rejects counting stream, foreign owner, tiny buffer, and names kv=device" {
+    var r = KernelMock.reset(.none);
+    const l = KernelMock.launcherOf(&r);
+    var host = try memory.HostBuffer.allocMapped(&r, 64);
+    defer host.free();
+    const counting = @import("launches/util.zig").counting;
+    try std.testing.expectError(error.Invalid, mapped_host.probeKernel(host, &l, .{ .r = &r, .handle = counting }));
+    try std.testing.expectError(error.Invalid, mapped_host.probeKernel(host, &l, .{ .r = @ptrFromInt(0x40), .handle = KernelMock.stream_handle }));
+    const tiny: memory.HostBuffer = .{ .r = &r, .bytes = host.bytes[0..3] };
+    try std.testing.expectError(error.Invalid, mapped_host.probeKernel(tiny, &l, .{ .r = &r, .handle = KernelMock.stream_handle }));
+    try std.testing.expect(std.mem.indexOf(u8, mapped_host.kv_host_refusal, "kv=host") != null);
+    try std.testing.expect(std.mem.indexOf(u8, mapped_host.kv_host_refusal, "kv=device") != null);
+    try std.testing.expect(std.mem.indexOf(u8, mapped_host.kv_host_refusal, "kernel read/write probe failed") != null);
 }

@@ -4,6 +4,7 @@ const lanes = @import("lanes");
 const twin = @import("twin.zig");
 const ln = @import("lanes.zig");
 const dspark = @import("dspark.zig");
+const tree = @import("tree.zig");
 const headk4 = @import("headk4.zig");
 const servedCosts = @import("lanes_test.zig").servedCosts;
 
@@ -45,6 +46,10 @@ fn snap(d: *twin.Drafter, group: usize) void {
 }
 
 fn run(cases: []const Case, dims: twin.Dims, head: Head, snapped: bool) !Run {
+    return runWith(cases, dims, head, snapped, 0);
+}
+
+fn runWith(cases: []const Case, dims: twin.Dims, head: Head, snapped: bool, siblings: u32) !Run {
     const t = try twin.Twin.init(gpa, dims, 6);
     defer t.deinit();
     const d = try twin.Drafter.init(gpa, t, 6);
@@ -61,7 +66,7 @@ fn run(cases: []const Case, dims: twin.Dims, head: Head, snapped: bool) !Run {
     }
     var c = try servedCosts(gpa);
     defer c.deinit(gpa);
-    const x = try ln.Lanes.init(gpa, t.target(), d.pass(), c, .{ .shape = d.shape, .slots = 5 });
+    const x = try ln.Lanes.init(gpa, t.target(), d.pass(), c, .{ .shape = d.shape, .slots = 5, .siblings = siblings });
     defer x.deinit();
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -175,4 +180,76 @@ test "HeadK4 lanes: a lossy 4-bit head changes only proposals, and every stream 
         }
     }
     try std.testing.expect(differed > 0);
+}
+
+test "HeadK4 lanes: dspark.Markov with empty bf16 slices routes bias, markovZ, chain and tree through head4" {
+    var prng = std.Random.DefaultPrng.init(0x4b34_1002);
+    const rnd = prng.random();
+    const vocab = 64;
+    const rank = 64;
+    const hidden = 16;
+    const n = 4;
+    const c = 12;
+    const w1 = try gpa.alloc(u16, vocab * rank);
+    defer gpa.free(w1);
+    const w2 = try gpa.alloc(u16, vocab * rank);
+    defer gpa.free(w2);
+    for ([_][]u16{ w1, w2 }) |w| for (0..w.len / 32) |g| {
+        const m: f32 = @floatFromInt(2 * rnd.uintLessThan(u32, 16) + 1);
+        const s = std.math.ldexp(m, -@as(i32, @intCast(7 + rnd.uintLessThan(u32, 5))));
+        for (w[g * 32 ..][0..32]) |*o| o.* = dspark.toBf16(@as(f32, @floatFromInt(rnd.intRangeAtMost(i8, -7, 7))) * s);
+        w[g * 32 + rnd.uintLessThan(usize, 32)] = dspark.toBf16(7.0 * s);
+    };
+    const cw = try gpa.alloc(f32, hidden + rank);
+    defer gpa.free(cw);
+    for (cw) |*w| w.* = rnd.floatNorm(f32) * 0.1;
+    const h = (try headk4.build(gpa, .{ .on = true }, w1, w2, vocab, rank, cw, null)).?;
+    defer h.deinit(gpa);
+    const m_bf: dspark.Markov = .{ .w1 = w1, .w2 = w2, .rank = rank, .conf = cw };
+    const m_k4: dspark.Markov = .{ .w1 = &.{}, .w2 = &.{}, .rank = rank, .conf = cw, .head4 = &h };
+    for (0..16) |prev| for (0..16) |id| {
+        const want = m_bf.bias(@intCast(prev), @intCast(id));
+        const got = m_k4.bias(@intCast(prev), @intCast(id));
+        try std.testing.expectEqual(@as(u32, @bitCast(want)), @as(u32, @bitCast(got)));
+    };
+    var ids: [n * c]i32 = undefined;
+    var base: [n * c]f32 = undefined;
+    for (&ids, &base) |*id, *b| {
+        id.* = if (rnd.uintLessThan(u8, 6) == 0) -1 else @intCast(rnd.uintLessThan(u32, vocab));
+        b.* = rnd.floatNorm(f32) * 2.0;
+    }
+    var hid: [n * hidden]f32 = undefined;
+    for (&hid) |*x| x.* = rnd.floatNorm(f32);
+    var d_bf: [n]u32 = undefined;
+    var d_k4: [n]u32 = undefined;
+    var q_bf: [n]f32 = undefined;
+    var q_k4: [n]f32 = undefined;
+    try dspark.chain(gpa, m_bf, &ids, &base, c, 7, .{ .pos0 = 0 }, &hid, &d_bf, &q_bf);
+    try dspark.chain(gpa, m_k4, &ids, &base, c, 7, .{ .pos0 = 0 }, &hid, &d_k4, &q_k4);
+    try std.testing.expectEqualSlices(u32, &d_bf, &d_k4);
+    for (q_bf, q_k4) |a, b| try std.testing.expectEqual(@as(u32, @bitCast(a)), @as(u32, @bitCast(b)));
+    var t_bf: [n]u32 = undefined;
+    var t_k4: [n]u32 = undefined;
+    const l_bf = try tree.continuation(gpa, m_bf, &ids, &base, c, 5, n, .{ .pos0 = 0 }, &t_bf);
+    const l_k4 = try tree.continuation(gpa, m_k4, &ids, &base, c, 5, n, .{ .pos0 = 0 }, &t_k4);
+    try std.testing.expectEqual(l_bf, l_k4);
+    try std.testing.expectEqualSlices(u32, t_bf[0..l_bf], t_k4[0..l_k4]);
+}
+
+test "HeadK4 lanes: sibling trees match bf16 on K4-exact tables and keep serial commits on lossy tables" {
+    const dims: twin.Dims = .{};
+    const bf = try runWith(&mixed, dims, .bf16, true, 2);
+    defer bf.deinit();
+    const q = try runWith(&mixed, dims, .{ .k4 = .{} }, true, 2);
+    defer q.deinit();
+    try expectSerial(&mixed, bf, dims);
+    for (bf.out, q.out) |a, b| try std.testing.expectEqualSlices(u32, a, b);
+    try std.testing.expectEqual(bf.drafted, q.drafted);
+    try std.testing.expectEqual(bf.accepted, q.accepted);
+    try std.testing.expectEqual(bf.rows, q.rows);
+    try std.testing.expectEqual(bf.window_hash, q.window_hash);
+    const lossy = try runWith(&mixed, .{ .seed = 2 }, .{ .k4 = .{} }, false, 2);
+    defer lossy.deinit();
+    try expectSerial(&mixed, lossy, .{ .seed = 2 });
+    try std.testing.expect(lossy.accepted > 0);
 }

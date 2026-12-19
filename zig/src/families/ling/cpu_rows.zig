@@ -2,6 +2,7 @@
 const std = @import("std");
 const st = @import("core").safetensors;
 const rounding = @import("bf16_round");
+const sme2 = @import("cpu_rows_sme2.zig");
 pub const Tensor = st.Tensor;
 
 pub fn value(t: st.Tensor, i: usize) f32 {
@@ -39,6 +40,7 @@ pub fn project(t: st.Tensor, x: []const f32, y: []f32, rows: usize, width: usize
 
 // Whole shapes and byte spans are checked by every caller before this dispatcher.
 pub fn projectRange(t: st.Tensor, x: []const f32, y: []f32, rows: usize, width: usize, outputs: usize, rounded: bool, lo: usize, hi: usize) void {
+    if (sme2.on()) return sme2.projectRange(t, x, y, rows, width, outputs, rounded, lo, hi);
     switch (t.dtype) {
         .bf16 => projectRangeTyped(u16, t.bytes.ptr, x, y, rows, width, outputs, rounded, lo, hi),
         .f32 => projectRangeTyped(u32, t.bytes.ptr, x, y, rows, width, outputs, rounded, lo, hi),

@@ -25,8 +25,8 @@ pub fn forwardToken(m: *dm.Day0Model, token_id: u32, pos: u32, compute_logits: b
             enc.setAddr(ref.gpu_addr, 0);
             enc.setAddr(s.hidden.gpu_addr, 1);
             enc.setU32Pair(token_id, c.hidden, 2);
-            enc.setF32Pair(c.scale_embeddings, 0.0, 3);
-            enc.dispatchGroups((c.hidden + 255) / 256, 1, 1);
+            enc.setF32Pair(c.scale_embeddings, c.eps, 3);
+            enc.dispatchGroups(if (c.embed_rms_norm) 1 else (c.hidden + 255) / 256, 1, 1);
             enc.barrier();
         },
         .quant => return error.UnsupportedDay0Model,
@@ -79,7 +79,8 @@ pub fn forwardToken(m: *dm.Day0Model, token_id: u32, pos: u32, compute_logits: b
             enc.setU32Pair(c.head_dim, c.rot_dim, 7);
             enc.setU32Pair(pos, m.kv.capacity, 8);
             enc.setF32U32(c.rope_mscale, @intFromBool(lw.no_rope), 9);
-            enc.dispatchGroups((c.head_dim / 2 + 63) / 64, c.heads + c.kv_heads, 1);
+            enc.setF32Pair(c.eps, c.qk_scale_factor, 10);
+            enc.dispatchGroups(if (c.weightless_qk_norm) 1 else (c.head_dim / 2 + 63) / 64, c.heads + c.kv_heads, 1);
             enc.barrier();
 
             const win: u32 = if (lw.kind == .sliding_attention) c.sliding_window else 0;
@@ -204,7 +205,11 @@ pub fn forwardToken(m: *dm.Day0Model, token_id: u32, pos: u32, compute_logits: b
     }
 
     if (compute_logits) {
-        encodeAddNorm(&enc, m, s.hidden.gpu_addr, zero_addr, m.final_norm.gpu_addr, optAddr(m.final_norm_b, zero_addr), s.hidden.gpu_addr, s.norm_out.gpu_addr, c.hidden, 1, c.eps, 1.0, false, m.final_norm_b != null);
+        if (m.pipes.final_norm_plain) |fp| {
+            encodeNormPipe(&enc, fp, s.hidden.gpu_addr, zero_addr, m.final_norm.gpu_addr, optAddr(m.final_norm_b, zero_addr), s.hidden.gpu_addr, s.norm_out.gpu_addr, c.hidden, 1, c.eps, 1.0, false, m.final_norm_b != null);
+        } else {
+            encodeAddNorm(&enc, m, s.hidden.gpu_addr, zero_addr, m.final_norm.gpu_addr, optAddr(m.final_norm_b, zero_addr), s.hidden.gpu_addr, s.norm_out.gpu_addr, c.hidden, 1, c.eps, 1.0, false, m.final_norm_b != null);
+        }
         try encodeLinear(&enc, m, s.norm_out.gpu_addr, m.lm_head, zero_addr, s.logits.gpu_addr, c.vocab, c.hidden, false);
         enc.barrier();
 
@@ -319,6 +324,36 @@ fn optAddr(ref_opt: ?gpu.BufferRef, fallback: u64) u64 {
     return if (ref_opt) |r| r.gpu_addr else fallback;
 }
 
+fn encodeNormPipe(
+    enc: *gpu.Encoder,
+    pipe: gpu.Pipeline,
+    h: u64,
+    r: u64,
+    w: u64,
+    bias: u64,
+    ho: u64,
+    xo: u64,
+    hidden: u32,
+    rows: u32,
+    eps: f32,
+    res_scale: f32,
+    has_r: bool,
+    has_bias: bool,
+) void {
+    enc.setPipeline(pipe);
+    enc.setAddr(h, 0);
+    enc.setAddr(r, 1);
+    enc.setAddr(w, 2);
+    enc.setAddr(bias, 3);
+    enc.setAddr(ho, 4);
+    enc.setAddr(xo, 5);
+    enc.setU32Pair(hidden, rows, 6);
+    enc.setF32Pair(eps, res_scale, 7);
+    enc.setU32Pair(@intFromBool(has_r), @intFromBool(has_bias), 8);
+    enc.dispatchGroups(1, rows, 1);
+    enc.barrier();
+}
+
 fn encodeAddNorm(
     enc: *gpu.Encoder,
     m: *dm.Day0Model,
@@ -338,18 +373,7 @@ fn encodeAddNorm(
     const ti = m.pipes.t_add_norm orelse return;
     const pipe = m.tuner.activePipeline(ti) orelse return;
     m.tuner.recordCall(ti);
-    enc.setPipeline(pipe);
-    enc.setAddr(h, 0);
-    enc.setAddr(r, 1);
-    enc.setAddr(w, 2);
-    enc.setAddr(bias, 3);
-    enc.setAddr(ho, 4);
-    enc.setAddr(xo, 5);
-    enc.setU32Pair(hidden, rows, 6);
-    enc.setF32Pair(eps, res_scale, 7);
-    enc.setU32Pair(@intFromBool(has_r), @intFromBool(has_bias), 8);
-    enc.dispatchGroups(1, rows, 1);
-    enc.barrier();
+    encodeNormPipe(enc, pipe, h, r, w, bias, ho, xo, hidden, rows, eps, res_scale, has_r, has_bias);
 }
 
 fn encodeLinear(

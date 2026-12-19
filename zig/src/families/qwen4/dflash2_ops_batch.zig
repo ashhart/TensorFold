@@ -112,18 +112,33 @@ pub fn lattices(
     } else {
         for (0..out.len) |idx| try o.k.topk(sub_logits[idx], c.topk, ids_slices[idx], vals_slices[idx]);
     }
-    const raw = try o.a.alloc(u16, depth * c.rank);
-    defer o.a.free(raw);
-    for (out, 0..) |*slot, idx| {
-        const sub_hidden = try hidden.subRows(idx * block + 1, depth);
+    if (out.len == 1) {
+        const raw = try o.a.alloc(u16, depth * c.rank);
+        defer o.a.free(raw);
+        const sub_hidden = try hidden.subRows(1, depth);
         try o.e.backend.read(sub_hidden.buffer, sub_hidden.offset, std.mem.sliceAsBytes(raw));
-        for (slot.projected, raw) |*f, r| f.* = @bitCast(@as(u32, r) << 16);
+        for (out[0].projected, raw) |*f, r| f.* = @bitCast(@as(u32, r) << 16);
         var hash: std.hash.Wyhash = .init(o.digest);
         for ([_][]const u8{
-            std.mem.sliceAsBytes(slot.candidates),
-            std.mem.sliceAsBytes(slot.unary),
+            std.mem.sliceAsBytes(out[0].candidates),
+            std.mem.sliceAsBytes(out[0].unary),
             std.mem.sliceAsBytes(raw),
         }) |bytes| hash.update(bytes);
         o.digest = hash.final();
+    } else {
+        const raw_all = try o.a.alloc(u16, total_rows * c.rank);
+        defer o.a.free(raw_all);
+        try o.e.backend.read(hidden.buffer, hidden.offset, std.mem.sliceAsBytes(raw_all));
+        for (out, 0..) |*slot, idx| {
+            const raw = raw_all[(idx * block + 1) * c.rank ..][0 .. depth * c.rank];
+            for (slot.projected, raw) |*f, r| f.* = @bitCast(@as(u32, r) << 16);
+            var hash: std.hash.Wyhash = .init(o.digest);
+            for ([_][]const u8{
+                std.mem.sliceAsBytes(slot.candidates),
+                std.mem.sliceAsBytes(slot.unary),
+                std.mem.sliceAsBytes(raw),
+            }) |bytes| hash.update(bytes);
+            o.digest = hash.final();
+        }
     }
 }

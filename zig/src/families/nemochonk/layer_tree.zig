@@ -44,6 +44,8 @@ pub fn runGdpMoeTreeConcurrent(
         .eps = c.norm_eps,
         .save_snap = 1,
         .accepted_node = -1,
+        .h_num = c.gdp_heads,
+        .decay_lower_bound = c.gdp_decay_lower_bound,
     };
     var stage: u8 = 0;
 
@@ -134,6 +136,7 @@ pub fn runDsaMoeTreeConcurrent(
         .has_ix = @intFromBool(has_ix),
         .n_accept = 0,
         .q_off = q_off,
+        .n_heads = c.attn_heads,
     };
     const qkv_dst = qkv_all.at(@as(usize, q_off) * stride * 2);
     var stage: u8 = 0;
@@ -182,6 +185,9 @@ pub fn runDsaMoeTreeConcurrent(
             .qkv_stride = stride,
             .has_ix = 1,
             .scores_stride = (prefix_len + 15) & ~@as(u32, 15),
+            .n_heads = c.attn_heads,
+            .ix_heads = c.ix_heads,
+            .ix_w_scale = c.ixWeightScale(),
         };
         k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, ia);
         layer.stepRoutedStage(x, e, m, rows, &stage);
@@ -231,6 +237,103 @@ pub fn runDsaMoeTreeConcurrent(
     }
 }
 
+/// Standalone Speculative Tree DSA (used for non-shortcut MTP layers where MoE runs sequentially after DSA).
+pub fn runDsaTree(
+    x: Ctx,
+    e: mtl.ComputeEncoder,
+    d: *const weights.Dsa,
+    kv_cache: mtl.Buffer,
+    ix_cache: mtl.Buffer,
+    qkv_all: Ref,
+    q_off: u32,
+    anc_mask: Ref,
+    ix_mrows: Ref,
+    slot: u32,
+    prefix_len: u32,
+    rows: u32,
+    use_sparse: bool,
+) void {
+    const c = x.c;
+    const k = x.k;
+    const sc = x.sc;
+    const H = c.hidden;
+    const has_ix = (d.indexer != null);
+    const stride = if (has_ix) c.dsaQkvIxDim() else c.dsaQkvDim();
+    const q_dim = c.dsaOutDim();
+    const sparse_active = use_sparse and prefix_len > c.dsa_topk;
+    const splits: u32 = if (prefix_len <= 64) 1 else if (prefix_len <= 256) 4 else 16;
+    const ta = kernels.DsaTreeArgs{
+        .rows = rows,
+        .slot = slot,
+        .slot_keys = x.st.limits.max_ctx,
+        .prefix_len = prefix_len,
+        .topk = c.dsa_topk,
+        .use_sparse = @intFromBool(sparse_active),
+        .splits = splits,
+        .qkv_stride = stride,
+        .has_ix = @intFromBool(has_ix),
+        .n_accept = 0,
+        .q_off = q_off,
+        .n_heads = c.attn_heads,
+    };
+    const qkv_dst = qkv_all.at(@as(usize, q_off) * stride * 2);
+    encodeDsaProjTo(x, e, d, qkv_dst, rows, stride);
+    if (d.indexer) |*ix| if (sparse_active) {
+        k.layerNorm(e, sc.ref("x_mixer"), ix.q_input_norm_w, ix.q_input_norm_b, sc.ref("ix_qn"), rows, .{
+            .D = H,
+            .x_stride = H,
+            .y_stride = H,
+            .eps = c.ix_norm_eps,
+        });
+        k.dense(e, sc.ref("x_mixer"), ix.weights_proj, sc.ref("ix_w"), false, .{
+            .K = H,
+            .N = c.ix_heads,
+            .rows = rows,
+            .x_stride = H,
+            .y_stride = c.ix_heads,
+        });
+    };
+    layer.sync(e);
+    if (d.indexer) |*ix| if (sparse_active) {
+        k.dense(e, sc.ref("ix_qn"), ix.wq_b, sc.ref("ix_q"), false, .{
+            .K = H,
+            .N = c.ix_heads * c.ix_dim,
+            .rows = rows,
+            .x_stride = H,
+            .y_stride = c.ix_heads * c.ix_dim,
+        });
+        layer.sync(e);
+        const ia = kernels.DsaArgs{
+            .rows = rows,
+            .slot_keys = x.st.limits.max_ctx,
+            .topk = c.dsa_topk,
+            .use_sparse = 1,
+            .splits = splits,
+            .qkv_stride = stride,
+            .has_ix = 1,
+            .scores_stride = (prefix_len + 15) & ~@as(u32, 15),
+            .n_heads = c.attn_heads,
+            .ix_heads = c.ix_heads,
+            .ix_w_scale = c.ixWeightScale(),
+        };
+        k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, ia);
+        layer.sync(e);
+        k.dsaIxTopk(e, sc.ref("ix_scores"), ix_mrows, sc.ref("topk_idx"), ia);
+        layer.sync(e);
+    };
+    k.dsaTreeMqaSplit(e, qkv_all, .{ .buf = kv_cache }, sc.ref("topk_idx"), anc_mask, sc.ref("dsa_partial"), ta);
+    layer.sync(e);
+    k.dsaTreeMqaMerge(e, sc.ref("dsa_partial"), sc.ref("dsa_y"), ta);
+    layer.sync(e);
+    k.denseWv(e, sc.ref("dsa_y"), d.wo, sc.ref("m_out"), false, .{
+        .K = q_dim,
+        .N = H,
+        .rows = rows,
+        .x_stride = q_dim,
+        .y_stride = H,
+    }, sc.ref("lbf11_xp"));
+}
+
 pub fn encodeGdpTreeCore(x: Ctx, e: mtl.ComputeEncoder, gdp_idx: u32, g: *const weights.Gdp) void {
     const k = x.k;
     const sc = x.sc;
@@ -243,6 +346,8 @@ pub fn encodeGdpTreeCore(x: Ctx, e: mtl.ComputeEncoder, gdp_idx: u32, g: *const 
         .eps = x.c.norm_eps,
         .save_snap = 1,
         .accepted_node = -1,
+        .h_num = x.c.gdp_heads,
+        .decay_lower_bound = x.c.gdp_decay_lower_bound,
     };
     k.gdpTreeConv(e, sc.ref("qkvg"), sc.ref("tree_parents"), sc.ref("tree_t_qk"), sc.ref("tree_t_v"), sc.ref("tree_t_gb"), .{ .buf = g_arena.conv_tree }, gst, gw, ta);
     layer.sync(e);

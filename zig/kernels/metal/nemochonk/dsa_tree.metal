@@ -1,7 +1,6 @@
 // NemoChonk 100% BIT-EXACT BF16 Tree DSA Attention (ancestor bitmask u64, rows <= 16) + Accepted-Path KV Commit.
 #include "nc_common.h"
 
-constant constexpr uint DSA_N_HEADS = 16u;
 constant constexpr uint DSA_HEAD_DIM = 256u;
 constant constexpr uint DSA_IDX_DIM = 128u;
 constant constexpr uint DSA_BF16_KV_ELEMS = 512u;
@@ -20,6 +19,7 @@ struct DsaTreeArgs {
   uint has_ix;      // 1 if exact BF16 ix_cache should be updated on commit
   uint n_accept;    // number of accepted path nodes for commit_kv
   uint q_off;       // row offset into live qkv buffer (0 for target verify)
+  uint n_heads;     // Q heads (16 Nano, 32 Flash)
 };
 
 // Stage 1: Exact BF16 Split-K Tree MQA Attention!
@@ -30,16 +30,16 @@ struct DsaTreeArgs {
     device const ulong* anc_mask [[buffer(3)]],  // [rows] bit j set iff node j is an ancestor of (or ==) node r
     device float* partial [[buffer(4)]],         // [rows, 16, splits, 258]
     constant DsaTreeArgs& a [[buffer(5)]],
-    uint2 tg [[threadgroup_position_in_grid]],
+    uint3 tg [[threadgroup_position_in_grid]],
     uint t [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
   threadgroup float sk[DSA_HEAD_DIM];
   threadgroup float sv[DSA_HEAD_DIM];
-  const uint split = tg.x, r = tg.y;
-  if (r >= a.rows || split >= a.splits) return;
+  const uint split = tg.x, r = tg.y, h_base = tg.z * 16u;
+  if (r >= a.rows || split >= a.splits || h_base >= a.n_heads) return;
 
-  const uint h0 = sg * 2u, h1 = h0 + 1u;
+  const uint h0 = h_base + sg * 2u, h1 = h0 + 1u;
   device const bfloat* q_base = qkv + ulong(a.q_off + r) * a.qkv_stride;
   float q0[8], q1[8], acc0[8], acc1[8];
   #pragma clang loop unroll(full)
@@ -109,7 +109,7 @@ struct DsaTreeArgs {
     const uint total_tree = a.q_off + a.rows;
     for (uint j = 0u; j < total_tree; ++j) {
       if (((mask >> j) & 1ul) != 0ul) {
-        device const bfloat* kvp = qkv + ulong(j) * a.qkv_stride + 4096u;
+        device const bfloat* kvp = qkv + ulong(j) * a.qkv_stride + a.n_heads * DSA_HEAD_DIM;
         sk[t] = float(kvp[t]);
         sv[t] = float(kvp[256u + t]);
         attend_one();
@@ -118,8 +118,8 @@ struct DsaTreeArgs {
   }
 
   const ulong p_stride = DSA_HEAD_DIM + 2u;
-  device float* p0 = partial + ((ulong(r) * DSA_N_HEADS + h0) * a.splits + split) * p_stride;
-  device float* p1 = partial + ((ulong(r) * DSA_N_HEADS + h1) * a.splits + split) * p_stride;
+  device float* p0 = partial + ((ulong(r) * a.n_heads + h0) * a.splits + split) * p_stride;
+  device float* p1 = partial + ((ulong(r) * a.n_heads + h1) * a.splits + split) * p_stride;
   #pragma clang loop unroll(full)
   for (int i = 0; i < 8; ++i) {
     p0[lane * 8u + uint(i)] = acc0[i];
@@ -139,9 +139,9 @@ struct DsaTreeArgs {
     uint2 tg [[threadgroup_position_in_grid]],
     uint t [[thread_index_in_threadgroup]]) {
   const uint h = tg.x, r = tg.y;
-  if (h >= DSA_N_HEADS || r >= a.rows) return;
+  if (h >= a.n_heads || r >= a.rows) return;
   const ulong p_stride = DSA_HEAD_DIM + 2u;
-  device const float* base = partial + (ulong(r) * DSA_N_HEADS + h) * a.splits * p_stride;
+  device const float* base = partial + (ulong(r) * a.n_heads + h) * a.splits * p_stride;
   float mmax = -INFINITY;
   for (uint s = 0u; s < a.splits; ++s) {
     const float ms = base[s * p_stride + DSA_HEAD_DIM + 0u];
@@ -157,7 +157,7 @@ struct DsaTreeArgs {
       acc = fma(base[s * p_stride + t], w, acc);
     }
   }
-  out[ulong(r) * (DSA_N_HEADS * DSA_HEAD_DIM) + h * DSA_HEAD_DIM + t] = bfloat(ltot > 0.0f ? (acc / ltot) : 0.0f);
+  out[ulong(r) * (a.n_heads * DSA_HEAD_DIM) + h * DSA_HEAD_DIM + t] = bfloat(ltot > 0.0f ? (acc / ltot) : 0.0f);
 }
 
 // Stage 3: Commit ONLY accepted path nodes [accept_ids[0..n_accept-1]] to exact BF16 KV & BF16 ix_cache.
@@ -179,13 +179,14 @@ struct DsaTreeArgs {
   const ulong entry = ulong(a.slot) * a.slot_keys + (a.prefix_len + k_idx);
   device const bfloat* qkv_row = qkv + ulong(node) * a.qkv_stride;
   device bfloat* dst = kv_cache + entry * DSA_BF16_KV_ELEMS;
-  dst[t] = qkv_row[4096u + t];
-  dst[256u + t] = qkv_row[4352u + t];
+  const uint q_dim = a.n_heads * DSA_HEAD_DIM;
+  dst[t] = qkv_row[q_dim + t];
+  dst[256u + t] = qkv_row[q_dim + 256u + t];
 
   if (a.has_ix) {
     float x = 0.0f;
     if (t < DSA_IDX_DIM) {
-      x = float(qkv_row[4608u + t]);
+      x = float(qkv_row[q_dim + 512u + t]);
       const float s = simd_sum(x);
       if (lane == 0u) part[sg] = s;
     }

@@ -133,6 +133,14 @@ pub fn storeFloatElem(b: *Builder, dtype: FloatDType, base_addr: u32, idx_u32: u
     }
 }
 
+/// Rounds an F32 scalar through the target 16-bit dtype (BF16 RNE or IEEE FP16) back to F32.
+pub fn roundFloatElem(b: *Builder, dtype: FloatDType, val_f32: u32) u32 {
+    return switch (dtype) {
+        .bf16 => b.bf16ToF32(b.f32ToBf16(val_f32)),
+        .f16 => b.fConvert(b.typeF32(), b.fConvert(b.typeF16(), val_f32)),
+    };
+}
+
 /// Unpacks 2 packed 16-bit elements (BF16 or FP16) from a single u32 word into 2 F32 SSA IDs.
 pub fn unpackPairF32(b: *Builder, dtype: FloatDType, word_u32: u32) [2]u32 {
     return switch (dtype) {

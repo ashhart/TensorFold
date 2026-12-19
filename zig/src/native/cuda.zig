@@ -187,6 +187,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = why;
         return null;
     }
+    if (o.myelin_day0) return @import("day0_cuda.zig").open(a, gpa, io, o, problem);
     if (std.mem.eql(u8, o.model_type, "unlimited-ocr")) return @import("uocr_cuda.zig").open(a, gpa, io, o, problem);
     if (std.mem.eql(u8, o.model_type, "qwen3")) return @import("cuda_qwen3.zig").open(a, gpa, io, o, problem, budget, windows);
     switch (try open_family.special(a, gpa, io, o, problem)) {
@@ -200,6 +201,8 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = F.ranks_refusal; // a family that serves only at its own --tp, and no other family took this one
         return null;
     };
+    if (try @import("day0_cuda.zig").tryOpenFallback(a, gpa, io, o, problem)) |opened| return opened;
+    if (problem.*.len > 0) return null;
     problem.* = try std.fmt.allocPrint(a, "the native CUDA engine has no backend for {s} checkpoints yet", .{o.model_type});
     return null;
 }
@@ -582,4 +585,5 @@ test {
     _ = @import("inkling2_cuda_grammar_test.zig");
     _ = @import("cuda_slide_audit_test.zig"); // every model type learns or refuses --slide by name
     _ = @import("cuda_lifecycle_test.zig");
+    _ = @import("day0_cuda.zig");
 }

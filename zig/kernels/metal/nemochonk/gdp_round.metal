@@ -78,7 +78,7 @@
     }
     if (t == 0) {
       device float* gbr = gdp_gb + (ulong(row) * H_NUM + h) * 4u;
-      gbr[0] = precise::exp(neg_A * nc_softplus(float(qkvg_row[D_OFF + h]) + dt_b));
+      gbr[0] = precise::exp(nc_gdp_log_decay(neg_A, float(qkvg_row[D_OFF + h]), dt_b, a.decay_lower_bound));
       gbr[1] = nc_sigmoid(float(qkvg_row[B_OFF + h * NH + 0]));
       gbr[2] = nc_sigmoid(float(qkvg_row[B_OFF + h * NH + 1]));
       gbr[3] = nc_sigmoid(float(qkvg_row[B_OFF + h * NH + 2]));
@@ -202,14 +202,15 @@
     device bfloat* y [[buffer(2)]],
     constant float& eps [[buffer(3)]],
     uint2 tg [[threadgroup_position_in_grid]],
+    uint2 ntg [[threadgroups_per_grid]],
     uint lane [[thread_index_in_simdgroup]]) {
-  const uint h = tg.x, row = tg.y;
-  device const float* ur = gdp_u + ulong(row) * (H_NUM * DV) + h * DV;
+  const uint h = tg.x, row = tg.y, h_num = ntg.x;
+  device const float* ur = gdp_u + ulong(row) * (h_num * DV) + h * DV;
   const float u0 = ur[lane];
   const float u1 = ur[32u + lane];
   const float tot = simd_sum(fma(u0, u0, u1 * u1));
   const float rstd = rsqrt(tot / float(DV) + eps);
-  device bfloat* yr = y + ulong(row) * (H_NUM * DV) + h * DV;
+  device bfloat* yr = y + ulong(row) * (h_num * DV) + h * DV;
   yr[lane] = bfloat(u0 * rstd * float(o_norm[h * DV + lane]));
   yr[32u + lane] = bfloat(u1 * rstd * float(o_norm[h * DV + 32u + lane]));
 }

@@ -114,6 +114,7 @@ pub fn growDynamicTree(
     const ix_mr = sc.tree_ix_mrows.slice(kernels.DsaRow, 4);
     for (0..4) |j| ix_mr[j] = .{ .slot = slot, .pos = pref_last };
 
+    const is_large = (c.hidden >= 4096);
     const base_ba = lbf.TreeBeamArgs{
         .d = 0,
         .bn_prev = bw,
@@ -126,11 +127,15 @@ pub fn growDynamicTree(
         .has_lut = has_lut,
         .node_prune = cfg.node_prune,
         .stop_thresh = cfg.stop_thresh,
+        .verify_base_ms = if (is_large) 33.5 else 0.0,
+        .verify_slope_ms = if (is_large) 2.25 else 0.0,
     };
 
-    // CB 1: pending_commit + d0(64K, top6) + d1(bn=2) + d2(bn=2) + d3(bn=1) + finalize (~2.0ms, 1 single CB!).
-    const cb1_levels: u32 = if (max_nodes == 0) 0 else @min(@as(u32, cfg.max_depth), 4);
-    const cb1_bns = [_]u32{ 1, @min(bw, 3), @min(bw, 2), @min(bw, 2) };
+    // CB 1: commit + d0..cb1_levels (4 levels on Nano; 2 levels on Flash-422B for zero-waste early exit!).
+    const cb1_cap: u32 = if (is_large) 2 else 4;
+    const cb1_levels: u32 = if (max_nodes == 0) 0 else @min(@as(u32, cfg.max_depth), cb1_cap);
+    const cb1_bns = if (is_large) [_]u32{ 1, @min(bw, 2), @min(bw, 2), 1 } else [_]u32{ 1, @min(bw, 3), @min(bw, 2), @min(bw, 2) };
+    var q_off: u32 = 0;
     {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
@@ -150,7 +155,6 @@ pub fn growDynamicTree(
             ba0.beam_w = cb1_bns[1];
             ba0.next_bn = cb1_bns[1];
             k.lbf11.treeBeamInit(enc, sc.ref("short_out_ids"), sc.ref("short_out_probs"), lut_ref, sc.ref("mtp_tree_state"), sc.ref("mtp_draft_ids"), sc.ref("mtp_tree_h_idx"), sc.ref("mtp_tree_anc"), ba0);
-            var q_c: u32 = 0;
             for (1..cb1_levels) |di| {
                 layer.sync(enc);
                 const cur_bn = cb1_bns[di];
@@ -161,8 +165,8 @@ pub fn growDynamicTree(
                 ba.beam_w = nxt_bn;
                 ba.next_bn = nxt_bn;
                 ba.v_short = v_deep;
-                encodeLevel(model, k, state, sc, enc, lut_ref, slot, prefix_after_sync, q_c, cur_bn, v_deep, ba);
-                q_c += cur_bn;
+                encodeLevel(model, k, state, sc, enc, lut_ref, slot, prefix_after_sync, q_off, cur_bn, v_deep, ba);
+                q_off += cur_bn;
             }
             layer.sync(enc);
             k.lbf11.treeFinalize(enc, sc.ref("mtp_tree_state"), base_ba);
@@ -174,22 +178,35 @@ pub fn growDynamicTree(
 
     const st_hdr = &sc.mtp_tree_state.slice(lbf.TreeStateHdr, 1)[0];
 
-    // CB 2: deep confident burst d=4(bn=2), d=5(bn=1), d=6(bn=1) ONLY when frontier is genuinely confident.
-    const deep_thresh: f32 = @max(cfg.stop_thresh, 0.16);
-    if (cfg.max_depth > cb1_levels and st_hdr.flen > 0 and st_hdr.best_fp >= deep_thresh) {
-        const end_d: u32 = @min(@as(u32, cfg.max_depth), cb1_levels + 3);
-        var q_off: u32 = 0;
-        for (1..cb1_levels) |di| q_off += cb1_bns[di];
+    // Adaptive continuation bursts: only launch deeper MTP levels while frontier stays confident!
+    var next_d: u32 = cb1_levels;
+    const Burst = struct { span: u32, min_fp: f32, max_bn: u32 };
+    const bursts = if (is_large)
+        [_]Burst{
+            .{ .span = 2, .min_fp = @max(cfg.stop_thresh, 0.18), .max_bn = 2 },
+            .{ .span = 3, .min_fp = @max(cfg.stop_thresh, 0.30), .max_bn = 1 },
+            .{ .span = 0, .min_fp = 2.0, .max_bn = 1 },
+        }
+    else
+        [_]Burst{
+            .{ .span = 3, .min_fp = @max(cfg.stop_thresh, 0.16), .max_bn = 2 },
+            .{ .span = 0, .min_fp = 2.0, .max_bn = 1 },
+            .{ .span = 0, .min_fp = 2.0, .max_bn = 1 },
+        };
+    for (bursts) |br| {
+        if (br.span == 0 or next_d >= cfg.max_depth or st_hdr.flen == 0 or st_hdr.best_fp < br.min_fp) break;
+        const end_d: u32 = @min(@as(u32, cfg.max_depth), next_d + br.span);
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const cb = queue.commandBufferUnretained();
         const enc = cb.compute(.concurrent);
-        var d: u32 = cb1_levels;
-        while (d < end_d and q_off + 2 <= 47) : (d += 1) {
-            const cur_bn: u32 = if (d == cb1_levels) @min(bw, 2) else 1;
+        var first_step = true;
+        while (next_d < end_d and q_off + 2 <= 47) : (next_d += 1) {
+            const cur_bn: u32 = if (first_step) @min(bw, @min(br.max_bn, st_hdr.flen)) else 1;
             const nxt_bn: u32 = 1;
+            first_step = false;
             var ba = base_ba;
-            ba.d = d;
+            ba.d = next_d;
             ba.bn_prev = cur_bn;
             ba.beam_w = nxt_bn;
             ba.next_bn = nxt_bn;
@@ -253,8 +270,11 @@ pub fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
         else
             0;
         const want_nodes: u32 = if (r.depth == 0 or room == 0) 0 else if (requests.len > 1) @min(r.depth, 4) else @min(@as(u32, 15), room);
+        const is_large = (m.graph.c.hidden >= 4096);
         const cfg: TreeCfg = if (requests.len > 1)
             .{ .max_nodes = want_nodes, .max_depth = @intCast(@min(want_nodes, 4)), .beam_w = 1, .stop_thresh = 0.0, .node_prune = 0.0 }
+        else if (is_large)
+            .{ .max_nodes = @min(want_nodes, 15), .max_depth = @intCast(@min(@as(u32, 7), @max(room, 1))), .beam_w0 = 6, .beam_w = 4, .stop_thresh = 0.08, .node_prune = 0.015, .deep_vocab = 65536 }
         else
             .{ .max_nodes = @min(want_nodes, 15), .max_depth = @intCast(@min(@as(u32, 7), @max(room, 1))), .beam_w0 = 6, .beam_w = 4, .stop_thresh = 0.08, .node_prune = 0.015, .deep_vocab = 32768 };
 

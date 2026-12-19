@@ -61,7 +61,7 @@ const Rig = struct {
         var pack = try host.pack.Pack.open(a, io, dir);
         defer pack.deinit();
         r.w = try pkg.weights.loadFrom(a, io, r.device, &pack, &r.c, layer, null);
-        r.tables = try pkg.rope.Tables.init(r.device, &r.c, limit);
+        r.tables = try pkg.rope.Tables.init(r.device, &r.c, pkg.rope.tablePositions(limit, &r.c));
         r.slot = try pkg.kv.Slot.init(a, r.device, &r.c, limit);
         r.s = try ps.Scratch.init(r.device, &r.c, rows, envInt("TF_DSV41_PT_IXROWS", 64), limit);
         const sizes = [4]usize{ rows * 8 * r.c.hidden, rows * 8 * r.c.hidden, rows * 16, rows * 16 };

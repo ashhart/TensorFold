@@ -9,14 +9,14 @@ const Config = config.Config;
 const Ctx = layer.Ctx;
 const sync = layer.sync;
 
-pub fn encodeMoeGateDown(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows: u32) void {
+pub fn encodeMoeGateDownFrom(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, x_in: kernels.Ref, rows: u32) void {
     const c = x.c;
     const k = x.k;
     const sc = x.sc;
     const H = c.hidden;
     const L = c.latent;
     if (rows <= 16) {
-        k.gateDown(e, sc.ref("x_shortcut"), m.gate_down_fused, sc.ref("rlogits"), sc.ref("lat_in"), .{
+        k.gateDown(e, x_in, m.gate_down_fused, sc.ref("rlogits"), sc.ref("lat_in"), .{
             .K = H,
             .N_gate = c.experts,
             .N_down = L,
@@ -24,8 +24,12 @@ pub fn encodeMoeGateDown(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, r
         });
         return;
     }
-    k.dense(e, sc.ref("x_shortcut"), m.gate, sc.ref("rlogits"), true, .{ .K = H, .N = c.experts, .rows = rows, .x_stride = H, .y_stride = c.experts });
-    k.dense(e, sc.ref("x_shortcut"), m.down_proj, sc.ref("lat_in"), false, .{ .K = H, .N = L, .rows = rows, .x_stride = H, .y_stride = L });
+    k.denseWv(e, x_in, m.gate, sc.ref("rlogits"), true, .{ .K = H, .N = c.experts, .rows = rows, .x_stride = H, .y_stride = c.experts }, sc.ref("lbf11_xp"));
+    k.denseWv(e, x_in, m.down_proj, sc.ref("lat_in"), false, .{ .K = H, .N = L, .rows = rows, .x_stride = H, .y_stride = L }, sc.ref("lbf11_xp"));
+}
+
+pub fn encodeMoeGateDown(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows: u32) void {
+    encodeMoeGateDownFrom(x, e, m, x.sc.ref("x_shortcut"), rows);
 }
 
 pub fn encodeMoeTopk(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows: u32) void {
@@ -37,6 +41,7 @@ pub fn encodeMoeTopk(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows:
             .I = x.c.moe_inter,
             .L = x.c.latent,
             .routed_scale = x.c.routed_scale,
+            .bias_on_logits = @intFromBool(x.c.router_bias_on_logits),
         });
         return;
     }
@@ -44,6 +49,7 @@ pub fn encodeMoeTopk(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows:
         .experts = x.c.experts,
         .topk = x.c.topk,
         .routed_scale = x.c.routed_scale,
+        .bias_on_logits = @intFromBool(x.c.router_bias_on_logits),
     });
 }
 
@@ -282,13 +288,13 @@ pub fn encodeMoeCombineNorm(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe
 }
 
 pub fn encodeMoeUp(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows: u32) void {
-    x.k.dense(e, x.sc.ref("lat_norm"), m.up_proj, x.sc.ref("f_out"), false, .{
+    x.k.denseWv(e, x.sc.ref("lat_norm"), m.up_proj, x.sc.ref("f_out"), false, .{
         .K = x.c.latent,
         .N = x.c.hidden,
         .rows = rows,
         .x_stride = x.c.latent,
         .y_stride = x.c.hidden,
-    });
+    }, x.sc.ref("lbf11_xp"));
 }
 
 pub fn encodeMoeSharedW1(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows: u32) void {
@@ -353,17 +359,20 @@ pub fn stepRoutedStage(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, row
 
 /// Standalone Latent Shortcut MoE: overlaps shared_w1 with gate_down and shared_w2 with route_topk when encoding
 pub fn runMoe(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows: u32) void {
-    // Wave 1: gate_down(x_shortcut) || shared_w1(x_ffn)
-    encodeMoeGateDown(x, e, m, rows);
+    runMoeFrom(x, e, m, x.sc.ref("x_shortcut"), rows);
+}
+
+pub fn runMoeFrom(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, routed_in: kernels.Ref, rows: u32) void {
+    // Wave 1: gate_down(routed_in) || shared_w1(x_ffn)
+    encodeMoeGateDownFrom(x, e, m, routed_in, rows);
     encodeMoeSharedW1(x, e, m, rows);
     sync(e);
 
-    // Wave 2: route_topk(rlogits) [1 TG - FREE!] || shared_w2(sh_act -> s_out)
+    // Wave 2: route_topk(rlogits) [1 TG - FREE!], then overlap shared_w2 with xp_w1!
     encodeMoeTopk(x, e, m, rows);
-    encodeMoeSharedW2(x, e, m, rows);
     sync(e);
 
-    // Waves 3..6: routed MXFP4 experts (indirect rp4/nax or r1) -> combine_norm -> up_proj
+    // Waves 3..6: routed MXFP4 experts (overlapped with shared_w2) -> combine_norm -> up_proj
     if (useP4SlabPrefill(x, m, rows) or rows > 16) {
         encodeMoePlan(x, e, m, rows);
         sync(e);
@@ -372,6 +381,7 @@ pub fn runMoe(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows: u32) v
             sync(e);
         }
     }
+    encodeMoeSharedW2(x, e, m, rows);
     encodeMoeXpW1(x, e, m, rows);
     sync(e);
     encodeMoeXpW2(x, e, m, rows);

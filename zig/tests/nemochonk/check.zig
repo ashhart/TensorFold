@@ -245,7 +245,7 @@ pub fn main(init: std.process.Init) !void {
         _ = readU32(gbytes, &off);
         const ref_embed = try readF32Slice(gpa, gbytes, &off);
         defer gpa.free(ref_embed);
-        const blk_ids = [_]u32{ 0, 1, 2, 3, 4, 38, 39 };
+        const blk_ids = [_]u32{ 0, 1, 2, 3, 4, cfg.num_blocks - 2, cfg.num_blocks - 1 };
         var blk_refs: [blk_ids.len][]f32 = undefined;
         defer for (blk_refs) |r| gpa.free(r);
         for (0..blk_ids.len) |bi| blk_refs[bi] = try readF32Slice(gpa, gbytes, &off);
