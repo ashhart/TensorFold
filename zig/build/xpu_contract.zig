@@ -361,7 +361,7 @@ const contract_images = [_]Source{
     .{ .name = "contract_inkling2_experts_combine", .path = ink2 ++ "experts.cl", .inputs = &.{ink2 ++ "experts_common.h"}, .options = " -DCOMBINE_FAULT=1", .grf128 = true },
 };
 
-/// Inkling 2's prompt projections, nGEN (zig/tools/xpu/ink_proj_ngen.cpp): the baseline and its three planted faults.
+/// Inkling 2 prompt projections, nGEN (ink_proj_ngen.cpp): baseline and three planted faults.
 const proj_p_images = [_][2][]const u8{
     .{ "inkling2_proj_p", "0" },
     .{ "contract_inkling2_proj_p_slices", "1" },
@@ -369,7 +369,7 @@ const proj_p_images = [_][2][]const u8{
     .{ "contract_inkling2_proj_p_denorm", "3" },
 };
 
-/// The generator is built for the host and run at build time; `sub` is the audit's device folder, empty for the runner.
+/// Built for the host and run at build time; `sub` is the audit device folder, empty for runner.
 fn projNgen(b: *std.Build, files: *std.Build.Step.WriteFile, ngen_include: []const u8, sub: []const u8) void {
     const gen = b.addSystemCommand(&.{ "c++", "-std=c++17", "-O1", "-fno-operator-names", b.fmt("-I{s}", .{ngen_include}), "-o" });
     const gen_bin = gen.addOutputFileArg("ink_proj_ngen");
@@ -396,7 +396,7 @@ fn object(b: *std.Build, ocloc: []const u8, device: []const u8, src: Source) std
     return dir.path(b, b.fmt("{s}.bin", .{src.name}));
 }
 
-/// Inkling 2's prompt expert GEMMs, nGEN (zig/tools/xpu/ink2_exp_prompt_ngen.cpp), one zebin a kernel and geometry.
+/// Inkling 2 prompt expert GEMMs, nGEN (ink2_exp_prompt_ngen.cpp), one zebin per kernel/geometry.
 const ExpImage = struct { name: []const u8, part: []const u8, tile: []const u8, nin: u32, nout: u32, ctl: u32, mx: bool };
 
 /// The contract geometries: hidden and expert width of Mini, and a small one on the same tiles.
@@ -424,7 +424,7 @@ fn expImages(b: *std.Build) []const ExpImage {
     return list.items;
 }
 
-/// The generator is built for the host and run at build time; `sub` is the audit's device folder, empty for the runner.
+/// Built for the host and run at build time; `sub` is the audit device folder, empty for runner.
 fn expNgen(b: *std.Build, files: *std.Build.Step.WriteFile, ngen_include: []const u8, sub: []const u8) void {
     const gen = b.addSystemCommand(&.{ "c++", "-std=c++17", "-O1", "-fno-operator-names", b.fmt("-I{s}", .{ngen_include}), "-o" });
     const gen_bin = gen.addOutputFileArg("ink2_exp_prompt_ngen");

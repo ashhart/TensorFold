@@ -1,4 +1,4 @@
-//! Inkling 2's loop launches on XPU: the gates and the message, the frozen baseline's, the probes and the planted ones.
+//! Inkling 2 loop launches on XPU: gates, message, frozen baseline, probes, and planted faults.
 const limits = @import("xpu_limits.zig");
 const Record = @import("xpu_records.zig").Record;
 

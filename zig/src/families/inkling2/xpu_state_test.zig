@@ -1,4 +1,4 @@
-//! Inkling 2's XPU stream state without a GPU: sizes on Mini and Mini-tiny, the snapshot's per-head copies, the pool.
+//! Inkling 2 XPU stream state without GPU: Mini/Mini-tiny sizes, per-head snapshot copies, and pool.
 const std = @import("std");
 const config = @import("config.zig");
 const plan_ = @import("plan.zig");

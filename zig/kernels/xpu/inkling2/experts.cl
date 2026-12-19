@@ -93,7 +93,7 @@ KERNEL(64) void ink2_exp_combine(global const ushort *eo, global const float *ew
 inline float8 mx_tile_acc(global const uint *wt, global const uint *sc, ulong tile0, ulong sc0, uint nin, global const ushort *x, uint nt, uint fault) {
   float8 acc = (float8)(0.0f);
   for (uint h = 0; h < nin / 16; h += UNR) {
-    const uint g0 = fault == 1 ? nin / 16 - UNR - h : h;  // a planted fault walks the blocks of 8 groups last to first
+    const uint g0 = fault == 1 ? nin / 16 - UNR - h : h;  // planted fault walks 8-group blocks last to first
     uint w[UNR][4];
 #pragma unroll
     for (uint u = 0; u < UNR; u++)
@@ -151,7 +151,7 @@ MX_KERNEL(ink2_mxfp8_gate_up, 1, 0)
 MX_KERNEL(ink2_mxfp8_down, 0, 0)
 #endif
 
-// NVFP4, moved at load into tiles (xpu_experts_pack.zig): DPAS B tiles of 16 stored rows x 16 k built in registers.
+// NVFP4 tiled at load (xpu_experts_pack.zig): DPAS B tiles of 16 stored rows x 16 k built in registers.
 #define FP4_DW(OUT, W, ROT, WB, Q, TH)                                                                     \
   __asm__("{\n.decl F v_type=G type=ud num_elts=16\n.decl M v_type=G type=ud num_elts=16\n"              \
           ".decl P1 v_type=P num_elts=32\n"                                                                \
@@ -239,7 +239,7 @@ inline ushort8 a_fix8(ushort8 a, uint fault) { return fault == 1 ? select(a, (us
     SW = sc + tile0 * 4;                                                                                       \
   }
 
-// A sub-group's row tiles for M rows as one stream of steps: the next tile's first loads leave in the current's last.
+// A sub-group's row tiles for M rows as one stream: the next tile's first loads leave in the current's last.
 #define NV_LOOP(M, nin, nout, SWI)                                                                                    \
   {                                                                                                                   \
     __global const uint *cw, *sw;                                                                                     \
@@ -294,7 +294,7 @@ inline ushort8 a_fix8(ushort8 a, uint fault) { return fault == 1 ? select(a, (us
 #define CVTF_T_4 float4
 #define CVTF_T_8 float8
 
-// One wave of 2048 sub-groups; the `used` ones with work spread evenly over it, sub-group u taking tiles u, u + used.
+// One wave of 2048 sub-groups; `used` spread evenly over it, sub-group u taking tiles u, u + used.
 #define NV_KERNEL(NAME, SWI, FAULT)                                                                                     \
   KERNEL(64) void NAME(__global const uint *wt, __global const uint *sc, __global const float *fac, __global const uint *grp, \
                        __global const ushort *xin, __global void *out, uint epi, uint nt, uint ng, uint nin, uint nout) { \

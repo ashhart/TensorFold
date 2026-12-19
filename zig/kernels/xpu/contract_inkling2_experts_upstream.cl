@@ -19,7 +19,7 @@ inline ushort to_bf(float f) {
     return (ushort)(u >> 16);
 }
 
-// Two bytes of an e4m3 word (bytes b and b + 2) as one half2 of value * 2^-8: exponent and mantissa move up 7 bits.
+// Two bytes of an e4m3 word (b and b+2) as one half2 of value * 2^-8: exp and mantissa shift up 7 bits.
 inline float2 fp8_pair(uint w, uint b) {
     const uint t = (w >> (8 * b)) & 0x00FF00FFu;
     return convert_float2(as_half2(((t & 0x007F007Fu) << 7) | ((t & 0x00800080u) << 8)));
@@ -124,11 +124,11 @@ MX_KERNEL(ink_mxfp8_down, MID, HID, 0)
 
 // NVFP4, moved at load into tiles (inkling_pack.zig): DPAS B tiles of 16 stored rows x 16 k built in registers.
 
-// bf16((code * scale) * f) is the pattern W1 + m (W3 - W1) + 128 e, W1 = bf16((0.5 |s|) |f|), W3 = bf16((1.5 |s|) |f|).
+// bf16((code * scale) * f) = W1 + m(W3 - W1) + 128e, W1 = bf16(0.5|s||f|), W3 = bf16(1.5|s||f|).
 
 // The sign is folded into the code at load; x rows are the A operand, the sums the DPAS's FP32.
 
-// Dword d of a lane's tile (weights 2d, 2d + 1) is rotr(word, R) masked: per half m at bit 0, e at 7-8, sign at 15.
+// Dword d of a lane tile (weights 2d, 2d+1) is rotr(word, R) masked: per half m@0, e@7-8, sign@15.
 
 // v = wb + m q + f on the integer pipe, q = W3 - W1 - 1 taking back the m that f adds.
 
@@ -220,7 +220,7 @@ inline ushort8 a_fix8(ushort8 a, uint fault) { return fault == 1 ? select(a, (us
         SW = sc + tile0 * 4;                                                                                            \
     }
 
-// A sub-group's row tiles for M rows as one stream of steps: the next tile's first loads leave in the current's last.
+// A sub-group's row tiles for M rows as one stream: the next tile's first loads leave in the current's last.
 
 // After each tile its M rows' outputs; gate_up pairs adjacent lanes into SwiGLU.
 #define NV_LOOP(M, NIN, NOUT, SWI)                                                                                      \
@@ -281,7 +281,7 @@ inline ushort8 a_fix8(ushort8 a, uint fault) { return fault == 1 ? select(a, (us
 #define CVTF_T_4 float4
 #define CVTF_T_8 float8
 
-// One wave of 2048 sub-groups; the `used` ones with work spread evenly over it, sub-group u taking tiles u, u + used.
+// One wave of 2048 sub-groups; `used` spread evenly over it, sub-group u taking tiles u, u + used.
 
 // Each row tile is one sub-group's over all k, so no row's sum depends on the batch; extra args: nt, ng (groups).
 #define NV_KERNEL(NAME, NIN, NOUT, SWI, FAULT)                                                                          \

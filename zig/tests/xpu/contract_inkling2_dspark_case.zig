@@ -1,4 +1,4 @@
-//! Inkling 2's XPU DSpark kernels under the contract: the case every op shares (rig, kernels, buffers, gate hooks).
+//! Inkling 2 XPU DSpark contract: shared op case (rig, kernels, buffers, gate hooks).
 const std = @import("std");
 const core = @import("core");
 const Xd = @import("inkling2_xpu").dspark;
@@ -112,7 +112,7 @@ pub const Case = struct {
         self.in[slot] = try self.rig.input(std.mem.sliceAsBytes(data));
     }
 
-    /// An output of `n` elements of `kind`, and its twin in scratch for the other kernels (poisoned before they run).
+    /// Output of `n` elements of `kind`, plus scratch twin for other kernels (poisoned before run).
     pub fn output(self: *Case, kind: Kind, n: usize) !void {
         const bytes = n * @as(usize, if (kind == .bf16) 2 else 4);
         self.out[self.nout] = try self.rig.output(bytes);
@@ -250,7 +250,7 @@ pub const Case = struct {
         try self.rig.put(p, buf);
     }
 
-    /// The twins' bytes as the host holds them after the other kernels wrote them (appended to `cat` in slot order).
+    /// Twin bytes on host after other kernels wrote them (appended to `cat` in slot order).
     pub fn gatherAlt(self: *Case) !void {
         self.cat.clearRetainingCapacity();
         for (self.alt[0..self.nout], self.len[0..self.nout]) |p, l| try self.cat.appendSlice(self.rig.a, try self.rig.bytes(p, l));

@@ -110,7 +110,7 @@ pub fn pack(codes: []const u8, scales: []const u8, f: []const f32, nout: usize, 
 
 // MXFP8 scales: [E][nout][nin / 32] into [expert][nb][nin / 128][16 lanes][4] bytes. Only the order changes.
 
-/// MXFP8 for the prompt GEMMs: codes [E][nout][nin] into [expert][nb][group][4][16 lanes] u32, bytes as k0 k2 k1 k3.
+/// MXFP8 for prompt GEMMs: codes [E][nout][nin] -> [expert][nb][group][4][16] u32, bytes k0 k2 k1 k3.
 pub fn pack8(codes: []const u8, scales: []const u8, ne: usize, nout: usize, nin: usize, out_codes: []u32, out_scales: []u8) Error!void {
     if (nout % 16 != 0 or nin % 128 != 0 or codes.len != ne * nout * nin or scales.len != ne * nout * nin / 32) return error.Shape;
     if (out_codes.len != codes.len / 4 or out_scales.len != scales.len) return error.Shape;

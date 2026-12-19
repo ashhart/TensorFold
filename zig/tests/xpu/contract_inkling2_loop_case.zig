@@ -1,4 +1,4 @@
-//! Inkling 2's XPU loop under the contract: the case every op shares (its rig, kernels, buffers and the gates' hooks).
+//! Inkling 2 XPU loop contract: shared op case (rig, kernels, buffers, and gate hooks).
 const std = @import("std");
 const core = @import("core");
 const Xl = @import("inkling2_xpu").loop;
@@ -129,9 +129,9 @@ pub const Case = struct {
         try self.rig.put(self.junk, std.mem.sliceAsBytes(noise));
     }
 
-    /// ink2_gate_out on the junk, queued before a launch: a result must not depend on the kernel that ran before it.
+    /// ink2_gate_out on junk queued before launch: results must not depend on prior kernels.
     pub fn parasite(self: *Case, k: *const L.Kernels) !void {
-        if (self.o.alone) return; // the one registration that shows the work before a run is what the control needs
+        if (self.o.alone) return; // registration showing prior work is what the control needs
         const hid: usize = k.geometry.hidden;
         const fg = 4 * hid * 64 * 2;
         try L.gateUp(k, self.stream(), .{

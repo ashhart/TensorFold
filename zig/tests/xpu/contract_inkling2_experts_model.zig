@@ -19,7 +19,7 @@ pub fn bf32(h: u16) f32 {
     return @bitCast(@as(u32, h) << 16);
 }
 
-/// An NVFP4 weight as bf16 bits: bf16((code * scale) * f), the code times the scale exact, the product with f in fp32.
+/// NVFP4 weight as bf16 bits: bf16((code * scale) * f), code*scale exact, product with f in fp32.
 pub fn nvWeight(code: u8, scale: u8, f: f32) u16 {
     return pack.weightBits(@intCast(code), scale, f);
 }

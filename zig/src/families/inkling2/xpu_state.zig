@@ -18,7 +18,7 @@ pub const fixtures = @import("config_test.zig");
 /// A saved prompt: the slot that holds it and the position it was taken at.
 pub const Snap = struct { slot: u32, at: u32 };
 
-/// Dev: Context, Stream, Memory; alloc, addr, free as xpu_weights.zig takes them; copy, zero and sync on addresses.
+/// Dev: Context, Stream, Memory; alloc/addr/free as in xpu_weights.zig; copy, zero, sync on addresses.
 pub fn State(comptime Dev: type) type {
     return struct {
         const Self = @This();

@@ -3,7 +3,7 @@ const std = @import("std");
 const kept_state = @import("kept_state.zig");
 const shape_ = @import("xpu_state_shape.zig");
 
-/// One contiguous copy inside a visit's K (side 0) or V (side 1) ring of one slot: `len` bytes at `offset` of the ring.
+/// Contiguous copy in a visit's K (side 0) or V (side 1) ring for one slot: `len` bytes at `offset`.
 pub const Piece = struct { visit: u32, side: u1, head: u32, offset: u64, len: u64 };
 
 /// Rows a visit keeps at `at`: a global layer all of them, a sliding one the `window - 1` its next token reads.
