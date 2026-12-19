@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda(tfq): quantize each A8 MoE pair's activation once ahead of batched projections with bit-exact parity (#10653, carries #8051, thanks @Bizuayeu)
+
 - nemochonk(metal): add 8.5K NAX prefill, split-K LBF11 decode, and native 5-layer Tree-DFlash2 drafter with KV-ring cache resume (#10645)
 
 - metal: measure command-buffer wait timeout with CLOCK_UPTIME_RAW so Mac sleep does not trigger false timeouts (Carries #10627, Closes #10626) (#10686)
