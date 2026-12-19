@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next HIP: keep `gfx11` BF16 WMMA small-row indexer wave-uniform without scratch spills and quiesce paged KV map batches before async clears (Refs #10364, thanks @ossumpossum)
+
 - cuda(myelin): own recorded NVRTC options in OptionRecorder instead of storing dangling stack slices (#10595)
 
 - server: fix speech-edit OOB crash, DoS amplifications, and grammar nesting bypasses (#10596)
