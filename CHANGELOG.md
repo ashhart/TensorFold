@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext(cuda): overlap next prompt pass PLE n-gram row gather on a host thread while the GPU runs (#10519, carries #4929, thanks @jschmied)
+
 - myelin(cuda): add universal Day-0 auto-onboarding and live 0-ULP NVRTC self-tuner (#10502)
 
 - muse_glimmer(metal4): add native Metal 4 engine with NAX, DFlash-2, image/video vision, and 1M context (#10577, carries #10493, refs #10469, thanks @cantkow)
