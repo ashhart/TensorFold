@@ -57,6 +57,7 @@ pub const draft = @import("launches/draft.zig");
 pub const exl3 = @import("launches/exl3.zig");
 pub const dsv41 = @import("launches/dsv41.zig");
 pub const tfq6 = @import("launches/tfq6.zig");
+pub const nemochonk = @import("launches/nemochonk.zig");
 
 pub const ConvArgs = conv.ConvArgs;
 pub const PlanArgs = plan.PlanArgs;
@@ -143,6 +144,8 @@ pub const Launcher = struct {
     dsv41: dsv41.Fns,
     /// TFQ v6 wave32 A8 Hadamard MoE kernels (quant/tfq6_moe.hip).
     tfq6: tfq6.Fns,
+    /// NemoChonk's wide residual, ReLU squared and router (nemochonk/nemochonk.hip).
+    nemochonk: nemochonk.Fns,
 
     const PlanFns = struct {
         kv_write: Function,
@@ -398,6 +401,7 @@ pub const Launcher = struct {
         l.dsv41 = try dsv41.Fns.load(l.mods[@backingInt(kernels.Group.dsv41)], l.mods[@backingInt(kernels.Group.dsv41_route)]);
         const chip = caps.Caps.of(kernels.arch) orelse return error.Invalid;
         l.tfq6 = try tfq6.Fns.load(l.mods[@backingInt(kernels.Group.tfq6)]);
+        l.nemochonk = try nemochonk.Fns.load(l.mods[@backingInt(kernels.Group.nemochonk)]);
         l.tfq6.configureWmma(chip, choices.products.matrix != .off);
         const tiles = l.mods[@backingInt(kernels.Group.affine_tiles)];
         const dot2 = l.mods[@backingInt(kernels.Group.affine_dot2)];

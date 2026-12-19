@@ -146,6 +146,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const kernel_test = b.addTest(.{ .root_module = kernel_module });
     b.step("hip-kernel-build", "Compile the model-free kernels and their GPU tests without running them").dependOn(&kernel_test.step);
     b.step("hip-kernel-test", "Every model-free kernel against its host reference on the GPU").dependOn(&b.addRunArtifact(kernel_test).step);
+    @import("nemochonk_hip.zig").kernels(b, kernel_module);
     const tune_module = b.createModule(.{ .root_source_file = b.path("zig/src/hip/affine_tune.zig"), .target = target, .link_libc = true });
     tune_module.addIncludePath(.{ .cwd_relative = hip_include });
     tune_module.addCSourceFile(.{ .file = b.path("zig/src/hip/device_arch.c"), .flags = &.{"-D__HIP_PLATFORM_AMD__"} });
@@ -522,6 +523,7 @@ const groups = [_]Source{
     .{ .path = "inkling2/norms.hip", .strict = true },
     .{ .path = "deepseek_v41/route.hip", .strict = true },
     .{ .path = "tiles/affine_pair.hip" },
+    .{ .path = "nemochonk/nemochonk.hip" },
 };
 /// What the group sources include, so an edit to one rebuilds them: every .hpp under the kernels root.
 const headers = @import("hip_headers.zig");

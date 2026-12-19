@@ -112,6 +112,7 @@ fn check(t: *Rig, s: Stack, name: []const u8) !void {
 
 test "NemoChonk 3.12 bpw experts: the routed rot_in and linear equal x . W in float64, when TF_NEMOCHONK_EXL3 is set" {
     const dir = std.mem.span(std.c.getenv("TF_NEMOCHONK_EXL3") orelse return error.SkipZigTest);
+    if (dir.len == 0) return error.SkipZigTest;
     var ck = try core.checkpoint.Checkpoint.openModel(gpa, std.testing.io, dir);
     defer ck.close();
     const t = try Rig.open(1 << 20);

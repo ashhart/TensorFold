@@ -887,3 +887,7 @@ tf_vl_linear	26	41	0	5120	0	64	256
 tf_vl_pointwise	8	20	0	0	0	64	256
 tf_vl_position	23	30	0	0	0	64	256
 tf_vl_resize	29	36	0	0	0	64	256
+tf_nc_relu2	8	17	0	0	0	64	256
+tf_nc_route	26	46	0	10304	0	64	256
+tf_nc_wide_read	8	22	0	0	0	64	256
+tf_nc_wide_write	6	29	0	0	0	64	256
