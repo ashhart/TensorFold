@@ -29,10 +29,20 @@ pub const Bind = struct {
     exporter: ?@import("lane_export.zig").Exporter = null, // a handoff request's prompt state, for another machine
     resume_peek: ?ResumePeek = null, // the backend's own resume point, which a remote prefix must beat
     keep_remote: bool = false, // TF_PREFILL_KEEP: states built on a remote prefix are kept, marked remote
+    shadow: ?*shadow_worker.Runtime = null,
+    shadow_peer: ?*shadow_owner.PeerWatcher = null,
+    peer_engine_idle: bool = false,
+    peer_shadow_active: bool = false,
+    peer_engine_stopped: bool = false,
+    peer_shadow_detached: bool = false,
+    peer_drop_waiting: usize = 0,
+    peer_drop_granted: bool = false,
+    peer_restore_waiting: usize = 0,
+    peer_engine_park_cond: std.Io.Condition = .init,
 };
 
 /// The family's state after `at` prompt tokens, computed by another machine: never kept, never the engine's own.
-pub const Filled = struct { saved: pc.Saved, at: u32 };
+pub const Filled = struct { saved: pc.Saved, at: u32, portable: bool = false };
 
 /// serve --prefill-from URL (the GB10 server) and --mcdma-link NAME (mcdma-rpcd's connect link): both, or neither.
 pub const Flags = struct {
@@ -60,7 +70,11 @@ pub const Ticket = struct {
 };
 
 /// Whether a request may take a remote prefix: decoded text, no rows of the engine's own needed, and not a handoff.
-fn eligible(r: *const Request) bool {
+fn eligible(h: *const LaneHost, r: *const Request) bool {
+    if (h.handoff.shadow != null) {
+        if (r.salted or r.cache_key.len > 0 or r.keep_s > 0 or r.audios.len > 0) return false;
+        if (h.cache) |store| if (store.confidential_keep) return false;
+    }
     return r.scope == 0 and !r.promptOnly() and !r.background and r.images.len == 0 and r.prompt_logprobs == null and !r.untaught and
         r.embedding == null and r.handoff == null;
 }
@@ -75,7 +89,7 @@ pub fn queue(h: *LaneHost) void {
         if (job.ticket != null or job.remote_looked) continue;
         job.remote_looked = true;
         const r = job.request;
-        if (!eligible(r)) continue;
+        if (!eligible(h, r)) continue;
         const kept: u64 = keptAt(h, job);
         const cached = @max(kept, if (h.handoff.resume_peek) |p| p.at(p.ctx, r.prompt, h.spans(r)) else 0);
         if (!source.wants(source.ptr, r.prompt.len, cached)) continue;
@@ -158,8 +172,23 @@ pub fn use(h: *LaneHost, job: *Job, reuse: *lanes.stream.Reuse) void {
     job.remote = t.filled;
     t.filled = null;
     free(t);
-    const f = job.remote orelse return;
+    var f = job.remote orelse return;
     if (reuse.saved != null and reuse.at >= f.at) return drop(job);
+    if (f.portable) {
+        const payload: *const shadow_portable.PortableImage = @ptrCast(@alignCast(f.saved));
+        const imported: ?pc.Saved = if (h.cache) |store|
+            shadow_portable.importImage(h.gpa, store.family, payload) catch null
+        else
+            null;
+        if (job.host.handoff.remote) |source| source.drop(source.ptr, f.saved);
+        const own_saved = imported orelse {
+            job.remote = null;
+            return;
+        };
+        f = .{ .saved = own_saved, .at = f.at, .portable = false };
+        job.remote = f;
+        job.remote_local_drop = true;
+    }
     if (job.entry) |e| if (h.cache) |store| store.release(e);
     job.entry = null;
     // TF_PREFILL_KEEP: the cache's marks past the prefix keep remote states; else no marks and no hook, nothing kept
@@ -208,11 +237,160 @@ pub fn drop(job: *Job) void {
     }
     const f = job.remote orelse return;
     job.remote = null;
+    const local_drop = job.remote_local_drop;
+    job.remote_local_drop = false;
     if (job.started and job.stream.reuse.saved == f.saved) job.stream.reuse.saved = null;
-    if (job.host.handoff.remote) |source| source.drop(source.ptr, f.saved);
+    if (local_drop) {
+        if (job.host.cache) |store| store.family.vtable.drop(store.family.ptr, f.saved);
+    } else if (job.host.handoff.remote) |source| {
+        source.drop(source.ptr, f.saved);
+    }
 }
 
 /// Prompt tokens the engine's own cache supplied: a prefix pulled just now is not one, a kept remote state is.
 pub fn cachedOwn(job: *const Job) u32 {
     return if (job.stream.reuse.pulled) 0 else job.stream.cached;
+}
+
+pub const shadow = @import("peer_shadow_prefill.zig");
+pub const shadow_portable = @import("peer_shadow_portable.zig");
+pub const shadow_worker = @import("peer_shadow_worker.zig");
+pub const shadow_transport = @import("peer_shadow_transport.zig");
+pub const shadow_owner = @import("peer_shadow_owner.zig");
+
+/// Bridges a Peer Shadow-Prefill Registry onto LaneHost's remote Source contract for Turn-2 resume.
+pub fn shadowSource(reg: *shadow.Registry) Source {
+    const Callbacks = struct {
+        fn wants(ptr: *anyopaque, len: u64, cached: u64) bool {
+            const r: *shadow.Registry = @ptrCast(@alignCast(ptr));
+            return r.hasReadyPrefix(len, cached);
+        }
+        fn fill(ptr: *anyopaque, prompt: []const u32, cached: u64) anyerror!?Filled {
+            const r: *shadow.Registry = @ptrCast(@alignCast(ptr));
+            const claimed = r.claim(prompt, cached) orelse return null;
+            return .{ .saved = claimed.saved, .at = claimed.at, .portable = claimed.portable };
+        }
+        fn drop(ptr: *anyopaque, saved: pc.Saved) void {
+            const r: *shadow.Registry = @ptrCast(@alignCast(ptr));
+            r.dropSaved(saved);
+        }
+    };
+    return .{
+        .ptr = reg,
+        .wants = Callbacks.wants,
+        .fill = Callbacks.fill,
+        .drop = Callbacks.drop,
+        .running = &reg.running,
+    };
+}
+
+/// Extracts a stream's closing think-tag rule for the live peer shadow-prefill runtime.
+pub fn shadowRule(s: *const lanes.Stream) shadow.ThinkRule {
+    const has_delim = s.think_end >= 0 or s.think_close.len > 0;
+    return .{ .think_end = s.think_end, .think_close = s.think_close, .think_open = s.think_open or has_delim };
+}
+
+/// Returns the stream's pre-think prompt history slice bounded by history_len.
+pub fn shadowHistory(s: *const lanes.Stream) []const u32 {
+    const p = s.prompt();
+    return p[0..@min(p.len, s.history_len)];
+}
+
+/// Bridges a live Runtime onto LaneHost's remote Source, synchronizing pending EOS publish on ticket threads.
+pub fn runtimeSource(rt: *shadow_worker.Runtime) Source {
+    const Callbacks = struct {
+        fn wants(ptr: *anyopaque, len: u64, cached: u64) bool {
+            const r: *shadow_worker.Runtime = @ptrCast(@alignCast(ptr));
+            if (r.peer_closed.load(.acquire)) return false;
+            return r.registry.hasReadyPrefix(len, cached) or r.hasPendingEos();
+        }
+        fn fill(ptr: *anyopaque, prompt: []const u32, cached: u64) anyerror!?Filled {
+            const r: *shadow_worker.Runtime = @ptrCast(@alignCast(ptr));
+            if (r.registry.claim(prompt, cached)) |claimed| return .{ .saved = claimed.saved, .at = claimed.at, .portable = claimed.portable };
+            r.waitPendingEos();
+            const claimed = r.registry.claim(prompt, cached) orelse return null;
+            return .{ .saved = claimed.saved, .at = claimed.at, .portable = claimed.portable };
+        }
+        fn drop(ptr: *anyopaque, saved: pc.Saved) void {
+            const r: *shadow_worker.Runtime = @ptrCast(@alignCast(ptr));
+            r.registry.dropSaved(saved);
+        }
+    };
+    return .{
+        .ptr = rt,
+        .wants = Callbacks.wants,
+        .fill = Callbacks.fill,
+        .drop = Callbacks.drop,
+        .running = &rt.registry.running,
+    };
+}
+
+/// Attaches a live shadow-prefill Runtime and its Turn-2 remote Source onto LaneHost.handoff.
+pub fn attachShadow(bind: *Bind, rt: *shadow_worker.Runtime) void {
+    bind.shadow = rt;
+    bind.remote = runtimeSource(rt);
+}
+
+/// Detaches a shadow-prefill Runtime from LaneHost.handoff.
+pub fn detachShadow(bind: *Bind) void {
+    bind.shadow = null;
+    bind.remote = null;
+}
+
+/// Starts async shadow tracking for an admitted foreground stream; null when no peer runtime is attached.
+pub fn beginShadow(h: *LaneHost, s: *const lanes.Stream) ?*shadow_worker.Turn {
+    const rt = h.handoff.shadow orelse return null;
+    return rt.beginTurn(shadowHistory(s), shadowRule(s));
+}
+
+/// Marks a paired peer engine thread safely parked at idle after all idle GPU maintenance has finished.
+pub fn markPeerIdleLocked(h: *LaneHost) void {
+    if (h.handoff.shadow_peer == null or h.handoff.peer_shadow_detached) return;
+    if (h.closing.load(.acquire) or h.cancels.items.len != 0 or h.queued.items.len != 0 or
+        h.admitted.items.len != 0 or h.filling.items.len != 0 or h.core.activeCount() != 0) return;
+    if (h.scores.asks.items.len != 0 or h.mem_ops.asks.items.len != 0 or
+        h.lesson_open or h.lessons.items.len != 0 or h.handoff.peer_restore_waiting != 0) return;
+    if (h.cache) |store| if (store.confidential_keep) return;
+    h.handoff.peer_engine_idle = true;
+    h.handoff.peer_engine_park_cond.broadcast(h.io);
+}
+
+/// Reclaims exclusive GPU ownership from any active peer shadow op before WeightRelease.restore runs.
+pub fn beginPeerRestoreLocked(h: *LaneHost) bool {
+    const pw = h.handoff.shadow_peer orelse return true;
+    h.handoff.peer_restore_waiting += 1;
+    const avail = !h.closing.load(.acquire) and !h.stale.load(.acquire);
+    pw.syncFromHost(avail, @intCast(h.admitted.items.len), @intCast(h.queued.items.len + h.handoff.peer_restore_waiting));
+    h.handoff.peer_engine_idle = false;
+    h.handoff.peer_engine_park_cond.broadcast(h.io);
+    while (h.handoff.peer_shadow_active) {
+        h.handoff.peer_engine_park_cond.waitUncancelable(h.io, &h.mutex);
+    }
+    h.handoff.peer_engine_idle = false;
+    const unhealthy = h.stall.unhealthy.load(.acquire) or (if (h.health) |src| !src.read(src.ctx) else false);
+    if (h.closing.load(.acquire) or h.stale.load(.acquire) or unhealthy) {
+        endPeerRestoreLocked(h);
+        return false;
+    }
+    return true;
+}
+
+/// Releases the restore exclusion barrier held across WeightRelease.restore while holding h.mutex.
+pub fn endPeerRestoreLocked(h: *LaneHost) void {
+    h.handoff.peer_restore_waiting -= 1;
+    if (h.handoff.peer_restore_waiting == 0) {
+        h.handoff.peer_engine_park_cond.broadcast(h.io);
+    }
+}
+
+/// Notifies peer stop and drains background shadow turns and remote ticket threads during LaneHost.stop().
+pub fn drainShadow(h: *LaneHost) void {
+    h.mutex.lockUncancelable(h.io);
+    const pw = h.handoff.shadow_peer;
+    h.handoff.peer_engine_idle = false;
+    h.handoff.peer_engine_stopped = true;
+    h.handoff.peer_engine_park_cond.broadcast(h.io);
+    h.mutex.unlock(h.io);
+    if (pw) |w| w.syncFromHost(false, 0, 0);
+    if (h.handoff.shadow) |rt| rt.drain();
 }

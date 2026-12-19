@@ -80,6 +80,7 @@ pub const Host = struct { // One loaded model behind the lane host: everything t
     kv_plan: ?@import("cuda_ledger.zig").Plan = null, // the KV ledger's budget and cost, read by the lane host
     prompts: ?*prompt_pages.Adapter = null, // TF_KV_SHARE: the family's prompts as its pool's pages (no `store` then)
     produce: ?*@import("cuda_produce.zig").Produce = null, // --mcdma-produce: handoff states for the Mac (#1594 step 2b)
+    shadow: @import("cuda_shadow_pair.zig").Slot = .{},
     learn: ?api.Learner = null, // the family's Sliding Weights learner (--slide), called with the context current
     slide: ?*anyopaque = null, // that learner's adapter, freed by slide_free before the family
     slide_free: ?*const fn (Allocator, *anyopaque) void = null,
@@ -443,6 +444,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     const bench = if (@hasDecl(F, "benchmark")) F.benchmark(loaded.ctx) else api.Benchmark{ .ranks = 1 };
     h.witness = cuda_witness.bound(F, witness, loaded, &g.ctx, .{ @intCast(window), @intCast(streams), @intCast(segments) });
     const readouts: ?lanes.readout.Info = if (@hasField(@TypeOf(loaded), "readouts")) loaded.readouts else null;
+    h.shadow.prepareFamily(F, a, io, g, kernels, loaded, o, device, name, capability, window, segments, loaded.rows, snaps.requestStep(F), served.facts.exact_width, h.store);
     try h.serve(io, served.facts, loaded.rows, familyInfo(F, .{
         .benchmark_ranks = bench.ranks,
         .benchmark_group = bench.group,
@@ -582,4 +584,7 @@ test {
     _ = @import("inkling2_cuda_grammar_test.zig");
     _ = @import("cuda_slide_audit_test.zig"); // every model type learns or refuses --slide by name
     _ = @import("cuda_lifecycle_test.zig");
+}
+test "CUDA shadow pair: opt-in serve/close pairs distinct peers with exclusive backend access" {
+    try @import("cuda_shadow_pair_test.zig").run(Host, Host.serve, Host.close);
 }

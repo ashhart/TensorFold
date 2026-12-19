@@ -441,6 +441,7 @@ pub fn build(b: *std.Build) void {
     core_checks.verifyHostTests(b, b.graph.host, test_step);
     core_checks.fusedEpilogueHost(b, test_step);
     @import("zig/build/solospec_host.zig").tests(b, test_step);
+    core_checks.peerShadowPrefillHost(b, b.graph.host, test_step);
     @import("zig/build/vision_cache_host.zig").tests(b, test_step);
     @import("zig/build/kv_brain_host.zig").tests(b, test_step);
     const with_hip = b.option(bool, "hip", "Enable the opt-in HIP backend and its host/device targets") orelse false;

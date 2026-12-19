@@ -34,7 +34,17 @@ pub fn restore(h: anytype, job: anytype) error{Busy}!void {
 
 /// Restore before any queued work that reads weights, including scoring and folded-memory compilation.
 pub fn restoreWork(h: anytype) error{Busy}!void {
-    if (h.weight_release) |r| r.restore(r.ctx) catch |err| {
+    const r = h.weight_release orelse return;
+    const paired = h.handoff.shadow_peer != null;
+    if (paired) {
+        if (!@import("lane_remote.zig").beginPeerRestoreLocked(h)) {
+            h.wake.signal(h.io);
+            return error.Busy;
+        }
+    }
+    defer if (paired) @import("lane_remote.zig").endPeerRestoreLocked(h);
+    r.restore(r.ctx) catch |err| {
+        if (paired) h.wake.signal(h.io);
         @import("std").log.warn("lane host: weight restoration refused admission ({s})", .{@errorName(err)});
         return error.Busy;
     };
@@ -44,7 +54,9 @@ pub fn restoreWork(h: anytype) error{Busy}!void {
 pub fn idleRows(h: anytype, activity: anytype) bool {
     activity.end();
     idle(h);
-    return @import("lane_host_rows.zig").idle(h);
+    if (@import("lane_host_rows.zig").idle(h)) return true;
+    if (h.handoff.shadow_peer != null) @import("lane_remote.zig").markPeerIdleLocked(h);
+    return false;
 }
 
 /// Release only an entirely idle host; callers hold the host lock so submission cannot slip into this episode.
@@ -52,7 +64,7 @@ pub fn idle(h: anytype) void {
     const release = h.weight_release orelse return;
     if (h.closing.load(.acquire)) return;
     const work = h.queued.items.len != 0 or h.admitted.items.len != 0 or h.filling.items.len != 0 or h.cancels.items.len != 0 or h.core.activeCount() != 0;
-    const extra = h.scores.asks.items.len != 0 or h.mem_ops.asks.items.len != 0 or h.lesson_open or h.lessons.items.len != 0;
+    const extra = h.scores.asks.items.len != 0 or h.mem_ops.asks.items.len != 0 or h.lesson_open or h.lessons.items.len != 0 or h.handoff.peer_restore_waiting != 0;
     if (work or extra) return;
     release.idle(release.ctx);
 }

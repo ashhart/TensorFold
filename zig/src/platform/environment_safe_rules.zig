@@ -15,6 +15,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_QWEN35_HEAD_PAIR", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (pair Qwen 3.5 Metal attention heads during long contiguous prefill, default 0)" },
     .{ .name = "TENSORFOLD_GEMMA_CACHE_POOL", .scope = .metal, .kind = .path, .trim = " \t\r\n", .forms = "absolute directory of a shared Gemma conversation cache budget (unset or empty disables)" },
     .{ .name = "TF_CUDA_VMM_SLEEP_WAKE", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 is refused until a server endpoint drives GPU sleep/wake)" },
+    .{ .name = "TF_PEER_SHADOW_PREFILL", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 enables opt-in peer-GPU live post-think shadow-prefill pairing across compatible idle CUDA hosts)" },
     .{ .name = "TF_QWEN35_CUDA_TAIL", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (retain an existing Qwen CUDA prompt cut on a single device, default 0)" },
     .{ .name = "TF_QWEN35_CUDA_ANCHOR", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (one aligned suffix checkpoint for a raw Qwen CUDA prompt, default 0)" },
     .{ .name = "TF_QWEN35_CUDA_INLINE", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (take that checkpoint within one Qwen CUDA prompt pass, default 0)" },

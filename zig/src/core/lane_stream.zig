@@ -15,6 +15,10 @@ pub fn freeProposer(h: *LaneHost, job: *Job) void {
         @import("lane_hint.zig").close(h.gpa, job.stream.draft_hint);
         job.stream.draft_hint = null;
     }
+    if (job.shadow) |sh| {
+        job.shadow = null;
+        sh.finishAsync(false);
+    }
     if (job.custom) |c| h.proposers.?.free(h.proposers.?.ctx, c) else job.proposer.deinit();
     job.custom = null;
 }
@@ -175,6 +179,7 @@ pub fn open(h: *LaneHost, job: *Job) bool {
     if (!h.core.preempt.active_meta.stamped) h.core.preempt.active_meta = engine_meta;
     if (h.core.preempt.resume_validator == null) h.core.preempt.resume_validator = wiring.PartialResumeAdapter.validator();
     job.started = true;
+    if (h.handoff.shadow != null and !r.background and !r.promptOnly() and r.max_tokens > 0 and r.scope == 0 and r.images.len == 0 and r.audios.len == 0 and !r.untaught and !r.salted and r.cache_key.len == 0 and r.keep_s == 0 and r.prompt_logprobs == null and r.embedding == null and r.handoff == null and (h.cache == null or !h.cache.?.confidential_keep)) job.shadow = @import("lane_remote.zig").beginShadow(h, &job.stream);
     @import("lane_host_load.zig").began(h, job); // the fill shows here
     job.began = std.Io.Clock.awake.now(h.io).toNanoseconds();
     return true;

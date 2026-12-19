@@ -238,3 +238,23 @@ pub fn w4a8Nax(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const tests = b.addRunArtifact(b.addTest(.{ .root_module = root }));
     b.step("test-w4a8-nax", "Opt-in W4A8/W8A8 synthetic Metal reference check; not whole-model qualification").dependOn(&tests.step);
 }
+
+/// Host tests for idle peer-GPU live post-think shadow-prefill, async worker, and LaneHost handoff.
+pub fn peerShadowPrefillHost(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Build.Step) void {
+    const lanes_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/lanes/lanes.zig"),
+        .target = target,
+        .optimize = .Debug,
+        .link_libc = true,
+    });
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/peer_shadow_prefill_test.zig"),
+        .target = target,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "lanes", .module = lanes_mod }},
+    }), .filters = &.{"peer shadow prefill:"} }));
+    const step = b.step("test-peer-shadow-prefill-host", "Idle peer-GPU live post-think shadow-prefill runtime, async preemption, allocator safety, and LaneHost handoff");
+    step.dependOn(&run.step);
+    test_step.dependOn(step);
+}

@@ -130,4 +130,6 @@ pub const Open = struct {
     /// --hc-cascade: standalone HC-Cascade v4.0 adapter file/dir, "off"/"none", or null for auto-detection.
     hc_cascade: ?[]const u8 = null,
     hc_cascade_phase_gated: ?bool = null,
+    /// Opt-in peer-GPU live post-think shadow-prefill pairing across compatible idle hosts (default off).
+    peer_shadow_prefill: bool = false,
 };

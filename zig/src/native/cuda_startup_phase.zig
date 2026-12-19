@@ -51,6 +51,8 @@ pub fn serve(h: anytype, io: std.Io, facts: lanes.Model, rows: u32, info: api.In
     errdefer kv_pages.unwatch(&h.kv); // a host that never starts leaves the pool reporting to no one
     if (h.kv_count) |p| try h.host.countPool(p);
     errdefer h.host.uncountPool();
+    try @import("cuda_shadow_pair.zig").registerAndPair(h, io, info);
+    errdefer @import("cuda_shadow_pair.zig").unregisterAndClose(h);
     try h.host.start();
     note(h, .ready);
 }
