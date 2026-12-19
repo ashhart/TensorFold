@@ -302,7 +302,7 @@ pub fn run(gpu: check.Gpu) !void {
     var k = try cuda.tfq6.Kernels.load(gpu.d);
     defer k.unload();
     try k.reserveMoeBatch(rows * topk);
-    // A8 calls quantize X ahead (prep_x_a8_pf, a8_xq); tfq6-a8-staged holds that to the kernels' own X, byte for byte
+    // A8 calls quantize X ahead (prep_x_a8_pf, a8_xq); tfq6-a8-staged checks byte-for-byte parity
     try k.reserveMoeXq(rows * topk, @max(dims, inter));
     var s = try cuda.Stream.init(gpu.d, false);
     defer s.deinit();
