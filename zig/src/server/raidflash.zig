@@ -477,6 +477,21 @@ fn sisterPrompt(a: Allocator, i: u32, k: u32, section: []const u8) ![]const u8 {
     return std.fmt.allocPrint(a, "<<{d}/{d} {s}>>\nSolo esta tira. End with FIN{d}.", .{ i + 1, k, section, i });
 }
 
+/// Cierra la frase si la lane quedo cortada (stripe o digests): recorta al ultimo final de frase
+/// (. ! ? » o salto de linea). Asi el contenido no termina a media palabra.
+fn closeSentence(s: []const u8) []const u8 {
+    const t = std.mem.trimEnd(u8, s, " \t\r\n");
+    if (t.len == 0) return t;
+    const last = t[t.len - 1];
+    if (last == '.' or last == '!' or last == '?' or last == '»' or last == ')') return t;
+    var i = t.len;
+    while (i > 0) : (i -= 1) {
+        const c = t[i - 1];
+        if (c == '.' or c == '!' or c == '?' or c == '»' or c == '\n') return std.mem.trimEnd(u8, t[0..i], " \t\r\n");
+    }
+    return t;
+}
+
 fn stripFin(text: []const u8, i: u32) []const u8 {
     var body = std.mem.trim(u8, text, " \t\r\n");
     var buf: [16]u8 = undefined;
@@ -905,7 +920,7 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
         sisters = bag.items;
         var texts: std.ArrayList([]const u8) = .empty;
         try texts.ensureTotalCapacity(a, sisters.len);
-        for (sisters, 0..) |s, i| texts.appendAssumeCapacity(stripMarkers(a, stripFin(s.content, @intCast(i))));
+        for (sisters, 0..) |s, i| texts.appendAssumeCapacity(closeSentence(stripMarkers(a, stripFin(s.content, @intCast(i)))));
         merged = try std.mem.join(a, "\n\n", texts.items);
         if (needsJudge(decision.why)) {
             const jp = try judgePrompt(a, decision.why, live, sisters);
@@ -1105,4 +1120,12 @@ test "RAIDFLASH capGrant: el switcher no concede mas asientos que los pedidos (m
     try std.testing.expectEqual(@as(u32, 8), capGrant(8, 0));   // sin tope explicito -> lo que reparte splitLanes
     try std.testing.expectEqual(@as(u32, 1), capGrant(1, 2));   // ya repartido < want -> no agranda
     try std.testing.expectEqual(@as(u32, 4), capGrant(occupancy.splitLanes(1, 8, 8)[0], 4));
+}
+
+test "RAIDFLASH closeSentence: cierra la frase cuando la lane queda cortada" {
+    try std.testing.expectEqualStrings("Hola mundo.", closeSentence("Hola mundo."));
+    try std.testing.expectEqualStrings("Fin", closeSentence("Fin"));
+    try std.testing.expectEqualStrings("Esto es una frase.", closeSentence("Esto es una frase. Otra a medias por cor"));
+    try std.testing.expectEqualStrings("linea uno", closeSentence("linea uno\nlinea dos"));
+    try std.testing.expectEqualStrings("cita »", closeSentence("cita » resto cortado"));
 }
