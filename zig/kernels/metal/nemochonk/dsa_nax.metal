@@ -349,7 +349,8 @@ constant constexpr float IDX_W_SCALE = 0.04419417382415922f;
   auto k0s = tk.slice(0, 0);
   auto acc = op.template get_destination_cooperative_tensor<
       metal::remove_addrspace_t<decltype(q0s)>, metal::remove_addrspace_t<decltype(k0s)>, float>();
-  auto dh = acc;
+  auto dh = op.template get_destination_cooperative_tensor<
+      metal::remove_addrspace_t<decltype(q0s)>, metal::remove_addrspace_t<decltype(k0s)>, float>();
   #pragma clang loop unroll(full)
   for (ushort i = 0; i < acc.get_capacity(); ++i) acc[i] = 0.0f;
 
