@@ -22,6 +22,7 @@ const full_served = [_]c.Shape{
     .{ .rows = 17, .n = 128, .k = 256 },
     .{ .rows = 33, .n = 128, .k = 256 },
     .{ .rows = 65, .n = 128, .k = 384 },
+    .{ .rows = 121, .n = 128, .k = 256 },
 };
 
 const seq_pf_served = [_]c.Shape{
