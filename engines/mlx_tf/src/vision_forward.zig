@@ -46,6 +46,10 @@ pub const Methods = struct {
 
     pub fn encodePatches(self: *VisionEncoder, a: std.mem.Allocator, patches_bf16: []const u16, grid_h: u32, grid_w: u32) !EncodedImage {
         try checkPatchGeometry(self.c, self.patch_k, patches_bf16.len, grid_h, grid_w);
+        if (!self.ctx.canReset()) return error.ModelBusy;
+        if (!owner_mod.releaseRetainedWorkSlots(self.ctx, &self.retained_work)) return error.ModelBusy;
+        defer _ = owner_mod.releaseRetainedWorkSlots(self.ctx, &self.retained_work);
+
         const c = self.c;
         const n_patches: usize = @as(usize, grid_h) * grid_w;
         const vh = c.hidden_size;
@@ -58,48 +62,37 @@ pub const Methods = struct {
         else
             c.mm_tokens_per_image;
 
-        // Allocate temporary Metal work buffers for this image (removed from residency on exit)
-        const patch_buf = try self.ctx.allocBuffer(patches_bf16.len * 2);
-        defer self.ctx.freeBuffer(patch_buf);
+        // Retain temporary work buffers across unproven waits so GPU timeout never frees in-flight memory.
+        const patch_buf = try allocWorkSlot(self.ctx, &self.retained_work[0], patches_bf16.len * 2);
         @memcpy(patch_buf.slice(u16, patches_bf16.len), patches_bf16);
 
-        const x_buf = try self.ctx.allocBuffer(n_patches * vh * 2);
-        defer self.ctx.freeBuffer(x_buf);
-        const norm_buf = try self.ctx.allocBuffer(n_patches * vh * 2);
-        defer self.ctx.freeBuffer(norm_buf);
-        const qkv_buf = try self.ctx.allocBuffer(n_patches * 3 * vh * 2);
-        defer self.ctx.freeBuffer(qkv_buf);
-        const attn_buf = try self.ctx.allocBuffer(n_patches * vh * 2);
-        defer self.ctx.freeBuffer(attn_buf);
-        const mlp_buf = try self.ctx.allocBuffer(n_patches * vi * 2);
-        defer self.ctx.freeBuffer(mlp_buf);
-        const out_buf = try self.ctx.allocBuffer(out_tokens * out_h * 2);
-        defer self.ctx.freeBuffer(out_buf);
-
-        // Optional Qwen3.5-VL interpolated pos_embed + 2D Vision RoPE tables + merger scratch
-        var pos_buf: ?Buffer = null;
-        var cos_buf: ?Buffer = null;
-        var sin_buf: ?Buffer = null;
-        var merge_buf: ?Buffer = null;
-        defer {
-            if (pos_buf) |b| self.ctx.freeBuffer(b);
-            if (cos_buf) |b| self.ctx.freeBuffer(b);
-            if (sin_buf) |b| self.ctx.freeBuffer(b);
-            if (merge_buf) |b| self.ctx.freeBuffer(b);
-        }
+        const x_buf = try allocWorkSlot(self.ctx, &self.retained_work[1], n_patches * vh * 2);
+        const norm_buf = try allocWorkSlot(self.ctx, &self.retained_work[2], n_patches * vh * 2);
+        const qkv_buf = try allocWorkSlot(self.ctx, &self.retained_work[3], n_patches * 3 * vh * 2);
+        const attn_buf = try allocWorkSlot(self.ctx, &self.retained_work[4], n_patches * vh * 2);
+        const mlp_buf = try allocWorkSlot(self.ctx, &self.retained_work[5], n_patches * vi * 2);
+        const out_buf = try allocWorkSlot(self.ctx, &self.retained_work[6], out_tokens * out_h * 2);
 
         if (c.kind == .qwen35_vl) {
-            const pb = try self.ctx.allocBuffer(n_patches * vh * 2);
-            pos_buf = pb;
+            const pb = try allocWorkSlot(self.ctx, &self.retained_work[7], n_patches * vh * 2);
             try self.computeQwenPosEmbed(pb.slice(u16, n_patches * vh), grid_h, grid_w);
 
             const half_d = hd / 2;
-            try allocRopePair(self.ctx, n_patches * half_d * 4, &cos_buf, &sin_buf);
-            try self.computeQwenRopeTables(cos_buf.?.slice(f32, n_patches * half_d), sin_buf.?.slice(f32, n_patches * half_d), grid_h, grid_w);
+            try allocRopePair(self.ctx, n_patches * half_d * 4, &self.retained_work[8], &self.retained_work[9]);
+            try self.computeQwenRopeTables(
+                self.retained_work[8].?.slice(f32, n_patches * half_d),
+                self.retained_work[9].?.slice(f32, n_patches * half_d),
+                grid_h,
+                grid_w,
+            );
 
             const merged_dim = vh * c.spatial_merge_size * c.spatial_merge_size;
-            merge_buf = try self.ctx.allocBuffer(out_tokens * merged_dim * 2);
+            _ = try allocWorkSlot(self.ctx, &self.retained_work[10], out_tokens * merged_dim * 2);
         }
+        const pos_buf = self.retained_work[7];
+        const cos_buf = self.retained_work[8];
+        const sin_buf = self.retained_work[9];
+        const merge_buf = self.retained_work[10];
 
         // Make temporary buffers visible to Metal 4 ResidencySet before encoding
         self.ctx.commitResidency();
@@ -293,9 +286,18 @@ pub fn checkPatchGeometry(c: VisionConfig, patch_k: usize, patch_elems: usize, g
         },
         .gemma3_siglip => {
             if (c.patch_size == 0 or grid_h != c.image_size / c.patch_size or grid_w != grid_h) return bad;
+            if (c.mm_tokens_per_image == 0) return bad;
+            const out_grid = std.math.sqrt(c.mm_tokens_per_image);
+            if (out_grid == 0 or out_grid * out_grid != c.mm_tokens_per_image or grid_h % out_grid != 0) return bad;
         },
         .none => return bad,
     }
+}
+
+pub fn allocWorkSlot(ctx: anytype, slot: *?Buffer, bytes: usize) !Buffer {
+    const b = try ctx.allocBuffer(bytes);
+    slot.* = b;
+    return b;
 }
 
 fn allocRopePair(ctx: anytype, bytes: usize, cos_buf: *?Buffer, sin_buf: *?Buffer) !void {
