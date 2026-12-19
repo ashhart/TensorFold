@@ -25,7 +25,7 @@ __device__ __forceinline__ void tfq6m_fma4_asc(float4 w, float4 vx, float& acc) 
     acc = fmaf(w.w, vx.w, acc);
 }
 
-// GROUP_LOADS: low rates load a block's eight steps before decoding. nbc: prefetch TFQ6M_AHEAD blocks on. Same sums.
+// GROUP_LOADS: low rates load 8 steps before decoding; nbc prefetches TFQ6M_AHEAD blocks ahead. Same sums.
 template <uint32_t M_FIXED, bool HIGH_RATE, uint32_t TC8_UNROLL = 4u, bool GROUP_LOADS = false>
 __device__ __forceinline__ void tfq6m_small_chunk_step(
     const uint32_t* __restrict__ row_w, const uint16_t* __restrict__ row_sc,
