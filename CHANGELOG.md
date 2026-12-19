@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- xpu(inkling2): zero unread tile value rows in ink2_attn and ink2_attn_pf (#10529, carries #10354, thanks @Mirrdhyn)
+
 - hip(flashnext): add compute-kernel mapped-host probe and kv=host sparse KV placement (#10522, fixes #7974)
 
 - qwen4(mtp): keep unpriced host-sync MTP in lone rounds when --mtp-drafts sets an explicit depth (#10490)
