@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(cuda): losslessly compact raw QSA key history to bounded tail (#9973, refs #6567)
+
 - Qwen4 Metal: replace `metal::sign(g1) * root` with explicit sign comparisons in the PLE gate adapter and add a replay check (#10518, carries #8408, thanks @Haki0x)
 
 - Mistral 5 Flash-422B (Metal 4): add bit-exact dynamic geometry, logit-space routing, non-shortcut Tree-MTP with Bayesian prefix selection, double-buffered NAX MXFP4 experts, and on-the-fly LBF11 prefill unpack (#10486)
