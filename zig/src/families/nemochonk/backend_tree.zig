@@ -591,18 +591,3 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
     rec.start = m.state.streams[slot].pos;
     rec.tree_verified = true;
 }
-
-/// O(0) Speculative Tree Commit: copies winning GDP leaf state + winning DSA path KV/ix!
-pub fn keepTree(m: *Metal, slot: u32, path: []const u32) !void {
-    const rec = &m.slots[slot];
-    if (path.len == 0 or path.len > rec.verified) return error.NemochonkWindow;
-    try m.flushPendingCommit();
-    const n_accept: u32 = @intCast(path.len);
-    const accepted_node: i32 = @intCast(path[path.len - 1]);
-    @memcpy(m.scratch.tree_accept_ids.slice(u32, n_accept), path);
-    m.pending_commit = .{ .slot = slot, .prefix_len = rec.start, .accepted_node = accepted_node, .n_accept = n_accept };
-    m.state.streams[slot].pos = rec.start + n_accept;
-    m.state.streams[slot].kept = 0;
-    rec.verified = 0;
-    rec.tree_verified = false;
-}
