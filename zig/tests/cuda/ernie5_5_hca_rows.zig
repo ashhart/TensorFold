@@ -166,27 +166,18 @@ const Bench = struct {
         try fw.addRanks(x.k, x.rig.s, x.cfg, x.full, x.baseline, x.n);
     }
 
-    /// Keep both o ranges live; q, the attention partials and each projection's scratch can be reused.
     fn candidate(x: *Bench, rank: usize, fault: Fault, probe: ?*Probe) !void {
-        const p = x.plans[rank];
-        var b = x.b;
-        b.qrn += p.qrn;
-        if (fault != .stale_position) {
-            b.pos += p.pos;
-            b.tok += p.tok;
-            b.cnt += p.cnt;
+        var p = x.plans[rank];
+        switch (fault) {
+            .none => {},
+            .stale_position => {
+                p.pos = 0;
+                p.tok = 0;
+                p.cnt = 0;
+            },
+            .overwrite_o => p.o[1] = 0,
         }
-        var pair = [_]fw.HcaRankBufs{ x.scratch, x.scratch };
-        for (&pair, 0..) |*work, i| {
-            if (fault != .overwrite_o) work.o += p.o[i];
-            try fw.hcaRankFront(x.k, x.sk, x.rig.s, x.cfg, x.w, b, work.*, x.half, i, p.count, x.list);
-        }
-        if (probe) |clock| try clock.front_end.record(x.rig.s);
-        for (pair, 0..) |work, i| {
-            try fw.hcaRankBack(x.k, x.sk, x.rig.s, x.cfg, x.w, b, work, x.half, null, i, p.count);
-        }
-        if (probe) |clock| try clock.back_end.record(x.rig.s);
-        try fw.addRanks(x.k, x.rig.s, x.cfg, x.half, x.joined + p.x, p.count);
+        try fam.hca_local.finish(x.k, x.sk, x.rig.s, x.cfg, x.w, x.b, x.scratch, x.half, x.joined, x.list, p, probe);
     }
 
     fn compare(x: *Bench, label: []const u8, actual: u64, want: u64, len: usize) !void {
@@ -235,7 +226,7 @@ const Bench = struct {
         }
     }
 
-    const Probe = struct { front_end: cuda.Event, back_end: cuda.Event };
+    const Probe = fam.hca_local.Probe;
 
     /// Separate event-instrumented replay after a miss. The markers never enter the acceptance samples.
     fn diagnose(x: *Bench, position: usize, rank: usize, local: bool) !void {
@@ -364,7 +355,10 @@ fn runShape(gpu: check.Gpu, s: cuda.Stream, kernels: fw.Kernels, cfg: *const fam
         .scratch = try rankScratch(&rig, n),
         .half = try slots(&rig, n / 2),
         .joined = try rig.output(n * hidden * 2),
-        .plans = .{ try rows.plan(n, width, 0), try rows.plan(n, width, 1) },
+        .plans = .{
+            (try fam.hca_local.choose(cfg, n, width, .prompt, true, 0)) orelse return error.InvalidShape,
+            (try fam.hca_local.choose(cfg, n, width, .prompt, true, 1)) orelse return error.InvalidShape,
+        },
     };
     for (bench.plans, 0..) |p, rank| {
         try p.validate(n, width, rank);

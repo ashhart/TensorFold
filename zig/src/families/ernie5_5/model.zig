@@ -5,6 +5,7 @@ const core = @import("core");
 const Config = @import("config.zig").Config;
 const forward = @import("forward.zig");
 const weights = @import("weights.zig");
+const hca_local = @import("hca_local.zig");
 const state = @import("state.zig");
 const plan = @import("plan.zig");
 const hca_cuda = @import("cuda_hca.zig");
@@ -348,7 +349,7 @@ pub const Model = struct {
         var at: usize = 0;
         while (at < ids.len) {
             const n = @min(m.rows, ids.len - at);
-            try m.chunk(st, ids[at..][0..n], @intFromBool(n == ids.len - at), false);
+            try m.chunk(st, ids[at..][0..n], @intFromBool(n == ids.len - at), .prompt);
             at += n;
         }
     }
@@ -362,7 +363,7 @@ pub const Model = struct {
         if (ids.len == 0) return error.NoRows;
         if (ids.len > m.heads()) return error.WindowRows;
         if (st.len + ids.len > st.cap) return error.StoreFull;
-        try m.chunk(st, ids, ids.len, half);
+        try m.chunk(st, ids, ids.len, if (half) .greedy else .verify);
     }
 
     /// The stream back to its first `len` positions: the next feed writes every row past them again.
@@ -372,7 +373,7 @@ pub const Model = struct {
     }
 
     /// A call's rows; the last `logit_rows` of them folded, normed, through the head (or its halves) and MultiMax.
-    fn chunk(m: *Model, st: *Stream, ids: []const u32, logit_rows: usize, half: bool) !void {
+    fn chunk(m: *Model, st: *Stream, ids: []const u32, logit_rows: usize, call: hca_local.Call) !void {
         const c = &m.w.config;
         const k = m.kernels();
         const s = m.s;
@@ -389,6 +390,7 @@ pub const Model = struct {
         // the HCA lists (one for every HCA layer) on the stream, after the last call's kernels read theirs
         try m.checkPeer();
         const width = m.store.width();
+        const local = try hca_local.choose(c, n, width, call, m.split, if (m.peer) |peer| peer.rank else null);
         try m.k.index.hcaLists(s, m.store, p0, n, m.hb.tok, m.hb.cnt);
         const nch = (width + hca_cuda.hca.chunk - 1) / hca_cuda.hca.chunk;
         var cur: usize = 0;
@@ -408,8 +410,14 @@ pub const Model = struct {
                     const l: forward.Lists = .{ .w = width, .nch = nch };
                     if (!m.split) {
                         try forward.hcaAttention(k, s, c, &wl.attention.hca, m.store, b, m.h, m.x, p0, n, l);
-                    } else {
+                    } else split_hca: {
                         try forward.hcaShared(k, s, c, &wl.attention.hca, m.store, b, m.h, p0, n);
+                        if (local) |p| {
+                            const peer = m.peer.?;
+                            try hca_local.finish(k, m.sk, s, c, &wl.attention.hca, b, m.hr[peer.rank], m.sb, m.x, l, p, null);
+                            try hca_local.gather(peer.comm, s.handle, m.x, p);
+                            break :split_hca;
+                        }
                         const zc = n * @as(usize, c.hca.head_dim) * hca_cuda.hca.vha_rank;
                         for (m.hr, 0..) |r, i| if (m.mine(i)) try forward.hcaRankFront(k, m.sk, s, c, &wl.attention.hca, b, r, m.sb, i, n, l);
                         try m.gather(m.sb.zparts, zc);
@@ -487,7 +495,7 @@ pub const Model = struct {
         const eps: f32 = @floatCast(c.eps);
         try m.k.mhc.head(s, m.res[cur] + (n - logit_rows) * wide * 2, m.w.fold_fnw, m.fold_scale, m.w.fold_base, m.row, .{ .rows = logit_rows }, eps, @floatCast(c.hc.eps));
         try m.k.norms.rms(s, m.row, .bf16, m.w.norm, m.rown, .bf16, logit_rows, hidden, eps);
-        if (half) return halves.run(m, logit_rows);
+        if (call == .greedy) return halves.run(m, logit_rows);
         try m.k.lane.matmulOut(s, m.rown, hidden, logit_rows, m.w.head, m.logits, .f32, m.part);
         try m.k.head.apply(s, m.logits, logit_rows * c.vocab, head_cuda.multimax.Coeffs.fromBf16(m.w.ranges, m.w.ts));
     }
