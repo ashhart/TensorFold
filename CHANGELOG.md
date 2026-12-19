@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41 draft: measured round timing and exponential backoff for TF_DSV41_DRAFT_AUTOSKIP (Carries #10690) (#10716)
+
 - Sanitize apostrophes in compile-time zig test --test-filter args so Windows response files do not break when native CUDA test graphs exceed 32 KiB (#10711)
 
 - Synthesize Tekken v15 tokenizer.json for xgrammar and add Mistral v15 tool grammar (Carries #10680) (#10710)
