@@ -1,8 +1,9 @@
-//! C-ABI shared library entry points for the Metal EXL3 quantizer (`libtf_exl3_quant.dylib`).
+//! C-ABI shared library entry points for the Metal/CUDA EXL3 quantizer (`libtf_exl3_quant.{dylib,so}`).
 const std = @import("std");
+const builtin = @import("builtin");
 const params = @import("params.zig");
 const pack = @import("pack.zig");
-const metal_engine = @import("metal_engine.zig");
+const gpu_engine = if (builtin.os.tag == .macos) @import("metal_engine.zig") else @import("cuda_engine.zig");
 
 const gpa = std.heap.c_allocator;
 
@@ -46,9 +47,9 @@ comptime {
     if (@sizeOf(TfExl3Result) != 104) @compileError("TfExl3Result ABI size mismatch");
 }
 
-/// Opaque C-ABI context holding the Metal quantizer pipelines, device, and last error text.
+/// Opaque C-ABI context holding the GPU quantizer pipelines, device, and last error text.
 pub const TfExl3Ctx = struct {
-    quantizer: metal_engine.Quantizer,
+    quantizer: gpu_engine.Quantizer,
     default_workspace_mib: u32,
     err_buf: [512]u8 = @splat(0),
 
@@ -133,7 +134,7 @@ fn transposeNkToKn(src_nk: []const f32, dst_kn: []f32, k: usize, n: usize) void 
     for (threads[0..spawned]) |t| t.join();
 }
 
-/// Creates a Metal EXL3 quantizer context; pass 0 for default 512 MiB workspace budget.
+/// Creates a Metal/CUDA EXL3 quantizer context; pass 0 for default workspace budget.
 pub export fn tf_exl3_ctx_create(workspace_mib: u32) callconv(.c) ?*TfExl3Ctx {
     global_err_buf[0] = 0;
     const default_mib: u32 = if (workspace_mib == 0) 512 else workspace_mib;
@@ -142,9 +143,9 @@ pub export fn tf_exl3_ctx_create(workspace_mib: u32) callconv(.c) ?*TfExl3Ctx {
         return null;
     };
     ctx.* = .{
-        .quantizer = metal_engine.Quantizer.init(gpa, default_mib) catch |err| {
+        .quantizer = gpu_engine.Quantizer.init(gpa, workspace_mib) catch |err| {
             gpa.destroy(ctx);
-            setGlobalError("Metal quantizer init failed: {s}", .{@errorName(err)});
+            setGlobalError("GPU quantizer init failed: {s}", .{@errorName(err)});
             return null;
         },
         .default_workspace_mib = default_mib,
@@ -453,6 +454,57 @@ pub export fn tf_exl3_dequantize_f32(
         return -3;
     };
     transposeNkToKn(tmp_kn, out_ptr[0..elems], n_pad, k_pad);
+    return 0;
+}
+
+/// Computes H[k, k] = alpha * (X[m, k]^T @ X[m, k]) + beta * H[k, k] via CUDA cuBLAS Tensor Core TF32/FP32.
+pub export fn tf_exl3_hessian_outer_f32(
+    ctx_opt: ?*TfExl3Ctx,
+    x_ptr_opt: ?[*]const f32,
+    m_u64: u64,
+    k_u64: u64,
+    h_io_opt: ?[*]f32,
+    alpha: f32,
+    beta: f32,
+    use_tf32: u8,
+) callconv(.c) i32 {
+    const ctx = ctx_opt orelse {
+        setGlobalError("ctx is null", .{});
+        return -1;
+    };
+    ctx.clearError();
+    if (comptime !@hasDecl(gpu_engine.Quantizer, "hessianOuterF32")) {
+        ctx.setError("hessianOuterF32 requires CUDA backend", .{});
+        return -5;
+    }
+    const x_ptr = x_ptr_opt orelse {
+        ctx.setError("x_ptr is null", .{});
+        return -1;
+    };
+    const h_ptr = h_io_opt orelse {
+        ctx.setError("h_io is null", .{});
+        return -1;
+    };
+    const m = std.math.cast(usize, m_u64) orelse {
+        ctx.setError("m overflows usize", .{});
+        return -3;
+    };
+    const k = std.math.cast(usize, k_u64) orelse {
+        ctx.setError("k overflows usize", .{});
+        return -3;
+    };
+    const x_len = std.math.mul(usize, m, k) catch {
+        ctx.setError("x size overflow", .{});
+        return -3;
+    };
+    const h_len = std.math.mul(usize, k, k) catch {
+        ctx.setError("h size overflow", .{});
+        return -3;
+    };
+    ctx.quantizer.hessianOuterF32(x_ptr[0..x_len], m, k, h_ptr[0..h_len], alpha, beta, use_tf32 != 0) catch |err| {
+        ctx.setError("hessianOuterF32 failed: {s}", .{@errorName(err)});
+        return -5;
+    };
     return 0;
 }
 

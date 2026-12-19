@@ -314,6 +314,12 @@ def _configure_library(lib: ctypes.CDLL) -> ctypes.CDLL:
             ctypes.c_uint16, ctypes.c_uint8, ctypes.c_uint8, ctypes.POINTER(ctypes.c_float),
         ]
         lib.tf_exl3_dequantize_f32.restype = ctypes.c_int32
+    if hasattr(lib, "tf_exl3_hessian_outer_f32"):
+        lib.tf_exl3_hessian_outer_f32.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_float), ctypes.c_uint64, ctypes.c_uint64,
+            ctypes.POINTER(ctypes.c_float), ctypes.c_float, ctypes.c_float, ctypes.c_uint8,
+        ]
+        lib.tf_exl3_hessian_outer_f32.restype = ctypes.c_int32
     lib.tf_exl3_last_error.argtypes = [ctypes.c_void_p]
     lib.tf_exl3_last_error.restype = ctypes.c_char_p
     return lib
@@ -338,21 +344,14 @@ def _to_raw_bytes(obj: Any, dtype_np: Any, raw_f16: bool = False) -> bytes:
         return obj.tobytes()
     mod = type(obj).__module__
     if mod.startswith("torch"):
-        t = obj.detach().to(device="cpu").contiguous()
-        arr = t.numpy()
-        if raw_f16:
-            if arr.dtype == _np.uint16:
-                return arr.tobytes()
-            return _np.ascontiguousarray(arr, dtype=_np.float16).tobytes()
-        return _np.ascontiguousarray(arr, dtype=dtype_np).tobytes()
-    if _np is not None:
+        arr = obj.detach().to(device="cpu").contiguous().numpy()
+    elif _np is not None:
         arr = _np.asarray(obj)
-        if raw_f16:
-            if arr.dtype == _np.uint16:
-                return _np.ascontiguousarray(arr).tobytes()
-            return _np.ascontiguousarray(arr, dtype=_np.float16).tobytes()
-        return _np.ascontiguousarray(arr, dtype=dtype_np).tobytes()
-    raise TypeError(f"Unsupported EXL3 buffer type: {type(obj).__name__}")
+    else:
+        raise TypeError(f"Unsupported EXL3 buffer type: {type(obj).__name__}")
+    if raw_f16:
+        return (_np.ascontiguousarray(arr) if arr.dtype == _np.uint16 else _np.ascontiguousarray(arr, dtype=_np.float16)).tobytes()
+    return _np.ascontiguousarray(arr, dtype=dtype_np).tobytes()
 
 
 def dequantize_exl3(
@@ -385,16 +384,11 @@ def dequantize_exl3(
         addr, _ = out_arr.buffer_info()
         out_ptr = ctypes.cast(addr, ctypes.POINTER(ctypes.c_float))
     rc = lib.tf_exl3_dequantize_f32(
-        ctypes.cast(ctypes.c_char_p(t_bytes), ctypes.POINTER(ctypes.c_int16)),
-        ctypes.c_uint64(t_len),
+        ctypes.cast(ctypes.c_char_p(t_bytes), ctypes.POINTER(ctypes.c_int16)), ctypes.c_uint64(t_len),
         ctypes.cast(ctypes.c_char_p(u_bytes), ctypes.POINTER(ctypes.c_uint16)),
         ctypes.cast(ctypes.c_char_p(v_bytes), ctypes.POINTER(ctypes.c_uint16)),
-        ctypes.c_uint64(k_pad),
-        ctypes.c_uint64(n_pad),
-        ctypes.c_uint16(halves),
-        ctypes.c_uint8(CODEBOOKS[cb]),
-        ctypes.c_uint8(1 if transpose_nk else 0),
-        out_ptr,
+        ctypes.c_uint64(k_pad), ctypes.c_uint64(n_pad), ctypes.c_uint16(halves),
+        ctypes.c_uint8(CODEBOOKS[cb]), ctypes.c_uint8(1 if transpose_nk else 0), out_ptr,
     )
     if rc != 0:
         raw = lib.tf_exl3_last_error(ctypes.c_void_p(0))
@@ -437,6 +431,23 @@ class Exl3MetalQuantizer:
 
     def __del__(self) -> None:
         self.close()
+
+    def hessian_outer_f32(
+        self, activations: Any, h_out: Any = None, alpha: float = 1.0, beta: float = 0.0, use_tf32: bool = True
+    ) -> Any:
+        """Compute H[K, K] = alpha * (X^T X) + beta * H via CUDA cuBLAS TF32/FP32 Tensor Cores."""
+        if not self._ctx or not hasattr(self._lib, "tf_exl3_hessian_outer_f32"):
+            raise RuntimeError("tf_exl3_hessian_outer_f32 requires a CUDA libtf_exl3_quant build")
+        x_ptr, (m, k), _x_keep = _extract_array_2d(activations, "f", None)
+        arr = _np.zeros((k, k), dtype=_np.float32) if h_out is None else _np.ascontiguousarray(h_out, dtype=_np.float32)
+        rc = self._lib.tf_exl3_hessian_outer_f32(
+            ctypes.c_void_p(self._ctx), x_ptr, ctypes.c_uint64(m), ctypes.c_uint64(k),
+            arr.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            ctypes.c_float(alpha), ctypes.c_float(beta), ctypes.c_uint8(1 if use_tf32 else 0),
+        )
+        if rc != 0:
+            raise RuntimeError(f"tf_exl3_hessian_outer_f32 failed (code {rc}): {self._last_error(self._ctx)}")
+        return arr
 
     def quantize_layer(
         self,
