@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(metal): move ANE prompt-share GPU helpers to metal_gpu_share.zig with unchanged behavior (#10607, carries #9050, thanks @ThinkOffApp)
+
 - metal(lbf11): add shared bit-exact lossless LBF11 BF16 packing and GEMV library (#10611)
 
 - core: harden picture, tokenizer, and template parsers against panics and DoS (#10602)
