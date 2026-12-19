@@ -217,7 +217,8 @@ const ForceHub = struct {
         var tmp = std.heap.ArenaAllocator.init(self.gpa);
         defer tmp.deinit();
         const ta = tmp.allocator();
-        const body = utf8Floor(text, 160);
+        const body = utf8Floor(stripMarkers(ta, text), 160);
+        if (body.len == 0) return;
         const note = std.fmt.allocPrint(ta, "\n<<{d}/{d} {s}>>\n", .{ lane_idx + 1, self.n, body }) catch return;
         const ids = self.encode(self.encode_ctx, ta, note) orelse return;
         const cap = @min(ids.len, max_inject);
@@ -239,7 +240,8 @@ const ForceHub = struct {
         var tmp = std.heap.ArenaAllocator.init(self.gpa);
         defer tmp.deinit();
         const ta = tmp.allocator();
-        const body = utf8Floor(text, 160);
+        const body = utf8Floor(stripMarkers(ta, text), 160);
+        if (body.len == 0) return;
         const note = std.fmt.allocPrint(ta, "\n<<{d}/{d} {s}>>\n", .{ lane_idx + 1, self.n, body }) catch return;
         const ids = self.encode(self.encode_ctx, ta, note) orelse return;
         const cap = @min(ids.len, max_inject);
@@ -474,6 +476,26 @@ fn stripFin(text: []const u8, i: u32) []const u8 {
     const mark = std.fmt.bufPrint(&buf, "FIN{d}", .{i}) catch return body;
     if (std.mem.endsWith(u8, body, mark)) body = std.mem.trimEnd(u8, body[0 .. body.len - mark.len], " \t\r\n");
     return body;
+}
+
+/// Quita los bloques `<<...>>` (marcadores de tira o de digest ya consumidos) para que un
+/// digest no re-emita los marcadores que trae el texto de la lane (anti-eco del turn-share).
+fn stripMarkers(a: Allocator, s: []const u8) []const u8 {
+    if (std.mem.indexOf(u8, s, "<<") == null) return s;
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < s.len) {
+        if (i + 1 < s.len and s[i] == '<' and s[i + 1] == '<') {
+            if (std.mem.indexOfPos(u8, s, i + 2, ">>")) |c| {
+                i = c + 2;
+                continue;
+            }
+            break; // marcador sin cierre: se corta el resto
+        }
+        out.append(a, s[i]) catch return s;
+        i += 1;
+    }
+    return out.items;
 }
 
 fn utf8Floor(s: []const u8, cap: usize) []const u8 {
@@ -1056,4 +1078,14 @@ test "RAIDFLASH isInjectRoute: complete no, inject si" {
     try std.testing.expect(isInjectRoute("/raidflash/inject"));
     try std.testing.expect(!isInjectRoute("/v1/raidflash/complete"));
     try std.testing.expect(!isInjectRoute("/v1/chat/completions"));
+}
+
+test "RAIDFLASH stripMarkers: quita bloques <<...>> y corta sin cierre (anti-eco)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("hola mundo", stripMarkers(a, "hola mundo"));
+    try std.testing.expectEqualStrings("antes  despues", stripMarkers(a, "antes <<1/4 Sol>> despues"));
+    try std.testing.expectEqualStrings("", stripMarkers(a, "<<2/4 todo el texto>>"));
+    try std.testing.expectEqualStrings("dos ", stripMarkers(a, "dos <<3/4 sin cierre"));
 }
