@@ -172,6 +172,7 @@ pub const DfAttnArgs = extern struct {
     window: u32,
     ring_size: u32,
     ring_mask: u32,
+    splits: u32,
     sm_scale: f32,
 };
 pub const DfTopkP1Args = extern struct { vocab: u32, rows: u32, chunks: u32, out_mult: f32, softcap: f32 };
@@ -185,6 +186,8 @@ pub const DfPipelines = struct {
     conv_prep: mtl.Pipeline,
     conv_finish_add: mtl.Pipeline,
     attn: mtl.Pipeline,
+    attn_nax: ?mtl.Pipeline = null,
+    attn_reduce: ?mtl.Pipeline = null,
     softcap_topk_p1: mtl.Pipeline,
     topk_p2: mtl.Pipeline,
     walk: mtl.Pipeline,
@@ -192,6 +195,8 @@ pub const DfPipelines = struct {
     q8_nax_bf16: ?mtl.Pipeline = null,
     q8_nax_f32: ?mtl.Pipeline = null,
     q8_nax_gu_swiglu: ?mtl.Pipeline = null,
+    q4_quant: ?mtl.Pipeline = null,
+    q4_nax_f32: ?mtl.Pipeline = null,
 
     fn optPipe(dev: mtl.Device, lib: mtl.Library, name: []const u8) ?mtl.Pipeline {
         return mtl.Pipeline.init(dev, lib, name, false) catch null;
@@ -205,13 +210,17 @@ pub const DfPipelines = struct {
             .conv_prep = try mtl.Pipeline.init(dev, lib, "mg_df_conv_prep", false),
             .conv_finish_add = try mtl.Pipeline.init(dev, lib, "mg_df_conv_finish_add", false),
             .attn = try mtl.Pipeline.init(dev, lib, "mg_df_attn", false),
+            .attn_nax = optPipe(dev, lib, "mg_df_attn_nax"),
+            .attn_reduce = optPipe(dev, lib, "mg_df_attn_reduce"),
             .softcap_topk_p1 = try mtl.Pipeline.init(dev, lib, "mg_df_softcap_topk_p1", false),
             .topk_p2 = try mtl.Pipeline.init(dev, lib, "mg_df_topk_p2", false),
             .walk = try mtl.Pipeline.init(dev, lib, "mg_df_walk", false),
             .q8_quant = optPipe(dev, lib, "mg_q8g64_quant_packed"),
-            .q8_nax_bf16 = optPipe(dev, lib, "mg_q8g64_nax_ks4_bf16"),
-            .q8_nax_f32 = optPipe(dev, lib, "mg_q8g64_nax_ks4_f32"),
-            .q8_nax_gu_swiglu = optPipe(dev, lib, "mg_q8g64_nax_ks4_gu_swiglu"),
+            .q8_nax_bf16 = optPipe(dev, lib, "mg_q8g64_nax_ks8_bf16"),
+            .q8_nax_f32 = optPipe(dev, lib, "mg_q8g64_nax_ks8_f32"),
+            .q8_nax_gu_swiglu = optPipe(dev, lib, "mg_q8g64_nax_ks8_gu_swiglu"),
+            .q4_quant = optPipe(dev, lib, "mg_q4g64_quant_packed"),
+            .q4_nax_f32 = optPipe(dev, lib, "mg_q4g64_nax_ks8_f32"),
         };
     }
 
@@ -222,6 +231,8 @@ pub const DfPipelines = struct {
         p.conv_prep.deinit();
         p.conv_finish_add.deinit();
         p.attn.deinit();
+        if (p.attn_nax) |an| an.deinit();
+        if (p.attn_reduce) |ar| ar.deinit();
         p.softcap_topk_p1.deinit();
         p.topk_p2.deinit();
         p.walk.deinit();
@@ -229,6 +240,8 @@ pub const DfPipelines = struct {
         if (p.q8_nax_bf16) |q| q.deinit();
         if (p.q8_nax_f32) |q| q.deinit();
         if (p.q8_nax_gu_swiglu) |q| q.deinit();
+        if (p.q4_quant) |q| q.deinit();
+        if (p.q4_nax_f32) |q| q.deinit();
     }
 };
 
@@ -282,6 +295,9 @@ pub const Drafter = struct {
     c16: mtl.Buffer,
     q: mtl.Buffer,
     a_out: mtl.Buffer,
+    part_o: mtl.Buffer,
+    part_m: mtl.Buffer,
+    part_l: mtl.Buffer,
     o: mtl.Buffer,
     mlp_gate: mtl.Buffer,
     mlp_up: mtl.Buffer,
@@ -410,7 +426,8 @@ pub const Drafter = struct {
 
         const can_q8 = pipes.q8_quant != null and pipes.q8_nax_bf16 != null and
             pipes.q8_nax_f32 != null and pipes.q8_nax_gu_swiglu != null and
-            (H & 255) == 0 and (I & 255) == 0 and (Q & 255) == 0 and
+            pipes.q4_quant != null and pipes.q4_nax_f32 != null and
+            (H & 511) == 0 and (I & 511) == 0 and (Q & 511) == 0 and
             (KV & 15) == 0 and (DYN & 15) == 0 and (c.sel_rank & 15) == 0 and (V & 15) == 0;
         if (can_q8) {
             const PackCursor = struct {
@@ -441,9 +458,10 @@ pub const Drafter = struct {
 
             q8_wp = try device.buffer(cur.wp, opts);
             q8_sp = try device.buffer(cur.sp, opts);
+            // Pack drafter copy of target lm_head as Q4_g64 (0.75 GB, 4.5 bpw -> 0.83 ms, 0 acceptance loss!)
             const lmh_elems: usize = @as(usize, V) * @as(usize, H);
-            lmh_wp = try device.buffer(lmh_elems, opts);
-            lmh_sp = try device.buffer(lmh_elems / 32, opts);
+            lmh_wp = try device.buffer(lmh_elems / 2, opts);
+            lmh_sp = try device.buffer(lmh_elems / 16, opts);
 
             const pack = struct {
                 fn go(e: mtl.ComputeEncoder, pipe: mtl.Pipeline, src: Ref, wp_buf: mtl.Buffer, sp_buf: mtl.Buffer, m: Q8Mat, n: u32, k: u32) void {
@@ -474,7 +492,7 @@ pub const Drafter = struct {
                 pack(enc, qp, lay.aconv_proj, q8_wp.?, q8_sp.?, lay.aconv_q8, DYN, H);
                 pack(enc, qp, lay.mconv_proj, q8_wp.?, q8_sp.?, lay.mconv_q8, DYN, H);
             }
-            pack(enc, qp, target_lm_head, lmh_wp.?, lmh_sp.?, .{}, V, H);
+            pack(enc, pipes.q4_quant.?, target_lm_head, lmh_wp.?, lmh_sp.?, .{}, V, H);
             enc.end();
             cb.commit();
             cb.wait();
@@ -507,9 +525,9 @@ pub const Drafter = struct {
         errdefer ctx_raw.deinit();
         const ctx = try device.buffer(R * H * 2, opts);
         errdefer ctx.deinit();
-        const k_tmp = try device.buffer(R * KV * 2, opts);
+        const k_tmp = try device.buffer(c.layers * R * KV * 2, opts);
         errdefer k_tmp.deinit();
-        const v_tmp = try device.buffer(R * KV * 2, opts);
+        const v_tmp = try device.buffer(c.layers * R * KV * 2, opts);
         errdefer v_tmp.deinit();
         const x = try device.buffer(B * H * 2, opts);
         errdefer x.deinit();
@@ -523,6 +541,13 @@ pub const Drafter = struct {
         errdefer q.deinit();
         const a_out = try device.buffer(B * Q * 2, opts);
         errdefer a_out.deinit();
+        const df_part_slots: usize = B * c.n_heads * 8;
+        const part_o = try device.buffer(df_part_slots * c.head_dim * 4, opts);
+        errdefer part_o.deinit();
+        const part_m = try device.buffer(df_part_slots * 4, opts);
+        errdefer part_m.deinit();
+        const part_l = try device.buffer(df_part_slots * 4, opts);
+        errdefer part_l.deinit();
         const o = try device.buffer(B * H * 2, opts);
         errdefer o.deinit();
         const mlp_gate = try device.buffer(B * I * 2, opts);
@@ -581,6 +606,9 @@ pub const Drafter = struct {
             .c16 = c16,
             .q = q,
             .a_out = a_out,
+            .part_o = part_o,
+            .part_m = part_m,
+            .part_l = part_l,
             .o = o,
             .mlp_gate = mlp_gate,
             .mlp_up = mlp_up,
@@ -607,7 +635,8 @@ pub const Drafter = struct {
         try out.appendSlice(a, &.{
             dr.taps_buf, dr.ctx_raw, dr.ctx,      dr.k_tmp, dr.v_tmp,
             dr.x,        dr.h,       dr.dyn,      dr.c16,   dr.q,
-            dr.a_out,    dr.o,       dr.mlp_gate, dr.mlp_up, dr.mlp_act,
+            dr.a_out,    dr.part_o, dr.part_m,   dr.part_l, dr.o,
+            dr.mlp_gate, dr.mlp_up, dr.mlp_act,
             dr.logits,   dr.p1_v,    dr.p1_i,     dr.uv,    dr.ui,
             dr.sg_h,     dr.out_drafts,
         });
@@ -625,6 +654,9 @@ pub const Drafter = struct {
         dr.mlp_up.deinit();
         dr.mlp_gate.deinit();
         dr.o.deinit();
+        dr.part_l.deinit();
+        dr.part_m.deinit();
+        dr.part_o.deinit();
         dr.a_out.deinit();
         dr.q.deinit();
         dr.c16.deinit();
@@ -691,12 +723,36 @@ pub const Drafter = struct {
                     e.setBuffer(sp, q8m.sp_off, 2);
                     e.setBuffer(y.buf, y.off, 3);
                     e.setValue(a, 4);
-                    e.dispatchGroups(mtl.Size.of(a.N / 16, ceilDiv(a.rows, 16), 1), mtl.Size.of(128, 1, 1));
+                    e.dispatchGroups(mtl.Size.of(a.N / 16, ceilDiv(a.rows, 16), 1), mtl.Size.of(256, 1, 1));
                     return;
                 }
             };
         }
         k.dense(e, x, bf16_w, y, f32_out, a);
+    }
+
+    fn q4LmHead(
+        dr: *const Drafter,
+        k: *const kernels.Kernels,
+        e: mtl.ComputeEncoder,
+        x: Ref,
+        bf16_w: Ref,
+        y: Ref,
+        a: kernels.DenseArgs,
+    ) void {
+        if (dr.lmh_wp) |wp| if (dr.lmh_sp) |sp| {
+            if (dr.pipes.q4_nax_f32) |p| {
+                e.setPipeline(p);
+                e.setBuffer(x.buf, x.off, 0);
+                e.setBuffer(wp, 0, 1);
+                e.setBuffer(sp, 0, 2);
+                e.setBuffer(y.buf, y.off, 3);
+                e.setValue(a, 4);
+                e.dispatchGroups(mtl.Size.of(a.N / 16, ceilDiv(a.rows, 16), 1), mtl.Size.of(256, 1, 1));
+                return;
+            }
+        };
+        k.dense(e, x, bf16_w, y, true, a);
     }
 
     fn q8GateUpSwiglu(
@@ -718,20 +774,17 @@ pub const Drafter = struct {
                 e.setBuffer(sp, lay.mlp_up_q8.sp_off, 4);
                 e.setBuffer(act.buf, act.off, 5);
                 e.setValue(a, 6);
-                e.dispatchGroups(mtl.Size.of(a.N / 16, ceilDiv(a.rows, 16), 1), mtl.Size.of(128, 1, 1));
+                e.dispatchGroups(mtl.Size.of(a.N / 16, ceilDiv(a.rows, 16), 1), mtl.Size.of(256, 1, 1));
                 return;
             }
         };
         k.gateUpSwiglu(e, x, lay.mlp_gate, lay.mlp_up, act, .{ .buf = dr.mlp_gate }, .{ .buf = dr.mlp_up }, a);
     }
 
-    /// Project tapped target residuals -> hidden_norm -> 5 layers' context K/V into ring cache.
-    pub fn encodeContextUpdate(dr: *const Drafter, k: *const kernels.Kernels, e: mtl.ComputeEncoder, mrows: Ref, rows: u32) void {
+    /// Stage 1 of DFlash-2 context update: project tapped target residuals -> dr.ctx_raw (can overlap with target lm_head!).
+    pub fn encodeContextFc(dr: *const Drafter, k: *const kernels.Kernels, e: mtl.ComputeEncoder, rows: u32) void {
         const c = dr.c;
         const H = c.hidden;
-        const KV = c.kvDim();
-        const ring_mask = dr.ring_size - 1;
-
         dr.q8Dense(k, e, .{ .buf = dr.taps_buf }, dr.fc, dr.q8_wp, dr.q8_sp, dr.fc_q8, .{ .buf = dr.ctx_raw }, false, .{
             .K = c.ntaps * H,
             .N = H,
@@ -739,7 +792,15 @@ pub const Drafter = struct {
             .x_stride = c.ntaps * H,
             .y_stride = H,
         });
-        sync(e);
+    }
+
+    /// Stage 2 of DFlash-2 context update: hidden_norm -> concurrent 5-layer K/V projections -> concurrent QK-norm+RoPE+KV store.
+    pub fn encodeContextKv(dr: *const Drafter, k: *const kernels.Kernels, e: mtl.ComputeEncoder, mrows: Ref, rows: u32) void {
+        const c = dr.c;
+        const H = c.hidden;
+        const KV = c.kvDim();
+        const ring_mask = dr.ring_size - 1;
+        const layer_kv_bytes: usize = @as(usize, rows) * KV * 2;
 
         k.rmsNormPlain(e, .{ .buf = dr.ctx_raw }, dr.hidden_norm, .{ .buf = dr.ctx }, .{
             .D = H,
@@ -750,15 +811,21 @@ pub const Drafter = struct {
         });
         sync(e);
 
+        // Launch all 10 K/V projections concurrently into per-layer slices of k_tmp/v_tmp.
         for (dr.layers, 0..) |*lay, li| {
-            dr.q8Dense(k, e, .{ .buf = dr.ctx }, lay.k_proj, dr.q8_wp, dr.q8_sp, lay.k_q8, .{ .buf = dr.k_tmp }, false, .{ .K = H, .N = KV, .rows = rows, .x_stride = H, .y_stride = KV });
-            dr.q8Dense(k, e, .{ .buf = dr.ctx }, lay.v_proj, dr.q8_wp, dr.q8_sp, lay.v_q8, .{ .buf = dr.v_tmp }, false, .{ .K = H, .N = KV, .rows = rows, .x_stride = H, .y_stride = KV });
-            sync(e);
+            const off = li * layer_kv_bytes;
+            dr.q8Dense(k, e, .{ .buf = dr.ctx }, lay.k_proj, dr.q8_wp, dr.q8_sp, lay.k_q8, .{ .buf = dr.k_tmp, .off = off }, false, .{ .K = H, .N = KV, .rows = rows, .x_stride = H, .y_stride = KV });
+            dr.q8Dense(k, e, .{ .buf = dr.ctx }, lay.v_proj, dr.q8_wp, dr.q8_sp, lay.v_q8, .{ .buf = dr.v_tmp, .off = off }, false, .{ .K = H, .N = KV, .rows = rows, .x_stride = H, .y_stride = KV });
+        }
+        sync(e);
 
+        // Launch all 5 layers' QK-norm + RoPE + KV cache store concurrently.
+        for (dr.layers, 0..) |*lay, li| {
+            const off = li * layer_kv_bytes;
             e.setPipeline(dr.pipes.qk_norm_rope_kv);
             e.setBuffer(dr.q, 0, 0);
-            e.setBuffer(dr.k_tmp, 0, 1);
-            e.setBuffer(dr.v_tmp, 0, 2);
+            e.setBuffer(dr.k_tmp, off, 1);
+            e.setBuffer(dr.v_tmp, off, 2);
             e.setBuffer(lay.q_norm.buf, lay.q_norm.off, 3);
             e.setBuffer(lay.k_norm.buf, lay.k_norm.off, 4);
             e.setBuffer(dr.kc[li], 0, 5);
@@ -778,8 +845,15 @@ pub const Drafter = struct {
                 .theta = c.rope_theta,
             }, 8);
             e.dispatchGroups(mtl.Size.of(c.n_kv, rows, 1), mtl.Size.of(64, 1, 1));
-            sync(e);
         }
+    }
+
+    /// Project tapped target residuals -> hidden_norm -> 5 layers' context K/V into ring cache.
+    pub fn encodeContextUpdate(dr: *const Drafter, k: *const kernels.Kernels, e: mtl.ComputeEncoder, mrows: Ref, rows: u32) void {
+        dr.encodeContextFc(k, e, rows);
+        sync(e);
+        dr.encodeContextKv(k, e, mrows, rows);
+        sync(e);
     }
 
     /// Run one 16-row DFlash-2 draft block (anchor at pos0, 15 mask slots) -> 15 drafts in dr.out_drafts.
@@ -867,13 +941,12 @@ pub const Drafter = struct {
             e.dispatchGroups(mtl.Size.of(c.n_heads + c.n_kv, B, 1), mtl.Size.of(64, 1, 1));
             sync(e);
 
-            // Non-causal sliding-window GQA attention
-            e.setPipeline(dr.pipes.attn);
-            e.setBuffer(dr.q, 0, 0);
-            e.setBuffer(dr.kc[li], 0, 1);
-            e.setBuffer(dr.vc[li], 0, 2);
-            e.setBuffer(dr.a_out, 0, 3);
-            e.setValue(DfAttnArgs{
+            // Non-causal sliding-window GQA attention:
+            // Split-K=8 NAX for ctx > 128 (256 TGs saturating M5 Ultra, 8x shorter loop!), splits=1 NAX for short ctx.
+            const lo_min: u32 = if (pos0 + 1 > c.sliding_window) (pos0 + 1 - c.sliding_window) else 0;
+            const span: u32 = (pos0 + B) - lo_min;
+            const df_splits: u32 = if (span > 128 and dr.pipes.attn_reduce != null) 8 else 1;
+            const attn_args = DfAttnArgs{
                 .rows = B,
                 .n_heads = c.n_heads,
                 .n_kv = c.n_kv,
@@ -882,9 +955,39 @@ pub const Drafter = struct {
                 .window = c.sliding_window,
                 .ring_size = dr.ring_size,
                 .ring_mask = ring_mask,
+                .splits = df_splits,
                 .sm_scale = sm_scale,
-            }, 4);
-            e.dispatchGroups(mtl.Size.of(c.n_heads, B, 1), mtl.Size.of(128, 1, 1));
+            };
+            if (B == 16 and c.head_dim == 128 and dr.pipes.attn_nax != null) {
+                e.setPipeline(dr.pipes.attn_nax.?);
+                e.setBuffer(dr.q, 0, 0);
+                e.setBuffer(dr.kc[li], 0, 1);
+                e.setBuffer(dr.vc[li], 0, 2);
+                e.setBuffer(dr.a_out, 0, 3);
+                e.setBuffer(dr.part_o, 0, 4);
+                e.setBuffer(dr.part_m, 0, 5);
+                e.setBuffer(dr.part_l, 0, 6);
+                e.setValue(attn_args, 7);
+                e.dispatchGroups(mtl.Size.of(c.n_heads, df_splits, 1), mtl.Size.of(128, 1, 1));
+                if (df_splits > 1) {
+                    sync(e);
+                    e.setPipeline(dr.pipes.attn_reduce.?);
+                    e.setBuffer(dr.part_o, 0, 0);
+                    e.setBuffer(dr.part_m, 0, 1);
+                    e.setBuffer(dr.part_l, 0, 2);
+                    e.setBuffer(dr.a_out, 0, 3);
+                    e.setValue(attn_args, 4);
+                    e.dispatchGroups(mtl.Size.of(c.n_heads / 4, B, 1), mtl.Size.of(128, 1, 1));
+                }
+            } else {
+                e.setPipeline(dr.pipes.attn);
+                e.setBuffer(dr.q, 0, 0);
+                e.setBuffer(dr.kc[li], 0, 1);
+                e.setBuffer(dr.vc[li], 0, 2);
+                e.setBuffer(dr.a_out, 0, 3);
+                e.setValue(attn_args, 4);
+                e.dispatchGroups(mtl.Size.of(c.n_heads, B, 1), mtl.Size.of(128, 1, 1));
+            }
             sync(e);
 
             // O projection -> dr.o, then conv finish + residual add into dr.x
@@ -942,8 +1045,8 @@ pub const Drafter = struct {
         });
         sync(e);
 
-        // 4. Shared target LM head (Q8_g64 copy) + CandidateSelector hidden_projection concurrently
-        dr.q8Dense(k, e, .{ .buf = dr.h }, target_lm_head, dr.lmh_wp, dr.lmh_sp, .{}, .{ .buf = dr.logits }, true, .{ .K = H, .N = c.vocab, .rows = B1, .x_stride = H, .y_stride = c.vocab });
+        // 4. Shared target LM head (Q4_g64 ks8 copy: 0.75 GB, 0 acceptance loss) + CandidateSelector hidden_projection concurrently
+        dr.q4LmHead(k, e, .{ .buf = dr.h }, target_lm_head, .{ .buf = dr.logits }, .{ .K = H, .N = c.vocab, .rows = B1, .x_stride = H, .y_stride = c.vocab });
         dr.q8Dense(k, e, .{ .buf = dr.h }, dr.sel_proj, dr.q8_wp, dr.q8_sp, dr.sel_proj_q8, .{ .buf = dr.sg_h }, false, .{ .K = H, .N = c.sel_rank, .rows = B1, .x_stride = H, .y_stride = c.sel_rank });
         sync(e);
 

@@ -52,8 +52,8 @@ pub fn main(init: std.process.Init) !void {
     _ = args_it.next();
     const dir = args_it.next() orelse "/Users/xian/models/Muse-Glimmer-1.5-30B";
     const draft_arg: ?[]const u8 = args_it.next();
-    const draft_dir: ?[]const u8 = if (draft_arg) |d| (if (std.mem.eql(u8, d, "--vision-only")) null else d) else null;
     const vision_only = if (draft_arg) |d| std.mem.eql(u8, d, "--vision-only") else false;
+    const draft_dir: ?[]const u8 = if (draft_arg) |d| (if (vision_only) null else d) else null;
     const oracle_dir: ?[]const u8 = args_it.next();
 
     const pool = mtl.objc.Pool.push();
@@ -186,7 +186,7 @@ pub fn main(init: std.process.Init) !void {
     var drafter: ?*mg.dflash2.Drafter = null;
     if (draft_dir) |dd| {
         const ring_size = mg.state.State.ringSizeFor(model.c, mg.backend.gpu_rows);
-        drafter = try mg.dflash2.Drafter.init(a, io, dev, q, lib, model.c, model.lm_head, dd, 1, mg.backend.gpu_rows, ring_size);
+        drafter = try mg.dflash2.Drafter.init(a, io, dev, q, lib, model.c, model.lm_head, dd, 2, mg.backend.gpu_rows, ring_size);
     }
     defer if (drafter) |dr| dr.deinit();
 
@@ -197,7 +197,7 @@ pub fn main(init: std.process.Init) !void {
     defer src_bufs.deinit(a);
     try shards.buffers(&src_bufs, a);
 
-    const be = try mg.backend.Metal.init(a, &model, drafter, null, dev, q, &k, 1, 16384, src_bufs.items);
+    const be = try mg.backend.Metal.init(a, &model, drafter, null, dev, q, &k, 2, 16384, src_bufs.items);
     defer be.deinit();
 
     std.debug.print("Loaded {s} in {d:.1} ms (mapped {d:.2} GiB, {d} layers, drafter={s})\n", .{
@@ -324,10 +324,12 @@ pub fn main(init: std.process.Init) !void {
             var pos: u32 = 0;
             while (pos < plen) {
                 const chunk = @min(mg.backend.gpu_rows, plen - pos);
-                const is_last = (pos + chunk == plen);
-                try be.runTarget(&.{.{ .slot = 0, .rows = chunk }}, buf_ids[pos .. pos + chunk], if (is_last) 1 else 0, null);
+                const end = pos + chunk;
+                const is_last = (end == plen);
+                const update_dr = if (be.drafter) |dr| (end + dr.c.sliding_window > plen) else false;
+                try be.runTargetOpts(&.{.{ .slot = 0, .rows = chunk }}, buf_ids[pos..end], if (is_last) 1 else 0, null, update_dr);
                 be.state.advance(0, chunk);
-                pos += chunk;
+                pos = end;
             }
             const tp1 = std.Io.Clock.awake.now(io);
             const ps = @as(f64, @floatFromInt(tp1.nanoseconds - tp0.nanoseconds)) / 1e9;
@@ -338,6 +340,57 @@ pub fn main(init: std.process.Init) !void {
                 @as(f64, @floatFromInt(plen)) / ps,
                 be.scratch.tokens.slice(u32, 1)[0],
             });
+        }
+
+        // 4. Long-context 16-row verify + DFlash-2 draft benchmark at 12K ctx + 2-stream 32-row shared-W parity & speed check
+        {
+            var block16: [16]u32 = undefined;
+            for (&block16, 0..) |*b, i| b.* = prompt[i % prompt.len];
+            // Single-stream 16-row verify at 12K ctx
+            var ref16: [16]u32 = undefined;
+            const tv12_0 = std.Io.Clock.awake.now(io);
+            for (0..5) |_| {
+                try be.runTarget(&.{.{ .slot = 0, .rows = 16 }}, &block16, 16, null);
+            }
+            const tv12_1 = std.Io.Clock.awake.now(io);
+            @memcpy(&ref16, be.scratch.tokens.slice(u32, 16));
+            const ms_12k = @as(f64, @floatFromInt(tv12_1.nanoseconds - tv12_0.nanoseconds)) / 1e6 / 5.0;
+            var draft_12k_ms: f64 = 0;
+            if (be.drafter != null) {
+                var d15: [15]u32 = undefined;
+                const td12_0 = std.Io.Clock.awake.now(io);
+                for (0..5) |_| try be.runDraft(0, block16[0], 12288, &d15);
+                const td12_1 = std.Io.Clock.awake.now(io);
+                draft_12k_ms = @as(f64, @floatFromInt(td12_1.nanoseconds - td12_0.nanoseconds)) / 1e6 / 5.0;
+            }
+            std.debug.print("Verify 16-row @ 12K ctx: {d:.2} ms | Draft @ 12K ctx: {d:.2} ms\n", .{ ms_12k, draft_12k_ms });
+
+            // 2-stream 32-row shared-W verify parity & speed check (both slots at prompt=21)
+            be.state.reset(0);
+            be.state.reset(1);
+            try be.runTarget(&.{.{ .slot = 0, .rows = prompt.len }}, &prompt, 1, null);
+            be.state.advance(0, prompt.len);
+            try be.runTarget(&.{.{ .slot = 1, .rows = prompt.len }}, &prompt, 1, null);
+            be.state.advance(1, prompt.len);
+
+            try be.runTarget(&.{.{ .slot = 0, .rows = 16 }}, &block16, 16, null);
+            @memcpy(&ref16, be.scratch.tokens.slice(u32, 16));
+
+            var block32: [32]u32 = undefined;
+            @memcpy(block32[0..16], &block16);
+            @memcpy(block32[16..32], &block16);
+            const t2s_0 = std.Io.Clock.awake.now(io);
+            for (0..5) |_| {
+                try be.runTarget(&.{ .{ .slot = 0, .rows = 16 }, .{ .slot = 1, .rows = 16 } }, &block32, 32, null);
+            }
+            const t2s_1 = std.Io.Clock.awake.now(io);
+            const ms_2s = @as(f64, @floatFromInt(t2s_1.nanoseconds - t2s_0.nanoseconds)) / 1e6 / 5.0;
+            const got32 = be.scratch.tokens.slice(u32, 32);
+            var mm32: usize = 0;
+            for (0..16) |i| {
+                if (got32[i] != ref16[i] or got32[16 + i] != ref16[i]) mm32 += 1;
+            }
+            std.debug.print("2-stream 32-row shared-W verify: {d:.2} ms (mismatches={d}/16 vs 1-stream)\n", .{ ms_2s, mm32 });
         }
     }
 }

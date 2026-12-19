@@ -18,6 +18,8 @@ pub const Scratch = struct {
     rows: u32 = 0,
     max_pos: u32 = 0,
     single_slot: bool = true,
+    seg_count: u32 = 0,
+    segs: [8]Segment = @splat(.{ .slot = 0, .rows = 0 }),
     ids: mtl.Buffer,
     mrows: mtl.Buffer,
     h: mtl.Buffer,
@@ -136,6 +138,8 @@ pub const Scratch = struct {
         sc.rows = total;
         sc.max_pos = mp;
         sc.single_slot = (segments.len == 1);
+        sc.seg_count = @intCast(segments.len);
+        for (segments, 0..) |seg, si| sc.segs[si] = seg;
     }
 
     pub fn buffers(sc: *const Scratch, out: *std.ArrayList(mtl.Buffer), a: std.mem.Allocator) !void {
