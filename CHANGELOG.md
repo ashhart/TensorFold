@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda(myelin): own recorded NVRTC options in OptionRecorder instead of storing dangling stack slices (#10595)
+
 - server: fix speech-edit OOB crash, DoS amplifications, and grammar nesting bypasses (#10596)
 
 - nemochonk(cuda): native bit-exact LBF11 BF16 + MXFP4 CUDA SM12.1 engine using shared common MMA primitives (#10488)
