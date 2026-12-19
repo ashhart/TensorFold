@@ -26,6 +26,33 @@ A mixed reply with text or reasoning can qualify under the usual checks, but its
 that text and reasoning; matching output fingerprints do not establish matching tool calls or arguments.
 Use text/reasoning-producing replies for these cache receipts. Tool-call correctness needs a separate check.
 
+## Fresh and reused chat follow-ups
+
+Run the same six questions twice against a chat model that accepts `cache_salt`, low reasoning effort
+and thinking enabled. Each question looks up a different four-letter label in a fixed table. The client
+appends the reference answer to the history so a wrong reply cannot change the next comparison.
+
+```sh
+python3 tools/bench_cache_followups.py http://127.0.0.1:8080 MODEL > followups.json
+python3 tools/bench_cache_followups.py http://127.0.0.1:8080 MODEL --cold-first > reversed.json
+```
+
+The shared block uses one random salt across all six turns. The cold block uses a new salt for each request.
+The client sends one request at a time, with greedy decoding, seed 1234 and a 1,024-token reply limit.
+Use `--rows 4000` for a larger table (default 900). Check the actual prompt token counts against the model's
+window. Use `--api-key-env NAME` for bearer authentication and `--timeout` for the socket timeout in seconds.
+
+Turn zero pays for the table in both blocks. Compare turns one through five separately. Each pair reports
+cache usage and seconds from request submission to the first text or reasoning delta (`ttft_s`), the first
+visible text (`first_content_s`) and the end of the stream (`elapsed_s`). The request hash excludes the
+model alias and salt. Reports omit prompts, replies, token arrays and salts.
+
+A zero exit requires both initial requests and every cold control to report zero cached tokens, every shared
+follow-up to show reuse, and all six pairs to match positive prompt and completion counts, full token hashes
+and streamed output hashes. Both replies must stop normally and contain only the expected label after trimming
+outer whitespace. Matching visible answers can still fail on reasoning or token drift. A stream error ends the
+run with a partial report and exit 1. Other failed checks keep the paired evidence and also exit 1.
+
 ## First, repeated and concurrent requests
 
 The standard-library-only cache client runs one first request, identical repeated requests, then a
