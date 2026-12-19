@@ -517,6 +517,16 @@ pub const launchOwnPicks = @import("tfq6_moe_launch.zig").launchOwnPicks;
 
 pub const launchBucketTokens = @import("tfq6_moe_launch.zig").launchBucketTokens;
 
+pub const launchPrepXA8Pf = @import("tfq6_moe_launch.zig").launchPrepXA8Pf;
+
+pub const launchA8Xq = @import("tfq6_moe_xq.zig").launchA8Xq;
+
+pub const xqRegions = @import("tfq6_moe_xq.zig").xqRegions;
+
+pub const xq_max_width = @import("tfq6_moe_xq.zig").xq_max_width;
+
+pub const planMoeDispatch = @import("tfq6_moe_plan.zig").planMoeDispatch;
+
 /// Launches 3-projection TFQ SwiGLU MoE (`solo M=1`, `mid-M TILE_BM=8`, `prefill TILE_BM=16`, or `A8 mma.sync.s8`).
 pub const launchMoe = @import("tfq6_moe_launch.zig").launchMoe;
 

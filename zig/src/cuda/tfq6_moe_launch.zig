@@ -14,6 +14,7 @@ const tilesRegionBytes = moe.tilesRegionBytes;
 const tile_bm_mid = moe.tile_bm_mid;
 const tile_bm_prefill = moe.tile_bm_prefill;
 const ergoSplitScratchCapRows = moe.ergoSplitScratchCapRows;
+const xqm = @import("tfq6_moe_xq.zig");
 
 pub fn launchOwnPicks(k: *const base.Kernels, stream: Stream, picks_in: u64, picks_out: u64, total: u32, first: u32, count: u32) !void {
     if (total == 0) return;
@@ -54,7 +55,7 @@ pub const MoeDispatchKind = moe_plan.MoeDispatchKind;
 pub const MoeDispatchPlan = moe_plan.MoeDispatchPlan;
 pub const planMoeDispatch = moe_plan.planMoeDispatch;
 
-fn launchPrepXA8Pf(
+pub fn launchPrepXA8Pf(
     k: *const base.Kernels,
     stream: Stream,
     l: MoeLayer,
@@ -329,6 +330,14 @@ pub fn launchMoe(
             try launchBucketTokens(k, stream, p_off, batch_buf.ptr, batch_buf.ptr + tiles_off, @intCast(take), top_k, pick_stride, l.experts, tile_bm, mt);
             const gu_fn = if (run_a8) k.moe_gu_a8_batched else if (tile_bm == tile_bm_mid) k.moe_gu_mid_m else k.moe_gu_batched;
             const dn_fn = if (run_a8) k.moe_down_a8_batched else if (tile_bm == tile_bm_mid) k.moe_down_mid_m else k.moe_down_batched;
+            const pairs: u32 = @intCast(take * top_k);
+            // with Kernels.moe_xq room, an A8 call quantizes each pair's X once ahead of its kernels
+            const xq_on = run_a8 and k.moe_xq != null and pairs <= k.moe_xq_pairs and
+                @max(l.dims, l.inter) <= k.moe_xq_width and l.dims <= xqm.xq_max_width and l.inter <= xqm.xq_max_width;
+            const xq: [4]u64 = if (xq_on) xqm.xqRegions(k) else .{ 0, 0, 0, 0 };
+            if (xq_on) {
+                try launchPrepXA8Pf(k, stream, l, x_off, p_off, xq[0], xq[1], xq[2], xq[3], take, top_k, pick_stride, x_stride, in_f32);
+            }
             {
                 var a: launch_.Args = .{};
                 a.add(l.words);
@@ -348,8 +357,10 @@ pub fn launchMoe(
                 a.add(param0);
                 a.add(param1);
                 a.add(flags);
+                if (run_a8) for (xq) |v| a.add(v);
                 try launch_.launch(gu_fn, .{ .grid = .{ .x = mt, .y = l.inter >> 7 }, .block = .{ .x = 256 } }, stream, &a);
             }
+            if (xq_on) try xqm.launchA8Xq(k, stream, l, act.ptr, act.fp32, p_off, top_k, pick_stride, xq[0], xq[1], pairs);
             {
                 var a: launch_.Args = .{};
                 a.add(l.words);
@@ -366,6 +377,10 @@ pub fn launchMoe(
                 a.add(top_k);
                 a.add(out_slot_stride);
                 a.add(flags);
+                if (run_a8) {
+                    a.add(xq[0]);
+                    a.add(xq[1]);
+                }
                 try launch_.launch(dn_fn, .{ .grid = .{ .x = mt, .y = l.dims >> 7 }, .block = .{ .x = 256 } }, stream, &a);
             }
         } else {

@@ -73,6 +73,7 @@ pub const Sets = struct {
     tfq5_grouped: *@import("contract_tfq5_grouped.zig").Set,
     tfq5_mma: *@import("contract_tfq5_mma.zig").Set,
     tfq5_shared: *@import("contract_tfq5_moe_shared.zig").Set,
+    tfq6_a8: *@import("contract_tfq6_a8.zig").Set,
     sparse_pool: *@import("contract_sparse_pool.zig").Set,
     release: *@import("contract_release.zig").Set,
     release_ex: *@import("contract_release_ex_set.zig").Set,
@@ -231,6 +232,8 @@ pub const Sets = struct {
         errdefer tfq5_mma.deinit();
         const tfq5_shared = try @import("contract_tfq5_moe_shared.zig").Set.init(gpu, s, a, list);
         errdefer tfq5_shared.deinit();
+        const tfq6_a8 = try @import("contract_tfq6_a8.zig").Set.init(gpu, s, a, list);
+        errdefer tfq6_a8.deinit();
         const sparse_pool = try @import("contract_sparse_pool.zig").Set.init(gpu, s, a, list);
         errdefer sparse_pool.deinit();
         const release = try @import("contract_release.zig").Set.init(gpu, s, a, list);
@@ -323,6 +326,7 @@ pub const Sets = struct {
             .tfq5_grouped = tfq5_grouped,
             .tfq5_mma = tfq5_mma,
             .tfq5_shared = tfq5_shared,
+            .tfq6_a8 = tfq6_a8,
             .sparse_pool = sparse_pool,
             .release = release,
             .release_ex = release_ex,
@@ -348,6 +352,7 @@ pub const Sets = struct {
         sets.tfq3_mma.deinit();
         sets.tfq5_grouped.deinit();
         sets.tfq5_mma.deinit();
+        sets.tfq6_a8.deinit();
         sets.tfq5_shared.deinit();
         sets.sparse_rows.deinit();
         sets.hy4_mla_paged.deinit();
