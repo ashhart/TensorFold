@@ -605,6 +605,20 @@ See [profiles](profiles.md) for classes, scopes and grouped slide-learning names
 The command-line `--no-update-check` remains an accepted no-op.
 
 
+### NemoChonk runtime settings
+
+Checked when a NemoChonk serve path opens, before checkpoint or GPU work. Values are exactly `0` or `1`; blank text
+is invalid where the registry row does not admit it (same as other strict family tables).
+
+| Setting | Accepted value | Default | Effect |
+| --- | --- | --- | --- |
+| `TF_NEMOCHONK_MTP` | Exactly `0` or `1` | `1` when Tree-MTP weights exist | Metal and CUDA: disable or keep multi-token prediction draft rounds. |
+| `TF_NEMOCHONK_PRIVATE_EXPERTS` | Exactly `0` or `1` | `1` when host RAM ≥ 128 GiB | Metal only: keep routed experts in private host memory instead of sharing the global pool. |
+| `TF_NEMOCHONK_GRAPHS` | Exactly `0` or `1` | `1` | CUDA only: capture replay graphs for steady decode; `0` forces eager launches. |
+| `TF_NEMOCHONK_SHORTLIST` | Exactly `0` or `1` | `1` | CUDA only: use the 64K expert shortlist path; `0` keeps the full routed table. |
+
+See [NemoChonk 95B recipe](recipes/nemochonk-95b.md) for architecture context; CUDA kernels landed in #10647.
+
 ### Qwen mapped-host KV capacity mode
 
 `TF_QWEN_KV_HOST=1` opts the dense and MoE CUDA hybrids into mapped pinned-host KV pages (#2637).
