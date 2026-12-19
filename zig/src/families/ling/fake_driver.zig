@@ -120,7 +120,7 @@ fn drain() R {
     return r;
 }
 
-/// Every entry point without out-parameters: a step, nothing else (the C ABI lets a caller pass arguments it ignores).
+/// Entry points without out-parameters: record one step (C ABI lets callers pass ignored arguments).
 fn passes() callconv(.c) R {
     return step();
 }

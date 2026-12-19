@@ -1,8 +1,8 @@
-//! `ling-tp DIR OUT [--layers a,b] [--steps N] [--seed S] [--ids FILE]`: a prompt, then N greedy rows at TP=1 or TP=2.
+//! `ling-tp DIR OUT [--layers a,b] [--steps N] [--seed S] [--ids FILE]`: prompt + N greedy rows (TP=1/2).
 
-// --ids FILE: int32 ids (oracle/ling_ref_stream.py's <text>.ids); the first half is the prompt, later ids forced rows.
+// --ids FILE: int32 ids (oracle/ling_ref_stream.py <text>.ids); first half prompt, rest forced rows.
 
-// TP=2 by TF_LING_RANK, TF_LING_WORLD and NCCL_COMM_ID; rank 1 runs tp.follow (the serving loop) on rank 0's steps.
+// TP=2 via TF_LING_RANK, TF_LING_WORLD, NCCL_COMM_ID; rank 1 runs tp.follow on rank 0 steps.
 
 // OUT (rank 0): "TFLTP001", u32 world, vocab, rows (the prompt's last row, then N), u32 tokens[rows], bf16 logits.
 const std = @import("std");
@@ -152,7 +152,7 @@ const Keep = struct {
     }
 };
 
-/// A fresh (or resumed) sequence: prompt, then greedy windows of `win` rows; every row's logits into `all`, 1 kept.
+/// Fresh or resumed sequence: prompt, then greedy `win`-row windows; store all logits, keep 1.
 fn greedy(e: *engine.Engine, ids: []const u32, from: ?engine.Resume, marks: ?engine.Marks, toks: []u32, logits: []u16, win: usize, all: *std.crypto.hash.sha2.Sha256, forced: ?[]const u32) !void {
     const V: usize = e.c.vocab;
     try e.bind(0);

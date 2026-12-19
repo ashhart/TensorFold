@@ -15,7 +15,7 @@ extern "C" __global__ void tf_ling_add(const __nv_bfloat16* x, const __nv_bfloat
   if (i < n) out[i] = __float2bfloat16_rn(__fadd_rn(ling_glue::bf(x[i]), ling_glue::bf(y[i])));
 }
 
-// moe_infer's sum, bf16(sum of float(y) w over k < used) + shared, y [rows][slots][d] or by_pick [experts][rows][d].
+// moe_infer sum: bf16(sum float(y)*w over k < used) + shared, y [rows][slots][d] or by_pick [experts][rows][d].
 extern "C" __global__ void tf_ling_combine(const __nv_bfloat16* y, const int* pick, const float* wts,
                                            const __nv_bfloat16* shared, __nv_bfloat16* out, int64_t rows, int64_t d,
                                            int slots, int used, int by_pick) {

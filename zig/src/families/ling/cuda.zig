@@ -1,4 +1,4 @@
-//! Ling-3.1-flash on CUDA: its config as the GLM-5.3-Flash kernels it reuses take it (routing groups, SwiGLU limits).
+//! Ling-3.1-flash on CUDA: config mapped onto reused GLM-5.3-Flash kernels (routing groups, SwiGLU limits).
 const std = @import("std");
 const glm = @import("glm_cuda");
 pub const config = @import("config.zig");

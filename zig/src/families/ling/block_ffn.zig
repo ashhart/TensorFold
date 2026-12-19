@@ -1,4 +1,4 @@
-//! Ling's MLPs on CUDA: SwiGLU over projections in their loaded formats, and the MoE block (router, groups, experts).
+//! Ling MLPs on CUDA: SwiGLU over projections in loaded formats, plus the MoE block (router, groups, experts).
 const std = @import("std");
 const cuda = @import("cuda");
 const graph = @import("graph.zig");
@@ -46,7 +46,7 @@ pub fn moe(o: Ops, b: *const state.Buffers, e: weights.Moe, g: *const graph.Grap
     try cuda.launch.launch(o.m.combine, .{ .grid = .{ .x = @intCast(rows), .y = @intCast((D + 255) / 256) }, .block = .{ .x = 256 } }, o.s, &a);
 }
 
-/// Grouped experts on every row's top-k slots (the shared slot skipped): gate-up SwiGLU, then down to bf16 slot rows.
+/// Grouped experts on each row's top-k slots (shared slot skipped): gate-up SwiGLU, then down to bf16 rows.
 fn grouped(o: Ops, b: *const state.Buffers, l: cuda.experts.Layer, rows: usize, slots: usize, count: usize) !void {
     const pairs = rows * slots;
     const prompt = o.prompt;

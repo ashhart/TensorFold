@@ -1,4 +1,4 @@
-// Ling's MLA prompt rows in the expanded form: q [rows][heads][192] (nope, roped), expanded keys a block at a time.
+// Ling MLA prompt rows in expanded form: q [rows][heads][192] (nope, roped), expanded keys a block at a time.
 #pragma once
 #include <cuda_bf16.h>
 #include <stdint.h>

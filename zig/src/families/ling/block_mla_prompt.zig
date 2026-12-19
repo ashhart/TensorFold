@@ -32,7 +32,7 @@ pub fn takes(o: Ops, b: *const state.Buffers) bool {
     return o.prompt and b.prompt;
 }
 
-/// Keys one expansion holds: the scratch's absorbed-query area (rows x heads x 576 bf16) as [2 rows][heads][256] bf16.
+/// Keys per expansion: scratch absorbed-query area (rows x heads x 576 bf16) as [2 rows][heads][256] bf16.
 pub fn blockKeys(b: *const state.Buffers) usize {
     return 2 * b.rows;
 }
