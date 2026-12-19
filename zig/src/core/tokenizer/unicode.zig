@@ -174,6 +174,33 @@ fn decompose(cp: u21, compat: bool, out: *std.ArrayList(Mark), a: std.mem.Alloca
 
 pub const Form = enum { nfc, nfd, nfkc, nfkd };
 
+/// Stable O(N) counting sort by canonical combining class for long mark runs, avoiding O(N^2) insertion sort.
+fn sortCombiningRun(a: std.mem.Allocator, run: []Mark) !void {
+    if (run.len <= 16) {
+        std.sort.insertion(Mark, run, {}, struct {
+            fn lt(_: void, x: Mark, y: Mark) bool {
+                return x.ccc < y.ccc;
+            }
+        }.lt);
+        return;
+    }
+    var counts: [256]usize = @splat(0);
+    for (run) |m| counts[m.ccc] += 1;
+    var offsets: [256]usize = undefined;
+    var sum: usize = 0;
+    for (0..256) |k| {
+        offsets[k] = sum;
+        sum += counts[k];
+    }
+    const tmp = try a.alloc(Mark, run.len);
+    defer a.free(tmp);
+    for (run) |m| {
+        tmp[offsets[m.ccc]] = m;
+        offsets[m.ccc] += 1;
+    }
+    @memcpy(run, tmp);
+}
+
 /// Canonical or compatibility normalization of valid UTF-8 (UAX #15); the result is owned by `a`.
 pub fn normalize(a: std.mem.Allocator, text: []const u8, form: Form) ![]u8 {
     // Below U+0300 every character is NFC-stable and never the second half of a composition.
@@ -184,7 +211,7 @@ pub fn normalize(a: std.mem.Allocator, text: []const u8, form: Form) ![]u8 {
     // Keep the preceding starter: a combining mark can change its normalized bytes.
     if (suffix > 0) {
         suffix -= 1;
-        while (text[suffix] & 0xc0 == 0x80) suffix -= 1;
+        while (suffix > 0 and text[suffix] & 0xc0 == 0x80) suffix -= 1;
     }
     var marks: std.ArrayList(Mark) = .empty;
     defer marks.deinit(a);
@@ -200,11 +227,7 @@ pub fn normalize(a: std.mem.Allocator, text: []const u8, form: Form) ![]u8 {
         if (items[start].ccc == 0) continue;
         var end = start;
         while (end < items.len and items[end].ccc != 0) end += 1;
-        std.sort.insertion(Mark, items[start..end], {}, struct {
-            fn lt(_: void, x: Mark, y: Mark) bool {
-                return x.ccc < y.ccc;
-            }
-        }.lt);
+        try sortCombiningRun(a, items[start..end]);
         start = end;
     }
     var len = items.len;
