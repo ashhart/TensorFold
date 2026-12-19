@@ -101,16 +101,15 @@ pub const Checkpoint = struct {
     pub fn open(c: *Checkpoint, dir: []const u8) !void {
         const index_path = try std.fmt.allocPrint(alloc, "{s}/model.safetensors.index.json", .{dir});
         defer alloc.free(index_path);
-        const parsed = std.json.parseFromSlice(std.json.Value, alloc, try mapFile(index_path), .{}) catch return error.BadIndex;
+        const raw = try mapFile(index_path);
+        defer _ = munmap(@ptrCast(@constCast(raw.ptr)), raw.len);
+        const parsed = std.json.parseFromSlice(std.json.Value, alloc, raw, .{}) catch return error.BadIndex;
         defer parsed.deinit();
-        const map = if (parsed.value == .object) parsed.value.object.get("weight_map") else null;
-        if (map == null or map.? != .object) return error.BadIndex;
+        const map = st.index.weightMap(parsed.value) catch return error.BadIndex;
         var seen: std.ArrayList([]const u8) = .empty;
         defer seen.deinit(alloc);
-        var it = map.?.object.iterator();
-        while (it.next()) |e| {
-            if (e.value_ptr.* != .string) return error.BadIndex;
-            const f = e.value_ptr.string;
+        for (map.values()) |e| {
+            const f = e.string;
             for (seen.items) |s| {
                 if (std.mem.eql(u8, s, f)) break;
             } else {
@@ -310,4 +309,32 @@ test "a shard header is read as core reads it: wrong sizes, overlaps and malform
     try std.testing.expectEqualStrings("BF16", out.items[0].dtype);
     try std.testing.expectEqual(@as(usize, 2), out.items[0].rank);
     try std.testing.expectEqual(@as(usize, 4), out.items[0].bytes.len);
+}
+
+test "checkpoint open refuses shard path traversal in weight_map" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "model");
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(root);
+    const model = try std.fs.path.join(a, &.{ root, "model" });
+    defer a.free(model);
+    const hdr = "{\"w\":{\"dtype\":\"BF16\",\"shape\":[2],\"data_offsets\":[0,4]}}";
+    var shard: [8 + hdr.len + 4]u8 = @splat(0);
+    std.mem.writeInt(u64, shard[0..8], hdr.len, .little);
+    @memcpy(shard[8..][0..hdr.len], hdr);
+    try tmp.dir.writeFile(io, .{ .sub_path = "victim.safetensors", .data = &shard });
+    const bad = [_][]const u8{
+        "{\"weight_map\":{\"w\":\"../victim.safetensors\"}}",
+        "{\"weight_map\":{\"w\":\"/etc/passwd\"}}",
+        "{\"weight_map\":{\"w\":\"..\\\\victim.safetensors\"}}",
+    };
+    for (bad) |idx| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "model/model.safetensors.index.json", .data = idx });
+        var ck: Checkpoint = .{};
+        defer ck.deinit();
+        try std.testing.expectError(error.BadIndex, ck.open(model));
+    }
 }

@@ -357,22 +357,19 @@ pub fn collectShards(gpa: Allocator, io: std.Io, dir: []const u8) ![][]u8 {
         defer gpa.free(raw);
         var parsed = try std.json.parseFromSlice(std.json.Value, gpa, raw, .{});
         defer parsed.deinit();
-        if (parsed.value == .object) if (parsed.value.object.get("weight_map")) |wm| if (wm == .object) {
-            var seen: std.StringHashMapUnmanaged(void) = .empty;
-            defer seen.deinit(gpa);
-            var it = wm.object.iterator();
-            while (it.next()) |e| {
-                if (e.value_ptr.* != .string) continue;
-                const fname = e.value_ptr.string;
-                if (seen.contains(fname)) continue;
-                try seen.put(gpa, fname, {});
-                try out.append(gpa, try std.fmt.allocPrint(gpa, "{s}/{s}", .{ dir, fname }));
-            }
-        };
+        const wm = try st.index.weightMap(parsed.value);
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        defer seen.deinit(gpa);
+        for (wm.values()) |e| {
+            const fname = e.string;
+            if (seen.contains(fname)) continue;
+            try seen.put(gpa, fname, {});
+            try out.append(gpa, try std.fmt.allocPrint(gpa, "{s}/{s}", .{ dir, fname }));
+        }
         const slice = try out.toOwnedSlice(gpa);
         sortPaths(slice);
         return slice;
-    } else |_| {}
+    } else |err| if (err != error.FileNotFound) return err;
 
     const single = try std.fmt.allocPrint(gpa, "{s}/model.safetensors", .{dir});
     if (std.Io.Dir.cwd().openFile(io, single, .{})) |f| {
@@ -396,4 +393,23 @@ pub fn collectShards(gpa: Allocator, io: std.Io, dir: []const u8) ![][]u8 {
     const slice = try out.toOwnedSlice(gpa);
     sortPaths(slice);
     return slice;
+}
+
+test "day0 collectShards refuses shard path traversal and malformed index" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const bad = [_][]const u8{
+        "{\"weight_map\":{\"w\":\"../victim.safetensors\"}}",
+        "{\"weight_map\":{\"w\":\"/etc/passwd\"}}",
+        "[]",
+        "{\"weight_map\":{\"w\":7}}",
+    };
+    for (bad) |idx| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = idx });
+        try std.testing.expectError(error.BadIndex, collectShards(a, io, dir));
+    }
 }
