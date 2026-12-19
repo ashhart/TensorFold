@@ -15,16 +15,20 @@ pub const fields = [_][]const u8{ "response_format", "guided_json", "guided_rege
 pub const max_text = 512 * 1024;
 pub const max_nesting = 128;
 
+fn isDepthError(msg: []const u8) bool {
+    return std.mem.startsWith(u8, msg, "maximum recursion depth exceeded");
+}
+
 /// Reject recursive-descent inputs before they reach xgrammar's fixed-size compile-thread stack.
 pub fn checkNesting(cx: *Cx, kind: Kind, text_value: []const u8, field: []const u8) errors.Refused!void {
     const deep = if (kind == .grammar or kind == .regex)
         tooNested(kind == .regex, text_value)
     else if (kind == .json_schema) switch (try json.parseText(cx.a, text_value)) {
-        .ok => |schema| schemaTooNested(schema),
-        else => false,
+        .ok => |schema| schemaTooNested(schema, 0),
+        .err => |msg| isDepthError(msg),
     } else if (kind == .structural_tag) switch (try json.parseText(cx.a, text_value)) {
-        .ok => |tag| structuralTagTooNested(cx.a, tag),
-        else => false,
+        .ok => |tag| try structuralTagTooNested(cx.a, tag, 0),
+        .err => |msg| isDepthError(msg),
     } else false;
     if (deep) return cx.fail(.request, "{s}: nesting exceeds the {d}-level limit", .{ field, max_nesting });
 }
@@ -46,7 +50,8 @@ fn isSchemaListKeyword(k: []const u8) bool {
 }
 
 /// Checks schema-recognized regex and subschema positions, skipping literal data under const/enum/default/examples.
-fn schemaTooNested(v: Value) bool {
+fn schemaTooNested(v: Value, depth: usize) bool {
+    if (depth > max_nesting) return true;
     if (v != .object) return false;
     const o = v.object;
     for (o.keys(), o.values()) |k, item| {
@@ -54,24 +59,34 @@ fn schemaTooNested(v: Value) bool {
             if (item == .string and tooNested(true, item.string)) return true;
         } else if (std.mem.eql(u8, k, "patternProperties")) {
             if (item == .object) for (item.object.keys(), item.object.values()) |pk, pv| {
-                if (tooNested(true, pk) or schemaTooNested(pv)) return true;
+                if (tooNested(true, pk) or schemaTooNested(pv, depth + 1)) return true;
             };
         } else if (isSchemaMapKeyword(k)) {
-            if (item == .object) for (item.object.values()) |sv| if (schemaTooNested(sv)) return true;
+            if (item == .object) for (item.object.values()) |sv| if (schemaTooNested(sv, depth + 1)) return true;
         } else if (isSingleSchemaKeyword(k)) {
-            if (item == .object and schemaTooNested(item)) return true;
+            if (item == .object and schemaTooNested(item, depth + 1)) return true;
             if (item == .array and (std.mem.eql(u8, k, "items") or std.mem.eql(u8, k, "prefixItems"))) {
-                for (item.array) |el| if (schemaTooNested(el)) return true;
+                for (item.array) |el| if (schemaTooNested(el, depth + 1)) return true;
             }
         } else if (isSchemaListKeyword(k)) {
-            if (item == .array) for (item.array) |el| if (schemaTooNested(el)) return true;
+            if (item == .array) for (item.array) |el| if (schemaTooNested(el, depth + 1)) return true;
         }
     }
     return false;
 }
 
+fn schemaValueTooNested(a: std.mem.Allocator, sv: Value, depth: usize) std.mem.Allocator.Error!bool {
+    if (sv == .object) return schemaTooNested(sv, depth);
+    if (sv == .string) return switch (try json.parseText(a, sv.string)) {
+        .ok => |parsed| schemaTooNested(parsed, depth),
+        .err => |msg| isDepthError(msg),
+    };
+    return false;
+}
+
 /// Walks structural_tag nodes by type so regex/grammar/schema children stay bounded and literals stay free.
-fn structuralTagTooNested(a: std.mem.Allocator, v: Value) bool {
+fn structuralTagTooNested(a: std.mem.Allocator, v: Value, depth: usize) std.mem.Allocator.Error!bool {
+    if (depth > max_nesting) return true;
     if (v != .object) return false;
     const o = v.object;
     const kind = if (o.get("type")) |tv| (if (tv == .string) tv.string else "") else "";
@@ -85,11 +100,7 @@ fn structuralTagTooNested(a: std.mem.Allocator, v: Value) bool {
     }
     if (std.mem.eql(u8, kind, "json_schema")) {
         for ([_][]const u8{ "json_schema", "schema" }) |sk| if (o.get(sk)) |sv| {
-            if (sv == .object and schemaTooNested(sv)) return true;
-            if (sv == .string) switch (json.parseText(a, sv.string) catch return false) {
-                .ok => |parsed| if (schemaTooNested(parsed)) return true,
-                else => {},
-            };
+            if (try schemaValueTooNested(a, sv, depth + 1)) return true;
         };
         return false;
     }
@@ -100,17 +111,17 @@ fn structuralTagTooNested(a: std.mem.Allocator, v: Value) bool {
         std.mem.eql(u8, kind, "qwen_xml_parameter"))
     {
         for ([_][]const u8{ "format", "content", "inner", "child" }) |ck| if (o.get(ck)) |cv| {
-            if (structuralTagTooNested(a, cv)) return true;
+            if (try structuralTagTooNested(a, cv, depth + 1)) return true;
         };
         for ([_][]const u8{ "elements", "tags", "formats", "options", "structures" }) |ak| if (o.get(ak)) |av| {
-            if (av == .array) for (av.array) |el| if (structuralTagTooNested(a, el)) return true;
+            if (av == .array) for (av.array) |el| if (try structuralTagTooNested(a, el, depth + 1)) return true;
         };
         for ([_][]const u8{ "schema", "json_schema" }) |sk| if (o.get(sk)) |sv| {
-            if (sv == .object and schemaTooNested(sv)) return true;
+            if (try schemaValueTooNested(a, sv, depth + 1)) return true;
         };
         return false;
     }
-    return schemaTooNested(v);
+    return schemaTooNested(v, depth);
 }
 
 /// Whether `text_value` nests past max_nesting: open groups plus, in a regex, quantifiers stacked on one element.
@@ -389,4 +400,29 @@ test "security: a regex inside a schema, and quantifiers stacked on one element,
     const stacked = [_][]const []const u8{ &.{ "a", stars }, &.{ "a", try times(a, "{1}", max_nesting + 1) }, &.{ try times(a, "(", 100), "a", try times(a, "+?", 15) } };
     for (stacked) |parts| try std.testing.expectError(error.Refused, checkNesting(&cx, .regex, try std.mem.concat(a, u8, parts), "regex"));
     try checkNesting(&cx, .grammar, try std.mem.concat(a, u8, &.{ "root ::= \"a\"", try times(a, "*", 400) }), "grammar");
+}
+
+test "security: deeply nested JSON schemas, structural tags, and stringified tag schemas meet the nesting limit" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cx: Cx = .{ .a = a };
+    const deep_items = try std.mem.concat(a, u8, &.{ try times(a, "{\"items\":", max_nesting + 1), "{\"type\":\"string\"}", try times(a, "}", max_nesting + 1) });
+    try std.testing.expectError(error.Refused, checkNesting(&cx, .json_schema, deep_items, "schema"));
+    const ok_items = try std.mem.concat(a, u8, &.{ try times(a, "{\"items\":", max_nesting), "{\"type\":\"string\"}", try times(a, "}", max_nesting) });
+    try checkNesting(&cx, .json_schema, ok_items, "schema");
+    const deep_any = try std.mem.concat(a, u8, &.{ try times(a, "{\"anyOf\":[", max_nesting + 1), "{\"type\":\"string\"}", try times(a, "]}", max_nesting + 1) });
+    try std.testing.expectError(error.Refused, checkNesting(&cx, .json_schema, deep_any, "schema"));
+    const deep_tag = try std.mem.concat(a, u8, &.{ try times(a, "{\"type\":\"optional\",\"content\":", max_nesting + 1), "{\"type\":\"const_string\",\"value\":\"x\"}", try times(a, "}", max_nesting + 1) });
+    try std.testing.expectError(error.Refused, checkNesting(&cx, .structural_tag, deep_tag, "tools"));
+    const ok_tag = try std.mem.concat(a, u8, &.{ try times(a, "{\"type\":\"optional\",\"content\":", max_nesting), "{\"type\":\"const_string\",\"value\":\"x\"}", try times(a, "}", max_nesting) });
+    try checkNesting(&cx, .structural_tag, ok_tag, "tools");
+    const deep_re = try std.mem.concat(a, u8, &.{ try times(a, "(", max_nesting + 1), "a", try times(a, ")", max_nesting + 1) });
+    const qwen_str_schema = try std.mem.concat(a, u8, &.{ "{\"type\":\"qwen_xml_parameter\",\"schema\":\"{\\\"type\\\":\\\"string\\\",\\\"pattern\\\":\\\"", deep_re, "\\\"}\"}" });
+    try std.testing.expectError(error.Refused, checkNesting(&cx, .structural_tag, qwen_str_schema, "tools"));
+    const over_900 = try std.mem.concat(a, u8, &.{ try times(a, "{\"items\":", 901), "{\"type\":\"string\"}", try times(a, "}", 901) });
+    try std.testing.expectError(error.Refused, checkNesting(&cx, .json_schema, over_900, "schema"));
+    const over_900_json_str = try json.stringify(a, .{ .string = over_900 }, .{ .ascii = false });
+    const over_900_tag = try std.mem.concat(a, u8, &.{ "{\"type\":\"json_schema\",\"json_schema\":", over_900_json_str, "}" });
+    try std.testing.expectError(error.Refused, checkNesting(&cx, .structural_tag, over_900_tag, "tools"));
 }
