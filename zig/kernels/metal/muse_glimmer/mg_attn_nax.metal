@@ -221,7 +221,7 @@ static inline void mg_nax_load_kv32(
       }
     }
   }
-  auto write_part = [&](uint qi, auto& alo, auto& ahi) {
+  auto write_part = [&](uint qi, thread auto& alo, thread auto& ahi) {
     const uint r = r0 + qi;
     #pragma clang loop unroll(full)
     for (ushort i = 0; i < alo.get_capacity(); ++i) {
