@@ -6,6 +6,11 @@ pub const text_type = "muse_glimmer_text";
 pub const text_prefix = "model.language_model.";
 pub const bare_prefix = "model.";
 pub const max_layers: usize = 64;
+pub const max_hidden: usize = 65536;
+pub const max_intermediate: usize = 262144;
+pub const max_vocab: usize = 2_000_000;
+pub const max_heads: usize = 512;
+pub const max_position_cap: usize = 16_777_216;
 pub const default_softcap_clamp: f32 = 15.0;
 
 pub const Dtype = enum(u8) {
@@ -129,7 +134,7 @@ pub const Config = struct {
         const is_multimodal = std.mem.eql(u8, top_mt, model_type);
         const is_text_only = std.mem.eql(u8, top_mt, text_type);
         if (!is_multimodal and !is_text_only) return error.UnsupportedModelType;
-        if (hasNonNull(top, "quantization_config")) return error.UnsupportedDtype;
+        if (hasNonNull(top, "quantization_config") or hasNonNull(top, "quantization")) return error.UnsupportedDtype;
         const text = blk: {
             if (is_multimodal) {
                 const tc = top.get("text_config") orelse return error.MissingField;
@@ -142,7 +147,8 @@ pub const Config = struct {
             }
             break :blk top;
         };
-        if (hasNonNull(text, "quantization_config")) return error.UnsupportedDtype;
+        if (hasNonNull(text, "quantization_config") or hasNonNull(text, "quantization")) return error.UnsupportedDtype;
+        if (top.get("vision_config")) |vc| if (vc != .null and vc != .object) return error.BadConfig;
         const dtype_raw = jsonStr(top, "dtype") orelse jsonStr(top, "torch_dtype") orelse
             jsonStr(text, "dtype") orelse jsonStr(text, "torch_dtype") orelse "bfloat16";
         const dtype = try Dtype.parse(dtype_raw);
@@ -192,6 +198,22 @@ pub const Config = struct {
         return cfg;
     }
 
+    /// Read and validate `config.json` (and optional `generation_config.json`) from a checkpoint directory.
+    pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Config {
+        const cfg_path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
+        defer gpa.free(cfg_path);
+        const cfg_text = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, gpa, .limited(1 << 24));
+        defer gpa.free(cfg_text);
+        const gen_path = try std.fs.path.join(gpa, &.{ dir, "generation_config.json" });
+        defer gpa.free(gen_path);
+        const gen_text: ?[]u8 = std.Io.Dir.cwd().readFileAlloc(io, gen_path, gpa, .limited(1 << 20)) catch |err| switch (err) {
+            error.FileNotFound => null,
+            else => return err,
+        };
+        defer if (gen_text) |g| gpa.free(g);
+        return parse(gpa, cfg_text, gen_text);
+    }
+
     fn addEos(c: *Config, v: std.json.Value) !void {
         switch (v) {
             .null => {},
@@ -213,11 +235,14 @@ pub const Config = struct {
 
 fn validateGeometry(c: *const Config) !void {
     if (c.layers == 0 or c.layers > max_layers) return error.TooManyLayers;
-    if (c.hidden == 0 or c.intermediate == 0 or c.vocab == 0 or c.max_position == 0) return error.InvalidConfig;
+    if (c.hidden == 0 or c.hidden > max_hidden) return error.InvalidConfig;
+    if (c.intermediate == 0 or c.intermediate > max_intermediate) return error.InvalidConfig;
+    if (c.vocab == 0 or c.vocab > max_vocab) return error.InvalidConfig;
+    if (c.max_position == 0 or c.max_position > max_position_cap) return error.InvalidConfig;
     if (c.sliding_window == 0 or c.sliding_window > c.max_position) return error.InvalidConfig;
     if (c.head_dim != 128) return error.HeadDim;
-    if (c.heads == 0 or c.kv_heads == 0 or c.heads % c.kv_heads != 0) return error.GroupSize;
-    if (c.heads / c.kv_heads > 32) return error.GroupSize;
+    if (c.heads == 0 or c.heads > max_heads or c.kv_heads == 0 or c.kv_heads > max_heads) return error.GroupSize;
+    if (c.heads % c.kv_heads != 0 or c.heads / c.kv_heads > 32) return error.GroupSize;
     if (!(c.rms_norm_eps > 0.0 and std.math.isFinite(c.rms_norm_eps))) return error.InvalidConfig;
     if (!(c.post_norm_eps > 0.0 and std.math.isFinite(c.post_norm_eps))) return error.InvalidConfig;
     if (!(c.qk_scale_factor > 0.0 and std.math.isFinite(c.qk_scale_factor))) return error.InvalidConfig;

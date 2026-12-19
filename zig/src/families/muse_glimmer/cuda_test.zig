@@ -311,12 +311,15 @@ test "muse_glimmer cuda kernels: fake driver loads all 8 symbols and packs exact
     try ops.launchAttnGateSigmoid(st, 0x10, 0x20, 0x30, 4 * 4096, .bf16);
     try ops.launchSwiglu(st, 0x10, 0x20, 0x30, 4 * 19968, .fp16);
     try ops.launchLogitSoftcap(st, 0x10, 202048, 0.19611613, 20.0);
+    try ops.launchArgmaxF32(st, 4, 0x10, 0x20, 0x30, 202048);
     try ops.launchGqaDecodeGated(st, 4, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 32, 2, 1_048_576, 0, 0.08838835, .bf16);
     try ops.launchEmbed(st, 0, 0x10, 0x20, 0x30, 6656, 202048, 1e-5, .bf16);
-    try t.expectEqual(@as(usize, 9), Rec.call_n);
+    try t.expectEqual(@as(usize, 10), Rec.call_n);
     try t.expectEqual(@as(c_uint, 4), Rec.calls[0].gx);
     try t.expectEqual(@as(c_uint, 256), Rec.calls[0].bx);
-    try t.expectEqual(@as(c_uint, 8), Rec.calls[8].gx);
-    try t.expectEqual(@as(c_uint, 4), Rec.calls[8].gy);
-    try t.expectEqual(@as(c_uint, 128), Rec.calls[8].bx);
+    try t.expectEqual(@as(c_uint, 4), Rec.calls[8].gx);
+    try t.expectEqual(@as(c_uint, 256), Rec.calls[8].bx);
+    try t.expectEqual(@as(c_uint, 8), Rec.calls[9].gx);
+    try t.expectEqual(@as(c_uint, 4), Rec.calls[9].gy);
+    try t.expectEqual(@as(c_uint, 128), Rec.calls[9].bx);
 }

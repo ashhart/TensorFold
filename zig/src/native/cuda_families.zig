@@ -13,9 +13,10 @@ const spark25 = @import("spark25");
 const dory = @import("dory");
 const qwen3 = @import("qwen3_cuda");
 const inkling2 = @import("inkling2");
+const muse_glimmer = @import("muse_glimmer_cuda");
 
 /// CUDA families provide metadata, open their lane backend and explain their refusals.
-pub const registry = .{ nemotron.native, nemotron.omni, nemotron.transcribe, glm.native, glm.native_dsa, minimax.native, qwen35.native, qwen35.native_moe, qwen35.native_loop, flashnext.native, kolibri1.native, gemma4.native, gemma4.native31, spark25.native, dory.native, @import("dots_mocr_cuda").native, @import("nanbeige43_cuda").native, @import("muse_spark").native, @import("hy4_flash_fp8").native, @import("ernie5_5_cuda").native, @import("ricursive_cuda").tp2.native, @import("ricursive_cuda").native, @import("lfm3_cuda").native, @import("lfm2_moe_cuda").native, inkling2.native };
+pub const registry = .{ nemotron.native, nemotron.omni, nemotron.transcribe, glm.native, glm.native_dsa, minimax.native, qwen35.native, qwen35.native_moe, qwen35.native_loop, flashnext.native, kolibri1.native, gemma4.native, gemma4.native31, spark25.native, dory.native, @import("dots_mocr_cuda").native, @import("nanbeige43_cuda").native, @import("muse_spark").native, @import("hy4_flash_fp8").native, @import("ernie5_5_cuda").native, @import("ricursive_cuda").tp2.native, @import("ricursive_cuda").native, @import("lfm3_cuda").native, @import("lfm2_moe_cuda").native, inkling2.native, muse_glimmer.native };
 /// Model types the CUDA opener also takes (`cuda_also_model_types`): listed after the families, with their formats.
 const aliases: usize = blk: {
     var n: usize = 0;
@@ -74,8 +75,8 @@ pub const families: []const api.Family = blk: {
 test "every registered family and d1's decision engine are listed for capabilities" {
     try std.testing.expectEqual(@as(usize, metadata_count + 7 + aliases), families.len);
     try std.testing.expectEqualStrings("nemotron_h", families[0].model_type);
-    try std.testing.expectEqualStrings("lfm2_moe", families[metadata_count - 2].model_type);
-    try std.testing.expectEqualStrings("inkling2_loop", families[metadata_count - 1].model_type);
+    try std.testing.expectEqualStrings("inkling2_loop", families[metadata_count - 2].model_type);
+    try std.testing.expectEqualStrings("muse_glimmer", families[metadata_count - 1].model_type);
     try std.testing.expectEqualStrings("lfm2_vl", families[metadata_count].model_type);
     try std.testing.expectEqualStrings("qwen4", families[metadata_count + 2].model_type);
     try std.testing.expectEqualStrings("qwen4_text", families[metadata_count + 3].model_type);
@@ -164,6 +165,17 @@ test "CUDA aliases: Qwen4 EXLR8 format joins the native release owner and retain
         return std.testing.expectEqualStrings("exlr8", f.formats[f.formats.len - 1]);
     };
     return error.MissingQwen4Family;
+}
+
+test "CUDA capabilities: muse_glimmer and muse_glimmer_text advertise verbatim bf16 and fp16" {
+    for ([_][]const u8{ "muse_glimmer", "muse_glimmer_text" }) |mt| {
+        const f = for (families) |f| {
+            if (std.mem.eql(u8, f.model_type, mt)) break f;
+        } else return error.MissingMuseGlimmerFamily;
+        try std.testing.expectEqual(@as(usize, 2), f.formats.len);
+        try std.testing.expectEqualStrings("bf16", f.formats[0]);
+        try std.testing.expectEqualStrings("fp16", f.formats[1]);
+    }
 }
 
 test {

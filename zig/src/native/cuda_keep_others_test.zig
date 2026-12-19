@@ -10,9 +10,13 @@ test "keep others: the registry row names exactly the CUDA families with a host 
         const keeps = comptime @hasDecl(F, "snap_save");
         try std.testing.expectEqual(keeps, row.applies(F.model_type, "cuda"));
         // a model_type two entries serve (Ripple at one rank and at --tp 2) is one family of the row
-        const again = comptime for (registry, 0..) |E, j| {
-            if (j < i and std.mem.eql(u8, E.model_type, F.model_type)) break true;
-        } else false;
+        const again = comptime blk: {
+            @setEvalBranchQuota(8000);
+            for (registry, 0..) |E, j| {
+                if (j < i and std.mem.eql(u8, E.model_type, F.model_type)) break :blk true;
+            }
+            break :blk false;
+        };
         cached += @intFromBool(keeps and !again);
     }
     try std.testing.expectEqual(row.families.len, cached);
