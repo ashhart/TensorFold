@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(sampled_block_verify): exact FP64 sampled block and multi-branch speculative verifier (#10585, refs #7697)
+
 - core(auto_serve_tuner): add closed-loop pure-integer zero-flag serving self-tuner with A-B-B-A hysteresis and OOM rails (#10584)
 
 - core(gdn_fast_wy): add chunkwise WY GatedDeltaNet exact reference, TF32 parity harness, and default-off tile planner (#10583, refs #10407)
