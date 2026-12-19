@@ -161,7 +161,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     step.dependOn(&pages_run.step);
     const api = glm.import_table.get("engine_api").?; // the family's own (the shared store's types): one module, one set of types
     const admit_mod = b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_admit.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "engine_api", .module = api }} });
-    const adapter = b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_prompt_pages.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "core", .module = mods.core }, .{ .name = "engine_api", .module = api } } });
+    const adapter = b.createModule(.{ .root_source_file = b.path("zig/src/native/prompt_pages.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "core", .module = mods.core }, .{ .name = "engine_api", .module = api } } });
     const shared_starts = b.addRunArtifact(b.addTest(.{ .root_module = adapter, .filters = &.{"shared request starts:"} }));
     b.step("test-glm-shared-starts-adapter-host", "Snapshot-owned off-grid tails through the actual shared page adapter").dependOn(&shared_starts.step);
     step.dependOn(&shared_starts.step);

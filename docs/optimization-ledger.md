@@ -11,7 +11,7 @@ Shared helpers that hold the cross-family parts:
 - `zig/src/core/kv_pool.zig`: the core KV page pool, its leases and promises. CUDA's plan for it is in
   `zig/src/native/cuda_kv_pool.zig`, and the page reads in `zig/kernels/cuda/common/kv_pages.cuh`.
 - `zig/src/core/prompt_radix.zig` and `zig/src/core/kv_prompts.zig`: one prompt store over the pool's pages
-  (`TF_KV_SHARE`), with the CUDA adapter in `zig/src/native/cuda_prompt_pages.zig`.
+  (`TF_KV_SHARE`), with the native adapter in `zig/src/native/prompt_pages.zig`.
 - `zig/src/core/kv_ledger.zig`: the admission ledger the lane host checks for every request.
 - `zig/src/core/lane_host.zig` and `zig/src/core/lanes/`: rounds, shared drafts, copy drafts (`context_copy.zig`,
   with the search in `zig/src/core/copy_index.zig`) and `--decode-share`.
