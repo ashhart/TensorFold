@@ -272,6 +272,8 @@ pub const PrefixIndex = struct {
         const num_blocks = try block_hash.fullBlockCount(params.tokens.len, self.block_tokens);
         if (block_count > num_blocks) return error.InvalidBlockCount;
 
+        // Release never advances the clock, so its rank scratch can hold one slot per verified depth.
+        const slots = self.staging.rank_scratch;
         const width: usize = @as(usize, self.block_tokens);
         var scratch_acct = MatchAccounting{};
         var prev = block_hash.zero_digest;
@@ -283,11 +285,12 @@ pub const PrefixIndex = struct {
                 .collision => return error.DigestCollision,
                 .hit => |h| {
                     if (self.arena[h.slot_idx].entry.ref_count == 0) return error.RefCountUnderflow;
+                    slots[b] = h.slot_idx;
                     prev = h.chain_digest;
                 },
             }
         }
-        self.decrementRefs(params, block_count);
+        for (slots[0..block_count]) |slot_idx| self.arena[slot_idx].entry.ref_count -= 1;
         return block_count;
     }
 
