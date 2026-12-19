@@ -118,27 +118,7 @@ pub const CudaBackend = struct {
         return if (m.taps) |*ts| ts.encodeCtx(m.k.df2.tap) else null;
     }
     pub fn facts(m: *const CudaBackend) lanes.Model {
-        var f: lanes.Model = .{
-            .exact_width = window,
-            .hidden_rows = true,
-            .batch_rows = gpu_rows,
-            .max_streams = @intCast(m.slots.len),
-            .streams_exact = true,
-            .copy_drafts = true,
-        };
-        if (m.use_mtp) {
-            f.context_copies = true;
-            f.copy_match = 8;
-            f.mtp = true;
-            f.speculate = true;
-            f.speculate_early = false;
-            f.plain_guard = true;
-            f.drafts = 3;
-            f.mtp_step_ms = 1.50;
-            f.window_costs = &helpers.mtp_window_costs;
-            f.draft_prior = &helpers.mtp_prior;
-        }
-        return f;
+        return helpers.modelFacts(@intCast(m.slots.len), m.scratch.logits_rows_max, gpu_rows, m.use_mtp);
     }
 
     pub fn backend(m: *CudaBackend) be.Backend {
@@ -569,7 +549,8 @@ pub const CudaBackend = struct {
                 mtp_start = @intCast(r.start);
             }
 
-            try tree_draft.runDraftSlot(m.model, m.k, &m.state, &m.scratch, m.stream, slot, rec, sync_ids_buf[0..sync_rows], mtp_start, depth, m.use_tree and requests.len == 1, &m.graphs);
+            const lone = requests.len == 1 and helpers.activeSlots(m.slots) <= 1;
+            try tree_draft.runDraftSlot(m.model, m.k, &m.state, &m.scratch, m.stream, slot, rec, sync_ids_buf[0..sync_rows], mtp_start, depth, m.use_tree and lone, &m.graphs);
         }
     }
 

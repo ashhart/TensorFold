@@ -42,6 +42,7 @@ pub const Plan = struct {
     hint_from: u32 = 0, // the first row a non-binding draft hint proposed (0: none)
     recalled: bool = false, // the copy came from Recall's record
     graft_recalled: []const bool = &.{}, // each row from branch_from: a Recall candidate grafted it
+    tree_chain: accept.TreeChain = .{}, // flattened tree indices for head node probabilities
 
     pub fn count(p: Plan) usize {
         return p.held + p.tokens.len;
@@ -95,10 +96,8 @@ pub fn plan(e: *Engine, s: *Stream, copied: ?Copy) !Plan {
         } else if (s.drafts and queued != null) {
             const q = queued.?;
             if (q.tokens) |t| {
-                p.tokens = try a.dupe(u32, t);
-                if (q.parents) |parents| {
-                    if (!accept.isChain(parents)) p.parents = try a.dupe(i32, parents);
-                }
+                const planned = try accept.planTokens(a, t, q.parents, !e.alone and !e.cfg.shared_trees);
+                p.tokens, p.parents, p.tree_chain = .{ planned.tokens, planned.parents, planned.chain };
             } else {
                 p.held = q.count;
                 if (s.lanes) |*l| {
@@ -117,7 +116,7 @@ pub fn plan(e: *Engine, s: *Stream, copied: ?Copy) !Plan {
             if (p.context_copy) p.copy_trusted = trustedCopy(s);
         }
     }
-    if (!p.context_copy and e.cfg.fill_lanes > 0 and s.drafts and p.kind != .forced and (p.parents == null or p.lanes != null)) try fillLanes(e, s, &p);
+    if (!p.context_copy and e.cfg.fill_lanes > 0 and (e.alone or e.cfg.shared_trees) and s.drafts and p.kind != .forced and (p.parents == null or p.lanes != null)) try fillLanes(e, s, &p);
     // a depth probe asked one draft past the priced width: this round verifies it, so its estimate can move
     if (s.depth) |*st| if (st.probe) |rows| {
         p.probe_rows = @intCast(@min(rows, @as(i64, @intCast(p.count()))));
@@ -483,7 +482,13 @@ pub fn observeCopied(e: *const Engine, s: *Stream, recalled: bool, kept: usize, 
 }
 
 /// A context copy's appended rows: each its parent's chance times the stream's copy rate; the drafts keep their own.
-fn planChances(e: *Engine, p: Plan, n: usize) ![]const f64 {
+pub fn planChances(e: *Engine, p: Plan, n: usize) ![]const f64 {
+    if (p.tree_chain.indices.len >= n and p.tree_chain.len >= n) {
+        const a = e.arena.allocator();
+        if (try headNodeChances(e, p.stream, p.tree_chain.len)) |raw| return accept.gatherChances(a, raw, p.tree_chain.indices[0..n]);
+        if (e.cfg.draft_confidence != null and p.stream.sampling == null) return error.NoDraftProbabilities;
+        return alloc.chainProbabilities(a, try e.rule.rates(who(p.stream)), n);
+    }
     if (!p.context_copy or p.branch_from == 0 or p.parents == null or n < p.branch_from) return nodeChances(e, p.stream, n);
     const drafts = p.branch_from - 1;
     const out = try e.arena.allocator().alloc(f64, n);
@@ -552,17 +557,18 @@ test "a copy is trusted after a long match, or out of the prompt early in the re
     try std.testing.expect(!trustedCopy(&s)); // out of the prompt, past the reply's first tokens
 }
 
+fn headNodeChances(e: *Engine, s: *Stream, n: usize) !?[]const f64 {
+    if (!e.cfg.node_probabilities) return null;
+    const chances = e.backend.vtable.probabilities orelse return null;
+    const out = try e.arena.allocator().alloc(f64, n);
+    return if (try chances(e.backend.ptr, s, out)) out else null;
+}
+
 /// The head's chance for each held draft, else (a sampled draw has none) chains from per-depth acceptance.
 pub fn nodeChances(e: *Engine, s: *Stream, n: usize) ![]const f64 {
-    const a = e.arena.allocator();
-    if (e.cfg.node_probabilities) {
-        if (e.backend.vtable.probabilities) |chances| {
-            const out = try a.alloc(f64, n);
-            if (try chances(e.backend.ptr, s, out)) return out;
-        }
-    }
+    if (try headNodeChances(e, s, n)) |out| return out;
     if (e.cfg.draft_confidence != null and s.sampling == null) return error.NoDraftProbabilities;
-    return alloc.chainProbabilities(a, try e.rule.rates(who(s)), n);
+    return alloc.chainProbabilities(e.arena.allocator(), try e.rule.rates(who(s)), n);
 }
 
 /// The grammar walk stays shared by serial windows and parallel per-stream jobs.

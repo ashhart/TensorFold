@@ -26,4 +26,9 @@ test {
     _ = config;
     _ = taps;
     _ = dflash2_config;
+    _ = @import("cuda/backend_helpers.zig");
+}
+
+test "nemochonk cuda backend facts analyze cleanly" {
+    _ = &backend.CudaBackend.facts;
 }

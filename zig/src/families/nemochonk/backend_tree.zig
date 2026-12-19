@@ -350,6 +350,28 @@ pub fn growDynamicTree(
     return res;
 }
 
+/// Select dynamic tree settings for lone rounds or linear chain settings for shared rounds.
+pub fn draftPlan(depth: u32, room: u32, multi_stream: bool) TreeCfg {
+    if (multi_stream) {
+        const want: u32 = if (depth == 0 or room == 0) 0 else @min(@min(depth, 4), room);
+        return .{
+            .max_nodes = want,
+            .max_depth = @intCast(@min(want, 4)),
+            .beam_w0 = 1,
+            .beam_w = 1,
+            .stop_thresh = 0.0,
+            .node_prune = 0.0,
+            .cb1_levels = 4,
+            .use_cost_prune = false,
+        };
+    }
+    const want: u32 = if (depth == 0 or room == 0) 0 else @min(@as(u32, 15), room);
+    return .{
+        .max_nodes = @min(want, 15),
+        .max_depth = @intCast(@min(@as(u32, 7), @max(room, 1))),
+    };
+}
+
 pub fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
     const m = Metal.fromPtr(ptr);
     if (!m.use_mtp) {
@@ -391,22 +413,8 @@ pub fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
             m.state.limits.max_ctx - (mtp_start + sync_rows)
         else
             0;
-        const want_nodes: u32 = if (r.depth == 0 or room == 0) 0 else if (requests.len > 1) @min(r.depth, 4) else @min(@as(u32, 15), room);
-        const cfg: TreeCfg = if (requests.len > 1)
-            .{
-                .max_nodes = want_nodes,
-                .max_depth = @intCast(@min(want_nodes, 4)),
-                .beam_w = 1,
-                .stop_thresh = 0.0,
-                .node_prune = 0.0,
-                .cb1_levels = 4,
-                .use_cost_prune = false,
-            }
-        else
-            .{
-                .max_nodes = @min(want_nodes, 15),
-                .max_depth = @intCast(@min(@as(u32, 7), @max(room, 1))),
-            };
+        const multi_stream = requests.len > 1 or Metal.activeSlots(m.slots) > 1;
+        const cfg = draftPlan(r.depth, room, multi_stream);
 
         const pc: ?PendingCommit = if (m.pending_commit) |c0| blk: {
             if (c0.slot == slot) {
@@ -449,6 +457,7 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
         try m.flushPendingCommit();
         break :blk null;
     } else null;
+    try prefill_mod.flushKept(m, slot);
     const rec = &m.slots[slot];
     const rows = w.rows();
     var chain_parents: [window]i32 = undefined;
