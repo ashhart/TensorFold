@@ -232,6 +232,40 @@ pub fn flushKept(m: *Metal, slot: u32) !void {
     m.state.streams[slot].kept = 0;
 }
 
+/// O(0) Speculative Tree Commit: copies winning GDP leaf state + winning DSA path KV/ix.
+pub fn keepTree(m: *Metal, slot: u32, path: []const u32) !void {
+    const rec = &m.slots[slot];
+    if (path.len == 0 or path.len > rec.verified) return error.NemochonkWindow;
+    try m.flushPendingCommit();
+    const n_accept: u32 = @intCast(path.len);
+    const accepted_node: i32 = @intCast(path[path.len - 1]);
+    @memcpy(m.scratch.tree_accept_ids.slice(u32, n_accept), path);
+    m.pending_commit = .{ .slot = slot, .prefix_len = rec.start, .accepted_node = accepted_node, .n_accept = n_accept };
+    m.state.streams[slot].pos = rec.start + n_accept;
+    m.state.streams[slot].kept = 0;
+    rec.verified = 0;
+    rec.tree_verified = false;
+}
+
+pub fn keep(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) !void {
+    const m = Metal.fromPtr(ptr);
+    if (windows.len != paths.len) return error.NemochonkWindow;
+    if (windows.len == 1) {
+        const slot = try m.find(windows[0].stream);
+        if (m.slots[slot].tree_verified) return keepTree(m, slot, paths[0]);
+    }
+    for (windows, paths) |w, path| {
+        const slot = try m.find(w.stream);
+        if (path.len == 0 or path.len > w.rows() or m.slots[slot].verified != w.rows()) return error.NemochonkWindow;
+        for (path, 0..) |p, i| if (p != i) return error.NemochonkTreeUnsupported;
+    }
+    for (windows, paths) |w, path| {
+        const slot = try m.find(w.stream);
+        windowPosition(&m.state, slot, m.slots[slot], @intCast(path.len));
+        m.slots[slot].verified = 0;
+    }
+}
+
 test "Metal.facts enables root_copies and validates lanes.Config for MTP and non-MTP modes" {
     const t = std.testing;
     var g: @import("graph.zig").Graph = undefined;
