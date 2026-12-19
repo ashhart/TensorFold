@@ -24,6 +24,7 @@ pub const Reason = enum {
 };
 
 pub const Mode = enum { pipe, drain, verify, exit };
+pub const PrefixPolicy = enum { disabled, enabled };
 pub const loop_max_period = long_loop.loop_max_period;
 pub const loop_min_run = long_loop.loop_min_run;
 pub const loop_warm_in = long_loop.loop_warm_in;
@@ -145,11 +146,13 @@ pub const Spec = struct {
     key: []const u32 = &.{},
     cache_salt: ?u64 = null, // effective cache key and its exact optional salt
     memory_active: bool = false, // Folded Memory Weights v3 state injected as virtual prefix
+    prefix_policy: PrefixPolicy = .disabled,
 };
 pub const Stream = struct {
     embedding: ?@import("embedding.zig").Batch = null,
     readout: ?*const @import("readout.zig").Spec = null, // the request's; the backend writes its logits
     memory_active: bool = false,
+    prefix_policy: PrefixPolicy = .disabled,
     id: []const u8,
     prompt_len: usize,
     max_new: u32,
@@ -304,6 +307,7 @@ pub const Stream = struct {
             .key = spec.key,
             .cache_salt = spec.cache_salt,
             .memory_active = spec.memory_active,
+            .prefix_policy = spec.prefix_policy,
         };
         // under a grammar a forced close ends at the think end: the grammar takes the reply from the next token
         if (spec.grammar) |g| if (g.after) |end| if (std.mem.indexOfScalar(u32, s.think_close, end)) |at| {

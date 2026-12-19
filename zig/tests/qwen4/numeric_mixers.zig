@@ -80,14 +80,29 @@ fn normalized(g: *n.G, x: []const u16, w: n.Model.Norm, pos: usize) ![]u16 {
 }
 pub fn indexed(g: *n.G, w: n.Model.Indexed, state: anytype, layer: usize, x: n.Tensor, y: n.Tensor) !void {
     const c = g.c;
-    const l = state.layout.layers[layer];
-    const keys = n.view(u16, try state.kv(l.key));
-    const values = n.view(u16, try state.kv(l.value));
-    const raw = n.view(u16, try state.kv(l.index));
-    const pool = n.view(u16, try state.kv(l.pooled));
     const hd = c.head_dim;
     const di = c.index_dim;
     const kw = c.kv_heads * hd;
+    const capacity = state.layout.capacity;
+    const key_buffer = try g.b.allocate(try std.math.mul(usize, capacity, kw * 2));
+    defer g.b.release(key_buffer);
+    const value_buffer = try g.b.allocate(try std.math.mul(usize, capacity, kw * 2));
+    defer g.b.release(value_buffer);
+    const raw_buffer = try g.b.allocate(try std.math.mul(usize, capacity, di * 2));
+    defer g.b.release(raw_buffer);
+    const pool_rows = capacity / c.index_ratio;
+    const pool_buffer = try g.b.allocate(try std.math.mul(usize, pool_rows, di * 2));
+    defer g.b.release(pool_buffer);
+    if (state.pos > 0) {
+        try state.copyKvRows(key_buffer, 0, layer, .key, 0, state.pos, true);
+        try state.copyKvRows(value_buffer, 0, layer, .value, 0, state.pos, true);
+        try state.copyKvRows(raw_buffer, 0, layer, .index, 0, state.pos, true);
+        try state.copyKvRows(pool_buffer, 0, layer, .pooled, 0, state.pos / c.index_ratio, true);
+    }
+    const keys = std.mem.bytesAsSlice(u16, key_buffer);
+    const values = std.mem.bytesAsSlice(u16, value_buffer);
+    const raw = std.mem.bytesAsSlice(u16, raw_buffer);
+    const pool = std.mem.bytesAsSlice(u16, pool_buffer);
     for (0..x.rows) |r| {
         const pos = state.base_pos + r;
         const p = n.row(x, r);
@@ -96,10 +111,13 @@ pub fn indexed(g: *n.G, w: n.Model.Indexed, state: anytype, layer: usize, x: n.T
         const vr = p[qr.len + kw ..][0..kw];
         const ir = p[qr.len + 2 * kw ..];
         for (0..c.kv_heads) |head| @memcpy(keys[pos * kw + head * hd ..][0..hd], try normalized(g, kr[head * hd ..][0..hd], w.kn, pos));
+        try state.copyKvRows(key_buffer, pos * kw * 2, layer, .key, pos, 1, false);
         try trace.note(g, layer, "self_attn", "key", keys[pos * kw ..][0..kw], .bf16, r);
         @memcpy(values[pos * kw ..][0..kw], vr);
+        try state.copyKvRows(value_buffer, pos * kw * 2, layer, .value, pos, 1, false);
         if (g.probability_bf16) try trace.note(g, layer, "self_attn", "value", values[pos * kw ..][0..kw], .bf16, r);
         @memcpy(raw[pos * di ..][0..di], ir[c.index_heads * di ..]);
+        try state.copyKvRows(raw_buffer, pos * di * 2, layer, .index, pos, 1, false);
         const blocks = (pos + 1) / c.index_ratio;
         if ((pos + 1) % c.index_ratio == 0) {
             const b = blocks - 1;
@@ -110,6 +128,7 @@ pub fn indexed(g: *n.G, w: n.Model.Indexed, state: anytype, layer: usize, x: n.T
                 v.* = m.bf(sum / @as(f32, @floatFromInt(c.index_ratio)));
             }
             @memcpy(pool[b * di ..][0..di], try normalized(g, pooled, w.ikn, b * c.index_ratio));
+            try state.copyKvRows(pool_buffer, b * di * 2, layer, .pooled, b, 1, false);
             try trace.note(g, layer, "self_attn", "pooled", pool[b * di ..][0..di], .bf16, r);
         }
         const query_rows = try g.a.alloc(u16, c.heads * hd);

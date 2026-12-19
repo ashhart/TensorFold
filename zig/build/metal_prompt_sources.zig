@@ -5,6 +5,7 @@ fn inventoryModule(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.M
     const target = metal.resolved_target orelse b.graph.host;
     const assembly = b.createModule(.{ .root_source_file = b.path("zig/runtime_sources/assembly_metal.zig"), .imports = &.{.{ .name = "real_metal", .module = metal }} });
     const inventory = b.createModule(.{ .root_source_file = b.path("zig/metal_runtime_inventory.zig"), .target = target, .optimize = .debug, .link_libc = true });
+    inventory.addImport("flashnext_sources", b.createModule(.{ .root_source_file = b.path("zig/qwen4_flashnext_sources.zig"), .target = target, .optimize = .debug, .link_libc = true }));
     var imports = engine.import_table.iterator();
     while (imports.next()) |entry| {
         // one file one module: inventory path-imports tensorfold.zig, so the dflash module bound to it stays out

@@ -9,6 +9,7 @@ pub const exl3_load = host.exl3_load;
 pub const exl3_ngram = host.exl3_ngram;
 pub const replay_glue = host.replay_glue;
 pub const api = host.api;
+pub const kv_pool = host.kv_pool;
 pub const lanes = host.lanes;
 pub const lanes_sampling = host.lanes_sampling;
 pub const lanes_gpu_rule = host.lanes_gpu_rule;

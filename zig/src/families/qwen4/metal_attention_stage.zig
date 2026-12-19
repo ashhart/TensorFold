@@ -1,6 +1,5 @@
 //! Opt-in row-parallel verifier prep: QK RMSNorm, RoPE and the KV cache rows written by one dispatch.
 const std = @import("std");
-const edit = @import("../flashnext/geometry_source.zig");
 const qsa = @import("cuda_attention.zig");
 const generation = @import("metal_attention_source.zig");
 
@@ -45,6 +44,11 @@ pub const copies_stored = [2][2][]const u8{
 
 /// The prep's text with its norm and RoPE lines unchanged, plus extra groups copying V and the index key raw.
 pub fn fromPrep(a: std.mem.Allocator, prep: []const u8) ![]u8 {
+    return fromPrepWith(@import("flashnext_sources"), a, prep);
+}
+
+pub fn fromPrepWith(comptime sources: type, a: std.mem.Allocator, prep: []const u8) ![]u8 {
+    const edit = sources.geometry;
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();
     const mem = arena.allocator();
@@ -56,9 +60,14 @@ pub fn fromPrep(a: std.mem.Allocator, prep: []const u8) ![]u8 {
 
 /// The library holding only the staged kernel for geometry `g`.
 pub fn source(a: std.mem.Allocator, g: qsa.Geometry) ![]u8 {
-    const base = try generation.source(a, g);
+    return sourceWith(@import("flashnext_sources"), a, g);
+}
+
+pub fn sourceWith(comptime sources: type, a: std.mem.Allocator, g: qsa.Geometry) ![]u8 {
+    const edit = sources.geometry;
+    const base = try generation.sourceWith(sources, a, g);
     defer a.free(base);
-    const stage = try fromPrep(a, try edit.function(base, "void qwen4_attn_prep("));
+    const stage = try fromPrepWith(sources, a, try edit.function(base, "void qwen4_attn_prep("));
     defer a.free(stage);
     return std.mem.concat(a, u8, &.{
         "#include <metal_stdlib>\nusing namespace metal;\ntypedef bfloat bfloat16_t;\nstruct TF_RotaryScalar { float frequency, angle, cosine, sine, co, si; };\n",
@@ -75,12 +84,13 @@ fn geometry() qsa.Geometry {
 }
 
 test "Qwen4 rowpar QK-norm: the staged kernel keeps the prep's norm and RoPE text byte for byte" {
+    const geometry_source = @import("flashnext_sources").geometry;
     const base = try generation.source(t.allocator, geometry());
     defer t.allocator.free(base);
-    const prep = try edit.function(base, "void qwen4_attn_prep(");
+    const prep = try geometry_source.function(base, "void qwen4_attn_prep(");
     const text = try source(t.allocator, geometry());
     defer t.allocator.free(text);
-    const stage = try edit.function(text, "void " ++ name ++ "(");
+    const stage = try geometry_source.function(text, "void " ++ name ++ "(");
     const body_at = std.mem.indexOf(u8, prep, row_line).? + row_line.len;
     const stage_at = std.mem.indexOf(u8, stage, row_line ++ copies).? + row_line.len + copies.len;
     try t.expectEqualStrings(prep[body_at..], stage[stage_at..]);

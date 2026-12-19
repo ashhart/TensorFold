@@ -6,18 +6,23 @@ const cfg = @import("config.zig");
 pub const B = struct {
     pub const Buffer = []align(16) u8;
     pub const Mapped = struct { buffer: Buffer };
+    const PendingCopy = struct { to: Buffer, to_off: usize, from: Buffer, from_off: usize, bytes: usize };
     held: usize = 0,
     allocs: usize = 0,
     fail_drain: bool = false,
     last_only_supported: bool = false,
     verify_projection: bool = false,
     saw_verify_projection: bool = false,
+    drains_before_failure: ?usize = null,
     fail_alloc: usize = 0, // tests: the allocation that would be number `fail_alloc` fails (0: none)
+    defer_copies: bool = false,
+    pending_copies: std.ArrayList(PendingCopy) = .empty,
     copies: usize = 0,
     writes: usize = 0,
     mapped_bytes: usize = 0,
     maps: usize = 0,
     reads: usize = 0, // host reads: each waits for queued device work on a real backend
+    drains: usize = 0,
     pub fn allocationBytes(n: usize) !u64 {
         return n;
     }
@@ -49,12 +54,29 @@ pub const B = struct {
     }
     pub fn drain(b: *B) !void {
         if (b.fail_drain) return error.PlantedDrain;
+        if (b.drains_before_failure) |left| {
+            if (left == 0) {
+                b.drains_before_failure = null;
+                return error.PlantedDrain;
+            }
+            b.drains_before_failure = left - 1;
+        }
+        for (b.pending_copies.items) |pending| @memcpy(pending.to[pending.to_off..][0..pending.bytes], pending.from[pending.from_off..][0..pending.bytes]);
+        b.pending_copies.clearRetainingCapacity();
+        b.drains += 1;
+    }
+    pub fn deinit(b: *B) void {
+        b.pending_copies.deinit(a);
     }
     pub fn zero(_: *B, to: Buffer, off: usize, n: usize) !void {
         @memset(to[off..][0..n], 0);
     }
     pub fn copy(b: *B, to: Buffer, to_off: usize, from: Buffer, from_off: usize, n: usize) !void {
         b.copies += 1;
+        if (b.defer_copies) {
+            try b.pending_copies.append(a, .{ .to = to, .to_off = to_off, .from = from, .from_off = from_off, .bytes = n });
+            return;
+        }
         @memcpy(to[to_off..][0..n], from[from_off..][0..n]);
     }
     pub fn read(b: *B, from: Buffer, off: usize, out: []u8) !void {
@@ -247,10 +269,15 @@ test "Qwen4 engine owner: whole-path budget before allocation, shared rows, exac
     try t.expectEqual(@as(usize, 1), left.state.pos);
     try t.expect(!left.has_logits);
     try t.expect(right.has_logits);
+    const resident_release_drains = b.drains;
     try e.release(left);
+    try t.expectEqual(resident_release_drains, b.drains);
     try t.expectEqual(left, try e.lease());
     try t.expectEqual(@as(usize, 0), left.state.pos);
     const held = b.held;
+    e.fail();
+    try t.expectError(error.Qwen4EngineFailed, e.release(left));
+    try t.expect(left.leased);
     b.fail_drain = true;
     try t.expectError(error.PlantedDrain, e.close());
     try t.expectEqual(held, b.held);

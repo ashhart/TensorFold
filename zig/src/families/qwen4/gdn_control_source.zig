@@ -1,9 +1,12 @@
 //! Contract faults edit the generated production recurrence, including its real state stores.
 const std = @import("std");
-const edit = @import("../flashnext/geometry_source.zig");
 pub const Control = enum { production, nan, repeat, tail, sums };
 pub const cuda_names = [_][:0]const u8{ "qwen4_gdn_chain_bad_nan", "qwen4_gdn_chain_bad_repeat", "qwen4_gdn_chain_bad_tail", "qwen4_gdn_chain_bad_sums" };
 pub fn cuda(a: std.mem.Allocator, production: []const u8) ![]u8 {
+    return cudaWith(@import("flashnext_sources"), a, production);
+}
+pub fn cudaWith(comptime sources: type, a: std.mem.Allocator, production: []const u8) ![]u8 {
+    const edit = sources.geometry;
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();
     const mem = arena.allocator();
@@ -41,6 +44,10 @@ pub fn cuda(a: std.mem.Allocator, production: []const u8) ![]u8 {
     return std.mem.concat(a, u8, &pieces);
 }
 pub fn metal(a: std.mem.Allocator, text: []const u8, control: Control) ![]u8 {
+    return metalWith(@import("flashnext_sources"), a, text, control);
+}
+pub fn metalWith(comptime sources: type, a: std.mem.Allocator, text: []const u8, control: Control) ![]u8 {
+    const edit = sources.geometry;
     if (control == .production) return a.dupe(u8, text);
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();
@@ -74,5 +81,5 @@ pub fn metal(a: std.mem.Allocator, text: []const u8, control: Control) ![]u8 {
         const helper = if (control == .nan) "inline float qwen4_gdn_control(float x, uint r) {return isnan(x) ? 0.0f : x;}\n" else "inline float qwen4_gdn_control(float x, uint r) {return x + float(r);}\n";
         out = try edit.once(mem, out, "using namespace metal;\n", try std.mem.concat(mem, u8, &.{ "using namespace metal;\n", helper }));
     }
-    return if (control == .repeat) @import("metal_control.zig").pack(a, out) else a.dupe(u8, out);
+    return if (control == .repeat) @import("metal_control.zig").packWith(sources, a, out) else a.dupe(u8, out);
 }

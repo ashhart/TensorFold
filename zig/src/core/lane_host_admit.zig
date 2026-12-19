@@ -1,6 +1,7 @@
 //! Which queued request a lane host admits next: the head, or one behind a head that waits for pool room.
 const std = @import("std");
-const Id = @import("engine_api.zig").Id;
+const api = @import("engine_api.zig");
+const Id = api.Id;
 const LaneHost = @import("lane_host.zig").LaneHost;
 const Job = LaneHost.Job;
 const lanes = @import("lanes");
@@ -11,6 +12,13 @@ const ledger = @import("lane_host_ledger.zig");
 const warm = @import("lane_host_warm.zig");
 const Wait = @import("wait_reason.zig").Wait;
 const wiring = @import("agent_loop/runtime_wiring.zig");
+
+/// Resolve reusable-prefix eligibility once on the request copy before admission and stream creation.
+pub fn resolvePrefix(admit: ?api.Admit, request: *api.Request) void {
+    if (admit) |a| if (a.resolve_prefix) |resolve| {
+        request.prefix_policy = if (resolve(a.ctx, request)) .enabled else .disabled;
+    };
+}
 
 /// Strict input limits cap waiting jobs before the queue's insertion allocation.
 pub fn queueFull(count: usize) bool {
@@ -51,6 +59,7 @@ pub fn pick(h: *LaneHost) ?Pick {
 /// Why queued `job` can never fit this engine (null: it may when a lane frees): the backend's own words.
 pub fn refusal(h: *const LaneHost, job: *const Job) ?[]const u8 {
     const a = h.info_.admit orelse return null;
+    if (a.request_refuse) |refuse| return refuse(a.ctx, job.request);
     const refuse = a.refuse orelse return null;
     return refuse(a.ctx, @intCast(job.request.prompt.len), job.request.max_tokens);
 }
@@ -70,7 +79,7 @@ fn hold(h: *LaneHost, why: Wait) ?Pick {
 /// A queued request past a whole class, refused with every lane busy too: none read for or cancelled (lock held).
 pub fn refused(h: *LaneHost) ?usize {
     const a = h.info_.admit orelse return null;
-    if (a.need == null) return null; // no owner-class hook: no queue scan or per-job read/cancel checks
+    if (a.need == null and a.request_need == null) return null; // no owner-class hook: no queue scan or per-job read/cancel checks
     for (h.queued.items, 0..) |j, i| {
         if (passed(h, j) or std.mem.indexOfScalar(Id, h.cancels.items, j.id) != null) continue;
         if (ledger.pastClass(h, j)) return i;
@@ -165,7 +174,11 @@ fn fits(h: *const LaneHost, job: *const Job) bool {
     if (ledger.priced(h)) return ledger.fits(h, job);
     const a = h.info_.admit.?;
     if (ledger.never(h, job) != null) return true; // past a whole class: it goes on, to its refusal by name
-    return a.fits(a.ctx, @intCast(job.request.prompt.len), job.request.max_tokens) and ledger.fitsClasses(h, job);
+    const fits_request = if (a.request_fits) |check|
+        check(a.ctx, job.request)
+    else
+        a.fits(a.ctx, @intCast(job.request.prompt.len), job.request.max_tokens);
+    return fits_request and ledger.fitsClasses(h, job);
 }
 
 /// The oldest eligible background job past the opt-in age that came before the ordinary head, else that head.

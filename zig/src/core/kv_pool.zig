@@ -10,60 +10,7 @@ test {
     _ = @import("kv_pool_trim_cost_test.zig");
 }
 
-/// A family's stream memory: a fixed part at any length, paged caches a token, and a kept snapshot's slot.
-pub const Layout = struct {
-    /// Bytes a stream holds whatever its length: recurrent states, window scratch, its page table.
-    fixed_bytes: u64,
-    /// Bytes one token adds across every paged cache and layer.
-    token_bytes: u64,
-    /// Tokens a page holds.
-    page_tokens: u32,
-    /// Bytes of one kept snapshot's slot, outside the pages (0: no slots, the family's kept states are copies alone).
-    snap_bytes: u64,
-    /// Bytes a running stream takes from the pages beside its keys and values, as one run of whole pages (0: none).
-    run_bytes: u64 = 0,
-    /// Layers `token_bytes` spans, so a row is token_bytes / full_layers in each (0: not named, one row a token).
-    full_layers: u32 = 0,
-    /// A sliding window's rows outside the pool, by bytes a row a layer (null: none, or not named).
-    window: ?groups.Group = null,
-    /// Owner classes: ids c, c + W, c + 2W ... form class c, and a lease takes every id from one (1: today's pool).
-    classes: u32 = 1,
-
-    /// A layout whose full group is `full`, sized by its bytes a row over its layers.
-    pub fn ofRows(full: groups.Group, page_tokens: u32, fixed_bytes: u64, snap_bytes: u64) Layout {
-        return .{ .fixed_bytes = fixed_bytes, .token_bytes = full.bytes(), .page_tokens = page_tokens, .snap_bytes = snap_bytes, .full_layers = full.layers };
-    }
-
-    /// The pool's one group: every row of every paged layer.
-    pub fn group(l: Layout) groups.Group {
-        const n = @max(l.full_layers, 1);
-        return .{ .kind = .full, .row = l.token_bytes / n, .layers = n };
-    }
-
-    /// The groups the load report shows: the pool's, the window outside it, the state run and a snapshot slot.
-    pub fn shape(l: Layout) groups.Shape {
-        return .{ .full = l.group(), .named = l.full_layers > 0, .page_rows = l.page_tokens, .window = l.window, .run = l.run_bytes, .snap = l.snap_bytes };
-    }
-
-    pub fn pageBytes(l: Layout) u64 {
-        return l.token_bytes * l.page_tokens;
-    }
-
-    /// Pages `tokens` rows take.
-    pub fn pages(l: Layout, tokens: u64) usize {
-        return @intCast((tokens + l.page_tokens - 1) / l.page_tokens);
-    }
-
-    /// Pages a request reserves at admission: its prompt, its reply and one last verify window, and its run.
-    pub fn need(l: Layout, prompt: u64, max_tokens: u64, window: u64) usize {
-        return l.pages(prompt + max_tokens + window) + l.runPages();
-    }
-
-    /// Consecutive pages a running stream's `run_bytes` take.
-    pub fn runPages(l: Layout) usize {
-        return @intCast(groups.state(l.run_bytes, l.pageBytes()).pages);
-    }
-};
+pub const Layout = @import("kv_pool_layout.zig").Layout;
 
 /// A family whose unpaged streams allocate a request's rows at open, never a whole window (the KV admission ledger).
 pub const PerRequest = struct {
@@ -242,6 +189,8 @@ pub const Pool = struct {
     free: []u32, // a stack of free ids, `nfree` deep
     nfree: usize,
     promised: usize = 0,
+    /// Failed asynchronous owners quarantine the arena until a successful drain proves queued work complete.
+    quarantined: std.atomic.Value(bool) = .init(false),
     nreclaimable: usize = 0, // one non-lease holder, so eviction can free the page
     nkept: usize = 0, // pages with a holder beyond their leases; may also be leased
     nleased: usize = 0, // pages mapped by at least one lease, counted once
@@ -311,14 +260,24 @@ pub const Pool = struct {
 
     /// Whether `need` pages could be promised now, the store's idle pages counted.
     pub fn fits(p: *const Pool, need: usize) bool {
-        return p.available() + p.reclaimable() >= p.want(null, need);
+        return !p.quarantined.load(.acquire) and p.available() + p.reclaimable() >= p.want(null, need);
+    }
+
+    /// Freeze all new page promises, holds and adoptions after an asynchronous failure.
+    pub fn quarantine(p: *Pool) void {
+        p.enter();
+        defer p.leave();
+        p.quarantined.store(true, .release);
     }
 
     /// Ask the reclaim chain when shared cache holders hide idle pages from the conservative fit count.
     pub fn reclaim(p: *Pool, need: usize) bool {
         p.enter();
         defer p.leave();
+        if (p.quarantined.load(.acquire)) return false;
         p.reclaimFor(need);
+        // Reclaim callbacks can quarantine the pool; freed pages cannot authorize new promises.
+        if (p.quarantined.load(.acquire)) return false;
         return p.available() >= p.want(null, need);
     }
 
@@ -366,7 +325,7 @@ pub const Pool = struct {
         return p.refs[id];
     }
 
-    /// One more holder of a held page; a free page is never retained, only taken.
+    /// Add a holder to a held page; retains extend lifetime in quarantine but never restore schedulability.
     pub fn retain(p: *Pool, id: u32) void {
         p.enter();
         defer p.leave();
@@ -394,7 +353,9 @@ pub const Pool = struct {
     pub fn promise(p: *Pool, l: *Lease, n: usize) error{LaneMemory}!void {
         p.enter();
         defer p.leave();
+        if (p.quarantined.load(.acquire)) return error.LaneMemory;
         p.reclaimFor(n);
+        if (p.quarantined.load(.acquire)) return error.LaneMemory;
         if (p.availableIn(l.owner) < p.want(l.owner, n)) return error.LaneMemory; // its class's test, bytes inside it
         p.promised += n; // a sub-count of the ledger's: it passed the ledger's test above, never a second one
         p.cpromised[l.owner] += n;
@@ -405,7 +366,9 @@ pub const Pool = struct {
     pub fn hold(p: *Pool, out: []u32) bool {
         p.enter();
         defer p.leave();
+        if (p.quarantined.load(.acquire)) return false;
         p.reclaimFor(out.len);
+        if (p.quarantined.load(.acquire)) return false;
         const c = p.roomiest(); // above one class: all from one, as a lease's
         if (p.availableIn(c) < p.want(c, out.len)) return false;
         for (out) |*id| {
@@ -430,8 +393,10 @@ pub const Pool = struct {
     fn reclaimFor(p: *Pool, n: usize) void {
         const chain = p.reclaims; // a store that leaves while asked does not shift the walk
         for (chain.hooks()) |r| {
+            if (p.quarantined.load(.acquire)) return;
             if (p.available() >= p.want(null, n)) return;
             _ = r.call(r.ctx, p.want(null, n));
+            if (p.quarantined.load(.acquire)) return;
         }
     }
 
@@ -446,9 +411,10 @@ pub const Pool = struct {
     }
 
     /// A free page from `l`'s promise, appended to its table.
-    pub fn take(p: *Pool, l: *Lease) error{ PastReservation, OutOfMemory }!u32 {
+    pub fn take(p: *Pool, l: *Lease) error{ PastReservation, PoolQuarantined, OutOfMemory }!u32 {
         p.enter();
         defer p.leave();
+        if (p.quarantined.load(.acquire)) return error.PoolQuarantined;
         if (l.promised == 0) return error.PastReservation;
         try l.ids.ensureUnusedCapacity(p.gpa, 1);
         const id = owners.pop(p, l.owner);
@@ -460,10 +426,14 @@ pub const Pool = struct {
         return id;
     }
 
-    /// Pages a store's resume retained for this stream (its matched path), at the head of its table.
-    pub fn adopt(p: *Pool, l: *Lease, ids: []const u32) error{OutOfMemory}!void {
+    /// Transfer each supplied extra page reference to this lease; quarantine or allocation failure drops it.
+    pub fn adopt(p: *Pool, l: *Lease, ids: []const u32) error{ OutOfMemory, PoolQuarantined }!void {
         p.enter();
         defer p.leave();
+        if (p.quarantined.load(.acquire)) {
+            for (ids) |id| p.release(id);
+            return error.PoolQuarantined;
+        }
         for (ids) |id| owners.owned(p, l, id);
         l.ids.appendSlice(p.gpa, ids) catch |e| {
             for (ids) |id| p.release(id);
@@ -472,10 +442,11 @@ pub const Pool = struct {
         for (ids) |id| p.ownership(id, p.refs[id], p.leased[id] + 1);
     }
 
-    /// The stream's page `i` swapped for the store's copy `id` of the same tokens (a keep's Kept.shared).
-    pub fn share(p: *Pool, l: *Lease, i: usize, id: u32) void {
+    /// Replace lease page i with a store-held copy; the store keeps its reference and rejection changes neither owner.
+    pub fn share(p: *Pool, l: *Lease, i: usize, id: u32) error{PoolQuarantined}!void {
         p.enter();
         defer p.leave();
+        if (p.quarantined.load(.acquire)) return error.PoolQuarantined;
         const old = l.ids.items[i];
         if (old == id) return;
         owners.owned(p, l, id);
@@ -485,27 +456,31 @@ pub const Pool = struct {
         if (old != retirement.none) p.unlease(old);
     }
 
-    /// `l` covers `n` pages, taken from its promise, and the new entries reach `table`; a failure takes them back.
+    /// Cover n promised pages; recoverable write failure restores credits and uncertain repair quarantines the pool.
     pub fn cover(p: *Pool, l: *Lease, n: usize, table: ?Table) !void {
         p.enter();
         defer p.leave();
+        if (p.quarantined.load(.acquire)) return error.PoolQuarantined;
         const old = l.ids.items.len;
-        errdefer p.shrink(l, old);
+        errdefer if (!p.quarantined.load(.acquire)) p.shrink(l, old);
         while (l.ids.items.len < n) _ = try p.take(l);
         if (table) |t| if (l.ids.items.len > old) try t.write(t.ctx, l.ids.items, old);
+        if (p.quarantined.load(.acquire)) return error.PoolQuarantined;
     }
 
     /// `cover` for an empty table: n consecutive ids from a multiple of `step` when they are free, else as `cover`.
     pub fn coverRun(p: *Pool, l: *Lease, n: usize, step: usize, table: ?Table) !void {
         p.enter();
         defer p.leave();
+        if (p.quarantined.load(.acquire)) return error.PoolQuarantined;
         if (l.ids.items.len > 0 or n == 0 or l.promised < n or p.classes > 1) return p.cover(l, n, table);
         try l.ids.ensureTotalCapacity(p.gpa, n);
         const start = p.findAligned(n, step) orelse return p.cover(l, n, table);
         owners.claimAt(p, l, start, n);
         for (0..n) |i| l.ids.appendAssumeCapacity(@intCast(start + i)); // held as `take` holds a page: `finish` frees them
-        errdefer p.shrink(l, 0);
+        errdefer if (!p.quarantined.load(.acquire)) p.shrink(l, 0);
         if (table) |t| try t.write(t.ctx, l.ids.items, 0);
+        if (p.quarantined.load(.acquire)) return error.PoolQuarantined;
     }
     /// `l`'s table back to `n` pages, the rest to its promise (rows a rolled-back window held; no reader in flight).
     pub fn trim(p: *Pool, l: *Lease, n: usize) void {
@@ -546,10 +521,11 @@ pub const Pool = struct {
             if (start < step) return null;
         }
     }
-    /// `k` consecutive pages from `l`'s promise, held as one run until releaseRun; null: no such run is free now.
+    /// Claim k consecutive promised pages as a run; null, including quarantine, leaves ownership unchanged.
     pub fn claimRun(p: *Pool, l: *Lease, k: usize) ?u32 {
         p.enter();
         defer p.leave();
+        if (p.quarantined.load(.acquire)) return null;
         if (l.promised < k or p.classes > 1) return null; // a run spans every class
         const start = p.findRun(k) orelse return null;
         owners.claimAt(p, l, start, k);

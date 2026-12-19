@@ -1,6 +1,5 @@
 //! Fault controls share one typed constant buffer, outside every production binding through slot 16.
 const std = @import("std");
-const edit = @import("../flashnext/geometry_source.zig");
 pub const slot: usize = 17;
 pub const Params = extern struct { repeat: u32 };
 pub const declaration = "struct Qwen4Control { uint repeat; };\n";
@@ -19,6 +18,10 @@ pub fn audit(source: []const u8) !void {
     }
 }
 pub fn pack(a: std.mem.Allocator, source: []const u8) ![]u8 {
+    return packWith(@import("flashnext_sources"), a, source);
+}
+pub fn packWith(comptime sources: type, a: std.mem.Allocator, source: []const u8) ![]u8 {
+    const edit = sources.geometry;
     if (std.mem.indexOf(u8, source, "[[buffer(17)]]") != null) return error.Qwen4ControlBindingCollision;
     const old = "constant uint& TF_REPEAT [[buffer(31)]]";
     if (std.mem.count(u8, source, old) == 0) return error.Qwen4ControlArgumentMissing;

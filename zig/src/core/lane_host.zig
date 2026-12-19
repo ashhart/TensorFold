@@ -62,7 +62,7 @@ pub const LaneHost = struct {
     lone_job: ?*Job = null, // the job that driver holds now
     cache_at: i64 = 0, // wall-clock ms of the last full cache and disk copy (republished at 1 Hz at most)
     page_disk: ?*@import("prompt_page_disk.zig").Tier = null,
-    share_store: ?ShareStore = null, // TF_KV_SHARE: a family's store keeps prompts as pool pages (no `cache` then)
+    share_store: ?ShareStore = null,
     cache: ?*pc.Store = null, // kept prompt states (engine thread only); the backend restores and saves them
     scoped: @import("handover_stores.zig").Stores = .{}, // #2349: each handover scope's own store (engine thread only)
     handoff: remote.Bind = .{}, // remote prefix, export, keep
@@ -124,6 +124,10 @@ pub const LaneHost = struct {
     /// A paged family's pool counts in this host's ledger, the only test its promises pass (#1943); before `start`.
     pub fn countPool(h: *LaneHost, pool: anytype) error{ PoolHasHost, NoClassHook }!void {
         return ledger.count(h, pool);
+    }
+    /// A paged pool plus per-lane buffers allocated at engine load, charged once as standing bytes.
+    pub fn countPoolWithStanding(h: *LaneHost, pool: anytype, standing: @import("kv_ledger.zig").Standing) error{ PoolHasHost, NoClassHook }!void {
+        return ledger.countStanding(h, pool, standing);
     }
     /// The pool counts on its own pages again (a host that never started).
     pub fn uncountPool(h: *LaneHost) void {
@@ -217,16 +221,11 @@ pub const LaneHost = struct {
         return @ptrCast(@alignCast(ctx));
     }
 
-    /// A family's share store: it keeps prompts as the cache does, and keys them by salt when `salted`.
-    pub const ShareStore = struct { salted: bool };
+    pub const ShareStore = @import("lane_host_share_store.zig").ShareStore;
 
     fn infoFn(ctx: *anyopaque) Info {
         const h = self(ctx);
-        var i = h.info_;
-        i.prompt_cache = i.prompt_cache or h.share_store != null;
-        // Its store uses the cache key; Recall skips salted requests.
-        i.cache_salt = h.cache != null or (if (h.share_store) |x| x.salted else false);
-        return i;
+        return @import("lane_host_share_store.zig").info(h.info_, h.cache != null, h.share_store);
     }
 
     fn submitFn(ctx: *anyopaque, id: Id, request: *const Request, sink: Sink) api.SubmitError!void {
@@ -235,7 +234,9 @@ pub const LaneHost = struct {
         if (@import("lane_prompt_only.zig").refuses(h, request) or !@import("lane_export.zig").exportable(h, request)) return error.InvalidRequest;
         if (h.closing.load(.acquire)) return error.Closed; // a stopped host has freed the queues status publication walks
         const job = h.gpa.create(Job) catch return error.Busy;
-        job.* = .{ .host = h, .id = id, .request = request, .sink = sink, .submitted = std.Io.Clock.awake.now(h.io).toNanoseconds() };
+        job.* = .{ .host = h, .id = id, .request = request, .request_copy = request.*, .sink = sink, .submitted = std.Io.Clock.awake.now(h.io).toNanoseconds() };
+        job.request = &job.request_copy.?;
+        @import("lane_host_admit.zig").resolvePrefix(h.info_.admit, &job.request_copy.?);
         // written before the lock: a trace line never holds the host's mutex (a refused request's line stays alone)
         if (h.trace) |t| t.line(.{ .t0_ns = job.submitted, .t1_ns = job.submitted, .kind = .submit, .id = id, .rows_to = request.prompt.len });
         h.mutex.lockUncancelable(h.io);

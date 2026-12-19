@@ -1,5 +1,6 @@
 //! Compile the actual serving CUDA recurrence on CPU with its maintained update body and exact shuffle tree.
 const std = @import("std");
+const sources = @import("qwen4_source_modules.zig");
 const gen = @import("../src/families/flashnext/hybrid_sources.zig");
 const ctl = @import("../src/families/qwen4/gdn_control_source.zig");
 const edit = @import("../src/families/flashnext/geometry_source.zig");
@@ -10,7 +11,7 @@ pub fn wire(b: *std.Build, module: *std.Build.Module) void {
 }
 pub fn generate(a: std.mem.Allocator) ![]const u8 {
     const serving = try gen.Gdn.cuda(a, @embedFile("../kernels/cuda/flashnext_gdn.cu"));
-    var text = try ctl.cuda(a, serving);
+    var text = try ctl.cudaWith(sources, a, serving);
     text = try edit.once(a, text, "#include \"common/act.cuh\"", @embedFile("../kernels/cuda/common/act.cuh"));
     text = try edit.once(a, text, "#include \"flashnext_shape.cuh\"", @embedFile("../kernels/cuda/flashnext_shape.cuh"));
     const update = try edit.function(text, "void update(");

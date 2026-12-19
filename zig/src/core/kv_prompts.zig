@@ -103,19 +103,138 @@ pub const Prompts = struct {
 
     /// At mark `at` the store takes the stream's pages and state; pages it held replace `l`'s, the whole table written.
     pub fn keepPages(p: Prompts, gpa: std.mem.Allocator, pool: *kv.Pool, l: *kv.Lease, q: Query, at: usize, owner: *anyopaque, page_tokens: usize, table: kv.Table) !bool {
+        if (pool.quarantined.load(.acquire)) return error.PoolQuarantined;
         const n = at / page_tokens;
         const path = try gpa.alloc(u32, n);
         defer gpa.free(path);
         const mine = try gpa.dupe(u32, l.ids.items);
         defer gpa.free(mine);
         const shared = p.keep(q, @intCast(at), owner, mine[0..n], path);
+        if (pool.quarantined.load(.acquire)) return error.PoolQuarantined;
         if (std.mem.eql(u32, mine[0..shared], path[0..shared])) return shared == n;
         @memcpy(mine[0..shared], path[0..shared]); // the same tokens' rows: a resume from any row is exact
         try table.write(table.ctx, mine, 0);
-        for (path[0..shared], 0..) |id, i| pool.share(l, i, id);
+        for (path[0..shared], 0..) |id, i| try pool.share(l, i, id);
         return shared == n;
     }
 };
+
+test "a quarantined share propagates after table publication without transferring lease ownership" {
+    const a = std.testing.allocator;
+    const kv_pool = kv;
+    const Fixture = struct {
+        page: u32,
+        fn begin(_: *anyopaque, _: Query, _: u32, _: []const u32, _: *anyopaque, _: *std.ArrayList(u32)) anyerror!Plan {
+            return error.Unused;
+        }
+        fn keep(ctx: *anyopaque, _: Query, _: u32, _: *anyopaque, _: []const u32, path: []u32) usize {
+            const f: *@This() = @ptrCast(@alignCast(ctx));
+            path[0] = f.page;
+            return 1;
+        }
+        fn report(_: *anyopaque, _: usize, _: u32, _: u64) void {}
+        fn free(_: *anyopaque, _: []const u32) void {}
+    };
+    const TableFixture = struct {
+        pool: *kv_pool.Pool,
+        id: u32 = 0,
+        fn write(ctx: *anyopaque, ids: []const u32, from: usize) anyerror!void {
+            const f: *@This() = @ptrCast(@alignCast(ctx));
+            if (from != 0 or ids.len != 1) return error.BadTableWrite;
+            f.id = ids[0];
+            f.pool.quarantine();
+        }
+    };
+
+    var pool = try kv_pool.Pool.init(a, 4, 128);
+    defer pool.deinit();
+    var lease: kv_pool.Lease = .{};
+    defer pool.finish(&lease);
+    try pool.promise(&lease, 1);
+    try pool.cover(&lease, 1, null);
+    const original = lease.ids.items[0];
+    var shared_page: [1]u32 = undefined;
+    try std.testing.expect(pool.hold(&shared_page)); // the store owns a real free page
+    const shared = shared_page[0];
+    defer pool.release(shared);
+    var prompt_fixture: Fixture = .{ .page = shared };
+    const vtable: Prompts.VTable = .{ .begin = Fixture.begin, .keep = Fixture.keep, .report = Fixture.report, .free = Fixture.free };
+    const prompts: Prompts = .{ .ctx = &prompt_fixture, .vtable = &vtable };
+    var table_fixture: TableFixture = .{ .pool = &pool };
+    const table: kv_pool.Table = .{ .ctx = &table_fixture, .write = TableFixture.write };
+    var owner: u8 = 0;
+    const tokens: [16]u32 = @splat(1);
+
+    try std.testing.expectError(error.PoolQuarantined, prompts.keepPages(a, &pool, &lease, .of(&tokens), 16, &owner, 16, table));
+    try std.testing.expectEqual(shared, table_fixture.id); // table write completed before share was refused
+    try std.testing.expectEqual(original, lease.ids.items[0]);
+    try std.testing.expectEqual(@as(u32, 1), pool.holders(original));
+    try std.testing.expectEqual(@as(u32, 1), pool.holders(shared)); // no destination lease reference was added
+    try std.testing.expect(pool.quarantined.load(.acquire));
+    try std.testing.expectError(error.PoolQuarantined, pool.share(&lease, 0, shared));
+
+    // A same-page no-op must still refuse once the shared pool is quarantined.
+    prompt_fixture.page = original;
+    table_fixture.id = std.math.maxInt(u32);
+    const before_same_page = pool.census();
+    try std.testing.expectError(error.PoolQuarantined, prompts.keepPages(a, &pool, &lease, .of(&tokens), 16, &owner, 16, table));
+    try std.testing.expectEqual(std.math.maxInt(u32), table_fixture.id); // no table write or ownership publication
+    try std.testing.expectEqual(original, lease.ids.items[0]);
+    try std.testing.expectEqual(@as(u32, 1), pool.holders(original));
+    try std.testing.expectEqual(@as(u32, 1), pool.holders(shared));
+    try std.testing.expectEqual(before_same_page, pool.census());
+}
+
+test "a same-page prompt keep refuses quarantine raised by the store callback" {
+    const a = std.testing.allocator;
+    const kv_pool = kv;
+    const Fixture = struct {
+        pool: *kv_pool.Pool,
+        page: u32,
+
+        fn begin(_: *anyopaque, _: Query, _: u32, _: []const u32, _: *anyopaque, _: *std.ArrayList(u32)) anyerror!Plan {
+            return error.Unused;
+        }
+        fn keep(ctx: *anyopaque, _: Query, _: u32, _: *anyopaque, _: []const u32, path: []u32) usize {
+            const f: *@This() = @ptrCast(@alignCast(ctx));
+            path[0] = f.page;
+            f.pool.quarantine();
+            return 1;
+        }
+        fn report(_: *anyopaque, _: usize, _: u32, _: u64) void {}
+        fn free(_: *anyopaque, _: []const u32) void {}
+    };
+    const TableFixture = struct {
+        writes: usize = 0,
+        fn write(ctx: *anyopaque, _: []const u32, _: usize) anyerror!void {
+            const f: *@This() = @ptrCast(@alignCast(ctx));
+            f.writes += 1;
+        }
+    };
+
+    var pool = try kv_pool.Pool.init(a, 2, 128);
+    defer pool.deinit();
+    var lease: kv_pool.Lease = .{};
+    defer pool.finish(&lease);
+    try pool.promise(&lease, 1);
+    try pool.cover(&lease, 1, null);
+    const page = lease.ids.items[0];
+    var fixture: Fixture = .{ .pool = &pool, .page = page };
+    const vtable: Prompts.VTable = .{ .begin = Fixture.begin, .keep = Fixture.keep, .report = Fixture.report, .free = Fixture.free };
+    const prompts: Prompts = .{ .ctx = &fixture, .vtable = &vtable };
+    var table_fixture: TableFixture = .{};
+    const table: kv_pool.Table = .{ .ctx = &table_fixture, .write = TableFixture.write };
+    var owner: u8 = 0;
+    const tokens: [16]u32 = @splat(1);
+    const before = pool.census();
+
+    try std.testing.expectError(error.PoolQuarantined, prompts.keepPages(a, &pool, &lease, .of(&tokens), 16, &owner, 16, table));
+    try std.testing.expect(pool.quarantined.load(.acquire));
+    try std.testing.expectEqual(@as(usize, 0), table_fixture.writes);
+    try std.testing.expectEqual(page, lease.ids.items[0]);
+    try std.testing.expectEqual(@as(u32, 1), pool.holders(page));
+    try std.testing.expectEqual(before, pool.census());
+}
 
 /// `n` free pool pages the store holds for a state's copied rows; NoCachePages: none, even reclaiming.
 pub fn holdBlob(gpa: std.mem.Allocator, pool: *kv.Pool, n: usize) ![]u32 {

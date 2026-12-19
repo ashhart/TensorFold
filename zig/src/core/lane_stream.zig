@@ -154,6 +154,7 @@ pub fn open(h: *LaneHost, job: *Job) bool {
         .key = if (memory_active) &.{} else r.cache_key,
         .cache_salt = r.cacheSalt(),
         .memory_active = memory_active,
+        .prefix_policy = if (memory_active) .disabled else r.prefix_policy,
     }) catch {
         freeProposer(h, job);
         recalls.release(job);

@@ -34,6 +34,10 @@ pub const Recorder = struct {
         if (b.fail_copy) return error.PlantedCopy;
         @memcpy(to[to_offset..][0..n], from[from_offset..][0..n]);
     }
+    pub fn write(b: *Recorder, buffer: Buffer, offset: usize, bytes: []const u8) !void {
+        b.note(&.{ 8, offset, bytes.len });
+        @memcpy(buffer[offset..][0..bytes.len], bytes);
+    }
     pub fn drain(b: *Recorder) !void {
         b.note(&.{5});
     }

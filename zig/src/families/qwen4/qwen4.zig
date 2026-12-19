@@ -172,6 +172,8 @@ test {
     _ = @import("kv_pages_test.zig");
     _ = @import("kv_runs_test.zig");
     _ = @import("state_test.zig");
+    _ = @import("paged_pages_test.zig");
+    _ = @import("paged_pages_async_test.zig");
     _ = @import("batch_state_test.zig");
     _ = @import("engine_test.zig");
     _ = @import("profile_test.zig");
@@ -195,6 +197,11 @@ test {
     _ = @import("metal4_kernels.zig");
     _ = @import("mtp_budget_test.zig");
     _ = @import("tfq_admission_test.zig");
+    _ = @import("native_host_paged_test.zig");
+    _ = @import("native_host_paged_failure_test.zig");
+    _ = @import("native_host_paged_cancel_test.zig");
+    _ = @import("native_host_paged_scheduler_test.zig");
+    _ = @import("native_host_radix_observer_test.zig");
     _ = @import("draw_inputs.zig");
     _ = @import("draw_recording_test.zig");
     _ = @import("metal_coupled_verify_test.zig");

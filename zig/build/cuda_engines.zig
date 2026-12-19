@@ -99,7 +99,7 @@ pub fn flashnextModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize
 pub fn engines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module, nemotron: *std.Build.Module, heat: *std.Build.Module, qwen35: *std.Build.Module, qwen_vision: *std.Build.Module) struct { api: *std.Build.Module, engines: *std.Build.Module, canon: *std.Build.Module, verbs: *std.Build.Module, fabric: *std.Build.Module } {
     const api = qwen35.import_table.get("engine_api").?; // family()'s, so the server and qwen3_5 share one
     const canon = canonModule(b, target, optimize);
-    const qwen4 = @import("qwen4.zig").module(b, target, optimize, core);
+    const qwen4 = @import("qwen4.zig").module(b, target, optimize, core, api);
     const dense = @import("cuda_dense.zig").module(b, target, optimize, cuda, core, lanes, qwen4.import_table.get("qwen27_dflash").?);
     const verbs = @import("tp.zig").verbsModule(b, target, optimize);
     const glm = glmCudaShared(b, target, optimize, cuda, core, lanes, heat, api, canon, verbs);

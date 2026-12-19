@@ -57,7 +57,8 @@ const Flushes = std.ArrayList(*api.ImprintAsk);
 /// One ask answered from the host's store, or from TF_KV_SHARE's store over pool pages when that is the one.
 fn reply(h: *LaneHost, a: *api.ImprintAsk, keys: @import("rows_ask.zig").Keys) void {
     if (h.cache == null) if (h.disk.shared) |s| {
-        const answered = a.answerShared(s);
+        const policy = if (h.share_store) |share| share.query_policy else null;
+        const answered = a.answerShared(s, h.disk.shared_namespace, policy);
         std.debug.assert(answered);
         return;
     };

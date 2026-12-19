@@ -128,8 +128,8 @@ pub const Ops = struct {
         return if (o.m.passes.getPtr(s)) |p| p.marks else &.{};
     }
     /// A chunk ended at `at`: at one of the store's marks the store keeps the stream's pages and state.
-    pub fn mark(o: Ops, s: *lanes.Stream, at: usize) void {
-        if (o.m.passes.getPtr(s)) |p| p.mark(o.m, s, o.cache(s), at);
+    pub fn mark(o: Ops, s: *lanes.Stream, at: usize) !void {
+        if (o.m.passes.getPtr(s)) |p| try p.mark(o.m, s, o.cache(s), at);
     }
     /// The pass's store plan ends (once): its line when `ok`, pages it never adopted back, its marks freed.
     pub fn end(o: Ops, s: *lanes.Stream, ok: bool) void {

@@ -1,5 +1,6 @@
 //! Emit actual specialized HC shader bodies into a CPU-only coroutine/SIMD instrument at configuration time.
 const std = @import("std");
+const sources = @import("qwen4_source_modules.zig");
 const hc = @import("../src/families/qwen4/metal_hc.zig");
 const ctl = @import("../src/families/qwen4/hc_control_source.zig");
 pub fn wire(b: *std.Build, module: *std.Build.Module) void {
@@ -11,9 +12,9 @@ pub fn generate(a: std.mem.Allocator) ![]const u8 {
     var out: std.Io.Writer.Allocating = .init(a);
     try out.writer.writeAll("#define TF_METAL_STRICT_BFLOAT 1\n#include \"hc_native_support.h\"\n");
     try out.writer.writeAll(@import("../src/families/qwen4/metal_control.zig").declaration);
-    const original = try hc.source(a, .{ .hidden = 5120, .streams = 4 });
+    const original = try hc.sourceWith(sources, a, .{ .hidden = 5120, .streams = 4 });
     for (std.enums.values(ctl.Control), 0..) |control, i| {
-        var text = try ctl.source(a, original, control);
+        var text = try ctl.sourceWith(sources, a, original, control);
         text = try std.mem.replaceOwned(u8, a, text, "#include <metal_stdlib>", "");
         text = try std.mem.replaceOwned(u8, a, text, "using namespace metal;", "");
         const replacements = [_][2][]const u8{

@@ -1,6 +1,6 @@
 //! Shape specialization fails closed when a maintained source boundary changes; the original remains untouched.
 const std = @import("std");
-const sources = @import("../flashnext/hybrid_sources.zig");
+const sources = @import("flashnext_sources").hybrid;
 test "Qwen4 source: GDN keeps the existing body and explicit BF16/F32 weight reads" {
     const a = std.testing.allocator;
     const original = @embedFile("../../../kernels/cuda/flashnext_gdn.cu");
@@ -78,7 +78,7 @@ test "Qwen4 GDN: strided kept frames count the final extent and require aligned 
 }
 
 test "Qwen4 source: HC geometry uses maintained norm mix and dense activation without expert bodies" {
-    const hc = @import("../flashnext/hybrid_hc_sources.zig");
+    const hc = @import("flashnext_sources").hybrid_hc;
     const a = std.testing.allocator;
     const recorded = @embedFile("../../../kernels/metal/flashnext/q4_hc_norm_none_4e0640a899baccfe.metal");
     const prompt = @import("metal_hc.zig").prompt;
@@ -97,7 +97,7 @@ test "Qwen4 source: HC geometry uses maintained norm mix and dense activation wi
 }
 
 test "Qwen4 HC source keeps one reservation across served geometries and attributed inputs" {
-    const hc = @import("../flashnext/hybrid_hc_sources.zig");
+    const hc = @import("flashnext_sources").hybrid_hc;
     const a = std.testing.allocator;
     const recorded = @embedFile("../../../kernels/metal/flashnext/q4_hc_norm_none_4e0640a899baccfe.metal");
     const prompt = @import("metal_hc.zig").prompt;
@@ -116,7 +116,7 @@ test "Qwen4 HC source keeps one reservation across served geometries and attribu
 }
 
 test "Qwen4 HC rejects conflicting and repeated preceding-line reservations" {
-    const hc = @import("../flashnext/hybrid_hc_sources.zig");
+    const hc = @import("flashnext_sources").hybrid_hc;
     const a = std.testing.allocator;
     const recorded = @embedFile("../../../kernels/metal/flashnext/q4_hc_norm_none_4e0640a899baccfe.metal");
     const prompt = @import("metal_hc.zig").prompt;
@@ -210,7 +210,7 @@ test "Qwen4 QSA rejects conflicting and repeated preceding-line reservations" {
 
 test "Qwen4 PLE source: maintained CUDA body, packed weight products and exact F32 convolution reads" {
     const a = std.testing.allocator;
-    const text = try @import("../flashnext/hybrid_ple_source.zig").cuda(a);
+    const text = try @import("flashnext_sources").hybrid_ple.cuda(a);
     defer a.free(text);
     try std.testing.expectEqualStrings(@embedFile("../../../kernels/cuda/qwen4_ple.cu"), text);
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, text, "__global__"));

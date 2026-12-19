@@ -59,21 +59,44 @@ fn make(srv: *Server, op: api.ImprintOp, r: api.Request) !*Ask {
     ask.* = .{ .op = op, .salt = r.cacheSalt(), .owner = if (op == .forget_one) srv.gpa else null };
     errdefer free(srv, ask);
     ask.prompt = try srv.gpa.dupe(u32, askKey(r));
+    ask.raw_prompt = try srv.gpa.dupe(u32, r.prompt);
     ask.starts = try srv.gpa.dupe(u32, r.chunks);
+    ask.message_starts = try srv.gpa.dupe(u32, r.message_starts);
     ask.spans = try srv.gpa.dupe([2]u32, r.decode_spans);
+    const prompt_len: u32 = @intCast(r.prompt.len);
+    var image_count: usize = 0;
+    for (r.images) |image| image_count += @intFromBool(image.at < prompt_len);
+    const images = try srv.gpa.alloc(api.prompt_radix.Identity, image_count);
+    var image_index: usize = 0;
+    for (r.images) |image| {
+        if (image.at >= prompt_len) continue;
+        images[image_index] = .{ .at = image.at, .tokens = image.tokens, .gh = image.gh, .gw = image.gw, .hash = image.hash };
+        image_index += 1;
+    }
+    ask.images = images;
+    ask.prompt_only = r.promptOnly();
+    ask.prompt_logprobs = r.prompt_logprobs != null;
+    ask.has_audio = r.audios.len != 0;
+    ask.untaught = r.untaught;
+    ask.memory_modified = r.memory_query.len != 0;
+    ask.scope = r.scope;
+    ask.keep_seconds = r.keep_s;
     return ask;
 }
 
 /// What an ask looks up: a salted request's key (its salt's states only), else its tokens as before.
 pub fn askKey(r: api.Request) []const u32 {
-    return if (r.salted) r.cache_key else r.prompt;
+    return if (r.salted) r.cacheKey() else r.prompt;
 }
 
 fn free(srv: *Server, ask: *Ask) void {
     if (ask.owner != null) return ask.releaseOwned();
     srv.gpa.free(ask.prompt);
+    srv.gpa.free(ask.raw_prompt);
     srv.gpa.free(ask.starts);
+    srv.gpa.free(ask.message_starts);
     srv.gpa.free(ask.spans);
+    srv.gpa.free(ask.images);
     srv.gpa.destroy(ask);
 }
 
@@ -93,7 +116,7 @@ fn answer(srv: *Server, conn: *Conn, a: Allocator, ask: *Ask) void {
     }
     defer if (!managed) free(srv, ask);
     if (ask.op == .forget_one and ask.failed != null)
-        return conn.sendError(a, if (ask.failed.? == error.PageDiskUnsupported) 501 else 500, "could not forget the saved conversation", null) catch {};
+        return conn.sendError(a, if (ask.failed.? == error.PageDiskUnsupported) 501 else if (ask.failed.? == error.PrefixIdentityUnsupported) 400 else 500, "could not forget the saved conversation", null) catch {};
     const out = reply(a, ask) catch return conn.sendError(a, 500, "out of memory", null) catch {};
     routes.sendValue(conn, a, 200, out);
 }
@@ -149,7 +172,7 @@ fn refuse(conn: *Conn, a: Allocator, cx: *const errors.Cx) void {
 fn ownedAskAllocation(gpa: Allocator) !void {
     var srv: Server = undefined;
     srv.gpa = gpa;
-    const ask = try make(&srv, .forget_one, .{ .prompt = &.{ 1, 2, 3 }, .max_tokens = 0, .chunks = &.{1}, .decode_spans = &.{.{ 1, 2 }} });
+    const ask = try make(&srv, .forget_one, .{ .prompt = &.{ 1, 2, 3 }, .max_tokens = 0, .chunks = &.{1}, .message_starts = &.{1}, .decode_spans = &.{.{ 1, 2 }} });
     free(&srv, ask);
 }
 

@@ -14,7 +14,21 @@ pub fn run(
     say: capture.Say,
 ) !capture.Summary {
     const nodes = if (@hasDecl(@TypeOf(loader), "node_reference")) @TypeOf(loader).node_reference else capture.reference;
-    return runRows(G, read, a, io, b, loader, &.{ 3, 5 }, nodes, say);
+    return runRowsWithMode(G, read, a, io, b, loader, &.{ 3, 5 }, nodes, say, false);
+}
+
+/// The same strict node reference with page-backed CUDA KV enabled.
+pub fn runPaged(
+    comptime G: type,
+    comptime read: anytype,
+    a: std.mem.Allocator,
+    io: std.Io,
+    b: *G.Storage,
+    loader: anytype,
+    say: capture.Say,
+) !capture.Summary {
+    const nodes = if (@hasDecl(@TypeOf(loader), "node_reference")) @TypeOf(loader).node_reference else capture.reference;
+    return runRowsWithMode(G, read, a, io, b, loader, &.{ 3, 5 }, nodes, say, true);
 }
 /// `say` .nodes is the device tools' full dump; the legacy diagnostic prints its first differences only then.
 pub fn runRows(
@@ -28,25 +42,47 @@ pub fn runRows(
     reference: []const u8,
     say: capture.Say,
 ) !capture.Summary {
+    return runRowsWithMode(G, read, a, io, b, loader, ids, reference, say, false);
+}
+
+fn runRowsWithMode(
+    comptime G: type,
+    comptime read: anytype,
+    a: std.mem.Allocator,
+    io: std.Io,
+    b: *G.Storage,
+    loader: anytype,
+    ids: []const u32,
+    reference: []const u8,
+    say: capture.Say,
+    paged: bool,
+) !capture.Summary {
     const verbose = say == .nodes;
     const E = @import("engine.zig").Engine(G);
-    const file = try fixture.Fixture.open(a, io);
+    const config_text = if (@hasDecl(@TypeOf(loader), "config")) @TypeOf(loader).config else fixture.config;
+    const capacity = if (@hasDecl(@TypeOf(loader), "capacity")) @TypeOf(loader).capacity else 32;
+    const file = try fixture.Fixture.openWithConfig(a, io, config_text);
     defer file.close();
     var p: @import("config.zig").Problem = .{};
-    const e = try E.open(a, io, file.path, b, .{ .capacity = 32, .window = 16, .streams = 2, .budget = std.math.maxInt(u64) }, &p, loader);
+    const e = try E.open(a, io, file.path, b, .{ .capacity = capacity, .window = 16, .streams = 2, .budget = std.math.maxInt(u64), .page_tokens = if (paged) 256 else 0 }, &p, loader);
     defer e.close() catch {};
     var snapshots: capture.Capture(G.Storage, read) = .{ .a = a, .backend = b };
     defer snapshots.close() catch {};
     const doc = try std.json.parseFromSlice(capture.Oracle, a, reference, .{ .ignore_unknown_fields = true });
     defer doc.deinit();
     const slot = try e.lease();
+    if (slot.state.paged) |paged_state| {
+        const end = try std.math.add(usize, slot.state.pos, ids.len);
+        try paged_state.pages.admit(paged_state.lane, paged_state.pages.pool_layout.pages(@intCast(end)), slot.state.pos);
+    }
     e.trace = snapshots.sink();
     e.gpu.trace = snapshots.sink();
     try e.forward(&.{.{ .state = &slot.state, .tokens = ids }}, E.NoDraw{}, &p);
     try b.drain();
     e.trace = null;
     e.gpu.trace = null;
-    if (ids.len == 2 and ids[0] == 3 and ids[1] == 5) {
+    // The legacy node oracle is fixture-specific; custom configs require the loader's own oracle.
+    if (!paged and !@hasDecl(@TypeOf(loader), "config") and ids.len == 2 and ids[0] == 3 and ids[1] == 5) {
         const options: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
         const legacy = try std.json.parseFromSlice(capture.Oracle, a, legacy_reference, options);
         defer legacy.deinit();

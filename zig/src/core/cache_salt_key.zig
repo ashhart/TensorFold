@@ -16,6 +16,19 @@ pub fn salted(a: std.mem.Allocator, base: []const u32, salt: u64) Error![]u32 {
     return out;
 }
 
+/// Whether `key` is the exact server transform of `base` under `salt`.
+pub fn matches(base: []const u32, key: []const u32, salt: u64) bool {
+    if (base.len != key.len or (base.len > 0 and base[0] & 0x8000_0000 != 0)) return false;
+    for (base, key, 0..) |word, got, i| {
+        const want = if (i >= words) word else if (i == 0)
+            0x8000_0000 | ((word ^ mask(salt, i)) & 0x7fff_ffff)
+        else
+            word ^ mask(salt, i);
+        if (got != want) return false;
+    }
+    return true;
+}
+
 /// The salt's mask for word `i`: a mask, not a hash, so one salt never maps two text tokens to the same word.
 fn mask(salt: u64, i: usize) u32 {
     return @truncate(std.hash.Wyhash.hash(salt, std.mem.asBytes(&@as(u64, i))));
@@ -61,6 +74,20 @@ test "one salt keeps bit 31 meaningful or refuses a masked image prefix" {
     defer t.allocator.free(tail);
     try t.expectEqual(later[words], tail[words]);
     try t.expect(!std.mem.eql(u32, key, tail));
+}
+
+test "salted key matching accepts only the exact transform and salt" {
+    const t = std.testing;
+    const base = [_]u32{ 3, 5, 8, 13, 21, 34 };
+    const key = try salted(t.allocator, &base, 0x6453);
+    defer t.allocator.free(key);
+    try t.expect(matches(&base, key, 0x6453));
+    try t.expect(!matches(&base, key, 0x6454));
+    var changed = try t.allocator.dupe(u32, key);
+    defer t.allocator.free(changed);
+    changed[words] ^= 1;
+    try t.expect(!matches(&base, changed, 0x6453));
+    try t.expect(!matches(&base, &base, 0x6453));
 }
 
 test {

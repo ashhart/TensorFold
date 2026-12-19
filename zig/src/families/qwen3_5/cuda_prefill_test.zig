@@ -68,7 +68,11 @@ pub const Fake = struct {
             p.n += 1;
         }
     };
-    const Pages = struct {
+    pub const Pages = struct {
+        quarantined: bool = false,
+        pub fn isQuarantined(p: *const Pages) bool {
+            return p.quarantined;
+        }
         pub fn log(_: *Pages, _: usize, _: usize) void {}
     };
     const Pockets = struct {

@@ -8,6 +8,10 @@ const expectEqual = std.testing.expectEqual;
 
 /// The lane host's view of a pool (lane_host_ledger.count), built by hand for a pool with no host.
 fn counted(p: *kv.Pool, l: *Ledger) void {
+    countedWithStanding(p, l, .{});
+}
+
+fn countedWithStanding(p: *kv.Pool, l: *Ledger, standing: api.kv_ledger.Standing) void {
     const view = struct {
         fn read(ctx: *const anyopaque) api.kv_ledger.Pages {
             const q: *const kv.Pool = @ptrCast(@alignCast(ctx));
@@ -23,7 +27,7 @@ fn counted(p: *kv.Pool, l: *Ledger) void {
             q.ledger = null;
         }
     };
-    l.* = Ledger.ofPages(.{ .ctx = p, .read = view.read, .detach = view.detach }) catch unreachable; // one class
+    l.* = Ledger.ofPagesStanding(.{ .ctx = p, .read = view.read, .detach = view.detach }, standing) catch unreachable; // one class
     p.ledger = .{ .ctx = l, .want = Ledger.wantOf };
 }
 
@@ -145,4 +149,22 @@ test "kv ledger over a pool: the pool's pages are a sub-count of its bytes, whic
     p.finish(&a);
     try expect(p.idle() and l.idle() and l.free() == l.total);
     l.detach();
+}
+
+test "kv ledger over a pool: fixed per-stream state is standing beside page capacity" {
+    var p = try kv.Pool.init(std.testing.allocator, 8, 100);
+    defer p.deinit();
+    var l: Ledger = undefined;
+    countedWithStanding(&p, &l, .{ .each = 64, .streams = 2 });
+    defer l.detach();
+    try expectEqual(@as(u64, 928), l.total);
+    try expectEqual(@as(u64, 800), l.free());
+    try expectEqual(@as(u64, 64), l.price(128));
+    var request: kv.Lease = .{};
+    try p.promise(&request, 3);
+    try expectEqual(@as(u64, 500), l.free());
+    try p.cover(&request, 3, null);
+    try expectEqual(@as(u64, 500), l.free());
+    p.finish(&request);
+    try expectEqual(@as(u64, 800), l.free());
 }

@@ -174,8 +174,8 @@ pub const Pages = struct {
     }
 
     /// Lane `lane`'s page `i` becomes the store's page `id` holding the same rows, in its table too.
-    pub fn share(p: *Pages, lane: usize, i: usize, id: u32) void {
-        p.pool.share(&p.leases[lane], i, id);
+    pub fn share(p: *Pages, lane: usize, i: usize, id: u32) !void {
+        try p.pool.share(&p.leases[lane], i, id);
         p.tables.set(lane, i, id);
     }
 
@@ -309,7 +309,7 @@ test "a page shared with the store's copy is written to the table" {
     try p.cover(1, page_tokens);
     const kept = p.ids(1)[0];
     p.pool.retain(kept); // the store's hold, as a keep takes
-    p.share(0, 1, kept);
+    try p.share(0, 1, kept);
     try std.testing.expectEqual(kept, p.tables.entries(0, 2)[1]);
     p.finish(0);
     p.finish(1);

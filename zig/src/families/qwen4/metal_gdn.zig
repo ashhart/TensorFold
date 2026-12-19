@@ -4,7 +4,10 @@ const gdn = @import("cuda_gdn.zig");
 const wo = @import("core").weight_only;
 pub const Control = @import("gdn_control_source.zig").Control;
 pub fn source(a: std.mem.Allocator, keys: usize, values: usize, gate: gdn.Gate) ![]u8 {
-    return @import("../flashnext/hybrid_sources.zig").Gdn.metal(a, @embedFile("../../../kernels/metal/decode/fn_gdn.metal"), @embedFile("../../../kernels/metal/flashnext/q4_gdn_step_af87f500308a9afb.metal"), keys, values, gate == .sigmoid);
+    return sourceWith(@import("flashnext_sources"), a, keys, values, gate);
+}
+pub fn sourceWith(comptime sources: type, a: std.mem.Allocator, keys: usize, values: usize, gate: gdn.Gate) ![]u8 {
+    return sources.hybrid.Gdn.metal(a, @embedFile("../../../kernels/metal/decode/fn_gdn.metal"), @embedFile("../../../kernels/metal/flashnext/q4_gdn_step_af87f500308a9afb.metal"), keys, values, gate == .sigmoid);
 }
 pub const fast_source: []const u8 = @embedFile("../../../kernels/metal/qwen4/gdn_fast.metal") ++
     @embedFile("../../../kernels/metal/qwen4/gdn_batch.metal");

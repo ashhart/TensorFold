@@ -5,8 +5,11 @@ const coupled = @import("metal_coupled_verify.zig");
 pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
     const be = L.backend;
     const B = E.Storage;
+    const Prefix = @import("prefix_store.zig").Prefix(E);
+    const radix = @import("engine_api").prompt_radix;
     return struct {
         const Self = @This();
+        const Reuse = @TypeOf(@as(L.Stream, undefined).reuse);
         pub const Stream = L.Stream;
         pub const Features = be.Features;
         pub const Snap = @import("snapshot.zig").Snapshot(B);
@@ -14,6 +17,17 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             ctx: *anyopaque,
             encode: *const fn (ctx: *anyopaque, s: *L.Stream, slot_idx: usize) anyerror!E.State.Vision,
             release: *const fn (ctx: *anyopaque, slot_idx: usize) void,
+        };
+        pub const Lane = struct {
+            stream: ?*L.Stream = null,
+            slot: ?*E.Slot = null,
+            filled: usize = 0,
+            last_checkpoint: usize = 0,
+            handle: u64 = 0,
+            value: ?u32 = null,
+            prefix_plan: ?radix.Plan = null,
+            decision: ?*anyopaque = null,
+            borrowed_rows: ?*const E.Tensor = null,
         };
         /// The MTP head's rows in prompt states: a bound at `at`, a keep beside a saved state, a restore at acquire.
         pub const MtpHooks = struct {
@@ -32,12 +46,12 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             close: *const fn (*anyopaque, *anyopaque) void,
             deinit: *const fn (*anyopaque) void,
         };
-        pub const Lane = struct { decision: ?*anyopaque = null, borrowed_rows: ?*const E.Tensor = null, stream: ?*L.Stream = null, slot: ?*E.Slot = null, filled: usize = 0, handle: u64 = 0, value: ?u32 = null };
         joint: ?Joint = null,
         a: std.mem.Allocator,
         e: *E,
         d: *D,
         lanes: []Lane,
+        prefix: ?*Prefix = null,
         next_handle: u64 = 1,
         key: [32]u8,
         aggregate_prefill: bool = false,
@@ -50,13 +64,18 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         coupled_pens: coupled.StagedPenalties = .{},
         pub fn init(a: std.mem.Allocator, e: *E, d: *D) !Self {
             const aggregate = if (E.Gpu.kind == .cuda) try @import("sys").environment.read(bool, "TF_QWEN4_AGG_PREFILL", false) else false;
+            if (aggregate and e.plan.paged) return error.Qwen4PagedAggregatePrefillUnsupported;
             const lanes = try a.alloc(Lane, e.o.streams);
+            errdefer a.free(lanes);
             @memset(lanes, .{});
             const identity = if (@hasField(E, "expert_identity")) e.expert_identity else null;
             var h = modelKeyHash(e.config_text, identity);
             if (@hasDecl(E, "loopModeKey")) e.loopModeKey(&h);
             if (@hasField(E, "hc_cascade")) if (e.hc_cascade) |*rt| @import("hc_cascade_forward.zig").modeKey(rt, &h);
-            return .{ .a = a, .e = e, .d = d, .lanes = lanes, .key = h.finalResult(), .aggregate_prefill = aggregate };
+            const key = h.finalResult();
+            const prefix = try Prefix.open(a, e, key);
+            errdefer if (prefix) |x| x.deinit();
+            return .{ .a = a, .e = e, .d = d, .lanes = lanes, .prefix = prefix, .key = key, .aggregate_prefill = aggregate };
         }
         pub fn deinitDrained(l: *Self) void {
             l.coupled_pens.deinit(l.a);
@@ -64,6 +83,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 for (l.lanes) |lane| if (lane.decision) |st| j.close(j.ptr, st);
                 j.deinit(j.ptr);
             }
+            if (l.prefix) |prefix| prefix.deinit();
             l.pens.deinit(l.a);
             l.a.free(l.lanes);
             l.* = undefined;
@@ -122,6 +142,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         }
         pub fn acquire(l: *Self, s: *L.Stream) !*Lane {
             if (!l.e.healthy()) return error.Qwen4EngineFailed;
+            if (s.readout != null and l.e.plan.paged) return error.ReadoutsUnsupported;
             if (s.prompt_len == 0 or s.prompt_len > l.e.o.capacity or s.max_new > l.e.o.capacity - s.prompt_len) return error.Qwen4Context;
             if ((s.images.len > 0 and l.vision == null) or s.embedding != null) return error.Qwen4TextOnly;
             if (s.logprobs != null or s.prompt_logprobs != null) return error.Qwen4LogprobsUnsupported;
@@ -137,8 +158,23 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                     };
                 }
                 lane.* = .{ .stream = s, .slot = slot };
+                const reuse = s.reuse;
+                errdefer {
+                    l.clearPrefix(lane, s, reuse);
+                    lane.* = .{};
+                    l.e.release(slot) catch l.e.fail();
+                }
                 var restored: ?*Snap = null;
-                if (s.readout == null and s.images.len == 0) if (s.reuse.saved) |ptr| {
+                if (s.readout == null and s.images.len == 0) if (l.prefix) |prefix| {
+                    const plan = try prefix.begin(s, slot);
+                    lane.prefix_plan = plan;
+                    lane.last_checkpoint = plan.from;
+                    s.cache_why = plan.why.ended(plan.from);
+                    s.reuse.saved = null;
+                    s.reuse.at = plan.from;
+                    s.reuse.marks = plan.marks;
+                    s.reuse.hook = null;
+                } else if (reuse.saved) |ptr| {
                     const snap: *Snap = @ptrCast(@alignCast(ptr));
                     restored = snap;
                     l.restore(lane, snap) catch |err| {
@@ -151,6 +187,13 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                     };
                 };
                 if (l.mtp) |m| m.acquired(m.ptr, s, slot, restored);
+                if (slot.state.paged) |paged| {
+                    const requested = try std.math.add(usize, s.prompt_len, @as(usize, @intCast(s.max_new)));
+                    paged.pages.admit(paged.lane, paged.pages.pool_layout.pages(@intCast(requested)), slot.state.pos) catch |err| {
+                        if (err == error.LaneMemory) return error.LaneMemory;
+                        return err;
+                    };
+                }
                 lane.filled = slot.state.pos;
                 if (@hasField(E, "hc_cascade")) if (l.e.hc_cascade) |*rt| {
                     slot.phase.initFromPrefix(s.prompt()[0..lane.filled], rt.think, l.e.c.eos[0..l.e.c.eos_count]);
@@ -187,69 +230,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         }
         /// One prompt-pass chunk of the engine's own window. `_: u32` keeps that window's grid.
         fn step(p: *anyopaque, s: *L.Stream, _: u32) !bool {
-            const l = self(p);
-            const lane = if (l.find(s)) |existing| blk: {
-                if (s.isCancelled()) {
-                    if (s.readout == null) s.keepInterruptedPrefill(@intCast(existing.filled));
-                    return error.Cancelled;
-                }
-                if (s.yields()) {
-                    if (s.readout == null) s.keepInterruptedPrefill(@intCast(existing.filled));
-                    return error.Yielded;
-                }
-                break :blk existing;
-            } else |_| blk: {
-                if (s.isCancelled()) return error.Cancelled;
-                if (s.yields()) return error.Yielded;
-                break :blk try l.acquire(s);
-            };
-            if (lane.filled == s.prompt_len) return true;
-            const step_win = if (s.images.len > 0) @min(@as(usize, 256), @import("prompt_rows.zig").rows(l.e)) else @import("prompt_rows.zig").rows(l.e);
-            var end = @min(s.prompt_len, lane.filled + step_win);
-            for (s.chunks) |cut| if (cut > lane.filled) {
-                end = @min(end, cut);
-                break;
-            };
-            if (s.readout == null and s.images.len == 0) for (s.reuse.marks) |cut| if (cut > lane.filled) {
-                end = @min(end, cut);
-                break;
-            };
-            if (s.readout) |spec| {
-                const j = l.joint orelse return error.ReadoutsUnsupported;
-                if (lane.decision == null) lane.decision = try j.open(j.ptr, spec, s.prompt(), lane.slot.?.state.vision, &lane.borrowed_rows);
-            }
-            const count = end - lane.filled;
-            var decision_rows: ?E.Tensor = null;
-            if (lane.borrowed_rows) |rows| {
-                if (rows.rows != s.prompt_len) return error.InvalidDecisionRows;
-                decision_rows = try rows.subRows(lane.filled, count);
-            } else {
-                var problem: cfg.Problem = .{};
-                const skip_taps = l.e.features and l.e.tap_count > 0 and l.tap_reach > 0 and s.images.len == 0 and end <= (s.prompt_len - 1) -| l.tap_reach;
-                const head_rows: @import("arena.zig").HeadRows = if (s.readout != null) .none else if ((E.Gpu.kind == .cuda or E.Gpu.kind == .metal) and l.e.trace == null) (if (end < s.prompt_len) .none else .last) else .all;
-                const apply_bridges = if (@hasDecl(E, "loopPromptSplit")) !l.e.loopPromptSplit() else true;
-                const capture = E.NoDraw{ .decision_rows = if (lane.decision != null) &decision_rows else null };
-                if (@hasDecl(E, "forwardRowsPrefill")) {
-                    try l.e.forwardRowsPrefill(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, skip_taps, capture, &problem);
-                } else try l.e.forwardRowsMode(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, capture, &problem);
-            }
-            if (lane.decision) |st| {
-                const j = l.joint.?;
-                try j.consume(j.ptr, st, decision_rows orelse return error.MissingReadout, lane.filled, count);
-            }
-            if (lane.borrowed_rows == null) try l.e.keep(lane.slot.?, count);
-            l.e.backend.drain() catch |err| {
-                l.e.fail();
-                return err;
-            };
-            if (comptime E.Gpu.kind == .metal) L.prefill_widths.completed(l.a, s, count);
-            lane.filled = end;
-            s.fill_at.store(@intCast(end), .release);
-            if (s.readout == null) for (s.reuse.marks) |cut| if (cut == end) {
-                if (s.reuse.hook) |hook| hook.at(hook.ptr, s, @intCast(end));
-                break;
-            };
-            return end == s.prompt_len;
+            return @import("lane_prefill.zig").run(E, L, self(p), s);
         }
         fn finishReadout(p: *anyopaque, s: *L.Stream, logits: []u16) !void {
             const l = self(p);
@@ -261,7 +242,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         fn cancelPrefill(p: *anyopaque, s: *L.Stream) !void {
             const l = self(p);
             const lane = try l.find(s);
-            if (s.readout == null) s.keepInterruptedPrefill(@intCast(lane.filled));
+            try @import("lane_prefill.zig").interrupted(l, lane, s);
         }
         fn allocateHandle(l: *Self, lane: *Lane) !u64 {
             if (l.next_handle == std.math.maxInt(u64)) return error.Qwen4DrawHandleExhausted;
@@ -518,6 +499,15 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         fn draft(_: *anyopaque, requests: []const be.DraftRequest) !void {
             for (requests) |r| if (r.depth != 0 or r.lanes != null or r.early) return error.Qwen4NoDraftHead;
         }
+        fn clearPrefix(l: *Self, lane: *Lane, s: *L.Stream, previous: ?Reuse) void {
+            if (previous) |reuse| {
+                s.reuse = reuse;
+            } else {
+                s.reuse.marks = &.{};
+            }
+            if (lane.prefix_plan) |plan| plan.deinit(l.a);
+            lane.prefix_plan = null;
+        }
         fn release(p: *anyopaque, s: *L.Stream) void {
             const l = self(p);
             const lane = l.find(s) catch return;
@@ -531,6 +521,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 l.e.fail();
             };
             if (l.vision) |vh| vh.release(vh.ctx, slot_idx);
+            l.clearPrefix(lane, s, null);
             lane.* = .{};
         }
     };

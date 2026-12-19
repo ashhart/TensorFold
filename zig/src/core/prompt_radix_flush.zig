@@ -1,5 +1,6 @@
 //! Administrative shared-store flush: keep the newest complete states and the prefix pages they need.
 const tree = @import("prompt_radix_tree.zig");
+const observer_mod = @import("prompt_radix_observer.zig");
 const Node = tree.Node;
 const Found = tree.Found;
 const Store = @import("prompt_radix.zig").Store;
@@ -22,7 +23,9 @@ pub fn flush(s: *Store, count: u32) error{UnsupportedRetain}!Cleared {
     const before: Cleared = .{ .states = s.tree.snaps, .bytes = s.tree.held() };
     retain(&s.tree, count);
     s.shared_keys.clearRetainingCapacity();
-    return .{ .states = before.states - s.tree.snaps, .bytes = before.bytes - s.tree.held() };
+    const out = Cleared{ .states = before.states - s.tree.snaps, .bytes = before.bytes - s.tree.held() };
+    observer_mod.noteChange(s);
+    return out;
 }
 
 pub fn retain(t: *tree.Tree, count: u32) void {

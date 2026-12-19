@@ -58,6 +58,7 @@ const Box = struct {
     done: ?Reason = null,
     message: []const u8 = "",
     tokens: usize = 0,
+    finishes: usize = 0,
     fn event(ctx: *anyopaque, _: api.Id, e: *const api.Event) void {
         const b: *@This() = @ptrCast(@alignCast(ctx));
         b.mutex.lockUncancelable(std.testing.io);
@@ -65,6 +66,7 @@ const Box = struct {
         switch (e.*) {
             .tokens => |t| b.tokens += t.len,
             .finished => |f| {
+                b.finishes += 1;
                 b.done = f.reason;
                 b.message = f.message;
             },
@@ -256,4 +258,48 @@ test "one host counts a pool: a second is refused while the first holds it, and 
     try second.startWith(&pages, true, true);
     try expect(pages.pool.host == @as(*const anyopaque, &second.host));
     second.stop();
+}
+
+test "a stepped prompt quarantine releases the stream cache and its pool lease through the host" {
+    const a = std.testing.allocator;
+    var pages: Pages = .{ .pool = try kv.Pool.init(a, 16, 4) };
+    defer pages.deinit();
+    var target: lanes.fake.Fake = .{ .gpa = a, .reserve = pages.reserve(), .prefill_chunks = 2 };
+    defer target.deinit();
+    const Fault = struct {
+        fn step(ptr: *anyopaque, stream: *lanes.Stream, rows: u32) anyerror!bool {
+            const fake: *lanes.fake.Fake = @ptrCast(@alignCast(ptr));
+            const done = try fake.stepped().vtable.prefill_step.?(ptr, stream, rows);
+            if (done) return error.ExpectedPartialPrompt;
+            const owned = Pages.of(fake.reserve.?.ctx);
+            owned.pool.quarantine();
+            return error.PoolQuarantined;
+        }
+    };
+    var backend = target.stepped();
+    var table = backend.vtable.*;
+    table.prefill_step = Fault.step;
+    backend.vtable = &table;
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(a);
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(a, &cfg, backend, clock.clock());
+    defer core.deinit();
+    var host = LaneHost.init(a, std.testing.io, &core, .{ .lanes = 1 });
+    try host.start();
+    var stopped = false;
+    defer if (!stopped) host.stop();
+    var reply: Box = .{};
+    try host.engine().submit(1, &.{ .prompt = &tokens, .max_tokens = 4 }, .{ .ctx = &reply, .event = Box.event });
+    try expectEqual(@as(?Reason, .failed), reply.waitFor(2000));
+    host.stop();
+    stopped = true;
+    try std.testing.expectEqualStrings("PoolQuarantined", reply.message);
+    try expectEqual(@as(usize, 0), reply.tokens);
+    try expectEqual(@as(usize, 1), reply.finishes);
+    try expectEqual(@as(usize, 0), pages.leases.count());
+    try expectEqual(@as(u32, 0), target.lanes.count());
+    try expectEqual(@as(usize, 0), pages.pool.census().leased);
+    try expectEqual(@as(usize, 0), pages.pool.census().promised);
+    try expect(pages.pool.quarantined.load(.acquire));
 }

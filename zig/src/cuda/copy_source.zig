@@ -7,6 +7,7 @@ const Driver = @import("driver.zig").Driver;
 const memory = @import("memory.zig");
 const streams = @import("stream.zig");
 const budget = @import("copy_source_budget.zig");
+const pinned_metrics = @import("copy_source_pinned.zig");
 const durable = std.heap.page_allocator;
 const capture_scope = @import("copy_source_capture.zig");
 threadlocal var current_context: abi.Context = null;
@@ -33,6 +34,7 @@ const Node = struct {
     stream: abi.Stream = null,
     failed: bool = false,
     reusable: bool = false, // a temporary upload's stage: completion returns it to the spares
+    pinned_tracking: pinned_metrics.Tracking = .{},
     data: union(enum) {
         none,
         cpu: []align(16) u8,
@@ -50,6 +52,7 @@ const Node = struct {
             .none => {},
             .cpu => |bytes| a.free(bytes),
             .pinned => |p| {
+                pinned_metrics.untrack(&n.pinned_tracking, p.bytes.len);
                 if (p.destroy) |drop| _ = drop(p.event.?);
                 _ = p.free(p.bytes.ptr);
                 memory.releaseRetainedHost(p.bytes.len);
@@ -144,6 +147,7 @@ fn takeSpare(d: *const Driver, need: usize) ?*Node {
     n.next = null;
     spare_count -= 1;
     spare_bytes -= n.data.pinned.bytes.len;
+    pinned_metrics.untrack(&n.pinned_tracking, n.data.pinned.bytes.len);
     return n;
 }
 /// Frees the spares of `d` in `context`: a context's end calls it before the context goes.
@@ -266,6 +270,7 @@ pub fn retainPinned(d: *const Driver, host: memory.HostBuffer, stream: streams.S
         .destroy = null,
         .query = null,
     } } };
+    n.pinned_tracking = pinned_metrics.track(n.driver, n.context, host.bytes.len);
     publish(n);
 }
 pub fn retained() usize {
@@ -278,6 +283,9 @@ pub fn retained() usize {
         at = p.next;
     }
     return n;
+}
+pub fn pinnedBytes(d: *const Driver, context: abi.Context) ?usize {
+    return pinned_metrics.bytes(@intFromPtr(d), context);
 }
 pub fn synchronizeStream(d: *const Driver, stream: abi.Stream) @import("driver.zig").Error!void {
     const before = cutoff();
@@ -459,6 +467,7 @@ pub const Stage = struct {
             .destroy = if (s.ev) |e| e.d.api.cuEventDestroy_v2 else null,
             .query = if (s.event_valid) s.ev.?.d.api.cuEventQuery else null,
         } } };
+        n.pinned_tracking = pinned_metrics.track(n.driver, n.context, b.bytes.len);
         publish(n);
         s.* = .{};
     }
@@ -577,6 +586,7 @@ test {
     _ = @import("copy_source_limits_test.zig");
     _ = @import("copy_source_capture_test.zig");
     _ = @import("copy_source_spare_test.zig");
+    _ = @import("copy_source_pinned_test.zig");
 }
 
 test "driver close waits through reaper query, event destruction and host release" {

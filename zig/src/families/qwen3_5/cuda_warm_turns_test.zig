@@ -33,6 +33,9 @@ test "Qwen warm turns: unqualified off-grid and small-remainder restores are ref
     };
     const Pages = struct {
         pub fn log(_: *@This(), _: usize, _: usize) void {}
+        pub fn isQuarantined(_: *@This()) bool {
+            return false;
+        }
     };
     const Engine = struct {
         scratch_rows: usize = E.grid_rows,

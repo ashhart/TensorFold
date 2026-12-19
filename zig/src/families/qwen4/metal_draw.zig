@@ -1,6 +1,5 @@
 //! Sampling and greedy picks reuse the maintained Metal kernels; metadata copies follow the inference queue.
 const std = @import("std");
-const edit = @import("../flashnext/geometry_source.zig");
 const coupled = @import("metal_coupled_verify.zig");
 pub const penalty_source =
     \\#include <metal_stdlib>
@@ -89,9 +88,13 @@ const fast_argmax_src =
 ;
 pub const fast_argmax_source = "#include <metal_stdlib>\nusing namespace metal;\n" ++ fast_argmax_src;
 pub fn source(a: std.mem.Allocator, index: usize, replay: []const u8) ![]u8 {
+    return sourceWith(@import("flashnext_sources"), a, index, replay);
+}
+pub fn sourceWith(comptime sources: type, a: std.mem.Allocator, index: usize, replay: []const u8) ![]u8 {
+    const geometry = sources.geometry;
     return switch (index) {
         0 => a.dupe(u8, @embedFile("../../../kernels/metal/nemotron_sample.metal")),
-        1 => std.mem.concat(a, u8, &.{ "#include <metal_stdlib>\nusing namespace metal;\n", try edit.function(replay, "kernel void fz_argmax("), fast_argmax_src }),
+        1 => std.mem.concat(a, u8, &.{ "#include <metal_stdlib>\nusing namespace metal;\n", try geometry.function(replay, "kernel void fz_argmax("), fast_argmax_src }),
         2 => a.dupe(u8, @embedFile("../../../kernels/metal/core/grammar_mask.metal")),
         else => error.Qwen4DrawSource,
     };

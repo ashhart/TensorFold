@@ -31,8 +31,10 @@ fn ultra(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.
     core.addImport("metal", metal);
     core.addImport("kernel_sources", b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = target }));
     const root = source(b, "zig/mlx_qwen4_standalone.zig", target, optimize);
+    root.addImport("flashnext_sources", b.createModule(.{ .root_source_file = b.path("zig/qwen4_flashnext_sources.zig"), .target = target, .optimize = optimize, .link_libc = true }));
     root.addImport("metal", metal);
     root.addImport("core", core);
+    root.addImport("engine_api", core.import_table.get("engine_api").?);
     root.addImport("lanes", core.import_table.get("lanes").?);
     root.addImport("tokenizer", source(b, "zig/src/core/tokenizer/tokenizer.zig", target, optimize));
     root.addImport("hybrid_graph", b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/forward_graph.zig"), .target = target }));

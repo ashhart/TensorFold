@@ -191,6 +191,9 @@ test "a yielded pass keeps its completed prefix and stops before the next chunk,
     };
     const FakePages = struct {
         fn log(_: *@This(), _: usize, _: usize) void {}
+        fn isQuarantined(_: *@This()) bool {
+            return false;
+        }
     };
     const FakeLanes = struct {
         gpa: std.mem.Allocator,
@@ -447,6 +450,7 @@ fn opening(comptime traced: bool, self: anytype, stream: *lanes.Stream, stepped:
 
 /// One chunk's forward: through a served ring's rank 0 when the lanes have one (cuda_ring.zig), else as before.
 fn forwardChunk(self: anytype, cache: anytype, rows: usize, images: ?*const E.Images, ids: []const u32, kept: E.Keep) !void {
+    if (self.pages) |pages| if (pages.isQuarantined()) return error.PoolQuarantined;
     if (comptime @hasField(@TypeOf(self.*), "ring")) return ring.forward(self, cache, rows, images, true, ids, kept);
     return self.e.forward(&.{.{ .cache = cache, .rows = rows, .images = images }}, ids, kept);
 }
@@ -553,7 +557,7 @@ fn chunkMode(comptime traced: bool, self: anytype, stream: *lanes.Stream, f: *Fi
             defer if (traced) attribution.end(publication);
             errdefer if (traced) attribution.failed(publication);
             self.prefix.?.keep(cache, if (stream.key.len != 0) stream.key else ids, stream.cache_salt, forward_end) catch |err| {
-                if (err == error.QwenLaneTable) return err; // its table maps pages it may not hold
+                if (prefixPublicationMustAbort(err)) return err; // the published table may name a page the lease cannot own
                 std.log.warn("qwen3_5: prompt pages not kept: {s}", .{@errorName(err)});
             };
         }
@@ -569,4 +573,15 @@ fn chunkMode(comptime traced: bool, self: anytype, stream: *lanes.Stream, f: *Fi
     if (f.media) |m| cache.delta = m.delta;
     if (self.pages) |p| p.log(ids.len, stream.cached);
     return true;
+}
+
+/// A table-first share failure must stop this stream when ownership did not commit.
+pub fn prefixPublicationMustAbort(err: anyerror) bool {
+    return err == error.QwenLaneTable or err == error.PoolQuarantined;
+}
+
+test "Qwen3.5 prefix publication quarantine aborts the current pass" {
+    try std.testing.expect(prefixPublicationMustAbort(error.PoolQuarantined));
+    try std.testing.expect(prefixPublicationMustAbort(error.QwenLaneTable));
+    try std.testing.expect(!prefixPublicationMustAbort(error.NoCachePages));
 }
