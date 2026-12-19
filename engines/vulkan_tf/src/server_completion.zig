@@ -96,10 +96,14 @@ pub const Methods = struct {
         }
 
         const rep_pen = getJsonF32(obj, "repetition_penalty", 1.0);
+        const def_samp: samp_mod.SamplingParams = if (self.backend == .day0)
+            day0_server.defaultSamplingParams(self.backend.day0.cfg.modelTypeSlice())
+        else
+            .{};
         const sampling = samp_mod.SamplingParams{
-            .temperature = getJsonF32(obj, "temperature", 0.0),
-            .top_p = getJsonF32(obj, "top_p", 1.0),
-            .top_k = getJsonU32(obj, "top_k", 0),
+            .temperature = getJsonF32(obj, "temperature", def_samp.temperature),
+            .top_p = getJsonF32(obj, "top_p", def_samp.top_p),
+            .top_k = getJsonU32(obj, "top_k", def_samp.top_k),
             .min_p = getJsonF32(obj, "min_p", 0.0),
             .seed = @intCast(getJsonUsize(obj, "seed", 42)),
             .repetition_penalty = if (rep_pen > 0.0) rep_pen else 1.0,

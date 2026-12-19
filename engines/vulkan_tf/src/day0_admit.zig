@@ -104,6 +104,9 @@ pub const Config = struct {
     layer_types: []const LayerKind = &.{},
     no_rope_layers: []const bool = &.{},
     norm_add_one: bool = false,
+    final_norm_plain: bool = false,
+    embed_rms_norm: bool = false,
+    weightless_qk_norm: bool = false,
     scale_embeddings: f32 = 1.0,
     residual_scale: f32 = 1.0,
     attn_scale: f32 = 0.0,
@@ -154,6 +157,7 @@ pub const Config = struct {
 
     pub fn effectiveAttnScale(c: Config) f32 {
         if (c.attn_scale > 0.0) return c.attn_scale;
+        if (c.weightless_qk_norm) return 1.0 / @sqrt(@as(f32, @floatFromInt(c.head_dim)));
         return c.qk_scale_factor / @sqrt(@as(f32, @floatFromInt(c.head_dim)));
     }
 
@@ -161,6 +165,22 @@ pub const Config = struct {
         return c.output_multiplier / c.logits_scaling;
     }
 };
+
+pub const SamplingDefaults = struct {
+    temperature: f32 = 0.0,
+    top_p: f32 = 1.0,
+    top_k: u32 = 0,
+};
+
+pub fn isMuseGlimmer(mtype: []const u8) bool {
+    return std.mem.eql(u8, mtype, "muse_glimmer") or std.mem.eql(u8, mtype, "muse_glimmer_text");
+}
+
+/// Official model-card sampling defaults for Day-0 families (greedy fallback for other families).
+pub fn defaultSampling(mtype: []const u8) SamplingDefaults {
+    if (isMuseGlimmer(mtype)) return .{ .temperature = 1.0, .top_p = 0.95, .top_k = 64 };
+    return .{};
+}
 
 /// Tensor dtypes Day-0 reads: BF16/F16/F32 floats, MLX packed u32 codes, or GGUF Q4_K/Q8_0.
 pub const Dtype = enum(u8) {
@@ -250,15 +270,22 @@ pub fn config(a: Allocator, raw: []const u8, why: *[]const u8) !?Config {
     }
     const root = parsed.value.object;
     if (try checkForbidden(a, root, why)) return null;
+    if (root.get("vision_config")) |vv| {
+        if (vv != .null and vv != .object) return parse.refuse(Config, a, "vision_config", "null or a JSON object", why);
+    }
 
     const tc: std.json.ObjectMap = if (root.get("text_config")) |tv| blk: {
         if (tv != .object) return parse.refuse(Config, a, "text_config", "a JSON object", why);
         if (try checkForbidden(a, tv.object, why)) return null;
         break :blk tv.object;
     } else root;
+    if (tc.get("vision_config")) |vv| {
+        if (vv != .null and vv != .object) return parse.refuse(Config, a, "vision_config", "null or a JSON object", why);
+    }
 
     const mtype_raw = parse.getStr(tc, "model_type") orelse parse.getStr(root, "model_type") orelse "";
     const mtype = if (mtype_raw.len > 0) try a.dupe(u8, mtype_raw) else "";
+    const is_muse = isMuseGlimmer(mtype);
 
     const hidden = try parse.need(a, tc, "hidden_size", why) orelse return null;
     const layers = try parse.need(a, tc, "num_hidden_layers", why) orelse return null;
@@ -345,12 +372,18 @@ pub fn config(a: Allocator, raw: []const u8, why: *[]const u8) !?Config {
         }
     }
 
-    const rope_res = try parse.parseRope(a, tc, head_dim, why) orelse return null;
-
     var quant_cfg: ?Quant = null;
     for ([_][]const u8{ "quantization", "quantization_config" }) |key| {
-        if (tc.get(key) orelse root.get(key)) |qv| {
-            if (qv == .null) continue;
+        const qv_opt: ?std.json.Value = blk: {
+            if (tc.get(key)) |v| if (v != .null) break :blk v;
+            if (root.get(key)) |v| if (v != .null) break :blk v;
+            break :blk null;
+        };
+        if (qv_opt) |qv| {
+            if (is_muse) {
+                why.* = "Day-0 Muse-Glimmer supports BF16/FP16 checkpoints only";
+                return null;
+            }
             const got = try parse.parseQuant(a, key, qv, why) orelse return null;
             if (quant_cfg) |had| {
                 if (had.bits != got.bits or had.group != got.group or had.format != got.format) {
@@ -398,7 +431,11 @@ pub fn config(a: Allocator, raw: []const u8, why: *[]const u8) !?Config {
         0;
 
     const layer_types = try parse.parseLayerTypes(a, tc, layers, mtype, sliding_window, sw_pattern, max_win, why) orelse return null;
-    const no_rope_layers = try parse.parseNoRopeLayers(a, tc, layers, why) orelse return null;
+    const rope_res = try parse.parseRope(a, tc, layers, layer_types, head_dim, why) orelse return null;
+    const no_rope_layers = if (rope_res.no_rope.len > 0)
+        rope_res.no_rope
+    else
+        try parse.parseNoRopeLayers(a, tc, layers, mtype, layer_types, why) orelse return null;
 
     var has_linear = false;
     for (layer_types) |lt| if (lt == .linear_attention) {
@@ -412,7 +449,7 @@ pub fn config(a: Allocator, raw: []const u8, why: *[]const u8) !?Config {
 
     const is_gemma = std.mem.startsWith(u8, mtype, "gemma");
     const is_qwen35 = std.mem.startsWith(u8, mtype, "qwen3_5");
-    const norm_add_one = is_gemma or is_qwen35;
+    const norm_add_one = is_gemma or is_qwen35 or is_muse;
 
     var scale_embeddings: f32 = if (is_gemma) @sqrt(@as(f32, @floatFromInt(hidden))) else 1.0;
     scale_embeddings = try parse.optPositiveF(a, tc, "embedding_multiplier", scale_embeddings, why) orelse return null;
@@ -463,6 +500,9 @@ pub fn config(a: Allocator, raw: []const u8, why: *[]const u8) !?Config {
         .layer_types = layer_types,
         .no_rope_layers = no_rope_layers,
         .norm_add_one = norm_add_one,
+        .final_norm_plain = is_muse,
+        .embed_rms_norm = is_muse,
+        .weightless_qk_norm = is_muse,
         .scale_embeddings = scale_embeddings,
         .residual_scale = residual_scale,
         .attn_scale = attn_scale,
@@ -490,6 +530,10 @@ pub fn isIgnoredTensor(name: []const u8) bool {
         "model.visual.",
         "vision_model.",
         "model.vision_model.",
+        "vision_adapter.",
+        "model.vision_adapter.",
+        "vision_projection.",
+        "model.vision_projection.",
         "audio_tower.",
         "model.audio_tower.",
         "multi_modal_projector.",
