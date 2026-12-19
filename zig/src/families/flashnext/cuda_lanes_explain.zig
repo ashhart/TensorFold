@@ -37,6 +37,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 error.FlashNextShareNeedsPages => "TF_KV_SHARE keeps Flash Next prompts as pool pages: set TF_FLASHNEXT_KV_PAGES too (such as 256), or unset it",
                 error.FlashNextShareInPass => "TF_KV_SHARE keeps Flash Next states at a pass's marks, not inside it: unset TF_FLASHNEXT_KEEP_INPASS or set it to 0",
                 error.KeptStateMismatch => "the prompt store's kept state did not match where its plan resumed this prompt: retry the request",
+                error.LogprobsWithDFlash2 => "logprobs are not supported with --drafter (DFlash2) on Flash Next CUDA: serve without logprobs or without --drafter",
+                error.LogprobsWithPenalties => "logprobs are not supported with presence_penalty or frequency_penalty on Flash Next CUDA: send neither, or ask for no logprobs",
                 error.UnsupportedCheckpoint => "the checkpoint differs from the supported Flash Next CUDA layout; the log names its config field",
                 error.DecodeGraphWithDenseSplit => "TF_FLASHNEXT_DECODE_GRAPH is not qualified with the dense split: unset it or set TF_FLASHNEXT_SPLIT_DENSE=0",
                 error.RankDisconnected, error.RankTimeout, error.RemoteRank, error.BadRankFrame => "a tensor-parallel rank failed; restart all ranks from the same checkpoint before retrying",

@@ -11,6 +11,7 @@ pub fn steps(b: *std.Build, family: *std.Build.Module, all: *std.Build.Step) voi
     host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "DeltaNet steps:", "paged grouped prompts:" } })).step);
     host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family.import_table.get("cuda").?, .filters = &.{"a dependent lane launches its decode tile"} })).step);
     all.dependOn(host);
+    @import("flashnext_logprobs_host.zig").steps(b, family, all);
     const source = b.step("test-flashnext-pdl-source-host", "PDL entry coverage, untouched math and SASS gate refusal fixtures");
     source.dependOn(&b.addSystemCommand(&.{ "python3", "tools/test_flashnext_pdl.py" }).step);
     source.dependOn(&b.addSystemCommand(&.{ "python3", "tools/test_pdl_early_loads.py" }).step);
