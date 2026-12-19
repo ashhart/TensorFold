@@ -1,4 +1,5 @@
 //! NemoChonk's FFN branch on HIP: the latent shortcut MoE over two expert tiers, and the dense FFN (clamped ReLU²).
+const std = @import("std");
 const hip = @import("hip");
 const config = @import("../config.zig");
 const weights = @import("weights.zig");
@@ -55,6 +56,32 @@ fn tier(o: Ops, t: weights.Tier, s: Shape, z: Tensor, pick: u64, pairs: usize) o
     return y;
 }
 
+/// The host tier with its chosen experts copied once into `buf` (VRAM, the host stack's layout) for a prompt's pairs.
+fn staged(o: Ops, t: weights.Tier, buf: hip.memory.DeviceBuffer, pick: u64, pairs: usize) !weights.Tier {
+    const hw = t.host.?;
+    const ids = try std.heap.page_allocator.alloc(i32, pairs);
+    defer std.heap.page_allocator.free(ids);
+    try hip.raw.downloadAddr(buf.r, pick, std.mem.sliceAsBytes(ids), o.stream);
+    try hip.runtime.check(buf.r.api.hipStreamSynchronize(o.stream));
+    const seen = try std.heap.page_allocator.alloc(bool, t.count);
+    defer std.heap.page_allocator.free(seen);
+    @memset(seen, false);
+    const e1 = hw.w1.len / t.count;
+    const e2 = hw.w2.len / t.count;
+    for (ids) |p| {
+        const slot = hw.slots[@intCast(p)];
+        if (slot < 0 or seen[@intCast(slot)]) continue;
+        const at: usize = @intCast(slot);
+        seen[at] = true;
+        try hip.raw.upload(buf, at * e1, hw.w1[at * e1 ..][0..e1], o.stream);
+        try hip.raw.upload(buf, hw.w1.len + at * e2, hw.w2[at * e2 ..][0..e2], o.stream);
+    }
+    var out = t;
+    out.w1.exl3.?.trellis = buf.base();
+    out.w2.exl3.?.trellis = buf.base() + hw.w1.len;
+    return out;
+}
+
 /// The routed picks and weights a MoE layer chose, as the forward keeps them for a test or a route tap.
 pub const Route = struct { pick: u64, wts: u64 };
 
@@ -69,7 +96,7 @@ pub fn shortcut(o: Ops, m: weights.Moe, s: Shape, pre: u64, pre_kind: c_int, row
 }
 
 /// The shortcut MoE: routed experts on `x_sc` (`shortcut`), the shared one on `x_ffn`; fp32 [rows, d].
-pub fn moe(o: Ops, m: weights.Moe, s: Shape, x_sc: Tensor, x_ffn: Tensor, rows: usize, route: ?*Route) ops.Error!Tensor {
+pub fn moe(o: Ops, m: weights.Moe, s: Shape, x_sc: Tensor, x_ffn: Tensor, rows: usize, route: ?*Route, stage: ?hip.memory.DeviceBuffer) !Tensor {
     const kind = act(o);
     const logits = try o.project(x_sc, m.gate, rows, true);
     const pairs = rows * s.top_k;
@@ -78,10 +105,12 @@ pub fn moe(o: Ops, m: weights.Moe, s: Shape, x_sc: Tensor, x_ffn: Tensor, rows: 
     try nc.route(o.l, logits.ptr, m.bias, pick, wts, rows, s.experts, s.top_k, s.scale, o.stream);
     if (route) |r| r.* = .{ .pick = pick, .wts = wts };
     const z = try o.project(x_sc, m.down, rows, false);
+    // a prompt's host experts are read once each, from VRAM; a decode row reads its few over PCIe
+    const host: ?weights.Tier = if (m.host) |h| (if (rows > 1 and stage != null) try staged(o, h, stage.?, pick, pairs) else h) else null;
     // each tier writes its pairs and zeros elsewhere: the first present one's output, plus the other's
-    const first = m.vram orelse m.host.?;
+    const first = m.vram orelse host.?;
     const y = try tier(o, first, s, z, pick, pairs);
-    if (m.vram != null) if (m.host) |h| {
+    if (m.vram != null) if (host) |h| {
         const yh: Tensor = .{ .ptr = try tier(o, h, s, z, pick, pairs), .kind = .f32 };
         try o.add(.{ .ptr = y, .kind = .f32 }, yh, .{ .ptr = y, .kind = .f32 }, pairs * s.latent);
     };

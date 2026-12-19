@@ -14,8 +14,11 @@ pub const streams = hip.launches.nemochonk.streams;
 /// A wide residual connection's scalars as the kernels take them: read alpha, write gamma and w.
 pub const Connection = struct { alpha: [streams]f32, gamma: [streams]f32, w: [streams]f32 };
 
+/// A host tier's words as the host maps them, and each model id's slot (-1 elsewhere): what staging copies.
+pub const HostWords = struct { w1: []const u8, w2: []const u8, slots: []const i32 };
+
 /// One tier of a layer's routed experts: a stack of w1 and w2, and each model id's slot in it (int32, -1 elsewhere).
-pub const Tier = struct { w1: Projection, w2: Projection, remap: u64, count: usize };
+pub const Tier = struct { w1: Projection, w2: Projection, remap: u64, count: usize, host: ?HostWords = null };
 
 pub const Moe = struct {
     reader: [streams]f32,
@@ -89,8 +92,14 @@ pub const Weights = struct {
     norm: u64 = 0,
     head: Projection = undefined,
     embedding: Embedding = undefined,
+    /// The host tiers' slot tables, and the VRAM a prompt's chosen host experts are copied to (null: none).
+    slots: std.ArrayList([]i32) = .empty,
+    staging: ?hip.memory.DeviceBuffer = null,
 
     pub fn deinit(w: *Weights) void {
+        if (w.staging) |*b| b.free();
+        for (w.slots.items) |x| w.gpa.free(x);
+        w.slots.deinit(w.gpa);
         for (w.buffers.items) |*b| b.free();
         for (w.hosts.items) |*h| h.free();
         w.buffers.deinit(w.gpa);
@@ -265,12 +274,22 @@ const Loader = struct {
         const remap = try l.a.alloc(i32, experts);
         @memset(remap, -1);
         for (ids, 0..) |e, i| remap[e] = @intCast(i);
-        return .{
+        var t: Tier = .{
             .w1 = try l.stack(base, "w1", ids, host),
             .w2 = try l.stack(base, "w2", ids, host),
             .remap = try l.put(flat(std.mem.sliceAsBytes(remap))),
             .count = ids.len,
         };
+        if (host) {
+            const slots = try l.w.gpa.dupe(i32, remap);
+            l.w.slots.append(l.w.gpa, slots) catch |err| {
+                l.w.gpa.free(slots);
+                return err;
+            };
+            const h = l.w.hosts.items;
+            t.host = .{ .w1 = h[h.len - 2].bytes, .w2 = h[h.len - 1].bytes, .slots = slots };
+        }
+        return t;
     }
 
     fn moe(l: *const Loader, base: []const u8, c: *const config.Config, resident: usize) !Moe {
@@ -324,8 +343,8 @@ const Loader = struct {
     }
 };
 
-/// What `load` reads: every block, or the first `blocks` (a test's slice), and the experts a layer keeps in VRAM.
-pub const Options = struct { resident: usize, blocks: ?usize = null };
+/// What `load` reads: all blocks or `blocks`, the experts a layer keeps in VRAM, whether prompts stage host experts.
+pub const Options = struct { resident: usize, blocks: ?usize = null, stage: bool = false };
 
 /// The text model's weights from `ck` onto `r`'s device; the drafter (MTP) is not read yet.
 pub fn load(gpa: Allocator, r: *const hip.Runtime, ck: *core.checkpoint.Checkpoint, c: *const config.Config, o: Options) !Weights {
@@ -350,5 +369,12 @@ pub fn load(gpa: Allocator, r: *const hip.Runtime, ck: *core.checkpoint.Checkpoi
     const signs = try gpa.alloc(f16, c.hidden);
     @memcpy(std.mem.sliceAsBytes(signs), sg.bytes);
     w.embedding = .{ .trellis = tr.bytes, .words = tr.shape[1], .signs = signs, .k = k };
+    if (o.stage) {
+        var most: usize = 0;
+        for (w.layers) |x| if (x.ffn == .moe) if (x.ffn.moe.host) |t| {
+            most = @max(most, t.host.?.w1.len + t.host.?.w2.len);
+        };
+        if (most > 0) w.staging = try hip.memory.DeviceBuffer.alloc(r, most);
+    }
     return w;
 }

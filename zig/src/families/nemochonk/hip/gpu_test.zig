@@ -32,7 +32,7 @@ test "NemoChonk MoE layer: routed (VRAM and host tiers) and shared experts equal
     const g = try Gpu.open(256 << 20);
     defer g.close();
     // half the experts on the device, half read from host memory
-    var w = try weights.load(gpa, &g.r, &ck, &c, .{ .resident = c.experts / 2, .blocks = first + 1 });
+    var w = try weights.load(gpa, &g.r, &ck, &c, .{ .resident = c.experts / 2, .blocks = first + 1, .stage = true });
     defer w.deinit();
     const m = w.layers[first].ffn.moe;
     const sh = ffn.Shape.of(&c);
@@ -51,7 +51,7 @@ test "NemoChonk MoE layer: routed (VRAM and host tiers) and shared experts equal
     defer dxf.free();
     const x_sc = try ffn.shortcut(o, m, sh, @intFromPtr(ds.ptr), forward.streamKind(o), rows);
     var route: ffn.Route = undefined;
-    const u = try ffn.moe(o, m, sh, x_sc, .{ .ptr = @intFromPtr(dxf.ptr), .kind = x_sc.kind }, rows, &route);
+    const u = try ffn.moe(o, m, sh, x_sc, .{ .ptr = @intFromPtr(dxf.ptr), .kind = x_sc.kind }, rows, &route, w.staging);
     try g.stream.synchronize();
     const bf = o.bf16;
     const xs = try g.download(u16, x_sc.ptr, rows * sh.d);
@@ -153,7 +153,8 @@ const Model = struct {
         // trunk, mixers, head and slack first, the rest split evenly over the MoE layers (2,378,760 bytes an expert)
         const room = free -| (8 << 30);
         m.resident = @min(m.c.experts, room / (2378760 * @as(usize, m.c.num_moe)));
-        m.w = try weights.load(gpa, &m.g.r, &m.ck, &m.c, .{ .resident = m.resident });
+        if (std.c.getenv("TF_NEMOCHONK_RESIDENT")) |r| m.resident = @min(m.resident, try std.fmt.parseInt(usize, std.mem.span(r), 10));
+        m.w = try weights.load(gpa, &m.g.r, &m.ck, &m.c, .{ .resident = m.resident, .stage = true });
         m.st = try state.init(gpa, &m.g.r, &m.c, capacity, kv);
         m.most = most;
         m.s = try hip.memory.DeviceBuffer.alloc(&m.g.r, forward.streamBytes(most, m.c.hidden));
@@ -236,4 +237,51 @@ test "NemoChonk forward: a prompt in one call equals it token by token; greedy c
     for (out) |t| std.debug.print(" {d}", .{t});
     std.debug.print("\n", .{});
     try std.testing.expect(cos > 0.999 and argmax(whole) == argmax(steps));
+}
+
+/// Seconds of each block kind (mixer, then FFN) over one forward of `rows` tokens, each block synchronized.
+fn profile(m: *Model, rows: usize, out: *[6]f64) !void {
+    const d = m.c.hidden;
+    const tokens = try gpa.alloc(u32, rows);
+    defer gpa.free(tokens);
+    for (tokens, 0..) |*t, i| t.* = @intCast(1000 + (i * 7919) % 100000);
+    const x = try gpa.alloc(f32, rows * d);
+    defer gpa.free(x);
+    try forward.embedRows(&m.w, tokens, d, x);
+    var dx = try m.g.upload(x);
+    defer dx.free();
+    m.g.arena.reset();
+    const o = m.g.ops();
+    const s = @intFromPtr(m.s.ptr);
+    try forward.begin(o, s, @intFromPtr(dx.ptr), rows, d);
+    for (m.w.layers) |l| {
+        const t0 = std.Io.Clock.awake.now(io);
+        const mark = o.arena.mark();
+        try forward.block(o, l, &m.c, s, &m.st, rows, null, m.w.staging);
+        o.arena.release(mark);
+        try m.g.stream.synchronize();
+        const dt: f64 = @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds());
+        const kind: usize = @as(usize, @intFromBool(l.mixer == .dsa)) * 3 + @backingInt(l.ffn);
+        out[kind] += dt * 1e-9;
+    }
+    m.st.pos += rows;
+    m.st.flip ^= 1;
+}
+
+test "NemoChonk profile: seconds a block kind takes, 256 prompt rows and one decode token (TF_NEMOCHONK_PROFILE)" {
+    const dir = checkpointDir() orelse return error.SkipZigTest;
+    if (std.c.getenv("TF_NEMOCHONK_PROFILE") == null) return error.SkipZigTest;
+    const m = try Model.open(dir, 4096, nc.kv_fp8, 256);
+    defer m.close();
+    const names = [6][]const u8{ "gdp+none", "gdp+dense", "gdp+moe", "dsa+none", "dsa+dense", "dsa+moe" };
+    for ([_]usize{ 256, 256, 1, 1, 1 }, 0..) |rows, pass| {
+        var t: [6]f64 = @splat(0);
+        try profile(m, rows, &t);
+        if (pass == 0 or pass == 2) continue; // warm-ups
+        var sum: f64 = 0;
+        for (t) |v| sum += v;
+        std.debug.print("  nemochonk profile {d} rows: {d:.4} s;", .{ rows, sum });
+        for (names, t) |n, v| if (v > 0) std.debug.print(" {s} {d:.4}", .{ n, v });
+        std.debug.print("\n", .{});
+    }
 }

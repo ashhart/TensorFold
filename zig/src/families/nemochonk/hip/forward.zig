@@ -54,8 +54,8 @@ fn branchInput(o: Ops, alpha: [streams]f32, norm: u64, s: u64, rows: usize, d: u
     return x;
 }
 
-/// One block on the streams in place at the state's position; `route` receives a MoE block's picks.
-pub fn block(o: Ops, l: weights.Layer, c: *const config.Config, s: u64, st: *const state.State, rows: usize, route: ?*ffn.Route) ops.Error!void {
+/// One block on the streams in place at the state's position; `route` takes a MoE block's picks, `stage` host experts.
+pub fn block(o: Ops, l: weights.Layer, c: *const config.Config, s: u64, st: *const state.State, rows: usize, route: ?*ffn.Route, stage: ?hip.memory.DeviceBuffer) !void {
     const sh = ffn.Shape.of(c);
     const d = sh.d;
     const sk = streamKind(o);
@@ -74,7 +74,7 @@ pub fn block(o: Ops, l: weights.Layer, c: *const config.Config, s: u64, st: *con
     const x_ffn = try branchInput(o, l.ffn_connection.alpha, l.ffn_norm, s, rows, d, sh.eps);
     const u = switch (l.ffn) {
         .dense => |f| try ffn.dense(o, f.w1, f.w2, x_ffn, rows, sh.clamp),
-        .moe => |m| try ffn.moe(o, m, sh, x_sc.?, x_ffn, rows, route),
+        .moe => |m| try ffn.moe(o, m, sh, x_sc.?, x_ffn, rows, route, stage),
         .none => unreachable,
     };
     try nc.wideWrite(o.l, s, sk, u.ptr, @backingInt(u.kind), l.ffn_connection.gamma, l.ffn_connection.w, rows, d, o.stream);
@@ -92,7 +92,7 @@ pub fn run(o: Ops, w: *const Weights, c: *const config.Config, s: u64, st: *stat
     for (w.layers) |l| {
         // a block's scratch is dead once its updates are in the streams
         const mark = o.arena.mark();
-        try block(o, l, c, s, st, rows, null);
+        try block(o, l, c, s, st, rows, null, w.staging);
         o.arena.release(mark);
     }
     st.pos += rows;

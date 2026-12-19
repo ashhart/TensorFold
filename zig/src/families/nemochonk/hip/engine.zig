@@ -64,11 +64,12 @@ pub const Engine = struct {
         var free: usize = 0;
         var total: usize = 0;
         try hip.runtime.check(e.r.api.hipMemGetInfo(&free, &total));
-        // the rest of the card after the trunk, split evenly over the MoE layers; the others read host memory
-        e.resident = @min(e.c.experts, (free -| trunk_bytes) / (expert_bytes * @as(usize, e.c.num_moe)));
+        // resident experts on every MoE layer plus one layer's staged host experts fit after the trunk
+        const room = (free -| trunk_bytes) -| @as(usize, e.c.experts) * expert_bytes;
+        e.resident = @min(e.c.experts, room / (expert_bytes * (@as(usize, e.c.num_moe) - 1)));
         e.ck = try core.checkpoint.Checkpoint.openModel(gpa, io, dir);
         errdefer e.ck.close();
-        e.w = try weights.load(gpa, &e.r, &e.ck, &e.c, .{ .resident = e.resident });
+        e.w = try weights.load(gpa, &e.r, &e.ck, &e.c, .{ .resident = e.resident, .stage = true });
         return e;
     }
 
