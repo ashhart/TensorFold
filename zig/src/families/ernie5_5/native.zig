@@ -7,6 +7,7 @@ const api = @import("engine_api");
 const kv = core.kv_pool;
 const weights = @import("weights.zig");
 const model = @import("model.zig");
+const forward = @import("forward.zig");
 const backend = @import("backend.zig");
 const snap = @import("snap.zig");
 const drafter = @import("drafter.zig");
@@ -21,8 +22,7 @@ pub const model_type = "ernie5_5_moe";
 pub const formats: []const []const u8 = &.{ "fp8-block128", "mxfp4" };
 pub const default_context: i64 = 32768;
 pub const max_segments: u32 = 1;
-/// A prompt chunk's rows (the model's `rows`), the store's grid for a call's HCA rings.
-pub const prompt_rows: u32 = 1024;
+pub const prompt_rows = model.prompt_rows;
 pub const window_rows: u32 = model.window_rows;
 /// --drafter names the checkpoint's folder: its bundled DSpark draft (model.mtp.*), as Inkling 2's (#5346).
 pub const takes_drafter = true;
@@ -94,6 +94,11 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     errdefer own.k.unload();
     // a folder with moe_L{NN}.tffp6: those layers' experts launch from TFQ v6's module on each shard's route
     if (own.w.tfq6Layers() > 0) try own.k.withTfq6(ctx.d, prompt_rows * own.w.config.moe.topk);
+    // Only batch_a8 needs separate room to quantize X ahead of the batched kernels.
+    if (!forward.routed_act_fp32 and own.w.tfq6A8() > 0) {
+        const m = own.w.config.moe;
+        try own.k.tfq.?.reserveMoeXq(prompt_rows * m.topk, @max(m.latent, m.inter));
+    }
     // decode qmmf launches dependent (sm_90 on): each loads its weights while the kernel before ends, then waits for it
     own.k.lane.pdl = sm >= 90 and try @import("sys").environment.read(bool, "TF_ERNIE55_PDL", true);
     own.s = try cuda.Stream.init(ctx.d, false);

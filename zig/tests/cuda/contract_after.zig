@@ -40,12 +40,13 @@ fn sharedPrefix(gpu: check.Gpu) !void {
     return @import("contract_qwen_shared_prefix.zig").run(gpu, &.{});
 }
 
-/// The served, paged, pending, learning, lane, TFQ3, TFQ5, SwiGLU and int4 skipped suites of a full run.
+/// The served, paged, pending, learning, lane, TFQ3, TFQ5, TFQ6 A8, SwiGLU and int4 skipped suites of a full run.
 const served = [_]back.Suite{
     back.entry("fp8-mma-exact", @import("fp8_mma_exact_tests.zig").run),
     back.entry("tfq3", @import("tfq3_tests.zig").run),
     back.entry("tfq5", @import("tfq5_tests.zig").run),
     back.entry("tfq6-rows", @import("contract_tfq6_rows.zig").run),
+    back.entry("tfq6-a8-staged", @import("tfq6_a8_staged_tests.zig").run),
     back.entry("mla-k16w", @import("contract_mla_k16w.zig").run),
     back.entry("qwen-served", @import("contract_qwen_served.zig").run),
     back.entry("qwen-pages", @import("contract_qwen_pages.zig").run),
