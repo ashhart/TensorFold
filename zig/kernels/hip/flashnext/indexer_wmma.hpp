@@ -49,24 +49,26 @@ __device__ __forceinline__ unsigned fn_pack_bf16(unsigned lo, unsigned hi) {
 }
 
 __device__ __forceinline__ fn_f32x8 fn_wmma_score_4heads(const unsigned short* qs, const fn_wmma_frag (&kf)[8],
-                                                         int rows, int rl, int rh) {
+                                                         int rl, int rh) {
     constexpr int kHeads = 4;
     constexpr int kDims = 128;
-    const fn_wmma_frag zero_bf = {};
     const fn_f32x8 zero_f = {0, 0, 0, 0, 0, 0, 0, 0};
     fn_f32x8 total = zero_f;
-#pragma unroll
+    // Keep wave-wide WMMA outside lane-masked store branches and bound VGPR pressure across Clang versions.
+    __builtin_amdgcn_wave_barrier();
+#pragma nounroll
     for (int h = 0; h < kHeads; ++h) {
         fn_f32x8 dot = zero_f;
 #pragma unroll
         for (int ks_i = 0; ks_i < 8; ++ks_i) {
-            const fn_wmma_frag af = (rl < rows) ? fn_wmma_load(qs + (rl * kHeads + h) * kDims, ks_i * 16, rh)
-                                                : zero_bf;
+            const fn_wmma_frag af = fn_wmma_load(qs + (rl * kHeads + h) * kDims, ks_i * 16, rh);
             dot = fn_wmma_mma(af, kf[ks_i], dot);
+            __builtin_amdgcn_sched_barrier(0);
         }
 #pragma unroll
         for (int i = 0; i < 8; ++i) total[i] += fmaxf(dot[i], 0.f);
     }
+    __builtin_amdgcn_wave_barrier();
     return total;
 }
 
@@ -212,11 +214,13 @@ tf_fn_idx_scores_small_wmma_bf16(const float* q, const void* pooled_v, const voi
     if (wg_b0 >= max_comp) return;
 
     const int total_f4 = rows * kHeads * (kDims / 4);
-    for (int i = threadIdx.x; i < total_f4; i += 128) {
-        const uint4 v = *reinterpret_cast<const uint4*>(q + i * 4);
-        uint2 packed;
-        packed.x = fn_pack_bf16(v.x, v.y);
-        packed.y = fn_pack_bf16(v.z, v.w);
+    for (int i = threadIdx.x; i < 16 * kHeads * (kDims / 4); i += 128) {
+        uint2 packed = {0, 0};
+        if (i < total_f4) {
+            const uint4 v = *reinterpret_cast<const uint4*>(q + i * 4);
+            packed.x = fn_pack_bf16(v.x, v.y);
+            packed.y = fn_pack_bf16(v.z, v.w);
+        }
         *reinterpret_cast<uint2*>(qs + i * 4) = packed;
     }
     __syncthreads();
@@ -242,7 +246,7 @@ tf_fn_idx_scores_small_wmma_bf16(const float* q, const void* pooled_v, const voi
 #pragma unroll
             for (int ks_i = 0; ks_i < 8; ++ks_i) kf[ks_i] = zero_bf;
         }
-        const fn_f32x8 total = fn_wmma_score_4heads(qs, kf, rows, rl, rh);
+        const fn_f32x8 total = fn_wmma_score_4heads(qs, kf, rl, rh);
         if (is_shared) {
 #pragma unroll
             for (int i = 0; i < 8; ++i) {
@@ -275,7 +279,7 @@ tf_fn_idx_scores_small_wmma_bf16(const float* q, const void* pooled_v, const voi
 #pragma unroll
             for (int ks_i = 0; ks_i < 8; ++ks_i) kf[ks_i] = zero_bf;
         }
-        const fn_f32x8 total = fn_wmma_score_4heads(qs, kf, rows, rl, rh);
+        const fn_f32x8 total = fn_wmma_score_4heads(qs, kf, rl, rh);
         if (row_live) {
 #pragma unroll
             for (int i = 0; i < 8; ++i) {
