@@ -509,7 +509,8 @@ pub fn Gpu(comptime C: type) type {
         pub fn indexed(g: *Self, scratch: *Scratch, w: Model.Indexed, state: anytype, layer: usize, x: Tensor, y: Tensor) !void {
             var problem: cfg.Problem = .{};
             const geometry = try @import("cuda_attention.zig").Geometry.of(g.c, &problem);
-            const p: @import("cuda_attention.zig").Call = .{ .rows = x.rows, .start = state.base_pos, .capacity = state.layout.capacity, .eps = g.c.eps, .gate = false, .phase_scratch = true, .retain_scratch = g.trace != null };
+            const compact = state.layout.compact_index;
+            const p: @import("cuda_attention.zig").Call = .{ .rows = x.rows, .start = state.base_pos, .capacity = state.layout.capacity, .eps = g.c.eps, .gate = false, .phase_scratch = true, .retain_scratch = g.trace != null, .compact_index = compact };
             const z = try @import("cuda_attention.zig").sizes(geometry, p);
             const l = state.layout.layers[layer];
             const mark = scratch.used;
@@ -519,6 +520,7 @@ pub fn Gpu(comptime C: type) type {
             const layout = try @import("cuda_scratch.zig").layout(z, p);
             const workspace = try scratch.take(1, (try std.math.add(usize, layout.stats.peak, 3)) / 4, .f32);
             for (@import("cuda_scratch.zig").transient, layout.offsets, layout.requests) |i, offset, request| {
+                if (@import("cuda_scratch.zig").slotFor(i, p) == null) continue;
                 buffers[i] = workspace.buffer;
                 views[i] = .{ .buffer = &buffers[i], .offset = workspace.offset + offset, .len = request.bytes };
             }
@@ -530,14 +532,24 @@ pub fn Gpu(comptime C: type) type {
             buffers[5] = w.ikn.buffer;
             buffers[6] = g.rope.?;
             for (2..7) |i| views[i] = raw(Attention.View, &buffers[i]);
-            const kv = [_]@import("state.zig").State(B).View{ try state.kv(l.key), try state.kv(l.value), try state.kv(l.index), try state.kv(l.pooled) };
-            for (kv, [_]usize{ 8, 9, 11, 12 }) |span, i| {
+            const kv = [_]@import("state.zig").State(B).View{ try state.kv(l.key), try state.kv(l.value), try state.kv(l.pooled) };
+            for (kv, [_]usize{ 8, 9, 12 }) |span, i| {
                 buffers[i] = span.buffer;
                 views[i] = .{ .buffer = &buffers[i], .offset = span.offset, .len = span.len };
             }
-            const start: i32 = @intCast(state.base_pos);
-            try g.backend.write(buffers[1], views[1].offset, std.mem.asBytes(&start));
+            if (compact) {
+                const pos = [2]i32{ @intCast(state.base_pos), @intCast(state.base_pos % geometry.ratio) };
+                try g.backend.write(buffers[1], views[1].offset, std.mem.asBytes(&pos));
+                try @import("cuda_qsa_compact.zig").loadTail(g.backend, state, l.index, buffers[11], views[11].offset, geometry, state.base_pos);
+            } else {
+                const raw_index = try state.kv(l.index);
+                buffers[11] = raw_index.buffer;
+                views[11] = .{ .buffer = &buffers[11], .offset = raw_index.offset, .len = raw_index.len };
+                const start: i32 = @intCast(state.base_pos);
+                try g.backend.write(buffers[1], views[1].offset, std.mem.asBytes(&start));
+            }
             try g.attention.?.encode(g.backend.stream, geometry, p, views);
+            if (compact) try @import("cuda_qsa_compact.zig").saveTails(g.backend, state, l.index, buffers[11], views[11].offset, geometry, state.base_pos, x.rows);
             if (g.trace != null) try @import("cuda_attention.zig").traceIndexed(g, layer, geometry, p, z, state.base_pos, x.rows, y.width, views);
             const attn_out: Tensor = .{ .buffer = views[20].buffer.*, .offset = views[20].offset, .rows = x.rows, .width = y.width, .kind = .bf16 };
             var from: usize = 0;

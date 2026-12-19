@@ -1,7 +1,7 @@
 const lifetime = @import("scratch_lifetime.zig");
 const qsa = @import("cuda_attention.zig");
 
-pub const transient = [_]usize{ 1, 7, 10, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 };
+pub const transient = [_]usize{ 1, 7, 10, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 11 };
 pub const Phase = enum(usize) { upload, prep, pool, scores, select, chunks, merge, gate, trace, consume };
 pub const Layout = struct {
     requests: [transient.len]lifetime.Request,
@@ -22,6 +22,11 @@ pub fn slot(index: usize) ?usize {
     return null;
 }
 
+pub fn slotFor(index: usize, p: qsa.Call) ?usize {
+    if (index == 11 and !p.compact_index) return null;
+    return slot(index);
+}
+
 /// Each interval covers GPU execution on the inference stream, including the external gate's input.
 pub fn layout(z: qsa.Sizes, p: qsa.Call) !Layout {
     var out: Layout = undefined;
@@ -39,6 +44,7 @@ pub fn layout(z: qsa.Sizes, p: qsa.Call) !Layout {
         request(z.bytes[20], .merge, if (p.gate) .gate else .consume),
         request(z.bytes[21], .gate, .consume),
         request(z.bytes[22], .gate, .consume),
+        request(if (p.compact_index) z.bytes[11] else 0, .upload, .consume),
     };
     for (&out.requests, transient) |*r, index| {
         if (!active(index, z, p)) r.bytes = 0;

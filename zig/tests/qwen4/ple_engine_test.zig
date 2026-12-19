@@ -80,8 +80,9 @@ const Fixture = struct {
         e.stage = .scratch;
         e.slots = try a.alloc(E.Slot, e.o.streams);
         e.stage = .slots;
+        const slot_layout = try F.state_layout.Layout.ofBackend(&e.c, G.kind, e.o.capacity);
         for (e.slots) |*slot| {
-            var state = try E.State.open(a, b, &e.c, e.o.capacity, e.o.window, e.plan.state);
+            var state = try E.State.openWithLayout(a, b, &e.c, slot_layout, e.o.window, e.plan.state);
             const last = b.allocate(e.plan.last_logits) catch |err| {
                 state.deinitDrained();
                 return err;
