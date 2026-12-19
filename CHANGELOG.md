@@ -12,6 +12,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - core(auto_serve_tuner): add closed-loop pure-integer zero-flag serving self-tuner with A-B-B-A hysteresis and OOM rails (#10584)
 
+- nemochonk(cuda): adaptive top-k routed fold behind TF_NEMOCHONK_ADAPTIVE_TOPK (#10663)
+
 - metal(lbf11): add shared bit-exact lossless LBF11 BF16 packing and GEMV library (#10611)
 
 - core: harden picture, tokenizer, and template parsers against panics and DoS (#10602)

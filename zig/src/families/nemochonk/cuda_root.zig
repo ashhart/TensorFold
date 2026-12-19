@@ -22,8 +22,14 @@ pub const dflash2 = @import("cuda/dflash2.zig");
 pub const snapshot = @import("cuda/snapshot.zig");
 pub const backend = @import("cuda/backend.zig");
 
+const std = @import("std");
+
 test {
     _ = config;
     _ = taps;
     _ = dflash2_config;
+    _ = @import("cuda/kernels_dense.zig");
+    std.testing.refAllDecls(layer);
+    std.testing.refAllDecls(forward);
+    std.testing.refAllDecls(backend);
 }

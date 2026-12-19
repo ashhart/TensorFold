@@ -16,7 +16,9 @@ pub const ForwardOpts = struct {
     logits_rows: u32 = 1,
     stop_after_block: ?u32 = null,
     argmax_only: bool = false,
+    argmax_only: bool = false,
     taps: ?taps_mod.TapCtx = null,
+    adaptive_topk: bool = false,
 };
 
 pub fn encodeTarget(
@@ -30,7 +32,7 @@ pub fn encodeTarget(
     const c = &m.c;
     const H = c.hidden;
     const rows = sc.rows;
-    const x = layer.Ctx{ .c = c, .k = k, .st = st, .sc = sc };
+    const x = layer.Ctx{ .c = c, .k = k, .st = st, .sc = sc, .adaptive_topk = opts.adaptive_topk };
     const wide_args = kernels.WideArgs{ .D = H, .rows = rows, .eps = c.norm_eps, .max_forget = c.max_forget };
     const zero3 = [3]f32{ 0, 0, 0 };
 
@@ -70,7 +72,7 @@ pub fn encodeTarget(
         }
 
         if (overlap_moe) {
-            try layer.runMoeRouted(x, sc.s_moe, &blk.ffn.moe, rows);
+            try layer.runMoeRouted(x, sc.s_moe, &blk.ffn.moe, rows, bi);
         }
 
         var last_conn = blk.attn_conn;
@@ -101,7 +103,7 @@ pub fn encodeTarget(
                         try sc.ev_join.record(sc.s_moe);
                         try s.wait(sc.ev_join);
                     } else {
-                        try layer.runMoe(x, s, moe, rows);
+                        try layer.runMoe(x, s, moe, rows, bi);
                     }
                     last_upd = sc.ref("f_out");
                     last_extra = sc.ref("s_out");
@@ -205,7 +207,7 @@ pub fn encodeMtpEx(
         try sc.ev_fork.record(s);
         try sc.s_moe.wait(sc.ev_fork);
         try layer.runDsa(x, s, &mtp.dsa, arena.kv, arena.ix, mrows_ref, rows, max_pos, true);
-        try layer.runMoeRouted(x, sc.s_moe, &mtp.moe, rows);
+        try layer.runMoeRouted(x, sc.s_moe, &mtp.moe, rows, null);
         try k.addRmsNorm(s, sc.ref("mtp_res"), sc.ref("m_out"), null, mtp.ffn_norm, sc.ref("x_ffn"), wide_args);
         try layer.runMoeShared(x, s, &mtp.moe, rows);
         try sc.ev_join.record(sc.s_moe);
@@ -213,7 +215,7 @@ pub fn encodeMtpEx(
     } else {
         try layer.runDsa(x, s, &mtp.dsa, arena.kv, arena.ix, mrows_ref, rows, max_pos, true);
         try k.addRmsNorm(s, sc.ref("mtp_res"), sc.ref("m_out"), null, mtp.ffn_norm, sc.ref("x_ffn"), wide_args);
-        try layer.runMoe(x, s, &mtp.moe, rows);
+        try layer.runMoe(x, s, &mtp.moe, rows, null);
     }
     try k.addRmsNorm(s, sc.ref("mtp_res"), sc.ref("f_out"), sc.ref("s_out"), mtp.final_norm, out_h_ref, wide_args);
 

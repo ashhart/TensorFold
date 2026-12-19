@@ -38,6 +38,8 @@ pub const CudaBackend = struct {
     taps: ?backend_taps.TapStore = null,
     on_release: ?struct { ctx: *anyopaque, func: *const fn (*anyopaque, *lanes.Stream) void } = null,
     on_restore: ?struct { ctx: *anyopaque, func: *const fn (*anyopaque, *lanes.Stream, *const @import("snapshot.zig").Snap) anyerror!void } = null,
+    adaptive_topk: bool,
+    /// Per-slot host last FP32 logits [slots, vocab] f32.
     last: []f32,
     slot_h_last: []u8,
     slot_verify_h: cuda.DeviceBuffer,
@@ -55,7 +57,19 @@ pub const CudaBackend = struct {
         }
     }
 
-    pub fn init(a: std.mem.Allocator, d: *const cuda.Driver, ctx: cuda.Context, stream: cuda.Stream, model: *weights.Model, k: *const Kernels, streams: u32, capacity: u32, use_mtp: bool, use_graphs: bool) !*CudaBackend {
+    pub fn init(
+        a: std.mem.Allocator,
+        d: *const cuda.Driver,
+        ctx: cuda.Context,
+        stream: cuda.Stream,
+        model: *weights.Model,
+        k: *const Kernels,
+        streams: u32,
+        capacity: u32,
+        use_mtp: bool,
+        use_graphs: bool,
+        adaptive_topk: bool,
+    ) !*CudaBackend {
         if (streams == 0 or streams > 8 or capacity == 0) return error.InvalidNemochonkCapacity;
         const m = try a.create(CudaBackend);
         errdefer a.destroy(m);
@@ -92,6 +106,7 @@ pub const CudaBackend = struct {
             .graphs = .{ .enabled = use_graphs },
             .slots = slots,
             .use_mtp = mtp_on,
+            .adaptive_topk = adaptive_topk,
             .last = last,
             .slot_h_last = slot_h_last,
             .slot_verify_h = slot_verify_h,
@@ -326,7 +341,7 @@ pub const CudaBackend = struct {
             try m.scratch.uploadMtpMeta(prompt[pos + 1 .. pos + 1 + mtp_rows], pmr, m.stream);
         }
 
-        try forward.encodeTarget(m.model, m.k, &m.state, &m.scratch, m.stream, .{ .logits_rows = if (is_final) 1 else 0, .taps = m.tapCtx() });
+        try forward.encodeTarget(m.model, m.k, &m.state, &m.scratch, m.stream, .{ .logits_rows = if (is_final) 1 else 0, .adaptive_topk = m.adaptive_topk, .taps = m.tapCtx() });
         if (mtp_rows > 0) {
             try forward.encodeMtpEx(m.model, m.k, &m.state, &m.scratch, m.stream, m.scratch.ref("mtp_sync_ids"), m.scratch.ref("h_final"), m.scratch.ref("mtp_mrows"), m.scratch.ref("mtp_h_out"), null, mtp_rows, pos + mtp_rows - 1);
         }
@@ -467,6 +482,7 @@ pub const CudaBackend = struct {
             try forward.encodeTarget(m.model, m.k, &m.state, &m.scratch, m.stream, .{
                 .logits_rows = @intCast(total),
                 .argmax_only = !any_needs_logits,
+                .adaptive_topk = m.adaptive_topk,
                 .taps = m.tapCtx(),
             });
         }
