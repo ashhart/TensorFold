@@ -324,3 +324,17 @@ test "Metal launch map: Qwen4 zero-sync MTP chain and adaptive QSA split-K suppo
     try std.testing.expectEqual(@as(usize, 4), mtp_count);
     try std.testing.expectEqual(@as(usize, 2), splitk_count);
 }
+
+test "Metal launch map: Qwen4 zero-copy safetensors MoE kernels support M1-M5" {
+    var sf_count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "qwen4-native sf-moe ")) continue;
+        try launches.requireMapped(d);
+        try std.testing.expectEqual(d.threads, d.reserved);
+        try std.testing.expectEqual(@as(u32, 0), d.tg_memory);
+        try std.testing.expect(launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+        sf_count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 10), sf_count);
+}

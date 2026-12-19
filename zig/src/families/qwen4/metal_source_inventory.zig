@@ -109,6 +109,7 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
     try add(a, &list, "moe-exl3-nax", @import("metal_exl3_nax.zig").nax_source);
     try add(a, &list, "mtp-gpu-chain", @import("metal_mtp_chain.zig").source);
     try add(a, &list, "qsa-splitk-adapt", @import("metal_qsa_splitk.zig").source);
+    try addOptions(a, &list, .{ .name = "safetensors-moe", .text = @import("metal_safetensors_moe_kernels.zig").source, .precise = true });
     return list.toOwnedSlice(a);
 }
 
