@@ -17,6 +17,22 @@ pub const BlockSpec = struct {
     moe_idx: u32 = 0, // dense index 0..num_moe-1 if ffn == .moe
 };
 
+pub const VisionConfig = struct {
+    hidden: u32 = 2048,
+    intermediate: u32 = 6144,
+    layers: u32 = 30,
+    heads: u32 = 16,
+    head_dim: u32 = 128,
+    patch: u32 = 14,
+    merge: u32 = 2,
+    max_size: u32 = 1540,
+    rope_theta: f32 = 10000.0,
+    pre_proj_norm: bool = true,
+    img_token: u32 = 10,
+    img_break_token: u32 = 12,
+    img_end_token: u32 = 13,
+};
+
 pub const MtpConfig = struct {
     n_layers: u32 = 1,
     depth: u32 = 3,
@@ -78,8 +94,9 @@ pub const Config = struct {
     router_bias_on_logits: bool = false,
     shortcut_moe: bool = true,
 
-    // Optional MTP drafter
+    // Optional MTP drafter & Pixtral vision encoder
     mtp: ?MtpConfig = null,
+    vision: ?VisionConfig = null,
 
     // Fixed-capacity block specs (max 128 blocks covers up to 256 sublayers cleanly).
     blocks_buf: [128]BlockSpec = undefined,
@@ -264,6 +281,26 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !Config {
             c.mtp = mc;
         }
     }
+    if (root.get("vision_encoder")) |vev| {
+        if (vev == .object) {
+            const vo = vev.object;
+            var vc = VisionConfig{};
+            vc.hidden = try getInt(vo, "hidden_size", vc.hidden);
+            vc.intermediate = try getInt(vo, "intermediate_size", vc.intermediate);
+            vc.layers = try getInt(vo, "num_hidden_layers", vc.layers);
+            vc.heads = try getInt(vo, "num_attention_heads", vc.heads);
+            if (vc.heads > 0) vc.head_dim = vc.hidden / vc.heads;
+            vc.patch = try getInt(vo, "patch_size", vc.patch);
+            vc.merge = try getInt(vo, "spatial_merge_size", vc.merge);
+            vc.max_size = try getInt(vo, "max_image_size", try getInt(vo, "image_size", vc.max_size));
+            vc.rope_theta = try getFloat(vo, "rope_theta", vc.rope_theta);
+            vc.pre_proj_norm = try getBool(vo, "add_pre_mm_projector_layer_norm", vc.pre_proj_norm);
+            vc.img_token = try getInt(vo, "image_token_id", vc.img_token);
+            vc.img_break_token = try getInt(vo, "image_break_token_id", vc.img_break_token);
+            vc.img_end_token = try getInt(vo, "image_end_token_id", vc.img_end_token);
+            c.vision = vc;
+        }
+    }
 
     // Parse hybrid_layer_pattern into decoder blocks
     var nb: u32 = 0;
@@ -396,4 +433,38 @@ test "parse Flash-422B params.json" {
     try std.testing.expect(c.router_bias_on_logits);
     try std.testing.expect(!c.mtp.?.shortcut_moe);
     try std.testing.expectApproxEqAbs(@as(f32, 0.03125), c.ixWeightScale(), 1e-6);
+    try std.testing.expect(c.vision == null);
+}
+
+test "parse Pixtral vision_encoder section in params.json" {
+    const sample =
+        \\{
+        \\  "dim": 5632, "n_layers": 8, "head_dim": 256, "hidden_dim": 22528,
+        \\  "n_heads": 32, "n_kv_heads": 1, "norm_eps": 1e-5, "vocab_size": 262144,
+        \\  "hybrid_layer_pattern": "M-M-M*EM",
+        \\  "gdp": {"n_qk_heads": 40, "n_v_heads": 40, "qk_head_dim": 128, "v_head_dim": 64, "conv_kernel_size": 4, "num_householder": 3},
+        \\  "moe": {"num_experts": 512, "num_experts_per_tok": 10, "routed_scale": 3.16, "expert_hidden_dim": 7168, "expert_latent_dim": 1536},
+        \\  "vision_encoder": {
+        \\    "hidden_size": 2048, "intermediate_size": 6144, "num_hidden_layers": 30,
+        \\    "num_attention_heads": 16, "patch_size": 14, "spatial_merge_size": 2,
+        \\    "max_image_size": 1540, "rope_theta": 10000.0,
+        \\    "add_pre_mm_projector_layer_norm": true,
+        \\    "image_token_id": 10, "image_break_token_id": 12, "image_end_token_id": 13
+        \\  }
+        \\}
+    ;
+    const c = try parse(std.testing.allocator, sample);
+    const vc = c.vision orelse return error.ExpectedVisionConfig;
+    try std.testing.expectEqual(@as(u32, 2048), vc.hidden);
+    try std.testing.expectEqual(@as(u32, 6144), vc.intermediate);
+    try std.testing.expectEqual(@as(u32, 30), vc.layers);
+    try std.testing.expectEqual(@as(u32, 16), vc.heads);
+    try std.testing.expectEqual(@as(u32, 128), vc.head_dim);
+    try std.testing.expectEqual(@as(u32, 14), vc.patch);
+    try std.testing.expectEqual(@as(u32, 2), vc.merge);
+    try std.testing.expectEqual(@as(u32, 1540), vc.max_size);
+    try std.testing.expect(vc.pre_proj_norm);
+    try std.testing.expectEqual(@as(u32, 10), vc.img_token);
+    try std.testing.expectEqual(@as(u32, 12), vc.img_break_token);
+    try std.testing.expectEqual(@as(u32, 13), vc.img_end_token);
 }

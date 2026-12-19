@@ -10,6 +10,41 @@ pub fn loadOptionalNax(comptime PipelineT: type, device: anytype, lib: anytype, 
     return PipelineT.init(device, lib, name, false) catch null;
 }
 
+pub const VisionPipelines = struct {
+    scatter_vis_wide: mtl.Pipeline,
+    vis_rmsnorm: mtl.Pipeline,
+    vis_add_rmsnorm: mtl.Pipeline,
+    vis_add_inplace: mtl.Pipeline,
+    vis_rope2d_pack: mtl.Pipeline,
+    vis_attn: mtl.Pipeline,
+    vis_attn_nax: ?mtl.Pipeline = null,
+    vis_swiglu: mtl.Pipeline,
+    vis_patch_merge: mtl.Pipeline,
+    vis_gelu_tanh: mtl.Pipeline,
+
+    pub fn init(device: mtl.Device, lib: mtl.Library) !VisionPipelines {
+        return .{
+            .scatter_vis_wide = try mtl.Pipeline.init(device, lib, "nc_scatter_vis_wide", false),
+            .vis_rmsnorm = try mtl.Pipeline.init(device, lib, "nc_vis_rmsnorm", false),
+            .vis_add_rmsnorm = try mtl.Pipeline.init(device, lib, "nc_vis_add_rmsnorm", false),
+            .vis_add_inplace = try mtl.Pipeline.init(device, lib, "nc_vis_add_inplace", false),
+            .vis_rope2d_pack = try mtl.Pipeline.init(device, lib, "nc_vis_rope2d_pack", false),
+            .vis_attn = try mtl.Pipeline.init(device, lib, "nc_vis_attn", false),
+            .vis_attn_nax = loadOptionalNax(mtl.Pipeline, device, lib, "nc_vis_attn_nax"),
+            .vis_swiglu = try mtl.Pipeline.init(device, lib, "nc_vis_swiglu", false),
+            .vis_patch_merge = try mtl.Pipeline.init(device, lib, "nc_vis_patch_merge", false),
+            .vis_gelu_tanh = try mtl.Pipeline.init(device, lib, "nc_vis_gelu_tanh", false),
+        };
+    }
+
+    pub fn deinit(v: *VisionPipelines) void {
+        inline for (@typeInfo(VisionPipelines).@"struct".field_names, @typeInfo(VisionPipelines).@"struct".field_types) |f, T| {
+            if (T == mtl.Pipeline) @field(v, f).deinit();
+            if (T == ?mtl.Pipeline) if (@field(v, f)) |p| p.deinit();
+        }
+    }
+};
+
 pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {
     var k: Kernels = undefined;
     k.embed_wide = try mtl.Pipeline.init(device, lib, "nc_embed_wide", false);
@@ -129,10 +164,13 @@ pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {
     k.dsa_tree_mqa_split = try mtl.Pipeline.init(device, lib, "nc_dsa_tree_mqa_split", false);
     k.dsa_tree_mqa_merge = try mtl.Pipeline.init(device, lib, "nc_dsa_tree_mqa_merge", false);
     k.dsa_tree_commit_kv = try mtl.Pipeline.init(device, lib, "nc_dsa_tree_commit_kv", false);
+
+    k.vis = try VisionPipelines.init(device, lib);
     return k;
 }
 
 pub fn deinit(k: *Kernels) void {
+    k.vis.deinit();
     k.lbf11.deinit();
     for (0..3) |i| k.bf16_lmhead_tree[i].deinit();
     inline for (@typeInfo(Kernels).@"struct".field_names, @typeInfo(Kernels).@"struct".field_types) |f, T| {
