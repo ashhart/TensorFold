@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan_tf: add BF16/FP16 Day-0 Muse-Glimmer-1.5 support, SPIR-V kernels, sampling defaults, and 0-ULP parity tests (#10541)
+
 - Core: add preemption-triggered lossless KV spill planner and torn-file-proof eviction registry (#10483)
 
 - vulkan_tf: refresh validated Ergo and shared shader golden hashes (#10531)
