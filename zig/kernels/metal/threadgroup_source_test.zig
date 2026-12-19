@@ -275,3 +275,64 @@ test "Kimi and DeepSeek-V4.1 MXFP4 experts share core/fp4_e8m0.h and core/mxfp4_
     try std.testing.expect(std.mem.indexOf(u8, dsv41.experts, "#include \"../core/mxfp4_experts.h\"\n") != null);
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(std.testing.io, "zig/kernels/metal/deepseek_v41/experts_kimi.metal", .{}));
 }
+
+test "Idol VAE encoder and MOSS-Image decoder share core/flux2_vae.metal kernels" {
+    const sources = @import("sources.zig");
+    const core = @embedFile("core/flux2_vae.metal");
+    const iv_raw = @embedFile("idol_vae.metal");
+    const md_raw = @embedFile("moss_image_decoder.metal");
+
+    for ([_][]const u8{
+        "[[kernel]] void TF_VAE_CONV(",
+        "[[kernel]] void TF_VAE_NORM(",
+        "[[kernel]] void TF_VAE_GROUP_PART(",
+        "[[kernel]] void TF_VAE_GROUP_FINISH(",
+        "[[kernel]] void TF_VAE_ATTN(",
+    }) |sym| {
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, core, sym));
+        try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, iv_raw, sym));
+        try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, md_raw, sym));
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.idol_vae, sym));
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.moss_image_decoder, sym));
+    }
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, iv_raw, "#define TF_VAE_CONV_STRIDE2 1"));
+    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, iv_raw, "TF_VAE_WINO_UP"));
+    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, iv_raw, "TF_VAE_WINO_32"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, iv_raw, "#define TF_VAE_GROUP_THREADS 512"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, iv_raw, "#define TF_VAE_ATTN_D 512"));
+
+    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, md_raw, "TF_VAE_CONV_STRIDE2"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, md_raw, "#define TF_VAE_WINO_UP 1"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, md_raw, "#define TF_VAE_WINO_32 md_wino_32"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, md_raw, "#define TF_VAE_GROUP_THREADS 384"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, md_raw, "#define TF_VAE_ATTN_D 384"));
+
+    // Every planted contract control anchor in metal_idol_vae.zig and metal_moss_image_decoder.zig occurs once.
+    for ([_][]const u8{
+        "for (uint i = 0; i < 4; i++) dst[i] = src[i];",
+        "*(threadgroup float4*)(buf + px * BK + q * 4) = v;",
+        "s[j][1] = (m1 - m2) - m3;",
+        "y[i] = p.silu ? v / (1.0f + precise::exp(-v)) : v;",
+        "s += p.centered ? d * d : v;",
+        "for (uint i = lane; i < p.chunks; i += 32) s += part[sg * p.chunks + i];",
+        "    if (rescale) {",
+    }) |anchor| {
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.idol_vae, anchor));
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.moss_image_decoder, anchor));
+    }
+    for ([_][]const u8{
+        "s = fma(v[c] * 2.0f - 1.0f,",
+        "const uint iy = oy * stride + tap / 3;",
+        "for (uint i = 0; i < 2; i++) simdgroup_multiply_accumulate(acc[i][j], vm[i], um, acc[i][j]);",
+        "const uint py = (patch / w2) * 2 + (at.x % 4) / 2;\n  const uint px = (patch % w2) * 2 + at.x % 2;",
+        "const float logvar = isnan(raw) ? raw : clamp(raw, -30.0f, 20.0f);",
+    }) |anchor| {
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.idol_vae, anchor));
+    }
+    for ([_][]const u8{
+        "const uint k = c * 4 + (py % 2) * 2 + px % 2;",
+        "rgb[i] = uchar(metal::rint(v * 255.0f));",
+    }) |anchor| {
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.moss_image_decoder, anchor));
+    }
+}
