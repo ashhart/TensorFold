@@ -254,9 +254,11 @@ test "MiniMax admission: window allocation includes the extra position and defau
     var why: []const u8 = "";
     const auto: api.Open = .{ .dir = "", .model_type = "minimax_m3_vl", .lanes = 3 };
     const exact: api.Open = .{ .dir = "", .model_type = "minimax_m3_vl", .lanes = 3, .lanes_fixed = true };
-    const three = (try fitAdmission(a, &c, 3 * short, auto, 128, .{}, &why)).?;
-    try std.testing.expectEqual(@as(u32, 2), three.lanes);
-    try std.testing.expect((try fitAdmission(a, &c, 3 * short, exact, 128, .{}, &why)) == null);
+    // Position 129 starts a second block. Budget two such caches and the second lane's pool byte.
+    const room = 2 * fl.state.cacheBytes(&c, 129) + 1;
+    const fitted = (try fitAdmission(a, &c, room, auto, 128, .{}, &why)).?;
+    try std.testing.expectEqual(@as(u32, 2), fitted.lanes);
+    try std.testing.expect((try fitAdmission(a, &c, room, exact, 128, .{}, &why)) == null);
     defer a.free(why);
     try std.testing.expectEqual(@as(usize, 127), longestWindow(&c, short, 128, .{}));
 }

@@ -262,16 +262,20 @@ test "llama host: the default options serve the drafter, whatever --drafter-bits
     try std.testing.expectEqual(@as(?[]const u8, null), drafterDir(off));
 }
 
-test "llama host: --drafter is refused by name for Nanbeige4.3-33B-INT4 and served for the bf16 release" {
+test "llama host: only the Nanbeige4.3-33B bf16 target accepts --drafter" {
     const a = std.testing.allocator;
     for (&fl.config.qualified) |*q| {
         if (q.role != .served) continue;
         const why = try undrafted(a, q);
         defer if (why) |w| a.free(w);
-        if (std.mem.eql(u8, q.name, "Nanbeige4.3-33B-INT4")) {
+        if (std.mem.eql(u8, q.name, "Nanbeige4.3-33B")) {
+            try std.testing.expectEqual(@as(?[]const u8, null), why);
+        } else {
             try std.testing.expect(why != null);
-            try std.testing.expect(std.mem.indexOf(u8, why.?, "--drafter: Nanbeige4.3-33B-INT4 is served without a drafter") != null);
-        } else try std.testing.expectEqual(@as(?[]const u8, null), why);
+            const prefix = try std.fmt.allocPrint(a, "--drafter: {s} is served without a drafter", .{q.name});
+            defer a.free(prefix);
+            try std.testing.expectStringStartsWith(why.?, prefix);
+        }
     }
 }
 
@@ -288,7 +292,7 @@ test "llama host: a sliding window, float16 MLX tables and a stored head beside 
     inline for (cases) |c| try std.testing.expect(std.mem.indexOf(u8, try loadRefusal(a, c[0]), c[1]) != null);
     const unqualified = try loadRefusal(a, error.UnqualifiedLlamaCheckpoint);
     defer a.free(unqualified);
-    try std.testing.expect(std.mem.indexOf(u8, unqualified, "(Nanbeige4.3-33B, Nanbeige4.3-33B-INT4)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, unqualified, "(Nanbeige4.3-33B, Nanbeige4.3-33B-INT4, Nanbeige4.3-3B)") != null);
     const other = try loadRefusal(a, error.UnsupportedLlamaRotary);
     defer a.free(other);
     try std.testing.expectEqualStrings("the native Llama engine cannot load this checkpoint (UnsupportedLlamaRotary)", other);
@@ -345,7 +349,8 @@ test "llama host: explicit 13 omitted context admits every pair at the default w
     const a = std.testing.allocator;
     const c: fl.config.Config = .{ .hidden = 256, .intermediate = 512, .layers = 2, .heads = 4, .kv_heads = 2, .vocab = 1024, .eps = 0.00001, .theta = 10000, .context = 4096 };
     const fixed: api.Open = .{ .dir = "", .model_type = "llama", .lanes = 13, .lanes_fixed = true };
-    const short: usize = 256;
+    // The drafter fills the fifth 64-key block. One byte less drops the target back to four blocks.
+    const short: usize = 5 * 64 - fl.state.window_rows;
     const short_pair = fl.state.cacheBytes(&c, short + 1) + fl.state.cacheBytes(&c, short + fl.state.window_rows);
     const exact_budget = 13 * @as(u64, @intCast(short_pair)) + 12;
     const one: fl.budget.Drafted = .{ .c = &c, .streams = 1 };
