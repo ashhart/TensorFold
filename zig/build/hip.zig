@@ -455,6 +455,7 @@ pub fn engineModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
         .link_libc = true,
         .imports = &.{ .{ .name = "hip", .module = hip }, .{ .name = "core", .module = core }, .{ .name = "lanes", .module = lanes }, .{ .name = "engine_api", .module = api }, .{ .name = "hip_serve", .module = serve } },
     });
+    const nemochonk = @import("nemochonk_hip.zig").family(b, target, optimize, &.{ .{ .name = "hip", .module = hip }, .{ .name = "core", .module = core }, .{ .name = "lanes", .module = lanes }, .{ .name = "engine_api", .module = api }, .{ .name = "hip_serve", .module = serve } });
     const native = b.createModule(.{
         .root_source_file = b.path("zig/src/native/hip.zig"),
         .target = target,
@@ -474,6 +475,7 @@ pub fn engineModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
             .{ .name = "dots_mocr", .module = dots },
             .{ .name = "nemotron_parse", .module = parse },
             .{ .name = "lighton_ocr", .module = lighton },
+            .{ .name = "nemochonk_hip", .module = nemochonk },
         },
     });
     return .{

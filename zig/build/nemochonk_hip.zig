@@ -1,6 +1,11 @@
 //! Build wiring for NemoChonk (Mistral 5 Nano) on HIP: host tests, and its GPU kernel tests alone.
 const std = @import("std");
 
+/// The family module the native HIP host links.
+pub fn family(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, imports: []const std.Build.Module.Import) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = b.path("zig/src/families/nemochonk/hip_family.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = imports });
+}
+
 pub fn host(b: *std.Build, core: *std.Build.Module, test_step: *std.Build.Step) void {
     const m = b.createModule(.{
         .root_source_file = b.path("zig/src/families/nemochonk/hip_root.zig"),
