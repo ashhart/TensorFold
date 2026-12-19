@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: add preemption-triggered lossless KV spill planner and torn-file-proof eviction registry (#10483)
+
 - vulkan_tf: refresh validated Ergo and shared shader golden hashes (#10531)
 
 - mlx_tf: fix single-alloc chat ownership and host completion test wiring (#10530)
