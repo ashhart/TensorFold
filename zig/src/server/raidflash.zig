@@ -247,6 +247,59 @@ fn utf8Floor(s: []const u8, cap: usize) []const u8 {
     return s[0..i];
 }
 
+/// The served model's prefill grid: prompt-cache states live at the request's
+/// chunk starts (prefill_step). The raidflash system block (the shared document)
+/// resumes in the sister lanes only when its token length is a multiple of the
+/// grid: measured on DSV4.1 TP3 (prefill_step 16), the seeded state is kept and
+/// the lanes resume at `system_len` when `system_len % 16 == 0`; otherwise the
+/// store refuses the state at the cut and every lane re-prefills the document
+/// (`cache=prompt_changed at=<cut>`).
+const shared_grid: u32 = 16;
+const pad_unit: []const u8 = " a"; // one token in the DSV4.1 tokenizer (measured)
+
+/// The system message padded with `extra` (all other messages untouched).
+fn padSystemContent(a: Allocator, msgs: Value, extra: []const u8) !Value {
+    if (msgs != .array) return msgs;
+    const out = try a.alloc(Value, msgs.array.len);
+    var done = false;
+    for (msgs.array, 0..) |m, i| {
+        out[i] = m;
+        if (done or m != .object) continue;
+        const role = m.strField("role") orelse continue;
+        if (!std.mem.eql(u8, role, "system")) continue;
+        const content = m.strField("content") orelse continue;
+        const o = try json.copyObject(a, m.object);
+        const padded = try std.mem.concat(a, u8, &.{ content, extra });
+        try o.put(a, "content", .{ .string = padded });
+        out[i] = .{ .object = o };
+        done = true;
+    }
+    return .{ .array = out };
+}
+
+/// `chat.prepare` with the system block padded until the shared cut lands on the
+/// prefill grid: the seed and every lane get the same padded system text, so the
+/// sisters resume the seed's shared prefix instead of re-prefilling it.
+fn prepareAligned(srv: *Server, cx: *Cx, input: chat.Input, gone: Cancel) chat.Failure!chat.Prepared {
+    var cur = input;
+    var tries: u32 = 0;
+    while (true) {
+        const p = try chat.prepare(srv, cx, cur, gone);
+        const shared = p.request.shared_prefixes;
+        if (shared.len == 0 or tries >= shared_grid) return p;
+        const sys_len: u32 = shared[shared.len - 1];
+        const rem = sys_len % shared_grid;
+        if (rem == 0) return p;
+        srv.release(p.preparing, p.request);
+        const need: u32 = shared_grid - rem;
+        const extra = try cx.a.alloc(u8, need * pad_unit.len);
+        var k: u32 = 0;
+        while (k < need) : (k += 1) @memcpy(extra[k * pad_unit.len ..][0..pad_unit.len], pad_unit);
+        cur.messages = try padSystemContent(cx.a, cur.messages, extra);
+        tries += 1;
+    }
+}
+
 fn oneLane(srv: *Server, cx: *Cx, sys: ?[]const u8, text: []const u8, max_tokens: u32, thinking: bool, gone: Cancel) error{ Refused, OutOfMemory, Failed, Cancelled }!LaneOut {
     const a = cx.a;
     const user = try json.newObject(a);
@@ -274,7 +327,7 @@ fn oneLane(srv: *Server, cx: *Cx, sys: ?[]const u8, text: []const u8, max_tokens
         .fields = .{ .object = fields },
         .own = true,
     };
-    const prepared = chat.prepare(srv, cx, input, gone) catch |e| {
+    const prepared = prepareAligned(srv, cx, input, gone) catch |e| {
         if (e == error.Cancelled) return error.Cancelled;
         if (e == error.OutOfMemory) return error.OutOfMemory;
         return if (cx.message.len > 0) error.Refused else error.Failed;
