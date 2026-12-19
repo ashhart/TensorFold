@@ -16,7 +16,7 @@ const kv = ref.kv;
 const n_out = heads * D;
 const global_ring = 4096; // global keys to 1M wrap a 4,096-slot ring (key p in slot p % ring): no 2 GiB cache needed
 
-/// kernels.attend's launches (sliding, global chunk, sub-chunk, one stream's prompt, V2 sliding) and kernels.slide's.
+/// kernels.attend launches (sliding, global chunk, sub-chunk, one-stream prompt, V2 sliding) and kernels.slide.
 pub const Path = enum { sliding, fold, split, prompt, slide, sliding_v2 };
 
 /// A control's planted fault, through the device's inputs only: the served kernels run as they are.
@@ -34,7 +34,7 @@ const sliding_shapes = [_]c.Shape{ .{ .rows = 16, .n = n_out, .k = 4096 }, .{ .r
 const fold_shapes = [_]c.Shape{ .{ .rows = 16, .n = n_out, .k = 20000 }, .{ .rows = 1, .n = n_out, .k = 1048576 }, .{ .rows = 128, .n = n_out, .k = 300000 }, .{ .rows = 70, .n = n_out, .k = 16390 }, .{ .rows = 2, .n = n_out, .k = 1048576 } };
 const split_shapes = [_]c.Shape{ .{ .rows = 16, .n = n_out, .k = 20000 }, .{ .rows = 1, .n = n_out, .k = 1048576 }, .{ .rows = 8, .n = n_out, .k = 1048576 }, .{ .rows = 64, .n = n_out, .k = 70000 }, .{ .rows = 33, .n = n_out, .k = 1030 } };
 const slide_shapes = [_]c.Shape{ .{ .rows = 130, .n = n_out, .k = 4096 }, .{ .rows = 2048, .n = n_out, .k = 2048 }, .{ .rows = 2048, .n = n_out, .k = 8192 }, .{ .rows = 65, .n = n_out, .k = 1030 }, .{ .rows = 300, .n = n_out, .k = 1048576 } };
-/// The decode calls attend gives V2: two streams or at most split_rows rows (more rows of one stream slide instead).
+/// Decode calls attend gives V2: two streams or at most split_rows rows (more one-stream rows slide instead).
 const sliding_v2_shapes = [_]c.Shape{ sliding_shapes[0], sliding_shapes[1], sliding_shapes[4], sliding_shapes[5] };
 const prompt_shapes = [_]c.Shape{ .{ .rows = 130, .n = n_out, .k = 20000 }, .{ .rows = 1, .n = n_out, .k = 1048576 }, .{ .rows = 2048, .n = n_out, .k = 2048 }, .{ .rows = 2048, .n = n_out, .k = 18432 }, .{ .rows = 256, .n = n_out, .k = 1048576 } };
 
@@ -414,7 +414,7 @@ pub const Attn = struct {
         try self.rig.s.synchronize();
     }
 
-    /// The fold's bytes on the true inputs, which split and prompt must equal (slide, V2: the sliding launches' bytes).
+    /// Fold bytes on true inputs, which split and prompt must equal (slide, V2: sliding launch bytes).
     pub fn replaced(self: *Attn) ![]const u8 {
         try self.launch(if (self.path == .slide or self.path == .sliding_v2) .sliding else .fold, self.dev.q, self.dev.tab, self.dev.sink, self.dev.base);
         return self.rig.bytes(self.dev.base, self.count() * 2);

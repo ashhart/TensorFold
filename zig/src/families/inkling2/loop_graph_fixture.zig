@@ -63,6 +63,7 @@ pub const Fixture = struct {
         var next: usize = 100;
         functions(engine.Kernels, &f.kernels, d, &next);
         f.kernels.moe.resident = 8;
+        f.kernels.attn.sliding_v2 = 0;
         @import("loop_graph_recording.zig").conv = f.kernels.glue.conv.handle;
         @import("loop_graph_recording.zig").conv_v2 = f.kernels.glue.conv_v2.handle;
         f.model = .{ .gpa = a, .d = d, .w = &f.weights, .context = 32768, .layout = try @import("loop.zig").CacheLayout.init(&c.text, &f.weights.p, 32768) };

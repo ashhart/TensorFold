@@ -108,7 +108,7 @@ __device__ __forceinline__ void attnSlideV2(const uint16_t* __restrict__ q, cons
         }
         __syncthreads();
 
-        // The denominator in tf_ink2_attn's order: scale l first, then add each row's 16 probabilities in j, e order.
+        // Denominator in tf_ink2_attn order: scale l first, then add each row's 16 probs in j, e order.
         if (warp == 0) {
             l[0] *= alpha[0];
             l[1] *= alpha[1];
