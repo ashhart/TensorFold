@@ -69,7 +69,7 @@ pub const Kolibri = struct {
     graphed: bool, // TENSORFOLD_KOLIBRI_GRAPHS=0 runs every step and round eager
     rounds: rounds.Rounds, // a decode round of several rows: its shape's graph (graphed)
     pool: ?kv.Pool = null, // paged: the pages every slot leases (attach)
-    prompts: ?kp.Prompts = null, // TF_KV_SHARE: the store keeping prompts as the pool's pages (cuda_prompt_pages.zig)
+    prompts: ?kp.Prompts = null, // TF_KV_SHARE: the store keeping prompts as the pool's pages (prompt_pages.zig)
     pending: ?*const snap.Saved = null, // TF_KV_SHARE: a resumed state's rings, put in once its lane opens
     taps: tap.Taps = .{}, // a drafter's tapped rows, once it names its layers (prepare_features)
 

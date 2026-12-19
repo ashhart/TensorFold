@@ -63,7 +63,7 @@ pub const Spark = struct {
     slot_bufs: []cuda.DeviceBuffer, // a slot's last-row logits, then its rule: two a slot
     next: u64 = 0,
     pool: ?kv.Pool = null, // paged: the pages every slot leases (attach)
-    prompts: ?kp.Prompts = null, // TF_KV_SHARE: the store keeping prompts as the pool's pages (cuda_prompt_pages.zig)
+    prompts: ?kp.Prompts = null, // TF_KV_SHARE: the store keeping prompts as the pool's pages (prompt_pages.zig)
     pending: ?*const snap.Saved = null, // TF_KV_SHARE: a resumed state's rings, put in once its lane opens
 
     /// The device bytes `init` allocates: the token and pick rings, metas, each slot's last row and rule.
