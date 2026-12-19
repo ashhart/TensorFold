@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(moe_expert_prefetch): add multi-layer horizon prefetch queue, pressure-adaptive VRAM/RAM pinning budgets, and zero-touch routing guard (#10485)
+
 - core: add deterministic 3-state multi-model warm pool with SHA-256 identity checks and lease-safe sleep/wake transitions (#10149)
 
 - core: add silicon-ceiling roofline calculator, compute-aware cold-load telemetry, and exactness-sealed HUD formatting (#10140)
