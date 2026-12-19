@@ -5,13 +5,13 @@
 
 namespace glm_attn_ovn {
 
-// Key tiles of chunk `start` up to its last live key (sparse: keys below n; dense: keys through limit); a live chunk's.
+// Key tiles of chunk `start` up to last live key (sparse: keys < n; dense: keys <= limit); live chunk's.
 __device__ __forceinline__ int live_tiles(int64_t start, int64_t n, int64_t limit, int sparse) {
   const int64_t past = start + glm_attn::CH, keys = sparse ? n : limit + 1;
   return (int)(((keys < past ? keys : past) - start + glm_attn::KT - 1) / glm_attn::KT);
 }
 
-// chunks_wide<HB, FP8> with the tile loop bounded; FUSED: z 0 walks the row's chunks and writes `out` as merge does.
+// chunks_wide<HB, FP8> with bounded tile loop; FUSED: z 0 walks row chunks and writes `out` like merge.
 template <int HB, bool FP8, bool FUSED, bool PAGED8 = false>
 __device__ void chunks(const __nv_bfloat16* qa, const __nv_bfloat16* lc, const float* scales, const int* pos,
                        const int* tok, const int* cnt, float* po, float* pm, float* pl, __nv_bfloat16* out, int nch,
@@ -77,7 +77,7 @@ __device__ void chunks(const __nv_bfloat16* qa, const __nv_bfloat16* lc, const f
     if (FUSED) c = ci;
     start = c * glm_attn::CH;
     const bool live = sparse ? start < n : start <= limit;
-    // a dense chunk's 512 keys are one page, its rows from that page's; a sparse key's row comes via the token list
+    // dense chunk's 512 keys are one page, rows from that page; sparse key's row comes via the token list
     keys_at = !FP8 && pt && !sparse && live ? lc + ((int64_t)pt[c] * (pstep / 2) - start * glm_attn::LW) : lc;
     if constexpr (FP8 && PAGED8) {
       codes8 = reinterpret_cast<const unsigned char*>(lc);
@@ -262,7 +262,7 @@ struct same_params<A, A> {
 
 }  // namespace glm_attn_ovn
 
-// Bounded tile loops (decode windows and unfused prompt launches): tf_glm_chunks_*'s arguments and partials, same bits.
+// Bounded tile loops (decode windows and unfused prompt launches): tf_glm_chunks_* args and partials, same bits.
 extern "C" __global__ void __launch_bounds__(256)
     tf_glm_chunks_16_skip(const __nv_bfloat16* qa, const __nv_bfloat16* lc, const int* pos, const int* tok,
                           const int* cnt, float* po, float* pm, float* pl, int64_t rows, int64_t heads, int64_t w,

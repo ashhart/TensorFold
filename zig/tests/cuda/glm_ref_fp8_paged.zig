@@ -19,7 +19,7 @@ fn position(r: *Rig, value: usize) !u64 {
     return r.dev(std.mem.asBytes(&p));
 }
 
-/// A paged E4M3 arena as Shape.placeCache lays it: page p's codes at cache + p*page_bytes, one fp32 scale a row after.
+/// Paged E4M3 arena as Shape.placeCache lays it: page p codes at cache + p*page_bytes, fp32 scale after.
 const Arena = struct {
     cache: u64,
     scales: u64,

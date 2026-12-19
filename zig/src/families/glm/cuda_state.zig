@@ -236,7 +236,7 @@ pub const Buffers = struct {
     fn twinHolds(i: usize, joint: bool, lists: bool) bool {
         return pair_layout.twinHolds(twin_at, i, joint) or lists and std.mem.indexOfScalar(usize, &twin_lists, i) != null;
     }
-    /// `seg`: a stream's most attention rows; `mla_ovn`: the launch choices the forward loaded, for partials' sizing.
+    /// `seg`: stream's max attention rows; `mla_ovn`: loaded forward launch choices, for partials sizing.
     fn make(d: *const cuda.Driver, w: *const weights.Weights, rows: usize, prefill: bool, capacity: usize, seg: usize, own_proj: bool, twin: ?*const Buffers, joint: bool, mla_ovn: glue.Mla) !Buffers {
         const c = &w.config;
         const s = &w.share;
