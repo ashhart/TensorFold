@@ -335,6 +335,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     // Keep core/cuda/lanes ReleaseSafe (#2242); fast family/living/vision host tests compile in debug.
     const mods = familyWith(b, host, .ReleaseSafe, .debug, cuda, draft_ids);
     @import("ernie5_5_cuda.zig").host(b, cuda, mods.core, mods.lanes, step);
+    @import("muse_glimmer_cuda.zig").host(b, host, cuda, mods.core, step);
     exlr8_build.cudaContractHost(b, host, cuda, mods.core);
     const tfq3_loader = b.createModule(.{
         .root_source_file = b.path("zig/src/families/flashnext/cuda_tfq3.zig"),
