@@ -106,6 +106,7 @@ pub fn main(init: std.process.Init) !void {
         if (std.c.sysctlbyname("hw.memsize", &ram, &rlen, null, 0) != 0) break :blk false;
         break :blk ram >= 128 * 1024 * 1024 * 1024;
     };
+    var verify_parity: bool = false;
     var run_bench: bool = false;
     var do_profile: bool = false;
     var do_nax_parity: bool = false;
@@ -126,6 +127,8 @@ pub fn main(init: std.process.Init) !void {
             private_experts = true;
         } else if (std.mem.eql(u8, args[i], "--no-private-experts")) {
             private_experts = false;
+        } else if (std.mem.eql(u8, args[i], "--verify-parity")) {
+            verify_parity = true;
         } else if (std.mem.eql(u8, args[i], "--bench")) {
             run_bench = true;
         } else if (std.mem.eql(u8, args[i], "--profile")) {
@@ -226,6 +229,8 @@ pub fn main(init: std.process.Init) !void {
         r.requestResidency();
         queue.addResidencySet(r);
     }
+
+    if (verify_parity) try @import("check_verify_parity.zig").run(gpa, &model, &k, &state, &sc, queue);
 
     // --- 1. Exact Golden Parity Verification ---
     if (golden_path) |gp| {

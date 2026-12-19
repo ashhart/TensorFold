@@ -153,6 +153,10 @@ pub const Metal = struct {
         return m;
     }
 
+    pub fn flushLinearCommit(m: *Metal, slot: u32) !void {
+        try prefill_mod.flushKept(m, slot);
+    }
+
     pub fn flushPendingCommit(m: *Metal) !void {
         const pc = m.pending_commit orelse return;
         m.pending_commit = null;
@@ -239,7 +243,7 @@ pub const Metal = struct {
     const mtp_prior = [_]f64{ 0.72, 0.56, 0.42, 0.30, 0.22, 0.16 };
 
     pub fn sharedBatchRows(logits_rows_max: u32) u32 {
-        return @min(logits_rows_max, @as(u32, @intCast(gpu_rows)));
+        return @min(logits_rows_max, @as(u32, @intCast(window)));
     }
 
     pub fn activeSlots(slots: []const Slot) u32 {
@@ -504,9 +508,7 @@ pub const Metal = struct {
             const cb = m.queue.commandBufferUnretained();
             cb.waitForEvent(m.draft_ev, pd.seq);
             const enc = cb.compute(.concurrent);
-            const is_greedy = (windows[0].stream.sampling == null or windows[0].stream.sampling.?.temperature <= 0);
-            const argmax_only = is_greedy and windows[0].masks.len == 0 and out[0].rows.len == 0;
-            forward.encodeTarget(&m.graph.model, m.k, &m.state, &m.scratch, enc, .{ .logits_rows = @intCast(total), .logits_only_argmax = argmax_only });
+            forward.encodeTarget(&m.graph.model, m.k, &m.state, &m.scratch, enc, .{ .logits_rows = @intCast(total) });
             enc.end();
             cb.commit();
             cb.wait();

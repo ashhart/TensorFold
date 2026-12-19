@@ -177,43 +177,6 @@ pub fn encodeMoeXpW1(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows:
         e.setValue(up_args, 5);
         e.dispatchIndirect(sc.xp_ind, 32, mtl.Size.of(256, 1, 1));
     } else if (m.slab) |sb| {
-        if (rows >= 2 and rows <= 16 and e.dispatchType() == .concurrent and k.xp_w1_nax_b32[0] != null and k.xp_w1_nax_b32[1] != null) {
-            const sa = xpSlabArgs(c, c.latent, c.moe_inter, rows, c.clamp_scale);
-            const b_bytes = @as(usize, sc.bucket_stride) * 16;
-            if (rows >= 9) {
-                e.setPipeline(k.xp_w1_nax_b32[1].?);
-                e.setBuffer(sc.lat_in, 0, 0);
-                e.setBuffer(sb, 0, 1);
-                e.setBuffer(sb, m.slab_w1s_off, 2);
-                e.setBuffer(sc.xp_tiles_b, 3 * b_bytes, 3);
-                e.setBuffer(sc.pairs, 0, 4);
-                e.setBuffer(sc.xp_act, 0, 5);
-                e.setValue(sa, 6);
-                e.dispatchIndirect(sc.xp_ind_p4, 3 * 16, mtl.Size.of(128, 1, 1));
-            }
-            if (rows >= 5) {
-                e.setPipeline(k.xp_w1_nax_b32[0].?);
-                e.setBuffer(sc.lat_in, 0, 0);
-                e.setBuffer(sb, 0, 1);
-                e.setBuffer(sb, m.slab_w1s_off, 2);
-                e.setBuffer(sc.xp_tiles_b, 2 * b_bytes, 3);
-                e.setBuffer(sc.pairs, 0, 4);
-                e.setBuffer(sc.xp_act, 0, 5);
-                e.setValue(sa, 6);
-                e.dispatchIndirect(sc.xp_ind_p4, 2 * 16, mtl.Size.of(128, 1, 1));
-            }
-            e.setPipeline(k.xp_w1_m14_slab);
-            e.setBuffer(sc.lat_in, 0, 0);
-            e.setBuffer(sb, 0, 1);
-            e.setBuffer(sb, m.slab_w1s_off, 2);
-            e.setBuffer(sc.slots, 0, 3);
-            e.setBuffer(sc.nslots, 0, 4);
-            e.setBuffer(sc.pairs, 0, 5);
-            e.setBuffer(sc.xp_act, 0, 6);
-            e.setValue(sa, 7);
-            e.dispatchIndirect(sc.xp_ind, 0, mtl.Size.of(128, 1, 1));
-            return;
-        }
         e.setPipeline(k.xp_w1_rp5_slab);
         e.setBuffer(sc.lat_in, 0, 0);
         e.setBuffer(sb, 0, 1);
@@ -287,31 +250,6 @@ pub fn encodeMoeXpW2(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows:
         e.setValue(dn_args, 4);
         e.dispatchIndirect(sc.xp_ind, 48, mtl.Size.of(256, 1, 1));
     } else if (m.slab) |sb| {
-        if (rows >= 2 and rows <= 16 and e.dispatchType() == .concurrent and k.xp_w2_nax_b32[1] != null) {
-            const sa = xpSlabArgs(c, c.moe_inter, c.latent, rows, 0.0);
-            const b_bytes = @as(usize, sc.bucket_stride) * 16;
-            if (rows >= 9) {
-                e.setPipeline(k.xp_w2_nax_b32[1].?);
-                e.setBuffer(sc.xp_act, 0, 0);
-                e.setBuffer(sb, m.slab_w2_off, 1);
-                e.setBuffer(sb, m.slab_w2s_off, 2);
-                e.setBuffer(sc.xp_tiles_b, 3 * b_bytes, 3);
-                e.setBuffer(sc.xp_out, 0, 4);
-                e.setValue(sa, 5);
-                e.dispatchIndirect(sc.xp_ind_p4, 10 * 16, mtl.Size.of(128, 1, 1));
-            }
-            e.setPipeline(if (rows <= 4) k.xp_w2_m14_slab else k.xp_w2_m18_slab);
-            e.setBuffer(sc.xp_act, 0, 0);
-            e.setBuffer(sb, m.slab_w2_off, 1);
-            e.setBuffer(sb, m.slab_w2s_off, 2);
-            e.setBuffer(sc.slots, 0, 3);
-            e.setBuffer(sc.nslots, 0, 4);
-            e.setBuffer(sc.pairs, 0, 5);
-            e.setBuffer(sc.xp_out, 0, 6);
-            e.setValue(sa, 7);
-            e.dispatchIndirect(sc.xp_ind, 16, mtl.Size.of(128, 1, 1));
-            return;
-        }
         e.setPipeline(k.xp_w2_rp5_slab);
         e.setBuffer(sc.xp_act, 0, 0);
         e.setBuffer(sb, m.slab_w2_off, 1);

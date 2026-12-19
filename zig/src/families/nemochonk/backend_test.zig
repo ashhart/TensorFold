@@ -9,35 +9,37 @@ const t = std.testing;
 
 test "nemochonk metal facts cap shared batch_rows to logits_rows_max and disable shared trees" {
     const nano_mtp = backend.Metal.modelFacts(3072, 8, 32, true);
-    try t.expectEqual(@as(u32, 32), nano_mtp.batch_rows);
+    try t.expectEqual(@as(u32, backend.window), nano_mtp.batch_rows);
     try t.expectEqual(@as(u32, 8), nano_mtp.max_streams);
     try t.expectEqual(backend.window, nano_mtp.exact_width);
     try t.expect(!nano_mtp.shared_trees);
     try t.expect(nano_mtp.mtp);
 
     const flash_mtp = backend.Metal.modelFacts(4096, 4, 32, true);
-    try t.expectEqual(@as(u32, 32), flash_mtp.batch_rows);
+    try t.expectEqual(@as(u32, backend.window), flash_mtp.batch_rows);
     try t.expect(!flash_mtp.shared_trees);
 
     const plain = backend.Metal.modelFacts(3072, 8, 32, false);
-    try t.expectEqual(@as(u32, 32), plain.batch_rows);
+    try t.expectEqual(@as(u32, backend.window), plain.batch_rows);
     try t.expect(!plain.shared_trees);
     try t.expect(!plain.mtp);
 }
 
 test "nemochonk metal draftPlan uses linear beam_w0=1 in multi-stream and keeps dynamic tree solo" {
     const shared = backend_tree.draftPlan(6, 100, true);
-    try t.expectEqual(@as(u32, 4), shared.max_nodes);
+    try t.expectEqual(@as(u32, 15), shared.max_nodes);
     try t.expectEqual(@as(u8, 4), shared.max_depth);
     try t.expectEqual(@as(u32, 1), shared.beam_w0);
     try t.expectEqual(@as(u32, 1), shared.beam_w);
     try t.expectEqual(@as(u32, 4), shared.cb1_levels);
     try t.expect(!shared.use_cost_prune);
+    try t.expect(shared.chain_only);
 
     const tight_room = backend_tree.draftPlan(4, 2, true);
-    try t.expectEqual(@as(u32, 2), tight_room.max_nodes);
+    try t.expectEqual(@as(u32, 15), tight_room.max_nodes);
     try t.expectEqual(@as(u8, 2), tight_room.max_depth);
     try t.expectEqual(@as(u32, 1), tight_room.beam_w0);
+    try t.expect(tight_room.chain_only);
 
     const zero = backend_tree.draftPlan(0, 100, true);
     try t.expectEqual(@as(u32, 0), zero.max_nodes);

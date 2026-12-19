@@ -474,8 +474,11 @@ pub const Model = struct {
         try packer.flush(queue);
         if (opts.lbf11_k) |lk| {
             try lbf11_pack.packModel(gpa, device, queue, lk, &m);
+            if (m.head.lm_head.lbf11 == null or m.head.draft_head.lbf11 == null) return error.MissingPackedHead;
             m.head.lm_head.w = m.head.norm;
+            m.head.lm_head.raw_freed = true;
             m.head.draft_head.w = m.head.norm;
+            m.head.draft_head.raw_freed = true;
         }
         m.owns_all_weights = opts.private_experts;
         return m;

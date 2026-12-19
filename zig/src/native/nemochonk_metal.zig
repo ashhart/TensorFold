@@ -85,6 +85,7 @@ const Host = struct {
         try m.flushPendingCommit();
         const slot = try m.find(stream);
         if (m.state.streams[slot].pos != at or at > stream.prompt_len) return error.NemochonkSnapshotPosition;
+        try m.flushLinearCommit(slot);
         const saved = try family.snapshot.save(h.a, &m.state, slot, at, m.hLastBytes(slot), m.logits(slot), m.slots[slot].last_argmax);
         if (h.dflash2) |d| {
             saved.df2 = d.snapSave(h.a, stream, at, if (m.taps) |*ts| ts else null, slot) catch |err| {

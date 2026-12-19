@@ -136,7 +136,8 @@ pub fn runDsaMoeTreeConcurrent(
     const stride = if (has_ix) c.dsaQkvIxDim() else c.dsaQkvDim();
     const q_dim = c.dsaOutDim();
     const sparse_active = use_sparse and prefix_len > c.dsa_topk;
-    const splits: u32 = if (prefix_len <= 64) 1 else if (prefix_len <= 256) 4 else 16;
+    const max_active_len = prefix_len + q_off + rows;
+    const splits: u32 = if (max_active_len <= 64) 1 else if (max_active_len <= 256) 4 else 16;
     const ta = kernels.DsaTreeArgs{
         .rows = rows,
         .slot = slot,
@@ -283,7 +284,8 @@ pub fn runDsaTree(
     const stride = if (has_ix) c.dsaQkvIxDim() else c.dsaQkvDim();
     const q_dim = c.dsaOutDim();
     const sparse_active = use_sparse and prefix_len > c.dsa_topk;
-    const splits: u32 = if (prefix_len <= 64) 1 else if (prefix_len <= 256) 4 else 16;
+    const max_active_len = prefix_len + q_off + rows;
+    const splits: u32 = if (max_active_len <= 64) 1 else if (max_active_len <= 256) 4 else 16;
     const ta = kernels.DsaTreeArgs{
         .rows = rows,
         .slot = slot,
@@ -376,4 +378,34 @@ pub fn encodeGdpTreeCore(x: Ctx, e: mtl.ComputeEncoder, gdp_idx: u32, g: *const 
     k.gdpTreeStep(e, sc.ref("tree_t_qk"), sc.ref("tree_t_v"), sc.ref("tree_t_gb"), sc.ref("qkvg"), sc.ref("tree_parents"), .{ .buf = g_arena.S }, .{ .buf = g_arena.S_tree }, sc.ref("gdp_u"), ta);
     layer.sync(e);
     k.gdpTreeOnorm(e, sc.ref("gdp_u"), g.o_norm, sc.ref("gdp_y"), ta);
+}
+
+/// Materialize a previously kept linear window before reading the committed tree state.
+pub fn encodeLinearCommit(
+    model: *const weights.Model,
+    k: *const kernels.Kernels,
+    st: *const @import("state.zig").State,
+    sc: *const @import("round.zig").Scratch,
+    e: mtl.ComputeEncoder,
+    slot: u32,
+    kept: u32,
+) void {
+    sc.gseg.slice(kernels.GdpSeg, 1)[0] = .{
+        .first = 0,
+        .rows = 0,
+        .kept = kept,
+        .flags = kernels.seg_commit,
+        .slot = slot,
+    };
+    const ga = kernels.GdpArgs{
+        .log_rows = st.limits.log_rows,
+        .eps = model.c.norm_eps,
+        .h_num = model.c.gdp_heads,
+        .decay_lower_bound = model.c.gdp_decay_lower_bound,
+    };
+    for (model.blocks) |*blk| {
+        if (blk.mixer == .gdp) {
+            k.gdpDec(e, sc.ref("qkvg"), sc.ref("gdp_y"), sc.ref("gseg"), 1, st.gdpState(blk.spec.gdp_idx), layer.gdpWeightsOf(&blk.mixer.gdp), ga);
+        }
+    }
 }

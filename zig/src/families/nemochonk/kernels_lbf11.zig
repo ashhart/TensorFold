@@ -252,13 +252,12 @@ pub const Pipelines = struct {
         return 2;
     }
 
-    fn selectSk(K: u32, N: u32, rows: u32, out_f32: bool) u32 {
+    /// A projection's accumulation split must be independent of verification width.
+    fn selectSk(K: u32, N: u32, out_f32: bool) u32 {
         if (out_f32) return 1;
         const nw = ((K >> 3) + 31) >> 5;
-        if (nw == 3 and N >= 1024) return if (rows <= 5) 1 else 3;
         if (nw >= 12 and N >= 1024 and N <= 20480 and (nw % 4 == 0)) {
-            if (rows <= 2 and N <= 12288) return 4;
-            if (rows <= 5 and N <= 4736) return 4;
+            if (N <= 12288) return 4;
             return 2;
         }
         if (nw >= 6 and N >= 1024 and N <= 20480 and (nw % 2 == 0)) return 2;
@@ -332,6 +331,19 @@ pub const Pipelines = struct {
         e.dispatchGroups(mtl.Size.of((N + 63) / 64, (rows + 15) / 16, 1), mtl.Size.of(256, 1, 1));
     }
 
+    /// Packed-only weights cannot use the raw BF16 path for larger batches.
+    pub fn densePackedRows(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, lw: Lbf11Weight, y: Ref, out_f32: bool, a: abi.DenseArgs, xp_wv: ?Ref) void {
+        const out_elem: usize = if (out_f32) 4 else 2;
+        var row: u32 = 0;
+        while (row < a.rows) : (row += @min(a.rows - row, 16)) {
+            if (row != 0 and e.dispatchType() == .concurrent) e.barrier();
+            const count = @min(a.rows - row, 16);
+            const x_part = x.at(@as(usize, row) * a.x_stride * 2);
+            const y_part = y.at(@as(usize, row) * a.y_stride * out_elem);
+            p.denseEx(e, x_part, .bf16, lw, y_part, out_f32, false, a.K, a.N, count, a.x_stride, a.y_stride, a.clamp_scale, xp_wv);
+        }
+    }
+
     /// Extended LBF11 dense GEMV supporting Intra-TG Split-K (SK=2,3,4), Xf32, X_wv, and fused out_wv.
     pub fn denseEx(
         p: *const Pipelines,
@@ -361,7 +373,7 @@ pub const Pipelines = struct {
             .base_pair = lw.base_pair,
             .flags = if (out_wv) 1 else 0,
         };
-        const sk = selectSk(K, N, rows, out_f32);
+        const sk = selectSk(K, N, out_f32);
         if (sk == 2) {
             if (x_mode == .xf32 and rows <= 2) {
                 e.setPipeline(p.sk2_xf[rows - 1]);
