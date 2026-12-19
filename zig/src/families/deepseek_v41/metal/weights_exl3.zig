@@ -231,10 +231,10 @@ pub fn finish(p: Places, arena: mtl.Buffer, table: mtl.Buffer) !Layer {
 pub fn load(w: *weights.Layer, l: *Loader, a: std.mem.Allocator, io: std.Io, device: mtl.Device, block: []const u8, c: *const Config, layer: u32) !void {
     const p = try place(l, a, block, c, layer);
     defer a.free(p.experts);
-    const arena = try device.buffer(@max(l.size, 256), mtl.ResourceOptions.shared);
+    const arena = try device.buffer(@max(l.size, 256), mtl.ResourceOptions.shared_untracked);
     errdefer arena.deinit();
     try l.fill(io, arena.contents()[0..l.size]);
-    const table = try device.buffer(@max(tableBytes(p.experts.len), 256), mtl.ResourceOptions.shared);
+    const table = try device.buffer(@max(tableBytes(p.experts.len), 256), mtl.ResourceOptions.shared_untracked);
     errdefer table.deinit();
     w.x3 = try finish(p, arena, table);
     w.arena = arena;
