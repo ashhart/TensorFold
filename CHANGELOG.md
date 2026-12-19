@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda(myelin): own recorded NVRTC options in OptionRecorder instead of storing dangling stack slices (#10595)
+
 - server: fix speech-edit OOB crash, DoS amplifications, and grammar nesting bypasses (#10596)
 
 - feat(engines/vulkan_tf): add Linux POSIX_FADV_DONTNEED shard eviction, validated Mistral 5 Tekken v15, tool calls, and opt-in loop guard (#10601)
