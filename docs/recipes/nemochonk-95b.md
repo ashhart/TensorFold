@@ -7,7 +7,7 @@ This recipe covers running Mistral 5 NemoChonk (`NemoChonk-Nano-95B-A7B-Preview`
 | Backend | Binary / path | Status on `main` | Precision & hardware scope |
 | --- | --- | --- | --- |
 | **Radeon Vulkan** | `engines/vulkan_tf` (`vulkan_tf`) | **Full native serving (`generate`, `model-bench`, `serve`)** | Exact BF16 dense/LM-head/KV + native OCP MXFP4 routed experts + 1-layer MTP tree/copy drafting; requires Vulkan BF16 cooperative matrix support (`VK_KHR_shader_bfloat16`, e.g. RDNA 3.5 / Strix Halo UMA with 64 GiB+ VRAM). GPUs without BF16 WMMA are refused cleanly via `UnsupportedBf16Wmma` with zero FP16 fallback. |
-| **Apple Silicon Metal** | `engines/mlx_tf` (`mlx_tf`) | **Config, Tekken v15 tokenizer, chat template & tool parser landed; GPU forward kernels pending** | Dynamic `params.json` / `config.json` detection (`Arch.nemochonk` in `config_mistral5.zig`), Tekken v15 tokenization (`tokenizer_tekken.zig`), Mistral 5 chat formatting (`tokenizer_chat.zig`), and `[TOOL_CALLS]` rewriting (`tool_mistral.zig`) are verified by host tests. Full Metal MXFP4 routed-expert, 3-Householder GDP, and NoPE DSA forward kernels are not yet wired into `engines/mlx_tf` or `tensorfold-native` on `main`. |
+| **Apple Silicon Metal** | `tensorfold-native` | **Native text serving** | One Metal device. Lossless BF16/LBF11 dense weights, native MXFP4 routed experts, BF16 KV and the checkpoint's own Tree-MTP drafter. |
 
 ## Checkpoint architecture (`params.json`)
 
@@ -218,14 +218,34 @@ print("PASS tool call:", tcs[0]["id"], tcs[0]["function"]["name"], args)
 
 For Turn 2, pass the assistant message (including its `tool_calls`) followed by a `{"role": "tool", "tool_call_id": "<id>", "content": "{\"temp_c\": 18, \"condition\": \"clear\"}"}` message; `nemochonk_text.zig` renders it into `[TOOL_RESULTS][TOOL_CONTENT]...[/TOOL_RESULTS]` and continues the conversation with prefix-cache reuse on the shared leading turns.
 
-## Apple Silicon Metal (`engines/mlx_tf`)
+## Apple Silicon Metal (`tensorfold-native`)
 
-On Apple Silicon (`aarch64-macos`), `engines/mlx_tf` provides the standalone bare-metal Zig + Metal runtime with zero Apple MLX dependency. On `main`:
+Build from the repository root with the [native toolchain](../../CONTRIBUTING.md#build-and-host-tests).
+Point the server at the original Nano checkpoint directory containing `params.json`, `tekken.json`,
+`consolidated.safetensors.index.json` and its shards. No conversion is needed.
 
-- **Landed and verified today:** `config_mistral5.zig` (`Arch.nemochonk` dynamic `params.json` / `config.json` parser), `tokenizer_tekken.zig` (Tekken v15 tokenizer), `tokenizer_chat.zig` (`.mistral5` chat template), and `tool_mistral.zig` (`[TOOL_CALLS]` → canonical `<tool_call>` rewriter, including stripping accidentally glued `call_<hex>` suffixes and holding back incomplete streaming JSON).
-- **Pending for full NemoChonk Metal execution:** Metal loaders and GPU compute kernels for NemoChonk's 3-stream Wide Residual, 3-Householder GDP, NoPE DSA sparse MQA, and OCP MXFP4 routed experts are not yet landed in `engines/mlx_tf` or `tensorfold-native`.
+```sh
+zig build native -Dcpu=apple_m1 -Dversion=1.0.0
+./zig-out/native/bin/tensorfold-native serve /path/to/NemoChonk-Nano-95B-A7B-Preview \
+  --host 127.0.0.1 --port 8080 --name nemochonk-nano --context 32768 --parallel 1
+```
 
-Build and verify the Apple Silicon Metal `mlx_tf` binary and Mistral 5 front-end host checks (including `config_mistral5.zig` and `tool_mistral.zig`):
+From another terminal:
+
+```sh
+curl -fsS http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"nemochonk-nano","messages":[{"role":"user","content":"What is the capital of France?"}],"max_tokens":256}'
+```
+
+Use `--no-drafts` to compare against plain decode. For cold prompt measurements, pass
+`--prompt-cache-gib 0`. The native adapter accepts `--parallel` from 1 through 8. Budget memory
+for the requested context **per stream**.
+
+## Standalone Metal front end (`engines/mlx_tf`)
+
+The separate `mlx_tf` target has host checks for Mistral 5 configuration, Tekken v15 tokenization,
+chat formatting and tool parsing. Run these from the repository root:
 
 ```sh
 cd engines/mlx_tf
@@ -233,25 +253,7 @@ zig build --release=fast
 zig build test
 ```
 
-Once NemoChonk Metal kernels land, serving and sampling use the standard `mlx_tf` commands already supported for qualified Metal families (`--max-context`, `--temp 1.0`, `--top-p 1.0`, `--min-p 0.005`, `--force-simd` for M1–M4 parity checks):
-
-```sh
-# Verified mlx_tf serve / generate CLI surface (supported today on qualified Metal families)
-./zig-out/bin/mlx_tf serve /path/to/MODEL_DIR \
-  --host 127.0.0.1 \
-  --port 8080 \
-  --max-context 32768
-
-./zig-out/bin/mlx_tf generate /path/to/MODEL_DIR \
-  --max-context 32768 \
-  --temp 1.0 \
-  --top-p 1.0 \
-  --min-p 0.005 \
-  --seed 42 \
-  --prompt "Hello"
-```
-
-When serving with `tensorfold serve` on qualified native families, model-card sampling defaults can also be pinned at startup with `--temperature 1.0 --top-p 1.0 --min-p 0.005` (see the [run guide](../run-guide.md#serve-flags)).
+Use `tensorfold-native` above for Nano inference. Its context flag is `--context`, not `--max-context`.
 
 ## Troubleshooting
 
