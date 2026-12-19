@@ -1,8 +1,4 @@
 // Muse Glimmer 1.5 exact BF16 Metal 4 NAX Kernels (8-byte aligned safe):
-// - K-split=4 BM=16 BN=32 BF16 NAX decode/verify (0-ULP bit-exact for rows 1..16, bf16 & f32 out)
-// - Fused K-split=4 BM=16 BN=32 Gate+Up+SwiGLU (0-ULP bit-exact for rows 1..16)
-// - Hardware-pipelined dynamic-K BF16 NAX prefill GEMM (BM=64 BN=128 & BM=64 BN=64) + fused Gate+Up+SwiGLU
-// - Fallback scalar 8-byte-safe BF16 GEMV for non-NAX paths
 #include "mg_common.h"
 #if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
 #include <metal_tensor>
@@ -124,8 +120,6 @@ inline short2 mg_ks4_frag_home(ushort l) {
 }
 
 // K-split=4 Metal 4 NAX BM=16, BN=32, K=16 exact BF16 decode/verify GEMM (rows 1..16, N % 32 == 0, K % 64 == 0).
-// 8-byte-safe bfloat4 loads directly from mmap'd safetensors; 0-ULP bit-exact across rows = 1..16.
-// Grid: (N / 32, ceil(rows / 16), 1), TG: (128, 1, 1).
 template <typename OutT>
 [[kernel, max_total_threads_per_threadgroup(128)]] void mg_bf16_nax_ks4(
     device const bfloat* X [[buffer(0)]],
@@ -201,8 +195,6 @@ template [[host_name("mg_bf16_nax_ks4_bf16")]] kernel void mg_bf16_nax_ks4<bfloa
 template [[host_name("mg_bf16_nax_ks4_f32")]]  kernel void mg_bf16_nax_ks4<float>(device const bfloat*, device const bfloat*, device float*,  constant DenseArgs&, uint2, ushort, ushort);
 
 // Fused K-split=4 Metal 4 NAX BM=16, BN=32 Gate + Up + SwiGLU (rows 1..16, N % 32 == 0, K % 64 == 0).
-// Reads X once for both Wg and Wu, applies silu(bf16(gate)) * bf16(up) in registers, zero intermediate buffers.
-// Grid: (N / 32, ceil(rows / 16), 1), TG: (128, 1, 1).
 [[kernel, max_total_threads_per_threadgroup(128)]] void mg_bf16_nax_ks4_gu_swiglu(
     device const bfloat* X [[buffer(0)]],
     device const bfloat* Wg [[buffer(1)]],

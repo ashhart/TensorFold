@@ -1,4 +1,4 @@
-//! Image and video preprocessing for Muse Glimmer 1.5 (aspect-ratio-preserving resize, bicubic resample, 2x temporal patch packing).
+//! Image and video preprocessing for Muse Glimmer 1.5 (bicubic resize and 2x temporal patch packing).
 const std = @import("std");
 const picture = @import("core_bridge").picture;
 const VisionConfig = @import("vision_config.zig").VisionConfig;
@@ -41,8 +41,7 @@ pub const PreparedVideo = struct {
 
 pub const Error = picture.Error || error{ ImageTooSmall, VideoTooShort, VideoTooLarge, BadVideo };
 
-/// Exact port of Muse Glimmer's `get_aspect_ratio_preserving_size(height, width, factor, max_tokens)`.
-/// Returns pixel (resized_h, resized_w) as exact multiples of `factor` such that `(h/factor)*(w/factor) <= max_tokens`.
+/// Aspect-ratio-preserving (h, w) multiples of `factor` with `(h/factor)*(w/factor) <= max_tokens`.
 pub fn aspectRatioPreservingSize(height: u32, width: u32, factor: u32, max_tokens: u32) !struct { h: u32, w: u32 } {
     if (height == 0 or width == 0 or factor == 0 or max_tokens == 0) return error.ImageTooSmall;
     const hf: f64 = @floatFromInt(height);
@@ -124,7 +123,7 @@ fn cutFrameNormalized(c: *const VisionConfig, planes: []const f32, gh: u32, gw: 
     }
 }
 
-/// Decodes image bytes, resizes preserving aspect ratio, normalizes, and duplicates temporally (t=2) into [gh*gw, 1176].
+/// Decodes image bytes, resizes with aspect preservation, normalizes, and duplicates t=2 into [gh*gw, 1176].
 pub fn prepareImage(io: std.Io, a: Allocator, c: *const VisionConfig, bytes: []const u8, max_tokens: u32) Error!PreparedImage {
     var rgb = try picture.decode(io, a, bytes);
     defer rgb.deinit(a);
@@ -224,8 +223,7 @@ fn sampleVideoIndices(a: Allocator, src: VideoSource, fps: f64, cap: usize) ![]u
     return out.toOwnedSlice(a);
 }
 
-/// Samples a video at Muse Glimmer's fps (2.0), pairs frames into temporal-2 groups with `video_compression_ratio`
-/// spatial sizing, and emits `"Time: X.Ys"` labels matching Muse Glimmer's video processor.
+/// Samples video at Muse Glimmer's fps, pairs frames into temporal-2 groups, and emits `"Time: X.Ys"` labels.
 pub fn prepareVideo(a: Allocator, c: *const VisionConfig, src: VideoSource, max_tokens: u32, max_frames: u32) !PreparedVideo {
     if (c.patch_temporal != 2 or src.width == 0 or src.height == 0 or src.frames == 0 or src.rate_num == 0 or src.rate_den == 0 or max_frames == 0) {
         return error.BadVideo;

@@ -22,7 +22,7 @@ pub const VisOverride = struct {
 };
 
 pub const Options = struct {
-    /// Number of trailing rows to compute final norm + LM head + softcap + argmax for (0 = skip head, 1 = last row, rows = all).
+    /// Trailing rows to compute final norm, LM head, softcap, and argmax (0 = skip).
     logits_rows: u32 = 1,
     /// Optional DFlash-2 drafter to capture target layer taps and update context KV cache.
     drafter: ?*const dflash2.Drafter = null,
@@ -122,8 +122,7 @@ pub fn encode(
         });
         sync(e);
 
-        // Attention + fused sigmoid output gate: Metal 4 NAX 16:1 GQA FlashAttention for single-slot prefill,
-        // fixed-split FlashDecoding otherwise so 16-row speculative verify is 0-ULP bit-exact with 1-row plain decode.
+        // Attention + fused sigmoid gate: NAX prefill for single-slot >16 rows, else fixed-split decode.
         if (sc.single_slot and rows > 16) {
             k.attnPrefill(e, sc.ref("q"), k_cache, v_cache, sc.ref("mrows"), sc.ref("g"), sc.ref("attn_out"), .{
                 .rows = rows,

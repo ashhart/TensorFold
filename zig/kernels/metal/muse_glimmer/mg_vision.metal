@@ -26,7 +26,6 @@ struct VisPatchArgs {
 };
 
 // Patch projection (f32[N, K] @ bf16[D, K]^T) + bilinearly interpolated 2D pos embedding -> bf16[N, D].
-// Grid: (ceil(D/4), N, 1), TG: (128, 1, 1) (4 simdgroups, 1 output dim per simdgroup).
 [[kernel, max_total_threads_per_threadgroup(128)]] void mg_vis_patch_embed(
     device const float* pixels [[buffer(0)]],
     device const bfloat* W [[buffer(1)]],
@@ -98,8 +97,7 @@ struct VisNormArgs {
   float eps;
 };
 
-// Standard FP32 LayerNorm: y = ((x - mean) * rsqrt(var + eps)) * w + b.
-// Grid: (rows, 1, 1), TG: (256, 1, 1).
+// Standard FP32 LayerNorm: y = ((x - mean) * rsqrt(var + eps)) * w + b; Grid: (rows, 1, 1), TG: (256, 1, 1).
 [[kernel, max_total_threads_per_threadgroup(256)]] void mg_vis_layer_norm(
     device const bfloat* X [[buffer(0)]],
     device const bfloat* W [[buffer(1)]],
@@ -154,7 +152,6 @@ struct VisNormArgs {
 }
 
 // Weightless FP32 RMSNorm (perception_emb_norm): y = x * rsqrt(mean(x^2) + eps).
-// Grid: (rows, 1, 1), TG: (256, 1, 1).
 [[kernel, max_total_threads_per_threadgroup(256)]] void mg_vis_rms_norm_weightless(
     device const bfloat* X [[buffer(0)]],
     device bfloat* Y [[buffer(1)]],
@@ -261,8 +258,6 @@ struct VisRopeArgs {
 };
 
 // In-place NeoX half-split 2D RoPE on Q and K ([rows, n_heads, head_dim]), with bias add fused if desired.
-// Here Q and K already have bias added; cos_sin has [rows, half_dim] cos then [rows, half_dim] sin.
-// Grid: (n_heads * half_dim, rows, 1).
 [[kernel, max_total_threads_per_threadgroup(256)]] void mg_vis_rope2d(
     device bfloat* Q [[buffer(0)]],
     device bfloat* K [[buffer(1)]],
@@ -299,8 +294,6 @@ struct VisAttnArgs {
 };
 
 // Bidirectional tiled FlashAttention for ViT (head_dim = 96, 16 heads).
-// 1 TG (128 threads = 4 simdgroups) handles 1 head and BQ = 4 query rows; BK = 16 KV tile.
-// Grid: (n_heads, ceil(rows / 4), 1), TG: (128, 1, 1).
 [[kernel, max_total_threads_per_threadgroup(128)]] void mg_vis_attn(
     device const bfloat* Q [[buffer(0)]],
     device const bfloat* K [[buffer(1)]],
@@ -408,8 +401,7 @@ struct VisGridArgs {
   uint D; // 1536
 };
 
-// Video spatial 2x2 average pooling in FP32: [gh * gw, D] -> [(gh/2) * (gw/2), D].
-// Grid: (D, (gh/2) * (gw/2), 1).
+// Video spatial 2x2 average pooling in FP32: [gh * gw, D] -> [(gh/2) * (gw/2), D]; Grid: (D, (gh/2) * (gw/2), 1).
 [[kernel, max_total_threads_per_threadgroup(256)]] void mg_vis_video_pool(
     device const bfloat* src [[buffer(0)]],
     device bfloat* dst [[buffer(1)]],
@@ -430,9 +422,6 @@ struct VisGridArgs {
 }
 
 // 2x2 channel-major pixel shuffle: [gh * gw, D] -> [(gh/2) * (gw/2), D * 4].
-// Matches PyTorch .view(-1, 4, D).permute(0, 2, 1).view(-1, D * 4):
-//   out[tok, c * 4 + s] = src[p_s, c], where s in {0:(0,0), 1:(0,1), 2:(1,0), 3:(1,1)}.
-// Grid: (D, (gh/2) * (gw/2), 1).
 [[kernel, max_total_threads_per_threadgroup(256)]] void mg_vis_pixel_shuffle(
     device const bfloat* src [[buffer(0)]],
     device bfloat* dst [[buffer(1)]],
@@ -464,7 +453,6 @@ struct OverrideArgs {
 };
 
 // Copies `count` rows of D bf16 elements (D multiple of 4) from src[src_row + r] to dst[dst_row + r].
-// Grid: (D/4, count, 1).
 [[kernel, max_total_threads_per_threadgroup(256)]] void mg_embed_override(
     device const bfloat* src [[buffer(0)]],
     device bfloat* dst [[buffer(1)]],

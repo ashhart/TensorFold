@@ -104,7 +104,6 @@
 }
 
 // 4. Plain RMSNorm (no +1 offset, used for final model.language_model.norm.weight).
-// Copies the last `rows` rows starting at row_offset = x_stride_rows (via buffer offset on x).
 [[kernel, max_total_threads_per_threadgroup(256)]] void mg_rms_norm_plain(
     device const bfloat* x [[buffer(0)]],
     device const bfloat* w [[buffer(1)]],
@@ -137,7 +136,6 @@
 }
 
 // 5. Fused QK-norm (weightless FP32) + qk_scale on Q + NeoX half-split RoPE (when theta > 0) + KV cache store.
-// Grid: (n_heads + n_kv, rows, 1), TG: (64, 1, 1) — each thread owns pair (i, i + head_dim/2) for head_dim=128.
 [[kernel, max_total_threads_per_threadgroup(64)]] void mg_qk_norm_rope_kv(
     device bfloat* q [[buffer(0)]],
     device const bfloat* k_in [[buffer(1)]],
@@ -250,8 +248,7 @@
   o[gid] = mg_pack_bf4(out);
 }
 
-// 8. Final logits scaling + tanh softcapping + exact argmax per row.
-// Grid: (rows, 1, 1), TG: (256, 1, 1).
+// 8. Final logits scaling + tanh softcapping + exact argmax per row; Grid: (rows, 1, 1), TG: (256, 1, 1).
 [[kernel, max_total_threads_per_threadgroup(256)]] void mg_softcap_argmax(
     device float* logits [[buffer(0)]],
     device uint* tokens [[buffer(1)]],
@@ -272,7 +269,7 @@
 
   for (uint v = tid; v < a.vocab; v += 256u) {
     float val = row[v] * a.out_mult;
-    if (do_cap) val = a.softcap * precise::tanh(val * inv_cap);
+    if (do_cap) val = a.softcap * precise::tanh(clamp(val * inv_cap, -15.0f, 15.0f));
     row[v] = val;
     if (val > bv || (val == bv && v < bi)) {
       bv = val;
