@@ -150,7 +150,10 @@ pub const Tfq5MoeLayer = struct {
         const mapped = try os.mapFile(a, path);
         // Unmapped on every failure; a zero-copy layer takes the mapping only once nothing can fail.
         var keep_map = false;
-        defer if (!keep_map) os.unmapFile(mapped);
+        defer if (!keep_map) {
+            os.unmapFile(mapped);
+            os.dropFileCache(a, path);
+        };
 
         const parsed = try parseTfp5Bytes(mapped, verify_checksums);
         const layout = try parseMoeShardMetas(a, parsed);
@@ -391,7 +394,10 @@ pub const Store = struct {
             const mapped = try os.mapFile(a, spath);
             // As in loadFromFile: unmapped on every failure until a zero-copy shard owns it.
             var keep_map = false;
-            defer if (!keep_map) os.unmapFile(mapped);
+            defer if (!keep_map) {
+                os.unmapFile(mapped);
+                os.dropFileCache(a, spath);
+            };
 
             const parsed = try parseTfp5Bytes(mapped, true);
             const hdr = parsed.hdr;

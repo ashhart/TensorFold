@@ -9,7 +9,7 @@ pub const SpecialToken = struct {
     id: u32,
 };
 
-pub const ChatStyle = enum { qwen, llama3, mistral, gemma, gemma4, deepseek, glm, lfm2, inkling2 };
+pub const ChatStyle = enum { qwen, llama3, mistral, mistral5, gemma, gemma4, deepseek, glm, lfm2, inkling2 };
 
 pub fn packPair(left_id: u32, right_id: u32) u64 {
     return (@as(u64, left_id) << 32) | @as(u64, right_id);
@@ -54,11 +54,18 @@ pub const Tokenizer = struct {
     cp_valid: [512]bool = @splat(false),
 
     pub const max_vocab_size: usize = 16 * 1024 * 1024;
+    pub const loadTekkenJson = @import("tokenizer_tekken.zig").loadTekkenJson;
 
     pub fn load(a: std.mem.Allocator, model_dir: []const u8) !Tokenizer {
         const path = try std.fs.path.join(a, &.{ model_dir, "tokenizer.json" });
         defer a.free(path);
-        const raw = try os.mapFile(a, path);
+        const raw = os.mapFile(a, path) catch |err| {
+            const tpath = try std.fs.path.join(a, &.{ model_dir, "tekken.json" });
+            defer a.free(tpath);
+            const traw = os.mapFile(a, tpath) catch return err;
+            defer os.unmapFile(traw);
+            return loadTekkenJson(a, traw);
+        };
         defer os.unmapFile(raw);
         return loadFromSlice(a, raw);
     }
@@ -356,9 +363,17 @@ pub const Tokenizer = struct {
     pub const turnEndToken = @import("tokenizer_chat.zig").Methods.turnEndToken;
     pub const formatChat = @import("tokenizer_chat.zig").Methods.formatChat;
     pub const formatChatPrompt = @import("tokenizer_chat.zig").Methods.formatChatPrompt;
+    pub fn specialId(self: *const Tokenizer, name: []const u8) ?u32 {
+        for (self.specials.items) |sp| {
+            if (std.mem.eql(u8, sp.content, name)) return sp.id;
+        }
+        return null;
+    }
+
     pub const ChatMessage = struct {
         role: []const u8,
         content: []const u8,
+        tool_call_id: []const u8 = "",
     };
 
     pub const formatChatStyleMessages = @import("tokenizer_chat.zig").Methods.formatChatStyleMessages;
