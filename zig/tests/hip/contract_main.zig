@@ -24,6 +24,7 @@ const kv_k = @import("contract_kv_write.zig");
 const tap_k = @import("contract_tap.zig");
 const draft_k = @import("contract_draft.zig");
 const exl3_k = @import("contract_exl3.zig");
+// The image entry in contract_families also runs the listed and screened EXL3 operator bridge.
 const exl3_routed_k = @import("contract_exl3_routed.zig");
 const topk512_k = @import("contract_dsv41_topk512.zig");
 const dsv41_route_k = @import("contract_dsv41_route.zig");

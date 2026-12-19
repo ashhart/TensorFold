@@ -476,19 +476,7 @@ pub const Fx = struct {
             f.msg.items[2] = @backingInt(pick);
             try f.send(f.msg.items);
         }
-        const done = try e.round(segs[0..windows.len], pick);
-        if (e.tail == null) {
-            const fw = done.out;
-            const row_bytes = m.dims.wide() * m.act.size();
-            var copy_off: usize = 0;
-            for (windows) |w| {
-                const lane = f.lanes.get(w.stream).?;
-                try hip.raw.copy(lane.streams, 0, fw.streams.ptr + copy_off * row_bytes, w.rows() * row_bytes, e.stream.handle);
-                copy_off += w.rows();
-            }
-        }
-        const o = e.ops(&e.arena);
-        const logits = done.logits;
+        if (total > e.drawer.rows) return error.WindowTooWide;
         var reqs: [forward.max_segs * cache.max_window]draw.Request = undefined;
         var drawn: [forward.max_segs * cache.max_window]u32 = undefined;
         var off: usize = 0;
@@ -502,10 +490,24 @@ pub const Fx = struct {
             };
             off += n;
         }
-        if (total > e.drawer.rows) return error.WindowTooWide;
-        const argmaxed = e.tail != null and draw.needsArgmax(reqs[0..total]);
-        if (e.tail != null) try @import("tail.zig").verify(f, windows, done, argmaxed);
-        try e.drawer.draw(o, e.stream, logits, reqs[0..total], drawn[0..total], argmaxed);
+        @import("head_screen.zig").stageK(e, reqs[0..total]);
+        const done = try e.round(segs[0..windows.len], pick);
+        if (e.tail == null) {
+            const fw = done.out;
+            const row_bytes = m.dims.wide() * m.act.size();
+            var copy_off: usize = 0;
+            for (windows) |w| {
+                const lane = f.lanes.get(w.stream).?;
+                try hip.raw.copy(lane.streams, 0, fw.streams.ptr + copy_off * row_bytes, w.rows() * row_bytes, e.stream.handle);
+                copy_off += w.rows();
+            }
+        }
+        const o = e.ops(&e.arena);
+        const logits = try @import("head_screen.zig").resolveFull(e, o, done.out.mixed, done.logits, reqs[0..total]);
+        const screen_arg = e.drawer.screen_argmaxed;
+        const tail_arg = !screen_arg and e.tail != null and draw.needsArgmax(reqs[0..total]);
+        if (e.tail != null) try @import("tail.zig").verify(f, windows, done, tail_arg);
+        try e.drawer.draw(o, e.stream, logits, reqs[0..total], drawn[0..total], screen_arg or tail_arg);
         @import("tail.zig").afterRead(e);
         off = 0;
         for (windows, out, 0..) |w, *v, i| {

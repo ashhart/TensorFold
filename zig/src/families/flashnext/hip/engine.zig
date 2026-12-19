@@ -185,9 +185,9 @@ pub const Engine = struct {
         e.eos = e.tables.hasher.ref.eos;
         e.narrowed = null;
         e.pool = .{}; // before the scratch's dry run makes caches (unpaged: no pages yet)
-        // every weight is on the device now: only the n-gram rows a gather reads stay resident
         const live = try e.tables.spans(e.keep.allocator());
         e.ck.releaseExcept(live);
+        if (o.policy.head_screen and o.policy.kernels != .reference) e.weights.model.head_screen = try @import("head_screen.zig").build(gpa, &e.driver, &e.lib, e.stream, e.weights.model.head, &e.weights.buffers);
         e.arena = try hip.Arena.init(&e.driver, try e.fittedScratch());
         errdefer e.arena.deinit();
         if (exl3) if (e.weights.model.mtp) |*h| {
@@ -340,7 +340,7 @@ pub const Engine = struct {
             _ = try head_mod.run(o, true, &e.weights.model, &e.host, &hsegs, out.streams, ones);
         }
         _ = try e.logits(o, out.mixed, verify_rows);
-        // the peak, not what is left at the end: each layer hands its scratch back when it is done
+        try @import("head_screen.zig").reserveArena(o, &e.weights.model, verify_rows);
         return counting.peak + (16 << 20);
     }
 
@@ -452,7 +452,7 @@ pub const Engine = struct {
     /// The graph choice for a round of windows `segs`, from its shape's history; every rank makes it in the same order.
     pub fn choose(e: *Engine, segs: []const forward.Seg) !Pick {
         e.chosen = null;
-        if (!e.graphed) return .eager;
+        if (!e.graphed or e.weights.model.head_screen != null) return .eager;
         const before = e.graphs.entries.items.len;
         const entry = try e.graphs.find(try keyOf(e, segs));
         e.chosen = entry;
@@ -549,7 +549,7 @@ fn body(ctx: Body) anyerror!Done {
     const out = try forward.run(o, &e.weights.model, &e.host, ctx.segs, true, ctx.staged);
     var rows: usize = 0;
     for (ctx.segs) |g| rows += g.tokens.len;
-    const logits = try e.logits(o, out.mixed, rows);
+    const logits = try @import("head_screen.zig").roundLogits(e, o, out.mixed, rows);
     return .{ .out = out, .logits = logits, .used = e.arena.used };
 }
 

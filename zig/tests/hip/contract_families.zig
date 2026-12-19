@@ -3,6 +3,7 @@ pub const Profile = @import("contract_entry.zig").Profile;
 pub const Entry = @import("contract_entry.zig").Entry;
 
 pub const entries = [_]Entry{
+    .{ .group = .exl3, .run = @import("contract_exl3_entry.zig").run },
     .{ .group = .glm_ocr, .run = @import("contract_glm_ocr.zig").run },
     .{ .group = .inkling2, .run = @import("contract_inkling2.zig").run },
     .{ .group = .inkling2_loop, .run = @import("contract_inkling2_loop.zig").run },
