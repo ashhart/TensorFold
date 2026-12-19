@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(ling_route_ref): add Ling-3.2-Flash config admission, 1M YaRN/NTK RoPE, and sigmoid+bias MoE reference (#10635, refs #10412)
+
 - core(moe_grouped_fc1): add unified LJF grouped MoE FC1 planner and 512-expert top-10 exact reference (#10623, refs #10409)
 
 - core(sampled_block_verify): exact FP64 sampled block and multi-branch speculative verifier (#10585, refs #7697)
