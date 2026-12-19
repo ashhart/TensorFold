@@ -45,6 +45,8 @@ pub const gemma4_fused = @embedFile("gemma4/fused.metal");
 pub const gemma4_prompt_attention = @embedFile("gemma4/prompt_attention.metal");
 /// The u32 copy kernels' macros (core/copy_u32.metal), ahead of the glue that instantiates them.
 pub const core_copy_u32 = @embedFile("core/copy_u32.metal");
+pub const lbf11_pack = @embedFile("core/lbf11_common.h") ++ @embedFile("core/lbf11_pack.metal");
+pub const lbf11_gemv = @embedFile("core/lbf11_common.h") ++ @embedFile("core/lbf11_gemv.metal");
 /// A hyper-connection stream's RMS from its partial sums (core/stream_rinv.metal), ahead of the HC glue that calls it.
 pub const core_stream_rinv = @embedFile("core/stream_rinv.metal");
 /// The prefill GEMM template and its one kernel macro, ahead of every family's gemm_nax instantiations.
