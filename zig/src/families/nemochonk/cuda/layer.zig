@@ -18,6 +18,7 @@ pub const Ctx = struct {
     k: *const Kernels,
     st: *const State,
     sc: *const Scratch,
+    adaptive_topk: bool = false, // TENSORFOLD_NEMOCHONK_ADAPTIVE_TOPK: L8 folding on non-boundary blocks
 };
 
 pub fn runGdp(x: Ctx, s: Stream, gdp_idx: u32, g: *const weights.Gdp) !void {
@@ -206,7 +207,7 @@ pub fn runDenseFfn(x: Ctx, s: Stream, df: *const weights.DenseFfn, rows: u32) !v
     });
 }
 
-pub fn runMoeRouted(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !void {
+pub fn runMoeRouted(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32, bi: ?u32) !void {
     const c = x.c;
     const k = x.k;
     const sc = x.sc;
@@ -226,6 +227,11 @@ pub fn runMoeRouted(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !void {
         .topk = c.topk,
         .routed_scale = c.routed_scale,
     });
+
+    // L8 adaptive top-k (TENSORFOLD_NEMOCHONK_ADAPTIVE_TOPK): the boundary blocks keep every expert.
+    if (bi) |li| if (x.adaptive_topk and adaptiveLayer(li, c.num_blocks)) {
+        try k.routeTopkAdaptive(s, sc.ref("tids"), sc.ref("tw"), rows, .{ .topk = @intCast(c.topk), .min_keep = adaptive_min_keep, .cover = adaptive_cover });
+    };
 
     if (rows == 1) {
         const up_args = kernels.XpArgs{ .K = L, .N = I, .topk = c.topk, .rows = 1, .clamp_scale = c.clamp_scale };
@@ -299,6 +305,14 @@ pub fn runMoeRouted(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !void {
     });
 }
 
+/// 0x666c6f's L8 bounds: at least this many picks, then the fewest covering this share; edge blocks route full.
+pub const adaptive_min_keep: u32 = 6;
+pub const adaptive_cover: f32 = 0.9;
+
+pub fn adaptiveLayer(bi: u32, num_blocks: u32) bool {
+    return bi >= 2 and bi + 1 < num_blocks;
+}
+
 pub fn runMoeShared(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !void {
     const c = x.c;
     const k = x.k;
@@ -322,7 +336,7 @@ pub fn runMoeShared(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !void {
     });
 }
 
-pub fn runMoe(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !void {
-    try runMoeRouted(x, s, m, rows);
+pub fn runMoe(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32, bi: ?u32) !void {
+    try runMoeRouted(x, s, m, rows, bi);
     try runMoeShared(x, s, m, rows);
 }

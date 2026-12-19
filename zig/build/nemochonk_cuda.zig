@@ -26,6 +26,7 @@ pub const units = [_]Unit{
 };
 
 const headers = [_][]const u8{
+    "nc_route_adaptive.cuh",
     "nc_common.cuh",
     "nc_gdp_common.cuh",
     "nc_experts_common.cuh",

@@ -6,6 +6,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_NEMOCHONK_PRIVATE_EXPERTS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 1 when host RAM >= 128 GiB)" },
     .{ .name = "TF_NEMOCHONK_GRAPHS", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 1)" },
     .{ .name = "TF_NEMOCHONK_SHORTLIST", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 1)" },
+    .{ .name = "TF_NEMOCHONK_ADAPTIVE_TOPK", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0, L8 fold of routed tails beyond the first two and last blocks)" },
 };
 
 pub fn cases(comptime Case: type) []const Case {
@@ -18,5 +19,7 @@ pub fn cases(comptime Case: type) []const Case {
         .{ .name = "TF_NEMOCHONK_GRAPHS", .raw = "1", .n = 1 },
         .{ .name = "TF_NEMOCHONK_SHORTLIST", .raw = "0", .n = 0 },
         .{ .name = "TF_NEMOCHONK_SHORTLIST", .raw = "1", .n = 1 },
+        .{ .name = "TF_NEMOCHONK_ADAPTIVE_TOPK", .raw = "0", .n = 0 },
+        .{ .name = "TF_NEMOCHONK_ADAPTIVE_TOPK", .raw = "1", .n = 1 },
     };
 }
