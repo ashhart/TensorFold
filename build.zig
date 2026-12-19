@@ -75,6 +75,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/decode_graph_host.zig").steps(b, selected_optimize orelse .Debug);
     @import("zig/build/verify_seal_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/moe_expert_prefetch_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/espa_expert_stream_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/prefill_sched_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/fair_scheduler_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/mode_sampling_host.zig").steps(b, selected_optimize orelse .debug);
