@@ -8,6 +8,7 @@ const forward = @import("forward.zig");
 const layer = @import("layer.zig");
 const kernels = @import("kernels.zig");
 const backend = @import("backend.zig");
+const vision = @import("vision.zig");
 
 const Metal = backend.Metal;
 const Slot = backend.Slot;
@@ -40,6 +41,29 @@ pub fn step(ptr: *anyopaque, s: *lanes.Stream, max_rows: u32) !bool {
     const is_final = (end == s.prompt_len);
     const prompt = s.prompt();
     for (prompt[pos..end]) |id| if (id >= m.graph.c.vocab) return error.NemochonkTokenOutOfRange;
+
+    if (s.images.len > 0 and !m.slots[slot].vis.encoded) {
+        const vw = &(m.graph.model.vision orelse return error.NemochonkTextOnly);
+        const vs = &(m.vis_scratch orelse return error.NemochonkTextOnly);
+        const vemb = m.slots[slot].vis.emb orelse return error.NemochonkTextOnly;
+        try m.finishPendingDraft();
+        try vision.encodeSlotImages(
+            m.a,
+            m.queue,
+            m.k,
+            &m.graph.c,
+            vw,
+            vs,
+            vemb,
+            &m.slots[slot].vis.spans,
+            m.vis_image_tokens,
+            &m.healthy,
+            s.images,
+            s.prompt_len,
+            pos,
+        );
+        m.slots[slot].vis.encoded = true;
+    }
 
     // If resuming from a prompt-cache snapshot at `pos`, bridge MTP row `pos - 1` using saved h_last +.
     const need_bridge = m.use_mtp and pos > 0 and m.slots[slot].mtp_pos < pos;
@@ -79,7 +103,11 @@ pub fn step(ptr: *anyopaque, s: *lanes.Stream, max_rows: u32) !bool {
     try m.finishPendingDraft();
     const cb = m.queue.commandBufferUnretained();
     const enc = cb.compute(.concurrent);
-    forward.encodeTarget(&m.graph.model, m.k, &m.state, &m.scratch, enc, .{ .logits_rows = if (is_final) 1 else 0, .taps = m.tapCtx() });
+    forward.encodeTarget(&m.graph.model, m.k, &m.state, &m.scratch, enc, .{
+        .logits_rows = if (is_final) 1 else 0,
+        .taps = m.tapCtx(),
+        .vis = m.slots[slot].vis.scatterOpts(pos),
+    });
     if (mtp_rows > 0) {
         layer.sync(enc);
         forward.encodeMtpEx(
@@ -175,4 +203,44 @@ pub fn flushKept(m: *Metal, slot: u32) !void {
         return error.NemochonkGpuFailed;
     }
     m.state.streams[slot].kept = 0;
+}
+
+pub fn initVisionSlots(
+    device: mtl.Device,
+    c: *const @import("config.zig").Config,
+    has_vision: bool,
+    vis_image_tokens: u32,
+    slots: []Slot,
+) !?vision.VisScratch {
+    if (!has_vision or c.vision == null or vis_image_tokens == 0) return null;
+    var vs = try vision.VisScratch.init(device, &c.vision.?, c.hidden, vision.max_vis_patches);
+    errdefer vs.deinit();
+    const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+    const emb_bytes = @as(usize, vis_image_tokens) * c.hidden * 2;
+    var ready: usize = 0;
+    errdefer for (slots[0..ready]) |*sl| if (sl.vis.emb) |b| {
+        b.deinit();
+        sl.vis.emb = null;
+    };
+    for (slots) |*sl| {
+        sl.vis.emb = try device.buffer(emb_bytes, opts);
+        ready += 1;
+    }
+    return vs;
+}
+
+pub fn deinitVisionSlots(a: std.mem.Allocator, vis_scratch: *?vision.VisScratch, slots: []Slot) void {
+    for (slots) |*sl| sl.vis.deinit(a);
+    if (vis_scratch.*) |*vs| vs.deinit();
+}
+
+pub fn appendVisionBuffers(a: std.mem.Allocator, out: *std.ArrayList(mtl.Buffer), vis_scratch: ?*const vision.VisScratch, slots: []const Slot) !void {
+    if (vis_scratch) |vs| try vs.buffers(out, a);
+    for (slots) |sl| if (sl.vis.emb) |b| try out.append(a, b);
+}
+
+pub fn resetSlot(slot: *Slot, stream: ?*lanes.Stream) void {
+    var vis = slot.vis;
+    vis.reset();
+    slot.* = .{ .stream = stream, .vis = vis };
 }

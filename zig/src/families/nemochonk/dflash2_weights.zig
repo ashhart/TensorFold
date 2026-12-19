@@ -16,7 +16,7 @@ const Entry = struct {
     offset: usize,
     bytes: usize,
     dtype: st.DType,
-    shape: [3]u32,
+    shape: [4]u32,
     rank: u8,
 };
 
@@ -103,7 +103,7 @@ fn parseHeader(a: std.mem.Allocator, bytes: []const u8) !std.StringHashMapUnmana
             .offset = data + val.begin,
             .bytes = val.end - val.begin,
             .dtype = val.dtype,
-            .shape = .{ 1, 1, 1 },
+            .shape = .{ 1, 1, 1, 1 },
             .rank = val.rank,
         };
         for (val.shape[0..val.rank], 0..) |dim, i| {
