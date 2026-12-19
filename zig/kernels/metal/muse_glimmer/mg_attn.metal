@@ -1,7 +1,4 @@
 // Muse Glimmer 1.5 GQA Attention (32Q / 2KV = 16:1 GQA, head_dim=128) with Fused Sigmoid Output Gate:
-// 1. Decode/Verify Split-K FlashDecoding (constant split-K for 0-ULP 1..16-row parity)
-// 2. Metal 4 NAX 16x1 FlashAttention Prefill (BQ=2, BK=32, 16 Q-heads x 1 KV-head)
-// 3. Scalar Tiled Prefill FlashAttention fallback
 #include "mg_common.h"
 #if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
 #include <metal_tensor>
@@ -9,7 +6,6 @@
 #endif
 
 // 1. Decode / verify Split-K GQA FlashDecoding (fuses sigmoid(gate) when splits == 1).
-// Grid: (n_heads / 4, rows, splits), TG: (128, 1, 1).
 [[kernel, max_total_threads_per_threadgroup(128)]] void mg_attn_decode_split(
     device const bfloat* q [[buffer(0)]],
     device const bfloat* k_cache [[buffer(1)]],
@@ -98,7 +94,6 @@
 }
 
 // 2. Reduce Split-K attention partials + fused sigmoid(gate) -> final bf16 out.
-// Grid: (n_heads / 4, rows, 1), TG: (128, 1, 1).
 [[kernel, max_total_threads_per_threadgroup(128)]] void mg_attn_reduce(
     device const float* part_o [[buffer(0)]],
     device const float* part_m [[buffer(1)]],
@@ -254,8 +249,7 @@
   }
 }
 
-// 4. Metal 4 NAX 16:1 GQA FlashAttention Prefill (16 Q-heads x 1 KV-head, D=128, BK=32, BQ=2 shared KV, fused sigmoid gate).
-// Grid: (n_kv, ceil(rows / 2), 1), TG: (128, 1, 1).
+// 4. Metal 4 NAX 16:1 GQA FlashAttention Prefill (16 Q-heads x 1 KV-head, D=128, BK=32, BQ=2 shared KV, fused s...
 #if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
 inline void mg_nax_load_kv32(
     device const bfloat* cache,

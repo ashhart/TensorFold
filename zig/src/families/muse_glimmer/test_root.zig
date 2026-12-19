@@ -1,0 +1,11 @@
+//! Host and live Metal 4 test root for Muse Glimmer 1.5.
+const mg = @import("muse_glimmer");
+
+test {
+    _ = mg;
+    _ = mg.config;
+    _ = mg.vision_config;
+    _ = mg.media;
+    _ = @import("config_test.zig");
+    _ = @import("metal_parity_test.zig");
+}

@@ -16,6 +16,7 @@ const loopFlags = @import("cuda_loop_refusal.zig").check;
 /// Flags refused whatever the family; null when `o` may open.
 pub fn backend(o: api.Open) ?[]const u8 {
     if (loopFlags(o)) |why| return why;
+    if (@import("cuda_muse_glimmer_refusal.zig").check(o)) |why| return why;
     if (o.record_lens != null and o.record == null) return "--record-lens needs --record";
     if (o.hcCascadeRefusal()) |why| return why;
     if (std.mem.eql(u8, o.model_type, "sensenova_loop")) {
@@ -332,6 +333,7 @@ test "a family with no head of its own words its --drafter refusal" {
 test {
     _ = @import("cuda_refusal_loop_cd_test.zig");
     _ = @import("cuda_refusal_loop_adapter_test.zig");
+    _ = @import("cuda_muse_glimmer_refusal.zig");
 }
 
 test "--learn-conversations opens Nemotron, GLM-5.3-Flash and a family whose states declare a disk image, no other" {

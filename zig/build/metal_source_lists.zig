@@ -53,6 +53,7 @@ pub const muse_glimmer_kernels = [_][]const u8{
     "mg_ops.metal",
     "mg_attn.metal",
     "mg_dflash2.metal",
+    "mg_dflash2_q8.metal",
     "mg_vision.metal",
 };
 

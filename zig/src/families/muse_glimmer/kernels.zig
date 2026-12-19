@@ -116,14 +116,15 @@ pub const Kernels = struct {
         k.tree_gemv_f32_r8 = try pipe(dev, lib, "mg_bf16_tree_gemv_f32_r8");
         k.tree_gemv_f32_r16 = try pipe(dev, lib, "mg_bf16_tree_gemv_f32_r16");
 
-        k.nax_ks4_bf16 = optPipe(dev, lib, "mg_bf16_nax_ks4_bf16");
-        k.nax_ks4_f32 = optPipe(dev, lib, "mg_bf16_nax_ks4_f32");
-        k.nax_ks4_gu_swiglu = optPipe(dev, lib, "mg_bf16_nax_ks4_gu_swiglu");
-        k.nax_64_bf16 = optPipe(dev, lib, "mg_bf16_nax_64_bf16");
-        k.nax_64_f32 = optPipe(dev, lib, "mg_bf16_nax_64_f32");
-        k.nax_128_bf16 = optPipe(dev, lib, "mg_bf16_nax_128_bf16");
-        k.nax_128_f32 = optPipe(dev, lib, "mg_bf16_nax_128_f32");
-        k.nax_prefill_gu_swiglu = optPipe(dev, lib, "mg_bf16_nax_prefill_gu_swiglu");
+        const use_nax = dev.tensorUnits();
+        k.nax_ks4_bf16 = if (use_nax) optPipe(dev, lib, "mg_bf16_nax_ks4_bf16") else null;
+        k.nax_ks4_f32 = if (use_nax) optPipe(dev, lib, "mg_bf16_nax_ks4_f32") else null;
+        k.nax_ks4_gu_swiglu = if (use_nax) optPipe(dev, lib, "mg_bf16_nax_ks4_gu_swiglu") else null;
+        k.nax_64_bf16 = if (use_nax) optPipe(dev, lib, "mg_bf16_nax_64_bf16") else null;
+        k.nax_64_f32 = if (use_nax) optPipe(dev, lib, "mg_bf16_nax_64_f32") else null;
+        k.nax_128_bf16 = if (use_nax) optPipe(dev, lib, "mg_bf16_nax_128_bf16") else null;
+        k.nax_128_f32 = if (use_nax) optPipe(dev, lib, "mg_bf16_nax_128_f32") else null;
+        k.nax_prefill_gu_swiglu = if (use_nax) optPipe(dev, lib, "mg_bf16_nax_prefill_gu_swiglu") else null;
 
         k.embed_rms_norm = try pipe(dev, lib, "mg_embed_rms_norm");
         k.rms_norm_gemma = try pipe(dev, lib, "mg_rms_norm_gemma");
@@ -136,7 +137,7 @@ pub const Kernels = struct {
         k.attn_decode_split = try pipe(dev, lib, "mg_attn_decode_split");
         k.attn_reduce = try pipe(dev, lib, "mg_attn_reduce");
         k.attn_prefill = try pipe(dev, lib, "mg_attn_prefill");
-        k.attn_prefill_nax = optPipe(dev, lib, "mg_attn_prefill_nax");
+        k.attn_prefill_nax = if (use_nax) optPipe(dev, lib, "mg_attn_prefill_nax") else null;
         return k;
     }
 

@@ -140,10 +140,10 @@ pub const Scratch = struct {
 
     pub fn buffers(sc: *const Scratch, out: *std.ArrayList(mtl.Buffer), a: std.mem.Allocator) !void {
         try out.appendSlice(a, &.{
-            sc.ids,      sc.mrows,  sc.h,       sc.x,
-            sc.q,        sc.k,      sc.v,       sc.g,
+            sc.ids,      sc.mrows,  sc.h,        sc.x,
+            sc.q,        sc.k,      sc.v,        sc.g,
             sc.attn_out, sc.o,      sc.mlp_gate, sc.mlp_up,
-            sc.mlp_act,  sc.part_o, sc.part_m,  sc.part_l,
+            sc.mlp_act,  sc.part_o, sc.part_m,   sc.part_l,
             sc.logits,   sc.tokens,
         });
     }

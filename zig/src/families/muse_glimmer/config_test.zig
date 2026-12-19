@@ -1,0 +1,93 @@
+//! Fail-closed admission and negative configuration tests for Muse Glimmer 1.5 and DFlash-2.
+const std = @import("std");
+const mg = @import("muse_glimmer");
+const Config = mg.config.Config;
+const DConfig = mg.dflash2.DConfig;
+
+const valid_cfg =
+    \\{"model_type": "muse_glimmer", "text_config": {
+    \\  "attention_bias": false, "tie_word_embeddings": false, "hidden_activation": "silu",
+    \\  "num_hidden_layers": 4, "hidden_size": 256, "intermediate_size": 512,
+    \\  "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 128,
+    \\  "vocab_size": 202048, "max_position_embeddings": 1048576, "sliding_window": 2048,
+    \\  "rms_norm_eps": 1e-5, "post_norm_eps": 1e-8, "qk_scale_factor": 3.87,
+    \\  "output_multiplier": 0.19611613513818404, "final_logit_softcapping": 20.0,
+    \\  "layer_types": ["sliding_attention", "sliding_attention", "sliding_attention", "full_attention"],
+    \\  "layer_rope_theta": [500000.0, 500000.0, 500000.0, 0],
+    \\  "eos_token_id": 200001
+    \\}}
+;
+
+const valid_dflash =
+    \\{"architectures": ["DFlash2DraftModel"], "num_hidden_layers": 5, "hidden_size": 6656,
+    \\ "intermediate_size": 19968, "num_attention_heads": 32, "num_key_value_heads": 8,
+    \\ "head_dim": 128, "vocab_size": 202048, "sliding_window": 2048, "rope_theta": 500000.0,
+    \\ "dflash_config": {"block_size": 16, "mask_token_id": 201818, "conv_kernel_size": 2,
+    \\   "conv_group_size": 16, "selector_rank": 256, "selector_top_k": 16,
+    \\   "target_layer_ids": [1, 13, 25, 37, 50]}}
+;
+
+fn replaceOnce(a: std.mem.Allocator, src: []const u8, needle: []const u8, repl: []const u8) ![]u8 {
+    const idx = std.mem.indexOf(u8, src, needle) orelse return error.NeedleNotFound;
+    var out = try a.alloc(u8, src.len - needle.len + repl.len);
+    @memcpy(out[0..idx], src[0..idx]);
+    @memcpy(out[idx .. idx + repl.len], repl);
+    @memcpy(out[idx + repl.len ..], src[idx + needle.len ..]);
+    return out;
+}
+
+test "Config.parse admits bare muse_glimmer_text and rejects invalid mutations fail-closed" {
+    const a = std.testing.allocator;
+    const bare =
+        \\{"model_type": "muse_glimmer_text", "attention_bias": false, "tie_word_embeddings": false,
+        \\ "hidden_activation": "silu", "num_hidden_layers": 2, "hidden_size": 256, "intermediate_size": 512,
+        \\ "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 128, "vocab_size": 1024,
+        \\ "max_position_embeddings": 8192, "layer_types": ["sliding_attention", "full_attention"]}
+    ;
+    const ok = try Config.parse(a, bare, null);
+    try std.testing.expectEqual(@as(u32, 1), ok.full_count);
+    try std.testing.expectEqual(@as(u32, 1), ok.sliding_count);
+    try std.testing.expectEqual(@as(f32, 500000.0), ok.rope_theta[0]);
+    try std.testing.expectEqual(@as(f32, 0.0), ok.rope_theta[1]);
+
+    const cases = [_]struct { needle: []const u8, repl: []const u8, err: anyerror }{
+        .{ .needle = "\"muse_glimmer\"", .repl = "\"muse_spark\"", .err = error.NotMuseGlimmer },
+        .{ .needle = "\"text_config\": {", .repl = "\"quantization_config\": {\"quant_method\": \"modelopt\"}, \"text_config\": {", .err = error.UnsupportedQuantization },
+        .{ .needle = "\"attention_bias\": false", .repl = "\"quantization_config\": {\"quant_method\": \"fractional_q4\"}, \"attention_bias\": false", .err = error.UnsupportedQuantization },
+        .{ .needle = "\"attention_bias\": false", .repl = "\"attention_bias\": true", .err = error.UnsupportedConfig },
+        .{ .needle = "\"tie_word_embeddings\": false", .repl = "\"tie_word_embeddings\": true", .err = error.UnsupportedConfig },
+        .{ .needle = "\"silu\"", .repl = "\"gelu\"", .err = error.UnsupportedActivation },
+        .{ .needle = "\"head_dim\": 128", .repl = "\"head_dim\": 64", .err = error.UnsupportedHeadDim },
+        .{ .needle = "\"hidden_size\": 256", .repl = "\"hidden_size\": 250", .err = error.BadGeometry },
+        .{ .needle = "\"num_attention_heads\": 4", .repl = "\"num_attention_heads\": 6", .err = error.BadGeometry },
+        .{ .needle = "\"full_attention\"", .repl = "\"linear_attention\"", .err = error.UnsupportedLayerType },
+        .{ .needle = "[500000.0, 500000.0, 500000.0, 0]", .repl = "[500000.0, 0]", .err = error.BadRopeTheta },
+    };
+    for (cases) |tc| {
+        const mutated = try replaceOnce(a, valid_cfg, tc.needle, tc.repl);
+        defer a.free(mutated);
+        try std.testing.expectError(tc.err, Config.parse(a, mutated, null));
+    }
+}
+
+test "DConfig.parse validates DFlash-2 geometry and enforces topk vocab ceiling" {
+    const a = std.testing.allocator;
+    const ok = try DConfig.parse(a, valid_dflash);
+    try std.testing.expectEqual(@as(u32, 5), ok.layers);
+    try std.testing.expectEqual(@as(u32, 5), ok.ntaps);
+    try std.testing.expectEqual(@as(u32, 16), ok.block_size);
+
+    const cases = [_]struct { needle: []const u8, repl: []const u8, err: anyerror }{
+        .{ .needle = "DFlash2DraftModel", .repl = "LlamaForCausalLM", .err = error.NotDFlash2 },
+        .{ .needle = "\"vocab_size\": 202048", .repl = "\"vocab_size\": 262145", .err = error.UnsupportedDrafterVocab },
+        .{ .needle = "\"block_size\": 16", .repl = "\"block_size\": 32", .err = error.UnsupportedDrafterBlock },
+        .{ .needle = "\"head_dim\": 128", .repl = "\"head_dim\": 64", .err = error.UnsupportedDrafterGeometry },
+        .{ .needle = "\"selector_rank\": 256", .repl = "\"selector_rank\": 128", .err = error.UnsupportedDrafterGeometry },
+        .{ .needle = "\"selector_top_k\": 16", .repl = "\"selector_top_k\": 32", .err = error.UnsupportedDrafterGeometry },
+    };
+    for (cases) |tc| {
+        const mutated = try replaceOnce(a, valid_dflash, tc.needle, tc.repl);
+        defer a.free(mutated);
+        try std.testing.expectError(tc.err, DConfig.parse(a, mutated));
+    }
+}
