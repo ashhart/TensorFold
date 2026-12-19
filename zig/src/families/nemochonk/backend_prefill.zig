@@ -157,3 +157,56 @@ pub fn windowPosition(state: *State, slot: u32, record: Slot, kept: u32) void {
     state.streams[slot].pos = record.start;
     state.advance(slot, @intCast(record.verified), false, kept);
 }
+
+fn encodeKeptCommit(m: *Metal, e: mtl.ComputeEncoder) void {
+    const c = &m.graph.model.c;
+    const a = kernels.GdpArgs{
+        .log_rows = m.state.limits.log_rows,
+        .eps = c.norm_eps,
+        .h_num = c.gdp_heads,
+        .decay_lower_bound = c.gdp_decay_lower_bound,
+    };
+    for (m.graph.model.blocks) |*blk| {
+        if (blk.mixer != .gdp) continue;
+        const g = &blk.mixer.gdp;
+        const gst = m.state.gdpState(blk.spec.gdp_idx);
+        const gw = layer.gdpWeightsOf(g);
+        e.setPipeline(m.k.gdp_conv);
+        layer.bindRefs(e, .{ m.scratch.ref("qkvg"), m.scratch.ref("gdp_gb"), m.scratch.ref("gseg") });
+        e.setValue(gst, 3);
+        e.setValue(gw, 4);
+        e.setValue(a, 5);
+        e.dispatchGroups(mtl.Size.of(a.h_num, 1, 1), mtl.Size.of(256, 1, 1));
+        e.setPipeline(m.k.gdp_state);
+        layer.bindRefs(e, .{ m.scratch.ref("qkvg"), m.scratch.ref("gdp_gb"), m.scratch.ref("gdp_u"), m.scratch.ref("gseg") });
+        e.setValue(gst, 4);
+        e.setValue(a, 5);
+        e.dispatchGroups(mtl.Size.of(a.h_num * 4, 1, 1), mtl.Size.of(128, 1, 1));
+    }
+}
+
+/// Commit any deferred linear-verify GDP replay on `slot` before tree verification reads committed state.
+pub fn flushKept(m: *Metal, slot: u32) !void {
+    const kept = m.state.streams[slot].kept;
+    if (kept == 0) return;
+    m.scratch.gseg.slice(kernels.GdpSeg, 1)[0] = .{
+        .first = 0,
+        .rows = 0,
+        .kept = kept,
+        .flags = kernels.seg_commit,
+        .slot = slot,
+    };
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const cb = m.queue.commandBufferUnretained();
+    const enc = cb.compute(.concurrent);
+    encodeKeptCommit(m, enc);
+    enc.end();
+    cb.commit();
+    cb.wait();
+    if (cb.failure() != null) {
+        m.healthy.store(false, .release);
+        return error.NemochonkGpuFailed;
+    }
+    m.state.streams[slot].kept = 0;
+}
