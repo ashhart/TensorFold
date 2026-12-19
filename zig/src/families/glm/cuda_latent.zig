@@ -124,6 +124,7 @@ pub fn attention(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, t: Tab
 }
 
 pub fn attentionFormat(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, scales: u64, t: Table, pos: u64, p: Partials, out: u64, dummy: u64, rows: usize, heads: usize, lw: usize, nch: usize, scale: f32, hb: usize) !void {
+    if (fuses(set.mla_ovn, rows, hb, lw, scales, t, false)) return fused(set, stream, qa, cache, scales, t, pos, 0, 0, out, rows, heads, lw, nch, 0, scale, false);
     try chunks(set, stream, qa, cache, scales, t, pos, 0, 0, p, rows, heads, lw, nch, 0, scale, hb, false);
     try merge(set, stream, p, out, dummy, rows, heads, lw, nch, false);
 }
@@ -141,9 +142,10 @@ fn chunks(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, scales: u64, 
     }
     // a paged sparse list's units are the kernel's: positions for E4M3 (Table.logical), the BF16 rows otherwise
     if (sparse and t.pt != 0 and t.logical != paged8) return error.TokenUnits;
+    const s = set.mla_ovn.skip; // TF_GLM_OVN_MLA_FUSEMERGE: the same partials from the tiles up to each chunk's last key
     const f = switch (hb) {
-        heads_tile => if (!kv8) set.glue.chunks_16 else if (paged8) set.glue.chunks_16_fp8_paged else set.glue.chunks_16_fp8,
-        heads_tile_wide => if (!kv8) set.glue.chunks_32 else if (paged8) set.glue.chunks_32_fp8_paged else set.glue.chunks_32_fp8,
+        heads_tile => if (!kv8) (if (s) set.glue.chunks_16_skip else set.glue.chunks_16) else if (paged8) (if (s) set.glue.chunks_16_fp8_paged_skip else set.glue.chunks_16_fp8_paged) else if (s) set.glue.chunks_16_fp8_skip else set.glue.chunks_16_fp8,
+        heads_tile_wide => if (!kv8) (if (s) set.glue.chunks_32_skip else set.glue.chunks_32) else if (paged8) (if (s) set.glue.chunks_32_fp8_paged_skip else set.glue.chunks_32_fp8_paged) else if (s) set.glue.chunks_32_fp8_skip else set.glue.chunks_32_fp8,
         else => return error.HeadBlock,
     };
     var a: cuda.Args = .{};
@@ -166,8 +168,35 @@ pub fn sparseAttention(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, 
 
 pub fn sparseAttentionFormat(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, scales: u64, t: Table, tokens: u64, counts: u64, w: usize, p: Partials, out: u64, rows: usize, heads: usize, lw: usize, scale: f32) !void {
     const nch = chunksFor(w);
-    try chunks(set, stream, qa, cache, scales, t, 0, tokens, counts, p, rows, heads, lw, nch, w, scale, headBlockFor(rows, lw), true);
+    const hb = headBlockFor(rows, lw);
+    if (fuses(set.mla_ovn, rows, hb, lw, scales, t, true)) return fused(set, stream, qa, cache, scales, t, 0, tokens, counts, out, rows, heads, lw, nch, w, scale, true);
+    try chunks(set, stream, qa, cache, scales, t, 0, tokens, counts, p, rows, heads, lw, nch, w, scale, hb, true);
     try merge(set, stream, p, out, counts, rows, heads, lw, nch, true);
+}
+
+/// TF_GLM_OVN_MLA_FUSEMERGE: whether this launch is one A covers; everything else keeps upstream's own kernels.
+fn fuses(m: glue.Mla, rows: usize, hb: usize, lw: usize, scales: u64, t: Table, sparse: bool) bool {
+    // the fused entry is 32-head, 512-wide, from fuse_rows rows: roped rows (576) keep 16-head tiles and the merge
+    if (m.fuse_rows == 0 or rows < m.fuse_rows or hb != heads_tile_wide or lw != latent_width) return false;
+    if (sparse and t.pt != 0 and t.logical != (scales != 0)) return false; // as chunks(): the sparse list's units
+    return true;
+}
+
+/// Chunks and merge as one launch (glm_glue_attn_ovn.cuh): a block a row and 32 heads walks the chunks, no partials.
+fn fused(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, scales: u64, t: Table, pos: u64, tokens: u64, counts: u64, out: u64, rows: usize, heads: usize, lw: usize, nch: usize, w: usize, scale: f32, sparse: bool) !void {
+    if (lw != 512) return error.LatentShape;
+    const f = if (scales == 0) set.glue.chunks_32_fused else if (t.pt != 0) set.glue.chunks_32_fp8_paged_fused else set.glue.chunks_32_fp8_fused;
+    var a: cuda.Args = .{};
+    a.add(qa);
+    a.add(cache);
+    if (scales != 0) a.add(scales);
+    inline for (.{ pos, tokens, counts, out, @as(i64, @intCast(rows)), @as(i64, @intCast(heads)), @as(i64, @intCast(w)), scale, @as(c_int, @intFromBool(sparse)) }) |v| a.add(v);
+    if (scales == 0 or t.pt != 0) {
+        a.add(t.pt);
+        a.add(@as(i64, @intCast(t.ps)));
+    }
+    a.add(@as(c_int, @intCast(nch)));
+    try cuda_pdl.launch(f, .{ .grid = .{ .x = @intCast(rows), .y = cdiv(heads, heads_tile_wide) }, .block = .{ .x = 256 }, .shared = glue.chunksSmem(heads_tile_wide) }, stream, &a);
 }
 
 /// The partials and out hold the latent alone (the roped columns score, the values are the latent's).
