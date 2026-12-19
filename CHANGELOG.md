@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41(metal): enable compensated-TwoSum EXL3 fast decode by default with SIMD fallback, 1,200-cell qualification suite, and `TF_EXL3_FAST_DECODE=0` opt-out (#10537, carries #10193, thanks @EugeneClaw)
+
 - feat(engines/vulkan_tf): add Linux POSIX_FADV_DONTNEED shard eviction, validated Mistral 5 Tekken v15, tool calls, and opt-in loop guard (#10601)
 
 - qwen4(metal): add isolated FITQ 1.0 contract validator, folder reader, unified-memory planner, buffer packer, and FP32/BF16 oracle (#10570)
