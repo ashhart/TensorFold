@@ -12,7 +12,23 @@ pub const forward = @import("forward.zig");
 pub const snapshot = @import("snapshot.zig");
 pub const backend = @import("backend.zig");
 pub const backend_tree = @import("backend_tree.zig");
+pub const taps = @import("taps.zig");
+pub const backend_taps = @import("backend_taps.zig");
+pub const dflash2_config = @import("dflash2_config.zig");
+pub const dflash2_weights = @import("dflash2_weights.zig");
+pub const dflash2_kernels = @import("dflash2_kernels.zig");
+pub const dflash2_state = @import("dflash2_state.zig");
+pub const dflash2_probs = @import("dflash2_probs.zig");
+pub const dflash2_forward = @import("dflash2_forward.zig");
+pub const dflash2 = @import("dflash2.zig");
 
 test {
     _ = config;
+    _ = @import("kernels_load.zig");
+    _ = taps;
+    _ = dflash2_config;
+    _ = dflash2_kernels;
+    _ = dflash2_probs;
+    _ = dflash2;
+    _ = @import("dflash2_test.zig");
 }

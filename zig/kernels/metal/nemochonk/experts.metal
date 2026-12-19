@@ -199,7 +199,7 @@ kernel void nc_route_plan(device const uint* ids [[buffer(0)]],
 
 // PHASE 4 100% BIT-EXACT PRIVATE 16B-ALIGNED CONTIGUOUS MXFP4 SLAB DECODE KERNELS (r=1..5)
 
-// Single-token slab w1 (0-ULP aligned with nc_xp_w1_rp5_slab): 8 lanes/row + nc_tree8 (100% lane active for.
+// Single-token slab w1: 128 th (4 SGs), 8l/r = 16 rows/TG (2,560 TGs, zero TGSM barrier, 0-ULP exact).
 [[kernel, max_total_threads_per_threadgroup(128)]] void nc_xp_w1_r1_slab(
     device const bfloat* X [[buffer(0)]],
     device const uchar* w1p_slab [[buffer(1)]],
@@ -209,12 +209,10 @@ kernel void nc_route_plan(device const uint* ids [[buffer(0)]],
     constant XpSlabArgs& a [[buffer(5)]],
     uint2 tg [[threadgroup_position_in_grid]],
     uint sg [[simdgroup_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]],
-    uint2 nt [[threads_per_threadgroup]]) {
+    uint lane [[thread_index_in_simdgroup]]) {
   const uint k_idx = tg.y;
   if (k_idx >= a.topk) return;
-  const uint nsg = nt.x >> 5;
-  const uint n = (tg.x * nsg + sg) * 4u + (lane >> 3);
+  const uint n = (tg.x * 4u + sg) * 4u + (lane >> 3);
   const uint c = lane & 7u;
   if (n >= a.N) return;
   const uint e = topk_ids[k_idx];
@@ -229,7 +227,7 @@ kernel void nc_route_plan(device const uint* ids [[buffer(0)]],
   if (c == 0u) act[ulong(k_idx) * a.N + n] = bfloat(nc_clamped_relu2(v, a.clamp_scale));
 }
 
-// Single-token slab w2: 64 th (2 SGs), 32 lanes/row x 2 rows/SG = 4 rows/TG (1,920 TGs saturating Metal4).
+// Single-token slab w2: 64 th (2 SGs), ultra-lean 1 row/SG = 2 rows/TG (min registers -> max occupancy).
 [[kernel, max_total_threads_per_threadgroup(64)]] void nc_xp_w2_r1_slab(
     device const bfloat* act [[buffer(0)]],
     device const uchar* w2p_slab [[buffer(1)]],
@@ -242,29 +240,19 @@ kernel void nc_route_plan(device const uint* ids [[buffer(0)]],
     uint lane [[thread_index_in_simdgroup]]) {
   const uint k_idx = tg.y;
   if (k_idx >= a.topk) return;
-  const uint n0 = (tg.x * 2u + sg) * 2u;
-  if (n0 >= a.N) return;
-  const bool live1 = (n0 + 1u) < a.N;
+  const uint n = tg.x * 2u + sg;
+  if (n >= a.N) return;
   const uint e = topk_ids[k_idx];
   const uint rowb = a.K >> 1, groups = a.K >> 5;
   device const bfloat* xk = act + ulong(k_idx) * a.K;
-  device const uchar* wp0 = w2p_slab + ulong(e) * a.w2p_stride + ulong(n0) * rowb;
-  device const uchar* ws0 = w2s_slab + ulong(e) * a.w2s_stride + ulong(n0) * groups;
-  device const uchar* wp1 = live1 ? (wp0 + rowb) : wp0;
-  device const uchar* ws1 = live1 ? (ws0 + groups) : ws0;
-  float acc0 = 0.0f, acc1 = 0.0f;
+  device const uchar* wp = w2p_slab + ulong(e) * a.w2p_stride + ulong(n) * rowb;
+  device const uchar* ws = w2s_slab + ulong(e) * a.w2s_stride + ulong(n) * groups;
+  float acc = 0.0f;
   for (uint g = lane; g < groups; g += 32u) {
-    float g0, g1;
-    nc_fp4_dot32_u16_2r(wp0 + g * 16u, wp1 + g * 16u, reinterpret_cast<device const uint4*>(xk + (g << 5)), g0, g1);
-    acc0 = fma(g0, nc_e8m0_fp4(ws0[g]), acc0);
-    acc1 = fma(g1, nc_e8m0_fp4(ws1[g]), acc1);
+    acc = fma(nc_fp4_dot32_u16(wp + g * 16u, reinterpret_cast<device const uint4*>(xk + (g << 5))), nc_e8m0_fp4(ws[g]), acc);
   }
-  const float v0 = simd_sum(acc0), v1 = simd_sum(acc1);
-  if (lane == 0u) {
-    device bfloat* dst = xout + ulong(k_idx) * a.N + n0;
-    dst[0] = bfloat(v0);
-    if (live1) dst[1] = bfloat(v1);
-  }
+  const float v = simd_sum(acc);
+  if (lane == 0u) xout[ulong(k_idx) * a.N + n] = bfloat(v);
 }
 
 template <int RN>
@@ -278,89 +266,6 @@ inline void nc_w1_slab_run(device const bfloat* const thread (&xp)[RN], device c
   for (int r = 0; r < RN; ++r) {
     const float v = nc_tree8(acc[r]);
     if (c == 0u && live) act[ulong(first_r0 + uint(r)) * N + n] = bfloat(nc_clamped_relu2(v, cs));
-  }
-}
-
-// Batched slab w1 (rows 2..15 / MTP verify r=1..5): 128 th, 8l/r = 16 rows/TG, indirect via ind_args[0].
-[[kernel, max_total_threads_per_threadgroup(128)]] void nc_xp_w1_rp5_slab(
-    device const bfloat* X [[buffer(0)]],
-    device const uchar* w1p_slab [[buffer(1)]],
-    device const uchar* w1s_slab [[buffer(2)]],
-    device const uint* slots [[buffer(3)]],
-    device const uint* nslots [[buffer(4)]],
-    device const uint* pairs [[buffer(5)]],
-    device bfloat* act [[buffer(6)]],
-    constant XpSlabArgs& a [[buffer(7)]],
-    uint2 tg [[threadgroup_position_in_grid]],
-    uint sg [[simdgroup_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]]) {
-  if (tg.y >= nslots[0]) return;
-  const uint sg_base = (tg.x * 4u + sg) * 4u;
-  if (sg_base >= a.N) return;
-  const uint n = sg_base + (lane >> 3);
-  const uint c = lane & 7u;
-  const bool live = n < a.N;
-  const uint e = slots[3u * tg.y + 0u];
-  const uint first = slots[3u * tg.y + 1u];
-  const uint count = slots[3u * tg.y + 2u];
-  const uint rowb = a.K >> 1, groups = a.K >> 5;
-  device const uchar* wp = w1p_slab + ulong(e) * a.w1p_stride + ulong(live ? n : 0u) * rowb;
-  device const uchar* ws = w1s_slab + ulong(e) * a.w1s_stride + ulong(live ? n : 0u) * groups;
-
-  if (count == 1u) {
-    device const bfloat* xr = X + ulong(pairs[first] / a.topk) * a.K;
-    float acc = 0.0f;
-    for (uint g = c; g < groups; g += 8u) {
-      acc = fma(nc_fp4_dot32_u16(wp + g * 16u, reinterpret_cast<device const uint4*>(xr + (g << 5))), nc_e8m0_fp4(ws[g]), acc);
-    }
-    const float v = nc_tree8(acc);
-    if (c == 0u && live) act[ulong(first) * a.N + n] = bfloat(nc_clamped_relu2(v, a.clamp_scale));
-    return;
-  }
-  for (uint r0 = 0; r0 < count; r0 += 8u) {
-    const uint rn = min(8u, count - r0);
-    if (rn == 2u) {
-      device const bfloat* xp[2] = { X + ulong(pairs[first+r0]/a.topk)*a.K, X + ulong(pairs[first+r0+1]/a.topk)*a.K };
-      nc_w1_slab_run<2>(xp, wp, ws, act, groups, a.N, first + r0, n, c, live, a.clamp_scale);
-    } else if (rn == 3u) {
-      device const bfloat* xp[3] = { X + ulong(pairs[first+r0]/a.topk)*a.K, X + ulong(pairs[first+r0+1]/a.topk)*a.K,
-                                     X + ulong(pairs[first+r0+2]/a.topk)*a.K };
-      nc_w1_slab_run<3>(xp, wp, ws, act, groups, a.N, first + r0, n, c, live, a.clamp_scale);
-    } else if (rn == 4u) {
-      device const bfloat* xp[4] = { X + ulong(pairs[first+r0]/a.topk)*a.K, X + ulong(pairs[first+r0+1]/a.topk)*a.K,
-                                     X + ulong(pairs[first+r0+2]/a.topk)*a.K, X + ulong(pairs[first+r0+3]/a.topk)*a.K };
-      nc_w1_slab_run<4>(xp, wp, ws, act, groups, a.N, first + r0, n, c, live, a.clamp_scale);
-    } else if (rn == 5u) {
-      device const bfloat* xp[5] = { X + ulong(pairs[first+r0]/a.topk)*a.K, X + ulong(pairs[first+r0+1]/a.topk)*a.K,
-                                     X + ulong(pairs[first+r0+2]/a.topk)*a.K, X + ulong(pairs[first+r0+3]/a.topk)*a.K,
-                                     X + ulong(pairs[first+r0+4]/a.topk)*a.K };
-      nc_w1_slab_run<5>(xp, wp, ws, act, groups, a.N, first + r0, n, c, live, a.clamp_scale);
-    } else if (rn == 6u) {
-      device const bfloat* xp[6] = { X + ulong(pairs[first+r0]/a.topk)*a.K, X + ulong(pairs[first+r0+1]/a.topk)*a.K,
-                                     X + ulong(pairs[first+r0+2]/a.topk)*a.K, X + ulong(pairs[first+r0+3]/a.topk)*a.K,
-                                     X + ulong(pairs[first+r0+4]/a.topk)*a.K, X + ulong(pairs[first+r0+5]/a.topk)*a.K };
-      nc_w1_slab_run<6>(xp, wp, ws, act, groups, a.N, first + r0, n, c, live, a.clamp_scale);
-    } else if (rn == 7u) {
-      device const bfloat* xp[7] = { X + ulong(pairs[first+r0]/a.topk)*a.K, X + ulong(pairs[first+r0+1]/a.topk)*a.K,
-                                     X + ulong(pairs[first+r0+2]/a.topk)*a.K, X + ulong(pairs[first+r0+3]/a.topk)*a.K,
-                                     X + ulong(pairs[first+r0+4]/a.topk)*a.K, X + ulong(pairs[first+r0+5]/a.topk)*a.K,
-                                     X + ulong(pairs[first+r0+6]/a.topk)*a.K };
-      nc_w1_slab_run<7>(xp, wp, ws, act, groups, a.N, first + r0, n, c, live, a.clamp_scale);
-    } else if (rn == 8u) {
-      device const bfloat* xp[8] = { X + ulong(pairs[first+r0]/a.topk)*a.K, X + ulong(pairs[first+r0+1]/a.topk)*a.K,
-                                     X + ulong(pairs[first+r0+2]/a.topk)*a.K, X + ulong(pairs[first+r0+3]/a.topk)*a.K,
-                                     X + ulong(pairs[first+r0+4]/a.topk)*a.K, X + ulong(pairs[first+r0+5]/a.topk)*a.K,
-                                     X + ulong(pairs[first+r0+6]/a.topk)*a.K, X + ulong(pairs[first+r0+7]/a.topk)*a.K };
-      nc_w1_slab_run<8>(xp, wp, ws, act, groups, a.N, first + r0, n, c, live, a.clamp_scale);
-    } else {
-      device const bfloat* xr = X + ulong(pairs[first + r0] / a.topk) * a.K;
-      float acc = 0.0f;
-      for (uint g = c; g < groups; g += 8u) {
-        acc = fma(nc_fp4_dot32_u16(wp + g * 16u, reinterpret_cast<device const uint4*>(xr + (g << 5))), nc_e8m0_fp4(ws[g]), acc);
-      }
-      const float v = nc_tree8(acc);
-      if (c == 0u && live) act[ulong(first + r0) * a.N + n] = bfloat(nc_clamped_relu2(v, a.clamp_scale));
-    }
   }
 }
 
@@ -378,60 +283,129 @@ inline void nc_w2_slab_run_seq(device const bfloat* x0, device const uchar* wp, 
   }
 }
 
-// Batched slab w2 (rows 2..15 / MTP verify r=1..5): 128 th, 32l/r = 4 rows/TG, indirect via ind_args[4].
-[[kernel, max_total_threads_per_threadgroup(128)]] void nc_xp_w2_rp5_slab(
-    device const bfloat* act [[buffer(0)]],
-    device const uchar* w2p_slab [[buffer(1)]],
-    device const uchar* w2s_slab [[buffer(2)]],
-    device const uint* slots [[buffer(3)]],
-    device const uint* nslots [[buffer(4)]],
-    device const uint* pairs [[buffer(5)]],
-    device bfloat* xout [[buffer(6)]],
-    constant XpSlabArgs& a [[buffer(7)]],
-    uint2 tg [[threadgroup_position_in_grid]],
-    uint sg [[simdgroup_index_in_threadgroup]],
+// Templated slab w1 (MAX_M=4 lean m<=4 skips count>=5 for concurrent NAX8/NAX16; MAX_M=0 full fallback).
+template <uint MAX_M>
+[[kernel, max_total_threads_per_threadgroup(128)]] void nc_xp_w1_slab_impl(
+    device const bfloat* X [[buffer(0)]], device const uchar* w1p_slab [[buffer(1)]],
+    device const uchar* w1s_slab [[buffer(2)]], device const uint* slots [[buffer(3)]],
+    device const uint* nslots [[buffer(4)]], device const uint* pairs [[buffer(5)]],
+    device bfloat* act [[buffer(6)]], constant XpSlabArgs& a [[buffer(7)]],
+    uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
   if (tg.y >= nslots[0]) return;
+  const uint count = slots[3u * tg.y + 2u];
+  if constexpr (MAX_M > 0u) { if (count > MAX_M) return; }
+  const uint sg_base = (tg.x * 4u + sg) * 4u;
+  if (sg_base >= a.N) return;
+  const uint n = sg_base + (lane >> 3), c = lane & 7u;
+  const bool live = n < a.N;
+  const uint e = slots[3u * tg.y + 0u], first = slots[3u * tg.y + 1u];
+  const uint rowb = a.K >> 1, groups = a.K >> 5;
+  device const uchar* wp = w1p_slab + ulong(e) * a.w1p_stride + ulong(live ? n : 0u) * rowb;
+  device const uchar* ws = w1s_slab + ulong(e) * a.w1s_stride + ulong(live ? n : 0u) * groups;
+  if (count == 1u) {
+    device const bfloat* xr = X + ulong(pairs[first] / a.topk) * a.K;
+    float acc = 0.0f;
+    for (uint g = c; g < groups; g += 8u)
+      acc = fma(nc_fp4_dot32_u16(wp + g * 16u, reinterpret_cast<device const uint4*>(xr + (g << 5))), nc_e8m0_fp4(ws[g]), acc);
+    const float v = nc_tree8(acc);
+    if (c == 0u && live) act[ulong(first) * a.N + n] = bfloat(nc_clamped_relu2(v, a.clamp_scale));
+    return;
+  }
+  const uint step = (MAX_M == 4u) ? 4u : 8u;
+  for (uint r0 = 0; r0 < count; r0 += step) {
+    const uint rn = (MAX_M == 4u) ? count : min(8u, count - r0);
+    if (rn == 2u) {
+      device const bfloat* xp[2] = { X + ulong(pairs[first+r0]/a.topk)*a.K, X + ulong(pairs[first+r0+1]/a.topk)*a.K };
+      nc_w1_slab_run<2>(xp, wp, ws, act, groups, a.N, first + r0, n, c, live, a.clamp_scale);
+    } else if (rn == 3u) {
+      device const bfloat* xp[3] = { X + ulong(pairs[first+r0]/a.topk)*a.K, X + ulong(pairs[first+r0+1]/a.topk)*a.K, X + ulong(pairs[first+r0+2]/a.topk)*a.K };
+      nc_w1_slab_run<3>(xp, wp, ws, act, groups, a.N, first + r0, n, c, live, a.clamp_scale);
+    } else if (rn == 4u || MAX_M == 4u) {
+      device const bfloat* xp[4] = { X + ulong(pairs[first+r0]/a.topk)*a.K, X + ulong(pairs[first+r0+1]/a.topk)*a.K, X + ulong(pairs[first+r0+2]/a.topk)*a.K, X + ulong(pairs[first+r0+3]/a.topk)*a.K };
+      nc_w1_slab_run<4>(xp, wp, ws, act, groups, a.N, first + r0, n, c, live, a.clamp_scale);
+    } else if constexpr (MAX_M != 4u) {
+      if (rn == 5u) {
+        device const bfloat* xp[5] = { X + ulong(pairs[first+r0]/a.topk)*a.K, X + ulong(pairs[first+r0+1]/a.topk)*a.K, X + ulong(pairs[first+r0+2]/a.topk)*a.K, X + ulong(pairs[first+r0+3]/a.topk)*a.K, X + ulong(pairs[first+r0+4]/a.topk)*a.K };
+        nc_w1_slab_run<5>(xp, wp, ws, act, groups, a.N, first + r0, n, c, live, a.clamp_scale);
+      } else if (rn == 6u) {
+        device const bfloat* xp[6] = { X + ulong(pairs[first+r0]/a.topk)*a.K, X + ulong(pairs[first+r0+1]/a.topk)*a.K, X + ulong(pairs[first+r0+2]/a.topk)*a.K, X + ulong(pairs[first+r0+3]/a.topk)*a.K, X + ulong(pairs[first+r0+4]/a.topk)*a.K, X + ulong(pairs[first+r0+5]/a.topk)*a.K };
+        nc_w1_slab_run<6>(xp, wp, ws, act, groups, a.N, first + r0, n, c, live, a.clamp_scale);
+      } else if (rn == 7u) {
+        device const bfloat* xp[7] = { X + ulong(pairs[first+r0]/a.topk)*a.K, X + ulong(pairs[first+r0+1]/a.topk)*a.K, X + ulong(pairs[first+r0+2]/a.topk)*a.K, X + ulong(pairs[first+r0+3]/a.topk)*a.K, X + ulong(pairs[first+r0+4]/a.topk)*a.K, X + ulong(pairs[first+r0+5]/a.topk)*a.K, X + ulong(pairs[first+r0+6]/a.topk)*a.K };
+        nc_w1_slab_run<7>(xp, wp, ws, act, groups, a.N, first + r0, n, c, live, a.clamp_scale);
+      } else if (rn == 8u) {
+        device const bfloat* xp[8] = { X + ulong(pairs[first+r0]/a.topk)*a.K, X + ulong(pairs[first+r0+1]/a.topk)*a.K, X + ulong(pairs[first+r0+2]/a.topk)*a.K, X + ulong(pairs[first+r0+3]/a.topk)*a.K, X + ulong(pairs[first+r0+4]/a.topk)*a.K, X + ulong(pairs[first+r0+5]/a.topk)*a.K, X + ulong(pairs[first+r0+6]/a.topk)*a.K, X + ulong(pairs[first+r0+7]/a.topk)*a.K };
+        nc_w1_slab_run<8>(xp, wp, ws, act, groups, a.N, first + r0, n, c, live, a.clamp_scale);
+      } else {
+        device const bfloat* xr = X + ulong(pairs[first + r0] / a.topk) * a.K;
+        float acc = 0.0f;
+        for (uint g = c; g < groups; g += 8u)
+          acc = fma(nc_fp4_dot32_u16(wp + g * 16u, reinterpret_cast<device const uint4*>(xr + (g << 5))), nc_e8m0_fp4(ws[g]), acc);
+        const float v = nc_tree8(acc);
+        if (c == 0u && live) act[ulong(first + r0) * a.N + n] = bfloat(nc_clamped_relu2(v, a.clamp_scale));
+      }
+    }
+    if constexpr (MAX_M == 4u) break;
+  }
+}
+
+template [[host_name("nc_xp_w1_m14_slab")]] kernel void nc_xp_w1_slab_impl<4u>(device const bfloat*, device const uchar*, device const uchar*, device const uint*, device const uint*, device const uint*, device bfloat*, constant XpSlabArgs&, uint2, uint, uint);
+template [[host_name("nc_xp_w1_rp5_slab")]] kernel void nc_xp_w1_slab_impl<0u>(device const bfloat*, device const uchar*, device const uchar*, device const uint*, device const uint*, device const uint*, device bfloat*, constant XpSlabArgs&, uint2, uint, uint);
+
+// Templated slab w2 (MAX_M=4 lean m<=4; MAX_M=8 skips count>=9 for concurrent NAX16; MAX_M=0 full fallback).
+template <uint MAX_M>
+[[kernel, max_total_threads_per_threadgroup(128)]] void nc_xp_w2_slab_impl(
+    device const bfloat* act [[buffer(0)]], device const uchar* w2p_slab [[buffer(1)]],
+    device const uchar* w2s_slab [[buffer(2)]], device const uint* slots [[buffer(3)]],
+    device const uint* nslots [[buffer(4)]], device const uint* pairs [[buffer(5)]],
+    device bfloat* xout [[buffer(6)]], constant XpSlabArgs& a [[buffer(7)]],
+    uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  if (tg.y >= nslots[0]) return;
+  const uint count = slots[3u * tg.y + 2u];
+  if constexpr (MAX_M > 0u) { if (count > MAX_M) return; }
   const uint n = tg.x * 4u + sg;
   if (n >= a.N) return;
-  const uint e = slots[3u * tg.y + 0u];
-  const uint first = slots[3u * tg.y + 1u];
-  const uint count = slots[3u * tg.y + 2u];
+  const uint e = slots[3u * tg.y + 0u], first = slots[3u * tg.y + 1u];
   const uint rowb = a.K >> 1, groups = a.K >> 5;
   device const uchar* wp = w2p_slab + ulong(e) * a.w2p_stride + ulong(n) * rowb;
   device const uchar* ws = w2s_slab + ulong(e) * a.w2s_stride + ulong(n) * groups;
-
   if (count == 1u) {
     device const bfloat* xk = act + ulong(first) * a.K;
     float acc = 0.0f;
-    for (uint g = lane; g < groups; g += 32u) {
+    for (uint g = lane; g < groups; g += 32u)
       acc = fma(nc_fp4_dot32_u16(wp + g * 16u, reinterpret_cast<device const uint4*>(xk + (g << 5))), nc_e8m0_fp4(ws[g]), acc);
-    }
     const float v = simd_sum(acc);
     if (lane == 0u) xout[ulong(first) * a.N + n] = bfloat(v);
     return;
   }
   for (uint r0 = 0; r0 < count; r0 += 8u) {
-    const uint rn = min(8u, count - r0);
+    const uint rn = (MAX_M > 0u) ? count : min(8u, count - r0);
     device const bfloat* x0 = act + ulong(first + r0) * a.K;
     if (rn == 2u) { nc_w2_slab_run_seq<2>(x0, wp, ws, xout, a.K, groups, a.N, first + r0, n, lane); }
     else if (rn == 3u) { nc_w2_slab_run_seq<3>(x0, wp, ws, xout, a.K, groups, a.N, first + r0, n, lane); }
-    else if (rn == 4u) { nc_w2_slab_run_seq<4>(x0, wp, ws, xout, a.K, groups, a.N, first + r0, n, lane); }
-    else if (rn == 5u) { nc_w2_slab_run_seq<5>(x0, wp, ws, xout, a.K, groups, a.N, first + r0, n, lane); }
-    else if (rn == 6u) { nc_w2_slab_run_seq<6>(x0, wp, ws, xout, a.K, groups, a.N, first + r0, n, lane); }
-    else if (rn == 7u) { nc_w2_slab_run_seq<7>(x0, wp, ws, xout, a.K, groups, a.N, first + r0, n, lane); }
-    else if (rn == 8u) { nc_w2_slab_run_seq<8>(x0, wp, ws, xout, a.K, groups, a.N, first + r0, n, lane);
-    } else {
-      device const bfloat* xk = act + ulong(first + r0) * a.K;
-      float acc = 0.0f;
-      for (uint g = lane; g < groups; g += 32u) {
-        acc = fma(nc_fp4_dot32_u16(wp + g * 16u, reinterpret_cast<device const uint4*>(xk + (g << 5))), nc_e8m0_fp4(ws[g]), acc);
+    else if (rn == 4u || MAX_M == 4u) { nc_w2_slab_run_seq<4>(x0, wp, ws, xout, a.K, groups, a.N, first + r0, n, lane); }
+    else if constexpr (MAX_M != 4u) {
+      if (rn == 5u) { nc_w2_slab_run_seq<5>(x0, wp, ws, xout, a.K, groups, a.N, first + r0, n, lane); }
+      else if (rn == 6u) { nc_w2_slab_run_seq<6>(x0, wp, ws, xout, a.K, groups, a.N, first + r0, n, lane); }
+      else if (rn == 7u) { nc_w2_slab_run_seq<7>(x0, wp, ws, xout, a.K, groups, a.N, first + r0, n, lane); }
+      else if (rn == 8u || MAX_M == 8u) { nc_w2_slab_run_seq<8>(x0, wp, ws, xout, a.K, groups, a.N, first + r0, n, lane); }
+      else {
+        float acc = 0.0f;
+        for (uint g = lane; g < groups; g += 32u)
+          acc = fma(nc_fp4_dot32_u16(wp + g * 16u, reinterpret_cast<device const uint4*>(x0 + (g << 5))), nc_e8m0_fp4(ws[g]), acc);
+        const float v = simd_sum(acc);
+        if (lane == 0u) xout[ulong(first + r0) * a.N + n] = bfloat(v);
       }
-      const float v = simd_sum(acc);
-      if (lane == 0u) xout[ulong(first + r0) * a.N + n] = bfloat(v);
     }
+    if constexpr (MAX_M > 0u) break;
   }
 }
+
+template [[host_name("nc_xp_w2_m14_slab")]] kernel void nc_xp_w2_slab_impl<4u>(device const bfloat*, device const uchar*, device const uchar*, device const uint*, device const uint*, device const uint*, device bfloat*, constant XpSlabArgs&, uint2, uint, uint);
+template [[host_name("nc_xp_w2_m18_slab")]] kernel void nc_xp_w2_slab_impl<8u>(device const bfloat*, device const uchar*, device const uchar*, device const uint*, device const uint*, device const uint*, device bfloat*, constant XpSlabArgs&, uint2, uint, uint);
+template [[host_name("nc_xp_w2_rp5_slab")]] kernel void nc_xp_w2_slab_impl<0u>(device const bfloat*, device const uchar*, device const uchar*, device const uint*, device const uint*, device const uint*, device bfloat*, constant XpSlabArgs&, uint2, uint, uint);
 
 // Legacy ExpertPtrs rp4 wrappers (upgraded with parallel half2 + u16 fix on rn==1 tail).
 template <int RN>

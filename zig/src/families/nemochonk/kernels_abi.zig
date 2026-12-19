@@ -12,6 +12,23 @@ pub const WideArgs = extern struct {
     has_read2: u32 = 0,
 };
 
+pub const WideFastArgs = extern struct {
+    D: u32,
+    rows: u32,
+    eps: f32,
+    flags: u32,
+    ww: [3]f32,
+    rt: [3]f32,
+    f1: [3]f32,
+    f2: [3]f32,
+};
+
+pub const XMode = enum(u8) {
+    bf16 = 0,
+    xf32 = 1,
+    wv = 2,
+};
+
 pub const NormArgs = extern struct {
     D: u32,
     x_stride: u32,
@@ -34,6 +51,7 @@ pub const TopkPlanArgs = extern struct {
     L: u32,
     routed_scale: f32,
     bias_on_logits: u32 = 0,
+    bucket_stride: u32,
 };
 
 pub const DenseArgs = extern struct {

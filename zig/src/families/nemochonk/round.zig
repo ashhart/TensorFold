@@ -93,12 +93,17 @@ pub const Scratch = struct {
     f_out: mtl.Buffer,
     s_out: mtl.Buffer,
     h_final: mtl.Buffer,
+    x_mixer_aux: mtl.Buffer,
+    x_shortcut_aux: mtl.Buffer,
+    x_ffn_aux: mtl.Buffer,
+    h_final_aux: mtl.Buffer,
 
     // GDP scratch (q|k|v|g|decay|beta fused in qkvg!)
     qkvg: mtl.Buffer, // [R, 18528] bf16
     gdp_gb: mtl.Buffer, // [R, 24, 4] f32 (fallback only)
     gdp_u: mtl.Buffer, // [R, 1536] f32
     gdp_y: mtl.Buffer, // [R, 1536] bf16
+    gdp_head_ss: mtl.Buffer, // [R, 24, 8] f32
     gdp_chunk_scr: mtl.Buffer, // Chunkwise NAX WY workspace
 
     // DSA scratch (q|k|v|ix_k fused in dsa_qkv!)
@@ -183,7 +188,7 @@ pub const Scratch = struct {
         const P: usize = R * c.topk;
         const b_stride: u32 = @intCast(c.experts + P / 128 + 32);
         const logits_rows: u32 = @min(rows_max, 32);
-        const ix_floats: usize = @max(@as(usize, 16) * 1024 * 1024, @as(usize, 16) * max_ctx);
+        const ix_floats: usize = @max(@as(usize, 32) * 1024 * 1024, @as(usize, 16) * max_ctx);
         const partial_rows: usize = @min(R, 64);
         const chunk_bytes: usize = if (rows_max >= 32) @intCast(gdpChunkArgs(rows_max, 0, c.norm_eps, c.gdp_heads, c.gdp_decay_lower_bound).total_bytes) else 16;
         const tiles_max: usize = c.experts + P / 32 + 32;
@@ -216,7 +221,7 @@ pub const Scratch = struct {
             .{ "mtp_h_out", R * H * 2 },
             .{ "mtp_mrows", (R + 8) * @sizeOf(kernels.DsaRow) },
             .{ "logits", @as(usize, logits_rows) * c.vocab * 4 },
-            .{ "argmax_part", @max(@as(usize, logits_rows), 16) * 4096 * 8 },
+            .{ "argmax_part", @max(@as(usize, logits_rows), 16) * 8192 * 8 },
             .{ "short_out_ids", 256 },
             .{ "short_out_probs", 256 },
             .{ "tokens", R * 4 },
@@ -243,6 +248,7 @@ pub const Scratch = struct {
             .{ "gdp_gb", R * c.gdp_heads * 4 * 4 },
             .{ "gdp_u", R * c.gdpOutDim() * 4 },
             .{ "gdp_y", R * c.gdpOutDim() * 2 },
+            .{ "gdp_head_ss", R * c.gdp_heads * 8 * 4 },
             .{ "gdp_chunk_scr", chunk_bytes },
             .{ "dsa_qkv", R * c.dsaQkvIxDim() * 2 },
             .{ "dsa_y", R * c.dsaOutDim() * 2 },
@@ -263,10 +269,14 @@ pub const Scratch = struct {
             .{ "xp_tiles", tiles_max * 16 },
             .{ "xp_ind", 64 },
             .{ "xp_x_sorted", P * c.latent * 2 },
-            .{ "xp_tiles_b", 7 * @as(usize, b_stride) * 16 },
-            .{ "xp_ind_p4", 56 * 4 },
+            .{ "xp_tiles_b", 9 * @as(usize, b_stride) * 16 },
+            .{ "xp_ind_p4", 72 * 4 },
             .{ "lbf11_xp", 16 * @max(@as(usize, c.dense_inter), @max(H, @max(@as(usize, c.moe_inter), @as(usize, c.dsaOutDim())))) * 2 },
             .{ "lbf11_unpack", if (c.hidden >= 4096 and rows_max >= 17) @as(usize, c.gdpQkvgDbDim()) * H * 2 else 16 },
+            .{ "x_mixer_aux", 16 * H * 4 },
+            .{ "x_shortcut_aux", 16 * H * 4 },
+            .{ "x_ffn_aux", 16 * H * 4 },
+            .{ "h_final_aux", 16 * H * 4 },
             .{ "short_vals", 6 * 1024 * 24 },
             .{ "short_ids", 6 * 1024 * 24 },
             .{ "short_lse", 6 * 1024 * 8 },
@@ -295,7 +305,9 @@ pub const Scratch = struct {
 
     pub fn ixSubRows(s: *const Scratch, scores_stride: u32, rem_rows: u32) u32 {
         const cap: usize = s.ix_scores_floats / @max(@as(usize, scores_stride), 1);
-        return @min(rem_rows, @max(1, @as(u32, @intCast(@min(cap, rem_rows)))));
+        if (cap >= rem_rows) return rem_rows;
+        const aligned: usize = if (cap >= 64) (cap & ~@as(usize, 63)) else @max(cap, 1);
+        return @intCast(aligned);
     }
 
     pub fn ref(s: *const Scratch, comptime field: []const u8) kernels.Ref {
@@ -340,7 +352,7 @@ pub const Scratch = struct {
         s.max_pos = max_pos;
         const single_commit_nokept = (segs.len == 1 and segs[0].commit and state.streams[segs[0].slot].kept == 0);
         s.gdp_chunk_ok = (single_commit_nokept and rows >= 32);
-        s.gdp_commit_nokept = (single_commit_nokept and rows <= 5);
+        s.gdp_commit_nokept = (single_commit_nokept and rows <= 16);
         s.gdp_chunk_slot = if (segs.len > 0) segs[0].slot else 0;
         return rows;
     }

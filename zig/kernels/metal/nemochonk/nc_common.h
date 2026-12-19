@@ -17,9 +17,9 @@ inline float nc_softplus(float x) {
 
 // Clamped squared ReLU matching Mistral 5 Nano reference (including BF16 rounding after tanh clamp).
 inline float nc_clamped_relu2(float x, float clamp_scale) {
+  if (!(x > 0.0f)) return 0.0f;
   const float c = float(bfloat(clamp_scale * precise::tanh(x / clamp_scale)));
-  const float r = c > 0.0f ? c : 0.0f;
-  return r * r;
+  return c * c;
 }
 
 // Four bf16 values from 8-byte aligned uint2.

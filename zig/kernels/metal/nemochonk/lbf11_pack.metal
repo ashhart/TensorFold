@@ -155,7 +155,8 @@
     device const uint* row_esc [[buffer(2)]],
     device uchar* data_out [[buffer(3)]],
     device uchar* esc_out [[buffer(4)]],
-    constant uint2& nk [[buffer(5)]], // nk.x = N, nk.y = K
+    device uint4* row_esc4_out [[buffer(5)]],
+    constant uint2& nk [[buffer(6)]], // nk.x = N, nk.y = K
     uint tg [[threadgroup_position_in_grid]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
@@ -168,8 +169,15 @@
   device const uint4* wr = reinterpret_cast<device const uint4*>(W + ulong(n) * K);
   device uchar* row_p = data_out + ulong(n) * ulong(n_waves) * LBF11_WAVE_BYTES;
   uint esc_cur = row_esc[n];
+  const uint w1 = (n_waves == 3u) ? 1u : (n_waves >> 2);
+  const uint w2 = (n_waves == 3u) ? 2u : (n_waves >> 1);
+  const uint w3 = (n_waves == 3u) ? 3u : ((n_waves * 3u) >> 2);
+  uint e0 = esc_cur, e1 = esc_cur, e2 = esc_cur, e3 = esc_cur;
 
   for (uint wv = 0u; wv < n_waves; ++wv) {
+    if (wv == w1) e1 = esc_cur;
+    if (wv == w2) e2 = esc_cur;
+    if (wv == w3) e3 = esc_cur;
     const uint b = wv * 32u + lane;
     uint sm0 = 0u, sm1 = 0u, bits24 = 0u;
     uchar my_escs[8]; uint my_cnt = 0u;
@@ -198,13 +206,14 @@
     for (uint k = 0; k < my_cnt; ++k) esc_out[esc_cur + pfx + k] = my_escs[k];
     esc_cur += simd_broadcast(pfx + my_cnt, 31u);
   }
+  if (lane == 0u) row_esc4_out[n] = uint4(e0, e1, e2, e3);
 }
 
 // Ultra-fast LBF11 -> raw BF16 unpacker (~1,300 GB/s: for parity verification or zero-duplicate-RAM prefill!).
 [[kernel, max_total_threads_per_threadgroup(128)]] void nc_lbf11_unpack_bf16(
     device const uchar* data [[buffer(0)]],
     device const uchar* esc [[buffer(1)]],
-    device const uint* row_esc [[buffer(2)]],
+    device const uint4* row_esc [[buffer(2)]],
     device bfloat* W_out [[buffer(3)]],
     constant Lbf11Args& a [[buffer(4)]],
     uint tg [[threadgroup_position_in_grid]],
@@ -217,7 +226,7 @@
   const ulong row_stride = ulong(n_waves) * LBF11_WAVE_BYTES;
   device const uchar* dp = data + ulong(n) * row_stride;
   device uint4* dst = reinterpret_cast<device uint4*>(W_out + ulong(n) * a.K);
-  uint esc_cur = row_esc[n];
+  uint esc_cur = row_esc[n].x;
   for (uint wv = 0u; wv < n_waves; ++wv) {
     const uint b = wv * 32u + lane;
     device const uchar* wp = dp + ulong(wv) * LBF11_WAVE_BYTES;
