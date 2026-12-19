@@ -20,9 +20,11 @@ export fn qwen4CudaProjectionClose(k: *cu.Kernels, stream: *const cuda.Stream) b
     return true;
 }
 export fn qwen4MetalProjectionLoad(out: *mt.Kernels, device: *const metal.Device) bool {
-    const source = mt.source(std.heap.page_allocator, @embedFile("kernels/metal/core/weight_only.h"), (@embedFile("kernels/metal/core/weight_only.metal") ++ @embedFile("kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("kernels/metal/core/weight_only_fast.metal") ++ @embedFile("kernels/metal/core/weight_only_argmax.metal")), true) catch return false;
+    const policy = mt.readPolicy() catch return false;
+    const base_text = (@embedFile("kernels/metal/core/weight_only.metal") ++ @embedFile("kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("kernels/metal/core/weight_only_fast.metal") ++ @embedFile("kernels/metal/core/weight_only_argmax.metal"));
+    const source = mt.source(std.heap.page_allocator, @embedFile("kernels/metal/core/weight_only.h"), if (policy.any()) base_text ++ @embedFile("kernels/metal/core/weight_only_gemv.metal") ++ @embedFile("kernels/metal/core/weight_only_sg.metal") ++ @embedFile("kernels/metal/core/weight_only_gemv4.metal") ++ @embedFile("kernels/metal/core/weight_only_sg4.metal") else base_text, true) catch return false;
     defer std.heap.page_allocator.free(source);
-    out.* = mt.Kernels.load(device.*, source, true) catch return false;
+    out.* = mt.Kernels.loadPolicy(device.*, source, true, policy) catch return false;
     return true;
 }
 export fn qwen4MetalProjectionRun(k: *mt.Kernels, encoder: *const metal.ComputeEncoder, p: *const wo.Params, views: *const [5]mt.View) bool {
