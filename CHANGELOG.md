@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- nemochonk(metal): add 8.5K NAX prefill, split-K LBF11 decode, and native 5-layer Tree-DFlash2 drafter with KV-ring cache resume (#10645)
+
 - metal: measure command-buffer wait timeout with CLOCK_UPTIME_RAW so Mac sleep does not trigger false timeouts (Carries #10627, Closes #10626) (#10686)
 
 - perf(metal): add Metal 4 roofline primitives, checked Private|untracked arena, and safe untracked buffers (#10660)
