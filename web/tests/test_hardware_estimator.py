@@ -83,26 +83,26 @@ def test_always_emits_explicit_context_flag_including_default_8192():
         assert int(ctx_val) == report.recommended.effective_context_tokens == 8192
 
 
-def test_vulkan_respects_7168_sdpa_ceiling_and_discloses_reduction():
+def test_vulkan_respects_8192_sdpa_ceiling_and_discloses_reduction():
     mod = _load_estimator()
     vk_state = (REPO_ROOT / "zig/src/families/qwen3_5/backend/vulkan/state.zig").read_text(encoding="utf-8")
-    assert "pub const max_capacity: usize = 7168;" in vk_state
+    assert "pub const max_capacity: usize = 8192;" in vk_state
 
-    at_cap = mod.estimate_hardware(backend="vulkan", memory_gb=32, gpu_count=1, context_tokens=7168)
+    at_cap = mod.estimate_hardware(backend="vulkan", memory_gb=32, gpu_count=1, context_tokens=8192)
     q_at = at_cap.fitting[0]
-    assert q_at.effective_context_tokens == 7168
+    assert q_at.effective_context_tokens == 8192
     assert q_at.context_capped is False
-    assert shlex.split(q_at.serve_command)[-2:] == ["--context", "7168"]
+    assert shlex.split(q_at.serve_command)[-2:] == ["--context", "8192"]
 
-    for over_cap in (7169, 8192, 16384):
+    for over_cap in (8193, 12288, 16384):
         over = mod.estimate_hardware(backend="vulkan", memory_gb=32, gpu_count=1, context_tokens=over_cap)
         q_over = over.fitting[0]
-        assert q_over.effective_context_tokens == 7168
+        assert q_over.effective_context_tokens == 8192
         assert q_over.context_capped is True
-        assert "--context 7168" in q_over.serve_command
+        assert "--context 8192" in q_over.serve_command
         assert f"--context {over_cap}" not in q_over.serve_command
-        assert "7,168" in q_over.fit_reason or "7168" in q_over.fit_reason
-        assert any("7,168" in note or "7168" in note for note in over.notices)
+        assert "8,192" in q_over.fit_reason or "8192" in q_over.fit_reason
+        assert any("8,192" in note or "8192" in note for note in over.notices)
 
 
 def test_metal_does_not_pool_multiple_devices_into_single_device_fit():
