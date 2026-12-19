@@ -102,8 +102,19 @@ pub fn addTargets(
         },
     });
     const mg_run = b.addRunArtifact(b.addTest(.{ .root_module = test_mod }));
-    b.step("test-muse-glimmer", "Muse Glimmer 1.5 host and Metal 4 parity unit tests").dependOn(&mg_run.step);
+    const fix_mod = b.createModule(.{
+        .root_source_file = b.path("zig/tests/muse_glimmer/fixtures_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "muse_glimmer", .module = mg_mod }},
+    });
+    const fix_run = b.addRunArtifact(b.addTest(.{ .root_module = fix_mod }));
+    const mg_test_step = b.step("test-muse-glimmer", "Muse Glimmer 1.5 host and Metal 4 parity unit tests");
+    mg_test_step.dependOn(&mg_run.step);
+    mg_test_step.dependOn(&fix_run.step);
     test_step.dependOn(&mg_run.step);
+    test_step.dependOn(&fix_run.step);
 }
 
 pub fn addDist(
