@@ -16,7 +16,7 @@ pub const prompt_rows: u32 = engine.prompt_rows;
 
 pub const Options = struct { context: usize, drafts: bool, segments: usize = 1, slide: bool = false, room: ?Room = null };
 
-/// The server's reading of this rank's room after its load (the budget streams are admitted by); null if unreadable.
+/// Server reading of this rank's room after load (stream admission budget); null if unreadable.
 pub const Room = struct { ctx: *anyopaque, read: *const fn (*anyopaque) ?u64 };
 /// The smallest room among the other ranks and whose it is.
 pub const Peer = struct { bytes: u64, rank: usize };
@@ -48,7 +48,7 @@ const Owned = struct { gpa: std.mem.Allocator, e: *engine.Engine, lanes: ling_la
 /// `explain` words this family's open refusals too (where to set the rank, the world and the id).
 pub const explains_open = true;
 
-/// Bytes this rank's weights take on its GPU, for the server's admission: weights.load's buffers, from the headers.
+/// Bytes this rank's weights take on GPU for server admission: weights.load buffers from headers.
 pub fn weightShare(a: std.mem.Allocator, io: std.Io, dir: []const u8, total: u64, drafts: bool, rank: u32, world: u32) u64 {
     _ = drafts; // drafts come from the prompt's text: the MTP layer is never loaded
     _ = rank; // the established TF_LING_RANK / TF_LING_WORLD placement also drives open
@@ -80,7 +80,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
 fn openRank(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, o: Options, p: tp.Place) !Loaded {
     var load_cache = core.checkpoint.cache.Load.begin(io, p.world > 1); // page-cache advice waits for the ranks' word
     defer load_cache.deinit();
-    // at TP=2 every shard byte is hashed while this rank loads its share, so the ranks agree on the weights themselves
+    // at TP=2 hash every shard byte while loading so ranks agree on the weights themselves
     var hashing: ?*core.checkpoint_identity.Content = if (p.world > 1) try core.checkpoint_identity.Content.start(gpa, io, dir, false) else null;
     errdefer if (hashing) |c| c.abandon();
     const own = try gpa.create(Owned);

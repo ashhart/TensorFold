@@ -1,4 +1,4 @@
-// Ling-3.1-flash's dense SwiGLU rows in its clamp order, min(silu(g), L) * clip(u, -L, L), on glm_swiglu.cuh.
+// Ling-3.1-flash dense SwiGLU rows in clamp order: min(silu(g), L) * clip(u, -L, L).
 #include "glm_swiglu.cuh"
 
 TF_GLM_SWIGLU_512(tf_ling_swiglu_512, true)

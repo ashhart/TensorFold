@@ -23,7 +23,7 @@ fn place(b: *const state.Buffers, sg: Seg, li: usize) struct { p: u64, k: u64, v
     return .{ .p = b.kp + r * st.stride * 2, .k = b.saves.k + r * n * 4, .v = b.saves.v + r * n * 2, .g = b.saves.g + r * n * 4, .b = b.saves.b + r * st.heads * 4 };
 }
 
-/// The block on b.normed into b.y: layer `li` among the KDA layers; prompt rows commit their states and conv windows.
+/// Block on b.normed into b.y for KDA layer `li`; prompt rows commit their states and conv windows.
 pub fn block(o: Ops, b: *const state.Buffers, a: weights.Kda, c: *const @import("config.zig").Config, li: usize, segs: []const Seg, rows: usize) !void {
     const D: usize = c.hidden;
     const H: usize = c.kda_heads;
@@ -72,7 +72,7 @@ pub fn block(o: Ops, b: *const state.Buffers, a: weights.Kda, c: *const @import(
     try o.mm(a.o, b.saves.out, n, rows, b.y);
 }
 
-/// A window's commit of `keep` rows on every KDA layer: the states replayed when rows are dropped, the conv windows.
+/// Window commit of `keep` rows across KDA layers: replay states when rows drop, plus conv windows.
 pub fn commit(o: Ops, st: *state.State, keep: usize) !void {
     if (st.kda_layers == 0) return;
     const cur = st.cur[0];

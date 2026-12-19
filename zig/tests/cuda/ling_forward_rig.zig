@@ -1,4 +1,4 @@
-//! What the Ling forward checks share: the graph's kit on one stream, runs that return logits, distances and flips.
+//! Shared Ling forward checks: graph kit on one stream, runs returning logits, distances, and flips.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");

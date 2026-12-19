@@ -120,7 +120,7 @@ fn expertsOrder(r: *Rig, kit: *const lw.Kit, ck: *core.Checkpoint, c: *const Con
     };
 }
 
-/// `ling-clamp DIR`: the glue's Ling order vs float64, then the clamped MoE layer's grouped experts (FP8 and NVFP4).
+/// `ling-clamp DIR`: glue Ling order vs f64, then clamped MoE layer grouped experts (FP8 and NVFP4).
 pub fn run(gpu: check.Gpu, dir: []const u8) !void {
     var arena = std.heap.ArenaAllocator.init(gpu.gpa);
     defer arena.deinit();

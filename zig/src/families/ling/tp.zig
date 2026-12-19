@@ -31,7 +31,7 @@ const unsetenv = @import("sys").env.unsetenv;
 
 /// The ranks' NCCL group as GLM opens it: rank 0's unique id over the TCP line (tp_watch.start ran first).
 pub fn group(io: std.Io, p: Place) !cuda.tp_group.Group {
-    // GLM's defaults: connections registered at init, no cuMem host buffers (GB10's driver pool wore out under them)
+    // GLM defaults: register connections at init, disable cuMem host buffers (driver pool exhaustion)
     if (std.c.getenv("NCCL_RUNTIME_CONNECT") == null) _ = setenv("NCCL_RUNTIME_CONNECT", "0", 0);
     if (std.c.getenv("NCCL_CUMEM_HOST_ENABLE") == null) _ = setenv("NCCL_CUMEM_HOST_ENABLE", "0", 0);
     if (std.c.getenv("NCCL_CUMEM_ENABLE") == null) _ = setenv("NCCL_CUMEM_ENABLE", "0", 0);
@@ -48,7 +48,7 @@ pub fn group(io: std.Io, p: Place) !cuda.tp_group.Group {
     return .{ .lib = lib, .comm = comm, .rank = p.rank, .world = p.world };
 }
 
-/// Main's RoCE gathers up to GLM's default cap (4096 KiB), NCCL past it; both ranks open it or neither (results equal).
+/// RoCE gathers up to GLM cap (4096 KiB), NCCL past it; both ranks open it or neither (equal results).
 pub fn roce(g: *cuda.tp_group.Group, gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.Stream) !void {
     try g.openRoce(gpa, io, d, s, try glm.native.roceBytes(null));
     std.log.info("ling tp: rank {d} gathers {s}", .{ g.rank, if (g.fast != null) "by RoCE writes up to the cap, NCCL past it" else "on NCCL (RoCE did not come up)" });

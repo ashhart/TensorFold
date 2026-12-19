@@ -552,8 +552,6 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_ROUND_GRAPH_HEAD` | tool, test | other |
 | `TF_DSV41_ROUND_PROF` | tool, test | logs |
 | `TF_DSV41_ROUTER_GROUP_ROT` | tool, test | other |
-| `TF_LING_RANK` | release, tool, test | other |
-| `TF_LING_WORLD` | release, tool, test | other |
 
 `TF_DSV41_PREPARED_ONLY=1` boots CUDA from verified prepared images and stored checkpoint metadata.
 It defaults to `0`. `TF_DSV41_PREPARED_KEY` selects one 64-digit hexadecimal folder key; without it exactly one

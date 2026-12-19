@@ -18,7 +18,7 @@ pub const Store = proj.Store;
 pub const drains = proj.drains;
 pub const uploaded = proj.uploaded;
 
-/// KDA: full-rank projections, the q|k|v short convs as #804's chain reads them, the decay and output norm tensors.
+/// KDA: full-rank projections, q|k|v short convs as #804 chain reads them, decay and output norm tensors.
 pub const Kda = struct {
     q: Proj,
     k: Proj,
@@ -166,7 +166,7 @@ const Loader = struct {
         };
     }
 
-    /// exllamav3's KDA as it converts it: q|k|v fused (qkv_proj, viewed per head block by columns), conv1d fused q|k|v.
+    /// EXL3 KDA layout: q|k|v fused (qkv_proj viewed per head block by columns), conv1d fused q|k|v.
     fn kdaFused(L: *Loader, i: u32, n: usize) !Kda {
         const d: usize = L.c.hidden;
         var b: [96]u8 = undefined;
@@ -288,7 +288,7 @@ pub fn routerBias(r: *proj.Reader, i: u32) !u64 {
     return r.small(m, r.c.experts, .f32);
 }
 
-/// Backbone layers `layers` from `ck`, each tensor in its stored format; `stream` blocking. FP8 and NVFP4 are refused.
+/// Load backbone `layers` from `ck` in stored format (blocking `stream`); FP8 and NVFP4 are refused.
 pub fn load(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, pack: *const cuda.modelopt.Packer, ck: *core.Checkpoint, c: Config, layers: []const u32, opts: Options) !Weights {
     if (c.quant == .fp8_block128 or c.quant == .nvfp4) {
         std.log.err("a {t} checkpoint: Ling on CUDA loads EXL3 packs (and bf16 for checks); FP8 and NVFP4 are not loaded yet", .{c.quant});

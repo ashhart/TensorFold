@@ -11,7 +11,7 @@ const latent = graph.latent;
 pub const window_rows = 16;
 /// The most rows of one roped attention call (a prompt chunk's rows go in blocks of these).
 pub const att_rows = 128;
-/// The attention partials' most bytes a scratch holds: long contexts take fewer rows a call (each row's bits stay).
+/// Max attention partials bytes per scratch: long contexts take fewer rows/call (each row's bits stay).
 pub const att_bytes: usize = 2 << 30;
 
 /// Rows one attention call takes at `nch` chunks of `heads` heads: up to att_rows within att_bytes, at least one.
@@ -160,7 +160,7 @@ pub const Buffers = struct {
         return initRows(d, m, w, rows, prompt, capacity, att, rows);
     }
 
-    /// init with logits for `logit_rows` rows (1 ..= rows): the prompt pass reads one, a verify window all of them.
+    /// Init with logits for `logit_rows` rows (1..=rows): prompt reads one, verify window reads all.
     pub fn initRows(d: *const cuda.Driver, m: *const graph.Modules, w: *const weights.Weights, rows: usize, prompt: bool, capacity: usize, att: ?*const Att, logit_rows: usize) !Buffers {
         if (logit_rows == 0 or logit_rows > rows) return error.TooManyRows;
         const c = &w.config;

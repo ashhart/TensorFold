@@ -32,7 +32,7 @@ pub const Graphs = struct {
     }
 };
 
-/// After an eager forward (prompt chunk, shared window) shared scratch may have moved: drop graphs that point at it.
+/// After eager forward (prompt chunk, shared window) scratch may move: drop graphs pointing to it.
 pub fn eager(graphs: ?*Graphs, rows: usize, prompt: bool) void {
     const g = graphs orelse return;
     if (!prompt and rows <= g.rows_max) return;

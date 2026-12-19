@@ -1,4 +1,4 @@
-//! The loader's expert bias against route.checkBias: a group holding +inf and -inf scores NaN, and the kernel keeps it.
+//! Loader expert bias vs route.checkBias: a group with +inf/-inf scores NaN, which the kernel keeps.
 const std = @import("std");
 const t = std.testing;
 const core = @import("core");
@@ -9,7 +9,7 @@ const fake = @import("fake_driver.zig");
 
 const inf = std.math.inf(f32);
 
-/// Layer 1's expert bias `bias` (fp32; the tiny config's 16 experts in 4 groups) read by weights.routerBias, fake GPU.
+/// Layer 1 expert bias `bias` (fp32, 16 experts in 4 groups) read via weights.routerBias on fake GPU.
 fn load(bias: *const [16]f32) !void {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();

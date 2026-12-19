@@ -1,4 +1,4 @@
-//! `ling-ckpt-check DIR [INDEX]`: a Ling checkpoint's names, dtypes and shapes against the loader's (headers, markers).
+//! `ling-ckpt-check DIR [INDEX]`: check Ling checkpoint names, dtypes, and shapes vs loader (headers/markers).
 const std = @import("std");
 const core = @import("core");
 const check = @import("check.zig");

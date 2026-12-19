@@ -5,9 +5,9 @@
 
 # DIR/<text>.bin from `ling-tp PACK OUT --ids <text>.ids` (TFLTP001): row r is the forward after ids[:T//2 + r].
 
-# Per text and run: KL(ref || ours), top-1 agreement, ratio to exllamav3's floor, true-token NLL, worst rows' margins.
+# Per text/run: KL(ref || ours), top-1 agreement, ratio to reference floor, true-token NLL, worst margins.
 
-# Floors: floor_dec is the T-17 prefix run against the full run on shared decode rows; floor_max the larger prefix mean.
+# Floors: floor_dec is T-17 prefix vs full run on shared decode rows; floor_max is larger prefix mean.
 
 # --misses lists each row whose top-1 differs: both picks, both margins, the true token and the prefix run's pick.
 

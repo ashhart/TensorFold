@@ -1,4 +1,4 @@
-//! What the Ling lane checks share: requests through one lanes.Engine, joined streams, kept states, byte comparisons.
+//! Shared Ling lane checks: requests via one lanes.Engine, joined streams, kept states, byte comparisons.
 const std = @import("std");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
@@ -47,7 +47,7 @@ pub const Cut = struct {
     }
 };
 
-/// Drafts from a known reply (the plain run's): 2 to 15 a round, most rounds one of them wrong, to reject anywhere.
+/// Drafts from plain reply: 2..15 per round, usually one wrong to exercise rejection at every position.
 pub const Oracle = struct {
     prompt_len: usize,
     truth: []const u32,
@@ -75,7 +75,7 @@ pub const Oracle = struct {
     }
 };
 
-/// A concurrent case's stream: prompt `p` joining at round `at`; `filled`: its prompt a chunk at a time between rounds.
+/// Concurrent test stream: prompt `p` joining at round `at`; `filled` tracks chunked prompt progress.
 pub const Join = struct { p: usize, at: u32 = 0, sampled: bool = false, discard_at: ?u32 = null, filled: bool = false, drafts: bool = false };
 
 pub const Cover = struct {
