@@ -1,6 +1,4 @@
 // LFM3-VL's hybrid image tower with BF16 operands and FP32 reductions on every supported Apple GPU.
-#include <metal_stdlib>
-using namespace metal;
 
 constant constexpr uint L3VW = 1024;
 
@@ -245,13 +243,7 @@ inline float3 l3v_attention_row(const device bfloat* q, const device bfloat* k, 
   l3v_product<true>(x, weight, bias, y, p, tg, lane);
 }
 
-// The same erf approximation used by the native Qwen-VL tower, with an absolute error below 1.5e-7.
-inline float l3v_erf(float value) {
-  const float a = fabs(value), t = 1.0f / (1.0f + 0.3275911f * a);
-  const float polynomial = t * (0.254829592f + t * (-0.284496736f + t * (1.421413741f + t * (-1.453152027f + t * 1.061405429f))));
-  const float result = 1.0f - polynomial * metal::precise::exp(-a * a);
-  return value < 0.0f ? -result : result;
-}
+inline float l3v_erf(float value) { return tf_vis_erf(value); }
 
 [[kernel, max_total_threads_per_threadgroup(256)]] void l3v_gelu(
     device bfloat* x [[buffer(0)]], constant uint& count [[buffer(1)]], uint i [[thread_position_in_grid]]) {
