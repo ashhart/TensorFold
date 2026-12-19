@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- lanes: let a qualifying verbatim SuffixLookup copy carry the window without running the neural drafter (#10479, carries #8046, thanks @joshuaswarren)
+
 - Metal Inkling 2 EXL3: share `runtime_conv` and collapse register epilogue helpers cleanly (#10454)
 
 - Image decoding: add native GIF, BMP, and TIFF decoders with WhiteIsZero, RGBA compositing, and EXIF orientation support (#10453)
