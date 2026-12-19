@@ -171,6 +171,33 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     const nc_bytes = embedded(b, if (shaders) nc_lib else no_shaders, "nemochonk.metallib");
     engines.addImport("nemochonk", nc_mod);
     engines.addImport("nemochonk_metallib", nc_bytes);
+
+    // Muse Glimmer 1.5: family module, metallib, and parity/bench tool.
+    const mg_build = @import("metal_muse_glimmer.zig");
+    const mg_lib = mg_build.metallib(b, &mlx_flags);
+    b.getInstallStep().dependOn(&b.addInstallFile(mg_lib, "lib/muse_glimmer.metallib").step);
+    const mg_mod = mg_build.module(b, target, optimize, metal, mods.engine, mods.lanes);
+    const mg_bytes = embedded(b, if (shaders) mg_lib else no_shaders, "muse_glimmer.metallib");
+    engines.addImport("muse_glimmer", mg_mod);
+    engines.addImport("muse_glimmer_metallib", mg_bytes);
+    {
+        const mg_check_mod = b.createModule(.{
+            .root_source_file = b.path("zig/tests/muse_glimmer/check.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "muse_glimmer", .module = mg_mod }, .{ .name = "muse_glimmer_metallib", .module = mg_bytes } },
+        });
+        const mg_check_exe = b.addExecutable(.{ .name = "tf-muse-glimmer-check", .root_module = mg_check_mod });
+        b.installArtifact(mg_check_exe);
+        const mg_check_step = b.step("tf-muse-glimmer-check", "Muse Glimmer 1.5 live parity check and throughput benchmark");
+        mg_check_step.dependOn(&b.addInstallArtifact(mg_check_exe, .{}).step);
+        if (no_compiler) |fail| mg_check_step.dependOn(fail);
+        const mg_test_step = b.step("test-muse-glimmer", "Muse Glimmer 1.5 host unit tests");
+        const mg_run = b.addRunArtifact(b.addTest(.{ .root_module = mg_mod }));
+        mg_test_step.dependOn(&mg_run.step);
+        test_step.dependOn(&mg_run.step);
+    }
     {
         const check_mod = b.createModule(.{
             .root_source_file = b.path("zig/tests/nemochonk/check.zig"),
@@ -585,6 +612,8 @@ pub fn distMetalServer(b: *std.Build, target: std.Build.ResolvedTarget, draft_id
     engines.addImport("kimi_metallib", embedded(b, kimiMetallib(b, &flags), "kimi.metallib"));
     engines.addImport("nemochonk", @import("metal_nemochonk.zig").module(b, target, .fast, m.metal, m.engine, m.lanes));
     engines.addImport("nemochonk_metallib", embedded(b, @import("metal_nemochonk.zig").metallib(b, &flags), "nemochonk.metallib"));
+    engines.addImport("muse_glimmer", @import("metal_muse_glimmer.zig").module(b, target, .fast, m.metal, m.engine, m.lanes));
+    engines.addImport("muse_glimmer_metallib", embedded(b, @import("metal_muse_glimmer.zig").metallib(b, &flags), "muse_glimmer.metallib"));
     return metal_server.nativeServer(b, target, .fast, m.metal, m.engine, m.living, api, engines, build_options, null, null);
 }
 
