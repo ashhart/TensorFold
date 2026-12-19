@@ -210,7 +210,7 @@ pub fn main(init: std.process.Init) !void {
 
     const prompt = [_]u32{ 200000, 200022, 1556, 200023, 3668, 373, 220, 30, 584, 220, 30, 43, 37081, 517, 1910, 290, 1416, 26, 200008, 200022, 140680 };
 
-    // 0. Kernel-level exactness check: 64x64 & 128x128 NAX prefill (dense & fused gu_swiglu) vs ks8 reference on rows=130.
+    // 0. Kernel-level exactness: 64x64 & 128x128 NAX prefill (dense & gu_swiglu) vs ks8 on rows=130.
     if (k.nax_ks8_n16_bf16 != null and k.nax_64_bf16 != null and k.nax_128x128_bf16 != null and
         k.nax_ks8_n16_gu_swiglu != null and k.nax_64x64_gu_swiglu != null and k.nax_128x128_gu_swiglu != null)
     {
@@ -278,8 +278,11 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("PARITY dense (rows=130): 64x64 max_diff={d:.5} | 128x128 max_diff={d:.5} (row0: ref={d:.4} 64={d:.4} 128={d:.4} | row129: ref={d:.4} 128={d:.4})\n", .{
             d_64,
             d_128,
-            bf16ToF32(q_ref[0]), bf16ToF32(q_64[0]), bf16ToF32(q_128[0]),
-            bf16ToF32(q_ref[129 * Q]), bf16ToF32(q_128[129 * Q]),
+            bf16ToF32(q_ref[0]),
+            bf16ToF32(q_64[0]),
+            bf16ToF32(q_128[0]),
+            bf16ToF32(q_ref[129 * Q]),
+            bf16ToF32(q_128[129 * Q]),
         });
         if (d_64 > 0.02 or d_128 > 0.02) return error.DenseParityFailed;
 
@@ -295,8 +298,11 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("PARITY gu_swiglu (rows=130): 64x64 max_diff={d:.5} | 128x128 max_diff={d:.5} (row0: ref={d:.4} 64={d:.4} 128={d:.4} | row129: ref={d:.4} 128={d:.4})\n", .{
             gu_64,
             gu_128,
-            bf16ToF32(g_ref[0]), bf16ToF32(g_64[0]), bf16ToF32(g_128[0]),
-            bf16ToF32(g_ref[129 * I]), bf16ToF32(g_128[129 * I]),
+            bf16ToF32(g_ref[0]),
+            bf16ToF32(g_64[0]),
+            bf16ToF32(g_128[0]),
+            bf16ToF32(g_ref[129 * I]),
+            bf16ToF32(g_128[129 * I]),
         });
         if (gu_64 > 0.02 or gu_128 > 0.02) return error.GuSwigluParityFailed;
     }
@@ -433,7 +439,7 @@ pub fn main(init: std.process.Init) !void {
             });
         }
 
-        // 4. Long-context 16-row verify + DFlash-2 draft benchmark at 12K ctx + 2-stream 32-row shared-W parity & speed check
+        // 4. Long-context 16-row verify + DFlash-2 draft @ 12K ctx + 2-stream 32-row shared-W check.
         {
             var block16: [16]u32 = undefined;
             for (&block16, 0..) |*b, i| b.* = prompt[i % prompt.len];
