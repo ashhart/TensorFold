@@ -92,7 +92,7 @@ pub fn run(gpu: check.Gpu, w: *const ernie.weights.Weights, k: *const ernie.mode
         m.shufflePages(17);
         try cases(&m, null, &ids);
         try m.tap(w.config.dspark.taps[0..w.config.dspark.taps_n]);
-        var draft = try Draft.init(gpu.gpa, &m);
+        var draft = try Draft.init(gpu.gpa, &m, false);
         defer draft.deinit();
         try cases(&m, &draft, &ids);
     }
