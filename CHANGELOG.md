@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mlx_tf: harden vision work retention, C API LIFO teardown, atomic store conversion, and loader/tokenizer bounds (#10521)
+
 - vulkan_tf: harden DMA staging operand tracking, KV write accounting, and NemoChonk/drafter bounds checks (#10520)
 
 - Qwen4 CUDA: add opt-in `TF_QWEN4_AGG_PREFILL=1` cross-session aggregate prefill scheduling with streamed drafter taps, minimal LM-head windows, and solo byte-parity host tests (#10474).
