@@ -78,6 +78,15 @@ pub fn emitPackBf16x4(b: *Builder, x0: u32, x1: u32, x2: u32, x3: u32) u32 {
     return b.compositeConstruct(b.typeV2U32(), &.{ p0, p1 });
 }
 
+/// Pack eight f32 values into v4u32 containing eight BF16 values.
+pub fn emitPackBf16x8(b: *Builder, v: [8]u32) u32 {
+    const p0 = emitPackBf16x2(b, v[0], v[1]);
+    const p1 = emitPackBf16x2(b, v[2], v[3]);
+    const p2 = emitPackBf16x2(b, v[4], v[5]);
+    const p3 = emitPackBf16x2(b, v[6], v[7]);
+    return b.compositeConstruct(b.typeV4U32(), &.{ p0, p1, p2, p3 });
+}
+
 /// Unpack a u32 of two BF16 values into [2]f32 ids.
 pub fn emitUnpackBf16x2(b: *Builder, word: u32) [2]u32 {
     return .{ b.bf16FromU32Lo(word), b.bf16FromU32Hi(word) };

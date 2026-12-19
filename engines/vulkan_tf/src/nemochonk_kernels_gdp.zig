@@ -36,8 +36,9 @@ pub const GdpParams = extern struct {
     o_norm: u64, // [1536] bf16
     tree_S: u64, // [3, 24, 64, 128] f32 (shared DFS stack!)
     tree_conv: u64, // [3, 24, 3, 704] bf16
-    kept_path: u64, // 4-bit packed accepted DFS indices [p0..p7]
-    tree_ops: u64, // 4-bit packed per step r=0..7: load_slot(0..3) | (save_slot(0..3)<<2)
+    kept_path: u64, // 4-bit packed accepted DFS indices [p0..p15]
+    tree_ops_lo: u64, // 8-bit packed per step r=0..7: load_slot(0..7) | (save_slot(0..7)<<4)
+    tree_ops_hi: u64, // 8-bit packed per step r=8..15: load_slot(0..7) | (save_slot(0..7)<<4)
 };
 
 fn loadU64Param(b: *Builder, params_addr: u32, idx: u32) u32 {
@@ -97,8 +98,9 @@ pub fn buildGdpDec(a: std.mem.Allocator) ![]u32 {
     const tree_s_base = loadU64Param(&b, params, 12);
     const tree_c_base = loadU64Param(&b, params, 13);
     const kept_path = loadU64Param(&b, params, 14);
-    const tree_ops = loadU64Param(&b, params, 15);
-    const has_tree_ops = b.iNotEqual(tree_ops, b.constU64(0));
+    const tree_ops_lo = loadU64Param(&b, params, 15);
+    const tree_ops_hi = loadU64Param(&b, params, 16);
+    const has_tree_ops = b.iNotEqual(b.bitOr(b.typeU64(), tree_ops_lo, tree_ops_hi), b.constU64(0));
 
     const s_head = b.addrOff(s_base, b.mulU64(b.u32ToU64(h), b.constU64(DV * DK * 4)));
     const conv_head = b.addrOff(conv_base, b.mulU64(b.u32ToU64(h), b.constU64(3 * HEAD_CH * 2)));
@@ -235,14 +237,17 @@ pub fn buildGdpDec(a: std.mem.Allocator) ![]u32 {
     const r = b.loadVar(r_v, tu32);
     nc.loopCondDontUnroll(&b, lp_r, b.uLt(r, rows));
 
-    // Optional Tree MTP DFS stack restore BEFORE step r
+    // Optional Tree MTP DFS stack restore BEFORE step r (supports up to 16 nodes & 7 DFS stack slots!)
+    const is_hi_op = b.uGe(r, b.constU32(8));
+    const ops_word = b.select(b.typeU64(), is_hi_op, tree_ops_hi, tree_ops_lo);
+    const op_shift = b.shl32(b.and32(r, b.constU32(7)), b.constU32(3));
     const op_r = b.select(
         tu32,
         has_tree_ops,
-        b.and32(b.uConvert(tu32, b.shrU(b.typeU64(), tree_ops, b.u32ToU64(b.shl32(r, b.constU32(2))))), b.constU32(0xF)),
+        b.and32(b.uConvert(tu32, b.shrU(b.typeU64(), ops_word, b.u32ToU64(op_shift))), b.constU32(0xFF)),
         b.constU32(0),
     );
-    const load_slot = b.and32(op_r, b.constU32(3));
+    const load_slot = b.and32(op_r, b.constU32(0xF));
     const if_tload = b.ifBegin(b.uGt(load_slot, b.constU32(0)));
     const sl_h = b.uadd(b.umul(b.usub(load_slot, b.constU32(1)), h_num), h);
     const ts_h = b.addrOff(tree_s_base, b.mulU64(b.u32ToU64(sl_h), b.constU64(DV * DK * 4)));
@@ -390,7 +395,7 @@ pub fn buildGdpDec(a: std.mem.Allocator) ![]u32 {
     b.ifEnd(if_sg0);
 
     // Optional Tree MTP DFS stack save AFTER step r
-    const save_slot = b.shr32(op_r, b.constU32(2));
+    const save_slot = b.shr32(op_r, b.constU32(4));
     const if_tsave = b.ifBegin(b.uGt(save_slot, b.constU32(0)));
     const sv_h = b.uadd(b.umul(b.usub(save_slot, b.constU32(1)), h_num), h);
     const ts_sh = b.addrOff(tree_s_base, b.mulU64(b.u32ToU64(sv_h), b.constU64(DV * DK * 4)));

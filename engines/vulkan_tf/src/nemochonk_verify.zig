@@ -230,7 +230,7 @@ pub fn runProfile(self: *NemochonkModel) !void {
     const c = &self.w.c;
     const iters: u32 = 5;
     std.debug.print("\n--- Per-Component Decode & Tree Profile (rows=1..12, avg of {d} runs) ---\n", .{iters});
-    for ([_]u32{ 1, 2, 3, 4, 5, 6, 8 }) |rows| {
+    for ([_]u32{ 1, 2, 3, 4, 5, 6, 8, 10, 12, 16 }) |rows| {
         self.st.reset();
         const toks = [_]u32{ 1, 2599, 9056, 1398, 10188, 1460, 13125, 1046, 3339, 1460, 1327, 24996, 11205, 1000, 1001, 1002 };
         try nc_fwd.prefillChunkEx(self, toks[0..rows], true, false);
@@ -279,7 +279,7 @@ pub fn runProfile(self: *NemochonkModel) !void {
         for (0..iters) |_| {
             const cb = self.ctx.beginCommandBuffer();
             var enc = cb.beginCompute();
-            if (rows <= 8) {
+            if (rows <= 16) {
                 nc_layers.encodeLmHeadArgmax(self, &enc, self.sc.h_final.view(0), self.w.head.lm_head, self.sc.tokens.view(0), rows, null);
             } else {
                 nc_layers.encodeDense(self, &enc, self.sc.h_final.view(0), self.w.head.lm_head, self.sc.logits.view(0), true, rows, H, c.vocab, 0.0);
@@ -309,7 +309,7 @@ pub fn runProfile(self: *NemochonkModel) !void {
 
     if (self.w.mtp != null and self.st.mtp_dsa != null) {
         std.debug.print("\n--- MTP Draft Step Profile (exact BF16 ASCII_32K Top-3, avg of {d}) ---\n", .{iters});
-        for ([_]u32{ 1, 2, 3 }) |mr| {
+        for ([_]u32{ 1, 2, 3, 4 }) |mr| {
             const t0m = os.nowNs();
             for (0..iters) |_| {
                 const cb = self.ctx.beginCommandBuffer();
@@ -368,7 +368,14 @@ pub fn runProfile(self: *NemochonkModel) !void {
             const cb = self.ctx.beginCommandBuffer();
             var enc = cb.beginCompute();
             for (self.w.blocks) |*blk| if (blk.mixer == .gdp) {
-                nc_layers.dispatchGdpDec(self, &enc, blk.spec.gdp_idx, &blk.mixer.gdp, pf_rows, true, 0, .{});
+                const pw = nc_layers.makeGdpWyParams(self, blk.spec.gdp_idx, &blk.mixer.gdp, pf_rows);
+                nc_layers.dispatchGdpWyQkv(self, &enc, pw);
+                enc.barrier();
+                nc_layers.dispatchGdpWyBlock(self, &enc, pw);
+                enc.barrier();
+                nc_layers.dispatchGdpWyRecur(self, &enc, pw);
+                enc.barrier();
+                nc_layers.dispatchGdpONorm(self, &enc, &blk.mixer.gdp, pf_rows);
                 enc.barrier();
             };
             try cb.commit();
@@ -419,8 +426,7 @@ pub fn runProfile(self: *NemochonkModel) !void {
             var enc = cb.beginCompute();
             for (self.w.blocks) |*blk| if (blk.ffn == .moe) {
                 const moe = &blk.ffn.moe;
-                nc_layers.encodeDense(self, &enc, self.sc.x_shortcut.view(0), moe.gate, self.sc.rlogits.view(0), true, pf_rows, H, c.experts, 0.0);
-                nc_layers.encodeDense(self, &enc, self.sc.x_shortcut.view(0), moe.down_proj, self.sc.lat_in.view(0), false, pf_rows, H, L, 0.0);
+                nc_layers.dispatchGateDown(self, &enc, moe, pf_rows);
                 if (moe.shared_w1) |sw1| nc_layers.encodeDense(self, &enc, self.sc.x_ffn.view(0), sw1, self.sc.sh_act.view(0), false, pf_rows, H, I, c.clamp_scale);
                 enc.barrier();
                 if (moe.shared_w2) |sw2| nc_layers.encodeDense(self, &enc, self.sc.sh_act.view(0), sw2, self.sc.s_out.view(0), false, pf_rows, I, H, 0.0);
@@ -446,6 +452,8 @@ pub fn runProfile(self: *NemochonkModel) !void {
                 enc.barrier();
                 nc_layers.dispatchXpRoutePlan(self, &enc, pf_rows);
                 enc.indirectBarrier();
+                nc_layers.dispatchXpGatherX(self, &enc, pf_rows);
+                enc.barrier();
                 nc_layers.dispatchXpW1(self, &enc, moe, pf_rows);
                 enc.barrier();
                 nc_layers.dispatchXpW2(self, &enc, moe, pf_rows);
@@ -463,8 +471,8 @@ pub fn runProfile(self: *NemochonkModel) !void {
             const cb = self.ctx.beginCommandBuffer();
             var enc = cb.beginCompute();
             for (self.w.blocks) |*blk| {
-                nc_layers.encodeWideWriteRead(self, &enc, self.sc.m_out.view(0), null, blk.attn_conn, blk.attn_conn.read_logit, blk.attn_norm, self.sc.x_mixer.view(0), null, null, null, pf_rows);
-                if (blk.ffn_conn) |fc| nc_layers.encodeWideWriteRead(self, &enc, self.sc.f_out.view(0), self.sc.s_out.view(0), fc, fc.read_logit, blk.ffn_norm.?, self.sc.x_ffn.view(0), null, null, null, pf_rows);
+                nc_layers.encodeWideWriteRead(self, &enc, self.sc.m_out.view(0), null, blk.attn_conn, blk.attn_conn.rd, blk.attn_norm, self.sc.x_mixer.view(0), null, null, null, pf_rows);
+                if (blk.ffn_conn) |fc| nc_layers.encodeWideWriteRead(self, &enc, self.sc.f_out.view(0), self.sc.s_out.view(0), fc, fc.rd, blk.ffn_norm.?, self.sc.x_ffn.view(0), null, null, null, pf_rows);
             }
             try cb.commit();
             try self.ctx.waitIdle();

@@ -5,7 +5,8 @@ const nc = @import("nemochonk_kernels_common.zig");
 
 const Builder = spv.Builder;
 
-pub const XP_TM: u32 = 32;
+pub const XP_TM: u32 = 64;
+pub const XP_BUCKET_STRIDE: u32 = 1024;
 pub const NOWHERE: u32 = 0xFFFFFFFF;
 
 /// Emit dot of two rows of 32 MXFP4 weights against ONE shared 32-BF16 activation load (2x MLP, 0.5x x-reads!).
@@ -273,7 +274,16 @@ pub fn buildXpCombineNormR1(a: std.mem.Allocator) ![]u32 {
     return try b.finish();
 }
 
-/// GPU Route Planner (1 WG of 512 threads = 16 wave32s, 1 thread per expert 0..511)
+/// GPU 4-Bucket Route Planner (1 WG of 512 threads = 16 wave32s, 1 thread per expert 0..511):
+/// Splits each active expert into TM<=64 tiles and classifies into 4 buckets:
+///   Bucket 0 (rn <= 4):    slots[sidx*3] -> xp_w1/w2_batched
+///   Bucket 1 (5..16):      tiles[0*S + k] -> xp_w1/w2_wmma16x64
+///   Bucket 2 (17..32):     tiles[1*S + k] -> xp_w1/w2_wmma32x128
+///   Bucket 3 (33..64):     tiles[2*S + k] -> xp_w1/w2_wmma64x128
+/// Writes 8 VkDispatchIndirectCommand structs (128 B) into `ind_args`!
+/// Slots: 0=ids(u32[P]), 1=slots(u32[1024*3]), 2=nslots(u32[4]), 3=pairs(u32[P]),
+///        4=where(u32[P]), 5=tiles(v4u32[3*1024]), 6=ind_args(u32[32]),
+///        7=(total_pairs, topk), 8=(experts, I_dim), 9=(L_dim, 0).
 pub fn buildRoutePlan(a: std.mem.Allocator) ![]u32 {
     var b = Builder.init(a, 512, 1, 1);
     defer b.deinit();
@@ -282,8 +292,7 @@ pub fn buildRoutePlan(a: std.mem.Allocator) ![]u32 {
     const cursor = b.declareWorkgroupArray(tu32, 512);
     const start = b.declareWorkgroupArray(tu32, 512);
     const part_n = b.declareWorkgroupArray(tu32, 16);
-    const part_s = b.declareWorkgroupArray(tu32, 16);
-    const part_t = b.declareWorkgroupArray(tu32, 16);
+    const bcnt = b.declareWorkgroupArray(tu32, 4);
 
     const ids_ptr = b.loadSlot(0);
     const slots_ptr = b.loadSlot(1);
@@ -297,13 +306,17 @@ pub fn buildRoutePlan(a: std.mem.Allocator) ![]u32 {
     const experts = b.loadSlotU32Lo(8);
     const i_dim = b.loadSlotU32Hi(8);
     const l_dim = b.loadSlotU32Lo(9);
+    const max_batched = b.loadSlotU32Hi(9);
 
-    const t = b.localIdX(); // 0..511
-    const sg = b.shr32(t, b.constU32(5)); // 0..15
-    const lane = b.and32(t, b.constU32(31)); // 0..31
+    const t = b.localIdX();
+    const sg = b.shr32(t, b.constU32(5));
+    const lane = b.and32(t, b.constU32(31));
 
     b.storeWorkgroup(count, t, b.constU32(0));
     b.storeWorkgroup(cursor, t, b.constU32(0));
+    const if_b0 = b.ifBegin(b.uLt(t, b.constU32(4)));
+    b.storeWorkgroup(bcnt, t, b.constU32(0));
+    b.ifEnd(if_b0);
     b.workgroupBarrier();
 
     // Count pairs per expert
@@ -316,98 +329,86 @@ pub fn buildRoutePlan(a: std.mem.Allocator) ![]u32 {
     _ = b.atomicAddWorkgroup(count, e, b.constU32(1));
     b.ifEnd(if_e);
     b.loopContinue(lp_cnt);
-    b.storeVar(p_v, b.uadd(b.loadVar(p_v, tu32), b.constU32(512)));
+    b.storeVar(p_v, b.uadd(p, b.constU32(512)));
     b.loopEnd(lp_cnt);
     b.workgroupBarrier();
 
     const n = b.select(tu32, b.uLt(t, experts), b.loadWorkgroup(count, t), b.constU32(0));
-    const active = b.select(tu32, b.uGt(n, b.constU32(0)), b.constU32(1), b.constU32(0));
-    const nt_e = b.udiv32(b.uadd(n, b.constU32(XP_TM - 1)), b.constU32(XP_TM));
-
     const before_n = b.subgroupExclusiveIAdd(tu32, n);
-    const before_s = b.subgroupExclusiveIAdd(tu32, active);
-    const before_t = b.subgroupExclusiveIAdd(tu32, nt_e);
-
     const if_l31 = b.ifBegin(b.iEqual(lane, b.constU32(31)));
     b.storeWorkgroup(part_n, sg, b.uadd(before_n, n));
-    b.storeWorkgroup(part_s, sg, b.uadd(before_s, active));
-    b.storeWorkgroup(part_t, sg, b.uadd(before_t, nt_e));
     b.ifEnd(if_l31);
     b.workgroupBarrier();
 
-    const base_n_v = b.declVarInit(tu32, b.constU32(0));
-    const base_s_v = b.declVarInit(tu32, b.constU32(0));
-    const base_t_v = b.declVarInit(tu32, b.constU32(0));
-    const g_v = b.declVarInit(tu32, b.constU32(0));
-    const lp_g = b.loopBegin();
-    const g = b.loadVar(g_v, tu32);
-    b.loopCond(lp_g, b.uLt(g, sg));
-    b.storeVar(base_n_v, b.uadd(b.loadVar(base_n_v, tu32), b.loadWorkgroup(part_n, g)));
-    b.storeVar(base_s_v, b.uadd(b.loadVar(base_s_v, tu32), b.loadWorkgroup(part_s, g)));
-    b.storeVar(base_t_v, b.uadd(b.loadVar(base_t_v, tu32), b.loadWorkgroup(part_t, g)));
-    b.loopContinue(lp_g);
-    b.storeVar(g_v, b.uadd(b.loadVar(g_v, tu32), b.constU32(1)));
-    b.loopEnd(lp_g);
-
-    const s_off = b.uadd(b.loadVar(base_n_v, tu32), before_n);
+    var base_n = b.constU32(0);
+    inline for (0..16) |gi| {
+        base_n = b.uadd(base_n, b.select(tu32, b.uLt(b.constU32(gi), sg), b.loadWorkgroup(part_n, b.constU32(gi)), b.constU32(0)));
+    }
+    const s_off = b.uadd(base_n, before_n);
     const if_exp = b.ifBegin(b.uLt(t, experts));
     b.storeWorkgroup(start, t, s_off);
     const if_act = b.ifBegin(b.uGt(n, b.constU32(0)));
-    const sidx = b.uadd(b.loadVar(base_s_v, tu32), before_s);
+    const off_v = b.declVarInit(tu32, b.constU32(0));
+    const lp_t = b.loopBegin();
+    const roff = b.loadVar(off_v, tu32);
+    b.loopCond(lp_t, b.uLt(roff, n));
+    const rn = b.uMin(tu32, b.constU32(XP_TM), b.usub(n, roff));
+    const first_p = b.uadd(s_off, roff);
+    var if_tiny = b.ifBegin(b.uLe(n, max_batched));
+    const sidx = b.atomicAddWorkgroup(bcnt, b.constU32(0), b.constU32(1));
+    const if_s_ok = b.ifBegin(b.uLt(sidx, b.constU32(XP_BUCKET_STRIDE)));
     const s3 = b.umul(sidx, b.constU32(3));
     b.storeU32(b.addrU32(slots_ptr, s3), t);
-    b.storeU32(b.addrU32(slots_ptr, b.uadd(s3, b.constU32(1))), s_off);
-    b.storeU32(b.addrU32(slots_ptr, b.uadd(s3, b.constU32(2))), n);
-
-    const t0 = b.uadd(b.loadVar(base_t_v, tu32), before_t);
-    const ti_v = b.declVarInit(tu32, b.constU32(0));
-    const lp_t = b.loopBegin();
-    const ti = b.loadVar(ti_v, tu32);
-    b.loopCond(lp_t, b.uLt(ti, nt_e));
-    const r0 = b.umul(ti, b.constU32(XP_TM));
-    const rn = b.uMin(tu32, b.constU32(XP_TM), b.usub(n, r0));
-    const tv4 = b.compositeConstruct(b.typeV4U32(), &.{ t, b.uadd(s_off, r0), rn, b.constU32(0) });
-    b.storeV4U32(b.addrV4(tiles_ptr, b.uadd(t0, ti)), tv4);
+    b.storeU32(b.addrU32(slots_ptr, b.uadd(s3, b.constU32(1))), first_p);
+    b.storeU32(b.addrU32(slots_ptr, b.uadd(s3, b.constU32(2))), rn);
+    b.ifEnd(if_s_ok);
+    b.elseBegin(&if_tiny);
+    const bi = b.select(tu32, b.uLe(rn, b.constU32(16)), b.constU32(1), b.select(tu32, b.uLe(rn, b.constU32(32)), b.constU32(2), b.constU32(3)));
+    const tidx = b.atomicAddWorkgroup(bcnt, bi, b.constU32(1));
+    const if_t_ok = b.ifBegin(b.uLt(tidx, b.constU32(XP_BUCKET_STRIDE)));
+    const tb_off = b.uadd(b.umul(b.usub(bi, b.constU32(1)), b.constU32(XP_BUCKET_STRIDE)), tidx);
+    const tv4 = b.compositeConstruct(b.typeV4U32(), &.{ t, first_p, rn, b.constU32(0) });
+    b.storeV4U32(b.addrV4(tiles_ptr, tb_off), tv4);
+    b.ifEnd(if_t_ok);
+    b.ifEnd(if_tiny);
     b.loopContinue(lp_t);
-    b.storeVar(ti_v, b.uadd(b.loadVar(ti_v, tu32), b.constU32(1)));
+    b.storeVar(off_v, b.uadd(roff, b.constU32(XP_TM)));
     b.loopEnd(lp_t);
     b.ifEnd(if_act);
     b.ifEnd(if_exp);
-
-    // Thread 511 writes totals and VkDispatchIndirectCommand (3 u32s per command, padded to 4 u32s = 16 B stride)
-    const if_last = b.ifBegin(b.iEqual(t, b.constU32(511)));
-    var tot_s = b.loadWorkgroup(part_s, b.constU32(0));
-    var tot_t = b.loadWorkgroup(part_t, b.constU32(0));
-    inline for (1..16) |gi| {
-        tot_s = b.uadd(tot_s, b.loadWorkgroup(part_s, b.constU32(gi)));
-        tot_t = b.uadd(tot_t, b.loadWorkgroup(part_t, b.constU32(gi)));
-    }
-    b.storeU32(b.addrU32(nslots_ptr, b.constU32(0)), tot_s);
-    b.storeU32(b.addrU32(nslots_ptr, b.constU32(1)), tot_t);
-
-    // [0..3]: w1_batched: (ceil(I/32), tot_s, 1)
-    b.storeU32(b.addrU32(ind_ptr, b.constU32(0)), b.shr32(b.uadd(i_dim, b.constU32(31)), b.constU32(5)));
-    b.storeU32(b.addrU32(ind_ptr, b.constU32(1)), tot_s);
-    b.storeU32(b.addrU32(ind_ptr, b.constU32(2)), b.constU32(1));
-    b.storeU32(b.addrU32(ind_ptr, b.constU32(3)), b.constU32(0));
-    // [4..7]: w2_batched: (ceil(L/8), tot_s, 1)
-    b.storeU32(b.addrU32(ind_ptr, b.constU32(4)), b.shr32(b.uadd(l_dim, b.constU32(7)), b.constU32(3)));
-    b.storeU32(b.addrU32(ind_ptr, b.constU32(5)), tot_s);
-    b.storeU32(b.addrU32(ind_ptr, b.constU32(6)), b.constU32(1));
-    b.storeU32(b.addrU32(ind_ptr, b.constU32(7)), b.constU32(0));
-    // [8..11]: w1_wmma: (ceil(I/64), tot_t, 1)
-    b.storeU32(b.addrU32(ind_ptr, b.constU32(8)), b.shr32(b.uadd(i_dim, b.constU32(63)), b.constU32(6)));
-    b.storeU32(b.addrU32(ind_ptr, b.constU32(9)), tot_t);
-    b.storeU32(b.addrU32(ind_ptr, b.constU32(10)), b.constU32(1));
-    b.storeU32(b.addrU32(ind_ptr, b.constU32(11)), b.constU32(0));
-    // [12..15]: w2_wmma: (ceil(L/64), tot_t, 1)
-    b.storeU32(b.addrU32(ind_ptr, b.constU32(12)), b.shr32(b.uadd(l_dim, b.constU32(63)), b.constU32(6)));
-    b.storeU32(b.addrU32(ind_ptr, b.constU32(13)), tot_t);
-    b.storeU32(b.addrU32(ind_ptr, b.constU32(14)), b.constU32(1));
-    b.storeU32(b.addrU32(ind_ptr, b.constU32(15)), b.constU32(0));
-    b.ifEnd(if_last);
-
     b.workgroupBarrier();
+
+    // Thread 0 writes bucket counts & 8 VkDispatchIndirectCommand structs (128 bytes total)
+    const if_t0 = b.ifBegin(b.iEqual(t, b.constU32(0)));
+    const n0 = b.uMin(tu32, b.loadWorkgroup(bcnt, b.constU32(0)), b.constU32(XP_BUCKET_STRIDE));
+    const n1 = b.uMin(tu32, b.loadWorkgroup(bcnt, b.constU32(1)), b.constU32(XP_BUCKET_STRIDE));
+    const n2 = b.uMin(tu32, b.loadWorkgroup(bcnt, b.constU32(2)), b.constU32(XP_BUCKET_STRIDE));
+    const n3 = b.uMin(tu32, b.loadWorkgroup(bcnt, b.constU32(3)), b.constU32(XP_BUCKET_STRIDE));
+    b.storeU32(b.addrU32(nslots_ptr, b.constU32(0)), n0);
+    b.storeU32(b.addrU32(nslots_ptr, b.constU32(1)), n1);
+    b.storeU32(b.addrU32(nslots_ptr, b.constU32(2)), n2);
+    b.storeU32(b.addrU32(nslots_ptr, b.constU32(3)), n3);
+
+    const w1_x32 = b.shr32(b.uadd(i_dim, b.constU32(31)), b.constU32(5));
+    const w2_x8 = b.shr32(b.uadd(l_dim, b.constU32(7)), b.constU32(3));
+    const w1_x64 = b.shr32(b.uadd(i_dim, b.constU32(63)), b.constU32(6));
+    const w2_x64 = b.shr32(b.uadd(l_dim, b.constU32(63)), b.constU32(6));
+    const w1_x128 = b.shr32(b.uadd(i_dim, b.constU32(127)), b.constU32(7));
+    const w2_x128 = b.shr32(b.uadd(l_dim, b.constU32(127)), b.constU32(7));
+
+    const cmds = [8][2]u32{
+        .{ w1_x32, n0 },  .{ w2_x8, n0 },
+        .{ w1_x64, n1 },  .{ w2_x64, n1 },
+        .{ w1_x128, n2 }, .{ w2_x128, n2 },
+        .{ w1_x128, n3 }, .{ w2_x128, n3 },
+    };
+    inline for (0..8) |ci| {
+        b.storeU32(b.addrU32(ind_ptr, b.constU32(ci * 4 + 0)), cmds[ci][0]);
+        b.storeU32(b.addrU32(ind_ptr, b.constU32(ci * 4 + 1)), cmds[ci][1]);
+        b.storeU32(b.addrU32(ind_ptr, b.constU32(ci * 4 + 2)), b.constU32(1));
+        b.storeU32(b.addrU32(ind_ptr, b.constU32(ci * 4 + 3)), b.constU32(0));
+    }
+    b.ifEnd(if_t0);
 
     // Scatter pairs[pos] = row and where[p] = pos
     b.storeVar(p_v, t);
@@ -424,7 +425,7 @@ pub fn buildRoutePlan(a: std.mem.Allocator) ![]u32 {
     b.storeU32(b.addrU32(where_ptr, ps), b.constU32(NOWHERE));
     b.ifEnd(if_ok);
     b.loopContinue(lp_sc);
-    b.storeVar(p_v, b.uadd(b.loadVar(p_v, tu32), b.constU32(512)));
+    b.storeVar(p_v, b.uadd(ps, b.constU32(512)));
     b.loopEnd(lp_sc);
 
     return try b.finish();

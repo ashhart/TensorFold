@@ -1,18 +1,39 @@
-//! NemoChonk software-pipelined 100% exact native BF16 RDNA 3.5 WMMA prefill kernels
+//! NemoChonk software-pipelined 100% exact native BF16 RDNA 3.5 WMMA prefill kernels (M-inner MALL locality):
+//!   - `buildDenseWmma64`          (64x64,   K_STEP=64, 128 threads = 4 wave32s, 10.1 KiB LDS)
+//!   - `buildDenseWmma128`         (128x128, K_STEP=32, 256 threads = 8 wave32s, 24.0 KiB LDS w/ 2-half shared_c)
+//!   - `buildDenseGateDownWmma128` (128x128 fused gate[F32] + down_proj[BF16], reads x_shortcut ONCE!)
 const std = @import("std");
 const spv = @import("spv.zig");
 const nc = @import("nemochonk_kernels_common.zig");
 
 const Builder = spv.Builder;
 
-/// Software-pipelined 64x64 exact BF16 WMMA GEMM (K_STEP=64, 128 threads = 4 wave32s, 10.1 KiB LDS).
-pub fn buildDenseWmma64(a: std.mem.Allocator, comptime out_f32: bool) ![]u32 {
+pub fn bf16V4ToLdsV4(b: *Builder, raw_v4: u32, comptime is_bf16: bool, comptime clamp: bool) u32 {
+    if (is_bf16) return raw_v4;
+    const tu32 = b.typeU32();
+    const tv2f32 = b.typeV2F32();
+    const tv4u32 = b.typeV4U32();
+    var out: [4]u32 = undefined;
+    inline for (0..4) |wi| {
+        const w = b.compositeExtract(tu32, raw_v4, wi);
+        var f0 = b.bf16FromU32Lo(w);
+        var f1 = b.bf16FromU32Hi(w);
+        if (clamp) {
+            f0 = b.fClamp(f0, b.constF32(-65504.0), b.constF32(65504.0));
+            f1 = b.fClamp(f1, b.constF32(-65504.0), b.constF32(65504.0));
+        }
+        out[wi] = b.packF16Pair(b.compositeConstruct(tv2f32, &.{ f0, f1 }));
+    }
+    return b.compositeConstruct(tv4u32, &out);
+}
+
+pub fn buildDenseWmma64(a: std.mem.Allocator, comptime is_bf16: bool, comptime out_f32: bool) ![]u32 {
     var b = Builder.init(a, 32, 4, 1);
     defer b.deinit();
     const tu32 = b.typeU32();
     const tf32 = b.typeF32();
     const tv4u32 = b.typeV4U32();
-    const elem_ty = b.typeBf16();
+    const elem_ty = if (is_bf16) b.typeBf16() else b.typeF16();
 
     const sa_v4: u32 = 9;
     const sb_v4: u32 = 9;
@@ -97,8 +118,8 @@ pub fn buildDenseWmma64(a: std.mem.Allocator, comptime out_f32: bool) ![]u32 {
         b.ifEnd(if_b);
     }
     inline for (0..4) |p| {
-        b.storeWorkgroup(shared_a, lds_a[p], b.loadVar(reg_a[p], tv4u32));
-        b.storeWorkgroup(shared_b, lds_b[p], b.loadVar(reg_b[p], tv4u32));
+        b.storeWorkgroup(shared_a, lds_a[p], bf16V4ToLdsV4(&b, b.loadVar(reg_a[p], tv4u32), is_bf16, true));
+        b.storeWorkgroup(shared_b, lds_b[p], bf16V4ToLdsV4(&b, b.loadVar(reg_b[p], tv4u32), is_bf16, false));
     }
     b.workgroupBarrier();
 
@@ -140,8 +161,8 @@ pub fn buildDenseWmma64(a: std.mem.Allocator, comptime out_f32: bool) ![]u32 {
     const if_st = b.ifBegin(has_next);
     b.workgroupBarrier();
     inline for (0..4) |p| {
-        b.storeWorkgroup(shared_a, lds_a[p], b.loadVar(reg_a[p], tv4u32));
-        b.storeWorkgroup(shared_b, lds_b[p], b.loadVar(reg_b[p], tv4u32));
+        b.storeWorkgroup(shared_a, lds_a[p], bf16V4ToLdsV4(&b, b.loadVar(reg_a[p], tv4u32), is_bf16, true));
+        b.storeWorkgroup(shared_b, lds_b[p], bf16V4ToLdsV4(&b, b.loadVar(reg_b[p], tv4u32), is_bf16, false));
     }
     b.workgroupBarrier();
     b.ifEnd(if_st);
@@ -150,7 +171,7 @@ pub fn buildDenseWmma64(a: std.mem.Allocator, comptime out_f32: bool) ![]u32 {
     b.storeVar(kt_v, kt_next);
     b.loopEnd(lp);
 
-    const do_act = b.fGt(clamp_scale, b.constF32(0.0));
+    const do_act = if (out_f32) 0 else b.fGt(clamp_scale, b.constF32(0.0));
     const c_lds_base = b.shl32(ly, b.constU32(8));
     const c_lds_ptr = b.workgroupElemPtr(shared_c, c_lds_base);
     const s_v = b.declVar(tu32);
@@ -170,10 +191,10 @@ pub fn buildDenseWmma64(a: std.mem.Allocator, comptime out_f32: bool) ![]u32 {
             const gn = b.uadd(base_n, b.and32(elem, b.constU32(15)));
             const in_c = b.ifBegin(b.logicalAnd(b.uLt(gm, m_dim), b.uLt(gn, n_dim)));
             const cv = b.loadWorkgroup(shared_c, b.uadd(c_lds_base, elem));
-            const ov = if (out_f32) cv else nc.emitOptClampedRelu2(&b, cv, clamp_scale, do_act);
             if (out_f32) {
-                b.storeF32(b.addr2D(y_base, gm, y_stride, gn, 2), ov);
+                b.storeF32(b.addr2D(y_base, gm, y_stride, gn, 2), cv);
             } else {
+                const ov = nc.emitOptClampedRelu2(&b, cv, clamp_scale, do_act);
                 b.storeF32AsBf16(b.addr2D(y_base, gm, y_stride, gn, 1), ov);
             }
             b.ifEnd(in_c);
@@ -186,20 +207,19 @@ pub fn buildDenseWmma64(a: std.mem.Allocator, comptime out_f32: bool) ![]u32 {
     return try b.finish();
 }
 
-/// Software-pipelined 128x128 exact BF16 WMMA GEMM (K_STEP=32, 256 threads = 8 wave32s, 28 KiB LDS).
-pub fn buildDenseWmma128(a: std.mem.Allocator, comptime out_f32: bool) ![]u32 {
+fn buildDenseWmma128Ex(a: std.mem.Allocator, comptime is_bf16: bool, comptime out_f32: bool, comptime fused_gate_down: bool) ![]u32 {
     var b = Builder.init(a, 32, 8, 1);
     defer b.deinit();
     const tu32 = b.typeU32();
     const tf32 = b.typeF32();
     const tv4u32 = b.typeV4U32();
-    const elem_ty = b.typeBf16();
+    const elem_ty = if (is_bf16) b.typeBf16() else b.typeF16();
 
     const sa_v4: u32 = 5;
     const sb_v4: u32 = 5;
     const shared_a = b.declareWorkgroupArray(tv4u32, 128 * sa_v4);
     const shared_b = b.declareWorkgroupArray(tv4u32, 128 * sb_v4);
-    const shared_c = b.declareWorkgroupArray(tf32, 8 * 16 * 16);
+    const shared_c = b.declareWorkgroupArray(tf32, 4 * 16 * 16);
 
     const mat_a_ty = b.typeCoopMat(elem_ty, spv.Scope.subgroup, 16, 16, spv.CoopMatUse.matrix_a);
     const mat_b_ty = b.typeCoopMat(elem_ty, spv.Scope.subgroup, 16, 16, spv.CoopMatUse.matrix_b);
@@ -212,8 +232,10 @@ pub fn buildDenseWmma128(a: std.mem.Allocator, comptime out_f32: bool) ![]u32 {
     const n_dim = b.loadSlotU32Hi(3);
     const x_stride = b.loadSlotU32Lo(4);
     const y_stride = b.loadSlotU32Hi(4);
-    const clamp_scale = b.loadSlotF32Lo(5);
+    const clamp_scale = if (fused_gate_down) b.constF32(0.0) else b.loadSlotF32Lo(5);
+    const n_down = if (fused_gate_down) b.loadSlotU32Lo(5) else b.constU32(0);
     const m_dim = b.loadSlotU32Hi(5);
+    const y_down = if (fused_gate_down) b.loadSlot(6) else b.constU64(0);
 
     const lx = b.localIdX();
     const ly = b.localIdY();
@@ -279,8 +301,8 @@ pub fn buildDenseWmma128(a: std.mem.Allocator, comptime out_f32: bool) ![]u32 {
         b.ifEnd(if_b);
     }
     inline for (0..2) |p| {
-        b.storeWorkgroup(shared_a, lds_a[p], b.loadVar(reg_a[p], tv4u32));
-        b.storeWorkgroup(shared_b, lds_b[p], b.loadVar(reg_b[p], tv4u32));
+        b.storeWorkgroup(shared_a, lds_a[p], bf16V4ToLdsV4(&b, b.loadVar(reg_a[p], tv4u32), is_bf16, true));
+        b.storeWorkgroup(shared_b, lds_b[p], bf16V4ToLdsV4(&b, b.loadVar(reg_b[p], tv4u32), is_bf16, false));
     }
     b.workgroupBarrier();
 
@@ -321,8 +343,8 @@ pub fn buildDenseWmma128(a: std.mem.Allocator, comptime out_f32: bool) ![]u32 {
     const if_st = b.ifBegin(has_next);
     b.workgroupBarrier();
     inline for (0..2) |p| {
-        b.storeWorkgroup(shared_a, lds_a[p], b.loadVar(reg_a[p], tv4u32));
-        b.storeWorkgroup(shared_b, lds_b[p], b.loadVar(reg_b[p], tv4u32));
+        b.storeWorkgroup(shared_a, lds_a[p], bf16V4ToLdsV4(&b, b.loadVar(reg_a[p], tv4u32), is_bf16, true));
+        b.storeWorkgroup(shared_b, lds_b[p], bf16V4ToLdsV4(&b, b.loadVar(reg_b[p], tv4u32), is_bf16, false));
     }
     b.workgroupBarrier();
     b.ifEnd(if_st);
@@ -331,38 +353,57 @@ pub fn buildDenseWmma128(a: std.mem.Allocator, comptime out_f32: bool) ![]u32 {
     b.storeVar(kt_v, kt_next);
     b.loopEnd(lp);
 
-    const do_act = b.fGt(clamp_scale, b.constF32(0.0));
-    const c_lds_base = b.shl32(ly, b.constU32(8));
+    const do_act = if (fused_gate_down or out_f32) 0 else b.fGt(clamp_scale, b.constF32(0.0));
+    const c_lds_base = b.shl32(b.and32(ly, b.constU32(3)), b.constU32(8));
     const c_lds_ptr = b.workgroupElemPtr(shared_c, c_lds_base);
     const s_v = b.declVar(tu32);
 
-    inline for (0..2) |mi| {
-        inline for (0..4) |ni| {
-            b.coopMatStore(c_lds_ptr, b.loadVar(acc_v[mi][ni], mat_c_ty), b.constU32(16), spv.CoopMatLayout.row_major);
-            b.subgroupBarrier();
-            const base_m = b.uadd(b.uadd(wg_m0, wm_off), b.constU32(mi * 16));
-            const base_n = b.uadd(b.uadd(wg_n0, wn_off), b.constU32(ni * 16));
-            b.storeVar(s_v, b.constU32(0));
-            const lp_ep = b.loopBegin();
-            const s = b.loadVar(s_v, tu32);
-            b.loopCond(lp_ep, b.uLt(s, b.constU32(8)));
-            const elem = b.uadd(b.shl32(s, b.constU32(5)), lx);
-            const gm = b.uadd(base_m, b.shr32(elem, b.constU32(4)));
-            const gn = b.uadd(base_n, b.and32(elem, b.constU32(15)));
-            const in_c = b.ifBegin(b.logicalAnd(b.uLt(gm, m_dim), b.uLt(gn, n_dim)));
-            const cv = b.loadWorkgroup(shared_c, b.uadd(c_lds_base, elem));
-            const ov = if (out_f32) cv else nc.emitOptClampedRelu2(&b, cv, clamp_scale, do_act);
-            if (out_f32) {
-                b.storeF32(b.addr2D(y_base, gm, y_stride, gn, 2), ov);
-            } else {
-                b.storeF32AsBf16(b.addr2D(y_base, gm, y_stride, gn, 1), ov);
+    inline for (0..2) |half| {
+        const if_h = b.ifBegin(if (half == 0) b.uLt(ly, b.constU32(4)) else b.uGe(ly, b.constU32(4)));
+        inline for (0..2) |mi| {
+            inline for (0..4) |ni| {
+                b.coopMatStore(c_lds_ptr, b.loadVar(acc_v[mi][ni], mat_c_ty), b.constU32(16), spv.CoopMatLayout.row_major);
+                b.subgroupBarrier();
+                const base_m = b.uadd(b.uadd(wg_m0, wm_off), b.constU32(mi * 16));
+                const base_n = b.uadd(b.uadd(wg_n0, wn_off), b.constU32(ni * 16));
+                b.storeVar(s_v, b.constU32(0));
+                const lp_ep = b.loopBegin();
+                const s = b.loadVar(s_v, tu32);
+                b.loopCond(lp_ep, b.uLt(s, b.constU32(8)));
+                const elem = b.uadd(b.shl32(s, b.constU32(5)), lx);
+                const gm = b.uadd(base_m, b.shr32(elem, b.constU32(4)));
+                const gn = b.uadd(base_n, b.and32(elem, b.constU32(15)));
+                const in_c = b.ifBegin(b.logicalAnd(b.uLt(gm, m_dim), b.uLt(gn, n_dim)));
+                const cv = b.loadWorkgroup(shared_c, b.uadd(c_lds_base, elem));
+                if (fused_gate_down) {
+                    var if_g = b.ifBegin(b.uLt(gn, y_stride));
+                    b.storeF32(b.addr2D(y_base, gm, y_stride, gn, 2), cv);
+                    b.elseBegin(&if_g);
+                    b.storeF32AsBf16(b.addr2D(y_down, gm, n_down, b.usub(gn, y_stride), 1), cv);
+                    b.ifEnd(if_g);
+                } else if (out_f32) {
+                    b.storeF32(b.addr2D(y_base, gm, y_stride, gn, 2), cv);
+                } else {
+                    const ov = nc.emitOptClampedRelu2(&b, cv, clamp_scale, do_act);
+                    b.storeF32AsBf16(b.addr2D(y_base, gm, y_stride, gn, 1), ov);
+                }
+                b.ifEnd(in_c);
+                b.loopContinue(lp_ep);
+                b.storeVar(s_v, b.uadd(s, b.constU32(1)));
+                b.loopEnd(lp_ep);
+                if (mi * 4 + ni < 7) b.subgroupBarrier();
             }
-            b.ifEnd(in_c);
-            b.loopContinue(lp_ep);
-            b.storeVar(s_v, b.uadd(s, b.constU32(1)));
-            b.loopEnd(lp_ep);
-            if (mi * 4 + ni < 7) b.subgroupBarrier();
         }
+        b.ifEnd(if_h);
+        if (half == 0) b.workgroupBarrier();
     }
     return try b.finish();
+}
+
+pub fn buildDenseWmma128(a: std.mem.Allocator, comptime is_bf16: bool, comptime out_f32: bool) ![]u32 {
+    return buildDenseWmma128Ex(a, is_bf16, out_f32, false);
+}
+
+pub fn buildDenseGateDownWmma128(a: std.mem.Allocator, comptime is_bf16: bool) ![]u32 {
+    return buildDenseWmma128Ex(a, is_bf16, false, true);
 }
