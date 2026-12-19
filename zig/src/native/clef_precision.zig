@@ -196,12 +196,14 @@ pub const Precision = struct {
     }
     /// Two or four ranks (`clef_ranks.zig`): each forward runs this rank's share and gathers rows through `gather`.
     pub fn split(self: *Precision, rank: u32, world: u32, gather: *const anyopaque, ctx: *anyopaque) !void {
+        if (!linux) return error.ClefBf16RequiresSparkBuild;
         const f = self.lib.lookup(Split, "clef_split") orelse return error.IncompatibleClefPrecision;
         if (f(self.ctx, @intCast(rank), @intCast(world), gather, ctx) != 0) return error.PrecisionSplitFailed;
         self.world = world;
     }
     /// The library's CUDA runtime, driver, cuBLAS and cublasLt versions and its GPU, for the ranks' handshake.
     pub fn environment(self: *Precision) !Environment {
+        if (!linux) return error.ClefBf16RequiresSparkBuild;
         const f = self.lib.lookup(Env, "clef_environment") orelse return error.IncompatibleClefPrecision;
         var e: Environment = .{};
         if (f(self.ctx, &e) != 0) return error.PrecisionEnvironmentFailed;
