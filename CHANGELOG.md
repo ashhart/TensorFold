@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(metal4): enable lossless LBF11 BF16 cache, split-block TFQ6 decode, wide TFQ prefill windows, and Metal 4 NAX GDN WY (#10688)
+
 - nemochonk(metal): add 8.5K NAX prefill, split-K LBF11 decode, and native 5-layer Tree-DFlash2 drafter with KV-ring cache resume (#10645)
 
 - metal: measure command-buffer wait timeout with CLOCK_UPTIME_RAW so Mac sleep does not trigger false timeouts (Carries #10627, Closes #10626) (#10686)
