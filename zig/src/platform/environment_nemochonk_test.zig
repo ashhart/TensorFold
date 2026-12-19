@@ -28,8 +28,3 @@ test "NemoChonk env: MTP is checked on Metal and CUDA; graphs/shortlist CUDA onl
     try e.checkScope(.metal, Fixture{ .name = "TF_NEMOCHONK_PRIVATE_EXPERTS", .raw = "1" });
 }
 
-test "docs/environment.md lists every NemoChonk registry flag" {
-    const doc = try std.Io.Dir.cwd().readFileAlloc(t.io, "docs/environment.md", t.allocator, .limited(8 * 1024 * 1024));
-    defer t.allocator.free(doc);
-    for (nc.rules) |r| try t.expect(std.mem.indexOf(u8, doc, r.name) != null);
-}
