@@ -7,6 +7,9 @@ const t = std.testing;
 
 test {
     _ = @import("day0_admit_test.zig");
+    _ = @import("day0_model.zig");
+    _ = @import("day0_model_helpers.zig");
+    _ = @import("block_graph.zig");
     _ = @import("exact.zig");
     _ = @import("genome.zig");
     _ = @import("open_kernels.zig");
