@@ -325,3 +325,25 @@ test "Flash Next strict env: head screen refuses blank and whitespace before dev
         for (why) |byte| try t.expect(byte >= 0x20 and byte <= 0x7e);
     }
 }
+
+test "Flash Next strict env: HIP prefill opt-in switches refuse blank and malformed startup text" {
+    const hip_cases = [_]struct { name: [:0]const u8, good: []const []const u8, bad: []const []const u8 }{
+        .{ .name = "TF_HIP_PREFILL_WMMA", .good = &.{ "0", "1" }, .bad = &.{ "", " ", "yes", "on", "2", " 1" } },
+        .{ .name = "TF_HIP_QSA_FP8", .good = &.{ "0", "1" }, .bad = &.{ "", " ", "yes", "on", "2", "1 " } },
+        .{ .name = "TF_HIP_EXL3_INT8", .good = &.{ "0", "off", "moe", "on" }, .bad = &.{ "", " ", "1", "dense", "ON" } },
+        .{ .name = "TF_HIP_EXL3_FP8", .good = &.{ "0", "off", "dense", "on" }, .bad = &.{ "", " ", "1", "moe", "ON" } },
+    };
+    for (hip_cases) |c| {
+        try t.expectEqual(@as(?u64, null), try e.parse(c.name, null));
+        try e.checkScope(.hip, Fixture{ .name = c.name });
+        for (c.good) |raw| try t.expect((try e.refusal(t.allocator, Fixture{ .name = c.name, .raw = raw }, .{ .hip = true })) == null);
+        for (c.bad) |raw| {
+            const fx: Fixture = .{ .name = c.name, .raw = raw };
+            try t.expectError(error.InvalidEnvironment, e.checkScope(.hip, fx));
+            const why = (try e.refusal(t.allocator, fx, .{ .hip = true })).?;
+            defer t.allocator.free(why);
+            try t.expect(std.mem.startsWith(u8, why, c.name));
+            try t.expect(std.mem.endsWith(u8, why, e.rule(c.name).forms));
+        }
+    }
+}

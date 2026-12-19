@@ -57,6 +57,14 @@ pub const draft = @import("launches/draft.zig");
 pub const exl3 = @import("launches/exl3.zig");
 pub const dsv41 = @import("launches/dsv41.zig");
 pub const tfq6 = @import("launches/tfq6.zig");
+pub const gdn_wy = @import("launches/gdn_wy.zig");
+pub const flashnext_qsa = @import("launches/flashnext_qsa.zig");
+pub const exl3_prefill = @import("launches/exl3_prefill.zig");
+pub const exl3_dense_fused = @import("launches/exl3_dense_fused.zig");
+pub const exl3_w4a8 = @import("launches/exl3_w4a8.zig");
+pub const exl3_w4a8_rot = @import("launches/exl3_w4a8_rot.zig");
+pub const exl3_w4a8_ptw1 = @import("launches/exl3_w4a8_ptw1.zig");
+pub const exl3_fp8 = @import("launches/exl3_fp8.zig");
 
 pub const ConvArgs = conv.ConvArgs;
 pub const PlanArgs = plan.PlanArgs;
@@ -143,6 +151,18 @@ pub const Launcher = struct {
     dsv41: dsv41.Fns,
     /// TFQ v6 wave32 A8 Hadamard MoE kernels (quant/tfq6_moe.hip).
     tfq6: tfq6.Fns,
+    gdn_wy: gdn_wy.Fns,
+    fnx_qsa: flashnext_qsa.Fns,
+    exl3_prefill: exl3_prefill.Fns,
+    exl3_fused: exl3_dense_fused.Fns,
+    exl3_w4a8: exl3_w4a8.Fns,
+    exl3_w4a8_ptw1: exl3_w4a8_ptw1.Fns,
+    exl3_fp8: exl3_fp8.Fns,
+    prefill_wmma: bool,
+    qsa_fp8: bool,
+    exl3_int8: exl3_w4a8.Mode,
+    exl3_fp8_mode: exl3_fp8.Mode,
+    exl3_prefill_on: bool,
 
     const PlanFns = struct {
         kv_write: Function,
@@ -233,7 +253,7 @@ pub const Launcher = struct {
     pub const edge_pass = if (caps.Caps.of(kernels.arch)) |c| !c.dot2_signed_zero else true;
 
     /// Which kernels a run takes where two give the same bits, plus opt-in non-exact paths (default off).
-    pub const Choices = struct { fuse: bool = true, wide: bool = true, idx_wmma: bool = false, products: affine.Choices = .{} };
+    pub const Choices = struct { fuse: bool = true, wide: bool = true, idx_wmma: bool = false, prefill_wmma: bool = false, qsa_fp8: bool = false, exl3_int8: exl3_w4a8.Mode = .off, exl3_fp8: exl3_fp8.Mode = .off, products: affine.Choices = .{} };
 
     /// Loads the code objects on the current device and resolves every kernel the launchers use.
     pub fn load(r: *const runtime.Runtime, choices: Choices, images: [kernels.group_count][]align(8) const u8) Error!Launcher {
@@ -415,10 +435,26 @@ pub const Launcher = struct {
         l.fnx_tree.has_wmma = @import("launches/flashnext_wmma.zig").enabled(choices.idx_wmma, chip.matrix, choices.products.matrix);
         l.fnx_dec = try flashnext_decode.Fns.load(fnx_mod);
         try l.fnx_dec.initFlags(r);
+        errdefer l.fnx_dec.deinitFlags(r);
+        const wmma12 = chip.matrix == .wmma12 and choices.products.matrix != .off;
+        l.prefill_wmma = choices.prefill_wmma and choices.fuse and wmma12;
+        l.qsa_fp8 = choices.qsa_fp8 and l.prefill_wmma;
+        l.exl3_int8 = if (wmma12) choices.exl3_int8 else .off;
+        l.exl3_fp8_mode = if (wmma12) choices.exl3_fp8 else .off;
+        l.exl3_prefill_on = wmma12;
+        l.fnx_qsa = try flashnext_qsa.Fns.load(fnx_mod);
+        l.gdn_wy = try gdn_wy.Fns.load(r, l.mods[@backingInt(kernels.Group.gdn_wy)], wmma12);
+        errdefer l.gdn_wy.unload();
+        l.exl3_prefill = try exl3_prefill.Fns.load(l.mods[@backingInt(kernels.Group.exl3_moe)], l.mods[@backingInt(kernels.Group.exl3_dense)]);
+        l.exl3_fused = try exl3_dense_fused.Fns.load(l.mods[@backingInt(kernels.Group.exl3_dense_fused)]);
+        l.exl3_w4a8 = try exl3_w4a8.Fns.load(l.mods[@backingInt(kernels.Group.exl3_w4a8)]);
+        l.exl3_w4a8_ptw1 = try exl3_w4a8_ptw1.Fns.load(l.mods[@backingInt(kernels.Group.exl3_w4a8_ptw1)]);
+        l.exl3_fp8 = try exl3_fp8.Fns.load(l.mods[@backingInt(kernels.Group.exl3_dense_fp8)]);
         return l;
     }
 
     pub fn unload(l: *Launcher) void {
+        l.gdn_wy.unload();
         l.fnx_dec.deinitFlags(l.r);
         for (&l.mods) |*m| m.unload();
     }

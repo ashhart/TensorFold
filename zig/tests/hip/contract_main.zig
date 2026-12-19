@@ -25,6 +25,7 @@ const tap_k = @import("contract_tap.zig");
 const draft_k = @import("contract_draft.zig");
 const exl3_k = @import("contract_exl3.zig");
 const exl3_routed_k = @import("contract_exl3_routed.zig");
+const flashnext_prefill_k = @import("contract_flashnext_prefill.zig");
 const topk512_k = @import("contract_dsv41_topk512.zig");
 const dsv41_route_k = @import("contract_dsv41_route.zig");
 const argmax_k = @import("contract_argmax.zig");
@@ -155,7 +156,7 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     }
     var s = try hip.Stream.init(&r);
     defer s.deinit();
-    var l = try hip.Launcher.load(&r, .{ .idx_wmma = true, .products = .{ .gfx12 = true } }, hip.kernels.images);
+    var l = try hip.Launcher.load(&r, .{ .idx_wmma = true, .prefill_wmma = true, .qsa_fp8 = true, .exl3_int8 = .on, .exl3_fp8 = .on, .products = .{ .gfx12 = true } }, hip.kernels.images);
     defer l.unload();
     var ctl = try hip.Module.load(&r, &controls.bytes);
     defer ctl.unload();
@@ -297,6 +298,10 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     for (&exl3_routed, exl3_routed_k.registrations) |*m, reg| m.* = .init(a, &r, s, &l, reg);
     defer for (&exl3_routed) |*m| m.deinit();
     for (&exl3_routed) |*m| try kernels.append(a, m.kernel());
+    var fnx_prefill: [flashnext_prefill_k.registrations.len]flashnext_prefill_k.Case = undefined;
+    for (&fnx_prefill, flashnext_prefill_k.registrations) |*m, reg| m.* = .init(a, &r, s, &l, reg);
+    defer for (&fnx_prefill) |*m| m.deinit();
+    for (&fnx_prefill) |*m| try kernels.append(a, m.kernel());
     var topk512s: [topk512_k.registrations.len]topk512_k.TopK = undefined;
     for (&topk512s, topk512_k.registrations) |*m, reg| m.* = .init(a, &r, s, &l, reg.fault);
     defer for (&topk512s) |*m| m.deinit();
@@ -387,6 +392,12 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
         }
         for (&affine12) |*x| try kernels.append(a, x.kernel());
     } else std.debug.print("N/A  hip affine_wmma12_gemm: not served off gfx12\n", .{});
+    var fnx_prefill_g12: [flashnext_prefill_k.gfx12_registrations.len]flashnext_prefill_k.Case = undefined;
+    for (&fnx_prefill_g12, flashnext_prefill_k.gfx12_registrations) |*m, reg| m.* = .init(a, &r, s, &l, reg);
+    defer for (&fnx_prefill_g12) |*m| m.deinit();
+    if (wmma12) {
+        for (&fnx_prefill_g12) |*m| try kernels.append(a, m.kernel());
+    } else std.debug.print("N/A  hip flashnext prefill gfx12: not served off gfx12\n", .{});
     var embeds: [4]embed_k.Embed = undefined;
     var nembeds: usize = 0;
     defer for (embeds[0..nembeds]) |*x| x.deinit();

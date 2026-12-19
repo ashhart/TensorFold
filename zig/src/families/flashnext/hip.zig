@@ -66,4 +66,7 @@ test {
     _ = @import("hip/gdn_batch.zig");
     _ = @import("hip/qsa_batch.zig");
     _ = @import("hip/ple_layer.zig");
+    _ = @import("hip/gdn_wy.zig");
+    _ = @import("hip/qsa_prefill.zig");
+    _ = @import("hip/ple_pipe.zig");
 }
