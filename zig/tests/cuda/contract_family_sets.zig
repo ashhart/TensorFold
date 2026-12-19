@@ -30,6 +30,7 @@ pub const Sets = struct {
     ernie5_5_hca_lists: *@import("contract_ernie5_5_hca_lists.zig").Set,
     ernie5_5_draw: *@import("contract_ernie5_5_draw.zig").Set,
     gigachat4_norm: *@import("contract_gigachat4_norm.zig").Set,
+    nemotron_decision: *@import("contract_nemotron_decision.zig").Set,
     ernie5_5_moe_own: *@import("contract_ernie5_5_moe_own.zig").Set,
     pocket: *@import("contract_pocket.zig").Set,
     minimax: *@import("contract_minimax.zig").Set,
@@ -123,6 +124,8 @@ pub const Sets = struct {
         errdefer ernie5_5_draw.deinit();
         const gigachat4_norm = try @import("contract_gigachat4_norm.zig").Set.init(gpu, s, a, list);
         errdefer gigachat4_norm.deinit();
+        const nemotron_decision = try @import("contract_nemotron_decision.zig").Set.init(gpu, s, a, list);
+        errdefer nemotron_decision.deinit();
         const ernie5_5_moe_own = try @import("contract_ernie5_5_moe_own.zig").Set.init(gpu, s, a, list);
         errdefer ernie5_5_moe_own.deinit();
         const pocket = try @import("contract_pocket.zig").Set.init(gpu, s, a, list);
@@ -278,6 +281,7 @@ pub const Sets = struct {
             .ernie5_5_hca_lists = ernie5_5_hca_lists,
             .ernie5_5_draw = ernie5_5_draw,
             .gigachat4_norm = gigachat4_norm,
+            .nemotron_decision = nemotron_decision,
             .ernie5_5_moe_own = ernie5_5_moe_own,
             .pocket = pocket,
             .minimax = minimax,
@@ -402,6 +406,7 @@ pub const Sets = struct {
         sets.ernie5_5_hca.deinit();
         sets.ernie5_5_mhc.deinit();
         sets.nvfp4_round.deinit();
+        sets.nemotron_decision.deinit();
         sets.gigachat4_norm.deinit();
         sets.bf16_experts.deinit();
         sets.flashnext_scale_idx.deinit();
