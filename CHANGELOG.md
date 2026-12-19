@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: preserve CRLF bytes in the Prompt16 baseline hardening fixture (#10625, thanks @garvrao80)
+
 - mlx_tf: add Mistral 5 Flash-422B/24B/95B hybrid config, Tekken v15 bounds, [TOOL_CALLS] object-args serialization, and min_p=0.005 defaults (#10631)
 
 - mlx_tf: add fail-closed Muse-Glimmer-1.5 config parser, safetensors manifest validator, and 4-layer exact host reference (#10629)
