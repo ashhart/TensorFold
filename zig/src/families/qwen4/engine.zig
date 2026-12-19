@@ -6,7 +6,6 @@ const graph = @import("graph.zig");
 const loop_cfg = @import("loop4hc_config.zig");
 const loop_w = @import("loop4hc_weights.zig");
 const metal_loop = @import("metal_loop4hc.zig");
-const cascade_cfg = @import("hc_cascade_config.zig");
 const cascade_fwd = @import("hc_cascade_forward.zig");
 const state_layout_mod = @import("state_layout.zig");
 pub fn Engine(comptime G: type) type {
@@ -14,14 +13,13 @@ pub fn Engine(comptime G: type) type {
     const Placed = @import("device_weights.zig").Placed(B);
     const Model = @import("model.zig").Model(B);
     const Scratch = @import("arena.zig").Arena(B);
-    const State_ = @import("state.zig").State(B);
-    const Batch = @import("batch_state.zig").Batch(State_);
     const LoopWeights = loop_w.DeviceWeights(B);
     return struct {
         const Self = @This();
         pub const Storage = B;
         pub const Gpu = G;
-        pub const State = State_;
+        pub const State = @import("state.zig").State(B);
+        const Batch = @import("batch_state.zig").Batch(State);
         pub const Segment = Batch.Segment;
         pub const Tensor = Scratch.Tensor;
         pub const LoopRuntime = struct {
@@ -29,7 +27,7 @@ pub fn Engine(comptime G: type) type {
             schedule: loop_cfg.Schedule,
             weights: LoopWeights,
         };
-        pub const Slot = struct { state: State, last: B.Buffer, leased: bool = false, has_logits: bool = false, rows: ?B.Buffer = null, rows_end: usize = 0, phase: cascade_cfg.PhaseTracker = .{} };
+        pub const Slot = struct { state: State, last: B.Buffer, leased: bool = false, has_logits: bool = false, rows: ?B.Buffer = null, rows_end: usize = 0, phase: @import("hc_cascade_config.zig").PhaseTracker = .{} };
         const Stage = enum { empty, text, config, reader, weights, model, gpu, scratch, slots };
         a: std.mem.Allocator,
         backend: *B,
