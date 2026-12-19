@@ -29,9 +29,7 @@ test "NemoChonk env: MTP is checked on Metal and CUDA; graphs/shortlist CUDA onl
 }
 
 test "docs/environment.md lists every NemoChonk registry flag" {
-    var file = try std.fs.cwd().openFile("docs/environment.md", .{});
-    defer file.close();
-    const doc = try file.readToEndAlloc(t.allocator, 8 * 1024 * 1024);
+    const doc = try std.Io.Dir.cwd().readFileAlloc(t.io, "docs/environment.md", t.allocator, .limited(8 * 1024 * 1024));
     defer t.allocator.free(doc);
     for (nc.rules) |r| try t.expect(std.mem.indexOf(u8, doc, r.name) != null);
 }
