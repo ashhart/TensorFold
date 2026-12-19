@@ -162,6 +162,7 @@ fn cudaProduct(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         }
     }
     const rt = @import("cuda_runtime.zig").runtimeWithTargets(b, target, optimize, &images, std.fmt.parseInt(u32, sm, 10) catch unreachable, "");
+    @import("muse_glimmer_cuda.zig").configure(b, nvcc, version, prebuilt, sm, compiler_check, null);
     if (dspark16 != null) {
         const flags = b.addOptions();
         flags.addOption(bool, "dspark16", true);

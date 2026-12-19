@@ -6,6 +6,8 @@ const Dtype = cfg_mod.Dtype;
 
 pub const kv_align: u64 = 256;
 pub const default_safety_reserve: u64 = 1 << 30;
+pub const default_workspace_bytes: usize = 32 << 20;
+pub const max_logit_rows: usize = 64;
 
 pub const TensorEntry = struct {
     name: []const u8,
@@ -116,7 +118,21 @@ pub fn textWeightBytes(cfg: *const Config) !u64 {
 
 /// Pure BF16/FP16 per-stream KV cache layout with 64-bit aligned offsets across sliding and full layers.
 pub fn kvPlan(cfg: *const Config, context: usize) !KvPlan {
+    return kvPlanForChunk(cfg, context, 1);
+}
+
+/// Chunk-safe KV slots for `layer`: sliding layers add `chunk_rows` to avoid overwriting live keys.
+pub fn kvSlotCountForChunk(cfg: *const Config, layer: usize, context: usize, chunk_rows: usize) !u64 {
+    if (cfg.isFull(layer)) return @intCast(context);
+    const extra: usize = if (chunk_rows > 1) chunk_rows else 0;
+    const ring = try std.math.add(usize, cfg.sliding_window, extra);
+    return @intCast(@min(context, ring));
+}
+
+/// Pure BF16/FP16 per-stream KV cache layout sized for chunked prefill up to `chunk_rows` rows at once.
+pub fn kvPlanForChunk(cfg: *const Config, context: usize, chunk_rows: usize) !KvPlan {
     if (context == 0 or context > cfg.max_position) return error.ContextOverWindow;
+    if (chunk_rows == 0) return error.UnsupportedOption;
     const elem: u64 = cfg.dtype.byteSize();
     const kv_dim = try std.math.mul(u64, cfg.kv_heads, cfg.head_dim);
     const row_bytes = try std.math.mul(u64, kv_dim, elem);
@@ -131,10 +147,10 @@ pub fn kvPlan(cfg: *const Config, context: usize) !KvPlan {
     var cursor: u64 = 0;
     for (0..cfg.layers) |i| {
         const is_full = cfg.isFull(i);
-        const slots = cfg.kvSlotCount(i, context);
+        const slots = try kvSlotCountForChunk(cfg, i, context, chunk_rows);
         const tensor_bytes = try std.math.mul(u64, slots, row_bytes);
-        const k_off = alignUp(cursor, kv_align);
-        const v_off = alignUp(try std.math.add(u64, k_off, tensor_bytes), kv_align);
+        const k_off = try alignUpChecked(cursor, kv_align);
+        const v_off = try alignUpChecked(try std.math.add(u64, k_off, tensor_bytes), kv_align);
         cursor = try std.math.add(u64, v_off, tensor_bytes);
         plan.per_layer[i] = .{
             .is_full = is_full,
@@ -150,7 +166,7 @@ pub fn kvPlan(cfg: *const Config, context: usize) !KvPlan {
             plan.sliding_bytes = try std.math.add(u64, plan.sliding_bytes, pair_bytes);
         }
     }
-    plan.stream_bytes = alignUp(cursor, kv_align);
+    plan.stream_bytes = try alignUpChecked(cursor, kv_align);
     return plan;
 }
 
@@ -163,26 +179,33 @@ pub fn scratchBytes(cfg: *const Config, max_batch_rows: usize) !u64 {
     const q_dim = try std.math.mul(u64, cfg.heads, cfg.head_dim);
     const kv_dim = try std.math.mul(u64, cfg.kv_heads, cfg.head_dim);
     const inter: u64 = cfg.intermediate;
+    const meta = try std.math.mul(u64, rows, 12);
     const res_f32 = try std.math.mul(u64, try std.math.mul(u64, rows, h), 4);
     const normed = try std.math.mul(u64, try std.math.mul(u64, rows, h), elem);
     const sublayer = normed;
     const q_gate_attn = try std.math.mul(u64, try std.math.mul(u64, rows, q_dim), try std.math.mul(u64, elem, 3));
     const kv_proj = try std.math.mul(u64, try std.math.mul(u64, rows, kv_dim), try std.math.mul(u64, elem, 2));
-    const mlp_bufs = try std.math.mul(u64, try std.math.mul(u64, rows, inter), try std.math.mul(u64, elem, 2));
-    const logits_rows: u64 = @min(rows, 64);
+    const mlp_bufs = try std.math.mul(u64, try std.math.mul(u64, rows, inter), try std.math.mul(u64, elem, 3));
+    const logits_rows: u64 = @min(rows, max_logit_rows);
     const logits_f32 = try std.math.mul(u64, try std.math.mul(u64, logits_rows, cfg.vocab), 4);
+    const picks = try std.math.mul(u64, logits_rows, 8);
     var sum: u64 = 0;
-    for ([_]u64{ res_f32, normed, sublayer, q_gate_attn, kv_proj, mlp_bufs, logits_f32 }) |part| {
-        sum = try std.math.add(u64, sum, alignUp(part, kv_align));
+    for ([_]u64{ meta, res_f32, normed, sublayer, q_gate_attn, kv_proj, mlp_bufs, logits_f32, picks }) |part| {
+        sum = try std.math.add(u64, sum, try alignUpChecked(part, kv_align));
     }
     return sum;
 }
 
 /// Compute total VRAM footprint for weights, scratch, and `streams` pure BF16/FP16 KV caches.
 pub fn vramBudget(cfg: *const Config, context: usize, streams: usize, max_batch_rows: usize) !VramBudget {
+    return vramBudgetForChunk(cfg, context, streams, max_batch_rows, 1);
+}
+
+/// Compute total VRAM footprint with chunk-safe sliding ring buffers for `chunk_rows`.
+pub fn vramBudgetForChunk(cfg: *const Config, context: usize, streams: usize, max_batch_rows: usize, chunk_rows: usize) !VramBudget {
     const weights = try textWeightBytes(cfg);
     const scratch = try scratchBytes(cfg, max_batch_rows);
-    const kv = try kvPlan(cfg, context);
+    const kv = try kvPlanForChunk(cfg, context, chunk_rows);
     const kv_total = try std.math.mul(u64, kv.stream_bytes, streams);
     const total = try std.math.add(u64, try std.math.add(u64, weights, scratch), kv_total);
     return .{
@@ -197,18 +220,23 @@ pub fn vramBudget(cfg: *const Config, context: usize, streams: usize, max_batch_
 
 /// Fit concurrent streams into `free_bytes`, honoring `lanes_fixed` and safety headroom.
 pub fn fitStreams(cfg: *const Config, free_bytes: u64, opts: ServeOptions) !VramBudget {
+    return fitStreamsForChunk(cfg, free_bytes, opts, 1);
+}
+
+/// Fit concurrent streams with chunk-safe sliding ring buffers into `free_bytes`.
+pub fn fitStreamsForChunk(cfg: *const Config, free_bytes: u64, opts: ServeOptions, chunk_rows: usize) !VramBudget {
     try admitOptions(cfg, opts);
     const weights = try textWeightBytes(cfg);
     const scratch = try scratchBytes(cfg, opts.max_batch_rows);
     const base = try std.math.add(u64, try std.math.add(u64, weights, scratch), opts.safety_reserve);
     if (base >= free_bytes) return if (opts.lanes_fixed) error.ParallelPastMemory else error.NoStreamFits;
     const avail_kv = free_bytes - base;
-    const kv = try kvPlan(cfg, opts.context);
+    const kv = try kvPlanForChunk(cfg, opts.context, chunk_rows);
     const max_fit: usize = @intCast(avail_kv / kv.stream_bytes);
     if (max_fit == 0) return if (opts.lanes_fixed) error.ParallelPastMemory else error.NoStreamFits;
     if (opts.lanes_fixed and max_fit < opts.lanes) return error.ParallelPastMemory;
     const chosen = @min(opts.lanes, max_fit);
-    return vramBudget(cfg, opts.context, chosen, opts.max_batch_rows);
+    return vramBudgetForChunk(cfg, opts.context, chosen, opts.max_batch_rows, chunk_rows);
 }
 
 /// Maximum context length (capped at `cfg.max_position`) that fits `streams` pure BF16/FP16 KV caches.
@@ -266,9 +294,9 @@ pub fn validateManifest(gpa: std.mem.Allocator, cfg: *const Config, entries: []c
     };
 }
 
-const ShapeSpec = struct { ndim: u8, shape: [2]usize };
+pub const ShapeSpec = struct { ndim: u8, shape: [2]usize };
 
-fn expectedTensorShape(cfg: *const Config, name: []const u8) ?ShapeSpec {
+pub fn expectedTensorShape(cfg: *const Config, name: []const u8) ?ShapeSpec {
     if (std.mem.eql(u8, name, "lm_head.weight")) return .{ .ndim = 2, .shape = .{ cfg.vocab, cfg.hidden } };
     const prefix = cfg.tensorPrefix();
     if (!std.mem.startsWith(u8, name, prefix)) return null;
@@ -284,8 +312,8 @@ fn expectedTensorShape(cfg: *const Config, name: []const u8) ?ShapeSpec {
     const layer_idx = std.fmt.parseInt(usize, rest[0..dot], 10) catch return null;
     if (layer_idx >= cfg.layers) return null;
     const tail = rest[dot + 1 ..];
-    const q_dim = cfg.heads * cfg.head_dim;
-    const kv_dim = cfg.kv_heads * cfg.head_dim;
+    const q_dim = std.math.mul(usize, cfg.heads, cfg.head_dim) catch return null;
+    const kv_dim = std.math.mul(usize, cfg.kv_heads, cfg.head_dim) catch return null;
     if (std.mem.eql(u8, tail, "input_layernorm.weight") or
         std.mem.eql(u8, tail, "post_attention_layernorm.weight") or
         std.mem.eql(u8, tail, "pre_feedforward_layernorm.weight") or
@@ -307,6 +335,8 @@ fn expectedTensorShape(cfg: *const Config, name: []const u8) ?ShapeSpec {
     return null;
 }
 
-fn alignUp(value: u64, alignment: u64) u64 {
-    return std.mem.alignForward(u64, value, alignment);
+pub fn alignUpChecked(value: u64, alignment: u64) !u64 {
+    std.debug.assert(alignment > 0 and (alignment & (alignment - 1)) == 0);
+    const bumped = try std.math.add(u64, value, alignment - 1);
+    return bumped & ~(alignment - 1);
 }

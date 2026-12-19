@@ -138,7 +138,8 @@ tf_mg_rope_neox_kv_write(uint16_t* __restrict__ q_io, const uint16_t* __restrict
                          int is_fp16) {
     const int64_t row = blockIdx.x;
     const int64_t pos = positions[row];
-    const int64_t slot = ring_window > 0 ? (pos % static_cast<int64_t>(ring_window)) : pos;
+    if (pos < 0 || kv_slots <= 0) return;
+    const int64_t slot = ring_window > 0 ? (pos % kv_slots) : pos;
     if (slot < 0 || slot >= kv_slots) return;
     const int half = head_dim >> 1;
     const bool use_rope = rope_theta > 0.0;
@@ -251,4 +252,60 @@ tf_mg_logit_softcap(float* __restrict__ logits, int64_t count, float output_mult
     if (u > mg_cuda::kSoftcapClamp) u = mg_cuda::kSoftcapClamp;
     if (u < -mg_cuda::kSoftcapClamp) u = -mg_cuda::kSoftcapClamp;
     logits[i] = __fmul_rn(softcap, tanhf(u));
+}
+
+// Exact FP32 greedy argmax per row with first-max tie-break and non-finite (NaN/Inf) detection.
+extern "C" __global__ void __launch_bounds__(256)
+tf_mg_argmax_f32(const float* __restrict__ logits, uint32_t* __restrict__ out_tokens,
+                 uint32_t* __restrict__ out_nonfinite, int vocab) {
+    __shared__ float s_val[mg_cuda::kWarps];
+    __shared__ uint32_t s_idx[mg_cuda::kWarps];
+    __shared__ uint32_t s_nf[mg_cuda::kWarps];
+    const int64_t row = blockIdx.x;
+    const int64_t base = row * static_cast<int64_t>(vocab);
+    float best_val = -INFINITY;
+    uint32_t best_idx = 0u;
+    uint32_t has_nf = (vocab <= 0) ? 1u : 0u;
+    for (int i = threadIdx.x; i < vocab; i += blockDim.x) {
+        const float v = logits[base + i];
+        if (!isfinite(v)) {
+            has_nf = 1u;
+        } else if (v > best_val || (v == best_val && static_cast<uint32_t>(i) < best_idx)) {
+            best_val = v;
+            best_idx = static_cast<uint32_t>(i);
+        }
+    }
+    const unsigned mask = 0xffffffffu;
+    for (int off = 16; off > 0; off >>= 1) {
+        const float ov = __shfl_xor_sync(mask, best_val, off);
+        const uint32_t oi = __shfl_xor_sync(mask, best_idx, off);
+        const uint32_t onf = __shfl_xor_sync(mask, has_nf, off);
+        has_nf |= onf;
+        if (ov > best_val || (ov == best_val && oi < best_idx)) {
+            best_val = ov;
+            best_idx = oi;
+        }
+    }
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+    if (lane == 0) {
+        s_val[warp] = best_val;
+        s_idx[warp] = best_idx;
+        s_nf[warp] = has_nf;
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float bv = s_val[0];
+        uint32_t bi = s_idx[0];
+        uint32_t nf = s_nf[0];
+        for (int w = 1; w < mg_cuda::kWarps; ++w) {
+            nf |= s_nf[w];
+            if (s_val[w] > bv || (s_val[w] == bv && s_idx[w] < bi)) {
+                bv = s_val[w];
+                bi = s_idx[w];
+            }
+        }
+        out_nonfinite[row] = nf;
+        out_tokens[row] = nf ? 0u : bi;
+    }
 }
