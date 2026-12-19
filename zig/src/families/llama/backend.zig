@@ -188,7 +188,7 @@ pub const Metal = struct {
                 };
             }
             const s = if (end - at > st.batch_rows) &self.prompt else &self.scratch;
-            try fwd.run(self.model, s, cache, ids[at..end], .{});
+            try fwd.runPrompt(self.model, s, cache, ids[at..end], end == ids.len);
             cache.len += end - at;
             if (stream) |sm| lanes.prefill_widths.completed(self.gpa, sm, end - at);
             at = end;
