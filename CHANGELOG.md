@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- loaders: guard checkpoint index weight_map against shard path traversal and metadata panics (#10665)
+
 - Share duplicated Metal vision helpers across vision encoders via vision_glue (Carries #10671) (#10697)
 
 - dsv41(metal4): add 0-ULP Metal 4 NAX 64x64x32 prefill indexer and lossless LBF11 BF16 LM head (#10685)
