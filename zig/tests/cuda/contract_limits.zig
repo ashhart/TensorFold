@@ -71,6 +71,7 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "ernie5_5_moe")) return kk.ernie5_5_moe;
     if (std.mem.eql(u8, name, "ernie5_5_dspark")) return kk.ernie5_5_dspark;
     if (std.mem.eql(u8, name, "gigachat4_norm")) return kk.gigachat4_norm;
+    if (std.mem.eql(u8, name, "nemotron_decision")) return kk.nemotron_decision;
     inline for (.{ "hy4_hc", "hy4_ihc_fused" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
     if (std.mem.eql(u8, name, "tfq3")) return kk.tfq3;
     if (std.mem.eql(u8, name, "tfq3_moe")) return kk.tfq3_moe;
