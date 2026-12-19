@@ -5,23 +5,20 @@ const load = @import("lane_host_load.zig");
 const ends = @import("lane_host_end.zig");
 const lane_trace = @import("lane_trace.zig");
 pub const decodeShare = @import("lane_host_decode_share.zig"); // --decode-share: the flag/env/default resolution and its tests
-
 pub const preference_rounds = 8;
-
 /// After eight skipped choices, oldest wait wins; each fill runs within eight plus the admitted lane count.
 pub fn next(h: *const LaneHost) usize {
     return took(h, pick(h, .all).?);
 }
-
 fn took(h: *const LaneHost, at: usize) usize { // Fill `at` taken: its wait starts over, every other one's grows.
     for (h.filling.items, 0..) |j, i| j.fill_wait = if (i == at) 0 else j.fill_wait +| 1;
     return at;
 }
-
 /// The fill `next` takes among `among`, its waits untouched; null when none waits.
 fn pick(h: *const LaneHost, among: enum { all, short, long }) ?usize {
     var found: ?usize = null;
     for (h.filling.items, 0..) |j, i| {
+        if (@import("lane_host_mem_governor.zig").paused(h, j)) continue;
         if (among != .all and short(j) != (among == .short)) continue;
         const at = found orelse {
             found = i;
@@ -59,12 +56,12 @@ pub fn unfill(h: *LaneHost, job: anytype) void { // Takes `job` off the filling 
     };
 }
 
-/// Prompt steps' share p of wall time beside decoders (TENSORFOLD_PREFILL_SHARE): a step of t owes them t (1 - p) / p.
+/// Prefill share p (TENSORFOLD_PREFILL_SHARE): a step of t owes decoders t (1 - p) / p.
 pub const Share = struct {
     p: f64 = 1,
     debt_ns: i64 = 0, // decode time owed before the next step of a long prompt
     rows: u64 = 0, // prompt rows a visit fills beside decoders before their round (TENSORFOLD_PREFILL_BUDGET; 0: none)
-    // long prompts' order and chunk rows (TENSORFOLD_PREFILL_POLICY, policyRun); .stock: the default order and cuts
+    // long prompts' order and chunk rows (TENSORFOLD_PREFILL_POLICY, policyRun); .stock: default order and cuts
     policy: Policy = .stock,
     tokens: u32 = default_tokens, // TENSORFOLD_PREFILL_TOKENS: a policy's rows a visit, clamped to [min_tokens, max_tokens]
     call_rows: u32 = 0, // the row hint policyRun set for the call in flight (capRows); 0 outside its calls
@@ -134,14 +131,15 @@ pub const Share = struct {
     }
 };
 
-/// --decode-share's chunk hint: the cap fires only where a family declares chunk_invariant; not `Share.short_rows`.
+/// --decode-share's chunk hint: cap fires only where a family declares chunk_invariant; not `Share.short_rows`.
 pub const decode_cap_rows: u32 = 512;
 
-/// Prompts before the next round: none waiting is main's round; short ones go whole; then a long one's step when due.
+/// Prompts before next round: none waiting is main's round; short ones go whole; then a long one's step when due.
 pub fn run(h: *LaneHost) void {
     if (h.filling.items.len == 0 or runnable(h) == 0) h.share.debt_ns = 0; // owed to streams that ended or paused: no one's
     if (h.filling.items.len == 0) h.share.balance.window = .{};
     if (h.filling.items.len == 0) return;
+    if (@import("lane_host_mem_governor.zig").held(h)) return;
     if (h.share.policy.measured()) {
         if (due(h)) if (pick(h, .all)) |at| @import("lane_host_continuity.zig").visit(h, at);
         return;
@@ -176,7 +174,7 @@ pub fn run(h: *LaneHost) void {
     _ = longStep(h, at);
 }
 
-/// TENSORFOLD_PREFILL_POLICY=fcfs: short prompts as by default (no budget), then one chunk of the oldest long prompt.
+/// TENSORFOLD_PREFILL_POLICY=fcfs: short prompts as by default (no budget), then one chunk of oldest long prompt.
 fn policyRun(h: *LaneHost) void {
     var burst: usize = 0;
     while (pick(h, .short)) |at| {
@@ -239,6 +237,7 @@ fn fillAt(h: *LaneHost, at: usize) void {
         _ = h.drop(job, LaneHost.Job.refused_reason);
         return;
     }
+    @import("lane_host_mem_governor.zig").committed(h, job, done);
     load.progress(h, job);
     @import("lane_host_status.zig").publish(h); // a reader sees the rows this chunk added
     if (h.trace != null) line.rows_to = if (done) job.stream.prompt_len else job.stream.fill_at.load(.monotonic);
@@ -254,9 +253,10 @@ fn fillAt(h: *LaneHost, at: usize) void {
 
 pub const restoreSettled = @import("lane_job.zig").restoreSettled;
 
-/// Fill `at`'s next call: the rows it advanced (all it had, if it left the list); no progress shown spends any budget.
+/// Fill `at`'s next call: rows it advanced (all it had, if it left the list); no progress shown spends any budget.
 pub fn step(h: *LaneHost, at: usize) u64 {
     const job = h.filling.items[at];
+    if (@import("lane_host_mem_governor.zig").beforeChunk(h, job)) return std.math.maxInt(u64);
     job.reborrow(); // a first call's kept state borrowed again first: its rows are counted from what it resumes
     const before = remaining(h, job);
     fillAt(h, took(h, at));
@@ -273,9 +273,9 @@ pub fn longStep(h: *LaneHost, at: usize) u64 {
     h.filling.items[at].reborrow(); // as step's: its share and srpt read the rows it has left after it
     const decoding = runnable(h) > 0;
     if (h.srpt.on) return srptStep(h, at, decoding);
-    // an engine default shares only while the prompt has the threshold's rows left; the flag shares every long prompt
+    // an engine default shares only while prompt has the threshold's rows left; the flag shares every long prompt
     const p = if (h.share.defaulted and remaining(h, h.filling.items[at]) < Share.default_arm_rows) 1 else h.share.p;
-    // timed on the host, so a step owed to decoders ends on the GPU; at p = 1 none is owed, and no earlier mark stays
+    // timed on host, so a step owed to decoders ends on the GPU; at p = 1 none is owed, and no earlier mark stays
     h.filling.items[at].stream.settle_step = decoding and (p < 1 or h.share.policy.measured());
     if (p >= 1) return step(h, at);
     const t0 = std.Io.Clock.awake.now(h.io);

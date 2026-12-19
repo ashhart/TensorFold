@@ -4,5 +4,11 @@
   "Search match opened.": "Otwarto wynik wyszukiwania.",
   "Conversation unavailable": "Rozmowa niedostępna",
   "This conversation was archived or deleted, or it has not loaded yet.": "Ta rozmowa została zarchiwizowana lub usunięta albo nie została jeszcze wczytana.",
-  "Back to Home": "Wróć na stronę główną"
+  "Back to Home": "Wróć na stronę główną",
+  "This provider owns a separate session history. Start a new chat with an API model to edit messages safely.": "Ten dostawca prowadzi własną historię sesji. Rozpocznij nowy czat z modelem API, aby bezpiecznie edytować wiadomości.",
+  "An agent named {value0} is already in this room.": "Agent o nazwie {value0} jest już w tym pokoju.",
+  "Review this outcome on the Orchestrator that ran it; this Mac cannot record it.": "Sprawdź ten wynik na Orchestratorze, który go uruchomił; ten Mac nie może go zapisać.",
+  "Saved on remote host": "Zapisano na zdalnym hoście",
+  "{value0} on remote host": "{value0} na zdalnym hoście",
+  "Workspace tools run on the Orchestrator host.": "Narzędzia obszaru roboczego działają na hoście Orchestrator."
 }

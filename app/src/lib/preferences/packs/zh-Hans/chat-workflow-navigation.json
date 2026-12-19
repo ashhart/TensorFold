@@ -4,5 +4,11 @@
   "Search match opened.": "已打开搜索结果。",
   "Conversation unavailable": "对话不可用",
   "This conversation was archived or deleted, or it has not loaded yet.": "此对话已归档或删除，或尚未加载。",
-  "Back to Home": "返回主页"
+  "Back to Home": "返回主页",
+  "This provider owns a separate session history. Start a new chat with an API model to edit messages safely.": "此提供商管理独立的会话历史记录。请使用 API 模型开始新对话以安全编辑消息。",
+  "An agent named {value0} is already in this room.": "名为 {value0} 的代理已在此房间中。",
+  "Review this outcome on the Orchestrator that ran it; this Mac cannot record it.": "请在运行此任务的 Orchestrator 上审查该结果；此 Mac 无法记录。",
+  "Saved on remote host": "已保存在远程主机",
+  "{value0} on remote host": "远程主机上的 {value0}",
+  "Workspace tools run on the Orchestrator host.": "工作区工具在 Orchestrator 主机上运行。"
 }

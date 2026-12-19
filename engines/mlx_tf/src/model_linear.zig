@@ -1,4 +1,5 @@
 //! model: qk, affine, BF16, TFQ3 (FWHT X, rotated, direct) and TFQ5 linear dispatch in their own module.
+const std = @import("std");
 const owner_mod = @import("model.zig");
 const AffineMatrix = owner_mod.AffineMatrix;
 const AffineParams = owner_mod.AffineParams;
@@ -13,6 +14,21 @@ const Tfq5Params = owner_mod.Tfq5Params;
 const mtl = owner_mod.mtl;
 const dispatchQkOpt = owner_mod.Model.dispatchQkOpt;
 const prefill = owner_mod.Model.prefill;
+
+fn turboGemvEnabled() bool {
+    const State = struct {
+        var init_done: bool = false;
+        var enabled: bool = false;
+    };
+    if (!State.init_done) {
+        if (std.c.getenv("MLX_TF_TURBO_GEMV")) |v| {
+            const sl = std.mem.span(v);
+            State.enabled = sl.len > 0 and !std.mem.eql(u8, sl, "0") and !std.mem.eql(u8, sl, "false");
+        }
+        State.init_done = true;
+    }
+    return State.enabled;
+}
 
 pub const Methods = struct {
     pub fn dispatchQk(self: *const Model, enc: *mtl.Encoder, x: BufferRef, w: LinearWeight, sums: BufferRef, y: BufferRef, rows: u32, parts: u32) void {
@@ -31,7 +47,21 @@ pub const Methods = struct {
             .sb_dtype = @backingInt(m.sb_dtype),
             .add_res = if (add_residual) 1 else 0,
         };
-        if (rows == 1) {
+        // Opt-in Metal 4 TGSM-xsum Q4G64 / Q6G64 GEMV (default off to preserve bit-exact affine order).
+        if (turboGemvEnabled() and rows <= 4 and m.gs == 64 and m.k % 64 == 0 and (m.bits == 4 or m.bits == 6)) {
+            const pso = if (m.bits == 4)
+                (if (rows == 1) self.p.qmv_turbo_u4_g64_r1 else if (rows == 2) self.p.qmv_turbo_u4_g64_r2 else self.p.qmv_turbo_u4_g64_r4)
+            else
+                (if (rows == 1) self.p.qmv_turbo_u6_g64_r1 else if (rows == 2) self.p.qmv_turbo_u6_g64_r2 else self.p.qmv_turbo_u6_g64_r4);
+            enc.setPipeline(pso);
+            enc.setRef(x, 0);
+            enc.setRef(m.codes, 1);
+            enc.setRef(m.scales, 2);
+            enc.setRef(m.biases, 3);
+            enc.setRef(y, 4);
+            enc.setValue(params, 5);
+            enc.dispatchGroups(.{ .width = (m.n + 3) / 4, .height = 1, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+        } else if (rows == 1) {
             const valid_gs = (m.gs == 32 or m.gs == 64 or m.gs == 128);
             if (valid_gs and m.k % 64 == 0 and (m.bits == 6 or m.bits == 8)) {
                 enc.setPipeline(if (m.bits == 6) self.p.qmv_1_u6 else self.p.qmv_1_u8);

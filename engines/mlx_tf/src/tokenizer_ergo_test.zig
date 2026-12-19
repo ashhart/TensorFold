@@ -153,3 +153,100 @@ test "Tokenizer.load rejects added_tokens IDs exceeding u32 range as InvalidToke
     try writeFixture(dir, json_text);
     try std.testing.expectError(error.InvalidTokenizer, tok_mod.Tokenizer.load(a, dir));
 }
+
+test "Tekken v15 loader and Mistral 5 chat template (enable_thinking=false + [TOOL_RESULTS])" {
+    const a = std.testing.allocator;
+    // "Hi" = SGk=, "!" = IQ==
+    const tekken_json =
+        \\{
+        \\  "config": {"default_num_special_tokens": 1000, "default_vocab_size": 1024},
+        \\  "special_tokens": [
+        \\    {"rank": 1, "token_str": "<s>"},
+        \\    {"rank": 2, "token_str": "</s>"},
+        \\    {"rank": 3, "token_str": "[INST]"},
+        \\    {"rank": 4, "token_str": "[/INST]"},
+        \\    {"rank": 5, "token_str": "[TOOL_CALLS]"},
+        \\    {"rank": 6, "token_str": "[TOOL_RESULTS]"},
+        \\    {"rank": 7, "token_str": "[CALL_ID]"},
+        \\    {"rank": 8, "token_str": "[TOOL_CONTENT]"},
+        \\    {"rank": 17, "token_str": "[SYSTEM_PROMPT]"},
+        \\    {"rank": 18, "token_str": "[/SYSTEM_PROMPT]"},
+        \\    {"rank": 35, "token_str": "[THINK]"},
+        \\    {"rank": 36, "token_str": "[/THINK]"},
+        \\    {"rank": 40, "token_str": "[MODEL_SETTINGS]"},
+        \\    {"rank": 41, "token_str": "[/MODEL_SETTINGS]"}
+        \\  ],
+        \\  "vocab": [
+        \\    {"rank": 0, "token_bytes": "SGk="},
+        \\    {"rank": 1, "token_bytes": "IQ=="}
+        \\  ]
+        \\}
+    ;
+    var tok = try tok_mod.Tokenizer.loadTekkenJson(a, tekken_json);
+    defer tok.deinit();
+    try std.testing.expectEqual(tok_mod.ChatStyle.mistral5, tok.chat_style);
+    try std.testing.expectEqual(@as(?u32, 35), tok.specialId("[THINK]"));
+    try std.testing.expectEqualStrings("Hi", tok.decodeToken(1000));
+    try std.testing.expectEqualStrings("!", tok.decodeToken(1001));
+
+    const msgs = [_]tok_mod.Tokenizer.ChatMessage{
+        .{ .role = "system", .content = "Be brief." },
+        .{ .role = "user", .content = "Run tool" },
+        .{ .role = "assistant", .content = "[TOOL_CALLS]ls[ARGS]{}" },
+        .{ .role = "tool", .content = "ok", .tool_call_id = "c1" },
+    };
+    const no_think = try tok.formatChatStyleMessages(a, &msgs, true, false);
+    defer a.free(no_think);
+    try std.testing.expect(std.mem.indexOf(u8, no_think, "[SYSTEM_PROMPT]Be brief.[/SYSTEM_PROMPT]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, no_think, "[TOOL_RESULTS][TOOL_CONTENT]ok[/TOOL_RESULTS]") != null);
+    try std.testing.expect(std.mem.endsWith(u8, no_think, "[THINK][/THINK]"));
+
+    const with_think = try tok.formatChatStyleMessages(a, &msgs, true, true);
+    defer a.free(with_think);
+    try std.testing.expect(std.mem.indexOf(u8, with_think, "[MODEL_SETTINGS]{\"reasoning_effort\":\"high\"}[/MODEL_SETTINGS]") != null);
+    try std.testing.expect(!std.mem.endsWith(u8, with_think, "[THINK][/THINK]"));
+}
+
+test "Tekken v15 encode initializes byte_token_id, special_index, and BPE merge ranks" {
+    const a = std.testing.allocator;
+    const tekken_json =
+        \\{
+        \\  "config": {"default_num_special_tokens": 1000, "default_vocab_size": 1024},
+        \\  "special_tokens": [
+        \\    {"rank": 1, "token_str": "<s>"},
+        \\    {"rank": 3, "token_str": "[INST]"},
+        \\    {"rank": 4, "token_str": "[/INST]"},
+        \\    {"rank": 35, "token_str": "[THINK]"},
+        \\    {"rank": 36, "token_str": "[/THINK]"}
+        \\  ],
+        \\  "vocab": [
+        \\    {"rank": 0, "token_bytes": "YQ=="},
+        \\    {"rank": 1, "token_bytes": "Yg=="},
+        \\    {"rank": 2, "token_bytes": "YWI="},
+        \\    {"rank": 3, "token_bytes": "IA=="},
+        \\    {"rank": 4, "token_bytes": "IGE="}
+        \\  ]
+        \\}
+    ;
+    var tok = try tok_mod.Tokenizer.loadTekkenJson(a, tekken_json);
+    defer tok.deinit();
+
+    try std.testing.expectEqual(@as(?u32, 1), tok.bos_id);
+    try std.testing.expectEqual(@as(?u32, 4), tok.turnEndId());
+    try std.testing.expectEqual(@as(u32, 1000), tok.byte_token_id['a']);
+    try std.testing.expectEqual(@as(u32, 1001), tok.byte_token_id['b']);
+    try std.testing.expectEqual(@as(u32, 1003), tok.byte_token_id[' ']);
+
+    const aba = try tok.encode(a, "aba");
+    defer a.free(aba);
+    try std.testing.expectEqualSlices(u32, &.{ 1002, 1000 }, aba);
+
+    const with_specials = try tok.encode(a, "<s>[INST]aba[/INST][THINK]ab[/THINK]");
+    defer a.free(with_specials);
+    try std.testing.expectEqualSlices(u32, &.{ 1, 3, 1002, 1000, 4, 35, 1002, 36 }, with_specials);
+
+    // Lower rank ("ab"=2) merges before higher rank (" a"=4); " aa" merges " a" + "a".
+    const space_rank = try tok.encode(a, " ab aa");
+    defer a.free(space_rank);
+    try std.testing.expectEqualSlices(u32, &.{ 1003, 1002, 1004, 1000 }, space_rank);
+}

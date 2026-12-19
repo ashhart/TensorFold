@@ -35,7 +35,7 @@ fn image(cx: *Cx, block: Value) errors.Refused!Value {
     var url: []const u8 = undefined;
     if (source.typeIs("base64")) {
         const media = try string(cx, source.get("media_type"), "image.source.media_type", false);
-        const ok = for ([_][]const u8{ "image/jpeg", "image/png", "image/gif", "image/webp" }) |m| {
+        const ok = for ([_][]const u8{ "image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp", "image/tiff" }) |m| {
             if (std.mem.eql(u8, m, media)) break true;
         } else false;
         if (!ok) return cx.refuse("unsupported image media_type");
@@ -230,6 +230,7 @@ pub fn translate(cx: *Cx, body: Value, count: bool) errors.Refused!Value {
         try chat.put(a, "stream", s);
     }
     for ([_][]const u8{ "temperature", "top_p", "top_k", "repetition_penalty", "cache_salt", "keep_seconds", "wsp" }) |k| if (body.get(k)) |v| try chat.put(a, k, v);
+    for ([_][]const u8{ "tool_loop_threshold", "tool_boilerplate_draft" }) |k| if (body.get(k)) |v| try chat.put(a, k, v);
     if (body.get("stop_sequences")) |stops| {
         const ok = stops == .array and for (stops.array) |s| {
             if (s != .string or s.string.len == 0) break false;
@@ -343,12 +344,12 @@ pub fn translate(cx: *Cx, body: Value, count: bool) errors.Refused!Value {
     return .{ .object = chat };
 }
 
-/// Whether the client sent `thinking`: translate fills a missing one in as disabled, which is not the client's off.
+/// Whether the client sent `thinking`; translation fills an absent field as disabled.
 pub fn thinkingSent(body: Value) bool {
     return body.field("thinking") != null;
 }
 
-/// The Messages field a refusal should name when output_config.format asked for the structure; call after translate.
+/// The refusal field for an output_config.format structure; call after translate.
 pub fn formatName(body: Value) ?[]const u8 {
     const config = body.field("output_config") orelse return null;
     if (config != .object) return null;

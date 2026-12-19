@@ -213,7 +213,7 @@ fn runTo(r: *Rig, a: u32, rows: u32, stop: Stage) !u64 {
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const cb = r.queue.commandBuffer();
-    const e = cb.compute(.serial);
+    const e = cb.compute(.concurrent);
     const x = r.px(a, a + rows, stop);
     const io: pl.Io = .{ .x = .{ .buf = r.io[0] }, .pre = .{ .buf = r.io[2] }, .x_out = .{ .buf = r.io[1] }, .pre_out = .{ .buf = r.io[3] } };
     pl.encode(&x, e, &r.w, io, .{ .k = a, .o = a, .compress = r.class.compresses() }) catch |err| if (err != error.Stopped) return err;
@@ -235,7 +235,7 @@ fn chunk(r: *Rig, layer: u32, a: u32, rows: u32, reps: u32) !void {
     const cbytes: usize = if (carry != null) 4 * D * 4 else 0;
     fillPast(r, layer, a, 7 + a);
     fillInput(r, rows, 11);
-    try r.s.writeRows(&r.c, a, rows, rows);
+    try r.s.writeRows(&r.c, a, rows, rows, 0);
     const saved = try r.a.dupe(u8, if (carry) |cb| cb.contents()[0..cbytes] else &.{});
     defer r.a.free(saved);
     if (r.class == .reuse or r.class == .r1reuse or r.class == .r1masked) {

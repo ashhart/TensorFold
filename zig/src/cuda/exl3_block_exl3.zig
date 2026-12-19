@@ -395,7 +395,7 @@ pub const Ops = struct {
         a.add(int(x_stride));
         for ([_]u64{ pick, suh0, suh1, out0, out1, uids, ucount, members }) |v| a.add(v);
         for ([_]usize{ rows, K, slots, E, maxm }) |v| a.add(int(v));
-        const tiles = rows * slots * (K / 128) * 2;
+        const tiles = rows * slots * (K / 128);
         try go(o.f.group_rot, o.s, .{ 1 + (tiles + 31) / 32, 1, 1 }, 1024, 0, false, &a);
     }
 

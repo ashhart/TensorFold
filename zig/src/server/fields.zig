@@ -238,11 +238,16 @@ pub fn thinkingFields(cx: *Cx, body: Value, levels: []const []const u8) errors.R
     if (kw_object and !has_enable) if (thinkingSwitch(if (kwargs) |k| k.get("thinking") else null)) |sw| {
         enable = .{ .bool = sw };
     };
-    // DeepSeek's own API (and GLM's and Kimi's) switches thinking with a top-level ``thinking``; the kwargs win.
-    const top: ?bool = if (enable == null) thinkingSwitch(body.get("thinking")) else null;
-    var effort = effortField(body);
+    // DeepSeek/GLM/Kimi use top-level ``thinking``; OpenRouter/Hermes use ``reasoning: {enabled, effort}``.
+    const reasoning = if (body.get("reasoning")) |r| (if (r == .object) r else null) else null;
+    const reason_on: ?bool = if (reasoning) |r| (if (r.get("enabled")) |on| (if (on == .bool) on.bool else null) else null) else null;
+    const top: ?bool = if (enable == null) thinkingSwitch(body.get("thinking")) orelse reason_on else null;
+    var effort = effortField(body, "reasoning_effort");
     if (effort == null and kw_object) if (kwargs) |k| {
-        effort = effortField(k);
+        effort = effortField(k, "reasoning_effort");
+    };
+    if (effort == null) if (reasoning) |r| {
+        effort = effortField(r, "effort");
     };
     if (effort) |e| {
         if (e != .string or !isEffort(e.string)) return cx.refuse("reasoning_effort must be none, minimal, low, medium, high, xhigh or max");
@@ -264,9 +269,9 @@ pub fn thinkingFields(cx: *Cx, body: Value, levels: []const []const u8) errors.R
     return out;
 }
 
-/// ``reasoning_effort``, where `"auto"` names no effort: the request is read as one that leaves the field unset.
-fn effortField(fields: Value) ?Value {
-    const e = fields.field("reasoning_effort") orelse return null;
+/// ``reasoning_effort`` or ``reasoning.effort``; `"auto"` names no effort, leaving the field unset.
+fn effortField(fields: Value, key: []const u8) ?Value {
+    const e = fields.field(key) orelse return null;
     return if (e == .string and std.mem.eql(u8, e.string, "auto")) null else e;
 }
 

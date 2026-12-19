@@ -6,8 +6,7 @@ import { effectiveThreadWorkspace, threadOrchestratorHostId } from '../../lib/th
 import type { Thread } from '../../lib/types'
 import { PanelSection } from './primitives'
 
-// Environment section: where this thread runs (Local / Orchestrator host /
-// SSH), which model drives it, and the approval mode — with a gear into Settings.
+// Environment section: execution target, active model, and approval mode.
 export function EnvironmentSection({ thread }: { thread: Thread }) {
   const tx = useAuthoredText()
   const settings = useStore((s) => s.settings)
@@ -40,7 +39,7 @@ export function EnvironmentSection({ thread }: { thread: Thread }) {
           <span className={clsx('size-[6px] shrink-0 rounded-full', target.ok ? 'bg-positive' : 'bg-danger')} />
         </div>
         {orchestratorHostId && (
-          <div className="px-1.5 pb-1 text-[12px] text-ink-3">{tx("Workspace tools run on this host.")}</div>
+          <div className="px-1.5 pb-1 text-[12px] text-ink-3">{tx("Workspace tools run on the Orchestrator host.")}</div>
         )}
         {model && (
           <div className="flex h-7 items-center gap-2 rounded-lg px-1.5 text-[13px] text-ink/85">

@@ -5,6 +5,7 @@ const shed = @import("prompt_cache_shed.zig").shed;
 
 /// On the engine thread once a loop: a reading at most every `every_ns`, a change logged once, the cache acted on.
 pub fn step(h: *LaneHost) void {
+    if (@import("lane_host_mem_governor.zig").step(h)) return;
     if (h.pressure == null) return;
     const now = std.Io.Clock.awake.now(h.io).toNanoseconds();
     h.lock();
@@ -26,12 +27,14 @@ pub fn step(h: *LaneHost) void {
 
 /// Whether a new request is refused: the governed level is critical (lock held).
 pub fn refuses(h: *const LaneHost) bool {
+    if (@import("lane_host_mem_governor.zig").state(h)) |g| return g.currentStage().isAtLeast(.shed);
     const g = h.pressure orelse return false;
     return g.level == .critical;
 }
 
 /// Whether admission holds: under pressure a stream already runs, so no other starts beside it (lock held).
 pub fn holds(h: *const LaneHost) bool {
+    if (@import("lane_host_mem_governor.zig").state(h)) |g| return g.currentStage().isAtLeast(.shed);
     const g = h.pressure orelse return false;
     return g.level != .normal and h.admitted.items.len > 0;
 }

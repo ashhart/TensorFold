@@ -31,6 +31,7 @@ pub const Set = struct {
     topk: topk_k.TopK,
     loop: *loop_k.Set,
     vsplit: *@import("contract_gdn_vsplit.zig").Set,
+    head_screen: *@import("contract_flashnext_head_screen.zig").Set,
 
     pub fn init(gpu: tc.Gpu, s: cuda.Stream, a: std.mem.Allocator, kernels: *std.ArrayList(g.Kernel), controls: cuda.Module) !*Set {
         const self = try a.create(Set);
@@ -61,6 +62,8 @@ pub const Set = struct {
         self.loop = try loop_k.Set.init(gpu, s, a, kernels);
         errdefer self.loop.deinit();
         self.vsplit = try @import("contract_gdn_vsplit.zig").Set.init(gpu, s, a, kernels, controls);
+        errdefer self.vsplit.deinit();
+        self.head_screen = try @import("contract_flashnext_head_screen.zig").Set.init(gpu, s, a, self.mtp, kernels);
         return self;
     }
 
@@ -72,6 +75,7 @@ pub const Set = struct {
         self.hcn.deinit();
         self.topk.deinit();
         self.loop.deinit();
+        self.head_screen.deinit();
         self.vsplit.deinit();
         self.mtp.unload();
         self.glue.deinit();

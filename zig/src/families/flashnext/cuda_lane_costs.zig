@@ -46,8 +46,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return @import("sys").environment.read(bool, "TF_FLASHNEXT_LANE_PRICES", false) catch false;
         }
 
-        /// Model facts; with `priced_on` and valid measured prices they price rounds, else node-chance rule.
+        /// The loader's facts: the base facts, with the untimed MTP profile when the sweep was off (sharedMtp).
         pub fn facts(drafting: bool, priced_on: bool, measured: ?*const Costs, depth: usize, greedy: usize, batched: bool) lanes.Model {
+            var m = baseFacts(drafting, priced_on, measured, depth, greedy, batched);
+            sharedMtp(&m, priced_on, 1); // native host keeps it for one rank and >1 streams (Model.servedBy)
+            return m;
+        }
+
+        /// Model facts; with `priced_on` and valid measured prices they price rounds, else node-chance rule.
+        pub fn baseFacts(drafting: bool, priced_on: bool, measured: ?*const Costs, depth: usize, greedy: usize, batched: bool) lanes.Model {
             const priced: ?*const Costs = if (drafting and priced_on) (if (measured) |m| (if (valid(m)) m else null) else null) else null;
             return .{
                 .exact_width = if (drafting) @intCast(mtp.window()) else 2,
@@ -68,11 +75,19 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .window_costs = if (priced) |m| m.window[0..m.windows] else &.{},
                 .window_costs_lone = priced != null,
                 .shared_costs = if (priced) |m| m.shared[0..m.shareds] else &.{},
-                .shared_heads = priced != null, // no shared table: lone rounds alone draft
+                .shared_heads = priced != null, // facts() may opt in to untimed MTP below
                 .mtp_step_ms = if (priced) |m| m.step_ms else 0,
                 // one batched head pass drafts every stream's chain: a later draft costs one more row's step
                 .draft_step_ms = if (priced != null and batched) priced.?.step_ms else 0,
             };
+        }
+
+        /// Keep Flash Next's served node-chance policy only when the single-rank MTP sweep was deliberately off.
+        pub fn sharedMtp(m: *lanes.Model, requested: bool, ranks: usize) void {
+            if (!std.meta.eql(S, flashnext_geom.flashnext) or requested or ranks != 1) return;
+            if (!m.mtp or !m.draft_probabilities or m.shared_costs.len != 0) return;
+            m.shared_heads = true;
+            m.shared_price_policy = .flashnext_cuda_mtp;
         }
 
         /// Whether every used entry was timed: in row order, positive and finite, ascending, step > 0.

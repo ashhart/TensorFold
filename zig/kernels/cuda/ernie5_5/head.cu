@@ -1,4 +1,4 @@
-// ERNIE 5.5's head: MultiMax on the fp32 logits in place (the vendor's order), DSpark's pick, the target's draw.
+// ERNIE 5.5's head: MultiMax on the fp32 logits in place (the vendor's order), DSpark's pick and halves, the draw.
 
 namespace ernie55h {
 
@@ -82,6 +82,73 @@ __device__ __forceinline__ void pick(const float* __restrict__ logits, const flo
     }
     __syncthreads();
     if (threadIdx.x == 0) *out = won, *fault = bad;
+    for (int d = threadIdx.x; d < rank; d += blockDim.x) ev[d] = w1[static_cast<long long>(won) * rank + d];
+}
+
+// One block over a half: MultiMax(logits + bias) max bits, lowest index, fault (non-finite: 0, 0, 1).
+template <Pick P>
+__device__ __forceinline__ void pick_half(const float* __restrict__ logits, const float* __restrict__ bias,
+                                          long long vocab, float r0, float r1, float r2, float r3, float t0, float t1,
+                                          float t2, float t3, int* __restrict__ slot) {
+    __shared__ float sv[32];
+    __shared__ int si[32];
+    const float none = __uint_as_float(0xff800000u);
+    const int nobody = 0x7fffffff;
+    float best = none;
+    int at = nobody;
+    int bad = 0;
+    for (long long j = threadIdx.x; j < vocab; j += blockDim.x) {
+        const float z = P == unbiased ? logits[j] : __fadd_rn(logits[j], bias[j]);
+        const float y = multimax<false, false>(z, r0, r1, r2, r3, t0, t1, t2, t3);
+        if (!isfinite(y)) {
+            bad = 1;
+        } else if (y > best || (P == upper && y == best)) {
+            best = y;
+            at = static_cast<int>(j);
+        }
+    }
+    for (int o = 16; o > 0; o >>= 1) {
+        const float v = __shfl_down_sync(0xffffffffu, best, o);
+        const int i = __shfl_down_sync(0xffffffffu, at, o);
+        if (wins<P>(v, i, best, at)) best = v, at = i;
+    }
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+    if (lane == 0) sv[warp] = best, si[warp] = at;
+    bad = __syncthreads_or(bad);
+    if (warp == 0) {
+        const bool held = lane < static_cast<int>(blockDim.x >> 5);
+        best = held ? sv[lane] : none;
+        at = held ? si[lane] : nobody;
+        for (int o = 16; o > 0; o >>= 1) {
+            const float v = __shfl_down_sync(0xffffffffu, best, o);
+            const int i = __shfl_down_sync(0xffffffffu, at, o);
+            if (wins<P>(v, i, best, at)) best = v, at = i;
+        }
+        if (lane == 0) {
+            const bool off = bad || at == nobody;
+            slot[0] = off ? 0 : __float_as_int(best);
+            slot[1] = off ? 0 : at;
+            slot[2] = bad;
+        }
+    }
+}
+
+// Join halves: upper pick only if greater (ties stay low; UPPER: high), either fault 0; w1's row.
+template <bool UPPER>
+__device__ __forceinline__ void join(const int* __restrict__ slots, int half, const unsigned short* __restrict__ w1,
+                                     int rank, unsigned short* __restrict__ ev, int* __restrict__ out,
+                                     int* __restrict__ fault) {
+    __shared__ int won;
+    if (threadIdx.x == 0) {
+        const float lo = __int_as_float(slots[0]);
+        const float hi = __int_as_float(slots[3]);
+        const int bad = slots[2] | slots[5];
+        won = bad ? 0 : ((UPPER ? hi >= lo : hi > lo) ? half + slots[4] : slots[1]);
+        *out = won;
+        *fault = bad;
+    }
+    __syncthreads();
     for (int d = threadIdx.x; d < rank; d += blockDim.x) ev[d] = w1[static_cast<long long>(won) * rank + d];
 }
 
@@ -197,6 +264,45 @@ extern "C" __global__ void __launch_bounds__(1024)
                                      const unsigned short* __restrict__ w1, int rank, unsigned short* __restrict__ ev,
                                      int* __restrict__ out, int* __restrict__ fault) {
     ernie55h::pick<ernie55h::unbiased>(logits, bias, vocab, r0, r1, r2, r3, t0, t1, t2, t3, w1, rank, ev, out, fault);
+}
+
+// A rank's half of the DSpark hold's draft row: its slot for tf_ernie55_dsp_join, one block of 1,024.
+extern "C" __global__ void __launch_bounds__(1024)
+    tf_ernie55_dsp_pick_half(const float* __restrict__ logits, const float* __restrict__ bias, long long vocab,
+                             float r0, float r1, float r2, float r3, float t0, float t1, float t2, float t3,
+                             int* __restrict__ slot) {
+    ernie55h::pick_half<ernie55h::lower>(logits, bias, vocab, r0, r1, r2, r3, t0, t1, t2, t3, slot);
+}
+
+// The contract's planted control: ties to the higher index.
+extern "C" __global__ void __launch_bounds__(1024)
+    tf_ctl_ernie55_dsp_pick_half_upper(const float* __restrict__ logits, const float* __restrict__ bias,
+                                       long long vocab, float r0, float r1, float r2, float r3, float t0, float t1,
+                                       float t2, float t3, int* __restrict__ slot) {
+    ernie55h::pick_half<ernie55h::upper>(logits, bias, vocab, r0, r1, r2, r3, t0, t1, t2, t3, slot);
+}
+
+// The contract's planted control: the Markov bias not added.
+extern "C" __global__ void __launch_bounds__(1024)
+    tf_ctl_ernie55_dsp_pick_half_unbiased(const float* __restrict__ logits, const float* __restrict__ bias,
+                                          long long vocab, float r0, float r1, float r2, float r3, float t0, float t1,
+                                          float t2, float t3, int* __restrict__ slot) {
+    ernie55h::pick_half<ernie55h::unbiased>(logits, bias, vocab, r0, r1, r2, r3, t0, t1, t2, t3, slot);
+}
+
+// The DSpark hold's draft row from the two halves' slots, and the next row's Markov input, one block of 256.
+extern "C" __global__ void __launch_bounds__(256)
+    tf_ernie55_dsp_join(const int* __restrict__ slots, int half, const unsigned short* __restrict__ w1, int rank,
+                        unsigned short* __restrict__ ev, int* __restrict__ out, int* __restrict__ fault) {
+    ernie55h::join<false>(slots, half, w1, rank, ev, out, fault);
+}
+
+// The contract's planted control: a tie to the upper half.
+extern "C" __global__ void __launch_bounds__(256)
+    tf_ctl_ernie55_dsp_join_upper(const int* __restrict__ slots, int half, const unsigned short* __restrict__ w1,
+                                  int rank, unsigned short* __restrict__ ev, int* __restrict__ out,
+                                  int* __restrict__ fault) {
+    ernie55h::join<true>(slots, half, w1, rank, ev, out, fault);
 }
 
 // n logits in place, 256 a block.

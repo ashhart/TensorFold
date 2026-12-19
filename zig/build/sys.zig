@@ -7,7 +7,8 @@ pub fn wire(b: *std.Build) void {
     var seen_mods: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
     var per_target: std.StringHashMapUnmanaged(*std.Build.Module) = .empty;
     var memory_targets: std.StringHashMapUnmanaged(*std.Build.Module) = .empty;
-    var w: Walk = .{ .b = b, .seen_steps = &seen_steps, .seen_mods = &seen_mods, .per_target = &per_target, .memory_targets = &memory_targets };
+    var asd_targets: std.StringHashMapUnmanaged(*std.Build.Module) = .empty;
+    var w: Walk = .{ .b = b, .seen_steps = &seen_steps, .seen_mods = &seen_mods, .per_target = &per_target, .memory_targets = &memory_targets, .asd_targets = &asd_targets };
     for (b.top_level_steps.values()) |top| w.step(&top.step);
 }
 
@@ -18,6 +19,7 @@ const Walk = struct {
     per_target: *std.StringHashMapUnmanaged(*std.Build.Module),
 
     memory_targets: *std.StringHashMapUnmanaged(*std.Build.Module),
+    asd_targets: *std.StringHashMapUnmanaged(*std.Build.Module),
     cli_opts: ?*std.Build.Step.Options = null,
 
     fn step(w: *Walk, s: *std.Build.Step) void {
@@ -39,13 +41,19 @@ const Walk = struct {
             const needs_memory = std.mem.indexOf(u8, path, "flashnext") != null or
                 std.mem.indexOf(u8, path, "residency") != null or ends(path, "cli/tests.zig") or
                 ends(path, "src/tensorfold.zig") or ends(path, "cli/cli.zig") or ends(path, "cli/cli_dispatch_test.zig") or
-                ends(path, "native/metal.zig") or ends(path, "src/main.zig");
+                ends(path, "cli/cli_wiring_ux_test.zig") or ends(path, "native/metal.zig") or ends(path, "src/main.zig");
             if (needs_memory and !ends(path, "flashnext/load_memory.zig") and !m.import_table.contains("flashnext_memory"))
                 m.addImport("flashnext_memory", w.memory(target));
-            const needs_cli_opts = ends(path, "cli/cli.zig") or ends(path, "cli/cli_dispatch_test.zig") or ends(path, "cli/tests.zig") or
-                ends(path, "cli/update_cmd.zig") or ends(path, "src/main.zig");
+            const needs_cli_opts = ends(path, "cli/cli.zig") or ends(path, "cli/cli_dispatch_test.zig") or
+                ends(path, "cli/cli_wiring_ux_test.zig") or ends(path, "cli/tests.zig") or ends(path, "cli/update_cmd.zig") or
+                ends(path, "src/main.zig");
             if (needs_cli_opts and !m.import_table.contains("cli_build_options"))
                 m.addOptions("cli_build_options", w.cliOptions());
+            const needs_asd = ends(path, "cli/cli.zig") or ends(path, "cli/tests.zig") or
+                ends(path, "cli/cli_dispatch_test.zig") or ends(path, "cli/cli_wiring_ux_test.zig") or
+                ends(path, "cli/fit_recommend_cmd.zig") or ends(path, "src/main.zig");
+            if (needs_asd and !m.import_table.contains("auto_serve_defaults"))
+                m.addImport("auto_serve_defaults", w.autoServeDefaults(target));
         };
         for (m.import_table.values()) |dep| w.module(dep, target);
     }
@@ -56,6 +64,13 @@ const Walk = struct {
         o.addOption([]const u8, "version", @import("../../build.zig.zon").version);
         w.cli_opts = o;
         return o;
+    }
+
+    fn autoServeDefaults(w: *Walk, target: std.Build.ResolvedTarget) *std.Build.Module {
+        const key = target.result.zigTriple(w.b.allocator) catch @panic("OOM");
+        const slot = w.asd_targets.getOrPut(w.b.allocator, key) catch @panic("OOM");
+        if (!slot.found_existing) slot.value_ptr.* = w.b.createModule(.{ .root_source_file = w.b.path("zig/src/native/auto_serve_defaults.zig"), .target = target });
+        return slot.value_ptr.*;
     }
 
     fn memory(w: *Walk, target: std.Build.ResolvedTarget) *std.Build.Module {

@@ -1,5 +1,7 @@
 const std = @import("std");
 const model = @import("model.zig");
+const model_layer_gdn = @import("model_layer_gdn.zig");
+const model_mamba2 = @import("model_mamba2.zig");
 const layout = @import("model_prefill_layout.zig");
 const shaders = @import("shaders");
 
@@ -98,4 +100,32 @@ test "swiglu MoE batched prefill allocates full bucket, gather, and sums workspa
     try std.testing.expectEqual(@as(usize, 256), dense_sb.sums);
     try std.testing.expect(std.mem.indexOf(u8, shaders.moe, "threadgroup uint cnt[512];") != null);
     try std.testing.expectEqual(@as(usize, 512), layout.moe_bucket_max_experts);
+}
+
+test "GDN ChunkWY/NAX and fused Mamba-2 default off for bit-exact paths and respect opt-in flags" {
+    try std.testing.expect(!model_layer_gdn.chunkGdnEnabled(null, null));
+    try std.testing.expect(!model_layer_gdn.chunkGdnEnabled("0", null));
+    try std.testing.expect(!model_layer_gdn.chunkGdnEnabled("false", null));
+    try std.testing.expect(model_layer_gdn.chunkGdnEnabled("1", null));
+    try std.testing.expect(model_layer_gdn.chunkGdnEnabled("1", "0"));
+    try std.testing.expect(!model_layer_gdn.chunkGdnEnabled("1", "1"));
+    try std.testing.expect(!model_layer_gdn.shouldUseChunkGdn(64, true, 0, 128, 128, true, null, null));
+    try std.testing.expect(model_layer_gdn.shouldUseChunkGdn(64, true, 0, 128, 128, true, "1", null));
+    try std.testing.expect(!model_layer_gdn.shouldUseChunkGdn(16, true, 0, 128, 128, true, "1", null));
+    try std.testing.expect(!model_layer_gdn.shouldUseChunkGdn(64, true, 0, 128, 128, true, "1", "1"));
+
+    try std.testing.expect(!model_mamba2.fusedMambaEnabled(null, null));
+    try std.testing.expect(!model_mamba2.fusedMambaEnabled("0", null));
+    try std.testing.expect(!model_mamba2.fusedMambaEnabled("false", null));
+    try std.testing.expect(model_mamba2.fusedMambaEnabled("1", null));
+    try std.testing.expect(model_mamba2.fusedMambaEnabled("1", "0"));
+    try std.testing.expect(!model_mamba2.fusedMambaEnabled("1", "1"));
+    try std.testing.expect(!model_mamba2.shouldUseFusedMamba(1, true, 128, 512, true, null, null));
+    try std.testing.expect(model_mamba2.shouldUseFusedMamba(1, true, 128, 512, true, "1", null));
+    try std.testing.expect(!model_mamba2.shouldUseFusedMamba(2, true, 128, 512, true, "1", null));
+    try std.testing.expect(!model_mamba2.shouldUseFusedMamba(1, true, 128, 512, true, "1", "1"));
+}
+
+test {
+    _ = model;
 }

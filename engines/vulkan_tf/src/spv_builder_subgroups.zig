@@ -23,6 +23,15 @@ pub fn subgroupIAdd(self: *Builder, ty: u32, val: u32) u32 {
     return id;
 }
 
+pub fn subgroupExclusiveIAdd(self: *Builder, ty: u32, val: u32) u32 {
+    self.addCap(Cap.group_non_uniform);
+    self.addCap(Cap.group_non_uniform_arithmetic);
+    const sc = self.constU32(Scope.subgroup);
+    const id = self.allocId();
+    self.emitInst(&self.body, Op.group_non_uniform_i_add, &.{ ty, id, sc, GroupOp.exclusive_scan, val });
+    return id;
+}
+
 pub fn subgroupFMax(self: *Builder, val_f32: u32) u32 {
     self.addCap(Cap.group_non_uniform);
     self.addCap(Cap.group_non_uniform_arithmetic);

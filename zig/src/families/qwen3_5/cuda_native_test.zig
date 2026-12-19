@@ -12,3 +12,7 @@ test "Qwen stepped prefill: a cap (the flag's or fcfs's) cuts on the 128 grid in
 test "CUDA prefill adapter: native off vtable and first-before-absorb lifecycle" {
     try @import("cuda_prefill_adapter_test.zig").backend(Lanes, Lanes.backend);
 }
+
+test {
+    _ = @import("cuda_record_readback.zig");
+}

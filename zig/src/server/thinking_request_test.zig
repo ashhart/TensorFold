@@ -217,7 +217,7 @@ test "thinking request: Responses without reasoning keeps main's prompt under ei
 }
 
 test "thinking request: off without a template switch or closable prefix refuses by name" {
-    for ([_][]const u8{ off, ",\"thinking\":false", ",\"thinking\":{\"type\":\"disabled\"}", ",\"reasoning_effort\":\"none\"", ",\"chat_template_kwargs\":{\"thinking\":false}", ",\"chat_template_kwargs\":{\"reasoning_effort\":\"none\"}" }) |extra|
+    for ([_][]const u8{ off, ",\"thinking\":false", ",\"thinking\":{\"type\":\"disabled\"}", ",\"reasoning\":{\"enabled\":false}", ",\"reasoning\":{\"effort\":\"none\"}", ",\"reasoning_effort\":\"none\"", ",\"chat_template_kwargs\":{\"thinking\":false}", ",\"chat_template_kwargs\":{\"reasoning_effort\":\"none\"}" }) |extra|
         try check(plain, true, true, extra, 400, &.{});
     try check("H<think></think>H", true, true, off, 400, &.{});
 }
@@ -232,6 +232,7 @@ test "thinking request: omission, enabled requests and nonreasoning templates ke
 test "thinking request: switched, already closed and closable prefixes keep their exact ids" {
     for ([_]bool{ false, true }) |default| {
         try check(switched, true, default, off, 200, &.{ 0, 301 });
+        try check(switched, true, default, ",\"reasoning\":{\"enabled\":false}", 200, &.{ 0, 301 });
         try check(unclosed_switch, true, default, off, 200, &.{ 1, 0 });
         try check(closed, true, default, off, 200, &.{ 0, 300, 301 });
         try check(dangling, true, default, off, 200, &.{ 0, 300, 301 });
@@ -287,7 +288,7 @@ fn checkpoint(source: []const u8, config: []const u8, kind: []const u8, expected
         // The legacy entry point is used by main and by internal requests; it adds the same closing token.
         const legacy = try @import("prompt.zig").renderIds(srv, &cx, messages, &.{}, false, null, true);
         try t.expectEqualSlices(u32, closed_ids, legacy);
-        for ([_][]const u8{ off, ",\"thinking\":false", ",\"thinking\":{\"type\":\"disabled\"}", ",\"reasoning_effort\":\"none\"", ",\"chat_template_kwargs\":{\"thinking\":false}", ",\"chat_template_kwargs\":{\"reasoning_effort\":\"none\"}" }) |extra|
+        for ([_][]const u8{ off, ",\"thinking\":false", ",\"thinking\":{\"type\":\"disabled\"}", ",\"reasoning\":{\"enabled\":false}", ",\"reasoning\":{\"effort\":\"none\"}", ",\"reasoning_effort\":\"none\"", ",\"chat_template_kwargs\":{\"thinking\":false}", ",\"chat_template_kwargs\":{\"reasoning_effort\":\"none\"}" }) |extra|
             try checkpointReply(srv, a, &script, extra, legacy);
         try checkpointReply(srv, a, &script, "", if (default) raw_ids else legacy);
         try checkpointReply(srv, a, &script, ",\"thinking\":true", raw_ids);
@@ -483,4 +484,39 @@ test "Inkling 2 thinking budget: a channel grammar waits for its own close witho
     const answer = try constraint.next(t.allocator);
     if (answer) |bits| t.allocator.free(bits);
     try t.expect(answer != null);
+}
+
+test "thinking request: reasoning fallback precedence, invalid effort refusal and omission" {
+    const t = std.testing;
+    const fields = @import("fields.zig");
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cx: @import("errors.zig").Cx = .{ .a = a };
+    const levels = &[_][]const u8{ "low", "medium", "high" };
+    // Omitted reasoning, non-object reasoning and non-boolean reasoning.enabled keep default unset behavior.
+    for ([_][]const u8{ "{}", "{\"reasoning\":null}", "{\"reasoning\":\"high\"}", "{\"reasoning\":{\"enabled\":\"false\"}}" }) |raw| {
+        const got = try fields.thinkingFields(&cx, (try json.parse(a, raw)).ok, levels);
+        try t.expectEqual(@as(?bool, null), got.enable);
+        try t.expectEqual(@as(?[]const u8, null), got.effort);
+    }
+    const en = try fields.thinkingFields(&cx, (try json.parse(a, "{\"reasoning\":{\"enabled\":true}}")).ok, levels);
+    try t.expectEqual(@as(?bool, true), en.enable);
+    try t.expectEqual(@as(?[]const u8, null), en.effort);
+    const ef = try fields.thinkingFields(&cx, (try json.parse(a, "{\"reasoning\":{\"effort\":\"low\"}}")).ok, levels);
+    try t.expectEqual(@as(?bool, true), ef.enable);
+    try t.expectEqualStrings("low", ef.effort.?);
+    const auto_fb = try fields.thinkingFields(&cx, (try json.parse(a, "{\"reasoning_effort\":\"auto\",\"reasoning\":{\"effort\":\"medium\"}}")).ok, levels);
+    try t.expectEqualStrings("medium", auto_fb.effort.?);
+    const top_wins = try fields.thinkingFields(&cx, (try json.parse(a, "{\"thinking\":false,\"reasoning_effort\":\"high\",\"reasoning\":{\"enabled\":true,\"effort\":\"low\"}}")).ok, levels);
+    try t.expectEqual(@as(?bool, false), top_wins.enable);
+    try t.expectEqualStrings("high", top_wins.effort.?);
+    const kw_wins = try fields.thinkingFields(&cx, (try json.parse(a, "{\"chat_template_kwargs\":{\"enable_thinking\":false},\"reasoning\":{\"enabled\":true}}")).ok, levels);
+    try t.expectEqual(@as(?bool, false), kw_wins.enable);
+    const clear_none = try fields.thinkingFields(&cx, (try json.parse(a, "{\"reasoning_effort\":\"none\",\"reasoning\":{\"enabled\":true}}")).ok, levels);
+    try t.expectEqual(@as(?bool, true), clear_none.enable);
+    try t.expectEqual(@as(?[]const u8, null), clear_none.effort);
+    for ([_][]const u8{ "{\"reasoning\":{\"effort\":\"bogus\"}}", "{\"reasoning\":{\"effort\":42}}" }) |bad| {
+        try t.expectError(error.Refused, fields.thinkingFields(&cx, (try json.parse(a, bad)).ok, levels));
+    }
 }

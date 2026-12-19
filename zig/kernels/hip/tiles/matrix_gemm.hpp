@@ -3,6 +3,7 @@
 // gfx11 WMMA prefill GEMM (BF16, m >= 16): codes are exact in BF16, so WMMA sums match the dot2 chain bit for bit.
 
 #include "common/wmma.hpp"
+#include "tiles/epilogue.hpp"
 #include "tiles/gemm.hpp"
 #include "tiles/plan.hpp"
 
@@ -48,12 +49,21 @@ __device__ __forceinline__ void wmma_decode_chunk(const uint32_t (&w)[Dec::kWord
 
 // Dec reads the words and group terms, Act the rows of x, T (a matrix-core Dot) multiplies and Epi stores.
 // SKEW stages x and the codes in unpadded rows (less LDS, so three blocks a WGP on RDNA3.5); the sums are the same.
-template <class Dec, class Act, class T, class Epi, bool SKEW = false>
+template <class Dec, class Act, class T, class Epi, bool SKEW = false, bool PAIR_ROWS = false>
 __device__ __forceinline__ void wmma_gemm_tile(typename Dec::Args& a) {
 #if TF_DEVICE_WMMA_GFX11
     if (!Dec::take_item(a, blockIdx.z)) return;
     int bx, by;
-    band_tile(bx, by);
+    if constexpr (PAIR_ROWS) {
+        // Visit the two row tiles sharing a weight panel together. A final odd row keeps its own columns.
+        const int row = blockIdx.y & ~1;
+        const int pos = (blockIdx.y & 1) * gridDim.x + blockIdx.x;
+        const bool pair = row + 1 < static_cast<int>(gridDim.y);
+        by = row + (pair ? (pos & 1) : 0);
+        bx = pair ? pos >> 1 : pos;
+    } else {
+        band_tile(bx, by);
+    }
     const int m0 = by * kGemmM;
     const int n0 = bx * kGemmN;
     if (m0 >= a.m || n0 >= a.n) return;
@@ -279,6 +289,32 @@ __device__ __forceinline__ void wmma_gemm_tile(typename Dec::Args& a) {
                         for (int i = 0; i < 8; ++i) acc[mt][nt][i] = Dec::fold_bias(acc[mt][nt][i], sx[mt][i], bi[nt]);
             }
             wmma_lds_sync();
+        }
+        if constexpr (PAIR_ROWS) {
+            static_assert(std::is_same_v<Epi, GemmOut<T>>);
+            // Resolve a routed row once for all four stores. The output type is uniform across the grid.
+            auto store = [&](auto* dst) {
+                using Out = std::remove_pointer_t<decltype(dst)>;
+#pragma unroll
+                for (int mt = 0; mt < 2; ++mt) {
+#pragma unroll
+                    for (int i = 0; i < 8; ++i) {
+                        const int row = m0 + wm * 32 + mt * 16 + 2 * i + rh;
+                        if (row >= a.m) continue;
+                        Out* target = dst + out_row(a, row) * a.n;
+#pragma unroll
+                        for (int nt = 0; nt < 4; ++nt) {
+                            const int col = n0 + wn * 64 + nt * 16 + rl;
+                            if (col >= a.n) continue;
+                            if constexpr (std::is_same_v<Out, float>) target[col] = acc[mt][nt][i];
+                            else target[col] = narrow<T>(acc[mt][nt][i]);
+                        }
+                    }
+                }
+            };
+            if (a.out16) store(reinterpret_cast<typename T::elem*>(a.out16));
+            else store(a.out);
+            return;
         }
 #pragma unroll
         for (int mt = 0; mt < 2; ++mt) {

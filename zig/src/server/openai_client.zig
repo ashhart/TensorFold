@@ -13,7 +13,7 @@ pub const ClientOut = struct {
     a: Allocator,
 
     pub fn out(c: *ClientOut) Out {
-        return .{ .ctx = c, .vt = &.{ .open = open, .event = event, .reply = reply, .keepalive = keepalive } };
+        return .{ .ctx = c, .vt = &.{ .incremental = true, .open = open, .event = event, .reply = reply, .keepalive = keepalive } };
     }
 
     fn open(ctx: *anyopaque, _: usize) error{Closed}!void {

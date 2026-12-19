@@ -140,6 +140,7 @@ pub const Rows = struct {
     second_sight: @import("rows_second_sight.zig").SecondSight = .{},
     cadence: cadence.Cadence = .{},
     read_cache: @import("rows_read_cache.zig").Cache = .{},
+    forget_pending: @import("rows_forget.zig").Pending = .{},
     pinned_disk: ?Name = null, // disk state being restored: skipped by disk eviction while making RAM room
 
     /// The store under `o.root` for `o.identity` (made 0700 when missing); its files are read, unreferenced blocks go.
@@ -181,6 +182,7 @@ pub const Rows = struct {
         write.stop(r, write.nowNs());
         if (r.fetch) |f| f.destroy();
         r.read_cache.deinit(r.gpa);
+        r.forget_pending.deinit(r.gpa);
         if (r.job) |j| write.abort(r, j);
         for (r.queue.items) |q| r.gpa.free(q.starts);
         r.cadence.deinit(r.gpa);
@@ -295,7 +297,7 @@ pub const Rows = struct {
         while (it.next()) |kv| if (kv.value_ptr.refs == 0 and !write.wanted(r, kv.key_ptr.*)) gone.append(r.gpa, kv.key_ptr.*) catch {};
         if (gone.items.len > 0) write.fence(r);
         for (gone.items) |n| {
-            unlinkName(r.dir, n, ".blk");
+            r.file_io.unlinkName(r.dir, n, ".blk") catch continue;
             r.read_cache.invalidateStem(r.gpa, n);
             _ = r.blocks.remove(n);
         }
@@ -414,6 +416,7 @@ pub const Rows = struct {
     pub fn forgetAll(r: *Rows) u64 {
         write.fence(r);
         r.read_cache.clear(r.gpa);
+        r.forget_pending.clear(r.gpa);
         if (r.job) |j| write.abort(r, j);
         for (r.queue.items) |q| r.gpa.free(q.starts);
         r.queue.clearRetainingCapacity();
@@ -434,6 +437,7 @@ pub const Rows = struct {
         }.none);
         return before;
     }
+    pub const forgetPrefix = @import("rows_forget.zig").forget;
     pub const expire = expiry.expire;
 
     /// The files under the store's directory: states read back and checked by name, blocks by size; leftovers go.

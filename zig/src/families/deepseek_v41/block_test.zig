@@ -373,3 +373,63 @@ test "release_fp8 sizes s.attn.ticket to 1024 words, enables ATTN_SPLIT, and ski
         try t.expect(saw_ex_f32);
     }
 }
+
+test "MTP mixed expert widths (routed k2=8, shared k2=16) fall back cleanly to bit-exact upstream grouped kernel" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const c: Config = .{};
+    var w = try widths(a);
+
+    try t.expectEqual([2]i64{ 8, 8 }, try block.groupedK2Range(8, 8));
+    try t.expectEqual([2]i64{ 2, 10 }, try block.groupedK2Range(2, 10));
+    try t.expectEqual([2]i64{ 2, 16 }, try block.groupedK2Range(8, 16));
+    try t.expectEqual([2]i64{ 2, 16 }, try block.groupedK2Range(2, 16));
+    try t.expectError(error.NoInstance, block.groupedK2Range(1, 8));
+    try t.expectError(error.NoInstance, block.groupedK2Range(10, 8));
+    try t.expectError(error.NoInstance, block.groupedK2Range(8, 17));
+
+    // Simulate exllamav3 -mb 4 -hq 2 on MTP layer 40: routed k2=8, shared_experts k2=16 -> range [8, 16].
+    try w.experts.put(a, 40, .{ .{ 8, 16 }, .{ 8, 16 } });
+    for ([_]bool{ false, true }) |x3ld_epi| {
+        const cs = try block.emit(a, &c, &w, .{ .x3ld_epi = x3ld_epi }, &.{40}, 1, 0, false);
+        var grouped_calls: usize = 0;
+        var x3ld_calls: usize = 0;
+        var epilogues: usize = 0;
+        for (cs) |call| {
+            if (std.mem.eql(u8, call.name, "tensorfold_exl3_experts_v1.grouped")) {
+                grouped_calls += 1;
+                try t.expectEqual(@as(i64, 2), call.args[16].arg.i); // cb=mul1
+                try t.expectEqual(@as(i64, 8), call.args[17].arg.i); // nt=8
+                try t.expectEqual(@as(i64, 4), call.args[18].arg.i); // warps=4
+                try t.expectEqual(@as(i64, 1), call.args[19].arg.i); // pf=1
+                try t.expectEqual(@as(i64, 2), call.args[20].arg.i); // lo=2
+                try t.expectEqual(@as(i64, 16), call.args[21].arg.i); // hi=16
+            } else if (std.mem.startsWith(u8, call.name, "tf_dsv41_x3ld")) {
+                x3ld_calls += 1;
+            } else if (std.mem.eql(u8, call.name, "tensorfold_exl3_experts_v1.gateup_epilogue") or
+                std.mem.eql(u8, call.name, "tensorfold_exl3_experts_v1.down_combine"))
+            {
+                epilogues += 1;
+            }
+        }
+        try t.expectEqual(@as(usize, 2), grouped_calls);
+        try t.expectEqual(@as(usize, 0), x3ld_calls);
+        try t.expectEqual(@as(usize, 2), epilogues);
+    }
+
+    // Standard layer 0 within k2 <= 12 keeps tf_dsv41_x3ld_v1.grouped unchanged.
+    const cs_std = try block.emit(a, &c, &w, .{}, &.{0}, 1, 0, false);
+    var std_x3ld: usize = 0;
+    var std_up: usize = 0;
+    for (cs_std) |call| {
+        if (std.mem.eql(u8, call.name, "tf_dsv41_x3ld_v1.grouped")) std_x3ld += 1;
+        if (std.mem.eql(u8, call.name, "tensorfold_exl3_experts_v1.grouped")) std_up += 1;
+    }
+    try t.expectEqual(@as(usize, 2), std_x3ld);
+    try t.expectEqual(@as(usize, 0), std_up);
+
+    // Out-of-range k2 (hi=17) still refuses cleanly with error.NoInstance.
+    try w.experts.put(a, 40, .{ .{ 8, 17 }, .{ 8, 16 } });
+    try t.expectError(error.NoInstance, block.emit(a, &c, &w, .{}, &.{40}, 1, 0, false));
+}

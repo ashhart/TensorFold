@@ -7,6 +7,7 @@ import { Button, Input } from '../ui'
 import { Section, SettingsPane } from './shared'
 import { ENGINE_ENV_PRESETS, isDeniedEngineEnvKey, normalizeEngineEnvOverrides } from '../../../shared/engine-advanced-env'
 import { ControlVectorSettings } from './ControlVectorSettings'
+import { HfFallbackSection } from './HfFallbackSection'
 import type { EngineEnvOverrides } from '../../lib/types'
 
 // Advanced engine environment: the variables a power user passes through to every
@@ -129,6 +130,7 @@ export function EngineAdvancedSettings() {
         </p>
       </Section>
       <ControlVectorSettings />
+      <HfFallbackSection />
     </SettingsPane>
   )
 }

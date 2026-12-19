@@ -252,10 +252,10 @@ test "Qwen4 CUDA wide prefill: ModelOpt NVFP4 candidate gating and 32 GiB admiss
             return error.Qwen4PathDoesNotFit;
         }
     };
-    // Phase-aware scratch admits 1024 rows with 1 GiB above the four-stream baseline; 4 GiB admits 2048.
+    // Bounded head scratch admits 2048 rows with 1 GiB above the four-stream baseline.
     const headroom = try Cases.pick(&c, weights, baseline.device + (1 << 30), &p);
-    try t.expectEqual(@as(usize, 1024), headroom.pw);
-    try t.expectEqual(@as(usize, 1024), headroom.rows);
+    try t.expectEqual(@as(usize, 2048), headroom.pw);
+    try t.expectEqual(@as(usize, 2048), headroom.rows);
     try t.expectEqual(@as(usize, 2048), (try Cases.pick(&c, weights, baseline.device + (@as(u64, 4) << 30), &p)).pw);
     // One byte below each larger threshold steps down without reducing the four serving streams.
     try t.expectEqual(@as(usize, 128), (try Cases.pick(&c, weights, plan_256.device - 1, &p)).pw);

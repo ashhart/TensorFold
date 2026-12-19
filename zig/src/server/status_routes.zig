@@ -108,6 +108,7 @@ pub fn openHealth(srv: *Server, a: Allocator, reset_peak: bool) !Value {
     try o.put(a, "live", try live.snapshot(a, status));
     // --allow-switch: the compact switch object is additive to this detailed body; keyed health stays {"status": "ok"}
     if (srv.switch_state) |sw| try o.put(a, "switch", try @import("model_switch.zig").object(a, sw));
+    if (srv.tier_residency_status) |tr| try @import("tier_residency_health.zig").attach(a, o, tr);
     const ident = srv.config.identity;
     for ([_][2][]const u8{
         .{ "version", ident.version },
@@ -199,6 +200,8 @@ test "the scrape reads an engine live only when it is healthy and the ledger sna
 fn ledgerCounts(status: *api.Status, snap: api.load_ledger.Snapshot) void {
     const r = snap.requests orelse return;
     status.running = r.running;
+    status.prefilling = r.prefilling;
+    status.decoding = r.decoding;
     status.waiting = r.waiting;
     status.preemptions = r.requeued + r.yields;
 }
@@ -206,8 +209,8 @@ fn ledgerCounts(status: *api.Status, snap: api.load_ledger.Snapshot) void {
 /// The fallback body's counts, never a zero: none when the ledger is parked or the parked stub (`stub`) answered.
 fn parkedView(snap: api.load_ledger.Snapshot, status: api.Status, stub: bool) @import("metrics.zig").Metrics.Parked {
     const hide = snap.parked or stub;
-    const r = snap.requests orelse return .{ .parked = hide, .running = status.running, .waiting = status.waiting, .generation = status.generation_tokens };
-    return .{ .parked = hide, .running = r.running, .waiting = r.waiting, .generation = status.generation_tokens };
+    const r = snap.requests orelse return .{ .parked = hide, .running = status.running, .prefilling = status.prefilling, .decoding = status.decoding, .waiting = status.waiting, .generation = status.generation_tokens };
+    return .{ .parked = hide, .running = r.running, .prefilling = r.prefilling, .decoding = r.decoding, .waiting = r.waiting, .generation = status.generation_tokens };
 }
 
 test "the fallback body hides engine counts the parked stub answered, also while the ledger is not yet parked" {

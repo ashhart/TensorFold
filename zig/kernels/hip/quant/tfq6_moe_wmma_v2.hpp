@@ -2,7 +2,7 @@
 
 // TensorFold TFQ v6 wave32 fused INT8 WMMA MoE kernels for RDNA 3/3.5 (gfx11) and RDNA 4 (gfx12).
 // Pre-quantizes gate/up activations once per routed slot, fuses down A8 quantization into the gate/up epilogue,
-// and tiles 64 rows across 2x8 waves (512 threads) with LDS B staging to preserve 0-bit scalar parity.
+// and tiles 64 or 128 rows across 2x8 waves (512 threads) with LDS B staging to preserve 0-bit scalar parity.
 
 #include "quant/tfq6_moe_wmma.hpp"
 
@@ -11,7 +11,15 @@ namespace rocm {
 
 #if defined(__GFX11__) || defined(__GFX12__)
 
-static constexpr uint32_t TFQ6_WMMA_V2_BM = 64u;
+// On gfx1151 two 64-row panels reuse each decoded weight tile. Other chips keep the single-panel layout.
+#if defined(__gfx1151__)
+static constexpr bool TFQ6_WMMA_V2_PAD = true;
+#else
+static constexpr bool TFQ6_WMMA_V2_PAD = false;
+#endif
+
+static constexpr uint32_t TFQ6_WMMA_V2_BM = TFQ6_WMMA_V2_PAD ? 128u : 64u;
+static constexpr uint32_t TFQ6_WMMA_V2_ROWS = TFQ6_WMMA_V2_PAD ? 32u : 16u;
 
 union Tfq6WmmaV2GuSm {
     struct {
@@ -20,8 +28,8 @@ union Tfq6WmmaV2GuSm {
         alignas(16) float xsc[TFQ6_WMMA_V2_BM];
     } s;
     struct {
-        alignas(16) float g[16][128];
-        alignas(16) float u[16][128];
+        alignas(16) float g[TFQ6_WMMA_V2_ROWS][128];
+        alignas(16) float u[TFQ6_WMMA_V2_ROWS][128];
     } y;
 };
 
@@ -31,25 +39,21 @@ union Tfq6WmmaV2DownSm {
         alignas(16) uint32_t b_sm[8][8][16][4];
         alignas(16) float xsc[TFQ6_WMMA_V2_BM];
     } s;
-    alignas(16) float y[16][128];
+    alignas(16) float y[TFQ6_WMMA_V2_ROWS][128];
 };
 
-#if defined(__gfx1151__)
-static constexpr bool TFQ6_WMMA_V2_PAD = true;
-#else
-static constexpr bool TFQ6_WMMA_V2_PAD = false;
-#endif
-
-// Eight threads copy one 128-byte row. Fill the tail from row zero with zero scale; only live rows are stored.
+// Four threads copy one 128-byte row. Fill the tail from row zero with zero scale; only live rows are stored.
 template <typename Shared>
 __device__ __forceinline__ void tfq6_wmma_v2_stage_a(Shared& sm, const uint32_t* a8, const float* xsc,
                                                      uint64_t slot0, uint32_t nb, uint32_t nbc, uint32_t bc) {
     const uint32_t tid = threadIdx.x;
-    const uint32_t row = tid >> 3, col = (tid & 7u) * 4u;
+    const uint32_t row = tid >> 2, col = (tid & 3u) * 8u;
     const uint64_t slot = slot0 + (row < nb ? row : 0u);
     const float scale = tid < nb ? xsc[(slot0 + tid) * nbc + bc] : 0.0f;
     // The launch accepts word-aligned inputs, not necessarily a uint4-aligned base.
-    __builtin_memcpy(&sm.s.a8[row][col], a8 + (slot * nbc + bc) * 32u + col, 16);
+    if (row < ((nb + 15u) & ~15u)) {
+        __builtin_memcpy(&sm.s.a8[row][col], a8 + (slot * nbc + bc) * 32u + col, 32);
+    }
     if (tid < TFQ6_WMMA_V2_BM) sm.s.xsc[tid] = scale;
 }
 
@@ -106,6 +110,21 @@ __device__ __forceinline__ void tfq6_wmma_v2_dot_accum(const uint32_t (&b_sm)[8]
         for (uint32_t i = 0u; i < 8u; ++i) {
             const uint32_t row1 = row_base + 16u + tfq6_wmma_c_row(lane, i);
             if (TFQ6_WMMA_V2_PAD || row1 < nb) acc[1][i] = fmaf(static_cast<float>(c1[i]), fsc * xsc[row1], acc[1][i]);
+        }
+    }
+}
+
+// The output aliases A and B in LDS. Flush whole 32-row wave bands before reusing that storage.
+__device__ __forceinline__ void tfq6_wmma_v2_flush(float (*out)[128], const float (&lo)[2][8],
+                                                   const float (&hi)[2][8], uint32_t h_base, uint32_t row_base,
+                                                   uint32_t out_col, uint32_t lane) {
+    if ((h_base & 63u) != row_base) return;
+#pragma unroll
+    for (uint32_t tm = 0u; tm < 2u; ++tm) {
+#pragma unroll
+        for (uint32_t i = 0u; i < 8u; ++i) {
+            const uint32_t r = tm * 16u + tfq6_wmma_c_row(lane, i);
+            out[r][out_col] = h_base < 64u ? lo[tm][i] : hi[tm][i];
         }
     }
 }
@@ -216,6 +235,7 @@ __device__ __forceinline__ void tfq6_moe_gu_a8_wmma_fused_impl(
         const uint32_t nb = (nrows - m0 < TFQ6_WMMA_V2_BM) ? (nrows - m0) : TFQ6_WMMA_V2_BM;
         const uint64_t slot0 = static_cast<uint64_t>(first) + m0;
         float g_acc[2][8], u_acc[2][8];
+        float g_hi[2][8] = {}, u_hi[2][8] = {};
 #pragma unroll
         for (uint32_t tm = 0u; tm < 2u; ++tm)
 #pragma unroll
@@ -255,15 +275,26 @@ __device__ __forceinline__ void tfq6_moe_gu_a8_wmma_fused_impl(
                 if constexpr (!TFQ6_WMMA_V2_PAD) fsc = tfq6_half_to_f32(sc[bc]) * ld.unit;
                 if (p == 0u) tfq6_wmma_v2_dot_accum(sm.s.b_sm, sm.s.a8, sm.s.xsc, fsc, row_base, nb, nw, lane, g_acc);
                 else tfq6_wmma_v2_dot_accum(sm.s.b_sm, sm.s.a8, sm.s.xsc, fsc, row_base, nb, nw, lane, u_acc);
+                if constexpr (TFQ6_WMMA_V2_PAD) {
+                    if (p == 0u) {
+                        tfq6_wmma_v2_dot_accum(sm.s.b_sm, sm.s.a8, sm.s.xsc, fsc, row_base + 64u, nb, nw, lane, g_hi);
+                    } else {
+                        tfq6_wmma_v2_dot_accum(sm.s.b_sm, sm.s.a8, sm.s.xsc, fsc, row_base + 64u, nb, nw, lane, u_hi);
+                    }
+                }
                 if (bc + 1u < nbc) __syncthreads();
             }
         }
 
         const uint32_t col = br * 128u + lane * 4u;
-        for (uint32_t h_base = 0u; h_base < nb; h_base += 16u) {
-            const uint32_t h_rows = (nb - h_base < 16u) ? (nb - h_base) : 16u;
+        constexpr uint32_t step = TFQ6_WMMA_V2_ROWS;
+        for (uint32_t h_base = 0u; h_base < nb; h_base += step) {
+            const uint32_t h_rows = (nb - h_base < step) ? (nb - h_base) : step;
             __syncthreads();
-            if (h_base >= row_base && h_base < row_base + 32u) {
+            if constexpr (TFQ6_WMMA_V2_PAD) {
+                tfq6_wmma_v2_flush(sm.y.g, g_acc, g_hi, h_base, row_base, out_col, lane);
+                tfq6_wmma_v2_flush(sm.y.u, u_acc, u_hi, h_base, row_base, out_col, lane);
+            } else if (h_base >= row_base && h_base < row_base + 32u) {
                 const uint32_t tm = (h_base - row_base) >> 4;
 #pragma unroll
                 for (uint32_t i = 0u; i < 8u; ++i) {
@@ -275,9 +306,9 @@ __device__ __forceinline__ void tfq6_moe_gu_a8_wmma_fused_impl(
                 }
             }
             __syncthreads();
-            if (warp < h_rows) {
-                float4 vg = *reinterpret_cast<const float4*>(sm.y.g[warp] + lane * 4u);
-                float4 vu = *reinterpret_cast<const float4*>(sm.y.u[warp] + lane * 4u);
+            for (uint32_t row = warp; row < h_rows; row += 16u) {
+                float4 vg = *reinterpret_cast<const float4*>(sm.y.g[row] + lane * 4u);
+                float4 vu = *reinterpret_cast<const float4*>(sm.y.u[row] + lane * 4u);
                 tfq6_fwht128_simd4(vg, lane);
                 tfq6_fwht128_simd4(vu, lane);
                 vg = tfq6_mul_su(vg, su_sv, s_em.gate_sv_off, col, g_sv);
@@ -297,9 +328,11 @@ __device__ __forceinline__ void tfq6_moe_gu_a8_wmma_fused_impl(
                 uint32_t pk;
                 float sc;
                 tfq6_quant_a8_wave(va, pk, sc);
-                const uint64_t slot = slot0 + h_base + warp;
+                const uint64_t slot = slot0 + h_base + row;
                 dn_a8[slot * (inter >> 2) + br * 32u + lane] = pk;
                 if (lane == 0u) dn_xsc[slot * nbc_dn + br] = sc;
+                // Keep the single-panel epilogue straight-line on other chips.
+                if constexpr (!TFQ6_WMMA_V2_PAD) break;
             }
         }
         if (m0 + TFQ6_WMMA_V2_BM < nrows) __syncthreads();
@@ -348,7 +381,9 @@ __device__ __forceinline__ void tfq6_moe_down_a8_wmma_fused_impl(
     const uint16_t* d_sc = scales + s_em.down_sc_off + static_cast<uint64_t>(br) * nbc;
     const uint32_t out_col = nw * 16u + (lane & 15u);
     const uint32_t row_base = mw * 32u;
+#if !defined(__gfx1151__)
     const Tfq6LaneDesc dd = tfq6_make_lane_desc(s_em.down_rate_x2, lane);
+#endif
 
     for (uint32_t m0 = 0u; m0 < nrows; m0 += TFQ6_WMMA_V2_BM) {
         const uint32_t nb = (nrows - m0 < TFQ6_WMMA_V2_BM) ? (nrows - m0) : TFQ6_WMMA_V2_BM;
@@ -358,12 +393,17 @@ __device__ __forceinline__ void tfq6_moe_down_a8_wmma_fused_impl(
             __syncthreads();
         }
         float acc[2][8];
+        float acc_hi[2][8] = {};
 #pragma unroll
         for (uint32_t tm = 0u; tm < 2u; ++tm)
 #pragma unroll
             for (uint32_t i = 0u; i < 8u; ++i) acc[tm][i] = 0.0f;
 
         for (uint32_t bc = 0u; bc < nbc; ++bc) {
+#if defined(__gfx1151__)
+            // Limit the descriptor lifetime with two accumulator panels and the 12-wave register budget.
+            const Tfq6LaneDesc dd = tfq6_make_lane_desc(s_em.down_rate_x2, lane);
+#endif
             float fsc;
             if constexpr (TFQ6_WMMA_V2_PAD) {
                 fsc = tfq6_half_to_f32(d_sc[bc]) * dd.unit;
@@ -382,14 +422,20 @@ __device__ __forceinline__ void tfq6_moe_down_a8_wmma_fused_impl(
 
             if constexpr (!TFQ6_WMMA_V2_PAD) fsc = tfq6_half_to_f32(d_sc[bc]) * dd.unit;
             tfq6_wmma_v2_dot_accum(sm.s.b_sm, sm.s.a8, sm.s.xsc, fsc, row_base, nb, nw, lane, acc);
+            if constexpr (TFQ6_WMMA_V2_PAD) {
+                tfq6_wmma_v2_dot_accum(sm.s.b_sm, sm.s.a8, sm.s.xsc, fsc, row_base + 64u, nb, nw, lane, acc_hi);
+            }
             if (bc + 1u < nbc) __syncthreads();
         }
 
         const uint32_t col = br * 128u + lane * 4u;
-        for (uint32_t h_base = 0u; h_base < nb; h_base += 16u) {
-            const uint32_t h_rows = (nb - h_base < 16u) ? (nb - h_base) : 16u;
+        constexpr uint32_t step = TFQ6_WMMA_V2_ROWS;
+        for (uint32_t h_base = 0u; h_base < nb; h_base += step) {
+            const uint32_t h_rows = (nb - h_base < step) ? (nb - h_base) : step;
             __syncthreads();
-            if (h_base >= row_base && h_base < row_base + 32u) {
+            if constexpr (TFQ6_WMMA_V2_PAD) {
+                tfq6_wmma_v2_flush(sm.y, acc, acc_hi, h_base, row_base, out_col, lane);
+            } else if (h_base >= row_base && h_base < row_base + 32u) {
                 const uint32_t tm = (h_base - row_base) >> 4;
 #pragma unroll
                 for (uint32_t i = 0u; i < 8u; ++i) {
@@ -398,11 +444,12 @@ __device__ __forceinline__ void tfq6_moe_down_a8_wmma_fused_impl(
                 }
             }
             __syncthreads();
-            if (warp < h_rows) {
-                float4 vy = *reinterpret_cast<const float4*>(sm.y[warp] + lane * 4u);
+            for (uint32_t row = warp; row < h_rows; row += 16u) {
+                float4 vy = *reinterpret_cast<const float4*>(sm.y[row] + lane * 4u);
                 tfq6_fwht128_simd4(vy, lane);
                 vy = tfq6_mul_su(vy, su_sv, s_em.down_sv_off, col, d_sv);
-                tfq6_store4_y(y_out, static_cast<uint64_t>(s_pair[h_base + warp]) * dims, col, vy, out_f32);
+                tfq6_store4_y(y_out, static_cast<uint64_t>(s_pair[h_base + row]) * dims, col, vy, out_f32);
+                if constexpr (!TFQ6_WMMA_V2_PAD) break;
             }
         }
         if (m0 + TFQ6_WMMA_V2_BM < nrows) __syncthreads();

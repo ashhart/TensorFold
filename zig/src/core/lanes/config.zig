@@ -10,6 +10,8 @@ pub const Cost = alloc.Cost;
 /// A shared forward's streams when neither the backend nor its host names a count (and the floor when the host does).
 pub const legacy_streams: u32 = 32;
 
+pub const SharedPricePolicy = enum { require_table, flashnext_cuda_mtp };
+
 pub const DraftKv = struct {
     bytes: u64,
     dtype: enum { bf16, f16, fp8, fp8_bf16, f32 },
@@ -21,6 +23,7 @@ pub const default_prior = [_]f64{ 0.85, 0.75, 0.7, 0.65, 0.6, 0.55, 0.5, 0.5, 0.
 
 /// What a backend reports about its loaded model: the attributes the Python engine reads at setup.
 pub const Model = struct {
+    shared_price_policy: SharedPricePolicy = .require_table,
     draft_kv: ?DraftKv = null,
     priced_windows: bool = false, // post-block chain calibration and surplus pricing; false keeps existing policies
     fixed_draft_block: bool = false, // a positive draft depth runs one fixed block pass
@@ -80,9 +83,19 @@ pub const Model = struct {
     context_copies: bool = false, // a lone head window shares its agreeing copy path and appends the rest
     copy_match: i64 = 8, // matching history tokens a copy needs
     lone_copies: bool = true, // a lone stream proposes copies (false: only streams in shared rounds do)
+
+    /// Served facts: untimed CUDA MTP needs one rank and lanes != 1, else shared heads stay off.
+    pub fn servedBy(m: Model, ranks: usize, lanes: usize) Model {
+        if (m.shared_price_policy != .flashnext_cuda_mtp or (ranks == 1 and lanes != 1)) return m;
+        var out = m;
+        out.shared_heads = false;
+        out.shared_price_policy = .require_table;
+        return out;
+    }
 };
 
 pub const Config = struct {
+    shared_price_policy: SharedPricePolicy = .require_table,
     draft_kv: ?DraftKv = null,
     priced_windows: bool = false,
     allocate_shared_drafts: bool = false, // reserve useful shared head rows before a proposal pass
@@ -192,6 +205,7 @@ pub const Config = struct {
             .allocate_shared_drafts = m.allocate_shared_drafts,
             .limit_shared_drafts = m.limit_shared_drafts,
             .shared_heads = m.shared_heads,
+            .shared_price_policy = m.shared_price_policy,
             .root_copies = (m.root_copies or indexed_suffix) and m.copy_drafts,
             .indexed_suffix = indexed_suffix and m.copy_drafts,
             .edit_cache = edit_cache,
@@ -278,10 +292,16 @@ pub const Config = struct {
         return @max(c.batch_streams, @min(admitted, c.batch_rows)); // up to 32 streams round as before
     }
 
-    /// Shared head drafts require a measured shared-round price table.
+    /// Shared heads need measured prices unless the loader explicitly selects the untimed CUDA MTP profile.
     pub fn checkSharedPrices(c: *const Config) error{UnpricedSharedDrafts}!void {
         if (!c.family_mtp or !c.shared_heads or !c.family_streams or c.most_drafts == 0) return;
         if (!c.shared_costs.empty()) return;
+        if (c.shared_price_policy == .flashnext_cuda_mtp and c.node_probabilities and
+            !c.allocate_shared_drafts and !c.granted_depth and c.draft_confidence == null)
+        {
+            std.log.info("flashnext: shared CUDA MTP uses node chances without a price table", .{});
+            return;
+        }
         return error.UnpricedSharedDrafts;
     }
 };

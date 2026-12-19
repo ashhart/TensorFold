@@ -14,6 +14,7 @@ const RawQuant = weights.RawQuant;
 const SbDType = weights.SbDType;
 const align64 = weights.align64;
 const allocTracked = weights.allocTracked;
+const allocTrackedPrivateStage = weights.allocTrackedPrivateStage;
 const assembleMlaKvBFromMlx = weights.assembleMlaKvBFromMlx;
 const copyAsF32 = weights.copyAsF32;
 const copyInto = weights.copyInto;
@@ -36,6 +37,40 @@ const readScalarAsF32 = weights.readScalarAsF32;
 
 pub const load = Methods.load;
 
+const LiveStoreHooks = struct {
+    pub fn openTfq3(_: @This(), a: std.mem.Allocator, ctx: *mtl.Context, dir: []const u8) !?tfq3_mod.Store {
+        return tfq3_mod.Store.open(a, ctx, dir);
+    }
+    pub fn openTfq5(_: @This(), a: std.mem.Allocator, ctx: *mtl.Context, dir: []const u8) !?tfq5_mod.Store {
+        return tfq5_mod.Store.open(a, ctx, dir);
+    }
+    pub fn openCkpt(_: @This(), a: std.mem.Allocator, dir: []const u8) !st.Checkpoint {
+        return st.Checkpoint.openDir(a, dir);
+    }
+};
+
+pub fn OpenedStores(comptime Tfq3: type, comptime Tfq5: type, comptime Ckpt: type) type {
+    return struct { tfq3: ?Tfq3, tfq5: ?Tfq5, ckpt: Ckpt };
+}
+
+/// Opens TFQ3, TFQ5, and safetensors stores while releasing earlier stores if a later open fails.
+pub fn openStoresWith(
+    comptime Tfq3: type,
+    comptime Tfq5: type,
+    comptime Ckpt: type,
+    hooks: anytype,
+    a: std.mem.Allocator,
+    ctx: anytype,
+    dir: []const u8,
+) !OpenedStores(Tfq3, Tfq5, Ckpt) {
+    var tfq3_opt = try hooks.openTfq3(a, ctx, dir);
+    errdefer if (tfq3_opt) |*t3| t3.deinit();
+    var tfq5_opt = try hooks.openTfq5(a, ctx, dir);
+    errdefer if (tfq5_opt) |*t5| t5.deinit();
+    const ckpt = try hooks.openCkpt(a, dir);
+    return .{ .tfq3 = tfq3_opt, .tfq5 = tfq5_opt, .ckpt = ckpt };
+}
+
 pub const Methods = struct {
     pub fn load(a: std.mem.Allocator, ctx: *mtl.Context, c: ModelConfig, model_dir: []const u8) !ModelWeights {
         if (c.arch != .ergo and c.moe_style != .swiglu_softmax and !c.is_gemma and !c.use_mla and !c.has_post_norms and !c.is_lfm and c.quant_format == .affine and c.bits == 4 and c.group_size == 64) {
@@ -44,10 +79,10 @@ pub const Methods = struct {
             }
         }
 
-        const tfq3_opt = try tfq3_mod.Store.open(a, ctx, model_dir);
-        var tfq5_opt = try tfq5_mod.Store.open(a, ctx, model_dir);
-        errdefer if (tfq5_opt) |*t5| t5.deinit();
-        var ckpt = try st.Checkpoint.openDir(a, model_dir);
+        var opened = try openStoresWith(tfq3_mod.Store, tfq5_mod.Store, st.Checkpoint, LiveStoreHooks{}, a, ctx, model_dir);
+        errdefer if (opened.tfq3) |*t3| t3.deinit();
+        errdefer if (opened.tfq5) |*t5| t5.deinit();
+        var ckpt = opened.ckpt;
         defer ckpt.close();
 
         var w = ModelWeights{
@@ -56,10 +91,11 @@ pub const Methods = struct {
             .final_norm = undefined,
             .lm_head = undefined,
             .layers = try a.alloc(LayerWeights, c.num_layers),
-            .tfq3_store = tfq3_opt,
-            .tfq5_store = tfq5_opt,
+            .tfq3_store = opened.tfq3,
+            .tfq5_store = opened.tfq5,
         };
-        tfq5_opt = null;
+        opened.tfq3 = null;
+        opened.tfq5 = null;
         if (w.tfq3_store) |*ts| w.total_bytes += ts.total_bytes;
         if (w.tfq5_store) |*t5| w.total_bytes += t5.total_bytes;
         errdefer w.deinit();
@@ -74,7 +110,7 @@ pub const Methods = struct {
         }
         if (c.arch == .nemotron_h) {
             try loadNemotronH(&w, ctx, c, &ckpt, ts_ptr, keep_bf16);
-            if (w.isPureQk4(c)) pcache.save(a, c, model_dir, &w) catch {};
+            if (w.isPureQk4(c)) pcache.save(a, ctx, c, model_dir, &w) catch {};
             return w;
         }
 
@@ -93,7 +129,7 @@ pub const Methods = struct {
         const tfq5_head = if (t5_ptr) |t5| t5.find("lm_head", c.vocab_size, c.hidden_size) else null;
         const tied_head = (tfq3_head == null) and (tfq5_head == null) and (c.tie_word_embeddings or (getPrefixedOpt(&ckpt, head_prefix, "lm_head.weight") == null));
 
-        // Detect raw HuggingFace Qwen3.5/3.8 checkpoint (unsanitized PyTorch conv1d [C, 1, 4] & zero-centered RMSNorms)
+        // Detect raw HF Qwen3.5/3.8 checkpoint (unsanitized conv1d [C, 1, 4] and zero-centered RMSNorms)
         var shift_norms = false;
         if (c.arch == .qwen35_hybrid) {
             var chk_buf: [160]u8 = undefined;
@@ -188,39 +224,15 @@ pub const Methods = struct {
             }
         }
 
-        // 2. Small non-quantized weights (norms, conv1d, A_log, dt_bias, optional QKV bias, Gemma/GLM-4 post-norms, MLA norms, LFM2 ShortConv)
+        // 2. Small non-quantized weights (norms, conv1d, A_log, dt_bias, QKV bias, post-norms, MLA, LFM2)
         {
             const norm_add_one = shift_norms or c.rms_norm_add_one;
             const fn_t = getPrefixedOpt(&ckpt, prefix, "norm.weight") orelse try getPrefixed(&ckpt, prefix, "embedding_norm.weight");
-            var small_bytes: usize = align64(fn_t.elemCount() * 2);
-            for (0..c.num_layers) |li| {
-                small_bytes += align64(c.hidden_size * 2) * (if (c.has_post_norms) @as(usize, 4) else 2);
-                if (c.is_gemma4) small_bytes += 64; // optional layer_scalar
-                if (c.layer_kinds[li] == .linear) {
-                    small_bytes += align64(c.gdnQkvDim() * c.conv_kernel * 2); // conv_weight bf16
-                    small_bytes += align64(c.gdn_v_heads * 4); // a_log f32
-                    small_bytes += align64(c.gdn_v_heads * 2); // dt_bias bf16
-                    small_bytes += align64(c.gdn_v_dim * 2); // gdn_norm bf16
-                } else if (c.layer_kinds[li] == .short_conv) {
-                    small_bytes += align64(c.hidden_size * c.conv_l_cache * 2); // conv.conv.weight bf16
-                    if (c.conv_bias) {
-                        small_bytes += align64(3 * c.hidden_size * 2); // conv.in_proj.bias
-                        small_bytes += align64(c.hidden_size * 2) * 2; // conv.conv.bias + conv.out_proj.bias
-                    }
-                } else if (c.use_mla) {
-                    if (c.q_lora_rank > 0) {
-                        small_bytes += align64(c.q_lora_rank * 2); // q_a_layernorm
-                        if (c.has_qkv_bias) small_bytes += align64(c.q_lora_rank * 2);
-                    }
-                    small_bytes += align64(c.kv_lora_rank * 2); // kv_a_layernorm
-                    if (c.has_qkv_bias) small_bytes += align64(c.mlaKvAOut() * 2);
-                } else {
-                    const l_hd = c.layerHeadDim(li);
-                    if (c.has_qk_norm) small_bytes += align64(l_hd * 2) * 2;
-                    if (c.has_qkv_bias) small_bytes += align64(c.layerQkvStride(li) * 2);
-                }
-            }
-            const small_buf = try allocTracked(&w, ctx, small_bytes);
+            const fn_elems = fn_t.checkedElemCount() catch return error.InvalidCheckpoint;
+            const small_bytes = try small_chk.checkedSmallBytesStandard(c, fn_elems);
+            var small_stage = try allocTrackedPrivateStage(&w, ctx, small_bytes);
+            errdefer small_stage.abortStaging(ctx);
+            const small_buf = small_stage.work;
             var off: usize = 0;
             w.final_norm = try copyNormBf16(small_buf, &off, fn_t, norm_add_one);
 
@@ -231,7 +243,7 @@ pub const Methods = struct {
                     try getLayer(&ckpt, &name_buf, prefix, li, "operator_norm.weight");
                 w.layers[li].input_norm = try copyNormBf16(small_buf, &off, in_n, norm_add_one);
                 if (c.glm4_post_norms) {
-                    // GLM-4 4-norm naming: post_self_attn_layernorm (after attn), post_attention_layernorm (before MLP), post_mlp_layernorm (after MLP)
+                    // GLM-4 4-norm layout: post_self_attn, post_attention (pre-MLP), and post_mlp layernorms
                     const psa = try getLayer(&ckpt, &name_buf, prefix, li, "post_self_attn_layernorm.weight");
                     const pre_ff = try getLayer(&ckpt, &name_buf, prefix, li, "post_attention_layernorm.weight");
                     const post_ff = try getLayer(&ckpt, &name_buf, prefix, li, "post_mlp_layernorm.weight");
@@ -273,7 +285,7 @@ pub const Methods = struct {
                     const cw = try getLayer(&ckpt, &name_buf, prefix, li, "conv.conv.weight");
                     w.layers[li].short_conv = .{};
                     // Handle [H, 1, L] / [H, L, 1] / [H, L] directly, or transpose [L, H] -> [H, L]
-                    if (cw.shape[0] == c.conv_l_cache and cw.shape[cw.rank - 1] == c.hidden_size and c.conv_l_cache != c.hidden_size) {
+                    if (cw.rank >= 2 and cw.shape[0] == c.conv_l_cache and cw.shape[cw.rank - 1] == c.hidden_size and c.conv_l_cache != c.hidden_size) {
                         const start = off;
                         const dst: [*]u16 = @ptrCast(@alignCast(small_buf.ptr + start));
                         for (0..c.hidden_size) |ch| {
@@ -340,9 +352,10 @@ pub const Methods = struct {
                     }
                 }
             }
+            small_stage.commitAndFreeStaging(ctx);
         }
 
-        // 3. Per-layer linear weights (supports 4-bit qk4 fast path, 2/3/4/5/6/8-bit affine g32/64/128, BF16, & mixed precision!)
+        // 3. Per-layer linear weights (4-bit qk4 fast path, 2..8-bit affine g32/64/128, BF16, mixed)
         const gdn_all_n = c.gdnQkvDim() + c.gdnValDim() + 2 * c.gdn_v_heads;
 
         var name_buf: [160]u8 = undefined;
@@ -401,7 +414,9 @@ pub const Methods = struct {
                 const in_bytes = try measureLinear(&in_srcs, gdn_all_n, c.hidden_size, keep_bf16);
                 const out_bytes = try measureLinear(&out_srcs, c.hidden_size, c.gdnValDim(), keep_bf16);
                 const total = in_bytes + out_bytes + gu_bytes + down_bytes;
-                const lbuf: ?Buffer = if (total > 0) try allocTracked(&w, ctx, total) else null;
+                var lstage: ?mtl.Context.StagedPrivate = if (total > 0) try allocTrackedPrivateStage(&w, ctx, total) else null;
+                defer if (lstage) |*stg| stg.commitAndFreeStaging(ctx);
+                const lbuf: ?Buffer = if (lstage) |stg| stg.work else null;
                 var off: usize = 0;
 
                 w.layers[li].linear.in_proj_all = try packLinearInto(lbuf, &off, &in_srcs, gdn_all_n, c.hidden_size, keep_bf16);
@@ -416,7 +431,9 @@ pub const Methods = struct {
                 const in_bytes = try measureLinear(&in_srcs, 3 * c.hidden_size, c.hidden_size, keep_bf16);
                 const out_bytes = try measureLinear(&out_srcs, c.hidden_size, c.hidden_size, keep_bf16);
                 const total = in_bytes + out_bytes + gu_bytes + down_bytes;
-                const lbuf: ?Buffer = if (total > 0) try allocTracked(&w, ctx, total) else null;
+                var lstage: ?mtl.Context.StagedPrivate = if (total > 0) try allocTrackedPrivateStage(&w, ctx, total) else null;
+                defer if (lstage) |*stg| stg.commitAndFreeStaging(ctx);
+                const lbuf: ?Buffer = if (lstage) |stg| stg.work else null;
                 var off: usize = 0;
 
                 w.layers[li].short_conv.in_proj = try packLinearInto(lbuf, &off, &in_srcs, 3 * c.hidden_size, c.hidden_size, keep_bf16);
@@ -467,7 +484,9 @@ pub const Methods = struct {
                 }
 
                 const total = q_bytes + qb_bytes + kva_bytes + kvb_bytes + o_bytes + gu_bytes + down_bytes;
-                const lbuf: ?Buffer = if (total > 0) try allocTracked(&w, ctx, total) else null;
+                var lstage: ?mtl.Context.StagedPrivate = if (total > 0) try allocTrackedPrivateStage(&w, ctx, total) else null;
+                defer if (lstage) |*stg| stg.commitAndFreeStaging(ctx);
+                const lbuf: ?Buffer = if (lstage) |stg| stg.work else null;
                 var off: usize = 0;
 
                 if (c.q_lora_rank > 0) {
@@ -519,7 +538,9 @@ pub const Methods = struct {
                 const qkv_bytes = try measureLinear(qkv_srcs, l_qkv_n, c.hidden_size, keep_bf16);
                 const o_bytes = try measureLinear(&o_srcs, c.hidden_size, l_o_k, keep_bf16);
                 const total = qkv_bytes + o_bytes + gu_bytes + down_bytes;
-                const lbuf: ?Buffer = if (total > 0) try allocTracked(&w, ctx, total) else null;
+                var lstage: ?mtl.Context.StagedPrivate = if (total > 0) try allocTrackedPrivateStage(&w, ctx, total) else null;
+                defer if (lstage) |*stg| stg.commitAndFreeStaging(ctx);
+                const lbuf: ?Buffer = if (lstage) |stg| stg.work else null;
                 var off: usize = 0;
 
                 w.layers[li].full.qkv_proj = try packLinearInto(lbuf, &off, qkv_srcs, l_qkv_n, c.hidden_size, keep_bf16);
@@ -535,65 +556,14 @@ pub const Methods = struct {
             }
         }
 
-        if (w.isPureQk4(c)) pcache.save(a, c, model_dir, &w) catch {};
+        if (w.isPureQk4(c)) pcache.save(a, ctx, c, model_dir, &w) catch {};
         return w;
     }
 };
 
-/// Refuses tensors copied raw or without room into the small buffer, before anything is allocated or copied.
-fn checkSmallSources(ckpt: *const st.Checkpoint, c: ModelConfig, prefix: []const u8) !void {
-    var nb: [160]u8 = undefined;
-    for (0..c.num_layers) |li| {
-        if (getLayerOpt(ckpt, &nb, prefix, li, "layer_scalar")) |ls| {
-            if (!c.is_gemma4 or ls.elemCount() * 2 > 64) return error.InvalidCheckpoint;
-        }
-        if (c.layer_kinds[li] == .linear) {
-            try requireBf16(ckpt, prefix, li, "linear_attn.conv1d.weight", c.gdnQkvDim() * c.conv_kernel);
-            try requireBf16(ckpt, prefix, li, "linear_attn.dt_bias", c.gdn_v_heads);
-            try requireBf16(ckpt, prefix, li, "linear_attn.norm.weight", c.gdn_v_dim);
-            if ((try getLayer(ckpt, &nb, prefix, li, "linear_attn.A_log")).elemCount() != c.gdn_v_heads) return error.InvalidCheckpoint;
-        } else if (c.layer_kinds[li] != .short_conv and !c.use_mla and c.has_qkv_bias) {
-            try requireBf16(ckpt, prefix, li, "self_attn.q_proj.bias", c.layerQProjOut(li));
-            try requireBf16(ckpt, prefix, li, "self_attn.k_proj.bias", c.layerKvProjOut(li));
-            try requireBf16(ckpt, prefix, li, "self_attn.v_proj.bias", c.layerKvProjOut(li));
-        }
-        const conv = c.layer_kinds[li] == .short_conv and !c.conv_bias;
-        const mla = c.layer_kinds[li] != .linear and c.layer_kinds[li] != .short_conv and c.use_mla and !c.has_qkv_bias;
-        const unbudgeted: []const []const u8 = if (conv) &.{ "conv.in_proj.bias", "conv.conv.bias", "conv.out_proj.bias" } else if (mla) &.{ "self_attn.q_a_proj.bias", "self_attn.kv_a_proj_with_mqa.bias" } else &.{};
-        for (unbudgeted) |sfx| if (getLayerOpt(ckpt, &nb, prefix, li, sfx) != null) return error.InvalidCheckpoint;
-    }
-}
+const small_chk = @import("weights_small_check.zig");
+const checkSmallSources = small_chk.checkSmallSources;
 
-fn requireBf16(ckpt: *const st.Checkpoint, prefix: []const u8, li: usize, suffix: []const u8, n: usize) !void {
-    var nb: [160]u8 = undefined;
-    const t = try getLayer(ckpt, &nb, prefix, li, suffix);
-    if (t.dtype != .bf16 or t.bytes.len != std.math.mul(usize, n, 2) catch return error.InvalidCheckpoint) return error.InvalidCheckpoint;
-}
-
-test "weights_load refuses small-buffer tensors past their budget" {
-    const t = std.testing;
-    var tmp = t.tmpDir(.{});
-    defer tmp.cleanup();
-    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
-    defer t.allocator.free(dir);
-    var c: ModelConfig = .{ .hidden_size = 4, .intermediate_size = 8, .num_layers = 1, .vocab_size = 2, .num_heads = 2, .num_kv_heads = 1, .head_dim = 2, .rms_eps = 1e-6, .rope_dims = 2, .rope_theta = 1e4, .bits = 8, .attn_output_gate = false, .has_qk_norm = false, .has_qkv_bias = true };
-    c.layer_kinds[0] = .full;
-    const head = "{\"model.embed_tokens.weight\":{\"dtype\":\"BF16\",\"shape\":[2,4],\"data_offsets\":[0,16]},\"model.layers.0.self_attn.";
-    const ok_qkv = "q_proj.bias\":{\"dtype\":\"BF16\",\"shape\":[4],\"data_offsets\":[16,24]},\"model.layers.0.self_attn.k_proj.bias\":{\"dtype\":\"BF16\",\"shape\":[2],\"data_offsets\":[24,28]},\"model.layers.0.self_attn.v_proj.bias\":{\"dtype\":\"BF16\",\"shape\":[2],\"data_offsets\":[28,32]}";
-    const bad = [_][]const u8{
-        "q_proj.bias\":{\"dtype\":\"F32\",\"shape\":[4],\"data_offsets\":[16,32]},\"model.layers.0.self_attn.k_proj.bias\":{\"dtype\":\"BF16\",\"shape\":[2],\"data_offsets\":[32,36]},\"model.layers.0.self_attn.v_proj.bias\":{\"dtype\":\"BF16\",\"shape\":[2],\"data_offsets\":[36,40]}}",
-        "q_proj.bias\":{\"dtype\":\"BF16\",\"shape\":[4],\"data_offsets\":[16,24]},\"model.layers.0.self_attn.k_proj.bias\":{\"dtype\":\"BF16\",\"shape\":[6],\"data_offsets\":[24,36]},\"model.layers.0.self_attn.v_proj.bias\":{\"dtype\":\"BF16\",\"shape\":[2],\"data_offsets\":[36,40]}}",
-        ok_qkv ++ ",\"model.layers.0.layer_scalar\":{\"dtype\":\"BF16\",\"shape\":[2],\"data_offsets\":[32,36]}}",
-    };
-    var raw: [512]u8 = @splat(0);
-    for (bad ++ [_][]const u8{ok_qkv ++ "}"}, 0..) |tail, i| {
-        std.mem.writeInt(u64, raw[0..8], head.len + tail.len, .little);
-        @memcpy(raw[8..][0..head.len], head);
-        @memcpy(raw[8 + head.len ..][0..tail.len], tail);
-        try tmp.dir.writeFile(t.io, .{ .sub_path = "model.safetensors", .data = raw[0 .. 8 + head.len + tail.len + 40] });
-        var ckpt = try st.Checkpoint.openDir(t.allocator, dir);
-        defer ckpt.close();
-        const got = checkSmallSources(&ckpt, c, "model.");
-        if (i < bad.len) try t.expectError(error.InvalidCheckpoint, got) else try got;
-    }
+test {
+    _ = @import("weights_small_check.zig");
 }

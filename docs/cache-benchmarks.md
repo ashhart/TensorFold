@@ -125,6 +125,18 @@ python3 tools/bench_concurrent.py http://127.0.0.1:8080 MODEL \
 Each item has a unique `name`, a `kind` (`chat` or `completion`) and a `prompt`. `--alone` and `--serial` check
 each request against its own prompt's solo and `"draft": false` runs. `--prompts` and `--mixed` are exclusive.
 
+## Cache state in exactness comparisons
+
+In `bench_concurrent.py`, a token hash match alone cannot establish that both runs were cold.
+`cache_pairs.concurrent_vs_alone` in each cell summary counts every stream in every repetition.
+For example, `"cold/reused": 4` means four concurrent requests reported zero cached tokens while their solo
+references reused a prefix. Only `cold/cold` shows no reported reuse on either side.
+
+With `--serial`, `cache_pairs.alone_vs_serial` counts each distinct prompt and seed once per cell,
+in solo then draft-disabled order. The saved report keeps
+`prompt_tokens`, `cached_tokens` and `cache_state` for each run in `reps[].comparisons[]`. An unrequested
+serial reference has null fields. A run with insufficient cache evidence is `unverified`.
+
 ## A long prompt beside a running reply
 
 `tools/bench_fill.py` measures what the two cost each other: a reply decoding while a long prompt fills, in both arrival

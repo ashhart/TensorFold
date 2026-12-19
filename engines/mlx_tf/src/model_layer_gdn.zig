@@ -14,6 +14,39 @@ const GdnScanParams = model_params.GdnScanParams;
 const LfmConvParams = model_params.LfmConvParams;
 const Model = model.Model;
 
+fn envTruthy(val: ?[]const u8) bool {
+    const sl = val orelse return false;
+    return sl.len > 0 and !std.mem.eql(u8, sl, "0") and !std.mem.eql(u8, sl, "false");
+}
+
+/// Opt-in gate for ChunkWY/NAX GDN prefill (`MLX_TF_CHUNK_GDN=1`); `MLX_TF_SEQ_GDN` forces exact sequential.
+pub fn chunkGdnEnabled(chunk_env: ?[]const u8, seq_env: ?[]const u8) bool {
+    if (envTruthy(seq_env)) return false;
+    return envTruthy(chunk_env);
+}
+
+/// Returns true only when ChunkWY/NAX prefill is explicitly opted in and shape/pipelines qualify.
+pub fn shouldUseChunkGdn(
+    rows: u32,
+    commit_immediately: bool,
+    scan_slots: usize,
+    k_dim: usize,
+    v_dim: usize,
+    has_kernels: bool,
+    chunk_env: ?[]const u8,
+    seq_env: ?[]const u8,
+) bool {
+    return rows >= 32 and commit_immediately and scan_slots == 0 and
+        k_dim == 128 and v_dim == 128 and has_kernels and
+        chunkGdnEnabled(chunk_env, seq_env);
+}
+
+fn readChunkGdnEnv() bool {
+    const chunk_env: ?[]const u8 = if (std.c.getenv("MLX_TF_CHUNK_GDN")) |v| std.mem.span(v) else null;
+    const seq_env: ?[]const u8 = if (std.c.getenv("MLX_TF_SEQ_GDN")) |v| std.mem.span(v) else null;
+    return chunkGdnEnabled(chunk_env, seq_env);
+}
+
 /// A linear-attention (Gated DeltaNet) layer: projections, conv, scan and gated norm.
 pub fn layerGdn(self: *Model, f: *Fwd, enc: *mtl.Encoder, li: usize, lw: w_mod.LayerWeights) void {
     const c = f.c;
@@ -158,6 +191,35 @@ pub fn layerGdn(self: *Model, f: *Fwd, enc: *mtl.Encoder, li: usize, lw: w_mod.L
             enc.setBuffer(self.gdn_scan_out_buf, 0, 8);
             enc.setRef(corr_ref, 9);
             enc.dispatchGroups(.{ .width = 1, .height = c.gdn_v_dim / 4, .depth = c.gdn_v_heads }, .{ .width = 32, .height = 1, .depth = 1 });
+        } else if (shouldUseChunkGdn(
+            rows,
+            commit_immediately,
+            scan_slots,
+            c.gdn_k_dim,
+            c.gdn_v_dim,
+            self.p.gdn_chunk_wy_nax != null and self.p.gdn_chunk_recur_nax != null and self.gdn_chunk_scr_buf != null,
+            if (readChunkGdnEnv()) "1" else null,
+            null,
+        )) {
+            const gcl = model.gdnChunkNaxLayout(@intCast(c.gdn_k_heads), @intCast(c.gdn_v_heads), rows);
+            const scr = self.gdn_chunk_scr_buf.?;
+            enc.setPipeline(self.p.gdn_chunk_wy_nax.?);
+            enc.setRef(q_ref, 0);
+            enc.setRef(k_ref, 1);
+            enc.setRef(v_ref, 2);
+            enc.setRef(dec_ref, 3);
+            enc.setRef(mix_ref, 4);
+            enc.setBuffer(scr, 0, 5);
+            enc.setValue(gcl.params, 6);
+            enc.dispatchGroups(.{ .width = c.gdn_v_heads, .height = gcl.params.nc, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+            enc.barrier();
+
+            enc.setPipeline(self.p.gdn_chunk_recur_nax.?);
+            enc.setRef(state_ref, 0);
+            enc.setBuffer(scr, 0, 1);
+            enc.setBuffer(self.gdn_scan_out_buf, 0, 2);
+            enc.setValue(gcl.params, 3);
+            enc.dispatchGroups(.{ .width = 4, .height = c.gdn_v_heads, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
         } else {
             enc.setPipeline(scan_pso.?);
             enc.setRef(q_ref, 0);

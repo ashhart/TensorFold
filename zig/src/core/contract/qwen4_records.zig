@@ -4,7 +4,7 @@ const receipts = @import("measurements/qwen4_130_sm121.zig");
 const limits = @import("limits.zig");
 const suffixes = [_][]const u8{ "", "_bad_nan", "_bad_repeat", "_bad_tail", "_bad_sums" };
 pub const cuda = blk: {
-    var out: [18]registry.CudaRecord = undefined;
+    var out: [19]registry.CudaRecord = undefined;
     var at = 0;
     for (.{ .{ "qwen4_dense_act", "qwen4_hc", 256 }, .{ "qwen4_ple_gate", "qwen4_ple", 512 }, .{ "qwen4_ple_conv", "qwen4_ple", 512 }, .{ "qwen4_gdn_chain", "qwen4_gdn", 1024 } }) |item| {
         for (suffixes, 0..) |suffix, i| {
@@ -13,6 +13,9 @@ pub const cuda = blk: {
             at += 1;
         }
     }
+    const save = "tf_qwen4_gdn_save_conv";
+    out[at] = .{ .launch = .{ .name = "qwen4_hc " ++ save, .symbol = save, .image = "qwen4_hc", .threads = 1024 }, .usage = registry.none, .later_pending = true };
+    at += 1;
     if (at != out.len) @compileError("Qwen4 launch inventory changed");
     break :blk out;
 };

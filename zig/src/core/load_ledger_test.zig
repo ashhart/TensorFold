@@ -113,3 +113,23 @@ test "route groups count requests in progress" {
     try std.testing.expectEqual(@as(u32, 1), s.active(.responses));
     try std.testing.expectEqual(@as(u32, 0), s.active(.other));
 }
+
+test "per-phase request gauges carry through live reads and drop across detach" {
+    var l: ledger.Ledger = .init(std.testing.io);
+    var first: Fake = .{};
+    l.attach(first.engine());
+    first.producer.?.publish(.{ .running = 3, .prefilling = 1, .decoding = 2, .started = 6 }, null, null);
+    const live = l.read().requests.?;
+    try std.testing.expectEqual(@as(u32, 3), live.running);
+    try std.testing.expectEqual(@as(?u32, 1), live.prefilling);
+    try std.testing.expectEqual(@as(?u32, 2), live.decoding);
+    l.detach(true);
+    try std.testing.expect(l.read().requests == null);
+    var second: Fake = .{};
+    l.attach(second.engine());
+    second.producer.?.publish(.{ .running = 1, .prefilling = 0, .decoding = 1, .started = 1 }, null, null);
+    const next = l.read().requests.?;
+    try std.testing.expectEqual(@as(?u32, 0), next.prefilling);
+    try std.testing.expectEqual(@as(?u32, 1), next.decoding);
+    try std.testing.expectEqual(@as(u64, 7), next.started);
+}

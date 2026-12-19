@@ -4,5 +4,11 @@
   "Search match opened.": "検索結果を開きました。",
   "Conversation unavailable": "会話を利用できません",
   "This conversation was archived or deleted, or it has not loaded yet.": "この会話はアーカイブまたは削除されたか、まだ読み込まれていません。",
-  "Back to Home": "ホームに戻る"
+  "Back to Home": "ホームに戻る",
+  "This provider owns a separate session history. Start a new chat with an API model to edit messages safely.": "このプロバイダーは独自のセッション履歴を管理しています。メッセージを安全に編集するには、API モデルで新しいチャットを開始してください。",
+  "An agent named {value0} is already in this room.": "{value0} という名前のエージェントはすでにこのルームにいます。",
+  "Review this outcome on the Orchestrator that ran it; this Mac cannot record it.": "この結果は実行した Orchestrator 上で確認してください。この Mac では記録できません。",
+  "Saved on remote host": "リモートホストに保存済み",
+  "{value0} on remote host": "リモートホスト上の {value0}",
+  "Workspace tools run on the Orchestrator host.": "ワークスペースツールは Orchestrator ホストで実行されます。"
 }

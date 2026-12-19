@@ -10,11 +10,16 @@ pub const Op = enum {
     where,
     load,
     forget,
+    forget_one,
     flush,
     scope_open, // #2349: a handover scope's store on this engine
     scope_drop,
     export_state, // the scope's longest state matching the prompt, written into a bundle
     import_state, // a bundle's state read into the scope's store
+
+    pub fn quiescent(op: Op) bool {
+        return op == .flush or op == .forget_one;
+    }
 
     pub fn handover(op: Op) bool {
         return switch (op) {
@@ -33,16 +38,20 @@ pub const Claim = enum(u8) { queued, taken, withdrawn };
 /// One question: a rendered conversation (its tokens, chunk starts and decoded spans), and the answer once `done`.
 pub const Ask = struct {
     op: Op,
+    owner: ?std.mem.Allocator = null, // selective forget: caller and engine each hold a reference
+    owners: std.atomic.Value(u8) = .init(1),
     retain: u32 = 0,
+    salt: ?u64 = null,
+    disk_dropped: u32 = 0,
     prompt: []const u32 = &.{},
     starts: []const u32 = &.{},
     spans: []const [2]u32 = &.{},
     out: rows.read.Resume = .{},
     loaded: u32 = 0, // load: the tokens a disk read brought into RAM (0: none was needed, or it did not pay)
     load_seconds: f64 = 0,
-    freed: u64 = 0, // forget, flush: bytes removed from disk
-    dropped: u32 = 0, // flush: states dropped from RAM
-    ram_freed: u64 = 0, // flush: the bytes those states held in the cache's budget
+    freed: u64 = 0, // forget, forget_one, flush: bytes removed from disk
+    dropped: u32 = 0, // forget_one, flush: states invalidated in RAM
+    ram_freed: u64 = 0, // forget_one, flush: the bytes those states held in the cache's budget
     disk: bool = false, // the engine keeps conversation states on disk
     claim: std.atomic.Value(Claim) = .init(.queued),
     // #2349 handover asks
@@ -61,8 +70,10 @@ pub const Ask = struct {
 
     /// The engine thread's answer from its kept states (`store` null: it keeps none), keyed as its lookups are.
     pub fn answer(a: *Ask, store: ?*pc.Store, keys: Keys) void {
-        if (a.op == .flush and a.claim.cmpxchgStrong(.queued, .taken, .acq_rel, .acquire) != null) return; // withdrawn
+        defer a.releaseOwned();
+        if (a.withdrawn()) return;
         defer a.done.store(true, .release);
+        if (a.op == .forget_one) a.failed = null;
         const s = store orelse return;
         a.disk = s.disk != null;
         const starts: []const u32 = if (keys.starts) a.starts else &.{};
@@ -85,6 +96,7 @@ pub const Ask = struct {
             .forget => if (s.disk) |r| {
                 a.freed = r.forgetAll();
             },
+            .forget_one => return @import("prompt_forget.zig").answer(a, s),
             .flush => return flush(a, s),
         }
         a.out = rows.read.resumable(s, a.prompt, starts, spans);
@@ -93,8 +105,13 @@ pub const Ask = struct {
     /// The answer from TF_KV_SHARE's store over pool pages: no disk; flush keeps its newest `retain` states.
     pub fn answerShared(a: *Ask, s: *radix.Store) bool {
         if (a.op == .flush and !s.canFlush(a.retain)) return false;
-        if (a.op == .flush and a.claim.cmpxchgStrong(.queued, .taken, .acq_rel, .acquire) != null) return true;
+        defer a.releaseOwned();
+        if (a.withdrawn()) return true;
         defer a.done.store(true, .release);
+        if (a.op == .forget_one) {
+            @import("prompt_forget.zig").answerShared(a, s);
+            return true;
+        }
         if (a.op == .flush) {
             const c = s.flush(a.retain) catch unreachable;
             a.dropped = @intCast(c.states);
@@ -105,6 +122,23 @@ pub const Ask = struct {
         const ram: u32 = if (s.find(q)) |f| f.at() else 0; // keyed as a TF_KV_SHARE pass begins: its own starts
         a.out = .{ .tokens = @intCast(a.prompt.len), .ram = ram, .from = if (ram > 0) .ram else .none };
         return true;
+    }
+
+    pub fn retainOwned(a: *Ask) void {
+        if (a.owner != null) _ = a.owners.fetchAdd(1, .monotonic);
+    }
+
+    pub fn releaseOwned(a: *Ask) void {
+        const gpa = a.owner orelse return;
+        if (a.owners.fetchSub(1, .acq_rel) != 1) return;
+        gpa.free(a.prompt);
+        gpa.free(a.starts);
+        gpa.free(a.spans);
+        gpa.destroy(a);
+    }
+
+    fn withdrawn(a: *Ask) bool {
+        return a.op.quiescent() and a.claim.cmpxchgStrong(.queued, .taken, .acq_rel, .acquire) != null;
     }
 
     /// A flush's caller stops waiting: true when the engine had not taken it, so nothing is dropped and nothing holds.
@@ -194,7 +228,7 @@ pub const Disk = struct {
 
     /// Queue `a` (the host's lock held).
     pub fn push(d: *Disk, gpa: std.mem.Allocator, a: *Ask) bool {
-        (if (a.op == .flush) &d.flushes else &d.asks).append(gpa, a) catch return false;
+        (if (a.op.quiescent()) &d.flushes else &d.asks).append(gpa, a) catch return false;
         return true;
     }
 

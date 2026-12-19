@@ -3,6 +3,7 @@
 #include <cuda_fp16.h>
 #include <cuda_bf16.h>
 #include <cstdint>
+#include "common/cp_async.cuh"
 
 namespace dsv41_router_glue {
 constexpr int THREADS = 1024;
@@ -31,13 +32,11 @@ __device__ __forceinline__ void group_rows(const int* pick, int* uids, int* ucou
     __shared__ int picks[MAX_PICKS], count[MAX_E], place[MAX_E], warp_tot[WARPS];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int n = R * slots;
-    if (tid < n) picks[tid] = pick[tid];
+    const int my_pick = (tid < n) ? pick[tid] : -1;
+    if (tid < n) picks[tid] = my_pick;
     if (tid < E) count[tid] = 0;
     __syncthreads();
-    if (tid < n) {
-        const int e = picks[tid];
-        if (e >= 0 && e < E) atomicAdd(count + e, 1);
-    }
+    if (my_pick >= 0 && my_pick < E) atomicAdd(count + my_pick, 1);
     __syncthreads();
     const int used = tid < E && count[tid] > 0;
     int inc = used;
@@ -66,12 +65,14 @@ __device__ __forceinline__ void group_rows(const int* pick, int* uids, int* ucou
         place[tid] = p;
     }
     __syncthreads();
-    if (tid < n) {
-        const int e = picks[tid];
-        if (e >= 0 && e < E) {
-            int rank = 0;
-            for (int q = 0; q < tid; ++q) rank += picks[q] == e;
-            if (rank < maxm) members[(size_t)place[e] * maxm + rank] = (tid / slots) * 32 + tid % slots;
+    if (my_pick >= 0 && my_pick < E) {
+        int rank = 0;
+        for (int q = 0; q < tid; ++q) rank += picks[q] == my_pick;
+        if (rank < maxm) {
+            const uint32_t utid = static_cast<uint32_t>(tid), uslots = static_cast<uint32_t>(slots);
+            const uint32_t r_idx = (uslots == 7u) ? (utid / 7u) : ((uslots == 4u) ? (utid >> 2) : (utid / uslots));
+            const uint32_t s_idx = utid - r_idx * uslots;
+            members[(size_t)place[my_pick] * maxm + rank] = static_cast<int>(r_idx * 32u + s_idx);
         }
     }
     if (used)
@@ -85,7 +86,7 @@ extern "C" __global__ void __launch_bounds__(1024) router_group(
     dsv41_router_glue::group_rows(pick, uids, ucount, members, R, slots, E, maxm);
 }
 
-// grid.x = 1 + ceil(R slots (K / 128) 2 / 32), block 1024: CTA 0 groups, other warps rotate one (pick, block, mat).
+// grid.x = 1 + ceil(R slots (K / 128) / 32), block 1024: CTA 0 groups, other warps pair suh0->out0 and suh1->out1.
 extern "C" __global__ void __launch_bounds__(1024) router_group_rot(
     const uint16_t* x, int x_stride, const int* pick, const half* suh0, const half* suh1,
     half* out0, half* out1, int* uids, int* ucount, int* members,
@@ -96,20 +97,55 @@ extern "C" __global__ void __launch_bounds__(1024) router_group_rot(
         return;
     }
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
-    const int tile = (blockIdx.x - 1) * WARPS + warp;
-    const int P = R * slots, blocks = K / 128;
-    if (tile >= P * blocks * 2) return;  // uniform within each warp
-    const int p = tile % P, blk = (tile / P) % blocks, mat = tile / (P * blocks);
-    const int row = p / slots, e = pick[p];
-    if (e < 0 || e >= E) return;        // invalid picks leave outputs untouched
-    const half* suh = (mat ? suh1 : suh0) + (size_t)e * K + blk * 128 + 4 * lane;
-    const __nv_bfloat16* xr = reinterpret_cast<const __nv_bfloat16*>(x)
-        + (size_t)row * x_stride + blk * 128 + 4 * lane;
-    float v[4];
-#pragma unroll
-    for (int j = 0; j < 4; ++j) v[j] = __bfloat162float(xr[j]) * __half2float(suh[j]);
-    fwht128(v, lane);
-    half* o = (mat ? out1 : out0) + (size_t)p * K + blk * 128 + 4 * lane;
-#pragma unroll
-    for (int j = 0; j < 4; ++j) o[j] = __float2half_rn(v[j] * HAD_SCALE);
+    const uint32_t ut = static_cast<uint32_t>(blockIdx.x - 1) * static_cast<uint32_t>(WARPS) + static_cast<uint32_t>(warp);
+    const uint32_t uslots = static_cast<uint32_t>(slots);
+    const uint32_t uP = static_cast<uint32_t>(R) * uslots;
+    const uint32_t ublocks = static_cast<uint32_t>(K >> 7);
+    if (ut >= uP * ublocks) return;
+
+    const uint32_t blk = ut / uP;
+    const uint32_t p = ut - blk * uP;
+    const uint32_t row = (uslots == 7u) ? (p / 7u) : ((uslots == 4u) ? (p >> 2) : (p / uslots));
+    const int col = static_cast<int>(blk) * 128 + 4 * lane;
+
+    // Issue x (always in [0, R)) alongside pick[p] to overlap both memory trips.
+    const uint2 xv = tf_common::ld_u2_evict_last(x + (size_t)row * x_stride + col);
+    const int e = pick[p];
+    if (e < 0 || e >= E) return;
+
+    const size_t suh_off = (size_t)e * K + col;
+    const uint2 sv0 = tf_common::ld_u2_nc_evict_first(suh0 + suh_off);
+    const uint2 sv1 = tf_common::ld_u2_nc_evict_first(suh1 + suh_off);
+
+    float xf[4];
+    xf[0] = __uint_as_float(xv.x << 16);
+    xf[1] = __uint_as_float(xv.x & 0xffff0000u);
+    xf[2] = __uint_as_float(xv.y << 16);
+    xf[3] = __uint_as_float(xv.y & 0xffff0000u);
+
+    const size_t out_off = (size_t)p * K + col;
+    {
+        const float2 s0 = __half22float2(*reinterpret_cast<const half2*>(&sv0.x));
+        const float2 s1 = __half22float2(*reinterpret_cast<const half2*>(&sv0.y));
+        float v[4] = { xf[0] * s0.x, xf[1] * s0.y, xf[2] * s1.x, xf[3] * s1.y };
+        fwht128(v, lane);
+        const half2 o0 = __floats2half2_rn(v[0] * HAD_SCALE, v[1] * HAD_SCALE);
+        const half2 o1 = __floats2half2_rn(v[2] * HAD_SCALE, v[3] * HAD_SCALE);
+        uint2 ov;
+        ov.x = *reinterpret_cast<const uint32_t*>(&o0);
+        ov.y = *reinterpret_cast<const uint32_t*>(&o1);
+        tf_common::st_u2_evict_last(out0 + out_off, ov);
+    }
+    {
+        const float2 s0 = __half22float2(*reinterpret_cast<const half2*>(&sv1.x));
+        const float2 s1 = __half22float2(*reinterpret_cast<const half2*>(&sv1.y));
+        float v[4] = { xf[0] * s0.x, xf[1] * s0.y, xf[2] * s1.x, xf[3] * s1.y };
+        fwht128(v, lane);
+        const half2 o0 = __floats2half2_rn(v[0] * HAD_SCALE, v[1] * HAD_SCALE);
+        const half2 o1 = __floats2half2_rn(v[2] * HAD_SCALE, v[3] * HAD_SCALE);
+        uint2 ov;
+        ov.x = *reinterpret_cast<const uint32_t*>(&o0);
+        ov.y = *reinterpret_cast<const uint32_t*>(&o1);
+        tf_common::st_u2_evict_last(out1 + out_off, ov);
+    }
 }

@@ -1,4 +1,4 @@
-//! GLM's MTP head at its real fifteen-step chain: copies keep the rates' depth, and sampled draws carry no chance.
+//! GLM's MTP head at its real fifteen-step chain: copies keep the rates' depth and price sampled draws by the rates.
 const std = @import("std");
 const lanes = @import("lanes");
 const a = std.testing.allocator;
@@ -43,18 +43,18 @@ test "CUDA lane copies: GLM's head keeps its rates' depth at fifteen drafts, cop
     };
 }
 
-const Placeholder = struct {
+const Fixture = struct {
     fn draft(ptr: *anyopaque, requests: []const lanes.backend.DraftRequest) !void {
         const b: *@import("glm_cuda").lanes.Lanes = @ptrCast(@alignCast(ptr));
         for (requests) |r| {
             const l = try b.claim(r.stream);
             l.held_n = r.depth;
-            @memset(l.chances[0..l.held_n], 1); // what a sampled draw's pick records: no softmax was read
+            @memset(l.chances[0..l.held_n], 1);
         }
     }
 };
 
-test "CUDA lane copies: GLM's sampled MTP drafts report no chance, so windows price them by rates, copies on or off" {
+test "CUDA lane copies: GLM sampled MTP uses depth rates before observing draws and leaves copies to the core" {
     const f = @import("glm_cuda");
     var target: f.engine.Engine = undefined;
     target.gpa = a;
@@ -67,7 +67,7 @@ test "CUDA lane copies: GLM's sampled MTP drafts report no chance, so windows pr
         defer cfg.deinit(a);
         var backend = b.backend();
         var vt = backend.vtable.*;
-        vt.draft = Placeholder.draft;
+        vt.draft = Fixture.draft;
         backend.vtable = &vt;
         var clock: lanes.fake.FixedClock = .{};
         var e = lanes.Engine.init(a, &cfg, backend, clock.clock());
@@ -76,14 +76,77 @@ test "CUDA lane copies: GLM's sampled MTP drafts report no chance, so windows pr
         var s = try lanes.Stream.init(a, .{ .id = "chance", .prompt = &.{1}, .max_new = 64, .sampling = if (sampled) .{ .seed = 5, .temperature = 1.0 } else null });
         defer s.deinit(a);
         try lanes.Engine.testing.askDrafts(&e, &.{.{ .stream = &s, .depth = 15, .position = 1, .follow = &.{}, .rows = null, .start = 0 }});
+        const prior = try e.rule.rates(lanes.windows.who(&s));
         var out: [15]f64 = undefined;
-        try std.testing.expectEqual(!sampled, try backend.vtable.probabilities.?(backend.ptr, &s, &out));
+        try std.testing.expectEqual(!(sampled and copies), try backend.vtable.probabilities.?(backend.ptr, &s, &out));
         const chances = try lanes.windows.nodeChances(&e, &s, 15);
-        // greedy: the head's own chances (all 1 here); sampled: the rates' chain, never the placeholder
-        for (chances) |c| try std.testing.expect(if (sampled) c < 1 else c == 1);
+        var expected: f64 = 1;
+        for (chances, 0..) |c, i| {
+            if (sampled) expected *= prior[@min(i, prior.len - 1)];
+            try std.testing.expectApproxEqAbs(expected, c, 1e-12);
+        }
         const held = try f.copy_policy.held(&b, &s, a);
         if (sampled or !copies) try std.testing.expect(held == null) else try std.testing.expectEqual(@as(u32, 15), held.?.count);
-        // a sampled stream's held offer is the head's chain, uncut by placeholder chances
+        // The window prices the offer after the backend has published it.
         try std.testing.expectEqual(@as(u32, 15), s.next.?.count);
     };
+}
+
+test "CUDA lane copies: GLM sampled scores read each packed row's pick and normalize over the vocabulary" {
+    const chance = @import("glm_cuda").mtp_chance;
+    var words: [2 * lanes.logprob.words]u32 = @splat(0);
+    words[0] = @bitCast(@as(f32, @log(4.0)));
+    words[1] = @bitCast(@as(f32, 0));
+    words[lanes.logprob.words] = words[0];
+    words[lanes.logprob.words + 1] = @bitCast(@as(f32, @log(3.0)));
+    try std.testing.expectApproxEqAbs(@as(f64, 0.25), chance.share(&words, 0), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.75), chance.share(&words, 1), 1e-6);
+}
+
+test "CUDA lane copies: sampled MTP learns per stream and depth only through the first miss" {
+    const f = @import("glm_cuda");
+    var target: f.engine.Engine = undefined;
+    target.gpa = a;
+    target.drafter = null;
+    var b: f.lanes.Lanes = .{ .x = .{ .e = &target, .link = undefined }, .mtp_confidence = 0.5 };
+    defer b.lanes.deinit(a);
+    var s = try lanes.Stream.init(a, .{ .id = "price", .prompt = &.{1}, .max_new = 64, .sampling = .{ .seed = 5, .temperature = 1 } });
+    defer s.deinit(a);
+    const l = try b.claim(&s);
+    l.held_n = 3;
+    @memset(l.chances[0..3], 0.75);
+    const prior = &lanes.config.default_prior;
+    const drafts = [_]u32{ 1, 2, 3 };
+    const backend = b.backend();
+    const read = backend.vtable.probabilities.?;
+    var out: [4]f64 = undefined;
+    const ctl: lanes.mtp_policy.Controls = .{ .floor = b.mtp_confidence };
+    for (0..drafts.len) |_| {
+        l.calibration.observe(&l.chances, &drafts, &drafts, prior);
+        l.chances[1] = 0.25;
+        l.calibration.observe(&l.chances, &drafts, &.{ 1, 9, 3 }, prior);
+        l.chances[1] = 0.75;
+    }
+    try std.testing.expect(try read(backend.ptr, &s, &out));
+    try std.testing.expectEqual(@as(usize, 3), ctl.prefix(&out));
+    try std.testing.expectEqual(@as(f64, 0), out[3]);
+    const strong = out;
+    l.chances[1] = 0.25;
+    try std.testing.expect(try read(backend.ptr, &s, &out));
+    try std.testing.expectEqual(@as(usize, 1), ctl.prefix(&out));
+    try std.testing.expectEqual(strong[0], out[0]);
+    const rate = (lanes.depth.Constants{}).depth_rate;
+    var third = prior[2];
+    for (0..drafts.len) |_| third += rate * (1 - third);
+    try std.testing.expectApproxEqAbs(third, out[2] / out[1], 1e-12);
+    try std.testing.expectEqual(prior[0], l.calibration.estimate(0, 0.5, prior));
+    var other = try lanes.Stream.init(a, .{ .id = "other", .prompt = &.{1}, .max_new = 64, .sampling = s.sampling });
+    defer other.deinit(a);
+    const fresh = try b.claim(&other);
+    fresh.held_n = 1;
+    fresh.chances[0] = 0.75;
+    try std.testing.expect(try read(backend.ptr, &other, &out));
+    try std.testing.expectEqual(prior[0], out[0]);
+    b.mtp_confidence = null;
+    try std.testing.expect(!try read(backend.ptr, &other, &out));
 }

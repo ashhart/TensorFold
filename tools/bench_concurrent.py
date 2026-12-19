@@ -29,6 +29,7 @@ Standard library only.
 """
 
 import argparse
+from collections import Counter
 import json
 import math
 import os
@@ -365,6 +366,11 @@ def draft_count(run: dict, key: str) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
+def cache_pairs(pairs) -> dict:
+    """Count observed cache states in comparison order, independently of token equality."""
+    return dict(Counter(f"{left['cache_state']}/{right['cache_state']}" for left, right in pairs))
+
+
 def serial_evidence(alone: dict) -> dict:
     """Drafts the alone runs accepted and the ``"draft": false`` runs drafted; ``vacuous`` says why that proves none."""
     accepted = [draft_count(r, "accepted") for r in alone.values()]
@@ -517,7 +523,8 @@ def main(argv: list[str] | None = None) -> None:
                     if alone:
                         # None: the request or its solo run failed (not an exactness result)
                         rep["equal_alone"] = [token_equal(alone[(r["prompt"], r["seed"])], r) for r in runs]
-                        fields = ("tokens", "token_sha256", "output_sha256", "complete", "error", "thinking")
+                        fields = ("prompt_tokens", "cached_tokens", "cache_state", "tokens", "token_sha256",
+                                  "output_sha256", "complete", "error", "thinking")
                         rep["comparisons"] = []
                         for r in runs:
                             ref = alone[(r["prompt"], r["seed"])]
@@ -550,6 +557,8 @@ def main(argv: list[str] | None = None) -> None:
                     checks = [v for r in reps for v in r["equal_alone"]]
                     cell["alone"] = {"equal": checks.count(True), "unequal": checks.count(False),
                                      "failed": checks.count(None)}
+                    cell["cache_pairs"] = {"concurrent_vs_alone": cache_pairs(
+                        (row["concurrent"], row["alone"]) for rep in reps for row in rep["comparisons"])}
                     apart = sum(r["overlapped"] is False for r in reps)
                     unknown = sum(r["overlapped"] is None for r in reps)
                     reasons = []
@@ -565,6 +574,8 @@ def main(argv: list[str] | None = None) -> None:
                     checks = [ref["serial_equal"] for ref in references.values()]
                     cell["serial"] = {"equal": checks.count(True), "unequal": checks.count(False),
                                       "failed": checks.count(None), **serial_evidence(references)}
+                    cell["cache_pairs"]["alone_vs_serial"] = cache_pairs(
+                        (ref, ref["serial_run"]) for ref in references.values())
                 errors = sorted({e for r in reps for e in r["errors"]})
                 if errors:
                     cell["errors"] = errors[:3]

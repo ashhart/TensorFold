@@ -4,11 +4,13 @@ pub fn Backend(comptime cuda: type) type {
     return struct {
         const Self = @This();
         pub const Buffer = cuda.DeviceBuffer;
+        pub const supports_fitq = @hasDecl(cuda, "fitq");
         pub const Mapped = struct { host: cuda.HostBuffer, buffer: Buffer };
         driver: *const cuda.Driver,
         stream: cuda.Stream,
         context: ?*const cuda.Context = null,
         uncertain: std.atomic.Value(bool) = .init(false),
+        projection: ?@import("cuda_projection_memory.zig").Plan = null,
         pub fn healthy(self: *const Self) bool {
             return !self.uncertain.load(.acquire);
         }

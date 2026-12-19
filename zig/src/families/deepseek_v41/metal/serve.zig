@@ -90,6 +90,14 @@ pub const Options = struct {
 /// A position's draft candidates the pass keeps (the shape the lanes size their buffers by).
 const candidates = 64;
 
+/// EXL3 verifies at most eight rows: the fast-decode contract's `rows <= 8` and a block drafter's block + 1.
+pub const exl3_forward_rows: u32 = 8;
+
+/// The widest decode window a pack may verify: eight for EXL3, the release's sixteen otherwise.
+pub fn forwardRows(c: *const host.config.Config) u32 {
+    return if (c.format == .exl3) @min(pipelines.max_rows, exl3_forward_rows) else pipelines.max_rows;
+}
+
 pub const Metal = struct {
     a: Allocator,
     parts: Parts,
@@ -159,7 +167,7 @@ pub const Metal = struct {
             .limit = m.opt.limit,
             .world = 1,
             .prefill_step = m.opt.prompt.chunk,
-            .forward_rows = pipelines.max_rows,
+            .forward_rows = forwardRows(m.parts.env.c),
             .shape = dshape,
             .target = targetFn,
             .pass = passFn,

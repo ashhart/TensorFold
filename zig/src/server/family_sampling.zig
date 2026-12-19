@@ -13,11 +13,16 @@ pub const Flags = struct {
 /// The request fields --instruct-sampling may name.
 pub const instruct_fields = [_][]const u8{ "temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty" };
 
-/// DeepSeek-V4.x: temperature 1.0, top_p 1.0, no top_k (the V4 and V4.1 model cards' recommended sampling).
+/// Model-card defaults for checkpoints without generation_config.json.
 pub fn put(a: std.mem.Allocator, out: *json.Object, model_type: []const u8) !void {
-    if (!std.mem.eql(u8, model_type, "deepseek_v41") and !std.mem.eql(u8, model_type, "deepseek_v4")) return;
-    try out.put(a, "temperature", .{ .float = 1.0 });
-    try out.put(a, "top_p", .{ .float = 1.0 });
+    if (std.mem.eql(u8, model_type, "deepseek_v41") or std.mem.eql(u8, model_type, "deepseek_v4")) {
+        try out.put(a, "temperature", .{ .float = 1.0 });
+        try out.put(a, "top_p", .{ .float = 1.0 });
+    } else if (std.mem.eql(u8, model_type, "mistral_large5")) {
+        try out.put(a, "temperature", .{ .float = 1.0 });
+        try out.put(a, "top_p", .{ .float = 1.0 });
+        try out.put(a, "min_p", .{ .float = 0.005 });
+    }
 }
 
 /// Qwen 3.5, 3.6, 27B, SenseNova-Loop and Flash-Next: thinking set (generation_config) and instruct set.
@@ -217,6 +222,10 @@ test "DeepSeek-V4.x serves its cards' sampling defaults; other families keep non
         try std.testing.expect(out.get("top_k") == null);
     }
     try std.testing.expect((try resolve(a, "glm5_next", null, .{})) == null);
+    const m5 = (try resolve(a, "mistral_large5", null, .{})).?;
+    try std.testing.expectEqual(@as(f64, 1.0), m5.get("temperature").?.float);
+    try std.testing.expectEqual(@as(f64, 1.0), m5.get("top_p").?.float);
+    try std.testing.expectEqual(@as(f64, 0.005), m5.get("min_p").?.float);
 }
 
 test "family sampling defaults sit under generation_config.json and the serve flags" {

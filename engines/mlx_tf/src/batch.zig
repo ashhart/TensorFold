@@ -111,6 +111,7 @@ pub const ForkBatchEngine = struct {
     pub fn ensureCapacity(self: *ForkBatchEngine, n: usize) !void {
         try host.admit(0, n);
         if (n <= self.capacity_streams) return;
+        if (!self.m.ctx.canReset()) return error.ModelBusy;
         const next = try ForkBatchEngine.init(self.a, self.m, n, self.max_suffix);
         self.deinit();
         self.* = next;

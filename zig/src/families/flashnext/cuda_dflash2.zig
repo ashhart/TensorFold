@@ -122,6 +122,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .fixed_draft_block = true,
                     .draft_prior = &draft_prior,
                     .window_costs = self.window_costs[0..self.timed_windows],
+                    .shared_heads = self.timed_windows > 0, // short contexts skip warm
                     .mtp_step_ms = self.step_ms,
                     .drafts = cfg.draft_rows,
                     .draft_probabilities = false,
@@ -205,13 +206,17 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
 
             pub fn verifyMany(self: *const Drafter, comptime Tri: type, tri: Tri, e: *prompt.Engine, stream: cuda.Stream, seqs: []const *prompt.Seq, ds: []const *mtp.Draft, lanes_in: []const *Lane, idss: []const []const u32, out: u64) !void {
+                return self.verifyManyBest(Tri, tri, e, stream, seqs, ds, lanes_in, idss, out, null);
+            }
+
+            pub fn verifyManyBest(self: *const Drafter, comptime Tri: type, tri: Tri, e: *prompt.Engine, stream: cuda.Stream, seqs: []const *prompt.Seq, ds: []const *mtp.Draft, lanes_in: []const *Lane, idss: []const []const u32, out: u64, greedy_best: ?@import("cuda_head_screen.zig").NS(S).GreedyBestOut) !void {
                 for (lanes_in, idss) |lane, ids| {
                     if (ids.len > lane.taps_cap or ids.len > e.chunk) return error.WindowTooWide;
                 }
                 const taps_ptrs = try e.gpa.alloc(u64, lanes_in.len);
                 defer e.gpa.free(taps_ptrs);
                 for (lanes_in, taps_ptrs) |lane, *dst| dst.* = lane.taps.ptr;
-                return verify_mod.verifyMany(Tri, tri, e, stream, seqs, ds, taps_ptrs, self.config.tapSpec(0), idss, out);
+                return verify_mod.verifyManyBest(Tri, tri, e, stream, seqs, ds, taps_ptrs, self.config.tapSpec(0), idss, out, greedy_best);
             }
 
             pub fn rollback(e: *prompt.Engine, st: cuda.Stream, seq: *prompt.Seq, d: *mtp.Draft, keep: usize) !void {
@@ -243,6 +248,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             pub fn drawsMany(self: *const Drafter, stream: cuda.Stream, scores: u64, ds: []const *mtp.Draft, sms: []const ?mtp.Sampling, masks: []const []const u32, outs: []const []u32) !void {
                 return self.verify_ops.drawsMany(self.gpa, stream, scores, ds, sms, masks, outs);
+            }
+
+            pub fn drawsManyReady(self: *const Drafter, stream: cuda.Stream, scores: u64, ds: []const *mtp.Draft, sms: []const ?mtp.Sampling, masks: []const []const u32, outs: []const []u32, ready: bool) !void {
+                return self.verify_ops.drawsManyReady(self.gpa, stream, scores, ds, sms, masks, outs, ready);
             }
 
             /// Graph-capturable body of the 5-layer block-8 draft pass, target lm_head, and top-16 selector walk.

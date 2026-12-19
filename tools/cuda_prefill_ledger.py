@@ -1,14 +1,47 @@
 #!/usr/bin/env python3
 """Lead-run cold CUDA prompt pairs; each arm owns one process and sends one inference request."""
-import argparse, hashlib, json, os, re, socket, subprocess, time, urllib.request
+import argparse, hashlib, json, math, os, re, socket, subprocess, time, urllib.request
 from pathlib import Path
 SCHEMA = 'tensorfold.cuda-prefill-stage.v1'
 def digest(data): return hashlib.sha256(data).hexdigest()
-def write(path, value): path.write_text(json.dumps(value, indent=2) + '\n')
+def write(path, value): path.write_text(json.dumps(value, indent=2, allow_nan=False) + '\n')
+_MAX_JSON_DEPTH = 128
+def _check_json_depth(text, limit=_MAX_JSON_DEPTH):
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == '\\':
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in '{[':
+            depth += 1
+            if depth > limit:
+                raise ValueError('deeply nested JSON')
+        elif ch in '}]' and depth > 0:
+            depth -= 1
+def _loads(line):
+    text = line.decode('utf-8', errors='strict') if isinstance(line, (bytes, bytearray)) else line
+    if not isinstance(text, str):
+        raise ValueError('JSON input must be text')
+    _check_json_depth(text)
+    def reject(_):
+        raise ValueError('nonfinite JSON number')
+    try:
+        return json.loads(text, parse_constant=reject)
+    except RecursionError as exc:
+        raise ValueError('deeply nested JSON') from exc
 def request(base, route, body=None):
-    data = None if body is None else json.dumps(body).encode()
+    data = None if body is None else json.dumps(body, allow_nan=False).encode()
     req = urllib.request.Request(base + route, data=data, headers={'Content-Type':'application/json'})
-    with urllib.request.urlopen(req, timeout=1800) as reply: return json.load(reply)
+    with urllib.request.urlopen(req, timeout=1800) as reply: return _loads(reply.read())
 def require(condition, reason):
     if not condition:
         raise ValueError(reason)
@@ -25,10 +58,11 @@ def fresh(row):
             'cold request reports restored or failed state')
 
 def records(text):
+    require(isinstance(text, str), 'ledger text must be a string')
     rows = []
     for number, line in enumerate(text.splitlines(), 1):
         try:
-            row = json.loads(line)
+            row = _loads(line)
         except ValueError:
             require(SCHEMA not in line, f'malformed ledger line {number}')
             continue
@@ -37,6 +71,8 @@ def records(text):
     return rows
 
 def ledger(text, n, drafted):
+    require(type(n) is int and n > 0, 'prompt length must be a positive integer')
+    require(type(drafted) is bool, 'drafted flag must be a boolean')
     rows = records(text)
     require(rows, 'trace-on emitted no ledger')
     seen = set()
@@ -60,10 +96,13 @@ def ledger(text, n, drafted):
     chunks = sorted((row for row in rows if row.get('stage') == 'target_chunk'), key=lambda row: row['sequence'])
     at = 0
     for row in chunks:
-        require(row.get('start_token') == at and whole(row.get('rows')) and row['rows'] > 0,
+        start = row.get('start_token')
+        require(whole(start) and start == at and whole(row.get('rows')) and row['rows'] > 0,
                 'target chunks do not cover the prompt in order')
         at += row['rows']
-        require(row.get('shape_bucket_rows') == row['rows'] and row.get('shape_bucket_segments') == 1,
+        bucket_rows, bucket_segments = row.get('shape_bucket_rows'), row.get('shape_bucket_segments')
+        require(whole(bucket_rows) and bucket_rows == row['rows']
+                and whole(bucket_segments) and bucket_segments == 1,
                 'wrong prompt shape bucket')
         require(row.get('graph_mode') == 'eager', 'target prompt was not eager')
         require(row.get('event_status') == 'complete' and whole(row.get('cuda_event_ns')), 'target event time unavailable')
@@ -72,7 +111,8 @@ def ledger(text, n, drafted):
     tails = [row for row in rows if row.get('stage') == 'trailing_absorb']
     require(len(tails) == int(drafted), 'missing or duplicate final-row absorb')
     for row in tails:
-        require(row.get('start_token') == n - 1 and row.get('rows') == 1,
+        require(whole(row.get('start_token')) and row['start_token'] == n - 1
+                and whole(row.get('rows')) and row['rows'] == 1,
                 'trailing absorb is not the real final prompt row')
     for row in rows:
         if row.get('stage') == 'drafter_absorb':
@@ -81,6 +121,10 @@ def ledger(text, n, drafted):
     return rows
 
 def drafter_evidence(text, drafted, traced, rows, counters, expected='DFlash2'):
+    require(isinstance(text, str), 'missing server log text')
+    require(type(drafted) is bool and type(traced) is bool, 'invalid arm flags')
+    require(isinstance(rows, list) and all(isinstance(row, dict) for row in rows), 'invalid ledger rows')
+    require(isinstance(counters, dict), 'missing proposal counters')
     labels = re.findall(r'drafts: ([^\n]*?); context:', text)
     require(labels, 'missing server drafter identity')
     sources = labels[-1].strip()
@@ -90,10 +134,11 @@ def drafter_evidence(text, drafted, traced, rows, counters, expected='DFlash2'):
     available = [normal(name) for name in names]
     proposed = counters.get('drafted')
     accepted = counters.get('accepted')
-    require(whole(proposed) and whole(accepted), 'missing proposal counters')
+    require(whole(proposed) and whole(accepted) and accepted <= proposed, 'missing or impossible proposal counters')
     opened = [row for row in rows if row.get('stage') == 'drafter_open']
     tails = [row for row in rows if row.get('stage') == 'trailing_absorb']
     if drafted:
+        require(isinstance(expected, str) and bool(normal(expected)), 'invalid expected drafter')
         require(normal(expected) in available, f'drafted arm did not load {expected}: {sources}')
         require(proposed > 0, 'drafted arm proposed no tokens')
         if traced:
@@ -284,9 +329,16 @@ def main():
     if args.reps < 1:
         p.error('--reps must be at least 1: zero repetitions run no server and check nothing')
     args.output.mkdir(parents=True,exist_ok=True)
-    assert not any(args.output.iterdir()), 'use a new evidence directory'
-    assert args.trace_arms and set(args.trace_arms) <= {0,1}
-    assert args.draft_arms and set(args.draft_arms) <= {0,1}
+    if any(args.output.iterdir()):
+        p.error('use a new evidence directory')
+    if not args.lengths or any(n <= 0 for n in args.lengths):
+        p.error('lengths must be positive integers')
+    if args.reps <= 0 or not math.isfinite(args.start_timeout) or args.start_timeout <= 0:
+        p.error('reps and start-timeout must be finite and positive')
+    if not args.trace_arms or not set(args.trace_arms) <= {0,1}:
+        p.error('trace-arms must be a non-empty subset of 0,1')
+    if not args.draft_arms or not set(args.draft_arms) <= {0,1}:
+        p.error('draft-arms must be a non-empty subset of 0,1')
     pairs = []
     for n in args.lengths:
         for mode in args.draft_arms:

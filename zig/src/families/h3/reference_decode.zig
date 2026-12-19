@@ -16,6 +16,9 @@ pub fn vision(io: std.Io, a: std.mem.Allocator, bytes: []const u8) !picture.Rgb 
         .png => try picture.png.decodeWithLimits(a, bytes, limits),
         .jpeg => try picture.jpeg.decodeWithLimits(io, a, bytes, limits),
         .webp => try picture.webp.decodeWithLimits(io, a, bytes, limits),
+        .gif => try picture.gif.decodeWithLimits(a, bytes, limits),
+        .bmp => try picture.bmp.decodeWithLimits(a, bytes, limits),
+        .tiff => try picture.tiff.decodeWithLimits(a, bytes, limits),
         .unknown => return error.Invalid,
     };
     return finish(a, s);

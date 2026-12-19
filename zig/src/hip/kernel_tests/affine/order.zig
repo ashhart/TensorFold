@@ -43,6 +43,10 @@ const shapes = [_]Case{
     dense("one column block", 300, 48, 2112),
     routed,
     .{ .name = "8-bit", .path = .prefill, .rows = 1300, .n = 4096, .k = 2048, .bits = 8 },
+    dense("4-bit odd row and column tiles", 3967, 260, 8192),
+    .{ .name = "8-bit short k", .path = .prefill, .rows = 4096, .n = 8192, .k = 256, .bits = 8 },
+    .{ .name = "35b routed down", .path = .prefill, .rows = 4096, .n = 2048, .k = 512, .experts = 256, .slots = 8, .item_rows = 128, .down = true },
+    .{ .name = "8-bit group 128", .path = .prefill, .rows = 257, .n = 260, .k = 2048, .bits = 8, .group = 128 },
 };
 
 fn find(p: *const Product, id: []const u8) ?*const Entry {

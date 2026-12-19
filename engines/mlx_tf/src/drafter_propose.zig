@@ -45,6 +45,7 @@ pub const Methods = struct {
         try self.flushBacklog();
 
         const span = try bounds.proposal(window_size, block_size, self.committed_end, self.ctx_begin, self.ctx_end);
+        if (!self.ctx.canReset()) return error.ModelBusy;
         const new_ctx_end = span.ctx_end;
         const new_ctx_begin = span.ctx_begin;
 

@@ -53,6 +53,9 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
     const Hooks = @import("lane_snapshots.zig").Hooks(A, Api.prompt_cache);
     // DFlash2 drafts where the platform has its draft kernels; elsewhere --drafter stays refused at startup
     const has_draft = @hasDecl(P, "DraftKernels");
+    const ds = @import("dspark16.zig");
+    const has_ds = @hasDecl(P, "DSpark") and P.DSpark.enabled;
+    const DS = if (has_ds) ds.Serve(P.DSpark, E, A, L) else void;
     const Dflash = if (has_draft) @import("dflash2_serve.zig").Serve(P, E, A, L) else void;
     const has_vision = @hasDecl(P, "Vision") and P.Vision != void;
     const Vis = if (has_vision) P.Vision else void;
@@ -72,6 +75,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
         mtp: ?*Mtp = null,
         io: std.Io = undefined,
         bound: ?@import("dflash2.zig").Bound = null,
+        dspark: if (has_ds) ?*DS else void = if (has_ds) null else {},
         dflash: if (has_draft) ?*Dflash else void = if (has_draft) null else {},
         vis: if (has_vision) ?*Vis else void = if (has_vision) null else {},
         wrap: L.drafted.Drafted = undefined,
@@ -135,9 +139,17 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             const uses_tfp6 = if (@hasDecl(E.Gpu, "usesTfp6")) c.experts > 0 and E.Gpu.usesTfp6(a, io, o.dir) else false;
             const tfp6_rows: usize = if ((comptime E.Gpu.kind == .metal) and uses_tfp6) try @import("tfp6_prefill_rows.zig").read() else 0;
             // --no-drafts never drafts, so it never reads --drafter's files (missing or not, they refuse nothing)
+            var ds_dir: ?[]const u8 = null;
             if (o.drafts) if (o.drafter) |dir| {
-                // the reader layout the engine will use: packed TFP6 shared experts where the device takes them
-                h.bound = try @import("dflash2.zig").startup(a, io, o.dir, dir, &c, if (uses_tfp6) .tfp6 else .safetensors, has_draft, p);
+                if (try ds.matches(a, io, dir)) {
+                    if (!has_ds) return p.reject("Qwen4: DSpark-16 requires a CUDA build with -Ddspark16-src");
+                    if (!ds.compatible(c)) return p.reject("Qwen4: DSpark-16 requires the 35B-A3B target");
+                    try P.DSpark.verify(io, dir);
+                    ds_dir = dir;
+                } else {
+                    // Reader layout the engine uses: packed TFQ shared experts where supported.
+                    h.bound = try @import("dflash2.zig").startup(a, io, o.dir, dir, &c, if (uses_tfp6) .tfp6 else .safetensors, has_draft, p);
+                }
             } else if (c.experts > 0 and c.mtp_layers > 0 and (o.mtp_drafts orelse default_mtp_depth) > 0) {
                 try @import("mtp_config.zig").check(&c, p);
             };
@@ -170,7 +182,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                     if (o.vision) |vo| try platform.visionBytes(a, io, o.dir, c.hidden, streams, vo, p) else 0
                 else
                     0;
-                const base_draw = try D.bytes(c.vocab, rows, streams) + vis_bytes;
+                const ds_bytes = if (has_ds and ds_dir != null) DS.reserve(streams, E.ringRows(@import("native_admission.zig").serving_window, 0)) else 0;
+                const base_draw = ds_bytes + try D.bytes(c.vocab, rows, streams) + vis_bytes;
                 if (base_draw + drafterBytes(h, streams, o.drafts, 0) > room - cache) {
                     if (o.lanes_fixed) {
                         if (@hasDecl(P, "fitHint")) P.fitHint(a, io, o, &c, room, p);
@@ -228,6 +241,14 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             var facts = h.adapter.facts();
             facts.copy_drafts = o.drafts;
             var backend = h.adapter.backend();
+            if (has_ds) if (ds_dir) |dir| {
+                if (DS.reserve(e.o.streams, e.featureRows()) > (try platform.room(a, io)) -| cache) return error.Qwen4PathDoesNotFit;
+                h.dspark = try DS.init(a, e, &h.adapter, dir);
+                h.wrap = try L.drafted.Drafted.init(a, backend, h.dspark.?.drafter());
+                h.wrap_ready = true;
+                facts = h.wrap.facts(facts);
+                backend = h.wrap.backend();
+            };
             // Unpriced DFlash2 heads draft lone rounds; explicit shared heads retain the startup price guard.
             if (has_draft and o.drafts) if (h.bound) |*b| {
                 h.dflash = try Dflash.open(a, platform, e, &h.adapter, &b.graph, b.config.block - 1, 2);
@@ -268,7 +289,9 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             h.core_ready = true;
             var state = e.slots[0].state;
             state.pos = 1;
-            const draft_sources: Api.DraftSources = if (has_draft and h.dflash != null) .{ .drafter = .{ .kind = "DFlash2", .name = o.drafter_name orelse o.drafter.? } } else .{};
+            const draft_sources: Api.DraftSources = if (has_ds and h.dspark != null)
+                .{ .drafter = .{ .kind = "DSpark-16", .name = o.drafter_name orelse o.drafter.? } }
+            else if (has_draft and h.dflash != null) .{ .drafter = .{ .kind = "DFlash2", .name = o.drafter_name orelse o.drafter.? } } else .{};
             const prefill_step: u32 = @intCast(@import("prompt_rows.zig").rows(e));
             h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .readouts = decisions, .text_generation = decisions == null, .lanes = @intCast(e.o.streams), .context_window = @intCast(e.o.capacity), .context_fitted = e.o.capacity != cap, .structures = true, .penalties = @hasDecl(D, "penalize"), .prefill_step = prefill_step, .vision = vision_offer, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .draft_sources = draft_sources, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = policyOf(&c, e) });
             h.host.health = .{ .ctx = h, .read = healthy };
@@ -285,6 +308,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             return .{ .engine = h.host.engine(), .ctx = h, .close = close, .halt = halt };
         }
         fn policyOf(c: *const cfg.Config, e: anytype) []const u8 {
+            if (e.reader.checkpoint.fitq != null) return "Qwen4 FITQ 1.0 projections and routed experts with A8 activations";
             if (c.quant.mode == .exl3) return "Qwen4 MoE, EXL3 projections and experts with disk-mapped n-gram rows";
             if (e.reader.stats.shared_expert == .tfp6) return "Qwen4 MoE, TFP6 routed and shared experts with checkpoint-flagged A8";
             if (comptime @hasField(E, "expert_identity")) if (e.expert_identity != null) return "Qwen4 MoE, EXLR8 routed units with bf16 activations";
@@ -352,6 +376,10 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 m.deinitDrained();
                 h.mtp = null;
             }
+            if (has_ds) if (h.dspark) |d| {
+                d.deinitDrained();
+                h.dspark = null;
+            };
             if (has_draft) if (h.dflash) |d| {
                 d.deinit();
                 h.dflash = null;

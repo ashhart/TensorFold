@@ -4,6 +4,7 @@ const std = @import("std");
 const sys = @import("sys");
 const tune_catalog = sys.tune_catalog;
 const tune_profile = @import("core").tune_profile;
+pub const receipt = @import("tune_receipt.zig");
 const Allocator = std.mem.Allocator;
 
 pub const usage =
@@ -11,11 +12,12 @@ pub const usage =
     \\       tensorfold tune --show --device FP --checkpoint ID [--json]
     \\       tensorfold tune --reset [--device FP] [--checkpoint ID]
     \\       tensorfold tune --verify-profile PATH [--json]
+    \\       tensorfold tune --summary PATH [--hardware NAME] [--bw-gbps GBPS --ceiling-gbps GBPS] [--json]
     \\       tensorfold tune --help
     \\
 ;
 
-pub const Action = enum { help, catalog, show, reset, verify_profile };
+pub const Action = enum { help, catalog, show, reset, verify_profile, summary };
 
 pub const Options = struct {
     action: Action,
@@ -24,8 +26,17 @@ pub const Options = struct {
     device: ?[]const u8 = null,
     checkpoint: ?[]const u8 = null,
     verify_path: ?[]const u8 = null,
+    summary_path: ?[]const u8 = null,
+    hardware: ?[]const u8 = null,
+    achieved_gbps: ?f64 = null,
+    ceiling_gbps: ?f64 = null,
     json: bool = false,
 };
+
+fn parsePosFloat(raw: []const u8) ?f64 {
+    const val = std.fmt.parseFloat(f64, raw) catch return null;
+    return if (std.math.isFinite(val) and val > 0.0) val else null;
+}
 
 /// Parses argv slice after `tune`; returns null on unknown flags, missing values, or conflicting actions.
 pub fn parseArgs(args: []const []const u8) ?Options {
@@ -51,6 +62,24 @@ pub fn parseArgs(args: []const []const u8) ?Options {
             action = .verify_profile;
             i += 1;
             opts.verify_path = args[i];
+        } else if (std.mem.eql(u8, arg, "--summary")) {
+            if (action != null or i + 1 >= args.len) return null;
+            action = .summary;
+            i += 1;
+            opts.summary_path = args[i];
+        } else if (std.mem.eql(u8, arg, "--hardware")) {
+            if (opts.hardware != null or i + 1 >= args.len) return null;
+            i += 1;
+            if (args[i].len == 0 or !std.unicode.utf8ValidateSlice(args[i])) return null;
+            opts.hardware = args[i];
+        } else if (std.mem.eql(u8, arg, "--bw-gbps")) {
+            if (opts.achieved_gbps != null or i + 1 >= args.len) return null;
+            i += 1;
+            opts.achieved_gbps = parsePosFloat(args[i]) orelse return null;
+        } else if (std.mem.eql(u8, arg, "--ceiling-gbps")) {
+            if (opts.ceiling_gbps != null or i + 1 >= args.len) return null;
+            i += 1;
+            opts.ceiling_gbps = parsePosFloat(args[i]) orelse return null;
         } else if (std.mem.eql(u8, arg, "--device")) {
             if (opts.device != null or i + 1 >= args.len) return null;
             i += 1;
@@ -72,6 +101,9 @@ pub fn parseArgs(args: []const []const u8) ?Options {
     opts.action = action orelse return null;
     if (opts.action == .reset and opts.checkpoint != null and opts.device == null) return null;
     if (opts.action != .catalog and (opts.include_order_affecting or opts.backend != .all)) return null;
+    const has_summary_opts = opts.hardware != null or opts.achieved_gbps != null or opts.ceiling_gbps != null;
+    if (opts.action != .summary and has_summary_opts) return null;
+    if ((opts.achieved_gbps == null) != (opts.ceiling_gbps == null)) return null;
     return opts;
 }
 
@@ -89,6 +121,7 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, e
         .show => runShow(a, io, out, err, env, opts),
         .reset => runReset(a, io, out, err, env, opts),
         .verify_profile => runVerify(a, io, out, err, opts),
+        .summary => runSummary(a, io, out, err, opts),
     };
 }
 
@@ -145,9 +178,23 @@ fn runShow(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, e
         try out.print("{s}\n", .{encoded});
         return 0;
     }
-    try out.print("device={s} checkpoint={s} exact_verified={} median_gain_pct={d:.2} overrides={d}\n", .{
-        prof.device_fingerprint, prof.checkpoint_id, prof.exact_verified, prof.median_gain_pct, prof.overrides.len,
-    });
+    var rv = try receipt.fromDeviceProfile(a, prof, null, null);
+    defer rv.deinit(a);
+    switch (rv) {
+        .sealed => |s| {
+            try out.print("device={s} checkpoint={s} exact_verified=true median_gain_pct={d:.2} overrides={d}\n", .{
+                prof.device_fingerprint, prof.checkpoint_id, prof.median_gain_pct, prof.overrides.len,
+            });
+            try receipt.writeVerifiedBanner(out, s);
+            try out.writeByte('\n');
+        },
+        .refused => |r| {
+            try out.print("device={s} checkpoint={s} exact_verified={} verified_gain=unsealed overrides={d}\n", .{
+                prof.device_fingerprint, prof.checkpoint_id, prof.exact_verified, prof.overrides.len,
+            });
+            try out.print("unsealed: refused speedup claim ({s})\n", .{r.reason});
+        },
+    }
     for (prof.overrides) |ov| try out.print("  {s}={s}\n", .{ ov.name, ov.value });
     return 0;
 }
@@ -187,7 +234,46 @@ fn runReset(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, 
 fn runVerify(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, opts: Options) !u8 {
     const path = opts.verify_path orelse return 2;
     const v = tune_profile.verifyAtPath(a, io, path);
-    return reportVerifyResult(a, out, err, opts.json, v, path);
+    const rc = try reportVerifyResult(a, out, err, opts.json, v, path);
+    if (!opts.json and v.valid) {
+        var rv = try receipt.verifyReceiptPath(a, io, path, null, null);
+        defer rv.deinit(a);
+        switch (rv) {
+            .sealed => |s| {
+                try receipt.writeVerifiedBanner(out, s);
+                try out.writeByte('\n');
+            },
+            .refused => try out.writeAll("exactness seal verified (stock baseline; no verified speedup)\n"),
+        }
+    }
+    return rc;
+}
+
+fn runSummary(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, opts: Options) !u8 {
+    const path = opts.summary_path orelse return 2;
+    const metrics: ?receipt.RooflineMetrics = if (opts.achieved_gbps != null and opts.ceiling_gbps != null)
+        .{ .achieved_gbps = opts.achieved_gbps.?, .ceiling_gbps = opts.ceiling_gbps.? }
+    else
+        null;
+    var rv = try receipt.verifyReceiptPath(a, io, path, opts.hardware, metrics);
+    defer rv.deinit(a);
+    if (opts.json) {
+        const encoded = try receipt.formatSummaryJson(a, rv, path);
+        defer a.free(encoded);
+        try out.print("{s}\n", .{encoded});
+        return if (rv == .sealed) 0 else 1;
+    }
+    switch (rv) {
+        .sealed => |s| {
+            try receipt.writeVerifiedBanner(out, s);
+            try out.writeByte('\n');
+            return 0;
+        },
+        .refused => |r| {
+            try err.print("tensorfold tune --summary: refused unsealed profile {s} ({s})\n", .{ path, r.reason });
+            return 1;
+        },
+    }
 }
 
 fn reportVerifyResult(a: Allocator, out: *std.Io.Writer, err: *std.Io.Writer, as_json: bool, v: tune_profile.Verdict, path: []const u8) !u8 {

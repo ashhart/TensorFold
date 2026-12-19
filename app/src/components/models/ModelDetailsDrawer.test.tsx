@@ -6,6 +6,8 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 import { cachedBenchmarkModels } from './benchmark/benchmark-display'
+import * as format from '../../lib/engine-format'
+import * as memoryFit from '../../lib/memory-fit'
 import * as profiles from '../../../shared/model-profiles'
 import { defaultSettings } from '../../../electron/store/defaults'
 import type { EngineInstalledModel, EngineStatus } from '../../lib/types'
@@ -78,7 +80,9 @@ try {
 
   // Real drawer navigation and its dirty/busy exit policy; no modal code is duplicated.
   const DetailsFrame = (next: any) => React.createElement('div', null, next.children), Editor = () => null, Preview = () => null
-  const detailsHooks = new Hooks(); const ModelDetailsDrawer = load('ModelDetailsDrawer', detailsHooks, { '../../lib/engine': { formatBytes: (n: number) => `${n} bytes` }, '../../lib/turn-stats-line': { repoDisplayName: (repo: string) => repo.split('/').at(-1) }, './ModelsDrawer': { ModelsDrawer: DetailsFrame }, './ModelProfileEditor': { ModelProfileEditor: Editor }, './ModelPreviewPanel': { ModelPreviewPanel: Preview }, './benchmark/benchmark-display': { cachedBenchmarkModels }, './qualification/ModelQualificationPanel': { ModelQualificationPanel: () => null } })
+  const detailsHooks = new Hooks()
+  const MemoryFitBadge = load('MemoryFitBadge', detailsHooks, { clsx: (...values: unknown[]) => values.filter(Boolean).join(' '), '../../lib/engine-format': format, '../../lib/memory-fit': memoryFit })
+  const ModelDetailsDrawer = load('ModelDetailsDrawer', detailsHooks, { '../../lib/engine': { formatBytes: (n: number) => `${n} bytes` }, '../../lib/turn-stats-line': { repoDisplayName: (repo: string) => repo.split('/').at(-1) }, './ModelsDrawer': { ModelsDrawer: DetailsFrame }, './ModelProfileEditor': { ModelProfileEditor: Editor }, './ModelPreviewPanel': { ModelPreviewPanel: Preview }, './benchmark/benchmark-display': { cachedBenchmarkModels }, './qualification/ModelQualificationPanel': { ModelQualificationPanel: () => null }, './MemoryFitBadge': { MemoryFitBadge }, '../../lib/memory-fit': memoryFit })
   let benchmarks = 0
   let detailsClosed = 0, dirty = false, busy = false, discarded = 0, saveOK = false, saves = 0
   const detailsProps = { model, status, blocked: false, onClose: () => { detailsClosed++ }, onBenchmark: () => { benchmarks++ } }
@@ -123,6 +127,7 @@ try {
   busy = false; saveOK = true; edit.props.onStateChange({ dirty, busy }); details = renderDetails(); button(details, 'Save & close').props.onClick(); await settle(); assert.equal(detailsClosed, 2)
   const markup = renderToStaticMarkup(field(renderDetails(), 'model-panel-overview'))
   assert.match(markup, /32,768 tokens/); assert.match(markup, /8,192 tokens/); assert.match(markup, /Running context window/)
+  assert.match(markup, /Fits VRAM\/Unified/); assert.match(markup, /100% Exact \(FP16\/BF16 KV\)/)
   assert.doesNotMatch(renderToStaticMarkup(field(renderDetails({ status: { ...status, model: 'example/other-model' } }), 'model-panel-overview')), /8,192 tokens/, 'Another model running does not claim this context')
   detailsHooks.dispose()
 

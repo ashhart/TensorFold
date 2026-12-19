@@ -27,7 +27,7 @@ pub const Pick = union(enum) {
     refuse: Refused,
 };
 
-/// The job to admit, the one that can never fit, or null to hold (each held stores why); the caller holds the lock.
+/// job to admit, the one that can never fit, or null to hold (each held stores why); the caller holds the lock.
 pub fn pick(h: *LaneHost) ?Pick {
     h.core.admitted = h.info_.lanes; // a backend that names no shared-forward count shares among these (streamsAtOnce)
     if (pressure.holds(h)) return hold(h, .memory_pressure); // under memory pressure nothing starts or is read ahead
@@ -42,6 +42,7 @@ pub fn pick(h: *LaneHost) ?Pick {
     const now: i96 = if (h.priority_age_ns > 0) std.Io.Clock.awake.now(h.io).toNanoseconds() else 0;
     while (true) { // a request that waits for a cut another prompt is filling stays queued, passed over
         const at = chooseAt(h, now) orelse return null;
+        if (!@import("lane_host_mem_governor.zig").queued(h, h.queued.items[at])) return hold(h, .memory_pressure);
         if (!prefix.waits(h, h.queued.items[at])) return .{ .admit = at };
         h.queued.items[at].wait_reason = .prefix_cut;
     }
@@ -54,7 +55,7 @@ pub fn refusal(h: *const LaneHost, job: *const Job) ?[]const u8 {
     return refuse(a.ctx, @intCast(job.request.prompt.len), job.request.max_tokens);
 }
 
-/// The first queued request that can never fit and its reason (null: none), refused before any pass or rank collective.
+/// First queued request that can never fit and why (null: none), before any pass or rank collective.
 fn refusedAt(h: *const LaneHost) ?Refused {
     for (h.queued.items, 0..) |job, at| if (refusal(h, job)) |why| return .{ .at = at, .why = why };
     return null;
@@ -91,7 +92,7 @@ fn passedFor(h: *LaneHost, job: *const Job) ?Wait {
     return null;
 }
 
-/// Whether every queued request waits for a cut or a read: an idle engine sleeps until a read wakes it (lock held).
+/// If every queued request waits for a cut or a read: an idle engine sleeps until a read wakes it (lock held).
 pub fn holds(h: *LaneHost) bool {
     for (h.queued.items) |j| if (!passed(h, j)) return false;
     return h.queued.items.len > 0;
@@ -136,7 +137,7 @@ fn chooseAt(h: *LaneHost, now: i96) ?usize {
     } else return null;
     const first = promoted(h, now, ordinary);
     if (h.info_.admit == null and !ledger.priced(h)) return first;
-    // alone: the whole pool is free (kept prefixes give their blocks back); a ledger counts leases, not live streams
+    // alone: whole pool is free (kept prefixes give their blocks back); a ledger counts leases, not live streams
     if (if (ledger.priced(h)) !ledger.outstanding(h) else h.core.activeCount() == 0) return first;
     const head = h.queued.items[first];
     if (fits(h, head)) return first;
@@ -144,7 +145,7 @@ fn chooseAt(h: *LaneHost, now: i96) ?usize {
     head.wait_reason = room;
     if (head.waits_since == null) head.waits_since = h.admissions;
     const rest = if (h.priority_age_ns <= 0) first + 1 else 0;
-    // it waits on the streams admitted before it waited: while one runs, later requests that fit go first; then none do
+    // While earlier streams run, later requests that fit go first; then none do.
     for (h.admitted.items) |j| if (j.seq < head.waits_since.?) {
         for (h.queued.items[rest..], rest..) |j2, i| {
             if (i == first) continue;
@@ -185,8 +186,9 @@ pub fn ageFromEnv() i96 {
     return @as(i96, ms) * std.time.ns_per_ms;
 }
 
-/// Whether to admit several at once: prompts batch (beside chunked fills up to many_rows), two wait, two lanes free.
+/// If to admit several at once: prompts batch (beside chunked fills up to many_rows), two wait, two lanes free.
 pub fn batches(h: *LaneHost) bool {
+    if (@import("lane_host_mem_governor.zig").state(h) != null) return false;
     if (!h.core.batchesPrompts()) return false;
     if (h.core.fills() and h.core.backend.vtable.many_rows == 0) return false;
     h.lock();

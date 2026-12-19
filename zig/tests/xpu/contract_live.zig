@@ -25,8 +25,19 @@ fn imageOf(name: []const u8) ?rig_.Image {
     if (std.mem.eql(u8, name, "contract_inkling2_upstream")) return .inkling2_upstream;
     if (std.mem.eql(u8, name, "contract_inkling2_controls")) return .inkling2_controls;
     if (std.mem.eql(u8, name, "contract_probe")) return .builtins;
+    if (std.mem.eql(u8, name, "contract_probe_glue")) return .probe_glue;
     if (std.mem.eql(u8, name, "contract_inkling2_prep_rsqrt")) return .prep_rsqrt;
     if (std.mem.eql(u8, name, "contract_inkling2_prep_sqrt")) return .prep_sqrt;
+    if (std.mem.eql(u8, name, "inkling2_glue")) return .glue2;
+    if (std.mem.eql(u8, name, "inkling2_glue_tiny")) return .glue2_tiny;
+    if (std.mem.eql(u8, name, "contract_inkling2_glue_upstream")) return .glue2_up;
+    if (std.mem.eql(u8, name, "contract_inkling2_glue_c_sum")) return .c_sum;
+    if (std.mem.eql(u8, name, "contract_inkling2_glue_c_round")) return .c_round;
+    if (std.mem.eql(u8, name, "contract_inkling2_glue_c_recip")) return .c_recip;
+    if (std.mem.eql(u8, name, "contract_inkling2_glue_c_tie")) return .c_tie;
+    if (std.mem.eql(u8, name, "contract_inkling2_glue_c_slice")) return .c_slice;
+    if (std.mem.eql(u8, name, "contract_inkling2_glue_c_fold")) return .c_fold;
+    if (std.mem.eql(u8, name, "contract_inkling2_glue_c_math")) return .c_math;
     return null;
 }
 
@@ -34,13 +45,31 @@ fn imageOf(name: []const u8) ?rig_.Image {
 fn argsOf(image: rig_.Image, symbol: []const u8) u32 {
     const frozen = image == .inkling2_upstream;
     const table = [_]struct { []const u8, u32 }{
+        .{ "ink2_embed", 6 },
+        .{ "ink2_mix", 17 },
+        .{ "ink2_mix_norm", 16 },
+        .{ "ink2_conv", 23 },
+        .{ "ink2_conv_keep", 8 },
+        .{ "ink2_topk", 7 },
+        .{ "ink2_softcap", 9 },
+        .{ "ink2_top1", 5 },
+        .{ "ink2_dense", 9 },
+        .{ "ink2_proj", 10 },
         .{ "ink2_prep", 20 },
         .{ "ink2_rel_table", 3 },
         .{ "ink2_attn", if (frozen) 17 else 14 }, // the baseline's carries sink, gate and out
         .{ "ink2_attn_pq", if (frozen) 18 else 15 },
+        .{ "ink2_attn_pf", 13 }, // the prompt's fold: sink, gate and out in, no partials
         .{ "ink2_merge", 10 },
         .{ "tf_ctl_ink2_attn_ptrunc", 14 },
         .{ "tf_ctl_ink2_attn_kblock", 14 },
+        .{ "tf_ctl_ink2_attn_pf_chunks", 13 },
+        .{ "tf_ctl_ink2_attn_pf_chunk", 13 },
+        .{ "tf_ctl_ink2_attn_pf_kblock", 13 },
+        .{ "tf_ctl_ink2_attn_pf_sink", 13 },
+        .{ "tf_ctl_ink2_attn_pf_gate", 13 },
+        .{ "tf_ctl_ink2_attn_pf_dead", 13 },
+        .{ "probe_exp", 3 },
         .{ "probe_log", 3 },
         .{ "probe_rsqrt", 3 },
         .{ "tfq6_unpack_tile", 7 },
@@ -69,6 +98,7 @@ fn argsOf(image: rig_.Image, symbol: []const u8) u32 {
         .{ "fn_ultra_dense", 6 },
         .{ "fn_ultra_hc_down", 5 },
         .{ "fn_ultra_hc_upmix", 4 },
+        .{ "probe_softcap", 4 },
         .{ "add_rmsnorm", 14 },
         .{ "add_rmsnorm_dec", 14 },
         .{ "gated_norm", 12 },
