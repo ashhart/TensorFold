@@ -170,6 +170,7 @@ pub const Policy = struct {
         const p = self(ptr);
         const st = p.owner.state(c.stream) orelse return;
         defer st.shown_set = false;
+        @import("lanes_autoskip.zig").observeCommit(p.owner, c);
         acclog.commit(st.slot, c.rows, c.path.len, c.drafted, c.stream.finished, c.stream.emitted().len, c.stream.max_new);
         if (!st.shown_set or !c.drafted) {
             try p.depth.record(st.slot, c.rows, c.path.len, null);
