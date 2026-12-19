@@ -1,4 +1,6 @@
 // Up to 512 slots of routed experts grouped by expert through a plan; each row keeps its one-row launch's bytes.
+#pragma once
+#include "tfq6_moe_group.cuh"
 
 constexpr uint32_t TFQ6P_SLOTS = 512u;
 

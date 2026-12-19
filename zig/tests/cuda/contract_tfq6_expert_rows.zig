@@ -1,4 +1,4 @@
-//! TFQ6 A16 routed experts for a window on CUDA: every row's outputs bit-equal to its own one-row launch.
+//! TFQ A16 routed experts for a window on CUDA: every row's outputs bit-equal to its own one-row launch.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");
@@ -246,7 +246,7 @@ fn layer(f: *Fix, inter: u32) !void {
     try check.expect(ok, "tfq6-expert-rows: 33 slots were not refused", .{});
 }
 
-/// `tf-cuda-test tfq6-expert-rows`: grouped, planned and one-launch windows and the split, against one-row launches.
+/// `tf-cuda-test tfq6-expert-rows`: grouped, planned, one-launch windows and split vs one-row launches.
 pub fn run(gpu: check.Gpu) !void {
     var s = try cuda.Stream.init(gpu.d, false);
     defer s.deinit();

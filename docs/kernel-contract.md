@@ -1628,7 +1628,7 @@ the row form only when `Route.groups_row` opts in up to 8 rows with whole-warp g
 `tf_moe_topk_sigmoid_score_groups` byte for byte (16 and 300 rows take the warp form), with its own planted control
 that keeps the highest of equal groups.
 
-TFQ6's routed experts for a window: `tf_tfq6_moe_gu_half` and `tf_tfq6_moe_gu_finish` run a narrow layer's gate and
+TFQ's routed experts for a window: `tf_tfq6_moe_gu_half` and `tf_tfq6_moe_gu_finish` run a narrow layer's gate and
 up in their own blocks, and `tf_tfq6_moe_gu_group` and `tf_tfq6_moe_down_group` let a window's rows that pick one expert
 share its decode. Every row must equal its own one-row launch byte for byte: `tf-cuda-test tfq6-expert-rows` runs
 windows of 1 to 32 picks on a narrow and a wide layer, five times each, with NaN and infinities in the input, and a
