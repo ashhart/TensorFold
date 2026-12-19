@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- deepseek_v41(metal): gate TFQ MoE prefill NAX pipelines on device.tensorUnits() for M1-M4 Macs (#10672)
+
 - flashnext(cuda): unlock SharedKey/AbsorbKey CUDA graphs and GPU-side sampled DFlash2 chain selection (#10619, carries #7954, thanks @jayleaton)
 
 - nemochonk(cuda): add 3.4K SM12.1 Tensor Core DSA/MoE prefill, split-K LBF11 decode, 64K shortlist, and native 5-layer Tree-DFlash2 drafter (#10647)
