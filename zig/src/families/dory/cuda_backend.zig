@@ -65,7 +65,7 @@ pub const Dory = struct {
     next: u64 = 0,
     pool: ?kv.Pool = null, // the pages every slot leases (attach)
     scatter: bool = false, // a check's: leases take the free pages in their order, never a run
-    prompts: ?kp.Prompts = null, // TF_KV_SHARE: the store keeping prompts as the pool's pages (cuda_prompt_pages.zig)
+    prompts: ?kp.Prompts = null, // TF_KV_SHARE: the store keeping prompts as the pool's pages (prompt_pages.zig)
     restore_slot: ?usize = null, // TF_KV_SHARE: the slot a lane opening restores a found state's rings into
     restored: u32 = 0, // TF_KV_SHARE: the position that restore left the slot at
 
