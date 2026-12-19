@@ -43,6 +43,8 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const host_check = makePair.build(b, target, .debug, core, image);
     const check_exe = b.addExecutable(.{ .name = "tf-h3-image-prompt-cuda", .root_module = host_check.tool });
     test_step.dependOn(&check_exe.step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host_check.prompt })).step);
+    const prompt_test = b.addRunArtifact(b.addTest(.{ .root_module = host_check.prompt }));
+    test_step.dependOn(&prompt_test.step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host_check.tool })).step);
+    if (b.top_level_steps.get("test-h3-image-prompt")) |s| s.step.dependOn(&prompt_test.step);
 }
