@@ -141,7 +141,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             logits: struct { ptr: u64 = 0x1000 } = .{},
             engine: struct { head_screen: ?*const u8 = null } = .{},
             head: ?*const Head = null,
+            calls: [8]Call = undefined,
+            calls_n: usize = 0,
+            raw_calls: [8]Raw = undefined,
+            raw_n: usize = 0,
 
+            pub fn hook(o: *Owner) verify.LogprobLaunch {
+                return .{ .ctx = o, .launch = recordLaunch, .keep_raw = recordRaw };
+            }
             pub fn lane(o: *Owner, s: *lanes.Stream) !*Lane {
                 for (&o.streams, 0..) |*x, i| if (x == s) return &o.lanes_[i];
                 return error.UnknownStream;
@@ -169,6 +176,24 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             masked: []const usize = &.{},
             paged: bool = false, // every window's draft on pieces (TF_FLASHNEXT_STATE_PAGES)
         };
+        /// One logprob launch the hook recorded: the row source, the picks' count, the count and the slot.
+        const Call = struct { src: u64, n: usize, k: u8, slot: usize };
+
+        /// A raw copy the hook asked for: recorded so a test can prove a penalized asker was read from it.
+        const Raw = struct { src: u64, rows: usize, slot: usize };
+
+        fn recordRaw(ctx: *anyopaque, src: u64, rows: usize, slot: usize) anyerror!u64 {
+            const o: *Owner = @ptrCast(@alignCast(ctx));
+            o.raw_calls[o.raw_n] = .{ .src = src, .rows = rows, .slot = slot };
+            o.raw_n += 1;
+            return 0x9000 + slot; // a distinct scratch address per slot
+        }
+
+        fn recordLaunch(ctx: *anyopaque, src: u64, picks: []const u32, k: u8, slot: usize) anyerror!void {
+            const o: *Owner = @ptrCast(@alignCast(ctx));
+            o.calls[o.calls_n] = .{ .src = src, .n = picks.len, .k = k, .slot = slot };
+            o.calls_n += 1;
+        }
 
         fn run(o: *Owner, rows: []const usize, cap: usize) !void {
             return runWith(o, rows, cap, .{});
@@ -209,7 +234,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 row_ids[i] = @splat(@as(u32, @intCast(10 + i)));
             }
             o.log = .{};
-            try verify.windows(o, wins[0..rows.len], out[0..rows.len], drafted[0..rows.len], row_ids[0..rows.len], cap);
+            try verify.windows(o, wins[0..rows.len], out[0..rows.len], drafted[0..rows.len], row_ids[0..rows.len], cap, null);
         }
 
         test "shared verify dispatch: at TP=2 a group goes to the ranks, a lone window and a split group verify alone" {
@@ -459,6 +484,111 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try t.expectEqualStrings("vpdvpd", o.log.order[0..o.log.order_n]);
             try t.expectEqualSlices(usize, &.{ 1, 1 }, o.log.pens[0..o.log.pens_n]);
             try t.expectEqualSlices(u32, &.{ 10, 11 }, o.log.drawn[0..o.log.draws]);
+        }
+
+        test "mixed round: a penalized logprobs asker is served RAW, and a plain stream in the same round is not failed" {
+            // An error out of `verify` fails every stream in the round: the asker gets the hook, not a refusal.
+            var o: Owner = .{};
+            var wins: [2]be.Window = undefined;
+            var out: [2]be.Verified = undefined;
+            var sampled: [2][mtp.max_rows]u32 = undefined;
+            var rows: [2][mtp.max_rows]lanes.LogprobRow = undefined;
+            var row_ids: [2][mtp.max_rows]u32 = undefined;
+            const widths = [_]usize{ 2, 1 };
+            for (widths, 0..) |r, wi| {
+                o.streams[wi].sampling = null;
+                o.streams[wi].logprobs = 1;
+                // window 0 asks for logprobs AND carries a penalty; window 1 is plain
+                o.streams[wi].penalties = if (wi == 0) .{ .presence = 1.5 } else .{};
+                wins[wi] = .{ .stream = &o.streams[wi], .pending = 0, .held = @intCast(r - 1), .tokens = &.{}, .parents = null, .positions = &.{} };
+                out[wi] = .{ .sampled = &sampled[wi], .drafts = &.{}, .rows = rows[wi][0..r] };
+                row_ids[wi] = @splat(1);
+                o.lanes_[wi].draft.?.logits.ptr = 0x2000 + wi;
+            }
+            o.log = .{};
+            o.raw_n = 0;
+            // no error: the round completes with both streams' tokens
+            try verify.windows(&o, &wins, &out, &.{ 0, 1 }, &row_ids, 64, o.hook());
+            try t.expectEqual(@as(usize, 2), o.calls_n); // both windows launched a row
+            try t.expectEqual(@as(usize, 1), o.raw_n); // only the penalized asker paid for a raw copy
+            try t.expectEqual(@as(usize, 0), o.raw_calls[0].slot);
+            try t.expectEqual(@as(usize, 2), o.raw_calls[0].rows);
+            // the penalized asker reads the scratch copy, not the row `penalize` is about to lower
+            try t.expect(o.calls[0].src != 0x1000);
+            try t.expectEqual(@as(u64, 0x9000), o.calls[0].src);
+            // the plain window reads the round's own address, untouched
+            try t.expectEqual(@as(u64, 0x1000 + 2 * prompt.vocabulary * 2), o.calls[1].src);
+        }
+
+        test "logprob launches: a round asking for logprobs takes the full-head verify, never the greedy screen" {
+            const screen_marker: u8 = 1;
+            const head_on: Owner.Head = .{ .draw_batch = .{ .on = true, .device = .{ .ptr = 0x4000 } } };
+            var o: Owner = .{};
+            o.engine.head_screen = &screen_marker;
+            o.head = &head_on;
+            var wins: [2]be.Window = undefined;
+            var out: [2]be.Verified = undefined;
+            var sampled: [2][mtp.max_rows]u32 = undefined;
+            var row_lps: [2][mtp.max_rows]lanes.LogprobRow = undefined;
+            var row_ids: [2][mtp.max_rows]u32 = undefined;
+            const widths = [_]usize{ 10, 10 }; // 20 greedy, unmasked, unpenalized rows: the screen's own case
+            for (widths, 0..) |r, wi| {
+                o.streams[wi].sampling = null;
+                o.streams[wi].logprobs = 1;
+                o.streams[wi].penalties = .{};
+                wins[wi] = .{ .stream = &o.streams[wi], .pending = 0, .held = @intCast(r - 1), .tokens = &.{}, .parents = null, .positions = &.{} };
+                out[wi] = .{ .sampled = &sampled[wi], .drafts = &.{}, .rows = row_lps[wi][0..r] };
+                row_ids[wi] = @splat(1);
+            }
+            // control: with no hook the same round takes the screen, so the case below is not the screen being off
+            o.log = .{};
+            try verify.windows(&o, &wins, &out, &.{ 0, 1 }, &row_ids, 64, null);
+            try t.expectEqual(@as(usize, 1), o.log.best_calls);
+            // with a hook the screen is skipped (it writes no rows) and every asking window launches
+            o.log = .{};
+            o.calls_n = 0;
+            try verify.windows(&o, &wins, &out, &.{ 0, 1 }, &row_ids, 64, o.hook());
+            try t.expectEqual(@as(usize, 0), o.log.best_calls);
+            try t.expectEqual(@as(usize, 2), o.calls_n);
+        }
+
+        test "logprob launches: a shared pass reads the round's rows at each window's offset, a lone verify the draft's" {
+            var o: Owner = .{};
+            var wins: [3]be.Window = undefined;
+            var out: [3]be.Verified = undefined;
+            var sampled: [3][mtp.max_rows]u32 = undefined;
+            var row_lps: [3][mtp.max_rows]lanes.LogprobRow = undefined;
+            var row_ids: [3][mtp.max_rows]u32 = undefined;
+            const widths = [_]usize{ 2, 3, 2 };
+            for (widths, 0..) |r, wi| {
+                o.streams[wi].logprobs = 1;
+                o.streams[wi].penalties = .{}; // no penalties: every row is read from the round's own address
+                wins[wi] = .{ .stream = &o.streams[wi], .pending = 0, .held = @intCast(r - 1), .tokens = &.{}, .parents = null, .positions = &.{} };
+                sampled[wi][0] = @intCast(10 + wi);
+                out[wi] = .{ .sampled = &sampled[wi], .drafts = &.{}, .rows = row_lps[wi][0..r] };
+                row_ids[wi] = @splat(1);
+                o.lanes_[wi].draft.?.logits.ptr = 0x2000 + wi;
+            }
+            // three windows in one shared pass: the rows are the round's, window wi at its offset
+            try verify.windows(&o, &wins, &out, &.{ 0, 1, 2 }, &row_ids, 64, o.hook());
+            try t.expectEqual(@as(usize, 3), o.calls_n);
+            for (widths, 0..) |r, wi| {
+                var row0: usize = 0;
+                for (widths[0..wi]) |p| row0 += p;
+                try t.expectEqual(@as(u64, 0x1000 + row0 * prompt.vocabulary * 2), o.calls[wi].src);
+                try t.expectEqual(r, o.calls[wi].n);
+                try t.expectEqual(@as(u8, 1), o.calls[wi].k);
+                try t.expectEqual(wi, o.calls[wi].slot);
+            }
+            // a cap that splits the group into lone verifies: each draft's own buffer holds its rows
+            o.calls_n = 0;
+            try verify.windows(&o, &wins, &out, &.{ 0, 1, 2 }, &row_ids, 4, o.hook());
+            try t.expectEqual(@as(usize, 3), o.calls_n);
+            for (widths, 0..) |_, wi| try t.expectEqual(@as(u64, 0x2000 + wi), o.calls[wi].src);
+            // no hook, no launch: the existing dispatch is unchanged
+            o.calls_n = 0;
+            try verify.windows(&o, &wins, &out, &.{ 0, 1, 2 }, &row_ids, 64, null);
+            try t.expectEqual(@as(usize, 0), o.calls_n);
         }
     };
 }
