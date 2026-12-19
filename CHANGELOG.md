@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- loaders: guard checkpoint index weight_map against shard path traversal and metadata panics (#10665)
+
 - perf(metal): add Metal 4 roofline primitives, checked Private|untracked arena, and safe untracked buffers (#10660)
 
 - deepseek_v41(metal): gate TFQ MoE prefill NAX pipelines on device.tensorUnits() for M1-M4 Macs (#10672)
