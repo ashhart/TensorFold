@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- engines(mlx_tf,vulkan_tf): add Metal 4 NAX GDN WY, bit-exact LBF11 LM head (3.61x), residency drain, and UTF-8 shortlist/tree-pruner (#10633)
+
 - vulkan_tf: add bit-exact LBF11 BF16 weight codec and Higham-certified ASCII_32K shortlist (#10620)
 
 - vulkan_tf: add bit-exact NemoChonk Tree-DFlash2, multi-bucket WMMA/WY prefill, 64K shortlist, and exact BF16 DSA indexer (#10637)
