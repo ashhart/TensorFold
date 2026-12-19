@@ -1,4 +1,4 @@
-//! TF_KV_SHARE=n: a CUDA family on the core pool keeps prompts as its pool's pages in one prompt_radix store.
+//! TF_KV_SHARE=n: a family on the core pool keeps prompts as its pool's pages in one prompt_radix store.
 const std = @import("std");
 const api = @import("engine_api");
 const core = @import("core");
