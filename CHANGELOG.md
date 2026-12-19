@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- muse_glimmer(cuda): add native BF16/FP16 config, 64-bit KV/VRAM layout, sm_80-sm_121 CUDA kernels, and host parity suite (#10574, refs #10469)
+
 - Add fail-closed Metal `readout_only` WSP admission, zero-overhead `BoundTap`, and planted shader contract controls (#10571, refs #7698, thanks @lotar)
 
 - deepseek_v41(metal): add speculative decode-ahead RoPE table headroom past KV limit (#10554)
