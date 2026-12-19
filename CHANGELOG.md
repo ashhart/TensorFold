@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- nemochonk(cuda): add 3.4K SM12.1 Tensor Core DSA/MoE prefill, split-K LBF11 decode, 64K shortlist, and native 5-layer Tree-DFlash2 drafter (#10647)
+
 - nemochonk(cuda): native bit-exact LBF11 BF16 + MXFP4 CUDA SM12.1 engine using shared common MMA primitives (#10488)
 
 - core: add bounded session affinity routing, 2Q/TinyLFU prefix pinning, and atomic hot-root promotion (#10143)
