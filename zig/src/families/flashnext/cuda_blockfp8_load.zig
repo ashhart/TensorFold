@@ -194,6 +194,12 @@ pub fn bootLine(buf: []u8) ?[]const u8 {
     return formatLine(buf, loaded_projections.load(.monotonic), loaded_tails.load(.monotonic));
 }
 
+/// Logs the boot line, if any projection took the block-FP8 path.
+pub fn logBoot() void {
+    var line: [160]u8 = undefined;
+    if (bootLine(&line)) |text| std.log.info("flashnext: {s}", .{text});
+}
+
 /// The widest BF16 tail among the layers' block-FP8 stitched projections (their scratch plane's width).
 pub fn tailRows(layers: anytype) usize {
     var rows: usize = 0;
