@@ -80,6 +80,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/fair_scheduler_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/mode_sampling_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/kv_exponent_pack_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/boot_manifest_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/qwen35_cache_host.zig").tests(b);
     @import("zig/build/residency_host.zig").steps(b);
     @import("zig/build/tokenizer_host.zig").steps(b);
