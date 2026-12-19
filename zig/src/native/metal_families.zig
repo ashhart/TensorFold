@@ -23,10 +23,50 @@ pub const qwen35_formats = affine_widths.* ++ [_][]const u8{"exl3"};
 /// Gemma 4's: MLX affine 2-6 or 8 bits in groups of 64, uniform or per module (oQ packs).
 pub const gemma4_widths: []const []const u8 = &.{ "mlx-q2g64", "mlx-q3g64", "mlx-q4g64", "mlx-q5g64", "mlx-q6g64", "mlx-q8g64" };
 
-/// Capability metadata and pre-load refusal switches for one registered Metal `model_type`.
+/// Engine dispatch route for a registered Metal `model_type`, preserving `metal.open` gate boundaries.
+pub const Route = enum {
+    // Pre-CFG speech/audio engines (early HC-Cascade refusal)
+    drama,
+    zonos,
+    // Pre-Qwen4 native engines (early HC-Cascade refusal)
+    kimi,
+    nemochonk,
+    muse_glimmer,
+    // Qwen4 family (paired with dynamic checkpoint matchers)
+    qwen4,
+    // Post-Qwen4 pre-refusal engines
+    qwen3,
+    mistral_contrastive,
+    hy4,
+    // Post-refusal pre-vision engines
+    lfm3,
+    flashnext,
+    glm,
+    gemma4,
+    uocr,
+    // Post-vision engines
+    glm_dsa,
+    qwen35,
+    qwen27_only,
+    step5,
+    spark25,
+    inkling2_loop,
+    inkling2_small,
+    minimax_m3,
+    llama,
+    flint,
+    ricursive,
+    dory,
+    lfm2_moe,
+    nemotron,
+};
+
+/// Capability metadata, dispatch route and pre-load refusal switches for one registered Metal `model_type`.
 pub const Entry = struct {
     /// Model identifier from `config.json` (`model_type`).
     model_type: []const u8,
+    /// Dispatch route in `metal.open`.
+    route: Route,
     /// Quantization formats advertised in `capabilities`.
     formats: []const []const u8,
     /// Default human-readable name for refusal messages when `one_mac` or `refuses_learn` is set.
@@ -49,6 +89,8 @@ pub const Entry = struct {
     qwen_mtp: bool = false,
     /// Refuses `--recall` before checkpoint load (`qwen4_exp`).
     refuses_recall: bool = false,
+    /// Accepts `--loops` in `metal.refusal` (`dory`, `inkling2_loop`).
+    loops: bool = false,
 };
 
 const glm_flash_formats: []const []const u8 = &.{ "mlx-q4g64", tf.glm.tfq3.format };
@@ -62,24 +104,25 @@ const spark_formats: []const []const u8 = &.{
 };
 
 pub const entries = [_]Entry{
-    .{ .model_type = "kimi_k3", .formats = &.{"mxfp4"} },
-    .{ .model_type = "kimi_k31", .formats = &.{"mxfp4"} },
-    .{ .model_type = "mistral_large5", .formats = &.{ "mxfp4", "mxfp8", "bf16", "tfq6" } },
-    .{ .model_type = "nemochonk", .formats = &.{ "mxfp4", "mxfp8", "bf16", "tfq6" } },
-    .{ .model_type = "muse_glimmer", .formats = &.{"bf16"}, .vision = true, .drafter = true },
-    .{ .model_type = "muse_glimmer_text", .formats = &.{"bf16"}, .vision = true, .drafter = true },
-    .{ .model_type = "qwen4", .formats = @import("qwen4").family.native_host.formats, .vision = true },
-    .{ .model_type = "qwen4_text", .formats = @import("qwen4").family.native_host.formats, .vision = true },
-    .{ .model_type = "qwen4_moe", .formats = @import("qwen4").family.native_host.formats, .vision = true },
-    .{ .model_type = "qwen4_moe_text", .formats = @import("qwen4").family.native_host.formats, .vision = true },
-    .{ .model_type = "fish_omni", .formats = &.{ "fp8-block128", "nvfp4" } },
-    .{ .model_type = "zonos3", .formats = &.{"bf16"} },
-    .{ .model_type = "nemotron_h", .formats = affine_widths, .name = "Nemotron", .one_mac = true, .v3_slide = true },
-    .{ .model_type = "nemotron_h_puzzle", .formats = affine_widths, .name = "Nemotron 3.5 Bolt", .one_mac = true },
-    .{ .model_type = "qwen4_exp", .formats = &flashnext_formats, .vision = true, .drafter = true, .refuses_recall = true },
-    .{ .model_type = "glm5_next", .formats = glm_flash_formats, .drafter = true, .vision = true },
+    .{ .model_type = "kimi_k3", .route = .kimi, .formats = &.{"mxfp4"} },
+    .{ .model_type = "kimi_k31", .route = .kimi, .formats = &.{"mxfp4"} },
+    .{ .model_type = "mistral_large5", .route = .nemochonk, .formats = &.{ "mxfp4", "mxfp8", "bf16", "tfq6" } },
+    .{ .model_type = "nemochonk", .route = .nemochonk, .formats = &.{ "mxfp4", "mxfp8", "bf16", "tfq6" } },
+    .{ .model_type = "muse_glimmer", .route = .muse_glimmer, .formats = &.{"bf16"}, .vision = true, .drafter = true },
+    .{ .model_type = "muse_glimmer_text", .route = .muse_glimmer, .formats = &.{"bf16"}, .vision = true, .drafter = true },
+    .{ .model_type = "qwen4", .route = .qwen4, .formats = @import("qwen4").family.native_host.formats, .vision = true },
+    .{ .model_type = "qwen4_text", .route = .qwen4, .formats = @import("qwen4").family.native_host.formats, .vision = true },
+    .{ .model_type = "qwen4_moe", .route = .qwen4, .formats = @import("qwen4").family.native_host.formats, .vision = true },
+    .{ .model_type = "qwen4_moe_text", .route = .qwen4, .formats = @import("qwen4").family.native_host.formats, .vision = true },
+    .{ .model_type = "fish_omni", .route = .drama, .formats = &.{ "fp8-block128", "nvfp4" } },
+    .{ .model_type = "zonos3", .route = .zonos, .formats = &.{"bf16"} },
+    .{ .model_type = "nemotron_h", .route = .nemotron, .formats = affine_widths, .name = "Nemotron", .one_mac = true, .v3_slide = true },
+    .{ .model_type = "nemotron_h_puzzle", .route = .nemotron, .formats = affine_widths, .name = "Nemotron 3.5 Bolt", .one_mac = true },
+    .{ .model_type = "qwen4_exp", .route = .flashnext, .formats = &flashnext_formats, .vision = true, .drafter = true, .refuses_recall = true },
+    .{ .model_type = "glm5_next", .route = .glm, .formats = glm_flash_formats, .drafter = true, .vision = true },
     .{
         .model_type = "qwen3_5",
+        .route = .qwen35,
         .formats = &qwen35_formats,
         .name = "Qwen3.5-2B",
         .dense_name = "Qwen3.8-27B",
@@ -90,6 +133,7 @@ pub const entries = [_]Entry{
     },
     .{
         .model_type = "qwen3_5_moe",
+        .route = .qwen27_only,
         .formats = affine_widths,
         .name = "Qwen3.5-MoE",
         .one_mac = true,
@@ -98,31 +142,31 @@ pub const entries = [_]Entry{
         .v3_slide = true,
         .qwen_mtp = true,
     },
-    .{ .model_type = "sensenova_loop", .formats = sn_formats, .name = "SenseNova-Loop", .one_mac = true, .refuses_learn = true },
-    .{ .model_type = "lfm3", .formats = lfm3_formats, .vision = true },
-    .{ .model_type = "lfm3_vl", .formats = lfm3_formats, .vision = true },
-    .{ .model_type = "lfm2_moe", .formats = &.{ "mlx-q4g64", "mlx-q6g64", "mlx-q8g64" }, .name = "LFM2.5-24B-A2B", .one_mac = true, .refuses_learn = true },
-    .{ .model_type = "glm_moe_dsa", .formats = &.{"exlr8"}, .name = "GLM-5.3 (EXLR8)", .refuses_learn = true },
-    .{ .model_type = "gemma4", .formats = gemma4_formats, .name = "Gemma 4", .one_mac = true, .refuses_learn = true, .drafter = true, .vision = true, .variant = true },
-    .{ .model_type = "gemma4_unified", .formats = gemma4_widths, .name = "Gemma 4", .one_mac = true, .refuses_learn = true, .drafter = true, .vision = true, .variant = true },
-    .{ .model_type = "step5_vl", .formats = &.{"mlx-q2g128"}, .name = "Step-5", .one_mac = true, .refuses_learn = true, .vision = true },
-    .{ .model_type = "spark2_5", .formats = spark_formats, .name = "Spark-X2.6", .one_mac = true, .refuses_learn = true },
-    .{ .model_type = "inkling2_loop", .formats = &.{ "modelopt-nvfp4", "tfq3", "tfq5", "mlx-q4g64" }, .drafter = true, .vision = true },
-    .{ .model_type = "inkling2_loop_text", .formats = &.{ "modelopt-nvfp4", "tfq3", "tfq5", "mlx-q4g64" }, .drafter = true },
-    .{ .model_type = "inkling2", .formats = &.{"exl3"}, .drafter = true },
-    .{ .model_type = "minimax_m3_vl", .formats = &.{ "mlx-q3g64", "mlx-q8g64" }, .name = "MiniMax-M3.1-Flash", .one_mac = true, .refuses_learn = true, .vision = true },
-    .{ .model_type = "hy_v4_flash", .formats = &.{ "mlx-q4g64", "mlx-q8g64" } },
-    .{ .model_type = "qwen3", .formats = &.{"bf16"} },
-    .{ .model_type = "mistral_contrastive", .formats = &.{"bf16"} },
-    .{ .model_type = "llama", .formats = &.{ "bf16", "compressed-tensors-int4-g32", "tfq5", "mlx-q4g32", "mlx-q4g64", "mlx-q8g32", "mlx-q8g64" }, .name = "Llama", .one_mac = true, .refuses_learn = true, .drafter = true },
-    .{ .model_type = "mistral", .formats = &.{ "bf16", "compressed-tensors-int4-g32", "mlx-q4g32", "mlx-q4g64", "mlx-q8g32", "mlx-q8g64" }, .name = "Llama", .one_mac = true, .refuses_learn = true, .drafter = true },
-    .{ .model_type = "qwen2", .formats = &.{"tfq5"}, .name = "Qwen2", .one_mac = true, .refuses_learn = true },
+    .{ .model_type = "sensenova_loop", .route = .qwen27_only, .formats = sn_formats, .name = "SenseNova-Loop", .one_mac = true, .refuses_learn = true },
+    .{ .model_type = "lfm3", .route = .lfm3, .formats = lfm3_formats, .vision = true },
+    .{ .model_type = "lfm3_vl", .route = .lfm3, .formats = lfm3_formats, .vision = true },
+    .{ .model_type = "lfm2_moe", .route = .lfm2_moe, .formats = &.{ "mlx-q4g64", "mlx-q6g64", "mlx-q8g64" }, .name = "LFM2.5-24B-A2B", .one_mac = true, .refuses_learn = true },
+    .{ .model_type = "glm_moe_dsa", .route = .glm_dsa, .formats = &.{"exlr8"}, .name = "GLM-5.3 (EXLR8)", .refuses_learn = true },
+    .{ .model_type = "gemma4", .route = .gemma4, .formats = gemma4_formats, .name = "Gemma 4", .one_mac = true, .refuses_learn = true, .drafter = true, .vision = true, .variant = true },
+    .{ .model_type = "gemma4_unified", .route = .gemma4, .formats = gemma4_widths, .name = "Gemma 4", .one_mac = true, .refuses_learn = true, .drafter = true, .vision = true, .variant = true },
+    .{ .model_type = "step5_vl", .route = .step5, .formats = &.{"mlx-q2g128"}, .name = "Step-5", .one_mac = true, .refuses_learn = true, .vision = true },
+    .{ .model_type = "spark2_5", .route = .spark25, .formats = spark_formats, .name = "Spark-X2.6", .one_mac = true, .refuses_learn = true },
+    .{ .model_type = "inkling2_loop", .route = .inkling2_loop, .formats = &.{ "modelopt-nvfp4", "tfq3", "tfq5", "mlx-q4g64" }, .drafter = true, .vision = true, .loops = true },
+    .{ .model_type = "inkling2_loop_text", .route = .inkling2_loop, .formats = &.{ "modelopt-nvfp4", "tfq3", "tfq5", "mlx-q4g64" }, .drafter = true },
+    .{ .model_type = "inkling2", .route = .inkling2_small, .formats = &.{"exl3"}, .drafter = true },
+    .{ .model_type = "minimax_m3_vl", .route = .minimax_m3, .formats = &.{ "mlx-q3g64", "mlx-q8g64" }, .name = "MiniMax-M3.1-Flash", .one_mac = true, .refuses_learn = true, .vision = true },
+    .{ .model_type = "hy_v4_flash", .route = .hy4, .formats = &.{ "mlx-q4g64", "mlx-q8g64" } },
+    .{ .model_type = "qwen3", .route = .qwen3, .formats = &.{"bf16"} },
+    .{ .model_type = "mistral_contrastive", .route = .mistral_contrastive, .formats = &.{"bf16"} },
+    .{ .model_type = "llama", .route = .llama, .formats = &.{ "bf16", "compressed-tensors-int4-g32", "tfq5", "mlx-q4g32", "mlx-q4g64", "mlx-q8g32", "mlx-q8g64" }, .name = "Llama", .one_mac = true, .refuses_learn = true, .drafter = true },
+    .{ .model_type = "mistral", .route = .llama, .formats = &.{ "bf16", "compressed-tensors-int4-g32", "mlx-q4g32", "mlx-q4g64", "mlx-q8g32", "mlx-q8g64" }, .name = "Llama", .one_mac = true, .refuses_learn = true, .drafter = true },
+    .{ .model_type = "qwen2", .route = .llama, .formats = &.{"tfq5"}, .name = "Qwen2", .one_mac = true, .refuses_learn = true },
     // the Llama forward with two passes and row prompts (any Apple GPU): llama.zig's host
-    .{ .model_type = "nanbeige", .formats = &.{"bf16"}, .name = "Nanbeige4.3-3B", .one_mac = true, .refuses_learn = true },
-    .{ .model_type = "flint", .formats = &.{"mlx-q4g64"}, .name = "Flint", .one_mac = true, .refuses_learn = true, .drafter = true },
-    .{ .model_type = "unlimited-ocr", .formats = &.{"bf16"}, .name = "Unlimited-OCR-2", .one_mac = true, .refuses_learn = true, .vision = true },
-    .{ .model_type = "ricursive", .formats = &.{ "bf16", "modelopt-nvfp4-mlp" }, .name = "Ripple", .one_mac = true, .refuses_learn = true, .drafter = true },
-    .{ .model_type = "dory", .formats = &.{ "bf16", "exl3" }, .name = "Dory", .one_mac = true, .refuses_learn = true },
+    .{ .model_type = "nanbeige", .route = .llama, .formats = &.{"bf16"}, .name = "Nanbeige4.3-3B", .one_mac = true, .refuses_learn = true },
+    .{ .model_type = "flint", .route = .flint, .formats = &.{"mlx-q4g64"}, .name = "Flint", .one_mac = true, .refuses_learn = true, .drafter = true },
+    .{ .model_type = "unlimited-ocr", .route = .uocr, .formats = &.{"bf16"}, .name = "Unlimited-OCR-2", .one_mac = true, .refuses_learn = true, .vision = true },
+    .{ .model_type = "ricursive", .route = .ricursive, .formats = &.{ "bf16", "modelopt-nvfp4-mlp" }, .name = "Ripple", .one_mac = true, .refuses_learn = true, .drafter = true },
+    .{ .model_type = "dory", .route = .dory, .formats = &.{ "bf16", "exl3" }, .name = "Dory", .one_mac = true, .refuses_learn = true, .loops = true },
 };
 
 pub const families: []const api.Family = blk: {
@@ -140,9 +184,27 @@ pub fn find(model_type: []const u8) ?Entry {
     return null;
 }
 
+/// Returns the dispatch route for `model_type`, or `null` when unknown.
+pub fn routeOf(model_type: []const u8) ?Route {
+    return if (find(model_type)) |entry| entry.route else null;
+}
+
 /// Gemma 4 31B (`gemma4`) and 12B (`gemma4_unified`, its text model): one native family, gemma4.zig's host.
 pub fn isGemma4(model_type: []const u8) bool {
-    return std.mem.eql(u8, model_type, "gemma4") or std.mem.eql(u8, model_type, "gemma4_unified");
+    return routeOf(model_type) == .gemma4;
+}
+
+/// Whether `model_type` exits before the Qwen4 gate and therefore refuses `--hc-cascade*` early.
+pub fn refusesEarlyHcCascade(model_type: []const u8) bool {
+    return switch (routeOf(model_type) orelse return false) {
+        .drama, .zonos, .kimi, .nemochonk, .muse_glimmer => true,
+        else => false,
+    };
+}
+
+/// Whether `model_type` accepts `--loops` in `metal.refusal`.
+pub fn supportsLoops(model_type: []const u8) bool {
+    return if (find(model_type)) |entry| entry.loops else false;
 }
 
 /// Selects the dense display name when `dense` is true and configured, otherwise the default family name.
@@ -249,4 +311,16 @@ test "Metal capabilities: family table matches one-Mac, learn, drafter, vision, 
     try std.testing.expect(supportsQwenMtp("qwen3_5", true) and supportsQwenMtp("qwen3_5_moe", true));
     try std.testing.expect(!supportsQwenMtp("qwen3_5", false) and !supportsQwenMtp("llama", true));
     try std.testing.expect(refusesRecall("qwen4_exp") and !refusesRecall("glm5_next"));
+
+    for ([_][]const u8{ "fish_omni", "zonos3", "kimi_k3", "kimi_k31", "mistral_large5", "nemochonk", "muse_glimmer", "muse_glimmer_text" }) |t| {
+        try std.testing.expect(refusesEarlyHcCascade(t));
+    }
+    for ([_][]const u8{ "qwen4", "qwen4_exp", "glm5_next", "nemotron_h", "unknown" }) |t| {
+        try std.testing.expect(!refusesEarlyHcCascade(t));
+    }
+    try std.testing.expect(supportsLoops("dory") and supportsLoops("inkling2_loop"));
+    try std.testing.expect(!supportsLoops("inkling2_loop_text") and !supportsLoops("llama") and !supportsLoops("unknown"));
+    try std.testing.expectEqual(@as(?Route, .nemotron), routeOf("nemotron_h"));
+    try std.testing.expectEqual(@as(?Route, .llama), routeOf("nanbeige"));
+    try std.testing.expectEqual(@as(?Route, null), routeOf("unknown"));
 }
