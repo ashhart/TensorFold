@@ -8,7 +8,7 @@ const pair_mod = @import("qwen27_pair.zig");
 const pair_flags = @import("qwen27_pair_flags.zig");
 const slot_mod = @import("qwen27_slots.zig");
 const served = @import("qwen27_served.zig");
-const fabric = @import("fabric");
+const fabric = tf.fabric;
 const Fingerprint = tf.pair_rows.Fingerprint;
 
 test "qwen27 pair: rank 1 refuses a request by name before its backend moves round state" {

@@ -448,8 +448,8 @@ fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
 
 test "nemochonk metal refusal accepts --drafter while still refusing unsupported flags" {
     const t = std.testing;
-    try t.expectEqual(@as(?[]const u8, null), refusal(.{ .dir = "m", .drafter = "df2" }));
-    try t.expect(refusal(.{ .dir = "m", .tp = 2 }) != null);
+    try t.expectEqual(@as(?[]const u8, null), refusal(.{ .dir = "m", .model_type = "nemochonk", .drafter = "df2" }));
+    try t.expect(refusal(.{ .dir = "m", .model_type = "nemochonk", .tp = 2 }) != null);
 }
 
 test "nemochonk pixtralTargetSize rounds to merge step and clamps longest edge" {

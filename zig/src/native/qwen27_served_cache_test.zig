@@ -34,7 +34,7 @@ test "Qwen27 interior state uses a guaranteed cold request cut" {
     const a = arena.allocator();
     const tokens = try a.alloc(u32, 128 * 1024 + 64);
     @memset(tokens, 7);
-    var store = pc.Store.init(gpa, .{ .ptr = &fake_state, .vtable = &.{ .bytes = FakeStates.bytes, .save = FakeStates.save, .restore = FakeStates.restore, .drop = FakeStates.drop } }, served.cacheRules(2048), 32 << 30);
+    var store = pc.Store.init(gpa, .{ .ptr = &fake_state, .vtable = &.{ .bytes = FakeStates.bytes, .save = FakeStates.save, .restore = FakeStates.restore, .drop = FakeStates.drop } }, served.cacheRules(2048, 0), 32 << 30);
     defer store.deinit();
     var starts: std.ArrayList(u32) = .empty;
     var at: u32 = 2048;
@@ -83,10 +83,10 @@ test "a reply's end is born with its request's prompt: the history mark that req
     for (&tokens, 0..) |*t, i| t.* = @intCast(1_000_000 + i);
     const prompt = tokens[0 .. at + 7];
     try std.testing.expect(store.keep(prompt, at, null, &.{}, &.{}));
-    var s = try tf.lanes.Stream.init(gpa, .{ .id = "reply", .prompt = prompt, .max_new = 100 });
+    var s = try tf.lanes.Stream.init(gpa, .{ .id = "reply", .prompt = prompt, .max_new = 100, .history_len = at });
     defer s.deinit(gpa);
     try s.context.appendSlice(gpa, tokens[at + 7 ..]);
-    served.keepEnd(&store, gpa, &s, tokens.len); // three states pass the budget: the least recently used goes
+    served.keepEnd(&store, false, gpa, &s, tokens.len); // three states pass the budget: the least recently used goes
     try std.testing.expect(store.find(&other, &.{}, &.{}) == null);
     const history = store.find(prompt, &.{}, &.{}) orelse return error.HistoryEvicted; // a regenerate resumes it
     try std.testing.expectEqual(at, history.at);
