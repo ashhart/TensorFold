@@ -104,7 +104,7 @@ pub fn runDsa(
 
     const active_len = if (sc.graph_mode and sc.graph_sparse_len > 0) sc.graph_sparse_len else (max_pos + 1);
     const sparse_active = use_sparse and (if (sc.graph_mode) (sc.graph_sparse_len > c.dsa_topk) else (active_len > c.dsa_topk));
-    const use_prefill_mma = (!sc.graph_mode and rows >= 16 and !sc.force_seq_gdp);
+    const use_prefill_mma = (!sc.graph_mode and rows >= 17 and !sc.force_seq_gdp);
     const splits: u32 = if (use_prefill_mma)
         1
     else if (sc.graph_mode)
@@ -157,7 +157,11 @@ pub fn runDsa(
             var sub_a = dsa_args;
             sub_a.rows = sub_r;
             sub_a.row_base = rb;
-            try k.dsaIxScores(s, sc.ref("ix_q"), sc.ref("ix_w"), Ref.fromBuf(ix_cache), mrows, sc.ref("ix_scores"), active_len, sub_a);
+            if (sc.nseg == 1 and rows >= 17 and sub_r >= 16 and !sc.graph_mode) {
+                try k.dsaIxScoresMma(s, sc.ref("ix_q"), sc.ref("ix_w"), Ref.fromBuf(ix_cache), mrows, sc.ref("ix_scores"), active_len, sub_a);
+            } else {
+                try k.dsaIxScores(s, sc.ref("ix_q"), sc.ref("ix_w"), Ref.fromBuf(ix_cache), mrows, sc.ref("ix_scores"), active_len, sub_a);
+            }
             try k.dsaIxTopk(s, sc.ref("ix_scores"), mrows, sc.ref("topk_idx"), sub_a);
             rb += sub_r;
         }
@@ -210,17 +214,12 @@ pub fn runMoeRouted(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !void {
     const L = c.latent;
     const I = c.moe_inter;
 
-    if (rows <= 8) {
-        try k.gateDown(s, sc.ref("x_shortcut"), m.gate_down_fused, sc.ref("rlogits"), sc.ref("lat_in"), .{
-            .K = H,
-            .N_gate = c.experts,
-            .N_down = L,
-            .rows = rows,
-        });
-    } else {
-        try k.denseMat(s, sc.ref("x_shortcut"), m.gate, sc.ref("rlogits"), sc.ref("lbf11_tmp_b"), true, .{ .K = H, .N = c.experts, .rows = rows, .x_stride = H, .y_stride = c.experts });
-        try k.denseMat(s, sc.ref("x_shortcut"), m.down_proj, sc.ref("lat_in"), sc.ref("lbf11_tmp_b"), false, .{ .K = H, .N = L, .rows = rows, .x_stride = H, .y_stride = L });
-    }
+    try k.gateDown(s, sc.ref("x_shortcut"), m.gate_down_fused, sc.ref("rlogits"), sc.ref("lat_in"), sc.ref("lbf11_tmp_b"), .{
+        .K = H,
+        .N_gate = c.experts,
+        .N_down = L,
+        .rows = rows,
+    });
 
     try k.routeTopk(s, sc.ref("rlogits"), m.router_biases, sc.ref("tids"), sc.ref("tw"), rows, .{
         .experts = c.experts,
@@ -236,23 +235,56 @@ pub fn runMoeRouted(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !void {
         try k.xpCombineNormR1(s, sc.ref("xp_out"), sc.ref("tw"), m.expert_norm, sc.ref("lat_norm"), dn_args);
     } else {
         const pairs = rows * c.topk;
-        try k.routePlan(s, sc.ref("tids"), sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("where"), sc.ref("xp_tiles"), .{
-            .pairs = pairs,
-            .experts = c.experts,
-            .I = I,
-            .L = L,
-        });
         const up_args = kernels.XpArgs{ .K = L, .N = I, .topk = c.topk, .rows = rows, .clamp_scale = c.clamp_scale };
         const dn_args = kernels.XpArgs{ .K = I, .N = L, .topk = c.topk, .rows = rows, .clamp_scale = 0.0 };
+        const tbl = Ref.fromBuf(m.table);
 
-        if (rows >= 16 and !sc.force_rp4_moe) {
-            const max_tiles: u32 = @min(c.experts + pairs / 32 + 16, pairs);
-            try k.xpW1Mma(s, sc.ref("lat_in"), Ref.fromBuf(m.table), sc.ref("xp_tiles"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("xp_act"), max_tiles, up_args);
-            try k.xpW2Mma(s, sc.ref("xp_act"), Ref.fromBuf(m.table), sc.ref("xp_tiles"), sc.ref("nslots"), sc.ref("xp_out"), max_tiles, dn_args);
-        } else {
+        if (sc.force_rp4_moe or rows <= 8) {
+            try k.routePlan(s, sc.ref("tids"), sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("where"), sc.ref("xp_tiles"), .{
+                .pairs = pairs,
+                .experts = c.experts,
+                .I = I,
+                .L = L,
+            });
             const max_slots = @min(c.experts, pairs);
-            try k.xpW1Rp4(s, sc.ref("lat_in"), Ref.fromBuf(m.table), sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("xp_act"), max_slots, up_args);
-            try k.xpW2Rp4(s, sc.ref("xp_act"), Ref.fromBuf(m.table), sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("xp_out"), max_slots, dn_args);
+            try k.xpW1Rp4(s, sc.ref("lat_in"), tbl, sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("xp_act"), max_slots, up_args, false);
+            try k.xpW2Rp4(s, sc.ref("xp_act"), tbl, sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("xp_out"), max_slots, dn_args, false);
+        } else if (rows <= 16) {
+            try k.routePlanBuckets(s, sc.ref("tids"), sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("where"), sc.ref("xp_tiles"), .{
+                .pairs = pairs,
+                .experts = c.experts,
+                .I = I,
+                .L = L,
+                .b_stride = sc.tiles_stride,
+                .verify_mode = 1,
+            });
+            const max_slots = @min(c.experts, pairs);
+            const max_m5 = @min(c.experts, pairs / 5);
+            try k.xpW1Rp4(s, sc.ref("lat_in"), tbl, sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("xp_act"), max_slots, up_args, true);
+            try k.xpW1MmaBucket(s, 0, sc.ref("lat_in"), tbl, sc.ref("xp_tiles"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("xp_act"), max_m5, up_args);
+            try k.xpW2Rp4(s, sc.ref("xp_act"), tbl, sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("xp_out"), max_slots, dn_args, true);
+            try k.xpW2MmaBucket(s, 0, sc.ref("xp_act"), tbl, sc.ref("xp_tiles"), sc.ref("nslots"), sc.ref("xp_out"), max_m5, dn_args);
+        } else {
+            const stride_bytes = @as(usize, sc.tiles_stride) * 16;
+            try k.routePlanBuckets(s, sc.ref("tids"), sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("where"), sc.ref("xp_tiles"), .{
+                .pairs = pairs,
+                .experts = c.experts,
+                .I = I,
+                .L = L,
+                .b_stride = sc.tiles_stride,
+                .verify_mode = 0,
+            });
+            // Gather contiguous X_sorted into xp_out (0 extra VRAM; overwritten by W2 after W1 reads it).
+            try k.xpGatherX(s, sc.ref("lat_in"), sc.ref("pairs"), sc.ref("xp_out"), up_args);
+            const max_t = [3]u32{ @min(c.experts, pairs), @min(c.experts, pairs / 17), pairs / 33 };
+            inline for (0..3) |b| {
+                const tb = sc.ref("xp_tiles").at(b * stride_bytes);
+                try k.xpW1MmaBucket(s, b, sc.ref("xp_out"), tbl, tb, sc.ref("nslots"), null, sc.ref("xp_act"), max_t[b], up_args);
+            }
+            inline for (0..3) |b| {
+                const tb = sc.ref("xp_tiles").at(b * stride_bytes);
+                try k.xpW2MmaBucket(s, b, sc.ref("xp_act"), tbl, tb, sc.ref("nslots"), sc.ref("xp_out"), max_t[b], dn_args);
+            }
         }
 
         try k.xpCombineNorm(s, sc.ref("xp_out"), sc.ref("where"), sc.ref("tw"), m.expert_norm, sc.ref("lat_norm"), dn_args);

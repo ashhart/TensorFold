@@ -7,7 +7,7 @@
 #endif
 #include <cstdint>
 #include <cmath>
-#include "../common/qmm_frag.cuh"
+#include "common/qmm_frag.cuh"
 
 __device__ __forceinline__ float nc_sigmoid(float x) {
   return 1.0f / (1.0f + expf(-x));
@@ -25,11 +25,11 @@ __device__ __forceinline__ float nc_bf16_round(float x) {
   return __bfloat162float(__float2bfloat16(x));
 }
 
-// Clamped squared ReLU matching ML5 reference (including BF16 rounding after tanh clamp).
+// Clamped squared ReLU matching ML5 reference (0-ULP fast-skip on x <= 0 or NaN).
 __device__ __forceinline__ float nc_clamped_relu2(float x, float clamp_scale) {
+  if (!(x > 0.0f)) return 0.0f;
   const float c = nc_bf16_round(clamp_scale * tanhf(x / clamp_scale));
-  const float r = c > 0.0f ? c : 0.0f;
-  return r * r;
+  return c * c;
 }
 
 // Four bf16 values from 8-byte aligned uint2.
@@ -39,6 +39,11 @@ __device__ __forceinline__ float4 nc_bf16x4(uint2 w) {
   const float2 fa = __bfloat1622float2(a);
   const float2 fb = __bfloat1622float2(b);
   return make_float4(fa.x, fa.y, fb.x, fb.y);
+}
+
+__device__ __forceinline__ uint32_t nc_pack_bf2_u32(float a, float b) {
+  const __nv_bfloat162 v = __floats2bfloat162_rn(a, b);
+  return *reinterpret_cast<const uint32_t*>(&v);
 }
 
 __device__ __forceinline__ uint2 nc_pack_bf4(float4 v) {
@@ -102,6 +107,34 @@ __device__ __forceinline__ float nc_tree16(float v) {
   v += __shfl_xor_sync(0xFFFFFFFFu, v, 2);
   v += __shfl_xor_sync(0xFFFFFFFFu, v, 4);
   v += __shfl_xor_sync(0xFFFFFFFFu, v, 8);
+  return v;
+}
+
+__device__ __forceinline__ uint32_t nc_warp_excl_scan_u32(uint32_t x, uint32_t lane) {
+  uint32_t v = x;
+#pragma unroll
+  for (int off = 1; off < 32; off <<= 1) {
+    const uint32_t up = __shfl_up_sync(0xFFFFFFFFu, v, off);
+    if (lane >= static_cast<uint32_t>(off)) v += up;
+  }
+  return v - x;
+}
+
+__device__ __forceinline__ uint32_t nc_warp_max_u32(uint32_t v) {
+#pragma unroll
+  for (int off = 16; off > 0; off >>= 1) {
+    const uint32_t o = __shfl_xor_sync(0xFFFFFFFFu, v, off);
+    if (o > v) v = o;
+  }
+  return v;
+}
+
+__device__ __forceinline__ uint32_t nc_warp_min_u32(uint32_t v) {
+#pragma unroll
+  for (int off = 16; off > 0; off >>= 1) {
+    const uint32_t o = __shfl_xor_sync(0xFFFFFFFFu, v, off);
+    if (o < v) v = o;
+  }
   return v;
 }
 
@@ -185,7 +218,5 @@ __device__ __forceinline__ uint8_t nc_amax_to_e8m0(float amax) {
 // BF16 Tensor Core MMA m16n8k16: D[16,8] += A[16,16] * B_T[8,16]^T (FP32 accumulators).
 __device__ __forceinline__ void nc_mma_m16n8k16_bf16(
     float (&d)[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0, uint32_t b1) {
-  const uint32_t a[4] = {a0, a1, a2, a3};
-  const uint32_t b[2] = {b0, b1};
-  qmm_frag::mma_v(d, a, b);
+  qmm_frag::mma(d, a0, a1, a2, a3, b0, b1);
 }

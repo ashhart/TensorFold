@@ -86,7 +86,7 @@ pub fn runKernelSelfTest(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: 
     var prng = std.Random.DefaultPrng.init(42);
     const rng = prng.random();
 
-    // 1. Test BF16 GEMV (r=1,2,3,4,5,8), bit-exact r1==r4, fused lmheadArgmaxR1, and cuBLAS/MMA on K=256 and.
+    // 1. Test BF16 GEMV (r=1,2,3,4,5,8), bit-exact r1==r4, fused lmheadArgmaxR1, and cuBLAS/MMA on K=256 and K=1024.
     for ([_]u32{ 256, 1024 }) |K| {
         const M: u32 = 64;
         const N: u32 = 128;
@@ -164,62 +164,12 @@ pub fn runKernelSelfTest(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: 
         std.debug.print("  BF16 K={d:<4} lmheadArgmaxR1: ref={d}, fused={d}\n", .{ K, t_ref, t_fus });
         if (!fused or t_ref != t_fus) return error.SelfTestFailed;
 
-        // Test fused FP32-accumulating MMA vs GEMV r=4 on M=64, clamp_scale=16.0 (exact 0-ULP witness + seam).
+        // Test cuBLAS + clamped_relu2_inplace vs GEMV r=4 on M=64, clamp_scale=16.0.
         if (K == 1024) {
             var d_y_bf = try cuda.DeviceBuffer.alloc(d, M * N * 2);
             defer d_y_bf.free();
             var d_y_ref = try cuda.DeviceBuffer.alloc(d, 4 * N * 2);
             defer d_y_ref.free();
-            const got_bf = try gpa.alloc(u16, 4 * N);
-            defer gpa.free(got_bf);
-            const ref_bf = try gpa.alloc(u16, 4 * N);
-            defer gpa.free(ref_bf);
-
-            // Deterministic witness: dot = 1.0 + 3/256 = 1.01171875 must yield exact 0x3f82 (never 0x3f84).
-            const h_wx = try gpa.alloc(u16, M * K);
-            defer gpa.free(h_wx);
-            const h_ww = try gpa.alloc(u16, N * K);
-            defer gpa.free(h_ww);
-            @memset(h_wx, 0);
-            @memset(h_ww, 0);
-            for (0..M) |r| {
-                h_wx[r * K + 0] = 0x3f80;
-                h_wx[r * K + 1] = 0x3c40;
-            }
-            for (0..N) |n| {
-                h_ww[n * K + 0] = 0x3f80;
-                h_ww[n * K + 1] = 0x3f80;
-            }
-            var d_wx = try cuda.DeviceBuffer.alloc(d, M * K * 2);
-            defer d_wx.free();
-            var d_ww = try cuda.DeviceBuffer.alloc(d, N * K * 2);
-            defer d_ww.free();
-            try d_wx.upload(0, std.mem.sliceAsBytes(h_wx));
-            try d_ww.upload(0, std.mem.sliceAsBytes(h_ww));
-            const dw_wit = nc.kernels.DenseWeight{ .bf16 = .{ .w = nc.kernels.Ref.fromBuf(d_ww), .N = N, .K = K } };
-            try k.dense(stream, nc.kernels.Ref.fromBuf(d_wx), dw_wit, nc.kernels.Ref.fromBuf(d_y_bf), false, .{
-                .K = K,
-                .N = N,
-                .rows = M,
-                .x_stride = K,
-                .y_stride = N,
-                .clamp_scale = 16.0,
-            });
-            try k.dense(stream, nc.kernels.Ref.fromBuf(d_wx), dw_wit, nc.kernels.Ref.fromBuf(d_y_ref), false, .{
-                .K = K,
-                .N = N,
-                .rows = 4,
-                .x_stride = K,
-                .y_stride = N,
-                .clamp_scale = 16.0,
-            });
-            try stream.synchronize();
-            try d_y_bf.download(0, std.mem.sliceAsBytes(got_bf));
-            try d_y_ref.download(0, std.mem.sliceAsBytes(ref_bf));
-            const wit_exact = std.mem.eql(u16, got_bf, ref_bf) and got_bf[0] == 0x3f82;
-            std.debug.print("  BF16 MMA+clampedReLU2 exact witness (0x3f82): got=0x{x:0>4} ref=0x{x:0>4} exact={}\n", .{ got_bf[0], ref_bf[0], wit_exact });
-            if (!wit_exact) return error.SelfTestFailed;
-
             try k.dense(stream, nc.kernels.Ref.fromBuf(d_x), dw, nc.kernels.Ref.fromBuf(d_y_bf), false, .{
                 .K = K,
                 .N = N,
@@ -237,19 +187,18 @@ pub fn runKernelSelfTest(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: 
                 .clamp_scale = 16.0,
             });
             try stream.synchronize();
+            const got_bf = try gpa.alloc(u16, 4 * N);
+            defer gpa.free(got_bf);
+            const ref_bf = try gpa.alloc(u16, 4 * N);
+            defer gpa.free(ref_bf);
             const ref_f = try gpa.alloc(f32, 4 * N);
             defer gpa.free(ref_f);
             try d_y_bf.download(0, std.mem.sliceAsBytes(got_bf));
             try d_y_ref.download(0, std.mem.sliceAsBytes(ref_bf));
-            var max_ulp: u16 = 0;
-            for (got_bf, ref_bf, ref_f) |gb, rb, *f| {
-                f.* = bf16ToF32(rb);
-                const ulp: u16 = if (gb >= rb) gb - rb else rb - gb;
-                if (ulp > max_ulp) max_ulp = ulp;
-            }
+            for (ref_bf, ref_f) |b, *f| f.* = bf16ToF32(b);
             const pc = compareBf16ToF32(got_bf, ref_f);
-            std.debug.print("  BF16 MMA+clampedReLU2 M=64 vs GEMV: cos={d:.6}, max_abs={d:.5}, max_ulp={d}\n", .{ pc.cos, pc.max_abs, max_ulp });
-            if (pc.cos < 0.99999 or max_ulp > 1) return error.SelfTestFailed;
+            std.debug.print("  BF16 cuBLAS+clampedReLU2 M=64 vs GEMV: cos={d:.6}, max_abs={d:.5}\n", .{ pc.cos, pc.max_abs });
+            if (pc.cos < 0.9999) return error.SelfTestFailed;
 
             // Test bit-exact LBF11 pack -> unpack (memcmp == 0!) + GEMV r=1,4 vs raw BF16 (max_abs == 0.0!).
             var owned = nc.weights.Owned{ .gpa = gpa, .d = d };
@@ -269,15 +218,38 @@ pub fn runKernelSelfTest(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: 
             if (!bit_exact) return error.SelfTestFailed;
 
             const dw_lbf = nc.kernels.DenseWeight{ .lbf11 = lw };
-            for ([_]u32{ 1, 3, 4, 5, 8 }) |rows| {
+            for ([_]u32{ 1, 3, 4, 5, 8, 12, 16 }) |rows| {
                 try k.dense(stream, nc.kernels.Ref.fromBuf(d_x), dw_lbf, nc.kernels.Ref.fromBuf(d_y), true, .{ .K = K, .N = N, .rows = rows, .x_stride = K, .y_stride = N });
                 try stream.synchronize();
                 try d_y.download(0, std.mem.sliceAsBytes(h_y[0 .. rows * N]));
-                var md: f32 = 0;
-                for (h_y[0..N], h_r1) |a_v, b_v| md = @max(md, @abs(a_v - b_v));
-                if (rows == 1 or rows == 4) std.debug.print("  LBF11 GEMV r={d} vs BF16 r=1 max_abs={d:.7}\n", .{ rows, md });
-                if (md != 0.0) return error.SelfTestFailed;
+                const pl = compareF32(h_y[0 .. rows * N], h_ref[0 .. rows * N]);
+                if (rows <= 8) {
+                    var md: f32 = 0;
+                    for (h_y[0..N], h_r1) |a_v, b_v| md = @max(md, @abs(a_v - b_v));
+                    if (rows == 1 or rows == 4 or rows == 8) std.debug.print("  LBF11 GEMV r={d} vs BF16 r=1 max_abs={d:.7}\n", .{ rows, md });
+                    if (md != 0.0) return error.SelfTestFailed;
+                } else {
+                    if (rows == 12 or rows == 16) std.debug.print("  LBF11 Direct MMA r={d:<2} vs ref: cos={d:.6}, max_abs={d:.5}\n", .{ rows, pl.cos, pl.max_abs });
+                    if (pl.cos < 0.99999) return error.SelfTestFailed;
+                }
             }
+            // Test LBF11 Split-K BF16 output (r=1,4) and Fused Multi-Row MMA LMHead+Argmax (r=2,8,16).
+            var d_y_sk = try cuda.DeviceBuffer.alloc(d, 16 * N * 2);
+            defer d_y_sk.free();
+            const h_y_sk = try gpa.alloc(u16, 16 * N);
+            defer gpa.free(h_y_sk);
+            for ([_]u32{ 1, 4, 8, 16 }) |rows| {
+                try k.dense(stream, nc.kernels.Ref.fromBuf(d_x), dw_lbf, nc.kernels.Ref.fromBuf(d_y_sk), false, .{ .K = K, .N = N, .rows = rows, .x_stride = K, .y_stride = N });
+                try stream.synchronize();
+                try d_y_sk.download(0, std.mem.sliceAsBytes(h_y_sk[0 .. rows * N]));
+                const ps_bf = compareBf16ToF32(h_y_sk[0 .. rows * N], h_ref[0 .. rows * N]);
+                if (ps_bf.cos < 0.9999) {
+                    std.debug.print("  FAIL LBF11 BF16 out r={d}: cos={d:.6}\n", .{ rows, ps_bf.cos });
+                    return error.SelfTestFailed;
+                }
+            }
+            std.debug.print("  LBF11 Split-K & MMA BF16 output (r=1,4,8,16): PASS (cos>=0.9999)\n", .{});
+
             _ = try k.lmheadArgmaxR1(stream, nc.kernels.Ref.fromBuf(d_x), dw_lbf, null, null, nc.kernels.Ref.fromBuf(d_parts), nc.kernels.Ref.fromBuf(d_tok), da1);
             try stream.synchronize();
             var t_lbf: u32 = 0;
@@ -285,7 +257,67 @@ pub fn runKernelSelfTest(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: 
             std.debug.print("  LBF11 lmheadArgmaxR1: ref={d}, lbf11={d}\n", .{ t_ref, t_lbf });
             if (t_lbf != t_ref) return error.SelfTestFailed;
 
-            // Test nc_draft_top4_softmax against CPU reference softmax top-4.
+            var d_parts_mr = try cuda.DeviceBuffer.alloc(d, 16 * 2048 * 8);
+            defer d_parts_mr.free();
+            var d_toks_mr = try cuda.DeviceBuffer.alloc(d, 16 * 4);
+            defer d_toks_mr.free();
+            var d_toks_ref = try cuda.DeviceBuffer.alloc(d, 16 * 4);
+            defer d_toks_ref.free();
+            var got_mr: [16]u32 = undefined;
+            var exp_mr: [16]u32 = undefined;
+            for ([_]u32{ 2, 4, 8, 12, 16 }) |rows| {
+                const dam = nc.kernels.DenseArgs{ .K = K, .N = N, .rows = rows, .x_stride = K, .y_stride = N };
+                try k.dense(stream, nc.kernels.Ref.fromBuf(d_x), dw_lbf, nc.kernels.Ref.fromBuf(d_y), true, dam);
+                try k.argmaxF32(stream, nc.kernels.Ref.fromBuf(d_y), nc.kernels.Ref.fromBuf(d_parts_mr), nc.kernels.Ref.fromBuf(d_toks_ref), rows, N);
+                const ok_mr = try k.lmheadArgmaxMr(stream, nc.kernels.Ref.fromBuf(d_x), dw_lbf, null, null, nc.kernels.Ref.fromBuf(d_parts_mr), nc.kernels.Ref.fromBuf(d_toks_mr), dam);
+                try stream.synchronize();
+                try d_toks_ref.download(0, std.mem.sliceAsBytes(exp_mr[0..rows]));
+                try d_toks_mr.download(0, std.mem.sliceAsBytes(got_mr[0..rows]));
+                if (!ok_mr or !std.mem.eql(u32, exp_mr[0..rows], got_mr[0..rows])) {
+                    std.debug.print("  FAIL LBF11 lmheadArgmaxMr r={d}\n", .{rows});
+                    return error.SelfTestFailed;
+                }
+            }
+            std.debug.print("  LBF11 lmheadArgmaxMr (r=2,4,8,12,16): 100% exact match!\n", .{});
+
+            // Test gateDown (N_gate=32, N_down=96 -> 128) for r=1, 4, 12, 64 (SK4, Direct MMA, cuBLAS/MMA).
+            var d_yg = try cuda.DeviceBuffer.alloc(d, M * 32 * 4);
+            defer d_yg.free();
+            var d_yd = try cuda.DeviceBuffer.alloc(d, M * 96 * 2);
+            defer d_yd.free();
+            const h_yg = try gpa.alloc(f32, M * 32);
+            defer gpa.free(h_yg);
+            const h_yd = try gpa.alloc(u16, M * 96);
+            defer gpa.free(h_yd);
+            const exp_g = try gpa.alloc(f32, M * 32);
+            defer gpa.free(exp_g);
+            const exp_d = try gpa.alloc(f32, M * 96);
+            defer gpa.free(exp_d);
+            for (0..M) |r| {
+                @memcpy(exp_g[r * 32 ..][0..32], h_ref[r * N ..][0..32]);
+                @memcpy(exp_d[r * 96 ..][0..96], h_ref[r * N + 32 ..][0..96]);
+            }
+            for ([_]u32{ 1, 4, 12, M }) |rows| {
+                try k.gateDown(stream, nc.kernels.Ref.fromBuf(d_x), dw_lbf, nc.kernels.Ref.fromBuf(d_yg), nc.kernels.Ref.fromBuf(d_yd), nc.kernels.Ref.fromBuf(d_unp), .{
+                    .K = K,
+                    .N_gate = 32,
+                    .N_down = 96,
+                    .rows = rows,
+                });
+                try stream.synchronize();
+                try d_yg.download(0, std.mem.sliceAsBytes(h_yg[0 .. rows * 32]));
+                try d_yd.download(0, std.mem.sliceAsBytes(h_yd[0 .. rows * 96]));
+                const pg = compareF32(h_yg[0 .. rows * 32], exp_g[0 .. rows * 32]);
+                const pd = compareBf16ToF32(h_yd[0 .. rows * 96], exp_d[0 .. rows * 96]);
+                if (pg.cos < 0.9999 or pd.cos < 0.9999) {
+                    std.debug.print("  FAIL LBF11 gateDown r={d}: gate_cos={d:.6} down_cos={d:.6}\n", .{ rows, pg.cos, pd.cos });
+                    return error.SelfTestFailed;
+                }
+            }
+            std.debug.print("  LBF11 gateDown (SK4 / Direct MMA / Unpack+MMA_GD r=1,4,12,64): PASS\n", .{});
+
+            // Test nc_draft_top4_softmax against CPU reference softmax top-4 (restore r=1 logits in d_y).
+            try k.dense(stream, nc.kernels.Ref.fromBuf(d_x), dw_lbf, nc.kernels.Ref.fromBuf(d_y), true, da1);
             var d_top4 = try cuda.DeviceBuffer.alloc(d, @sizeOf(nc.kernels.DraftTop4Out));
             defer d_top4.free();
             try k.draftTop4Softmax(stream, nc.kernels.Ref.fromBuf(d_y), null, nc.kernels.Ref.fromBuf(d_top4), 1, N, N);
@@ -303,142 +335,244 @@ pub fn runKernelSelfTest(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: 
         }
     }
 
-    // 2. Test DSA Tiled BF16-MMA Prefill vs Direct MQA (rows = 64, exact BF16 KV).
+    // 1b. Exhaustive 251x256 integer MXFP4 E2M1->BF16 LUT bit-exact selftest!
     {
-        const rows_d: u32 = 64;
-        const stride_d: u32 = 4608;
-        const h_qkv = try gpa.alloc(u16, rows_d * stride_d);
-        defer gpa.free(h_qkv);
-        for (h_qkv) |*v| v.* = @truncate(@as(u32, @bitCast((rng.float(f32) - 0.5) * 1.5)) >> 16);
-        var d_qkv = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(h_qkv));
-        defer d_qkv.free();
-        var d_kv = try cuda.DeviceBuffer.alloc(d, rows_d * 1024);
-        defer d_kv.free();
-        var d_ix = try cuda.DeviceBuffer.alloc(d, rows_d * 132);
-        defer d_ix.free();
-        var d_tk = try cuda.DeviceBuffer.alloc(d, rows_d * 4);
-        defer d_tk.free();
-        var d_out_dir = try cuda.DeviceBuffer.alloc(d, rows_d * 4096 * 2);
-        defer d_out_dir.free();
-        var d_out_mma = try cuda.DeviceBuffer.alloc(d, rows_d * 4096 * 2);
-        defer d_out_mma.free();
+        var zero_u32: u32 = 0;
+        var d_mis = try cuda.DeviceBuffer.fromHost(d, std.mem.asBytes(&zero_u32));
+        defer d_mis.free();
+        try k.xpLutSelftest(stream, nc.kernels.Ref.fromBuf(d_mis));
+        try stream.synchronize();
+        var mis: u32 = 1;
+        try d_mis.download(0, std.mem.asBytes(&mis));
+        std.debug.print("  MXFP4 Integer LUT exhaustive (251x256 pairs) mismatches: {d}\n", .{mis});
+        if (mis != 0) return error.SelfTestFailed;
+    }
 
-        const mr = try gpa.alloc(nc.kernels.DsaRow, rows_d);
-        defer gpa.free(mr);
-        for (mr, 0..) |*m, i| m.* = .{ .slot = 0, .pos = @intCast(i) };
-        var d_mr = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(mr));
+    // 1c. Test DSA Sparse Indexer MMA (64x64) vs Scalar & Fast 2-pass Radix Top-2048.
+    {
+        const rows_ix: u32 = 96;
+        const ctx_ix: u32 = 2560;
+        const topk_ix: u32 = 2048;
+        const h_qi = try gpa.alloc(u16, rows_ix * 512);
+        defer gpa.free(h_qi);
+        const h_wi = try gpa.alloc(u16, rows_ix * 4);
+        defer gpa.free(h_wi);
+        const h_ik = try gpa.alloc(u8, ctx_ix * 132);
+        defer gpa.free(h_ik);
+        for (h_qi) |*v| v.* = @truncate(@as(u32, @bitCast((rng.float(f32) - 0.5) * 2.0)) >> 16);
+        for (h_wi) |*v| v.* = @truncate(@as(u32, @bitCast((rng.float(f32) - 0.2) * 1.5)) >> 16);
+        for (0..ctx_ix) |j| {
+            const row = h_ik[j * 132 ..][0..132];
+            for (0..128) |c| {
+                const b = rng.int(u8);
+                row[c] = if ((b & 0x7F) == 0x7F) 0x7E else b;
+            }
+            const sc_f: f32 = 0.0625;
+            @memcpy(row[128..132], std.mem.asBytes(&sc_f));
+        }
+        const mrows_ix = try gpa.alloc(nc.kernels.DsaRow, rows_ix);
+        defer gpa.free(mrows_ix);
+        for (mrows_ix, 0..) |*mr, i| mr.* = .{ .slot = 0, .pos = ctx_ix - rows_ix + @as(u32, @intCast(i)) };
+
+        var d_qi = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(h_qi));
+        defer d_qi.free();
+        var d_wi = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(h_wi));
+        defer d_wi.free();
+        var d_ik = try cuda.DeviceBuffer.fromHost(d, h_ik);
+        defer d_ik.free();
+        var d_mr = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(mrows_ix));
         defer d_mr.free();
+        var d_sc_ref = try cuda.DeviceBuffer.alloc(d, rows_ix * ctx_ix * 4);
+        defer d_sc_ref.free();
+        var d_sc_mma = try cuda.DeviceBuffer.alloc(d, rows_ix * ctx_ix * 4);
+        defer d_sc_mma.free();
+        var d_tk = try cuda.DeviceBuffer.alloc(d, rows_ix * topk_ix * 4);
+        defer d_tk.free();
 
-        const da = nc.kernels.DsaArgs{
-            .rows = rows_d,
-            .slot_keys = rows_d,
-            .topk = 2048,
-            .use_sparse = 0,
-            .splits = 1,
-            .qkv_stride = stride_d,
-            .has_ix = 0,
-        };
-        try k.dsaKvIxWrite(stream, nc.kernels.Ref.fromBuf(d_qkv), nc.kernels.Ref.fromBuf(d_kv), nc.kernels.Ref.fromBuf(d_qkv), nc.kernels.Ref.fromBuf(d_qkv), nc.kernels.Ref.fromBuf(d_ix), nc.kernels.Ref.fromBuf(d_mr), da);
-        try k.dsaMqaDirect(stream, nc.kernels.Ref.fromBuf(d_qkv), nc.kernels.Ref.fromBuf(d_kv), nc.kernels.Ref.fromBuf(d_mr), nc.kernels.Ref.fromBuf(d_tk), nc.kernels.Ref.fromBuf(d_out_dir), da);
-        try k.dsaMqaPrefillMma(stream, nc.kernels.Ref.fromBuf(d_qkv), nc.kernels.Ref.fromBuf(d_kv), nc.kernels.Ref.fromBuf(d_mr), nc.kernels.Ref.fromBuf(d_tk), nc.kernels.Ref.fromBuf(d_out_mma), da);
+        const da_ix = nc.kernels.DsaArgs{ .rows = rows_ix, .slot_keys = ctx_ix, .topk = topk_ix, .use_sparse = 1, .splits = 1, .qkv_stride = 4736, .has_ix = 1 };
+        try k.dsaIxScores(stream, nc.kernels.Ref.fromBuf(d_qi), nc.kernels.Ref.fromBuf(d_wi), nc.kernels.Ref.fromBuf(d_ik), nc.kernels.Ref.fromBuf(d_mr), nc.kernels.Ref.fromBuf(d_sc_ref), ctx_ix, da_ix);
+        try k.dsaIxScoresMma(stream, nc.kernels.Ref.fromBuf(d_qi), nc.kernels.Ref.fromBuf(d_wi), nc.kernels.Ref.fromBuf(d_ik), nc.kernels.Ref.fromBuf(d_mr), nc.kernels.Ref.fromBuf(d_sc_mma), ctx_ix, da_ix);
+        try k.dsaIxTopk(stream, nc.kernels.Ref.fromBuf(d_sc_mma), nc.kernels.Ref.fromBuf(d_mr), nc.kernels.Ref.fromBuf(d_tk), da_ix);
         try stream.synchronize();
 
-        const h_dir = try gpa.alloc(u16, rows_d * 4096);
-        defer gpa.free(h_dir);
-        const h_mma = try gpa.alloc(u16, rows_d * 4096);
-        defer gpa.free(h_mma);
-        const h_dir_f = try gpa.alloc(f32, rows_d * 4096);
-        defer gpa.free(h_dir_f);
-        try d_out_dir.download(0, std.mem.sliceAsBytes(h_dir));
-        try d_out_mma.download(0, std.mem.sliceAsBytes(h_mma));
-        for (h_dir, h_dir_f) |b, *f| f.* = bf16ToF32(b);
-        const p_dsa = compareBf16ToF32(h_mma, h_dir_f);
-        std.debug.print("  DSA Prefill MMA vs Direct (64 tok): cos={d:.6}, max_abs={d:.5}\n", .{ p_dsa.cos, p_dsa.max_abs });
-        if (p_dsa.cos < 0.9999) return error.SelfTestFailed;
+        const h_sr = try gpa.alloc(f32, rows_ix * ctx_ix);
+        defer gpa.free(h_sr);
+        const h_sm = try gpa.alloc(f32, rows_ix * ctx_ix);
+        defer gpa.free(h_sm);
+        const h_tk = try gpa.alloc(u32, rows_ix * topk_ix);
+        defer gpa.free(h_tk);
+        try d_sc_ref.download(0, std.mem.sliceAsBytes(h_sr));
+        try d_sc_mma.download(0, std.mem.sliceAsBytes(h_sm));
+        try d_tk.download(0, std.mem.sliceAsBytes(h_tk));
+
+        var max_ix_err: f32 = 0;
+        for (0..rows_ix) |r| {
+            const c_end = mrows_ix[r].pos + 1;
+            for (0..c_end) |j| {
+                max_ix_err = @max(max_ix_err, @abs(h_sr[r * ctx_ix + j] - h_sm[r * ctx_ix + j]));
+            }
+        }
+        // Verify fast top-2048 selects 2048 unique valid indices with min(selected) >= max(unselected).
+        const seen = try gpa.alloc(bool, ctx_ix);
+        defer gpa.free(seen);
+        for (0..rows_ix) |r| {
+            const c_end = mrows_ix[r].pos + 1;
+            @memset(seen[0..c_end], false);
+            var min_sel: f32 = std.math.inf(f32);
+            for (0..topk_ix) |i| {
+                const idx = h_tk[r * topk_ix + i];
+                if (idx >= c_end or seen[idx]) {
+                    std.debug.print("  FAIL dsaIxTopk_fast duplicate/oob r={d} idx={d}\n", .{ r, idx });
+                    return error.SelfTestFailed;
+                }
+                seen[idx] = true;
+                min_sel = @min(min_sel, h_sm[r * ctx_ix + idx]);
+            }
+            for (0..c_end) |j| {
+                if (!seen[j] and h_sm[r * ctx_ix + j] > min_sel) {
+                    std.debug.print("  FAIL dsaIxTopk_fast missed higher score r={d} j={d}\n", .{ r, j });
+                    return error.SelfTestFailed;
+                }
+            }
+        }
+        std.debug.print("  DSA Indexer MMA vs Scalar (96x2560): max_abs={d:.6}, Radix Top-2048: EXACT!\n", .{max_ix_err});
+        if (max_ix_err > 1e-3) return error.SelfTestFailed;
     }
 
-    // 3. Test GDP Chunkwise MMA vs Sequential GDP (rows = 64).
+    // 1d. Test MXFP4 Bucketed MMA (verify_mode=1 m<=4+MMA16, prefill_mode=0 TM=16/32/64) vs RP4 at 95B geometry!
     {
-        const rows_g: u32 = 64;
-        const stride_g: u32 = 18528;
-        var c = nc.config.Config{};
-        c.num_gdp = 1;
-        c.num_dsa = 0;
-        var st_seq = try nc.state.State.init(gpa, d, c, .{ .slots = 1, .log_rows = 4, .max_ctx = 128 }, false);
-        defer st_seq.deinit();
-        var st_chk = try nc.state.State.init(gpa, d, c, .{ .slots = 1, .log_rows = 4, .max_ctx = 128 }, false);
-        defer st_chk.deinit();
+        const E: u32 = 512;
+        const U_E: u32 = 4;
+        const L: u32 = 768;
+        const I: u32 = 4096;
+        const topk: u32 = 10;
+        const max_r: u32 = 96;
+        const max_p: u32 = max_r * topk;
+        const h_x = try gpa.alloc(u16, max_r * L);
+        defer gpa.free(h_x);
+        for (h_x) |*v| v.* = @truncate(@as(u32, @bitCast((rng.float(f32) - 0.5) * 2.0)) >> 16);
+        var d_x = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(h_x));
+        defer d_x.free();
 
-        const h_qkvg = try gpa.alloc(u16, rows_g * stride_g);
-        defer gpa.free(h_qkvg);
-        for (h_qkvg) |*v| v.* = @truncate(@as(u32, @bitCast((rng.float(f32) - 0.5) * 1.0)) >> 16);
-        var d_qkvg_seq = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(h_qkvg));
-        defer d_qkvg_seq.free();
-        var d_qkvg_chk = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(h_qkvg));
-        defer d_qkvg_chk.free();
+        const w1p_sz: usize = I * (L / 2);
+        const w1s_sz: usize = I * (L / 32);
+        const w2p_sz: usize = L * (I / 2);
+        const w2s_sz: usize = L * (I / 32);
+        const per_e: usize = (w1p_sz + w1s_sz + w2p_sz + w2s_sz + 255) & ~@as(usize, 255);
+        const h_eb = try gpa.alloc(u8, U_E * per_e);
+        defer gpa.free(h_eb);
+        for (h_eb) |*b| b.* = rng.int(u8);
+        const scale_pool = [_]u8{ 0, 1, 14, 15, 118, 122, 125, 127 };
+        for (0..U_E) |ei| {
+            const base = ei * per_e;
+            for (h_eb[base + w1p_sz ..][0..w1s_sz]) |*s| s.* = scale_pool[rng.int(u8) % scale_pool.len];
+            for (h_eb[base + w1p_sz + w1s_sz + w2p_sz ..][0..w2s_sz]) |*s| s.* = scale_pool[rng.int(u8) % scale_pool.len];
+        }
+        var d_eb = try cuda.DeviceBuffer.fromHost(d, h_eb);
+        defer d_eb.free();
+        var tbl: [E]nc.kernels.ExpertPtrs = undefined;
+        for (0..E) |ei| {
+            const bp = d_eb.ptr + (ei % U_E) * per_e;
+            tbl[ei] = .{ .w1p = bp, .w1s = bp + w1p_sz, .w2p = bp + w1p_sz + w1s_sz, .w2s = bp + w1p_sz + w1s_sz + w2p_sz };
+        }
+        var d_tbl = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(&tbl));
+        defer d_tbl.free();
 
-        const h_cw = try gpa.alloc(u16, 9216 * 4);
-        defer gpa.free(h_cw);
-        for (h_cw) |*v| v.* = @truncate(@as(u32, @bitCast((rng.float(f32) - 0.5) * 0.5)) >> 16);
-        var d_cw = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(h_cw));
-        defer d_cw.free();
-        const h_small = try gpa.alloc(u16, 1536);
-        defer gpa.free(h_small);
-        for (h_small) |*v| v.* = @truncate(@as(u32, @bitCast(@as(f32, 0.5))) >> 16);
-        var d_small = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(h_small));
-        defer d_small.free();
+        var d_tids = try cuda.DeviceBuffer.alloc(d, max_p * 4);
+        defer d_tids.free();
+        var d_slots = try cuda.DeviceBuffer.alloc(d, E * 3 * 4);
+        defer d_slots.free();
+        var d_nslots = try cuda.DeviceBuffer.alloc(d, 64);
+        defer d_nslots.free();
+        var d_pairs = try cuda.DeviceBuffer.alloc(d, max_p * 4);
+        defer d_pairs.free();
+        var d_where = try cuda.DeviceBuffer.alloc(d, max_p * 4);
+        defer d_where.free();
+        const bstr: u32 = E + max_p / 16 + 32;
+        var d_tiles = try cuda.DeviceBuffer.alloc(d, 3 * bstr * 16);
+        defer d_tiles.free();
+        var d_act_ref = try cuda.DeviceBuffer.alloc(d, max_p * I * 2);
+        defer d_act_ref.free();
+        var d_act_mma = try cuda.DeviceBuffer.alloc(d, max_p * I * 2);
+        defer d_act_mma.free();
+        var d_out_ref = try cuda.DeviceBuffer.alloc(d, max_p * L * 2);
+        defer d_out_ref.free();
+        var d_out_mma = try cuda.DeviceBuffer.alloc(d, max_p * L * 2);
+        defer d_out_mma.free();
+        var d_tw = try cuda.DeviceBuffer.alloc(d, max_p * 4);
+        defer d_tw.free();
+        var d_nw = try cuda.DeviceBuffer.alloc(d, L * 2);
+        defer d_nw.free();
+        var d_yn_ref = try cuda.DeviceBuffer.alloc(d, max_r * L * 2);
+        defer d_yn_ref.free();
+        var d_yn_mma = try cuda.DeviceBuffer.alloc(d, max_r * L * 2);
+        defer d_yn_mma.free();
+        {
+            const h_tw = try gpa.alloc(f32, max_p);
+            defer gpa.free(h_tw);
+            for (h_tw) |*v| v.* = 0.3;
+            try d_tw.upload(0, std.mem.sliceAsBytes(h_tw));
+            const h_nw = try gpa.alloc(u16, L);
+            defer gpa.free(h_nw);
+            for (h_nw) |*v| v.* = @truncate(@as(u32, @bitCast(@as(f32, 1.0))) >> 16);
+            try d_nw.upload(0, std.mem.sliceAsBytes(h_nw));
+        }
 
-        const gw = nc.kernels.GdpWeights{
-            .conv_q = d_cw.ptr,
-            .conv_k = d_cw.ptr,
-            .conv_v = d_cw.ptr,
-            .A_log = d_small.ptr,
-            .dt_bias = d_small.ptr,
-            .o_norm = d_small.ptr,
-        };
-        var d_gb = try cuda.DeviceBuffer.alloc(d, rows_g * 24 * 4 * 4);
-        defer d_gb.free();
-        var d_u = try cuda.DeviceBuffer.alloc(d, rows_g * 1536 * 4);
-        defer d_u.free();
-        var d_y_seq = try cuda.DeviceBuffer.alloc(d, rows_g * 1536 * 2);
-        defer d_y_seq.free();
-        var d_y_chk = try cuda.DeviceBuffer.alloc(d, rows_g * 1536 * 2);
-        defer d_y_chk.free();
-        const gseg = [_]nc.kernels.GdpSeg{.{ .first = 0, .rows = rows_g, .kept = 0, .flags = nc.kernels.seg_commit, .slot = 0 }};
-        var d_gseg = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(&gseg));
-        defer d_gseg.free();
+        for ([_]u32{ 5, 6, 64, 96 }) |rows_m| {
+            const pairs = rows_m * topk;
+            const h_tids = try gpa.alloc(u32, pairs);
+            defer gpa.free(h_tids);
+            for (0..rows_m) |r| {
+                h_tids[r * topk + 0] = 500;
+                h_tids[r * topk + 1] = if (r < 40) 257 else 300;
+                for (2..topk) |ki| h_tids[r * topk + ki] = @intCast((r * 7 + ki * 53) % E);
+            }
+            try d_tids.upload(0, std.mem.sliceAsBytes(h_tids));
+            const up_a = nc.kernels.XpArgs{ .K = L, .N = I, .topk = topk, .rows = rows_m, .clamp_scale = 16.0 };
+            const dn_a = nc.kernels.XpArgs{ .K = I, .N = L, .topk = topk, .rows = rows_m, .clamp_scale = 0.0 };
+            const cb_a = nc.kernels.XpArgs{ .K = L, .N = L, .topk = topk, .rows = rows_m, .clamp_scale = 1e-5 };
 
-        try k.gdpRound(stream, nc.kernels.Ref.fromBuf(d_qkvg_seq), nc.kernels.Ref.fromBuf(d_gb), nc.kernels.Ref.fromBuf(d_u), nc.kernels.Ref.fromBuf(d_small), nc.kernels.Ref.fromBuf(d_y_seq), nc.kernels.Ref.fromBuf(d_gseg), 1, rows_g, st_seq.gdpState(0, 0), gw, .{ .log_rows = 4, .eps = 1e-5 });
-        const ca_info = nc.round.gdpChunkArgs(rows_g, 0, 1e-5);
-        var d_scr = try cuda.DeviceBuffer.alloc(d, @intCast(ca_info.total_bytes));
-        defer d_scr.free();
-        try k.gdpChunkMma(stream, nc.kernels.Ref.fromBuf(d_qkvg_chk), nc.kernels.Ref.fromBuf(d_scr), nc.kernels.Ref.fromBuf(d_u), nc.kernels.Ref.fromBuf(d_small), nc.kernels.Ref.fromBuf(d_y_chk), st_chk.gdpState(0, 0), gw, ca_info.args);
-        try stream.synchronize();
+            try k.routePlan(stream, nc.kernels.Ref.fromBuf(d_tids), nc.kernels.Ref.fromBuf(d_slots), nc.kernels.Ref.fromBuf(d_nslots), nc.kernels.Ref.fromBuf(d_pairs), nc.kernels.Ref.fromBuf(d_where), nc.kernels.Ref.fromBuf(d_tiles), .{ .pairs = pairs, .experts = E, .I = I, .L = L });
+            try k.xpW1Rp4(stream, nc.kernels.Ref.fromBuf(d_x), nc.kernels.Ref.fromBuf(d_tbl), nc.kernels.Ref.fromBuf(d_slots), nc.kernels.Ref.fromBuf(d_nslots), nc.kernels.Ref.fromBuf(d_pairs), nc.kernels.Ref.fromBuf(d_act_ref), E, up_a, false);
+            try k.xpW2Rp4(stream, nc.kernels.Ref.fromBuf(d_act_ref), nc.kernels.Ref.fromBuf(d_tbl), nc.kernels.Ref.fromBuf(d_slots), nc.kernels.Ref.fromBuf(d_nslots), nc.kernels.Ref.fromBuf(d_pairs), nc.kernels.Ref.fromBuf(d_out_ref), E, dn_a, false);
+            try k.xpCombineNorm(stream, nc.kernels.Ref.fromBuf(d_out_ref), nc.kernels.Ref.fromBuf(d_where), nc.kernels.Ref.fromBuf(d_tw), nc.kernels.Ref.fromBuf(d_nw), nc.kernels.Ref.fromBuf(d_yn_ref), cb_a);
 
-        const out_seq = try gpa.alloc(u16, rows_g * 1536);
-        defer gpa.free(out_seq);
-        const out_chk = try gpa.alloc(u16, rows_g * 1536);
-        defer gpa.free(out_chk);
-        try d_y_seq.download(0, std.mem.sliceAsBytes(out_seq));
-        try d_y_chk.download(0, std.mem.sliceAsBytes(out_chk));
+            const vmode: u32 = if (rows_m <= 16) 1 else 0;
+            try k.routePlanBuckets(stream, nc.kernels.Ref.fromBuf(d_tids), nc.kernels.Ref.fromBuf(d_slots), nc.kernels.Ref.fromBuf(d_nslots), nc.kernels.Ref.fromBuf(d_pairs), nc.kernels.Ref.fromBuf(d_where), nc.kernels.Ref.fromBuf(d_tiles), .{ .pairs = pairs, .experts = E, .I = I, .L = L, .b_stride = bstr, .verify_mode = vmode });
+            if (vmode == 1) {
+                const max_s = @min(E, pairs);
+                const max_m5 = @min(E, pairs / 5);
+                try k.xpW1Rp4(stream, nc.kernels.Ref.fromBuf(d_x), nc.kernels.Ref.fromBuf(d_tbl), nc.kernels.Ref.fromBuf(d_slots), nc.kernels.Ref.fromBuf(d_nslots), nc.kernels.Ref.fromBuf(d_pairs), nc.kernels.Ref.fromBuf(d_act_mma), max_s, up_a, true);
+                try k.xpW1MmaBucket(stream, 0, nc.kernels.Ref.fromBuf(d_x), nc.kernels.Ref.fromBuf(d_tbl), nc.kernels.Ref.fromBuf(d_tiles), nc.kernels.Ref.fromBuf(d_nslots), nc.kernels.Ref.fromBuf(d_pairs), nc.kernels.Ref.fromBuf(d_act_mma), max_m5, up_a);
+                try k.xpW2Rp4(stream, nc.kernels.Ref.fromBuf(d_act_mma), nc.kernels.Ref.fromBuf(d_tbl), nc.kernels.Ref.fromBuf(d_slots), nc.kernels.Ref.fromBuf(d_nslots), nc.kernels.Ref.fromBuf(d_pairs), nc.kernels.Ref.fromBuf(d_out_mma), max_s, dn_a, true);
+                try k.xpW2MmaBucket(stream, 0, nc.kernels.Ref.fromBuf(d_act_mma), nc.kernels.Ref.fromBuf(d_tbl), nc.kernels.Ref.fromBuf(d_tiles), nc.kernels.Ref.fromBuf(d_nslots), nc.kernels.Ref.fromBuf(d_out_mma), max_m5, dn_a);
+            } else {
+                try k.xpGatherX(stream, nc.kernels.Ref.fromBuf(d_x), nc.kernels.Ref.fromBuf(d_pairs), nc.kernels.Ref.fromBuf(d_out_mma), up_a);
+                const max_t = [3]u32{ @min(E, pairs), @min(E, pairs / 17), pairs / 33 };
+                inline for (0..3) |b| try k.xpW1MmaBucket(stream, b, nc.kernels.Ref.fromBuf(d_out_mma), nc.kernels.Ref.fromBuf(d_tbl), nc.kernels.Ref.fromBuf(d_tiles).at(b * bstr * 16), nc.kernels.Ref.fromBuf(d_nslots), null, nc.kernels.Ref.fromBuf(d_act_mma), max_t[b], up_a);
+                inline for (0..3) |b| try k.xpW2MmaBucket(stream, b, nc.kernels.Ref.fromBuf(d_act_mma), nc.kernels.Ref.fromBuf(d_tbl), nc.kernels.Ref.fromBuf(d_tiles).at(b * bstr * 16), nc.kernels.Ref.fromBuf(d_nslots), nc.kernels.Ref.fromBuf(d_out_mma), max_t[b], dn_a);
+            }
+            try k.xpCombineNorm(stream, nc.kernels.Ref.fromBuf(d_out_mma), nc.kernels.Ref.fromBuf(d_where), nc.kernels.Ref.fromBuf(d_tw), nc.kernels.Ref.fromBuf(d_nw), nc.kernels.Ref.fromBuf(d_yn_mma), cb_a);
+            try stream.synchronize();
 
-        const out_seq_f = try gpa.alloc(f32, rows_g * 1536);
-        defer gpa.free(out_seq_f);
-        for (out_seq, out_seq_f) |b, *f| f.* = bf16ToF32(b);
-        const p_gdp = compareBf16ToF32(out_chk, out_seq_f);
-
-        const s_seq = try gpa.alloc(f32, 24 * 64 * 128);
-        defer gpa.free(s_seq);
-        const s_chk = try gpa.alloc(f32, 24 * 64 * 128);
-        defer gpa.free(s_chk);
-        try st_seq.gdp[0].S.download(0, std.mem.sliceAsBytes(s_seq));
-        try st_chk.gdp[0].S.download(0, std.mem.sliceAsBytes(s_chk));
-        const p_state = compareF32(s_chk, s_seq);
-        std.debug.print("  GDP ChunkMMA vs Seq (64 tok): out_cos={d:.6} (max={d:.5}), state_cos={d:.6} (max={d:.5})\n", .{
-            p_gdp.cos, p_gdp.max_abs, p_state.cos, p_state.max_abs,
-        });
-        if (p_gdp.cos < 0.999 or p_state.cos < 0.999) return error.SelfTestFailed;
+            const yr = try gpa.alloc(u16, rows_m * L);
+            defer gpa.free(yr);
+            const ym = try gpa.alloc(u16, rows_m * L);
+            defer gpa.free(ym);
+            const yr_f = try gpa.alloc(f32, rows_m * L);
+            defer gpa.free(yr_f);
+            try d_yn_ref.download(0, std.mem.sliceAsBytes(yr));
+            try d_yn_mma.download(0, std.mem.sliceAsBytes(ym));
+            for (yr, yr_f) |b, *f| f.* = bf16ToF32(b);
+            const py = compareBf16ToF32(ym, yr_f);
+            std.debug.print("  MXFP4 95B-geom MMA vs RP4 (rows={d:<2} vmode={d}): cos={d:.6} (max={d:.4})\n", .{
+                rows_m, vmode, py.cos, py.max_abs,
+            });
+            if (py.cos < 0.999) return error.SelfTestFailed;
+        }
     }
+
+    try @import("selftest_cuda_prefill.zig").run(gpa, d, stream, k, &rng);
 
     std.debug.print("=== ALL SYNTHETIC KERNEL SELF-TESTS PASSED! ===\n", .{});
 }

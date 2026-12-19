@@ -6,6 +6,7 @@ const kt = @import("kernel_types.zig");
 const cublas_mod = @import("cublas.zig");
 const dense_ops = @import("kernels_dense.zig").Ops;
 const seq_ops = @import("kernels_seq.zig").Ops;
+const df2_k = @import("dflash2_kernels.zig");
 
 const Driver = cuda.Driver;
 const Stream = cuda.Stream;
@@ -19,6 +20,7 @@ pub const Bf16Weight = kt.Bf16Weight;
 pub const Lbf11Weight = kt.Lbf11Weight;
 pub const DenseWeight = kt.DenseWeight;
 pub const WideArgs = kt.WideArgs;
+pub const WideFastArgs = kt.WideFastArgs;
 pub const NormArgs = kt.NormArgs;
 pub const RouteArgs = kt.RouteArgs;
 pub const DenseArgs = kt.DenseArgs;
@@ -36,6 +38,7 @@ pub const DraftTop4Out = kt.DraftTop4Out;
 pub const DsaArgs = kt.DsaArgs;
 pub const ExpertPtrs = kt.ExpertPtrs;
 pub const PlanArgs = kt.PlanArgs;
+pub const PlanBucketArgs = kt.PlanBucketArgs;
 pub const XpArgs = kt.XpArgs;
 pub const GemvSet = kt.GemvSet;
 pub const Lbf11GemvSet = kt.Lbf11GemvSet;
@@ -50,14 +53,17 @@ fn loadAlignedModule(gpa: std.mem.Allocator, d: *const Driver, raw: []const u8) 
 
 pub const Kernels = struct {
     gpa: std.mem.Allocator,
-    mods: [12]Module,
+    mods: [16]Module,
     cublas: ?*cublas_mod.Cublas = null,
+    df2: df2_k.Funcs,
 
     embed_wide: Function,
     embed_one: Function,
     wide_read_norm: Function,
     wide_write_read: Function,
     wide_write: Function,
+    wide_read_norm_fast: Function,
+    wide_write_read_fast: Function,
     rms_norm: Function,
     add_rms_norm: Function,
     dual_rms_norm: Function,
@@ -71,6 +77,7 @@ pub const Kernels = struct {
     bf16: GemvSet,
     bf16_gate_down: [6]Function,
     bf16_lmhead_argmax_r1: Function,
+    clamped_relu2_inplace: Function,
 
     lbf11_hist: Function,
     lbf11_count: Function,
@@ -95,8 +102,11 @@ pub const Kernels = struct {
 
     dsa_kv_ix_write: Function,
     dsa_ix_scores: Function,
+    dsa_ix_scores_mma: Function,
     dsa_ix_topk: Function,
+    dsa_ix_topk_fast: Function,
     dsa_mqa_prefill_mma: Function,
+    dsa_mqa_prefill_sparse: Function,
     dsa_mqa_direct: Function,
     dsa_mqa_attend: Function,
     dsa_mqa_merge: Function,
@@ -105,18 +115,29 @@ pub const Kernels = struct {
     xp_w2_r1: Function,
     xp_combine_norm_r1: Function,
     route_plan: Function,
+    route_plan_buckets: Function,
+    xp_gather_x: Function,
     xp_w1_rp4: Function,
     xp_w2_rp4: Function,
-    xp_w1_mma: Function,
-    xp_w2_mma: Function,
+    xp_w1_rp4_m4: Function,
+    xp_w2_rp4_m4: Function,
+    xp_w1_mma16: Function,
+    xp_w1_mma32: Function,
+    xp_w1_mma64: Function,
+    xp_w2_mma16: Function,
+    xp_w2_mma32: Function,
+    xp_w2_mma64: Function,
     xp_combine_norm: Function,
+    xp_lut_selftest: Function,
 
     pub fn load(gpa: std.mem.Allocator, d: *const Driver) !Kernels {
         if (!opts.with_kernels) return error.KernelsNotEmbedded;
         const blobs = [_][]const u8{
             @embedFile("nemochonk_fatbin_wide_res"),
+            @embedFile("nemochonk_fatbin_wide_res_fast"),
             @embedFile("nemochonk_fatbin_route"),
             @embedFile("nemochonk_fatbin_dsa"),
+            @embedFile("nemochonk_fatbin_dsa_mma"),
             @embedFile("nemochonk_fatbin_gdp_dec"),
             @embedFile("nemochonk_fatbin_gdp_seq"),
             @embedFile("nemochonk_fatbin_gdp_chunk"),
@@ -126,8 +147,10 @@ pub const Kernels = struct {
             @embedFile("nemochonk_fatbin_dense_mma"),
             @embedFile("nemochonk_fatbin_lbf11_pack"),
             @embedFile("nemochonk_fatbin_lbf11_gemv"),
+            @embedFile("nemochonk_fatbin_lbf11_sk"),
+            @embedFile("nemochonk_fatbin_dflash2"),
         };
-        var mods: [12]Module = undefined;
+        var mods: [16]Module = undefined;
         var loaded: usize = 0;
         errdefer for (mods[0..loaded]) |*m| m.unload();
         for (blobs, 0..) |b, i| {
@@ -146,26 +169,33 @@ pub const Kernels = struct {
         };
 
         const m_wide = mods[0];
-        const m_route = mods[1];
-        const m_dsa = mods[2];
-        const m_gdp_dec = mods[3];
-        const m_gdp_seq = mods[4];
-        const m_gdp_chunk = mods[5];
-        const m_xp_dec = mods[6];
-        const m_xp_mma = mods[7];
-        const m_bf16 = mods[8];
-        const m_mma = mods[9];
-        const m_lp = mods[10];
-        const m_lg = mods[11];
+        const m_wf = mods[1];
+        const m_route = mods[2];
+        const m_dsa = mods[3];
+        const m_dm = mods[4];
+        const m_gdp_dec = mods[5];
+        const m_gdp_seq = mods[6];
+        const m_gdp_chunk = mods[7];
+        const m_xp_dec = mods[8];
+        const m_xp_mma = mods[9];
+        const m_bf16 = mods[10];
+        const m_mma = mods[11];
+        const m_lp = mods[12];
+        const m_lg = mods[13];
+        const m_sk = mods[14];
+        const m_df2 = mods[15];
         return .{
             .gpa = gpa,
             .mods = mods,
             .cublas = cb_ptr,
+            .df2 = try df2_k.Funcs.load(m_df2, m_route),
             .embed_wide = try m_wide.function("nc_embed_wide"),
             .embed_one = try m_wide.function("nc_embed_one"),
             .wide_read_norm = try m_wide.function("nc_wide_read_norm"),
             .wide_write_read = try m_wide.function("nc_wide_write_read"),
             .wide_write = try m_wide.function("nc_wide_write"),
+            .wide_read_norm_fast = try m_wf.function("nc_wide_read_norm_fast"),
+            .wide_write_read_fast = try m_wf.function("nc_wide_write_read_fast"),
             .rms_norm = try m_wide.function("nc_rms_norm"),
             .add_rms_norm = try m_wide.function("nc_add_rms_norm"),
             .dual_rms_norm = try m_wide.function("nc_dual_rms_norm"),
@@ -177,33 +207,28 @@ pub const Kernels = struct {
             .dsa_compact_path = try m_route.function("nc_dsa_compact_path"),
             .bf16 = .{
                 .bf16 = .{
-                    try m_bf16.function("nc_bf16_gemv_bf16_r1"),
-                    try m_bf16.function("nc_bf16_gemv_bf16_r2"),
-                    try m_bf16.function("nc_bf16_gemv_bf16_r3"),
-                    try m_bf16.function("nc_bf16_gemv_bf16_r4"),
-                    try m_bf16.function("nc_bf16_gemv_bf16_r5"),
-                    try m_bf16.function("nc_bf16_gemv_bf16_r8"),
+                    try m_bf16.function("nc_bf16_gemv_bf16_r1"), try m_bf16.function("nc_bf16_gemv_bf16_r2"),
+                    try m_bf16.function("nc_bf16_gemv_bf16_r3"), try m_bf16.function("nc_bf16_gemv_bf16_r4"),
+                    try m_bf16.function("nc_bf16_gemv_bf16_r5"), try m_bf16.function("nc_bf16_gemv_bf16_r8"),
                 },
                 .f32 = .{
-                    try m_bf16.function("nc_bf16_gemv_f32_r1"),
-                    try m_bf16.function("nc_bf16_gemv_f32_r2"),
-                    try m_bf16.function("nc_bf16_gemv_f32_r3"),
-                    try m_bf16.function("nc_bf16_gemv_f32_r4"),
-                    try m_bf16.function("nc_bf16_gemv_f32_r5"),
-                    try m_bf16.function("nc_bf16_gemv_f32_r8"),
+                    try m_bf16.function("nc_bf16_gemv_f32_r1"), try m_bf16.function("nc_bf16_gemv_f32_r2"),
+                    try m_bf16.function("nc_bf16_gemv_f32_r3"), try m_bf16.function("nc_bf16_gemv_f32_r4"),
+                    try m_bf16.function("nc_bf16_gemv_f32_r5"), try m_bf16.function("nc_bf16_gemv_f32_r8"),
                 },
                 .mma_bf16 = try m_mma.function("nc_bf16_mma_bf16"),
                 .mma_f32 = try m_mma.function("nc_bf16_mma_f32"),
+                .mma_gd = try m_mma.function("nc_bf16_mma_gate_down"),
+                .thin_n_bf16 = try m_mma.function("nc_bf16_thin_n_bf16"),
+                .thin_n_f32 = try m_mma.function("nc_bf16_thin_n_f32"),
             },
             .bf16_gate_down = .{
-                try m_bf16.function("nc_bf16_gate_down_r1"),
-                try m_bf16.function("nc_bf16_gate_down_r2"),
-                try m_bf16.function("nc_bf16_gate_down_r3"),
-                try m_bf16.function("nc_bf16_gate_down_r4"),
-                try m_bf16.function("nc_bf16_gate_down_r5"),
-                try m_bf16.function("nc_bf16_gate_down_r8"),
+                try m_bf16.function("nc_bf16_gate_down_r1"), try m_bf16.function("nc_bf16_gate_down_r2"),
+                try m_bf16.function("nc_bf16_gate_down_r3"), try m_bf16.function("nc_bf16_gate_down_r4"),
+                try m_bf16.function("nc_bf16_gate_down_r5"), try m_bf16.function("nc_bf16_gate_down_r8"),
             },
             .bf16_lmhead_argmax_r1 = try m_bf16.function("nc_bf16_lmhead_argmax_r1"),
+            .clamped_relu2_inplace = try m_bf16.function("nc_clamped_relu2_inplace"),
             .lbf11_hist = try m_lp.function("nc_lbf11_hist"),
             .lbf11_count = try m_lp.function("nc_lbf11_count"),
             .lbf11_pack = try m_lp.function("nc_lbf11_pack"),
@@ -211,43 +236,60 @@ pub const Kernels = struct {
             .lbf11_gather_lut_bf16 = try m_lp.function("nc_lbf11_gather_lut_bf16"),
             .lbf11 = .{
                 .bf16 = .{
-                    try m_lg.function("nc_lbf11_gemv_bf16_r1"),
-                    try m_lg.function("nc_lbf11_gemv_bf16_r2"),
-                    try m_lg.function("nc_lbf11_gemv_bf16_r3"),
-                    try m_lg.function("nc_lbf11_gemv_bf16_r4"),
-                    try m_lg.function("nc_lbf11_gemv_bf16_r5"),
-                    try m_lg.function("nc_lbf11_gemv_bf16_r8"),
+                    try m_lg.function("nc_lbf11_gemv_bf16_r1"), try m_lg.function("nc_lbf11_gemv_bf16_r2"),
+                    try m_lg.function("nc_lbf11_gemv_bf16_r3"), try m_lg.function("nc_lbf11_gemv_bf16_r4"),
+                    try m_lg.function("nc_lbf11_gemv_bf16_r5"), try m_lg.function("nc_lbf11_gemv_bf16_r8"),
                 },
                 .f32 = .{
-                    try m_lg.function("nc_lbf11_gemv_f32_r1"),
-                    try m_lg.function("nc_lbf11_gemv_f32_r2"),
-                    try m_lg.function("nc_lbf11_gemv_f32_r3"),
-                    try m_lg.function("nc_lbf11_gemv_f32_r4"),
-                    try m_lg.function("nc_lbf11_gemv_f32_r5"),
-                    try m_lg.function("nc_lbf11_gemv_f32_r8"),
+                    try m_lg.function("nc_lbf11_gemv_f32_r1"), try m_lg.function("nc_lbf11_gemv_f32_r2"),
+                    try m_lg.function("nc_lbf11_gemv_f32_r3"), try m_lg.function("nc_lbf11_gemv_f32_r4"),
+                    try m_lg.function("nc_lbf11_gemv_f32_r5"), try m_lg.function("nc_lbf11_gemv_f32_r8"),
                 },
                 .bf16_1rw = .{
-                    try m_lg.function("nc_lbf11_gemv1_bf16_r1"),
-                    try m_lg.function("nc_lbf11_gemv1_bf16_r2"),
-                    try m_lg.function("nc_lbf11_gemv1_bf16_r3"),
-                    try m_lg.function("nc_lbf11_gemv1_bf16_r4"),
+                    try m_lg.function("nc_lbf11_gemv1_bf16_r1"), try m_lg.function("nc_lbf11_gemv1_bf16_r2"),
+                    try m_lg.function("nc_lbf11_gemv1_bf16_r3"), try m_lg.function("nc_lbf11_gemv1_bf16_r4"),
                     try m_lg.function("nc_lbf11_gemv1_bf16_r5"),
                 },
                 .f32_1rw = .{
-                    try m_lg.function("nc_lbf11_gemv1_f32_r1"),
-                    try m_lg.function("nc_lbf11_gemv1_f32_r2"),
-                    try m_lg.function("nc_lbf11_gemv1_f32_r3"),
-                    try m_lg.function("nc_lbf11_gemv1_f32_r4"),
+                    try m_lg.function("nc_lbf11_gemv1_f32_r1"), try m_lg.function("nc_lbf11_gemv1_f32_r2"),
+                    try m_lg.function("nc_lbf11_gemv1_f32_r3"), try m_lg.function("nc_lbf11_gemv1_f32_r4"),
                     try m_lg.function("nc_lbf11_gemv1_f32_r5"),
                 },
+                .sk2 = .{
+                    try m_sk.function("nc_lbf11_sk2_bf16_r1"), try m_sk.function("nc_lbf11_sk2_bf16_r2"),
+                    try m_sk.function("nc_lbf11_sk2_bf16_r3"), try m_sk.function("nc_lbf11_sk2_bf16_r4"),
+                    try m_sk.function("nc_lbf11_sk2_bf16_r5"), try m_sk.function("nc_lbf11_sk2_bf16_r8"),
+                },
+                .sk3 = .{
+                    try m_sk.function("nc_lbf11_sk3_bf16_r1"), try m_sk.function("nc_lbf11_sk3_bf16_r2"),
+                    try m_sk.function("nc_lbf11_sk3_bf16_r3"), try m_sk.function("nc_lbf11_sk3_bf16_r4"),
+                    try m_sk.function("nc_lbf11_sk3_bf16_r5"), try m_sk.function("nc_lbf11_sk3_bf16_r8"),
+                },
+                .sk4 = .{
+                    try m_sk.function("nc_lbf11_sk4_bf16_r1"), try m_sk.function("nc_lbf11_sk4_bf16_r2"),
+                    try m_sk.function("nc_lbf11_sk4_bf16_r3"), try m_sk.function("nc_lbf11_sk4_bf16_r4"),
+                    try m_sk.function("nc_lbf11_sk4_bf16_r5"), try m_sk.function("nc_lbf11_sk4_bf16_r8"),
+                },
+                .sk4_gd = .{
+                    try m_sk.function("nc_lbf11_sk4_gd_r1"), try m_sk.function("nc_lbf11_sk4_gd_r2"),
+                    try m_sk.function("nc_lbf11_sk4_gd_r3"), try m_sk.function("nc_lbf11_sk4_gd_r4"),
+                    try m_sk.function("nc_lbf11_sk4_gd_r5"), try m_sk.function("nc_lbf11_sk4_gd_r8"),
+                },
+                .mma_bf16 = try m_sk.function("nc_lbf11_mma_bf16"),
+                .mma_f32 = try m_sk.function("nc_lbf11_mma_f32"),
+                .mma_gd = try m_sk.function("nc_lbf11_mma_gate_down"),
+                .lmh_reg = .{
+                    try m_sk.function("nc_lbf11_lmhead_reg_r2"), try m_sk.function("nc_lbf11_lmhead_reg_r3"),
+                    try m_sk.function("nc_lbf11_lmhead_reg_r4"), try m_sk.function("nc_lbf11_lmhead_reg_r5"),
+                    try m_sk.function("nc_lbf11_lmhead_reg_r8"),
+                },
+                .lmh_mma = try m_sk.function("nc_lbf11_lmhead_mma_argmax"),
+                .lmh_join_mr = try m_sk.function("nc_lbf11_lmhead_argmax_join_mr"),
             },
             .lbf11_gate_down = .{
-                try m_lg.function("nc_lbf11_gate_down_r1"),
-                try m_lg.function("nc_lbf11_gate_down_r2"),
-                try m_lg.function("nc_lbf11_gate_down_r3"),
-                try m_lg.function("nc_lbf11_gate_down_r4"),
-                try m_lg.function("nc_lbf11_gate_down_r5"),
-                try m_lg.function("nc_lbf11_gate_down_r8"),
+                try m_lg.function("nc_lbf11_gate_down_r1"), try m_lg.function("nc_lbf11_gate_down_r2"),
+                try m_lg.function("nc_lbf11_gate_down_r3"), try m_lg.function("nc_lbf11_gate_down_r4"),
+                try m_lg.function("nc_lbf11_gate_down_r5"), try m_lg.function("nc_lbf11_gate_down_r8"),
             },
             .lbf11_lmhead_argmax_r1 = try m_lg.function("nc_lbf11_lmhead_argmax_r1"),
             .lbf11_lmhead_argmax_join = try m_lg.function("nc_lbf11_lmhead_argmax_join"),
@@ -263,8 +305,11 @@ pub const Kernels = struct {
             .gdp_chunk_recur_mma = try m_gdp_chunk.function("nc_gdp_chunk_recur_mma"),
             .dsa_kv_ix_write = try m_dsa.function("nc_dsa_kv_ix_write"),
             .dsa_ix_scores = try m_dsa.function("nc_dsa_ix_scores"),
+            .dsa_ix_scores_mma = try m_dm.function("nc_dsa_ix_scores_mma"),
             .dsa_ix_topk = try m_dsa.function("nc_dsa_ix_topk"),
+            .dsa_ix_topk_fast = try m_dm.function("nc_dsa_ix_topk_fast"),
             .dsa_mqa_prefill_mma = try m_dsa.function("nc_dsa_mqa_prefill_mma"),
+            .dsa_mqa_prefill_sparse = try m_dm.function("nc_dsa_mqa_prefill_sparse"),
             .dsa_mqa_direct = try m_dsa.function("nc_dsa_mqa_direct"),
             .dsa_mqa_attend = try m_dsa.function("nc_dsa_mqa_attend"),
             .dsa_mqa_merge = try m_dsa.function("nc_dsa_mqa_merge"),
@@ -272,11 +317,20 @@ pub const Kernels = struct {
             .xp_w2_r1 = try m_xp_dec.function("nc_xp_w2_r1"),
             .xp_combine_norm_r1 = try m_xp_dec.function("nc_xp_combine_norm_r1"),
             .route_plan = try m_xp_dec.function("nc_route_plan"),
+            .route_plan_buckets = try m_xp_mma.function("nc_route_plan_buckets"),
+            .xp_gather_x = try m_xp_mma.function("nc_xp_gather_x"),
             .xp_w1_rp4 = try m_xp_dec.function("nc_xp_w1_rp4"),
             .xp_w2_rp4 = try m_xp_dec.function("nc_xp_w2_rp4"),
-            .xp_w1_mma = try m_xp_mma.function("nc_xp_w1_mma"),
-            .xp_w2_mma = try m_xp_mma.function("nc_xp_w2_mma"),
+            .xp_w1_rp4_m4 = try m_xp_dec.function("nc_xp_w1_rp4_m4"),
+            .xp_w2_rp4_m4 = try m_xp_dec.function("nc_xp_w2_rp4_m4"),
+            .xp_w1_mma16 = try m_xp_mma.function("nc_xp_w1_mma16"),
+            .xp_w1_mma32 = try m_xp_mma.function("nc_xp_w1_mma32"),
+            .xp_w1_mma64 = try m_xp_mma.function("nc_xp_w1_mma64"),
+            .xp_w2_mma16 = try m_xp_mma.function("nc_xp_w2_mma16"),
+            .xp_w2_mma32 = try m_xp_mma.function("nc_xp_w2_mma32"),
+            .xp_w2_mma64 = try m_xp_mma.function("nc_xp_w2_mma64"),
             .xp_combine_norm = try m_xp_mma.function("nc_xp_combine_norm"),
+            .xp_lut_selftest = try m_xp_mma.function("nc_xp_lut_selftest"),
         };
     }
 
@@ -310,11 +364,14 @@ pub const Kernels = struct {
     pub fn dense(k: *const Kernels, s: Stream, x: Ref, w: DenseWeight, y: Ref, out_f32: bool, da: DenseArgs) !void {
         return dense_ops.denseMat(k, s, x, w, y, null, out_f32, da);
     }
-    pub fn gateDown(k: *const Kernels, s: Stream, x: Ref, w: DenseWeight, y_gate: Ref, y_down: Ref, ga: GateDownArgs) !void {
-        return dense_ops.gateDown(k, s, x, w, y_gate, y_down, ga);
+    pub fn gateDown(k: *const Kernels, s: Stream, x: Ref, w: DenseWeight, y_gate: Ref, y_down: Ref, tmp_bf16: ?Ref, ga: GateDownArgs) !void {
+        return dense_ops.gateDown(k, s, x, w, y_gate, y_down, tmp_bf16, ga);
     }
     pub fn lmheadArgmaxR1(k: *const Kernels, s: Stream, x: Ref, w_lo: DenseWeight, w_hi: ?DenseWeight, row_lut: ?Ref, parts: Ref, out_tok: Ref, da: DenseArgs) !bool {
         return dense_ops.lmheadArgmaxR1(k, s, x, w_lo, w_hi, row_lut, parts, out_tok, da);
+    }
+    pub fn lmheadArgmaxMr(k: *const Kernels, s: Stream, x: Ref, w_lo: DenseWeight, w_hi: ?DenseWeight, row_lut: ?Ref, parts: Ref, out_tok: Ref, da: DenseArgs) !bool {
+        return dense_ops.lmheadArgmaxMr(k, s, x, w_lo, w_hi, row_lut, parts, out_tok, da);
     }
 
     pub fn embedWide(k: *const Kernels, s: Stream, ids: Ref, table_lo: Ref, table_hi: Ref, streams: Ref, rows: u32, D: u32, half_v: u32) !void {
@@ -329,54 +386,11 @@ pub const Kernels = struct {
         try launch(k.embed_wide, .{ .grid = .{ .x = ((D >> 2) + 255) / 256, .y = rows }, .block = .{ .x = 256 } }, s, &args);
     }
 
-    pub fn wideReadNorm(k: *const Kernels, s: Stream, streams: Ref, rl1: Ref, nw1: Ref, o1: Ref, rl2: ?Ref, nw2: ?Ref, o2: ?Ref, wa: WideArgs) !void {
-        var a = wa;
-        a.has_read2 = @intFromBool(rl2 != null);
-        var args = Args{};
-        args.add(streams.ptr);
-        args.add(rl1.ptr);
-        args.add(nw1.ptr);
-        args.add(o1.ptr);
-        args.add(if (rl2) |r| r.ptr else rl1.ptr);
-        args.add(if (nw2) |w| w.ptr else nw1.ptr);
-        args.add(if (o2) |o| o.ptr else o1.ptr);
-        args.add(a);
-        try launch(k.wide_read_norm, .{ .grid = .{ .x = a.rows }, .block = .{ .x = 256 } }, s, &args);
+    pub fn wideReadNormFast(k: *const Kernels, s: Stream, streams: Ref, nw1: Ref, o1: Ref, nw2: ?Ref, o2: ?Ref, wa: WideFastArgs) !void {
+        return seq_ops.wideReadNormFast(k, s, streams, nw1, o1, nw2, o2, wa);
     }
-
-    pub fn wideWriteRead(
-        k: *const Kernels,
-        s: Stream,
-        streams: Ref,
-        upd: Ref,
-        extra: ?Ref,
-        wl: Ref,
-        rt: Ref,
-        rl1: Ref,
-        nw1: Ref,
-        o1: Ref,
-        rl2: ?Ref,
-        nw2: ?Ref,
-        o2: ?Ref,
-        wa: WideArgs,
-    ) !void {
-        var a = wa;
-        a.has_extra = @intFromBool(extra != null);
-        a.has_read2 = @intFromBool(rl2 != null);
-        var args = Args{};
-        args.add(streams.ptr);
-        args.add(upd.ptr);
-        args.add(if (extra) |x| x.ptr else upd.ptr);
-        args.add(wl.ptr);
-        args.add(rt.ptr);
-        args.add(rl1.ptr);
-        args.add(nw1.ptr);
-        args.add(o1.ptr);
-        args.add(if (rl2) |r| r.ptr else rl1.ptr);
-        args.add(if (nw2) |w| w.ptr else nw1.ptr);
-        args.add(if (o2) |o| o.ptr else o1.ptr);
-        args.add(a);
-        try launch(k.wide_write_read, .{ .grid = .{ .x = a.rows }, .block = .{ .x = 256 } }, s, &args);
+    pub fn wideWriteReadFast(k: *const Kernels, s: Stream, streams: Ref, upd: Ref, extra: ?Ref, nw1: Ref, o1: Ref, nw2: ?Ref, o2: ?Ref, wa: WideFastArgs) !void {
+        return seq_ops.wideWriteReadFast(k, s, streams, upd, extra, nw1, o1, nw2, o2, wa);
     }
 
     pub fn wideWrite(k: *const Kernels, s: Stream, streams: Ref, upd: Ref, extra: ?Ref, wl: Ref, rt: Ref, wa: WideArgs) !void {
@@ -456,7 +470,6 @@ pub const Kernels = struct {
         a1.add(parts.ptr);
         a1.add(V);
         try launch(k.argmax_part, .{ .grid = .{ .x = 128, .y = rows }, .block = .{ .x = 256 } }, s, &a1);
-
         var a2 = Args{};
         a2.add(parts.ptr);
         a2.add(out.ptr);
@@ -480,6 +493,9 @@ pub const Kernels = struct {
     }
     pub fn dsaIxScores(k: *const Kernels, s: Stream, q_ix: Ref, w_ix: Ref, ix_cache: Ref, mrows: Ref, scores: Ref, active_len: u32, da: DsaArgs) !void {
         return seq_ops.dsaIxScores(k, s, q_ix, w_ix, ix_cache, mrows, scores, active_len, da);
+    }
+    pub fn dsaIxScoresMma(k: *const Kernels, s: Stream, q_ix: Ref, w_ix: Ref, ix_cache: Ref, mrows: Ref, scores: Ref, active_len: u32, da: DsaArgs) !void {
+        return seq_ops.dsaIxScoresMma(k, s, q_ix, w_ix, ix_cache, mrows, scores, active_len, da);
     }
     pub fn dsaIxTopk(k: *const Kernels, s: Stream, scores: Ref, mrows: Ref, topk_idx: Ref, da: DsaArgs) !void {
         return seq_ops.dsaIxTopk(k, s, scores, mrows, topk_idx, da);
@@ -508,21 +524,31 @@ pub const Kernels = struct {
     pub fn routePlan(k: *const Kernels, s: Stream, tids: Ref, slots: Ref, nslots: Ref, pairs: Ref, where: Ref, tiles: Ref, pa: PlanArgs) !void {
         return seq_ops.routePlan(k, s, tids, slots, nslots, pairs, where, tiles, pa);
     }
-    pub fn xpW1Rp4(k: *const Kernels, s: Stream, x: Ref, table: Ref, slots: Ref, nslots: Ref, pairs: Ref, act: Ref, max_slots: u32, xa: XpArgs) !void {
-        return seq_ops.xpW1Rp4(k, s, x, table, slots, nslots, pairs, act, max_slots, xa);
+    pub fn routePlanBuckets(k: *const Kernels, s: Stream, tids: Ref, slots: Ref, nslots: Ref, pairs: Ref, where: Ref, tiles_b: Ref, pa: PlanBucketArgs) !void {
+        return seq_ops.routePlanBuckets(k, s, tids, slots, nslots, pairs, where, tiles_b, pa);
     }
-    pub fn xpW2Rp4(k: *const Kernels, s: Stream, act: Ref, table: Ref, slots: Ref, nslots: Ref, pairs: Ref, xout: Ref, max_slots: u32, xa: XpArgs) !void {
-        return seq_ops.xpW2Rp4(k, s, act, table, slots, nslots, pairs, xout, max_slots, xa);
+    pub fn xpGatherX(k: *const Kernels, s: Stream, x: Ref, pairs: Ref, x_sorted: Ref, xa: XpArgs) !void {
+        return seq_ops.xpGatherX(k, s, x, pairs, x_sorted, xa);
     }
-    pub fn xpW1Mma(k: *const Kernels, s: Stream, x: Ref, table: Ref, tiles: Ref, nslots: Ref, pairs: Ref, act: Ref, max_tiles: u32, xa: XpArgs) !void {
-        return seq_ops.xpW1Mma(k, s, x, table, tiles, nslots, pairs, act, max_tiles, xa);
+    pub fn xpW1Rp4(k: *const Kernels, s: Stream, x: Ref, table: Ref, slots: Ref, nslots: Ref, pairs: Ref, act: Ref, max_slots: u32, xa: XpArgs, m4_only: bool) !void {
+        return seq_ops.xpW1Rp4(k, s, x, table, slots, nslots, pairs, act, max_slots, xa, m4_only);
     }
-    pub fn xpW2Mma(k: *const Kernels, s: Stream, act: Ref, table: Ref, tiles: Ref, nslots: Ref, xout: Ref, max_tiles: u32, xa: XpArgs) !void {
-        return seq_ops.xpW2Mma(k, s, act, table, tiles, nslots, xout, max_tiles, xa);
+    pub fn xpW2Rp4(k: *const Kernels, s: Stream, act: Ref, table: Ref, slots: Ref, nslots: Ref, pairs: Ref, xout: Ref, max_slots: u32, xa: XpArgs, m4_only: bool) !void {
+        return seq_ops.xpW2Rp4(k, s, act, table, slots, nslots, pairs, xout, max_slots, xa, m4_only);
+    }
+    pub fn xpW1MmaBucket(k: *const Kernels, s: Stream, bucket: u32, x: Ref, table: Ref, tiles: Ref, nslots: Ref, pairs: ?Ref, act: Ref, max_tiles: u32, xa: XpArgs) !void {
+        return seq_ops.xpW1MmaBucket(k, s, bucket, x, table, tiles, nslots, pairs, act, max_tiles, xa);
+    }
+    pub fn xpW2MmaBucket(k: *const Kernels, s: Stream, bucket: u32, act: Ref, table: Ref, tiles: Ref, nslots: Ref, xout: Ref, max_tiles: u32, xa: XpArgs) !void {
+        return seq_ops.xpW2MmaBucket(k, s, bucket, act, table, tiles, nslots, xout, max_tiles, xa);
     }
     pub fn xpCombineNorm(k: *const Kernels, s: Stream, xout: Ref, where: Ref, tw: Ref, nw: Ref, ynorm: Ref, xa: XpArgs) !void {
         return seq_ops.xpCombineNorm(k, s, xout, where, tw, nw, ynorm, xa);
     }
+    pub fn xpLutSelftest(k: *const Kernels, s: Stream, mismatches: Ref) !void {
+        return seq_ops.xpLutSelftest(k, s, mismatches);
+    }
+
     pub fn draftTop4Softmax(k: *const Kernels, s: Stream, logits: Ref, row_lut: ?Ref, out: Ref, rows: u32, vocab: u32, stride: u32) !void {
         var args = Args{};
         args.add(logits.ptr);
@@ -532,6 +558,7 @@ pub const Kernels = struct {
         args.add(stride);
         try launch(k.draft_top4_softmax, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 } }, s, &args);
     }
+
     pub fn dsaCompactPath(k: *const Kernels, s: Stream, kv_cache: Ref, ix_cache: Ref, slot: u32, slot_keys: u32, base_pos: u32, kept: u32, keep_path: u64, has_ix: bool) !void {
         var args = Args{};
         args.add(kv_cache.ptr);

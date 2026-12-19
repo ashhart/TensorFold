@@ -13,13 +13,43 @@ const DenseWeight = kernels.DenseWeight;
 
 pub const LoadOptions = struct {
     load_mtp: bool = true,
+    build_shortlist: bool = false,
 };
 
 pub const WideConn = struct {
     read_logit: Ref,
     write_logit: Ref,
     ret_logit: Ref,
+    rd: [3]f32 = .{ 0, 0, 0 },
+    ww: [3]f32 = .{ 0, 0, 0 },
+    rt: [3]f32 = .{ 0, 0, 0 },
 };
+
+pub fn bf16ToF32(bits: u16) f32 {
+    return @bitCast(@as(u32, bits) << 16);
+}
+
+pub fn roundBf16(x: f32) f32 {
+    const u: u32 = @bitCast(x);
+    const lsb = (u >> 16) & 1;
+    return @bitCast((u +% 0x7FFF +% lsb) & 0xFFFF0000);
+}
+
+pub fn readBf16x3(shards: *const shards_mod.Shards, loc: TensorLoc) ![3]f32 {
+    var raw: [6]u8 = undefined;
+    try shards.readRangeSingle(loc.shard, loc.offset, &raw);
+    return .{
+        bf16ToF32(std.mem.readInt(u16, raw[0..2], .little)),
+        bf16ToF32(std.mem.readInt(u16, raw[2..4], .little)),
+        bf16ToF32(std.mem.readInt(u16, raw[4..6], .little)),
+    };
+}
+
+pub fn precomputeReadSc(v: [3]f32) [3]f32 {
+    var out: [3]f32 = undefined;
+    for (0..3) |s| out[s] = roundBf16(1.0 / (1.0 + @exp(-v[s])));
+    return out;
+}
 
 pub const Gdp = struct {
     qkvg_fused: DenseWeight,
@@ -54,6 +84,7 @@ pub const DenseFfn = struct {
 
 pub const Moe = struct {
     shortcut_read_logit: ?Ref = null,
+    shortcut_rd: [3]f32 = .{ 0, 0, 0 },
     shortcut_norm: Ref,
     gate_down_fused: DenseWeight,
     gate: DenseWeight,
@@ -83,6 +114,7 @@ pub const Head = struct {
     tok_emb_hi: Ref,
     vocab_half: u32,
     read_logit: Ref,
+    read_sc: [3]f32 = .{ 0, 0, 0 },
     norm: Ref,
     lm_head_lo: DenseWeight,
     lm_head_hi: DenseWeight,

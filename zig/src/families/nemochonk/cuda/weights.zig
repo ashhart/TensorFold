@@ -1,4 +1,4 @@
-// Streaming exact-precision weight loader: native OCP MXFP4 experts + bit-exact LBF11 dense/head + ASCII_32K.
+// Streaming exact-precision weight loader: native OCP MXFP4 experts + bit-exact LBF11 dense/head + ASCII_32K draft.
 const std = @import("std");
 const cuda = @import("cuda");
 const config = @import("../config.zig");
@@ -233,15 +233,27 @@ fn fmt(buf: []u8, comptime f: []const u8, args: anytype) ![]const u8 {
     return std.fmt.bufPrint(buf, f, args);
 }
 
-fn loadWideConn(shards: *const Shards, bld: *Builder, sub: u32, kind: []const u8) !WideConn {
+fn loadWideConn(shards: *const Shards, bld: *Builder, sub: u32, kind: []const u8, max_forget: f32) !WideConn {
     var b: [128]u8 = undefined;
     const rl = try shards.get(try fmt(&b, "layers.{d}.{s}_connection.reader.read_logit", .{ sub, kind }), .bf16, &.{3});
     const wl = try shards.get(try fmt(&b, "layers.{d}.{s}_connection.writer.write_logit", .{ sub, kind }), .bf16, &.{3});
     const rt = try shards.get(try fmt(&b, "layers.{d}.{s}_connection.writer.discount.retention_logit", .{ sub, kind }), .bf16, &.{3});
+    const rlv = try wt.readBf16x3(shards, rl);
+    const wlv = try wt.readBf16x3(shards, wl);
+    const rtv = try wt.readBf16x3(shards, rt);
+    var ww: [3]f32 = undefined;
+    var rts: [3]f32 = undefined;
+    for (0..3) |s| {
+        ww[s] = wt.roundBf16(2.0 / (1.0 + @exp(-wlv[s])));
+        rts[s] = wt.roundBf16(1.0 - max_forget / (1.0 + @exp(rtv[s])));
+    }
     return .{
         .read_logit = try bld.rawTensor(rl),
         .write_logit = try bld.rawTensor(wl),
         .ret_logit = try bld.rawTensor(rt),
+        .rd = wt.precomputeReadSc(rlv),
+        .ww = ww,
+        .rt = rts,
     };
 }
 
@@ -289,7 +301,13 @@ fn queueMoe(gpa: std.mem.Allocator, d: *const Driver, c: *const Config, prefix: 
     const I = c.moe_inter;
     const E = c.experts;
 
-    const srl: ?Ref = if (has_wide) try bld.rawTensor(try shards.get(try fmt(&b, "{s}.shortcut_moe_reader.read_logit", .{prefix}), .bf16, &.{3})) else null;
+    var srl: ?Ref = null;
+    var srd: [3]f32 = .{ 0, 0, 0 };
+    if (has_wide) {
+        const srl_loc = try shards.get(try fmt(&b, "{s}.shortcut_moe_reader.read_logit", .{prefix}), .bf16, &.{3});
+        srd = wt.precomputeReadSc(try wt.readBf16x3(shards, srl_loc));
+        srl = try bld.rawTensor(srl_loc);
+    }
     const sn = try bld.rawTensor(try shards.get(try fmt(&b, "{s}.shortcut_moe_pre_norm.weight", .{prefix}), .bf16, &.{H}));
     const gate = try shards.get(try fmt(&b, "{s}.gate.weight", .{prefix}), .bf16, &.{ E, H });
     const rb = try bld.rawTensor(try shards.get(try fmt(&b, "{s}.router_biases", .{prefix}), .f32, &.{E}));
@@ -339,6 +357,7 @@ fn queueMoe(gpa: std.mem.Allocator, d: *const Driver, c: *const Config, prefix: 
 
     dst.* = .{
         .shortcut_read_logit = srl,
+        .shortcut_rd = srd,
         .shortcut_norm = sn,
         .gate_down_fused = undefined,
         .gate = undefined,
@@ -389,7 +408,7 @@ pub const Model = struct {
             blk.* = .{
                 .spec = spec,
                 .attn_norm = try bld.rawTensor(try shards.get(try fmt(&b, "layers.{d}.attention_norm.weight", .{ms}), .bf16, &.{H})),
-                .attn_conn = try loadWideConn(shards, &bld, ms, "attention"),
+                .attn_conn = try loadWideConn(shards, &bld, ms, "attention", c.max_forget),
                 .mixer = if (spec.mixer == .gdp) .{ .gdp = undefined } else .{ .dsa = undefined },
                 .ffn_norm = null,
                 .ffn_conn = null,
@@ -432,7 +451,7 @@ pub const Model = struct {
                 .dense => {
                     const fs = spec.ffn_sub;
                     blk.ffn_norm = try bld.rawTensor(try shards.get(try fmt(&b, "layers.{d}.ffn_norm.weight", .{fs}), .bf16, &.{H}));
-                    blk.ffn_conn = try loadWideConn(shards, &bld, fs, "ffn");
+                    blk.ffn_conn = try loadWideConn(shards, &bld, fs, "ffn", c.max_forget);
                     const w1 = try shards.get(try fmt(&b, "layers.{d}.ffn.ffn.w1.weight", .{fs}), .bf16, &.{ c.dense_inter, H });
                     const w2 = try shards.get(try fmt(&b, "layers.{d}.ffn.ffn.w2.weight", .{fs}), .bf16, &.{ H, c.dense_inter });
                     try bld.queueLbf11(&.{w1}, H, &blk.ffn.dense.w1);
@@ -441,7 +460,7 @@ pub const Model = struct {
                 .moe => {
                     const fs = spec.ffn_sub;
                     blk.ffn_norm = try bld.rawTensor(try shards.get(try fmt(&b, "layers.{d}.ffn_norm.weight", .{fs}), .bf16, &.{H}));
-                    blk.ffn_conn = try loadWideConn(shards, &bld, fs, "ffn");
+                    blk.ffn_conn = try loadWideConn(shards, &bld, fs, "ffn", c.max_forget);
                     try queueMoe(gpa, d, &c, try fmt(&b, "layers.{d}", .{fs}), true, shards, &bld, &blk.ffn.moe);
                 },
             }
@@ -450,6 +469,7 @@ pub const Model = struct {
 
         const emb = try shards.get("tok_embeddings.weight", .bf16, &.{ c.vocab, H });
         const frl = try shards.get("wide_residual_readout.read_logit", .bf16, &.{3});
+        const frl_sc = wt.precomputeReadSc(try wt.readBf16x3(shards, frl));
         const fnorm = try shards.get("norm.weight", .bf16, &.{H});
         const lmh = try shards.get("output.weight", .bf16, &.{ c.vocab, H });
         const v_half: u32 = c.vocab / 2;
@@ -473,6 +493,7 @@ pub const Model = struct {
             .tok_emb_hi = try bld.rawTensor(emb_hi_loc),
             .vocab_half = v_half,
             .read_logit = try bld.rawTensor(frl),
+            .read_sc = frl_sc,
             .norm = try bld.rawTensor(fnorm),
             .lm_head_lo = undefined,
             .lm_head_hi = undefined,
@@ -512,10 +533,13 @@ pub const Model = struct {
         if (m.mtp) |*mtp| {
             mtp.moe.gate = mtp.moe.gate_down_fused.sliceRows(0, c.experts);
             mtp.moe.down_proj = mtp.moe.gate_down_fused.sliceRows(c.experts, c.latent);
-            // Build bit-exact LBF11 ASCII_32K draft shortlist head + GPU LUT directly from output.weight halves.
-            var d_draft = try DeviceBuffer.alloc(d, @as(usize, 32768) * H * 2);
+        }
+        if (m.mtp != null or opts.build_shortlist) {
+            // Build bit-exact LBF11 64K UTF-8 draft shortlist head + GPU LUT directly from output.weight halves.
+            const dv: usize = lbf11_mod.draft_len;
+            var d_draft = try DeviceBuffer.alloc(d, dv * H * 2);
             defer d_draft.free();
-            var ps = try lbf11_mod.PackStage.init(gpa, d, k, stream, @as(usize, 32768) * (H >> 8));
+            var ps = try lbf11_mod.PackStage.init(gpa, d, k, stream, dv * (H >> 8));
             defer ps.deinit();
             const built = try ps.buildAscii32kDraftHead(io, &m.owned, shards.dir, c.vocab, m.head.lm_head_lo.lbf11, m.head.lm_head_hi.lbf11, d_draft);
             m.head.draft_lm_head = built.head;
@@ -529,7 +553,7 @@ pub const Model = struct {
         if (m.mtp) |mtp| vram += mtp.moe.experts_lo.len + mtp.moe.experts_hi.len;
         m.total_vram_bytes = vram;
 
-        std.log.info("nemochonk_cuda: loaded bit-exact LBF11 dense/head + ASCII_32K + native MXFP4 into {d:.2} GiB VRAM ({d} dense slabs)", .{
+        std.log.info("nemochonk_cuda: loaded bit-exact LBF11 dense/head + UTF8_64K + native MXFP4 into {d:.2} GiB VRAM ({d} dense slabs)", .{
             @as(f64, @floatFromInt(vram)) / @as(f64, 1024 * 1024 * 1024),
             m.owned.bufs.items.len,
         });

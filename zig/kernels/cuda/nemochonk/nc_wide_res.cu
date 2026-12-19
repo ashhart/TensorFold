@@ -23,7 +23,7 @@ struct RouteArgs {
   float routed_scale;
 };
 
-// Embed token IDs and replicate across 3 wide residual streams: streams[r, s, d] = tok_emb[ids[r], d]. Grid: ((D/4
+// Embed token IDs and replicate across 3 wide residual streams: streams[r, s, d] = tok_emb[ids[r], d]. Grid: ((D/4 +
 extern "C" __global__ void __launch_bounds__(256) nc_embed_wide(
     const uint32_t* __restrict__ ids,
     const __nv_bfloat16* __restrict__ table_lo,
@@ -418,7 +418,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_layer_norm(
 }
 
 
-// Fused dual RMSNorm on the same input (mtp_res -> x_mixer AND x_shortcut). Grid: (rows, 1, 1), Block: (256, 1.
+// Fused dual RMSNorm on the same input (mtp_res -> x_mixer AND x_shortcut). Grid: (rows, 1, 1), Block: (256, 1, 1).
 extern "C" __global__ void __launch_bounds__(256) nc_dual_rms_norm(
     const __nv_bfloat16* __restrict__ x,
     const __nv_bfloat16* __restrict__ w1,

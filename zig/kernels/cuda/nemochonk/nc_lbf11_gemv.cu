@@ -1,4 +1,4 @@
-// Bit-exact LBF11 (11.3-bit lossless BF16) roofline GEMV (r=1,2,3,4,5,8), fused Gate+Down, and fused LM-head.
+// Bit-exact LBF11 (11.3-bit lossless BF16) roofline GEMV (r=1,2,3,4,5,8), fused Gate+Down, and fused LM-head argmax.
 #include "nc_dense_common.cuh"
 
 // Decode 8 bit-exact BF16 weights for this lane inside a 256-weight LBF11 block directly into FP32 registers.
@@ -215,34 +215,26 @@ extern "C" __global__ void __launch_bounds__(128) nc_lbf11_gemv_f32_r1(
     const uint32_t* __restrict__ eo, const uint8_t* __restrict__ esc, float* __restrict__ Y,
     DenseArgs a, uint32_t e_base) { nc_lbf11_gemv_r1_impl<float>(X, sm, bp, eo, esc, Y, a, e_base); }
 
-#define NC_LBF11_2RW_DEF(FN, T, RB) \
-  extern "C" __global__ void __launch_bounds__(128) FN( \
+#define NC_LBF11_2RW_DEF(SYM, T, RB) \
+  extern "C" __global__ void __launch_bounds__(128) SYM( \
       const __nv_bfloat16* __restrict__ X, const uint8_t* __restrict__ sm, const uint32_t* __restrict__ bp, \
       const uint32_t* __restrict__ eo, const uint8_t* __restrict__ esc, T* __restrict__ Y, \
       DenseArgs a, uint32_t e_base) { nc_lbf11_gemv_2rw_impl<T, RB>(X, sm, bp, eo, esc, Y, a, e_base); }
-NC_LBF11_2RW_DEF(nc_lbf11_gemv_bf16_r2, __nv_bfloat16, 2)
-NC_LBF11_2RW_DEF(nc_lbf11_gemv_bf16_r3, __nv_bfloat16, 3)
-NC_LBF11_2RW_DEF(nc_lbf11_gemv_bf16_r4, __nv_bfloat16, 4)
-NC_LBF11_2RW_DEF(nc_lbf11_gemv_bf16_r5, __nv_bfloat16, 5)
-NC_LBF11_2RW_DEF(nc_lbf11_gemv_f32_r2, float, 2)
-NC_LBF11_2RW_DEF(nc_lbf11_gemv_f32_r3, float, 3)
-NC_LBF11_2RW_DEF(nc_lbf11_gemv_f32_r4, float, 4)
-NC_LBF11_2RW_DEF(nc_lbf11_gemv_f32_r5, float, 5)
+NC_LBF11_2RW_DEF(nc_lbf11_gemv_bf16_r2, __nv_bfloat16, 2) NC_LBF11_2RW_DEF(nc_lbf11_gemv_bf16_r3, __nv_bfloat16, 3)
+NC_LBF11_2RW_DEF(nc_lbf11_gemv_bf16_r4, __nv_bfloat16, 4) NC_LBF11_2RW_DEF(nc_lbf11_gemv_bf16_r5, __nv_bfloat16, 5)
+NC_LBF11_2RW_DEF(nc_lbf11_gemv_f32_r2, float, 2) NC_LBF11_2RW_DEF(nc_lbf11_gemv_f32_r3, float, 3)
+NC_LBF11_2RW_DEF(nc_lbf11_gemv_f32_r4, float, 4) NC_LBF11_2RW_DEF(nc_lbf11_gemv_f32_r5, float, 5)
 
-#define NC_LBF11_1RW_DEF(FN, T, RB) \
-  extern "C" __global__ void __launch_bounds__(128) FN( \
+#define NC_LBF11_1RW_DEF(SYM, T, RB) \
+  extern "C" __global__ void __launch_bounds__(128) SYM( \
       const __nv_bfloat16* __restrict__ X, const uint8_t* __restrict__ sm, const uint32_t* __restrict__ bp, \
       const uint32_t* __restrict__ eo, const uint8_t* __restrict__ esc, T* __restrict__ Y, \
       DenseArgs a, uint32_t e_base) { nc_lbf11_gemv_1rw_impl<T, RB>(X, sm, bp, eo, esc, Y, a, e_base); }
-NC_LBF11_1RW_DEF(nc_lbf11_gemv1_bf16_r1, __nv_bfloat16, 1)
-NC_LBF11_1RW_DEF(nc_lbf11_gemv1_bf16_r2, __nv_bfloat16, 2)
-NC_LBF11_1RW_DEF(nc_lbf11_gemv1_bf16_r3, __nv_bfloat16, 3)
-NC_LBF11_1RW_DEF(nc_lbf11_gemv1_bf16_r4, __nv_bfloat16, 4)
+NC_LBF11_1RW_DEF(nc_lbf11_gemv1_bf16_r1, __nv_bfloat16, 1) NC_LBF11_1RW_DEF(nc_lbf11_gemv1_bf16_r2, __nv_bfloat16, 2)
+NC_LBF11_1RW_DEF(nc_lbf11_gemv1_bf16_r3, __nv_bfloat16, 3) NC_LBF11_1RW_DEF(nc_lbf11_gemv1_bf16_r4, __nv_bfloat16, 4)
 NC_LBF11_1RW_DEF(nc_lbf11_gemv1_bf16_r5, __nv_bfloat16, 5)
-NC_LBF11_1RW_DEF(nc_lbf11_gemv1_f32_r1, float, 1)
-NC_LBF11_1RW_DEF(nc_lbf11_gemv1_f32_r2, float, 2)
-NC_LBF11_1RW_DEF(nc_lbf11_gemv1_f32_r3, float, 3)
-NC_LBF11_1RW_DEF(nc_lbf11_gemv1_f32_r4, float, 4)
+NC_LBF11_1RW_DEF(nc_lbf11_gemv1_f32_r1, float, 1) NC_LBF11_1RW_DEF(nc_lbf11_gemv1_f32_r2, float, 2)
+NC_LBF11_1RW_DEF(nc_lbf11_gemv1_f32_r3, float, 3) NC_LBF11_1RW_DEF(nc_lbf11_gemv1_f32_r4, float, 4)
 NC_LBF11_1RW_DEF(nc_lbf11_gemv1_f32_r5, float, 5)
 
 extern "C" __global__ void __launch_bounds__(128) nc_lbf11_gemv_bf16_r8(
@@ -319,18 +311,14 @@ __device__ __forceinline__ void nc_lbf11_gd_impl(
   }
 }
 
-#define NC_LBF11_GD_DEF(FN, RB) \
-  extern "C" __global__ void __launch_bounds__(128) FN( \
+#define NC_LBF11_GD_DEF(SYM, RB) \
+  extern "C" __global__ void __launch_bounds__(128) SYM( \
       const __nv_bfloat16* __restrict__ X, const uint8_t* __restrict__ sm, const uint32_t* __restrict__ bp, \
       const uint32_t* __restrict__ eo, const uint8_t* __restrict__ esc, \
       float* __restrict__ Y_gate, __nv_bfloat16* __restrict__ Y_down, \
       GateDownArgs a, uint32_t e_base) { nc_lbf11_gd_impl<RB>(X, sm, bp, eo, esc, Y_gate, Y_down, a, e_base); }
-NC_LBF11_GD_DEF(nc_lbf11_gate_down_r1, 1)
-NC_LBF11_GD_DEF(nc_lbf11_gate_down_r2, 2)
-NC_LBF11_GD_DEF(nc_lbf11_gate_down_r3, 3)
-NC_LBF11_GD_DEF(nc_lbf11_gate_down_r4, 4)
-NC_LBF11_GD_DEF(nc_lbf11_gate_down_r5, 5)
-NC_LBF11_GD_DEF(nc_lbf11_gate_down_r8, 8)
+NC_LBF11_GD_DEF(nc_lbf11_gate_down_r1, 1) NC_LBF11_GD_DEF(nc_lbf11_gate_down_r2, 2) NC_LBF11_GD_DEF(nc_lbf11_gate_down_r3, 3)
+NC_LBF11_GD_DEF(nc_lbf11_gate_down_r4, 4) NC_LBF11_GD_DEF(nc_lbf11_gate_down_r5, 5) NC_LBF11_GD_DEF(nc_lbf11_gate_down_r8, 8)
 
 // Exact fused LBF11 LM-head + argmax (r=1, K <= 4096) with optional ASCII_32K draft-to-vocab LUT.
 struct ArgmaxPartOut {

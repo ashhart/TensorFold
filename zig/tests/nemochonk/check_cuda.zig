@@ -24,6 +24,8 @@ fn benchPrompt(
     sc: *nc.round.Scratch,
     graphs: *nc.forward.GraphCache,
     stream: cuda.Stream,
+    df2: ?*nc.dflash2.Drafter,
+    tstore: ?*nc.backend_taps.TapStore,
 ) !void {
     const H: usize = model.c.hidden;
 
@@ -42,7 +44,7 @@ fn benchPrompt(
     {
         const prev = [_]u32{plain_out[0]};
         try sc.load(state, &.{.{ .slot = 0, .rows = 1, .commit = true }}, &prev, stream);
-        try graphs.runTargetDecode1(model, k, state, sc, stream, true);
+        try graphs.runTargetDecode1(model, k, state, sc, stream, true, null);
         try stream.synchronize();
         state.advance(0, 1, true, 1);
         try sc.tokens.download(0, std.mem.asBytes(&plain_out[1]));
@@ -52,7 +54,7 @@ fn benchPrompt(
     for (2..decode_tokens) |step_i| {
         const prev = [_]u32{plain_out[step_i - 1]};
         try sc.load(state, &.{.{ .slot = 0, .rows = 1, .commit = true }}, &prev, stream);
-        try graphs.runTargetDecode1(model, k, state, sc, stream, true);
+        try graphs.runTargetDecode1(model, k, state, sc, stream, true, null);
         const tok_dst = sc.h_tokens.slice(u32)[0..1];
         try sc.d.check(sc.d.api.cuMemcpyDtoHAsync_v2(tok_dst.ptr, sc.tokens.ptr, 4, stream.handle), "cuMemcpyDtoHAsync");
         try stream.synchronize();
@@ -165,12 +167,10 @@ fn benchPrompt(
             });
         }
 
-        // Multi-Branch Speculative Tree MTP (exact LBF11 ASCII_32K + beam-3 + CUDA-graphed tree verify).
+        // Adaptive Cost-Pruned Speculative Tree-MTP (exact 32K UTF-8 shortlist + CUDA-graphed absorb+tree verify).
         const tree_cfgs = [_]nc.tree_draft.TreeConfig{
-            .{ .max_nodes = 5, .beam = 3, .max_depth = 4, .stop_thresh = 0.16 },
-            .{ .max_nodes = 7, .beam = 3, .max_depth = 4, .stop_thresh = 0.16 },
-            .{ .max_nodes = 7, .beam = 3, .max_depth = 4, .stop_thresh = 0.10 },
-            .{ .max_nodes = 11, .beam = 3, .max_depth = 4, .stop_thresh = 0.08 },
+            .{ .max_nodes = 7, .beam0 = 4, .beam = 3, .max_depth = 3, .expand_max = 2, .stop_thresh = 0.22, .use_cost_prune = true },
+            .{ .max_nodes = 7, .beam0 = 4, .beam = 2, .max_depth = 4, .expand_max = 1, .stop_thresh = 0.22, .use_cost_prune = true },
         };
         const plen: u32 = @intCast(prompt_ids.len);
         const H_sz: usize = model.c.hidden;
@@ -190,7 +190,7 @@ fn benchPrompt(
             try sc.tokens.download(0, std.mem.asBytes(&t0));
             tree_out[0] = t0;
 
-            // Absorb prompt[0..plen-2] into permanent MTP KV, then grow initial tree rooted at (t0.
+            // Absorb prompt[0..plen-2] into permanent MTP KV, then grow initial tree rooted at (t0, h_final[plen-1]).
             const init_ids = try gpa.alloc(u32, plen);
             defer gpa.free(init_ids);
             for (0..plen - 1) |i| init_ids[i] = prompt_ids[i + 1];
@@ -217,7 +217,7 @@ fn benchPrompt(
                 }
                 const base_pos = state.streams[0].pos;
                 try sc.loadTree(state, 0, w_toks[0..w_rows], w_pars[0..w_rows], stream);
-                try graphs.runVerifySingle(model, k, state, sc, stream, w_rows);
+                try graphs.runVerifySingle(model, k, state, sc, stream, w_rows, true, null);
                 try saved_h.copyFrom(0, sc.h_final.ptr, w_rows * H_sz * 2, stream.handle);
 
                 const preds = sc.h_tokens.slice(u32)[0..w_rows];
@@ -276,11 +276,91 @@ fn benchPrompt(
             };
             const avg_land = @as(f64, @floatFromInt(decode_tokens - 1)) / @as(f64, @floatFromInt(rounds));
             const avg_m = @as(f64, @floatFromInt(total_nodes)) / @as(f64, @floatFromInt(rounds));
-            std.debug.print("[MEASURED] [{s}] Tree M={d} b={d} th={d:.2} ({d} tok, {d} rd, avg_M={d:.1}, avg={d:.2}, exact={d}/{d}): {d:.1} ms ({d:.2} tok/s, {d:.2} ms/rd)\n", .{
-                label,        tcfg.max_nodes,                                      tcfg.beam,                                      tcfg.stop_thresh, decode_tokens - 1, rounds, avg_m, avg_land, exact, decode_tokens,
+            std.debug.print("[MEASURED] [{s}] TreeCP M={d} exp={d} d={d} ({d} tok, {d} rd, avg_M={d:.1}, avg={d:.2}, exact={d}/{d}): {d:.1} ms ({d:.2} tok/s, {d:.2} ms/rd)\n", .{
+                label,        tcfg.max_nodes,                                      tcfg.expand_max,                                tcfg.max_depth, decode_tokens - 1, rounds, avg_m, avg_land, exact, decode_tokens,
                 tree_s * 1e3, @as(f64, @floatFromInt(decode_tokens - 1)) / tree_s, tree_s * 1e3 / @as(f64, @floatFromInt(rounds)),
             });
         }
+    };
+    if (df2) |drafter| if (tstore) |ts| {
+        graphs.deinit();
+        const plen: u32 = @intCast(prompt_ids.len);
+        const tc = ts.encodeCtx(k.df2.tap);
+        var lane = nc.dflash2_state.Lane{};
+        try lane.makeRings(sc.d, &drafter.loaded.config);
+        defer lane.deinit();
+
+        try state.reset(0, stream.handle);
+        try sc.load(state, &.{.{ .slot = 0, .rows = plen, .commit = true }}, prompt_ids, stream);
+        try nc.forward.encodeTarget(model, k, state, sc, stream, .{ .logits_rows = 1, .taps = tc });
+        try stream.synchronize();
+        state.advance(0, plen, true, plen);
+        var t0_tok: u32 = 0;
+        try sc.tokens.download(0, std.mem.asBytes(&t0_tok));
+
+        // Absorb prompt taps [0..plen) into DFlash2 K/V rings.
+        try drafter.absorbRows(&lane, nc.kernels.Ref.fromBuf(ts.scratch_buf), 0, plen);
+        lane.from = 0;
+        lane.end = plen;
+        try stream.synchronize();
+
+        const df_out = try gpa.alloc(u32, decode_tokens);
+        defer gpa.free(df_out);
+        df_out[0] = t0_tok;
+        const n_blk: u32 = drafter.loaded.config.block;
+        const slots_d: u32 = n_blk - 1;
+        var cur_pending: u32 = t0_tok;
+        var n_emit: u32 = 1;
+        var rounds: u32 = 0;
+        var total_acc: u32 = 0;
+
+        const t_df0 = nowNs(io);
+        while (n_emit < decode_tokens) {
+            try drafter.encodeBlock(&lane, cur_pending, lane.end, 1.0);
+            const h_seq = drafter.scratch.h_seq.slice(u32)[0..n_blk];
+            try sc.d.check(sc.d.api.cuMemcpyDtoHAsync_v2(h_seq.ptr, drafter.scratch.seq.ptr, n_blk * 4, stream.handle), "cuMemcpyDtoHAsync");
+            try stream.synchronize();
+
+            var w_toks: [16]u32 = undefined;
+            w_toks[0] = cur_pending;
+            for (0..slots_d) |i| w_toks[i + 1] = if (h_seq[i + 1] < model.c.vocab) h_seq[i + 1] else 0;
+            try sc.load(state, &.{.{ .slot = 0, .rows = n_blk, .commit = false }}, w_toks[0..n_blk], stream);
+            try graphs.runVerifySingle(model, k, state, sc, stream, n_blk, true, tc);
+            const preds = sc.h_tokens.slice(u32)[0..n_blk];
+            try sc.d.check(sc.d.api.cuMemcpyDtoHAsync_v2(preds.ptr, sc.tokens.ptr, n_blk * 4, stream.handle), "cuMemcpyDtoHAsync");
+            try stream.synchronize();
+
+            var n_acc: u32 = 0;
+            while (n_acc < slots_d and preds[n_acc] == w_toks[n_acc + 1]) : (n_acc += 1) {}
+            const k_land: u32 = n_acc + 1;
+            state.advance(0, n_blk, false, k_land);
+            try drafter.absorbRows(&lane, nc.kernels.Ref.fromBuf(ts.scratch_buf), lane.end, k_land);
+            lane.end += k_land;
+
+            for (0..n_acc) |j| if (n_emit < decode_tokens) {
+                df_out[n_emit] = w_toks[j + 1];
+                n_emit += 1;
+            };
+            const bonus = preds[n_acc];
+            if (n_emit < decode_tokens) {
+                df_out[n_emit] = bonus;
+                n_emit += 1;
+            }
+            cur_pending = bonus;
+            rounds += 1;
+            total_acc += n_acc;
+        }
+        try stream.synchronize();
+        const df_s = @as(f64, @floatFromInt(nowNs(io) - t_df0)) / 1e9;
+        var exact: u32 = 0;
+        for (plain_out, df_out) |a_tok, b_tok| if (a_tok == b_tok) {
+            exact += 1;
+        };
+        const avg_land = @as(f64, @floatFromInt(decode_tokens - 1)) / @as(f64, @floatFromInt(rounds));
+        std.debug.print("[MEASURED] [{s}] DFlash2 B={d} ({d} tok, {d} rd, avg={d:.2}, exact={d}/{d}): {d:.1} ms ({d:.2} tok/s, {d:.2} ms/rd)\n", .{
+            label,      n_blk,                                             decode_tokens - 1,                            rounds, avg_land, exact, decode_tokens,
+            df_s * 1e3, @as(f64, @floatFromInt(decode_tokens - 1)) / df_s, df_s * 1e3 / @as(f64, @floatFromInt(rounds)),
+        });
     };
     sc.draft_vocab = 32768;
     graphs.deinit();
@@ -312,6 +392,7 @@ pub fn main(init: std.process.Init) !void {
     const model_dir = args[1];
     const golden_path = args[2];
     const bench_toks: u32 = if (args.len > 3) try std.fmt.parseInt(u32, args[3], 10) else 128;
+    const dflash2_dir: ?[]const u8 = if (args.len > 4) args[4] else null;
 
     const t0 = nowNs(io);
     var sh = try nc.shards.Shards.open(gpa, io, model_dir);
@@ -325,9 +406,9 @@ pub fn main(init: std.process.Init) !void {
         k.cublas != null,
     });
 
-    var state = try nc.state.State.init(gpa, &driver, model.c, .{ .slots = 1, .log_rows = 16, .max_ctx = 4096 }, model.mtp != null);
+    var state = try nc.state.State.init(gpa, &driver, model.c, .{ .slots = 1, .log_rows = 16, .max_ctx = 16384 }, model.mtp != null);
     defer state.deinit();
-    var sc = try nc.round.Scratch.init(&driver, &model.c, 1024, 4096);
+    var sc = try nc.round.Scratch.init(&driver, &model.c, 2048, 16384);
     defer sc.deinit();
     var graphs = nc.forward.GraphCache{ .enabled = true };
     defer graphs.deinit();
@@ -483,12 +564,35 @@ pub fn main(init: std.process.Init) !void {
     }
 
     try prof.checkPrefillMmaParity(gpa, &model, &k, &state, &sc, stream);
+    try prof.runPrefillAndVerifySuite(gpa, io, &model, &k, &state, &sc, &graphs, stream);
     try prof.runComponentProfile(gpa, io, &model, &k, &state, &sc, stream);
 
     if (bench_toks > 2) {
-        std.debug.print("\n=== Exact BF16 Throughput Benchmark ({d} tokens, CUDA Graphs ON) ===\n", .{bench_toks});
-        try benchPrompt(gpa, io, "prose", prompt, bench_toks, &model, &k, &state, &sc, &graphs, stream);
-        const code_prompt = [_]u32{ 1, 3, 19089, 1263, 19553, 2663, 1376, 9953, 131187, 10329, 1046, 4 };
-        try benchPrompt(gpa, io, "chat-code", &code_prompt, bench_toks, &model, &k, &state, &sc, &graphs, stream);
+        var df2: ?*nc.dflash2.Drafter = null;
+        defer if (df2) |p| p.deinit();
+        var tstore: ?nc.backend_taps.TapStore = null;
+        defer if (tstore) |*ts| ts.deinit();
+        if (dflash2_dir) |ddir| {
+            const dfp = try nc.dflash2.Drafter.init(gpa, io, &driver, ctx, stream, &k, &model, ddir, .{
+                .use_shortlist = true,
+                .shortlist_vocab = 65536,
+                .tree_mode = false,
+            });
+            df2 = dfp;
+            tstore = try nc.backend_taps.TapStore.init(&driver, model.c.num_blocks, model.c.hidden, 2048, 1, dfp.loaded.config.tapSlice());
+            std.debug.print("[MEASURED] DFlash2 Ready: block={d}, block_ms={d:.2} ms, vram={d:.2} GiB (shortlist={})\n", .{
+                dfp.loaded.config.block, dfp.block_ms, @as(f64, @floatFromInt(dfp.fixedBytes())) / (1024.0 * 1024.0 * 1024.0), dfp.use_shortlist,
+            });
+        }
+        std.debug.print("\n=== Exact BF16 Throughput Benchmark ({d} tokens, 4 Unseen Domains, CUDA Graphs ON) ===\n", .{bench_toks});
+        const p_prose = [_]u32{ 1, 3, 19089, 1263, 21867, 1044, 179567, 33329, 85249, 4087, 57282, 1292, 216596, 4781, 1586, 42378, 61721, 16717, 16820, 2959, 10692, 9047, 1413, 1327, 15039, 69071, 1044, 7754, 1327, 8992, 1398, 209936, 1044, 12878, 1045, 1854, 14446, 1044, 1413, 14505, 114151, 203992, 1046, 4, 34, 35 };
+        const p_thinking = [_]u32{ 1, 3, 167498, 11564, 3223, 1907, 79084, 5750, 63427, 50798, 13493, 1376, 1032, 1051, 41057, 1032, 1052, 1044, 1413, 26787, 11564, 1327, 5303, 9031, 12210, 35750, 9371, 1476, 63427, 50798, 13493, 1376, 1032, 1049, 41057, 1032, 1052, 1046, 4, 34 };
+        const p_code = [_]u32{ 1, 3, 25401, 1263, 22993, 36865, 8383, 11786, 37523, 8383, 22604, 29444, 11911, 15518, 1320, 1366, 1633, 1806, 1724, 15294, 61855, 165252, 14469, 67229, 1044, 19756, 20328, 12281, 1376, 12498, 2954, 32468, 1044, 1413, 21983, 15080, 200886, 9680, 1046, 4, 34, 35 };
+        const p_tools = [_]u32{ 1, 5, 1091, 3745, 4999, 1951, 3980, 1980, 3980, 11357, 2061, 1951, 5714, 76843, 1980, 8490, 1951, 10175, 6540, 47376, 1980, 27766, 11357, 4999, 1951, 6692, 1980, 58455, 11357, 25387, 11357, 4999, 1951, 3711, 16975, 60442, 11357, 4999, 1951, 3711, 16975, 2995, 11357, 4999, 1951, 3711, 16975, 85405, 11357, 4999, 1951, 3711, 23665, 86409, 21036, 25910, 25387, 1980, 60442, 1980, 2995, 6230, 214983, 4999, 1951, 3980, 1980, 3980, 11357, 2061, 1951, 1751, 1095, 45333, 1980, 8490, 1951, 4180, 29317, 63833, 1980, 27766, 11357, 4999, 1951, 6692, 1980, 58455, 11357, 27348, 11357, 4999, 1951, 3711, 16975, 48897, 11357, 4999, 1951, 37375, 23665, 86409, 21036, 25910, 27348, 6230, 3500, 11686, 6, 3, 1073, 2062, 79002, 1848, 86101, 1376, 57907, 6259, 27638, 1044, 13824, 1032, 2147, 1044, 1320, 7944, 1921, 1046, 11969, 5117, 1476, 47376, 1413, 3216, 4351, 1327, 1032, 1053, 37267, 29317, 63833, 1476, 57907, 1046, 4, 34, 35 };
+        const ts_ptr: ?*nc.backend_taps.TapStore = if (tstore != null) &tstore.? else null;
+        try benchPrompt(gpa, io, "unseen-prose", &p_prose, bench_toks, &model, &k, &state, &sc, &graphs, stream, df2, ts_ptr);
+        try benchPrompt(gpa, io, "thinking", &p_thinking, bench_toks, &model, &k, &state, &sc, &graphs, stream, df2, ts_ptr);
+        try benchPrompt(gpa, io, "code", &p_code, bench_toks, &model, &k, &state, &sc, &graphs, stream, df2, ts_ptr);
+        try benchPrompt(gpa, io, "tools", &p_tools, bench_toks, &model, &k, &state, &sc, &graphs, stream, df2, ts_ptr);
     }
 }
