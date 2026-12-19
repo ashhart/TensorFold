@@ -1,10 +1,5 @@
 // Unlimited-OCR-2's image encoder steps (SAM ViT-B, its neck, CLIP-L), rounded to bf16 where torch rounds.
 
-#include <metal_stdlib>
-using namespace metal;
-
-inline float uv_bf(float x) { return float(bfloat(x)); }
-
 // y = bf16(a + b) over `n` values (torch's bf16 add: both widened, one rounding).
 [[max_total_threads_per_threadgroup(256)]] [[kernel]] void uv_add(
     const device bfloat* a [[buffer(0)]], const device bfloat* b [[buffer(1)]], device bfloat* y [[buffer(2)]],
@@ -32,19 +27,10 @@ struct UvNorm {
     device bfloat* y [[buffer(3)]], constant UvNorm& p [[buffer(4)]], uint row [[threadgroup_position_in_grid]],
     uint t [[thread_position_in_threadgroup]], uint n [[threads_per_threadgroup]],
     uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
-  threadgroup float part[33];
   const device bfloat* xr = x + ulong(row) * p.width;
   device bfloat* yr = y + ulong(row) * p.width;
-  float s = 0.0f;
-  for (uint i = t; i < p.width; i += n) s += float(xr[i]);
-  const float mean = tf_vis_sum(s, part, n, lane, sg) / float(p.width);
-  float v = 0.0f;
-  for (uint i = t; i < p.width; i += n) {
-    const float d = float(xr[i]) - mean;
-    v += d * d;
-  }
-  const float inv = metal::precise::rsqrt(tf_vis_sum(v, part, n, lane, sg) / float(p.width) + p.eps);
-  for (uint i = t; i < p.width; i += n) yr[i] = bfloat((float(xr[i]) - mean) * inv * float(w[i]) + float(b[i]));
+  TF_VIS_LAYER_NORM_STATS(TF_VIS_ROW)
+  TF_VIS_LAYER_NORM_OUT(TF_VIS_ROW)
 }
 
 // erf to under one ulp (Juffa's faithfully rounded erff, as spark25/glue.metal's sp_erf).
@@ -84,10 +70,7 @@ inline float uv_erf(float x) {
 [[max_total_threads_per_threadgroup(256)]] [[kernel]] void uv_quick_gelu(
     device bfloat* x [[buffer(0)]], constant uint& n [[buffer(1)]], uint i [[thread_position_in_grid]]) {
   if (i >= n) return;
-  const float v = float(x[i]);
-  const float z = uv_bf(1.702f * v);
-  const float s = uv_bf(1.0f / (1.0f + metal::precise::exp(-z)));
-  x[i] = bfloat(v * s);
+  x[i] = tf_vis_quick_gelu(float(x[i]));
 }
 
 struct UvCat {

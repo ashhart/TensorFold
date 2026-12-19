@@ -109,19 +109,10 @@ struct Ik2vHeads {
 [[max_total_threads_per_threadgroup(256)]] [[kernel]] void ik2v_heads(
     const device float* O [[buffer(0)]], device bfloat* out [[buffer(1)]], constant Ik2vHeads& p [[buffer(2)]],
     uint2 at [[thread_position_in_grid]]) {
-  const uint h = at.x / p.dim, d = at.x % p.dim;
-  out[ulong(p.r0 + at.y) * (p.heads * p.dim) + at.x] = bfloat(O[(ulong(h) * p.rows + at.y) * p.dim + d]);
+  tf_vis_pack_heads(O, out, p, at);
 }
 
-// The exact GELU (nn.GELU's erf form); erf by Abramowitz and Stegun 7.1.26, |error| < 1.5e-7, far under bf16's step.
-inline float ik2v_erf(float x) {
-  const float a = fabs(x), t = 1.0f / (1.0f + 0.3275911f * a);
-  const float poly = t * (0.254829592f + t * (-0.284496736f + t * (1.421413741f + t * (-1.453152027f + t * 1.061405429f))));
-  const float e = 1.0f - poly * metal::precise::exp(-a * a);
-  return x < 0.0f ? -e : e;
-}
-
-inline float ik2v_gelu(float v) { return 0.5f * v * (1.0f + ik2v_erf(v * 0.70710678118654752f)); }
+inline float ik2v_gelu(float v) { return tf_vis_gelu_erf(v); }
 
 // y = bf16(gelu(bf16(acc + b))) over acc [rows, width] fp32 sums: the MLP's first linear and its activation.
 [[max_total_threads_per_threadgroup(256)]] [[kernel]] void ik2v_bias_gelu(
