@@ -177,6 +177,53 @@ pub fn narrowAccBytes(n: u32, nks: u32) usize {
     return @as(usize, @max(nks, 1)) * decode_rows * rows128(n) * 4;
 }
 
+/// Maximum split-K slices for warp-partitioned-N decode (fitq_dec_wn.cuh).
+pub const wn_max_splits: u32 = 32;
+
+/// Whether `code` is served by the warp-partitioned-N 1..8 row decode kernel (fitq_dec_wn.cuh).
+pub fn wnCode(code: Code) bool {
+    return code == .t4 or code == .t5 or code == .t6;
+}
+
+/// Split-K count for narrow_wn (128t, MB=4 -> up to 4*sms CTAs) on `blocks` 128-row blocks.
+pub fn wnSplits(kt: u32, blocks: u32, sms: u32) u32 {
+    if (blocks == 0 or sms == 0 or kt < 8) return 1;
+    const slots = 4 * sms;
+    if (blocks >= slots) return 1;
+    return @max(1, @min(wn_max_splits, @min(slots / blocks, kt / 4)));
+}
+
+/// Split-K scratch bytes needed by narrow_wn for a matrix of `n` rows and `k` cols on `sms` SMs (0 when unsplit).
+pub fn wnAccBytes(code: Code, n: u32, k: u32, sms: u32) usize {
+    if (!wnCode(code)) return 0;
+    const nb = rows128(n) / 128;
+    const f = wnSplits((k + 63) / 64, nb, sms);
+    return if (f > 1) narrowAccBytes(n, f) else 0;
+}
+
+/// Split-K scratch bytes for one dense segment, covering both standard decode and narrow_wn splits.
+pub fn segAccBytes(code: Code, n: u32, k: u32, sms: u32) usize {
+    return @max(accBytes(n), wnAccBytes(code, n, k, sms));
+}
+
+/// Plan narrow_wn segments with exact K split count `f` (clamped to 1..kt per segment).
+pub fn planWn(segs: []Seg, f: u32) Plan {
+    var p: Plan = .{ .units = 0, .blocks = 0 };
+    for (segs) |*s| {
+        const kt: u32 = @intCast(s.kt);
+        const nks: u32 = @max(1, @min(f, kt));
+        s.nks = @intCast(nks);
+        s.kts = @intCast((kt + nks - 1) / nks);
+        const b: u32 = @intCast(@divExact(s.n128, 128));
+        s.unit0 = @intCast(p.units);
+        s.units = @intCast(b * nks);
+        s.b0 = @intCast(p.blocks);
+        p.units += b * nks;
+        p.blocks += b;
+    }
+    return p;
+}
+
 /// Epilogue scale g = unit / (127 sqrt(rot_in) sqrt(rot_out)), formed in fp64 and rounded once to fp32.
 pub fn scale(unit: f64, rot_in: u32, rot_out: u32) f32 {
     const d = 127.0 * @sqrt(@as(f64, @floatFromInt(rot_in))) * @sqrt(@as(f64, @floatFromInt(rot_out)));
