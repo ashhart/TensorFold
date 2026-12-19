@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mlx_tf: add fail-closed Muse-Glimmer-1.5 config parser, safetensors manifest validator, and 4-layer exact host reference (#10629)
+
 - cuda(myelin): own recorded NVRTC options in OptionRecorder instead of storing dangling stack slices (#10595)
 
 - server: fix speech-edit OOB crash, DoS amplifications, and grammar nesting bypasses (#10596)
