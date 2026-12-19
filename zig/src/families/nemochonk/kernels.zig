@@ -55,6 +55,8 @@ pub const Kernels = struct {
     argmax_f32_part: mtl.Pipeline,
     argmax_f32_join: mtl.Pipeline,
     argmax_f32_join_n: mtl.Pipeline,
+    grammar_mask_f32: mtl.Pipeline,
+    sample_full_f32: mtl.Pipeline,
 
     // Exact BF16 uint4 roofline GEMV (r1..r5), gate+down, lmhead+argmax, shortlist top-4, NAX tree & prefill.
     bf16_gemv_bf16: [5]mtl.Pipeline,

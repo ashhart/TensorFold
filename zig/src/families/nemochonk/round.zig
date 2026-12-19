@@ -157,9 +157,10 @@ pub const Scratch = struct {
     mtp_h_b: mtl.Buffer, // [H] bf16
     mtp_mrows: mtl.Buffer, // [R + 8] DsaRow
 
-    // Logits & greedy argmax
+    // Logits, grammar masks & greedy argmax
     logits_rows_max: u32,
     logits: mtl.Buffer, // [logits_rows_max, 262144] f32
+    grammar_bits: mtl.Buffer, // [logits_rows_max, ceil(vocab/32)] u32
     argmax_part: mtl.Buffer, // [logits_rows, 128] uint2
     tokens: mtl.Buffer, // [R] u32
 
@@ -221,6 +222,7 @@ pub const Scratch = struct {
             .{ "mtp_h_out", R * H * 2 },
             .{ "mtp_mrows", (R + 8) * @sizeOf(kernels.DsaRow) },
             .{ "logits", @as(usize, logits_rows) * c.vocab * 4 },
+            .{ "grammar_bits", @as(usize, logits_rows) * ((@as(usize, c.vocab) + 31) / 32) * 4 },
             .{ "argmax_part", @max(@as(usize, logits_rows), 16) * 8192 * 8 },
             .{ "short_out_ids", 256 },
             .{ "short_out_probs", 256 },

@@ -10,6 +10,7 @@ const Scratch = @import("round.zig").Scratch;
 const forward = @import("forward.zig");
 const layer = @import("layer.zig");
 const prefill_mod = @import("backend_prefill.zig");
+const draw32 = @import("draw32.zig");
 const Metal = @import("backend.zig").Metal;
 const window = @import("backend.zig").window;
 
@@ -467,18 +468,16 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
     for (toks[0..rows]) |id| if (id >= m.graph.c.vocab) return error.NemochonkTokenOutOfRange;
 
     try m.scratch.loadTree(&m.state, slot, toks[0..rows], parents);
-    const is_greedy = (w.stream.sampling == null or w.stream.sampling.?.temperature <= 0);
-    const gpu_gumbel = !is_greedy and w.masks.len == 0 and o.rows.len == 0 and m.graph.model.head.lm_head.lbf11 != null and blk_g: {
-        const sp = w.stream.sampling.?;
-        break :blk_g (sp.top_p >= 1.0 and sp.top_k == 0 and sp.min_p <= 0.0);
-    };
+    const vocab: u32 = m.graph.c.vocab;
+    const is_greedy = draw32.isGreedy(w.stream.sampling);
+    const gpu_gumbel = !is_greedy and w.masks.len == 0 and o.rows.len == 0 and m.graph.model.head.lm_head.lbf11 != null and draw32.canFusedGumbel(w.stream.sampling.?);
     const argmax_only = (is_greedy or gpu_gumbel) and w.masks.len == 0 and o.rows.len == 0;
-    var sa = kernels.Lbf11SampleArgs{};
-    if (gpu_gumbel) {
-        const sp = w.stream.sampling.?;
-        sa.inv_t = @floatCast(1.0 / @max(sp.temperature, 1e-6));
-        for (0..rows) |r| sa.key_base[r] = lanes.sampling.keyBase(sp.seed, w.positions[r]);
-    }
+    const sa = if (gpu_gumbel) draw32.fusedGumbelArgs(w.stream.sampling.?, w.positions[0..rows]) else kernels.Lbf11SampleArgs{};
+    const gpu_draw = !argmax_only and draw32.canGpuDrawWindows(&.{w}, &.{o});
+    const plan: ?draw32.Plan = if (gpu_draw)
+        draw32.Plan.initWindows(&.{w}, vocab, m.scratch.grammar_bits.slice(u32, rows * draw32.maskWords(vocab)))
+    else
+        null;
     {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
@@ -492,8 +491,21 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
             .logits_rows = @intCast(rows),
             .logits_only_argmax = argmax_only,
             .sample_args = sa,
+            .skip_argmax = gpu_draw,
             .taps = m.tapCtx(),
         });
+        if (plan) |*p| {
+            draw32.encodeMaskAndDraw(
+                m.k,
+                enc,
+                m.scratch.ref("logits"),
+                m.scratch.ref("grammar_bits"),
+                m.scratch.ref("argmax_part"),
+                m.scratch.ref("tokens"),
+                p,
+                vocab,
+            );
+        }
         enc.end();
         cb.commit();
         cb.wait();
@@ -505,16 +517,15 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
     if (m.taps) |*ts| ts.recordVerify(slot, 0, m.state.streams[slot].pos, @intCast(rows));
 
     const H: usize = m.graph.c.hidden;
-    const vocab: usize = m.graph.c.vocab;
     const all_toks = m.scratch.tokens.slice(u32, rows);
     const all_hf = m.scratch.h_final.slice(u8, rows * H * 2);
     if (w.held > 0) @memcpy(o.drafts[0..w.held], rec.held[0..w.held]);
     if (w.tokens.len > 0) @memcpy(o.drafts[w.held..][0..w.tokens.len], w.tokens);
-    if (argmax_only) {
+    if (argmax_only or gpu_draw) {
         @memcpy(o.sampled, all_toks);
     } else {
         const all_logits = m.scratch.logits.slice(f32, rows * vocab);
-        const words = (vocab + 31) / 32;
+        const words = draw32.maskWords(vocab);
         for (o.sampled, 0..) |*sampled, r| {
             const mask = if (w.masks.len >= (r + 1) * words) w.masks[r * words ..][0..words] else &.{};
             sampled.* = try prefill_mod.draw(m, w.stream, all_logits[r * vocab ..][0..vocab], all_toks[r], w.positions[r], mask);
