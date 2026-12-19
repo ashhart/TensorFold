@@ -36,6 +36,8 @@ pub const Input = struct {
     trace: ?*@import("request_trace.zig").Trace = null, // the request's journal records; null when the journal is off
     /// The server's request (a compaction summary, a lesson's wording) never takes --instruct-sampling's set.
     own: bool = false,
+    /// P1b v2: the server's injection queue for this request (raidflash cross-branch mid-flight); null: none.
+    inject: ?*anyopaque = null,
     messages: Value = .{ .array = &.{} },
     /// Original request history for the loop guard, before template-only turns; null uses messages.
     logical_messages: ?Value = null,
@@ -410,6 +412,7 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
         .rewind_len = @intCast(rendered.rewind_len),
         .user_end = @intCast(rendered.user_end),
         .shared_prefixes = shared.items,
+        .inject = input.inject,
         .message_starts = rendered.message_starts,
         .reasoning_open_at = rendered.reasoning_open_at,
         .reasoning_open_token = if (reasoning) srv.think_open_id else null,

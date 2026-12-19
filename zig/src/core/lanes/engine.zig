@@ -555,6 +555,13 @@ pub const Engine = struct {
 
     /// The thinking budget's or a forced fix's token at the next position instead of the draw.
     pub fn forcedNext(e: *Engine, s: *Stream) !?u32 {
+        // P1b v2: drain the server's injection queue into force (cross-branch).
+        // InjectQueue self-reports via drainInto as first field (anyopaque, no core->server dep).
+        if (s.inject) |q| {
+            const Drain = *const fn (*anyopaque, Allocator, *std.ArrayList(u32)) bool;
+            const dr: Drain = @as(*align(1) const Drain, @ptrCast(@alignCast(q))).*;
+            _ = dr(q, e.gpa, &s.force);
+        }
         if (s.popForce()) |t| return t;
         if (s.cutsNext()) return try s.startClose(e.gpa);
         return null;

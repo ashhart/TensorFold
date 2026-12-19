@@ -5,4 +5,6 @@
 test {
     _ = @import("raidflash_engine_test.zig");
     _ = @import("raidflash_http_test.zig");
+    _ = @import("inject_queue.zig");
+    _ = @import("raidflash.zig");
 }
