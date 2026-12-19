@@ -59,6 +59,19 @@ test "incremental reply text: a long reply decodes the previous chunk and the ne
     try std.testing.expect(t.longest <= 4);
 }
 
+test "reply text: hold the longest proper tag prefix, even across a partial UTF-8 character" {
+    const partial = reply_text.partialTag;
+    try std.testing.expectEqual(0, partial("prose", ""));
+    try std.testing.expectEqual(0, partial("<", "<"));
+    try std.testing.expectEqual(4, partial("ababab", "ababab"));
+    try std.testing.expectEqual(5, partial("a<b <tool", "<tool_call>"));
+    for (reply_text.calls) |call| {
+        const tag = call[0];
+        for (0..tag.len) |n| try std.testing.expectEqual(n, partial(tag[0..n], tag));
+        try std.testing.expectEqual(0, partial(tag, tag));
+    }
+}
+
 test "reply text: an optional think block, a reply that opens one splits, a bare reply is all answer" {
     const m: reply_text.Markers = .{ .open = "", .close = "</think>", .optional = true };
     for ([_]struct { []const u8, bool, []const u8, []const u8 }{

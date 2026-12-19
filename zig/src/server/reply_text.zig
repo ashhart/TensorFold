@@ -78,9 +78,13 @@ pub fn isChannel(m: Markers) bool {
 
 /// How many bytes at the end of ``text`` could begin ``tag``.
 pub fn partialTag(text: []const u8, tag: []const u8) usize {
-    if (tag.len == 0) return 0;
-    var k = @min(tag.len - 1, text.len);
-    while (k > 0) : (k -= 1) if (std.mem.endsWith(u8, text, tag[0..k])) return k;
+    if (tag.len <= 1) return 0;
+    // The earliest matching start in the last tag.len - 1 bytes gives the longest proper prefix.
+    var from = text.len -| (tag.len - 1);
+    while (std.mem.findScalarPos(u8, text, from, tag[0])) |at| {
+        if (std.mem.startsWith(u8, tag, text[at..])) return text.len - at;
+        from = at + 1;
+    }
     return 0;
 }
 
