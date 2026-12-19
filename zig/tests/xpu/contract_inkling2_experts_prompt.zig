@@ -25,7 +25,7 @@ pub const Geo = enum {
 
 /// What the rows are checked against: the host model of the card's arithmetic, or the decode path row by row.
 pub const Mode = enum { reference, decode };
-/// A planted build of one GEMM (zig/tools/xpu/ink2_exp_prompt.hpp's ctl): its kernel slot in the images and its fault.
+/// Planted build of one GEMM (ink2_exp_prompt.hpp ctl): kernel slot in images and its fault.
 pub const Plant = enum { none, gu_p_c1, gu_p_c2, gu_p_c3, gu_s_c1, gu_s_c2, dn_p_c2, gu_m_c1, dn_m_c1 };
 pub const Options = struct { fmt: Fmt, geo: Geo, mode: Mode, plant: Plant = .none };
 

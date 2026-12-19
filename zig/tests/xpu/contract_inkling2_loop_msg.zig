@@ -54,7 +54,7 @@ pub const msg = struct {
         return &shapes;
     }
 
-    // host and device slots: 0 blocks, 1 last, 2 qa, 3 qb; outputs: 0 messages f32 [layers * 4][rows][C], 1 their 1/rms
+    // slots: 0 blocks, 1 last, 2 qa, 3 qb; outs: 0 messages f32 [layers*4][rows][C], 1 their 1/rms
     pub fn prepare(s: *Case) !bool {
         const d = dims(s);
         const R = s.shape.rows;

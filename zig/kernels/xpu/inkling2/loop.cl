@@ -1,4 +1,4 @@
-// Inkling 2's loop on Xe2: the rank-64 gates and the cross-pass message; built with correctly rounded divide and sqrt.
+// Inkling 2 loop on Xe2: rank-64 gates and cross-pass message; built with correctly rounded div and sqrt.
 #pragma OPENCL FP_CONTRACT OFF
 #pragma OPENCL EXTENSION cl_intel_subgroups : enable
 #pragma OPENCL EXTENSION cl_intel_subgroups_short : enable
@@ -43,7 +43,7 @@
 #ifndef TANH
 #define TANH(x) tanh(x)
 #endif
-#ifndef PACK16 // the DPAS B operand of 16 inputs: bf16(v * r) by the hardware's round to nearest even, even input low
+#ifndef PACK16 // DPAS B operand of 16 inputs: bf16(v * r) by hardware RNE, even input low
 #define PACK16(v, r) as_int8(intel_convert_bfloat1616_as_ushort16((v) * (r)))
 #endif
 #ifndef RM_AT // where a gate's 1/rms of the message rows is: rm holds `rows` values a gate
@@ -69,7 +69,7 @@ static inline float blk_sum(float v, local float *sh) {
   return s;
 }
 
-// Gate down: gout[z][row][j] = bf16(sum_k bf16(norm h ++ norm m)[k] D[g0 + z][j][k]), D bf16 [4][64][2C], C % 32 = 0.
+// Gate down: gout[z][row][j] = bf16(sum_k bf16(norm h++norm m)[k] D[g0+z][j][k]), D bf16 [4][64][2C], C%32=0.
 KERNEL(GD_SG * 16) void ink2_gate_down(global const float *h, long hs, global const float *rh, long rs, global const float *m,
                                        long ms, global const float *rm, global const ushort *D, global ushort *gout, int g0,
                                        int rows, int C) {
@@ -83,7 +83,7 @@ KERNEL(GD_SG * 16) void ink2_gate_down(global const float *h, long hs, global co
   global const float *hp = h + z * hs + (long)row * C, *mp = m + (long)(g0 + z) * ms + (long)row * C - C;
   const float rr[2] = {rh[z * rs + row], rm[RM_AT(g0 + z, ms, C, rows, row)]};
   float8 a = (float8)(0.0f);
-  for (int k0 = sg * 32; k0 < K; k0 += GU * GD_SG * 32) { // GU steps a round: weight reads, then inputs, all in flight
+  for (int k0 = sg * 32; k0 < K; k0 += GU * GD_SG * 32) { // GU steps/round: weight reads then inputs in flight
     ushort8 wa[GU][2];
     float16 v[GU][2];
     for (int u = 0; u < GU; u++) {
@@ -198,14 +198,14 @@ KERNEL(64) void ink2_gate_out_p(global const ushort *gin, global const ushort *F
   }
 }
 
-// Cross-pass messages of layers l0..l0+nl-1 per (layer, query, row): attention over the previous pass's states, rinv.
+// Cross-pass messages of layers l0..l0+nl-1 per (layer, query, row): attention over previous pass states.
 KERNEL(WG) void ink2_message(global const ushort *blocks, long bstride, global const ushort *last, global const float *qa,
                              global const float *qb, global float *out, global float *rinv, int l0, int nblk, int rows, int C) {
   local float sh[16];
   float wts[MAXN], rr[MAXN];
   const int l = l0 + get_group_id(0) / 4, q = get_group_id(0) % 4, lid = get_local_id(0);
   const long row = get_group_id(1);
-  // the checkpoint's rows: qa holds query and mlp, qb key and value, a pair a layer; q = 0 query, 1 key, 2 value, 3 mlp
+  // checkpoint rows: qa holds query/mlp, qb key/value, a pair per layer; q=0 query, 1 key, 2 value, 3 mlp
   global const float *qp = q == 0   ? qa + (long)2 * l * C
                            : q == 1 ? qb + (long)2 * l * C
                            : q == 2 ? qb + (long)(2 * l + 1) * C

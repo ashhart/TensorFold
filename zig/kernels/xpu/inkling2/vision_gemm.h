@@ -1,4 +1,4 @@
-// XPU-VIT-GEMM-DPAS16: y = x w^T over K in blocks of 16, one DPAS per block, each taking the last as its accumulator.
+// XPU-VIT-GEMM-DPAS16: y = x w^T over K in 16-blocks, one DPAS per block chaining its accumulator.
 KERNEL(16) void vit_gemm(global const ushort *x, global const ushort *w, global void *out, uint R, uint N, uint K, uint ldx, uint ldo,
                          uint mode) {
   const uint n0 = get_group_id(0) * 16, r0 = get_group_id(1) * 8, l = get_sub_group_local_id();

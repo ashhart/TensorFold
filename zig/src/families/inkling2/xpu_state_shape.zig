@@ -7,7 +7,7 @@ const glue = @import("xpu_glue.zig");
 
 /// Slots a pool holds at most: streams and saved prompts share them.
 pub const max_slots = 8;
-/// The four short convolutions of a visit: key, value, attention and mlp (xpu_glue.zig's kinds), three inputs each.
+/// Four short convolutions per visit: key, value, attention, mlp (xpu_glue.zig kinds), 3 inputs each.
 pub const convs = 4;
 pub const conv_inputs = 3;
 
@@ -23,7 +23,7 @@ pub const Shape = struct {
     key_width: u32, // the key and value convolutions' width
     v: [config.max_visits]Visit,
 
-    /// The state of a stream at `context` tokens: rings from loop.CacheLayout, conv states and log from the config.
+    /// Stream state at `context` tokens: rings from loop.CacheLayout, conv states and log from config.
     pub fn init(c: *const config.Text, p: *const plan_.Plan, context: u32) !Shape {
         const layout = try loop.CacheLayout.init(c, p, context);
         const geom = try glue.Geometry.fromText(c.*);

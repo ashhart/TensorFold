@@ -88,7 +88,7 @@ const Mem = struct {
     }
 };
 
-/// A picture's rows against the HF dump (fp32 holding bf16 values): how many differ, the worst and the top differences.
+/// Picture rows vs HF dump (fp32 holding bf16): count differing, worst, and top differences.
 fn compare(out: *Io.Writer, name: []const u8, got: []const u16, ref: []const u8, detail: bool) !usize {
     var differ: usize = 0;
     var worst: f64 = 0;

@@ -52,7 +52,7 @@ static inline float blk_sum(float v, local float *sh) {
   return s;
 }
 
-// out[r] = bf16(rmsnorm(sum_t alpha[t] * tap_t[r]) * w): tap t of row r at taps[(t * tstride + r) * C]; grid {rows}.
+// out[r] = bf16(rmsnorm(sum_t alpha[t]*tap_t[r])*w): tap t of row r at taps[(t*tstride+r)*C]; grid {rows}.
 KERNEL(256) void dsp_mix(global const ushort *taps, int tstride, global const float *alpha, global const ushort *w, global ushort *out, float eps) {
   local float sh[16];
   const int r = get_group_id(0), l = get_local_id(0);
@@ -111,7 +111,7 @@ KERNEL(256) void dsp_embed(global const int *tok, global const ushort *table, gl
   for (int c = l; c < C; c += 256) out[c] = to_bf(bf(nw[c]) * (bf(e[c]) * inv));
 }
 
-// Per-head norm and neox rope of nq query and 8 key heads, V copied, K and V stored at pos % ring; grid {rows, nq+16}.
+// Per-head norm and neox rope of nq Q and 8 K heads, V copied, K/V stored at pos % ring; grid {rows, nq+16}.
 KERNEL(64) void dsp_prep(global const ushort *qin, global const ushort *kin, global const ushort *vin, global const ushort *qw, global const ushort *kw,
                          global ushort *qout, global ushort *kc, global ushort *vc, int pos0, int ring, int nq, int keep_from, float eps) {
   local float sh[4];
@@ -145,7 +145,7 @@ KERNEL(64) void dsp_prep(global const ushort *qin, global const ushort *kin, glo
 
 #define KCH 256
 
-// The block's 8 rows over keys [lo, hi) of one key head and its 3 query heads, a KCH-key chunk a work-group; partials.
+// Block's 8 rows over keys [lo, hi) of one K head and 3 Q heads, a KCH-key chunk per WG; partials.
 KERNEL(128) void dsp_attn(global const ushort *q, global const ushort *kc, global const ushort *vc, int ring, int lo, int hi, int nsplit,
                           global float *po, global float *pml) {
   const int kvh = get_group_id(0), s = get_group_id(1);
@@ -288,7 +288,7 @@ KERNEL(256) void dsp_step_a(global const ushort *base, global const ushort *fold
   if (l == 0) { pv[ch] = M; pid[ch] = MI; ps[ch] = e; }
 }
 
-// The step's pick over the chunks: the token (lowest id among equals) and its chance 1 / sum exp(v - best); grid {1}.
+// Step pick over chunks: token (lowest id among equals) and prob 1 / sum exp(v - best); grid {1}.
 KERNEL(16) void dsp_step_b(global const float *pv, global const int *pid, global const float *ps, int chunks, global int *tok, global float *conf) {
   const int l = get_sub_group_local_id();
   float bv = -INFINITY;

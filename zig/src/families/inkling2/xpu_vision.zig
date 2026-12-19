@@ -64,7 +64,7 @@ pub const Geometry = struct {
         return @floatCast(1.0 / @sqrt(@as(f64, @floatFromInt(g.headDim()))));
     }
 
-    /// Queries a score chunk takes so its bf16 scores fit `score_bytes`, a multiple of 64; past 64 queries, refused.
+    /// Queries per score chunk so bf16 scores fit `score_bytes`, multiple of 64; past 64, refused.
     pub fn queryChunk(g: Geometry, rows: u32) error{Inkling2Geometry}!u32 {
         if (rows == 0) return error.Inkling2Geometry;
         const per_query = @as(usize, g.heads) * rows * 2;
@@ -242,7 +242,7 @@ test "query chunks keep the scores within the scratch and are whole 64s; no rows
     const rows: u32 = 16385;
     const q = try g.queryChunk(rows);
     try std.testing.expect(q % 64 == 0 and @as(usize, g.heads) * q * rows * 2 <= score_bytes);
-    // the last length whose 64 queries fit, and the next: 16 heads x 131,072 rows x 64 queries is the whole 256 MiB
+    // max length where 64 queries fit and the next: 16 heads x 131,072 rows x 64 queries = 256 MiB
     try std.testing.expectEqual(@as(u32, 64), try g.queryChunk(131072));
     try std.testing.expectError(error.Inkling2Geometry, g.queryChunk(131073));
     try std.testing.expectError(error.Inkling2Geometry, g.queryChunk(0));

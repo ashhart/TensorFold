@@ -5,10 +5,7 @@
 namespace ink {
 using namespace ngen;
 
-// ink2_proj's arguments and tiles (inkling_proj.zig): one launch for all tiles when each input's run is even.
-// A sub-group: 64 rows x 2 tiles (32 columns); a work-group: 8 sub-groups side by side, 64 rows x 16 tiles.
-// K in steps of 16: A (rows) by 2D block reads, B (weight rows) by transposed 32-bit 2D reads, the DPAS VNNI layout,
-// each step's A and B read while the step before is multiplied. Grid (cdiv(rows, 64), cdiv(nt, 16)); K % 32 = 0.
+// ink2_proj_p: 64x32/SG, 8 SGs/WG (64x16 tiles), K step 16 DPAS VNNI, grid (cdiv(R,64), cdiv(nt,16)), K%32=0.
 template <HW hw>
 class InkProjPrompt : public ELFCodeGenerator<hw> {
     NGEN_FORWARD_ELF(hw)
@@ -47,8 +44,7 @@ public:
 
 private:
     void body() {
-        // Registers: scalars r8-r14, lanes r15, addresses r16-r19, data r20, lane bytes r22, A 2 x 2 x 16 r24,
-        // B 2 x 8 r88, slice sums r128, tile sums r192.
+        // Regs: scalars r8-14, lanes r15, addr r16-19, data r20-22, A r24, B r88, slices r128, sums r192.
         const GRF s = r8, t = r9, hA0 = r10, hA1 = r11, hB0 = r12, tl = r14, L = r15, AV = r16, AW = r18;
         const GRF Q = r20, LB = r22;
         const int A0 = 24, BB = 88, WK = 128, ACC = 192;
@@ -58,8 +54,7 @@ private:
         const Subregister tile = s.d(0), row0 = s.d(1), it = s.d(2), its = s.d(3), xs = s.uq(2);
         const Subregister sl = s.d(6), pass = s.d(7), kc = s.d(8), kst = s.d(9), tile16 = s.d(10);
 
-        // first tile t0 + y * 16 + 2 (local id / 16), rows x * 64 (row blocks first: the groups in flight share B);
-        // the input of that tile (its pair shares it)
+        // first tile t0+y*16+2*(lid/16), rows x*64 (row blocks first to share B), and tile input
         shr(1, t.ud(0), getLocalID(0).uw(0), 4);
         shl(1, t.ud(0), t.ud(0), 1);
         shl(1, tile, r0.ud(6), 4);
@@ -79,7 +74,7 @@ private:
         cmp(1 | eq | f0[0], null.ud(), tl.ud(0), 2);
         mov(1 | f0[0], xs, getArgument("X2"));
 
-        // A: rows row0 and row0 + 32 of [R][K]; B: weight rows 16 tile.. of [16 (t0 + nt)][K] as dwords, transposed
+        // A: rows row0, row0+32 of [R][K]; B: weight rows 16*tile.. of [16*(t0+nt)][K] as transposed dwords
         shl(1, t.d(2), getArgument("K"), 1);
         add(1, t.d(2), t.d(2), -1);
         add(1, t.d(3), getArgument("R"), -1);
@@ -96,8 +91,7 @@ private:
         mov(1, hB0.ud(5), 0);
         shl(1, tile16, tile, 4);
 
-        // a step's reads into buffer b; reads past K or the rows come back zero
-        // buffer b's own headers (r16-r18 for buffer 1, the epilogue's later): a step later, so no send waits on one
+        // step reads into buffer b (OOB returns 0), using buffer b headers so sends do not stall
         auto hd = [&](int b, int q) { return GRF((b ? 16 : 10) + q); };
         auto loads = [&](int b) {
             load(1, GRF(A0 + 32 * b), block_2d(DataSizeLSC::D16, 16, 32), A64, hd(b, 0));
@@ -107,9 +101,7 @@ private:
             add(1, hd(b, 1).ud(5), hd(b, 1).ud(5), 32);
             add(1, hd(b, 2).ud(5), hd(b, 2).ud(5), 16);
         };
-        // K is cut in 8 slices (ink2_proj's PKS): a chain over a slice's K from zero, the slices added in order into
-        // the sums; the two tiles of a sub-group run one after the other (64 rows of a tile and a slice's chain
-        // fill the registers)
+        // K cut in 8 slices (PKS): chain each slice from 0, sum in order; two tiles/SG run sequentially
         auto step = [&](int b) {
             loads(1 - b);
             for (int i = 0; i < 8; i++) dpas(16, 8, 8, wk(i).f(), wk(i).f(), bt(b).bf(), GRF(A0 + 32 * b + 4 * i).bf());
@@ -157,7 +149,7 @@ private:
         // epilogue, a tile at a time: out[R oc + row ld + jl + lane] = bf16(sum) for lane < ld - jl and row < R
         mov(8, L.uw(0)(1), Immediate::uv(0, 1, 2, 3, 4, 5, 6, 7));
         mov(8, L.uw(8)(1), Immediate::uv(8, 9, 10, 11, 12, 13, 14, 15));
-        mov(16, LB.ud(0)(2), L.uw()); // a dword a qword apart: a 64-bit operation reads its 32-bit source at stride 2
+        mov(16, LB.ud(0)(2), L.uw()); // dword per qword: 64-bit op reads 32-bit source at stride 2
         shl(16, LB.ud(0)(2), LB.ud(0)(2), 1);
         const Subregister ld = tl.ud(2), jl = tl.ud(3), nv = t.d(5), nvr = t.d(6), rw = t.d(7); // oc at tl.uw(2)
         {

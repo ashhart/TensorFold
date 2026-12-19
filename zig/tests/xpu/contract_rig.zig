@@ -153,7 +153,7 @@ pub const Dev = struct {
     pp_slices: xpu.Module,
     pp_trunc: xpu.Module,
     pp_denorm: xpu.Module,
-    experts: [9]xpu.Module, // Inkling 2 experts: the image, the frozen baseline, controls, probes, three faulty builds
+    experts: [9]xpu.Module, // Inkling 2 experts: image, baseline, controls, probes, faulty builds
     vit: xpu.Module,
     vit_kblock: xpu.Module,
     vit_round: xpu.Module,

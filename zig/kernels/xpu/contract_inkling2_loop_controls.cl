@@ -1,4 +1,4 @@
-// Planted faults for the Inkling 2 loop contract: one -DFAULT_x builds the product loop with a single rule changed.
+// Planted faults for Inkling 2 loop contract: -DFAULT_x builds the product loop with one rule changed.
 #ifdef FAULT_SUM
 #define SUM_AT(i, n) ((i) == (n) - 1 ? 0 : (i))
 #endif
