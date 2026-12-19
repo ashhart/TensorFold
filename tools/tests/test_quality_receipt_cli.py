@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,7 +14,7 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from quality_receipt_fixture import PROVENANCE, Model, serve  # noqa: E402
+from quality_receipt_fixture import PROVENANCE, Model, serve, write_launcher  # noqa: E402
 sys.path.insert(0, str(HERE.parent / "quality_receipt"))
 import qr_collect  # noqa: E402
 import qr_pack  # noqa: E402
@@ -60,15 +61,20 @@ class Cli(unittest.TestCase):
         with self.assertRaisesRegex(QualityError, "does not match its digest"):
             qr_pack.load(path)
 
-    def fake(self):
-        fake = self.tmp / "tensorfold"
-        fake.write_text(f"#!/bin/sh\nexec {sys.executable} {HERE / 'quality_receipt_fixture.py'} \"$@\"\n")
-        fake.chmod(0o755)
-        return fake
+    @unittest.skipIf(os.name == "nt", "launches a POSIX shell stand-in for the binary")
+    def test_launcher_preserves_paths_and_arguments(self):
+        python = self.tmp / "user's python"
+        python.symlink_to(sys.executable)
+        script = self.tmp / "model's fixture.py"
+        script.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
+        fake = write_launcher(self.tmp, python=python, script=script)
+        args = ["serve", "toy model", "", "user's $HOME", "*"]
+        output = subprocess.check_output([fake, *args], text=True, timeout=10)
+        self.assertEqual(json.loads(output), args)
 
     @unittest.skipIf(os.name == "nt", "launches a POSIX shell stand-in for the binary")
     def test_run_launches_each_arm_with_its_own_environment(self):
-        fake, out = self.fake(), self.tmp / "out"
+        fake, out = write_launcher(self.tmp), self.tmp / "out"
         # the shell already holds the opt-in's variable: the reference must not inherit it, or both arms match
         with mock.patch.dict(os.environ, {"QR_TOY_BUMP": "1"}):
             code, err = self.main("run", "--out", out, "--bin", fake, "--model", "toy", "--opt-env", "QR_TOY_BUMP=1",
@@ -92,7 +98,7 @@ class Cli(unittest.TestCase):
     def test_labels_never_copy_paths(self):
         private = "/srv/qr-private/t.j2"
         model = str(self.tmp / "private" / "toy-model")  # the stand-in serves it under this id
-        base = ["run", "--out", self.tmp / "out", "--bin", self.fake(), "--model", model, *IDS, *SMALL]
+        base = ["run", "--out", self.tmp / "out", "--bin", write_launcher(self.tmp), "--model", model, *IDS, *SMALL]
         for extra in (["--opt-args", f"--chat-template {private}"], ["--opt-env", f"TF_TEMPLATE={private}"],
                       ["--opt-env", "TF_X_API_KEY=k"]):
             with self.subTest(extra=extra):

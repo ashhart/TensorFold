@@ -10,7 +10,7 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from quality_receipt_fixture import PROVENANCE  # noqa: E402
+from quality_receipt_fixture import PROVENANCE, write_launcher  # noqa: E402
 sys.path.insert(0, str(HERE.parent / "quality_receipt"))
 
 spec = importlib.util.spec_from_file_location("qr_main_dup_paths", HERE.parent / "quality_receipt" / "__main__.py")
@@ -23,9 +23,7 @@ class DuplicatePaths(unittest.TestCase):
     def test_run_refuses_a_path_named_twice_before_collecting(self):
         with tempfile.TemporaryDirectory() as folder:
             tmp = Path(folder)
-            fake = tmp / "tensorfold"
-            fake.write_text(f"#!/bin/sh\nexec {sys.executable} {HERE / 'quality_receipt_fixture.py'} \"$@\"\n")
-            fake.chmod(0o755)
+            fake = write_launcher(tmp)
             out = tmp / "out"
             err = io.StringIO()
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
