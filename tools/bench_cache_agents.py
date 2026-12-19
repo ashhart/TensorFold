@@ -21,7 +21,7 @@ from bench_auth import authorize, read_api_key, redact
 from bench_evidence import Evidence
 
 _MAX_JSON_DEPTH = 128
-_MAX_RECEIPT_JSON_DEPTH = 1024
+_MAX_RECEIPT_JSON_DEPTH = 256
 _MAX_RECEIPT_BYTES = 64 * 1024 * 1024
 _MAX_TOKENIZER_BYTES = 16 * 1024 * 1024
 _MAX_SSE_LINE_BYTES = 1024 * 1024

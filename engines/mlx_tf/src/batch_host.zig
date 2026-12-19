@@ -61,8 +61,8 @@ pub fn checkedCStatsCounts(stats: WaveStats) !CStatsCounts {
 }
 
 pub fn chunkEnd(base: usize, count: usize, rows: usize) usize {
-    std.debug.assert(base < count and rows > 0);
-    return base + @min(count - base, rows);
+    if (base >= count) return count;
+    return base + @min(count - base, @max(rows, 1));
 }
 
 pub fn zeroed(comptime T: type, a: std.mem.Allocator, n: usize) ![]T {

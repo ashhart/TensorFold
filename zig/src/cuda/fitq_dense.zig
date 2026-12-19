@@ -73,6 +73,7 @@ pub const Launch = struct {
     wide16: ?u32 = null,
     p4_mid: ?u32 = null,
     p4_wide16: ?u32 = null,
+    wn_tab: ?u32 = null,
     narrow: bool = false,
     narrow_seg: Seg = undefined,
     narrow_from: u32 = 1,
@@ -136,7 +137,7 @@ pub const Kit = struct {
             var nacc: usize = 0;
             for (c.ms[0..c.n]) |mat| {
                 k_most = @max(k_most, mat.m.k);
-                acc += aligned(host.accBytes(mat.m.n));
+                acc += aligned(host.segAccBytes(mat.m.code, mat.m.n, mat.m.k, sms));
                 cnt += aligned(host.countBytes(mat.m.n));
                 const nb = host.rows128(mat.m.n) / 128;
                 if (k.narrowFits(nb, 1) and host.narrowFrom(mat.m.code) != null) {
@@ -317,6 +318,10 @@ pub const Kit = struct {
             }
             return k.decode(s, l.code, segs, r);
         }
+        if (r <= 8) if (l.wn_tab) |wn| {
+            const segs_wn = patchSegs(kit.tabs.items[wn][0..l.nseg], l, outs, ldo, &tmp);
+            return k.decodeNarrowWn(s, l.code, segs_wn, r);
+        };
         if (r >= 2 and (l.code == .t5 or l.code == .t6)) {
             const segs_tab = patchSegs(kit.tabs.items[l.tab][0..l.nseg], l, outs, ldo, &tmp);
             if (try k.p5k.tryLaunchPre4w16(s, l.code, segs_tab, l.blocks, l.k_most, r)) return;
@@ -396,7 +401,7 @@ pub const Kit = struct {
         for (order[0..c.n], segs[0..c.n]) |i, *sg| {
             const m = c.ms[i].m;
             sg.* = try host.segment(m, kit.x, .{ .y = c.outs[i], .ldo = c.ldo[i], .acc = acc, .cnt = cnt });
-            acc += aligned(host.accBytes(m.n));
+            acc += aligned(host.segAccBytes(m.code, m.n, m.k, k.sms));
             cnt += aligned(host.countBytes(m.n));
         }
         var vs: [most]u64 = undefined;
@@ -428,6 +433,12 @@ pub const Kit = struct {
                 var lv: [host.seg_tab]u64 = @splat(0);
                 @memcpy(lv[0..own.len], vs[s_span.at..s_span.end]);
                 l.vs = lv;
+            }
+            if (host.wnCode(f.m.code)) {
+                var w: Tab = undefined;
+                @memcpy(w[0..own.len], own);
+                _ = host.planWn(w[0..own.len], host.wnSplits(@intCast(own[0].kt), p.blocks, k.sms));
+                l.wn_tab = try kit.addTab(w[0..own.len]);
             }
             if (p.blocks > narrow_blocks_cap and p.blocks <= k.sms) {
                 const kt: u32 = @intCast(own[0].kt);

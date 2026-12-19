@@ -3,7 +3,7 @@ const std = @import("std");
 const admit = @import("day0_admit.zig");
 const Allocator = std.mem.Allocator;
 
-pub const RopeParsed = struct { theta: f32, rope: admit.Rope };
+pub const RopeParsed = struct { theta: f32, rope: admit.Rope, no_rope: []const bool = &.{} };
 
 pub fn parseAct(a: Allocator, tc: std.json.ObjectMap, mtype: []const u8, why: *[]const u8) !?admit.Act {
     const key: []const u8 = if (tc.get("hidden_activation") != null) "hidden_activation" else "hidden_act";
@@ -21,8 +21,60 @@ pub fn parseAct(a: Allocator, tc: std.json.ObjectMap, mtype: []const u8, why: *[
     return refuse(admit.Act, a, key, "\"silu\", \"gelu\", \"gelu_pytorch_tanh\", \"relu\", or \"relu2\"", why);
 }
 
-pub fn parseRope(a: Allocator, tc: std.json.ObjectMap, head_dim: u32, why: *[]const u8) !?RopeParsed {
+const LayerThetaRes = struct {
+    full_theta: f32 = 0.0,
+    slide_theta: f32 = 0.0,
+    no_rope: []const bool = &.{},
+};
+
+fn parseLayerRopeTheta(
+    a: Allocator,
+    tc: std.json.ObjectMap,
+    layers: u32,
+    layer_types: []const admit.LayerKind,
+    why: *[]const u8,
+) !?LayerThetaRes {
+    const v = tc.get("layer_rope_theta") orelse return .{};
+    if (v == .null) return .{};
+    if (v != .array or v.array.items.len != layers) {
+        return refuse(LayerThetaRes, a, "layer_rope_theta", "an array of length num_hidden_layers", why);
+    }
+    const no_rope = try a.alloc(bool, layers);
+    var full_theta: f32 = 0.0;
+    var slide_theta: f32 = 0.0;
+    for (v.array.items, 0..) |item, i| {
+        const f = number(item) orelse return refuse(LayerThetaRes, a, "layer_rope_theta", "non-negative numbers", why);
+        if (f < 0.0 or !std.math.isFinite(f)) {
+            return refuse(LayerThetaRes, a, "layer_rope_theta", "non-negative numbers", why);
+        }
+        const f32v: f32 = @floatCast(f);
+        if (f32v == 0.0) {
+            no_rope[i] = true;
+            continue;
+        }
+        no_rope[i] = false;
+        const is_slide = i < layer_types.len and layer_types[i] == .sliding_attention;
+        const slot = if (is_slide) &slide_theta else &full_theta;
+        if (slot.* == 0.0) {
+            slot.* = f32v;
+        } else if (@abs(slot.* - f32v) > 1e-3 * @max(slot.*, 1.0)) {
+            why.* = "Day-0 requires uniform positive layer_rope_theta per attention kind";
+            return null;
+        }
+    }
+    return .{ .full_theta = full_theta, .slide_theta = slide_theta, .no_rope = no_rope };
+}
+
+pub fn parseRope(
+    a: Allocator,
+    tc: std.json.ObjectMap,
+    layers: u32,
+    layer_types: []const admit.LayerKind,
+    head_dim: u32,
+    why: *[]const u8,
+) !?RopeParsed {
     var rope: admit.Rope = .{};
+    const lrt = try parseLayerRopeTheta(a, tc, layers, layer_types, why) orelse return null;
     const rp_obj: ?std.json.ObjectMap = if (tc.get("rope_parameters")) |v| (if (v == .object) v.object else null) else null;
     const rp_full: ?std.json.ObjectMap = if (rp_obj) |rp|
         (if (rp.get("full_attention")) |fa| (if (fa == .object) fa.object else null) else rp)
@@ -34,7 +86,13 @@ pub fn parseRope(a: Allocator, tc: std.json.ObjectMap, head_dim: u32, why: *[]co
         null;
 
     var theta: f32 = 0.0;
-    if (tc.get("rope_theta")) |v| if (v != .null) {
+    if (lrt.no_rope.len > 0) {
+        theta = if (lrt.full_theta > 0.0) lrt.full_theta else if (lrt.slide_theta > 0.0) lrt.slide_theta else 10000.0;
+        if (lrt.full_theta > 0.0 and lrt.slide_theta > 0.0 and @abs(lrt.full_theta - lrt.slide_theta) > 1e-3 * @max(lrt.full_theta, 1.0)) {
+            rope.local_rope_theta = lrt.slide_theta;
+        }
+    }
+    if (theta == 0.0) if (tc.get("rope_theta")) |v| if (v != .null) {
         theta = try needF(a, tc, "rope_theta", why) orelse return null;
     };
     if (theta == 0.0) if (rp_full) |rpf| if (rpf.get("rope_theta")) |v| if (v != .null) {
@@ -119,7 +177,7 @@ pub fn parseRope(a: Allocator, tc: std.json.ObjectMap, head_dim: u32, why: *[]co
             return null;
         }
     };
-    return .{ .theta = theta, .rope = rope };
+    return .{ .theta = theta, .rope = rope, .no_rope = lrt.no_rope };
 }
 
 fn parseFloatArray(a: Allocator, v: std.json.Value, want_len: usize, key: []const u8, why: *[]const u8) !?[]const f32 {
@@ -327,6 +385,8 @@ pub fn parseLayerTypes(
     const out = try a.alloc(admit.LayerKind, layers);
     if (sw_pattern > 0) {
         for (0..layers) |i| out[i] = if ((i + 1) % sw_pattern == 0) .full_attention else .sliding_attention;
+    } else if (admit.isMuseGlimmer(mtype)) {
+        for (0..layers) |i| out[i] = if ((i + 1) % 4 == 0) .full_attention else .sliding_attention;
     } else if (std.mem.eql(u8, mtype, "gemma2")) {
         for (0..layers) |i| out[i] = if (i % 2 == 0) .sliding_attention else .full_attention;
     } else if (max_window_layers > 0 and max_window_layers < layers) {
@@ -337,7 +397,14 @@ pub fn parseLayerTypes(
     return out;
 }
 
-pub fn parseNoRopeLayers(a: Allocator, tc: std.json.ObjectMap, layers: u32, why: *[]const u8) !?[]const bool {
+pub fn parseNoRopeLayers(
+    a: Allocator,
+    tc: std.json.ObjectMap,
+    layers: u32,
+    mtype: []const u8,
+    layer_types: []const admit.LayerKind,
+    why: *[]const u8,
+) !?[]const bool {
     if (tc.get("no_rope_layers")) |nr| if (nr != .null) {
         if (nr != .array) return refuse([]const bool, a, "no_rope_layers", "an array", why);
         const items = nr.array.items;
@@ -388,6 +455,19 @@ pub fn parseNoRopeLayers(a: Allocator, tc: std.json.ObjectMap, layers: u32, why:
             const interval: usize = @intCast(iv.integer);
             const out = try a.alloc(bool, layers);
             for (0..layers) |i| out[i] = ((i + 1) % interval == 0);
+            return out;
+        }
+    }
+    if (admit.isMuseGlimmer(mtype) and layer_types.len == layers) {
+        var has_full = false;
+        var has_slide = false;
+        for (layer_types) |lt| {
+            if (lt == .full_attention) has_full = true;
+            if (lt == .sliding_attention) has_slide = true;
+        }
+        if (has_full and has_slide) {
+            const out = try a.alloc(bool, layers);
+            for (0..layers) |i| out[i] = (layer_types[i] == .full_attention);
             return out;
         }
     }

@@ -2155,7 +2155,8 @@ snapshot never mixes two engines. The snapshot alone does not qualify a response
 
 The supported paths so far are `qwen3_5-2b/cuda/tp1/mlx-q4g64/text`, `qwen3_5-2b/metal/tp1/mlx-q4g64/text`,
 `qwen3_5-9b/metal/tp1/mlx-q4g64/text`, `qwen3_5-27b/metal/tp1/mlx-q4g64/text`,
-`qwen3_5-27b/metal/tp1/mlx-q4g64/text+dflash2` and `glm5_3-flash/cuda/tp{2,4,8}/exl3-4bpw/text`. An engine at more
+`qwen3_5-122b-moe/metal/tp1/mlx-q4g64/text`, `qwen3_5-27b/metal/tp1/mlx-q4g64/text+dflash2` and
+`glm5_3-flash/cuda/tp{2,4,8}/exl3-4bpw/text`. An engine at more
 than one rank reads `unsupported_path` unless its path names its world. The first is native Qwen3.5-2B
 on a CUDA build at one rank,
 every module MLX affine 4-bit, text only, with none of the excluded flags. Any other checkpoint, format, backend or
@@ -2178,19 +2179,21 @@ and the chip as kept Metal states key them (the OS's compiler builds the GPU cod
 resolved profile values, then the context window, the stream count, the prompt step, the lane rows the load's exactness
 check left and whether the streams' caches are paged.
 
-The 9B and 27B paths are the Qwen3.8-27B-class engine on a Mac (dense `qwen3_5` with its own output head), every
+The 9B, 27B and 122B MoE paths are the Qwen3.8-27B-class engine on a Mac (dense `qwen3_5` with its own output head, and
+122B `qwen3_5_moe` with 256 routed experts of 1,024 and top-8 routing), every
 module MLX affine 4-bit in groups of 64 including the embedding and head, text only, under the same conditions,
-stamps, read and reasons as the 2B. A SenseNova-Loop checkpoint, a tied head, another geometry such as `qwen3_5_moe`
-(Qwen3.5-122B-A10B, Qwen3.6-35B-A3B), the Neural Engine prompt share (`TF_ANE_COLUMNS`) or idle weight release
-(`TF_Q27_IDLE_RELEASE`) reads `unsupported_path`. This engine builds its
+stamps, read and reasons as the 2B. A SenseNova-Loop checkpoint, a tied head, EXL3 or mixed-width weights, another
+routed geometry such as `Qwen3.6-35B-A3B`, a drafted MoE load, the Neural Engine prompt share (`TF_ANE_COLUMNS`) or idle
+weight release (`TF_Q27_IDLE_RELEASE`) reads `unsupported_path`. This engine builds its
 Metal libraries from source text it specializes at load, so its `components.engine` binds the SHA-256 of every library
 the load builds, each with its compile options, as one digest that does not depend on build order. Only the loading
 thread's builds count: a build on another thread during the load, a metallib read from a file, or a second load
 watched at the same time takes the engine off the path. A specialization
 built later on demand is made from source text in the binary (`components.binary`). It also binds the OS build, the
 chip, whether it has tensor units and the resolved profile values, then the context window, the stream count, a
-pass's prompt rows, the verify window, whether K/V is paged, the K/V growth step, whether lane copies are on and
-whether the lone path serves a single request, plus every compiled pipeline selection (`name` and indirect flag).
+pass's prompt rows, the verify window, whether K/V is paged, the K/V growth step, whether lane copies are on,
+whether the lone path serves a single request and the routing geometry (`experts`, `top_k`, `moe_intermediate`), plus
+every compiled pipeline selection (`name` and indirect flag).
 
 The drafted `qwen3_5-27b/metal/tp1/mlx-q4g64/text+dflash2` path admits Qwen3.8-27B on Metal with an attached stock
 `DFlash2` `--drafter` (`--drafter-bits 0` BF16 or `--drafter-bits 4` Q4), while `--drafter` remains `feature_excluded`

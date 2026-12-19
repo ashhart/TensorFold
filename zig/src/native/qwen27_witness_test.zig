@@ -61,7 +61,7 @@ const Mac = struct {
     kernels: [32]u8 = @splat(0x4b),
     device: []const u8 = "Apple M5 Max",
     tensor_units: bool = true,
-    words: [8]u64 = .{ 32768, 4, 512, 16, 0, 0, 1, 0 },
+    words: [11]u64 = .{ 32768, 4, 512, 16, 0, 0, 1, 0, 0, 0, 0 },
 };
 
 fn baseDraftFacts() witness.DraftFacts {
@@ -106,6 +106,10 @@ fn settle(w: *witness.Witness) api.execution_witness.Facts {
 
 fn dense27() q.config.Config {
     return .{ .hidden = 5120, .intermediate = 17408, .layers = 64, .vocab = 248320, .heads = 24, .kv_heads = 4, .head_dim = 256, .k_heads = 16, .v_heads = 48, .dk = 128, .dv = 128, .conv_kernel = 4, .eps = 1e-6, .rope_dims = 64, .rope_theta = 1e7 };
+}
+
+fn moe122() q.config.Config {
+    return .{ .hidden = 3072, .intermediate = 1024, .layers = 48, .vocab = 248320, .heads = 32, .kv_heads = 2, .head_dim = 256, .k_heads = 16, .v_heads = 64, .dk = 128, .dv = 128, .conv_kernel = 4, .eps = 1e-6, .rope_dims = 64, .rope_theta = 1e7, .experts = 256, .top_k = 8, .moe_intermediate = 1024, .renorm = true };
 }
 
 fn steering() api.glp.Glp {
@@ -212,7 +216,7 @@ test "execution witness: Qwen3.8-27B-class wants the flag, one Mac, text with op
     for (variants) |o| try t.expect(!witness.wanted(o));
 }
 
-test "execution witness: 9B, 27B, and drafted 27B take their paths; MoE, mixed, tied and v1 drafts do not" {
+test "execution witness: 9B, 27B, 122B MoE, and drafted 27B take their paths; 35B MoE, mixed, EXL3, tied and v1 do not" {
     var c = dense27();
     try t.expectEqualStrings("qwen3_5-27b/metal/tp1/mlx-q4g64/text", witness.pathOf(c, 0).?);
     try t.expectEqualStrings(witness.drafted_27b_path, witness.draftedPathOf(c, 0, .{}).?);
@@ -220,33 +224,29 @@ test "execution witness: 9B, 27B, and drafted 27B take their paths; MoE, mixed, 
     try t.expect(witness.draftedPathOf(c, 0, .{ .block = 16 }) == null);
     try t.expect(witness.draftedPathOf(c, 0x1235, .{}) == null);
     try t.expect(witness.pathOf(c, 0x1235) == null);
-    c.tied_head = true;
-    try t.expect(witness.pathOf(c, 0) == null);
-    try t.expect(witness.draftedPathOf(c, 0, .{}) == null);
-    c = dense27();
+    inline for (.{ .{ "tied_head", true }, .{ "exl3", true }, .{ "looped", true }, .{ "ranks", 2 } }) |bad| {
+        var x = dense27();
+        @field(x, bad[0]) = bad[1];
+        try t.expect(witness.pathOf(x, 0) == null);
+        try t.expect(witness.draftedPathOf(x, 0, .{}) == null);
+    }
     c.hidden = 4096;
     c.layers = 32;
     try t.expectEqualStrings("qwen3_5-9b/metal/tp1/mlx-q4g64/text", witness.pathOf(c, 0).?);
     try t.expect(witness.draftedPathOf(c, 0, .{}) == null);
     c.layers = 64;
     try t.expect(witness.pathOf(c, 0) == null);
-    c = dense27();
-    c.hidden = 3072;
-    c.layers = 48;
-    c.experts = 256;
-    try t.expect(witness.pathOf(c, 0) == null);
+    c = moe122();
+    try t.expectEqualStrings(witness.moe_122b_path, witness.pathOf(c, 0).?);
     try t.expect(witness.draftedPathOf(c, 0, .{}) == null);
-    c.hidden = 2048;
-    c.layers = 40;
-    try t.expect(witness.pathOf(c, 0) == null);
-    c = dense27();
-    c.looped = true;
-    try t.expect(witness.pathOf(c, 0) == null);
-    try t.expect(witness.draftedPathOf(c, 0, .{}) == null);
-    c = dense27();
-    c.ranks = 2;
-    try t.expect(witness.pathOf(c, 0) == null);
-    try t.expect(witness.draftedPathOf(c, 0, .{}) == null);
+    try t.expect(witness.pathOf(c, 0x1235) == null);
+    inline for (.{ .{ "experts", 128 }, .{ "top_k", 4 }, .{ "moe_intermediate", 512 }, .{ "intermediate", 512 }, .{ "hidden", 2048 }, .{ "layers", 40 }, .{ "heads", 16 }, .{ "kv_heads", 4 }, .{ "k_heads", 8 }, .{ "v_heads", 32 }, .{ "vocab", 248321 }, .{ "exl3", true }, .{ "looped", true }, .{ "tied_head", true }, .{ "ranks", 2 } }) |bad| {
+        var x = moe122();
+        @field(x, bad[0]) = bad[1];
+        try t.expect(witness.pathOf(x, 0) == null);
+    }
+    const a3b: q.config.Config = .{ .hidden = 2048, .intermediate = 512, .layers = 40, .vocab = 248320, .heads = 16, .kv_heads = 2, .head_dim = 256, .k_heads = 16, .v_heads = 32, .dk = 128, .dv = 128, .conv_kernel = 4, .eps = 1e-6, .rope_dims = 64, .rope_theta = 1e7, .experts = 256, .top_k = 8, .moe_intermediate = 512, .renorm = true };
+    try t.expect(witness.pathOf(a3b, 0) == null);
 }
 
 test "execution witness: drafted bind requires matching drafter stamps, valid prep/head, and excludes MTP" {
@@ -352,12 +352,16 @@ test "execution witness: a shard rewrite, the builds, the GPU, the shape and the
     try t.expectEqualSlices(u8, &base, &try first.digest());
     const variants = [_]Mac{
         .{ .path = "qwen3_5-9b/metal/tp1/mlx-q4g64/text" },
+        .{ .path = witness.moe_122b_path },
         .{ .kernels = @splat(0x4c) },
         .{ .device = "Apple M4 Max" },
         .{ .tensor_units = false },
-        .{ .words = .{ 32768, 8, 512, 16, 0, 0, 1, 0 } },
-        .{ .words = .{ 32768, 4, 512, 16, 1, 0, 1, 0 } },
-        .{ .words = .{ 32768, 4, 512, 16, 0, 0, 1, 1 } },
+        .{ .words = .{ 32768, 8, 512, 16, 0, 0, 1, 0, 0, 0, 0 } },
+        .{ .words = .{ 32768, 4, 512, 16, 1, 0, 1, 0, 0, 0, 0 } },
+        .{ .words = .{ 32768, 4, 512, 16, 0, 0, 1, 1, 0, 0, 0 } },
+        .{ .words = .{ 32768, 4, 512, 16, 0, 0, 1, 0, 256, 0, 0 } },
+        .{ .words = .{ 32768, 4, 512, 16, 0, 0, 1, 0, 0, 8, 0 } },
+        .{ .words = .{ 32768, 4, 512, 16, 0, 0, 1, 0, 0, 0, 1024 } },
     };
     for (variants) |mac| {
         const other = try opened(c.dir, null, mac, null);
@@ -536,4 +540,51 @@ test "execution witness: the serial loop's copy capacity is the resolved value t
         h.final(out);
     }
     try t.expect(!std.mem.eql(u8, &a, &b));
+}
+
+test "execution witness: 122B MoE binds routing words, excludes drafting, and perturbs engine digest" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    var target = try Checkpoint.initConfig(arena.allocator(), "{\"model_type\":\"qwen3_5_moe\"}", 4096);
+    defer target.tmp.cleanup();
+    var drafter = try Checkpoint.init(arena.allocator(), 4096);
+    defer drafter.tmp.cleanup();
+    const started = (try witness.begin(t.allocator, t.io, .{ .dir = target.dir, .model_type = "qwen3_5_moe", .execution_witness = true })).?;
+    defer witness.release(started);
+    try t.expectEqualStrings("qwen3_5_moe", started.backend.profile.family);
+    var h: BindHost = .{ .model = .{ .config = moe122() } };
+    const plain = try witness.Witness.open(t.allocator, t.io, target.dir, .{});
+    defer plain.close();
+    try t.expect(witness.bind(plain, &h));
+    try t.expectEqualStrings(witness.moe_122b_path, plain.path.?);
+    try t.expectEqualSlices(u64, &.{ 256, 8, 1024 }, plain.backend.words[8..11]);
+    h.model.widths_tag = 0x1235;
+    try t.expect(!witness.bind(plain, &h));
+    h.model.widths_tag = 0;
+    h.mtp = 1;
+    try t.expect(!witness.bind(plain, &h));
+    h.mtp = null;
+    var dm: FakeDraftModel = .{};
+    const drafted = try witness.Witness.openWithExtra(t.allocator, t.io, target.dir, drafter.dir, .{});
+    defer drafted.close();
+    try t.expect(!witness.bind(drafted, &h));
+    h.draft = .{ .model = &dm };
+    try t.expect(!witness.bind(drafted, &h));
+    const base_mac: Mac = .{ .path = witness.moe_122b_path, .words = .{ 32768, 4, 512, 16, 0, 0, 1, 0, 256, 8, 1024 } };
+    const w0 = try opened(target.dir, null, base_mac, null);
+    defer w0.close();
+    w0.source().start();
+    const k0 = settle(w0).known;
+    try t.expectEqualStrings(witness.moe_122b_path, k0.path);
+    const w1 = try opened(target.dir, null, base_mac, null);
+    defer w1.close();
+    w1.source().start();
+    try t.expectEqualSlices(u8, &k0.digest, &settle(w1).known.digest);
+    for ([_][3]u64{ .{ 128, 8, 1024 }, .{ 256, 4, 1024 }, .{ 256, 8, 512 } }) |m| {
+        var mac = base_mac;
+        mac.words[8..11].* = m;
+        const other = try opened(target.dir, null, mac, null);
+        defer other.close();
+        try t.expect(!std.mem.eql(u8, &k0.digest, &try other.digest()));
+    }
 }

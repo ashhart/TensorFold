@@ -1,0 +1,171 @@
+//! Scratch buffers and per-round metadata for Muse Glimmer 1.5 forward passes.
+const std = @import("std");
+const mtl = @import("metal");
+const config = @import("config.zig");
+const kernels = @import("kernels.zig");
+const State = @import("state.zig").State;
+
+pub const max_splits: u32 = 16;
+pub const logits_rows_max: u32 = 128; // up to 8 concurrent lanes * 16-row DFlash-2 verify window
+
+pub const Segment = struct {
+    slot: u32,
+    rows: u32,
+};
+
+pub const Scratch = struct {
+    max_rows: u32,
+    rows: u32 = 0,
+    max_pos: u32 = 0,
+    single_slot: bool = true,
+    ids: mtl.Buffer,
+    mrows: mtl.Buffer,
+    h: mtl.Buffer,
+    x: mtl.Buffer,
+    q: mtl.Buffer,
+    k: mtl.Buffer,
+    v: mtl.Buffer,
+    g: mtl.Buffer,
+    attn_out: mtl.Buffer,
+    o: mtl.Buffer,
+    mlp_gate: mtl.Buffer,
+    mlp_up: mtl.Buffer,
+    mlp_act: mtl.Buffer,
+    part_o: mtl.Buffer,
+    part_m: mtl.Buffer,
+    part_l: mtl.Buffer,
+    logits: mtl.Buffer,
+    tokens: mtl.Buffer,
+
+    pub fn ref(sc: *const Scratch, comptime field: []const u8) kernels.Ref {
+        return .{ .buf = @field(sc, field) };
+    }
+
+    pub fn init(device: mtl.Device, c: *const config.Config, max_rows: u32) !Scratch {
+        const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+        const R: usize = max_rows;
+        const H: usize = c.hidden;
+        const I: usize = c.intermediate;
+        const Q: usize = c.qDim();
+        const KV: usize = c.kvDim();
+        const V: usize = c.vocab;
+
+        const ids = try device.buffer(R * 4, opts);
+        errdefer ids.deinit();
+        const mrows = try device.buffer(R * @sizeOf(kernels.RowMeta), opts);
+        errdefer mrows.deinit();
+        const h = try device.buffer(R * H * 2, opts);
+        errdefer h.deinit();
+        const x = try device.buffer(R * H * 2, opts);
+        errdefer x.deinit();
+        const q = try device.buffer(R * Q * 2, opts);
+        errdefer q.deinit();
+        const k = try device.buffer(R * KV * 2, opts);
+        errdefer k.deinit();
+        const v = try device.buffer(R * KV * 2, opts);
+        errdefer v.deinit();
+        const g = try device.buffer(R * Q * 2, opts);
+        errdefer g.deinit();
+        const attn_out = try device.buffer(R * Q * 2, opts);
+        errdefer attn_out.deinit();
+        const o = try device.buffer(R * H * 2, opts);
+        errdefer o.deinit();
+        const mlp_gate = try device.buffer(R * I * 2, opts);
+        errdefer mlp_gate.deinit();
+        const mlp_up = try device.buffer(R * I * 2, opts);
+        errdefer mlp_up.deinit();
+        const mlp_act = try device.buffer(R * I * 2, opts);
+        errdefer mlp_act.deinit();
+
+        const part_rows: usize = @max(R, logits_rows_max);
+        const part_slots: usize = part_rows * c.n_heads * max_splits;
+        const part_o = try device.buffer(part_slots * c.head_dim * 4, opts);
+        errdefer part_o.deinit();
+        const part_m = try device.buffer(part_slots * 4, opts);
+        errdefer part_m.deinit();
+        const part_l = try device.buffer(part_slots * 4, opts);
+        errdefer part_l.deinit();
+
+        const logits = try device.buffer(@as(usize, logits_rows_max) * V * 4, opts);
+        errdefer logits.deinit();
+        const tokens = try device.buffer(@as(usize, logits_rows_max) * 4, opts);
+        errdefer tokens.deinit();
+
+        return .{
+            .max_rows = max_rows,
+            .ids = ids,
+            .mrows = mrows,
+            .h = h,
+            .x = x,
+            .q = q,
+            .k = k,
+            .v = v,
+            .g = g,
+            .attn_out = attn_out,
+            .o = o,
+            .mlp_gate = mlp_gate,
+            .mlp_up = mlp_up,
+            .mlp_act = mlp_act,
+            .part_o = part_o,
+            .part_m = part_m,
+            .part_l = part_l,
+            .logits = logits,
+            .tokens = tokens,
+        };
+    }
+
+    pub fn load(sc: *Scratch, st: *const State, segments: []const Segment, ids_in: []const u32) !void {
+        var total: u32 = 0;
+        for (segments) |seg| total += seg.rows;
+        if (total == 0 or total > sc.max_rows or ids_in.len != total) return error.InvalidBatch;
+
+        @memcpy(sc.ids.slice(u32, total), ids_in);
+        const mr = sc.mrows.slice(kernels.RowMeta, total);
+        var idx: u32 = 0;
+        var mp: u32 = 0;
+        for (segments) |seg| {
+            const base_pos = st.streams[seg.slot].pos;
+            if (base_pos + seg.rows > st.limits.max_ctx) return error.ContextFull;
+            for (0..seg.rows) |r| {
+                const pos = base_pos + @as(u32, @intCast(r));
+                mr[idx] = .{ .slot = seg.slot, .pos = pos };
+                if (pos > mp) mp = pos;
+                idx += 1;
+            }
+        }
+        sc.rows = total;
+        sc.max_pos = mp;
+        sc.single_slot = (segments.len == 1);
+    }
+
+    pub fn buffers(sc: *const Scratch, out: *std.ArrayList(mtl.Buffer), a: std.mem.Allocator) !void {
+        try out.appendSlice(a, &.{
+            sc.ids,      sc.mrows,  sc.h,        sc.x,
+            sc.q,        sc.k,      sc.v,        sc.g,
+            sc.attn_out, sc.o,      sc.mlp_gate, sc.mlp_up,
+            sc.mlp_act,  sc.part_o, sc.part_m,   sc.part_l,
+            sc.logits,   sc.tokens,
+        });
+    }
+
+    pub fn deinit(sc: *Scratch) void {
+        sc.ids.deinit();
+        sc.mrows.deinit();
+        sc.h.deinit();
+        sc.x.deinit();
+        sc.q.deinit();
+        sc.k.deinit();
+        sc.v.deinit();
+        sc.g.deinit();
+        sc.attn_out.deinit();
+        sc.o.deinit();
+        sc.mlp_gate.deinit();
+        sc.mlp_up.deinit();
+        sc.mlp_act.deinit();
+        sc.part_o.deinit();
+        sc.part_m.deinit();
+        sc.part_l.deinit();
+        sc.logits.deinit();
+        sc.tokens.deinit();
+    }
+};

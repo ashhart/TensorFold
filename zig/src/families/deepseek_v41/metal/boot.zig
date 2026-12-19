@@ -146,7 +146,7 @@ pub const Boot = struct {
         errdefer if (b.ds) |*w| w.deinit();
         if (!tail) try b.loadVision(io, dir, &pack, o);
         errdefer b.closeVision();
-        b.tables = try rope.Tables.init(b.device, c, limit);
+        b.tables = try rope.Tables.init(b.device, c, rope.tablePositions(limit, c));
         errdefer b.tables.deinit();
         b.s = try scratch.Scratch.init(b.device, c, limit);
         errdefer b.s.deinit();

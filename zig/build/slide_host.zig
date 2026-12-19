@@ -19,6 +19,8 @@ pub fn metal(b: *std.Build, m: anytype) void {
     native.addImport("kimi_metallib", bytes);
     native.addImport("nemochonk", @import("metal_nemochonk.zig").module(b, target, .Debug, m.metal, m.engine, m.lanes));
     native.addImport("nemochonk_metallib", bytes);
+    native.addImport("muse_glimmer", @import("metal_muse_glimmer.zig").module(b, target, .Debug, m.metal, m.engine, m.lanes));
+    native.addImport("muse_glimmer_metallib", bytes);
     const drama = b.createModule(.{ .root_source_file = b.path("zig/src/families/drama3/drama3_metal.zig"), .target = target, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = m.metal }, .{ .name = "core", .module = core }, .{ .name = "drama3_metallib", .module = bytes } } });
     native.addImport("drama3", drama);
     native.addImport("core", core);

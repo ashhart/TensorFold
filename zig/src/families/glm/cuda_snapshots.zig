@@ -252,7 +252,7 @@ fn materialize(e: anytype, id: u64) bool {
         forget(e, id);
         return false;
     };
-    if (s.drafter_from != null) _ = drafter_snap.span(e, &plan) catch {
+    if (s.drafter_from != null) _ = drafter_snap.spanAt(e, home, &plan) catch {
         forget(e, id);
         return false;
     };
@@ -268,7 +268,7 @@ fn materialize(e: anytype, id: u64) bool {
         forget(e, id);
         return false;
     };
-    if (s.drafter_from != null) _ = drafter_snap.span(e, &small.small) catch {
+    if (s.drafter_from != null) _ = drafter_snap.spanAt(e, home, &small.small) catch {
         forget(e, id);
         return false;
     };

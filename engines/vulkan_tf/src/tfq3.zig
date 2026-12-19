@@ -360,7 +360,10 @@ pub const Store = struct {
             own_bi_buf = null;
             own_wt_buf = null;
             own_mapped = null;
-            if (!used_zc) os.unmapFile(mapped);
+            if (!used_zc) {
+                os.unmapFile(mapped);
+                os.dropFileCache(a, spath);
+            }
             store.total_bytes += sc_buf.len + bi_buf.len + wt_buf.len;
 
             for (store.shards.items[si].metas, 0..) |*m, mi| {

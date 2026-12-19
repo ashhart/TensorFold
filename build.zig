@@ -75,15 +75,19 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/decode_graph_host.zig").steps(b, selected_optimize orelse .Debug);
     @import("zig/build/verify_seal_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/moe_expert_prefetch_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/espa_expert_stream_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/prefill_sched_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/fair_scheduler_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/mode_sampling_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/kv_exponent_pack_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/qwen35_cache_host.zig").tests(b);
     @import("zig/build/residency_host.zig").steps(b);
     @import("zig/build/tokenizer_host.zig").steps(b);
     @import("zig/build/cluster_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/kv_transfer_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/kv_compress_lossless_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/kv_offload_tier_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/sparse_relu2_fc2_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/kv_ring_window_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/workspace_draft_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/edit_copy_drafter_host.zig").steps(b, selected_optimize orelse .debug);
@@ -98,8 +102,12 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/spec_horizon_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/kv_brain_store_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/adaptive_effort_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/reasoning_auto_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/turn_branch_ledger_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/lsc_context_host.zig").steps(b);
     @import("zig/build/swarm_router_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/roofline_banner_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/warm_pool_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/lane_halt_host.zig").steps(b);
     @import("zig/build/verify_sink_host.zig").steps(b);
     @import("zig/build/lane_status_host.zig").steps(b);
@@ -162,6 +170,9 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/fitq.zig").steps(b, test_step);
     @import("zig/build/multi_stream_spec_host.zig").steps(b, optimize, test_step);
     @import("zig/build/solospec_forge_host.zig").steps(b, optimize, test_step);
+    @import("zig/build/tool_prewarm_host.zig").steps(b, optimize, test_step);
+    @import("zig/build/batch_invariance_host.zig").steps(b, optimize, test_step);
+    @import("zig/build/qsa_tc_index_host.zig").steps(b, optimize, test_step);
     @import("zig/build/wsp_readout.zig").steps(b, test_step);
     @import("zig/build/w4a16_gate_up_host.zig").tests(b, test_step);
     const sioq_host = b.step(
@@ -189,6 +200,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/qwen4_hc_cascade_host.zig").steps(b, test_step);
     @import("zig/build/qwen4_ssd_sparse_state_host.zig").steps(b, test_step);
     @import("zig/build/qwen4_metal_sf_plan_host.zig").steps(b, optimize, test_step);
+    @import("zig/build/qwen4_metal_fitq_host.zig").steps(b, test_step);
     @import("zig/build/qwen4_mtp_qsa_host.zig").steps(b, optimize, test_step);
     @import("zig/build/qwen4_hc_cascade_metal.zig").steps(b);
     @import("zig/build/mlx_qwen4.zig").steps(b, optimize, test_step);
@@ -530,6 +542,11 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/model_helpers_host.zig").steps(b);
     @import("zig/build/inflight_prefix_host.zig").steps(b, test_step);
     @import("zig/build/draft_tree_budget_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/spec_arbiter_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/exact_lm_prune_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/vocab_shortlist_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/pack_integrity_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/prefix_tree_cow_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/host_ci.zig").steps(b);
     @import("zig/build/shared_filtered_tests.zig").wire(b);
     @import("zig/build/test_reads.zig").wire(b); // tests declare the files they read

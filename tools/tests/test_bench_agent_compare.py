@@ -147,13 +147,18 @@ class AgentCompareGuardTests(unittest.TestCase):
         self.assertFalse(got_typed["qualified"])
         self.assertIn("thinking_differ", got_typed["issues"])
 
+        cli_depth = (cli._MAX_RECEIPT_JSON_DEPTH - 4) // 2
+        cli_left = {**_report(), "thinking": nested_meta(False, depth=cli_depth)}
+        cli_right = {**_report(), "thinking": nested_meta(False, depth=cli_depth)}
+        cli_typed = {**_report(), "thinking": nested_meta(0, depth=cli_depth)}
+
         with tempfile.TemporaryDirectory() as tmp:
             a_path = Path(tmp) / "a.json"
             b_path = Path(tmp) / "b.json"
             c_path = Path(tmp) / "c.json"
-            a_path.write_text(json.dumps(left_equal), encoding="utf-8")
-            b_path.write_text(json.dumps(right_equal), encoding="utf-8")
-            c_path.write_text(json.dumps(right_typed), encoding="utf-8")
+            a_path.write_text(json.dumps(cli_left), encoding="utf-8")
+            b_path.write_text(json.dumps(cli_right), encoding="utf-8")
+            c_path.write_text(json.dumps(cli_typed), encoding="utf-8")
             out_ok = io.StringIO()
             with contextlib.redirect_stdout(out_ok):
                 code_ok = cli.main(["compare", str(a_path), str(b_path)])

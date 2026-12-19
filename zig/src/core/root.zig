@@ -7,6 +7,7 @@ pub const slot_compactor = @import("slot_compactor/root.zig");
 pub const moe_hetero = @import("moe_hetero/root.zig");
 pub const weight_readout = @import("weight_readout/root.zig");
 pub const mode_sampling = @import("mode_sampling/root.zig");
+pub const kv_exponent_pack = @import("kv_exponent_pack/root.zig");
 pub const zero_trust = @import("zero_trust/root.zig");
 pub const edit_copy_drafter = @import("edit_copy_drafter/root.zig");
 
@@ -16,9 +17,12 @@ pub const metal_vm = @import("metal_vm/root.zig");
 pub const ue8m0_codec = @import("ue8m0_codec/root.zig");
 pub const tier_hud = @import("tier_hud/root.zig");
 pub const moe_expert_prefetch = @import("moe_expert_prefetch/root.zig");
+pub const espa_expert_stream = @import("espa_expert_stream/root.zig");
 pub const prefill_sched = @import("prefill_sched/root.zig");
 pub const fair_scheduler = @import("fair_scheduler/root.zig");
 pub const kv_compress_lossless = @import("kv_compress_lossless/root.zig");
+pub const roofline_banner = @import("roofline_banner/root.zig");
+pub const warm_pool = @import("warm_pool/root.zig");
 pub const chunked_write = @import("chunked_write.zig");
 pub const weight_only = @import("weight_only.zig");
 pub const profile = @import("profile");
@@ -153,6 +157,7 @@ pub const mel = @import("mel.zig");
 pub const kv_pool = @import("kv_pool.zig");
 pub const kv_defrag = @import("kv_defrag/root.zig");
 pub const kv_brain_store = @import("kv_brain_store/root.zig");
+pub const kv_offload_tier = @import("kv_offload_tier/root.zig");
 pub const adaptive_effort = @import("adaptive_effort/root.zig");
 pub const kv_ring_window = @import("kv_ring_window/root.zig");
 pub const loop_order = @import("loop_order.zig");
@@ -175,8 +180,11 @@ test {
     _ = edit_copy_drafter;
     _ = bos_sink_guard;
     _ = metal_vm;
+    _ = roofline_banner;
+    _ = warm_pool;
     _ = ue8m0_codec;
     _ = moe_expert_prefetch;
+    _ = espa_expert_stream;
     _ = prefill_sched;
     _ = fair_scheduler;
     _ = rope_words;
@@ -291,6 +299,7 @@ test {
     _ = vision_embed_cache;
     _ = kv_brain;
     _ = kv_compress_lossless;
+    _ = kv_offload_tier;
     _ = turn_branch_ledger;
 }
 

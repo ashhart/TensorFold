@@ -3,6 +3,7 @@ const std = @import("std");
 const config = @import("../config.zig");
 const index = @import("../index.zig");
 const plan = @import("plan.zig");
+const kv_host = @import("kv_host.zig");
 const tensors = @import("tensors.zig");
 
 const prefix = tensors.transformers;
@@ -70,6 +71,21 @@ pub fn admit(
     scratch: u64,
     missing: *[]const u8,
 ) !Fit {
+    return admitWithKv(a, c, index_json, world, window, room, scratch, false, missing);
+}
+
+/// `admit` with explicit `host_kv`: sparse KV counts against host RAM rather than device VRAM when true.
+pub fn admitWithKv(
+    a: std.mem.Allocator,
+    c: *const config.Config,
+    index_json: []const u8,
+    world: u32,
+    window: u64,
+    room: u64,
+    scratch: u64,
+    host_kv: bool,
+    missing: *[]const u8,
+) !Fit {
     if (world != 1) return error.Exl3OneRank;
     if (c.ple_count != 1 or c.experts == 0 or c.topk == 0 or c.topk > 31) return error.InvalidFlashShape;
     const doc = try std.json.parseFromSliceLeaky(std.json.Value, a, index_json, .{});
@@ -82,12 +98,16 @@ pub fn admit(
     if (total == null or total.? != .integer or total.?.integer <= 0) return error.InvalidFlashIndex;
     const weights: u64 = @intCast(total.?.integer);
     // the tables as the source stores them: BF16 rows of ple_dim / heads values
-    const host = try plan.tableRows(c) * (c.ple_dim / try c.ngramHeadCount()) * 2 * c.ple_count;
+    const tables_host = try plan.tableRows(c) * (c.ple_dim / try c.ngramHeadCount()) * 2 * c.ple_count;
     const token = try plan.tokenBytesForRank(c, 1, 0, 2, has_mtp);
     if (token == 0) return error.InvalidFlashShape;
     const stream = try plan.streamBytes(c, 1);
+    if (host_kv) {
+        const fits = kv_host.fitsVram(room, weights, scratch, stream);
+        return .{ .weights = weights, .host = tables_host +| window *| token, .most = if (fits) window else 0, .fits = fits, .has_mtp = has_mtp };
+    }
     const most = plan.Fit.window(room, weights, scratch, token, stream);
-    return .{ .weights = weights, .host = host, .most = most, .fits = most >= window, .has_mtp = has_mtp };
+    return .{ .weights = weights, .host = tables_host, .most = most, .fits = most >= window, .has_mtp = has_mtp };
 }
 
 fn exl3Index(a: std.mem.Allocator, c: *const config.Config, drop: ?[]const u8, with_mtp: bool) ![]const u8 {

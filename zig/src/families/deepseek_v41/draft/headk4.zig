@@ -1,4 +1,4 @@
-//! HeadK4, opt-in and off by default: a calibrated 4-bit copy of DSpark's draft-only Markov head (host contract).
+//! HeadK4, opt-in and off by default: a calibrated 4-bit copy of DSpark's draft-only Markov head.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
@@ -179,9 +179,67 @@ pub const Head = struct {
         return acc;
     }
 
-    /// z = base + bias after `prev` (-inf where id < 0), each candidate's sum in rank order as dspark's markovZ.
+    const vlanes = 8;
+    const Vec = @Vector(vlanes, f32);
+
+    /// z = base + bias after `prev` (-inf where id < 0); 8 lanes, each summed in rank order: same bits.
     pub fn markovZ(h: Head, ids: []const i32, base: []const f32, prev: u32, z: []f32) void {
-        for (ids, base, z) |id, b, *o| o.* = if (id < 0) -std.math.inf(f32) else b + h.bias(prev, @intCast(id));
+        if (ids.len == 0) return;
+        const g = h.w1.group;
+        const cols: usize = h.rank;
+        if (g < 2 or g % 2 != 0 or h.w2.group != g or h.w1.cols != cols or h.w2.cols != cols or cols % g != 0) {
+            for (ids, base, z) |id, b, *o| o.* = if (id < 0) -std.math.inf(f32) else b + h.bias(prev, @intCast(id));
+            return;
+        }
+        const n_groups = cols / g;
+        const half_cols = cols / 2;
+        const g2 = g / 2;
+        const prev_u: usize = prev;
+        const a_nib = h.w1.nib[prev_u * half_cols ..][0..half_cols];
+        const a_sc = h.w1.scale[prev_u * n_groups ..][0..n_groups];
+        var c0: usize = 0;
+        while (c0 < ids.len) : (c0 += vlanes) {
+            const nc = @min(vlanes, ids.len - c0);
+            var b_nib: [vlanes][*]const u8 = undefined;
+            var b_sc: [vlanes][*]const f16 = undefined;
+            for (0..vlanes) |j| {
+                const id = if (j < nc) ids[c0 + j] else -1;
+                if (id < 0) {
+                    b_nib[j] = a_nib.ptr;
+                    b_sc[j] = a_sc.ptr;
+                } else {
+                    const u: usize = @intCast(id);
+                    b_nib[j] = h.w2.nib[u * half_cols ..].ptr;
+                    b_sc[j] = h.w2.scale[u * n_groups ..].ptr;
+                }
+            }
+            var acc: Vec = @splat(0.0);
+            for (0..n_groups) |gi| {
+                const s1: f32 = a_sc[gi];
+                var s2: Vec = undefined;
+                inline for (0..vlanes) |j| s2[j] = b_sc[j][gi];
+                const byte0 = gi * g2;
+                for (0..g2) |bi| {
+                    const ab = a_nib[byte0 + bi];
+                    const a_lo: f32 = @as(f32, @floatFromInt(@as(i4, @bitCast(@as(u4, @truncate(ab)))))) * s1;
+                    const a_hi: f32 = @as(f32, @floatFromInt(@as(i4, @bitCast(@as(u4, @truncate(ab >> 4)))))) * s1;
+                    var b_lo_q: Vec = undefined;
+                    var b_hi_q: Vec = undefined;
+                    inline for (0..vlanes) |j| {
+                        const bb = b_nib[j][byte0 + bi];
+                        b_lo_q[j] = @floatFromInt(@as(i4, @bitCast(@as(u4, @truncate(bb)))));
+                        b_hi_q[j] = @floatFromInt(@as(i4, @bitCast(@as(u4, @truncate(bb >> 4)))));
+                    }
+                    acc += @as(Vec, @splat(a_lo)) * (b_lo_q * s2);
+                    acc += @as(Vec, @splat(a_hi)) * (b_hi_q * s2);
+                }
+            }
+            const sums: [vlanes]f32 = acc;
+            for (0..nc) |j| {
+                const id = ids[c0 + j];
+                z[c0 + j] = if (id < 0) -std.math.inf(f32) else base[c0 + j] + sums[j];
+            }
+        }
     }
 
     /// dspark's `confidenceAfter` over the K4 w1: the hidden part, the Markov part in rank order, the sigmoid.

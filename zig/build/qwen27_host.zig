@@ -189,6 +189,7 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step, build_options: *std.Buil
         test_step.dependOn(&ring_host.step);
         dspineHost(b, dspineRecording(b));
         fullCacheHost(b, mods.engine, api, mods.metal, mods.living, build_options);
+        @import("disk_identity_host.zig").qwen27Witness(b, mods.metal, mods.engine, api);
         b.step("test-sensenova-mtp-scratch-host", "SenseNova MTP scratch allocation sizes on the host").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.engine, .filters = &.{"mtp scratch"} })).step);
         const mac = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });
         const mac_mods = @import("metal_targets.zig").metalEngineModules(b, mac, .Debug, draft_ids);

@@ -17,6 +17,8 @@ pub const draft_ops = @import("draft_ops");
 
 test {
     _ = @import("families/glm/prefill_test.zig");
+    _ = @import("families/glm/prefill_warm_test.zig");
+    _ = @import("families/glm/metal_dflash_snap.zig");
     _ = @import("families/glm/prompt_images_test.zig");
 }
 

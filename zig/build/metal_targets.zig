@@ -57,7 +57,7 @@ pub fn kimiMetallib(b: *std.Build, flags: []const []const u8) std.Build.LazyPath
         const cc = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metal" });
         cc.addArgs(flags);
         cc.addPrefixedDirectoryArg("-I", b.path(kimi_dir));
-        cc.addFileInput(b.path(kimi_dir ++ "/kimi_common.h"));
+        for (metal_lists.kimi_deps) |dep| cc.addFileInput(b.path(dep));
         cc.addArg("-c");
         cc.addFileArg(b.path(b.fmt("{s}/{s}", .{ kimi_dir, name })));
         cc.addArg("-o");
@@ -171,6 +171,7 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     const nc_bytes = embedded(b, if (shaders) nc_lib else no_shaders, "nemochonk.metallib");
     engines.addImport("nemochonk", nc_mod);
     engines.addImport("nemochonk_metallib", nc_bytes);
+    @import("metal_muse_glimmer.zig").addTargets(b, target, optimize, metal, mods.engine, mods.lanes, engines, test_step, &mlx_flags, shaders, no_shaders, no_compiler);
     {
         const check_mod = b.createModule(.{
             .root_source_file = b.path("zig/tests/nemochonk/check.zig"),
@@ -585,6 +586,7 @@ pub fn distMetalServer(b: *std.Build, target: std.Build.ResolvedTarget, draft_id
     engines.addImport("kimi_metallib", embedded(b, kimiMetallib(b, &flags), "kimi.metallib"));
     engines.addImport("nemochonk", @import("metal_nemochonk.zig").module(b, target, .fast, m.metal, m.engine, m.lanes));
     engines.addImport("nemochonk_metallib", embedded(b, @import("metal_nemochonk.zig").metallib(b, &flags), "nemochonk.metallib"));
+    @import("metal_muse_glimmer.zig").addDist(b, target, m.metal, m.engine, m.lanes, engines, &flags);
     return metal_server.nativeServer(b, target, .fast, m.metal, m.engine, m.living, api, engines, build_options, null, null);
 }
 

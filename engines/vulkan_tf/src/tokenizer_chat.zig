@@ -10,7 +10,7 @@ pub const Methods = struct {
             .llama3 => "<|eot_id|>",
             .gemma => "<end_of_turn>",
             .gemma4 => "<turn|>",
-            .mistral => "[/INST]",
+            .mistral, .mistral5 => "[/INST]",
             .deepseek => "<\xEF\xBD\x9Cend\xE2\x96\x81of\xE2\x96\x81sentence\xEF\xBD\x9C>",
             .glm => "<|user|>",
             .qwen, .lfm2 => "<|im_end|>",
@@ -52,6 +52,49 @@ pub const Methods = struct {
                 }
                 if (add_gen_prompt) {
                     try out.appendSlice(a, "<|start_header_id|>assistant<|end_header_id|>\n\n");
+                }
+            },
+            .mistral5 => {
+                try out.appendSlice(a, "<s>");
+                var idx: usize = 0;
+                var sys_buf: std.ArrayList(u8) = .empty;
+                defer sys_buf.deinit(a);
+                while (idx < msgs.len) : (idx += 1) {
+                    if (!std.mem.eql(u8, msgs[idx].role, "system") and !std.mem.eql(u8, msgs[idx].role, "developer")) break;
+                    if (msgs[idx].content.len > 0) {
+                        if (sys_buf.items.len > 0) try sys_buf.appendSlice(a, "\n\n");
+                        try sys_buf.appendSlice(a, msgs[idx].content);
+                    }
+                }
+                if (sys_buf.items.len > 0) {
+                    try out.appendSlice(a, "[SYSTEM_PROMPT]");
+                    try out.appendSlice(a, sys_buf.items);
+                    try out.appendSlice(a, "[/SYSTEM_PROMPT]");
+                }
+                if (enable_thinking) {
+                    try out.appendSlice(a, "[MODEL_SETTINGS]{\"reasoning_effort\":\"high\"}[/MODEL_SETTINGS]");
+                }
+                while (idx < msgs.len) : (idx += 1) {
+                    const msg = msgs[idx];
+                    if (std.mem.eql(u8, msg.role, "user")) {
+                        try out.appendSlice(a, "[INST]");
+                        try out.appendSlice(a, msg.content);
+                        try out.appendSlice(a, "[/INST]");
+                    } else if (std.mem.eql(u8, msg.role, "assistant")) {
+                        try out.appendSlice(a, msg.content);
+                        if (add_gen_prompt or idx + 1 < msgs.len) try out.appendSlice(a, "</s>");
+                    } else if (std.mem.eql(u8, msg.role, "tool")) {
+                        try out.appendSlice(a, "[TOOL_RESULTS][TOOL_CONTENT]");
+                        try out.appendSlice(a, msg.content);
+                        try out.appendSlice(a, "[/TOOL_RESULTS]");
+                    } else if (std.mem.eql(u8, msg.role, "system") or std.mem.eql(u8, msg.role, "developer")) {
+                        try out.appendSlice(a, "[SYSTEM_PROMPT]");
+                        try out.appendSlice(a, msg.content);
+                        try out.appendSlice(a, "[/SYSTEM_PROMPT]");
+                    }
+                }
+                if (add_gen_prompt and !enable_thinking) {
+                    try out.appendSlice(a, "[THINK][/THINK]");
                 }
             },
             .mistral => {

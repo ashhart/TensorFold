@@ -61,3 +61,52 @@ test "tokenizer safety: duplicate merge entries preserve the earliest highest-pr
     defer a.free(ids);
     try std.testing.expectEqualSlices(u32, &.{ 3, 2 }, ids);
 }
+
+test "tokenizer safety: decodeByteLevel and decodeMetaspace preserve UTF-8 tails in one allocation" {
+    const a = std.testing.allocator;
+    var counting = std.testing.FailingAllocator.init(a, .{});
+    var tok = Tokenizer{
+        .a = counting.allocator(),
+        .vocab_size = 0,
+        .id_to_bytes = &.{},
+    };
+    tok.initByteTables();
+
+    const tail = try tok.decodeByteLevel("\xC4");
+    defer counting.allocator().free(tail);
+    try std.testing.expectEqualSlices(u8, "\xC4", tail);
+
+    var c_bl = std.testing.FailingAllocator.init(a, .{});
+    tok.a = c_bl.allocator();
+    const bl = try tok.decodeByteLevel("\xC4\xA0hello\xC4\xA0world\xC4\xA01234567890");
+    defer c_bl.allocator().free(bl);
+    try std.testing.expectEqualStrings(" hello world 1234567890", bl);
+    try std.testing.expectEqual(@as(usize, 1), c_bl.alloc_index);
+    try std.testing.expectEqual(@as(usize, 0), c_bl.resize_index);
+    try std.testing.expectEqual(@as(usize, 0), c_bl.deallocations);
+
+    var c_ms = std.testing.FailingAllocator.init(a, .{});
+    tok.a = c_ms.allocator();
+    const ms = try tok.decodeMetaspace("\xE2\x96\x81hello\xE2\x96\x81world\xE2\x96\x811234567890");
+    defer c_ms.allocator().free(ms);
+    try std.testing.expectEqualStrings(" hello world 1234567890", ms);
+    try std.testing.expectEqual(@as(usize, 1), c_ms.alloc_index);
+    try std.testing.expectEqual(@as(usize, 0), c_ms.resize_index);
+    try std.testing.expectEqual(@as(usize, 0), c_ms.deallocations);
+}
+
+test "tokenizer safety: tekken.json refuses oversized default_num_special_tokens" {
+    const a = std.testing.allocator;
+    try std.testing.expectError(
+        error.InvalidTokenizer,
+        Tokenizer.loadTekkenJson(a, "{\"config\":{\"default_num_special_tokens\":9223372036854775807,\"default_vocab_size\":16}}"),
+    );
+    var tok = try Tokenizer.loadTekkenJson(
+        a,
+        "{\"config\":{\"default_num_special_tokens\":2,\"default_vocab_size\":4}," ++
+            "\"special_tokens\":[{\"rank\":0,\"token_str\":\"<s>\"}]," ++
+            "\"vocab\":[{\"rank\":0,\"token_bytes\":\"YQ==\"},{\"rank\":9223372036854775807,\"token_bytes\":\"Yg==\"}]}",
+    );
+    defer tok.deinit();
+    try std.testing.expectEqualStrings("a", tok.decodeToken(2));
+}

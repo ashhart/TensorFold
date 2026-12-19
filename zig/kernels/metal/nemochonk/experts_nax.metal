@@ -192,16 +192,18 @@ template <int TM, int NSG, bool RELU2>
   device const uchar* wp_e = wp_slab + ulong(e) * wp_st;
   device const uchar* ws_e = ws_slab + ulong(e) * ws_st;
 
-  threadgroup bfloat sm_w[64u * 64u];
+  threadgroup bfloat sm_w[2][64u * 64u];
   constexpr auto desc = matmul2d_descriptor(
       TM, 64, 64, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
   matmul2d<desc, execution_simdgroups<NSG>> op;
 
   tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tx(
       const_cast<device bfloat*>(X + ulong(first) * a.K), dextents<int32_t, 2>(int(a.K), int(rn)));
-  tensor<threadgroup bfloat, extents<int32_t, 64, 64>, tensor_inline> tw(sm_w, extents<int32_t, 64, 64>());
+  tensor<threadgroup bfloat, extents<int32_t, 64, 64>, tensor_inline> tw0(sm_w[0], extents<int32_t, 64, 64>());
+  tensor<threadgroup bfloat, extents<int32_t, 64, 64>, tensor_inline> tw1(sm_w[1], extents<int32_t, 64, 64>());
   auto a0 = tx.slice(0, 0);
-  auto b0 = tw.slice(0, 0);
+  auto b0 = tw0.slice(0, 0);
+  auto b1 = tw1.slice(0, 0);
   auto tot = op.template get_destination_cooperative_tensor<
       metal::remove_addrspace_t<decltype(a0)>, metal::remove_addrspace_t<decltype(b0)>, float>();
   #pragma clang loop unroll(full)
@@ -214,30 +216,38 @@ template <int TM, int NSG, bool RELU2>
   device const uchar* wp_row = wp_e + ulong(live ? (n0 + rw) : 0u) * rowb;
   device const uchar* ws_row = ws_e + ulong(live ? (n0 + rw) : 0u) * k_groups;
 
-  for (uint k0 = 0u; k0 < a.K; k0 += 64u) {
-    if (live) {
-      if constexpr (NSG == 4) {
-        const uint col32 = sub << 5;
-        threadgroup bfloat4* dst = reinterpret_cast<threadgroup bfloat4*>(sm_w + rw * 64u + col32);
-        const float sc = nc_e8m0_fp4(ws_row[(k0 + col32) >> 5]);
-        const uint4 q = *reinterpret_cast<device const uint4*>(wp_row + ((k0 + col32) >> 1));
-        nc_xp_fp4_dequant8_bf(q.x, sc, dst[0], dst[1]);
-        nc_xp_fp4_dequant8_bf(q.y, sc, dst[2], dst[3]);
-        nc_xp_fp4_dequant8_bf(q.z, sc, dst[4], dst[5]);
-        nc_xp_fp4_dequant8_bf(q.w, sc, dst[6], dst[7]);
-      } else {
-        const uint col16 = sub << 4;
-        threadgroup bfloat4* dst = reinterpret_cast<threadgroup bfloat4*>(sm_w + rw * 64u + col16);
-        const float sc = nc_e8m0_fp4(ws_row[(k0 + col16) >> 5]);
-        const uint2 q = *reinterpret_cast<device const uint2*>(wp_row + ((k0 + col16) >> 1));
-        nc_xp_fp4_dequant8_bf(q.x, sc, dst[0], dst[1]);
-        nc_xp_fp4_dequant8_bf(q.y, sc, dst[2], dst[3]);
-      }
+  auto load_tile = [&](uint k0, uint buf) {
+    if (!live) return;
+    if constexpr (NSG == 4) {
+      const uint col32 = sub << 5;
+      threadgroup bfloat4* dst = reinterpret_cast<threadgroup bfloat4*>(sm_w[buf] + rw * 64u + col32);
+      const float sc = nc_e8m0_fp4(ws_row[(k0 + col32) >> 5]);
+      const uint4 q = *reinterpret_cast<device const uint4*>(wp_row + ((k0 + col32) >> 1));
+      nc_xp_fp4_dequant8_bf(q.x, sc, dst[0], dst[1]);
+      nc_xp_fp4_dequant8_bf(q.y, sc, dst[2], dst[3]);
+      nc_xp_fp4_dequant8_bf(q.z, sc, dst[4], dst[5]);
+      nc_xp_fp4_dequant8_bf(q.w, sc, dst[6], dst[7]);
+    } else {
+      const uint col16 = sub << 4;
+      threadgroup bfloat4* dst = reinterpret_cast<threadgroup bfloat4*>(sm_w[buf] + rw * 64u + col16);
+      const float sc = nc_e8m0_fp4(ws_row[(k0 + col16) >> 5]);
+      const uint2 q = *reinterpret_cast<device const uint2*>(wp_row + ((k0 + col16) >> 1));
+      nc_xp_fp4_dequant8_bf(q.x, sc, dst[0], dst[1]);
+      nc_xp_fp4_dequant8_bf(q.y, sc, dst[2], dst[3]);
     }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
+  };
+
+  uint cur = 0u;
+  load_tile(0u, 0u);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (uint k0 = 0u; k0 < a.K; k0 += 64u) {
+    const uint nxt = cur ^ 1u;
+    if (k0 + 64u < a.K) load_tile(k0 + 64u, nxt);
     auto ak = tx.slice(int(k0), 0);
-    op.run(ak, b0, tot);
+    if (cur == 0u) op.run(ak, b0, tot);
+    else op.run(ak, b1, tot);
     if (k0 + 64u < a.K) threadgroup_barrier(mem_flags::mem_threadgroup);
+    cur = nxt;
   }
 
   const uint cols_rem = min(64u, a.N - n0);
@@ -391,7 +401,7 @@ inline void nc_fp4_dequant32_us_bf(device const uchar* wp, float sc, threadgroup
   uint pos_k[16]; float w_k[16];
   for (uint k = 0; k < a.topk; ++k) { pos_k[k] = where[ulong(r) * a.topk + k]; w_k[k] = tw[ulong(r) * a.topk + k]; }
   const uint N4 = a.N >> 2;
-  float4 v_reg[2]; float ss = 0.0f; uint n_loc = 0;
+  float4 v_reg[4]; float ss = 0.0f; uint n_loc = 0;
   for (uint d4 = t; d4 < N4; d4 += 256u) {
     float4 s = float4(0.0f);
     for (uint k = 0; k < a.topk; ++k) {

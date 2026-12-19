@@ -271,3 +271,12 @@ test "dynamic streams: C stats ABI checks u32 max, max+1 cached boundary, and to
     try std.testing.expect(std.mem.indexOf(u8, c_src, "@intCast(ws.cached_tokens)") == null);
     try std.testing.expect(std.mem.indexOf(u8, c_src, "@intCast(ws.total_generated)") == null);
 }
+
+test "dynamic streams: chunkEnd clamps out-of-range base and zero rows without asserting" {
+    try std.testing.expectEqual(@as(usize, 4), host.chunkEnd(0, 10, 4));
+    try std.testing.expectEqual(@as(usize, 10), host.chunkEnd(8, 10, 4));
+    try std.testing.expectEqual(@as(usize, 5), host.chunkEnd(5, 5, 4));
+    try std.testing.expectEqual(@as(usize, 5), host.chunkEnd(8, 5, 4));
+    try std.testing.expectEqual(@as(usize, 3), host.chunkEnd(2, 5, 0));
+    try std.testing.expectEqual(@as(usize, 0), host.chunkEnd(0, 0, 0));
+}

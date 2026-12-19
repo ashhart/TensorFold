@@ -116,7 +116,7 @@ test "tokenizer ws/chat: formatChatStyleMessages and formatChatMessages pre-size
         .{ .role = "user", .content = "Summarize." },
     };
 
-    const styles = [_]ChatStyle{ .qwen, .llama3, .mistral, .gemma, .gemma4, .deepseek, .glm, .lfm2 };
+    const styles = [_]ChatStyle{ .qwen, .llama3, .mistral, .mistral5, .gemma, .gemma4, .deepseek, .glm, .lfm2 };
     for (styles) |style| {
         var tok: Tokenizer = undefined;
         tok.chat_style = style;
@@ -128,6 +128,8 @@ test "tokenizer ws/chat: formatChatStyleMessages and formatChatMessages pre-size
             const out = try tok.formatChatStyleMessages(counting.allocator(), &msgs, true, think);
             defer counting.allocator().free(out);
             try std.testing.expectEqual(@as(usize, 1), counting.alloc_index);
+            try std.testing.expectEqual(@as(usize, 0), counting.resize_index);
+            try std.testing.expectEqual(@as(usize, 0), counting.deallocations);
             try std.testing.expect(out.len > 2 * big.len);
         }
     }
@@ -136,6 +138,8 @@ test "tokenizer ws/chat: formatChatStyleMessages and formatChatMessages pre-size
     const out2 = try Tokenizer.formatChatMessages(counting2.allocator(), &msgs, true, false);
     defer counting2.allocator().free(out2);
     try std.testing.expectEqual(@as(usize, 1), counting2.alloc_index);
+    try std.testing.expectEqual(@as(usize, 0), counting2.resize_index);
+    try std.testing.expectEqual(@as(usize, 0), counting2.deallocations);
     try std.testing.expect(std.mem.endsWith(u8, out2, "<|im_start|>assistant\n<think>\n\n</think>\n\n"));
 }
 

@@ -179,9 +179,9 @@ pub fn compileBasePipelines(
 ) !dm.Day0Pipelines {
     var p = dm.Day0Pipelines{};
     errdefer p.deinit(ctx);
-    p.embed = try buildAndCompile(a, ctx, .{ .kind = .day0_embed, .k = cfg.hidden, .dtype = cfg.dtype }, caps, "day0_embed");
+    p.embed = try buildAndCompile(a, ctx, .{ .kind = .day0_embed, .k = cfg.hidden, .dtype = cfg.dtype, .embed_rms_norm = cfg.embed_rms_norm }, caps, "day0_embed");
     p.act_mul = try buildAndCompile(a, ctx, .{ .kind = .day0_act_mul, .k = cfg.intermediate, .dtype = cfg.dtype, .act = cfg.act }, caps, "day0_act_mul");
-    p.rope_kv = try buildAndCompile(a, ctx, .{ .kind = .day0_rope_kv, .k = cfg.head_dim, .n = cfg.heads + cfg.kv_heads, .dtype = cfg.dtype }, caps, "day0_rope_kv");
+    p.rope_kv = try buildAndCompile(a, ctx, .{ .kind = .day0_rope_kv, .k = cfg.head_dim, .n = cfg.heads + cfg.kv_heads, .dtype = cfg.dtype, .weightless_qk_norm = cfg.weightless_qk_norm }, caps, "day0_rope_kv");
     p.logit_post = try buildAndCompile(a, ctx, .{ .kind = .day0_logit_post, .k = cfg.vocab, .dtype = cfg.dtype }, caps, "day0_logit_post");
     p.argmax = try buildAndCompile(a, ctx, .{ .kind = .day0_argmax, .k = cfg.vocab, .dtype = cfg.dtype }, caps, "day0_argmax");
 
@@ -218,6 +218,10 @@ pub fn compileBasePipelines(
 
     const norm_k: cg.KernelKey = .{ .kind = .day0_add_norm, .k = cfg.hidden, .n = 1, .dtype = cfg.dtype, .norm_add_one = cfg.norm_add_one, .is_layernorm = cfg.is_layernorm };
     p.t_add_norm = tuner.registerTarget(norm_k, try buildAndCompile(a, ctx, norm_k, caps, "day0_add_norm"));
+    if (cfg.final_norm_plain and cfg.norm_add_one) {
+        const fn_k: cg.KernelKey = .{ .kind = .day0_add_norm, .k = cfg.hidden, .n = 1, .dtype = cfg.dtype, .norm_add_one = false, .is_layernorm = cfg.is_layernorm };
+        p.final_norm_plain = try buildAndCompile(a, ctx, fn_k, caps, "day0_final_norm");
+    }
 
     const attn_k: cg.KernelKey = .{ .kind = .day0_attn, .k = cfg.head_dim, .n = cfg.heads, .dtype = cfg.dtype };
     p.t_attn = tuner.registerTarget(attn_k, try buildAndCompile(a, ctx, attn_k, caps, "day0_attn"));
@@ -260,7 +264,7 @@ pub fn configFromAdmit(c: admit.Config) dm.Day0Config {
         .head_dim = c.head_dim,
         .rot_dim = c.rotDim(),
         .vocab = c.vocab,
-        .max_pos = @min(c.max_pos, 32768),
+        .max_pos = c.max_pos,
         .eps = c.eps,
         .post_norm_eps = c.post_norm_eps,
         .act = c.act,
@@ -269,6 +273,9 @@ pub fn configFromAdmit(c: admit.Config) dm.Day0Config {
         .rope_theta = c.rope_theta,
         .tie_embeddings = c.tie_embeddings,
         .norm_add_one = c.norm_add_one,
+        .final_norm_plain = c.final_norm_plain,
+        .embed_rms_norm = c.embed_rms_norm,
+        .weightless_qk_norm = c.weightless_qk_norm,
         .is_layernorm = c.is_layernorm,
         .scale_embeddings = c.scale_embeddings,
         .residual_scale = c.residual_scale,

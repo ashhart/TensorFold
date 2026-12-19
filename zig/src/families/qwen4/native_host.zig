@@ -33,14 +33,24 @@ pub fn refusalFor(o: anytype, backend: @import("native_admission.zig").Backend) 
 }
 /// The MTP head's draft cap per round when --mtp-drafts is not given.
 pub const default_mtp_depth: u32 = 4;
-/// An MTP head drafts shared rounds when an explicit depth is given; the default drafts lone rounds.
+/// Returns whether target facts bind measured shared-round costs.
+pub fn hasSharedPrices(target: anytype) bool {
+    return target.shared_costs.len > 0 or (!target.window_costs_lone and target.window_costs.len > 0);
+}
+/// Unpriced host-sync MTP stays in lone rounds even when --mtp-drafts sets an explicit depth.
 pub fn mtpLoneOnly(mtp_drafts: ?u32, kind: @import("native_admission.zig").Backend) bool {
+    _ = mtp_drafts;
     _ = kind;
-    return mtp_drafts == null;
+    return true;
+}
+/// Keeps unpriced host-sync MTP in lone rounds so --mtp-drafts never forces shared_heads = true.
+pub fn configureMtp(drafter: anytype, target: anytype, mtp_drafts: ?u32, kind: @import("native_admission.zig").Backend) void {
+    _ = kind;
+    drafter.lone_only = mtp_drafts == null or !hasSharedPrices(target);
 }
 
 pub fn configureDflash(drafter: anytype, target: anytype, shared_two: bool) void {
-    const priced = target.shared_costs.len > 0 or (!target.window_costs_lone and target.window_costs.len > 0);
+    const priced = hasSharedPrices(target);
     drafter.lone_only = !shared_two and !priced;
     drafter.pair_block = if (shared_two) @import("dflash2_drafter.zig").pair_rows else 0;
 }
@@ -279,7 +289,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                     std.log.warn("Qwen4: MTP drafting is off ({s}); copied drafts remain", .{if (why.name().len > 0) why.name() else @errorName(err)});
                     break :mtp;
                 };
-                h.mtp.?.lone_only = mtpLoneOnly(o.mtp_drafts, E.Gpu.kind);
+                configureMtp(h.mtp.?, facts, o.mtp_drafts, E.Gpu.kind);
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.mtp.?.drafter());
                 h.wrap_ready = true;
                 facts = h.wrap.facts(facts);

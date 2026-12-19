@@ -96,7 +96,7 @@
   float w_k[16];
   for (uint k = 0; k < a.topk; ++k) w_k[k] = tw[k];
   const uint N4 = a.N >> 2;
-  float4 v_reg[2];
+  float4 v_reg[4];
   float ss = 0.0f;
   uint n_loc = 0;
   for (uint d4 = t; d4 < N4; d4 += 256u) {
