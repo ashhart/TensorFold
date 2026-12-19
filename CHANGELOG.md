@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(mtp): add end-to-end host regression tests for sampled keyed-draw drafts and fused-argmax gating (`test-qwen4-mtp-sampled-host`) (#9696)
+
 - Qwen4 CUDA: add opt-in `TF_QWEN4_AGG_PREFILL=1` cross-session aggregate prefill scheduling with streamed drafter taps, minimal LM-head windows, and solo byte-parity host tests (#10474).
 
 - tools: enforce pre-parse JSON depth, finite-float, unique-key, URL, and atomic-write guards in `bench_cache_agents.py` (#9891)
