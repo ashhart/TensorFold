@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal(lbf11): add shared bit-exact lossless LBF11 BF16 packing and GEMV library (#10611)
+
 - core: harden picture, tokenizer, and template parsers against panics and DoS (#10602)
 
 - core(boot_manifest): add cached-weight integrity manifest and coalesced shard read planner (#10568)
