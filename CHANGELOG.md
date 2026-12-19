@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Update remaining 7_168 Vulkan ceiling expectation in `web/tests/test_hardware_estimator.py` to 8_192 (#10763)
+
 - Update hardware estimator Vulkan SDPA context ceiling from 7168 to 8192 to match native Vulkan state (#10758)
 
 - Add NemoChonk multi-image ordering and follow-up chat prompt tests (Carries #10749) (#10756)
