@@ -448,7 +448,11 @@ pub const Prompt = struct {
                 ch.e.barrier();
                 g.rmsnorm(&env.p.glue, ch.e, hr, env.model.top.norm, hn, b - h0, H, c.eps);
                 ch.e.barrier();
-                if (env.model.top.head_x3) |m| try x.x3Proj(ch.e, m, hn, lg, b - h0, true) else try g.mv(&env.p.glue, ch.e, hn, env.model.top.head, lg, b - h0, H, c.vocab, true);
+                if (env.model.top.head_x3) |m| {
+                    try x.x3Proj(ch.e, m, hn, lg, b - h0, true);
+                } else if (env.model.top.head_lbf11 != null and env.p.lbf11 != null and (b - h0) <= 16) {
+                    env.p.lbf11.?.encode(ch.e, hn.buf, hn.off, env.model.top.head_lbf11.?, lg.buf, lg.off, b - h0, H, c.vocab, 0, 0, 1, true, false);
+                } else try g.mv(&env.p.glue, ch.e, hn, env.model.top.head, lg, b - h0, H, c.vocab, true);
                 ch.e.barrier();
                 ch.spent(mark);
             }
