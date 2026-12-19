@@ -216,10 +216,10 @@ fn parseMultimodalItem(
         const bytes = try images.sourceBytes(cx, fetch, url, limits, img_used.*, deadline);
         img_used.* += bytes.len;
         switch (images.sniff(bytes)) {
-            .png, .jpeg, .webp => {},
-            .gif, .other => return cx.refuse(try std.fmt.allocPrint(
+            .png, .jpeg, .webp, .gif, .bmp, .tiff => {},
+            .other => return cx.refuse(try std.fmt.allocPrint(
                 cx.a,
-                "image {d} is not PNG, JPEG or WebP; send one of those",
+                "image {d} is not PNG, JPEG, WebP, GIF, BMP or TIFF; send one of those",
                 .{idx + 1},
             )),
         }

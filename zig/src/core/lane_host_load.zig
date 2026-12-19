@@ -111,7 +111,7 @@ pub fn progress(h: *LaneHost, job: *Job) void {
     if (s.cached == p.hint or s.reuse_failed) p.sure = true; // a returned chunk has settled the restore
     if (!h.core.backend.vtable.reports_fill or !p.sure) return; // a start in doubt counts at the report
     const start = if (s.reuse_failed) 0 else @max(s.cached, p.hint);
-    const d = (s.fill_at.load(.monotonic) -| start) -| p.credited;
+    const d = (@import("lane_host_mem_governor.zig").progress(h, job) -| start) -| p.credited;
     if (d == 0) return;
     h.load.prefill_compute += d;
     p.credited += d;
@@ -119,7 +119,7 @@ pub fn progress(h: *LaneHost, job: *Job) void {
     p.pending_ns = 0;
 }
 
-/// The pass reported: its remaining computed tokens, its restored ones and its time; the caller holds the host mutex.
+/// pass reported: its remaining computed tokens, its restored ones and its time; the caller holds the host mutex.
 pub fn credit(h: *LaneHost, job: *Job) void {
     if (job.stream.reuse_failed) fallback(h, job);
     const p = &job.load;
@@ -220,6 +220,21 @@ pub fn yielded(h: *LaneHost) void {
     h.load.yields += 1;
 }
 
+/// Whether an admitted job has finished prefill and is generating output tokens.
+pub fn isDecoding(job: *const Job) bool {
+    return job.prefilled != null and job.request.max_tokens > 0 and !job.request.promptOnly();
+}
+
+/// Exact prefill/decode partition of admitted requests; caller holds the host mutex.
+pub fn phaseCounts(h: *const LaneHost) struct { prefilling: u32, decoding: u32 } {
+    var prefilling: u32 = 0;
+    var decoding: u32 = 0;
+    for (h.admitted.items) |job| {
+        if (isDecoding(job)) decoding += 1 else prefilling += 1;
+    }
+    return .{ .prefilling = prefilling, .decoding = decoding };
+}
+
 /// The `requests` group from the host's lists; the caller holds the host mutex.
 fn requests(h: *const LaneHost) ledger.Requests {
     var waiting_tokens: u64 = 0;
@@ -228,9 +243,12 @@ fn requests(h: *const LaneHost) ledger.Requests {
         waiting_tokens += job.request.prompt.len;
         by_reason[@backingInt(job.wait_reason)] += 1; // stored on the admission path: nothing is asked here
     }
+    const phases = phaseCounts(h);
     const left = filling(h);
     return .{
         .running = @intCast(h.admitted.items.len),
+        .prefilling = phases.prefilling,
+        .decoding = phases.decoding,
         .waiting = @intCast(h.queued.items.len),
         .waiting_prompt_tokens = waiting_tokens,
         .filling_left = left,
@@ -251,7 +269,8 @@ fn filling(h: *const LaneHost) ?u64 {
     for (h.admitted.items) |job| {
         if (!job.fill_on.load(.acquire) or job.request.background or !job.load.on) continue; // reported: none left
         any = true;
-        const done: u64 = if (job.load.sure) job.stream.fill_at.load(.monotonic) else 0; // a reuse hint is not progress
+        // a reuse hint is not progress
+        const done: u64 = if (job.load.sure) @import("lane_host_mem_governor.zig").progress(h, job) else 0;
         left += job.request.prompt.len -| done;
     }
     if (any and !h.core.backend.vtable.reports_fill) return null;

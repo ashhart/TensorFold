@@ -12,7 +12,10 @@ const { AssistantMessage, UserBubble } = load('src/components/timeline.tsx', {
   '../lib/turn-blocks': { isEstimatedThroughputMeta: () => false },
   '../lib/artifact-preview': { telemetryFromStats: () => null },
   './reading/artifact-telemetry': { ArtifactTelemetryContext: { Provider: ({ children }: { children?: unknown }) => children } },
-  './AttachmentChips': { AttachmentChips: 'attachments' }, '../lib/run-recovery': {},
+  './AttachmentChips': { AttachmentChips: 'attachments' },
+  './RenderErrorBoundary': { RenderErrorBoundary: ({ children }: { children?: unknown }) => children },
+  './ApprovalCard': { formatApprovalSubjectForDisplay: (value: string) => value },
+  '../lib/run-recovery': {},
 })
 const calls: Array<string | undefined> = []
 let tree = assistantHooks.render(() => AssistantMessage({ text: 'Original assistant text', meta: 'Original diagnostic footer', onQuote: (value?: string) => calls.push(value) }))

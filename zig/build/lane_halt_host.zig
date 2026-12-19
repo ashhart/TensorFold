@@ -2,6 +2,7 @@
 const std = @import("std");
 
 pub fn steps(b: *std.Build) void {
+    @import("draft_hint_host.zig").steps(b);
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
     b.step("test-first-draw-ownership-host", "First-token handles drain on forced admission and failure unwind").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{ "first draw ownership:", "open_first_test" } })).step);
     b.step("test-shared-price-config-host", "Shared draft price predicate accepts every measured or nonshared shape").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"checkSharedPrices:"} })).step);

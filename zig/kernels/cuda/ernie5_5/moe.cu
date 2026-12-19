@@ -56,7 +56,55 @@ __device__ __forceinline__ void own(const int* __restrict__ ids, const float* __
     if (owt) owt[p] = in ? wts[p] : 0.0f;
 }
 
+enum Take { mine, every, skip };
+
+// Row blockIdx.x's partial at dim d: tf_moe_combine's fma chain, y read where own >= 0 and 0 taken at the others.
+template <Take T>
+__device__ __forceinline__ void combine(const float* __restrict__ y, const float* __restrict__ w,
+                                        const int* __restrict__ own, float* __restrict__ out, int slots, int dims) {
+    const long long r = blockIdx.x;
+    const int d = blockIdx.y * blockDim.x + threadIdx.x;
+    if (d >= dims) return;
+    float acc = 0.0f;
+    for (int k = 0; k < slots; k += 8) {  // eight slots' loads in flight, then folded in order
+        float v[8], wk[8];
+        bool in[8];
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const long long p = r * slots + k + i;
+            const bool there = k + i < slots;
+            in[i] = there && (T == every || own[p] >= 0);
+            wk[i] = there ? w[p] : 0.0f;
+            v[i] = in[i] ? y[p * dims + d] : 0.0f;
+        }
+#pragma unroll
+        for (int i = 0; i < 8; ++i)
+            if (k + i < slots && (T != skip || in[i])) acc = __fmaf_rn(wk[i], v[i], acc);
+    }
+    out[r * dims + d] = acc;
+}
+
 }  // namespace ernie55r
+
+// A rank's fp32 partial [rows][dims] from y [rows][slots][dims] and weights [rows][slots], y read at its slots only.
+extern "C" __global__ void __launch_bounds__(256)
+    tf_ernie55_moe_combine(const float* __restrict__ y, const float* __restrict__ w, const int* __restrict__ own,
+                           float* __restrict__ out, int slots, int dims) {
+    ernie55r::combine<ernie55r::mine>(y, w, own, out, slots, dims);
+}
+
+// The contract's planted controls: y read at every slot, and the others' fma left out.
+extern "C" __global__ void __launch_bounds__(256)
+    tf_ctl_ernie55_moe_combine_every(const float* __restrict__ y, const float* __restrict__ w,
+                                     const int* __restrict__ own, float* __restrict__ out, int slots, int dims) {
+    ernie55r::combine<ernie55r::every>(y, w, own, out, slots, dims);
+}
+
+extern "C" __global__ void __launch_bounds__(256)
+    tf_ctl_ernie55_moe_combine_skip(const float* __restrict__ y, const float* __restrict__ w,
+                                    const int* __restrict__ own, float* __restrict__ out, int slots, int dims) {
+    ernie55r::combine<ernie55r::skip>(y, w, own, out, slots, dims);
+}
 
 // A rank's picks as its experts' ids, or an owner's weights with the other's slots 0; 256 pairs a block.
 extern "C" __global__ void __launch_bounds__(256)

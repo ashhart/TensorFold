@@ -103,57 +103,7 @@ pub fn packQkExperts(dst: [*]u8, w_t: st.Tensor, s_opt: ?st.Tensor, b_opt: ?st.T
     dispatch_apply_f(n_experts * tiles, q, &job, packExpertTileWorker);
 }
 
-fn requireElems(t: st.Tensor, want: usize) !void {
-    if ((t.checkedElemCount() catch return error.InvalidCheckpoint) != want) return error.InvalidCheckpoint;
-}
-
-/// Raw and fused experts fill fixed E*I*H slots, affine experts copy at expert 0's strides: refuse misfits early.
-fn checkRoutedSources(ckpt: *const st.Checkpoint, prefix: []const u8, li: usize, moe_pfx: []const u8, E: usize, I: usize, H: usize) !void {
-    var nb: [160]u8 = undefined;
-    var b1: [160]u8 = undefined;
-    const ih = std.math.mul(usize, I, H) catch return error.InvalidCheckpoint;
-    const e_ih = std.math.mul(usize, E, ih) catch return error.InvalidCheckpoint;
-    const sw_key = std.fmt.bufPrint(&b1, "{s}switch_mlp.gate_proj.weight", .{moe_pfx}) catch return error.NameTooLong;
-    if (getLayerOpt(ckpt, &nb, prefix, li, sw_key) != null) {
-        const projs = [_][]const u8{ "gate_proj", "up_proj", "down_proj" };
-        var quant = true;
-        for (projs) |p| for ([_][]const u8{ "scales", "biases" }) |kind| {
-            const key = std.fmt.bufPrint(&b1, "{s}switch_mlp.{s}.{s}", .{ moe_pfx, p, kind }) catch return error.NameTooLong;
-            if (getLayerOpt(ckpt, &nb, prefix, li, key) == null) quant = false;
-        };
-        if (quant) return;
-        for (projs) |p| {
-            const key = std.fmt.bufPrint(&b1, "{s}switch_mlp.{s}.weight", .{ moe_pfx, p }) catch return error.NameTooLong;
-            try requireElems(try getLayer(ckpt, &nb, prefix, li, key), e_ih);
-        }
-        return;
-    }
-    if (getLayerOpt(ckpt, &nb, prefix, li, "mlp.experts.gate_up_proj")) |gu| {
-        const dn = try getLayer(ckpt, &nb, prefix, li, "mlp.experts.down_proj");
-        if (dn.dtype != gu.dtype or (gu.dtype != .bf16 and gu.dtype != .f16 and gu.dtype != .f32)) return error.InvalidCheckpoint;
-        try requireElems(gu, std.math.mul(usize, 2, e_ih) catch return error.InvalidCheckpoint);
-        return requireElems(dn, e_ih);
-    }
-    const mixtral = (getLayerOpt(ckpt, &nb, prefix, li, "block_sparse_moe.experts.0.w1.weight") != null) or
-        (getLayerOpt(ckpt, &nb, prefix, li, "feed_forward.experts.0.w1.weight") != null);
-    const names: [3][]const u8 = if (mixtral) .{ "w1", "w3", "w2" } else .{ "gate_proj", "up_proj", "down_proj" };
-    var e0: [2][3]?st.Tensor = undefined;
-    for ([_]usize{ 0, 2 }, 0..) |j, r| for ([_][]const u8{ "weight", "scales", "biases" }, 0..) |kind, x| {
-        const key = std.fmt.bufPrint(&b1, "{s}experts.0.{s}.{s}", .{ moe_pfx, names[j], kind }) catch return error.NameTooLong;
-        e0[r][x] = getLayerOpt(ckpt, &nb, prefix, li, key);
-    };
-    const affine = e0[0][1] != null and e0[0][2] != null and e0[1][1] != null;
-    for (0..E) |e| for (names, 0..) |name, j| for ([_][]const u8{ "weight", "scales", "biases" }, 0..) |kind, x| {
-        const key = std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.{s}", .{ moe_pfx, e, name, kind }) catch return error.NameTooLong;
-        if (!affine) {
-            if (x == 0) try requireElems(try getLayer(ckpt, &nb, prefix, li, key), ih);
-            continue;
-        }
-        const t = (if (x == 0) try getLayer(ckpt, &nb, prefix, li, key) else getLayerOpt(ckpt, &nb, prefix, li, key)) orelse continue;
-        const want = e0[j / 2][@min(x, 1)] orelse return error.InvalidCheckpoint;
-        if (t.bytes.len != want.bytes.len) return error.InvalidCheckpoint;
-    };
-}
+const checkRoutedSources = @import("weights_moe_check.zig").checkRoutedSources;
 
 pub fn loadSwigluMoeLayer(
     w: *ModelWeights,
@@ -239,7 +189,7 @@ pub fn loadSwigluMoeLayer(
         out.shared_down = try packLinearInto(meta_buf, &moff, &sh_dn_srcs, H, sh_inter, keep_bf16);
     }
 
-    // 2. Routed experts — detect Layout A (3D switch_mlp), Layout B (3D fused gate_up_proj), or Layout C (per-expert)
+    // 2. Routed experts: Layout A (3D switch_mlp), Layout B (3D gate_up_proj), or Layout C (per-expert)
     const sw_g_key = std.fmt.bufPrint(&nb, "{s}switch_mlp.gate_proj.weight", .{moe_pfx}) catch return error.NameTooLong;
     if (getLayerOpt(ckpt, &b1, prefix, li, sw_g_key)) |sw_gw| {
         const sw_uw = try getLayer(ckpt, &b1, prefix, li, std.fmt.bufPrint(&nb, "{s}switch_mlp.up_proj.weight", .{moe_pfx}) catch return error.NameTooLong);
@@ -374,7 +324,7 @@ pub fn loadSwigluMoeLayer(
         return out;
     }
 
-    // Layout C: Per-expert tensors (`mlp.experts.{e}.{gate_proj,up_proj,down_proj}` or Mixtral/LFM2 `*.experts.{e}.{w1,w3,w2}`)
+    // Layout C: Per-expert tensors (`mlp.experts.{e}.{gate,up,down}_proj` or Mixtral/LFM2 `{w1,w3,w2}`)
     const is_mixtral_names = (getLayerOpt(ckpt, &nb, prefix, li, "block_sparse_moe.experts.0.w1.weight") != null) or
         (getLayerOpt(ckpt, &nb, prefix, li, "feed_forward.experts.0.w1.weight") != null);
     const g_name: []const u8 = if (is_mixtral_names) "w1" else "gate_proj";

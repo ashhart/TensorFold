@@ -59,6 +59,7 @@ pub const Settings = struct {
 
 pub const Governor = struct {
     source: Source,
+    managed: @import("mem_governor_config.zig").State = .{},
     percent: u8 = Settings.default_percent,
     calm_ns: i96 = 5 * std.time.ns_per_s, // a lower level holds this long before the governed level falls to it
     every_ns: i96 = 250 * std.time.ns_per_ms, // at most one reading this often, however often the host asks
@@ -69,6 +70,12 @@ pub const Governor = struct {
 
     /// The shared governor where kernel metrics are available; Linux requires explicit enablement.
     pub fn fromEnv() ?Governor {
+        if (comptime @import("mem_governor_config.zig").budget > 0) return .{
+            .source = Source.kernel,
+            .managed = .{ .governor = @import("mem_governor").Governor.init(
+                .active(@import("mem_governor_config.zig").budget),
+            ) catch unreachable },
+        };
         if (builtin.is_test) return null; // host tests give their own source
         var s = Settings.forOs(builtin.os.tag, platform.getenv("TENSORFOLD_MEMORY_PRESSURE"), null) orelse return null;
         s.percent = platform.environment.read(u8, "TENSORFOLD_PRESSURE_CACHE_PERCENT", Settings.default_percent) catch Settings.default_percent;

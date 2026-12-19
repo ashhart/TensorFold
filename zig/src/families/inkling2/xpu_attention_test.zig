@@ -190,15 +190,15 @@ fn attend(kern: *const A.Kernels, r: k.Rows, l: k.Layer, p: k.Partials) !void {
     try A.attend(kern, 0, r, l, p, ptr(0x9000), no_cache, ptr(0xa000), ptr(0xb000), ptr(0xc000), ptr(0xd000));
 }
 
-test "inkling2 xpu attention: the loader refuses an empty image and names the five kernels with their group sizes" {
+test "inkling2 xpu attention: the loader refuses an empty image and names the six kernels with their group sizes" {
     Mock.reset();
     const ctx: u8 = 0;
     try t.expectError(error.BuiltWithoutKernels, A.Kernels.load(&ctx, "", mini));
     try t.expectEqual(@as(usize, 0), Mock.live_modules);
     var kern = try loaded();
-    const want = [_][]const u8{ "ink2_prep", "ink2_rel_table", "ink2_attn", "ink2_attn_pq", "ink2_merge" };
+    const want = [_][]const u8{ "ink2_prep", "ink2_rel_table", "ink2_attn", "ink2_attn_pq", "ink2_attn_pf", "ink2_merge" };
     for (want, 0..) |name, i| try t.expectEqualStrings(name, Mock.names[i]);
-    try t.expectEqualSlices(u32, &.{ 16, 256, 128, 128, 128 }, &.{ Mock.locals[0][0], Mock.locals[1][0], Mock.locals[2][0], Mock.locals[3][0], Mock.locals[4][0] });
+    try t.expectEqualSlices(u32, &.{ 16, 256, 128, 128, 128, 128 }, &.{ Mock.locals[0][0], Mock.locals[1][0], Mock.locals[2][0], Mock.locals[3][0], Mock.locals[4][0], Mock.locals[5][0] });
     kern.unload();
     try t.expectEqual(@as(usize, 0), Mock.live_kernels);
     try t.expectEqual(@as(usize, 0), Mock.live_modules);
@@ -255,7 +255,7 @@ test "inkling2 xpu attention: a decode call is one ink2_attn over the tiles, the
     const want = [_]Arg{ .{ .ptr = 0x9000 }, .{ .ptr = 0x5000 }, .{ .ptr = 0x6000 }, .{ .ptr = 0xa000 }, .{ .ptr = 0x3000 }, .{ .ptr = 0x4000 }, .{ .ptr = 0x7000 }, .{ .ptr = 0x8000 }, .{ .int = 1088 }, .{ .int = 1024 }, .{ .int = 128 }, .{ .int = 0 }, .{ .int = 9 }, .{ .float = k.scale } };
     try t.expectEqualSlices(Arg, &want, a.args[0..a.n]);
     const m = Mock.launches[1];
-    try t.expectEqual(@as(usize, 5), m.id);
+    try t.expectEqual(@as(usize, 6), m.id);
     try t.expectEqual([3]u32{ 192, 1, 1 }, m.grid);
     const mw = [_]Arg{ .{ .ptr = 0x7000 }, .{ .ptr = 0x8000 }, .{ .ptr = 0xb000 }, .{ .ptr = 0xc000 }, .{ .ptr = 0x1000 }, .{ .ptr = 0xd000 }, .{ .int = 1024 }, .{ .int = 128 }, .{ .int = 0 }, .{ .int = 9 } };
     try t.expectEqualSlices(Arg, &mw, m.args[0..m.n]);
@@ -267,41 +267,31 @@ test "inkling2 xpu attention: a decode call is one ink2_attn over the tiles, the
     try t.expectEqual(@as(usize, 3), Mock.launches[0].id);
 }
 
-test "inkling2 xpu attention: a prompt runs ink2_attn_pq in windows, each merged at its own rows" {
+test "inkling2 xpu attention: a prompt runs ink2_attn_pf in windows, with no partials and no merge" {
     const kern = try loaded();
     const g = k.Layer.global(8192);
     const stride: u32 = 32;
     // room for two tiles of 21 rows: 100 rows are 5 tiles, so three windows of 42, 42 and 16 rows
     Mock.count = 0;
     try attend(&kern, call(100, 1, 8191), g, part(stride, 2 * 21 * 24 * stride));
-    try t.expectEqual(@as(usize, 6), Mock.count);
-    const grids = [_][3]u32{ .{ 2, 8, 32 }, .{ 1008, 1, 1 }, .{ 2, 8, 32 }, .{ 1008, 1, 1 }, .{ 1, 8, 32 }, .{ 384, 1, 1 } };
-    const ids = [_]usize{ 4, 5, 4, 5, 4, 5 };
-    for (grids, ids, 0..) |grid, id, i| {
+    try t.expectEqual(@as(usize, 3), Mock.count);
+    const grids = [_][3]u32{ .{ 2, 8, 1 }, .{ 2, 8, 1 }, .{ 1, 8, 1 } };
+    for (grids, 0..) |grid, i| {
         try t.expectEqual(grid, Mock.launches[i].grid);
-        try t.expectEqual(id, Mock.launches[i].id);
+        try t.expectEqual(@as(usize, 5), Mock.launches[i].id);
     }
-    // the second window starts at tile 2 (16 bytes in), row 42, and its rows' sink, gate, pos and out
-    const a = Mock.launches[2];
-    try t.expectEqual(Arg{ .ptr = 0x4000 + 16 }, a.args[5]);
-    try t.expectEqual(Arg{ .int = 42 }, a.args[14]);
-    try t.expectEqual(@as(usize, 15), a.n);
-    const m = Mock.launches[3];
-    try t.expectEqual(Arg{ .ptr = 0xb000 + 42 * 24 * 2 }, m.args[2]);
-    try t.expectEqual(Arg{ .ptr = 0xc000 + 42 * 24 * 128 * 2 }, m.args[3]);
-    try t.expectEqual(Arg{ .ptr = 0x1000 + 42 * 4 }, m.args[4]);
-    try t.expectEqual(Arg{ .ptr = 0xd000 + 42 * 24 * 128 * 2 }, m.args[5]);
-    // the partials start at the buffer's start for every window
-    try t.expectEqual(Arg{ .ptr = 0x7000 }, m.args[0]);
+    // window 2 starts at tile 2 (16 bytes in); sink, gate and out are the call's own, a tile names its rows
+    const a = Mock.launches[1];
+    const want = [_]Arg{ .{ .ptr = 0x9000 }, .{ .ptr = 0x5000 }, .{ .ptr = 0x6000 }, .{ .ptr = 0xa000 }, .{ .ptr = 0x3000 }, .{ .ptr = 0x4000 + 16 }, .{ .ptr = 0xb000 }, .{ .ptr = 0xc000 }, .{ .ptr = 0xd000 }, .{ .int = 8192 }, .{ .int = 0 }, .{ .int = 256 }, .{ .float = k.scale } };
+    try t.expectEqualSlices(Arg, &want, a.args[0..a.n]);
     // a window never passes 24 tiles = 504 rows (window_rows 512 is the cap that count comes from)
     Mock.count = 0;
     const sl = k.Layer.sliding(1024, 2048);
     try attend(&kern, call(1100, 1, 1099), sl, part(9, 1 << 30));
-    try t.expectEqual(@as(usize, 6), Mock.count); // 53 tiles in windows of 24, 24 and 5
+    try t.expectEqual(@as(usize, 3), Mock.count); // 53 tiles in windows of 24, 24 and 5
     try t.expectEqual(@as(u32, 24), Mock.launches[0].grid[0]);
-    try t.expectEqual(@as(u32, 504 * 24), Mock.launches[1].grid[0]);
-    try t.expectEqual(@as(u32, 5), Mock.launches[4].grid[0]);
-    try t.expectEqual(@as(u32, 92 * 24), Mock.launches[5].grid[0]); // the rest: 1100 - 2 x 504 rows
+    try t.expectEqual(@as(u32, 24), Mock.launches[1].grid[0]);
+    try t.expectEqual(@as(u32, 5), Mock.launches[2].grid[0]);
 }
 
 test "inkling2 xpu attention: attend refuses a bad ring, zero streams and short partials, before any launch" {
@@ -325,7 +315,7 @@ test "inkling2 xpu attention: attend refuses a bad ring, zero streams and short 
     try t.expectError(error.Inkling2Tiles, attend(&kern, r, big, part(9, 1 << 30)));
     try t.expectError(error.Inkling2PartialRoom, attend(&kern, call(100, 1, 5000), big, part(9, 21 * 24 * 9 - 1)));
     try t.expectEqual(@as(usize, 0), Mock.count);
-    // a prompt whose segment does not start at row 0 would index partials the merge does not read
+    // a prompt whose segment does not start at row 0 is refused (a rule kept from the partials)
     r = call(100, 1, 5000);
     r.row0 = 50;
     try t.expectError(error.Inkling2PromptRow0, attend(&kern, r, big, part(9, 1 << 30)));
@@ -336,5 +326,5 @@ test "inkling2 xpu attention: attend refuses a bad ring, zero streams and short 
     try attend(&kern, call(64, 1, 63), g64, part(1, 1 << 30));
     try attend(&kern, call(100, 1, 5000), big, part(9, 21 * 24 * 9));
     try attend(&kern, call(4, 1, 5000), l, part(9, 4 * 24 * 9));
-    try t.expectEqual(@as(usize, 2 * 5 + 2 + 2), Mock.count);
+    try t.expectEqual(@as(usize, 5 + 1 + 2), Mock.count);
 }

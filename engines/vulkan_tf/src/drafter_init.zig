@@ -243,14 +243,9 @@ pub fn init(a: std.mem.Allocator, ctx: *gpu.Context, target: *Model, drafter_dir
         };
 
         if (has_selector) {
-            const pred_t = try ckpt.get("candidate_selector.predecessor_codebook");
-            const succ_t = try ckpt.get("candidate_selector.successor_codebook");
-            d.pred_codebook = try a.alloc(u16, pred_t.elemCount());
-            @memcpy(std.mem.sliceAsBytes(d.pred_codebook), pred_t.bytes);
-            d.succ_codebook = try a.alloc(u16, succ_t.elemCount());
-            @memcpy(std.mem.sliceAsBytes(d.succ_codebook), succ_t.bytes);
-            const hp = try ckpt.get("candidate_selector.hidden_projection.weight");
-            d.sel_hidden_proj = try d.uploadTensorBf16(hp);
+            d.pred_codebook = try @import("drafter_propose.zig").loadCodebookBf16(a, try ckpt.get("candidate_selector.predecessor_codebook"));
+            d.succ_codebook = try @import("drafter_propose.zig").loadCodebookBf16(a, try ckpt.get("candidate_selector.successor_codebook"));
+            d.sel_hidden_proj = try d.uploadTensorBf16(try ckpt.get("candidate_selector.hidden_projection.weight"));
         }
 
         d.hidden_norm = try d.uploadTensorBf16(try ckpt.get("hidden_norm.weight"));
@@ -367,10 +362,12 @@ pub fn packQ4ToQk4Gpu(self: *DFlashDrafter, w_t: st.Tensor, s_t: st.Tensor, bi_t
     const pack_spv = try kpack.buildPackQk4(self.a, gs, is_bf16);
     defer self.a.free(pack_spv);
     const pack_pipe = try self.ctx.createPipeline(pack_spv, "df_pack_qk4", false);
-    defer self.ctx.destroyPipeline(pack_pipe);
+    defer if (!self.ctx.uncertain_submission and self.ctx.waited_tick >= self.ctx.tick) self.ctx.destroyPipeline(pack_pipe);
 
     const out_buf = try self.allocDevBuf(kpack.qk4ByteSize(n, k));
     const total_tiles: u32 = @intCast(kpack.qk4TileCount(n, k));
+    const dma_ops = [_]Buffer{ w_tmp, s_tmp, b_tmp, out_buf };
+    try self.ctx.reserveTransfer(&dma_ops);
     const cb = self.ctx.beginCommandBuffer();
     var enc = cb.beginCompute();
     enc.setPipeline(pack_pipe);
@@ -381,7 +378,11 @@ pub fn packQ4ToQk4Gpu(self: *DFlashDrafter, w_t: st.Tensor, s_t: st.Tensor, bi_t
     enc.setU32Pair(k, n, 4);
     enc.dispatchGroups(ceilDiv(total_tiles, kpack.PACK_WG_SIZE), 1, 1);
     enc.end();
-    try cb.commit();
+    cb.commit() catch |err| {
+        if (self.ctx.uncertain_submission) self.ctx.transferSubmitted(&dma_ops);
+        return err;
+    };
+    self.ctx.transferSubmitted(&dma_ops);
     try self.ctx.waitIdle();
     return out_buf;
 }

@@ -132,7 +132,6 @@ pub const Manifest = struct {
     /// Parses a manifest's bytes; the caller deinit's the result.
     pub fn parse(a: Allocator, text: []const u8) !Manifest {
         const arena_p = try a.create(std.heap.ArenaAllocator);
-        errdefer a.destroy(arena_p);
         arena_p.* = std.heap.ArenaAllocator.init(a);
         const al = arena_p.allocator();
         var m = Manifest{ .root = a, .arena = arena_p };

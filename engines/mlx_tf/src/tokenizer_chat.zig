@@ -71,6 +71,38 @@ fn chatStyleCapacity(
             }
             if (add_gen_prompt) try addLen(&total, "<|start_header_id|>assistant<|end_header_id|>\n\n".len);
         },
+        .mistral5 => {
+            try addLen(&total, "<s>".len);
+            var idx: usize = 0;
+            var sys_count: usize = 0;
+            while (idx < msgs.len) : (idx += 1) {
+                if (!std.mem.eql(u8, msgs[idx].role, "system") and !std.mem.eql(u8, msgs[idx].role, "developer")) break;
+                if (msgs[idx].content.len > 0) {
+                    if (sys_count > 0) try addLen(&total, "\n\n".len);
+                    try addLen(&total, msgs[idx].content.len);
+                    sys_count += 1;
+                }
+            }
+            if (sys_count > 0) try addLen(&total, "[SYSTEM_PROMPT]".len + "[/SYSTEM_PROMPT]".len);
+            if (enable_thinking) try addLen(&total, "[MODEL_SETTINGS]{\"reasoning_effort\":\"high\"}[/MODEL_SETTINGS]".len);
+            while (idx < msgs.len) : (idx += 1) {
+                const msg = msgs[idx];
+                if (std.mem.eql(u8, msg.role, "user")) {
+                    try addLen(&total, "[INST]".len + "[/INST]".len);
+                    try addLen(&total, msg.content.len);
+                } else if (std.mem.eql(u8, msg.role, "assistant")) {
+                    try addLen(&total, msg.content.len);
+                    if (add_gen_prompt or idx + 1 < msgs.len) try addLen(&total, "</s>".len);
+                } else if (std.mem.eql(u8, msg.role, "tool")) {
+                    try addLen(&total, "[TOOL_RESULTS][TOOL_CONTENT]".len + "[/TOOL_RESULTS]".len);
+                    try addLen(&total, msg.content.len);
+                } else if (std.mem.eql(u8, msg.role, "system") or std.mem.eql(u8, msg.role, "developer")) {
+                    try addLen(&total, "[SYSTEM_PROMPT]".len + "[/SYSTEM_PROMPT]".len);
+                    try addLen(&total, msg.content.len);
+                }
+            }
+            if (add_gen_prompt and !enable_thinking) try addLen(&total, "[THINK][/THINK]".len);
+        },
         .mistral => {
             try addLen(&total, "<s>".len);
             var sys_prefix: []const u8 = "";
@@ -219,6 +251,55 @@ pub const Methods = struct {
                 }
                 if (add_gen_prompt) {
                     try out.appendSlice(a, "<|start_header_id|>assistant<|end_header_id|>\n\n");
+                }
+            },
+            .mistral5 => {
+                try out.appendSlice(a, "<s>");
+                var idx: usize = 0;
+                var sys_end: usize = 0;
+                var has_sys = false;
+                while (sys_end < msgs.len) : (sys_end += 1) {
+                    if (!std.mem.eql(u8, msgs[sys_end].role, "system") and !std.mem.eql(u8, msgs[sys_end].role, "developer")) break;
+                    if (msgs[sys_end].content.len > 0) has_sys = true;
+                }
+                if (has_sys) {
+                    try out.appendSlice(a, "[SYSTEM_PROMPT]");
+                    var wrote_sys = false;
+                    while (idx < sys_end) : (idx += 1) {
+                        if (msgs[idx].content.len > 0) {
+                            if (wrote_sys) try out.appendSlice(a, "\n\n");
+                            try out.appendSlice(a, msgs[idx].content);
+                            wrote_sys = true;
+                        }
+                    }
+                    try out.appendSlice(a, "[/SYSTEM_PROMPT]");
+                } else {
+                    idx = sys_end;
+                }
+                if (enable_thinking) {
+                    try out.appendSlice(a, "[MODEL_SETTINGS]{\"reasoning_effort\":\"high\"}[/MODEL_SETTINGS]");
+                }
+                while (idx < msgs.len) : (idx += 1) {
+                    const msg = msgs[idx];
+                    if (std.mem.eql(u8, msg.role, "user")) {
+                        try out.appendSlice(a, "[INST]");
+                        try out.appendSlice(a, msg.content);
+                        try out.appendSlice(a, "[/INST]");
+                    } else if (std.mem.eql(u8, msg.role, "assistant")) {
+                        try out.appendSlice(a, msg.content);
+                        if (add_gen_prompt or idx + 1 < msgs.len) try out.appendSlice(a, "</s>");
+                    } else if (std.mem.eql(u8, msg.role, "tool")) {
+                        try out.appendSlice(a, "[TOOL_RESULTS][TOOL_CONTENT]");
+                        try out.appendSlice(a, msg.content);
+                        try out.appendSlice(a, "[/TOOL_RESULTS]");
+                    } else if (std.mem.eql(u8, msg.role, "system") or std.mem.eql(u8, msg.role, "developer")) {
+                        try out.appendSlice(a, "[SYSTEM_PROMPT]");
+                        try out.appendSlice(a, msg.content);
+                        try out.appendSlice(a, "[/SYSTEM_PROMPT]");
+                    }
+                }
+                if (add_gen_prompt and !enable_thinking) {
+                    try out.appendSlice(a, "[THINK][/THINK]");
                 }
             },
             .mistral => {

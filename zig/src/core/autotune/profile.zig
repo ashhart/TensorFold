@@ -81,13 +81,20 @@ pub const Profile = struct {
 
     pub fn isBlacklisted(self: *const Profile, id: knobs.CandidateId) bool {
         if (self.poisoned) return true;
-        for (self.blacklisted.items) |m| if (m.id.eql(id)) return true;
+        for (self.blacklisted.items) |m| if (m.id.sameAssignment(id)) return true;
         return false;
     }
 
     pub fn winnerFor(self: *const Profile, domain: knobs.TrafficDomain) ?Winner {
+        return self.winnerForBucket(domain, 1);
+    }
+
+    pub fn winnerForBucket(self: *const Profile, domain: knobs.TrafficDomain, bucket: u16) ?Winner {
         if (self.poisoned) return null;
-        for (self.winners.items) |w| if (w.domain() == domain) return w;
+        for (self.winners.items) |w| {
+            const cfg = w.id.decode() catch continue;
+            if (cfg.domain == domain and cfg.concurrency == bucket) return w;
+        }
         return null;
     }
 
@@ -101,19 +108,22 @@ pub const Profile = struct {
         };
         var kept: usize = 0;
         for (self.winners.items) |w| {
-            if (w.id.eql(marker.id)) continue;
+            if (w.id.sameAssignment(marker.id)) continue;
             self.winners.items[kept] = w;
             kept += 1;
         }
         self.winners.items.len = kept;
     }
 
-    /// Make a sealed, non-blacklisted winner its domain's one winner; a failed append changes nothing.
+    /// Replace the sealed winner for one domain and concurrency bucket; a failed append changes nothing.
     pub fn promote(self: *Profile, a: Allocator, winner: Winner) !void {
         if (!winner.sealed()) return error.Unverified;
         if (self.isBlacklisted(winner.id)) return error.Blacklisted;
         const domain = winner.domain() orelse return error.BadCandidateId;
-        for (self.winners.items) |*w| if (w.domain() == domain) {
+        const cfg = winner.id.decode() catch return error.BadCandidateId;
+        for (self.winners.items) |*w| if (w.domain() == domain and
+            (w.id.decode() catch return error.BadCandidateId).concurrency == cfg.concurrency)
+        {
             w.* = winner;
             return;
         };
@@ -189,7 +199,8 @@ pub fn decode(a: Allocator, bytes: []const u8, want: StoreKey) Allocator.Error!L
     for (doc.blacklisted) |m| {
         const id = knobs.CandidateId.parse(m.id) catch return miss(a, &profile, .corrupt);
         const verdict = std.meta.stringToEnum(gate.ExactnessVerdict, m.verdict) orelse return miss(a, &profile, .corrupt);
-        if (!verdict.blacklists() or profile.isBlacklisted(id)) return miss(a, &profile, .corrupt);
+        if (!verdict.blacklists()) return miss(a, &profile, .corrupt);
+        for (profile.blacklisted.items) |old| if (old.id.eql(id)) return miss(a, &profile, .corrupt);
         profile.blacklisted.appendAssumeCapacity(.{ .id = id, .verdict = verdict });
     }
     try profile.winners.ensureTotalCapacityPrecise(a, doc.winners.len);
@@ -203,14 +214,21 @@ pub fn decode(a: Allocator, bytes: []const u8, want: StoreKey) Allocator.Error!L
         };
         if (!winner.sealed()) return miss(a, &profile, .unverified);
         if (winner.gain_bps == 0 or winner.gain_bps > 10_000) return miss(a, &profile, .corrupt);
-        if (profile.isBlacklisted(winner.id)) return miss(a, &profile, .corrupt);
-        if (profile.winnerFor(winner.domain().?) != null) return miss(a, &profile, .corrupt);
+        for (profile.blacklisted.items) |marker| if (marker.id.eql(winner.id)) return miss(a, &profile, .corrupt);
+        if (profile.winnerForBucket(winner.domain().?, (winner.id.decode() catch unreachable).concurrency) != null) return miss(a, &profile, .corrupt);
         profile.winners.appendAssumeCapacity(winner);
     }
     profile.poisoned = doc.poisoned;
     const canonical = try profile.encode(a);
     defer a.free(canonical);
     if (!std.mem.eql(u8, canonical, bytes)) return miss(a, &profile, .corrupt);
+    var kept: usize = 0;
+    for (profile.winners.items) |w| {
+        if (profile.isBlacklisted(w.id)) continue;
+        profile.winners.items[kept] = w;
+        kept += 1;
+    }
+    profile.winners.items.len = kept;
     return .{ .hit = profile };
 }
 

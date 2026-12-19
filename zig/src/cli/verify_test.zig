@@ -91,6 +91,8 @@ const MockEngine = struct {
             .prompt_tokens = 160,
             .completion_tokens = count,
             .cached_tokens = cached,
+            .drafts_enabled = req.draft orelse false,
+            .drafted_tokens = if (req.draft == true) count else 0,
         };
     }
 };
@@ -336,6 +338,7 @@ const LoopbackServer = struct {
     stop: std.atomic.Value(bool) = .init(false),
     reject_cache_salt: bool = false,
     drift_draft: bool = false,
+    disable_drafts: bool = false,
     expected_auth: []const u8 = "Bearer test-secret-key",
     saw_auth: std.atomic.Value(bool) = .init(false),
     requests: std.atomic.Value(u32) = .init(0),
@@ -438,9 +441,12 @@ const LoopbackServer = struct {
         }
 
         const is_draft = std.mem.indexOf(u8, body, "\"draft\":true") != null;
-        const ids = if (self.drift_draft and is_draft) [_]u32{ 11, 22, 999, 44 } else [_]u32{ 11, 22, 33, 44 };
+        const active_draft = is_draft and !self.disable_drafts;
+        const ids = if (self.drift_draft and active_draft) [_]u32{ 11, 22, 999, 44 } else [_]u32{ 11, 22, 33, 44 };
         const sha = seal.tokenIdsSha256Hex(&ids);
         var json_buf: [2048]u8 = undefined;
+        const drafted_n: u64 = if (active_draft) 4 else 0;
+        const rounds_n: u64 = if (active_draft) 2 else 0;
         const resp_body = std.fmt.bufPrint(
             &json_buf,
             "{{\"choices\":[{{\"index\":0,\"message\":{{\"role\":\"assistant\",\"content\":\"exact reply\"}}," ++
@@ -448,8 +454,20 @@ const LoopbackServer = struct {
                 fixture_row ++ "]}}}}]," ++
                 "\"usage\":{{\"prompt_tokens\":32,\"completion_tokens\":4," ++
                 "\"prompt_tokens_details\":{{\"cached_tokens\":16}}}},\"tensorfold\":{{\"token_ids\":[{d}," ++
-                "{d},{d},{d}],\"token_sha256\":\"{s}\",\"token_sha\":\"{s}\"}}}}",
-            .{ ids[0], ids[1], ids[2], ids[3], &sha, sha[0..12] },
+                "{d},{d},{d}],\"token_sha256\":\"{s}\",\"token_sha\":\"{s}\",\"drafts\":{s}}}," ++
+                "\"speculative\":{{\"rounds\":{d},\"drafted\":{d},\"accepted\":{d}}}}}",
+            .{
+                ids[0],
+                ids[1],
+                ids[2],
+                ids[3],
+                &sha,
+                sha[0..12],
+                if (active_draft) "true" else "false",
+                rounds_n,
+                drafted_n,
+                drafted_n,
+            },
         ) catch return;
 
         w.interface.print(
@@ -526,6 +544,27 @@ test "verify runs end-to-end over loopback HTTP, writes seal file, and catches d
     try std.testing.expectEqual(@as(u8, 1), rc_bad);
     try std.testing.expect(std.mem.indexOf(u8, bad_out.written(), "[FAIL] drafted_equals_plain") != null);
     try std.testing.expect(std.mem.indexOf(u8, bad_out.written(), "at index 2 (expected 33, got 999)") != null);
+
+    // Server with --no-drafts returns identical tokens with drafts=false and drafted=0: must fail closed.
+    const srv_nodraft = try LoopbackServer.start(false, false);
+    defer srv_nodraft.shutdown();
+    srv_nodraft.disable_drafts = true;
+    const url_nodraft = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{srv_nodraft.port()});
+    var nd_out: std.Io.Writer.Allocating = .init(a);
+    var nd_err: std.Io.Writer.Allocating = .init(a);
+    const rc_nd = try verify.run(a, io, &nd_out.writer, &nd_err.writer, &env, &.{
+        "--url",
+        url_nodraft,
+        "--model",
+        "http-demo",
+        "--checks",
+        "drafted",
+        "--max-tokens",
+        "4",
+    });
+    try std.testing.expectEqual(@as(u8, 1), rc_nd);
+    try std.testing.expect(std.mem.indexOf(u8, nd_out.written(), "[FAIL] drafted_equals_plain") != null);
+    try std.testing.expect(std.mem.indexOf(u8, nd_out.written(), "server has drafting disabled") != null);
 }
 
 test {

@@ -49,6 +49,12 @@ fn probe(name: []const u8) bool {
     return false;
 }
 
+// The DSpark fixture generates its half-accumulation control in a temporary oracle.cu.
+fn generatedControl(path: []const u8, name: []const u8) bool {
+    return std.mem.eql(u8, path, "zig/tests/cuda/contract_dspark16.zig") and
+        std.mem.eql(u8, name, "tf_ds16_half") and word(@embedFile("cuda/dspark16/images.py"), name);
+}
+
 fn collect(a: std.mem.Allocator, dir: std.Io.Dir, prefix: []const u8, zig: *std.ArrayList(Source), kernels: *std.ArrayList(Source)) !void {
     const io = std.testing.io;
     var it = dir.iterate();
@@ -107,13 +113,19 @@ test "every literal device function lookup has a CUDA or HIP source token" {
         const names = try calls(a, s.bytes);
         for (names.items) |name| {
             checked += 1;
-            if (probe(name) or defined(name, kernels.items)) continue;
+            if (probe(name) or generatedControl(s.path, name) or defined(name, kernels.items)) continue;
             std.debug.print("kernel lookup without source token: {s}: {s}\n", .{ s.path, name });
             missing += 1;
         }
     }
     try std.testing.expect(checked > 0 and kernels.items.len > 0);
     try std.testing.expectEqual(@as(usize, 0), missing);
+}
+
+test "generated DSpark control is covered only for the contract fixture" {
+    try std.testing.expect(generatedControl("zig/tests/cuda/contract_dspark16.zig", "tf_ds16_half"));
+    try std.testing.expect(!generatedControl("zig/src/native/qwen4_dspark16.zig", "tf_ds16_half"));
+    try std.testing.expect(!generatedControl("zig/tests/cuda/contract_dspark16.zig", "tf_ds16_hal"));
 }
 
 test "source tokens reject prefixes and require a mangled namespace and base in the same file" {

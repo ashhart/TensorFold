@@ -406,6 +406,91 @@ test "A7 GDN deferred anchor fused verify + flush matches split ring + anchor bi
             .value_heads = @intCast(vh),
             .dv = @intCast(dv),
         }, 8, st);
+        if (rd == 0) {
+            // Compare slot zero to serial decode: both anchor kernels can share the same rounding error.
+            var conv = try t.upload(h_c0[0 .. kept * ch]);
+            defer conv.free();
+            var state = try t.upload(h_s0[0 .. vh * dv * dk]);
+            defer state.free();
+            var k = try t.alloc(M * kw * 4);
+            defer k.free();
+            var v = try t.alloc(M * vw * 4);
+            defer v.free();
+            var gate = try t.alloc(M * vh * 4);
+            defer gate.free();
+            var beta = try t.alloc(M * vh * 4);
+            defer beta.free();
+            var y = try t.alloc(M * vw * 4);
+            defer y.free();
+            try t.on.tf_conv_split(.{
+                .x = d_x.base(),
+                .kind = 2,
+                .weight = d_wc.base(),
+                .state = conv.base(),
+                .qn = d_qn.base(),
+                .kn = k.base(),
+                .v = v.base(),
+                .channels = ch,
+                .kernel = conv_k,
+                .rows = M,
+                .kw = kw,
+                .vw = vw,
+                .qw = d_qw.base(),
+                .kw_w = d_kw.base(),
+                .eps = eps,
+                .norm = 128,
+                .ga = d_a.base(),
+                .gb = d_b.base(),
+                .a_log = d_al.base(),
+                .dt_bias = d_dt.base(),
+                .gate = gate.base(),
+                .beta = beta.base(),
+                .gcount = M * vh,
+                .heads = vh,
+            }, st);
+            try t.on.tf_gated_delta(ptr(?[*]const f32, d_qn), ptr(?[*]const f32, k), ptr(?[*]const f32, v), ptr(?[*]const f32, gate), ptr(?[*]const f32, beta), ptr(?[*]f32, state), ptr(?[*]f32, y), 1, M, kh, vh, dk, dv, st, null);
+            try t.stream.synchronize();
+            const serial = try rig.download(u32, y);
+            defer gpa.free(serial);
+            var actual: [M * vw]u32 = undefined;
+
+            // The one-row fused path must also agree when the next window switches to a tree.
+            try conv.upload(0, std.mem.sliceAsBytes(h_c0[0 .. kept * ch]));
+            try state.upload(0, std.mem.sliceAsBytes(h_s0[0 .. vh * dv * dk]));
+            var desc = try t.upload(&[_]u64{ 0, 0, conv.base(), state.base() });
+            defer desc.free();
+            var descs = try t.upload(&[_]u64{desc.base()});
+            defer descs.free();
+            var one = try t.upload(&[_]i32{1});
+            defer one.free();
+            try t.on.planGdnConvSingle(.{
+                .x = d_x.base(),
+                .kind = 2,
+                .weight = d_wc.base(),
+                .qw = d_qw.base(),
+                .kw_w = d_kw.base(),
+                .eps = eps,
+                .ga = d_a.base(),
+                .gb = d_b.base(),
+                .a_log = d_al.base(),
+                .dt_bias = d_dt.base(),
+                .y = y.base(),
+                .flags = t.on.fnx_dec.flags,
+                .plan = .{ .first = d_first.base(), .count = one.base(), .desc = descs.base() },
+                .channels = ch,
+                .kernel = conv_k,
+                .key_heads = kh,
+                .value_heads = vh,
+                .dv = dv,
+            }, 1, st);
+            try t.stream.synchronize();
+            try y.download(0, std.mem.sliceAsBytes(actual[0..vw]));
+            try std.testing.expectEqualSlices(u32, serial[0..vw], actual[0..vw]);
+            for ([_]DeviceBuffer{ d_ya, d_yb }) |got| {
+                try got.download(0, std.mem.sliceAsBytes(&actual));
+                try std.testing.expectEqualSlices(u32, serial, &actual);
+            }
+        }
     }
     // Flush final kept rows into live conv & FP32 GDN states
     try t.stream.synchronize();

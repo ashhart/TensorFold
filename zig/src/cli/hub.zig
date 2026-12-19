@@ -30,6 +30,8 @@ const titles = [_]struct { model_type: []const u8, title: []const u8 }{
     .{ .model_type = "lfm2_moe", .title = "LFM2.5-24B-A2B" },
     .{ .model_type = "unlimited-ocr", .title = "Unlimited-OCR-2" },
     .{ .model_type = "mistral_contrastive", .title = "Mistral Multimodal Embed 1B" },
+    .{ .model_type = "mistral_large5", .title = "Mistral 5 Nano (NemoChonk-95B)" },
+    .{ .model_type = "nemochonk", .title = "Mistral 5 Nano (NemoChonk-95B)" },
 };
 
 fn displayTitle(model_type: []const u8) []const u8 {
@@ -160,7 +162,7 @@ pub fn cachedSnapshotRev(a: Allocator, io: std.Io, hub: []const u8, repo: []cons
 
 /// A cached snapshot that carries either a token model's config.json or a Diffusers model_index.json.
 fn snapshotHasIndex(a: Allocator, io: std.Io, snapshot: []const u8) bool {
-    for ([_][]const u8{ "config.json", "model_index.json" }) |name| {
+    for ([_][]const u8{ "config.json", "params.json", "model_index.json" }) |name| {
         const path = std.fs.path.join(a, &.{ snapshot, name }) catch continue;
         defer a.free(path);
         const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch continue;
@@ -193,7 +195,8 @@ pub fn configInt(a: Allocator, io: std.Io, dir: []const u8, key: []const u8) ?u6
 
 /// config.json's model_type in `a`, "unknown" when unreadable.
 pub fn modelType(a: Allocator, io: std.Io, dir: []const u8) []const u8 {
-    const text = @import("checkpoint_config").optional(a, io, dir) orelse return "unknown";
+    const text = @import("checkpoint_config").optional(a, io, dir) orelse
+        return if (@import("checkpoint_config").isMistralLarge5Dir(io, dir)) "mistral_large5" else "unknown";
     var parsed = std.json.parseFromSlice(std.json.Value, a, text, .{}) catch return "unknown";
     defer parsed.deinit();
     if (parsed.value != .object) return "unknown";

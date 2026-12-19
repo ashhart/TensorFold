@@ -286,6 +286,7 @@ pub const Target = struct {
         if (s.live or s.filling) return error.SlotLive;
         if (ids_in.len == 0) return error.EmptyPrompt;
         if (ids_in.len >= t.opt.limit) return error.PastLimit;
+        try prompt.checkReplayLen(c, t.opt.prompt, ids_in.len);
         const images = s.images;
         s.images = &.{};
         defer t.a.free(images);
@@ -306,8 +307,7 @@ pub const Target = struct {
         s.hit_on = false;
         t.pr.?.forget(&s.tail);
         t.stats.prompts += 1;
-        // a kept state that starts this prompt (not one that ends inside an image's span), else a cleared slot
-        var hit = if (t.cache.on() and !s.prompt_rows_mode) t.cache.best(ids) else null;
+        var hit = if (t.cache.on() and !s.prompt_rows_mode) t.cache.best(ids, t.opt.prompt.isReplay()) else null;
         if (hit) |e| for (images) |im| if (e.ids.len > im.at and e.ids.len < im.at + im.tokens) {
             hit = null;
         };
@@ -335,7 +335,7 @@ pub const Target = struct {
     pub fn keepAt(t: *Target, s: *Slot, end: u32) !void {
         t.pr.?.run(t.promptEnv(), &s.kv, &s.tail, s.hist.items[0..end]) catch |e| return t.fail(e);
         t.ringTaps(s, end);
-        t.cache.save(t.env.c, &s.kv, s.hist.items[0..end], s.ring, null) catch {};
+        t.cache.save(t.env.c, &s.kv, s.hist.items[0..end], s.ring, null, t.opt.prompt.isReplay()) catch {};
     }
 
     /// The taps rows the last prompt run wrote, its rows before `end`, into the ring.
@@ -369,7 +369,7 @@ pub const Target = struct {
         s.live = true;
         s.whole = true;
         // a thinking prompt is kept short of its <think> instead (keepPoints)
-        if (t.cache.on() and !s.prompt_rows_mode and s.resumed < n and t.keepPoints(s.hist.items, s.resumed)[1] == 0) t.cache.save(c, &s.kv, s.hist.items, s.ring, logits) catch {};
+        if (t.cache.on() and !s.prompt_rows_mode and s.resumed < n and t.keepPoints(s.hist.items, s.resumed)[1] == 0) t.cache.save(c, &s.kv, s.hist.items, s.ring, logits, t.opt.prompt.isReplay()) catch {};
         return choice;
     }
 
@@ -381,10 +381,10 @@ pub const Target = struct {
         if (!t.cache.on()) return out;
         // a fresh conversation shares the system text and tools, which end where the first user turn starts
         if (std.mem.indexOfScalar(u32, ids, c.user)) |u| {
-            if (u >= min_shared and u > at) out[0] = @intCast(u);
+            const floor = if (t.opt.prompt.isReplay()) @max(min_shared, prompt.keptOf(c, t.opt.prompt)) else min_shared;
+            if (u >= floor and u > at) out[0] = @intCast(u);
         }
-        // the next turn renders this turn's <think> as </think>, so it shares the prompt but that tag
-        if (n >= 2 and ids[n - 1] == c.think_open and ids[n - 2] == c.assistant and n - 1 > @max(at, out[0])) out[1] = @intCast(n - 1);
+        if (!t.opt.prompt.isReplay() and n >= 2 and ids[n - 1] == c.think_open and ids[n - 2] == c.assistant and n - 1 > @max(at, out[0])) out[1] = @intCast(n - 1);
         return out;
     }
     pub fn promptEnv(t: *const Target) prompt.Env {
@@ -590,7 +590,7 @@ pub const Target = struct {
         s.live = false;
         if (s.open) t.commitTaps(s, s.rows);
         s.open = false;
-        if (s.whole and t.cache.on() and !s.prompt_rows_mode) t.cache.save(t.env.c, &s.kv, s.hist.items, s.ring, null) catch {};
+        if (s.whole and t.cache.on() and !s.prompt_rows_mode) t.cache.save(t.env.c, &s.kv, s.hist.items, s.ring, null, t.opt.prompt.isReplay()) catch {};
     }
 
     /// The serial reference without lanes: the prompt, then one row a step, each drawn at its own position.

@@ -219,6 +219,14 @@ pub const Pool = struct {
             const id = next[first];
             const slab = self.slabs.items[id / pages_per_slab];
             const bytes = partial_rows * (self.stripe_bytes / page_tokens);
+            var stack_ops: [64]gpu.Buffer = undefined;
+            const op_cnt = 1 + self.buffers.len;
+            const heap_ops = if (op_cnt > stack_ops.len) try self.a.alloc(gpu.Buffer, op_cnt) else null;
+            defer if (heap_ops) |h| self.a.free(h);
+            const ops = if (heap_ops) |h| h else stack_ops[0..op_cnt];
+            ops[0] = slab;
+            @memcpy(ops[1..], self.buffers);
+            try self.ctx.reserveTransfer(ops);
             const cb = self.ctx.beginCommandBuffer();
             cb.memoryBarrier();
             for (self.buffers, 0..) |buffer, b| {
@@ -226,7 +234,11 @@ pub const Pool = struct {
                     cb.copyBuffer(slab, self.slabOffset(id, b, stripe), buffer, self.virtualOffset(first, stripe), bytes);
                 }
             }
-            try cb.commit();
+            cb.commit() catch |err| {
+                if (self.ctx.uncertain_submission) self.ctx.transferSubmitted(ops);
+                return err;
+            };
+            self.ctx.transferSubmitted(ops);
         }
         try self.updateActive(next);
     }

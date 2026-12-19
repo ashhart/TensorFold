@@ -172,7 +172,7 @@ __device__ void conv_split_ring_body(const ConvRingArgs& c) {
             for (int tap = 0; tap < kept; ++tap) acc += history[tap] * taps[tap];
             sample = load_kind(xbase, c.kind, static_cast<long long>(r) * c.channels + channel);
             acc += sample * taps[kept];
-            y = acc / (1.f + expf(-acc));
+            y = acc * (1.f / (1.f + expf(-acc)));
         }
         if (head) {
             __syncthreads();

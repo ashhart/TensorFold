@@ -10,6 +10,7 @@
 pub const std = @import("std");
 const shaders = @import("shaders");
 pub const mtl = @import("metal4.zig");
+const ledger_mod = @import("model_pipelines_ledger.zig");
 pub const st = @import("safetensors.zig");
 pub const img = @import("image.zig");
 
@@ -145,6 +146,7 @@ pub const VisionEncoder = struct {
     post_ln_b: ?Buffer = null,
     gemma_norm_w_p1: ?Buffer = null,
     gemma_proj_w: ?Buffer = null,
+    retained_work: [11]?Buffer = @splat(null),
 
     /// Attempt to load a vision tower from `model_dir`. Returns `null` cleanly for text-only models.
     pub fn tryInit(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8) !?VisionEncoder {
@@ -174,25 +176,35 @@ pub const VisionEncoder = struct {
         else
             "model.multi_modal_projector";
 
-        const lib = try ctx.compileSource(shaders.vision, .fast);
-        errdefer lib.deinit();
+        const built = try acquireVisionPipelines(ctx, mtl.Library, Pipeline, shaders.vision, .fast);
+        var owned = false;
+        errdefer if (!owned) {
+            var i: usize = built.pipes.len;
+            while (i > 0) {
+                i -= 1;
+                built.pipes[i].deinit();
+            }
+            built.lib.deinit();
+        };
 
+        const blocks = try a.alloc(VitBlockWeights, vc.depth);
         var enc = VisionEncoder{
             .a = a,
             .ctx = ctx,
             .c = vc,
-            .lib = lib,
-            .p_ln = try ctx.makePipeline(lib, "vit_layer_norm"),
-            .p_lin = try ctx.makePipeline(lib, "vit_linear_act"),
-            .p_add = try ctx.makePipeline(lib, "vit_add_bf16"),
-            .p_rope = try ctx.makePipeline(lib, "vit_apply_rope_qk"),
-            .p_attn = try ctx.makePipeline(lib, "vit_bidir_attn"),
-            .p_pool_norm = try ctx.makePipeline(lib, "vit_gemma3_pool_rmsnorm"),
-            .blocks = try a.alloc(VitBlockWeights, vc.depth),
+            .lib = built.lib,
+            .p_ln = built.pipes[0],
+            .p_lin = built.pipes[1],
+            .p_add = built.pipes[2],
+            .p_rope = built.pipes[3],
+            .p_attn = built.pipes[4],
+            .p_pool_norm = built.pipes[5],
+            .blocks = blocks,
             .patch_w = undefined,
             .patch_b = undefined,
             .patch_k = 3 * vc.patch_size * vc.patch_size,
         };
+        owned = true;
         errdefer enc.deinit();
 
         if (vc.kind == .qwen35_vl) {
@@ -206,6 +218,7 @@ pub const VisionEncoder = struct {
     }
 
     pub fn deinit(self: *VisionEncoder) void {
+        _ = releaseRetainedWorkSlots(self.ctx, &self.retained_work);
         if (self.qwen_pos_f32.len > 0) self.a.free(self.qwen_pos_f32);
         self.a.free(self.blocks);
         for (self.bufs.items) |b| self.ctx.freeBuffer(b);
@@ -252,6 +265,49 @@ pub const VisionEncoder = struct {
 
 /// Convert BF16/F16/F32 or MLX affine-quantized U32 tensor to flat BF16 `[]u16`.
 pub const dequantOrConvertToBf16 = @import("vision_load.zig").dequantOrConvertToBf16;
+
+pub fn VisionPipelines(comptime Lib: type, comptime Pipe: type) type {
+    return struct { lib: Lib, pipes: [6]Pipe };
+}
+
+/// Acquires the vision shader library and all six pipelines, releasing prior resources on any error.
+pub fn acquireVisionPipelines(
+    ctx: anytype,
+    comptime Lib: type,
+    comptime Pipe: type,
+    src: []const u8,
+    prec: anytype,
+) !VisionPipelines(Lib, Pipe) {
+    var own = ledger_mod.Ledger(@TypeOf(ctx), Lib, Pipe){ .ctx = ctx };
+    errdefer own.release();
+    const lib = try own.compile(src, prec);
+    const names = [6][]const u8{
+        "vit_layer_norm",
+        "vit_linear_act",
+        "vit_add_bf16",
+        "vit_apply_rope_qk",
+        "vit_bidir_attn",
+        "vit_gemma3_pool_rmsnorm",
+    };
+    var pipes: [6]Pipe = undefined;
+    for (names, 0..) |name, i| pipes[i] = try own.make(lib, name);
+    return .{ .lib = lib, .pipes = pipes };
+}
+
+/// Releases retained temporary vision work buffers only after GPU work is proven complete.
+pub fn releaseRetainedWorkSlots(ctx: anytype, slots: *[11]?Buffer) bool {
+    if (ctx.hasPendingWork()) return false;
+    var freed_any = false;
+    for (slots) |*slot| {
+        if (slot.*) |b| {
+            slot.* = null;
+            ctx.freeBuffer(b);
+            freed_any = true;
+        }
+    }
+    if (freed_any) ctx.commitResidency();
+    return true;
+}
 
 test "vision: BF16 conversion retains NaNs and finite rounding" {
     const Case = struct { in_bits: u32, out_bits: u16 };

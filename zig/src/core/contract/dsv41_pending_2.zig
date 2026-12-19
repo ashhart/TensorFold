@@ -370,4 +370,5 @@ pub const records = [_]registry.CudaRecord{
     .{ .launch = .{ .name = "dsv41_rel tf_dsv41_rel_mxfp4_prompt", .image = "dsv41_rel", .symbol = "tf_dsv41_rel_mxfp4_prompt", .threads = 512, .dynamic = 76800, .cluster = 1, .opt_in = true, .min_sm = 121 }, .usage = @splat(.{ .regs = 0, .static = 0 }), .geometry_pending = false },
     .{ .launch = .{ .name = "dsv41_rel tf_dsv41_rel_fp8_grp", .image = "dsv41_rel", .symbol = "tf_dsv41_rel_fp8_grp", .threads = 64, .dynamic = 41472, .cluster = 1, .opt_in = false, .min_sm = 121 }, .usage = @splat(.{ .regs = 0, .static = 0 }), .geometry_pending = false },
     .{ .launch = .{ .name = "dsv41_rel tf_dsv41_rel_mxfp4_grp", .image = "dsv41_rel", .symbol = "tf_dsv41_rel_mxfp4_grp", .threads = 128, .dynamic = 38784, .cluster = 1, .opt_in = false, .min_sm = 121 }, .usage = @splat(.{ .regs = 0, .static = 0 }), .geometry_pending = false },
+    .{ .launch = .{ .name = "dsv41_glue dsv41_engram_fuse_dec", .image = "dsv41_glue", .symbol = "dsv41_engram_fuse_dec", .threads = 128, .dynamic = 0, .cluster = 1, .opt_in = false, .min_sm = 80 }, .usage = @splat(.{ .regs = 0, .static = 0 }), .geometry_pending = false },
 };

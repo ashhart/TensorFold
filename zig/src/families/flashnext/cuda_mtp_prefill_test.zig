@@ -23,6 +23,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return cuda.abi.success;
             }
 
+            fn notCapturing(_: cuda.abi.Stream, out: *cuda.abi.CaptureStatus) callconv(.c) cuda.abi.Result {
+                out.* = .none;
+                return cuda.abi.success;
+            }
+
             pub fn fusedAttentionOwned(_: @This()) bool {
                 return false;
             }
@@ -59,6 +64,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const Layer = @typeInfo(LayerPtr).pointer.child;
             var driver: cuda.Driver = undefined;
             driver.api.cuLaunchKernel = CacheTri.launch;
+            driver.api.cuStreamIsCapturing = CacheTri.notCapturing;
             var k: B.Kernels = undefined;
             k.select = .{ .d = &driver, .handle = @ptrFromInt(1) };
             k.select_cl = null;

@@ -3,6 +3,8 @@ const std = @import("std");
 const Rule = @import("environment.zig").Rule;
 
 pub const rules = [_]Rule{
+    .{ .name = "TF_DSV41_PREPARED_ONLY", .scope = .dsv41, .kind = .flag, .forms = "0 or 1 (default 0; 1 requires verified prepared images without a checkpoint)" },
+    .{ .name = "TF_DSV41_PREPARED_KEY", .scope = .dsv41, .kind = .path, .blank_default = false, .forms = "a 64-digit hexadecimal prepared folder key" },
     .{ .name = "TF_DSV41_MHC_DEFER", .scope = .dsv41, .kind = .toggle, .trim = " \t", .no_word = false, .forms = "0, 1, true, false, on, off or yes (any case)" },
     .{ .name = "TF_DSV41_COEF_LATE", .scope = .dsv41, .kind = .toggle, .trim = " \t", .no_word = false, .forms = "0, 1, true, false, on, off or yes (any case)" },
     .{ .name = "TF_DSV41_LOOKUP", .scope = .dsv41, .kind = .toggle, .trim = " \t", .forms = "0, 1, true, false, on, off, yes or no (any case); blank turns lookup drafts off" },
@@ -116,4 +118,5 @@ pub const rules = [_]Rule{
     .{ .name = "TF_DSV41_EXL3_REGLEAN", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (1 loads the register-lean exact EXL3 slot kernels on Apple10+ GPUs; default 0)" },
     .{ .name = "TF_DSV41_DENSE_MXFP4", .scope = .dsv41, .kind = .word, .blank_default = false, .words = &.{ "0", "false", "off", "shared", "attn", "1", "true", "on", "all", "ultra" }, .word_values = &.{ 0, 0, 0, 1, 2, 3, 3, 3, 3, 4 }, .forms = "0, false, off, shared, attn, 1, true, on, all or ultra (opt-in release dense MXFP4 and grouped decode; default off)" },
     .{ .name = "TF_DSV41_HEAD_FP8", .scope = .dsv41, .kind = .word, .blank_default = false, .words = &.{ "0", "false", "off", "bf16", "1", "true", "on", "fp8", "mxfp4", "fp4", "4" }, .word_values = &.{ 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2 }, .forms = "0, false, off, bf16, 1, true, on, fp8, mxfp4, fp4 or 4 (opt-in release head quantization; default bf16)" },
+    .{ .name = "TF_DSV41_CUDA_FUSE_DEC", .scope = .dsv41, .kind = .flag, .blank_default = false, .forms = "0 or 1 (opt-in native CUDA Engram _fuse_dec epilogue; default 0)" },
 };

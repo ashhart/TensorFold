@@ -91,9 +91,9 @@ pub const DFlashConfig = struct {
         cfg.trained_block = @min(getU32(root, "trained_block_size", cfg.block_size), cfg.block_size);
         // The tap ring takes `% window_size` and `win - 1`: a zero window divides by zero or underflows.
         if (cfg.window_size == 0) return error.InvalidConfig;
-        // A block is the pending token and `block_size - 1` masks: a zero block underflows that count.
-        if (cfg.block_size == 0) return error.InvalidConfig;
-        // Norms divide by sqrt(mean + eps) and RoPE takes fractional powers of theta: both must be finite and positive.
+        // A block holds the pending token plus at least one mask slot: block_size < 2 leaves zero mask rows.
+        if (cfg.block_size < 2) return error.InvalidConfig;
+        // Norms and RoPE require finite positive rms_eps and rope_theta.
         if (!(std.math.isFinite(cfg.rms_eps) and cfg.rms_eps > 0.0)) return error.InvalidConfig;
         if (!(std.math.isFinite(cfg.rope_theta) and cfg.rope_theta > 0.0)) return error.InvalidConfig;
         return cfg;
@@ -188,7 +188,9 @@ test "drafter config refuses a zero ring window or block size before the drafter
         "{\"sliding_window\":0}",
         "{\"window_size\":0}",
         "{\"block_size\":0}",
+        "{\"block_size\":1}",
         "{\"dflash_config\":{\"block_size\":0}}",
+        "{\"dflash_config\":{\"block_size\":1}}",
         "{\"sliding_window\":0.5,\"block_size\":16}",
     };
     for (bad) |body| {
@@ -196,12 +198,12 @@ test "drafter config refuses a zero ring window or block size before the drafter
         try std.testing.expectError(error.InvalidConfig, DFlashConfig.load(a, dir));
     }
 
-    // Positive sizes, and a null window that keeps the default, load as before.
-    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"sliding_window\":1,\"block_size\":1}" });
+    // Valid sizes (window >= 1, block_size >= 2), and a null window that keeps the default, load as before.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"sliding_window\":1,\"block_size\":2}" });
     const tiny = try DFlashConfig.load(a, dir);
     try std.testing.expectEqual(@as(u32, 1), tiny.window_size);
-    try std.testing.expectEqual(@as(u32, 1), tiny.block_size);
-    try std.testing.expectEqual(@as(u32, 1), tiny.trained_block);
+    try std.testing.expectEqual(@as(u32, 2), tiny.block_size);
+    try std.testing.expectEqual(@as(u32, 2), tiny.trained_block);
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"sliding_window\":null,\"dflash_config\":{\"block_size\":16}}" });
     const usual = try DFlashConfig.load(a, dir);
     try std.testing.expectEqual((DFlashConfig{}).window_size, usual.window_size);

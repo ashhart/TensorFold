@@ -262,7 +262,7 @@ const Ds = struct {
             .{ .i = 4 },
         });
         // `r1`: the split kernel's CTAs a chunk; q arrives rotated (no ATTN_ROPE fold)
-        if (e.o.r1) try d.appendArgs(&.{ .{ .i = E.attnSplit(n) }, .{ .i = 0 } }) else if (e.o.r1_sig) try d.appendArgs(&.{ .{ .i = 0 }, .{ .i = 0 } });
+        if (e.o.r1) try d.appendArgs(&.{ .{ .i = if (e.o.batch_invariant) @import("batch_invariance.zig").attnSplit(n, true) else E.attnSplit(n) }, .{ .i = 0 } }) else if (e.o.r1_sig) try d.appendArgs(&.{ .{ .i = 0 }, .{ .i = 0 } });
         // o: wo_a's groups over the heads' columns, then wo_b (this rank's fp32 partial)
         const g: usize = try e.rankGroups();
         const gk: i64 = @divExact(H * hd, @as(i64, @intCast(g)));

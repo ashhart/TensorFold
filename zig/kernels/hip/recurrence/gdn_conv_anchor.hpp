@@ -259,7 +259,7 @@ __device__ __forceinline__ void gdn_conv_anchor_128_core(const GdnConvAnchorArgs
                     acc += h1[j] * tw[j].y;
                     acc += h2[j] * tw[j].z;
                     acc += smp * tw[j].w;
-                    const float yval = acc / (1.f + expf(-acc));
+                    const float yval = acc * (1.f / (1.f + expf(-acc)));
                     yv[j] = yval;
                     float ysq = yval * yval;
                     asm("" : "+v"(ysq));
@@ -295,7 +295,7 @@ __device__ __forceinline__ void gdn_conv_anchor_128_core(const GdnConvAnchorArgs
                     }
                     const float smp = gca_load_kind(xbase, a.kind, static_cast<long long>(r) * a.channels + ch);
                     acc += smp * taps[kept];
-                    const float yval = acc / (1.f + expf(-acc));
+                    const float yval = acc * (1.f / (1.f + expf(-acc)));
                     yv[j] = yval;
                     float ysq = yval * yval;
                     asm("" : "+v"(ysq));
@@ -332,7 +332,7 @@ __device__ __forceinline__ void gdn_conv_anchor_128_core(const GdnConvAnchorArgs
                 vacc += h1 * vw4.y;
                 vacc += h2 * vw4.z;
                 vacc += vsmp * vw4.w;
-                const float vy = vacc / (1.f + expf(-vacc));
+                const float vy = vacc * (1.f / (1.f + expf(-vacc)));
                 vs[r][vi] = vy;
                 cur_v[static_cast<long long>(r) * vw + static_cast<long long>(hv) * a.dv + row_base + vi] = vy;
                 h0 = h1;
@@ -365,7 +365,7 @@ __device__ __forceinline__ void gdn_conv_anchor_128_core(const GdnConvAnchorArgs
                 }
                 const float vsmp = gca_load_kind(xbase, a.kind, static_cast<long long>(r) * a.channels + v_ch);
                 vacc += vsmp * vtaps[kept];
-                const float vy = vacc / (1.f + expf(-vacc));
+                const float vy = vacc * (1.f / (1.f + expf(-vacc)));
                 vs[r][vi] = vy;
                 cur_v[static_cast<long long>(r) * vw + static_cast<long long>(hv) * a.dv + row_base + vi] = vy;
                 if (length > 1) samples[static_cast<long long>(r) * a.channels + v_ch] = vsmp;

@@ -39,8 +39,9 @@ function mount() {
   const resolve = async (projectId: string, entries: unknown[], candidates: unknown[]) => {
     pending('entries', projectId).at(-1)!.result.resolve(entries); pending('candidates', projectId).at(-1)!.result.resolve(candidates); await settle()
   }
-  const button = (tree: any, label: string, id: string) => find(find(tree, (node) => node.type === 'div' && node.key === id), (node) => node.type === 'button' && text(node) === label)
-  const memoryBucket = (tree: any) => find(tree, (node) => node.type === 'div' && node.key === 'memory')
+  const hasKey = (node: any, key: string) => node.key === key || node.key === `.$${key}` || String(node.key ?? '').endsWith(`:$${key}`)
+  const button = (tree: any, label: string, id: string) => find(find(tree, (node) => node.type === 'div' && hasKey(node, id)), (node) => node.type === 'button' && text(node) === label)
+  const memoryBucket = (tree: any) => find(tree, (node) => node.type === 'div' && hasKey(node, 'memory'))
   const memoryCount = (tree: any) => text(find(memoryBucket(tree), (node) => node.type === 'span' && /font-mono/.test(node.props.className ?? '')))
   const moveTo = (projectId: string) => { thread = { ...thread, projectId } }
   return { hooks, reads, decisions, render, pending, resolve, button, memoryCount, moveTo }

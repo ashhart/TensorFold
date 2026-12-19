@@ -93,6 +93,9 @@ pub const Recorder = struct {
     drop_barrier: ?usize = null,
     bad_event: ?usize = null,
     bad_previous: usize = 0,
+    fenced: bool = false, // the last compute encoder updated the fence
+    waited: bool = false, // the open blit waits on it
+    drop_fence: bool = false,
     fn event(r: *Recorder, name: []const u8, is_barrier: bool) void {
         std.debug.assert(r.n < r.events.len);
         r.events[r.n] = .{ .name = name, .barrier = is_barrier };
@@ -144,7 +147,6 @@ pub const ComputeEncoder = struct {
     }
     pub fn setValue(_: ComputeEncoder, _: anytype, _: usize) void {}
     pub fn setBytes(_: ComputeEncoder, _: []const u8, _: usize) void {}
-    pub fn updateFence(_: ComputeEncoder, _: objc.Id) void {}
     pub fn waitForFence(_: ComputeEncoder, _: objc.Id) void {}
     pub fn dispatchThreads(e: ComputeEncoder, _: Size, _: Size) void {
         e.recorder.dispatch();
@@ -155,7 +157,27 @@ pub const ComputeEncoder = struct {
     pub fn barrier(e: ComputeEncoder) void {
         e.recorder.barrier();
     }
+    pub fn updateFence(e: ComputeEncoder, _: objc.Id) void {
+        e.recorder.fenced = !e.recorder.drop_fence;
+    }
     pub fn end(_: ComputeEncoder) void {}
+};
+pub const Fence = struct { id: objc.Id = null };
+/// Copies at once: a copy whose blit did not wait on the kernels' fence counts as a hazard.
+pub const BlitEncoder = struct {
+    recorder: *Recorder,
+    pub fn waitForFence(b: BlitEncoder, _: objc.Id) void {
+        b.recorder.waited = b.recorder.fenced;
+    }
+    pub fn copy(b: BlitEncoder, from: Buffer, from_offset: usize, to: Buffer, to_offset: usize, size: usize) void {
+        b.recorder.event("blit_copy", false);
+        if (!b.recorder.waited) b.recorder.unsafe += 1;
+        @memcpy(to.data[to_offset..][0..size], from.data[from_offset..][0..size]);
+    }
+    pub fn end(b: BlitEncoder) void {
+        b.recorder.fenced = false;
+        b.recorder.waited = false;
+    }
 };
 pub const CommandBuffer = struct {
     recorder: *Recorder,
@@ -165,6 +187,9 @@ pub const CommandBuffer = struct {
     }
     pub fn signal(_: CommandBuffer, _: SharedEvent, _: u64) void {}
     pub fn waitFor(_: CommandBuffer, _: SharedEvent, _: u64) void {}
+    pub fn blit(cb: CommandBuffer) BlitEncoder {
+        return .{ .recorder = cb.recorder };
+    }
     pub fn commit(_: CommandBuffer) void {}
     pub fn wait(_: CommandBuffer) void {}
     pub fn failure(_: CommandBuffer) ?[]const u8 {

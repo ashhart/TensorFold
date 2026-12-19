@@ -1,18 +1,16 @@
 #!/usr/bin/env python3
 """Served exactness gates for one family profile: drafted, repeat, concurrent, resumed, refusals, cancel and evict.
 
-Each gate prints one PASS or FAIL line with its counts; any FAIL exits 1. Equality is the reply's full token-id hash
-(``tensorfold.token_sha256``, reasoning included), so a reply without one, or without a token, is unverified and fails
-its gate: two empty replies hash the same.
+Any FAIL exits 1. Equality requires a token and the full ``tensorfold.token_sha256`` hash, including reasoning.
+Drafted and concurrent gates require integer counters with 0 <= accepted <= drafted on every reply.
 
 - drafted: every prompt, greedy and seeded-sampled, equals its ``"draft": false`` reply; each sampling mode must
   accept a draft and the plain replies must draft none, or the gate fails as vacuous.
 - repeat: the drafted replies again, one at a time, equal the first ones; a sampled reply under another seed must
   differ from its first for some prompt, or the seed never reached the sampler and the gate fails.
-- concurrent: at each level, that many requests at once (drafted and plain) each equal their solo reply; a long
-  prompt sent among three decoding streams leaves them unchanged and equals its solo reply. While each batch runs,
-  ``GET /v1/load`` must show at least two chat requests open at once, or the batch never overlapped and fails; at
-  each level the drafted rows must accept a draft and the plain rows draft none.
+- concurrent: drafted and plain replies match solo at each level and with a long prompt among three decoders.
+  Each level must accept a draft on the drafted side and draft none on the plain side. For multi-request batches
+  ``GET /v1/load`` must show at least two chat requests open at once.
 - resumed: a multi-turn chat on the cached server equals the same chat on a server with the prompt cache off; the
   fresh side must report ``cached_tokens == 0`` and every later resumed turn ``cached_tokens > 0``. A profile's
   ``conversation_context_items`` puts a long document in the first turn, for families that keep only long prompts.
@@ -24,14 +22,10 @@ its gate: two empty replies hash the same.
   (``conformance_lifecycle.py``). A profile's ``skip`` names either one its family lacks, with the reason; it prints
   SKIP, and ``--plant`` refuses it.
 
-``--binary`` starts the servers itself (the cache-off one first, then the cached one), one at a time, from the
-profile's flags; ``--url`` and ``--fresh-url`` run against servers you started. ``--plant GATE`` plants a fault that
-must turn that gate red (the arm under test gets another seed, the cached server keeps no prompts, or a refusal is
-sent without its refused field; cancel and evict: see ``conformance_lifecycle.py``). ``--stream`` asks for every
-exactness reply as a stream and reads it through the benchmark clients' reader (``bench_stream``), with the same
-hash, counts and text; a stream that errs or ends before ``[DONE]`` is unverified. Refusals stay plain JSON requests:
-the server answers a streamed context-window refusal with an error event after a 200 head, not with the status the
-profile lists. Standard library only, like its sibling ``bench_stream``.
+``--binary`` starts the cache-off and cached servers in turn with the profile's flags. Use ``--url`` and
+``--fresh-url`` for running servers. ``--plant GATE`` injects a fault that must fail the selected gate.
+``--stream`` uses ``bench_stream`` for exactness replies. Errors and streams ending before ``[DONE]`` are unverified.
+Refusals use JSON to check HTTP status because streamed context-window errors arrive after a 200 header.
 
   python3 tools/conformance.py tools/conformance_profiles/qwen35-cuda.json --binary BIN --model-dir DIR \\
     --drafter DRAFTER --output receipt.json
@@ -85,7 +79,7 @@ def reply_row(status: int, doc) -> dict:
     row["cached"] = count(details.get("cached_tokens"))
     row["tokens"] = count(usage.get("completion_tokens"))
     spec = doc.get("speculative") if isinstance(doc.get("speculative"), dict) else {}
-    row["accepted"], row["drafted"] = count(spec.get("accepted")) or 0, count(spec.get("drafted")) or 0
+    row["accepted"], row["drafted"] = count(spec.get("accepted")), count(spec.get("drafted"))
     choices = doc.get("choices") if isinstance(doc.get("choices"), list) else []
     message = choices[0].get("message", {}) if choices and isinstance(choices[0], dict) else {}
     row["text"] = message.get("content") if isinstance(message.get("content"), str) else ""
@@ -134,12 +128,19 @@ def equality_gate(name: str, pairs, extra_ok=True, extra="") -> dict:
     return {"gate": name, "passed": passed, "counts": counts, "line": equal_line(counts) + extra}
 
 
+def valid_draft_counts(row: dict) -> bool:
+    accepted, drafted = row.get("accepted"), row.get("drafted")
+    return type(accepted) is int and type(drafted) is int and 0 <= accepted <= drafted
+
+
 def drafted_gate(by_mode: dict) -> dict:
     """drafted == plain over each mode's (plain, drafted) pairs; vacuous if a mode accepts no draft or plain drafts."""
     pairs = [pair for mode_pairs in by_mode.values() for pair in mode_pairs]
-    accepted, drafted = sum(d.get("accepted", 0) for _, d in pairs), sum(d.get("drafted", 0) for _, d in pairs)
-    idle = [mode for mode, mode_pairs in by_mode.items() if not sum(d.get("accepted", 0) for _, d in mode_pairs)]
-    plain = sum(p.get("drafted", 0) for p, _ in pairs)
+    if not all(valid_draft_counts(row) for pair in pairs for row in pair):
+        return equality_gate("drafted == plain", pairs, False, "; invalid draft counts")
+    accepted, drafted = sum(d["accepted"] for _, d in pairs), sum(d["drafted"] for _, d in pairs)
+    idle = [mode for mode, mode_pairs in by_mode.items() if not any(d["accepted"] for _, d in mode_pairs)]
+    plain = sum(p["drafted"] for p, _ in pairs)
     extra = f"; {accepted} of {drafted} drafts accepted"
     gate = equality_gate("drafted == plain", pairs, not idle and not plain, extra)
     gate["counts"].update(accepted=accepted, drafted=drafted, plain_drafted=plain)
@@ -365,31 +366,30 @@ class Runner:
     def concurrent(self) -> dict:
         names, pairs, planted = list(self.plan.profile["prompts"]), [], self.plan.plant == "concurrent"
         levels = self.plan.profile.get("levels", [1, 2, 4, 8])
-        peaks, drafts = [], {}
-        for level in levels:
+        peaks, drafts, mixed, invalid = [], {}, 0, None
+        for level in [*levels, "mixed"]:
+            delays = [0, 0, 0, 0.5] if level == "mixed" else None
+            picks = names[:3] + ["long"] if delays else [names[i % len(names)] for i in range(level)]
+            kind = "mixed" if delays else f"concurrent{level}"
             for draft in (True, False):
                 for mode in self.plan.modes:
-                    picks = [names[i % len(names)] for i in range(level)]
                     bodies = [self.plan.ask(n, mode, draft, planted) for n in picks]
-                    rows, peak = watched(self.client, lambda: together(self.client, bodies))
-                    peaks += [peak[0]] if level > 1 else []
+                    rows, peak = watched(self.client, lambda: together(self.client, bodies, delays))
+                    peaks += [peak[0]] if level != 1 else []
+                    mixed += len(rows) if delays else 0
                     for n, row in zip(picks, rows):
-                        row = self.record(f"concurrent{level}", (n, mode, draft), row)
-                        pairs.append((self.solo(n, mode, draft), row))
-                        drafts.setdefault(level, [0, 0])[not draft] += row.get("accepted" if draft else "drafted") or 0
-        mixed = 0
-        for draft in (True, False):
-            for mode in self.plan.modes:
-                picks = names[:3] + ["long"]
-                bodies = [self.plan.ask(n, mode, draft, planted) for n in picks]
-                rows, peak = watched(self.client, lambda: together(self.client, bodies, [0, 0, 0, 0.5]))
-                peaks.append(peak[0])
-                mixed += len(rows)
-                for n, row in zip(picks, rows):
-                    pairs.append((self.solo(n, mode, draft), self.record("mixed", (n, mode, draft), row)))
-                    drafts.setdefault("mixed", [0, 0])[not draft] += row.get("accepted" if draft else "drafted") or 0
+                        key = (n, mode, draft)
+                        # Only the mixed batch records a new solo before its concurrent reply.
+                        if level != "mixed":
+                            self.record(kind, key, row)
+                        solo = self.solo(*key)
+                        pairs.append((solo, self.record(kind, key, row) if level == "mixed" else row))
+                        if not valid_draft_counts(solo) or not valid_draft_counts(row):
+                            invalid = f"invalid draft counts in {kind}"
+                            continue
+                        drafts.setdefault(level, [0, 0])[not draft] += row["accepted" if draft else "drafted"]
         self.rows.append({"kind": "overlap", "peaks": peaks})
-        problem = "; ".join(filter(None, (overlap_problem(peaks), batch_drafts_problem(drafts))))
+        problem = "; ".join(filter(None, (overlap_problem(peaks), invalid or batch_drafts_problem(drafts))))
         extra = f" (levels {levels}, drafted and plain, {mixed} with a long prompt among decoders); "
         return equality_gate("concurrent == solo", pairs, not problem,
                              extra + (problem or f"chat requests open at once: {min(peaks)} to {max(peaks)}"))

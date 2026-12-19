@@ -596,4 +596,5 @@ pub fn build(b: *std.Build) void {
     test_nax_mod.linkFramework("Foundation", .{});
     const test_nax = b.addTest(.{ .root_module = test_nax_mod });
     test_step.dependOn(&b.addRunArtifact(test_nax).step);
+    @import("build_turbo.zig").addSteps(b, target, optimize, shaders_mod, test_step);
 }

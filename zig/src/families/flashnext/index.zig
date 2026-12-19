@@ -223,11 +223,15 @@ fn Check(comptime Runtime: type) type {
                 const has_mlx = c.map.get(try std.fmt.bufPrint(&buf, "{s}.scales", .{stem})) != null or
                     c.map.get(try std.fmt.bufPrint(&buf, "{s}.biases", .{stem})) != null;
                 if (has_sc and has_si) return error.IncompleteFlashAffine;
-                if (has_sc or has_si or shared_fp8_scale) {
+                if (has_sc or has_si) {
                     if (has_mlx) return error.IncompleteFlashAffine;
                     try c.part(stem, "weight");
                     if (has_sc) try c.part(stem, "weight_scale");
                     if (has_si) try c.part(stem, "weight_scale_inv");
+                    return true;
+                }
+                if (shared_fp8_scale and !has_mlx) {
+                    try c.part(stem, "weight");
                     return true;
                 }
             }
@@ -260,7 +264,6 @@ fn Check(comptime Runtime: type) type {
             var sbuf: [256]u8 = undefined;
             const shared_name = try std.fmt.bufPrint(&sbuf, "{s}.ple_embedding.ngram_embedding.weight_scale", .{stem});
             const shared_fp8 = c.policy.allow_fp8_ple and c.map.get(shared_name) != null;
-            if (shared_fp8) try c.take(shared_name);
             var raw_bf16 = false;
             if (c.policy.allow_bf16_ple and !shared_fp8 and shards > 0) {
                 var n0: [256]u8 = undefined;
@@ -274,6 +277,7 @@ fn Check(comptime Runtime: type) type {
             }
             var buf: [256]u8 = undefined;
             var name: [256]u8 = undefined;
+            var layer_fp8 = false;
             for (0..shards) |i| {
                 const sub = try std.fmt.bufPrint(&buf, "ple_embedding.ngram_embedding.{s}{d}", .{ spelling, i });
                 const is_fp8 = try c.table(try std.fmt.bufPrint(&name, "{s}.{s}", .{ stem, sub }), row, shared_fp8, raw_bf16);
@@ -281,8 +285,10 @@ fn Check(comptime Runtime: type) type {
                     if (c.fp8_ple) |want| {
                         if (is_fp8 != want) return error.IncompleteFlashAffine;
                     } else c.fp8_ple = is_fp8;
+                    if (is_fp8) layer_fp8 = true;
                 }
             }
+            if (shared_fp8 and layer_fp8) try c.take(shared_name);
             return raw_bf16;
         }
     };

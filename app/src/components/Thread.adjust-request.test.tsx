@@ -29,7 +29,7 @@ const { ThreadView } = load('src/components/Thread.tsx', {
   './search/useTranscriptWindow': { useTranscriptWindow: () => ({ segments: [] }) }, './search/useConversationSearchTarget': { useConversationSearchTarget: () => ({ itemId: null, notice: null }) },
   '../lib/thread-approval': { threadPendingApproval: () => null }, '../lib/store': { useStore }, '../lib/ipc': { api: { platform: 'darwin' } }, '../lib/icons': { Icon: 'icon' },
   '../lib/turn-blocks': { buildTurnRows: () => [] }, '../lib/thread-annotations': { isPinned: () => false, parseAnnotations: () => [], pinMessage: () => [], serializeAnnotations: () => '', unpinMessage: () => [] },
-  '../lib/thread-workspace': { effectiveThreadCwd: () => '', effectiveThreadWorkspace: () => null }, '../lib/room-worker-effort': { activeRoomWorkerEffort: () => undefined },
+  '../lib/thread-workspace': { effectiveThreadCwd: () => '', effectiveThreadWorkspace: () => null, threadUsesLocalWorkspaceTools: () => true }, '../lib/room-worker-effort': { activeRoomWorkerEffort: () => undefined },
   '../../shared/provider-trust': { isBuiltInProvider: () => false, isExternalProvider: () => false }, '../lib/engine': { useEngineStatus: () => null }, '../lib/chat-loading-phase': { builtinChatLoadingPhase: () => null },
 })
 

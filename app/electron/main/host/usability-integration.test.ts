@@ -4,7 +4,6 @@ import ts from 'typescript'
 import { botRunReasoningEffort } from '../../../shared/bot-reasoning'
 
 // Execute the production asynchronous recovery callback with inert host adapters.
-// This isolates the routing authority seam without starting an app/model/runtime.
 function recoveryHandler(environment: Record<string, unknown>) {
   environment = { botRunReasoningEffort, ...environment }
   const source = readFileSync('electron/main/host/thread-run-settlement.ts', 'utf8')
@@ -25,7 +24,7 @@ function fixture(recovery: any, overrides: Record<string, unknown> = {}) {
   const environment: Record<string, unknown> = {
     thread, runId: 'current-run', activeRoute: { provider, providerAccountId: 'account-one', model: 'original' }, baseProvider: provider,
     controller: new AbortController(), availableModelsFromProviderError: () => ['original', 'alternative'],
-    markRouteErrorRecovered: () => calls.push('recovered'), rememberProviderModels() {}, persistThreads() {}, emitToRenderer: (event: any) => emitted.push(event), randomUUID: () => 'synthetic-notice', auditModelRetry: async () => {}, runWithRoute: async () => { calls.push('retry') },
+    markRouteErrorRecovered: () => calls.push('recovered'), rememberProviderModels() {}, persistThreads() {}, emitToRenderer: (event: any) => emitted.push(event), reportRunError() {}, randomUUID: () => 'synthetic-notice', auditModelRetry: async () => {}, runWithRoute: async () => { calls.push('retry') },
     store: { settings: { providers: [provider] } }, modelRouter: { routeAfterError: () => ({ signal: null, route: {}, audit: [] }) },
     threadRouteRole: 'chat', modelRouteAutoFailoverEnabled: () => true, project: null, effectiveContextLimit: () => 8192, budget: 'chat', auditModelRoute: async () => {}, runtimeProviderWithFreshModels: async () => provider, assertProviderEndpointResolved: async () => {}, providerAccountId: 'account-one', modelRouteAccountLabel: () => 'Synthetic account', modelRouteResetPolicy: () => 'stay', addThreadNotice() {}, modelRouteFailoverText: () => 'Synthetic failover', injectThreadRouteHandoff() {},
     ...overrides,

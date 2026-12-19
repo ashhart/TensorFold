@@ -74,10 +74,11 @@ fn addPass(e: *Engine, many: *const fn (ptr: *anyopaque, ss: []const *Stream) an
     };
 }
 
-/// Whether `s` may join a batched prompt pass beside chunked fills: short, text only, nothing kept to resume from.
+/// Whether `s` may join a batched prompt pass beside chunked fills: bounded by `many_rows` (512 while decoding).
 pub fn batchable(e: *const Engine, s: *const Stream) bool {
     const n = e.backend.vtable.many_rows;
-    return n > 0 and s.prompt_len <= n and s.images.len == 0 and s.reuse.saved == null;
+    const limit = if (e.live.items.len > 0) @min(n, 512) else n;
+    return limit > 0 and s.prompt_len <= limit and s.images.len == 0 and s.reuse.saved == null;
 }
 
 fn addEach(e: *Engine, ss: []const *Stream, errs: []?anyerror, done: []bool) void {
@@ -139,7 +140,7 @@ fn openedCommitted(e: *Engine, s: *Stream, reach: Reach, hook: ?be.Committed) !v
         if (d > 0) if (e.backend.vtable.tree) |tree| if (try tree(e.backend.ptr, s, e.gpa)) |held| {
             s.next = held; // a tree head's first drafts as host tokens, as every later round's
         };
-    } else if (e.cfg.pipelined and s.logprobs == null and s.grammar == null) {
+    } else if (e.cfg.pipelined and s.logprobs == null and s.grammar == null and !(s.drafts and s.draft_hint != null)) {
         try e.queueNext(s, feed);
     }
     const value = if (feed == .handle) try owner.read(e.backend) else feed.value;

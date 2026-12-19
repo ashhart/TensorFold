@@ -114,3 +114,100 @@ test "dsv41 identity: opened-file metadata failure refuses handoff" {
     const io = std.Io{ .userdata = t.io.userdata, .vtable = &vtable };
     try expectNone(try handoff.resolveExecutable(t.allocator, io, f.good_dir, f.self_exe, f.good_dir));
 }
+
+test "dsv41 handoff: symlinked executable resolves sibling beside realpath before PATH" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(root);
+
+    try tmp.dir.createDir(t.io, "bin", .default_dir);
+    try tmp.dir.createDir(t.io, "libexec", .default_dir);
+    try tmp.dir.createDir(t.io, "libexec/bin", .default_dir);
+    try tmp.dir.createDir(t.io, "path_bin", .default_dir);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "libexec/bin/tensorfold-native", .data = "#!/bin/sh\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "libexec/bin/tensorfold-dsv41", .data = "#!/bin/sh\nexit 0\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "path_bin/tensorfold-dsv41", .data = "#!/bin/sh\nexit 1\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    try tmp.dir.symLink(t.io, "../libexec/bin/tensorfold-native", "bin/tensorfold", .{});
+
+    const bin_dir = try std.fs.path.join(t.allocator, &.{ root, "bin" });
+    defer t.allocator.free(bin_dir);
+    const bin_exe = try std.fs.path.join(t.allocator, &.{ bin_dir, "tensorfold" });
+    defer t.allocator.free(bin_exe);
+    const path_dir = try std.fs.path.join(t.allocator, &.{ root, "path_bin" });
+    defer t.allocator.free(path_dir);
+    const expected_real = try std.fs.path.join(t.allocator, &.{ root, "libexec", "bin", "tensorfold-dsv41" });
+    defer t.allocator.free(expected_real);
+
+    const found_no_path = (try handoff.resolveExecutable(t.allocator, t.io, bin_dir, bin_exe, null)).?;
+    defer t.allocator.free(found_no_path);
+    try t.expectEqualStrings(expected_real, found_no_path);
+
+    const found_over_path = (try handoff.resolveExecutable(t.allocator, t.io, bin_dir, bin_exe, path_dir)).?;
+    defer t.allocator.free(found_over_path);
+    try t.expectEqualStrings(expected_real, found_over_path);
+
+    const found_null_dir = (try handoff.resolveExecutable(t.allocator, t.io, null, bin_exe, path_dir)).?;
+    defer t.allocator.free(found_null_dir);
+    try t.expectEqualStrings(expected_real, found_null_dir);
+
+    // A sibling beside self_dir still wins over realpath and PATH.
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "bin/tensorfold-dsv41", .data = "#!/bin/sh\nexit 2\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    const expected_self = try std.fs.path.join(t.allocator, &.{ bin_dir, "tensorfold-dsv41" });
+    defer t.allocator.free(expected_self);
+    const found_self = (try handoff.resolveExecutable(t.allocator, t.io, bin_dir, bin_exe, path_dir)).?;
+    defer t.allocator.free(found_self);
+    try t.expectEqualStrings(expected_self, found_self);
+}
+
+test "dsv41 handoff: self-exec symlink loop beside realpath is refused" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(root);
+
+    try tmp.dir.createDir(t.io, "bin", .default_dir);
+    try tmp.dir.createDir(t.io, "libexec", .default_dir);
+    try tmp.dir.createDir(t.io, "libexec/bin", .default_dir);
+    try tmp.dir.createDir(t.io, "path_bin", .default_dir);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "libexec/bin/tensorfold-native", .data = "#!/bin/sh\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "path_bin/tensorfold-dsv41", .data = "#!/bin/sh\nexit 0\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    try tmp.dir.symLink(t.io, "../libexec/bin/tensorfold-native", "bin/tensorfold", .{});
+    try tmp.dir.symLink(t.io, "tensorfold-native", "libexec/bin/tensorfold-dsv41", .{});
+
+    const bin_dir = try std.fs.path.join(t.allocator, &.{ root, "bin" });
+    defer t.allocator.free(bin_dir);
+    const bin_exe = try std.fs.path.join(t.allocator, &.{ bin_dir, "tensorfold" });
+    defer t.allocator.free(bin_exe);
+    const path_dir = try std.fs.path.join(t.allocator, &.{ root, "path_bin" });
+    defer t.allocator.free(path_dir);
+
+    try expectNone(try handoff.resolveExecutable(t.allocator, t.io, bin_dir, bin_exe, null));
+
+    const found_path = (try handoff.resolveExecutable(t.allocator, t.io, bin_dir, bin_exe, path_dir)).?;
+    defer t.allocator.free(found_path);
+    const expected_path = try std.fs.path.join(t.allocator, &.{ path_dir, "tensorfold-dsv41" });
+    defer t.allocator.free(expected_path);
+    try t.expectEqualStrings(expected_path, found_path);
+}
+
+test "dsv41 handoff: realpath failure gracefully falls back to PATH" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var f = try Fixture.init();
+    defer f.deinit();
+    const FailRealPath = struct {
+        fn realPath(_: ?*anyopaque, _: std.Io.Dir, _: []const u8, _: []u8) std.Io.Dir.RealPathFileError!usize {
+            return error.AccessDenied;
+        }
+    };
+    var vtable = t.io.vtable.*;
+    vtable.dirRealPathFile = FailRealPath.realPath;
+    const io = std.Io{ .userdata = t.io.userdata, .vtable = &vtable };
+    const found = (try handoff.resolveExecutable(t.allocator, io, f.sibling, f.self_exe, f.good_dir)).?;
+    defer t.allocator.free(found);
+    const expected = try std.fs.path.join(t.allocator, &.{ f.good_dir, "tensorfold-dsv41" });
+    defer t.allocator.free(expected);
+    try t.expectEqualStrings(expected, found);
+}

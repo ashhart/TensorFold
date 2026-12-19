@@ -169,6 +169,8 @@ pub const Backend = struct {
         prompt_held: ?*const fn (ptr: *anyopaque, s: *Stream) ?u64 = null,
         /// The prompt pass handing `sink` each chunk's tapped rows as it makes them (null: features() after the pass).
         prefill_features: ?*const fn (ptr: *anyopaque, s: *Stream, taps: []const u32, sink: FeatureSink) anyerror!void = null,
+        /// Like `prefill_many`, handing `sink` each chunk's tapped rows per stream as they are computed.
+        prefill_many_features: ?*const fn (ptr: *anyopaque, ss: []const *Stream, taps: []const u32, sink: FeatureSink) anyerror!bool = null,
         /// The first token's logprob row (the prompt's last row) for a stream with `logprobs`; null: not given.
         first_row: ?*const fn (ptr: *anyopaque, s: *Stream) anyerror!Row = null,
         /// One logit per label at the row after `prompt` and, when `mass`, the vocabulary's logsumexp (decisions).

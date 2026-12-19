@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import ts from 'typescript'
 
-const code = ts.transpileModule(readFileSync(new URL('./room-worktree.ts', import.meta.url), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText
+const code = ts.transpileModule(readFileSync(new URL('./room-worktree.ts', import.meta.url), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true } }).outputText
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
 const commands: string[] = []
 const inspectGitRepository = async (cwd: string) => {

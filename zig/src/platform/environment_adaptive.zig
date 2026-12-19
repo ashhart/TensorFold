@@ -8,7 +8,7 @@ pub const rules = [_]Rule{
 };
 
 pub fn cases(comptime Case: type) []const Case {
-    return &.{
+    return &([_]Case{
         .{ .name = "TF_INDEXED_SUFFIX", .raw = "0", .n = 0 },
         .{ .name = "TF_INDEXED_SUFFIX", .raw = "1", .n = 1 },
         .{ .name = "TF_ADAPTIVE_DEPTH", .raw = "0", .n = 0 },
@@ -17,5 +17,5 @@ pub fn cases(comptime Case: type) []const Case {
         .{ .name = "TF_EDIT_CACHE", .raw = "1", .n = 1 },
         .{ .name = "TF_SUFFIX_VOTE", .raw = "0", .n = 0 },
         .{ .name = "TF_SUFFIX_VOTE", .raw = "1", .n = 1 },
-    };
+    } ++ @import("environment_safe_rules.zig").cases(Case));
 }

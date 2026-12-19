@@ -92,38 +92,162 @@ fn send(fd: posix.socket_t, bytes: []const u8) bool {
 /// The reply head's status and framing.
 pub const Head = struct { status: u16, length: ?u64 = null, chunked: bool = false, close: bool = false };
 
+fn isTchar(b: u8) bool {
+    return std.ascii.isAlphanumeric(b) or switch (b) {
+        '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~' => true,
+        else => false,
+    };
+}
+
+fn validFieldValueByte(b: u8) bool {
+    return b == '\t' or (b >= 0x20 and b != 0x7f);
+}
+
+fn validHeaderName(name: []const u8) bool {
+    if (name.len == 0) return false;
+    for (name) |b| if (!isTchar(b)) return false;
+    return true;
+}
+
+fn validHeaderValue(value: []const u8) bool {
+    for (value) |b| if (!validFieldValueByte(b)) return false;
+    return true;
+}
+
+fn forbiddenTrailer(name: []const u8) bool {
+    const names = [_][]const u8{
+        "content-length", "transfer-encoding", "trailer", "host",    "connection",
+        "keep-alive",     "proxy-connection",  "te",      "upgrade",
+    };
+    for (names) |n| if (std.ascii.eqlIgnoreCase(n, name)) return true;
+    return false;
+}
+
+fn parseContentLength(value: []const u8) ?u64 {
+    if (value.len == 0) return null;
+    for (value) |b| if (!std.ascii.isDigit(b)) return null;
+    return std.fmt.parseInt(u64, value, 10) catch null;
+}
+
+fn parseTransferEncoding(value: []const u8, chunked: *bool) bool {
+    var i: usize = 0;
+    var any = false;
+    while (true) {
+        while (i < value.len and (value[i] == ' ' or value[i] == '\t')) i += 1;
+        const start = i;
+        while (i < value.len and isTchar(value[i])) i += 1;
+        if (i == start) return false;
+        const coding = value[start..i];
+        if (chunked.*) return false;
+        const is_chunked = std.ascii.eqlIgnoreCase(coding, "chunked");
+        while (true) {
+            while (i < value.len and (value[i] == ' ' or value[i] == '\t')) i += 1;
+            if (i >= value.len or value[i] != ';') break;
+            if (is_chunked) return false;
+            i += 1;
+            while (i < value.len and (value[i] == ' ' or value[i] == '\t')) i += 1;
+            const ns = i;
+            while (i < value.len and isTchar(value[i])) i += 1;
+            if (i == ns) return false;
+            while (i < value.len and (value[i] == ' ' or value[i] == '\t')) i += 1;
+            if (i >= value.len or value[i] != '=') return false;
+            i += 1;
+            while (i < value.len and (value[i] == ' ' or value[i] == '\t')) i += 1;
+            if (i < value.len and value[i] == '"') {
+                i += 1;
+                while (true) {
+                    if (i >= value.len) return false;
+                    const b = value[i];
+                    i += 1;
+                    if (b == '"') break;
+                    if (b == '\\') {
+                        if (i >= value.len or !validFieldValueByte(value[i])) return false;
+                        i += 1;
+                    } else if (!validFieldValueByte(b)) return false;
+                }
+            } else {
+                const vs = i;
+                while (i < value.len and isTchar(value[i])) i += 1;
+                if (i == vs) return false;
+            }
+        }
+        any = true;
+        if (is_chunked) chunked.* = true;
+        while (i < value.len and (value[i] == ' ' or value[i] == '\t')) i += 1;
+        if (i >= value.len) break;
+        if (value[i] != ',') return false;
+        i += 1;
+    }
+    return any;
+}
+
 /// A reply head through its blank line; null when it is not an HTTP status line with valid framing.
 pub fn parseHead(head: []const u8) ?Head {
     var lines = std.mem.splitSequence(u8, head, "\r\n");
     const first = lines.next() orelse return null;
-    if (!std.mem.startsWith(u8, first, "HTTP/1.")) return null;
-    var words = std.mem.tokenizeScalar(u8, first, ' ');
-    _ = words.next();
-    const code = words.next() orelse return null;
-    var out: Head = .{ .status = std.fmt.parseInt(u16, code, 10) catch return null, .close = std.mem.startsWith(u8, first, "HTTP/1.0") };
+    if (!validHeaderValue(first)) return null;
+    if (!std.mem.startsWith(u8, first, "HTTP/1.1 ") and !std.mem.startsWith(u8, first, "HTTP/1.0 ")) return null;
+    if (first.len < 13 or first[12] != ' ') return null;
+    const ver = first[0..8];
+    const code = first[9..12];
+    for (code) |b| if (!std.ascii.isDigit(b)) return null;
+    const status = std.fmt.parseInt(u16, code, 10) catch return null;
+    if (status < 100 or status > 599) return null;
+    var out: Head = .{ .status = status, .close = std.mem.eql(u8, ver, "HTTP/1.0") };
+    var saw_te = false;
     while (lines.next()) |line| {
-        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+        if (line.len == 0) break;
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse return null;
         const name = line[0..colon];
+        if (!validHeaderName(name)) return null;
+        if (!validHeaderValue(line[colon + 1 ..])) return null;
         const value = std.mem.trim(u8, line[colon + 1 ..], " \t");
         if (std.ascii.eqlIgnoreCase(name, "content-length")) {
-            out.length = std.fmt.parseInt(u64, value, 10) catch return null;
+            if (out.length != null) return null;
+            out.length = parseContentLength(value) orelse return null;
         } else if (std.ascii.eqlIgnoreCase(name, "transfer-encoding")) {
-            out.chunked = hasToken(value, "chunked");
+            saw_te = true;
+            if (!parseTransferEncoding(value, &out.chunked)) return null;
         } else if (std.ascii.eqlIgnoreCase(name, "connection")) {
             if (hasToken(value, "close")) out.close = true;
             if (hasToken(value, "keep-alive")) out.close = false;
         }
     }
+    if (saw_te and out.length != null) return null;
+    if (status < 200 and (saw_te or out.length != null)) return null;
     return out;
 }
 
 /// Where a chunked body ends, read as it passes: the relayed bytes are never decoded or changed.
 pub const Chunked = struct {
-    phase: enum { size, extension, data, data_end, trailer, done } = .size,
+    phase: enum {
+        size,
+        size_ws,
+        ext_name_ws,
+        ext_name,
+        ext_after_name,
+        ext_val_ws,
+        ext_val_tok,
+        ext_val_q,
+        ext_val_esc,
+        ext_after_val,
+        size_lf,
+        data,
+        data_cr,
+        data_lf,
+        trailer_start,
+        trailer_end_lf,
+        trailer_name,
+        trailer_val,
+        trailer_lf,
+        done,
+    } = .size,
     size: u64 = 0,
     digits: u8 = 0,
     left: u64 = 0,
-    line: usize = 0,
+    trailer_name: [32]u8 = undefined,
+    trailer_name_len: u8 = 0,
+    trailer_name_over: bool = false,
     bad: bool = false,
 
     /// How many of ``bytes`` belong to the body; fewer than all once it has ended.
@@ -134,7 +258,7 @@ pub const Chunked = struct {
                 const take: usize = @intCast(@min(c.left, bytes.len - i));
                 c.left -= take;
                 i += take;
-                if (c.left == 0) c.phase = .data_end;
+                if (c.left == 0) c.phase = .data_cr;
                 continue;
             }
             const b = bytes[i];
@@ -142,22 +266,138 @@ pub const Chunked = struct {
             switch (c.phase) {
                 .size => if (std.fmt.charToDigit(b, 16)) |d| {
                     c.digits += 1;
-                    if (c.digits > 15) c.stopBad();
+                    if (c.digits > 15) {
+                        c.stopBad();
+                        continue;
+                    }
                     c.size = c.size * 16 + d;
                 } else |_| {
-                    if (b == '\n') c.sized() else if (b != '\r') c.phase = .extension;
+                    if (c.digits == 0) {
+                        c.stopBad();
+                    } else if (b == '\r') {
+                        c.phase = .size_lf;
+                    } else if (b == ';') {
+                        c.phase = .ext_name_ws;
+                    } else if (b == ' ' or b == '\t') {
+                        c.phase = .size_ws;
+                    } else {
+                        c.stopBad();
+                    }
                 },
-                .extension => if (b == '\n') c.sized(),
-                .data_end => if (b == '\n') {
+                .size_ws => if (b == ';') {
+                    c.phase = .ext_name_ws;
+                } else if (b == ' ' or b == '\t') {} else {
+                    c.stopBad();
+                },
+                .ext_name_ws => if (isTchar(b)) {
+                    c.phase = .ext_name;
+                } else if (b == ' ' or b == '\t') {} else {
+                    c.stopBad();
+                },
+                .ext_name => if (isTchar(b)) {} else if (b == ' ' or b == '\t') {
+                    c.phase = .ext_after_name;
+                } else if (b == '=') {
+                    c.phase = .ext_val_ws;
+                } else if (b == ';') {
+                    c.phase = .ext_name_ws;
+                } else if (b == '\r') {
+                    c.phase = .size_lf;
+                } else {
+                    c.stopBad();
+                },
+                .ext_after_name => if (b == ' ' or b == '\t') {} else if (b == '=') {
+                    c.phase = .ext_val_ws;
+                } else if (b == ';') {
+                    c.phase = .ext_name_ws;
+                } else {
+                    c.stopBad();
+                },
+                .ext_val_ws => if (isTchar(b)) {
+                    c.phase = .ext_val_tok;
+                } else if (b == '"') {
+                    c.phase = .ext_val_q;
+                } else if (b == ' ' or b == '\t') {} else {
+                    c.stopBad();
+                },
+                .ext_val_tok => if (isTchar(b)) {} else if (b == ' ' or b == '\t') {
+                    c.phase = .size_ws;
+                } else if (b == ';') {
+                    c.phase = .ext_name_ws;
+                } else if (b == '\r') {
+                    c.phase = .size_lf;
+                } else {
+                    c.stopBad();
+                },
+                .ext_val_q => if (b == '"') {
+                    c.phase = .ext_after_val;
+                } else if (b == '\\') {
+                    c.phase = .ext_val_esc;
+                } else if (validFieldValueByte(b)) {} else {
+                    c.stopBad();
+                },
+                .ext_val_esc => if (validFieldValueByte(b)) {
+                    c.phase = .ext_val_q;
+                } else {
+                    c.stopBad();
+                },
+                .ext_after_val => if (b == '\r') {
+                    c.phase = .size_lf;
+                } else if (b == ';') {
+                    c.phase = .ext_name_ws;
+                } else if (b == ' ' or b == '\t') {
+                    c.phase = .size_ws;
+                } else {
+                    c.stopBad();
+                },
+                .size_lf => if (b == '\n') c.sized() else c.stopBad(),
+                .data_cr => if (b == '\r') {
+                    c.phase = .data_lf;
+                } else {
+                    c.stopBad();
+                },
+                .data_lf => if (b == '\n') {
                     c.phase = .size;
                     c.size = 0;
                     c.digits = 0;
+                } else {
+                    c.stopBad();
                 },
-                .trailer => if (b == '\n') {
-                    if (c.line == 0) c.phase = .done;
-                    c.line = 0;
-                } else if (b != '\r') {
-                    c.line += 1;
+                .trailer_start => if (b == '\r') {
+                    c.phase = .trailer_end_lf;
+                } else if (isTchar(b)) {
+                    c.trailer_name[0] = b;
+                    c.trailer_name_len = 1;
+                    c.trailer_name_over = false;
+                    c.phase = .trailer_name;
+                } else {
+                    c.stopBad();
+                },
+                .trailer_end_lf => if (b == '\n') {
+                    c.phase = .done;
+                } else {
+                    c.stopBad();
+                },
+                .trailer_name => if (isTchar(b)) {
+                    if (c.trailer_name_len < c.trailer_name.len) {
+                        c.trailer_name[c.trailer_name_len] = b;
+                        c.trailer_name_len += 1;
+                    } else c.trailer_name_over = true;
+                } else if (b == ':') {
+                    if (!c.trailer_name_over and forbiddenTrailer(c.trailer_name[0..c.trailer_name_len])) {
+                        c.stopBad();
+                    } else c.phase = .trailer_val;
+                } else {
+                    c.stopBad();
+                },
+                .trailer_val => if (b == '\r') {
+                    c.phase = .trailer_lf;
+                } else if (validFieldValueByte(b)) {} else {
+                    c.stopBad();
+                },
+                .trailer_lf => if (b == '\n') {
+                    c.phase = .trailer_start;
+                } else {
+                    c.stopBad();
                 },
                 .data, .done => unreachable,
             }
@@ -168,8 +408,7 @@ pub const Chunked = struct {
     fn sized(c: *Chunked) void {
         if (c.digits == 0) return c.stopBad();
         if (c.size == 0) {
-            c.phase = .trailer;
-            c.line = 0;
+            c.phase = .trailer_start;
         } else {
             c.phase = .data;
             c.left = c.size;
@@ -242,21 +481,35 @@ fn read(conn: *Conn, fd: posix.socket_t, into: []u8, limits: Limits, watch: *boo
     }
 }
 
+const max_interim_heads = 8;
+
 /// The reply from the child on ``fd``: its head and body written to the client as they come, then where it ended.
-fn relay(conn: *Conn, fd: posix.socket_t, limits: Limits) Result {
+pub fn relay(conn: *Conn, fd: posix.socket_t, limits: Limits) Result {
     var buf: [64 << 10]u8 = undefined;
     var got: usize = 0;
     var watch = true;
-    const head_end = while (true) {
-        if (std.mem.indexOf(u8, buf[0..got], "\r\n\r\n")) |i| break i + 4;
-        if (got == buf.len) return .{ .outcome = .no_reply };
-        switch (read(conn, fd, buf[got..], limits, &watch)) {
-            .data => |n| got += n,
-            .eof, .failed => return .{ .outcome = .no_reply },
-            .client_gone => return .{ .outcome = .client_gone },
+    var interim: usize = 0;
+    const head_end, const head = while (true) {
+        const end = while (true) {
+            if (std.mem.indexOf(u8, buf[0..got], "\r\n\r\n")) |i| break i + 4;
+            if (got == buf.len) return .{ .outcome = .no_reply };
+            switch (read(conn, fd, buf[got..], limits, &watch)) {
+                .data => |n| got += n,
+                .eof, .failed => return .{ .outcome = .no_reply },
+                .client_gone => return .{ .outcome = .client_gone },
+            }
+        };
+        const parsed = parseHead(buf[0..end]) orelse return .{ .outcome = .no_reply };
+        if (parsed.status < 200) {
+            if (parsed.status == 101 or interim >= max_interim_heads) return .{ .outcome = .no_reply };
+            const rem = got - end;
+            std.mem.copyForwards(u8, buf[0..rem], buf[end..got]);
+            got = rem;
+            interim += 1;
+            continue;
         }
+        break .{ end, parsed };
     };
-    const head = parseHead(buf[0..head_end]) orelse return .{ .outcome = .no_reply };
     var framing = Framing.of(head, conn.method);
     const first = head_end + framing.feed(buf[head_end..got]);
     conn.writeAll(buf[0..first]) catch return .{ .outcome = .client_gone, .status = head.status };
@@ -296,6 +549,7 @@ test "serve --router: a reply head gives its status and framing" {
     const json = parseHead("HTTP/1.1 404 Not Found\r\ncontent-length: 12\r\n\r\n").?;
     try std.testing.expect(json.status == 404 and json.length.? == 12 and !json.close);
     try std.testing.expect(parseHead("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n").?.chunked);
+    try std.testing.expect(parseHead("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip; level=1, chunked\r\n\r\n").?.chunked);
     try std.testing.expect(parseHead("HTTP/1.0 200 OK\r\n\r\n").?.close);
     try std.testing.expect(parseHead("SSH-2.0\r\n\r\n") == null);
     try std.testing.expect(parseHead("HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n") == null);

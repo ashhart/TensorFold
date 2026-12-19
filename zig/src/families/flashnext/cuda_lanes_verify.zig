@@ -24,6 +24,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const dflash2 = @import("cuda_dflash2.zig").NS(S);
         const be = lanes.backend;
         const pens = @import("cuda_penalties.zig").NS(S);
+        const head_screen = @import("cuda_head_screen.zig").NS(S);
 
         /// Windows a shared pass takes at most (a round's streams).
         const round_streams = 32;
@@ -50,14 +51,37 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     idss[n] = row_ids[drafted[at + n]][0..w.rows()];
                     rows += w.rows();
                 }
+                const any_pen = pens.anyActive(wins, drafted[at..][0..n]);
+                var any_sampled = false;
+                var any_masked = false;
+                for (drafted[at..][0..n]) |wi| {
+                    if (mtp.isSampled(wins[wi].stream.sampling)) any_sampled = true;
+                    if (wins[wi].masks.len != 0) any_masked = true;
+                }
+                const verify_host = @import("cuda_batch_state.zig").NS(S).verifyHostLogits();
+                const screen_on = if (comptime @hasField(@TypeOf(self.*), "engine")) self.engine.head_screen != null else false;
                 if (comptime @hasField(@TypeOf(self.*), "dflash")) {
                     if (self.dflash) |df| {
                         const tri = self.tri();
                         const shared = n > 1 and cap > 1;
+                        const greedy_best = head_screen.selectGreedyBest(.{
+                            .shared = shared,
+                            .rows = rows,
+                            .single_rank = true,
+                            .screen_on = screen_on,
+                            .verify_host = verify_host,
+                            .draw_batch_on = df.verify_ops.draw_batch.on,
+                            .draw_batch_ptr = df.verify_ops.draw_batch.device.ptr,
+                            .any_penalties = any_pen,
+                            .any_sampled = any_sampled,
+                            .any_masked = any_masked,
+                        });
                         if (!shared) {
                             for (seqs[0..n], ds[0..n], dls[0..n], idss[0..n]) |q, d, dl, ids| try df.verify(@TypeOf(tri), tri, self.engine, self.stream, q, d, dl, ids);
+                        } else if (greedy_best != null) {
+                            try df.verifyManyBest(@TypeOf(tri), tri, self.engine, self.stream, seqs[0..n], ds[0..n], dls[0..n], idss[0..n], self.logits.ptr, greedy_best);
                         } else try df.verifyMany(@TypeOf(tri), tri, self.engine, self.stream, seqs[0..n], ds[0..n], dls[0..n], idss[0..n], self.logits.ptr);
-                        if (pens.anyActive(wins, drafted[at..][0..n])) try self.penalize(wins, drafted[at..][0..n], ds[0..n], shared);
+                        if (any_pen) try self.penalize(wins, drafted[at..][0..n], ds[0..n], shared);
                         if (shared) {
                             var sms: [round_streams]?mtp.Sampling = undefined;
                             var masks: [round_streams][]const u32 = undefined;
@@ -67,23 +91,45 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                                 masks[i] = wins[wi].masks;
                                 outputs[i] = out[wi].sampled[0..wins[wi].rows()];
                             }
-                            try df.drawsMany(self.stream, self.logits.ptr, ds[0..n], sms[0..n], masks[0..n], outputs[0..n]);
+                            if (greedy_best != null) {
+                                try df.drawsManyReady(self.stream, self.logits.ptr, ds[0..n], sms[0..n], masks[0..n], outputs[0..n], true);
+                            } else try df.drawsMany(self.stream, self.logits.ptr, ds[0..n], sms[0..n], masks[0..n], outputs[0..n]);
                         } else for (drafted[at..][0..n], ds[0..n]) |wi, d| try df.draws(self.stream, d, wins[wi].stream.sampling, wins[wi].masks, out[wi].sampled[0..wins[wi].rows()]);
                         at += n;
                         continue;
                     }
                 }
+                const draw_batch_info: struct { on: bool, ptr: u64 } = blk: {
+                    if (comptime @hasField(@TypeOf(self.*), "head")) {
+                        if (self.head) |h| break :blk .{ .on = h.draw_batch.on, .ptr = h.draw_batch.device.ptr };
+                    }
+                    break :blk .{ .on = false, .ptr = 0 };
+                };
+                const greedy_best = head_screen.selectGreedyBest(.{
+                    .shared = n > 1 and cap > 1,
+                    .rows = rows,
+                    .single_rank = self.ranks == null,
+                    .screen_on = screen_on,
+                    .verify_host = verify_host,
+                    .draw_batch_on = draw_batch_info.on,
+                    .draw_batch_ptr = draw_batch_info.ptr,
+                    .any_penalties = any_pen,
+                    .any_sampled = any_sampled,
+                    .any_masked = any_masked,
+                });
                 if (n == 1 or cap <= 1) {
                     // TF_FLASHNEXT_GRAPH_TAIL: row-best condition (penalized rows wait until after edit)
                     for (drafted[at..][0..n], ds[0..n]) |wi, d| d.best_ahead = @import("cuda_mtp_draw.zig").NS(S).bestFirst(wins[wi].stream.sampling, wins[wi].masks) and !wins[wi].stream.penalties.active();
                     for (seqs[0..n], ds[0..n], idss[0..n]) |q, d, ids| try self.ops().verify(q, d, ids);
                 } else if (self.ranks) |r| {
                     try r.verifyMany(@TypeOf(self.tri()), self.tri(), seqs[0..n], ds[0..n], idss[0..n], self.logits.ptr);
+                } else if (comptime @hasDecl(@TypeOf(self.ops()), "verifyManyBest")) {
+                    if (greedy_best != null) try self.ops().verifyManyBest(seqs[0..n], ds[0..n], idss[0..n], self.logits.ptr, greedy_best) else try self.ops().verifyMany(seqs[0..n], ds[0..n], idss[0..n], self.logits.ptr);
                 } else try self.ops().verifyMany(seqs[0..n], ds[0..n], idss[0..n], self.logits.ptr);
                 // rank 0's scores hold every window's rows as its own logits copy them (cuda_batch_head.zig)
                 const shared_draws = n > 1 and cap > 1 and (self.ranks == null or tpSharedDraws());
                 // penalized windows' rows lowered before any draw reads them (none: nothing runs)
-                if (pens.anyActive(wins, drafted[at..][0..n])) try self.penalize(wins, drafted[at..][0..n], ds[0..n], shared_draws);
+                if (any_pen) try self.penalize(wins, drafted[at..][0..n], ds[0..n], shared_draws);
                 if (shared_draws) {
                     var sms: [round_streams]?mtp.Sampling = undefined;
                     var masks: [round_streams][]const u32 = undefined;
@@ -93,7 +139,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         masks[i] = wins[wi].masks;
                         outputs[i] = out[wi].sampled[0..wins[wi].rows()];
                     }
-                    try self.ops().drawsMany(self.logits.ptr, ds[0..n], sms[0..n], masks[0..n], outputs[0..n]);
+                    if (comptime @hasDecl(@TypeOf(self.ops()), "drawsManyReady")) {
+                        if (greedy_best != null) try self.ops().drawsManyReady(self.logits.ptr, ds[0..n], sms[0..n], masks[0..n], outputs[0..n], true) else try self.ops().drawsMany(self.logits.ptr, ds[0..n], sms[0..n], masks[0..n], outputs[0..n]);
+                    } else try self.ops().drawsMany(self.logits.ptr, ds[0..n], sms[0..n], masks[0..n], outputs[0..n]);
                 } else for (drafted[at..][0..n], ds[0..n]) |wi, d| try self.ops().draws(d, wins[wi].stream.sampling, wins[wi].masks, out[wi].sampled[0..wins[wi].rows()]);
                 at += n;
             }

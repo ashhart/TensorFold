@@ -18,6 +18,9 @@ const Fake = struct {
     saves: usize = 0,
     minimum: u32,
     step: u32 = 4096,
+    anchor: bool = false,
+    gate: ?*const @import("suffix_gate.zig").Gate = null,
+    held: std.ArrayList(usize) = .empty,
     const Saved = struct { at: u32, sum: u64 };
     fn engine(f: *@This()) api.Engine {
         return .{ .ctx = f, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory } };
@@ -26,9 +29,12 @@ const Fake = struct {
         const f: *@This() = @ptrCast(@alignCast(ptr));
         var out: api.Info = .{ .context_window = 32768, .prefill_step = f.step, .prompt_cache = true };
         if (@hasField(api.Info, "prefill_min_chunk")) out.prefill_min_chunk = f.minimum;
+        out.prefill_anchor = f.anchor;
         return out;
     }
-    fn submit(_: *anyopaque, _: api.Id, _: *const api.Request, _: api.Sink) api.SubmitError!void {
+    fn submit(ptr: *anyopaque, _: api.Id, _: *const api.Request, _: api.Sink) api.SubmitError!void {
+        const f: *@This() = @ptrCast(@alignCast(ptr));
+        if (f.gate) |g| f.held.append(a, g.active) catch return error.Busy;
         return error.Closed;
     }
     fn cancel(_: *anyopaque, _: api.Id) void {}
@@ -267,4 +273,32 @@ test "turn starts: a six-turn edit resumes at the edited message in the fake eng
     // The request retains starts even when the store marks only history and rewind points.
     try t.expect(std.mem.indexOfScalar(u32, r.chunks, plan.from) != null);
     try replay(&f, &store, &r, plan.marks); // the fake state equals direct token-sum evaluation
+}
+
+test "turn starts: a raw prompt the engine refuses gives its suffix lead back before the next prefix" {
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var files = try fixture.Fixture.init(alloc, 0);
+    defer files.deinit();
+    var problem: []const u8 = "";
+    const hf = try HfText.load(alloc, t.io, files.path, null, alloc, &problem);
+    defer hf.deinit();
+    var f: Fake = .{ .minimum = 1, .anchor = true };
+    defer f.held.deinit(a);
+    const srv = try Server.init(alloc, t.io, f.engine(), hf.text(), .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false }, null);
+    defer srv.deinit();
+    try t.expect(srv.chunks.anchor);
+    f.gate = &srv.suffix_gate;
+    for ([_]u32{ 7, 9, 7 }) |fill| {
+        const ids = try alloc.alloc(u32, 2048);
+        @memset(ids, fill);
+        var cx: errors.Cx = .{ .a = alloc };
+        const input: chat.Input = .{ .prompt = .{ .ids = ids }, .max_tokens = 1, .fields = .{ .object = try json.newObject(alloc) } };
+        try t.expectError(error.Refused, chat.run(srv, &cx, input, null, Never{}));
+        try t.expectEqualStrings("the engine is unavailable; retry after it restarts", cx.message);
+        try t.expectEqual(@as(usize, 0), srv.suffix_gate.active);
+        try t.expectEqual(@as(u64, 0), srv.suffix_gate.tag);
+    }
+    try t.expectEqualSlices(usize, &.{ 1, 1, 1 }, f.held.items);
 }

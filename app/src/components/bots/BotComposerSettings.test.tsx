@@ -31,7 +31,7 @@ const picker = load('../composer/ModelPickerMenu.tsx', {
   '../../lib/icons': { Icon: () => null }, '../ui': { Menu: ({ trigger }: any) => trigger(false) },
   '../../../shared/provider-trust': { isExternalProvider: () => false }, '../../lib/ipc': { api: { platform: 'darwin' } },
   '../../lib/provider-accounts': accounts, '../../lib/provider-usage': {}, '../../lib/provider-model-metadata': metadata,
-  './UsagePill': {}, './RateLimitBar': {}, '../models/EngineStatus': { EngineDot: () => null },
+  './UsagePill': {}, './RateLimitBar': {}, '../models/EngineStatus': { EngineDot: () => null }, '../models/MemoryFitBadge': { MemoryFitBadge: () => null },
   '../../lib/store': {}, '../../lib/learning': { useLearning: () => ({ snapshot: null }) },
   '../../lib/engine': { useEngine: () => ({ snapshot: null }) }, '../../lib/turn-stats-line': { statsModelLabel: () => 'Fixture model' },
   '../../lib/model-picker': {}, '../../lib/favorite-models': {}, '../bots/BotComposerSettings': context,

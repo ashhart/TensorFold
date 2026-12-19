@@ -22,6 +22,7 @@ fn randBf16(rng: *rig.Rng, n: usize, scale: f32) ![]u16 {
 }
 
 test "A7 QSA batched C=16 fused prep+indexer+vreg1_gate matches per-stream bit-for-bit" {
+    if (!fnx_dec.gfx12_arch) return error.SkipZigTest;
     const t = try Rig.open(1 << 26);
     defer t.close();
     const C: usize = 16;

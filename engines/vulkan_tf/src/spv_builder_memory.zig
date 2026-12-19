@@ -382,6 +382,15 @@ pub fn storeWorkgroup(self: *Builder, arr_var: u32, idx_u32: u32, val: u32) void
     self.emitInst(&self.body, Op.store, &.{ ptr, val, MemoryOperands.non_private_pointer });
 }
 
+pub fn atomicAddWorkgroup(self: *Builder, arr_var: u32, idx_u32: u32, val_u32: u32) u32 {
+    const ptr = self.workgroupElemPtr(arr_var, idx_u32);
+    const res = self.allocId();
+    const sc = self.constU32(Scope.workgroup);
+    const sem = self.constU32(MemorySemantics.none);
+    self.emitInst(&self.body, Op.atomic_i_add, &.{ self.typeU32(), res, ptr, sc, sem, val_u32 });
+    return res;
+}
+
 pub fn workgroupBarrier(self: *Builder) void {
     const sc_wg = self.constU32(Scope.workgroup);
     const sem = self.constU32(MemorySemantics.acquire_release | MemorySemantics.workgroup_memory);

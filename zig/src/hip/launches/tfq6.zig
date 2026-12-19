@@ -17,7 +17,7 @@ const dim = util.dim;
 
 /// Threads per block for standard TFQ6 MoE launches (8 wave32s, 128 output rows per block).
 pub const block: u32 = 256;
-/// Threads per block for 2x8 wave-tiled fused WMMA launches (16 wave32s, BM=64 rows).
+/// Threads per block for 2x8 wave-tiled fused WMMA launches (16 wave32s, 64 or 128 rows).
 pub const block_wmma_fused: u32 = 512;
 pub const tile_rows: u32 = 128;
 

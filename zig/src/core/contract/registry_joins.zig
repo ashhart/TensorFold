@@ -6,6 +6,7 @@ pub const cuda_after = @import("registry_media.zig").cuda ++
     @import("glm_cuda_records.zig").cuda ++
     @import("tfq3_records.zig").cuda ++
     @import("tfq5_records.zig").cuda ++
+    @import("tfq6_rows_records.zig").cuda ++
     @import("flashnext_qsa_cl_records.zig").cuda ++
     @import("tfq5_grouped_records.zig").cuda ++
     @import("tfq5_mma_records.zig").cuda ++
@@ -107,7 +108,9 @@ pub const cuda_pending = @import("nvfp4_prefill_records.zig").records ++
     @import("moss_image_decoder_records.zig").records ++
     @import("weight_only_records.zig").cuda ++
     @import("weight_only_fast_records.zig").cuda ++
+    @import("projection_tile_records.zig").cuda ++
     @import("hc_activation_records.zig").cuda ++
+    @import("qwen4_hcn_rows.zig").cuda ++
     @import("qwen4_records.zig").cuda ++
     @import("qwen4_moe_records.zig").cuda ++ @import("qwen4_paged_attn_pending.zig").records ++
     @import("ricursive_cuda_records.zig").cuda ++
@@ -123,7 +126,8 @@ pub const cuda_pending = @import("nvfp4_prefill_records.zig").records ++
     @import("dots_mocr_cuda_records.zig").pending ++
     @import("gdn_vsplit_records.zig").records ++
     @import("tfq3_grouped_pending.zig").records;
-pub const metal_before = @import("w4a8_metal_records.zig").records ++ @import("fsr_records.zig").metal ++
+pub const metal_before = @import("fitq_metal_records.zig").metal ++
+    @import("w4a8_metal_records.zig").records ++ @import("fsr_records.zig").metal ++
     @import("tfq3_records.zig").metal ++
     @import("clef_metal_records.zig").records ++
     @import("scale_index_records.zig").metal ++
@@ -150,6 +154,7 @@ pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8
     @import("glm_dflash_records.zig").records ++
     @import("glm_mtp_records.zig").records ++
     @import("row_wide_records.zig").records ++
+    @import("gguf_row_records.zig").records ++
     @import("weight_only_records.zig").metal ++
     @import("weight_only_fast_records.zig").metal ++
     @import("grouped_records.zig").metal ++
@@ -303,4 +308,5 @@ test {
     _ = @import("exl3_items_records.zig");
     _ = @import("exl3_mul1_prompt_records.zig");
     _ = @import("mlx_tf_tfq5_records.zig");
+    _ = @import("gguf_row_records.zig");
 }

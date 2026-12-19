@@ -97,6 +97,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void tf_tfq6_prefill_a8_mixed(
     TFQ6_MIXED_SWITCH(rowblk_rates[br], DO_PFA8)
     #undef DO_PFA8
 }
+#include "tfq6_rows.cuh"
 #undef TFQ6_MIXED_SWITCH
 
 // Remaps global routed expert ids into [0, count) for EP-in-TP ranks, setting non-owned ids to -1.

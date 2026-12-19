@@ -14,4 +14,7 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     const attention = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_attention.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true }) }));
     b.step("test-inkling2-xpu-attention-host", "Inkling 2 XPU attention plan: chunks, tiles, refusals and the recorded launches, without devices").dependOn(&attention.step);
     step.dependOn(&attention.step);
+    const glue = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_glue.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true }) }));
+    b.step("test-inkling2-xpu-glue-host", "Inkling 2 XPU glue plan: geometry, tiles, refusals and the recorded launches, without devices").dependOn(&glue.step);
+    step.dependOn(&glue.step);
 }

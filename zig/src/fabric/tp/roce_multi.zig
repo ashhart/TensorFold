@@ -362,7 +362,7 @@ pub const Roce = struct {
 
     /// The proxy loop: spin on the doorbell, post each new sequence (at most two pending), reap while idle, then nap.
     fn proxyLoop(r: *Roce) void {
-        if (r.cpu) |cpu| pin(cpu);
+        if (r.cpu) |cpu| pin(r.me, cpu);
         if (r.relay) return @import("roce_relay_proxy.zig").run(r);
         var idle: u64 = 0;
         while (r.running.load(.monotonic)) {
@@ -401,7 +401,7 @@ pub const Roce = struct {
 
     fn launchAt(r: *Roce, mode: Mode, in: DevicePtr, out: DevicePtr, n: usize, lens: DevicePtr, chunk: u64, stream: collective.Stream) Error!void {
         if (mode != .gather) return error.Unsupported;
-        if (r.aborted.load(.acquire)) return error.Aborted;
+        if (r.failed()) try r.check();
         if (n > r.slot_bytes and (lens == 0 or !r.chunk_abi)) return error.Unsupported;
         if (n == 0) return;
         const d = r.d orelse return error.Unsupported;
@@ -558,11 +558,15 @@ pub const Roce = struct {
     }
 };
 
-fn pin(cpu: u32) void {
+fn pin(rank: u32, cpu: u32) void {
     if (@import("builtin").os.tag != .linux) return;
     var set: std.os.linux.cpu_set_t = @splat(0);
     set[cpu / @bitSizeOf(usize)] |= @as(usize, 1) << @intCast(cpu % @bitSizeOf(usize));
-    std.os.linux.sched_setaffinity(0, &set) catch log.warn("tp roce: could not pin the proxy to CPU {d}", .{cpu});
+    std.os.linux.sched_setaffinity(0, &set) catch {
+        log.warn("tp roce: could not pin the proxy to CPU {d}", .{cpu});
+        return;
+    };
+    log.info("[tensorfold] tp: roce proxy rank {d} pinned to CPU {d}", .{ rank, cpu });
 }
 
 test "multirank check: a failed wait the kernel recorded is reported with this rank, the seq and the rank it waited on" {
@@ -574,16 +578,20 @@ test "multirank check: a failed wait the kernel recorded is reported with this r
     var r: Roce = undefined;
     r.me = 1;
     r.world = 3;
+    r.slot_bytes = slot;
     r.layout = Layout.of(3, slot);
     r.region = region;
+    r.d = null;
     r.last_seq = 0;
     r.aborted = .init(false);
     try r.check();
+    try t.expectError(error.Unsupported, r.allGatherBytes(0, 0, 4, null));
     // the kernel's record of a wait that timed out: seq 7 from rank 2 (mailbox.cu's ctrl[16 + 1] and ctrl[16 + 6])
     r.word(w_failed + 1).store(7, .release);
     r.word(w_failed + 6).store(2, .release);
     r.word(w_failed).store(1, .release);
     try t.expectError(error.PeerFailed, r.check());
+    try t.expectError(error.PeerFailed, r.allGatherBytes(0, 0, 4, null));
     var line: [384]u8 = undefined;
     try t.expect(std.mem.startsWith(u8, r.describeFailure(&line), "tp roce: rank 1's wait for seq 7 from rank 2 failed (timed out after "));
 }

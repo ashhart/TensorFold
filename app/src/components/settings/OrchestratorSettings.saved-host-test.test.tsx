@@ -34,7 +34,8 @@ function mount() {
     }
   }
   const render = () => { const tree = hooks.render(() => OrchestratorSettings({ ctx: ctx() })); return tree }
-  const row = (id: string) => find(render(), (node) => node.key === id)
+  const hasKey = (node: any, key: string) => node.key === key || node.key === `.$${key}` || String(node.key ?? '').endsWith(`:$${key}`)
+  const row = (id: string) => find(render(), (node) => hasKey(node, id))
   const button = (id: string, label: string) => find(row(id), (node) => node.type === 'ui-button' && (text(node) === label || node.props['aria-label'] === label))
   return { hooks, replies, saves, get draft() { return draft }, set draft(next: any) { draft = next }, render, row, button }
 }

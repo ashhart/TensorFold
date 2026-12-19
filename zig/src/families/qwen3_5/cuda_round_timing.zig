@@ -147,8 +147,9 @@ pub fn keep(self: anytype, windows: []const be.Window, paths: []const []const u3
     try ring.kept(self, windows, paths, false); // a ring's paths are checked before any keep
     for (windows, paths) |w, path| {
         const cache = try self.cacheOf(w.stream);
-        if (cache.last == null) continue; // already kept: nothing to roll back
+        const last = cache.last orelse continue; // already kept: nothing to roll back
         try cache.keep(self.e, path);
+        if (comptime @hasField(@TypeOf(self.*), "record")) if (self.record.active()) try self.record.noteKeep(self.gpa, w.stream, last.start, path);
     }
     try ring.kept(self, windows, paths, true);
 }

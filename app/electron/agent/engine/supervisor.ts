@@ -9,7 +9,7 @@ import { killGroup } from './pull'
 import { loweredEngineMemoryBudget } from './memory-budget'
 import { engineLoadLimitOverride } from '../../../shared/engine-advanced-env'
 import { CORTHEON_RELEASE_POLICY, cortheonEnabledForRelease } from '../../../shared/release-feature-policy'
-import { modelLaunchOptions } from './launch-options'
+import { buildServeArgs, modelLaunchOptions } from './launch-options'
 import { assertEngineModelSamplingSupported, isGreedyOnlyEngineModel } from '../../../shared/model-profiles'
 
 // Native admission accounts for loaded buffers and streams; the weights-only floor cannot reserve retained states.
@@ -37,6 +37,7 @@ export interface SupervisorDeps {
   // True when the next start should pass --cortheon.
   cortheon?: () => boolean
   controlVector?: () => { file: string; alpha: number } | null
+  hfFallback?: () => boolean
   learning?: (repo: string) => { enabled: boolean; graphFile: string } | null
   modelSettings?: (repo: string) => EngineModelGenerationSettings | null
 }
@@ -63,6 +64,7 @@ export interface SupervisorStatus {
   // The running (or starting) server was given --cortheon.
   cortheonActive: boolean
   controlVectorActive: boolean
+  hfFallbackActive: boolean
   learningActive: boolean
 }
 const LOG_LINES = 200
@@ -156,6 +158,7 @@ export class EngineSupervisor {
   private requestModel: string | null = null
   private cortheon = false
   private controlVector: { file: string; alpha: number } | null = null
+  private hfFallback = false
   private learning = false
   private greedyOnly = false
   // The TENSORFOLD_REQUEST_LOG value the running launch was given; null while no server runs.
@@ -198,6 +201,7 @@ export class EngineSupervisor {
       contextTokens: this.contextTokens,
       cortheonActive: this.cortheon && (this.state === 'starting' || this.state === 'ready'),
       controlVectorActive: this.controlVector != null && (this.state === 'starting' || this.state === 'ready'),
+      hfFallbackActive: this.hfFallback && (this.state === 'starting' || this.state === 'ready'),
       learningActive: this.learning && (this.state === 'starting' || this.state === 'ready'),
     }
   }
@@ -452,7 +456,6 @@ export class EngineSupervisor {
     signal?.addEventListener('abort', cancel, { once: true })
     if (signal?.aborted) cancel()
     try {
-
     const binary = this.deps.binary()
     if (!binary) this.fail('The TensorFold engine is not bundled with this build.')
     const settings = this.restoreSettings?.model === model ? this.restoreSettings.settings : this.deps.modelSettings?.(model)
@@ -495,8 +498,8 @@ export class EngineSupervisor {
     this.controlVector = this.deps.controlVector?.() ?? null
     const learning = this.deps.learning?.(model)
     this.learning = learning?.enabled === true
-    const controlArgs = this.controlVector ? ['--glp', this.controlVector.file, '--glp-alpha', String(this.controlVector.alpha)] : []
-    const args = ['serve', argument, '--host', '127.0.0.1', '--port', String(port), '--name', model, ...profileArgs, ...(drafterArgument ? ['--drafter', drafterArgument] : []), ...(this.cortheon ? ['--cortheon'] : []), ...controlArgs, ...(learning ? ['--slide-graph', learning.graphFile, ...(learning.enabled ? ['--slide'] : [])] : [])]
+    this.hfFallback = this.deps.hfFallback?.() === true
+    const args = buildServeArgs({ argument, port, model, profileArgs, drafterArgument, cortheon: this.cortheon, controlVector: this.controlVector, learning, hfFallbackEnabled: this.hfFallback })
     // Independently reject a stale injected binary prefix as well as the normal serve choice.
     if (!CORTHEON_RELEASE_POLICY.enabled && [...binary.args, ...args].includes('--cortheon')) this.fail(CORTHEON_RELEASE_POLICY.reason)
     const env: NodeJS.ProcessEnv = { ...this.deps.env(), TENSORFOLD_API_KEY: apiKey, TENSORFOLD_NO_UPDATE_CHECK: '1' }

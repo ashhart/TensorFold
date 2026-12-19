@@ -18,6 +18,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return m <= cluster_rows and ends / wt.index_ratio >= cluster_blocks;
         }
 
+        /// Whether `m` rows ending at `ends` take the cluster kernel; captured graphs keep the exact 1-CTA form.
+        pub fn useCluster(m: usize, ends: usize, capturing: bool) bool {
+            return !capturing and clustered(m, ends);
+        }
+
         /// `m` rows' selections from `scores` into the pass's id, count and flag rows.
         pub fn run(self: anytype, m: usize, ends: usize, pos: u64, ids: u64, nkr: u64, spr: u64, nb: usize) !void {
             var a: cuda.Args = .{};
@@ -32,13 +37,16 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             a.add(wt.cint(wt.index_ratio));
             const rows: u32 = @intCast(m);
             if (self.k.select_cl) |f| if (clustered(m, ends)) {
-                const cfg: cuda.launch.Config = .{
-                    .pdl = self.k.pdl,
-                    .grid = .{ .x = cluster, .y = rows },
-                    .block = .{ .x = 1024 },
-                    .cluster = .{ .x = cluster },
-                };
-                return cuda.launch.launch(f, cfg, self.stream, &a);
+                const capturing = (try cuda.graph.captureStatus(self.stream)) != .none;
+                if (useCluster(m, ends, capturing)) {
+                    const cfg: cuda.launch.Config = .{
+                        .pdl = self.k.pdl,
+                        .grid = .{ .x = cluster, .y = rows },
+                        .block = .{ .x = 1024 },
+                        .cluster = .{ .x = cluster },
+                    };
+                    return cuda.launch.launch(f, cfg, self.stream, &a);
+                }
             };
             try cuda.launch.launch(self.k.select, .{ .pdl = self.k.pdl, .grid = .{ .x = rows }, .block = .{ .x = 1024 } }, self.stream, &a);
         }

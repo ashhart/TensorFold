@@ -4,7 +4,7 @@ import { createHmac } from 'node:crypto'
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
 import { promises as fs, constants } from 'node:fs'
-import type { Socket } from 'node:net'
+import type { Server as NetServer, Socket } from 'node:net'
 import { clusterId, clusterObject, validateClusterCommandId, validateClusterGeneration, validateClusterModel, validateClusterNodeLaunch } from '../../shared/cluster-validation'
 import { authorized, createOrReadTokens, isLoopback, NodeHttpError, privateRead, publicMessage, validateNodeConfig } from './config'
 import { DiskNodeJournal } from './journal'
@@ -155,7 +155,7 @@ export async function createClusterNodeServer(options: NodeServerOptions): Promi
     listen: async () => {
       if (closing) throw new NodeHttpError(503, 'This node server has already stopped.')
       if (endpoint) return endpoint
-      await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(config.port, config.host, () => { server.removeListener('error', reject); resolve() }) })
+      await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(config.port, config.host, () => { (server as NetServer).removeListener('error', reject); resolve() }) })
       const port = (server.address() as { port: number }).port, host = config.host.includes(':') ? `[${config.host}]` : config.host
       endpoint = { host: config.host, port, url: `${config.tls ? 'https' : 'http'}://${host}:${port}` }
       if (config.advertise) {

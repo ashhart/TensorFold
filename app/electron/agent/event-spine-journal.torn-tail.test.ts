@@ -29,7 +29,7 @@ const tornAt = (sequence: number, decoy: object) => {
 const crashed = encodeSpineLine({ t: 'event', e: event(1) }) + decoys.map((decoy, i) => tornAt(i + 10, decoy)).join('\n')
 const empty = { events: [1], receipts: [], cursors: {}, compactedThrough: 0 }
 const summary = (state: Awaited<ReturnType<typeof readSpineJournal>>) => ({
-  events: state.events.map((e) => e.sequence), receipts: state.receipts.map((r) => r.commandId), cursors: state.cursors,
+  events: (state.events ?? []).map((e) => e.sequence), receipts: (state.receipts ?? []).map((r) => r.commandId), cursors: state.cursors,
   compactedThrough: state.compactedThrough,
 })
 const fs = memFs(crashed)
@@ -42,7 +42,7 @@ writer.onCursor('ui', 3)
 await writer.flush()
 const restored = await readSpineJournal(fs, '/spine.jsonl')
 assert.deepEqual(summary(restored), { events: [1, 3], receipts: ['c1'], cursors: { ui: 3 }, compactedThrough: 0 }, 'appends after a crash restore')
-assert.deepEqual(restored.events[1].payload, { t: 'nested' })
+assert.deepEqual(restored.events?.[1].payload, { t: 'nested' })
 
 // An append that fails part-way also leaves a partial line; the next append must not be glued onto it.
 const failing = memFs('', 1)
@@ -53,5 +53,5 @@ retry.onEvent(event(2))
 retry.onEvent(event(3))
 await retry.flush()
 assert.equal(errors.length, 1)
-assert.deepEqual((await readSpineJournal(failing, '/spine.jsonl')).events.map((e) => e.sequence), [2, 3], 'appends after a failure are restored')
+assert.deepEqual(((await readSpineJournal(failing, '/spine.jsonl')).events ?? []).map((e) => e.sequence), [2, 3], 'appends after a failure are restored')
 console.log('event spine journal torn-tail tests passed')
