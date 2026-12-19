@@ -15,23 +15,11 @@ const snapshot = @import("snapshot.zig");
 pub const gpu_rows: u32 = 2048;
 pub const window: u32 = 16;
 
-const df_window_costs = [_]lanes.config.Cost{
-    .{ .width = 1, .ms = 64.5 },
-    .{ .width = 2, .ms = 64.6 },
-    .{ .width = 3, .ms = 64.7 },
-    .{ .width = 4, .ms = 64.8 },
-    .{ .width = 5, .ms = 64.9 },
-    .{ .width = 6, .ms = 65.0 },
-    .{ .width = 7, .ms = 65.0 },
-    .{ .width = 8, .ms = 65.1 },
-    .{ .width = 9, .ms = 65.1 },
-    .{ .width = 10, .ms = 65.2 },
-    .{ .width = 11, .ms = 65.2 },
-    .{ .width = 12, .ms = 65.3 },
-    .{ .width = 13, .ms = 65.3 },
-    .{ .width = 14, .ms = 65.4 },
-    .{ .width = 15, .ms = 65.4 },
-    .{ .width = 16, .ms = 65.5 },
+const df_window_ms = [16]f64{ 64.5, 64.6, 64.7, 64.8, 64.9, 65.0, 65.0, 65.1, 65.1, 65.2, 65.2, 65.3, 65.3, 65.4, 65.4, 65.5 };
+const df_window_costs: [16]lanes.config.Cost = blk: {
+    var out: [16]lanes.config.Cost = undefined;
+    for (df_window_ms, 0..) |ms, i| out[i] = .{ .width = @intCast(i + 1), .ms = ms };
+    break :blk out;
 };
 
 const df_prior = [_]f64{ 0.85, 0.80, 0.78, 0.75, 0.72, 0.70, 0.68, 0.65, 0.62, 0.60, 0.58, 0.55, 0.52, 0.50, 0.48 };
@@ -365,7 +353,7 @@ pub const Metal = struct {
             return error.MuseGlimmerGpuFailed;
         }
         const n = @min(out.len, dr.c.block_size - 1);
-        @memcpy(out[0..n], dr.out_drafts.slice(u32, dr.c.block_size - 1)[0..n]);
+        @memcpy(out[0..n], dr.sc.out_drafts.slice(u32, dr.c.block_size - 1)[0..n]);
     }
 
     pub fn storeLast(m: *Metal, slot: u32, row: usize) void {
@@ -441,22 +429,13 @@ pub const Metal = struct {
             .chunk_pos = pos,
         } else null;
         const prompt = s.prompt();
-        // Skip DFlash-2 context updates on prefill chunks strictly outside the drafter's 2048-token sliding
-        // window of both the prompt end and every prompt-cache snapshot mark (those ring slots are overwritten).
+        // Skip DFlash-2 updates on prefill chunks outside the sliding window of prompt end and cache marks.
         var update_drafter = (m.drafter != null);
-        if (m.drafter) |dr| {
-            const win = dr.c.sliding_window;
-            if (end + win <= s.prompt_len) {
-                var mark_in_win = false;
-                for (s.reuse.marks) |cut| {
-                    if (cut >= end and cut < end + win) {
-                        mark_in_win = true;
-                        break;
-                    }
-                }
-                if (!mark_in_win) update_drafter = false;
-            }
-        }
+        if (m.drafter) |dr| if (end + dr.c.sliding_window <= s.prompt_len) {
+            update_drafter = for (s.reuse.marks) |cut| {
+                if (cut >= end and cut < end + dr.c.sliding_window) break true;
+            } else false;
+        };
         try m.runTargetOpts(&.{.{ .slot = slot, .rows = rows }}, prompt[pos..end], if (is_final) 1 else 0, vis_opt, update_drafter);
         lanes.prefill_widths.completed(m.a, s, rows);
         if (is_final) {
