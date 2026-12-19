@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Coalesce Qwen4 CUDA DFlash2 `topkBatch`/lattice/attend and MTP expert host readbacks to cut synchronous stream drains while staying bit-exact (#10572, refs #7472)
+
 - qwen4(metal): add isolated FITQ 1.0 contract validator, folder reader, unified-memory planner, buffer packer, and FP32/BF16 oracle (#10570)
 
 - qwen4(mtp): keep unpriced host-sync MTP in lone rounds when --mtp-drafts sets an explicit depth (#10490)
