@@ -9,46 +9,97 @@ const at = rig.at;
 const rows = 3;
 const d = 3072;
 
-test "NemoChonk ops: the wide read and write equal fp32 host sums bit for bit; a zero gamma writes the update alone" {
-    const t = try Rig.open(1 << 20);
-    defer t.close();
+fn bf16Bits(v: f32) u16 {
+    const u: u32 = @bitCast(v);
+    return @intCast((u + ((u >> 16) & 1) + 0x7fff) >> 16);
+}
+
+fn bf16Of(h: u16) f32 {
+    return @bitCast(@as(u32, h) << 16);
+}
+
+/// Streams of `s_kind` (0 fp32, 2 bf16): the kernels against torch's sums, rounded where torch rounds.
+fn wideCase(t: *Rig, s_kind: c_int) !void {
+    const bf = s_kind == 2;
     var rng: rig.Rng = .{ .state = 0x9C01 };
-    const s = try gpa.alloc(f32, rows * nc.streams * d);
+    const n = rows * nc.streams * d;
+    const s = try gpa.alloc(f32, n);
     defer gpa.free(s);
     for (s) |*v| v.* = @floatCast(rng.normal());
+    if (bf) for (s) |*v| {
+        v.* = bf16Of(bf16Bits(v.*));
+    };
+    const sb = try gpa.alloc(u16, n);
+    defer gpa.free(sb);
+    for (s, sb) |v, *h| h.* = bf16Bits(v);
     const u = try gpa.alloc(u16, rows * d);
     defer gpa.free(u);
     for (u) |*v| v.* = t.bits(@floatCast(rng.normal()));
-    const alpha = [nc.streams]f32{ 0.25, 0.5, 0.75 };
+    const alpha = [nc.streams]f32{ 0.25, 0.3, 0.75 };
     const gamma = [nc.streams]f32{ 0.95, 1.0, 0.9 };
     const w = [nc.streams]f32{ 1.5, 0.3, 1.0 };
-    var ds = try t.upload(s);
+    var ds = if (bf) try t.upload(sb) else try t.upload(s);
     defer ds.free();
     var du = try t.upload(u);
     defer du.free();
     var dx = try t.alloc(rows * d * 4);
     defer dx.free();
-    try nc.wideRead(&t.on, at(ds), alpha, at(dx), 0, rows, d, t.stream.handle);
-    try nc.wideWrite(&t.on, at(ds), at(du), t.kind(), gamma, w, rows, d, t.stream.handle);
+    try nc.wideRead(&t.on, at(ds), s_kind, alpha, at(dx), 0, rows, d, t.stream.handle);
+    try nc.wideWrite(&t.on, at(ds), s_kind, at(du), t.kind(), gamma, w, rows, d, t.stream.handle);
     try t.stream.synchronize();
     const x = try rig.download(f32, dx);
     defer gpa.free(x);
-    const got = try rig.download(f32, ds);
+    const got = try gpa.alloc(f32, n);
     defer gpa.free(got);
+    if (bf) {
+        const h = try rig.download(u16, ds);
+        defer gpa.free(h);
+        for (h, got) |b, *g| g.* = bf16Of(b);
+    } else {
+        const h = try rig.download(f32, ds);
+        defer gpa.free(h);
+        @memcpy(got, h);
+    }
+    const round = struct {
+        fn of(v: f32, b: bool) f32 {
+            return if (b) bf16Of(bf16Bits(v)) else v;
+        }
+    }.of;
     for (0..rows) |r| for (0..d) |c| {
         const b = s[r * nc.streams * d + c ..];
-        const want_x = b[0] * alpha[0] + b[d] * alpha[1] + b[2 * d] * alpha[2];
+        var want_x: f32 = 0;
+        for (0..nc.streams) |i| want_x += round(b[i * d] * round(alpha[i], bf), bf);
         try std.testing.expectEqual(@as(u32, @bitCast(want_x)), @as(u32, @bitCast(x[r * d + c])));
         const uv: f32 = @floatCast(t.value(u[r * d + c]));
         for (0..nc.streams) |i| {
-            const want = gamma[i] * b[i * d] + w[i] * uv;
+            const want = round(gamma[i] * b[i * d] + w[i] * uv, bf);
             try std.testing.expectEqual(@as(u32, @bitCast(want)), @as(u32, @bitCast(got[r * nc.streams * d + i * d + c])));
         }
     };
-    // the embedding's first write: garbage (NaN) streams with gamma zero read w * u alone
+}
+
+test "NemoChonk ops: the wide read and write equal torch's sums bit for bit, fp32 and bf16 streams" {
+    const t = try Rig.open(1 << 20);
+    defer t.close();
+    try wideCase(t, 0);
+    try wideCase(t, 2);
+}
+
+test "NemoChonk ops: a zero gamma writes the update alone over NaN streams" {
+    const t = try Rig.open(1 << 20);
+    defer t.close();
+    var rng: rig.Rng = .{ .state = 0x9C03 };
+    const s = try gpa.alloc(f32, rows * nc.streams * d);
+    defer gpa.free(s);
     @memset(s, std.math.nan(f32));
-    try ds.upload(0, std.mem.sliceAsBytes(s));
-    try nc.wideWrite(&t.on, at(ds), at(du), t.kind(), @splat(0), @splat(1), rows, d, t.stream.handle);
+    const u = try gpa.alloc(u16, rows * d);
+    defer gpa.free(u);
+    for (u) |*v| v.* = t.bits(@floatCast(rng.normal()));
+    var ds = try t.upload(s);
+    defer ds.free();
+    var du = try t.upload(u);
+    defer du.free();
+    try nc.wideWrite(&t.on, at(ds), 0, at(du), t.kind(), @splat(0), @splat(1), rows, d, t.stream.handle);
     try t.stream.synchronize();
     const first = try rig.download(f32, ds);
     defer gpa.free(first);

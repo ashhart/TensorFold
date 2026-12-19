@@ -1,4 +1,4 @@
-//! NemoChonk's EXL3 weights on one HIP device: wide residual scalars, norms, FFNs, two-tier expert stacks, the head.
+//! NemoChonk's EXL3 weights on one HIP device: wide residual, mixers, norms, FFNs, two-tier experts, the head.
 const std = @import("std");
 const hip = @import("hip");
 const core = @import("core");
@@ -27,16 +27,51 @@ pub const Moe = struct {
     up: Projection,
     shared_w1: Projection,
     shared_w2: Projection,
-    vram: Tier,
+    vram: ?Tier,
     host: ?Tier,
 };
 
 pub const Dense = struct { w1: Projection, w2: Projection };
 pub const Ffn = union(enum) { none, dense: Dense, moe: Moe };
 
+/// A Gated DeltaProduct mixer: EXL3 q, k, v, gate z and o; dense fp16 decay and beta; fp32 conv taps and scalars.
+pub const Gdp = struct {
+    q: Projection,
+    k: Projection,
+    v: Projection,
+    z: Projection,
+    decay: Projection,
+    beta: Projection,
+    conv: u64,
+    a_log: u64,
+    dt_bias: u64,
+    o_norm: u64,
+    o: Projection,
+};
+
+/// A sparse MQA mixer: EXL3 q, k, v and o; the lightning indexer's dense fp16 products and fp32 LayerNorms.
+pub const Dsa = struct {
+    q: Projection,
+    k: Projection,
+    v: Projection,
+    o: Projection,
+    q_norm_w: u64,
+    q_norm_b: u64,
+    wq: Projection,
+    wk: Projection,
+    k_norm_w: u64,
+    k_norm_b: u64,
+    weights: Projection,
+};
+
+pub const Mixer = union(enum) { gdp: Gdp, dsa: Dsa };
+
 pub const Layer = struct {
     attention: Connection,
     attention_norm: u64,
+    mixer: Mixer,
+    /// The mixer's index among its kind's layers: its state slot.
+    slot: u32,
     ffn_connection: Connection,
     ffn_norm: u64,
     ffn: Ffn,
@@ -184,6 +219,48 @@ const Loader = struct {
         } };
     }
 
+    /// A dense fp16 [n, k] matrix as a projection.
+    fn dense(l: *const Loader, n: []const u8) !Projection {
+        const t = try l.ck.get(n);
+        if (t.dtype != .f16 or t.rank != 2) return error.UnexpectedNemochonkTensor;
+        return .{ .n = @intCast(t.shape[0]), .k = @intCast(t.shape[1]), .handle = .{ .dense = .{ .weight = try l.put(t), .dtype = .f16 } } };
+    }
+
+    fn gdp(l: *const Loader, m: []const u8, c: *const config.Config) !Gdp {
+        const conv = try l.ck.get(try l.name("{s}.conv1d.weight", .{m}));
+        const channels = c.gdpQDim() + c.gdpKDim() + c.gdpVDim();
+        if (conv.numel() != channels * c.gdp_conv) return error.UnexpectedNemochonkTensor;
+        return .{
+            .q = try l.exl3(try l.name("{s}.q_proj", .{m})),
+            .k = try l.exl3(try l.name("{s}.k_proj", .{m})),
+            .v = try l.exl3(try l.name("{s}.v_proj", .{m})),
+            .z = try l.exl3(try l.name("{s}.o_gate_proj", .{m})),
+            .decay = try l.dense(try l.name("{s}.decay_proj.weight", .{m})),
+            .beta = try l.dense(try l.name("{s}.beta_proj.weight", .{m})),
+            .conv = try l.vector(try l.name("{s}.conv1d.weight", .{m})),
+            .a_log = try l.vector(try l.name("{s}.A_log", .{m})),
+            .dt_bias = try l.vector(try l.name("{s}.dt_bias", .{m})),
+            .o_norm = try l.vector(try l.name("{s}.o_norm.weight", .{m})),
+            .o = try l.exl3(try l.name("{s}.o_proj", .{m})),
+        };
+    }
+
+    fn dsa(l: *const Loader, m: []const u8) !Dsa {
+        return .{
+            .q = try l.exl3(try l.name("{s}.q_proj", .{m})),
+            .k = try l.exl3(try l.name("{s}.k_proj", .{m})),
+            .v = try l.exl3(try l.name("{s}.v_proj", .{m})),
+            .o = try l.exl3(try l.name("{s}.o_proj", .{m})),
+            .q_norm_w = try l.vector(try l.name("{s}.indexer_q_input_norm.weight", .{m})),
+            .q_norm_b = try l.vector(try l.name("{s}.indexer_q_input_norm.bias", .{m})),
+            .wq = try l.dense(try l.name("{s}.indexer_wq_b.weight", .{m})),
+            .wk = try l.dense(try l.name("{s}.indexer_wk.weight", .{m})),
+            .k_norm_w = try l.vector(try l.name("{s}.indexer_k_norm.weight", .{m})),
+            .k_norm_b = try l.vector(try l.name("{s}.indexer_k_norm.bias", .{m})),
+            .weights = try l.dense(try l.name("{s}.indexer_weights_proj.weight", .{m})),
+        };
+    }
+
     fn tier(l: *const Loader, base: []const u8, ids: []const u32, experts: usize, host: bool) !Tier {
         const remap = try l.a.alloc(i32, experts);
         @memset(remap, -1);
@@ -206,14 +283,14 @@ const Loader = struct {
         return .{
             .reader = try l.reader(try l.name("{s}.ffn.shortcut_moe_reader", .{base})),
             .pre_norm = try l.vector(try l.name("{s}.ffn.shortcut_moe_pre_norm.weight", .{base})),
-            .gate = .{ .n = c.experts, .k = c.hidden, .handle = .{ .dense = .{ .weight = try l.put(gate), .dtype = .f16 } } },
+            .gate = try l.dense(try l.name("{s}.ffn.gate.weight", .{base})),
             .bias = try l.vector(try l.name("{s}.ffn.router_biases", .{base})),
             .down = try l.exl3(try l.name("{s}.ffn.routed_expert_down_proj", .{base})),
             .latent_norm = try l.vector(try l.name("{s}.ffn.routed_expert_norm.weight", .{base})),
             .up = try l.exl3(try l.name("{s}.ffn.routed_expert_up_proj", .{base})),
             .shared_w1 = try l.exl3(try l.name("{s}.ffn.shared_w1", .{base})),
             .shared_w2 = try l.exl3(try l.name("{s}.ffn.shared_w2", .{base})),
-            .vram = try l.tier(base, ids[0..keep], c.experts, false),
+            .vram = if (keep > 0) try l.tier(base, ids[0..keep], c.experts, false) else null,
             .host = if (keep < c.experts) try l.tier(base, ids[keep..], c.experts, true) else null,
         };
     }
@@ -223,6 +300,11 @@ const Loader = struct {
         var out: Layer = .{
             .attention = try l.connection(try l.name("{s}.attention_connection", .{stem}), c.max_forget),
             .attention_norm = try l.vector(try l.name("{s}.attention_norm.weight", .{stem})),
+            .mixer = switch (b.mixer) {
+                .gdp => .{ .gdp = try l.gdp(try l.name("{s}.mixer", .{stem}), c) },
+                .dsa => .{ .dsa = try l.dsa(try l.name("{s}.mixer", .{stem})) },
+            },
+            .slot = if (b.mixer == .gdp) b.gdp_idx else b.dsa_idx,
             .ffn_connection = undefined,
             .ffn_norm = 0,
             .ffn = .none,
@@ -245,7 +327,7 @@ const Loader = struct {
 /// What `load` reads: every block, or the first `blocks` (a test's slice), and the experts a layer keeps in VRAM.
 pub const Options = struct { resident: usize, blocks: ?usize = null };
 
-/// The text model's weights from `ck` onto `r`'s device; mixers and the drafter are not read yet.
+/// The text model's weights from `ck` onto `r`'s device; the drafter (MTP) is not read yet.
 pub fn load(gpa: Allocator, r: *const hip.Runtime, ck: *core.checkpoint.Checkpoint, c: *const config.Config, o: Options) !Weights {
     var w: Weights = .{ .gpa = gpa };
     errdefer w.deinit();

@@ -58,11 +58,11 @@ fn tier(o: Ops, t: weights.Tier, s: Shape, z: Tensor, pick: u64, pairs: usize) o
 /// The routed picks and weights a MoE layer chose, as the forward keeps them for a test or a route tap.
 pub const Route = struct { pick: u64, wts: u64 };
 
-/// The routed branch's input: the shortcut reader of `pre` (the streams before the mixer writes), normed.
-pub fn shortcut(o: Ops, m: weights.Moe, s: Shape, pre: u64, rows: usize) ops.Error!Tensor {
+/// The routed branch's input: the shortcut reader of `pre` (the streams of `pre_kind` before the mixer), normed.
+pub fn shortcut(o: Ops, m: weights.Moe, s: Shape, pre: u64, pre_kind: c_int, rows: usize) ops.Error!Tensor {
     const kind = act(o);
     const read: Tensor = .{ .ptr = try o.arena.take(rows * s.d * 2), .kind = kind };
-    try nc.wideRead(o.l, pre, m.reader, read.ptr, @backingInt(kind), rows, s.d, o.stream);
+    try nc.wideRead(o.l, pre, pre_kind, m.reader, read.ptr, @backingInt(kind), rows, s.d, o.stream);
     const x_sc: Tensor = .{ .ptr = try o.arena.take(rows * s.d * 2), .kind = kind };
     try o.rms(read, m.pre_norm, x_sc, rows, s.d, s.eps);
     return x_sc;
@@ -78,11 +78,13 @@ pub fn moe(o: Ops, m: weights.Moe, s: Shape, x_sc: Tensor, x_ffn: Tensor, rows: 
     try nc.route(o.l, logits.ptr, m.bias, pick, wts, rows, s.experts, s.top_k, s.scale, o.stream);
     if (route) |r| r.* = .{ .pick = pick, .wts = wts };
     const z = try o.project(x_sc, m.down, rows, false);
-    const y = try tier(o, m.vram, s, z, pick, pairs);
-    if (m.host) |h| {
+    // each tier writes its pairs and zeros elsewhere: the first present one's output, plus the other's
+    const first = m.vram orelse m.host.?;
+    const y = try tier(o, first, s, z, pick, pairs);
+    if (m.vram != null) if (m.host) |h| {
         const yh: Tensor = .{ .ptr = try tier(o, h, s, z, pick, pairs), .kind = .f32 };
         try o.add(.{ .ptr = y, .kind = .f32 }, yh, .{ .ptr = y, .kind = .f32 }, pairs * s.latent);
-    }
+    };
     const sum: Tensor = .{ .ptr = try o.arena.take(rows * s.latent * 2), .kind = kind };
     try o.moeCombine(y, wts, sum, rows, s.top_k, s.latent);
     const normed: Tensor = .{ .ptr = try o.arena.take(rows * s.latent * 2), .kind = kind };

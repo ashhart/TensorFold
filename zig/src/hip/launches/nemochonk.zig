@@ -1,4 +1,4 @@
-//! NemoChonk's own launches (nemochonk/nemochonk.hip): the wide residual's read and write, ReLU squared, the router.
+//! NemoChonk's own launches (nemochonk/nemochonk.hip): wide residual, ReLU squared, router, GDP and DSA steps.
 
 const std = @import("std");
 const Launcher = @import("../launches.zig").Launcher;
@@ -17,12 +17,31 @@ pub const streams = 3;
 pub const most_experts = 1024;
 pub const most_picks = 16;
 const threads = 256;
+/// GDP's Householder steps, key and value widths; DSA's head width, most keys a query, indexer heads and width.
+pub const gdp_steps = 3;
+pub const gdp_dk = 128;
+pub const gdp_dv = 64;
+pub const head = 256;
+pub const topk = 2048;
+pub const index_heads = 4;
+pub const index_dim = 128;
+const norm_width = 4096;
+/// The KV cache's kinds: bf16 as the activations, or e4m3 with an fp32 scale a row.
+pub const kv_bf16: c_int = 2;
+pub const kv_fp8: c_int = 3;
 
 pub const Fns = struct {
     wide_read: Function,
     wide_write: Function,
     relu2: Function,
     route: Function,
+    gdp_prep: Function,
+    gdp_out: Function,
+    layernorm: Function,
+    kv_put: Function,
+    index_score: Function,
+    select: Function,
+    attend: Function,
 
     pub fn load(m: Module) Error!Fns {
         return .{
@@ -30,6 +49,13 @@ pub const Fns = struct {
             .wide_write = try m.function("tf_nc_wide_write"),
             .relu2 = try m.function("tf_nc_relu2"),
             .route = try m.function("tf_nc_route"),
+            .gdp_prep = try m.function("tf_nc_gdp_prep"),
+            .gdp_out = try m.function("tf_nc_gdp_out"),
+            .layernorm = try m.function("tf_nc_layernorm"),
+            .kv_put = try m.function("tf_nc_kv_put"),
+            .index_score = try m.function("tf_nc_index_score"),
+            .select = try m.function("tf_nc_select"),
+            .attend = try m.function("tf_nc_attend"),
         };
     }
 };
@@ -38,11 +64,12 @@ fn rowsFit(rows: usize, d: usize) bool {
     return rows > 0 and d > 0 and rows <= std.math.maxInt(u16) and d <= std.math.maxInt(c_int);
 }
 
-/// out [rows, d] of `kind` (0 fp32, 1 fp16, 2 bf16) = the alpha-weighted sum of streams [rows, 3, d] fp32.
-pub fn wideRead(l: *const Launcher, s: u64, alpha: [streams]f32, out: u64, kind: c_int, rows: usize, d: usize, st: S) Error!void {
-    if (!rowsFit(rows, d) or kind < 0 or kind > 2) return invalid("nemochonk wide read");
+/// out [rows, d] of `kind` (0 fp32, 1 fp16, 2 bf16) = the alpha-weighted sum of streams [rows, 3, d] of `s_kind`.
+pub fn wideRead(l: *const Launcher, s: u64, s_kind: c_int, alpha: [streams]f32, out: u64, kind: c_int, rows: usize, d: usize, st: S) Error!void {
+    if (!rowsFit(rows, d) or kind < 0 or kind > 2 or s_kind < 0 or s_kind > 2) return invalid("nemochonk wide read");
     var a: Args = .{};
     try a.add(s);
+    try a.add(s_kind);
     for (alpha) |v| try a.add(v);
     try a.add(out);
     try a.add(kind);
@@ -50,11 +77,12 @@ pub fn wideRead(l: *const Launcher, s: u64, alpha: [streams]f32, out: u64, kind:
     try l.go(l.nemochonk.wide_read, dim(cdiv(d, threads), rows, 1), dim(threads, 1, 1), 0, st, &a);
 }
 
-/// streams [rows, 3, d] fp32 = gamma * streams + w * u (u [rows, d] of `kind`); gamma all zero writes w * u.
-pub fn wideWrite(l: *const Launcher, s: u64, u: u64, kind: c_int, gamma: [streams]f32, w: [streams]f32, rows: usize, d: usize, st: S) Error!void {
-    if (!rowsFit(rows, d) or kind < 0 or kind > 2) return invalid("nemochonk wide write");
+/// streams [rows, 3, d] of `s_kind` = gamma * streams + w * u (u [rows, d] of `kind`); gamma all zero writes w * u.
+pub fn wideWrite(l: *const Launcher, s: u64, s_kind: c_int, u: u64, kind: c_int, gamma: [streams]f32, w: [streams]f32, rows: usize, d: usize, st: S) Error!void {
+    if (!rowsFit(rows, d) or kind < 0 or kind > 2 or s_kind < 0 or s_kind > 2) return invalid("nemochonk wide write");
     var a: Args = .{};
     try a.add(s);
+    try a.add(s_kind);
     try a.add(u);
     try a.add(kind);
     for (gamma) |v| try a.add(v);
@@ -91,6 +119,123 @@ pub fn route(l: *const Launcher, logits: u64, bias: u64, pick: u64, wts: u64, ro
     try a.add(@as(c_int, @intCast(k)));
     try a.add(scale);
     try l.go(l.nemochonk.route, dim(rows, 1, 1), dim(threads, 1, 1), 0, st, &a);
+}
+
+fn kindOk(k: c_int) bool {
+    return k >= 0 and k <= 2;
+}
+
+fn kvOk(k: c_int) bool {
+    return k == kv_bf16 or k == kv_fp8;
+}
+
+/// Each token's recurrence inputs as 3 sub-steps: q, k [rows * 3, heads, 128], v [.., 64], gate, beta [.., heads].
+pub fn gdpPrep(l: *const Launcher, cq: u64, ck: u64, cv: u64, a: u64, b: u64, a_log: u64, dt_bias: u64, q: u64, k: u64, v: u64, gate: u64, beta: u64, rows: usize, heads: usize, kind: c_int, st: S) Error!void {
+    if (!rowsFit(rows, heads) or !kindOk(kind)) return invalid("nemochonk gdp prep");
+    var x: Args = .{};
+    for ([_]u64{ cq, ck, cv, a, b, a_log, dt_bias, q, k, v, gate, beta }) |ptr| try x.add(ptr);
+    try x.add(@as(c_int, @intCast(heads)));
+    try x.add(kind);
+    try l.go(l.nemochonk.gdp_prep, dim(heads, rows, 1), dim(gdp_dk, 1, 1), 0, st, &x);
+}
+
+/// out [rows, heads * 64] of `kind`: the last sub-step's y times silu(z), RMS-normed a head, times `norm`.
+pub fn gdpOut(l: *const Launcher, y: u64, z: u64, z_kind: c_int, norm: u64, out: u64, kind: c_int, rows: usize, heads: usize, eps: f32, st: S) Error!void {
+    if (!rowsFit(rows, heads) or !kindOk(z_kind) or !kindOk(kind)) return invalid("nemochonk gdp out");
+    var x: Args = .{};
+    try x.add(y);
+    try x.add(z);
+    try x.add(z_kind);
+    try x.add(norm);
+    try x.add(out);
+    try x.add(kind);
+    try x.add(@as(c_int, @intCast(heads)));
+    try x.add(eps);
+    try l.go(l.nemochonk.gdp_out, dim(heads, rows, 1), dim(gdp_dv, 1, 1), 0, st, &x);
+}
+
+/// torch's layer_norm of rows [rows, width] (width <= 4096), weight and bias fp32.
+pub fn layerNorm(l: *const Launcher, x: u64, x_kind: c_int, w: u64, b: u64, out: u64, kind: c_int, rows: usize, width: usize, eps: f32, st: S) Error!void {
+    if (rows == 0 or rows > std.math.maxInt(c_int) or width == 0 or width > norm_width or !kindOk(x_kind) or !kindOk(kind)) return invalid("nemochonk layernorm");
+    var a: Args = .{};
+    try a.add(x);
+    try a.add(x_kind);
+    try a.add(w);
+    try a.add(b);
+    try a.add(out);
+    try a.add(kind);
+    try a.add(@as(c_int, @intCast(width)));
+    try a.add(eps);
+    try l.go(l.nemochonk.layernorm, dim(rows, 1, 1), dim(threads, 1, 1), 0, st, &a);
+}
+
+/// Cache rows [pos0, pos0 + rows) of `width` (<= 256) from src [rows, width]; `scale` [capacity] for fp8.
+pub fn kvPut(l: *const Launcher, src: u64, src_kind: c_int, cache: u64, scale: u64, kind: c_int, rows: usize, width: usize, pos0: usize, st: S) Error!void {
+    if (rows == 0 or rows > std.math.maxInt(c_int) or width == 0 or width > threads or !kindOk(src_kind) or !kvOk(kind)) return invalid("nemochonk kv put");
+    var a: Args = .{};
+    try a.add(src);
+    try a.add(src_kind);
+    try a.add(cache);
+    try a.add(scale);
+    try a.add(kind);
+    try a.add(@as(c_int, @intCast(width)));
+    try a.add(@as(c_longlong, @intCast(pos0)));
+    try l.go(l.nemochonk.kv_put, dim(rows, 1, 1), dim(threads, 1, 1), 0, st, &a);
+}
+
+/// scores [rows, kv_len] fp32: the lightning indexer of q [rows, 4 * 128] and w [rows, 4] over the key cache.
+pub fn indexScore(l: *const Launcher, q: u64, q_kind: c_int, w: u64, w_kind: c_int, wscale: f32, keys: u64, scale: u64, kind: c_int, scores: u64, rows: usize, kv_len: usize, pos0: usize, st: S) Error!void {
+    if (!rowsFit(rows, kv_len) or !kindOk(q_kind) or !kindOk(w_kind) or !kvOk(kind)) return invalid("nemochonk index score");
+    var a: Args = .{};
+    try a.add(q);
+    try a.add(q_kind);
+    try a.add(w);
+    try a.add(w_kind);
+    try a.add(wscale);
+    try a.add(keys);
+    try a.add(scale);
+    try a.add(kind);
+    try a.add(scores);
+    try a.add(@as(c_int, @intCast(kv_len)));
+    try a.add(@as(c_longlong, @intCast(pos0)));
+    try l.go(l.nemochonk.index_score, dim(cdiv(kv_len, 8), rows, 1), dim(threads, 1, 1), 0, st, &a);
+}
+
+/// list [rows, topk], count [rows]: each row's attended keys in index order (scores only past `topk` keys).
+pub fn select(l: *const Launcher, scores: u64, kv_len: usize, list: u64, count: u64, rows: usize, pos0: usize, st: S) Error!void {
+    if (!rowsFit(rows, kv_len)) return invalid("nemochonk select");
+    var a: Args = .{};
+    try a.add(scores);
+    try a.add(@as(c_int, @intCast(kv_len)));
+    try a.add(list);
+    try a.add(count);
+    try a.add(@as(c_int, topk));
+    try a.add(@as(c_longlong, @intCast(pos0)));
+    try l.go(l.nemochonk.select, dim(rows, 1, 1), dim(1024, 1, 1), 0, st, &a);
+}
+
+/// Which keys and values `attend` reads: the caches, their fp8 scales, their kind.
+pub const Kv = struct { k: u64, k_scale: u64, v: u64, v_scale: u64, kind: c_int };
+
+/// out [rows, heads * 256] of `kind`: each head of q over its row's listed keys and values (one KV head).
+pub fn attend(l: *const Launcher, q: u64, q_kind: c_int, kv: Kv, list: u64, count: u64, out: u64, kind: c_int, rows: usize, heads: usize, scale: f32, st: S) Error!void {
+    if (!rowsFit(rows, heads) or !kindOk(q_kind) or !kindOk(kind) or !kvOk(kv.kind)) return invalid("nemochonk attend");
+    var a: Args = .{};
+    try a.add(q);
+    try a.add(q_kind);
+    try a.add(kv.k);
+    try a.add(kv.k_scale);
+    try a.add(kv.v);
+    try a.add(kv.v_scale);
+    try a.add(kv.kind);
+    try a.add(list);
+    try a.add(count);
+    try a.add(@as(c_int, topk));
+    try a.add(out);
+    try a.add(kind);
+    try a.add(@as(c_int, @intCast(heads)));
+    try a.add(scale);
+    try l.go(l.nemochonk.attend, dim(heads, rows, 1), dim(threads, 1, 1), 0, st, &a);
 }
 
 test "nemochonk launches: shapes within the kernels' arguments" {

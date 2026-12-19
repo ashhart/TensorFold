@@ -887,7 +887,14 @@ tf_vl_linear	26	41	0	5120	0	64	256
 tf_vl_pointwise	8	20	0	0	0	64	256
 tf_vl_position	23	30	0	0	0	64	256
 tf_vl_resize	29	36	0	0	0	64	256
+tf_nc_attend	40	43	0	10240	0	64	256
+tf_nc_gdp_out	12	23	0	256	0	64	64
+tf_nc_gdp_prep	36	56	0	512	0	64	128
+tf_nc_index_score	32	26	0	2064	0	64	256
+tf_nc_kv_put	9	26	0	1024	0	64	256
+tf_nc_layernorm	16	36	0	17408	0	64	256
 tf_nc_relu2	8	17	0	0	0	64	256
 tf_nc_route	26	46	0	10304	0	64	256
-tf_nc_wide_read	8	22	0	0	0	64	256
-tf_nc_wide_write	6	29	0	0	0	64	256
+tf_nc_select	22	37	0	9224	0	64	1024
+tf_nc_wide_read	10	24	0	0	0	64	256
+tf_nc_wide_write	9	29	0	0	0	64	256

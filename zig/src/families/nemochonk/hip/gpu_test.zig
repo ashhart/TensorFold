@@ -1,4 +1,4 @@
-//! NemoChonk's GPU checks on the real 3.12 bpw quant (TF_NEMOCHONK_EXL3): one MoE layer in float64, the forward.
+//! NemoChonk's GPU checks on the real 3.12 bpw quant (TF_NEMOCHONK_EXL3): a MoE layer in float64, the forward.
 const std = @import("std");
 const hip = @import("hip");
 const core = @import("core");
@@ -7,134 +7,20 @@ const config = @import("../config.zig");
 const weights = @import("weights.zig");
 const ffn = @import("ffn.zig");
 const forward = @import("forward.zig");
+const state = @import("state.zig");
 
-const fmt = core.exl3_format;
+const rig = @import("gpu_rig_test.zig");
+const Gpu = rig.Gpu;
+const Dense = rig.Dense;
+const checkpointDir = rig.checkpointDir;
+const act = rig.act;
+const relu2 = rig.relu2;
+const rmsNorm = rig.rmsNorm;
+const floats = rig.floats;
+const rel = rig.rel;
+const nc = hip.launches.nemochonk;
 const gpa = std.testing.allocator;
 const io = std.testing.io;
-
-/// One device with every kernel loaded, a stream and an arena: what a NemoChonk round runs on.
-const Gpu = struct {
-    r: hip.Runtime,
-    ctx: hip.Context,
-    stream: hip.Stream,
-    l: hip.Launcher,
-    arena: hip.Arena,
-
-    fn open(arena_bytes: usize) !*Gpu {
-        const g = try gpa.create(Gpu);
-        errdefer gpa.destroy(g);
-        g.r = try hip.Runtime.open();
-        g.ctx = try hip.Context.init(&g.r, 0);
-        g.stream = try hip.Stream.init(&g.r);
-        g.l = try hip.Launcher.load(&g.r, .{}, hip.kernels.images);
-        g.arena = try hip.Arena.init(&g.r, arena_bytes);
-        return g;
-    }
-
-    fn close(g: *Gpu) void {
-        g.arena.deinit();
-        g.l.unload();
-        g.stream.deinit();
-        g.ctx.deinit();
-        g.r.close();
-        gpa.destroy(g);
-    }
-
-    fn ops(g: *Gpu) hip.ops.Ops {
-        return .{ .l = &g.l, .bf16 = hip.Caps.of(hip.kernels.arch).?.act == .bf16, .stream = g.stream.handle, .arena = &g.arena };
-    }
-
-    fn upload(g: *Gpu, host: anytype) !hip.memory.DeviceBuffer {
-        return hip.memory.DeviceBuffer.fromHost(&g.r, std.mem.sliceAsBytes(host));
-    }
-
-    fn download(g: *Gpu, comptime T: type, ptr: u64, n: usize) ![]T {
-        const out = try gpa.alloc(T, n);
-        errdefer gpa.free(out);
-        const b: hip.memory.DeviceBuffer = .{ .r = &g.r, .ptr = @ptrFromInt(ptr), .len = n * @sizeOf(T) };
-        try b.download(0, std.mem.sliceAsBytes(out));
-        return out;
-    }
-};
-
-fn checkpointDir() ?[]const u8 {
-    const dir = std.mem.span(std.c.getenv("TF_NEMOCHONK_EXL3") orelse return null);
-    return if (dir.len == 0) null else dir;
-}
-
-fn act(bits: u16, bf16: bool) f64 {
-    if (bf16) return @as(f32, @bitCast(@as(u32, bits) << 16));
-    return @as(f16, @bitCast(bits));
-}
-
-/// One trellis matrix [k, n] decoded in float64 by exl3_format, the host reference's weights.
-const Dense = struct {
-    w: []f64,
-    k: usize,
-    n: usize,
-
-    fn of(a: std.mem.Allocator, ck: *core.checkpoint.Checkpoint, stem: []const u8) !Dense {
-        var buf: [192]u8 = undefined;
-        const tr = try ck.get(try std.fmt.bufPrint(&buf, "{s}.trellis", .{stem}));
-        const k = tr.shape[0] * 16;
-        const n = tr.shape[1] * 16;
-        const words = try a.alloc(i16, tr.numel());
-        @memcpy(std.mem.sliceAsBytes(words), tr.bytes);
-        const suh = try a.alloc(f16, k);
-        @memcpy(std.mem.sliceAsBytes(suh), (try ck.get(try std.fmt.bufPrint(&buf, "{s}.suh", .{stem}))).bytes);
-        const svh = try a.alloc(f16, n);
-        @memcpy(std.mem.sliceAsBytes(svh), (try ck.get(try std.fmt.bufPrint(&buf, "{s}.svh", .{stem}))).bytes);
-        const w = try a.alloc(f64, k * n);
-        const scratch = try a.alloc(f64, 2 * k * n);
-        fmt.dequantize(.{ .halves = @intCast(tr.shape[2] / 8) }, .mul1, words, k / 16, n / 16, suh, svh, w, scratch);
-        a.free(scratch);
-        return .{ .w = w, .k = k, .n = n };
-    }
-
-    fn apply(m: Dense, a: std.mem.Allocator, x: []const f64) ![]f64 {
-        const y = try a.alloc(f64, m.n);
-        @memset(y, 0);
-        for (x, 0..) |xv, i| for (y, m.w[i * m.n ..][0..m.n]) |*o, wv| {
-            o.* += xv * wv;
-        };
-        return y;
-    }
-};
-
-fn relu2(x: []f64, c: f64) void {
-    for (x) |*v| {
-        const t = @max(c * std.math.tanh(v.* / c), 0);
-        v.* = t * t;
-    }
-}
-
-fn rmsNorm(x: []f64, w: []const f32, eps: f64) void {
-    var ss: f64 = 0;
-    for (x) |v| ss += v * v;
-    const inv = 1 / @sqrt(ss / @as(f64, @floatFromInt(x.len)) + eps);
-    for (x, w) |*v, g| v.* *= inv * g;
-}
-
-fn floats(a: std.mem.Allocator, ck: *core.checkpoint.Checkpoint, name: []const u8) ![]f32 {
-    const t = try core.quant.convert.float32(a, try ck.get(name));
-    const v = try a.alloc(f32, t.bytes.len / 4);
-    @memcpy(std.mem.sliceAsBytes(v), t.bytes);
-    return v;
-}
-
-fn rel(want: []const f64, got: []const f32) struct { err: f64, cos: f64 } {
-    var e: f64 = 0;
-    var nw: f64 = 0;
-    var ng: f64 = 0;
-    var dot: f64 = 0;
-    for (want, got) |w, g| {
-        e += (g - w) * (g - w);
-        nw += w * w;
-        ng += @as(f64, g) * g;
-        dot += w * g;
-    }
-    return .{ .err = @sqrt(e / nw), .cos = dot / @sqrt(nw * ng) };
-}
 
 test "NemoChonk MoE layer: routed (VRAM and host tiers) and shared experts equal the float64 formula" {
     const dir = checkpointDir() orelse return error.SkipZigTest;
@@ -153,9 +39,9 @@ test "NemoChonk MoE layer: routed (VRAM and host tiers) and shared experts equal
     const o = g.ops();
     const rows = 2;
     var rng = std.Random.DefaultPrng.init(0x4E43);
-    const s = try gpa.alloc(f32, rows * weights.streams * sh.d);
+    const s = try gpa.alloc(u16, rows * weights.streams * sh.d);
     defer gpa.free(s);
-    for (s) |*v| v.* = rng.random().floatNorm(f32);
+    for (s) |*v| v.* = @truncate(@as(u32, @bitCast(rng.random().floatNorm(f32))) >> 16);
     const xf = try gpa.alloc(u16, rows * sh.d);
     defer gpa.free(xf);
     for (xf) |*v| v.* = @truncate(@as(u32, @bitCast(rng.random().floatNorm(f32))) >> 16);
@@ -163,7 +49,7 @@ test "NemoChonk MoE layer: routed (VRAM and host tiers) and shared experts equal
     defer ds.free();
     var dxf = try g.upload(xf);
     defer dxf.free();
-    const x_sc = try ffn.shortcut(o, m, sh, @intFromPtr(ds.ptr), rows);
+    const x_sc = try ffn.shortcut(o, m, sh, @intFromPtr(ds.ptr), forward.streamKind(o), rows);
     var route: ffn.Route = undefined;
     const u = try ffn.moe(o, m, sh, x_sc, .{ .ptr = @intFromPtr(dxf.ptr), .kind = x_sc.kind }, rows, &route);
     try g.stream.synchronize();
@@ -244,46 +130,110 @@ test "NemoChonk MoE layer: routed (VRAM and host tiers) and shared experts equal
     try std.testing.expect(worst_err < 2e-2 and worst_cos > 0.9998);
 }
 
-test "NemoChonk forward without mixers: every block and the head give finite logits, the same bits twice" {
-    const dir = checkpointDir() orelse return error.SkipZigTest;
-    const c = try config_hf.loadFromDir(gpa, io, dir);
-    var ck = try core.checkpoint.Checkpoint.openModel(gpa, io, dir);
-    defer ck.close();
-    const g = try Gpu.open(512 << 20);
-    defer g.close();
-    var free: usize = 0;
-    var total: usize = 0;
-    try hip.runtime.check(g.r.api.hipMemGetInfo(&free, &total));
-    // trunk, head and slack first, the rest split evenly over the MoE layers (2,378,760 bytes an expert)
-    const room = free -| (6 << 30);
-    const resident = @min(c.experts, room / (2378760 * @as(usize, c.num_moe)));
-    var w = try weights.load(gpa, &g.r, &ck, &c, .{ .resident = resident });
-    defer w.deinit();
-    const tokens = [_]u32{ 1, 1000, 22 };
-    const rows = tokens.len;
-    const x = try gpa.alloc(f32, rows * c.hidden);
-    defer gpa.free(x);
-    try forward.embedRows(&w, &tokens, c.hidden, x);
-    var dx = try g.upload(x);
-    defer dx.free();
-    var ds = try hip.memory.DeviceBuffer.alloc(&g.r, rows * weights.streams * c.hidden * 4);
-    defer ds.free();
-    var first: []f32 = &.{};
-    defer gpa.free(first);
-    for (0..2) |pass| {
-        g.arena.reset();
-        const o = g.ops();
-        try forward.begin(o, @intFromPtr(ds.ptr), @intFromPtr(dx.ptr), rows, c.hidden);
-        const lg = try forward.run(o, &w, &c, @intFromPtr(ds.ptr), rows);
-        try g.stream.synchronize();
-        const got = try g.download(f32, lg.ptr, rows * c.vocab);
-        if (pass == 0) {
-            first = got;
-            for (got) |v| try std.testing.expect(std.math.isFinite(v));
-        } else {
-            defer gpa.free(got);
-            try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(first), std.mem.sliceAsBytes(got));
-        }
+/// The whole model on one device and a state: what the forward tests feed tokens through.
+const Model = struct {
+    g: *Gpu,
+    c: config.Config,
+    ck: core.checkpoint.Checkpoint,
+    w: weights.Weights,
+    st: state.State,
+    resident: usize,
+    s: hip.memory.DeviceBuffer,
+    most: usize,
+
+    fn open(dir: []const u8, capacity: usize, kv: c_int, most: usize) !*Model {
+        const m = try gpa.create(Model);
+        errdefer gpa.destroy(m);
+        m.c = try config_hf.loadFromDir(gpa, io, dir);
+        m.ck = try core.checkpoint.Checkpoint.openModel(gpa, io, dir);
+        m.g = try Gpu.open(1 << 30);
+        var free: usize = 0;
+        var total: usize = 0;
+        try hip.runtime.check(m.g.r.api.hipMemGetInfo(&free, &total));
+        // trunk, mixers, head and slack first, the rest split evenly over the MoE layers (2,378,760 bytes an expert)
+        const room = free -| (8 << 30);
+        m.resident = @min(m.c.experts, room / (2378760 * @as(usize, m.c.num_moe)));
+        m.w = try weights.load(gpa, &m.g.r, &m.ck, &m.c, .{ .resident = m.resident });
+        m.st = try state.init(gpa, &m.g.r, &m.c, capacity, kv);
+        m.most = most;
+        m.s = try hip.memory.DeviceBuffer.alloc(&m.g.r, forward.streamBytes(most, m.c.hidden));
+        return m;
     }
-    std.debug.print("  nemochonk forward without mixers: {d} experts a layer resident, {d} logits a row finite\n", .{ resident, c.vocab });
+
+    fn close(m: *Model) void {
+        m.s.free();
+        m.st.deinit();
+        m.w.deinit();
+        m.g.close();
+        m.ck.close();
+        gpa.destroy(m);
+    }
+
+    /// `tokens` through every block at the state's position: the last row's logits (owned).
+    fn feed(m: *Model, tokens: []const u32) ![]f32 {
+        const d = m.c.hidden;
+        const x = try gpa.alloc(f32, tokens.len * d);
+        defer gpa.free(x);
+        try forward.embedRows(&m.w, tokens, d, x);
+        var dx = try m.g.upload(x);
+        defer dx.free();
+        m.g.arena.reset();
+        const o = m.g.ops();
+        const s = @intFromPtr(m.s.ptr);
+        try forward.begin(o, s, @intFromPtr(dx.ptr), tokens.len, d);
+        const lg = try forward.run(o, &m.w, &m.c, s, &m.st, tokens.len, 1);
+        try m.g.stream.synchronize();
+        return m.g.download(f32, lg.ptr, m.c.vocab);
+    }
+};
+
+fn argmax(v: []const f32) u32 {
+    var best: usize = 0;
+    for (v, 0..) |x, i| if (x > v[best]) {
+        best = i;
+    };
+    return @intCast(best);
+}
+
+fn cosine(a: []const f32, b: []const f32) f64 {
+    var ab: f64 = 0;
+    var aa: f64 = 0;
+    var bb: f64 = 0;
+    for (a, b) |x, y| {
+        ab += @as(f64, x) * y;
+        aa += @as(f64, x) * x;
+        bb += @as(f64, y) * y;
+    }
+    return ab / @sqrt(aa * bb);
+}
+
+test "NemoChonk forward: a prompt in one call equals it token by token; greedy continuation" {
+    const dir = checkpointDir() orelse return error.SkipZigTest;
+    // "<s>The capital of France is Paris. The capital of Germany is" in Tekken ids
+    const prompt = [_]u32{ 1, 2599, 9056, 1398, 10188, 1460, 13125, 1046, 1879, 9056, 1398, 26048, 1460 };
+    const m = try Model.open(dir, 64, nc.kv_bf16, prompt.len);
+    defer m.close();
+    const whole = try m.feed(&prompt);
+    defer gpa.free(whole);
+    try m.st.reset();
+    var steps: []f32 = &.{};
+    defer gpa.free(steps);
+    for (prompt) |t| {
+        gpa.free(steps);
+        steps = try m.feed(&.{t});
+    }
+    for (whole) |v| try std.testing.expect(std.math.isFinite(v));
+    const cos = cosine(whole, steps);
+    var out: [24]u32 = undefined;
+    out[0] = argmax(steps);
+    for (1..out.len) |i| {
+        const lg = try m.feed(&.{out[i - 1]});
+        defer gpa.free(lg);
+        out[i] = argmax(lg);
+    }
+    std.debug.print("  nemochonk forward: {d} experts a layer resident; one call vs token by token: cosine {d:.6}, next {d} vs {d}\n", .{ m.resident, cos, argmax(whole), argmax(steps) });
+    std.debug.print("  nemochonk greedy ids:", .{});
+    for (out) |t| std.debug.print(" {d}", .{t});
+    std.debug.print("\n", .{});
+    try std.testing.expect(cos > 0.999 and argmax(whole) == argmax(steps));
 }
