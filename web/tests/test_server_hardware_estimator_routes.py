@@ -63,7 +63,7 @@ def test_hardware_estimator_get_supports_presets_custom_queries_and_validation(t
     assert vk.status_code == 200
     vk_data = vk.json()
     assert vk_data["recommended"]["model_id"] == "mlx-community/Qwen3.5-2B-MLX-4bit"
-    assert vk_data["recommended"]["effective_context_tokens"] == 7168
+    assert vk_data["recommended"]["effective_context_tokens"] == 8192
     assert vk_data["recommended"]["cost_basis"] == "native_state_lower_bound"
 
     assert client.get("/api/hardware/estimator", params={"preset_id": "apple-laptop-16gb", "backend": "cuda"}).status_code == 400
@@ -170,7 +170,7 @@ def test_hardware_estimator_get_auto_detects_vulkan_and_fails_closed_on_incomple
     assert data["hardware"]["memory_per_gpu_gb"] == 16.0
     assert data["hardware"]["label"] == "Vulkan Card B"
     assert data["recommended"]["model_id"] == "mlx-community/Qwen3.5-2B-MLX-4bit"
-    assert data["recommended"]["effective_context_tokens"] == 7168
+    assert data["recommended"]["effective_context_tokens"] == 8192
     assert data["recommended"]["cost_basis"] == "native_state_lower_bound"
 
     fake_vk_unknown = types.SimpleNamespace(
