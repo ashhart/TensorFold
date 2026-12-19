@@ -127,7 +127,7 @@ extern "C" __global__ void __launch_bounds__(32) nc_gdp_onorm(
   yr[32u + lane] = __float2bfloat16(u1 * rstd * __bfloat162float(o_norm[h * DV + 32u + lane]));
 }
 
-// 4. CHUNKWISE PARALLEL WY 3-HOUSEHOLDER GDP ON BLACKWELL TENSOR CORES (PREFILL rows >= 32) C_TOK = 21.
+// 4. CHUNKWISE PARALLEL WY 3-HOUSEHOLDER GDP ON BLACKWELL TENSOR CORES (PREFILL rows >= 32) C_TOK = 21 tokens/chunk
 
 // Kernel 4A: Parallel sliding Conv1d + SiLU + L2-norm + decay/beta across (24 heads, nc chunks). Grid: (24, nc, 1)
 extern "C" __global__ void __launch_bounds__(128) nc_gdp_chunk_qkv(
@@ -191,7 +191,7 @@ extern "C" __global__ void __launch_bounds__(128) nc_gdp_chunk_qkv(
 
   const float neg_A = -expf(__bfloat162float(w.A_log[h]));
   const float dt_b = __bfloat162float(w.dt_bias[h]);
-  __shared__ float ss_sg[4][4];
+  __shared__ float ss_sg[2][4][4];
 
   for (uint32_t tc = 0; tc < C_TOK; ++tc) {
     const uint32_t r = r_base + tc;
@@ -229,18 +229,19 @@ extern "C" __global__ void __launch_bounds__(128) nc_gdp_chunk_qkv(
       }
     }
 
+    const uint32_t buf = tc & 1u;
     const float sq = nc_warp_sum(q_act * q_act);
     const float sk0 = nc_warp_sum(k_act[0] * k_act[0]);
     const float sk1 = nc_warp_sum(k_act[1] * k_act[1]);
     const float sk2 = nc_warp_sum(k_act[2] * k_act[2]);
     if (lane == 0u) {
-      ss_sg[0][sg] = sq; ss_sg[1][sg] = sk0; ss_sg[2][sg] = sk1; ss_sg[3][sg] = sk2;
+      ss_sg[buf][0][sg] = sq; ss_sg[buf][1][sg] = sk0; ss_sg[buf][2][sg] = sk1; ss_sg[buf][3][sg] = sk2;
     }
     __syncthreads();
-    const float iq = rsqrtf(ss_sg[0][0] + ss_sg[0][1] + ss_sg[0][2] + ss_sg[0][3] + 1e-6f) * Q_SCALE;
-    const float ik0 = rsqrtf(ss_sg[1][0] + ss_sg[1][1] + ss_sg[1][2] + ss_sg[1][3] + 1e-6f);
-    const float ik1 = rsqrtf(ss_sg[2][0] + ss_sg[2][1] + ss_sg[2][2] + ss_sg[2][3] + 1e-6f);
-    const float ik2 = rsqrtf(ss_sg[3][0] + ss_sg[3][1] + ss_sg[3][2] + ss_sg[3][3] + 1e-6f);
+    const float iq = rsqrtf(ss_sg[buf][0][0] + ss_sg[buf][0][1] + ss_sg[buf][0][2] + ss_sg[buf][0][3] + 1e-6f) * Q_SCALE;
+    const float ik0 = rsqrtf(ss_sg[buf][1][0] + ss_sg[buf][1][1] + ss_sg[buf][1][2] + ss_sg[buf][1][3] + 1e-6f);
+    const float ik1 = rsqrtf(ss_sg[buf][2][0] + ss_sg[buf][2][1] + ss_sg[buf][2][2] + ss_sg[buf][2][3] + 1e-6f);
+    const float ik2 = rsqrtf(ss_sg[buf][3][0] + ss_sg[buf][3][1] + ss_sg[buf][3][2] + ss_sg[buf][3][3] + 1e-6f);
 
     Q_c[tc * DK + tid] = __float2bfloat16(q_act * iq);
     K_c[(p0 + 0u) * DK + tid] = __float2bfloat16(k_act[0] * ik0);
@@ -255,7 +256,6 @@ extern "C" __global__ void __launch_bounds__(128) nc_gdp_chunk_qkv(
       BT_c[p0 + 1u] = nc_sigmoid(__bfloat162float(qkvg_row[B_OFF + h * NH + 1u]));
       BT_c[p0 + 2u] = nc_sigmoid(__bfloat162float(qkvg_row[B_OFF + h * NH + 2u]));
     }
-    __syncthreads();
   }
 
   for (uint32_t tc = C_TOK; tc < C_QT; ++tc) Q_c[tc * DK + tid] = __float2bfloat16(0.0f);

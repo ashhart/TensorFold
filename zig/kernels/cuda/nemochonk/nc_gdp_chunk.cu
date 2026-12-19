@@ -277,7 +277,7 @@ extern "C" __global__ void __launch_bounds__(128) nc_gdp_chunk_wy(
   }
 }
 
-// Kernel 4C: Inter-chunk recurrence + gated output on Blackwell Tensor Cores + race-free conv tail update! Grid.
+// Kernel 4C: Inter-chunk recurrence + gated output on Blackwell Tensor Cores + race-free conv tail update! Grid: (2
 extern "C" __global__ void __launch_bounds__(128) nc_gdp_chunk_recur_mma(
     const __nv_bfloat16* __restrict__ qkvg,
     const uint8_t* __restrict__ SCR,

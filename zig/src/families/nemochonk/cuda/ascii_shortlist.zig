@@ -1,20 +1,32 @@
-// Build exact ASCII_32K draft shortlist LUT from Tekken v15 tekken.json (specials + raw bytes + pure-ASCII BPE).
+// Build exact 64K UTF-8 draft shortlist LUT from Tekken v15 tekken.json (specials + bytes + ASCII/Latin/Punct/Math).
 const std = @import("std");
 
-pub const ascii_32k_len: u32 = 32768;
+pub const ascii_32k_len: u32 = 65536;
 
-fn isPureAsciiBase64(b64: []const u8) bool {
+// Accept ASCII + Latin-1/Ext + Punctuation/Arrows/Math UTF-8 (curly quotes, contractions, em-dash, ellipsis, math).
+fn isDraftShortlistB64(b64: []const u8) bool {
     var dec: [256]u8 = undefined;
     const len = std.base64.standard.Decoder.calcSizeForSlice(b64) catch return false;
     if (len == 0 or len > dec.len) return false;
     std.base64.standard.Decoder.decode(dec[0..len], b64) catch return false;
-    for (dec[0..len]) |byte| {
-        if (byte >= 0x80) return false;
+    var i: usize = 0;
+    while (i < len) {
+        const b0 = dec[i];
+        if (b0 < 0x80) {
+            i += 1;
+            continue;
+        }
+        const seq = std.unicode.utf8ByteSequenceLength(b0) catch return false;
+        if (i + seq > len) return false;
+        const cp = std.unicode.utf8Decode(dec[i .. i + seq]) catch return false;
+        const ok = (cp >= 0x00A0 and cp <= 0x024F) or (cp >= 0x2000 and cp <= 0x22FF);
+        if (!ok) return false;
+        i += seq;
     }
     return true;
 }
 
-// Returns exactly 32,768 exact Tekken token IDs: [0..999] specials + [1000..1255] raw bytes + pure-ASCII BPE.
+// Returns exactly 65,536 exact Tekken token IDs: [0..999] specials + [1000..1255] raw bytes + UTF-8 BPE ranks.
 pub fn buildAscii32k(gpa: std.mem.Allocator, io: std.Io, model_dir: []const u8, vocab_size: u32) ![]u32 {
     const out = try gpa.alloc(u32, ascii_32k_len);
     errdefer gpa.free(out);
@@ -50,7 +62,18 @@ pub fn buildAscii32k(gpa: std.mem.Allocator, io: std.Io, model_dir: []const u8, 
     @memset(used, false);
     for (out[0..n]) |id| used[id] = true;
 
-    const num_special: u32 = 1000;
+    var num_special: u32 = 1000;
+    if (std.mem.indexOf(u8, raw, "\"default_num_special_tokens\"")) |sp_pos| {
+        var i = sp_pos + 28;
+        while (i < raw.len and (raw[i] == ':' or raw[i] == ' ' or raw[i] == '\t')) : (i += 1) {}
+        var val: u32 = 0;
+        var any = false;
+        while (i < raw.len and raw[i] >= '0' and raw[i] <= '9') : (i += 1) {
+            val = val * 10 + (raw[i] - '0');
+            any = true;
+        }
+        if (any and val < vocab_size) num_special = val;
+    }
     while (n < ascii_32k_len) {
         const r_rel = std.mem.indexOfPos(u8, raw, pos, "\"rank\":") orelse break;
         var p = r_rel + 7;
@@ -75,7 +98,7 @@ pub fn buildAscii32k(gpa: std.mem.Allocator, io: std.Io, model_dir: []const u8, 
 
         const tok_id = num_special + rank;
         if (tok_id >= vocab_size or used[tok_id]) continue;
-        if (isPureAsciiBase64(b64)) {
+        if (isDraftShortlistB64(b64)) {
             out[n] = tok_id;
             used[tok_id] = true;
             n += 1;

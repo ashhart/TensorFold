@@ -1,4 +1,4 @@
-// NemoChonk NoPE DSA Sparse MQA (16 Q heads, 1 KV head, head_dim=256, topk=2048, exact BF16 KV + BF16 MMA.
+// NemoChonk NoPE DSA Sparse MQA (16 Q heads, 1 KV head, head_dim=256, topk=2048, exact BF16 KV + BF16 MMA prefill).
 #include "nc_common.cuh"
 
 static constexpr uint32_t N_HEADS = 16;
@@ -247,7 +247,7 @@ extern "C" __global__ void __launch_bounds__(128) nc_dsa_mqa_prefill_mma(
 
   const DsaRow mr = mrows[r];
   const uint32_t c_end = (mr.anc_mask != 0u) ? (mr.base_pos + static_cast<uint32_t>(__popc(mr.anc_mask))) : (mr.pos + 1u);
-  const bool sparse = (a.use_sparse != 0u && (mr.pos + 1u) > a.topk);
+  const bool sparse = (a.use_sparse != 0u && c_end > a.topk);
   const uint32_t n_keys = sparse ? a.topk : c_end;
   const uint64_t slot_base = static_cast<uint64_t>(mr.slot) * a.slot_keys;
   const uint32_t* idx_row = topk_idx + static_cast<uint64_t>(r) * a.topk;
@@ -402,7 +402,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_dsa_mqa_direct(
   if (r >= a.rows) return;
   const DsaRow mr = mrows[r];
   const uint32_t c_end = (mr.anc_mask != 0u) ? (mr.base_pos + static_cast<uint32_t>(__popc(mr.anc_mask))) : (mr.pos + 1u);
-  const bool sparse = (a.use_sparse != 0u && (mr.pos + 1u) > a.topk);
+  const bool sparse = (a.use_sparse != 0u && c_end > a.topk);
   const uint32_t n_keys = sparse ? a.topk : c_end;
 
   const uint32_t h0 = sg * 2u;
@@ -489,7 +489,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_dsa_mqa_attend(
   if (r >= a.rows || split >= a.splits) return;
   const DsaRow mr = mrows[r];
   const uint32_t c_end = (mr.anc_mask != 0u) ? (mr.base_pos + static_cast<uint32_t>(__popc(mr.anc_mask))) : (mr.pos + 1u);
-  const bool sparse = (a.use_sparse != 0u && (mr.pos + 1u) > a.topk);
+  const bool sparse = (a.use_sparse != 0u && c_end > a.topk);
   const uint32_t n_keys = sparse ? a.topk : c_end;
 
   const uint32_t h0 = sg * 2u;

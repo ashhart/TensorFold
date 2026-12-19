@@ -6,6 +6,8 @@ const shards_mod = @import("shards.zig");
 const wt = @import("weight_types.zig");
 const ascii = @import("ascii_shortlist.zig");
 
+pub const draft_len: u32 = ascii.ascii_32k_len;
+
 const Driver = cuda.Driver;
 const Stream = cuda.Stream;
 const DeviceBuffer = cuda.DeviceBuffer;
@@ -56,7 +58,7 @@ pub const PackStage = struct {
         return best_base;
     }
 
-    // Compress an already-resident BF16 matrix [N, K] (K % 256 == 0) in `src_bf16` into bit-exact LBF11 inside.
+    // Compress an already-resident BF16 matrix [N, K] (K % 256 == 0) in `src_bf16` into bit-exact LBF11 inside `owned`.
     pub fn packFromDevice(ps: *PackStage, owned: *Owned, src_bf16: Ref, N: u32, K: u32) !Lbf11Weight {
         std.debug.assert(K % 256 == 0);
         const total_u32: u32 = N * K;

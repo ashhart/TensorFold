@@ -72,6 +72,7 @@ pub const Scratch = struct {
     max_ctx: u32,
     ix_rows_max: u32,
     logits_rows_max: u32,
+    tiles_stride: u32,
     rows: u32 = 0,
     nseg: u32 = 0,
     max_pos: u32 = 0,
@@ -86,8 +87,9 @@ pub const Scratch = struct {
     graph_sparse_len: u32 = 0,
     total_bytes: u64 = 0,
 
-    // Single contiguous slab owning all device scratch buffers to minimize WDDM allocation overhead.
-    dev_slab: DeviceBuffer,
+    // WDDM-safe slabs (<= 384 MiB each) owning all device scratch buffers.
+    slabs: [8]DeviceBuffer = undefined,
+    n_slabs: usize = 0,
     ids: DeviceBuffer,
     gseg: DeviceBuffer,
     mrows: DeviceBuffer,
@@ -167,11 +169,12 @@ pub const Scratch = struct {
         const H: usize = c.hidden;
         const P: usize = R * c.topk;
         const logits_rows: u32 = @min(rows_max, 16);
-        const ix_rows: u32 = @min(rows_max, 128);
+        const max_ix_raw: u32 = @max(@as(u32, 1), @as(u32, @intCast((32 * 1024 * 1024) / (@as(u64, max_ctx) * 4))));
+        const ix_rows: u32 = @min(rows_max, if (max_ix_raw >= 64) (max_ix_raw & ~@as(u32, 63)) else max_ix_raw);
         const partial_rows: usize = @min(R, 32);
         const tree_min_bytes: usize = 14 * 1024 * 1024;
         const chunk_bytes: usize = @max(tree_min_bytes, if (rows_max >= 32) @as(usize, @intCast(gdpChunkArgs(rows_max, 0, 1e-5).total_bytes)) else 16);
-        const tiles_max: usize = c.experts + P / 32 + 32;
+        const tiles_stride: u32 = @intCast(c.experts + P / 16 + 32);
 
         var s: Scratch = undefined;
         s.d = d;
@@ -179,6 +182,8 @@ pub const Scratch = struct {
         s.max_ctx = max_ctx;
         s.ix_rows_max = ix_rows;
         s.logits_rows_max = logits_rows;
+        s.tiles_stride = tiles_stride;
+        s.n_slabs = 0;
         s.rows = 0;
         s.nseg = 0;
         s.max_pos = 0;
@@ -222,10 +227,10 @@ pub const Scratch = struct {
             .{ "tids", P * 4 },
             .{ "tw", P * 4 },
             .{ "slots", c.experts * 3 * 4 },
-            .{ "nslots", 16 },
+            .{ "nslots", 64 },
             .{ "pairs", P * 4 },
             .{ "where", P * 4 },
-            .{ "xp_tiles", tiles_max * 16 },
+            .{ "xp_tiles", @as(usize, tiles_stride) * 3 * 16 },
             .{ "lat_in", R * c.latent * 2 },
             .{ "xp_act", P * c.moe_inter * 2 },
             .{ "xp_out", P * c.latent * 2 },
@@ -241,24 +246,35 @@ pub const Scratch = struct {
             .{ "mtp_mrows", (R + 8) * @sizeOf(kernels.DsaRow) },
             .{ "draft_top4", 16 * @sizeOf(kernels.DraftTop4Out) },
             .{ "logits", @as(usize, logits_rows) * c.vocab * 4 },
-            .{ "argmax_part", @max(@as(usize, logits_rows) * 128 * 8, 2048 * 8) },
+            .{ "argmax_part", @max(@as(usize, logits_rows) * 2048 * 8, 2048 * 8) },
             .{ "tokens", R * 4 },
             .{ "lbf11_tmp_a", @as(usize, c.gdpQkvgDbDim()) * H * 2 },
             .{ "lbf11_tmp_b", @as(usize, c.moe_inter) * H * 2 },
         };
         @setEvalBranchQuota(20000);
-        var total_dev: usize = 0;
-        inline for (dev_specs) |b| {
-            total_dev += (@max(b[1], 16) + 255) & ~@as(usize, 255);
+        const max_slab: usize = 384 * 1024 * 1024;
+        var slab_sizes: [8]usize = @splat(0);
+        var buf_slab: [dev_specs.len]usize = undefined;
+        var buf_off: [dev_specs.len]usize = undefined;
+        var n_slabs: usize = 1;
+        inline for (dev_specs, 0..) |b, bi| {
+            const aligned = (@max(b[1], 16) + 255) & ~@as(usize, 255);
+            if (slab_sizes[n_slabs - 1] > 0 and slab_sizes[n_slabs - 1] + aligned > max_slab) {
+                n_slabs += 1;
+            }
+            buf_slab[bi] = n_slabs - 1;
+            buf_off[bi] = slab_sizes[n_slabs - 1];
+            slab_sizes[n_slabs - 1] += aligned;
         }
-        s.dev_slab = try DeviceBuffer.alloc(d, @max(total_dev, 256));
-        errdefer s.dev_slab.free();
-        s.total_bytes = s.dev_slab.len;
-        var off_dev: usize = 0;
-        inline for (dev_specs) |b| {
+        errdefer for (s.slabs[0..s.n_slabs]) |*b| b.free();
+        for (0..n_slabs) |si| {
+            s.slabs[si] = try DeviceBuffer.alloc(d, @max(slab_sizes[si], 256));
+            s.n_slabs += 1;
+            s.total_bytes += s.slabs[si].len;
+        }
+        inline for (dev_specs, 0..) |b, bi| {
             const sz = @max(b[1], 16);
-            @field(s, b[0]) = .{ .d = d, .ptr = s.dev_slab.ptr + off_dev, .len = sz, .borrowed = true };
-            off_dev += (sz + 255) & ~@as(usize, 255);
+            @field(s, b[0]) = .{ .d = d, .ptr = s.slabs[buf_slab[bi]].ptr + buf_off[bi], .len = sz, .borrowed = true };
         }
 
         s.h_ids = try HostBuffer.alloc(d, @max(R * 4, 16));
@@ -423,6 +439,6 @@ pub const Scratch = struct {
         s.h_mrows.free();
         s.h_gseg.free();
         s.h_ids.free();
-        s.dev_slab.free();
+        for (s.slabs[0..s.n_slabs]) |*b| b.free();
     }
 };

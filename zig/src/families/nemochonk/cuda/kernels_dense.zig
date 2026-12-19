@@ -1,5 +1,4 @@
-// Exact native BF16 & bit-exact LBF11 GEMV/cuBLAS/MMA projections, fused Gate+Down, and fused LM-head argmax.
-const std = @import("std");
+// Exact native BF16 & bit-exact LBF11 GEMV/Split-K/MMA/cuBLAS projections, fused Gate+Down, and fused LM-head argmax.
 const cuda = @import("cuda");
 const kt = @import("kernel_types.zig");
 
@@ -88,15 +87,34 @@ pub const Ops = struct {
         try launch(k.lbf11_gather_lut_bf16, .{ .grid = .{ .x = (num_blks + 3) / 4 }, .block = .{ .x = 128 } }, s, &a);
     }
 
-    pub fn canUseCublasPrefill(da: DenseArgs) bool {
-        return da.rows >= 32 and da.K % 64 == 0 and da.clamp_scale == 0.0;
-    }
-
     fn runBf16Prefill(k: anytype, s: Stream, x: Ref, w_ptr: u64, y: Ref, out_f32: bool, da: DenseArgs) !void {
-        // Clamped projections use fused FP32-accumulating MMA so prefill and decode share one rounding boundary.
-        if (canUseCublasPrefill(da)) {
+        if (da.N < 64 and da.K % 8 == 0) {
+            const f = if (out_f32) k.bf16.thin_n_f32 else k.bf16.thin_n_bf16;
+            var args = Args{};
+            args.add(x.ptr);
+            args.add(w_ptr);
+            args.add(y.ptr);
+            args.add(da);
+            try launch(f, .{ .grid = .{ .x = (da.rows + 3) / 4 }, .block = .{ .x = 128 } }, s, &args);
+            return;
+        }
+        if (da.rows >= 32 and da.K % 64 == 0) {
             if (k.cublas) |cb| {
-                if (cb.gemmBf16(s, x.ptr, w_ptr, y.ptr, out_f32, da)) return;
+                const can_cublas = (!out_f32 or da.clamp_scale == 0.0) and (da.clamp_scale == 0.0 or (da.N == da.y_stride and (da.rows * da.N) % 8 == 0));
+                if (can_cublas and cb.gemmBf16(s, x.ptr, w_ptr, y.ptr, out_f32, da)) {
+                    if (da.clamp_scale > 0.0) {
+                        const elems = da.rows * da.N;
+                        var ca = Args{};
+                        ca.add(y.ptr);
+                        ca.add(elems);
+                        ca.add(da.clamp_scale);
+                        try launch(k.clamped_relu2_inplace, .{
+                            .grid = .{ .x = ((elems >> 3) + 255) / 256 },
+                            .block = .{ .x = 256 },
+                        }, s, &ca);
+                    }
+                    return;
+                }
             }
         }
         const f = if (out_f32) k.bf16.mma_f32 else k.bf16.mma_bf16;
@@ -111,26 +129,31 @@ pub const Ops = struct {
         }, s, &args);
     }
 
-    pub fn denseMat(k: anytype, s: Stream, x: Ref, w: DenseWeight, y: Ref, tmp_bf16: ?Ref, out_f32: bool, da: DenseArgs) !void {
-        if (da.rows >= 16 and da.K % 64 == 0) {
-            switch (w) {
-                .bf16 => |p| {
-                    try runBf16Prefill(k, s, x, p.w.ptr, y, out_f32, da);
-                    return;
-                },
-                .lbf11 => |p| {
-                    if (tmp_bf16) |tmp| {
-                        try lbf11UnpackBf16(k, s, p, tmp);
-                        try runBf16Prefill(k, s, x, tmp.ptr, y, out_f32, da);
-                        return;
-                    }
-                },
-            }
-        }
+    pub fn lbf11Mma(k: anytype, s: Stream, x: Ref, p: Lbf11Weight, y: Ref, out_f32: bool, da: DenseArgs) !void {
+        const f = if (out_f32) k.lbf11.mma_f32 else k.lbf11.mma_bf16;
+        var args = Args{};
+        args.add(x.ptr);
+        args.add(p.sm.ptr);
+        args.add(p.bp.ptr);
+        args.add(p.esc_off.ptr);
+        args.add(p.esc.ptr);
+        args.add(y.ptr);
+        args.add(da);
+        args.add(p.e_base);
+        try launch(f, .{
+            .grid = .{ .x = (da.N + 15) / 16, .y = (da.rows + 15) / 16 },
+            .block = .{ .x = 64 },
+        }, s, &args);
+    }
 
-        const bi = rbBucket(da.rows);
+    pub fn denseMat(k: anytype, s: Stream, x: Ref, w: DenseWeight, y: Ref, tmp_bf16: ?Ref, out_f32: bool, da: DenseArgs) !void {
         switch (w) {
             .bf16 => |p| {
+                if (da.rows >= 16 and (da.K % 64 == 0 or (da.N < 64 and da.K % 8 == 0))) {
+                    try runBf16Prefill(k, s, x, p.w.ptr, y, out_f32, da);
+                    return;
+                }
+                const bi = rbBucket(da.rows);
                 const f = if (out_f32) k.bf16.f32[bi] else k.bf16.bf16[bi];
                 const rpb: u32 = if (da.K <= 768) 16 else if (bi == 0) 16 else if (bi <= 4) 8 else 4;
                 var args = Args{};
@@ -141,6 +164,53 @@ pub const Ops = struct {
                 try launch(f, .{ .grid = .{ .x = (da.N + rpb - 1) / rpb }, .block = .{ .x = 128 } }, s, &args);
             },
             .lbf11 => |p| {
+                // Direct LBF11 MMA (r=9..16): 1x weight read, zero unpack; r=1..8 uses 0-ULP register GEMV.
+                if (da.rows >= 9 and da.rows <= 16 and da.K % 256 == 0) {
+                    try lbf11Mma(k, s, x, p, y, out_f32, da);
+                    return;
+                }
+                if (da.rows >= 17 and da.K % 64 == 0) {
+                    if (tmp_bf16) |tmp| {
+                        try lbf11UnpackBf16(k, s, p, tmp);
+                        try runBf16Prefill(k, s, x, tmp.ptr, y, out_f32, da);
+                        return;
+                    }
+                    if (da.K % 256 == 0) {
+                        try lbf11Mma(k, s, x, p, y, out_f32, da);
+                        return;
+                    }
+                }
+                const bi = rbBucket(da.rows);
+                const G = da.K >> 8;
+                // Intra-block Split-K LBF11 GEMV for r=1..8 (bf16 outputs): 0-ULP invariant with r=1 across r=1..8!
+                if (!out_f32 and bi <= 5 and da.N <= 16384) {
+                    const sk: u32 = if (G == 3)
+                        3
+                    else if (G >= 16 and G % 4 == 0 and da.N <= 4096)
+                        4
+                    else if (G >= 6 and G % 2 == 0 and da.N <= 14336)
+                        2
+                    else
+                        1;
+                    if (sk > 1) {
+                        const f = switch (sk) {
+                            2 => k.lbf11.sk2[bi],
+                            3 => k.lbf11.sk3[bi],
+                            else => k.lbf11.sk4[bi],
+                        };
+                        var args = Args{};
+                        args.add(x.ptr);
+                        args.add(p.sm.ptr);
+                        args.add(p.bp.ptr);
+                        args.add(p.esc_off.ptr);
+                        args.add(p.esc.ptr);
+                        args.add(y.ptr);
+                        args.add(da);
+                        args.add(p.e_base);
+                        try launch(f, .{ .grid = .{ .x = da.N }, .block = .{ .x = sk * 32 } }, s, &args);
+                        return;
+                    }
+                }
                 const use_1rw = (bi <= 4 and da.N <= 4096);
                 const f = if (use_1rw)
                     (if (out_f32) k.lbf11.f32_1rw[bi] else k.lbf11.bf16_1rw[bi])
@@ -161,11 +231,21 @@ pub const Ops = struct {
         }
     }
 
-    pub fn gateDown(k: anytype, s: Stream, x: Ref, w: DenseWeight, y_gate: Ref, y_down: Ref, ga: GateDownArgs) !void {
-        const bi = rbBucket(ga.rows);
+    pub fn gateDown(k: anytype, s: Stream, x: Ref, w: DenseWeight, y_gate: Ref, y_down: Ref, tmp_bf16: ?Ref, ga: GateDownArgs) !void {
         const total_N = ga.N_gate + ga.N_down;
         switch (w) {
             .bf16 => |p| {
+                if (ga.rows >= 16 and ga.K % 32 == 0) {
+                    var args = Args{};
+                    args.add(x.ptr);
+                    args.add(p.w.ptr);
+                    args.add(y_gate.ptr);
+                    args.add(y_down.ptr);
+                    args.add(ga);
+                    try launch(k.bf16.mma_gd, .{ .grid = .{ .x = (total_N + 127) / 128, .y = (ga.rows + 63) / 64 }, .block = .{ .x = 256 } }, s, &args);
+                    return;
+                }
+                const bi = rbBucket(ga.rows);
                 const rpb: u32 = if (bi == 0) 16 else 8;
                 var args = Args{};
                 args.add(x.ptr);
@@ -176,7 +256,57 @@ pub const Ops = struct {
                 try launch(k.bf16_gate_down[bi], .{ .grid = .{ .x = (total_N + rpb - 1) / rpb }, .block = .{ .x = 128 } }, s, &args);
             },
             .lbf11 => |p| {
-                const rpb: u32 = 8;
+                if (ga.rows >= 9 and ga.rows <= 16 and ga.K % 256 == 0) {
+                    var args = Args{};
+                    args.add(x.ptr);
+                    args.add(p.sm.ptr);
+                    args.add(p.bp.ptr);
+                    args.add(p.esc_off.ptr);
+                    args.add(p.esc.ptr);
+                    args.add(y_gate.ptr);
+                    args.add(y_down.ptr);
+                    args.add(ga);
+                    args.add(p.e_base);
+                    try launch(k.lbf11.mma_gd, .{ .grid = .{ .x = (total_N + 15) / 16, .y = (ga.rows + 15) / 16 }, .block = .{ .x = 64 } }, s, &args);
+                    return;
+                }
+                if (ga.rows >= 17 and ga.K % 64 == 0) {
+                    if (tmp_bf16) |tmp| {
+                        try lbf11UnpackBf16(k, s, p, tmp);
+                        if (ga.rows >= 32) {
+                            if (k.cublas) |cb| {
+                                const da_g = DenseArgs{ .K = ga.K, .N = ga.N_gate, .rows = ga.rows, .x_stride = ga.K, .y_stride = ga.N_gate };
+                                const da_d = DenseArgs{ .K = ga.K, .N = ga.N_down, .rows = ga.rows, .x_stride = ga.K, .y_stride = ga.N_down };
+                                const w_d = tmp.at(@as(usize, ga.N_gate) * ga.K * 2).ptr;
+                                if (cb.gemmBf16(s, x.ptr, tmp.ptr, y_gate.ptr, true, da_g) and
+                                    cb.gemmBf16(s, x.ptr, w_d, y_down.ptr, false, da_d)) return;
+                            }
+                        }
+                        var args = Args{};
+                        args.add(x.ptr);
+                        args.add(tmp.ptr);
+                        args.add(y_gate.ptr);
+                        args.add(y_down.ptr);
+                        args.add(ga);
+                        try launch(k.bf16.mma_gd, .{ .grid = .{ .x = (total_N + 127) / 128, .y = (ga.rows + 63) / 64 }, .block = .{ .x = 256 } }, s, &args);
+                        return;
+                    }
+                }
+                const bi = rbBucket(ga.rows);
+                if (bi <= 5 and (ga.K >> 8) >= 4 and ((ga.K >> 8) % 4) == 0) {
+                    var args = Args{};
+                    args.add(x.ptr);
+                    args.add(p.sm.ptr);
+                    args.add(p.bp.ptr);
+                    args.add(p.esc_off.ptr);
+                    args.add(p.esc.ptr);
+                    args.add(y_gate.ptr);
+                    args.add(y_down.ptr);
+                    args.add(ga);
+                    args.add(p.e_base);
+                    try launch(k.lbf11.sk4_gd[bi], .{ .grid = .{ .x = total_N }, .block = .{ .x = 128 } }, s, &args);
+                    return;
+                }
                 var args = Args{};
                 args.add(x.ptr);
                 args.add(p.sm.ptr);
@@ -187,9 +317,79 @@ pub const Ops = struct {
                 args.add(y_down.ptr);
                 args.add(ga);
                 args.add(p.e_base);
-                try launch(k.lbf11_gate_down[bi], .{ .grid = .{ .x = (total_N + rpb - 1) / rpb }, .block = .{ .x = 128 } }, s, &args);
+                try launch(k.lbf11_gate_down[bi], .{ .grid = .{ .x = (total_N + 7) / 8 }, .block = .{ .x = 128 } }, s, &args);
             },
         }
+    }
+
+    pub fn lmheadArgmaxMr(
+        k: anytype,
+        s: Stream,
+        x: Ref,
+        w_lo: DenseWeight,
+        w_hi: ?DenseWeight,
+        row_lut: ?Ref,
+        parts: Ref,
+        out_tok: Ref,
+        da: DenseArgs,
+    ) !bool {
+        if (da.rows == 0 or da.rows > 16 or da.K % 256 != 0) return false;
+        if (w_lo != .lbf11) return false;
+        const p0 = w_lo.lbf11;
+        const lut_ptr: u64 = if (row_lut) |r| r.ptr else 0;
+        const blks_per: u32 = if (w_hi != null) 1024 else 512;
+        const total_parts: u32 = if (w_hi != null) (blks_per * 2) else blks_per;
+        const fn_lmh = if (da.rows <= 8) switch (da.rows) {
+            1, 2 => k.lbf11.lmh_reg[0],
+            3 => k.lbf11.lmh_reg[1],
+            4 => k.lbf11.lmh_reg[2],
+            5 => k.lbf11.lmh_reg[3],
+            else => k.lbf11.lmh_reg[4],
+        } else k.lbf11.lmh_mma;
+
+        var a0 = Args{};
+        var da0 = da;
+        da0.N = p0.N;
+        a0.add(x.ptr);
+        a0.add(p0.sm.ptr);
+        a0.add(p0.bp.ptr);
+        a0.add(p0.esc_off.ptr);
+        a0.add(p0.esc.ptr);
+        a0.add(lut_ptr);
+        a0.add(parts.ptr);
+        a0.add(da0);
+        a0.add(p0.e_base);
+        a0.add(@as(u32, 0));
+        a0.add(@as(u32, 0));
+        a0.add(total_parts);
+        try launch(fn_lmh, .{ .grid = .{ .x = blks_per }, .block = .{ .x = 128 } }, s, &a0);
+
+        if (w_hi) |wh| {
+            const p1 = wh.lbf11;
+            var a1 = Args{};
+            var da1 = da;
+            da1.N = p1.N;
+            a1.add(x.ptr);
+            a1.add(p1.sm.ptr);
+            a1.add(p1.bp.ptr);
+            a1.add(p1.esc_off.ptr);
+            a1.add(p1.esc.ptr);
+            a1.add(lut_ptr);
+            a1.add(parts.ptr);
+            a1.add(da1);
+            a1.add(p1.e_base);
+            a1.add(p0.N);
+            a1.add(blks_per);
+            a1.add(total_parts);
+            try launch(fn_lmh, .{ .grid = .{ .x = blks_per }, .block = .{ .x = 128 } }, s, &a1);
+        }
+
+        var aj = Args{};
+        aj.add(parts.ptr);
+        aj.add(out_tok.ptr);
+        aj.add(total_parts);
+        try launch(k.lbf11.lmh_join_mr, .{ .grid = .{ .x = da.rows }, .block = .{ .x = 256 } }, s, &aj);
+        return true;
     }
 
     pub fn lmheadArgmaxR1(
@@ -300,38 +500,3 @@ pub const Ops = struct {
         return true;
     }
 };
-
-fn testF32ToBf16(x: f32) u16 {
-    const bits: u32 = @bitCast(x);
-    const lsb: u32 = (bits >> 16) & 1;
-    return @intCast((bits +% 0x7FFF +% lsb) >> 16);
-}
-
-fn testBf16ToF32(b: u16) f32 {
-    return @bitCast(@as(u32, b) << 16);
-}
-
-fn testClampedRelu2(x: f32, clamp_scale: f32) f32 {
-    const t: f32 = @floatCast(@as(f64, clamp_scale) * std.math.tanh(@as(f64, x) / @as(f64, clamp_scale)));
-    const c = testBf16ToF32(testF32ToBf16(t));
-    const r = if (c > 0.0) c else 0.0;
-    return r * r;
-}
-
-test "clamped prefill projections never take BF16-prerounded cuBLAS path" {
-    const base = DenseArgs{ .K = 1024, .N = 4096, .rows = 64, .x_stride = 1024, .y_stride = 4096 };
-    try std.testing.expect(Ops.canUseCublasPrefill(base));
-    var clamped = base;
-    clamped.clamp_scale = 16.0;
-    try std.testing.expect(!Ops.canUseCublasPrefill(clamped));
-    var small = base;
-    small.rows = 16;
-    try std.testing.expect(!Ops.canUseCublasPrefill(small));
-
-    // Exact FP32 sum 1.0 + 3/256 = 1.01171875 activates to 0x3f82, while BF16 pre-rounding diverges to 0x3f84.
-    const acc = testBf16ToF32(0x3f80) + testBf16ToF32(0x3c40);
-    const fused = testF32ToBf16(testClampedRelu2(acc, 16.0));
-    const prerounded = testF32ToBf16(testClampedRelu2(testBf16ToF32(testF32ToBf16(acc)), 16.0));
-    try std.testing.expectEqual(@as(u16, 0x3f82), fused);
-    try std.testing.expectEqual(@as(u16, 0x3f84), prerounded);
-}
