@@ -45,10 +45,15 @@ tf_mg_gqa_decode_gated(const uint16_t* __restrict__ q, const uint16_t* __restric
     const int group = q_heads / kv_heads;
     const int kv_head = q_head / group;
     const int64_t pos = positions[row];
+    const int64_t q_base = (row * static_cast<int64_t>(q_heads) + q_head) * mg_attn::kHeadDim;
+    if (pos < 0 || (ring_window > 0 && kv_slots <= 0)) {
+#pragma unroll
+        for (int j = 0; j < mg_attn::kPerLane; ++j) out[q_base + lane + j * 32] = 0;
+        return;
+    }
     const int64_t start = (ring_window > 0 && pos >= static_cast<int64_t>(ring_window))
                               ? (pos - static_cast<int64_t>(ring_window) + 1)
                               : 0;
-    const int64_t q_base = (row * static_cast<int64_t>(q_heads) + q_head) * mg_attn::kHeadDim;
     float q_reg[mg_attn::kPerLane];
 #pragma unroll
     for (int j = 0; j < mg_attn::kPerLane; ++j) {
@@ -62,7 +67,7 @@ tf_mg_gqa_decode_gated(const uint16_t* __restrict__ q, const uint16_t* __restric
     const int64_t kv_row_stride = static_cast<int64_t>(kv_heads) * mg_attn::kHeadDim;
     const int64_t kv_head_off = static_cast<int64_t>(kv_head) * mg_attn::kHeadDim;
     for (int64_t t = start; t <= pos; ++t) {
-        const int64_t slot = ring_window > 0 ? (t % static_cast<int64_t>(ring_window)) : t;
+        const int64_t slot = ring_window > 0 ? (t % kv_slots) : t;
         if (slot < 0 || slot >= kv_slots) continue;
         const int64_t kv_base = slot * kv_row_stride + kv_head_off;
         float dot = 0.0f;

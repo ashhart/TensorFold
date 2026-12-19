@@ -1,12 +1,45 @@
-//! Muse-Glimmer-1.5-30B CUDA kernel units, family module, and host parity tests (Debug + ReleaseSafe, no GPU).
+//! Muse-Glimmer-1.5-30B CUDA fatbin wiring, native module, and host parity suite (no GPU).
 const std = @import("std");
-const cuda_build = @import("cuda_kernels.zig");
+pub const units = @import("muse_glimmer_units.zig").units;
 
-/// Portable sm_80-sm_121 CUDA kernel units for Muse-Glimmer-1.5-30B (--fmad=false for exact FP32 accumulation).
-pub const units = [_]cuda_build.Kernel{
-    .{ .name = "muse_glimmer_ops", .src = "muse_glimmer/ops", .flags = &.{ "-O3", "--fmad=false" }, .min_sm = 80 },
-    .{ .name = "muse_glimmer_attn", .src = "muse_glimmer/attn", .flags = &.{ "-O3", "--fmad=false" }, .min_sm = 80 },
-};
+var built_images: ?[units.len]?std.Build.LazyPath = null;
+
+/// Build or locate prebuilt Muse-Glimmer fatbins for the current CUDA build graph.
+pub fn configure(
+    b: *std.Build,
+    nvcc: ?[]const u8,
+    version: ?std.Build.LazyPath,
+    prebuilt: ?[]const u8,
+    sms: []const u8,
+    compiler_check: ?*std.Build.Step,
+    fatbin_step: ?*std.Build.Step,
+) void {
+    built_images = null;
+    if (prebuilt == null and nvcc == null) return;
+    var imgs: [units.len]?std.Build.LazyPath = @splat(null);
+    var all_present = true;
+    for (units, &imgs) |u, *slot| {
+        if (prebuilt) |dir| {
+            const file = b.pathJoin(&.{ dir, b.fmt("{s}.fatbin", .{u.name}) });
+            if (std.Io.Dir.cwd().access(b.graph.io, file, .{})) |_| {
+                slot.* = b.graph.cwdRelativePath(file);
+            } else |_| {
+                all_present = false;
+            }
+        } else if (nvcc) |tool| {
+            const ver = version orelse blk: {
+                const run = b.addSystemCommand(&.{ tool, "--version" });
+                run.has_side_effects = true;
+                break :blk run.captureStdOut(.{});
+            };
+            slot.* = @import("cuda_fatbin.zig").fatbinGuarded(b, tool, ver, u, sms, compiler_check);
+        }
+        if (slot.*) |file| if (fatbin_step) |step| {
+            step.dependOn(&b.addInstallFile(file, b.fmt("fatbin/{s}.fatbin", .{u.name})).step);
+        };
+    }
+    if (all_present) built_images = imgs;
+}
 
 pub fn moduleWithImages(
     b: *std.Build,
@@ -14,6 +47,7 @@ pub fn moduleWithImages(
     optimize: std.builtin.OptimizeMode,
     cuda: *std.Build.Module,
     core: *std.Build.Module,
+    lanes: *std.Build.Module,
     images: []const ?std.Build.LazyPath,
 ) *std.Build.Module {
     var with = images.len == units.len;
@@ -28,6 +62,7 @@ pub fn moduleWithImages(
         .imports = &.{
             .{ .name = "cuda", .module = cuda },
             .{ .name = "core", .module = core },
+            .{ .name = "lanes", .module = lanes },
         },
     });
     m.addOptions("mg_kernel_options", opts);
@@ -43,8 +78,22 @@ pub fn module(
     optimize: std.builtin.OptimizeMode,
     cuda: *std.Build.Module,
     core: *std.Build.Module,
+    lanes: *std.Build.Module,
 ) *std.Build.Module {
-    return moduleWithImages(b, target, optimize, cuda, core, &.{});
+    return moduleWithImages(b, target, optimize, cuda, core, lanes, &.{});
+}
+
+/// Family module for `native/cuda.zig`, embedding configured Muse-Glimmer fatbins when present.
+pub fn nativeModule(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    cuda: *std.Build.Module,
+    core: *std.Build.Module,
+    lanes: *std.Build.Module,
+) *std.Build.Module {
+    const imgs: []const ?std.Build.LazyPath = if (built_images) |*arr| arr else &.{};
+    return moduleWithImages(b, target, optimize, cuda, core, lanes, imgs);
 }
 
 pub fn host(
@@ -52,41 +101,43 @@ pub fn host(
     host_target: std.Build.ResolvedTarget,
     cuda: *std.Build.Module,
     core: *std.Build.Module,
+    lanes: *std.Build.Module,
     all: *std.Build.Step,
 ) void {
     if (b.top_level_steps.contains("test-muse-glimmer-cuda-host")) return;
     const step = b.step(
         "test-muse-glimmer-cuda-host",
-        "Muse-Glimmer-1.5-30B CUDA config, manifest, KV/VRAM layout, and BF16/FP16 parity (Debug + ReleaseSafe)",
+        "Muse-Glimmer-1.5-30B CUDA loader, KV, forward engine, and BF16/FP16 parity (Debug + ReleaseSafe)",
     );
     for ([_]std.builtin.OptimizeMode{ .debug, .ReleaseSafe }) |mode| {
-        const run = b.addRunArtifact(b.addTest(.{ .root_module = module(b, host_target, mode, cuda, core) }));
+        const run = b.addRunArtifact(b.addTest(.{ .root_module = module(b, host_target, mode, cuda, core, lanes) }));
         step.dependOn(&run.step);
     }
     const unit_mod = b.createModule(.{
-        .root_source_file = b.path("zig/build/muse_glimmer_cuda.zig"),
+        .root_source_file = b.path("zig/build/muse_glimmer_units.zig"),
         .target = host_target,
         .optimize = .debug,
     });
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = unit_mod })).step);
-    all.dependOn(step);
-}
-
-test "muse_glimmer cuda build units: sm_80-sm_121 portable, --fmad=false, no lineinfo" {
-    const release = "80,86,110,120,121";
-    try std.testing.expectEqual(@as(usize, 2), units.len);
-    for (units) |u| {
-        try std.testing.expectEqual(@as(u32, 80), u.min_sm);
-        try std.testing.expect(!u.arch_specific);
-        var has_no_fmad = false;
-        for (u.flags) |f| {
-            try std.testing.expect(!std.mem.eql(u8, f, "-lineinfo"));
-            try std.testing.expect(!std.mem.eql(u8, f, "--generate-line-info"));
-            if (std.mem.eql(u8, f, "--fmad=false")) has_no_fmad = true;
-        }
-        try std.testing.expect(has_no_fmad);
-        const prof = (try cuda_build.requiredProfiles(std.testing.allocator, u, release)).?;
-        defer std.testing.allocator.free(prof);
-        try std.testing.expectEqualStrings(release, prof);
+    const synth_wf = b.addWriteFiles();
+    var synth: [units.len]?std.Build.LazyPath = undefined;
+    for (units, &synth) |u, *slot| {
+        slot.* = synth_wf.add(b.fmt("synth-{s}.fatbin", .{u.name}), "SYNTHETIC-COMPILE-ONLY");
     }
+    const linux_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu });
+    const l_cuda = @import("cuda_runtime.zig").runtime(b, linux_target, .debug, &.{});
+    const l_tok = b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = linux_target, .optimize = .debug, .link_libc = true });
+    const l_core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = linux_target, .optimize = .debug, .link_libc = true });
+    l_core.addImport("core", l_core);
+    l_core.addImport("gpu_memory", @import("gpu_memory.zig").module(b, linux_target));
+    l_core.addImport("tokenizer", l_tok);
+    const l_lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = linux_target, .optimize = .debug, .link_libc = true });
+    l_core.addImport("lanes", l_lanes);
+    const cross_mod = moduleWithImages(b, linux_target, .debug, l_cuda, l_core, l_lanes, &synth);
+    const cross_obj = b.addObject(.{ .name = "muse-glimmer-cuda-compile", .root_module = cross_mod });
+    _ = cross_obj.getEmittedBin();
+    const compile_step = b.step("compile-muse-glimmer-cuda", "Cross-compile Muse-Glimmer CUDA family with embedded images for Linux");
+    compile_step.dependOn(&cross_obj.step);
+    step.dependOn(compile_step);
+    all.dependOn(step);
 }
