@@ -895,7 +895,7 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
         sisters = bag.items;
         var texts: std.ArrayList([]const u8) = .empty;
         try texts.ensureTotalCapacity(a, sisters.len);
-        for (sisters, 0..) |s, i| texts.appendAssumeCapacity(stripFin(s.content, @intCast(i)));
+        for (sisters, 0..) |s, i| texts.appendAssumeCapacity(stripMarkers(a, stripFin(s.content, @intCast(i))));
         merged = try std.mem.join(a, "\n\n", texts.items);
         if (needsJudge(decision.why)) {
             const jp = try judgePrompt(a, decision.why, live, sisters);
