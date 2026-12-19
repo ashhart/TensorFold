@@ -12,7 +12,7 @@ pub fn steps(b: *std.Build, nvcc_option: ?[]const u8, all: *std.Build.Step) void
     const version_run = b.addSystemCommand(&.{ nvcc, "--version" });
     version_run.has_side_effects = true;
     const version = version_run.captureStdOut(.{});
-    for (catalog.kernels ++ catalog.standalone ++ @import("dsv41_units.zig").units ++ @import("dsv41_units.zig").optional) |kernel| {
+    for (catalog.kernels ++ catalog.standalone ++ @import("dsv41_units.zig").units ++ @import("dsv41_units.zig").optional ++ @import("muse_glimmer_units.zig").units) |kernel| {
         const image = @import("cuda_fatbin.zig").fatbin(b, nvcc, version, kernel, targets.cuda_sms);
         all.dependOn(&b.addInstallFile(image, b.fmt("compile-kernels/{s}.fatbin", .{kernel.name})).step);
     }

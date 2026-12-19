@@ -40,6 +40,7 @@ pub const contracts = [_]KernelSpec{
     .{ .image = "muse_glimmer_ops", .symbol = "tf_mg_attn_gate_sigmoid", .threads = ops_threads },
     .{ .image = "muse_glimmer_ops", .symbol = "tf_mg_swiglu", .threads = ops_threads },
     .{ .image = "muse_glimmer_ops", .symbol = "tf_mg_logit_softcap", .threads = ops_threads },
+    .{ .image = "muse_glimmer_ops", .symbol = "tf_mg_argmax_f32", .threads = ops_threads },
     .{ .image = "muse_glimmer_attn", .symbol = "tf_mg_gqa_decode_gated", .threads = attn_threads },
 };
 
@@ -53,6 +54,7 @@ pub const Ops = struct {
     attn_gate_sigmoid: cuda.Function,
     swiglu: cuda.Function,
     logit_softcap: cuda.Function,
+    argmax_f32: cuda.Function,
     gqa_decode_gated: cuda.Function,
 
     pub fn load(d: *const cuda.Driver) !Ops {
@@ -76,6 +78,7 @@ pub const Ops = struct {
             .attn_gate_sigmoid = try ops_mod.function("tf_mg_attn_gate_sigmoid"),
             .swiglu = try ops_mod.function("tf_mg_swiglu"),
             .logit_softcap = try ops_mod.function("tf_mg_logit_softcap"),
+            .argmax_f32 = try ops_mod.function("tf_mg_argmax_f32"),
             .gqa_decode_gated = try attn_mod.function("tf_mg_gqa_decode_gated"),
         };
     }
@@ -246,6 +249,24 @@ pub const Ops = struct {
         a.add(softcap);
         const blocks: u32 = @intCast((count + ops_threads - 1) / ops_threads);
         try cuda.launch.launch(o.logit_softcap, .{ .grid = .{ .x = blocks }, .block = .{ .x = ops_threads } }, s, &a);
+    }
+
+    pub fn launchArgmaxF32(
+        o: *const Ops,
+        s: cuda.Stream,
+        rows: u32,
+        logits: u64,
+        out_tokens: u64,
+        out_nonfinite: u64,
+        vocab: u32,
+    ) !void {
+        if (rows == 0) return;
+        var a: cuda.Args = .{};
+        a.add(logits);
+        a.add(out_tokens);
+        a.add(out_nonfinite);
+        a.add(@as(i32, @intCast(vocab)));
+        try cuda.launch.launch(o.argmax_f32, .{ .grid = .{ .x = rows }, .block = .{ .x = ops_threads } }, s, &a);
     }
 
     pub fn launchGqaDecodeGated(

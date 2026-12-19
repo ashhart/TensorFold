@@ -208,8 +208,34 @@ pub fn ropeNeoxKvWrite(
     eps: f32,
     dtype: Dtype,
 ) void {
+    const kv_slots: u64 = @intCast(k_cache.len / (kv_heads * head_dim));
+    ropeNeoxKvWriteRing(q_io, k_in, v_in, k_cache, v_cache, @intCast(pos), q_heads, kv_heads, head_dim, kv_slots, ring_window, rope_theta, qk_scale, eps, dtype);
+}
+
+/// Ring-safe variant of `ropeNeoxKvWrite` matching `tf_mg_rope_neox_kv_write` (signed `pos`, explicit `kv_slots`).
+pub fn ropeNeoxKvWriteRing(
+    q_io: []u16,
+    k_in: []const u16,
+    v_in: []const u16,
+    k_cache: []u16,
+    v_cache: []u16,
+    pos: i64,
+    q_heads: usize,
+    kv_heads: usize,
+    head_dim: usize,
+    kv_slots: u64,
+    ring_window: usize,
+    rope_theta: f64,
+    qk_scale: f32,
+    eps: f32,
+    dtype: Dtype,
+) void {
+    if (pos < 0 or kv_slots == 0) return;
+    const upos: u64 = @intCast(pos);
+    const slot_u64: u64 = if (ring_window > 0) upos % kv_slots else upos;
+    if (slot_u64 >= kv_slots) return;
     const half = head_dim / 2;
-    const slot: usize = @intCast(if (ring_window > 0) pos % @as(u64, ring_window) else pos);
+    const slot: usize = @intCast(slot_u64);
     const use_rope = rope_theta > 0.0;
     for (0..q_heads) |h| {
         const off = h * head_dim;
@@ -220,7 +246,7 @@ pub fn ropeNeoxKvWrite(
             const x1 = round16(load16(q_io[off + p + half], dtype) * q_mult, dtype);
             if (use_rope) {
                 const inv = std.math.pow(f64, rope_theta, -2.0 * @as(f64, @floatFromInt(p)) / @as(f64, @floatFromInt(head_dim)));
-                const ang = @as(f64, @floatFromInt(pos)) * inv;
+                const ang = @as(f64, @floatFromInt(upos)) * inv;
                 const c: f32 = @floatCast(@cos(ang));
                 const s: f32 = @floatCast(@sin(ang));
                 q_io[off + p] = store16(x0 * c - x1 * s, dtype);
@@ -242,7 +268,7 @@ pub fn ropeNeoxKvWrite(
             const k1 = round16(load16(k_in[src + p + half], dtype) * k_mult, dtype);
             if (use_rope) {
                 const inv = std.math.pow(f64, rope_theta, -2.0 * @as(f64, @floatFromInt(p)) / @as(f64, @floatFromInt(head_dim)));
-                const ang = @as(f64, @floatFromInt(pos)) * inv;
+                const ang = @as(f64, @floatFromInt(upos)) * inv;
                 const c: f32 = @floatCast(@cos(ang));
                 const s: f32 = @floatCast(@sin(ang));
                 k_cache[dst + p] = store16(k0 * c - k1 * s, dtype);
@@ -271,8 +297,33 @@ pub fn gqaDecodeGated(
     sm_scale: f32,
     dtype: Dtype,
 ) void {
+    const kv_slots: u64 = @intCast(k_cache.len / (kv_heads * head_dim));
+    gqaDecodeGatedRing(q, k_cache, v_cache, gate, out, @intCast(pos), q_heads, kv_heads, head_dim, kv_slots, ring_window, sm_scale, dtype);
+}
+
+/// Ring-safe variant of `gqaDecodeGated` matching `tf_mg_gqa_decode_gated` (signed `pos`, explicit `kv_slots`).
+pub fn gqaDecodeGatedRing(
+    q: []const u16,
+    k_cache: []const u16,
+    v_cache: []const u16,
+    gate: ?[]const u16,
+    out: []u16,
+    pos: i64,
+    q_heads: usize,
+    kv_heads: usize,
+    head_dim: usize,
+    kv_slots: u64,
+    ring_window: usize,
+    sm_scale: f32,
+    dtype: Dtype,
+) void {
+    if (pos < 0 or (ring_window > 0 and kv_slots == 0)) {
+        @memset(out[0 .. q_heads * head_dim], 0);
+        return;
+    }
+    const upos: u64 = @intCast(pos);
     const group = q_heads / kv_heads;
-    const start: u64 = if (ring_window > 0 and pos >= @as(u64, ring_window)) pos - @as(u64, ring_window) + 1 else 0;
+    const start: u64 = if (ring_window > 0 and upos >= @as(u64, ring_window)) upos - @as(u64, ring_window) + 1 else 0;
     const kv_stride = kv_heads * head_dim;
     var acc: [128]f32 = @splat(0.0);
     for (0..q_heads) |qh| {
@@ -282,8 +333,10 @@ pub fn gqaDecodeGated(
         var run_max: f32 = -std.math.inf(f32);
         var run_sum: f32 = 0.0;
         var t: u64 = start;
-        while (t <= pos) : (t += 1) {
-            const slot: usize = @intCast(if (ring_window > 0) t % @as(u64, ring_window) else t);
+        while (t <= upos) : (t += 1) {
+            const slot_u64: u64 = if (ring_window > 0) t % kv_slots else t;
+            if (slot_u64 >= kv_slots) continue;
+            const slot: usize = @intCast(slot_u64);
             const kv_base = slot * kv_stride + kvh * head_dim;
             var lane_dots: [32]f32 = @splat(0.0);
             for (0..head_dim) |d| {
@@ -332,6 +385,25 @@ pub fn logitSoftcap(logits: []f32, output_multiplier: f32, softcap: f32) void {
         if (u < -cfg_mod.default_softcap_clamp) u = -cfg_mod.default_softcap_clamp;
         slot.* = softcap * std.math.tanh(u);
     }
+}
+
+pub const ArgmaxPick = struct { token: u32, nonfinite: u32 };
+
+/// Exact FP32 greedy argmax matching tf_mg_argmax_f32 (first-max tie-break + NaN/Inf detection).
+pub fn argmaxF32(logits: []const f32) ArgmaxPick {
+    if (logits.len == 0) return .{ .token = 0, .nonfinite = 1 };
+    var best_val: f32 = -std.math.inf(f32);
+    var best_idx: u32 = 0;
+    var nf: u32 = 0;
+    for (logits, 0..) |v, i| {
+        if (!std.math.isFinite(v)) {
+            nf = 1;
+        } else if (v > best_val or (v == best_val and @as(u32, @intCast(i)) < best_idx)) {
+            best_val = v;
+            best_idx = @intCast(i);
+        }
+    }
+    return .{ .token = if (nf != 0) 0 else best_idx, .nonfinite = nf };
 }
 
 pub fn linear16(x: []const u16, w: []const u16, out: []u16, out_dim: usize, in_dim: usize, dtype: Dtype) void {
