@@ -22,6 +22,9 @@ pub const Completion = enum { ready, retry, discarded, stale };
 const State = enum { queued, inflight, ready };
 const Row = struct { round_gen_id: u64, key: Key, state: State = .queued, request_id: u64 = 0 };
 
+const RowKey = struct { round_gen_id: u64, key: Key };
+const RefKey = struct { branch_id: u64, key: Key };
+
 // One owner drives this planner; tickets own no buffers and terminal I/O completion must return each ticket.
 pub const Scheduler = struct {
     allocator: std.mem.Allocator,
@@ -31,15 +34,18 @@ pub const Scheduler = struct {
     sealed: bool = false,
     rows: std.ArrayList(Row) = .empty,
     refs: std.ArrayList(Candidate) = .empty,
+    // Live count of refs holding each key, so membership checks are O(1) instead of rescanning refs.
+    ref_keys: std.AutoHashMap(Key, u32),
 
     pub fn init(allocator: std.mem.Allocator, config: Config) !Scheduler {
         if (config.max_inflight == 0) return error.InvalidQueueDepth;
-        return .{ .allocator = allocator, .config = config };
+        return .{ .allocator = allocator, .config = config, .ref_keys = std.AutoHashMap(Key, u32).init(allocator) };
     }
 
     pub fn deinit(self: *Scheduler) void {
         self.rows.deinit(self.allocator);
         self.refs.deinit(self.allocator);
+        self.ref_keys.deinit();
         self.* = undefined;
     }
 
@@ -50,6 +56,7 @@ pub const Scheduler = struct {
         self.round_gen_id += 1;
         self.sealed = false;
         self.refs.clearRetainingCapacity();
+        self.ref_keys.clearRetainingCapacity();
         self.prune();
         return self.round_gen_id;
     }
@@ -65,14 +72,37 @@ pub const Scheduler = struct {
         for (candidates) |candidate| {
             if (candidate.key.table_layer < 1 or candidate.key.table_layer > 14) return error.InvalidLayer;
         }
+        // The batch's dedup lookups index rows and refs once instead of scanning each per candidate.
+        var row_index = std.AutoHashMap(RowKey, usize).init(self.allocator);
+        defer row_index.deinit();
+        try row_index.ensureTotalCapacity(@intCast(self.rows.items.len + candidates.len));
+        var ref_index = std.AutoHashMap(RefKey, usize).init(self.allocator);
+        defer ref_index.deinit();
+        try ref_index.ensureTotalCapacity(@intCast(self.refs.items.len + candidates.len));
         try self.rows.ensureUnusedCapacity(self.allocator, candidates.len);
         try self.refs.ensureUnusedCapacity(self.allocator, candidates.len);
+        try self.ref_keys.ensureUnusedCapacity(@intCast(candidates.len));
+        for (self.rows.items, 0..) |row, index| {
+            row_index.putAssumeCapacity(.{ .round_gen_id = row.round_gen_id, .key = row.key }, index);
+        }
+        for (self.refs.items, 0..) |ref, index| {
+            ref_index.putAssumeCapacity(.{ .branch_id = ref.branch_id, .key = ref.key }, index);
+        }
         for (candidates) |candidate| {
-            if (self.findRow(generation, candidate.key) == null)
+            const row_key: RowKey = .{ .round_gen_id = generation, .key = candidate.key };
+            if (!row_index.contains(row_key)) {
                 self.rows.appendAssumeCapacity(.{ .round_gen_id = generation, .key = candidate.key });
-            if (self.findRef(candidate.branch_id, candidate.key)) |index| {
+                row_index.putAssumeCapacity(row_key, self.rows.items.len - 1);
+            }
+            const ref_key: RefKey = .{ .branch_id = candidate.branch_id, .key = candidate.key };
+            if (ref_index.get(ref_key)) |index| {
                 self.refs.items[index].committed = self.refs.items[index].committed or candidate.committed;
-            } else self.refs.appendAssumeCapacity(candidate);
+            } else {
+                self.refs.appendAssumeCapacity(candidate);
+                ref_index.putAssumeCapacity(ref_key, self.refs.items.len - 1);
+                const gop = self.ref_keys.getOrPutAssumeCapacity(candidate.key);
+                gop.value_ptr.* = if (gop.found_existing) gop.value_ptr.* + 1 else 1;
+            }
         }
     }
 
@@ -90,6 +120,7 @@ pub const Scheduler = struct {
         var index: usize = 0;
         while (index < self.refs.items.len) {
             if (self.refs.items[index].branch_id == branch) {
+                self.dropRef(self.refs.items[index].key);
                 _ = self.refs.swapRemove(index);
             } else index += 1;
         }
@@ -110,7 +141,10 @@ pub const Scheduler = struct {
             if (ref.branch_id == branch) ref.committed = true;
             if (ref.committed) {
                 index += 1;
-            } else _ = self.refs.swapRemove(index);
+            } else {
+                self.dropRef(ref.key);
+                _ = self.refs.swapRemove(index);
+            }
         }
         self.prune();
     }
@@ -131,7 +165,7 @@ pub const Scheduler = struct {
         var selected: ?usize = null;
         var first_layer: u8 = 15;
         for (self.rows.items, 0..) |row, index| {
-            if (row.round_gen_id != generation or !self.referenced(row.key)) continue;
+            if (row.round_gen_id != generation or !self.ref_keys.contains(row.key)) continue;
             if (row.state != .ready) first_layer = @min(first_layer, row.key.table_layer);
             if (row.state != .queued) continue;
             if (selected == null or row.key.before(self.rows.items[selected.?].key)) selected = index;
@@ -155,7 +189,7 @@ pub const Scheduler = struct {
         const index = self.findRow(ticket.round_gen_id, ticket.key) orelse return .stale;
         const row = &self.rows.items[index];
         if (row.state != .inflight or row.request_id != ticket.request_id) return .stale;
-        if (ticket.round_gen_id != self.round_gen_id or !self.referenced(ticket.key)) {
+        if (ticket.round_gen_id != self.round_gen_id or !self.ref_keys.contains(ticket.key)) {
             _ = self.rows.swapRemove(index);
             return .discarded;
         }
@@ -174,6 +208,7 @@ pub const Scheduler = struct {
         try self.checkRound(generation);
         if (!self.ready(generation, branch, key)) return error.RowNotReady;
         _ = self.refs.swapRemove(self.findRef(branch, key).?);
+        self.dropRef(key);
         self.prune();
     }
 
@@ -191,16 +226,17 @@ pub const Scheduler = struct {
         return null;
     }
 
-    fn referenced(self: *const Scheduler, key: Key) bool {
-        for (self.refs.items) |ref| if (ref.key.eql(key)) return true;
-        return false;
+    fn dropRef(self: *Scheduler, key: Key) void {
+        const count = self.ref_keys.getPtr(key) orelse return;
+        count.* -= 1;
+        if (count.* == 0) _ = self.ref_keys.remove(key);
     }
 
     fn prune(self: *Scheduler) void {
         var index: usize = 0;
         while (index < self.rows.items.len) {
             const row = self.rows.items[index];
-            if (row.state != .inflight and (row.round_gen_id != self.round_gen_id or !self.referenced(row.key))) {
+            if (row.state != .inflight and (row.round_gen_id != self.round_gen_id or !self.ref_keys.contains(row.key))) {
                 _ = self.rows.swapRemove(index);
             } else index += 1;
         }
