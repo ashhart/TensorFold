@@ -1,4 +1,4 @@
-//! Ling's MLA mixer on CUDA, absorbed: projections in their loaded formats, roped latent cache, head gate, `dense`.
+//! Ling MLA mixer on CUDA (absorbed): projections in loaded formats, roped latent cache, head gate, `dense`.
 const std = @import("std");
 const graph = @import("graph.zig");
 const weights = @import("weights.zig");

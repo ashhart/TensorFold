@@ -1,4 +1,4 @@
-//! Ling's kept prompt states: a copy of the sequence's state (KDA part, then each MLA layer's rows below its position).
+//! Ling kept prompt states: copy of sequence state (KDA part, then each MLA layer's rows below position).
 const std = @import("std");
 const cuda = @import("cuda");
 const engine = @import("engine.zig");

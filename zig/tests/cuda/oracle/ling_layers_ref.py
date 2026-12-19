@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Ling-3.1-flash EXL3 layer parity: exllamav3's blocks on a real text against TensorFold's ling-exl3-layers."""
 
-# ref PACK REF.bin LAYERS [T]: exllamav3's blocks 0..max(LAYERS) on T tokens, no cache; listed blocks' rows (TFLX3L01).
+# ref PACK REF.bin LAYERS [T]: reference blocks 0..max(LAYERS) on T tokens, no cache (TFLX3L01).
 
-# REF.bin.floor.pt holds the reference's own noise: each block re-run on a prefix of its rows, router margins in fp32.
+# REF.bin.floor.pt holds reference noise: each block re-run on a prefix of rows, router margins in fp32.
 
 # compare PACK REF.bin OUT.bin: TensorFold's outputs (ling-exl3-layers) against the reference, beside that floor.
 

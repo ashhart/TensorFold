@@ -5,9 +5,9 @@
 
 # Each module (embedding, 72 blocks, final norm, head; no MTP) loads once, runs every sequence, then unloads.
 
-# Calls as ling_layers_ref.py makes them ({"attn_mode": "flash_attn_nc"}, no cache); pack tokenizer, no BOS or template.
+# Calls match ling_layers_ref.py ({"attn_mode": "flash_attn_nc"}, no cache); pack tokenizer, no BOS.
 
-# Writes <name>.ids (int32), <name>.ref_logits.f32 [T, vocab] and the floor's prefix runs <name>@<k> (k = T//2, T-17).
+# Writes <name>.ids (i32), <name>.ref_logits.f32 [T, vocab], and prefix runs <name>@<k> (k=T//2, T-17).
 
 # Also names.txt and meta.json (floor KL and top-1, true-token NLL, versions); exllamav3 v1.6.6, TF32 override off.
 

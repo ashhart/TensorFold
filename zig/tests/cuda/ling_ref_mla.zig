@@ -1,4 +1,4 @@
-//! Ling's MLA on the shared mla kernels vs float64: 128-wide absorb/expand, rope, head gate, 576-wide roped attention.
+//! Ling MLA on shared mla kernels vs f64: 128-wide absorb/expand, rope, head gate, 576-wide attention.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");
@@ -155,7 +155,7 @@ fn ropeGate(r: *Rig) !void {
     check.pass("rope: within float64 tolerance, a row alone and a cache row in place equal", .{});
 }
 
-/// float64 attention over 576-wide rows (scores) and their first 512 (values); bound as glm_ref_attn's, 576 + 8 terms.
+/// f64 attention over 576-wide scores and first 512 values; bound matches glm_ref_attn (576 + 8 terms).
 fn reference(r: *Rig, q: []const f64, cd: []const f64, pos: usize, rows: usize, scale: f64) !struct { want: []f64, tol: []f64 } {
     const want = try r.a.alloc(f64, rows * heads * lw);
     const tol = try r.a.alloc(f64, rows * heads * lw);
@@ -208,7 +208,7 @@ fn attend(r: *Rig, set: glm.glue.Set, qa: u64, cache: u64, pos: usize, first: us
     return r.back(out, rows * heads * lw * 2);
 }
 
-/// Roped attention: 60 rows at 1,500 (keys cross 1,536) vs float64; one-row decode, a verify window and a cut prompt.
+/// Roped attention: 60 rows at 1,500 (keys cross 1,536) vs f64; 1-row decode, verify window, cut prompt.
 fn attention(r: *Rig, set: glm.glue.Set) !void {
     const pos = 1500;
     const rows = 60;

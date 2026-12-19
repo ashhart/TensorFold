@@ -51,7 +51,7 @@ pub const Lanes = struct {
         break :vt v;
     };
 
-    /// Round loop facts: exact windows of max_rows (copies), several streams' windows in one forward; no draft head.
+    /// Round loop: exact windows of max_rows (copies), multi-stream windows in one forward; no draft head.
     pub fn facts(self: *const Lanes) lanes.Model {
         _ = self;
         return .{
@@ -129,7 +129,7 @@ pub const Lanes = struct {
         _ = self.take(try self.e.prefill(s.prompt(), from, cancelOf(s), marksOf(s)));
     }
 
-    /// One chunk of the stream's prompt pass (fillOne runs other rounds between); true once the first token is drawn.
+    /// One prompt chunk (fillOne runs other rounds between); returns true once the first token is drawn.
     fn prefillStepFn(ptr: *anyopaque, s: *lanes.Stream, cap: u32) anyerror!bool {
         _ = cap; // chunks follow the engine's own prompt plan (chunk_invariant stays false)
         const self = of(ptr);
@@ -148,7 +148,7 @@ pub const Lanes = struct {
         return false;
     }
 
-    /// A prompt pass begins: the stream's slot bound and its sequence fresh; where the pass resumes (a kept state).
+    /// Start prompt pass: bind slot with fresh sequence and optional kept-state resume point.
     fn opening(self: *Lanes, s: *lanes.Stream) !?engine.Resume {
         const ids = s.prompt();
         if (ids.len + s.max_new + max_rows >= self.e.capacity) return error.PromptTooLong;
@@ -279,7 +279,7 @@ fn key(i: usize) *const lanes.Stream {
     return @ptrFromInt(i * 4096);
 }
 
-/// Slots claimed over map buckets still holding slot 0 from cleared entries (a release build leaves a new value as is).
+/// Claim slots over cleared buckets holding slot 0 (release builds leave newly inserted values intact).
 pub fn slotCheck(gpa: std.mem.Allocator) !void {
     var ll: Lanes = .{ .e = undefined };
     defer ll.lanes.deinit(gpa);

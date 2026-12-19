@@ -16,7 +16,7 @@ pub const Limits = struct { routed: f32, shared: f32, dense: f32 };
 /// MLA's rope pairs: rope_interleave true is exllamav3's RopeStyle.GPTJ (adjacent pairs), false NeoX (halves).
 pub const RopeStyle = enum { gptj, neox };
 
-/// A linear's format: bf16, FP8 128x128 blocks, ModelOpt NVFP4, or EXL3 (exllamav3's trellis, main's shared kernels).
+/// Linear format: bf16, FP8 128x128 blocks, ModelOpt NVFP4, or EXL3 (trellis on main's shared kernels).
 pub const Quant = enum { bf16, fp8_block128, nvfp4, exl3 };
 /// An EXL3 pack's codebook, as its quantization_config names it (cuda.exl3.Codebook's tags).
 pub const Codebook = enum { mul1, mcg, inst3 };
@@ -323,7 +323,7 @@ fn quantization(o: std.json.ObjectMap, c: *Config, why: *Why) !void {
     return error.Quant;
 }
 
-/// exllamav3's packs: a quantized linear holds `.trellis` (bits in its shape); the loader tells which by the tensors.
+/// EXL3 packs: a quantized linear holds `.trellis` (bits in its shape); loader distinguishes by tensors.
 fn exl3(q: std.json.ObjectMap, c: *Config, why: *Why) !void {
     if (text(q, "codebook")) |book| {
         const books = [_]struct { []const u8, Codebook }{ .{ "mul1", .mul1 }, .{ "mcg", .mcg }, .{ "3inst", .inst3 } };

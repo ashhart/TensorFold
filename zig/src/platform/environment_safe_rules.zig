@@ -155,6 +155,8 @@ pub const rules = [_]Rule{
     .{ .name = "TF_LOOP_GUARD_STRICT", .scope = .common, .kind = .toggle, .forms = "0, 1, true, false, on or off (any case; default 0 enables standard loop-guard thresholds)" },
     .{ .name = "TF_LBF11", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables 100% lossless LBF11 BF16 weight packing on Metal 4; default 1 on tensor-unit GPUs)" },
     .{ .name = "TF_LING_SME2", .scope = .cpu, .kind = .flag, .forms = "0 or 1 (1: Ling CPU dense-row dots use four-way accumulators on aarch64 SME2 hosts; reduction order differs; needs FEAT_SME2)" },
+    .{ .name = "TF_LING_RANK", .scope = .cuda, .kind = .u32, .max = 1, .forms = "0 or 1 (this rank of TF_LING_WORLD)" },
+    .{ .name = "TF_LING_WORLD", .scope = .cuda, .kind = .u32, .min = 1, .max = 2, .forms = "1 or 2 (Ling's ranks)" },
 } ++ @import("environment_metal_idle_hold_rules.zig").rules;
 
 pub fn cases(comptime Case: type) @TypeOf(Cases(Case).all) {
@@ -176,6 +178,12 @@ fn Cases(comptime Case: type) type {
             .{ .name = "TF_LBF11", .raw = "1", .n = 1 },
         };
     };
+}
+
+test "environment: Ling rank and world reject out-of-range values" {
+    const e = @import("environment.zig");
+    try @import("std").testing.expectError(error.InvalidEnvironment, e.parse("TF_LING_RANK", "2"));
+    try @import("std").testing.expectError(error.InvalidEnvironment, e.parse("TF_LING_WORLD", "3"));
 }
 
 test {

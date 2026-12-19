@@ -19,7 +19,7 @@ pub const Span = struct {
     }
 };
 
-/// A linear [n, k]'s part: output rows in the `out` spans, in order (none: every row), input columns `in` (null: all).
+/// Linear [n, k] slice: output rows in `out` spans (empty: all rows) and input cols `in` (null: all).
 pub const Cut = struct { out: []const Span = &.{}, in: ?Span = null };
 
 /// Rank `rank`'s even share of `total`.

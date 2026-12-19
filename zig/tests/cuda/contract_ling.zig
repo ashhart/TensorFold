@@ -219,7 +219,7 @@ pub const Glue = struct {
         return true;
     }
 
-    /// Random slots; stress: integer weights near 2^19 and +-1, 2 or 4 per column, every partial sum an integer < 2^24.
+    /// Random slots; stress: integer weights near 2^19 and +-1 (2 or 4/col), all partial sums < 2^24.
     fn prepareCombine(self: *Glue, rng: std.Random, fill: g.Fill) !void {
         const a = self.rig.gpu.gpa;
         const rows = self.shape.rows;
@@ -244,7 +244,7 @@ pub const Glue = struct {
             }
         }
         if (fill == .stress) {
-            // slot j + 4 weighs 1-3 more than slot j and takes -y: each output is a small integer, every partial < 2^24
+            // slot j+4 weighs 1-3 more than slot j with -y: small integer outputs, all partials < 2^24
             if (k != 8) return error.StressNeedsEightSlots;
             const pw = [_]f32{ 1, 2, 4, -1, -2, -4 };
             for (0..rows) |r| {
@@ -315,7 +315,7 @@ pub const Glue = struct {
         try st.synchronize();
     }
 
-    /// One SwiGLU value in float64, torch's order: min(silu(g), L) * clamp(u, -L, L); its mid rounding is bf16(silu).
+    /// One SwiGLU value in f64: min(silu(g), L) * clamp(u, -L, L) with mid rounding bf16(silu).
     fn swiglu1(self: *const Glue, gv: f64, uv: f64) f64 {
         const lim: f64 = self.entry.limit;
         const u = if (uv > lim) lim else if (uv < -lim) -lim else uv;
@@ -449,9 +449,9 @@ pub const Set = struct {
     pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
         const set = try gpu.gpa.create(Set);
         errdefer gpu.gpa.destroy(set);
-        var lg = try cuda.Module.load(gpu.d, cuda.kernels.ling_glue);
+        var lg = try cuda.Module.load(gpu.d, try @import("contract_limits.zig").image("ling_glue"));
         errdefer lg.unload();
-        var am = try cuda.Module.load(gpu.d, cuda.kernels.ling_act);
+        var am = try cuda.Module.load(gpu.d, try @import("contract_limits.zig").image("ling_act"));
         errdefer am.unload();
         set.* = .{ .gpa = gpu.gpa, .mods = .{ lg, am } };
         set.fns = .{

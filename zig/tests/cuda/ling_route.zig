@@ -1,4 +1,4 @@
-//! Ling's group-limited select (512 experts / 8 groups / keep 4 / top 8, and odd shapes) and SwiGLU limit vs float64.
+//! Ling group-limited select (512 experts/8 groups/keep 4/top 8 + odd shapes) and SwiGLU limit vs f64.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");
@@ -32,7 +32,7 @@ pub fn run(gpu: Gpu) !void {
 /// One routing problem: fp32 logits [rows][ne], fp32 bias, top_k of the `keep` best of `ng` groups, times `scale`.
 const Route = struct { rows: usize, ne: usize, top_k: usize, ng: usize, keep: usize, scale: f32 };
 
-/// The kernels' near ties: two choices (or group sums) this close in float64 may rank either way after fp32 rounding.
+/// Kernel near ties: choices or group sums this close in f64 may rank either way after fp32 rounding.
 const tie_expert = std.math.pow(f64, 2, -20);
 const tie_group = std.math.pow(f64, 2, -19);
 
@@ -40,7 +40,7 @@ fn sigmoid(x: f32) f64 {
     return 1 / (1 + @exp(-@as(f64, x)));
 }
 
-/// float64 rule: `keep` best top-2 group sums (or `forced`), then top_k in them, lower ids on ties; returns kept bits.
+/// f64 rule: `keep` best top-2 group sums (or `forced`), then top_k, lower ids on ties; returns mask.
 fn refPick(choice: []const f64, q: Route, forced: ?u32, order: []usize, gs_out: []f64) u32 {
     const gs = q.ne / q.ng;
     var kept: u32 = if (q.ng == 1) 1 else 0;
@@ -154,7 +154,7 @@ fn runSelect(r: *Rig, lk: *const ops.Kernels, q: Route, logits: []const f32, bia
     return .{ .pick = std.mem.bytesAsSlice(i32, @as([]align(4) u8, @alignCast(try r.back(pick, n * 4)))), .wts = std.mem.bytesAsSlice(f32, @as([]align(4) u8, @alignCast(try r.back(wts, n * 4)))) };
 }
 
-/// Rows built for exact ties: every group a copy of group 0 (all group sums tie), and a group whose top two are equal.
+/// Exact-tie rows: every group copies group 0 (all group sums tie) and one group has equal top-two.
 fn tieRows(r: *Rig, q: Route, logits: []f32, bias: []f32) void {
     const gs = q.ne / q.ng;
     @memset(bias, 0);
@@ -179,7 +179,7 @@ fn tieRows(r: *Rig, q: Route, logits: []f32, bias: []f32) void {
     }
 }
 
-/// Synthetic Ling-shaped routing (and a few odd shapes) against float64, plus exact-tie rows that must match exactly.
+/// Synthetic Ling routing (plus odd shapes) vs f64, plus exact-tie rows that must match bit-for-bit.
 pub fn groups(r: *Rig, set: *const ops.Kernels) !void {
     const shapes = [_]Route{
         .{ .rows = 300, .ne = 512, .top_k = 8, .ng = 8, .keep = 4, .scale = 2.5 },
@@ -212,7 +212,7 @@ pub fn groups(r: *Rig, set: *const ops.Kernels) !void {
     check.pass("group select: picks follow the float64 rule (exact ties to the lower id, near ties counted), weights within 2^-16", .{});
 }
 
-/// Ling's swiglu at limit 0 (its unclamped layers) against float64 unclamped, and limit 10 differing where it clamps.
+/// Ling SwiGLU at limit 0 (unclamped layers) vs f64 unclamped, and limit 10 differing where clamped.
 pub fn swigluLimit(r: *Rig, lk: *const ops.Kernels) !void {
     for ([_]usize{ 1024, 704 }) |w| {
         const rows = 40;

@@ -1,4 +1,4 @@
-//! `ling-synth DIR [--format bf16|fp8|nvfp4] [--layers N]`: a tiny Ling-3.1 checkpoint, every name from the weight map.
+//! `ling-synth DIR [--format bf16|fp8|nvfp4] [--layers N]`: tiny Ling-3.1 checkpoint matching weight map.
 const std = @import("std");
 const core = @import("core");
 const ling = @import("ling_cuda");
@@ -63,7 +63,7 @@ const Out = struct {
         return std.mem.sliceAsBytes(v);
     }
 
-    /// One name the map emits: a weight in its module's format, a side tensor by its suffix, or a small tensor by role.
+    /// Emit one weight-map tensor: module-format weight, suffix side tensor, or role small tensor.
     pub fn put(o: *Out, name: []const u8, t: ling.names.Tensor) !void {
         const c = o.c;
         if (linear(c, t.role)) |nk| {
@@ -99,7 +99,7 @@ const Out = struct {
         };
     }
 
-    /// Random bytes: any; e4m3 codes of magnitude 2^-3 to 3.75 (a forward stays in range); e4m3 scales 2^-3 to 2^1.
+    /// Random bytes; e4m3 codes in [2^-3, 3.75] (keeps forward in range); e4m3 scales in [2^-3, 2^1].
     fn codes(o: *Out, count: usize, what: enum { any, e4m3, scale }) ![]u8 {
         const v = try o.a.alloc(u8, count);
         for (v) |*b| b.* = switch (what) {
