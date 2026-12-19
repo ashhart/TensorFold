@@ -1,11 +1,15 @@
 """Multi-turn image chats against a running native server: TTFT, cached and computed prompt tokens, replies vs fresh.
 
-Each scenario is one conversation whose client resends the whole history every turn, as chat clients do:
+The client resends the whole history every turn, as chat clients do:
 
   text     the same questions with no image (the control)
   image    image A in turn 1, then text-only turns
   repeat   the image chat, then a turn that sends image A again
-  changed  the image chat's history with image B in A's place (an edit): must not resume past the image
+  changed  text opener, A opener, full A history, then the same history with B in A's place
+
+Use different pictures of the same dimensions for changed, on a server that has not seen B. The full prompts must
+have equal token counts. The text opener's length allows for template reuse without assuming an exact image boundary.
+A must add and then reuse more tokens than that allowance; B must not reuse that much, even for identical replies.
 
 Per request: prompt and cached tokens (computed = prompt - cached), time to first streamed piece, total time, the
 server's prefill seconds and token hash. With --fresh-url (the same model served with --prompt-cache-gib 0), every
@@ -136,8 +140,28 @@ def scenarios(a: str, b: str | None, turns: int) -> dict:
     out = {"text": chat(None), "image": image,
            "repeat": [image[-1] + [{"role": "assistant", "content": REPLY}, user("Here it is again: is it the same?", a)]]}
     if b:
-        out["changed"] = [[user(QUESTIONS[0], b) if i == 0 else m for i, m in enumerate(image[-1])]]
+        edited = [user(QUESTIONS[0], b), *image[-1][1:]]
+        out["changed"] = [out["text"][0], image[0], image[-1], edited]
     return out
+
+
+def changed_problem(rows: list[dict]) -> str | None:
+    """Require observable same-image reuse and reject comparable reuse after the edit."""
+    for row in rows:
+        prompt, cached = row.get("prompt_tokens"), row.get("cached_tokens")
+        if not (_nonneg_int(prompt) and prompt and _nonneg_int(cached) and cached <= prompt):
+            return "missing or invalid prompt or cached token counts"
+    text, prime, warm, edit = rows
+    allowance = text["prompt_tokens"]
+    if prime["prompt_tokens"] - allowance <= allowance:
+        return "image A adds too few tokens to distinguish full image reuse from the text opener"
+    if warm["prompt_tokens"] != edit["prompt_tokens"]:
+        return "A and B have different prompt lengths; use pictures of the same dimensions"
+    if warm["cached_tokens"] <= allowance:
+        return f"image A did not resume beyond the text opener's {allowance} tokens"
+    if edit["cached_tokens"] > allowance:
+        return f"image B resumed {edit['cached_tokens']} tokens, beyond the text opener's {allowance}"
+    return None
 
 
 def unexercised(name: str, rows: list[dict], first: int) -> str | None:
@@ -162,7 +186,7 @@ def main() -> int:
     ap.add_argument("--url", default="http://127.0.0.1:8080")
     ap.add_argument("--fresh-url", help="the same model and flags with --prompt-cache-gib 0: the replies' reference")
     ap.add_argument("--image", required=True, type=Path, help="picture A")
-    ap.add_argument("--image-b", type=Path, help="picture B, for the changed-image scenario")
+    ap.add_argument("--image-b", type=Path, help="different picture of the same dimensions for the changed-image scenario")
     ap.add_argument("--turns", type=int, default=4)
     ap.add_argument("--tokens", type=int, default=64)
     ap.add_argument("--only", help="comma-separated scenarios (text,image,repeat,changed)")
@@ -182,6 +206,10 @@ def main() -> int:
             ap.error(f"invalid --only scenarios: {unknown or args.only}")
         if "changed" in selected and not args.image_b:
             ap.error("--only changed requires --image-b")
+    a = data_url(args.image)
+    b = data_url(args.image_b) if args.image_b and (selected is None or "changed" in selected) else None
+    if b and a.partition(",")[2] == b.partition(",")[2]:
+        ap.error("--image and --image-b must contain different image bytes")
     key = read_api_key(ap, args.api_key_env)
     url = args.url.rstrip("/")
     fresh_url = args.fresh_url.rstrip("/") if args.fresh_url else None
@@ -196,7 +224,7 @@ def main() -> int:
         ap.error(f"failed to query /v1/models: {exc}")
     if not isinstance(model, str) or not model.strip():
         ap.error("server /v1/models returned no valid model id")
-    plan = scenarios(data_url(args.image), data_url(args.image_b) if args.image_b else None, args.turns)
+    plan = scenarios(a, b, args.turns)
     if selected is not None:
         plan = {k: v for k, v in plan.items() if k in selected}
     report = {"label": args.label, "model": model, "turns": args.turns, "tokens": args.tokens,
@@ -222,6 +250,8 @@ def main() -> int:
         first = (report["scenarios"].get("image") if name == "repeat" else rows) or [{}]
         first_cached = first[0].get("cached_tokens")
         problem = unexercised(name, rows, first_cached if _nonneg_int(first_cached) else 0) if fresh_url else None
+        if name == "changed" and not problem:
+            problem = changed_problem(rows)
         if problem:
             failures += 1
             print(f"FAIL {name}: {problem}")
