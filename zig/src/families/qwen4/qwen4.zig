@@ -76,6 +76,7 @@ pub const cuda_hc = @import("cuda_hc.zig");
 pub const metal_control = @import("metal_control.zig");
 pub const metal_hc = @import("metal_hc.zig");
 pub const cuda_attention = @import("cuda_attention.zig");
+pub const cuda_qsa_compact = @import("cuda_qsa_compact.zig");
 pub const attention_plan = @import("attention_plan.zig");
 pub const metal_attention = @import("metal_attention.zig");
 pub const metal_attention_batch = @import("metal_attention_batch.zig");
@@ -118,6 +119,7 @@ test {
     _ = @import("scratch_lifetime_test.zig");
     _ = @import("cuda_scratch_test.zig");
     _ = @import("cuda_scratch_graph_test.zig");
+    _ = @import("cuda_qsa_compact_test.zig");
     _ = @import("frames_constructor_test.zig");
     _ = @import("metal_stages_test.zig");
     _ = @import("cuda_exl3_lane.zig");

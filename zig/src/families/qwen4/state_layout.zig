@@ -31,7 +31,8 @@ pub const Layout = struct {
     state_bytes: usize = 0,
     kv_bytes: usize = 0,
     history_bytes: usize = 0,
-    ratio: usize,
+    ratio: u32,
+    compact_index: bool = false,
     fn reserveLayer(out: *Layout, c: *const cfg.Config, slot: usize, phys: usize, include_ple: bool) !void {
         const layer = &out.layers[slot];
         switch (c.kinds[phys]) {
@@ -42,7 +43,11 @@ pub const Layout = struct {
             .indexed_attention => {
                 layer.key = try reserve(&out.kv_bytes, try product(&.{ out.capacity, c.kv_heads, c.head_dim }), 2);
                 layer.value = try reserve(&out.kv_bytes, try product(&.{ out.capacity, c.kv_heads, c.head_dim }), 2);
-                layer.index = try reserve(&out.kv_bytes, try product(&.{ out.capacity, c.index_dim }), 2);
+                if (out.compact_index) {
+                    if (c.index_ratio > 1) layer.index = try reserve(&out.state_bytes, try product(&.{ c.index_ratio - 1, c.index_dim }), 2);
+                } else {
+                    layer.index = try reserve(&out.kv_bytes, try product(&.{ out.capacity, c.index_dim }), 2);
+                }
                 layer.pooled = try reserve(&out.kv_bytes, try product(&.{ @max(@as(usize, 1), out.capacity / c.index_ratio), c.index_dim }), 2);
             },
         }
@@ -51,16 +56,26 @@ pub const Layout = struct {
             layer.history = try reserve(&out.history_bytes, c.ngram - 1, 4);
         }
     }
-    pub fn of(c: *const cfg.Config, capacity: usize) !Layout {
-        if (capacity == 0 or capacity > c.context) return error.Qwen4StateCapacity;
-        var out: Layout = .{ .count = c.layers, .capacity = capacity, .ratio = c.index_ratio };
+    fn build(c: *const cfg.Config, capacity: usize, compact_index: bool) !Layout {
+        if (capacity == 0 or capacity > c.context or c.index_ratio == 0 or c.index_ratio > std.math.maxInt(u32)) return error.Qwen4StateCapacity;
+        var out: Layout = .{ .count = c.layers, .capacity = capacity, .ratio = @intCast(c.index_ratio), .compact_index = compact_index };
         for (0..c.layers) |i| try out.reserveLayer(c, i, i, true);
+        if (compact_index and out.state_bytes != 0) out.state_bytes = (try std.math.add(usize, out.state_bytes, 15)) & ~@as(usize, 15);
         return out;
     }
+    pub fn of(c: *const cfg.Config, capacity: usize) !Layout {
+        return build(c, capacity, false);
+    }
+    pub fn ofCompact(c: *const cfg.Config, capacity: usize) !Layout {
+        return build(c, capacity, true);
+    }
+    pub fn ofBackend(c: *const cfg.Config, backend: anytype, capacity: usize) !Layout {
+        return build(c, capacity, backend == .cuda);
+    }
     pub fn ofSchedule(c: *const cfg.Config, schedule: *const loop_cfg.Schedule, capacity: usize) !Layout {
-        if (capacity == 0 or capacity > c.context) return error.Qwen4StateCapacity;
+        if (capacity == 0 or capacity > c.context or c.index_ratio == 0 or c.index_ratio > std.math.maxInt(u32)) return error.Qwen4StateCapacity;
         if (schedule.len == 0 or schedule.len > cfg.max_layers) return error.Qwen4StateCapacity;
-        var out: Layout = .{ .count = schedule.len, .capacity = capacity, .ratio = c.index_ratio };
+        var out: Layout = .{ .count = schedule.len, .capacity = capacity, .ratio = @intCast(c.index_ratio) };
         for (schedule.slice(), 0..) |step, slot| {
             if (step.state_slot != slot or step.physical_layer >= c.layers) return error.Qwen4StateCapacity;
             if ((c.kinds[step.physical_layer] == .indexed_attention) != step.is_qsa) return error.Qwen4StateCapacity;
@@ -76,8 +91,8 @@ pub const Layout = struct {
             _ = i;
             if (layer.key.bytes == 0) continue;
             const keys = try product(&.{ at, c.kv_heads, c.head_dim, 4 });
-            const raw = try product(&.{ at, c.index_dim, 2 });
-            const pool = try product(&.{ at / l.ratio, c.index_dim, 2 });
+            const raw = if (l.compact_index) @as(usize, 0) else try product(&.{ at, c.index_dim, 2 });
+            const pool = try product(&.{ at / @as(usize, l.ratio), c.index_dim, 2 });
             bytes = try std.math.add(usize, bytes, try std.math.add(usize, keys, try std.math.add(usize, raw, pool)));
         }
         return bytes;
