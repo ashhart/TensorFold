@@ -1,4 +1,4 @@
-//! DeepSeek V4.1 small matvecs on Metal: bf16 or fp32 weights, bf16 rows, bits independent of the launch.
+//! Small bf16/fp32-weight matvecs on Metal: bf16 rows, bits independent of the launch.
 const std = @import("std");
 const mtl = @import("metal");
 const sources = @import("kernel_sources");
@@ -44,10 +44,10 @@ pub const Pipelines = struct {
         defer lib.deinit();
         var out: Pipelines = undefined;
         var made: usize = 0;
-        errdefer for (out.p[0..made]) |p| p.deinit();
+        errdefer for (out.p[0..made]) |x| x.deinit();
         for (names, 0..) |n, i| {
             out.p[i] = try mtl.Pipeline.init(device, lib, n, false);
-            made += 1;
+            made = i + 1;
         }
         return out;
     }
