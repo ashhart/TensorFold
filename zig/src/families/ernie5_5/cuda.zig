@@ -26,10 +26,10 @@ pub const dspark_cuda = @import("cuda_dspark.zig");
 
 test {
     _ = @import("backend.zig");
-    _ = hca_local;
     _ = @import("load_test.zig");
     _ = @import("pack_test.zig");
     _ = @import("work_rows_test.zig");
+    _ = hca_local;
     _ = @import("draw_test.zig");
     _ = @import("state.zig");
     _ = @import("pages.zig");

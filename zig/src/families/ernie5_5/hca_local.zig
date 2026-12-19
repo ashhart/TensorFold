@@ -105,6 +105,47 @@ test "HCA wire: only two real peers on a prompt, with the same exchange for both
     try t.expect(try choose(&other, 1024, 448, .prompt, true, 0) == null);
 }
 
+fn checkCuts(c: *const config.Config, cuts: []const usize) !void {
+    for (cuts) |n| {
+        const left = try rows.plan(n, 448, 0);
+        const right = try rows.plan(n, 448, 1);
+        try t.expectEqualSlices(rows.Transfer, left.transfers(), right.transfers());
+        const local = n > 8 and n % 2 == 0;
+        for ([_]rows.Plan{ left, right }, 0..) |plan, rank| {
+            const selected = try choose(c, n, 448, .prompt, true, rank);
+            try t.expectEqual(local, selected != null);
+            if (selected) |p| {
+                try t.expectEqual(plan, p);
+                var seen = Capture{};
+                try gather(&seen, null, 0x12340000, p);
+                try t.expect(seen.valid(0x12340000, n, rank));
+            } else {
+                try t.expectEqualSlices(rows.Transfer, &.{
+                    .{ .kind = .z_f32, .bytes = n * 512 * 16 * 4 },
+                    .{ .kind = .projection_f32, .bytes = n * 4096 * 4 },
+                }, plan.transfers());
+            }
+        }
+    }
+}
+
+test "HCA wire: both ranks agree on every exchange across prompt tails and mixed decoder caps" {
+    var problem: config.Problem = .{};
+    const c = try config.parse(t.allocator, @import("config_edit.zig").release_json, &problem);
+    for ([_]usize{ 8000, 32000 }) |total| {
+        for ([_]usize{ 2048, 1024 }) |step| {
+            var cuts: [32]usize = @splat(step);
+            cuts[total / step] = total % step;
+            try checkCuts(&c, cuts[0 .. total / step + 1]);
+        }
+    }
+    for ([_]usize{ 1, 7, 8, 9 }) |tail| {
+        try checkCuts(&c, &.{ 2048, 1024, 2048, tail });
+        try checkCuts(&c, &.{ 1024, 2048, 1024, tail });
+    }
+    try checkCuts(&c, &.{ 127, 1, 1, 382, 1, 1, 2048, 1024, 2048, 9 });
+}
+
 test "HCA wire: local split-K scratch fits the unused full-row ov on non-cluster lanes" {
     var lane: cuda.qmmf.Lane = undefined;
     lane.clusters = false;

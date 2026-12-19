@@ -70,6 +70,22 @@ test "HCA rows: sequential chunks, wrapped windows, compression and page boundar
     try checkChunk(.{ .positions = 40960, .chunk = 1024 }, 1150, 1024);
 }
 
+test "HCA rows: prompt tails and decoder steps keep the full store width" {
+    const store: state.Store = .{ .positions = 40960, .chunk = 2048 };
+    for ([_]usize{ 8000, 32000 }) |total| {
+        for ([_]usize{ 2048, 1024 }) |step| {
+            const tail = total % step;
+            try checkChunk(store, total - tail - step, step);
+            try checkChunk(store, total - tail, tail);
+        }
+    }
+    var at: usize = 0;
+    for ([_]usize{ 127, 1, 1, 382, 1, 1, 2048, 1024, 2048, 9 }) |n| {
+        try checkChunk(store, at, n);
+        at += n;
+    }
+}
+
 test "HCA rows: reject shifted row, alias, whole-batch stride and mismatched exchange" {
     const good = try rows.plan(2048, 448, 1);
     inline for (.{ "pos", "tok", "cnt", "qrn", "x" }) |name| {
