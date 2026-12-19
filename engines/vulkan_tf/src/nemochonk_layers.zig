@@ -210,7 +210,8 @@ pub fn dispatchGdpDec(
     enc.setValue(params, 2);
     enc.setU32Pair(rows, kept, 3);
     enc.setU32Pair(@intFromBool(commit), @bitCast(self.w.c.norm_eps), 4);
-    enc.dispatchGroups(kgdp.H_NUM, 1, 1);
+    enc.setU32Pair(self.w.c.gdp_heads, @bitCast(self.w.c.gdp_decay_lower_bound), 5);
+    enc.dispatchGroups(self.w.c.gdp_heads, 1, 1);
 }
 
 pub fn encodeGdp(
@@ -250,6 +251,7 @@ pub fn dispatchDsaKvWrite(
     enc.setBuffer(arena.ix, 0, 4);
     enc.setU32Pair(rows, pos_start, 5);
     enc.setU32Pair(stride, kv_flags, 6);
+    enc.setU32Pair(self.w.c.attn_heads, @bitCast(self.w.c.ix_norm_eps), 7);
     enc.dispatchGroups(rows, 1, 1);
 }
 
@@ -264,6 +266,7 @@ pub fn dispatchDsaMqa1(
     mqa_flags: u32,
 ) void {
     const c = &self.w.c;
+    const h_tiles = nc_common.ceilDiv(c.attn_heads, 16);
     if (splits == 1) {
         enc.setPipeline(self.pipes.dsa_mqa_direct);
         enc.setBuffer(self.sc.dsa_qkv, 0, 0);
@@ -272,9 +275,9 @@ pub fn dispatchDsaMqa1(
         enc.setBuffer(self.sc.dsa_y, 0, 3);
         enc.setU32Pair(rows, pos_start, 4);
         enc.setU32Pair(stride, c.dsa_topk, 5);
-        enc.setU32Pair(mqa_flags, 0, 6);
+        enc.setU32Pair(mqa_flags, c.attn_heads, 6);
         enc.setBuffer(self.sc.tree_mask, 0, 7);
-        enc.dispatchGroups(rows, 1, 1);
+        enc.dispatchGroups(rows, h_tiles, 1);
     } else {
         enc.setPipeline(self.pipes.dsa_mqa_attend);
         enc.setBuffer(self.sc.dsa_qkv, 0, 0);
@@ -285,7 +288,8 @@ pub fn dispatchDsaMqa1(
         enc.setU32Pair(stride, c.dsa_topk, 5);
         enc.setU32Pair(mqa_flags, splits, 6);
         enc.setBuffer(self.sc.tree_mask, 0, 7);
-        enc.dispatchGroups(splits, rows, 1);
+        enc.setU32Pair(c.attn_heads, 0, 8);
+        enc.dispatchGroups(splits, rows, h_tiles);
     }
 }
 
@@ -294,7 +298,9 @@ pub fn dispatchDsaMqaMerge(self: *const NemochonkModel, enc: *Encoder, rows: u32
     enc.setBuffer(self.sc.dsa_partial, 0, 0);
     enc.setBuffer(self.sc.dsa_y, 0, 1);
     enc.setU32Pair(rows, splits, 2);
-    enc.dispatchGroups(kdsa.N_HEADS, rows, 1);
+    enc.setU32Pair(self.w.c.attn_heads, 0, 3);
+    enc.dispatchGroups(self.w.c.attn_heads, rows, 1);
+    _ = kdsa;
 }
 
 pub fn encodeDsaIxScoreTopk(self: *const NemochonkModel, enc: *Encoder, arena: DsaState, rows: u32, pos_start: u32, active_len: u32, tree: TreeCfg) void {
@@ -309,7 +315,8 @@ pub fn encodeDsaIxScoreTopk(self: *const NemochonkModel, enc: *Encoder, arena: D
         enc.setU32Pair(sub_r, rb, 4);
         enc.setU32Pair(pos_start, self.st.max_ctx, 5);
         enc.setBuffer(self.sc.tree_mask, 0, 6);
-        enc.setU32Pair(@intFromBool(tree.tree_mode), 0, 7);
+        enc.setU32Pair(@intFromBool(tree.tree_mode), self.w.c.ix_heads, 7);
+        enc.setF32U32(self.w.c.ixWeightScale(), 0, 8);
         enc.dispatchGroups(nc_common.ceilDiv(active_len, 4), sub_r, 1);
         enc.barrier();
 
@@ -394,6 +401,7 @@ pub fn dispatchRouterTopk(self: *const NemochonkModel, enc: *Encoder, moe: *cons
     enc.setBuffer(self.sc.tw, 0, 3);
     enc.setU32Pair(c.experts, c.topk, 4);
     enc.setF32U32(c.routed_scale, rows, 5);
+    enc.setU32Pair(@intFromBool(c.router_bias_on_logits), 0, 6);
     enc.dispatchGroups(rows, 1, 1);
 }
 
@@ -509,19 +517,19 @@ pub fn dispatchXpCombine(self: *const NemochonkModel, enc: *Encoder, moe: *const
     }
 }
 
-pub fn encodeMoe(self: *const NemochonkModel, enc: *Encoder, moe: *const weights.MoeWeights, rows: u32) void {
+pub fn encodeMoeFrom(self: *const NemochonkModel, enc: *Encoder, moe: *const weights.MoeWeights, routed_in: BufferRef, rows: u32) void {
     const c = &self.w.c;
     const H = c.hidden;
     const L = c.latent;
     const I = c.moe_inter;
 
-    encodeDense(self, enc, self.sc.x_shortcut.view(0), moe.gate, self.sc.rlogits.view(0), true, rows, H, c.experts, 0.0);
-    encodeDense(self, enc, self.sc.x_shortcut.view(0), moe.down_proj, self.sc.lat_in.view(0), false, rows, H, L, 0.0);
-    encodeDense(self, enc, self.sc.x_ffn.view(0), moe.shared_w1, self.sc.sh_act.view(0), false, rows, H, I, c.clamp_scale);
+    encodeDense(self, enc, routed_in, moe.gate, self.sc.rlogits.view(0), true, rows, H, c.experts, 0.0);
+    encodeDense(self, enc, routed_in, moe.down_proj, self.sc.lat_in.view(0), false, rows, H, L, 0.0);
+    if (moe.shared_w1) |sw1| encodeDense(self, enc, self.sc.x_ffn.view(0), sw1, self.sc.sh_act.view(0), false, rows, H, I, c.clamp_scale);
     enc.barrier();
 
     dispatchRouterTopk(self, enc, moe, rows);
-    encodeDense(self, enc, self.sc.sh_act.view(0), moe.shared_w2, self.sc.s_out.view(0), false, rows, I, H, 0.0);
+    if (moe.shared_w2) |sw2| encodeDense(self, enc, self.sc.sh_act.view(0), sw2, self.sc.s_out.view(0), false, rows, I, H, 0.0);
     enc.barrier();
 
     if (rows > 1) {
@@ -536,6 +544,10 @@ pub fn encodeMoe(self: *const NemochonkModel, enc: *Encoder, moe: *const weights
     enc.barrier();
     encodeDense(self, enc, self.sc.lat_norm.view(0), moe.up_proj, self.sc.f_out.view(0), false, rows, L, H, 0.0);
     enc.barrier();
+}
+
+pub fn encodeMoe(self: *const NemochonkModel, enc: *Encoder, moe: *const weights.MoeWeights, rows: u32) void {
+    encodeMoeFrom(self, enc, moe, self.sc.x_shortcut.view(0), rows);
 }
 
 pub fn encodeArgmax(self: *const NemochonkModel, enc: *Encoder, out_tok_ref: BufferRef, rows: u32) void {

@@ -61,19 +61,19 @@ pub const DenseFfnWeights = struct {
 };
 
 pub const MoeWeights = struct {
-    shortcut_read_logit: ?BufferRef = null, // [3] bf16 (null for MTP)
-    shortcut_norm: BufferRef, // [3072] bf16
-    gate: DenseWeight, // [512, 3072] bf16 (exact for router Top-10!)
-    router_biases: BufferRef, // [512] f32
-    down_proj: DenseWeight, // [768, 3072]
-    expert_norm: BufferRef, // [768] bf16
-    up_proj: DenseWeight, // [3072, 768]
-    shared_w1: DenseWeight, // [4096, 3072]
-    shared_w2: DenseWeight, // [3072, 4096]
-    w1p: Buffer, // [512, 4096, 384] u8 (768 MiB)
-    w1s: Buffer, // [512, 4096, 24] u8 (48 MiB)
-    w2p: Buffer, // [512, 768, 2048] u8 (768 MiB)
-    w2s: Buffer, // [512, 768, 128] u8 (48 MiB)
+    shortcut_read_logit: ?BufferRef = null, // [3] bf16 (null for MTP or non-shortcut MoE)
+    shortcut_norm: ?BufferRef = null, // [H] bf16 (null for non-shortcut MTP / MoE)
+    gate: DenseWeight, // [E, H] bf16 (exact for router Top-K)
+    router_biases: BufferRef, // [E] f32
+    down_proj: DenseWeight, // [L, H]
+    expert_norm: BufferRef, // [L] bf16
+    up_proj: DenseWeight, // [H, L]
+    shared_w1: ?DenseWeight = null, // [I, H]
+    shared_w2: ?DenseWeight = null, // [H, I]
+    w1p: Buffer, // [E, I, L/2] u8
+    w1s: Buffer, // [E, I, L/32] u8
+    w2p: Buffer, // [E, L, I/2] u8
+    w2s: Buffer, // [E, L, I/32] u8
 
     pub fn deinit(self: *MoeWeights, ctx: *gpu.Context) void {
         ctx.freeBuffer(self.w1p);
@@ -209,7 +209,7 @@ fn planDsa(c: *const Config, prefix: []const u8, has_ix: bool, pl: *StreamPlanne
     }
 }
 
-fn planMoe(c: *const Config, prefix: []const u8, has_wide: bool, ctx: *gpu.Context, pl: *StreamPlanner) !MoeWeights {
+fn planMoe(c: *const Config, prefix: []const u8, has_wide: bool, has_shortcut: bool, ctx: *gpu.Context, pl: *StreamPlanner) !MoeWeights {
     var nb: [160]u8 = undefined;
     const H: usize = c.hidden;
     const L: usize = c.latent;
@@ -238,18 +238,27 @@ fn planMoe(c: *const Config, prefix: []const u8, has_wide: bool, ctx: *gpu.Conte
     }
 
     return .{
-        .shortcut_read_logit = if (has_wide)
+        .shortcut_read_logit = if (has_wide and has_shortcut)
             try pl.scheduleRaw(fmtName(&nb, "{s}.shortcut_moe_reader.read_logit", .{prefix}), 6)
         else
             null,
-        .shortcut_norm = try pl.scheduleRaw(fmtName(&nb, "{s}.shortcut_moe_pre_norm.weight", .{prefix}), H * 2),
+        .shortcut_norm = if (has_shortcut)
+            try pl.scheduleRaw(fmtName(&nb, "{s}.shortcut_moe_pre_norm.weight", .{prefix}), H * 2)
+        else
+            null,
         .gate = try pl.scheduleDense(fmtName(&nb, "{s}.gate.weight", .{prefix}), c.experts, c.hidden),
         .router_biases = try pl.scheduleRaw(fmtName(&nb, "{s}.router_biases", .{prefix}), E * 4),
         .down_proj = try pl.scheduleDense(fmtName(&nb, "{s}.routed_expert_down_proj.weight", .{prefix}), c.latent, c.hidden),
         .expert_norm = try pl.scheduleRaw(fmtName(&nb, "{s}.routed_expert_norm.weight", .{prefix}), L * 2),
         .up_proj = try pl.scheduleDense(fmtName(&nb, "{s}.routed_expert_up_proj.weight", .{prefix}), c.hidden, c.latent),
-        .shared_w1 = try pl.scheduleDense(fmtName(&nb, "{s}.shared_experts.w1.weight", .{prefix}), c.moe_inter, c.hidden),
-        .shared_w2 = try pl.scheduleDense(fmtName(&nb, "{s}.shared_experts.w2.weight", .{prefix}), c.hidden, c.moe_inter),
+        .shared_w1 = if (c.shared_experts > 0)
+            try pl.scheduleDense(fmtName(&nb, "{s}.shared_experts.w1.weight", .{prefix}), c.moe_inter, c.hidden)
+        else
+            null,
+        .shared_w2 = if (c.shared_experts > 0)
+            try pl.scheduleDense(fmtName(&nb, "{s}.shared_experts.w2.weight", .{prefix}), c.hidden, c.moe_inter)
+        else
+            null,
         .w1p = w1p,
         .w1s = w1s,
         .w2p = w2p,
@@ -280,6 +289,9 @@ pub const ModelWeights = struct {
         const cfg_map = try os.mapFile(a, cfg_path);
         defer os.unmapFile(cfg_map);
         const c = try nc_cfg.parse(a, cfg_map);
+        if (ctx.caps.device_local_bytes > 0 and try c.estimateWeightBytes(opts.load_mtp) > ctx.caps.device_local_bytes) {
+            return error.InsufficientVram;
+        }
 
         var meta = try ShardMeta.open(a, model_dir);
         defer meta.deinit();
@@ -326,7 +338,7 @@ pub const ModelWeights = struct {
                     const fs = spec.ffn_sub;
                     fn_ref = try pl.scheduleRaw(fmtName(&nb, "layers.{d}.ffn_norm.weight", .{fs}), H * 2);
                     fc_opt = try planWideConn(&pl, fs, "ffn");
-                    break :blk .{ .moe = try planMoe(&c, fmtName(&nb, "layers.{d}", .{fs}), true, ctx, &pl) };
+                    break :blk .{ .moe = try planMoe(&c, fmtName(&nb, "layers.{d}", .{fs}), true, c.shortcut_moe, ctx, &pl) };
                 },
             };
 
@@ -371,7 +383,7 @@ pub const ModelWeights = struct {
             var tk = try tekken_mod.Tekken.parse(a, tk_bytes);
             defer tk.deinit();
 
-            const short_ids = try tk.buildAsciiShortlistAlloc(a, c.vocab, 32768);
+            const short_ids = try tk.buildAsciiShortlistAlloc(a, c.vocab, @min(c.vocab, 32768));
             defer a.free(short_ids);
             const vs = try a.alloc(u32, c.vocab);
             @memset(vs, 0xFFFFFFFF);
@@ -417,7 +429,7 @@ pub const ModelWeights = struct {
             const mtp_attn_norm = try pl.scheduleRaw("mtp_layers.0.attention_norm.weight", H * 2);
             const mtp_dsa = try planDsa(&c, "mtp_layers.0", true, &pl);
             const mtp_ffn_norm = try pl.scheduleRaw("mtp_layers.0.ffn_norm.weight", H * 2);
-            var mtp_moe = try planMoe(&c, "mtp_layers.0", false, ctx, &pl);
+            var mtp_moe = try planMoe(&c, "mtp_layers.0", false, c.mtp.?.shortcut_moe, ctx, &pl);
             errdefer if (m.mtp == null) mtp_moe.deinit(ctx);
             const mtp_final_norm = try pl.scheduleRaw("mtp_norm.weight", H * 2);
             m.mtp = .{

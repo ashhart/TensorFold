@@ -35,17 +35,19 @@ pub fn buildDsaMqaDirect(a: std.mem.Allocator) ![]u32 {
     const qkv_stride = b.loadSlotU32Lo(5);
     const topk = b.loadSlotU32Hi(5);
     const flags = b.loadSlotU32Lo(6);
+    const n_heads = b.loadSlotU32Hi(6);
     const tree_mask_ptr = b.loadSlot(7);
 
     const use_sparse = b.iNotEqual(b.and32(flags, b.constU32(1)), b.constU32(0));
     const tree_mode = b.iNotEqual(b.and32(flags, b.constU32(2)), b.constU32(0));
 
     const r = b.workgroupIdX();
+    const h_base = b.shl32(b.workgroupIdY(), b.constU32(4));
     const t = b.localIdX();
-    const sg = b.shr32(t, b.constU32(5)); // 0..7 -> heads 2*sg, 2*sg+1
+    const sg = b.shr32(t, b.constU32(5)); // 0..7 -> heads h_base + 2*sg, h_base + 2*sg+1
     const lane = b.and32(t, b.constU32(31));
 
-    const oob = b.ifBegin(b.uGe(r, rows));
+    const oob = b.ifBegin(b.logicalOr(b.uGe(r, rows), b.uGe(h_base, n_heads)));
     b.ret();
     b.ifEnd(oob);
 
@@ -56,8 +58,12 @@ pub fn buildDsaMqaDirect(a: std.mem.Allocator) ![]u32 {
     const sparse = b.logicalAnd(use_sparse, b.uGt(c_end, topk));
     const n_keys = b.select(tu32, sparse, topk, c_end);
 
-    const h0 = b.shl32(sg, b.constU32(1));
+    const h0 = b.uadd(h_base, b.shl32(sg, b.constU32(1)));
     const h1 = b.uadd(h0, b.constU32(1));
+    const live0 = b.uLt(h0, n_heads);
+    const live1 = b.uLt(h1, n_heads);
+    const h0_safe = b.select(tu32, live0, h0, b.constU32(0));
+    const h1_safe = b.select(tu32, live1, h1, b.constU32(0));
     const q_base = b.addr2D(qkv, r, qkv_stride, b.constU32(0), 1);
     const l8 = b.shl32(lane, b.constU32(3));
 
@@ -67,8 +73,8 @@ pub fn buildDsaMqaDirect(a: std.mem.Allocator) ![]u32 {
     var acc1: [8]u32 = undefined;
     inline for (0..8) |i| {
         const d = b.uadd(l8, b.constU32(i));
-        q0[i] = b.fmul(b.loadBf16AsF32(b.addrU16(q_base, b.uadd(b.umul(h0, b.constU32(HEAD_DIM)), d))), b.constF32(MQA_SCALE));
-        q1[i] = b.fmul(b.loadBf16AsF32(b.addrU16(q_base, b.uadd(b.umul(h1, b.constU32(HEAD_DIM)), d))), b.constF32(MQA_SCALE));
+        q0[i] = b.fmul(b.loadBf16AsF32(b.addrU16(q_base, b.uadd(b.umul(h0_safe, b.constU32(HEAD_DIM)), d))), b.constF32(MQA_SCALE));
+        q1[i] = b.fmul(b.loadBf16AsF32(b.addrU16(q_base, b.uadd(b.umul(h1_safe, b.constU32(HEAD_DIM)), d))), b.constF32(MQA_SCALE));
         acc0[i] = b.declVarInit(tf32, b.constF32(0.0));
         acc1[i] = b.declVarInit(tf32, b.constF32(0.0));
     }
@@ -132,12 +138,15 @@ pub fn buildDsaMqaDirect(a: std.mem.Allocator) ![]u32 {
     const fl1 = b.loadVar(l1_v, tf32);
     const inv0 = b.select(tf32, b.fGt(fl0, b.constF32(0.0)), b.fdiv(b.constF32(1.0), fl0), b.constF32(0.0));
     const inv1 = b.select(tf32, b.fGt(fl1, b.constF32(0.0)), b.fdiv(b.constF32(1.0), fl1), b.constF32(0.0));
-    const y0 = b.addr2D(out, r, b.constU32(N_HEADS * HEAD_DIM), b.uadd(b.umul(h0, b.constU32(HEAD_DIM)), l8), 1);
-    const y1 = b.addr2D(out, r, b.constU32(N_HEADS * HEAD_DIM), b.uadd(b.umul(h1, b.constU32(HEAD_DIM)), l8), 1);
-    inline for (0..8) |i| {
-        b.storeF32AsBf16(b.addrU16(y0, b.constU32(i)), b.fmul(b.loadVar(acc0[i], tf32), inv0));
-        b.storeF32AsBf16(b.addrU16(y1, b.constU32(i)), b.fmul(b.loadVar(acc1[i], tf32), inv1));
-    }
+    const q_dim = b.umul(n_heads, b.constU32(HEAD_DIM));
+    const if_y0 = b.ifBegin(live0);
+    const y0 = b.addr2D(out, r, q_dim, b.uadd(b.umul(h0, b.constU32(HEAD_DIM)), l8), 1);
+    inline for (0..8) |i| b.storeF32AsBf16(b.addrU16(y0, b.constU32(i)), b.fmul(b.loadVar(acc0[i], tf32), inv0));
+    b.ifEnd(if_y0);
+    const if_y1 = b.ifBegin(live1);
+    const y1 = b.addr2D(out, r, q_dim, b.uadd(b.umul(h1, b.constU32(HEAD_DIM)), l8), 1);
+    inline for (0..8) |i| b.storeF32AsBf16(b.addrU16(y1, b.constU32(i)), b.fmul(b.loadVar(acc1[i], tf32), inv1));
+    b.ifEnd(if_y1);
     return try b.finish();
 }
 
@@ -161,17 +170,19 @@ pub fn buildDsaMqaAttend(a: std.mem.Allocator) ![]u32 {
     const flags = b.loadSlotU32Lo(6);
     const splits = b.loadSlotU32Hi(6);
     const tree_mask_ptr = b.loadSlot(7);
+    const n_heads = b.loadSlotU32Lo(8);
 
     const use_sparse = b.iNotEqual(b.and32(flags, b.constU32(1)), b.constU32(0));
     const tree_mode = b.iNotEqual(b.and32(flags, b.constU32(2)), b.constU32(0));
 
     const split = b.workgroupIdX();
     const r = b.workgroupIdY();
+    const h_base = b.shl32(b.workgroupIdZ(), b.constU32(4));
     const t = b.localIdX();
     const sg = b.shr32(t, b.constU32(5));
     const lane = b.and32(t, b.constU32(31));
 
-    const oob = b.ifBegin(b.logicalOr(b.uGe(r, rows), b.uGe(split, splits)));
+    const oob = b.ifBegin(b.logicalOr(b.logicalOr(b.uGe(r, rows), b.uGe(split, splits)), b.uGe(h_base, n_heads)));
     b.ret();
     b.ifEnd(oob);
 
@@ -186,8 +197,12 @@ pub fn buildDsaMqaAttend(a: std.mem.Allocator) ![]u32 {
     const k_beg = b.umul(split, chunk);
     const k_end = b.uMin(tu32, n_keys, b.uadd(k_beg, chunk));
 
-    const h0 = b.shl32(sg, b.constU32(1));
+    const h0 = b.uadd(h_base, b.shl32(sg, b.constU32(1)));
     const h1 = b.uadd(h0, b.constU32(1));
+    const live0 = b.uLt(h0, n_heads);
+    const live1 = b.uLt(h1, n_heads);
+    const h0_safe = b.select(tu32, live0, h0, b.constU32(0));
+    const h1_safe = b.select(tu32, live1, h1, b.constU32(0));
     const q_base = b.addr2D(qkv, r, qkv_stride, b.constU32(0), 1);
     const l8 = b.shl32(lane, b.constU32(3));
 
@@ -197,8 +212,8 @@ pub fn buildDsaMqaAttend(a: std.mem.Allocator) ![]u32 {
     var acc1: [8]u32 = undefined;
     inline for (0..8) |i| {
         const d = b.uadd(l8, b.constU32(i));
-        q0[i] = b.fmul(b.loadBf16AsF32(b.addrU16(q_base, b.uadd(b.umul(h0, b.constU32(HEAD_DIM)), d))), b.constF32(MQA_SCALE));
-        q1[i] = b.fmul(b.loadBf16AsF32(b.addrU16(q_base, b.uadd(b.umul(h1, b.constU32(HEAD_DIM)), d))), b.constF32(MQA_SCALE));
+        q0[i] = b.fmul(b.loadBf16AsF32(b.addrU16(q_base, b.uadd(b.umul(h0_safe, b.constU32(HEAD_DIM)), d))), b.constF32(MQA_SCALE));
+        q1[i] = b.fmul(b.loadBf16AsF32(b.addrU16(q_base, b.uadd(b.umul(h1_safe, b.constU32(HEAD_DIM)), d))), b.constF32(MQA_SCALE));
         acc0[i] = b.declVarInit(tf32, b.constF32(0.0));
         acc1[i] = b.declVarInit(tf32, b.constF32(0.0));
     }
@@ -259,22 +274,26 @@ pub fn buildDsaMqaAttend(a: std.mem.Allocator) ![]u32 {
     b.loopEnd(lp);
 
     const p_stride: u32 = HEAD_DIM + 2;
-    const p0_idx = b.uadd(b.umul(b.uadd(b.umul(r, b.constU32(N_HEADS)), h0), splits), split);
-    const p1_idx = b.uadd(b.umul(b.uadd(b.umul(r, b.constU32(N_HEADS)), h1), splits), split);
+    const is_l0 = b.iEqual(lane, b.constU32(0));
+    const if_p0 = b.ifBegin(live0);
+    const p0_idx = b.uadd(b.umul(b.uadd(b.umul(r, n_heads), h0), splits), split);
     const p0 = b.addr2D(partial, p0_idx, b.constU32(p_stride), b.constU32(0), 2);
-    const p1 = b.addr2D(partial, p1_idx, b.constU32(p_stride), b.constU32(0), 2);
-
-    inline for (0..8) |i| {
-        const d = b.uadd(l8, b.constU32(i));
-        b.storeF32(b.addrF32(p0, d), b.loadVar(acc0[i], tf32));
-        b.storeF32(b.addrF32(p1, d), b.loadVar(acc1[i], tf32));
-    }
-    const if_l0 = b.ifBegin(b.iEqual(lane, b.constU32(0)));
+    inline for (0..8) |i| b.storeF32(b.addrF32(p0, b.uadd(l8, b.constU32(i))), b.loadVar(acc0[i], tf32));
+    const if_l0a = b.ifBegin(is_l0);
     b.storeF32(b.addrF32(p0, b.constU32(HEAD_DIM)), b.loadVar(m0_v, tf32));
     b.storeF32(b.addrF32(p0, b.constU32(HEAD_DIM + 1)), b.loadVar(l0_v, tf32));
+    b.ifEnd(if_l0a);
+    b.ifEnd(if_p0);
+
+    const if_p1 = b.ifBegin(live1);
+    const p1_idx = b.uadd(b.umul(b.uadd(b.umul(r, n_heads), h1), splits), split);
+    const p1 = b.addr2D(partial, p1_idx, b.constU32(p_stride), b.constU32(0), 2);
+    inline for (0..8) |i| b.storeF32(b.addrF32(p1, b.uadd(l8, b.constU32(i))), b.loadVar(acc1[i], tf32));
+    const if_l0b = b.ifBegin(is_l0);
     b.storeF32(b.addrF32(p1, b.constU32(HEAD_DIM)), b.loadVar(m1_v, tf32));
     b.storeF32(b.addrF32(p1, b.constU32(HEAD_DIM + 1)), b.loadVar(l1_v, tf32));
-    b.ifEnd(if_l0);
+    b.ifEnd(if_l0b);
+    b.ifEnd(if_p1);
 
     return try b.finish();
 }
@@ -290,16 +309,17 @@ pub fn buildDsaMqaMerge(a: std.mem.Allocator) ![]u32 {
     const out = b.loadSlot(1);
     const rows = b.loadSlotU32Lo(2);
     const splits = b.loadSlotU32Hi(2);
+    const n_heads = b.loadSlotU32Lo(3);
 
     const h = b.workgroupIdX();
     const r = b.workgroupIdY();
     const d = b.localIdX(); // 0..255
-    const oob = b.ifBegin(b.uGe(r, rows));
+    const oob = b.ifBegin(b.logicalOr(b.uGe(r, rows), b.uGe(h, n_heads)));
     b.ret();
     b.ifEnd(oob);
 
     const p_stride: u32 = HEAD_DIM + 2;
-    const base_idx = b.umul(b.uadd(b.umul(r, b.constU32(N_HEADS)), h), splits);
+    const base_idx = b.umul(b.uadd(b.umul(r, n_heads), h), splits);
     const neg_inf = b.constF32(-std.math.inf(f32));
 
     const gm_v = b.declVarInit(tf32, neg_inf);
@@ -334,8 +354,10 @@ pub fn buildDsaMqaMerge(a: std.mem.Allocator) ![]u32 {
 
     const lsum = b.loadVar(lsum_v, tf32);
     const inv = b.select(tf32, b.fGt(lsum, b.constF32(0.0)), b.fdiv(b.constF32(1.0), lsum), b.constF32(0.0));
-    const dst = b.addr2D(out, r, b.constU32(N_HEADS * HEAD_DIM), b.uadd(b.umul(h, b.constU32(HEAD_DIM)), d), 1);
+    const q_dim = b.umul(n_heads, b.constU32(HEAD_DIM));
+    const dst = b.addr2D(out, r, q_dim, b.uadd(b.umul(h, b.constU32(HEAD_DIM)), d), 1);
     b.storeF32AsBf16(dst, b.fmul(b.loadVar(acc_v, tf32), inv));
+    _ = N_HEADS;
 
     return try b.finish();
 }

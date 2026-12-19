@@ -69,17 +69,28 @@ pub const NemochonkModel = struct {
         draft_depth: u32,
     ) !NemochonkModel {
         const t0 = os.nowNs();
+        const effective_load_mtp = opts.load_mtp and use_mtp;
+        {
+            const cfg_path = try std.fs.path.join(a, &.{ model_dir, "params.json" });
+            defer a.free(cfg_path);
+            const cfg_map = try os.mapFile(a, cfg_path);
+            defer os.unmapFile(cfg_map);
+            const pre_cfg = try nc_cfg.parse(a, cfg_map);
+            _ = try pre_cfg.checkVramBudget(max_ctx, effective_load_mtp, ctx.caps);
+        }
         var pipes = try Pipelines.init(a, ctx);
         errdefer pipes.deinit(ctx);
 
-        var w = try weights.ModelWeights.load(a, ctx, model_dir, opts);
+        var load_opts = opts;
+        load_opts.load_mtp = effective_load_mtp;
+        var w = try weights.ModelWeights.load(a, ctx, model_dir, load_opts);
         errdefer w.deinit();
 
         const mtp_on = use_mtp and w.mtp != null;
         var st = try State.init(a, ctx, w.c, max_ctx, mtp_on);
         errdefer st.deinit();
 
-        var sc = try Scratch.init(ctx, &w.c, MAX_CHUNK_ROWS, max_ctx);
+        var sc = try Scratch.init(ctx, &w.c, w.c.prefillChunkRows(), max_ctx);
         errdefer sc.deinit();
 
         const host_logits = try a.alloc(f32, w.c.vocab);
@@ -153,15 +164,16 @@ pub const NemochonkModel = struct {
             const b0 = &self.w.blocks[opts.start_block];
             const b0_srl: ?BufferRef = if (b0.ffn == .moe) b0.ffn.moe.shortcut_read_logit else null;
             const b0_snw: ?BufferRef = if (b0.ffn == .moe) b0.ffn.moe.shortcut_norm else null;
+            const b0_has_sc = b0_srl != null and b0_snw != null;
             nc_layers.encodeWideReadNorm(
                 self,
                 enc,
                 b0.attn_conn.read_logit,
                 b0.attn_norm,
                 self.sc.x_mixer.view(0),
-                b0_srl,
-                b0_snw,
-                if (b0_srl != null) self.sc.x_shortcut.view(0) else null,
+                if (b0_has_sc) b0_srl else null,
+                if (b0_has_sc) b0_snw else null,
+                if (b0_has_sc) self.sc.x_shortcut.view(0) else null,
                 rows,
             );
         }
@@ -177,13 +189,22 @@ pub const NemochonkModel = struct {
             if (blk.ffn == .moe) {
                 const fc = blk.ffn_conn.?;
                 const fn_w = blk.ffn_norm.?;
-                const mid = nc_layers.MidNorm{ .wide = .{ .attn_conn = blk.attn_conn, .ffn_read_logit = fc.read_logit, .ffn_norm = fn_w } };
-                switch (blk.mixer) {
-                    .gdp => |*g| nc_conc.encodeGdpMoeConcurrent(self, enc, blk.spec.gdp_idx, g, mid, &blk.ffn.moe, rows, commit, kept, opts.tree),
-                    .dsa => |*d| nc_conc.encodeDsaMoeConcurrent(self, enc, d, self.st.dsa[blk.spec.dsa_idx], mid, &blk.ffn.moe, rows, pos_start, blk.spec.use_sparse, opts.tree),
+                if (blk.ffn.moe.shortcut_norm != null) {
+                    const mid = nc_layers.MidNorm{ .wide = .{ .attn_conn = blk.attn_conn, .ffn_read_logit = fc.read_logit, .ffn_norm = fn_w } };
+                    switch (blk.mixer) {
+                        .gdp => |*g| nc_conc.encodeGdpMoeConcurrent(self, enc, blk.spec.gdp_idx, g, mid, &blk.ffn.moe, rows, commit, kept, opts.tree),
+                        .dsa => |*d| nc_conc.encodeDsaMoeConcurrent(self, enc, d, self.st.dsa[blk.spec.dsa_idx], mid, &blk.ffn.moe, rows, pos_start, blk.spec.use_sparse, opts.tree),
+                    }
+                } else {
+                    switch (blk.mixer) {
+                        .gdp => |*g| nc_layers.encodeGdp(self, enc, blk.spec.gdp_idx, g, rows, commit, kept, opts.tree),
+                        .dsa => |*d| nc_layers.encodeDsa(self, enc, d, self.st.dsa[blk.spec.dsa_idx], rows, pos_start, blk.spec.use_sparse, opts.tree),
+                    }
+                    nc_layers.encodeWideWriteRead(self, enc, self.sc.m_out.view(0), null, blk.attn_conn, fc.read_logit, fn_w, self.sc.x_ffn.view(0), null, null, null, rows);
+                    nc_layers.encodeMoeFrom(self, enc, &blk.ffn.moe, self.sc.x_ffn.view(0), rows);
                 }
                 last_upd = self.sc.f_out.view(0);
-                last_extra = self.sc.s_out.view(0);
+                last_extra = if (blk.ffn.moe.shared_w2 != null) self.sc.s_out.view(0) else null;
                 last_conn = fc;
             } else {
                 switch (blk.mixer) {
@@ -205,6 +226,7 @@ pub const NemochonkModel = struct {
                 const nxt = &self.w.blocks[bi + 1];
                 const nxt_srl: ?BufferRef = if (nxt.ffn == .moe) nxt.ffn.moe.shortcut_read_logit else null;
                 const nxt_snw: ?BufferRef = if (nxt.ffn == .moe) nxt.ffn.moe.shortcut_norm else null;
+                const nxt_has_sc = nxt_srl != null and nxt_snw != null;
                 nc_layers.encodeWideWriteRead(
                     self,
                     enc,
@@ -214,9 +236,9 @@ pub const NemochonkModel = struct {
                     nxt.attn_conn.read_logit,
                     nxt.attn_norm,
                     self.sc.x_mixer.view(0),
-                    nxt_srl,
-                    nxt_snw,
-                    if (nxt_srl != null) self.sc.x_shortcut.view(0) else null,
+                    if (nxt_has_sc) nxt_srl else null,
+                    if (nxt_has_sc) nxt_snw else null,
+                    if (nxt_has_sc) self.sc.x_shortcut.view(0) else null,
                     rows,
                 );
                 if (bi == last_block) return;
@@ -288,22 +310,39 @@ pub const NemochonkModel = struct {
         nc_layers.encodeDense(self, enc, self.sc.mtp_cat.view(0), mtp.linear, self.sc.mtp_res.view(0), false, rows, 2 * H, H, 0.0);
         enc.barrier();
 
-        // 2. Dual pre-norm: attention_norm + shortcut_norm
-        enc.setPipeline(self.pipes.dual_rms_norm);
-        enc.setBuffer(self.sc.mtp_res, 0, 0);
-        enc.setRef(mtp.attn_norm, 1);
-        enc.setBuffer(self.sc.x_mixer, 0, 2);
-        enc.setRef(mtp.moe.shortcut_norm, 3);
-        enc.setBuffer(self.sc.x_shortcut, 0, 4);
-        enc.setU32Pair(H, rows, 5);
-        enc.setF32U32(c.norm_eps, 0, 6);
-        enc.dispatchGroups(rows, 1, 1);
-        enc.barrier();
+        // 2-5. MTP pre-norm + DSA + AddRmsNorm + MoE (concurrent shortcut for Nano, sequential for Flash-422B).
+        if (mtp.moe.shortcut_norm) |sn| {
+            enc.setPipeline(self.pipes.dual_rms_norm);
+            enc.setBuffer(self.sc.mtp_res, 0, 0);
+            enc.setRef(mtp.attn_norm, 1);
+            enc.setBuffer(self.sc.x_mixer, 0, 2);
+            enc.setRef(sn, 3);
+            enc.setBuffer(self.sc.x_shortcut, 0, 4);
+            enc.setU32Pair(H, rows, 5);
+            enc.setF32U32(c.norm_eps, 1, 6);
+            enc.dispatchGroups(rows, 1, 1);
+            enc.barrier();
 
-        // 3-5. Concurrent MTP DSA (BF16 KV cache) + AddRmsNorm + Latent Shortcut MoE
-        nc_conc.encodeDsaMoeConcurrent(self, enc, &mtp.dsa, self.st.mtp_dsa.?, .{ .mtp_add = mtp.ffn_norm }, &mtp.moe, rows, pos_start, true, tree);
+            nc_conc.encodeDsaMoeConcurrent(self, enc, &mtp.dsa, self.st.mtp_dsa.?, .{ .mtp_add = mtp.ffn_norm }, &mtp.moe, rows, pos_start, true, tree);
+        } else {
+            enc.setPipeline(self.pipes.dual_rms_norm);
+            enc.setBuffer(self.sc.mtp_res, 0, 0);
+            enc.setRef(mtp.attn_norm, 1);
+            enc.setBuffer(self.sc.x_mixer, 0, 2);
+            enc.setRef(mtp.attn_norm, 3);
+            enc.setBuffer(self.sc.x_mixer, 0, 4);
+            enc.setU32Pair(H, rows, 5);
+            enc.setF32U32(c.norm_eps, 0, 6);
+            enc.dispatchGroups(rows, 1, 1);
+            enc.barrier();
 
-        // 6. Residual add (f_out + s_out) + mtp_norm -> out_h_ref
+            nc_layers.encodeDsa(self, enc, &mtp.dsa, self.st.mtp_dsa.?, rows, pos_start, true, tree);
+            nc_layers.dispatchMidNorm(self, enc, .{ .mtp_add = mtp.ffn_norm }, rows);
+            enc.barrier();
+            nc_layers.encodeMoeFrom(self, enc, &mtp.moe, self.sc.x_ffn.view(0), rows);
+        }
+
+        // 6. Residual add (f_out [+ s_out]) + mtp_norm -> out_h_ref
         enc.setPipeline(self.pipes.add_rms_norm);
         enc.setBuffer(self.sc.mtp_res, 0, 0);
         enc.setBuffer(self.sc.f_out, 0, 1);
@@ -311,7 +350,7 @@ pub const NemochonkModel = struct {
         enc.setRef(mtp.final_norm, 3);
         enc.setRef(out_h_ref, 4);
         enc.setU32Pair(H, rows, 5);
-        enc.setF32U32(c.norm_eps, 1, 6);
+        enc.setF32U32(c.norm_eps, @intFromBool(mtp.moe.shared_w2 != null), 6);
         enc.dispatchGroups(rows, 1, 1);
         enc.barrier();
 

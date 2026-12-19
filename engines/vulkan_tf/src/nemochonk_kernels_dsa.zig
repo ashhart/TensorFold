@@ -8,6 +8,7 @@ const Builder = spv.Builder;
 pub const N_HEADS: u32 = 16;
 pub const HEAD_DIM: u32 = 256;
 pub const IDX_HEADS: u32 = 4;
+pub const IDX_HEADS_MAX: u32 = 8;
 pub const IDX_DIM: u32 = 128;
 pub const BF16_KV_ROW: u32 = 1024; // 256 K bf16 + 256 V bf16
 pub const FP8_IX_ROW: u32 = 132; // 128 K_ix fp8 + 1 f32 scale
@@ -30,6 +31,8 @@ pub fn buildDsaKvIxWrite(a: std.mem.Allocator) ![]u32 {
     const pos_start = b.loadSlotU32Hi(5);
     const qkv_stride = b.loadSlotU32Lo(6);
     const flags = b.loadSlotU32Hi(6);
+    const n_heads = b.loadSlotU32Lo(7);
+    const ix_eps = b.loadSlotF32Hi(7);
 
     const has_ix = b.iNotEqual(flags, b.constU32(0));
 
@@ -44,8 +47,9 @@ pub fn buildDsaKvIxWrite(a: std.mem.Allocator) ![]u32 {
 
     const pos = b.uadd(pos_start, r);
     const qkv_row = b.addr2D(qkv_ptr, r, qkv_stride, b.constU32(0), 1);
-    const k_src = b.addrU16(qkv_row, b.constU32(4096));
-    const v_src = b.addrU16(qkv_row, b.constU32(4352));
+    const q_dim = b.umul(n_heads, b.constU32(HEAD_DIM));
+    const k_src = b.addrU16(qkv_row, q_dim);
+    const v_src = b.addrU16(qkv_row, b.uadd(q_dim, b.constU32(HEAD_DIM)));
 
     // 1. Exact BF16 KV cache write (1024 B/tok: 256 K bf16 + 256 V bf16)
     const bf_dst = b.addrOff(kv_cache, b.mulU64(b.u32ToU64(pos), b.constU64(BF16_KV_ROW)));
@@ -60,7 +64,7 @@ pub fn buildDsaKvIxWrite(a: std.mem.Allocator) ![]u32 {
     const lt128 = b.uLt(t, b.constU32(IDX_DIM));
 
     const if_a = b.ifBegin(lt128);
-    const x_ix = b.loadBf16AsF32(b.addrU16(qkv_row, b.uadd(b.constU32(4608), t)));
+    const x_ix = b.loadBf16AsF32(b.addrU16(qkv_row, b.uadd(b.uadd(q_dim, b.constU32(2 * HEAD_DIM)), t)));
     b.storeVar(x_v, x_ix);
     const ws = nc.reduceWave32Sum(&b, x_ix);
     const if_l0 = b.ifBegin(b.iEqual(lane, b.constU32(0)));
@@ -84,7 +88,7 @@ pub fn buildDsaKvIxWrite(a: std.mem.Allocator) ![]u32 {
     const if_c = b.ifBegin(lt128);
     const tot_v = b.fadd(b.fadd(b.loadWorkgroup(part, b.constU32(0)), b.loadWorkgroup(part, b.constU32(1))), b.fadd(b.loadWorkgroup(part, b.constU32(2)), b.loadWorkgroup(part, b.constU32(3))));
     const var_val = b.fmul(tot_v, b.constF32(1.0 / 128.0));
-    const rstd = b.inverseSqrt(b.fadd(var_val, b.constF32(1e-6)));
+    const rstd = b.inverseSqrt(b.fadd(var_val, ix_eps));
     const lw = b.loadBf16AsF32(b.addrU16(ln_w, t));
     const lb = b.loadBf16AsF32(b.addrU16(ln_b, t));
     const normed = nc.emitRoundBf16(&b, b.fma(b.fmul(b.loadVar(diff_v, tf32), rstd), lw, lb));
@@ -113,14 +117,14 @@ pub fn buildDsaKvIxWrite(a: std.mem.Allocator) ![]u32 {
     return try b.finish();
 }
 
-/// Indexer 4-head FP8 scoring for sub-batch row `r_loc` (global row `r = row_base + r_loc`).
+/// Indexer dynamic-head (<= 8) FP8 scoring for sub-batch row `r_loc` (global row `r = row_base + r_loc`).
 pub fn buildDsaIxScores(a: std.mem.Allocator) ![]u32 {
     var b = Builder.init(a, 128, 1, 1);
     defer b.deinit();
     const tu32 = b.typeU32();
     const tf32 = b.typeF32();
-    const sq = b.declareWorkgroupArray(tf32, IDX_HEADS * IDX_DIM);
-    const sw = b.declareWorkgroupArray(tf32, IDX_HEADS);
+    const sq = b.declareWorkgroupArray(tf32, IDX_HEADS_MAX * IDX_DIM);
+    const sw = b.declareWorkgroupArray(tf32, IDX_HEADS_MAX);
 
     const q_ix = b.loadSlot(0);
     const w_ix = b.loadSlot(1);
@@ -132,6 +136,8 @@ pub fn buildDsaIxScores(a: std.mem.Allocator) ![]u32 {
     const slot_keys = b.loadSlotU32Hi(5);
     const tree_mask_ptr = b.loadSlot(6);
     const tree_mode = b.iNotEqual(b.loadSlotU32Lo(7), b.constU32(0));
+    const ix_heads = b.loadSlotU32Hi(7);
+    const ix_w_scale = b.loadSlotF32Lo(8);
 
     const r_loc = b.workgroupIdY();
     const tid = b.localIdX();
@@ -152,13 +158,19 @@ pub fn buildDsaIxScores(a: std.mem.Allocator) ![]u32 {
     b.ret();
     b.ifEnd(oob_j);
 
-    // Load q_ix[r, 0..511] (4 elems/thread) and w_ix[r, 0..3]
-    inline for (0..4) |c| {
-        const idx = b.uadd(tid, b.constU32(c * 128));
-        b.storeWorkgroup(sq, idx, b.loadBf16AsF32(b.addr2D(q_ix, r, b.constU32(IDX_HEADS * IDX_DIM), idx, 1)));
-    }
-    const if_w = b.ifBegin(b.uLt(tid, b.constU32(IDX_HEADS)));
-    b.storeWorkgroup(sw, tid, b.fmul(b.loadBf16AsF32(b.addr2D(w_ix, r, b.constU32(IDX_HEADS), tid, 1)), b.constF32(IDX_W_SCALE)));
+    // Cooperatively load q_ix[r, 0..ix_heads*128) and w_ix[r, 0..ix_heads).
+    const q_stride = b.umul(ix_heads, b.constU32(IDX_DIM));
+    const hc_v = b.declVarInit(tu32, b.constU32(0));
+    const lp_ld = b.loopBegin();
+    const hc = b.loadVar(hc_v, tu32);
+    b.loopCond(lp_ld, b.uLt(hc, ix_heads));
+    const idx = b.uadd(tid, b.umul(hc, b.constU32(IDX_DIM)));
+    b.storeWorkgroup(sq, idx, b.loadBf16AsF32(b.addr2D(q_ix, r, q_stride, idx, 1)));
+    b.loopContinue(lp_ld);
+    b.storeVar(hc_v, b.uadd(hc, b.constU32(1)));
+    b.loopEnd(lp_ld);
+    const if_w = b.ifBegin(b.uLt(tid, ix_heads));
+    b.storeWorkgroup(sw, tid, b.fmul(b.loadBf16AsF32(b.addr2D(w_ix, r, ix_heads, tid, 1)), ix_w_scale));
     b.ifEnd(if_w);
     b.workgroupBarrier();
 
@@ -173,17 +185,23 @@ pub fn buildDsaIxScores(a: std.mem.Allocator) ![]u32 {
     const kv = nc.emitE4m3x4(&b, kw, ksc256);
 
     const l4 = b.shl32(lane, b.constU32(2));
-    var total = b.constF32(0.0);
-    inline for (0..IDX_HEADS) |h| {
-        const qbase = b.uadd(b.constU32(h * IDX_DIM), l4);
-        var d = b.fmul(b.loadWorkgroup(sq, qbase), kv[0]);
-        d = b.fma(b.loadWorkgroup(sq, b.uadd(qbase, b.constU32(1))), kv[1], d);
-        d = b.fma(b.loadWorkgroup(sq, b.uadd(qbase, b.constU32(2))), kv[2], d);
-        d = b.fma(b.loadWorkgroup(sq, b.uadd(qbase, b.constU32(3))), kv[3], d);
-        d = nc.reduceWave32Sum(&b, d);
-        const pos_d = b.fMax(d, b.constF32(0.0));
-        total = b.fma(b.loadWorkgroup(sw, b.constU32(h)), pos_d, total);
-    }
+    const tot_v = b.declVarInit(tf32, b.constF32(0.0));
+    const hs_v = b.declVarInit(tu32, b.constU32(0));
+    const lp_sc = b.loopBegin();
+    const hs = b.loadVar(hs_v, tu32);
+    nc.loopCondDontUnroll(&b, lp_sc, b.uLt(hs, ix_heads));
+    const qbase = b.uadd(b.umul(hs, b.constU32(IDX_DIM)), l4);
+    var d = b.fmul(b.loadWorkgroup(sq, qbase), kv[0]);
+    d = b.fma(b.loadWorkgroup(sq, b.uadd(qbase, b.constU32(1))), kv[1], d);
+    d = b.fma(b.loadWorkgroup(sq, b.uadd(qbase, b.constU32(2))), kv[2], d);
+    d = b.fma(b.loadWorkgroup(sq, b.uadd(qbase, b.constU32(3))), kv[3], d);
+    d = nc.reduceWave32Sum(&b, d);
+    const pos_d = b.fMax(d, b.constF32(0.0));
+    b.storeVar(tot_v, b.fma(b.loadWorkgroup(sw, hs), pos_d, b.loadVar(tot_v, tf32)));
+    b.loopContinue(lp_sc);
+    b.storeVar(hs_v, b.uadd(hs, b.constU32(1)));
+    b.loopEnd(lp_sc);
+    const total = b.loadVar(tot_v, tf32);
 
     const in_tr = b.logicalAnd(tree_mode, b.uGe(j, tree_base));
     const ok_tr = b.logicalOr(b.logicalNot(in_tr), b.iNotEqual(b.and32(b.shr32(row_mask, b.select(tu32, in_tr, b.usub(j, tree_base), b.constU32(0))), b.constU32(1)), b.constU32(0)));

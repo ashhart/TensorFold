@@ -62,11 +62,25 @@ pub fn buildGdpDec(a: std.mem.Allocator) ![]u32 {
     const kept = b.loadSlotU32Hi(3);
     const commit = b.iNotEqual(b.loadSlotU32Lo(4), b.constU32(0));
     const eps = b.loadSlotF32Hi(4);
+    const h_num = b.loadSlotU32Lo(5);
+    const decay_lb = b.loadSlotF32Hi(5);
 
     const h = b.workgroupIdX();
     const t = b.localIdX(); // 0..511
     const sg = b.shr32(t, b.constU32(5)); // 0..15 (each sg handles 4 V-rows: sg*4 + 0..3)
     const lane = b.and32(t, b.constU32(31)); // 0..31 (each lane handles 4 K-cols: lane*4 + 0..3)
+
+    const oob_h = b.ifBegin(b.uGe(h, h_num));
+    b.ret();
+    b.ifEnd(oob_h);
+
+    const k_off = b.umul(h_num, b.constU32(DK));
+    const v_off = b.umul(h_num, b.constU32(DK + NH * DK));
+    const g_off = b.umul(h_num, b.constU32(DK + NH * DK + NH * DV));
+    const d_off = b.umul(h_num, b.constU32(DK + NH * DK + NH * DV + DV));
+    const b_off = b.uadd(d_off, h_num);
+    const qkvg_stride = b.uadd(b_off, b.umul(h_num, b.constU32(NH)));
+    const y_stride = b.umul(h_num, b.constU32(DV));
 
     const s_base = loadU64Param(&b, params, 0);
     const conv_base = loadU64Param(&b, params, 1);
@@ -118,12 +132,12 @@ pub fn buildGdpDec(a: std.mem.Allocator) ![]u32 {
         var if_k = b.ifBegin(b.uLt(lc, b.constU32(DK + NH * DK)));
         const ko = b.usub(lc, b.constU32(DK));
         const k_idx = b.uadd(b.umul(h, b.constU32(NH * DK)), ko);
-        b.storeVar(ch_qkv[c], b.uadd(b.constU32(K_OFF), k_idx));
+        b.storeVar(ch_qkv[c], b.uadd(k_off, k_idx));
         b.storeVar(cwp_v, b.addrU16(conv_k_ptr, b.shl32(k_idx, b.constU32(2))));
         b.elseBegin(&if_k);
         const vo = b.usub(lc, b.constU32(DK + NH * DK));
         const v_idx = b.uadd(b.umul(h, b.constU32(NH * DV)), vo);
-        b.storeVar(ch_qkv[c], b.uadd(b.constU32(V_OFF), v_idx));
+        b.storeVar(ch_qkv[c], b.uadd(v_off, v_idx));
         b.storeVar(cwp_v, b.addrU16(conv_v_ptr, b.shl32(v_idx, b.constU32(2))));
         b.ifEnd(if_k);
         b.ifEnd(if_q);
@@ -158,7 +172,7 @@ pub fn buildGdpDec(a: std.mem.Allocator) ![]u32 {
     nc.loopCondDontUnroll(&b, lp_kept, b.uLt(kr, kept));
 
     const log_r = b.and32(b.uConvert(tu32, b.shrU(b.typeU64(), kept_path, b.u32ToU64(b.shl32(kr, b.constU32(2))))), b.constU32(0xF));
-    const kh_idx = b.uadd(b.umul(log_r, b.constU32(H_NUM)), h);
+    const kh_idx = b.uadd(b.umul(log_r, h_num), h);
     const lxr_k = b.addrOff(lx_base, b.mulU64(b.u32ToU64(kh_idx), b.constU64(HEAD_CH * 2)));
     inline for (0..2) |c| {
         const if_c = b.ifBegin(if (c == 0) b.constBool(true) else has_c1);
@@ -230,7 +244,7 @@ pub fn buildGdpDec(a: std.mem.Allocator) ![]u32 {
     );
     const load_slot = b.and32(op_r, b.constU32(3));
     const if_tload = b.ifBegin(b.uGt(load_slot, b.constU32(0)));
-    const sl_h = b.uadd(b.umul(b.usub(load_slot, b.constU32(1)), b.constU32(H_NUM)), h);
+    const sl_h = b.uadd(b.umul(b.usub(load_slot, b.constU32(1)), h_num), h);
     const ts_h = b.addrOff(tree_s_base, b.mulU64(b.u32ToU64(sl_h), b.constU64(DV * DK * 4)));
     const tc_h = b.addrOff(tree_c_base, b.mulU64(b.u32ToU64(sl_h), b.constU64(3 * HEAD_CH * 2)));
     inline for (0..2) |c| {
@@ -249,8 +263,8 @@ pub fn buildGdpDec(a: std.mem.Allocator) ![]u32 {
     b.workgroupBarrier();
     b.ifEnd(if_rgt0);
 
-    const qkvg_row = b.addr2D(qkvg_ptr, r, b.constU32(QKVG_STRIDE), b.constU32(0), 1);
-    const rh_idx = b.uadd(b.umul(r, b.constU32(H_NUM)), h);
+    const qkvg_row = b.addr2D(qkvg_ptr, r, qkvg_stride, b.constU32(0), 1);
+    const rh_idx = b.uadd(b.umul(r, h_num), h);
     const lxr = b.addrOff(lx_base, b.mulU64(b.u32ToU64(rh_idx), b.constU64(HEAD_CH * 2)));
 
     // 1. Causal conv4 + SiLU + BF16 round into t_qkv
@@ -272,12 +286,13 @@ pub fn buildGdpDec(a: std.mem.Allocator) ![]u32 {
         b.ifEnd(if_c);
     }
 
-    // 2. Decay & 3 betas (thread 0)
+    // 2. Decay (with configurable log-decay lower bound) & 3 betas (thread 0)
     const if_t0 = b.ifBegin(b.iEqual(t, b.constU32(0)));
-    const d_in = b.loadBf16AsF32(b.addrU16(qkvg_row, b.uadd(b.constU32(D_OFF), h)));
-    const ge = b.exp(b.fmul(neg_a, nc.emitSoftplus(&b, b.fadd(d_in, dt_b))));
+    const d_in = b.loadBf16AsF32(b.addrU16(qkvg_row, b.uadd(d_off, h)));
+    const log_g = b.fMax(b.fmul(neg_a, nc.emitSoftplus(&b, b.fadd(d_in, dt_b))), decay_lb);
+    const ge = b.exp(log_g);
     b.storeWorkgroup(t_gb, b.constU32(0), ge);
-    const b_base_off = b.uadd(b.constU32(B_OFF), b.umul(h, b.constU32(NH)));
+    const b_base_off = b.uadd(b_off, b.umul(h, b.constU32(NH)));
     inline for (0..NH) |m| {
         const bm = nc.emitSigmoid(&b, b.loadBf16AsF32(b.addrU16(qkvg_row, b.uadd(b_base_off, b.constU32(m)))));
         b.storeWorkgroup(t_gb, b.constU32(1 + m), bm);
@@ -346,7 +361,7 @@ pub fn buildGdpDec(a: std.mem.Allocator) ![]u32 {
     const q_inv = b.fmul(b.inverseSqrt(b.fadd(nc.reduceWave32Sum(&b, q_ss), b.constF32(1e-6))), b.constF32(Q_SCALE));
     inline for (0..4) |ki| qn[ki] = b.fmul(qn[ki], q_inv);
 
-    const g_base = b.uadd(b.uadd(b.constU32(G_OFF), b.umul(h, b.constU32(DV))), v_row0);
+    const g_base = b.uadd(b.uadd(g_off, b.umul(h, b.constU32(DV))), v_row0);
     inline for (0..4) |j| {
         var dot_q = b.fmul(b.loadVar(st[j][0], tf32), qn[0]);
         dot_q = b.fma(b.loadVar(st[j][1], tf32), qn[1], dot_q);
@@ -367,7 +382,7 @@ pub fn buildGdpDec(a: std.mem.Allocator) ![]u32 {
     const tot_u = nc.reduceWave32Sum(&b, b.fma(uv0, uv0, b.fmul(uv1, uv1)));
     const rstd = b.inverseSqrt(b.fadd(b.fmul(tot_u, b.constF32(1.0 / @as(f32, @floatFromInt(DV)))), eps));
     const h_off = b.umul(h, b.constU32(DV));
-    const yr = b.addr2D(y_ptr, r, b.constU32(H_NUM * DV), h_off, 1);
+    const yr = b.addr2D(y_ptr, r, y_stride, h_off, 1);
     const on0 = b.loadBf16AsF32(b.addrU16(o_norm_ptr, b.uadd(h_off, lane)));
     const on1 = b.loadBf16AsF32(b.addrU16(o_norm_ptr, b.uadd(h_off, b.uadd(lane, b.constU32(32)))));
     b.storeF32AsBf16(b.addrU16(yr, lane), b.fmul(b.fmul(uv0, rstd), on0));
@@ -377,7 +392,7 @@ pub fn buildGdpDec(a: std.mem.Allocator) ![]u32 {
     // Optional Tree MTP DFS stack save AFTER step r
     const save_slot = b.shr32(op_r, b.constU32(2));
     const if_tsave = b.ifBegin(b.uGt(save_slot, b.constU32(0)));
-    const sv_h = b.uadd(b.umul(b.usub(save_slot, b.constU32(1)), b.constU32(H_NUM)), h);
+    const sv_h = b.uadd(b.umul(b.usub(save_slot, b.constU32(1)), h_num), h);
     const ts_sh = b.addrOff(tree_s_base, b.mulU64(b.u32ToU64(sv_h), b.constU64(DV * DK * 4)));
     const tc_sh = b.addrOff(tree_c_base, b.mulU64(b.u32ToU64(sv_h), b.constU64(3 * HEAD_CH * 2)));
     inline for (0..2) |c| {

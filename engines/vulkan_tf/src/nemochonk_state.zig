@@ -189,6 +189,22 @@ pub const DsaState = struct {
     ix: Buffer = .{}, // [max_ctx, 132B fp8]
 };
 
+fn mulSz(a: usize, b: usize) !usize {
+    return std.math.mul(usize, a, b) catch return error.ContextTooLarge;
+}
+
+fn addSz(a: usize, b: usize) !usize {
+    return std.math.add(usize, a, b) catch return error.ContextTooLarge;
+}
+
+fn mulSz3(a: usize, b: usize, c: usize) !usize {
+    return mulSz(try mulSz(a, b), c);
+}
+
+fn addU64(a: u64, b: u64) !u64 {
+    return std.math.add(u64, a, b) catch return error.ContextTooLarge;
+}
+
 pub const State = struct {
     a: std.mem.Allocator,
     ctx: *gpu.Context,
@@ -204,6 +220,8 @@ pub const State = struct {
     total_bytes: u64 = 0,
 
     pub fn init(a: std.mem.Allocator, ctx: *gpu.Context, c: Config, max_ctx: u32, has_mtp: bool) !State {
+        if (max_ctx == 0 or max_ctx > c.max_pos) return error.ContextTooLarge;
+        try c.validate();
         const gdp = try a.alloc(GdpState, c.num_gdp);
         var owned_gdp = false;
         errdefer if (!owned_gdp) a.free(gdp);
@@ -221,38 +239,44 @@ pub const State = struct {
         owned_gdp = true;
         errdefer st.deinit();
 
-        const s_bytes: usize = kgdp.H_NUM * kgdp.DV * kgdp.DK * 4;
-        const conv_bytes: usize = kgdp.H_NUM * (kgdp.TAPS - 1) * kgdp.HEAD_CH * 2;
-        const lg_bytes: usize = LOG_ROWS * kgdp.H_NUM * 4;
-        const lk_bytes: usize = LOG_ROWS * kgdp.H_NUM * kgdp.NH * kgdp.DK * 4;
-        const lu_bytes: usize = LOG_ROWS * kgdp.H_NUM * kgdp.NH * kgdp.DV * 4;
-        const lx_bytes: usize = LOG_ROWS * kgdp.H_NUM * kgdp.HEAD_CH * 2;
-
-        for (st.gdp) |*g| {
-            g.S = try ctx.allocDeviceBuffer(s_bytes);
-            g.conv = try ctx.allocDeviceBuffer(conv_bytes);
-            g.log_g = try ctx.allocDeviceBuffer(lg_bytes);
-            g.log_k = try ctx.allocDeviceBuffer(lk_bytes);
-            g.log_u = try ctx.allocDeviceBuffer(lu_bytes);
-            g.log_x = try ctx.allocDeviceBuffer(lx_bytes);
-            st.total_bytes += s_bytes + conv_bytes + lg_bytes + lk_bytes + lu_bytes + lx_bytes;
+        if (st.gdp.len > 0) {
+            const h_num: usize = c.gdp_heads;
+            const s_bytes = try mulSz(h_num, kgdp.DV * kgdp.DK * 4);
+            const conv_bytes = try mulSz(h_num, (kgdp.TAPS - 1) * kgdp.HEAD_CH * 2);
+            const lg_bytes = try mulSz(h_num, LOG_ROWS * 4);
+            const lk_bytes = try mulSz(h_num, LOG_ROWS * kgdp.NH * kgdp.DK * 4);
+            const lu_bytes = try mulSz(h_num, LOG_ROWS * kgdp.NH * kgdp.DV * 4);
+            const lx_bytes = try mulSz(h_num, LOG_ROWS * kgdp.HEAD_CH * 2);
+            const per_gdp: u64 = try addU64(
+                try addU64(s_bytes, conv_bytes),
+                try addU64(try addU64(lg_bytes, lk_bytes), try addU64(lu_bytes, lx_bytes)),
+            );
+            for (st.gdp) |*g| {
+                g.S = try ctx.allocDeviceBuffer(s_bytes);
+                g.conv = try ctx.allocDeviceBuffer(conv_bytes);
+                g.log_g = try ctx.allocDeviceBuffer(lg_bytes);
+                g.log_k = try ctx.allocDeviceBuffer(lk_bytes);
+                g.log_u = try ctx.allocDeviceBuffer(lu_bytes);
+                g.log_x = try ctx.allocDeviceBuffer(lx_bytes);
+                st.total_bytes = try addU64(st.total_bytes, per_gdp);
+            }
         }
 
-        const kv_row: usize = kdsa.BF16_KV_ROW;
-        const kv_bytes: usize = @as(usize, max_ctx) * kv_row;
-        const ix_bytes: usize = @as(usize, max_ctx) * kdsa.FP8_IX_ROW;
-        for (st.dsa) |*d| {
-            d.kv = try ctx.allocDeviceBuffer(kv_bytes);
-            d.ix = try ctx.allocDeviceBuffer(ix_bytes);
-            st.total_bytes += kv_bytes + ix_bytes;
-        }
-
-        if (has_mtp) {
-            const mkv_bytes: usize = @as(usize, max_ctx) * kdsa.BF16_KV_ROW;
-            st.mtp_dsa = .{};
-            st.mtp_dsa.?.kv = try ctx.allocDeviceBuffer(mkv_bytes);
-            st.mtp_dsa.?.ix = try ctx.allocDeviceBuffer(ix_bytes);
-            st.total_bytes += mkv_bytes + ix_bytes;
+        if (st.dsa.len > 0 or has_mtp) {
+            const kv_bytes = try mulSz(@as(usize, max_ctx), kdsa.BF16_KV_ROW);
+            const ix_bytes = try mulSz(@as(usize, max_ctx), kdsa.FP8_IX_ROW);
+            const per_dsa = try addU64(kv_bytes, ix_bytes);
+            for (st.dsa) |*d| {
+                d.kv = try ctx.allocDeviceBuffer(kv_bytes);
+                d.ix = try ctx.allocDeviceBuffer(ix_bytes);
+                st.total_bytes = try addU64(st.total_bytes, per_dsa);
+            }
+            if (has_mtp) {
+                st.mtp_dsa = .{};
+                st.mtp_dsa.?.kv = try ctx.allocDeviceBuffer(kv_bytes);
+                st.mtp_dsa.?.ix = try ctx.allocDeviceBuffer(ix_bytes);
+                st.total_bytes = try addU64(st.total_bytes, per_dsa);
+            }
         }
 
         st.reset();
@@ -458,12 +482,14 @@ pub const Scratch = struct {
     total_bytes: u64 = 0,
 
     pub fn init(ctx: *gpu.Context, c: *const Config, rows_max: u32, max_ctx: u32) !Scratch {
+        if (rows_max == 0 or max_ctx == 0 or max_ctx > c.max_pos) return error.ContextTooLarge;
+        try c.validate();
         const R: usize = rows_max;
         const H: usize = c.hidden;
-        const P: usize = R * c.topk;
         const ix_rows: u32 = @min(rows_max, 32);
         const logits_rows: u32 = 16;
-        const tiles_max: usize = P / kmxfp4.XP_TM + c.experts + 16;
+        const ids_b = try mulSz(try addSz(R, 8), 4);
+        const rh_b = try mulSz3(R, H, 2);
 
         var sc = Scratch{
             .ctx = ctx,
@@ -473,59 +499,80 @@ pub const Scratch = struct {
         };
         errdefer sc.deinit();
 
-        sc.ids = try ctx.allocHostBuffer((R + 8) * 4);
-        sc.streams = try ctx.allocDeviceBuffer(R * 3 * H * 2);
-        sc.x_mixer = try ctx.allocDeviceBuffer(R * H * 2);
-        sc.x_shortcut = try ctx.allocDeviceBuffer(R * H * 2);
-        sc.x_ffn = try ctx.allocDeviceBuffer(R * H * 2);
-        sc.m_out = try ctx.allocDeviceBuffer(R * H * 2);
-        sc.f_out = try ctx.allocDeviceBuffer(R * H * 2);
-        sc.s_out = try ctx.allocDeviceBuffer(R * H * 2);
-        sc.h_final = try ctx.allocDeviceBuffer(R * H * 2);
-        sc.qkvg = try ctx.allocDeviceBuffer(R * c.gdpQkvgDbDim() * 2);
-        sc.gdp_y = try ctx.allocDeviceBuffer(R * c.gdpOutDim() * 2);
-        sc.dsa_qkv = try ctx.allocDeviceBuffer(R * c.dsaQkvIxDim() * 2);
-        sc.dsa_y = try ctx.allocDeviceBuffer(R * c.dsaOutDim() * 2);
-        sc.ix_qn = try ctx.allocDeviceBuffer(R * H * 2);
-        sc.ix_q = try ctx.allocDeviceBuffer(R * c.ix_heads * c.ix_dim * 2);
-        sc.ix_w = try ctx.allocDeviceBuffer(R * c.ix_heads * 2);
-        sc.ix_scores = try ctx.allocDeviceBuffer(@as(usize, ix_rows) * max_ctx * 4);
-        sc.topk_idx = try ctx.allocDeviceBuffer(R * c.dsa_topk * 4);
-        sc.dsa_partial = try ctx.allocDeviceBuffer(16 * c.attn_heads * 16 * (c.head_dim + 2) * 4);
-        sc.dense_act = try ctx.allocDeviceBuffer(R * c.dense_inter * 2);
-        sc.rlogits = try ctx.allocDeviceBuffer(R * c.experts * 4);
-        sc.tids = try ctx.allocDeviceBuffer(P * 4);
-        sc.tw = try ctx.allocDeviceBuffer(P * 4);
-        sc.slots = try ctx.allocDeviceBuffer(@as(usize, c.experts) * 3 * 4);
-        sc.nslots = try ctx.allocDeviceBuffer(16);
-        sc.pairs = try ctx.allocDeviceBuffer(P * 4);
-        sc.where = try ctx.allocDeviceBuffer(P * 4);
-        sc.xp_tiles = try ctx.allocDeviceBuffer(tiles_max * 16);
-        sc.xp_ind = try ctx.allocDeviceBuffer(64);
-        sc.lat_in = try ctx.allocDeviceBuffer(R * c.latent * 2);
-        sc.xp_act = try ctx.allocDeviceBuffer(P * c.moe_inter * 2);
-        sc.xp_out = try ctx.allocDeviceBuffer(P * c.latent * 2);
-        sc.lat_norm = try ctx.allocDeviceBuffer(R * c.latent * 2);
-        sc.sh_act = try ctx.allocDeviceBuffer(R * c.moe_inter * 2);
-        sc.mtp_sync_ids = try ctx.allocHostBuffer((R + 8) * 4);
-        sc.mtp_cat = try ctx.allocDeviceBuffer(R * 2 * H * 2);
-        sc.mtp_res = try ctx.allocDeviceBuffer(R * H * 2);
-        sc.mtp_h_out = try ctx.allocDeviceBuffer(R * H * 2);
-        sc.mtp_h_b = try ctx.allocDeviceBuffer(H * 2);
-        sc.mtp_h_in = try ctx.allocDeviceBuffer(16 * H * 2);
-        sc.mtp_h_pool = try ctx.allocDeviceBuffer(16 * H * 2);
-        sc.gdp_tree_S = try ctx.allocDeviceBuffer(3 * kgdp.H_NUM * kgdp.DV * kgdp.DK * 4);
-        sc.gdp_tree_conv = try ctx.allocDeviceBuffer(3 * kgdp.H_NUM * (kgdp.TAPS - 1) * kgdp.HEAD_CH * 2);
-        sc.tree_mask = try ctx.allocHostBuffer(18 * 4);
-        sc.copy_idx = try ctx.allocHostBuffer(16 * 4);
-        sc.tree_top3_part = try ctx.allocDeviceBuffer(4 * 128 * 32);
-        sc.tree_top3 = try ctx.allocHostBuffer(4 * 32);
-        sc.logits = try ctx.allocDeviceBuffer(@as(usize, logits_rows) * c.vocab * 4);
-        sc.argmax_part = try ctx.allocDeviceBuffer(@as(usize, logits_rows) * 128 * 8);
-        sc.tokens = try ctx.allocHostBuffer((R + 8) * 4);
+        sc.ids = try ctx.allocHostBuffer(ids_b);
+        sc.streams = try ctx.allocDeviceBuffer(try mulSz(rh_b, 3));
+        sc.x_mixer = try ctx.allocDeviceBuffer(rh_b);
+        sc.x_shortcut = try ctx.allocDeviceBuffer(rh_b);
+        sc.x_ffn = try ctx.allocDeviceBuffer(rh_b);
+        sc.m_out = try ctx.allocDeviceBuffer(rh_b);
+        sc.f_out = try ctx.allocDeviceBuffer(rh_b);
+        sc.s_out = try ctx.allocDeviceBuffer(rh_b);
+        sc.h_final = try ctx.allocDeviceBuffer(rh_b);
+        if (c.num_gdp > 0) {
+            const h_num: usize = c.gdp_heads;
+            sc.qkvg = try ctx.allocDeviceBuffer(try mulSz3(R, c.gdpQkvgDbDim(), 2));
+            sc.gdp_y = try ctx.allocDeviceBuffer(try mulSz3(R, c.gdpOutDim(), 2));
+            sc.gdp_tree_S = try ctx.allocDeviceBuffer(try mulSz(h_num, 3 * kgdp.DV * kgdp.DK * 4));
+            sc.gdp_tree_conv = try ctx.allocDeviceBuffer(try mulSz(h_num, 3 * (kgdp.TAPS - 1) * kgdp.HEAD_CH * 2));
+        }
+        if (c.num_dsa > 0 or c.mtp != null) {
+            const ix_q_dim = try mulSz(c.ix_heads, c.ix_dim);
+            const head_p = try addSz(c.head_dim, 2);
+            sc.dsa_qkv = try ctx.allocDeviceBuffer(try mulSz3(R, c.dsaQkvIxDim(), 2));
+            sc.dsa_y = try ctx.allocDeviceBuffer(try mulSz3(R, c.dsaOutDim(), 2));
+            sc.ix_qn = try ctx.allocDeviceBuffer(rh_b);
+            sc.ix_q = try ctx.allocDeviceBuffer(try mulSz3(R, ix_q_dim, 2));
+            sc.ix_w = try ctx.allocDeviceBuffer(try mulSz3(R, c.ix_heads, 2));
+            sc.ix_scores = try ctx.allocDeviceBuffer(try mulSz3(ix_rows, max_ctx, 4));
+            sc.topk_idx = try ctx.allocDeviceBuffer(try mulSz3(R, c.dsa_topk, 4));
+            sc.dsa_partial = try ctx.allocDeviceBuffer(try mulSz3(16 * 16 * 4, c.attn_heads, head_p));
+            sc.tree_mask = try ctx.allocHostBuffer(18 * 4);
+        }
+        if (c.num_dense_ffn > 0) {
+            sc.dense_act = try ctx.allocDeviceBuffer(try mulSz3(R, c.dense_inter, 2));
+        }
+        if (c.num_moe > 0 or (c.mtp != null and c.mtp.?.is_moe)) {
+            const experts: usize = c.experts;
+            const latent: usize = c.latent;
+            const moe_inter: usize = c.moe_inter;
+            const P = try mulSz(R, c.topk);
+            const p_u32 = try mulSz(P, 4);
+            const r_lat = try mulSz3(R, latent, 2);
+            const tiles_max = try addSz(try addSz(P / kmxfp4.XP_TM, experts), 16);
+            sc.rlogits = try ctx.allocDeviceBuffer(try mulSz3(R, experts, 4));
+            sc.tids = try ctx.allocDeviceBuffer(p_u32);
+            sc.tw = try ctx.allocDeviceBuffer(p_u32);
+            sc.slots = try ctx.allocDeviceBuffer(try mulSz(experts, 12));
+            sc.nslots = try ctx.allocDeviceBuffer(16);
+            sc.pairs = try ctx.allocDeviceBuffer(p_u32);
+            sc.where = try ctx.allocDeviceBuffer(p_u32);
+            sc.xp_tiles = try ctx.allocDeviceBuffer(try mulSz(tiles_max, 16));
+            sc.xp_ind = try ctx.allocDeviceBuffer(64);
+            sc.lat_in = try ctx.allocDeviceBuffer(r_lat);
+            sc.xp_act = try ctx.allocDeviceBuffer(try mulSz3(P, moe_inter, 2));
+            sc.xp_out = try ctx.allocDeviceBuffer(try mulSz3(P, latent, 2));
+            sc.lat_norm = try ctx.allocDeviceBuffer(r_lat);
+            if (c.shared_experts > 0) sc.sh_act = try ctx.allocDeviceBuffer(try mulSz3(R, moe_inter, 2));
+        }
+        if (c.mtp != null) {
+            const h16 = try mulSz3(16, H, 2);
+            sc.mtp_sync_ids = try ctx.allocHostBuffer(ids_b);
+            sc.mtp_cat = try ctx.allocDeviceBuffer(try mulSz(rh_b, 2));
+            sc.mtp_res = try ctx.allocDeviceBuffer(rh_b);
+            sc.mtp_h_out = try ctx.allocDeviceBuffer(rh_b);
+            sc.mtp_h_b = try ctx.allocDeviceBuffer(try mulSz(H, 2));
+            sc.mtp_h_in = try ctx.allocDeviceBuffer(h16);
+            sc.mtp_h_pool = try ctx.allocDeviceBuffer(h16);
+            sc.copy_idx = try ctx.allocHostBuffer(16 * 4);
+            sc.tree_top3_part = try ctx.allocDeviceBuffer(4 * 128 * 32);
+            sc.tree_top3 = try ctx.allocHostBuffer(4 * 32);
+        }
+        sc.logits = try ctx.allocDeviceBuffer(try mulSz3(logits_rows, c.vocab, 4));
+        sc.argmax_part = try ctx.allocDeviceBuffer(try mulSz3(logits_rows, 128, 8));
+        sc.tokens = try ctx.allocHostBuffer(ids_b);
 
         inline for (@typeInfo(Scratch).@"struct".field_names, @typeInfo(Scratch).@"struct".field_types) |fname, FT| {
-            if (FT == Buffer) sc.total_bytes += @field(sc, fname).len;
+            if (FT == Buffer) sc.total_bytes = try addU64(sc.total_bytes, @field(sc, fname).len);
         }
         return sc;
     }

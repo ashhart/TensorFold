@@ -39,13 +39,14 @@ pub fn emitRoundBf16(b: *Builder, x: u32) u32 {
     return b.bitcast(b.typeF32(), b.and32(rounded, b.constU32(0xFFFF0000)));
 }
 
-/// Clamped squared ReLU matching Mistral 5 reference (with BF16 rounding after tanh clamp).
+/// Clamped squared ReLU matching Mistral 5 reference (NaN-proof tanh input clamp + BF16 round).
 pub fn emitClampedRelu2(b: *Builder, x: u32, clamp_scale: u32) u32 {
     const tf32 = b.typeF32();
     const out_v = b.declVarInit(tf32, b.constF32(0.0));
     const if_pos = b.ifBegin(b.fGt(x, b.constF32(0.0)));
     const safe_cs = b.fMax(clamp_scale, b.constF32(1e-6));
-    const t = b.fmul(safe_cs, b.tanh(b.fdiv(x, safe_cs)));
+    const ratio = b.fMin(b.fdiv(x, safe_cs), b.constF32(15.0));
+    const t = b.fmul(safe_cs, b.tanh(ratio));
     const c = emitRoundBf16(b, t);
     b.storeVar(out_v, b.fmul(c, c));
     b.ifEnd(if_pos);
