@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: allow cache benchmark checks to load on Windows without POSIX file locking (Carries #10579) (#10674)
+
 - nemochonk(cuda): add 3.4K SM12.1 Tensor Core DSA/MoE prefill, split-K LBF11 decode, 64K shortlist, and native 5-layer Tree-DFlash2 drafter (#10647)
 
 - qwen4(cuda): add TFQ (FITQ 1.0) planner, SM 8.0-12.1 capability checks, discrete-VRAM vs host-RAM budgeter, and bit-exact host oracle (#10643)
