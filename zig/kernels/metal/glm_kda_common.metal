@@ -1,4 +1,4 @@
-// Shared helpers for glm_kda_window.metal and glm_kda_parts.metal (appended to kda_rows).
+// Shared helpers for glm_kda_window and glm_kda_parts (appended to kda_rows).
 #ifndef TF_GLM_KDA_COMMON_H
 #define TF_GLM_KDA_COMMON_H
 
