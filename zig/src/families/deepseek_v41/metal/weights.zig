@@ -320,10 +320,10 @@ fn loadFp8(w: *Layer, l: *Loader, a: std.mem.Allocator, io: std.Io, device: mtl.
             p.* = .{ w1[0], w1[1], w3[0], w3[1], w2[0], w2[1] };
         }
     }
-    const arena = try device.buffer(@max(l.size, 256), mtl.ResourceOptions.shared);
+    const arena = try device.buffer(@max(l.size, 256), mtl.ResourceOptions.shared_untracked);
     errdefer arena.deinit();
     try l.fill(io, arena.contents()[0..l.size]);
-    const table = try device.buffer(if (use_tfq6) 256 else ex.count * @sizeOf(experts.ExpertPtrs), mtl.ResourceOptions.shared);
+    const table = try device.buffer(if (use_tfq6) 256 else ex.count * @sizeOf(experts.ExpertPtrs), mtl.ResourceOptions.shared_untracked);
     errdefer table.deinit();
     if (use_tfq6) {
         w.tfq6 = try tfq6w.load(a, device, l.pack.dir, c, layer);
@@ -437,7 +437,7 @@ pub fn loadTopFrom(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *
     const norm = try pack.need("norm.weight");
     if (!(norm.is(.bf16, &.{c.hidden}) or norm.is(.f32, &.{c.hidden}))) return error.BadNativeTensor;
     off[2] = try l.add(norm, .f32, align_raw);
-    const arena = try device.buffer(@max(l.size, 256), mtl.ResourceOptions.shared);
+    const arena = try device.buffer(@max(l.size, 256), mtl.ResourceOptions.shared_untracked);
     errdefer arena.deinit();
     try l.fill(io, arena.contents()[0..l.size]);
     if (head) |h| try x3w.checkMarker(h, arena.contents()[0..l.size]);

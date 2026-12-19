@@ -71,7 +71,7 @@ pub fn Kernels(comptime metal: type) type {
                     const vec_b = values * max_r * 4;
                     const gend_b = values * max_nc * 4;
                     const total = mat_b * 6 + m_b + vec_b * 2 + gend_b + 256;
-                    if (device.buffer(total, metal.ResourceOptions.private)) |scratch| {
+                    if (device.buffer(total, metal.ResourceOptions.private_untracked)) |scratch| {
                         return .{ .qkv = qkv, .wy = wy, .recur = recur, .scratch = scratch, .max_r = max_r };
                     } else |_| {}
                 }

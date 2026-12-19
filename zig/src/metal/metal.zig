@@ -38,6 +38,7 @@ pub const ane = @import("ane.zig");
 pub const ane_share = @import("ane_share.zig");
 pub const metal4 = @import("metal4.zig");
 pub const lbf11 = @import("lbf11.zig");
+pub const turbo_arena = @import("turbo_arena.zig");
 
 test {
     std.testing.refAllDecls(@This());
