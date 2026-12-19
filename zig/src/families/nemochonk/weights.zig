@@ -11,6 +11,7 @@ const DenseWeight = kernels.DenseWeight;
 
 pub const LoadOptions = struct {
     load_mtp: bool = true,
+    build_shortlist: bool = false,
     private_experts: bool = true,
     dir: []const u8 = "",
     io: ?std.Io = null,
@@ -21,6 +22,9 @@ pub const WideConn = struct {
     read_logit: Ref,
     write_logit: Ref,
     ret_logit: Ref,
+    rd: [3]f32 = .{ 0, 0, 0 },
+    ww: [3]f32 = .{ 0, 0, 0 },
+    rt: [3]f32 = .{ 0, 0, 0 },
 };
 
 pub const Gdp = struct {
@@ -56,6 +60,7 @@ pub const DenseFfn = struct {
 
 pub const Moe = struct {
     shortcut_read_logit: ?Ref = null, // null for MTP single-stream
+    shortcut_rd: [3]f32 = .{ 0, 0, 0 },
     shortcut_norm: ?Ref = null, // null for non-shortcut MTP
     gate_down_fused: DenseWeight, // [1280, 3072] exact BF16 (512 gate | 768 down_proj)
     gate: DenseWeight, // zero-copy slice [0..512] of gate_down_fused
@@ -85,6 +90,7 @@ pub const Block = struct {
 pub const Head = struct {
     tok_emb: Ref, // [vocab, hidden] BF16 (zero-copy shard mmap)
     read_logit: Ref, // [3] BF16
+    read_sc: [3]f32 = .{ 0, 0, 0 },
     norm: Ref, // [hidden] BF16
     lm_head: DenseWeight, // [vocab, hidden] exact BF16 in Private+Untracked
     draft_head: DenseWeight, // exact BF16 shortlist for MTP drafting only (zero quant)
@@ -112,7 +118,51 @@ fn fmt(buf: []u8, comptime f: []const u8, args: anytype) ![]const u8 {
     return std.fmt.bufPrint(buf, f, args);
 }
 
-fn loadWideConn(src: store.Source, p: *Packer, sub: u32, kind: []const u8) !WideConn {
+fn bf16BitsToF32(bits: u16) f32 {
+    return @bitCast(@as(u32, bits) << 16);
+}
+
+fn roundToBf16F32(x: f32) f32 {
+    const bits: u32 = @bitCast(x);
+    if ((bits & 0x7F80_0000) == 0x7F80_0000) return x;
+    const lsb = (bits >> 16) & 1;
+    return @bitCast((bits +% (0x7FFF + lsb)) & 0xFFFF_0000);
+}
+
+fn sigmoidF32(x: f32) f32 {
+    return 1.0 / (1.0 + @exp(-x));
+}
+
+fn readBf16x3(t: store.Tensor) [3]f32 {
+    const raw = t.ref.buf.contents();
+    var out: [3]f32 = undefined;
+    for (0..3) |i| {
+        const b = std.mem.readInt(u16, raw[t.ref.off + i * 2 ..][0..2], .little);
+        out[i] = bf16BitsToF32(b);
+    }
+    return out;
+}
+
+fn precomputeReadSc(t: store.Tensor) [3]f32 {
+    const v = readBf16x3(t);
+    return .{ roundToBf16F32(sigmoidF32(v[0])), roundToBf16F32(sigmoidF32(v[1])), roundToBf16F32(sigmoidF32(v[2])) };
+}
+
+fn precomputeWriteSc(t: store.Tensor) [3]f32 {
+    const v = readBf16x3(t);
+    return .{ roundToBf16F32(2.0 * sigmoidF32(v[0])), roundToBf16F32(2.0 * sigmoidF32(v[1])), roundToBf16F32(2.0 * sigmoidF32(v[2])) };
+}
+
+fn precomputeRetSc(t: store.Tensor, max_forget: f32) [3]f32 {
+    const v = readBf16x3(t);
+    return .{
+        roundToBf16F32(1.0 - max_forget * sigmoidF32(-v[0])),
+        roundToBf16F32(1.0 - max_forget * sigmoidF32(-v[1])),
+        roundToBf16F32(1.0 - max_forget * sigmoidF32(-v[2])),
+    };
+}
+
+fn loadWideConn(src: store.Source, p: *Packer, sub: u32, kind: []const u8, max_forget: f32) !WideConn {
     var b: [128]u8 = undefined;
     const rl = try src.get(try fmt(&b, "layers.{d}.{s}_connection.reader.read_logit", .{ sub, kind }), .bf16, &.{3});
     const wl = try src.get(try fmt(&b, "layers.{d}.{s}_connection.writer.write_logit", .{ sub, kind }), .bf16, &.{3});
@@ -121,6 +171,9 @@ fn loadWideConn(src: store.Source, p: *Packer, sub: u32, kind: []const u8) !Wide
         .read_logit = try p.copyPrivate(rl),
         .write_logit = try p.copyPrivate(wl),
         .ret_logit = try p.copyPrivate(rt),
+        .rd = precomputeReadSc(rl),
+        .ww = precomputeWriteSc(wl),
+        .rt = precomputeRetSc(rt, max_forget),
     };
 }
 
@@ -169,7 +222,9 @@ fn loadMoe(c: *const Config, prefix: []const u8, has_wide: bool, has_shortcut: b
     const I = c.moe_inter;
     const E = c.experts;
 
-    const srl: ?Ref = if (has_wide) try p.copyPrivate(try src.get(try fmt(&b, "{s}.shortcut_moe_reader.read_logit", .{prefix}), .bf16, &.{3})) else null;
+    const srl_t = if (has_wide) try src.get(try fmt(&b, "{s}.shortcut_moe_reader.read_logit", .{prefix}), .bf16, &.{3}) else null;
+    const srl: ?Ref = if (srl_t) |t| try p.copyPrivate(t) else null;
+    const srd: [3]f32 = if (srl_t) |t| precomputeReadSc(t) else .{ 0, 0, 0 };
     const sn: ?Ref = if (has_shortcut) try p.copyPrivate(try src.get(try fmt(&b, "{s}.shortcut_moe_pre_norm.weight", .{prefix}), .bf16, &.{H})) else null;
     const gate = try src.get(try fmt(&b, "{s}.gate.weight", .{prefix}), .bf16, &.{ E, H });
     const rb = try p.copyPrivate(try src.get(try fmt(&b, "{s}.router_biases", .{prefix}), .f32, &.{E}));
@@ -241,6 +296,7 @@ fn loadMoe(c: *const Config, prefix: []const u8, has_wide: bool, has_shortcut: b
     const gd_fused = try p.fused(&.{ gate, dp }, H);
     return .{
         .shortcut_read_logit = srl,
+        .shortcut_rd = srd,
         .shortcut_norm = sn,
         .gate_down_fused = gd_fused,
         .gate = gd_fused.sliceRows(0, E),
@@ -298,7 +354,7 @@ pub const Model = struct {
             const spec = c.blocks()[bi];
             const ms = spec.mixer_sub;
             const an = try packer.copyPrivate(try src.get(try fmt(&b, "layers.{d}.attention_norm.weight", .{ms}), .bf16, &.{H}));
-            const ac = try loadWideConn(src, &packer, ms, "attention");
+            const ac = try loadWideConn(src, &packer, ms, "attention", c.max_forget);
 
             const mixer: @TypeOf(m.blocks[0].mixer) = switch (spec.mixer) {
                 .gdp => blk: {
@@ -334,7 +390,7 @@ pub const Model = struct {
                 .dense => blk: {
                     const fs = spec.ffn_sub;
                     fn_ref = try packer.copyPrivate(try src.get(try fmt(&b, "layers.{d}.ffn_norm.weight", .{fs}), .bf16, &.{H}));
-                    fc_opt = try loadWideConn(src, &packer, fs, "ffn");
+                    fc_opt = try loadWideConn(src, &packer, fs, "ffn", c.max_forget);
                     const w1 = try src.get(try fmt(&b, "layers.{d}.ffn.ffn.w1.weight", .{fs}), .bf16, &.{ c.dense_inter, H });
                     const w2 = try src.get(try fmt(&b, "layers.{d}.ffn.ffn.w2.weight", .{fs}), .bf16, &.{ H, c.dense_inter });
                     break :blk .{ .dense = .{
@@ -345,7 +401,7 @@ pub const Model = struct {
                 .moe => blk: {
                     const fs = spec.ffn_sub;
                     fn_ref = try packer.copyPrivate(try src.get(try fmt(&b, "layers.{d}.ffn_norm.weight", .{fs}), .bf16, &.{H}));
-                    fc_opt = try loadWideConn(src, &packer, fs, "ffn");
+                    fc_opt = try loadWideConn(src, &packer, fs, "ffn", c.max_forget);
                     break :blk .{ .moe = try loadMoe(&c, try fmt(&b, "layers.{d}", .{fs}), true, true, src, device, queue, &packer, opts) };
                 },
             };
@@ -364,7 +420,9 @@ pub const Model = struct {
 
         const emb = try src.get("tok_embeddings.weight", .bf16, &.{ c.vocab, H });
         const tok_emb = if (opts.private_experts) (try packer.one(emb)).w else emb.ref;
-        const frl = try packer.copyPrivate(try src.get("wide_residual_readout.read_logit", .bf16, &.{3}));
+        const frl_t = try src.get("wide_residual_readout.read_logit", .bf16, &.{3});
+        const frl = try packer.copyPrivate(frl_t);
+        const frd = precomputeReadSc(frl_t);
         const fnorm = try packer.copyPrivate(try src.get("norm.weight", .bf16, &.{H}));
         const lmh = try src.get("output.weight", .bf16, &.{ c.vocab, H });
         const temp_heads = (opts.lbf11_k != null);
@@ -377,7 +435,7 @@ pub const Model = struct {
             try packer.blits.append(packer.gpa, .{ .src = lmh.ref, .dst = .{ .buf = tb, .off = 0 }, .bytes = bytes });
             break :blk .{ .w = .{ .buf = tb }, .N = c.vocab, .K = H };
         } else try packer.one(lmh);
-        const sh = if (opts.load_mtp and c.mtp != null)
+        const sh = if ((opts.load_mtp and c.mtp != null) or opts.build_shortlist)
             try shortlist.build(gpa, device, opts.io, opts.dir, lmh, lm_priv, &packer, temp_heads)
         else
             shortlist.Result{ .head = lm_priv.sliceRows(0, @min(32768, c.vocab)) };
@@ -385,6 +443,7 @@ pub const Model = struct {
         m.head = .{
             .tok_emb = tok_emb,
             .read_logit = frl,
+            .read_sc = frd,
             .norm = fnorm,
             .lm_head = lm_priv,
             .draft_head = sh.head,

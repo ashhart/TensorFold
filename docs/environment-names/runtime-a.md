@@ -332,6 +332,8 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_MTP_PLAIN_GUARD` | release, tool, test | other |
 | `TF_MTP_TREES` | release, tool, test | other |
 | `TF_NCCL_LIB` | release, tool, test | loads |
+| `TF_NEMOCHONK_DFLASH2_LBF11_NAX` | release, tool, test | other |
+| `TF_NEMOCHONK_DFLASH2_SHORTLIST` | release, tool, test | other |
 | `TF_NEMOCHONK_GRAPHS` | test | other |
 | `TF_NEMOCHONK_MTP` | release, tool, test | other |
 | `TF_NEMOCHONK_PRIVATE_EXPERTS` | release, tool, test | other |
