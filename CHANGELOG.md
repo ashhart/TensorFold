@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add deterministic 3-state multi-model warm pool with SHA-256 identity checks and lease-safe sleep/wake transitions (#10149)
+
 - core: add silicon-ceiling roofline calculator, compute-aware cold-load telemetry, and exactness-sealed HUD formatting (#10140)
 
 - mlx_tf: add bit-exact LBF11 lossless BF16 weight codec with O(1) tile decode and pure-integer Tree-MTP KV-clamped budget planner (#10545)
