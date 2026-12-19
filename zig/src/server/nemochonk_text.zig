@@ -123,18 +123,21 @@ pub const NemochonkText = struct {
 
     fn decode(ctx: *anyopaque, a: A, ids: []const u32) A.Error![]u8 {
         const tok = &self(ctx).tok;
-        var out: std.ArrayList(u8) = .empty;
-        errdefer out.deinit(a);
+        var raw: std.ArrayList(u8) = .empty;
+        defer raw.deinit(a);
         for (ids) |id| {
             if (tok.tokenBytes(id)) |bytes| {
-                try out.appendSlice(a, bytes);
+                try raw.appendSlice(a, bytes);
             } else if (id < tok.num_special) {
                 const s = tok.specials[id].str;
                 if (std.mem.eql(u8, s, "[TOOL_CALLS]") or std.mem.eql(u8, s, "[ARGS]") or std.mem.eql(u8, s, "[CALL_ID]")) {
-                    try out.appendSlice(a, s);
+                    try raw.appendSlice(a, s);
                 }
             }
         }
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(a);
+        try tokenizer.unicode.appendLossy(&out, a, raw.items);
         return out.toOwnedSlice(a);
     }
 
@@ -295,7 +298,7 @@ pub const NemochonkText = struct {
         const effort_none = if (options.reasoning_effort) |e| std.mem.eql(u8, e, "none") else false;
         if (!effort_none and (options.enable_thinking or options.reasoning_effort != null)) {
             const eff = mapEffort(options.reasoning_effort);
-            const settings = try std.fmt.allocPrint(a, "{{\"reasoning_effort\":\"{s}\"}}", .{eff});
+            const settings = try std.fmt.allocPrint(a, "{{\"reasoning_effort\": \"{s}\"}}", .{eff});
             try appendSeg(&segs, a, "[MODEL_SETTINGS]", true, false);
             try appendSeg(&segs, a, settings, false, false);
             try appendSeg(&segs, a, "[/MODEL_SETTINGS]", true, false);
@@ -427,4 +430,52 @@ test "nemochonk grammarTokenizerJson keeps eos and tool markers and encodes Byte
         try std.testing.expectEqualStrings(exp[0], entry.get("id").?.int);
         try std.testing.expectEqualStrings(exp[1], entry.strField("content") orelse "");
     }
+}
+
+test "nemochonk decode replaces split UTF-8 with U+FFFD for Incremental hold-back while tokenBytes stays raw" {
+    const gpa = std.testing.allocator;
+    const raw =
+        \\{"config":{"default_num_special_tokens":3,"default_vocab_size":5},
+        \\"special_tokens":[
+        \\{"rank":0,"token_str":"<unk>","is_control":true},
+        \\{"rank":1,"token_str":"<s>","is_control":true},
+        \\{"rank":2,"token_str":"</s>","is_control":true}
+        \\],
+        \\"vocab":[
+        \\{"rank":0,"token_bytes":"8J8="},
+        \\{"rank":1,"token_bytes":"mIA="}
+        \\]}
+    ;
+    var nt: NemochonkText = .{ .gpa = gpa, .tok = try Tekken.parse(gpa, raw) };
+    defer nt.tok.deinit();
+    const t = nt.text();
+    const raw_lead = (try t.tokenBytes(gpa, 3)) orelse return error.MissingTokenBytes;
+    defer gpa.free(raw_lead);
+    try std.testing.expectEqualSlices(u8, "\xF0\x9F", raw_lead);
+
+    const lead_text = try t.decode(gpa, &.{3});
+    defer gpa.free(lead_text);
+    try std.testing.expectEqualStrings("\u{FFFD}", lead_text);
+
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rt = @import("reply_text.zig");
+    var inc: rt.Incremental = .{};
+    try std.testing.expectEqualStrings("", try inc.extend(a, t, rt.decodeText, &.{3}));
+    try std.testing.expect(inc.pending());
+    try std.testing.expectEqualStrings("😀", try inc.extend(a, t, rt.decodeText, &.{4}));
+    try std.testing.expect(!inc.pending());
+}
+
+test "nemochonk render formats MODEL_SETTINGS JSON with mistral_common spacing" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const msgs = (try json.parse(a, "[{\"role\":\"user\",\"content\":\"hi\"}]")).ok;
+    var nt: NemochonkText = .{ .gpa = gpa, .tok = undefined };
+    var problem: []const u8 = "";
+    const r = try nt.text().render(a, msgs, .{ .enable_thinking = true, .reasoning_effort = "high" }, &problem);
+    try std.testing.expect(std.mem.indexOf(u8, r.text, "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS]") != null);
 }
