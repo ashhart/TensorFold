@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add fail-closed Metal `readout_only` WSP admission, zero-overhead `BoundTap`, and planted shader contract controls (#10571, refs #7698, thanks @lotar)
+
 - deepseek_v41(metal): add speculative decode-ahead RoPE table headroom past KV limit (#10554)
 
 - web,cli: strip reopened reasoning blocks from quality-suite answers and update `catalog.zig` current quality digest (#9481)
