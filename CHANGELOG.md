@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Image decoding: add native GIF, BMP, and TIFF decoders with WhiteIsZero, RGBA compositing, and EXIF orientation support (#10453)
+
 - Tier residency hardware probe: fix worker teardown UAF, allocator leak, and cancellation waiter hang under load (#10445)
 
 - DeepSeek-V4.1 CUDA: align router glue paired output indexing and launch sizing (#10437)
