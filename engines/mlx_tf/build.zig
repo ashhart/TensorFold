@@ -341,6 +341,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&tree_steps.step);
     b.step("test-tree-steps-host", "Tree verify schedule bounds and base-exact schedules, without Metal").dependOn(&tree_steps.step);
     @import("build/verify_tree.zig").add(b, test_step, shaders_mod);
+    @import("build_lbf11_tree_mtp.zig").add(b, test_step);
 
     const exact_accel = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/exact_accel_host_test.zig"),
