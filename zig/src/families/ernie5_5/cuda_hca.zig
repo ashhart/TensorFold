@@ -137,7 +137,7 @@ pub const SplitKernels = struct {
     }
 };
 
-/// Both ranks' fp32 z slots, each column 16 consecutive values. HCA may turn its bf16 result back in the same call.
+/// Both ranks' fp32 z slots (16 consecutive values per col); HCA may turn its bf16 result back in one call.
 pub fn gatheredWith(f: cuda.Function, s: cuda.Stream, o: u64, v: u64, parts: u64, out: u64, rows: usize, d: usize, n: usize, back: ?Turn) !void {
     if (parts % 16 != 0) return error.HcaShape;
     if (back) |t| {
