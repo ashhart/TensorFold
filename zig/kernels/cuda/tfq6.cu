@@ -2,7 +2,6 @@
 #include "tfq6_dense.cuh"
 #include "tfq6_moe_staged.cuh"
 #include "tfq6_moe_prefill.cuh"
-#include "tfq6_moe_group.cuh"
 #include "tfq6_moe_plan.cuh"
 
 #define DEFINE_TFQ6_RATE_KERNELS(R) \

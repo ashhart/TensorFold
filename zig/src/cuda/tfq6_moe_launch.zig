@@ -422,7 +422,7 @@ pub fn launchMoe(
     }
 }
 
-/// One-row gate and up as two blocks a row block (tf_tfq6_moe_gu_half), then the activation (tf_tfq6_moe_gu_finish).
+/// One-row gate/up as two blocks per row block (tf_tfq6_moe_gu_half), then activation (tf_tfq6_moe_gu_finish).
 fn launchGuHalf(k: *const base.Kernels, stream: Stream, l: MoeLayer, x: u64, picks: u64, act: u64, pre: u64, slots: u32, top_k: u32, pick_stride: u32, x_stride: usize, mode: tfq6.MoeActMode, param0: f32, param1: f32, flags: u32) !void {
     {
         var a: launch_.Args = .{};
