@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: enforce pre-parse JSON depth, finite-number, boolean, and drafter-counter guards in `cuda_prefill_ledger.py` (#9556)
+
 - web: send the relay's engine-unreachable answer as valid JSON (#9635)
 
 - tools: harden `recall_short` SSE stream, counter, overflow, and comparison validation while preserving token-evidence parity checks (#9503)
