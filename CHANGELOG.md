@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Diffusion (CUDA): add native Ideogram 4.6 dev and Qwen-Image-2.1 pipelines with `/v1/images/edits` serving and transactional VAE conv3x3 weight ownership (#10360, carries #10087, thanks @sauerlandtreffi)
+
 - exl3 metal: add 0-ULP fast decode bedrock, overlap schedule, coalesced multi-row MoE, and contracts (#9959, carries #9936, thanks @EugeneClaw)
 
 - vulkan_tf: refresh validated Ergo and shared shader golden hashes (#10531)
