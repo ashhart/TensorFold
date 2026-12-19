@@ -301,3 +301,39 @@ test "capability audit: decision context errors keep the code on System One too"
     try std.testing.expectEqualStrings("a decision sequence exceeds the 8-token context", err.get("message").?.string);
     try std.testing.expectEqual(@as(usize, 0), head.prompts.items.len);
 }
+
+test "security: System One refuses deeply nested JSON state before whitespace amplification" {
+    const gpa = std.testing.allocator;
+    var text: Text = .{};
+    var head: Head = .{ .gpa = gpa };
+    defer {
+        head.reset();
+        head.prompts.deinit(gpa);
+    }
+    const srv = try serve(&text, &head);
+    defer srv.deinit();
+    var parse_arena = std.heap.ArenaAllocator.init(gpa);
+    defer parse_arena.deinit();
+    const pa = parse_arena.allocator();
+    var raw: std.ArrayList(u8) = .empty;
+    const depth: usize = 800;
+    const leaves: usize = 30_000;
+    try raw.appendSlice(pa, "{\"state\":");
+    for (0..depth) |_| try raw.append(pa, '[');
+    for (0..leaves) |i| {
+        if (i > 0) try raw.append(pa, ',');
+        try raw.append(pa, '0');
+    }
+    for (0..depth) |_| try raw.append(pa, ']');
+    try raw.appendSlice(pa, ",\"questions\":{\"q\":{\"type\":\"noul\",\"instructions\":\"i\"}}}");
+    const body = (try json.parse(pa, raw.items)).ok;
+    const cap_buf = try gpa.alloc(u8, 16 << 20);
+    defer gpa.free(cap_buf);
+    var fba = std.heap.FixedBufferAllocator.init(cap_buf);
+    var req_arena = std.heap.ArenaAllocator.init(fba.allocator());
+    defer req_arena.deinit();
+    var cx: errors.Cx = .{ .a = req_arena.allocator() };
+    try std.testing.expectError(error.Refused, systemone.reply(srv, &cx, body));
+    try std.testing.expectEqual(errors.Kind.context_length, cx.kind);
+    try std.testing.expectEqual(@as(usize, 0), head.prompts.items.len);
+}
