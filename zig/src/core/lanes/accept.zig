@@ -36,6 +36,16 @@ pub fn isChain(parents: []const i32) bool {
     return true;
 }
 
+/// The tree's leading chain: the count of rows from row 0 while `p == row - 1` holds.
+pub fn chainPrefix(parents: []const i32) usize {
+    var n: usize = 0;
+    for (parents, 0..) |q, row| {
+        if (q != @as(i32, @intCast(row)) - 1) break;
+        n += 1;
+    }
+    return n;
+}
+
 /// Rows of the accepted path from row 0: follow the first child (by row) whose token is the target's pick.
 pub fn acceptPath(gpa: Allocator, tokens: []const u32, parents: []const i32, picks: []const u32) ![]u32 {
     var path: std.ArrayList(u32) = .empty;
@@ -108,4 +118,11 @@ test "sanitize drops orphans" {
     defer gpa.free(t.parents);
     try std.testing.expectEqualSlices(u32, &.{ 1, 2 }, t.tokens);
     try std.testing.expectEqualSlices(i32, &.{ -1, 0 }, t.parents);
+}
+
+test "chain prefix counts the leading chain rows" {
+    try std.testing.expectEqual(@as(usize, 0), chainPrefix(&.{ 0, 0, 1 }));
+    try std.testing.expectEqual(@as(usize, 2), chainPrefix(&.{ -1, 0, -1, 1 }));
+    try std.testing.expectEqual(@as(usize, 4), chainPrefix(&.{ -1, 0, 1, 2 }));
+    try std.testing.expectEqual(@as(usize, 0), chainPrefix(&.{}));
 }

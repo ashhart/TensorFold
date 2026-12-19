@@ -97,7 +97,14 @@ pub fn plan(e: *Engine, s: *Stream, copied: ?Copy) !Plan {
             if (q.tokens) |t| {
                 p.tokens = try a.dupe(u32, t);
                 if (q.parents) |parents| {
-                    if (!accept.isChain(parents)) p.parents = try a.dupe(i32, parents);
+                    if (!accept.isChain(parents)) {
+                        if (e.alone) {
+                            p.parents = try a.dupe(i32, parents);
+                        } else {
+                            // shared rounds verify chains: keep the tree's leading chain, drop its branches
+                            p.tokens = p.tokens[0..@min(accept.chainPrefix(parents), p.tokens.len)];
+                        }
+                    }
                 }
             } else {
                 p.held = q.count;
@@ -591,4 +598,32 @@ pub fn tokens(e: *Engine, w: be.Window, o: be.Verified) ![]u32 {
     @memcpy(out[1 .. 1 + w.held], o.drafts[0..w.held]);
     @memcpy(out[1 + w.held ..], w.tokens);
     return out;
+}
+
+test "a queued tree keeps its leading chain in a shared round, and stays whole for a lone stream" {
+    const a = std.testing.allocator;
+    var cfg = try @import("config.zig").Config.init(a, .{ .exact_width = 64, .drafts = 15, .batch_rows = 128 }, 64, 15);
+    defer cfg.deinit(a);
+    var target: @import("fake.zig").Fake = .{ .gpa = a };
+    defer target.deinit();
+    var clock: @import("fake.zig").FixedClock = .{};
+    var e = Engine.init(a, &cfg, target.backend(), clock.clock());
+    defer e.deinit();
+    var s = try Stream.init(a, .{ .id = "tree", .prompt = &.{ 1, 2 }, .max_new = 64 });
+    defer s.deinit(a);
+    // a tree: rows 0-1 a chain, row 2 a branch off the root, row 3 a branch off row 1
+    const toks = [_]u32{ 5, 6, 7, 8 };
+    const tree = [_]i32{ -1, 0, -1, 1 };
+    e.alone = false;
+    s.next = .{ .count = 4, .tokens = try e.gpa.dupe(u32, &toks), .parents = try e.gpa.dupe(i32, &tree) };
+    const shared = try plan(&e, &s, null);
+    try std.testing.expect(shared.kind == .head);
+    try std.testing.expect(shared.parents == null);
+    try std.testing.expectEqualSlices(u32, toks[0..2], shared.tokens);
+    // the same tree held by a lone stream keeps its branches
+    e.alone = true;
+    s.next = .{ .count = 4, .tokens = try e.gpa.dupe(u32, &toks), .parents = try e.gpa.dupe(i32, &tree) };
+    const lone = try plan(&e, &s, null);
+    try std.testing.expectEqualSlices(i32, &tree, lone.parents.?);
+    try std.testing.expectEqualSlices(u32, &toks, lone.tokens);
 }

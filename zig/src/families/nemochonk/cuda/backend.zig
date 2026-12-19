@@ -121,7 +121,8 @@ pub const CudaBackend = struct {
         var f: lanes.Model = .{
             .exact_width = window,
             .hidden_rows = true,
-            .batch_rows = gpu_rows,
+            // a shared verify's rows are capped by the logits scratch, not the prefill window
+            .batch_rows = @intCast(@min(gpu_rows, m.scratch.logits_rows_max)),
             .max_streams = @intCast(m.slots.len),
             .streams_exact = true,
             .copy_drafts = true,

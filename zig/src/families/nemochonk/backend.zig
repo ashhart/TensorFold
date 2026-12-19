@@ -241,11 +241,13 @@ pub const Metal = struct {
     pub fn facts(m: *const Metal) lanes.Model {
         const is_large = (m.graph.c.hidden >= 4096);
         const pf_rows = prefillRows(&m.graph.c);
+        // a shared verify's rows are capped by the logits scratch, not the prefill window
+        const shared_rows = @min(pf_rows, m.scratch.logits_rows_max);
         if (m.use_mtp) {
             return .{
                 .exact_width = window,
                 .hidden_rows = true,
-                .batch_rows = pf_rows,
+                .batch_rows = shared_rows,
                 .max_streams = @intCast(m.slots.len),
                 .streams_exact = true,
                 .copy_drafts = true,
@@ -266,7 +268,7 @@ pub const Metal = struct {
         return .{
             .exact_width = window,
             .hidden_rows = true,
-            .batch_rows = pf_rows,
+            .batch_rows = shared_rows,
             .max_streams = @intCast(m.slots.len),
             .streams_exact = true,
             .copy_drafts = true,

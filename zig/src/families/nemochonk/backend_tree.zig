@@ -396,6 +396,7 @@ pub fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
             .{
                 .max_nodes = want_nodes,
                 .max_depth = @intCast(@min(want_nodes, 4)),
+                .beam_w0 = 1,
                 .beam_w = 1,
                 .stop_thresh = 0.0,
                 .node_prune = 0.0,
