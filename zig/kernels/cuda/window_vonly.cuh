@@ -1,4 +1,4 @@
-// TF_GEMMA4_V_ONLY: keys made from cached values on Gemma 4's global layers (qk_round.cuh's MLX path).
+// TF_GEMMA4_V_ONLY: keys made from cached values on Gemma 4's global layers (qk_round's MLX path).
 #pragma once
 
 namespace tf_wrows {
