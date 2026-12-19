@@ -1,10 +1,17 @@
 //! TF_WO_* on Metal: unset equals main, FAST/TILED arms equal it bit for bit, SG arms print their distance.
 const std = @import("std");
+const builtin = @import("builtin");
 const mtl = @import("metal");
 const wo = @import("../../src/core/weight_only.zig");
 const Adapter = @import("../../src/core/weight_only_metal_impl.zig").Adapter(wo, mtl);
 
-extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+const c_env = if (builtin.os.tag == .windows) struct {
+    fn unsetenv(_: [*:0]const u8) c_int {
+        unreachable;
+    }
+} else struct {
+    extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+};
 
 const switches = [_][*:0]const u8{ "TF_WO_BF16_FAST", "TF_WO_BF16_SG", "TF_WO_BF16_TILED", "TF_WO_MLX8_FAST", "TF_WO_MLX8_TILED", "TF_WO_MLX8_SG", "TF_WO_MLX8_SG64" };
 
@@ -116,7 +123,8 @@ test "weight-only switches: unset equals main; exact FAST/TILED arms equal it fo
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const a = std.testing.allocator;
-    for (switches) |name| _ = unsetenv(name);
+    if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
+    for (switches) |name| _ = c_env.unsetenv(name);
     try std.testing.expectEqual(Adapter.Policy{}, try Adapter.readPolicy());
     const device = try mtl.Device.init();
     defer device.deinit();
