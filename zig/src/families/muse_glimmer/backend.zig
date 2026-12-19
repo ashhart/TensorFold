@@ -7,6 +7,7 @@ const c = @import("config.zig");
 const kern = @import("kernels.zig");
 const mdl = @import("model.zig");
 const snap = @import("snap.zig");
+const tp = @import("tp.zig");
 
 const be = lanes.backend;
 const Stream = lanes.Stream;
@@ -48,6 +49,7 @@ pub const Backend = struct {
     meta: cuda.DeviceBuffer,
     slot_bufs: []cuda.DeviceBuffer,
     next: u64 = 0,
+    next_snap_id: u64 = 1,
     pool: ?kv.Pool = null,
 
     pub fn openBytes(slots: usize) usize {
@@ -187,18 +189,30 @@ pub const Backend = struct {
         const s: *const Stream = @ptrCast(@alignCast(owner orelse return error.NoOwner));
         const l = x.lanes.getPtr(s) orelse return error.UnknownStream;
         if ((l.fill orelse l.len) != at) return error.NotAtMark;
+        const id = x.next_snap_id;
+        x.next_snap_id += 1;
+        if (x.m.tp_comm) |tc| if (tc.rank == 0) {
+            try tc.sendOp(x.s, .{ .op = @backingInt(tp.Op.snap_save), .a = @intCast(l.slot), .b = at, .x0 = id }, &.{});
+        };
         const saved = try snap.save(x.gpa, x.m, x.s, l.slot, at);
+        saved.id = id;
         return saved;
     }
 
     pub fn restoreState(x: *Backend, owner: ?*anyopaque, k: *const snap.Saved) !void {
         const s: *const Stream = @ptrCast(@alignCast(owner orelse return error.NoOwner));
         const l = x.lanes.getPtr(s) orelse return error.UnknownStream;
+        if (x.m.tp_comm) |tc| if (tc.rank == 0) {
+            try tc.sendOp(x.s, .{ .op = @backingInt(tp.Op.snap_restore), .a = @intCast(l.slot), .x0 = k.id }, &.{});
+        };
         try snap.restore(x.m, x.s, l.slot, k);
         l.len = k.at;
     }
 
     pub fn dropState(x: *Backend, k: *snap.Saved) void {
+        if (x.m.tp_comm) |tc| if (tc.rank == 0) {
+            tc.sendOp(x.s, .{ .op = @backingInt(tp.Op.snap_drop), .x0 = k.id }, &.{}) catch {};
+        };
         snap.drop(x.gpa, k);
     }
 
@@ -281,6 +295,12 @@ pub const Backend = struct {
             s.reuse_failed = true;
             return 0;
         }
+        if (x.m.tp_comm) |tc| if (tc.rank == 0) {
+            tc.sendOp(x.s, .{ .op = @backingInt(tp.Op.snap_restore), .a = @intCast(l.slot), .x0 = k.id }, &.{}) catch {
+                s.reuse_failed = true;
+                return 0;
+            };
+        };
         snap.restore(x.m, x.s, l.slot, k) catch {
             s.reuse_failed = true;
             return 0;

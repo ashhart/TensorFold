@@ -47,6 +47,7 @@ pub const Kernels = struct {
     qk: cuda.qk_rows.QkRows,
     act: cuda.act_rows.ActRows,
     win: cuda.window_attention.WindowAttention,
+    rank_sum: cuda.rank_scatter.RankScatter,
     pattn: Function,
     kv_write: Function,
     chunk: Function,
@@ -87,10 +88,13 @@ pub const Kernels = struct {
         k.act = try cuda.act_rows.ActRows.load(d);
         errdefer k.act.unload();
         k.win = try cuda.window_attention.WindowAttention.load(d);
+        errdefer k.win.unload();
+        k.rank_sum = try cuda.rank_scatter.RankScatter.load(d);
         return k;
     }
 
     pub fn deinit(k: *Kernels) void {
+        k.rank_sum.unload();
         k.win.unload();
         k.act.unload();
         k.qk.unload();

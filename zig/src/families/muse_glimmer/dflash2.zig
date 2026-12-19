@@ -7,6 +7,7 @@ const c = @import("config.zig");
 const wts = @import("weights.zig");
 const kern = @import("kernels.zig");
 const mdl = @import("model.zig");
+const tp = @import("tp.zig");
 const dc = @import("dflash2_config.zig");
 const run = @import("dflash2_run.zig");
 
@@ -46,6 +47,8 @@ pub const Drafter = struct {
     tk: *const kern.Kernels,
     s: cuda.Stream,
     cfg: DConfig,
+    rank: usize = 0,
+    world: usize = 1,
     heads: usize = 32,
     kv_heads: usize = 8,
     inter: usize = c.intermediate,
@@ -87,6 +90,8 @@ pub const Drafter = struct {
     tk_head: u64 = 0, // bf16 [max_batch * draft_depth, hidden]
     tk_sel: u64 = 0, // bf16 [max_batch * draft_depth, hidden]
     logits: u64 = 0, // bf16 [max_batch * draft_depth, vocab]
+    logits_loc: u64 = 0, // bf16 [max_batch * draft_depth, vocab_local] (TP > 1)
+    logits_gather: u64 = 0, // bf16 [world, max_batch * draft_depth, vocab_local] (TP > 1)
     vals: u64 = 0, // f32 [max_batch * draft_depth, 16]
     top_ids: u64 = 0, // u32 [max_batch * draft_depth, 16]
     hid: u64 = 0, // bf16 [max_batch * draft_depth, 256]
@@ -140,9 +145,11 @@ pub const Drafter = struct {
         defer gpa.free(cfg_txt);
         const cfg = try DConfig.parse(gpa, cfg_txt);
 
-        const heads_loc = cfg.heads;
-        const kv_heads_loc = cfg.kv_heads;
-        const inter_loc = cfg.inter;
+        const rank = m.w.rank;
+        const world = m.w.world;
+        const heads_loc = cfg.heads / world;
+        const kv_heads_loc = cfg.kv_heads / world;
+        const inter_loc = cfg.inter / world;
 
         const self = try gpa.create(Drafter);
         errdefer gpa.destroy(self);
@@ -154,6 +161,8 @@ pub const Drafter = struct {
             .tk = tk,
             .s = s,
             .cfg = cfg,
+            .rank = rank,
+            .world = world,
             .heads = heads_loc,
             .kv_heads = kv_heads_loc,
             .inter = inter_loc,
@@ -200,6 +209,8 @@ pub const Drafter = struct {
         const q_w = heads_loc * cfg.head_dim;
         const kv_w = kv_heads_loc * cfg.head_dim;
         const dyn_w = 2 * cfg.conv_k * (cfg.hidden / cfg.conv_g);
+        const row_kind: wts.ShardKind = if (world > 1) .row else .full;
+        const col_kind: wts.ShardKind = if (world > 1) .col else .full;
         var nb: [160]u8 = undefined;
         for (0..cfg.layers) |i| {
             var L: DLayer = undefined;
@@ -207,13 +218,13 @@ pub const Drafter = struct {
             L.post_norm = try self.uploadW((try ck.expect(try std.fmt.bufPrint(&nb, "layers.{d}.post_attention_layernorm.weight", .{i}), .bf16, &.{cfg.hidden})).bytes);
             L.q_norm = try self.uploadW((try ck.expect(try std.fmt.bufPrint(&nb, "layers.{d}.self_attn.q_norm.weight", .{i}), .bf16, &.{cfg.head_dim})).bytes);
             L.k_norm = try self.uploadW((try ck.expect(try std.fmt.bufPrint(&nb, "layers.{d}.self_attn.k_norm.weight", .{i}), .bf16, &.{cfg.head_dim})).bytes);
-            L.q = try wts.loadProj(gpa, d, s, tk, &ck, &stage, try std.fmt.bufPrint(&nb, "layers.{d}.self_attn.q_proj", .{i}), q_w_full, cfg.hidden, &self.w_bufs, &self.w_bytes);
-            L.k = try wts.loadProj(gpa, d, s, tk, &ck, &stage, try std.fmt.bufPrint(&nb, "layers.{d}.self_attn.k_proj", .{i}), kv_w_full, cfg.hidden, &self.w_bufs, &self.w_bytes);
-            L.v = try wts.loadProj(gpa, d, s, tk, &ck, &stage, try std.fmt.bufPrint(&nb, "layers.{d}.self_attn.v_proj", .{i}), kv_w_full, cfg.hidden, &self.w_bufs, &self.w_bytes);
-            L.o = try wts.loadProj(gpa, d, s, tk, &ck, &stage, try std.fmt.bufPrint(&nb, "layers.{d}.self_attn.o_proj", .{i}), cfg.hidden, q_w_full, &self.w_bufs, &self.w_bytes);
-            L.gate = try wts.loadProj(gpa, d, s, tk, &ck, &stage, try std.fmt.bufPrint(&nb, "layers.{d}.mlp.gate_proj", .{i}), cfg.inter, cfg.hidden, &self.w_bufs, &self.w_bytes);
-            L.up = try wts.loadProj(gpa, d, s, tk, &ck, &stage, try std.fmt.bufPrint(&nb, "layers.{d}.mlp.up_proj", .{i}), cfg.inter, cfg.hidden, &self.w_bufs, &self.w_bytes);
-            L.down = try wts.loadProj(gpa, d, s, tk, &ck, &stage, try std.fmt.bufPrint(&nb, "layers.{d}.mlp.down_proj", .{i}), cfg.hidden, cfg.inter, &self.w_bufs, &self.w_bytes);
+            L.q = try wts.loadProjSharded(gpa, d, s, tk, &ck, &stage, try std.fmt.bufPrint(&nb, "layers.{d}.self_attn.q_proj", .{i}), q_w_full, cfg.hidden, row_kind, rank, world, &self.w_bufs, &self.w_bytes);
+            L.k = try wts.loadProjSharded(gpa, d, s, tk, &ck, &stage, try std.fmt.bufPrint(&nb, "layers.{d}.self_attn.k_proj", .{i}), kv_w_full, cfg.hidden, row_kind, rank, world, &self.w_bufs, &self.w_bytes);
+            L.v = try wts.loadProjSharded(gpa, d, s, tk, &ck, &stage, try std.fmt.bufPrint(&nb, "layers.{d}.self_attn.v_proj", .{i}), kv_w_full, cfg.hidden, row_kind, rank, world, &self.w_bufs, &self.w_bytes);
+            L.o = try wts.loadProjSharded(gpa, d, s, tk, &ck, &stage, try std.fmt.bufPrint(&nb, "layers.{d}.self_attn.o_proj", .{i}), cfg.hidden, q_w_full, col_kind, rank, world, &self.w_bufs, &self.w_bytes);
+            L.gate = try wts.loadProjSharded(gpa, d, s, tk, &ck, &stage, try std.fmt.bufPrint(&nb, "layers.{d}.mlp.gate_proj", .{i}), cfg.inter, cfg.hidden, row_kind, rank, world, &self.w_bufs, &self.w_bytes);
+            L.up = try wts.loadProjSharded(gpa, d, s, tk, &ck, &stage, try std.fmt.bufPrint(&nb, "layers.{d}.mlp.up_proj", .{i}), cfg.inter, cfg.hidden, row_kind, rank, world, &self.w_bufs, &self.w_bytes);
+            L.down = try wts.loadProjSharded(gpa, d, s, tk, &ck, &stage, try std.fmt.bufPrint(&nb, "layers.{d}.mlp.down_proj", .{i}), cfg.hidden, cfg.inter, col_kind, rank, world, &self.w_bufs, &self.w_bytes);
             L.aconv.proj = try wts.loadProj(gpa, d, s, tk, &ck, &stage, try std.fmt.bufPrint(&nb, "layers.{d}.attention_conv.kernel_projection", .{i}), dyn_w, cfg.hidden, &self.w_bufs, &self.w_bytes);
             L.aconv.base = try self.uploadW((try ck.expect(try std.fmt.bufPrint(&nb, "layers.{d}.attention_conv.base_kernel", .{i}), .bf16, &.{ 2, cfg.conv_k, cfg.hidden })).bytes);
             L.mconv.proj = try wts.loadProj(gpa, d, s, tk, &ck, &stage, try std.fmt.bufPrint(&nb, "layers.{d}.mlp_conv.kernel_projection", .{i}), dyn_w, cfg.hidden, &self.w_bufs, &self.w_bytes);
@@ -251,6 +262,10 @@ pub const Drafter = struct {
         self.tk_head = try self.allocS(max_n1 * cfg.hidden * 2);
         self.tk_sel = try self.allocS(max_n1 * cfg.hidden * 2);
         self.logits = try self.allocS(max_n1 * cfg.vocab * 2);
+        if (world > 1) {
+            self.logits_loc = try self.allocS(max_n1 * m.w.vocab_local * 2);
+            self.logits_gather = try self.allocS(max_n1 * cfg.vocab * 2);
+        }
         self.vals = try self.allocS(max_n1 * cfg.sel_top_k * 4);
         self.top_ids = try self.allocS(max_n1 * cfg.sel_top_k * 4);
         self.hid = try self.allocS(max_n1 * cfg.sel_rank * 2);
@@ -280,8 +295,8 @@ pub const Drafter = struct {
         self.part = try self.allocS(max_part);
         try self.pieces.ensureTotalCapacity(gpa, max_pieces);
         try s.synchronize();
-        std.log.info("Muse Glimmer 1.5 DFlash-2 drafter loaded ({d:.2} GiB weights, 5 layers, block 16, window {d})", .{
-            @as(f64, @floatFromInt(self.w_bytes)) / (1 << 30), cfg.window,
+        std.log.info("Muse Glimmer 1.5 DFlash-2 drafter loaded ({d:.2} GiB weights, 5 layers, block 16, window {d}, rank {d}/{d})", .{
+            @as(f64, @floatFromInt(self.w_bytes)) / (1 << 30), cfg.window, rank, world,
         });
         return self;
     }
@@ -315,6 +330,9 @@ pub const Drafter = struct {
     }
 
     pub fn reserve(self: *Drafter, asked: u32) !void {
+        if (self.m.tp_comm) |tc| if (tc.rank == 0) {
+            try tc.sendOp(self.s, .{ .op = @backingInt(tp.Op.df_reserve), .a = asked }, &.{});
+        };
         const want = @min(@as(usize, asked), self.m.slots);
         try self.pool.ensureTotalCapacity(self.gpa, want);
         try self.by_id.ensureTotalCapacity(self.gpa, want);
@@ -404,6 +422,14 @@ pub const Drafter = struct {
             if (o.len > l.held_len) return error.DraftHeldFewer;
             @memcpy(o, l.held[0..o.len]);
         }
+    }
+
+    pub fn workerAbsorb(self: *Drafter, wires: []const tp.AbsorbWire) !void {
+        return run.workerAbsorb(self, wires);
+    }
+
+    pub fn workerBlock(self: *Drafter, wires: []const tp.BlockWire) !void {
+        return run.workerBlock(self, wires);
     }
 
     pub fn calibrate(self: *Drafter) !dr.Facts {

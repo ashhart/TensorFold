@@ -6,6 +6,7 @@ const mdl = @import("model.zig");
 const kern = @import("kernels.zig");
 
 pub const Saved = struct {
+    id: u64 = 0,
     at: u32,
     buf: cuda.DeviceBuffer,
 };

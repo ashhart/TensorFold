@@ -5,6 +5,7 @@ const kv = @import("core").kv_pool;
 const c = @import("config.zig");
 const wts = @import("weights.zig");
 const kern = @import("kernels.zig");
+const tp = @import("tp.zig");
 
 const DeviceBuffer = cuda.DeviceBuffer;
 const Stream = cuda.Stream;
@@ -40,6 +41,8 @@ pub const Scratch = struct {
     x: u64, // bf16 [prompt_rows, hidden]
     r: u64, // bf16 [prompt_rows, hidden]
     o: u64, // bf16 [prompt_rows, hidden]
+    o_f32: u64, // f32 [prompt_rows, hidden] (TP>1 FP32 rank-order sum)
+    o_gather: u64, // f32 [world, prompt_rows, hidden] (TP>1 AllGather recv)
     wide: u64, // bf16 [prompt_rows, 2 * intermediate] (reused for q|k|v|gate and mlp gate|up)
     y: u64, // bf16 [prompt_rows, intermediate] (reused for gated attn out and SwiGLU out)
     q: u64, // bf16 [prompt_rows, q_width]
@@ -51,6 +54,8 @@ pub const Scratch = struct {
     pl: u64,
     part: u64, // lane slice partials
     logits: u64, // bf16 [round_rows, vocab]
+    logits_loc: u64, // bf16 [round_rows, vocab_local] (for TP>1)
+    logits_gather: u64, // bf16 [world, round_rows, vocab_local] (for TP>1)
     cur_pt: u64, // i32 [perSlot] staged page table for graphed single-chain decode
     tap_out: u64, // bf16 [16, max_taps * hidden] staged tap outputs for graphed decode
 };
@@ -77,6 +82,7 @@ pub const Model = struct {
     tap_buf: ?DeviceBuffer = null,
     graphs: [17]?cuda.graph.Exec = @splat(null),
     graph_taps: usize = 0, // tap count the cached graphs were captured with
+    tp_comm: ?*tp.Comm = null,
 
     pub fn pageElems(m: *const Model) usize {
         return full_layers * 2 * kern.page * m.w.kv_width;
@@ -175,6 +181,9 @@ pub const Model = struct {
     }
 
     pub fn attach(m: *Model, s: Stream, extra: usize, pool: usize) !void {
+        if (m.tp_comm) |tc| if (tc.rank == 0) {
+            try tc.sendOp(s, .{ .op = @backingInt(tp.Op.attach), .a = @intCast(extra), .b = @intCast(pool) }, &.{});
+        };
         if (!m.paged or m.pages != 0 or extra >= round_rows) return error.BadAttach;
         m.forget(m.table);
         m.forget(m.rings);
@@ -212,7 +221,9 @@ pub const Model = struct {
     }
 
     pub fn setTaps(m: *Model, s: Stream, taps: []const u32) !void {
-        _ = s;
+        if (m.tp_comm) |tc| if (tc.rank == 0) {
+            try tc.sendOp(s, .{ .op = @backingInt(tp.Op.set_taps), .a = @intCast(taps.len) }, std.mem.sliceAsBytes(taps));
+        };
         if (taps.len > max_taps) return error.TooManyTaps;
         for (taps) |t| if (t + 1 >= c.layers) return error.BadTapLayer;
         @memcpy(m.taps[0..taps.len], taps);
@@ -222,6 +233,9 @@ pub const Model = struct {
     }
 
     pub fn mapPages(m: *Model, s: Stream, slot: usize, ids: []const u32, from: usize) !void {
+        if (m.tp_comm) |tc| if (tc.rank == 0) {
+            try tc.sendOp(s, .{ .op = @backingInt(tp.Op.map_pages), .a = @intCast(slot), .b = @intCast(from), .c = @intCast(ids.len) }, std.mem.sliceAsBytes(ids));
+        };
         const per = m.perSlot();
         if (slot >= m.slots or from + ids.len > per) return error.BadChain;
         for (ids) |id| if (id >= m.pages) return error.BadChain;
@@ -232,7 +246,9 @@ pub const Model = struct {
     }
 
     pub fn unmapPages(m: *Model, s: Stream, slot: usize) void {
-        _ = s;
+        if (m.tp_comm) |tc| if (tc.rank == 0) {
+            tc.sendOp(s, .{ .op = @backingInt(tp.Op.unmap_pages), .a = @intCast(slot) }, &.{}) catch {};
+        };
         m.caps[slot] = 0;
     }
 
@@ -293,6 +309,8 @@ pub const Model = struct {
             .x = try m.alloc(r * h * 2),
             .r = try m.alloc(r * h * 2),
             .o = try m.alloc(r * h * 2),
+            .o_f32 = if (m.w.world > 1) try m.alloc(r * h * 4) else 0,
+            .o_gather = if (m.w.world > 1) try m.alloc(m.w.world * r * h * 4) else 0,
             .wide = try m.alloc(r * @max(2 * inter, 2 * qw + 2 * kvw) * 2),
             .y = try m.alloc(r * @max(inter, qw) * 2),
             .q = try m.alloc(r * qw * 2),
@@ -304,6 +322,8 @@ pub const Model = struct {
             .pl = try m.alloc(parts * 4),
             .part = try m.alloc(m.partBytes(k)),
             .logits = try m.alloc(round_rows * c.vocab * 2),
+            .logits_loc = if (m.w.world > 1) try m.alloc(round_rows * m.w.vocab_local * 2) else 0,
+            .logits_gather = if (m.w.world > 1) try m.alloc(round_rows * c.vocab * 2) else 0,
             .cur_pt = try m.alloc(m.perSlot() * 4),
             .tap_out = try m.alloc(16 * max_taps * h * 2),
         };

@@ -31,14 +31,19 @@ pub const Layer = struct {
     mlp_down: Proj,
 };
 
+pub const ShardKind = enum { full, row, col, kv_rep };
+
 pub const Weights = struct {
     gpa: std.mem.Allocator,
     config: c.Config,
+    rank: usize = 0,
+    world: usize = 1,
     q_heads: usize = c.query_heads,
     kv_heads: usize = c.kv_heads,
     q_width: usize = c.q_width,
     kv_width: usize = c.kv_width,
     inter: usize = c.intermediate,
+    vocab_local: usize = c.vocab,
     embed_bf16: u64 = 0,
     embed_nvfp4: ?Nvfp4Embed = null,
     head: Proj = undefined,
@@ -107,9 +112,36 @@ const Ctx = struct {
         return x.w.upload(x.d, std.mem.sliceAsBytes(out));
     }
 
-    fn proj(x: *Ctx, name: []const u8, n: usize, k_in: usize, stg: *DeviceBuffer) !Proj {
-        if (x.nvfp4) return x.projNvfp4Slice(name, n, k_in, 0, n, 0, k_in, stg);
-        return x.projBf16Slice(name, n, k_in, 0, n, 0, k_in, stg);
+    fn projSharded(x: *Ctx, name: []const u8, full_n: usize, full_k: usize, kind: ShardKind, rank: usize, world: usize, stg: *DeviceBuffer) !Proj {
+        var row0: usize = 0;
+        var n_loc: usize = full_n;
+        var col0: usize = 0;
+        var k_loc: usize = full_k;
+        switch (kind) {
+            .full => {},
+            .row => {
+                if (full_n % world != 0) return error.BadTpShard;
+                n_loc = full_n / world;
+                row0 = rank * n_loc;
+            },
+            .col => {
+                if (full_k % world != 0) return error.BadTpShard;
+                k_loc = full_k / world;
+                col0 = rank * k_loc;
+            },
+            .kv_rep => {
+                if (world == 1) {
+                    row0 = 0;
+                    n_loc = full_n;
+                } else {
+                    const kv_idx = (rank * c.kv_heads) / world;
+                    n_loc = c.head_dim;
+                    row0 = kv_idx * c.head_dim;
+                }
+            },
+        }
+        if (x.nvfp4) return x.projNvfp4Slice(name, full_n, full_k, row0, n_loc, col0, k_loc, stg);
+        return x.projBf16Slice(name, full_n, full_k, row0, n_loc, col0, k_loc, stg);
     }
 
     fn projBf16Slice(x: *Ctx, name: []const u8, full_n: usize, full_k: usize, row0: usize, n_loc: usize, col0: usize, k_loc: usize, stg: *DeviceBuffer) !Proj {
@@ -185,6 +217,26 @@ pub fn loadProj(
     buffers: *std.ArrayList(DeviceBuffer),
     total_bytes: *usize,
 ) !Proj {
+    return loadProjSharded(gpa, d, s, k, ck, stage, name, n, k_in, .full, 0, 1, buffers, total_bytes);
+}
+
+/// Load one sharded linear weight (ModelOpt NVFP4 if weight_scale exists, else BF16).
+pub fn loadProjSharded(
+    gpa: std.mem.Allocator,
+    d: *const cuda.Driver,
+    s: cuda.Stream,
+    k: *const kern.Kernels,
+    ck: *core.checkpoint.Checkpoint,
+    stage: *DeviceBuffer,
+    name: []const u8,
+    n: usize,
+    k_in: usize,
+    kind: ShardKind,
+    rank: usize,
+    world: usize,
+    buffers: *std.ArrayList(DeviceBuffer),
+    total_bytes: *usize,
+) !Proj {
     var w: Weights = .{ .gpa = gpa, .config = undefined, .buffers = buffers.*, .bytes = total_bytes.* };
     errdefer {
         buffers.* = w.buffers;
@@ -193,22 +245,30 @@ pub fn loadProj(
     var sb: [160]u8 = undefined;
     const is_nvfp4 = ck.has(try std.fmt.bufPrint(&sb, "{s}.weight_scale", .{name}));
     var ctx: Ctx = .{ .w = &w, .d = d, .s = s, .k = k, .ck = ck, .stage = stage.*, .nvfp4 = is_nvfp4 };
-    const out = try ctx.proj(name, n, k_in, stage);
+    const out = try ctx.projSharded(name, n, k_in, kind, rank, world, stage);
     buffers.* = w.buffers;
     total_bytes.* = w.bytes;
     return out;
 }
 
 pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.Stream, k: *const kern.Kernels, dir: []const u8, max_layers: ?usize) !Weights {
+    return loadSharded(gpa, io, d, s, k, dir, max_layers, 0, 1);
+}
+
+pub fn loadSharded(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.Stream, k: *const kern.Kernels, dir: []const u8, max_layers: ?usize, rank: usize, world: usize) !Weights {
     const cfg = try c.Config.read(gpa, io, dir);
+    const kv_heads_loc: usize = if (world == 1) c.kv_heads else 1;
     var w: Weights = .{
         .gpa = gpa,
         .config = cfg,
-        .q_heads = c.query_heads,
-        .kv_heads = c.kv_heads,
-        .q_width = c.q_width,
-        .kv_width = c.kv_width,
-        .inter = c.intermediate,
+        .rank = rank,
+        .world = world,
+        .q_heads = c.query_heads / world,
+        .kv_heads = kv_heads_loc,
+        .q_width = (c.query_heads / world) * c.head_dim,
+        .kv_width = kv_heads_loc * c.head_dim,
+        .inter = c.intermediate / world,
+        .vocab_local = c.vocab / world,
     };
     errdefer w.deinit();
     var ck = try core.checkpoint.Checkpoint.openModel(gpa, io, dir);
@@ -244,12 +304,12 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.S
         w.embed_bf16 = try w.upload(d, eb.bytes);
     }
 
-    // 2. lm_head (temporary staging buffer freed immediately after packing)
+    // 2. lm_head (row-sharded across TP ranks; temporary staging buffer freed immediately after packing)
     {
-        const head_stage_bytes: usize = if (nvfp4) c.vocab * (c.hidden / 2 + c.hidden / 16) + 4096 else c.vocab * c.hidden * 2 + 4096;
+        const head_stage_bytes: usize = if (nvfp4) w.vocab_local * (c.hidden / 2 + c.hidden / 16) + 4096 else w.vocab_local * c.hidden * 2 + 4096;
         var head_stage = try DeviceBuffer.alloc(d, head_stage_bytes);
         defer head_stage.free();
-        w.head = try x.proj("lm_head", c.vocab, c.hidden, &head_stage);
+        w.head = try x.projSharded("lm_head", c.vocab, c.hidden, if (world > 1) .row else .full, rank, world, &head_stage);
     }
 
     // 3. Final norm (standard RMSNorm * output_multiplier) and QK norm scales [qk_scale_factor x 128, 1.0 x 128]
@@ -271,14 +331,14 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.S
             .post_attn_norm = try x.bf16NormF32(try std.fmt.bufPrint(&b2, "{s}post_attention_layernorm.weight", .{lp}), true, 1.0),
             .pre_ffn_norm = try x.bf16NormF32(try std.fmt.bufPrint(&b2, "{s}pre_feedforward_layernorm.weight", .{lp}), true, 1.0),
             .post_ffn_norm = try x.bf16NormF32(try std.fmt.bufPrint(&b2, "{s}post_feedforward_layernorm.weight", .{lp}), true, 1.0),
-            .q = try x.proj(try std.fmt.bufPrint(&b2, "{s}self_attn.q_proj", .{lp}), c.q_width, c.hidden, &x.stage),
-            .k = try x.proj(try std.fmt.bufPrint(&b2, "{s}self_attn.k_proj", .{lp}), c.kv_width, c.hidden, &x.stage),
-            .v = try x.proj(try std.fmt.bufPrint(&b2, "{s}self_attn.v_proj", .{lp}), c.kv_width, c.hidden, &x.stage),
-            .gate = try x.proj(try std.fmt.bufPrint(&b2, "{s}self_attn.gate_proj", .{lp}), c.q_width, c.hidden, &x.stage),
-            .o = try x.proj(try std.fmt.bufPrint(&b2, "{s}self_attn.o_proj", .{lp}), c.hidden, c.q_width, &x.stage),
-            .mlp_gate = try x.proj(try std.fmt.bufPrint(&b2, "{s}mlp.gate_proj", .{lp}), c.intermediate, c.hidden, &x.stage),
-            .mlp_up = try x.proj(try std.fmt.bufPrint(&b2, "{s}mlp.up_proj", .{lp}), c.intermediate, c.hidden, &x.stage),
-            .mlp_down = try x.proj(try std.fmt.bufPrint(&b2, "{s}mlp.down_proj", .{lp}), c.hidden, c.intermediate, &x.stage),
+            .q = try x.projSharded(try std.fmt.bufPrint(&b2, "{s}self_attn.q_proj", .{lp}), c.q_width, c.hidden, if (world > 1) .row else .full, rank, world, &x.stage),
+            .k = try x.projSharded(try std.fmt.bufPrint(&b2, "{s}self_attn.k_proj", .{lp}), c.kv_width, c.hidden, .kv_rep, rank, world, &x.stage),
+            .v = try x.projSharded(try std.fmt.bufPrint(&b2, "{s}self_attn.v_proj", .{lp}), c.kv_width, c.hidden, .kv_rep, rank, world, &x.stage),
+            .gate = try x.projSharded(try std.fmt.bufPrint(&b2, "{s}self_attn.gate_proj", .{lp}), c.q_width, c.hidden, if (world > 1) .row else .full, rank, world, &x.stage),
+            .o = try x.projSharded(try std.fmt.bufPrint(&b2, "{s}self_attn.o_proj", .{lp}), c.hidden, c.q_width, if (world > 1) .col else .full, rank, world, &x.stage),
+            .mlp_gate = try x.projSharded(try std.fmt.bufPrint(&b2, "{s}mlp.gate_proj", .{lp}), c.intermediate, c.hidden, if (world > 1) .row else .full, rank, world, &x.stage),
+            .mlp_up = try x.projSharded(try std.fmt.bufPrint(&b2, "{s}mlp.up_proj", .{lp}), c.intermediate, c.hidden, if (world > 1) .row else .full, rank, world, &x.stage),
+            .mlp_down = try x.projSharded(try std.fmt.bufPrint(&b2, "{s}mlp.down_proj", .{lp}), c.hidden, c.intermediate, if (world > 1) .col else .full, rank, world, &x.stage),
         };
     }
     return w;

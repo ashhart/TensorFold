@@ -6,6 +6,7 @@ pub const model = @import("model.zig");
 pub const forward = @import("forward.zig");
 pub const snap = @import("snap.zig");
 pub const backend = @import("backend.zig");
+pub const tp = @import("tp.zig");
 pub const dflash2_config = @import("dflash2_config.zig");
 pub const dflash2 = @import("dflash2.zig");
 pub const dflash2_run = @import("dflash2_run.zig");
@@ -16,6 +17,7 @@ test {
     _ = kernels;
     _ = model;
     _ = snap;
+    _ = tp;
     _ = dflash2_config;
     _ = dflash2;
     _ = native;
@@ -30,4 +32,6 @@ test "compile-check all runtime entrypoints" {
     _ = &native.snap_drop;
     _ = &dflash2.Drafter.open;
     _ = &dflash2.Drafter.calibrate;
+    _ = &dflash2.Drafter.workerAbsorb;
+    _ = &dflash2.Drafter.workerBlock;
 }

@@ -1,10 +1,11 @@
-//! Muse Glimmer 1.5 forward pass: prompt prefill, decode/verify, and slot-independent CUDA graphs.
+//! Muse Glimmer 1.5 forward pass: prompt prefill, decode/verify, CUDA graphs, and TP collectives.
 const std = @import("std");
 const cuda = @import("cuda");
 const c = @import("config.zig");
 const wts = @import("weights.zig");
 const kern = @import("kernels.zig");
 const mdl = @import("model.zig");
+const tp = @import("tp.zig");
 
 const Stream = cuda.Stream;
 const Model = mdl.Model;
@@ -32,6 +33,18 @@ const Pass = struct {
             const n = @min(round_rows, rows - at);
             const slice: cuda.qlinear.Rows = .{ .x = x + at * w.inputs() * 2, .part = in.part };
             try lin.decode(p.s, w, slice, out + at * w.outputs() * 2, n);
+        }
+    }
+
+    fn projectF32(p: Pass, w: wts.Proj, x: u64, out: u64, rows: usize) !void {
+        const lin = p.k.linear();
+        const in: cuda.qlinear.Rows = .{ .x = x, .part = p.m.s.part };
+        if (p.prompt and w == .nvfp4) return lin.promptF32(p.s, w, in, out, rows);
+        var at: usize = 0;
+        while (at < rows) : (at += round_rows) {
+            const n = @min(round_rows, rows - at);
+            const slice: cuda.qlinear.Rows = .{ .x = x + at * w.inputs() * 2, .part = in.part };
+            try lin.decodeF32(p.s, w, slice, out + at * w.outputs() * 4, n);
         }
     }
 
@@ -181,9 +194,32 @@ pub fn forward(m: *Model, k: *const kern.Kernels, s: Stream, chains: []const Cha
     if (rows > @as(usize, if (prompt) prompt_rows else round_rows) or (prompt and chains.len != 1)) return error.BadWindow;
     if (chains.len > round_rows or heads > round_rows or head0 + heads > rows) return error.BadWindow;
 
+    if (m.tp_comm) |tc| if (tc.rank == 0) {
+        const pay_bytes = chains.len * @sizeOf(tp.ChainWire) + rows * 4;
+        const pay = try m.gpa.alignedAlloc(u8, .@"4", pay_bytes);
+        defer m.gpa.free(pay);
+        const cw_end = chains.len * @sizeOf(tp.ChainWire);
+        const cws: []tp.ChainWire = std.mem.bytesAsSlice(tp.ChainWire, pay[0..cw_end]);
+        const toks: []u32 = std.mem.bytesAsSlice(u32, @as([]align(4) u8, @alignCast(pay[cw_end..])));
+        var t_at: usize = 0;
+        for (chains, cws) |ch, *cw| {
+            cw.* = .{ .slot = @intCast(ch.slot), .p0 = @intCast(ch.p0), .len = @intCast(ch.tokens.len) };
+            @memcpy(toks[t_at..][0..ch.tokens.len], ch.tokens);
+            t_at += ch.tokens.len;
+        }
+        try tc.sendOp(s, .{
+            .op = @backingInt(tp.Op.forward),
+            .a = @intFromBool(prompt),
+            .b = @intCast(head0),
+            .c = @intCast(heads),
+            .d = @intCast(chains.len),
+            .x0 = @intCast(rows),
+        }, pay);
+    };
+
     try uploadMeta(m, s, chains, rows);
 
-    // Single-chain decode/verify (rows 1..16): replay slot-independent CUDA graph.
+    // Single-chain decode/verify (rows 1..16): replay slot-independent CUDA graph (enabled on TP=1 and TP>1)!
     const use_graph = !prompt and chains.len == 1 and head0 == 0 and heads == rows and rows <= 16;
     if (use_graph) {
         const ch = chains[0];
@@ -315,17 +351,45 @@ fn forwardBody(m: *const Model, k: *const kern.Kernels, s: Stream, chains: []con
             full_at += 1;
         }
 
-        // Elementwise sigmoid attention gate + o_proj + post-attention RMSNorm
+        // Elementwise sigmoid attention gate + o_proj (+ TP AllReduce)
         try k.act.outputGate(s, x.att, g_raw, qw, c.head_dim, x.y, null, rows, w.q_heads, c.head_dim);
-        try p.project(l.o, x.y, x.o, rows);
-        try k.norms.rms(s, x.o, .bf16, l.post_attn_norm, x.r, .bf16, rows, c.hidden, cfg.post_norm_eps);
+        if (m.tp_comm) |tc| {
+            if (l.o == .nvfp4) {
+                const n_el = rows * c.hidden;
+                try p.projectF32(l.o, x.y, x.o_f32, rows);
+                try tc.allGatherF32(x.o_f32, x.o_gather, n_el, s);
+                try k.rank_sum.rankSum(s, x.o_gather, x.o_gather + w.rank * n_el * 4, w.world, w.rank, n_el, x.o_f32);
+                try k.norms.rms(s, x.o_f32, .f32, l.post_attn_norm, x.r, .bf16, rows, c.hidden, cfg.post_norm_eps);
+            } else {
+                try p.project(l.o, x.y, x.o, rows);
+                try tc.allReduceBf16(x.o, rows * c.hidden, s);
+                try k.norms.rms(s, x.o, .bf16, l.post_attn_norm, x.r, .bf16, rows, c.hidden, cfg.post_norm_eps);
+            }
+        } else {
+            try p.project(l.o, x.y, x.o, rows);
+            try k.norms.rms(s, x.o, .bf16, l.post_attn_norm, x.r, .bf16, rows, c.hidden, cfg.post_norm_eps);
+        }
         try k.norms.addRmsH(s, x.r, x.h, l.pre_ffn_norm, .f32, x.h, x.x, null, rows, c.hidden, cfg.rms_norm_eps);
 
-        // SwiGLU MLP + post-FFN centered RMSNorm (eps=1e-8) (2-way fused on NVFP4 decode)
+        // SwiGLU MLP + post-FFN centered RMSNorm (eps=1e-8) (2-way fused on NVFP4 decode) (+ TP AllReduce)
         try p.projectMany(&.{ l.mlp_gate, l.mlp_up }, x.x, &.{ mg, mu }, rows);
         try k.act.swiglu(s, mg, inter, mu, inter, x.y, null, rows, inter);
-        try p.project(l.mlp_down, x.y, x.o, rows);
-        try k.norms.rms(s, x.o, .bf16, l.post_ffn_norm, x.r, .bf16, rows, c.hidden, cfg.post_norm_eps);
+        if (m.tp_comm) |tc| {
+            if (l.mlp_down == .nvfp4) {
+                const n_el = rows * c.hidden;
+                try p.projectF32(l.mlp_down, x.y, x.o_f32, rows);
+                try tc.allGatherF32(x.o_f32, x.o_gather, n_el, s);
+                try k.rank_sum.rankSum(s, x.o_gather, x.o_gather + w.rank * n_el * 4, w.world, w.rank, n_el, x.o_f32);
+                try k.norms.rms(s, x.o_f32, .f32, l.post_ffn_norm, x.r, .bf16, rows, c.hidden, cfg.post_norm_eps);
+            } else {
+                try p.project(l.mlp_down, x.y, x.o, rows);
+                try tc.allReduceBf16(x.o, rows * c.hidden, s);
+                try k.norms.rms(s, x.o, .bf16, l.post_ffn_norm, x.r, .bf16, rows, c.hidden, cfg.post_norm_eps);
+            }
+        } else {
+            try p.project(l.mlp_down, x.y, x.o, rows);
+            try k.norms.rms(s, x.o, .bf16, l.post_ffn_norm, x.r, .bf16, rows, c.hidden, cfg.post_norm_eps);
+        }
     }
 
     // Final residual add + standard RMSNorm (pre-scaled by output_multiplier)
@@ -337,6 +401,25 @@ fn forwardBody(m: *const Model, k: *const kern.Kernels, s: Stream, chains: []con
 
     if (heads == 0) return;
     const hx = x.x + head0 * c.hidden * 2;
-    try k.linear().decode(s, w.head, .{ .x = hx, .part = x.part }, x.logits, heads);
+    if (m.tp_comm) |tc| {
+        const vl = w.vocab_local;
+        try k.linear().decode(s, w.head, .{ .x = hx, .part = x.part }, x.logits_loc, heads);
+        try tc.allGatherBytes(x.logits_loc, x.logits_gather, heads * vl * 2, s);
+        const chunk_bytes = vl * 2;
+        const full_bytes = c.vocab * 2;
+        for (0..w.world) |rk| {
+            const cp: cuda.abi.Memcpy2D = .{
+                .src = x.logits_gather + rk * heads * chunk_bytes,
+                .src_pitch = chunk_bytes,
+                .dst = x.logits + rk * chunk_bytes,
+                .dst_pitch = full_bytes,
+                .width = chunk_bytes,
+                .height = heads,
+            };
+            try m.d.check(m.d.api.cuMemcpy2DAsync_v2(&cp, s.handle), "cuMemcpy2DAsync");
+        }
+    } else {
+        try k.linear().decode(s, w.head, .{ .x = hx, .part = x.part }, x.logits, heads);
+    }
     try k.act.softcap(s, x.logits, x.logits, heads, c.vocab, cfg.final_logit_softcapping);
 }

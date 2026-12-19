@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const lanes = @import("lanes");
 const wts = @import("weights.zig");
 const mdl = @import("model.zig");
+const tp = @import("tp.zig");
 const dc = @import("dflash2_config.zig");
 const df = @import("dflash2.zig");
 
@@ -105,12 +106,39 @@ fn launchPrep(self: *const Drafter, src: u64, qw: u64, kw: u64, segs: u64, nsegs
     try cuda.launch.launch(self.dk.prep, .{ .grid = .{ .x = ceil(heads + kv_heads, 8), .y = @intCast(rows) }, .block = .{ .x = 256 } }, self.s, &a);
 }
 
+fn absorbWires(self: *Drafter, wires: []const tp.AbsorbWire) !void {
+    const width: usize = num_taps * self.cfg.hidden * 2;
+    for (wires) |w| {
+        if (w.lane_id >= self.by_id.items.len) return error.DraftStreamUnknown;
+        const l = self.by_id.items[w.lane_id];
+        const ring_base = self.m.tapRing(w.slot) orelse return error.NoTaps;
+        const end = w.start + w.rows;
+        var at: u64 = w.keep_from;
+        while (at < end) {
+            const row: usize = @intCast((w.offset + (at - w.start)) % mdl.tap_rows);
+            const n: usize = @intCast(@min(end - at, @min(mdl.tap_rows - row, absorb_rows)));
+            if (self.abs_rows + n > absorb_rows or self.pieces.items.len == max_pieces) try flushAbsorb(self);
+            try project(self, self.fc, ring_base + row * width, self.fcx + self.abs_rows * self.cfg.hidden * 2, n, true);
+            self.pieces.appendAssumeCapacity(.{ .lane = l, .begin = self.abs_rows, .pos = at });
+            self.abs_rows += n;
+            at += n;
+        }
+    }
+    try flushAbsorb(self);
+}
+
+pub fn workerAbsorb(self: *Drafter, wires: []const tp.AbsorbWire) !void {
+    try absorbWires(self, wires);
+}
+
 pub fn absorbFn(ptr: *anyopaque, items: []const dr.Absorb) anyerror!void {
     const self = Drafter.cast(ptr);
     const width: usize = num_taps * self.cfg.hidden * 2;
     const tap_base = if (self.m.tap_buf) |b| b.ptr else return error.NoTaps;
     const ring_stride = mdl.tap_rows * width;
-    for (items) |it| {
+    const wires = try self.gpa.alloc(tp.AbsorbWire, items.len);
+    defer self.gpa.free(wires);
+    for (items, wires) |it, *w| {
         const l = self.lanes.get(it.stream) orelse return error.DraftStreamUnknown;
         if (it.rows != null) return error.DraftTreesUnsupported;
         const f = it.features;
@@ -121,21 +149,21 @@ pub fn absorbFn(ptr: *anyopaque, items: []const dr.Absorb) anyerror!void {
         if (f.rows > mdl.tap_rows) keep_from = @max(keep_from, end - mdl.tap_rows);
         if (keep_from > it.start) l.from = @max(l.from, keep_from);
         const slot: u32 = @intCast((f.buffer - tap_base) / ring_stride);
-        const ring_base = self.m.tapRing(slot) orelse return error.NoTaps;
-        var at: u64 = keep_from;
-        while (at < end) {
-            const row: usize = @intCast((f.offset + (at - it.start)) % mdl.tap_rows);
-            const n: usize = @intCast(@min(end - at, @min(mdl.tap_rows - row, absorb_rows)));
-            if (self.abs_rows + n > absorb_rows or self.pieces.items.len == max_pieces) try flushAbsorb(self);
-            try project(self, self.fc, ring_base + row * width, self.fcx + self.abs_rows * self.cfg.hidden * 2, n, true);
-            self.pieces.appendAssumeCapacity(.{ .lane = l, .begin = self.abs_rows, .pos = at });
-            self.abs_rows += n;
-            at += n;
-        }
+        w.* = .{
+            .lane_id = l.id,
+            .slot = slot,
+            .rows = f.rows,
+            .start = it.start,
+            .keep_from = keep_from,
+            .offset = f.offset,
+        };
         l.end = end;
         l.held_len = 0;
     }
-    try flushAbsorb(self);
+    if (self.m.tp_comm) |tc| if (tc.rank == 0) {
+        try tc.sendOp(self.s, .{ .op = @backingInt(tp.Op.df_absorb), .a = @intCast(wires.len) }, std.mem.sliceAsBytes(wires));
+    };
+    try absorbWires(self, wires);
 }
 
 fn flushAbsorb(self: *Drafter) !void {
@@ -220,10 +248,33 @@ fn holdBatch(self: *Drafter, items: []const dr.Hold) !void {
     }
 }
 
+pub fn workerBlock(self: *Drafter, wires: []const tp.BlockWire) !void {
+    var ls: [max_batch]*Lane = undefined;
+    var pending: [max_batch]u32 = undefined;
+    var anchors: [max_batch]u64 = undefined;
+    var froms: [max_batch]u64 = undefined;
+    for (wires, 0..) |w, j| {
+        if (w.lane_id >= self.by_id.items.len) return error.DraftStreamUnknown;
+        ls[j] = self.by_id.items[w.lane_id];
+        pending[j] = w.pending;
+        anchors[j] = w.anchor;
+        froms[j] = w.from;
+    }
+    const S = wires.len;
+    try runBlockImpl(self, ls[0..S], pending[0..S], anchors[0..S], froms[0..S]);
+}
+
 fn runBlock(self: *Drafter, ls: []const *Lane, pending: []const u32, anchors: []const u64) !void {
     const S = ls.len;
     var froms: [max_batch]u64 = undefined;
-    for (ls, 0..) |l, j| froms[j] = l.from;
+    var wires: [max_batch]tp.BlockWire = undefined;
+    for (ls, pending, anchors, 0..) |l, p, a, j| {
+        froms[j] = l.from;
+        wires[j] = .{ .lane_id = l.id, .pending = p, .anchor = a, .from = l.from };
+    }
+    if (self.m.tp_comm) |tc| if (tc.rank == 0) {
+        try tc.sendOp(self.s, .{ .op = @backingInt(tp.Op.df_block), .a = @intCast(S) }, std.mem.sliceAsBytes(wires[0..S]));
+    };
     try runBlockImpl(self, ls, pending, anchors, froms[0..S]);
 }
 
@@ -324,6 +375,7 @@ fn runBlockBody(self: *Drafter, S: usize) !void {
         }
 
         try project(self, L.o, self.att, self.y, rows, false);
+        if (self.m.tp_comm) |tc| try tc.allReduceBf16(self.y, rows * cfg.hidden, self.s);
         try launchConv(self, self.y, L.aconv.base, self.yc, rows, 1);
 
         try launchAddNorm(self, self.resid, self.yc, L.post_norm, self.x, rows);
@@ -333,6 +385,7 @@ fn runBlockBody(self: *Drafter, S: usize) !void {
         try projectMany(self, &.{ L.gate, L.up }, self.xc, &.{ self.mg, self.mu }, rows);
         try self.tk.act.swiglu(self.s, self.mg, self.inter, self.mu, self.inter, self.act, null, rows, self.inter);
         try project(self, L.down, self.act, self.y, rows, false);
+        if (self.m.tp_comm) |tc| try tc.allReduceBf16(self.y, rows * cfg.hidden, self.s);
         try launchConv(self, self.y, L.mconv.base, self.yc, rows, 1);
     }
 
@@ -358,8 +411,28 @@ fn runBlockBody(self: *Drafter, S: usize) !void {
     }
 
     // Target lm_head + softcap(20.0) -> top-16 + selector hidden projection
-    try project(self, self.m.w.head, self.tk_head, self.logits, n1, false);
-    {
+    if (self.m.tp_comm) |tc| {
+        const v_loc = self.m.w.vocab_local;
+        const loc_bytes = n1 * v_loc * 2;
+        try project(self, self.m.w.head, self.tk_head, self.logits_loc, n1, false);
+        try tc.allGatherBytes(self.logits_loc, self.logits_gather, loc_bytes, self.s);
+        if (self.rank == 0) {
+            for (0..self.world) |r| {
+                const cp: cuda.abi.Memcpy2D = .{
+                    .src = self.logits_gather + r * loc_bytes,
+                    .src_pitch = v_loc * 2,
+                    .dst = self.logits + r * v_loc * 2,
+                    .dst_pitch = cfg.vocab * 2,
+                    .width = v_loc * 2,
+                    .height = n1,
+                };
+                try self.d.check(self.d.api.cuMemcpy2DAsync_v2(&cp, self.s.handle), "cuMemcpy2DAsync");
+            }
+        }
+    } else {
+        try project(self, self.m.w.head, self.tk_head, self.logits, n1, false);
+    }
+    if (self.rank == 0) {
         try self.tk.act.softcap(self.s, self.logits, self.logits, n1, cfg.vocab, self.m.w.config.final_logit_softcapping);
         {
             var a: cuda.Args = .{};
