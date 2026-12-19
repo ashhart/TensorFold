@@ -236,14 +236,14 @@ test "dsv41 exl3 suite: later-load failure frees every EXL3 pipeline and buffer"
         error.InjectedLoadFailure,
         lane.Pipes.loadWithChecked(device, .{
             .fast_moe = true,
-            .prefill_tensorops = true,
+            .prefill_tensorops = .turbo,
             .fast_decode = true,
         }, true),
     );
     try std.testing.expectEqual(to_loaded, lane.x3_to.loaded());
     try std.testing.expectEqual(tom_loaded, lane.x3_to_moe.loaded());
     try std.testing.expect(device.allocated() <= base_alloc);
-    var p = try lane.Pipes.loadWith(device, .{ .fast_moe = true, .prefill_tensorops = true, .fast_decode = true });
+    var p = try lane.Pipes.loadWith(device, .{ .fast_moe = true, .prefill_tensorops = .turbo, .fast_decode = true });
     p.deinit();
     try std.testing.expect(device.allocated() <= base_alloc);
     std.debug.print("EXL3_LATER_LOAD_FAILURE allocations=clean loaded=unchanged\n", .{});
@@ -290,7 +290,7 @@ test "dsv41 exl3 suite: fast decode env parsing and tensorops dispatch parity" {
     for (raw_modes) |raw| {
         const fast = try env.value(bool, "TF_EXL3_FAST_DECODE", raw, true);
         try std.testing.expectEqual(raw == null or std.mem.eql(u8, raw.?, "1"), fast);
-        for ([2]bool{ false, true }) |pt| {
+        for ([2]lane.Mode{ .off, .turbo }) |pt| {
             var p = try lane.Pipes.loadWith(device, .{ .prefill_tensorops = pt, .fast_decode = fast });
             defer p.deinit();
             for (row_counts, 0..) |rows, ri| {
@@ -318,7 +318,7 @@ test "dsv41 exl3 suite: fast decode env parsing and tensorops dispatch parity" {
                 const d1 = after_proj - before;
                 const d2 = after_wave - after_proj;
                 const d3 = after_batch - after_wave;
-                const special = pt and rows == 16 and device.tensorUnits();
+                const special = pt != .off and rows == 16 and device.tensorUnits();
                 if (special) {
                     try std.testing.expectEqual(@as(u64, 1), d1);
                     try std.testing.expectEqual(@as(u64, 1), d2);
