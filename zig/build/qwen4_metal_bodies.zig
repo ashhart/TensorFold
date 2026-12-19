@@ -18,6 +18,7 @@ pub fn steps(b: *std.Build) void {
     root.addImport("qwen4", @import("qwen4.zig").module(b, target, .Debug, core));
     const joint = b.createModule(.{ .root_source_file = b.path("zig/src/cuda/joint_schema/joint_schema.zig"), .target = target, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cuda } } });
     root.addImport("qwen35", b.createModule(.{ .root_source_file = b.addWriteFiles().add("qwen4_qwen35_shim.zig", "pub const joint_schema = @import(\"joint\");\n"), .target = target, .imports = &.{.{ .name = "joint", .module = joint }} }));
+    root.addImport("tp", @import("tp.zig").module(b, target, .Debug, cuda));
     root.addOptions("dspark_options", b.addOptions());
     root.addImport("kernel_sources", b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = target }));
     root.addImport("contract", b.createModule(.{ .root_source_file = b.path("zig/qwen4_contract_facade.zig"), .target = target, .imports = &.{.{ .name = "core", .module = core }} }));
