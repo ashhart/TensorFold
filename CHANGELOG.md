@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 CUDA: add opt-in `TF_QWEN4_AGG_PREFILL=1` cross-session aggregate prefill scheduling with streamed drafter taps, minimal LM-head windows, and solo byte-parity host tests (#10474).
+
 - DeepSeek-V4.1 CUDA: align router glue paired output indexing and launch sizing (#10437)
 
 - Tool parsing: recover malformed DSML invoke wrappers cleanly across streaming and final tool parses (#10446)
