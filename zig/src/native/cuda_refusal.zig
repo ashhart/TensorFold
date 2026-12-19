@@ -518,6 +518,7 @@ test "verify sink startup: the native CUDA start refuses TF_VERIFY_SINK_AUDIT by
 
 /// Validate CUDA settings and residency support before checkpoint or driver work at direct entry points.
 pub fn startup(a: std.mem.Allocator, o: api.Open, problem: *[]const u8) !bool {
+    if (@import("metal_batched_dflash2_refusal.zig").refuse(problem)) return true;
     return startupWith(a, @import("sys").environment.Process{}, o, problem);
 }
 

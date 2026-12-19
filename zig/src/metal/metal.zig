@@ -37,6 +37,7 @@ pub const counters = @import("counters.zig");
 pub const ane = @import("ane.zig");
 pub const ane_share = @import("ane_share.zig");
 pub const metal4 = @import("metal4.zig");
+pub const batched_dflash2 = @import("batched_dflash2/root.zig");
 
 test {
     std.testing.refAllDecls(@This());

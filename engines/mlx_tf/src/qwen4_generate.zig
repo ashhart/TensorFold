@@ -37,7 +37,15 @@ fn userTurn(a: std.mem.Allocator, prompt: []const u8) !std.json.Parsed(std.json.
 }
 
 pub fn run(a: std.mem.Allocator, io: std.Io, dir: []const u8, flags: []const [:0]const u8) !u8 {
-    const Ultra = @import("root").qwen4_ultra;
+    return runWith(@import("root").qwen4_ultra, a, io, dir, flags);
+}
+
+/// `run` over a standalone backend: its batched verify refusal comes before tokenizer, checkpoint or device work.
+pub fn runWith(comptime Ultra: type, a: std.mem.Allocator, io: std.Io, dir: []const u8, flags: []const [:0]const u8) !u8 {
+    if (Ultra.refusal()) |why| {
+        std.debug.print("mlx_tf generate (Qwen4): {s}\n", .{why});
+        return 2;
+    }
     var prompt: []const u8 = "The capital of France is";
     var chat = false;
     var thinking = true;

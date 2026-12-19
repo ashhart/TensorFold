@@ -389,6 +389,7 @@ pub fn build(b: *std.Build) void {
     }
     @import("zig/build/qwen27_host.zig").tests(b, test_step, build_options_module);
     @import("zig/build/prefill_widths_metal.zig").tests(b, test_step);
+    @import("zig/build/metal_batched_dflash2.zig").steps(b, test_step);
     const xgrammar = grammar_build.option(b);
     dist_build.targets(b, draft_ids, build_options, release_version, xgrammar);
     @import("zig/build/standalone_dist.zig").targets(b, release_version);

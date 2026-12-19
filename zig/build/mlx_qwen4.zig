@@ -56,6 +56,7 @@ pub fn steps(b: *std.Build, optimize: std.builtin.OptimizeMode, parent: *std.Bui
     match.addImport("core", hostCore(b, host, .Debug, "zig/qwen4_core_host.zig"));
     const frontend = source(b, "engines/mlx_tf/src/qwen4_serve.zig", host, .Debug);
     frontend.addImport("shaders", b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/kernels/embed.zig") }));
+    frontend.addImport("batched_dflash2", source(b, "zig/src/metal/batched_dflash2/root.zig", host, .Debug));
     for ([_]*std.Build.Module{ match, frontend }) |m| tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
     parent.dependOn(tests);
 

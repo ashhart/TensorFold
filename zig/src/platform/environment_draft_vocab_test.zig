@@ -20,4 +20,17 @@ test "environment: registered candidate setting rejects blank and malformed star
             try std.testing.expect(std.mem.indexOf(u8, why, name) != null);
         }
     }
+    {
+        const name = "TF_METAL_BATCHED_DFLASH2_VERIFY";
+        for ([_]?[]const u8{ null, "0", "1" }) |raw| {
+            try std.testing.expect((try e.refusal(a, One{ .name = name, .raw = raw }, .{ .metal = true })) == null);
+            try std.testing.expect((try e.refusal(a, One{ .name = name, .raw = raw }, .{ .cuda = true })) == null);
+        }
+        for ([_][]const u8{ "", " ", "\t", "2", "-1", "true", "false", " 1", "1 ", "yes" }) |raw| {
+            try std.testing.expectError(error.InvalidEnvironment, e.parse(name, raw));
+            const why = (try e.refusal(a, One{ .name = name, .raw = raw }, .{ .metal = true })).?;
+            defer a.free(why);
+            try std.testing.expect(std.mem.indexOf(u8, why, name) != null);
+        }
+    }
 }
