@@ -96,4 +96,5 @@ pub fn addSteps(
         }),
     });
     b.step("check-audit-macos", "Compile audited Metal/C-API modules for macOS arm64 without linking").dependOn(&audit_macos.step);
+    @import("build_muse_glimmer.zig").addSteps(b, test_step);
 }
