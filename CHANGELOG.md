@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan_tf: add bit-exact NemoChonk Tree-DFlash2, multi-bucket WMMA/WY prefill, 64K shortlist, and exact BF16 DSA indexer (#10637)
+
 - tools: quote executable and script paths via shlex.join in the quality receipt test launcher (#10634, thanks @garvrao80)
 
 - tools: preserve CRLF bytes in the Prompt16 baseline hardening fixture (#10625, thanks @garvrao80)
