@@ -67,6 +67,8 @@ Add native 100% bit-exact Mistral 5 Nano BF16/MXFP4 inference support to the sta
 
 - dsv41(metal): overlap independent prompt attention and MoE waves on concurrent encoder (#3670, thanks @gilby)
 
+- flashnext(cuda): opt-in NF4 PLE n-gram table compression behind TF_FLASHNEXT_PLE_NF4 (#10432)
+
 - qwen4(metal): add opt-in zero-sync MTP chain and adaptive QSA split-K (#10062)
 
 - qwen4(cuda): fuse hyper-connection projections across decode and verify rows (#7816, thanks @aakaash9)
