@@ -1,5 +1,6 @@
 //! Inkling 2 Mini XPU text weights without device: release header over recording allocator/uploader.
 const std = @import("std");
+const builtin = @import("builtin");
 const core = @import("core");
 const st = core.safetensors;
 const config = @import("config.zig");
@@ -74,6 +75,7 @@ const Release = struct {
     p: plan.Plan,
 
     fn open(r: *Release) !void {
+        if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
         r.arena = .init(t.allocator);
         errdefer r.arena.deinit();
         const a = r.arena.allocator();
@@ -86,8 +88,8 @@ const Release = struct {
             e.end = end + n;
             end += n;
         }
-        r.space = try std.posix.mmap(null, end, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .NORESERVE = true }, -1, 0);
-        errdefer std.posix.munmap(r.space);
+        r.space = if (comptime builtin.os.tag == .windows) unreachable else try std.posix.mmap(null, end, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .NORESERVE = true }, -1, 0);
+        errdefer if (comptime builtin.os.tag != .windows) std.posix.munmap(r.space);
         var file: st.File = undefined;
         file.lazy = null;
         file.map.memory = r.space;
@@ -108,7 +110,7 @@ const Release = struct {
 
     fn close(r: *Release) void {
         r.forget();
-        std.posix.munmap(r.space);
+        if (comptime builtin.os.tag != .windows) std.posix.munmap(r.space);
         r.arena.deinit();
     }
 
