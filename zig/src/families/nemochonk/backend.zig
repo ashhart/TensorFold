@@ -14,6 +14,7 @@ const prefill_mod = @import("backend_prefill.zig");
 const tree_mod = @import("backend_tree.zig");
 const taps_mod = @import("taps.zig");
 const backend_taps = @import("backend_taps.zig");
+const vision = @import("vision.zig");
 
 pub const gpu_rows: usize = 2048;
 pub fn prefillRows(c: *const @import("config.zig").Config) u32 {
@@ -43,6 +44,7 @@ pub const Slot = struct {
     tree_verified: bool = false,
     /// GPU argmax of last target row (valid when no grammar mask & greedy).
     last_argmax: u32 = 0,
+    vis: vision.SlotState = .{},
 };
 
 pub const Metal = struct {
@@ -61,6 +63,8 @@ pub const Metal = struct {
     slot_h_last: mtl.Buffer,
     /// Per-slot saved verify target h_final [slots, window, H] bf16 (for MTP sync after verify/keep).
     slot_verify_h: mtl.Buffer,
+    vis_scratch: ?vision.VisScratch = null,
+    vis_image_tokens: u32 = 0,
     resident: ?mtl.ResidencySet,
     draft_ev: mtl.Event,
     draft_seq: u64 = 0,
@@ -84,6 +88,21 @@ pub const Metal = struct {
         capacity: u32,
         use_mtp: bool,
         source_buffers: []const mtl.Buffer,
+    ) !*Metal {
+        return initWith(a, graph, device, queue, k, streams, capacity, use_mtp, source_buffers, 0);
+    }
+
+    pub fn initWith(
+        a: std.mem.Allocator,
+        graph: *Graph,
+        device: mtl.Device,
+        queue: mtl.Queue,
+        k: *const Kernels,
+        streams: u32,
+        capacity: u32,
+        use_mtp: bool,
+        source_buffers: []const mtl.Buffer,
+        vis_image_tokens: u32,
     ) !*Metal {
         if (streams == 0 or streams > 8 or capacity == 0) return error.InvalidNemochonkCapacity;
         const m = try a.create(Metal);
@@ -112,6 +131,9 @@ pub const Metal = struct {
         const values = try a.alloc(f32, c.vocab);
         errdefer a.free(values);
 
+        var vis_scratch = try prefill_mod.initVisionSlots(device, &c, graph.model.vision != null, vis_image_tokens, slots);
+        errdefer prefill_mod.deinitVisionSlots(a, &vis_scratch, slots);
+
         var buffers: std.ArrayList(mtl.Buffer) = .empty;
         defer buffers.deinit(a);
         try buffers.appendSlice(a, source_buffers);
@@ -121,6 +143,7 @@ pub const Metal = struct {
         try buffers.append(a, last);
         try buffers.append(a, slot_h_last);
         try buffers.append(a, slot_verify_h);
+        try prefill_mod.appendVisionBuffers(a, &buffers, if (vis_scratch) |*vs| vs else null, slots);
 
         const draft_ev = try device.event();
         errdefer draft_ev.deinit();
@@ -146,6 +169,8 @@ pub const Metal = struct {
             .last = last,
             .slot_h_last = slot_h_last,
             .slot_verify_h = slot_verify_h,
+            .vis_scratch = vis_scratch,
+            .vis_image_tokens = if (vis_scratch != null) vis_image_tokens else 0,
             .resident = resident,
             .draft_ev = draft_ev,
             .values = values,
@@ -194,6 +219,7 @@ pub const Metal = struct {
             m.queue.removeResidencySet(r);
             r.deinit();
         }
+        prefill_mod.deinitVisionSlots(m.a, &m.vis_scratch, m.slots);
         m.slot_verify_h.deinit();
         m.slot_h_last.deinit();
         m.last.deinit();
@@ -334,8 +360,8 @@ pub const Metal = struct {
                 const idx: u32 = @intCast(i);
                 m.state.reset(idx);
                 if (m.taps) |*ts| ts.clearSlot(idx);
-                slot.* = .{ .stream = s };
-                errdefer slot.* = .{};
+                prefill_mod.resetSlot(slot, s);
+                errdefer prefill_mod.resetSlot(slot, null);
                 if (s.reuse.saved) |ptr| {
                     const snap: *const @import("snapshot.zig").Snap = @ptrCast(@alignCast(ptr));
                     const df2_ok = if (m.on_restore) |cb| blk: {
@@ -563,6 +589,6 @@ pub const Metal = struct {
         const slot = m.find(s) catch return;
         if (m.taps) |*ts| ts.clearSlot(slot);
         m.state.reset(slot);
-        m.slots[slot] = .{};
+        prefill_mod.resetSlot(&m.slots[slot], null);
     }
 };

@@ -9,7 +9,7 @@ const Entry = struct {
     offset: usize,
     bytes: usize,
     dtype: st.DType,
-    shape: [3]u32,
+    shape: [4]u32,
     rank: u8,
 };
 
@@ -20,16 +20,16 @@ const File = struct {
     entries: std.StringHashMapUnmanaged(Entry) = .empty,
 };
 
-fn isTextTensor(name: []const u8) bool {
-    if (std.mem.startsWith(u8, name, "vision_encoder.")) return false;
-    if (std.mem.startsWith(u8, name, "patch_merger.")) return false;
-    if (std.mem.startsWith(u8, name, "pre_mm_projector_norm.")) return false;
-    if (std.mem.startsWith(u8, name, "vision_language_adapter.")) return false;
+fn isWantedTensor(name: []const u8, include_vision: bool) bool {
+    if (std.mem.startsWith(u8, name, "vision_encoder.")) return include_vision;
+    if (std.mem.startsWith(u8, name, "patch_merger.")) return include_vision;
+    if (std.mem.startsWith(u8, name, "pre_mm_projector_norm.")) return include_vision;
+    if (std.mem.startsWith(u8, name, "vision_language_adapter.")) return include_vision;
     if (std.mem.startsWith(u8, name, "mm_embeddings.")) return false;
     return true;
 }
 
-fn parseShardHeader(a: std.mem.Allocator, bytes: []const u8) !std.StringHashMapUnmanaged(Entry) {
+fn parseShardHeader(a: std.mem.Allocator, bytes: []const u8, include_vision: bool) !std.StringHashMapUnmanaged(Entry) {
     if (bytes.len < 8) return error.BadSafetensors;
     const header_len = try st.headerSize(std.mem.readInt(u64, bytes[0..8], .little), bytes.len);
     const data = 8 + header_len;
@@ -37,14 +37,14 @@ fn parseShardHeader(a: std.mem.Allocator, bytes: []const u8) !std.StringHashMapU
     const header = try st.parseHeader(a, bytes[8..data], bytes.len - data);
     var out: std.StringHashMapUnmanaged(Entry) = .empty;
     for (header.keys(), header.values()) |key, value| {
-        if (!isTextTensor(key)) continue;
-        if (value.rank > 3) continue;
+        if (!isWantedTensor(key, include_vision)) continue;
+        if (value.rank > 4) continue;
         if (value.dtype != .bf16 and value.dtype != .f32 and value.dtype != .u8) continue;
         var entry: Entry = .{
             .offset = data + value.begin,
             .bytes = value.end - value.begin,
             .dtype = value.dtype,
-            .shape = .{ 1, 1, 1 },
+            .shape = .{ 1, 1, 1, 1 },
             .rank = value.rank,
         };
         for (value.shape[0..value.rank], 0..) |dim, i| {
@@ -66,9 +66,14 @@ pub const Shards = struct {
     cfg: config.Config = .{},
     files: std.ArrayList(File) = .empty,
     where: std.StringHashMapUnmanaged(u32) = .empty,
+    include_vision: bool = false,
 
     pub fn open(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, dir: []const u8) !Shards {
-        var s = Shards{ .gpa = gpa, .arena = std.heap.ArenaAllocator.init(gpa), .device = device };
+        return openWith(gpa, io, device, dir, false);
+    }
+
+    pub fn openWith(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, dir: []const u8, include_vision: bool) !Shards {
+        var s = Shards{ .gpa = gpa, .arena = std.heap.ArenaAllocator.init(gpa), .device = device, .include_vision = include_vision };
         errdefer s.deinit();
         const a = s.arena.allocator();
         s.dir = try a.dupe(u8, dir);
@@ -93,7 +98,7 @@ pub const Shards = struct {
         const map = try st.index.weightMap(parsed);
         var file_of = std.StringHashMapUnmanaged(u32){};
         for (map.keys(), map.values()) |name, value| {
-            if (!isTextTensor(name)) continue;
+            if (!isWantedTensor(name, include_vision)) continue;
             const fname = value.string;
             const gop = try file_of.getOrPut(a, fname);
             if (!gop.found_existing) {
@@ -113,7 +118,7 @@ pub const Shards = struct {
         const a = s.arena.allocator();
         const map = try mtl.MappedFile.open(f.path);
         errdefer map.deinit();
-        f.entries = try parseShardHeader(a, map.bytes[0..map.size]);
+        f.entries = try parseShardHeader(a, map.bytes[0..map.size], s.include_vision);
         f.buffer = try s.device.bufferNoCopy(map.bytes.ptr, map.bytes.len, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
         f.map = map;
         return f;

@@ -255,6 +255,67 @@ pub const NemochonkText = struct {
         }
     }
 
+    fn appendContent(segs: *std.ArrayList(Segment), a: A, val: ?json.Value, allow_images: bool, problem: *[]const u8) mt.Error!void {
+        const v = val orelse return;
+        switch (v) {
+            .null => return,
+            .string => |s| try appendSeg(segs, a, s, false, true),
+            .array => |arr| {
+                // Match Mistral v15 template: move a lone trailing image before text.
+                var img_idx: ?usize = null;
+                var reorder_single_img = allow_images;
+                var has_text = false;
+                if (allow_images) {
+                    for (arr, 0..) |part, idx| {
+                        if (part != .object) {
+                            if (part == .string and part.string.len > 0) {
+                                if (img_idx != null) reorder_single_img = false else has_text = true;
+                            } else {
+                                reorder_single_img = false;
+                            }
+                            continue;
+                        }
+                        const ptype = if (part.object.get("type")) |pv| (if (pv == .string) pv.string else "") else "";
+                        if (std.mem.eql(u8, ptype, "text")) {
+                            if (part.object.get("text")) |tv| if (tv == .string and tv.string.len > 0) {
+                                if (img_idx != null) reorder_single_img = false else has_text = true;
+                            };
+                        } else if ((std.mem.eql(u8, ptype, "image") or std.mem.eql(u8, ptype, "image_url")) and img_idx == null) {
+                            img_idx = idx;
+                        } else {
+                            reorder_single_img = false;
+                        }
+                    }
+                    if (img_idx == null or !has_text) reorder_single_img = false;
+                }
+                if (reorder_single_img) try appendSeg(segs, a, "[IMG]", true, false);
+                for (arr, 0..) |part, idx| {
+                    if (reorder_single_img and idx == img_idx.?) continue;
+                    if (part == .object) {
+                        const ptype = if (part.object.get("type")) |pv| (if (pv == .string) pv.string else "") else "";
+                        if (std.mem.eql(u8, ptype, "image") or std.mem.eql(u8, ptype, "image_url")) {
+                            if (!allow_images) {
+                                problem.* = "NemoChonk: image input requires serving with --vision";
+                                return error.Template;
+                            }
+                            try appendSeg(segs, a, "[IMG]", true, false);
+                            continue;
+                        }
+                        if (part.object.get("text")) |tv| if (tv == .string) {
+                            try appendSeg(segs, a, tv.string, false, true);
+                        };
+                    } else if (part == .string) {
+                        try appendSeg(segs, a, part.string, false, true);
+                    }
+                }
+            },
+            else => {
+                problem.* = "message content must be a string, list, or null";
+                return error.Template;
+            },
+        }
+    }
+
     fn mapEffort(effort: ?[]const u8) []const u8 {
         const e = effort orelse return "high";
         if (std.mem.eql(u8, e, "low") or std.mem.eql(u8, e, "minimal")) return "low";
@@ -320,12 +381,12 @@ pub const NemochonkText = struct {
                 return error.Template;
             }
             const role = if (m.object.get("role")) |rv| (if (rv == .string) rv.string else "") else "";
-            const txt = try contentText(a, m.object.get("content"));
             if (std.mem.eql(u8, role, "user")) {
                 try appendSeg(&segs, a, "[INST]", true, false);
-                try appendSeg(&segs, a, txt, false, true);
+                try appendContent(&segs, a, m.object.get("content"), options.images, problem);
                 try appendSeg(&segs, a, "[/INST]", true, false);
             } else if (std.mem.eql(u8, role, "assistant")) {
+                const txt = try contentText(a, m.object.get("content"));
                 const reasoning = try contentText(a, m.object.get("reasoning_content") orelse m.object.get("reasoning"));
                 if (reasoning.len > 0) {
                     try appendSeg(&segs, a, "[THINK]", true, false);
@@ -357,9 +418,10 @@ pub const NemochonkText = struct {
             } else if (std.mem.eql(u8, role, "tool")) {
                 try appendSeg(&segs, a, "[TOOL_RESULTS]", true, false);
                 try appendSeg(&segs, a, "[TOOL_CONTENT]", true, false);
-                try appendSeg(&segs, a, txt, false, true);
+                try appendContent(&segs, a, m.object.get("content"), options.images, problem);
                 try appendSeg(&segs, a, "[/TOOL_RESULTS]", true, false);
             } else if (std.mem.eql(u8, role, "system") or std.mem.eql(u8, role, "developer")) {
+                const txt = try contentText(a, m.object.get("content"));
                 try appendSeg(&segs, a, "[SYSTEM_PROMPT]", true, false);
                 try appendSeg(&segs, a, txt, false, true);
                 try appendSeg(&segs, a, "[/SYSTEM_PROMPT]", true, false);
@@ -427,4 +489,24 @@ test "nemochonk grammarTokenizerJson keeps eos and tool markers and encodes Byte
         try std.testing.expectEqualStrings(exp[0], entry.get("id").?.int);
         try std.testing.expectEqualStrings(exp[1], entry.strField("content") orelse "");
     }
+}
+
+test "nemochonk vision rendering emits [IMG], reorders lone trailing image, and refuses without --vision" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var problem: []const u8 = "";
+    const msgs_single = (try json.parse(a,
+        \\[{"role":"user","content":[{"type":"text","text":"Describe"},{"type":"image_url","image_url":{"url":"x"}}]}]
+    )).ok;
+    const r1 = try NemochonkText.render(undefined, a, msgs_single, .{ .images = true }, &problem);
+    try std.testing.expect(std.mem.indexOf(u8, r1.text, "[INST][IMG]Describe[/INST]") != null);
+    try std.testing.expectError(error.Template, NemochonkText.render(undefined, a, msgs_single, .{ .images = false }, &problem));
+    try std.testing.expect(std.mem.indexOf(u8, problem, "--vision") != null);
+
+    const msgs_multi = (try json.parse(a,
+        \\[{"role":"user","content":[{"type":"text","text":"A:"},{"type":"image_url","image_url":{"url":"a"}},{"type":"text","text":"B:"},{"type":"image_url","image_url":{"url":"b"}}]}]
+    )).ok;
+    const r2 = try NemochonkText.render(undefined, a, msgs_multi, .{ .images = true }, &problem);
+    try std.testing.expect(std.mem.indexOf(u8, r2.text, "[INST]A:[IMG]B:[IMG][/INST]") != null);
 }

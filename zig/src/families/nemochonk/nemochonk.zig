@@ -21,6 +21,7 @@ pub const dflash2_state = @import("dflash2_state.zig");
 pub const dflash2_probs = @import("dflash2_probs.zig");
 pub const dflash2_forward = @import("dflash2_forward.zig");
 pub const dflash2 = @import("dflash2.zig");
+pub const vision = @import("vision.zig");
 
 test {
     _ = config;

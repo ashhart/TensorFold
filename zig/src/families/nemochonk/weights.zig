@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const config = @import("config.zig");
 const store = @import("store.zig");
 const kernels = @import("kernels.zig");
+const vision = @import("vision.zig");
 
 const Config = config.Config;
 const Ref = kernels.Ref;
@@ -12,6 +13,7 @@ const DenseWeight = kernels.DenseWeight;
 pub const LoadOptions = struct {
     load_mtp: bool = true,
     build_shortlist: bool = false,
+    load_vision: bool = false,
     private_experts: bool = true,
     dir: []const u8 = "",
     io: ?std.Io = null,
@@ -321,6 +323,7 @@ pub const Model = struct {
     ready: usize = 0,
     head: Head = undefined,
     mtp: ?Mtp = null,
+    vision: ?vision.VisionWeights = null,
     owned: Owned,
     owns_all_weights: bool = false,
 
@@ -471,6 +474,10 @@ pub const Model = struct {
             };
         }
 
+        if (opts.load_vision) if (c.vision) |*vc| {
+            m.vision = try vision.loadWeights(gpa, device, &c, vc, src, &packer);
+        };
+
         try packer.flush(queue);
         if (opts.lbf11_k) |lk| {
             try lbf11_pack.packModel(gpa, device, queue, lk, &m);
@@ -490,6 +497,7 @@ pub const Model = struct {
     }
 
     pub fn deinit(m: *Model) void {
+        if (m.vision) |*v| m.gpa.free(v.layers);
         if (m.mtp) |*mtp| mtp.moe.table.deinit();
         for (m.blocks[0..m.ready]) |*blk| {
             if (blk.ffn == .moe) blk.ffn.moe.table.deinit();
