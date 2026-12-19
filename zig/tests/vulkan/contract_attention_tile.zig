@@ -7,7 +7,7 @@ const main = @import("contract_attention_main.zig");
 const contract = @import("contract");
 const cx = contract.spec;
 
-// Tiled prefill with non-finite V planted past a row's bound: the tile must skip future keys and byte-match decode.
+// Tiled prefill with non-finite V planted past a row's bound: tile must skip future keys and byte-match decode.
 pub fn sdpaTileGate(a: std.mem.Allocator, clock: main.Elapsed, dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, attn: *vk.Attention, case: ca.TileCase, seed: u64, timeout: u64, comptime wide: bool) !bool {
     const El = if (wide) u32 else u16;
     const arm: []const u8 = if (wide) "f32" else "bf16";
@@ -64,7 +64,7 @@ pub fn sdpaTileGate(a: std.mem.Allocator, clock: main.Elapsed, dev: *const vk.De
         var out = try main.uploadWords(El, dev, cmds, staging, shell, timeout);
         defer out.deinit();
         const y_view = try vk.tensor.View.init(&out, if (wide) .f32 else .bf16, 0, @intCast(q_len));
-        // rows 2..64: attend() dispatches sdpa_scores_tile + sdpa_softmax_rows + sdpa_pv_tile, the PR's tiled path.
+        // rows 2..64: attend() dispatches sdpa_scores_tile + sdpa_softmax_rows + sdpa_pv_tile (tiled path).
         try vk.orExit(attn.attend(cmds, y_view, q_view, keys_view, values_view, null, case.prefix, case.rows, case.capacity, timeout));
         try main.fetch(cmds, staging, out, std.mem.sliceAsBytes(tiled), timeout);
     }

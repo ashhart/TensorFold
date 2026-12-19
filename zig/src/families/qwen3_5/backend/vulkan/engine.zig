@@ -445,7 +445,7 @@ test "the arena holds the persistent windows plus the worst transient layer" {
     const full = 4 * rows * (2 * 8 * 256 + 5 * 8 * 256 + 3 * 2 * 256);
     // the MLP in f32: gate + up + act
     const mlp = 12 * pinned.intermediate * rows;
-    // the long-attention f32 score stream rides the full-attention layer's scratch window: 8 heads x rows x capacity
+    // the long-attention f32 score stream rides the full-attention scratch window: 8 heads x rows x capacity
     const stream = 4 * 8 * rows * state.max_capacity;
     const worst = @max(linear, @max(full + stream, mlp));
     try testing.expect(worst > 0);

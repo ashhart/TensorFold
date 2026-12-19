@@ -1,4 +1,4 @@
-// The attention gate checks rope_bf16 and sdpa_rows_bf16(+_long): decode=1, prefill<=64, keys=1..8192; exits 0/1/2/124.
+// Attention gate: rope_bf16 and sdpa_rows_bf16(+_long), decode=1, prefill<=64, keys=1..8192; exits 0/1/2/124.
 const std = @import("std");
 const vk = @import("vulkan");
 const shaders = @import("stage3_shaders");
@@ -367,7 +367,7 @@ fn ropeGate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *
     return true;
 }
 
-// SDPA: poison shell, 3 identical repeats, uploaded-bit f64 bounds, single-key exactness, plants refused, unchanged
+// SDPA: poison shell, 3 repeats, uploaded-bit f64 bounds, single-key exactness, plants refused, unchanged inputs.
 fn sdpaGate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, attn: *vk.Attention, composed: *ComposedSdpa, case: ca.SdpaCase, seed: u64, timeout: u64) !bool {
     const row_elems: u64 = fx.heads * fx.head_dim;
     const f = try ca.Sdpa.init(a, case, seed);

@@ -152,6 +152,7 @@ pub const Attention = struct {
         a.pv_f32 = try dispatch.Pipeline.init(dev, shaders.sdpa_pv_tile_f32, .{ .bindings = 4, .push_bytes = params.push_bytes, .writes = 1 << 2 });
         errdefer a.pv_f32.deinit();
         a.score_scratch = try Buffer.init(dev, .device, score_scratch_words * 4);
+        errdefer a.score_scratch.deinit();
         a.denom_scratch = try Buffer.init(dev, .device, query_heads * tile_max_rows * 4);
         return a;
     }
@@ -177,7 +178,7 @@ pub const Attention = struct {
         a.offsets.deinit();
     }
 
-    // Uploads the segment base (cache length); rope reads it, and queue order requires upload to finish first.
+    // Writes the segment base (cache length) inline in the open batch so rope reads it without flushing the queue.
     pub fn setBasePosition(a: *Attention, cmds: *Commands, staging: Buffer, position: i64, timeout_ns: u64) Error!void {
         _ = staging;
         _ = timeout_ns;
@@ -243,7 +244,7 @@ pub const Attention = struct {
 
     pub fn attendOn(a: *Attention, path: Path, cmds: *Commands, y: View, queries: View, cache_keys: View, cache_values: View, stream: ?View, prefix: u64, rows: u64, capacity: u64, timeout_ns: u64) Error!void {
         const plan = try attendPlan(prefix, rows, capacity, queries.elements, y.elements, cache_keys.elements, cache_values.elements, if (stream) |s| s.elements else 0);
-        if (y.kind != queries.kind or (queries.kind != .bf16 and queries.kind != .f32)) return error.Invalid;
+        try attendKinds(y, queries, cache_keys, cache_values);
         if (y.overlaps(queries) or y.overlaps(cache_keys) or y.overlaps(cache_values)) return error.Aliased;
         const routed = plan.rows <= tile_max_rows and (plan.rows > 1 or plan.total_keys >= decode_tile_keys);
         if (switch (path) {
@@ -306,17 +307,16 @@ pub const Attention = struct {
         try pv.run(cmds, std.mem.asBytes(&p), .{ @intCast(head_dim / 16), row_blocks, @intCast(kv_heads) }, timeout_ns);
     }
 
-    // Gate is bf16(ctx*bf16(sigmoid(gate))) narrow or f32(ctx*sigmoid(gate)) wide; qraw's second halves hold the gate.
-
     /// Public mirror of tile_max_rows: the tiled probs' head stride is tile_rows * max_visible_keys.
     pub const tile_rows: u64 = tile_max_rows;
     /// The tiled score scratch's size in f32 words, for the gate's full-scratch fetch.
     pub const score_scratch_words: u64 = query_heads * tile_max_rows * max_visible_keys;
 
+    // Gate is bf16(ctx*bf16(sigmoid(gate))) narrow or f32(ctx*sigmoid(gate)) wide; qraw's second halves hold the gate.
     pub fn gateOutput(a: *Attention, cmds: *Commands, out: View, ctx: View, qraw: View, rows: u64, timeout_ns: u64) Error!void {
         const plan = try gatePlan(out.elements, ctx.elements, qraw.elements, rows);
+        try gateKinds(out, ctx, qraw);
         const wide = out.kind == .f32;
-        if (ctx.kind != out.kind or qraw.kind != out.kind) return error.Invalid;
         if (out.overlaps(ctx) or out.overlaps(qraw)) return error.Aliased;
         const pipe = if (wide) &a.gate_f32 else &a.gate_bf16;
         try pipe.bind(&.{ ctx.bind(), qraw.bind(), out.bind() });
@@ -329,7 +329,7 @@ pub const Attention = struct {
         return .{ .buffer = &a.offsets, .len = 4 };
     }
 
-    // out_base offsets cache; trig uses omarchy_trig.h wrappers, not metal::cos/sin; exp/pow/cos may differ in ulps.
+    // out_base offsets cache; trig uses vulkan_trig.h wrappers, not metal::cos/sin; exp/pow/cos may differ in ulps.
     fn ropeRun(a: *Attention, pipe: *dispatch.Pipeline, cmds: *Commands, plan: RopePlan, strides: RopeStrides, out_base: u64, items: u32, timeout_ns: u64) Error!void {
         // Passthrough inv_freq is exp(-i*beta), with beta=ln(1e7)/32, yielding 1e7^(-i/32) up to exp/pow ulps.
         var p: params.Params = .{
@@ -486,6 +486,36 @@ test "gatePlan derives the word count and refuses torn rows" {
     try testing.expectError(error.Invalid, gatePlan(4 * 2048, 4 * 2048 + 1, 4 * 4096, 4));
     try testing.expectError(error.Invalid, gatePlan(4 * 2048, 4 * 2048, 4 * 4095, 4));
     try testing.expectError(error.Invalid, gatePlan(0, 0, 0, 0));
+}
+
+test "attendKinds accepts bf16 or f32 q/y and refuses every non-bf16 cache view" {
+    const dev: *const Device = @ptrFromInt(0x5000);
+    const words: usize = 4096;
+    const buf = Buffer{ .dev = dev, .handle = @ptrFromInt(0x10), .memory = @ptrFromInt(0x20), .len = words * 4, .kind = .device, .mapped = null, .coherent = false };
+    const bf = try View.init(&buf, .bf16, 0, words / 2);
+    const f3 = try View.init(&buf, .f32, 0, words / 4);
+    try attendKinds(bf, bf, bf, bf);
+    try attendKinds(f3, f3, bf, bf);
+    try testing.expectError(error.Invalid, attendKinds(bf, bf, f3, bf)); // an f32 K view is not a cache row
+    try testing.expectError(error.Invalid, attendKinds(f3, f3, bf, f3)); // and neither is an f32 V view
+    const u16v = try View.init(&buf, .u16, 0, words / 2);
+    try testing.expectError(error.Invalid, attendKinds(bf, bf, u16v, bf)); // u16 matches bf16's extent
+    try testing.expectError(error.Invalid, attendKinds(bf, bf, u16v, u16v)); // matching u16 K/V is still not a cache row
+    try testing.expectError(error.Invalid, attendKinds(bf, f3, bf, bf)); // mixed q/y kinds still refuse
+}
+
+test "gateKinds accepts only the narrow and wide kinds on all three views" {
+    const dev: *const Device = @ptrFromInt(0x5000);
+    const words: usize = 4096;
+    const buf = Buffer{ .dev = dev, .handle = @ptrFromInt(0x10), .memory = @ptrFromInt(0x20), .len = words * 4, .kind = .device, .mapped = null, .coherent = false };
+    const bf = try View.init(&buf, .bf16, 0, words / 2);
+    const f3 = try View.init(&buf, .f32, 0, words / 4);
+    const u16v = try View.init(&buf, .u16, 0, words / 2);
+    try gateKinds(bf, bf, bf);
+    try gateKinds(f3, f3, f3);
+    try testing.expectError(error.Invalid, gateKinds(u16v, u16v, u16v)); // matching integer views selected gate_bf16 before
+    try testing.expectError(error.Invalid, gateKinds(f3, bf, f3)); // a bf16 ctx on the f32 path
+    try testing.expectError(error.Invalid, gateKinds(bf, bf, f3)); // and an f32 qraw on the bf16 path
 }
 
 test "rope push flags match the masks the embedded rope shader actually tests" {
