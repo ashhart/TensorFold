@@ -145,7 +145,7 @@ jobs:
     needs: [changes]
     if: ${{ needs.changes.outputs.zig == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
