@@ -135,8 +135,8 @@ pub const Packer = struct {
         const load_q = try device.queue();
         defer load_q.deinit();
 
-        const priv = types.ResourceOptions.private_untracked;
-        const shared = types.ResourceOptions.shared_untracked;
+        const priv = types.ResourceOptions.private | types.ResourceOptions.untracked;
+        const shared = types.ResourceOptions.shared | types.ResourceOptions.untracked;
         const hist = try device.buffer(256 * 4, priv);
         defer hist.deinit();
         const meta_buf = try device.buffer(@sizeOf(Meta), shared);
@@ -249,7 +249,7 @@ pub const Packer = struct {
         defer pool.pop();
         const load_q = try device.queue();
         defer load_q.deinit();
-        const out_buf = try device.buffer(@max(expected, 16), types.ResourceOptions.shared_untracked);
+        const out_buf = try device.buffer(@max(expected, 16), types.ResourceOptions.shared | types.ResourceOptions.untracked);
         defer out_buf.deinit();
         const args: Args = .{
             .K = w.k,
