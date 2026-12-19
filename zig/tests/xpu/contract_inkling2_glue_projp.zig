@@ -1,4 +1,4 @@
-//! Inkling 2's XPU prompt projections under the contract: ink2_proj_p against ink2_proj, and against the DPAS model.
+//! Inkling 2 XPU prompt projections contract: ink2_proj_p vs ink2_proj and DPAS model.
 const std = @import("std");
 const k_ = @import("contract_inkling2_glue_case.zig");
 const proj_k = @import("contract_inkling2_glue_proj.zig");
@@ -35,7 +35,7 @@ pub const projp = struct {
         return proj_k.proj.prepareUpTo(s, 1 << 20);
     }
 
-    /// The prompt kernel on the case's own kernels; the baseline's decode kernel in windows when `k` is not the case's.
+    /// Prompt kernel on case kernels; baseline decode kernel in windows when `k` is not case's.
     pub fn launch(s: *Case, k: *const G.Kernels, dst: [6]Ptr, _: bool) !void {
         const d = proj_k.proj.dims(s);
         const R: u32 = @intCast(s.shape.rows);
@@ -50,7 +50,7 @@ pub const projp = struct {
         try s.rig.put(dst[0], s.cat.items);
     }
 
-    /// The decode kernel in windows of 32 rows, each window's slices moved to the prompt's layout (R * oc + row * j).
+    /// Decode kernel in 32-row windows, each window's slices moved to prompt layout (R * oc + row * j).
     fn windows(s: *Case, k: *const G.Kernels) !void {
         const d = proj_k.proj.dims(s);
         const R = s.shape.rows;

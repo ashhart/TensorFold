@@ -3,7 +3,7 @@ const std = @import("std");
 const rig_ = @import("contract_rig.zig");
 const model = @import("contract_inkling2_experts_model.zig");
 
-/// `out[i]` = the card's `f(in[i])`; the buffers are the rig's scratch, so the case's inputs and outputs are untouched.
+/// `out[i]` = card `f(in[i])`; buffers are rig scratch so case inputs and outputs stay untouched.
 pub fn run(r: *rig_.Rig, f: model.Fn, in: []const f32, out: []f32) !void {
     if (in.len == 0) return;
     const name: [:0]const u8 = switch (f) {

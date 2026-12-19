@@ -1,4 +1,4 @@
-//! Inkling 2's XPU experts launches: decode kernels, the frozen baseline, planted builds, probes and the prompt GEMMs.
+//! Inkling 2 XPU experts launches: decode kernels, frozen baseline, planted builds, probes, prompt GEMMs.
 const limits = @import("xpu_limits.zig");
 const Record = @import("xpu_records.zig").Record;
 
@@ -43,7 +43,7 @@ const decode_records = [_]Record{
     rec("inkling2 experts probe divide by 25", "probe_div25", "contract_inkling2_experts_probe", 16, 0),
 };
 
-/// An nGEN prompt GEMM (ink2_exp_prompt.hpp): no work-group size in .ze_info, 256 registers, local memory when shared.
+/// nGEN prompt GEMM (ink2_exp_prompt.hpp): no WG size in .ze_info, 256 GRF, local memory when shared.
 const Gemm = struct { short: []const u8, symbol: []const u8, threads: u32, slm: u32 };
 const gemms = [_]Gemm{
     .{ .short = "gu_p", .symbol = "ink2_pn_gate_up", .threads = 128, .slm = 0 },
@@ -58,7 +58,7 @@ const planted = [_]struct { u8, u8 }{ .{ 0, '1' }, .{ 0, '2' }, .{ 0, '3' }, .{ 
 fn gemmRec(comptime name: []const u8, comptime gm: Gemm, comptime image: []const u8) Record {
     return .{
         .launch = .{ .name = name, .symbol = gm.symbol, .image = image, .format = native, .threads = .{ gm.threads, 1, 1 }, .slm = gm.slm, .sub_group = 16, .grf = 256 },
-        .usage = .{.{ .threads = .{ 0, 0, 0 }, .slm = gm.slm, .sub_group = 16, .grf = 256 }}, // nGEN: group size unset
+        .usage = .{.{ .threads = .{ 0, 0, 0 }, .slm = gm.slm, .sub_group = 16, .grf = 256 }}, // nGEN: unset WG
     };
 }
 

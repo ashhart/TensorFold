@@ -1,4 +1,4 @@
-//! Inkling 2's XPU DSpark plan without a GPU: the geometry from the config, sizes, launch order and recorded launches.
+//! Inkling 2 XPU DSpark plan without GPU: config geometry, sizes, launch order, and recorded launches.
 const std = @import("std");
 const config = @import("config.zig");
 const fixtures = @import("config_test.zig");
@@ -47,7 +47,7 @@ test "inkling2 xpu dspark: the taps sit before a block's last visit and the wind
     defer arena.deinit();
     var c = try parse(arena.allocator(), fixtures.mini);
     const g = try k.Geometry.fromConfig(&c);
-    // OPEN-1's structure: a tap at visit i is the state before visit i; i = block - 1 mod block is never a block start
+    // OPEN-1 structure: tap at visit i is state before visit i; i = block - 1 mod block is not a block start
     for (g.tap_ids[0..3]) |v| try t.expectEqual(c.text.block - 1, v % c.text.block);
     try t.expectEqual(c.text.visitCount(), g.tap_ids[3]);
     // OPEN-3: a local block at p reads min(p, 1024) context keys, then its 8 own: 1024 and not 1025

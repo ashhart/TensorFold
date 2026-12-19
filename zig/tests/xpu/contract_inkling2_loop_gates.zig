@@ -28,7 +28,7 @@ fn shp(rows: usize, n: usize, k: usize) c.Shape {
     return .{ .rows = rows, .n = n, .k = k };
 }
 
-/// Mini's width and the tiny checkpoint's, rows from one to the prompt kernel's 33 and over, tile edges among them.
+/// Mini and tiny widths, rows from 1 through prompt 33+ including tile edges.
 const mini = Xl.max_hidden; // Mini's width: the widest the kernels hold
 
 const shapes = [_]c.Shape{
@@ -194,7 +194,7 @@ pub const down = struct {
         }
     }
 
-    /// One output: the card's DPAS chains of each sub-group's steps, from +0, the twelve added in order, bf16 by RNE.
+    /// One output: card DPAS chains per sub-group from +0, twelve added in order, bf16 by RNE.
     fn modeled(w: []const u32, x: []const u32) !u16 {
         var wa: [2 * Xl.max_hidden]u32 = undefined;
         var xa: [2 * Xl.max_hidden]u32 = undefined;

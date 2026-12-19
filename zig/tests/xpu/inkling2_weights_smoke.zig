@@ -1,4 +1,4 @@
-//! Loads Inkling 2 Mini's text weights on one Intel GPU and reports the device memory they take (no timing claims).
+//! Loads Inkling 2 Mini text weights on one Intel GPU and reports device memory used (no timing).
 const std = @import("std");
 const xpu = @import("xpu");
 const xw = @import("inkling2_weights");

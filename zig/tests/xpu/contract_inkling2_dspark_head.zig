@@ -1,4 +1,4 @@
-//! Inkling 2's XPU DSpark kernels under the contract: silu, the Markov step's input and gates, the draft step's pick.
+//! Inkling 2 XPU DSpark contract: silu, Markov step input/gates, and draft step pick.
 const std = @import("std");
 const k_ = @import("contract_inkling2_dspark_case.zig");
 const Case = k_.Case;
@@ -26,7 +26,7 @@ pub const silu = struct {
         return &shapes;
     }
 
-    // slots: 0 gate bf16 [n], 1 up bf16 [n]; output 0 bf16 [n]; k 1 plants wide values (silu's saturation and its tail)
+    // slots: 0 gate bf16 [n], 1 up bf16 [n]; out 0 bf16 [n]; k 1 plants wide values (silu saturation/tail)
     pub fn prepare(s: *Case) !bool {
         const n = s.shape.rows;
         const rng = s.rand();
@@ -84,7 +84,7 @@ pub const rnn = struct {
         return &shapes;
     }
 
-    // slots: 0 token i32, 1 w1 bf16 [64][256], 2 state [256], 3 hidden [C], 4 f_rnn [C]; output 0 bf16 [256 + 256 + 2C]
+    // slots: 0 tok i32, 1 w1 bf16 [64][256], 2 state [256], 3 hidden [C], 4 f_rnn [C]; out 0 bf16 [512+2C]
     pub fn prepare(s: *Case) !bool {
         const rng = s.rand();
         const prev = try s.keep(i32, 1);

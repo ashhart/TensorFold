@@ -1,4 +1,4 @@
-//! Inkling 2's DSpark launches on XPU: the drafter's kernels, the frozen baseline's, the probes and the planted ones.
+//! Inkling 2 DSpark launches on XPU: drafter kernels, frozen baseline, probes, and planted faults.
 const limits = @import("xpu_limits.zig");
 const Record = @import("xpu_records.zig").Record;
 

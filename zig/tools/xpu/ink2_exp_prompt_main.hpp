@@ -3,7 +3,7 @@
 // Private B tiles: 8 steps (k 128) an iteration, codes in 32-k chunks (buffers 0, 1, 0, 1), scales in 64-k (0, 1).
 void mainPrivate(int nin, int nout, int mt, bool swiglu) {
     const int MB = mt / 8, AH = mt / 32, NB = nout / 16, STEPS = nin / 16;
-    // Registers: scalars r8-r19, A r20, B 2 x 2 x 8 r52, codes 2 x 2 x 4 r84, scales r100, temps 2 x 11 r104, acc r128.
+    // Regs: scalars r8-19, A r20, B 2x2x8 r52, codes 2x2x4 r84, scales r100, temps 2x11 r104, acc r128.
     const GRF s = r8, t = r9, fk = r10, hA0 = r11, hA1 = r12, aC0 = r13, aC1 = r14, aS0 = r15, aS1 = r16, hC = r17;
     const GRF k = r18, seg = r19;
     const int A0 = 20, BB = 52, CB = 84, SB = 100, TMP = 104, ACC = 128;
@@ -101,9 +101,7 @@ void mainPrivate(int nin, int nout, int mt, bool swiglu) {
     epilogueOut(acc, MB, nout, swiglu, getArgument("epi"), getArgument("C"), n0, row0, rl, hC, t, GRF(A0), BB, k);
 }
 
-// Shared B tiles: 4 msg sub-groups (mi = q % msg rows of 64, ni = q / msg columns of 32); per 64-k chunk each builds
-// TPS = 8 / msg of the 32 tiles (8 column tiles x 4 steps), tile q TPS + t, into local memory buffer (chunk + 1) % 2.
-// MXFP8 (mx): 256-byte code tiles, one e8m0 scale dword a lane per 128 k (MS for the chunk being built, MSN next).
+// Shared B tiles: 4*msg SGs build TPS=8/msg of 32 tiles/64-k chunk into SLM buf (chunk+1)%2; mx 256B/e8m0.
 void mainShared(int nin, int nout, bool swiglu, int msg, bool mx) {
     const int MB = 8, NB = nout / 16, NC = nin / 64, TPS = 8 / msg, LM = msg == 8 ? 3 : 2, TB = mx ? 256 : 128;
     // Registers: scalars r8-r21, A r22, B 2 x 2 x 8 r54, codes 2 x 4 r86, scales r94, built tiles r96, temps r112.
@@ -119,7 +117,7 @@ void mainShared(int nin, int nout, bool swiglu, int msg, bool mx) {
     shr(1, q, getLocalID(0).uw(0), 4);
     tileSetup(seg, t, fk, hC, k, TMP);
     shr(1, t.ud(0), q, LM);                                  // ni
-    shl(1, ni4, t.ud(0), 12);                                // 4096 ni: the column tiles 2 ni, 2 ni + 1 in a buffer
+    shl(1, ni4, t.ud(0), 12);                                // 4096 ni: column tiles 2ni, 2ni+1 in buf
     shl(1, t.ud(0), t.ud(0), 5);
     shl(1, n0, r0.ud(1), 7);
     add(1, n0, n0, t.ud(0));                                 // x * 128 + 32 ni
@@ -128,7 +126,7 @@ void mainShared(int nin, int nout, bool swiglu, int msg, bool mx) {
     add(1, row0, seg.ud(1), t.ud(1));                        // first + 64 mi
     add(1, rl, seg.ud(1), seg.ud(2));
     add(1, rl, rl, -1);
-    // the tiles this sub-group builds: column tile x * 8 + q TPS / 4, steps fs = (q TPS) % 4 .. + TPS - 1 of a chunk
+    // tiles this SG builds: col tile x*8 + q*TPS/4, steps fs = (q*TPS)%4 .. +TPS-1 of a chunk
     mul(1, t.ud(2), q, TPS);
     and_(1, t.ud(2), t.ud(2), 3);                            // fs
     if (mx) {

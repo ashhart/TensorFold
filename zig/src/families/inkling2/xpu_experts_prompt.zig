@@ -9,7 +9,7 @@ pub const shared_rows = 256;
 pub const shared_from = 128;
 /// The GEMMs' K: private steps of 128 (8 steps of 16), shared pairs of 64-k chunks.
 pub const k_multiple = 128;
-/// The least K: the generator's prologue and tail take four 64-k chunks, MXFP8's prologue the next 128-k scale block.
+/// Min K: prologue and tail take four 64-k chunks, MXFP8 prologue reads next 128-k scale block.
 pub const min_k = 256;
 /// The columns a work-group covers: private 256, shared 128.
 const private_cols = 256;
@@ -23,7 +23,7 @@ pub fn admit(g: X.Geometry) error{Inkling2Geometry}!void {
     if ((2 * g.inter) % private_cols != 0 or g.hidden % private_cols != 0) return error.Inkling2Geometry;
 }
 
-/// A window sorted by expert: slot to row (idx), pick to slot (inv), and each family's row tiles {expert, slot, rows}.
+/// Window sorted by expert: slot->row (idx), pick->slot (inv), and per-family tiles {expert, slot, rows}.
 pub const Plan = struct {
     idx: []u32,
     inv: []u32,
@@ -143,7 +143,7 @@ pub fn Prompt(comptime Dev: type) type {
         /// A window's working memory
         pub const Scratch = struct { xs: X.Ptr, act: X.Ptr, down: X.Ptr, seg_p: X.Ptr, seg_s: X.Ptr };
 
-        /// The window's experts: `xs` holds the rows sorted by expert; `act` and `down` come out in sorted order, bf16.
+        /// Window experts: `xs` holds rows sorted by expert; `act` and `down` are output in sorted bf16.
         pub fn run(r: *const Kernels, s: Dev.Stream, l: X.Layer, sc: Scratch, pl: *const Plan, picks: u32) !void {
             const g = r.geometry;
             const f: usize = if (l.nvfp4) 0 else 2;

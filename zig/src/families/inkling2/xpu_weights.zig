@@ -1,4 +1,4 @@
-//! Inkling 2 Mini's text weights on one Intel GPU: the shared loader, one arena, joined projections and tile tables.
+//! Inkling 2 Mini text weights on one Intel GPU: shared loader, single arena, joined projections, tables.
 const std = @import("std");
 const core = @import("core");
 const config = @import("config.zig");
@@ -121,7 +121,7 @@ pub fn Xpu(comptime Dev: type) type {
             }
         };
 
-        /// The arena: the shared loader's total, the joined parts replaced by the joined weights, and the tile tables.
+        /// Arena: shared loader total with joined parts replaced by joined weights plus tile tables.
         fn arenaBytes(ck: *const core.Checkpoint, c: *const config.Config) !usize {
             var total = try weights.checkpointBytes(ck);
             for (ck.files.items) |file| for (file.names.keys(), file.names.values()) |name, e| {
@@ -225,7 +225,7 @@ pub fn Xpu(comptime Dev: type) type {
     };
 }
 
-/// Marks the tower's tensors as not the text loader's; with `vision` the tower's reader marks them as it reads them.
+/// Marks tower tensors as outside text loader; with `vision`, the tower reader marks them as read.
 pub fn skipTower(ck: *core.Checkpoint, o: Options) !void {
     if (!o.vision) try ck.skip("model.visual.");
 }

@@ -38,7 +38,7 @@ pub const Geometry = struct {
         return g;
     }
 
-    /// Refuses a width the tiles do not cover: whole 64-column groups (the gates), and at most what a row is held at.
+    /// Refuses widths tiles do not cover: whole 64-column gate groups and at most max row width.
     pub fn check(g: Geometry) error{Inkling2Geometry}!void {
         if (g.hidden == 0 or g.hidden % 64 != 0 or g.hidden > max_hidden) return error.Inkling2Geometry;
     }
@@ -91,7 +91,7 @@ pub const GateUp = struct {
     path: Path = .auto,
 };
 
-/// The messages of layers l0 .. l0 + layers - 1, a pair of queries each, over `blocks` stored states and the last pass.
+/// Messages of layers l0..l0+layers-1, a pair of queries each, over `blocks` stored states and last pass.
 pub const Message = struct {
     rows: u32,
     layers: u32,

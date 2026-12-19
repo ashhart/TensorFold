@@ -118,7 +118,7 @@ pub const addnorm = struct {
         return &shapes;
     }
 
-    // slots: 0 x bf16 [rows][C], 1 w bf16 [C]; outputs: 0 resid bf16 (updated in place), 1 a bf16; k: 1 adds x to resid
+    // slots: 0 x bf16 [rows][C], 1 w bf16 [C]; outs: 0 resid bf16 (in place), 1 a bf16; k: 1 adds x to resid
     pub fn prepare(s: *Case) !bool {
         const R = s.shape.rows;
         const rng = s.rand();
@@ -202,7 +202,7 @@ pub const embed = struct {
         return &shapes;
     }
 
-    // slots: 0 token i32 [1], 1 table bf16 [40][C], 2 norm weight, 3 mask embedding; output 0 bf16 [8][C]; k: the token
+    // slots: 0 tok i32 [1], 1 table bf16 [40][C], 2 norm w, 3 mask emb; out 0 bf16 [8][C]; k: token
     pub fn prepare(s: *Case) !bool {
         const rng = s.rand();
         const stress = s.fill == .stress;

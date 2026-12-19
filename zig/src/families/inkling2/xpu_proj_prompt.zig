@@ -1,4 +1,4 @@
-//! Inkling 2's prompt projections on the Intel GPU (ink2_proj_p, nGEN): any number of rows in one launch over a weight.
+//! Inkling 2 prompt projections on Intel GPU (ink2_proj_p, nGEN): any row count in one weight launch.
 const glue = @import("xpu_glue.zig");
 
 pub const Ptr = glue.Ptr;
@@ -38,7 +38,7 @@ pub fn Prompt(comptime Dev: type) type {
             k.* = undefined;
         }
 
-        /// One weight for any `rows`: one launch if every input run is even (a sub-group runs two tiles), else per run.
+        /// One weight for any `rows`: single launch if all input runs are even, otherwise per run.
         pub fn project(k: *const Self, s: Dev.Stream, w: Weight, x: [3]Ptr, out: Ptr, cols: u32, rows: u32, runs: []const Run) !void {
             if (rows == 0 or rows > max_rows) return error.Inkling2Rows;
             if (cols % 256 != 0 or w.n_tiles == 0 or runs.len == 0) return error.Inkling2ProjShape;

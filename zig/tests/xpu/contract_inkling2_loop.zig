@@ -1,4 +1,4 @@
-//! Inkling 2's XPU loop under the contract: every registration (host model, baseline bytes, paths, rows, controls).
+//! Inkling 2 XPU loop contract: registrations (host model, baseline bytes, paths, rows, controls).
 const std = @import("std");
 const k_ = @import("contract_inkling2_loop_case.zig");
 const gates_k = @import("contract_inkling2_loop_gates.zig");
@@ -10,7 +10,7 @@ const c = k_.c;
 const g = k_.g;
 const Op = k_.Op;
 
-/// Per op: the host model, the frozen baseline's bytes, the other path's, each row alone; then the planted controls.
+/// Per op: host model, frozen baseline bytes, other path, each row alone; then planted controls.
 pub const registrations = blk: {
     var list: [64]Options = undefined;
     var n: usize = 0;
@@ -38,7 +38,7 @@ pub const registrations = blk: {
         // the gate down as it was before it read the launch before it: red only when work runs before each launch
         .{ .op = .down, .plant = .cr0 },
     };
-    // the same old form with nothing running before it passes: the control is red because of the work before each run
+    // same old form with no prior work passes: control is red because of work queued before each run
     const alone = [_]Options{
         .{ .op = .down, .plant = .cr0, .alone = true },
     };

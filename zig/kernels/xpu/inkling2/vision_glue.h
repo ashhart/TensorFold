@@ -6,7 +6,7 @@ KERNEL(WG) void vit_pack(global const float *x, global ushort *y, uint n) {
   if (i < n) y[i] = to_bf(x[i]);
 }
 
-// Row 0: bf16(class + class position). Row 1 + i: bf16(patch_i + bf16(table[tap0] w0 + ... + table[tap3] w3)), the taps
+// Row 0: bf16(cls + cls_pos). Row 1+i: bf16(patch_i + bf16(table[tap0] w0 + ... + table[tap3] w3)), taps
 KERNEL(WG) void vit_embed(global const ushort *pe, global const ushort *table, global const uint *taps, global const float *weights,
                           global const ushort *cls, global const ushort *cls_pos, global ushort *x, uint width, uint n) {
   const uint g = get_global_id(0);
@@ -22,7 +22,7 @@ KERNEL(WG) void vit_embed(global const ushort *pe, global const ushort *table, g
   x[g] = to_bf(bf(pe[(ulong)i * width + c]) + POS_BF(pos));
 }
 
-// nn.LayerNorm on bf16 rows (XPU-VIT-LN): sums of 256 strided partials, 16 lanes by the hardware's reduce and the 16
+// nn.LayerNorm on bf16 rows (XPU-VIT-LN): 256 strided partials, 16 lanes by hardware reduce and the 16
 KERNEL(WG) void vit_ln(global const ushort *x, global const ushort *w, global const ushort *b, global ushort *y, uint width, float eps) {
   local float sh[WG];
   global const ushort *xr = x + (ulong)get_group_id(0) * width;

@@ -13,7 +13,7 @@ KERNEL(WG) void vit_score(global const ushort *Q, global const ushort *K, global
   S[i] = to_bf(bfr(acc) * scale);
 }
 
-// p_j = bf16(exp(s_j - m) * (1 / z)), m the largest score (a NaN ignored) and z the sum of exp(s_j - m): 256 strided
+// p_j = bf16(exp(s_j - m) * (1 / z)), m max score (NaN ignored), z sum exp(s_j - m): 256 strided
 KERNEL(WG) void vit_softmax(global ushort *S, uint n) {
   local float sh[WG];
   global ushort *s = S + (ulong)get_group_id(0) * n;
