@@ -367,6 +367,7 @@ test "MiniMax-M3 and Ricursive DFlash2 drafters share core/dflash2.metal kernels
     }) |anchor| {
         try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.ricursive_dflash2, anchor));
     }
+}
 
 test "GLM KDA window and parts share glm_kda_common.metal helpers" {
     const sources = @import("sources.zig");
