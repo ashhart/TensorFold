@@ -276,6 +276,19 @@ test "Metal launch map: both EXL3 one-pass walk kernels are mapped on M3 and M5"
     try std.testing.expectEqual(@as(usize, 2), count);
 }
 
+test "Metal launch map: TFQ6 fallback and tensor launches follow the production capability gate" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "metal TFQ6 ")) continue;
+        count += 1;
+        try launches.requireMapped(d);
+        const tensor = std.mem.indexOf(u8, d.name, " tensor ") != null;
+        try std.testing.expectEqual(!tensor, launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+    }
+    try std.testing.expectEqual(@as(usize, 6), count);
+}
+
 test "Metal launch map: the opt-in EXL3 TensorOps prefill launches are M5-only and mapped" {
     var count: usize = 0;
     for (registry.all_metal) |d| {

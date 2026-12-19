@@ -67,7 +67,7 @@ test "inkling2 TFQ sidecars: a complete pack is refused by name, an incomplete o
     try expectWhy(error.TfqExpertSidecarsUnsupported, "24 moe_L*.tffp6 sidecars", dir, &every);
 }
 
-test "inkling2 TFQ sidecars: the CUDA expert detector refuses a layer whose experts are only in a .tffp6 sidecar" {
+test "inkling2 TFQ sidecars: the expert detector names a .tffp6 sidecar layer tfq6, refused by name downstream" {
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
@@ -80,7 +80,9 @@ test "inkling2 TFQ sidecars: the CUDA expert detector refuses a layer whose expe
     try t.expectError(error.NoExperts, names.precisionsWithDir(t.allocator, t.io, empty, 2, dir, &prec));
     try write(tmp.dir, 0, tfq6.magic_tfp6, 3 * 128, 0);
     try t.expect(sidecars.present(t.allocator, t.io, dir, 0) and !sidecars.present(t.allocator, t.io, dir, 1));
-    try t.expectError(error.TfqExpertSidecarsUnsupported, names.precisionsWithDir(t.allocator, t.io, empty, 2, dir, &prec));
+    // Detection names the layer .tfq6; an engine without tfq6 kernels refuses it by name downstream.
+    try names.precisionsWithDir(t.allocator, t.io, empty, 1, dir, prec[0..1]);
+    try t.expectEqual(plan.Precision.tfq6, prec[0]);
     var w13: st.Header = .empty;
     for (0..2) |i| {
         const key = try std.fmt.allocPrint(a, "model.llm.layers.{d}.mlp.experts.w13_weight", .{i});

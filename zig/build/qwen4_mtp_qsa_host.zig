@@ -8,6 +8,7 @@ pub fn steps(b: *std.Build, optimize: std.builtin.OptimizeMode, parent: *std.Bui
     const core = b.createModule(.{ .root_source_file = b.path("zig/qwen4_core_host.zig"), .target = host, .optimize = optimize, .imports = &.{ .{ .name = "lanes", .module = lanes }, .{ .name = "engine_api", .module = api } } });
     const graph = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/forward_graph.zig"), .target = host, .optimize = optimize });
     const ngram = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/ngram_geometry.zig"), .target = host, .optimize = optimize });
+    const kernel_sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = host });
     const mod = b.createModule(.{
         .root_source_file = b.path("zig/qwen4_mtp_qsa_host.zig"),
         .target = host,
@@ -17,6 +18,7 @@ pub fn steps(b: *std.Build, optimize: std.builtin.OptimizeMode, parent: *std.Bui
             .{ .name = "core", .module = core },
             .{ .name = "hybrid_graph", .module = graph },
             .{ .name = "hybrid_ngram", .module = ngram },
+            .{ .name = "kernel_sources", .module = kernel_sources },
         },
     });
     const run = b.addRunArtifact(b.addTest(.{ .root_module = mod }));
