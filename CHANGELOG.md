@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(pack_integrity): local Ed25519 release attestation and recipe pack-pin verifier (#10561)
+
 - core(vocab_shortlist): add bit-exact adaptive multilingual shortlist and batched MTP spec-tree budget planner (#10556)
 
 - qwen4(mtp): keep unpriced host-sync MTP in lone rounds when --mtp-drafts sets an explicit depth (#10490)
