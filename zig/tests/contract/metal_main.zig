@@ -215,6 +215,8 @@ pub fn main(init: std.process.Init) !u8 {
         d3norm = try drama3_k.Norm.init(a, device, queue);
         try kernels.append(a, d3norm.?.kernel());
     }
+    const mrt3 = try @import("metal_magenta_rt3.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer mrt3.destroy();
     var d3projections: [std.enums.values(drama_nvfp4.Variant).len]drama_nvfp4.Proj = undefined;
     var d3projection_count: usize = 0;
     defer for (d3projections[0..d3projection_count]) |*p| p.deinit();
