@@ -44,6 +44,8 @@ pub const exl3_ngram_fixture = @import("exl3_ngram_fixture.zig");
 pub const exl3_checkpoint = @import("exl3_checkpoint.zig");
 pub const safetensors_moe = @import("safetensors_moe.zig");
 pub const metal_safetensors_moe_plan = @import("metal_safetensors_moe_plan.zig");
+pub const metal_safetensors_moe_kernels = @import("metal_safetensors_moe_kernels.zig");
+pub const metal_safetensors_experts = @import("metal_safetensors_experts.zig");
 pub const cuda_safetensors_experts = @import("cuda_safetensors_experts.zig");
 pub const cuda_gpu = @import("cuda_gpu.zig");
 pub const cuda_projection_memory = @import("cuda_projection_memory.zig");
@@ -248,6 +250,8 @@ test {
     _ = @import("metal_nax_q8_dense_test.zig");
     _ = @import("metal_mtp_qsa_test.zig");
     _ = @import("metal_mtp_qsa_live_test.zig");
+    _ = @import("metal_safetensors_experts_test.zig");
+    _ = @import("metal_safetensors_mmap_test.zig");
     _ = @import("hybrid_ngram");
 }
 pub const moe_quant = @import("moe_quant.zig");

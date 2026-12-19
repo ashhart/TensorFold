@@ -228,7 +228,20 @@ const qsa_splitk = [_]M{
     .{ .name = "qwen4-native qsa-splitk qwen4_qsa_splitk_merge", .threads = 256, .reserved = 256, .tg_memory = 0 },
 };
 
-pub const metal = bf16_proj ++ bf16_nax ++ gdn_fast ++ ple_batch ++ qsa_batch ++ gdn_nax ++ qsa_nax ++ exl3_base ++ exl3_nax ++ exl3_nax_fused ++ exl3_nax_r1_fused ++ draw_argmax ++ q8_proj ++ dflash2_nax ++ mtp_chain ++ qsa_splitk;
+const sf_moe = [_]M{
+    .{ .name = "qwen4-native sf-moe q4_sf_plan", .threads = 32, .reserved = 32, .tg_memory = 0 },
+    .{ .name = "qwen4-native sf-moe q4_sf_nvfp4_gu_decode", .threads = 128, .reserved = 128, .tg_memory = 0 },
+    .{ .name = "qwen4-native sf-moe q4_sf_nvfp4_down_decode", .threads = 128, .reserved = 128, .tg_memory = 0 },
+    .{ .name = "qwen4-native sf-moe q4_sf_nvfp4_gu_prefill", .threads = 128, .reserved = 128, .tg_memory = 0 },
+    .{ .name = "qwen4-native sf-moe q4_sf_nvfp4_down_prefill", .threads = 128, .reserved = 128, .tg_memory = 0 },
+    .{ .name = "qwen4-native sf-moe q4_sf_fp8_gu_decode", .threads = 128, .reserved = 128, .tg_memory = 0 },
+    .{ .name = "qwen4-native sf-moe q4_sf_fp8_down_decode", .threads = 128, .reserved = 128, .tg_memory = 0 },
+    .{ .name = "qwen4-native sf-moe q4_sf_fp8_gu_prefill", .threads = 128, .reserved = 128, .tg_memory = 0 },
+    .{ .name = "qwen4-native sf-moe q4_sf_fp8_down_prefill", .threads = 128, .reserved = 128, .tg_memory = 0 },
+    .{ .name = "qwen4-native sf-moe q4_sf_combine", .threads = 256, .reserved = 256, .tg_memory = 0 },
+};
+
+pub const metal = bf16_proj ++ bf16_nax ++ gdn_fast ++ ple_batch ++ qsa_batch ++ gdn_nax ++ qsa_nax ++ exl3_base ++ exl3_nax ++ exl3_nax_fused ++ exl3_nax_r1_fused ++ draw_argmax ++ q8_proj ++ dflash2_nax ++ mtp_chain ++ qsa_splitk ++ sf_moe;
 
 test "Qwen4 Metal 4 fast/NAX records: each record is registered once and fits M1-M5 declarations" {
     for (metal) |record| {
