@@ -306,3 +306,61 @@ test "HeadK4: refusals, and tiny groups code to zero" {
     try t.expectError(error.HeadK4Shape, k4.columnEnergy(gpa, &src, 2, 8, &counts));
     try t.expectError(error.HeadK4Shape, k4.build(gpa, .{ .on = true, .group = 4 }, &src, src[0..8], 2, 8, null, null));
 }
+
+test "HeadK4: SIMD markovZ matches scalar bias bit for bit across groups, tails, dead lanes and fallback" {
+    var prng = std.Random.DefaultPrng.init(0x4b34_0005);
+    const rnd = prng.random();
+    const vocab = 48;
+    for ([_]struct { group: u32, rank: u32 }{
+        .{ .group = 2, .rank = 64 },
+        .{ .group = 4, .rank = 64 },
+        .{ .group = 16, .rank = 64 },
+        .{ .group = 32, .rank = 256 },
+    }) |shape| {
+        const w1 = try gpa.alloc(u16, vocab * shape.rank);
+        defer gpa.free(w1);
+        const w2 = try gpa.alloc(u16, vocab * shape.rank);
+        defer gpa.free(w2);
+        gaussian(rnd, w1, 0.25, 16);
+        gaussian(rnd, w2, 0.25, 16);
+        const h = (try k4.build(gpa, .{ .on = true, .group = shape.group }, w1, w2, vocab, shape.rank, null, null)).?;
+        defer h.deinit(gpa);
+        for ([_]usize{ 0, 1, 7, 8, 9, 17, 64 }) |n_ids| {
+            const ids = try gpa.alloc(i32, n_ids);
+            defer gpa.free(ids);
+            const base = try gpa.alloc(f32, n_ids);
+            defer gpa.free(base);
+            const z = try gpa.alloc(f32, n_ids);
+            defer gpa.free(z);
+            for (ids, base, 0..) |*id, *b, i| {
+                id.* = if (i % 5 == 0) -1 else @intCast(rnd.uintLessThan(u32, vocab));
+                b.* = if (i == 1) -0.0 else rnd.floatNorm(f32) * 3.0;
+            }
+            const prev = rnd.uintLessThan(u32, vocab);
+            h.markovZ(ids, base, prev, z);
+            for (ids, base, z) |id, b, got| {
+                const want: f32 = if (id < 0) -std.math.inf(f32) else b + h.bias(prev, @intCast(id));
+                try t.expectEqual(@as(u32, @bitCast(want)), @as(u32, @bitCast(got)));
+            }
+        }
+    }
+    const w1 = try gpa.alloc(u16, vocab * 32);
+    defer gpa.free(w1);
+    const w2 = try gpa.alloc(u16, vocab * 32);
+    defer gpa.free(w2);
+    gaussian(rnd, w1, 0.2, 4);
+    gaussian(rnd, w2, 0.2, 4);
+    const t1 = try k4.quantize(gpa, .{ .on = true, .group = 16 }, w1, vocab, 32, null);
+    defer t1.deinit(gpa);
+    const t2 = try k4.quantize(gpa, .{ .on = true, .group = 32 }, w2, vocab, 32, null);
+    defer t2.deinit(gpa);
+    const mixed_head: k4.Head = .{ .w1 = t1, .w2 = t2, .rank = 32, .conf = null };
+    const ids = [_]i32{ 0, -1, 7, 15, 23, 31, 40, 47, 5 };
+    const base = [_]f32{ 1.0, 2.0, -0.5, 0.25, -3.0, 4.5, 0.0, -0.0, 1.25 };
+    var z: [ids.len]f32 = undefined;
+    mixed_head.markovZ(&ids, &base, 9, &z);
+    for (ids, base, z) |id, b, got| {
+        const want: f32 = if (id < 0) -std.math.inf(f32) else b + mixed_head.bias(9, @intCast(id));
+        try t.expectEqual(@as(u32, @bitCast(want)), @as(u32, @bitCast(got)));
+    }
+}
