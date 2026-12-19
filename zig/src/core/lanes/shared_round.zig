@@ -62,6 +62,7 @@ pub fn open(e: *Engine, entries: []*Stream, comptime independent: bool, comptime
     // An unmeasured plain price retains the original clock boundary.
     if (measured) e.clock.start();
     const a = e.arena.allocator();
+    for (entries) |s| e.drainInject(s); // P1b v2: shared rounds never call forcedNext
     var plans = try a.alloc(Plan, entries.len);
     for (entries, plans) |s, *p| p.* = try win.plan(e, s, null);
     const sampled = win.anySampled(plans);
