@@ -187,7 +187,7 @@ inline float tf_wo_step8(ushort4 xa, ushort4 xb, uint q, float sc, float bi, flo
     }
 }
 
-// Fused MLX4 g64 HC up-projection + stream sigmoid mix (rows == 1, 2 cols/SG = 8 cols/TG, single-pass for k == 256).
+// Fused MLX4 g64 HC up-proj + stream sigmoid mix (rows == 1, 2 cols/SG = 8 cols/TG, single-pass for k == 256).
 [[max_total_threads_per_threadgroup(128)]] [[kernel]] void tf_weight_only_mlx4_g64_hc_up_mix_r1(
     device const ushort* low [[buffer(0)]], device const uchar* w [[buffer(1)]],
     device const uchar* s [[buffer(2)]], device const uchar* b [[buffer(3)]],
@@ -401,6 +401,8 @@ inline float tf_wo_step8(ushort4 xa, ushort4 xb, uint q, float sc, float bi, flo
 }
 
 #if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
+#include <metal_tensor>
+#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
 inline uint2 tf_wo_swizzle_tg(uint2 tg, uint2 tgs, uint gm_max) {
     const uint lin = tg.y * tgs.x + tg.x;
     const uint band_tiles = gm_max * tgs.x;

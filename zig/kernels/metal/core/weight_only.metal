@@ -1,9 +1,5 @@
 // The build prefixes the shared weight-only header under these Metal scalar and pointer definitions.
 #include <metal_stdlib>
-#if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
-#include <metal_tensor>
-#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
-#endif
 using namespace metal;
 #define TF_INLINE inline
 #define TF_DATA device

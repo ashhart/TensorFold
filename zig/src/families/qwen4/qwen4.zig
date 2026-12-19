@@ -189,6 +189,7 @@ test {
     _ = @import("lane_snapshots_test.zig");
     _ = @import("native_host_test.zig");
     _ = @import("metal4_kernels.zig");
+    _ = @import("mlx4_metal_fast_test.zig");
     _ = @import("mtp_budget_test.zig");
     _ = @import("tfq_admission_test.zig");
     _ = @import("draw_inputs.zig");

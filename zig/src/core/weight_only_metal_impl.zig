@@ -3,7 +3,7 @@ const std = @import("std");
 pub fn Adapter(comptime wo: type, comptime mtl: type) type {
     return struct {
         pub const Control = enum(u3) { production, nan, repeat, tail, sums };
-        pub const Options = struct { fast: bool = false, fused_argmax: bool = false };
+        pub const Options = struct { fast: bool = false, fused_argmax: bool = false, mlx4_nax: bool = false };
         pub const names = [_][]const u8{
             "tf_weight_only_projection",          "tf_weight_only_projection_bad_nan",  "tf_weight_only_projection_bad_repeat",
             "tf_weight_only_projection_bad_tail", "tf_weight_only_projection_bad_sums",
@@ -115,7 +115,7 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                             } else pipe.deinit();
                         } else |_| {}
                     }
-                    if (comptime @hasDecl(mtl.Device, "tensorUnits")) if (device.tensorUnits()) {
+                    if (opts.mlx4_nax) if (comptime @hasDecl(mtl.Device, "tensorUnits")) if (device.tensorUnits()) {
                         if (mtl.Pipeline.initWithLog(device, lib, "tf_weight_only_mlx4_g64_nax16", false, &err_buf, &err_len)) |p16| {
                             if (p16.maxThreads() >= 128 and p16.simdWidth() == 32) out.mlx4_nax16 = p16 else p16.deinit();
                         } else |_| {}
@@ -149,19 +149,21 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                 const sb_mask: usize = if (p.scale_kind == .f32) 3 else 1;
                 return (x.offset & 7) == 0 and (w.offset & 3) == 0 and (s.offset & sb_mask) == 0 and (b.offset & sb_mask) == 0;
             }
-            fn validateFastMlx4(p: wo.Params, ranges: [5]wo.Range, out_stride: u32, out_col: u32) !void {
+            fn validateFastMlx4(p: wo.Params, ranges: [5]wo.Range, out_stride: u32, out_col: u32, act_mode: u32, streams: u32) !void {
                 if (p.rows < 1 or p.rows > 8192 or p.n < 1 or p.k < 1 or p.reserved0 != 0 or p.reserved1 != 0) return error.WeightOnlyShape;
+                if (act_mode > 2 or (act_mode != 0 and streams == 0)) return error.WeightOnlyShape;
                 const rows_u: usize = @intCast(p.rows);
                 const n_u: usize = @intCast(p.n);
                 const k_u: usize = @intCast(p.k);
                 const stride_u: usize = if (out_stride > 0) @intCast(out_stride) else n_u;
-                if (stride_u < n_u + @as(usize, out_col)) return error.WeightOnlyShape;
+                const min_stride = try std.math.add(usize, n_u, @as(usize, out_col));
+                if (stride_u < min_stride) return error.WeightOnlyShape;
                 const x_bytes = try std.math.mul(usize, try std.math.mul(usize, rows_u, k_u), 2);
                 const nk = try std.math.mul(usize, n_u, k_u);
                 const w_bytes = nk / 2;
                 const scale_bytes: usize = if (p.scale_kind == .f32) 4 else 2;
                 const sb_bytes = try std.math.mul(usize, nk / 64, scale_bytes);
-                const out_elems = try std.math.add(usize, try std.math.mul(usize, rows_u - 1, stride_u), try std.math.add(usize, @as(usize, out_col), n_u));
+                const out_elems = try std.math.add(usize, try std.math.mul(usize, rows_u - 1, stride_u), min_stride);
                 const out_bytes = try std.math.mul(usize, out_elems, 2);
                 const needed = [_]usize{ x_bytes, w_bytes, sb_bytes, sb_bytes, out_bytes };
                 for (ranges, needed) |r, need| {
@@ -172,13 +174,14 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                 return k.encodeActOpt(enc, p, x, w, s, b, out, out_stride, out_col, 0, 1, allow_nax, barrier);
             }
             pub fn encodeActOpt(k: *const Kernels, enc: mtl.ComputeEncoder, p: wo.Params, x: View, w: View, s: View, b: View, out: View, out_stride: u32, out_col: u32, act_mode: u32, streams: u32, allow_nax: bool, barrier: bool) !void {
-                if (k.hasFastMlx4() and canFastMlx4(p, x, w, s, b) and (out_stride == 0 or out_stride >= @as(u32, @intCast(p.n)) + out_col)) {
+                if (k.hasFastMlx4() and canFastMlx4(p, x, w, s, b)) {
                     if (enc.deviceId() != k.device.id) return error.WeightOnlyContext;
+                    if (p.rows < 1 or p.n < 1 or p.k < 1 or (out.offset & 1) != 0) return error.WeightOnlyShape;
                     const ranges = [_]wo.Range{ try x.range(k.device), try w.range(k.device), try s.range(k.device), try b.range(k.device), try out.range(k.device) };
-                    if (out_stride == 0 and p.rows <= wo.max_rows) {
+                    if (out_stride == 0 and out_col == 0 and act_mode == 0 and p.rows <= wo.max_rows) {
                         try wo.buffers(p, ranges[0], ranges[1], ranges[2], ranges[3], ranges[4]);
                     } else {
-                        try validateFastMlx4(p, ranges, out_stride, out_col);
+                        try validateFastMlx4(p, ranges, out_stride, out_col, act_mode, streams);
                     }
                     const n_u: usize = @intCast(p.n);
                     const k_u: usize = @intCast(p.k);
@@ -195,7 +198,7 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                         if (barrier) enc.barrier();
                         return;
                     }
-                    if (allow_nax and rows_u >= 32 and n_u > 640) {
+                    if (allow_nax and n_u > 640) {
                         const nax16_p = if (act_mode != 0) k.mlx4_nax16_act else k.mlx4_nax16;
                         if (nax16_p) |p16| {
                             enc.setPipeline(p16);
@@ -223,19 +226,32 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                     if (barrier) enc.barrier();
                     return;
                 }
-                if (act_mode != 0 or out_stride != 0) return error.WeightOnlyShape;
+                if (act_mode != 0 or out_stride != 0 or out_col != 0) return error.WeightOnlyShape;
                 return k.encode(enc, p, x, w, s, b, out);
             }
             pub fn encodeMlx4HcUpMix(k: *const Kernels, enc: mtl.ComputeEncoder, p: wo.Params, low: View, w: View, s: View, b: View, normed: View, mixed: View, hidden: u32, streams: u32, barrier: bool) !void {
                 if (enc.deviceId() != k.device.id) return error.WeightOnlyContext;
-                _ = try low.range(k.device);
-                _ = try w.range(k.device);
-                _ = try s.range(k.device);
-                _ = try b.range(k.device);
-                _ = try normed.range(k.device);
-                _ = try mixed.range(k.device);
+                if (!canFastMlx4(p, low, w, s, b)) return error.WeightOnlyShape;
+                if (p.rows < 1 or p.rows > 8192 or p.n < 1 or p.k < 1 or p.reserved0 != 0 or p.reserved1 != 0) return error.WeightOnlyShape;
+                if (hidden == 0 or streams == 0 or (normed.offset & 1) != 0 or (mixed.offset & 1) != 0) return error.WeightOnlyShape;
                 const rows_u: usize = @intCast(p.rows);
+                const n_u: usize = @intCast(p.n);
+                const k_u: usize = @intCast(p.k);
                 const hidden_u: usize = @intCast(hidden);
+                const wide_u = try std.math.mul(usize, hidden_u, @as(usize, streams));
+                if (wide_u != n_u) return error.WeightOnlyShape;
+                const ranges = [_]wo.Range{ try low.range(k.device), try w.range(k.device), try s.range(k.device), try b.range(k.device), try normed.range(k.device), try mixed.range(k.device) };
+                const low_bytes = try std.math.mul(usize, try std.math.mul(usize, rows_u, k_u), 2);
+                const nk = try std.math.mul(usize, n_u, k_u);
+                const w_bytes = nk / 2;
+                const scale_bytes: usize = if (p.scale_kind == .f32) 4 else 2;
+                const sb_bytes = try std.math.mul(usize, nk / 64, scale_bytes);
+                const normed_bytes = try std.math.mul(usize, try std.math.mul(usize, rows_u, wide_u), 2);
+                const mixed_bytes = try std.math.mul(usize, try std.math.mul(usize, rows_u, hidden_u), 2);
+                const needed = [_]usize{ low_bytes, w_bytes, sb_bytes, sb_bytes, normed_bytes, mixed_bytes };
+                for (ranges, needed) |r, need| {
+                    if (r.len < need or (need > 0 and r.address == 0)) return error.WeightOnlyBuffer;
+                }
                 const cfg_v = [4]u32{ hidden, streams, 0, 0 };
                 const views = [_]View{ low, w, s, b, normed, mixed };
                 if (rows_u == 1) {
@@ -255,16 +271,26 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
             }
             pub fn encodeMlx4GuSwiglu(k: *const Kernels, enc: mtl.ComputeEncoder, p: wo.Params, x: View, wg: View, sg: View, bg: View, wu: View, su: View, bu: View, act: View, barrier: bool) !void {
                 if (enc.deviceId() != k.device.id) return error.WeightOnlyContext;
-                _ = try x.range(k.device);
-                _ = try wg.range(k.device);
-                _ = try sg.range(k.device);
-                _ = try bg.range(k.device);
-                _ = try wu.range(k.device);
-                _ = try su.range(k.device);
-                _ = try bu.range(k.device);
-                _ = try act.range(k.device);
+                if (!canFastMlx4(p, x, wg, sg, bg) or !canFastMlx4(p, x, wu, su, bu)) return error.WeightOnlyShape;
+                if (p.rows < 1 or p.rows > 8192 or p.n < 1 or p.k < 1 or p.reserved0 != 0 or p.reserved1 != 0) return error.WeightOnlyShape;
+                if ((act.offset & 1) != 0) return error.WeightOnlyShape;
                 const rows_u: usize = @intCast(p.rows);
                 const n_u: usize = @intCast(p.n);
+                const k_u: usize = @intCast(p.k);
+                const ranges = [_]wo.Range{
+                    try x.range(k.device),  try wg.range(k.device), try sg.range(k.device), try bg.range(k.device),
+                    try wu.range(k.device), try su.range(k.device), try bu.range(k.device), try act.range(k.device),
+                };
+                const x_bytes = try std.math.mul(usize, try std.math.mul(usize, rows_u, k_u), 2);
+                const nk = try std.math.mul(usize, n_u, k_u);
+                const w_bytes = nk / 2;
+                const scale_bytes: usize = if (p.scale_kind == .f32) 4 else 2;
+                const sb_bytes = try std.math.mul(usize, nk / 64, scale_bytes);
+                const act_bytes = try std.math.mul(usize, try std.math.mul(usize, rows_u, n_u), 2);
+                const needed = [_]usize{ x_bytes, w_bytes, sb_bytes, sb_bytes, w_bytes, sb_bytes, sb_bytes, act_bytes };
+                for (ranges, needed) |r, need| {
+                    if (r.len < need or (need > 0 and r.address == 0)) return error.WeightOnlyBuffer;
+                }
                 const views = [_]View{ x, wg, sg, bg, wu, su, bu, act };
                 enc.setPipeline(k.mlx4_gu_swiglu_wide orelse return error.WeightOnlyControl);
                 for (views, 0..) |v, i| enc.setBuffer(v.buffer, v.offset, i);
