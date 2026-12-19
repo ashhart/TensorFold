@@ -206,6 +206,10 @@ extern "C" __global__ void __launch_bounds__(128, 4) tf_fitq_dec_rot_u1_plain8_2
         const __grid_constant__ tf_fitq::SegTab segs, int nseg, const uint16_t* in, const uint32_t* isign) {
     tf_fitq::rot_u1_plain8_2k_body(segs, nseg, in, isign);
 }
+extern "C" __global__ void __launch_bounds__(128, 4) tf_fitq_dec_narrow_wn_t4_1(
+        const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows) {
+    tf_fitq::narrow_wn_fq10_body<tf_fitq::Fq10T4, 1>(segs, nseg, rows);
+}
 extern "C" __global__ void __launch_bounds__(128, 4) tf_fitq_dec_narrow_wn_t5_1(
         const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows) {
     tf_fitq::narrow_wn_fq10_body<tf_fitq::Fq10T5, 1>(segs, nseg, rows);
