@@ -25,9 +25,13 @@ pub fn put(a: std.mem.Allocator, out: *json.Object, model_type: []const u8) !voi
     }
 }
 
-/// Qwen 3.5, 3.6, 27B, SenseNova-Loop and Flash-Next: thinking set (generation_config) and instruct set.
+/// Qwen 3.5, 3.6, 27B, SenseNova-Loop, Qwen 4 and Flash-Next: thinking set (generation_config) and instruct set.
 pub fn hasInstruct(model_type: []const u8) bool {
-    for ([_][]const u8{ "qwen3_5", "qwen3_5_text", "qwen3_5_moe", "qwen3_5_moe_text", "qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text", "sensenova_loop" }) |t| {
+    for ([_][]const u8{
+        "qwen3_5",   "qwen3_5_text",   "qwen3_5_moe",        "qwen3_5_moe_text",
+        "qwen4",     "qwen4_text",     "qwen4_exp",          "qwen4_exp_text",
+        "qwen4_moe", "qwen4_moe_text", "qwen3_8_flash_next", "sensenova_loop",
+    }) |t| {
         if (std.mem.eql(u8, model_type, t)) return true;
     }
     return false;
@@ -45,8 +49,18 @@ pub fn putInstruct(a: std.mem.Allocator, out: *json.Object, model_type: []const 
 
 /// The three layers over each other (``do_sample`` false is greedy); null when none sets a value.
 pub fn resolve(a: std.mem.Allocator, model_type: []const u8, generation_config: ?[]const u8, flags: Flags) !?json.Value {
+    return resolveWithPenalties(a, model_type, generation_config, flags, true);
+}
+
+/// Like ``resolve``, filtering mode_sampling penalties by whether the active engine supports them.
+pub fn resolveWithPenalties(a: std.mem.Allocator, model_type: []const u8, generation_config: ?[]const u8, flags: Flags, penalties: bool) !?json.Value {
+    const cfg = try parseConfig(a, generation_config);
     const out = try json.newObject(a);
-    try base(a, out, model_type, generation_config);
+    const greedy = try baseFlat(a, out, model_type, cfg);
+    if (cfg) |c| {
+        try validateModeSampling(c);
+        if (!greedy) _ = try applyModeOverlay(a, out, c, .thinking, penalties);
+    }
     try applyFlags(a, out, flags);
     return if (out.count() > 0) json.Value{ .object = out } else null;
 }
@@ -84,15 +98,18 @@ pub fn greedyConfig(a: std.mem.Allocator, generation_config: ?[]const u8) !bool 
     return d == .bool and !d.bool;
 }
 
-/// --instruct-sampling's set: the layers, the card set (``card``, or under pairs), then the flags; ``none``: null.
+/// --instruct-sampling's set: layers, card or mode_sampling.standard, pairs, then flags; ``none``: null.
 pub fn resolveInstruct(a: std.mem.Allocator, model_type: []const u8, generation_config: ?[]const u8, flags: Flags, penalties: bool, text: []const u8) !?json.Value {
     const word = std.mem.trim(u8, text, " ");
     if (std.mem.eql(u8, word, "none")) return null;
+    const cfg = try parseConfig(a, generation_config);
+    const mode_std = try hasModeStandard(cfg);
     const card = std.mem.eql(u8, word, "card");
-    if (card and !hasInstruct(model_type)) return error.NoInstructSet;
+    if (card and !hasInstruct(model_type) and !mode_std) return error.NoInstructSet;
     const out = try json.newObject(a);
-    try base(a, out, model_type, generation_config);
+    _ = try baseFlat(a, out, model_type, cfg);
     _ = try putInstruct(a, out, model_type, penalties);
+    if (cfg) |c| _ = try applyModeOverlay(a, out, c, .standard, penalties);
     if (!card) if (try readPairs(a, out, word)) |_| return error.InvalidInstructSampling;
     try applyFlags(a, out, flags);
     return json.Value{ .object = out };
@@ -108,16 +125,26 @@ pub const Startup = struct {
     problem: ?[]const u8 = null,
 };
 
-/// A checkpoint repetition factor is request-only, so name the ignored value for the operator.
-pub fn requestOnlyRepetitionNote(a: std.mem.Allocator, generation_config: ?[]const u8) !?[]const u8 {
-    const bytes = generation_config orelse return null;
-    const parsed = try json.parse(a, bytes);
-    if (parsed != .ok) return null;
-    const raw = parsed.ok.get("repetition_penalty") orelse return null;
+fn nonIdentityRepetition(obj: json.Value) ?f64 {
+    const raw = obj.get("repetition_penalty") orelse return null;
     const factor = raw.float64() orelse return null;
     if (!std.math.isFinite(factor) or factor <= 0) return null;
     const effective: f32 = @floatCast(factor);
     if (!std.math.isFinite(effective) or effective == 1) return null;
+    return factor;
+}
+
+/// A checkpoint repetition factor is request-only, so name the ignored value for the operator.
+pub fn requestOnlyRepetitionNote(a: std.mem.Allocator, generation_config: ?[]const u8) !?[]const u8 {
+    const cfg = (try parseConfig(a, generation_config)) orelse return null;
+    const factor = nonIdentityRepetition(cfg) orelse blk: {
+        const ms = cfg.get("mode_sampling") orelse return null;
+        if (ms != .object) return null;
+        for ([_][]const u8{ "thinking", "standard" }) |k| if (ms.field(k)) |m| if (m == .object) {
+            if (nonIdentityRepetition(m)) |f| break :blk f;
+        };
+        return null;
+    };
     const note: []const u8 = try std.fmt.allocPrint(a, "repetition_penalty {d} from generation_config.json is request-only: pass it in each request", .{factor});
     return note;
 }
@@ -132,21 +159,48 @@ fn joinedNote(a: std.mem.Allocator, first: ?[]const u8, second: ?[]const u8) !?[
 /// ``--instruct-sampling text`` at startup: the set and a note, or the problem that refuses the start.
 pub fn startup(a: std.mem.Allocator, model_type: []const u8, generation_config: ?[]const u8, flags: Flags, penalties: bool, text: []const u8) !Startup {
     const repetition_note = try requestOnlyRepetitionNote(a, generation_config);
+    const cfg = try parseConfig(a, generation_config);
+    if (cfg) |c| validateModeSampling(c) catch return .{ .problem = "generation_config.json has an invalid mode_sampling block" };
     if (try greedyConfig(a, generation_config))
         return .{ .note = try joinedNote(a, repetition_note, "--instruct-sampling is not served: generation_config.json has do_sample false, so replies decode greedily") };
     const set = resolveInstruct(a, model_type, generation_config, flags, penalties, text) catch |e| switch (e) {
         error.NoInstructSet => return .{ .problem = try std.fmt.allocPrint(a, "--instruct-sampling card: model type {s} has no instruct set in its family defaults; give name=value pairs", .{model_type}) },
         error.InvalidInstructSampling => return .{ .problem = try std.fmt.allocPrint(a, "argument --instruct-sampling: {s}: '{s}'", .{ (try pairsProblem(a, text)).?, text }) },
+        error.InvalidModeSampling => return .{ .problem = "generation_config.json has an invalid mode_sampling block" },
         else => |x| return x,
     } orelse return .{ .note = repetition_note };
     if (penalties) return .{ .set = set, .note = repetition_note };
     for ([_][]const u8{ "presence_penalty", "frequency_penalty" }) |k| if (set.get(k)) |v| if ((v.float64() orelse 0) != 0)
         return .{ .problem = try std.fmt.allocPrint(a, "--instruct-sampling names {s} {d}, but this engine applies no penalties: name 0 or leave it out", .{ k, v.float64().? }) };
-    const note: ?[]const u8 = if (hasInstruct(model_type) and std.mem.indexOf(u8, text, "presence_penalty") == null)
+    const std_skip = if (cfg) |c| modeSkippedPenalty(c, .standard) else null;
+    const card_zeroed = if (cfg) |c| modeSetsField(c, .standard, "presence_penalty") else false;
+    const note: ?[]const u8 = if (std_skip) |k|
+        (if (std.mem.indexOf(u8, text, k) == null)
+            try std.fmt.allocPrint(a, "{s} from generation_config.json mode_sampling.standard is not served: this engine applies no penalties", .{k})
+        else
+            null)
+    else if (hasInstruct(model_type) and !card_zeroed and std.mem.indexOf(u8, text, "presence_penalty") == null)
         "presence_penalty 1.5 from the model card's instruct set is not served: this engine applies no penalties"
     else
         null;
     return .{ .set = set, .note = try joinedNote(a, repetition_note, note) };
+}
+
+/// Default startup without ``--instruct-sampling``: serves mode_sampling.standard when defined.
+pub fn startupAuto(a: std.mem.Allocator, model_type: []const u8, generation_config: ?[]const u8, flags: Flags, penalties: bool) !Startup {
+    const repetition_note = try requestOnlyRepetitionNote(a, generation_config);
+    const cfg = try parseConfig(a, generation_config);
+    const mode_std = hasModeStandard(cfg) catch return .{ .problem = "generation_config.json has an invalid mode_sampling block" };
+    if (!mode_std or try greedyConfig(a, generation_config)) return .{ .note = repetition_note };
+    const out = try json.newObject(a);
+    _ = try baseFlat(a, out, model_type, cfg);
+    const overlay = try applyModeOverlay(a, out, cfg.?, .standard, penalties);
+    try applyFlags(a, out, flags);
+    const penalty_note: ?[]const u8 = if (overlay.skipped_penalty) |k|
+        try std.fmt.allocPrint(a, "{s} from generation_config.json mode_sampling.standard is not served: this engine applies no penalties", .{k})
+    else
+        null;
+    return .{ .set = .{ .object = out }, .note = try joinedNote(a, repetition_note, penalty_note) };
 }
 
 /// ``--instruct-sampling``'s text checked: null when it reads, else what is wrong with it, for the argument's refusal.
@@ -191,16 +245,103 @@ pub fn readPairs(a: std.mem.Allocator, out: *json.Object, text: []const u8) erro
     return if (any) null else pairs_form;
 }
 
-/// Family defaults, then generation_config.json's sampling (``do_sample`` false: temperature 0).
-fn base(a: std.mem.Allocator, out: *json.Object, model_type: []const u8, generation_config: ?[]const u8) !void {
-    try put(a, out, model_type);
-    if (generation_config) |bytes| if ((try json.parse(a, bytes)) == .ok) {
-        const cfg = (try json.parse(a, bytes)).ok;
-        for ([_][]const u8{ "temperature", "top_k", "top_p", "min_p" }) |k| if (cfg.field(k)) |v| try out.put(a, k, v);
-        if (cfg.get("do_sample")) |d| if (d == .bool) {
-            if (!d.bool) try out.put(a, "temperature", .{ .float = 0 }) else if (out.get("temperature") == null) try out.put(a, "temperature", .{ .float = 1 });
-        };
+const Mode = enum { standard, thinking };
+const ModeOverlay = struct { present: bool = false, skipped_penalty: ?[]const u8 = null };
+
+fn parseConfig(a: std.mem.Allocator, generation_config: ?[]const u8) !?json.Value {
+    const bytes = generation_config orelse return null;
+    return switch (try json.parse(a, bytes)) {
+        .ok => |v| if (v == .object) v else null,
+        .err => null,
     };
+}
+
+fn validModeField(name: []const u8, v: json.Value) bool {
+    if (std.mem.eql(u8, name, "top_k")) {
+        if (v != .int) return false;
+        const k = v.int64() orelse return false;
+        return k >= 0 and k <= std.math.maxInt(u32);
+    }
+    if (v != .int and v != .float) return false;
+    const x = v.float64() orelse return false;
+    if (!std.math.isFinite(x)) return false;
+    if (std.mem.eql(u8, name, "temperature")) return x >= 0;
+    if (std.mem.eql(u8, name, "top_p")) return x > 0 and x <= 1;
+    if (std.mem.eql(u8, name, "min_p")) return x >= 0 and x <= 1;
+    if (std.mem.eql(u8, name, "repetition_penalty")) {
+        const f: f32 = @floatCast(x);
+        return std.math.isFinite(f) and f > 0;
+    }
+    return x >= -2 and x <= 2;
+}
+
+fn validateModeSampling(cfg: json.Value) error{InvalidModeSampling}!void {
+    const raw = cfg.get("mode_sampling") orelse return;
+    if (raw == .null) return;
+    if (raw != .object) return error.InvalidModeSampling;
+    for (raw.object.keys(), raw.object.values()) |key, val| {
+        if (!std.mem.eql(u8, key, "standard") and !std.mem.eql(u8, key, "thinking")) return error.InvalidModeSampling;
+        if (val == .null) continue;
+        if (val != .object) return error.InvalidModeSampling;
+        for (instruct_fields ++ [_][]const u8{"repetition_penalty"}) |name| {
+            if (val.field(name)) |v| if (!validModeField(name, v)) return error.InvalidModeSampling;
+        }
+    }
+}
+
+fn hasModeStandard(cfg: ?json.Value) error{InvalidModeSampling}!bool {
+    const c = cfg orelse return false;
+    try validateModeSampling(c);
+    const ms = c.get("mode_sampling") orelse return false;
+    if (ms != .object) return false;
+    return ms.field("standard") != null;
+}
+
+fn modeSetsField(cfg: json.Value, mode: Mode, key: []const u8) bool {
+    const ms = cfg.get("mode_sampling") orelse return false;
+    if (ms != .object) return false;
+    const block = ms.field(@tagName(mode)) orelse return false;
+    return block == .object and block.field(key) != null;
+}
+
+fn modeSkippedPenalty(cfg: json.Value, mode: Mode) ?[]const u8 {
+    const ms = cfg.get("mode_sampling") orelse return null;
+    if (ms != .object) return null;
+    const block = ms.field(@tagName(mode)) orelse return null;
+    if (block != .object) return null;
+    for ([_][]const u8{ "presence_penalty", "frequency_penalty" }) |k| if (block.field(k)) |v| {
+        if ((v.float64() orelse 0) != 0) return k;
+    };
+    return null;
+}
+
+fn applyModeOverlay(a: std.mem.Allocator, out: *json.Object, cfg: json.Value, mode: Mode, penalties: bool) !ModeOverlay {
+    try validateModeSampling(cfg);
+    const ms = cfg.get("mode_sampling") orelse return .{};
+    if (ms != .object) return .{};
+    const block = ms.field(@tagName(mode)) orelse return .{};
+    if (block != .object) return .{};
+    for ([_][]const u8{ "temperature", "top_k", "top_p", "min_p" }) |k| if (block.field(k)) |v| try out.put(a, k, v);
+    var skipped: ?[]const u8 = null;
+    for ([_][]const u8{ "presence_penalty", "frequency_penalty" }) |k| if (block.field(k)) |v| {
+        if (penalties) try out.put(a, k, v) else if ((v.float64() orelse 0) != 0 and skipped == null) skipped = k;
+    };
+    return .{ .present = true, .skipped_penalty = skipped };
+}
+
+/// Family defaults, then flat generation_config.json sampling (``do_sample`` false: temperature 0).
+fn baseFlat(a: std.mem.Allocator, out: *json.Object, model_type: []const u8, cfg: ?json.Value) !bool {
+    try put(a, out, model_type);
+    const c = cfg orelse return false;
+    for ([_][]const u8{ "temperature", "top_k", "top_p", "min_p" }) |k| if (c.field(k)) |v| try out.put(a, k, v);
+    if (c.get("do_sample")) |d| if (d == .bool) {
+        if (!d.bool) {
+            try out.put(a, "temperature", .{ .float = 0 });
+            return true;
+        }
+        if (out.get("temperature") == null) try out.put(a, "temperature", .{ .float = 1 });
+    };
+    return false;
 }
 
 /// The serve flags over everything below them.

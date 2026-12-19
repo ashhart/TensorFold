@@ -285,7 +285,10 @@ pub fn main(init: std.process.Init) !u8 {
         return if (problem.len > 0) fail(problem) else e;
     };
     if (record) |r| if (!up.engine.engine.attachRecall(r)) return fail(not_lanes);
-    const instruct = try instructSampling(a, io, dir, args, model_type, up.engine.engine.info().capability(.penalties), &problem);
+    const penalties = up.engine.engine.info().capability(.penalties);
+    const instruct = try instructSampling(a, io, dir, args, model_type, penalties, &problem);
+    if (problem.len > 0) return fail(problem);
+    const default_sampling = try sampling(a, io, dir, args, model_type, penalties, &problem);
     if (problem.len > 0) return fail(problem);
     return serve.run(gpa, io, args, .{
         .engine = up.engine.engine,
@@ -298,7 +301,7 @@ pub fn main(init: std.process.Init) !u8 {
         .model_type = model_type,
         .workspace_model = workspace_model,
         .reopen = .{ .ctx = &closer, .open = Reopen.open, .close_held = Reopen.closeHeld, .halt_held = Closer.halt, .replace = Reopen.replace },
-        .sampling = try sampling(a, io, dir, args, model_type),
+        .sampling = default_sampling,
         .instruct = instruct,
         .environ = init.environ_map,
         .started = started,
@@ -380,18 +383,27 @@ fn modelType(a: std.mem.Allocator, io: std.Io, dir: []const u8, problem: *[]cons
     return if (t == .string) @import("checkpoint_config").canonicalModelType(t.string) else "unknown";
 }
 
-/// The family's defaults, generation_config.json's sampling, then the serve flags (family_sampling.resolve).
-fn sampling(a: std.mem.Allocator, io: std.Io, dir: []const u8, args: cli.Args, model_type: []const u8) !?json.Value {
+/// The family's defaults, generation_config.json's sampling and thinking overlay, then the serve flags.
+fn sampling(a: std.mem.Allocator, io: std.Io, dir: []const u8, args: cli.Args, model_type: []const u8, penalties: bool, problem: *[]const u8) !?json.Value {
     const family = @import("family_sampling.zig");
     const config = try generationConfig(a, io, dir);
-    if (args.instruct_sampling == null) if (try family.requestOnlyRepetitionNote(a, config)) |note| log.line("{s}", .{note});
-    return family.resolve(a, model_type, config, samplingFlags(args));
+    return family.resolveWithPenalties(a, model_type, config, samplingFlags(args), penalties) catch |e| switch (e) {
+        error.InvalidModeSampling => {
+            problem.* = "generation_config.json has an invalid mode_sampling block";
+            return null;
+        },
+        else => |x| return x,
+    };
 }
 
-/// --instruct-sampling's set for sampled chats with thinking off (family_sampling.startup), or ``problem``.
+/// --instruct-sampling or checkpoint mode_sampling.standard for sampled thinking-off chats, or ``problem``.
 fn instructSampling(a: std.mem.Allocator, io: std.Io, dir: []const u8, args: cli.Args, model_type: []const u8, penalties: bool, problem: *[]const u8) !?json.Value {
-    const text = args.instruct_sampling orelse return null;
-    const got = try @import("family_sampling.zig").startup(a, model_type, try generationConfig(a, io, dir), samplingFlags(args), penalties, text);
+    const family = @import("family_sampling.zig");
+    const config = try generationConfig(a, io, dir);
+    const got = if (args.instruct_sampling) |text|
+        try family.startup(a, model_type, config, samplingFlags(args), penalties, text)
+    else
+        try family.startupAuto(a, model_type, config, samplingFlags(args), penalties);
     if (got.note) |n| log.line("{s}", .{n});
     if (got.problem) |p| problem.* = p;
     return got.set;

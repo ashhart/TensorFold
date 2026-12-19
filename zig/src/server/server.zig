@@ -303,7 +303,7 @@ pub const Server = struct {
         if (instruct) if (srv.config.instruct_sampling) |set| {
             const t = number(f.get("temperature")) orelse number(set.get("temperature")) orelse
                 (if (defaults) |d| number(d.get("temperature")) else null) orelse 0;
-            if (t > 0) return set;
+            return if (t > 0) set else null;
         };
         return defaults;
     }
@@ -316,9 +316,9 @@ pub const Server = struct {
     pub fn resolveChoiceSampling(srv: *Server, cx: *Cx, f: Value, temperature: f64, prompt_ids: []const u32, instruct: bool, shared: ?*ChoiceSeed) errors.Refused!?api.Sampling {
         _ = temperature; // the request's own temperature field decides, as in the Python server
         const options = try json.newObject(cx.a);
-        const defaults = if (srv.samplingDefaults(instruct, f)) |d| try fields.parseNumbers(cx, d) else null;
-        if (defaults) |d| try merge(options, cx, d);
         const supplied = try fields.parseNumbers(cx, f);
+        const defaults = if (srv.samplingDefaults(instruct, supplied)) |d| try fields.parseNumbers(cx, d) else null;
+        if (defaults) |d| try merge(options, cx, d);
         try merge(options, cx, supplied);
         const temp = number(options.get("temperature")) orelse 0;
         if (temp <= 0) return null;
@@ -343,8 +343,8 @@ pub const Server = struct {
     /// Additive penalties use configured defaults; repetition is request-only and defaults to identity.
     pub fn resolvePenalties(srv: *Server, cx: *Cx, f: Value, instruct: bool) errors.Refused!api.Penalties {
         const options = try json.newObject(cx.a);
-        if (srv.samplingDefaults(instruct, f)) |d| try merge(options, cx, try fields.parseNumbers(cx, d));
         const supplied = try fields.parseNumbers(cx, f);
+        if (srv.samplingDefaults(instruct, supplied)) |d| try merge(options, cx, try fields.parseNumbers(cx, d));
         try merge(options, cx, supplied);
         const presence = number(options.get("presence_penalty")) orelse 0;
         const frequency = number(options.get("frequency_penalty")) orelse 0;
