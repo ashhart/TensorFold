@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web,cli: strip reopened reasoning blocks from quality-suite answers and update `catalog.zig` current quality digest (#9481)
+
 - glm: warm turns on Metal and CUDA with yield-before-restore and DFlash2 state (#10536, refs #3109)
 
 - core(qsa_tc_index): add BF16 MMA QSA indexer scoring reference, tile planner, and parity checks (#10552, refs #10120)
