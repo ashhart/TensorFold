@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal(lbf11): compose ResourceOptions.private and shared with untracked bitflags in lbf11.zig (#10654)
+
 - tools: allow cache benchmark checks to load on Windows without POSIX file locking (Carries #10579) (#10674)
 - nemochonk(cuda): add 3.4K SM12.1 Tensor Core DSA/MoE prefill, split-K LBF11 decode, 64K shortlist, and native 5-layer Tree-DFlash2 drafter (#10647)
 
