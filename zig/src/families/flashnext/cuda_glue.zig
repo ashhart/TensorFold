@@ -8,6 +8,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const cuda = @import("cuda");
         const wt = @import("cuda_prompt_wt.zig").NS(S);
         const Heads = @import("cuda_heads.zig").NS(S).Heads;
+        pub const attn_union = @import("cuda_attn_union.zig").NS(S);
 
         /// The attention tiles' head width and query heads a KV head (flashnext_attn.cu's HD and QR).
         const tile_head_dim = 256;
@@ -86,6 +87,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             merge_lanes: cuda.Function,
             chunks_one_paged: cuda.Function,
             fused_paged: cuda.Function,
+            fused_g8_union4: cuda.Function,
+            fused_g8_union4_paged: cuda.Function,
         };
 
         /// The captured entry points our glue replaces, by Triton name (TF_FLASHNEXT_OWNED lists them).
@@ -115,6 +118,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         pub const Glue = struct {
+            pub const union_ops = attn_union;
             /// Entries ours run even with a captured set loaded (TF_FLASHNEXT_OWNED, read once at load).
             mixed: u32 = 0,
             pdl: bool = false,
@@ -189,6 +193,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .merge_lanes = try g.attn.function("fn_attn_merge_lanes"),
                     .chunks_one_paged = try g.attn.function("fn_attn_chunks_one_paged"),
                     .fused_paged = try g.attn.function("fn_attn_fused_paged"),
+                    .fused_g8_union4 = try g.attn.function("fn_attn_fused_g8_union4"),
+                    .fused_g8_union4_paged = try g.attn.function("fn_attn_fused_g8_union4_paged"),
                 };
                 try g.f.chunks.allowDynamicShared(chunkSmem(1));
                 try g.f.chunks_ahead.allowDynamicShared(chunkSmem(2));
@@ -198,6 +204,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try g.f.chunks_lanes.allowDynamicShared(chunkSmem(2));
                 try g.f.chunks_one_paged.allowDynamicShared(oneSmem());
                 try g.f.fused_paged.allowDynamicShared(oneSmem());
+                try g.f.fused_g8_union4.allowDynamicShared(attn_union.union4_smem);
+                try g.f.fused_g8_union4_paged.allowDynamicShared(attn_union.union4_smem);
                 return g;
             }
 
@@ -294,6 +302,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 ints(&a, &.{ wt.index_idw, 1 });
                 if (pg.pt != 0) a.add(pg);
                 try g.go(if (pg.pt != 0) g.f.fused_paged else g.f.fused, s, .{ rows, kv, 1 }, 128, oneSmem(), &a);
+            }
+
+            /// Multi-row (UQ=4) union sparse QSA prompt attention for G<=8, with optional fused gate epilogue.
+            pub fn attnFusedG8Union4(g: *const Glue, s: cuda.Stream, q: u64, kc: u64, vc: u64, pos: u64, out: u64, ids: u64, nk: u64, sparse: u64, gate: attn_union.Gate, rows: usize, h: Heads, pg: Pg) !void {
+                try attn_union.launch(g.f.fused_g8_union4, g.f.fused_g8_union4_paged, g.pdl, s, q, kc, vc, pos, out, ids, nk, sparse, gate, rows, h, wt.index_idw, pg);
             }
 
             pub fn attnMerge(g: *const Glue, s: cuda.Stream, po: u64, pm: u64, pl: u64, pos: u64, out: u64, nk: u64, sparse: u64, rows: usize, h: Heads, qsa: bool) !void {
@@ -574,6 +587,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         test {
             _ = @import("cuda_paging_launch_test.zig").NS(S);
+        }
+        test {
+            _ = attn_union;
         }
     };
 }

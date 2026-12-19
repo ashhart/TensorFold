@@ -583,3 +583,4 @@ extern "C" __global__ void __launch_bounds__(256)
 }
 
 #include "flashnext_attn_lanes.cuh"
+#include "flashnext_attn_union.cuh"

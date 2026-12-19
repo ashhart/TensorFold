@@ -20,7 +20,7 @@ pub const Set = struct {
     a: std.mem.Allocator,
     batch: cuda.Module,
     late_fns: late_k.Fns,
-    late: [2]late_k.Late,
+    late: [std.enums.values(late_k.Kind).len]late_k.Late,
     roll_fns: roll_k.Fns,
     roll: roll_k.Roll,
     lanes_fns: lanes_k.Fns,
@@ -36,6 +36,7 @@ pub const Set = struct {
     loop: *loop_k.Set,
     vsplit: *@import("contract_gdn_vsplit.zig").Set,
     head_screen: *@import("contract_flashnext_head_screen.zig").Set,
+    attn_union: *@import("contract_flashnext_attn_union.zig").Set,
 
     pub fn init(gpu: tc.Gpu, s: cuda.Stream, a: std.mem.Allocator, kernels: *std.ArrayList(g.Kernel), controls: cuda.Module) !*Set {
         const self = try a.create(Set);
@@ -44,7 +45,7 @@ pub const Set = struct {
         self.batch = try cuda.Module.load(gpu.d, cuda.kernels.flashnext_batch);
         errdefer self.batch.unload();
         const b = &self.batch;
-        self.late_fns = .{ .front = try b.function("fn_gdn_front"), .front_log = try b.function("fn_gdn_front_log"), .rows_to = try b.function("fn_gdn_rows_to"), .rows_late = try b.function("fn_gdn_rows_late") };
+        self.late_fns = .{ .front = try b.function("fn_gdn_front"), .front_log = try b.function("fn_gdn_front_log"), .rows_to = try b.function("fn_gdn_rows_to"), .rows_late = try b.function("fn_gdn_rows_late"), .rows_late_2 = try b.function("fn_gdn_rows_late_2") };
         for (std.enums.values(late_k.Kind), &self.late) |kind, *x| x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .kind = kind, .f = &self.late_fns };
         for (&self.late) |*x| try kernels.append(a, x.kernel());
         self.roll_fns = .{ .shift = try b.function("fn_shift_window"), .roll = try b.function("fn_late_roll") };
@@ -80,6 +81,8 @@ pub const Set = struct {
         self.vsplit = try @import("contract_gdn_vsplit.zig").Set.init(gpu, s, a, kernels, controls);
         errdefer self.vsplit.deinit();
         self.head_screen = try @import("contract_flashnext_head_screen.zig").Set.init(gpu, s, a, self.mtp, kernels);
+        errdefer self.head_screen.deinit();
+        self.attn_union = try @import("contract_flashnext_attn_union.zig").Set.init(gpu, s, a, &self.glue, kernels);
         return self;
     }
 
@@ -93,6 +96,7 @@ pub const Set = struct {
         self.hcn.deinit();
         self.topk.deinit();
         self.loop.deinit();
+        self.attn_union.deinit();
         self.head_screen.deinit();
         self.vsplit.deinit();
         self.mtp.unload();
