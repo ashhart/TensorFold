@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Serve concurrent drafted NemoChonk rounds as bounded linear chains instead of failing with HTTP 500 (`NemochonkWindow`) (#10733)
+
 - Reuse verified prefix-index arena slots during `releasePrefix` instead of re-hashing every block a second time (#10730)
 
 - Sanitize apostrophes in compile-time zig test --test-filter args so Windows response files do not break when native CUDA test graphs exceed 32 KiB (#10711)
