@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(spec_arbiter): add pure-integer zero-drift adaptive speculative strategy arbiter (#10548)
+
 - core(tool_prewarm): add speculative tool-call boilerplate compiler, multi-session LRU drafter, and exact verifier (#10546)
 
 - core(sparse_relu2_fc2): add bit-exact zero-skipping Clamped-ReLU2 MoE FC2, in-place w2_col transpose, and LJF dispatch planner (#10539)
