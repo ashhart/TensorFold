@@ -22,6 +22,8 @@ pub const Commit = struct {
     parents: ?[]const i32, // each row's parent row (row 0: -1) for a tree; null for a chain
     path: []const u32,
     bonus: u32,
+    ms: f64 = 0.0, // the engine's measured round time up to this commit (0 when untimed)
+    alone: bool = true, // this round had one live stream
 };
 
 pub const Trim = struct {
