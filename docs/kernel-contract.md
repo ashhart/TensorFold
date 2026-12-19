@@ -1244,7 +1244,7 @@ with the count of entries a row. The lists must be the host's (`ernie5_5/window.
 entries, rows told a negative count or one past k included, are rows below seq that ascend to seq - 1 with its picks
 below the window, from a decode row at the first position and deep in context, across seq = 128 and seq = k + 128,
 to prompt chunks and the 1M context's last rows (`ernie5_5-index`; three controls: every row taking all k picks, the
-window's oldest position dropped, and the page table ignored). The lists on a pool's pages and ERNIE 5.5's DSpark tap and pick have [their own page](kernel-contract-ernie5_5.md).
+window's oldest position dropped, and the page table ignored). The lists on a pool's pages, ERNIE 5.5's DSpark tap and pick, and its TFQ v6 A8 experts' X-ahead prepasses have [their own page](kernel-contract-ernie5_5.md).
 
 CUDA also checks ERNIE 5.5's HCA key lists (`ernie5_5/index.cu`, `tf_ernie55_hca_lists`): a call's rows at their
 positions, each its window's rows from max(0, p - 127) on the store's ring of window keys, then the compressed rows of
