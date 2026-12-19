@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- exl3(metal): load half-bit mcg widths (1.5, 2.5, 3.5 bpw) for DeepSeek-V4.1 on Metal (#10600, carries #10367, fixes #10309, thanks @spavlenko)
+
 - inkling2(cuda): add bit-exact 1-warp/CTA decode convolution kernel with hoisted tap weights (tf_ink2_conv_v2) (#10559, carries #7718, thanks @lotar)
 
 - metal(lbf11): add shared bit-exact lossless LBF11 BF16 packing and GEMV library (#10611)
