@@ -151,9 +151,9 @@ pub fn Gpu(comptime C: type) type {
             if (SafetensorsMoe == void) return error.Qwen4RoutedLayer;
             return SafetensorsMoe.bytes(reader, c, rows, p);
         }
-        pub fn loadSafetensorsMoe(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, rows: usize, p: *cfg.Problem) !void {
+        pub fn loadSafetensorsMoe(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, rows: usize, decision_only: bool, p: *cfg.Problem) !void {
             if (SafetensorsMoe == void) return error.Qwen4RoutedLayer;
-            g.safetensors_moe = try SafetensorsMoe.load(a, reader, g, rows, p);
+            g.safetensors_moe = try SafetensorsMoe.load(a, reader, g, rows, decision_only, p);
             try @import("cuda_fast_projection.zig").prepareAuto(g, reader);
         }
         pub fn setVerifyProjection(g: *@This(), enabled: bool) void {

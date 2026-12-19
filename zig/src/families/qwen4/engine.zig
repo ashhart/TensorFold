@@ -217,7 +217,7 @@ pub fn Engine(comptime G: type) type {
                     try e.gpu.loadExlr8(a, s);
                 } else if (use_safetensors_moe) {
                     if (!@hasDecl(G, "loadSafetensorsMoe")) return error.Qwen4RoutedLayer;
-                    try e.gpu.loadSafetensorsMoe(a, &e.reader, e.plan.rows, p);
+                    try e.gpu.loadSafetensorsMoe(a, &e.reader, e.plan.rows, o.decision_only, p);
                     if (G.kind == .cuda) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
                 } else if (use_bf16_moe) {
                     if (!@hasDecl(G, "loadBf16Moe")) return error.Qwen4RoutedLayer;
@@ -554,15 +554,7 @@ pub fn Engine(comptime G: type) type {
             }
             try e.scratch.rewind(0);
             try batch.begin();
-            var ops: @import("gpu_ops.zig").Ops(G) = .{
-                .gpu = &e.gpu,
-                .model = &e.model,
-                .scratch = &e.scratch,
-                .host = e.a,
-                .problem = p,
-                .trace = null,
-                .fused_argmax = .{ .out_buffer = out_buffer, .out_offset = out_offset },
-            };
+            var ops: @import("gpu_ops.zig").Ops(G) = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .trace = null, .fused_argmax = .{ .out_buffer = out_buffer, .out_offset = out_offset } };
             var keeper: Keeper = .{ .e = e, .items = items };
             keeper.attach(&ops);
             _ = try graph.forward(&ops, geometry, &batch, tokens);
@@ -594,7 +586,10 @@ pub fn Engine(comptime G: type) type {
             slot.phase.reset();
         }
         pub const NoDraw = struct {
-            pub fn encode(_: @This(), _: *G, _: Tensor, _: []const Segment) !void {}
+            decision_rows: ?*?Tensor = null,
+            pub fn encode(draw: @This(), _: *G, rows: Tensor, _: []const Segment) !void {
+                if (draw.decision_rows) |out| out.* = rows;
+            }
         };
     };
 }

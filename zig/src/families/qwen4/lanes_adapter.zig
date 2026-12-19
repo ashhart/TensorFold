@@ -15,7 +15,6 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             encode: *const fn (ctx: *anyopaque, s: *L.Stream, slot_idx: usize) anyerror!E.State.Vision,
             release: *const fn (ctx: *anyopaque, slot_idx: usize) void,
         };
-        pub const Lane = struct { stream: ?*L.Stream = null, slot: ?*E.Slot = null, filled: usize = 0, handle: u64 = 0, value: ?u32 = null };
         /// The MTP head's rows in prompt states: a bound at `at`, a keep beside a saved state, a restore at acquire.
         pub const MtpHooks = struct {
             ptr: *anyopaque,
@@ -23,6 +22,18 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             capture: *const fn (ptr: *anyopaque, s: *L.Stream, slot: *E.Slot, snap: *Snap) anyerror!void,
             acquired: *const fn (ptr: *anyopaque, s: *L.Stream, slot: *E.Slot, snap: ?*Snap) void,
         };
+        pub const Joint = struct {
+            ptr: *anyopaque,
+            info: L.readout.Info,
+            /// A full-record producer may lend its final hidden rows until close.
+            open: *const fn (*anyopaque, *const L.readout.Spec, []const u32, ?E.State.Vision, *?*const E.Tensor) anyerror!*anyopaque,
+            consume: *const fn (*anyopaque, *anyopaque, E.Tensor, usize, usize) anyerror!void,
+            finish: *const fn (*anyopaque, *anyopaque, []u16) anyerror!void,
+            close: *const fn (*anyopaque, *anyopaque) void,
+            deinit: *const fn (*anyopaque) void,
+        };
+        pub const Lane = struct { decision: ?*anyopaque = null, borrowed_rows: ?*const E.Tensor = null, stream: ?*L.Stream = null, slot: ?*E.Slot = null, filled: usize = 0, handle: u64 = 0, value: ?u32 = null };
+        joint: ?Joint = null,
         a: std.mem.Allocator,
         e: *E,
         d: *D,
@@ -49,6 +60,10 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         }
         pub fn deinitDrained(l: *Self) void {
             l.coupled_pens.deinit(l.a);
+            if (l.joint) |j| {
+                for (l.lanes) |lane| if (lane.decision) |st| j.close(j.ptr, st);
+                j.deinit(j.ptr);
+            }
             l.pens.deinit(l.a);
             l.a.free(l.lanes);
             l.* = undefined;
@@ -60,7 +75,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             return .{ .exact_width = @intCast(l.e.o.window), .hidden_rows = true, .batch_rows = @intCast(l.e.plan.rows), .max_streams = @intCast(l.lanes.len), .streams_exact = l.lanes.len > 1, .copy_drafts = true };
         }
         pub fn backend(l: *Self) be.Backend {
-            const plain: *const be.Backend.VTable = &.{ .prefill = prefill, .prefill_step = step, .cancel_prefill = cancelPrefill, .first = first, .first_masked = firstMasked, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .release = release, .reports_fill = true, .prepare_features = prepareFeatures, .features = features };
+            const plain: *const be.Backend.VTable = &.{ .prefill = prefill, .readout_finish = finishReadout, .prefill_step = step, .cancel_prefill = cancelPrefill, .first = first, .first_masked = firstMasked, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .release = release, .reports_fill = true, .prepare_features = prepareFeatures, .features = features };
             const agg = @import("aggregate_prefill.zig");
             if (!agg.enabled(l)) return .{ .ptr = l, .penalties = @hasDecl(D, "penalize"), .vtable = plain };
             l.aggregate_table = plain.*;
@@ -123,7 +138,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 }
                 lane.* = .{ .stream = s, .slot = slot };
                 var restored: ?*Snap = null;
-                if (s.images.len == 0) if (s.reuse.saved) |ptr| {
+                if (s.readout == null and s.images.len == 0) if (s.reuse.saved) |ptr| {
                     const snap: *Snap = @ptrCast(@alignCast(ptr));
                     restored = snap;
                     l.restore(lane, snap) catch |err| {
@@ -175,11 +190,11 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             const l = self(p);
             const lane = if (l.find(s)) |existing| blk: {
                 if (s.isCancelled()) {
-                    s.keepInterruptedPrefill(@intCast(existing.filled));
+                    if (s.readout == null) s.keepInterruptedPrefill(@intCast(existing.filled));
                     return error.Cancelled;
                 }
                 if (s.yields()) {
-                    s.keepInterruptedPrefill(@intCast(existing.filled));
+                    if (s.readout == null) s.keepInterruptedPrefill(@intCast(existing.filled));
                     return error.Yielded;
                 }
                 break :blk existing;
@@ -195,35 +210,58 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 end = @min(end, cut);
                 break;
             };
-            if (s.images.len == 0) for (s.reuse.marks) |cut| if (cut > lane.filled) {
+            if (s.readout == null and s.images.len == 0) for (s.reuse.marks) |cut| if (cut > lane.filled) {
                 end = @min(end, cut);
                 break;
             };
-            var problem: cfg.Problem = .{};
-            const skip_taps = l.e.features and l.e.tap_count > 0 and l.tap_reach > 0 and s.images.len == 0 and end <= (s.prompt_len - 1) -| l.tap_reach;
-            const head_rows: @import("arena.zig").HeadRows = if ((E.Gpu.kind == .cuda or E.Gpu.kind == .metal) and l.e.trace == null) (if (end < s.prompt_len) .none else .last) else .all;
-            const apply_bridges = if (@hasDecl(E, "loopPromptSplit")) !l.e.loopPromptSplit() else true;
-            if (@hasDecl(E, "forwardRowsPrefill")) {
-                try l.e.forwardRowsPrefill(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, skip_taps, E.NoDraw{}, &problem);
-            } else try l.e.forwardRowsMode(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, E.NoDraw{}, &problem);
-            try l.e.keep(lane.slot.?, end - lane.filled);
+            if (s.readout) |spec| {
+                const j = l.joint orelse return error.ReadoutsUnsupported;
+                if (lane.decision == null) lane.decision = try j.open(j.ptr, spec, s.prompt(), lane.slot.?.state.vision, &lane.borrowed_rows);
+            }
+            const count = end - lane.filled;
+            var decision_rows: ?E.Tensor = null;
+            if (lane.borrowed_rows) |rows| {
+                if (rows.rows != s.prompt_len) return error.InvalidDecisionRows;
+                decision_rows = try rows.subRows(lane.filled, count);
+            } else {
+                var problem: cfg.Problem = .{};
+                const skip_taps = l.e.features and l.e.tap_count > 0 and l.tap_reach > 0 and s.images.len == 0 and end <= (s.prompt_len - 1) -| l.tap_reach;
+                const head_rows: @import("arena.zig").HeadRows = if (s.readout != null) .none else if ((E.Gpu.kind == .cuda or E.Gpu.kind == .metal) and l.e.trace == null) (if (end < s.prompt_len) .none else .last) else .all;
+                const apply_bridges = if (@hasDecl(E, "loopPromptSplit")) !l.e.loopPromptSplit() else true;
+                const capture = E.NoDraw{ .decision_rows = if (lane.decision != null) &decision_rows else null };
+                if (@hasDecl(E, "forwardRowsPrefill")) {
+                    try l.e.forwardRowsPrefill(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, skip_taps, capture, &problem);
+                } else try l.e.forwardRowsMode(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, capture, &problem);
+            }
+            if (lane.decision) |st| {
+                const j = l.joint.?;
+                try j.consume(j.ptr, st, decision_rows orelse return error.MissingReadout, lane.filled, count);
+            }
+            if (lane.borrowed_rows == null) try l.e.keep(lane.slot.?, count);
             l.e.backend.drain() catch |err| {
                 l.e.fail();
                 return err;
             };
-            if (comptime E.Gpu.kind == .metal) L.prefill_widths.completed(l.a, s, end - lane.filled);
+            if (comptime E.Gpu.kind == .metal) L.prefill_widths.completed(l.a, s, count);
             lane.filled = end;
             s.fill_at.store(@intCast(end), .release);
-            for (s.reuse.marks) |cut| if (cut == end) {
+            if (s.readout == null) for (s.reuse.marks) |cut| if (cut == end) {
                 if (s.reuse.hook) |hook| hook.at(hook.ptr, s, @intCast(end));
                 break;
             };
             return end == s.prompt_len;
         }
+        fn finishReadout(p: *anyopaque, s: *L.Stream, logits: []u16) !void {
+            const l = self(p);
+            const j = l.joint orelse return error.ReadoutsUnsupported;
+            const lane = try l.find(s);
+            if (lane.filled != s.prompt_len) return error.IncompleteReadout;
+            try j.finish(j.ptr, lane.decision orelse return error.NotAReadout, logits);
+        }
         fn cancelPrefill(p: *anyopaque, s: *L.Stream) !void {
             const l = self(p);
             const lane = try l.find(s);
-            s.keepInterruptedPrefill(@intCast(lane.filled));
+            if (s.readout == null) s.keepInterruptedPrefill(@intCast(lane.filled));
         }
         fn allocateHandle(l: *Self, lane: *Lane) !u64 {
             if (l.next_handle == std.math.maxInt(u64)) return error.Qwen4DrawHandleExhausted;
@@ -485,6 +523,10 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             const lane = l.find(s) catch return;
             const slot = lane.slot.?;
             const slot_idx = (@intFromPtr(slot) - @intFromPtr(l.e.slots.ptr)) / @sizeOf(E.Slot);
+            if (lane.decision) |st| {
+                const j = l.joint.?;
+                j.close(j.ptr, st);
+            }
             l.e.release(slot) catch {
                 l.e.fail();
             };
