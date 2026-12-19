@@ -1,4 +1,4 @@
-// The decode routing-boundary gates: tiled and single-dispatch outputs byte-identical, probs and served tokens equal.
+// Decode routing-boundary gates: tiled and single-dispatch outputs byte-identical, probs and served tokens equal.
 const std = @import("std");
 const vk = @import("vulkan");
 const fx = @import("stage3_fixture.zig");
@@ -69,7 +69,7 @@ pub fn routeGate(a: std.mem.Allocator, dev: *const vk.Device, cmds: *vk.Commands
     return ok;
 }
 
-// Byte-compare both paths' probabilities past the shared stream: prob diffs convict scores, output diffs convict PV.
+// Byte-compare both paths' probs past the shared stream: prob diffs convict scores, output diffs convict PV.
 pub fn probsGate(a: std.mem.Allocator, dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, attn: *vk.Attention, keys: u64, seed: u64, timeout: u64, comptime wide: bool, uniform: bool) !bool {
     const El = if (wide) u32 else u16;
     const arm: []const u8 = if (wide) "f32" else "bf16";

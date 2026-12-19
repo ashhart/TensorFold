@@ -1,4 +1,4 @@
-// Host-only rope/SDPA contract vs f64; fixture caps at 8 keys; shader SDPA uses 256 lanes and the 8192-key ceiling.
+// Host-only rope/SDPA contract vs f64; fixture caps at 8 keys; shader SDPA uses 256 lanes and 8192-key ceiling.
 const std = @import("std");
 const contract = @import("contract");
 const c = contract.spec;
@@ -97,7 +97,7 @@ pub const served_cases = [_]SdpaCase{
     .{ .name = "prefill rows64 to 8192", .rows = 64, .prefix = 8128 },
 };
 
-/// A tiled prefill case with non-finite V planted from `poison_from` on: rows whose window ends before it stay finite.
+/// Tiled prefill with non-finite V planted from `poison_from` on: rows ending before it stay finite.
 pub const TileCase = struct {
     name: []const u8,
     rows: u64,
@@ -482,7 +482,7 @@ test "depth derivation is pinned to the shader source this contract reads" {
     // The shared-memory bound that caps the served context.
     try testing.expect(std.mem.indexOf(u8, src, "kStreamKeys = 7168u") != null);
     // The long arm: binding 4 replaces the shared stream, one total_keys region per workgroup.
-    try testing.expect(std.mem.indexOf(u8, src, "#define STREAM(i) s_stream[i]") != null);
+    try testing.expect(std.mem.indexOf(u8, src, "#define STREAM(i) scores[i]") != null);
     try testing.expect(std.mem.indexOf(u8, src, "#define STREAM(i) stream_data.values[stream_base + i]") != null);
     try testing.expect(std.mem.indexOf(u8, src, "coherent buffer Stream") != null);
     try testing.expect(std.mem.indexOf(u8, src, "gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x") != null);

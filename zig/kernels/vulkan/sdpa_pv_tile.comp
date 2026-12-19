@@ -1,6 +1,6 @@
-// Prefill attention output for one kv head, tiled: a workgroup sums 16 queries (4 query heads x 4 rows) over 16 value
+// Prefill attention output for one kv head, tiled: a workgroup sums 16 queries (4 heads x 4 rows) over 16 value
 // dimensions, so every V tile is read once for 16 queries instead of once per (head, row) workgroup.
-// Per-output order is sdpa_decode_native.comp's: ascending key, unnormalized weight * widened bf16 V folded through
+// Per-output order matches sdpa_decode_native.comp: ascending key, unnormalized weight * widened bf16 V via
 // 16-key partial sums, one division by the row's softmax denominator, one RNE store. A single-key row transports
 // V[0] bit-for-bit; the w=1 multiply would flush a subnormal or -0 V through arithmetic.
 // The accumulation skips keys past a row's causal bound: a zeroed probability times a non-finite future V is NaN.

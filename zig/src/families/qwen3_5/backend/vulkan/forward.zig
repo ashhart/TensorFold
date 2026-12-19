@@ -97,10 +97,9 @@ pub const Core = struct {
         try vk.orExit(c.acc.norm.rmsNorm(c.cmds, qn, q, layer.q_norm, rows * pinned.query_heads, pinned.head_dim, pinned.eps, c.timeout_ns));
         try vk.orExit(c.acc.attn.cacheKV(c.cmds, s.keysFor(slot), s.valuesFor(slot), kn, v, rows, base, s.capacity, c.timeout_ns));
         const queries = try c.scratch.alloc(act, q.elements);
-        try vk.orExit(c.acc.attn.setBasePosition(c.cmds, c.staging, @intCast(base), c.timeout_ns));
         try vk.orExit(c.acc.attn.ropeQueries(c.cmds, queries, qn, rows, c.timeout_ns));
         const y = try c.scratch.alloc(act, q.elements);
-        // Past the shared-memory stream cap, scores stage in an f32 scratch stream: 8 query heads x rows x total keys.
+        // Past the shared-memory stream cap, scores stage in an f32 scratch stream: 8 heads x rows x total keys.
         const stream: ?View = if (base + rows > vk.attention.shared_stream_keys)
             try c.scratch.alloc(.f32, rows * pinned.query_heads * (base + rows))
         else
