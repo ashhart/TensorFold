@@ -74,7 +74,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             /// Every row of `ids` from seq.fed one fused decode step; the last row's scores land in seq.logits.
             pub fn predict(r: *Rows, e: *prompt.Engine, comptime Tri: type, tri: Tri, seq: *prompt.Seq, ids: []const u32) !void {
-                if (e.table.dense or e.head_q.native != null) return error.UnsupportedQuantization;
+                if (e.table.dense or e.head_q.native != null or e.head_int4 != null) return error.UnsupportedQuantization;
                 for (e.layers[0..e.n_layers]) |*lw| if (lw.experts_up_table.ptr != 0 or lw.experts_down_table.ptr != 0) return error.UnsupportedQuantization;
                 if (ids.len == 0 or seq.fed + ids.len > seq.cap) return error.UnexpectedTensor;
                 // dense attention only: the reference stops where the indexer would start choosing
