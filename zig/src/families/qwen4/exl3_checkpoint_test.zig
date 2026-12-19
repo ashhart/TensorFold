@@ -331,7 +331,7 @@ test "Qwen4 EXL3 Mia-AiLab: config variants, dual-backend admission, inline BF16
         try std.testing.expectError(error.UnsupportedQwen4, admission.check(&c, .vulkan, &p));
     }
 
-    // backbone_exclude suffix matching requires a full name or '.' boundary (layers.1 must not match layers.11/21).
+    // backbone_exclude suffix match requires full name or '.' boundary (layers.1 must not match layers.11/21).
     {
         var pb: cfg.Problem = .{};
         var cb = try cfg.parse(a, try miaConfig(mem, "{\"quant_method\":\"exl3\",\"codebook\":\"mul1\",\"backbone_bits\":4,\"backbone_group_size\":64,\"backbone_exclude\":[\"layers.1.mlp.down_proj\"]}"), &pb);

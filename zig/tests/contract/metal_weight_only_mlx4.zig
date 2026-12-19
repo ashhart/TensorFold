@@ -1,4 +1,4 @@
-//! Contract suite for MLX4 group-64 Metal decode/prefill, fused HC/SwiGLU, and NAX16 kernels + row-invariance checks.
+//! Contract suite for MLX4 g64 Metal decode/prefill, fused HC/SwiGLU, and NAX16 kernels + row-invariance checks.
 const std = @import("std");
 const mtl = @import("metal");
 const tf = @import("tensorfold");
@@ -512,7 +512,7 @@ pub const Suite = struct {
                 try dispatchInvPair(s.a, device, queue, p_naxa, p_naxa, .nax16_act, .nax16_act, .{ .rows = rows, .n = 128, .k = 256 }, 0x4700 + rows);
             }
         }
-        // End-to-end encodeActOpt(allow_nax=false) stays bit-identical across decode/drafting/concurrent rows (1..33).
+        // encodeActOpt(allow_nax=false) stays bit-identical across decode/drafting/concurrent rows (1..33).
         var wk = try mwo.Kernels.load(device, base, false);
         defer wk.deinit();
         for ([_][2]usize{ .{ 768, 256 }, .{ 128, 1024 } }) |nk| {
