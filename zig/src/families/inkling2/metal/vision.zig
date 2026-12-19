@@ -131,6 +131,18 @@ pub const Tower = struct {
     fn readShards(checkpoint: *ck.Checkpoint, io: std.Io, dir: []const u8, device: mtl.Device, mlx: bool) !void {
         const prefix = if (mlx) "model.vision_tower." else "model.visual.";
         const gpa = checkpoint.allocator;
+        const sidecar_path = try std.fs.path.join(gpa, &.{ dir, "vision.safetensors" });
+        defer gpa.free(sidecar_path);
+        const has_sidecar = if (std.Io.Dir.cwd().access(io, sidecar_path, .{})) true else |err| switch (err) {
+            error.FileNotFound => false,
+            else => return err,
+        };
+        if (has_sidecar) {
+            const path = try gpa.dupeSentinel(u8, sidecar_path, 0);
+            defer gpa.free(path);
+            try checkpoint.addFileSelected(device, path, "", prefix);
+            return;
+        }
         const index_path = try std.fs.path.join(gpa, &.{ dir, "model.safetensors.index.json" });
         defer gpa.free(index_path);
         const index = std.Io.Dir.cwd().readFileAlloc(io, index_path, gpa, .limited(256 << 20)) catch |err| switch (err) {

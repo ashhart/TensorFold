@@ -7,7 +7,7 @@ pub const topk: usize = 8;
 pub const block_slots: usize = 8;
 pub const tap_channels: usize = 8;
 pub const max_sources: usize = block_slots + 1;
-pub const max_rows: usize = 256;
+pub const max_rows: usize = 4096;
 pub const vocabulary: usize = 200058;
 pub const eps: f64 = 1e-6;
 pub const ar_scale: f64 = @as(f32, @bitCast(@as(u32, 0x3c715bef))); // 0x1.e2b7dep-7f = binary32(1/sqrt(4608))
@@ -286,4 +286,16 @@ pub fn blockOffset(row: usize, boundary: usize) usize {
 pub fn tapOffset(row: usize, channel: usize) usize {
     std.debug.assert(row < max_rows and channel < tap_channels);
     return (row * tap_channels + channel) * hidden;
+}
+
+pub const DecodeChunk = struct { chunk: u32, limit: usize };
+
+/// Global split-KV chunk tier for a decode row at position `end_pos - 1`, matching single-row decode.
+pub fn globalDecodeChunk(end_pos: usize, fallback: u32) DecodeChunk {
+    std.debug.assert(end_pos > 0);
+    if (end_pos <= 4096) return .{ .chunk = 64, .limit = 4096 };
+    if (end_pos <= 16384) return .{ .chunk = 256, .limit = 16384 };
+    if (end_pos <= 65536) return .{ .chunk = 1024, .limit = 65536 };
+    if (end_pos <= 262144) return .{ .chunk = 4096, .limit = 262144 };
+    return .{ .chunk = fallback, .limit = std.math.maxInt(usize) };
 }

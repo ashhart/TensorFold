@@ -306,6 +306,7 @@ pub fn buildSyntheticModel(gpa: std.mem.Allocator, device: mtl.Device, queue: mt
         .layers = layers,
     };
     m.pipes = try model_file.Pipelines.load(gpa, device);
+    m.q8_dense = null;
     return m;
 }
 

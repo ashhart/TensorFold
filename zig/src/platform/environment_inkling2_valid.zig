@@ -44,6 +44,8 @@ fn Cases(comptime Case: type) type {
             .{ .name = "TF_INK_TAIL_HASH", .raw = "1", .n = 1 },
             .{ .name = "TF_INKLING2_PROMPT_ROWS", .raw = "4096", .n = 4096 },
             .{ .name = "TF_INKLING2_PROMPT_ROWS", .raw = "8192", .n = 8192 },
+            .{ .name = "TF_INKLING2_Q8_DENSE", .raw = "0", .n = 0 },
+            .{ .name = "TF_INKLING2_Q8_DENSE", .raw = "1", .n = 1 },
             .{ .name = "TF_INKLING2_UNIT_SUMS", .raw = "0", .n = 0 },
             .{ .name = "TF_INKLING2_UNIT_SUMS", .raw = "1", .n = 1 },
         };
