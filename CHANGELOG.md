@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(contract): raise comptime branch quota in registry_union from 8M to 32M (#10527)
+
 - flashnext(cuda): overlap next prompt pass PLE n-gram row gather on a host thread while the GPU runs (#10519, carries #4929, thanks @jschmied)
 
 - myelin(cuda): add universal Day-0 auto-onboarding and live 0-ULP NVRTC self-tuner (#10502)
