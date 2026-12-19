@@ -101,6 +101,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/kv_brain_store_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/adaptive_effort_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/turn_branch_ledger_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/lsc_context_host.zig").steps(b);
     @import("zig/build/swarm_router_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/lane_halt_host.zig").steps(b);
     @import("zig/build/verify_sink_host.zig").steps(b);
