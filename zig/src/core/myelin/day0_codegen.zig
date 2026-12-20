@@ -28,7 +28,7 @@ pub const Day0Genome = struct {
             .day0_qmv_gate_up => .{ .sgs_per_tg = 2, .cols_per_sg = 1, .unroll = 1, .tg_x_cache = false, .tile_m = 32, .tile_n = 64, .vec_load = 1 },
             .day0_gemm => .{ .sgs_per_tg = 4, .cols_per_sg = 1, .unroll = 1, .tg_x_cache = false, .tile_m = 32, .tile_n = 64, .vec_load = 8 },
             .day0_qmm => .{ .sgs_per_tg = 4, .cols_per_sg = 1, .unroll = 1, .tg_x_cache = false, .tile_m = 4, .tile_n = 1, .vec_load = 1 },
-            .day0_add_norm => .{ .sgs_per_tg = 8, .cols_per_sg = 1, .unroll = 1, .tg_x_cache = false, .tile_m = 32, .tile_n = 64, .vec_load = 1 },
+            .day0_add_norm => .{ .sgs_per_tg = 8, .cols_per_sg = 1, .unroll = 1, .tg_x_cache = false, .tile_m = 32, .tile_n = 64, .vec_load = 4 },
             .day0_silu_mul => .{ .sgs_per_tg = 8, .cols_per_sg = 1, .unroll = 1, .tg_x_cache = false, .tile_m = 32, .tile_n = 64, .vec_load = 1 },
             else => .{},
         };
@@ -87,8 +87,10 @@ pub const Day0Genome = struct {
                 return key.n >= 1;
             },
             .day0_add_norm => {
-                if (g.sgs_per_tg != 4 and g.sgs_per_tg != 8 and g.sgs_per_tg != 16) return false;
-                if (g.vec_load != 1 and g.vec_load != 4) return false;
+                // Keep 8-simdgroup (256-thread) vectorization matching baseline so reduction stays bit-exact.
+                if (g.sgs_per_tg != 8) return false;
+                const want_vec: u8 = if ((key.k & 3) == 0) 4 else 1;
+                if (g.vec_load != want_vec) return false;
                 if (g.unroll != 1 and g.unroll != 2) return false;
                 return key.k >= 32;
             },
