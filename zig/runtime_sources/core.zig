@@ -27,6 +27,7 @@ pub fn add(s: *Set, device: mtl.Device) !void {
     try s.fragmentsFrom("core", "exlr8-prompt", &.{ ks.core_exlr8_projection, ks.core_exlr8_prompt }, ks.core_exlr8_projection ++ ks.core_exlr8_prompt);
     try s.fragmentsFrom("core", "exlr8-dense-prompt", &.{ ks.core_exlr8_dense, ks.core_exlr8_dense_prompt }, ks.core_exlr8_dense ++ ks.core_exlr8_dense_prompt);
     try s.raw("core", "exl3-nax", ks.core_exl3_nax);
+    try s.raw("core", "exl3-nax-int8", ks.core_exl3_nax_int8);
     try s.raw("core", "exl3-dequant", ks.core_exl3_dequant);
     try s.raw("core", "exl3-small-m", ks.core_exl3_small_m);
     try s.raw("core", "exl3-tensorops-dense", ks.core_exl3_tensorops_dense);

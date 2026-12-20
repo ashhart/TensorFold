@@ -57,6 +57,8 @@ pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (std.mem.startsWith(u8, d.name, "dory nax "))
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
+    if (std.mem.startsWith(u8, d.name, "core exl3 nax int8 tf_exl3_nax_i8_mm64_"))
+        return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (std.mem.startsWith(u8, d.name, "core exl3 nax tf_exl3_nax_"))
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (std.mem.startsWith(u8, d.name, "lane projection ") and std.mem.indexOf(u8, d.name, " reg ") != null)
@@ -70,6 +72,10 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     if (std.mem.startsWith(u8, d.name, "Metal FITQ ")) {
         if (!assemble) return undefined;
         return .{ .decl = d, .function = fun, .here = sources.core_fitq_rot_gemv, .pre_m5 = sources.core_fitq_rot_gemv, .language = .{ 3, 2 }, .math_functions = .precise };
+    }
+    if (std.mem.startsWith(u8, d.name, "core exl3 nax int8 ")) {
+        if (!assemble) return undefined;
+        return .{ .decl = d, .function = fun, .here = sources.core_exl3_nax_int8, .pre_m5 = if (d.offline) sources.core_exl3_nax_int8 else "" };
     }
     if (std.mem.startsWith(u8, d.name, "core exl3 nax ")) {
         if (!assemble) return undefined;

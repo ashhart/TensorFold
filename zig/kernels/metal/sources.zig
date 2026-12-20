@@ -89,6 +89,7 @@ pub const core_tile_qmm = @embedFile("core/tile_qmm.metal") ++ @embedFile("core/
     @embedFile("core/tile_qmv_rows.metal");
 pub const core_exl3_projection = @embedFile("core/exl3_projection.metal");
 pub const core_exl3_nax = @embedFile("core/exl3_nax.metal");
+pub const core_exl3_nax_int8 = @embedFile("core/exl3_nax_int8.metal");
 pub const core_exl3_dequant = @embedFile("core/exl3_dequant.metal");
 /// Metal 4 tensor-unit dense prefill over the stored trellis, the opt-in TF_EXL3_PREFILL_TENSOROPS path.
 pub const core_exl3_tensorops_dense = @embedFile("core/exl3_tensorops_dense.metal");
