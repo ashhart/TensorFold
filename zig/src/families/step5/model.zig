@@ -57,27 +57,14 @@ pub const Model = struct {
         m.weights = try weights.load(gpa, m.device, &m.checkpoint, &m.config);
         errdefer m.weights.deinit(gpa);
         const c = &m.config;
-        {
-            const lib = try mtl.Library.fromSource(m.device, ks.step5_glue ++ ks.step5_sparse, .{ .language = mtl.CompileOptions.mlx().language, .math_functions = .precise });
-            defer lib.deinit();
-            var made: usize = 0;
-            errdefer for (m.glue[0..made]) |p| p.deinit();
-            for (glue_names, 0..) |n, i| {
-                m.glue[i] = try mtl.Pipeline.init(m.device, lib, n, false);
-                made += 1;
-            }
-        }
+        try mtl.Pipeline.fromSourceAll(m.device, ks.step5_glue ++ ks.step5_sparse, mtl.CompileOptions.mlxPrecise(), glue_names, &m.glue);
         errdefer for (m.glue) |p| p.deinit();
         m.rows = try rows.Pipelines.load(m.device);
         errdefer m.rows.deinit();
         {
             const text = try route.source(gpa, .{ .hidden = c.hidden, .experts = c.experts, .topk = c.topk });
             defer gpa.free(text);
-            const lib = try mtl.Library.fromSource(m.device, text, .{ .language = mtl.CompileOptions.mlx().language, .math_functions = .precise });
-            defer lib.deinit();
-            m.route[0] = try mtl.Pipeline.init(m.device, lib, route.names[0], false);
-            errdefer m.route[0].deinit();
-            m.route[1] = try mtl.Pipeline.init(m.device, lib, route.names[1], false);
+            try mtl.Pipeline.fromSourceAll(m.device, text, mtl.CompileOptions.mlxPrecise(), route.names, &m.route);
         }
         errdefer for (m.route) |p| p.deinit();
         errdefer for (m.mm[0..m.mms]) |f| for (f.pipes) |p| p.deinit();
@@ -85,9 +72,7 @@ pub const Model = struct {
         if (c.head_dim == 192 and c.heads == 16 * c.kv_heads) {
             const text = try frags.source(m.device, gpa, ks.step5_attend_nax);
             defer gpa.free(text);
-            const lib = try mtl.Library.fromSource(m.device, text, .{ .language = mtl.CompileOptions.mlx().language, .math_functions = .precise });
-            defer lib.deinit();
-            m.attend_nax = try mtl.Pipeline.init(m.device, lib, "s5_attend_nax", false);
+            m.attend_nax = try mtl.Pipeline.fromSource(m.device, text, mtl.CompileOptions.mlxPrecise(), "s5_attend_nax");
         }
         if (m.checkpoint.has("vision_model.conv1.weight")) m.vision = try vision.Vision.load(gpa, m.device, &m.checkpoint, c.hidden);
         errdefer if (m.vision) |v| v.deinit();
@@ -110,15 +95,8 @@ pub const Model = struct {
         if (m.mms == m.mm.len) return error.TooManyStep5Formats;
         const text = try affine_mm.source(m.device, m.gpa, .{ .bits = w.bits, .group = @intCast(w.group) });
         defer m.gpa.free(text);
-        const lib = try mtl.Library.fromSource(m.device, text, mtl.CompileOptions.mlx());
-        defer lib.deinit();
         var f = Mm{ .bits = w.bits, .group = w.group, .pipes = undefined };
-        var made: usize = 0;
-        errdefer for (f.pipes[0..made]) |p| p.deinit();
-        for (affine_mm.names, 0..) |n, i| {
-            f.pipes[i] = try mtl.Pipeline.init(m.device, lib, n, false);
-            made += 1;
-        }
+        try mtl.Pipeline.fromSourceAll(m.device, text, mtl.CompileOptions.mlx(), affine_mm.names, &f.pipes);
         m.mm[m.mms] = f;
         m.mms += 1;
     }

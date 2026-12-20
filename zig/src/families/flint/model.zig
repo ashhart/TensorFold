@@ -62,25 +62,14 @@ pub const Model = struct {
         m.weights = try weights.load(gpa, m.device, &m.checkpoint, &m.config);
         errdefer m.weights.deinit(gpa);
         const c = &m.config;
-        {
-            const lib = try mtl.Library.fromSource(m.device, ks.flint_glue, .{ .language = mtl.CompileOptions.mlx().language, .math_functions = .precise });
-            defer lib.deinit();
-            var made: usize = 0;
-            errdefer for (m.glue[0..made]) |p| p.deinit();
-            for (glue_names, 0..) |n, i| {
-                m.glue[i] = try mtl.Pipeline.init(m.device, lib, n, false);
-                made += 1;
-            }
-        }
+        try mtl.Pipeline.fromSourceAll(m.device, ks.flint_glue, mtl.CompileOptions.mlxPrecise(), glue_names, &m.glue);
         errdefer for (m.glue) |p| p.deinit();
         m.rows = try rows.Pipelines.load(m.device);
         errdefer m.rows.deinit();
         {
             const text = try route.source(gpa, .{ .hidden = c.hidden, .experts = c.experts, .topk = c.topk, .round_logits = true });
             defer gpa.free(text);
-            const lib = try mtl.Library.fromSource(m.device, text, .{ .language = mtl.CompileOptions.mlx().language, .math_functions = .precise });
-            defer lib.deinit();
-            m.route = try mtl.Pipeline.init(m.device, lib, route.names[0], false);
+            m.route = try mtl.Pipeline.fromSource(m.device, text, mtl.CompileOptions.mlxPrecise(), route.names[0]);
         }
         errdefer m.route.deinit();
         if (c.head_dim != 128 or c.heads / c.kv_heads > 16 or 16 % (c.heads / c.kv_heads) != 0) return error.UnsupportedFlintAttention;
@@ -94,9 +83,7 @@ pub const Model = struct {
             for ([_]bool{ true, false }, 0..) |sliding, k| {
                 const src = try std.fmt.allocPrint(gpa, "#define DH {d}\n#define NQ {d}\n#define G {d}\n#define KVH {d}\n#define WINDOW {d}\n#define RING {d}\n#define SCALE {e}f\n{s}", .{ c.head_dim, c.heads, c.heads / c.kv_heads, c.kv_heads, if (sliding) c.window else 0, if (sliding) st.slidingRing(c) else 0, 1.0 / @sqrt(@as(f64, @floatFromInt(c.head_dim))), body });
                 defer gpa.free(src);
-                const lib = try mtl.Library.fromSource(m.device, src, mtl.CompileOptions.mlx());
-                defer lib.deinit();
-                m.prompt_attn[k] = try mtl.Pipeline.init(m.device, lib, "fl_prompt_attention", false);
+                m.prompt_attn[k] = try mtl.Pipeline.fromSource(m.device, src, mtl.CompileOptions.mlx(), "fl_prompt_attention");
                 made += 1;
             }
         }
@@ -110,16 +97,10 @@ pub const Model = struct {
             const text = try std.mem.replaceOwned(u8, gpa, generated.source, "constexpr int V = 131072;", v);
             defer gpa.free(text);
             if (std.mem.indexOf(u8, text, v) == null) return error.FlintSamplerMissing;
-            const lib = try mtl.Library.fromSource(m.device, text, mtl.CompileOptions.mlx());
-            defer lib.deinit();
-            m.sample = try mtl.Pipeline.init(m.device, lib, generated.function, false);
+            m.sample = try mtl.Pipeline.fromSource(m.device, text, mtl.CompileOptions.mlx(), generated.function);
         }
         errdefer m.sample.deinit();
-        {
-            const lib = try mtl.Library.fromSource(m.device, ks.nemotron_sample, mtl.CompileOptions.mlx());
-            defer lib.deinit();
-            m.sample_full = try mtl.Pipeline.init(m.device, lib, "tf_sample_full", false);
-        }
+        m.sample_full = try mtl.Pipeline.fromSource(m.device, ks.nemotron_sample, mtl.CompileOptions.mlx(), "tf_sample_full");
         errdefer m.sample_full.deinit();
         errdefer for (m.mm[0..m.mms]) |f| for (f.pipes) |p| p.deinit();
         try m.addMm(m.weights.head);
