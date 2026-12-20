@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Restore NemoChonk CUDA SM12.1 exactness across cuBLAS clamped_relu2, rows 9..16, and deterministic DSA top-k (Refs #10727) (#10791)
+
 - Generalize Metal 4 EXL3 NAX widths, expose composable stage helpers, and add GPU EXL3-to-BF16 row-slice dequantization (Carries #10704) (#10777)
 
 - docs(environment): document NemoChonk `TF_NEMOCHONK_*` serve flags with host/registry tests
