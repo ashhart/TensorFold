@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add independent HF/PyTorch Day-0 parity harness with 6 Metal+CUDA dense/MoE receipts and fix day0_add_norm reduction invariance (#10808)
+
 - server: normalize developer role across Chat, Responses and Messages routes and wire per-mode sampling defaults (#10580)
 
 - Share compileMetallib, mlxFlags, and attachNativeEngines in metal_targets.zig (lxman) (#10828)
