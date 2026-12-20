@@ -71,38 +71,40 @@ pub fn defaultCachePath(gpa: Allocator, override_dir: ?[]const u8, sm: u32, chip
     return try std.fmt.allocPrint(gpa, "{s}/day0-cuda-sm{d}-{s}.myelin", .{ clean, sm, slug });
 }
 
-/// Serializes one CUDA Day-0 winner in the `dc1` human-readable text format.
+/// Serializes one CUDA Day-0 winner (`dc1` default, `dc2` when SM80+ MMA or cp.async flags are set).
 pub fn writeCacheLine(writer: anytype, e: CacheEntry) !void {
+    const g = e.genome;
+    const is_v2 = g.use_mma or g.use_cp_async;
     try writer.print(
-        "dc1 {d} {d} {d} {d} {d} | {d} {d} {d} {d} {d} {d} {d} {d} {d} {d} | {d:.3} {d:.3} {d:.2} {d}\n",
+        "{s} {d} {d} {d} {d} {d} | {d} {d} {d} {d} {d} {d} {d} {d} {d} {d}",
         .{
+            if (is_v2) "dc2" else "dc1",
             @backingInt(e.kind),
             e.k,
             e.n,
             e.bits,
             e.group,
-            e.genome.block_x,
-            e.genome.warps,
-            e.genome.cols_per_warp,
-            e.genome.unroll,
-            e.genome.vec_width,
-            e.genome.tile_m,
-            e.genome.tile_n,
-            e.genome.tile_k,
-            e.genome.smem_stages,
-            e.genome.sm_arch,
-            e.base_us,
-            e.best_us,
-            e.gain_pct,
-            @intFromBool(e.bit_exact),
+            g.block_x,
+            g.warps,
+            g.cols_per_warp,
+            g.unroll,
+            g.vec_width,
+            g.tile_m,
+            g.tile_n,
+            g.tile_k,
+            g.smem_stages,
+            g.sm_arch,
         },
     );
+    if (is_v2) try writer.print(" {d} {d}", .{ @intFromBool(g.use_mma), @intFromBool(g.use_cp_async) });
+    try writer.print(" | {d:.3} {d:.3} {d:.2} {d}\n", .{ e.base_us, e.best_us, e.gain_pct, @intFromBool(e.bit_exact) });
 }
 
-/// Parses one `dc1` line from a hardware-keyed CUDA Day-0 cache file; returns null on malformed lines.
+/// Parses one `dc1` or `dc2` line from a hardware-keyed CUDA Day-0 cache file; returns null on malformed lines.
 pub fn parseCacheLine(line: []const u8) ?CacheEntry {
     const trimmed = std.mem.trim(u8, line, " \t\r\n");
-    if (!std.mem.startsWith(u8, trimmed, "dc1 ")) return null;
+    const is_v2 = std.mem.startsWith(u8, trimmed, "dc2 ");
+    if (!is_v2 and !std.mem.startsWith(u8, trimmed, "dc1 ")) return null;
     var it = std.mem.tokenizeAny(u8, trimmed[4..], " |");
     const kind_u8 = parseInt(u8, it.next()) orelse return null;
     const kind = cg.OpenKind.fromInt(kind_u8) orelse return null;
@@ -120,6 +122,8 @@ pub fn parseCacheLine(line: []const u8) ?CacheEntry {
     const tk = parseInt(u8, it.next()) orelse return null;
     const smem_st = parseInt(u8, it.next()) orelse return null;
     const sm_arch = parseInt(u16, it.next()) orelse return null;
+    const use_mma = if (is_v2) (parseInt(u8, it.next()) orelse return null) != 0 else false;
+    const use_cp_async = if (is_v2) (parseInt(u8, it.next()) orelse return null) != 0 else false;
     const base_us = parseFloat(it.next()) orelse return null;
     const best_us = parseFloat(it.next()) orelse return null;
     const gain_pct = parseFloat(it.next()) orelse return null;
@@ -142,6 +146,8 @@ pub fn parseCacheLine(line: []const u8) ?CacheEntry {
             .tile_k = tk,
             .smem_stages = smem_st,
             .sm_arch = sm_arch,
+            .use_mma = use_mma,
+            .use_cp_async = use_cp_async,
         },
         .base_us = base_us,
         .best_us = best_us,

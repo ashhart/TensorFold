@@ -148,35 +148,24 @@ pub fn cachePathFromBase(gpa: Allocator, base_cache_path: ?[]const u8, chip_name
     return try std.fmt.allocPrint(gpa, "{s}/day0-{s}.myelin", .{ dir, slug });
 }
 
-/// Serializes one Day-0 cache winner in the human-readable `d1` text line format.
+/// Serializes one Day-0 cache winner (`d1` for `.auto` tile_mode, `d2` when explicit tile_mode is set).
 pub fn writeCacheLine(writer: anytype, e: CacheEntry) !void {
-    try writer.print(
-        "d1 {d} {d} {d} {d} {d} | {d} {d} {d} {d} {d} {d} {d} | {d:.3} {d:.3} {d:.2} {d}\n",
-        .{
-            @backingInt(e.kind),
-            e.k,
-            e.n,
-            e.bits,
-            e.group,
-            e.genome.sgs_per_tg,
-            e.genome.cols_per_sg,
-            e.genome.unroll,
-            @intFromBool(e.genome.tg_x_cache),
-            e.genome.tile_m,
-            e.genome.tile_n,
-            e.genome.vec_load,
-            e.base_us,
-            e.best_us,
-            e.gain_pct,
-            @intFromBool(e.bit_exact),
-        },
-    );
+    const g = e.genome;
+    const tag: []const u8 = if (g.tile_mode == .auto) "d1" else "d2";
+    try writer.print("{s} {d} {d} {d} {d} {d} | {d} {d} {d} {d} {d} {d} {d}", .{
+        tag,      @backingInt(e.kind), e.k,           e.n,      e.bits,
+        e.group,  g.sgs_per_tg,        g.cols_per_sg, g.unroll, @intFromBool(g.tg_x_cache),
+        g.tile_m, g.tile_n,            g.vec_load,
+    });
+    if (g.tile_mode != .auto) try writer.print(" {d}", .{@backingInt(g.tile_mode)});
+    try writer.print(" | {d:.3} {d:.3} {d:.2} {d}\n", .{ e.base_us, e.best_us, e.gain_pct, @intFromBool(e.bit_exact) });
 }
 
-/// Parses one `d1` line from a hardware-keyed Day-0 cache file; returns null on malformed or non-Day-0 lines.
+/// Parses one `d1` or `d2` line from a hardware-keyed Day-0 cache file; returns null on malformed lines.
 pub fn parseCacheLine(line: []const u8) ?CacheEntry {
     const trimmed = std.mem.trim(u8, line, " \t\r\n");
-    if (!std.mem.startsWith(u8, trimmed, "d1 ")) return null;
+    const is_v2 = std.mem.startsWith(u8, trimmed, "d2 ");
+    if (!is_v2 and !std.mem.startsWith(u8, trimmed, "d1 ")) return null;
     var it = std.mem.tokenizeAny(u8, trimmed[3..], " |");
     const kind_u8 = parseInt(u8, it.next()) orelse return null;
     const kind = std.enums.fromInt(open.OpenKind, kind_u8) orelse return null;
@@ -192,6 +181,10 @@ pub fn parseCacheLine(line: []const u8) ?CacheEntry {
     const tile_m = parseInt(u8, it.next()) orelse return null;
     const tile_n = parseInt(u8, it.next()) orelse return null;
     const vec_load = parseInt(u8, it.next()) orelse return null;
+    const tile_mode: cg.TileMode = if (is_v2)
+        std.enums.fromInt(cg.TileMode, parseInt(u8, it.next()) orelse return null) orelse return null
+    else
+        .auto;
     const base_us = parseFloat(it.next()) orelse return null;
     const best_us = parseFloat(it.next()) orelse return null;
     const gain_pct = parseFloat(it.next()) orelse return null;
@@ -211,6 +204,7 @@ pub fn parseCacheLine(line: []const u8) ?CacheEntry {
             .tile_m = tile_m,
             .tile_n = tile_n,
             .vec_load = vec_load,
+            .tile_mode = tile_mode,
         },
         .base_us = base_us,
         .best_us = best_us,

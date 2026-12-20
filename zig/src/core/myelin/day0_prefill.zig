@@ -242,13 +242,15 @@ pub fn forwardChunk(
                 .window = if (lw.kind == .sliding_attention) c.sliding_window else 0,
                 .softcap = c.attn_logit_softcapping,
             };
-            e.setPipeline(pk.gqa_prefill);
+            const ad = myelin.observeAndDispatchDay0(.day0_gqa_prefill, c.head_dim, c.heads, 16, 0, pk.activeGqaPrefillSource(), pk.gqa_prefill, m);
+            e.setPipeline(ad.pipe);
+            if (ad.launch.tgem_bytes > 0) e.setThreadgroupMemory(ad.launch.tgem_bytes, 0);
             e.setBuffer(sc.q_buf, 0, 0);
             e.setBuffer(st.k_buf, kv_off, 1);
             e.setBuffer(st.v_buf, kv_off, 2);
             e.setBuffer(sc.attn_out, 0, 3);
             e.setValue(aargs, 4);
-            e.dispatchGroups(mtl.Size.of(c.heads, m, 1), mtl.Size.of(128, 1, 1));
+            e.dispatchGroups(mtl.Size.of(c.heads, m, 1), ad.launch.resolveTg(128, 1, 1));
             e.barrier();
 
             if (c.attn_output_gate) {
@@ -311,13 +313,17 @@ pub fn forwardChunk(
             const dw = lw.down_w.?;
             if (fused and c.act == .silu and lw.gate_b == null and lw.up_b == null and gw == .bf16 and uw == .bf16) {
                 const gargs: dpk.GemmArgs = .{ .m = m, .n = c.intermediate, .k = c.hidden, .has_bias = 0 };
-                e.setPipeline(pk.gemm_gate_up_silu);
+                const gd = myelin.observeAndDispatchDay0(.day0_gemm_gate_up, c.hidden, c.intermediate, 16, 0, pk.activeGemmGateUpSource(), pk.gemm_gate_up_silu, m);
+                e.setPipeline(gd.pipe);
+                if (gd.launch.tgem_bytes > 0) e.setThreadgroupMemory(gd.launch.tgem_bytes, 0);
+                const tile_n = gd.launch.resolveTileN(64);
+                const tile_m = gd.launch.resolveTileM(32);
                 e.setBuffer(ffn_in, 0, 0);
                 e.setBuffer(gw.bf16.buf, gw.bf16.off, 1);
                 e.setBuffer(uw.bf16.buf, uw.bf16.off, 2);
                 e.setBuffer(sc.mlp_act, 0, 3);
                 e.setValue(gargs, 4);
-                e.dispatchGroups(mtl.Size.of((c.intermediate + 63) / 64, (m + 31) / 32, 1), mtl.Size.of(128, 1, 1));
+                e.dispatchGroups(mtl.Size.of((c.intermediate + tile_n - 1) / tile_n, (m + tile_m - 1) / tile_m, 1), gd.launch.resolveTg(128, 1, 1));
                 e.barrier();
             } else {
                 ops.encodeLinearRows(e, model, myelin, pk, ffn_in, gw, lw.gate_b, sc.mlp_gate, m, c.intermediate, c.hidden, fused);

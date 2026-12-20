@@ -4,17 +4,20 @@ const dq = @import("day0_cuda_quant_kernels.zig");
 const dp = @import("day0_cuda_prefill_kernels.zig");
 const cg = @import("day0_cuda_codegen.zig");
 const seq = @import("day0_cuda_codegen_emit_seq.zig");
+const hw = @import("day0_cuda_codegen_hw.zig");
 
 pub fn writeVariant(o: anytype, key: cg.OpenKey, g: cg.CudaGenome) !void {
     switch (key.kind) {
         .day0_qmv => try emitQmv(o, key, g),
         .day0_qmm => try emitQmm(o, key, g),
         .day0_gemv => try emitGemv(o, key, g),
-        .day0_gemm => try emitGemm(o, g),
+        .day0_gemm => if (g.use_mma and g.sm_arch >= 80) try hw.emitGemmMma(o, g) else try emitGemm(o, g),
         .day0_add_norm => try seq.emitAddNorm(o, key, g),
         .day0_attn => try seq.emitAttn(o, g, false),
         .day0_prefill => try seq.emitAttn(o, g, true),
         .day0_deltanet => try seq.emitDeltaNet(o, key, g),
+        .day0_gate_up => try hw.emitGateUp(o, key, g),
+        .day0_moe_bf16 => try hw.emitMoeBf16(o, key, g),
     }
 }
 

@@ -9,6 +9,7 @@ const launch = @import("../launch.zig");
 const ls = @import("launch_spec.zig");
 const sandbox = @import("sandbox.zig");
 const dk = @import("day0_cuda_kernels.zig");
+const dq = @import("day0_cuda_quant_kernels.zig");
 const dp = @import("day0_cuda_prefill_kernels.zig");
 const dd = @import("day0_cuda_deltanet_kernels.zig");
 const cg = @import("day0_cuda_codegen.zig");
@@ -230,5 +231,96 @@ pub fn verifyDeltaNet(gpa: Allocator, d: *const Driver, s: Stream, base_f: Funct
         .cand_h = cand_f.handle,
         .cand_cols = cl.cols_per_warp,
     };
+    return sandbox.verifyAndBenchCuda(d, s, runner, base_f, .{}, cand_f, cl.base, ref_h, cand_h, reps);
+}
+
+pub fn verifyGateUp(gpa: Allocator, d: *const Driver, s: Stream, base_f: Function, cand_f: Function, cl: cg.Day0LaunchSpec, key: cg.OpenKey, reps: usize) !sandbox.EvalOutcome {
+    const k = @max(key.k, 64);
+    const n = ver.capNByBudget(key);
+    var x = try ver.uploadBf16(gpa, d, k, 0x901, 0.5);
+    defer x.free();
+    var wg = try ver.uploadBf16(gpa, d, @as(usize, n) * k, 0x902, 0.25);
+    defer wg.free();
+    var wu = try ver.uploadBf16(gpa, d, @as(usize, n) * k, 0x903, 0.25);
+    defer wu.free();
+    var out = try DeviceBuffer.alloc(d, @as(usize, n) * 2);
+    defer out.free();
+    const ref_h = try gpa.alloc(u8, @as(usize, n) * 2);
+    defer gpa.free(ref_h);
+    const cand_h = try gpa.alloc(u8, @as(usize, n) * 2);
+    defer gpa.free(cand_h);
+    const args: dk.GemvArgs = .{ .n = n, .k = k, .has_bias = 0 };
+    const Runner = struct {
+        s: Stream,
+        x: u64,
+        wg: u64,
+        wu: u64,
+        out: DeviceBuffer,
+        args: dk.GemvArgs,
+        cand_h: abi.Function,
+        cand_cols: u32,
+        pub fn runExact(self: @This(), f: Function, sp: ls.LaunchSpec, dst: []u8) !void {
+            try self.runTimed(f, sp, 1);
+            try self.s.synchronize();
+            try self.out.download(0, dst);
+        }
+        pub fn runTimed(self: @This(), f: Function, sp: ls.LaunchSpec, rep: usize) !void {
+            const blk = sp.resolveBlock(64, 1, 1);
+            const cols: u32 = if (f.handle == self.cand_h) self.cand_cols else 1;
+            const rows_blk = @max(1, (blk.x / 32) * cols);
+            const grid: abi.Dim3 = .{ .x = (self.args.n + rows_blk - 1) / rows_blk };
+            var la: launch.Args = .{};
+            inline for (.{ self.x, self.wg, self.wu, self.out.ptr, self.args }) |v| la.add(v);
+            for (0..rep) |_| try launch.launch(f, .{ .grid = grid, .block = blk, .shared = sp.smem_bytes }, self.s, &la);
+        }
+    };
+    const runner: Runner = .{ .s = s, .x = x.ptr, .wg = wg.ptr, .wu = wu.ptr, .out = out, .args = args, .cand_h = cand_f.handle, .cand_cols = cl.cols_per_warp };
+    return sandbox.verifyAndBenchCuda(d, s, runner, base_f, .{}, cand_f, cl.base, ref_h, cand_h, reps);
+}
+
+pub fn verifyMoeBf16(gpa: Allocator, d: *const Driver, s: Stream, base_f: Function, cand_f: Function, cl: cg.Day0LaunchSpec, key: cg.OpenKey, reps: usize) !sandbox.EvalOutcome {
+    const k = @max(key.k, 64);
+    const n = ver.capNByBudget(key);
+    const w_stride: usize = @as(usize, n) * k;
+    var x = try ver.uploadBf16(gpa, d, k, 0xa01, 0.5);
+    defer x.free();
+    var w = try ver.uploadBf16(gpa, d, w_stride * 2, 0xa02, 0.25);
+    defer w.free();
+    var ids = try DeviceBuffer.alloc(d, 16);
+    defer ids.free();
+    const id_vals = [4]u32{ 1, 0, 0, 0 };
+    try ids.upload(0, std.mem.sliceAsBytes(&id_vals));
+    var out = try DeviceBuffer.alloc(d, @as(usize, n) * 2);
+    defer out.free();
+    const ref_h = try gpa.alloc(u8, @as(usize, n) * 2);
+    defer gpa.free(ref_h);
+    const cand_h = try gpa.alloc(u8, @as(usize, n) * 2);
+    defer gpa.free(cand_h);
+    const args: dq.MoeLinearArgs = .{ .n = n, .k = k, .bits = 16, .group = 64, .slot = 0, .w_stride_elems = w_stride, .sb_stride_elems = 0 };
+    const Runner = struct {
+        s: Stream,
+        x: u64,
+        w: u64,
+        ids: u64,
+        out: DeviceBuffer,
+        args: dq.MoeLinearArgs,
+        cand_h: abi.Function,
+        cand_cols: u32,
+        pub fn runExact(self: @This(), f: Function, sp: ls.LaunchSpec, dst: []u8) !void {
+            try self.runTimed(f, sp, 1);
+            try self.s.synchronize();
+            try self.out.download(0, dst);
+        }
+        pub fn runTimed(self: @This(), f: Function, sp: ls.LaunchSpec, rep: usize) !void {
+            const blk = sp.resolveBlock(128, 1, 1);
+            const cols: u32 = if (f.handle == self.cand_h) self.cand_cols else 1;
+            const rows_blk = @max(1, (blk.x / 32) * cols);
+            const grid: abi.Dim3 = .{ .x = (self.args.n + rows_blk - 1) / rows_blk };
+            var la: launch.Args = .{};
+            inline for (.{ self.x, self.w, self.ids, self.out.ptr, self.args }) |v| la.add(v);
+            for (0..rep) |_| try launch.launch(f, .{ .grid = grid, .block = blk, .shared = sp.smem_bytes }, self.s, &la);
+        }
+    };
+    const runner: Runner = .{ .s = s, .x = x.ptr, .w = w.ptr, .ids = ids.ptr, .out = out, .args = args, .cand_h = cand_f.handle, .cand_cols = cl.cols_per_warp };
     return sandbox.verifyAndBenchCuda(d, s, runner, base_f, .{}, cand_f, cl.base, ref_h, cand_h, reps);
 }

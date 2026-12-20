@@ -322,6 +322,7 @@ fn executeOpenInstall(m: *rt.Myelin, p: *tx.PendingInstall) sb.InstallResult {
     ot.active_source = compiled.source_owned;
     ot.active_sha256 = compiled.code_sha256;
     ot.witness_calls.store(0, .monotonic);
+    m.tx.bumpOpenEpoch();
     p.open_res = null;
 
     sb.persistCustomKernel(m.gpa, m.io, m.state.cache_path, compiled.code_sha256, ot.active_source.?);
@@ -396,6 +397,7 @@ pub fn executeUninstall(m: *rt.Myelin, u: tx.PendingUninstall, residency: ?mtl.R
         ot.label_buf = prev.label_buf;
         ot.label_len = prev.label_len;
         ot.witness_calls.store(0, .monotonic);
+        m.tx.bumpOpenEpoch();
 
         res.ok = true;
         res.restored_tx_id = prev.tx_id;

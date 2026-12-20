@@ -4,6 +4,7 @@ const Driver = @import("../driver.zig").Driver;
 const Module = @import("../module.zig").Module;
 const Function = @import("../module.zig").Function;
 const nvrtc = @import("nvrtc.zig");
+const hw_cg = @import("day0_cuda_codegen_hw.zig");
 const Allocator = std.mem.Allocator;
 
 pub const NormArgs = extern struct { hidden: u32, rows: u32, eps: f32 };
@@ -305,9 +306,10 @@ pub const attn_body =
 
 pub const add_norm_source = cuda_prelude ++ core_structs ++ add_norm_body;
 pub const gemv_source = cuda_prelude ++ core_structs ++ gemv_body;
+pub const gate_up_source = cuda_prelude ++ core_structs ++ hw_cg.baseline_gate_up_body;
 pub const attn_source = cuda_prelude ++ core_structs ++ attn_body;
 
-pub const all_core_source = cuda_prelude ++ core_structs ++ add_norm_body ++ gemv_body ++ attn_body ++
+pub const all_core_source = cuda_prelude ++ core_structs ++ add_norm_body ++ gemv_body ++ hw_cg.baseline_gate_up_body ++ attn_body ++
     \\extern "C" __global__ void day0_cuda_embed(const bf16_t* __restrict__ E, bf16_t* __restrict__ OUT, u32_t token_id, u32_t hidden) {
     \\  const u32_t gid = blockIdx.x * blockDim.x + threadIdx.x;
     \\  if (gid < hidden) OUT[gid] = E[(u64_t)token_id * hidden + gid];
@@ -529,6 +531,7 @@ pub const CoreModule = struct {
     rms_norm_ext: Function,
     fused_add_norm: Function,
     fused_add_norm_ext: Function,
+    fused_gate_up_silu: Function,
     gemv_bf16: Function,
     act_mul: Function,
     rope_kv_tbl: Function,

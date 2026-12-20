@@ -5,6 +5,7 @@ const profile = @import("../gpu_profile.zig");
 const dk = @import("day0_kernels.zig");
 const dqk = @import("day0_quant_kernels.zig");
 const ops = @import("day0_ops.zig");
+const replay_mod = @import("day0_metal_replay.zig");
 const st = @import("state.zig");
 
 /// Runs one token at `pos` through Day-0 (GQA, DeltaNet, BF16/MLX 2-8b, MoE+Shared, Sandwich/Post).
@@ -30,6 +31,16 @@ pub fn forwardToken(b: anytype, cache: anytype, token_id: u32, pos: u32, compute
         }
     }
     const prof: ?*profile.Trace = if (profiling) &b.profile_trace else null;
+    const replay_key: replay_mod.StepKey = .{
+        .cache_id = @intFromPtr(cache),
+        .capacity = cache.capacity,
+        .compute_logits = compute_logits,
+        .fused = fused,
+        .myelin_epoch = b.myelin.tx.currentOpenEpoch(),
+        .has_linear_attn = c.linear_layers > 0,
+    };
+    const replay_dec = b.decode_replay.decide(replay_key, pos, is_decode, profiling);
+    _ = replay_dec;
 
     const cb = b.model.queue.commandBuffer();
     const e0 = cb.compute(.serial);
@@ -378,7 +389,10 @@ pub fn forwardToken(b: anytype, cache: anytype, token_id: u32, pos: u32, compute
     e0.end();
     cb.commit();
     cb.wait();
-    if (cb.failure() != null) return error.GpuFailed;
+    if (cb.failure() != null) {
+        b.decode_replay.markBroken();
+        return error.GpuFailed;
+    }
 
     if (profiling) {
         b.profile_trace.enabled = false;

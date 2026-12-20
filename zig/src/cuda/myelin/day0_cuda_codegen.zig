@@ -18,6 +18,8 @@ pub const OpenKind = enum(u8) {
     day0_attn = 5,
     day0_prefill = 6,
     day0_deltanet = 7,
+    day0_gate_up = 8,
+    day0_moe_bf16 = 9,
 
     pub const all = [_]OpenKind{
         .day0_qmv,
@@ -28,6 +30,8 @@ pub const OpenKind = enum(u8) {
         .day0_attn,
         .day0_prefill,
         .day0_deltanet,
+        .day0_gate_up,
+        .day0_moe_bf16,
     };
 
     pub fn name(k: OpenKind) []const u8 {
@@ -40,6 +44,8 @@ pub const OpenKind = enum(u8) {
             .day0_attn => "day0_attn",
             .day0_prefill => "day0_prefill",
             .day0_deltanet => "day0_deltanet",
+            .day0_gate_up => "day0_gate_up",
+            .day0_moe_bf16 => "day0_moe_bf16",
         };
     }
 
@@ -53,6 +59,8 @@ pub const OpenKind = enum(u8) {
             .day0_attn => "day0_cuda_gqa_attn",
             .day0_prefill => "day0_cuda_gqa_prefill",
             .day0_deltanet => "day0_cuda_gdn_step",
+            .day0_gate_up => "day0_cuda_fused_gate_up_silu",
+            .day0_moe_bf16 => "day0_cuda_moe_linear_bf16",
         };
     }
 
@@ -98,12 +106,14 @@ pub const CudaGenome = struct {
     tile_k: u8 = 16,
     smem_stages: u8 = 0,
     sm_arch: u16 = 120,
+    use_mma: bool = false,
+    use_cp_async: bool = false,
 
     pub fn eql(a: CudaGenome, b: CudaGenome) bool {
         return a.block_x == b.block_x and a.warps == b.warps and a.cols_per_warp == b.cols_per_warp and
             a.unroll == b.unroll and a.vec_width == b.vec_width and a.tile_m == b.tile_m and
             a.tile_n == b.tile_n and a.tile_k == b.tile_k and a.smem_stages == b.smem_stages and
-            a.sm_arch == b.sm_arch;
+            a.sm_arch == b.sm_arch and a.use_mma == b.use_mma and a.use_cp_async == b.use_cp_async;
     }
 };
 
@@ -148,6 +158,8 @@ pub fn defaultGenome(kind: OpenKind, sm: u32) CudaGenome {
         .day0_add_norm => .{ .block_x = 256, .warps = 8, .cols_per_warp = 1, .unroll = 1, .vec_width = 4, .tile_m = 1, .tile_n = 1, .tile_k = 4, .smem_stages = 0, .sm_arch = arch },
         .day0_attn, .day0_prefill => .{ .block_x = 128, .warps = 4, .cols_per_warp = 1, .unroll = 1, .vec_width = 2, .tile_m = 1, .tile_n = 1, .tile_k = 1, .smem_stages = 0, .sm_arch = arch },
         .day0_deltanet => .{ .block_x = 32, .warps = 1, .cols_per_warp = 1, .unroll = 1, .vec_width = 4, .tile_m = 1, .tile_n = 1, .tile_k = 4, .smem_stages = 0, .sm_arch = arch },
+        .day0_gate_up => .{ .block_x = 64, .warps = 2, .cols_per_warp = 1, .unroll = 1, .vec_width = 4, .tile_m = 1, .tile_n = 1, .tile_k = 16, .smem_stages = 0, .sm_arch = arch },
+        .day0_moe_bf16 => .{ .block_x = 128, .warps = 4, .cols_per_warp = 1, .unroll = 1, .vec_width = 4, .tile_m = 1, .tile_n = 1, .tile_k = 16, .smem_stages = 0, .sm_arch = arch },
     };
 }
 
@@ -155,6 +167,10 @@ pub fn defaultGenome(kind: OpenKind, sm: u32) CudaGenome {
 pub fn normalizeGenome(key: OpenKey, raw: CudaGenome) CudaGenome {
     var g = raw;
     g.sm_arch = normalizeSm(g.sm_arch);
+    if (g.sm_arch < 80) {
+        g.use_mma = false;
+        g.use_cp_async = false;
+    }
     g.unroll = clampPow2(g.unroll, 1, 4);
     g.vec_width = clampPow2(g.vec_width, 1, 4);
     switch (key.kind) {
@@ -194,10 +210,21 @@ pub fn normalizeGenome(key: OpenKey, raw: CudaGenome) CudaGenome {
             g.tile_n = clampPow2(g.tile_n, 16, 64);
             g.tile_k = clampPow2(g.tile_k, 8, 32);
             g.cols_per_warp = 1;
-            g.smem_stages = if (g.smem_stages >= 2) 2 else 1;
-            const per_stage: u32 = (@as(u32, g.tile_m) + @as(u32, g.tile_n)) * (@as(u32, g.tile_k) + 1) * 4;
-            if (@as(u32, g.smem_stages) * per_stage > 45056) g.smem_stages = 1;
-            if (per_stage > 45056) g.tile_k = 16;
+            if (g.use_mma and g.sm_arch >= 80) {
+                g.warps = if (g.warps >= 8 and g.tile_m >= 64) 8 else 4;
+                g.block_x = @as(u16, g.warps) * 32;
+                g.tile_m = if (g.tile_m >= 64) 64 else 32;
+                g.tile_n = if (g.tile_n >= 64) 64 else 32;
+                g.tile_k = 16;
+                g.smem_stages = 2;
+                g.use_cp_async = true;
+            } else {
+                g.use_mma = false;
+                g.smem_stages = if (g.smem_stages >= 2) 2 else 1;
+                const per_stage: u32 = (@as(u32, g.tile_m) + @as(u32, g.tile_n)) * (@as(u32, g.tile_k) + 1) * 4;
+                if (@as(u32, g.smem_stages) * per_stage > 45056) g.smem_stages = 1;
+                if (per_stage > 45056) g.tile_k = 16;
+            }
         },
         .day0_add_norm => {
             // Keep 8-warp (256-thread) reduction tree identical to day0_cuda_fused_add_norm baseline.
@@ -219,6 +246,8 @@ pub fn normalizeGenome(key: OpenKey, raw: CudaGenome) CudaGenome {
             g.smem_stages = if (g.smem_stages > 0) 1 else 0;
         },
         .day0_deltanet => {
+            g.use_mma = false;
+            g.use_cp_async = false;
             g.warps = clampPow2(g.warps, 1, 8);
             if (key.n > 0 and g.warps > key.n) g.warps = clampPow2(@intCast(@min(key.n, 8)), 1, 8);
             g.block_x = @as(u16, g.warps) * 32;
@@ -228,7 +257,21 @@ pub fn normalizeGenome(key: OpenKey, raw: CudaGenome) CudaGenome {
             g.tile_n = g.warps;
             g.tile_k = 4;
         },
+        .day0_gate_up, .day0_moe_bf16 => {
+            g.use_mma = false;
+            g.warps = clampPow2(g.warps, 2, 8);
+            g.block_x = @as(u16, g.warps) * 32;
+            g.cols_per_warp = clampPow2(g.cols_per_warp, 1, 4);
+            g.vec_width = if (g.vec_width >= 4) 4 else 2;
+            g.smem_stages = if (g.smem_stages > 0 and key.k <= 16384) 1 else 0;
+            if (key.kind != .day0_gate_up or g.smem_stages == 0 or g.sm_arch < 80) g.use_cp_async = false;
+            g.tile_m = 1;
+            g.tile_n = g.cols_per_warp;
+            g.tile_k = 16;
+        },
     }
+    if (key.kind != .day0_gemm) g.use_mma = false;
+    if (key.kind != .day0_gemm and key.kind != .day0_gate_up) g.use_cp_async = false;
     return g;
 }
 
@@ -295,12 +338,13 @@ pub fn curatedSweep(key: OpenKey, sm: u32, out: []CudaGenome) usize {
             .{ .warps = 4, .cols_per_warp = 4, .unroll = 4, .vec_width = 4, .smem_stages = 0, .sm_arch = arch },
         },
         .day0_gemm => &.{
+            .{ .warps = 4, .tile_m = 32, .tile_n = 32, .tile_k = 16, .unroll = 2, .smem_stages = 2, .sm_arch = arch, .use_mma = (arch >= 80), .use_cp_async = (arch >= 80) },
+            .{ .warps = 4, .tile_m = 32, .tile_n = 64, .tile_k = 16, .unroll = 2, .smem_stages = 2, .sm_arch = arch, .use_mma = (arch >= 80), .use_cp_async = (arch >= 80) },
+            .{ .warps = 8, .tile_m = 64, .tile_n = 64, .tile_k = 16, .unroll = 2, .smem_stages = 2, .sm_arch = arch, .use_mma = (arch >= 80), .use_cp_async = (arch >= 80) },
             .{ .warps = 4, .tile_m = 32, .tile_n = 32, .tile_k = 16, .unroll = 2, .smem_stages = 2, .sm_arch = arch },
             .{ .warps = 8, .tile_m = 64, .tile_n = 32, .tile_k = 16, .unroll = 2, .smem_stages = 2, .sm_arch = arch },
             .{ .warps = 8, .tile_m = 32, .tile_n = 64, .tile_k = 16, .unroll = 2, .smem_stages = 2, .sm_arch = arch },
-            .{ .warps = 8, .tile_m = 64, .tile_n = 64, .tile_k = 16, .unroll = 2, .smem_stages = 2, .sm_arch = arch },
             .{ .warps = 4, .tile_m = 32, .tile_n = 32, .tile_k = 32, .unroll = 4, .smem_stages = 1, .sm_arch = arch },
-            .{ .warps = 2, .tile_m = 16, .tile_n = 32, .tile_k = 16, .unroll = 2, .smem_stages = 2, .sm_arch = arch },
         },
         .day0_add_norm => &.{
             .{ .warps = 8, .unroll = 2, .vec_width = 4, .smem_stages = 1, .sm_arch = arch },
@@ -321,6 +365,18 @@ pub fn curatedSweep(key: OpenKey, sm: u32, out: []CudaGenome) usize {
             .{ .warps = 4, .cols_per_warp = 4, .unroll = 4, .smem_stages = 0, .sm_arch = arch },
             .{ .warps = 1, .cols_per_warp = 1, .unroll = 4, .smem_stages = 0, .sm_arch = arch },
         },
+        .day0_gate_up => &.{
+            .{ .warps = 4, .cols_per_warp = 2, .unroll = 2, .smem_stages = 1, .sm_arch = arch, .use_cp_async = (arch >= 80) },
+            .{ .warps = 8, .cols_per_warp = 2, .unroll = 2, .smem_stages = 1, .sm_arch = arch, .use_cp_async = (arch >= 80) },
+            .{ .warps = 4, .cols_per_warp = 4, .unroll = 2, .smem_stages = 1, .sm_arch = arch, .use_cp_async = false },
+            .{ .warps = 2, .cols_per_warp = 2, .unroll = 4, .smem_stages = 0, .sm_arch = arch, .use_cp_async = false },
+        },
+        .day0_moe_bf16 => &.{
+            .{ .warps = 4, .cols_per_warp = 2, .unroll = 2, .smem_stages = 1, .sm_arch = arch },
+            .{ .warps = 8, .cols_per_warp = 2, .unroll = 2, .smem_stages = 1, .sm_arch = arch },
+            .{ .warps = 4, .cols_per_warp = 4, .unroll = 2, .smem_stages = 1, .sm_arch = arch },
+            .{ .warps = 4, .cols_per_warp = 2, .unroll = 4, .smem_stages = 0, .sm_arch = arch },
+        },
     };
     for (raw_list) |cand| {
         const norm = normalizeGenome(key, cand);
@@ -337,7 +393,7 @@ pub fn mutateGenome(key: OpenKey, base: CudaGenome, rng: *u64) CudaGenome {
     var g = base;
     const flips: usize = 1 + @as(usize, @intCast(nextRand(rng) & 1));
     for (0..flips) |_| {
-        const gene = nextRand(rng) % 7;
+        const gene = nextRand(rng) % 8;
         switch (gene) {
             0 => g.warps = pick(u8, &.{ 1, 2, 4, 8, 16 }, rng),
             1 => g.cols_per_warp = pick(u8, &.{ 1, 2, 4, 8 }, rng),
@@ -345,9 +401,13 @@ pub fn mutateGenome(key: OpenKey, base: CudaGenome, rng: *u64) CudaGenome {
             3 => g.vec_width = pick(u8, &.{ 1, 2, 4 }, rng),
             4 => g.tile_m = pick(u8, &.{ 2, 4, 8, 16, 32, 64 }, rng),
             5 => g.tile_n = pick(u8, &.{ 16, 32, 64 }, rng),
-            else => {
+            6 => {
                 g.tile_k = pick(u8, &.{ 1, 2, 4, 8, 16, 32 }, rng);
                 g.smem_stages = pick(u8, &.{ 0, 1, 2 }, rng);
+            },
+            else => {
+                g.use_mma = (nextRand(rng) & 1) != 0;
+                g.use_cp_async = (nextRand(rng) & 1) != 0;
             },
         }
     }

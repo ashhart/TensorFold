@@ -4,10 +4,14 @@ const mtl = @import("metal");
 const ok = @import("open_kernels.zig");
 const ov = @import("open_verify.zig");
 const quant = @import("open_verify_day0_quant.zig");
+const hw = @import("open_verify_day0_hw.zig");
 
 pub const verifyDay0Qmv = quant.verifyDay0Qmv;
 pub const verifyDay0QmvGateUp = quant.verifyDay0QmvGateUp;
 pub const verifyDay0Qmm = quant.verifyDay0Qmm;
+pub const verifyDay0GemmGateUp = hw.verifyDay0GemmGateUp;
+pub const verifyDay0GqaPrefill = hw.verifyDay0GqaPrefill;
+pub const verifyDay0MoeBf16 = hw.verifyDay0MoeBf16;
 
 const Day0NormArgs = extern struct { hidden: u32, rows: u32, eps: f32 };
 const Day0GemvArgs = extern struct { n: u32, k: u32, has_bias: u32 };

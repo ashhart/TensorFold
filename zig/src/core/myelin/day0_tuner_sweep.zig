@@ -37,9 +37,12 @@ pub fn targetHeat(key: open.OpenKey, calls: u64) f64 {
     const kf: f64 = @floatFromInt(@max(key.k, 1));
     const nf: f64 = @floatFromInt(@max(key.n, 1));
     const work: f64 = switch (key.kind) {
+        .day0_gemm_gate_up => 5.0 * kf * nf / 1e6,
         .day0_gemm => 4.0 * kf * nf / 1e6,
         .day0_qmm => 3.5 * kf * nf / 1e6,
+        .day0_gqa_prefill => 3.0 * kf * nf / 1e3,
         .day0_gate_up, .day0_qmv_gate_up => 2.0 * kf * nf / 1e6,
+        .day0_moe_bf16 => 1.5 * kf * nf / 1e6,
         .day0_gemv, .day0_qmv => 1.0 * kf * nf / 1e6,
         .day0_add_norm => 0.15 * kf / 1e3,
         .day0_silu_mul => 0.10 * kf / 1e3,
@@ -128,15 +131,37 @@ pub fn appendCuratedSweep(out: []SuggestedCandidate, start: usize, key: open.Ope
             };
             for (list) |g| count = pushUnique(out, count, .{ .genome = g, .origin = .sweep }, key, has_tensor_units);
         },
-        .day0_gemm => {
+        .day0_gemm, .day0_gemm_gate_up => {
             const list = [_]cg.Day0Genome{
-                .{ .sgs_per_tg = 4, .tile_m = 64, .tile_n = 64 },
-                .{ .sgs_per_tg = 8, .tile_m = 64, .tile_n = 64 },
-                .{ .sgs_per_tg = 4, .tile_m = 32, .tile_n = 128 },
-                .{ .sgs_per_tg = 8, .tile_m = 32, .tile_n = 128 },
-                .{ .sgs_per_tg = 4, .tile_m = 64, .tile_n = 128 },
-                .{ .sgs_per_tg = 8, .tile_m = 64, .tile_n = 128 },
-                .{ .sgs_per_tg = 8, .tile_m = 32, .tile_n = 64 },
+                .{ .sgs_per_tg = 4, .tile_m = 64, .tile_n = 64, .tile_mode = .nax },
+                .{ .sgs_per_tg = 8, .tile_m = 64, .tile_n = 64, .tile_mode = .nax },
+                .{ .sgs_per_tg = 4, .tile_m = 32, .tile_n = 128, .tile_mode = .nax },
+                .{ .sgs_per_tg = 8, .tile_m = 32, .tile_n = 128, .tile_mode = .nax },
+                .{ .sgs_per_tg = 4, .tile_m = 64, .tile_n = 128, .tile_mode = .nax },
+                .{ .sgs_per_tg = 8, .tile_m = 64, .tile_n = 128, .tile_mode = .nax },
+                .{ .sgs_per_tg = 8, .tile_m = 32, .tile_n = 64, .tile_mode = .nax },
+                .{ .sgs_per_tg = 4, .tile_m = 32, .tile_n = 64, .unroll = 2, .tile_mode = .sgmm },
+                .{ .sgs_per_tg = 4, .tile_m = 32, .tile_n = 32, .unroll = 1, .tile_mode = .sgmm },
+                .{ .sgs_per_tg = 4, .tile_m = 16, .tile_n = 32, .unroll = 2, .tile_mode = .sgmm },
+            };
+            for (list) |g| count = pushUnique(out, count, .{ .genome = g, .origin = .sweep }, key, has_tensor_units);
+        },
+        .day0_gqa_prefill => {
+            const list = [_]cg.Day0Genome{
+                .{ .sgs_per_tg = 4, .unroll = 2, .tg_x_cache = true, .vec_load = 4 },
+                .{ .sgs_per_tg = 8, .unroll = 1, .tg_x_cache = true, .vec_load = 4 },
+                .{ .sgs_per_tg = 8, .unroll = 2, .tg_x_cache = true, .vec_load = 4 },
+                .{ .sgs_per_tg = 2, .unroll = 2, .tg_x_cache = true, .vec_load = 4 },
+            };
+            for (list) |g| count = pushUnique(out, count, .{ .genome = g, .origin = .sweep }, key, has_tensor_units);
+        },
+        .day0_moe_bf16 => {
+            const list = [_]cg.Day0Genome{
+                .{ .sgs_per_tg = 4, .cols_per_sg = 2, .unroll = 1, .vec_load = 8 },
+                .{ .sgs_per_tg = 4, .cols_per_sg = 4, .unroll = 1, .vec_load = 8 },
+                .{ .sgs_per_tg = 8, .cols_per_sg = 2, .unroll = 2, .vec_load = 8 },
+                .{ .sgs_per_tg = 4, .cols_per_sg = 2, .unroll = 2, .tg_x_cache = true, .vec_load = 8 },
+                .{ .sgs_per_tg = 4, .cols_per_sg = 4, .unroll = 2, .tg_x_cache = true, .vec_load = 8 },
             };
             for (list) |g| count = pushUnique(out, count, .{ .genome = g, .origin = .sweep }, key, has_tensor_units);
         },

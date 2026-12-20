@@ -103,6 +103,8 @@ pub const Day0CudaTuner = struct {
     total_rejects: u64 = 0,
     cache_hits: u64 = 0,
     transfer_hits: u64 = 0,
+    /// Monotonic kernel hot-swap epoch incremented on every promotion or undo (invalidates CUDA Graphs).
+    epoch: u64 = 0,
 
     pub fn init(
         gpa: Allocator,
@@ -304,6 +306,7 @@ pub const Day0CudaTuner = struct {
         t.gain_pct = eval.gain_pct;
         t.promotions += 1;
         self.total_promotions += 1;
+        self.epoch += 1;
         if (sug.origin == .cache) self.cache_hits += 1;
         if (sug.origin == .transfer) self.transfer_hits += 1;
 
@@ -333,6 +336,7 @@ pub const Day0CudaTuner = struct {
         t.active_spec = t.spec_journal[t.slot.journal_len];
         t.best_us = t.slot.active_us;
         t.gain_pct = t.slot.gain_pct;
+        self.epoch += 1;
         return true;
     }
 

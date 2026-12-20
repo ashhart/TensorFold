@@ -11,6 +11,7 @@ const dm = @import("day0_cuda_model.zig");
 const ops = @import("day0_cuda_ops.zig");
 const ver = @import("day0_cuda_verify.zig");
 const tuner_mod = @import("day0_cuda_tuner.zig");
+const replay_mod = @import("day0_cuda_replay.zig");
 const Allocator = std.mem.Allocator;
 
 /// Per-stream exact BF16/FP16 KV cache + GatedDeltaNet state + logit/argmax output buffers.
@@ -23,6 +24,7 @@ pub const StreamCache = struct {
     argmax_out: DeviceBuffer,
     capacity: u32,
     len: u32 = 0,
+    reset_gen: u64 = 0,
     layer_stride_bytes: usize,
     conv_stride_bytes: usize = 0,
     delta_stride_bytes: usize = 0,
@@ -75,6 +77,7 @@ pub const StreamCache = struct {
 
     pub fn reset(self: *StreamCache) !void {
         self.len = 0;
+        self.reset_gen +%= 1;
         if (self.conv_states) |b| try b.fill8(0, null);
         if (self.delta_states) |b| try b.fill8(0, null);
     }
@@ -208,6 +211,7 @@ pub const Day0CudaEngine = struct {
     stream: Stream,
     scratch: Scratch,
     prefill_scratch: ?Scratch = null,
+    decode_replay: replay_mod.DecodeGraphReplay = .{},
     logit_bf16: []u16,
 
     pub fn init(gpa: Allocator, d: *const Driver, nv: *const nvrtc.Nvrtc, model: *dm.Day0CudaModel, tuner: *tuner_mod.Day0CudaTuner) !*Day0CudaEngine {
@@ -224,6 +228,7 @@ pub const Day0CudaEngine = struct {
 
     pub fn deinit(self: *Day0CudaEngine) void {
         self.stream.synchronize() catch {};
+        self.decode_replay.deinit();
         if (self.prefill_scratch) |*ps| ps.deinit();
         self.scratch.deinit();
         self.stream.deinit();
@@ -241,6 +246,8 @@ pub const Day0CudaEngine = struct {
             .attn = self.model.core_mod.gqa_attn,
             .prefill = self.model.prefill_mod.gqa_prefill,
             .deltanet = if (self.model.deltanet_mod) |dm_m| dm_m.gdn_step else null,
+            .gate_up = self.model.core_mod.fused_gate_up_silu,
+            .moe_bf16 = self.model.quant_mod.moe_bf16,
         };
     }
 
@@ -250,17 +257,45 @@ pub const Day0CudaEngine = struct {
         return self.tuner.stepOne(self.driver, self.nv, self.stream, self.baselines(), 4, now_ns);
     }
 
-    /// Runs one decode token at `pos`, optionally writing logits and GPU argmax into `cache`.
+    /// Runs one decode token at `pos`, optionally via epoch-guarded whole-step CUDA Graph replay.
     pub fn forwardToken(self: *Day0CudaEngine, cache: *StreamCache, token_id: u32, pos: u32, compute_logits: bool, now_ns: i64) !void {
         self.tuner.noteInfer(now_ns);
         const tok_arr = [1]u32{token_id};
-        if (self.model.embed.isQuant()) try self.scratch.tok_ids.upload(0, std.mem.sliceAsBytes(&tok_arr));
-        try ops.embedToken(self.model, self.stream, token_id, self.scratch.tok_ids.ptr, self.scratch.hidden.ptr);
-        if (self.model.cfg.scale_embeddings != 1.0) {
-            try ops.scaleBf16(self.model, self.stream, self.scratch.hidden.ptr, self.model.cfg.hidden, self.model.cfg.scale_embeddings);
-        }
-        try self.runLayers(cache, &self.scratch, pos, 1);
-        try self.finishLogits(cache, &self.scratch, 1, compute_logits);
+        // Stream-ordered upload + device-side token lookup so CUDA Graph replay never bakes a stale token_id.
+        try self.scratch.tok_ids.uploadAsync(0, std.mem.sliceAsBytes(&tok_arr), self.stream.handle);
+        const Step = struct {
+            eng: *Day0CudaEngine,
+            cache: *StreamCache,
+            pos: u32,
+            compute_logits: bool,
+            pub fn body(st_self: @This()) !void {
+                try ops.embedRows(st_self.eng.model, st_self.eng.stream, st_self.eng.scratch.tok_ids.ptr, 1, st_self.eng.scratch.hidden.ptr);
+                if (st_self.eng.model.cfg.scale_embeddings != 1.0) {
+                    try ops.scaleBf16(st_self.eng.model, st_self.eng.stream, st_self.eng.scratch.hidden.ptr, st_self.eng.model.cfg.hidden, st_self.eng.model.cfg.scale_embeddings);
+                }
+                try st_self.eng.runLayers(st_self.cache, &st_self.eng.scratch, st_self.pos, 1);
+                try st_self.eng.finishLogits(st_self.cache, &st_self.eng.scratch, 1, st_self.compute_logits);
+            }
+        };
+        const rkey: replay_mod.TopologyKey = .{
+            .k_ptr = cache.k_buf.ptr,
+            .v_ptr = cache.v_buf.ptr,
+            .logits_ptr = cache.logits.ptr,
+            .argmax_ptr = cache.argmax_out.ptr,
+            .conv_ptr = if (cache.conv_states) |b| b.ptr else 0,
+            .delta_ptr = if (cache.delta_states) |b| b.ptr else 0,
+            .cache_gen = cache.reset_gen,
+            .capacity = cache.capacity,
+            .compute_logits = compute_logits,
+            .tuner_epoch = self.tuner.epoch,
+            .has_linear_attn = self.model.linear_layers > 0,
+        };
+        _ = try self.decode_replay.runStep(self.stream, rkey, pos, Step{
+            .eng = self,
+            .cache = cache,
+            .pos = pos,
+            .compute_logits = compute_logits,
+        });
         cache.len = pos + 1;
     }
 
@@ -269,6 +304,7 @@ pub const Day0CudaEngine = struct {
         self.tuner.noteInfer(now_ns);
         if (tokens.len == 0) return;
         if (tokens.len == 1) return self.forwardToken(cache, tokens[0], start_pos, compute_last_logits, now_ns);
+        self.decode_replay.invalidate();
         if (self.prefill_scratch == null) self.prefill_scratch = try Scratch.init(self.driver, self.model, dp.max_prefill_chunk);
         const ps = &self.prefill_scratch.?;
         var done: usize = 0;
@@ -381,9 +417,14 @@ pub const Day0CudaEngine = struct {
             };
 
             if (lw.dense_mlp) |*mlp| {
-                try ops.linear(m, t, s, mlp_in, &mlp.gate, sc.mlp_gate.ptr, rows);
-                try ops.linear(m, t, s, mlp_in, &mlp.up, sc.mlp_up.ptr, rows);
-                try ops.actMul(m, s, sc.mlp_gate.ptr, sc.mlp_up.ptr, sc.mlp_act.ptr, rows * c.intermediate);
+                const can_fuse_silu = rows == 1 and c.act == .silu and !mlp.gate.isQuant() and !mlp.up.isQuant() and mlp.gate.bias == null and mlp.up.bias == null;
+                if (can_fuse_silu) {
+                    try ops.fusedGateUpSilu(m, t, s, mlp_in, &mlp.gate, &mlp.up, sc.mlp_act.ptr);
+                } else {
+                    try ops.linear(m, t, s, mlp_in, &mlp.gate, sc.mlp_gate.ptr, rows);
+                    try ops.linear(m, t, s, mlp_in, &mlp.up, sc.mlp_up.ptr, rows);
+                    try ops.actMul(m, s, sc.mlp_gate.ptr, sc.mlp_up.ptr, sc.mlp_act.ptr, rows * c.intermediate);
+                }
                 try ops.linear(m, t, s, sc.mlp_act.ptr, &mlp.down, sc.residual.ptr, rows);
             } else if (lw.moe) |*moe| {
                 try self.runMoe(sc, moe, mlp_in, rows);
@@ -409,10 +450,10 @@ pub const Day0CudaEngine = struct {
             try ops.moeRoute(m, s, sc.moe_logits.ptr, 0, false, sc.moe_ids.ptr, sc.moe_weights.ptr);
             for (0..mc.top_k) |k| {
                 const slot: u32 = @intCast(k);
-                try ops.moeLinear(m, s, x_row, &moe.gate, sc.moe_ids.ptr, sc.mlp_gate.ptr, slot);
-                try ops.moeLinear(m, s, x_row, &moe.up, sc.moe_ids.ptr, sc.mlp_up.ptr, slot);
+                try ops.moeLinear(m, t, s, x_row, &moe.gate, sc.moe_ids.ptr, sc.mlp_gate.ptr, slot);
+                try ops.moeLinear(m, t, s, x_row, &moe.up, sc.moe_ids.ptr, sc.mlp_up.ptr, slot);
                 try ops.actMul(m, s, sc.mlp_gate.ptr, sc.mlp_up.ptr, sc.mlp_act.ptr, mc.width);
-                try ops.moeLinear(m, s, sc.mlp_act.ptr, &moe.down, sc.moe_ids.ptr, sc.moe_exp_out.ptr, slot);
+                try ops.moeLinear(m, t, s, sc.mlp_act.ptr, &moe.down, sc.moe_ids.ptr, sc.moe_exp_out.ptr, slot);
                 try ops.moeAccum(m, s, res_row, sc.moe_exp_out.ptr, sc.moe_weights.ptr, slot, k == 0);
             }
         }

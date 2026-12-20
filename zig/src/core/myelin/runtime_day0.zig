@@ -222,6 +222,7 @@ pub fn stepOnEngineThread(f: anytype, yield_hook: ?bench.YieldHook) bool {
                 ot.bit_exact = true;
                 ot.custom = false;
                 pol.copyTrunc(&ot.label_buf, &ot.label_len, dna);
+                f.tx.bumpOpenEpoch();
                 installed = true;
             }
         }
