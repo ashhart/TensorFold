@@ -17,9 +17,15 @@ pub const media = @import("media.zig");
 pub const vision = @import("vision.zig");
 pub const snapshot = @import("snapshot.zig");
 pub const backend = @import("backend.zig");
+pub const q4k = @import("q4k.zig");
+pub const q4k_admit = @import("q4k_admit.zig");
+pub const q4k_kernels = @import("q4k_kernels.zig");
+pub const q4k_parity = @import("q4k_parity.zig");
+pub const q4k_weights = @import("q4k_weights.zig");
 
 test {
     _ = config;
     _ = vision_config;
     _ = media;
+    _ = q4k;
 }
