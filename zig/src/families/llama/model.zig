@@ -96,30 +96,17 @@ pub const Model = struct {
         {
             const src = try contracts.glueSource(gpa);
             defer gpa.free(src);
-            const lib = try mtl.Library.fromSource(m.device, src, .{ .language = mtl.CompileOptions.mlx().language, .math_functions = .precise });
-            defer lib.deinit();
-            var made: usize = 0;
-            errdefer for (m.glue[0..made]) |p| p.deinit();
-            for (glue_names, 0..) |n, i| {
-                m.glue[i] = try mtl.Pipeline.init(m.device, lib, n, false);
-                made += 1;
-            }
+            try mtl.Pipeline.fromSourceAll(m.device, src, mtl.CompileOptions.mlxPrecise(), glue_names, &m.glue);
         }
         errdefer for (m.glue) |p| p.deinit();
         m.prompt_attn = null;
         if (!config.row_prompts) {
             const src = try contracts.attentionSourceHeads(m.device, gpa, m.config.heads, m.config.kv_heads);
             defer gpa.free(src);
-            const lib = try mtl.Library.fromSource(m.device, src, mtl.CompileOptions.mlx());
-            defer lib.deinit();
-            m.prompt_attn = try mtl.Pipeline.init(m.device, lib, "ll_prompt_attention", false);
+            m.prompt_attn = try mtl.Pipeline.fromSource(m.device, src, mtl.CompileOptions.mlx(), "ll_prompt_attention");
         }
         errdefer if (m.prompt_attn) |p| p.deinit();
-        {
-            const lib = try mtl.Library.fromSource(m.device, ks.nemotron_sample, mtl.CompileOptions.mlx());
-            defer lib.deinit();
-            m.sample_full = try mtl.Pipeline.init(m.device, lib, "tf_sample_full", false);
-        }
+        m.sample_full = try mtl.Pipeline.fromSource(m.device, ks.nemotron_sample, mtl.CompileOptions.mlx(), "tf_sample_full");
         errdefer m.sample_full.deinit();
         m.gemm = null;
         if (!config.row_prompts) {
