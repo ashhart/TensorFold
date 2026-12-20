@@ -175,7 +175,7 @@ pub fn encodeMoeXpW1(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows:
         e.setBuffer(sc.pairs, 0, 3);
         e.setBuffer(sc.xp_act, 0, 4);
         e.setValue(up_args, 5);
-        e.dispatchIndirect(sc.xp_ind, 32, mtl.Size.of(256, 1, 1));
+        e.dispatchIndirect(sc.xp_ind, 32, mtl.Size.of(128, 1, 1));
     } else if (m.slab) |sb| {
         e.setPipeline(k.xp_w1_rp5_slab);
         e.setBuffer(sc.lat_in, 0, 0);
@@ -248,7 +248,7 @@ pub fn encodeMoeXpW2(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows:
         e.setBuffer(sc.xp_tiles, 0, 2);
         e.setBuffer(sc.xp_out, 0, 3);
         e.setValue(dn_args, 4);
-        e.dispatchIndirect(sc.xp_ind, 48, mtl.Size.of(256, 1, 1));
+        e.dispatchIndirect(sc.xp_ind, 48, mtl.Size.of(128, 1, 1));
     } else if (m.slab) |sb| {
         e.setPipeline(k.xp_w2_rp5_slab);
         e.setBuffer(sc.xp_act, 0, 0);
