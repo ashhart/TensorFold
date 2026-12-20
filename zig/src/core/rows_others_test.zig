@@ -19,6 +19,7 @@ fn other(tmp: *t.TmpDir, name: []const u8, bytes: u64) !void {
     var buf: [64]u8 = undefined;
     const file = try tmp.dir.createFile(t.io, try std.fmt.bufPrint(&buf, "{s}/blob", .{name}), .{});
     defer file.close(t.io);
+    markSparse(file);
     try file.setLength(t.io, bytes);
 }
 
@@ -91,4 +92,26 @@ test "learn cap: the learned-prefix store fits a save beside an older identity's
     try t.expectEqual(@as(u64, 0), m.others);
     try t.expect(m.fits(MiB));
     try t.expect(present(&tmp, "0123456789abcdef"));
+}
+
+// Windows requires FSCTL_SET_SPARSE before extending a file across unwritten GiB ranges on NTFS.
+fn markSparse(file: std.Io.File) void {
+    if (@import("builtin").os.tag == .windows) {
+        const w = std.os.windows;
+        const api = struct {
+            extern "kernel32" fn DeviceIoControl(
+                handle: w.HANDLE,
+                control: w.DWORD,
+                input: ?*const anyopaque,
+                input_bytes: w.DWORD,
+                output: ?*anyopaque,
+                output_bytes: w.DWORD,
+                returned_bytes: *w.DWORD,
+                overlapped: ?*anyopaque,
+            ) callconv(.winapi) w.BOOL;
+        };
+        const FSCTL_SET_SPARSE: w.DWORD = 0x000900c4;
+        var returned: w.DWORD = 0;
+        _ = api.DeviceIoControl(file.handle, FSCTL_SET_SPARSE, null, 0, null, 0, &returned, null);
+    }
 }

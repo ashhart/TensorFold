@@ -99,6 +99,7 @@ test "bank validate: an oversized sparse base is refused before allocation" {
     const path = try std.fs.path.join(t.allocator, &.{ dir, store.file_name });
     defer t.allocator.free(path);
     var file = try tmp.dir.createFile(io, store.file_name, .{});
+    markSparse(file);
     try file.setLength(io, 8 * 1024 * 1024 * 1024 + 16);
     file.close(io);
     var small: [1024]u8 = undefined;
@@ -258,4 +259,26 @@ test "bridge validation: pair-matrix sizing rejects overflow" {
     const one = (&view)[0..1];
     const impossible = one.ptr[0..std.math.maxInt(usize)];
     try t.expectError(error.OutOfMemory, bridges.computeBridgeEdges(t.allocator, impossible));
+}
+
+// Windows requires FSCTL_SET_SPARSE before extending a file across unwritten GiB ranges on NTFS.
+fn markSparse(file: std.Io.File) void {
+    if (@import("builtin").os.tag == .windows) {
+        const w = std.os.windows;
+        const api = struct {
+            extern "kernel32" fn DeviceIoControl(
+                handle: w.HANDLE,
+                control: w.DWORD,
+                input: ?*const anyopaque,
+                input_bytes: w.DWORD,
+                output: ?*anyopaque,
+                output_bytes: w.DWORD,
+                returned_bytes: *w.DWORD,
+                overlapped: ?*anyopaque,
+            ) callconv(.winapi) w.BOOL;
+        };
+        const FSCTL_SET_SPARSE: w.DWORD = 0x000900c4;
+        var returned: w.DWORD = 0;
+        _ = api.DeviceIoControl(file.handle, FSCTL_SET_SPARSE, null, 0, null, 0, &returned, null);
+    }
 }

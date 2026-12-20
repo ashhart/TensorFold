@@ -12,10 +12,10 @@ const t = std.testing;
 fn waitParked(man: *idle.Manager, max_ms: u32) bool {
     var elapsed: u32 = 0;
     while (elapsed < max_ms) : (elapsed += 10) {
-        if (man.isParked()) return true;
+        if (man.isParked()) return idle.parkedSettled(man);
         std.Io.sleep(t.io, .fromMilliseconds(10), .awake) catch {};
     }
-    return man.isParked();
+    return man.isParked() and idle.parkedSettled(man);
 }
 
 test "sleep/wake wiring: idle park and wakeReload drive SleepWakeMachine health and automatic spill hooks" {
