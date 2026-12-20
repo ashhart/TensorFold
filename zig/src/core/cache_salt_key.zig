@@ -65,4 +65,5 @@ test "one salt keeps bit 31 meaningful or refuses a masked image prefix" {
 
 test {
     _ = @import("cache_salt_disk_test.zig");
+    _ = @import("cache_salt_formal_test.zig");
 }
