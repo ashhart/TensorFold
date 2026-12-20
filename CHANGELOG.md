@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add pure-Zig authenticated AEAD TCP disaggregated Prefill->Decode handover (MKVH v1/v2) with fail-closed compatibility and lifecycle controls (#10992).
+
 - perf(core/exl3_nax_int8): add opt-in Metal 4 NAX INT8 EXL3 prefill kernels (#10803). Thanks to @mrv777.
 
 - qwen4(metal): add opt-in fused MoE router and pipelined LM head kernels (#10055)
