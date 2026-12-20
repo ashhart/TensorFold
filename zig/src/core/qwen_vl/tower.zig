@@ -14,7 +14,7 @@ pub const theta = grid.axial_theta;
 
 pub const Kernels = struct {
     lib: mtl.Library,
-    gemm: [3][2][2]mtl.Pipeline, // [bf16 nt, f32 nt, f32 nn][M % 64 == 0][N % 128 == 0]
+    gemm: mtl.vision_ops.GemmSet,
     embed: mtl.Pipeline,
     norm: mtl.Pipeline,
     qkv: mtl.Pipeline,
@@ -32,13 +32,10 @@ pub const Kernels = struct {
         var k: Kernels = undefined;
         k.lib = try mtl.Library.fromSource(device, src, mtl.CompileOptions.mlx());
         errdefer k.lib.deinit();
-        var made: usize = 0; // a failed pipeline releases the ones made before it, then the library
-        errdefer k.release(made);
-        for ([_][]const u8{ "bf16_nt", "f32_nt", "f32_nn" }, 0..) |kind, ki| for (0..2) |m| for (0..2) |n| {
-            var name: [32]u8 = undefined;
-            k.gemm[ki][m][n] = try mtl.Pipeline.init(device, k.lib, try std.fmt.bufPrint(&name, "qwv_gemm_{s}_{d}{d}", .{ kind, m, n }), false);
-            made += 1;
-        };
+        k.gemm = try mtl.vision_ops.GemmSet.init(device, k.lib, "qwv");
+        errdefer k.gemm.deinit();
+        var made: usize = 0; // a failed pipeline releases the ones made before it, then the gemms and library
+        errdefer k.releaseGlue(made);
         inline for (names) |kv| {
             @field(k, kv[0]) = try mtl.Pipeline.init(device, k.lib, kv[1], false);
             made += 1;
@@ -46,14 +43,9 @@ pub const Kernels = struct {
         return k;
     }
 
-    /// The first `n` pipelines in the order `load` makes them: the gemms, then the glue.
-    fn release(k: *Kernels, n: usize) void {
+    /// The first `n` glue pipelines in the order `load` makes them.
+    fn releaseGlue(k: *Kernels, n: usize) void {
         var i: usize = 0;
-        for (&k.gemm) |*a| for (a) |*b| for (b) |p| {
-            if (i == n) return;
-            p.deinit();
-            i += 1;
-        };
         inline for (names) |kv| {
             if (i == n) return;
             @field(k, kv[0]).deinit();
@@ -62,7 +54,8 @@ pub const Kernels = struct {
     }
 
     pub fn deinit(k: *Kernels) void {
-        k.release(3 * 2 * 2 + names.len);
+        k.releaseGlue(names.len);
+        k.gemm.deinit();
         k.lib.deinit();
     }
 };
@@ -304,45 +297,25 @@ pub const Tower = struct {
 
     /// y [M, N] = x [M, K] w^T in bf16 with fp32 sums (w as stored, [N, K]).
     pub fn linear(t: *Tower, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, M: u32, N: u32, K: u32) void {
-        t.gemm(e, 0, x, w, y, M, N, K, K, K, N, 1, 0, 0, 0);
+        t.k.gemm.linear(e, x, w, y, M, N, K, N);
     }
 
     /// tfp::gemm_nax: d [batch, M, N] = a x b (kind 0: bf16 a b^T, 1: fp32 a b^T, 2: fp32 a b), batches `s*` apart.
     fn gemm(t: *Tower, e: mtl.ComputeEncoder, kind: usize, a: Ref, b: Ref, d: Ref, M: u32, N: u32, K: u32, lda: u32, ldb: u32, ldd: u32, batch: u32, sa: usize, sb: usize, sd: usize) void {
-        const tn = (N + 127) / 128;
-        const tm = (M + 63) / 64;
-        e.setPipeline(t.k.gemm[kind][@intFromBool(M % 64 == 0)][@intFromBool(N % 128 == 0)]);
-        e.setBuffer(a.buf, a.off, 0);
-        e.setBuffer(b.buf, b.off, 1);
-        var p: [16]i32 = @splat(0);
-        const vals = [_]usize{ M, N, K, lda, ldb, ldd, tn, tm, 2, K / 256, sa, sb, sd, 0, 0 };
-        for (vals, 0..) |x, i| p[i] = @intCast(x);
-        e.setBytes(std.mem.asBytes(&p), 2);
-        e.setBuffer(d.buf, d.off, 3);
-        e.dispatchThreads(mtl.Size.of(@as(usize, tn << 2) * 32, (tm + 3) / 4 * 4, @as(usize, batch) * 2), mtl.Size.of(32, 4, 2));
+        t.k.gemm.dispatch(e, kind, a, b, d, M, N, K, lda, ldb, ldd, batch, sa, sb, sd);
     }
 
     fn norm(t: *Tower, e: mtl.ComputeEncoder, x: Ref, w: Ref, b: Ref, y: Ref, rows: u32, width: u32) void {
-        e.setPipeline(t.k.norm);
-        for ([_]Ref{ x, w, b, y }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
-        e.setValue(extern struct { rows: u32, width: u32, eps: f32 }{ .rows = rows, .width = width, .eps = 1e-6 }, 4);
-        e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
+        mtl.vision_ops.layerNorm(e, t.k.norm, x, w, b, y, rows, width, 1e-6);
     }
 
     fn gelu(t: *Tower, e: mtl.ComputeEncoder, y: Ref, b: Ref, rows: u32, width: u32, exact: bool) void {
-        e.setPipeline(t.k.gelu);
-        e.setBuffer(y.buf, y.off, 0);
-        e.setBuffer(b.buf, b.off, 1);
-        e.setValue([2]u32{ width, @intFromBool(exact) }, 2);
-        e.dispatchThreads(mtl.Size.of(width, rows, 1), mtl.Size.of(256, 1, 1));
+        mtl.vision_ops.biasGelu(e, t.k.gelu, y, b, rows, width, exact);
     }
 
     /// x += y + b on the residual stream.
     fn residual(t: *Tower, e: mtl.ComputeEncoder, y: Ref, b: Ref, rows: u32, width: u32) void {
-        e.setPipeline(t.k.residual);
-        for ([_]Ref{ t.x, y, b }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
-        e.setValue(width, 3);
-        e.dispatchThreads(mtl.Size.of(width, rows, 1), mtl.Size.of(256, 1, 1));
+        mtl.vision_ops.residualAdd(e, t.k.residual, t.x, y, b, rows, width);
     }
 };
 

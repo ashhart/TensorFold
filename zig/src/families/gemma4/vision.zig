@@ -61,7 +61,7 @@ pub fn present(c: *const ck.Checkpoint) bool {
 pub const Vision = struct {
     gpa: std.mem.Allocator,
     lib: mtl.Library,
-    gemm: [3][2][2]mtl.Pipeline, // [bf16 nt, f32 nt, f32 nn][M % 64 == 0][N % 128 == 0]
+    gemm: mtl.vision_ops.GemmSet,
     glue: [glue_names.len]mtl.Pipeline,
     mm: affine_mm.Pipes, // the model's at the projection's width
     out_hidden: usize, // the language model's width: the projection's rows
@@ -100,15 +100,10 @@ pub const Vision = struct {
         defer gpa.free(src);
         v.lib = try mtl.Library.fromSource(device, src, mtl.CompileOptions.mlx());
         errdefer v.lib.deinit();
+        v.gemm = try mtl.vision_ops.GemmSet.init(device, v.lib, "g4v");
+        errdefer v.gemm.deinit();
         var made: usize = 0;
-        errdefer for (0..made) |i| v.pipeline(i).deinit();
-        const kinds = [_][]const u8{ "bf16_nt", "f32_nt", "f32_nn" };
-        for (kinds, 0..) |kind, ki| for (0..2) |m| for (0..2) |n| {
-            var name: [64]u8 = undefined;
-            const full = try std.fmt.bufPrintSentinel(&name, "g4v_gemm_{s}_{d}{d}", .{ kind, m, n }, 0);
-            v.gemm[ki][m][n] = try mtl.Pipeline.init(device, v.lib, full, false);
-            made += 1;
-        };
+        errdefer for (0..made) |i| v.glue[i].deinit();
         for (glue_names, 0..) |n, i| {
             v.glue[i] = try mtl.Pipeline.init(device, v.lib, n, false);
             made += 1;
@@ -179,13 +174,9 @@ pub const Vision = struct {
         return v;
     }
 
-    fn pipeline(v: *Vision, i: usize) mtl.Pipeline {
-        const g = 3 * 2 * 2;
-        return if (i < g) v.gemm[i / 4][(i / 2) % 2][i % 2] else v.glue[i - g];
-    }
-
     pub fn deinit(v: *Vision) void {
-        for (0..3 * 2 * 2 + glue_names.len) |i| v.pipeline(i).deinit();
+        for (v.glue) |p| p.deinit();
+        v.gemm.deinit();
         v.lib.deinit();
         v.scratch.deinit();
         v.patches.deinit();
@@ -253,12 +244,7 @@ pub const Vision = struct {
     }
 
     fn run(v: *Vision, e: mtl.ComputeEncoder, g: G, bufs: []const Ref, grid: [3]usize, group: [3]usize, groups: bool, value: ?u32) void {
-        e.setPipeline(v.glue[@backingInt(g)]);
-        for (bufs, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
-        if (value) |x| e.setValue(x, bufs.len);
-        const a = mtl.Size.of(grid[0], grid[1], grid[2]);
-        const b = mtl.Size.of(group[0], group[1], group[2]);
-        if (groups) e.dispatchGroups(a, b) else e.dispatchThreads(a, b);
+        mtl.vision_ops.run(e, v.glue[@backingInt(g)], bufs, grid, group, groups, value);
     }
 
     /// y = Gemma4RMSNorm(x) [rows, width], by `w` when there is one.
@@ -279,22 +265,12 @@ pub const Vision = struct {
 
     /// y [M, N] (rows `ldy` apart) = x [M, K] w^T in bf16 (w as stored, [N, K]).
     fn linear(v: *Vision, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, M: u32, N: u32, K: u32, ldy: u32) void {
-        v.gemmAt(e, 0, x, w, y, M, N, K, K, K, ldy, 1, 0, 0, 0);
+        v.gemm.linear(e, x, w, y, M, N, K, ldy);
     }
 
     /// tfp::gemm_nax: d [batch, M, N] = a x b (kind 0: bf16 a b^T, 1: fp32 a b^T, 2: fp32 a b), batches `s*` apart.
     fn gemmAt(v: *Vision, e: mtl.ComputeEncoder, kind: usize, a: Ref, b: Ref, d: Ref, M: u32, N: u32, K: u32, lda: u32, ldb: u32, ldd: u32, batch: u32, sa: usize, sb: usize, sd: usize) void {
-        const tn = (N + 127) / 128;
-        const tm = (M + 63) / 64;
-        e.setPipeline(v.gemm[kind][@intFromBool(M % 64 == 0)][@intFromBool(N % 128 == 0)]);
-        e.setBuffer(a.buf, a.off, 0);
-        e.setBuffer(b.buf, b.off, 1);
-        var p: [16]i32 = @splat(0);
-        const vals = [_]usize{ M, N, K, lda, ldb, ldd, tn, tm, 2, K / 256, sa, sb, sd, 0, 0 };
-        for (vals, 0..) |x, i| p[i] = @intCast(x);
-        e.setBytes(std.mem.asBytes(&p), 2);
-        e.setBuffer(d.buf, d.off, 3);
-        e.dispatchThreads(mtl.Size.of(@as(usize, tn << 2) * 32, (tm + 3) / 4 * 4, @as(usize, batch) * 2), mtl.Size.of(32, 4, 2));
+        v.gemm.dispatch(e, kind, a, b, d, M, N, K, lda, ldb, ldd, batch, sa, sb, sd);
     }
 };
 
