@@ -507,3 +507,25 @@ test "spill age storage flags: the default is accepted and an explicit override 
     try std.testing.expectEqual(@as(?[]const u8, null), confidential.kept(.{}));
     try std.testing.expectEqual(@as(?[]const u8, null), confidential.kept(.{ .spill_max_age_days = 7 }));
 }
+
+test "confidential: DeepSeek's start-up inputs given as flags start with no TF_* variable, and the variables stay refused (#10687)" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sys = @import("sys");
+    defer for ([_][:0]const u8{ "TF_DSV41_ASSETS", "TF_DSV41_ENGRAM_DIR", "TF_EXPERIMENTAL" }) |name| {
+        _ = sys.env.unsetenv(name);
+    };
+    const on = try parse(a, &.{ "m", "--confidential", "--dsv41-assets", "/srv/assets", "--dsv41-engram-dir", "/srv/engram", "--experimental", "deepseek", "--prompt-cache-gib", "0" });
+    try t.expectEqualStrings("/srv/assets", on.dsv41_assets.?);
+    try t.expectEqualStrings("deepseek", sys.getenv("TF_EXPERIMENTAL").?);
+    // the start-up environment is what --confidential reads: the flags' settings are not in it
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("PATH", "/bin");
+    try t.expectEqual(@as(?[]const u8, null), try confidential.refusal(a, on, &env));
+    try env.put("TF_DSV41_ASSETS", "/srv/assets");
+    try t.expect(try confidential.refusal(a, on, &env) != null);
+    var u: cli.Usage = .{};
+    try t.expectError(error.Usage, cli.parse(a, &.{ "m", "--experimental", "glm" }, &u));
+}

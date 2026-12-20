@@ -143,6 +143,7 @@ test {
     _ = @import("moe_topk_cli_test.zig");
     _ = @import("cli_spill_age_test.zig");
     _ = @import("cli_gpu_flags.zig");
+    _ = @import("cli_dsv41.zig");
     _ = @import("cli_profile_test.zig");
     _ = @import("compact_at_cli_test.zig");
     _ = @import("handover_cli_test.zig");
