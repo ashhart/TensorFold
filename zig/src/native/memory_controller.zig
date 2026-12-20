@@ -5,10 +5,6 @@ const living = @import("living");
 const mem = living.memory;
 const Allocator = std.mem.Allocator;
 
-comptime {
-    if (mem.bank.max_restored_parents != api.memory_api.max_restored_parents) @compileError("restored parent bound differs between bank and engine API");
-}
-
 pub const Holder = struct {
     gpa: Allocator,
     bank: *mem.Bank,
@@ -185,24 +181,70 @@ pub const Holder = struct {
                 };
             },
             .forget_parent => |pid| {
+                if (pid == 0) return .{ .err = "InvalidParentId" };
                 // durable first: on a failed write the bank is unchanged and the error is the result
-                const out = b.forgetDurableDetailed(pid) catch |e| {
+                const removed = b.forgetDurable(pid) catch |e| {
                     return .{ .err = @errorName(e) };
                 };
-                var res: api.MemoryResult = .{
+                return .{
+                    .units = b.activeUnitCount(),
+                    .affected = removed,
+                    .bytes = b.last_bytes,
+                    .deltas = b.pending_deltas,
+                    .clusters = @intCast(b.cluster_index.n_clusters),
+                };
+            },
+            .forget_parent_detailed => |x| {
+                const d = x.detail;
+                d.err = null;
+                d.removed = 0;
+                d.restored_total = 0;
+                d.published = false;
+                d.ids.clearRetainingCapacity();
+                if (x.parent_id == 0) {
+                    d.err = "InvalidParentId";
+                    return .{ .err = d.err };
+                }
+                var out: mem.bank.ForgetOutcome = .{};
+                const hook: ?mem.bank.Precommit = if (x.before_commit) |bc| .{ .ctx = bc.ctx, .persist = bc.persist } else null;
+                b.forgetDurableDetailed(x.parent_id, d.gpa, &d.ids, &out, hook) catch |e| {
+                    d.removed = out.removed;
+                    d.restored_total = out.restored_total;
+                    d.published = out.published;
+                    d.err = @errorName(e);
+                    return .{
+                        .err = d.err,
+                        .units = b.activeUnitCount(),
+                        .affected = out.removed,
+                        .bytes = b.last_bytes,
+                        .deltas = b.pending_deltas,
+                        .clusters = @intCast(b.cluster_index.n_clusters),
+                        .version = b.version,
+                    };
+                };
+                d.removed = out.removed;
+                d.restored_total = out.restored_total;
+                d.published = out.published;
+                return .{
                     .units = b.activeUnitCount(),
                     .affected = out.removed,
                     .bytes = b.last_bytes,
                     .deltas = b.pending_deltas,
                     .clusters = @intCast(b.cluster_index.n_clusters),
-                    .restored_total = out.restored_total,
+                    .version = b.version,
                 };
-                const n = @min(@as(usize, out.restored_count), api.memory_api.max_restored_parents);
-                if (out.restored_total == n) {
-                    res.restored_count = @intCast(n);
-                    @memcpy(res.restored_ids[0..n], out.restored_ids[0..n]);
-                }
-                return res;
+            },
+            .parent_active => |pid| {
+                const s = b.parentState(pid);
+                return .{
+                    .units = b.activeUnitCount(),
+                    .parent_units = s.units,
+                    .parent_active_units = s.active,
+                    .bytes = b.last_bytes,
+                    .deltas = b.pending_deltas,
+                    .clusters = @intCast(b.cluster_index.n_clusters),
+                    .version = b.version,
+                };
             },
             .clear_all => {
                 const removed = b.clearDurable() catch |e| { // the files go first: on failure the units stay
