@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Self-update Ed25519 signature verification & orphan cleanup:** `tensorfold update` now verifies the pinned release Ed25519 signature (`.sha256.sig`) before trusting checksums or extracting archives, and 8 unreferenced orphan Zig source files were removed.
+
 - muse_glimmer(metal): add universal EXL3 support (mul1/mcg, padded lm_head, DFlash-2, vision) (#10707). Thanks to @mrv777.
 
 - perf(nemochonk_cuda): bit-exact Blackwell sm_121 cp.async + swizzled ldmatrix MMA, LBF11, GDP, and DSA (#10918)
