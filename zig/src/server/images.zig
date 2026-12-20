@@ -221,11 +221,11 @@ pub fn expand(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx: *Cx
 pub fn expandWith(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx: *Cx, messages: Value, ids: []const u32, history_len: usize, limits: ByteLimits, cache: ?@import("image_cache.zig").Use) errors.Refused!?Expanded {
     return expandWithLimits(vision, fetch, text, cx, messages, ids, history_len, .{ .bytes = limits }, cache);
 }
-
 /// `expand` with explicit encoded-byte and decoded-pixel limits, plus --vision-image-cache-mib's cache.
 pub fn expandWithLimits(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx: *Cx, messages: Value, ids: []const u32, history_len: usize, limits: ImageLimits, cache: ?@import("image_cache.zig").Use) errors.Refused!?Expanded {
     const v = vision orelse return null;
-    const ps = try parts(cx, messages, v.part_type);
+    const ordered = if (text.native_deepseek) try @import("dsv41_chat").orderedMessages(cx.a, messages) else messages;
+    const ps = try parts(cx, ordered, v.part_type);
     var n_images: usize = 0;
     for (ps) |p| n_images += @intFromBool(!p.video);
     const n_videos = ps.len - n_images;

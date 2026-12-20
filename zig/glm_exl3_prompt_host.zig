@@ -74,6 +74,10 @@ const Record = struct {
 };
 
 fn run(rows: usize, prompt: bool, shared: bool, count: usize) !void {
+    return runSlots(rows, prompt, shared, count, 9);
+}
+
+fn runSlots(rows: usize, prompt: bool, shared: bool, count: usize, slots: usize) !void {
     Record.reset();
     var d: cuda.Driver = undefined;
     d.api.cuLaunchKernel = Record.launch;
@@ -90,7 +94,24 @@ fn run(rows: usize, prompt: bool, shared: bool, count: usize) !void {
     const w = glm.exl3.Experts{ .gt = 101, .ut = 102, .dt = 103, .k2 = 104, .suh_g = 105, .suh_u = 106, .svh_g = 107, .svh_u = 108, .suh_d = 109, .svh_d = 110, .shx = shared };
     const sc = glm.exl3.Scratch{ .picks = 0x100000000, .xg = 0, .xu = 0, .z = 0 };
     const plan = cuda.grouped.Plan{ .members = 201, .items = 202, .counts = 203, .rank = 204, .hist = 205 };
-    try glm.exl3.run(&k, &ek, .{ .d = &d, .handle = null }, w, sc, plan, 0x200000000, 512, 0x300000000, 9, rows, count, 512, 256, 7, prompt, 0x400000000, 0);
+    try glm.exl3.run(&k, &ek, .{ .d = &d, .handle = null }, w, sc, plan, 0x200000000, 512, 0x300000000, slots, rows, count, 512, 256, 7, prompt, 0x400000000, 0);
+}
+
+test "GLM EXL3 prompt: pruned experts carry their top-k, shared slot and chunk offsets through real launchers" {
+    for ([_]usize{ 1, 7, 168, 256 }) |count| for ([_]bool{ false, true }) |prompt| {
+        const slots: usize = @min(count, 8) + 1;
+        try runSlots(17, prompt, false, count, slots);
+        try t.expectEqual(@as(usize, 0), Record.copies);
+        try t.expectEqual(@as(usize, 1), Record.routes);
+        try t.expectEqual(@as(i32, @intCast(17 * slots)), Record.pairs[0]);
+        try t.expectEqual(@as(i32, @intCast(count + 1)), Record.experts[0]);
+        if (prompt) {
+            try t.expectEqual(@as(i32, @intCast(count)), Record.skip[0]);
+        } else try t.expectEqual(@as(i32, @intCast(17 * slots)), Record.item_pairs[0]);
+    };
+    for ([_]usize{ 0, 1, 10 }) |slots|
+        try t.expectError(error.UnsupportedTopK, runSlots(1, false, false, 168, slots));
+    try t.expectError(error.UnsupportedTopK, runSlots(1, false, false, 1, 3));
 }
 
 test "GLM EXL3 prompt: a whole pass makes one expert call and no 2D copies" {

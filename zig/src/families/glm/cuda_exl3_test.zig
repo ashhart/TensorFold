@@ -386,3 +386,40 @@ test "GLM EXL3: scratch covers the path each layer takes: the prompt kernels' wh
         try testing.expectEqual([3]usize{ 4, 4, 4 }, most[1..4].*);
     }
 }
+
+test "GLM pruned: 168 and 256 stored EXL3 experts keep every upload byte and refuse missing tensors" {
+    const a = testing.allocator;
+    for ([_]usize{ 168, 256 }) |count| {
+        var rng = std.Random.DefaultPrng.init(53);
+        var m = Mock.init(a);
+        defer m.deinit();
+        const widths: [256]u32 = @splat(8);
+        const ks: [3][]const u32 = @splat(widths[0..count]);
+        const cut: Span = .{ .lo = 0, .hi = 128 };
+        try synth(&m, rng.random(), 3, count, 256, 128, ks, true);
+        var old = Mock.init(a);
+        defer old.deinit();
+        old.tensors = m.tensors;
+        _ = try upstream4(&old, 3, count, 256, 128, cut);
+        const got = try x3.load(&m, 3, count, 256, 128, cut, false);
+        try expectUploads(&m, got, 3, count, 256, 128, cut, ks);
+        try testing.expectEqual(old.puts.items.len, m.puts.items.len);
+        for (old.puts.items, m.puts.items) |expected, actual| {
+            try testing.expectEqualStrings(expected.name, actual.name);
+            try testing.expectEqual(expected.ptr, actual.ptr);
+            try testing.expectEqualSlices(u8, expected.bytes, actual.bytes);
+        }
+        for ([_]usize{ 0, count / 2, count - 1 }) |e| {
+            inline for (projs) |proj| inline for (.{ "trellis", "mcg", "suh", "svh" }) |suffix| {
+                var name: [128]u8 = undefined;
+                const key = try std.fmt.bufPrint(&name, "layers.3.mlp.experts.{d}." ++ proj ++ "." ++ suffix, .{e});
+                const removed = m.tensors.fetchRemove(key).?;
+                var missing = Mock.init(a);
+                defer missing.deinit();
+                missing.tensors = m.tensors;
+                try testing.expectError(if (std.mem.eql(u8, suffix, "mcg")) error.UnreadableExl3 else error.MissingTensor, x3.load(&missing, 3, count, 256, 128, cut, false));
+                try m.tensors.put(m.arena.allocator(), removed.key, removed.value);
+            };
+        }
+    }
+}

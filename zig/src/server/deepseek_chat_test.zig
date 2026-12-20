@@ -440,4 +440,5 @@ test "DeepSeek chat: schema and legacy tool grammar retain precedence and refuse
 
 test {
     _ = @import("deepseek_admission_test.zig");
+    _ = @import("deepseek_encoding_test.zig");
 }
