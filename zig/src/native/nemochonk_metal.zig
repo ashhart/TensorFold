@@ -286,6 +286,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     const use_dflash2 = drafter_dir != null;
     const use_shortlist = use_dflash2 and (env.read(bool, "TF_NEMOCHONK_DFLASH2_SHORTLIST", true) catch true);
     const prefer_lbf11_nax = env.read(bool, "TF_NEMOCHONK_DFLASH2_LBF11_NAX", true) catch true;
+    const use_tree = env.read(bool, "TF_NEMOCHONK_DFLASH2_TREE", true) catch true;
     const use_mtp = o.drafts and !use_dflash2 and (env.read(bool, "TF_NEMOCHONK_MTP", c.mtp != null) catch (c.mtp != null));
     const def_priv = defaultPrivateExperts();
     const private_experts = env.read(bool, "TF_NEMOCHONK_PRIVATE_EXPERTS", def_priv) catch def_priv;
@@ -346,8 +347,10 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
             &gpu.k,
             &h.graph.?.model,
             ddir,
-            .{ .use_shortlist = use_shortlist, .prefer_lbf11_nax = prefer_lbf11_nax },
+            .{ .use_shortlist = use_shortlist, .prefer_lbf11_nax = prefer_lbf11_nax, .tree_mode = use_tree },
         );
+        const raw_def = h.dflash2.?.loaded.config.raw_wide_readout;
+        m.raw_tap_readout = env.read(bool, "TF_NEMOCHONK_DFLASH2_RAW_TAP", raw_def) catch raw_def;
         m.on_release = .{ .ctx = h.dflash2.?, .func = family.dflash2.Drafter.releaseStream };
         m.on_restore = .{ .ctx = h.dflash2.?, .func = family.dflash2.Drafter.restoreFromSnap };
         h.drafted = try lanes.drafted.Drafted.init(gpa, m.backend(), h.dflash2.?.drafter());

@@ -250,7 +250,7 @@ struct Df2TreeWalkArgs {
     constant Df2VecArgs& a [[buffer(3)]], device float* PM [[buffer(4)]], device float* PL [[buffer(5)]],
     device float* PO [[buffer(6)]], device bfloat* direct_out [[buffer(7)]],
     uint3 tg [[threadgroup_position_in_grid]], uint3 tid [[thread_position_in_threadgroup]]) {
-  const uint kv = tg.x, row = tg.y, z = tg.z, lane = tid.x, g = tid.y, G = a.heads / a.groups;
+  const uint G = a.heads / a.groups, gt = (G + 3u) >> 2, kv = tg.x / gt, row = tg.y, z = tg.z, lane = tid.x, g = (tg.x % gt) * 4u + tid.y;
   if (kv >= a.groups || row >= a.rows || z >= a.blocks || g >= G) return;
   const uint head = kv * G + g;
   const ulong slot = (ulong(head) * a.rows + row) * a.blocks + z;

@@ -312,6 +312,7 @@ pub fn prep(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, qw: Ref, kw: Ref
 }
 pub fn attend(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, k_ring: Ref, v_ring: Ref, pm: Ref, pl: Ref, po: Ref, direct_out: Ref, a: VecArgs) void {
     const g = a.heads / a.groups;
+    const gt = (g + 3) / 4;
     e.setPipeline(p.attend);
     e.setBuffer(q.buf, q.off, 0);
     e.setBuffer(k_ring.buf, k_ring.off, 1);
@@ -321,7 +322,7 @@ pub fn attend(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, k_ring: Ref, v
     e.setBuffer(pl.buf, pl.off, 5);
     e.setBuffer(po.buf, po.off, 6);
     e.setBuffer(direct_out.buf, direct_out.off, 7);
-    e.dispatchGroups(mtl.Size.of(a.groups, a.rows, a.blocks), mtl.Size.of(32, g, 1));
+    e.dispatchGroups(mtl.Size.of(a.groups * gt, a.rows, a.blocks), mtl.Size.of(32, @min(g, 4), 1));
 }
 pub fn attendMerge(p: *const Pipelines, e: mtl.ComputeEncoder, pm: Ref, pl: Ref, po: Ref, out: Ref, a: VecArgs) void {
     e.setPipeline(p.attend_merge);

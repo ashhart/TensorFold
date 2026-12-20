@@ -195,3 +195,26 @@ inline float4 nc_wf_round_bf4(float4 v) {
     cnt++;
   }
 }
+
+struct NcTapReadoutArgs {
+  uint rows, width, taps, at;
+  float f0, f1, f2;
+  uint _pad;
+};
+
+[[kernel, max_total_threads_per_threadgroup(64)]] void nc_tap_wide_readout(
+    const device bfloat* streams [[buffer(0)]],
+    constant NcTapReadoutArgs& a [[buffer(1)]],
+    device bfloat* F [[buffer(2)]],
+    uint2 gid [[thread_position_in_grid]]) {
+  const uint d4 = gid.x, r = gid.y;
+  if (d4 * 4u >= a.width || r >= a.rows) return;
+  const uint w4 = a.width >> 2;
+  const device uint2* base = reinterpret_cast<const device uint2*>(streams + ulong(r) * 3u * a.width);
+  const float4 s0 = nc_bf16x4(base[0u * w4 + d4]);
+  const float4 s1 = nc_bf16x4(base[1u * w4 + d4]);
+  const float4 s2 = nc_bf16x4(base[2u * w4 + d4]);
+  const float f0 = float(bfloat(a.f0)), f1 = float(bfloat(a.f1)), f2 = float(bfloat(a.f2));
+  const float4 y = fma(float4(f2), s2, fma(float4(f1), s1, float4(f0) * s0));
+  reinterpret_cast<device uint2*>(F)[(ulong(r) * a.taps + a.at) * w4 + d4] = nc_wf_pack_bf4(y);
+}
