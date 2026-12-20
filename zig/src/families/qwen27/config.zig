@@ -409,10 +409,18 @@ pub fn parseWithOptionsWhy(gpa: std.mem.Allocator, json: []const u8, generation:
         if (v != .array or v.array.items.len != 3) return error.BadConfig;
         for (v.array.items, 0..) |x, i| c.mrope_section[i] = try integer(x, true, .{ .source = "config.json rope_parameters", .key = "mrope_section" }, p);
     };
+    var gen: ?std.json.Parsed(std.json.Value) = null;
+    defer if (gen) |g| g.deinit();
+    var gen_obj: ?std.json.ObjectMap = null;
     if (looped) {
         if (comptime @hasDecl(@import("core"), "sensenova_loop")) {
             const sn_cfg = @import("core").sensenova_loop.config;
-            const sn = try sn_cfg.Config.parseWithGeneration(gpa, json, generation);
+            if (generation) |text| {
+                gen = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
+                if (gen.?.value != .object) return error.InvalidConfig;
+                gen_obj = gen.?.value.object;
+            }
+            const sn = try sn_cfg.Config.parseParsed(root, gen_obj);
             var step_buf: [max_layers]sn_cfg.ExecutionStep = undefined;
             const steps = try sn.fillPlan(&step_buf, opts.loops);
             c.looped = true;
@@ -445,9 +453,11 @@ pub fn parseWithOptionsWhy(gpa: std.mem.Allocator, json: []const u8, generation:
         };
     }
     // generation_config.json is parsed before config.json's ids: only when both are bad does the refusal differ
-    const gen = if (generation) |text| try std.json.parseFromSlice(std.json.Value, gpa, text, .{}) else null;
-    defer if (gen) |g| g.deinit();
-    const gen_doc: std.json.Value = if (gen) |g| .{ .object = try object(g.value) } else .null;
+    if (gen == null) if (generation) |text| {
+        gen = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
+        gen_obj = try object(gen.?.value);
+    };
+    const gen_doc: std.json.Value = if (gen_obj) |o| .{ .object = o } else .null;
     const ids = eos_ids.collect(&c.eos, eos_ids.qwen35, parsed.value, .{ .object = t }, gen_doc, c.vocab) catch |e| return switch (e) {
         error.BadEosValue => error.BadConfig,
         else => e,
