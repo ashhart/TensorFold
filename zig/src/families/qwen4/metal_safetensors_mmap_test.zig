@@ -210,6 +210,7 @@ fn fillFp8(rng: std.Random, w: []u8, s: []u8, is_bf16: bool) void {
 }
 
 test "Qwen4 Metal SF experts: multi-shard NVFP4 mmap zero-copy load, dispatch, budget, and teardown" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const a = t.allocator;
     const io = t.io;
     var tmp = t.tmpDir(.{});
@@ -354,6 +355,7 @@ test "Qwen4 Metal SF experts: multi-shard NVFP4 mmap zero-copy load, dispatch, b
 }
 
 test "Qwen4 Metal SF experts: multi-shard Block-FP8 [128,128] mixed f32/bf16 mmap zero-copy load and dispatch" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const a = t.allocator;
     const io = t.io;
     var tmp = t.tmpDir(.{});
