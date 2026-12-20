@@ -5,6 +5,7 @@ const store = @import("store.zig");
 const types = @import("types.zig");
 const unit_store = @import("unit_store.zig");
 const Bank = @import("bank.zig").Bank;
+const ForgetOutcome = @import("bank.zig").ForgetOutcome;
 const Io = std.Io;
 const Unit = types.Unit;
 const appendUnitTensors = unit_store.appendUnitTensors;
@@ -97,16 +98,25 @@ fn persistTombstoneWithSync(self: *Bank, op: store.DeltaOp, pid_a: u32, pid_b: u
 }
 
 pub fn forgetDurable(self: *Bank, parent_id: u32) !u32 {
+    return (try forgetDurableDetailed(self, parent_id)).removed;
+}
+
+/// Durable forget reporting the distinct revived parents; over `max_restored_parents` errs before any write.
+pub fn forgetDurableDetailed(self: *Bank, parent_id: u32) !ForgetOutcome {
     return forgetDurableWithSync(self, parent_id, store.syncParent);
 }
 
-fn forgetDurableWithSync(self: *Bank, parent_id: u32, sync_dir: *const fn (Io, []const u8) anyerror!void) !u32 {
+fn forgetDurableWithSync(self: *Bank, parent_id: u32, sync_dir: *const fn (Io, []const u8) anyerror!void) !ForgetOutcome {
     var taken_n: usize = 0;
     var revived_n: usize = 0;
     for (self.units.items) |u| {
         if (u.parent_id == parent_id) taken_n += 1 else if (u.gate.superseded_by == parent_id) revived_n += 1;
     }
-    if (taken_n == 0 and revived_n == 0) return 0;
+    if (taken_n == 0 and revived_n == 0) return .{};
+    var out: ForgetOutcome = .{};
+    const revived_ids = self.revivedParents(parent_id, &out.restored_ids) orelse return error.TooManyRestoredParents;
+    out.restored_count = @intCast(revived_ids);
+    out.restored_total = @intCast(revived_ids);
     if (self.calibrated and self.base_saved and self.pending_deltas < 16 and self.unflushed_from == self.units.items.len and self.skill_rec.len == 0) {
         var committed = false;
         var commit_error: ?anyerror = null;
@@ -114,9 +124,9 @@ fn forgetDurableWithSync(self: *Bank, parent_id: u32, sync_dir: *const fn (Io, [
             if (!committed) return e;
             commit_error = e;
         };
-        const removed = self.forgetParent(parent_id);
+        const outcome = self.forgetParentDetailed(parent_id) catch |e| return e;
         if (commit_error) |e| return e;
-        return removed;
+        return outcome;
     }
     const Taken = struct { at: usize, unit: Unit };
     const taken = try self.gpa.alloc(Taken, taken_n);
@@ -186,7 +196,8 @@ fn forgetDurableWithSync(self: *Bank, parent_id: u32, sync_dir: *const fn (Io, [
     }
     self.rebuildBridges() catch {};
     if (commit_error) |e| return e;
-    return @intCast(taken_n);
+    out.removed = @intCast(taken_n);
+    return out;
 }
 
 /// Marks a replacement only when its tombstone or compacted base is durable; pre-publication errors restore every flag.

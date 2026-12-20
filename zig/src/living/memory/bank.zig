@@ -27,6 +27,16 @@ pub const TeachChunkInput = types.TeachChunkInput;
 pub const ConsolidateReport = types.ConsolidateReport;
 pub const ConsolidateOutcome = lesson_mod.ConsolidateOutcome;
 
+pub const max_restored_parents = 16;
+
+/// What one forget did: units removed and the distinct parents fully revived by it.
+pub const ForgetOutcome = struct {
+    removed: u32 = 0,
+    restored_ids: [max_restored_parents]u32 = @splat(0),
+    restored_count: u8 = 0,
+    restored_total: u32 = 0,
+};
+
 pub const Bank = struct {
     gpa: Allocator,
     io: Io,
@@ -214,6 +224,44 @@ pub const Bank = struct {
 
     /// Removes `parent_id`'s units and restores any belief that `parent_id` had superseded.
     pub fn forgetParent(self: *Bank, parent_id: u32) u32 {
+        return self.forgetUnits(parent_id);
+    }
+
+    /// `forgetParent` reporting the distinct revived parents; more than `max_restored_parents` errs first.
+    pub fn forgetParentDetailed(self: *Bank, parent_id: u32) error{TooManyRestoredParents}!ForgetOutcome {
+        var out: ForgetOutcome = .{};
+        const n = self.revivedParents(parent_id, &out.restored_ids) orelse return error.TooManyRestoredParents;
+        out.restored_count = @intCast(n);
+        out.restored_total = @intCast(n);
+        out.removed = self.forgetUnits(parent_id);
+        return out;
+    }
+
+    /// Distinct parents `parent_id` fully revives: at least one unit restored and none left superseded.
+    pub fn revivedParents(self: *const Bank, parent_id: u32, out: *[max_restored_parents]u32) ?usize {
+        var n: usize = 0;
+        for (self.units.items) |u| {
+            if (u.parent_id == parent_id or u.gate.superseded_by != parent_id) continue;
+            var seen = false;
+            for (out[0..n]) |id| if (id == u.parent_id) {
+                seen = true;
+                break;
+            };
+            if (seen) continue;
+            var still = false;
+            for (self.units.items) |v| if (v.parent_id == u.parent_id and v.gate.superseded_by != 0 and v.gate.superseded_by != parent_id) {
+                still = true;
+                break;
+            };
+            if (still) continue;
+            if (n == out.len) return null;
+            out[n] = u.parent_id;
+            n += 1;
+        }
+        return n;
+    }
+
+    fn forgetUnits(self: *Bank, parent_id: u32) u32 {
         var removed: u32 = 0;
         var restored: u32 = 0;
         var touched_standing = false;
@@ -327,6 +375,11 @@ pub const Bank = struct {
     /// Forgets `parent_id` on disk before in memory: on a failed write the bank is exactly as it was, and errs.
     pub fn forgetDurable(self: *Bank, parent_id: u32) !u32 {
         return save_mod.forgetDurable(self, parent_id);
+    }
+
+    /// `forgetDurable` with the distinct revived parents reported by the durable commit.
+    pub fn forgetDurableDetailed(self: *Bank, parent_id: u32) !ForgetOutcome {
+        return save_mod.forgetDurableDetailed(self, parent_id);
     }
 
     /// Durable standalone supersession; a precommit failure leaves every gate and skill unchanged.
