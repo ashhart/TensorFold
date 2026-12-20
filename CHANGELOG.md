@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Packed prompt-lookup index:** Replaced the wide prompt-lookup table in `core/lanes` with a compact 24/32-bit open-addressed index (`83.9 MiB -> 13.6 MiB` at 1M tokens, bit-identical draft selection).
+
 - muse_glimmer(metal): add universal EXL3 support (mul1/mcg, padded lm_head, DFlash-2, vision) (#10707). Thanks to @mrv777.
 
 - perf(nemochonk_cuda): bit-exact Blackwell sm_121 cp.async + swizzled ldmatrix MMA, LBF11, GDP, and DSA (#10918)
