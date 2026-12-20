@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(nemochonk_cuda): bit-exact Blackwell sm_121 cp.async + swizzled ldmatrix MMA, LBF11, GDP, and DSA (#10918)
+
 - nemochonk: Tekken v15 native MODEL_SETTINGS json_schema, canonical AVAILABLE_TOOLS, and turn merging (#10920)
 
 - Add grouped-window and 512-slot multi-stream planned CUDA TFQ MoE expert kernels preserving exact one-row bytes (#10573, carries #8990, #8993, thanks @ajensenwaud)
