@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Wire opt-in --auto-serve-tuner (off|shadow|canary) into live LaneHost with single-knob prefill_chunk canary and automatic rollback (#10810)
+
 - Report TFQ format in tensorfold info for GLM-5.3 Flash records and pull-style symlinks (#10802)
 
 - Index entries, free slots, and followers in inflight_prefix.Coordinator for O(1) lookups (#10801)
