@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal(glm): share KDA decode window and parts helpers via glm_kda_common (#10501, carries #10452, thanks @lxman)
+
 - fix(tools): validate qr_collect server origins, payloads, follow batches, and Unix sockets (#9640).
 
 - Fix Windows first-pass flakes in sleep_wake_wiring_test and multi-GiB sparse test fixtures (#10848)
