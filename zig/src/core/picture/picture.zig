@@ -154,8 +154,7 @@ pub fn decodeWithLimits(io: std.Io, a: Allocator, bytes: []const u8, limits: Lim
         .tiff => try tiff.decodeWithLimits(a, bytes, limits),
         .unknown => return error.Invalid,
     };
-    defer a.free(s.data);
-    return finish(a, s);
+    return finishOwned(a, s);
 }
 
 /// 0.6.6's words for each refusal.
@@ -225,6 +224,16 @@ pub fn finish(a: Allocator, s: Samples) Allocator.Error!Rgb {
     return .{ .width = w, .height = h, .pixels = out };
 }
 
+/// `finish` for a `Samples` the caller owned: an identity pixel map moves `s.data` into `Rgb`; other paths free it.
+pub fn finishOwned(a: Allocator, s: Samples) Allocator.Error!Rgb {
+    const w, const h = orientedSize(s);
+    if (s.channels == 3 and s.data.len == w * h * 3 and (s.orientation < 2 or s.orientation > 8)) {
+        return .{ .width = w, .height = h, .pixels = s.data };
+    }
+    defer a.free(s.data);
+    return finish(a, s);
+}
+
 /// `c` at `alpha` over white, rounded as an exact division by 255 (an opaque pixel keeps its value).
 pub fn overWhite(c: u8, alpha: u8) u8 {
     const t = @as(u32, 255) * (255 - alpha) + @as(u32, c) * alpha + 128;
@@ -245,4 +254,5 @@ test {
     _ = normalize;
     _ = @import("normalize_test.zig");
     _ = @import("picture_test.zig");
+    _ = @import("finish_owned_test.zig");
 }
