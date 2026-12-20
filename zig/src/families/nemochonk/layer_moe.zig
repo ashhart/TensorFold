@@ -34,8 +34,8 @@ pub fn encodeMoeGateDownFrom(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Mo
         });
         return;
     }
-    k.denseWv(e, x_in, m.gate, sc.ref("rlogits"), true, .{ .K = H, .N = c.experts, .rows = rows, .x_stride = H, .y_stride = c.experts }, sc.ref("lbf11_xp"));
-    k.denseWv(e, x_in, m.down_proj, sc.ref("lat_in"), false, .{ .K = H, .N = L, .rows = rows, .x_stride = H, .y_stride = L }, sc.ref("lbf11_xp"));
+    k.denseWv(e, x_in, m.gate, sc.ref("rlogits"), true, .{ .K = H, .N = c.experts, .rows = rows, .x_stride = H, .y_stride = c.experts }, null);
+    k.denseWv(e, x_in, m.down_proj, sc.ref("lat_in"), false, .{ .K = H, .N = L, .rows = rows, .x_stride = H, .y_stride = L }, null);
 }
 
 pub fn encodeMoeGateDown(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows: u32) void {
@@ -305,11 +305,12 @@ pub fn encodeMoeUp(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows: u
         .rows = rows,
         .x_stride = x.c.latent,
         .y_stride = x.c.hidden,
-    }, x.sc.ref("lbf11_xp"));
+    }, null);
 }
 
 pub fn encodeMoeSharedW1(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows: u32) void {
-    const wv_act = (rows >= 6 and rows <= 16 and m.shared_w1.lbf11 != null and m.shared_w2.lbf11 != null);
+    const wv_act = (rows >= 6 and rows <= 16 and m.shared_w1.lbf11 != null and m.shared_w2.lbf11 != null and
+        x.k.lbf11ChainWv(x.c.hidden, x.c.moe_inter, x.c.hidden, rows));
     x.k.denseEx(e, x.sc.ref("x_ffn"), x.sc.ref("x_ffn_aux"), x.auxMode(rows), m.shared_w1, x.sc.ref("sh_act"), false, wv_act, .{
         .K = x.c.hidden,
         .N = x.c.moe_inter,
@@ -321,7 +322,8 @@ pub fn encodeMoeSharedW1(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, r
 }
 
 pub fn encodeMoeSharedW2(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows: u32) void {
-    const wv_act = (rows >= 6 and rows <= 16 and m.shared_w1.lbf11 != null and m.shared_w2.lbf11 != null);
+    const wv_act = (rows >= 6 and rows <= 16 and m.shared_w1.lbf11 != null and m.shared_w2.lbf11 != null and
+        x.k.lbf11ChainWv(x.c.hidden, x.c.moe_inter, x.c.hidden, rows));
     x.k.denseEx(e, x.sc.ref("sh_act"), x.sc.ref("sh_act"), if (wv_act) .wv else .bf16, m.shared_w2, x.sc.ref("s_out"), false, false, .{
         .K = x.c.moe_inter,
         .N = x.c.hidden,

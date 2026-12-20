@@ -69,9 +69,9 @@ pub fn encodeGdpProj(x: Ctx, e: mtl.ComputeEncoder, g: *const weights.Gdp) void 
 
     const da = kernels.DenseArgs{ .K = H, .N = stride, .rows = sc.rows, .x_stride = H, .y_stride = stride };
     if (sc.rows >= 17 and g.qkvg_fused.raw_freed) {
-        denseUnpack(k, e, sc.ref("x_mixer"), g.qkvg_fused, sc.ref("qkvg"), false, da, sc.ref("lbf11_xp"), sc.ref("lbf11_unpack"));
+        denseUnpack(k, e, sc.ref("x_mixer"), g.qkvg_fused, sc.ref("qkvg"), false, da, null, sc.ref("lbf11_unpack"));
     } else {
-        k.denseEx(e, sc.ref("x_mixer"), sc.ref("x_mixer_aux"), x.auxMode(sc.rows), g.qkvg_fused, sc.ref("qkvg"), false, false, da, sc.ref("lbf11_xp"));
+        k.denseEx(e, sc.ref("x_mixer"), sc.ref("x_mixer_aux"), x.auxMode(sc.rows), g.qkvg_fused, sc.ref("qkvg"), false, false, da, null);
     }
 }
 
@@ -244,7 +244,7 @@ pub fn encodeDsaProj(x: Ctx, e: mtl.ComputeEncoder, d: *const weights.Dsa, rows:
         .rows = rows,
         .x_stride = H,
         .y_stride = stride,
-    }, x.sc.ref("lbf11_xp"));
+    }, null);
 }
 
 pub fn runDsa(
@@ -297,7 +297,7 @@ pub fn runDsa(
             .rows = rows,
             .x_stride = H,
             .y_stride = c.ix_heads,
-        }, sc.ref("lbf11_xp"));
+        }, null);
     };
     sync(e);
 
@@ -311,7 +311,7 @@ pub fn runDsa(
             .rows = rows,
             .x_stride = H,
             .y_stride = c.ix_heads * c.ix_dim,
-        }, sc.ref("lbf11_xp"));
+        }, null);
     };
     sync(e);
 
@@ -354,7 +354,8 @@ pub fn runDenseFfn(x: Ctx, e: mtl.ComputeEncoder, df: *const weights.DenseFfn, r
     const c = x.c;
     const k = x.k;
     const sc = x.sc;
-    const wv_act = (rows >= 6 and rows <= 8 and df.w1.lbf11 != null and df.w2.lbf11 != null);
+    const wv_act = (rows >= 6 and rows <= 16 and df.w1.lbf11 != null and df.w2.lbf11 != null and
+        k.lbf11ChainWv(c.hidden, c.dense_inter, c.hidden, rows));
     k.denseEx(e, sc.ref("x_ffn"), sc.ref("x_ffn_aux"), x.auxMode(rows), df.w1, sc.ref("dense_act"), false, wv_act, .{
         .K = c.hidden,
         .N = c.dense_inter,

@@ -288,7 +288,7 @@ pub fn runDsaMoeConcurrent(
             .rows = rows,
             .x_stride = H,
             .y_stride = c.ix_heads,
-        }, sc.ref("lbf11_xp"));
+        }, null);
     };
     layer.encodeMoeGateDown(x, e, m, rows);
     layer.sync(e);
@@ -304,7 +304,7 @@ pub fn runDsaMoeConcurrent(
             .rows = rows,
             .x_stride = H,
             .y_stride = c.ix_heads * c.ix_dim,
-        }, sc.ref("lbf11_xp"));
+        }, null);
     };
     layer.encodeMoeTopk(x, e, m, rows);
     layer.sync(e);
