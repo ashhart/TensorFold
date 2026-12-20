@@ -25,6 +25,7 @@ const batch_graph = @import("batch_graph.zig");
 const batch_target = @import("batch_target.zig");
 const batch_tree = @import("batch_tree.zig");
 const batch_prof = @import("batch_prof.zig");
+const marks = @import("marks.zig");
 
 pub const Error = error{ BadWindow, NotAChain, RowsCap, BadPlan, TreeWindow, Sampling, Slots };
 
@@ -141,6 +142,12 @@ pub const Batch = struct {
             };
             std.log.scoped(.dsv41).info("row graphs: on, buckets up to {d} rows, context buckets of {d}{s}", .{ cap, s.bucket, if (b.rg.split) " (split after the head's layers)" else "" });
         }
+        // TF_DSV41_GRAPH_MARKS: a ring of timing events the row windows record at their block groups' boundaries
+        const stride = try @import("sys").environment.read(u32, "TF_DSV41_GRAPH_MARKS", 0);
+        if (stride > 0) {
+            r.marks = try marks.Marks.create(gpa, r.d, stride);
+            std.log.scoped(.dsv41).info("graph marks: {d} timing events, a mark every {d} block groups{s}", .{ marks.max, stride, if (s.on) "" else ", the windows eager (no graphs)" });
+        }
         const bindings = [_]run.Runner.External{
             .{ .role = rowmode.table_role, .addr = b.tab.dev.ptr },
             .{ .role = taps_stash_role, .addr = if (b.taps_stash) |buf| buf.ptr else 0 },
@@ -161,6 +168,13 @@ pub const Batch = struct {
         if (b.prof) |p| {
             p.log(b.f.comm.rank());
             b.gpa.destroy(p);
+        }
+        if (b.f.runner.marks) |m| {
+            // the last window's marks, read once the device is quiet (nothing waits for a replay in deinit)
+            if (m.pending != .none) b.f.runner.stream.synchronize() catch {};
+            m.readPending();
+            m.destroy(b.gpa);
+            b.f.runner.marks = null;
         }
         if (b.g) |*g| g.deinit();
         for (b.stash.items) |*x| x.buf.free();
@@ -295,6 +309,17 @@ pub const Batch = struct {
         defer if (r.taps_mark) |*m| {
             m.armed = false;
         };
+        // TF_DSV41_GRAPH_MARKS: read the previous window, plan this whole one, bracket its launch
+        const mk = r.marks;
+        if (mk) |m| {
+            m.readPending();
+            m.planWindow(cs);
+            r.mark_base = 0;
+            try m.roundStart(r.stream);
+        }
+        defer if (mk) |m| {
+            m.armed = false;
+        };
         pt.mark(.bookkeep);
         if (b.g) |*g| {
             const fp = b.fingerprint();
@@ -302,6 +327,8 @@ pub const Batch = struct {
             // TF_DSV41_ROUND_GRAPH=split: the head's graph, then the tail's, launched while the GPU runs the head
             const at = if (b.rg.split) round_graph.splitAt(cs, b.rg.head) else null;
             const parts: [2][2]usize = if (at) |i| .{ .{ 0, i }, .{ i, cs.len } } else .{ .{ 0, cs.len }, .{ cs.len, cs.len } };
+            var captured = false;
+            var eager = false;
             for (parts, 0..) |sp, pi| {
                 if (sp[0] == sp[1]) continue;
                 b.span = sp;
@@ -311,20 +338,26 @@ pub const Batch = struct {
                 pt.mark(if (pi == 0) .launch_head else .launch_tail);
                 switch (out) {
                     .captured => {
+                        captured = true;
                         const ns = ph.nowNs() - t0;
                         b.stats.captures += 1;
                         b.stats.capture_ns += ns;
                         if ((try graphLog())) std.log.scoped(.dsv41).info("row graphs: capture {d} ({d} rows, context bucket {d}, part {d}) in {d:.1} ms", .{ g.cache.stats.captured, pk.rows, pk.ctx, pk.part, @as(f64, @floatFromInt(ns)) / 1e6 });
                     },
-                    .eager => b.stats.eager += 1,
+                    .eager => {
+                        b.stats.eager += 1;
+                        eager = true;
+                    },
                     .replayed => {},
                 }
                 if (outcomeLog(out, g)) std.log.scoped(.dsv41).info("row graphs: capture {d} ({d} rows, context bucket {d}, part {d}), {d} replayed", .{ g.cache.stats.captured, pk.rows, pk.ctx, pk.part, g.cache.stats.replayed });
             }
+            if (mk) |m| try m.roundEnd(r.stream, if (captured) .capture else if (eager) .eager else .replay);
             if (at != null) b.stats.split += 1;
             return f.gatedEnd();
         }
         try r.timedWindow(cs);
+        if (mk) |m| try m.roundEnd(r.stream, .eager);
         try f.gatedEnd();
     }
 

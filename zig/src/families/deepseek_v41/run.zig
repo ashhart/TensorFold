@@ -8,6 +8,7 @@ const buffers = @import("buffers.zig");
 const load = @import("cuda_weights.zig");
 const tc = @import("triton_call.zig");
 const rp = dk.replay;
+const mk = @import("marks.zig");
 
 /// A call timer behind the runner (profile.zig's Profile.timer); its methods forward to the timer's own.
 pub const Timer = struct {
@@ -72,6 +73,10 @@ pub const Runner = struct {
     dfr: ?*Side = null,
     /// TF_DSV41_DRAFT_OVERLAP: the event a row window records after its last "w.taps" writer, for the next window only
     taps_mark: ?TapsMark = null,
+    /// TF_DSV41_GRAPH_MARKS: the row windows' timing marks (marks.zig); null: off
+    marks: ?*mk.Marks = null,
+    /// the index `cs[0]` holds in the window's own program (a split window's second graph continues it)
+    mark_base: u32 = 0,
     /// Runner.guard: the programs (programKey) whose every Triton call the AOT set resolved
     verified: std.AutoHashMapUnmanaged(u64, void) = .empty,
     /// Runner.guard: each Triton function's runtime parameters (built at the first window)
@@ -349,10 +354,12 @@ pub const Runner = struct {
         errdefer r.dropForks(); // a failed window (or capture) leaves no fork for the next one to join
         const mark = r.markAt(cs);
         for (cs, 0..) |*c, i| {
+            try r.markDue(@intCast(i));
             try r.issue(c);
             if (i == mark) try r.recordMark(c);
         }
         try r.join();
+        try r.markDue(@intCast(cs.len));
     }
 
     /// Issues `cs` on `stream` instead of the runner's (a drafter program beside a row window); nothing joins.
@@ -382,9 +389,18 @@ pub const Runner = struct {
         m.recorded += 1;
     }
 
+    /// TF_DSV41_GRAPH_MARKS: records the mark the plan places before call `i` of the window (marks.zig, run.mark_base).
+    fn markDue(r: *Runner, i: u32) !void {
+        const m = r.marks orelse return;
+        if (!m.armed or !mk.Plan.due(&m.p, m.next, r.mark_base, i)) return;
+        try mk.Marks.record(m.all[m.next], r.stream);
+        m.next += 1;
+    }
+
     fn windowChecked(r: *Runner, cs: []const calls.Call) !void {
         const mark = r.markAt(cs);
         for (cs, 0..) |*c, i| {
+            try r.markDue(@intCast(i));
             r.issue(c) catch |e| {
                 std.log.err("sync-each: call {d}/{d} {s} failed to issue ({t})", .{ i, cs.len, c.name, e });
                 return e;
@@ -396,6 +412,7 @@ pub const Runner = struct {
             };
         }
         try r.join();
+        try r.markDue(@intCast(cs.len));
     }
 
     /// An eager decode window, each call timed when TF_DSV41_PROFILE is set (never inside a graph capture).
@@ -408,11 +425,13 @@ pub const Runner = struct {
         const mark = r.markAt(cs);
         for (cs, 0..) |*c, i| {
             try p.before(r.stream, c);
+            try r.markDue(@intCast(i));
             try r.issue(c);
             if (i == mark) try r.recordMark(c);
             try p.after(r.stream);
         }
         try r.join();
+        try r.markDue(@intCast(cs.len));
         try p.end(r.stream);
     }
 };
