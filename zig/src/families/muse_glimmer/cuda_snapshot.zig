@@ -1,4 +1,4 @@
-//! Host-RAM prompt-cache KV snapshot save/restore for Muse-Glimmer-1.5-30B CUDA (target hybrid KV + DFlash-2 KV).
+//! Host-RAM prompt-cache KV snapshot save/restore for Muse-Glimmer-1.5-30B CUDA (pinned async staging).
 const std = @import("std");
 const cuda = @import("cuda");
 const cfg_mod = @import("cuda_config.zig");
@@ -31,6 +31,7 @@ pub fn ringSpans(at: u32, window: usize, ring_slots: usize) RingSpans {
 }
 
 pub const Snap = struct {
+    id: u64 = 0,
     at: u32,
     has_drafter: bool,
     kv_bytes: []u8,
@@ -72,37 +73,112 @@ fn uploadBytes(d: *const cuda.Driver, dst: u64, bytes: []const u8) !void {
     try d.check(d.api.cuMemcpyHtoD_v2(dst, bytes.ptr, bytes.len), "cuMemcpyHtoD");
 }
 
-fn copyRing(
+const PinnedSave = struct {
     d: *const cuda.Driver,
-    dev_base: u64,
-    host_buf: []u8,
-    off: *usize,
-    spans: RingSpans,
-    row_bytes: usize,
-    comptime save_dir: bool,
-) !void {
+    s: cuda.Stream,
+    stage: ?[]u8,
+    pending_dst: [256][]u8 = undefined,
+    pending_off: [256]usize = undefined,
+    pending_n: usize = 0,
+    used: usize = 0,
+
+    fn flush(p: *PinnedSave) !void {
+        if (p.pending_n == 0) return;
+        const st = p.stage.?;
+        try p.s.synchronize();
+        for (0..p.pending_n) |i| {
+            const dst = p.pending_dst[i];
+            @memcpy(dst, st[p.pending_off[i]..][0..dst.len]);
+        }
+        p.pending_n = 0;
+        p.used = 0;
+    }
+
+    fn copy(p: *PinnedSave, dev_src: u64, dst: []u8) !void {
+        if (dst.len == 0) return;
+        const st = p.stage orelse {
+            try cuda.memory.download(p.d, dev_src, dst);
+            return;
+        };
+        var at: usize = 0;
+        while (at < dst.len) {
+            if (p.used == st.len or p.pending_n == p.pending_dst.len) try p.flush();
+            const take = @min(dst.len - at, st.len - p.used);
+            const off = p.used;
+            try p.d.check(
+                p.d.api.cuMemcpyDtoHAsync_v2(st.ptr + off, dev_src + @as(u64, at), take, p.s.handle),
+                "cuMemcpyDtoHAsync",
+            );
+            p.pending_dst[p.pending_n] = dst[at..][0..take];
+            p.pending_off[p.pending_n] = off;
+            p.pending_n += 1;
+            p.used += take;
+            at += take;
+        }
+    }
+};
+
+const PinnedRestore = struct {
+    d: *const cuda.Driver,
+    s: cuda.Stream,
+    stage: ?[]u8,
+    used: usize = 0,
+
+    fn flush(p: *PinnedRestore) !void {
+        if (p.used == 0) return;
+        try p.s.synchronize();
+        p.used = 0;
+    }
+
+    fn copy(p: *PinnedRestore, dev_dst: u64, src: []const u8) !void {
+        if (src.len == 0) return;
+        const st = p.stage orelse {
+            try uploadBytes(p.d, dev_dst, src);
+            return;
+        };
+        var at: usize = 0;
+        while (at < src.len) {
+            if (p.used == st.len) try p.flush();
+            const take = @min(src.len - at, st.len - p.used);
+            const off = p.used;
+            @memcpy(st[off..][0..take], src[at..][0..take]);
+            try p.d.check(
+                p.d.api.cuMemcpyHtoDAsync_v2(dev_dst + @as(u64, at), st.ptr + off, take, p.s.handle),
+                "cuMemcpyHtoDAsync",
+            );
+            p.used += take;
+            at += take;
+        }
+    }
+};
+
+fn copyRingSave(p: *PinnedSave, dev_base: u64, host_buf: []u8, off: *usize, spans: RingSpans, row_bytes: usize) !void {
     const b1 = spans.first_rows * row_bytes;
     if (b1 > 0) {
-        const dev1 = dev_base + @as(u64, spans.start_slot) * @as(u64, row_bytes);
-        if (save_dir) {
-            try cuda.memory.download(d, dev1, host_buf[off.*..][0..b1]);
-        } else {
-            try uploadBytes(d, dev1, host_buf[off.*..][0..b1]);
-        }
+        try p.copy(dev_base + @as(u64, spans.start_slot) * @as(u64, row_bytes), host_buf[off.*..][0..b1]);
         off.* += b1;
     }
     const b2 = spans.second_rows * row_bytes;
     if (b2 > 0) {
-        if (save_dir) {
-            try cuda.memory.download(d, dev_base, host_buf[off.*..][0..b2]);
-        } else {
-            try uploadBytes(d, dev_base, host_buf[off.*..][0..b2]);
-        }
+        try p.copy(dev_base, host_buf[off.*..][0..b2]);
         off.* += b2;
     }
 }
 
-/// Download live target KV (and optional DFlash-2 ring KV + end-of-prompt logits) for `slot` at position `at`.
+fn copyRingRestore(p: *PinnedRestore, dev_base: u64, host_buf: []const u8, off: *usize, spans: RingSpans, row_bytes: usize) !void {
+    const b1 = spans.first_rows * row_bytes;
+    if (b1 > 0) {
+        try p.copy(dev_base + @as(u64, spans.start_slot) * @as(u64, row_bytes), host_buf[off.*..][0..b1]);
+        off.* += b1;
+    }
+    const b2 = spans.second_rows * row_bytes;
+    if (b2 > 0) {
+        try p.copy(dev_base, host_buf[off.*..][0..b2]);
+        off.* += b2;
+    }
+}
+
+/// Download live target KV (and optional DFlash-2 ring KV + logits) for `slot` at position `at`.
 pub fn save(
     gpa: std.mem.Allocator,
     kv: *const KvCache,
@@ -113,6 +189,7 @@ pub fn save(
     last_logits_dev: u64,
     last_pick: fwd.Pick,
     save_logits: bool,
+    stage_opt: ?[]u8,
 ) !*Snap {
     const cfg = &kv.config;
     if (at == 0 or at > kv.plan.context) return error.NotAtMark;
@@ -138,18 +215,19 @@ pub fn save(
     const logits_opt: ?[]f32 = if (save_logits and last_logits_dev != 0) try gpa.alloc(f32, cfg.vocab) else null;
     errdefer if (logits_opt) |lg| gpa.free(lg);
 
+    var ps: PinnedSave = .{ .d = kv.d, .s = s, .stage = stage_opt };
     var off: usize = 0;
     const full_bytes: usize = @as(usize, at) * kv_row;
     for (0..cfg.layers) |li| {
         if (cfg.isFull(li)) {
-            try cuda.memory.download(kv.d, kv.kPtr(slot, li), kv_buf[off..][0..full_bytes]);
+            try ps.copy(kv.kPtr(slot, li), kv_buf[off..][0..full_bytes]);
             off += full_bytes;
-            try cuda.memory.download(kv.d, kv.vPtr(slot, li), kv_buf[off..][0..full_bytes]);
+            try ps.copy(kv.vPtr(slot, li), kv_buf[off..][0..full_bytes]);
             off += full_bytes;
         } else {
             const spans = ringSpans(at, cfg.sliding_window, @intCast(kv.slotsForLayer(li)));
-            try copyRing(kv.d, kv.kPtr(slot, li), kv_buf, &off, spans, kv_row, true);
-            try copyRing(kv.d, kv.vPtr(slot, li), kv_buf, &off, spans, kv_row, true);
+            try copyRingSave(&ps, kv.kPtr(slot, li), kv_buf, &off, spans, kv_row);
+            try copyRingSave(&ps, kv.vPtr(slot, li), kv_buf, &off, spans, kv_row);
         }
     }
 
@@ -160,14 +238,15 @@ pub fn save(
         for (0..dr.c.layers) |li| {
             const k_base = dr.kc[li] + @as(u64, slot) * slot_bytes;
             const v_base = dr.vc[li] + @as(u64, slot) * slot_bytes;
-            try copyRing(kv.d, k_base, kv_buf, &off, spans, df_row, true);
-            try copyRing(kv.d, v_base, kv_buf, &off, spans, df_row, true);
+            try copyRingSave(&ps, k_base, kv_buf, &off, spans, df_row);
+            try copyRingSave(&ps, v_base, kv_buf, &off, spans, df_row);
         }
     }
 
     if (logits_opt) |lg| {
-        try cuda.memory.download(kv.d, last_logits_dev, std.mem.sliceAsBytes(lg));
+        try ps.copy(last_logits_dev, std.mem.sliceAsBytes(lg));
     }
+    try ps.flush();
 
     snap.* = .{
         .at = at,
@@ -179,6 +258,15 @@ pub fn save(
     return snap;
 }
 
+/// Upload only `last_logits` for a resident VRAM slot hit (0 bytes of KV uploaded).
+pub fn restoreLogitsOnly(d: *const cuda.Driver, s: cuda.Stream, snap: *const Snap, last_logits_dev: u64, stage_opt: ?[]u8) !void {
+    const lg = snap.last_logits orelse return;
+    if (last_logits_dev == 0) return;
+    var pr: PinnedRestore = .{ .d = d, .s = s, .stage = stage_opt };
+    try pr.copy(last_logits_dev, std.mem.sliceAsBytes(lg));
+    try pr.flush();
+}
+
 /// Upload a host-RAM snapshot back into `slot`'s target KV (and optional DFlash-2 ring KV + logits).
 pub fn restore(
     kv: *const KvCache,
@@ -187,6 +275,7 @@ pub fn restore(
     slot: usize,
     snap: *const Snap,
     last_logits_dev: u64,
+    stage_opt: ?[]u8,
 ) !void {
     const cfg = &kv.config;
     if (snap.at == 0 or snap.at > kv.plan.context) return error.NotAtMark;
@@ -195,18 +284,19 @@ pub fn restore(
 
     const kv_row: usize = cfg.kv_heads * cfg.head_dim * @as(usize, @intCast(cfg.dtype.byteSize()));
     const full_bytes: usize = @as(usize, snap.at) * kv_row;
+    var pr: PinnedRestore = .{ .d = kv.d, .s = s, .stage = stage_opt };
     var off: usize = 0;
 
     for (0..cfg.layers) |li| {
         if (cfg.isFull(li)) {
-            try uploadBytes(kv.d, kv.kPtr(slot, li), snap.kv_bytes[off..][0..full_bytes]);
+            try pr.copy(kv.kPtr(slot, li), snap.kv_bytes[off..][0..full_bytes]);
             off += full_bytes;
-            try uploadBytes(kv.d, kv.vPtr(slot, li), snap.kv_bytes[off..][0..full_bytes]);
+            try pr.copy(kv.vPtr(slot, li), snap.kv_bytes[off..][0..full_bytes]);
             off += full_bytes;
         } else {
             const spans = ringSpans(snap.at, cfg.sliding_window, @intCast(kv.slotsForLayer(li)));
-            try copyRing(kv.d, kv.kPtr(slot, li), snap.kv_bytes, &off, spans, kv_row, false);
-            try copyRing(kv.d, kv.vPtr(slot, li), snap.kv_bytes, &off, spans, kv_row, false);
+            try copyRingRestore(&pr, kv.kPtr(slot, li), snap.kv_bytes, &off, spans, kv_row);
+            try copyRingRestore(&pr, kv.vPtr(slot, li), snap.kv_bytes, &off, spans, kv_row);
         }
     }
 
@@ -217,12 +307,13 @@ pub fn restore(
         for (0..dr.c.layers) |li| {
             const k_base = dr.kc[li] + @as(u64, slot) * slot_bytes;
             const v_base = dr.vc[li] + @as(u64, slot) * slot_bytes;
-            try copyRing(kv.d, k_base, snap.kv_bytes, &off, spans, df_row, false);
-            try copyRing(kv.d, v_base, snap.kv_bytes, &off, spans, df_row, false);
+            try copyRingRestore(&pr, k_base, snap.kv_bytes, &off, spans, df_row);
+            try copyRingRestore(&pr, v_base, snap.kv_bytes, &off, spans, df_row);
         }
     }
 
     if (snap.last_logits) |lg| if (last_logits_dev != 0) {
-        try uploadBytes(kv.d, last_logits_dev, std.mem.sliceAsBytes(lg));
+        try pr.copy(last_logits_dev, std.mem.sliceAsBytes(lg));
     };
+    try pr.flush();
 }

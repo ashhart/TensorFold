@@ -228,3 +228,34 @@ test "cuda snapshot ring spans handle linear and wrapped sliding windows" {
     const want_delta: u64 = 13 * (5000 - 1000) * 512 * 2 + 39 * (2048 - 1000) * 512 * 2;
     try std.testing.expectEqual(want_delta, b5000 - b1000);
 }
+
+test "gpu_rule subset sampling matches full vocab gpu_full.draw bit-for-bit" {
+    const lanes = @import("lanes");
+    const gpa = std.testing.allocator;
+    var logits: [1024]f32 = undefined;
+    var state: u64 = 0x1234_5678_9abc_def0;
+    for (&logits, 0..) |*v, i| {
+        state = state *% 6364136223846793005 +% 1442695040888963407;
+        const raw: i32 = @intCast((state >> 48) & 0xFFFF);
+        v.* = @as(f32, @floatFromInt(raw - 32768)) / 4096.0;
+        if (i == 77 or i == 199) v.* = 5.25; // explicit exact tie
+    }
+    const smp: lanes.Sampling = .{ .temperature = 1.0, .top_p = 0.95, .top_k = 64, .min_p = 0.02, .seed = 42 };
+    const inv_t: f32 = @floatCast(1.0 / smp.temperature);
+
+    // Exact top-64 sorted in (key(v * inv_t) desc, id asc) order, matching tf_mg_topk_f32_p1/p2.
+    var cands: [64]lanes.gpu_rule.Cand = undefined;
+    _ = lanes.gpu_rule.topCands(&logits, inv_t, &cands);
+    var vals: [64]f32 = undefined;
+    var ids: [64]u32 = undefined;
+    for (cands, 0..) |c, i| {
+        vals[i] = logits[c.i];
+        ids[i] = c.i;
+    }
+
+    for (0..32) |pos| {
+        const want = try lanes.gpu_full.draw(gpa, &logits, smp, @intCast(pos), null);
+        const got = try lanes.gpu_rule.sample(gpa, &vals, smp, @intCast(pos), &ids);
+        try std.testing.expectEqual(want, got);
+    }
+}
