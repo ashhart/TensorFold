@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Read NemoChonk Metal private-expert weights through reusable staging buffers to avoid double memory usage during load (CodingEmil) (#10807)
+
 - Report TFQ format in tensorfold info for GLM-5.3 Flash records and pull-style symlinks (#10802)
 
 - Index entries, free slots, and followers in inflight_prefix.Coordinator for O(1) lookups (#10801)
