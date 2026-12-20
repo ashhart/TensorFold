@@ -43,6 +43,10 @@ fn writingPrefix(r: *rows.Rows, prefix: []const u32) bool {
 
 pub fn forget(r: *rows.Rows, prefix: []const u32) !Counts {
     if (prefix.len == 0) return error.EmptyPrefix;
+    if (r.eviction) |tier| {
+        const seen = tier.snapshot();
+        return .{ .states = @intCast(seen.records), .bytes = tier.forget() };
+    }
     var targeted = writingPrefix(r, prefix) or r.forget_pending.matchesAny(prefix);
     for (r.states.items) |s| targeted = targeted or matches(s.tokens, prefix);
     for (r.queue.items) |q| targeted = targeted or matches(q.entry.tokens, prefix);

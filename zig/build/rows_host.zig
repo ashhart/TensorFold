@@ -11,6 +11,7 @@ pub fn tests(b: *std.Build, api: *std.Build.Module, all: *std.Build.Step) void {
     b.step("test-elastic-cache-host", "Interprocess snapshot reservations and idle release").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = elastic_filters })).step);
     const filter = b.option([]const u8, "rows-filter", "One spill lifecycle host regression") orelse "rows_";
     const run = b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{filter} }));
+    b.step("test-active-kv-spill-host", "Active state priority and bounded eviction SSD spill without engine-loop I/O").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"active KV spill:"} })).step);
     b.step("test-rows-host", "Spill lifecycle and file exactness without a GPU").dependOn(&run.step);
     const probe = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/src/native/probe_hash.zig"),

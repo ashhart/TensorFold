@@ -72,7 +72,7 @@ pub fn collect(s: *pc.Store) void {
     var i: usize = 0;
     while (i < s.entries.items.len) {
         const e = s.entries.items[i];
-        if (e.expired and e.borrowers == 0) s.remove(i) else i += 1;
+        if (e.expired and e.borrowers == 0 and e.spill_pins == 0) s.remove(i) else i += 1;
     }
 }
 

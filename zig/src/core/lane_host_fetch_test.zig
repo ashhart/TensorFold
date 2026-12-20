@@ -209,7 +209,11 @@ fn returning(h: *LaneHost, mode: Mode, first: *[706]u32, seen: *Seen) !void {
     defer _ = b.wait();
     defer Gate.open.store(true, .release);
     if (mode != .off) {
-        while (Gate.entered.load(.acquire) == 0) std.Io.sleep(t.io, .fromMilliseconds(1), .awake) catch {};
+        try @import("active_kv_spill_fixture.zig").wait({}, struct {
+            fn entered(_: void) bool {
+                return Gate.entered.load(.acquire) > 0;
+            }
+        }.entered);
         var progress: fixture.Gate = .{};
         const n0 = other.arm(&progress);
         defer _ = other.arm(null);
@@ -420,4 +424,94 @@ test "prefetch: a repeated handoff with both states on disk reads its cut ahead 
     try t.expectEqual(@as(u64, 1), s.counts.made);
     try t.expectEqual(@as(u64, 1), s.counts.used);
     try t.expectEqual(@as(u64, 2), s.reads); // the cut, then the state below, which below() borrows at admission
+}
+
+fn evictionLoad(_: ?*anyopaque, dir: []const u8, name: @import("rows_chain.zig").Name, cap: u64) !*@import("eviction_spill_data.zig").Blob {
+    _ = Gate.entered.fetchAdd(1, .acq_rel);
+    while (!Gate.open.load(.acquire)) std.Io.sleep(t.io, .fromMilliseconds(1), .awake) catch {};
+    return @import("eviction_spill_data.zig").load(dir, name, cap);
+}
+
+fn evictionRun(cancelled: bool) !void {
+    if (comptime !@hasField(pc.rows.Options, "eviction")) return error.NoEvictionWorker;
+    var buf: [128]u8 = undefined;
+    const root = try std.fmt.bufPrint(&buf, "/tmp/tf-active-cache-host-{d}-{d}", .{ platform.c.getpid(), @intFromBool(cancelled) });
+    defer rmTree(root);
+    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(gpa);
+    var target: lanes.fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(gpa, &cfg, target.backend(), clock.clock());
+    defer core.deinit();
+    const family: pc.Snapshots = .{ .ptr = &target, .vtable = &Snaps.vtable };
+    var store = pc.Store.init(gpa, family, .{ .min_gap = 4, .min_prompt = 0 }, 1 << 20);
+    const rows = try pc.rows.attach(gpa, &store, .{
+        .root = root,
+        .identity = 5,
+        .cap = 1 << 30,
+        .floor = 0,
+        .daily = 1 << 30,
+        .spill = .evicted,
+        .eviction = .{ .load = evictionLoad },
+    });
+    defer rows.deinit();
+    defer store.deinit();
+    const worker = rows.eviction.?;
+    var first: [706]u32 = undefined;
+    @memcpy(first[0..700], &prompt(1));
+    try fresh(first[0..700], first[700..]);
+    // Seed the same canonical token-history image the fake backend saves at a completed cut.
+    const kept = try gpa.create(std.ArrayList(u32));
+    kept.* = .empty;
+    try kept.appendSlice(gpa, first[0..600]);
+    const e = try gpa.create(pc.Entry);
+    e.* = .{
+        .tokens = try gpa.dupe(u32, first[0..601]),
+        .at = 600,
+        .decode_spans = &.{},
+        .saved = kept,
+        .bytes = Snaps.bytes(&target, 600),
+        .born = 700,
+        .used = 0,
+        .last = try gpa.dupe(u32, &first),
+    };
+    try @import("prompt_cache_index.zig").add(&store, e);
+    @import("prompt_cache_policy.zig").link(&store, e);
+    store.held += e.bytes;
+    @import("rows_write.zig").queued(rows, e, &.{});
+    store.remove(0);
+    try @import("active_kv_spill_fixture.zig").wait(worker, struct {
+        fn written(w: @TypeOf(worker)) bool {
+            return w.written.load(.acquire) == 1;
+        }
+    }.written);
+    Gate.open.store(false, .release);
+    Gate.entered.store(0, .release);
+    defer Gate.open.store(true, .release);
+    var host = LaneHost.init(gpa, t.io, &core, .{ .lanes = 2 });
+    host.cache = &store;
+    try host.start();
+    defer host.stop();
+    var seen: Seen = .{};
+    try returning(&host, if (cancelled) .cancelled else .on, &first, &seen);
+    if (cancelled) {
+        try t.expectEqual(Reason.cancelled, seen.reason);
+        try t.expectEqual(@as(?u32, null), seen.cached);
+    } else {
+        var want: [8]u32 = undefined;
+        try fresh(&first, &want);
+        try t.expectEqual(Reason.length, seen.reason);
+        try t.expectEqual(@as(?u32, 600), seen.cached);
+        try t.expectEqual(@as(u64, 1), worker.read.load(.acquire));
+        try t.expectEqualSlices(u32, &want, seen.tokens[0..seen.n]);
+    }
+}
+
+test "active KV spill: the first disk hit waits off-loop while another stream decodes and resumes exact tokens" {
+    try evictionRun(false);
+}
+
+test "active KV spill: cancellation ends a disk waiter while another stream keeps decoding" {
+    try evictionRun(true);
 }

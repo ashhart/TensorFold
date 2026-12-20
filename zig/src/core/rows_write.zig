@@ -45,6 +45,7 @@ pub fn queued(r: *Rows, e: *pc.Entry, starts: []const u32) void {
 /// Queue a newly kept entry under request generation `request_gen`; transient families stage only admitted keeps.
 pub fn queuedGen(r: *Rows, e: *pc.Entry, starts: []const u32, request_gen: u64) void {
     if (r.stopped) return;
+    if (r.eviction != null) return @import("prompt_cache_eviction_spill.zig").queued(r, e, starts);
     if (e.image_frame != 0 or e.images.len != 0 or !@import("cache_images.zig").diskSafe(e.tokens)) {
         if (!e.image_noted) pc.note("imprint: {d} tokens kept RAM-only (ImageConversation); image states are not written to disk", .{e.at});
         e.image_noted = true;
@@ -71,11 +72,13 @@ pub fn dropped(r: *Rows, e: *pc.Entry) void {
 }
 
 pub fn pending(r: *const Rows) bool {
+    if (r.eviction != null) return false;
     if (r.sync_writes) return sync.pending(r);
     return r.sliced.active != null or (if (r.worker) |w| w.pending() > 0 else false) or (!r.stopped and (r.spill != .evicted or r.flush_clock != null) and r.queue.items.len > 0);
 }
 
 pub fn ready(r: *const Rows) bool {
+    if (r.eviction != null) return false;
     if (r.sync_writes) return sync.pending(r);
     if (if (r.worker) |w| w.ready() else false) return true;
     if (r.stopped) return false;
@@ -97,6 +100,7 @@ fn blocked(r: *const Rows) bool {
 
 /// A spill copies a queued entry before RAM releases it; an entry already mid-gather abandons in PR 1.
 pub fn evicted(r: *Rows, e: *pc.Entry) void {
+    if (r.eviction != null) return @import("prompt_cache_eviction_spill.zig").offer(r, e);
     if (r.sliced.active) |act| if (act.entry == e) {
         slice.abandon(r, error.EntryDropped);
         return;
@@ -152,6 +156,7 @@ pub fn step(r: *Rows) bool {
 
 /// Reconcile finished jobs and advance sliced gather for at least one file and at most `budget_ns`.
 pub fn stepBudget(r: *Rows, budget_ns: i128) bool {
+    if (r.eviction != null) return false;
     r.expire(false);
     if (r.sync_writes) return sync.step(r);
     reap(r);
@@ -176,6 +181,7 @@ pub fn fence(r: *Rows) void {
 
 /// Stop admits no further jobs; an I/O syscall cannot extend the owner's shutdown deadline.
 pub fn stop(r: *Rows, deadline: i128) void {
+    if (r.eviction) |worker| worker.disable();
     if (r.fetch) |f| f.stopAt(deadline);
     if (r.stopped) return;
     r.stopped = true;
@@ -198,6 +204,7 @@ pub fn stop(r: *Rows, deadline: i128) void {
 
 /// A spill-enabled close also drains RAM, newest first; completed saves keep their cap space over older entries.
 pub fn drain(r: *Rows, deadline: i128) usize {
+    if (r.eviction != null) return 0;
     const previous = r.flush_clock;
     defer r.flush_clock = previous;
     if (r.spill != .off) {

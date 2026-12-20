@@ -78,17 +78,13 @@ pub const Options = struct {
     longest: u32 = 0, // the longest state the host keeps: the permit takes one whole, within the RAM store's budget
     slots: ?usize = null, // --checkpoint-slots: the RAM store's states at most, beside this one (null: the family's)
     max_age_s: u64 = 0,
+    eviction: ?@import("eviction_spill.zig").Options = null,
     cadence: ?cadence.Policy = null, // null reads TF_IMPRINT_MIN_* strictly at open; set overrides in host tests
 };
 
 /// The store under `o`, the RAM store's disk: `o.slots` bounds what it keeps in RAM.
 pub fn attach(gpa: Allocator, store: *pc.Store, o: Options) !*Rows {
-    const r = try Rows.open(gpa, store.family, o);
-    r.sliced.eviction_bytes = @min(write.coldCharge(r, o.longest) catch 0, store.budget); // eviction allowance only
-    write.slice.noteHostPlan(r);
-    store.disk = r;
-    if (o.slots) |n| store.most = n;
-    return r;
+    return @import("prompt_cache_eviction_spill.zig").attach(gpa, store, o, Rows.init, Rows.open);
 }
 
 /// Where --spill-gib's states live: $HOME/.cache/tensorfold/spilled, beside the learned states' root.
@@ -125,6 +121,8 @@ pub const Rows = struct {
     spill: Spill = .off,
     file_io: file.IO = .{},
     worker: ?*write.io.Worker = null,
+    eviction: ?*@import("eviction_spill.zig").Store = null,
+    eviction_store: ?*pc.Store = null,
     staging_bytes: u64 = 1 << 30,
     sliced: write.Sliced = .{},
     sync_writes: bool = false,
@@ -180,6 +178,7 @@ pub const Rows = struct {
 
     pub fn deinit(r: *Rows) void {
         write.stop(r, write.nowNs());
+        if (r.eviction) |worker| worker.close();
         if (r.fetch) |f| f.destroy();
         r.read_cache.deinit(r.gpa);
         r.forget_pending.deinit(r.gpa);
@@ -414,6 +413,7 @@ pub const Rows = struct {
 
     /// Every state and block of this identity forgotten (DELETE /v1/imprint); the queue too. The bytes freed.
     pub fn forgetAll(r: *Rows) u64 {
+        if (r.eviction) |worker| return worker.forget();
         write.fence(r);
         r.read_cache.clear(r.gpa);
         r.forget_pending.clear(r.gpa);
