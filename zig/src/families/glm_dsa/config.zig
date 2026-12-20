@@ -166,6 +166,8 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8) !Config {
     c.dense_inter = try u32Field(t, "intermediate_size");
     c.experts = try u32Field(t, "n_routed_experts");
     c.topk = try u32Field(t, "num_experts_per_tok");
+    if (c.experts == 0 or c.experts > 256 or c.topk == 0 or c.topk > c.experts or c.topk > 8)
+        return error.UnsupportedGlmShape;
     c.moe_inter = try u32Field(t, "moe_intermediate_size");
     c.routed_scale = @floatCast(try float(t, "routed_scaling_factor"));
     c.heads = try u32Field(t, "num_attention_heads");

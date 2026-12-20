@@ -2,6 +2,9 @@
 const std = @import("std");
 
 pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mods: anytype, step: *std.Build.Step) void {
+    const pruned = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM pruned:"} }));
+    b.step("test-glm-pruned-host", "Pruned expert admission, router geometry and stored tensor bounds without devices").dependOn(&pruned.step);
+    step.dependOn(&pruned.step);
     const scratch = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/src/cuda/tfq6_scratch_test.zig"),
         .target = b.graph.host,
