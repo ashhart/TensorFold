@@ -312,6 +312,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             h.host.explain = .{ .ctx = h, .text = explain };
             h.host.cache = if (cache > 0) &h.store else null;
             h.host.keep_reply = cache > 0;
+            if (comptime E.Gpu.kind == .metal and @hasField(Api.LaneHost, "idle_reclaim"))
+                h.host.idle_reclaim = .{ .ctx = h, .reclaim = reclaimIdle };
             try h.host.start();
             h.started = true;
             if (e.mapped_selection) |selection| if (selection.reduced or selection.reserve_unmet) {
@@ -327,6 +329,10 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             if (comptime !@hasDecl(P, "followDecisions")) return error.Clef2NotSplit;
             const j = h.adapter.joint orelse return error.Clef2NotSplit;
             return P.followDecisions(j.ptr);
+        }
+        fn reclaimIdle(ctx: *anyopaque, slots: bool) !void {
+            const h: *Self = @ptrCast(@alignCast(ctx));
+            try h.e.?.reclaimIdle(slots);
         }
         fn policyOf(c: *const cfg.Config, e: anytype) []const u8 {
             if (e.reader.checkpoint.fitq != null) return "Qwen4 FITQ 1.0 projections and routed experts with A8 activations";

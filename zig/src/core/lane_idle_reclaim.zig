@@ -1,0 +1,142 @@
+//! The worker reclaims only while its existing host mutex excludes every request arrival and queued work.
+const std = @import("std");
+pub const grace_ns: i96 = 10 * std.time.ns_per_s;
+
+pub const Owner = struct {
+    ctx: *anyopaque,
+    reclaim: *const fn (*anyopaque, bool) anyerror!void,
+    restore: ?*const fn (*anyopaque) anyerror!void = null,
+    since: ?i96 = null,
+    transient_done: bool = false,
+    slots_done: bool = false,
+
+    pub fn reset(o: *Owner) void {
+        o.since = null;
+        o.transient_done = false;
+        o.slots_done = false;
+    }
+
+    /// Only successful drains advance a phase; a failed completion retains the owner for another idle poll.
+    pub fn poll(o: *Owner, now: i96, busy: bool) void {
+        if (busy) return o.reset();
+        if (o.since == null or now < o.since.?) o.since = now;
+        if (!o.transient_done) {
+            o.reclaim(o.ctx, false) catch return;
+            o.transient_done = true;
+        }
+        if (!o.slots_done and now - o.since.? >= grace_ns) {
+            o.reclaim(o.ctx, true) catch return;
+            o.slots_done = true;
+        }
+    }
+};
+
+fn hasWork(h: anytype) bool {
+    return h.closing.load(.acquire) or h.queued.items.len != 0 or h.admitted.items.len != 0 or
+        h.filling.items.len != 0 or h.cancels.items.len != 0 or h.core.activeCount() != 0 or
+        h.lone_job != null or h.scores.asks.items.len != 0 or h.mem_ops.asks.items.len != 0 or
+        h.lesson_open or h.lessons.items.len != 0;
+}
+
+/// Observe active work under the host lock, without a clock read or backend operation on an active request.
+pub fn observeBusy(h: anytype) void {
+    if (h.idle_reclaim) |*o| if (hasWork(h)) o.reset();
+}
+
+/// After ending the worker activity and idle cache writes, still under the host lock.
+pub fn step(h: anytype) void {
+    const o = if (h.idle_reclaim) |*owner| owner else return;
+    if (hasWork(h)) return o.reset();
+    o.poll(std.Io.Clock.awake.now(h.io).toNanoseconds(), false);
+}
+
+test "Metal idle release: even a request that finishes within one worker turn resets the grace" {
+    const activity = @import("lane_activity.zig");
+    const H = struct { idle_reclaim: ?Owner, weight_release: ?activity.WeightRelease = null };
+    const Counter = struct {
+        calls: usize = 0,
+        fn reclaim(ctx: *anyopaque, _: bool) !void {
+            const c: *@This() = @ptrCast(@alignCast(ctx));
+            c.calls += 1;
+        }
+    };
+    var counter: Counter = .{};
+    var h: H = .{ .idle_reclaim = .{ .ctx = &counter, .reclaim = Counter.reclaim, .since = 0, .transient_done = true } };
+    try activity.restoreWork(&h);
+    try std.testing.expect(h.idle_reclaim.?.since == null);
+    try std.testing.expect(!h.idle_reclaim.?.transient_done);
+    try std.testing.expectEqual(@as(usize, 0), counter.calls);
+}
+
+test "Metal idle release: every host work category prevents reclamation and resets the episode" {
+    const Items = struct { items: []const u8 = &.{} };
+    const Asks = struct { asks: Items = .{} };
+    const Core = struct {
+        active: usize = 0,
+        fn activeCount(c: *const @This()) usize {
+            return c.active;
+        }
+    };
+    const H = struct {
+        io: std.Io = std.testing.io,
+        idle_reclaim: ?Owner,
+        closing: std.atomic.Value(bool) = .init(false),
+        queued: Items = .{},
+        admitted: Items = .{},
+        filling: Items = .{},
+        cancels: Items = .{},
+        lessons: Items = .{},
+        pieces: Items = .{},
+        finals: Items = .{},
+        scores: Asks = .{},
+        mem_ops: Asks = .{},
+        lesson_open: bool = false,
+        lone_job: ?u8 = null,
+        core: *Core,
+    };
+    const Calls = struct {
+        count: usize = 0,
+        fn reclaim(ctx: *anyopaque, _: bool) !void {
+            const c: *@This() = @ptrCast(@alignCast(ctx));
+            c.count += 1;
+        }
+    };
+    for (0..11) |case| {
+        var core: Core = .{};
+        var calls: Calls = .{};
+        var h: H = .{ .core = &core, .idle_reclaim = .{ .ctx = &calls, .reclaim = Calls.reclaim, .since = 0 } };
+        switch (case) {
+            0 => h.queued.items = &.{1},
+            1 => h.admitted.items = &.{1},
+            2 => h.filling.items = &.{1},
+            3 => h.cancels.items = &.{1},
+            4 => core.active = 1,
+            5 => h.lone_job = 1,
+            6 => h.scores.asks.items = &.{1},
+            7 => h.mem_ops.asks.items = &.{1},
+            8 => h.lesson_open = true,
+            9 => h.lessons.items = &.{1},
+            else => h.closing.store(true, .release),
+        }
+        observeBusy(&h);
+        step(&h);
+        try std.testing.expect(h.idle_reclaim.?.since == null);
+        try std.testing.expectEqual(@as(usize, 0), calls.count);
+    }
+}
+
+test "Metal idle release: a refused restoration rearms idle cleanup for partially restored buffers" {
+    const activity = @import("lane_activity.zig");
+    const Refuse = struct {
+        fn reclaim(_: *anyopaque, _: bool) !void {}
+        fn restore(_: *anyopaque) !void {
+            return error.PlantedRestore;
+        }
+    };
+    const H = struct { idle_reclaim: ?Owner, weight_release: ?activity.WeightRelease = null };
+    var ctx: u8 = 0;
+    var h: H = .{ .idle_reclaim = .{ .ctx = &ctx, .reclaim = Refuse.reclaim, .restore = Refuse.restore, .since = 0, .transient_done = true, .slots_done = true } };
+    try std.testing.expectError(error.Busy, activity.restoreWork(&h));
+    try std.testing.expect(h.idle_reclaim.?.since == null);
+    try std.testing.expect(!h.idle_reclaim.?.transient_done and !h.idle_reclaim.?.slots_done);
+}

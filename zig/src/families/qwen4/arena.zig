@@ -1,4 +1,4 @@
-//! Inference scratch has one stable device allocation; slices are checked before a kernel can see them.
+//! Inference scratch stays stable during work; only the drained idle owner may release its allocation.
 const std = @import("std");
 /// Head rows are selected before allocating logits; all keeps verification and prompt-logprob callers unchanged.
 pub const HeadRows = union(enum) {
@@ -77,8 +77,19 @@ pub fn Arena(comptime B: type) type {
         }
         pub fn close(a: *Self) !void {
             try a.backend.drain();
-            a.backend.release(a.buffer);
+            a.releaseDrained();
             a.* = undefined;
+        }
+        pub fn releaseDrained(a: *Self) void {
+            if (a.used == std.math.maxInt(usize)) return;
+            a.backend.release(a.buffer);
+            a.buffer = undefined;
+            a.used = std.math.maxInt(usize); // impossible live offset: preserves the constructor shape
+        }
+        pub fn restore(a: *Self) !void {
+            if (a.used != std.math.maxInt(usize)) return;
+            a.buffer = try a.backend.allocate(a.capacity);
+            a.used = 0;
         }
         pub fn take(a: *Self, rows: usize, width: usize, kind: Kind) !Tensor {
             if (@hasDecl(B, "checkHealthy")) try a.backend.checkHealthy();
@@ -94,7 +105,7 @@ pub fn Arena(comptime B: type) type {
         /// All earlier users must already be encoded on this owner's queue before their ranges are reused.
         pub fn rewind(a: *Self, mark: usize) !void {
             if (@hasDecl(B, "checkHealthy")) try a.backend.checkHealthy();
-            if (mark > a.used) return error.Qwen4ScratchMark;
+            if (mark > a.used or a.used == std.math.maxInt(usize)) return error.Qwen4ScratchMark;
             a.used = mark;
         }
     };

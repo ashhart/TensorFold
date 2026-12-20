@@ -67,6 +67,14 @@ const Host = struct {
         const r = try nemotron.gpu_round.run(h.gpa, h.metal, s, h.round, .{ .ctx = hooks.ctx, .committed = hooks.committed, .yield = hooks.yield });
         return r.paused;
     }
+    fn reclaimIdle(ctx: *anyopaque, slots: bool) !void {
+        const h: *Host = @ptrCast(@alignCast(ctx));
+        try h.metal.reclaimIdle(slots);
+    }
+    fn restoreIdle(ctx: *anyopaque) !void {
+        const h: *Host = @ptrCast(@alignCast(ctx));
+        try h.metal.restoreIdle();
+    }
     fn halt(ctx: *anyopaque, reason: []const u8) void {
         const h: *Host = @ptrCast(@alignCast(ctx));
         h.host.halt(reason);
@@ -253,6 +261,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     errdefer h.core.deinit();
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = served, .context_window = @intCast(@max(window, 0)), .reported_context_window = if (window > 0) null else nemotron.backend.limits.reported(0, positions), .prefill_step = step, .decode_share = o.decode_share, .structures = true });
     h.host.memory = .{ .ctx = h, .read = readMemory };
+    h.host.idle_reclaim = .{ .ctx = h, .reclaim = Host.reclaimIdle, .restore = Host.restoreIdle };
     h.round = .{ .depth = 8 };
     h.cache = null;
     var why: []const u8 = "";

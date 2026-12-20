@@ -15,6 +15,10 @@ pub fn steps(b: *std.Build, test_step: *std.Build.Step, draft_ids: *std.Build.Mo
     const mods = @import("metal_targets.zig").metalEngineModules(b, mac, .Debug, draft_ids);
     mods.metal.frameworks.clearRetainingCapacity();
     mods.metal.link_objects.clearRetainingCapacity();
+    const idle_root = b.createModule(.{ .root_source_file = b.path("zig/metal_idle_buffers_compile.zig"), .target = mac, .optimize = .Debug, .imports = &.{.{ .name = "tensorfold", .module = mods.engine }} });
+    const idle = b.addObject(.{ .name = "metal-idle-buffers-owner", .root_module = idle_root });
+    _ = idle.getEmittedBin();
+    b.step("compile-metal-idle-buffers-host", "Code-generate the native Metal idle buffer lifecycle without SDK links").dependOn(&idle.step);
     const family_core = b.createModule(.{ .root_source_file = b.path("zig/qwen4_core_metal.zig"), .target = mac, .imports = &.{.{ .name = "owner", .module = mods.engine }} });
     const root = b.createModule(.{ .root_source_file = b.path("zig/metal_draft_metadata_compile.zig"), .target = mac, .optimize = .Debug, .imports = &.{ .{ .name = "tensorfold", .module = mods.engine }, .{ .name = "family_core", .module = family_core } } });
     const object = b.addObject(.{ .name = "metal-draft-metadata-owner", .root_module = root });

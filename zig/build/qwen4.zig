@@ -126,6 +126,13 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     b.step("test-qwen4-metal-sf-experts-host", "Qwen4 zero-copy mmap Metal NVFP4/FP8 experts, 0-ULP decode/prefill parity, and residency teardown").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 Metal SF experts:"} })).step);
     b.step("test-qwen4-mtp-sampled-host", "MTP drafts on sampled streams under the target's keyed draw").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 MTP sampled drafts:"} })).step);
     const step = b.step("test-qwen4-host", "Qwen4 explicit config admission and synthetic graph contracts");
+    const idle_release = b.step("test-metal-idle-buffer-release-host", "Drained Metal scratch and idle slots, exact restore and retained snapshots");
+    idle_release.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Metal idle release:"} })).step);
+    const idle_core = b.createModule(.{ .root_source_file = b.path("zig/src/core/lane_idle_reclaim.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
+    idle_release.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = idle_core })).step);
+    const idle_native = b.createModule(.{ .root_source_file = b.path("zig/src/metal_idle_buffers_host_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
+    idle_native.addImport("metal", b.createModule(.{ .root_source_file = b.path("zig/src/metal/idle_buffers_fixture.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }));
+    idle_release.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = idle_native })).step);
     @import("qwen4_dflash2_noise_host.zig").wire(b, core, step);
     step.dependOn(&refusal_run.step);
     const policy = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/shared_mtp_policy_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });

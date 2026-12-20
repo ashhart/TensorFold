@@ -45,6 +45,7 @@ fn loop(comptime memory: bool, h: *LaneHost) void {
         ends.deliverPending(h);
         status.noteLive(h);
         h.lock();
+        @import("lane_idle_reclaim.zig").observeBusy(h);
         if (h.closing.load(.acquire)) {
             const left = h.queued.items.len + h.admitted.items.len;
             h.unlock();
@@ -75,6 +76,7 @@ fn loop(comptime memory: bool, h: *LaneHost) void {
             if (@import("lane_host_myelin.zig").idle(h)) continue; // --myelin only: before an idle weight release
             if (@import("lane_activity.zig").idleRows(h, &activity)) continue;
             if (h.cache) |s| if (s.confidential_keep) s.collectExpired(); // an idle host still wipes kept states at their deadline
+            @import("lane_idle_reclaim.zig").step(h);
             if (h.cancels.items.len == 0 and (!memory or h.mem_ops.asks.items.len == 0) and (h.queued.items.len == 0 or h.admitted.items.len >= h.info_.lanes or admit.holds(h)))
                 h.wake.waitTimeout(h.io, &h.mutex, .{ .duration = .{ .raw = .fromMilliseconds(100), .clock = .awake } }) catch {};
             h.unlock();

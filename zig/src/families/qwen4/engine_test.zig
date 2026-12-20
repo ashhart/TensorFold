@@ -9,6 +9,7 @@ pub const B = struct {
     held: usize = 0,
     allocs: usize = 0,
     fail_drain: bool = false,
+    drain_hook: ?struct { ctx: *anyopaque, call: *const fn (*anyopaque) void } = null,
     last_only_supported: bool = false,
     verify_projection: bool = false,
     saw_verify_projection: bool = false,
@@ -48,6 +49,7 @@ pub const B = struct {
         a.free(bytes);
     }
     pub fn drain(b: *B) !void {
+        if (b.drain_hook) |hook| hook.call(hook.ctx);
         if (b.fail_drain) return error.PlantedDrain;
     }
     pub fn zero(_: *B, to: Buffer, off: usize, n: usize) !void {

@@ -17,7 +17,7 @@ pub fn State(comptime B: type) type {
                 return if (pos < v.frame_end) v.pos3[pos * 3 ..][0..3].* else @splat(@as(i32, @intCast(pos)) + v.delta);
             }
         };
-        const Phase = enum { empty, ready, working, verified, poisoned };
+        const Phase = enum { empty, ready, working, verified, poisoned, released };
         a: std.mem.Allocator,
         backend: *B,
         c: *const cfg.Config,
@@ -52,9 +52,33 @@ pub fn State(comptime B: type) type {
         }
         /// The engine may drain all its slots once; a failed drain must retain every slot instead.
         pub fn deinitDrained(s: *Self) void {
+            s.releaseIdleDrained();
+            s.* = undefined;
+        }
+        pub fn releaseIdleDrained(s: *Self) void {
+            if (s.isReleased()) return;
             s.backend.release(s.buffer);
             s.a.free(s.tokens);
-            s.* = undefined;
+            s.buffer = undefined;
+            s.tokens = &.{};
+            s.pos = 0;
+            s.base_pos = 0;
+            s.rows = 0;
+            s.phase = .released;
+            s.base_valid = false;
+            s.vision = null;
+        }
+        pub fn isReleased(s: *const Self) bool {
+            return s.phase == .released;
+        }
+        pub fn restoreIdle(s: *Self) !void {
+            if (!s.isReleased()) return;
+            const tokens = try s.a.alloc(u32, s.layout.capacity);
+            errdefer s.a.free(tokens);
+            const buffer = try s.backend.allocate(s.bytes);
+            s.tokens = tokens;
+            s.buffer = buffer;
+            s.phase = .empty;
         }
         /// A failed queued write poisons this stream, while retaining every resource until a successful drain.
         pub fn poison(s: *Self) void {

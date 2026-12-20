@@ -36,6 +36,7 @@ const remote = @import("lane_remote.zig");
 
 pub const LaneHost = struct {
     pub const Elastic = @import("cache_elastic.zig").Pool;
+    pub const IdleReclaim = @import("lane_idle_reclaim.zig");
     elastic: ?*Elastic = null,
     gpa: Allocator,
     io: std.Io,
@@ -98,6 +99,7 @@ pub const LaneHost = struct {
     stall: @import("lane_stall.zig").Watch = .{}, // --stall-seconds' sentinel over the work scopes below; off: no thread
     activity: ?@import("lane_activity.zig").Activity = null, // owned work scopes for a backend's watchdog; null: off
     weight_release: ?@import("lane_activity.zig").WeightRelease = null, // restore before admission, release at idle
+    idle_reclaim: ?IdleReclaim.Owner = null,
     failure: ?@import("lane_activity.zig").Failure = null, // hears a round's or request's error; null: off
     load: load.State = .{}, // this host's part of the server's load ledger (lane_host_load.zig)
     capacity: ?load.Source = null, // how the engine holds KV, set before start; null: no capacity group
