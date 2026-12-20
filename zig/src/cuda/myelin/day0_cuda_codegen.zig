@@ -200,8 +200,9 @@ pub fn normalizeGenome(key: OpenKey, raw: CudaGenome) CudaGenome {
             if (per_stage > 45056) g.tile_k = 16;
         },
         .day0_add_norm => {
-            g.warps = if (g.warps <= 4) 4 else 8;
-            g.block_x = @as(u16, g.warps) * 32;
+            // Keep 8-warp (256-thread) reduction tree identical to day0_cuda_fused_add_norm baseline.
+            g.warps = 8;
+            g.block_x = 256;
             g.cols_per_warp = 1;
             g.smem_stages = if (g.smem_stages > 0 and key.k <= 16384) 1 else 0;
             g.tile_m = 1;
@@ -304,8 +305,8 @@ pub fn curatedSweep(key: OpenKey, sm: u32, out: []CudaGenome) usize {
         .day0_add_norm => &.{
             .{ .warps = 8, .unroll = 2, .vec_width = 4, .smem_stages = 1, .sm_arch = arch },
             .{ .warps = 8, .unroll = 4, .vec_width = 4, .smem_stages = 1, .sm_arch = arch },
-            .{ .warps = 4, .unroll = 2, .vec_width = 4, .smem_stages = 1, .sm_arch = arch },
-            .{ .warps = 4, .unroll = 4, .vec_width = 4, .smem_stages = 0, .sm_arch = arch },
+            .{ .warps = 8, .unroll = 2, .vec_width = 4, .smem_stages = 0, .sm_arch = arch },
+            .{ .warps = 8, .unroll = 4, .vec_width = 4, .smem_stages = 0, .sm_arch = arch },
         },
         .day0_attn, .day0_prefill => &.{
             .{ .warps = 4, .unroll = 2, .vec_width = 2, .tile_k = 1, .smem_stages = 0, .sm_arch = arch },

@@ -96,6 +96,27 @@ pub fn verifyDay0AddNorm(
     _ = try r.run(cand, cand_launch, co1, co2, co2, 1);
     const eq = std.mem.eql(u8, ro1.contents()[0..row_bytes], co1.contents()[0..row_bytes]) and std.mem.eql(u8, ro2.contents()[0..row_bytes], co2.contents()[0..row_bytes]);
     if (!eq) return .{ .passed_exact = false, .bit_exact = false, .max_abs_err = @max(ov.maxDiffBf16(ro1.contents()[0..row_bytes], co1.contents()[0..row_bytes]), ov.maxDiffBf16(ro2.contents()[0..row_bytes], co2.contents()[0..row_bytes])) };
+
+    // Adversarial high-dynamic-range outlier pass (catches non-associative FP32 reduction order drift).
+    const a_words: []u16 = @alignCast(std.mem.bytesAsSlice(u16, a_buf.contents()[0..row_bytes]));
+    const b_words: []u16 = @alignCast(std.mem.bytesAsSlice(u16, b_buf.contents()[0..row_bytes]));
+    for (0..h) |idx| {
+        const av: f32 = if ((idx % 17) == 0) 18.5 else if ((idx % 3) == 0) -0.015625 else 0.125;
+        const bv: f32 = if ((idx % 19) == 0) -14.25 else 0.0078125;
+        a_words[idx] = @truncate(@as(u32, @bitCast(av)) >> 16);
+        b_words[idx] = @truncate(@as(u32, @bitCast(bv)) >> 16);
+    }
+    const r_adv: Runner = .{ .queue = queue, .a = a_buf, .b = b_buf, .w = w_buf, .args = .{ .hidden = h, .rows = 1, .eps = 1e-5 } };
+    @memset(ro1.contents()[0..row_bytes], 0x5a);
+    @memset(ro2.contents()[0..row_bytes], 0x5a);
+    @memset(co1.contents()[0..row_bytes], 0xa5);
+    @memset(co2.contents()[0..row_bytes], 0xa5);
+    _ = try r_adv.run(exact_ref, .{}, ro1, ro2, ro2, 1);
+    _ = try r_adv.run(cand, cand_launch, co1, co2, co2, 1);
+    const eq_adv = std.mem.eql(u8, ro1.contents()[0..row_bytes], co1.contents()[0..row_bytes]) and std.mem.eql(u8, ro2.contents()[0..row_bytes], co2.contents()[0..row_bytes]);
+    if (!eq_adv) return .{ .passed_exact = false, .bit_exact = false, .max_abs_err = @max(ov.maxDiffBf16(ro1.contents()[0..row_bytes], co1.contents()[0..row_bytes]), ov.maxDiffBf16(ro2.contents()[0..row_bytes], co2.contents()[0..row_bytes])) };
+    ov.fillBf16(a_buf.contents()[0..row_bytes], 0x1010_2020);
+    ov.fillBf16(b_buf.contents()[0..row_bytes], 0x3030_4040);
     return ov.abbaOpen(r, exact_ref, bench_base, base_launch, cand, cand_launch, ro1, ro2, ro2, co1, co2, co2);
 }
 
