@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Wire GPU full sampler (`tf_sample_full_f32`), GPU FP32 grammar mask, and `root_copies` into NemoChonk Metal decode and tree verify (Carries #10729) (#10772)
+
 - Wire opt-in --auto-serve-tuner (off|shadow|canary) into live LaneHost with single-knob prefill_chunk canary and automatic rollback (#10810)
 
 - Recover bare Mistral offered_tool[ARGS]{...} calls when [TOOL_CALLS] is omitted in long agent sessions (#10806) (#10809)
