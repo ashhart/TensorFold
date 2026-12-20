@@ -44,6 +44,33 @@ pub const State = struct {
         return @intFromPtr(b.ptr);
     }
 
+    /// Bytes `save` writes: every GDP conv window and recurrence.
+    pub fn recurrentBytes(st: *const State) usize {
+        var n: usize = 0;
+        for (st.zeroed.items) |b| n += b.len;
+        return n;
+    }
+
+    /// The recurrences into `dst` on `stream`: with `pos`, all a later `load` needs (KV rows below `pos` stay).
+    pub fn save(st: *const State, dst: DeviceBuffer, stream: hip.abi.Stream) !void {
+        var at: usize = 0;
+        for (st.zeroed.items) |b| {
+            try hip.raw.copy(dst, at, b.base(), b.len, stream);
+            at += b.len;
+        }
+    }
+
+    /// The recurrences from `src`, as `save` wrote them at `pos` tokens with conv window `flip`.
+    pub fn load(st: *State, src: DeviceBuffer, pos: usize, flip: u1, stream: hip.abi.Stream) !void {
+        var at: usize = 0;
+        for (st.zeroed.items) |b| {
+            try hip.raw.copy(b, 0, src.base() + at, b.len, stream);
+            at += b.len;
+        }
+        st.pos = pos;
+        st.flip = flip;
+    }
+
     /// Zero recurrences: a new sequence (the KV caches need no clearing, `pos` bounds what is read).
     pub fn reset(st: *State) !void {
         for (st.zeroed.items) |b| try b.fill8(0);

@@ -69,7 +69,7 @@ fn flips(a: []const i32, b: []const i32) usize {
     return n;
 }
 
-test "NemoChonk prompt rows vs decode rows: the first block that differs, and expert picks that flip" {
+test "NemoChonk prompt rows vs decode rows: the first block that differs, expert picks that flip; a saved prefix resumes" {
     const dir = rig.checkpointDir() orelse return error.SkipZigTest;
     // "<s>The capital of France is Paris. The capital of Germany is" in Tekken ids
     const prompt = [_]u32{ 1, 2599, 9056, 1398, 10188, 1460, 13125, 1046, 1879, 9056, 1398, 26048, 1460 };
@@ -113,4 +113,20 @@ test "NemoChonk prompt rows vs decode rows: the first block that differs, and ex
     }
     std.debug.print("  nemochonk prompt vs decode: first block under cosine 0.99999: {?d}; {d} picks differ in all\n", .{ first, flipped });
     try std.testing.expect(cosine(sa[(n - 1) * width ..], sd[(n - 1) * width ..], g.ops().bf16) > 0.999);
+    // the prefix's saved recurrences, after other tokens, give the rest the same bits as a straight run
+    const cut = 8;
+    try st.reset();
+    try pass(g, &w, &c, &st, s, prompt[0..cut], null, null);
+    try pass(g, &w, &c, &st, s, prompt[cut..], sa, null);
+    try st.reset();
+    try pass(g, &w, &c, &st, s, prompt[0..cut], null, null);
+    var snap = try hip.memory.DeviceBuffer.alloc(&g.r, st.recurrentBytes());
+    defer snap.free();
+    try st.save(snap, g.stream.handle);
+    const flip = st.flip;
+    for (prompt[cut..][0..3]) |t| try pass(g, &w, &c, &st, s, &.{t}, null, null);
+    try st.load(snap, cut, flip, g.stream.handle);
+    try pass(g, &w, &c, &st, s, prompt[cut..], sd, null);
+    try std.testing.expectEqualSlices(u16, sa, sd);
+    std.debug.print("  nemochonk saved prefix: {d} tokens resumed after 3 others, {d} blocks bit-exact\n", .{ cut, n });
 }

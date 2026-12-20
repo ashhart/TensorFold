@@ -17,19 +17,27 @@ pub const Backend = struct {
     first: ?u64 = null,
     /// The prompt's last row, bf16 [vocab], for the first draw.
     last: hip.DeviceBuffer,
+    /// The last full prompt and the recurrences after it: a next prompt that starts with it skips those rows.
+    held: std.ArrayList(u32) = .empty,
+    snap: hip.DeviceBuffer,
+    snap_flip: u1 = 0,
 
     pub fn init(e: *engine.Engine) !*Backend {
         const h = try e.gpa.create(Backend);
         errdefer e.gpa.destroy(h);
-        h.* = .{ .e = e, .sampler = undefined, .last = undefined };
+        h.* = .{ .e = e, .sampler = undefined, .last = undefined, .snap = undefined };
         h.sampler = try serve.draw.Drawer.init(e.gpa, &e.r, .bf16, e.c.vocab, 1);
         errdefer h.sampler.deinit();
         h.last = try hip.DeviceBuffer.alloc(&e.r, @as(usize, e.c.vocab) * 2);
+        errdefer h.last.free();
+        h.snap = try hip.DeviceBuffer.alloc(&e.r, e.st.recurrentBytes());
         return h;
     }
 
     pub fn deinit(h: *Backend) void {
         h.e.ctx.makeCurrent() catch {};
+        h.held.deinit(h.e.gpa);
+        h.snap.free();
         h.last.free();
         h.sampler.deinit();
         h.e.gpa.destroy(h);
@@ -55,12 +63,19 @@ pub const Backend = struct {
             if (s.isCancelled()) return error.Cancelled;
             const prompt = s.prompt();
             if (prompt.len == 0 or prompt.len >= h.e.o.window) return error.NemochonkContext;
-            try h.e.st.reset();
+            const keep = h.held.items.len;
+            // a prompt that extends the last one continues from its saved recurrences
+            if (keep > 0 and keep < prompt.len and std.mem.eql(u32, prompt[0..keep], h.held.items)) {
+                try h.e.st.load(h.snap, keep, h.snap_flip, h.e.stream.handle);
+            } else {
+                try h.e.st.reset();
+                h.held.clearRetainingCapacity();
+            }
             h.owner = s;
-            h.filled = 0;
+            h.filled = h.held.items.len;
             h.first = null;
-            s.cached = 0;
-            s.fill_at.store(0, .release);
+            s.cached = @intCast(h.filled);
+            s.fill_at.store(@intCast(h.filled), .release);
         }
         try h.mine(s);
         if (h.first != null) return true;
@@ -73,6 +88,10 @@ pub const Backend = struct {
         h.filled = to;
         s.fill_at.store(@intCast(to), .release);
         if (to < prompt.len) return false;
+        try h.e.st.save(h.snap, h.e.stream.handle);
+        h.snap_flip = h.e.st.flip;
+        h.held.clearRetainingCapacity();
+        try h.held.appendSlice(h.e.gpa, prompt);
         h.first = try h.draw(s, &.{});
         return true;
     }
