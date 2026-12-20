@@ -10,13 +10,13 @@ fn drafts() !bool {
 }
 
 pub fn follow(gpa: std.mem.Allocator, io: std.Io, pack: []const u8, assets: []const u8) !u8 {
-    return followAt(gpa, io, pack, assets, null, null);
+    return followAt(gpa, io, pack, assets, try drafts(), null);
 }
 
-/// `follow` with rank 0's drafts (null: TF_DSV41_DRAFTS) and, from serve's flags, this rank's place (null: TF_TP_*).
-pub fn followAt(gpa: std.mem.Allocator, io: std.Io, pack: []const u8, assets: []const u8, with_drafts: ?bool, place: ?@import("rank_place.zig").Place) !u8 {
+/// `follow` with rank 0's drafts and, from serve's flags, this rank's place (null: the TF_TP_* settings).
+pub fn followAt(gpa: std.mem.Allocator, io: std.Io, pack: []const u8, assets: []const u8, with_drafts: bool, place: ?@import("rank_place.zig").Place) !u8 {
     const front = try model.frontStageEnv();
-    const m = try model.Model.open(gpa, io, pack, assets, .{ .drafts = if (front) false else with_drafts orelse try drafts(), .own_prefill = (try model.ownPrefillEnv()), .layers = if (front) null else try model.layersEnv(gpa), .front_stage = front, .place = place });
+    const m = try model.Model.open(gpa, io, pack, assets, .{ .drafts = if (front) false else with_drafts, .own_prefill = (try model.ownPrefillEnv()), .layers = if (front) null else try model.layersEnv(gpa), .front_stage = front, .place = place });
     defer m.close();
     @import("model_supervisor.zig").installStopSignals();
     return followLoaded(m, followStartup) catch |err| {

@@ -45,11 +45,7 @@ test "confidential: DeepSeek's start-up flags each set their setting, the last v
     defer arena.deinit();
     var out: Args = .{};
     var u: Usage = .{};
-    const saved = if (sys.getenv("TF_DSV41_ENGRAM_DIR")) |v| try a.dupeSentinel(u8, v, 0) else null;
-    defer {
-        _ = if (saved) |v| sys.env.setenv("TF_DSV41_ENGRAM_DIR", v, 1) else sys.env.unsetenv("TF_DSV41_ENGRAM_DIR");
-        if (saved) |v| a.free(v);
-    }
+    defer _ = sys.env.unsetenv("TF_DSV41_ENGRAM_DIR");
     try std.testing.expectEqual(flags.len, settings.len);
     try std.testing.expect(!try flag(arena.allocator(), &out, "--tp", "1", &u));
     try std.testing.expect(try flag(arena.allocator(), &out, "--dsv41-engram-dir", "/srv/engram", &u));
