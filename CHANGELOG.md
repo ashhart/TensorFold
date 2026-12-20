@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Recover bare Mistral offered_tool[ARGS]{...} calls when [TOOL_CALLS] is omitted in long agent sessions (#10806) (#10809)
+
 - Add fresh-vs-shared cache_salt follow-up benchmark tool and tests (Droptops) (#10820)
 
 - Read NemoChonk Metal private-expert weights through reusable staging buffers to avoid double memory usage during load (CodingEmil) (#10807)
