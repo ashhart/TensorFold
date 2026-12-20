@@ -142,6 +142,15 @@ inline void tf_exl3_fast_moe128_general_r1(const device half* x, const device uc
         a5 = tf_fast_fma_step(float(xa.y), float(tf_fast_mul1(tf_fast_general_state(tile, halves, p0 + 5u))), a5);
         a6 = tf_fast_fma_step(float(xb.x), float(tf_fast_mul1(tf_fast_general_state(tile, halves, p0 + 6u))), a6);
         a7 = tf_fast_fma_step(float(xb.y), float(tf_fast_mul1(tf_fast_general_state(tile, halves, p0 + 7u))), a7);
+      } else if (codebook == 1u) {
+        a0 = tf_fast_fma_step(float(xa.x), float(tf_fast_mcg(tf_fast_general_state(tile, halves, p0 + 0u))), a0);
+        a1 = tf_fast_fma_step(float(xa.y), float(tf_fast_mcg(tf_fast_general_state(tile, halves, p0 + 1u))), a1);
+        a2 = tf_fast_fma_step(float(xb.x), float(tf_fast_mcg(tf_fast_general_state(tile, halves, p0 + 2u))), a2);
+        a3 = tf_fast_fma_step(float(xb.y), float(tf_fast_mcg(tf_fast_general_state(tile, halves, p0 + 3u))), a3);
+        a4 = tf_fast_fma_step(float(xa.x), float(tf_fast_mcg(tf_fast_general_state(tile, halves, p0 + 4u))), a4);
+        a5 = tf_fast_fma_step(float(xa.y), float(tf_fast_mcg(tf_fast_general_state(tile, halves, p0 + 5u))), a5);
+        a6 = tf_fast_fma_step(float(xb.x), float(tf_fast_mcg(tf_fast_general_state(tile, halves, p0 + 6u))), a6);
+        a7 = tf_fast_fma_step(float(xb.y), float(tf_fast_mcg(tf_fast_general_state(tile, halves, p0 + 7u))), a7);
       } else {
         a0 = tf_fast_fma_step(float(xa.x), float(tab[tf_fast_general_state(tile, halves, p0 + 0u)]), a0);
         a1 = tf_fast_fma_step(float(xa.y), float(tab[tf_fast_general_state(tile, halves, p0 + 1u)]), a1);
