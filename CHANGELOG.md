@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- muse_glimmer(metal): add universal EXL3 support (mul1/mcg, padded lm_head, DFlash-2, vision) (#10707). Thanks to @mrv777.
+
 - perf(nemochonk_cuda): bit-exact Blackwell sm_121 cp.async + swizzled ldmatrix MMA, LBF11, GDP, and DSA (#10918)
 
 - nemochonk: Tekken v15 native MODEL_SETTINGS json_schema, canonical AVAILABLE_TOOLS, and turn merging (#10920)
