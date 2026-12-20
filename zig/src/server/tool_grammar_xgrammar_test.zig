@@ -117,6 +117,10 @@ fn qp(comptime key: []const u8, comptime v: []const u8) []const u8 {
 const nested = "{\"a\":[1,{\"b\":null}]}";
 
 const cases = [_]Case{
+    .{ .style = .mistral, .ok = true, .what = "native lookup", .reply = "[TOOL_CALLS]lookup[ARGS]{\"q\":\"hi\",\"n\":2}" },
+    .{ .style = .mistral, .ok = false, .what = "native missing comma", .reply = "[TOOL_CALLS]lookup[ARGS]{\"q\":\"hi\" \"n\":2}" },
+    .{ .style = .mistral, .ok = true, .what = "canonical lookup", .reply = hermes("lookup", "{\"q\":\"hi\",\"n\":2}") },
+    .{ .style = .mistral, .ok = false, .what = "canonical missing comma", .reply = hermes("lookup", "{\"q\":\"hi\" \"n\":2}") },
     .{ .style = .deepseek, .ok = true, .what = "now tz", .reply = dsml("now", param("tz", true, "UTC")) },
     .{ .style = .deepseek, .ok = true, .what = "now after text", .reply = "Let me check.\n\n" ++ dsml("now", param("tz", true, "UTC")) },
     .{ .style = .deepseek, .ok = true, .what = "now nested", .reply = dsml("now", param("tz", true, "UTC") ++ param("opts", false, nested)) },

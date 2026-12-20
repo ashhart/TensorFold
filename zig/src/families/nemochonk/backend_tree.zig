@@ -394,23 +394,10 @@ pub fn growDynamicTree(
 pub fn draftPlan(depth: u32, room: u32, multi_stream: bool) TreeCfg {
     if (multi_stream) {
         const want: u32 = if (depth == 0 or room == 0) 0 else @min(@min(depth, 4), room);
-        return .{
-            .max_nodes = if (want == 0) 0 else 15,
-            .max_depth = @intCast(@min(want, 4)),
-            .beam_w0 = 1,
-            .beam_w = 1,
-            .stop_thresh = 0.0,
-            .node_prune = 0.0,
-            .cb1_levels = 4,
-            .use_cost_prune = false,
-            .chain_only = true,
-        };
+        return .{ .max_nodes = if (want == 0) 0 else 15, .max_depth = @intCast(@min(want, 4)), .beam_w0 = 1, .beam_w = 1, .stop_thresh = 0.0, .node_prune = 0.0, .cb1_levels = 4, .use_cost_prune = false, .chain_only = true };
     }
     const want: u32 = if (depth == 0 or room == 0) 0 else @min(@as(u32, 15), room);
-    return .{
-        .max_nodes = @min(want, 15),
-        .max_depth = @intCast(@min(@as(u32, 7), @max(room, 1))),
-    };
+    return .{ .max_nodes = @min(want, 15), .max_depth = @intCast(@min(@as(u32, 7), @max(room, 1))) };
 }
 
 pub fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
@@ -454,8 +441,22 @@ pub fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
             m.state.limits.max_ctx - (mtp_start + sync_rows)
         else
             0;
-        const multi_stream = requests.len > 1 or Metal.activeSlots(m.slots) > 1;
-        const cfg = draftPlan(r.depth, room, multi_stream);
+        // Full 15-node Tree-MTP for lone rounds; cap at <=1 held tree across slots for exact shared transitions.
+        var other_tree = false;
+        for (m.slots, 0..) |sl, si| if (si != slot and sl.stream != null and sl.held_is_tree) {
+            other_tree = true;
+            break;
+        };
+        const shared = (requests.len > 1) or other_tree;
+        const is_large = (m.graph.c.hidden >= 4096);
+        var cfg = draftPlan(r.depth, room, shared);
+        if (!shared and is_large) {
+            cfg.cb1_levels = 2;
+            cfg.d1_bn = 2;
+            cfg.cb2_thresh = 0.18;
+            cfg.cb3_thresh = 0.30;
+            cfg.deep_vocab = 65536;
+        }
 
         const pc: ?PendingCommit = if (m.pending_commit) |c0| blk: {
             if (c0.slot == slot) {
@@ -468,6 +469,7 @@ pub fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
         const out = try growDynamicTree(&m.graph.model, m.k, &m.state, &m.scratch, m.queue, slot, sync_rows, mtp_start, cfg, pc);
         rec.mtp_pos = mtp_start + sync_rows;
         rec.held_count = out.count;
+        rec.held_is_tree = !shared and prefill_mod.isTreeParents(out.parents[0..out.count]);
         @memcpy(rec.held[0..out.count], out.tokens[0..out.count]);
         @memcpy(rec.held_parents[0..out.count], out.parents[0..out.count]);
     }
@@ -586,8 +588,8 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
         @memcpy(dst, all_hf);
     }
     rec.first = 0;
-
     rec.verified = rows;
     rec.start = m.state.streams[slot].pos;
+    rec.held_is_tree = false;
     rec.tree_verified = true;
 }

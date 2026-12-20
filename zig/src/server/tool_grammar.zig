@@ -202,8 +202,10 @@ pub fn optional(a: Allocator, s: Style, tools: []const Value, all: bool, paralle
         const content = if (!parallel) one else try node(a, "sequence", &.{.{ "elements", try list(a, &.{ one, try node(a, "star", &.{.{ "content", one }}) }) }});
         break :blk try node(a, "tag", &.{ .{ "begin", .{ .string = mm ++ "<tool_call>\n" } }, .{ "content", content }, .{ "end", .{ .string = mm ++ "</tool_call>" } } });
     } else try callTag(a, s, tools, all);
-    const triggers = try list(a, &.{tag.get("begin").?});
-    const format = try node(a, "triggered_tags", &.{ .{ "triggers", triggers }, .{ "tags", try list(a, &.{tag}) }, .{ "stop_after_first", .{ .bool = !parallel } } });
+    // Mistral occasionally spells the canonical JSON envelope as well as its native marker.
+    const tags = if (s == .mistral) try list(a, &.{ tag, try callTag(a, .json, tools, all) }) else try list(a, &.{tag});
+    const triggers = if (s == .mistral) try list(a, &.{ tag.get("begin").?, .{ .string = "<tool_call>" } }) else try list(a, &.{tag.get("begin").?});
+    const format = try node(a, "triggered_tags", &.{ .{ "triggers", triggers }, .{ "tags", tags }, .{ "stop_after_first", .{ .bool = !parallel } } });
     return json.stringify(a, try node(a, "structural_tag", &.{.{ "format", format }}), .{ .ascii = false, .compact = true });
 }
 
@@ -402,7 +404,7 @@ test "Mistral v15 required and optional tool grammars emit [TOOL_CALLS]name[ARGS
     try std.testing.expect(std.mem.indexOf(u8, many, "[TOOL_CALLS]clock[ARGS]") != null);
     try std.testing.expect(std.mem.indexOf(u8, many, "\"type\":\"star\"") != null);
     const opt = try optional(a, picked, tools.array, true, false);
-    for ([_][]const u8{ "\"begin\":\"[TOOL_CALLS]\"", "\"end\":\"\"", "weather[ARGS]" }) |text| try std.testing.expect(std.mem.indexOf(u8, opt, text) != null);
+    for ([_][]const u8{ "\"begin\":\"[TOOL_CALLS]\"", "\"end\":\"\"", "weather[ARGS]", "<tool_call>" }) |text| try std.testing.expect(std.mem.indexOf(u8, opt, text) != null);
 }
 
 test {

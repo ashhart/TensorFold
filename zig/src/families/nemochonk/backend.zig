@@ -18,8 +18,7 @@ const vision = @import("vision.zig");
 const draw32 = @import("draw32.zig");
 
 pub const gpu_rows: usize = 2048;
-pub fn prefillRows(c: *const @import("config.zig").Config) u32 {
-    _ = c;
+pub fn prefillRows(_: *const @import("config.zig").Config) u32 {
     return @intCast(gpu_rows);
 }
 pub const window: u32 = 16;
@@ -42,6 +41,7 @@ pub const Slot = struct {
     held_count: u32 = 0,
     held: [16]u32 = @splat(0),
     held_parents: [16]i32 = @splat(-1),
+    held_is_tree: bool = false,
     tree_verified: bool = false,
     /// GPU argmax of last target row (valid when no grammar mask & greedy).
     last_argmax: u32 = 0,
@@ -336,7 +336,7 @@ pub const Metal = struct {
         .first = prefill_mod.first,
         .first_masked = prefill_mod.firstMasked,
         .queue = prefill_mod.queueOne,
-        .read = read,
+        .read = prefill_mod.read,
         .verify = verify,
         .keep = prefill_mod.keep,
         .draft = tree_mod.draft,
@@ -481,18 +481,16 @@ pub const Metal = struct {
         return value.token;
     }
 
-    fn read(ptr: *anyopaque, handle: u64) !u32 {
-        const m = fromPtr(ptr);
-        const value = m.answers[handle % m.answers.len];
-        if (handle == 0 or value.handle != handle) return error.NemochonkStaleDraw;
-        return value.token;
-    }
-
     fn verify(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) !void {
         const m = fromPtr(ptr);
         if (windows.len != out.len or windows.len > m.slots.len) return error.NemochonkWindow;
         if (windows.len == 1 and windows[0].rows() <= window) return tree_mod.verifyTree(m, windows[0], out[0]);
+        const tree_idx = try prefill_mod.findTreeWindow(windows);
         var segments: [8]round.Segment = undefined;
+        var lin_wins: [8]be.Window = undefined;
+        var lin_out: [8]be.Verified = undefined;
+        var seen: [8]u32 = undefined;
+        var n_lin: usize = 0;
         var ids: [gpu_rows]u32 = undefined;
         var total: usize = 0;
         const pipelined = blk: {
@@ -502,19 +500,23 @@ pub const Metal = struct {
             break :blk sl == pd.slot;
         };
         if (!pipelined) try m.finishPendingDraft();
-        for (windows, out, 0..) |w, o, i| {
+        for (windows, out, 0..) |w, o, idx| {
+            const slot = try m.find(w.stream);
+            for (seen[0..idx]) |s| if (s == slot) return error.NemochonkWindow;
+            seen[idx] = slot;
             const n = w.rows();
+            if (tree_idx != null and idx == tree_idx.?) {
+                if (n == 0 or n > window or o.sampled.len != n or o.drafts.len != n - 1 or w.positions.len != n) return error.NemochonkWindow;
+                continue;
+            }
             if (n > window or total + n > gpu_rows or total + n > m.scratch.logits_rows_max or o.sampled.len != n or o.drafts.len != n - 1 or w.positions.len != n)
                 return error.NemochonkWindow;
-            if (w.parents) |parents| {
-                if (parents.len != n) return error.NemochonkWindow;
-                for (parents, 0..) |p, row_i| if (p != @as(i32, @intCast(row_i)) - 1) return error.NemochonkWindow;
-            }
-            const slot = try m.find(w.stream);
             if (w.held > m.slots[slot].held_count) return error.NemochonkWindow;
-            for (segments[0..i]) |s| if (s.slot == slot) return error.NemochonkWindow;
             for (w.positions, 0..) |p, row| if (p != @as(u64, m.state.streams[slot].pos) + row + 1) return error.NemochonkPosition;
-            segments[i] = .{ .slot = slot, .rows = @intCast(n), .commit = false };
+            segments[n_lin] = .{ .slot = slot, .rows = @intCast(n), .commit = false };
+            lin_wins[n_lin] = w;
+            lin_out[n_lin] = o;
+            n_lin += 1;
             ids[total] = w.pending;
             if (!pipelined and w.held > 0) @memcpy(ids[total + 1 ..][0..w.held], m.slots[slot].held[0..w.held]);
             if (w.tokens.len > 0) @memcpy(ids[total + 1 + w.held ..][0..w.tokens.len], w.tokens);
@@ -522,72 +524,75 @@ pub const Metal = struct {
             m.slots[slot].first = total;
             m.slots[slot].verified = n;
             m.slots[slot].tree_verified = false;
+            m.slots[slot].held_is_tree = false;
             total += n;
         }
-        const vocab = m.graph.c.vocab;
-        const words = draw32.maskWords(vocab);
-        var gpu_done = false;
-        if (pipelined) {
-            const pd = m.pending_draft.?;
-            m.pending_draft = null;
-            defer if (pd.retained) mtl.objc.release(pd.cb.id);
-            if (ids[0] >= vocab) return error.NemochonkTokenOutOfRange;
-            m.scratch.ids.slice(u32, 1)[0] = ids[0];
-            _ = try m.scratch.loadMeta(&m.state, segments[0..1]);
-            const pool = mtl.objc.Pool.push();
-            defer pool.pop();
-            const cb = m.queue.commandBufferUnretained();
-            cb.waitForEvent(m.draft_ev, pd.seq);
-            const enc = cb.compute(.concurrent);
-            const argmax_only = draw32.isGreedy(windows[0].stream.sampling) and windows[0].masks.len == 0 and out[0].rows.len == 0;
-            forward.encodeTarget(&m.graph.model, m.k, &m.state, &m.scratch, enc, .{ .logits_rows = @intCast(total), .logits_only_argmax = argmax_only });
-            enc.end();
-            cb.commit();
-            cb.wait();
-            if (pd.cb.failure() != null or cb.failure() != null) {
-                m.healthy.store(false, .release);
-                return error.NemochonkGpuFailed;
-            }
-            const drafted = m.scratch.ids.slice(u32, pd.depth + 1)[1 .. pd.depth + 1];
-            @memcpy(m.slots[pd.slot].held[0..pd.depth], drafted);
-            gpu_done = argmax_only;
-        } else if (draw32.allGreedyUnmasked(windows, out, vocab)) {
-            try m.runTargetDraw(segments[0..windows.len], ids[0..total], @intCast(total), true, .{}, null);
-            gpu_done = true;
-        } else if (draw32.canGpuDrawWindows(windows, out)) {
-            const plan = draw32.Plan.initWindows(windows, vocab, m.scratch.grammar_bits.slice(u32, total * words));
-            try m.runTargetDraw(segments[0..windows.len], ids[0..total], @intCast(total), false, .{}, &plan);
-            gpu_done = true;
-        } else try m.runTarget(segments[0..windows.len], ids[0..total], @intCast(total));
-
-        const H: usize = m.graph.c.hidden;
-        const all_logits = if (gpu_done) &[_]f32{} else m.scratch.logits.slice(f32, total * vocab);
-        const all_toks = m.scratch.tokens.slice(u32, total);
-        const all_hf = m.scratch.h_final.slice(u8, total * H * 2);
-
-        for (windows, out, segments[0..windows.len]) |w, o, segment| {
-            const sl = segment.slot;
-            const rec = &m.slots[sl];
-            if (w.held > 0) @memcpy(o.drafts[0..w.held], rec.held[0..w.held]);
-            if (w.tokens.len > 0) @memcpy(o.drafts[w.held..][0..w.tokens.len], w.tokens);
-            if (gpu_done) {
-                @memcpy(o.sampled, all_toks[rec.first..][0..o.sampled.len]);
-            } else {
-                for (o.sampled, 0..) |*sampled, r| {
-                    const row = rec.first + r;
-                    const mask = if (w.masks.len >= (r + 1) * words) w.masks[r * words ..][0..words] else &.{};
-                    sampled.* = try prefill_mod.draw(m, w.stream, all_logits[row * vocab ..][0..vocab], all_toks[row], w.positions[r], mask);
+        if (n_lin > 0) {
+            const vocab = m.graph.c.vocab;
+            const words = draw32.maskWords(vocab);
+            const lw = lin_wins[0..n_lin];
+            const lo = lin_out[0..n_lin];
+            var gpu_done = false;
+            if (pipelined) {
+                const pd = m.pending_draft.?;
+                m.pending_draft = null;
+                defer if (pd.retained) mtl.objc.release(pd.cb.id);
+                if (ids[0] >= vocab) return error.NemochonkTokenOutOfRange;
+                m.scratch.ids.slice(u32, 1)[0] = ids[0];
+                _ = try m.scratch.loadMeta(&m.state, segments[0..1]);
+                const pool = mtl.objc.Pool.push();
+                defer pool.pop();
+                const cb = m.queue.commandBufferUnretained();
+                cb.waitForEvent(m.draft_ev, pd.seq);
+                const enc = cb.compute(.concurrent);
+                const argmax_only = draw32.isGreedy(lw[0].stream.sampling) and lw[0].masks.len == 0 and lo[0].rows.len == 0;
+                forward.encodeTarget(&m.graph.model, m.k, &m.state, &m.scratch, enc, .{ .logits_rows = @intCast(total), .logits_only_argmax = argmax_only });
+                enc.end();
+                cb.commit();
+                cb.wait();
+                if (pd.cb.failure() != null or cb.failure() != null) {
+                    m.healthy.store(false, .release);
+                    return error.NemochonkGpuFailed;
                 }
+                @memcpy(m.slots[pd.slot].held[0..pd.depth], m.scratch.ids.slice(u32, pd.depth + 1)[1 .. pd.depth + 1]);
+                gpu_done = argmax_only;
+            } else if (draw32.allGreedyUnmasked(lw, lo, vocab)) {
+                try m.runTargetDraw(segments[0..n_lin], ids[0..total], @intCast(total), true, .{}, null);
+                gpu_done = true;
+            } else if (draw32.canGpuDrawWindows(lw, lo)) {
+                const plan = draw32.Plan.initWindows(lw, vocab, m.scratch.grammar_bits.slice(u32, total * words));
+                try m.runTargetDraw(segments[0..n_lin], ids[0..total], @intCast(total), false, .{}, &plan);
+                gpu_done = true;
+            } else try m.runTarget(segments[0..n_lin], ids[0..total], @intCast(total));
+
+            const H: usize = m.graph.c.hidden;
+            const all_logits = if (gpu_done) &[_]f32{} else m.scratch.logits.slice(f32, total * vocab);
+            const all_toks = m.scratch.tokens.slice(u32, total);
+            const all_hf = m.scratch.h_final.slice(u8, total * H * 2);
+
+            for (lw, lo, segments[0..n_lin]) |w, o, segment| {
+                const sl = segment.slot;
+                const rec = &m.slots[sl];
+                if (w.held > 0) @memcpy(o.drafts[0..w.held], rec.held[0..w.held]);
+                if (w.tokens.len > 0) @memcpy(o.drafts[w.held..][0..w.tokens.len], w.tokens);
+                if (gpu_done) {
+                    @memcpy(o.sampled, all_toks[rec.first..][0..o.sampled.len]);
+                } else {
+                    for (o.sampled, 0..) |*sampled, r| {
+                        const row = rec.first + r;
+                        const mask = if (w.masks.len >= (r + 1) * words) w.masks[r * words ..][0..words] else &.{};
+                        sampled.* = try prefill_mod.draw(m, w.stream, all_logits[row * vocab ..][0..vocab], all_toks[row], w.positions[r], mask);
+                    }
+                }
+                if (m.taps) |*ts| ts.recordVerify(sl, rec.first, rec.start, @intCast(o.sampled.len));
+                if (m.use_mtp) {
+                    const n = o.sampled.len;
+                    const dst_base = @as(usize, sl) * window * H * 2;
+                    @memcpy(m.slot_verify_h.slice(u8, m.slots.len * window * H * 2)[dst_base .. dst_base + n * H * 2], all_hf[rec.first * H * 2 .. (rec.first + n) * H * 2]);
+                }
+                prefill_mod.windowPosition(&m.state, sl, rec.*, @intCast(o.sampled.len));
             }
-            if (m.taps) |*ts| ts.recordVerify(sl, rec.first, rec.start, @intCast(o.sampled.len));
-            // Save verify h_final rows for MTP sync in `draft()`!
-            if (m.use_mtp) {
-                const n = o.sampled.len;
-                const dst_base = @as(usize, sl) * window * H * 2;
-                const dst = m.slot_verify_h.slice(u8, m.slots.len * window * H * 2)[dst_base .. dst_base + n * H * 2];
-                @memcpy(dst, all_hf[rec.first * H * 2 .. (rec.first + n) * H * 2]);
-            }
-            prefill_mod.windowPosition(&m.state, sl, rec.*, @intCast(o.sampled.len));
         }
+        if (tree_idx) |ti| try tree_mod.verifyTree(m, windows[ti], out[ti]);
     }
 };

@@ -301,6 +301,27 @@ pub fn resetSlot(slot: *Slot, stream: ?*lanes.Stream) void {
 }
 
 /// O(0) Speculative Tree Commit: copies winning GDP leaf state + winning DSA path KV/ix.
+pub fn isTreeParents(parents: []const i32) bool {
+    for (parents, 0..) |p, i| if (p != @as(i32, @intCast(i)) - 1) return true;
+    return false;
+}
+
+pub fn findTreeWindow(windows: []const be.Window) !?usize {
+    var tree_idx: ?usize = null;
+    for (windows, 0..) |w, i| if (w.parents) |parents| {
+        if (parents.len != w.rows()) return error.NemochonkWindow;
+        if (isTreeParents(parents)) {
+            if (tree_idx != null) return error.NemochonkTreeUnsupported;
+            tree_idx = i;
+        }
+    };
+    return tree_idx;
+}
+
+pub fn read(ptr: *anyopaque, handle: u64) !u32 {
+    return Metal.fromPtr(ptr).readHandle(handle);
+}
+
 pub fn keepTree(m: *Metal, slot: u32, path: []const u32) !void {
     const rec = &m.slots[slot];
     if (path.len == 0 or path.len > rec.verified) return error.NemochonkWindow;
@@ -318,19 +339,19 @@ pub fn keepTree(m: *Metal, slot: u32, path: []const u32) !void {
 pub fn keep(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) !void {
     const m = Metal.fromPtr(ptr);
     if (windows.len != paths.len) return error.NemochonkWindow;
-    if (windows.len == 1) {
-        const slot = try m.find(windows[0].stream);
-        if (m.slots[slot].tree_verified) return keepTree(m, slot, paths[0]);
-    }
     for (windows, paths) |w, path| {
         const slot = try m.find(w.stream);
         if (path.len == 0 or path.len > w.rows() or m.slots[slot].verified != w.rows()) return error.NemochonkWindow;
-        for (path, 0..) |p, i| if (p != i) return error.NemochonkTreeUnsupported;
+        if (!m.slots[slot].tree_verified) for (path, 0..) |p, i| if (p != i) return error.NemochonkTreeUnsupported;
     }
     for (windows, paths) |w, path| {
         const slot = try m.find(w.stream);
-        windowPosition(&m.state, slot, m.slots[slot], @intCast(path.len));
-        m.slots[slot].verified = 0;
+        if (m.slots[slot].tree_verified) {
+            try keepTree(m, slot, path);
+        } else {
+            windowPosition(&m.state, slot, m.slots[slot], @intCast(path.len));
+            m.slots[slot].verified = 0;
+        }
     }
 }
 
