@@ -324,9 +324,9 @@ pub fn runDsa(
             sub_a.rows = sub_r;
             sub_a.row_base = rb;
             sub_a.scores_stride = s_stride;
-            k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, mrows, sc.ref("ix_scores"), active_len, sc.nseg == 1, sub_a);
+            encodeDsaIxScores(x, e, ix_cache, mrows, active_len, s_stride, sub_a);
             sync(e);
-            k.dsaIxTopk(e, sc.ref("ix_scores"), mrows, sc.ref("topk_idx"), sub_a);
+            encodeDsaIxTopk(x, e, mrows, active_len, sub_a);
             sync(e);
             rb += sub_r;
         }
@@ -348,6 +348,30 @@ pub fn runDsa(
         .x_stride = q_dim,
         .y_stride = H,
     }, sc.ref("lbf11_xp"));
+}
+
+pub fn encodeDsaIxScores(x: Ctx, e: mtl.ComputeEncoder, ix_cache: mtl.Buffer, mrows: Ref, active_len: u32, s_stride: u32, sub_a: kernels.DsaArgs) void {
+    const sc = x.sc;
+    if (sc.nseg > 1 and sub_a.row_base == 0 and sub_a.rows == sc.rows and sc.rows <= 16) {
+        for (0..@min(sc.nseg, 8)) |si| {
+            const sr = sc.seg_rows[si];
+            if (sr == 0) continue;
+            var sa = sub_a;
+            sa.rows = sr;
+            sa.row_base = sc.seg_first[si];
+            x.k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, mrows, sc.ref("ix_scores").at(@as(usize, sc.seg_first[si]) * s_stride * 4), sc.seg_max_pos[si] + 1, true, sa);
+        }
+        return;
+    }
+    x.k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, mrows, sc.ref("ix_scores"), active_len, sc.nseg == 1, sub_a);
+}
+
+pub fn encodeDsaIxTopk(x: Ctx, e: mtl.ComputeEncoder, mrows: Ref, active_len: u32, a: kernels.DsaArgs) void {
+    if (active_len >= 49152 and a.rows <= 16) {
+        x.k.dsaIxTopkMt(e, x.sc.ref("ix_scores"), mrows, x.sc.ref("topk_mt_hist"), x.sc.ref("topk_mt_meta"), x.sc.ref("topk_mt_eq"), x.sc.ref("topk_idx"), active_len, a);
+    } else {
+        x.k.dsaIxTopk(e, x.sc.ref("ix_scores"), mrows, x.sc.ref("topk_idx"), a);
+    }
 }
 
 pub fn runDenseFfn(x: Ctx, e: mtl.ComputeEncoder, df: *const weights.DenseFfn, rows: u32) void {

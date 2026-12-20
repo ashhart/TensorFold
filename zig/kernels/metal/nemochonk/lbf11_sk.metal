@@ -326,3 +326,87 @@ template <int RB, int X_MODE, int ROWS_PER_SG>
 NC_LMH_G(0, 1, bf, 1) NC_LMH_G(0, 1, bf, 2) NC_LMH_G(0, 1, bf, 3) NC_LMH_G(0, 1, bf, 4) NC_LMH_G(0, 1, bf, 5)
 NC_LMH_G(1, 1, xf, 1) NC_LMH_G(1, 1, xf, 2) NC_LMH_G(1, 1, xf, 3) NC_LMH_G(1, 1, xf, 4) NC_LMH_G(1, 1, xf, 5)
 NC_LMH_G(2, 2, wv, 8) NC_LMH_G(2, 2, wv, 12) NC_LMH_G(2, 1, wv, 16)
+
+// 5. 2-OUTPUT-ROW/TG SPLIT-K WV GEMV (halves X loads vs sk2/sk4 for r=6..16, 0-ULP identical K-order!).
+template <int RB, int SK>
+[[kernel, max_total_threads_per_threadgroup(SK * 32)]] void nc_lbf11_sk_wv_2r_impl(
+    device const uchar* Xraw [[buffer(0)]],
+    device const uchar* data [[buffer(1)]],
+    device const uchar* esc [[buffer(2)]],
+    device const uint4* row_esc [[buffer(3)]],
+    device bfloat* Y [[buffer(4)]],
+    constant Lbf11Args& a [[buffer(5)]],
+    uint tg [[threadgroup_position_in_grid]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup float part0[SK][RB], part1[SK][RB];
+  const uint n0 = tg * 2u;
+  if (n0 >= a.N) return;
+  const uint n1 = n0 + 1u;
+  const bool has1 = (n1 < a.N);
+  const uint blocks = a.K >> 3;
+  const uint n_waves = (blocks + 31u) >> 5;
+  const uint wv0 = (n_waves * sg) / uint(SK);
+  const uint wv1 = (n_waves * (sg + 1u)) / uint(SK);
+  const ulong row_stride = ulong(n_waves) * LBF11_WAVE_BYTES;
+  device const uchar* dp0 = data + ulong(n0) * row_stride;
+  device const uchar* dp1 = data + ulong(has1 ? n1 : n0) * row_stride;
+  const uint4 re0 = row_esc[n0], re1 = row_esc[has1 ? n1 : n0];
+  uint ec0 = (SK == 2) ? ((sg == 0u) ? re0.x : re0.z) : re0[sg];
+  uint ec1 = (SK == 2) ? ((sg == 0u) ? re1.x : re1.z) : re1[sg];
+  device const uint4* X4 = reinterpret_cast<device const uint4*>(Xraw);
+
+  float a0[RB], a1[RB];
+  #pragma clang loop unroll(full)
+  for (int r = 0; r < RB; ++r) { a0[r] = 0.0f; a1[r] = 0.0f; }
+
+  for (uint wv = wv0; wv < wv1; ++wv) {
+    const uint b = wv * 32u + lane;
+    device const uchar* wp0 = dp0 + ulong(wv) * LBF11_WAVE_BYTES;
+    device const uchar* wp1 = dp1 + ulong(wv) * LBF11_WAVE_BYTES;
+    const uint2 sm0 = reinterpret_cast<device const uint2*>(wp0)[lane];
+    const uint b24_0 = uint(reinterpret_cast<device const ushort*>(wp0 + 256u)[lane]) | (uint(wp0[320u + lane]) << 16);
+    const uint2 sm1 = reinterpret_cast<device const uint2*>(wp1)[lane];
+    const uint b24_1 = uint(reinterpret_cast<device const ushort*>(wp1 + 256u)[lane]) | (uint(wp1[320u + lane]) << 16);
+    const uint4 wv0_4 = nc_lbf11_unpack8(sm0, b24_0, esc, ec0, a.base_pair);
+    const uint4 wv1_4 = nc_lbf11_unpack8(sm1, b24_1, esc, ec1, a.base_pair);
+    if (b < blocks) {
+      const float4 u0 = nc_bf16x4(wv0_4.xy), u1 = nc_bf16x4(wv0_4.zw);
+      const float4 v0 = nc_bf16x4(wv1_4.xy), v1 = nc_bf16x4(wv1_4.zw);
+      device const uint4* xw = X4 + ulong(wv * a.rows) * 32ul + lane;
+      #pragma clang loop unroll(full)
+      for (int r = 0; r < RB; ++r) {
+        const uint4 xv = xw[min(uint(r), a.rows - 1u) * 32u];
+        const float4 x0 = nc_bf16x4(xv.xy), x1 = nc_bf16x4(xv.zw);
+        a0[r] += dot(x0, u0) + dot(x1, u1);
+        a1[r] += dot(x0, v0) + dot(x1, v1);
+      }
+    }
+  }
+  #pragma clang loop unroll(full)
+  for (int r = 0; r < RB; ++r) {
+    const float v0 = simd_sum(a0[r]), v1 = simd_sum(a1[r]);
+    if (lane == 0u) { part0[sg][r] = v0; part1[sg][r] = v1; }
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (sg == 0u && lane < a.rows && lane < uint(RB)) {
+    float t0 = part0[0][lane], t1 = part1[0][lane];
+    #pragma clang loop unroll(full)
+    for (int s = 1; s < SK; ++s) { t0 += part0[s][lane]; t1 += part1[s][lane]; }
+    if (a.clamp_scale > 0.0f) { t0 = nc_clamped_relu2(t0, a.clamp_scale); t1 = nc_clamped_relu2(t1, a.clamp_scale); }
+    if ((a.flags & 1u) != 0u) {
+      const uint d8_0 = n0 >> 3, sub0 = n0 & 7u, w0 = d8_0 >> 5, ln0 = d8_0 & 31u;
+      Y[(ulong(w0 * a.rows + lane) * 32ul + ln0) * 8ul + sub0] = bfloat(t0);
+      if (has1) {
+        const uint d8_1 = n1 >> 3, sub1 = n1 & 7u, w1 = d8_1 >> 5, ln1 = d8_1 & 31u;
+        Y[(ulong(w1 * a.rows + lane) * 32ul + ln1) * 8ul + sub1] = bfloat(t1);
+      }
+    } else {
+      Y[ulong(lane) * a.y_stride + n0] = bfloat(t0);
+      if (has1) Y[ulong(lane) * a.y_stride + n1] = bfloat(t1);
+    }
+  }
+}
+
+#define NC_SK_WV_2R(SK, RB)   template [[host_name("nc_lbf11_sk" #SK "_wv_2r_bf16_r" #RB)]] kernel void nc_lbf11_sk_wv_2r_impl<RB, SK>(       device const uchar*, device const uchar*, device const uchar*, device const uint4*, device bfloat*,       constant Lbf11Args&, uint, uint, uint);
+NC_SK_WV_2R(2, 8) NC_SK_WV_2R(2, 12) NC_SK_WV_2R(2, 16)

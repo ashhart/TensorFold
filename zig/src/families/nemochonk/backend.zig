@@ -11,6 +11,7 @@ const layer = @import("layer.zig");
 const Kernels = @import("kernels.zig").Kernels;
 const kernels = @import("kernels.zig");
 const prefill_mod = @import("backend_prefill.zig");
+const sample_mod = @import("backend_sample.zig");
 const tree_mod = @import("backend_tree.zig");
 const taps_mod = @import("taps.zig");
 const backend_taps = @import("backend_taps.zig");
@@ -414,15 +415,13 @@ pub const Metal = struct {
         return error.NoFreeNemochonkSlot;
     }
 
-    pub fn runTargetDraw(
-        m: *Metal,
-        segments: []const round.Segment,
-        ids: []const u32,
-        logits_rows: u32,
-        logits_only_argmax: bool,
-        sample_args: kernels.Lbf11SampleArgs,
-        draw_plan: ?*const draw32.Plan,
-    ) !void {
+    pub fn runTargetDraw(m: *Metal, segments: []const round.Segment, ids: []const u32, logits_rows: u32, logits_only_argmax: bool, sample_args: kernels.Lbf11SampleArgs, draw_plan: ?*const draw32.Plan) !void {
+        return m.runTargetImpl(segments, ids, logits_rows, logits_only_argmax, sample_args, draw_plan, null);
+    }
+    fn runTargetSample(m: *Metal, segments: []const round.Segment, ids: []const u32, logits_rows: u32, sample_plan: sample_mod.Plan) !void {
+        return m.runTargetImpl(segments, ids, logits_rows, false, .{}, null, sample_plan);
+    }
+    fn runTargetImpl(m: *Metal, segments: []const round.Segment, ids: []const u32, logits_rows: u32, logits_only_argmax: bool, sample_args: kernels.Lbf11SampleArgs, draw_plan: ?*const draw32.Plan, sample_plan: ?sample_mod.Plan) !void {
         try m.finishPendingDraft();
         try m.flushPendingCommit();
         for (ids) |id| if (id >= m.graph.c.vocab) return error.NemochonkTokenOutOfRange;
@@ -431,24 +430,13 @@ pub const Metal = struct {
         defer pool.pop();
         const cb = m.queue.commandBufferUnretained();
         const enc = cb.compute(.concurrent);
-        forward.encodeTarget(&m.graph.model, m.k, &m.state, &m.scratch, enc, .{
-            .logits_rows = logits_rows,
-            .logits_only_argmax = logits_only_argmax,
-            .sample_args = sample_args,
-            .skip_argmax = (draw_plan != null),
-            .taps = m.tapCtx(),
-        });
+        const gs = if (sample_plan) |sp| (sp.any_sampled or sp.any_mask) else false;
+        forward.encodeTarget(&m.graph.model, m.k, &m.state, &m.scratch, enc, .{ .logits_rows = logits_rows, .logits_only_argmax = logits_only_argmax, .sample_args = sample_args, .skip_argmax = (draw_plan != null) or gs, .taps = m.tapCtx() });
         if (draw_plan) |plan| {
-            draw32.encodeMaskAndDraw(
-                m.k,
-                enc,
-                m.scratch.ref("logits"),
-                m.scratch.ref("grammar_bits"),
-                m.scratch.ref("argmax_part"),
-                m.scratch.ref("tokens"),
-                plan,
-                m.graph.c.vocab,
-            );
+            draw32.encodeMaskAndDraw(m.k, enc, m.scratch.ref("logits"), m.scratch.ref("grammar_bits"), m.scratch.ref("argmax_part"), m.scratch.ref("tokens"), plan, m.graph.c.vocab);
+        } else if (gs) {
+            layer.sync(enc);
+            sample_mod.encode(m.k, &m.scratch, enc, logits_rows, m.graph.c.vocab, sample_plan.?);
         }
         enc.end();
         cb.commit();
@@ -458,7 +446,6 @@ pub const Metal = struct {
             return error.NemochonkGpuFailed;
         }
     }
-
     pub fn runTarget(m: *Metal, segments: []const round.Segment, ids: []const u32, logits_rows: u32) !void {
         return m.runTargetDraw(segments, ids, logits_rows, false, .{}, null);
     }
@@ -529,10 +516,14 @@ pub const Metal = struct {
         }
         if (n_lin > 0) {
             const vocab = m.graph.c.vocab;
-            const words = draw32.maskWords(vocab);
             const lw = lin_wins[0..n_lin];
             const lo = lin_out[0..n_lin];
-            var gpu_done = false;
+            var splan = sample_mod.Plan{};
+            const greedy_fast = draw32.allGreedyUnmasked(lw, lo, vocab);
+            if (!greedy_fast) {
+                for (0..n_lin) |li| splan = splan.merge(sample_mod.prepareWindow(&m.scratch, lw[li], m.slots[segments[li].slot].first, vocab));
+            }
+            const gs = !greedy_fast and (splan.any_sampled or splan.any_mask);
             if (pipelined) {
                 const pd = m.pending_draft.?;
                 m.pending_draft = null;
@@ -546,7 +537,11 @@ pub const Metal = struct {
                 cb.waitForEvent(m.draft_ev, pd.seq);
                 const enc = cb.compute(.concurrent);
                 const argmax_only = draw32.isGreedy(lw[0].stream.sampling) and lw[0].masks.len == 0 and lo[0].rows.len == 0;
-                forward.encodeTarget(&m.graph.model, m.k, &m.state, &m.scratch, enc, .{ .logits_rows = @intCast(total), .logits_only_argmax = argmax_only });
+                forward.encodeTarget(&m.graph.model, m.k, &m.state, &m.scratch, enc, .{ .logits_rows = @intCast(total), .logits_only_argmax = argmax_only, .skip_argmax = !argmax_only and gs });
+                if (!argmax_only and gs) {
+                    layer.sync(enc);
+                    sample_mod.encode(m.k, &m.scratch, enc, @intCast(total), vocab, splan);
+                }
                 enc.end();
                 cb.commit();
                 cb.wait();
@@ -555,18 +550,11 @@ pub const Metal = struct {
                     return error.NemochonkGpuFailed;
                 }
                 @memcpy(m.slots[pd.slot].held[0..pd.depth], m.scratch.ids.slice(u32, pd.depth + 1)[1 .. pd.depth + 1]);
-                gpu_done = argmax_only;
-            } else if (draw32.allGreedyUnmasked(lw, lo, vocab)) {
+            } else if (greedy_fast) {
                 try m.runTargetDraw(segments[0..n_lin], ids[0..total], @intCast(total), true, .{}, null);
-                gpu_done = true;
-            } else if (draw32.canGpuDrawWindows(lw, lo)) {
-                const plan = draw32.Plan.initWindows(lw, vocab, m.scratch.grammar_bits.slice(u32, total * words));
-                try m.runTargetDraw(segments[0..n_lin], ids[0..total], @intCast(total), false, .{}, &plan);
-                gpu_done = true;
-            } else try m.runTarget(segments[0..n_lin], ids[0..total], @intCast(total));
+            } else try m.runTargetSample(segments[0..n_lin], ids[0..total], @intCast(total), splan);
 
             const H: usize = m.graph.c.hidden;
-            const all_logits = if (gpu_done) &[_]f32{} else m.scratch.logits.slice(f32, total * vocab);
             const all_toks = m.scratch.tokens.slice(u32, total);
             const all_hf = m.scratch.h_final.slice(u8, total * H * 2);
 
@@ -575,15 +563,7 @@ pub const Metal = struct {
                 const rec = &m.slots[sl];
                 if (w.held > 0) @memcpy(o.drafts[0..w.held], rec.held[0..w.held]);
                 if (w.tokens.len > 0) @memcpy(o.drafts[w.held..][0..w.tokens.len], w.tokens);
-                if (gpu_done) {
-                    @memcpy(o.sampled, all_toks[rec.first..][0..o.sampled.len]);
-                } else {
-                    for (o.sampled, 0..) |*sampled, r| {
-                        const row = rec.first + r;
-                        const mask = if (w.masks.len >= (r + 1) * words) w.masks[r * words ..][0..words] else &.{};
-                        sampled.* = try prefill_mod.draw(m, w.stream, all_logits[row * vocab ..][0..vocab], all_toks[row], w.positions[r], mask);
-                    }
-                }
+                @memcpy(o.sampled, all_toks[rec.first..][0..o.sampled.len]);
                 if (m.taps) |*ts| ts.recordVerify(sl, rec.first, rec.start, @intCast(o.sampled.len));
                 if (m.use_mtp) {
                     const n = o.sampled.len;
