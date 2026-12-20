@@ -307,7 +307,9 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     const named: ?api.DraftSources.Named = if (drafter_dir) |dir| .{ .kind = drafter.?.kind(), .name = o.drafter_name orelse dir } else null;
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = active_lanes, .context_window = @intCast(window), .prefill_step = @intCast(model.prompt_rows), .decode_share = o.decode_share, .structures = true, .logprobs = true, .draft_sources = .{ .drafter = named } });
     if (o.vision) |v| h.host.info_.vision = .{ .ctx = h, .prepare = Host.prepare, .image_token = model.config.image_token, .markers = &h.markers, .part_type = "image", .image_tokens = v.image_tokens, .max_images = v.max_images, .explain = vision.problem };
-    lane_host.attachPromptCache(Host, h, gpa, lane_host.cacheCap(o.prompt_cache_gib, budget), budget - reserved, .{ .lookahead = 0, .planned = true, .grid = @intCast(model.prompt_rows), .min_prompt = 0 });
+    h.cache = null;
+    h.cache_cap = lane_host.cacheCap(o.prompt_cache_gib, budget);
+    lane_host.attachPromptCache(Host, h, gpa, budget - reserved, .{ .lookahead = 0, .planned = true, .grid = @intCast(model.prompt_rows), .min_prompt = 0 });
     errdefer if (h.cache) |*store| store.deinit();
     return try lane_host.start(h, Host.close);
 }

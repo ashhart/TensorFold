@@ -296,7 +296,9 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = @intCast(streams), .context_window = @intCast(window), .prefill_step = h.metal.prefill_rows, .decode_share = o.decode_share, .structures = true, .logprobs = true, .draft_sources = .{ .drafter = if (drafter) |d| .{ .kind = d.kind(), .name = o.drafter_name orelse drafter_dir.? } else null } });
     if (o.vision) |v| h.host.info_.vision = .{ .ctx = h, .prepare = Host.prepare, .image_token = model.config.image_token, .markers = &h.markers, .part_type = "image", .image_tokens = v.image_tokens, .max_images = v.max_images, .explain = vision.problem };
     const rules: api.prompt_cache.Rules = .{ .lookahead = 0, .planned = true, .grid = h.metal.prefill_rows, .min_prompt = 0 };
-    lane_host.attachPromptCache(Host, h, gpa, promptCacheCap(o.prompt_cache_gib, budget), budget - reserved, rules);
+    h.cache = null;
+    h.cache_cap = promptCacheCap(o.prompt_cache_gib, budget);
+    lane_host.attachPromptCache(Host, h, gpa, budget - reserved, rules);
     errdefer if (h.cache) |*store| store.deinit();
     return try lane_host.start(h, Host.close);
 }

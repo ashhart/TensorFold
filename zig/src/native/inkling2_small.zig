@@ -152,7 +152,9 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         .logprobs = true,
         .draft_sources = .{ .drafter = if (drafter_dir) |dir| .{ .kind = "DSpark", .name = o.drafter_name orelse dir } else null },
     });
-    lane_host.attachPromptCache(Host, h, gpa, lane_host.cacheCap(o.prompt_cache_gib, budget), budget - reserved, .{ .lookahead = 0, .planned = true, .grid = st.prompt_rows, .min_prompt = 0, .tail = true });
+    h.cache = null;
+    h.cache_cap = lane_host.cacheCap(o.prompt_cache_gib, budget);
+    lane_host.attachPromptCache(Host, h, gpa, budget - reserved, .{ .lookahead = 0, .planned = true, .grid = st.prompt_rows, .min_prompt = 0, .tail = true });
     errdefer if (h.cache) |*store| store.deinit();
     return try lane_host.start(h, Host.close);
 }
