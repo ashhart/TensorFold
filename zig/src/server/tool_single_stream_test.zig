@@ -315,3 +315,39 @@ test "a call-free reply ending in a newline streams the whole reply's content, c
         }
     }
 }
+
+test "parallel tool calls: omitted and true keep both calls, false the first, whole and streamed, UTF-8 arguments whole" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const first = "<tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"caf\u{e9} \u{2603}\"}}</tool_call>";
+    const second = "<tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"\u{1f600}x\"}}</tool_call>";
+    const tokens = try pre.TestText.encode(undefined, a, "Calling." ++ first ++ second, false);
+    const modes = [_]struct { field: []const u8, calls: usize }{
+        .{ .field = "", .calls = 2 },
+        .{ .field = ",\"parallel_tool_calls\":true", .calls = 2 },
+        .{ .field = ",\"parallel_tool_calls\":false", .calls = 1 },
+    };
+    var seen: [modes.len][]const u8 = undefined;
+    for (modes, &seen) |mode, *args| for ([_]bool{ false, true }) |batched| {
+        const body = try std.fmt.allocPrint(a, "{s}{s},\"max_tokens\":2000", .{ head, mode.field });
+        var backend: pre.CallEngine = .{ .tokens = tokens, .batched = batched };
+        var whole = try send(backend.engine(), try std.mem.concat(a, u8, &.{ body, ",\"stream\":false}" }));
+        defer whole.deinit();
+        var streamed = try send(backend.engine(), try std.mem.concat(a, u8, &.{ body, ",\"stream\":true}" }));
+        defer streamed.deinit();
+        try std.testing.expectEqual(@as(?u16, 200), whole.status);
+        try std.testing.expectEqual(mode.calls, whole.calls);
+        try std.testing.expectEqual(mode.calls, streamed.calls);
+        try std.testing.expectEqualStrings("tool_calls", whole.reason());
+        try std.testing.expectEqualStrings(whole.reason(), streamed.reason());
+        try std.testing.expectEqualStrings(whole.arguments.items, streamed.arguments.items);
+        try std.testing.expect(std.unicode.utf8ValidateSlice(streamed.arguments.items));
+        args.* = try a.dupe(u8, whole.arguments.items);
+    };
+    try std.testing.expectEqualStrings(seen[0], seen[1]); // true is the default, call for call
+    const kept = (try json.parse(a, seen[2])).ok;
+    try std.testing.expectEqualStrings("caf\u{e9} \u{2603}", kept.strField("q").?);
+    try std.testing.expect(std.mem.startsWith(u8, seen[0], seen[2])); // the one call kept is the first, unchanged
+    try std.testing.expect(seen[0].len > seen[2].len);
+}
