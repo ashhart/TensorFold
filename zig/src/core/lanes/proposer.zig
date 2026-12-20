@@ -2,6 +2,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const json_copy = @import("json_copy.zig");
+const packed_index = @import("packed_prompt_index.zig");
 pub const Pair = @import("pattern_proposer.zig").Pair(Proposer);
 
 /// Optional text-level codec for shadow suffix copies (valid while the proposer lives).
@@ -100,7 +101,7 @@ pub const Params = struct {
     prompt_len: usize = 0,
     /// Earlier positions of the query n-gram a lookup compares, newest first (0: all of them).
     max_scan: usize = 0,
-    /// Chain index (newest pos + prev link) vs per-n-gram list; both give the same proposals.
+    /// Packed position chains vs per-n-gram lists; both give the same proposals.
     chain: bool = true,
 };
 
@@ -110,8 +111,7 @@ pub const SuffixLookup = struct {
     params: Params,
     suffix: ?@import("suffix_index.zig").Index = null,
     index: std.AutoHashMapUnmanaged(Key, std.ArrayList(u32)) = .empty,
-    head: std.AutoHashMapUnmanaged(Key, u32) = .empty, // chain: each n-gram's newest position
-    prev: std.ArrayList(u32) = .empty, // chain: a position's previous position of the same n-gram (none: maxInt)
+    compact: packed_index.Index = .{},
     indexed: usize = 0,
     last_key: Key = undefined,
     recent: std.ArrayList(i64) = .empty,
@@ -144,8 +144,7 @@ pub const SuffixLookup = struct {
         s.json.deinit();
         s.clearIndex();
         s.index.deinit(s.gpa);
-        s.head.deinit(s.gpa);
-        s.prev.deinit(s.gpa);
+        s.compact.deinit(s.gpa);
         s.recent.deinit(s.gpa);
         s.out.deinit(s.gpa);
     }
@@ -218,8 +217,7 @@ pub const SuffixLookup = struct {
         var it = s.index.valueIterator();
         while (it.next()) |list| list.deinit(s.gpa);
         s.index.clearRetainingCapacity();
-        s.head.clearRetainingCapacity();
-        s.prev.clearRetainingCapacity();
+        s.compact.clear();
     }
 
     fn keyAt(s: *const SuffixLookup, context: []const u32, end: usize) Key {
@@ -233,14 +231,7 @@ pub const SuffixLookup = struct {
         const n = s.params.ngram;
         var position = @max(s.indexed, n - 1);
         if (s.params.chain) {
-            if (s.prev.items.len < position) try s.prev.appendNTimes(s.gpa, none, position - s.prev.items.len);
-            try s.head.ensureUnusedCapacity(s.gpa, @intCast(context.len - @min(context.len, position)));
-            try s.prev.ensureTotalCapacity(s.gpa, context.len);
-            while (position < context.len) : (position += 1) {
-                const got = s.head.getOrPutAssumeCapacity(s.keyAt(context, position + 1));
-                s.prev.appendAssumeCapacity(if (got.found_existing) got.value_ptr.* else none);
-                got.value_ptr.* = @intCast(position);
-            }
+            try s.compact.extend(s.gpa, n, context);
             s.indexed = context.len;
             return;
         }
@@ -273,7 +264,7 @@ pub const SuffixLookup = struct {
         var key: Key = @splat(0xFFFF_FFFF);
         for (key[0..n], len - n..) |*k, i| k.* = joined(history, tail, i);
         var cursor: Cursor = if (s.params.chain)
-            .{ .chain = .{ .at = s.head.get(key) orelse return .{}, .prev = s.prev.items } }
+            .{ .chain = s.compact.cursor(key[0..n]) }
         else
             .{ .list = .{ .left = (s.index.get(key) orelse return .{}).items } };
         var recent = cursor;
@@ -382,20 +373,15 @@ pub const SuffixLookup = struct {
         return s.out.items;
     }
 
-    const none = std.math.maxInt(u32);
-
     /// An n-gram's earlier positions, newest first: the chain's links, or the list read backwards.
     const Cursor = union(enum) {
-        chain: struct { at: u32, prev: []const u32 },
+        chain: packed_index.Cursor,
         list: struct { left: []const u32 },
 
         fn next(c: *Cursor) ?u32 {
             switch (c.*) {
                 .chain => |*x| {
-                    if (x.at == none) return null;
-                    const at = x.at;
-                    x.at = x.prev[at];
-                    return at;
+                    return x.next();
                 },
                 .list => |*x| {
                     if (x.left.len == 0) return null;
