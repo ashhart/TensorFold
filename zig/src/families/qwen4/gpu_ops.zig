@@ -255,14 +255,13 @@ pub fn Ops(comptime G: type) type {
             const mark = o.scratch.used;
             const low, const mixed = .{ try o.take(h.rows, o.model.c.lowrank), try o.take(h.rows, o.model.c.hidden) };
             const inj: ?Tensor, const hc_w = .{ if (inject) try o.take(h.rows, o.model.c.streams) else null, o.hc(layer, b) };
-            const up_t: ?Tensor = if (h.rows >= 32 and hc_w.up.params.format == .mlx4 and o.model.c.quant.mode == .exl3) try o.take(@min(h.rows, 128), o.model.c.wide()) else null;
             if (o.pre_normed) {
                 o.pre_normed = false;
-                if (comptime @hasDecl(G, "hcFusedPreNormed")) if (try o.gpu.hcFusedPreNormed(hc_w.*, h.rows, low, mixed, inj, up_t))
+                if (comptime @hasDecl(G, "hcFusedPreNormed")) if (try o.gpu.hcFusedPreNormed(hc_w.*, h.rows, low, mixed, inj))
                     return .{ .mixed = try o.finishMix(mixed), .injection = inj };
             }
             const normed = try o.take(h.rows, h.width);
-            if (!try o.gpu.hcFused(hc_w.*, h, normed, low, mixed, inj, up_t, o.model.c.eps)) {
+            if (!try o.gpu.hcFused(hc_w.*, h, normed, low, mixed, inj, o.model.c.eps)) {
                 try o.scratch.rewind(mark);
                 return null;
             }
