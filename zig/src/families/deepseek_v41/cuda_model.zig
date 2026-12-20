@@ -61,6 +61,7 @@ pub const Options = struct {
     stage_rank: ?stage.Rank = null,
     /// TP=1 or TP=2 front stage (layers 0..31 + embedding, CED prefill + graphed decode) feeding a Metal tail
     front_stage: bool = false,
+    place: ?@import("rank_place.zig").Place = null, // serve's rank flags (null: TF_TP_WORLD, RANK, MASTER and PORT)
 };
 pub const frontStageEnv = cuda_stage.frontStageEnv;
 /// TF_DSV41_LAYERS=<lo>-<hi>: load and run only that backbone prefix (a reference prefix's model; null: every layer)
@@ -171,7 +172,7 @@ pub const Model = struct {
         errdefer if (!keep_owner) m.arena.deinit();
         const a = m.arena.allocator();
         const cwd = std.Io.Dir.cwd();
-        m.tcfg = try tp.Config.fromEnv();
+        m.tcfg = if (o.place) |p| try p.config() else try tp.Config.fromEnv();
         // TF_DSV41_PREFILL: replay and cone join the TP agreement (a mixed pair hangs); full leaves the digest default
         const pk = @import("serve_knobs.zig");
         const prefill_mode = try @import("serve_knobs.zig").prefillModeFor(&pk.env, o.own_prefill, try pk.promptTail(&pk.env), try pk.pf4k(&pk.env), try pk.pfTbo(&pk.env), cuda_stage.isStaged(o));
