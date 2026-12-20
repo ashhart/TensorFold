@@ -2,6 +2,8 @@
 const std = @import("std");
 
 pub fn steps(b: *std.Build) void {
+    const packed_tests = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/packed_prompt_index_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    b.step("test-packed-prompt-lookup-host", "Exact packed prompt lookup, allocation rollback and one-million-token footprint").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = packed_tests, .filters = &.{"packed prompt lookup:"} })).step);
     @import("draft_hint_host.zig").steps(b);
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
     b.step("test-first-draw-ownership-host", "First-token handles drain on forced admission and failure unwind").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{ "first draw ownership:", "open_first_test" } })).step);
