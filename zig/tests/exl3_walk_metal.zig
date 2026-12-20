@@ -101,7 +101,7 @@ pub const Pipeline = struct {
     id: usize,
     threads: usize = 1024,
     pub fn init(_: Device, lib: Library, name: []const u8, _: bool) !@This() {
-        const walk = std.mem.indexOf(u8, name, "row_walk") != null;
+        const walk = std.mem.indexOf(u8, name, "_walk") != null;
         if (state.fail_small_pipeline and std.mem.eql(u8, name, "tf_exl3_matmul_rows4x8")) return error.InjectedSmallPipelineFailure;
         if (walk) {
             state.walk_pipes += 1;

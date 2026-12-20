@@ -30,7 +30,7 @@ const Allocator = std.mem.Allocator;
 /// The drafts of a pass after a window that verified the checkpoint's whole block (TF_DSV41_DSPARK_BLOCK's default).
 pub const default_block = 7;
 
-/// K slices for one-row EXL3 projections when TF_EXL3_ROW_SPLIT_K is unset: the exact split-K walk.
+/// K slices for unrouted EXL3 projections of 1 to 16 rows when TF_EXL3_ROW_SPLIT_K is unset: the split-K walk.
 pub const default_split_k: u32 = 16;
 
 /// The files a boot reads beside the shards: the Engram token map (here or under TF_DSV41_ASSETS).

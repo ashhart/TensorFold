@@ -161,6 +161,17 @@ fn walkPipeline(p: *const Pipelines, a: Args, trellis: View) ?mtl.Pipeline {
     return null;
 }
 
+/// The walk for 2 to 16 unrouted pre-rotated rows, or null when they keep `rows`, the prefill kernel or `matmul`.
+fn rowsWalkPipeline(p: *const Pipelines, a: Args) ?mtl.Pipeline {
+    if (a.indexed != 0 or a.routed != 0) return null;
+    return root.walk_rows.pipeline(p.rows_walk, p.split_k, a.n, a.rows);
+}
+
+/// A walk launch's threadgroups: 16 columns each, and a tile of rows past the first.
+fn walkGroups(a: Args) mtl.Size {
+    return if (a.rows == 1) .{ .width = a.n / 16 } else root.walk_rows.groups(a.n, a.rows);
+}
+
 /// The fused rotate_in walk for this launch, or null when the pre-rotated walk is the safe path.
 fn walkRotPipeline(p: *const Pipelines, a: Args, trellis: View) ?mtl.Pipeline {
     if (p.split_k <= 1 or p.split_k > 32 or a.n % 16 != 0 or a.k > 8192 or a.k % 128 != 0) return null;
@@ -212,7 +223,7 @@ pub fn sums(p: *const Pipelines, e: mtl.ComputeEncoder, a: Args, trellis: View, 
     const one = p.row != null and a.rows == 1 and a.indexed == 0 and a.routed == 0;
     const many = a.indexed == 0 and a.routed == 0 and p.takesRows(a.n, a.rows);
     const arm = splitArm(p, a, one);
-    const walk_pipe = if (one) walkPipeline(p, a, trellis) else null;
+    const walk_pipe = if (one) walkPipeline(p, a, trellis) else rowsWalkPipeline(p, a);
     const walk = walk_pipe != null;
     e.setPipeline(if (walk) walk_pipe.? else if (arm.split) arm.pipe.? else if (one) p.row.? else if (many) p.rowsPipeline(a.rows) else if (shared) p.prefill.? else p.matmul);
     bind(e, scratch, 0);
@@ -227,7 +238,7 @@ pub fn sums(p: *const Pipelines, e: mtl.ComputeEncoder, a: Args, trellis: View, 
     bind(e, descriptors, 5);
     const group_rows: usize = if (shared) 32 else 8;
     if (walk) {
-        e.dispatchGroups(.{ .width = a.n / 16 }, .{ .width = @as(usize, p.split_k) * 32 });
+        e.dispatchGroups(walkGroups(a), .{ .width = @as(usize, p.split_k) * 32 });
     } else if (arm.split or one) {
         splitDispatch(p, e, a, arm.split, sumsView(scratch, a));
     } else if (many) {
@@ -294,7 +305,7 @@ fn stagesImpl(p: *const Pipelines, e: anytype, a: Args, trellis: View, su: View,
                 const many = a.indexed == 0 and a.routed == 0 and p.takesRows(a.n, a.rows);
                 const wide = !shared and !one and !many and a.indexed == 1 and p.route32 != null and aligned4;
                 const arm = splitArm(p, a, one);
-                const walk_pipe = if (one) walkPipeline(p, a, trellis) else null;
+                const walk_pipe = if (one) walkPipeline(p, a, trellis) else rowsWalkPipeline(p, a);
                 const walk = walk_pipe != null;
                 e.setPipeline(if (walk) walk_pipe.? else if (arm.split) arm.pipe.? else if (one) p.row.? else if (many) p.rowsPipeline(a.rows) else if (shared) p.prefill.? else if (wide) p.route32.? else p.matmul);
                 bind(e, scratch, 0);
@@ -310,7 +321,7 @@ fn stagesImpl(p: *const Pipelines, e: anytype, a: Args, trellis: View, su: View,
                 if (wide) bind(e, View{ .buffer = p.lut }, 6);
                 const group_rows: usize = if (shared) 32 else 8;
                 if (walk) {
-                    e.dispatchGroups(.{ .width = a.n / 16 }, .{ .width = @as(usize, p.split_k) * 32 });
+                    e.dispatchGroups(walkGroups(a), .{ .width = @as(usize, p.split_k) * 32 });
                 } else if (arm.split or one) {
                     splitDispatch(p, e, a, arm.split, sums_view);
                 } else if (many) {
