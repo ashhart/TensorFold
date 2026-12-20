@@ -114,6 +114,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     mtp_startup.dependOn(&refusal_run.step);
     mtp_startup.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 native host: a pack's MTP head"} })).step);
     b.step("test-qwen4-aggregate-prefill-host", "Opt-in Qwen4 CUDA aggregate prefill scheduling, drafter streaming and solo byte parity").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 aggregate prefill:"} })).step);
+    b.step("test-qwen4-64-streams-host", "Qwen4 aggregate prefill at 32 and 64 lanes and batched Metal QSA bounds at 64 streams").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 aggregate prefill:", "Qwen4 Metal batch bounds:" } })).step);
     const drafter_sync = b.step("test-qwen4-drafter-sync-host", "Coalesced Qwen4 CUDA DFlash2/MTP host-readback regressions in Debug and ReleaseSafe");
     const sync_filters: []const []const u8 = &.{ "Qwen4 DFlash2 CUDA", "Qwen4 DFlash2 batched lattices:", "Qwen4 MTP experts:" };
     for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |opt| {
