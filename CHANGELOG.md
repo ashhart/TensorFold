@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Index entries, free slots, and followers in inflight_prefix.Coordinator for O(1) lookups (#10801)
+
 - Collect in-window inflight set once per HorizonQueue.planHorizon for O(1) candidate deduplication (#10798)
 
 - Align Myelin Day-0 opt-in defaults, --myelin 501 API gate, explicit-only cache, CUDA CLI flags, and docs/myelin.md (#10797)
