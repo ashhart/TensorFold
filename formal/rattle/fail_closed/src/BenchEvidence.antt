@@ -1,0 +1,93 @@
+-- Formal model of tools/bench_evidence.py fail-closed cache_state classification and JSON depth guard.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-false_iff, leb-eq-true_iff
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Path use refl, ◌≡◌
+
+pub state_unverified : ℕ
+state_unverified = 0
+
+pub state_cold : ℕ
+state_cold = 1
+
+pub state_reused : ℕ
+state_reused = 2
+
+-- Cache state codes matching tools/bench_evidence.py: 0 = "unverified", 1 = "cold", 2 = "reused".
+pub cache_state : Bool → Bool → ℕ → Bool → ℕ → ℕ
+cache_state complete has_prompt prompt has_cached cached =
+    let valid = complete && has_prompt && has_cached && leb cached prompt in
+    cond valid (cond (eqb cached 0) state_cold state_reused) state_unverified
+
+-- Fail-closed JSON nesting depth guard: allow iff depth <= limit.
+pub json_depth_ok : ℕ → ℕ → Bool
+json_depth_ok depth limit = leb depth limit
+
+-- Theorem 1: Incomplete streams are unconditionally classified as unverified (0).
+pub incomplete_is_unverified : (hp hc : Bool) (p c : ℕ) → cache_state false hp p hc c ≡ state_unverified
+unfolding cache_state
+incomplete_is_unverified hp hc p c = refl
+
+-- Theorem 2: Missing prompt_tokens is unconditionally classified as unverified (0).
+pub missing_prompt_is_unverified : (comp hc : Bool) (p c : ℕ) → cache_state comp false p hc c ≡ state_unverified
+unfolding cache_state
+missing_prompt_is_unverified false hc p c = refl
+missing_prompt_is_unverified true hc p c = refl
+
+-- Theorem 3: Missing cached_tokens is unconditionally classified as unverified (0).
+pub missing_cached_is_unverified : (comp hp : Bool) (p c : ℕ) → cache_state comp hp p false c ≡ state_unverified
+unfolding cache_state
+missing_cached_is_unverified false false p c = refl
+missing_cached_is_unverified false true p c = refl
+missing_cached_is_unverified true false p c = refl
+missing_cached_is_unverified true true p c = refl
+
+-- Theorem 4: Impossible cached_tokens > prompt_tokens is unconditionally unverified (0), never reused.
+pub cached_gt_prompt_is_unverified : (comp hp hc : Bool) (p c : ℕ) → p < c → cache_state comp hp p hc c ≡ state_unverified
+unfolding cache_state
+cached_gt_prompt_is_unverified comp hp hc p c hgt =
+    let hf : leb c p ≡ false = (leb-eq-false_iff c p).1 hgt in
+    rw hf (and_false (comp && hp && hc))
+  where
+    and_false : (b : Bool) → cond (b && false) (cond (eqb c 0) state_cold state_reused) state_unverified ≡ state_unverified
+    and_false false = refl
+    and_false true = refl
+
+-- Theorem 5: "cold" (1) implies complete, both counts present, and cached_tokens == 0.
+pub cold_sound : (comp hp hc : Bool) (p c : ℕ) → cache_state comp hp p hc c ≡ state_cold →
+    (comp ≡ true) × (hp ≡ true) × (hc ≡ true) × (c ≡ 0)
+unfolding cache_state state_unverified state_cold state_reused
+cold_sound false hp hc p c h = absurd omega
+cold_sound true false hc p c h = absurd omega
+cold_sound true true false p c h = absurd omega
+cold_sound true true true p c h =
+    elim (leb c p) as (λ le. cond le (cond (eqb c 0) state_cold state_reused) state_unverified ≡ state_cold → (true ≡ true) × (true ≡ true) × (true ≡ true) × (c ≡ 0)) [
+      | false ↦ λ bad. absurd (omega bad)
+      | true ↦ λ h1.
+          elim (eqb c 0) as (λ z. (eqb c 0 ≡ z) → cond z state_cold state_reused ≡ state_cold → (true ≡ true) × (true ≡ true) × (true ≡ true) × (c ≡ 0)) [
+            | false ↦ λ _ bad. absurd (omega bad)
+            | true ↦ λ hz _. (refl, refl, refl, (eqb-eq-true_iff c 0).0 hz)
+          ] refl h1
+    ] h
+
+-- Theorem 6: "reused" (2) implies complete, both counts present, and 0 < cached_tokens <= prompt_tokens.
+pub reused_sound : (comp hp hc : Bool) (p c : ℕ) → cache_state comp hp p hc c ≡ state_reused →
+    (comp ≡ true) × (hp ≡ true) × (hc ≡ true) × (0 < c) × (c ≤ p)
+unfolding cache_state state_unverified state_cold state_reused
+reused_sound false hp hc p c h = absurd omega
+reused_sound true false hc p c h = absurd omega
+reused_sound true true false p c h = absurd omega
+reused_sound true true true p c h =
+    elim (leb c p) as (λ le. (leb c p ≡ le) → cond le (cond (eqb c 0) state_cold state_reused) state_unverified ≡ state_reused → (true ≡ true) × (true ≡ true) × (true ≡ true) × (0 < c) × (c ≤ p)) [
+      | false ↦ λ _ bad. absurd (omega bad)
+      | true ↦ λ hle h2.
+          elim (eqb c 0) as (λ z. (eqb c 0 ≡ z) → cond z state_cold state_reused ≡ state_reused → (true ≡ true) × (true ≡ true) × (true ≡ true) × (0 < c) × (c ≤ p)) [
+            | true ↦ λ _ bad. absurd (omega bad)
+            | false ↦ λ hnz _. (refl, refl, refl, omega ((eqb-eq-false_iff c 0).0 hnz), (leb-eq-true_iff c p).0 hle)
+          ] refl h2
+    ] refl h
+
+-- Theorem 7: JSON nesting depth strictly exceeding the configured limit is always rejected.
+pub depth_over_limit_rejected : (depth limit : ℕ) → limit < depth → json_depth_ok depth limit ≡ false
+unfolding json_depth_ok
+depth_over_limit_rejected depth limit hgt = (leb-eq-false_iff depth limit).1 hgt
