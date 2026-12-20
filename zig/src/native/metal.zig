@@ -130,6 +130,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = "--cfg-* guidance requires a Drama 3 speech model";
         return null;
     }
+    if (try @import("gguf_gpu_refusal.zig").refuseWith(tf.gguf, a, io, "Metal", o.dir, problem)) return null;
     if (@import("save_admission.zig").refused(io, o.dir, problem)) return null;
     if (tf.glm_dsa.config.unsupportedCheckpoint(io, o.model_type, o.dir)) |why| {
         problem.* = why;

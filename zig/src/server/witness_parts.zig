@@ -62,6 +62,22 @@ pub const Text = struct {
         t.arena = .init(gpa);
         errdefer t.arena.deinit();
         const a = t.arena.allocator();
+        if (@import("core").gguf.admit.isGgufPath(dir)) {
+            const n: usize = 1 + @intFromBool(override != null);
+            const labels = try a.alloc([]const u8, n);
+            const paths = try a.alloc([]const u8, n);
+            labels[0] = "checkpoint.gguf";
+            paths[0] = try a.dupe(u8, dir);
+            if (override) |path| {
+                labels[1] = "--chat-template";
+                paths[1] = try a.dupe(u8, path);
+            }
+            t.labels = labels;
+            t.paths = paths;
+            t.keys = try a.alloc(?Key, n);
+            for (paths, t.keys) |path, *k| k.* = try keyOf(io, path);
+            return t;
+        }
         const release = try @import("qwen4_release_assets.zig").witnessFiles(a, io, dir);
         const extra = if (release != null) release.?.labels.len else 0;
         const n = text_files.len + extra + @intFromBool(override != null);
