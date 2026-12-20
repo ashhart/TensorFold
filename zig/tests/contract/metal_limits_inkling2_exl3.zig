@@ -28,18 +28,28 @@ pub fn resolve(d: limits.MetalLaunch, fun: []const u8) Resolved {
     return .{ .decl = d, .function = fun, .here = body, .pre_m5 = pre_m5 };
 }
 
+/// Built from the tensor-unit sources, which the experts loader and the DSpark drafter compile only with tensor units.
+pub fn tensorOnly(name: []const u8) bool {
+    if (std.mem.startsWith(u8, name, "metal inkling2_exl3 dspark_units ")) return true;
+    if (!std.mem.startsWith(u8, name, "metal inkling2 exl3_units ")) return false;
+    return !preM5Unit(name[std.mem.lastIndexOfScalar(u8, name, ' ').? + 1 ..]);
+}
+
+/// The exl3_units kernels taken from experts_exl3_pre_m5, which the loader builds on every GPU.
+fn preM5Unit(fun: []const u8) bool {
+    return std.mem.eql(u8, fun, "tf_exl3_matmul_route32") or
+        std.mem.indexOf(u8, fun, "_pre_m5_") != null or
+        std.mem.eql(u8, fun, "tf_exl3_units_compact") or
+        std.mem.eql(u8, fun, "tf_exl3_units_swiglu") or
+        std.mem.eql(u8, fun, "tf_exl3_units_combine") or
+        std.mem.eql(u8, fun, "tf_exl3_units_swiglu_rot") or
+        std.mem.endsWith(u8, fun, "_zero");
+}
+
 fn sourceFor(name: []const u8, fun: []const u8) []const u8 {
     if (std.mem.startsWith(u8, name, "metal inkling2 exl3_units ")) {
         if (std.mem.eql(u8, fun, "tf_exl3_matmul_route32")) return src.experts_exl3_pre_m5;
-        if (std.mem.indexOf(u8, fun, "_pre_m5_") != null or
-            std.mem.eql(u8, fun, "tf_exl3_units_compact") or
-            std.mem.eql(u8, fun, "tf_exl3_units_swiglu") or
-            std.mem.eql(u8, fun, "tf_exl3_units_combine") or
-            std.mem.eql(u8, fun, "tf_exl3_units_swiglu_rot") or
-            std.mem.endsWith(u8, fun, "_zero"))
-        {
-            return pre_m5_defs ++ src.experts_exl3_pre_m5;
-        }
+        if (preM5Unit(fun)) return pre_m5_defs ++ src.experts_exl3_pre_m5;
         return units_all_defs ++ src.experts_exl3_units;
     }
     if (std.mem.startsWith(u8, name, "metal inkling2_exl3 attention_base ")) return src.attention;
