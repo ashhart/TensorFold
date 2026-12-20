@@ -344,3 +344,5 @@ tf_mg_argmax_f32(const float* __restrict__ logits, uint32_t* __restrict__ out_to
 }
 
 #include "muse_glimmer/ops_fused.cuh"
+
+#include "muse_glimmer/ops_topk.cuh"
