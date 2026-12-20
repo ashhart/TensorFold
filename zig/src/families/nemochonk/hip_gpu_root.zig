@@ -13,4 +13,6 @@ test {
     _ = @import("hip/gpu_test.zig");
     _ = @import("hip/gpu_mixer_test.zig");
     _ = @import("hip/gpu_parity_test.zig");
+    _ = @import("hip/gpu_copy_test.zig");
+    _ = @import("hip/gpu_grouped_test.zig");
 }

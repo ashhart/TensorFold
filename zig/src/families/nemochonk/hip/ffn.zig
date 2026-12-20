@@ -48,13 +48,49 @@ pub fn dense(o: Ops, w1: Projection, w2: Projection, x: Tensor, rows: usize, cla
 
 /// Each pair's expert output from one tier: fp32 [pairs, latent], zero for a pair whose expert is elsewhere.
 fn tier(o: Ops, t: weights.Tier, s: Shape, z: Tensor, pick: u64, pairs: usize) ops.Error!u64 {
+    return tierBy(o, t, s, z, pick, pairs, groupable(t, pairs));
+}
+
+/// `tier`, its pairs grouped by expert or a pair a row (`group` needs `groupable`).
+pub fn tierBy(o: Ops, t: weights.Tier, s: Shape, z: Tensor, pick: u64, pairs: usize, group: bool) ops.Error!u64 {
     const local = try o.arena.of(i32, pairs);
     try o.moeLocalize(pick, t.remap, local, pairs, t.count);
+    if (group) return grouped(o, t, s, z, local, pairs);
     const h = try o.arena.of(f32, pairs * s.inter);
     try ops.exl3.routed(o, z, s.top_k, t.w1, local, pairs, h, s.inter);
     const a = try relu2(o, .{ .ptr = h, .kind = .f32 }, pairs * s.inter, s.clamp);
     const y = try o.arena.of(f32, pairs * s.latent);
     try ops.exl3.routed(o, a, 1, t.w2, local, pairs, y, s.latent);
+    return y;
+}
+
+/// Prompt pairs whose tier the grouped linear takes: enough rows to share an expert, 3-bit stacks within the sort.
+pub fn groupable(t: weights.Tier, pairs: usize) bool {
+    const w1 = t.w1.exl3 orelse return false;
+    const w2 = t.w2.exl3 orelse return false;
+    const ok = std.mem.indexOfScalar(u32, &nc.grouped_widths, w1.halves) != null and w1.halves == w2.halves;
+    return pairs >= 64 and ok and t.count <= nc.sort_experts and !w1.mul24 and !w2.mul24 and !w1.packed_nb and !w2.packed_nb;
+}
+
+/// `tier` with the pairs sorted by expert: each expert's tiles are read once for all its rows.
+fn grouped(o: Ops, t: weights.Tier, s: Shape, z: Tensor, local: u64, pairs: usize) ops.Error!u64 {
+    const w1 = t.w1.exl3.?;
+    const w2 = t.w2.exl3.?;
+    const order = try o.arena.of(i32, pairs);
+    const slot = try o.arena.of(i32, pairs);
+    const offsets = try o.arena.of(i32, t.count + 1);
+    try nc.sortPairs(o.l, local, pairs, t.count, order, slot, offsets, o.stream);
+    const xh1 = try o.arena.take(pairs * s.latent * 2);
+    try nc.rotInSorted(o.l, z.ptr, @backingInt(z.kind), s.top_k, true, w1.suh, local, order, offsets, t.count, xh1, pairs, s.latent, o.stream);
+    const h = try o.arena.of(f32, pairs * s.inter);
+    try nc.linearGrouped(o.l, xh1, w1.trellis, w1.halves, w1.svh, offsets, t.count, h, pairs, s.latent, s.inter, o.stream);
+    const a = try relu2(o, .{ .ptr = h, .kind = .f32 }, pairs * s.inter, s.clamp);
+    const xh2 = try o.arena.take(pairs * s.inter * 2);
+    try nc.rotInSorted(o.l, a.ptr, @backingInt(a.kind), 1, false, w2.suh, local, order, offsets, t.count, xh2, pairs, s.inter, o.stream);
+    const ys = try o.arena.of(f32, pairs * s.latent);
+    try nc.linearGrouped(o.l, xh2, w2.trellis, w2.halves, w2.svh, offsets, t.count, ys, pairs, s.inter, s.latent, o.stream);
+    const y = try o.arena.of(f32, pairs * s.latent);
+    try nc.gatherRows(o.l, ys, slot, y, pairs, s.latent, o.stream);
     return y;
 }
 

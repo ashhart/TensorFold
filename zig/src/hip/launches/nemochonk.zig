@@ -32,6 +32,10 @@ pub const kv_bf16: c_int = 2;
 pub const kv_fp8: c_int = 3;
 /// The EXL3 widths (half-bits) with a K-split linear: 5 and 7 bits.
 pub const split_widths = [_]u32{ 10, 14 };
+/// The EXL3 widths (half-bits) with a routed linear grouped by expert for prompt rows: 3 bits.
+pub const grouped_widths = [_]u32{6};
+/// The most experts a tier's pair sort counts (its LDS table).
+pub const sort_experts = 1024;
 
 pub const Fns = struct {
     wide_read: Function,
@@ -51,6 +55,11 @@ pub const Fns = struct {
     /// The fp16 matrix-vector product for decode rows.
     gemv: Function,
     read_norm: Function,
+    /// Prompt rows' routed experts: the pair sort, the sorted rotation, the grouped linear, the gather back.
+    sort_pairs: Function,
+    rot_in_sorted: Function,
+    linear_grouped: [grouped_widths.len]Function,
+    gather_rows: Function,
 
     pub fn load(m: Module) Error!Fns {
         var f: Fns = .{
@@ -69,8 +78,13 @@ pub const Fns = struct {
             .finish_split = try m.function("tf_nc_finish_split"),
             .gemv = try m.function("tf_nc_gemv"),
             .read_norm = try m.function("tf_nc_read_norm"),
+            .sort_pairs = try m.function("tf_nc_sort_pairs"),
+            .rot_in_sorted = try m.function("tf_nc_rot_in_sorted"),
+            .linear_grouped = undefined,
+            .gather_rows = try m.function("tf_nc_gather_rows"),
         };
         inline for (split_widths, 0..) |k2, i| f.linear_split[i] = try m.function(std.fmt.comptimePrint("tf_nc_linear_split_k{d}", .{k2}));
+        inline for (grouped_widths, 0..) |k2, i| f.linear_grouped[i] = try m.function(std.fmt.comptimePrint("tf_nc_linear_grouped_k{d}", .{k2}));
         return f;
     }
 };
@@ -342,4 +356,66 @@ pub fn readNorm(l: *const Launcher, src: u64, s_kind: c_int, alpha: [streams]f32
     try a.add(@as(c_int, @intCast(d)));
     try a.add(eps);
     try l.go(l.nemochonk.read_norm, dim(rows, 1, 1), dim(256, 1, 1), 0, s, &a);
+}
+
+/// A tier's pairs sorted by expert of `local` [pairs] (-1: another tier): order, slot and offsets [experts + 1], i32.
+pub fn sortPairs(l: *const Launcher, local: u64, pairs: usize, experts: usize, order: u64, slot: u64, offsets: u64, s: S) Error!void {
+    if (pairs == 0 or pairs > std.math.maxInt(c_int) or experts == 0 or experts > sort_experts) return invalid("nemochonk sort pairs");
+    var a: Args = .{};
+    try a.add(local);
+    try a.add(@as(c_int, @intCast(pairs)));
+    try a.add(@as(c_int, @intCast(experts)));
+    try a.add(order);
+    try a.add(slot);
+    try a.add(offsets);
+    try l.go(l.nemochonk.sort_pairs, dim(1, 1, 1), dim(1024, 1, 1), 0, s, &a);
+}
+
+/// xh [pairs, k] fp16, sorted rows: rot_in by each row's expert suh of x row order[i] / x_div (gather) or row i.
+pub fn rotInSorted(l: *const Launcher, x: u64, x_kind: c_int, x_div: usize, gather: bool, suh: u64, local: u64, order: u64, offsets: u64, experts: usize, xh: u64, pairs: usize, k: usize, s: S) Error!void {
+    if (!exl3.fits(pairs, k, 128) or x_kind < 0 or x_kind > 2 or !exl3.routedCounts(x_div, experts)) return invalid("nemochonk rot_in sorted");
+    var a: Args = .{};
+    try a.add(x);
+    try a.add(x_kind);
+    try a.add(@as(c_int, @intCast(x_div)));
+    try a.add(@as(c_int, @intFromBool(gather)));
+    try a.add(suh);
+    try a.add(local);
+    try a.add(order);
+    try a.add(offsets);
+    try a.add(@as(c_int, @intCast(experts)));
+    try a.add(xh);
+    try a.add(@as(c_int, @intCast(k)));
+    try l.go(l.nemochonk.rot_in_sorted, dim(cdiv(k / 128, 4), pairs, 1), dim(128, 1, 1), 0, s, &a);
+}
+
+/// ys [pairs, n] fp32, sorted rows = each expert's rows of xh through its trellis of a stack (EXL3, grouped widths).
+pub fn linearGrouped(l: *const Launcher, xh: u64, words: u64, halves: u32, svh: u64, offsets: u64, experts: usize, ys: u64, pairs: usize, k: usize, n: usize, s: S) Error!void {
+    const wi = std.mem.indexOfScalar(u32, &grouped_widths, halves) orelse return invalid("nemochonk linear grouped width");
+    if (!exl3.fits(pairs, k, n) or !exl3.routedCounts(1, experts) or experts > std.math.maxInt(u16)) return invalid("nemochonk linear grouped");
+    if (!exl3.routedSpans(pairs, experts, halves, k, n, 0, n)) return invalid("nemochonk linear grouped spans");
+    const t = exl3.stored(words, halves, n);
+    var a: Args = .{};
+    try a.add(xh);
+    try a.add(words);
+    try a.add(@as(c_longlong, @intCast(exl3.expertWords(halves, k, n))));
+    try a.add(@as(c_longlong, @intCast(t.stride_k)));
+    try a.add(@as(c_longlong, @intCast(t.stride_nb)));
+    try a.add(svh);
+    try a.add(offsets);
+    try a.add(ys);
+    try a.add(@as(c_int, @intCast(k)));
+    try a.add(@as(c_int, @intCast(n)));
+    try l.go(l.nemochonk.linear_grouped[wi], dim(n / 128, experts, 1), dim(128, 1, 1), exl3.sharedBytes(4, 8), s, &a);
+}
+
+/// y [pairs, n] fp32 = ys row slot[p] for each pair, zeros for a pair outside the tier.
+pub fn gatherRows(l: *const Launcher, ys: u64, slot: u64, y: u64, pairs: usize, n: usize, s: S) Error!void {
+    if (!rowsFit(pairs, n) or n % 4 != 0) return invalid("nemochonk gather rows");
+    var a: Args = .{};
+    try a.add(ys);
+    try a.add(slot);
+    try a.add(y);
+    try a.add(@as(c_int, @intCast(n)));
+    try l.go(l.nemochonk.gather_rows, dim(cdiv(n / 4, 128), pairs, 1), dim(128, 1, 1), 0, s, &a);
 }
