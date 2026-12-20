@@ -16,6 +16,7 @@ const cancel_ids = @import("cancel_ids.zig");
 const openai = @import("openai.zig");
 const responses = @import("responses.zig");
 const responses_count = @import("responses_count.zig");
+const chat_render = @import("chat_render.zig");
 const anthropic = @import("anthropic.zig");
 const ollama = @import("ollama.zig");
 const tokens = @import("tokens.zig");
@@ -278,6 +279,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     const is_anthropic = anthropic.route(conn.path);
     const is_responses = if (responses.route(route)) |rid| rid.len == 0 else false;
     const is_input_tokens = responses_count.route(route);
+    const is_render = chat_render.route(route);
     const is_decisions = std.mem.endsWith(u8, route, "/decisions");
     const is_systemone = std.mem.endsWith(u8, route, "/systemone");
     const is_slide = std.mem.eql(u8, route, "/v1/slide/learn");
@@ -301,12 +303,12 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
         discardBody(conn, a);
         return videos.reject(conn, a);
     }
-    if (!is_voices and !is_ocr and !is_rerank and !is_embedding and !is_speech and !is_images and !is_image_edit and !is_videos and !is_slide and !is_slide_consolidate and !is_pin and imprint_op == null and handover_post == null and !is_anthropic and !is_responses and !is_input_tokens and !is_decisions and !is_systemone and !is_chat and !is_ollama_chat and !is_ollama_generate and !is_ollama_embed and !is_ollama_embeddings and !is_ollama_show and !std.mem.endsWith(u8, route, "/completions")) {
+    if (!is_voices and !is_ocr and !is_rerank and !is_embedding and !is_speech and !is_images and !is_image_edit and !is_videos and !is_slide and !is_slide_consolidate and !is_pin and imprint_op == null and handover_post == null and !is_anthropic and !is_responses and !is_input_tokens and !is_render and !is_decisions and !is_systemone and !is_chat and !is_ollama_chat and !is_ollama_generate and !is_ollama_embed and !is_ollama_embeddings and !is_ollama_show and !std.mem.endsWith(u8, route, "/completions")) {
         discardBody(conn, a);
         return unknown(conn, a);
     }
-    const group: api.load_ledger.RouteGroup = if (is_chat or is_ollama_chat or is_ollama_generate) .chat_completions else if (is_responses or is_input_tokens) .responses else if (is_anthropic) .messages else if (is_embedding or is_ollama_embed or is_ollama_embeddings) .embeddings else if (is_speech) .speech else if (std.mem.endsWith(u8, route, "/completions")) .completions else .other;
-    const is_text = is_ocr or is_speech or is_anthropic or is_responses or is_input_tokens or is_decisions or is_systemone or is_chat or is_ollama_chat or is_ollama_generate or std.mem.endsWith(u8, route, "/completions");
+    const group: api.load_ledger.RouteGroup = if (is_chat or is_render or is_ollama_chat or is_ollama_generate) .chat_completions else if (is_responses or is_input_tokens) .responses else if (is_anthropic) .messages else if (is_embedding or is_ollama_embed or is_ollama_embeddings) .embeddings else if (is_speech) .speech else if (std.mem.endsWith(u8, route, "/completions")) .completions else .other;
+    const is_text = is_ocr or is_speech or is_anthropic or is_responses or is_input_tokens or is_render or is_decisions or is_systemone or is_chat or is_ollama_chat or is_ollama_generate or std.mem.endsWith(u8, route, "/completions");
     const kind: request_gate.RouteKind = .{ .text = is_text, .embedding = is_embedding or is_ollama_embed or is_ollama_embeddings, .rerank = is_rerank, .systemone = is_systemone };
     if (is_videos) { // these refuse before admission, an idle wake or reading the body
         if (srv.config.confidential) return videos.refuseConfidential(conn, a);
@@ -339,6 +341,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     if (is_systemone) return systemone.post(srv, conn, a);
     if (is_anthropic) return anthropic.post(srv, conn, a);
     if (is_input_tokens) return responses_count.post(srv, conn, a);
+    if (is_render) return chat_render.post(srv, conn, a);
     if (is_responses) return responses.postGated(srv, conn, a, &entered.held);
     if (is_ocr) return @import("ocr/route.zig").post(srv, conn, a, route);
     openai.post(srv, conn, a, is_chat);

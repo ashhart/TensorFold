@@ -45,7 +45,7 @@ different scopes, or scopes a key the flags or environment already give, is refu
 
 | Scope | Routes |
 | --- | --- |
-| `inference` | POST `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/responses/input_tokens`, `/v1/messages`, `/v1/messages/count_tokens`, `/v1/tokenize`, `/v1/detokenize`, `/v1/apply-template`, `/v1/audio/speech`, `/v1/images/generations`, `/v1/images/jobs`, `/v1/images/jobs/{id}/cancel`, `/v1/embeddings`, `/v1/decisions`, `/v1/systemone`, `/score`, `/v1/score`, `/v2/rerank`, `/v1/rerank` (also by PUT), `/v1/ocr`, `/ocr`, and the same paths without `/v1` where the server has them; GET `/v1/models`, `/models`, `/v1/models/{id}`, `/models/{id}`, `/v1/voices`, `/v1/images/jobs/{id}`, `/v1/images/jobs/{id}/output`; a WebSocket upgrade on GET `/v1/responses` or `/responses` |
+| `inference` | POST `/v1/chat/completions`, `/v1/chat/completions/render`, `/v1/completions`, `/v1/responses`, `/v1/responses/input_tokens`, `/v1/messages`, `/v1/messages/count_tokens`, `/v1/tokenize`, `/v1/detokenize`, `/v1/apply-template`, `/v1/audio/speech`, `/v1/images/generations`, `/v1/images/jobs`, `/v1/images/jobs/{id}/cancel`, `/v1/embeddings`, `/v1/decisions`, `/v1/systemone`, `/score`, `/v1/score`, `/v2/rerank`, `/v1/rerank` (also by PUT), `/v1/ocr`, `/ocr`, and the same paths without `/v1` where the server has them; GET `/v1/models`, `/models`, `/v1/models/{id}`, `/models/{id}`, `/v1/voices`, `/v1/images/jobs/{id}`, `/v1/images/jobs/{id}/output`; a WebSocket upgrade on GET `/v1/responses` or `/responses` |
 | `read` | GET `/metrics`, `/v1/metrics`, `/v1/load`, `/memory`, `/v1/memory`, `/stats`, `/dashboard`, `/v1/benchmark/manifest`, `/v1/execution/witness`, `/v1/models`, `/models`, `/v1/models/{id}`, `/models/{id}`, `/v1/voices`, `/v1/images/jobs/{id}`, `/v1/images/jobs/{id}/output` |
 
 A scoped key reaches nothing else: not the stored Responses (GET or DELETE `/v1/responses/ID`), Recall, Sliding Weights,
@@ -127,6 +127,7 @@ routes still require when keys are on. Without the flag no reply carries a CORS 
 | `GET /dashboard` | Native live dashboard page when `--dashboard` is enabled |
 | `GET /stats` | Native JSON dashboard snapshot when `--dashboard` is enabled |
 | `POST /v1/chat/completions` | Text chat, optional image input, tools and reasoning; streamed or non-streamed |
+| `POST /v1/chat/completions/render` | The prompt text, token IDs and count the same `/v1/chat/completions` body would prefill; nothing is generated ([render](#chat-prompt-render)) |
 | `POST /v1/completions` | Raw text without a chat template, or token IDs |
 | `POST /v1/messages` | Anthropic Messages: text, supported images, function tools and thinking; JSON or SSE |
 | `POST /v1/messages/count_tokens` | Count the rendered text prompt; media placeholders are not expanded |
@@ -2485,6 +2486,24 @@ and status, as a JSON reply even when the body asks for a stream, and API keys a
 they do there. A request whose prompt the run itself rewrites answers 400 naming the flag: one `--compact-at` would
 compact first, whose prompt holds a note the model has not written yet, and one [Cortheon](cortheon.md) would run as
 its turn under `--cortheon`, whose prompt adds Cortheon's program, tools and research.
+
+### Chat prompt render
+
+`POST /v1/chat/completions/render` (or `/chat/completions/render`) takes the body `POST /v1/chat/completions` takes
+(`messages`, `tools`, `tool_choice`, `chat_template_kwargs`, `enable_thinking`, `reasoning_effort` and the rest),
+checks and renders it through the same steps that route runs before its engine request, and generates nothing:
+
+```json
+{"object": "chat.completion.render", "model": "m", "prompt": "<rendered text>", "prompt_token_ids": [1, 2, 3], "prompt_tokens": 3}
+```
+
+`prompt_token_ids` are the exact IDs the chat request would submit, media expanded, and `prompt_tokens` is their count,
+which the chat reply's `usage.prompt_tokens` repeats. `prompt` is those IDs decoded with their special tokens, as
+`/v1/apply-template` prints them. `stream` changes nothing, and the body is not written to `TENSORFOLD_REQUEST_LOG`.
+The route reads its body under the chat route's size limit and passes the same key gate, [key scopes](#key-scopes)
+(`inference`) and admission; a body the chat route refuses gets that route's error and status. As with
+[input token counts](#input-token-counts), a request whose prompt the run itself rewrites answers 400 naming the flag:
+one `--compact-at` would compact first, and one `--cortheon` would run as a Cortheon turn.
 
 ### WebSocket mode
 
