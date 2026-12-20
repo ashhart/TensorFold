@@ -243,13 +243,15 @@ pub fn main(init: std.process.Init) !u8 {
     // Device profile blocks unrunnable models; on macOS pass "" so family-only refusals reach Day-0.
     if (device_cli.serveRefusal(a, io, init.environ_map, if (comptime @import("builtin").os.tag == .macos) "" else model_type)) |why| return fail(why);
     // model folder held while this process reads it, so a rollback refuses it: exclusive with --slide, else shared
+    const is_gguf = @import("gguf_refusal.zig").isGguf(dir);
+    if (is_gguf and args.slide) return fail("--slide learns into a checkpoint directory; single-file GGUF checkpoints are read-only");
     var unheld: []const u8 = "";
-    const held = api.originals.serving(a, dir, args.slide, &unheld) catch |e| switch (e) {
+    const held = if (is_gguf) null else api.originals.serving(a, dir, args.slide, &unheld) catch |e| switch (e) {
         error.OutOfMemory => |x| return x,
         else => return fail(unheld),
     };
     defer if (held) |h| h.release();
-    if (held == null) log.line("{s}", .{unheld});
+    if (!is_gguf and held == null) log.line("{s}", .{unheld});
     // a stage ring's follower too; a bad TF_STAGE_RANK reads 0 here and rank 0's open refuses it by name
     const stage_follower = (@import("sys").environment.read(u32, "TF_STAGE_RANK", 0) catch 0) > 0;
     if (args.rank > 0 or stage_follower) { // a rank above 0 serves no HTTP and loads no text: it runs rank 0's steps
@@ -420,6 +422,9 @@ fn maybeHandoffDsv41(
 }
 
 fn modelType(a: std.mem.Allocator, io: std.Io, dir: []const u8, problem: *[]const u8) ![]const u8 {
+    if (@import("gguf_refusal.zig").isGguf(dir)) {
+        return (try @import("gguf_refusal.zig").modelType(a, io, dir, problem)) orelse error.InvalidGguf;
+    }
     const bytes = (try @import("checkpoint_config").read(a, io, dir, problem)) orelse {
         if (@import("checkpoint_config").isMistralLarge5Dir(io, dir)) return "mistral_large5";
         return if (@import("zonos_request").release.present(io, dir)) "zonos3" else "unknown"; // a release without config.json
