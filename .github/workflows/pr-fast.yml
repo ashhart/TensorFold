@@ -47,6 +47,7 @@ jobs:
             pr_flag=(--pr "$PR_NUMBER")
           fi
           python3 tools/pr_check.py --base "$base" "${pr_flag[@]}"
+          python3 tools/copy_scan.py --base "$base"
       - name: Whitespace and conflict-marker check
         env:
           BASE_REF: ${{ github.base_ref }}
@@ -72,6 +73,8 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/ci-tests"
           "$RUNNER_TEMP/ci-tests/bin/pip" install --quiet pyyaml
           "$RUNNER_TEMP/ci-tests/bin/python" -m unittest discover -s tools -p "test_pr_check.py" -v
+          "$RUNNER_TEMP/ci-tests/bin/python" -m unittest discover -s tools -p "test_copy_scan.py" -v
+          "$RUNNER_TEMP/ci-tests/bin/python" -m unittest discover -s tools -p "test_release_versions.py" -v
           "$RUNNER_TEMP/ci-tests/bin/python" -m unittest discover -s tools -p "test_ci_*.py" -v
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
