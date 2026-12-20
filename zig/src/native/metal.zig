@@ -185,6 +185,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         else => {},
     };
     if (route != .nemotron) {
+        if (!o.myelin_no_day0) return day0_metal.tryOpen(a, gpa, io, o, problem);
         problem.* = try @import("no_backend.zig").message(a, o.model_type);
         return null;
     }
@@ -537,6 +538,6 @@ test "HC-Cascade Metal refusal: early and post-qwen4 families" {
     try @import("loops_open_test.zig").checkHcCascadeRefusals(earlyHcCascadeRefusal, refusal);
 }
 
-test "Day-0 opt-in: unclaimed models stay refused without --myelin-day0 and --myelin-day0 preserves flag gates" {
-    try day0_metal.checkOptInAndGates(open, prompt_int8_refusal);
+test "Day-0 auto-fallback: unclaimed models try Day-0 by default, --no-myelin-day0 opts out, flags gate" {
+    try day0_metal.checkAutoFallback(open, prompt_int8_refusal);
 }

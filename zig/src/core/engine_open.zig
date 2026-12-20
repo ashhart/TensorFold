@@ -119,12 +119,16 @@ pub const Open = struct {
     /// --loop-adapter: a Looped Qwen3.8-Flash-Next overlay (Flash Next on CUDA); --loop-passes its passes (null: 2).
     loop_adapter: ?[]const u8 = null,
     loop_passes: ?u32 = null,
-    /// --myelin: live self-evolving Metal 4 kernel synthesis, 0-ULP verification, and hot-swap runtime.
+    /// --myelin: live self-evolving kernel synthesis and hot-swap runtime (opt-in on Qwen3.8-27B).
     myelin: bool = false,
+    /// --no-myelin: opt out of Day-0 live background kernel tuning, caching, and Myelin API routes.
+    myelin_off: bool = false,
     myelin_cache_dir: ?[]const u8 = null,
     myelin_no_cache: bool = false,
     /// --myelin-day0: force Day-0 Universal Block Graph engine even when a handwritten family claims model_type.
     myelin_day0: bool = false,
+    /// --no-myelin-day0: opt out of automatic Day-0 fallback for unclaimed architectures.
+    myelin_no_day0: bool = false,
     /// --loop-cd-omega: the overlay's LoopCD-Hidden weight after its last pass (null: the sidecar's loop_cd_omega).
     loop_cd_omega: ?f32 = null,
     /// --loop-cd-ref: true "first" (m_0), false "prev" (m_{T-2}); null: the sidecar's loop_cd_ref.

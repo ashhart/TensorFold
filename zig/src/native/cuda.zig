@@ -201,6 +201,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = F.ranks_refusal; // a family that serves only at its own --tp, and no other family took this one
         return null;
     };
+    if (!o.myelin_no_day0) if (try @import("day0_cuda.zig").tryOpenFallback(a, gpa, io, o, problem)) |opened| return opened;
     if (problem.*.len > 0) return null;
     problem.* = try std.fmt.allocPrint(a, "the native CUDA engine has no backend for {s} checkpoints yet", .{o.model_type});
     return null;
@@ -587,4 +588,7 @@ test {
     _ = @import("cuda_slide_audit_test.zig"); // every model type learns or refuses --slide by name
     _ = @import("cuda_lifecycle_test.zig");
     _ = @import("day0_cuda.zig");
+}
+test "day0 cuda fallback: open tries Day-0 automatically and honors --no-myelin-day0" {
+    try @import("day0_cuda.zig").checkOpenAutoFallback(open);
 }

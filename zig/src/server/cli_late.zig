@@ -19,4 +19,6 @@ pub fn check(a: std.mem.Allocator, out: cli.Args, repeated: *const cli.Repeated,
         if (lens.len == 0) return cli.fail(u, a, "argument --record-lens: path must not be empty", .{});
         if (out.record == null) return cli.fail(u, a, "--record-lens needs --record", .{});
     }
+    if (out.myelin and out.myelin_off) return cli.fail(u, a, "argument --no-myelin: not allowed with --myelin", .{});
+    if (out.myelin_day0 and out.myelin_no_day0) return cli.fail(u, a, "argument --no-myelin-day0: not allowed with --myelin-day0", .{});
 }

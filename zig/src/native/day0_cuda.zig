@@ -20,10 +20,16 @@ pub fn flagRefusal(o: api.Open) ?[]const u8 {
     if (o.kv8) return "--kv-cache fp8: Day-0 CUDA keeps exact BF16/FP16 KV caches only";
     if (o.prompt_int8) return "--prompt-precision int8: Day-0 CUDA keeps exact BF16/FP16 activations only";
     if (o.vision != null) return "--vision: Day-0 CUDA serves text generation only";
-    if (o.drafter != null) return "--drafter: Day-0 CUDA serves target models without a drafter";
+    if (o.drafter != null and o.drafts) return "--drafter: Day-0 CUDA serves target models without a drafter";
     if (o.tp > 1) return "--tp: Day-0 CUDA serves single-GPU checkpoints only";
+    if (o.rank != 0) return "--rank: Day-0 CUDA serves single-GPU checkpoints only";
     if (o.loops != null) return "--loops: Day-0 CUDA does not serve recurrent-loop checkpoints";
     if (o.record != null) return "--record: Day-0 CUDA does not record drafter features";
+    if (o.rope_yarn != null) return "--rope-yarn: Day-0 CUDA reads RoPE scaling from config.json only";
+    if (o.learn != null) return "--learn: Day-0 CUDA does not keep learned prompt states on disk yet";
+    if (o.recall) return "--recall: Day-0 CUDA does not serve Recall draft records yet";
+    if (o.spill != .off) return "--spill-gib: Day-0 CUDA does not spill KV states to disk yet";
+    if (o.variant != null) return "--variant: Day-0 CUDA serves checkpoint weights directly without a variant selector";
     return null;
 }
 
@@ -384,7 +390,7 @@ fn openInternal(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, why: *[]c
 
     const w_gib = @as(f64, @floatFromInt(h.model.weight_bytes)) / (1 << 30);
     const cache_label = h.tuner.cache.path orelse "disabled";
-    const tuner_label = if (tuning_on) "live 0-ULP NVRTC autotuner ON" else "baseline kernels (pass --myelin to enable tuning and API)";
+    const tuner_label = if (tuning_on) "live 0-ULP NVRTC autotuner ON" else "baseline kernels (--no-myelin)";
     h.startup = try std.fmt.allocPrint(gpa, "Myelin Day-0 CUDA ({s}, {d}L, {d:.2} GiB, ctx {d} on {s} sm_{d}; {s}, cache={s})", .{ arch, cfg.layers, w_gib, ctx_win, chip_name, sm, tuner_label, cache_label });
     defer if (!opened) gpa.free(h.startup);
 
@@ -436,15 +442,14 @@ fn openInternal(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, why: *[]c
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h, .halt = Host.halt };
 }
 
-/// Day-0 CUDA live tuning and `/v1/myelin` API activate only when `--myelin` is passed.
+/// Day-0 CUDA live 0-ULP tuning and `/v1/myelin` API are on by default unless `--no-myelin` is passed.
 pub fn tuningEnabled(o: api.Open) bool {
-    return o.myelin;
+    return !o.myelin_off;
 }
 
-/// Day-0 CUDA disk caching requires `--myelin`, an explicit `--myelin-cache-dir`, and no `--myelin-no-cache`.
+/// Day-0 CUDA disk caching defaults to `~/.cache/tensorfold/myelin` unless `--no-myelin` or `--myelin-no-cache`.
 pub fn cacheEnabled(o: api.Open) bool {
-    const dir = o.myelin_cache_dir orelse return false;
-    return o.myelin and !o.myelin_no_cache and dir.len > 0;
+    return tuningEnabled(o) and !o.myelin_no_cache;
 }
 
 /// Explicit `--myelin-day0` open entry point on CUDA.
@@ -461,6 +466,27 @@ pub fn tryOpenFallback(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, pr
     if (try openInternal(a, gpa, io, o, &why, true)) |opened| return opened;
     if (why.len > 0) problem.* = try std.fmt.allocPrint(a, "the native CUDA engine has no backend for {s} checkpoints yet (Myelin Day-0 CUDA: {s})", .{ o.model_type, why });
     return null;
+}
+
+/// Verifies CUDA `open` auto-falls-back to Day-0 for unseen model types and skips fallback on `--no-myelin-day0`.
+pub fn checkOpenAutoFallback(open_fn: *const fn (Allocator, Allocator, std.Io, api.Open, *[]const u8) anyerror!?api.Opened) !void {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"deepseek_v42\",\"kv_lora_rank\":512}" });
+
+    var problem: []const u8 = "";
+    try std.testing.expect((try open_fn(a, std.testing.allocator, io, .{ .dir = dir, .model_type = "deepseek_v42" }, &problem)) == null);
+    try std.testing.expect(std.mem.indexOf(u8, problem, "Myelin Day-0 CUDA:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, problem, "kv_lora_rank") != null);
+
+    problem = "";
+    try std.testing.expect((try open_fn(a, std.testing.allocator, io, .{ .dir = dir, .model_type = "deepseek_v42", .myelin_no_day0 = true }, &problem)) == null);
+    try std.testing.expect(std.mem.indexOf(u8, problem, "Myelin Day-0 CUDA:") == null);
 }
 
 test "day0 cuda fallback: refuses unsupported flags before device access and preserves missing-dir fallback" {
@@ -532,11 +558,16 @@ test "day0 cuda fallback: prefill cache error unwind never leaves dangling map e
     try std.testing.expectEqual(@as(usize, 1), map.count());
 }
 
-test "day0 cuda: live tuning, /v1/myelin API, and disk cache require explicit --myelin and --myelin-cache-dir" {
-    try std.testing.expect(!tuningEnabled(.{ .dir = "/tmp/m", .model_type = "llama", .myelin_day0 = true }));
-    try std.testing.expect(tuningEnabled(.{ .dir = "/tmp/m", .model_type = "llama", .myelin_day0 = true, .myelin = true }));
-    try std.testing.expect(!cacheEnabled(.{ .dir = "/tmp/m", .model_type = "llama", .myelin_day0 = true, .myelin_cache_dir = "/tmp/c" }));
-    try std.testing.expect(!cacheEnabled(.{ .dir = "/tmp/m", .model_type = "llama", .myelin_day0 = true, .myelin = true }));
-    try std.testing.expect(!cacheEnabled(.{ .dir = "/tmp/m", .model_type = "llama", .myelin_day0 = true, .myelin = true, .myelin_cache_dir = "/tmp/c", .myelin_no_cache = true }));
-    try std.testing.expect(cacheEnabled(.{ .dir = "/tmp/m", .model_type = "llama", .myelin_day0 = true, .myelin = true, .myelin_cache_dir = "/tmp/c" }));
+test "day0 cuda fallback: live tuning and HOME cache default on and honor --no-myelin, --myelin-no-cache, and flag gates" {
+    try std.testing.expect(tuningEnabled(.{ .dir = "/tmp/m", .model_type = "deepseek_v42" }));
+    try std.testing.expect(tuningEnabled(.{ .dir = "/tmp/m", .model_type = "llama", .myelin_day0 = true }));
+    try std.testing.expect(!tuningEnabled(.{ .dir = "/tmp/m", .model_type = "llama", .myelin_day0 = true, .myelin_off = true }));
+    try std.testing.expect(cacheEnabled(.{ .dir = "/tmp/m", .model_type = "deepseek_v42" }));
+    try std.testing.expect(cacheEnabled(.{ .dir = "/tmp/m", .model_type = "llama", .myelin_day0 = true, .myelin_cache_dir = "/tmp/c" }));
+    try std.testing.expect(!cacheEnabled(.{ .dir = "/tmp/m", .model_type = "llama", .myelin_day0 = true, .myelin_no_cache = true }));
+    try std.testing.expect(!cacheEnabled(.{ .dir = "/tmp/m", .model_type = "llama", .myelin_day0 = true, .myelin_off = true, .myelin_cache_dir = "/tmp/c" }));
+    try std.testing.expect(flagRefusal(.{ .dir = "/tmp/m", .model_type = "llama", .rank = 1 }) != null);
+    try std.testing.expect(flagRefusal(.{ .dir = "/tmp/m", .model_type = "llama", .learn = "/tmp/l" }) != null);
+    try std.testing.expect(flagRefusal(.{ .dir = "/tmp/m", .model_type = "llama", .recall = true }) != null);
+    try std.testing.expect(flagRefusal(.{ .dir = "/tmp/m", .model_type = "llama", .variant = "v1" }) != null);
 }

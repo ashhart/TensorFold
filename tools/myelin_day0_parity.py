@@ -304,9 +304,10 @@ def query_tf_mode(
 ) -> dict[str, Any]:
     cmd = [binary, "serve", model_dir, "--myelin-day0", "--host", "127.0.0.1", "--port", str(port), "--no-update-check"]
     if tuning_on:
-        cmd.append("--myelin")
         if cache_dir:
             cmd.extend(["--myelin-cache-dir", cache_dir])
+    else:
+        cmd.extend(["--no-myelin", "--myelin-no-cache"])
     base_url = f"http://127.0.0.1:{port}"
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
