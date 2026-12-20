@@ -61,15 +61,9 @@ pub fn load(device: mtl.Device) !Kernels {
     const gpa = std.heap.c_allocator;
     const source = try std.mem.concat(gpa, u8, &.{ sources.lfm3, "\n", sources.lfm3_attention });
     defer gpa.free(source);
-    const library = try mtl.Library.fromSource(device, source, mtl.CompileOptions.mlx());
-    defer library.deinit();
     var out: Kernels = undefined;
-    var loaded: usize = 0;
-    errdefer for (out.pipelines[0..loaded]) |pipeline| pipeline.deinit();
-    for (names, 0..) |name, i| {
-        out.pipelines[i] = try mtl.Pipeline.init(device, library, name, false);
-        loaded += 1;
-    }
+    try mtl.Pipeline.fromSourceAll(device, source, mtl.CompileOptions.mlx(), names, &out.pipelines);
+    errdefer mtl.Pipeline.deinitAll(&out.pipelines);
     out.rows = try row.Pipelines.load(device);
     errdefer out.rows.deinit();
     out.dual = try dual.Pipelines.load(device);
