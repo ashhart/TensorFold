@@ -18,6 +18,7 @@ pub const Spec = struct {
     max_positions: usize,
     /// `tie_word_embeddings`: the output head is the embedding table.
     tied: bool,
+    attention_bias: bool = false,
 };
 
 /// The spec of config.json's `bytes`; a missing or malformed key is InvalidConfig, an unrun feature UnsupportedConfig.
@@ -48,8 +49,8 @@ pub fn parse(gpa: Allocator, bytes: []const u8) Error!Spec {
         .theta = try number(o, "rope_theta"),
         .max_positions = try count(o, "max_position_embeddings"),
         .tied = try flag(o, "tie_word_embeddings", false),
+        .attention_bias = try flag(o, "attention_bias", false),
     };
-    if (try flag(o, "attention_bias", false)) return unsupported("attention_bias", "is true: the forward has no projection biases");
     if (try flag(o, "use_sliding_window", false)) return unsupported("use_sliding_window", "is true: the forward attends to the whole input");
     if (o.get("rope_scaling")) |r| if (r != .null) return unsupported("rope_scaling", "is set: the forward runs plain RoPE");
     if (s.head_dim > 256) return unsupported("head_dim", "is above 256, the attention kernel's limit");
@@ -127,7 +128,7 @@ test "each feature the forward does not run is refused by name, and each malform
     const Case = struct { []const u8, []const u8, Error };
     const cases = [_]Case{
         .{ "\"model_type\": \"qwen3\"", "\"model_type\": \"qwen3_moe\"", error.UnsupportedConfig },
-        .{ "\"attention_bias\": false", "\"attention_bias\": true", error.UnsupportedConfig },
+        .{ "\"attention_bias\": false", "\"attention_bias\": 1", error.InvalidConfig },
         .{ "\"use_sliding_window\": false", "\"use_sliding_window\": true", error.UnsupportedConfig },
         .{ "\"rope_scaling\": null", "\"rope_scaling\": {\"type\": \"yarn\", \"factor\": 4}", error.UnsupportedConfig },
         .{ "\"head_dim\": 128", "\"head_dim\": 512", error.UnsupportedConfig },
@@ -150,4 +151,18 @@ test "each feature the forward does not run is refused by name, and each malform
     }
     try std.testing.expectError(error.InvalidConfig, parse(a, "[1]"));
     try std.testing.expectError(error.InvalidConfig, parse(a, "{not json"));
+}
+
+test "Qwen3 attention bias: true is retained, absent and null keep the bias-free geometry" {
+    const a = std.testing.allocator;
+    const absent = try std.mem.replaceOwned(u8, a, embedding, "\"attention_bias\": false, ", "");
+    defer a.free(absent);
+    try std.testing.expect(!((try parse(a, absent)).attention_bias));
+    for ([_][]const u8{ "true", "null" }) |value| {
+        const setting = try std.fmt.allocPrint(a, "\"attention_bias\": {s}", .{value});
+        defer a.free(setting);
+        const changed = try std.mem.replaceOwned(u8, a, embedding, "\"attention_bias\": false", setting);
+        defer a.free(changed);
+        try std.testing.expectEqual(std.mem.eql(u8, value, "true"), (try parse(a, changed)).attention_bias);
+    }
 }

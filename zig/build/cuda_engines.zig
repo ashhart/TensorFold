@@ -43,6 +43,16 @@ pub fn qwen3Module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
 pub fn qwen3HostTest(b: *std.Build, m: *std.Build.Module, all: *std.Build.Step) void {
     const run = b.addRunArtifact(b.addTest(.{ .root_module = m }));
     b.step("test-qwen3-cuda-host", "Qwen3 CUDA host tests: config, folder head, prompt lane and reranker labels (no GPU)").dependOn(&run.step);
+    const bias_host = b.step("test-qwen3-bias-host", "Qwen3 Metal bias refusal and shared config on Linux");
+    for ([_]std.builtin.OptimizeMode{ .debug, .ReleaseSafe }) |mode| {
+        const root = b.createModule(.{ .root_source_file = b.path("zig/qwen3_bias_host.zig"), .target = b.graph.host, .optimize = mode });
+        bias_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"Qwen3"} })).step);
+    }
+    all.dependOn(bias_host);
+    const compile = b.addObject(.{ .name = "qwen3-cuda-bias", .root_module = b.createModule(.{ .root_source_file = b.path("zig/qwen3_bias_compile.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "qwen", .module = m }, .{ .name = "backend", .module = m.import_table.get("cuda").? } } }) });
+    b.step("check-qwen3-cuda-bias-host", "Compile production Qwen3 CUDA loaders and forwards without execution").dependOn(&compile.step);
+    all.dependOn(&compile.step);
+
     all.dependOn(&run.step);
 }
 

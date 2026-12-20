@@ -11,6 +11,7 @@ pub const pass = @import("cuda/lm.zig");
 pub const native = @import("cuda/native.zig");
 
 test {
+    _ = @import("bias.zig");
     _ = config;
     _ = names;
     _ = head;

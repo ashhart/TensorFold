@@ -14,6 +14,7 @@ pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Spec {
 }
 /// The existing 128-wide GQA/SwiGLU forward, with Qwen3's separate Q/K norms.
 pub fn dense(s: Spec) !llama.Config {
+    if (s.attention_bias) return error.UnsupportedQwen3MetalBias;
     if (s.head_dim != 128 or s.hidden % 256 != 0 or s.inter % 256 != 0 or
         s.layers > llama.max_layers or s.heads / s.kv_heads > llama.max_group) return error.UnsupportedQwen3MetalGeometry;
     return .{ .hidden = s.hidden, .intermediate = s.inter, .layers = s.layers, .heads = s.heads, .kv_heads = s.kv_heads, .vocab = s.vocab, .eps = @floatCast(s.eps), .theta = s.theta, .context = s.max_positions };
@@ -27,4 +28,9 @@ test "Qwen3 embedding sizes include query widths different from hidden" {
         s.head_dim = 64;
         try std.testing.expectError(error.UnsupportedQwen3MetalGeometry, dense(s));
     }
+}
+
+test "Qwen3 attention bias: Metal refuses before its bias-free loader can drop a projection bias" {
+    const s: Spec = .{ .hidden = 1024, .inter = 3072, .layers = 28, .heads = 16, .kv_heads = 8, .head_dim = 128, .vocab = 151669, .eps = 1e-6, .theta = 1e6, .max_positions = 32768, .tied = true, .attention_bias = true };
+    try std.testing.expectError(error.UnsupportedQwen3MetalBias, dense(s));
 }

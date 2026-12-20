@@ -22,6 +22,7 @@ pub const layerInputs = forward.layerInputs;
 pub const Taps = forward.Taps;
 
 test {
+    _ = @import("bias.zig");
     _ = config;
     _ = names;
     _ = head;

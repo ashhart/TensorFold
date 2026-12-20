@@ -30,6 +30,10 @@ pub const Layer = struct {
     k: Projection,
     v: Projection,
     o: Projection,
+    q_bias: ?u64 = null,
+    k_bias: ?u64 = null,
+    v_bias: ?u64 = null,
+    o_bias: ?u64 = null,
     mlp: Mlp,
     down: Projection,
 };
@@ -153,6 +157,12 @@ fn norm(a: Allocator, t: *const Table, up: *const hip.Upload, key: []const u8, n
     return (try up.uploader().tensor(wide)).ptr;
 }
 
+fn bias(a: Allocator, t: *const Table, up: *const hip.Upload, key: []const u8, n: usize, enabled: bool) !?u64 {
+    if (!enabled) return null;
+    try @import("bias.zig").check(try t.get(key), n);
+    return try norm(a, t, up, key, n);
+}
+
 fn readLayer(a: Allocator, t: *const Table, up: *const hip.Upload, s: config.Spec, i: usize, layout: Layout) !Layer {
     var buf: [128]u8 = undefined;
     const q_width = s.heads * s.head_dim;
@@ -166,6 +176,10 @@ fn readLayer(a: Allocator, t: *const Table, up: *const hip.Upload, s: config.Spe
         .k = try projection(a, t, up, try layerKey(&buf, i, "self_attn.k_proj"), kv_width, s.hidden),
         .v = try projection(a, t, up, try layerKey(&buf, i, "self_attn.v_proj"), kv_width, s.hidden),
         .o = try projection(a, t, up, try layerKey(&buf, i, "self_attn.o_proj"), s.hidden, q_width),
+        .q_bias = try bias(a, t, up, try layerKey(&buf, i, "self_attn.q_proj.bias"), q_width, s.attention_bias),
+        .k_bias = try bias(a, t, up, try layerKey(&buf, i, "self_attn.k_proj.bias"), kv_width, s.attention_bias),
+        .v_bias = try bias(a, t, up, try layerKey(&buf, i, "self_attn.v_proj.bias"), kv_width, s.attention_bias),
+        .o_bias = try bias(a, t, up, try layerKey(&buf, i, "self_attn.o_proj.bias"), s.hidden, s.attention_bias),
         .mlp = switch (layout) {
             .plain => .{ .plain = .{
                 .gate = try projection(a, t, up, try layerKey(&buf, i, "mlp.gate_proj"), s.inter, s.hidden),
