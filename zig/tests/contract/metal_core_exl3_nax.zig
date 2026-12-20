@@ -6,6 +6,7 @@ const sources = @import("kernel_sources");
 const contract = @import("contract");
 const rig_ = @import("rig.zig");
 const dequant_suite = @import("metal_core_exl3_dequant.zig");
+const int8_suite = @import("metal_core_exl3_nax_int8.zig");
 
 const c = contract.spec;
 const g = contract.gates;
@@ -436,6 +437,7 @@ pub const Suite = struct {
     widths: std.ArrayList(*WidthProbe) = .empty,
     stages: ?*StagesProbe = null,
     dequant: *dequant_suite.Suite,
+    int8: *int8_suite.Suite,
 
     const controls = [_]struct { name: []const u8, kind: nax.FastKind, ctl: Ctl }{
         .{ .name = base ++ "control: bad mul1 multiplier", .kind = .mul1_5, .ctl = .bad_mul1 },
@@ -453,7 +455,11 @@ pub const Suite = struct {
 
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {
         const s = try a.create(Suite);
-        s.* = .{ .a = a, .dequant = try dequant_suite.Suite.create(a, device, queue, kernels, only) };
+        const dq = try dequant_suite.Suite.create(a, device, queue, kernels, only);
+        errdefer dq.destroy();
+        const i8s = try int8_suite.Suite.create(a, device, queue, kernels, only);
+        errdefer i8s.destroy();
+        s.* = .{ .a = a, .dequant = dq, .int8 = i8s };
         errdefer s.destroy();
         if (!device.tensorUnits()) return s;
 
@@ -531,6 +537,7 @@ pub const Suite = struct {
         s.widths.deinit(s.a);
         if (s.nax_pipes) |*np| np.deinit();
         if (s.base_pipes) |*bp| bp.deinit();
+        s.int8.destroy();
         s.dequant.destroy();
         s.a.destroy(s);
     }
