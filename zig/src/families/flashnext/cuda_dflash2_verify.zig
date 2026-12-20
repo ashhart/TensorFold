@@ -207,6 +207,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .taps = taps,
                 .tail = if (folded) &tail else null,
                 .host_logits = parts.verifyHostLogits(),
+                .scratch_origin = .dflash2_verify,
             };
             if (!folded and keeps) try copyAsync(stream, d.saved.ptr + d.layout.tail_at, seq.tail.ptr, wt.ple_tail_n * wt.wide * 2);
             try e.forward(Tri, tri, seq, ids, hooks);
