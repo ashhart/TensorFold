@@ -61,6 +61,7 @@ pub const muse_glimmer_headers = [_][]const u8{"mg_common.h"};
 pub const muse_glimmer_kernels = [_][]const u8{
     "mg_dense.metal",
     "mg_dense_fused.metal",
+    "mg_q4k.metal",
     "mg_ops.metal",
     "mg_attn.metal",
     "mg_attn_nax.metal",

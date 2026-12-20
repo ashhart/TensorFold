@@ -5,6 +5,8 @@ const mtl = @import("metal");
 pub const Ref = struct {
     buf: mtl.Buffer,
     off: usize = 0,
+    /// Set only on a GGUF Q4_K projection: `Kernels.dense`, `qkvg` and `gateUpSwiglu` hand it to these kernels.
+    q4k: ?*const @import("q4k_kernels.zig").Kernels = null,
 
     pub fn at(r: Ref, bytes: usize) Ref {
         return .{ .buf = r.buf, .off = r.off + bytes };
