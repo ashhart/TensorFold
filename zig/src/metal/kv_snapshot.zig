@@ -1,32 +1,21 @@
 //! Shared private-buffer KV snapshot type, ring-span splitter, and blit copy helpers for Metal families.
 const std = @import("std");
-const objc = @import("objc.zig");
+const objc_mod = @import("objc.zig");
 const types = @import("types.zig");
 const device_mod = @import("device.zig");
 const command_mod = @import("command.zig");
 const residency_mod = @import("residency.zig");
 
-const Device = device_mod.Device;
-const Buffer = device_mod.Buffer;
-const Queue = command_mod.Queue;
-const BlitEncoder = command_mod.BlitEncoder;
-const ResidencySet = residency_mod.ResidencySet;
+const Root = @This();
 
-/// One kept prompt state: its private GPU bytes, token count, and residency ownership.
-pub const Snap = struct {
-    buf: Buffer,
-    at: u32,
-    bytes: u64,
-    freed: bool = false,
-    follow: ?ResidencySet.Follow = null,
-
-    pub fn free(self: *Snap) void {
-        if (!self.freed) {
-            if (self.follow) |f| f.leave(f.ctx, self.buf);
-            self.buf.deinit();
-        }
-        self.freed = true;
-    }
+const RealMetal = struct {
+    pub const objc = objc_mod;
+    pub const ResourceOptions = types.ResourceOptions;
+    pub const Device = device_mod.Device;
+    pub const Buffer = device_mod.Buffer;
+    pub const Queue = command_mod.Queue;
+    pub const BlitEncoder = command_mod.BlitEncoder;
+    pub const ResidencySet = residency_mod.ResidencySet;
 };
 
 /// One contiguous byte span in a cache buffer.
@@ -57,52 +46,87 @@ pub fn ringSpans(base: usize, ring_len: usize, width: usize, lo: usize, hi: usiz
     return out;
 }
 
-/// Allocate a private snapshot buffer of at least `min_bytes` using `options`.
-pub fn allocPrivateOpts(device: Device, n: u64, min_bytes: u64, options: u64) !Buffer {
-    return device.buffer(@intCast(@max(n, min_bytes)), options);
-}
+/// Parameterized KV snapshot helpers bound to Metal module `M` (real `metal` or recording stub).
+pub fn For(comptime M: type) type {
+    return struct {
+        const Ns = @This();
+        pub const Piece = Root.Piece;
+        pub const RingSpans = Root.RingSpans;
+        pub const ringSpans = Root.ringSpans;
 
-/// Allocate a private snapshot buffer of at least `min_bytes`.
-pub fn allocPrivate(device: Device, n: u64, min_bytes: u64) !Buffer {
-    return allocPrivateOpts(device, n, min_bytes, types.ResourceOptions.private);
-}
+        /// One kept prompt state: its private GPU bytes, token count, and residency ownership.
+        pub const Snap = struct {
+            buf: M.Buffer,
+            at: u32,
+            bytes: u64,
+            freed: bool = false,
+            follow: ?M.ResidencySet.Follow = null,
 
-/// Register `buf` with `follow` (if set) and return the completed `Snap`.
-pub fn finishSave(buf: Buffer, at: usize, n: u64, follow: ?ResidencySet.Follow) Snap {
-    if (follow) |f| f.join(f.ctx, buf);
-    return .{ .buf = buf, .at = @intCast(at), .bytes = n, .follow = follow };
-}
+            pub fn free(self: *@This()) void {
+                if (!self.freed) {
+                    if (self.follow) |f| f.leave(f.ctx, self.buf);
+                    self.buf.deinit();
+                }
+                self.freed = true;
+            }
+        };
 
-/// Run one synchronous blit command buffer on `queue`, calling `encode(ctx, blit)`.
-pub fn blitWait(queue: Queue, comptime label: []const u8, ctx: anytype, comptime encode: fn (@TypeOf(ctx), BlitEncoder) void) !void {
-    const pool = objc.Pool.push();
-    defer pool.pop();
-    const cb = queue.commandBuffer();
-    const e = cb.blit();
-    encode(ctx, e);
-    e.end();
-    cb.commit();
-    cb.wait();
-    if (cb.failure()) |msg| {
-        std.log.err("{s} prompt state copy: {s}", .{ label, msg });
-        return error.GpuFailed;
-    }
-}
+        /// Allocate a private snapshot buffer of at least `min_bytes` using `options`.
+        pub fn allocPrivateOpts(device: M.Device, n: u64, min_bytes: u64, options: u64) !M.Buffer {
+            return device.buffer(@intCast(@max(n, min_bytes)), options);
+        }
 
-/// Copy contiguous `pieces` between one cache buffer and a flat snapshot buffer in one waited blit pass.
-pub fn blitPieces(queue: Queue, comptime label: []const u8, cache_buf: Buffer, snap_buf: Buffer, pieces: []const Piece, out: bool) !void {
-    const Ctx = struct { cache_buf: Buffer, snap_buf: Buffer, pieces: []const Piece, out: bool };
-    try blitWait(queue, label, Ctx{ .cache_buf = cache_buf, .snap_buf = snap_buf, .pieces = pieces, .out = out }, struct {
-        fn run(c: Ctx, e: BlitEncoder) void {
-            var at: usize = 0;
-            for (c.pieces) |p| {
-                if (p.len == 0) continue;
-                if (c.out) e.copy(c.cache_buf, p.off, c.snap_buf, at, p.len) else e.copy(c.snap_buf, at, c.cache_buf, p.off, p.len);
-                at += p.len;
+        /// Allocate a private snapshot buffer of at least `min_bytes`.
+        pub fn allocPrivate(device: M.Device, n: u64, min_bytes: u64) !M.Buffer {
+            return Ns.allocPrivateOpts(device, n, min_bytes, M.ResourceOptions.private);
+        }
+
+        /// Register `buf` with `follow` (if set) and return the completed `Snap`.
+        pub fn finishSave(buf: M.Buffer, at: usize, n: u64, follow: ?M.ResidencySet.Follow) Ns.Snap {
+            if (follow) |f| f.join(f.ctx, buf);
+            return .{ .buf = buf, .at = @intCast(at), .bytes = n, .follow = follow };
+        }
+
+        /// Run one synchronous blit command buffer on `queue`, calling `encode(ctx, blit)`.
+        pub fn blitWait(queue: M.Queue, comptime label: []const u8, ctx: anytype, comptime encode: fn (@TypeOf(ctx), M.BlitEncoder) void) !void {
+            const pool = M.objc.Pool.push();
+            defer pool.pop();
+            const cb = queue.commandBuffer();
+            const e = cb.blit();
+            encode(ctx, e);
+            e.end();
+            cb.commit();
+            cb.wait();
+            if (cb.failure()) |msg| {
+                std.log.err("{s} prompt state copy: {s}", .{ label, msg });
+                return error.GpuFailed;
             }
         }
-    }.run);
+
+        /// Copy contiguous `pieces` between one cache buffer and a flat snapshot buffer in one waited blit pass.
+        pub fn blitPieces(queue: M.Queue, comptime label: []const u8, cache_buf: M.Buffer, snap_buf: M.Buffer, pieces: []const Root.Piece, out: bool) !void {
+            const Ctx = struct { cache_buf: M.Buffer, snap_buf: M.Buffer, pieces: []const Root.Piece, out: bool };
+            try Ns.blitWait(queue, label, Ctx{ .cache_buf = cache_buf, .snap_buf = snap_buf, .pieces = pieces, .out = out }, struct {
+                fn run(c: Ctx, e: M.BlitEncoder) void {
+                    var at: usize = 0;
+                    for (c.pieces) |p| {
+                        if (p.len == 0) continue;
+                        if (c.out) e.copy(c.cache_buf, p.off, c.snap_buf, at, p.len) else e.copy(c.snap_buf, at, c.cache_buf, p.off, p.len);
+                        at += p.len;
+                    }
+                }
+            }.run);
+        }
+    };
 }
+
+const Default = For(RealMetal);
+pub const Snap = Default.Snap;
+pub const allocPrivateOpts = Default.allocPrivateOpts;
+pub const allocPrivate = Default.allocPrivate;
+pub const finishSave = Default.finishSave;
+pub const blitWait = Default.blitWait;
+pub const blitPieces = Default.blitPieces;
 
 test "kv_snapshot: ringSpans splits empty, linear, and wrapped intervals" {
     try std.testing.expectEqual(@as(usize, 0), ringSpans(64, 8, 16, 4, 4).slice().len);
