@@ -83,6 +83,20 @@ pub const Layer = struct {
 /// The token embedding as the checkpoint maps it: row codec words, fp16 signs, bits a weight.
 pub const Embedding = struct { trellis: []const u8, words: usize, signs: []f16, k: u8 };
 
+/// The VRAM a prompt's chosen host experts are copied to, and the host lists one copy reads.
+pub const Stage = struct {
+    buf: hip.memory.DeviceBuffer,
+    /// A prompt's routed picks (at most `prompt_rows * top_k`), and the host slots already copied.
+    ids: []i32,
+    seen: []bool,
+
+    fn free(st: *Stage, gpa: Allocator) void {
+        st.buf.free();
+        gpa.free(st.ids);
+        gpa.free(st.seen);
+    }
+};
+
 pub const Weights = struct {
     gpa: Allocator,
     buffers: std.ArrayList(hip.memory.DeviceBuffer) = .empty,
@@ -91,13 +105,13 @@ pub const Weights = struct {
     readout: [streams]f32 = @splat(0),
     norm: u64 = 0,
     head: Projection = undefined,
-    embedding: Embedding = undefined,
-    /// The host tiers' slot tables, and the VRAM a prompt's chosen host experts are copied to (null: none).
+    embedding: Embedding = .{ .trellis = &.{}, .words = 0, .signs = &.{}, .k = 0 },
+    /// The host tiers' slot tables, and where a prompt's chosen host experts are copied (null: none).
     slots: std.ArrayList([]i32) = .empty,
-    staging: ?hip.memory.DeviceBuffer = null,
+    staging: ?Stage = null,
 
     pub fn deinit(w: *Weights) void {
-        if (w.staging) |*b| b.free();
+        if (w.staging) |*b| b.free(w.gpa);
         for (w.slots.items) |x| w.gpa.free(x);
         w.slots.deinit(w.gpa);
         for (w.buffers.items) |*b| b.free();
@@ -346,8 +360,8 @@ const Loader = struct {
 /// Each MoE layer's experts, most routed first (u16 little endian, [num_moe, experts]): VRAM keeps the first ones.
 pub const route_rank = @embedFile("route_rank.bin");
 
-/// What `load` reads: blocks, experts a layer keeps in VRAM, prompt staging, VRAM's expert order (null: id order).
-pub const Options = struct { resident: usize, blocks: ?usize = null, stage: bool = false, rank: ?[]const u8 = route_rank };
+/// What `load` reads: blocks, VRAM experts a layer, prompt rows staged (0: none), VRAM's expert order (null: id order).
+pub const Options = struct { resident: usize, blocks: ?usize = null, stage: usize = 0, rank: ?[]const u8 = route_rank };
 
 /// The text model's weights from `ck` onto `r`'s device; the drafter (MTP) is not read yet.
 pub fn load(gpa: Allocator, r: *const hip.Runtime, ck: *core.checkpoint.Checkpoint, c: *const config.Config, o: Options) !Weights {
@@ -357,11 +371,12 @@ pub fn load(gpa: Allocator, r: *const hip.Runtime, ck: *core.checkpoint.Checkpoi
     defer arena.deinit();
     const l: Loader = .{ .a = arena.allocator(), .ck = ck, .up = .{ .r = r, .buffers = &w.buffers, .gpa = gpa }, .w = &w, .r = r };
     const blocks = c.blocks()[0..@min(o.blocks orelse c.blocks().len, c.blocks().len)];
-    if (o.rank) |rk| if (rk.len != @as(usize, c.num_moe) * c.experts * 2) return error.NemochonkRouteRank;
+    var lo = o;
+    lo.rank = try rankFor(o.rank, c);
     w.layers = try gpa.alloc(Layer, blocks.len);
     for (blocks, w.layers) |b, *out| {
         _ = arena.reset(.retain_capacity);
-        out.* = try l.layer(b, c, o);
+        out.* = try l.layer(b, c, lo);
     }
     w.readout = try l.reader("model.language_model.wide_residual_readout");
     w.norm = try l.vector("model.language_model.norm.weight");
@@ -373,12 +388,55 @@ pub fn load(gpa: Allocator, r: *const hip.Runtime, ck: *core.checkpoint.Checkpoi
     const signs = try gpa.alloc(f16, c.hidden);
     @memcpy(std.mem.sliceAsBytes(signs), sg.bytes);
     w.embedding = .{ .trellis = tr.bytes, .words = tr.shape[1], .signs = signs, .k = k };
-    if (o.stage) {
+    if (o.stage > 0) {
         var most: usize = 0;
+        var count: usize = 0;
         for (w.layers) |x| if (x.ffn == .moe) if (x.ffn.moe.host) |t| {
             most = @max(most, t.host.?.w1.len + t.host.?.w2.len);
+            count = @max(count, t.count);
         };
-        if (most > 0) w.staging = try hip.memory.DeviceBuffer.alloc(r, most);
+        if (most > 0) {
+            const ids = try gpa.alloc(i32, o.stage * c.topk);
+            errdefer gpa.free(ids);
+            const seen = try gpa.alloc(bool, count);
+            errdefer gpa.free(seen);
+            w.staging = .{ .buf = try hip.memory.DeviceBuffer.alloc(r, most), .ids = ids, .seen = seen };
+        }
     }
     return w;
+}
+
+/// `rank` if it is a permutation of the experts on each MoE layer; id order (null) for another layer count.
+fn rankFor(rank: ?[]const u8, c: *const config.Config) !?[]const u8 {
+    const rk = rank orelse return null;
+    if (rk.len != @as(usize, c.num_moe) * c.experts * 2) {
+        std.log.warn("nemochonk: the expert rank is for another MoE layer count; VRAM keeps experts in id order", .{});
+        return null;
+    }
+    var seen: std.DynamicBitSetUnmanaged = try .initEmpty(std.heap.page_allocator, c.experts);
+    defer seen.deinit(std.heap.page_allocator);
+    for (0..c.num_moe) |m| {
+        seen.unsetAll();
+        for (0..c.experts) |i| {
+            const e = std.mem.readInt(u16, rk[(m * c.experts + i) * 2 ..][0..2], .little);
+            if (e >= c.experts or seen.isSet(e)) return error.NemochonkRouteRank;
+            seen.set(e);
+        }
+    }
+    return rk;
+}
+
+test "NemoChonk HIP expert rank: a permutation a layer, id order for another layer count, bad values refused" {
+    var c = try @import("../config_hf.zig").parse(std.testing.allocator, @import("../config_hf.zig").sample_for_tests);
+    c.num_moe = 2;
+    c.experts = 4;
+    const good = std.mem.sliceAsBytes(&[_]u16{ 3, 1, 0, 2, 0, 1, 2, 3 });
+    try std.testing.expectEqual(good.ptr, (try rankFor(good, &c)).?.ptr);
+    try std.testing.expectEqual(null, try rankFor(good[0..8], &c));
+    try std.testing.expectEqual(null, try rankFor(null, &c));
+    try std.testing.expectError(error.NemochonkRouteRank, rankFor(std.mem.sliceAsBytes(&[_]u16{ 3, 1, 0, 2, 0, 1, 1, 3 }), &c));
+    try std.testing.expectError(error.NemochonkRouteRank, rankFor(std.mem.sliceAsBytes(&[_]u16{ 3, 1, 0, 4, 0, 1, 2, 3 }), &c));
+    c.num_moe = 28;
+    c.experts = 512;
+    try std.testing.expect(try rankFor(route_rank, &c) != null);
 }

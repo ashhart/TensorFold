@@ -45,6 +45,8 @@ pub const Engine = struct {
         e.gpa = gpa;
         e.o = o;
         e.c = try config_hf.loadFromDir(gpa, io, dir);
+        // the fused residual read and norm keeps one row in LDS
+        if (e.c.hidden > nc.read_norm_width) return error.NemochonkHiddenTooWide;
         e.r = try hip.Runtime.open();
         errdefer e.r.close();
         e.ctx = try hip.Context.init(&e.r, device);
@@ -66,10 +68,10 @@ pub const Engine = struct {
         try hip.runtime.check(e.r.api.hipMemGetInfo(&free, &total));
         // resident experts on every MoE layer plus one layer's staged host experts fit after the trunk
         const room = (free -| trunk_bytes) -| @as(usize, e.c.experts) * expert_bytes;
-        e.resident = @min(e.c.experts, room / (expert_bytes * (@as(usize, e.c.num_moe) - 1)));
+        e.resident = @min(e.c.experts, room / (expert_bytes * (@max(@as(usize, e.c.num_moe), 2) - 1)));
         e.ck = try core.checkpoint.Checkpoint.openModel(gpa, io, dir);
         errdefer e.ck.close();
-        e.w = try weights.load(gpa, &e.r, &e.ck, &e.c, .{ .resident = e.resident, .stage = true });
+        e.w = try weights.load(gpa, &e.r, &e.ck, &e.c, .{ .resident = e.resident, .stage = if (room > 0) o.prompt_rows else 0 });
         return e;
     }
 

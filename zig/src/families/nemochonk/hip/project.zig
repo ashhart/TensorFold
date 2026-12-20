@@ -6,7 +6,7 @@ const ops = hip.ops;
 const nc = hip.launches.nemochonk;
 const exl3 = hip.launches.exl3;
 
-/// `o.project`, with decode rows of an fp16 matrix on `nc.gemv` and of a narrow EXL3 one split over K (`nc.slices`).
+/// `o.project`, decode rows on `nc.gemv` (fp16) or split over K (narrow EXL3): their bits differ from prompt rows'.
 pub fn project(o: ops.Ops, x: ops.Tensor, p: weights.Projection, rows: usize, f32_out: bool) ops.Error!ops.Tensor {
     if (p.handle) |hd| if (hd == .dense and hd.dense.dtype == .f16 and !p.partial and nc.gemvFits(rows, p.n, p.k)) {
         const kind: ops.Kind = if (f32_out) .f32 else x.kind;

@@ -325,7 +325,7 @@ pub fn gemv(l: *const Launcher, x: u64, x_kind: c_int, w: u64, y: u64, y_kind: c
 }
 
 /// The widest row `readNorm` takes.
-pub const read_norm_width = 4096;
+pub const read_norm_width = norm_width;
 
 /// out [rows, d] of `kind` = rms(wideRead(streams, alpha)) * weight (fp32) in one launch, a block a row.
 pub fn readNorm(l: *const Launcher, src: u64, s_kind: c_int, alpha: [streams]f32, weight: u64, out: u64, kind: c_int, rows: usize, d: usize, eps: f32, s: S) Error!void {

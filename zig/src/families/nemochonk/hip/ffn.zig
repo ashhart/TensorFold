@@ -58,15 +58,16 @@ fn tier(o: Ops, t: weights.Tier, s: Shape, z: Tensor, pick: u64, pairs: usize) o
     return y;
 }
 
-/// The host tier with its chosen experts copied once into `buf` (VRAM, the host stack's layout) for a prompt's pairs.
-fn staged(o: Ops, t: weights.Tier, buf: hip.memory.DeviceBuffer, pick: u64, pairs: usize) !weights.Tier {
+/// The host tier with its chosen experts copied once into the stage's VRAM (host stack layout) for a prompt's pairs.
+fn staged(o: Ops, t: weights.Tier, st: weights.Stage, pick: u64, pairs: usize) !weights.Tier {
+    // the counting stream copies nothing, so the picks stay unknown
+    if (o.stream == hip.counting or pairs > st.ids.len) return t;
     const hw = t.host.?;
-    const ids = try std.heap.page_allocator.alloc(i32, pairs);
-    defer std.heap.page_allocator.free(ids);
+    const buf = st.buf;
+    const ids = st.ids[0..pairs];
     try hip.raw.downloadAddr(buf.r, pick, std.mem.sliceAsBytes(ids), o.stream);
     try hip.runtime.check(buf.r.api.hipStreamSynchronize(o.stream));
-    const seen = try std.heap.page_allocator.alloc(bool, t.count);
-    defer std.heap.page_allocator.free(seen);
+    const seen = st.seen[0..t.count];
     @memset(seen, false);
     const e1 = hw.w1.len / t.count;
     const e2 = hw.w2.len / t.count;
@@ -96,7 +97,7 @@ pub fn shortcut(o: Ops, m: weights.Moe, s: Shape, pre: u64, pre_kind: c_int, row
 }
 
 /// The shortcut MoE: routed experts on `x_sc` (`shortcut`), the shared one on `x_ffn`; fp32 [rows, d].
-pub fn moe(o: Ops, m: weights.Moe, s: Shape, x_sc: Tensor, x_ffn: Tensor, rows: usize, route: ?*Route, stage: ?hip.memory.DeviceBuffer) !Tensor {
+pub fn moe(o: Ops, m: weights.Moe, s: Shape, x_sc: Tensor, x_ffn: Tensor, rows: usize, route: ?*Route, stage: ?weights.Stage) !Tensor {
     const kind = act(o);
     const logits = try project(o, x_sc, m.gate, rows, true);
     const pairs = rows * s.top_k;

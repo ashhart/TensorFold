@@ -54,7 +54,7 @@ fn branchInput(o: Ops, alpha: [streams]f32, norm: u64, s: u64, rows: usize, d: u
 }
 
 /// One block on the streams in place at the state's position; `route` takes a MoE block's picks, `stage` host experts.
-pub fn block(o: Ops, l: weights.Layer, c: *const config.Config, s: u64, st: *const state.State, rows: usize, route: ?*ffn.Route, stage: ?hip.memory.DeviceBuffer) !void {
+pub fn block(o: Ops, l: weights.Layer, c: *const config.Config, s: u64, st: *const state.State, rows: usize, route: ?*ffn.Route, stage: ?weights.Stage) !void {
     const sh = ffn.Shape.of(c);
     const d = sh.d;
     const sk = streamKind(o);

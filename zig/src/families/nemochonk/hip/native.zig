@@ -55,9 +55,14 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dev: hip.D
     errdefer gpa.destroy(own);
     var free: usize = 0;
     var total: usize = 0;
-    try hip.runtime.check(e.r.api.hipMemGetInfo(&free, &total));
+    // the free VRAM figure is only for the log line
+    const known = e.r.api.hipMemGetInfo(&free, &total) == 0;
     const gib: f64 = 1 << 30;
-    const startup = try std.fmt.allocPrint(gpa, "NemoChonk EXL3: 1 lane, context {d}, {d} of {d} experts a layer in VRAM, the rest in host memory; {d:.2} GiB VRAM free", .{ o.window, e.resident, e.c.experts, @as(f64, @floatFromInt(free)) / gib });
+    const line = "NemoChonk EXL3: 1 lane, context {d}, {d} of {d} experts a layer in VRAM, the rest in host memory";
+    const startup = if (known)
+        try std.fmt.allocPrint(gpa, line ++ "; {d:.2} GiB VRAM free", .{ o.window, e.resident, e.c.experts, @as(f64, @floatFromInt(free)) / gib })
+    else
+        try std.fmt.allocPrint(gpa, line, .{ o.window, e.resident, e.c.experts });
     own.* = .{ .e = e, .back = back, .startup = startup };
     return .{
         .backend = back.backend(),

@@ -9,6 +9,8 @@ pub const ffn = @import("hip/ffn.zig");
 pub const forward = @import("hip/forward.zig");
 
 test {
+    _ = weights;
     _ = @import("hip/gpu_test.zig");
     _ = @import("hip/gpu_mixer_test.zig");
+    _ = @import("hip/gpu_parity_test.zig");
 }

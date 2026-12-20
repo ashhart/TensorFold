@@ -38,23 +38,33 @@ test "NemoChonk decode projections equal the generic ones (K-split EXL3 z, down,
     const m = w.layers[first].ffn.moe;
     const cases = [_]weights.Projection{ w.layers[0].mixer.gdp.z, m.down, m.shared_w2, w.layers[0].mixer.gdp.decay, w.layers[0].mixer.gdp.beta, m.gate };
     const o = g.ops();
-    for (cases) |p| for ([_]usize{ 1, 2 }) |rows| {
+    // fp32 or bf16 input, fp32 output or the input's kind: bf16 rounding of the output allows one step a value
+    const forms = [_]struct { kind: hip.ops.Kind, f32_out: bool, limit: f64 }{
+        .{ .kind = .f32, .f32_out = true, .limit = 1e-5 },
+        .{ .kind = .bf16, .f32_out = true, .limit = 1e-5 },
+        .{ .kind = .bf16, .f32_out = false, .limit = 4e-3 },
+    };
+    for (cases) |p| for ([_]usize{ 1, 2, 3, 5, 8 }) |rows| for (forms) |f| {
         const bits: u32 = if (p.exl3) |h| h.halves / 2 else 16;
         const sk: usize = if (p.exl3) |h| nc.slices(h.halves, rows, p.k, p.n) else 0;
-        try std.testing.expect(if (p.exl3 != null) sk > 1 else nc.gemvFits(rows, p.n, p.k));
+        if (rows <= 2) try std.testing.expect(if (p.exl3 != null) sk > 1 else nc.gemvFits(rows, p.n, p.k));
         const x = try gpa.alloc(f32, rows * p.k);
         defer gpa.free(x);
         for (x, 0..) |*v, i| v.* = @sin(@as(f32, @floatFromInt(i)) * 0.37) * 0.5;
-        var dx = try g.upload(x);
+        const xb = try gpa.alloc(u16, rows * p.k);
+        defer gpa.free(xb);
+        for (xb, x) |*u, v| u.* = @truncate(@as(u32, @bitCast(v)) >> 16);
+        var dx = if (f.kind == .f32) try g.upload(x) else try g.upload(xb);
         defer dx.free();
         g.arena.reset();
-        const xt: hip.ops.Tensor = .{ .ptr = @intFromPtr(dx.ptr), .kind = .f32 };
-        const one = try o.project(xt, p, rows, true);
-        const split = try project(o, xt, p, rows, true);
+        const xt: hip.ops.Tensor = .{ .ptr = @intFromPtr(dx.ptr), .kind = f.kind };
+        const one = try o.project(xt, p, rows, f.f32_out);
+        const split = try project(o, xt, p, rows, f.f32_out);
+        try std.testing.expectEqual(one.kind, split.kind);
         try g.stream.synchronize();
-        const a1 = try g.download(f32, one.ptr, rows * p.n);
+        const a1 = try values(g, one, rows * p.n);
         defer gpa.free(a1);
-        const a2 = try g.download(f32, split.ptr, rows * p.n);
+        const a2 = try values(g, split, rows * p.n);
         defer gpa.free(a2);
         var d2: f64 = 0;
         var n2: f64 = 0;
@@ -63,9 +73,25 @@ test "NemoChonk decode projections equal the generic ones (K-split EXL3 z, down,
             n2 += u * u;
         }
         const r = @sqrt(d2 / n2);
-        std.debug.print("  nemochonk decode projection {d}x{d} ({d} bits, {d} rows, {d} slices): relative rms {e:.3}\n", .{ p.k, p.n, bits, rows, sk, r });
-        try std.testing.expect(r < 1e-5);
+        std.debug.print("  nemochonk decode projection {d}x{d} ({d} bits, {d} rows, {d} slices, {s} in, {s} out): relative rms {e:.3}\n", .{ p.k, p.n, bits, rows, sk, @tagName(f.kind), @tagName(one.kind), r });
+        try std.testing.expect(r < f.limit);
     };
+}
+
+/// `t`'s first `n` values as f64, fp32 or bf16 on the device.
+fn values(g: *Gpu, t: hip.ops.Tensor, n: usize) ![]f64 {
+    const out = try gpa.alloc(f64, n);
+    errdefer gpa.free(out);
+    if (t.kind == .f32) {
+        const h = try g.download(f32, t.ptr, n);
+        defer gpa.free(h);
+        for (out, h) |*v, u| v.* = u;
+    } else {
+        const h = try g.download(u16, t.ptr, n);
+        defer gpa.free(h);
+        for (out, h) |*v, u| v.* = act(u, true);
+    }
+    return out;
 }
 
 test "NemoChonk MoE layer: routed (VRAM and host tiers) and shared experts equal the float64 formula" {
@@ -78,7 +104,7 @@ test "NemoChonk MoE layer: routed (VRAM and host tiers) and shared experts equal
     const g = try Gpu.open(256 << 20);
     defer g.close();
     // half the experts on the device, half read from host memory
-    var w = try weights.load(gpa, &g.r, &ck, &c, .{ .resident = c.experts / 2, .blocks = first + 1, .stage = true });
+    var w = try weights.load(gpa, &g.r, &ck, &c, .{ .resident = c.experts / 2, .blocks = first + 1, .stage = 2 });
     defer w.deinit();
     const m = w.layers[first].ffn.moe;
     const sh = ffn.Shape.of(&c);
@@ -192,7 +218,9 @@ const Model = struct {
         errdefer gpa.destroy(m);
         m.c = try config_hf.loadFromDir(gpa, io, dir);
         m.ck = try core.checkpoint.Checkpoint.openModel(gpa, io, dir);
+        errdefer m.ck.close();
         m.g = try Gpu.open(1 << 30);
+        errdefer m.g.close();
         var free: usize = 0;
         var total: usize = 0;
         try hip.runtime.check(m.g.r.api.hipMemGetInfo(&free, &total));
@@ -200,8 +228,10 @@ const Model = struct {
         const room = free -| (8 << 30);
         m.resident = @min(m.c.experts, room / (2378760 * @as(usize, m.c.num_moe)));
         if (std.c.getenv("TF_NEMOCHONK_RESIDENT")) |r| m.resident = @min(m.resident, try std.fmt.parseInt(usize, std.mem.span(r), 10));
-        m.w = try weights.load(gpa, &m.g.r, &m.ck, &m.c, .{ .resident = m.resident, .stage = true });
+        m.w = try weights.load(gpa, &m.g.r, &m.ck, &m.c, .{ .resident = m.resident, .stage = most });
+        errdefer m.w.deinit();
         m.st = try state.init(gpa, &m.g.r, &m.c, capacity, kv);
+        errdefer m.st.deinit();
         m.most = most;
         m.s = try hip.memory.DeviceBuffer.alloc(&m.g.r, forward.streamBytes(most, m.c.hidden));
         return m;
