@@ -5,27 +5,31 @@ const lanes = @import("lanes");
 const cfg_mod = @import("cuda_config.zig");
 const layout = @import("cuda_layout.zig");
 const kern = @import("cuda_kernels.zig");
+const q4k = @import("cuda_q4_kernels.zig");
 const linear = @import("cuda_linear.zig");
 const wts = @import("cuda_weights.zig");
 const kv_mod = @import("cuda_kv.zig");
+const cvec_mod = @import("cuda_cvec.zig");
+const df2_mod = @import("cuda_dflash2.zig");
 const fwd = @import("cuda_forward.zig");
 const be = @import("cuda_backend.zig");
 
 pub const model_type = cfg_mod.model_type;
 pub const cuda_also_model_types: []const []const u8 = &.{cfg_mod.text_type};
-pub const formats: []const []const u8 = &.{ "bf16", "fp16" };
+pub const formats: []const []const u8 = &.{ "bf16", "fp16", "fractional-q4" };
 pub const default_context: i64 = 32768;
 pub const max_segments: u32 = 1;
 pub const prompt_rows: u32 = @intCast(be.prompt_rows);
 pub const window_rows: u32 = @intCast(be.max_window);
 pub const explains_open = true;
-pub const drafter_refusal = "--drafter: Muse-Glimmer-1.5-30B on CUDA has no external drafter yet; serve without --drafter";
+pub const takes_drafter = true;
 
 pub const Room = struct { ctx: *anyopaque, read: *const fn (*anyopaque) ?u64 };
 
 pub const Options = struct {
     context: usize,
     drafts: bool = false,
+    drafter: ?[]const u8 = null,
     segments: usize = 1,
     slide: bool = false,
     lanes: u32 = 1,
@@ -39,6 +43,7 @@ pub const Loaded = struct {
     rows: u32,
     stream_bytes: usize,
     free_streams: u32,
+    draft_kind: ?[]const u8 = null,
     ctx: *anyopaque,
     deinit: *const fn (*anyopaque) void,
     target: *be.MuseGlimmer,
@@ -47,9 +52,12 @@ pub const Loaded = struct {
 const Owned = struct {
     gpa: std.mem.Allocator,
     ops: kern.Ops,
+    q4_ops: ?q4k.Q4Ops = null,
     stream: cuda.Stream,
     weights: wts.Weights,
     lin: linear.LinearRunner,
+    cvec: cvec_mod.ControlVector,
+    drafter: ?*df2_mod.Drafter = null,
     kv: kv_mod.KvCache,
     engine: fwd.Engine,
     served: be.MuseGlimmer,
@@ -57,6 +65,13 @@ const Owned = struct {
 
 pub fn textWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !u64 {
     return wts.textWeightBytes(gpa, io, dir);
+}
+
+pub fn drafterWeightBytes(gpa: std.mem.Allocator, io: std.Io, o: anytype) !u64 {
+    if (!o.drafts) return 0;
+    const ddir = o.drafter orelse return 0;
+    const dc = try df2_mod.DConfig.loadFromDir(gpa, io, ddir);
+    return dc.weightBytes();
 }
 
 pub fn open(
@@ -74,31 +89,66 @@ pub fn open(
     own.gpa = gpa;
     own.ops = try kern.Ops.load(ctx.d);
     errdefer own.ops.unload();
+    own.q4_ops = q4k.Q4Ops.load(ctx.d, &own.ops) catch null;
+    errdefer if (own.q4_ops) |*q| q.unload();
     own.stream = try cuda.Stream.init(ctx.d, false);
     errdefer own.stream.deinit();
-    own.weights = try wts.load(gpa, io, ctx.d, dir, false);
+    const q4_ptr: ?*const q4k.Q4Ops = if (own.q4_ops) |*q| q else null;
+    own.weights = try wts.loadEx(gpa, io, ctx.d, own.stream, q4_ptr, dir, false);
     errdefer own.weights.deinit();
     own.lin = try linear.LinearRunner.open(gpa, ctx.d, own.weights.config.dtype, layout.default_workspace_bytes);
     errdefer own.lin.deinit();
+
+    own.cvec = try loadEnvControlVector(gpa, io, ctx.d, &own.weights.config);
+    errdefer own.cvec.deinit();
+
     const context = @min(o.context, own.weights.config.max_position);
     if (context == 0) return error.ContextOverWindow;
     const chunk_rows: usize = @min(be.prompt_rows, context);
     const room: u64 = if (o.room) |r| r.read(r.ctx) orelse 0 else std.math.maxInt(u64);
     const asked: usize = @intCast(std.math.clamp(o.lanes, 1, be.round_rows));
     const per_slot_logits: u64 = be.MuseGlimmer.openBytes(own.weights.config.vocab, 1);
-    const scratch = try layout.scratchBytes(&own.weights.config, chunk_rows);
+    const df_wts: u64 = if (o.drafts and o.drafter != null) try drafterWeightBytes(gpa, io, o) else 0;
+    const df_stream_ring: u64 = if (o.drafts and o.drafter != null) 44 * 1024 * 1024 else 0;
+    const scratch = try std.math.add(u64, try layout.scratchBytes(&own.weights.config, chunk_rows), df_wts);
     const kv_plan = try layout.kvPlanForChunk(&own.weights.config, context, chunk_rows);
-    const per_stream_total = try std.math.add(u64, kv_plan.stream_bytes, per_slot_logits);
+    const per_stream_total = try std.math.add(u64, try std.math.add(u64, kv_plan.stream_bytes, per_slot_logits), df_stream_ring);
     if (scratch >= room) return if (o.lanes_fixed) error.ParallelPastMemory else error.NoStreamFits;
     const avail_streams = room - scratch;
     const max_fit: usize = @intCast(avail_streams / per_stream_total);
     if (max_fit == 0) return if (o.lanes_fixed) error.ParallelPastMemory else error.NoStreamFits;
     if (o.lanes_fixed and max_fit < asked) return error.ParallelPastMemory;
     const streams = @min(asked, max_fit);
+
+    own.drafter = null;
+    if (o.drafts) if (o.drafter) |ddir| {
+        const q4p = q4_ptr orelse return error.BuiltWithoutKernels;
+        own.drafter = try df2_mod.Drafter.open(
+            gpa,
+            io,
+            ctx.d,
+            own.stream,
+            &own.ops,
+            q4p,
+            &own.lin,
+            &own.weights.config,
+            ddir,
+            @intCast(streams),
+            @intCast(chunk_rows),
+        );
+    };
+    errdefer if (own.drafter) |dr| dr.deinit();
+
     own.kv = try kv_mod.KvCache.init(gpa, ctx.d, own.stream, &own.weights.config, context, streams, chunk_rows);
     errdefer own.kv.deinit();
     own.engine = try fwd.Engine.init(gpa, ctx.d, own.stream, &own.ops, &own.weights, &own.kv, &own.lin, chunk_rows);
     errdefer own.engine.deinit();
+    if (q4_ptr) |q4p| {
+        try own.engine.attachTurbo(q4p, true);
+    }
+    if (own.cvec.buf != null) own.engine.cvec = &own.cvec;
+    own.engine.drafter = own.drafter;
+
     own.served = try be.MuseGlimmer.init(gpa, ctx.d, &own.engine);
     errdefer own.served.deinit();
     return .{
@@ -107,10 +157,36 @@ pub fn open(
         .rows = @intCast(be.max_window),
         .stream_bytes = std.math.cast(usize, per_stream_total) orelse return error.OutOfMemory,
         .free_streams = @intCast(streams),
+        .draft_kind = if (own.drafter != null) "DFlash2" else null,
         .ctx = own,
         .deinit = release,
         .target = &own.served,
     };
+}
+
+fn loadEnvControlVector(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    d: *const cuda.Driver,
+    cfg: *const cfg_mod.Config,
+) !cvec_mod.ControlVector {
+    const env = @import("sys").environment;
+    const path = (try env.path("TF_MUSE_GLIMMER_CVEC", env.rawText("TF_MUSE_GLIMMER_CVEC"))) orelse return cvec_mod.ControlVector.empty(gpa);
+    if (path.len == 0) return cvec_mod.ControlVector.empty(gpa);
+    var spec: cvec_mod.Spec = .{
+        .path = path,
+        .scale = @floatCast(try env.read(f64, "TF_MUSE_GLIMMER_CVEC_SCALE", 1.0)),
+        .layer_first = 1,
+        .layer_last = if (cfg.layers > 1) cfg.layers - 1 else 0,
+    };
+    if (try env.path("TF_MUSE_GLIMMER_CVEC_LAYERS", env.rawText("TF_MUSE_GLIMMER_CVEC_LAYERS"))) |s| {
+        if (s.len > 0) {
+            const rng = try cvec_mod.parseLayerRange(s);
+            spec.layer_first = rng.first;
+            spec.layer_last = rng.last;
+        }
+    }
+    return cvec_mod.ControlVector.load(gpa, io, d, cfg.hidden, cfg.layers, spec);
 }
 
 fn release(ptr: *anyopaque) void {
@@ -118,9 +194,12 @@ fn release(ptr: *anyopaque) void {
     own.served.deinit();
     own.engine.deinit();
     own.kv.deinit();
+    if (own.drafter) |dr| dr.deinit();
+    own.cvec.deinit();
     own.lin.deinit();
     own.weights.deinit();
     own.stream.deinit();
+    if (own.q4_ops) |*q| q.unload();
     own.ops.unload();
     own.gpa.destroy(own);
 }
@@ -130,16 +209,18 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.BuiltWithoutKernels => "Muse-Glimmer-1.5-30B on CUDA requires compiled Muse-Glimmer kernel fatbins (-Dnvcc or -Dfatbins)",
         error.CapturedKernels => "Muse-Glimmer-1.5-30B runs on its own CUDA kernels: unset TENSORFOLD_CUDA_KERNELS",
         error.VisionNotEnabled => "Muse-Glimmer-1.5-30B on CUDA is text-only: serve without --vision or image inputs",
-        error.UnsupportedDtype => "Muse-Glimmer-1.5-30B on CUDA requires verbatim BF16 or FP16 checkpoints with no quantization",
+        error.UnsupportedDtype => "Muse-Glimmer-1.5-30B on CUDA requires verbatim BF16, FP16, or Meta packed fractional_q4 checkpoints",
+        error.BadControlVector => "TF_MUSE_GLIMMER_CVEC: invalid GGUF v3 controlvector file, scale, or layer range",
+        error.NotDFlash2, error.BadDrafterConfig, error.MissingMaskToken, error.MissingTapIds, error.BadTapIds, error.UnsupportedDrafterGeometry, error.UnsupportedDrafterBlock, error.DrafterTargetMismatch, error.DrafterTapOutOfRange => "--drafter: checkpoint does not match a supported Muse-Glimmer-1.5 DFlash-2 assistant",
         error.UnsupportedModelType, error.BadConfig, error.InvalidConfig, error.LayerPattern, error.UnsupportedRope, error.HeadDim, error.GroupSize, error.TooManyLayers, error.UnsupportedActivation, error.Unsupported => "checkpoint config.json does not match a supported Muse-Glimmer-1.5-30B geometry",
-        error.MissingTensor, error.UnexpectedTensor, error.InvalidShape => "checkpoint safetensors manifest does not match Muse-Glimmer-1.5-30B verbatim BF16/FP16 text weights",
+        error.MissingTensor, error.UnexpectedTensor, error.InvalidShape => "checkpoint safetensors manifest does not match Muse-Glimmer-1.5-30B text weights",
         error.ContextOverWindow, error.PastContext => "request exceeds the active Muse-Glimmer-1.5-30B context window: lower prompt/max_tokens or raise --context",
         error.NonFiniteLogits => "Muse-Glimmer-1.5-30B produced non-finite logits: stopping request cleanly",
         error.NoFreeSlot => "every Muse-Glimmer-1.5-30B stream slot is busy: retry once a request completes",
-        error.NoDraftHead => "Muse-Glimmer-1.5-30B on CUDA has no built-in draft head",
+        error.NoDraftHead => "Muse-Glimmer-1.5-30B on CUDA has no built-in draft head; pass --drafter for DFlash-2",
         error.StructuresUnsupported => "structured output masks are not enabled for Muse-Glimmer-1.5-30B on CUDA yet",
         error.ParallelPastRound => "--parallel: Muse-Glimmer-1.5-30B on CUDA holds at most 64 concurrent streams",
-        error.ParallelPastMemory => "--parallel: CUDA memory fits fewer verbatim BF16/FP16 Muse-Glimmer streams than asked; lower --parallel or --context",
+        error.ParallelPastMemory => "--parallel: CUDA memory fits fewer Muse-Glimmer streams than asked; lower --parallel or --context",
         error.NoStreamFits => "CUDA memory fits no Muse-Glimmer-1.5-30B stream after weights; lower --context or free device memory",
         else => null,
     };

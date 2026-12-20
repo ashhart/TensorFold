@@ -5,6 +5,21 @@ pub const units = @import("muse_glimmer_units.zig").units;
 var built_images: ?[units.len]?std.Build.LazyPath = null;
 
 /// Build or locate prebuilt Muse-Glimmer fatbins for the current CUDA build graph.
+pub fn configureWithBench(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    nvcc: ?[]const u8,
+    version: ?std.Build.LazyPath,
+    prebuilt: ?[]const u8,
+    sms: []const u8,
+    compiler_check: ?*std.Build.Step,
+    fatbin_step: ?*std.Build.Step,
+) void {
+    configure(b, nvcc, version, prebuilt, sms, compiler_check, fatbin_step);
+    bench(b, target, optimize);
+}
+
 pub fn configure(
     b: *std.Build,
     nvcc: ?[]const u8,
@@ -140,4 +155,36 @@ pub fn host(
     compile_step.dependOn(&cross_obj.step);
     step.dependOn(compile_step);
     all.dependOn(step);
+}
+
+/// Standalone Muse-Glimmer CUDA oracle verifier and benchmark (builds only Muse-Glimmer fatbins).
+pub fn bench(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) void {
+    if (b.top_level_steps.contains("tf-muse-glimmer-cuda-bench")) return;
+    const thin_cuda = @import("cuda_runtime.zig").runtime(b, target, optimize, &.{});
+    const tok = b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    core.addImport("core", core);
+    core.addImport("gpu_memory", @import("gpu_memory.zig").module(b, target));
+    core.addImport("tokenizer", tok);
+    const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    core.addImport("lanes", lanes);
+    const mg = nativeModule(b, target, optimize, thin_cuda, core, lanes);
+    const root = b.createModule(.{
+        .root_source_file = b.path("zig/tests/muse_glimmer/cuda_bench.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "cuda", .module = thin_cuda },
+            .{ .name = "muse_glimmer_cuda", .module = mg },
+        },
+    });
+    const exe = b.addExecutable(.{ .name = "tf-muse-glimmer-cuda-bench", .root_module = root });
+    const inst = b.addInstallArtifact(exe, .{});
+    const step = b.step("tf-muse-glimmer-cuda-bench", "Build Muse-Glimmer-1.5 CUDA INT4 + DFlash-2 oracle verifier and benchmark");
+    step.dependOn(&inst.step);
 }
