@@ -1,4 +1,4 @@
-//! Native Metal adapter for Muse Glimmer 1.5 (30B BF16 + optional DFlash-2 drafter) through TensorFold's lane host.
+//! Native Metal adapter for Muse Glimmer 1.5 (BF16/EXL3 + optional DFlash-2) through TensorFold's lane host.
 const std = @import("std");
 const mtl = @import("metal");
 const family = @import("muse_glimmer");
@@ -251,6 +251,15 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
             problem,
         );
         h.model = try family.weights.Model.load(gpa, h.shards.?.cfg, h.shards.?.source());
+        try checkMemoryFit(
+            h.shards.?.cfg,
+            h.shards.?.totalMappedBytes(),
+            streams,
+            @intCast(capacity),
+            gpu.device.maxBufferLength(),
+            gpu.device.maxWorkingSet(),
+            problem,
+        );
         if (load_vision) {
             const vt = try gpa.create(family.vision.VisionTower);
             errdefer gpa.destroy(vt);
@@ -275,15 +284,27 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         }
     }
 
+    var pre_exl3: ?family.exl3.Gpu = null;
+    errdefer if (pre_exl3) |*ex| ex.deinit();
+    if (h.model.?.has_exl3) {
+        const mats = try h.model.?.collectExl3(gpa);
+        defer gpa.free(mats);
+        const ex = try family.exl3.Gpu.initForModel(gpa, gpu.device, gpu.queue, mats);
+        const vis_all_repacked = if (h.vision) |vt| (if (vt.exl3_gpu) |*vex| vex.all_repacked else true) else true;
+        if (ex.all_repacked and vis_all_repacked) h.shards.?.releaseTrellisBuffers();
+        pre_exl3 = ex;
+    }
+
     var source_bufs: std.ArrayList(mtl.Buffer) = .empty;
     defer source_bufs.deinit(gpa);
     if (h.shards) |*sh| try sh.buffers(&source_bufs, gpa);
 
-    h.metal = try M.init(
+    h.metal = try M.initWithExl3(
         gpa,
         &h.model.?,
         h.drafter,
         h.vision,
+        pre_exl3,
         gpu.device,
         gpu.queue,
         &gpu.k,
@@ -291,6 +312,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         @intCast(capacity),
         source_bufs.items,
     );
+    pre_exl3 = null;
     const m = h.metal.?;
 
     const model_facts = m.facts();
@@ -329,7 +351,16 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         };
     }
 
-    const policy = if (h.drafter != null and h.vision != null)
+    const is_exl3 = h.model.?.has_exl3;
+    const policy = if (is_exl3) blk: {
+        if (h.drafter != null and h.vision != null)
+            break :blk "Muse Glimmer 1.5 native Metal (EXL3 NAX/Metal-3.2 weights, exact BF16 KV, DFlash-2 drafting, vision + video)";
+        if (h.drafter != null)
+            break :blk "Muse Glimmer 1.5 native Metal (EXL3 NAX/Metal-3.2 weights, exact BF16 KV, DFlash-2 drafting)";
+        if (h.vision != null)
+            break :blk "Muse Glimmer 1.5 native Metal (EXL3 NAX/Metal-3.2 weights, exact BF16 KV, vision + video)";
+        break :blk "Muse Glimmer 1.5 native Metal (EXL3 NAX/Metal-3.2 weights, exact BF16 KV)";
+    } else if (h.drafter != null and h.vision != null)
         "Muse Glimmer 1.5 native Metal 4 (exact BF16 zero-copy weights, 3:1 sliding/full hybrid KV, DFlash-2 speculative drafting, vision + video)"
     else if (h.drafter != null)
         "Muse Glimmer 1.5 native Metal 4 (exact BF16 zero-copy weights, 3:1 sliding/full hybrid KV, DFlash-2 speculative drafting)"
@@ -386,7 +417,10 @@ fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
     return switch (err) {
         error.MuseGlimmerContextLimit => "Muse Glimmer 1.5: prompt plus reply exceeds configured --context",
         error.ContextFull => "Muse Glimmer 1.5: sequence length exceeds configured --context",
-        error.UnsupportedQuantization => "Muse Glimmer 1.5: this Metal engine serves BF16 checkpoints only",
+        error.UnsupportedQuantization => "Muse Glimmer 1.5: this Metal engine serves BF16 and EXL3 checkpoints only",
+        error.UnsupportedExl3Width => "Muse Glimmer 1.5: checkpoint uses an unsupported EXL3 bit width or codebook combination",
+        error.BadExl3Marker => "Muse Glimmer 1.5: checkpoint has an invalid EXL3 codebook marker",
+        error.MissingExl3Weights => "Muse Glimmer 1.5: config declares EXL3 quantization but checkpoint contains no EXL3 trellis weights",
         error.NotDFlash2 => "Muse Glimmer 1.5: --drafter must be a DFlash2DraftModel checkpoint (e.g. Muse-Glimmer-1.5-30B-assistant)",
         error.MuseGlimmerMemoryLimit => "Muse Glimmer 1.5: checkpoint weights plus requested --context KV exceed Metal memory limits",
         else => null,
@@ -411,8 +445,12 @@ pub fn checkMemoryFit(
         return error.MuseGlimmerMemoryLimit;
     }
     const kv_total: u64 = @as(u64, streams) * family.state.State.kvBytesPerStream(c, max_ctx, ring_size);
-    if (max_ws > 0 and mapped_weights + kv_total > max_ws) {
-        problem.* = "Muse Glimmer 1.5: weights plus requested --context KV exceed Metal recommendedMaxWorkingSetSize";
+    const exl3_extra: u64 = if (c.quant == .exl3) family.exl3.scratch_bytes + (mapped_weights / 8) else 0;
+    if (max_ws > 0 and mapped_weights + exl3_extra + kv_total > max_ws) {
+        problem.* = if (c.quant == .exl3)
+            "Muse Glimmer 1.5: EXL3 weights, NAX slabs/scratch, and requested --context KV exceed Metal recommendedMaxWorkingSetSize"
+        else
+            "Muse Glimmer 1.5: weights plus requested --context KV exceed Metal recommendedMaxWorkingSetSize";
         return error.MuseGlimmerMemoryLimit;
     }
 }
@@ -452,4 +490,10 @@ test "muse_glimmer_metal checkMemoryFit rejects buffers over maxBufferLength and
     try checkMemoryFit(c, 60 * GiB, 1, 1_048_576, 4 * GiB, 192 * GiB, &problem);
     try std.testing.expectError(error.MuseGlimmerMemoryLimit, checkMemoryFit(c, 60 * GiB, 1, 1_048_576, 256 << 20, 192 * GiB, &problem));
     try std.testing.expectError(error.MuseGlimmerMemoryLimit, checkMemoryFit(c, 60 * GiB, 4, 1_048_576, 4 * GiB, 96 * GiB, &problem));
+
+    // EXL3 checkpoints reserve NAX slab/scratch headroom in addition to mapped weights and KV.
+    var c_exl3 = c;
+    c_exl3.quant = .exl3;
+    try checkMemoryFit(c_exl3, 20 * GiB, 1, 32768, 4 * GiB, 32 * GiB, &problem);
+    try std.testing.expectError(error.MuseGlimmerMemoryLimit, checkMemoryFit(c_exl3, 20 * GiB, 1, 32768, 4 * GiB, 21 * GiB, &problem));
 }

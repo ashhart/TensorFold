@@ -2,9 +2,12 @@
 const std = @import("std");
 const mtl = @import("metal");
 const store = @import("store.zig");
+const exl3_w = @import("exl3_weights.zig");
 const VisionConfig = @import("vision_config.zig").VisionConfig;
 
 pub const Ref = store.Ref;
+pub const Linear = exl3_w.Linear;
+pub const Exl3Mat = exl3_w.Exl3Mat;
 
 pub const VisPatchArgs = extern struct {
     N: u32,
@@ -59,20 +62,21 @@ pub const OverrideArgs = extern struct {
 pub const VisionLayerWeights = struct {
     norm1_w: Ref,
     norm1_b: Ref,
-    q_w: Ref,
+    q_w: Linear,
     q_b: Ref,
-    k_w: Ref,
+    k_w: Linear,
     k_b: Ref,
-    v_w: Ref,
+    v_w: Linear,
     v_b: Ref,
-    proj_w: Ref,
+    proj_w: Linear,
     proj_b: Ref,
     norm2_w: Ref,
     norm2_b: Ref,
-    fc1_w: Ref,
+    fc1_w: Linear,
     fc1_b: Ref,
-    fc2_w: Ref,
+    fc2_w: Linear,
     fc2_b: Ref,
+    shared_qkv_suh: bool = false,
 };
 
 pub const VisionWeights = struct {
@@ -83,63 +87,98 @@ pub const VisionWeights = struct {
     ln_post_w: Ref,
     ln_post_b: Ref,
     layers: []VisionLayerWeights,
-    adapter_fc1_w: Ref,
-    adapter_fc2_w: Ref,
-    proj_w: Ref,
+    adapter_fc1_w: Linear,
+    adapter_fc2_w: Linear,
+    proj_w: Linear,
+    has_exl3: bool = false,
+    owned: std.ArrayList(mtl.Buffer) = .empty,
 
-    fn req(src: store.Source, name: []const u8, shape: []const u32) !Ref {
-        const t = try src.get(name, .bf16, shape);
-        return t.ref;
-    }
-
-    pub fn load(a: std.mem.Allocator, src: store.Source, cfg: VisionConfig) !VisionWeights {
+    pub fn load(a: std.mem.Allocator, dev: mtl.Device, src: store.Source, cfg: VisionConfig) !VisionWeights {
         const D = cfg.hidden_size;
         const F = cfg.intermediate_size;
         const K_patch = cfg.patchInputDim();
         const n_pos = cfg.pos_emb_height * cfg.pos_emb_width;
 
+        var owned: std.ArrayList(mtl.Buffer) = .empty;
+        errdefer {
+            for (owned.items) |b| b.deinit();
+            owned.deinit(a);
+        }
+
         const layers = try a.alloc(VisionLayerWeights, cfg.num_hidden_layers);
         errdefer a.free(layers);
 
+        var has_exl3 = false;
         var buf: [160]u8 = undefined;
         for (layers, 0..) |*l, i| {
             const p = std.fmt.bufPrint(&buf, "model.vision_tower.layers.{d}", .{i}) catch unreachable;
             var nb: [192]u8 = undefined;
+            const q_w = try exl3_w.loadLinear(src, std.fmt.bufPrint(&nb, "{s}.attn.q_proj", .{p}) catch unreachable, D, D, true, false, false);
+            const k_w = try exl3_w.loadLinear(src, std.fmt.bufPrint(&nb, "{s}.attn.k_proj", .{p}) catch unreachable, D, D, true, false, false);
+            const v_w = try exl3_w.loadLinear(src, std.fmt.bufPrint(&nb, "{s}.attn.v_proj", .{p}) catch unreachable, D, D, true, false, false);
+            const proj_w = try exl3_w.loadLinear(src, std.fmt.bufPrint(&nb, "{s}.attn.proj", .{p}) catch unreachable, D, D, true, false, false);
+            const fc1_w = try exl3_w.loadLinear(src, std.fmt.bufPrint(&nb, "{s}.mlp.fc1", .{p}) catch unreachable, F, D, true, false, false);
+            const fc2_w = try exl3_w.loadLinear(src, std.fmt.bufPrint(&nb, "{s}.mlp.fc2", .{p}) catch unreachable, D, F, true, false, false);
+            if (q_w.isExl3() or k_w.isExl3() or v_w.isExl3() or proj_w.isExl3() or fc1_w.isExl3() or fc2_w.isExl3()) {
+                has_exl3 = true;
+            }
             l.* = .{
-                .norm1_w = try req(src, std.fmt.bufPrint(&nb, "{s}.norm1.weight", .{p}) catch unreachable, &.{D}),
-                .norm1_b = try req(src, std.fmt.bufPrint(&nb, "{s}.norm1.bias", .{p}) catch unreachable, &.{D}),
-                .q_w = try req(src, std.fmt.bufPrint(&nb, "{s}.attn.q_proj.weight", .{p}) catch unreachable, &.{ D, D }),
-                .q_b = try req(src, std.fmt.bufPrint(&nb, "{s}.attn.q_proj.bias", .{p}) catch unreachable, &.{D}),
-                .k_w = try req(src, std.fmt.bufPrint(&nb, "{s}.attn.k_proj.weight", .{p}) catch unreachable, &.{ D, D }),
-                .k_b = try req(src, std.fmt.bufPrint(&nb, "{s}.attn.k_proj.bias", .{p}) catch unreachable, &.{D}),
-                .v_w = try req(src, std.fmt.bufPrint(&nb, "{s}.attn.v_proj.weight", .{p}) catch unreachable, &.{ D, D }),
-                .v_b = try req(src, std.fmt.bufPrint(&nb, "{s}.attn.v_proj.bias", .{p}) catch unreachable, &.{D}),
-                .proj_w = try req(src, std.fmt.bufPrint(&nb, "{s}.attn.proj.weight", .{p}) catch unreachable, &.{ D, D }),
-                .proj_b = try req(src, std.fmt.bufPrint(&nb, "{s}.attn.proj.bias", .{p}) catch unreachable, &.{D}),
-                .norm2_w = try req(src, std.fmt.bufPrint(&nb, "{s}.norm2.weight", .{p}) catch unreachable, &.{D}),
-                .norm2_b = try req(src, std.fmt.bufPrint(&nb, "{s}.norm2.bias", .{p}) catch unreachable, &.{D}),
-                .fc1_w = try req(src, std.fmt.bufPrint(&nb, "{s}.mlp.fc1.weight", .{p}) catch unreachable, &.{ F, D }),
-                .fc1_b = try req(src, std.fmt.bufPrint(&nb, "{s}.mlp.fc1.bias", .{p}) catch unreachable, &.{F}),
-                .fc2_w = try req(src, std.fmt.bufPrint(&nb, "{s}.mlp.fc2.weight", .{p}) catch unreachable, &.{ D, F }),
-                .fc2_b = try req(src, std.fmt.bufPrint(&nb, "{s}.mlp.fc2.bias", .{p}) catch unreachable, &.{D}),
+                .norm1_w = try exl3_w.loadBf16(a, dev, &owned, src, std.fmt.bufPrint(&nb, "{s}.norm1.weight", .{p}) catch unreachable, &.{D}),
+                .norm1_b = try exl3_w.loadBf16(a, dev, &owned, src, std.fmt.bufPrint(&nb, "{s}.norm1.bias", .{p}) catch unreachable, &.{D}),
+                .q_w = q_w,
+                .q_b = try exl3_w.loadBf16(a, dev, &owned, src, std.fmt.bufPrint(&nb, "{s}.attn.q_proj.bias", .{p}) catch unreachable, &.{D}),
+                .k_w = k_w,
+                .k_b = try exl3_w.loadBf16(a, dev, &owned, src, std.fmt.bufPrint(&nb, "{s}.attn.k_proj.bias", .{p}) catch unreachable, &.{D}),
+                .v_w = v_w,
+                .v_b = try exl3_w.loadBf16(a, dev, &owned, src, std.fmt.bufPrint(&nb, "{s}.attn.v_proj.bias", .{p}) catch unreachable, &.{D}),
+                .proj_w = proj_w,
+                .proj_b = try exl3_w.loadBf16(a, dev, &owned, src, std.fmt.bufPrint(&nb, "{s}.attn.proj.bias", .{p}) catch unreachable, &.{D}),
+                .norm2_w = try exl3_w.loadBf16(a, dev, &owned, src, std.fmt.bufPrint(&nb, "{s}.norm2.weight", .{p}) catch unreachable, &.{D}),
+                .norm2_b = try exl3_w.loadBf16(a, dev, &owned, src, std.fmt.bufPrint(&nb, "{s}.norm2.bias", .{p}) catch unreachable, &.{D}),
+                .fc1_w = fc1_w,
+                .fc1_b = try exl3_w.loadBf16(a, dev, &owned, src, std.fmt.bufPrint(&nb, "{s}.mlp.fc1.bias", .{p}) catch unreachable, &.{F}),
+                .fc2_w = fc2_w,
+                .fc2_b = try exl3_w.loadBf16(a, dev, &owned, src, std.fmt.bufPrint(&nb, "{s}.mlp.fc2.bias", .{p}) catch unreachable, &.{D}),
+                .shared_qkv_suh = exl3_w.sameSuh(q_w, k_w) and exl3_w.sameSuh(q_w, v_w),
             };
         }
 
+        const adapter_fc1_w = try exl3_w.loadLinear(src, "model.vision_adapter.fc1", cfg.projector_hidden_size, cfg.out_hidden_size, true, false, false);
+        const adapter_fc2_w = try exl3_w.loadLinear(src, "model.vision_adapter.fc2", cfg.projector_hidden_size, cfg.projector_hidden_size, true, false, false);
+        const proj_w = try exl3_w.loadLinear(src, "model.vision_projection", cfg.text_hidden_size, cfg.projector_hidden_size, true, false, false);
+        if (adapter_fc1_w.isExl3() or adapter_fc2_w.isExl3() or proj_w.isExl3()) has_exl3 = true;
+
         return .{
-            .patch_w = try req(src, "model.vision_tower.patch_embedder.patch_embedding.weight", &.{ D, K_patch }),
-            .pos_emb = try req(src, "model.vision_tower.patch_embedder.position_embedding_table.weight", &.{ n_pos, D }),
-            .ln_pre_w = try req(src, "model.vision_tower.ln_pre.weight", &.{D}),
-            .ln_pre_b = try req(src, "model.vision_tower.ln_pre.bias", &.{D}),
-            .ln_post_w = try req(src, "model.vision_tower.ln_post.weight", &.{D}),
-            .ln_post_b = try req(src, "model.vision_tower.ln_post.bias", &.{D}),
+            .patch_w = try exl3_w.loadBf16(a, dev, &owned, src, "model.vision_tower.patch_embedder.patch_embedding.weight", &.{ D, K_patch }),
+            .pos_emb = try exl3_w.loadBf16(a, dev, &owned, src, "model.vision_tower.patch_embedder.position_embedding_table.weight", &.{ n_pos, D }),
+            .ln_pre_w = try exl3_w.loadBf16(a, dev, &owned, src, "model.vision_tower.ln_pre.weight", &.{D}),
+            .ln_pre_b = try exl3_w.loadBf16(a, dev, &owned, src, "model.vision_tower.ln_pre.bias", &.{D}),
+            .ln_post_w = try exl3_w.loadBf16(a, dev, &owned, src, "model.vision_tower.ln_post.weight", &.{D}),
+            .ln_post_b = try exl3_w.loadBf16(a, dev, &owned, src, "model.vision_tower.ln_post.bias", &.{D}),
             .layers = layers,
-            .adapter_fc1_w = try req(src, "model.vision_adapter.fc1.weight", &.{ cfg.projector_hidden_size, cfg.out_hidden_size }),
-            .adapter_fc2_w = try req(src, "model.vision_adapter.fc2.weight", &.{ cfg.projector_hidden_size, cfg.projector_hidden_size }),
-            .proj_w = try req(src, "model.vision_projection.weight", &.{ cfg.text_hidden_size, cfg.projector_hidden_size }),
+            .adapter_fc1_w = adapter_fc1_w,
+            .adapter_fc2_w = adapter_fc2_w,
+            .proj_w = proj_w,
+            .has_exl3 = has_exl3,
+            .owned = owned,
         };
     }
 
+    pub fn collectExl3(self: *VisionWeights, a: std.mem.Allocator) ![]*Exl3Mat {
+        var list: std.ArrayList(*Exl3Mat) = .empty;
+        errdefer list.deinit(a);
+        for (self.layers) |*l| {
+            const ptrs = [_]*Linear{ &l.q_w, &l.k_w, &l.v_w, &l.proj_w, &l.fc1_w, &l.fc2_w };
+            for (ptrs) |lp| if (lp.* == .exl3) try list.append(a, &lp.exl3);
+        }
+        const tail = [_]*Linear{ &self.adapter_fc1_w, &self.adapter_fc2_w, &self.proj_w };
+        for (tail) |lp| if (lp.* == .exl3) try list.append(a, &lp.exl3);
+        return list.toOwnedSlice(a);
+    }
+
     pub fn deinit(self: *VisionWeights, a: std.mem.Allocator) void {
+        for (self.owned.items) |b| b.deinit();
+        self.owned.deinit(a);
         a.free(self.layers);
     }
 };

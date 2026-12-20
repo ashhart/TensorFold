@@ -11,18 +11,11 @@ const forward = @import("forward.zig");
 const dflash2 = @import("dflash2.zig");
 const vision = @import("vision.zig");
 const snapshot = @import("snapshot.zig");
+const exl3 = @import("exl3.zig");
+const exl3_dflash = @import("exl3_dflash.zig");
 
 pub const gpu_rows: u32 = 2048;
 pub const window: u32 = 16;
-
-const df_window_ms = [16]f64{ 64.5, 64.6, 64.7, 64.8, 64.9, 65.0, 65.0, 65.1, 65.1, 65.2, 65.2, 65.3, 65.3, 65.4, 65.4, 65.5 };
-const df_window_costs: [16]lanes.config.Cost = blk: {
-    var out: [16]lanes.config.Cost = undefined;
-    for (df_window_ms, 0..) |ms, i| out[i] = .{ .width = @intCast(i + 1), .ms = ms };
-    break :blk out;
-};
-
-const df_prior = [_]f64{ 0.85, 0.80, 0.78, 0.75, 0.72, 0.70, 0.68, 0.65, 0.62, 0.60, 0.58, 0.55, 0.52, 0.50, 0.48 };
 
 pub const Slot = struct {
     stream: ?*lanes.Stream = null,
@@ -45,6 +38,7 @@ pub const Metal = struct {
     device: mtl.Device,
     queue: mtl.Queue,
     k: *const kernels.Kernels,
+    exl3_gpu: ?exl3.Gpu = null,
     state: State,
     scratch: round.Scratch,
     slots: []Slot,
@@ -67,6 +61,22 @@ pub const Metal = struct {
         capacity: u32,
         source_buffers: []const mtl.Buffer,
     ) !*Metal {
+        return initWithExl3(a, model, drafter, vision_tower, null, device, queue, k, streams, capacity, source_buffers);
+    }
+
+    pub fn initWithExl3(
+        a: std.mem.Allocator,
+        model: *weights.Model,
+        drafter: ?*dflash2.Drafter,
+        vision_tower: ?*vision.VisionTower,
+        pre_exl3: ?exl3.Gpu,
+        device: mtl.Device,
+        queue: mtl.Queue,
+        k: *const kernels.Kernels,
+        streams: u32,
+        capacity: u32,
+        source_buffers: []const mtl.Buffer,
+    ) !*Metal {
         if (streams == 0 or streams > 8 or capacity == 0) return error.InvalidMuseGlimmerCapacity;
         const m = try a.create(Metal);
         errdefer a.destroy(m);
@@ -78,8 +88,15 @@ pub const Metal = struct {
             .ring_size = ring_size,
         });
         errdefer state.deinit();
-        var scratch = try round.Scratch.init(device, &c, gpu_rows);
+        var scratch = try round.Scratch.initWithStride(device, &c, gpu_rows, model.lmHeadStride());
         errdefer scratch.deinit();
+        var exl3_gpu: ?exl3.Gpu = pre_exl3;
+        errdefer if (exl3_gpu) |*ex| ex.deinit();
+        if (exl3_gpu == null and model.has_exl3) {
+            const mats = try model.collectExl3(a);
+            defer a.free(mats);
+            exl3_gpu = try exl3.Gpu.initForModel(a, device, queue, mats);
+        }
         const slots = try a.alloc(Slot, streams);
         errdefer a.free(slots);
         @memset(slots, .{});
@@ -96,7 +113,9 @@ pub const Metal = struct {
         try state.buffers(&buffers, a);
         try scratch.buffers(&buffers, a);
         try buffers.append(a, last);
+        if (exl3_gpu) |*ex| try ex.appendBuffers(a, &buffers);
         if (drafter) |dr| try dr.buffers(&buffers, a);
+        if (vision_tower) |vt| try vt.buffers(&buffers, a);
 
         const resident = device.residencySet(buffers.items.len) catch null;
         errdefer if (resident) |r| r.deinit();
@@ -115,6 +134,7 @@ pub const Metal = struct {
             .device = device,
             .queue = queue,
             .k = k,
+            .exl3_gpu = exl3_gpu,
             .state = state,
             .scratch = scratch,
             .slots = slots,
@@ -144,6 +164,7 @@ pub const Metal = struct {
             m.queue.removeResidencySet(r);
             r.deinit();
         }
+        if (m.exl3_gpu) |*ex| ex.deinit();
         m.last.deinit();
         m.state.deinit();
         m.scratch.deinit();
@@ -153,34 +174,8 @@ pub const Metal = struct {
     }
 
     pub fn facts(m: *const Metal) lanes.Model {
-        if (m.drafter) |dr| {
-            const B = dr.c.block_size;
-            return .{
-                .exact_width = window,
-                .hidden_rows = true,
-                .batch_rows = gpu_rows,
-                .max_streams = @intCast(m.slots.len),
-                .streams_exact = true,
-                .copy_drafts = true,
-                .mtp = true,
-                .speculate = true,
-                .speculate_early = false,
-                .plain_guard = false,
-                .draft_streams = true,
-                .drafts = B - 1,
-                .mtp_step_ms = 4.4,
-                .window_costs = df_window_costs[0..B],
-                .draft_prior = df_prior[0..@min(B - 1, df_prior.len)],
-            };
-        }
-        return .{
-            .exact_width = window,
-            .hidden_rows = true,
-            .batch_rows = gpu_rows,
-            .max_streams = @intCast(m.slots.len),
-            .streams_exact = true,
-            .copy_drafts = true,
-        };
+        const block: ?u32 = if (m.drafter) |dr| dr.c.block_size else null;
+        return exl3_dflash.modelFacts(block, m.model.has_exl3, @intCast(m.slots.len), window, gpu_rows);
     }
 
     const vtable: be.Backend.VTable = .{
@@ -260,6 +255,7 @@ pub const Metal = struct {
             .logits_rows = logits_rows,
             .drafter = if (update_drafter) m.drafter else null,
             .vis = vis,
+            .exl3_gpu = if (m.exl3_gpu) |*ex| ex else null,
         });
         enc.end();
         cb.commit();
@@ -336,6 +332,7 @@ pub const Metal = struct {
         const enc = cb.compute(.concurrent);
         dr.encodeDraft(
             m.k,
+            if (m.exl3_gpu) |*ex| ex else null,
             enc,
             m.model.embed,
             m.model.lm_head,
@@ -358,7 +355,8 @@ pub const Metal = struct {
 
     pub fn storeLast(m: *Metal, slot: u32, row: usize) void {
         const v = m.model.c.vocab;
-        @memcpy(m.logits(slot), m.scratch.logits.slice(f32, (row + 1) * v)[row * v ..][0..v]);
+        const stride = m.scratch.logits_stride;
+        @memcpy(m.logits(slot), m.scratch.logits.slice(f32, (row + 1) * stride)[row * stride ..][0..v]);
         m.slots[slot].last_argmax = m.scratch.tokens.slice(u32, row + 1)[row];
     }
 
@@ -519,7 +517,8 @@ pub const Metal = struct {
         try m.runTarget(segments[0..windows.len], ids[0..total], @intCast(total), null);
 
         const vocab = m.model.c.vocab;
-        const all_logits = m.scratch.logits.slice(f32, total * vocab);
+        const stride = m.scratch.logits_stride;
+        const all_logits = m.scratch.logits.slice(f32, total * stride);
         const all_toks = m.scratch.tokens.slice(u32, total);
         const words = (vocab + 31) / 32;
 
@@ -531,7 +530,7 @@ pub const Metal = struct {
             for (o.sampled, 0..) |*sampled, r| {
                 const row = rec.first + r;
                 const mask = if (w.masks.len >= (r + 1) * words) w.masks[r * words ..][0..words] else &.{};
-                sampled.* = try m.draw(w.stream, all_logits[row * vocab ..][0..vocab], all_toks[row], w.positions[r], mask);
+                sampled.* = try m.draw(w.stream, all_logits[row * stride ..][0..vocab], all_toks[row], w.positions[r], mask);
             }
             m.state.streams[sl].pos = rec.start + @as(u32, @intCast(o.sampled.len));
         }

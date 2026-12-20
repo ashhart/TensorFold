@@ -211,7 +211,7 @@ pub fn main(init: std.process.Init) !void {
     const prompt = [_]u32{ 200000, 200022, 1556, 200023, 3668, 373, 220, 30, 584, 220, 30, 43, 37081, 517, 1910, 290, 1416, 26, 200008, 200022, 140680 };
 
     // 0. Kernel-level exactness: 64x64 & 128x128 NAX prefill (dense & gu_swiglu) vs ks8 on rows=130.
-    if (k.nax_ks8_n16_bf16 != null and k.nax_64_bf16 != null and k.nax_128x128_bf16 != null and
+    if (!model.has_exl3 and k.nax_ks8_n16_bf16 != null and k.nax_64_bf16 != null and k.nax_128x128_bf16 != null and
         k.nax_ks8_n16_gu_swiglu != null and k.nax_64x64_gu_swiglu != null and k.nax_128x128_gu_swiglu != null)
     {
         const sc = &be.scratch;
@@ -267,9 +267,9 @@ pub fn main(init: std.process.Init) !void {
         };
         const da_o = mg.kernels.DenseArgs{ .K = H, .N = model.c.qDim(), .rows = R, .x_stride = H, .y_stride = model.c.qDim() };
         const Q = model.c.qDim();
-        runOne.dense(q, k.nax_ks8_n16_bf16.?, sc.ref("x"), lay0.q_proj, sc.ref("q"), da_o, mtl.Size.of(Q / 16, (R + 15) / 16, 1), mtl.Size.of(256, 1, 1));
-        runOne.dense(q, k.nax_64_bf16.?, sc.ref("x"), lay0.q_proj, sc.ref("g"), da_o, mtl.Size.of((Q + 63) / 64, (R + 63) / 64, 1), mtl.Size.of(128, 1, 1));
-        runOne.dense(q, k.nax_128x128_bf16.?, sc.ref("x"), lay0.q_proj, sc.ref("attn_out"), da_o, mtl.Size.of((Q + 127) / 128, (R + 127) / 128, 1), mtl.Size.of(256, 1, 1));
+        runOne.dense(q, k.nax_ks8_n16_bf16.?, sc.ref("x"), lay0.q_proj.bf16, sc.ref("q"), da_o, mtl.Size.of(Q / 16, (R + 15) / 16, 1), mtl.Size.of(256, 1, 1));
+        runOne.dense(q, k.nax_64_bf16.?, sc.ref("x"), lay0.q_proj.bf16, sc.ref("g"), da_o, mtl.Size.of((Q + 63) / 64, (R + 63) / 64, 1), mtl.Size.of(128, 1, 1));
+        runOne.dense(q, k.nax_128x128_bf16.?, sc.ref("x"), lay0.q_proj.bf16, sc.ref("attn_out"), da_o, mtl.Size.of((Q + 127) / 128, (R + 127) / 128, 1), mtl.Size.of(256, 1, 1));
         const q_ref = sc.q.slice(u16, @as(usize, R) * Q);
         const q_64 = sc.g.slice(u16, @as(usize, R) * Q);
         const q_128 = sc.attn_out.slice(u16, @as(usize, R) * Q);
@@ -287,9 +287,9 @@ pub fn main(init: std.process.Init) !void {
         if (d_64 > 0.02 or d_128 > 0.02) return error.DenseParityFailed;
 
         const da_gu = mg.kernels.DenseArgs{ .K = H, .N = I, .rows = R, .x_stride = H, .y_stride = I };
-        runOne.gu(q, k.nax_ks8_n16_gu_swiglu.?, sc.ref("x"), lay0.mlp_gate, lay0.mlp_up, sc.ref("mlp_gate"), da_gu, mtl.Size.of(I / 16, (R + 15) / 16, 1), mtl.Size.of(256, 1, 1));
-        runOne.gu(q, k.nax_64x64_gu_swiglu.?, sc.ref("x"), lay0.mlp_gate, lay0.mlp_up, sc.ref("mlp_up"), da_gu, mtl.Size.of((I + 63) / 64, (R + 63) / 64, 1), mtl.Size.of(128, 1, 1));
-        runOne.gu(q, k.nax_128x128_gu_swiglu.?, sc.ref("x"), lay0.mlp_gate, lay0.mlp_up, sc.ref("mlp_act"), da_gu, mtl.Size.of((I + 127) / 128, (R + 127) / 128, 1), mtl.Size.of(256, 1, 1));
+        runOne.gu(q, k.nax_ks8_n16_gu_swiglu.?, sc.ref("x"), lay0.mlp_gate.bf16, lay0.mlp_up.bf16, sc.ref("mlp_gate"), da_gu, mtl.Size.of(I / 16, (R + 15) / 16, 1), mtl.Size.of(256, 1, 1));
+        runOne.gu(q, k.nax_64x64_gu_swiglu.?, sc.ref("x"), lay0.mlp_gate.bf16, lay0.mlp_up.bf16, sc.ref("mlp_up"), da_gu, mtl.Size.of((I + 63) / 64, (R + 63) / 64, 1), mtl.Size.of(128, 1, 1));
+        runOne.gu(q, k.nax_128x128_gu_swiglu.?, sc.ref("x"), lay0.mlp_gate.bf16, lay0.mlp_up.bf16, sc.ref("mlp_act"), da_gu, mtl.Size.of((I + 127) / 128, (R + 127) / 128, 1), mtl.Size.of(256, 1, 1));
         const g_ref = sc.mlp_gate.slice(u16, @as(usize, R) * I);
         const g_64 = sc.mlp_up.slice(u16, @as(usize, R) * I);
         const g_128 = sc.mlp_act.slice(u16, @as(usize, R) * I);

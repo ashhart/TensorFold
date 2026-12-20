@@ -4,6 +4,8 @@ const mtl = @import("metal");
 const store = @import("store.zig");
 const st_bridge = @import("core_bridge").safetensors;
 const cfg = @import("dflash2_config.zig");
+const exl3_w = @import("exl3_weights.zig");
+const exl3_dflash = @import("exl3_dflash.zig");
 
 const Ref = store.Ref;
 const DConfig = cfg.DConfig;
@@ -179,7 +181,7 @@ pub fn packQ8(
     pipes: *const DfPipelines,
     c: DConfig,
     loaded: *LoadedWeights,
-    target_lm_head: Ref,
+    target_lm_head: exl3_w.Linear,
 ) !Q8Packed {
     var out = Q8Packed{};
     errdefer out.deinit();
@@ -250,11 +252,22 @@ pub fn packQ8(
         dispatchPack(enc, qp, lay.aconv_proj, out.q8_wp.?, out.q8_sp.?, lay.aconv_q8, DYN, H);
         dispatchPack(enc, qp, lay.mconv_proj, out.q8_wp.?, out.q8_sp.?, lay.mconv_q8, DYN, H);
     }
-    dispatchPack(enc, pipes.q4_quant.?, target_lm_head, out.lmh_wp.?, out.lmh_sp.?, .{}, V, H);
-    enc.end();
-    cb.commit();
-    cb.wait();
-    if (cb.failure() != null) return error.MuseGlimmerGpuFailed;
+    switch (target_lm_head) {
+        .bf16 => |ref| {
+            dispatchPack(enc, pipes.q4_quant.?, ref, out.lmh_wp.?, out.lmh_sp.?, .{}, V, H);
+            enc.end();
+            cb.commit();
+            cb.wait();
+            if (cb.failure() != null) return error.MuseGlimmerGpuFailed;
+        },
+        .exl3 => |em| {
+            enc.end();
+            cb.commit();
+            cb.wait();
+            if (cb.failure() != null) return error.MuseGlimmerGpuFailed;
+            try exl3_dflash.packExl3LmHead(device, queue, pipes.q4_quant.?, em, V, H, out.lmh_wp.?, out.lmh_sp.?);
+        },
+    }
     return out;
 }
 
@@ -285,13 +298,13 @@ pub const DfScratch = struct {
     sg_h: mtl.Buffer,
     out_drafts: mtl.Buffer,
 
-    pub fn init(device: mtl.Device, c: DConfig, max_rows: u32) !DfScratch {
+    pub fn init(device: mtl.Device, c: DConfig, max_rows: u32, logits_stride: u32) !DfScratch {
         const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
         const H: usize = c.hidden;
         const I: usize = c.intermediate;
         const Q: usize = c.qDim();
         const KV: usize = c.kvDim();
-        const V: usize = c.vocab;
+        const V: usize = @max(c.vocab, logits_stride);
         const DYN: usize = c.convDynDim();
         const R: usize = @max(max_rows, c.block_size);
         const B: usize = c.block_size;

@@ -15,6 +15,7 @@ pub const Segment = struct {
 
 pub const Scratch = struct {
     max_rows: u32,
+    logits_stride: u32,
     rows: u32 = 0,
     max_pos: u32 = 0,
     single_slot: bool = true,
@@ -44,13 +45,17 @@ pub const Scratch = struct {
     }
 
     pub fn init(device: mtl.Device, c: *const config.Config, max_rows: u32) !Scratch {
+        return initWithStride(device, c, max_rows, c.vocab);
+    }
+
+    pub fn initWithStride(device: mtl.Device, c: *const config.Config, max_rows: u32, logits_stride: u32) !Scratch {
         const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
         const R: usize = max_rows;
         const H: usize = c.hidden;
         const I: usize = c.intermediate;
         const Q: usize = c.qDim();
         const KV: usize = c.kvDim();
-        const V: usize = c.vocab;
+        const V: usize = @max(c.vocab, logits_stride);
 
         const ids = try device.buffer(R * 4, opts);
         errdefer ids.deinit();
@@ -95,6 +100,7 @@ pub const Scratch = struct {
 
         return .{
             .max_rows = max_rows,
+            .logits_stride = @intCast(V),
             .ids = ids,
             .mrows = mrows,
             .h = h,
