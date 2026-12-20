@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal `weight_only`: add opt-in `TF_WO_*` multi-column GEMV and tiled kernels, read once at load and off by default (#10249, carries #7594, thanks @ThinkOffApp)
+
 - fix(tools): validate qr_collect server origins, payloads, follow batches, and Unix sockets (#9640).
 
 - Fix Windows first-pass flakes in sleep_wake_wiring_test and multi-GiB sparse test fixtures (#10848)
