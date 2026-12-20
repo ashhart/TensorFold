@@ -55,6 +55,8 @@ pub const MemoryOp = union(enum) {
     stats,
 };
 
+pub const max_restored_parents = 16;
+
 pub const MemoryResult = struct {
     units: u32 = 0,
     affected: u32 = 0,
@@ -65,6 +67,9 @@ pub const MemoryResult = struct {
     deltas: u32 = 0,
     conflict_ids: [4]u32 = .{ 0, 0, 0, 0 },
     conflict_count: u8 = 0,
+    restored_ids: [max_restored_parents]u32 = @splat(0),
+    restored_count: u8 = 0,
+    restored_total: u32 = 0, // distinct parents a successful forget revived
     version: u64 = 0, // the published memory version after the op
     err: ?[]const u8 = null,
 };
