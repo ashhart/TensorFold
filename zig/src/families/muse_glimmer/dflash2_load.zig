@@ -453,6 +453,7 @@ pub const DfScratch = struct {
     ui: mtl.Buffer,
     sg_h: mtl.Buffer,
     out_drafts: mtl.Buffer,
+    edge_probs: mtl.Buffer,
 
     pub fn init(device: mtl.Device, c: DConfig, max_rows: u32, logits_stride: u32) !DfScratch {
         const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
@@ -517,6 +518,8 @@ pub const DfScratch = struct {
         errdefer sg_h.deinit();
         const out_drafts = try device.buffer(B1 * 4, opts);
         errdefer out_drafts.deinit();
+        const edge_probs = try device.buffer(B1 * cfg.topk_k * cfg.topk_k * 4, opts);
+        errdefer edge_probs.deinit();
 
         return .{
             .taps_buf = taps_buf,
@@ -544,20 +547,23 @@ pub const DfScratch = struct {
             .ui = ui,
             .sg_h = sg_h,
             .out_drafts = out_drafts,
+            .edge_probs = edge_probs,
         };
     }
 
     pub fn appendBuffers(sc: *const DfScratch, out: *std.ArrayList(mtl.Buffer), a: std.mem.Allocator) !void {
         try out.appendSlice(a, &.{
-            sc.taps_buf, sc.ctx_raw, sc.ctx,     sc.k_tmp,  sc.v_tmp,
-            sc.x,        sc.h,       sc.dyn,     sc.c16,    sc.q,
-            sc.a_out,    sc.part_o,  sc.part_m,  sc.part_l, sc.o,
-            sc.mlp_gate, sc.mlp_up,  sc.mlp_act, sc.logits, sc.p1_v,
-            sc.p1_i,     sc.uv,      sc.ui,      sc.sg_h,   sc.out_drafts,
+            sc.taps_buf,   sc.ctx_raw, sc.ctx,     sc.k_tmp,  sc.v_tmp,
+            sc.x,          sc.h,       sc.dyn,     sc.c16,    sc.q,
+            sc.a_out,      sc.part_o,  sc.part_m,  sc.part_l, sc.o,
+            sc.mlp_gate,   sc.mlp_up,  sc.mlp_act, sc.logits, sc.p1_v,
+            sc.p1_i,       sc.uv,      sc.ui,      sc.sg_h,   sc.out_drafts,
+            sc.edge_probs,
         });
     }
 
     pub fn deinit(sc: *DfScratch) void {
+        sc.edge_probs.deinit();
         sc.out_drafts.deinit();
         sc.sg_h.deinit();
         sc.ui.deinit();

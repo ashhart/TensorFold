@@ -88,7 +88,7 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     }
     if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 ")) {
         if (!assemble) return undefined;
-        const src = try @import("metal_muse_glimmer_exl3.zig").limitSource(d.name);
+        const src = try @import("metal_muse_glimmer_limits.zig").resolveSource(d.name);
         return .{ .decl = d, .function = fun, .here = src, .pre_m5 = if (d.offline) src else "" };
     }
     if (std.mem.startsWith(u8, d.name, "w4a8 prefill ")) {

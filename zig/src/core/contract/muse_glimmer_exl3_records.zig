@@ -16,9 +16,15 @@ pub const records = [_]M{
     .{ .name = "muse_glimmer exl3 df_q4 nax mg_q4g64_nax_ks4_f32", .threads = 128, .tg_memory = 4096, .reserved = 128, .offline = false },
     .{ .name = "muse_glimmer exl3 df_q4 nax mg_q4g64_nax_ks8_f32", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
     .{ .name = "muse_glimmer exl3 df_q4 nax mg_q4g64_nax_ks4_gu_swiglu", .threads = 128, .tg_memory = 8192, .reserved = 128, .offline = false },
+    .{ .name = "muse_glimmer exl3 tree mg_tree_qk_norm_rope_kv", .threads = 64, .tg_memory = 16, .reserved = 64, .offline = true },
+    .{ .name = "muse_glimmer exl3 tree mg_tree_exl3_qkvg_rot_out_rope_kv", .threads = 32, .tg_memory = 0, .reserved = 32, .offline = true },
+    .{ .name = "muse_glimmer exl3 tree mg_tree_attn_split", .threads = 128, .tg_memory = 0, .reserved = 128, .offline = true },
+    .{ .name = "muse_glimmer exl3 tree mg_tree_df_qk_norm_rope_kv", .threads = 64, .tg_memory = 16, .reserved = 64, .offline = true },
+    .{ .name = "muse_glimmer exl3 tree mg_tree_compact_kv", .threads = 128, .tg_memory = 0, .reserved = 128, .offline = true },
+    .{ .name = "muse_glimmer exl3 tree mg_df_tree_edges", .threads = 256, .tg_memory = 1088, .reserved = 256, .offline = true },
 };
 
 test "Muse Glimmer EXL3 fused and unaligned embedding launches fit every Apple family" {
-    try std.testing.expectEqual(@as(usize, 13), records.len);
+    try std.testing.expectEqual(@as(usize, 19), records.len);
     try std.testing.expectEqual(@as(usize, 0), try @import("registry.zig").checkMetal(std.testing.allocator, &records, true));
 }
