@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Bring Muse-Glimmer-1.5 Metal 4 BF16 path to roofline with fused norms/QKVG/SwiGLU, Split-K NAX attention, and DFlash-2 Q4 LM head (Carries #10726) (#10766)
+
 - Add opt-in `twosum` and `turbo` EXL3 prefill tensorops modes behind `TF_EXL3_PREFILL_TENSOROPS` (default off) on DeepSeek-V4.1 Metal (Carries #10662) (#10770)
 
 - Speed up streaming partial tag prefix checks in `reply_text.partialTag` without changing output framing (Carries #10751) (#10768)
