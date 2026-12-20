@@ -68,6 +68,10 @@ test "day0 cuda: admits all 9 target architectures and refuses unsupported confi
         .{ .name = "qwen3_5", .json = "{\"model_type\":\"qwen3_5\",\"hidden_size\":2048,\"intermediate_size\":6144,\"num_hidden_layers\":4,\"num_attention_heads\":16,\"num_key_value_heads\":4,\"head_dim\":128,\"vocab_size\":151936,\"max_position_embeddings\":32768,\"rms_norm_eps\":1e-6,\"rope_theta\":1000000,\"hidden_act\":\"silu\",\"attn_output_gate\":true,\"layer_types\":[\"linear_attention\",\"linear_attention\",\"linear_attention\",\"full_attention\"],\"linear_conv_kernel_dim\":4,\"linear_num_key_heads\":16,\"linear_num_value_heads\":32,\"linear_key_head_dim\":128,\"linear_value_head_dim\":128,\"quantization\":{\"bits\":4,\"group_size\":64,\"mode\":\"affine\"}}" },
         .{ .name = "mixtral", .json = "{\"model_type\":\"mixtral\",\"hidden_size\":4096,\"intermediate_size\":14336,\"num_hidden_layers\":32,\"num_attention_heads\":32,\"num_key_value_heads\":8,\"vocab_size\":32000,\"max_position_embeddings\":32768,\"rms_norm_eps\":1e-5,\"rope_theta\":1000000,\"hidden_act\":\"silu\",\"num_local_experts\":8,\"num_experts_per_tok\":2,\"norm_topk_prob\":true}" },
         .{ .name = "muse_glimmer", .json = "{\"model_type\":\"muse_glimmer\",\"hidden_size\":3072,\"intermediate_size\":1536,\"moe_intermediate_size\":1536,\"num_hidden_layers\":24,\"num_attention_heads\":24,\"num_key_value_heads\":4,\"head_dim\":128,\"vocab_size\":131072,\"max_position_embeddings\":65536,\"rms_norm_eps\":1e-6,\"rope_theta\":1000000,\"hidden_act\":\"silu\",\"qk_scale_factor\":1.4142135,\"output_multiplier\":0.5,\"num_experts\":64,\"num_experts_per_tok\":6,\"shared_expert_intermediate_size\":1536,\"scoring_func\":\"sigmoid\"}" },
+        .{ .name = "deepseek_v42", .json = "{\"model_type\":\"deepseek_v42\",\"hidden_size\":2048,\"intermediate_size\":4096,\"num_hidden_layers\":4,\"num_attention_heads\":16,\"num_key_value_heads\":4,\"head_dim\":128,\"vocab_size\":65536,\"max_position_embeddings\":32768,\"rms_norm_eps\":1e-6,\"rope_theta\":1000000,\"hidden_act\":\"silu\",\"quantization_config\":{\"quant_method\":\"fp8\",\"weight_block_size\":[128,128]}}" },
+        .{ .name = "unseen_mxfp4", .json = "{\"model_type\":\"unseen_mxfp4\",\"hidden_size\":2048,\"intermediate_size\":4096,\"num_hidden_layers\":4,\"num_attention_heads\":16,\"num_key_value_heads\":4,\"head_dim\":128,\"vocab_size\":65536,\"max_position_embeddings\":32768,\"rms_norm_eps\":1e-6,\"rope_theta\":1000000,\"hidden_act\":\"silu\",\"quantization_config\":{\"quant_method\":\"mxfp4\",\"bits\":4,\"group_size\":32}}" },
+        .{ .name = "unseen_exl3", .json = "{\"model_type\":\"unseen_exl3\",\"hidden_size\":2048,\"intermediate_size\":4096,\"num_hidden_layers\":4,\"num_attention_heads\":16,\"num_key_value_heads\":4,\"head_dim\":128,\"vocab_size\":65536,\"max_position_embeddings\":32768,\"rms_norm_eps\":1e-6,\"rope_theta\":1000000,\"hidden_act\":\"silu\",\"quantization_config\":{\"quant_method\":\"exl3\",\"bits\":4.5}}" },
+        .{ .name = "unseen_fitq", .json = "{\"model_type\":\"unseen_fitq\",\"hidden_size\":2048,\"intermediate_size\":4096,\"num_hidden_layers\":4,\"num_attention_heads\":16,\"num_key_value_heads\":4,\"head_dim\":128,\"vocab_size\":65536,\"max_position_embeddings\":32768,\"rms_norm_eps\":1e-6,\"rope_theta\":1000000,\"hidden_act\":\"silu\",\"quantization_config\":{\"quant_method\":\"fitq\",\"code\":\"t4\"}}" },
     };
 
     for (configs) |tc| {
@@ -372,4 +376,28 @@ test "day0 cuda: safeKvHeads guarantees in-bounds GQA division and LongRoPE shor
     try std.testing.expectEqual(@as(f32, 1.0), short_t.mscale);
     try std.testing.expect(long_t.mscale > 1.0);
     try std.testing.expect(short_t.inv_freq[0] > long_t.inv_freq[0]);
+}
+
+test "day0 cuda admit: hostile >u32 quant and MoE shared_width values fail closed without panic" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const base =
+        \\"model_type":"deepseek_v42","hidden_size":2048,"intermediate_size":4096,
+        \\"num_hidden_layers":2,"num_attention_heads":16,"num_key_value_heads":4,
+        \\"head_dim":128,"vocab_size":32000,"max_position_embeddings":4096,
+        \\"rms_norm_eps":1e-6,"rope_theta":1000000.0,"hidden_act":"silu"
+    ;
+    const cases = [_][]const u8{
+        "\"quantization_config\":{\"quant_method\":\"nvfp4\",\"bits\":5000000000,\"group_size\":16}",
+        "\"quantization_config\":{\"quant_method\":\"mxfp4\",\"bits\":4,\"group_size\":5000000000}",
+        "\"num_experts\":8,\"num_experts_per_tok\":2,\"shared_expert_intermediate_size\":5000000000",
+        "\"num_experts\":8,\"num_experts_per_tok\":2,\"moe_intermediate_size\":1048576,\"n_shared_experts\":10000",
+    };
+    for (cases) |frag| {
+        const raw = try std.fmt.allocPrint(a, "{{{s},{s}}}", .{ base, frag });
+        var why: []const u8 = "";
+        try std.testing.expect((try admit.config(a, raw, &why)) == null);
+        try std.testing.expect(why.len > 0);
+    }
 }

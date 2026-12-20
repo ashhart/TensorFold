@@ -276,7 +276,7 @@ test "Day-0 admits MLX 2/3/4/6/8-bit, per-module overrides, sparse/shared MoE an
     const bad = [_]struct { []const u8, []const u8, []const u8 }{
         .{ "\"quantization\": {\"group_size\": 64, \"bits\": 4}", "\"quantization\": {\"group_size\": 64, \"bits\": 5}", "2, 3, 4, 6 or 8" },
         .{ "\"quantization\": {\"group_size\": 64, \"bits\": 4}", "\"quantization\": {\"group_size\": 16, \"bits\": 4}", "32, 64 or 128" },
-        .{ "\"quantization\": {\"group_size\": 64, \"bits\": 4}", "\"quantization\": {\"group_size\": 64, \"bits\": 4, \"mode\": \"mxfp4\"}", "affine" },
+        .{ "\"quantization\": {\"group_size\": 64, \"bits\": 4}", "\"quantization\": {\"group_size\": 64, \"bits\": 4, \"mode\": \"mxfp4\"}", "32" },
         .{ "\"quantization_config\": {\"group_size\": 64, \"bits\": 4}", "\"quantization_config\": {\"group_size\": 32, \"bits\": 4}", "equal to quantization" },
         .{ "\"num_experts\": 128", "\"num_experts\": 512", "256 experts" },
         .{ "\"num_experts_per_tok\": 8", "\"num_experts_per_tok\": 32", "top 1 to 16" },

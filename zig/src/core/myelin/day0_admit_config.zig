@@ -1,6 +1,7 @@
 //! Day-0 admission core config types, JSON helpers, activation, RoPE, and MLX quant parsers.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const weight_codec = @import("weight_codec.zig");
 
 /// day0_kernels' attention keeps a head in q_sh[256] and sg_out[4 * 256] at its 128-thread launch.
 pub const max_head_dim = 256;
@@ -57,11 +58,27 @@ pub const LinearAttn = struct {
     val_dim: u32,
 };
 
-/// MLX affine quantization: bits in {2, 3, 4, 6, 8}, group in {32, 64, 128}, optional per-module overrides.
+/// Unified checkpoint quantization descriptor backed by `weight_codec.zig`.
 pub const Quant = struct {
+    codec: weight_codec.CodecKind = .mlx_affine,
     bits: u8,
     group: u16,
+    block_rows: u16 = 0,
+    block_cols: u16 = 0,
+    halves: u16 = 0,
     has_overrides: bool = false,
+
+    pub fn spec(self: Quant) weight_codec.Spec {
+        return .{
+            .kind = self.codec,
+            .bits = self.bits,
+            .group_size = self.group,
+            .block_rows = self.block_rows,
+            .block_cols = self.block_cols,
+            .halves = self.halves,
+            .has_overrides = self.has_overrides,
+        };
+    }
 };
 
 /// Top-K MoE: softmax/sigmoid router, optional renorm, sparse step/dense prefix, optional shared expert.
@@ -317,62 +334,18 @@ fn parseFloatArray(a: Allocator, v: std.json.Value, want_len: usize, key: []cons
     return out;
 }
 
-/// MLX affine quant: bits {2,3,4,6,8}, group {32,64,128}, mode affine; per-module overrides admitted.
+/// Unified quant admission via `weight_codec.parseConfigQuant` (BF16/FP8/NVFP4/MXFP4/MLX/EXL3/EXLR8/FITQ).
 pub fn parseQuant(a: Allocator, key: []const u8, q: std.json.Value, why: *[]const u8) !?Quant {
-    if (q != .object) return refuse(Quant, a, key, "an MLX affine object", why);
-    if (q.object.get("quant_method")) |qm| {
-        if (qm != .null and (qm != .string or !std.mem.eql(u8, qm.string, "affine"))) {
-            return refuse(Quant, a, "quantization quant_method", "\"affine\"", why);
-        }
-    }
-    if (q.object.get("mode")) |m| {
-        if (m != .null and (m != .string or !std.mem.eql(u8, m.string, "affine"))) {
-            return refuse(Quant, a, "quantization mode", "\"affine\"", why);
-        }
-    }
-    const bits = try need(a, q.object, "bits", why) orelse return named(Quant, a, key, why);
-    const group = try need(a, q.object, "group_size", why) orelse return named(Quant, a, key, why);
-    if (!validBits(bits)) return refuse(Quant, a, "quantization bits", "2, 3, 4, 6 or 8", why);
-    if (!validGroup(group)) return refuse(Quant, a, "quantization group_size", "32, 64 or 128", why);
-
-    var has_overrides = false;
-    var it = q.object.iterator();
-    while (it.next()) |e| {
-        if (oneOf(e.key_ptr.*, &.{ "bits", "group_size", "mode", "quant_method" })) continue;
-        const v = e.value_ptr.*;
-        if (v == .bool and !v.bool) {
-            has_overrides = true;
-            continue;
-        }
-        if (v == .object) {
-            if (v.object.get("mode")) |m| {
-                if (m != .null and (m != .string or !std.mem.eql(u8, m.string, "affine"))) {
-                    return refuse(Quant, a, "quantization mode", "\"affine\"", why);
-                }
-            }
-            if (v.object.get("bits")) |_| {
-                const ob = try need(a, v.object, "bits", why) orelse return named(Quant, a, e.key_ptr.*, why);
-                if (!validBits(ob)) return refuse(Quant, a, "quantization bits", "2, 3, 4, 6 or 8", why);
-            }
-            if (v.object.get("group_size")) |_| {
-                const og = try need(a, v.object, "group_size", why) orelse return named(Quant, a, e.key_ptr.*, why);
-                if (!validGroup(og)) return refuse(Quant, a, "quantization group_size", "32, 64 or 128", why);
-            }
-            has_overrides = true;
-            continue;
-        }
-        why.* = try std.fmt.allocPrint(a, "Day-0 does not implement {s} key \"{s}\"", .{ key, e.key_ptr.* });
-        return null;
-    }
-    return .{ .bits = @intCast(bits), .group = @intCast(group), .has_overrides = has_overrides };
-}
-
-fn validBits(b: u32) bool {
-    return b == 2 or b == 3 or b == 4 or b == 6 or b == 8;
-}
-
-fn validGroup(g: u32) bool {
-    return g == 32 or g == 64 or g == 128;
+    const sp = try weight_codec.parseConfigQuant(a, key, q, why) orelse return null;
+    return .{
+        .codec = sp.kind,
+        .bits = sp.bits,
+        .group = sp.group_size,
+        .block_rows = sp.block_rows,
+        .block_cols = sp.block_cols,
+        .halves = sp.halves,
+        .has_overrides = sp.has_overrides,
+    };
 }
 
 pub fn oneOf(key: []const u8, names: []const []const u8) bool {

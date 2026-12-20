@@ -7,8 +7,14 @@ const dpk = @import("day0_prefill_kernels.zig");
 const dqk = @import("day0_quant_kernels.zig");
 const ddk = @import("day0_deltanet_kernels.zig");
 const rt = @import("runtime.zig");
+const weight_codec = @import("weight_codec.zig");
 
 pub const argmax_blocks: u32 = 64;
+
+/// Resolves unified tile-dequant dispatch metadata and exactness contract for a Day-0 linear weight.
+pub fn codecDispatchMeta(w: dm.LinearWeight) weight_codec.TileDispatchMeta {
+    return w.dispatchMeta();
+}
 
 pub fn encodeLinearM1(
     e: mtl.ComputeEncoder,

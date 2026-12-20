@@ -14,6 +14,8 @@ pub const Rope = cfg.Rope;
 pub const LayerKind = cfg.LayerKind;
 pub const LinearAttn = cfg.LinearAttn;
 pub const Quant = cfg.Quant;
+pub const weight_codec = @import("weight_codec.zig");
+pub const WeightCodec = weight_codec.CodecKind;
 pub const Moe = cfg.Moe;
 pub const Config = cfg.Config;
 pub const Dtype = cfg.Dtype;
@@ -173,8 +175,16 @@ pub fn config(a: Allocator, raw: []const u8, why: *[]const u8) !?Config {
             if (qv == .null) continue;
             const got = try cfg.parseQuant(a, key, qv, why) orelse return null;
             if (quant_cfg) |had| {
-                if (had.bits != got.bits or had.group != got.group) return cfg.refuse(Config, a, key, "equal to quantization", why);
-                quant_cfg = .{ .bits = had.bits, .group = had.group, .has_overrides = had.has_overrides or got.has_overrides };
+                if (had.codec != got.codec or had.bits != got.bits or had.group != got.group) return cfg.refuse(Config, a, key, "equal to quantization", why);
+                quant_cfg = .{
+                    .codec = had.codec,
+                    .bits = had.bits,
+                    .group = had.group,
+                    .block_rows = had.block_rows,
+                    .block_cols = had.block_cols,
+                    .halves = had.halves,
+                    .has_overrides = had.has_overrides or got.has_overrides,
+                };
             } else {
                 quant_cfg = got;
             }
