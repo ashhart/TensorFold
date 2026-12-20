@@ -18,6 +18,8 @@ pub const available = options.with_kernels;
 pub const images = struct {
     pub const ops: []const u8 = if (available) &Blob("mg_fatbin_muse_glimmer_ops").bytes else &.{};
     pub const attn: []const u8 = if (available) &Blob("mg_fatbin_muse_glimmer_attn").bytes else &.{};
+    pub const q4: []const u8 = if (available) &Blob("mg_fatbin_muse_glimmer_q4").bytes else &.{};
+    pub const dflash2: []const u8 = if (available) &Blob("mg_fatbin_muse_glimmer_dflash2").bytes else &.{};
 };
 
 pub const ops_threads: u32 = 256;

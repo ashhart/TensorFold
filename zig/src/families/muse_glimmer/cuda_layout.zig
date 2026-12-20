@@ -89,7 +89,32 @@ pub fn admitOptions(cfg: *const Config, opts: ServeOptions) !void {
 }
 
 /// Exact text-only verbatim BF16/FP16 parameter bytes, excluding vision tower tensors.
+pub fn q4MatrixBytes(rows: u64, cols: u64, mma_pad: bool) !u64 {
+    const n_eff = if (mma_pad) try alignUpChecked(rows, 8) else rows;
+    const packed_b = try std.math.mul(u64, n_eff, cols / 2);
+    const so_b = try std.math.mul(u64, try std.math.mul(u64, n_eff, cols / cfg_mod.q4_group_size), 4);
+    return std.math.add(u64, packed_b, so_b);
+}
+
 pub fn textWeightBytes(cfg: *const Config) !u64 {
+    if (cfg.quant == .fractional_q4) {
+        const h: u64 = cfg.hidden;
+        const v: u64 = cfg.vocab;
+        const inter: u64 = cfg.intermediate;
+        const q_dim = try std.math.mul(u64, cfg.heads, cfg.head_dim);
+        const kv_dim = try std.math.mul(u64, cfg.kv_heads, cfg.head_dim);
+        var total: u64 = 0;
+        total = try std.math.add(u64, total, try q4MatrixBytes(v, h, false));
+        total = try std.math.add(u64, total, try q4MatrixBytes(v, h, true));
+        total = try std.math.add(u64, total, try std.math.mul(u64, h, 2));
+        var per_layer: u64 = try std.math.mul(u64, try std.math.mul(u64, h, 4), 2);
+        per_layer = try std.math.add(u64, per_layer, try std.math.mul(u64, try q4MatrixBytes(q_dim, h, true), 2));
+        per_layer = try std.math.add(u64, per_layer, try std.math.mul(u64, try q4MatrixBytes(kv_dim, h, true), 2));
+        per_layer = try std.math.add(u64, per_layer, try q4MatrixBytes(h, q_dim, true));
+        per_layer = try std.math.add(u64, per_layer, try std.math.mul(u64, try q4MatrixBytes(inter, h, true), 2));
+        per_layer = try std.math.add(u64, per_layer, try q4MatrixBytes(h, inter, true));
+        return std.math.add(u64, total, try std.math.mul(u64, per_layer, cfg.layers));
+    }
     const elem: u64 = cfg.dtype.byteSize();
     const h: u64 = cfg.hidden;
     const v: u64 = cfg.vocab;

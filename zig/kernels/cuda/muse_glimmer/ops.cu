@@ -141,8 +141,24 @@ tf_mg_rope_neox_kv_write(uint16_t* __restrict__ q_io, const uint16_t* __restrict
     if (pos < 0 || kv_slots <= 0) return;
     const int64_t slot = ring_window > 0 ? (pos % kv_slots) : pos;
     if (slot < 0 || slot >= kv_slots) return;
+    __shared__ float s_cos[128];
+    __shared__ float s_sin[128];
     const int half = head_dim >> 1;
     const bool use_rope = rope_theta > 0.0;
+    if (use_rope) {
+        for (int p = threadIdx.x; p < half; p += blockDim.x) {
+            const double inv = exp((-2.0 * static_cast<double>(p) / static_cast<double>(head_dim)) * log(rope_theta));
+            constexpr double kInvTwoPi = 0.15915494309189533577;
+            constexpr double kTwoPi = 6.28318530717958647692;
+            const double ang = static_cast<double>(pos) * inv;
+            const double red = ang - rint(ang * kInvTwoPi) * kTwoPi;
+            float s_a, c_a;
+            __sincosf(static_cast<float>(red), &s_a, &c_a);
+            s_cos[p] = c_a;
+            s_sin[p] = s_a;
+        }
+        __syncthreads();
+    }
     const int warp = threadIdx.x >> 5;
     const int lane = threadIdx.x & 31;
     const int warps = blockDim.x >> 5;
@@ -164,10 +180,8 @@ tf_mg_rope_neox_kv_write(uint16_t* __restrict__ q_io, const uint16_t* __restrict
             const float x1 = mg_cuda::round_f16_or_bf16(
                 __fmul_rn(mg_cuda::load_f16_or_bf16(q_io, off + p + half, is_fp16), q_mult), is_fp16);
             if (use_rope) {
-                const double inv = pow(rope_theta, -2.0 * static_cast<double>(p) / static_cast<double>(head_dim));
-                const double ang = static_cast<double>(pos) * inv;
-                const float c = __double2float_rn(cos(ang));
-                const float s = __double2float_rn(sin(ang));
+                const float c = s_cos[p];
+                const float s = s_sin[p];
                 q_io[off + p] = mg_cuda::store_f16_or_bf16(__fsub_rn(__fmul_rn(x0, c), __fmul_rn(x1, s)), is_fp16);
                 q_io[off + p + half] = mg_cuda::store_f16_or_bf16(__fadd_rn(__fmul_rn(x0, s), __fmul_rn(x1, c)), is_fp16);
             } else {
@@ -196,10 +210,8 @@ tf_mg_rope_neox_kv_write(uint16_t* __restrict__ q_io, const uint16_t* __restrict
             const float k1 = mg_cuda::round_f16_or_bf16(
                 __fmul_rn(mg_cuda::load_f16_or_bf16(k_in, src_off + p + half, is_fp16), k_mult), is_fp16);
             if (use_rope) {
-                const double inv = pow(rope_theta, -2.0 * static_cast<double>(p) / static_cast<double>(head_dim));
-                const double ang = static_cast<double>(pos) * inv;
-                const float c = __double2float_rn(cos(ang));
-                const float s = __double2float_rn(sin(ang));
+                const float c = s_cos[p];
+                const float s = s_sin[p];
                 k_cache[dst_off + p] = mg_cuda::store_f16_or_bf16(__fsub_rn(__fmul_rn(k0, c), __fmul_rn(k1, s)), is_fp16);
                 k_cache[dst_off + p + half] = mg_cuda::store_f16_or_bf16(__fadd_rn(__fmul_rn(k0, s), __fmul_rn(k1, c)), is_fp16);
             } else {
@@ -266,13 +278,34 @@ tf_mg_argmax_f32(const float* __restrict__ logits, uint32_t* __restrict__ out_to
     float best_val = -INFINITY;
     uint32_t best_idx = 0u;
     uint32_t has_nf = (vocab <= 0) ? 1u : 0u;
-    for (int i = threadIdx.x; i < vocab; i += blockDim.x) {
-        const float v = logits[base + i];
-        if (!isfinite(v)) {
-            has_nf = 1u;
-        } else if (v > best_val || (v == best_val && static_cast<uint32_t>(i) < best_idx)) {
-            best_val = v;
-            best_idx = static_cast<uint32_t>(i);
+    if ((vocab & 3) == 0) {
+        const int v4 = vocab >> 2;
+        const float4* row4 = reinterpret_cast<const float4*>(logits + base);
+        for (int i = threadIdx.x; i < v4; i += blockDim.x) {
+            const float4 q = row4[i];
+            const uint32_t b = static_cast<uint32_t>(i << 2);
+            const float vals[4] = {q.x, q.y, q.z, q.w};
+#pragma unroll
+            for (int k = 0; k < 4; ++k) {
+                const float v = vals[k];
+                const uint32_t id = b + static_cast<uint32_t>(k);
+                if (!isfinite(v)) {
+                    has_nf = 1u;
+                } else if (v > best_val || (v == best_val && id < best_idx)) {
+                    best_val = v;
+                    best_idx = id;
+                }
+            }
+        }
+    } else {
+        for (int i = threadIdx.x; i < vocab; i += blockDim.x) {
+            const float v = logits[base + i];
+            if (!isfinite(v)) {
+                has_nf = 1u;
+            } else if (v > best_val || (v == best_val && static_cast<uint32_t>(i) < best_idx)) {
+                best_val = v;
+                best_idx = static_cast<uint32_t>(i);
+            }
         }
     }
     const unsigned mask = 0xffffffffu;
@@ -309,3 +342,5 @@ tf_mg_argmax_f32(const float* __restrict__ logits, uint32_t* __restrict__ out_to
         out_tokens[row] = nf ? 0u : bi;
     }
 }
+
+#include "muse_glimmer/ops_fused.cuh"

@@ -80,7 +80,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         }
         if (image.*) |file| fatbin_step.dependOn(&b.addInstallFile(file, b.fmt("fatbin/{s}.fatbin", .{k.name})).step);
     }
-    @import("muse_glimmer_cuda.zig").configure(b, nvcc, version, prebuilt, sms, compiler_check, fatbin_step);
+    @import("muse_glimmer_cuda.zig").configureWithBench(b, target, optimize, nvcc, version, prebuilt, sms, compiler_check, fatbin_step);
     // check-pdl-loads: no global read above a dependent launch's wait (tools/pdl_early_loads.py)
     if (nvcc) |tool| {
         const check = b.addSystemCommand(&.{ "python3", "tools/pdl_early_loads.py", b.pathJoin(&.{ std.fs.path.dirname(tool) orelse ".", "cuobjdump" }) });

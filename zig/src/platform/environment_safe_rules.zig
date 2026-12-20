@@ -158,6 +158,9 @@ pub const rules = [_]Rule{
     .{ .name = "TF_LING_SME2", .scope = .cpu, .kind = .flag, .forms = "0 or 1 (1: Ling CPU dense-row dots use four-way accumulators on aarch64 SME2 hosts; reduction order differs; needs FEAT_SME2)" },
     .{ .name = "TF_LING_RANK", .scope = .cuda, .kind = .u32, .max = 1, .forms = "0 or 1 (this rank of TF_LING_WORLD)" },
     .{ .name = "TF_LING_WORLD", .scope = .cuda, .kind = .u32, .min = 1, .max = 2, .forms = "1 or 2 (Ling's ranks)" },
+    .{ .name = "TF_MUSE_GLIMMER_CVEC", .scope = .cuda, .kind = .path, .trim = " \t\r\n", .forms = "GGUF v3 control vector path for Muse-Glimmer (unset or blank keeps it off)" },
+    .{ .name = "TF_MUSE_GLIMMER_CVEC_SCALE", .scope = .cuda, .kind = .signed_real, .forms = "finite control-vector scale multiplier (default 1.0)" },
+    .{ .name = "TF_MUSE_GLIMMER_CVEC_LAYERS", .scope = .cuda, .kind = .path, .trim = " \t\r\n", .forms = "inclusive layer range FIRST:LAST for Muse-Glimmer control vector (default 1:51)" },
 } ++ @import("environment_metal_idle_hold_rules.zig").rules;
 
 pub fn cases(comptime Case: type) @TypeOf(Cases(Case).all) {
@@ -177,6 +180,9 @@ fn Cases(comptime Case: type) type {
             .{ .name = "TF_LOOP_GUARD_STRICT", .raw = "off", .n = 0 },
             .{ .name = "TF_LBF11", .raw = "0", .n = 0 },
             .{ .name = "TF_LBF11", .raw = "1", .n = 1 },
+            .{ .name = "TF_MUSE_GLIMMER_CVEC", .raw = "/tmp/vec.gguf", .n = 0 },
+            .{ .name = "TF_MUSE_GLIMMER_CVEC_SCALE", .raw = "1.0", .n = @bitCast(@as(f64, 1.0)) },
+            .{ .name = "TF_MUSE_GLIMMER_CVEC_LAYERS", .raw = "1:51", .n = 0 },
         };
     };
 }
