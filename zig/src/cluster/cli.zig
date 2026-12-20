@@ -1,5 +1,7 @@
 //! `tensorfold cluster init|check|status`, `tensorfold serve [MODEL] --cluster FILE` and `tensorfold node`.
 const std = @import("std");
+const platform = @import("sys");
+const auth = platform.rank_auth;
 const config = @import("config.zig");
 const launch = @import("launch.zig");
 const budget = @import("budget.zig");
@@ -8,6 +10,7 @@ const topology = @import("topology.zig");
 const bringup = @import("bringup.zig");
 const cli_model = @import("cli_model.zig");
 const mcdma_link = @import("mcdma_link.zig");
+const tcp_link = @import("tcp_link.zig");
 const node = @import("node.zig");
 
 const Allocator = std.mem.Allocator;
@@ -26,11 +29,11 @@ pub const usage =
     \\       tensorfold cluster init --node NAME=ADDRESS[@VIA]... [--cuda NAME]... [--ssh-user U] [--ssh-key FILE] [--name CLUSTER] [--probes DIR]
     \\       tensorfold cluster check --cluster FILE [--model ID] [--model-config FILE [--model-files FILE]] [--probe | --probes DIR]
     \\       tensorfold cluster status --cluster FILE [--model ID] [--probe | --probes DIR]
-    \\       tensorfold serve [MODEL] --cluster FILE [--leader NAME] [--dry-run] [--hold SECONDS] [--model-config FILE [--model-files FILE]] [--probe | --probes DIR]
-    \\       tensorfold node --name NAME --cluster FILE [--leader NAME] [--model ID] [--probes DIR]
+    \\       tensorfold serve [MODEL] --cluster FILE [--leader NAME] [--dry-run] [--hold SECONDS] [--rank-secret FILE] [--model-config FILE [--model-files FILE]] [--probe | --probes DIR]
+    \\       tensorfold node --name NAME --cluster FILE [--leader NAME] [--model ID] [--rank-secret FILE] [--probes DIR]
     \\--probes DIR reads each node's probe output from DIR/NAME/ and records launches in DIR/launches.log (fake hosts).
-    \\On real hosts a disaggregated model's nodes open their MCDMA links and agree on its plan; serve holds the cluster
-    \\--hold SECONDS (default 0) and says goodbye, node holds until a node says goodbye. A converged model is refused.
+    \\On real hosts a disaggregated model's nodes open their MCDMA or authenticated TCP links and agree on its plan;
+    \\serve holds --hold SECONDS (default 0) and says goodbye, node holds until a node says goodbye. Converged is refused.
     \\
 ;
 
@@ -95,8 +98,8 @@ fn flag(args: []const []const u8, name: []const u8) ?[]const u8 {
 /// The flags a command takes: with a value (`--x V` or `--x=V`), and switches.
 const Flags = struct { values: []const []const u8, switches: []const []const u8 = &.{}, positionals: usize = 0 };
 
-const serve_flags: Flags = .{ .values = &.{ "--cluster", "--leader", "--hold", "--model-config", "--model-files", "--probes" }, .switches = &.{ "--dry-run", "--probe" }, .positionals = 1 };
-const node_flags: Flags = .{ .values = &.{ "--name", "--cluster", "--leader", "--model", "--probes" } };
+const serve_flags: Flags = .{ .values = &.{ "--cluster", "--leader", "--hold", "--rank-secret", "--model-config", "--model-files", "--probes" }, .switches = &.{ "--dry-run", "--probe" }, .positionals = 1 };
+const node_flags: Flags = .{ .values = &.{ "--name", "--cluster", "--leader", "--model", "--rank-secret", "--probes" } };
 
 /// Refuse by name a flag `cmd` does not take, a missing value or a stray argument, before anything is read or opened.
 fn known(env: Env, cmd: []const u8, args: []const []const u8, f: Flags) !bool {
@@ -211,7 +214,11 @@ fn checkCmd(env: Env, args: []const []const u8, show_nodes: bool, only: ?[]const
         if (only) |want| if (!std.mem.eql(u8, want, m.id)) continue;
         try env.out.print("\nmodel {s}: {s}, {d} nodes\n", .{ m.id, @tagName(m.mode), m.nodes.len });
         if (m.mode == .disaggregated) {
-            try env.out.print("prefill on {d} nodes, decode on {d}: KV handoff over MCDMA; outside the exactness contract (a prefill computed elsewhere is not this node's own)\n", .{ m.prefill.len, m.decode.len });
+            if (c.transport == .tcp) {
+                try env.out.print("prefill on {d} nodes, decode on {d}: TCP control membership (no MCDMA required); native handover requires caller bindings\n", .{ m.prefill.len, m.decode.len });
+            } else {
+                try env.out.print("prefill on {d} nodes, decode on {d}: KV handoff over MCDMA; outside the exactness contract (a prefill computed elsewhere is not this node's own)\n", .{ m.prefill.len, m.decode.len });
+            }
             continue;
         }
         const invs = cli_model.inventories(src, c, m.nodes) catch |err| return reportErr(env, err);
@@ -237,7 +244,7 @@ fn reportErr(env: Env, err: anyerror) !u8 {
 
 /// Converged rounds on real hosts need a real Shard on every rank; only the toy shard exists.
 fn refuseConverged(env: Env, m: config.Model) !void {
-    try env.err.print("model {s} is converged: its rounds on real hosts need a real backend.Shard (cluster/backend.zig) on every node, and only the toy shard exists, so it is refused and no node was started; a disaggregated model brings its nodes up over MCDMA\n", .{m.id});
+    try env.err.print("model {s} is converged: its rounds on real hosts need a real backend.Shard (cluster/backend.zig) on every node, and only the toy shard exists, so it is refused and no node was started; a disaggregated model brings its nodes up over MCDMA or authenticated TCP\n", .{m.id});
 }
 
 fn serveCmd(env: Env, args: []const []const u8) !u8 {
@@ -266,26 +273,45 @@ fn serveCmd(env: Env, args: []const []const u8) !u8 {
         return if (dry) code else 1;
     }
     if (code != 0) return code;
-    // real hosts refuse before any node starts: every node's links, library and window, then this node's library file
+    // real hosts refuse before any node starts: every node's transport config and credentials, then this node
+    var here_mcdma: ?Prepared = null;
+    var here_tcp: ?PreparedTcp = null;
+    defer if (here_tcp) |*t| std.crypto.secureZero(u8, std.mem.asBytes(&t.secret));
     if (!fake) {
         var why: []const u8 = "";
-        mcdma_link.specAll(env.a, c, m, .{}, &why) catch |err| {
-            try env.err.print("{s}\n", .{why});
-            return if (mcdma_link.libraryError(err)) 3 else 1;
-        };
+        switch (c.transport) {
+            .mcdma => {
+                mcdma_link.specAll(env.a, c, m, .{}, &why) catch |err| {
+                    try env.err.print("{s}\n", .{why});
+                    return if (mcdma_link.libraryError(err)) 3 else 1;
+                };
+                here_mcdma = switch (try prepare(env, c, m, leader)) {
+                    .ok => |p| p,
+                    .code => |x| return x,
+                };
+            },
+            .tcp => {
+                tcp_link.specAll(env.a, c, m, &why) catch {
+                    try env.err.print("{s}\n", .{why});
+                    return 1;
+                };
+                here_tcp = switch (try prepareTcp(env, c, m, leader, flag(args, "--rank-secret"))) {
+                    .ok => |p| p,
+                    .code => |x| return x,
+                };
+            },
+        }
     }
-    const here: ?Prepared = if (fake) null else switch (try prepare(env, c, m, leader)) {
-        .ok => |p| p,
-        .code => |x| return x,
-    };
     var started_model = m;
     started_model.nodes = members;
-    const started = try launch.launch(env.a, env.runner, c, l.json, started_model, leader, dry);
+    const override = if (c.transport == .tcp) flag(args, "--rank-secret") else null;
+    const selected_secret = if (override) |path| (if (std.fs.path.isAbsolute(path)) path else try std.fs.path.resolve(env.a, &.{ try std.Io.Dir.cwd().realPathFileAlloc(env.io, ".", env.a), path })) else null;
+    const started = try launch.launchWithSecret(env.a, env.runner, c, l.json, started_model, leader, dry, selected_secret);
     try env.out.print("\nleader {s}; the control step starts tensorfold node over key-only ssh on:", .{leader});
     for (started) |s| try env.out.print(" {s}{s}", .{ s.name, if (s.ok) "" else " (FAILED)" });
     try env.out.writeAll("\n");
     for (started) |s| if (!s.ok) return 1;
-    if (here) |p| {
+    if (here_mcdma) |p| {
         try describe(env, c, p);
         if (dry) {
             try env.out.writeAll("dry run: no node was started and no link opened\n");
@@ -297,20 +323,37 @@ fn serveCmd(env: Env, args: []const []const u8) !u8 {
         };
         return hostRun(env, p, inv, hold);
     }
+    if (here_tcp) |*p| {
+        try describeTcp(env, c, p.*);
+        if (dry) {
+            try env.out.writeAll("dry run: no node was started and no link opened\n");
+            return 0;
+        }
+        const inv = launch.inventory(env.a, env.runner, c, c.nodes[c.find(leader).?], true) catch |err| {
+            if (err == error.GpuLimitMissing) return 1;
+            return err;
+        };
+        return hostRunTcp(env, p, inv, hold);
+    }
     const src = source(env, args);
     if (disaggregated) {
         const invs = cli_model.inventories(src, c, members) catch |err| {
             if (err == error.GpuLimitMissing) return 1;
             return err;
         };
-        const plan = mcdma_link.planDigest(c, m, members, .{});
-        // cabled as the real nodes are, by the declared links (a CUDA host probes no Thunderbolt peers), else as probed
-        const es = if (c.links.len > 0) try mcdma_link.cables(env.a, c, members) else try topology.edges(env.a, invs);
+        const plan = if (c.transport == .tcp) tcp_link.planDigest(c, m, members) else mcdma_link.planDigest(c, m, members, .{});
+        const es = if (c.transport == .tcp)
+            try tcpMeshEdges(env.a, members.len)
+        else if (c.links.len > 0)
+            try mcdma_link.cables(env.a, c, members)
+        else
+            try topology.edges(env.a, invs);
         const r = bringup.simulate(env.a, invs, es, plan) catch |err| {
             try env.err.print("the fake cluster did not come up: {s}\n", .{@errorName(err)});
             return 1;
         };
-        try env.out.print("fake cluster up: {d} nodes agree on disaggregated plan {x:0>16} (prefill on {d}, decode on {d}; leader {x}, epoch {d}) after {d} ms simulated; the KV hand-off needs the real endpoints and engines\n", .{ r.nodes, r.plan, m.prefill.len, m.decode.len, r.leader, r.epoch, r.agreed_ms });
+        const note = if (c.transport == .tcp) "TCP control simulation only; native handover execution requires caller bindings" else "the KV hand-off needs the real endpoints and engines";
+        try env.out.print("fake cluster up: {d} nodes agree on disaggregated plan {x:0>16} (prefill on {d}, decode on {d}; leader {x}, epoch {d}) after {d} ms simulated; {s}\n", .{ r.nodes, r.plan, m.prefill.len, m.decode.len, r.leader, r.epoch, r.agreed_ms, note });
         return 0;
     }
     const invs = try cli_model.inventories(src, c, m.nodes);
@@ -347,6 +390,20 @@ fn nodeCmd(env: Env, args: []const []const u8) !u8 {
         try refuseConverged(env, m);
         return 1;
     }
+    if (c.transport == .tcp) {
+        var p = switch (try prepareTcp(env, c, m, name, flag(args, "--rank-secret"))) {
+            .ok => |x| x,
+            .code => |x| return x,
+        };
+        defer std.crypto.secureZero(u8, std.mem.asBytes(&p.secret));
+        try describeTcp(env, c, p);
+        const inv = launch.inventory(env.a, env.runner, c, c.nodes[i], true) catch |err| {
+            if (err == error.GpuLimitMissing) return 1;
+            return err;
+        };
+        try status.nodes(env.out, &.{inv});
+        return hostRunTcp(env, &p, inv, null);
+    }
     const p = switch (try prepare(env, c, m, name)) {
         .ok => |x| x,
         .code => |x| return x,
@@ -361,6 +418,75 @@ fn nodeCmd(env: Env, args: []const []const u8) !u8 {
 }
 
 const Prepared = struct { spec: mcdma_link.Spec, plan: u64 };
+const PreparedTcp = struct { spec: tcp_link.Spec, plan: u64, secret: auth.Secret };
+
+/// This node's authenticated TCP spec, plan digest, and resolved rank secret (fail-closed off loopback).
+fn prepareTcp(env: Env, c: config.Config, m: config.Model, name: []const u8, cli_secret: ?[]const u8) !union(enum) { ok: PreparedTcp, code: u8 } {
+    var why: []const u8 = "";
+    const s = tcp_link.spec(env.a, c, m, name, .{}, &why) catch {
+        try env.err.print("{s}\n", .{why});
+        return .{ .code = 1 };
+    };
+    const secret = tcp_link.resolveSecret(env.a, c, cli_secret, s.hasNonLoopback(), &why) catch {
+        try env.err.print("{s}\n", .{why});
+        return .{ .code = 1 };
+    };
+    return .{ .ok = .{ .spec = s, .plan = tcp_link.planDigest(c, m, s.names), .secret = secret } };
+}
+
+/// Prints the node's TCP rank, role, ports, authentication mode, plan digest, and peers.
+fn describeTcp(env: Env, c: config.Config, p: PreparedTcp) !void {
+    const s = p.spec;
+    const mode = if (p.secret.keyed) "rank-secret HMAC+AEAD" else "loopback-only";
+    try env.out.print("{s}: rank {d} of {d} ({s}; ", .{ s.names[s.rank], s.rank, s.names.len, @tagName(s.role) });
+    for (s.names, 0..) |n, r| try env.out.print("{s}{d} {s} {s}", .{ if (r == 0) "" else ", ", r, n, @tagName(c.nodes[c.find(n).?].backend) });
+    try env.out.print("); plan {x:0>16}; transport tcp ({s}); data {s}:{d}, kv :{d}\n", .{ p.plan, mode, s.listen_host, s.listen_port, s.kv_port });
+    for (s.peers) |peer| try env.out.print("  peer {s} (rank {d}, {s}): {s}:{d}, kv :{d}\n", .{ peer.name, peer.rank, @tagName(peer.role), peer.host, peer.data_port, peer.kv_port });
+}
+
+/// Brings this node up over authenticated TCP links and holds until `hold_ns` expires or a peer says goodbye.
+fn hostRunTcp(env: Env, p: *const PreparedTcp, probed: node.Inventory, hold_ns: ?u64) !u8 {
+    var inv = probed;
+    inv.name = .of(p.spec.names[p.spec.rank]);
+    try env.out.flush();
+    try env.out.writeAll("tcp control membership only: native prefill executor and decode sink are not bound by this CLI\n");
+    var diag: bringup.Diag = .{};
+    const got = bringup.onHostTcp(std.heap.c_allocator, env.io, p.spec, &p.secret, inv, p.plan, .{ .hold_ns = hold_ns }, env.out, &diag) catch |err| {
+        const who = diag.culprit.name.str();
+        switch (err) {
+            error.PlanMismatch => try env.err.print("{s} computed plan {x:0>16} and this node {x:0>16}: every node must read the same cluster file\n", .{ who, diag.culprit.plan, p.plan }),
+            error.WrongPeer => try env.err.print("{s} answered on the link the cluster file gives {s}\n", .{ who, diag.culprit.expected }),
+            error.MemberLost => try env.err.print("{s} is {s}\n", .{ who, if (diag.culprit.state) |st| @tagName(st) else "gone" }),
+            error.NeverSettled, error.NeverAgreed => try env.err.print("{s}: not every node of the plan joined and agreed within the settle time\n", .{@errorName(err)}),
+            else => try env.err.print("tcp: {s}\n", .{auth.explain(err) orelse @errorName(err)}),
+        }
+        return 1;
+    };
+    if (got.ended_by) |x| {
+        try env.out.print("{s} said goodbye; this node said goodbye and closed its links\n", .{x.name.str()});
+        if (hold_ns != null) {
+            try env.err.print("{s} left before the hold ended\n", .{x.name.str()});
+            return 1;
+        }
+    } else try env.out.print("held the cluster {d} s, said goodbye and closed the authenticated TCP links\n", .{(hold_ns orelse 0) / std.time.ns_per_s});
+    return 0;
+}
+
+/// Synthesizes full-mesh simulated cables for `--probes` TCP topologies without physical RDMA links.
+fn tcpMeshEdges(a: Allocator, n: usize) ![]topology.Edge {
+    var out: std.ArrayList(topology.Edge) = .empty;
+    var next_port = try a.alloc(u8, n);
+    @memset(next_port, 0);
+    for (0..n) |i| {
+        for (i + 1..n) |j| {
+            if (next_port[i] >= node.max_ports or next_port[j] >= node.max_ports) break;
+            try out.append(a, .{ .a = @intCast(i), .a_port = next_port[i], .b = @intCast(j), .b_port = next_port[j], .gbps = 10, .kind = .tcp, .up = true });
+            next_port[i] += 1;
+            next_port[j] += 1;
+        }
+    }
+    return out.toOwnedSlice(a);
+}
 
 /// This node's rank, links, window and plan from the file, and its library found; else the exit code (3: the library).
 fn prepare(env: Env, c: config.Config, m: config.Model, name: []const u8) !union(enum) { ok: Prepared, code: u8 } {

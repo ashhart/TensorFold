@@ -15,7 +15,7 @@ DeepSeek-V4.1 (40 layers, EXL3) can be split across three machines so a 2-node C
 
 All three nodes read the same EXL3 checkpoint directory (the CUDA front loads only layers `0..31` plus embeddings and skips the LM head and DSpark; the Metal tail maps only shards needed by layers `32..39`, the output head, and optional DSpark).
 
-See [deepseek-v41-handoff.md](deepseek-v41-handoff.md) for the CUDA/Metal KV record formats.
+See [deepseek-v41-handoff.md](deepseek-v41-handoff.md) for the CUDA/Metal KV record formats, and [disaggregated-tcp.md](disaggregated-tcp.md) for the caller-bound TCP handover library and control transport without MCDMA hardware; native GPU executor/sink bindings remain unimplemented.
 
 ## Stage Split and Boundary Geometry
 

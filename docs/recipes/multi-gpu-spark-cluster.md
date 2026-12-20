@@ -269,7 +269,7 @@ tensorfold verify \
 tensorfold verify --check-seal cluster-exactness-seal.json
 ```
 
-See [multi-rank-receipts.md](../multi-rank-receipts.md) for full multi-rank measurement and receipt rules.
+See [multi-rank-receipts.md](../multi-rank-receipts.md) for full multi-rank measurement and receipt rules, and [disaggregated-tcp.md](../disaggregated-tcp.md) for TCP control membership and the caller-bound state handover library (no MCDMA required); the cluster CLI does not supply native GPU execution bindings.
 
 ## 8. Troubleshooting
 

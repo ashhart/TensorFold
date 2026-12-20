@@ -535,7 +535,7 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
         error.Busy => refusals.count(srv, .engine_busy, cx.wait(wait.engine_busy, "the engine is busy; retry shortly", .{})),
         error.Closed => refusals.count(srv, .engine_unavailable, cx.wait(wait.engine_unavailable, "the engine is unavailable; retry after it restarts", .{})),
         error.InvalidSpans => refusals.count(srv, .invalid_request, cx.fail(.request, "the prompt span layout is invalid", .{})),
-        error.InvalidRequest => refusals.count(srv, .invalid_request, if (request.handoff != null) cx.fail(.request, "kv_transfer_params.mcdma_handoff: refused (the server exports states only with --mcdma-produce, for text prompts of 2 tokens or more)", .{}) else cx.fail(.request, "the request does not match the loaded model", .{})),
+        error.InvalidRequest => refusals.count(srv, .invalid_request, if (request.handoff != null) cx.fail(.request, "kv_transfer_params.{s}_handoff: refused (a matching transport exporter and a text prompt of at least 2 tokens are required)", .{@tagName(request.handoff.?.transport)}) else cx.fail(.request, "the request does not match the loaded model", .{})),
         error.Stale => refusals.failure(srv, .engine_stale, cx.fail(.server, "{s}", .{api.stale_message})),
         error.MemoryPressure => blk: {
             if (srv.info.governorBudget() > 0) cx.retry_after_s = 1;

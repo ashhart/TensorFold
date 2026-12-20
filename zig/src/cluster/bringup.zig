@@ -1,5 +1,6 @@
-//! Bring-up until a settled view agrees on the plan: `simulate` on fake_net, `Live` in real time, `onHost` on MCDMA.
+//! Bring-up until a settled view agrees on the plan: `simulate`, `Live`, `onHost`, and `onHostTcp`.
 const std = @import("std");
+const platform = @import("sys");
 const fabric = @import("fabric");
 const node = @import("node.zig");
 const topology = @import("topology.zig");
@@ -7,6 +8,7 @@ const fake_net = @import("fake_net.zig");
 const membership = @import("membership.zig");
 const transport = @import("transport.zig");
 const mcdma_link = @import("mcdma_link.zig");
+const tcp_link = @import("tcp_link.zig");
 
 const Allocator = std.mem.Allocator;
 const words = fabric.words;
@@ -266,6 +268,8 @@ pub const Host = struct {
     live: Options = .{},
     /// After agreeing: hold this long, then say goodbye; null holds until a member says goodbye or is lost.
     hold_ns: ?u64 = 0,
+    prefill: ?@import("disagg_handover.zig").PrefillExecutor = null,
+    handover: @import("disagg_handover.zig").ServerOptions = .{},
 };
 
 /// What a node on a real host saw: the agreement, and what ended the hold.
@@ -310,6 +314,42 @@ pub fn onHost(gpa: Allocator, s: mcdma_link.Spec, inv: node.Inventory, plan: u64
     if (ended) |x| if (x.state != .left) {
         diag.culprit = .{ .name = x.name, .state = x.state };
         reasonFor(o, s, diag);
+        live.leave();
+        return error.MemberLost;
+    };
+    live.leave();
+    var done = outcome;
+    done.ended_by = ended;
+    return done;
+}
+
+/// This node on a real host over authenticated TCP: pairwise control links, plan agreement, hold, clean goodbye.
+pub fn onHostTcp(gpa: Allocator, io: std.Io, s: tcp_link.Spec, secret: *const platform.rank_auth.Secret, inv: node.Inventory, plan: u64, h: Host, out: *std.Io.Writer, diag: *Diag) !Outcome {
+    const t0 = words.nowNs();
+    const handover = @import("disagg_handover.zig");
+    if (h.prefill != null and s.role != .prefill) return error.InvalidServingRole;
+    const serving = if (h.prefill) |executor| try handover.PrefillServer.start(gpa, io, s.listen_host, s.kv_port, secret.*, executor, h.handover) else null;
+    defer if (serving) |server| server.stop();
+    const o = try tcp_link.Open.init(gpa, io, s, secret);
+    defer o.deinit();
+    const connect_ms = (words.nowNs() - t0) / std.time.ns_per_ms;
+    try out.print("tcp: rank {d} of {d} ({s}, {s}), {d} authenticated links up after {d} ms:", .{ s.rank, s.names.len, s.names[s.rank], @tagName(s.role), s.peers.len, connect_ms });
+    for (s.peers) |p| try out.print(" {s} ({s}, {s}:{d}, kv:{d})", .{ p.name, @tagName(p.role), p.host, p.data_port, p.kv_port });
+    try out.writeAll("\n");
+    try out.flush();
+    var live = Live.init(gpa, inv, o.transport(), s.names, plan, h.live);
+    defer live.deinit();
+    const r = live.up() catch |err| {
+        diag.culprit = live.culprit;
+        live.leave();
+        return err;
+    };
+    const outcome: Outcome = .{ .report = r, .leader_name = .of(live.nameOf(r.leader)), .connect_ms = connect_ms };
+    try out.print("cluster up: {d} nodes agree on plan {x:0>16} and view {x:0>16} (leader {s}, epoch {d}) after {d} ms\n", .{ r.nodes, r.plan, r.view, outcome.leader_name.str(), r.epoch, r.agreed_ms });
+    try out.flush();
+    const ended = try live.watch(h.hold_ns);
+    if (ended) |x| if (x.state != .left) {
+        diag.culprit = .{ .name = x.name, .state = x.state };
         live.leave();
         return error.MemberLost;
     };

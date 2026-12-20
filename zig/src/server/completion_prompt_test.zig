@@ -93,6 +93,8 @@ const Capture = struct {
 /// A whole reply's status.
 const Reply = struct {
     status: ?u16 = null,
+    message: [512]u8 = @splat(0),
+    message_len: usize = 0,
 
     fn out(r: *Reply) openai.Out {
         return .{ .ctx = r, .vt = &.{ .open = open, .event = event, .reply = reply } };
@@ -102,9 +104,13 @@ const Reply = struct {
 
     fn event(_: *anyopaque, _: ?json.Value) error{Closed}!void {}
 
-    fn reply(ctx: *anyopaque, status: u16, _: json.Value) void {
+    fn reply(ctx: *anyopaque, status: u16, value: json.Value) void {
         const r: *Reply = @ptrCast(@alignCast(ctx));
         r.status = status;
+        if (value.field("error")) |failure| if (failure.field("message")) |m| if (m.str()) |text| {
+            r.message_len = @min(text.len, r.message.len);
+            @memcpy(r.message[0..r.message_len], text[0..r.message_len]);
+        };
     }
 };
 
@@ -211,5 +217,90 @@ test "handoff route refuses an explicit effective limit above one" {
     for ([_][]const u8{ "", ",\"max_tokens\":1", ",\"max_completion_tokens\":1", ",\"max_tokens\":1,\"max_completion_tokens\":8" }) |limits| {
         try std.testing.expectEqual(@as(?u16, 200), try handoffStatus(&backend, limits));
         try std.testing.expectEqual(@as(u32, 1), backend.max_tokens);
+    }
+}
+
+/// Calls the real HTTP completion path and LaneHost, with only the family execution supplied by Fake.
+fn transportStatus(engine: api.Engine, requested: ?api.LaneHost.Export.Transport) !Reply {
+    var text: ByteText = .{};
+    const server = try Server.init(std.testing.allocator, std.testing.io, engine, text.text(), .{
+        .served_name = "m",
+        .model_ids = &.{"m"},
+        .enable_thinking = false,
+        .use_drafts = false,
+    }, null);
+    defer server.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const handoff = if (requested) |transport| try std.fmt.allocPrint(a, ",\"kv_transfer_params\":{{\"{s}_handoff\":{{\"id\":\"00112233445566778899aabbccddeeff\"}}}}", .{@tagName(transport)}) else "";
+    const raw = (try json.parse(a, try std.fmt.allocPrint(a, "{{\"model\":\"m\",\"max_tokens\":1,\"prompt\":[11,12,13]{s}}}", .{handoff}))).ok;
+    var conn: Conn = .{ .fd = -1, .peer = "", .buf = &.{}, .gpa = a };
+    var reply: Reply = .{};
+    openai.run(server, a, reply.out(), .{ .conn = &conn }, false, raw);
+    return reply;
+}
+
+test "tcp revision: HTTP handoff transport reaches real LaneHost admission and only its matching exporter" {
+    const lanes = @import("lanes");
+    const Export = api.LaneHost.Export;
+    const Recorder = struct {
+        target: *lanes.fake.Fake,
+        calls: u32 = 0,
+        transport: ?Export.Transport = null,
+        fn bytes(_: *anyopaque, _: u32) u64 {
+            return 0;
+        }
+        fn save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!*anyopaque {
+            const x: *@This() = @ptrCast(@alignCast(ptr));
+            return x.target.save(@ptrCast(@alignCast(owner.?)), at);
+        }
+        fn restore(_: *anyopaque, _: ?*anyopaque, _: *anyopaque) anyerror!void {}
+        fn drop(ptr: *anyopaque, saved: *anyopaque) void {
+            const x: *@This() = @ptrCast(@alignCast(ptr));
+            x.target.drop(saved);
+        }
+        fn exported(ptr: *anyopaque, h: Export.Handoff, _: []const u32, saved: *anyopaque) void {
+            const x: *@This() = @ptrCast(@alignCast(ptr));
+            x.calls += 1;
+            x.transport = h.transport;
+            x.target.drop(saved);
+        }
+        fn failed(_: *anyopaque, _: Export.Handoff, _: []const u8) void {}
+    };
+    for ([_]?Export.Transport{ null, .mcdma, .tcp }) |bound| {
+        var cfg = try lanes.Config.init(std.testing.allocator, .{ .exact_width = 1 }, 1, 7);
+        defer cfg.deinit(std.testing.allocator);
+        var target: lanes.fake.Fake = .{ .gpa = std.testing.allocator };
+        defer target.deinit();
+        var clock: lanes.fake.FixedClock = .{};
+        var core = lanes.Engine.init(std.testing.allocator, &cfg, target.backend(), clock.clock());
+        defer core.deinit();
+        var host = api.LaneHost.init(std.testing.allocator, std.testing.io, &core, .{ .lanes = 1 });
+        var record: Recorder = .{ .target = &target };
+        if (bound) |transport| host.handoff.exporter = .{
+            .ptr = &record,
+            .transport = transport,
+            .snapshots = .{ .ptr = &record, .vtable = &.{ .bytes = Recorder.bytes, .save = Recorder.save, .restore = Recorder.restore, .drop = Recorder.drop } },
+            .exported = Recorder.exported,
+            .failed = Recorder.failed,
+        };
+        try host.start();
+        defer host.stop();
+        try std.testing.expectEqual(@as(?u16, 200), (try transportStatus(host.engine(), null)).status);
+        for ([_]Export.Transport{ .mcdma, .tcp }) |requested| {
+            const before = record.calls;
+            const reply = try transportStatus(host.engine(), requested);
+            if (bound != null and bound.? == requested) {
+                try std.testing.expectEqual(@as(?u16, 200), reply.status);
+                try std.testing.expectEqual(before + 1, record.calls);
+                try std.testing.expectEqual(requested, record.transport.?);
+            } else {
+                try std.testing.expectEqual(@as(?u16, 400), reply.status);
+                const field = if (requested == .tcp) "kv_transfer_params.tcp_handoff" else "kv_transfer_params.mcdma_handoff";
+                try std.testing.expect(std.mem.indexOf(u8, reply.message[0..reply.message_len], field) != null);
+                try std.testing.expectEqual(before, record.calls);
+            }
+        }
     }
 }
