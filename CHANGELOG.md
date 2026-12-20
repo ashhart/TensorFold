@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Align Myelin Day-0 opt-in defaults, --myelin 501 API gate, explicit-only cache, CUDA CLI flags, and docs/myelin.md (#10797)
+
 - Fix NemoChonk Metal mapped-expert NAX prefill threadgroup dispatch (256 -> 128 threads, #10771) (#10796)
 
 - Update stale native Metal/CUDA host test fixtures so `zig build test-native` compiles and passes (Carries #10750) (#10792)
