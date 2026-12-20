@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Bring Muse-Glimmer-1.5 Metal 4 BF16 path to roofline with fused norms/QKVG/SwiGLU, Split-K NAX attention, and DFlash-2 Q4 LM head (Carries #10726) (#10766)
+
 - Collect running prefix hashes once per fair-scheduler admission into an inline 64-entry set with hash-map spill (Carries #10739, Fixes #10718) (#10760)
 
 - Update remaining 7_168 Vulkan ceiling expectation in `web/tests/test_hardware_estimator.py` to 8_192 (#10763)
