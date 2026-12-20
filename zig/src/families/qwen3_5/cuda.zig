@@ -149,5 +149,9 @@ test {
     _ = @import("cuda_prefill_adapter_test.zig");
 }
 
+test {
+    _ = @import("cuda_prefill_tail_test.zig");
+}
+
 pub const exlr8 = @import("cuda_exlr8.zig");
 pub const exlr8_weights = @import("cuda_exlr8_weights.zig");
