@@ -12,6 +12,8 @@ const update_cmd = @import("update_cmd.zig");
 test "cli.wants and cluster wizard precedence separate wizard commands from file-based cluster.cli" {
     try std.testing.expect(cli.wants(&.{"doctor"}));
     try std.testing.expect(cli.wants(&.{ "doctor", "--json" }));
+    try std.testing.expect(cli.wants(&.{"bench"}));
+    try std.testing.expect(cli.wants(&.{ "bench", "--url", "http://127.0.0.1:8080", "--suite", "decode" }));
     try std.testing.expect(cli.wants(&.{"update"}));
     try std.testing.expect(cli.wants(&.{ "update", "--check", "--json" }));
     try std.testing.expect(cli.wants(&.{"cluster"}));
@@ -47,6 +49,14 @@ test "cli.dispatch: doctor --help and doctor --json succeed without devices" {
     const help_rc = try cli.dispatch(a, a, io, &out.writer, &err_w.writer, &env, &.{ "doctor", "--help" });
     try std.testing.expectEqual(@as(u8, 0), help_rc);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "tensorfold doctor") != null);
+
+    out.clearRetainingCapacity();
+    err_w.clearRetainingCapacity();
+    const bench_help_rc = try cli.dispatch(a, a, io, &out.writer, &err_w.writer, &env, &.{ "bench", "--help" });
+    try std.testing.expectEqual(@as(u8, 0), bench_help_rc);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "tensorfold bench") != null);
+    const bench_bad_rc = try cli.dispatch(a, a, io, &out.writer, &err_w.writer, &env, &.{ "bench", "--url", "ftp://bad" });
+    try std.testing.expectEqual(@as(u8, 2), bench_bad_rc);
 
     out.clearRetainingCapacity();
     err_w.clearRetainingCapacity();

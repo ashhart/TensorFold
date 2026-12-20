@@ -58,6 +58,7 @@ const usage =
     \\       tensorfold log [list|show ID|follow] [PATH] [--json]   (the request journal, read-only)
     \\       tensorfold tune --catalog|--show|--reset|--verify-profile PATH [--json]
     \\       tensorfold verify --model MODEL [--url URL] [--out PATH] [--json]
+    \\       tensorfold bench [--url URL] [--suite NAME] [--out PATH] [--markdown PATH] [--json]
     \\       tensorfold lanes MODEL PROMPTS.json [--solo] [--max-tokens N] [--no-drafts] [sampling as run] [--report PATH]
     \\                (every prompt through the lane core at once, or one at a time with --solo)
     \\       tensorfold config validate FILE

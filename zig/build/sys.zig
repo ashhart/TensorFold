@@ -46,6 +46,7 @@ const Walk = struct {
                 m.addImport("flashnext_memory", w.memory(target));
             const needs_cli_opts = ends(path, "cli/cli.zig") or ends(path, "cli/cli_dispatch_test.zig") or
                 ends(path, "cli/cli_wiring_ux_test.zig") or ends(path, "cli/tests.zig") or ends(path, "cli/update_cmd.zig") or
+                ends(path, "cli/bench.zig") or ends(path, "cli/bench_test.zig") or
                 ends(path, "src/main.zig");
             if (needs_cli_opts and !m.import_table.contains("cli_build_options"))
                 m.addOptions("cli_build_options", w.cliOptions());
