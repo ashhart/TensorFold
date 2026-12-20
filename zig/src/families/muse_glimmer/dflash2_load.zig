@@ -40,6 +40,8 @@ pub const LoadedWeights = struct {
 };
 
 pub const Q8Packed = struct {
+    layer_bits: cfg.PackBits = .q8,
+    lmh_bits: cfg.PackBits = .q8,
     fc_q8: Q8Mat = .{},
     sel_proj_q8: Q8Mat = .{},
     q8_wp: ?mtl.Buffer = null,
@@ -182,8 +184,10 @@ pub fn packQ8(
     c: DConfig,
     loaded: *LoadedWeights,
     target_lm_head: exl3_w.Linear,
+    layer_bits: cfg.PackBits,
+    lmh_bits: cfg.PackBits,
 ) !Q8Packed {
-    var out = Q8Packed{};
+    var out = Q8Packed{ .layer_bits = layer_bits, .lmh_bits = lmh_bits };
     errdefer out.deinit();
 
     const H = c.hidden;
@@ -193,25 +197,30 @@ pub fn packQ8(
     const V = c.vocab;
     const DYN = c.convDynDim();
 
-    const can_q8 = pipes.q8_quant != null and pipes.q8_nax_bf16 != null and
-        pipes.q8_nax_f32 != null and pipes.q8_nax_gu_swiglu != null and
-        pipes.q4_quant != null and pipes.q4_nax_f32 != null and
-        (H & 511) == 0 and (I & 511) == 0 and (Q & 511) == 0 and
-        (KV & 15) == 0 and (DYN & 15) == 0 and (c.sel_rank & 15) == 0 and (V & 15) == 0;
-    if (!can_q8) return out;
+    const qp_lay = pipes.quantPipe(layer_bits) orelse return out;
+    const qp_lmh = pipes.quantPipe(lmh_bits) orelse return out;
+    const bn_mask: u32 = @max(layer_bits.denseBn(), lmh_bits.denseBn()) - 1;
+    const k_mask: u32 = if (layer_bits == .q8 or lmh_bits == .q8) 511 else 255;
+    const can_pack = pipes.densePipe(layer_bits, false, false) != null and
+        pipes.densePipe(lmh_bits, true, false) != null and
+        pipes.guSwigluPipe(layer_bits) != null and
+        (H & k_mask) == 0 and (I & k_mask) == 0 and (Q & k_mask) == 0 and
+        (KV & bn_mask) == 0 and (DYN & bn_mask) == 0 and (c.sel_rank & bn_mask) == 0 and (V & bn_mask) == 0;
+    if (!can_pack) return out;
 
     const PackCursor = struct {
+        bits: cfg.PackBits,
         wp: usize = 0,
         sp: usize = 0,
         fn alloc(self: *@This(), n: u32, k: u32) Q8Mat {
             const m = Q8Mat{ .wp_off = self.wp, .sp_off = self.sp };
             const elems: usize = @as(usize, n) * @as(usize, k);
-            self.wp += elems;
-            self.sp += elems / 32;
+            self.wp += self.bits.wpBytes(elems);
+            self.sp += self.bits.spBytes(elems);
             return m;
         }
     };
-    var cur = PackCursor{};
+    var cur = PackCursor{ .bits = layer_bits };
     out.fc_q8 = cur.alloc(H, c.ntaps * H);
     out.sel_proj_q8 = cur.alloc(c.sel_rank, H);
     for (loaded.layers) |*lay| {
@@ -226,35 +235,35 @@ pub fn packQ8(
         lay.mconv_q8 = cur.alloc(DYN, H);
     }
 
-    const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+    const is_exl3_opt = (target_lm_head == .exl3) or (layer_bits == .q4);
+    const opts = (if (is_exl3_opt) mtl.ResourceOptions.private else mtl.ResourceOptions.shared) | mtl.ResourceOptions.untracked;
     out.q8_wp = try device.buffer(cur.wp, opts);
     out.q8_sp = try device.buffer(cur.sp, opts);
     // Pack drafter copy of target lm_head as Q4_g64 (4.5 bpw -> 0.75 GB, zero acceptance loss)
     const lmh_elems: usize = @as(usize, V) * @as(usize, H);
-    out.lmh_wp = try device.buffer(lmh_elems / 2, opts);
-    out.lmh_sp = try device.buffer(lmh_elems / 16, opts);
+    out.lmh_wp = try device.buffer(lmh_bits.wpBytes(lmh_elems), opts);
+    out.lmh_sp = try device.buffer(lmh_bits.spBytes(lmh_elems), opts);
 
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const cb = queue.commandBufferUnretained();
     const enc = cb.compute(.concurrent);
-    const qp = pipes.q8_quant.?;
-    dispatchPack(enc, qp, loaded.fc, out.q8_wp.?, out.q8_sp.?, out.fc_q8, H, c.ntaps * H);
-    dispatchPack(enc, qp, loaded.sel_proj, out.q8_wp.?, out.q8_sp.?, out.sel_proj_q8, c.sel_rank, H);
+    dispatchPack(enc, qp_lay, loaded.fc, out.q8_wp.?, out.q8_sp.?, out.fc_q8, H, c.ntaps * H);
+    dispatchPack(enc, qp_lay, loaded.sel_proj, out.q8_wp.?, out.q8_sp.?, out.sel_proj_q8, c.sel_rank, H);
     for (loaded.layers) |*lay| {
-        dispatchPack(enc, qp, lay.q_proj, out.q8_wp.?, out.q8_sp.?, lay.q_q8, Q, H);
-        dispatchPack(enc, qp, lay.k_proj, out.q8_wp.?, out.q8_sp.?, lay.k_q8, KV, H);
-        dispatchPack(enc, qp, lay.v_proj, out.q8_wp.?, out.q8_sp.?, lay.v_q8, KV, H);
-        dispatchPack(enc, qp, lay.o_proj, out.q8_wp.?, out.q8_sp.?, lay.o_q8, H, Q);
-        dispatchPack(enc, qp, lay.mlp_gate, out.q8_wp.?, out.q8_sp.?, lay.mlp_gate_q8, I, H);
-        dispatchPack(enc, qp, lay.mlp_up, out.q8_wp.?, out.q8_sp.?, lay.mlp_up_q8, I, H);
-        dispatchPack(enc, qp, lay.mlp_down, out.q8_wp.?, out.q8_sp.?, lay.mlp_down_q8, H, I);
-        dispatchPack(enc, qp, lay.aconv_proj, out.q8_wp.?, out.q8_sp.?, lay.aconv_q8, DYN, H);
-        dispatchPack(enc, qp, lay.mconv_proj, out.q8_wp.?, out.q8_sp.?, lay.mconv_q8, DYN, H);
+        dispatchPack(enc, qp_lay, lay.q_proj, out.q8_wp.?, out.q8_sp.?, lay.q_q8, Q, H);
+        dispatchPack(enc, qp_lay, lay.k_proj, out.q8_wp.?, out.q8_sp.?, lay.k_q8, KV, H);
+        dispatchPack(enc, qp_lay, lay.v_proj, out.q8_wp.?, out.q8_sp.?, lay.v_q8, KV, H);
+        dispatchPack(enc, qp_lay, lay.o_proj, out.q8_wp.?, out.q8_sp.?, lay.o_q8, H, Q);
+        dispatchPack(enc, qp_lay, lay.mlp_gate, out.q8_wp.?, out.q8_sp.?, lay.mlp_gate_q8, I, H);
+        dispatchPack(enc, qp_lay, lay.mlp_up, out.q8_wp.?, out.q8_sp.?, lay.mlp_up_q8, I, H);
+        dispatchPack(enc, qp_lay, lay.mlp_down, out.q8_wp.?, out.q8_sp.?, lay.mlp_down_q8, H, I);
+        dispatchPack(enc, qp_lay, lay.aconv_proj, out.q8_wp.?, out.q8_sp.?, lay.aconv_q8, DYN, H);
+        dispatchPack(enc, qp_lay, lay.mconv_proj, out.q8_wp.?, out.q8_sp.?, lay.mconv_q8, DYN, H);
     }
     switch (target_lm_head) {
         .bf16 => |ref| {
-            dispatchPack(enc, pipes.q4_quant.?, ref, out.lmh_wp.?, out.lmh_sp.?, .{}, V, H);
+            dispatchPack(enc, qp_lmh, ref, out.lmh_wp.?, out.lmh_sp.?, .{}, V, H);
             enc.end();
             cb.commit();
             cb.wait();
@@ -265,8 +274,28 @@ pub fn packQ8(
             cb.commit();
             cb.wait();
             if (cb.failure() != null) return error.MuseGlimmerGpuFailed;
-            try exl3_dflash.packExl3LmHead(device, queue, pipes.q4_quant.?, em, V, H, out.lmh_wp.?, out.lmh_sp.?);
+            try exl3_dflash.packExl3LmHead(device, queue, qp_lmh, lmh_bits, em, V, H, out.lmh_wp.?, out.lmh_sp.?);
         },
+    }
+    if (is_exl3_opt) {
+        // Evict clean BF16 mmap pages for <=16-row draft weights (fc/k/v stay live for >16-row prefill).
+        const evictRef = struct {
+            fn go(bytes: []const u8, r: Ref, n: u32, k: u32) void {
+                const len: usize = @as(usize, n) * @as(usize, k) * 2;
+                if (r.off + len <= bytes.len) store.evictMmapPages(bytes[r.off .. r.off + len]);
+            }
+        }.go;
+        const mb = loaded.map.bytes;
+        evictRef(mb, loaded.sel_proj, c.sel_rank, H);
+        for (loaded.layers) |lay| {
+            evictRef(mb, lay.q_proj, Q, H);
+            evictRef(mb, lay.o_proj, H, Q);
+            evictRef(mb, lay.mlp_gate, I, H);
+            evictRef(mb, lay.mlp_up, I, H);
+            evictRef(mb, lay.mlp_down, H, I);
+            evictRef(mb, lay.aconv_proj, DYN, H);
+            evictRef(mb, lay.mconv_proj, DYN, H);
+        }
     }
     return out;
 }
