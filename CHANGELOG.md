@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Dedupe tier_residency prefetch experts via O(1) inline bitset instead of O(n^2) prefix rescan (joshuaswarren) (#10819)
+
 - Wire GPU full sampler (`tf_sample_full_f32`), GPU FP32 grammar mask, and `root_copies` into NemoChonk Metal decode and tree verify (Carries #10729) (#10772)
 
 - Add fresh-vs-shared cache_salt follow-up benchmark tool and tests (Droptops) (#10820)
