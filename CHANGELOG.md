@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Wire opt-in --auto-serve-tuner (off|shadow|canary) into live LaneHost with single-knob prefill_chunk canary and automatic rollback (#10810)
+
 - Add independent HF/PyTorch Day-0 parity harness with 6 Metal+CUDA dense/MoE receipts and fix day0_add_norm reduction invariance (#10808)
 
 - Fix NemoChonk Metal mapped-expert NAX prefill threadgroup dispatch (256 -> 128 threads, #10771) (#10796)
