@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: expand `/v1/decisions` host tests with 16 numeric parity assertions against Python v0.6.6 covering choice probabilities, yes/no responses, temperature scaling, label mass, tie-breaking, and expected scores (#10853; carries #10850).
+
 - fix(tools): validate qr_collect server origins, payloads, follow batches, and Unix sockets (#9640).
 
 - Fix Windows first-pass flakes in sleep_wake_wiring_test and multi-GiB sparse test fixtures (#10848)
