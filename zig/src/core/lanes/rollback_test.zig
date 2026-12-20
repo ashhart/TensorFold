@@ -306,3 +306,73 @@ test "rollback: a cancel at each ask of a prompt pass, whole or between a peer's
     };
     try expect(cut >= 24);
 }
+
+fn checkPrefix(r: *Rig, s: *sm.Stream, prompt: []const u32, want: []const u32) !void {
+    const n = s.emitted().len;
+    try expect(n <= want.len);
+    try std.testing.expectEqualSlices(u32, prompt, s.context.items[0..s.prompt_len]);
+    try std.testing.expectEqualSlices(u32, want[0..n], s.emitted());
+    if (s.finished) {
+        try expect(r.target.cache(s) == null);
+        if (s.reason != .cancelled) try expect(n == want.len);
+    } else {
+        const rows = r.target.cache(s) orelse return error.MissingCache;
+        try std.testing.expectEqualSlices(u32, s.context.items[0..rows.len], rows);
+    }
+}
+
+test "bounded cache: mixed draft outcomes preserve both prefixes through cancellation and slot reuse" {
+    const requests = [_]Req{
+        .{ .prompt = &p3, .max_new = 24 },
+        .{ .prompt = &p2, .max_new = 24, .sampling = other },
+        .{ .prompt = &p1, .max_new = 12, .sampling = sampled },
+    };
+    const want = [_][]u32{ try decode(requests[0]), try decode(requests[1]), try decode(requests[2]) };
+    defer for (want) |tokens| gpa.free(tokens);
+    const heads = [_]usize{ 0, 1, every };
+    const depth = 3;
+    var rejected = false;
+    var partial = false;
+    var full = false;
+    for (0..std.math.pow(usize, heads.len, depth)) |code| for (0..2) |victim| {
+        errdefer std.debug.print("head schedule {d}, cancel slot {d}\n", .{ code, victim });
+        const r = try Rig.create(0, 0);
+        defer r.destroy();
+        var ids = [2]usize{ 0, 1 };
+        for (ids) |i| try r.engine.addStream(try r.open(i, requests[i]));
+        var digits = code;
+        for (0..depth) |_| {
+            r.target.head_accepts = heads[digits % heads.len];
+            digits /= heads.len;
+            const tracked = &r.streams[victim];
+            const before = tracked.drafted;
+            const kept = tracked.accepted;
+            try r.step();
+            const drafted = tracked.drafted - before;
+            const accepted = tracked.accepted - kept;
+            rejected = rejected or (drafted > 0 and accepted == 0);
+            partial = partial or (accepted > 0 and accepted < drafted);
+            full = full or (drafted > 0 and accepted == drafted);
+            for (ids, 0..) |i, slot| try checkPrefix(r, &r.streams[slot], requests[i].prompt, want[i]);
+        }
+        const old = &r.streams[victim];
+        try expect(!old.finished);
+        r.engine.discard(old);
+        try expect(old.finished and old.reason == .cancelled);
+        try checkPrefix(r, old, requests[victim].prompt, want[victim]);
+        ids[victim] = 2;
+        try r.engine.addStream(try r.open(victim, requests[2]));
+        for (0..48) |_| {
+            if (r.engine.activeCount() == 0) break;
+            try r.step();
+            for (ids, 0..) |i, slot| try checkPrefix(r, &r.streams[slot], requests[i].prompt, want[i]);
+        }
+        try expect(r.engine.activeCount() == 0 and r.target.lanes.count() == 0);
+        for (ids, 0..) |i, slot| {
+            const s = &r.streams[slot];
+            try expect(s.finished and s.reason != .cancelled);
+            try std.testing.expectEqualSlices(u32, want[i], s.emitted());
+        }
+    };
+    try expect(rejected and partial and full);
+}
