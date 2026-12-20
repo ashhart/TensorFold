@@ -199,6 +199,11 @@ pub fn configInt(a: Allocator, io: std.Io, dir: []const u8, key: []const u8) ?u6
 
 /// config.json's model_type in `a`, "unknown" when unreadable.
 pub fn modelType(a: Allocator, io: std.Io, dir: []const u8) []const u8 {
+    if (@import("core").gguf.admit.isGgufPath(dir)) {
+        var ignored: []const u8 = "";
+        const info = @import("core").gguf.admit.inspectFile(a, a, io, dir, &ignored) catch return "unknown";
+        return a.dupe(u8, info.model_type) catch "unknown";
+    }
     const text = @import("checkpoint_config").optional(a, io, dir) orelse
         return if (@import("checkpoint_config").isMistralLarge5Dir(io, dir)) "mistral_large5" else "unknown";
     var parsed = std.json.parseFromSlice(std.json.Value, a, text, .{}) catch return "unknown";

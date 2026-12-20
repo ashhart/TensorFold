@@ -149,6 +149,16 @@ fn kindOf(text: model_text.Text, model_type: ?[]const u8) Kind {
 
 /// The candidate's identity from its folder; `template_fixed`: --chat-template reads no native renderer either.
 pub fn resolve(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_type: []const u8, template_fixed: bool) !?Identity {
+    if (@import("gguf_refusal.zig").isGguf(dir)) {
+        var ignored: []const u8 = "";
+        const gg = @import("gguf_text.zig").GgufText.load(gpa, io, dir, null, a, &ignored) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return null,
+        };
+        defer gg.deinit();
+        const text = gg.text();
+        return .{ .kind = .template, .tokenizer = try gg.identity(a), .eos = try a.dupe(u32, text.eosIds()), .template = try a.dupe(u8, text.templateSource()), .structure = try gg.identity(a) };
+    }
     const own = kindOfModel(model_type);
     const kind: Kind = if (template_fixed and own == .native_deepseek) .template else own;
     if (kind == .native_nemochonk) {

@@ -567,4 +567,5 @@ test {
     _ = @import("images_edits_test.zig");
     _ = @import("oecp_test.zig");
     _ = @import("server_gpa.zig");
+    _ = @import("gguf_serve_test.zig");
 }

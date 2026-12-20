@@ -55,6 +55,7 @@ pub const HfText = struct {
     tok: tokenizer.Tokenizer,
     native_kimi: ?*KimiText = null,
     native_nemochonk: ?*NemochonkText = null,
+    native_gguf: ?*@import("gguf_text.zig").GgufText = null,
     source: []const u8 = "",
     release_tokenizer_json: ?[]const u8 = null,
     native_deepseek: bool = false,
@@ -80,6 +81,7 @@ pub const HfText = struct {
         t.* = .{ .gpa = gpa, .arena = .init(gpa), .tok = undefined };
         errdefer t.arena.deinit();
         const a = t.arena.allocator();
+        if (@import("gguf_refusal.zig").isGguf(dir)) return @import("gguf_text.zig").GgufText.loadInto(t, gpa, io, dir, template_override, pa, problem);
         const probe = readJson(io, a, dir, "config.json");
         if (probe == .object) if (probe.object.get("model_type")) |kind| if (kind == .string and
             (std.mem.eql(u8, kind.string, "kimi_k3") or std.mem.eql(u8, kind.string, "kimi_k31")))
@@ -215,7 +217,7 @@ pub const HfText = struct {
     pub fn deinit(t: *HfText) void {
         if (t.compiled) |*c| c.deinit();
         if (t.tool_compiled) |*c| c.deinit();
-        if (t.native_kimi) |kimi| kimi.deinit() else if (t.native_nemochonk) |nc| nc.deinit() else t.tok.deinit();
+        if (t.native_gguf) |gg| gg.deinit() else if (t.native_kimi) |kimi| kimi.deinit() else if (t.native_nemochonk) |nc| nc.deinit() else t.tok.deinit();
         t.arena.deinit();
         t.gpa.destroy(t);
     }
@@ -243,6 +245,7 @@ pub const HfText = struct {
     }
 
     pub fn text(t: *HfText) model_text.Text {
+        if (t.native_gguf) |gg| return gg.text();
         if (t.native_kimi) |kimi| return kimi.text();
         if (t.native_nemochonk) |nc| return nc.text();
         return .{ .exact_token_bytes = if (t.tok.decoder) |*d| d.tokenLocal() else false, .native_deepseek = t.native_deepseek and t.compiled == null, .native_inkling2 = t.native_inkling2 and (t.compiled != null or t.tool_compiled != null), .positional_without_tools = t.positional_without_tools, .positional_with_tools = t.positional_with_tools, .native_ernie = @import("hf_marks.zig").ernieActive(&t.tok), .deferred_native = @import("deferred_tools.zig").native(if (t.tool_source.len > 0) t.tool_source else t.source), .ctx = t, .vtable = &.{
@@ -267,7 +270,7 @@ pub const HfText = struct {
     }
 
     pub fn identity(t: *const HfText, a: Allocator) Allocator.Error![32]u8 {
-        return if (t.native_kimi) |kimi| kimi.identity() else if (t.native_nemochonk) |nc| nc.identity() else tokenizer.identity(&t.tok, a);
+        return if (t.native_gguf) |gg| gg.identity(a) else if (t.native_kimi) |kimi| kimi.identity() else if (t.native_nemochonk) |nc| nc.identity() else tokenizer.identity(&t.tok, a);
     }
 
     fn specialFn(ctx: *anyopaque, id: u32) bool {
@@ -365,6 +368,7 @@ pub const HfText = struct {
 
     /// What renders chat, for the start-up line: an operator sees when a checkpoint's own Jinja goes unused.
     pub fn renderer(t: *const HfText) []const u8 {
+        if (t.native_gguf) |gg| return gg.renderer();
         if (t.native_nemochonk != null) return "native Mistral Tekken v15";
         if (t.native_kimi != null) return "native Kimi XTML";
         if (t.native_deepseek) return if (t.unread_template) "the DeepSeek-V4.x encoder (encoding.py); the checkpoint's own chat template is not used, --chat-template FILE uses it" else "the DeepSeek-V4.x encoder (encoding.py)";
