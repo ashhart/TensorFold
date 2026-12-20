@@ -1,12 +1,13 @@
 //! DeepSeek-V4.1 EXL3 Metal lane: exact TwoSum kernels, fast indirect MoE, opt-in TensorOps prefill, fast decode.
 const std = @import("std");
 const mtl = @import("metal");
+const environment = @import("sys").environment;
 const Config = @import("dsv41").config.Config;
-const x3 = @import("exl3_proj").exl3_projection;
+pub const x3 = @import("exl3_proj").exl3_projection;
 pub const x3_fast = @import("exl3_proj").exl3_fast;
 pub const x3_to = @import("exl3_proj").exl3_tensorops;
 pub const x3_to_moe = @import("exl3_proj").exl3_tensorops_moe;
-const x3_fd = @import("exl3_proj").exl3_fast_decode;
+pub const x3_fd = @import("exl3_proj").exl3_fast_decode;
 const xe = @import("experts_exl3.zig");
 const reglean = @import("exl3_reglean.zig");
 const glue = @import("glue.zig");
@@ -94,7 +95,8 @@ pub const Pipes = struct {
         if (fail_after_fast) return error.InjectedLoadFailure;
         var fd: ?x3_fd.Pipelines = null;
         if (opts.fast_decode) {
-            fd = x3_fd.Pipelines.load(device) catch |err| switch (err) {
+            const fp32 = try environment.read(bool, "TF_EXL3_FAST_DECODE_FP32", false);
+            fd = x3_fd.Pipelines.loadWith(device, .{ .plain_fp32 = fp32 }) catch |err| switch (err) {
                 error.UnsupportedExl3Simd => blk: {
                     std.log.warn("dsv41 metal: fast decode kernels unavailable; using the exact EXL3 lane", .{});
                     break :blk null;

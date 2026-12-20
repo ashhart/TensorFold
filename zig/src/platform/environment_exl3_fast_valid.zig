@@ -9,6 +9,8 @@ fn Cases(comptime Case: type) type {
             .{ .name = "TF_EXL3_FAST", .raw = "0", .n = 0 },
             .{ .name = "TF_EXL3_FAST_DECODE", .raw = "0", .n = 0 },
             .{ .name = "TF_EXL3_FAST_DECODE", .raw = "1", .n = 1 },
+            .{ .name = "TF_EXL3_FAST_DECODE_FP32", .raw = "0", .n = 0 },
+            .{ .name = "TF_EXL3_FAST_DECODE_FP32", .raw = "1", .n = 1 },
             .{ .name = "TF_EXL3_FAST", .raw = "1", .n = 1 },
             .{ .name = "TF_EXL3_FAST_MOE128", .raw = "0", .n = 0 },
             .{ .name = "TF_EXL3_FAST_MOE128", .raw = "1", .n = 1 },

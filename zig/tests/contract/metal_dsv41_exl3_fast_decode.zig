@@ -47,6 +47,7 @@ fn spec(v: Variant, name: []const u8) c.Spec {
             .r1 => served(1),
             .r2 => served(2),
             .r4 => served(4),
+            .r8 => served(8),
         },
         .sums = .{ .exact = true, .why = "compensated TwoSum on every product and reduction: bit-equal to the exact lane" },
     };

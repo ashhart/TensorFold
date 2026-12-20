@@ -59,6 +59,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_EXL3_DISP` | release, tool, test | logs |
 | `TF_EXL3_FAST` | tool, test | other |
 | `TF_EXL3_FAST_DECODE` | tool, test | other |
+| `TF_EXL3_FAST_DECODE_FP32` | release, tool, test | other |
 | `TF_EXL3_FAST_MOE128` | tool, test | other |
 | `TF_EXL3_METAL_SMALL_M` | release, tool, test | other |
 | `TF_EXL3_PDL` | release, tool, test | other |

@@ -6,6 +6,10 @@ using namespace metal;
 #define TF_FAST_DECODE_CTL 0
 #endif
 
+#ifndef TF_FAST_DECODE_PLAIN_FP32
+#define TF_FAST_DECODE_PLAIN_FP32 0
+#endif
+
 constant constexpr float kTfDecRotate = 0.08838834764831845f;
 
 struct TfExl3FastDecodeArgs {
@@ -120,6 +124,40 @@ inline float2 tf_dec_pair(float hi, float lo) {
   return float2(n, (hi - (n - v)) + (lo - v));
 }
 
+// Plain FP32 mode: one FMA an accumulation, no TwoSum error terms anywhere; otherwise the exact idiom.
+#if TF_FAST_DECODE_PLAIN_FP32
+#define TF_DEC_LO_DECL(R)
+#define TF_DEC_LO_INIT(r)
+#define TF_DEC_LO_BIND(r)
+#define TF_DEC_ACC(HI, LO, X, W) ((HI) = fma(float2(float(X)), (W), (HI)))
+#define TF_DEC_MERGE(HI, LO, BHI, BLO) ((HI) += (BHI))
+#define TF_DEC_PAIR(HI, LO) float2((HI), 0.0f)
+#define TF_DEC_WARP_DECL
+#define TF_DEC_WARP_ACC(HIGH, LOW, P) ((HIGH) += (P).x)
+#define TF_DEC_WARP_TOTAL(HIGH, LOW) (HIGH)
+inline float tf_dec_out_sum(float2 p0, float2 p1) { return p0.x + p1.x; }
+#else
+#define TF_DEC_LO_DECL(R) float2 l0[R], l1[R], l2[R], l3[R]
+#define TF_DEC_LO_INIT(r) l0[r] = float2(0.0f); l1[r] = float2(0.0f); l2[r] = float2(0.0f); l3[r] = float2(0.0f)
+#define TF_DEC_LO_BIND(r) float2 lo = l0[r]
+#define TF_DEC_ACC(HI, LO, X, W) tf_dec_tsum((HI), (LO), float2(float(X)) * (W))
+#define TF_DEC_MERGE(HI, LO, BHI, BLO) tf_dec_merge((HI), (LO), (BHI), (BLO))
+#define TF_DEC_PAIR(HI, LO) tf_dec_pair((HI), (LO))
+#define TF_DEC_WARP_DECL float low = 0.0f
+#define TF_DEC_WARP_ACC(HIGH, LOW, P) \
+  do { \
+    const float next = (HIGH) + (P).x; \
+    const float part = next - (HIGH); \
+    (LOW) += ((HIGH) - (next - part)) + ((P).x - part) + (P).y; \
+    (HIGH) = next; \
+  } while (false)
+#define TF_DEC_WARP_TOTAL(HIGH, LOW) ((HIGH) + (LOW))
+inline float tf_dec_out_sum(float2 p0, float2 p1) {
+  const float s0 = p0.x + p1.x, v0 = s0 - p0.x;
+  return s0 + ((p0.x - (s0 - v0)) + (p1.x - v0) + p0.y + p1.y);
+}
+#endif
+
 template <uint R, uint H, bool Aligned4>
 inline void tf_dec_body(const device ushort* x, const device ushort* su, const device uchar* trellis,
                         device float* sums, constant TfExl3FastDecodeArgs& a,
@@ -133,10 +171,10 @@ inline void tf_dec_body(const device ushort* x, const device ushort* su, const d
   const uint hb0 = (h_blocks * sg) >> 3u, hb1 = (h_blocks * (sg + 1u)) >> 3u;
   const device uchar* base_n = trellis + ulong(nb >> 4u) * a.tile_n_stride;
   float2 a0[R], a1[R], a2[R], a3[R];
-  float2 l0[R], l1[R], l2[R], l3[R];
+  TF_DEC_LO_DECL(R);
   for (uint r = 0; r < R; ++r) {
     a0[r] = float2(0.0f); a1[r] = float2(0.0f); a2[r] = float2(0.0f); a3[r] = float2(0.0f);
-    l0[r] = float2(0.0f); l1[r] = float2(0.0f); l2[r] = float2(0.0f); l3[r] = float2(0.0f);
+    TF_DEC_LO_INIT(r);
   }
   const TfDecWalk walk = tf_dec_walk_init<H>(lane);
   for (uint hb = hb0; hb < hb1; ++hb) {
@@ -177,10 +215,10 @@ inline void tf_dec_body(const device ushort* x, const device ushort* su, const d
           const threadgroup half* xr = x_rot + (sg * R + r) * 128u + a_xb + xoff;
           const half2 xa = *(const threadgroup half2*)xr;
           const half2 xh = *(const threadgroup half2*)(xr + 8u);
-          tf_dec_tsum(a0[r], l0[r], float2(float(xa.x)) * a_w01);
-          tf_dec_tsum(a1[r], l1[r], float2(float(xa.y)) * a_w23);
-          tf_dec_tsum(a2[r], l2[r], float2(float(xh.x)) * a_w45);
-          tf_dec_tsum(a3[r], l3[r], float2(float(xh.y)) * a_w67);
+          TF_DEC_ACC(a0[r], l0[r], xa.x, a_w01);
+          TF_DEC_ACC(a1[r], l1[r], xa.y, a_w23);
+          TF_DEC_ACC(a2[r], l2[r], xh.x, a_w45);
+          TF_DEC_ACC(a3[r], l3[r], xh.y, a_w67);
         }
       }
       for (uint r = 0; r < R; ++r) {
@@ -188,10 +226,10 @@ inline void tf_dec_body(const device ushort* x, const device ushort* su, const d
           const threadgroup half* xr = x_rot + (sg * R + r) * 128u + b_xb + xoff;
           const half2 xa = *(const threadgroup half2*)xr;
           const half2 xh = *(const threadgroup half2*)(xr + 8u);
-          tf_dec_tsum(a0[r], l0[r], float2(float(xa.x)) * b_w01);
-          tf_dec_tsum(a1[r], l1[r], float2(float(xa.y)) * b_w23);
-          tf_dec_tsum(a2[r], l2[r], float2(float(xh.x)) * b_w45);
-          tf_dec_tsum(a3[r], l3[r], float2(float(xh.y)) * b_w67);
+          TF_DEC_ACC(a0[r], l0[r], xa.x, b_w01);
+          TF_DEC_ACC(a1[r], l1[r], xa.y, b_w23);
+          TF_DEC_ACC(a2[r], l2[r], xh.x, b_w45);
+          TF_DEC_ACC(a3[r], l3[r], xh.y, b_w67);
         }
       }
     }
@@ -199,16 +237,16 @@ inline void tf_dec_body(const device ushort* x, const device ushort* su, const d
   threadgroup_barrier(mem_flags::mem_threadgroup);
   for (uint r = 0; r < R; ++r) {
     if (row0 + r < a.rows) {
-      float2 hi = a0[r], lo = l0[r];
-      tf_dec_merge(hi, lo, a1[r], l1[r]);
-      tf_dec_merge(hi, lo, a2[r], l2[r]);
-      tf_dec_merge(hi, lo, a3[r], l3[r]);
-      tf_dec_merge(hi, lo, simd_shuffle_xor(hi, ushort(1)), simd_shuffle_xor(lo, ushort(1)));
-      tf_dec_merge(hi, lo, simd_shuffle_xor(hi, ushort(2)), simd_shuffle_xor(lo, ushort(2)));
+      float2 hi = a0[r]; TF_DEC_LO_BIND(r);
+      TF_DEC_MERGE(hi, lo, a1[r], l1[r]);
+      TF_DEC_MERGE(hi, lo, a2[r], l2[r]);
+      TF_DEC_MERGE(hi, lo, a3[r], l3[r]);
+      TF_DEC_MERGE(hi, lo, simd_shuffle_xor(hi, ushort(1)), simd_shuffle_xor(lo, ushort(1)));
+      TF_DEC_MERGE(hi, lo, simd_shuffle_xor(hi, ushort(2)), simd_shuffle_xor(lo, ushort(2)));
       if ((lane & 3u) == 0u) {
         const uint c = lane >> 2u;
-        red_buf[(sg * R + r) * 16u + c] = tf_dec_pair(hi.x, lo.x);
-        red_buf[(sg * R + r) * 16u + c + 8u] = tf_dec_pair(hi.y, lo.y);
+        red_buf[(sg * R + r) * 16u + c] = TF_DEC_PAIR(hi.x, lo.x);
+        red_buf[(sg * R + r) * 16u + c + 8u] = TF_DEC_PAIR(hi.y, lo.y);
       }
     }
   }
@@ -216,14 +254,12 @@ inline void tf_dec_body(const device ushort* x, const device ushort* su, const d
   if (sg == 0u && lane < 16u) {
     for (uint r = 0; r < R; ++r) {
       if (row0 + r >= a.rows) break;
-      float high = 0.0f, low = 0.0f;
+      float high = 0.0f; TF_DEC_WARP_DECL;
       for (uint w = 0; w < 8u; ++w) {
         const float2 p = red_buf[(w * R + r) * 16u + lane];
-        const float next = high + p.x, part = next - high;
-        low += (high - (next - part)) + (p.x - part) + p.y;
-        high = next;
+        TF_DEC_WARP_ACC(high, low, p);
       }
-      sums[ulong(row0 + r) * a.n + nb + lane] = high + low;
+      sums[ulong(row0 + r) * a.n + nb + lane] = TF_DEC_WARP_TOTAL(high, low);
     }
   }
 }
@@ -231,6 +267,9 @@ inline void tf_dec_body(const device ushort* x, const device ushort* su, const d
 union TfDecStage1 { half x_rot[8 * 1 * 128]; float2 red_buf[8 * 1 * 16]; };
 union TfDecStage2 { half x_rot[8 * 2 * 128]; float2 red_buf[8 * 2 * 16]; };
 union TfDecStage4 { half x_rot[8 * 4 * 128]; float2 red_buf[8 * 4 * 16]; };
+#if TF_FAST_DECODE_PLAIN_FP32
+union TfDecStage8 { half x_rot[8 * 8 * 128]; float2 red_buf[8 * 8 * 16]; };
+#endif
 
 // One halves value: the aligned body when the trellis words are 4-byte aligned, else the ushort loads.
 #define TF_DEC_DISPATCH(R, H)                                                              \
@@ -259,10 +298,12 @@ union TfDecStage4 { half x_rot[8 * 4 * 128]; float2 red_buf[8 * 4 * 16]; };
   else TF_DEC_DISPATCH(R, 12)                                                            \
 }
 
-
 DEFINE_TF_FAST_DECODE(tf_exl3_fast_decode_r1, 1u, TfDecStage1)
 DEFINE_TF_FAST_DECODE(tf_exl3_fast_decode_r2, 2u, TfDecStage2)
 DEFINE_TF_FAST_DECODE(tf_exl3_fast_decode_r4, 4u, TfDecStage4)
+#if TF_FAST_DECODE_PLAIN_FP32
+DEFINE_TF_FAST_DECODE(tf_exl3_fast_decode_r8, 8u, TfDecStage8)
+#endif
 
 #undef TF_DEC_DISPATCH
 
@@ -276,6 +317,9 @@ struct TfExl3FastDecodeOutArgs {
 union TfDecOutStage1 { half x_rot[2 * 8 * 1 * 128]; float2 red_buf[2 * 1 * 128]; };
 union TfDecOutStage2 { half x_rot[2 * 8 * 2 * 128]; float2 red_buf[2 * 2 * 128]; };
 union TfDecOutStage4 { half x_rot[2 * 8 * 4 * 128]; float2 red_buf[2 * 4 * 128]; };
+#if TF_FAST_DECODE_PLAIN_FP32
+union TfDecOutStage8 { half x_rot[2 * 4 * 8 * 128]; float2 red_buf[2 * 8 * 128]; };
+#endif
 
 inline ushort tf_dec_round_bf16(float x) {
   const uint u = as_type<uint>(x);
@@ -289,6 +333,7 @@ inline void tf_dec_out_body(const device ushort* x, const device ushort* su, con
                             const device ushort* sv, const device half* bias, device uchar* y,
                             constant TfExl3FastDecodeOutArgs& a, threadgroup half* x_rot, threadgroup float2* red_buf,
                             uint lane, uint sg, uint3 tg) {
+  constexpr uint batch = (R == 8u) ? 4u : 8u;
   const uint nb = tg.x * 128u;
   const uint row0 = tg.y * R;
   const uint k_sg = sg >> 3u, n_sg = sg & 7u;
@@ -296,21 +341,21 @@ inline void tf_dec_out_body(const device ushort* x, const device ushort* su, con
   const uint h_blocks = a.k >> 7u;
   const uint hb0 = (h_blocks * k_sg) >> 1u, hb1 = (h_blocks * (k_sg + 1u)) >> 1u;
   const uint max_slice = (h_blocks + 1u) >> 1u;
-  // its K slice's batch: eight staged blocks of R rows, one block rotated by each of the eight n_sg simdgroups
-  threadgroup half* stage = x_rot + (k_sg * 8u) * R * 128u;
+  // its K slice's batch: staged blocks of R rows, one block rotated by each of the n_sg simdgroups
+  threadgroup half* stage = x_rot + (k_sg * batch) * R * 128u;
   const uint slot_r = k_sg * R;
   const device uchar* base_n = trellis + ulong((nb + n_sg * 16u) >> 4u) * a.tile_n_stride;
   const TfDecWalk walk = tf_dec_walk_init<H>(lane);
   const uint xoff = 2u * (lane & 3u);
   float2 a0[R], a1[R], a2[R], a3[R];
-  float2 l0[R], l1[R], l2[R], l3[R];
+  TF_DEC_LO_DECL(R);
   for (uint r = 0; r < R; ++r) {
     a0[r] = float2(0.0f); a1[r] = float2(0.0f); a2[r] = float2(0.0f); a3[r] = float2(0.0f);
-    l0[r] = float2(0.0f); l1[r] = float2(0.0f); l2[r] = float2(0.0f); l3[r] = float2(0.0f);
+    TF_DEC_LO_INIT(r);
   }
-  for (uint base = 0u; base < max_slice; base += 8u) {
+  for (uint base = 0u; base < max_slice; base += batch) {
     const uint first = hb0 + base;
-    const uint count = (first < hb1) ? min(8u, hb1 - first) : 0u;
+    const uint count = (first < hb1) ? min(batch, hb1 - first) : 0u;
     if (n_sg < count)
       for (uint r = 0u; r < R; ++r) {
         if (row0 + r < a.rows) {
@@ -342,27 +387,27 @@ inline void tf_dec_out_body(const device ushort* x, const device ushort* su, con
           const float2 w23 = float2(tf_dec_mul1_pair(tf_dec_state<S, 1>(c0, c1), tf_dec_state<S, 5>(c0, c1)));
           const float2 w45 = float2(tf_dec_mul1_pair(tf_dec_state<S, 2>(c0, c1), tf_dec_state<S, 6>(c0, c1)));
           const float2 w67 = float2(tf_dec_mul1_pair(tf_dec_state<S, 3>(c0, c1), tf_dec_state<S, 7>(c0, c1)));
-          tf_dec_tsum(a0[r], l0[r], float2(float(xa.x)) * w01);
-          tf_dec_tsum(a1[r], l1[r], float2(float(xa.y)) * w23);
-          tf_dec_tsum(a2[r], l2[r], float2(float(xh.x)) * w45);
-          tf_dec_tsum(a3[r], l3[r], float2(float(xh.y)) * w67);
+          TF_DEC_ACC(a0[r], l0[r], xa.x, w01);
+          TF_DEC_ACC(a1[r], l1[r], xa.y, w23);
+          TF_DEC_ACC(a2[r], l2[r], xh.x, w45);
+          TF_DEC_ACC(a3[r], l3[r], xh.y, w67);
         }
       }
     }
-    if (base + 8u < max_slice) threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (base + batch < max_slice) threadgroup_barrier(mem_flags::mem_threadgroup);
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
   for (uint r = 0; r < R; ++r) {
-    float2 hi = a0[r], lo = l0[r];
-    tf_dec_merge(hi, lo, a1[r], l1[r]);
-    tf_dec_merge(hi, lo, a2[r], l2[r]);
-    tf_dec_merge(hi, lo, a3[r], l3[r]);
-    tf_dec_merge(hi, lo, simd_shuffle_xor(hi, ushort(1)), simd_shuffle_xor(lo, ushort(1)));
-    tf_dec_merge(hi, lo, simd_shuffle_xor(hi, ushort(2)), simd_shuffle_xor(lo, ushort(2)));
+    float2 hi = a0[r]; TF_DEC_LO_BIND(r);
+    TF_DEC_MERGE(hi, lo, a1[r], l1[r]);
+    TF_DEC_MERGE(hi, lo, a2[r], l2[r]);
+    TF_DEC_MERGE(hi, lo, a3[r], l3[r]);
+    TF_DEC_MERGE(hi, lo, simd_shuffle_xor(hi, ushort(1)), simd_shuffle_xor(lo, ushort(1)));
+    TF_DEC_MERGE(hi, lo, simd_shuffle_xor(hi, ushort(2)), simd_shuffle_xor(lo, ushort(2)));
     if ((lane & 3u) == 0u) {
       const uint c = lane >> 2u;
-      red_buf[(slot_r + r) * 128u + n_sg * 16u + c] = tf_dec_pair(hi.x, lo.x);
-      red_buf[(slot_r + r) * 128u + n_sg * 16u + c + 8u] = tf_dec_pair(hi.y, lo.y);
+      red_buf[(slot_r + r) * 128u + n_sg * 16u + c] = TF_DEC_PAIR(hi.x, lo.x);
+      red_buf[(slot_r + r) * 128u + n_sg * 16u + c + 8u] = TF_DEC_PAIR(hi.y, lo.y);
     }
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -371,8 +416,7 @@ inline void tf_dec_out_body(const device ushort* x, const device ushort* su, con
     for (uint j = 0; j < 4; ++j) {
       const uint col = lane + 32u * j;
       const float2 p0 = red_buf[sg * 128u + col], p1 = red_buf[(R + sg) * 128u + col];
-      const float s0 = p0.x + p1.x, v0 = s0 - p0.x;
-      v[j] = s0 + ((p0.x - (s0 - v0)) + (p1.x - v0) + p0.y + p1.y);
+      v[j] = tf_dec_out_sum(p0, p1);
     }
     tf_dec_hadamard(v, lane);
     for (uint j = 0; j < 4; ++j) {
@@ -418,5 +462,8 @@ inline void tf_dec_out_body(const device ushort* x, const device ushort* su, con
 DEFINE_TF_FAST_DECODE_OUT(tf_exl3_fast_decode_out_r1, 1u, TfDecOutStage1)
 DEFINE_TF_FAST_DECODE_OUT(tf_exl3_fast_decode_out_r2, 2u, TfDecOutStage2)
 DEFINE_TF_FAST_DECODE_OUT(tf_exl3_fast_decode_out_r4, 4u, TfDecOutStage4)
+#if TF_FAST_DECODE_PLAIN_FP32
+DEFINE_TF_FAST_DECODE_OUT(tf_exl3_fast_decode_out_r8, 8u, TfDecOutStage8)
+#endif
 
 #undef TF_DEC_OUT_DISPATCH

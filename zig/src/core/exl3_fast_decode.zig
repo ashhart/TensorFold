@@ -7,8 +7,11 @@ const x3 = @import("exl3_projection.zig");
 pub const Matrix = x3.Matrix;
 pub const View = x3.View;
 
-/// The row specializations: one, two or four rows a threadgroup (three to eight rows run four a group).
-pub const Group = enum(u8) { r1 = 1, r2 = 2, r4 = 4 };
+/// Source variants: the default keeps the compensated TwoSum lane; plain_fp32 opts into single-FMA accumulation.
+pub const LoadOpts = struct { plain_fp32: bool = false };
+
+/// The row specializations: one, two, four or eight rows a threadgroup (r8 opts in under plain_fp32).
+pub const Group = enum(u8) { r1 = 1, r2 = 2, r4 = 4, r8 = 8 };
 
 pub const Args = extern struct {
     k: u32,
@@ -44,12 +47,28 @@ pub const Pipelines = struct {
     out_r1: mtl.Pipeline,
     out_r2: mtl.Pipeline,
     out_r4: mtl.Pipeline,
+    plain_fp32: bool = false,
+    r8: ?mtl.Pipeline = null,
+    out_r8: ?mtl.Pipeline = null,
 
     pub fn load(device: mtl.Device) !Pipelines {
-        return loadSource(device, sources.core_exl3_fast_decode);
+        return loadWith(device, .{});
+    }
+
+    pub fn loadWith(device: mtl.Device, opts: LoadOpts) !Pipelines {
+        if (!opts.plain_fp32) return loadSourceWith(device, sources.core_exl3_fast_decode, false);
+        const prefix = "#define TF_FAST_DECODE_PLAIN_FP32 1\n";
+        var text: [prefix.len + sources.core_exl3_fast_decode.len]u8 = undefined;
+        @memcpy(text[0..prefix.len], prefix);
+        @memcpy(text[prefix.len..], sources.core_exl3_fast_decode);
+        return loadSourceWith(device, &text, true);
     }
 
     pub fn loadSource(device: mtl.Device, text: []const u8) !Pipelines {
+        return loadSourceWith(device, text, false);
+    }
+
+    fn loadSourceWith(device: mtl.Device, text: []const u8, plain: bool) !Pipelines {
         const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
         defer lib.deinit();
         const r1 = try mtl.Pipeline.init(device, lib, "tf_exl3_fast_decode_r1", false);
@@ -64,14 +83,38 @@ pub const Pipelines = struct {
         errdefer o2.deinit();
         const o4 = try mtl.Pipeline.init(device, lib, "tf_exl3_fast_decode_out_r4", false);
         errdefer o4.deinit();
+        var r8: ?mtl.Pipeline = null;
+        var out_r8: ?mtl.Pipeline = null;
+        errdefer if (r8) |*q| q.deinit();
+        errdefer if (out_r8) |*q| q.deinit();
+        if (plain) {
+            r8 = try mtl.Pipeline.init(device, lib, "tf_exl3_fast_decode_r8", false);
+            out_r8 = try mtl.Pipeline.init(device, lib, "tf_exl3_fast_decode_out_r8", false);
+        }
         for ([_]mtl.Pipeline{ r1, r2, r4 }) |p|
             if (p.simdWidth() != 32 or p.maxThreads() < 256) return error.UnsupportedExl3Simd;
         for ([_]mtl.Pipeline{ o1, o2, o4 }) |p|
             if (p.simdWidth() != 32 or p.maxThreads() < 512) return error.UnsupportedExl3Simd;
-        return .{ .r1 = r1, .r2 = r2, .r4 = r4, .out_r1 = o1, .out_r2 = o2, .out_r4 = o4 };
+        if (r8) |q|
+            if (q.simdWidth() != 32 or q.maxThreads() < 256) return error.UnsupportedExl3Simd;
+        if (out_r8) |q|
+            if (q.simdWidth() != 32 or q.maxThreads() < 512) return error.UnsupportedExl3Simd;
+        return .{
+            .r1 = r1,
+            .r2 = r2,
+            .r4 = r4,
+            .out_r1 = o1,
+            .out_r2 = o2,
+            .out_r4 = o4,
+            .plain_fp32 = plain,
+            .r8 = r8,
+            .out_r8 = out_r8,
+        };
     }
 
     pub fn deinit(p: *Pipelines) void {
+        if (p.r8) |*q| q.deinit();
+        if (p.out_r8) |*q| q.deinit();
         p.r1.deinit();
         p.r2.deinit();
         p.r4.deinit();
@@ -87,6 +130,11 @@ pub const narrow_max_n: usize = 16384;
 /// The group a decode of `rows` rows takes: one, two, or four rows a threadgroup.
 pub fn group(rows: u32) Group {
     return if (rows == 1) .r1 else if (rows == 2) .r2 else .r4;
+}
+
+/// The group under loaded pipelines: plain mode takes eight rows a threadgroup above four rows.
+fn groupFor(p: *const Pipelines, rows: u32) Group {
+    return if (p.plain_fp32 and rows > 4) .r8 else group(rows);
 }
 
 pub fn eligible(m: Matrix, rows: u32) bool {
@@ -124,6 +172,7 @@ pub fn encodeSumsAs(p: *const Pipelines, e: anytype, m: Matrix, in: View, sums_o
         .r1 => p.r1,
         .r2 => p.r2,
         .r4 => p.r4,
+        .r8 => p.r8.?,
     });
     bind(e, in, 0);
     bind(e, m.suh, 1);
@@ -141,6 +190,7 @@ pub fn encodeOutAs(p: *const Pipelines, e: anytype, m: Matrix, in: View, out: Vi
         .r1 => p.out_r1,
         .r2 => p.out_r2,
         .r4 => p.out_r4,
+        .r8 => p.out_r8.?,
     });
     const a: OutArgs = .{
         .k = @intCast(m.k),
@@ -169,12 +219,12 @@ pub fn encodeOutAs(p: *const Pipelines, e: anytype, m: Matrix, in: View, out: Vi
 
 /// One to eight rows through `m` fused into `out` on the group `rows` takes; a barrier after only when asked.
 pub fn encodeOut(p: *const Pipelines, e: anytype, m: Matrix, in: View, out: View, rows: u32, f32_out: bool, trail_barrier: bool) !void {
-    return encodeOutAs(p, e, m, in, out, rows, f32_out, group(rows), trail_barrier);
+    return encodeOutAs(p, e, m, in, out, rows, f32_out, groupFor(p, rows), trail_barrier);
 }
 
 /// The fp32 sums of `rows` rows through `m`: the group `rows` takes; no barrier after.
 pub fn encodeSums(p: *const Pipelines, e: anytype, m: Matrix, in: View, sums_out: View, rows: u32) !void {
-    return encodeSumsAs(p, e, m, in, sums_out, rows, group(rows));
+    return encodeSumsAs(p, e, m, in, sums_out, rows, groupFor(p, rows));
 }
 
 pub fn rotateOut(p: *const x3.Pipelines, e: anytype, m: Matrix, sums: View, out: View, rows: u32, f32_out: bool) !void {
@@ -222,7 +272,7 @@ pub fn encodeAs(p: *const Pipelines, proj: *const x3.Pipelines, e: anytype, m: M
 
 /// One to eight rows through `m` on the group `rows` takes; `scratch` holds the fp32 sums (`rows * n * 4` bytes).
 pub fn encode(p: *const Pipelines, proj: *const x3.Pipelines, e: anytype, m: Matrix, in: View, out: View, scratch: View, rows: u32, f32_out: bool) !void {
-    return encodeAs(p, proj, e, m, in, out, scratch, rows, f32_out, group(rows));
+    return encodeAs(p, proj, e, m, in, out, scratch, rows, f32_out, groupFor(p, rows));
 }
 
 /// One projection of a wave: its matrix, its input row and the output it lands in.
