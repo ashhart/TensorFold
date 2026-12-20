@@ -233,6 +233,9 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const qwen3_host = b.addRunArtifact(b.addTest(.{ .root_module = host.qwen3 }));
     test_step.dependOn(&qwen3_host.step);
     b.step("test-qwen3-hip-host", "Qwen3 dense config, checkpoint prefix and lm_head rows on the CPU").dependOn(&qwen3_host.step);
+    const bias_compile = b.addObject(.{ .name = "qwen3-hip-bias", .root_module = b.createModule(.{ .root_source_file = b.path("zig/qwen3_bias_compile.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "qwen", .module = host.qwen3 }, .{ .name = "backend", .module = host.hip } } }) });
+    b.step("check-qwen3-hip-bias-host", "Compile production Qwen3 HIP loaders and forwards without execution").dependOn(&bias_compile.step);
+    test_step.dependOn(&bias_compile.step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.serve })).step);
     const draft_tree_host = b.addRunArtifact(b.addTest(.{ .root_module = host.serve, .filters = &.{ "treeFn and chancesFn", "fixedStepMs", "context.stage honors max_depth", "Draft.treeNodesFor" } }));
     draft_tree_host.has_side_effects = true;

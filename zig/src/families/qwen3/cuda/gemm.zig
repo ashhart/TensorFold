@@ -52,6 +52,7 @@ pub const Gemms = struct {
     workspace: cuda.DeviceBuffer,
     /// The one plan each (n, k) runs, on the one algorithm its rows keep at every count.
     plans: std.AutoHashMapUnmanaged([2]u64, Plan) = .empty,
+    biased: std.AutoHashMapUnmanaged([2]u64, Plan) = .empty,
     /// A check mode: every call of a plan with a 1-row algorithm also runs the other algorithm and compares each row.
     tally: ?*one_row.Tally = null,
     /// TF_QWEN3_CUDA_ONE_ROW=1: a new plan also looks for a 1-row algorithm; off, no 1-row heuristic or probe runs.
@@ -81,6 +82,12 @@ pub const Gemms = struct {
             p.linear.deinit();
         }
         g.plans.deinit(g.gpa);
+        var biased = g.biased.valueIterator();
+        while (biased.next()) |p| {
+            p.checked.deinit(g.gpa);
+            p.linear.deinit();
+        }
+        g.biased.deinit(g.gpa);
         g.workspace.free();
         g.lt.close();
     }
@@ -96,6 +103,30 @@ pub const Gemms = struct {
         };
         try g.runPlan(s.handle, p, x, w, y, rows, n, k);
         if (g.tally) |t| if (p.one != null) try g.compare(s, p, x, w, y, rows, n, k, t);
+    }
+
+    /// Biased projections retain FP32 accumulation and round once, after the stored BF16 bias is added.
+    pub fn runBias(g: *Gemms, s: cuda.Stream, x: u64, w: u64, bias: ?u64, y: u64, rows: usize, n: usize, k: usize) !void {
+        const b = bias orelse return g.run(s, x, w, y, rows, n, k);
+        if (rows == 0) return;
+        const p = try g.biasPlan(n, k);
+        try setCols(&g.lt, &p.linear, rows);
+        if (!p.checked.contains(columns(rows))) try g.check(p, n, k, rows);
+        try p.linear.runBias(x, w, b, y, g.workspace.ptr, workspace_bytes, s.handle);
+    }
+
+    pub fn biasPlan(g: *Gemms, n: usize, k: usize) !*Plan {
+        const got = try g.biased.getOrPut(g.gpa, key(n, k));
+        if (got.found_existing) return got.value_ptr;
+        errdefer g.biased.removeByPtr(got.key_ptr);
+        var linear = try cublaslt.Linear.initEpilogue(&g.lt, reference_rows, n, k, .bf16, workspace_bytes, .bias);
+        errdefer linear.deinit();
+        if (linear.epilogue != .bias) return error.UnsupportedAttentionBias;
+        try accept(&g.lt, n, k, linear.algo);
+        got.value_ptr.* = .{ .linear = linear };
+        errdefer got.value_ptr.checked.deinit(g.gpa);
+        try g.check(got.value_ptr, n, k, reference_rows);
+        return got.value_ptr;
     }
 
     fn runPlan(g: *Gemms, s: cuda.abi.Stream, p: *Plan, x: u64, w: u64, y: u64, rows: usize, n: usize, k: usize) !void {
@@ -133,11 +164,13 @@ pub const Gemms = struct {
 
     /// Checks every plan's algorithm at `rows` rows now, so a row count the window allows is not refused mid-request.
     pub fn checkRows(g: *Gemms, rows: usize) !void {
-        var it = g.plans.iterator();
-        while (it.next()) |kv| {
-            const p = kv.value_ptr;
-            try setCols(&g.lt, &p.linear, rows);
-            if (!p.checked.contains(columns(rows))) try g.check(p, @intCast(kv.key_ptr[0]), @intCast(kv.key_ptr[1]), rows);
+        for ([_]*std.AutoHashMapUnmanaged([2]u64, Plan){ &g.plans, &g.biased }) |map| {
+            var it = map.iterator();
+            while (it.next()) |kv| {
+                const p = kv.value_ptr;
+                try setCols(&g.lt, &p.linear, rows);
+                if (!p.checked.contains(columns(rows))) try g.check(p, @intCast(kv.key_ptr[0]), @intCast(kv.key_ptr[1]), rows);
+            }
         }
     }
 

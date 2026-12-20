@@ -114,9 +114,16 @@ pub fn replyOptions(srv: *Server, cx: *Cx, body: Value, gone: anytype, truncate:
         const no = logits[2 * i + 1];
         // a NaN or an infinity is no score, and would not even be JSON
         if (!std.math.isFinite(yes) or !std.math.isFinite(no)) return cx.fail(.server, "rerank inference failed", .{});
-        row.* = .{ .score = 1.0 / (1.0 + @exp(no - yes)), .yes = yes, .no = no };
+        row.* = .{ .score = probability(yes, no), .yes = yes, .no = no };
     }
     return build(srv, cx, ask, &frame, scored, tokens);
+}
+
+/// The existing sigmoid bits while exp is finite; beyond overflow, exp of the negative gap retains subnormals.
+fn probability(yes: f64, no: f64) f64 {
+    const gap = no - yes;
+    const e = @exp(gap);
+    return if (std.math.isFinite(e)) 1.0 / (1.0 + e) else @exp(-gap);
 }
 
 /// The prompts `replyOptions` would score, built and checked with no engine work: a request of pairs checks all first.
@@ -435,4 +442,20 @@ fn meta(a: Allocator, ask: Ask, s: Scored, ids: []const u32) Allocator.Error!?Va
         try o.put(a, "prompt_token_ids", .{ .array = list });
     }
     return .{ .object = o };
+}
+
+test "rerank: ordinary probability bits and extreme finite logit gaps" {
+    const t = std.testing;
+    for ([_][2]f64{ .{ -2, 1 }, .{ 3, -1 }, .{ 0.5, 0 }, .{ 0, 0 }, .{ -700, 0 }, .{ 700, 0 } }) |pair| {
+        const old = 1.0 / (1.0 + @exp(pair[1] - pair[0]));
+        try t.expectEqual(@as(u64, @bitCast(old)), @as(u64, @bitCast(probability(pair[0], pair[1]))));
+    }
+    const huge = std.math.floatMax(f64);
+    try t.expectEqual(@as(f64, 0), probability(-huge, huge));
+    try t.expectEqual(@as(f64, 1), probability(huge, -huge));
+    try t.expectEqual(@as(f64, 0.5), probability(huge, huge));
+}
+
+test {
+    _ = @import("rerank_probability_test.zig");
 }

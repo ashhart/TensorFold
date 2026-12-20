@@ -86,16 +86,14 @@ pub fn aspectRatioPreservingSize(height: u32, width: u32, factor: u32, max_token
     if (!found) {
         best_h = @max(@as(u32, 1), @as(u32, @intFromFloat(@round(ideal_h))));
         best_w = @max(@as(u32, 1), @as(u32, @intFromFloat(@round(ideal_w))));
-        // Guarantee product <= max_tokens even in extreme aspect ratios.
-        while (@as(u64, best_h) * @as(u64, best_w) > max_tokens) {
-            if (best_h >= best_w and best_h > 1) {
-                best_h -= 1;
-            } else if (best_w > 1) {
-                best_w -= 1;
-            } else break;
+        // No floor/ceil pair fits only when the thin axis is below one patch.
+        if (@as(u64, best_h) * best_w > max_tokens) {
+            if (best_h >= best_w) best_h = max_tokens / best_w else best_w = max_tokens / best_h;
         }
     }
 
+    if (best_h > std.math.maxInt(u32) / factor or best_w > std.math.maxInt(u32) / factor)
+        return error.Oversized;
     return .{ .h = best_h * factor, .w = best_w * factor };
 }
 
@@ -131,9 +129,16 @@ pub fn prepareImage(io: std.Io, a: Allocator, c: *const VisionConfig, bytes: []c
 }
 
 pub fn prepareRgbImage(a: Allocator, c: *const VisionConfig, rgb: picture.Rgb, bytes_hash: u64, max_tokens: u32) Error!PreparedImage {
+    try picture.fits(rgb.width, rgb.height);
+    const area = std.math.mul(usize, rgb.width, rgb.height) catch return error.Oversized;
+    const extent = std.math.mul(usize, area, 3) catch return error.Oversized;
+    if (rgb.width == 0 or rgb.height == 0 or rgb.pixels.len != extent) return error.Invalid;
+    if (rgb.width > std.math.maxInt(u32) or rgb.height > std.math.maxInt(u32)) return error.Oversized;
+    if (c.patch_temporal != 2) return error.Invalid;
     const cap_tokens = @min(max_tokens, c.max_image_tokens);
-    const factor = c.patch_size * c.merge_size;
+    const factor = std.math.mul(u32, c.patch_size, c.merge_size) catch return error.Oversized;
     const sz = try aspectRatioPreservingSize(@intCast(rgb.height), @intCast(rgb.width), factor, cap_tokens);
+    try (picture.Limits{ .side = picture.max_side + @as(u64, factor) - 1 }).fits(sz.w, sz.h);
     const gh = sz.h / c.patch_size;
     const gw = sz.w / c.patch_size;
     const tokens = (gh / c.merge_size) * (gw / c.merge_size);
@@ -236,9 +241,11 @@ pub fn prepareVideo(a: Allocator, c: *const VisionConfig, src: VideoSource, max_
     if (duration > 3600.0) return error.VideoTooLarge;
 
     const pool_factor = c.videoPoolFactor();
-    const factor = c.patch_size * c.merge_size * pool_factor; // 56 for Muse Glimmer 1.5
+    const patch_merge = std.math.mul(u32, c.patch_size, c.merge_size) catch return error.VideoTooLarge;
+    const factor = std.math.mul(u32, patch_merge, pool_factor) catch return error.VideoTooLarge;
     const frame_budget = @min(c.max_video_frame_tokens, max_tokens);
     const sz = aspectRatioPreservingSize(src.height, src.width, factor, frame_budget) catch return error.VideoTooLarge;
+    (picture.Limits{ .side = picture.max_side + @as(u64, factor) - 1 }).fits(sz.w, sz.h) catch return error.VideoTooLarge;
     const gh = sz.h / c.patch_size;
     const gw = sz.w / c.patch_size;
     const denom = c.merge_size * pool_factor; // 4
@@ -312,4 +319,45 @@ pub fn prepareVideo(a: Allocator, c: *const VisionConfig, src: VideoSource, max_
     }
 
     return .{ .groups = groups, .times = times, .labels = labels };
+}
+
+test "media bounds: unrepresentable resized dimensions refuse before allocation" {
+    try std.testing.expectError(error.Oversized, aspectRatioPreservingSize(1, 0xffffffff, 28, 0xffffffff));
+    try std.testing.expectError(error.Oversized, aspectRatioPreservingSize(0xffffffff, 1, 28, 0xffffffff));
+}
+
+test "media bounds: extreme aspect ratios stay within the patch budget" {
+    for ([_][2]u32{ .{ 1, 0xffffffff }, .{ 0xffffffff, 1 }, .{ 1, 8192 }, .{ 8192, 1 } }) |shape| {
+        const size = try aspectRatioPreservingSize(shape[0], shape[1], 28, 4096);
+        try std.testing.expect(size.h >= 28 and size.w >= 28);
+        try std.testing.expectEqual(@as(u32, 0), size.h % 28);
+        try std.testing.expectEqual(@as(u32, 0), size.w % 28);
+        try std.testing.expect(@as(u64, size.h / 28) * (size.w / 28) <= 4096);
+    }
+}
+
+test "media bounds: ordinary grids retain their original dimensions" {
+    const square = try aspectRatioPreservingSize(512, 512, 28, 4096);
+    try std.testing.expectEqual(@as(u32, 504), square.h);
+    try std.testing.expectEqual(@as(u32, 504), square.w);
+    const tiny = try aspectRatioPreservingSize(1, 1, 28, 4096);
+    try std.testing.expectEqual(@as(u32, 28), tiny.h);
+    try std.testing.expectEqual(@as(u32, 28), tiny.w);
+    for ([_][4]u32{ .{ 0, 1, 28, 1 }, .{ 1, 0, 28, 1 }, .{ 1, 1, 0, 1 }, .{ 1, 1, 28, 0 } }) |args|
+        try std.testing.expectError(error.ImageTooSmall, aspectRatioPreservingSize(args[0], args[1], args[2], args[3]));
+}
+
+test "media bounds: thin RGB input stays bounded and malformed buffers refuse" {
+    const a = std.testing.allocator;
+    const c: VisionConfig = .{};
+    const pixels = try a.alloc(u8, 3 * 4096);
+    defer a.free(pixels);
+    @memset(pixels, 128);
+    for ([_][2]usize{ .{ 1, 4096 }, .{ 4096, 1 } }) |shape| {
+        const image = try prepareRgbImage(a, &c, .{ .pixels = pixels, .width = shape[0], .height = shape[1] }, 1, 64);
+        defer a.free(image.pixels);
+        try std.testing.expect(image.tokens <= 64);
+        try std.testing.expect(image.pixels.len <= 64 * 4 * 1176);
+    }
+    try std.testing.expectError(error.Invalid, prepareRgbImage(a, &c, .{ .pixels = pixels[0..3], .width = 1, .height = 4096 }, 1, 64));
 }

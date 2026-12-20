@@ -83,9 +83,9 @@ fn layerRows(o: Ops, m: *const model.Model, l: *const model.Layer, x: Tensor, tr
         const normed = try take(o, m.act, rows * s.hidden);
         try o.rms(at(x, start * s.hidden), l.input_norm, normed, rows, s.hidden, @floatCast(s.eps));
         if (taps) |tp| try copyRows(o, normed, at(.{ .ptr = tp.normed, .kind = m.act }, start * s.hidden), rows * s.hidden);
-        try copyRows(o, try o.project(normed, l.q, rows, false), at(q, start * qw), rows * qw);
-        try copyRows(o, try o.project(normed, l.k, rows, false), at(k, start * kvw), rows * kvw);
-        try copyRows(o, try o.project(normed, l.v, rows, false), at(v, start * kvw), rows * kvw);
+        try copyRows(o, try @import("bias.zig").project(o, normed, l.q, l.q_bias, rows, qw), at(q, start * qw), rows * qw);
+        try copyRows(o, try @import("bias.zig").project(o, normed, l.k, l.k_bias, rows, kvw), at(k, start * kvw), rows * kvw);
+        try copyRows(o, try @import("bias.zig").project(o, normed, l.v, l.v_bias, rows, kvw), at(v, start * kvw), rows * kvw);
     }
     const attn = try take(o, m.act, total * qw);
     // one flat cache (kv_heads, longest, d): the trunk's slots [0, trunk), then each branch's after them in turn
@@ -103,7 +103,7 @@ fn layerRows(o: Ops, m: *const model.Model, l: *const model.Layer, x: Tensor, tr
         const mark = o.arena.mark();
         defer o.arena.release(mark);
         const xs = at(x, start * s.hidden);
-        const y = try o.project(at(attn, start * qw), l.o, rows, false);
+        const y = try @import("bias.zig").project(o, at(attn, start * qw), l.o, l.o_bias, rows, s.hidden);
         const normed = try take(o, m.act, rows * s.hidden);
         // the residual add and the post-attention norm in one launch, with add-then-rms's bits
         try o.residualRms(xs, y, l.post_norm, normed, rows, s.hidden, @floatCast(s.eps));

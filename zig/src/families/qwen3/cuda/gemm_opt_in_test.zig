@@ -11,6 +11,8 @@ const t = std.testing;
 /// What the stand-in cuBLASLt saw: handles made, heuristic asks (algorithms wanted, D's columns), checks and runs.
 const Seen = struct {
     creates: usize = 0,
+    numeric: bool = false,
+    reject_bias: bool = false,
     asks: [4][2]u64 = undefined,
     n_asks: usize = 0,
     checks: [8]u64 = undefined,
@@ -23,6 +25,12 @@ var seen: Seen = .{};
 var objects: [3]u8 = undefined;
 var cols: [16]u64 = undefined; // each layout's column count
 var n_cols: usize = 0;
+const Desc = struct { epilogue: u32 = 1, bias: u64 = 0 };
+var descs: [16]Desc = undefined;
+var n_descs: usize = 0;
+fn descOf(d: cublaslt.MatmulDesc) *Desc {
+    return @ptrCast(@alignCast(d.?));
+}
 
 fn colsOf(l: cublaslt.Layout) *u64 {
     return @ptrCast(@alignCast(l.?));
@@ -43,7 +51,9 @@ fn statusName(_: S) callconv(.c) ?[*:0]const u8 {
 }
 
 fn descCreate(out: *cublaslt.MatmulDesc, _: c_int, _: cublaslt.DataType) callconv(.c) S {
-    out.* = @ptrCast(&objects[1]);
+    descs[n_descs] = .{};
+    out.* = @ptrCast(&descs[n_descs]);
+    n_descs += 1;
     return 0;
 }
 
@@ -51,7 +61,9 @@ fn descDestroy(_: cublaslt.MatmulDesc) callconv(.c) S {
     return 0;
 }
 
-fn descSet(_: cublaslt.MatmulDesc, _: c_int, _: ?*const anyopaque, _: usize) callconv(.c) S {
+fn descSet(d: cublaslt.MatmulDesc, attr: c_int, value: ?*const anyopaque, _: usize) callconv(.c) S {
+    if (attr == cublaslt.desc_bias_pointer) descOf(d).bias = @as(*const u64, @ptrCast(@alignCast(value.?))).*;
+    if (attr == cublaslt.desc_epilogue) descOf(d).epilogue = @as(*const u32, @ptrCast(@alignCast(value.?))).*;
     return 0;
 }
 
@@ -94,10 +106,11 @@ fn heuristic(_: cublaslt.Handle, _: cublaslt.MatmulDesc, _: cublaslt.Layout, _: 
     return 0;
 }
 
-fn algoCheck(_: cublaslt.Handle, _: cublaslt.MatmulDesc, _: cublaslt.Layout, _: cublaslt.Layout, _: cublaslt.Layout, d: cublaslt.Layout, algo: *const cublaslt.Algo, out: *cublaslt.Heuristic) callconv(.c) S {
+fn algoCheck(_: cublaslt.Handle, desc: cublaslt.MatmulDesc, _: cublaslt.Layout, _: cublaslt.Layout, _: cublaslt.Layout, d: cublaslt.Layout, algo: *const cublaslt.Algo, out: *cublaslt.Heuristic) callconv(.c) S {
     seen.checks[seen.n_checks] = colsOf(d).*;
     seen.n_checks += 1;
     out.* = std.mem.zeroes(cublaslt.Heuristic);
+    if (seen.reject_bias and descOf(desc).epilogue == 4) out.state = 1;
     out.algo = algo.*;
     return 0;
 }
@@ -109,9 +122,20 @@ fn configGet(_: *const cublaslt.Algo, attr: c_int, buf: ?*anyopaque, _: usize, w
     return 0;
 }
 
-fn matmul(_: cublaslt.Handle, _: cublaslt.MatmulDesc, _: ?*const anyopaque, _: u64, _: cublaslt.Layout, _: u64, _: cublaslt.Layout, _: ?*const anyopaque, _: u64, _: cublaslt.Layout, _: u64, dl: cublaslt.Layout, algo: ?*const cublaslt.Algo, _: u64, _: usize, _: cuda.abi.Stream) callconv(.c) S {
+fn matmul(_: cublaslt.Handle, desc: cublaslt.MatmulDesc, _: ?*const anyopaque, w: u64, _: cublaslt.Layout, x: u64, _: cublaslt.Layout, _: ?*const anyopaque, _: u64, _: cublaslt.Layout, y: u64, dl: cublaslt.Layout, algo: ?*const cublaslt.Algo, _: u64, _: usize, _: cuda.abi.Stream) callconv(.c) S {
     seen.runs[seen.n_runs] = .{ algo.?.data[0], colsOf(dl).* };
     seen.n_runs += 1;
+    if (seen.numeric) {
+        const xp: [*]const u16 = @ptrFromInt(x);
+        const wp: [*]const u16 = @ptrFromInt(w);
+        const yp: [*]u16 = @ptrFromInt(y);
+        const d = descOf(desc);
+        const b = if (d.epilogue == 4) wide(@as(*const u16, @ptrFromInt(d.bias)).*) else 0;
+        for (0..colsOf(dl).*) |i| {
+            const acc = wide(xp[2 * i]) * wide(wp[0]) + wide(xp[2 * i + 1]) * wide(wp[1]);
+            yp[i] = @import("core").quant.convert.bf16(acc + b);
+        }
+    }
     return 0;
 }
 
@@ -140,6 +164,7 @@ fn api() cublaslt.Api {
 fn gemms(a: std.mem.Allocator, d: *const cuda.Driver) gemm.Gemms {
     seen = .{};
     n_cols = 0;
+    n_descs = 0;
     return .{ .gpa = a, .d = d, .lt = .{ .lib = undefined, .api = api() }, .workspace = .{ .d = d, .ptr = 0x1000, .len = gemm.workspace_bytes, .borrowed = true } };
 }
 
@@ -152,6 +177,12 @@ fn drop(g: *gemm.Gemms) void {
         p.linear.deinit();
     }
     g.plans.deinit(g.gpa);
+    var biased = g.biased.valueIterator();
+    while (biased.next()) |p| {
+        p.checked.deinit(g.gpa);
+        p.linear.deinit();
+    }
+    g.biased.deinit(g.gpa);
 }
 
 const n = 1024;
@@ -202,4 +233,42 @@ test "qwen3 gemm opt-in setting: unset, blank and 0 are off, 1 is on, anything e
     for ([_]?[]const u8{ null, "", "0" }) |raw| try t.expect(!try one_row.parse(raw));
     try t.expect(try one_row.parse("1"));
     for ([_][]const u8{ "2", "on", "true" }) |raw| try t.expectError(error.InvalidEnvironment, one_row.parse(raw));
+}
+
+fn wide(v: u16) f32 {
+    return @bitCast(@as(u32, v) << 16);
+}
+
+test "Qwen3 attention bias: CUDA keeps biased plans separate and fuses before its one rounding" {
+    var driver: cuda.Driver = undefined;
+    var g = gemms(t.allocator, &driver);
+    defer drop(&g);
+    seen.numeric = true;
+    const x = [_]u16{ 0x3f80, 0x3b80, 0xbf80, 0xbb80 };
+    const w = [_]u16{ 0x3f80, 0x3f80 };
+    const b: u16 = 0x3b80;
+    var out: [2]u16 = undefined;
+    const stream: cuda.Stream = .{ .d = &driver, .handle = null };
+    try g.runBias(stream, @intFromPtr(&x), @intFromPtr(&w), @intFromPtr(&b), @intFromPtr(&out), 2, 1, 2);
+    try t.expectEqualSlices(u16, &.{ 0x3f81, 0xbf80 }, &out);
+    try t.expectEqual(@as(u32, 1), g.biased.count());
+    try t.expectEqual(@as(u32, 0), g.plans.count());
+    const plan = g.biased.get(gemm.key(1, 2)).?;
+    try t.expectEqual(cublaslt.Epilogue.bias, plan.linear.epilogue);
+    try t.expectEqual(@intFromPtr(&b), descOf(plan.linear.desc).bias);
+    try t.expect(plan.one == null);
+    try g.checkRows(3);
+    try g.runBias(stream, @intFromPtr(&x), @intFromPtr(&w), null, @intFromPtr(&out), 2, 1, 2);
+    try t.expectEqualSlices(u16, &.{ 0x3f80, 0xbf80 }, &out);
+    try t.expectEqual(@as(u32, 1), g.plans.count());
+}
+
+test "Qwen3 attention bias: CUDA refuses an unsupported epilogue before launching" {
+    var driver: cuda.Driver = undefined;
+    var g = gemms(t.allocator, &driver);
+    defer drop(&g);
+    seen.reject_bias = true;
+    try t.expectError(error.UnsupportedAttentionBias, g.biasPlan(1, 2));
+    try t.expectEqual(@as(usize, 0), seen.n_runs);
+    try t.expectEqual(@as(u32, 0), g.biased.count());
 }
