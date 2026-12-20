@@ -66,6 +66,7 @@ pub const Config = struct {
     eos: [4]u32 = .{ 0, 0, 0, 0 },
     eos_count: usize = 0,
 
+    /// Reads via `parse`, which keeps the refusal code and discards `parseWhy`'s field text; callers see only the code.
     pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Config {
         const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
         defer gpa.free(path);
@@ -166,12 +167,13 @@ fn rope(p: *Problem, ropes: fields.Object, kind: []const u8, source: []const u8,
         return refuse(p, error.UnsupportedSparkRotary, "{s}: partial_rotary_factor is {d}, expected {d}", .{ source, partial_value, partial });
 }
 
+/// `parseWhy` with a scratch `Problem`: a refusal keeps its code and the field text is discarded.
 pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) Error!Config {
     var p: Problem = .{};
     return parseWhy(gpa, bytes, &p);
 }
 
-/// `parse`, with `p` naming the field behind a refusal; every refusal keeps its code.
+/// `parse`, with `p` naming the field behind a refusal; every refusal keeps its code, JSON errors leave `p` empty.
 pub fn parseWhy(gpa: std.mem.Allocator, bytes: []const u8, p: *Problem) Error!Config {
     p.len = 0;
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, bytes, .{});
