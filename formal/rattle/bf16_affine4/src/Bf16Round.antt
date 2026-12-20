@@ -1,0 +1,153 @@
+-- Formal model of zig/src/core/bf16_round.zig `bits`:
+-- IEEE-754 RNE rounding, quiet-NaN preservation, non-overflow, sign preservation, and idempotence.
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use
+    bit_or-div-two-pow, bit_or-lt-two-pow, bit_or-mod-two-pow, test_bit, test_bit-bit_or,
+    test_bit_def, test_bit-two-pow
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use div-add-mod, mod-lt
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- IEEE-754 fp32 NaN predicate: stripped of sign bit, value strictly exceeds +Inf (0x7f80_0000 = 2139095040).
+pub is_f32_nan : ℕ → Bool
+is_f32_nan u = ltb 2139095040 (u % 2 ^ 31)
+
+-- IEEE-754 bf16 NaN predicate: stripped of sign bit, value strictly exceeds bf16 +Inf (0x7f80 = 32640).
+pub is_bf16_nan : ℕ → Bool
+is_bf16_nan h = ltb 32640 (h % 2 ^ 15)
+
+-- Non-NaN RNE rounding step: (u + 0x7fff + ((u >> 16) & 1)) >> 16.
+pub bf16_non_nan : ℕ → ℕ
+bf16_non_nan u = (u + 32767 + (u / 2 ^ 16) % 2) / 2 ^ 16
+
+-- NaN quietening path: (u >> 16) | 0x40.
+pub bf16_nan_bits : ℕ → ℕ
+bf16_nan_bits u = bit_or (u / 2 ^ 16) 64
+
+-- Complete formal model of zig/src/core/bf16_round.zig `bits`.
+pub bf16_bits : ℕ → ℕ
+bf16_bits u = cond (is_f32_nan u) (bf16_nan_bits u) (bf16_non_nan u)
+
+-- Legacy buggy wrapping copy (no NaN branch), kept solely for formal counterexamples.
+pub bf16_plain_buggy : ℕ → ℕ
+bf16_plain_buggy u = ((u + 32767 + (u / 2 ^ 16) % 2) / 2 ^ 16) % 2 ^ 16
+
+-- Theorem 1: Non-NaN u32 inputs NEVER overflow 32-bit addition in the RNE formula.
+pub non_nan_no_u32_overflow : (u : ℕ) → u < 2 ^ 32 → is_f32_nan u ≡ false → u + 32767 + (u / 2 ^ 16) % 2 < 2 ^ 32
+unfolding is_f32_nan
+non_nan_no_u32_overflow u hu hnot =
+    let hle : u % 2 ^ 31 ≤ 2139095040 = (ltb-eq-false_iff 2139095040 (u % 2 ^ 31)).0 hnot in
+    omega (hu, hle, div-add-mod u (2 ^ 31), mod-lt u (native.Bits.two-pow-pos 31), mod-lt (u / 2 ^ 16) (native.Bits.two-pow-pos 1))
+
+-- Theorem 2: Non-NaN output always fits in u16 (< 2^16) and preserves the fp32 sign bit.
+pub non_nan_preserves_sign : (u : ℕ) → u < 2 ^ 32 → is_f32_nan u ≡ false → (bf16_non_nan u < 2 ^ 16) × (bf16_non_nan u / 2 ^ 15 ≡ u / 2 ^ 31)
+unfolding bf16_non_nan is_f32_nan
+non_nan_preserves_sign u hu hnot =
+    let hle : u % 2 ^ 31 ≤ 2139095040 = (ltb-eq-false_iff 2139095040 (u % 2 ^ 31)).0 hnot in
+    (omega (hu, hle, div-add-mod u (2 ^ 31)),
+     omega (hu, hle, div-add-mod u (2 ^ 31), div-add-mod (u + 32767 + (u / 2 ^ 16) % 2) (2 ^ 16)))
+
+-- Theorem 3: Exact RNE — below half-ULP rounds down (truncates).
+pub rne_below_half : (u : ℕ) → u % 2 ^ 16 < 32768 → bf16_non_nan u ≡ u / 2 ^ 16
+unfolding bf16_non_nan
+rne_below_half u hlo = omega (hlo, div-add-mod u (2 ^ 16))
+
+-- Theorem 4: Exact RNE — strictly above half-ULP rounds up.
+pub rne_above_half : (u : ℕ) → 32768 < u % 2 ^ 16 → bf16_non_nan u ≡ u / 2 ^ 16 + 1
+unfolding bf16_non_nan
+rne_above_half u hhi = omega (hhi, div-add-mod u (2 ^ 16), mod-lt u (native.Bits.two-pow-pos 16))
+
+-- Theorem 5: Exact RNE — tie with even upper LSB stays even (does not increment).
+pub rne_tie_even : (u : ℕ) → u % 2 ^ 16 ≡ 32768 → (u / 2 ^ 16) % 2 ≡ 0 → bf16_non_nan u ≡ u / 2 ^ 16
+unfolding bf16_non_nan
+rne_tie_even u htie heven = omega (htie, heven, div-add-mod u (2 ^ 16))
+
+-- Theorem 6: Exact RNE — tie with odd upper LSB rounds up to an even bf16 word.
+pub rne_tie_odd : (u : ℕ) → u % 2 ^ 16 ≡ 32768 → (u / 2 ^ 16) % 2 ≡ 1 → (bf16_non_nan u ≡ u / 2 ^ 16 + 1) × (bf16_non_nan u % 2 ≡ 0)
+unfolding bf16_non_nan
+rne_tie_odd u htie hodd = (omega (htie, hodd, div-add-mod u (2 ^ 16)), omega (htie, hodd, div-add-mod u (2 ^ 16)))
+
+-- Theorem 7: Every bf16 word widened to fp32 (h << 16) rounds back to itself identically.
+pub round_idempotent : (h : ℕ) → bf16_non_nan (h * 2 ^ 16) ≡ h
+unfolding bf16_non_nan
+round_idempotent h = omega
+
+-- Theorem 8: Every fp32 NaN stays a valid u16 quiet bf16 NaN (quiet bit 6 set, exponent 0xff) and preserves sign.
+pub nan_stays_quiet_nan : (u : ℕ) → u < 2 ^ 32 → is_f32_nan u ≡ true →
+    (bf16_nan_bits u < 2 ^ 16) × (test_bit (bf16_nan_bits u) 6 ≡ true) × (is_bf16_nan (bf16_nan_bits u) ≡ true) × (bf16_nan_bits u / 2 ^ 15 ≡ u / 2 ^ 31)
+unfolding bf16_nan_bits is_f32_nan is_bf16_nan
+nan_stays_quiet_nan u hu hnan = (in_u16, qbit, stays_nan, keep_sign)
+  where
+    in_u16 : bit_or (u / 2 ^ 16) 64 < 2 ^ 16
+    in_u16 = bit_or-lt-two-pow 16 (u / 2 ^ 16) 64 omega omega
+
+    qbit : test_bit (bit_or (u / 2 ^ 16) 64) 6 ≡ true
+    qbit =
+        test_bit-bit_or (u / 2 ^ 16) 64 6
+        ∙ ap (λ b. test_bit (u / 2 ^ 16) 6 || b) (test_bit-two-pow 6 6)
+        ∙ or_true (test_bit (u / 2 ^ 16) 6)
+      where
+        or_true : (b : Bool) → (b || true) ≡ true
+        or_true false = refl
+        or_true true = refl
+
+    hgt : 2139095040 < u % 2 ^ 31
+    hgt = (ltb-eq-true_iff 2139095040 (u % 2 ^ 31)).0 hnan
+
+    top_ge : 32640 ≤ (u / 2 ^ 16) % 2 ^ 15
+    top_ge = omega (hu, hgt, div-add-mod u (2 ^ 31), div-add-mod u (2 ^ 16))
+
+    mod_eq : bit_or (u / 2 ^ 16) 64 % 2 ^ 15 ≡ bit_or ((u / 2 ^ 16) % 2 ^ 15) 64
+    mod_eq = bit_or-mod-two-pow 15 (u / 2 ^ 16) 64
+
+    stays_nan : ltb 32640 (bit_or (u / 2 ^ 16) 64 % 2 ^ 15) ≡ true
+    stays_nan =
+        rw mod_eq ((ltb-eq-true_iff 32640 (bit_or ((u / 2 ^ 16) % 2 ^ 15) 64)).1 nan_gt)
+      where
+        -- Since top_ge >= 32640 = 0x7f80, (u/2^16)%2^15 = 32640 + payload; bit 6 of 32640 is 0, so bit_or with 64 >= 32640 + 64 > 32640.
+        ge_base : 32640 ≤ bit_or ((u / 2 ^ 16) % 2 ^ 15) 64
+        ge_base = omega (top_ge, native.Bits.le-bit_or_left ((u / 2 ^ 16) % 2 ^ 15) 64)
+
+        ne_32640 : bit_or ((u / 2 ^ 16) % 2 ^ 15) 64 ≡ 32640 → ⊥
+        ne_32640 heq =
+            let b6 : test_bit (bit_or ((u / 2 ^ 16) % 2 ^ 15) 64) 6 ≡ true =
+                test_bit-bit_or ((u / 2 ^ 16) % 2 ^ 15) 64 6
+                ∙ ap (λ b. test_bit ((u / 2 ^ 16) % 2 ^ 15) 6 || b) (test_bit-two-pow 6 6)
+                ∙ elim (test_bit ((u / 2 ^ 16) % 2 ^ 15) 6) as (λ b. (b || true) ≡ true) [ false ↦ refl | true ↦ refl ] in
+            let c : test_bit 32640 6 ≡ true = rw (sym heq) b6 in
+            std.Bool.true≢false (sym c ∙ test_bit_def 32640 6)
+
+        nan_gt : 32640 < bit_or ((u / 2 ^ 16) % 2 ^ 15) 64
+        nan_gt = elim (ltb 32640 (bit_or ((u / 2 ^ 16) % 2 ^ 15) 64)) as (λ t. (ltb 32640 (bit_or ((u / 2 ^ 16) % 2 ^ 15) 64) ≡ t) → 32640 < bit_or ((u / 2 ^ 16) % 2 ^ 15) 64) [
+          | true ↦ λ ht. (ltb-eq-true_iff 32640 (bit_or ((u / 2 ^ 16) % 2 ^ 15) 64)).0 ht
+          | false ↦ λ hf. absurd (ne_32640 (omega (ge_base, (ltb-eq-false_iff 32640 (bit_or ((u / 2 ^ 16) % 2 ^ 15) 64)).0 hf)))
+        ] refl
+
+    keep_sign : bit_or (u / 2 ^ 16) 64 / 2 ^ 15 ≡ u / 2 ^ 31
+    keep_sign =
+        bit_or-div-two-pow 15 (u / 2 ^ 16) 64
+        ∙ native.Bits.bit_or-zero (u / 2 ^ 16 / 2 ^ 15)
+        ∙ omega (div-add-mod u (2 ^ 16), div-add-mod (u / 2 ^ 16) (2 ^ 15))
+
+-- Theorem 9: Unified output bound — bf16_bits maps every u32 word into u16 (< 2^16).
+pub bf16_bits_in_u16 : (u : ℕ) → u < 2 ^ 32 → bf16_bits u < 2 ^ 16
+unfolding bf16_bits
+bf16_bits_in_u16 u hu =
+    elim (is_f32_nan u) as (λ b. (is_f32_nan u ≡ b) → cond b (bf16_nan_bits u) (bf16_non_nan u) < 2 ^ 16) [
+      | true ↦ λ ht. (nan_stays_quiet_nan u hu ht).0
+      | false ↦ λ hf. (non_nan_preserves_sign u hu hf).0
+    ] refl
+
+-- Theorem 10: Formal counterexamples proving why the legacy plain-+ copy was unsound on NaNs.
+pub plain_corrupts_snan_to_inf : bf16_plain_buggy 2139095041 ≡ 32640
+unfolding bf16_plain_buggy
+plain_corrupts_snan_to_inf = refl
+
+pub plain_corrupts_neg_nan_to_zero : bf16_plain_buggy 4294967295 ≡ 0
+unfolding bf16_plain_buggy
+plain_corrupts_neg_nan_to_zero = refl
+
+pub fixed_keeps_neg_nan_quiet : bf16_bits 4294967295 ≡ 65535
+unfolding bf16_bits is_f32_nan bf16_nan_bits
+fixed_keeps_neg_nan_quiet = refl

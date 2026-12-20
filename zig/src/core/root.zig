@@ -238,6 +238,7 @@ test {
     _ = l2_ref;
     _ = act_ref;
     _ = bf16_round;
+    _ = @import("bf16_affine4_formal_test.zig");
     _ = joint_schema;
     _ = embed_ref;
     _ = contract;
