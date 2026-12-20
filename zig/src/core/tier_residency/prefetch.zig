@@ -54,6 +54,9 @@ pub const PrefetchExecReport = struct {
     bytes_transferred: usize,
 };
 
+/// Covers every flat expert id for models under this bound; larger configs take the prefix scan.
+const max_bitset_experts = 1 << 16;
+
 /// Plans non-duplicate async DMA prefetch ops overlapped with shared-expert or attention stages.
 pub fn planPrefetch(
     tc: *const cache.TierCache,
@@ -70,16 +73,17 @@ pub fn planPrefetch(
     var queued_bytes: usize = 0;
     var transfer_us: f64 = 0.0;
     const limit = @min(opts.max_inflight, out_ops.len);
+    const use_bitset = tc.cfg.total_experts <= max_bitset_experts;
+    var seen_words: [max_bitset_experts / 64]u64 = @splat(0);
 
     for (next_experts, 0..) |eid, idx| {
         if (eid >= tc.cfg.total_experts) return error.InvalidExpertId;
-        var seen = false;
-        for (next_experts[0..idx]) |prev| {
-            if (prev == eid) {
-                seen = true;
-                break;
-            }
-        }
+        const seen = if (use_bitset) blk: {
+            const word = &seen_words[eid >> 6];
+            const bit = @as(u64, 1) << @intCast(eid & 63);
+            defer word.* |= bit;
+            break :blk (word.* & bit) != 0;
+        } else std.mem.indexOfScalar(u32, next_experts[0..idx], eid) != null;
         if (seen) {
             skipped_dup += 1;
             continue;
