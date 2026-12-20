@@ -26,6 +26,7 @@ pub const HorizonQueue = struct {
     active: []QueuedPrefetch,
     active_len: usize = 0,
     scratch_seen: []bool,
+    scratch_inflight: []bool,
     scratch_candidates: []types.HorizonCandidate,
     scratch_victims: []config.RankedVictim,
     scratch_victim_offsets: []usize,
@@ -52,6 +53,10 @@ pub const HorizonQueue = struct {
         const scratch_seen = try allocator.alloc(bool, horizon_slots);
         errdefer allocator.free(scratch_seen);
         @memset(scratch_seen, false);
+
+        const scratch_inflight = try allocator.alloc(bool, horizon_slots);
+        errdefer allocator.free(scratch_inflight);
+        @memset(scratch_inflight, false);
 
         const scratch_candidates = try allocator.alloc(types.HorizonCandidate, horizon_slots);
         errdefer allocator.free(scratch_candidates);
@@ -86,6 +91,7 @@ pub const HorizonQueue = struct {
             .active = active,
             .active_len = 0,
             .scratch_seen = scratch_seen,
+            .scratch_inflight = scratch_inflight,
             .scratch_candidates = scratch_candidates,
             .scratch_victims = scratch_victims,
             .scratch_victim_offsets = scratch_victim_offsets,
@@ -108,6 +114,7 @@ pub const HorizonQueue = struct {
         self.allocator.free(self.scratch_victim_offsets);
         self.allocator.free(self.scratch_victims);
         self.allocator.free(self.scratch_candidates);
+        self.allocator.free(self.scratch_inflight);
         self.allocator.free(self.scratch_seen);
         self.allocator.free(self.active);
         self.* = undefined;
@@ -131,14 +138,21 @@ pub const HorizonQueue = struct {
         const horizon_span: usize = if (horizon_start < max_end) max_end - horizon_start else 0;
         const horizon_end: u16 = if (horizon_span > 0) max_end - 1 else current_layer;
 
-        var stale_count: usize = 0;
-        for (self.active[0..self.active_len]) |item| {
-            if (item.layer_idx <= current_layer) stale_count += 1;
-        }
-        const remaining_active = self.active_len - stale_count;
-
         const used_seen = horizon_span * @as(usize, self.num_experts);
         @memset(self.scratch_seen[0..used_seen], false);
+        @memset(self.scratch_inflight[0..used_seen], false);
+
+        var stale_count: usize = 0;
+        for (self.active[0..self.active_len]) |item| {
+            if (item.layer_idx <= current_layer) {
+                stale_count += 1;
+            } else if (item.layer_idx < max_end) {
+                // In-window inflight set, so each candidate below checks membership in O(1).
+                const h_idx: usize = item.layer_idx - horizon_start;
+                self.scratch_inflight[h_idx * @as(usize, self.num_experts) + item.expert_id] = true;
+            }
+        }
+        const remaining_active = self.active_len - stale_count;
 
         var cand_len: usize = 0;
         var dedup_resident: u16 = 0;
@@ -157,7 +171,7 @@ pub const HorizonQueue = struct {
                     .resident_vram => dedup_resident += 1,
                     .staging_inflight => dedup_inflight += 1,
                     .host_or_nvme => {
-                        if (self.isInflight(lc.layer_idx, eid)) {
+                        if (self.scratch_inflight[seen_idx]) {
                             dedup_inflight += 1;
                             continue;
                         }
