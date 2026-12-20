@@ -30,16 +30,18 @@ pub fn gdp(o: Ops, g: weights.Gdp, c: *const config.Config, s: state.Gdp, flip: 
     var at: usize = 0;
     for (parts, widths, &conv) |p, width, *out| {
         const raw = try project(o, x, p, rows, false);
+        point("gdp.qkv");
         out.* = try o.arena.of(f32, rows * width);
         const window = (taps - 1) * at * 4;
         try o.convPrefill(raw, g.conv + at * taps * 4, s.conv[flip] + window, out.*, s.conv[1 - flip] + window, rows, width, taps, null);
+        point("gdp.conv");
         at += width;
     }
-    point("gdp.qkv+conv");
     const z = try project(o, x, g.z, rows, false);
+    point("gdp.z");
     const a = try project(o, x, g.decay, rows, true);
     const b = try project(o, x, g.beta, rows, true);
-    point("gdp.z+decay+beta");
+    point("gdp.decay+beta");
     const steps = rows * nc.gdp_steps;
     const q = try o.arena.of(f32, steps * heads * nc.gdp_dk);
     const k = try o.arena.of(f32, steps * heads * nc.gdp_dk);
@@ -65,8 +67,9 @@ pub fn dsa(o: Ops, m: weights.Dsa, c: *const config.Config, s: state.Dsa, kv: c_
     const q = try project(o, x, m.q, rows, false);
     const k = try project(o, x, m.k, rows, false);
     const v = try project(o, x, m.v, rows, false);
+    point("dsa.qkv");
     const ki_raw = try project(o, x, m.wk, rows, false);
-    point("dsa.proj");
+    point("dsa.wk");
     const ki = try actTensor(o, rows * nc.index_dim);
     try nc.layerNorm(o.l, ki_raw.ptr, @backingInt(ki_raw.kind), m.k_norm_w, m.k_norm_b, ki.ptr, kind, rows, nc.index_dim, c.ix_norm_eps, o.stream);
     try nc.kvPut(o.l, k.ptr, @backingInt(k.kind), s.k, s.k_scale, kv, rows, nc.head, pos0, o.stream);

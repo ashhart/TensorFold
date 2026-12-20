@@ -453,3 +453,4 @@ tf_nc_gemv(const void* x, int x_kind, const __half* w, void* y, int y_kind, int 
 
 #include "nemochonk/exl3_split.hpp"
 #include "nemochonk/exl3_grouped.hpp"
+#include "nemochonk/exl3_wmma.hpp"

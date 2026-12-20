@@ -4,13 +4,13 @@ const limits = @import("limits.zig");
 pub const compiler = @embedFile("measurements/gfx942-compiler.txt");
 pub const measured = @embedFile("measurements/gfx942-clang24.tsv");
 pub const compiler_sha256 = "c8afd5470294b9ad1146739d9f9773e390a56dc32a0ef86cf7b5cc689b9f612f";
-pub const source_sha256 = "58bbca91bf5b458343552ca57b7641e3f6fc0677109cb2f4bfd430e663a1bea5";
+pub const source_sha256 = "bfcf4b85c9365620109a6569e4938af8a40db70c8f7ddd98a6ee6d9ef958bc1a";
 pub const Row = struct { symbol: []const u8, usage: limits.HipUsage, agprs: u32 };
 pub const rows = parse();
 
-fn parse() [907]Row {
+fn parse() [910]Row {
     @setEvalBranchQuota(2_000_000);
-    var result: [907]Row = undefined;
+    var result: [910]Row = undefined;
     var count: usize = 0;
     var lines = std.mem.splitScalar(u8, measured, '\n');
     while (lines.next()) |line| {
@@ -50,7 +50,7 @@ pub fn find(symbol: []const u8) ?*const Row {
 
 pub fn validate() !void {
     const t = std.testing;
-    try t.expectEqual(@as(usize, 907), rows.len);
+    try t.expectEqual(@as(usize, 910), rows.len);
     try t.expect(std.mem.indexOf(u8, compiler, "bdc35841c97ff51400273b91d7bc05c96e19c2d9") != null);
     var hash: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(measured, &hash, .{});
@@ -92,6 +92,9 @@ pub const unserved = [_][]const u8{
     "tf_fn_sparse_vreg1_gate_bf16",
     "tf_fn_sparse_vreg1_gate_batch_f16",
     "tf_fn_sparse_vreg1_gate_batch_bf16",
+    "tf_nc_linear_wmma_k10",
+    "tf_nc_linear_wmma_k14",
+    "tf_nc_plain_wmma",
 };
 
 pub const Architecture = struct { name: []const u8, wave: u32, vector_total: u32, lds: u32, threads: u32 };

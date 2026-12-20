@@ -899,6 +899,9 @@ tf_nc_layernorm	16	36	0	17408	0	64	256
 tf_nc_linear_grouped_k6	306	66	50	3072	0	64	128
 tf_nc_linear_split_k10	320	69	64	5120	0	64	128
 tf_nc_linear_split_k14	324	69	68	7168	0	64	128
+tf_nc_linear_wmma_k10	0	6	0	0	0	64	256
+tf_nc_linear_wmma_k14	0	6	0	0	0	64	256
+tf_nc_plain_wmma	0	6	0	0	0	64	256
 tf_nc_read_norm	28	38	0	16416	0	64	256
 tf_nc_relu2	8	17	0	0	0	64	256
 tf_nc_rot_in_sorted	22	23	0	0	0	64	128

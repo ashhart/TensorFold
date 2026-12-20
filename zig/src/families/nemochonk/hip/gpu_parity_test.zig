@@ -130,3 +130,59 @@ test "NemoChonk prompt rows vs decode rows: the first block that differs, expert
     try std.testing.expectEqualSlices(u16, sa, sd);
     std.debug.print("  nemochonk saved prefix: {d} tokens resumed after 3 others, {d} blocks bit-exact\n", .{ cut, n });
 }
+
+test "NemoChonk prompt rows on the matrix cores vs the dot2 linears vs decode rows: streams and picks a block" {
+    const dir = rig.checkpointDir() orelse return error.SkipZigTest;
+    // "<s>The capital of France is Paris. The capital of Germany is" and its greedy continuation: 37 rows
+    const prompt = [_]u32{ 1, 2599, 9056, 1398, 10188, 1460, 13125, 1046, 1879, 9056, 1398, 26048, 1460, 19639, 1046, 1879, 9056, 1398, 36096, 1460, 32709, 1046, 1879, 9056, 1398, 48179, 1460, 22484, 1046, 1879, 9056, 1398, 1327, 10836, 33061, 1460, 19585 };
+    const c = try config_hf.loadFromDir(gpa, io, dir);
+    var ck = try core.checkpoint.Checkpoint.openModel(gpa, io, dir);
+    defer ck.close();
+    const g = try rig.Gpu.open(1 << 30);
+    defer g.close();
+    if (!g.l.nemochonk.wmma or prompt.len < nc.wmma_rows) return error.SkipZigTest;
+    var w = try weights.load(gpa, &g.r, &ck, &c, .{ .resident = 0, .stage = prompt.len });
+    defer w.deinit();
+    var st = try state.init(gpa, &g.r, &c, 64, nc.kv_bf16);
+    defer st.deinit();
+    var sb = try hip.memory.DeviceBuffer.alloc(&g.r, forward.streamBytes(prompt.len, c.hidden));
+    defer sb.free();
+    const s = @intFromPtr(sb.ptr);
+    const n = w.layers.len;
+    const width = streams * c.hidden;
+    // 0: the matrix cores, 1: the dot2 linears, 2: decode rows
+    var snaps: [3][]u16 = undefined;
+    var picks: [3][]i32 = undefined;
+    for (&snaps, &picks) |*sn, *pk| {
+        sn.* = try gpa.alloc(u16, n * width);
+        pk.* = try gpa.alloc(i32, n * c.topk);
+        @memset(pk.*, -1);
+    }
+    defer for (snaps, picks) |sn, pk| {
+        gpa.free(sn);
+        gpa.free(pk);
+    };
+    try pass(g, &w, &c, &st, s, &prompt, snaps[0], picks[0]);
+    g.l.nemochonk.wmma = false;
+    try st.reset();
+    try pass(g, &w, &c, &st, s, &prompt, snaps[1], picks[1]);
+    try st.reset();
+    for (0..prompt.len - 1) |i| try pass(g, &w, &c, &st, s, prompt[i..][0..1], null, null);
+    try pass(g, &w, &c, &st, s, prompt[prompt.len - 1 ..], snaps[2], picks[2]);
+    const bf16 = g.ops().bf16;
+    for ([_][2]usize{ .{ 0, 1 }, .{ 0, 2 }, .{ 1, 2 } }, [_][]const u8{ "matrix vs dot2", "matrix vs decode", "dot2 vs decode" }) |ab, name| {
+        var first: ?usize = null;
+        var flipped: usize = 0;
+        var worst: f64 = 1;
+        for (0..n) |b| {
+            const cos = cosine(snaps[ab[0]][b * width ..][0..width], snaps[ab[1]][b * width ..][0..width], bf16);
+            flipped += flips(picks[ab[0]][b * c.topk ..][0..c.topk], picks[ab[1]][b * c.topk ..][0..c.topk]);
+            if (first == null and cos < 0.99999) first = b;
+            worst = @min(worst, cos);
+        }
+        const last = cosine(snaps[ab[0]][(n - 1) * width ..], snaps[ab[1]][(n - 1) * width ..], bf16);
+        std.debug.print("  nemochonk {d} rows, {s}: final cosine {d:.7}, worst block {d:.7}, first block under 0.99999: {?d}; {d} picks differ\n", .{ prompt.len, name, last, worst, first, flipped });
+        // an expert pick that flips costs about 0.004: the dot2 linears against decode rows give 0.9943 here
+        try std.testing.expect(last > 0.99);
+    }
+}

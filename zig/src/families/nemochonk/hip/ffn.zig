@@ -136,6 +136,7 @@ pub fn shortcut(o: Ops, m: weights.Moe, s: Shape, pre: u64, pre_kind: c_int, row
 pub fn moe(o: Ops, m: weights.Moe, s: Shape, x_sc: Tensor, x_ffn: Tensor, rows: usize, route: ?*Route, stage: ?weights.Stage) !Tensor {
     const kind = act(o);
     const logits = try project(o, x_sc, m.gate, rows, true);
+    point("moe.gate");
     const pairs = rows * s.top_k;
     const pick = try o.arena.of(i32, pairs);
     const wts = try o.arena.of(f32, pairs);

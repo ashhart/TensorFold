@@ -36,6 +36,11 @@ pub const split_widths = [_]u32{ 10, 14 };
 pub const grouped_widths = [_]u32{6};
 /// The most experts a tier's pair sort counts (its LDS table).
 pub const sort_experts = 1024;
+/// The EXL3 widths (half-bits) with a matrix-core linear for prompt rows on gfx12: 5 and 7 bits.
+pub const wmma_widths = [_]u32{ 10, 14 };
+/// The rows a workgroup of the matrix-core linear takes, and the fewest that take it (dot2 is as fast under 32).
+pub const wmma_slab = 128;
+pub const wmma_rows = 32;
 
 pub const Fns = struct {
     wide_read: Function,
@@ -60,6 +65,10 @@ pub const Fns = struct {
     rot_in_sorted: Function,
     linear_grouped: [grouped_widths.len]Function,
     gather_rows: Function,
+    /// Prompt rows' EXL3 and plain fp16 linears on gfx12's matrix cores; `wmma` where the chip runs them.
+    linear_wmma: [wmma_widths.len]Function,
+    plain_wmma: Function,
+    wmma: bool = false,
 
     pub fn load(m: Module) Error!Fns {
         var f: Fns = .{
@@ -82,7 +91,10 @@ pub const Fns = struct {
             .rot_in_sorted = try m.function("tf_nc_rot_in_sorted"),
             .linear_grouped = undefined,
             .gather_rows = try m.function("tf_nc_gather_rows"),
+            .linear_wmma = undefined,
+            .plain_wmma = try m.function("tf_nc_plain_wmma"),
         };
+        inline for (wmma_widths, 0..) |k2, i| f.linear_wmma[i] = try m.function(std.fmt.comptimePrint("tf_nc_linear_wmma_k{d}", .{k2}));
         inline for (split_widths, 0..) |k2, i| f.linear_split[i] = try m.function(std.fmt.comptimePrint("tf_nc_linear_split_k{d}", .{k2}));
         inline for (grouped_widths, 0..) |k2, i| f.linear_grouped[i] = try m.function(std.fmt.comptimePrint("tf_nc_linear_grouped_k{d}", .{k2}));
         return f;
@@ -418,4 +430,62 @@ pub fn gatherRows(l: *const Launcher, ys: u64, slot: u64, y: u64, pairs: usize, 
     try a.add(y);
     try a.add(@as(c_int, @intCast(n)));
     try l.go(l.nemochonk.gather_rows, dim(cdiv(n / 4, 128), pairs, 1), dim(128, 1, 1), 0, s, &a);
+}
+
+/// True when this chip's matrix-core linear takes rows of an EXL3 matrix [k, n] of `halves`.
+pub fn wmmaFits(l: *const Launcher, halves: u32, rows: usize, k: usize, n: usize) bool {
+    return l.nemochonk.wmma and std.mem.indexOfScalar(u32, &wmma_widths, halves) != null and exl3.fits(rows, k, n);
+}
+
+/// K slices of the matrix-core linear that fill the card from few column blocks: from the shape, never the rows.
+pub fn wmmaSlices(k: usize, n: usize) usize {
+    var sk: usize = 1;
+    while ((n / 128) * sk < 48 and k % (256 * sk) == 0 and k / (2 * sk) >= 256) sk *= 2;
+    return sk;
+}
+
+/// part [sk, rows, n] fp32 = raw sums of xh @ W over `sk` K slices, a tile decoded once a row slab; then `finishSplit`.
+pub fn linearWmma(l: *const Launcher, xh: u64, t: exl3.Trellis, part: u64, rows: usize, k: usize, n: usize, sk: usize, s: S) Error!void {
+    const wi = std.mem.indexOfScalar(u32, &wmma_widths, t.halves) orelse return invalid("nemochonk linear wmma width");
+    if (!l.nemochonk.wmma or !exl3.fits(rows, k, n) or sk == 0 or k % (128 * sk) != 0) return invalid("nemochonk linear wmma");
+    const most: u64 = std.math.maxInt(c_longlong);
+    if (t.stride_k > most or t.stride_nb > most) return invalid("nemochonk linear wmma strides");
+    var a: Args = .{};
+    try a.add(xh);
+    try a.add(t.words);
+    try a.add(@as(c_longlong, @intCast(t.stride_k)));
+    try a.add(@as(c_longlong, @intCast(t.stride_nb)));
+    try a.add(part);
+    try a.add(@as(c_int, @intCast(rows)));
+    try a.add(@as(c_int, @intCast(k)));
+    try a.add(@as(c_int, @intCast(n)));
+    try l.go(l.nemochonk.linear_wmma[wi], dim(n / 128, cdiv(rows, wmma_slab), sk), dim(256, 1, 1), 0, s, &a);
+}
+
+/// True when this chip's matrix-core product takes x [rows, k] (fp16 or bf16) by an fp16 w [n, k]: 16-wide K steps.
+pub fn plainWmmaFits(l: *const Launcher, x_kind: c_int, rows: usize, n: usize, k: usize) bool {
+    const most: usize = std.math.maxInt(c_int);
+    return l.nemochonk.wmma and (x_kind == 1 or x_kind == 2) and rows > 0 and n > 0 and k > 0 and k % 16 == 0 and rows <= most and n <= most and k <= most and cdiv(rows, 16) <= std.math.maxInt(u16);
+}
+
+/// y [rows, n] (kind 0 fp32, 1 fp16, 2 bf16) = x [rows, k] . w [n, k] fp16 on the matrix cores, fp32 sums.
+pub fn plainWmma(l: *const Launcher, x: u64, x_kind: c_int, w: u64, y: u64, y_kind: c_int, rows: usize, n: usize, k: usize, s: S) Error!void {
+    if (!plainWmmaFits(l, x_kind, rows, n, k) or y_kind < 0 or y_kind > 2) return invalid("nemochonk plain wmma");
+    var a: Args = .{};
+    try a.add(x);
+    try a.add(x_kind);
+    try a.add(w);
+    try a.add(y);
+    try a.add(y_kind);
+    try a.add(@as(c_int, @intCast(rows)));
+    try a.add(@as(c_int, @intCast(n)));
+    try a.add(@as(c_int, @intCast(k)));
+    try l.go(l.nemochonk.plain_wmma, dim(cdiv(cdiv(n, 16), 8), cdiv(rows, 16), 1), dim(256, 1, 1), 0, s, &a);
+}
+
+test "nemochonk launches: the matrix-core linear's K slices are whole 128-wide blocks and fill narrow matrices" {
+    for ([_][3]usize{ .{ 3072, 9216, 1 }, .{ 3072, 3072, 2 }, .{ 3072, 1536, 4 }, .{ 3072, 768, 8 }, .{ 3072, 256, 8 }, .{ 768, 3072, 2 }, .{ 12288, 3072, 2 }, .{ 128, 128, 1 } }) |c| {
+        try std.testing.expectEqual(c[2], wmmaSlices(c[0], c[1]));
+        try std.testing.expect(c[0] % (128 * c[2]) == 0);
+    }
 }
