@@ -139,6 +139,7 @@ test "day0 cuda: hardware-keyed atomic persistent cache, monotonic upsert, and c
     const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
     defer a.free(dir);
 
+    try std.testing.expectEqual(@as(?[]u8, null), try cache_mod.defaultCachePath(a, null, 121, "NVIDIA GB10"));
     const path = (try cache_mod.defaultCachePath(a, dir, 121, "NVIDIA GB10")).?;
     try std.testing.expect(std.mem.endsWith(u8, path, "day0-cuda-sm121-nvidia-gb10.myelin"));
 

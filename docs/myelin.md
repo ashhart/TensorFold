@@ -1,9 +1,10 @@
 # Myelin
 
-Myelin is an optional runtime for Qwen3.8-27B on Metal. While the server is idle, it builds schedule variants of
-the lane projections and helper kernels, checks each against the kernel main serves, and swaps in a variant only
-if it is faster and its output bytes are equal. Day-0 is a separate, optional executor for the BF16 and MLX
-affine 4/8-bit dense or MoE GQA layouts it implements, in checkpoints that no Metal engine serves.
+Myelin is an optional schedule-tuning runtime for Qwen3.8-27B on Metal and for Day-0 checkpoints on Metal and
+CUDA. While the server is idle, it searches kernel schedule and launch parameters (never training model weights),
+checks each candidate against the baseline kernel on synthetic inputs, and swaps in a variant only if it is faster
+and its output bytes are equal. Day-0 is a separate, opt-in executor (`--myelin-day0`) for automatic onboarding of
+a documented subset of decoder-only checkpoints on Metal and CUDA.
 
 Everything here is off by default. Without these flags the server behaves exactly as it does without Myelin.
 
@@ -11,17 +12,18 @@ Everything here is off by default. Without these flags the server behaves exactl
 
 | Flag | Default | What it does |
 | --- | --- | --- |
-| `--myelin` | off | Starts the runtime for Qwen3.8-27B, or for a Day-0 model, and serves the `/myelin` page and the `/v1/myelin/*` API. Without it those routes answer 501. |
-| `--myelin-cache-dir DIR` | Qwen3.8-27B: automatic; Day-0: none | Overrides the Qwen3.8-27B schedule directory; Day-0 uses an explicit directory only. It turns nothing on by itself. |
-| `--myelin-no-cache` | off | Qwen3.8-27B starts cold and writes no cache; see the Day-0 exception below. |
-| `--myelin-day0` | off | Lets Day-0 serve a model type that no Metal engine claims, if Day-0 admits it (below). Without it, such a model is refused with the same message as before. |
+| `--myelin` | off | Starts live schedule tuning for Qwen3.8-27B or a `--myelin-day0` model, and serves the `/myelin` page and `/v1/myelin/*` API. Without it those routes answer `501` and Day-0 runs baseline kernels only. |
+| `--myelin-cache-dir DIR` | Qwen3.8-27B: automatic; Day-0: none | Overrides the Qwen3.8-27B schedule directory; Day-0 reads and writes disk schedules only when both `--myelin` and an explicit `--myelin-cache-dir DIR` are passed. It turns nothing on by itself. |
+| `--myelin-no-cache` | off | Starts cold and disables disk cache reads and writes on both Qwen3.8-27B and Day-0, even when `--myelin-cache-dir` is supplied. |
+| `--myelin-day0` | off | Opts into Day-0 automatic onboarding for supported decoder-only checkpoints on Metal and CUDA (admission rules below). Without it, neither Metal nor CUDA falls back to Day-0 automatically. |
 
-For Qwen3.8-27B, with Myelin enabled and no directory override, schedules use
-`$HOME/.cache/tensorfold/myelin/<identity>.myelin`. If HOME is absent, no disk cache is used unless a directory
+For Qwen3.8-27B, with `--myelin` enabled and no directory override, schedules use
+`$HOME/.cache/tensorfold/myelin/<identity>.myelin`. If `HOME` is absent, no disk cache is used unless a directory
 is supplied. `--myelin-no-cache` disables cache reads and writes even when a directory is supplied.
 
-Day-0 currently caches only with `--myelin --myelin-cache-dir DIR`, in `DIR/day0_cache.json`. It does not
-apply `--myelin-no-cache`; omit the directory to run Day-0 without a disk cache.
+For Day-0, schedules are cached only with `--myelin --myelin-cache-dir DIR` (and without `--myelin-no-cache`),
+writing `DIR/myelin-<chip>.myelin` and `DIR/day0-<chip>.myelin` on Metal or `DIR/day0-cuda-sm<sm>-<chip>.myelin`
+on CUDA. Without `--myelin-cache-dir`, Day-0 never creates or writes under `$HOME`.
 
 There is no split-K option: a schedule that changes split-K changes the order of a projection's sums, so the
 search never tries one and the check refuses one.
@@ -78,26 +80,32 @@ with 400.
 
 ## Day-0 admission
 
-With `--myelin-day0`, Day-0 serves a checkpoint only if its `config.json` and tensors are ones it implements.
-It refuses, naming the key or tensor:
+Day-0 (`--myelin-day0`) is **opt-in automatic onboarding for a documented subset of decoder-only checkpoints** on
+Metal and CUDA. Without `--myelin-day0`, neither Metal nor CUDA falls back to Day-0 automatically.
 
-- **Config keys** other than its supported sizes, norms, rope, activation, embedding, dtype, bias/window,
-  MLX quantization and MoE fields, and inert metadata such as `architectures` or token ids. Extra keys from
-  Gemma, Granite and multimodal configs are refused by name.
-- **Missing core values.** Geometry, maximum positions, norm epsilon, rope theta, activation and tied-head
-  choice must be given. `head_dim` may be derived from hidden size over heads. Quantization mode defaults
-  to affine; MoE width may use `intermediate_size`, and Mixtral routing is renormalized.
-- **Values it does not implement:** an activation other than `silu`; rope scaling other than complete
-  `llama3` (yarn, linear and dynamic are refused); a sliding window in use; `attention_bias` or `mlp_bias`
-  other than false; a declared dtype other than `bfloat16`; a head dimension over 256 or odd.
-- **Quantization:** only MLX affine 4/8-bit weights, with group size 32, 64 or 128 and one width/group for
-  every quantized tensor. Per-module overrides and conflicting quantization declarations are refused.
-- **MoE:** experts must occur in every layer, with 2 to 256 experts and top K from 1 to 16, at most the
-  expert count. Qwen's `num_experts` requires `norm_topk_prob`; Mixtral's `num_local_experts` uses
-  renormalized routing. `decoder_sparse_step`, if present, must be 1; `mlp_only_layers` must be empty.
-- **Tensors:** only the implemented names, dtypes and config-derived shapes: BF16 weights, norms, biases
-  and paired q/k norms; or MLX packed u32 weights with BF16 scales/biases when quantization is declared.
-  Q/k norms and complete q/k/v bias sets must each occur in every layer or none; partial sets and a
-  separate head on a tied model are refused.
+Tuning performs **no weight training**: it searches kernel schedules and launch parameters only, promoting
+candidates that pass synthetic 0-ULP byte comparisons and A-B-B-A timing checks. Matching TensorFold's own
+baseline on generated inputs is strong evidence for schedule equivalence, not a proof across every input or
+against an independent model implementation.
 
-Without `--myelin`, a Day-0 model runs Day-0's unfused kernels and has no `/v1/myelin` API.
+### Flags and defaults
+
+- **`--myelin-day0`:** Opts into the Day-0 executor on Metal or CUDA. Without `--myelin`, Day-0 runs baseline
+  unfused kernels, performs no background tuning, writes no cache files, and exposes no `/v1/myelin/*` API
+  (all routes, including `POST /v1/myelin/install`, return `501`).
+- **`--myelin`:** Enables live background kernel tuning and the `/v1/myelin/*` HTTP/SSE API.
+- **`--myelin-cache-dir DIR`:** Explicit cache directory for saved schedules (`myelin-<chip>.myelin` /
+  `day0-<chip>.myelin` on Metal; `day0-cuda-sm<sm>-<chip>.myelin` on CUDA). Only used when `--myelin` is also
+  set and `--myelin-no-cache` is not set; nothing is written under `$HOME` by default.
+- **`--myelin-no-cache`:** Disables disk schedule caching even when `--myelin-cache-dir` is given.
+
+### Supported subset and refusals (Metal and CUDA)
+
+Day-0 fails closed, naming the unsupported config key, tensor, or flag:
+
+- **Geometry bounds:** Even `head_dim <= 256`, `hidden_size >= 64`, whole GQA/MQA query groups (`num_attention_heads % num_key_value_heads == 0`), `2..256` MoE experts, `top_k` in `1..16` (at most `experts`).
+- **Weights and quantization:** BF16, F16, or F32 weights (F16/F32 converted to BF16 at load) or MLX affine `2/3/4/6/8`-bit quantization with group size `32`, `64`, or `128` (including per-module overrides). Unimplemented quantization methods (e.g. GPTQ, AWQ, FP8/NVFP4/EXL3) are refused by name.
+- **Activations, norms, and positions:** `silu`, `gelu_tanh`, `gelu_exact`, `relu`, `relu2`; pre-norm, sandwich, and post-only RMSNorm/LayerNorm (including zero-centered `+1` weights and per-head or full-width QK-norm); RoPE (`default`, `linear`, `llama3`, `yarn`, `longrope`, partial rotary, dual local/global, NoPE), sliding windows, and Gemma/Granite multipliers and softcaps.
+- **Hybrid and multimodal configs:** Text-only GQA/MQA, hybrid GatedDeltaNet linear attention, and Top-K MoE (with optional shared experts). Multimodal checkpoints that wrap text settings in `text_config` unwrap text tensors only and ignore vision/audio/MTP weights.
+- **Refused architectures:** Encoder-decoder models, MLA (`kv_lora_rank` / `qk_nope_head_dim` / `qk_rope_head_dim`), Mamba/SSM, ALiBi, cross-attention, and unknown config keys or tensor layouts are refused by name.
+- **Refused serving flags:** `--vision`, `--drafter`, `--slide`, `--kv-cache fp8`, `--prompt-int8`, `--loops`, `--tp > 1` / `--rank != 0`, `--learn`, `--recall`, `--spill`, and `--variant`.

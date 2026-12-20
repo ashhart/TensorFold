@@ -186,10 +186,10 @@ pub const flags = [_]Flag{
     .{ .name = "--confidential", .kind = .store_true, .native = true },
     // per-request memory-only prompt keeps, bounded by seconds and wiped on every drop (#6460)
     .{ .name = "--confidential-keep-seconds", .native = true },
-    .{ .name = "--myelin", .kind = .store_true, .native = builtin.os.tag == .macos },
-    .{ .name = "--myelin-cache-dir", .path = true, .native = builtin.os.tag == .macos },
-    .{ .name = "--myelin-no-cache", .kind = .store_true, .native = builtin.os.tag == .macos },
-    .{ .name = "--myelin-day0", .kind = .store_true, .native = builtin.os.tag == .macos },
+    .{ .name = "--myelin", .kind = .store_true, .native = builtin.os.tag == .macos or cuda_build },
+    .{ .name = "--myelin-cache-dir", .path = true, .native = builtin.os.tag == .macos or cuda_build },
+    .{ .name = "--myelin-no-cache", .kind = .store_true, .native = builtin.os.tag == .macos or cuda_build },
+    .{ .name = "--myelin-day0", .kind = .store_true, .native = builtin.os.tag == .macos or cuda_build },
 } ++ @import("cli_gpu_flags.zig").flags ++ @import("cli_remote.zig").flags(Flag, served("--mcdma-produce"));
 
 /// The variables this binary honours as the Python engine does, then the CUDA build's or the Metal build's.

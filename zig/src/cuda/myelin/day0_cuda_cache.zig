@@ -61,19 +61,14 @@ pub fn chipSlug(chip_name: []const u8, buf: []u8) []const u8 {
     return buf[0..len];
 }
 
-/// Resolves `<dir>/day0-cuda-sm<sm>-<chip_slug>.myelin` (strictly separated from policy and Metal caches).
+/// Resolves `<dir>/day0-cuda-sm<sm>-<chip_slug>.myelin` only when an explicit cache directory is given.
 pub fn defaultCachePath(gpa: Allocator, override_dir: ?[]const u8, sm: u32, chip_name: []const u8) !?[]u8 {
+    const d = override_dir orelse return null;
+    if (d.len == 0) return null;
     var slug_buf: [64]u8 = undefined;
     const slug = chipSlug(chip_name, &slug_buf);
-    if (override_dir) |d| {
-        if (d.len == 0) return null;
-        const clean = std.mem.trimEnd(u8, d, "/\\");
-        return try std.fmt.allocPrint(gpa, "{s}/day0-cuda-sm{d}-{s}.myelin", .{ clean, sm, slug });
-    }
-    const home = platform.getenv("HOME") orelse return null;
-    if (home.len == 0) return null;
-    const clean = std.mem.trimEnd(u8, home, "/\\");
-    return try std.fmt.allocPrint(gpa, "{s}/.cache/tensorfold/myelin/day0-cuda-sm{d}-{s}.myelin", .{ clean, sm, slug });
+    const clean = std.mem.trimEnd(u8, d, "/\\");
+    return try std.fmt.allocPrint(gpa, "{s}/day0-cuda-sm{d}-{s}.myelin", .{ clean, sm, slug });
 }
 
 /// Serializes one CUDA Day-0 winner in the `dc1` human-readable text format.

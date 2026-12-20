@@ -1,6 +1,5 @@
 //! Day-0 Universal Block Graph Metal Host: serves unseen HF architectures on Day 0 with live Myelin autotuning.
 const std = @import("std");
-const platform = @import("sys");
 const mtl = @import("metal");
 const api = @import("engine_api");
 const tf = @import("tensorfold");
@@ -149,7 +148,8 @@ pub fn tryOpenWithWhy(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, why
     errdefer gpa.destroy(h);
 
     const chip_name = std.mem.span(model.device.name());
-    var owned_cache_path = try resolveCachePath(gpa, io, chip_name, o.myelin_cache_dir, o.myelin_no_cache);
+    const tuning_on = tuningEnabled(o);
+    var owned_cache_path = try resolveCachePath(gpa, io, chip_name, tuning_on, o.myelin_cache_dir, o.myelin_no_cache);
     errdefer if (owned_cache_path) |p| gpa.free(p);
 
     const myelin = try my.Myelin.init(gpa, io, model.device, model.queue, .{
@@ -175,10 +175,11 @@ pub fn tryOpenWithWhy(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, why
     const cache_label = myelin.day0_tuner.cache_path orelse myelin.state.cache_path orelse "disabled";
     const weight_gib = @as(f64, @floatFromInt(model.weight_bytes)) / (1 << 30);
 
+    const tuner_label = if (tuning_on) "live autotuner ON" else "baseline kernels (pass --myelin to enable tuning and API)";
     const startup = try std.fmt.allocPrint(
         gpa,
-        "Myelin Day-0 Universal Block Graph ({s}, {d}L {s}, {s}, {d:.2} GiB, ctx {d}; live autotuner ON, cache={s})",
-        .{ model.graph.arch(), model.cfg.layers, mixer_label, weight_label, weight_gib, ctx_win, cache_label },
+        "Myelin Day-0 ({s}, {d}L {s}, {s}, {d:.2} GiB, ctx {d}; {s}, cache={s})",
+        .{ model.graph.arch(), model.cfg.layers, mixer_label, weight_label, weight_gib, ctx_win, tuner_label, cache_label },
     );
     errdefer gpa.free(startup);
 
@@ -218,34 +219,36 @@ pub fn tryOpenWithWhy(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, why
         h.resident = null;
     }
     h.host.keepalive_target = .{ .ctx = &h.warm, .tick = mtl.keepalive.Target.tick };
-    h.host.myelin = .{
-        .api = .{
-            .ctx = h,
-            .vtable = &.{
-                .status_json = Host.statusJsonFn,
-                .source_json = Host.sourceJsonFn,
-                .source_open_json = Host.sourceOpenJsonFn,
-                .events_sse = Host.eventsSseFn,
-                .install_json = Host.installJsonFn,
-                .uninstall_json = Host.uninstallJsonFn,
-                .check_json = Host.checkJsonFn,
-                .receipts_json = Host.receiptsJsonFn,
-                .graph_json = Host.graphJsonFn,
-                .inspect_graph_json = Host.inspectGraphJsonFn,
-                .fuse_json = Host.fuseJsonFn,
-                .export_pckg_json = Host.exportPckgJsonFn,
-                .request_profile = Host.requestProfileFn,
-                .set_mode = Host.setModeFn,
-                .set_continuous = Host.setContinuousFn,
-                .rollback = Host.rollbackFn,
-                .trigger_step = Host.triggerStepFn,
-                .reset = Host.resetFn,
+    if (tuning_on) {
+        h.host.myelin = .{
+            .api = .{
+                .ctx = h,
+                .vtable = &.{
+                    .status_json = Host.statusJsonFn,
+                    .source_json = Host.sourceJsonFn,
+                    .source_open_json = Host.sourceOpenJsonFn,
+                    .events_sse = Host.eventsSseFn,
+                    .install_json = Host.installJsonFn,
+                    .uninstall_json = Host.uninstallJsonFn,
+                    .check_json = Host.checkJsonFn,
+                    .receipts_json = Host.receiptsJsonFn,
+                    .graph_json = Host.graphJsonFn,
+                    .inspect_graph_json = Host.inspectGraphJsonFn,
+                    .fuse_json = Host.fuseJsonFn,
+                    .export_pckg_json = Host.exportPckgJsonFn,
+                    .request_profile = Host.requestProfileFn,
+                    .set_mode = Host.setModeFn,
+                    .set_continuous = Host.setContinuousFn,
+                    .rollback = Host.rollbackFn,
+                    .trigger_step = Host.triggerStepFn,
+                    .reset = Host.resetFn,
+                },
             },
-        },
-        .has_work = Host.hasWorkFn,
-        .step = Host.stepFn,
-    };
-    try myelin.start();
+            .has_work = Host.hasWorkFn,
+            .step = Host.stepFn,
+        };
+        try myelin.start();
+    }
     try h.host.start();
     std.log.info("myelin day0: serving {s} ({s}, {d}L {s}, {s}, {d:.2} GiB, ctx {d}) on {s} (cache={s})", .{
         o.model_type,
@@ -290,29 +293,18 @@ pub fn day0DisallowedFlag(o: api.Open) bool {
         o.learn != null or o.recall or o.spill != .off or o.variant != null;
 }
 
-/// Falls back to Myelin Day-0 when a handwritten Metal family cannot serve a checkpoint's geometry or variant.
-pub fn openOrDay0(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8, primary: ?api.Opened) !?api.Opened {
-    if (primary) |opened| return opened;
-    if (day0DisallowedFlag(o)) return null;
-    const orig = problem.*;
-    if (std.mem.startsWith(u8, orig, "--")) return null;
-    var day0_why: []const u8 = "";
-    if (try tryOpenWithWhy(a, gpa, io, o, &day0_why)) |opened| return opened;
-    if (orig.len == 0) {
-        problem.* = if (day0_why.len > 0)
-            try std.fmt.allocPrint(a, "Myelin Day-0 cannot serve {s}: {s}", .{ o.dir, day0_why })
-        else
-            try @import("no_backend.zig").message(a, o.model_type);
-    } else if (day0_why.len > 0 and !std.mem.eql(u8, day0_why, "Day-0 cannot read config.json")) {
-        problem.* = try std.fmt.allocPrint(a, "{s} (Myelin Day-0 fallback also refused: {s})", .{ orig, day0_why });
-    } else {
-        problem.* = orig;
-    }
-    return null;
+/// Day-0 live tuning and `/v1/myelin` HTTP routes activate only when `--myelin` is passed.
+pub fn tuningEnabled(o: api.Open) bool {
+    return o.myelin;
 }
 
-/// Verifies unclaimed models try Day-0 automatically and `--myelin-day0` preserves flag gates.
-pub fn checkAutoFallback(open_fn: *const fn (Allocator, Allocator, std.Io, api.Open, *[]const u8) anyerror!?api.Opened, prompt_int8_refusal: []const u8) !void {
+/// Preserves handwritten family refusals unless the caller explicitly opted into `--myelin-day0`.
+pub fn openOrDay0(_: Allocator, _: Allocator, _: std.Io, _: api.Open, _: *[]const u8, primary: ?api.Opened) !?api.Opened {
+    return primary;
+}
+
+/// Verifies Day-0 is strictly opt-in behind `--myelin-day0` and preserves flag gates.
+pub fn checkOptInAndGates(open_fn: *const fn (Allocator, Allocator, std.Io, api.Open, *[]const u8) anyerror!?api.Opened, prompt_int8_refusal: []const u8) !void {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -321,7 +313,7 @@ pub fn checkAutoFallback(open_fn: *const fn (Allocator, Allocator, std.Io, api.O
     var why: []const u8 = "";
     try std.testing.expect((try open_fn(a, std.testing.allocator, io, .{ .dir = "missing-day0-dir", .model_type = "unseen_arch_v1" }, &why)) == null);
     try std.testing.expect(std.mem.indexOf(u8, why, "unseen_arch_v1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, why, "Myelin Day-0:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, why, "Myelin Day-0:") == null);
 
     why = "";
     try std.testing.expect((try open_fn(a, std.testing.allocator, io, .{ .dir = "missing-day0-dir", .model_type = "llama", .myelin_day0 = true }, &why)) == null);
@@ -362,26 +354,16 @@ pub fn chipSlug(buf: *[64]u8, chip_name: []const u8) []const u8 {
     return buf[0..n];
 }
 
-fn resolveCachePath(gpa: Allocator, io: std.Io, chip_name: []const u8, dir_override: ?[]const u8, no_cache: bool) !?[]u8 {
-    return resolveCachePathWithHome(gpa, io, chip_name, dir_override, no_cache, platform.environment.rawText("HOME"));
-}
-
-fn resolveCachePathWithHome(gpa: Allocator, io: std.Io, chip_name: []const u8, dir_override: ?[]const u8, no_cache: bool, home_opt: ?[]const u8) !?[]u8 {
-    if (no_cache) return null;
+/// Resolves `<dir>/myelin-<chip>.myelin` only when `--myelin` and an explicit `--myelin-cache-dir` are set.
+pub fn resolveCachePath(gpa: Allocator, io: std.Io, chip_name: []const u8, myelin_on: bool, dir_override: ?[]const u8, no_cache: bool) !?[]u8 {
+    if (!myelin_on or no_cache) return null;
+    const raw = dir_override orelse return null;
+    const dir = std.mem.trimEnd(u8, raw, "/");
+    if (dir.len == 0) return null;
     var slug_buf: [64]u8 = undefined;
     const slug = chipSlug(&slug_buf, chip_name);
-    if (dir_override) |d| {
-        const dir = std.mem.trimEnd(u8, d, "/");
-        if (dir.len == 0) return null;
-        std.Io.Dir.cwd().createDirPath(io, dir) catch {};
-        return try std.fmt.allocPrint(gpa, "{s}/myelin-{s}.myelin", .{ dir, slug });
-    }
-    const home = std.mem.trimEnd(u8, home_opt orelse return null, "/");
-    if (home.len == 0) return null;
-    const cache_dir = try std.fmt.allocPrint(gpa, "{s}/.cache/tensorfold/myelin", .{home});
-    defer gpa.free(cache_dir);
-    std.Io.Dir.cwd().createDirPath(io, cache_dir) catch {};
-    return try std.fmt.allocPrint(gpa, "{s}/myelin-{s}.myelin", .{ cache_dir, slug });
+    std.Io.Dir.cwd().createDirPath(io, dir) catch {};
+    return try std.fmt.allocPrint(gpa, "{s}/myelin-{s}.myelin", .{ dir, slug });
 }
 
 fn describeMixers(buf: *[64]u8, graph: *const my.block_graph.BlockGraph, experts: u32, active_experts: u32) []const u8 {
@@ -439,7 +421,7 @@ test "day0 host: chipSlug normalizes Apple Silicon names cleanly" {
     try std.testing.expectEqualStrings("metal", chipSlug(&buf, "---"));
 }
 
-test "day0 host: hardware-keyed Myelin cache path honors --myelin-no-cache, override dir, and default HOME" {
+test "day0 host: cache path and live tuning require explicit --myelin and --myelin-cache-dir" {
     const a = std.testing.allocator;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
@@ -447,24 +429,20 @@ test "day0 host: hardware-keyed Myelin cache path honors --myelin-no-cache, over
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);
     defer a.free(root);
 
-    try std.testing.expectEqual(@as(?[]u8, null), try resolveCachePathWithHome(a, io, "Apple M5 Max", root, true, root));
-    try std.testing.expectEqual(@as(?[]u8, null), try resolveCachePathWithHome(a, io, "Apple M5 Max", null, false, null));
+    try std.testing.expect(!tuningEnabled(.{ .dir = root, .model_type = "llama", .myelin_day0 = true }));
+    try std.testing.expect(tuningEnabled(.{ .dir = root, .model_type = "llama", .myelin_day0 = true, .myelin = true }));
+
+    try std.testing.expectEqual(@as(?[]u8, null), try resolveCachePath(a, io, "Apple M5 Max", false, root, false));
+    try std.testing.expectEqual(@as(?[]u8, null), try resolveCachePath(a, io, "Apple M5 Max", true, root, true));
+    try std.testing.expectEqual(@as(?[]u8, null), try resolveCachePath(a, io, "Apple M5 Max", true, null, false));
 
     const custom_dir = try std.fmt.allocPrint(a, "{s}/custom-myelin", .{root});
     defer a.free(custom_dir);
-    const custom = (try resolveCachePathWithHome(a, io, "Apple M5 Max", custom_dir, false, root)).?;
+    const custom = (try resolveCachePath(a, io, "Apple M5 Max", true, custom_dir, false)).?;
     defer a.free(custom);
     try std.testing.expectStringEndsWith(custom, "/custom-myelin/myelin-apple-m5-max.myelin");
     var d1 = try std.Io.Dir.cwd().openDir(io, custom_dir, .{});
     d1.close(io);
-
-    const def = (try resolveCachePathWithHome(a, io, "Apple M4 Pro", null, false, root)).?;
-    defer a.free(def);
-    try std.testing.expectStringEndsWith(def, "/.cache/tensorfold/myelin/myelin-apple-m4-pro.myelin");
-    const def_dir = try std.fmt.allocPrint(a, "{s}/.cache/tensorfold/myelin", .{root});
-    defer a.free(def_dir);
-    var d2 = try std.Io.Dir.cwd().openDir(io, def_dir, .{});
-    d2.close(io);
 }
 
 test "day0 host: startup labels report mixers, MoE and weight quantization accurately" {
