@@ -2,6 +2,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const api = @import("engine_api");
+const vision_bridge = api.vision_bridge;
 const tf = @import("tensorfold");
 const fx = tf.flashnext_engine;
 const vl = tf.qwen_vl;
@@ -228,31 +229,14 @@ pub fn Prepare(comptime Host: type) type {
 
 /// Info.vision's video prepare: a decoded video's frames to the tower's pairs (core/qwen_vl video), on the HTTP thread.
 pub fn prepareVideo(v: *const Vision, a: Allocator, src: api.VideoSource, max_tokens: u32, max_frames: u32) anyerror!api.PreparedVideo {
-    const Adapter = struct {
-        src: api.VideoSource,
-        fn decode(c: *anyopaque, indices: []const u32, sink: *vl.video.Sink) anyerror!void {
-            const self: *@This() = @ptrCast(@alignCast(c));
-            const into = struct {
-                fn take(s: *anyopaque, k: usize, rgb: []const u8, w: u32, h: u32, stride: usize) anyerror!void {
-                    const g: *vl.video.Sink = @ptrCast(@alignCast(s));
-                    try g.take(k, rgb, w, h, stride);
-                }
-            }.take;
-            try self.src.decode(self.src.ctx, indices, .{ .ctx = sink, .take = into });
-        }
-    };
-    var ad: Adapter = .{ .src = src };
-    const s: vl.video.Source = .{ .frames = src.frames, .rate_num = src.rate_num, .rate_den = src.rate_den, .width = src.width, .height = src.height, .ctx = &ad, .decode = Adapter.decode };
-    const p = try vl.video.prepare(a, s, v.c, max_tokens, max_frames);
-    const groups = try a.alloc(api.PreparedImage, p.groups.len);
-    for (groups, p.groups) |*g, q| g.* = .{ .pixels = q.pixels, .gh = q.gh, .gw = q.gw, .tokens = q.tokens, .hash = q.hash };
-    return .{ .groups = groups, .times = p.times };
+    var ad: vision_bridge.VideoAdapter(vl.video.Sink, vl.video.Source) = .{ .src = src };
+    const p = try vl.video.prepare(a, ad.source(), v.c, max_tokens, max_frames);
+    return .{ .groups = try vision_bridge.preparedGroups(a, p.groups), .times = p.times };
 }
 
 /// Info.vision's prepare: an image's bytes to the tower's patches (core/qwen_vl geometry), on the HTTP thread.
 pub fn prepare(v: *const Vision, io: std.Io, a: Allocator, bytes: []const u8, max_tokens: u32) anyerror!api.PreparedImage {
-    const p = try vl.geometry.prepare(io, a, bytes, v.c, max_tokens);
-    return .{ .pixels = p.pixels, .gh = p.gh, .gw = p.gw, .tokens = p.tokens, .hash = p.hash };
+    return vision_bridge.preparedImage(try vl.geometry.prepare(io, a, bytes, v.c, max_tokens));
 }
 
 test "flashnext_images configuration accepts 35B and refuses mismatched out_hidden or missing vision_config" {

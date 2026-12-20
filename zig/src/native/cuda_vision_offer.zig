@@ -1,6 +1,7 @@
 //! What a CUDA family with an image tower offers the server: its processor, image token, markers and limits.
 const std = @import("std");
 const api = @import("engine_api");
+const vision_bridge = api.vision_bridge;
 const qwen35 = @import("qwen35");
 const nemotron = @import("nemotron");
 const Allocator = std.mem.Allocator;
@@ -12,8 +13,7 @@ pub fn offer(v: anytype, open: ?api.VisionOpen) ?api.Vision {
     const prepare = struct {
         fn f(ctx: *anyopaque, a: Allocator, bytes: []const u8, max_tokens: u32) anyerror!api.PreparedImage {
             const t: *T = @ptrCast(@alignCast(ctx));
-            const p = try t.prepare(a, bytes, max_tokens);
-            return .{ .pixels = p.pixels, .gh = p.gh, .gw = p.gw, .tokens = p.tokens, .hash = p.hash };
+            return vision_bridge.preparedImage(try t.prepare(a, bytes, max_tokens));
         }
     }.f;
     if (comptime T == qwen35.native.vision.Vision) {
@@ -54,27 +54,11 @@ pub fn offer(v: anytype, open: ?api.VisionOpen) ?api.Vision {
 /// A tower's video prepare behind the server's VideoSource: its frames decoded into the family's sink.
 fn Video(comptime T: type) type {
     return struct {
-        src: api.VideoSource,
-
-        fn decode(c: *anyopaque, indices: []const u32, sink: *T.video.Sink) anyerror!void {
-            const self: *@This() = @ptrCast(@alignCast(c));
-            const into = struct {
-                fn take(s: *anyopaque, k: usize, rgb: []const u8, w: u32, h: u32, stride: usize) anyerror!void {
-                    const g: *T.video.Sink = @ptrCast(@alignCast(s));
-                    try g.take(k, rgb, w, h, stride);
-                }
-            }.take;
-            try self.src.decode(self.src.ctx, indices, .{ .ctx = sink, .take = into });
-        }
-
         fn prepare(ctx: *anyopaque, a: Allocator, src: api.VideoSource, max_tokens: u32, max_frames: u32) anyerror!api.PreparedVideo {
             const t: *T = @ptrCast(@alignCast(ctx));
-            var ad: @This() = .{ .src = src };
-            const s: T.video.Source = .{ .frames = src.frames, .rate_num = src.rate_num, .rate_den = src.rate_den, .width = src.width, .height = src.height, .ctx = &ad, .decode = decode };
-            const p = try t.prepareVideo(a, s, max_tokens, max_frames);
-            const groups = try a.alloc(api.PreparedImage, p.groups.len);
-            for (groups, p.groups) |*g, q| g.* = .{ .pixels = q.pixels, .gh = q.gh, .gw = q.gw, .tokens = q.tokens, .hash = q.hash };
-            return .{ .groups = groups, .times = p.times };
+            var ad: vision_bridge.VideoAdapter(T.video.Sink, T.video.Source) = .{ .src = src };
+            const p = try t.prepareVideo(a, ad.source(), max_tokens, max_frames);
+            return .{ .groups = try vision_bridge.preparedGroups(a, p.groups), .times = p.times };
         }
     };
 }
@@ -111,9 +95,7 @@ fn omniVideo(ctx: *anyopaque, a: Allocator, src: api.VideoSource, max_tokens: u3
         a.free(p.times);
         a.free(p.labels);
     }
-    const groups = try a.alloc(api.PreparedImage, p.groups.len);
-    for (groups, p.groups) |*o, g| o.* = .{ .pixels = g.pixels, .gh = g.gh, .gw = g.gw, .tokens = g.tokens, .hash = g.hash };
-    return .{ .groups = groups, .times = p.times, .labels = p.labels };
+    return .{ .groups = try vision_bridge.preparedGroups(a, p.groups), .times = p.times, .labels = p.labels };
 }
 
 /// The device bytes a family's tower takes beside its text weights on this rank, 0 without --vision.
