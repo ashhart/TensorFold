@@ -37,11 +37,9 @@ const Piece = struct { layer: usize, value: bool, off: usize, len: usize };
 
 /// Positions [lo, hi) of one head's ring of `width`-byte slots from `base`: one piece, or two where it wraps.
 fn ring(layer: usize, value: bool, base: usize, width: usize, lo: usize, hi: usize, out: *std.ArrayList(Piece), gpa: std.mem.Allocator) !void {
-    if (hi <= lo) return;
-    const first = lo % st.ring;
-    const n = @min(hi - lo, st.ring - first);
-    try out.append(gpa, .{ .layer = layer, .value = value, .off = base + first * width, .len = n * width });
-    if (n < hi - lo) try out.append(gpa, .{ .layer = layer, .value = value, .off = base, .len = (hi - lo - n) * width });
+    for (mtl.kv_snapshot.ringSpans(base, st.ring, width, lo, hi).slice()) |s| {
+        try out.append(gpa, .{ .layer = layer, .value = value, .off = s.off, .len = s.len });
+    }
 }
 
 /// The pieces of `cache` (its capacity places the global heads) a state at `at` holds: what the next rows read.
@@ -71,7 +69,7 @@ pub fn bytes(geo: cfg.Geometry, at: usize) u64 {
 /// Copy `cache`'s state at its length into a new snapshot.
 pub fn save(gpa: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, cache: *const st.Cache) !Snap {
     const n = bytes(cache.geo, cache.len);
-    const buf = try device.buffer(@intCast(@max(n, 16)), mtl.ResourceOptions.private);
+    const buf = try mtl.kv_snapshot.allocPrivate(device, n, 16);
     errdefer buf.deinit();
     try copy(gpa, queue, cache, cache.len, buf, true);
     if (cache.follow) |f| f.join(f.ctx, buf);
@@ -90,24 +88,18 @@ fn copy(gpa: std.mem.Allocator, queue: mtl.Queue, cache: *const st.Cache, at: us
     var list: std.ArrayList(Piece) = .empty;
     defer list.deinit(gpa);
     try pieces(cache, at, &list, gpa);
-    const pool = mtl.objc.Pool.push();
-    defer pool.pop();
-    const cb = queue.commandBuffer();
-    const e = cb.blit();
-    var to: usize = 0;
-    for (list.items) |p| {
-        if (p.len == 0) continue;
-        const live = if (p.value) cache.v[p.layer] else cache.k[p.layer];
-        if (out) e.copy(live, p.off, buf, to, p.len) else e.copy(buf, to, live, p.off, p.len);
-        to += p.len;
-    }
-    e.end();
-    cb.commit();
-    cb.wait();
-    if (cb.failure()) |msg| {
-        std.log.err("gemma4 prompt state copy: {s}", .{msg});
-        return error.GpuFailed;
-    }
+    const Ctx = struct { cache: *const st.Cache, items: []const Piece, buf: mtl.Buffer, out: bool };
+    try mtl.kv_snapshot.blitWait(queue, "gemma4", Ctx{ .cache = cache, .items = list.items, .buf = buf, .out = out }, struct {
+        fn run(ctx: Ctx, e: mtl.BlitEncoder) void {
+            var to: usize = 0;
+            for (ctx.items) |p| {
+                if (p.len == 0) continue;
+                const live = if (p.value) ctx.cache.v[p.layer] else ctx.cache.k[p.layer];
+                if (ctx.out) e.copy(live, p.off, ctx.buf, to, p.len) else e.copy(ctx.buf, to, live, p.off, p.len);
+                to += p.len;
+            }
+        }
+    }.run);
 }
 
 test "a state's bytes match its pieces, rings wrapped or not" {
