@@ -85,7 +85,7 @@ fn releaseAfterEntered(gate: *Gate) void {
     gate.release.store(true, .release);
 }
 
-test "rows_pin prompt_cache: all-pinned eviction finishes gather and waits on fence for keep and shed" {
+test "rows_pin prompt_cache: pressure skips pinned gather and allocation keeps its explicit fence" {
     for ([_]bool{ false, true }) |via_shed| {
         const tag = if (via_shed) "pin-fence-shed" else "pin-fence-keep";
         const x = try Fixture.sized(tag, .finish, false, 6000, 1100);
@@ -108,6 +108,9 @@ test "rows_pin prompt_cache: all-pinned eviction finishes gather and waits on fe
         defer releaser.join();
 
         if (via_shed) {
+            try t.expect(!shed.shed(&x.s, 0));
+            try t.expectEqual(@as(usize, 1), x.s.entries.items.len);
+            try t.expect(@import("rows_pin.zig").finishAndFence(&x.s));
             try t.expect(shed.shed(&x.s, 0));
             try t.expectEqual(@as(usize, 0), x.s.entries.items.len);
         } else {

@@ -193,6 +193,7 @@ fn present(r: *Rows, i: usize) !void {
 
 /// A disk state reaching further than `have`, read back into a new RAM entry where that costs less than prefilling.
 pub fn recall(s: *pc.Store, prompt: []const u32, born: u32, starts: []const u32, spans: []const modes.Span, have: ?*pc.Entry) ?*pc.Entry {
+    if (s.disk) |r| if (r.eviction != null) return @import("prompt_cache_eviction_spill.zig").recall(s, prompt, born, starts, spans, have);
     var before: ?u32 = null;
     return attempt(s, prompt, born, starts, spans, have, &before) catch
         (attempt(s, prompt, born, starts, spans, have, &before) catch have); // two failed reads: still the RAM state

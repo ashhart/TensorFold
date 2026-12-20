@@ -1,6 +1,8 @@
 //! Row-store host regressions, kept separate from the storage owner.
 
 test {
+    _ = @import("active_kv_spill_test.zig");
+    _ = @import("active_kv_spill_policy_test.zig");
     _ = @import("rows_forget_test.zig");
     _ = @import("handover_stores.zig");
     _ = @import("handover_bundle.zig");
