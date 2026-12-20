@@ -934,11 +934,11 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
         var digest: []const u8 = "";
         var offset: u32 = 0;
         while (offset < n_sec) {
-            if (offset > 0) {                                 // entre olas: re-balance del lease vivo
+            if (offset > 0) { // entre olas: re-balance del lease vivo
                 const snap2 = srv.load.read();
                 const busy2: u32 = if (snap2.requests) |q| q.running + q.waiting else 0;
                 width = seats.rebalance(srv.io, &lease, seatsOf(srv), busy2, occupancy.k_codo_packer, want);
-                decision.k = width;                            // el reporte refleja la ola vigente
+                decision.k = width; // el reporte refleja la ola vigente
             }
             const end = @min(offset + width, n_sec);
             const chunk = live[offset..end];
@@ -1165,9 +1165,9 @@ test "RAIDFLASH stripMarkers: quita bloques <<...>> y corta sin cierre (anti-eco
 }
 
 test "RAIDFLASH capGrant: el switcher no concede mas asientos que los pedidos (multi-usuario)" {
-    try std.testing.expectEqual(@as(u32, 4), capGrant(8, 4));   // pidio 4 de 8 libres -> 4 (deja 4 a otro)
-    try std.testing.expectEqual(@as(u32, 8), capGrant(8, 0));   // sin tope explicito -> lo que reparte splitLanes
-    try std.testing.expectEqual(@as(u32, 1), capGrant(1, 2));   // ya repartido < want -> no agranda
+    try std.testing.expectEqual(@as(u32, 4), capGrant(8, 4)); // pidio 4 de 8 libres -> 4 (deja 4 a otro)
+    try std.testing.expectEqual(@as(u32, 8), capGrant(8, 0)); // sin tope explicito -> lo que reparte splitLanes
+    try std.testing.expectEqual(@as(u32, 1), capGrant(1, 2)); // ya repartido < want -> no agranda
     try std.testing.expectEqual(@as(u32, 4), capGrant(occupancy.splitLanes(1, 8, 8)[0], 4));
 }
 
