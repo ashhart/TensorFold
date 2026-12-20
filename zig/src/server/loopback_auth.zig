@@ -49,6 +49,7 @@ pub const Posture = enum {
 pub const Refusal = enum {
     non_loopback_requires_key,
     explicit_require_missing_key,
+    unresolvable_host,
 };
 
 /// Startup gate result: either allowed with an explicit auth posture or refused fail-closed.
@@ -57,27 +58,29 @@ pub const Decision = union(enum) {
     refuse: Refusal,
 };
 
-/// Evaluates whether the listener may start and under what authentication posture.
-pub fn evaluate(cfg: Config) Decision {
-    return evaluateValidated(.{
-        .host = cfg.host,
-        .port = cfg.port,
-        .key_store_enabled = cfg.hasConfiguredKey(),
-        .require_api_key = cfg.require_api_key,
-        .local_socket = cfg.unix_socket,
-    });
-}
-
-/// Evaluates validated auth store and resolved address state before opening a listener.
-pub fn evaluateValidated(cfg: ValidatedConfig) Decision {
-    const resolved_local = if (cfg.resolved_ip) |ip| isLoopbackIp(ip) else true;
-    const is_local = cfg.local_socket or (isLoopbackHost(cfg.host) and resolved_local);
-    if (cfg.key_store_enabled) {
+fn decide(is_local: bool, key_store_enabled: bool, require_api_key: bool) Decision {
+    if (key_store_enabled) {
         return .{ .allow = if (is_local) .key_protected_loopback else .key_protected_network };
     }
-    if (cfg.require_api_key) return .{ .refuse = .explicit_require_missing_key };
+    if (require_api_key) return .{ .refuse = .explicit_require_missing_key };
     if (!is_local) return .{ .refuse = .non_loopback_requires_key };
     return .{ .allow = .loopback_open };
+}
+
+/// Evaluates whether the listener may start and under what authentication posture.
+pub fn evaluate(cfg: Config) Decision {
+    const is_local = cfg.unix_socket or isLoopbackHost(cfg.host);
+    return decide(is_local, cfg.hasConfiguredKey(), cfg.require_api_key);
+}
+
+/// Evaluates validated auth store and resolved address state before opening a listener, failing closed if unresolved.
+pub fn evaluateValidated(cfg: ValidatedConfig) Decision {
+    if (cfg.local_socket) {
+        return decide(true, cfg.key_store_enabled, cfg.require_api_key);
+    }
+    const ip = cfg.resolved_ip orelse return .{ .refuse = .unresolvable_host };
+    const is_local = isLoopbackHost(cfg.host) and isLoopbackIp(ip);
+    return decide(is_local, cfg.key_store_enabled, cfg.require_api_key);
 }
 
 /// Evaluates directly from raw CLI keys, environment key string, and key file path.
@@ -241,6 +244,11 @@ pub fn formatRefusal(a: Allocator, host: []const u8, refusal: Refusal) ![]u8 {
             u8,
             "--require-api-key was set, but no API key was provided; pass --api-key, --api-key-file, or set TENSORFOLD_API_KEY",
         ),
+        .unresolvable_host => std.fmt.allocPrint(
+            a,
+            "cannot resolve --host '{s}'; refusing to bind an unresolvable host",
+            .{host},
+        ),
     };
 }
 
@@ -253,6 +261,10 @@ pub fn writeRefusal(w: *std.Io.Writer, cfg: Config, refusal: Refusal) !void {
         ),
         .explicit_require_missing_key => try w.writeAll(
             "--require-api-key was set, but no API key was provided; pass --api-key, --api-key-file, or set TENSORFOLD_API_KEY\n",
+        ),
+        .unresolvable_host => try w.print(
+            "cannot resolve --host '{s}'; refusing to bind an unresolvable host\n",
+            .{cfg.host},
         ),
     }
 }
