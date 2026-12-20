@@ -71,12 +71,7 @@ fn blank(ptr: *anyopaque, at: u32) anyerror!api.prompt_cache.Saved {
 
 fn scatter(_: *anyopaque, saved: api.prompt_cache.Saved, ranges: []const rows.image.Range, in: []const u8) anyerror!void {
     const st: *State = @ptrCast(@alignCast(saved));
-    var o: usize = 0;
-    for (ranges) |g| {
-        const len: usize = @intCast(g.len);
-        if (g.off < 8) @memcpy(std.mem.asBytes(&st.draft_end)[@intCast(g.off)..][0..len], in[o..][0..len]) else @memcpy(st.buf.contents()[@intCast(g.off - 8)..][0..len], in[o..][0..len]);
-        o += len;
-    }
+    @import("kept_disk.zig").copyPrefixedIn(std.mem.asBytes(&st.draft_end), st.buf.contents(), ranges, in);
 }
 
 /// The checkpoint, drafter, code, policies and loaded control vector that computed a disk state, plus the probe rate.

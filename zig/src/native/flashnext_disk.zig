@@ -103,13 +103,7 @@ fn gatherState(_: *anyopaque, saved: api.prompt_cache.Saved, ranges: []const row
 }
 
 fn copyOut(st: *const snap.State, ranges: []const rows.image.Range, out: []u8) void {
-    const buf = st.buf.contents();
-    var o: usize = 0;
-    for (ranges) |g| {
-        const len: usize = @intCast(g.len);
-        if (g.off < hist) @memcpy(out[o..][0..len], std.mem.asBytes(&st.hist)[@intCast(g.off)..][0..len]) else @memcpy(out[o..][0..len], buf[@intCast(g.off - hist)..][0..len]);
-        o += len;
-    }
+    @import("kept_disk.zig").copyPrefixedOut(std.mem.asBytes(&st.hist), st.buf.contents(), ranges, out);
 }
 
 fn Blank(comptime H: type) type {
@@ -145,13 +139,7 @@ fn scatterState(_: *anyopaque, saved: api.prompt_cache.Saved, ranges: []const ro
 }
 
 fn copyIn(st: *snap.State, ranges: []const rows.image.Range, in: []const u8) void {
-    const buf = st.buf.contents();
-    var o: usize = 0;
-    for (ranges) |g| {
-        const len: usize = @intCast(g.len);
-        if (g.off < hist) @memcpy(std.mem.asBytes(&st.hist)[@intCast(g.off)..][0..len], in[o..][0..len]) else @memcpy(buf[@intCast(g.off - hist)..][0..len], in[o..][0..len]);
-        o += len;
-    }
+    @import("kept_disk.zig").copyPrefixedIn(std.mem.asBytes(&st.hist), st.buf.contents(), ranges, in);
 }
 
 /// What learned and disk states read under: checkpoint, kernel sources, modes, the probe's bits, the OS build and chip.
