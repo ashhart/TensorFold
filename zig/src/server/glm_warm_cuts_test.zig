@@ -114,23 +114,30 @@ test "turn starts: Nemotron planned warm keeps immediate exact repeats and warm-
     var clock: lanes.fake.FixedClock = .{};
     var core = lanes.Engine.init(t.allocator, &cfg, target.backend(), clock.clock());
     defer core.deinit();
+    const SnapCtx = struct {
+        fake: *lanes.fake.Fake,
+        max_at: std.atomic.Value(u32) = .init(0),
+    };
+    var snap_ctx: SnapCtx = .{ .fake = &target };
     const Snaps = struct {
         fn bytes(_: *anyopaque, at: u32) u64 {
             return 64 + 4 * @as(u64, at);
         }
         fn save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!pc.Saved {
-            const f: *lanes.fake.Fake = @ptrCast(@alignCast(ptr));
-            return f.save(@ptrCast(@alignCast(owner.?)), at);
+            const ctx: *SnapCtx = @ptrCast(@alignCast(ptr));
+            const saved = try ctx.fake.save(@ptrCast(@alignCast(owner.?)), at);
+            _ = ctx.max_at.rmw(.Max, at, .release);
+            return saved;
         }
         fn restore(_: *anyopaque, _: ?*anyopaque, _: pc.Saved) anyerror!void {
             return error.BackendRestores;
         }
         fn drop(ptr: *anyopaque, saved: pc.Saved) void {
-            const f: *lanes.fake.Fake = @ptrCast(@alignCast(ptr));
-            f.drop(saved);
+            const ctx: *SnapCtx = @ptrCast(@alignCast(ptr));
+            ctx.fake.drop(saved);
         }
     };
-    var store = pc.Store.init(t.allocator, .{ .ptr = &target, .vtable = &.{ .bytes = Snaps.bytes, .save = Snaps.save, .restore = Snaps.restore, .drop = Snaps.drop } }, .{ .lookahead = 1, .planned = true }, 1 << 30);
+    var store = pc.Store.init(t.allocator, .{ .ptr = &snap_ctx, .vtable = &.{ .bytes = Snaps.bytes, .save = Snaps.save, .restore = Snaps.restore, .drop = Snaps.drop } }, .{ .lookahead = 1, .planned = true }, 1 << 30);
     defer store.deinit();
     var host = api.LaneHost.init(t.allocator, t.io, &core, .{ .lanes = 8, .context_window = 65536, .prefill_step = 8192, .structures = true });
     host.cache = &store;
@@ -165,9 +172,15 @@ test "turn starts: Nemotron planned warm keeps immediate exact repeats and warm-
     const q1 = try std.fmt.allocPrint(alloc, "{{\"model\":\"m\",\"max_tokens\":13000,\"ignore_eos\":true,\"temperature\":0,\"messages\":[{{\"role\":\"user\",\"content\":\"{s}\"}}]}}", .{text1});
     const t1 = try @import("late_system_test.zig").exchange(srv, "/v1/chat/completions", q1);
     defer t.allocator.free(t1.body);
-    std.Io.sleep(t.io, .fromMilliseconds(300), .awake) catch {};
     const j_t1 = (try json.parse(alloc, t1.body)).ok;
     const p_t1 = j_t1.get("usage").?.get("prompt_tokens").?.int64().?;
+    const deadline = std.Io.Clock.awake.now(t.io).toNanoseconds() + 5 * std.time.ns_per_s;
+    while (std.Io.Clock.awake.now(t.io).toNanoseconds() < deadline) {
+        var st: api.Status = .{};
+        host.engine().status(&st, &.{});
+        if (snap_ctx.max_at.load(.acquire) > p_t1 and st.running == 0 and st.waiting == 0) break;
+        std.Io.sleep(t.io, .fromMilliseconds(10), .awake) catch {};
+    }
     const reply_text = j_t1.get("choices").?.array[0].get("message").?.get("content").?.string;
     const quoted_reply = try json.quote(alloc, reply_text, .{});
     const q2 = try std.fmt.allocPrint(alloc, "{{\"model\":\"m\",\"max_tokens\":8,\"temperature\":0,\"messages\":[{{\"role\":\"user\",\"content\":\"{s}\"}},{{\"role\":\"assistant\",\"content\":{s}}},{{\"role\":\"user\",\"content\":\"Follow up.\"}}]}}", .{ text1, quoted_reply });
