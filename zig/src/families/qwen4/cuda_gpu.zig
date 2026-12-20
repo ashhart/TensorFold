@@ -47,6 +47,7 @@ pub fn Gpu(comptime C: type) type {
         norms: ?Norms = null,
         hcn_k256: ?C.Function = null,
         hcn_downact: ?C.Function = null,
+        hcn_down_inject: ?C.Function = null,
         copy_cols: ?C.Function = null,
         last_state_only: bool = false,
         gdn_save: ?C.Function = null,
@@ -90,6 +91,7 @@ pub fn Gpu(comptime C: type) type {
             if (c.hidden == 2048 and c.streams == 4 and c.lowrank == 256) {
                 out.hcn_k256 = out.projection.?.module.function("tf_qwen4_hcn_upmix_k256") catch null;
                 out.hcn_downact = out.activation.?.module.function("tf_qwen4_hcn_downact_k256") catch null;
+                out.hcn_down_inject = out.activation.?.module.function("tf_qwen4_hcn_down_inject_k256") catch null;
                 if (out.projection.?.fast_enabled) out.hcn_rows = HcnRows.load(C, &out.projection.?.module);
             }
             out.pointwise = try Pointwise.Kernels.load(b.driver, images.hc_scalar, false);
@@ -355,6 +357,12 @@ pub fn Gpu(comptime C: type) type {
         }
         pub fn hcnDownAct(g: *Self, w: Model.Matrix, normed: Tensor, low: Tensor) !void {
             return HcnRows.launchDownAct(C, g.hcn_downact.?, g.backend.stream, w, normed, low);
+        }
+        pub fn canHcnDownInject(g: *const Self, w_down: Model.Matrix, w_inj: Model.Matrix, normed: Tensor, streams: usize) bool {
+            return HcnRows.canDownInject(g.hcn_down_inject != null, projection_rows, w_down, w_inj, normed, streams);
+        }
+        pub fn hcnDownInject(g: *Self, w_down: Model.Matrix, w_inj: Model.Matrix, normed: Tensor, low: Tensor, inj: Tensor) !void {
+            return HcnRows.launchDownInject(C, g.hcn_down_inject.?, g.backend.stream, w_down, w_inj, normed, low, inj);
         }
         pub fn canHcnUpMix(g: *const Self, w: Model.Matrix, low: Tensor, normed: Tensor, streams: usize) bool {
             return HcnRows.canUpMix(g.hcn_k256 != null, projection_rows, w, low, normed, streams);

@@ -3,6 +3,7 @@ const graph = @import("hybrid_graph");
 const moe = @import("moe_quant.zig");
 const cfg = @import("config.zig");
 const arena_ = @import("arena.zig");
+const hcn_ops = @import("gpu_ops_hc.zig");
 const Profile = @import("profile.zig").Profile;
 const Group = @import("profile.zig").Group;
 pub fn Ops(comptime G: type) type {
@@ -204,19 +205,14 @@ pub fn Ops(comptime G: type) type {
             return out;
         }
         pub fn hcDownAct(o: *Self, layer: usize, b: graph.Boundary, normed: Tensor, streams: usize) !?Tensor {
-            if (!@hasDecl(G, "hcnDownAct") or o.trace != null or o.model.c.hidden != 2048) return null;
-            const down = o.hc(layer, b).down;
-            if (!o.gpu.canHcnDownAct(down, normed, streams)) return null;
-            const low = try o.take(normed.rows, 256);
-            try o.gpu.hcnDownAct(down, normed, low);
-            return low;
+            return hcn_ops.downAct(o, o.hc(layer, b), normed, streams);
+        }
+        pub fn hcDownInject(o: *Self, layer: usize, b: graph.Boundary, normed: Tensor, streams: usize) !?struct { low: Tensor, injection: Tensor } {
+            const pair = (try hcn_ops.downInject(o, o.hc(layer, b), normed, streams)) orelse return null;
+            return .{ .low = pair[0], .injection = pair[1] };
         }
         pub fn hcUpMix(o: *Self, layer: usize, b: graph.Boundary, low: Tensor, normed: Tensor, streams: usize) !?Tensor {
-            if (!@hasDecl(G, "hcnUpMix") or o.trace != null or o.model.c.hidden != 2048) return null;
-            const up = o.hc(layer, b).up;
-            if (!o.gpu.canHcnUpMix(up, low, normed, streams)) return null;
-            const mixed = try o.take(low.rows, o.model.c.hidden);
-            try o.gpu.hcnUpMix(up, low, normed, mixed);
+            const mixed = (try hcn_ops.upMix(o, o.hc(layer, b), low, normed, streams)) orelse return null;
             return try o.finishMix(mixed);
         }
         pub fn hcMix(o: *Self, up: Tensor, normed: Tensor, streams: usize) !Tensor {
