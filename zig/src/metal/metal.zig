@@ -41,6 +41,7 @@ pub const lbf11 = @import("lbf11.zig");
 pub const turbo_arena = @import("turbo_arena.zig");
 pub const lfm = @import("lfm.zig");
 pub const kv_snapshot = @import("kv_snapshot.zig");
+pub const vision_ops = @import("vision_ops.zig");
 
 test {
     std.testing.refAllDecls(@This());

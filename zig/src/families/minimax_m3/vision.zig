@@ -68,7 +68,7 @@ const Layer = struct { ln1_w: Ref, ln1_b: Ref, qkv_w: Ref, qkv_b: Ref, out_w: Re
 pub const Vision = struct {
     gpa: std.mem.Allocator,
     lib: mtl.Library,
-    gemm: [3][2][2]mtl.Pipeline, // [bf16 nt, f32 nt, f32 nn][M % 64 == 0][N % 128 == 0]
+    gemm: mtl.vision_ops.GemmSet,
     norm: mtl.Pipeline,
     qkv: mtl.Pipeline,
     softmax: mtl.Pipeline,
@@ -115,13 +115,10 @@ pub const Vision = struct {
         defer gpa.free(src);
         v.lib = try mtl.Library.fromSource(device, src, mtl.CompileOptions.mlx());
         errdefer v.lib.deinit();
+        v.gemm = try mtl.vision_ops.GemmSet.init(device, v.lib, "qwv");
+        errdefer v.gemm.deinit();
         var made: usize = 0;
-        errdefer v.release(made);
-        for ([_][]const u8{ "bf16_nt", "f32_nt", "f32_nn" }, 0..) |kind, ki| for (0..2) |m| for (0..2) |n| {
-            var name: [32]u8 = undefined;
-            v.gemm[ki][m][n] = try mtl.Pipeline.init(device, v.lib, try std.fmt.bufPrint(&name, "qwv_gemm_{s}_{d}{d}", .{ kind, m, n }), false);
-            made += 1;
-        };
+        errdefer v.releaseGlue(made);
         inline for (glue) |kv| {
             @field(v, kv[0]) = try mtl.Pipeline.init(device, v.lib, kv[1], false);
             made += 1;
@@ -193,19 +190,15 @@ pub const Vision = struct {
     pub fn deinit(v: *Vision) void {
         v.scratch.deinit();
         v.stacked.deinit();
-        v.release(3 * 2 * 2 + glue.len);
+        v.releaseGlue(glue.len);
+        v.gemm.deinit();
         v.lib.deinit();
         v.gpa.destroy(v);
     }
 
-    /// The first `n` pipelines in the order `load` makes them.
-    fn release(v: *Vision, n: usize) void {
+    /// The first `n` glue pipelines in the order `load` makes them.
+    fn releaseGlue(v: *Vision, n: usize) void {
         var i: usize = 0;
-        for (&v.gemm) |*a| for (a) |*b| for (b) |p| {
-            if (i == n) return;
-            p.deinit();
-            i += 1;
-        };
         inline for (glue) |kv| {
             if (i == n) return;
             @field(v, kv[0]).deinit();
@@ -309,54 +302,30 @@ pub const Vision = struct {
 
     /// y [M, N] = x [M, K] w^T in bf16 with fp32 sums (w as stored, [N, K]).
     fn linear(v: *Vision, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, M: u32, N: u32, K: u32) void {
-        v.gemmAt(e, 0, x, w, y, M, N, K, K, K, N, 1, 0, 0, 0);
+        v.gemm.linear(e, x, w, y, M, N, K, N);
     }
 
     /// tfp::gemm_nax: d [batch, M, N] = a x b (kind 0: bf16 a b^T, 1: fp32 a b^T, 2: fp32 a b), batches `s*` apart.
     fn gemmAt(v: *Vision, e: mtl.ComputeEncoder, kind: usize, a: Ref, b: Ref, d: Ref, M: u32, N: u32, K: u32, lda: u32, ldb: u32, ldd: u32, batch: u32, sa: usize, sb: usize, sd: usize) void {
-        const tn = (N + 127) / 128;
-        const tm = (M + 63) / 64;
-        e.setPipeline(v.gemm[kind][@intFromBool(M % 64 == 0)][@intFromBool(N % 128 == 0)]);
-        e.setBuffer(a.buf, a.off, 0);
-        e.setBuffer(b.buf, b.off, 1);
-        var p: [16]i32 = @splat(0);
-        const vals = [_]usize{ M, N, K, lda, ldb, ldd, tn, tm, 2, K / 256, sa, sb, sd, 0, 0 };
-        for (vals, 0..) |x, i| p[i] = @intCast(x);
-        e.setBytes(std.mem.asBytes(&p), 2);
-        e.setBuffer(d.buf, d.off, 3);
-        e.dispatchThreads(mtl.Size.of(@as(usize, tn << 2) * 32, (tm + 3) / 4 * 4, @as(usize, batch) * 2), mtl.Size.of(32, 4, 2));
+        v.gemm.dispatch(e, kind, a, b, d, M, N, K, lda, ldb, ldd, batch, sa, sb, sd);
     }
 
     fn layerNorm(v: *Vision, e: mtl.ComputeEncoder, x: Ref, w: Ref, b: Ref, y: Ref, rows: u32) void {
-        e.setPipeline(v.norm);
-        for ([_]Ref{ x, w, b, y }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
-        e.setValue(extern struct { rows: u32, width: u32, eps: f32 }{ .rows = rows, .width = width, .eps = eps }, 4);
-        e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
+        mtl.vision_ops.layerNorm(e, v.norm, x, w, b, y, rows, width, eps);
     }
 
     /// y = gelu(y + b), the exact (erf) GELU.
     fn gelu_(v: *Vision, e: mtl.ComputeEncoder, y: Ref, b: Ref, rows: u32, n: u32) void {
-        e.setPipeline(v.gelu);
-        e.setBuffer(y.buf, y.off, 0);
-        e.setBuffer(b.buf, b.off, 1);
-        e.setValue([2]u32{ n, 1 }, 2);
-        e.dispatchThreads(mtl.Size.of(n, rows, 1), mtl.Size.of(256, 1, 1));
+        mtl.vision_ops.biasGelu(e, v.gelu, y, b, rows, n, true);
     }
 
     fn bias_(v: *Vision, e: mtl.ComputeEncoder, y: Ref, b: Ref, rows: u32, n: u32) void {
-        e.setPipeline(v.bias);
-        e.setBuffer(y.buf, y.off, 0);
-        e.setBuffer(b.buf, b.off, 1);
-        e.setValue(n, 2);
-        e.dispatchThreads(mtl.Size.of(n, rows, 1), mtl.Size.of(256, 1, 1));
+        mtl.vision_ops.biasAdd(e, v.bias, y, b, rows, n);
     }
 
     /// x += y + b on the residual stream.
     fn residual_(v: *Vision, e: mtl.ComputeEncoder, y: Ref, b: Ref, rows: u32, n: u32) void {
-        e.setPipeline(v.residual);
-        for ([_]Ref{ v.x, y, b }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
-        e.setValue(n, 3);
-        e.dispatchThreads(mtl.Size.of(n, rows, 1), mtl.Size.of(256, 1, 1));
+        mtl.vision_ops.residualAdd(e, v.residual, v.x, y, b, rows, n);
     }
 
     fn copy(_: *const Vision, e: mtl.ComputeEncoder, p: mtl.Pipeline, src: Ref, dst: Ref, n: u32) void {
