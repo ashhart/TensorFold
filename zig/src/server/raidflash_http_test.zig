@@ -176,9 +176,8 @@ test "RAIDFLASH HTTP: envelope only — 400, health, one POST" {
         \\{"document":"ENCARGO solar GB10 TensorFold pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad","k":2,"sections":["parte-1","parte-2"],"stripe_tokens":256,"skip_seed":true,"nixl":true}
     ;
     const nixl = try h.request(a, "/v1/raidflash/complete", nixl_body);
-    try expectStatus(nixl, 200);
+    try expectStatus(nixl, 400);
     const nixl_j = try jsonBody(a, nixl);
-    const nixl_rf = nixl_j.get("raidflash") orelse return error.NoRaidflashBlock;
-    try t.expect(nixl_rf.get("skip_seed").?.truthy());
-    try t.expect(nixl_rf.get("nixl").?.truthy());
+    const nixl_err = nixl_j.get("error") orelse return error.NoErrorBlock;
+    try t.expect(std.mem.indexOf(u8, nixl_err.strField("message") orelse "", "nixl") != null);
 }

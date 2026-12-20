@@ -245,3 +245,56 @@ test "RAIDFLASH switcher: seats repartidos entre jobs; ledger busy -> espera en 
     while (!done.load(.acquire) and w2 < 300) : (w2 += 1) std.Io.sleep(t.io, .fromMilliseconds(20), .awake) catch {};
     try t.expect(done.load(.acquire));
 }
+
+test "RAIDFLASH switcher: rebalance de un job en vuelo (encoge con hermano esperando, crece al quedar solo)" {
+    var engine: Engine = .{};
+    const srv = try server.Server.init(t.allocator, t.io, engine.engine(), Text.model(), .{
+        .served_name = "m",
+        .model_ids = &.{"m"},
+        .enable_thinking = false,
+        .use_drafts = false,
+        .keep_warm_s = 0,
+    }, null);
+    defer srv.deinit();
+
+    // A con k=8 se queda con las 8 sillas (k_codo = 8)
+    var l1 = try raidflash.seats.acquire(srv, .{}, 8);
+    try t.expectEqual(@as(u32, 8), l1.granted);
+
+    // B pide k=4: sin seats libres -> queda en la cola del switcher
+    var b_done = std.atomic.Value(bool).init(false);
+    var b_lease: ?raidflash.Seats.Lease = null;
+    const Worker = struct {
+        fn run(s: *server.Server, out: *?raidflash.Seats.Lease, done: *std.atomic.Value(bool)) void {
+            if (raidflash.seats.acquire(s, .{}, 4)) |l| {
+                out.* = l;
+                done.store(true, .release);
+            } else |_| {}
+        }
+    };
+    const th = try std.Thread.spawn(.{}, Worker.run, .{ srv, &b_lease, &b_done });
+    defer th.join();
+    var w: usize = 0;
+    while (w < 10) : (w += 1) std.Io.sleep(t.io, .fromMilliseconds(20), .awake) catch {};
+    try t.expect(!b_done.load(.acquire));
+
+    // A rebalancea entre olas: held=2 -> cuota 4 -> suelta 4 sillas (una para B)
+    const ng = raidflash.seats.rebalance(t.io, &l1, 8, 0, 8, 8);
+    try t.expectEqual(@as(u32, 4), ng);
+    try t.expectEqual(@as(u32, 4), l1.granted);
+
+    // B se despierta y corre con su cuota (free = 8 - 4 = 4)
+    var w2: usize = 0;
+    while (!b_done.load(.acquire) and w2 < 100) : (w2 += 1) std.Io.sleep(t.io, .fromMilliseconds(20), .awake) catch {};
+    try t.expect(b_done.load(.acquire));
+    if (b_lease) |bl| {
+        try t.expectEqual(@as(u32, 4), bl.granted);
+        raidflash.seats.release(t.io, bl);
+    }
+
+    // sin el hermano: A crece otra vez hasta su want (8)
+    const ng2 = raidflash.seats.rebalance(t.io, &l1, 8, 0, 8, 8);
+    try t.expectEqual(@as(u32, 8), ng2);
+    try t.expectEqual(@as(u32, 8), l1.granted);
+    raidflash.seats.release(t.io, l1);
+}

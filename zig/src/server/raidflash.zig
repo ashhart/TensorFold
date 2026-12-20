@@ -111,6 +111,42 @@ pub const Seats = struct {
         }
     }
 
+    /// Re-balancea el lease de un job EN VUELO (entre olas, con el lease todavia vivo).
+    /// - Si hay hermanos held (p.ej. uno esperando con granted == 0) reparte: mi granted baja a mi cuota.
+    /// - Si otros terminaron y sobran seats, mi granted sube hasta `want` (0 = auto) y el codo.
+    /// Nunca deja el job en 0 lanes (el que ya corre conserva al menos 1: si no, no avanza ni suelta).
+    /// Devuelve el granted nuevo y actualiza tambien el lease del llamador.
+    pub fn rebalance(s: *Seats, io: std.Io, lease: *Lease, parallel: u32, busy: u32, codo: u32, want: u32) u32 {
+        s.mutex.lockUncancelable(io);
+        defer s.mutex.unlock(io);
+        const me = lease.slot;
+        if (me >= capacity or !s.slots[me].held) return lease.granted;
+        const mine_now = s.slots[me].granted;
+        var held: u32 = 0;
+        var committed: u32 = 0;
+        var my_index: u32 = 0;
+        for (s.slots, 0..) |x, i| {
+            if (!x.held) continue;
+            if (i == me) my_index = held;
+            held += 1;
+            committed += x.granted;
+        }
+        if (held == 0) return lease.granted;
+        const ks = occupancy.splitLanes(held, parallel, codo);
+        var fair: u32 = if (my_index < ks.len) ks[my_index] else 1;
+        fair = capGrant(fair, want);
+        if (fair == 0) fair = 1;
+        const others: u32 = committed - mine_now;
+        const occupied_others = @max(others, busy);
+        const room: u32 = if (parallel > occupied_others) parallel - occupied_others else 0;
+        var ng: u32 = @min(fair, @max(room, 1));
+        if (ng == 0) ng = 1;
+        if (ng > parallel) ng = parallel;
+        s.slots[me].granted = ng;
+        lease.granted = ng;
+        return ng;
+    }
+
     pub fn release(s: *Seats, io: std.Io, lease: Lease) void {
         s.mutex.lockUncancelable(io);
         s.slots[lease.slot] = .{};
@@ -838,6 +874,10 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
     const vote_field = rf.get("vote") orelse raw.get("vote");
     const vote = if (vote_field) |v| v.truthy() else std.ascii.eqlIgnoreCase(kind, "cot");
     const stripe = clampU32(intOr(rf, "stripe_tokens", intOr(raw, "max_tokens", 256)), 1, stripe_cap);
+    // nixl: TensorFold 1.4.2 no trae TFKV (tfkv.zig no existe). Antes se aceptaba en silencio;
+    // ahora se rechaza explicito (400) para no prometer una capacidad que no existe.
+    if (json.truthyField(rf, "nixl") or json.truthyField(raw, "nixl"))
+        return cx.refuse("raidflash: nixl/TFKV is not available in TensorFold 1.4.2 (no tfkv.zig); remove nixl from the request");
     const k_ask = intOr(rf, "k", intOr(raw, "k", 0));
     const sections = try sectionsOf(a, rf, raw);
     // Switcher: cola + reparto justo. Espera hasta que haya seats libres (ledger: running+waiting de todos
@@ -845,11 +885,11 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
     // want: si el request pide k explicito, el switcher no le concede mas de k asientos (no acapara
     // todas las sillas libres y deja entrar a otro usuario en paralelo).
     const want: u32 = if (k_ask > 0) clampU32(k_ask, 1, occupancy.k_codo_packer) else 0;
-    const lease = try seats.acquire(srv, gone, want);
+    var lease = try seats.acquire(srv, gone, want);
     defer seats.release(srv.io, lease);
     const mine = lease.granted;
     const k_explicit: ?u32 = if (k_ask > 0) clampU32(k_ask, 1, mine) else null;
-    const decision = decideOf(kind, sections, prefixBytes(document.len), stripe, causal, vote, mine, k_explicit, 1, 0);
+    var decision = decideOf(kind, sections, prefixBytes(document.len), stripe, causal, vote, mine, k_explicit, 1, 0);
     var live = sections;
     if (decision.raid and live.len < 2) {
         const n = @min(@max(decision.k, 2), occupancy.parteN.len);
@@ -861,6 +901,7 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
     var sisters: []LaneOut = &.{};
     var merged: []const u8 = "";
     var judged = false;
+    var waves_run: u32 = 0;
     // STREAM-1: job_id estable (document ^ k ^ n_sec) para el hub de force y /v1/raidflash/inject.
     var job_id: u64 = std.hash.Wyhash.hash(0x72616964, document) ^ (@as(u64, decision.k) << 32) ^ @as(u64, live.len);
     if (intOr(rf, "job_id", 0) > 0) job_id = @intCast(intOr(rf, "job_id", 0));
@@ -881,18 +922,24 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
         // system) calienta el prefijo compartido — la sesión marca los cortes de
         // shared_prefixes — y las hermanas lo reanudan desde la cache de prompt.
         // skip_seed: no lanzar el seed (las hermanas pagan su propio prefill).
-        // nixl: flag heredado de Qwen4; se acepta y se devuelve tal cual, sin efecto en 1.4.2.
+        // nixl: rechazado arriba (400) — 1.4.2 no trae TFKV. El campo del reporte queda en false.
         const skip_seed = json.truthyField(rf, "skip_seed") or json.truthyField(raw, "skip_seed");
         if (decision.seed_tokens > 0 and !skip_seed) {
             seed = oneLane(srv, cx, sys, "Prepara el ENCARGO. No escribas secciones.", decision.seed_tokens, false, gone, null, null) catch |e| return propagate(cx, e, "raidflash seed failed");
         }
         const n_sec: u32 = prefixBytes(live.len);
-        const width = @max(decision.k, 1);
+        var width = @max(decision.k, 1);
         var bag: std.ArrayList(LaneOut) = .empty;
         try bag.ensureTotalCapacity(a, n_sec);
         var digest: []const u8 = "";
         var offset: u32 = 0;
         while (offset < n_sec) {
+            if (offset > 0) {                                 // entre olas: re-balance del lease vivo
+                const snap2 = srv.load.read();
+                const busy2: u32 = if (snap2.requests) |q| q.running + q.waiting else 0;
+                width = seats.rebalance(srv.io, &lease, seatsOf(srv), busy2, occupancy.k_codo_packer, want);
+                decision.k = width;                            // el reporte refleja la ola vigente
+            }
             const end = @min(offset + width, n_sec);
             const chunk = live[offset..end];
             const prompts = try a.alloc([]const u8, chunk.len);
@@ -915,6 +962,7 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
                 }
                 digest = db.items;
             }
+            waves_run += 1;
             offset = end;
         }
         sisters = bag.items;
@@ -934,7 +982,7 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
     }
     const skip_seed = json.truthyField(rf, "skip_seed") or json.truthyField(raw, "skip_seed");
     const nixl = json.truthyField(rf, "nixl") or json.truthyField(raw, "nixl");
-    return finish(srv, a, raw, decision, kind, live, seed, sisters, merged, judged, t0, skip_seed, nixl, lease.n_users, lease.user_index, job_id, force_stats);
+    return finish(srv, a, raw, decision, kind, live, seed, sisters, merged, judged, t0, skip_seed, nixl, lease.n_users, lease.user_index, job_id, force_stats, waves_run);
 }
 
 fn finish(
@@ -955,6 +1003,7 @@ fn finish(
     user_index: u32,
     job_id: u64,
     force_stats: ForceStats,
+    waves_run: u32,
 ) Allocator.Error!Value {
     var prompt_tokens: usize = seed.prompt_tokens;
     var completion_tokens: usize = seed.completion_tokens;
@@ -972,7 +1021,7 @@ fn finish(
     }
     const wall_s = clock.seconds(@max(@as(i96, 1), clock.nowNs(srv.io) - t0));
     const agg: f64 = @as(f64, @floatFromInt(completion_tokens)) / wall_s;
-    const waves = occupancy.wavePlan(@max(prefixBytes(live.len), 1), @max(decision.k, 1)).waves;
+    const waves = if (waves_run > 0) waves_run else occupancy.wavePlan(@max(prefixBytes(live.len), 1), @max(decision.k, 1)).waves;
 
     const usage = try json.newObject(a);
     try usage.put(a, "prompt_tokens", try json.intValue(a, prompt_tokens));
