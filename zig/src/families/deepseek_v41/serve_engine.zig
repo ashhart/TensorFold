@@ -52,7 +52,7 @@ pub fn chip(_: Allocator) ?[]const u8 {
 /// The engine for `o.dir`, or null with `problem` set (the native_engines contract).
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     const assets = try startable(a, o, problem) orelse return null;
-    const s = Served.openWithLanes(gpa, io, o.dir, assets, o.drafts, o.context, o.prompt_cache_gib, o.lanes, o.lanes_fixed, null, rankPlace(o)) catch |e| {
+    const s = Served.openWithLanes(gpa, io, o.dir, assets, o.drafts, o.context, o.prompt_cache_gib, o.lanes, o.lanes_fixed, null, Place.of(o)) catch |e| {
         problem.* = try std.fmt.allocPrint(a, "the DeepSeek-V4.1 CUDA engine cannot load {s} ({s})", .{ o.dir, @errorName(e) });
         return null;
     };
@@ -62,18 +62,12 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
 /// A rank above 0 named by `serve --tp N --rank R`: it loads its share and runs rank 0's steps until rank 0 stops.
 pub fn follow(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !bool {
     const assets = try startable(a, o, problem) orelse return false;
-    const status = @import("serve_cli.zig").followAt(gpa, io, o.dir, assets, o.drafts, rankPlace(o)) catch |e| {
+    const status = @import("serve_cli.zig").followAt(gpa, io, o.dir, assets, o.drafts, Place.of(o)) catch |e| {
         problem.* = try std.fmt.allocPrint(a, "rank {d} of the DeepSeek-V4.1 CUDA engine cannot follow {s} ({s})", .{ o.rank, o.dir, @errorName(e) });
         return false;
     };
     if (status != 0) problem.* = try std.fmt.allocPrint(a, "rank {d} of the DeepSeek-V4.1 CUDA engine stopped with status {d}", .{ o.rank, status });
     return status == 0;
-}
-
-/// The ranks serve's flags name (--tp or --rank given); null: TF_TP_WORLD, TF_TP_RANK and TF_TP_MASTER as before.
-pub fn rankPlace(o: api.Open) ?Place {
-    if (!o.given.tp and !o.given.rank) return null;
-    return .{ .world = o.tp, .rank = o.rank, .master = if (o.master.len > 0) o.master else null, .port = o.master_port };
 }
 
 /// The assets folder when this checkpoint may start here; null with `problem` set when it may not.
@@ -82,8 +76,8 @@ fn startable(a: Allocator, o: api.Open, problem: *[]const u8) !?[]const u8 {
         problem.* = why;
         return null;
     }
-    if (o.master.len > 0 and !o.given.tp and !o.given.rank) { // the TF_TP_* place would ignore it
-        problem.* = "--master names rank 0 with --tp and --rank; without them TF_TP_MASTER does";
+    if (Place.refusal(o)) |why| {
+        problem.* = why;
         return null;
     }
     const experimental = @import("sys").environment.rawText("TF_EXPERIMENTAL");
@@ -540,32 +534,4 @@ test "draft sources: DeepSeek names the loaded DSpark pass and never calls NoDra
     try t.expectEqualStrings("DSpark", active.drafter.?.kind);
     const plain = draftSources(false, true);
     try t.expect(plain.copies and !plain.mtp and plain.drafter == null);
-}
-
-test "host info: serve's rank flags name this rank's place, and without them the TF_TP_* settings do" {
-    const env = @import("sys").environment.Process{};
-    if (env.get("TF_TP_PORT") != null or env.get("TF_TP_PLAN_PORT") != null) return error.SkipZigTest; // they name the ports
-    try std.testing.expectEqual(@as(?Place, null), rankPlace(.{ .dir = "d", .model_type = "deepseek_v41" }));
-    const p = rankPlace(.{ .dir = "d", .model_type = "deepseek_v41", .tp = 2, .rank = 1, .given = .{ .tp = true, .rank = true }, .master = "10.0.0.1", .master_port = 29600 }).?;
-    try std.testing.expectEqual(@as(u32, 2), p.world);
-    try std.testing.expectEqual(@as(u32, 1), p.rank);
-    try std.testing.expectEqualStrings("10.0.0.1", p.master.?);
-    const c = try p.config();
-    try std.testing.expectEqual(@as(u32, 2), c.world);
-    try std.testing.expectEqual(@as(u32, 1), c.rank);
-    try std.testing.expectEqualStrings("10.0.0.1", c.master);
-    try std.testing.expectEqual(@as(u16, 29600), c.port);
-    try std.testing.expectEqual(@as(u16, 29607), c.link_port);
-    // --tp alone serves one rank at rank 0, and no master keeps the transport's own
-    const one = rankPlace(.{ .dir = "d", .model_type = "deepseek_v41", .given = .{ .tp = true } }).?;
-    try std.testing.expectEqual(@as(u32, 1), (try one.config()).world);
-    try std.testing.expectEqual(@as(?[]const u8, null), one.master);
-    // a rank outside the world is refused by the transport's own check
-    try std.testing.expectError(error.BadSetting, (Place{ .world = 1, .rank = 1, .port = 29551 }).config());
-    // --master alone would be dropped for the TF_TP_* place: refused by name
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    var problem: []const u8 = "";
-    try std.testing.expectEqual(@as(?[]const u8, null), try startable(arena.allocator(), .{ .dir = "d", .model_type = "deepseek_v41", .master = "10.0.0.1" }, &problem));
-    try std.testing.expect(std.mem.indexOf(u8, problem, "--master") != null);
 }
