@@ -5,6 +5,7 @@ const weights_witness = @import("weights_witness");
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const Allocator = std.mem.Allocator;
 const field = weights_witness.field;
+const quiet = @import("builtin").is_test; // a test's stderr is the build runner's channel
 
 /// Before the load: the flag, one rank and text, nothing learned or steered (DSpark is checked once loaded).
 pub fn wanted(o: api.Open) bool {
@@ -14,7 +15,7 @@ pub fn wanted(o: api.Open) bool {
 /// The path an EXL3 checkpoint at one rank takes, from config.json's `avg_bits`; null: no supported path.
 pub fn pathOf(a: Allocator, config_json: []const u8, world: u32) !?[]const u8 {
     if (world != 1) return null;
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, a, config_json, .{}) catch return null;
+    const parsed = parseConfig(a, config_json) catch |e| return if (e == error.OutOfMemory) e else null;
     if (parsed != .object) return null;
     const model_type = parsed.object.get("model_type") orelse return null;
     if (model_type != .string or !std.mem.eql(u8, model_type.string, "deepseek_v41")) return null;
@@ -28,8 +29,40 @@ pub fn pathOf(a: Allocator, config_json: []const u8, world: u32) !?[]const u8 {
         else => return null,
     };
     if (!(bits > 0 and bits <= 16)) return null;
-    // the server keeps the path for the engine's life and reads it in later snapshots: a process-lifetime copy
-    return try std.fmt.allocPrint(std.heap.page_allocator, "deepseek_v41-flash/cuda/tp1/exl3-{d:.2}bpw/text", .{bits});
+    var buf: [64]u8 = undefined;
+    return try interned(std.fmt.bufPrint(&buf, "deepseek_v41-flash/cuda/tp1/exl3-{d:.2}bpw/text", .{bits}) catch return null);
+}
+
+fn parseConfig(a: Allocator, config_json: []const u8) !std.json.Value {
+    return std.json.parseFromSliceLeaky(std.json.Value, a, config_json, .{});
+}
+
+var paths_lock: std.atomic.Mutex = .unlocked;
+var paths_seen: [8]?[]const u8 = @splat(null);
+
+/// The server reads a known path in later snapshots, so it lives for the process: one copy per distinct path.
+fn interned(path: []const u8) !?[]const u8 {
+    while (!paths_lock.tryLock()) std.atomic.spinLoopHint();
+    defer paths_lock.unlock();
+    for (&paths_seen) |*slot| {
+        if (slot.*) |seen| {
+            if (std.mem.eql(u8, seen, path)) return seen;
+        } else {
+            slot.* = try std.heap.page_allocator.dupe(u8, path);
+            return slot.*;
+        }
+    }
+    return null; // more distinct paths than one process serves: no path rather than an unbounded table
+}
+
+/// The Engram layers config.json names (`engram_layer_ids`); null: none named.
+fn engramLayers(a: Allocator, config_json: []const u8) !?[]const u32 {
+    const parsed = try parseConfig(a, config_json);
+    const ids = (if (parsed == .object) parsed.object.get("engram_layer_ids") else null) orelse return null;
+    if (ids != .array or ids.array.items.len == 0) return null;
+    const out = try a.alloc(u32, ids.array.items.len);
+    for (ids.array.items, out) |v, *l| l.* = if (v == .integer and v.integer >= 0 and v.integer < 1 << 16) @intCast(v.integer) else return error.BadEngramLayers;
+    return out;
 }
 
 /// What the path binds beside the shards: the assets and Engram files the load read, the GPU and the run's shape.
@@ -37,30 +70,37 @@ pub const Backend = struct {
     pub const domain = "tensorfold deepseek_v41 cuda engine witness v1";
     assets: []const u8 = "",
     engram: ?[]const u8 = null,
+    /// The checkpoint, whose config.json names the Engram layers the load opens.
+    dir: []const u8 = "",
     /// The files `stamp` added, hashed by `keep` in this order.
     files: []const []const u8 = &.{},
     device: Device = .{},
     /// The SM count, the context limit, the live slots and the world.
     words: [4]u64 = @splat(0),
     /// Set by the engine's close: a hash in progress stops at its next block.
-    stop: ?*std.atomic.Value(bool) = null,
+    stop: std.atomic.Value(bool) = .init(false),
 
     /// rope.bin, the token map, the captured kernels (aot.json and every file it names) and this rank's Engram shards.
     pub fn stamp(b: *Backend, a: Allocator, io: std.Io, paths: *std.ArrayList([]const u8)) !void {
         var own: std.ArrayList([]const u8) = .empty;
         for ([_][]const u8{ "rope.bin", "engram-token-map.bin" }) |name| try own.append(a, try std.fs.path.join(a, &.{ b.assets, name }));
         try captured(a, io, try std.fs.path.join(a, &.{ b.assets, "aot" }), &own);
-        if (b.engram) |dir| try shards(a, io, dir, &own);
+        if (b.engram) |dir| {
+            const config = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ b.dir, "config.json" }), a, .limited(1 << 24));
+            const layers = try engramLayers(a, config) orelse return error.NoEngramLayers;
+            for (layers) |l| try own.append(a, try std.fmt.allocPrint(a, "{s}/engram-l{d}-r0of1.bin", .{ dir, l }));
+        }
         try paths.appendSlice(a, own.items);
         b.files = own.items;
     }
 
     /// Each stamped file's name and every byte, then the GPU's facts.
     pub fn keep(b: *const Backend, h: *Sha256, a: Allocator, io: std.Io) !void {
-        _ = a;
+        const buf = try a.alloc(u8, 8 << 20);
+        defer a.free(buf);
         for (b.files) |path| {
             field(h, std.fs.path.basename(path));
-            field(h, &try hashFile(io, path, b.stop));
+            field(h, &try hashFile(io, path, &b.stop, buf));
         }
         field(h, b.device.name);
         field(h, std.mem.asBytes(&[2]u64{ b.device.capability, b.device.driver }));
@@ -77,16 +117,15 @@ pub const Witness = weights_witness.Witness(Backend);
 
 /// After the load: the path, or feature_excluded when DSpark loaded; false: no path (unsupported_path).
 pub fn bind(w: *Witness, config_json: []const u8, world: u32, drafting: bool, device: Device, words: [4]u64) !bool {
-    const path = try pathOf(w.arena.allocator(), config_json, world) orelse return false;
     if (w.backend.engram == null) { // synthetic Engram rows are not the model's table
-        std.log.warn("execution witness: no Engram tables (--dsv41-engram-dir); the witness reads unsupported_path", .{});
+        if (!quiet) std.log.warn("execution witness: no Engram tables (--dsv41-engram-dir); the witness reads unsupported_path", .{});
         return false;
     }
-    w.path = path;
+    w.path = try pathOf(w.arena.allocator(), config_json, world) orelse return false;
     if (drafting) { // the loaded engine drafts with DSpark: on the path, never hashed
         w.state = .{ .unknown = .feature_excluded };
         w.begun = true;
-        std.log.warn("execution witness: this engine loaded DSpark; the witness reads feature_excluded (serve with --no-drafts)", .{});
+        if (!quiet) std.log.warn("execution witness: this engine loaded DSpark; the witness reads feature_excluded (serve with --no-drafts)", .{});
         return true;
     }
     w.backend.device = .{ .name = try w.arena.allocator().dupe(u8, device.name), .capability = device.capability, .driver = device.driver };
@@ -94,8 +133,27 @@ pub fn bind(w: *Witness, config_json: []const u8, world: u32, drafting: bool, de
     return true;
 }
 
-/// The loaded model's witness, adopted with its path and facts (true); else closed, so it reads unsupported_path.
-pub fn attach(w: *Witness, m: anytype, io: std.Io, dir: []const u8, stop: *std.atomic.Value(bool)) bool {
+/// A witness stamping the checkpoint, assets and Engram shards before the load, when `o` asks for one at one rank.
+pub fn opened(gpa: Allocator, io: std.Io, o: api.Open, assets: []const u8) !?*Witness {
+    if (!wanted(o)) return null;
+    const engram = @import("sys").environment.Process.get(.{}, "TF_DSV41_ENGRAM_DIR");
+    return try Witness.openOrFailed(gpa, io, o.dir, .{ .assets = assets, .engram = engram, .dir = o.dir });
+}
+
+/// The served engine's witness, bound to its loaded model and published; else closed, so it reads unsupported_path.
+pub fn attach(w: *Witness, s: anytype, io: std.Io, dir: []const u8) void {
+    if (!adopt(w, s.m, io, dir)) return;
+    s.witness = w;
+    s.host.info_.witness = w.source();
+}
+
+/// Stops a hash in progress at its next block, then closes the witness.
+pub fn close(w: *Witness) void {
+    w.backend.stop.store(true, .release);
+    w.close();
+}
+
+fn adopt(w: *Witness, m: anytype, io: std.Io, dir: []const u8) bool {
     const bound = bindLoaded(w, m, io, dir) catch |e| blk: {
         std.log.warn("execution witness: cannot bind the loaded engine ({s}); the witness reads unsupported_path", .{@errorName(e)});
         break :blk false;
@@ -104,7 +162,6 @@ pub fn attach(w: *Witness, m: anytype, io: std.Io, dir: []const u8, stop: *std.a
         w.close();
         return false;
     }
-    w.backend.stop = stop;
     w.adopted = true;
     return true;
 }
@@ -128,35 +185,15 @@ fn captured(a: Allocator, io: std.Io, dir: []const u8, out: *std.ArrayList([]con
     for (specs.value.kernels) |k| try out.append(a, try std.fmt.allocPrint(a, "{s}/cubins/{s}.cubin", .{ dir, k.hash }));
 }
 
-/// The Engram shards rank 0 of one opens (`engram-l<L>-r0of1.bin`), sorted; none is an error.
-fn shards(a: Allocator, io: std.Io, dir: []const u8, out: *std.ArrayList([]const u8)) !void {
-    var d = try std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true });
-    defer d.close(io);
-    var names: std.ArrayList([]const u8) = .empty;
-    var it = d.iterate();
-    while (try it.next(io)) |e| {
-        if (e.kind != .file and e.kind != .sym_link) continue;
-        if (std.mem.startsWith(u8, e.name, "engram-l") and std.mem.endsWith(u8, e.name, "-r0of1.bin")) try names.append(a, try a.dupe(u8, e.name));
-    }
-    if (names.items.len == 0) return error.NoEngramShards;
-    std.mem.sort([]const u8, names.items, {}, lessThan);
-    for (names.items) |name| try out.append(a, try std.fs.path.join(a, &.{ dir, name }));
-}
-
-fn lessThan(_: void, x: []const u8, y: []const u8) bool {
-    return std.mem.lessThan(u8, x, y);
-}
-
-/// SHA-256 of a file's bytes, read in 8 MiB blocks; a set `stop` ends it with error.Stopped.
-fn hashFile(io: std.Io, path: []const u8, stop: ?*std.atomic.Value(bool)) ![32]u8 {
+/// SHA-256 of a file's bytes, read in `buf`-sized blocks; a set `stop` ends it with error.Stopped.
+fn hashFile(io: std.Io, path: []const u8, stop: *const std.atomic.Value(bool), buf: []u8) ![32]u8 {
     const file = try std.Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);
-    var buf: [8 << 20]u8 = undefined;
     var h = Sha256.init(.{});
     var at: u64 = 0;
     while (true) {
-        if (stop) |s| if (s.load(.acquire)) return error.Stopped;
-        const n = try file.readPositional(io, &.{&buf}, at);
+        if (stop.load(.acquire)) return error.Stopped;
+        const n = try file.readPositional(io, &.{buf}, at);
         if (n == 0) break;
         h.update(buf[0..n]);
         at += n;
@@ -182,7 +219,7 @@ test "DeepSeek execution witness: the path names EXL3 at one rank with its bits,
     try std.testing.expect((try pathOf(a, exl3, 1)).?.len <= 64);
 }
 
-test "DeepSeek execution witness: binds its assets, kernels and Engram shards, and any changed byte moves it" {
+test "DeepSeek execution witness: binds the assets, kernels and the config's Engram shards, each byte moving it" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const io = std.testing.io;
@@ -191,6 +228,8 @@ test "DeepSeek execution witness: binds its assets, kernels and Engram shards, a
     const a = arena.allocator();
     try tmp.dir.createDirPath(io, "assets/aot/cubins");
     try tmp.dir.createDirPath(io, "engram");
+    try tmp.dir.createDirPath(io, "ckpt");
+    try tmp.dir.writeFile(io, .{ .sub_path = "ckpt/config.json", .data = "{\"engram_layer_ids\":[1,14]}" });
     try tmp.dir.writeFile(io, .{ .sub_path = "assets/rope.bin", .data = "rope" });
     try tmp.dir.writeFile(io, .{ .sub_path = "assets/engram-token-map.bin", .data = "map" });
     try tmp.dir.writeFile(io, .{ .sub_path = "assets/aot/aot.json", .data =
@@ -202,21 +241,59 @@ test "DeepSeek execution witness: binds its assets, kernels and Engram shards, a
     try tmp.dir.writeFile(io, .{ .sub_path = "engram/engram-l1-r0of1.bin", .data = "one" });
     try tmp.dir.writeFile(io, .{ .sub_path = "engram/engram-l14-r0of1.bin", .data = "fourteen" });
     try tmp.dir.writeFile(io, .{ .sub_path = "engram/engram-l1-r0of2.bin", .data = "another world's" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "engram/engram-l7-r0of1.bin", .data = "a layer the config does not name" });
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);
-    var b: Backend = .{ .assets = try std.fs.path.join(a, &.{ root, "assets" }), .engram = try std.fs.path.join(a, &.{ root, "engram" }) };
+    var b: Backend = .{ .assets = try std.fs.path.join(a, &.{ root, "assets" }), .engram = try std.fs.path.join(a, &.{ root, "engram" }), .dir = try std.fs.path.join(a, &.{ root, "ckpt" }) };
     var paths: std.ArrayList([]const u8) = .empty;
     try b.stamp(a, io, &paths);
-    try std.testing.expectEqual(@as(usize, 7), paths.items.len); // rope, map, aot.json, two cubins, two shards of one
-    var first = Sha256.init(.{});
-    try b.keep(&first, a, io);
-    const before = first.finalResult();
-    try tmp.dir.writeFile(io, .{ .sub_path = "engram/engram-l14-r0of1.bin", .data = "fourteeN" });
-    var second = Sha256.init(.{});
-    try b.keep(&second, a, io);
-    try std.testing.expect(!std.mem.eql(u8, &before, &second.finalResult()));
-    // no shard of this world is refused, so a run without Engram never reads known
-    try tmp.dir.deleteFile(io, "engram/engram-l1-r0of1.bin");
+    const want = [_][]const u8{ "assets/rope.bin", "assets/engram-token-map.bin", "assets/aot/aot.json", "assets/aot/cubins/aa.cubin", "assets/aot/cubins/bb.cubin", "engram/engram-l1-r0of1.bin", "engram/engram-l14-r0of1.bin" };
+    try std.testing.expectEqual(want.len, paths.items.len);
+    for (want, paths.items) |rel, got| try std.testing.expectEqualStrings(rel, got[root.len + 1 ..]);
+    const digest = struct {
+        fn of(x: *const Backend, al: Allocator, i: std.Io) ![32]u8 {
+            var h = Sha256.init(.{});
+            try x.keep(&h, al, i);
+            return h.finalResult();
+        }
+    }.of;
+    var last = try digest(&b, a, io);
+    for (want) |rel| { // every bound file's bytes move the digest
+        try tmp.dir.writeFile(io, .{ .sub_path = rel, .data = "changed" });
+        const now = try digest(&b, a, io);
+        try std.testing.expect(!std.mem.eql(u8, &last, &now));
+        last = now;
+    }
+    // another world's shard and a layer the config does not name are not the load's
+    try tmp.dir.writeFile(io, .{ .sub_path = "engram/engram-l1-r0of2.bin", .data = "x" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "engram/engram-l7-r0of1.bin", .data = "x" });
+    try std.testing.expectEqualSlices(u8, &last, &try digest(&b, a, io));
+    // a named shard that is gone cannot be read, so the witness never reads known without it
     try tmp.dir.deleteFile(io, "engram/engram-l14-r0of1.bin");
-    var none: std.ArrayList([]const u8) = .empty;
-    try std.testing.expectError(error.NoEngramShards, b.stamp(a, io, &none));
+    try std.testing.expectError(error.FileNotFound, digest(&b, a, io));
+}
+
+test "DeepSeek execution witness: bind takes the path, DSpark reads feature_excluded, no Engram or another world none" {
+    const exl3 =
+        \\{"model_type":"deepseek_v41","quantization_config":{"quant_method":"exl3","avg_bits":2.92}}
+    ;
+    const device: Device = .{ .name = "GB10", .capability = 121, .driver = 13000 };
+    const Case = struct { engram: ?[]const u8, world: u32, drafting: bool, bound: bool, excluded: bool };
+    for ([_]Case{
+        .{ .engram = "/e", .world = 1, .drafting = false, .bound = true, .excluded = false },
+        .{ .engram = "/e", .world = 1, .drafting = true, .bound = true, .excluded = true },
+        .{ .engram = null, .world = 1, .drafting = false, .bound = false, .excluded = false },
+        .{ .engram = "/e", .world = 2, .drafting = false, .bound = false, .excluded = false },
+    }) |c| {
+        var w: Witness = .{ .gpa = std.testing.allocator, .io = std.testing.io, .arena = .init(std.testing.allocator), .dir = "", .stamps = &.{}, .backend = .{ .engram = c.engram } };
+        defer w.arena.deinit();
+        try std.testing.expectEqual(c.bound, try bind(&w, exl3, c.world, c.drafting, device, .{ 48, 32768, 1, c.world }));
+        if (!c.bound) continue;
+        try std.testing.expectEqualStrings("deepseek_v41-flash/cuda/tp1/exl3-2.92bpw/text", w.path.?);
+        if (c.excluded) {
+            try std.testing.expectEqual(api.execution_witness.Reason.feature_excluded, w.state.unknown);
+        } else {
+            try std.testing.expect(w.state == .pending);
+            try std.testing.expectEqualStrings("GB10", w.backend.device.name);
+        }
+    }
 }
