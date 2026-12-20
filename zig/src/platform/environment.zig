@@ -327,6 +327,7 @@ const stock_rules = @import("environment_wo_fast_rules.zig").rules ++ [_]Rule{
     .{ .name = "TF_FLASHNEXT_PREFILL_MTP_LEAN", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 0; 1 keeps only MTP KV/indexer caches during prefill)" },
     .{ .name = "TF_FLASHNEXT_TFQ3_MMA", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 0; 1 uses grouped FP16 Tensor-Core MMA kernels for TFQ3 routed MoE prefill)" },
     .{ .name = "TF_FLASHNEXT_TFQ5_MMA", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 0; 1 uses grouped FP16 Tensor-Core MMA kernels for every TFQ5 routed MoE pass)" },
+    .{ .name = "TF_FLASHNEXT_QSA_TC_INDEX", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 0; 1 scores QSA indexer rows of 32 or more on CUDA through the BF16 m16n8k16 tiles fn_qsa_scores_tc[/fn_qsa_scores_tc_paged]; a measured, not bit-exact, reduction order)" },
     .{ .name = "TF_FLASHNEXT_DRAFTS", .scope = .flashnext, .kind = .size, .forms = "a whole draft count from 0 to the native size maximum (default 6; clamped to 1 through 15)" },
     .{ .name = "TF_FLASHNEXT_DRAFTS_GREEDY", .scope = .flashnext, .kind = .size, .forms = "a whole draft count from 0 to the native size maximum (default 8; clamped to 1 through 15)" },
     .{ .name = "TF_FLASHNEXT_GREEDY_WIDE", .scope = .flashnext, .kind = .size, .forms = "a whole round width from 0 to the native size maximum (default 4)" },

@@ -66,6 +66,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pool: cuda.Function,
             scores: cuda.Function,
             scores_tile: cuda.Function,
+            /// The opt-in m16n8k16 tiles (TF_FLASHNEXT_QSA_TC_INDEX=1), contiguous and paged.
+            scores_tc: cuda.Function,
+            scores_tc_paged: cuda.Function,
             chunks: cuda.Function,
             chunks_ahead: cuda.Function,
             chunks_one: cuda.Function,
@@ -118,6 +121,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// Entries ours run even with a captured set loaded (TF_FLASHNEXT_OWNED, read once at load).
             mixed: u32 = 0,
             pdl: bool = false,
+            /// The opt-in TC MMA indexer scores (TF_FLASHNEXT_QSA_TC_INDEX=1, read once at load).
+            qsa_tc: bool = false,
             hc: cuda.Module,
             attn: cuda.Module,
             emb: cuda.embed_rows.EmbedRows,
@@ -130,6 +135,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 var g: Glue = undefined;
                 g.mixed = mixedFromEnv();
                 g.pdl = try @import("cuda_pdl.zig").read(d);
+                g.qsa_tc = @import("sys").environment.read(bool, "TF_FLASHNEXT_QSA_TC_INDEX", false) catch false;
                 g.hc = try cuda.Module.load(d, if (flashnext_geom.isQwen4Moe(S)) cuda.kernels.flashnext_hc_qwen4 else cuda.kernels.flashnext_hc);
                 errdefer g.hc.unload();
                 g.attn = try cuda.Module.load(d, cuda.kernels.flashnext_attn);
@@ -171,6 +177,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .pool = try g.attn.function("fn_qsa_pool"),
                     .scores = try g.attn.function("fn_qsa_scores"),
                     .scores_tile = try g.attn.function("_ZN8qsa_tile6scoresILi8ELi4EEEvPK13__nv_bfloat16S3_PKiPfiiii"),
+                    .scores_tc = try g.attn.function("fn_qsa_scores_tc"),
+                    .scores_tc_paged = try g.attn.function("fn_qsa_scores_tc_paged"),
                     .chunks = try g.attn.function("fn_attn_chunks"),
                     .chunks_ahead = try g.attn.function("fn_attn_chunks_ahead"),
                     .chunks_one = try g.attn.function("fn_attn_chunks_one"),
@@ -318,9 +326,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 var a: cuda.Args = .{};
                 ptrs(&a, &.{ iq, pooled, pos, sc });
                 if (wt.index_heads == 4) {
-                    // 8 rows and 256 blocks a CTA, every head, fn_qsa_scores' sums in its order (its bits)
                     ints(&a, &.{ nb, wt.index_ratio, wt.index_top, rows });
                     if (pg.pt != 0) a.add(pg);
+                    if (rows >= @import("core").qsa_tc_index.default_min_rows_for_tc and g.qsa_tc) { // the opt-in MMA tiles: 32 rows and 32 blocks a CTA
+                        const f = if (pg.pt != 0) g.f.scores_tc_paged else g.f.scores_tc;
+                        return g.go(f, s, .{ cdiv(rows, 32), cdiv(blocks, 32), 1 }, 256, 0, &a);
+                    }
+                    // 8 rows and 256 blocks a CTA, every head, fn_qsa_scores' sums in its order (its bits)
                     const f = if (pg.pt != 0) g.f.scores_paged else g.f.scores_tile;
                     return g.go(f, s, .{ cdiv(rows, 8), cdiv(blocks, 256), 1 }, 256, 0, &a);
                 }

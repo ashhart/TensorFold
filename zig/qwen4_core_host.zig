@@ -20,6 +20,7 @@ pub const lanes = @import("lanes");
 pub const lanes_sampling = lanes.sampling;
 pub const lanes_gpu_rule = lanes.gpu_rule;
 pub const weight_only = @import("src/core/weight_only.zig");
+pub const qsa_tc_index = @import("src/core/qsa_tc_index/root.zig");
 pub const contract = @import("src/core/contract.zig");
 pub const weight_only_contract = @import("src/core/contract/weight_only.zig");
 pub const weight_only_cuda_adapter = @import("src/core/weight_only_cuda_impl.zig").Adapter;

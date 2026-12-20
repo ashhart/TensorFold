@@ -7,7 +7,7 @@ const C = struct {
     pub const Driver = struct {};
     pub const Module = struct { d: *const Driver };
     pub const Stream = struct { d: *const Driver };
-    pub const Function = enum { prep, pool, scores, select, chunks, merge, gate };
+    pub const Function = enum { prep, pool, scores, select, chunks, merge, gate, scores_tc };
     pub const DeviceBuffer = struct { d: *const Driver, ptr: u64, len: usize };
     pub const Args = struct {
         data: [32]u64 = @splat(0),
@@ -35,7 +35,7 @@ const C = struct {
             const reads: []const usize = switch (f) {
                 .prep => &.{ 0, 1, 2, 3, 4, 6 },
                 .pool => &.{ 11, 1, 5, 6 },
-                .scores => &.{ 10, 12, 1 },
+                .scores, .scores_tc => &.{ 10, 12, 1 },
                 .select => &.{ 13, 1 },
                 .chunks => if (sparse) &.{ 7, 8, 9, 1, 14, 15, 16 } else &.{ 7, 8, 9, 1 },
                 .merge => if (sparse) &.{ 17, 18, 19, 1, 15, 16 } else &.{ 17, 18, 19, 1 },
@@ -44,7 +44,7 @@ const C = struct {
             const writes: []const usize = switch (f) {
                 .prep => &.{ 7, 8, 9, 10, 11 },
                 .pool => &.{12},
-                .scores => &.{13},
+                .scores, .scores_tc => &.{13},
                 .select => &.{ 14, 15, 16 },
                 .chunks => &.{ 17, 18, 19 },
                 .merge => &.{20},
@@ -116,7 +116,7 @@ const Fixture = struct {
             const ptr: [*]u8 = @ptrFromInt(v.buffer.ptr + v.offset);
             C.spans[i] = ptr[0..v.len];
         }
-        const k: K = .{ .attention = .{ .d = f.d }, .batch = .{ .d = f.d }, .f = .{ .prep, .pool, .scores, .select, .chunks, .merge, .gate } };
+        const k: K = .{ .attention = .{ .d = f.d }, .batch = .{ .d = f.d }, .f = .{ .prep, .pool, .scores, .select, .chunks, .merge, .gate, .scores_tc } };
         try k.encode(.{ .d = f.d }, f.g, f.p, f.views);
         const want: []const C.Function = if (f.z.sparse)
             (if (f.p.gate) &.{ .prep, .pool, .scores, .select, .chunks, .merge, .gate } else &.{ .prep, .pool, .scores, .select, .chunks, .merge })

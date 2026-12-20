@@ -28,6 +28,7 @@ pub const warm_pool = @import("warm_pool/root.zig");
 pub const moe_grouped_fc1 = @import("moe_grouped_fc1/root.zig");
 pub const chunked_write = @import("chunked_write.zig");
 pub const weight_only = @import("weight_only.zig");
+pub const qsa_tc_index = @import("qsa_tc_index/root.zig");
 pub const profile = @import("profile");
 pub const safetensors = @import("safetensors.zig");
 pub const jacobian_lens = @import("jacobian_lens.zig");

@@ -34,6 +34,31 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return .{ .d = d, .handle = @ptrFromInt(n) };
         }
 
+        test "the opt-in TC indexer: wide rows route to its contiguous or paged symbol, narrow rows stay tiled" {
+            var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+            d.api.cuLaunchKernel = Capture.launch;
+            var g: glue.Glue = undefined;
+            g.qsa_tc = true;
+            g.f.scores_tile = fun(&d, 1);
+            g.f.scores_paged = fun(&d, 5);
+            g.f.scores_tc = fun(&d, 3);
+            g.f.scores_tc_paged = fun(&d, 6);
+            const stream: cuda.Stream = .{ .d = &d, .handle = null };
+            for ([_]glue.Pg{ .{}, .{ .pt = 0x3000, .ps = 12 * 48 * 1184, .ptok = 48 } }) |pg| {
+                Capture.count = 0;
+                Capture.symbols = @splat(0);
+                Capture.pages = @splat(.{});
+                try g.qsaScores(stream, 1, 2, 3, 4, 1024, 64, 600, pg);
+                try std.testing.expectEqual(@as(usize, 1), Capture.count);
+                try std.testing.expectEqual(@as(usize, 3) + 3 * @intFromBool(pg.pt != 0), Capture.symbols[0]);
+                if (pg.pt != 0) try std.testing.expectEqual(pg, Capture.pages[0]);
+                Capture.count = 0;
+                try g.qsaScores(stream, 1, 2, 3, 4, 1024, 16, 600, pg);
+                try std.testing.expectEqual(@as(usize, 1), Capture.count);
+                try std.testing.expectEqual(@as(usize, 1) + 4 * @intFromBool(pg.pt != 0), Capture.symbols[0]);
+            }
+        }
+
         test "paged launches: prep, pool, tiled QSA, ahead, one-buffer and fused select their real paged symbols" {
             var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
             d.api.cuLaunchKernel = Capture.launch;

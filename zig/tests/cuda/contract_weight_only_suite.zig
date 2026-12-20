@@ -15,6 +15,7 @@ const hcn_k256 = @import("contract_qwen4_hcn.zig");
 const qsa_norm = @import("contract_qwen4_qsa_norm.zig");
 const qsa_scores = @import("contract_qwen4_qsa_scores.zig");
 const qsa_scores_paged = @import("contract_qwen4_qsa_scores_paged.zig");
+const qsa_scores_tc = @import("contract_qwen4_qsa_scores_tc.zig");
 const qsa_select = @import("contract_qwen4_qsa_select.zig");
 const qsa_attn = @import("contract_qwen4_qsa_attn.zig");
 pub const Suite = struct {
@@ -45,6 +46,8 @@ pub const Suite = struct {
     qsa_norm_suite: ?*qsa_norm.Suite = null,
     qsa_scores_suite: ?*qsa_scores.Suite = null,
     qsa_scores_paged_suite: ?*qsa_scores_paged.Suite = null,
+    qsa_scores_tc_suite: ?*qsa_scores_tc.Suite = null,
+    qsa_scores_tc_paged_suite: ?*qsa_scores_tc.PagedSuite = null,
     qsa_select_suite: ?*qsa_select.Suite = null,
     qsa_attn_suite: ?*qsa_attn.Suite = null,
     pub fn open(self: *Suite, a: std.mem.Allocator, gpu: check.Gpu, stream: cuda.Stream, out: *std.ArrayList(core.contract.gates.Kernel)) !void {
@@ -64,6 +67,10 @@ pub const Suite = struct {
         errdefer scores.destroy(a);
         const paged_scores = try qsa_scores_paged.Suite.create(a, gpu, stream, out);
         errdefer paged_scores.destroy(a);
+        const scores_tc = try qsa_scores_tc.Suite.create(a, gpu, stream, out);
+        errdefer scores_tc.destroy(a);
+        const paged_scores_tc = try qsa_scores_tc.PagedSuite.create(a, gpu, stream, out);
+        errdefer paged_scores_tc.destroy(a);
         const selection = try qsa_select.Suite.create(a, gpu, stream, out);
         errdefer selection.destroy(a);
         const attention = try qsa_attn.Suite.create(a, gpu, stream, out);
@@ -77,6 +84,8 @@ pub const Suite = struct {
         self.qsa_norm_suite = frontend;
         self.qsa_scores_suite = scores;
         self.qsa_scores_paged_suite = paged_scores;
+        self.qsa_scores_tc_suite = scores_tc;
+        self.qsa_scores_tc_paged_suite = paged_scores_tc;
         self.qsa_select_suite = selection;
         self.qsa_attn_suite = attention;
     }
@@ -127,6 +136,8 @@ pub const Suite = struct {
         if (self.qsa_norm_suite) |frontend| frontend.destroy(a);
         if (self.qsa_scores_suite) |scores| scores.destroy(a);
         if (self.qsa_scores_paged_suite) |scores| scores.destroy(a);
+        if (self.qsa_scores_tc_suite) |scores| scores.destroy(a);
+        if (self.qsa_scores_tc_paged_suite) |scores| scores.destroy(a);
         if (self.qsa_select_suite) |selection| selection.destroy(a);
         if (self.qsa_attn_suite) |attention| attention.destroy(a);
         for (&self.tile_cases) |*case| case.deinit();

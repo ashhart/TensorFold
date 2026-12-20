@@ -463,11 +463,12 @@ Windows uses the same proxy routes and timeout settings through native asynchron
 
 ## Flash Next
 
-Flash Next checks these 58 settings when its engine loads, before any device or checkpoint work: a malformed value
+Flash Next checks these 74 settings when its engine loads, before any device or checkpoint work: a malformed value
 stops the start with the variable, the supplied text and the accepted forms.
 
 | Variable | Accepted explicit value |
 | --- | --- |
+| `TF_FLASHNEXT_QSA_TC_INDEX` | Exactly `0` or `1`; default off. On Qwen4's CUDA Flash Next path, `1` scores QSA indexer windows of at least 32 rows with opt-in BF16 m16n8k16 MMA tiles instead of the scalar kernel. Scores land within the kernel-contract bound rather than bit-equal to the default path, so drafted output can differ; the default is unchanged |
 | `TF_FLASHNEXT_PDL` | Exactly `0` or `1`; default off. Native CUDA sm90+ launches guarded HC, GDN, attention, router and qmmf entries dependently. Routed expert plans and kernels keep their existing launches. CUDA assembly and full-model exactness gates are required before enabling |
 | `TF_FLASHNEXT_HIP_TAIL_GRAPH` | Exactly `0` or `1`; default off. HIP tail graphs on one admitted stream and one rank, with the normal graph policy enabled. Keeps draw-result waits and protects staging reuse; device exactness and timing qualification remain required |
 | `TF_FLASHNEXT_PROMPT_BF16` | Exactly `0` or `1`; default on |

@@ -85,17 +85,19 @@ pub fn Kernels(comptime cuda: type) type {
     return struct {
         const Self = @This();
         pub const View = struct { buffer: *const cuda.DeviceBuffer, offset: usize = 0, len: usize };
-        pub const names = [_][:0]const u8{ "fn_attn_prep", "fn_qsa_pool", "fn_qsa_scores", "fn_qsa_select", "fn_attn_chunks_one", "fn_attn_merge", "fn_attn_gate" };
+        pub const names = [_][:0]const u8{ "fn_attn_prep", "fn_qsa_pool", "fn_qsa_scores", "fn_qsa_select", "fn_attn_chunks_one", "fn_attn_merge", "fn_attn_gate", "fn_qsa_scores_tc" };
         attention: cuda.Module,
         batch: cuda.Module,
+        /// The opt-in TC MMA indexer scores (TF_FLASHNEXT_QSA_TC_INDEX=1, read once at load).
+        qsa_tc: bool = false,
         f: [names.len]cuda.Function = undefined,
         pub fn load(d: *const cuda.Driver, attention: []const u8, batch: []const u8) !Self {
             var a = try cuda.Module.load(d, attention);
             errdefer a.unload();
             var b = try cuda.Module.load(d, batch);
             errdefer b.unload();
-            var out: Self = .{ .attention = a, .batch = b };
-            const threads = [_]usize{ 256, 128, 256, 1024, 128, 256, 256 };
+            var out: Self = .{ .attention = a, .batch = b, .qsa_tc = @import("sys").environment.read(bool, "TF_FLASHNEXT_QSA_TC_INDEX", false) catch false };
+            const threads = [_]usize{ 256, 128, 256, 1024, 128, 256, 256, 256 };
             for (names, threads, 0..) |name, n, i| {
                 out.f[i] = try (if (i == 3) b else a).function(name);
                 if (try out.f[i].attribute(.max_threads_per_block) < n) return error.Qwen4AttentionThreads;
@@ -167,9 +169,16 @@ pub fn Kernels(comptime cuda: type) type {
             if (p.cache_only) return;
             if (z.sparse) {
                 a = .{};
-                ptrs(&a, &.{ pointers[10], pointers[12], pointers[1], pointers[13] });
-                ints(&a, &.{ z.score_stride, g.index_heads, g.ratio, g.top });
-                try k.go(s, 2, .{ p.rows, (z.score_stride + 63) / 64, 1 }, 256, &a);
+                if (p.rows >= @import("core").qsa_tc_index.default_min_rows_for_tc and k.qsa_tc and g.index_heads == 4) {
+                    // the opt-in m16n8k16 tiles: 32 rows and 32 blocks a CTA (index_dim is 128 by Geometry.of)
+                    ptrs(&a, &.{ pointers[10], pointers[12], pointers[1], pointers[13] });
+                    ints(&a, &.{ z.score_stride, g.ratio, g.top, p.rows });
+                    try k.go(s, 7, .{ (p.rows + 31) / 32, (z.score_stride + 31) / 32, 1 }, 256, &a);
+                } else {
+                    ptrs(&a, &.{ pointers[10], pointers[12], pointers[1], pointers[13] });
+                    ints(&a, &.{ z.score_stride, g.index_heads, g.ratio, g.top });
+                    try k.go(s, 2, .{ p.rows, (z.score_stride + 63) / 64, 1 }, 256, &a);
+                }
                 a = .{};
                 ptrs(&a, &.{ pointers[13], pointers[1], pointers[14], pointers[15], pointers[16] });
                 ints(&a, &.{ z.score_stride, try g.ids(), g.top, g.ratio });

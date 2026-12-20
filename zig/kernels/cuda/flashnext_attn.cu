@@ -582,4 +582,10 @@ extern "C" __global__ void __launch_bounds__(256)
     qsa_tile::scores_body<8, 4, true>(IQ, POOLED, POS0, SC, NB, RATIO, TOP, rows, pg);
 }
 
+#include "flashnext_qsa_tc.cuh"
+
+// TF_FLASHNEXT_QSA_TC_INDEX=1: 32 rows x 32 blocks a CTA on m16n8k16 MMA (opt-in); paged takes a page table.
+extern "C" __global__ void __launch_bounds__(256) fn_qsa_scores_tc(const __nv_bfloat16* IQ, const __nv_bfloat16* POOLED, const int* POS0, float* SC, int NB, int RATIO, int TOP, int rows) { flashnext_pdl::enter(); qsa_tc::scores_tc_body<false>(IQ, POOLED, POS0, SC, NB, RATIO, TOP, rows, Pg{}); }
+extern "C" __global__ void __launch_bounds__(256) fn_qsa_scores_tc_paged(const __nv_bfloat16* IQ, const __nv_bfloat16* POOLED, const int* POS0, float* SC, int NB, int RATIO, int TOP, int rows, Pg pg) { flashnext_pdl::enter(); qsa_tc::scores_tc_body<true>(IQ, POOLED, POS0, SC, NB, RATIO, TOP, rows, pg); }
+
 #include "flashnext_attn_lanes.cuh"

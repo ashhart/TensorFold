@@ -73,7 +73,7 @@ pub fn Case(comptime contract: type, comptime B: type) type {
                 .ops = 6,
                 .out = .f32,
                 .nan = .{ .stated = "IEEE max-number ReLU maps a NaN dot to zero and preserves positive infinity." },
-                .tiles = .{ .{ .size = 8 }, .{ .size = 64, .min = 129 }, .{} },
+                .tiles = if (@hasDecl(B, "tiles")) B.tiles else .{ .{ .size = 8 }, .{ .size = 64, .min = 129 }, .{} },
                 .served = B.served,
             } };
         }
