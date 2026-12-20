@@ -185,6 +185,18 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return .{ .w = w, .s = s, .n = n, .k = k };
         }
 
+        /// The GPTQ head when the checkpoint has one (null otherwise); a head shard or a world over one GPU is refused.
+        pub fn loadGptqHead(a: std.mem.Allocator, d: *const cuda.Driver, store: *wt.Store, vocab: usize, dims: usize, shard_head: bool, world: usize) !?Head {
+            if (try headRoute(store.has("language_model.lm_head.qweight"), shard_head, world) != .gptq) return null;
+            return try loadHead(a, d, store, "language_model.lm_head", vocab, dims);
+        }
+
+        /// Whether the int4 kernels are needed: a GPTQ head, or any layer whose routed experts are int4.
+        pub fn served(head: bool, layers: anytype) bool {
+            for (layers) |*l| if (l.native_experts) |ne| if (ne.int4 != null) return true;
+            return head;
+        }
+
         // ---- tests --------------------------------------------------------------------------------------------------
 
         /// A checkpoint matrix with codes q(n, k) = (3 n + 5 k) % 16 and scales that name their column and group.
@@ -283,6 +295,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectError(error.BadHeadSharding, headRoute(true, true, 1));
             try std.testing.expectError(error.BadHeadSharding, headRoute(true, false, 2));
             try std.testing.expectError(error.BadHeadSharding, headRoute(true, true, 2));
+        }
+
+        test "int4 load: the kernels are loaded for a GPTQ head or any int4 layer, and for nothing else" {
+            const L = struct { native_experts: ?struct { int4: ?u8 } };
+            const none = [_]L{ .{ .native_experts = null }, .{ .native_experts = .{ .int4 = null } } };
+            const some = [_]L{ .{ .native_experts = null }, .{ .native_experts = .{ .int4 = 1 } } };
+            try std.testing.expect(!served(false, none[0..]));
+            try std.testing.expect(served(true, none[0..]));
+            try std.testing.expect(served(false, some[0..]));
         }
     };
 }

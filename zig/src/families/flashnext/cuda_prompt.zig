@@ -168,14 +168,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 e.eos = try ple.eosOf(gpa, io, e.model_dir);
                 e.mixer = try loadHc(gpa, driver, &e.store, "language_model.model.hyper_connection_mixer", false);
                 errdefer e.mixer.free();
-                const int4_head = @import("cuda_int4_experts.zig").NS(S);
-                e.head_int4 = null;
-                const head_route = try int4_head.headRoute(e.store.has("language_model.lm_head.qweight"), try @import("cuda_head.zig").enabled(), world);
+                e.head_int4 = try @import("cuda_int4_experts.zig").NS(S).loadGptqHead(gpa, driver, &e.store, vocab, dims, try @import("cuda_head.zig").enabled(), world);
                 errdefer if (e.head_int4) |*h| h.free();
                 var want_screen = false;
-                const head_tensor = if (head_route == .gptq) undefined else try e.store.tensor("language_model.lm_head.weight");
-                if (head_route == .gptq) {
-                    e.head_int4 = try int4_head.loadHead(gpa, driver, &e.store, "language_model.lm_head", vocab, dims);
+                const head_tensor = if (e.head_int4 != null) undefined else try e.store.tensor("language_model.lm_head.weight");
+                if (e.head_int4 != null) {
                     e.head_q = Q4.empty(driver);
                 } else if (head_tensor.dtype == .bf16) {
                     if (!head_tensor.is(.bf16, &.{ vocab, dims })) return error.UnexpectedTensor;
@@ -236,11 +233,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer e.batch_k.deinit();
                 if (@import("cuda_tfq3.zig").NS(S).isTfq3(gpa, io, e.model_dir)) try e.batch_k.loadTfq3(driver);
                 if (@import("cuda_exl3.zig").NS(S).isExl3(gpa, io, e.model_dir)) try e.batch_k.loadExl3(driver);
-                var int4_served = e.head_int4 != null;
-                for (e.layers[0..e.n_layers]) |*l| if (l.native_experts) |ne| if (ne.int4 != null) {
-                    int4_served = true;
-                };
-                if (int4_served) try e.batch_k.loadInt4(driver, world);
+                if (@import("cuda_int4_experts.zig").NS(S).served(e.head_int4 != null, e.layers[0..e.n_layers])) try e.batch_k.loadInt4(driver, world);
                 e.batch_k.native_lane.fuse_split_n = fuse_split_n;
                 e.batch_s = null;
                 e.keep_rows = 0; // gpa.create skips the declared default: reserve sizes hc_part from it
