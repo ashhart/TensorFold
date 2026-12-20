@@ -13,6 +13,7 @@ const cvec_mod = @import("cuda_cvec.zig");
 const df2_mod = @import("cuda_dflash2.zig");
 const fwd = @import("cuda_forward.zig");
 const be = @import("cuda_backend.zig");
+const snap = @import("cuda_snapshot.zig");
 
 pub const model_type = cfg_mod.model_type;
 pub const cuda_also_model_types: []const []const u8 = &.{cfg_mod.text_type};
@@ -23,6 +24,12 @@ pub const prompt_rows: u32 = @intCast(be.prompt_rows);
 pub const window_rows: u32 = @intCast(be.max_window);
 pub const explains_open = true;
 pub const takes_drafter = true;
+pub const snap_host = true;
+pub const snap_cut_invariant = true;
+pub const snap_lookahead: u32 = 0;
+pub const warm_quiet: u64 = 150 * std.time.ns_per_ms;
+pub const keep_reply = true;
+pub const any_endpoint_qualified = true;
 
 pub const Room = struct { ctx: *anyopaque, read: *const fn (*anyopaque) ?u64 };
 
@@ -187,6 +194,31 @@ fn loadEnvControlVector(
         }
     }
     return cvec_mod.ControlVector.load(gpa, io, d, cfg.hidden, cfg.layers, spec);
+}
+
+pub fn snap_bytes(ptr: *anyopaque, at: u32) u64 {
+    const m: *be.MuseGlimmer = @ptrCast(@alignCast(ptr));
+    return snap.bound(&m.engine.w.config, m.engine.drafter, at);
+}
+
+pub fn snap_charged(_: *anyopaque, saved: *anyopaque) u64 {
+    const k: *const snap.Snap = @ptrCast(@alignCast(saved));
+    return k.charge();
+}
+
+pub fn snap_save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!*anyopaque {
+    const m: *be.MuseGlimmer = @ptrCast(@alignCast(ptr));
+    return @ptrCast(try m.saveState(owner, at));
+}
+
+pub fn snap_restore(ptr: *anyopaque, owner: ?*anyopaque, saved: *anyopaque) anyerror!void {
+    const m: *be.MuseGlimmer = @ptrCast(@alignCast(ptr));
+    return m.restoreState(owner, @ptrCast(@alignCast(saved)));
+}
+
+pub fn snap_drop(ptr: *anyopaque, saved: *anyopaque) void {
+    const m: *be.MuseGlimmer = @ptrCast(@alignCast(ptr));
+    m.dropState(@ptrCast(@alignCast(saved)));
 }
 
 fn release(ptr: *anyopaque) void {
