@@ -176,6 +176,7 @@ test {
     _ = @import("state_test.zig");
     _ = @import("batch_state_test.zig");
     _ = @import("engine_test.zig");
+    _ = @import("idle_buffers_test.zig");
     _ = @import("profile_test.zig");
     _ = @import("mtp_config.zig");
     _ = @import("mtp_weights_test.zig");

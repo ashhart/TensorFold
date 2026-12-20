@@ -59,6 +59,8 @@ pub const Metal = struct {
     o: Options,
     pool: st.Pool,
     scratch: st.Scratch,
+    idle_transient: @import("idle_buffers.zig").Parking = .{},
+    idle_slots: @import("idle_buffers.zig").Parking = .{},
     wide: ?prefill.Prefill = null, // prompt chunks over fused_rows
     head: ?mtp.Head = null,
     caches: std.AutoHashMapUnmanaged(*lanes.Stream, *st.Cache) = .empty,
@@ -133,18 +135,22 @@ pub const Metal = struct {
         self.steps.at.deinit(self.gpa);
         self.passes.deinit(self.gpa);
         kv_pages.detach(self);
-        if (self.head) |*h| h.deinit();
+        @import("idle_buffers.zig").dropTransient(self);
         if (self.masks) |*m| m.deinit();
-        if (self.wide) |*w| w.deinit();
         if (self.living) |*s| s.deinit();
         self.fence.deinit();
         self.prompt.deinit();
         self.tokens.deinit();
-        self.scratch.deinit();
-        self.pool.deinit();
+        @import("idle_buffers.zig").dropSlots(self);
         self.gpa.destroy(self);
     }
 
+    pub fn reclaimIdle(self: *Metal, slots: bool) !void {
+        try @import("idle_buffers.zig").reclaim(self, slots);
+    }
+    pub fn restoreIdle(self: *Metal) !void {
+        try @import("idle_buffers.zig").restore(self);
+    }
     pub fn backend(self: *Metal) be.Backend {
         return .{ .ptr = self, .vtable = &.{ .prefill = prefill_metal.prefill, .prefill_step = prefill_metal.prefillStep, .cancel_prefill = prefill_metal.cancelPrefill, .first = firstFn, .first_masked = grammar.firstMasked, .queue = queueFn, .read = readFn, .verify = verifyFn, .keep = keepFn, .draft = draftFn, .release = releaseFn, .alternatives = alternativesFn, .held = grammar.held, .reports_fill = true } };
     }

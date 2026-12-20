@@ -88,6 +88,7 @@ pub const Ops = struct {
     /// The stream's cache opened, its ids loaded and a kept state restored: the row its pass starts from.
     pub fn open(o: Ops, s: *lanes.Stream) !usize {
         const self = o.m;
+        try @import("idle_buffers.zig").restore(self);
         const ids = s.prompt();
         try backend.limits.check(ids.len, s.max_new, self.o.capacity);
         for (ids) |id| if (id >= self.m.config.vocab) return error.TokenOutsideVocabulary;
