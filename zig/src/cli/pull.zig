@@ -445,7 +445,7 @@ pub fn listTree(a: Allocator, client: *std.http.Client, auth: Auth, repo: []cons
         const path_v = o.get("path") orelse continue;
         if (path_v != .string) continue;
         if (auth.reflects(path_v.string)) return error.HubCredentialPath;
-        if (!validEntryText(path_v.string)) return error.HubUnsafePath;
+        if (!single.validEntryText(path_v.string)) return error.HubUnsafePath;
         const folded = single.foldedPath(a, path_v.string) catch |err| switch (err) {
             error.InvalidUtf8 => return error.HubUnsafePath,
             else => return err,
@@ -469,7 +469,7 @@ pub fn listTree(a: Allocator, client: *std.http.Client, auth: Auth, repo: []cons
         }
         var git_sha1: ?[20]u8 = null; // an LFS entry's own oid hashes its pointer file, not the bytes
         if (sha256 == null) if (o.get("oid")) |oid| if (oid == .string) {
-            git_sha1 = parseHex(20, oid.string);
+            git_sha1 = single.parseHex(20, oid.string);
         };
         try entries.append(a, .{ .path = try a.dupe(u8, path_v.string), .size = size, .sha256 = sha256, .git_sha1 = git_sha1 });
     }
@@ -479,7 +479,7 @@ pub fn listTree(a: Allocator, client: *std.http.Client, auth: Auth, repo: []cons
 
 /// An LFS oid's sha256: the hub's tree sends bare hex, pointer files say "sha256:" first.
 fn lfsDigest(oid: []const u8) ?[32]u8 {
-    return parseHex(32, if (std.mem.startsWith(u8, oid, "sha256:")) oid[7..] else oid);
+    return single.parseHex(32, if (std.mem.startsWith(u8, oid, "sha256:")) oid[7..] else oid);
 }
 
 /// Parsed config.json model_type and whether it is a DFlash2 or refused LiLiCorr drafter.
@@ -526,22 +526,6 @@ fn safeReason(a: Allocator, text: []const u8, auth: Auth) ![]const u8 {
     return if (auth.reflects(candidate)) credential.withheld else candidate;
 }
 
-/// Valid UTF-8 without terminal controls, for a path before it reaches a URL, log or local filename.
-fn validEntryText(path: []const u8) bool {
-    if (path.len == 0) return false;
-    const view = std.unicode.Utf8View.init(path) catch return false;
-    var it = view.iterator();
-    while (it.nextCodepoint()) |cp| if (cp < 0x20 or (cp >= 0x7f and cp <= 0x9f)) return false;
-    return true;
-}
-
-fn parseHex(comptime n: usize, text: []const u8) ?[n]u8 {
-    if (text.len != 2 * n) return null;
-    var out: [n]u8 = undefined;
-    _ = std.fmt.hexToBytes(&out, text) catch return null;
-    return out;
-}
-
 /// One small file fetched whole into memory.
 fn fetchOne(a: Allocator, client: *std.http.Client, auth: Auth, repo: []const u8, sha: []const u8, path: []const u8) ![]u8 {
     return getJson(a, client, auth, try std.fmt.allocPrint(a, "{s}/{s}/resolve/{s}/{s}", .{ auth.endpoint, repo, sha, try single.encodeUrlPath(a, path) }), config_json_bytes);
@@ -562,17 +546,7 @@ fn getJson(a: Allocator, client: *std.http.Client, auth: Auth, url: []const u8, 
     return readCapped(a, reader, limit);
 }
 
-fn readCapped(a: Allocator, reader: anytype, limit: usize) ![]u8 {
-    var body: std.ArrayList(u8) = .empty;
-    errdefer body.deinit(a);
-    var chunk: [16 << 10]u8 = undefined;
-    while (true) {
-        const n = reader.readSliceShort(&chunk) catch return error.HubUnreachable;
-        if (n == 0) return body.toOwnedSlice(a);
-        if (n > limit -| body.items.len) return error.HubTooLarge;
-        try body.appendSlice(a, chunk[0..n]);
-    }
-}
+const readCapped = single.readCapped;
 
 test "an LFS oid names its sha256 with or without the sha256: prefix" {
     const want: [32]u8 = @splat(0xa5);

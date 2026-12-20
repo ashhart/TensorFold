@@ -247,35 +247,6 @@ test "pull reports a blocked repo directory cleanly instead of throwing NotDir" 
     try std.testing.expect(std.mem.indexOf(u8, msg, "model cache folder") != null);
 }
 
-const DupBigHub = struct {
-    fake: FakeHub,
-    requests: std.atomic.Value(u32) = .init(0),
-    const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1";
-
-    fn route(fake: *FakeHub, conn: std.Io.net.Stream, head: []const u8) ?bool {
-        const self: *DupBigHub = @fieldParentPtr("fake", fake);
-        const line_end = std.mem.indexOf(u8, head, "\r\n") orelse return false;
-        var fields = std.mem.tokenizeScalar(u8, head[0..line_end], ' ');
-        _ = fields.next();
-        const raw = fields.next() orelse return false;
-        const path = if (std.mem.indexOfScalar(u8, raw, '?')) |q| raw[0..q] else raw;
-        if (std.mem.eql(u8, path, "/api/models/Org/Flash/tree/" ++ sha)) {
-            var buf: [1024]u8 = undefined;
-            const tree = std.fmt.bufPrint(&buf,
-                \\[{{"type":"file","path":"config.json","size":{d},"oid":"{s}"}},
-                \\{{"type":"file","path":"a.bin","size":{d},"lfs":{{"oid":"{s}","size":{d}}}}},
-                \\{{"type":"file","path":"b.bin","size":{d},"lfs":{{"oid":"{s}","size":{d}}}}}]
-            , .{ fake.config.len, &fake.config_git_hex, fake.weights.len, fake.weights_sha_hex, fake.weights.len, fake.weights.len, fake.weights_sha_hex, fake.weights.len }) catch return false;
-            fake.respond(conn, tree);
-            return true;
-        }
-        const prefix = "/Org/Flash/resolve/" ++ sha ++ "/";
-        if (!std.mem.eql(u8, path, prefix ++ "a.bin") and !std.mem.eql(u8, path, prefix ++ "b.bin")) return null;
-        _ = self.requests.fetchAdd(1, .monotonic);
-        var from: u64 = 0;
-        var stop: u64 = fake.weights.len;
-        var it = std.mem.splitSequence(u8, head[line_end + 2 ..], "\r\n");
-
 const ResumeHub = struct {
     fake: FakeHub,
     mode: enum { oversized, bad_range },
@@ -292,21 +263,6 @@ const ResumeHub = struct {
             const colon = std.mem.indexOfScalar(u8, h, ':') orelse continue;
             if (!std.ascii.eqlIgnoreCase(std.mem.trim(u8, h[0..colon], " "), "range")) continue;
             const v = std.mem.trim(u8, h[colon + 1 ..], " ");
-            if (!std.mem.startsWith(u8, v, "bytes=")) continue;
-            const dash = std.mem.indexOfScalar(u8, v[6..], '-') orelse continue;
-            from = std.fmt.parseInt(u64, v[6 .. 6 + dash], 10) catch 0;
-            if (6 + dash + 1 < v.len) stop = @min(fake.weights.len, (std.fmt.parseInt(u64, v[6 + dash + 1 ..], 10) catch fake.weights.len - 1) + 1);
-        }
-        const body = fake.weights[from..stop];
-        var hbuf: [256]u8 = undefined;
-        fake.sendAll(conn, std.fmt.bufPrint(&hbuf, "HTTP/1.1 206 Partial Content\r\nContent-Length: {d}\r\nContent-Range: bytes {d}-{d}/{d}\r\nConnection: keep-alive\r\n\r\n", .{ body.len, from, stop - 1, fake.weights.len }) catch return false);
-        fake.sendAll(conn, body);
-        return true;
-    }
-};
-
-test "large files sharing a sha256 download once and link both snapshot paths" {
-
             if (std.mem.startsWith(u8, v, "bytes=")) {
                 const dash = std.mem.indexOfScalar(u8, v[6..], '-') orelse continue;
                 from = std.fmt.parseInt(u64, v[6 .. 6 + dash], 10) catch null;
@@ -343,21 +299,6 @@ test "oversized .incomplete truncates stale tail bytes and 206 checks Content-Ra
     defer arena.deinit();
     const a = arena.allocator();
     const io = client_io.io();
-    var server: DupBigHub = .{ .fake = FakeHub.open() catch return error.SkipZigTest };
-    server.fake.route = DupBigHub.route;
-    server.fake.start();
-    defer server.fake.stopServer();
-    const root = try std.fmt.allocPrint(a, ".tf-pull-dup-big-{d}", .{std.Io.Clock.awake.now(io).toNanoseconds()});
-    defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
-    const env = try @import("pull_test.zig").testEnv(a, try server.fake.endpoint(a));
-    var out: std.Io.Writer.Allocating = .init(a);
-    var err_out: std.Io.Writer.Allocating = .init(a);
-    try std.testing.expectEqual(@as(u8, 0), try pull.runWith(a, io, &out.writer, &err_out.writer, &env, root, "Org/Flash", .{ .threshold = 4096, .piece = 1250 }));
-    try std.testing.expectEqual(@as(u32, 4), server.requests.load(.monotonic));
-    const snap = try std.fs.path.join(a, &.{ root, "models--Org--Flash/snapshots", DupBigHub.sha });
-    for ([_][]const u8{ "a.bin", "b.bin" }) |name| {
-        const got = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ snap, name }), a, .limited(1 << 20));
-        try std.testing.expectEqualSlices(u8, FakeHub.weights_body, got);
 
     for ([_]@TypeOf(@as(ResumeHub, undefined).mode){ .oversized, .bad_range }, 0..) |mode, i| {
         var server: ResumeHub = .{ .fake = FakeHub.open() catch return error.SkipZigTest, .mode = mode };
@@ -384,5 +325,76 @@ test "oversized .incomplete truncates stale tail bytes and 206 checks Content-Ra
         var err_out: std.Io.Writer.Allocating = .init(a);
         try std.testing.expectEqual(@as(u8, 0), try pull.runWith(a, io, &out.writer, &err_out.writer, &env, root, "Org/Flash", .{ .threshold = 1 << 20 }));
         try std.testing.expectEqual(@as(u64, 1000), server.second_range.load(.monotonic));
+    }
+}
+
+const DupBigHub = struct {
+    fake: FakeHub,
+    requests: std.atomic.Value(u32) = .init(0),
+    const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1";
+
+    fn route(fake: *FakeHub, conn: std.Io.net.Stream, head: []const u8) ?bool {
+        const self: *DupBigHub = @fieldParentPtr("fake", fake);
+        const line_end = std.mem.indexOf(u8, head, "\r\n") orelse return false;
+        var fields = std.mem.tokenizeScalar(u8, head[0..line_end], ' ');
+        _ = fields.next();
+        const raw = fields.next() orelse return false;
+        const path = if (std.mem.indexOfScalar(u8, raw, '?')) |q| raw[0..q] else raw;
+        if (std.mem.eql(u8, path, "/api/models/Org/Flash/tree/" ++ sha)) {
+            var buf: [1024]u8 = undefined;
+            const tree = std.fmt.bufPrint(&buf,
+                \\[{{"type":"file","path":"config.json","size":{d},"oid":"{s}"}},
+                \\{{"type":"file","path":"a.bin","size":{d},"lfs":{{"oid":"{s}","size":{d}}}}},
+                \\{{"type":"file","path":"b.bin","size":{d},"lfs":{{"oid":"{s}","size":{d}}}}}]
+            , .{ fake.config.len, &fake.config_git_hex, fake.weights.len, fake.weights_sha_hex, fake.weights.len, fake.weights.len, fake.weights_sha_hex, fake.weights.len }) catch return false;
+            fake.respond(conn, tree);
+            return true;
+        }
+        const prefix = "/Org/Flash/resolve/" ++ sha ++ "/";
+        if (!std.mem.eql(u8, path, prefix ++ "a.bin") and !std.mem.eql(u8, path, prefix ++ "b.bin")) return null;
+        _ = self.requests.fetchAdd(1, .monotonic);
+        var from: u64 = 0;
+        var stop: u64 = fake.weights.len;
+        var it = std.mem.splitSequence(u8, head[line_end + 2 ..], "\r\n");
+        while (it.next()) |h| {
+            const colon = std.mem.indexOfScalar(u8, h, ':') orelse continue;
+            if (!std.ascii.eqlIgnoreCase(std.mem.trim(u8, h[0..colon], " "), "range")) continue;
+            const v = std.mem.trim(u8, h[colon + 1 ..], " ");
+            if (!std.mem.startsWith(u8, v, "bytes=")) continue;
+            const dash = std.mem.indexOfScalar(u8, v[6..], '-') orelse continue;
+            from = std.fmt.parseInt(u64, v[6 .. 6 + dash], 10) catch 0;
+            if (6 + dash + 1 < v.len) stop = @min(fake.weights.len, (std.fmt.parseInt(u64, v[6 + dash + 1 ..], 10) catch fake.weights.len - 1) + 1);
+        }
+        const body = fake.weights[from..stop];
+        var hbuf: [256]u8 = undefined;
+        fake.sendAll(conn, std.fmt.bufPrint(&hbuf, "HTTP/1.1 206 Partial Content\r\nContent-Length: {d}\r\nContent-Range: bytes {d}-{d}/{d}\r\nConnection: keep-alive\r\n\r\n", .{ body.len, from, stop - 1, fake.weights.len }) catch return false);
+        fake.sendAll(conn, body);
+        return true;
+    }
+};
+
+test "large files sharing a sha256 download once and link both snapshot paths" {
+    var client_io: TestClient = undefined;
+    client_io.init();
+    defer client_io.deinit();
+    var arena = std.heap.ArenaAllocator.init(client_io.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = client_io.io();
+    var server: DupBigHub = .{ .fake = FakeHub.open() catch return error.SkipZigTest };
+    server.fake.route = DupBigHub.route;
+    server.fake.start();
+    defer server.fake.stopServer();
+    const root = try std.fmt.allocPrint(a, ".tf-pull-dup-big-{d}", .{std.Io.Clock.awake.now(io).toNanoseconds()});
+    defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
+    const env = try @import("pull_test.zig").testEnv(a, try server.fake.endpoint(a));
+    var out: std.Io.Writer.Allocating = .init(a);
+    var err_out: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expectEqual(@as(u8, 0), try pull.runWith(a, io, &out.writer, &err_out.writer, &env, root, "Org/Flash", .{ .threshold = 4096, .piece = 1250 }));
+    try std.testing.expectEqual(@as(u32, 4), server.requests.load(.monotonic));
+    const snap = try std.fs.path.join(a, &.{ root, "models--Org--Flash/snapshots", DupBigHub.sha });
+    for ([_][]const u8{ "a.bin", "b.bin" }) |name| {
+        const got = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ snap, name }), a, .limited(1 << 20));
+        try std.testing.expectEqualSlices(u8, FakeHub.weights_body, got);
     }
 }
