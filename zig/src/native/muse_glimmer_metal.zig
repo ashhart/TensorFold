@@ -238,6 +238,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     const streams = requestedLanes(o);
     const cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * GiB) else 2 * GiB;
     const use_drafter = o.drafts and o.drafter != null;
+    const use_int8_prefill = try @import("sys").environment.read(bool, "TF_MUSE_GLIMMER_INT8_PREFILL", false);
     const vis_cfg_opt = try family.vision_config.VisionConfig.loadFromDir(gpa, io, o.dir);
     const load_vision = try api.visionGate(o.vision != null, vis_cfg_opt != null);
     const gguf_path = try family.q4k_weights.find(gpa, io, o.dir);
@@ -264,7 +265,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         defer load_pool.pop();
         h.shards = try family.shards.Shards.openOpts(gpa, io, gpu.device, o.dir, load_vision);
         if (h.shards.?.cfg.quant == .exl3) {
-            pre_exl3 = try family.exl3.Gpu.init(gpa, gpu.device);
+            pre_exl3 = try family.exl3.Gpu.initWithOpts(gpa, gpu.device, use_int8_prefill);
             if (pre_exl3.?.nax != null) h.shards.?.enableStreamingNax(&pre_exl3.?, gpu.queue, use_drafter);
         }
         defer if (h.shards) |*sh| sh.disableStreamingNax();
@@ -317,7 +318,10 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     if (h.model.?.has_exl3) {
         const repack_pool = mtl.objc.Pool.push();
         defer repack_pool.pop();
-        if (pre_exl3 == null) pre_exl3 = try family.exl3.Gpu.init(gpa, gpu.device);
+        if (pre_exl3 == null) pre_exl3 = try family.exl3.Gpu.initWithOpts(gpa, gpu.device, use_int8_prefill);
+        if (pre_exl3.?.nax_i8 != null) {
+            std.log.info("muse_glimmer: opt-in Metal 4 NAX INT8 EXL3 prefill enabled (TF_MUSE_GLIMMER_INT8_PREFILL=1)", .{});
+        }
         const mats = try h.model.?.collectExl3(gpa);
         defer gpa.free(mats);
         try pre_exl3.?.repackMatrices(gpu.device, gpu.queue, mats);

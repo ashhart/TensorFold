@@ -101,9 +101,9 @@ pub fn encode(
         if (patched) sync(e);
     }
 
-    // 1c. Fused EXL3 Metal 4 NAX forward path (0-ULP bit-exact with unfused EXL3 path).
+    // 1c. Fused EXL3 Metal 4 NAX forward path (0-ULP bit-exact; bypassed when opt-in INT8 prefill is active).
     if (m.has_exl3) {
-        if (opt.exl3_gpu) |ex| if (k.exl3_fuse) |*fp| {
+        if (opt.exl3_gpu) |ex| if (!ex.useInt8Prefill(rows)) if (k.exl3_fuse) |*fp| {
             if (exl3_fuse.canUseFused(m, ex, rows)) {
                 exl3_fuse.encodeFused(m, k, fp, ex, st, sc, e, opt);
                 return;

@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const cb = @import("core_bridge");
 const proj = cb.exl3_projection;
 const nax_mod = cb.exl3_nax;
+const nax_i8_mod = cb.exl3_nax_int8;
 const store = @import("store.zig");
 const kernels = @import("kernels.zig");
 const exl3_w = @import("exl3_weights.zig");
@@ -15,6 +16,8 @@ const Exl3Mat = exl3_w.Exl3Mat;
 /// 96 MiB shared EXL3 scratch gives clean 128-row-aligned prefill chunks (GU=512, QKVG=1024, O=2048).
 pub const scratch_bytes: usize = 96 << 20;
 pub const slab_cap: usize = 1 << 30;
+/// Minimum prefill row count routed through opt-in Metal 4 NAX INT8 EXL3 projections.
+pub const int8_prefill_min_rows: u32 = 256;
 
 pub const StreamItem = struct {
     src_off: usize,
@@ -28,6 +31,26 @@ inline fn sync(e: mtl.ComputeEncoder) void {
     if (e.dispatchType() == .concurrent) e.barrier();
 }
 
+/// Returns true when `m` meets the shape and codebook preconditions of opt-in Metal 4 NAX INT8 prefill.
+pub inline fn eligibleInt8(m: proj.Matrix) bool {
+    return m.k > 0 and m.k % 128 == 0 and m.k <= nax_i8_mod.max_k and
+        m.n > 0 and m.n % 128 == 0 and
+        nax_i8_mod.FastKind.from(m.codebook, m.width.halves) != null;
+}
+
+fn int8ChunkRows(scratch_len: usize, rot_count: usize, k_dim: usize, max_w8: usize) u32 {
+    const min_w8 = nax_i8_mod.minW8Bytes(k_dim) catch return 0;
+    const pad = rot_count * 32;
+    const per_row = rot_count * (k_dim + 4);
+    if (per_row == 0 or scratch_len <= min_w8 + pad) return 0;
+    const target_w8 = @min(nax_i8_mod.slc_w8_target_bytes, @max(min_w8, max_w8));
+    const avail_q = if (scratch_len > target_w8 + pad + per_row * nax_i8_mod.min_rows)
+        scratch_len - target_w8 - pad
+    else
+        scratch_len - min_w8 - pad;
+    const raw_r: u32 = @intCast(avail_q / per_row);
+    return if (raw_r >= 64) (raw_r & ~@as(u32, 63)) else raw_r;
+}
 pub const GroupItem = struct {
     lin: Linear,
     y: Ref,
@@ -39,22 +62,33 @@ pub const Gpu = struct {
     a: std.mem.Allocator,
     pipes: proj.Pipelines,
     nax: ?nax_mod.Pipelines,
+    nax_i8: ?nax_i8_mod.Pipelines = null,
     scratch: mtl.Buffer,
     slabs: std.ArrayList(mtl.Buffer) = .empty,
     repacked_bytes: usize = 0,
     all_repacked: bool = false,
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device) !Gpu {
+        return initWithOpts(a, device, false);
+    }
+
+    pub fn initWithOpts(a: std.mem.Allocator, device: mtl.Device, enable_int8_prefill: bool) !Gpu {
         var pipes = try proj.Pipelines.load(device);
         errdefer pipes.deinit();
         pipes.gpu_cores = if (device.tensorUnits()) 64 else 32;
         var nax: ?nax_mod.Pipelines = if (device.tensorUnits()) nax_mod.Pipelines.load(device) catch null else null;
         errdefer if (nax) |*p| p.deinit();
+        var nax_i8: ?nax_i8_mod.Pipelines = if (enable_int8_prefill and nax != null)
+            nax_i8_mod.Pipelines.load(device) catch null
+        else
+            null;
+        errdefer if (nax_i8) |*p| p.deinit();
         const scratch = try device.buffer(scratch_bytes, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
         return .{
             .a = a,
             .pipes = pipes,
             .nax = nax,
+            .nax_i8 = nax_i8,
             .scratch = scratch,
         };
     }
@@ -63,8 +97,14 @@ pub const Gpu = struct {
         for (g.slabs.items) |b| b.deinit();
         g.slabs.deinit(g.a);
         g.scratch.deinit();
+        if (g.nax_i8) |*p| p.deinit();
         if (g.nax) |*p| p.deinit();
         g.pipes.deinit();
+    }
+
+    /// True only when opt-in INT8 prefill pipelines were loaded and `rows` meets `int8_prefill_min_rows`.
+    pub inline fn useInt8Prefill(g: *const Gpu, rows: u32) bool {
+        return g.nax_i8 != null and rows >= int8_prefill_min_rows;
     }
 
     pub fn appendBuffers(g: *const Gpu, a: std.mem.Allocator, out: *std.ArrayList(mtl.Buffer)) !void {
@@ -230,6 +270,13 @@ pub const Gpu = struct {
         a: kernels.DenseArgs,
     ) void {
         const m = em.mat;
+        if (!f32_out and g.useInt8Prefill(a.rows)) if (g.nax_i8) |*np8| if (em.nax) |nr| if (eligibleInt8(m)) {
+            const max_r = int8ChunkRows(g.scratch.length(), 1, m.k, m.n * m.k);
+            if (max_r > 0) {
+                g.encodeExl3NaxInt8(np8, e, m, nr, x, y, a, max_r);
+                return;
+            }
+        };
         const per_row: usize = m.k * 2 + m.n * 4 + 32;
         const raw_r: u32 = @intCast(@max(@as(usize, 1), g.scratch.length() / per_row));
         const max_r: u32 = if (raw_r >= 128) (raw_r & ~@as(u32, 127)) else raw_r;
@@ -278,6 +325,33 @@ pub const Gpu = struct {
         shared_suh: bool,
     ) void {
         if (items.len == 0 or rows == 0) return;
+
+        // Opt-in Metal 4 NAX INT8 sibling prefill: quantize once, then decode/matmul in SLC-sized W8 waves.
+        if (g.useInt8Prefill(rows)) if (g.nax_i8) |*np8| {
+            var all_i8 = (items.len <= 4);
+            var max_w8: usize = 0;
+            for (items) |it| switch (it.lin) {
+                .exl3 => |em| {
+                    if (em.nax == null or em.mat.k != k_dim or !eligibleInt8(em.mat)) {
+                        all_i8 = false;
+                        break;
+                    }
+                    max_w8 = @max(max_w8, em.mat.n * em.mat.k);
+                },
+                .bf16 => {
+                    all_i8 = false;
+                    break;
+                },
+            };
+            if (all_i8) {
+                const rot_count: usize = if (shared_suh) 1 else items.len;
+                const max_r = int8ChunkRows(g.scratch.length(), rot_count, k_dim, max_w8);
+                if (max_r > 0) {
+                    g.encodeGroupNaxInt8(np8, e, x, items, rows, k_dim, x_stride, shared_suh, max_r);
+                    return;
+                }
+            }
+        };
 
         // Batch all NAX-repacked EXL3 sibling projections concurrently to cut barriers (QKVG: 12->3, GU: 6->3).
         if (g.nax) |*np| {
@@ -387,6 +461,122 @@ pub const Gpu = struct {
                 const yv = proj.View{ .buffer = it.y.buf, .offset = it.y.off + @as(usize, done) * it.y_stride * 2 };
                 const r = proj.Rows{ .count = take, .x_stride = x_stride, .y_stride = it.y_stride, .output = .bf16 };
                 nax_mod.encodeRotateOut(&g.pipes, e, it.lin.exl3.mat, sum_views[i], yv, r) catch unreachable;
+            }
+            if (done + take < rows) sync(e);
+            done += take;
+        }
+    }
+
+    fn encodeExl3NaxInt8(
+        g: *const Gpu,
+        np8: *const nax_i8_mod.Pipelines,
+        e: mtl.ComputeEncoder,
+        m: proj.Matrix,
+        nr: exl3_w.NaxRepack,
+        x: Ref,
+        y: Ref,
+        a: kernels.DenseArgs,
+        max_r: u32,
+    ) void {
+        var done: u32 = 0;
+        while (done < a.rows) {
+            const take = @min(a.rows - done, max_r);
+            const qbytes = nax_i8_mod.quantBytes(m.k, take) catch unreachable;
+            const xv = proj.View{ .buffer = x.buf, .offset = x.off + @as(usize, done) * a.x_stride * 2 };
+            const yv = proj.View{ .buffer = y.buf, .offset = y.off + @as(usize, done) * a.y_stride * 2 };
+            const qv = proj.View{ .buffer = g.scratch, .offset = 0 };
+            const w8v = proj.View{ .buffer = g.scratch, .offset = qbytes };
+            const avail_w8 = g.scratch.length() - qbytes;
+            const r = proj.Rows{ .count = take, .x_stride = a.x_stride, .y_stride = a.y_stride, .output = .bf16 };
+            np8.encodeQuantIn(e, m, xv, qv, r) catch unreachable;
+            sync(e);
+            np8.encodeMatmul(e, m, nr.kind, nr.buf, nr.offset, qv, w8v, avail_w8, yv, r) catch unreachable;
+            if (done + take < a.rows) sync(e);
+            done += take;
+        }
+    }
+
+    fn encodeGroupNaxInt8(
+        g: *const Gpu,
+        np8: *const nax_i8_mod.Pipelines,
+        e: mtl.ComputeEncoder,
+        x: Ref,
+        items: []const GroupItem,
+        rows: u32,
+        k_dim: u32,
+        x_stride: u32,
+        shared_suh: bool,
+        max_r: u32,
+    ) void {
+        const rot_count: usize = if (shared_suh) 1 else items.len;
+        var done: u32 = 0;
+        while (done < rows) {
+            const take = @min(rows - done, max_r);
+            const qbytes = nax_i8_mod.quantBytes(k_dim, take) catch unreachable;
+            var cur: usize = 0;
+            var q_views: [4]proj.View = undefined;
+            for (0..rot_count) |ri| {
+                q_views[ri] = .{ .buffer = g.scratch, .offset = cur };
+                cur += qbytes;
+            }
+            const w8_base = cur;
+            const avail_w8 = g.scratch.length() - w8_base;
+            const wave_cap = @min(avail_w8, nax_i8_mod.slc_w8_target_bytes);
+            const xv = proj.View{ .buffer = x.buf, .offset = x.off + @as(usize, done) * x_stride * 2 };
+
+            // Stage 1: 1 shared rot_quant or N concurrent independent rot_quants.
+            if (shared_suh) {
+                const r0 = proj.Rows{ .count = take, .x_stride = x_stride, .y_stride = items[0].y_stride, .output = .bf16 };
+                np8.encodeQuantIn(e, items[0].lin.exl3.mat, xv, q_views[0], r0) catch unreachable;
+            } else {
+                for (items, 0..) |it, i| {
+                    const r = proj.Rows{ .count = take, .x_stride = x_stride, .y_stride = it.y_stride, .output = .bf16 };
+                    np8.encodeQuantIn(e, it.lin.exl3.mat, xv, q_views[i], r) catch unreachable;
+                }
+            }
+            sync(e);
+
+            // Stage 2: batch small/medium siblings (e.g. Q+K+V) in one SLC wave; chunk wide siblings (Gate, Up).
+            var idx: usize = 0;
+            while (idx < items.len) {
+                if (idx > 0) sync(e);
+                const em0 = items[idx].lin.exl3;
+                if (em0.mat.n * k_dim > wave_cap) {
+                    const it = items[idx];
+                    const nr = em0.nax.?;
+                    const qv = q_views[if (shared_suh) 0 else idx];
+                    const yv = proj.View{ .buffer = it.y.buf, .offset = it.y.off + @as(usize, done) * it.y_stride * 2 };
+                    const r = proj.Rows{ .count = take, .x_stride = x_stride, .y_stride = it.y_stride, .output = .bf16 };
+                    const w8v = proj.View{ .buffer = g.scratch, .offset = w8_base };
+                    np8.encodeMatmul(e, em0.mat, nr.kind, nr.buf, nr.offset, qv, w8v, avail_w8, yv, r) catch unreachable;
+                    idx += 1;
+                    continue;
+                }
+                var end = idx;
+                var w8_cur: usize = 0;
+                var w8_offs: [4]usize = undefined;
+                while (end < items.len) : (end += 1) {
+                    const bytes = items[end].lin.exl3.mat.n * k_dim;
+                    if (end > idx and w8_cur + bytes > wave_cap) break;
+                    w8_offs[end] = w8_base + w8_cur;
+                    w8_cur += bytes;
+                }
+                for (items[idx..end], idx..) |it, i| {
+                    const em = it.lin.exl3;
+                    const nr = em.nax.?;
+                    const w8v = proj.View{ .buffer = g.scratch, .offset = w8_offs[i] };
+                    np8.encodeDecodeW8(e, em.mat, nr.kind, nr.buf, nr.offset, w8v, 0, em.mat.n) catch unreachable;
+                }
+                sync(e);
+                for (items[idx..end], idx..) |it, i| {
+                    const em = it.lin.exl3;
+                    const qv = q_views[if (shared_suh) 0 else i];
+                    const w8v = proj.View{ .buffer = g.scratch, .offset = w8_offs[i] };
+                    const yv = proj.View{ .buffer = it.y.buf, .offset = it.y.off + @as(usize, done) * it.y_stride * 2 };
+                    const r = proj.Rows{ .count = take, .x_stride = x_stride, .y_stride = it.y_stride, .output = .bf16 };
+                    np8.encodeMatmulChunk(e, em.mat, qv, w8v, yv, r, 0, em.mat.n) catch unreachable;
+                }
+                idx = end;
             }
             if (done + take < rows) sync(e);
             done += take;

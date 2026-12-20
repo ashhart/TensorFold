@@ -52,8 +52,9 @@ pub fn main(init: std.process.Init) !void {
     _ = args_it.next();
     const dir = args_it.next() orelse return error.MissingModelDir;
     const draft_arg: ?[]const u8 = args_it.next();
-    const draft_dir: ?[]const u8 = if (draft_arg) |d| (if (std.mem.eql(u8, d, "--vision-only")) null else d) else null;
     const vision_only = if (draft_arg) |d| std.mem.eql(u8, d, "--vision-only") else false;
+    const int8_kl = if (draft_arg) |d| std.mem.eql(u8, d, "--int8-kl") else false;
+    const draft_dir: ?[]const u8 = if (draft_arg) |d| (if (vision_only or int8_kl) null else d) else null;
     const oracle_dir: ?[]const u8 = args_it.next();
 
     const pool = mtl.objc.Pool.push();
@@ -207,6 +208,11 @@ pub fn main(init: std.process.Init) !void {
         model.c.layers,
         draft_dir orelse "none",
     });
+
+    if (int8_kl) {
+        try @import("check_int8_kl.zig").run(a, io, dev, be);
+        return;
+    }
 
     const prompt = [_]u32{ 200000, 200022, 1556, 200023, 3668, 373, 220, 30, 584, 220, 30, 43, 37081, 517, 1910, 290, 1416, 26, 200008, 200022, 140680 };
 
