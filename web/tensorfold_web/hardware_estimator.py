@@ -11,6 +11,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from .fit import CUDA_RELEASE_SMS, classify_cuda_sm, cuda_sm_notices, validate_cuda_sm
+
 GIB, METAL_MARGIN_GB, CPU_SHARE_PERCENT, CPU_MARGIN_GB = 1024**3, 2.0, 70, 2.0
 COMFORT_ROOM_GB, MAC_RAISED_RESERVE_GB = 4.0, 8.0
 DEFAULT_CONTEXT_TOKENS, VULKAN_MAX_CONTEXT, MAX_CONTEXT_TOKENS = 8192, 8192, 1_048_576
@@ -36,7 +38,7 @@ SAFE_REVISION_RE, CTRL_RE = re.compile(r"^[0-9a-fA-F]{7,40}$"), re.compile(r"[\x
 
 NATIVE_BACKEND_FAMILIES: dict[str, frozenset[str]] = {
     "metal": frozenset({"qwen3_5", "lfm2_moe", "nemotron_h", "gemma4", "gemma4_unified", "qwen4_exp", "glm5_next", "minimax_m3_vl", "inkling2_loop", "qwen3", "llama", "mistral"}),
-    "cuda": frozenset({"qwen3_5", "qwen3_5_moe", "lfm2_moe", "nemotron_h", "gemma4", "qwen4_exp", "glm5_next", "kolibri1", "inkling2_loop", "qwen3"}),
+    "cuda": frozenset({"qwen3_5", "qwen3_5_moe", "lfm2_moe", "nemotron_h", "gemma4", "qwen4", "qwen4_text", "qwen4_exp", "glm5_next", "glm_moe_dsa", "kolibri1", "inkling2_loop", "muse_spark", "muse_glimmer", "qwen3"}),
     "hip": frozenset({"qwen3_5", "qwen3_5_moe", "qwen4_exp", "nemotron_h", "qwen3"}),
     "vulkan": frozenset({"qwen3_5"}), "cpu": frozenset({"qwen3_5"}),
 }
@@ -67,6 +69,7 @@ class HardwarePreset(_AsDictMixin):
     unified_memory: bool
     bandwidth_gbs: int
     notes: str
+    cuda_sm: int | None = None
 
 
 HARDWARE_PRESETS: tuple[HardwarePreset, ...] = (
@@ -76,10 +79,11 @@ HARDWARE_PRESETS: tuple[HardwarePreset, ...] = (
     HardwarePreset("mac-m5-max-128gb", "128 GB M5 Max", "metal", 128.0, 1, True, 614, "Unified workstation memory."),
     HardwarePreset("mac-m5-ultra-256gb", "256 GB M5 Ultra", "metal", 256.0, 1, True, 1200, "Flagship unified Ultra."),
     HardwarePreset("mac-m3-ultra-512gb", "512 GB M3 Ultra", "metal", 512.0, 1, True, 819, "Maximum single-Mac RAM."),
-    HardwarePreset("rtx-4090-24gb", "RTX 4090 24 GB", "cuda", 24.0, 1, False, 1008, "Discrete 24 GB CUDA GPU."),
-    HardwarePreset("rtx-5090-32gb", "RTX 5090 32 GB", "cuda", 32.0, 1, False, 1792, "Discrete 32 GB CUDA GPU."),
-    HardwarePreset("dgx-spark-1x-128gb", "1x DGX Spark 128 GB", "cuda", 128.0, 1, True, 273, "GB10 unified CUDA node."),
-    HardwarePreset("dgx-spark-2x-256gb", "2x DGX Spark 256 GB", "cuda", 128.0, 2, True, 273, "Paired GB10 TP-2 nodes."),
+    HardwarePreset("rtx-4090-24gb", "RTX 4090 24 GB", "cuda", 24.0, 1, False, 1008, "Discrete 24 GB CUDA GPU.", 89),
+    HardwarePreset("rtx-5090-32gb", "RTX 5090 32 GB", "cuda", 32.0, 1, False, 1792, "Discrete 32 GB CUDA GPU.", 120),
+    HardwarePreset("rtx-a6000-48gb", "RTX A6000 48 GB (Ampere)", "cuda", 48.0, 1, False, 768, "Discrete 48 GB Ampere sm_86 workstation GPU.", 86),
+    HardwarePreset("dgx-spark-1x-128gb", "1x DGX Spark 128 GB", "cuda", 128.0, 1, True, 273, "GB10 unified CUDA node.", 121),
+    HardwarePreset("dgx-spark-2x-256gb", "2x DGX Spark 256 GB", "cuda", 128.0, 2, True, 273, "Paired GB10 TP-2 nodes.", 121),
     HardwarePreset("radeon-32gb-rocm", "Radeon 32 GB ROCm", "hip", 32.0, 1, False, 896, "Discrete 32 GB HIP GPU."),
 )
 PRESETS_BY_ID: dict[str, HardwarePreset] = {preset.id: preset for preset in HARDWARE_PRESETS}
@@ -153,6 +157,7 @@ class EstimatedHardware(_AsDictMixin):
     unified_memory: bool
     context_tokens: int
     estimation_basis: str = "capacity_estimate"
+    cuda_sm: int | None = None
 
 
 @dataclass(frozen=True)
@@ -186,6 +191,7 @@ class ModelEstimate(_AsDictMixin):
     speed_hint: str
     tags: list[str]
     score: int
+    cuda_sm_status: str | None = None
 
 
 @dataclass(frozen=True)
@@ -409,25 +415,26 @@ def _evaluate_model(spec: ModelSpec, hw: EstimatedHardware) -> tuple[ModelEstima
     tp_note = f" Single-GPU on {hw.backend.upper()} (--tp unsupported for {spec.family})." if (hw.effective_gpu_count > 1 and model_tp == 1) else ""
     vk_note = " Vulkan state excludes logits, arena, and staging overhead." if cost_basis == "native_state_lower_bound" else ""
 
+    sm_status, sm_note = classify_cuda_sm(hw.cuda_sm, spec.quant_label) if hw.backend == "cuda" else (None, "")
     if hw.backend not in spec.backends:
         supported = ", ".join(b.upper() for b in spec.backends) if spec.backends else "none verified"
-        fit_level, fit_badge = "incompatible", "Backend unsupported"
+        fit_level, fit_badge, sm_status = "incompatible", "Backend unsupported", None
         fit_reason = f"{spec.name} ({spec.family or 'unverified'}) is not admitted on {hw.backend.upper()} (supported: {supported})."
     elif model_tp < spec.min_gpus:
         fit_level, fit_badge = "needs_more_memory", f"Needs {spec.min_gpus} GPUs"
-        fit_reason = f"{spec.name} requires {spec.min_gpus} GPUs/nodes (~{required_gb:.1f} GB at {effective_ctx:,} ctx)."
+        fit_reason = f"{spec.name} requires {spec.min_gpus} GPUs/nodes (~{required_gb:.1f} GB at {effective_ctx:,} ctx).{sm_note}"
     elif required_gb + COMFORT_ROOM_GB <= budget_gb:
         fit_level, fit_badge = "fits_easily", "Fits easily"
-        fit_reason = f"Needs ~{required_gb:.1f} GB ({spec.quant_label}) within {budget_gb:.1f} GB usable capacity{cap_note}.{tp_note}{vk_note}"
+        fit_reason = f"Needs ~{required_gb:.1f} GB ({spec.quant_label}) within {budget_gb:.1f} GB usable capacity{cap_note}.{tp_note}{vk_note}{sm_note}"
     elif required_gb <= budget_gb:
         fit_level, fit_badge = "tight", "Tight fit"
-        fit_reason = f"Needs ~{required_gb:.1f} GB within {budget_gb:.1f} GB at {effective_ctx:,} ctx{cap_note}.{tp_note}{vk_note}"
+        fit_reason = f"Needs ~{required_gb:.1f} GB within {budget_gb:.1f} GB at {effective_ctx:,} ctx{cap_note}.{tp_note}{vk_note}{sm_note}"
     elif hw.backend == "metal" and required_gb <= hw.raised_limit_gb:
         fit_level, fit_badge = "raise_limit", "Raise GPU limit"
         fit_reason = f"Needs ~{required_gb:.1f} GB; fits on macOS with raised GPU limit (up to {hw.raised_limit_gb:.1f} GB){cap_note}."
     else:
         fit_level, fit_badge = "needs_more_memory", "Needs more memory"
-        fit_reason = f"Needs ~{required_gb:.1f} GB at {effective_ctx:,} ctx, above {budget_gb:.1f} GB usable capacity.{tp_note}"
+        fit_reason = f"Needs ~{required_gb:.1f} GB at {effective_ctx:,} ctx, above {budget_gb:.1f} GB usable capacity.{tp_note}{sm_note}"
 
     pull_target = f"{spec.model_id}@{spec.revision}" if spec.revision else spec.model_id
     serve_parts = ["tensorfold", "serve", shlex.quote(spec.model_id)]
@@ -450,7 +457,7 @@ def _evaluate_model(spec: ModelSpec, hw: EstimatedHardware) -> tuple[ModelEstima
         context_capped=context_capped, model_tp=model_tp, launch_mode=launch_mode, launch_note=launch_note,
         cost_basis=cost_basis, supported_backends=list(spec.backends), pull_command=f"tensorfold pull {shlex.quote(pull_target)}",
         chat_command=f"tensorfold chat {shlex.quote(spec.model_id)}", serve_command=" ".join(serve_parts),
-        speed_hint=spec.speed_hint, tags=list(spec.tags), score=tier * 10_000 + within,
+        speed_hint=spec.speed_hint, tags=list(spec.tags), score=tier * 10_000 + within, cuda_sm_status=sm_status,
     ), spec.capability_rank
 
 
@@ -471,10 +478,11 @@ def _backend_budgets(backend: str, mem: float, gpus: int, unified: bool) -> tupl
 def estimate_hardware(
     *, backend: str, memory_gb: float, gpu_count: int = 1, context_tokens: int = DEFAULT_CONTEXT_TOKENS,
     unified_memory: bool | None = None, label: str | None = None, preset_id: str | None = None,
-    catalog: Sequence[Any] | None = None,
+    catalog: Sequence[Any] | None = None, cuda_sm: int | None = None,
 ) -> EstimateReport:
     """Evaluate checkpoints for custom or preset hardware using per-backend native admission policies."""
     canonical = normalize_backend(backend)
+    sm = validate_cuda_sm(cuda_sm, backend=canonical)
     mem = _to_bounded_float(memory_gb, "memory_gb", min_value=1.0, max_value=MAX_MEMORY_GB)
     gpus = _to_bounded_int(gpu_count, "gpu_count", min_value=1, max_value=MAX_GPU_COUNT)
     ctx = _to_bounded_int(context_tokens, "context_tokens", min_value=512, max_value=MAX_CONTEXT_TOKENS)
@@ -483,6 +491,7 @@ def estimate_hardware(
     is_unified = (canonical == "metal") if unified_memory is None else unified_memory
 
     notices = ["Capacity estimate assumes idle memory; live admission subtracts held bytes and user caps."]
+    notices.extend(cuda_sm_notices(sm))
     eff_gpus = gpus
     if canonical in SINGLE_DEVICE_BACKENDS and gpus > 1:
         eff_gpus = 1
@@ -498,7 +507,7 @@ def estimate_hardware(
         preset_id=preset_id, label=_clean_text(label) or f"{eff_gpus}x {mem:g} GB {canonical.upper()}", backend=canonical,
         memory_per_gpu_gb=round(mem, 2), gpu_count=gpus, effective_gpu_count=eff_gpus, total_memory_gb=round(mem * eff_gpus, 2),
         per_device_reserve_gb=res_gb, per_device_usable_gb=use_gb, gpu_limit_gb=lim_gb, raised_limit_gb=raised_gb,
-        unified_memory=is_unified, context_tokens=ctx,
+        unified_memory=is_unified, context_tokens=ctx, cuda_sm=sm,
     )
     specs = DEFAULT_MODELS
     if catalog is not None:
@@ -527,7 +536,7 @@ def estimate_preset(preset_id: str, *, context_tokens: int = DEFAULT_CONTEXT_TOK
         raise ValueError(f"Unknown hardware preset: {preset_id!r}")
     p = PRESETS_BY_ID[preset_id]
     return estimate_hardware(backend=p.backend, memory_gb=p.memory_gb, gpu_count=p.gpu_count, context_tokens=context_tokens,
-                             unified_memory=p.unified_memory, label=p.label, preset_id=p.id, catalog=catalog)
+                             unified_memory=p.unified_memory, label=p.label, preset_id=p.id, catalog=catalog, cuda_sm=p.cuda_sm)
 
 
 def estimate_from_payload(payload: Mapping[str, Any]) -> EstimateReport:
@@ -539,7 +548,8 @@ def estimate_from_payload(payload: Mapping[str, Any]) -> EstimateReport:
     if payload.get("preset_id") is not None:
         return estimate_preset(payload["preset_id"], context_tokens=ctx, catalog=catalog)
     return estimate_hardware(backend=payload.get("backend"), memory_gb=payload.get("memory_gb"), gpu_count=payload.get("gpu_count", 1),
-                             context_tokens=ctx, unified_memory=payload.get("unified_memory"), label=payload.get("label"), catalog=catalog)
+                             context_tokens=ctx, unified_memory=payload.get("unified_memory"), label=payload.get("label"), catalog=catalog,
+                             cuda_sm=payload.get("cuda_sm"))
 
 
 def estimate_from_json(raw_json: str) -> EstimateReport:
@@ -567,8 +577,9 @@ def render_estimator_html(report: EstimateReport) -> str:
         f"<p>{e(i.fit_reason)}</p><code>{e(i.serve_command)}</code></li>" for i in report.ranked
     )
     notices = "".join(f"<p role=\"status\" class=\"tf-est-notice\">{e(n)}</p>" for n in report.notices)
+    backend_lbl = f"{report.hardware.backend.upper()} sm_{report.hardware.cuda_sm}" if report.hardware.cuda_sm is not None else report.hardware.backend.upper()
     return (
         f"<section class=\"tf-hardware-estimator\" aria-label=\"What Runs on My Hardware\"><header><h2>{e(report.hardware.label)}</h2>"
-        f"<p>Usable capacity: {report.hardware.gpu_limit_gb:.1f} GB ({e(report.hardware.backend.upper())})</p>"
+        f"<p>Usable capacity: {report.hardware.gpu_limit_gb:.1f} GB ({e(backend_lbl)})</p>"
         f"{notices}</header><ol class=\"tf-est-list\">{rows}</ol></section>"
     )

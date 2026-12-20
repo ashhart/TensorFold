@@ -143,3 +143,63 @@ def verdict(cap: Capacity, weights_bytes: int, *, bytes_per_token: int, max_cont
     need = smallest_class(weights_bytes, workspace_bytes, bytes_per_token, cap.reserve_bytes, default, copies)
     return pack("no", f"Needs {need} GB" if need else "Needs more memory", raised,
                 f"Its weights are {weights_bytes / GIB:.0f} GB; this machine cannot hold them beside a prompt.")
+
+
+CUDA_RELEASE_SMS: frozenset[int] = frozenset({80, 86, 120, 121})
+CUDA_FALLBACK_FP8_NVFP4_SMS: frozenset[int] = frozenset(range(80, 90))
+MIN_CUDA_SM, MAX_CUDA_SM = 70, 199
+
+
+def validate_cuda_sm(value: object, *, backend: str) -> int | None:
+    """Validate an optional CUDA SM compute capability integer and restrict it to the cuda backend."""
+    if value is None:
+        return None
+    if backend != "cuda":
+        raise ValueError("cuda_sm is only valid for the cuda backend")
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError("cuda_sm must be an integer")
+    if not (MIN_CUDA_SM <= value <= MAX_CUDA_SM):
+        raise ValueError(f"cuda_sm must be within {MIN_CUDA_SM}..{MAX_CUDA_SM}")
+    return value
+
+
+def classify_cuda_sm(cuda_sm: int | None, quant_label: str) -> tuple[str | None, str]:
+    """Return a CUDA SM compatibility status and reason suffix grounded in docs/supported-models.md."""
+    if cuda_sm is None:
+        return None, ""
+    q = quant_label.lower()
+    if ("nvfp4" in q or "fp8" in q) and cuda_sm in CUDA_FALLBACK_FP8_NVFP4_SMS:
+        return (
+            "sm80_89_fallback_unqualified",
+            f" sm_{cuda_sm} uses NVFP4/FP8 software fallback with no recorded serving receipt on sm_80-sm_89.",
+        )
+    if cuda_sm not in CUDA_RELEASE_SMS:
+        return (
+            "sm_not_in_release_binary",
+            f" sm_{cuda_sm} is not in the default CUDA release binary (sm_80/86/120/121); build from source or verify kernels.",
+        )
+    if cuda_sm in (80, 86):
+        return (
+            "release_sm_unmeasured",
+            f" Included in CUDA release sm_{cuda_sm} binary; check docs/supported-models.md for measured receipts on this GPU.",
+        )
+    return "release_sm_supported", ""
+
+
+def cuda_sm_notices(cuda_sm: int | None) -> list[str]:
+    """Return top-level notices disclosing CUDA SM binary coverage and fallback qualification gaps."""
+    if cuda_sm is None:
+        return []
+    if cuda_sm in (80, 86):
+        return [
+            f"CUDA sm_{cuda_sm} is included in release binaries; NVFP4/FP8 checkpoints use sm_80-sm_89 fallback code with no recorded serving receipt."
+        ]
+    if cuda_sm in CUDA_FALLBACK_FP8_NVFP4_SMS:
+        return [
+            f"CUDA sm_{cuda_sm} is outside the default release fatbin set (sm_80, sm_86, sm_120, sm_121); NVFP4/FP8 checkpoints use sm_80-sm_89 fallback code with no recorded serving receipt."
+        ]
+    if cuda_sm not in CUDA_RELEASE_SMS:
+        return [
+            f"CUDA sm_{cuda_sm} is outside the default release fatbin set (sm_80, sm_86, sm_120, sm_121); build from source or verify device kernels."
+        ]
+    return []
