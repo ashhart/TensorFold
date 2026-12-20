@@ -118,7 +118,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     const cost: DraftCost = .{ .fixed = fixed + (fl.state.batch_rows + fl.state.prompt_rows) * tap, .lane = lane, .tap = tap };
     // refusals that return null free what they hold themselves: errdefer runs only for errors
     const ram = lane_host.hostRamBytes();
-    const text = lane_host.envSpan("MINIMAX_LOAD_LIMIT_GB");
+    const text = @import("sys").environment.rawText("MINIMAX_LOAD_LIMIT_GB");
     const c = &model.config; // the decode window's and the prompt chunk's buffers
     const tower: u64 = if (model.vision) |v| v.bytes() else 0;
     const scratch: u64 = fl.state.scratchBytes(c, fl.state.batch_rows, c.context) + fl.state.scratchBytes(c, fl.state.prompt_rows, c.context) + tower;

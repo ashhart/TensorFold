@@ -82,7 +82,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         }
     }
     const ram = lane_host.hostRamBytes();
-    const text = lane_host.envSpan("LLAMA_LOAD_LIMIT_GB");
+    const text = @import("sys").environment.rawText("LLAMA_LOAD_LIMIT_GB");
     // the decode window's and the prompt chunk's buffers
     const chunk = fl.state.promptRows(&model.config); // a row-prompt model's chunks are decode windows
     var scratch: u64 = fl.state.scratchBytes(&model.config, fl.state.batch_rows) + fl.state.scratchBytes(&model.config, chunk);
