@@ -148,8 +148,8 @@ const SpecialPathHub = struct {
     fake: FakeHub,
     matched_encoded: std.atomic.Value(u32) = .init(0),
     any_requests: std.atomic.Value(u32) = .init(0),
-    const special_rel = "notes/my file?a#b%c.txt";
-    const special_enc = "notes/my%20file%3Fa%23b%25c.txt";
+    const special_rel = "notes/my file#b%c.txt";
+    const special_enc = "notes/my%20file%23b%25c.txt";
     const special_body = "encoded-path-ok";
 
     fn route(fake: *FakeHub, conn: std.Io.net.Stream, head: []const u8) ?bool {
@@ -195,6 +195,7 @@ test "security: resolve URLs percent-encode special path bytes and EXLR8 rejects
     defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
     var out: std.Io.Writer.Allocating = .init(a);
     var err_out: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expectEqualStrings("notes/my%20file%3Fa%23b%25c.txt", try single.encodeUrlPath(a, "notes/my file?a#b%c.txt"));
     try std.testing.expectEqual(@as(u8, 0), try pull.run(a, io, &out.writer, &err_out.writer, &env, root, "Org/Flash"));
     try std.testing.expectEqual(@as(u32, 1), server.matched_encoded.load(.monotonic));
     const landed = try std.fs.path.join(a, &.{ root, "models--Org--Flash/snapshots", sha, SpecialPathHub.special_rel });

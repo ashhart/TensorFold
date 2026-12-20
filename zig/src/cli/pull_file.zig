@@ -328,6 +328,9 @@ pub fn foldedPath(a: Allocator, path: []const u8) ![]u8 {
 pub fn snapshotPathOk(path: []const u8) bool {
     if (path.len == 0 or path[0] == '/') return false;
     if (std.mem.indexOfAny(u8, path, "\\:\x00") != null) return false;
+    if (comptime @import("builtin").os.tag == .windows) {
+        if (std.mem.indexOfAny(u8, path, "?*\"<>|") != null) return false;
+    }
     var it = std.mem.splitScalar(u8, path, '/');
     while (it.next()) |c| {
         if (c.len == 0 or c[c.len - 1] == '.' or c[c.len - 1] == ' ') return false;
