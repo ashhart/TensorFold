@@ -26,6 +26,8 @@ pub fn steps(b: *std.Build) void {
     b.step("test-dsv41-serve-host", "Tokenizer, encoder goldens and serving contracts without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = source.import_table.get("dsv41_serve").? })).step);
     b.step("test-draft-dsv41-host", "DeepSeek draft source and host capability metadata without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = source, .filters = &.{ "draft sources:", "host info:" } })).step);
     b.step("test-dsv41-witness-host", "DeepSeek's execution witness path and bound files without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = source, .filters = &.{"DeepSeek execution witness:"} })).step);
+    const place = @import("dsv41_cuda.zig").module(b, b.graph.host, "rank_place.zig", false);
+    b.step("test-dsv41-place-host", "DeepSeek's rank place from serve's flags without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = place })).step);
     const verdicts = @import("dsv41_cuda.zig").module(b, b.graph.host, "sched_verdict_test.zig", false);
     b.step("test-dsv41-wait-reasons-host", "DeepSeek planner verdicts reach the load ledger as their wait reasons, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = verdicts })).step);
     inline for (.{ false, true }) |cross| {
