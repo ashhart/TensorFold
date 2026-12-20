@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed NemoChonk Metal LBF11 LM-head verification parity across rows 6-16, added Flash-422B aux/wave-pack chain guards, and removed concurrent `lbf11_xp` scratch races (#10860, carries #10684).
+
 - Fix Windows first-pass flakes in sleep_wake_wiring_test and multi-GiB sparse test fixtures (#10848)
 
 - Share Metal LFM state, snapshot, qualification, and sampling helpers across lfm2_moe and lfm3 (lxman) (#10842)
