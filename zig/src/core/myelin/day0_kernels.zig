@@ -141,45 +141,8 @@ pub const add_norm_source =
     \\#include <metal_stdlib>
     \\using namespace metal;
     \\struct NormArgs { uint hidden, rows; float eps; };
-    \\kernel void day0_fused_add_norm(
-    \\    const device bfloat* H [[buffer(0)]],
-    \\    const device bfloat* R [[buffer(1)]],
-    \\    const device bfloat* W [[buffer(2)]],
-    \\    device bfloat* HO [[buffer(3)]],
-    \\    device bfloat* XO [[buffer(4)]],
-    \\    constant NormArgs& a [[buffer(5)]],
-    \\    uint tid [[thread_index_in_threadgroup]],
-    \\    uint3 tpg_v [[threads_per_threadgroup]],
-    \\    uint sg [[simdgroup_index_in_threadgroup]],
-    \\    uint lane [[thread_index_in_simdgroup]],
-    \\    uint nsg [[simdgroups_per_threadgroup]],
-    \\    uint3 tgid [[threadgroup_position_in_grid]]) {
-    \\  threadgroup float red[32];
-    \\  float hreg[16];
-    \\  const uint tpg = tpg_v.x;
-    \\  const uint base = tgid.y * a.hidden;
-    \\  float ss = 0.0f;
-    \\  uint c = 0;
-    \\  for (uint i = tid; i < a.hidden; i += tpg, ++c) {
-    \\    const bfloat h = bfloat(float(H[base + i]) + float(R[base + i]));
-    \\    HO[base + i] = h;
-    \\    const float hf = float(h);
-    \\    if (c < 16) hreg[c] = hf;
-    \\    ss = fma(hf, hf, ss);
-    \\  }
-    \\  ss = simd_sum(ss);
-    \\  if (lane == 0) red[sg] = ss;
-    \\  threadgroup_barrier(mem_flags::mem_threadgroup);
-    \\  float total = 0.0f;
-    \\  for (uint s = 0; s < nsg; ++s) total += red[s];
-    \\  const float inv = metal::rsqrt(total / float(a.hidden) + a.eps);
-    \\  c = 0;
-    \\  for (uint i = tid; i < a.hidden; i += tpg, ++c) {
-    \\    const float hf = (c < 16) ? hreg[c] : float(HO[base + i]);
-    \\    XO[base + i] = bfloat(float(W[i]) * (hf * inv));
-    \\  }
-    \\}
-;
+    \\
+++ @import("day0_kernels_attn.zig").add_norm_body;
 
 pub const silu_mul_source =
     \\#include <metal_stdlib>
