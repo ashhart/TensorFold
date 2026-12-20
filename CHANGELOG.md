@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Share compileMetallib, mlxFlags, and attachNativeEngines in metal_targets.zig (lxman) (#10828)
+
 - Drive Metal open dispatch and refusal gates from declarative metal_families table (lxman) (#10825)
 
 - Add fresh-vs-shared cache_salt follow-up benchmark tool and tests (Droptops) (#10820)
