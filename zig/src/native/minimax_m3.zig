@@ -180,7 +180,9 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     const vis: ?api.Vision = if (o.vision) |v| .{ .ctx = h, .prepare = prepareImage, .image_token = h.markers[1], .markers = &h.markers, .wrap = .{ h.markers[0], h.markers[2] }, .part_type = "image", .image_tokens = v.image_tokens, .max_images = v.max_images, .image_share = v.image_share, .explain = tf.qwen_vl.geometry.problem } else null;
     h.host = api.LaneHost.init(gpa, io, &h.core, servedInfo(h, served, @intCast(window), vis));
     // prompt chunks change arithmetic with their rows
-    lane_host.attachPromptCache(Host, h, gpa, lane_host.cacheCap(o.prompt_cache_gib, ledger), ledger, .{ .lookahead = 0, .planned = true, .grid = fl.state.prompt_rows, .min_prompt = 0 });
+    h.cache = null;
+    h.cache_cap = lane_host.cacheCap(o.prompt_cache_gib, ledger);
+    lane_host.attachPromptCache(Host, h, gpa, ledger, .{ .lookahead = 0, .planned = true, .grid = fl.state.prompt_rows, .min_prompt = 0 });
     errdefer if (h.cache) |*store| store.deinit();
     try fl.residency.hold(h);
     errdefer fl.residency.drop(h);

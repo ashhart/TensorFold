@@ -112,7 +112,9 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     }
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = served, .context_window = @intCast(window), .prefill_step = s5.state.prompt_rows, .decode_share = o.decode_share, .structures = true, .logprobs = true, .vision = vis });
     // the MTP head keys row at-1 with token at; prompt chunks change arithmetic with their rows
-    lane_host.attachPromptCache(Host, h, gpa, lane_host.cacheCap(o.prompt_cache_gib, budget), budget, .{ .lookahead = @intFromBool(model.config.mtp > 0), .planned = true, .grid = s5.state.prompt_rows, .min_prompt = 0 });
+    h.cache = null;
+    h.cache_cap = lane_host.cacheCap(o.prompt_cache_gib, budget);
+    lane_host.attachPromptCache(Host, h, gpa, budget, .{ .lookahead = @intFromBool(model.config.mtp > 0), .planned = true, .grid = s5.state.prompt_rows, .min_prompt = 0 });
     errdefer if (h.cache) |*store| store.deinit();
     try s5.residency.hold(h);
     errdefer s5.residency.drop(h);

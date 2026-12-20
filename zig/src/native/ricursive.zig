@@ -126,7 +126,9 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.host.info_.reasoning_optional = true; // Ripple writes `<think>` itself when it thinks, and answers bare otherwise
     h.host.info_.thinking_budget = false; // its think markers are spelled, not one token each: no close can be forced
     // prompt chunks change arithmetic with their rows
-    lane_host.attachPromptCache(Host, h, gpa, lane_host.cacheCap(o.prompt_cache_gib, budget), budget, .{ .lookahead = 0, .planned = true, .grid = fr.state.prompt_rows, .min_prompt = 0 });
+    h.cache = null;
+    h.cache_cap = lane_host.cacheCap(o.prompt_cache_gib, budget);
+    lane_host.attachPromptCache(Host, h, gpa, budget, .{ .lookahead = 0, .planned = true, .grid = fr.state.prompt_rows, .min_prompt = 0 });
     errdefer if (h.cache) |*store| store.deinit();
     try hold(h);
     errdefer drop(h);

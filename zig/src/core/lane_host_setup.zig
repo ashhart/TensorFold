@@ -1,4 +1,4 @@
-//! Shared startup helpers for lane-host adapters: host RAM query, env lookup, prompt cache wiring, and start.
+//! Shared startup helpers for lane-host adapters: host RAM query, prompt-cache wiring, and start.
 const std = @import("std");
 const builtin = @import("builtin");
 const sys = @import("sys");
@@ -20,17 +20,14 @@ pub fn cacheCap(prompt_cache_gib: ?f64, default_bytes: u64) u64 {
     return if (prompt_cache_gib) |g| @intFromFloat(g * (1 << 30)) else default_bytes;
 }
 
-/// Initialize and attach `h.cache`, `h.host.cache`, `h.host.info_.prompt_cache`, and `h.metal.room` when `cap > 0`.
+/// Attach prompt cache and room callback when `h.cache_cap > 0` (caller sets `h.cache` and `h.cache_cap`).
 pub fn attachPromptCache(
     comptime Host: type,
     h: *Host,
     gpa: std.mem.Allocator,
-    cap: u64,
     room_budget: u64,
     rules: api.prompt_cache.Rules,
 ) void {
-    h.cache = null;
-    h.cache_cap = cap;
     if (h.cache_cap == 0) return;
     const M = @TypeOf(h.metal.*);
     h.cache = api.prompt_cache.Store.init(
