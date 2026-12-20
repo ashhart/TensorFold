@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(mtp): add end-to-end host regression tests for sampled keyed-draw drafts and fused-argmax gating (`test-qwen4-mtp-sampled-host`) (#9696)
+
 - Add grouped-window and 512-slot multi-stream planned CUDA TFQ MoE expert kernels preserving exact one-row bytes (#10573, carries #8990, #8993, thanks @ajensenwaud)
 
 - Raise GitHub Actions `zig-windows` job timeout from 90 to 150 minutes so cold-cache Windows host and `native-cpu` builds finish and populate cache (#10904).
