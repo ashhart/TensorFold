@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(mtp): add end-to-end host regression tests for sampled keyed-draw drafts and fused-argmax gating (`test-qwen4-mtp-sampled-host`) (#9696)
+
 - contract: the Metal limits check skips Inkling 2 EXL3 tensor-unit pipelines on GPUs without tensor units, as the loaders do (#10921). Thanks to @jishnuvenugopal.
 
 - nemochonk: support Flash-422B DFlash2 drafters (GQA<=16, wide_residual_readout taps, Flash verify costs) (#10924)
