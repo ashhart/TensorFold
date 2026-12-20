@@ -56,6 +56,7 @@ pub fn evictable(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32) Room
     for (s.entries.items) |e| {
         if (e.borrowers > 0 or e == skip) continue;
         if (s.reservation_guard) |g| if (g.protects(s, e)) continue;
+        if (@import("prompt_cache_fresh.zig").spares(s, e, skip, prompt)) continue;
         if (s.keep_others and !policy.own(e, skip, prompt)) continue;
         out.bytes += e.bytes;
         out.slots += 1;

@@ -29,6 +29,7 @@ pub fn steps(b: *std.Build) void {
     b.step("test-metal-cost-review-host", "Warm-budget and tile-edge regression controls without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"Metal review:"} })).step);
     @import("metal_cost_host.zig").steps(b, lanes);
     const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
+    b.step("test-idle-warm-fresh-host", "Idle warm enqueue freshness without cache pinning").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"idle-only warm:"} })).step);
     const startup = b.createModule(.{ .root_source_file = b.path("zig/lane_start_host.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "lanes", .module = lanes }, .{ .name = "engine_api", .module = api } } });
     b.step("test-lane-startup-host", "Actual startup refusal before cache, trace and worker side effects").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = startup, .filters = &.{"lane startup:"}, .test_runner = .{ .path = b.path("zig/lane_start_runner.zig"), .mode = .simple } })).step);
     const warm = b.createModule(.{ .root_source_file = b.path("zig/src/native/planned_warm.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "lanes", .module = lanes }, .{ .name = "engine_api", .module = api } } });

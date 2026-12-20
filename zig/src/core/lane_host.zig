@@ -249,6 +249,7 @@ pub const LaneHost = struct {
         try @import("lane_activity.zig").restore(h, job);
         var at = h.queued.items.len; // foreground before background, each in arrival order (the Python job queue's priority)
         while (!request.background and at > 0 and h.queued.items[at - 1].request.background) at -= 1;
+        @import("lane_host_warm.zig").queued(job);
         h.queued.insert(h.gpa, at, job) catch {
             h.gpa.destroy(job);
             return error.Busy;

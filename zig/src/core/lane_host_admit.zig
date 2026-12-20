@@ -29,6 +29,7 @@ pub const Pick = union(enum) {
 
 /// job to admit, the one that can never fit, or null to hold (each held stores why); the caller holds the lock.
 pub fn pick(h: *LaneHost) ?Pick {
+    warm.stamp(h);
     h.core.admitted = h.info_.lanes; // a backend that names no shared-forward count shares among these (streamsAtOnce)
     if (pressure.holds(h)) return hold(h, .memory_pressure); // under memory pressure nothing starts or is read ahead
     if (h.disk.holding()) return null; // a flush waits for the requests in flight: nothing starts or is read ahead

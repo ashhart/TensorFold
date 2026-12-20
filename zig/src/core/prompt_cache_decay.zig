@@ -47,6 +47,7 @@ pub fn victimEligible(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32,
     for (s.entries.items, 0..) |e, i| {
         if (e.borrowers > 0 or e.spill_pins > 0 or e == skip) continue;
         if (s.reservation_guard) |guard| if (guard.protects(s, e)) continue;
+        if (@import("prompt_cache_fresh.zig").spares(s, e, skip, prompt)) continue;
         if (own_only and !policy.own(e, skip, prompt)) continue;
         if (eligibility) |filter| if (!filter.allows(filter.ctx, e)) continue;
         const old = s.entries.items[best];

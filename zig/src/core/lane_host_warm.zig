@@ -14,6 +14,11 @@ pub fn pass(h: *LaneHost, job: *Job, began: i96) bool {
             return h.cancel(job);
         }
     }
+    const store_ = job.promptStore();
+    const fresh = if (store_) |s| spare(s, job) else null;
+    defer if (store_) |s| {
+        s.fresh = fresh;
+    };
     const be = h.core.backend;
     h.core.settleOrKeep(); // no prompt work beside a pipelined round in flight
     if (job.promptStore()) |store| if (job.marks.len == 0 and !keepsEnd(store, job)) return h.cancel(job); // it would keep nothing
@@ -64,6 +69,25 @@ fn keepsEnd(store: *const Store, job: *const Job) bool {
 /// Whether `job` is an idle-only background warm pass (`background` with `max_tokens == 0`).
 pub fn isWarm(job: *const Job) bool {
     return job.request.background and job.request.max_tokens == 0;
+}
+
+/// Capture enqueue without reading the engine-owned clock; incomplete mutations remain protected.
+pub fn queued(job: *Job) void {
+    if (isWarm(job)) job.cache_clock = if (job.promptStore()) |s| s.clock_published.load(.acquire) else 0;
+}
+
+/// Internally queued jobs use the same published boundary; submitted jobs already carry their enqueue cut.
+pub fn stamp(h: *const LaneHost) void {
+    for (h.queued.items) |j| if (j.cache_clock == null) queued(j);
+}
+
+/// Scope `store` to idle warm pass `job`: it evicts no state used since it queued (#10947); the value to restore.
+pub fn spare(store: *Store, job: *const Job) ?u64 {
+    const before = store.fresh;
+    if (isWarm(job)) if (job.cache_clock) |at| {
+        store.fresh = at;
+    };
+    return before;
 }
 
 /// Whether an idle-only warm pass must stay queued until no active, filling, admitted or waiting work exists.
