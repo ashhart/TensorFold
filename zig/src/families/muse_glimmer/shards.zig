@@ -1,9 +1,11 @@
-//! Zero-copy mmap safetensors shard loader for Muse Glimmer 1.5 BF16 checkpoints.
+//! Safetensors shard loader (zero-copy mmap for aligned shards, 256B split copy for unaligned EXL3 shards).
 const std = @import("std");
 const mtl = @import("metal");
 const st = @import("core_bridge").safetensors;
 const config = @import("config.zig");
 const store = @import("store.zig");
+
+const copy_align: usize = 256;
 
 const Entry = struct {
     offset: usize,
@@ -11,17 +13,21 @@ const Entry = struct {
     dtype: st.DType,
     shape: [3]u32,
     rank: u8,
+    in_trellis_buf: bool = false,
 };
 
 const File = struct {
     path: [:0]const u8,
     map: ?mtl.MappedFile = null,
     buffer: ?mtl.Buffer = null,
+    trellis_buf: ?mtl.Buffer = null,
+    loaded: bool = false,
+    loaded_bytes: u64 = 0,
     entries: std.StringHashMapUnmanaged(Entry) = .empty,
 };
 
 fn isWantedTensor(name: []const u8, include_vision: bool) bool {
-    if (std.mem.eql(u8, name, "lm_head.weight")) return true;
+    if (std.mem.startsWith(u8, name, "lm_head.")) return true;
     if (std.mem.startsWith(u8, name, "model.language_model.")) return true;
     if (std.mem.startsWith(u8, name, "model.embed_tokens.") or
         std.mem.startsWith(u8, name, "model.layers.") or
@@ -34,33 +40,26 @@ fn isWantedTensor(name: []const u8, include_vision: bool) bool {
     return false;
 }
 
-fn parseShardHeader(a: std.mem.Allocator, bytes: []const u8, include_vision: bool) !std.StringHashMapUnmanaged(Entry) {
-    if (bytes.len < 8) return error.BadSafetensors;
-    const header_len = try st.headerSize(std.mem.readInt(u64, bytes[0..8], .little), bytes.len);
-    const data = 8 + header_len;
-    if (data % 8 != 0) return error.MisalignedShard;
-    const header = try st.parseHeader(a, bytes[8..data], bytes.len - data);
-    var out: std.StringHashMapUnmanaged(Entry) = .empty;
-    for (header.keys(), header.values()) |key, value| {
-        if (!isWantedTensor(key, include_vision)) continue;
-        if (value.rank > 3) continue;
-        if (value.dtype != .bf16 and value.dtype != .f32 and value.dtype != .u8) continue;
-        var entry: Entry = .{
-            .offset = data + value.begin,
-            .bytes = value.end - value.begin,
-            .dtype = value.dtype,
-            .shape = .{ 1, 1, 1 },
-            .rank = value.rank,
-        };
-        for (value.shape[0..value.rank], 0..) |dim, i| {
-            entry.shape[i] = std.math.cast(u32, dim) orelse return error.BadSafetensors;
-        }
-        if (entry.offset % entry.dtype.size() != 0) return error.MisalignedTensor;
-        const slot = try out.getOrPut(a, key);
-        if (slot.found_existing) return error.DuplicateTensor;
-        slot.value_ptr.* = entry;
+fn wantDType(dt: st.DType) bool {
+    return switch (dt) {
+        .bf16, .f16, .f32, .i16, .i32, .u8 => true,
+        else => false,
+    };
+}
+
+fn makeEntry(offset: usize, value: st.Entry, in_trellis_buf: bool) !Entry {
+    var entry: Entry = .{
+        .offset = offset,
+        .bytes = value.end - value.begin,
+        .dtype = value.dtype,
+        .shape = .{ 1, 1, 1 },
+        .rank = value.rank,
+        .in_trellis_buf = in_trellis_buf,
+    };
+    for (value.shape[0..value.rank], 0..) |dim, i| {
+        entry.shape[i] = std.math.cast(u32, dim) orelse return error.BadSafetensors;
     }
-    return out;
+    return entry;
 }
 
 pub const Shards = struct {
@@ -125,13 +124,94 @@ pub const Shards = struct {
 
     fn loadFile(s: *Shards, i: u32) !*File {
         const f = &s.files.items[i];
-        if (f.buffer != null) return f;
+        if (f.loaded) return f;
         const a = s.arena.allocator();
         const map = try mtl.MappedFile.open(f.path);
-        errdefer map.deinit();
-        f.entries = try parseShardHeader(a, map.bytes[0..map.size], s.include_vision);
-        f.buffer = try s.device.bufferNoCopy(map.bytes.ptr, map.bytes.len, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
-        f.map = map;
+        var keep_map = true;
+        defer if (!keep_map) map.deinit();
+        errdefer if (keep_map) map.deinit();
+
+        const bytes = map.bytes[0..map.size];
+        if (bytes.len < 8) return error.BadSafetensors;
+        const header_len = try st.headerSize(std.mem.readInt(u64, bytes[0..8], .little), bytes.len);
+        const data = 8 + header_len;
+        const header = try st.parseHeader(a, bytes[8..data], bytes.len - data);
+
+        var aligned = (data % 8 == 0);
+        if (aligned) {
+            for (header.keys(), header.values()) |key, value| {
+                if (!isWantedTensor(key, s.include_vision) or value.rank > 3 or !wantDType(value.dtype)) continue;
+                const req_align: usize = if (value.dtype == .bf16 and value.rank >= 2) 8 else value.dtype.size();
+                if ((data + value.begin) % req_align != 0) {
+                    aligned = false;
+                    break;
+                }
+            }
+        }
+
+        const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+        var out: std.StringHashMapUnmanaged(Entry) = .empty;
+        if (aligned) {
+            for (header.keys(), header.values()) |key, value| {
+                if (!isWantedTensor(key, s.include_vision) or value.rank > 3 or !wantDType(value.dtype)) continue;
+                const slot = try out.getOrPut(a, key);
+                if (slot.found_existing) return error.DuplicateTensor;
+                slot.value_ptr.* = try makeEntry(data + value.begin, value, false);
+            }
+            f.entries = out;
+            f.buffer = try s.device.bufferNoCopy(map.bytes.ptr, map.bytes.len, opts);
+            f.map = map;
+            f.loaded_bytes = map.size;
+            f.loaded = true;
+            return f;
+        }
+
+        // Unaligned shard (common in ExLlamaV3 save_file): copy wanted tensors at 256B alignment and unmap.
+        var other_bytes: usize = 0;
+        var trellis_bytes: usize = 0;
+        for (header.keys(), header.values()) |key, value| {
+            if (!isWantedTensor(key, s.include_vision) or value.rank > 3 or !wantDType(value.dtype)) continue;
+            const len = value.end - value.begin;
+            if (std.mem.endsWith(u8, key, ".trellis")) {
+                trellis_bytes = std.mem.alignForward(usize, trellis_bytes, copy_align) + len;
+            } else {
+                other_bytes = std.mem.alignForward(usize, other_bytes, copy_align) + len;
+            }
+        }
+        const other_buf: ?mtl.Buffer = if (other_bytes > 0) try s.device.buffer(other_bytes, opts) else null;
+        errdefer if (other_buf) |b| b.deinit();
+        const trellis_buf: ?mtl.Buffer = if (trellis_bytes > 0) try s.device.buffer(trellis_bytes, opts) else null;
+        errdefer if (trellis_buf) |b| b.deinit();
+
+        var o_cur: usize = 0;
+        var t_cur: usize = 0;
+        for (header.keys(), header.values()) |key, value| {
+            if (!isWantedTensor(key, s.include_vision) or value.rank > 3 or !wantDType(value.dtype)) continue;
+            const len = value.end - value.begin;
+            const src_slice = bytes[data + value.begin .. data + value.end];
+            const is_tr = std.mem.endsWith(u8, key, ".trellis");
+            const off = if (is_tr) blk: {
+                const pos = std.mem.alignForward(usize, t_cur, copy_align);
+                @memcpy(trellis_buf.?.contents()[pos..][0..len], src_slice);
+                t_cur = pos + len;
+                break :blk pos;
+            } else blk: {
+                const pos = std.mem.alignForward(usize, o_cur, copy_align);
+                @memcpy(other_buf.?.contents()[pos..][0..len], src_slice);
+                o_cur = pos + len;
+                break :blk pos;
+            };
+            const slot = try out.getOrPut(a, key);
+            if (slot.found_existing) return error.DuplicateTensor;
+            slot.value_ptr.* = try makeEntry(off, value, is_tr);
+        }
+
+        keep_map = false;
+        f.entries = out;
+        f.buffer = other_buf;
+        f.trellis_buf = trellis_buf;
+        f.loaded_bytes = other_bytes + trellis_bytes;
+        f.loaded = true;
         return f;
     }
 
@@ -139,7 +219,7 @@ pub const Shards = struct {
         return .{ .ptr = s, .getFn = getFn };
     }
 
-    fn getFn(ptr: *anyopaque, name: []const u8, dtype: store.DType, shape: []const u32, optional: bool) anyerror!?store.Tensor {
+    fn getFn(ptr: *anyopaque, name: []const u8, dtype: ?store.DType, shape: []const u32, optional: bool) anyerror!?store.Tensor {
         const s: *Shards = @ptrCast(@alignCast(ptr));
         const i = s.where.get(name) orelse {
             if (optional) return null;
@@ -154,38 +234,64 @@ pub const Shards = struct {
         };
         const dt: store.DType = switch (e.dtype) {
             .bf16 => .bf16,
+            .f16 => .f16,
             .f32 => .f32,
+            .i16 => .i16,
+            .i32 => .i32,
             .u8 => .u8,
             else => return error.UnsupportedDType,
         };
+        const buf = (if (e.in_trellis_buf) f.trellis_buf else f.buffer) orelse return error.MissingTensor;
+        const host_slice = if (f.map) |m| m.bytes[e.offset .. e.offset + e.bytes] else buf.contents()[e.offset .. e.offset + e.bytes];
         const t = store.Tensor{
-            .ref = .{ .buf = f.buffer.?, .off = e.offset },
+            .ref = .{ .buf = buf, .off = e.offset },
             .dtype = dt,
             .shape = e.shape,
             .rank = e.rank,
+            .host = host_slice,
+            .host_is_mmap = (f.map != null),
         };
-        if (shape.len > 0) {
-            try t.expect(dtype, shape);
-        } else if (t.dtype != dtype) {
-            return error.TensorShape;
+        if (dtype) |want_dt| {
+            if (shape.len > 0) {
+                try t.expect(want_dt, shape);
+            } else if (t.dtype != want_dt) {
+                return error.TensorShape;
+            }
+        } else if (shape.len > 0) {
+            if (t.rank != shape.len or !std.mem.eql(u32, t.shape[0..t.rank], shape)) {
+                std.log.err("muse_glimmer tensor {s} shape is {any}, expected {any}", .{ name, t.shape[0..t.rank], shape });
+                return error.TensorShape;
+            }
         }
         return t;
     }
 
+    /// Releases copied raw trellis buffers after every EXL3 matrix has been repacked into Metal 4 NAX slabs.
+    pub fn releaseTrellisBuffers(s: *Shards) void {
+        for (s.files.items) |*f| {
+            if (f.trellis_buf) |b| {
+                b.deinit();
+                f.trellis_buf = null;
+            }
+        }
+    }
+
     pub fn buffers(s: *const Shards, out: *std.ArrayList(mtl.Buffer), a: std.mem.Allocator) !void {
-        for (s.files.items) |f| if (f.buffer) |b| try out.append(a, b);
+        for (s.files.items) |f| {
+            if (f.buffer) |b| try out.append(a, b);
+            if (f.trellis_buf) |b| try out.append(a, b);
+        }
     }
 
     pub fn totalMappedBytes(s: *const Shards) u64 {
         var total: u64 = 0;
-        for (s.files.items) |f| if (f.map) |m| {
-            total += m.size;
-        };
+        for (s.files.items) |f| total += f.loaded_bytes;
         return total;
     }
 
     pub fn deinit(s: *Shards) void {
         for (s.files.items) |*f| {
+            if (f.trellis_buf) |b| b.deinit();
             if (f.buffer) |b| b.deinit();
             if (f.map) |*m| m.deinit();
         }
