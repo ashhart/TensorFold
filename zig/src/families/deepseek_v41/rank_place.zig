@@ -1,4 +1,6 @@
 //! A DeepSeek-V4.1 rank's place among the ranks, named by serve's --tp, --rank, --master and --master-port.
+const std = @import("std");
+const api = @import("engine_api");
 const tp = @import("tp");
 
 pub const Place = struct {
@@ -6,6 +8,17 @@ pub const Place = struct {
     rank: u32,
     master: ?[]const u8 = null,
     port: u16,
+
+    /// The place serve's flags name (--tp or --rank given); null: TF_TP_WORLD, TF_TP_RANK and TF_TP_MASTER as before.
+    pub fn of(o: api.Open) ?Place {
+        if (!o.given.tp and !o.given.rank) return null;
+        return .{ .world = o.tp, .rank = o.rank, .master = if (o.master.len > 0) o.master else null, .port = o.master_port };
+    }
+
+    /// --master without --tp or --rank: the TF_TP_* place would drop it, so it is refused by name.
+    pub fn refusal(o: api.Open) ?[]const u8 {
+        return if (o.master.len > 0 and of(o) == null) "--master names rank 0 with --tp and --rank; without them TF_TP_MASTER does" else null;
+    }
 
     /// The transport's settings at this place; TF_TP_PORT and TF_TP_PLAN_PORT still name their ports (as ERNIE's).
     pub fn config(p: Place) !tp.Config {
@@ -19,3 +32,28 @@ pub const Place = struct {
         return c;
     }
 };
+
+test "DeepSeek rank place: serve's rank flags name it, and without them the TF_TP_* settings do" {
+    const env = @import("sys").environment.Process{};
+    if (env.get("TF_TP_PORT") != null or env.get("TF_TP_PLAN_PORT") != null) return error.SkipZigTest; // they name the ports
+    try std.testing.expectEqual(@as(?Place, null), Place.of(.{ .dir = "d", .model_type = "deepseek_v41" }));
+    const p = Place.of(.{ .dir = "d", .model_type = "deepseek_v41", .tp = 2, .rank = 1, .given = .{ .tp = true, .rank = true }, .master = "10.0.0.1", .master_port = 29600 }).?;
+    try std.testing.expectEqual(@as(u32, 2), p.world);
+    try std.testing.expectEqual(@as(u32, 1), p.rank);
+    try std.testing.expectEqualStrings("10.0.0.1", p.master.?);
+    const c = try p.config();
+    try std.testing.expectEqual(@as(u32, 2), c.world);
+    try std.testing.expectEqual(@as(u32, 1), c.rank);
+    try std.testing.expectEqualStrings("10.0.0.1", c.master);
+    try std.testing.expectEqual(@as(u16, 29600), c.port);
+    try std.testing.expectEqual(@as(u16, 29607), c.link_port);
+    // --tp alone serves one rank at rank 0, and no master keeps the transport's own
+    const one = Place.of(.{ .dir = "d", .model_type = "deepseek_v41", .given = .{ .tp = true } }).?;
+    try std.testing.expectEqual(@as(u32, 1), (try one.config()).world);
+    try std.testing.expectEqual(@as(?[]const u8, null), one.master);
+    // a rank outside the world is refused by the transport's own check
+    try std.testing.expectError(error.BadSetting, (Place{ .world = 1, .rank = 1, .port = 29551 }).config());
+    // --master alone would be dropped for the TF_TP_* place: refused by name, and taken with --tp
+    try std.testing.expect(std.mem.indexOf(u8, Place.refusal(.{ .dir = "d", .model_type = "deepseek_v41", .master = "10.0.0.1" }).?, "--master") != null);
+    try std.testing.expectEqual(@as(?[]const u8, null), Place.refusal(.{ .dir = "d", .model_type = "deepseek_v41", .master = "10.0.0.1", .given = .{ .tp = true } }));
+}
