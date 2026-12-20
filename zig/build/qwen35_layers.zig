@@ -37,6 +37,12 @@ const shared = [_]Shared{
         .step = "test-checkpoint-eos",
         .about = "Checkpoint EOS ids by a named policy per family: order, nesting, most ids, none refused",
     },
+    .{
+        .name = "sensenova_loop_spec",
+        .path = "core/sensenova_loop_spec.zig",
+        .step = "test-sensenova-loop-spec",
+        .about = "Shared SenseNova loop_settings and mHC config schema parser",
+    },
 };
 
 /// Each module's test step under `parent`, then the modules for every module the declared steps compile.
