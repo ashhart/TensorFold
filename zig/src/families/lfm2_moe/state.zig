@@ -3,7 +3,6 @@ const std = @import("std");
 const mtl = @import("metal");
 const c = @import("config.zig");
 const tile = @import("../../core/tile_qmm.zig");
-const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
 /// The two Bx rows before the next token (bf16 [2, hidden]).
 pub const conv_bytes = (c.conv_taps - 1) * c.hidden * 2;
 pub const window_rows = 16;
@@ -21,43 +20,19 @@ pub const split_rows = 8;
 /// Query rows a prompt attention tile (two 8-row blocks a simdgroup); rows of up to `split_rows` take 8-row tiles.
 pub const attn_rows = 16;
 
-pub const Storage = struct {
-    residency: ?mtl.ResidencySet.Follow = null,
-    gpa: std.mem.Allocator,
-    device: mtl.Device,
-    buffers: std.ArrayList(mtl.Buffer) = .empty,
-
-    pub fn alloc(self: *Storage, bytes: usize) !mtl.Buffer {
-        const b = try self.device.buffer(@max(bytes, 16), opts);
-        errdefer b.deinit();
-        try self.buffers.append(self.gpa, b);
-        if (self.residency) |f| f.join(f.ctx, b);
-        return b;
-    }
-
-    pub fn setResident(self: *Storage, hook: ?mtl.ResidencySet.Follow) void {
-        for (self.buffers.items) |b| {
-            if (self.residency) |f| f.leave(f.ctx, b);
-            if (hook) |f| f.join(f.ctx, b);
-        }
-        self.residency = hook;
-    }
-
-    pub fn deinit(self: *Storage) void {
-        self.setResident(null);
-        for (self.buffers.items) |b| b.deinit();
-        self.buffers.deinit(self.gpa);
-    }
-};
-
-pub const Attention = struct { keys: mtl.Buffer, values: mtl.Buffer };
+pub const Storage = mtl.lfm.Storage;
+pub const Attention = mtl.lfm.Attention;
 /// Layers a drafter reads at most (each layer's output, hidden wide).
 pub const max_taps = 8;
 /// The drafter's layers in its order and every forward row's outputs of them, [rows][count][hidden] bf16.
 pub const Taps = struct { layers: [max_taps]u32 = @splat(0), count: u32 = 0, buf: mtl.Buffer };
 /// Where a stream's latest tapped rows sit in the scratch: cache rows [start, start + rows) from scratch row `row`.
 pub const TapRows = struct { start: usize, row: usize, rows: usize, gen: u64 };
-pub const Mixer = union(enum) { conv: mtl.Buffer, attention: Attention };
+pub const Mixer = mtl.lfm.Mixer;
+
+fn isAttention(a: bool) bool {
+    return a;
+}
 
 pub const Cache = struct {
     memory: Storage,
@@ -75,17 +50,7 @@ pub const Cache = struct {
     pub fn init(gpa: std.mem.Allocator, device: mtl.Device, attention: *const [c.layers]bool, capacity: usize) !Cache {
         var out: Cache = .{ .memory = .{ .gpa = gpa, .device = device }, .capacity = capacity, .blocks = undefined, .logits = undefined };
         errdefer out.memory.deinit();
-        out.logits = try out.memory.alloc(c.vocab * 2);
-        for (&out.blocks, attention) |*b, a| {
-            if (a) {
-                const bytes = capacity * c.kv_heads * c.head_dim * 2;
-                b.* = .{ .attention = .{ .keys = try out.memory.alloc(bytes), .values = try out.memory.alloc(bytes) } };
-            } else {
-                const conv = try out.memory.alloc(conv_bytes);
-                @memset(conv.contents()[0..conv_bytes], 0);
-                b.* = .{ .conv = conv };
-            }
-        }
+        out.logits = try mtl.lfm.initCacheBlocks(isAttention, &out.memory, &out.blocks, attention, capacity, c.vocab, c.kv_heads, c.head_dim, conv_bytes);
         return out;
     }
 
@@ -93,33 +58,16 @@ pub const Cache = struct {
         self.memory.deinit();
     }
 
-    fn restore(self: *Cache, scratch: *const Scratch, row: usize) void {
-        for (&self.blocks, scratch.snapshots) |*b, snapshot| if (b.* == .conv) {
-            @memcpy(b.conv.contents()[0..conv_bytes], (snapshot.?.contents() + row * conv_bytes)[0..conv_bytes]);
-        };
-    }
-
     pub fn commit(self: *Cache, scratch: *const Scratch, base: usize, rows: usize, record: bool) void {
-        self.restore(scratch, if (record) base + rows - 1 else 0); // a prompt call snapshots its last row alone
-        if (record) self.last = .{ .start = self.len, .base = base, .rows = rows } else self.last = null;
-        self.len += rows;
+        mtl.lfm.commitCache(self, scratch, conv_bytes, base, rows, record);
     }
 
     pub fn keep(self: *Cache, scratch: *const Scratch, path: []const u32) !void {
-        const last = self.last orelse return error.NothingToKeep;
-        if (path.len == 0 or path.len > last.rows) return error.NothingToKeep;
-        for (path, 0..) |p, i| if (p != i) return error.UnsupportedLfmTree;
-        self.last = null;
-        // The whole round kept: commit() restored its last row's conv state and run() copied its logits; len is right.
-        if (path.len == last.rows) return;
-        self.take(scratch, last.base + path.len - 1);
-        self.len = last.start + path.len;
+        try mtl.lfm.keepCache(self, scratch, c.vocab, conv_bytes, path);
     }
 
-    /// A recorded call's scratch row as the stream's latest: that row's conv state and logits.
     fn take(self: *Cache, scratch: *const Scratch, row: usize) void {
-        self.restore(scratch, row);
-        @memcpy(self.logits.contents()[0 .. c.vocab * 2], (scratch.logits.contents() + row * c.vocab * 2)[0 .. c.vocab * 2]);
+        mtl.lfm.takeCache(self, scratch, c.vocab, conv_bytes, row);
     }
 };
 
@@ -232,9 +180,7 @@ pub fn partialCount(rows: usize) usize {
 
 /// The served window: --context, else the checkpoint's, never past `max_context`; null when --context is outside it.
 pub fn window(checkpoint: usize, requested: ?i64) ?usize {
-    const most = @min(checkpoint, max_context);
-    const w = requested orelse return most;
-    return if (w >= 1 and w <= most) @as(usize, @intCast(w)) else null;
+    return mtl.lfm.window(checkpoint, max_context, requested);
 }
 
 test "a shared round's 32 rows keep their attention partials apart" {
@@ -257,9 +203,7 @@ test "the served window stays inside the attention's 131,072 positions" {
 
 /// Bytes a stream's Cache takes at `capacity` rows: its logits, conv layers' windows, attention layers' KV.
 pub fn cacheBytes(attention: *const [c.layers]bool, capacity: usize) u64 {
-    var bytes: u64 = c.vocab * 2;
-    for (attention) |a| bytes += if (a) 2 * capacity * c.kv_heads * c.head_dim * 2 else conv_bytes;
-    return bytes;
+    return mtl.lfm.cacheBytes(isAttention, attention, c.vocab, c.kv_heads, c.head_dim, conv_bytes, capacity);
 }
 
 test "a stream's cache bytes: logits and conv windows at any length, keys and values a row on attention layers" {
