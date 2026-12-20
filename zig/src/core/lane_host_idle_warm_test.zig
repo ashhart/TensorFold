@@ -316,3 +316,62 @@ test "idle-only warm: populates prompt cache on idle transition for bit-exact fo
     try t.expectEqual(Reason.length, fg2_box.wait());
     try t.expectEqual(@as(u32, warm_p.len), fg2_box.cached);
 }
+
+test "idle-only warm: queued warm passes never pin cached states or block foreground eviction (#10865)" {
+    const gpa = t.allocator;
+    const pc = @import("prompt_cache.zig");
+    const queue = @import("lane_cache_queue.zig");
+    const Fake = @import("prompt_cache_fake.zig").Fake;
+
+    var f: Fake = .{ .gpa = gpa };
+    // Exact 2-state budget: Fake.bytes(8) = 100 + 8 = 108 bytes (budget=216 holds exactly 2 states).
+    var store = pc.Store.init(gpa, f.snapshots(), .{ .min_prompt = 0, .warm = .waits }, 216);
+    defer store.deinit();
+
+    const conv_a = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+    const conv_b = [_]u32{ 21, 22, 23, 24, 25, 26, 27, 28, 29, 30 };
+    const conv_c = [_]u32{ 41, 42, 43, 44, 45, 46, 47, 48, 49, 50 };
+    const warm_a_p = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    const warm_b_p = [_]u32{ 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32 };
+
+    _ = f.pass(&store, conv_a[0..8], .{});
+    try t.expect(store.keepBorn(&conv_a, 8, 8, null, &.{}, &.{}));
+    _ = f.pass(&store, conv_b[0..8], .{});
+    try t.expect(store.keepBorn(&conv_b, 8, 8, null, &.{}, &.{}));
+    try t.expectEqual(@as(usize, 2), store.entries.items.len);
+    try t.expectEqual(@as(u64, 216), store.held);
+
+    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(gpa);
+    var target: lanes.fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(gpa, &cfg, target.backend(), clock.clock());
+    defer core.deinit();
+    var host = LaneHost.init(gpa, t.io, &core, .{ .lanes = 2, .warm_turns = true, .prompt_cache = true });
+    defer host.queued.deinit(gpa);
+    host.cache = &store;
+
+    const warm_a_req: Request = .{ .prompt = &warm_a_p, .max_tokens = 0, .background = true, .history_len = warm_a_p.len, .born = 8 };
+    const warm_b_req: Request = .{ .prompt = &warm_b_p, .max_tokens = 0, .background = true, .history_len = warm_b_p.len, .born = 8 };
+    const fg_c_req: Request = .{ .prompt = &conv_c, .max_tokens = 4, .history_len = 8 };
+    var warm_a: LaneHost.Job = .{ .host = &host, .id = 1, .request = &warm_a_req, .sink = undefined };
+    var warm_b: LaneHost.Job = .{ .host = &host, .id = 2, .request = &warm_b_req, .sink = undefined };
+    var fg_c: LaneHost.Job = .{ .host = &host, .id = 3, .request = &fg_c_req, .sink = undefined };
+    try host.queued.append(gpa, &warm_a);
+    try host.queued.append(gpa, &warm_b);
+
+    const l = try queue.lookup(&host, &fg_c);
+    defer gpa.free(l.marks);
+    defer if (l.entry) |e| store.release(e);
+    try t.expectEqual(@as(u64, 1), store.counts.evicted);
+    try t.expectEqual(@as(u64, 0), store.counts.trimmed);
+    try t.expectEqual(@as(usize, 1), l.marks.len);
+    try t.expectEqual(@as(u32, 8), l.marks[0]);
+    fg_c.marks = l.marks;
+    _ = f.pass(&store, conv_c[0..8], .{});
+    queue.keep(&host, &fg_c, undefined, 8);
+    try t.expectEqual(@as(u64, 0), store.counts.failed);
+    try t.expectEqual(@as(usize, 2), store.entries.items.len);
+    try t.expect(store.find(&conv_c, &.{}, &.{}) != null);
+}

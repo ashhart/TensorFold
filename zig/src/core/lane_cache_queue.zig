@@ -4,6 +4,7 @@ const pc = @import("prompt_cache.zig");
 const LaneHost = @import("lane_host.zig").LaneHost;
 const Job = LaneHost.Job;
 const media = @import("cache_media.zig");
+const warm = @import("lane_host_warm.zig");
 
 const reserve = @import("prompt_cache_reserve.zig");
 /// Under test: this many of the next protection copies fail as an allocation would (lane_cache_lookup_fail_test.zig).
@@ -34,6 +35,7 @@ const Snapshot = struct {
     }
 
     fn protect(out: *Snapshot, h: *LaneHost, current: *Job, job: *Job) !void {
+        if (warm.isWarm(job)) return; // idle-only warm passes wait behind foreground work and never pin cached states
         if (job.lent) |serial| if (job != current) { // the very state it resumes at its first call, however long another
             for (h.cache.?.entries.items) |e| if (e.serial == serial and !e.expired) {
                 if (std.mem.indexOfScalar(*const pc.Entry, out.entries.items, e) == null) try out.entries.append(h.gpa, e);
@@ -180,7 +182,7 @@ fn keepAt(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32, cancelled: bool,
 fn extends(current: *const Job, job: *const Job, e: *const pc.Entry) bool {
     const r = job.request;
     if (e.salt != r.cacheSalt()) return false;
-    if (job == current or r.promptOnly() or r.prompt_logprobs != null or r.untaught) return false;
+    if (job == current or warm.isWarm(job) or r.promptOnly() or r.prompt_logprobs != null or r.untaught) return false;
     if (job.started and job.entry == null and job.lent == null) return false; // a lent state stays protected
     const key = job.cacheKey();
     if (e.at >= key.len or e.tokens.len == 0 or e.tokens.len > key.len) return false;
