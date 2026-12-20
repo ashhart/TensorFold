@@ -13,6 +13,11 @@ fn depth(s: c.Shape) usize {
     return if (s.k == 2048) 24 else if (s.k == 256) 16 else s.k - 1;
 }
 
+// Four rows, the fewest the warp-per-item mix takes, then the usual sizes.
+fn fromFour(comptime n: usize, comptime k: usize) []const c.Shape {
+    return &.{ .{ .rows = 5, .n = n, .k = k }, .{ .rows = 4, .n = n, .k = k }, .{ .rows = 33, .n = n, .k = k }, .{ .rows = 8192, .n = n, .k = k } };
+}
+
 fn shapes(comptime n: usize, comptime k: usize) []const c.Shape {
     return &.{ .{ .rows = 5, .n = n, .k = k }, .{ .rows = 33, .n = n, .k = k }, .{ .rows = 8192, .n = n, .k = k } };
 }
@@ -34,7 +39,7 @@ fn readInt(bytes: []const u8, i: usize) u32 {
 }
 
 pub const Case = struct {
-    pub const Which = enum { normalize, activate, combine_bf16, combine_f32, gated, route, positions, gather, unpack, reduce_bf16, reduce_f32, reduce_part };
+    pub const Which = enum { normalize, normalize_warp, activate, combine_bf16, combine_f32, combine_fused_bf16, combine_fused_f32, gated, route, positions, gather, unpack, reduce_bf16, reduce_f32, reduce_part };
     rig: common.Rig,
     arena: std.heap.ArenaAllocator,
     which: Which,
@@ -81,9 +86,12 @@ pub const Case = struct {
             inline else => |op| if (self.control) "control clef_cuda expert." ++ @tagName(op) ++ " short launch" else "clef_cuda expert." ++ @tagName(op),
         };
         const served: []const c.Shape = switch (self.which) {
-            .normalize => shapes(8192, 2048),
+            // The block-per-item form serves one to three rows; four and more take the warp-per-item form.
+            .normalize => &.{ .{ .rows = 3, .n = 8192, .k = 2048 }, .{ .rows = 1, .n = 8192, .k = 2048 }, .{ .rows = 2, .n = 8192, .k = 2048 } },
+            .normalize_warp => fromFour(8192, 2048),
             .activate => shapes(260, 1),
             .combine_bf16, .combine_f32 => shapes(2048, 4),
+            .combine_fused_bf16, .combine_fused_f32 => fromFour(2048, 4),
             .gated => shapes(512, 1),
             .route => shapes(8, 256),
             .positions => shapes(8, 1),
@@ -97,7 +105,7 @@ pub const Case = struct {
             .accum = if (served[0].k > 1) .f32 else .none,
             .depth = depth,
             .out = switch (self.which) {
-                .normalize, .combine_f32, .reduce_f32 => .f32,
+                .normalize, .normalize_warp, .combine_f32, .combine_fused_f32, .reduce_f32 => .f32,
                 .positions => .raw,
                 else => .bf16,
             },
@@ -110,7 +118,7 @@ pub const Case = struct {
             .in_place = self.which == .activate,
             .tiles = .{ .{ .size = if (self.which == .unpack) 32 else 4 }, .{}, .{} },
             .served = served,
-            .ops = if (self.which == .normalize) 5 else 0,
+            .ops = if (self.normalizes()) 5 else 0,
             .sums = .{ .exact = self.which != .route },
         };
     }
@@ -121,7 +129,15 @@ pub const Case = struct {
     }
 
     pub fn count(self: *Case) usize {
-        return self.rows * self.width;
+        return if (self.which == .normalize_warp) self.rows * 4 else self.rows * self.width;
+    }
+
+    fn normalizes(self: *const Case) bool {
+        return self.which == .normalize or self.which == .normalize_warp;
+    }
+
+    fn fused(self: *const Case) bool {
+        return self.which == .combine_fused_bf16 or self.which == .combine_fused_f32;
     }
 
     fn input(self: *Case, data: anytype) !u64 {
@@ -160,10 +176,11 @@ pub const Case = struct {
         self.salt = seed % 127;
         const a = self.arena.allocator();
         const len = self.count();
+        self.inv = &.{};
         self.out = try self.rig.output(if (self.which == .positions) len * 4 else len * c.size(self.spec().out));
         switch (self.which) {
-            .normalize, .combine_bf16, .combine_f32 => {
-                const norm = self.which == .normalize;
+            .normalize, .normalize_warp, .combine_bf16, .combine_f32, .combine_fused_bf16, .combine_fused_f32 => {
+                const norm = self.normalizes();
                 self.x = try self.vector(if (norm) 8192 else n * 8192, 1);
                 self.h = try a.alloc(f32, n * 8192);
                 for (self.h, 0..) |*v, i| {
@@ -185,7 +202,16 @@ pub const Case = struct {
                 }
                 self.src = try self.input(self.x);
                 self.aux = try self.input(self.h);
-                if (norm) self.extra = try self.rig.output(len * 2);
+                if (norm) self.extra = try self.rig.output(n * 8192 * 2);
+                // Powers of two keep every recomputed normalised value exact, as the combine probes need.
+                if (self.fused()) {
+                    self.inv = try a.alloc(f32, n * 4);
+                    for (self.inv, 0..) |*v, r| v.* = if (fill == .stress) 1 else @as(f32, 1) / @as(f32, @floatFromInt(@as(u32, 1) << @intCast(r % 3)));
+                    self.weight = try a.alloc(u16, 8192);
+                    for (self.weight, 0..) |*v, i| v.* = c.toBf16(if (fill == .stress) 0 else ([4]f32{ 0, 1, -0.5, 3 })[(i + self.salt) % 4]);
+                    self.inv_ptr = try self.input(self.inv);
+                    self.weight_ptr = try self.input(self.weight);
+                }
             },
             .activate, .gated, .unpack => {
                 self.x = try self.vector(if (self.which == .gated) n * 1024 else len, 0);
@@ -266,12 +292,20 @@ pub const Case = struct {
         const blocks = n - @as(usize, @intFromBool(self.control));
         const r = &self.rig;
         switch (self.which) {
-            .normalize => try common.launch(r, self.f, blocks * 4, 1, if (n == 1) 128 else if (n < 4) 64 else 32, .{ self.aux, self.src, self.out, self.extra, @as(u8, 0) }),
+            .normalize => try common.launch(r, self.f, blocks * 4, 1, if (n == 1) 128 else 64, .{ self.aux, self.src, self.out, self.extra, @as(u8, 0) }),
+            .normalize_warp => {
+                const items = n * 4;
+                try common.launch(r, self.f, (items + 7) / 8 - @intFromBool(self.control), 1, 256, .{ self.aux, self.src, self.out, self.extra, @as(i32, @intCast(items)) });
+            },
             .activate => {
                 try common.copy(r, self.out, self.src, n * 260 * 2);
                 try common.launch(r, self.f, blocks, 1, 256, .{ self.out, self.out + n * 256 * 2, @as(i32, @intCast(n)) });
             },
             .combine_bf16, .combine_f32 => try common.launch(r, self.f, blocks * 8, 1, 256, .{ self.src, self.aux, self.out, @as(u8, @intFromBool(self.which == .combine_bf16)) }),
+            .combine_fused_bf16, .combine_fused_f32 => {
+                const first: u8 = @intFromBool(self.which == .combine_fused_bf16);
+                try common.launch(r, self.f, blocks * 8, 1, 256, .{ self.src, self.aux, self.inv_ptr, self.weight_ptr, self.out, first });
+            },
             .gated => try common.launch(r, self.f, blocks, 1, 512, .{ self.src, self.src + 1024, self.out, @as(i32, 1024) }),
             .route => {
                 try r.zero(self.counts, 1024);
@@ -304,10 +338,12 @@ pub const Case = struct {
 
     fn mix(self: *Case, i: usize, acc: c.Accum, order: g.Order) f64 {
         var terms: [4]f64 = undefined;
-        const first = self.which == .combine_bf16;
+        const first = self.which == .combine_bf16 or self.which == .combine_fused_bf16;
         for (&terms, 0..) |*t, j| {
             const k = (i / 2048 * 4 + j) * 2048 + i % 2048;
-            const p = sigmoid(c.fromBf16(self.x[k])) * self.h[k];
+            const h: f64 = self.h[k];
+            const a = if (self.inv.len == 0) h else h * self.inv[k / 2048] * (1 + @as(f64, c.fromBf16(self.weight[k % 8192])));
+            const p = sigmoid(c.fromBf16(self.x[k])) * (if (first and self.inv.len != 0) bf(a) else a);
             t.* = if (first) bf(p) else p;
         }
         const v = sum(acc, order, &terms) * 0.25;
@@ -361,7 +397,10 @@ pub const Case = struct {
                 const inv = self.scale(r, acc, order);
                 for (out[r * 2048 ..][0..2048], 0..) |*v, j| v.* = self.h[r * 2048 + j] * inv * (1 + @as(f64, c.fromBf16(self.x[r % 4 * 2048 + j])));
             },
-            .combine_bf16, .combine_f32 => for (out, 0..) |*v, i| {
+            .normalize_warp => for (out, 0..) |*v, r| {
+                v.* = self.scale(r, acc, order);
+            },
+            .combine_bf16, .combine_f32, .combine_fused_bf16, .combine_fused_f32 => for (out, 0..) |*v, i| {
                 v.* = self.mix(i, acc, order);
             },
             .reduce_bf16, .reduce_f32, .reduce_part => for (out, 0..) |*v, i| {
@@ -382,7 +421,7 @@ pub const Case = struct {
 
     // The stress probes compare already rounded BF16 values. Even one different BF16 bit is significant.
     pub fn bounds(self: *Case, _: []const f64, _: []const f64, allow: []f64) !void {
-        if (self.which != .normalize) @memset(allow, 0);
+        if (!self.normalizes()) @memset(allow, 0);
     }
 
     fn routes(self: *Case, out: []const u8) ?[]const u8 {
@@ -424,8 +463,26 @@ pub const Case = struct {
         return tile * 1024 + r % 32 * 32 + col % 16 / 4 * 8 + col % 32 / 16 * 4 + col % 4;
     }
 
+    // Each item's inverse RMS, then its projections rounded exactly as the kernel's two FP32 products.
+    fn warpNorm(self: *Case, out: []const u8, gate: g.Gate) ?[]const u8 {
+        const projected = out[self.count() * 4 ..];
+        for (0..self.count()) |r| {
+            const got: f32 = @floatCast(c.read(.f32, out, r));
+            const want = self.scale(r, .none, .sequential);
+            if (c.classOf(want) != c.classOf(got)) return "wrong element class";
+            if (gate != .nonfinite and @abs(got - want) > 5 * c.unit(.f32) * @abs(want)) return "wrong inverse RMS";
+            for (r * 2048..(r + 1) * 2048) |i| {
+                const a: f32 = (self.h[i] * got) * (1 + @as(f32, @floatCast(c.fromBf16(self.x[i % 8192]))));
+                const p = c.read(.bf16, projected, i);
+                if (c.classOf(p) != c.classOf(a) or (std.math.isFinite(a) and p != bf(a))) return "projection rounding differs";
+            }
+        }
+        return null;
+    }
+
     pub fn check(self: *Case, gate: g.Gate) !?[]const u8 {
         const out = try self.rig.outputBytes();
+        if (self.which == .normalize_warp) return self.warpNorm(out, gate);
         if (self.which == .route) return self.routes(out);
         if (self.which == .positions) return self.positions(out);
         const elem = self.spec().out;
@@ -439,7 +496,7 @@ pub const Case = struct {
                     if (c.classOf(p) != c.classOf(got) or (std.math.isFinite(got) and p != bf(got))) return "projection rounding differs";
                     break :blk self.h[i] * inv * (1 + @as(f64, c.fromBf16(self.x[i % 8192])));
                 },
-                .combine_bf16, .combine_f32 => self.mix(i, .none, .sequential),
+                .combine_bf16, .combine_f32, .combine_fused_bf16, .combine_fused_f32 => self.mix(i, .none, .sequential),
                 .reduce_bf16, .reduce_f32, .reduce_part => self.reduce(i, .none, .sequential),
                 .gated => blk: {
                     const j = i / 512 * 1024 + i % 512;
