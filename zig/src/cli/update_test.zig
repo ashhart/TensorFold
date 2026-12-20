@@ -279,11 +279,17 @@ test "planUpdate builds verified standalone plans and refuses unsupported Linux 
     try t.expectEqual(update.UpdateAction.update_available, plan.action);
     try t.expect(plan.can_self_update);
     try t.expect(plan.verification.?.enforce_https);
+    try t.expect(plan.verification.?.verify_ed25519_signature);
     try t.expect(plan.verification.?.preserve_grammar_library);
     try t.expectEqualStrings(
         "https://github.com/ashhart/TensorFold/releases/download/v1.4.5/tensorfold-1.4.5-linux-x86_64.tar.gz",
         plan.verification.?.archive_url,
     );
+    try t.expectEqualStrings(
+        "https://github.com/ashhart/TensorFold/releases/download/v1.4.5/tensorfold-1.4.5-linux-x86_64.tar.gz.sha256.sig",
+        plan.verification.?.signature_url,
+    );
+    try t.expectEqualStrings("tensorfold-1.4.5-linux-x86_64.tar.gz.sha256.sig", plan.asset.?.signature_name);
 
     var win_vk = try update.planUpdate(t.allocator, .{
         .current_version = "1.4.4",
@@ -363,4 +369,8 @@ test "parseArgs validates flags and rejects control characters" {
     try t.expect(update.parseArgs(&.{"--unknown"}) == null);
     try t.expect(update.parseArgs(&.{"--version"}) == null);
     try t.expect(update.parseArgs(&.{ "--base-url", "https://example.com\n" }) == null);
+}
+
+test {
+    _ = @import("update_sig.zig");
 }

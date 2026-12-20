@@ -1,6 +1,7 @@
 //! Pure-Zig self-update planner (`tensorfold update`): SemVer, install method, asset selection, and verification.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+pub const sig = @import("update_sig.zig");
 
 pub const default_base_url = "https://github.com/ashhart/TensorFold/releases/download";
 
@@ -196,6 +197,7 @@ pub const AssetSpec = struct {
     format: ArchiveFormat,
     asset_name: []u8,
     checksum_name: []u8,
+    signature_name: []u8,
     archive_binary: []const u8,
     installed_binary: []const u8,
     grammar_library: ?[]const u8,
@@ -203,6 +205,7 @@ pub const AssetSpec = struct {
     pub fn deinit(self: AssetSpec, a: Allocator) void {
         a.free(self.asset_name);
         a.free(self.checksum_name);
+        a.free(self.signature_name);
     }
 };
 
@@ -272,7 +275,9 @@ fn makeAsset(a: Allocator, ver: []const u8, slug: []const u8, format: ArchiveFor
     const asset_name = try std.fmt.allocPrint(a, "tensorfold-{s}-{s}{s}", .{ ver, slug, ext });
     errdefer a.free(asset_name);
     const checksum_name = try std.fmt.allocPrint(a, "{s}.sha256", .{asset_name});
-    return .{ .asset = .{ .platform_slug = slug, .format = format, .asset_name = asset_name, .checksum_name = checksum_name, .archive_binary = archive_bin, .installed_binary = installed_bin, .grammar_library = grammar_lib } };
+    errdefer a.free(checksum_name);
+    const signature_name = try std.fmt.allocPrint(a, "{s}.sig", .{checksum_name});
+    return .{ .asset = .{ .platform_slug = slug, .format = format, .asset_name = asset_name, .checksum_name = checksum_name, .signature_name = signature_name, .archive_binary = archive_bin, .installed_binary = installed_bin, .grammar_library = grammar_lib } };
 }
 
 /// Enforce strict HTTPS release base URLs; optional loopback HTTP is restricted to 127.0.0.1.
@@ -364,16 +369,18 @@ pub const UpdateAction = enum {
 
 pub const VerificationPlan = struct {
     enforce_https: bool,
+    verify_ed25519_signature: bool = true,
     verify_sha256_before_extract: bool = true,
     verify_archive_paths: bool = true,
     atomic_binary_replace: bool = true,
     preserve_grammar_library: bool = true,
     archive_url: []u8,
     checksum_url: []u8,
-
+    signature_url: []u8,
     pub fn deinit(self: VerificationPlan, a: Allocator) void {
         a.free(self.archive_url);
         a.free(self.checksum_url);
+        a.free(self.signature_url);
     }
 };
 
@@ -452,6 +459,8 @@ pub fn planUpdate(a: Allocator, input: PlanInput) !UpdatePlan {
             const archive_url = try std.fmt.allocPrint(a, "{s}/v{s}/{s}", .{ clean_url, lat_str, spec.asset_name });
             errdefer a.free(archive_url);
             const checksum_url = try std.fmt.allocPrint(a, "{s}/v{s}/{s}", .{ clean_url, lat_str, spec.checksum_name });
+            errdefer a.free(checksum_url);
+            const signature_url = try std.fmt.allocPrint(a, "{s}/v{s}/{s}", .{ clean_url, lat_str, spec.signature_name });
             return .{
                 .action = .update_available,
                 .current_version = cur_str,
@@ -461,12 +470,7 @@ pub fn planUpdate(a: Allocator, input: PlanInput) !UpdatePlan {
                 .can_self_update = true,
                 .check_only = input.check_only,
                 .asset = spec,
-                .verification = .{
-                    .enforce_https = std.mem.startsWith(u8, clean_url, "https://"),
-                    .preserve_grammar_library = spec.grammar_library != null,
-                    .archive_url = archive_url,
-                    .checksum_url = checksum_url,
-                },
+                .verification = .{ .enforce_https = std.mem.startsWith(u8, clean_url, "https://"), .preserve_grammar_library = spec.grammar_library != null, .archive_url = archive_url, .checksum_url = checksum_url, .signature_url = signature_url },
                 .message = "Verified standalone archive update is available.",
             };
         },
@@ -522,13 +526,9 @@ pub fn writeHuman(plan: UpdatePlan, w: *std.Io.Writer) !void {
         @tagName(plan.action),    plan.message,
     });
     if (plan.asset) |spec| {
-        if (spec.grammar_library) |lib| {
-            try w.print("Asset:    {s} -> {s} (+ {s})\n", .{ spec.asset_name, spec.installed_binary, lib });
-        } else {
-            try w.print("Asset:    {s} -> {s}\n", .{ spec.asset_name, spec.installed_binary });
-        }
+        if (spec.grammar_library) |lib| try w.print("Asset:    {s} -> {s} (+ {s})\n", .{ spec.asset_name, spec.installed_binary, lib }) else try w.print("Asset:    {s} -> {s}\n", .{ spec.asset_name, spec.installed_binary });
     }
-    if (plan.verification) |v| try w.print("Archive:  {s}\nChecksum: {s} (SHA-256 verified before extraction)\n", .{ v.archive_url, v.checksum_url });
+    if (plan.verification) |v| try w.print("Archive:   {s}\nChecksum:  {s} (SHA-256 verified before extraction)\nSignature: {s} (Ed25519 release key verified before trusting SHA-256)\n", .{ v.archive_url, v.checksum_url, v.signature_url });
     if (plan.command_hint) |cmd| try w.print("Run:      {s}\n", .{cmd});
 }
 
@@ -552,6 +552,7 @@ pub fn writeJson(plan: UpdatePlan, w: *std.Io.Writer) !void {
         try w.writeByte('{');
         try jsonField(w, "", "name", spec.asset_name);
         try jsonField(w, ",", "checksum_name", spec.checksum_name);
+        try jsonField(w, ",", "signature_name", spec.signature_name);
         try jsonField(w, ",", "platform_slug", spec.platform_slug);
         try jsonField(w, ",", "installed_binary", spec.installed_binary);
         try w.writeAll(",\"grammar_library\":");
@@ -560,30 +561,24 @@ pub fn writeJson(plan: UpdatePlan, w: *std.Io.Writer) !void {
     } else try w.writeAll("null");
     try w.writeAll(",\"verification\":");
     if (plan.verification) |v| {
-        try w.print("{{\"enforce_https\":{s},\"verify_sha256_before_extract\":{s},\"verify_archive_paths\":{s},\"atomic_binary_replace\":{s},\"preserve_grammar_library\":{s}", .{
-            jsonBool(v.enforce_https),         jsonBool(v.verify_sha256_before_extract), jsonBool(v.verify_archive_paths),
-            jsonBool(v.atomic_binary_replace), jsonBool(v.preserve_grammar_library),
-        });
+        try w.print("{{\"enforce_https\":{s},\"verify_ed25519_signature\":{s},\"verify_sha256_before_extract\":{s},\"verify_archive_paths\":{s},\"atomic_binary_replace\":{s},\"preserve_grammar_library\":{s}", .{ jsonBool(v.enforce_https), jsonBool(v.verify_ed25519_signature), jsonBool(v.verify_sha256_before_extract), jsonBool(v.verify_archive_paths), jsonBool(v.atomic_binary_replace), jsonBool(v.preserve_grammar_library) });
         try jsonField(w, ",", "archive_url", v.archive_url);
         try jsonField(w, ",", "checksum_url", v.checksum_url);
+        try jsonField(w, ",", "signature_url", v.signature_url);
         try w.writeByte('}');
     } else try w.writeAll("null");
     try w.writeAll("}\n");
 }
-
 fn jsonBool(v: bool) []const u8 {
     return if (v) "true" else "false";
 }
-
 fn jsonField(w: *std.Io.Writer, sep: []const u8, key: []const u8, val: []const u8) !void {
     try w.print("{s}\"{s}\":", .{ sep, key });
     try writeJsonString(w, val);
 }
-
 fn writeJsonOpt(w: *std.Io.Writer, text: ?[]const u8) !void {
     if (text) |s| try writeJsonString(w, s) else try w.writeAll("null");
 }
-
 fn writeJsonString(w: *std.Io.Writer, text: []const u8) !void {
     try w.writeByte('"');
     for (text) |ch| switch (ch) {
