@@ -94,7 +94,7 @@ test "dsv41 csa2_sgmm matches scalar csa2_attn across ring, linear, SWA, compres
     defer cs_buf.deinit();
     fillRope(cs_buf, max_pos);
 
-    const parts_buf = try device.buffer(sgmm.partBytesFor(max_rows, max_heads, sgmm.max_splits), mtl.ResourceOptions.shared);
+    const parts_buf = try device.buffer(sgmm.partBytesFor(max_rows, max_heads), mtl.ResourceOptions.shared);
     defer parts_buf.deinit();
 
     const out_ref = try device.buffer(@as(usize, max_rows) * max_heads * D * 2, mtl.ResourceOptions.shared);
@@ -102,19 +102,19 @@ test "dsv41 csa2_sgmm matches scalar csa2_attn across ring, linear, SWA, compres
     const out_got = try device.buffer(@as(usize, max_rows) * max_heads * D * 2, mtl.ResourceOptions.shared);
     defer out_got.deinit();
 
-    const Case = struct { name: []const u8, rows: u32, heads: u32, pos: i32, ncomp: i32, linear: bool, rope: i32, splits: u32, wlo: i32 = 0 };
+    const Case = struct { name: []const u8, rows: u32, heads: u32, pos: i32, ncomp: i32, linear: bool, rope: i32, split: bool = false, wlo: i32 = 0 };
     const cases = [_]Case{
-        .{ .name = "pos=0 r=1 h=64 swa sp=1", .rows = 1, .heads = 64, .pos = 0, .ncomp = 0, .linear = false, .rope = 0, .splits = 1 },
-        .{ .name = "pos=0 r=1 h=64 swa sp=8", .rows = 1, .heads = 64, .pos = 0, .ncomp = 0, .linear = false, .rope = 0, .splits = 8 },
-        .{ .name = "pos=5 r=4 h=2 tail sp=4", .rows = 4, .heads = 2, .pos = 5, .ncomp = 19, .linear = false, .rope = 3, .splits = 4 },
-        .{ .name = "pos=127 r=1 h=64 k=128 sp=1", .rows = 1, .heads = 64, .pos = 127, .ncomp = 128, .linear = false, .rope = 0, .splits = 1 },
-        .{ .name = "pos=4096 r=1 h=64 k=512 sp=8", .rows = 1, .heads = 64, .pos = 4096, .ncomp = 512, .linear = false, .rope = 0, .splits = 8 },
-        .{ .name = "pos=4096 r=4 h=64 k=512 sp=4", .rows = 4, .heads = 64, .pos = 4096, .ncomp = 512, .linear = false, .rope = 0, .splits = 4 },
-        .{ .name = "pos=4096 r=5 h=64 k=512 sp=2", .rows = 5, .heads = 64, .pos = 4096, .ncomp = 512, .linear = false, .rope = 0, .splits = 2 },
-        .{ .name = "pos=4096 r=16 h=64 k=512 sp=1", .rows = 16, .heads = 64, .pos = 4096, .ncomp = 512, .linear = false, .rope = 0, .splits = 1 },
-        .{ .name = "prompt r=32 h=64 k=512 lin", .rows = 32, .heads = 64, .pos = 300, .ncomp = 512, .linear = true, .rope = 0, .splits = 1 },
-        .{ .name = "wlo=260 r=4 h=64 k=512 sp=4", .rows = 4, .heads = 64, .pos = 300, .ncomp = 512, .linear = false, .rope = 0, .splits = 4, .wlo = 260 },
-        .{ .name = "wlo=260 r=8 h=64 swa lin", .rows = 8, .heads = 64, .pos = 300, .ncomp = 0, .linear = true, .rope = 0, .splits = 1, .wlo = 260 },
+        .{ .name = "pos=0 r=1 h=64 swa single", .rows = 1, .heads = 64, .pos = 0, .ncomp = 0, .linear = false, .rope = 0 },
+        .{ .name = "pos=0 r=1 h=64 swa split", .rows = 1, .heads = 64, .pos = 0, .ncomp = 0, .linear = false, .rope = 0, .split = true },
+        .{ .name = "pos=5 r=4 h=2 tail split", .rows = 4, .heads = 2, .pos = 5, .ncomp = 19, .linear = false, .rope = 3, .split = true },
+        .{ .name = "pos=127 r=1 h=64 k=128 single", .rows = 1, .heads = 64, .pos = 127, .ncomp = 128, .linear = false, .rope = 0 },
+        .{ .name = "pos=4096 r=1 h=64 k=512 split", .rows = 1, .heads = 64, .pos = 4096, .ncomp = 512, .linear = false, .rope = 0, .split = true },
+        .{ .name = "pos=4096 r=4 h=64 k=512 split", .rows = 4, .heads = 64, .pos = 4096, .ncomp = 512, .linear = false, .rope = 0, .split = true },
+        .{ .name = "pos=4096 r=5 h=64 k=512 split", .rows = 5, .heads = 64, .pos = 4096, .ncomp = 512, .linear = false, .rope = 0, .split = true },
+        .{ .name = "pos=4096 r=16 h=64 k=512 single", .rows = 16, .heads = 64, .pos = 4096, .ncomp = 512, .linear = false, .rope = 0 },
+        .{ .name = "prompt r=32 h=64 k=512 lin", .rows = 32, .heads = 64, .pos = 300, .ncomp = 512, .linear = true, .rope = 0 },
+        .{ .name = "wlo=260 r=4 h=64 k=512 split", .rows = 4, .heads = 64, .pos = 300, .ncomp = 512, .linear = false, .rope = 0, .split = true, .wlo = 260 },
+        .{ .name = "wlo=260 r=8 h=64 swa lin", .rows = 8, .heads = 64, .pos = 300, .ncomp = 0, .linear = true, .rope = 0, .wlo = 260 },
     };
 
     for (cases) |c| {
@@ -161,8 +161,8 @@ test "dsv41 csa2_sgmm matches scalar csa2_attn across ring, linear, SWA, compres
         {
             const cb = queue.commandBuffer();
             const e = cb.compute(.concurrent);
-            if (c.splits > 1) {
-                try sgmm.encodeSplit(&sp, e, sb, .{ .buf = parts_buf }, sc, c.splits);
+            if (c.split) {
+                try sgmm.encodeSplit(&sp, e, sb, .{ .buf = parts_buf }, sc);
             } else {
                 try sgmm.encodeSingle(&sp, e, sb, sc);
             }
@@ -190,12 +190,12 @@ test "dsv41 csa2_sgmm matches scalar csa2_attn across ring, linear, SWA, compres
 
     // Live GPU latency benchmark: scalar csa2_attn vs Metal 3.2 csa2_sgmm on real 64-head shapes.
     std.debug.print("\n=== DeepSeek-V4.1 CSA2 Attention Benchmark (64 heads, 128 window + 512 selected) ===\n", .{});
-    const bench = [_]struct { name: []const u8, rows: u32, linear: bool, splits: u32 }{
-        .{ .name = "Decode r=1 (sp=8)", .rows = 1, .linear = false, .splits = 8 },
-        .{ .name = "Decode r=4 (sp=8)", .rows = 4, .linear = false, .splits = 8 },
-        .{ .name = "Decode r=5 (sp=4)", .rows = 5, .linear = false, .splits = 4 },
-        .{ .name = "Decode r=16 (sp=1)", .rows = 16, .linear = false, .splits = 1 },
-        .{ .name = "Prompt r=32 (sp=1)", .rows = 32, .linear = true, .splits = 1 },
+    const bench = [_]struct { name: []const u8, rows: u32, linear: bool, split: bool = false }{
+        .{ .name = "Decode r=1 (split)", .rows = 1, .linear = false, .split = true },
+        .{ .name = "Decode r=4 (split)", .rows = 4, .linear = false, .split = true },
+        .{ .name = "Decode r=5 (split)", .rows = 5, .linear = false, .split = true },
+        .{ .name = "Decode r=16 (single)", .rows = 16, .linear = false },
+        .{ .name = "Prompt r=32 (single)", .rows = 32, .linear = true },
     };
     for (bench) |bc| {
         const meta = m_buf.slice(attn.Meta, bc.rows);
@@ -231,8 +231,8 @@ test "dsv41 csa2_sgmm matches scalar csa2_attn across ring, linear, SWA, compres
         for (0..7) |it| {
             const cb = queue.commandBuffer();
             const e = cb.compute(.concurrent);
-            if (bc.splits > 1) {
-                try sgmm.encodeSplit(&sp, e, sb, .{ .buf = parts_buf }, sc, bc.splits);
+            if (bc.split) {
+                try sgmm.encodeSplit(&sp, e, sb, .{ .buf = parts_buf }, sc);
             } else {
                 try sgmm.encodeSingle(&sp, e, sb, sc);
             }
