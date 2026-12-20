@@ -308,6 +308,10 @@ pub const kernels = [_]Kernel{
     .{ .name = "fitq_fuse", .flags = &.{"-O3"}, .min_sm = 80 }, // FITQ fused norm/SiLU activation producers
     .{ .name = "fitq_moe", .flags = &.{"-O3"}, .min_sm = 80 }, // FITQ uniform routed-expert kernels and plan split
     .{ .name = "fitq_mix", .flags = &.{"-O3"}, .min_sm = 80 }, // FITQ compact 1D mixed-code routed-expert kernels
+    .{ .name = "mistral5_ops", .flags = &.{"-O3"}, .min_sm = 80 }, // Mistral 5 Flash 92L core ops (wide residual, vision splice, 450K FP8 MQA/DSA, MXFP4 MoE)
+    .{ .name = "mistral5_exl3_experts", .flags = &.{ "-O3", "--expt-relaxed-constexpr" }, .min_sm = 80 }, // Mistral 5 non-gated latent-1536 EXL3 decode experts (K2=0,2..12) + Q8_row embed
+    .{ .name = "mistral5_exl3_prefill", .flags = &.{ "-O3", "--expt-relaxed-constexpr" }, .min_sm = 80 }, // Mistral 5 non-gated latent-1536 EXL3 prefill GEMM (BM=64, E=512 plan)
+    .{ .name = "mistral5_gdp", .flags = &.{"-O3"}, .min_sm = 80 }, // Mistral 5 GDP-3 decode, TF32 WY prefill (450K/stream), MTP3 rollback
 };
 
 /// Production CUDA images constructed beside the main catalog by cuda.zig.
