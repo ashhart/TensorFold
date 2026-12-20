@@ -4,6 +4,8 @@ const mtl = @import("metal");
 const api = @import("engine_api");
 const lanes = @import("lanes");
 const cache_room = api.cache_room;
+const lane_host = api.lane_host_setup;
+const vision_bridge = api.vision_bridge;
 const Model = @import("../families/inkling2/metal/model.zig").Model;
 const st = @import("../families/inkling2/metal/state.zig");
 const backend = @import("../families/inkling2/metal/backend.zig");
@@ -116,8 +118,7 @@ const Host = struct {
 
     fn prepare(ctx: *anyopaque, a: std.mem.Allocator, bytes: []const u8, cap: u32) !api.PreparedImage {
         const h: *Host = @ptrCast(@alignCast(ctx));
-        const p = try vision.prepare(h.io, a, bytes, cap);
-        return .{ .pixels = p.pixels, .gh = p.gh, .gw = p.gw, .tokens = p.tokens, .hash = p.hash };
+        return vision_bridge.preparedImage(try vision.prepare(h.io, a, bytes, cap));
     }
 };
 
@@ -206,11 +207,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     } else null;
     errdefer if (tower) |t| t.deinit();
     const image_rows: u64 = if (o.vision) |v| @as(u64, v.image_tokens) * st.hidden * 2 else 0;
-    var ram: u64 = 0;
-    if (@import("builtin").os.tag.isDarwin()) {
-        var len: usize = @sizeOf(u64);
-        if (@import("sys").sysctlByName("hw.memsize", &ram, &len, null, 0) != 0) ram = 0;
-    }
+    const ram = lane_host.hostRamBytes();
     const scratch: u64 = st.scratchBytes(st.batch_rows) + st.scratchBytes(st.prompt_rows);
     const load_limit_text = @import("sys").getenv("INKLING2_LOAD_LIMIT_GB");
     const requested_streams: u64 = @max(o.lanes, 1);
@@ -304,15 +301,10 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         const is_dspark = if (drafter) |d| d == .dspark else false;
         const kv_splice = kv.on(try @import("sys").environment.read(bool, "TF_INK2_KV_SPLICE", false), is_dspark);
         const kv_splice_zero = if (kv_splice) try @import("sys").environment.read(bool, "TF_INK2_KV_SPLICE_ZERO", false) else false;
-        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h.metal, .vtable = kv.vtable(kv_splice) }, kv.rules(h.metal.prefill_rows, kv_splice, kv_splice_zero), @min(h.cache_cap, budget - reserved));
-        h.host.cache = &h.cache.?;
-        h.host.info_.prompt_cache = true;
-        h.metal.room = .{ .ctx = h, .fit = cache_room.fit(Host) };
+        lane_host.attachPromptCacheWithVtable(Host, h, gpa, budget - reserved, kv.vtable(kv_splice), kv.rules(h.metal.prefill_rows, kv_splice, kv_splice_zero));
     }
     errdefer if (h.cache) |*store| store.deinit();
-    h.host.keepalive_target = .{ .ctx = &h.warm, .tick = mtl.keepalive.Target.tick };
-    try h.host.start();
-    return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
+    return try lane_host.start(h, Host.close);
 }
 
 fn inGib(bytes: u64) f64 {
