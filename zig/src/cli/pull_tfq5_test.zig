@@ -408,6 +408,7 @@ test "pull tfq5: extreme profile specs and malformed manifest integers return er
     var overflow_rate = edge_m.tensors[0].rates[0];
     overflow_rate.words_byte_off = std.math.maxInt(u64) - 16;
     try std.testing.expectError(error.InvalidTfq5Manifest, plan.planTensorRanges(a, edge_m.tensors[0], overflow_rate, .{}));
+}
 
 test "security: TFQ pull refuses malformed repo IDs before any Hub request" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
