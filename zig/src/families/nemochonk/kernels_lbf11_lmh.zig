@@ -71,9 +71,9 @@ pub fn lmheadSampleEx(
         e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
         return;
     }
-    // Greedy r=6..12: 2-row/SG wave-packed WV (1.33 ms GPU at r=8, 1.56 ms GPU at r=12!)
-    if (is_greedy and rows >= 6 and rows <= 8) {
-        const wi: usize = if (rows <= 8) 0 else 1;
+    // Greedy r=6..16: wave-packed WV (0-ULP bit-exact with r=1..5 and plain FP32 logits!)
+    if (is_greedy and rows >= 6 and rows <= 16) {
+        const wi = Pipelines.wvIndex(rows);
         if (x_mode == .wv and x_aux != null) {
             e.setPipeline(p.lmh_g_wv[wi]);
             Pipelines.bind5(e, x_aux.?, lw.data, lw.esc, lw.row_esc, parts);
@@ -103,27 +103,11 @@ pub fn lmheadSampleEx(
             return;
         }
     }
-    // Greedy r=13..16: Double-Buffered 16x32x64 NAX (8192 TGs, 8KB aliased TGSM -> 1.53 ms GPU at r=16!)
-    if (is_greedy and rows >= 9 and rows <= 16) {
-        if (p.lmh_nax16_db32) |pl| {
-            const ntg: u32 = (V + 31) / 32;
-            e.setPipeline(pl);
-            Pipelines.bind5(e, x, lw.data, lw.esc, lw.row_esc, parts);
-            e.setValue(a, 5);
-            e.dispatchGroups(mtl.Size.of(ntg, 1, 1), mtl.Size.of(128, 1, 1));
-            if (e.dispatchType() == .concurrent) e.barrier();
-            e.setPipeline(join_n);
-            e.setBuffer(parts.buf, parts.off, 0);
-            e.setBuffer(out.buf, out.off, 1);
-            e.setValue(ntg, 2);
-            e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
-            return;
-        }
-    }
-    // Non-greedy (sampling) paths:
-    if (rows >= 9 and rows <= 12) {
+    // Non-greedy (sampling) paths: wave-packed WV for r=9..16 (0-ULP bit-exact with r=1..8!)
+    if (rows >= 9 and rows <= 16) {
+        const ti: usize = if (rows <= 12) 0 else 1;
         if (x_mode == .wv and x_aux != null) {
-            e.setPipeline(p.lmhead_wv[0]);
+            e.setPipeline(p.lmhead_wv[ti]);
             Pipelines.bind5(e, x_aux.?, lw.data, lw.esc, lw.row_esc, parts);
             e.setValue(a, 5);
             e.setValue(sa, 6);
@@ -139,24 +123,8 @@ pub fn lmheadSampleEx(
         if (xp_wv) |xp| {
             p.xpackWave(e, x, xp, a);
             if (e.dispatchType() == .concurrent) e.barrier();
-            e.setPipeline(p.lmhead_wv[0]);
+            e.setPipeline(p.lmhead_wv[ti]);
             Pipelines.bind5(e, xp, lw.data, lw.esc, lw.row_esc, parts);
-            e.setValue(a, 5);
-            e.setValue(sa, 6);
-            e.dispatchGroups(mtl.Size.of(nparts, 1, 1), mtl.Size.of(128, 1, 1));
-            if (e.dispatchType() == .concurrent) e.barrier();
-            e.setPipeline(join_n);
-            e.setBuffer(parts.buf, parts.off, 0);
-            e.setBuffer(out.buf, out.off, 1);
-            e.setValue(nparts, 2);
-            e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
-            return;
-        }
-    }
-    if (rows >= 13 and rows <= 16) {
-        if (p.lmh_nax16) |pl| {
-            e.setPipeline(pl);
-            Pipelines.bind5(e, x, lw.data, lw.esc, lw.row_esc, parts);
             e.setValue(a, 5);
             e.setValue(sa, 6);
             e.dispatchGroups(mtl.Size.of(nparts, 1, 1), mtl.Size.of(128, 1, 1));
@@ -260,4 +228,40 @@ pub fn treeFinalize(p: *const Pipelines, e: mtl.ComputeEncoder, st: Ref, a: Tree
     e.setBuffer(st.buf, st.off, 0);
     e.setValue(a, 1);
     e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(32, 1, 1));
+}
+
+test "LBF11 selectSk and aux guards stay row-invariant across Nano-95B and Flash-422B" {
+    const std = @import("std");
+    // Nano-95B shapes: row-invariant split-K across r=1..16.
+    try std.testing.expectEqual(@as(u32, 2), Pipelines.selectSk(3072, 18528, false)); // gdp.qkvg
+    try std.testing.expectEqual(@as(u32, 2), Pipelines.selectSk(1536, 3072, false)); // gdp.wo
+    try std.testing.expectEqual(@as(u32, 4), Pipelines.selectSk(3072, 4736, false)); // dsa.qkv
+    try std.testing.expectEqual(@as(u32, 4), Pipelines.selectSk(4096, 3072, false)); // dsa.wo & shared_w2
+    try std.testing.expectEqual(@as(u32, 4), Pipelines.selectSk(3072, 4096, false)); // shared_w1
+    try std.testing.expectEqual(@as(u32, 4), Pipelines.selectSk(3072, 12288, false)); // dense_w1
+    try std.testing.expectEqual(@as(u32, 4), Pipelines.selectSk(12288, 3072, false)); // dense_w2
+    try std.testing.expectEqual(@as(u32, 1), Pipelines.selectSk(768, 3072, false)); // up_proj
+    try std.testing.expectEqual(@as(u32, 1), Pipelines.selectSk(3072, 262144, true)); // lm_head f32
+    try std.testing.expect(Pipelines.supportsOutWv(3072, 12288));
+    try std.testing.expect(Pipelines.supportsOutWv(3072, 4096));
+    try std.testing.expect(Pipelines.gateDownUsesAux(3072, 1, .xf32));
+    try std.testing.expect(Pipelines.gateDownUsesAux(3072, 16, .wv));
+
+    // Flash-422B shapes: SK=1 matrices must never bind xf32 aux or emit wave-packed outputs.
+    try std.testing.expectEqual(@as(u32, 1), Pipelines.selectSk(5632, 30880, false)); // gdp.qkvg
+    try std.testing.expectEqual(@as(u32, 1), Pipelines.selectSk(5632, 22528, false)); // dense_w1
+    try std.testing.expectEqual(@as(u32, 2), Pipelines.selectSk(5632, 7168, false)); // shared_w1
+    try std.testing.expectEqual(@as(u32, 4), Pipelines.selectSk(7168, 5632, false)); // shared_w2
+    try std.testing.expect(!Pipelines.supportsOutWv(5632, 22528));
+    try std.testing.expect(Pipelines.supportsOutWv(5632, 7168));
+    try std.testing.expect(!Pipelines.usesAux(5632, 30880, 1, false, .xf32));
+    try std.testing.expect(!Pipelines.usesAux(5632, 30880, 8, false, .wv));
+    try std.testing.expect(Pipelines.usesAux(5632, 30880, 12, false, .wv));
+    try std.testing.expect(!Pipelines.gateDownUsesAux(5632, 1, .xf32));
+    try std.testing.expect(!Pipelines.gateDownUsesAux(5632, 12, .wv));
+
+    // Greedy LMHead wave-packed index covers r=6..16 cleanly.
+    try std.testing.expectEqual(@as(usize, 0), Pipelines.wvIndex(8));
+    try std.testing.expectEqual(@as(usize, 1), Pipelines.wvIndex(12));
+    try std.testing.expectEqual(@as(usize, 2), Pipelines.wvIndex(16));
 }

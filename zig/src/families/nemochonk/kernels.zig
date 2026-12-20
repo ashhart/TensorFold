@@ -176,7 +176,7 @@ pub const Kernels = struct {
                 k.lbf11.densePackedRows(e, x, lw, y, out_f32, a, xp_wv);
                 return;
             }
-            const use_aux = (x_aux != null) and ((x_mode == .xf32 and a.rows <= 2) or (x_mode == .wv and a.rows >= 6 and a.rows <= 16));
+            const use_aux = (x_aux != null) and lbf.Pipelines.usesAux(a.K, a.N, a.rows, out_f32, x_mode);
             const xin = if (use_aux) x_aux.? else x;
             const xm: XMode = if (use_aux) x_mode else .bf16;
             k.lbf11.denseEx(e, xin, xm, lw, y, out_f32, out_wv, a.K, a.N, a.rows, a.x_stride, a.y_stride, a.clamp_scale, xp_wv);
@@ -185,10 +185,12 @@ pub const Kernels = struct {
         k.denseRaw(e, x, w, y, out_f32, a);
     }
 
+    pub fn lbf11ChainWv(_: *const Kernels, K1: u32, Mid: u32, N2: u32, rows: u32) bool {
+        return lbf.Pipelines.supportsOutWv(K1, Mid) and lbf.Pipelines.usesAux(Mid, N2, rows, false, .wv);
+    }
     pub fn denseWv(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, y: Ref, out_f32: bool, a: DenseArgs, xp_wv: ?Ref) void {
         k.denseEx(e, x, null, .bf16, w, y, out_f32, false, a, xp_wv);
     }
-
     pub fn dense(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, y: Ref, out_f32: bool, a: DenseArgs) void {
         k.denseWv(e, x, w, y, out_f32, a, null);
     }
@@ -200,7 +202,7 @@ pub const Kernels = struct {
     /// Fused exact BF16 router gate (F32) + down_proj (BF16) in 1 dispatch for decode (rows <= 5).
     pub fn gateDownEx(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, x_aux: ?Ref, x_mode: XMode, w: DenseWeight, y_gate: Ref, y_down: Ref, a: GateDownArgs) void {
         if (a.rows <= 16) if (w.lbf11) |lw| {
-            const use_aux = (x_aux != null) and ((x_mode == .xf32 and a.rows <= 2) or (x_mode == .wv and a.rows >= 6 and a.rows <= 16));
+            const use_aux = (x_aux != null) and lbf.Pipelines.gateDownUsesAux(a.K, a.rows, x_mode);
             const xin = if (use_aux) x_aux.? else x;
             const xm: XMode = if (use_aux) x_mode else .bf16;
             k.lbf11.gateDownEx(e, xin, xm, lw, y_gate, y_down, a.K, a.N_gate, a.N_down, a.rows);
