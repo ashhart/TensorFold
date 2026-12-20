@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Rename backend-neutral native/cuda_prompt_pages.zig to prompt_pages.zig (lxman) (#10832)
+
 - jobs: keep restored tool output off a surrogate pair (#9688).
 
 - web: name what a quality, tool or fixed-text run asked in its HTML report (#9637).
