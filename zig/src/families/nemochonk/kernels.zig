@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const abi = @import("kernels_abi.zig");
 const loader = @import("kernels_load.zig");
 const lbf = @import("kernels_lbf11.zig");
+const ks = @import("kernels_sample.zig");
 const prefill_k = @import("kernels_prefill.zig");
 pub const Lbf11SampleArgs = lbf.Lbf11SampleArgs;
 
@@ -32,6 +33,7 @@ pub const DsaRow = abi.DsaRow;
 pub const DsaArgs = abi.DsaArgs;
 pub const DsaTreeArgs = abi.DsaTreeArgs;
 pub const TreePickArgs = abi.TreePickArgs;
+pub const BatchPickArgs = abi.BatchPickArgs;
 pub const DenseWeight = abi.DenseWeight;
 
 pub const Kernels = struct {
@@ -44,6 +46,7 @@ pub const Kernels = struct {
     wide_write: mtl.Pipeline,
     gather_bf16_rows: mtl.Pipeline,
     tree_pick_draft_ids: mtl.Pipeline,
+    mtp_batch_pick: mtl.Pipeline,
     rms_norm: mtl.Pipeline,
     add_rms_norm: mtl.Pipeline,
     layer_norm: mtl.Pipeline,
@@ -65,6 +68,7 @@ pub const Kernels = struct {
     bf16_lmhead_argmax: [5]mtl.Pipeline,
     bf16_lmhead_tree: [3]mtl.Pipeline,
     lbf11: lbf.Pipelines,
+    sample: ks.Pipelines,
     bf16_shortlist_top4: [4]mtl.Pipeline,
     bf16_shortlist_top4_reduce: mtl.Pipeline,
     bf16_shortlist_top8_r1: mtl.Pipeline,
@@ -132,7 +136,9 @@ pub const Kernels = struct {
     dsa_kv_ix_write: mtl.Pipeline,
     dsa_ix_scores: mtl.Pipeline,
     dsa_ix_scores_nax: ?mtl.Pipeline = null,
+    dsa_ix_scores_nax16: ?mtl.Pipeline = null,
     dsa_ix_topk: mtl.Pipeline,
+    dsa_ix_topk_mt: [4]mtl.Pipeline,
     dsa_mqa_direct: mtl.Pipeline,
     dsa_mqa_nax: ?mtl.Pipeline = null,
     dsa_mqa_nax_sparse: ?mtl.Pipeline = null,
@@ -142,11 +148,9 @@ pub const Kernels = struct {
     dsa_tree_mqa_merge: mtl.Pipeline,
     dsa_tree_commit_kv: mtl.Pipeline,
     vis: loader.VisionPipelines,
-
     pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {
         return loader.init(device, lib);
     }
-
     pub fn deinit(k: *Kernels) void {
         loader.deinit(k);
     }
@@ -184,7 +188,6 @@ pub const Kernels = struct {
         }
         k.denseRaw(e, x, w, y, out_f32, a);
     }
-
     pub fn lbf11ChainWv(_: *const Kernels, K1: u32, Mid: u32, N2: u32, rows: u32) bool {
         return lbf.Pipelines.supportsOutWv(K1, Mid) and lbf.Pipelines.usesAux(Mid, N2, rows, false, .wv);
     }
@@ -230,25 +233,21 @@ pub const Kernels = struct {
         e.setValue(a, 4);
         e.dispatchGroups(mtl.Size.of((a.N_gate + a.N_down + 7) / 8, 1, 1), mtl.Size.of(128, 1, 1));
     }
-
     pub fn gateDown(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight, y_gate: Ref, y_down: Ref, a: GateDownArgs) void {
         k.gateDownEx(e, x, null, .bf16, w, y_gate, y_down, a);
     }
-
     pub fn embedWide(k: *const Kernels, e: mtl.ComputeEncoder, ids: Ref, tok_emb: Ref, streams: Ref, rows: u32, D: u32) void {
         e.setPipeline(k.embed_wide);
         bind(e, .{ ids, tok_emb, streams });
         e.setValue(D, 3);
         e.dispatchThreads(mtl.Size.of(D / 4, rows, 1), mtl.Size.of(256, 1, 1));
     }
-
     pub fn embedSingle(k: *const Kernels, e: mtl.ComputeEncoder, ids: Ref, tok_emb: Ref, out: Ref, rows: u32, D: u32) void {
         e.setPipeline(k.embed_single);
         bind(e, .{ ids, tok_emb, out });
         e.setValue(D, 3);
         e.dispatchThreads(mtl.Size.of(D / 4, rows, 1), mtl.Size.of(256, 1, 1));
     }
-
     pub fn wideReadNorm(k: *const Kernels, e: mtl.ComputeEncoder, streams: Ref, rl1: Ref, nw1: Ref, out1: Ref, rl2: ?Ref, nw2: ?Ref, out2: ?Ref, args: WideArgs) void {
         var a = args;
         a.has_read2 = @intFromBool(rl2 != null);
@@ -257,7 +256,6 @@ pub const Kernels = struct {
         e.setValue(a, 7);
         e.dispatchGroups(mtl.Size.of(a.rows, 1, 1), mtl.Size.of(256, 1, 1));
     }
-
     pub fn wideWriteRead(k: *const Kernels, e: mtl.ComputeEncoder, streams: Ref, upd: Ref, extra: ?Ref, wl: Ref, ret: Ref, rl1: Ref, nw1: Ref, out1: Ref, rl2: ?Ref, nw2: ?Ref, out2: ?Ref, args: WideArgs) void {
         var a = args;
         a.has_extra = @intFromBool(extra != null);
@@ -267,7 +265,6 @@ pub const Kernels = struct {
         e.setValue(a, 11);
         e.dispatchGroups(mtl.Size.of(a.rows, 1, 1), mtl.Size.of(256, 1, 1));
     }
-
     pub fn wideReadNormFast(
         k: *const Kernels,
         e: mtl.ComputeEncoder,
@@ -285,7 +282,6 @@ pub const Kernels = struct {
         e.setValue(args, 7);
         e.dispatchGroups(mtl.Size.of(args.rows, 1, 1), mtl.Size.of(256, 1, 1));
     }
-
     pub fn wideWriteReadFast(
         k: *const Kernels,
         e: mtl.ComputeEncoder,
@@ -305,7 +301,6 @@ pub const Kernels = struct {
         e.setValue(args, 9);
         e.dispatchGroups(mtl.Size.of(args.rows, 1, 1), mtl.Size.of(256, 1, 1));
     }
-
     pub fn wideWrite(k: *const Kernels, e: mtl.ComputeEncoder, streams: Ref, upd: Ref, extra: ?Ref, wl: Ref, ret: Ref, args: WideArgs) void {
         var a = args;
         a.has_extra = @intFromBool(extra != null);
@@ -314,14 +309,12 @@ pub const Kernels = struct {
         e.setValue(a, 5);
         e.dispatchThreads(mtl.Size.of(a.D, a.rows, 1), mtl.Size.of(256, 1, 1));
     }
-
     pub fn rmsNorm(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, rows: u32, a: NormArgs) void {
         e.setPipeline(k.rms_norm);
         bind(e, .{ x, w, y });
         e.setValue(a, 3);
         e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
     }
-
     pub fn addRmsNorm(k: *const Kernels, e: mtl.ComputeEncoder, res: Ref, upd: Ref, extra: ?Ref, w: Ref, y: Ref, args: WideArgs) void {
         var a = args;
         a.has_extra = @intFromBool(extra != null);
@@ -330,21 +323,18 @@ pub const Kernels = struct {
         e.setValue(a, 5);
         e.dispatchGroups(mtl.Size.of(a.rows, 1, 1), mtl.Size.of(256, 1, 1));
     }
-
     pub fn layerNorm(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: Ref, b: Ref, y: Ref, rows: u32, a: NormArgs) void {
         e.setPipeline(k.layer_norm);
         bind(e, .{ x, w, b, y });
         e.setValue(a, 4);
         e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
     }
-
     pub fn concat2(k: *const Kernels, e: mtl.ComputeEncoder, a_in: Ref, b_in: Ref, out: Ref, rows: u32, D: u32) void {
         e.setPipeline(k.p_concat2);
         bind(e, .{ a_in, b_in, out });
         e.setValue(D, 3);
         e.dispatchThreads(mtl.Size.of(D / 4, rows, 1), mtl.Size.of(256, 1, 1));
     }
-
     pub fn mtpPrep(k: *const Kernels, e: mtl.ComputeEncoder, ids: Ref, tok_emb: Ref, h_in: Ref, norm_e: Ref, norm_h: Ref, cat_out: Ref, rows: u32, a: NormArgs) void {
         e.setPipeline(k.mtp_prep);
         bind(e, .{ ids, tok_emb, h_in, norm_e, norm_h, cat_out });
@@ -507,12 +497,14 @@ pub const Kernels = struct {
     pub fn dsaIxScores(k: *const Kernels, e: mtl.ComputeEncoder, q_ix: Ref, w_ix: Ref, ix: Ref, mrows: Ref, scores: Ref, active_len: u32, single_slot: bool, a: DsaArgs) void {
         prefill_k.dsaIxScores(k, e, q_ix, w_ix, ix, mrows, scores, active_len, single_slot, a);
     }
-
     pub fn dsaIxTopk(k: *const Kernels, e: mtl.ComputeEncoder, scores: Ref, mrows: Ref, topk_idx: Ref, a: DsaArgs) void {
         e.setPipeline(k.dsa_ix_topk);
         bind(e, .{ scores, mrows, topk_idx });
         e.setValue(a, 3);
         e.dispatchGroups(mtl.Size.of(a.rows, 1, 1), mtl.Size.of(256, 1, 1));
+    }
+    pub fn dsaIxTopkMt(k: *const Kernels, e: mtl.ComputeEncoder, scores: Ref, mrows: Ref, ph: Ref, meta: Ref, eq: Ref, topk: Ref, len: u32, a: DsaArgs) void {
+        prefill_k.dsaIxTopkMt(k, e, scores, mrows, ph, meta, eq, topk, len, a);
     }
 
     pub fn dsaMqaDirect(k: *const Kernels, e: mtl.ComputeEncoder, qkv: Ref, kv: Ref, mrows: Ref, topk_idx: Ref, out: Ref, a: DsaArgs) void {
@@ -540,13 +532,18 @@ pub const Kernels = struct {
         e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(128, 1, 1));
     }
 
+    pub fn mtpBatchPick(k: *const Kernels, e: mtl.ComputeEncoder, short_ids: Ref, lut: Ref, draft_ids: Ref, held_out: Ref, a: BatchPickArgs) void {
+        e.setPipeline(k.mtp_batch_pick);
+        bind(e, .{ short_ids, lut, draft_ids, held_out });
+        e.setValue(a, 4);
+        e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(32, 1, 1));
+    }
     pub fn treePickDraftIds(k: *const Kernels, e: mtl.ComputeEncoder, short_ids: Ref, short_probs: Ref, lut: Ref, held_gpu: Ref, next_ids: Ref, alt_ids: Ref, alt_probs: Ref, a: TreePickArgs) void {
         e.setPipeline(k.tree_pick_draft_ids);
         bind(e, .{ short_ids, short_probs, lut, held_gpu, next_ids, alt_ids, alt_probs });
         e.setValue(a, 7);
         e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(1, 1, 1));
     }
-
     pub fn gdpTreeConv(k: *const Kernels, e: mtl.ComputeEncoder, qkvg: Ref, parents: Ref, t_qk: Ref, t_v: Ref, t_gb: Ref, conv_tree: Ref, st: GdpState, w: GdpWeights, a: TreeGdpArgs) void {
         e.setPipeline(k.gdp_tree_conv);
         bind(e, .{ qkvg, parents, t_qk, t_v, t_gb, conv_tree });
@@ -555,14 +552,12 @@ pub const Kernels = struct {
         e.setValue(a, 8);
         e.dispatchGroups(mtl.Size.of(a.h_num, 1, 1), mtl.Size.of(256, 1, 1));
     }
-
     pub fn gdpTreeStep(k: *const Kernels, e: mtl.ComputeEncoder, t_qk: Ref, t_v: Ref, t_gb: Ref, qkvg: Ref, parents: Ref, s_comm: Ref, s_tree: Ref, gdp_u: Ref, a: TreeGdpArgs) void {
         e.setPipeline(if (a.rows <= 8) k.gdp_tree_step_r8 else k.gdp_tree_step);
         bind(e, .{ t_qk, t_v, t_gb, qkvg, parents, s_comm, s_tree, gdp_u });
         e.setValue(a, 8);
         e.dispatchGroups(mtl.Size.of(a.h_num, 64, 1), mtl.Size.of(32, 1, 1));
     }
-
     pub fn gdpTreeOnorm(k: *const Kernels, e: mtl.ComputeEncoder, gdp_u: Ref, o_norm: Ref, y: Ref, a: TreeGdpArgs) void {
         e.setPipeline(k.gdp_tree_onorm);
         bind(e, .{ gdp_u, o_norm, y });

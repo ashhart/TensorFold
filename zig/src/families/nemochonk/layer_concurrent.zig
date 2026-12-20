@@ -85,7 +85,7 @@ pub fn runGdpMoeConcurrent(
         }, sc.ref("lbf11_xp"));
         layer.sync(e);
 
-        k.wideWriteRead(e, sc.ref("streams"), sc.ref("m_out"), null, attn_conn.write_logit, attn_conn.ret_logit, ffn_conn.read_logit, ffn_norm, sc.ref("x_ffn"), null, null, null, wide_args);
+        k.wideWriteReadFast(e, sc.ref("streams"), sc.ref("m_out"), null, ffn_norm, sc.ref("x_ffn"), null, null, sc.ref("x_ffn_aux"), null, .{ .D = H, .rows = rows, .eps = c.norm_eps, .flags = layer.wideAuxFlags(rows, false, false, x.has_aux, false), .ww = attn_conn.ww, .rt = attn_conn.rt, .f1 = ffn_conn.rd, .f2 = .{ 0, 0, 0 } });
         layer.sync(e);
 
         layer.encodeMoeSharedW1(x, e, m, rows);
@@ -319,11 +319,11 @@ pub fn runDsaMoeConcurrent(
             sub_a.rows = sub_r;
             sub_a.row_base = rb;
             sub_a.scores_stride = s_stride;
-            k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, mrows, sc.ref("ix_scores"), active_len, sc.nseg == 1, sub_a);
+            layer.encodeDsaIxScores(x, e, ix_cache, mrows, active_len, s_stride, sub_a);
             layer.stepRoutedStage(x, e, m, rows, &stage);
             layer.sync(e);
-            k.dsaIxTopk(e, sc.ref("ix_scores"), mrows, sc.ref("topk_idx"), sub_a);
             layer.stepRoutedStage(x, e, m, rows, &stage);
+            layer.encodeDsaIxTopk(x, e, mrows, active_len, sub_a);
             layer.sync(e);
             rb += sub_r;
         }

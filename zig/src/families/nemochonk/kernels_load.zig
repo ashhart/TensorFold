@@ -3,6 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const Kernels = @import("kernels.zig").Kernels;
 const lbf = @import("kernels_lbf11.zig");
+const ks = @import("kernels_sample.zig");
 
 /// Loads a Metal 4 NAX pipeline only on Apple10/M5+ (tensorUnits), avoiding M1-M4 emulated matmul2d.
 pub fn loadOptionalNax(comptime PipelineT: type, device: anytype, lib: anytype, name: []const u8) ?PipelineT {
@@ -56,6 +57,7 @@ pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {
     k.wide_write = try mtl.Pipeline.init(device, lib, "nc_wide_write", false);
     k.gather_bf16_rows = try mtl.Pipeline.init(device, lib, "nc_gather_bf16_rows", false);
     k.tree_pick_draft_ids = try mtl.Pipeline.init(device, lib, "nc_tree_pick_draft_ids", false);
+    k.mtp_batch_pick = try mtl.Pipeline.init(device, lib, "nc_mtp_batch_pick", false);
     k.rms_norm = try mtl.Pipeline.init(device, lib, "nc_rms_norm", false);
     k.add_rms_norm = try mtl.Pipeline.init(device, lib, "nc_add_rms_norm", false);
     k.layer_norm = try mtl.Pipeline.init(device, lib, "nc_layer_norm", false);
@@ -95,6 +97,7 @@ pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {
         k.bf16_lmhead_tree[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&tb, "nc_bf16_u4_lmhead_argmax_r{d}", .{rb}), false);
     }
     k.lbf11 = try lbf.Pipelines.load(device, lib);
+    k.sample = try ks.Pipelines.load(device, lib);
     k.bf16_nax_tree_bf16 = loadOptionalNax(mtl.Pipeline, device, lib, "nc_bf16_nax_tree_bf16");
     k.bf16_nax_tree_f32 = loadOptionalNax(mtl.Pipeline, device, lib, "nc_bf16_nax_tree_f32");
     k.bf16_nax_64_bf16 = loadOptionalNax(mtl.Pipeline, device, lib, "nc_bf16_nax_64_bf16");
@@ -158,7 +161,12 @@ pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {
     k.dsa_kv_ix_write = try mtl.Pipeline.init(device, lib, "nc_dsa_kv_ix_write", false);
     k.dsa_ix_scores = try mtl.Pipeline.init(device, lib, "nc_dsa_ix_scores", false);
     k.dsa_ix_scores_nax = loadOptionalNax(mtl.Pipeline, device, lib, "nc_dsa_ix_scores_nax");
+    k.dsa_ix_scores_nax16 = loadOptionalNax(mtl.Pipeline, device, lib, "nc_dsa_ix_scores_nax16");
     k.dsa_ix_topk = try mtl.Pipeline.init(device, lib, "nc_dsa_ix_topk", false);
+    for (0..4) |i| {
+        var b: [32]u8 = undefined;
+        k.dsa_ix_topk_mt[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&b, "nc_dsa_ix_topk_mt_p{d}", .{i + 1}), false);
+    }
     k.dsa_mqa_direct = try mtl.Pipeline.init(device, lib, "nc_dsa_mqa_direct", false);
     k.dsa_mqa_nax = loadOptionalNax(mtl.Pipeline, device, lib, "nc_dsa_mqa_nax");
     k.dsa_mqa_nax_sparse = loadOptionalNax(mtl.Pipeline, device, lib, "nc_dsa_mqa_nax_sparse");
@@ -175,6 +183,7 @@ pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {
 pub fn deinit(k: *Kernels) void {
     k.vis.deinit();
     k.lbf11.deinit();
+    k.sample.deinit();
     for (0..3) |i| k.bf16_lmhead_tree[i].deinit();
     inline for (@typeInfo(Kernels).@"struct".field_names, @typeInfo(Kernels).@"struct".field_types) |f, T| {
         if (T == mtl.Pipeline) @field(k, f).deinit();

@@ -195,3 +195,20 @@ inline float4 nc_wf_round_bf4(float4 v) {
     cnt++;
   }
 }
+
+struct BatchPickArgs { uint batch; uint depth; uint stride_k; uint has_lut; };
+
+[[kernel, max_total_threads_per_threadgroup(32)]] void nc_mtp_batch_pick(
+    device const uint* short_ids [[buffer(0)]],
+    device const uint* lut [[buffer(1)]],
+    device uint* draft_ids [[buffer(2)]],
+    device uint* held_out [[buffer(3)]],
+    constant BatchPickArgs& a [[buffer(4)]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  if (lane < a.batch) {
+    const uint raw = short_ids[lane * a.stride_k];
+    const uint tok = (a.has_lut != 0u) ? lut[raw] : raw;
+    draft_ids[lane] = tok;
+    held_out[a.depth * a.batch + lane] = tok;
+  }
+}

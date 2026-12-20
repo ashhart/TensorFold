@@ -3,6 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const Config = @import("config.zig").Config;
 const kernels = @import("kernels.zig");
+const ks = @import("kernels_sample.zig");
 const State = @import("state.zig").State;
 
 pub const Segment = struct {
@@ -71,6 +72,9 @@ pub const Scratch = struct {
     rows: u32 = 0,
     nseg: u32 = 0,
     max_pos: u32 = 0,
+    seg_first: [8]u32 = @splat(0),
+    seg_rows: [8]u32 = @splat(0),
+    seg_max_pos: [8]u32 = @splat(0),
     gdp_chunk_ok: bool = false,
     gdp_commit_nokept: bool = false,
     gdp_chunk_slot: u32 = 0,
@@ -114,6 +118,9 @@ pub const Scratch = struct {
     ix_w: mtl.Buffer, // [R, 4] bf16
     ix_scores: mtl.Buffer, // [ix_rows_max, max_ctx] f32
     topk_idx: mtl.Buffer, // [R, 2048] u32
+    topk_mt_hist: mtl.Buffer,
+    topk_mt_meta: mtl.Buffer,
+    topk_mt_eq: mtl.Buffer,
     dsa_partial: mtl.Buffer, // [min(R, 64), 16, 16, 258] f32
 
     // Dense FFN scratch
@@ -163,6 +170,10 @@ pub const Scratch = struct {
     grammar_bits: mtl.Buffer, // [logits_rows_max, ceil(vocab/32)] u32
     argmax_part: mtl.Buffer, // [logits_rows, 128] uint2
     tokens: mtl.Buffer, // [R] u32
+    sample_meta: mtl.Buffer,
+    sample_masks: mtl.Buffer,
+    sample_row_max: mtl.Buffer,
+    sample_race_part: mtl.Buffer,
 
     // Speculative tree verification & batched MTP tree drafting buffers
     tree_parents: mtl.Buffer, // [16] i32 (Shared)
@@ -203,6 +214,9 @@ pub const Scratch = struct {
         s.rows = 0;
         s.nseg = 0;
         s.max_pos = 0;
+        s.seg_first = @splat(0);
+        s.seg_rows = @splat(0);
+        s.seg_max_pos = @splat(0);
         s.gdp_chunk_ok = false;
         s.gdp_chunk_slot = 0;
         s.force_seq_gdp = false;
@@ -227,6 +241,8 @@ pub const Scratch = struct {
             .{ "short_out_ids", 256 },
             .{ "short_out_probs", 256 },
             .{ "tokens", R * 4 },
+            .{ "sample_meta", @as(usize, logits_rows) * @sizeOf(ks.SampleRowMeta) },
+            .{ "sample_masks", @as(usize, logits_rows) * ((c.vocab + 31) / 32) * 4 },
             .{ "tree_parents", 16 * 4 },
             .{ "tree_anc_mask", 16 * 8 },
             .{ "tree_accept_ids", 16 * 4 },
@@ -259,6 +275,9 @@ pub const Scratch = struct {
             .{ "ix_w", R * c.ix_heads * 2 },
             .{ "ix_scores", ix_floats * 4 },
             .{ "topk_idx", R * c.dsa_topk * 4 },
+            .{ "topk_mt_hist", 16 * 16 * 2048 * 4 },
+            .{ "topk_mt_meta", 16 * 144 },
+            .{ "topk_mt_eq", 16 * 16384 * 8 },
             .{ "dsa_partial", partial_rows * c.attn_heads * 16 * (c.head_dim + 2) * 4 },
             .{ "dense_act", R * c.dense_inter * 2 },
             .{ "rlogits", R * c.experts * 4 },
@@ -270,6 +289,8 @@ pub const Scratch = struct {
             .{ "where", P * 4 },
             .{ "xp_tiles", tiles_max * 16 },
             .{ "xp_ind", 64 },
+            .{ "sample_row_max", @as(usize, logits_rows) * 4 },
+            .{ "sample_race_part", @as(usize, logits_rows) * 64 * 16 },
             .{ "xp_x_sorted", P * c.latent * 2 },
             .{ "xp_tiles_b", 9 * @as(usize, b_stride) * 16 },
             .{ "xp_ind_p4", 72 * 4 },
@@ -346,6 +367,11 @@ pub const Scratch = struct {
                 mr[first + r] = .{ .slot = g.slot, .pos = pos };
                 if (pos > max_pos) max_pos = pos;
             }
+            if (j < 8) {
+                s.seg_first[j] = first;
+                s.seg_rows[j] = g.rows;
+                s.seg_max_pos[j] = st.pos + g.rows - 1;
+            }
             first += g.rows;
         }
         s.is_tree = false;
@@ -394,6 +420,9 @@ pub const Scratch = struct {
         s.rows = rows;
         s.nseg = 1;
         s.max_pos = st.pos + max_d;
+        s.seg_first[0] = 0;
+        s.seg_rows[0] = rows;
+        s.seg_max_pos[0] = st.pos + max_d;
         s.gdp_chunk_ok = false;
         s.gdp_commit_nokept = false;
         s.gdp_chunk_slot = slot;

@@ -257,6 +257,8 @@ pub const TreePickArgs = extern struct {
     next_dst: [16]u32 = @splat(0),
 };
 
+pub const BatchPickArgs = extern struct { batch: u32, depth: u32, stride_k: u32, has_lut: u32 };
+
 test "packed-only projections retain their valid representation" {
     const testing = @import("std").testing;
     var a = DenseArgs{ .K = 64, .N = 64, .rows = 1, .x_stride = 64, .y_stride = 64 };

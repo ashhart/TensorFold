@@ -9,8 +9,10 @@ const State = @import("state.zig").State;
 const Scratch = @import("round.zig").Scratch;
 const forward = @import("forward.zig");
 const layer = @import("layer.zig");
-const prefill_mod = @import("backend_prefill.zig");
 const draw32 = @import("draw32.zig");
+const sample_mod = @import("backend_sample.zig");
+const batch_draft = @import("backend_tree_batch.zig");
+const prefill_mod = @import("backend_prefill.zig");
 const Metal = @import("backend.zig").Metal;
 const window = @import("backend.zig").window;
 
@@ -407,6 +409,7 @@ pub fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
         return;
     }
     try m.finishPendingDraft();
+    if (requests.len > 1 and try batch_draft.draftSharedBatch(m, requests)) return;
     const H: usize = m.graph.c.hidden;
 
     for (requests) |r| {
@@ -524,11 +527,8 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
     const gpu_gumbel = !is_greedy and w.masks.len == 0 and o.rows.len == 0 and m.graph.model.head.lm_head.lbf11 != null and draw32.canFusedGumbel(w.stream.sampling.?);
     const argmax_only = (is_greedy or gpu_gumbel) and w.masks.len == 0 and o.rows.len == 0;
     const sa = if (gpu_gumbel) draw32.fusedGumbelArgs(w.stream.sampling.?, w.positions[0..rows]) else kernels.Lbf11SampleArgs{};
-    const gpu_draw = !argmax_only and draw32.canGpuDrawWindows(&.{w}, &.{o});
-    const plan: ?draw32.Plan = if (gpu_draw)
-        draw32.Plan.initWindows(&.{w}, vocab, m.scratch.grammar_bits.slice(u32, rows * draw32.maskWords(vocab)))
-    else
-        null;
+    const splan = if (!argmax_only) sample_mod.prepareWindow(&m.scratch, w, 0, vocab) else sample_mod.Plan{};
+    const need_gpu_sample = !argmax_only and (splan.any_sampled or splan.any_mask);
     {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
@@ -542,20 +542,12 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
             .logits_rows = @intCast(rows),
             .logits_only_argmax = argmax_only,
             .sample_args = sa,
-            .skip_argmax = gpu_draw,
+            .skip_argmax = need_gpu_sample,
             .taps = m.tapCtx(),
         });
-        if (plan) |*p| {
-            draw32.encodeMaskAndDraw(
-                m.k,
-                enc,
-                m.scratch.ref("logits"),
-                m.scratch.ref("grammar_bits"),
-                m.scratch.ref("argmax_part"),
-                m.scratch.ref("tokens"),
-                p,
-                vocab,
-            );
+        if (need_gpu_sample) {
+            layer.sync(enc);
+            sample_mod.encode(m.k, &m.scratch, enc, @intCast(rows), vocab, splan);
         }
         enc.end();
         cb.commit();
@@ -572,16 +564,7 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
     const all_hf = m.scratch.h_final.slice(u8, rows * H * 2);
     if (w.held > 0) @memcpy(o.drafts[0..w.held], rec.held[0..w.held]);
     if (w.tokens.len > 0) @memcpy(o.drafts[w.held..][0..w.tokens.len], w.tokens);
-    if (argmax_only or gpu_draw) {
-        @memcpy(o.sampled, all_toks);
-    } else {
-        const all_logits = m.scratch.logits.slice(f32, rows * vocab);
-        const words = draw32.maskWords(vocab);
-        for (o.sampled, 0..) |*sampled, r| {
-            const mask = if (w.masks.len >= (r + 1) * words) w.masks[r * words ..][0..words] else &.{};
-            sampled.* = try prefill_mod.draw(m, w.stream, all_logits[r * vocab ..][0..vocab], all_toks[r], w.positions[r], mask);
-        }
-    }
+    @memcpy(o.sampled, all_toks);
     if (m.use_mtp) {
         const dst_base = @as(usize, slot) * window * H * 2;
         const dst = m.slot_verify_h.slice(u8, m.slots.len * window * H * 2)[dst_base .. dst_base + rows * H * 2];

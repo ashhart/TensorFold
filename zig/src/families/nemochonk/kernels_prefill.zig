@@ -81,7 +81,14 @@ pub fn dsaIxScores(
     single_slot: bool,
     a: DsaArgs,
 ) void {
-    if (single_slot and a.rows >= 16) if (k.dsa_ix_scores_nax) |p| {
+    if (single_slot and a.rows <= 16) if (k.dsa_ix_scores_nax16) |p| {
+        e.setPipeline(p);
+        bind(e, .{ q_ix, w_ix, ix, mrows, scores });
+        e.setValue(a, 5);
+        e.dispatchGroups(mtl.Size.of((active_len + 63) / 64, 1, 1), mtl.Size.of(128, 1, 1));
+        return;
+    };
+    if (single_slot and a.rows > 16) if (k.dsa_ix_scores_nax) |p| {
         e.setPipeline(p);
         bind(e, .{ q_ix, w_ix, ix, mrows, scores });
         e.setValue(a, 5);
@@ -92,6 +99,31 @@ pub fn dsaIxScores(
     bind(e, .{ q_ix, w_ix, ix, mrows, scores });
     e.setValue(a, 5);
     e.dispatchGroups(mtl.Size.of((active_len + 31) / 32, a.rows, 1), mtl.Size.of(128, 1, 1));
+}
+
+pub fn dsaIxTopkMt(k: *const Kernels, e: mtl.ComputeEncoder, scores: Ref, mrows: Ref, part_hist: Ref, meta: Ref, eq_cand: Ref, topk_idx: Ref, active_len: u32, a: DsaArgs) void {
+    var ma = a;
+    ma.splits = if (active_len >= 131072) 16 else 8;
+    const tg = mtl.Size.of(256, 1, 1);
+    e.setPipeline(k.dsa_ix_topk_mt[0]);
+    bind(e, .{ scores, mrows, part_hist });
+    e.setValue(ma, 3);
+    e.dispatchGroups(mtl.Size.of(ma.splits, ma.rows, 1), tg);
+    if (e.dispatchType() == .concurrent) e.barrier();
+    e.setPipeline(k.dsa_ix_topk_mt[1]);
+    bind(e, .{ part_hist, mrows, meta });
+    e.setValue(ma, 3);
+    e.dispatchGroups(mtl.Size.of(ma.rows, 1, 1), tg);
+    if (e.dispatchType() == .concurrent) e.barrier();
+    e.setPipeline(k.dsa_ix_topk_mt[2]);
+    bind(e, .{ scores, mrows, meta, topk_idx, eq_cand });
+    e.setValue(ma, 5);
+    e.dispatchGroups(mtl.Size.of(ma.splits, ma.rows, 1), tg);
+    if (e.dispatchType() == .concurrent) e.barrier();
+    e.setPipeline(k.dsa_ix_topk_mt[3]);
+    bind(e, .{ scores, mrows, meta, eq_cand, topk_idx });
+    e.setValue(ma, 5);
+    e.dispatchGroups(mtl.Size.of(ma.rows, 1, 1), tg);
 }
 
 pub fn dsaMqaDirect(

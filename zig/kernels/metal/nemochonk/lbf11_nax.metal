@@ -382,4 +382,63 @@ union LmhDb32Scratch {
     if (lane == 0u) parts[ulong(r) * ntg + tg] = uint2(as_type<uint>(lv), lid);
   }
 }
+
+// Wave-4 LBF11 NAX: (A) non-PF w256_n16 (2.37-2.46ms lm_head!), (B) n8_sk2 (K=64 & K=256), (C) n8_s2_sk2 (128th 8KB)!
+template <typename OutT>
+[[kernel, max_total_threads_per_threadgroup(128)]] void nc_lbf11_nax_w256_n16_impl(
+    device const bfloat* X [[buffer(0)]], device const uchar* data [[buffer(1)]],
+    device const uchar* esc [[buffer(2)]], device const uint4* row_esc [[buffer(3)]],
+    device OutT* Y [[buffer(4)]], constant Lbf11Args& a [[buffer(5)]],
+    uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  using namespace mpp::tensor_ops;
+  threadgroup bfloat sm_w[16u * 256u];
+  const uint n0 = tg.x * 16u, row0 = tg.y * 16u;
+  if (n0 >= a.N || row0 >= a.rows) return;
+  const uint rows_rem = min(16u, a.rows - row0), cols_rem = min(16u, a.N - n0);
+  const uint n_waves = ((a.K >> 3) + 31u) >> 5;
+  const ulong row_stride = ulong(n_waves) * LBF11_WAVE_BYTES;
+  constexpr auto desc = matmul2d_descriptor(16, 16, 64, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+  matmul2d<desc, execution_simdgroups<4>> op;
+  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tx(const_cast<device bfloat*>(X + ulong(row0) * a.x_stride), dextents<int32_t, 2>(int(a.x_stride), int(rows_rem)));
+  tensor<threadgroup bfloat, extents<int32_t, 256, 16>, tensor_inline> tw(sm_w, extents<int32_t, 256, 16>());
+  auto a0 = tx.slice(0, 0); auto b0 = tw.slice(0, 0);
+  auto tot = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(a0)>, metal::remove_addrspace_t<decltype(b0)>, float>();
+  #pragma clang loop unroll(full)
+  for (ushort i = 0; i < tot.get_capacity(); ++i) tot[i] = 0.0f;
+  uint esc_cur[4];
+  #pragma clang loop unroll(full)
+  for (uint p = 0u; p < 4u; ++p) esc_cur[p] = row_esc[min(n0 + sg * 4u + p, a.N - 1u)].x;
+  for (uint wv = 0u; wv < n_waves; ++wv) {
+    const ulong woff = ulong(wv) * LBF11_WAVE_BYTES;
+    #pragma clang loop unroll(full)
+    for (uint p = 0u; p < 4u; ++p) {
+      device const uchar* wp = data + ulong(min(n0 + sg * 4u + p, a.N - 1u)) * row_stride + woff;
+      const uint2 sm2 = reinterpret_cast<device const uint2*>(wp)[lane];
+      const uint bits24 = uint(reinterpret_cast<device const ushort*>(wp + 256u)[lane]) | (uint(wp[320u + lane]) << 16);
+      *reinterpret_cast<threadgroup uint4*>(sm_w + (sg * 4u + p) * 256u + (lane << 3)) = nc_lbf11_unpack8(sm2, bits24, esc, esc_cur[p], a.base_pair);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint k_base = wv << 8;
+    #pragma clang loop unroll(full)
+    for (uint s = 0u; s < 4u; ++s) { const uint k0 = k_base + (s << 6); if (k0 < a.K) { auto ak = tx.slice(int(k0), 0); auto bk = tw.slice(int(s << 6), 0); op.run(ak, bk, tot); } }
+    if (wv + 1u < n_waves) threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+  #pragma clang loop unroll(full)
+  for (ushort i = 0; i < tot.get_capacity(); ++i) {
+    if (tot.is_valid_element(i)) {
+      auto idx = tot.get_multidimensional_index(i);
+      const uint r = uint(idx[1]), col = uint(idx[0]);
+      if (r < rows_rem && col < cols_rem) {
+        float v = tot[i]; if (a.clamp_scale > 0.0f) v = nc_clamped_relu2(v, a.clamp_scale);
+        const uint ng = n0 + col;
+        if ((a.flags & 1u) != 0u) { const uint d8 = ng >> 3, sub8 = ng & 7u, w = d8 >> 5, ln = d8 & 31u; Y[(ulong(w * a.rows + (row0 + r)) * 32ul + ln) * 8ul + sub8] = OutT(v); }
+        else Y[ulong(row0 + r) * a.y_stride + ng] = OutT(v);
+      }
+    }
+  }
+}
+
+template [[host_name("nc_lbf11_nax_w256_n16_f32")]]      kernel void nc_lbf11_nax_w256_n16_impl<float>(device const bfloat*, device const uchar*, device const uchar*, device const uint4*, device float*, constant Lbf11Args&, uint2, uint, uint);
+
 #endif

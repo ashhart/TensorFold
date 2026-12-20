@@ -213,3 +213,89 @@ struct DsaTreeArgs {
     }
   }
 }
+
+#if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
+#include <metal_tensor>
+#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+struct DsaRow { uint slot; uint pos; };
+struct DsaArgs { uint rows; uint slot_keys; uint topk; uint use_sparse; uint splits; uint qkv_stride; uint has_ix; uint row_base; uint scores_stride; uint n_heads; uint ix_heads; float ix_w_scale; };
+
+// Row-invariant 16x64x128 NAX DSA Indexer Scores for single-slot decode/tree verify (rows=1..16, 0-ULP!).
+[[kernel, max_total_threads_per_threadgroup(128)]] void nc_dsa_ix_scores_nax16(
+    device const bfloat* q_ix [[buffer(0)]],
+    device const bfloat* w_ix [[buffer(1)]],
+    device const uchar* ix_cache [[buffer(2)]],
+    device const DsaRow* mrows [[buffer(3)]],
+    device float* scores [[buffer(4)]],
+    constant DsaArgs& a [[buffer(5)]],
+    uint2 tg [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]]) {
+  using namespace mpp::tensor_ops;
+  const uint r0 = tg.y * 16u;
+  if (r0 >= a.rows) return;
+  const uint j0 = tg.x * 64u;
+  const uint q_rem = min(16u, a.rows - r0);
+  const uint n_ix = a.ix_heads;
+
+  threadgroup uint sm_cend[16];
+  threadgroup float sm_w[16][8];
+  if (tid < q_rem) {
+    const uint r = a.row_base + r0 + tid;
+    sm_cend[tid] = mrows[r].pos + 1u;
+    device const bfloat* wr = w_ix + ulong(r) * n_ix;
+    for (uint h = 0u; h < n_ix; ++h) sm_w[tid][h] = float(wr[h]) * a.ix_w_scale;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  uint max_cend = 0u;
+  for (uint r = 0u; r < q_rem; ++r) max_cend = max(max_cend, sm_cend[r]);
+  if (max_cend <= a.topk || j0 >= max_cend) return;
+  const uint k_rem = min(64u, max_cend - j0);
+  const ulong slot_off = ulong(mrows[a.row_base + r0].slot) * a.slot_keys;
+  const uint stride = (a.scores_stride != 0u) ? a.scores_stride : a.slot_keys;
+
+  constexpr auto desc = matmul2d_descriptor(
+      16, 64, 128, false, true, false, matmul2d_descriptor::mode::multiply);
+  matmul2d<desc, execution_simdgroups<4>> op;
+  device bfloat* q_base = const_cast<device bfloat*>(q_ix + ulong(a.row_base + r0) * (n_ix * 128u));
+  device bfloat* k_base = const_cast<device bfloat*>(
+      reinterpret_cast<device const bfloat*>(ix_cache) + (slot_off + j0) * 128u);
+  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tq(
+      q_base, dextents<int32_t, 2>(int(n_ix * 128u), int(q_rem)));
+  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tk(
+      k_base, dextents<int32_t, 2>(128, int(k_rem)));
+  auto q0s = tq.slice(0, 0);
+  auto k0s = tk.slice(0, 0);
+  auto acc = op.template get_destination_cooperative_tensor<
+      metal::remove_addrspace_t<decltype(q0s)>, metal::remove_addrspace_t<decltype(k0s)>, float>();
+  auto dh = acc;
+  #pragma clang loop unroll(full)
+  for (ushort i = 0; i < acc.get_capacity(); ++i) acc[i] = 0.0f;
+
+  for (uint h = 0u; h < n_ix; ++h) {
+    auto qh = tq.slice(int(h * 128u), 0);
+    op.run(qh, k0s, dh);
+    #pragma clang loop unroll(full)
+    for (ushort i = 0; i < dh.get_capacity(); ++i) {
+      if (dh.is_valid_element(i)) {
+        const float v = dh[i];
+        if (v > 0.0f) {
+          const uint rl = uint(dh.get_multidimensional_index(i)[1]);
+          if (rl < q_rem) acc[i] = fma(sm_w[rl][h], v, acc[i]);
+        }
+      }
+    }
+  }
+  device float* dst = scores + ulong(r0) * stride + j0;
+  #pragma clang loop unroll(full)
+  for (ushort i = 0; i < acc.get_capacity(); ++i) {
+    if (acc.is_valid_element(i)) {
+      auto idx = acc.get_multidimensional_index(i);
+      const uint rl = uint(idx[1]), cl = uint(idx[0]);
+      if (rl < q_rem && sm_cend[rl] > a.topk && (j0 + cl) < sm_cend[rl]) {
+        dst[ulong(rl) * stride + cl] = acc[i];
+      }
+    }
+  }
+}
+#endif

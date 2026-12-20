@@ -230,8 +230,10 @@ pub fn encodeTarget(
                 .x_stride = H,
                 .y_stride = c.vocab,
             }, sc.ref("lbf11_xp"));
-            sync(e);
-            if (!opts.skip_argmax) k.argmaxF32(e, sc.ref("logits"), sc.ref("argmax_part"), sc.ref("tokens"), lr, c.vocab);
+            if (!opts.skip_argmax) {
+                sync(e);
+                k.argmaxF32(e, sc.ref("logits"), sc.ref("argmax_part"), sc.ref("tokens"), lr, c.vocab);
+            }
         }
     }
 }

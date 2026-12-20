@@ -206,8 +206,8 @@ pub fn runDsaMoeTreeConcurrent(
         k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, true, ia);
         layer.stepRoutedStage(x, e, m, rows, &stage);
         layer.sync(e);
-        k.dsaIxTopk(e, sc.ref("ix_scores"), ix_mrows, sc.ref("topk_idx"), ia);
         layer.stepRoutedStage(x, e, m, rows, &stage);
+        layer.encodeDsaIxTopk(x, e, ix_mrows, prefix_len, ia);
         layer.sync(e);
     }
 
@@ -342,7 +342,7 @@ pub fn runDsaTree(
         };
         k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, true, ia);
         layer.sync(e);
-        k.dsaIxTopk(e, sc.ref("ix_scores"), ix_mrows, sc.ref("topk_idx"), ia);
+        layer.encodeDsaIxTopk(x, e, ix_mrows, prefix_len, ia);
         layer.sync(e);
     };
     k.dsaTreeMqaSplit(e, qkv_all, .{ .buf = kv_cache }, sc.ref("topk_idx"), anc_mask, sc.ref("dsa_partial"), ta);
