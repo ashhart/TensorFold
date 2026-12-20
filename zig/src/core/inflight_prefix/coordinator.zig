@@ -60,6 +60,12 @@ pub const Coordinator = struct {
     config: Config,
     requests: []?Request,
     entries: []?Entry,
+    // key -> entries slot, so membership checks are O(1) instead of rescanning entries.
+    entry_index: std.AutoHashMapUnmanaged(Key, u32),
+    // Free entry slots, descending; the back is always the smallest free index.
+    free_slots: std.ArrayListUnmanaged(usize),
+    // key -> lowest live follower id, rebuilt per pass over requests' chains.
+    follower_scratch: std.AutoHashMapUnmanaged(Key, RequestId),
     counters: Counters = .{},
     next_id: RequestId = 1,
 
@@ -69,15 +75,34 @@ pub const Coordinator = struct {
         const requests = try allocator.alloc(?Request, config.max_requests);
         errdefer allocator.free(requests);
         const entries = try allocator.alloc(?Entry, config.max_blocks);
+        errdefer allocator.free(entries);
         @memset(requests, null);
         @memset(entries, null);
-        return .{ .allocator = allocator, .config = config, .requests = requests, .entries = entries };
+        var c: Coordinator = .{
+            .allocator = allocator,
+            .config = config,
+            .requests = requests,
+            .entries = entries,
+            .entry_index = .empty,
+            .free_slots = .empty,
+            .follower_scratch = .empty,
+        };
+        try c.entry_index.ensureTotalCapacity(allocator, @intCast(config.max_blocks));
+        errdefer c.entry_index.deinit(allocator);
+        try c.follower_scratch.ensureTotalCapacity(allocator, @intCast(config.max_blocks));
+        errdefer c.follower_scratch.deinit(allocator);
+        try c.free_slots.ensureTotalCapacity(allocator, config.max_blocks);
+        for (0..config.max_blocks) |i| c.free_slots.appendAssumeCapacity(config.max_blocks - 1 - i);
+        return c;
     }
 
     pub fn deinit(self: *Coordinator) void {
         for (self.requests) |request| if (request) |r| self.allocator.free(r.chain);
         self.allocator.free(self.requests);
         self.allocator.free(self.entries);
+        self.entry_index.deinit(self.allocator);
+        self.follower_scratch.deinit(self.allocator);
+        self.free_slots.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -103,7 +128,7 @@ pub const Coordinator = struct {
             key.* = keys.blockKey(revision_seal, parent, tokens[start..][0..self.config.block_tokens]);
             parent = key.*;
             if (!bypass_cache) {
-                if (self.entryIndex(key.*)) |index| {
+                if (self.entry_index.get(key.*)) |index| {
                     switch (self.entries[index].?.info.state) {
                         .committed => plan.cached_blocks += 1,
                         .in_flight => plan.shared_inflight_blocks += 1,
@@ -121,11 +146,11 @@ pub const Coordinator = struct {
         if (bypass_cache) {
             self.counters.bypass_requests += 1;
         } else {
-            var vacancy: usize = 0;
             for (chain) |key| {
-                if (self.entryIndex(key) != null) continue;
-                while (self.entries[vacancy] != null) vacancy += 1;
+                if (self.entry_index.contains(key)) continue;
+                const vacancy = self.free_slots.pop().?;
                 self.entries[vacancy] = .{ .key = key, .info = .{ .state = .in_flight, .leader = id } };
+                self.entry_index.putAssumeCapacity(key, @intCast(vacancy));
             }
             if (plan.shared_inflight_blocks != 0) self.counters.requests_joined += 1;
             self.counters.blocks_deduped_inflight += @intCast(plan.shared_inflight_blocks);
@@ -143,7 +168,7 @@ pub const Coordinator = struct {
             return .{ .request_id = id, .block_index = request.completed, .key = request.chain[request.completed] };
         }
         for (request.chain, 0..) |key, i| {
-            const entry = &self.entries[self.entryIndex(key).?].?;
+            const entry = &self.entries[self.entry_index.get(key).?].?;
             if (entry.info.state == .committed) continue;
             if (entry.info.leader != id or entry.info.claimed) return null;
             entry.info.claimed = true;
@@ -162,7 +187,7 @@ pub const Coordinator = struct {
             request.completed += 1;
             request.claimed = false;
         } else {
-            const entry = &self.entries[self.entryIndex(work.key).?].?;
+            const entry = &self.entries[self.entry_index.get(work.key).?].?;
             if (entry.info.state != .in_flight or entry.info.leader != work.request_id or
                 !entry.info.claimed) return error.InvalidWork;
             entry.info = .{ .state = .committed, .leader = null };
@@ -174,7 +199,7 @@ pub const Coordinator = struct {
         var completed = request.completed;
         if (!request.bypass) {
             for (request.chain) |key| {
-                if (self.entries[self.entryIndex(key).?].?.info.state != .committed) break;
+                if (self.entries[self.entry_index.get(key).?].?.info.state != .committed) break;
                 completed += 1;
             }
         }
@@ -200,14 +225,17 @@ pub const Coordinator = struct {
         self.requests[index] = null;
         defer self.allocator.free(request.chain);
         if (request.bypass) return;
-        for (self.entries) |*entry| {
+        self.rebuildFollowerIndex();
+        for (self.entries, 0..) |*entry, i| {
             if (entry.*) |*e| {
                 if (e.info.state != .in_flight or e.info.leader != id) continue;
-                if (self.earliestFollower(e.key)) |follower| {
+                if (self.follower_scratch.get(e.key)) |follower| {
                     e.info.leader = follower;
                     e.info.claimed = false;
                     self.counters.leader_promotions += 1;
                 } else {
+                    _ = self.entry_index.remove(e.key);
+                    self.releaseSlot(i);
                     entry.* = null;
                     self.counters.cancel_reaps += 1;
                 }
@@ -219,13 +247,16 @@ pub const Coordinator = struct {
 
     // Returns removed identities so the caller can evict the corresponding unreferenced KV.
     pub fn evictCommitted(self: *Coordinator, removed: []Key) usize {
+        self.rebuildFollowerIndex();
         var count: usize = 0;
-        for (self.entries) |*entry| {
+        for (self.entries, 0..) |*entry, i| {
             if (count == removed.len) break;
             if (entry.*) |e| {
-                if (e.info.state == .committed and self.earliestFollower(e.key) == null) {
+                if (e.info.state == .committed and !self.follower_scratch.contains(e.key)) {
                     removed[count] = e.key;
                     count += 1;
+                    _ = self.entry_index.remove(e.key);
+                    self.releaseSlot(i);
                     entry.* = null;
                 }
             }
@@ -234,7 +265,7 @@ pub const Coordinator = struct {
     }
 
     pub fn blockInfo(self: *const Coordinator, key: Key) ?BlockInfo {
-        const index = self.entryIndex(key) orelse return null;
+        const index = self.entry_index.get(key) orelse return null;
         return self.entries[index].?.info;
     }
 
@@ -262,11 +293,27 @@ pub const Coordinator = struct {
         return count;
     }
 
-    fn entryIndex(self: *const Coordinator, key: Key) ?usize {
-        for (self.entries, 0..) |entry, i| if (entry) |e| {
-            if (std.mem.eql(u8, &e.key, &key)) return i;
+    // Lowest live non-bypass request id holding each chain key, collected once per pass.
+    fn rebuildFollowerIndex(self: *Coordinator) void {
+        self.follower_scratch.clearRetainingCapacity();
+        for (self.requests) |request| if (request) |r| {
+            if (r.bypass) continue;
+            for (r.chain) |candidate| {
+                const gop = self.follower_scratch.getOrPutAssumeCapacity(candidate);
+                if (!gop.found_existing or r.id < gop.value_ptr.*) gop.value_ptr.* = r.id;
+            }
         };
-        return null;
+    }
+
+    // A freed slot rejoins the descending free list so `pop` still returns the smallest free index.
+    fn releaseSlot(self: *Coordinator, slot: usize) void {
+        var lo: usize = 0;
+        var hi: usize = self.free_slots.items.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            if (self.free_slots.items[mid] > slot) lo = mid + 1 else hi = mid;
+        }
+        self.free_slots.insertAssumeCapacity(lo, slot);
     }
 
     fn requestIndex(self: *const Coordinator, id: RequestId) !usize {
@@ -274,19 +321,5 @@ pub const Coordinator = struct {
             if (r.id == id) return i;
         };
         return error.UnknownRequest;
-    }
-
-    fn earliestFollower(self: *const Coordinator, key: Key) ?RequestId {
-        var earliest: ?RequestId = null;
-        for (self.requests) |request| if (request) |r| {
-            if (r.bypass or (earliest != null and earliest.? < r.id)) continue;
-            for (r.chain) |candidate| {
-                if (std.mem.eql(u8, &candidate, &key)) {
-                    earliest = r.id;
-                    break;
-                }
-            }
-        };
-        return earliest;
     }
 };
