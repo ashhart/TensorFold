@@ -77,7 +77,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     } else null;
     errdefer if (draft) |d| d.deinit();
     const ram = lane_host.hostRamBytes();
-    const text = lane_host.envSpan("FLINT_LOAD_LIMIT_GB");
+    const text = @import("sys").environment.rawText("FLINT_LOAD_LIMIT_GB");
     const draft_stream: u64 = if (draft) |d| d.streamBytes() + fl.state.prompt_rows * model.config.hidden * 5 * 2 else 0;
     const c = &model.config; // the decode window's and the prompt chunk's buffers
     const scratch: u64 = fl.state.scratchBytes(c, fl.state.batch_rows) + fl.state.scratchBytes(c, fl.state.prompt_rows);
