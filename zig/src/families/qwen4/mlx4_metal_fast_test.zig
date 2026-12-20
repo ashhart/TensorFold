@@ -11,9 +11,13 @@ const Log = struct {
 };
 
 const MockMetal = struct {
+    pub const ResourceOptions = enum { private };
     pub const Device = struct {
         id: usize = 1,
         units: bool = true,
+        pub fn buffer(d: Device, size: usize, _: ResourceOptions) !Buffer {
+            return .{ .dev = d.id, .size = size };
+        }
         pub fn tensorUnits(d: Device) bool {
             return d.units;
         }
@@ -27,6 +31,7 @@ const MockMetal = struct {
         dev: usize = 1,
         addr: u64 = 0x1000,
         size: usize,
+        pub fn deinit(_: Buffer) void {}
         pub fn deviceId(b: Buffer) usize {
             return b.dev;
         }

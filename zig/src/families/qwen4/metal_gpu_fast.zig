@@ -108,6 +108,8 @@ pub fn tryFastMlx4(g: anytype, w: anytype, x: anytype, y: anytype) !bool {
 }
 
 pub fn projectPair(g: anytype, w0: anytype, w1: anytype, x: anytype, y0: anytype, y1: anytype) !bool {
+    if (w0.exl3_halves != 0 or w1.exl3_halves != 0) return false;
+    if (comptime !@hasDecl(@TypeOf(g.*), "ProjectionKernels")) return false;
     if (!enabled(g)) return false;
     if (comptime @hasDecl(@TypeOf(w0), "isUtq")) if (w0.isUtq() or w1.isUtq()) return false;
     const G = @TypeOf(g.*);
@@ -202,7 +204,7 @@ pub fn sharedGuSwiglu(g: anytype, gate_m: anytype, up_m: anytype, x: anytype, ac
     return true;
 }
 
-fn hcFusedDispatch(g: anytype, hc: anytype, rows: usize, normed_buf: anytype, normed_off: usize, low: anytype, mixed: anytype, inject_out: anytype, up_tmp: anytype) !bool {
+fn hcFusedDispatch(g: anytype, hc: anytype, rows: usize, normed_buf: anytype, normed_off: usize, low: anytype, mixed: anytype, inject_out: anytype) !bool {
     const G = @TypeOf(g.*);
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(G.Metal);
@@ -244,7 +246,6 @@ fn hcFusedDispatch(g: anytype, hc: anytype, rows: usize, normed_buf: anytype, no
         inj_bf16 = (normed_off & 15) == 0 and Bf16.canHandle(inj_p, normed_off);
         if (!inj_bf16 and !Proj.Kernels.canFastMlx4(inj_p, norm_v, braw(Proj.View, iw.weight), braw(Proj.View, iw.scales), braw(Proj.View, iw.biases))) return false;
     }
-    _ = up_tmp;
     const enc = try g.encoder();
     try proj.encodeActOpt(enc, down_p, norm_v, braw(Proj.View, hc.down.weight), braw(Proj.View, hc.down.scales), braw(Proj.View, hc.down.biases), low_v, 0, 0, 1, @intCast(g.c.streams), allowNax(g), inject_out == null);
     if (inject_out) |inj| {
@@ -259,7 +260,7 @@ fn hcFusedDispatch(g: anytype, hc: anytype, rows: usize, normed_buf: anytype, no
     return true;
 }
 
-pub fn hcFused(g: anytype, hc: anytype, h: anytype, normed: anytype, low: anytype, mixed: anytype, inject_out: anytype, up_tmp: anytype, eps: f32) !bool {
+pub fn hcFused(g: anytype, hc: anytype, h: anytype, normed: anytype, low: anytype, mixed: anytype, inject_out: anytype, eps: f32) !bool {
     const G = @TypeOf(g.*);
     if (comptime @hasDecl(G.Metal, "Pipeline")) if (g.int8_prefill.hc) |*hc_i8| {
         const down_ok = hc.down.exl3_halves == 0 and (hc.down.params.format == .bf16 or hc.down.params.format == .f16);
@@ -289,6 +290,7 @@ pub fn hcFused(g: anytype, hc: anytype, h: anytype, normed: anytype, low: anytyp
             )) return true;
         }
     };
+    if (comptime !@hasDecl(G, "ProjectionKernels")) return false;
     if (!enabled(g)) return false;
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(G.Metal);
@@ -318,7 +320,7 @@ pub fn hcFused(g: anytype, hc: anytype, h: anytype, normed: anytype, low: anytyp
     if (!bf16_ok and !mlx4_ok) return false;
     const enc = try g.encoder();
     fast.hcNormFused(enc, h.rows, g.c.hidden, g.c.streams, eps, h.buffer, h.offset, hc.norm.buffer, normed.buffer, normed.offset);
-    return hcFusedDispatch(g, hc, h.rows, normed.buffer, normed.offset, low, mixed, inject_out, up_tmp);
+    return hcFusedDispatch(g, hc, h.rows, normed.buffer, normed.offset, low, mixed, inject_out);
 }
 
 pub fn embedBroadcast(g: anytype, src: anytype, dst: anytype, hidden: usize, streams: usize) !bool {
@@ -358,7 +360,7 @@ pub fn hcWritebackNorm(g: anytype, h: anytype, branch: anytype, injection: anyty
     return true;
 }
 
-pub fn hcFusedPreNormed(g: anytype, hc: anytype, rows: usize, low: anytype, mixed: anytype, inject_out: anytype, up_tmp: anytype) !bool {
+pub fn hcFusedPreNormed(g: anytype, hc: anytype, rows: usize, low: anytype, mixed: anytype, inject_out: anytype) !bool {
     const G = @TypeOf(g.*);
     if (comptime @hasDecl(G.Metal, "Pipeline")) if (g.int8_prefill.hc) |*hc_i8| if (hc_i8.pre_h != null) {
         const down_ok = hc.down.exl3_halves == 0 and (hc.down.params.format == .bf16 or hc.down.params.format == .f16);
@@ -390,11 +392,12 @@ pub fn hcFusedPreNormed(g: anytype, hc: anytype, rows: usize, low: anytype, mixe
         hc_i8.pre_h = null;
         return false;
     };
+    if (comptime !@hasDecl(G, "ProjectionKernels")) return false;
     if (!enabled(g)) return false;
     if (g.bf16 == null) return false;
     const pn = g.pre_normed orelse return false;
     if (rows == 0 or rows > g.pre_normed_rows or rows > G.projection_rows or (low.offset & 7) != 0 or (g.c.hidden & 3) != 0) return false;
-    return hcFusedDispatch(g, hc, rows, pn, 0, low, mixed, inject_out, up_tmp);
+    return hcFusedDispatch(g, hc, rows, pn, 0, low, mixed, inject_out);
 }
 
 pub fn routedFused(
