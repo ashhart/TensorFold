@@ -18,24 +18,24 @@ pub const df_window_costs_bf16 = [_]lanes.config.Cost{
     .{ .width = 13, .ms = 65.3 }, .{ .width = 14, .ms = 65.4 }, .{ .width = 15, .ms = 65.4 }, .{ .width = 16, .ms = 65.5 },
 };
 
-/// EXL3 4bpw-calibrated DFlash-2 verify window costs on Apple Silicon (~2.7x faster than BF16).
+/// EXL3 4bpw-calibrated DFlash-2 verify window costs on Apple Silicon (~3x faster than BF16).
 pub const df_window_costs_exl3 = [_]lanes.config.Cost{
-    .{ .width = 1, .ms = 24.5 },
-    .{ .width = 2, .ms = 24.7 },
-    .{ .width = 3, .ms = 24.8 },
-    .{ .width = 4, .ms = 25.0 },
-    .{ .width = 5, .ms = 25.2 },
-    .{ .width = 6, .ms = 25.3 },
-    .{ .width = 7, .ms = 25.5 },
-    .{ .width = 8, .ms = 25.7 },
-    .{ .width = 9, .ms = 25.8 },
-    .{ .width = 10, .ms = 26.0 },
-    .{ .width = 11, .ms = 26.2 },
-    .{ .width = 12, .ms = 26.3 },
-    .{ .width = 13, .ms = 26.5 },
-    .{ .width = 14, .ms = 26.7 },
-    .{ .width = 15, .ms = 26.8 },
-    .{ .width = 16, .ms = 27.0 },
+    .{ .width = 1, .ms = 23.0 },
+    .{ .width = 2, .ms = 23.1 },
+    .{ .width = 3, .ms = 23.3 },
+    .{ .width = 4, .ms = 23.4 },
+    .{ .width = 5, .ms = 23.5 },
+    .{ .width = 6, .ms = 23.7 },
+    .{ .width = 7, .ms = 23.8 },
+    .{ .width = 8, .ms = 23.9 },
+    .{ .width = 9, .ms = 24.1 },
+    .{ .width = 10, .ms = 24.2 },
+    .{ .width = 11, .ms = 24.3 },
+    .{ .width = 12, .ms = 24.5 },
+    .{ .width = 13, .ms = 24.6 },
+    .{ .width = 14, .ms = 24.7 },
+    .{ .width = 15, .ms = 24.9 },
+    .{ .width = 16, .ms = 25.0 },
 };
 
 pub const df_prior = [_]f64{ 0.85, 0.80, 0.78, 0.75, 0.72, 0.70, 0.68, 0.65, 0.62, 0.60, 0.58, 0.55, 0.52, 0.50, 0.48 };
@@ -56,7 +56,7 @@ pub fn modelFacts(draft_block: ?u32, has_exl3: bool, max_streams: u32, window: u
             .plain_guard = false,
             .draft_streams = true,
             .drafts = B - 1,
-            .mtp_step_ms = 4.4,
+            .mtp_step_ms = if (has_exl3) 5.0 else 4.4,
             .window_costs = (if (has_exl3) &df_window_costs_exl3 else &df_window_costs_bf16)[0..B],
             .draft_prior = df_prior[0..@min(B - 1, df_prior.len)],
         };

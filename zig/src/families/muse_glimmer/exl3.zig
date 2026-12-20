@@ -12,8 +12,8 @@ const Ref = store.Ref;
 const Linear = exl3_w.Linear;
 const Exl3Mat = exl3_w.Exl3Mat;
 
-/// 64 MiB shared EXL3 scratch covers 80+ lm_head rows, 360+ concurrent GU rows, and 760+ concurrent QKVG rows.
-pub const scratch_bytes: usize = 64 << 20;
+/// 96 MiB shared EXL3 scratch gives clean 128-row-aligned prefill chunks (GU=512, QKVG=1024, O=2048).
+pub const scratch_bytes: usize = 96 << 20;
 const slab_cap: usize = 1 << 30;
 
 inline fn sync(e: mtl.ComputeEncoder) void {
@@ -170,7 +170,8 @@ pub const Gpu = struct {
     ) void {
         const m = em.mat;
         const per_row: usize = m.k * 2 + m.n * 4 + 32;
-        const max_r: u32 = @intCast(@max(@as(usize, 1), g.scratch.length() / per_row));
+        const raw_r: u32 = @intCast(@max(@as(usize, 1), g.scratch.length() / per_row));
+        const max_r: u32 = if (raw_r >= 128) (raw_r & ~@as(u32, 127)) else raw_r;
         const y_elem: usize = if (f32_out) 4 else 2;
         var done: u32 = 0;
         while (done < a.rows) {
@@ -190,7 +191,7 @@ pub const Gpu = struct {
                 const sums_v = proj.View{ .buffer = g.scratch, .offset = rot_bytes };
                 nax_mod.encodeRotateIn(&g.pipes, e, m, xv, rv, r) catch unreachable;
                 sync(e);
-                np.encodeMatmul(e, m, nr.kind, nr.buf, nr.offset, rv, sums_v, take) catch unreachable;
+                np.encodeMatmulPrefill(e, m, nr.kind, nr.buf, nr.offset, rv, sums_v, take, .seq_128x64) catch unreachable;
                 sync(e);
                 nax_mod.encodeRotateOut(&g.pipes, e, m, sums_v, yv, r) catch unreachable;
                 if (done + take < a.rows) sync(e);
@@ -277,7 +278,8 @@ pub const Gpu = struct {
         var sum_n: usize = 0;
         for (items) |it| sum_n += it.lin.exl3.mat.n;
         const per_row: usize = rot_count * (@as(usize, k_dim) * 2 + 16) + sum_n * 4 + items.len * 16;
-        const max_r: u32 = @intCast(@max(@as(usize, 1), g.scratch.length() / per_row));
+        const raw_r: u32 = @intCast(@max(@as(usize, 1), g.scratch.length() / per_row));
+        const max_r: u32 = if (raw_r >= 128) (raw_r & ~@as(u32, 127)) else raw_r;
 
         var done: u32 = 0;
         while (done < rows) {
@@ -315,7 +317,7 @@ pub const Gpu = struct {
                 const em = it.lin.exl3;
                 const nr = em.nax.?;
                 const rv = rot_views[if (shared_suh) 0 else i];
-                np.encodeMatmul(e, em.mat, nr.kind, nr.buf, nr.offset, rv, sum_views[i], take) catch unreachable;
+                np.encodeMatmulPrefill(e, em.mat, nr.kind, nr.buf, nr.offset, rv, sum_views[i], take, .seq_128x64) catch unreachable;
             }
             sync(e);
 

@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const weights = @import("weights.zig");
 const kernels = @import("kernels.zig");
 const exl3 = @import("exl3.zig");
+const exl3_fuse = @import("exl3_fuse.zig");
 const State = @import("state.zig").State;
 const round = @import("round.zig");
 const dflash2 = @import("dflash2.zig");
@@ -98,6 +99,16 @@ pub fn encode(
             }
         }
         if (patched) sync(e);
+    }
+
+    // 1c. Fused EXL3 Metal 4 NAX forward path (0-ULP bit-exact with unfused EXL3 path).
+    if (m.has_exl3) {
+        if (opt.exl3_gpu) |ex| if (k.exl3_fuse) |*fp| {
+            if (exl3_fuse.canUseFused(m, ex, rows)) {
+                exl3_fuse.encodeFused(m, k, fp, ex, st, sc, e, opt);
+                return;
+            }
+        };
     }
 
     // 2. Transformer layers: layer 0 pre-norm (subsequent layers fuse post_norm_add + next pre_norm).

@@ -2,6 +2,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const store = @import("store.zig");
+const exl3_fuse_mod = @import("exl3_fuse.zig");
 
 pub const Ref = store.Ref;
 
@@ -119,6 +120,7 @@ pub const Kernels = struct {
     attn_reduce: mtl.Pipeline,
     attn_prefill: mtl.Pipeline,
     attn_prefill_nax: ?mtl.Pipeline = null,
+    exl3_fuse: ?exl3_fuse_mod.Pipelines = null,
 
     fn pipe(dev: mtl.Device, lib: mtl.Library, name: []const u8) !mtl.Pipeline {
         return mtl.Pipeline.init(dev, lib, name, false);
@@ -181,6 +183,7 @@ pub const Kernels = struct {
         k.attn_reduce = try pipe(dev, lib, "mg_attn_reduce");
         k.attn_prefill = try pipe(dev, lib, "mg_attn_prefill");
         k.attn_prefill_nax = if (use_nax) optPipe(dev, lib, "mg_attn_prefill_nax") else null;
+        k.exl3_fuse = exl3_fuse_mod.Pipelines.init(dev, lib) catch null;
         return k;
     }
 
@@ -223,6 +226,7 @@ pub const Kernels = struct {
         k.attn_reduce.deinit();
         k.attn_prefill.deinit();
         if (k.attn_prefill_nax) |p| p.deinit();
+        if (k.exl3_fuse) |*p| p.deinit();
     }
 
     pub fn dense(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, f32_out: bool, a: DenseArgs) void {

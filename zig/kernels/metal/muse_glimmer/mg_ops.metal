@@ -4,7 +4,7 @@
 // 1. Gather embed_tokens[ids[r]] + weightless RMSNorm (register-cached) -> h[r, :] (1 TG of 256 threads per row).
 [[kernel, max_total_threads_per_threadgroup(256)]] void mg_embed_rms_norm(
     device const uint* ids [[buffer(0)]],
-    device const bfloat* embed [[buffer(1)]],
+    device const uchar* embed [[buffer(1)]],
     device bfloat* out [[buffer(2)]],
     constant NormArgs& a [[buffer(3)]],
     uint r [[threadgroup_position_in_grid]],
@@ -15,14 +15,14 @@
   if (r >= a.rows) return;
   const uint tok = ids[r];
   const uint D4 = a.D >> 2;
-  device const uint2* src = reinterpret_cast<device const uint2*>(embed + ulong(tok) * a.D);
+  device const uchar* src = embed + ulong(tok) * a.D * 2u;
   device uint2* dst = reinterpret_cast<device uint2*>(out + ulong(r) * a.y_stride);
   float ss = 0.0f;
   if (D4 <= 1792u) {
     float4 xv[7];
     uint cnt = 0u;
     for (uint d4 = t; d4 < D4; d4 += 256u) {
-      const float4 v = mg_bf16x4(src[d4]);
+      const float4 v = mg_load_unaligned_bf16x4(src + ulong(d4) * 8u);
       xv[cnt++] = v;
       ss += dot(v, v);
     }
@@ -36,7 +36,7 @@
     return;
   }
   for (uint d4 = t; d4 < D4; d4 += 256u) {
-    const float4 v = mg_bf16x4(src[d4]);
+    const float4 v = mg_load_unaligned_bf16x4(src + ulong(d4) * 8u);
     ss += dot(v, v);
   }
   ss = simd_sum(ss);
@@ -45,7 +45,7 @@
   const float tot = (part[0] + part[1] + part[2] + part[3]) + (part[4] + part[5] + part[6] + part[7]);
   const float rstd = rsqrt(tot / float(a.D) + a.eps);
   for (uint d4 = t; d4 < D4; d4 += 256u) {
-    const float4 v = mg_bf16x4(src[d4]);
+    const float4 v = mg_load_unaligned_bf16x4(src + ulong(d4) * 8u);
     dst[d4] = mg_pack_bf4(v * rstd);
   }
 }

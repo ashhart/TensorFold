@@ -565,6 +565,8 @@ pub fn main(init: std.process.Init) !u8 {
     try gguf_row.collect(o.only);
     const mlx_tf_tfq5_moe = try @import("metal_tfq5_moe.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer mlx_tf_tfq5_moe.destroy();
+    const mg_exl3 = try @import("metal_muse_glimmer_exl3.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer mg_exl3.destroy();
     try @import("metal_selection.zig").validate(o.only, kernels.items);
     var t: g.Tally = .{};
     const t0 = std.Io.Clock.awake.now(init.io);

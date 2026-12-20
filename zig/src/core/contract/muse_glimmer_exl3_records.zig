@@ -1,0 +1,17 @@
+//! Gate 5 launch records for Muse Glimmer 1.5 EXL3 fused rotation/QK-RoPE/norm/SwiGLU and unaligned embedding kernels.
+const std = @import("std");
+const M = @import("limits.zig").MetalLaunch;
+
+pub const records = [_]M{
+    .{ .name = "muse_glimmer exl3 fuse mg_exl3_rot_out_swiglu_rot_in", .threads = 32, .tg_memory = 0, .reserved = 32, .offline = true },
+    .{ .name = "muse_glimmer exl3 fuse mg_exl3_qkvg_rot_out_rope_kv", .threads = 32, .tg_memory = 0, .reserved = 32, .offline = true },
+    .{ .name = "muse_glimmer exl3 fuse mg_exl3_post_norm_rstd", .threads = 256, .tg_memory = 32, .reserved = 256, .offline = true },
+    .{ .name = "muse_glimmer exl3 fuse mg_exl3_norm_rot_in_blk", .threads = 32, .tg_memory = 0, .reserved = 32, .offline = true },
+    .{ .name = "muse_glimmer exl3 ops mg_embed_rms_norm", .threads = 256, .tg_memory = 32, .reserved = 256, .offline = true },
+    .{ .name = "muse_glimmer exl3 df mg_df_block_embed", .threads = 256, .tg_memory = 0, .reserved = 256, .offline = true },
+};
+
+test "Muse Glimmer EXL3 fused and unaligned embedding launches fit every Apple family" {
+    try std.testing.expectEqual(@as(usize, 6), records.len);
+    try std.testing.expectEqual(@as(usize, 0), try @import("registry.zig").checkMetal(std.testing.allocator, &records, true));
+}
