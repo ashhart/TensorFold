@@ -72,3 +72,11 @@ test "nemochonk metal backend entry points analyze cleanly" {
     _ = &backend_tree.draft;
     _ = &backend_tree.verifyTree;
 }
+
+test "nemochonk mapped-expert NAX dispatches stay within 128-thread kernel limit" {
+    const src = @embedFile("layer_moe.zig");
+    try t.expect(std.mem.indexOf(u8, src, "dispatchIndirect(sc.xp_ind, 32, mtl.Size.of(128, 1, 1))") != null);
+    try t.expect(std.mem.indexOf(u8, src, "dispatchIndirect(sc.xp_ind, 48, mtl.Size.of(128, 1, 1))") != null);
+    try t.expect(std.mem.indexOf(u8, src, "dispatchIndirect(sc.xp_ind, 32, mtl.Size.of(256, 1, 1))") == null);
+    try t.expect(std.mem.indexOf(u8, src, "dispatchIndirect(sc.xp_ind, 48, mtl.Size.of(256, 1, 1))") == null);
+}
