@@ -7,6 +7,8 @@ pub fn Trace(comptime M: type) type {
         reduce: M.Pipeline,
         n: usize,
         slices: u32,
+        /// Threadgroup rows a walk dispatch must have: one, or a multi-row walk's row tiles.
+        groups: usize = 1,
         /// The fused rotate_in walk, when the cell asks for it, and the rotate_in stage it replaces.
         fused: [2]?M.Pipeline = .{ null, null },
         rotate_in: ?M.Pipeline = null,
@@ -39,7 +41,7 @@ pub fn Trace(comptime M: type) type {
                 .walk => {
                     e.seen[0] += 1;
                     if (e.fused_active) e.fused_dispatches += 1;
-                    e.bad_shape = e.bad_shape or grid.width != e.n / 16 or grid.height != 1 or grid.depth != 1 or threads.width != @as(usize, e.slices) * 32 or threads.height != 1 or threads.depth != 1;
+                    e.bad_shape = e.bad_shape or grid.width != e.n / 16 or grid.height != e.groups or grid.depth != 1 or threads.width != @as(usize, e.slices) * 32 or threads.height != 1 or threads.depth != 1;
                 },
                 .split, .reduce => {
                     const split = e.active == .split;
