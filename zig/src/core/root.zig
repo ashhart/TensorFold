@@ -1,4 +1,5 @@
 //! Backend-neutral engine parts: checkpoint files, the CUDA draft-depth rule, the copy index, the tokenizer.
+pub const boot_progress = @import("boot_progress/root.zig");
 pub const stall_timeout = @import("stall_timeout.zig");
 pub const bos_sink_guard = @import("bos_sink_guard/root.zig");
 pub const graph_tp = @import("graph_tp/root.zig");
@@ -83,7 +84,8 @@ pub const recurrent_workspace = @import("recurrent_workspace.zig");
 pub const phase_arena = @import("phase_arena.zig"); // phase-disjoint device buffers sharing one allocation
 pub const tokenizer = @import("tokenizer"); // a module of its own, so the native server shares it
 pub const proposal_rows = @import("proposal_rows.zig");
-pub const torch_pth = @import("torch_pth.zig"); // torch.save archives read without Python: Drama 3's codec and ZONOS3's checkpoints
+// torch.save archives read without Python: Drama 3's codec and ZONOS3's checkpoints
+pub const torch_pth = @import("torch_pth.zig");
 pub const wav = @import("wav.zig"); // reference clips in, speech out
 pub const y4m = @import("y4m.zig"); // BT.709 YUV4MPEG2 out, beside the decoders that read clips in
 pub const gpu_preflight = @import("gpu_preflight/root.zig");
@@ -132,9 +134,9 @@ pub const w4a16_gate_up = @import("w4a16_gate_up.zig");
 pub const index_rows = @import("index_rows.zig");
 pub const nvfp4_csf32 = @import("nvfp4_csf32.zig");
 pub const modelopt = @import("modelopt.zig");
-/// Pictures as 0.6.6 loaded them: PNG, JPEG through the pinned libjpeg-turbo, orientation, the shared bicubic resizes.
+/// Pictures as 0.6.6 loaded them: PNG, pinned libjpeg-turbo JPEG, orientation and shared bicubic resizes.
 pub const picture = @import("picture/picture.zig");
-/// Qwen-VL image input every Qwen3.5-VL checkpoint shares: settings, geometry, M-RoPE positions, the tower's tables.
+/// Shared Qwen3.5-VL image input: settings, geometry, M-RoPE positions and the tower tables.
 pub const qwen_vl = @import("qwen_vl/qwen_vl.zig");
 /// Image placeholder spans of a prompt and the part of each a prompt pass takes, for every vision family.
 pub const image_rows = @import("image_rows.zig");

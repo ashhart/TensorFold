@@ -2,7 +2,7 @@
 const std = @import("std");
 
 /// A retryable wait (HTTP 503 with Retry-After): the code clients key on and the message they read.
-pub const Wait = struct { code: []const u8, message: []const u8 };
+pub const Wait = struct { code: []const u8, message: []const u8, percent: ?u8 = null };
 
 /// The server is draining for a restart: no new work until it ends.
 pub const restarting: Wait = .{ .code = "server_restarting", .message = "server restarting: retry shortly" };
@@ -27,15 +27,24 @@ pub const capacity_codes = [_][]const u8{ engine_busy, engine_unavailable, memor
 
 /// The OpenAI-shaped wait body: the message, its type and the wait's code.
 pub fn body(buf: []u8, w: Wait) []const u8 {
-    return std.fmt.bufPrint(buf, "{{\"error\": {{\"message\": \"{s}\", \"type\": \"server_error\", \"param\": null, \"code\": \"{s}\"}}}}", .{ w.message, w.code }) catch unreachable;
+    const serialized = std.fmt.bufPrint(buf, "{{\"error\": {{\"message\": \"{s}\", \"type\": \"server_error\", \"param\": null, \"code\": \"{s}\"}}}}", .{ w.message, w.code }) catch unreachable;
+    return withPercent(buf, serialized, w.percent);
 }
 
 /// The Anthropic-shaped wait body: its envelope has no code field.
 pub fn anthropicBody(buf: []u8, w: Wait) []const u8 {
-    return std.fmt.bufPrint(buf, "{{\"type\": \"error\", \"error\": {{\"type\": \"overloaded_error\", \"message\": \"{s}\"}}}}", .{w.message}) catch unreachable;
+    const serialized = std.fmt.bufPrint(buf, "{{\"type\": \"error\", \"error\": {{\"type\": \"overloaded_error\", \"message\": \"{s}\"}}}}", .{w.message}) catch unreachable;
+    return withPercent(buf, serialized, w.percent);
 }
 
 /// The reason an idle reload's problem stands for: still unloading, or a reload that failed.
 pub fn reloadReason(problem: []const u8) Wait {
     return if (std.mem.startsWith(u8, problem, unloading_problem)) loading else reload_failed;
+}
+
+fn withPercent(buf: []u8, serialized: []const u8, percent: ?u8) []const u8 {
+    const value = percent orelse return serialized;
+    const end = serialized.len - 2;
+    const suffix = std.fmt.bufPrint(buf[end..], ", \"percent\": {d}}}}}", .{value}) catch unreachable;
+    return buf[0 .. end + suffix.len];
 }

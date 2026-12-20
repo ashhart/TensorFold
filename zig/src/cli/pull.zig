@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const hub = @import("hub.zig");
 const Auth = @import("pull_auth.zig").Auth;
 const ranged = @import("pull_parts.zig");
+pub const cancellation = @import("pull_cancel.zig");
 pub const Progress = @import("pull_progress.zig").Status;
 const single = @import("pull_file.zig");
 const Entry = single.Entry;
@@ -32,7 +33,7 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Write
     return runWith(a, io, out, err_out, env, override, spec, .{});
 }
 
-/// Make a cache folder; follows symlinked parent/target directories and names any file in its way, error, and setting.
+/// Create a cache folder through symlinked parents/targets; name any blocking file, error and setting.
 fn cacheFolder(a: Allocator, io: std.Io, err_out: *std.Io.Writer, auth: Auth, path: []const u8, source: []const u8) !bool {
     hub.ensureDirPath(io, path) catch |e| switch (e) {
         error.NotDir, error.FileNotFound, error.AccessDenied, error.PermissionDenied, error.BadPathName => {
@@ -50,6 +51,9 @@ fn cacheFolder(a: Allocator, io: std.Io, err_out: *std.Io.Writer, auth: Auth, pa
 
 /// Managed start suppresses pull's paths but passes this byte-only status to the invoking terminal.
 pub fn runManaged(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Writer, env: ?*const std.process.Environ.Map, override: ?[]const u8, spec: []const u8, progress: *Progress) !u8 {
+    const previous = cancellation.active.swap(progress.cancelled, .acq_rel);
+    defer cancellation.active.store(previous, .release);
+    try cancellation.check(io);
     return runWithProgress(a, io, out, err_out, env, override, spec, .{}, progress);
 }
 
@@ -309,7 +313,7 @@ pub fn publishRefs(a: Allocator, io: std.Io, refs: []const u8, revision: []const
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ refs, "main" }), .data = sha });
 }
 
-/// The large files as pieces on one queue; each matches its sha256 before it becomes a blob, else it comes once more.
+/// Large files share a piece queue; each must match its sha256 before becoming a blob, or comes once more.
 fn fetchBig(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out: *std.Io.Writer, err_out: *std.Io.Writer, blobs_dir: []const u8, snapshot_dir: []const u8, big: []const Big, piece: u64, progress: *Progress) !bool {
     if (big.len == 0) return true;
     const files = try a.alloc(ranged.File, big.len);
@@ -517,19 +521,16 @@ fn validEntryText(path: []const u8) bool {
     while (it.nextCodepoint()) |cp| if (cp < 0x20 or (cp >= 0x7f and cp <= 0x9f)) return false;
     return true;
 }
-
 fn parseHex(comptime n: usize, text: []const u8) ?[n]u8 {
     if (text.len != 2 * n) return null;
     var out: [n]u8 = undefined;
     _ = std.fmt.hexToBytes(&out, text) catch return null;
     return out;
 }
-
 /// One small file fetched whole into memory.
 fn fetchOne(a: Allocator, client: *std.http.Client, auth: Auth, repo: []const u8, sha: []const u8, path: []const u8) ![]u8 {
     return getJson(a, client, auth, try std.fmt.allocPrint(a, "{s}/{s}/resolve/{s}/{s}", .{ auth.endpoint, repo, sha, path }), config_json_bytes);
 }
-
 /// One bounded hub answer, with its decompressed bytes capped independently of the transfer encoding.
 fn getJson(a: Allocator, client: *std.http.Client, auth: Auth, url: []const u8, limit: usize) ![]u8 {
     const uri = std.Uri.parse(url) catch return error.HubUnreachable;
@@ -544,7 +545,6 @@ fn getJson(a: Allocator, client: *std.http.Client, auth: Auth, url: []const u8, 
     const reader = response.readerDecompressing(&transfer, &decompress, window);
     return readCapped(a, reader, limit);
 }
-
 fn readCapped(a: Allocator, reader: anytype, limit: usize) ![]u8 {
     var body: std.ArrayList(u8) = .empty;
     errdefer body.deinit(a);
@@ -556,7 +556,6 @@ fn readCapped(a: Allocator, reader: anytype, limit: usize) ![]u8 {
         try body.appendSlice(a, chunk[0..n]);
     }
 }
-
 test "an LFS oid names its sha256 with or without the sha256: prefix" {
     const want: [32]u8 = @splat(0xa5);
     const hex = std.fmt.bytesToHex(want, .lower);
@@ -564,14 +563,12 @@ test "an LFS oid names its sha256 with or without the sha256: prefix" {
     try std.testing.expectEqualSlices(u8, &want, &lfsDigest("sha256:" ++ hex).?);
     try std.testing.expect(lfsDigest("sha1:abc") == null and lfsDigest(hex[1..]) == null);
 }
-
 test "a revision is one URL path segment, and only a 40-hex sha names a snapshot" {
     for ([_][]const u8{ "main", "v1.0", "refs-pr-1", "my_branch", "0123456789abcdef0123456789abcdef01234567" }) |r| try std.testing.expect(revisionOk(r));
     for ([_][]const u8{ "", "..", "../main", "a/b", "main?x=1", "a%2Fb", "x..y" }) |r| try std.testing.expect(!revisionOk(r));
     try std.testing.expect(hub.hexSha("0123456789abcdefABCDEF0123456789abcdef01"));
     for ([_][]const u8{ "", "main", "0123456789abcdef0123456789abcdef0123456", "0123456789abcdef0123456789abcdef012345678", "../456789abcdef0123456789abcdef0123456789" }) |s| try std.testing.expect(!hub.hexSha(s));
 }
-
 test "security: identity bodies fail only above each Hub metadata cap" {
     for ([_]usize{ 1 << 20, 16 << 20 }) |limit| {
         const body = try std.testing.allocator.alloc(u8, limit + 1);
@@ -587,7 +584,6 @@ test "security: identity bodies fail only above each Hub metadata cap" {
         try std.testing.expectError(error.HubTooLarge, readCapped(std.testing.allocator, &reader, limit));
     }
 }
-
 test "security: Day-0 pull refusal reasons redact credentials and terminal controls" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
