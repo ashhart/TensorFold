@@ -15,11 +15,6 @@ pub fn hostRamBytes() u64 {
     return ram;
 }
 
-/// Read an environment variable as a slice, or null when unset.
-pub fn envSpan(name: [:0]const u8) ?[]const u8 {
-    return sys.environment.rawText(name);
-}
-
 /// Convert an optional `--prompt-cache-gib` value to bytes, falling back to `default_bytes`.
 pub fn cacheCap(prompt_cache_gib: ?f64, default_bytes: u64) u64 {
     return if (prompt_cache_gib) |g| @intFromFloat(g * (1 << 30)) else default_bytes;

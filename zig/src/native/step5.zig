@@ -70,7 +70,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         return null;
     }
     const ram = lane_host.hostRamBytes();
-    const text = lane_host.envSpan("STEP5_LOAD_LIMIT_GB");
+    const text = @import("sys").environment.rawText("STEP5_LOAD_LIMIT_GB");
     const c = &model.config; // the decode window's and the prompt chunk's buffers, scores sized for the longest context
     const scratch: u64 = s5.state.scratchBytes(c, c.context, s5.state.window_rows) + s5.state.scratchBytes(c, c.context, s5.state.prompt_rows);
     const budget = s5.budget.caches(ram, model.device.maxWorkingSet(), text, model.checkpoint.residentBytes() + scratch) catch {
