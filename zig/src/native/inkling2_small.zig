@@ -3,7 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const api = @import("engine_api");
 const lanes = @import("lanes");
-const cache_room = api.cache_room;
+const lane_host = api.lane_host_setup;
 const exl3_pack = @import("../families/inkling2/exl3_pack.zig");
 const Model = @import("../families/inkling2/metal/small_model.zig").Model;
 const st = @import("../families/inkling2/metal/small_state.zig");
@@ -89,11 +89,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     } else null;
     errdefer if (drafter) |d| d.deinit();
 
-    var ram: u64 = 0;
-    if (@import("builtin").os.tag.isDarwin()) {
-        var len: usize = @sizeOf(u64);
-        if (@import("sys").sysctlByName("hw.memsize", &ram, &len, null, 0) != 0) ram = 0;
-    }
+    const ram = lane_host.hostRamBytes();
     const scratch: u64 = st.scratchBytes(st.batch_rows) + st.scratchBytes(st.prompt_rows);
     const resident = model.residentBytes() + scratch + if (drafter) |d| d.fixedBytes() + dspark.Drafter.scoreBytes(0) else 0;
     const budget = cacheBudget(ram, model.device.maxWorkingSet(), @import("sys").getenv("INKLING2_LOAD_LIMIT_GB"), resident) catch {
@@ -156,23 +152,9 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         .logprobs = true,
         .draft_sources = .{ .drafter = if (drafter_dir) |dir| .{ .kind = "DSpark", .name = o.drafter_name orelse dir } else null },
     });
-    h.cache = null;
-    h.cache_cap = if (o.prompt_cache_gib) |g| @intFromFloat(g * (1 << 30)) else budget;
-    if (h.cache_cap > 0) {
-        const M = backend.Metal;
-        const rules: api.prompt_cache.Rules = .{ .lookahead = 0, .planned = true, .grid = st.prompt_rows, .min_prompt = 0, .tail = true };
-        h.cache = api.prompt_cache.Store.init(gpa, .{
-            .ptr = h.metal,
-            .vtable = &.{ .bytes = M.snapBytes, .save = M.snapSave, .restore = M.snapRestore, .drop = M.snapDrop },
-        }, rules, @min(h.cache_cap, budget - reserved));
-        h.host.cache = &h.cache.?;
-        h.host.info_.prompt_cache = true;
-        h.metal.room = .{ .ctx = h, .fit = cache_room.fit(Host) };
-    }
+    lane_host.attachPromptCache(Host, h, gpa, lane_host.cacheCap(o.prompt_cache_gib, budget), budget - reserved, .{ .lookahead = 0, .planned = true, .grid = st.prompt_rows, .min_prompt = 0, .tail = true });
     errdefer if (h.cache) |*store| store.deinit();
-    h.host.keepalive_target = .{ .ctx = &h.warm, .tick = mtl.keepalive.Target.tick };
-    try h.host.start();
-    return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
+    return try lane_host.start(h, Host.close);
 }
 
 fn inGib(bytes: u64) f64 {

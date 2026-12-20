@@ -500,6 +500,10 @@ pub const prompt_radix = @import("prompt_radix.zig");
 pub const cache_modes = @import("cache_modes.zig");
 /// Shared prompt-cache room callback and host-store regression fixtures (cache_room.zig).
 pub const cache_room = @import("cache_room.zig");
+/// Shared lane-host startup helpers: host RAM query, env lookup, prompt-cache wiring, and start.
+pub const lane_host_setup = @import("lane_host_setup.zig");
+/// Shared image and video preparation adapters bridging family processors to `engine_api`.
+pub const vision_bridge = @import("vision_bridge.zig");
 
 /// Learned prompt-cache states on disk (prompt_imprint.zig), and when a shared cut goes there (prompt_learn.zig).
 pub const prompt_imprint = @import("prompt_imprint.zig");
@@ -525,5 +529,7 @@ test {
     _ = vision_types;
     _ = @import("engine_capabilities.zig");
     _ = cache_room;
+    _ = lane_host_setup;
+    _ = vision_bridge;
     _ = @import("rows_header_test.zig");
 }
