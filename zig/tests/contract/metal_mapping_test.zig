@@ -33,6 +33,32 @@ test {
     _ = @import("metal_support.zig");
 }
 
+test "Metal launch map: Inkling 2 EXL3 tensor-unit launches follow their loaders" {
+    var dspark_units: usize = 0;
+    var dspark_base: usize = 0;
+    var units: usize = 0;
+    var pre_m5: usize = 0;
+    for (registry.all_metal) |d| {
+        const dspark = std.mem.startsWith(u8, d.name, "metal inkling2_exl3 dspark_");
+        if (!dspark and !std.mem.startsWith(u8, d.name, "metal inkling2 exl3_units ")) continue;
+        try launches.requireMapped(d);
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+        const only = !launches.supported(.{ .units = false }, d);
+        if (dspark) {
+            try std.testing.expectEqual(std.mem.startsWith(u8, d.name, "metal inkling2_exl3 dspark_units "), only);
+            if (only) dspark_units += 1 else dspark_base += 1;
+        } else {
+            // The records mark a launch with no M1/M2 compile; for exl3_units that is the tensor-unit source.
+            try std.testing.expectEqual(!d.offline, only);
+            if (only) units += 1 else pre_m5 += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 2), dspark_units);
+    try std.testing.expectEqual(@as(usize, 14), dspark_base);
+    try std.testing.expectEqual(@as(usize, 24), units);
+    try std.testing.expectEqual(@as(usize, 9), pre_m5);
+}
+
 test "Metal launch map: LFM2 masked prompt follows its loader on each device class" {
     var masked: usize = 0;
     for (registry.all_metal) |d| {
