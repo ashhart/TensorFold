@@ -50,6 +50,7 @@ pub fn checkpoint(a: std.mem.Allocator, tmp: *std.testing.TmpDir, model_type: []
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = try std.fmt.allocPrint(a, "{{\"model_type\":\"{s}\",\"max_position_embeddings\":65536}}", .{model_type}) });
     var file = try tmp.dir.createFile(io, "model.safetensors", .{});
     defer file.close(io);
+    markSparse(file);
     var len: [8]u8 = undefined;
     std.mem.writeInt(u64, &len, header.len, .little);
     try file.writePositionalAll(io, &len, 0);
@@ -173,4 +174,26 @@ test "auto fit: A01 typed reasons exit 2 before any capacity: bad flags, checkpo
     try gguf.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{" });
     try std.testing.expectEqual(fit_receipt.Reason.invalid_checkpoint, (try fit.receipt(a, io, gguf_dir, .{}, rec.source())).reason);
     try std.testing.expectEqual(@as(u32, 0), rec.device_allocations);
+}
+
+// Windows requires FSCTL_SET_SPARSE before extending a file across unwritten GiB ranges on NTFS.
+fn markSparse(file: std.Io.File) void {
+    if (@import("builtin").os.tag == .windows) {
+        const w = std.os.windows;
+        const api = struct {
+            extern "kernel32" fn DeviceIoControl(
+                handle: w.HANDLE,
+                control: w.DWORD,
+                input: ?*const anyopaque,
+                input_bytes: w.DWORD,
+                output: ?*anyopaque,
+                output_bytes: w.DWORD,
+                returned_bytes: *w.DWORD,
+                overlapped: ?*anyopaque,
+            ) callconv(.winapi) w.BOOL;
+        };
+        const FSCTL_SET_SPARSE: w.DWORD = 0x000900c4;
+        var returned: w.DWORD = 0;
+        _ = api.DeviceIoControl(file.handle, FSCTL_SET_SPARSE, null, 0, null, 0, &returned, null);
+    }
 }
