@@ -460,6 +460,11 @@ jobs:
       # The CPU engine's tests and its tensorfold-native on macOS, as the zig and zig-windows jobs run them.
       - name: zig build test-cpu native-cpu
         run: zig build test-cpu native-cpu
+      # Server security and HTTP framing on macOS (Debug and ReleaseFast) so macOS-only hangs fail CI.
+      - name: zig build test-server-security (Debug + ReleaseFast)
+        run: |
+          zig build test-server-security -Doptimize=Debug
+          zig build test-server-security -Doptimize=ReleaseFast
       - name: Save the build cache
         if: ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'schedule' && github.ref == 'refs/heads/main' && steps.cache-restore.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0

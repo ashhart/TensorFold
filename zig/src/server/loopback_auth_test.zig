@@ -222,3 +222,20 @@ test "security: startup banners and refusals clearly explain auth posture and fo
     try policy.writeBanner(a, &buf.writer, explicit_cfg, policy.evaluate(explicit_cfg));
     try std.testing.expect(std.mem.indexOf(u8, buf.written(), "--require-api-key was set") != null);
 }
+
+test "security: evaluateValidated fails closed when resolved_ip is null for non-local sockets" {
+    const a = std.testing.allocator;
+    const keyless_local = policy.evaluateValidated(.{ .host = "localhost", .key_store_enabled = false, .resolved_ip = null });
+    try std.testing.expectEqual(policy.Decision{ .refuse = .unresolvable_host }, keyless_local);
+
+    const keyed_lan = policy.evaluateValidated(.{ .host = "example.invalid", .key_store_enabled = true, .resolved_ip = null });
+    try std.testing.expectEqual(policy.Decision{ .refuse = .unresolvable_host }, keyed_lan);
+
+    const msg = try policy.formatRefusal(a, "example.invalid", .unresolvable_host);
+    defer a.free(msg);
+    try std.testing.expect(std.mem.indexOf(u8, msg, "cannot resolve --host 'example.invalid'") != null);
+
+    // Local Unix/inherited sockets do not perform DNS resolution and still pass.
+    const local_ok = policy.evaluateValidated(.{ .host = "example.invalid", .local_socket = true, .resolved_ip = null });
+    try std.testing.expectEqual(policy.Decision{ .allow = .loopback_open }, local_ok);
+}

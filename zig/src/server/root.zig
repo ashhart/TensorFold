@@ -11,6 +11,7 @@ pub const listener = @import("listener.zig");
 pub const listen_fd = @import("listen_fd.zig");
 pub const server = @import("server.zig");
 pub const serve = @import("serve.zig");
+pub const ServerGpa = @import("server_gpa.zig").ServerGpa;
 pub const idle_unload = @import("idle_unload.zig");
 pub const hub = @import("hub.zig");
 pub const tool_specs = @import("tool_specs.zig");
@@ -560,4 +561,5 @@ test {
     _ = @import("tool_schema.zig");
     _ = @import("mode_sampling_developer_test.zig");
     _ = @import("images_edits_test.zig");
+    _ = @import("server_gpa.zig");
 }

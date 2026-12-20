@@ -165,7 +165,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         return 2;
     }
     const local_sock = s.listener != null or args.listen_fd != null or args.unix_socket != null;
-    const resolved_ip = if (local_sock) null else resolve(io, args.host, args.port);
+    const resolved_ip = if (local_sock) null else resolveHost(io, args.host, args.port);
     const auth_decision = auth.loopback_policy.evaluateValidated(.{ .host = args.host, .port = args.port, .key_store_enabled = store.enabled(), .require_api_key = args.require_api_key, .local_socket = local_sock, .resolved_ip = resolved_ip });
     if (auth_decision == .refuse) {
         if (s.allow_open_network_fixture and auth_decision.refuse == .non_loopback_requires_key) {
@@ -332,7 +332,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     if (args.check_request) |path| return @import("request_check.zig").run(srv, a, io, path); // no socket
     if (args.cache_salt_per_key and !store.enabled()) log.line("--cache-salt-per-key: no API keys are set, so no request is salted by one", .{});
     if (@import("serve_limits.zig").raiseOpenFileLimit()) |r| log.line("open-file limit raised: soft {d} -> {d}", .{ r[0], r[1] });
-    const lis = (if (s.listener) |held| held else if (args.listen_fd) |fd| @import("listen_fd.zig").open(fd) else if (args.unix_socket) |path| openUnix(a, path) else openTcp(io, args)) orelse return 1;
+    const lis = (if (s.listener) |held| held else if (args.listen_fd) |fd| @import("listen_fd.zig").open(fd) else if (args.unix_socket) |path| openUnix(a, path) else openTcpAddress(args.host, resolved_ip.?)) orelse return 1;
     installSignals(store.enabled());
     const port = lis.port();
     platform.optional_libraries.warnMissing(.grammar, a, io, platform);
@@ -419,14 +419,10 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     return 0;
 }
 
-/// The TCP listener on ``args.host`` and ``args.port``; null after printing why it cannot listen.
-pub fn openTcp(io: std.Io, args: anytype) ?listener_mod.Listener {
-    const address = resolve(io, args.host, args.port) orelse {
-        std.debug.print("tensorfold: cannot resolve --host {s}\n", .{args.host});
-        return null;
-    };
+/// Opens a TCP listener directly on a pre-resolved `address` (no second DNS lookup).
+pub fn openTcpAddress(host: []const u8, address: std.Io.net.IpAddress) ?listener_mod.Listener {
     return listener_mod.Listener.open(address) catch |e| {
-        std.debug.print("tensorfold: cannot listen on {s}:{d} ({s})\n", .{ args.host, args.port, @errorName(e) });
+        std.debug.print("tensorfold: cannot listen on {s}:{d} ({s})\n", .{ host, address.getPort(), @errorName(e) });
         return null;
     };
 }
@@ -478,8 +474,8 @@ fn seconds(raw: ?[]const u8, default: f64) ?f64 {
     const limit = @as(f64, @floatFromInt(std.math.maxInt(i64))) / std.time.ns_per_s;
     return if (std.math.isFinite(x) and x >= 0 and x < limit) x else null;
 }
-/// ``--host`` as an address: an IP literal, else a name the resolver knows (localhost first).
-fn resolve(io: std.Io, host: []const u8, port: u16) ?std.Io.net.IpAddress {
+/// ``--host`` as an address: an IP literal, else a name the resolver knows (localhost pinned to 127.0.0.1).
+pub fn resolveHost(io: std.Io, host: []const u8, port: u16) ?std.Io.net.IpAddress {
     const clean = auth.loopback_policy.unwrapBracketedHost(host);
     if (std.Io.net.IpAddress.parse(clean, port)) |ip| return ip else |_| {}
     if (std.ascii.eqlIgnoreCase(clean, "localhost")) return .{ .ip4 = .loopback(port) };
