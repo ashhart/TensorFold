@@ -13,6 +13,9 @@ pub const rot_lane_bytes: usize = max_rows * max_k * 2;
 /// The widths with a tensor kernel, in halves.
 pub const halves_set = [_]u16{ 4, 6, 8, 10, 12 };
 
+/// The one prefill mode: off allocates no TensorOps lane, twosum runs BK=16 TwoSum bm32t, turbo runs Stage 3B-Plus.
+pub const Mode = enum(u8) { off = 0, twosum = 1, turbo = 2 };
+
 /// Launches on the tensor path so far, process-wide: one a rotated prepass and its dense kernel.
 pub var dispatches_tensorops = std.atomic.Value(u64).init(0);
 /// Calls that stayed on the exact kernels, a matrix or a row count off the tensor path's, process-wide.
@@ -101,19 +104,31 @@ fn validate(m: x3.Matrix, x: x3.View, y: x3.View, r: x3.Rows) !void {
 }
 
 pub const Pipelines = struct {
+    mode: Mode,
     lib: mtl.Library,
     rot_in: mtl.Pipeline,
-    dense: [halves_set.len][2]mtl.Pipeline,
+    dense: [halves_set.len][3]mtl.Pipeline,
+    dense_twosum: [halves_set.len]mtl.Pipeline,
     x_rot: mtl.Buffer,
 
     /// The tensor path's kernels and its one rotated-input lane: refused without Metal 4 tensor units.
     pub fn load(device: mtl.Device) !Pipelines {
+        return loadWith(device, .turbo);
+    }
+
+    /// Mode-specific load: off allocates nothing, twosum loads only bm32t, turbo loads the Stage 3B-Plus bm16/32/64.
+    pub fn loadWith(device: mtl.Device, mode: Mode) !Pipelines {
         if (!device.tensorUnits()) return error.TensorUnitsRequired;
-        return loadSource(device, sources.core_exl3_tensorops_dense);
+        return loadSourceWith(device, sources.core_exl3_tensorops_dense, mode);
     }
 
     /// The same kernels from other source: the contract's planted control edits the mul1 multiplier.
     pub fn loadSource(device: mtl.Device, src: []const u8) !Pipelines {
+        return loadSourceWith(device, src, .turbo);
+    }
+
+    pub fn loadSourceWith(device: mtl.Device, src: []const u8, mode: Mode) !Pipelines {
+        if (mode == .off) return error.UnsupportedExl3Mode;
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const lib = try mtl.Library.fromSource(device, src, mtl.CompileOptions.mlx());
@@ -121,27 +136,43 @@ pub const Pipelines = struct {
         const rot_in = try mtl.Pipeline.init(device, lib, "tf_exl3_to_rot_in", false);
         errdefer rot_in.deinit();
         if (rot_in.simdWidth() != 32 or rot_in.maxThreads() < 128) return error.UnsupportedExl3Simd;
-        var dense: [halves_set.len][2]mtl.Pipeline = undefined;
+        var dense: [halves_set.len][3]mtl.Pipeline = undefined;
         var made: usize = 0;
-        errdefer for (0..made) |i| dense[i / 2][i % 2].deinit();
+        errdefer for (0..made) |i| dense[i / 3][i % 3].deinit();
+        var dense_twosum: [halves_set.len]mtl.Pipeline = undefined;
+        var made_t: usize = 0;
+        errdefer for (0..made_t) |i| dense_twosum[i].deinit();
         var name: [64]u8 = undefined;
-        for (halves_set, 0..) |h, hi| {
-            for ([_]u32{ 16, 32 }, 0..) |bm, bi| {
-                const kernel = try std.fmt.bufPrint(&name, "tf_exl3_to_dense_h{d}_bm{d}", .{ h, bm });
-                dense[hi][bi] = try mtl.Pipeline.init(device, lib, kernel, false);
-                made += 1;
-                if (dense[hi][bi].simdWidth() != 32 or dense[hi][bi].maxThreads() < 128) return error.UnsupportedExl3Simd;
+        if (mode == .turbo) {
+            for (halves_set, 0..) |h, hi| {
+                for ([_]u32{ 16, 32, 64 }, 0..) |bm, bi| {
+                    const kernel = try std.fmt.bufPrint(&name, "tf_exl3_to_dense_h{d}_bm{d}", .{ h, bm });
+                    dense[hi][bi] = try mtl.Pipeline.init(device, lib, kernel, false);
+                    made += 1;
+                    if (dense[hi][bi].simdWidth() != 32 or dense[hi][bi].maxThreads() < 128) return error.UnsupportedExl3Simd;
+                }
+            }
+        } else {
+            for (halves_set, 0..) |h, hi| {
+                const kernel = try std.fmt.bufPrint(&name, "tf_exl3_to_dense_h{d}_bm32t", .{h});
+                dense_twosum[hi] = try mtl.Pipeline.init(device, lib, kernel, false);
+                made_t += 1;
+                if (dense_twosum[hi].simdWidth() != 32 or dense_twosum[hi].maxThreads() < 128) return error.UnsupportedExl3Simd;
             }
         }
         const x_rot = try device.buffer(rot_lane_bytes, mtl.ResourceOptions.shared);
         errdefer x_rot.deinit();
         @memset(x_rot.contents()[0..rot_lane_bytes], 0);
         _ = loads.fetchAdd(1, .monotonic);
-        return .{ .lib = lib, .rot_in = rot_in, .dense = dense, .x_rot = x_rot };
+        return .{ .mode = mode, .lib = lib, .rot_in = rot_in, .dense = dense, .dense_twosum = dense_twosum, .x_rot = x_rot };
     }
 
     pub fn deinit(p: *Pipelines) void {
-        for (&p.dense) |*pair| for (pair) |q| q.deinit();
+        switch (p.mode) {
+            .turbo => for (&p.dense) |*pair| for (pair) |q| q.deinit(),
+            .twosum => for (&p.dense_twosum) |*q| q.deinit(),
+            .off => unreachable,
+        }
         p.rot_in.deinit();
         p.x_rot.deinit();
         p.lib.deinit();
@@ -157,20 +188,20 @@ pub fn supports(m: x3.Matrix, rows: usize, r: x3.Rows) bool {
     return halvesIndex(m.width.halves) != null;
 }
 
-/// The M5 tile: 32 rows once the column blocks times the row tiles fill an 80-core wave (160), else 16.
+/// The M5 tile: 64 rows from 512 once the 64-row tiles fill an 80-core wave (160); else 32 or 16.
 pub fn chooseBm(n: usize, rows: usize) u32 {
-    const tiles = (n / 128) * ((rows + 31) / 32);
-    return if (rows >= 32 and tiles >= 160) 32 else 16;
+    const blocks = n / 128;
+    if (rows >= 512 and blocks * ((rows + 63) / 64) >= 160) return 64;
+    return if (rows >= 32 and blocks * ((rows + 31) / 32) >= 160) 32 else 16;
 }
 
 /// One launch of up to max_rows rows: the rotated prepass, a barrier, the dense kernel, a barrier; tail rows zeroed.
-pub fn encodeLaunch(p: *const Pipelines, e: mtl.ComputeEncoder, m: x3.Matrix, x: x3.View, y: x3.View, rows: u32, r: x3.Rows) !void {
-    const hi = halvesIndex(m.width.halves) orelse return error.UnsupportedExl3Width;
+pub fn encodeRotWithBm(p: *const Pipelines, e: mtl.ComputeEncoder, m: x3.Matrix, x: x3.View, y: x3.View, rows: u32, r: x3.Rows, bm: u32) !void {
+    _ = halvesIndex(m.width.halves) orelse return error.UnsupportedExl3Width;
     if (rows == 0 or rows > max_rows or m.k > max_k or m.k % 128 != 0 or m.n % 128 != 0) return error.UnsupportedExl3Shape;
     var rr = r;
     rr.count = rows;
     try validate(m, x, y, rr);
-    const bm = chooseBm(m.n, rows);
     const rows_padded = (rows + bm - 1) / bm * bm;
     const k: u32 = @intCast(m.k);
     e.setPipeline(p.rot_in);
@@ -187,8 +218,26 @@ pub fn encodeLaunch(p: *const Pipelines, e: mtl.ComputeEncoder, m: x3.Matrix, x:
     }, 3);
     e.dispatchGroups(mtl.Size.of(m.k / 128, rows_padded / 4, 1), mtl.Size.of(128, 1, 1));
     e.barrier();
+}
+
+pub fn encodeDenseKernel(p: *const Pipelines, e: mtl.ComputeEncoder, m: x3.Matrix, x: x3.View, y: x3.View, rows: u32, r: x3.Rows, bm: u32) !void {
+    const hi = halvesIndex(m.width.halves) orelse return error.UnsupportedExl3Width;
+    if (rows == 0 or rows > max_rows or m.k > max_k or m.k % 128 != 0 or m.n % 128 != 0) return error.UnsupportedExl3Shape;
+    const twosum = p.mode == .twosum;
+    if (twosum and bm != 32) return error.UnsupportedExl3Shape;
+    const bi: usize = if (twosum) 0 else switch (bm) {
+        16 => 0,
+        32 => 1,
+        64 => 2,
+        else => return error.UnsupportedExl3Shape,
+    };
+    var rr = r;
+    rr.count = rows;
+    try validate(m, x, y, rr);
+    const rows_padded = (rows + bm - 1) / bm * bm;
+    const k: u32 = @intCast(m.k);
     const bias = m.bias orelse m.svh;
-    e.setPipeline(p.dense[hi][if (bm == 32) 1 else 0]);
+    e.setPipeline(if (twosum) p.dense_twosum[hi] else p.dense[hi][bi]);
     e.setBuffer(m.trellis.buffer, m.trellis.offset, 0);
     e.setBuffer(p.x_rot, 0, 1);
     e.setBuffer(m.svh.buffer, m.svh.offset, 2);
@@ -211,11 +260,22 @@ pub fn encodeLaunch(p: *const Pipelines, e: mtl.ComputeEncoder, m: x3.Matrix, x:
     }, 5);
     e.dispatchGroups(mtl.Size.of(m.n / 128, rows_padded / bm, 1), mtl.Size.of(128, 1, 1));
     e.barrier();
+}
+
+pub fn encodeLaunchWithBm(p: *const Pipelines, e: mtl.ComputeEncoder, m: x3.Matrix, x: x3.View, y: x3.View, rows: u32, r: x3.Rows, bm: u32) !void {
+    const eff_bm = if (p.mode == .twosum) @as(u32, 32) else bm;
+    try encodeRotWithBm(p, e, m, x, y, rows, r, eff_bm);
+    try encodeDenseKernel(p, e, m, x, y, rows, r, eff_bm);
     _ = dispatches_tensorops.fetchAdd(1, .monotonic);
 }
 
+pub fn encodeLaunch(p: *const Pipelines, e: mtl.ComputeEncoder, m: x3.Matrix, x: x3.View, y: x3.View, rows: u32, r: x3.Rows) !void {
+    const bm: u32 = if (p.mode == .twosum) 32 else chooseBm(m.n, rows);
+    return encodeLaunchWithBm(p, e, m, x, y, rows, r, bm);
+}
+
 /// `r.count` rows on the tensor path, max_rows a launch; false, counted, leaves the caller on the exact kernels.
-pub fn encodeDense(p: *const Pipelines, e: mtl.ComputeEncoder, m: x3.Matrix, x: x3.View, y: x3.View, r: x3.Rows) !bool {
+pub fn encodeDenseWithBm(p: *const Pipelines, e: mtl.ComputeEncoder, m: x3.Matrix, x: x3.View, y: x3.View, r: x3.Rows, bm: u32) !bool {
     if (!supports(m, r.count, r)) {
         _ = dispatches_fallback.fetchAdd(1, .monotonic);
         return false;
@@ -224,10 +284,14 @@ pub fn encodeDense(p: *const Pipelines, e: mtl.ComputeEncoder, m: x3.Matrix, x: 
     var row: usize = 0;
     while (row < r.count) {
         const rows: u32 = @intCast(@min(r.count - row, max_rows));
-        try encodeLaunch(p, e, m, .{ .buffer = x.buffer, .offset = x.offset + row * r.x_stride * 2 }, .{ .buffer = y.buffer, .offset = y.offset + row * r.y_stride * ob }, rows, r);
+        try encodeLaunchWithBm(p, e, m, .{ .buffer = x.buffer, .offset = x.offset + row * r.x_stride * 2 }, .{ .buffer = y.buffer, .offset = y.offset + row * r.y_stride * ob }, rows, r, bm);
         row += rows;
     }
     return true;
+}
+
+pub fn encodeDense(p: *const Pipelines, e: mtl.ComputeEncoder, m: x3.Matrix, x: x3.View, y: x3.View, r: x3.Rows) !bool {
+    return encodeDenseWithBm(p, e, m, x, y, r, if (p.mode == .twosum) 32 else chooseBm(m.n, r.count));
 }
 
 test "the tensor path takes the served widths from 16 rows and leaves routed, grouped or wider matrices alone" {

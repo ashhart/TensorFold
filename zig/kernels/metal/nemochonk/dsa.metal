@@ -426,7 +426,8 @@ inline uint nc_f32_ord(float v) {
   float m0 = -INFINITY, l0 = 0.0f;
   float m1 = -INFINITY, l1 = 0.0f;
 
-  const uint chunk = (n_keys + a.splits - 1) / a.splits;
+  const uint row_splits = min(a.splits, c_end <= 64u ? 1u : (c_end <= 256u ? 4u : 16u));
+  const uint chunk = (n_keys + row_splits - 1u) / row_splits;
   const uint k_beg = split * chunk;
   const uint k_end = min(n_keys, k_beg + chunk);
   const ulong slot_base = ulong(mr.slot) * a.slot_keys;
@@ -512,5 +513,5 @@ kernel void nc_dsa_mqa_merge(device const float* partial [[buffer(0)]],
       acc = fma(base[s * p_stride + t], w, acc);
     }
   }
-  out[ulong(r) * (a.n_heads * HEAD_DIM) + h * HEAD_DIM + t] = bfloat(ltot > 0.0f ? (acc / ltot) : 0.0f);
+  out[ulong(r) * (a.n_heads * HEAD_DIM) + h * HEAD_DIM + t] = bfloat(acc * (ltot > 0.0f ? (1.0f / ltot) : 0.0f));
 }

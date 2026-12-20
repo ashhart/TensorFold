@@ -27,6 +27,7 @@ test {
     _ = @import("module.zig").Module.load;
     _ = @import("module.zig").Module.loadForArchitecture;
     _ = @import("launch.zig").launch;
+    _ = @import("comm/identity.zig");
 }
 
 test "admission-only fixture cannot satisfy complete runtime ABI" {

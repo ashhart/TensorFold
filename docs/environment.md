@@ -226,6 +226,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_Q35_SKIP_XS` | Exactly `0` or `1`; default off. On a ModelOpt CUDA target, `1` suppresses norm and glue group-sum writes that its projections do not consume. Affine drafts and learning keep their required writes |
 | `TF_Q35_ACTIVE_TABLES` | Exactly `0` or `1`; default off. `1` uploads only active recorded-verify table spans from stable pinned storage; prompts and default uploads are unchanged |
 | `TF_Q35_CAPTURE` | Exactly `0` or `1`; default off. `1` captures uniform landing draws and immediate prefix keeps. Mixed draws, deferred keeps, rollback, one-row keeps and compaction stay eager |
+| `TF_LING_RANK`, `TF_LING_WORLD` | Ling on CUDA: rank `0` or `1` of world `1` or `2`; set both or neither (one GPU) |
 | `TF_GEMMA4_CHUNK_SOLO` | Gemma 4 on CUDA: a multiple of 512 from 512 through 4096; unset, empty or 512 is off. Checked when the model loads, with the family's own message |
 | `TF_GEMMA4_ARGMAX_GRAPH` | Gemma 4 on CUDA: exactly `0` or `1`; default on. On, it captures a greedy verify round's argmax (the same `tf_round_bf16_argmax` over the same logits) in the target forward's graph, skips the drawn-token download no greedy entry reads, and stages each forward's ids, positions and slots in pinned memory; target tokens keep their bits. `0` launches the argmax after the graph, one launch a window, as before |
 | `TF_DRAMA_PREFILL_ROWS` | Drama 3 on CUDA: whole prompt rows a chunk, 1 through 1024; default 1. Checked when the checkpoint opens, with its own message |
@@ -245,6 +246,8 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_GLM_INDEX_SPLIT` | A whole prompt position from `0` to `4294967295`; default `2048` (from that position on, rank 0 splits a prompt chunk's indexer rows at TP=2 or more; `0` never splits) |
 | `TF_GLM_DSA_COLUMNS` | GLM-5.3-Flash on CUDA: exactly `0` or `1`; default off. `1` shards the 11 backbone BF16 DSA `q_a|kv_a` and `indexer.qb` weights by output columns over exactly two tiled ranks. Every output still uses full K and the same K slices; ranks all-gather BF16 outputs. MTP and all other projections stay replicated. Non-TP2, untiled, TFQ3, non-BF16, full GLM and non-target shapes refuse the opt-in |
 | `TF_GLM_PROMPT_STEPS` | Exactly `0` or `1`; default on (GLM prompt passes in chunks); read on rank 0 |
+| `TF_GLM_PROMPT_MANY` | Exactly `0` or `1`; default off (stepped GLM prompt passes take several short fresh prompts in one pass); read on rank 0 |
+| `TF_GLM_MULTI_FILL` | Exactly `0` or `1`; default off (a batched pass also takes marked and resumed prompts, one piece a pass; implies PROMPT_MANY); read on rank 0. A shared prompt store (`TF_KV_SHARE`) keeps a pass alone, so with it on the batched prompts fall back to one a time and rank 0 logs that at startup |
 | `TF_GLM_SHARED` | Exactly `0` or `1`; default on (GLM windows share a forward); read on rank 0 |
 | `TF_GLM_DSEL` | Exactly `0` or `1`; default on (a GLM decode window's DSA select runs on many CTAs; 0 keeps one CTA a row) |
 | `TF_GLM_GRAPHS` | Exactly `0` or `1`; default off (GLM verify windows replay as CUDA graphs); set on every rank |
@@ -338,7 +341,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_EXL3_METAL_SMALL_M` | Shared native EXL3 Metal projections: exactly `0` or `1`, default `0`; blank and invalid values are refused. `1` forces the serial-order shared weight tiles for 2..32 unrouted, non-indexed rows, including a 32-row tile. Default library bytes, scratch and selection remain unchanged at `0`. Device equality, resources, model tokens and timing require qualification on M3 Ultra and M5 Ultra. |
 | `TF_EXL3_ROW_SPLIT_K` | DeepSeek-V4.1 EXL3 on Metal: an integer from `0` to `32`, default `0`; `0` and `1` keep the default row path and acquire no walk library or pipeline. Counts `2..32` request the eligible one-pass walk, retaining split/reduce and default fallbacks. See [eligibility and qualification](#exl3-split-k-on-metal) |
 | `TF_EXL3_FAST_MOE128` | DeepSeek-V4.1 EXL3 on Metal: exactly `0` or `1`; unset auto-dispatches by Apple Silicon GPU generation and Ultra die topology: single-die M5 / Apple10+ selects the 128-col coalesced MoE kernel (`512` threads/TG), while dual-die Ultra GPUs (M2/M3/M5 Ultra) and pre-M5 GPUs (M1-M4) select the 16-col `W=8` kernel (`256` threads/TG). Explicit `1` or `0` overrides auto-dispatch on any GPU |
-| `TF_EXL3_PREFILL_TENSOROPS` | DeepSeek-V4.1 EXL3 on Metal: exactly `0` or `1`; default `0`; blank and invalid values are refused at startup by name. `1` runs eligible dense and routed-MoE EXL3 prefill projections on Metal 4 tensor units over the stored trellis; `0` keeps the default path |
+| `TF_EXL3_PREFILL_TENSOROPS` | DeepSeek-V4.1 EXL3 on Metal: `0`/`false`/`off`, `1`/`true`/`on`/`twosum`, or `turbo`; default `0`; blank and invalid values are refused at startup by name. `off` keeps the default path, `twosum` runs the BK=16 TwoSum dense and routed-MoE prefill (bm32t), and `turbo` runs the Stage 3B-Plus bm64 dense and greedy 64/32/16 routed-MoE prefill |
 | `TF_DSV41_EXL3_REGLEAN` | DeepSeek-V4.1 EXL3 on Metal: exactly `0` or `1`; default `0`; blank and invalid values are refused at startup by name. `1` loads register-lean routed-expert slot kernels on Apple10+ (M5 and newer) GPUs: each output keeps the default kernels' compensated chain, the 16-entry map table is made per step instead of held, and a slot takes 2 pairs a pass instead of 4. Older GPUs keep the default kernels. Unset or `0` loads the default kernels and library text unchanged. Device equality and timing are unqualified |
 | `TF_DSV41_MARKOV_TOPK` | DeepSeek-V4.1 on Metal: whole number `0` to `256`; `1..256` extracts exact top-K candidates on the GPU and runs all DSpark Markov steps in one resident threadgroup for filtered `top_k`/`top_p`/`min_p` asks (and supplies GPU candidates for trees), while greedy and raced asks stay on the shared-`w2` full-vocab GPU chain; `0` disables top-K GPU Markov; drafts only, replies are unchanged; default `64` |
 | `TF_DSV41_SPEC_NUCLEUS` | DeepSeek-V4.1: `0`, `1`, `on`, `off`, `true` or `false` in any case (blank is 0); `1` lets rounds whose rows ask top-p without top-k speculate too, `0` keeps them plain. Unset follows Early availability on Metal (on when the GPU filtered early picks are there, else off); an explicit value wins. Other text stops the start; drafts only, replies are unchanged |
@@ -601,6 +604,22 @@ See [profiles](profiles.md) for classes, scopes and grouped slide-learning names
 `capabilities --json` no longer advertises `TENSORFOLD_NO_UPDATE_CHECK` or `HF_HUB_OFFLINE`: the native binary reads neither.
 The command-line `--no-update-check` remains an accepted no-op.
 
+
+### NemoChonk runtime settings
+
+Checked when a NemoChonk serve path opens, before checkpoint or GPU work. Values are exactly `0` or `1`; blank text
+is invalid where the registry row does not admit it (same as other strict family tables).
+
+| Setting | Accepted value | Default | Effect |
+| --- | --- | --- | --- |
+| `TF_NEMOCHONK_MTP` | Exactly `0` or `1` | `1` when Tree-MTP weights exist | Metal and CUDA: disable or keep multi-token prediction draft rounds. |
+| `TF_NEMOCHONK_PRIVATE_EXPERTS` | Exactly `0` or `1` | `1` when host RAM ≥ 128 GiB | Metal only: keep routed experts in private host memory instead of sharing the global pool. |
+| `TF_NEMOCHONK_GRAPHS` | Exactly `0` or `1` | `1` | CUDA only: capture replay graphs for steady decode; `0` forces eager launches. |
+| `TF_NEMOCHONK_SHORTLIST` | Exactly `0` or `1` | `1` | CUDA only: use the 64K expert shortlist path; `0` keeps the full routed table. |
+| `TF_NEMOCHONK_DFLASH2_SHORTLIST` | Exactly `0` or `1` | `1` | Metal only: `1` uses the exact BF16 ASCII_64K shortlist inside the DFlash2 drafter; `0` keeps the full routed table there. |
+| `TF_NEMOCHONK_DFLASH2_LBF11_NAX` | Exactly `0` or `1` | `1` | Metal only: `1` uses bit-exact Metal 4 LBF11 NAX for 6..16-row DFlash2 projections; `0` keeps the legacy path. |
+
+See [NemoChonk 95B recipe](recipes/nemochonk-95b.md) for architecture context; CUDA kernels landed in #10647.
 
 ### Qwen mapped-host KV capacity mode
 

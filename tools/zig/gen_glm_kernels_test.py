@@ -81,6 +81,100 @@ class GLMGenerationTest(unittest.TestCase):
         self.assertEqual(sum(line.startswith('    qmv("qmv') for line in committed_lines), 15)
         self.assertFalse(any('.key = "qmv' in line for line in committed_lines))
 
+    def test_moe_templates_unify_gateup_and_down_shapes(self):
+        gu_body = "  ACT[0] = bfloat(0.0f);\n"
+        gu_in = [Arg("X", "bfloat16", 64, 2)]
+        gu1 = glm.Spec("moe_gateup_1", "tf_glm5_fused_moe_gateup_x", gu_body, gu_in, [Arg("ACT", "bfloat16", 64, 3)],
+                       template=[("K", 4096), ("N", 2048), ("RPS", 4), ("TOPK", 8), ("MAXR", 16), ("MAXU", 128),
+                                 ("PART", 1), ("SB", 4), ("SV", 16), ("SLB", 8)], shares="moe_gateup")
+        gu2h = glm.Spec("moe_gateup_2h", "tf_glm5_fused_moe_gateup_x", gu_body, gu_in, [Arg("ACT", "bfloat16", 64, 3)],
+                        template=[("K", 4096), ("N", 1024), ("RPS", 4), ("TOPK", 8), ("MAXR", 16), ("MAXU", 128),
+                                  ("PART", 2), ("SB", 4), ("SV", 16), ("SLB", 8)], shares="moe_gateup")
+        gu_fn1, gu_t1 = glm.rendered(gu1)
+        gu_fn2, gu_t2 = glm.rendered(gu2h)
+        gu_tpl = glm.moe_gateup_template(gu_t1)
+        self.assertEqual(gu_tpl, glm.moe_gateup_template(gu_t2))
+        self.assertTrue(gu_tpl.startswith(glm.MOE_GATEUP_HEADER))
+        self.assertNotIn(glm.GENERATED_HEADER, gu_tpl)
+        self.assertIn("[[kernel]] void tf_glm5_fused_moe_gateup(", gu_tpl)
+        self.assertEqual(
+            glm.moe_gateup_instantiation(gu2h, gu_fn2),
+            f'moeGateup("moe_gateup_2h", "{gu_fn2}", "<4096, 1024, 4, 8, 16, 128, 2, 4, 16, 8>")',
+        )
+
+        dn_in = [Arg("ACT", "bfloat16", 64, 3), Arg("DW", "uint32", 64, 3), Arg("DS", "bfloat16", 64, 3),
+                 Arg("DB", "bfloat16", 64, 3), Arg("SDW", "uint32", 64, 2), Arg("SDS", "bfloat16", 64, 2),
+                 Arg("SDB", "bfloat16", 64, 2), Arg("UIDS", "int32", 64), Arg("UMEM", "int32", 64, 2),
+                 Arg("UCOUNT", "int32", 8)]
+        dn_body = "  if (lane == 0) Y[(size_t(r) * SLOTS + slot) * N + row0 + j] = bfloat(v);\n"
+        dnp_body = "  if (lane == 0) Y[(size_t(r) * SLOTS + slot) * N + row0 + j] = v;\n"
+        dn1 = glm.Spec("moe_down_1", "tf_glm5_fused_moe_down_x", dn_body, dn_in, [Arg("Y", "bfloat16", 64, 3)],
+                       template=[("K", 2048), ("N", 4096), ("RPS", 4), ("TOPK", 8), ("MAXR", 16), ("MAXU", 128),
+                                 ("PART", 1), ("SB", 4), ("SV", 16), ("SLB", 8)], shares="moe_down")
+        dn2h = glm.Spec("moe_down_2h", "tf_glm5_fused_moe_down_partial_y", dnp_body, dn_in, [Arg("Y", "float32", 64, 3)],
+                        template=[("K", 1024), ("N", 4096), ("RPS", 4), ("TOPK", 8), ("MAXR", 16), ("MAXU", 128),
+                                  ("PART", 2), ("SB", 4), ("SV", 16), ("SLB", 8)], shares="moe_down")
+        dn_fn1, dn_t1 = glm.rendered(dn1)
+        dn_fn2, dn_t2 = glm.rendered(dn2h)
+        dn_tpl = glm.moe_down_template(dn_t1)
+        self.assertEqual(dn_tpl, glm.moe_down_template(dn_t2))
+        self.assertTrue(dn_tpl.startswith(glm.MOE_DOWN_HEADER))
+        self.assertIn("typename OUT_T", dn_tpl)
+        self.assertEqual(
+            glm.moe_down_instantiation(dn1, dn_fn1),
+            f'moeDown("moe_down_1", "{dn_fn1}", "<2048, 4096, 4, 8, 16, 128, 1, 4, 16, 8, bfloat16_t>")',
+        )
+        self.assertEqual(
+            glm.moe_down_instantiation(dn2h, dn_fn2),
+            f'moeDown("moe_down_2h", "{dn_fn2}", "<1024, 4096, 4, 8, 16, 128, 2, 4, 16, 8, float>")',
+        )
+        committed_lines = glm.NAMES.read_text().splitlines()
+        self.assertEqual(sum(line.startswith('    moeGateup("moe_gateup_') for line in committed_lines), 3)
+        self.assertEqual(sum(line.startswith('    moeDown("moe_down_') for line in committed_lines), 3)
+        self.assertFalse(any('.key = "moe_gateup_' in line or '.key = "moe_down_' in line for line in committed_lines))
+
+    def test_gemv_templates_unify_gemv_t_and_gemv_scores_tilings(self):
+        inp = [Arg("X", "bfloat16", 64, 2), Arg("M", "bfloat16", 64, 2)]
+        out = [Arg("OUT", "bfloat16", 64, 2)]
+        body = "  OUT[0] = X[0];\n"
+        gt1 = glm.Spec("gemv_t_igate", "tf_glm5_gemv_t_rows_x", body, inp, out,
+                       template=[("T", "bfloat16"), ("BM", 1), ("BN", 2), ("SM", 8), ("SN", 4), ("TM", 4), ("TN", 4)],
+                       shares="gemv_t")
+        gt2 = glm.Spec("gemv_t_values", "tf_glm5_gemv_t_rows_x", body, inp, out,
+                       template=[("T", "bfloat16"), ("BM", 1), ("BN", 4), ("SM", 8), ("SN", 4), ("TM", 4), ("TN", 4)],
+                       shares="gemv_t")
+        gt_fn1, gt_t1 = glm.rendered(gt1)
+        gt_fn2, gt_t2 = glm.rendered(gt2)
+        gt_tpl = glm.gemv_t_template(gt_t1)
+        self.assertEqual(gt_tpl, glm.gemv_t_template(gt_t2))
+        self.assertTrue(gt_tpl.startswith(glm.GEMV_T_HEADER))
+        self.assertIn("[[kernel]] void tf_glm5_gemv_t_rows(", gt_tpl)
+        self.assertEqual(
+            glm.gemv_t_instantiation(gt2, gt_fn2),
+            f'gemvT("gemv_t_values", "{gt_fn2}", "<bfloat16_t, 1, 4, 8, 4, 4, 4>")',
+        )
+
+        gs1 = glm.Spec("gemv_scores_lt4", "tf_glm5_gemv_rows_y", body, inp, out,
+                       template=[("T", "bfloat16"), ("BM", 1), ("BN", 8), ("SM", 1), ("SN", 32), ("TM", 1), ("TN", 4)],
+                       shares="gemv_scores")
+        gs2 = glm.Spec("gemv_scores", "tf_glm5_gemv_rows_y", body, inp, out,
+                       template=[("T", "bfloat16"), ("BM", 4), ("BN", 1), ("SM", 1), ("SN", 32), ("TM", 4), ("TN", 4)],
+                       shares="gemv_scores")
+        gs_fn1, gs_t1 = glm.rendered(gs1)
+        gs_fn2, gs_t2 = glm.rendered(gs2)
+        gs_tpl = glm.gemv_scores_template(gs_t1)
+        self.assertEqual(gs_tpl, glm.gemv_scores_template(gs_t2))
+        self.assertTrue(gs_tpl.startswith(glm.GEMV_SCORES_HEADER))
+        self.assertIn("[[kernel]] void tf_glm5_gemv_rows(", gs_tpl)
+        self.assertEqual(
+            glm.gemv_scores_instantiation(gs2, gs_fn2),
+            f'gemvScores("gemv_scores", "{gs_fn2}", "<bfloat16_t, 4, 1, 1, 32, 4, 4>")',
+        )
+        committed_lines = glm.NAMES.read_text().splitlines()
+        self.assertEqual(sum(line.startswith('    gemvT("gemv_t_') for line in committed_lines), 2)
+        self.assertEqual(sum(line.startswith('    gemvScores("gemv_scores') for line in committed_lines), 3)
+        self.assertFalse(any('.key = "gemv_' in line for line in committed_lines))
+
 
 class PrefillGenerationTest(unittest.TestCase):
     def text(self, header, threads=128):

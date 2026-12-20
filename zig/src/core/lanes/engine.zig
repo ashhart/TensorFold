@@ -379,7 +379,7 @@ pub const Engine = struct {
         }
         if (e.trim) |t| if (p.kind != .forced) {
             const chain = parents.len == 0 or accept.isChain(parents);
-            try t.commit(.{ .stream = s, .drafted = p.kind == .head, .rows = @intCast(rows), .parents = if (chain) null else parents, .path = path, .bonus = sampled[path[path.len - 1]] });
+            try t.commit(.{ .stream = s, .drafted = p.kind == .head, .rows = @intCast(rows), .parents = if (chain) null else parents, .path = path, .bonus = sampled[path[path.len - 1]], .ms = e.clock.elapsedMs(.cost), .alone = e.alone });
         };
         if (e.cfg.root_copies) s.root_copy_miss = p.kind == .copy and path.len < rows;
         const budget_cut = s.thinkCut(committed.items);

@@ -41,6 +41,7 @@ pub const Lane = struct {
 pub const Lanes = struct {
     x: follow.Leader,
     whole: bool = false, // prompt passes run whole (TF_GLM_PROMPT_STEPS=0): no other stream's round between chunks
+    steps: ?*const be.Backend.VTable = null, // PROMPT_MANY / MULTI_FILL: stepped vtable batching prompt passes
     alone: bool = false, // each window in its own forward (TF_GLM_SHARED=0)
     mtp_confidence: ?f64 = null, // --mtp-confidence: the MTP head's chains stop where their chance falls under it
     copy_confidence: bool = false, // copy mode keeps head confidence in probabilities so target copies stay priced
@@ -80,7 +81,7 @@ pub const Lanes = struct {
     }
 
     pub fn backend(self: *Lanes) be.Backend {
-        return .{ .ptr = self, .vtable = if (self.whole) &whole_vt else &steps_vt };
+        return .{ .ptr = self, .vtable = if (self.whole) &whole_vt else self.steps orelse &steps_vt };
     }
 
     const whole_vt: be.Backend.VTable = .{
@@ -100,7 +101,7 @@ pub const Lanes = struct {
         .held = heldFn,
         .prompt_rows = true,
     };
-    const steps_vt: be.Backend.VTable = vt: {
+    pub const steps_vt: be.Backend.VTable = vt: {
         var v = whole_vt;
         v.prefill_step = prefillStepFn;
         v.cancel_prefill = cancelPrefillFn;
@@ -124,7 +125,7 @@ pub const Lanes = struct {
         return @ptrCast(@alignCast(ptr));
     }
 
-    fn take(self: *Lanes, token: u32) u64 {
+    pub fn take(self: *Lanes, token: u32) u64 {
         const h = self.next;
         self.drawn[h % ring] = token;
         self.next += 1;
@@ -242,7 +243,7 @@ pub const Lanes = struct {
         self.lanes.getPtr(s).?.first = self.take(first);
     }
 
-    fn prefillManyFn(ptr: *anyopaque, ss: []const *lanes.Stream) anyerror!bool {
+    pub fn prefillManyFn(ptr: *anyopaque, ss: []const *lanes.Stream) anyerror!bool {
         const self = of(ptr);
         if (!self.x.e.m.tiled or ss.len > engine.max_together or share_mod.of(self.x.e) != null) return false; // the store keeps a pass alone
         for (ss) |s| if (!canBatch(s)) return false;
@@ -329,7 +330,7 @@ pub const Lanes = struct {
         return true;
     }
     /// A prompt pass begins: the stream's slot bound and its sequence fresh; where the pass resumes (a kept state).
-    fn opening(self: *Lanes, s: *lanes.Stream) !?engine.Resume {
+    pub fn opening(self: *Lanes, s: *lanes.Stream) !?engine.Resume {
         const ids = s.prompt();
         if (ids.len + s.max_new + max_rows >= self.x.e.capacity) return error.PromptTooLong;
         const gpa = self.x.e.gpa;
@@ -439,7 +440,7 @@ pub const Lanes = struct {
     }
     const Sink = @import("cuda_prompt_sink.zig").Sink;
 
-    fn marksOf(self: *Lanes, s: *lanes.Stream, keeps: *share_mod.Keeps) ?engine.Marks {
+    pub fn marksOf(self: *Lanes, s: *lanes.Stream, keeps: *share_mod.Keeps) ?engine.Marks {
         if (self.cached(s)) {
             const l = self.lanes.getPtr(s) orelse return null;
             return share_mod.marks(self.x.e, l.slot, s, l.marks, keeps);
@@ -583,7 +584,7 @@ pub const Lanes = struct {
         return true;
     }
     /// The stream left the rounds: its sequence is freed, or its pages given back, on every rank (slot 0 stays).
-    fn releaseFn(ptr: *anyopaque, s: *lanes.Stream) void {
+    pub fn releaseFn(ptr: *anyopaque, s: *lanes.Stream) void {
         const self = of(ptr);
         var kv = self.lanes.fetchRemove(s) orelse return;
         if (kv.value.history) |*h| h.deinit(self.x.e.gpa);
@@ -592,7 +593,4 @@ pub const Lanes = struct {
         if (self.lanes.count() == 0) self.x.idle() catch |err| std.log.err("the other ranks' idle step: {s}", .{@errorName(err)});
     }
 };
-/// Eligibility for the maintained fresh-prompt batching path.
-pub fn canBatch(s: anytype) bool {
-    return s.prompt_logprobs == null and s.images.len == 0 and s.reuse.saved == null and s.prompt_len <= engine.prompt_rows and s.chunks.len == 0; // a batched pass keeps nothing at a request start
-}
+pub const canBatch = @import("cuda_lanes_fill.zig").canBatch;

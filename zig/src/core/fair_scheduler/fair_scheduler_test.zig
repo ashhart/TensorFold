@@ -370,3 +370,34 @@ test "fair scheduler: invalid configs and runtime operations fail atomically" {
     try t.expectError(error.InvalidProgress, s.recordProgress(1, 129));
     _ = try s.cancel(1);
 }
+
+test "fair scheduler: hot-prefix match is still found past the 64-entry inline running set" {
+    var s = try FairScheduler.init(t.allocator, .{
+        .max_queued = 96,
+        .max_running = 82,
+        .step_token_budget = 1 << 20,
+    });
+    defer s.deinit();
+
+    for (1..81) |id| {
+        try s.enqueue(.{
+            .id = @intCast(id),
+            .class = .batch_prefill,
+            .prompt_tokens = 64,
+            .prefix_hash = @as(u64, @intCast(id)) * 0x9e37,
+        });
+    }
+    for (0..80) |_| _ = (try s.admit()).?;
+
+    const spilled_hash = @as(u64, 70) * 0x9e37;
+    try s.enqueue(.{ .id = 90, .class = .batch_prefill, .prompt_tokens = 64, .prefix_hash = spilled_hash });
+    try s.enqueue(.{ .id = 91, .class = .batch_prefill, .prompt_tokens = 64, .prefix_hash = 0xc01d });
+
+    const hot = (try s.admit()).?;
+    try t.expectEqual(@as(u64, 90), hot.id);
+    try t.expectEqual(@as(u64, 32), hot.locality_credit);
+
+    const cold = (try s.admit()).?;
+    try t.expectEqual(@as(u64, 91), cold.id);
+    try t.expectEqual(@as(u64, 0), cold.locality_credit);
+}

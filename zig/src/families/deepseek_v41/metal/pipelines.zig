@@ -10,7 +10,7 @@ pub const attn = @import("csa2_attn.zig");
 pub const index = @import("index.zig");
 pub const experts = @import("experts.zig");
 pub const glue = @import("glue.zig");
-pub const mv_mma = @import("mv_mma.zig");
+pub const mv_mma = @import("exl3_proj").metal_mv_mma;
 pub const compress = @import("compress.zig");
 pub const engram = @import("engram.zig");
 pub const cand = @import("cand.zig");
@@ -20,6 +20,7 @@ pub const hc = @import("hc.zig");
 pub const glue_k = @import("glue_k.zig");
 pub const fold = @import("fold.zig");
 pub const exl3 = @import("exl3_lane.zig");
+pub const Mode = exl3.Mode;
 pub const gate_fast = @import("gate_fast.zig");
 pub const tfq6 = @import("moe_tfq6.zig");
 pub const topk_bounded = @import("topk_bounded.zig");
@@ -88,8 +89,8 @@ pub const Pipelines = struct {
         exl3_moe128: ?bool = null,
         /// TF_EXL3_ROW_SPLIT_K: K slices for the opt-in Split-K Compensated TwoSum; 0 keeps the default.
         split_k: u32 = 0,
-        /// TF_EXL3_PREFILL_TENSOROPS: eligible dense and routed-MoE EXL3 launches take the Metal 4 tensor-unit path.
-        prefill_tensorops: bool = false,
+        /// TF_EXL3_PREFILL_TENSOROPS: off, twosum (BK=16 TwoSum), or turbo (Stage 3B-Plus) EXL3 prefill.
+        prefill_tensorops: Mode = .off,
         /// TF_DSV41_EXL3_REGLEAN: the register-lean exact EXL3 slot kernels on Apple10+ GPUs.
         exl3_reglean: bool = false,
         /// TF_EXL3_FAST_DECODE: compensated-TwoSum mul1 SWAR 1-8-row decode; default on; =0 exact.

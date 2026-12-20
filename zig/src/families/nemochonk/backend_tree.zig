@@ -10,6 +10,7 @@ const Scratch = @import("round.zig").Scratch;
 const forward = @import("forward.zig");
 const layer = @import("layer.zig");
 const prefill_mod = @import("backend_prefill.zig");
+const draw32 = @import("draw32.zig");
 const Metal = @import("backend.zig").Metal;
 const window = @import("backend.zig").window;
 
@@ -28,6 +29,7 @@ pub const TreeCfg = struct {
     cal: f32 = 1.15,
     d1_bn: u32 = 2,
     use_cost_prune: bool = true,
+    chain_only: bool = false,
 };
 
 pub const PendingCommit = struct { slot: u32, prefix_len: u32, accepted_node: i32, n_accept: u32 };
@@ -59,6 +61,41 @@ const TreeStateFull = extern struct {
 comptime {
     if (@sizeOf(lbf.TreeStateHdr) != 168 or @sizeOf(TreeCand) != 32 or @offsetOf(TreeStateFull, "cands") != 168)
         @compileError("TreeStateFull ABI mismatch with wide_res.metal TreeState");
+}
+
+/// Shared verification accepts linear draft paths. Follow the best child at each depth.
+fn selectChain(candidates: []const TreeCand, limit: u32) TreeOut {
+    var result = TreeOut{};
+    var parent: i32 = -1;
+    while (result.count < @min(limit, 15)) {
+        var best: ?usize = null;
+        for (candidates, 0..) |candidate, i| {
+            if (candidate.parent != parent) continue;
+            if (best == null or candidate.cum_p > candidates[best.?].cum_p) best = i;
+        }
+        const i = best orelse break;
+        result.tokens[result.count] = candidates[i].token;
+        result.parents[result.count] = @as(i32, @intCast(result.count)) - 1;
+        result.count += 1;
+        parent = @intCast(i);
+    }
+    result.levels = result.count;
+    return result;
+}
+
+test "shared MTP selects a continuous chain from competing siblings" {
+    const candidates = [_]TreeCand{
+        .{ .token = 11, .parent = -1, .depth = 0, .cum_p = 0.8, .h_slot = 0, ._pad = 0, .anc = 0 },
+        .{ .token = 99, .parent = -1, .depth = 0, .cum_p = 0.7, .h_slot = 0, ._pad = 0, .anc = 0 },
+        .{ .token = 12, .parent = 0, .depth = 1, .cum_p = 0.6, .h_slot = 0, ._pad = 0, .anc = 0 },
+        .{ .token = 98, .parent = 0, .depth = 1, .cum_p = 0.5, .h_slot = 0, ._pad = 0, .anc = 0 },
+        .{ .token = 13, .parent = 2, .depth = 2, .cum_p = 0.4, .h_slot = 0, ._pad = 0, .anc = 0 },
+    };
+    const result = selectChain(&candidates, 4);
+    try std.testing.expectEqualSlices(u32, &.{ 11, 12, 13 }, result.tokens[0..result.count]);
+    try std.testing.expectEqualSlices(i32, &.{ -1, 0, 1 }, result.parents[0..result.count]);
+    try std.testing.expectEqual(@as(u32, 1), selectChain(&candidates, 1).count);
+    try std.testing.expectEqual(@as(u32, 0), selectChain(&candidates, 0).count);
 }
 
 // Calibrated exact LBF11+MXFP4 FullTarget verify latency (ms) by rows = 1 + M_draft.
@@ -339,6 +376,9 @@ pub fn growDynamicTree(
         try runCb(cb);
     }
 
+    if (cfg.chain_only) {
+        return selectChain(st_full.cands[0..@min(st_hdr.ncands, 160)], cfg.max_depth);
+    }
     if (cfg.use_cost_prune) {
         return selectOptimalTree(st_full, max_nodes, cfg.cal, draft_ms);
     }
@@ -348,6 +388,29 @@ pub fn growDynamicTree(
         res.parents[i] = st_hdr.out_parents[i];
     }
     return res;
+}
+
+/// Select dynamic tree settings for lone rounds or linear chain settings for shared rounds.
+pub fn draftPlan(depth: u32, room: u32, multi_stream: bool) TreeCfg {
+    if (multi_stream) {
+        const want: u32 = if (depth == 0 or room == 0) 0 else @min(@min(depth, 4), room);
+        return .{
+            .max_nodes = if (want == 0) 0 else 15,
+            .max_depth = @intCast(@min(want, 4)),
+            .beam_w0 = 1,
+            .beam_w = 1,
+            .stop_thresh = 0.0,
+            .node_prune = 0.0,
+            .cb1_levels = 4,
+            .use_cost_prune = false,
+            .chain_only = true,
+        };
+    }
+    const want: u32 = if (depth == 0 or room == 0) 0 else @min(@as(u32, 15), room);
+    return .{
+        .max_nodes = @min(want, 15),
+        .max_depth = @intCast(@min(@as(u32, 7), @max(room, 1))),
+    };
 }
 
 pub fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
@@ -391,22 +454,8 @@ pub fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
             m.state.limits.max_ctx - (mtp_start + sync_rows)
         else
             0;
-        const want_nodes: u32 = if (r.depth == 0 or room == 0) 0 else if (requests.len > 1) @min(r.depth, 4) else @min(@as(u32, 15), room);
-        const cfg: TreeCfg = if (requests.len > 1)
-            .{
-                .max_nodes = want_nodes,
-                .max_depth = @intCast(@min(want_nodes, 4)),
-                .beam_w = 1,
-                .stop_thresh = 0.0,
-                .node_prune = 0.0,
-                .cb1_levels = 4,
-                .use_cost_prune = false,
-            }
-        else
-            .{
-                .max_nodes = @min(want_nodes, 15),
-                .max_depth = @intCast(@min(@as(u32, 7), @max(room, 1))),
-            };
+        const multi_stream = requests.len > 1 or Metal.activeSlots(m.slots) > 1;
+        const cfg = draftPlan(r.depth, room, multi_stream);
 
         const pc: ?PendingCommit = if (m.pending_commit) |c0| blk: {
             if (c0.slot == slot) {
@@ -449,6 +498,7 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
         try m.flushPendingCommit();
         break :blk null;
     } else null;
+    try prefill_mod.flushKept(m, slot);
     const rec = &m.slots[slot];
     const rows = w.rows();
     var chain_parents: [window]i32 = undefined;
@@ -467,18 +517,16 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
     for (toks[0..rows]) |id| if (id >= m.graph.c.vocab) return error.NemochonkTokenOutOfRange;
 
     try m.scratch.loadTree(&m.state, slot, toks[0..rows], parents);
-    const is_greedy = (w.stream.sampling == null or w.stream.sampling.?.temperature <= 0);
-    const gpu_gumbel = !is_greedy and w.masks.len == 0 and o.rows.len == 0 and m.graph.model.head.lm_head.lbf11 != null and blk_g: {
-        const sp = w.stream.sampling.?;
-        break :blk_g (sp.top_p >= 1.0 and sp.top_k == 0 and sp.min_p <= 0.0);
-    };
+    const vocab: u32 = m.graph.c.vocab;
+    const is_greedy = draw32.isGreedy(w.stream.sampling);
+    const gpu_gumbel = !is_greedy and w.masks.len == 0 and o.rows.len == 0 and m.graph.model.head.lm_head.lbf11 != null and draw32.canFusedGumbel(w.stream.sampling.?);
     const argmax_only = (is_greedy or gpu_gumbel) and w.masks.len == 0 and o.rows.len == 0;
-    var sa = kernels.Lbf11SampleArgs{};
-    if (gpu_gumbel) {
-        const sp = w.stream.sampling.?;
-        sa.inv_t = @floatCast(1.0 / @max(sp.temperature, 1e-6));
-        for (0..rows) |r| sa.key_base[r] = lanes.sampling.keyBase(sp.seed, w.positions[r]);
-    }
+    const sa = if (gpu_gumbel) draw32.fusedGumbelArgs(w.stream.sampling.?, w.positions[0..rows]) else kernels.Lbf11SampleArgs{};
+    const gpu_draw = !argmax_only and draw32.canGpuDrawWindows(&.{w}, &.{o});
+    const plan: ?draw32.Plan = if (gpu_draw)
+        draw32.Plan.initWindows(&.{w}, vocab, m.scratch.grammar_bits.slice(u32, rows * draw32.maskWords(vocab)))
+    else
+        null;
     {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
@@ -492,8 +540,21 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
             .logits_rows = @intCast(rows),
             .logits_only_argmax = argmax_only,
             .sample_args = sa,
+            .skip_argmax = gpu_draw,
             .taps = m.tapCtx(),
         });
+        if (plan) |*p| {
+            draw32.encodeMaskAndDraw(
+                m.k,
+                enc,
+                m.scratch.ref("logits"),
+                m.scratch.ref("grammar_bits"),
+                m.scratch.ref("argmax_part"),
+                m.scratch.ref("tokens"),
+                p,
+                vocab,
+            );
+        }
         enc.end();
         cb.commit();
         cb.wait();
@@ -505,16 +566,15 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
     if (m.taps) |*ts| ts.recordVerify(slot, 0, m.state.streams[slot].pos, @intCast(rows));
 
     const H: usize = m.graph.c.hidden;
-    const vocab: usize = m.graph.c.vocab;
     const all_toks = m.scratch.tokens.slice(u32, rows);
     const all_hf = m.scratch.h_final.slice(u8, rows * H * 2);
     if (w.held > 0) @memcpy(o.drafts[0..w.held], rec.held[0..w.held]);
     if (w.tokens.len > 0) @memcpy(o.drafts[w.held..][0..w.tokens.len], w.tokens);
-    if (argmax_only) {
+    if (argmax_only or gpu_draw) {
         @memcpy(o.sampled, all_toks);
     } else {
         const all_logits = m.scratch.logits.slice(f32, rows * vocab);
-        const words = (vocab + 31) / 32;
+        const words = draw32.maskWords(vocab);
         for (o.sampled, 0..) |*sampled, r| {
             const mask = if (w.masks.len >= (r + 1) * words) w.masks[r * words ..][0..words] else &.{};
             sampled.* = try prefill_mod.draw(m, w.stream, all_logits[r * vocab ..][0..vocab], all_toks[r], w.positions[r], mask);
@@ -530,19 +590,4 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
     rec.verified = rows;
     rec.start = m.state.streams[slot].pos;
     rec.tree_verified = true;
-}
-
-/// O(0) Speculative Tree Commit: copies winning GDP leaf state + winning DSA path KV/ix!
-pub fn keepTree(m: *Metal, slot: u32, path: []const u32) !void {
-    const rec = &m.slots[slot];
-    if (path.len == 0 or path.len > rec.verified) return error.NemochonkWindow;
-    try m.flushPendingCommit();
-    const n_accept: u32 = @intCast(path.len);
-    const accepted_node: i32 = @intCast(path[path.len - 1]);
-    @memcpy(m.scratch.tree_accept_ids.slice(u32, n_accept), path);
-    m.pending_commit = .{ .slot = slot, .prefix_len = rec.start, .accepted_node = accepted_node, .n_accept = n_accept };
-    m.state.streams[slot].pos = rec.start + n_accept;
-    m.state.streams[slot].kept = 0;
-    rec.verified = 0;
-    rec.tree_verified = false;
 }

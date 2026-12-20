@@ -42,6 +42,8 @@ const allowed = [_]Site{
     .{ .path = "zig/src/families/nemotron/cuda_worker.zig", .func = "serve", .why = .authenticated },
     // Ripple TP2: tp2_native.open and the TP2 device test run tp_watch.start before Model.load opens the group
     .{ .path = "zig/src/families/ricursive/tp2_forward.zig", .func = "load", .why = .authenticated },
+    // Ling TP2: native.openRank and the Ling TP2 checks run tp_watch.start before tp.group sends or takes the id
+    .{ .path = "zig/src/families/ling/tp.zig", .func = "group", .why = .authenticated },
     // the fabric's Bootstrap proves the key on every connection; the id is broadcast over it
     .{ .path = "zig/src/fabric/tp/tp.zig", .func = "open", .why = .authenticated },
     // Flash Next's ranks (TP=2/4): TF_RANK_SECRET_FILE's key opens every wire.Peers link, the id is sent over them
@@ -83,6 +85,7 @@ const allowed = [_]Site{
     .{ .path = "zig/tests/cuda/glm_pair_tests.zig", .func = "pairCheck", .why = .unauthenticated },
     .{ .path = "zig/tests/cuda/glm_split_tests.zig", .func = "splitCheck", .why = .unauthenticated },
     .{ .path = "zig/tests/cuda/glm_cap_tests.zig", .func = "capCheck", .why = .unauthenticated },
+    .{ .path = "zig/tests/cuda/glm_multifill_check.zig", .func = "multifillCheck", .why = .unauthenticated },
     .{ .path = "zig/tests/cuda/glm_mtp_shared_tests.zig", .func = "run", .why = .unauthenticated },
 };
 

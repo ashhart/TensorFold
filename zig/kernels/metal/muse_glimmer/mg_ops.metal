@@ -1,7 +1,7 @@
 // Muse Glimmer 1.5 elementwise, norm, embedding, QK-norm/RoPE/KV-write, and softcap+argmax kernels.
 #include "mg_common.h"
 
-// 1. Gather embed_tokens[ids[r]] + weightless RMSNorm -> h[r, :] (1 TG of 256 threads per row).
+// 1. Gather embed_tokens[ids[r]] + weightless RMSNorm (register-cached) -> h[r, :] (1 TG of 256 threads per row).
 [[kernel, max_total_threads_per_threadgroup(256)]] void mg_embed_rms_norm(
     device const uint* ids [[buffer(0)]],
     device const bfloat* embed [[buffer(1)]],
@@ -18,6 +18,23 @@
   device const uint2* src = reinterpret_cast<device const uint2*>(embed + ulong(tok) * a.D);
   device uint2* dst = reinterpret_cast<device uint2*>(out + ulong(r) * a.y_stride);
   float ss = 0.0f;
+  if (D4 <= 1792u) {
+    float4 xv[7];
+    uint cnt = 0u;
+    for (uint d4 = t; d4 < D4; d4 += 256u) {
+      const float4 v = mg_bf16x4(src[d4]);
+      xv[cnt++] = v;
+      ss += dot(v, v);
+    }
+    ss = simd_sum(ss);
+    if (lane == 0u) part[sg] = ss;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float tot = (part[0] + part[1] + part[2] + part[3]) + (part[4] + part[5] + part[6] + part[7]);
+    const float rstd = rsqrt(tot / float(a.D) + a.eps);
+    uint idx = 0u;
+    for (uint d4 = t; d4 < D4; d4 += 256u) dst[d4] = mg_pack_bf4(xv[idx++] * rstd);
+    return;
+  }
   for (uint d4 = t; d4 < D4; d4 += 256u) {
     const float4 v = mg_bf16x4(src[d4]);
     ss += dot(v, v);
@@ -33,7 +50,7 @@
   }
 }
 
-// 2. Gemma sandwich RMSNorm: y = bf16(rms_norm(x, eps) * (1.0 + w)).
+// 2. Gemma sandwich RMSNorm (register-cached, single DRAM read for D <= 7168): y = bf16(rms_norm(x, eps) * (1.0 + w)).
 [[kernel, max_total_threads_per_threadgroup(256)]] void mg_rms_norm_gemma(
     device const bfloat* x [[buffer(0)]],
     device const bfloat* w [[buffer(1)]],
@@ -49,6 +66,26 @@
   device const uint2* xr = reinterpret_cast<device const uint2*>(x + ulong(r) * a.x_stride);
   device uint2* yr = reinterpret_cast<device uint2*>(y + ulong(r) * a.y_stride);
   float ss = 0.0f;
+  if (D4 <= 1792u) {
+    float4 xv[7];
+    uint cnt = 0u;
+    for (uint d4 = t; d4 < D4; d4 += 256u) {
+      const float4 v = mg_bf16x4(xr[d4]);
+      xv[cnt++] = v;
+      ss += dot(v, v);
+    }
+    ss = simd_sum(ss);
+    if (lane == 0u) part[sg] = ss;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float tot = (part[0] + part[1] + part[2] + part[3]) + (part[4] + part[5] + part[6] + part[7]);
+    const float rstd = rsqrt(tot / float(a.D) + a.eps);
+    uint idx = 0u;
+    for (uint d4 = t; d4 < D4; d4 += 256u) {
+      const float4 wv = mg_load_bf16x4(w + (d4 << 2));
+      yr[d4] = mg_pack_bf4(xv[idx++] * rstd * (1.0f + wv));
+    }
+    return;
+  }
   for (uint d4 = t; d4 < D4; d4 += 256u) {
     const float4 v = mg_bf16x4(xr[d4]);
     ss += dot(v, v);
@@ -62,6 +99,124 @@
     const float4 v = mg_bf16x4(xr[d4]);
     const float4 wv = mg_load_bf16x4(w + (d4 << 2));
     yr[d4] = mg_pack_bf4(v * rstd * (1.0f + wv));
+  }
+}
+
+struct FusedNormArgs {
+  uint D;
+  uint rows;
+  uint x_stride;
+  uint y_stride;
+  float post_eps;
+  float pre_eps;
+  uint ntaps;
+  uint tap_idx; // 0xffffffff = no tap
+  uint pre_is_gemma; // 1 = Gemma (1+w), 0 = plain (w)
+};
+
+// 3b. Fused Gemma post-norm + residual add + optional DFlash-2 tap + next pre-norm (register-cached).
+[[kernel, max_total_threads_per_threadgroup(256)]] void mg_post_norm_add_pre_norm(
+    device bfloat* res [[buffer(0)]],
+    device const bfloat* upd [[buffer(1)]],
+    device const bfloat* w_post [[buffer(2)]],
+    device const bfloat* w_pre [[buffer(3)]],
+    device bfloat* x_out [[buffer(4)]],
+    device bfloat* taps [[buffer(5)]],
+    constant FusedNormArgs& a [[buffer(6)]],
+    uint r [[threadgroup_position_in_grid]],
+    uint t [[thread_index_in_threadgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup float part_u[8];
+  threadgroup float part_h[8];
+  if (r >= a.rows) return;
+  const uint D4 = a.D >> 2;
+  device uint2* rr = reinterpret_cast<device uint2*>(res + ulong(r) * a.y_stride);
+  device const uint2* ur = reinterpret_cast<device const uint2*>(upd + ulong(r) * a.x_stride);
+  device uint2* xo = reinterpret_cast<device uint2*>(x_out + ulong(r) * a.y_stride);
+  const bool do_tap = (a.tap_idx != 0xffffffffu);
+  device uint2* td = do_tap
+      ? reinterpret_cast<device uint2*>(taps + (ulong(r) * a.ntaps + a.tap_idx) * a.D)
+      : nullptr;
+
+  float ss_u = 0.0f;
+  float4 uv[7];
+  if (D4 <= 1792u) {
+    uint cnt = 0u;
+    for (uint d4 = t; d4 < D4; d4 += 256u) {
+      const float4 u = mg_bf16x4(ur[d4]);
+      uv[cnt++] = u;
+      ss_u += dot(u, u);
+    }
+  } else {
+    for (uint d4 = t; d4 < D4; d4 += 256u) {
+      const float4 u = mg_bf16x4(ur[d4]);
+      ss_u += dot(u, u);
+    }
+  }
+  ss_u = simd_sum(ss_u);
+  if (lane == 0u) part_u[sg] = ss_u;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const float tot_u = (part_u[0] + part_u[1] + part_u[2] + part_u[3]) + (part_u[4] + part_u[5] + part_u[6] + part_u[7]);
+  const float rstd_u = rsqrt(tot_u / float(a.D) + a.post_eps);
+
+  float ss_h = 0.0f;
+  float4 hv[7];
+  if (D4 <= 1792u) {
+    uint idx = 0u;
+    for (uint d4 = t; d4 < D4; d4 += 256u) {
+      const float4 u = uv[idx];
+      const float4 wv = mg_load_bf16x4(w_post + (d4 << 2));
+      const float4 normed_bf = float4(
+          float(bfloat(u.x * rstd_u * (1.0f + wv.x))),
+          float(bfloat(u.y * rstd_u * (1.0f + wv.y))),
+          float(bfloat(u.z * rstd_u * (1.0f + wv.z))),
+          float(bfloat(u.w * rstd_u * (1.0f + wv.w))));
+      const float4 rv = mg_bf16x4(rr[d4]);
+      const uint2 h_packed = mg_pack_bf4(rv + normed_bf);
+      rr[d4] = h_packed;
+      if (do_tap) td[d4] = h_packed;
+      const float4 h_bf = mg_bf16x4(h_packed);
+      hv[idx++] = h_bf;
+      ss_h += dot(h_bf, h_bf);
+    }
+  } else {
+    for (uint d4 = t; d4 < D4; d4 += 256u) {
+      const float4 u = mg_bf16x4(ur[d4]);
+      const float4 wv = mg_load_bf16x4(w_post + (d4 << 2));
+      const float4 normed_bf = float4(
+          float(bfloat(u.x * rstd_u * (1.0f + wv.x))),
+          float(bfloat(u.y * rstd_u * (1.0f + wv.y))),
+          float(bfloat(u.z * rstd_u * (1.0f + wv.z))),
+          float(bfloat(u.w * rstd_u * (1.0f + wv.w))));
+      const float4 rv = mg_bf16x4(rr[d4]);
+      const uint2 h_packed = mg_pack_bf4(rv + normed_bf);
+      rr[d4] = h_packed;
+      if (do_tap) td[d4] = h_packed;
+      const float4 h_bf = mg_bf16x4(h_packed);
+      ss_h += dot(h_bf, h_bf);
+    }
+  }
+  ss_h = simd_sum(ss_h);
+  if (lane == 0u) part_h[sg] = ss_h;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const float tot_h = (part_h[0] + part_h[1] + part_h[2] + part_h[3]) + (part_h[4] + part_h[5] + part_h[6] + part_h[7]);
+  const float rstd_h = rsqrt(tot_h / float(a.D) + a.pre_eps);
+
+  if (D4 <= 1792u) {
+    uint idx = 0u;
+    for (uint d4 = t; d4 < D4; d4 += 256u) {
+      const float4 wv = mg_load_bf16x4(w_pre + (d4 << 2));
+      const float4 scale = a.pre_is_gemma ? (1.0f + wv) : wv;
+      xo[d4] = mg_pack_bf4(hv[idx++] * rstd_h * scale);
+    }
+  } else {
+    for (uint d4 = t; d4 < D4; d4 += 256u) {
+      const float4 h_bf = mg_bf16x4(rr[d4]);
+      const float4 wv = mg_load_bf16x4(w_pre + (d4 << 2));
+      const float4 scale = a.pre_is_gemma ? (1.0f + wv) : wv;
+      xo[d4] = mg_pack_bf4(h_bf * rstd_h * scale);
+    }
   }
 }
 
@@ -103,7 +258,7 @@
   }
 }
 
-// 4. Plain RMSNorm (no +1 offset, used for final model.language_model.norm.weight).
+// 4. Plain RMSNorm (register-cached, no +1 offset, used for final model.language_model.norm.weight & drafter).
 [[kernel, max_total_threads_per_threadgroup(256)]] void mg_rms_norm_plain(
     device const bfloat* x [[buffer(0)]],
     device const bfloat* w [[buffer(1)]],
@@ -119,6 +274,26 @@
   device const uint2* xr = reinterpret_cast<device const uint2*>(x + ulong(r) * a.x_stride);
   device uint2* yr = reinterpret_cast<device uint2*>(y + ulong(r) * a.y_stride);
   float ss = 0.0f;
+  if (D4 <= 1792u) {
+    float4 xv[7];
+    uint cnt = 0u;
+    for (uint d4 = t; d4 < D4; d4 += 256u) {
+      const float4 v = mg_bf16x4(xr[d4]);
+      xv[cnt++] = v;
+      ss += dot(v, v);
+    }
+    ss = simd_sum(ss);
+    if (lane == 0u) part[sg] = ss;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float tot = (part[0] + part[1] + part[2] + part[3]) + (part[4] + part[5] + part[6] + part[7]);
+    const float rstd = rsqrt(tot / float(a.D) + a.eps);
+    uint idx = 0u;
+    for (uint d4 = t; d4 < D4; d4 += 256u) {
+      const float4 wv = mg_load_bf16x4(w + (d4 << 2));
+      yr[d4] = mg_pack_bf4(xv[idx++] * rstd * wv);
+    }
+    return;
+  }
   for (uint d4 = t; d4 < D4; d4 += 256u) {
     const float4 v = mg_bf16x4(xr[d4]);
     ss += dot(v, v);
@@ -135,7 +310,7 @@
   }
 }
 
-// 5. Fused QK-norm (weightless FP32) + qk_scale on Q + NeoX half-split RoPE (when theta > 0) + KV cache store.
+// 5. Fused QK-norm (weightless FP32) + qk_scale on Q + NeoX RoPE (when theta > 0) + KV cache store.
 [[kernel, max_total_threads_per_threadgroup(64)]] void mg_qk_norm_rope_kv(
     device bfloat* q [[buffer(0)]],
     device const bfloat* k_in [[buffer(1)]],
@@ -181,7 +356,7 @@
   float y1 = float(bfloat(x1 * scale));
 
   if (a.theta > 0.0f) {
-    const float inv_freq = precise::pow(a.theta, -float(2u * tid) / float(a.head_dim));
+    const float inv_freq = exp2((-float(2u * tid) / float(a.head_dim)) * log2(a.theta));
     const float ang = float(meta.pos) * inv_freq;
     const float c = precise::cos(ang);
     const float s = precise::sin(ang);

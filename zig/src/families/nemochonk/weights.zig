@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const config = @import("config.zig");
 const store = @import("store.zig");
 const kernels = @import("kernels.zig");
+const vision = @import("vision.zig");
 
 const Config = config.Config;
 const Ref = kernels.Ref;
@@ -12,6 +13,7 @@ const DenseWeight = kernels.DenseWeight;
 pub const LoadOptions = struct {
     load_mtp: bool = true,
     build_shortlist: bool = false,
+    load_vision: bool = false,
     private_experts: bool = true,
     dir: []const u8 = "",
     io: ?std.Io = null,
@@ -321,6 +323,7 @@ pub const Model = struct {
     ready: usize = 0,
     head: Head = undefined,
     mtp: ?Mtp = null,
+    vision: ?vision.VisionWeights = null,
     owned: Owned,
     owns_all_weights: bool = false,
 
@@ -344,7 +347,7 @@ pub const Model = struct {
         };
         errdefer m.deinit();
 
-        var packer = Packer{ .gpa = gpa, .device = device, .owned = &m.owned };
+        var packer = Packer{ .gpa = gpa, .device = device, .owned = &m.owned, .src = src };
         defer packer.deinit();
 
         var b: [160]u8 = undefined;
@@ -471,11 +474,19 @@ pub const Model = struct {
             };
         }
 
+        if (opts.load_vision) if (c.vision) |*vc| {
+            m.vision = try vision.loadWeights(gpa, device, &c, vc, src, &packer);
+        };
+
         try packer.flush(queue);
+        src.flushed(true);
         if (opts.lbf11_k) |lk| {
             try lbf11_pack.packModel(gpa, device, queue, lk, &m);
+            if (m.head.lm_head.lbf11 == null or m.head.draft_head.lbf11 == null) return error.MissingPackedHead;
             m.head.lm_head.w = m.head.norm;
+            m.head.lm_head.raw_freed = true;
             m.head.draft_head.w = m.head.norm;
+            m.head.draft_head.raw_freed = true;
         }
         m.owns_all_weights = opts.private_experts;
         return m;
@@ -490,6 +501,7 @@ pub const Model = struct {
     }
 
     pub fn deinit(m: *Model) void {
+        if (m.vision) |*v| m.gpa.free(v.layers);
         if (m.mtp) |*mtp| mtp.moe.table.deinit();
         for (m.blocks[0..m.ready]) |*blk| {
             if (blk.ffn == .moe) blk.ffn.moe.table.deinit();

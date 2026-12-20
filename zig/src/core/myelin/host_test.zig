@@ -7,6 +7,9 @@ const t = std.testing;
 
 test {
     _ = @import("day0_admit_test.zig");
+    _ = @import("day0_model.zig");
+    _ = @import("day0_model_helpers.zig");
+    _ = @import("block_graph.zig");
     _ = @import("exact.zig");
     _ = @import("genome.zig");
     _ = @import("open_kernels.zig");
@@ -119,12 +122,15 @@ test "day0_codegen synthesizes valid Metal kernels with exact directives for eve
     // 7. day0_add_norm & day0_silu_mul
     {
         const nkey: open.OpenKey = .{ .kind = .day0_add_norm, .k = 4096, .n = 1, .xs = false };
-        const ng: cg.Day0Genome = .{ .sgs_per_tg = 16, .vec_load = 4, .unroll = 1 };
+        const ng: cg.Day0Genome = .{ .sgs_per_tg = 8, .vec_load = 4, .unroll = 2 };
         const nsrc = try cg.emit(a, nkey, ng, false);
         defer a.free(nsrc);
         const nspec = open.parseLaunchSpec(nsrc);
-        try t.expectEqual(@as(u32, 512), nspec.tg_x);
+        try t.expectEqual(@as(u32, 256), nspec.tg_x);
         try t.expect(std.mem.indexOf(u8, nsrc, "kernel void day0_fused_add_norm") != null);
+        // Non-associative threadgroup or vectorization changes against baseline must be rejected.
+        try t.expect(!cg.Day0Genome.isValid(.{ .sgs_per_tg = 16, .vec_load = 4, .unroll = 1 }, nkey, false));
+        try t.expect(!cg.Day0Genome.isValid(.{ .sgs_per_tg = 8, .vec_load = 1, .unroll = 1 }, nkey, false));
 
         const skey: open.OpenKey = .{ .kind = .day0_silu_mul, .k = 11008, .n = 1, .xs = false };
         const sg: cg.Day0Genome = .{ .sgs_per_tg = 4, .vec_load = 1 };

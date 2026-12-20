@@ -74,6 +74,7 @@ pub const Model = struct {
     hold_costs: []const @import("hold_price.zig").HoldCost = &.{}, // a drafter's own hold pass, timed at load
     absorb_ms: f64 = 0, // a lazy drafter's absorb pass (Facts.absorb_ms): paid by rounds that hold drafts
     head_trees: bool = false, // the head drafts trees of lanes (DraftRequest.lanes) and holds them
+    shared_trees: bool = true, // shared forwards accept trees (false: lone trees, shared chains)
     join_tail: bool = false, // a prompt in pieces leaves its last token for the next shared round's window (Backend.join)
     piece_runs: bool = false, // a round's pieces go to the backend in one call (Backend.pieces: one forward over them)
     join_drafts: bool = false, // with join_tail: a round's joined prompts' first drafts in one call (Engine.finishStreams)
@@ -134,6 +135,7 @@ pub const Config = struct {
     draft_streams: bool,
     zero_streams: bool,
     head_trees: bool,
+    shared_trees: bool = true, // Model.shared_trees
     /// a prompt in pieces leaves its last token as the pending row of its first shared round's window
     join_tail: bool = false,
     /// a round's pieces of several streams in one backend call (Backend.pieces), which may run them as one forward
@@ -238,6 +240,7 @@ pub const Config = struct {
             .draft_streams = m.draft_streams,
             .zero_streams = m.zero_streams,
             .head_trees = m.head_trees,
+            .shared_trees = m.shared_trees,
             .join_tail = m.join_tail,
             .piece_runs = m.piece_runs,
             .join_drafts = m.join_drafts,

@@ -36,6 +36,8 @@ pub const sampler = @import("cuda_sampler.zig");
 pub const prompt_sink = @import("cuda_prompt_sink.zig");
 pub const prompt_solo = @import("cuda_prompt_solo.zig");
 pub const prompt_logprobs = @import("cuda_prompt_logprobs.zig");
+pub const prompt_pieces = @import("cuda_prompt_pieces.zig");
+pub const lanes_fill = @import("cuda_lanes_fill.zig");
 pub const engine = @import("cuda_engine.zig");
 pub const mtp_loop = @import("cuda_mtp_loop.zig");
 pub const engine_pick = @import("cuda_engine_pick.zig");
@@ -146,6 +148,8 @@ test {
     _ = ranks;
     _ = sampler;
     _ = prompt_logprobs;
+    _ = prompt_pieces;
+    _ = lanes_fill;
     _ = engine;
     _ = follow;
     _ = lanes;

@@ -579,6 +579,11 @@ CUDA checks the same head (`joint_schema.cu`, `zig/tests/cuda/contract_js_*.zig`
 lexical sums read from the engine's packed or row-major BF16 lm_head (`tf_js_lex_sums_v2`) and the head's residual add and broadcast.
 Every kernel has a planted control (`contract_js_controls.cuh`), each naming the gate that catches it.
 
+CUDA also checks Ling-3.1-flash's own kernels (`tf-cuda-test ling-contract`): ling_glue's residual add, MoE combine (by
+slot and by expert), row copy and expanded prompt MLA rows (`tf_ling_pattn`), and ling_act's SwiGLU in Ling's order at
+both blocks with its 64-sums. The shared kernels the family calls (the mla image, the EXL3 finish-after, the
+group-limited top-k) are checked with their own images.
+
 HIP also checks the router over the rows a checkpoint already holds in bf16 (`tf_router_bf16`, and its fp16-activation
 form), bit-equal to the fp32-rows router it replaces at 1 to 16 rows, with both kinds' non-finite plants through gate 1
 and the exact sums of gate 4.
@@ -1336,7 +1341,7 @@ with the count of entries a row. The lists must be the host's (`ernie5_5/window.
 entries, rows told a negative count or one past k included, are rows below seq that ascend to seq - 1 with its picks
 below the window, from a decode row at the first position and deep in context, across seq = 128 and seq = k + 128,
 to prompt chunks and the 1M context's last rows (`ernie5_5-index`; three controls: every row taking all k picks, the
-window's oldest position dropped, and the page table ignored). The lists on a pool's pages and ERNIE 5.5's DSpark tap and pick have [their own page](kernel-contract-ernie5_5.md).
+window's oldest position dropped, and the page table ignored). The lists on a pool's pages, ERNIE 5.5's DSpark tap and pick, and its TFQ v6 A8 experts' X-ahead prepasses have [their own page](kernel-contract-ernie5_5.md).
 
 CUDA also checks ERNIE 5.5's HCA key lists (`ernie5_5/index.cu`, `tf_ernie55_hca_lists`): a call's rows at their
 positions, each its window's rows from max(0, p - 127) on the store's ring of window keys, then the compressed rows of

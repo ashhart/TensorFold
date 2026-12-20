@@ -271,7 +271,7 @@ const Attached = struct {
     gpa: std.mem.Allocator = gpa,
     runner: tf.qwen27.decode_round.Runner = undefined,
     link: ?*remote.Link = null,
-    host: struct { remote: ?Remote.Source = null, resume_peek: ?Remote.ResumePeek = null, keep_remote: bool = false } = .{},
+    host: struct { handoff: Remote.Bind = .{} } = .{},
     back: struct { standing: struct { keep_remote: bool = false } = .{} } = .{},
 };
 
@@ -302,10 +302,10 @@ test "qwen27 hand-off: a checkpoint replaced after its stamps, before the load, 
     var h: Attached = .{};
     var why: []const u8 = "";
     try t.expectError(error.CheckpointChanged, remote.attach(&h, io, a, flags, &bound, undefined, &why));
-    try t.expect(h.link == null and h.host.remote == null and h.host.resume_peek == null);
+    try t.expect(h.link == null and h.host.handoff.remote == null and h.host.handoff.resume_peek == null);
     try t.expect(std.mem.indexOf(u8, why, "CheckpointChanged") != null);
     try t.expectError(error.CheckpointUnbound, remote.attach(&h, io, a, flags, null, undefined, &why));
-    try t.expect(h.link == null and h.host.remote == null);
+    try t.expect(h.link == null and h.host.handoff.remote == null);
 }
 
 test "qwen27 hand-off: consumer A->B->A openModelBound refusal and in-place rewrites never attach wrong identity" {
@@ -335,7 +335,7 @@ test "qwen27 hand-off: consumer A->B->A openModelBound refusal and in-place rewr
     var h: Attached = .{};
     var why: []const u8 = "";
     try t.expectError(error.CheckpointChanged, remote.attach(&h, io, a, flags, &bound, undefined, &why));
-    try t.expect(h.link == null and h.host.remote == null and h.host.resume_peek == null);
+    try t.expect(h.link == null and h.host.handoff.remote == null and h.host.handoff.resume_peek == null);
     try std.Io.Dir.rename(tmp.dir, "a", tmp.dir, "b", io);
     try std.Io.Dir.rename(tmp.dir, "a_aside", tmp.dir, "a", io);
 
@@ -350,7 +350,7 @@ test "qwen27 hand-off: consumer A->B->A openModelBound refusal and in-place rewr
         try landShard(io, da, 1);
         var h2: Attached = .{};
         try t.expectError(error.CheckpointChanged, remote.attach(&h2, io, a, flags, &p_bound, undefined, &why));
-        try t.expect(h2.link == null and h2.host.remote == null and h2.host.resume_peek == null);
+        try t.expect(h2.link == null and h2.host.handoff.remote == null and h2.host.handoff.resume_peek == null);
     }
 
     // Post-open in-place A->B->A: snapshot keeps consumed A even if disk temporarily holds B.
@@ -441,7 +441,7 @@ test "qwen27 hand-off: startup geometry accepts Qwen3.8-27B and refuses Qwen3.5-
     try initGeometryRunner(&model9, &h9.runner, &caches, c9);
     var why: []const u8 = "";
     try t.expectError(error.HybridGeometryDiffers, remote.attach(&h9, io, a, flags, &bound, undefined, &why));
-    try t.expect(h9.link == null and h9.host.remote == null and h9.host.resume_peek == null);
+    try t.expect(h9.link == null and h9.host.handoff.remote == null and h9.host.handoff.resume_peek == null);
     try t.expect(std.mem.indexOf(u8, why, "Qwen3.8-27B states only") != null);
 
     // Same-total-bytes control: 48 linear + 16 attention with wrong schedule must be refused before attach.
@@ -453,7 +453,7 @@ test "qwen27 hand-off: startup geometry accepts Qwen3.8-27B and refuses Qwen3.5-
     try t.expectEqual(tf.fabric.hybrid_state.qwen27.bytes(remote.block), tf.qwen27.snapshot.slotBytes(&h_sched.runner, null, remote.block));
     why = "";
     try t.expectError(error.HybridGeometryDiffers, remote.attach(&h_sched, io, a, flags, &bound, undefined, &why));
-    try t.expect(h_sched.link == null and h_sched.host.remote == null and h_sched.host.resume_peek == null);
+    try t.expect(h_sched.link == null and h_sched.host.handoff.remote == null and h_sched.host.handoff.resume_peek == null);
     try t.expect(std.mem.indexOf(u8, why, "Qwen3.8-27B states only") != null);
 
     var c_loop = c27;

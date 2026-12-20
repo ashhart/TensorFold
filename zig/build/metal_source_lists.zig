@@ -29,6 +29,7 @@ pub const nemochonk_kernels = [_][]const u8{
     "wide_res.metal",
     "wide_res_fast.metal",
     "norms_argmax.metal",
+    "grammar_mask.metal",
     "dense_bf16.metal",
     "dense_bf16_nax.metal",
     "lbf11_pack.metal",
@@ -49,6 +50,7 @@ pub const nemochonk_kernels = [_][]const u8{
     "dsa_tree.metal",
     "dflash2.metal",
     "dflash2_lbf11.metal",
+    "vision.metal",
 };
 
 /// Muse Glimmer 1.5 kernels: one metallib, sharing mg_common.h.
@@ -56,9 +58,12 @@ pub const muse_glimmer_dir = "zig/kernels/metal/muse_glimmer";
 pub const muse_glimmer_headers = [_][]const u8{"mg_common.h"};
 pub const muse_glimmer_kernels = [_][]const u8{
     "mg_dense.metal",
+    "mg_dense_fused.metal",
     "mg_ops.metal",
     "mg_attn.metal",
+    "mg_attn_nax.metal",
     "mg_dflash2.metal",
+    "mg_dflash2_attn_nax.metal",
     "mg_dflash2_q8.metal",
     "mg_vision.metal",
 };

@@ -214,6 +214,8 @@ pub const Text = struct {
         token_bytes: ?*const fn (ctx: *anyopaque, a: Allocator, id: u32) Allocator.Error!?[]u8 = null,
         /// Borrowed vocabulary piece for `id` with no allocation; null when the tokenizer cannot lend one.
         token_piece: ?*const fn (ctx: *anyopaque, id: u32) ?[]const u8 = null,
+        /// Optional synthesized HF tokenizer.json for checkpoints without one (e.g. Tekken v15).
+        grammar_tokenizer_json: ?*const fn (ctx: *anyopaque, a: Allocator) Allocator.Error![]u8 = null,
     };
 
     pub fn encode(t: Text, a: Allocator, text: []const u8, add_special: bool) Error![]u32 {
@@ -305,5 +307,10 @@ pub const Text = struct {
     pub fn isSpecial(t: Text, id: u32) bool {
         const f = t.vtable.special orelse return false;
         return f(t.ctx, id);
+    }
+
+    pub fn grammarTokenizerJson(t: Text, a: Allocator) Allocator.Error!?[]u8 {
+        const f = t.vtable.grammar_tokenizer_json orelse return null;
+        return try f(t.ctx, a);
     }
 };

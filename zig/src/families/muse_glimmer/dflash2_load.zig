@@ -193,7 +193,8 @@ pub fn packQ8(
 
     const can_q8 = pipes.q8_quant != null and pipes.q8_nax_bf16 != null and
         pipes.q8_nax_f32 != null and pipes.q8_nax_gu_swiglu != null and
-        (H & 255) == 0 and (I & 255) == 0 and (Q & 255) == 0 and
+        pipes.q4_quant != null and pipes.q4_nax_f32 != null and
+        (H & 511) == 0 and (I & 511) == 0 and (Q & 511) == 0 and
         (KV & 15) == 0 and (DYN & 15) == 0 and (c.sel_rank & 15) == 0 and (V & 15) == 0;
     if (!can_q8) return out;
 
@@ -226,9 +227,10 @@ pub fn packQ8(
     const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
     out.q8_wp = try device.buffer(cur.wp, opts);
     out.q8_sp = try device.buffer(cur.sp, opts);
+    // Pack drafter copy of target lm_head as Q4_g64 (4.5 bpw -> 0.75 GB, zero acceptance loss)
     const lmh_elems: usize = @as(usize, V) * @as(usize, H);
-    out.lmh_wp = try device.buffer(lmh_elems, opts);
-    out.lmh_sp = try device.buffer(lmh_elems / 32, opts);
+    out.lmh_wp = try device.buffer(lmh_elems / 2, opts);
+    out.lmh_sp = try device.buffer(lmh_elems / 16, opts);
 
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
@@ -248,7 +250,7 @@ pub fn packQ8(
         dispatchPack(enc, qp, lay.aconv_proj, out.q8_wp.?, out.q8_sp.?, lay.aconv_q8, DYN, H);
         dispatchPack(enc, qp, lay.mconv_proj, out.q8_wp.?, out.q8_sp.?, lay.mconv_q8, DYN, H);
     }
-    dispatchPack(enc, qp, target_lm_head, out.lmh_wp.?, out.lmh_sp.?, .{}, V, H);
+    dispatchPack(enc, pipes.q4_quant.?, target_lm_head, out.lmh_wp.?, out.lmh_sp.?, .{}, V, H);
     enc.end();
     cb.commit();
     cb.wait();
@@ -268,6 +270,9 @@ pub const DfScratch = struct {
     c16: mtl.Buffer,
     q: mtl.Buffer,
     a_out: mtl.Buffer,
+    part_o: mtl.Buffer,
+    part_m: mtl.Buffer,
+    part_l: mtl.Buffer,
     o: mtl.Buffer,
     mlp_gate: mtl.Buffer,
     mlp_up: mtl.Buffer,
@@ -298,9 +303,9 @@ pub const DfScratch = struct {
         errdefer ctx_raw.deinit();
         const ctx = try device.buffer(R * H * 2, opts);
         errdefer ctx.deinit();
-        const k_tmp = try device.buffer(R * KV * 2, opts);
+        const k_tmp = try device.buffer(c.layers * R * KV * 2, opts);
         errdefer k_tmp.deinit();
-        const v_tmp = try device.buffer(R * KV * 2, opts);
+        const v_tmp = try device.buffer(c.layers * R * KV * 2, opts);
         errdefer v_tmp.deinit();
         const x = try device.buffer(B * H * 2, opts);
         errdefer x.deinit();
@@ -314,6 +319,13 @@ pub const DfScratch = struct {
         errdefer q.deinit();
         const a_out = try device.buffer(B * Q * 2, opts);
         errdefer a_out.deinit();
+        const df_part_slots: usize = B * c.n_heads * 8;
+        const part_o = try device.buffer(df_part_slots * c.head_dim * 4, opts);
+        errdefer part_o.deinit();
+        const part_m = try device.buffer(df_part_slots * 4, opts);
+        errdefer part_m.deinit();
+        const part_l = try device.buffer(df_part_slots * 4, opts);
+        errdefer part_l.deinit();
         const o = try device.buffer(B * H * 2, opts);
         errdefer o.deinit();
         const mlp_gate = try device.buffer(B * I * 2, opts);
@@ -349,6 +361,9 @@ pub const DfScratch = struct {
             .c16 = c16,
             .q = q,
             .a_out = a_out,
+            .part_o = part_o,
+            .part_m = part_m,
+            .part_l = part_l,
             .o = o,
             .mlp_gate = mlp_gate,
             .mlp_up = mlp_up,
@@ -365,11 +380,11 @@ pub const DfScratch = struct {
 
     pub fn appendBuffers(sc: *const DfScratch, out: *std.ArrayList(mtl.Buffer), a: std.mem.Allocator) !void {
         try out.appendSlice(a, &.{
-            sc.taps_buf, sc.ctx_raw,    sc.ctx,      sc.k_tmp,  sc.v_tmp,
-            sc.x,        sc.h,          sc.dyn,      sc.c16,    sc.q,
-            sc.a_out,    sc.o,          sc.mlp_gate, sc.mlp_up, sc.mlp_act,
-            sc.logits,   sc.p1_v,       sc.p1_i,     sc.uv,     sc.ui,
-            sc.sg_h,     sc.out_drafts,
+            sc.taps_buf, sc.ctx_raw, sc.ctx,     sc.k_tmp,  sc.v_tmp,
+            sc.x,        sc.h,       sc.dyn,     sc.c16,    sc.q,
+            sc.a_out,    sc.part_o,  sc.part_m,  sc.part_l, sc.o,
+            sc.mlp_gate, sc.mlp_up,  sc.mlp_act, sc.logits, sc.p1_v,
+            sc.p1_i,     sc.uv,      sc.ui,      sc.sg_h,   sc.out_drafts,
         });
     }
 
@@ -385,6 +400,9 @@ pub const DfScratch = struct {
         sc.mlp_up.deinit();
         sc.mlp_gate.deinit();
         sc.o.deinit();
+        sc.part_l.deinit();
+        sc.part_m.deinit();
+        sc.part_o.deinit();
         sc.a_out.deinit();
         sc.q.deinit();
         sc.c16.deinit();

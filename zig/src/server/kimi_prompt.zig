@@ -141,7 +141,8 @@ pub fn render(a: A, messages: V, o: Options) ![]const Segment {
     var calls: []const V = &.{};
     var tool_index: usize = 0;
     for (ordered) |message| {
-        const role = message.strField("role") orelse return error.BadKimiMessages;
+        const raw_role = message.strField("role") orelse return error.BadKimiMessages;
+        const role = if (std.mem.eql(u8, raw_role, "developer")) "system" else raw_role;
         if (std.mem.eql(u8, role, "system") and json.truthyField(message, "tools")) {
             try b.tools(message.get("tools").?, true);
             continue;

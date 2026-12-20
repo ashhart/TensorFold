@@ -4,11 +4,112 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Load GPTQ group-128 int4 routed experts and LM head in Flash Next CUDA MoE and readout passes (BadAd84) (#10829)
+
+- Optimize core EXL3 Metal 4 NAX decode/verify (0-ULP) and add opt-in seq_128x64 prefill (mrv777) (#10836)
+
+- Share kept_disk range copy, validation, and rows.Options helpers across disk adapters (lxman) (#10834)
+
+- Add independent HF/PyTorch Day-0 parity harness with 6 Metal+CUDA dense/MoE receipts and fix day0_add_norm reduction invariance (#10808)
+
+- server: normalize developer role across Chat, Responses and Messages routes and wire per-mode sampling defaults (#10580)
+
+- Share compileMetallib, mlxFlags, and attachNativeEngines in metal_targets.zig (lxman) (#10828)
+
+- Drive Metal open dispatch and refusal gates from declarative metal_families table (lxman) (#10825)
+
+- Dedupe tier_residency prefetch experts via O(1) inline bitset instead of O(n^2) prefix rescan (joshuaswarren) (#10819)
+
+- Wire GPU full sampler (`tf_sample_full_f32`), GPU FP32 grammar mask, and `root_copies` into NemoChonk Metal decode and tree verify (Carries #10729) (#10772)
+
+- Wire opt-in --auto-serve-tuner (off|shadow|canary) into live LaneHost with single-knob prefill_chunk canary and automatic rollback (#10810)
+
+- Recover bare Mistral offered_tool[ARGS]{...} calls when [TOOL_CALLS] is omitted in long agent sessions (#10806) (#10809)
+
+- Add fresh-vs-shared cache_salt follow-up benchmark tool and tests (Droptops) (#10820)
+
+- Read NemoChonk Metal private-expert weights through reusable staging buffers to avoid double memory usage during load (CodingEmil) (#10807)
+
+- Report TFQ format in tensorfold info for GLM-5.3 Flash records and pull-style symlinks (#10802)
+
+- Index entries, free slots, and followers in inflight_prefix.Coordinator for O(1) lookups (#10801)
+
+- Collect in-window inflight set once per HorizonQueue.planHorizon for O(1) candidate deduplication (#10798)
+
+- Align Myelin Day-0 opt-in defaults, --myelin 501 API gate, explicit-only cache, CUDA CLI flags, and docs/myelin.md (#10797)
+
+- Fix NemoChonk Metal mapped-expert NAX prefill threadgroup dispatch (256 -> 128 threads, #10771) (#10796)
+
+- Update stale native Metal/CUDA host test fixtures so `zig build test-native` compiles and passes (Carries #10750) (#10792)
+
+- Restore NemoChonk CUDA SM12.1 exactness across cuBLAS clamped_relu2, rows 9..16, and deterministic DSA top-k (Refs #10727) (#10791)
+
+- Generalize Metal 4 EXL3 NAX widths, expose composable stage helpers, and add GPU EXL3-to-BF16 row-slice dequantization (Carries #10704) (#10777)
+
+- docs(environment): document NemoChonk `TF_NEMOCHONK_*` serve flags with host/registry tests
+- Add Metal 4 NAX Pixtral 30-layer ViT vision encoder for NemoChonk (Carries #10682) (#10793)
+
+- Index rows and refs in `engram_io.Scheduler` for O(1) membership checks without changing scheduling order (Carries #10755) (#10767)
+
+- Bring Muse-Glimmer-1.5 Metal 4 BF16 path to roofline with fused norms/QKVG/SwiGLU, Split-K NAX attention, and DFlash-2 Q4 LM head (Carries #10726) (#10766)
+
+- Add opt-in `twosum` and `turbo` EXL3 prefill tensorops modes behind `TF_EXL3_PREFILL_TENSOROPS` (default off) on DeepSeek-V4.1 Metal (Carries #10662) (#10770)
+
+- Speed up streaming partial tag prefix checks in `reply_text.partialTag` without changing output framing (Carries #10751) (#10768)
+
+- Add compact synthetic image and video test fixtures and host media preprocessing tests for Muse Glimmer 1.5 (Carries #10699) (#10765)
+
+- Collapse 5 GLM Metal `gemv_t` and `gemv_scores` kernels into two parameterized templates (Carries #10679) (#10762)
+
+- Collect running prefix hashes once per fair-scheduler admission into an inline 64-entry set with hash-map spill (Carries #10739, Fixes #10718) (#10760)
+
+- Update remaining 7_168 Vulkan ceiling expectation in `web/tests/test_hardware_estimator.py` to 8_192 (#10763)
+
+- Update hardware estimator Vulkan SDPA context ceiling from 7168 to 8192 to match native Vulkan state (#10758)
+
+- Add NemoChonk multi-image ordering and follow-up chat prompt tests (Carries #10749) (#10756)
+
+- Add NemoChonk single-image tokenization and drafted-vs-plain parity tests (Carries #10745) (#10754)
+
+- Fix changed-image prefix-cache checks in `tools/image_cache_turns.py` to prime image A before checking image B (Carries #10743) (#10753)
+
+- Update the NemoChonk Nano recipe with native Metal serving instructions (Carries #10744) (#10752)
+
+## 1.4.7
+
+- Keep NemoChonk Metal target verification row-invariant across 1..16 rows, guard packed-only LBF11 projections, flush kept linear state before snapshots, and emit linear chains for multi-stream MTP (#10746)
+
+- Fix NemoChonk Tekken streamed multi-byte UTF-8 emoji hold-back, `[MODEL_SETTINGS]` JSON spacing, and `nemochonk-cuda-check` selftest compile (#10735)
+
+- Share DFlash2 prep, SiLU, top-k, and walk Metal kernels across MiniMax-M3 and Ricursive (#10731)
+
+- metal(glm): collapse 6 moe_gateup and moe_down shaders into two shared templates (#10692)
+
+- Admit Mistral 5 params.json checkpoints in tensorfold pull when config.json is absent (#10670)
+
+- Serve concurrent drafted NemoChonk rounds as bounded linear chains instead of failing with HTTP 500 (`NemochonkWindow`) (#10733)
+
+- Reuse verified prefix-index arena slots during `releasePrefix` instead of re-hashing every block a second time (#10730)
+
+- metal(core): share metal_mv and metal_mv_mma across deepseek_v41 and inkling2 (Carries #10667) (#10715)
+
+- loaders: guard checkpoint index weight_map against shard path traversal and metadata panics (#10665)
+
+- dsv41 draft: measured round timing and exponential backoff for TF_DSV41_DRAFT_AUTOSKIP (Carries #10690) (#10716)
+
+- Sanitize apostrophes in compile-time zig test --test-filter args so Windows response files do not break when native CUDA test graphs exceed 32 KiB (#10711)
+
+- Synthesize Tekken v15 tokenizer.json for xgrammar and add Mistral v15 tool grammar (Carries #10680) (#10710)
+
+- Fix Xcode 26.6 Metal 4 cooperative_tensor compile failure in nemochonk/dsa_nax.metal (#10708)
+
+- metal(core): share FLUX.2 fp32 VAE kernels across idol_vae and moss_image_decoder (Carries #10534) (#10721)
+
 - Share duplicated Metal vision helpers across vision encoders via vision_glue (Carries #10671) (#10697)
 
 - dsv41(metal4): add 0-ULP Metal 4 NAX 64x64x32 prefill indexer and lossless LBF11 BF16 LM head (#10685)
 
-- qwen4(metal4): enable lossless LBF11 BF16 cache, split-block TFQ6 decode, wide TFQ prefill windows, and Metal 4 NAX GDN WY (#10688)
+- qwen4(metal4): enable lossless LBF11 BF16 cache, split-block TFQ decode, wide TFQ prefill windows, and Metal 4 NAX GDN WY (#10688)
 
 - nemochonk(metal): add 8.5K NAX prefill, split-K LBF11 decode, and native 5-layer Tree-DFlash2 drafter with KV-ring cache resume (#10645)
 
@@ -150,10 +251,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - DeepSeek-V4.1 CUDA: add opt-in native CUDA Engram `fuse_dec` epilogue behind `TF_DSV41_CUDA_FUSE_DEC` (#10443)
 
-- pull,server: fix authenticated pull Body allocator mismatch, LFM2 escaped-DSML tool injection, and TFQ5 manifest/profile overflows (#10440)
+- pull,server: fix authenticated pull Body allocator mismatch, LFM2 escaped-DSML tool injection, and TFQ manifest/profile overflows (#10440)
 
 - Server API: accept OpenRouter/Hermes `reasoning.{enabled,effort}` chat request fields as fallback with precedence and validation tests (#10398)
-Add native 100% bit-exact Mistral 5 Nano BF16/MXFP4 inference support to the standalone Vulkan engine (`engines/vulkan_tf`).
 
 - Qwen4 CUDA: support opt-in GB10 DSpark-16 speculative drafting through `--drafter` with isolated lane state (#10451)
 

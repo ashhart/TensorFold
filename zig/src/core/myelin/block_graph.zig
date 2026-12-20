@@ -158,7 +158,7 @@ pub fn parseConfigToGraph(
 
     g.layers = getU32(tc, "num_hidden_layers") orelse getU32(root, "num_hidden_layers") orelse 32;
     g.hidden = getU32(tc, "hidden_size") orelse getU32(root, "hidden_size") orelse 4096;
-    g.intermediate = getU32(tc, "intermediate_size") orelse getU32(root, "intermediate_size") orelse (g.hidden * 3);
+    g.intermediate = getU32(tc, "intermediate_size") orelse getU32(root, "intermediate_size") orelse (g.hidden *| 3);
     g.vocab = getU32(tc, "vocab_size") orelse getU32(root, "vocab_size") orelse 128000;
     g.heads = getU32(tc, "num_attention_heads") orelse getU32(root, "num_attention_heads") orelse 32;
     g.kv_heads = getU32(tc, "num_key_value_heads") orelse getU32(root, "num_key_value_heads") orelse g.heads;
@@ -168,8 +168,11 @@ pub fn parseConfigToGraph(
 
     if (root.get("quantization") orelse root.get("quantization_config")) |qv| {
         if (qv == .object) {
-            g.quant_bits = @intCast(getU32(qv.object, "bits") orelse 4);
-            g.quant_group = @intCast(getU32(qv.object, "group_size") orelse 64);
+            const bits = getU32(qv.object, "bits") orelse 4;
+            const group = getU32(qv.object, "group_size") orelse 64;
+            if (bits > std.math.maxInt(u8) or group > std.math.maxInt(u16)) return error.InvalidConfig;
+            g.quant_bits = @intCast(bits);
+            g.quant_group = @intCast(group);
         }
     }
 
@@ -246,26 +249,27 @@ fn appendTemplate(g: *BlockGraph, name: []const u8, mixer: MixerKind, pos: PosKi
     addNode(&tpl, 2, "xsum_in", "xsum_prep", h, h / 64, h_kb, "input_norm", "open_xsum");
     switch (mixer) {
         .gdn => {
-            addNode(&tpl, 3, "gdn_qkv", "qkv_proj", h, h * 2, h_kb * 3.0, "input_norm", "matmul");
-            addNode(&tpl, 4, "gdn_pre", "conv1d_silu_l2", h * 2, h * 2, h_kb * 4.0, "gdn_scan", "deltanet");
+            addNode(&tpl, 3, "gdn_qkv", "qkv_proj", h, h *| 2, h_kb * 3.0, "input_norm", "matmul");
+            addNode(&tpl, 4, "gdn_pre", "conv1d_silu_l2", h *| 2, h *| 2, h_kb * 4.0, "gdn_scan", "deltanet");
             addNode(&tpl, 5, "gdn_scan", "gdn_recurrence", h, h, h_kb * 2.0, "gdn_gate", "deltanet");
             addNode(&tpl, 6, "gdn_out", "o_proj", h, h, h_kb * 2.0, "post_norm", "matmul");
         },
         .mamba2 => {
-            addNode(&tpl, 3, "ssm_in", "qkv_proj", h, h * 2, h_kb * 3.0, "ssm_scan", "matmul");
+            addNode(&tpl, 3, "ssm_in", "qkv_proj", h, h *| 2, h_kb * 3.0, "ssm_scan", "matmul");
             addNode(&tpl, 4, "ssm_scan", "mamba2_ssd", h, h, h_kb * 2.0, "ssm_out", "ssm");
             addNode(&tpl, 5, "ssm_out", "o_proj", h, h, h_kb * 2.0, "post_norm", "matmul");
         },
         .short_conv => {
-            addNode(&tpl, 3, "conv_in", "qkv_proj", h, h * 2, h_kb * 3.0, "short_conv", "matmul");
+            addNode(&tpl, 3, "conv_in", "qkv_proj", h, h *| 2, h_kb * 3.0, "short_conv", "matmul");
             addNode(&tpl, 4, "short_conv", "gated_conv1d", h, h, h_kb * 2.0, "conv_out", "conv");
             addNode(&tpl, 5, "conv_out", "o_proj", h, h, h_kb * 2.0, "post_norm", "matmul");
         },
         .gqa, .mla, .dsa => {
-            addNode(&tpl, 3, "attn_qkv", "qkv_proj", h, g.heads * g.head_dim, h_kb * 3.0, "rope_apply", "matmul");
-            addNode(&tpl, 4, "pos_embed", @tagName(pos), g.heads * g.head_dim, g.heads * g.head_dim, h_kb * 2.0, "attn_core", "pos");
-            addNode(&tpl, 5, "attn_core", @tagName(mixer), g.heads * g.head_dim, g.heads * g.head_dim, h_kb * 2.0, "attn_out", "attention");
-            addNode(&tpl, 6, "attn_out", "o_proj", g.heads * g.head_dim, h, h_kb * 2.0, "post_norm", "matmul");
+            const q_dim = g.heads *| g.head_dim;
+            addNode(&tpl, 3, "attn_qkv", "qkv_proj", h, q_dim, h_kb * 3.0, "rope_apply", "matmul");
+            addNode(&tpl, 4, "pos_embed", @tagName(pos), q_dim, q_dim, h_kb * 2.0, "attn_core", "pos");
+            addNode(&tpl, 5, "attn_core", @tagName(mixer), q_dim, q_dim, h_kb * 2.0, "attn_out", "attention");
+            addNode(&tpl, 6, "attn_out", "o_proj", q_dim, h, h_kb * 2.0, "post_norm", "matmul");
         },
     }
     addNode(&tpl, 7, "post_norm", "add_rms_norm", h, h, h_kb * 3.0, "gate_up_proj", "open_norm_xs");
@@ -273,8 +277,8 @@ fn appendTemplate(g: *BlockGraph, name: []const u8, mixer: MixerKind, pos: PosKi
         addNode(&tpl, 8, "moe_gate", "moe_route", h, g.experts, h_kb, "moe_experts", "moe");
         addNode(&tpl, 9, "moe_ffn", "moe_experts", h, h, inter_kb * 2.0, "", "moe");
     } else {
-        addNode(&tpl, 8, "mlp_gate_up", "gate_up_proj", h, inter * 2, inter_kb * 2.0, "mlp_act", "matmul");
-        addNode(&tpl, 9, "mlp_act", if (ffn == .dense_geglu) "gelu_mul_xs" else "silu_mul_xs", inter * 2, inter, inter_kb * 3.0, "mlp_down", "open_mlp_xs");
+        addNode(&tpl, 8, "mlp_gate_up", "gate_up_proj", h, inter *| 2, inter_kb * 2.0, "mlp_act", "matmul");
+        addNode(&tpl, 9, "mlp_act", if (ffn == .dense_geglu) "gelu_mul_xs" else "silu_mul_xs", inter *| 2, inter, inter_kb * 3.0, "mlp_down", "open_mlp_xs");
         addNode(&tpl, 10, "mlp_down", "down_proj", inter, h, inter_kb + h_kb, "next_input_norm", "matmul");
     }
     g.templates[g.template_count] = tpl;
@@ -295,7 +299,7 @@ fn buildFusionPlans(g: *BlockGraph, gdn_layers: u32, attn_layers: u32) void {
         .title = "Fused Residual + RMSNorm + Group Sums",
         .ops = "residual_add + rms_norm + xsum_prep",
         .dram_saved_kb_per_layer = h_kb * 4.0,
-        .layers_applied = g.layers * 2,
+        .layers_applied = g.layers *| 2,
         .executable_pass = "fuse_add_norm_xs",
     });
     if (g.experts == 0) {
@@ -313,7 +317,7 @@ fn buildFusionPlans(g: *BlockGraph, gdn_layers: u32, attn_layers: u32) void {
         .title = "In-SRAM RMSNorm -> Q4/Q8 NAX Projection",
         .ops = "rms_norm + inline_xsum + tf_lane_reg",
         .dram_saved_kb_per_layer = h_kb * 2.5,
-        .layers_applied = g.layers * 2,
+        .layers_applied = g.layers *| 2,
         .executable_pass = "inline_sums_matmul",
         .status = "tier1_active",
     });
@@ -464,4 +468,16 @@ test "auto-constructs declarative block graph from Qwen3.8 hybrid and Llama dens
     const js_out = try renderGraphJson(&lg, &mp, std.testing.allocator);
     defer std.testing.allocator.free(js_out);
     try std.testing.expect(std.mem.indexOf(u8, js_out, "\"LlamaForCausalLM\"") != null);
+}
+
+test "parseConfigToGraph refuses out-of-range quantization fields and saturates huge dimensions without panic" {
+    const a = std.testing.allocator;
+    try std.testing.expectError(error.InvalidConfig, parseConfigToGraph(a, "{\"quantization\":{\"bits\":300,\"group_size\":64}}", false, false, false, false));
+    try std.testing.expectError(error.InvalidConfig, parseConfigToGraph(a, "{\"quantization\":{\"bits\":4,\"group_size\":70000}}", false, false, false, false));
+    const huge =
+        \\{"hidden_size":2000000000,"num_hidden_layers":3000000000,
+        \\"num_attention_heads":100000,"head_dim":100000}
+    ;
+    const g = try parseConfigToGraph(a, huge, false, false, false, false);
+    try std.testing.expectEqual(std.math.maxInt(u32), g.intermediate);
 }

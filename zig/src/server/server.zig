@@ -303,7 +303,7 @@ pub const Server = struct {
         if (instruct) if (srv.config.instruct_sampling) |set| {
             const t = number(f.get("temperature")) orelse number(set.get("temperature")) orelse
                 (if (defaults) |d| number(d.get("temperature")) else null) orelse 0;
-            if (t > 0) return set;
+            return if (t > 0) set else null;
         };
         return defaults;
     }
@@ -316,9 +316,9 @@ pub const Server = struct {
     pub fn resolveChoiceSampling(srv: *Server, cx: *Cx, f: Value, temperature: f64, prompt_ids: []const u32, instruct: bool, shared: ?*ChoiceSeed) errors.Refused!?api.Sampling {
         _ = temperature; // the request's own temperature field decides, as in the Python server
         const options = try json.newObject(cx.a);
-        const defaults = if (srv.samplingDefaults(instruct, f)) |d| try fields.parseNumbers(cx, d) else null;
-        if (defaults) |d| try merge(options, cx, d);
         const supplied = try fields.parseNumbers(cx, f);
+        const defaults = if (srv.samplingDefaults(instruct, supplied)) |d| try fields.parseNumbers(cx, d) else null;
+        if (defaults) |d| try merge(options, cx, d);
         try merge(options, cx, supplied);
         const temp = number(options.get("temperature")) orelse 0;
         if (temp <= 0) return null;
@@ -343,8 +343,8 @@ pub const Server = struct {
     /// Additive penalties use configured defaults; repetition is request-only and defaults to identity.
     pub fn resolvePenalties(srv: *Server, cx: *Cx, f: Value, instruct: bool) errors.Refused!api.Penalties {
         const options = try json.newObject(cx.a);
-        if (srv.samplingDefaults(instruct, f)) |d| try merge(options, cx, try fields.parseNumbers(cx, d));
         const supplied = try fields.parseNumbers(cx, f);
+        if (srv.samplingDefaults(instruct, supplied)) |d| try merge(options, cx, try fields.parseNumbers(cx, d));
         try merge(options, cx, supplied);
         const presence = number(options.get("presence_penalty")) orelse 0;
         const frequency = number(options.get("frequency_penalty")) orelse 0;
@@ -442,7 +442,9 @@ pub const Server = struct {
         const a = srv.arena.allocator();
         problem.* = blk: {
             const dir = std.Io.Dir.cwd();
-            const tok = srv.config.release_tokenizer_json orelse blk_tok: {
+            const custom_tok = srv.text.grammarTokenizerJson(srv.gpa) catch break :blk "out of memory";
+            defer if (custom_tok) |ct| srv.gpa.free(ct);
+            const tok = custom_tok orelse srv.config.release_tokenizer_json orelse blk_tok: {
                 for ([_][]const []const u8{
                     &.{ srv.config.model_dir, "tokenizer.json" },
                     &.{ srv.config.model_dir, "tokenizer-compat", "tokenizer.json" },
@@ -453,12 +455,8 @@ pub const Server = struct {
                 }
                 break :blk "the checkpoint has no tokenizer.json";
             };
-            const cfg_text = dir.readFileAlloc(srv.io, std.fs.path.join(a, &.{ srv.config.model_dir, "config.json" }) catch break :blk "out of memory", a, .limited(16 << 20)) catch break :blk "the checkpoint has no config.json";
-            const cfg = switch (json.parse(a, cfg_text) catch break :blk "out of memory") {
-                .ok => |v| v,
-                .err => break :blk "config.json is not JSON",
-            };
-            const vocab = grammar.vocabSize(cfg) orelse break :blk "structured output needs the checkpoint's config.json vocab_size";
+            var vocab_err: []const u8 = "";
+            const vocab = if (custom_tok != null) srv.text.vocabSize() else grammar.configVocab(srv.io, a, srv.config.model_dir, &vocab_err) orelse break :blk vocab_err;
             var err: [512]u8 = undefined;
             const c = a.create(api.grammar.Compiler) catch break :blk "out of memory";
             const ends = if (calls) @import("chat_inkling2.zig").grammarEnds(srv, a, srv.eos) catch break :blk "out of memory" else srv.eos;

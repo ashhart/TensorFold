@@ -99,6 +99,7 @@ fn loop(comptime memory: bool, h: *LaneHost) void {
             if (h.srpt.on) @import("lane_host_srpt.zig").round(&h.srpt, ns, h.core.live.items, before);
         }
         ends.deliverPending(h);
+        if (h.auto_serve.mode != .off) h.auto_serve.tick(h);
         lone.reclaim(h);
     }
 }

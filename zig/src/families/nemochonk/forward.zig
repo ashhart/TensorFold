@@ -9,6 +9,7 @@ const layer_tree = @import("layer_tree.zig");
 const taps_mod = @import("taps.zig");
 const State = @import("state.zig").State;
 const Scratch = @import("round.zig").Scratch;
+const vision = @import("vision.zig");
 
 const Ref = kernels.Ref;
 const sync = layer.sync;
@@ -18,35 +19,16 @@ pub const draft_vocab: u32 = 32768;
 pub const ForwardOpts = struct {
     logits_only_argmax: bool = false,
     sample_args: kernels.Lbf11SampleArgs = .{},
+    /// Skip the post-LM-head greedy argmax when the caller encodes GPU masking/sampling right after.
+    skip_argmax: bool = false,
     /// Compute FP32 logits for the last `logits_rows` rows (0 = skip lm_head, e.g. intermediate prefill chunk).
     logits_rows: u32 = 1,
     /// Optional early stop after block index (inclusive) for layer-by-layer parity verification.
     stop_after_block: ?u32 = null,
     /// Optional block-readout feature taps (x_mixer for bi < 39, h_final for bi == 39; null when no drafter).
     taps: ?taps_mod.TapCtx = null,
+    vis: vision.ScatterOpts = .{},
 };
-
-fn argmaxF32Sync(
-    k: *const kernels.Kernels,
-    e: mtl.ComputeEncoder,
-    logits: Ref,
-    parts: Ref,
-    out: Ref,
-    rows: u32,
-    V: u32,
-) void {
-    e.setPipeline(k.argmax_f32_part);
-    e.setBuffer(logits.buf, logits.off, 0);
-    e.setBuffer(parts.buf, parts.off, 1);
-    e.setValue(V, 2);
-    e.dispatchGroups(mtl.Size.of(128, rows, 1), mtl.Size.of(256, 1, 1));
-    sync(e);
-
-    e.setPipeline(k.argmax_f32_join);
-    e.setBuffer(parts.buf, parts.off, 0);
-    e.setBuffer(out.buf, out.off, 1);
-    e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(128, 1, 1));
-}
 
 /// Encode the entire 40-block target forward pass (with fused cross-block wide residual write+read AND concurrent
 pub fn encodeTarget(
@@ -65,9 +47,10 @@ pub fn encodeTarget(
     const wide_args = kernels.WideArgs{ .D = H, .rows = rows, .eps = c.norm_eps, .max_forget = c.max_forget };
     const is_concurrent = (e.dispatchType() == .concurrent);
 
-    // 1. Token embeddings -> 3 wide residual streams.
+    // 1. Token embeddings -> 3 wide residual streams (+ optional Pixtral vision scatter).
     k.embedWide(e, sc.ref("ids"), m.head.tok_emb, sc.ref("streams"), rows, H);
     sync(e);
+    if (vision.scatterSpans(k, e, sc.ref("streams"), opts.vis, rows, H)) sync(e);
 
     // 2. Initial wide read for block 0 (mixer + optional shortcut).
     const b0 = &m.blocks[0];
@@ -248,7 +231,7 @@ pub fn encodeTarget(
                 .y_stride = c.vocab,
             }, sc.ref("lbf11_xp"));
             sync(e);
-            argmaxF32Sync(k, e, sc.ref("logits"), sc.ref("argmax_part"), sc.ref("tokens"), lr, c.vocab);
+            if (!opts.skip_argmax) k.argmaxF32(e, sc.ref("logits"), sc.ref("argmax_part"), sc.ref("tokens"), lr, c.vocab);
         }
     }
 }
@@ -279,13 +262,7 @@ pub fn encodeMtpExLogits(
     // 1. Fused embed + norm_e + norm_h + concat -> mtp_linear -> mtp_res
     k.mtpPrep(e, ids_ref, m.head.tok_emb, h_in_ref, mtp.norm_e, mtp.norm_h, sc.ref("mtp_cat"), rows, norm_args);
     sync(e);
-    k.dense(e, sc.ref("mtp_cat"), mtp.linear, sc.ref("mtp_res"), false, .{
-        .K = 2 * H,
-        .N = H,
-        .rows = rows,
-        .x_stride = 2 * H,
-        .y_stride = H,
-    });
+    k.dense(e, sc.ref("mtp_cat"), mtp.linear, sc.ref("mtp_res"), false, .{ .K = 2 * H, .N = H, .rows = rows, .x_stride = 2 * H, .y_stride = H });
     sync(e);
 
     // 2-5. MTP DSA attention + residual add/ffn_norm + MoE (shortcut concurrent or sequential).
@@ -342,15 +319,9 @@ pub fn encodeMtpExLogits(
             const lrow: usize = @min(logits_row, sc.logits_rows_max - 1);
             const logits_dst = sc.ref("logits").at(lrow * c.vocab * 4);
             const part_dst = sc.ref("argmax_part").at(lrow * 128 * 8);
-            k.dense(e, last_h, head_w, logits_dst, true, .{
-                .K = H,
-                .N = c.vocab,
-                .rows = 1,
-                .x_stride = H,
-                .y_stride = c.vocab,
-            });
+            k.dense(e, last_h, head_w, logits_dst, true, .{ .K = H, .N = c.vocab, .rows = 1, .x_stride = H, .y_stride = c.vocab });
             sync(e);
-            argmaxF32Sync(k, e, logits_dst, part_dst, tok_dst, 1, c.vocab);
+            k.argmaxF32(e, logits_dst, part_dst, tok_dst, 1, c.vocab);
         }
     }
 }
@@ -556,13 +527,7 @@ pub fn encodeMtpTreeLevel(
 
     k.mtpPrep(e, ids_ref, m.head.tok_emb, h_in_ref, mtp.norm_e, mtp.norm_h, sc.ref("mtp_cat"), rows, norm_args);
     sync(e);
-    k.dense(e, sc.ref("mtp_cat"), mtp.linear, sc.ref("mtp_res"), false, .{
-        .K = 2 * H,
-        .N = H,
-        .rows = rows,
-        .x_stride = 2 * H,
-        .y_stride = H,
-    });
+    k.dense(e, sc.ref("mtp_cat"), mtp.linear, sc.ref("mtp_res"), false, .{ .K = 2 * H, .N = H, .rows = rows, .x_stride = 2 * H, .y_stride = H });
     sync(e);
     const arena = st.mtp_dsa.?;
     if (mtp.moe.shortcut_norm) |sn| {

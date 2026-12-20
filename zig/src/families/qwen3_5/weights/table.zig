@@ -191,11 +191,9 @@ pub const Files = struct {
             else => return e,
         };
         const doc = try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
-        const map = if (doc == .object) doc.object.get("weight_map") else null;
-        if (map == null or map.? != .object) return error.NoSafetensors;
+        const map = st.index.plainWeightMap(doc) catch return error.NoSafetensors;
         var names: std.StringArrayHashMapUnmanaged(void) = .empty;
-        for (map.?.object.keys(), map.?.object.values()) |k, v| {
-            if (v != .string or std.mem.indexOfScalar(u8, v.string, '/') != null) return error.NoSafetensors;
+        for (map.keys(), map.values()) |k, v| {
             // one classification rule for the side set and the index: an MTP-named file belongs to the head
             if (mtp and isMtpName(v.string)) continue;
             // a shard of only vision tensors is not the backbone's: it need not exist or parse
@@ -422,4 +420,22 @@ fn lessPath(_: void, x: []const u8, y: []const u8) bool {
 test "mtp in a file name keeps it out of the model's files" {
     try std.testing.expect(containsLower("Model-MTP-4bit.safetensors", "mtp"));
     try std.testing.expect(!containsLower("model-00001-of-00004.safetensors", "mtp"));
+}
+
+test "Qwen shard integrity: Files.indexed refuses traversal and non-portable shard names" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const bad = [_][]const u8{
+        "{\"weight_map\":{\"model.language_model.w\":\"..\"}}",
+        "{\"weight_map\":{\"model.language_model.w\":\"..\\\\victim.safetensors\"}}",
+        "{\"weight_map\":{\"model.language_model.w\":\"C:victim.safetensors\"}}",
+    };
+    for (bad) |idx| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = idx });
+        try std.testing.expectError(error.NoSafetensors, Files.indexed(a, io, dir, false));
+    }
 }

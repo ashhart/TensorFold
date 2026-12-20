@@ -9,23 +9,9 @@ static constexpr uint32_t FP8_IX_ROW = 132;
 static constexpr float MQA_SCALE = 0.0625f;
 static constexpr float IDX_W_SCALE = 0.04419417382415922f;
 
-struct DsaRow {
-  uint32_t slot;
-  uint32_t pos;
-  uint32_t anc_mask;
-  uint32_t base_pos;
-};
+struct DsaRow { uint32_t slot, pos, anc_mask, base_pos; };
 
-struct DsaArgs {
-  uint32_t rows;
-  uint32_t slot_keys;
-  uint32_t topk;
-  uint32_t use_sparse;
-  uint32_t splits;
-  uint32_t qkv_stride;
-  uint32_t has_ix;
-  uint32_t row_base;
-};
+struct DsaArgs { uint32_t rows, slot_keys, topk, use_sparse, splits, qkv_stride, has_ix, row_base; };
 
 // Fused exact BF16 KV cache write + optional checkpoint-native FP8 Indexer K write in 1 launch.
 extern "C" __global__ void __launch_bounds__(256) nc_dsa_kv_ix_write(
@@ -148,9 +134,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_dsa_ix_topk(
     const DsaRow* __restrict__ mrows,
     uint32_t* __restrict__ topk_idx,
     DsaArgs a) {
-  __shared__ uint32_t hist[256];
-  __shared__ uint32_t out_cnt;
-  __shared__ uint32_t thresh_prefix;
+  __shared__ uint32_t hist[256], w_cnt[8], eq_quota, thresh_prefix;
   const uint32_t r_loc = blockIdx.x;
   const uint32_t t = threadIdx.x;
   if (r_loc >= a.rows) return;
@@ -194,25 +178,36 @@ extern "C" __global__ void __launch_bounds__(256) nc_dsa_ix_topk(
     matched_mask |= (0xFFu << static_cast<uint32_t>(shift));
   }
   const uint32_t kth = matched_prefix;
-  if (t == 0u) out_cnt = 0u;
+  if (t == 0u) eq_quota = target;
   __syncthreads();
-
-  for (uint32_t j = t; j < c_end; j += 256u) {
-    const uint32_t fb = __float_as_uint(sr[j]);
-    const uint32_t ord = (fb & 0x80000000u) ? (~fb) : (fb ^ 0x80000000u);
-    if (ord > kth) {
-      const uint32_t pos = atomicAdd(&out_cnt, 1u);
-      if (pos < a.topk) dst[pos] = j;
+  const uint32_t sg = t >> 5, lane = t & 31u, lmask = (1u << lane) - 1u;
+  uint32_t out_em = 0u, eq_em = 0u;
+  for (uint32_t j0 = 0u; j0 < c_end && out_em < a.topk; j0 += 256u) {
+    const uint32_t j = j0 + t;
+    bool is_gt = false, is_eq = false;
+    if (j < c_end) {
+      const uint32_t fb = __float_as_uint(sr[j]);
+      const uint32_t ord = (fb & 0x80000000u) ? (~fb) : (fb ^ 0x80000000u);
+      is_gt = (ord > kth);
+      is_eq = (ord == kth);
     }
-  }
-  __syncthreads();
-  for (uint32_t j = t; j < c_end; j += 256u) {
-    const uint32_t fb = __float_as_uint(sr[j]);
-    const uint32_t ord = (fb & 0x80000000u) ? (~fb) : (fb ^ 0x80000000u);
-    if (ord == kth) {
-      const uint32_t pos = atomicAdd(&out_cnt, 1u);
-      if (pos < a.topk) dst[pos] = j;
-    }
+    const uint32_t eq_m = __ballot_sync(0xFFFFFFFFu, is_eq);
+    if (lane == 0u) w_cnt[sg] = __popc(eq_m);
+    __syncthreads();
+    uint32_t eq_pre = 0u, eq_tot = 0u;
+    for (uint32_t w = 0u; w < 8u; ++w) { if (w < sg) eq_pre += w_cnt[w]; eq_tot += w_cnt[w]; }
+    const bool take = is_gt || (is_eq && (eq_em + eq_pre + __popc(eq_m & lmask)) < eq_quota);
+    __syncthreads();
+    const uint32_t tk_m = __ballot_sync(0xFFFFFFFFu, take);
+    if (lane == 0u) w_cnt[sg] = __popc(tk_m);
+    __syncthreads();
+    uint32_t tk_pre = 0u, tk_tot = 0u;
+    for (uint32_t w = 0u; w < 8u; ++w) { if (w < sg) tk_pre += w_cnt[w]; tk_tot += w_cnt[w]; }
+    const uint32_t pos = out_em + tk_pre + __popc(tk_m & lmask);
+    if (take && pos < a.topk) dst[pos] = j;
+    out_em += tk_tot;
+    eq_em += eq_tot;
+    __syncthreads();
   }
 }
 

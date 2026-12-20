@@ -286,6 +286,32 @@ pub fn spec(cx: *Cx, body: Value) errors.Refused!?Spec {
     return null;
 }
 
+/// Reads `config.json` from `model_dir` and extracts its vocabulary size, setting `problem` on failure.
+pub fn configVocab(io: std.Io, a: std.mem.Allocator, model_dir: []const u8, problem: *[]const u8) ?u32 {
+    const path = std.fs.path.join(a, &.{ model_dir, "config.json" }) catch {
+        problem.* = "out of memory";
+        return null;
+    };
+    const text_bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20)) catch {
+        problem.* = "the checkpoint has no config.json";
+        return null;
+    };
+    const cfg = switch (json.parse(a, text_bytes) catch {
+        problem.* = "out of memory";
+        return null;
+    }) {
+        .ok => |v| v,
+        .err => {
+            problem.* = "config.json is not JSON";
+            return null;
+        },
+    };
+    return vocabSize(cfg) orelse {
+        problem.* = "structured output needs the checkpoint's config.json vocab_size";
+        return null;
+    };
+}
+
 /// ``grammar.refusal``: a malformed grammar, or one beside a required call, refused before any header.
 pub fn refusal(cx: *Cx, body: Value) errors.Refused!void {
     const s = try spec(cx, body) orelse return;

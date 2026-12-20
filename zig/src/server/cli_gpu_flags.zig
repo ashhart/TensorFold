@@ -12,7 +12,7 @@ const int = cli.int;
 const float = cli.float;
 const gib = cli.gib;
 
-pub const flags = [_]cli.Flag{.{ .name = "--rank-secret", .path = true, .native = cli.served("--tp") }};
+pub const flags = [_]cli.Flag{ .{ .name = "--rank-secret", .path = true, .native = cli.served("--tp") }, .{ .name = "--auto-serve-tuner", .native = true } };
 
 /// The CUDA build's --device, --segments and --precision; false for any other flag.
 pub fn cudaFlag(a: Allocator, out: *Args, name: []const u8, v: []const u8, u: *Usage) error{ Usage, OutOfMemory }!bool {
@@ -50,7 +50,10 @@ pub fn gpuFlag(a: Allocator, out: *Args, name: []const u8, v: []const u8, u: *Us
             return std.mem.eql(u8, x, y);
         }
     }.f;
-    if (is(name, "--tp")) {
+    if (is(name, "--auto-serve-tuner")) {
+        out.auto_serve_tuner = std.meta.stringToEnum(api.AutoServeMode, v) orelse
+            return fail(u, a, "argument --auto-serve-tuner: expected off, shadow or canary: '{s}'", .{v});
+    } else if (is(name, "--tp")) {
         const n = try int(u, a, name, v);
         if (n < 1 or n > 64) return fail(u, a, "argument --tp: a world from 1 to 64: '{s}'", .{v});
         out.tp = @intCast(n);
@@ -189,4 +192,19 @@ test "--loop-adapter reaches the native request beside --loops" {
     const request = try cli.request(a, "d", "qwen3_5", args);
     try std.testing.expectEqual(@as(?u32, 3), request.loops);
     try std.testing.expectEqualStrings("/m/ckpt_200.safetensors", request.loop_adapter.?);
+}
+
+test "--auto-serve-tuner defaults to off and accepts only off, shadow or canary" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var u: Usage = .{};
+    const plain = try cli.parse(a, &.{"m"}, &u);
+    try std.testing.expectEqual(api.AutoServeMode.off, plain.auto_serve_tuner);
+    var args: Args = .{};
+    try std.testing.expect(try gpuFlag(a, &args, "--auto-serve-tuner", "shadow", &u));
+    try std.testing.expectEqual(api.AutoServeMode.shadow, args.auto_serve_tuner);
+    try std.testing.expect(try gpuFlag(a, &args, "--auto-serve-tuner", "canary", &u));
+    try std.testing.expectEqual(api.AutoServeMode.canary, args.auto_serve_tuner);
+    try std.testing.expectError(error.Usage, gpuFlag(a, &args, "--auto-serve-tuner", "auto", &u));
 }

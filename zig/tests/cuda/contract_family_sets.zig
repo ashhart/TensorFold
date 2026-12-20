@@ -1,4 +1,4 @@
-//! The CUDA contract's family sets, Clef's joint schema head, ZONOS3's kernels and the opt-in TFQ3 MMA MoE.
+//! The CUDA contract's family sets, Clef's joint schema head, ZONOS3's kernels, TFQ3 MMA MoE, and Ling.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");
@@ -73,6 +73,7 @@ pub const Sets = struct {
     tfq5_grouped: *@import("contract_tfq5_grouped.zig").Set,
     tfq5_mma: *@import("contract_tfq5_mma.zig").Set,
     tfq5_shared: *@import("contract_tfq5_moe_shared.zig").Set,
+    tfq6_a8: *@import("contract_tfq6_a8.zig").Set,
     sparse_pool: *@import("contract_sparse_pool.zig").Set,
     release: *@import("contract_release.zig").Set,
     release_ex: *@import("contract_release_ex_set.zig").Set,
@@ -82,6 +83,7 @@ pub const Sets = struct {
     exl3_mul1_k8: *@import("contract_exl3_mul1_k8.zig").Set,
     exl3_mul1_rot: *@import("contract_exl3_mul1_rot.zig").Set,
     exl3_mul1_prompt: *@import("contract_exl3_mul1_prompt.zig").Set,
+    ling: *@import("contract_ling.zig").Set,
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, controls: cuda.Module, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
         const bf16_experts = try @import("contract_experts_bf16.zig").Set.init(gpu, s, a, list);
@@ -185,6 +187,7 @@ pub const Sets = struct {
         const idol = try @import("contract_idol.zig").Set.init(gpu, s, a, list);
         errdefer idol.deinit();
         const idol_decoder = try @import("contract_idol_decoder.zig").Set.init(gpu, s, a, list);
+        errdefer idol_decoder.deinit();
         const glm_moe = try @import("contract_glm_moe_direct.zig").Set.init(gpu, s, a, list);
         const zonos3, const hy4_ihc_hc = try initPair(
             @import("contract_zonos3.zig").Set,
@@ -231,6 +234,8 @@ pub const Sets = struct {
         errdefer tfq5_mma.deinit();
         const tfq5_shared = try @import("contract_tfq5_moe_shared.zig").Set.init(gpu, s, a, list);
         errdefer tfq5_shared.deinit();
+        const tfq6_a8 = try @import("contract_tfq6_a8.zig").Set.init(gpu, s, a, list);
+        errdefer tfq6_a8.deinit();
         const sparse_pool = try @import("contract_sparse_pool.zig").Set.init(gpu, s, a, list);
         errdefer sparse_pool.deinit();
         const release = try @import("contract_release.zig").Set.init(gpu, s, a, list);
@@ -260,6 +265,9 @@ pub const Sets = struct {
         errdefer exl3_mul1_rot.deinit();
         errdefer exl3_mul1_k8.deinit();
         const exl3_mul1_prompt = try @import("contract_exl3_mul1_prompt.zig").Set.init(gpu, s, a, list);
+        errdefer exl3_mul1_prompt.deinit();
+        const ling = try @import("contract_ling.zig").Set.init(gpu, s, a, list);
+        errdefer ling.deinit();
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
@@ -323,6 +331,7 @@ pub const Sets = struct {
             .tfq5_grouped = tfq5_grouped,
             .tfq5_mma = tfq5_mma,
             .tfq5_shared = tfq5_shared,
+            .tfq6_a8 = tfq6_a8,
             .sparse_pool = sparse_pool,
             .release = release,
             .release_ex = release_ex,
@@ -333,6 +342,7 @@ pub const Sets = struct {
             .exl3_mul1_rot = exl3_mul1_rot,
             .exl3_mul1_prompt = exl3_mul1_prompt,
             .flashnext_scale_idx = flashnext_scale_idx,
+            .ling = ling,
         };
     }
 
@@ -348,6 +358,7 @@ pub const Sets = struct {
         sets.tfq3_mma.deinit();
         sets.tfq5_grouped.deinit();
         sets.tfq5_mma.deinit();
+        sets.tfq6_a8.deinit();
         sets.tfq5_shared.deinit();
         sets.sparse_rows.deinit();
         sets.hy4_mla_paged.deinit();
@@ -369,6 +380,7 @@ pub const Sets = struct {
         sets.joint_schema.deinit();
         sets.repetition.deinit();
         sets.muse.destroy(sets.a);
+        sets.ling.deinit();
         sets.prompt.deinit();
         sets.gpa.destroy(sets.prompt);
         sets.shared_down.deinit();

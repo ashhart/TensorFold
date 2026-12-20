@@ -64,6 +64,10 @@ pub const Proj = struct {
     name: []const u8,
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, v: Variant, name: []const u8) !Proj {
+        return initMode(a, device, queue, v, name, .turbo);
+    }
+
+    pub fn initMode(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, v: Variant, name: []const u8, mode: to.Mode) !Proj {
         const inner = try a.create(row.Proj);
         errdefer a.destroy(inner);
         inner.* = try row.Proj.init(a, device, queue, .{ .halves = v.halves, .book = v.book, .out = v.out }, name);
@@ -76,7 +80,7 @@ pub const Proj = struct {
             @memcpy(text.?[at..][0..planted.len], planted);
             break :mutated text.?;
         } else sources.core_exl3_tensorops_dense;
-        return .{ .inner = inner, .rig = &inner.rig, .to = try to.Pipelines.loadSource(device, src), .v = v, .name = name };
+        return .{ .inner = inner, .rig = &inner.rig, .to = try to.Pipelines.loadSourceWith(device, src, mode), .v = v, .name = name };
     }
 
     pub fn deinit(p: *Proj) void {
@@ -309,6 +313,44 @@ const Case = struct {
     }
 };
 
+fn rmsDiff(p: *const Case) !f64 {
+    const bytes = p.shape.rows * p.shape.n * es(p.out);
+    const got = p.rig.bytes(p.y, bytes);
+    const want = p.rig.bytes(p.yb, bytes);
+    const elem: c.Elem = if (p.out == .f32) .f32 else .bf16;
+    const n = p.shape.rows * p.shape.n;
+    var sum: f64 = 0;
+    var ref: f64 = 0;
+    for (0..n) |i| {
+        const gv = c.read(elem, got, i);
+        const wv = c.read(elem, want, i);
+        sum += (gv - wv) * (gv - wv);
+        ref += wv * wv;
+    }
+    const fn_ = @as(f64, @floatFromInt(n));
+    return @sqrt(sum / fn_) / @max(@sqrt(ref / fn_), 1e-30);
+}
+
+test "dsv41 exl3 suite: the dense bm64 m_half matches the hoisted projection" {
+    const device = try mtl.Device.init();
+    defer device.deinit();
+    if (!device.tensorUnits()) return error.SkipZigTest;
+    const queue = try device.queue();
+    defer queue.deinit();
+    var p = try Case.init(std.testing.allocator, device, queue);
+    defer p.deinit();
+    var seed: u64 = 0x6400;
+    for ([_]u16{ 6, 8, 10 }) |halves| {
+        for ([_]fmt.Codebook{ .mul1, .mcg }) |book| {
+            seed += 1;
+            try p.prepare(sh(512, 5120, 5120), halves, book, true, true, .bf16, seed);
+            try std.testing.expectEqual(@as(u32, 64), to.chooseBm(p.shape.n, p.shape.rows));
+            try p.run();
+            try std.testing.expect((try rmsDiff(&p)) < 1e-4);
+        }
+    }
+}
+
 test "dsv41 exl3 suite: tensorops gives the hoisted projection's bytes across widths, scales, bias and outputs" {
     const device = try mtl.Device.init();
     defer device.deinit();
@@ -383,7 +425,7 @@ test "dsv41 exl3 suite: the switch off loads no tensor pipelines and takes the b
     const device = try mtl.Device.init();
     defer device.deinit();
     const lane = tf.dsv41_metal.exl3_lane;
-    try std.testing.expectEqual(false, (lane.LoadOptions{}).prefill_tensorops);
+    try std.testing.expectEqual(to.Mode.off, (lane.LoadOptions{}).prefill_tensorops);
     const base_bytes = device.allocated();
     var off = try lane.Pipes.loadWith(device, .{ .fast_decode = false });
     const took = device.allocated() - base_bytes;
@@ -395,7 +437,7 @@ test "dsv41 exl3 suite: the switch off loads no tensor pipelines and takes the b
     again.deinit();
     try std.testing.expectEqual(took, retook);
     if (!device.tensorUnits()) return error.SkipZigTest;
-    var on = try lane.Pipes.loadWith(device, .{ .prefill_tensorops = true, .fast_decode = false });
+    var on = try lane.Pipes.loadWith(device, .{ .prefill_tensorops = .turbo, .fast_decode = false });
     defer on.deinit();
     try std.testing.expect(on.tensorops != null);
     try std.testing.expect(device.allocated() - base_bytes >= took + to.rot_lane_bytes);
@@ -416,5 +458,60 @@ test "dsv41 exl3 suite: the planted mul1 multiplier fails the shapes gate where 
     for (kernels.items) |k| {
         const verdict = try g.one(a, .shapes, k, 0x7561);
         if (k.control != null) try std.testing.expectEqual(g.Verdict.fail, verdict) else try std.testing.expectEqual(g.Verdict.pass, verdict);
+    }
+}
+
+fn rmsFp64(p: *Proj, want: []const f64) !f64 {
+    const s = p.inner.shape;
+    const n = s.rows * s.n;
+    const got = p.rig.bytes(p.inner.y, n * 4);
+    var sum: f64 = 0;
+    var ref: f64 = 0;
+    for (0..n) |i| {
+        const gv = c.read(.f32, got, i);
+        const wv = want[i];
+        try std.testing.expect(std.math.isFinite(gv) and std.math.isFinite(wv));
+        const d = gv - wv;
+        sum += d * d;
+        ref += wv * wv;
+    }
+    const fn_: f64 = @floatFromInt(n);
+    return @sqrt(sum / fn_) / @max(@sqrt(ref / fn_), 1e-30);
+}
+
+test "dsv41 exl3 suite: twosum dense matches FP64 and turbo bm64 matches hoisted" {
+    const a = std.testing.allocator;
+    const device = try mtl.Device.init();
+    defer device.deinit();
+    if (!device.tensorUnits()) return error.SkipZigTest;
+    const queue = try device.queue();
+    defer queue.deinit();
+    for ([_]u16{ 10, 12 }) |halves| {
+        var p = try Proj.initMode(a, device, queue, .{ .halves = halves, .out = .f32 }, "twosum", .twosum);
+        defer p.deinit();
+        if (!try p.prepare(sh(64, 5120, 5120), .random, 0x7200 + halves)) return error.UnsupportedShape;
+        try p.run();
+        const s = p.inner.shape;
+        const n = s.rows * s.n;
+        const want = try a.alloc(f64, n);
+        defer a.free(want);
+        const mag = try a.alloc(f64, n);
+        defer a.free(mag);
+        try p.reference(want, mag);
+        const err = try rmsFp64(&p, want);
+        std.debug.print("TWOSUM h{d} fp64={e:.3}\n", .{ halves, err });
+        try std.testing.expect(err < 1e-7);
+    }
+    var ccase = try Case.init(a, device, queue);
+    defer ccase.deinit();
+    var seed: u64 = 0x7300;
+    for ([_]u16{ 10, 12 }) |halves| {
+        seed += 1;
+        try ccase.prepare(sh(512, 5120, 5120), halves, .mul1, true, true, .bf16, seed);
+        try std.testing.expectEqual(@as(u32, 64), to.chooseBm(ccase.shape.n, ccase.shape.rows));
+        try ccase.run();
+        const err = try rmsDiff(&ccase);
+        std.debug.print("TURBO bm64 h{d} rel_rms={e:.3}\n", .{ halves, err });
+        try std.testing.expect(err < 1e-4);
     }
 }

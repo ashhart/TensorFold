@@ -118,22 +118,7 @@ pub fn attach(h: *Host, o: api.Open, a: Allocator, problem: *[]const u8) !void {
         problem.* = "Gemma EXLR8 conversation recovery requires an explicit --variant";
         return error.Refused;
     }
-    const gib = @import("metal_shared.zig").gibBytes;
-    const disk = try owner.attach(rows, h, store, .{
-        .root = o.learn.?,
-        .identity = try key(h, o, a),
-        .cap = gib(o.learn_gib),
-        .floor = gib(o.learn_min_free_gib),
-        .daily = gib(o.learn_daily_gib),
-        .max_age_s = o.learn_max_age_s,
-        .reclaim_others = o.learn_reclaim_others,
-        .lookahead = store.rules.lookahead,
-        .planned = store.rules.planned,
-        .grid = store.rules.grid,
-        .spill = o.spill,
-        .slots = @import("metal_spill.zig").slots(o),
-        .longest = h.host.info_.context_window,
-    });
+    const disk = try owner.attach(rows, h, store, @import("kept_disk.zig").openOptions(o, o.learn.?, try key(h, o, a), store.rules, h.host.info_.context_window));
     std.log.info("gemma4: conversation cache reopened with {d} states, {d} MiB", .{ disk.states.items.len, disk.held() >> 20 });
 }
 

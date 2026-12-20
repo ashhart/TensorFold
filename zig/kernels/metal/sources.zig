@@ -89,10 +89,11 @@ pub const core_tile_qmm = @embedFile("core/tile_qmm.metal") ++ @embedFile("core/
     @embedFile("core/tile_qmv_rows.metal");
 pub const core_exl3_projection = @embedFile("core/exl3_projection.metal");
 pub const core_exl3_nax = @embedFile("core/exl3_nax.metal");
+pub const core_exl3_dequant = @embedFile("core/exl3_dequant.metal");
 /// Metal 4 tensor-unit dense prefill over the stored trellis, the opt-in TF_EXL3_PREFILL_TENSOROPS path.
 pub const core_exl3_tensorops_dense = @embedFile("core/exl3_tensorops_dense.metal");
 /// Metal 4 tensor-unit grouped MoE over disk-native expert descriptors, the same opt-in path.
-pub const core_exl3_tensorops_moe = @embedFile("core/exl3_tensorops_moe.metal");
+pub const core_exl3_tensorops_moe = @embedFile("core/exl3_tensorops_moe.metal") ++ @embedFile("core/exl3_tensorops_moe_mhalf.metal");
 /// The EXL3 projection with its 2-16 row bodies and the gate/up pair's SwiGLU (`core/exl3_rows.metal`).
 pub const core_exl3_rows = core_exl3_projection ++ @embedFile("core/exl3_rows.metal");
 pub const core_exl3_small_m = core_exl3_rows ++ @embedFile("core/exl3_small_m.metal");
@@ -249,11 +250,12 @@ pub const uocr_decoder = vision_helpers ++ @embedFile("uocr/decoder.metal");
 /// Qwen3-ASR's own steps (the binding embeds them as a metallib; the contract compiles this text).
 pub const qwen3_asr = @embedFile("qwen3_asr/qwen3_asr.metal");
 /// MOSS-Image's image decoder: its own float32 steps, without a template.
-pub const moss_image_decoder = @embedFile("moss_image_decoder.metal");
+const core_flux2_vae = @embedFile("core/flux2_vae.metal");
+pub const moss_image_decoder = @embedFile("moss_image_decoder.metal") ++ "\n" ++ core_flux2_vae;
 /// Idol's decoders' own steps and attention (families/idol/decoder_kernels.zig); projections, norms: the denoiser's.
 pub const idol_decoder = @embedFile("idol_decoder.metal");
 /// Idol's image encoder (FLUX.2's VAE encoder) in fp32.
-pub const idol_vae = @embedFile("idol_vae.metal");
+pub const idol_vae = @embedFile("idol_vae.metal") ++ "\n" ++ core_flux2_vae;
 /// Idol's DINOv3 ViT-H+/16 image encoder: the prefill GEMM template, then its own bf16 steps and attention.
 pub const idol_dino = @embedFile("prefill/gemm_nax.metal") ++ vision_helpers ++ @embedFile("idol_dino.metal");
 /// Idol's background remover (BiRefNet: Swin-L and its ASPP-deformable decoder) in fp32.
@@ -351,8 +353,9 @@ pub const minimax_m3_dspark = @embedFile("minimax_m3/dspark.metal");
 pub const minimax_m3_experts = @embedFile("minimax_m3/experts.metal");
 /// The DFlash2 drafters' shared RMS norm rows (core/df_norm.metal: macros), ahead of each drafter's file.
 const df_norm = @embedFile("core/df_norm.metal");
+const df_core = @embedFile("core/dflash2.metal");
 /// incoai's DFlash2 drafter for MiniMax-M3: Qwen3 norms, full RoPE, the block convolution, top-k and the selector.
-pub const minimax_m3_dflash2 = df_norm ++ @embedFile("minimax_m3/dflash2.metal");
+pub const minimax_m3_dflash2 = df_norm ++ @embedFile("minimax_m3/dflash2.metal") ++ "\n" ++ df_core;
 /// MiniMax-M3's indexer block scores on the tensor units (a prompt chunk's).
 pub const minimax_m3_index_nax = @embedFile("minimax_m3/index_nax.metal");
 /// Flint's glue at the reference's rounding points: embed, norms, q/k rotation, SwiGLU, residual and MoE adds.
@@ -387,7 +390,7 @@ pub const ricursive_fp4_gemm = gemm_nax ++ @embedFile("ricursive/fp4_gemm.metal"
 /// Ripple's prompt attention on the tensor units (llama's kernel over a window, keys in a ring; nax.h inlined at load).
 pub const ricursive_attention_nax = "#define TF_PROMPT_ATTENTION rc_prompt_attention\n#define TF_RUNTIME_WINDOW 1\n" ++ prompt_attention_nax;
 /// Ripple's DFlash2 drafter (norms, head prep, K-tap block convolution, block attention, selector) and its taps.
-pub const ricursive_dflash2 = df_norm ++ @embedFile("ricursive/dflash2.metal");
+pub const ricursive_dflash2 = df_norm ++ @embedFile("ricursive/dflash2.metal") ++ "\n" ++ df_core;
 /// The kernel contract's planted controls: one kernel breaking each gate (zig/tests/contract/).
 pub const core_contract_controls = @embedFile("core/contract_controls.metal");
 

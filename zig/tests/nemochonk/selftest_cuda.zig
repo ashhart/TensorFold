@@ -84,7 +84,7 @@ pub fn nowNs(io: std.Io) i128 {
 pub fn runKernelSelfTest(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, k: *const nc.kernels.Kernels) !void {
     std.debug.print("\n=== NemoChonk Exact BF16 CUDA SM12.1 Synthetic Kernel Self-Test (cuBLAS={}) ===\n", .{k.cublas != null});
     var prng = std.Random.DefaultPrng.init(42);
-    const rng = prng.random();
+    var rng = prng.random();
 
     // 1. Test BF16 GEMV (r=1,2,3,4,5,8), bit-exact r1==r4, fused lmheadArgmaxR1, and cuBLAS/MMA on K=256 and K=1024.
     for ([_]u32{ 256, 1024 }) |K| {

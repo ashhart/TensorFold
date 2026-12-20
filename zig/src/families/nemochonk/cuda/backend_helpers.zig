@@ -77,3 +77,59 @@ pub fn dupeHeldTree(rec: *const Slot, gpa: std.mem.Allocator) !?lanes.stream.Hel
     const pars = try gpa.dupe(i32, rec.held_parents[0..rec.held_count]);
     return .{ .count = rec.held_count, .tokens = toks, .parents = pars };
 }
+
+pub fn sharedBatchRows(logits_rows_max: u32, max_rows: usize) u32 {
+    return @min(logits_rows_max, @as(u32, @intCast(max_rows)));
+}
+
+pub fn activeSlots(slots: []const Slot) u32 {
+    var n: u32 = 0;
+    for (slots) |slot| if (slot.stream != null) {
+        n += 1;
+    };
+    return n;
+}
+
+pub fn modelFacts(streams: u32, logits_rows_max: u32, max_rows: usize, use_mtp: bool) lanes.Model {
+    var f: lanes.Model = .{
+        .exact_width = window,
+        .hidden_rows = true,
+        .batch_rows = sharedBatchRows(logits_rows_max, max_rows),
+        .max_streams = streams,
+        .streams_exact = true,
+        .shared_trees = false,
+        .copy_drafts = true,
+    };
+    if (use_mtp) {
+        f.context_copies = true;
+        f.copy_match = 8;
+        f.mtp = true;
+        f.speculate = true;
+        f.speculate_early = false;
+        f.plain_guard = true;
+        f.drafts = 3;
+        f.mtp_step_ms = 1.50;
+        f.window_costs = &mtp_window_costs;
+        f.draft_prior = &mtp_prior;
+    }
+    return f;
+}
+
+test "nemochonk cuda facts bound shared batch rows to logits_rows_max and disable shared trees" {
+    const t = std.testing;
+    const plain = modelFacts(8, 16, 2048, false);
+    try t.expectEqual(@as(u32, 16), plain.batch_rows);
+    try t.expectEqual(@as(u32, 8), plain.max_streams);
+    try t.expect(!plain.shared_trees);
+    const mtp = modelFacts(8, 16, 2048, true);
+    try t.expectEqual(@as(u32, 16), mtp.batch_rows);
+    try t.expect(!mtp.shared_trees);
+    var slots: [4]Slot = @splat(.{});
+    try t.expectEqual(@as(u32, 0), activeSlots(&slots));
+    var s1: lanes.Stream = undefined;
+    var s2: lanes.Stream = undefined;
+    slots[0].stream = &s1;
+    try t.expectEqual(@as(u32, 1), activeSlots(&slots));
+    slots[2].stream = &s2;
+    try t.expectEqual(@as(u32, 2), activeSlots(&slots));
+}

@@ -67,6 +67,7 @@ pub const NemochonkText = struct {
             .template_source = source,
             .special = special,
             .added = added,
+            .grammar_tokenizer_json = grammarTokenizerJson,
         } };
     }
 
@@ -122,18 +123,21 @@ pub const NemochonkText = struct {
 
     fn decode(ctx: *anyopaque, a: A, ids: []const u32) A.Error![]u8 {
         const tok = &self(ctx).tok;
-        var out: std.ArrayList(u8) = .empty;
-        errdefer out.deinit(a);
+        var raw: std.ArrayList(u8) = .empty;
+        defer raw.deinit(a);
         for (ids) |id| {
             if (tok.tokenBytes(id)) |bytes| {
-                try out.appendSlice(a, bytes);
+                try raw.appendSlice(a, bytes);
             } else if (id < tok.num_special) {
                 const s = tok.specials[id].str;
                 if (std.mem.eql(u8, s, "[TOOL_CALLS]") or std.mem.eql(u8, s, "[ARGS]") or std.mem.eql(u8, s, "[CALL_ID]")) {
-                    try out.appendSlice(a, s);
+                    try raw.appendSlice(a, s);
                 }
             }
         }
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(a);
+        try tokenizer.unicode.appendLossy(&out, a, raw.items);
         return out.toOwnedSlice(a);
     }
 
@@ -165,6 +169,65 @@ pub const NemochonkText = struct {
         return self(ctx).tok.isSpecial(id);
     }
 
+    fn byteToUnicode(b: u8) u21 {
+        if ((b >= 33 and b <= 126) or (b >= 161 and b <= 172) or b >= 174) return b;
+        if (b <= 32) return 256 + @as(u21, b);
+        if (b <= 160) return 289 + @as(u21, b - 127);
+        return 323; // 0xAD
+    }
+
+    fn appendByteLevelJson(a: A, out: *std.ArrayList(u8), raw: []const u8) A.Error!void {
+        var u8buf: [4]u8 = undefined;
+        for (raw) |b| {
+            const cp = byteToUnicode(b);
+            if (cp == '"') {
+                try out.appendSlice(a, "\\\"");
+            } else if (cp == '\\') {
+                try out.appendSlice(a, "\\\\");
+            } else {
+                const n = std.unicode.utf8Encode(cp, &u8buf) catch unreachable;
+                try out.appendSlice(a, u8buf[0..n]);
+            }
+        }
+    }
+
+    /// Synthesizes a ByteLevel HF tokenizer.json for xgrammar, keeping </s>, [TOOL_CALLS], and [ARGS].
+    fn grammarTokenizerJson(ctx: *anyopaque, a: A) A.Error![]u8 {
+        const t = self(ctx);
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(a);
+        try out.ensureTotalCapacity(a, @as(usize, t.tok.vocab_size) * 40 + 128);
+        try out.appendSlice(a, "{\"version\":\"1.0\",\"model\":{\"vocab\":{}},\"added_tokens\":[");
+        var first = true;
+        var num_buf: [16]u8 = undefined;
+        for (0..t.tok.num_special) |i| {
+            const id: u32 = @intCast(i);
+            const s = t.tok.specials[i].str;
+            const keep = (id == t.eos[0]) or std.mem.eql(u8, s, "[TOOL_CALLS]") or std.mem.eql(u8, s, "[ARGS]");
+            if (!keep) continue;
+            if (!first) try out.append(a, ',');
+            first = false;
+            try out.appendSlice(a, "{\"id\":");
+            try out.appendSlice(a, std.fmt.bufPrint(&num_buf, "{d}", .{id}) catch unreachable);
+            try out.appendSlice(a, ",\"content\":\"");
+            try appendByteLevelJson(a, &out, s);
+            try out.appendSlice(a, "\"}");
+        }
+        var id: u32 = @intCast(t.tok.num_special);
+        while (id < t.tok.vocab_size) : (id += 1) {
+            const raw = t.tok.tokenBytes(id) orelse continue;
+            if (!first) try out.append(a, ',');
+            first = false;
+            try out.appendSlice(a, "{\"id\":");
+            try out.appendSlice(a, std.fmt.bufPrint(&num_buf, "{d}", .{id}) catch unreachable);
+            try out.appendSlice(a, ",\"content\":\"");
+            try appendByteLevelJson(a, &out, raw);
+            try out.appendSlice(a, "\"}");
+        }
+        try out.appendSlice(a, "],\"decoder\":{\"type\":\"ByteLevel\"}}");
+        return out.toOwnedSlice(a);
+    }
+
     fn source(_: *anyopaque) []const u8 {
         return "enable_thinking reasoning_effort [\"low\",\"high\",\"max\"] native Mistral Tekken v15";
     }
@@ -192,6 +255,67 @@ pub const NemochonkText = struct {
                 return out.toOwnedSlice(a);
             },
             else => return "",
+        }
+    }
+
+    fn appendContent(segs: *std.ArrayList(Segment), a: A, val: ?json.Value, allow_images: bool, problem: *[]const u8) mt.Error!void {
+        const v = val orelse return;
+        switch (v) {
+            .null => return,
+            .string => |s| try appendSeg(segs, a, s, false, true),
+            .array => |arr| {
+                // Match Mistral v15 template: move a lone trailing image before text.
+                var img_idx: ?usize = null;
+                var reorder_single_img = allow_images;
+                var has_text = false;
+                if (allow_images) {
+                    for (arr, 0..) |part, idx| {
+                        if (part != .object) {
+                            if (part == .string and part.string.len > 0) {
+                                if (img_idx != null) reorder_single_img = false else has_text = true;
+                            } else {
+                                reorder_single_img = false;
+                            }
+                            continue;
+                        }
+                        const ptype = if (part.object.get("type")) |pv| (if (pv == .string) pv.string else "") else "";
+                        if (std.mem.eql(u8, ptype, "text")) {
+                            if (part.object.get("text")) |tv| if (tv == .string and tv.string.len > 0) {
+                                if (img_idx != null) reorder_single_img = false else has_text = true;
+                            };
+                        } else if ((std.mem.eql(u8, ptype, "image") or std.mem.eql(u8, ptype, "image_url")) and img_idx == null) {
+                            img_idx = idx;
+                        } else {
+                            reorder_single_img = false;
+                        }
+                    }
+                    if (img_idx == null or !has_text) reorder_single_img = false;
+                }
+                if (reorder_single_img) try appendSeg(segs, a, "[IMG]", true, false);
+                for (arr, 0..) |part, idx| {
+                    if (reorder_single_img and idx == img_idx.?) continue;
+                    if (part == .object) {
+                        const ptype = if (part.object.get("type")) |pv| (if (pv == .string) pv.string else "") else "";
+                        if (std.mem.eql(u8, ptype, "image") or std.mem.eql(u8, ptype, "image_url")) {
+                            if (!allow_images) {
+                                problem.* = "NemoChonk: image input requires serving with --vision";
+                                return error.Template;
+                            }
+                            try appendSeg(segs, a, "[IMG]", true, false);
+                            continue;
+                        }
+                        if (part.object.get("text")) |tv| if (tv == .string) {
+                            try appendSeg(segs, a, tv.string, false, true);
+                        };
+                    } else if (part == .string) {
+                        try appendSeg(segs, a, part.string, false, true);
+                    }
+                }
+            },
+            else => {
+                problem.* = "message content must be a string, list, or null";
+                return error.Template;
+            },
         }
     }
 
@@ -235,7 +359,7 @@ pub const NemochonkText = struct {
         const effort_none = if (options.reasoning_effort) |e| std.mem.eql(u8, e, "none") else false;
         if (!effort_none and (options.enable_thinking or options.reasoning_effort != null)) {
             const eff = mapEffort(options.reasoning_effort);
-            const settings = try std.fmt.allocPrint(a, "{{\"reasoning_effort\":\"{s}\"}}", .{eff});
+            const settings = try std.fmt.allocPrint(a, "{{\"reasoning_effort\": \"{s}\"}}", .{eff});
             try appendSeg(&segs, a, "[MODEL_SETTINGS]", true, false);
             try appendSeg(&segs, a, settings, false, false);
             try appendSeg(&segs, a, "[/MODEL_SETTINGS]", true, false);
@@ -260,12 +384,12 @@ pub const NemochonkText = struct {
                 return error.Template;
             }
             const role = if (m.object.get("role")) |rv| (if (rv == .string) rv.string else "") else "";
-            const txt = try contentText(a, m.object.get("content"));
             if (std.mem.eql(u8, role, "user")) {
                 try appendSeg(&segs, a, "[INST]", true, false);
-                try appendSeg(&segs, a, txt, false, true);
+                try appendContent(&segs, a, m.object.get("content"), options.images, problem);
                 try appendSeg(&segs, a, "[/INST]", true, false);
             } else if (std.mem.eql(u8, role, "assistant")) {
+                const txt = try contentText(a, m.object.get("content"));
                 const reasoning = try contentText(a, m.object.get("reasoning_content") orelse m.object.get("reasoning"));
                 if (reasoning.len > 0) {
                     try appendSeg(&segs, a, "[THINK]", true, false);
@@ -297,9 +421,10 @@ pub const NemochonkText = struct {
             } else if (std.mem.eql(u8, role, "tool")) {
                 try appendSeg(&segs, a, "[TOOL_RESULTS]", true, false);
                 try appendSeg(&segs, a, "[TOOL_CONTENT]", true, false);
-                try appendSeg(&segs, a, txt, false, true);
+                try appendContent(&segs, a, m.object.get("content"), options.images, problem);
                 try appendSeg(&segs, a, "[/TOOL_RESULTS]", true, false);
             } else if (std.mem.eql(u8, role, "system") or std.mem.eql(u8, role, "developer")) {
+                const txt = try contentText(a, m.object.get("content"));
                 try appendSeg(&segs, a, "[SYSTEM_PROMPT]", true, false);
                 try appendSeg(&segs, a, txt, false, true);
                 try appendSeg(&segs, a, "[/SYSTEM_PROMPT]", true, false);
@@ -323,3 +448,116 @@ pub const NemochonkText = struct {
         return .{ .text = bytes.items, .spans = spans.items, .segments = cuts };
     }
 };
+
+test "nemochonk grammarTokenizerJson keeps eos and tool markers and encodes ByteLevel pieces" {
+    const gpa = std.testing.allocator;
+    const raw =
+        \\{"config":{"default_num_special_tokens":6,"default_vocab_size":10},
+        \\"special_tokens":[
+        \\{"rank":0,"token_str":"<unk>","is_control":true},
+        \\{"rank":1,"token_str":"<s>","is_control":true},
+        \\{"rank":2,"token_str":"</s>","is_control":true},
+        \\{"rank":3,"token_str":"[INST]","is_control":true},
+        \\{"rank":4,"token_str":"[TOOL_CALLS]","is_control":true},
+        \\{"rank":5,"token_str":"[ARGS]","is_control":true}
+        \\],
+        \\"vocab":[
+        \\{"rank":0,"token_bytes":"IA=="},
+        \\{"rank":1,"token_bytes":"Ilw="},
+        \\{"rank":2,"token_bytes":"Cg=="},
+        \\{"rank":3,"token_bytes":"rQ=="}
+        \\]}
+    ;
+    var nt: NemochonkText = .{ .gpa = gpa, .tok = try Tekken.parse(gpa, raw) };
+    defer nt.tok.deinit();
+    const out = (try nt.text().grammarTokenizerJson(gpa)) orelse return error.ExpectedGrammarJson;
+    defer gpa.free(out);
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const parsed = (try json.parse(arena.allocator(), out)).ok;
+    const dec = parsed.get("decoder") orelse return error.MissingDecoder;
+    try std.testing.expectEqualStrings("ByteLevel", dec.strField("type") orelse "");
+    const added = (parsed.get("added_tokens") orelse return error.MissingAdded).array;
+    try std.testing.expectEqual(@as(usize, 7), added.len);
+    const want = [_]struct { []const u8, []const u8 }{
+        .{ "2", "</s>" },
+        .{ "4", "[TOOL_CALLS]" },
+        .{ "5", "[ARGS]" },
+        .{ "6", "Ġ" },
+        .{ "7", "\"\\" },
+        .{ "8", "Ċ" },
+        .{ "9", "Ń" },
+    };
+    for (added, want) |entry, exp| {
+        try std.testing.expectEqualStrings(exp[0], entry.get("id").?.int);
+        try std.testing.expectEqualStrings(exp[1], entry.strField("content") orelse "");
+    }
+}
+
+test "nemochonk decode replaces split UTF-8 with U+FFFD for Incremental hold-back while tokenBytes stays raw" {
+    const gpa = std.testing.allocator;
+    const raw =
+        \\{"config":{"default_num_special_tokens":3,"default_vocab_size":5},
+        \\"special_tokens":[
+        \\{"rank":0,"token_str":"<unk>","is_control":true},
+        \\{"rank":1,"token_str":"<s>","is_control":true},
+        \\{"rank":2,"token_str":"</s>","is_control":true}
+        \\],
+        \\"vocab":[
+        \\{"rank":0,"token_bytes":"8J8="},
+        \\{"rank":1,"token_bytes":"mIA="}
+        \\]}
+    ;
+    var nt: NemochonkText = .{ .gpa = gpa, .tok = try Tekken.parse(gpa, raw) };
+    defer nt.tok.deinit();
+    const t = nt.text();
+    const raw_lead = (try t.tokenBytes(gpa, 3)) orelse return error.MissingTokenBytes;
+    defer gpa.free(raw_lead);
+    try std.testing.expectEqualSlices(u8, "\xF0\x9F", raw_lead);
+
+    const lead_text = try t.decode(gpa, &.{3});
+    defer gpa.free(lead_text);
+    try std.testing.expectEqualStrings("\u{FFFD}", lead_text);
+
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rt = @import("reply_text.zig");
+    var inc: rt.Incremental = .{};
+    try std.testing.expectEqualStrings("", try inc.extend(a, t, rt.decodeText, &.{3}));
+    try std.testing.expect(inc.pending());
+    try std.testing.expectEqualStrings("😀", try inc.extend(a, t, rt.decodeText, &.{4}));
+    try std.testing.expect(!inc.pending());
+}
+
+test "nemochonk render formats MODEL_SETTINGS JSON with mistral_common spacing" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const msgs = (try json.parse(a, "[{\"role\":\"user\",\"content\":\"hi\"}]")).ok;
+    var nt: NemochonkText = .{ .gpa = gpa, .tok = undefined };
+    var problem: []const u8 = "";
+    const r = try nt.text().render(a, msgs, .{ .enable_thinking = true, .reasoning_effort = "high" }, &problem);
+    try std.testing.expect(std.mem.indexOf(u8, r.text, "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS]") != null);
+}
+
+test "nemochonk vision rendering emits [IMG], reorders lone trailing image, and refuses without --vision" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var problem: []const u8 = "";
+    const msgs_single = (try json.parse(a,
+        \\[{"role":"user","content":[{"type":"text","text":"Describe"},{"type":"image_url","image_url":{"url":"x"}}]}]
+    )).ok;
+    const r1 = try NemochonkText.render(undefined, a, msgs_single, .{ .images = true }, &problem);
+    try std.testing.expect(std.mem.indexOf(u8, r1.text, "[INST][IMG]Describe[/INST]") != null);
+    try std.testing.expectError(error.Template, NemochonkText.render(undefined, a, msgs_single, .{ .images = false }, &problem));
+    try std.testing.expect(std.mem.indexOf(u8, problem, "--vision") != null);
+
+    const msgs_multi = (try json.parse(a,
+        \\[{"role":"user","content":[{"type":"text","text":"A:"},{"type":"image_url","image_url":{"url":"a"}},{"type":"text","text":"B:"},{"type":"image_url","image_url":{"url":"b"}}]}]
+    )).ok;
+    const r2 = try NemochonkText.render(undefined, a, msgs_multi, .{ .images = true }, &problem);
+    try std.testing.expect(std.mem.indexOf(u8, r2.text, "[INST]A:[IMG]B:[IMG][/INST]") != null);
+}

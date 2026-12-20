@@ -1,4 +1,4 @@
-// Muse Glimmer 1.5 GQA Attention (32Q / 2KV = 16:1 GQA, head_dim=128) with Fused Sigmoid Output Gate:
+// Muse Glimmer 1.5 GQA Attention (32Q / 2KV = 16:1 GQA, head_dim=128) with Fused Sigmoid Output Gate.
 #include "mg_common.h"
 #if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
 #include <metal_tensor>
@@ -249,7 +249,7 @@
   }
 }
 
-// 4. Metal 4 NAX 16:1 GQA FlashAttention Prefill (16 Q-heads x 1 KV-head, D=128, BK=32, BQ=2 shared KV, fused s...
+// 4. Metal 4 NAX 16:1 GQA FlashAttention Prefill (BQ=2, BK=32, D=128, fused sigmoid gate).
 #if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
 inline void mg_nax_load_kv32(
     device const bfloat* cache,
@@ -309,7 +309,8 @@ inline void mg_nax_load_kv32(
   const uint k_max = max(q0_pos, q1_pos) + 1u;
 
   threadgroup bfloat sm_kv[32u * 128u];
-  threadgroup float sm_s[16u * 32u];
+  threadgroup float sm_s0[16u * 32u];
+  threadgroup float sm_s1[16u * 32u];
   threadgroup bfloat sm_p0[16u * 32u];
   threadgroup bfloat sm_p1[16u * 32u];
   threadgroup float sm_a0[16u];
@@ -324,8 +325,10 @@ inline void mg_nax_load_kv32(
 
   tensor<threadgroup bfloat, extents<int32_t, 128, 32>, tensor_inline> tkv(
       sm_kv, extents<int32_t, 128, 32>());
-  tensor<threadgroup float, extents<int32_t, 32, 16>, tensor_inline> ts(
-      sm_s, extents<int32_t, 32, 16>());
+  tensor<threadgroup float, extents<int32_t, 32, 16>, tensor_inline> ts0(
+      sm_s0, extents<int32_t, 32, 16>());
+  tensor<threadgroup float, extents<int32_t, 32, 16>, tensor_inline> ts1(
+      sm_s1, extents<int32_t, 32, 16>());
   tensor<threadgroup bfloat, extents<int32_t, 32, 16>, tensor_inline> tp0(
       sm_p0, extents<int32_t, 32, 16>());
   tensor<threadgroup bfloat, extents<int32_t, 32, 16>, tensor_inline> tp1(
@@ -372,7 +375,7 @@ inline void mg_nax_load_kv32(
     mg_nax_load_kv32(k_cache, slot_base, kvh_off, step_stride, kb, bk, is_sliding, a.ring_mask, sm_kv, tid);
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // 2. Q0 @ K^T -> sm_s, online softmax -> sm_p0 & sm_a0.
+    // 2. Q0 @ K^T -> sm_s0 and Q1 @ K^T -> sm_s1 back-to-back (1 barrier instead of 2!).
     {
       auto q0a = tq0.slice(0, 0);
       auto q0b = tq0.slice(64, 0);
@@ -384,16 +387,28 @@ inline void mg_nax_load_kv32(
       for (ushort i = 0; i < s0.get_capacity(); ++i) s0[i] = 0.0f;
       op_qk.run(q0a, ka, s0);
       op_qk.run(q0b, kb_s, s0);
-      s0.store(ts);
+      s0.store(ts0);
+      if (has_r1) {
+        auto q1a = tq1.slice(0, 0);
+        auto q1b = tq1.slice(64, 0);
+        auto s1 = op_qk.template get_destination_cooperative_tensor<
+            metal::remove_addrspace_t<decltype(q1a)>, metal::remove_addrspace_t<decltype(ka)>, float>();
+        #pragma clang loop unroll(full)
+        for (ushort i = 0; i < s1.get_capacity(); ++i) s1[i] = 0.0f;
+        op_qk.run(q1a, ka, s1);
+        op_qk.run(q1b, kb_s, s1);
+        s1.store(ts1);
+      }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
+    // 3. Fused online softmax for Q0 & Q1 + load V tile into sm_kv (1 barrier instead of 3!).
     const uint k_pos = kb + lane;
     const bool ok0_k = (lane < bk) && (k_pos <= q0_pos) && (!is_sliding || (q0_pos - k_pos) < a.window);
     #pragma clang loop unroll(full)
     for (uint i = 0u; i < 4u; ++i) {
       const uint h = sg * 4u + i;
-      const float sc = ok0_k ? (sm_s[h * 32u + lane] * a.sm_scale) : -INFINITY;
+      const float sc = ok0_k ? (sm_s0[h * 32u + lane] * a.sm_scale) : -INFINITY;
       const float tm = simd_max(sc);
       const float nm = max(m0[i], tm);
       const float alpha = (m0[i] == -INFINITY) ? 0.0f : precise::exp(m0[i] - nm);
@@ -403,28 +418,12 @@ inline void mg_nax_load_kv32(
       sm_p0[h * 32u + lane] = bfloat(p);
       if (lane == 0u) sm_a0[h] = alpha;
     }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    // 3. Q1 @ K^T -> sm_s, online softmax -> sm_p1 & sm_a1.
     if (has_r1) {
-      auto q1a = tq1.slice(0, 0);
-      auto q1b = tq1.slice(64, 0);
-      auto ka = tkv.slice(0, 0);
-      auto kb_s = tkv.slice(64, 0);
-      auto s1 = op_qk.template get_destination_cooperative_tensor<
-          metal::remove_addrspace_t<decltype(q1a)>, metal::remove_addrspace_t<decltype(ka)>, float>();
-      #pragma clang loop unroll(full)
-      for (ushort i = 0; i < s1.get_capacity(); ++i) s1[i] = 0.0f;
-      op_qk.run(q1a, ka, s1);
-      op_qk.run(q1b, kb_s, s1);
-      s1.store(ts);
-      threadgroup_barrier(mem_flags::mem_threadgroup);
-
       const bool ok1_k = (lane < bk) && (k_pos <= q1_pos) && (!is_sliding || (q1_pos - k_pos) < a.window);
       #pragma clang loop unroll(full)
       for (uint i = 0u; i < 4u; ++i) {
         const uint h = sg * 4u + i;
-        const float sc = ok1_k ? (sm_s[h * 32u + lane] * a.sm_scale) : -INFINITY;
+        const float sc = ok1_k ? (sm_s1[h * 32u + lane] * a.sm_scale) : -INFINITY;
         const float tm = simd_max(sc);
         const float nm = max(m1[i], tm);
         const float alpha = (m1[i] == -INFINITY) ? 0.0f : precise::exp(m1[i] - nm);
@@ -434,10 +433,11 @@ inline void mg_nax_load_kv32(
         sm_p1[h * 32u + lane] = bfloat(p);
         if (lane == 0u) sm_a1[h] = alpha;
       }
-      threadgroup_barrier(mem_flags::mem_threadgroup);
     }
+    mg_nax_load_kv32(v_cache, slot_base, kvh_off, step_stride, kb, bk, is_sliding, a.ring_mask, sm_kv, tid);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // 4. Rescale running accumulators + load V tile [bk, 128] into sm_kv.
+    // 4. Rescale running accumulators + P @ V via Metal 4 NAX tensor cores.
     #pragma clang loop unroll(full)
     for (ushort i = 0; i < a0_lo.get_capacity(); ++i) {
       if (a0_lo.is_valid_element(i)) {
@@ -451,10 +451,6 @@ inline void mg_nax_load_kv32(
         a1_hi[i] *= sm_a1[h];
       }
     }
-    mg_nax_load_kv32(v_cache, slot_base, kvh_off, step_stride, kb, bk, is_sliding, a.ring_mask, sm_kv, tid);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    // 5. P @ V accumulation via Metal 4 NAX tensor cores.
     {
       auto p0 = tp0.slice(0, 0);
       auto va = tkv.slice(0, 0);

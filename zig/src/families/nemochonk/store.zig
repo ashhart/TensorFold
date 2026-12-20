@@ -32,7 +32,7 @@ pub const DType = enum {
 pub const Tensor = struct {
     ref: Ref,
     dtype: DType,
-    shape: [3]u32 = .{ 1, 1, 1 },
+    shape: [4]u32 = .{ 1, 1, 1, 1 },
     rank: u8 = 1,
 
     pub fn count(t: Tensor) usize {
@@ -56,6 +56,12 @@ pub const Tensor = struct {
 pub const Source = struct {
     ptr: *anyopaque,
     getFn: *const fn (ptr: *anyopaque, name: []const u8, dtype: DType, shape: []const u32, optional: bool) anyerror!?Tensor,
+    /// The copies queued so far are done (`last`: no tensor is read or copied any more).
+    flushedFn: ?*const fn (ptr: *anyopaque, last: bool) void = null,
+
+    pub fn flushed(s: Source, last: bool) void {
+        if (s.flushedFn) |f| f(s.ptr, last);
+    }
 
     pub fn get(s: Source, name: []const u8, dtype: DType, shape: []const u32) !Tensor {
         return (try s.getFn(s.ptr, name, dtype, shape, false)) orelse return error.MissingTensor;

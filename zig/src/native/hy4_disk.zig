@@ -22,26 +22,13 @@ fn parts(ptr: *anyopaque, at: u32, out: *std.ArrayList(rows.image.Part), a: Allo
     return snapshot.appendParts(metal(ptr), at, out, a);
 }
 
-fn check(st: *const snapshot.State, ranges: []const rows.image.Range, payload: usize, comptime scatter_: bool) !void {
-    var total: u64 = 0;
-    for (ranges) |r| {
-        if (r.off > st.bytes or r.len > st.bytes - r.off) return if (scatter_) error.SnapshotSize else error.BadKeptRange;
-        total = std.math.add(u64, total, r.len) catch return if (scatter_) error.SnapshotSize else error.BadKeptRange;
-    }
-    if (total != payload) return if (scatter_) error.SnapshotSize else error.BadKeptRange;
-}
+const kept_disk = @import("kept_disk.zig");
 
 fn gather(ptr: *anyopaque, saved: api.prompt_cache.Saved, ranges: []const rows.image.Range, out: []u8) anyerror!void {
     _ = ptr;
     const st = state(saved);
-    try check(st, ranges, out.len, false);
-    const bytes = st.buf.contents()[0..st.bytes];
-    var at: usize = 0;
-    for (ranges) |r| {
-        const n: usize = @intCast(r.len);
-        @memcpy(out[at..][0..n], bytes[@intCast(r.off)..][0..n]);
-        at += n;
-    }
+    try kept_disk.checkRanges(st.bytes, ranges, out.len, error.BadKeptRange);
+    kept_disk.copyOut(st.buf.contents()[0..st.bytes], ranges, out);
 }
 
 fn blank(ptr: *anyopaque, at: u32) anyerror!api.prompt_cache.Saved {
@@ -51,7 +38,7 @@ fn blank(ptr: *anyopaque, at: u32) anyerror!api.prompt_cache.Saved {
 fn scatter(ptr: *anyopaque, saved: api.prompt_cache.Saved, ranges: []const rows.image.Range, in: []const u8) anyerror!void {
     const self = metal(ptr);
     const st = state(saved);
-    try check(st, ranges, in.len, true);
+    try kept_disk.checkRanges(st.bytes, ranges, in.len, error.SnapshotSize);
     const bytes = st.buf.contents()[0..st.bytes];
     const hdr_size = @sizeOf(hy4.snapshot_layout.Header);
     if (st.bytes < hdr_size) return error.SnapshotSize;
@@ -70,12 +57,7 @@ fn scatter(ptr: *anyopaque, saved: api.prompt_cache.Saved, ranges: []const rows.
         at += n;
     }
     if (hdr_touched) _ = try snapshot.decodeHeaderBytes(self, &hdr_bytes, st);
-    at = 0;
-    for (ranges) |r| {
-        const n: usize = @intCast(r.len);
-        @memcpy(bytes[@intCast(r.off)..][0..n], in[at..][0..n]);
-        at += n;
-    }
+    kept_disk.copyIn(bytes, ranges, in);
 }
 
 /// Checkpoint, kernel sources, device, layout and resolved serving profile partition every persisted image.
@@ -109,18 +91,9 @@ pub fn identity(self: *hy4.Metal, io: std.Io, a: Allocator, dir: []const u8) !u6
 
 pub fn attach(self: *hy4.Metal, io: std.Io, a: Allocator, o: api.Open, root: []const u8, store: *api.prompt_cache.Store, longest: u32) !void {
     const id = try identity(self, io, a, o.dir);
-    const r = try rows.attach(self.gpa, store, .{
-        .root = root,
-        .identity = id,
-        .cap = @import("metal_shared.zig").gibBytes(o.learn_gib),
-        .floor = @import("metal_shared.zig").gibBytes(o.learn_min_free_gib),
-        .daily = @import("metal_shared.zig").gibBytes(o.learn_daily_gib),
-        .lookahead = store.rules.lookahead,
-        .planned = store.rules.planned,
-        .grid = store.rules.grid,
-        .spill = o.spill,
-        .slots = @import("metal_spill.zig").slots(o),
-        .longest = longest,
-    });
+    var opts = kept_disk.openOptions(o, root, id, store.rules, longest);
+    opts.max_age_s = 0;
+    opts.reclaim_others = false;
+    const r = try rows.attach(self.gpa, store, opts);
     std.log.info("hy4: conversation states on disk in {s} ({d} states, {d} MiB)", .{ r.dir, r.states.items.len, r.held() >> 20 });
 }

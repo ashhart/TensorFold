@@ -12,6 +12,7 @@ pub const cuda_after = @import("registry_media.zig").cuda ++
     @import("tfq5_mma_records.zig").cuda ++
     @import("ergo_records.zig").cuda ++
     @import("tfq5_moe_shared_records.zig").cuda ++
+    @import("tfq6_records.zig").cuda ++
     @import("glm_tfq3_prompt_records.zig").cuda ++
     @import("registry_shared_attention.zig").records(registry.CudaRecord) ++
     @import("sparse_attention_records.zig").cuda ++
@@ -153,6 +154,7 @@ pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8
     @import("glm_launch_records.zig").records ++
     @import("glm_tap_records.zig").records ++
     @import("core_blocks_records.zig").records ++
+    @import("exl3_nax_records.zig").records ++
     @import("glm_dflash_records.zig").records ++
     @import("glm_mtp_records.zig").records ++
     @import("row_wide_records.zig").records ++
@@ -247,7 +249,8 @@ pub const landed_cuda = registry.cuda ++ @import("muse_cuda_records.zig").cuda +
     registry.repetition_sampling.records ++
     @import("flashnext_attn_lanes_pending.zig").records ++
     @import("flashnext_loop_records.zig").records ++
-    @import("glm_l2pf_pending.zig").records;
+    @import("glm_l2pf_pending.zig").records ++
+    @import("ling_cuda_records.zig").records;
 pub const all_cuda = @import("qmmf_prompt_records.zig").records ++
     @import("qmmf_exact_records.zig").records ++
     @import("moetile_records.zig").records ++
@@ -309,6 +312,7 @@ test {
     _ = @import("qmmf_quarter_records.zig");
     _ = @import("exl3_items_records.zig");
     _ = @import("exl3_mul1_prompt_records.zig");
+    _ = @import("exl3_nax_records.zig");
     _ = @import("mlx_tf_tfq5_records.zig");
     _ = @import("gguf_row_records.zig");
 }

@@ -83,26 +83,26 @@ def test_always_emits_explicit_context_flag_including_default_8192():
         assert int(ctx_val) == report.recommended.effective_context_tokens == 8192
 
 
-def test_vulkan_respects_7168_sdpa_ceiling_and_discloses_reduction():
+def test_vulkan_respects_8192_sdpa_ceiling_and_discloses_reduction():
     mod = _load_estimator()
     vk_state = (REPO_ROOT / "zig/src/families/qwen3_5/backend/vulkan/state.zig").read_text(encoding="utf-8")
-    assert "pub const max_capacity: usize = 7168;" in vk_state
+    assert "pub const max_capacity: usize = 8192;" in vk_state
 
-    at_cap = mod.estimate_hardware(backend="vulkan", memory_gb=32, gpu_count=1, context_tokens=7168)
+    at_cap = mod.estimate_hardware(backend="vulkan", memory_gb=32, gpu_count=1, context_tokens=8192)
     q_at = at_cap.fitting[0]
-    assert q_at.effective_context_tokens == 7168
+    assert q_at.effective_context_tokens == 8192
     assert q_at.context_capped is False
-    assert shlex.split(q_at.serve_command)[-2:] == ["--context", "7168"]
+    assert shlex.split(q_at.serve_command)[-2:] == ["--context", "8192"]
 
-    for over_cap in (7169, 8192, 16384):
+    for over_cap in (8193, 12288, 16384):
         over = mod.estimate_hardware(backend="vulkan", memory_gb=32, gpu_count=1, context_tokens=over_cap)
         q_over = over.fitting[0]
-        assert q_over.effective_context_tokens == 7168
+        assert q_over.effective_context_tokens == 8192
         assert q_over.context_capped is True
-        assert "--context 7168" in q_over.serve_command
+        assert "--context 8192" in q_over.serve_command
         assert f"--context {over_cap}" not in q_over.serve_command
-        assert "7,168" in q_over.fit_reason or "7168" in q_over.fit_reason
-        assert any("7,168" in note or "7168" in note for note in over.notices)
+        assert "8,192" in q_over.fit_reason or "8192" in q_over.fit_reason
+        assert any("8,192" in note or "8192" in note for note in over.notices)
 
 
 def test_metal_does_not_pool_multiple_devices_into_single_device_fit():
@@ -302,7 +302,7 @@ def test_verified_cpu_vulkan_derives_native_kv_slope_and_resident_budget_across_
     pinned_rev = "93760be4f1f69842a46bc13dbdc0f19e291392a3"
     expected_cpu_kv = round((32_768 * 12_288) / (1024**3), 4)
     expected_cpu_fixed = round((248_320 * 2 + 18 * (16 * 128 * 128 * 4 + 3 * 6144 * 2)) / (1024**3), 4)
-    expected_vk_kv = round((7_168 * 12_288) / (1024**3), 4)
+    expected_vk_kv = round((8_192 * 12_288) / (1024**3), 4)
     expected_vk_fixed = round((2 * 18 * 16 * 128 * 128 * 4 + 2 * (3 * 3 * 6144 * 4 + 15 * 3 * 6144 * 2)) / (1024**3), 4)
 
     mapping_variants = [
@@ -339,7 +339,7 @@ def test_verified_cpu_vulkan_derives_native_kv_slope_and_resident_budget_across_
         vk_item = vk_rep.ranked[0]
         assert vk_item.cost_basis == "native_state_lower_bound"
         assert vk_item.resident_gb == 1.60
-        assert vk_item.effective_context_tokens == 7_168
+        assert vk_item.effective_context_tokens == 8_192
         assert vk_item.context_kv_gb == expected_vk_kv
         assert vk_item.fixed_state_gb == expected_vk_fixed
         assert vk_item.required_memory_gb == round(1.60 + expected_vk_kv + expected_vk_fixed, 2)

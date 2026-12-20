@@ -102,6 +102,38 @@ const CandidateKey = struct {
     remaining_tokens: u64,
 };
 
+// Running prefix hashes collected once per admission so each waiting candidate's hot check is O(1)-ish.
+const RunningPrefixSet = struct {
+    inline_buf: [64]u64 = undefined,
+    inline_len: usize = 0,
+    spilled: bool = false,
+    map: std.AutoHashMapUnmanaged(u64, void) = .empty,
+
+    fn deinit(self: *RunningPrefixSet, allocator: Allocator) void {
+        self.map.deinit(allocator);
+    }
+
+    fn add(self: *RunningPrefixSet, allocator: Allocator, prefix_hash: u64) Allocator.Error!void {
+        if (self.spilled) return self.map.put(allocator, prefix_hash, {});
+        if (self.inline_len < self.inline_buf.len) {
+            self.inline_buf[self.inline_len] = prefix_hash;
+            self.inline_len += 1;
+            return;
+        }
+        try self.map.ensureTotalCapacity(allocator, 2 * self.inline_buf.len);
+        for (self.inline_buf) |hash| self.map.putAssumeCapacity(hash, {});
+        self.spilled = true;
+        self.map.putAssumeCapacity(prefix_hash, {});
+    }
+
+    fn contains(self: *const RunningPrefixSet, last_admitted: ?u64, prefix_hash: u64) bool {
+        if (prefix_hash == 0) return false;
+        if (last_admitted == prefix_hash) return true;
+        if (self.spilled) return self.map.contains(prefix_hash);
+        return std.mem.indexOfScalar(u64, self.inline_buf[0..self.inline_len], prefix_hash) != null;
+    }
+};
+
 // Pure-integer fair-share, starvation-proof, permutation-invariant token-budget scheduler.
 pub const FairScheduler = struct {
     allocator: Allocator,
@@ -168,14 +200,19 @@ pub const FairScheduler = struct {
     pub fn admit(self: *FairScheduler) Error!?Admission {
         if (self.running_count >= self.config.max_running) return null;
         const avail = self.availableTokenBudget();
+        var hot = RunningPrefixSet{};
+        defer hot.deinit(self.allocator);
+        for (self.slots.values()) |slot| {
+            if (slot.state == .running and slot.prefix_hash != 0) try hot.add(self.allocator, slot.prefix_hash);
+        }
         var best_opt: ?CandidateKey = null;
         var base_best_opt: ?CandidateKey = null;
         for (self.slots.values()) |slot| {
             if (slot.state != .waiting) continue;
             if (slot.progress.remaining() > 0 and avail == 0) continue;
-            const loc = self.config.localityCredit(slot.warm_prefix_tokens, self.isHotPrefix(slot.prefix_hash));
+            const loc = self.config.localityCredit(slot.warm_prefix_tokens, hot.contains(self.last_admitted_prefix, slot.prefix_hash));
             const key = self.candidateKey(slot, loc);
-            const base_key = self.candidateKey(slot, 0);
+            const base_key = if (loc == 0) key else self.candidateKey(slot, 0);
             if (best_opt == null or isBetterKey(key, best_opt.?)) best_opt = key;
             if (base_best_opt == null or isBetterKey(base_key, base_best_opt.?)) base_best_opt = base_key;
         }
@@ -433,17 +470,6 @@ pub const FairScheduler = struct {
         const slot = self.slots.getPtr(id) orelse return error.UnknownRequest;
         if (slot.state != .running) return error.NotRunning;
         return slot;
-    }
-
-    fn isHotPrefix(self: *const FairScheduler, prefix_hash: u64) bool {
-        if (prefix_hash == 0) return false;
-        if (self.last_admitted_prefix) |last| {
-            if (last == prefix_hash) return true;
-        }
-        for (self.slots.values()) |slot| {
-            if (slot.state == .running and slot.prefix_hash == prefix_hash) return true;
-        }
-        return false;
     }
 
     fn candidateKey(self: *const FairScheduler, slot: Slot, locality_credit: u64) CandidateKey {

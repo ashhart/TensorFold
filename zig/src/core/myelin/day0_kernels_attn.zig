@@ -1,6 +1,7 @@
 //! Day-0 Metal kernel sources (tail): fused add+norm, GEMV/QKV/GateUp, RoPE, GQA, Argmax, SharedGate.
 
-pub const tail_source =
+/// Single source of truth for day0_fused_add_norm (shared by baseline library and Myelin oracle).
+pub const add_norm_body =
     \\kernel void day0_fused_add_norm(
     \\    const device bfloat* H [[buffer(0)]],
     \\    const device bfloat* R [[buffer(1)]],
@@ -15,10 +16,39 @@ pub const tail_source =
     \\    uint nsg [[simdgroups_per_threadgroup]],
     \\    uint3 tgid [[threadgroup_position_in_grid]]) {
     \\  threadgroup float red[32];
-    \\  float hreg[16];
     \\  const uint tpg = tpg_v.x;
     \\  const uint base = tgid.y * a.hidden;
     \\  float ss = 0.0f;
+    \\  if ((a.hidden & 3u) == 0u) {
+    \\    float4 hreg4[8];
+    \\    uint c = 0;
+    \\    for (uint i = tid * 4u; i < a.hidden; i += tpg * 4u, ++c) {
+    \\      const bfloat4 hv = *(const device bfloat4*)(H + base + i);
+    \\      const bfloat4 rv = *(const device bfloat4*)(R + base + i);
+    \\      const bfloat4 hb = bfloat4(float4(hv) + float4(rv));
+    \\      *(device bfloat4*)(HO + base + i) = hb;
+    \\      const float4 hf = float4(hb);
+    \\      if (c < 8u) hreg4[c] = hf;
+    \\      ss = fma(hf.x, hf.x, ss);
+    \\      ss = fma(hf.y, hf.y, ss);
+    \\      ss = fma(hf.z, hf.z, ss);
+    \\      ss = fma(hf.w, hf.w, ss);
+    \\    }
+    \\    ss = simd_sum(ss);
+    \\    if (lane == 0u) red[sg] = ss;
+    \\    threadgroup_barrier(mem_flags::mem_threadgroup);
+    \\    float total = 0.0f;
+    \\    for (uint s = 0; s < nsg; ++s) total += red[s];
+    \\    const float inv = metal::rsqrt(total / float(a.hidden) + a.eps);
+    \\    c = 0;
+    \\    for (uint i = tid * 4u; i < a.hidden; i += tpg * 4u, ++c) {
+    \\      const float4 hf = (c < 8u) ? hreg4[c] : float4(*(const device bfloat4*)(HO + base + i));
+    \\      const float4 wf = float4(*(const device bfloat4*)(W + i));
+    \\      *(device bfloat4*)(XO + base + i) = bfloat4(wf * (hf * inv));
+    \\    }
+    \\    return;
+    \\  }
+    \\  float hreg[16];
     \\  uint c = 0;
     \\  for (uint i = tid; i < a.hidden; i += tpg, ++c) {
     \\    const bfloat h = bfloat(float(H[base + i]) + float(R[base + i]));
@@ -39,6 +69,10 @@ pub const tail_source =
     \\    XO[base + i] = bfloat(float(W[i]) * (hf * inv));
     \\  }
     \\}
+    \\
+;
+
+pub const tail_source = add_norm_body ++
     \\
     \\kernel void day0_fused_add_norm_ext(
     \\    const device bfloat* H [[buffer(0)]],

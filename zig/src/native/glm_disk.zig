@@ -75,12 +75,7 @@ fn blank(ptr: *anyopaque, at: u32) anyerror!api.prompt_cache.Saved {
 
 fn scatter(_: *anyopaque, saved: api.prompt_cache.Saved, ranges: []const rows.image.Range, in: []const u8) anyerror!void {
     const snap: *Snap = @ptrCast(@alignCast(saved));
-    var o: usize = 0;
-    for (ranges) |g| {
-        const len: usize = @intCast(g.len);
-        @memcpy(snap.buf.contents()[@intCast(g.off)..][0..len], in[o..][0..len]);
-        o += len;
-    }
+    @import("kept_disk.zig").copyIn(snap.buf.contents(), ranges, in);
 }
 
 /// A completed keep must stage these borrowed MLA rows before a later slot or pool operation reuses them.

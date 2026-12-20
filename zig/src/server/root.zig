@@ -553,4 +553,5 @@ test {
     _ = @import("speech_edit.zig");
     _ = @import("responses_translate.zig");
     _ = @import("tool_schema.zig");
+    _ = @import("mode_sampling_developer_test.zig");
 }

@@ -23,16 +23,13 @@ fn parts(ptr: *anyopaque, at: u32, out: *std.ArrayList(rows.image.Part), a: Allo
     for (0..sh.planes) |_| try out.append(a, .{ .bytes = @as(u64, at) * sh.row, .row = sh.row });
 }
 
+const kept_disk = @import("kept_disk.zig");
+
 /// Ranges of a state's buffer, once the copy into it has landed (the queue drained).
 fn gather(ptr: *anyopaque, saved: api.prompt_cache.Saved, ranges: []const rows.image.Range, out: []u8) anyerror!void {
     try metal(ptr).drain();
     const snap: *const Snap = @ptrCast(@alignCast(saved));
-    var o: usize = 0;
-    for (ranges) |g| {
-        const len: usize = @intCast(g.len);
-        @memcpy(out[o..][0..len], snap.buf.contents()[@intCast(g.off)..][0..len]);
-        o += len;
-    }
+    kept_disk.copyOut(snap.buf.contents(), ranges, out);
 }
 
 fn blank(ptr: *anyopaque, at: u32) anyerror!api.prompt_cache.Saved {
@@ -47,10 +44,5 @@ fn blank(ptr: *anyopaque, at: u32) anyerror!api.prompt_cache.Saved {
 
 fn scatter(_: *anyopaque, saved: api.prompt_cache.Saved, ranges: []const rows.image.Range, in: []const u8) anyerror!void {
     const snap: *Snap = @ptrCast(@alignCast(saved));
-    var o: usize = 0;
-    for (ranges) |g| {
-        const len: usize = @intCast(g.len);
-        @memcpy(snap.buf.contents()[@intCast(g.off)..][0..len], in[o..][0..len]);
-        o += len;
-    }
+    kept_disk.copyIn(snap.buf.contents(), ranges, in);
 }

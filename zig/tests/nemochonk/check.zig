@@ -6,6 +6,7 @@ const nc = @import("nemochonk");
 const nc_lib = @import("nemochonk_metallib");
 const check_bench = @import("check_bench.zig");
 const check_profile = @import("check_profile.zig");
+const check_sample = @import("check_sample.zig");
 
 fn bf16ToF32(bits: u16) f32 {
     return @bitCast(@as(u32, bits) << 16);
@@ -106,9 +107,11 @@ pub fn main(init: std.process.Init) !void {
         if (std.c.sysctlbyname("hw.memsize", &ram, &rlen, null, 0) != 0) break :blk false;
         break :blk ram >= 128 * 1024 * 1024 * 1024;
     };
+    var verify_parity: bool = false;
     var run_bench: bool = false;
     var do_profile: bool = false;
     var do_nax_parity: bool = false;
+    var do_sample_parity: bool = false;
     var use_metal4: bool = true;
     var prefill_len: u32 = 1024;
     var chunk_size: u32 = 1024;
@@ -126,6 +129,8 @@ pub fn main(init: std.process.Init) !void {
             private_experts = true;
         } else if (std.mem.eql(u8, args[i], "--no-private-experts")) {
             private_experts = false;
+        } else if (std.mem.eql(u8, args[i], "--verify-parity")) {
+            verify_parity = true;
         } else if (std.mem.eql(u8, args[i], "--bench")) {
             run_bench = true;
         } else if (std.mem.eql(u8, args[i], "--profile")) {
@@ -134,6 +139,8 @@ pub fn main(init: std.process.Init) !void {
             use_metal4 = false;
         } else if (std.mem.eql(u8, args[i], "--nax-parity")) {
             do_nax_parity = true;
+        } else if (std.mem.eql(u8, args[i], "--sample-parity")) {
+            do_sample_parity = true;
         } else if (std.mem.eql(u8, args[i], "--prefill") and i + 1 < args.len) {
             i += 1;
             prefill_len = try std.fmt.parseInt(u32, args[i], 10);
@@ -157,12 +164,20 @@ pub fn main(init: std.process.Init) !void {
     var k = try nc.kernels.Kernels.init(device, lib);
     defer k.deinit();
 
+    if (do_sample_parity) {
+        try check_sample.runSampleParity(gpa, device, queue, &k);
+        if (model_dir_opt == null) {
+            pool0.pop();
+            return;
+        }
+    }
+
     const model_dir = model_dir_opt orelse {
         std.debug.print("usage: tf-nemochonk-check --model <dir> (or set TF_NEMOCHONK_MODEL)\n", .{});
         return error.MissingModelDir;
     };
     const cfg = try nc.config.Config.loadFromDir(gpa, io, model_dir);
-    var shards: ?nc.shards.Shards = try nc.shards.Shards.open(gpa, io, device, model_dir);
+    var shards: ?nc.shards.Shards = try nc.shards.Shards.open(gpa, io, device, model_dir, private_experts);
     defer if (shards) |*sh| sh.deinit();
 
     const load_q = try device.queue();
@@ -226,6 +241,8 @@ pub fn main(init: std.process.Init) !void {
         r.requestResidency();
         queue.addResidencySet(r);
     }
+
+    if (verify_parity) try @import("check_verify_parity.zig").run(gpa, &model, &k, &state, &sc, queue);
 
     // --- 1. Exact Golden Parity Verification ---
     if (golden_path) |gp| {

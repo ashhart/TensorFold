@@ -1,4 +1,4 @@
-//! `tfq6-a8-staged`: the batched A8 MoE kernels' staged loop byte for byte their former one (flags bit 3).
+//! `tfq6-a8-staged`: match former A8 MoE loop byte-for-byte with X quantized in-loop and ahead where it fits.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");
@@ -11,14 +11,16 @@ const experts = 6;
 const ids = experts + 2; // the two past `experts` are picked as -1, a skipped rank's slots
 const topk = 3;
 const rows_set = [_]usize{ 1, 7, 40 };
-const Shape = struct { dims: u32, inter: u32 };
+pub const Shape = struct { dims: u32, inter: u32 };
 // gate+up at 16 blocks and down at 3; gate+up at 2 and down at 16; both at 17 (the former loop with or without the bit)
 const shapes = [_]Shape{ .{ .dims = 2048, .inter = 384 }, .{ .dims = 256, .inter = 2048 }, .{ .dims = 2176, .inter = 2176 } };
 const former: u32 = 1 << 3;
+// Quantize X in the loop at every width, ahead up to xq_max_width, or leave its regions unwritten as a control.
+const Xq = enum { in_loop, ahead, unwritten };
 
-/// A shard of `experts` gated experts in random codes at `rate`, each matrix its own su (or none) and sv, A8.
-fn shard(a: std.mem.Allocator, rng: std.Random, sh: Shape, rate: u32, su: bool) ![]u8 {
-    const total = experts * 3;
+/// A shard of `n` gated experts in random codes at `rate`, each matrix its own su (or none) and sv, A8.
+pub fn shard(comptime n: usize, a: std.mem.Allocator, rng: std.Random, sh: Shape, rate: u32, su: bool) ![]u8 {
+    const total = n * 3;
     var metas: [total]tfq6.Tfp6TensorMeta = undefined;
     var words: std.ArrayList(u32) = .empty;
     defer words.deinit(a);
@@ -26,7 +28,7 @@ fn shard(a: std.mem.Allocator, rng: std.Random, sh: Shape, rate: u32, su: bool) 
     defer scales.deinit(a);
     var susv: std.ArrayList(u16) = .empty;
     defer susv.deinit(a);
-    for (0..experts) |e| for ([3][]const u8{ "gate", "up", "down" }, 0..) |suffix, j| {
+    for (0..n) |e| for ([3][]const u8{ "gate", "up", "down" }, 0..) |suffix, j| {
         const r: u32 = if (j == 2) sh.dims else sh.inter;
         const c: u32 = if (j == 2) sh.inter else sh.dims;
         var m = std.mem.zeroes(tfq6.Tfp6TensorMeta);
@@ -104,28 +106,36 @@ fn upload(gpa: std.mem.Allocator, d: *const cuda.Driver, bytes: []const u8, sh: 
 const Bufs = struct { x: cuda.DeviceBuffer, picks: cuda.DeviceBuffer, batch: cuda.DeviceBuffer, act: cuda.DeviceBuffer, ey: cuda.DeviceBuffer };
 
 /// One bucketed call's gate+up then down with `flags` (bit 0 fp32 x, 1 fp32 ey, 2 fp32 act, 3 the former loop).
-fn call(k: *const cuda.tfq6.Kernels, s: cuda.Stream, l: cuda.tfq6.MoeLayer, b: Bufs, rows: usize, flags: u32) !void {
+fn call(k: *const cuda.tfq6.Kernels, s: cuda.Stream, l: cuda.tfq6.MoeLayer, b: Bufs, rows: usize, flags: u32, xq: Xq) !void {
     const mt = try moe.maxTiles(@intCast(rows), topk, experts, moe.tile_bm_prefill);
     const slots = b.batch.ptr + try moe.tilesRegionBytes(rows_set[rows_set.len - 1] * topk);
     try moe.launchBucketTokens(k, s, b.picks.ptr, b.batch.ptr, slots, @intCast(rows), topk, topk, experts, moe.tile_bm_prefill, mt);
+    const q: [4]u64 = if (xq == .in_loop) .{ 0, 0, 0, 0 } else moe.xqRegions(k);
+    const pairs: u32 = @intCast(rows * topk);
+    if (xq == .ahead) try moe.launchPrepXA8Pf(k, s, l, b.x.ptr, b.picks.ptr, q[0], q[1], q[2], q[3], rows, topk, topk, l.dims, flags & 1 != 0);
     var a: cuda.Args = .{};
     inline for (.{ l.words, l.scales, l.su_sv, l.metas, b.x.ptr, b.batch.ptr, slots, b.act.ptr }) |v| a.add(v);
     inline for (.{ l.dims, l.inter, l.experts, @as(u32, topk), l.dims, @as(u32, @backingInt(tfq6.MoeActMode.swiglu_softcap)) }) |v| a.add(@as(u32, v));
     a.add(@as(f32, 4.0));
     a.add(@as(f32, 25.0));
     a.add(flags);
+    for (q) |v| a.add(v);
     try cuda.launch.launch(k.moe_gu_a8_batched, .{ .grid = .{ .x = mt, .y = l.inter >> 7 }, .block = .{ .x = 256 } }, s, &a);
+    if (xq == .ahead) try moe.launchA8Xq(k, s, l, b.act.ptr, flags & 4 != 0, b.picks.ptr, topk, topk, q[0], q[1], pairs);
     var d: cuda.Args = .{};
     inline for (.{ l.words, l.scales, l.su_sv, l.metas, b.act.ptr, b.batch.ptr, slots, b.ey.ptr }) |v| d.add(v);
     inline for (.{ l.dims, l.inter, l.experts, @as(u32, topk), @as(u32, topk), flags }) |v| d.add(@as(u32, v));
+    d.add(q[0]);
+    d.add(q[1]);
     try cuda.launch.launch(k.moe_down_a8_batched, .{ .grid = .{ .x = mt, .y = l.dims >> 7 }, .block = .{ .x = 256 } }, s, &d);
 }
 
-/// act and ey after 0xff fills and one call.
-fn outputs(gpu: Gpu, k: *const cuda.tfq6.Kernels, s: cuda.Stream, l: cuda.tfq6.MoeLayer, b: Bufs, rows: usize, flags: u32) ![2][]u8 {
+/// act and ey after 0xff fills (and xq's regions zeroed) and one call.
+fn outputs(gpu: Gpu, k: *const cuda.tfq6.Kernels, s: cuda.Stream, l: cuda.tfq6.MoeLayer, b: Bufs, rows: usize, flags: u32, xq: Xq) ![2][]u8 {
     try b.act.fill8(0xff, s.handle);
     try b.ey.fill8(0xff, s.handle);
-    try call(k, s, l, b, rows, flags);
+    try k.moe_xq.?.fill8(0, s.handle);
+    try call(k, s, l, b, rows, flags, xq);
     try s.synchronize();
     const act = try check.download(gpu, b.act);
     errdefer gpu.gpa.free(act);
@@ -142,6 +152,9 @@ pub fn run(gpu: Gpu) !void {
     const rng = prng.random();
     const top = rows_set[rows_set.len - 1];
     const wide: usize = 2176;
+    try k.reserveMoeXq(top * topk, wide);
+    try check.expect(k.moe_xq == null, "tfq6-a8-staged: X ahead's room reserved {d} wide, past the staged loop", .{wide});
+    try k.reserveMoeXq(top * topk, moe.xq_max_width);
     var b: Bufs = .{
         .x = try cuda.DeviceBuffer.alloc(gpu.d, top * wide * 4),
         .picks = try cuda.DeviceBuffer.alloc(gpu.d, top * topk * 4),
@@ -176,8 +189,8 @@ pub fn run(gpu: Gpu) !void {
     };
     try b.picks.upload(0, std.mem.sliceAsBytes(picks));
     var cells: usize = 0;
-    for (shapes) |sh| for (3..13) |rate| for ([_]bool{ true, false }) |su| {
-        const bytes = try shard(a, rng, sh, @intCast(rate), su);
+    for (shapes) |sh| for (1..13) |rate| for ([_]bool{ true, false }) |su| {
+        const bytes = try shard(experts, a, rng, sh, @intCast(rate), su);
         var owned = blk: {
             defer a.free(bytes);
             break :blk try upload(a, gpu.d, bytes, sh);
@@ -195,14 +208,17 @@ pub fn run(gpu: Gpu) !void {
             }
             for (rows_set) |rows| {
                 const flags: u32 = @intCast(io);
-                const want = try outputs(gpu, &k, s, owned.layer, b, rows, flags | former);
+                const want = try outputs(gpu, &k, s, owned.layer, b, rows, flags | former, .in_loop);
                 defer for (want) |o| a.free(o);
-                const got = try outputs(gpu, &k, s, owned.layer, b, rows, flags);
-                defer for (got) |o| a.free(o);
-                const same = std.mem.eql(u8, want[0], got[0]) and std.mem.eql(u8, want[1], got[1]);
-                try check.expect(same, "tfq6-a8-staged: dims {d} inter {d} rate {d} su {} flags {d} rows {d}: the staged loop's act or ey differs from the former's", .{ sh.dims, sh.inter, rate, su, flags, rows });
-                // the slots this call writes are not all left as filled
-                try check.expect(!std.mem.allEqual(u8, got[1][0 .. rows * topk * sh.dims * 2], 0xff), "tfq6-a8-staged: dims {d} rate {d} flags {d} rows {d}: ey unwritten", .{ sh.dims, rate, flags, rows });
+                for ([_]Xq{ .in_loop, .ahead }) |xq| {
+                    if (xq == .ahead and @max(sh.dims, sh.inter) > moe.xq_max_width) continue;
+                    const got = try outputs(gpu, &k, s, owned.layer, b, rows, flags, xq);
+                    defer for (got) |o| a.free(o);
+                    const same = std.mem.eql(u8, want[0], got[0]) and std.mem.eql(u8, want[1], got[1]);
+                    try check.expect(same, "tfq6-a8-staged: dims {d} inter {d} rate {d} su {} flags {d} rows {d} X {s}: the staged loop's act or ey differs from the former's", .{ sh.dims, sh.inter, rate, su, flags, rows, @tagName(xq) });
+                    // the slots this call writes are not all left as filled
+                    try check.expect(!std.mem.allEqual(u8, got[1][0 .. rows * topk * sh.dims * 2], 0xff), "tfq6-a8-staged: dims {d} rate {d} flags {d} rows {d}: ey unwritten", .{ sh.dims, rate, flags, rows });
+                }
                 cells += 1;
             }
         }
@@ -210,20 +226,26 @@ pub fn run(gpu: Gpu) !void {
     // control: one element of x changed shows in the staged loop's ey
     {
         const sh = shapes[0];
-        const bytes = try shard(a, rng, sh, 8, true);
+        const bytes = try shard(experts, a, rng, sh, 8, true);
         var owned = blk: {
             defer a.free(bytes);
             break :blk try upload(a, gpu.d, bytes, sh);
         };
         defer owned.deinit();
         try b.x.upload(0, std.mem.sliceAsBytes(host_x[0 .. top * sh.dims]));
-        const want = try outputs(gpu, &k, s, owned.layer, b, top, 1 | former);
+        const want = try outputs(gpu, &k, s, owned.layer, b, top, 1 | former, .in_loop);
         defer for (want) |o| a.free(o);
+        // control: the kernels read xq's regions when given them (left unwritten, ey is off)
+        const blank = try outputs(gpu, &k, s, owned.layer, b, top, 1, .unwritten);
+        defer for (blank) |o| a.free(o);
+        try check.expect(!std.mem.eql(u8, want[1], blank[1]), "tfq6-a8-staged: control: ey the same with xq's regions unwritten", .{});
         const one = [1]f32{host_x[5] + 0.25};
         try b.x.upload(5 * 4, std.mem.sliceAsBytes(&one));
-        const got = try outputs(gpu, &k, s, owned.layer, b, top, 1);
-        defer for (got) |o| a.free(o);
-        try check.expect(!std.mem.eql(u8, want[1], got[1]), "tfq6-a8-staged: control: a changed x left ey the same", .{});
+        for ([_]Xq{ .in_loop, .ahead }) |xq| {
+            const got = try outputs(gpu, &k, s, owned.layer, b, top, 1, xq);
+            defer for (got) |o| a.free(o);
+            try check.expect(!std.mem.eql(u8, want[1], got[1]), "tfq6-a8-staged: control: a changed x left ey the same (X {s})", .{@tagName(xq)});
+        }
     }
-    check.pass("tfq6-a8-staged: {d} cells (3 shapes, rates 3 to 12, own su and none, 8 in/out/act forms, 1, 7 and 40 rows) byte for byte the former loop's act and ey; a changed x shows (control red)", .{cells});
+    check.pass("tfq6-a8-staged: {d} cells (3 shapes, rates 1 to 12, own su and none, 8 in/out/act forms, 1, 7 and 40 rows), X quantized in the loop at all widths and ahead up to width {d}, matching the former loop's act and ey byte for byte. A changed x and unwritten xq regions both change ey (controls red)", .{ cells, moe.xq_max_width });
 }

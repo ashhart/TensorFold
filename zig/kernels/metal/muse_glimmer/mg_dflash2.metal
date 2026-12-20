@@ -46,6 +46,7 @@ struct DfAttnArgs {
   uint window;    // 2048
   uint ring_size; // 4096
   uint ring_mask; // 4095
+  uint splits;    // 1 (direct write) or 8 (Split-K -> mg_df_attn_reduce)
   float sm_scale; // 1 / sqrt(128)
 };
 
@@ -152,7 +153,7 @@ struct DfWalkArgs {
   const float y0 = float(bfloat(float(w[tid]) * float(bfloat(x0 * rstd))));
   const float y1 = float(bfloat(float(w[tid + half_d]) * float(bfloat(x1 * rstd))));
 
-  const float inv_freq = precise::pow(a.theta, -float(2u * tid) / float(a.head_dim));
+  const float inv_freq = exp2((-float(2u * tid) / float(a.head_dim)) * log2(a.theta));
   const float ang = float(pos) * inv_freq;
   const float c = precise::cos(ang);
   const float s = precise::sin(ang);

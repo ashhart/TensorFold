@@ -194,5 +194,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             e.taught_rows = made;
             try t.expectEqual(@as(u64, 0), try servedScale(e));
         }
+
+        test {
+            _ = @import("cuda_slide.zig");
+        }
     };
 }

@@ -4,6 +4,7 @@ const api = @import("engine_api");
 const registry = @import("cuda_families.zig").registry;
 
 test "keep others: the registry row names exactly the CUDA families with a host prompt cache" {
+    @setEvalBranchQuota(10_000);
     const row = api.profile.entry(.TENSORFOLD_PROMPT_CACHE_KEEP_OTHERS);
     var cached: usize = 0;
     inline for (registry, 0..) |F, i| {
