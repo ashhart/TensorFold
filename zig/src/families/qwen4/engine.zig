@@ -261,13 +261,11 @@ pub fn Engine(comptime G: type) type {
         fn drop(e: *Self) void {
             if (e.stage == .slots) {
                 for (e.slots[0..e.created]) |*slot| {
-                    if (slot.rows) |r| e.backend.release(r);
-                    e.backend.release(slot.last);
-                    slot.state.deinitDrained();
+                    @import("idle_buffers.zig").dropSlot(e, slot);
                 }
                 e.a.free(e.slots);
             }
-            if (e.atLeast(.scratch)) e.backend.release(e.scratch.buffer);
+            if (e.atLeast(.scratch)) e.scratch.releaseDrained();
             if (e.hc_cascade) |*rt| rt.deinitDrained(e.backend);
             if (e.loop4hc) |*rt| rt.weights.deinitDrained(e.backend);
             if (e.atLeast(.gpu)) e.gpu.deinitDrained();
@@ -292,6 +290,7 @@ pub fn Engine(comptime G: type) type {
         pub fn lease(e: *Self) !*Slot {
             if (!e.healthy()) return error.Qwen4EngineFailed;
             for (e.slots) |*slot| if (!slot.leased) {
+                try @import("idle_buffers.zig").restore(e, slot);
                 slot.leased = true;
                 slot.has_logits = false;
                 slot.rows_end = 0;
@@ -303,6 +302,9 @@ pub fn Engine(comptime G: type) type {
                 return slot;
             };
             return error.Qwen4NoStreamSlot;
+        }
+        pub fn reclaimIdle(e: *Self, slots: bool) !void {
+            try @import("idle_buffers.zig").reclaim(e, slots);
         }
         pub const slotOf = own;
         fn own(e: *Self, state: *State) !*Slot {
@@ -572,7 +574,7 @@ pub fn Engine(comptime G: type) type {
             if (!all) slot.has_logits = false;
             slot.phase.commit(count);
         }
-        /// Release retains stable storage for the next request; teardown frees it.
+        /// Release keeps storage warm until the drained idle owner or teardown reclaims it.
         pub fn release(e: *Self, slot: *Slot) !void {
             _ = try e.own(&slot.state);
             if (slot.state.rows != 0) try e.keep(slot, 0);

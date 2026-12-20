@@ -34,6 +34,10 @@ pub fn restore(h: anytype, job: anytype) error{Busy}!void {
 
 /// Restore before any queued work that reads weights, including scoring and folded-memory compilation.
 pub fn restoreWork(h: anytype) error{Busy}!void {
+    if (comptime @hasField(@TypeOf(h.*), "idle_reclaim")) if (h.idle_reclaim) |*r| {
+        r.reset();
+        if (r.restore) |f| f(r.ctx) catch return error.Busy;
+    };
     if (h.weight_release) |r| r.restore(r.ctx) catch |err| {
         @import("std").log.warn("lane host: weight restoration refused admission ({s})", .{@errorName(err)});
         return error.Busy;

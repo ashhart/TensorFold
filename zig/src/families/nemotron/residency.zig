@@ -34,22 +34,22 @@ fn leasePages(b: anytype, capacity: usize, held: usize) !?@import("state.zig").L
 
 fn apply(b: anytype, hook: mtl.ResidencySet.Follow, joining: bool) void {
     fields.apply(b, hook, joining);
-    fields.apply(&b.scratch, hook, joining);
+    if (!b.idle_transient.parked) fields.apply(&b.scratch, hook, joining);
     if (b.wide) |*w| {
         fields.apply(w, hook, joining);
-        fields.apply(&w.s, hook, joining);
+        if (!b.idle_transient.parked) fields.apply(&w.s, hook, joining);
     }
-    if (b.head) |*h| {
+    if (b.head) |*h| if (!b.idle_transient.parked) {
         fields.apply(h, hook, joining);
         fields.apply(&h.scratch, hook, joining);
-    }
+    };
     if (b.masks) |*m| fields.apply(m, hook, joining);
     if (b.o.block) |*block| fields.apply(block, hook, joining);
 }
 
 pub fn set(b: anytype, hook: ?mtl.ResidencySet.Follow) void {
     if (b.residency) |f| apply(b, f, false);
-    b.pool.setResident(hook);
+    if (!b.idle_slots.parked) b.pool.setResident(hook) else b.pool.residency = hook;
     var it = b.caches.valueIterator();
     while (it.next()) |cache| cache.*.setResident(hook);
     if (b.living) |*s| s.setResident(hook);
@@ -59,16 +59,16 @@ pub fn set(b: anytype, hook: ?mtl.ResidencySet.Follow) void {
 
 pub fn append(b: anytype, gpa: std.mem.Allocator, list: *std.ArrayList(mtl.Buffer)) !void {
     try fields.append(gpa, list, b);
-    try fields.append(gpa, list, &b.scratch);
-    try b.pool.appendBuffers(gpa, list);
+    if (!b.idle_transient.parked) try fields.append(gpa, list, &b.scratch);
+    if (!b.idle_slots.parked) try b.pool.appendBuffers(gpa, list);
     if (b.wide) |*w| {
         try fields.append(gpa, list, w);
-        try fields.append(gpa, list, &w.s);
+        if (!b.idle_transient.parked) try fields.append(gpa, list, &w.s);
     }
-    if (b.head) |*h| {
+    if (b.head) |*h| if (!b.idle_transient.parked) {
         try fields.append(gpa, list, h);
         try fields.append(gpa, list, &h.scratch);
-    }
+    };
     if (b.masks) |*m| try fields.append(gpa, list, m);
     if (b.o.block) |*block| try fields.append(gpa, list, block);
     if (b.living) |*s| try s.appendBuffers(gpa, list);

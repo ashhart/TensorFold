@@ -107,6 +107,10 @@ pub fn Backend(comptime metal: type) type {
         pub fn deinit(self: *Self) void {
             self.stages.deinit();
         }
+        /// The host has drained this queue before dropping completed upload stages at idle.
+        pub fn releaseIdleStagesDrained(self: *Self) void {
+            self.stages.deinit();
+        }
         pub fn drain(self: *Self) !void {
             try self.check();
             if (self.commands) |commands| return commands.drain();
