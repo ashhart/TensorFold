@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Generalize Metal 4 EXL3 NAX widths, expose composable stage helpers, and add GPU EXL3-to-BF16 row-slice dequantization (Carries #10704) (#10777)
+
 - Document NemoChonk `TF_NEMOCHONK_*` runtime environment flags and add registry/doc parity host tests (Carries #10673) (#10769)
 
 - Add opt-in `twosum` and `turbo` EXL3 prefill tensorops modes behind `TF_EXL3_PREFILL_TENSOROPS` (default off) on DeepSeek-V4.1 Metal (Carries #10662) (#10770)
