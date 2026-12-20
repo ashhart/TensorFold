@@ -79,3 +79,4 @@ zig/src/platform/environment_test.zig	9f017dbdf26db47fa822b994f158a4fcacd81f1129
 zig/src/families/inkling2/metal/model.zig	36749c195cf26f5ce38c512393bf96486f6a65f3e877da29d4acb5abc8c49291	0	graduate TF_INKLING2_BATCH_RESET to default-on (exact order-preserving reset batching; opt-out 0) without touching raw gradient-serving.tsv pins
 zig/src/families/flashnext/cuda_projection.zig	3468794cb7d2a02a3dff7c8b4b6095802cb935cb8dcd80f54fa0bf5e69c129ed	0	#10656 block-FP8 mixer/shared-expert FP8G loader (unreachable until admission; existing paths unchanged)
 zig/src/families/flashnext/cuda_projection_load.zig	bbaa6f2e0dd4a1c8ca153022302114154ede0de57c98f3ae5226d5745bb52ea1	0	#10656 block-FP8 mixer/shared-expert FP8G loader (unreachable until admission; existing paths unchanged)
+zig/kernels/cuda/nvfp4_experts.cu	97533adda83dad599b68651a0e1f9ff7ada70996376aeee91426fcd6f5e69626	0
