@@ -92,7 +92,10 @@ test "the worked example parses: Metal TP4 x EP4 converged, auto layouts, a Spar
 
 test "every broken file names what to change" {
     const head = "{\"schema\":\"tensorfold-cluster/1\",\"cluster\":\"x\",";
-    try check(head ++ "\"transport\":\"tcp\",\"nodes\":[{\"name\":\"a\",\"address\":\"h\",\"backend\":\"metal\"}]}", &.{"no TCP"});
+    try check(head ++ "\"transport\":\"tcp\",\"nodes\":[{\"name\":\"a\",\"address\":\"127.0.0.1\",\"backend\":\"metal\"}]}", &.{});
+    try check(head ++ "\"transport\":\"udp\",\"nodes\":[{\"name\":\"a\",\"address\":\"h\",\"backend\":\"metal\"}]}", &.{"\"mcdma\" or \"tcp\""});
+    try check(head ++ "\"transport\":\"tcp\",\"rank_secret\":\"rel/key\",\"nodes\":[{\"name\":\"a\",\"address\":\"h\",\"backend\":\"metal\",\"data_port\":7490,\"kv_port\":7490}]}", &.{ "rank_secret: must be the absolute path", "data_port and kv_port must differ" });
+    try check(head ++ "\"transport\":\"tcp\",\"nodes\":[{\"name\":\"a\",\"address\":\"h\",\"backend\":\"metal\",\"data_port\":0,\"kv_port\":70000}]}", &.{ "data_port: a TCP port", "kv_port: a TCP port" });
     try check(head ++ "\"nodes\":[{\"name\":\"a\",\"address\":\"h\",\"backend\":\"metal\"},{\"name\":\"a\",\"address\":\"h\",\"backend\":\"rocm\"}]}", &.{ "used twice", "backend must be" });
     try check(head ++ "\"nodes\":[{\"name\":\"a\",\"address\":\"h\",\"backend\":\"metal\",\"via\":\"b\"},{\"name\":\"b\",\"address\":\"\",\"backend\":\"metal\",\"via\":\"a\"}]}", &.{ "use one hop", "address: required" });
     try check(head ++ "\"nodes\":[{\"name\":\"bad name!\",\"address\":\"h\",\"backend\":\"metal\",\"via\":\"zz\"}]}", &.{ "1-20 characters", "no node is named" });

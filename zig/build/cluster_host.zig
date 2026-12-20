@@ -90,6 +90,37 @@ pub fn steps(b: *std.Build, test_optimize: std.builtin.OptimizeMode) void {
     });
     const mcdma_link_run = b.addRunArtifact(b.addTest(.{ .root_module = mcdma_link_mod }));
     step.dependOn(&mcdma_link_run.step);
+    const lanes = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/lanes/lanes.zig"),
+        .target = host,
+        .optimize = test_optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "canon", .module = canon } },
+    });
+    const disagg_tcp_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/cluster/disagg_tcp_test.zig"),
+        .target = host,
+        .optimize = test_optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "fabric", .module = fabric }, .{ .name = "canon", .module = canon }, .{ .name = "core", .module = core }, .{ .name = "lanes", .module = lanes } },
+    });
+    const revision_run = b.addRunArtifact(b.addTest(.{ .root_module = disagg_tcp_mod, .filters = &.{"tcp revision:"} }));
+    b.step("test-cluster-disagg-resources-host", "TCP handover worker, chunk and atomic sink regressions without sockets").dependOn(&revision_run.step);
+    const disagg_tcp_run = b.addRunArtifact(b.addTest(.{ .root_module = disagg_tcp_mod }));
+    const cli_host_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/cluster/cli.zig"),
+        .target = host,
+        .optimize = test_optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "fabric", .module = fabric }, .{ .name = "canon", .module = canon }, .{ .name = "core", .module = core }, .{ .name = "lanes", .module = lanes } },
+    });
+    const cli_host_run = b.addRunArtifact(b.addTest(.{ .root_module = cli_host_mod }));
+    b.step("test-cluster-disagg-cli-host", "TCP cluster CLI admission and peer launch regressions without sockets").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cli_host_mod, .filters = &.{ "cli_test.", "launch_test." } })).step);
+    const disagg_step = b.step("test-cluster-disagg-tcp-host", "Authenticated TCP disaggregated Prefill->Decode handover, auth/fault gates, and CLI admission, without a GPU");
+    disagg_step.dependOn(&disagg_tcp_run.step);
+    disagg_step.dependOn(&cli_host_run.step);
+    step.dependOn(&disagg_tcp_run.step);
+    step.dependOn(&cli_host_run.step);
     const rec_step = b.step("test-fabric-link-recovery-host", "USB4/Thunderbolt/RDMA fabric and TwoSided cluster link-flap recovery tests without a GPU");
     rec_step.dependOn(&link_rec_run.step);
     rec_step.dependOn(&two_sided_run.step);

@@ -40,7 +40,13 @@ pub const Mem = struct {
 
     pub fn init(gpa: std.mem.Allocator, n: u32) !*Mem {
         const m = try gpa.create(Mem);
-        m.* = .{ .gpa = gpa, .n = n, .slots = try gpa.alloc(std.ArrayList(u8), 2 * n * n), .flags = try gpa.alloc(std.atomic.Value(u64), 2 * n * n), .ends = try gpa.alloc(End, n) };
+        errdefer gpa.destroy(m);
+        const slots = try gpa.alloc(std.ArrayList(u8), 2 * n * n);
+        errdefer gpa.free(slots);
+        const flags = try gpa.alloc(std.atomic.Value(u64), 2 * n * n);
+        errdefer gpa.free(flags);
+        const ends = try gpa.alloc(End, n);
+        m.* = .{ .gpa = gpa, .n = n, .slots = slots, .flags = flags, .ends = ends };
         for (m.slots) |*s| s.* = .empty;
         for (m.flags) |*f| f.* = .init(0);
         for (m.ends, 0..) |*e, i| e.* = .{ .mem = m, .me = @intCast(i) };

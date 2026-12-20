@@ -35,7 +35,7 @@ const set_key = "pass serve --rank-secret FILE (or set " ++ env_name ++ ") on ev
 pub const max_world = 1024;
 
 /// The link a proof is for. A proof made for one is refused on every other.
-pub const Purpose = enum(u32) { tp_control = 1, tp_plan = 2, flashnext = 3, rocm = 4, liveness = 5 };
+pub const Purpose = enum(u32) { tp_control = 1, tp_plan = 2, flashnext = 3, rocm = 4, liveness = 5, disagg_control = 6, disagg_kv = 7 };
 
 pub const Error = error{
     /// The peer did not finish the proof within its budget.

@@ -1,4 +1,4 @@
-//! What the control plane needs from a link layer: ordered messages per RDMA link, and each link's state; never TCP.
+//! What the control plane needs from a link layer: ordered messages per RDMA or authenticated TCP link.
 const std = @import("std");
 const node = @import("node.zig");
 

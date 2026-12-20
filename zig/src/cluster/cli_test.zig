@@ -83,6 +83,21 @@ test "four fake hosts: init discovers the mesh, check plans GLM-5.3, serve bring
     try std.testing.expectEqual(@as(u8, 1), real_node.code);
     try std.testing.expect(has(real_node.err, "real backend.Shard"));
     try std.testing.expectEqual(@as(u8, 2), (try run(a, &.{"bogus"})).code);
+    const tcp_json =
+        \\{ "schema": "tensorfold-cluster/1", "cluster": "tcp-fixture", "transport": "tcp",
+        \\  "ssh": { "user": "tf", "key": "/keys/k" },
+        \\  "nodes": [ { "name": "s1", "address": "s1.example", "backend": "metal", "memory_gb": 512 },
+        \\             { "name": "s2", "address": "s2.example", "backend": "metal", "memory_gb": 512 },
+        \\             { "name": "s3", "address": "s3.example", "backend": "metal", "memory_gb": 512 },
+        \\             { "name": "s4", "address": "s4.example", "backend": "metal", "memory_gb": 512 } ],
+        \\  "models": { "m": { "path": "/models/m", "mode": "disaggregated", "prefill": ["s1", "s2"], "decode": ["s3", "s4"] } } }
+    ;
+    try tmp.dir.writeFile(io, .{ .sub_path = "cluster.json", .data = tcp_json });
+    const override = try run(a, &.{ "serve", "m", "--cluster", file, "--probes", root, "--rank-secret", "/keys/rank override.secret" });
+    if (override.code != 0) std.debug.print("{s}{s}", .{ override.out, override.err });
+    try std.testing.expectEqual(@as(u8, 0), override.code);
+    const with_override = try tmp.dir.readFileAlloc(io, "launches.log", a, .limited(1 << 20));
+    try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, with_override, "--rank-secret '/keys/rank override.secret'"));
 }
 
 const studios =
@@ -335,4 +350,88 @@ test "node and serve refuse a flag they do not take by name, before reading prob
     }
     // both spellings of a flag's value still pass; the file's missing library is the next refusal
     try std.testing.expectEqual(@as(u8, 3), (try run(a, &.{ "node", "--name=mac", "--model", "q", try std.fmt.allocPrint(a, "--cluster={s}", .{file}), "--leader", "gb10" })).code);
+}
+
+test "real hosts over TCP: disaggregated admits without MCDMA, fails closed off loopback without secret, passes with 0600 secret" {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const file = try std.fs.path.join(a, &.{ root, "cluster.json" });
+
+    const loopback_tcp =
+        \\{ "schema": "tensorfold-cluster/1", "cluster": "tcp-local", "transport": "tcp",
+        \\  "nodes": [
+        \\    { "name": "prefill0", "address": "127.0.0.1", "backend": "cuda", "memory_gb": 128, "data_port": 7490, "kv_port": 7495 },
+        \\    { "name": "decode0", "address": "127.0.0.1", "backend": "cuda", "memory_gb": 128, "data_port": 7491, "kv_port": 7496 }
+        \\  ],
+        \\  "models": { "q": { "path": "/models/q", "mode": "disaggregated", "prefill": ["prefill0"], "decode": ["decode0"] },
+        \\              "c": { "path": "/models/c", "nodes": ["prefill0", "decode0"] } } }
+    ;
+    try tmp.dir.writeFile(io, .{ .sub_path = "cluster.json", .data = loopback_tcp });
+    const chk = try run(a, &.{ "cluster", "check", "--cluster", file, "--model", "q" });
+    try std.testing.expectEqual(@as(u8, 0), chk.code);
+    try std.testing.expect(has(chk.out, "TCP control membership (no MCDMA required)"));
+
+    const dry_local = try run(a, &.{ "serve", "q", "--cluster", file, "--leader", "decode0", "--dry-run" });
+    if (dry_local.code != 0) std.debug.print("{s}{s}", .{ dry_local.out, dry_local.err });
+    try std.testing.expectEqual(@as(u8, 0), dry_local.code);
+    try std.testing.expect(has(dry_local.out, "transport tcp (loopback-only)"));
+    try std.testing.expect(has(dry_local.out, "data 127.0.0.1:7491, kv :7496"));
+    try std.testing.expect(has(dry_local.out, "dry run: no node was started and no link opened"));
+
+    const conv = try run(a, &.{ "serve", "c", "--cluster", file });
+    try std.testing.expectEqual(@as(u8, 1), conv.code);
+    try std.testing.expect(has(conv.err, "real backend.Shard"));
+
+    const remote_tcp =
+        \\{ "schema": "tensorfold-cluster/1", "cluster": "tcp-remote", "transport": "tcp",
+        \\  "nodes": [
+        \\    { "name": "prefill0", "address": "prefill.example", "backend": "cuda", "memory_gb": 128, "data_port": 7490, "kv_port": 7495 },
+        \\    { "name": "decode0", "address": "decode.example", "backend": "metal", "memory_gb": 128, "data_port": 7490, "kv_port": 7495 }
+        \\  ],
+        \\  "models": { "q": { "path": "/models/q", "mode": "disaggregated", "prefill": ["prefill0"], "decode": ["decode0"] } } }
+    ;
+    try tmp.dir.writeFile(io, .{ .sub_path = "cluster.json", .data = remote_tcp });
+    const no_secret = try run(a, &.{ "serve", "q", "--cluster", file, "--leader", "decode0", "--dry-run" });
+    try std.testing.expectEqual(@as(u8, 1), no_secret.code);
+    try std.testing.expect(has(no_secret.err, "shared key"));
+    try std.testing.expect(std.mem.indexOf(u8, no_secret.out, "starts tensorfold node") == null);
+
+    if (!platform.windows) {
+        const key_path = try std.fmt.allocPrintSentinel(a, "{s}/rank.secret", .{root}, 0);
+        const fd = platform.c.open(key_path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, @as(platform.c.mode_t, 0o600));
+        try std.testing.expect(fd >= 0);
+        defer _ = platform.c.close(fd);
+        _ = platform.c.fchmod(fd, 0o600);
+        const secret_bytes = "0123456789abcdef0123456789abcdef-cluster-key\n";
+        try std.testing.expectEqual(@as(isize, secret_bytes.len), platform.c.write(fd, secret_bytes.ptr, secret_bytes.len));
+        const with_secret = try run(a, &.{ "serve", "q", "--cluster", file, "--leader", "decode0", "--rank-secret", key_path, "--dry-run" });
+        if (with_secret.code != 0) std.debug.print("{s}{s}", .{ with_secret.out, with_secret.err });
+        try std.testing.expectEqual(@as(u8, 0), with_secret.code);
+        try std.testing.expect(has(with_secret.out, "transport tcp (rank-secret HMAC+AEAD)"));
+        try std.testing.expect(has(with_secret.out, "peer prefill0 (rank 0, prefill): prefill.example:7490, kv :7495"));
+    }
+
+    try fixtures.writeHosts(io, a, tmp.dir, &.{"decode0"}, &fixtures.mesh4);
+    try tmp.dir.createDirPath(io, "prefill0");
+    try tmp.dir.writeFile(io, .{ .sub_path = "prefill0/meminfo.txt", .data = "MemTotal:       131072000 kB\nMemAvailable:    80000000 kB\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "prefill0/nvidia.txt", .data = "NVIDIA GB10, [N/A], [N/A]\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "prefill0/df-root.txt", .data = "Filesystem     1K-blocks      Used Available Use% Mounted on\n/dev/nvme0n1p2 900000000 100000000 750000000  12% /\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "prefill0/machine-id.txt", .data = "0123456789abcdef0123456789abcdef\n" });
+    const sim_tcp =
+        \\{ "schema": "tensorfold-cluster/1", "cluster": "tcp-sim", "transport": "tcp",
+        \\  "nodes": [
+        \\    { "name": "prefill0", "address": "prefill.example", "backend": "cuda", "gpu_limit_gb": 100 },
+        \\    { "name": "decode0", "address": "decode.example", "backend": "metal" }
+        \\  ],
+        \\  "models": { "q": { "path": "/nonexistent/q", "mode": "disaggregated", "prefill": ["prefill0"], "decode": ["decode0"] } } }
+    ;
+    try tmp.dir.writeFile(io, .{ .sub_path = "cluster.json", .data = sim_tcp });
+    const sim = try run(a, &.{ "serve", "q", "--cluster", file, "--probes", root });
+    if (sim.code != 0) std.debug.print("{s}{s}", .{ sim.out, sim.err });
+    try std.testing.expectEqual(@as(u8, 0), sim.code);
+    try std.testing.expect(has(sim.out, "TCP control simulation only"));
 }

@@ -231,3 +231,23 @@ test "security: model and jump-host shell metacharacters stay literal arguments"
     try std.testing.expectEqualStrings("ProxyCommand=ssh -i '/tmp/k;id' -o IdentitiesOnly=yes -o BatchMode=yes -W %h:%p 'u'\\''$(id)@jump`;id'", argv[argv.len - 4]);
     try std.testing.expectEqualStrings("--", argv[argv.len - 3]);
 }
+
+test "tcp revision: non-dry peer launch forwards the selected secret path with shell quoting" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var problems: config.Problems = .{ .a = a };
+    const c = try config.parse(a, four, &problems);
+    var fake: Fake = .{ .cables = &mesh };
+    const path = "/keys/rank key's $(literal)";
+    const started = try launch.launchWithSecret(a, fake.runner(), c, four, c.model("m").?, "n0", false, path);
+    try std.testing.expectEqual(@as(usize, 3), fake.calls.items.len);
+    for (started) |peer| {
+        try std.testing.expect(peer.ok);
+        const command = peer.argv[peer.argv.len - 1];
+        const quoted = "'/keys/rank key'\\''s $(literal)'";
+        const expected = try std.fmt.allocPrint(a, " --rank-secret {s}", .{quoted});
+        try std.testing.expect(std.mem.indexOf(u8, command, expected) != null);
+    }
+    try std.testing.expectError(error.InvalidRankSecretPath, launch.nodeCommandWithSecret(a, four, "tensorfold", "n1", "n0", "m", "relative"));
+}
