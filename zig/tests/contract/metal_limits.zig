@@ -53,6 +53,8 @@ pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (@import("metal_dsv41_limits.zig").tensorOnly(d.name))
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
+    if (@import("metal_limits_inkling2_exl3.zig").tensorOnly(d.name))
+        return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (std.mem.startsWith(u8, d.name, "dory nax "))
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (std.mem.startsWith(u8, d.name, "core exl3 nax tf_exl3_nax_"))
