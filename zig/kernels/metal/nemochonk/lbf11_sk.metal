@@ -325,4 +325,4 @@ template <int RB, int X_MODE, int ROWS_PER_SG>
       constant Lbf11Args&, uint, uint, uint, uint);
 NC_LMH_G(0, 1, bf, 1) NC_LMH_G(0, 1, bf, 2) NC_LMH_G(0, 1, bf, 3) NC_LMH_G(0, 1, bf, 4) NC_LMH_G(0, 1, bf, 5)
 NC_LMH_G(1, 1, xf, 1) NC_LMH_G(1, 1, xf, 2) NC_LMH_G(1, 1, xf, 3) NC_LMH_G(1, 1, xf, 4) NC_LMH_G(1, 1, xf, 5)
-NC_LMH_G(2, 2, wv, 8) NC_LMH_G(2, 2, wv, 12)
+NC_LMH_G(2, 2, wv, 8) NC_LMH_G(2, 2, wv, 12) NC_LMH_G(2, 1, wv, 16)

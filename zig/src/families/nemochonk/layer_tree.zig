@@ -15,7 +15,7 @@ pub fn encodeDsaProjTo(x: Ctx, e: mtl.ComputeEncoder, d: *const weights.Dsa, dst
         .rows = rows,
         .x_stride = x.c.hidden,
         .y_stride = stride,
-    }, x.sc.ref("lbf11_xp"));
+    }, null);
 }
 
 /// Concurrent Speculative Tree GDP + WideWriteRead + Latent Shortcut MoE (rows <= 16, arbitrary parent[i] < i).
