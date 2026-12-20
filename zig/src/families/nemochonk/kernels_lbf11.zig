@@ -119,6 +119,7 @@ pub const Pipelines = struct {
     tree_beam_step: mtl.Pipeline,
     tree_finalize: mtl.Pipeline,
     tap: mtl.Pipeline,
+    tap_readout: mtl.Pipeline,
 
     pub fn load(device: mtl.Device, lib: mtl.Library) !Pipelines {
         var p: Pipelines = undefined;
@@ -182,6 +183,7 @@ pub const Pipelines = struct {
         p.tree_beam_step = try mtl.Pipeline.init(device, lib, "nc_tree_beam_step", false);
         p.tree_finalize = try mtl.Pipeline.init(device, lib, "nc_tree_finalize", false);
         p.tap = try mtl.Pipeline.init(device, lib, "nc_tap", false);
+        p.tap_readout = try mtl.Pipeline.init(device, lib, "nc_tap_wide_readout", false);
         return p;
     }
 
@@ -235,6 +237,7 @@ pub const Pipelines = struct {
         p.tree_beam_step.deinit();
         p.tree_finalize.deinit();
         p.tap.deinit();
+        p.tap_readout.deinit();
     }
 
     pub fn rbIndex(rows: u32) usize {

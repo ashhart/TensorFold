@@ -72,6 +72,7 @@ pub const Metal = struct {
     pending_draft: ?PendingDraft = null,
     pending_commit: ?tree_mod.PendingCommit = null,
     taps: ?backend_taps.TapStore = null,
+    raw_tap_readout: bool = false,
     on_release: ?struct { ctx: *anyopaque, func: *const fn (*anyopaque, *lanes.Stream) void } = null,
     on_restore: ?struct { ctx: *anyopaque, func: *const fn (*anyopaque, *lanes.Stream, *const @import("snapshot.zig").Snap) anyerror!void } = null,
     values: []f32,
@@ -355,7 +356,7 @@ pub const Metal = struct {
     }
 
     pub fn tapCtx(m: *const Metal) ?taps_mod.TapCtx {
-        return if (m.taps) |*ts| ts.encodeCtx(m.k.lbf11.tap) else null;
+        return if (m.taps) |*ts| ts.encodeCtx(m.k.lbf11.tap, m.k.lbf11.tap_readout, m.raw_tap_readout) else null;
     }
 
     pub fn fromPtr(ptr: *anyopaque) *Metal {
