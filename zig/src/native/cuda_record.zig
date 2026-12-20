@@ -121,7 +121,7 @@ pub fn checkpointIdentity(a: Allocator, io: std.Io, dir: []const u8, lens_path: 
     var model_id: ?[]const u8 = null;
     var revision: ?[]const u8 = null;
     const config_path = try std.fs.path.join(a, &.{ dir, "config.json" });
-    if (std.Io.Dir.cwd().readFileAlloc(io, config_path, a, .limited(4 << 20))) |bytes| {
+    if (std.Io.Dir.cwd().readFileAlloc(io, config_path, a, .limited(64 << 20))) |bytes| {
         const parsed = std.json.parseFromSlice(std.json.Value, a, bytes, .{}) catch {
             problem.* = try std.fmt.allocPrint(a, "--record-lens {s}: cannot parse {s}", .{ lens_path, config_path });
             return null;

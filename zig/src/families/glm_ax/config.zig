@@ -160,7 +160,7 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8) !Config {
 pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Config {
     const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(path);
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 22));
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
     defer gpa.free(bytes);
     return parse(gpa, bytes);
 }
@@ -189,7 +189,7 @@ pub fn opens(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
     const manifest = std.fmt.bufPrint(&buf, "{s}/{s}", .{ dir, exlr8_manifest }) catch return false;
     if (std.Io.Dir.cwd().access(io, manifest, .{})) |_| return false else |_| {}
     const path = std.fmt.bufPrint(&buf, "{s}/config.json", .{dir}) catch return false;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 22)) catch return false;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20)) catch return false;
     defer gpa.free(bytes);
     return isMlx(gpa, bytes);
 }

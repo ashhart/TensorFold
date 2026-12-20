@@ -152,7 +152,7 @@ pub const Config = struct {
     pub fn loadFromDir(a: std.mem.Allocator, io: std.Io, dir: []const u8) !Config {
         const cfg_path = try std.fs.path.join(a, &.{ dir, "config.json" });
         defer a.free(cfg_path);
-        const cfg_text = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(8 << 20));
+        const cfg_text = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(64 << 20));
         defer a.free(cfg_text);
 
         const gen_path = try std.fs.path.join(a, &.{ dir, "generation_config.json" });

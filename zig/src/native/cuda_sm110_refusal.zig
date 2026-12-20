@@ -42,7 +42,7 @@ fn intEq(obj: std.json.ObjectMap, key: []const u8, want: i64) bool {
 fn isQwen4Moe35B(a: std.mem.Allocator, io: std.Io, dir: []const u8) !bool {
     const path = try std.fs.path.join(a, &.{ dir, "config.json" });
     defer a.free(path);
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20)) catch return false;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch return false;
     defer a.free(bytes);
     const doc = std.json.parseFromSlice(std.json.Value, a, bytes, .{}) catch return false;
     defer doc.deinit();

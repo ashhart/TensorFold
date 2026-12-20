@@ -29,7 +29,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, dir: []const u
     var p: F.Problem = .{};
     const path = try std.fs.path.join(a, &.{ dir, "config.json" });
     defer a.free(path);
-    const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 24));
+    const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20));
     defer a.free(text);
     var c = F.config.parse(a, text, &p) catch |err| return refused(out, err, &p);
     defer c.deinit();

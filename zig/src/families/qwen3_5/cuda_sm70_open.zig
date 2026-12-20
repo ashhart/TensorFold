@@ -19,7 +19,7 @@ pub fn check(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: 
     const drafter = o.drafter orelse return;
     const path = try std.fs.path.join(gpa, &.{ drafter, "config.json" });
     defer gpa.free(path);
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20)) catch return error.QwenSm70DrafterConfigUnreadable;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20)) catch return error.QwenSm70DrafterConfigUnreadable;
     defer gpa.free(bytes);
     const doc = std.json.parseFromSlice(std.json.Value, gpa, bytes, .{}) catch return error.QwenSm70DrafterConfigUnreadable;
     defer doc.deinit();

@@ -198,7 +198,7 @@ pub const Day0CudaModel = struct {
     /// Reads `dir/config.json` and validates it against Day-0 CUDA admission; returns null on refusal.
     pub fn admitted(a: Allocator, io: std.Io, dir: []const u8, why: *[]const u8) !?admit.Config {
         const cfg_path = try std.fs.path.join(a, &.{ dir, "config.json" });
-        const raw = std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(4 * 1024 * 1024)) catch {
+        const raw = std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(64 << 20)) catch {
             why.* = "cannot read config.json";
             return null;
         };

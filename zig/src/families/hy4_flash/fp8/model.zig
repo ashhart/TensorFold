@@ -252,7 +252,7 @@ pub const Model = struct {
         {
             const cfg_path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
             defer gpa.free(cfg_path);
-            const cfg_bytes = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, gpa, .limited(2 << 20));
+            const cfg_bytes = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, gpa, .limited(64 << 20));
             defer gpa.free(cfg_bytes);
             const parsed_cfg = try std.json.parseFromSlice(struct { text_config: @import("../config.zig").Text }, gpa, cfg_bytes, .{ .ignore_unknown_fields = true });
             defer parsed_cfg.deinit();

@@ -110,7 +110,7 @@ pub const Decoder = struct {
         var arena_state = std.heap.ArenaAllocator.init(gpa);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
-        const config = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ dir, "config.json" }), arena, .limited(1 << 20));
+        const config = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ dir, "config.json" }), arena, .limited(64 << 20));
         try check(gpa, config);
         // qualified on the M5 alone, as the transformer is
         if (!@import("kernels.zig").available(device)) {

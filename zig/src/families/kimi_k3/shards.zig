@@ -26,7 +26,7 @@ pub const Shards = struct {
         var s = Shards{ .gpa = gpa, .arena = std.heap.ArenaAllocator.init(gpa), .device = device };
         errdefer s.deinit();
         const a = s.arena.allocator();
-        const cfg_text = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(16 << 20));
+        const cfg_text = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(64 << 20));
         s.cfg = try config.parse(a, cfg_text);
         const index = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" }), a, .limited(st.index.max_bytes));
         const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, index, .{});

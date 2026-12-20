@@ -69,7 +69,7 @@ pub const Model = struct {
     pub fn load(a: std.mem.Allocator, io: std.Io, target: *Target, dir: []const u8, mode: Mode, target_dir: ?[]const u8) !*Model {
         const path = try std.fs.path.join(a, &.{ dir, "config.json" });
         defer a.free(path);
-        const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20));
+        const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20));
         defer a.free(text);
         const s = try config.parse(a, text);
         try config.bind(s, target.config.hidden, target.config.vocab, target.config.layers);

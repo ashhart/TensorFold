@@ -99,7 +99,7 @@ pub fn Drafter(comptime R: type) type {
 pub fn readConfig(a: std.mem.Allocator, io: std.Io, dir: []const u8, hidden: usize, vocab: usize, layers: usize, context: usize) !dcfg.Config {
     const path = try std.fs.path.join(a, &.{ dir, "config.json" });
     defer a.free(path);
-    const text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20)) catch return error.DFlash2Config;
+    const text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch return error.DFlash2Config;
     defer a.free(text);
     var c = try dcfg.parseWith(a, text, .{ .layers = std.math.cast(u32, layers) orelse return error.DraftForAnotherTarget });
     try c.bind(hidden, vocab, layers);

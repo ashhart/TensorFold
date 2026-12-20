@@ -85,7 +85,7 @@ pub const Start = struct {
     pub fn join(s: *Start) !void {
         const path = try std.fs.path.join(s.gpa, &.{ s.dir, "config.json" });
         defer s.gpa.free(path);
-        const config = try std.Io.Dir.cwd().readFileAlloc(s.io, path, s.gpa, .limited(1 << 22));
+        const config = try std.Io.Dir.cwd().readFileAlloc(s.io, path, s.gpa, .limited(64 << 20));
         defer s.gpa.free(config);
         const steps: Joining = .{ .s = s, .e = s.e.?, .config = config };
         s.ring = try stage.served.join(Ring, s.gpa, steps); // a follower has served by now: null

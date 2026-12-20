@@ -55,7 +55,7 @@ pub const Planned = struct {
 fn table(src: Source, m: config.Model) !struct { model.Shape, checkpoint.Checkpoint } {
     const cwd = std.Io.Dir.cwd();
     if (src.shape_path) |path| {
-        const shape = try model.fromConfig(src.a, try cwd.readFileAlloc(src.io, path, src.a, .limited(1 << 20)));
+        const shape = try model.fromConfig(src.a, try cwd.readFileAlloc(src.io, path, src.a, .limited(64 << 20)));
         if (std.mem.eql(u8, shape.family, "glm_moe_dsa")) return .{ shape, try estimate.glm(src.a, &shape) };
         const files_path = src.files_path orelse return error.FileListNeeded;
         const files = try estimate.manifest(src.a, try cwd.readFileAlloc(src.io, files_path, src.a, .limited(16 << 20)));
@@ -63,7 +63,7 @@ fn table(src: Source, m: config.Model) !struct { model.Shape, checkpoint.Checkpo
         return .{ shape, try estimate.kimi(src.a, &shape, files) };
     }
     const dir = m.pathFor(m.nodes[0]) orelse return error.NoModelPath;
-    const shape = try model.fromConfig(src.a, try cwd.readFileAlloc(src.io, try std.fs.path.join(src.a, &.{ dir, "config.json" }), src.a, .limited(1 << 20)));
+    const shape = try model.fromConfig(src.a, try cwd.readFileAlloc(src.io, try std.fs.path.join(src.a, &.{ dir, "config.json" }), src.a, .limited(64 << 20)));
     return .{ shape, try checkpoint.load(src.io, src.a, dir) };
 }
 

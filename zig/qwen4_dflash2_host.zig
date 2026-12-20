@@ -32,7 +32,7 @@ pub fn main(init: std.process.Init) !void {
     const model = try geometry.read(a, io, args[1]);
     if (!model.fp8) return error.DraftForAnotherTarget;
     const config_path = try std.fs.path.join(a, &.{ args[2], "config.json" });
-    const text = try std.Io.Dir.cwd().readFileAlloc(io, config_path, a, .limited(1 << 20));
+    const text = try std.Io.Dir.cwd().readFileAlloc(io, config_path, a, .limited(64 << 20));
     const c = try config.parseQwen4(a, text, .{ .layers = @intCast(model.layers) });
     try c.bind(model.hidden, 248320, model.layers);
 

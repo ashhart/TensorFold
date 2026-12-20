@@ -49,7 +49,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub fn isExl3(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
             const path = std.fs.path.join(gpa, &.{ dir, "config.json" }) catch return false;
             defer gpa.free(path);
-            const text = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 22)) catch return false;
+            const text = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20)) catch return false;
             defer gpa.free(text);
             return isExl3Json(gpa, text);
         }

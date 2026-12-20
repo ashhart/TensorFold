@@ -157,7 +157,7 @@ pub const Session = struct {
 fn vocabOf(a: std.mem.Allocator, io: std.Io, dir: []const u8, p: *Problem) !usize {
     const path = try std.fs.path.join(a, &.{ dir, "config.json" });
     defer a.free(path);
-    const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 24));
+    const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20));
     defer a.free(text);
     var c = try cfg.parse(a, text, p);
     defer c.deinit();

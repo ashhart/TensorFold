@@ -6,7 +6,7 @@ const Allocator = std.mem.Allocator;
 /// The 27B engine, unless the checkpoint has the pinned 2B's hidden size, or a tied head with `tied_on` false.
 pub fn owns(a: Allocator, io: std.Io, dir: []const u8, tied_on: bool) bool {
     const path = std.fs.path.join(a, &.{ dir, "config.json" }) catch return true;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20)) catch return true;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch return true;
     const doc = std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{}) catch return true;
     if (doc != .object) return true;
     const text = if (doc.object.get("text_config")) |t| (if (t == .object) t else doc) else doc;

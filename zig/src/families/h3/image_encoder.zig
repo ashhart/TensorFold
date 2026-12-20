@@ -348,7 +348,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, dir: []const
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const json = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(1 << 20));
+    const json = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(64 << 20));
     const c = try vae.config(a, json);
     try reference.checkTiling(a, json);
     var file = try st.File.openPrefixes(gpa, io, try std.fs.path.join(a, &.{ dir, "diffusion_pytorch_model.safetensors" }), &.{ "encoder.", "quant_conv." });

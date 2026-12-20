@@ -102,7 +102,7 @@ pub const DConfig = struct {
     pub fn loadFromDir(a: std.mem.Allocator, io: std.Io, dir: []const u8) !DConfig {
         const path = try std.fs.path.join(a, &.{ dir, "config.json" });
         defer a.free(path);
-        const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(4 << 20));
+        const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20));
         defer a.free(text);
         return parse(a, text);
     }

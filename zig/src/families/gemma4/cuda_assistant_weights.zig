@@ -103,7 +103,7 @@ fn rope(o: std.json.ObjectMap, kind: []const u8, kind_type: []const u8, theta: f
 pub fn isAssistant(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !bool {
     const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(path);
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20));
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
     defer gpa.free(bytes);
     var parsed = try std.json.parseFromSlice(std.json.Value, gpa, bytes, .{});
     defer parsed.deinit();

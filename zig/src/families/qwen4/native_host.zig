@@ -137,7 +137,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             };
             const path = try std.fs.path.join(a, &.{ o.dir, "config.json" });
             defer a.free(path);
-            const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 24));
+            const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20));
             defer a.free(text);
             var c = try cfg.parse(a, text, p);
             defer c.deinit();

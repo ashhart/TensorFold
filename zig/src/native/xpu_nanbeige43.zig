@@ -60,7 +60,7 @@ pub fn refuse(a: Allocator, io: std.Io, o: api.Open) ?[]const u8 {
     const cannot = "Nanbeige4.3-3B: cannot read config.json";
     const path = std.fs.path.join(a, &.{ o.dir, "config.json" }) catch return cannot;
     defer a.free(path);
-    const json = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20)) catch return cannot;
+    const json = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch return cannot;
     defer a.free(json);
     // admission without its log line: a refusal here is the answer, not an error
     var detail: nb.Why = .{};

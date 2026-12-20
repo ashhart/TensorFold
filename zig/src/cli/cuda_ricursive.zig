@@ -11,7 +11,7 @@ const fwd = rc.model;
 pub fn wants(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
     const path = std.fs.path.join(gpa, &.{ dir, "config.json" }) catch return false;
     defer gpa.free(path);
-    const text = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 22)) catch return false;
+    const text = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20)) catch return false;
     defer gpa.free(text);
     const Head = struct { model_type: []const u8 = "" };
     const head = std.json.parseFromSlice(Head, gpa, text, .{ .ignore_unknown_fields = true }) catch return false;

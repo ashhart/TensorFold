@@ -38,7 +38,7 @@ pub const Model = struct {
     pub fn load(a: std.mem.Allocator, io: std.Io, target: *Target, dir: []const u8, bits: Bits) !*Model {
         const path = try std.fs.path.join(a, &.{ dir, "config.json" });
         defer a.free(path);
-        const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20));
+        const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20));
         defer a.free(text);
         const c = try draft_cfg.parse(a, text);
         try draft_cfg.bind(c, .{ .hidden = target.c.hidden, .vocab = target.c.vocab, .layers = target.c.layers });

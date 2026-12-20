@@ -59,7 +59,7 @@ pub const Start = sc.Start;
 /// The start for `dir` on this Mac, refusing a `context` past the config first; `weights` stand in for the model.
 pub fn start(a: std.mem.Allocator, io: std.Io, dir: []const u8, weights: u64, context: u32) !Start {
     const path = try std.fs.path.join(a, &.{ dir, "config.json" });
-    const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20));
+    const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20));
     var problem: q.config.Problem = .{};
     const c = try q.model.parseServed(a, text, null, &problem);
     if (context == 0 or context > c.max_position) return error.ContextFull;

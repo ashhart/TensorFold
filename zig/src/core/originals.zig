@@ -360,7 +360,7 @@ fn learnables(a: Allocator, io: Io, dir: []const u8) ![]const []const u8 {
 fn taughtBefore(a: Allocator, io: Io, dir: []const u8, names: []const []const u8) bool {
     for (names) |name| if (std.mem.startsWith(u8, name, "living-weights")) return true;
     const at = join(a, dir, "config.json") catch return false;
-    const config = Io.Dir.cwd().readFileAlloc(io, at, a, .limited(1 << 24)) catch return false;
+    const config = Io.Dir.cwd().readFileAlloc(io, at, a, .limited(64 << 20)) catch return false;
     return std.mem.indexOf(u8, config, "\"tensorfold_learned_neurons\"") != null;
 }
 

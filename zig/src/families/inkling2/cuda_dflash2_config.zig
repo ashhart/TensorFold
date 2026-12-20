@@ -114,7 +114,7 @@ pub fn isDFlash2Dir(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
     if (std.mem.endsWith(u8, dir, ".safetensors")) return false;
     const path = std.fs.path.join(gpa, &.{ dir, "config.json" }) catch return false;
     defer gpa.free(path);
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20)) catch return false;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20)) catch return false;
     defer gpa.free(bytes);
     const c = Config.parse(gpa, bytes) catch return false;
     _ = c;
@@ -131,7 +131,7 @@ pub fn readConfigForTarget(
 ) !Config {
     const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(path);
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20));
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
     defer gpa.free(bytes);
     _ = try drafter_meta.validateDFlash2Json(gpa, io, target, target_dir, dir, bytes, diag);
     const c = try Config.parse(gpa, bytes);

@@ -19,7 +19,7 @@ pub const counts = memory.counts;
 /// The model's window (config.json's max_position_embeddings, text_config's first), 0 when it names none.
 pub fn modelContext(a: Allocator, io: std.Io, dir: []const u8) i64 {
     const path = std.fs.path.join(a, &.{ dir, "config.json" }) catch return 0;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20)) catch return 0;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch return 0;
     const doc = std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{}) catch return 0;
     if (doc != .object) return 0;
     const text = if (doc.object.get("text_config")) |t| (if (t == .object) t else doc) else doc;

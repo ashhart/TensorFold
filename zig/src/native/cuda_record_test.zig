@@ -243,3 +243,23 @@ test "cuda_record arm and HostAdapter convert device features via readback and m
     try t.expectEqual(@as(usize, 1), fake_state.device_calls);
     try t.expectEqual(@as(usize, 1), fake_state.readback_calls);
 }
+
+test "cuda_record accepts checkpoint configs above eight MiB without losing identity" {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const head = "{\"model_id\":\"fixture/large\",\"revision\":\"revision\"}";
+    for ([_]usize{ 8_668_620, 9 << 20 }) |size| {
+        const bytes = try a.alloc(u8, size);
+        @memset(bytes, ' ');
+        @memcpy(bytes[0..head.len], head);
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = bytes });
+        var problem: []const u8 = "";
+        const identity = (try record.checkpointIdentity(a, io, dir, "lens", &problem)) orelse return error.MissingIdentity;
+        try t.expectEqualStrings("fixture/large", identity.model_id);
+        try t.expectEqualStrings("revision", identity.revision);
+    }
+}

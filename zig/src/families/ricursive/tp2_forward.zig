@@ -127,7 +127,7 @@ pub const Model = struct {
         try admit(try ctx.capability(), o.place.world, o.place.rank);
         const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
         defer gpa.free(path);
-        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 22));
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
         defer gpa.free(bytes);
         const c = try config.parse(gpa, bytes);
         if (!o.truncated) _ = try c.qualification(); // a truncation only through the parity tool's --truncated

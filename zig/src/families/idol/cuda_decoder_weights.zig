@@ -138,7 +138,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []co
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const config = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ dir, "config.json" }), arena, .limited(1 << 20));
+    const config = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ dir, "config.json" }), arena, .limited(64 << 20));
     const w = try gpa.create(Weights);
     errdefer gpa.destroy(w);
     w.* = .{ .gpa = gpa, .oct = .{ .gpa = gpa, .io = io }, .gs = .{ .gpa = gpa, .io = io } };

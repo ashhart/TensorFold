@@ -55,7 +55,7 @@ pub const Release = struct {
     names: layout.Names,
 
     pub fn open(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, target: Target, why: *Why) !Release {
-        const text = try dir.readFileAlloc(io, "config.json", gpa, .limited(1 << 20));
+        const text = try dir.readFileAlloc(io, "config.json", gpa, .limited(64 << 20));
         defer gpa.free(text);
         var arena: std.heap.ArenaAllocator = .init(gpa);
         errdefer arena.deinit();

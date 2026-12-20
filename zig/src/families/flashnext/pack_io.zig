@@ -212,7 +212,7 @@ const IdentityMode = enum { metadata, verified, build };
 fn sourceIdentityMode(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, root: ?[]const u8, mode: IdentityMode) ![]u8 {
     const config_path = try std.fs.path.join(gpa, &.{ model_dir, "config.json" });
     defer gpa.free(config_path);
-    const config = Io.Dir.cwd().readFileAlloc(io, config_path, gpa, .limited(1 << 24)) catch |e| switch (e) {
+    const config = Io.Dir.cwd().readFileAlloc(io, config_path, gpa, .limited(64 << 20)) catch |e| switch (e) {
         error.FileNotFound => null,
         else => return e,
     };

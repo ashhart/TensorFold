@@ -123,7 +123,7 @@ pub const Model = struct {
         if (bound) |b| try b.referenced();
         const path = try std.fs.path.join(a, &.{ dir, "config.json" });
         defer a.free(path);
-        const text = if (bound) |b| try b.readConfig(a) else try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20));
+        const text = if (bound) |b| try b.readConfig(a) else try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20));
         defer a.free(text);
         const gen_path = try std.fs.path.join(a, &.{ dir, "generation_config.json" });
         defer a.free(gen_path);

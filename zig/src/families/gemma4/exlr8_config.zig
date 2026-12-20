@@ -17,7 +17,7 @@ pub fn parse(comptime cfg: type, a: std.mem.Allocator, bytes: []const u8) !cfg.C
 pub fn read(comptime cfg: type, a: std.mem.Allocator, io: std.Io, dir: []const u8) !cfg.Config {
     const path = try std.fs.path.join(a, &.{ dir, "config.json" });
     defer a.free(path);
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 22));
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20));
     defer a.free(bytes);
     return parse(cfg, a, bytes);
 }

@@ -17,7 +17,7 @@ pub fn placementWeightBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, w
     try forward.admit(null, world, rank); // the device's SM is checked when the rank opens it
     const path = try std.fs.path.join(a, &.{ dir, "config.json" });
     defer a.free(path);
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 22));
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20));
     defer a.free(bytes);
     const c = try config.parse(a, bytes);
     return share(total, @as(u64, c.vocab) * c.hidden * 2, world);

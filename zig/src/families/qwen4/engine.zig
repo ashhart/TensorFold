@@ -68,7 +68,7 @@ pub fn Engine(comptime G: type) type {
             }
             const path = try std.fs.path.join(a, &.{ dir, "config.json" });
             defer a.free(path);
-            e.config_text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 24));
+            e.config_text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20));
             e.stage = .text;
             if (o.config_digest) |expected| {
                 var actual: [32]u8 = undefined;

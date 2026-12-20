@@ -5,9 +5,9 @@ const target_config = @import("../config.zig");
 
 /// --drafter's config against the target's, from the two folders' config.json: a refusal comes before either loads.
 pub fn admit(gpa: std.mem.Allocator, io: std.Io, target_dir: []const u8, draft_dir: []const u8) !draft_config.Config {
-    const target_text = try readConfig(gpa, io, target_dir, 16 << 20);
+    const target_text = try readConfig(gpa, io, target_dir, 64 << 20);
     defer gpa.free(target_text);
-    const draft_text = try readConfig(gpa, io, draft_dir, 1 << 20);
+    const draft_text = try readConfig(gpa, io, draft_dir, 64 << 20);
     defer gpa.free(draft_text);
     const t = try target_config.parse(gpa, target_text, null);
     const c = try draft_config.parseWith(gpa, draft_text, .{ .layers = std.math.cast(u32, t.layers) orelse return error.DraftForAnotherTarget });

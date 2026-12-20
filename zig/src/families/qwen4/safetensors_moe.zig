@@ -189,7 +189,7 @@ pub fn dirFormat(a: std.mem.Allocator, io: std.Io, dir: []const u8, tag: []const
     if (!std.mem.eql(u8, canon, "qwen4_exp") and !std.mem.eql(u8, canon, "qwen4_exp_text")) return .none;
     const path = std.fs.path.join(a, &.{ dir, "config.json" }) catch return .none;
     defer a.free(path);
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20)) catch return .none;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch return .none;
     defer a.free(bytes);
     return configFormat(a, bytes, hasExternalExperts(io, dir));
 }

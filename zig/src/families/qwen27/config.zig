@@ -316,7 +316,7 @@ pub fn isSenseNovaRoot(gpa: std.mem.Allocator, json: []const u8) bool {
 pub fn senseNovaMaxContext(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, rope_yarn: ?f64) !usize {
     const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(path);
-    const text = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(16 << 20));
+    const text = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
     defer gpa.free(text);
     const gen_path = try std.fs.path.join(gpa, &.{ dir, "generation_config.json" });
     defer gpa.free(gen_path);
