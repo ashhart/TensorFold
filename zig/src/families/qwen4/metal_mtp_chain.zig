@@ -19,7 +19,8 @@ pub const embed_indirect_threads: u32 = 256;
 pub const embed_indirect_tg_memory: u32 = 64;
 pub const max_draft_steps: u32 = 7;
 pub const max_top_k: u32 = 16;
-pub const max_streams: u32 = 8;
+/// HC residual fanout; the payloads are buffer-backed and the inline argument ABI is unchanged.
+pub const max_streams: u32 = 64;
 pub const verify_result_bytes: usize = @sizeOf(coupled.VerifyResult);
 pub const verify_status_offset: usize = @offsetOf(coupled.VerifyResult, "status");
 pub const verify_tokens_offset: usize = @offsetOf(coupled.VerifyResult, "committed_tokens");

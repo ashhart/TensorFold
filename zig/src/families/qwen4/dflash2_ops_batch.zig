@@ -2,6 +2,7 @@
 const std = @import("std");
 const op = @import("qwen27_dflash").operators;
 const dcfg = @import("qwen27_dflash").config;
+const max_streams = @import("dflash2_drafter.zig").max_streams;
 
 /// Pack multiple streams' tapped spans contiguously into `o.taps` for a single batched absorb pass.
 pub fn tapViewStacked(
@@ -11,7 +12,7 @@ pub fn tapViewStacked(
     starts: []const u64,
     counts: []const u32,
 ) !op.View {
-    if (slots.len == 0 or slots.len != starts.len or slots.len != counts.len) return error.DFlash2AbsorbRows;
+    if (slots.len == 0 or slots.len > max_streams or slots.len != starts.len or slots.len != counts.len) return error.DFlash2AbsorbRows;
     const row_bytes = @as(usize, o.c.tapWidth()) * 2;
     if (o.e.featureRowBytes() != row_bytes) return error.DFlash2TapWidth;
     o.pending_taps = null;
@@ -87,9 +88,9 @@ pub fn lattices(
     const depth: usize = block - 1;
     var made: usize = 0;
     errdefer for (out[0..made]) |*l| l.deinit();
-    var sub_logits: [8]T = undefined;
-    var ids_slices: [8][]u32 = undefined;
-    var vals_slices: [8][]f32 = undefined;
+    var sub_logits: [max_streams]T = undefined;
+    var ids_slices: [max_streams][]u32 = undefined;
+    var vals_slices: [max_streams][]f32 = undefined;
     for (out, 0..) |*slot, idx| {
         sub_logits[idx] = try logits.subRows(idx * block + 1, depth);
         slot.* = .{

@@ -120,6 +120,7 @@ pub const metal_hc_cascade = @import("metal_hc_cascade.zig");
 pub const Config = config.Config;
 pub const Problem = config.Problem;
 test {
+    _ = @import("metal_stream_capacity_test.zig");
     _ = @import("scratch_lifetime_test.zig");
     _ = @import("cuda_scratch_test.zig");
     _ = @import("cuda_scratch_graph_test.zig");

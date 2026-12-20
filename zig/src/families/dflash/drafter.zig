@@ -44,6 +44,17 @@ pub const max_batch = 4;
 /// TF_QWEN4_DFLASH_SHARED_2=1: block rows a reader takes in a shared pass of exactly two (8 rows in all).
 pub const pair_rows = 4;
 pub fn Drafter(comptime L: type) type {
+    return drafterType(L, null);
+}
+
+/// Bound request storage while keeping the same four-reader microbatches and per-stream arithmetic.
+pub fn BoundedDrafter(comptime L: type, comptime capacity: usize) type {
+    return drafterType(L, capacity);
+}
+
+fn drafterType(comptime L: type, comptime capacity: ?usize) type {
+    const round_capacity = capacity orelse 32;
+    if (round_capacity == 0) @compileError("drafter capacity must be positive");
     const dr = L.drafter;
     return struct {
         const Self = @This();
@@ -70,7 +81,7 @@ pub fn Drafter(comptime L: type) type {
         pub fn init(gpa: std.mem.Allocator, ops: op.Ops, graph: *const dw.Graph, source: Source(L), depth: u32, step_ms: f64, streams: usize) !Self {
             try graph.config.check();
             if (depth == 0 or depth > graph.config.depth()) return error.DFlash2Depth;
-            if (streams == 0) return error.DFlash2Streams;
+            if (streams == 0 or (capacity != null and streams > capacity.?)) return error.DFlash2Streams;
             const entries = try gpa.alloc(Entry, streams);
             @memset(entries, .{});
             return .{ .gpa = gpa, .ops = ops, .graph = graph, .source = source, .depth = depth, .step_ms = step_ms, .entries = entries };
@@ -183,7 +194,7 @@ pub fn Drafter(comptime L: type) type {
                 }
             }
             const pair = pairBlock(d.pair_block, d.graph.config.block, holds);
-            if (d.batched and d.source.taps_stacked != null and holds.len >= 2 and absorbs.len <= 32 and holds.len <= 32) {
+            if (d.batched and d.source.taps_stacked != null and holds.len >= 2 and absorbs.len <= round_capacity and holds.len <= round_capacity) {
                 if (try d.draftRoundBatched(absorbs, holds, pair orelse d.graph.config.block)) return;
             }
             if (absorbs.len > 0) try absorb(p, absorbs);
@@ -198,8 +209,8 @@ pub fn Drafter(comptime L: type) type {
         fn draftRoundBatched(d: *Self, absorbs: []const dr.Absorb, holds: []const dr.Hold, block: u32) anyerror!bool {
             const span: u64 = d.graph.config.span();
             if (block < 2 or block > 16 or max_batch * block > chunk) return false;
-            var matched: [32]bool = @splat(false);
-            var hold_abs: [32]?usize = @splat(null);
+            var matched: [round_capacity]bool = @splat(false);
+            var hold_abs: [round_capacity]?usize = @splat(null);
             for (holds, 0..) |h_item, hi| {
                 if (h_item.depth == 0 or h_item.lanes != null) return false;
                 const e = try d.entry(h_item.stream);
