@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext(cuda): verify FP8 switch parity contract (Refs #6884) (#9968)
+
 - Pull & HTTP hardening: fix duplicate-SHA256 LFS races, refused tool-stream flush, `.incomplete`/`206` validation, Hub URL escaping, and `Connection`/`CONNECT` guards (#10464)
 
 - Rename backend-neutral native/cuda_prompt_pages.zig to prompt_pages.zig (lxman) (#10832)
