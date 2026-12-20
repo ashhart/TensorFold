@@ -78,10 +78,19 @@ fn publish(srv: *Server, sw: *model_switch.Switch, args: cli_args.Args, re: idle
     sw.gen = gen;
     sw.live = gen.text;
     srv.switch_state = sw;
+    const sc_enabled = @import("sioq_switch_env.zig").enabled() catch |e| {
+        log.line("--allow-switch: invalid TF_SIOQ_SWITCH setting ({s}); SiOQ-Switch scheduler stays off", .{@errorName(e)});
+        return;
+    };
+    if (sc_enabled) srv.switch_sched = @import("sioq_switch_sched.zig").Scheduler.create(srv, sw) catch null;
 }
 
 /// Removes the switch before the process's last readers and the idle manager's own slices go; safe to call twice.
 pub fn detach(srv: *Server) void {
+    if (srv.switch_sched) |sc| {
+        srv.switch_sched = null;
+        sc.destroy();
+    }
     const sw = srv.switch_state orelse return;
     srv.switch_state = null;
     sw.cache.deinit(); // the planner answers it kept are this switch's own
