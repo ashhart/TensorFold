@@ -1,5 +1,10 @@
 //! Metadata admission shared by the served boot and the DSpark loader, before device allocation.
-const Config = @import("dsv41").config.Config;
+const std = @import("std");
+const host = @import("dsv41");
+
+const Config = host.config.Config;
+const Format = host.config.Format;
+const Pack = host.pack.Pack;
 
 /// The drafter's shapes a boot can run, FP8 or EXL3; DsparkOnExl3 is the historical refusal name.
 pub fn checkDrafts(c: *const Config, enabled: bool) error{DsparkOnExl3}!void {
@@ -8,4 +13,29 @@ pub fn checkDrafts(c: *const Config, enabled: bool) error{DsparkOnExl3}!void {
     if (c.dspark_block == 0 or c.dspark_block > 16) return error.DsparkOnExl3;
     if (c.dspark_topk == 0 or c.dspark_topk > c.dspark_experts) return error.DsparkOnExl3;
     if (c.dspark_experts % 8 != 0) return error.DsparkOnExl3;
+}
+
+/// How `prefix` is stored: a trellis group, or the release's dense FP8; any other storage is refused.
+fn storedAs(pack: *const Pack, prefix: []const u8) !Format {
+    return switch (try host.projection.trellisGroup(pack, prefix)) {
+        .exl3 => .exl3,
+        .fp8_block => .release_fp8,
+        else => error.UnsupportedProjection,
+    };
+}
+
+/// How an EXL3 pack stores its drafter: main_proj and every block alike, as trellises or in release formats.
+pub fn drafterFormat(pack: *const Pack, c: *const Config) !Format {
+    // the release's own checkpoint has one storage; only an EXL3 pack may keep its mtp blocks unconverted
+    if (c.format != .exl3) return c.format;
+    var buf: [64]u8 = undefined;
+    const stored = try storedAs(pack, try std.fmt.bufPrint(&buf, "mtp.0.{s}", .{host.names.dspark_main_proj}));
+    for (0..c.mtp_layers) |i| {
+        const probe = try std.fmt.bufPrint(&buf, "mtp.{d}.attn.wq_a", .{i});
+        if (try storedAs(pack, probe) != stored) {
+            if (!@import("builtin").is_test) std.log.err("dsv41 metal: {s} is not stored as mtp.0.main_proj ({t})", .{ probe, stored });
+            return error.MixedDsparkStorage;
+        }
+    }
+    return stored;
 }

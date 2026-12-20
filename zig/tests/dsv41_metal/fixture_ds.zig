@@ -17,8 +17,8 @@ pub const Ds = struct {
         return initWith(a, io, fixture.dsparkConfig(), limit, seed, slots, .{});
     }
 
-    /// `init` of config `c` with `o`'s GPU chain, top-K, candidates, and narrow block options.
-    pub fn initWith(a: std.mem.Allocator, io: std.Io, c: host.config.Config, limit: u32, seed: u64, slots: u32, o: struct { gpu_chain: bool = false, markov_topk: u32 = 0, candidates: ?u32 = null, narrow: u32 = 0 }) !*Ds {
+    /// `init` of config `c` with `o`'s GPU chain, top-K, candidates, narrow block and drafter storage (null: `c`'s).
+    pub fn initWith(a: std.mem.Allocator, io: std.Io, c: host.config.Config, limit: u32, seed: u64, slots: u32, o: struct { gpu_chain: bool = false, markov_topk: u32 = 0, candidates: ?u32 = null, narrow: u32 = 0, drafter: ?host.config.Format = null }) !*Ds {
         const d = try a.create(Ds);
         errdefer a.destroy(d);
         d.a = a;
@@ -26,7 +26,7 @@ pub const Ds = struct {
         errdefer d.r.deinit();
         var tmp = std.testing.tmpDir(.{});
         defer tmp.cleanup();
-        const img = try fixture.image(a, &d.r.c, seed);
+        const img = try fixture.imageStored(a, &d.r.c, seed, o.drafter orelse d.r.c.format);
         defer a.free(img);
         try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = img });
         const dir = try tmp.dir.realPathFileAlloc(io, ".", a);

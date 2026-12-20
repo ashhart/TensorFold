@@ -18,7 +18,7 @@ pub const Weights = struct {
     stages: []weights.Layer,
     arena: mtl.Buffer,
     main_proj: weights.Fp8,
-    /// an EXL3 pack's `main_proj` trellis group; null when the release keeps it as FP8
+    /// `main_proj` as a trellis group; null when the pack keeps the drafter in the release's formats
     main_proj_x3: ?weights.X3Matrix = null,
     /// fp32, as every norm on the device
     main_norm: Ref,
@@ -114,8 +114,9 @@ fn readConf(a: std.mem.Allocator, io: std.Io, pack: *const Pack, name: []const u
 /// Every DSpark block and head of `pack`; the stages are the release's mtp.i in order.
 pub fn load(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const Pack, c: *const Config) !Weights {
     if (c.mtp_layers == 0 or c.dspark_targets.len == 0) return error.NoDspark;
-    // the DSpark stages run the FP8 kernels; an EXL3 pack's trellis blocks are refused, not read as FP8
     try admission.checkDrafts(c, true);
+    // an EXL3 pack keeps its drafter as trellis groups or unconverted in the release's formats, never as both
+    const stored = try admission.drafterFormat(pack, c);
     var w: Weights = undefined;
     w.a = a;
     w.main_proj_x3 = null;
@@ -124,7 +125,7 @@ pub fn load(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const P
     var made: usize = 0;
     errdefer for (w.stages[0..made]) |*s| s.deinit();
     for (w.stages, 0..) |*s, i| {
-        s.* = try weights.load(a, io, device, pack, c, c.layers + @as(u32, @intCast(i)));
+        s.* = try weights.loadStored(a, io, device, pack, c, c.layers + @as(u32, @intCast(i)), null, stored, false);
         made = i + 1;
     }
     var l: weights.Loader = .{ .a = a, .pack = pack };
@@ -135,10 +136,10 @@ pub fn load(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const P
     const b0 = try blockOf(0, &first);
     const bl = try blockOf(c.mtp_layers - 1, &last);
     const main_k = @as(u32, @intCast(c.dspark_targets.len)) * c.hidden;
-    // an EXL3 pack keeps main_proj as a trellis group; the release keeps it as an FP8 projection
+    // main_proj as the drafter is stored: a trellis group, or the release's FP8 projection
     var proj: weights.Fp8Place = undefined;
     var proj3: ?x3w.Placed = null;
-    if (c.format == .exl3) {
+    if (stored == .exl3) {
         proj3 = try x3w.group(&l, try std.fmt.bufPrint(&mb, "{s}.{s}", .{ b0, host.names.dspark_main_proj }), main_k, c.hidden);
     } else {
         proj = try l.fp8(b0, host.names.dspark_main_proj, main_k, c.hidden);
@@ -219,4 +220,5 @@ test "markov heads: embed/head names and markov_w1/w2 aliases, with f16 rounded 
 test {
     _ = dspark_head;
     _ = @import("dspark_exl3_test.zig");
+    _ = @import("dspark_mixed_test.zig");
 }

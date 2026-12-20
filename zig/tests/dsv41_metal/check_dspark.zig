@@ -177,6 +177,8 @@ pub fn head(p: *Probe, ds: *const Ds, x: []const u16, pre: []const f32) !void {
     try check_attn.hcPre(p, "hc pre (head)", x, pre, b.hf);
     try p.norm("drafter norm", b.hf, ds.w.norm, b.hfn, c.hidden, probe.all(p.rows));
     if (ds.w.head) |h| return p.proj("head logits", b.hfn, h.fp8, b.logits, true, probe.all(p.rows));
+    // an EXL3 target's head is its trellis group, held bit for bit to the serial chain by the EXL3 suite
+    if (ds.r.top.?.head_x3 != null) return;
     try p.mv("head logits", b.hfn, ds.r.top.?.head, b.logits, c.hidden, c.vocab, true, probe.all(p.rows));
 }
 

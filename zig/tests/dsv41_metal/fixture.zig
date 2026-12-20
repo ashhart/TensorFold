@@ -138,6 +138,11 @@ fn draw(item: Item, out: []u8, rng: std.Random) void {
 
 /// The layers' tensors under the release's names (an EXL3 pack's when `c` says so), drawn from `seed`, as one image.
 pub fn image(a: std.mem.Allocator, c: *const Config, seed: u64) ![]u8 {
+    return imageStored(a, c, seed, c.format);
+}
+
+/// As `image`, the DSpark blocks and main_proj stored as `drafter` whatever the target's format.
+pub fn imageStored(a: std.mem.Allocator, c: *const Config, seed: u64, drafter: host.config.Format) ![]u8 {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     var b: Builder = .{ .a = arena.allocator() };
@@ -163,7 +168,7 @@ pub fn image(a: std.mem.Allocator, c: *const Config, seed: u64) ![]u8 {
         }
         const kg = c.heads / c.o_groups * c.head_dim;
         // an EXL3 pack holds every linear as a trellis group, its widths and codebooks cycled
-        if (c.format == .exl3) {
+        if ((if (c.isBackbone(l)) c.format else drafter) == .exl3) {
             var gs: std.ArrayList(x3fx.Group) = .empty;
             try x3fx.groups(b.a, c, block, l, &gs, &turn);
             try x3Items(&b, gs.items);
@@ -193,7 +198,9 @@ pub fn image(a: std.mem.Allocator, c: *const Config, seed: u64) ![]u8 {
         const T: usize = c.dspark_targets.len;
         const last = c.mtp_layers - 1;
         const rank: usize = c.dspark_markov_rank;
-        try b.fp8("mtp.0.main_proj", c.hidden, T * c.hidden);
+        if (drafter == .exl3) {
+            try x3Items(&b, &.{.{ .name = "mtp.0.main_proj", .k = T * c.hidden, .n = c.hidden, .halves = 8, .book = .mul1 }});
+        } else try b.fp8("mtp.0.main_proj", c.hidden, T * c.hidden);
         try b.add("mtp.0.main_norm.weight", "BF16", &.{c.hidden}, .norm, 1);
         try b.add(try std.fmt.bufPrint(&name, "mtp.{d}.norm.weight", .{last}), "BF16", &.{c.hidden}, .norm, 1);
         try b.add(try std.fmt.bufPrint(&name, "mtp.{d}.markov_head.embed.weight", .{last}), "BF16", &.{ c.vocab, rank }, .unit_bf16, 2 * rank);

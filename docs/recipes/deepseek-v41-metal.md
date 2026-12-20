@@ -22,7 +22,8 @@ CLI arguments preserved.
   beside FP8 dense/shared weights and MXFP4 DSpark weights. `tensorfold-dsv41` detects `moe_L00.tffp6`
   automatically and dispatches the native Metal TFQ routed MoE kernels.
 - **Release FP8/MXFP4 packs**: served with DSpark speculative drafting enabled by default.
-- **EXL3 packs**: DSpark drafts apply to release FP8 blocks only; pass `--no-drafts` when serving an EXL3 pack.
+- **EXL3 packs**: DSpark drafts run when the pack keeps the whole drafter (`mtp.*`) either as trellis groups or unconverted in
+  the release's FP8/MXFP4; a drafter stored both ways is refused at boot (`MixedDsparkStorage`), so pass `--no-drafts` for it.
 
 ## Serving a TFQ pack on a 96 GB Mac (for example M3 Ultra)
 

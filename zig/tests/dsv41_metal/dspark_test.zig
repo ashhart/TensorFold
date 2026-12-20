@@ -182,6 +182,24 @@ test "dsv41 metal dspark: planted faults turn their checks red (a context key, a
     try testing.expectEqual(@as(usize, 3), caught);
 }
 
+test "dsv41 metal dspark: an EXL3 target's release-format drafter runs the FP8 and MXFP4 stages within their float64 bounds" {
+    const a = testing.allocator;
+    var c = fixture.dsparkConfig();
+    c.format = .exl3;
+    const ds = try Ds.initWith(a, testing.io, c, limit, 63, 3, .{ .drafter = .release_fp8 });
+    defer ds.deinit();
+    // the target's layers and head are trellis groups; the drafter's stages and main_proj stay the release's
+    for (ds.r.layers) |*w| try testing.expect(w.x3 != null);
+    try testing.expect(ds.r.top.?.head_x3 != null);
+    for (ds.w.stages) |*w| try testing.expect(w.x3 == null and w.wq_a.k == c.hidden);
+    try testing.expect(ds.w.main_proj_x3 == null and ds.w.head == null);
+    try testing.expectEqual(@as(u32, @intCast(c.dspark_targets.len)) * c.hidden, ds.w.mainProjK());
+    var bad = try history(a, ds, 7);
+    const asks = [_]pkg.dspark.Ask{ Ds.ask(0, 17, 200, null), Ds.ask(1, 90, 40, null), Ds.ask(2, 33, 520, null) };
+    bad += try stagewise(a, ds, &asks, .{ .first = &.{ 72, 0, 500 }, .count = &.{ 128, 40, 20 } }, false);
+    try testing.expectEqual(@as(usize, 0), bad);
+}
+
 fn ringBytes(ds: *const Ds, slot: u32, stage: usize) []const u8 {
     const c = &ds.r.c;
     const row = c.head_dim * 2;

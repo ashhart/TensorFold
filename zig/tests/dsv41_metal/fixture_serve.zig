@@ -44,8 +44,8 @@ const Held = struct {
     }
 };
 
-/// `pool`: TF_DSV41_POOL_TOKENS for the slots (null: `limit` positions a slot).
-pub const Opts = struct { slots: u32 = 4, drafts: bool = true, cache_bytes: u64 = 0, chunk: u32 = 64, resident: bool = false, steps: bool = false, decode_share: ?f64 = null, early: bool = true, block: ?u32 = null, rank: ?u32 = null, gpu_chain: bool = false, narrow: u32 = 0, round_prof: bool = false, pool: ?u64 = null };
+/// `pool`: TF_DSV41_POOL_TOKENS (null: `limit` positions a slot); `mixed`: an EXL3 target, release-format drafter.
+pub const Opts = struct { mixed: bool = false, slots: u32 = 4, drafts: bool = true, cache_bytes: u64 = 0, chunk: u32 = 64, resident: bool = false, steps: bool = false, decode_share: ?f64 = null, early: bool = true, block: ?u32 = null, rank: ?u32 = null, gpu_chain: bool = false, narrow: u32 = 0, round_prof: bool = false, pool: ?u64 = null };
 
 /// Set when a model opened with a residency owner closes: every buffer the target joined to it had left.
 pub var resident_left: ?bool = null;
@@ -58,13 +58,14 @@ pub fn open(a: std.mem.Allocator, io: std.Io, seed: u64, o: Opts) !*pkg.serve.Me
     var cfg = config();
     if (o.block) |b| cfg.dspark_block = b;
     if (o.rank) |k| cfg.dspark_markov_rank = k;
+    if (o.mixed) cfg.format = .exl3;
     h.f = try ff.Fwd.initWith(a, io, cfg, limit, seed);
     errdefer h.f.deinit();
     const r = h.f.r;
     {
         var tmp = std.testing.tmpDir(.{});
         defer tmp.cleanup();
-        const img = try fixture.image(a, &r.c, seed);
+        const img = try fixture.imageStored(a, &r.c, seed, if (o.mixed) .release_fp8 else r.c.format);
         defer a.free(img);
         try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = img });
         const dir = try tmp.dir.realPathFileAlloc(io, ".", a);

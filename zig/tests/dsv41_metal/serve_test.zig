@@ -16,6 +16,7 @@ test {
     _ = @import("boot_test.zig");
     _ = @import("tree_test.zig");
     _ = @import("serve_early_test.zig");
+    _ = @import("serve_mixed_test.zig");
     _ = @import("steps_test.zig");
     _ = @import("steps_serve_test.zig");
     _ = @import("vision_boot_test.zig");
