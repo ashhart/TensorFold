@@ -11,7 +11,6 @@ const log = @import("log.zig");
 const slide = @import("slide.zig");
 const slide_ask = @import("slide_ask.zig");
 const slide_graph = @import("slide_graph.zig");
-const graph_delete = @import("slide_graph_delete.zig");
 const Server = @import("server.zig").Server;
 const Conn = @import("http_conn.zig").Conn;
 const Allocator = std.mem.Allocator;
@@ -306,7 +305,6 @@ fn learnCore(
 
 /// Fast Folded Memory Weights v5 learn path for `POST /v1/slide/learn`.
 pub fn learn(srv: *Server, conn: *Conn, a: Allocator, text: []const u8, source: []const u8, opts: LearnOpts) void {
-    if (!@import("keyless_local.zig").authorizeAdmin(srv, conn, a, "teach new facts into model weights", false)) return;
     srv.teacher.learning.lockUncancelable(srv.io);
     defer srv.teacher.learning.unlock(srv.io);
 
@@ -344,7 +342,6 @@ pub fn learnBackground(srv: *Server, text: []const u8, source: []const u8, opts:
 
 /// Sleep-time consolidation endpoint (`POST /v1/slide/consolidate`).
 pub fn consolidate(srv: *Server, conn: *Conn, a: Allocator) void {
-    if (!@import("keyless_local.zig").authorizeAdmin(srv, conn, a, "consolidate learned memory", true)) return;
     if (!srv.info.folded_memory) {
         // refused before the body: a small one is taken to keep the connection in step, a larger one closes it unread
         _ = http_body.read(conn, a, http_body.unread_limit) catch {
@@ -461,84 +458,9 @@ pub fn inflightStatus(srv: *Server, conn: *Conn, a: Allocator) void {
     conn.sendJson(200, body);
 }
 
-/// Applies a successful forget to the fact graph: delete `id` and restore the parents the engine revived.
-fn applyForgetGraph(srv: *Server, a: Allocator, id: u32, res: api.MemoryResult, reason: []const u8) void {
-    const n = @min(@as(usize, res.restored_count), res.restored_ids.len);
-    // a report past the transport bound restores nothing: never a silent partial restore
-    const restored: []const u32 = if (res.restored_total == n) res.restored_ids[0..n] else &.{};
-    if (res.restored_total != n) log.line("slide(v6): fact {d} restored parent report inconsistent ({d}/{d})", .{ id, n, res.restored_total });
-    const note = std.fmt.allocPrint(a, "restored: superseding fact {d} was deleted", .{id}) catch "restored";
-    graph_delete.removeAndRestore(&srv.slide, id, slide.now(srv), reason, restored, note) catch |e| {
-        log.line("slide(v6): fact {d} graph update failed ({s})", .{ id, @errorName(e) });
-    };
-}
-
-/// Exact atomic deletion of one fact (standing policy, or all chunks+digest of a whole document) by parent ID.
-pub fn forgetOne(srv: *Server, conn: *Conn, a: Allocator, id: u32, reason: []const u8) void {
-    if (!@import("keyless_local.zig").authorizeAdmin(srv, conn, a, "forget a learned fact", false)) return;
-    if (!srv.teacher.learning.tryLock()) return slide.refuse(conn, a, 503, "a learn or delete request is running: send yours when it ends");
-    defer srv.teacher.learning.unlock(srv.io);
-
-    const facts = srv.slide.snapshot(a) catch return slide.refuse(conn, a, 500, "out of memory");
-    var found_fact: ?slide_graph.Fact = null;
-    for (facts) |f| if (f.id == id) {
-        found_fact = f;
-        break;
-    };
-
-    sse.open(conn) catch return;
-    var out: slide.Out = .{ .conn = conn, .a = a };
-    if (found_fact) |f| {
-        out.event("fact", .{ .id = id, .text = f.text, .state = @tagName(f.state) });
-        if (f.pinned) {
-            out.event("forgot", .{ .id = id, .deleted = false, .state = @tagName(f.state), .message = "fact is pinned: unpin it before forgetting it" });
-            sse.done(conn) catch {};
-            return;
-        }
-    } else {
-        out.event("fact", .{ .id = id, .text = "", .state = "unknown" });
-    }
-    const res = srv.engine.memoryOp(&.{ .forget_parent = id });
-    if (res.err) |msg| {
-        out.event("forgot", .{ .id = id, .deleted = false, .state = if (found_fact) |f| @tagName(f.state) else "unknown", .message = msg });
-        sse.done(conn) catch {};
-        return;
-    }
-
-    applyForgetGraph(srv, a, id, res, reason);
-    const msg = std.fmt.allocPrint(a, "deleted: removed {d} folded memory unit{s} cleanly (bit-exact revert)", .{ res.affected, if (res.affected == 1) "" else "s" }) catch "deleted";
-    log.line("slide(v5): fact {d} {s}", .{ id, msg });
-    out.event("forgot", .{ .id = id, .deleted = res.affected > 0, .state = "deleted", .neurons = res.affected, .message = msg });
-    sse.done(conn) catch {};
-}
-
-/// Exact atomic deletion of multiple fact IDs.
-pub fn forgetMany(srv: *Server, conn: *Conn, a: Allocator, ids: []const u32, reason: []const u8) void {
-    if (!@import("keyless_local.zig").authorizeAdmin(srv, conn, a, "forget learned facts", false)) return;
-    if (!srv.teacher.learning.tryLock()) return slide.refuse(conn, a, 503, "a learn or delete request is running: send yours when it ends");
-    defer srv.teacher.learning.unlock(srv.io);
-
-    sse.open(conn) catch return;
-    var out: slide.Out = .{ .conn = conn, .a = a };
-    const facts = srv.slide.snapshot(a) catch return slide.refuse(conn, a, 500, "out of memory");
-    for (ids) |id| for (facts) |f| if (f.id == id and f.pinned) {
-        out.event("forgot", .{ .id = id, .deleted = false, .state = @tagName(f.state), .message = "fact is pinned: unpin it before forgetting it" });
-        sse.done(conn) catch {};
-        return;
-    };
-    var total_removed: u32 = 0;
-    for (ids) |id| {
-        const res = srv.engine.memoryOp(&.{ .forget_parent = id });
-        if (res.err) |msg| {
-            out.event("forgot", .{ .id = id, .deleted = false, .state = "learned", .message = msg });
-            continue;
-        }
-        total_removed += res.affected;
-        applyForgetGraph(srv, a, id, res, reason);
-        out.event("forgot", .{ .id = id, .selected = @as(u32, @intCast(ids.len)), .deleted = true, .state = "deleted", .total_neurons = total_removed, .message = "deleted from folded memory weights" });
-    }
-    sse.done(conn) catch {};
-}
+const folded_delete = @import("slide_folded_delete.zig");
+pub const forgetOne = folded_delete.forgetOne;
+pub const forgetMany = folded_delete.forgetMany;
 
 /// Clears every taught memory unit and removes `living-weights.safetensors`: the error when its files stay.
 pub fn clearAll(srv: *Server) ?[]const u8 {
