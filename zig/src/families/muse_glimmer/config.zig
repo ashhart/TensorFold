@@ -3,7 +3,13 @@ const std = @import("std");
 
 pub const max_layers = 128;
 
+pub const Quant = enum {
+    bf16,
+    exl3,
+};
+
 pub const Config = struct {
+    quant: Quant = .bf16,
     layers: u32 = 52,
     hidden: u32 = 6656,
     intermediate: u32 = 19968,
@@ -47,13 +53,16 @@ pub const Config = struct {
         if (!std.mem.eql(u8, mt, "muse_glimmer") and !std.mem.eql(u8, mt, "muse_glimmer_text")) {
             return error.NotMuseGlimmer;
         }
-        if (top.get("quantization_config") != null) return error.UnsupportedQuantization;
+        const top_q = try parseQuant(top);
 
+        const has_text_obj = top.get("text_config") != null;
         const text_obj = if (top.get("text_config")) |tc| switch (tc) {
             .object => |obj| obj,
             else => return error.BadConfig,
         } else top;
-        if (text_obj.get("quantization_config") != null) return error.UnsupportedQuantization;
+        const text_q = if (has_text_obj) try parseQuant(text_obj) else null;
+        if (top_q != null and text_q != null and top_q.? != text_q.?) return error.UnsupportedQuantization;
+        const quant: Quant = top_q orelse text_q orelse .bf16;
 
         if (boolean(text_obj, "attention_bias") or boolean(text_obj, "tie_word_embeddings")) {
             return error.UnsupportedConfig;
@@ -62,6 +71,7 @@ pub const Config = struct {
         if (!std.mem.eql(u8, act, "silu")) return error.UnsupportedActivation;
 
         var c = Config{
+            .quant = quant,
             .layers = try needU32(text_obj, "num_hidden_layers"),
             .hidden = try needU32(text_obj, "hidden_size"),
             .intermediate = try needU32(text_obj, "intermediate_size"),
@@ -82,6 +92,11 @@ pub const Config = struct {
         if (c.head_dim != 128) return error.UnsupportedHeadDim;
         if (c.hidden % 8 != 0 or c.intermediate % 8 != 0 or c.n_heads == 0 or c.n_kv == 0) return error.BadGeometry;
         if (c.n_heads % 4 != 0 or c.n_heads % c.n_kv != 0) return error.BadGeometry;
+        if (c.quant == .exl3) {
+            if (c.hidden % 128 != 0 or c.intermediate % 128 != 0 or c.qDim() % 128 != 0 or c.kvDim() % 128 != 0) {
+                return error.BadGeometry;
+            }
+        }
 
         const lt_arr = (text_obj.get("layer_types") orelse return error.MissingLayerTypes);
         if (lt_arr != .array or lt_arr.array.items.len != c.layers) return error.BadLayerTypes;
@@ -148,6 +163,15 @@ pub const Config = struct {
         return parse(a, cfg_text, gen_text);
     }
 };
+
+fn parseQuant(obj: std.json.ObjectMap) !?Quant {
+    const qv = obj.get("quantization_config") orelse return null;
+    if (qv == .null) return null;
+    if (qv != .object) return error.UnsupportedQuantization;
+    const method = str(qv.object, "quant_method") orelse return error.UnsupportedQuantization;
+    if (std.mem.eql(u8, method, "exl3")) return .exl3;
+    return error.UnsupportedQuantization;
+}
 
 fn addEos(c: *Config, v: std.json.Value) void {
     switch (v) {

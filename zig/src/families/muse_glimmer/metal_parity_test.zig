@@ -119,19 +119,24 @@ const SynthWeights = struct {
                 return .{ .buf = b, .off = off * 2 };
             }
         }.f;
+        const linAt = struct {
+            fn f(b: mtl.Buffer, off: usize) mg.weights.Linear {
+                return .{ .bf16 = .{ .buf = b, .off = off * 2 } };
+            }
+        }.f;
         for (0..NL) |li| {
             layers[li] = .{
                 .input_norm = refAt(buf, loffs[li][0]),
-                .q_proj = refAt(buf, loffs[li][1]),
-                .k_proj = refAt(buf, loffs[li][2]),
-                .v_proj = refAt(buf, loffs[li][3]),
-                .gate_proj = refAt(buf, loffs[li][4]),
-                .o_proj = refAt(buf, loffs[li][5]),
+                .q_proj = linAt(buf, loffs[li][1]),
+                .k_proj = linAt(buf, loffs[li][2]),
+                .v_proj = linAt(buf, loffs[li][3]),
+                .gate_proj = linAt(buf, loffs[li][4]),
+                .o_proj = linAt(buf, loffs[li][5]),
                 .post_attn_norm = refAt(buf, loffs[li][6]),
                 .pre_ffn_norm = refAt(buf, loffs[li][7]),
-                .mlp_gate = refAt(buf, loffs[li][8]),
-                .mlp_up = refAt(buf, loffs[li][9]),
-                .mlp_down = refAt(buf, loffs[li][10]),
+                .mlp_gate = linAt(buf, loffs[li][8]),
+                .mlp_up = linAt(buf, loffs[li][9]),
+                .mlp_down = linAt(buf, loffs[li][10]),
                 .post_ffn_norm = refAt(buf, loffs[li][11]),
             };
         }
@@ -143,7 +148,7 @@ const SynthWeights = struct {
                 .c = c,
                 .embed = refAt(buf, embed_off),
                 .final_norm = refAt(buf, final_off),
-                .lm_head = refAt(buf, lm_off),
+                .lm_head = linAt(buf, lm_off),
                 .layers = layers,
             },
             .embed_off = embed_off,
@@ -430,4 +435,147 @@ test "mg_softcap_argmax clamps extreme tanh inputs without NaN" {
     try std.testing.expectApproxEqAbs(@as(f32, -20.0), vals[0], 1e-4);
     try std.testing.expectApproxEqAbs(@as(f32, 20.0), vals[6], 1e-4);
     try std.testing.expectEqual(@as(u32, 5), toks.slice(u32, 1)[0]);
+}
+
+fn fillRandomExl3Mat(dev: mtl.Device, rng: std.Random, k_dim: usize, n_dim: usize, halves: u16, codebook: mg.exl3_weights.format.Codebook) !struct { trellis: mtl.Buffer, suh: mtl.Buffer, svh: mtl.Buffer, em: mg.exl3_weights.Exl3Mat } {
+    const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+    const t_words = (k_dim / 16) * (n_dim / 16) * @as(usize, halves) * 8;
+    const trellis = try dev.buffer(t_words * 2, opts);
+    errdefer trellis.deinit();
+    for (trellis.slice(u16, t_words)) |*w| w.* = rng.int(u16);
+    const suh = try dev.buffer(k_dim * 2, opts);
+    errdefer suh.deinit();
+    for (suh.slice(f16, k_dim)) |*s| s.* = if (rng.boolean()) @as(f16, 0.25) else @as(f16, -0.25);
+    const svh = try dev.buffer(n_dim * 2, opts);
+    errdefer svh.deinit();
+    for (svh.slice(f16, n_dim)) |*s| s.* = if (rng.boolean()) @as(f16, 0.5) else @as(f16, -0.5);
+    const mat = mg.exl3_weights.proj.Matrix{
+        .trellis = .{ .buffer = trellis },
+        .suh = .{ .buffer = suh },
+        .svh = .{ .buffer = svh },
+        .k = k_dim,
+        .n = n_dim,
+        .width = .{ .halves = halves },
+        .codebook = codebook,
+    };
+    try mat.validate();
+    return .{ .trellis = trellis, .suh = suh, .svh = svh, .em = .{ .mat = mat, .suh_bytes = k_dim * 2 } };
+}
+
+test "Muse Glimmer Metal EXL3 matches exl3_format reference and 1-row == multi-row with padded lm_head" {
+    if (metallib_mod.bytes.len == 0) return error.SkipZigTest;
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const dev = mtl.Device.init() catch return error.SkipZigTest;
+    defer dev.deinit();
+    const q = dev.queue4() catch try dev.queue();
+    defer q.deinit();
+    const lib = try mtl.Library.fromBytes(dev, metallib_mod.bytes);
+    defer lib.deinit();
+    var k = try mg.kernels.Kernels.init(dev, lib);
+    defer k.deinit();
+
+    const a = std.testing.allocator;
+    const fmt = mg.exl3_weights.format;
+    var ex = try mg.exl3.Gpu.init(a, dev);
+    defer ex.deinit();
+
+    var prng = std.Random.DefaultPrng.init(0x0E13_7711);
+    const rng = prng.random();
+    const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+
+    // Verify both mul1 (half-bit 3.5 bpw = 7 halves) and mcg (4.0 bpw = 8 halves) vs exl3_format CPU reference.
+    const cases = [_]struct { cb: fmt.Codebook, halves: u16 }{
+        .{ .cb = .mul1, .halves = 7 },
+        .{ .cb = .mcg, .halves = 8 },
+    };
+    const rows: u32 = 4;
+    const x_buf = try dev.buffer(rows * H * 2, opts);
+    defer x_buf.deinit();
+    for (x_buf.slice(u16, rows * H)) |*v| v.* = f32ToBf16((rng.float(f32) * 2.0 - 1.0) * 0.5);
+
+    for (cases) |tc| {
+        const n_pad: usize = 128; // padded lm_head stride > vocab=64
+        var m = try fillRandomExl3Mat(dev, rng, H, n_pad, tc.halves, tc.cb);
+        defer {
+            m.trellis.deinit();
+            m.suh.deinit();
+            m.svh.deinit();
+        }
+        var mats = [_]*mg.exl3_weights.Exl3Mat{&m.em};
+        try ex.repackMatrices(dev, q, &mats);
+
+        const y_multi = try dev.buffer(rows * n_pad * 4, opts);
+        defer y_multi.deinit();
+        const y_one = try dev.buffer(rows * n_pad * 4, opts);
+        defer y_one.deinit();
+
+        const cmd = q.commandBuffer();
+        const enc = cmd.compute(.concurrent);
+        ex.encodeExl3(enc, m.em, .{ .buf = x_buf }, .{ .buf = y_multi }, true, .{ .K = H, .N = n_pad, .rows = rows, .x_stride = H, .y_stride = n_pad });
+        enc.end();
+        cmd.commit();
+        cmd.wait();
+        try std.testing.expect(cmd.failure() == null);
+
+        // Row-by-row 1-row dispatch.
+        for (0..rows) |r| {
+            const c1 = q.commandBuffer();
+            const e1 = c1.compute(.concurrent);
+            ex.encodeExl3(e1, m.em, .{ .buf = x_buf, .off = r * H * 2 }, .{ .buf = y_one, .off = r * n_pad * 4 }, true, .{ .K = H, .N = n_pad, .rows = 1, .x_stride = H, .y_stride = n_pad });
+            e1.end();
+            c1.commit();
+            c1.wait();
+            try std.testing.expect(c1.failure() == null);
+        }
+
+        // Concurrent encodeGroup (shared_suh=true & false) must match BF16 encodeExl3 bit-for-bit.
+        const y_solo = try dev.buffer(rows * n_pad * 2, opts);
+        defer y_solo.deinit();
+        const y_grp_a = try dev.buffer(rows * n_pad * 2, opts);
+        defer y_grp_a.deinit();
+        const y_grp_b = try dev.buffer(rows * n_pad * 2, opts);
+        defer y_grp_b.deinit();
+        for ([_]bool{ true, false }) |shared| {
+            const cg = q.commandBuffer();
+            const eg = cg.compute(.concurrent);
+            ex.encodeExl3(eg, m.em, .{ .buf = x_buf }, .{ .buf = y_solo }, false, .{ .K = H, .N = n_pad, .rows = rows, .x_stride = H, .y_stride = n_pad });
+            eg.barrier();
+            const grp = [_]mg.exl3.GroupItem{
+                .{ .lin = .{ .exl3 = m.em }, .y = .{ .buf = y_grp_a }, .n = n_pad, .y_stride = n_pad },
+                .{ .lin = .{ .exl3 = m.em }, .y = .{ .buf = y_grp_b }, .n = n_pad, .y_stride = n_pad },
+            };
+            ex.encodeGroup(&k, eg, .{ .buf = x_buf }, &grp, rows, H, H, shared);
+            eg.end();
+            cg.commit();
+            cg.wait();
+            try std.testing.expect(cg.failure() == null);
+            try std.testing.expectEqualSlices(u16, y_solo.slice(u16, rows * n_pad), y_grp_a.slice(u16, rows * n_pad));
+            try std.testing.expectEqualSlices(u16, y_solo.slice(u16, rows * n_pad), y_grp_b.slice(u16, rows * n_pad));
+        }
+
+        // Compare GPU vs FP64 exl3_format.dequantize reference and 1-row vs multi-row bit-identity.
+        const w_f64 = try a.alloc(f64, H * n_pad);
+        defer a.free(w_f64);
+        const deq_sc = try a.alloc(f64, 2 * H * n_pad);
+        defer a.free(deq_sc);
+        const trellis_i16 = m.trellis.slice(i16, (H / 16) * (n_pad / 16) * @as(usize, tc.halves) * 8);
+        const suh_f16 = m.suh.slice(f16, H);
+        const svh_f16 = m.svh.slice(f16, n_pad);
+        fmt.dequantize(.{ .halves = tc.halves }, tc.cb, trellis_i16, H / 16, n_pad / 16, suh_f16, svh_f16, w_f64, deq_sc);
+        const x_u16 = x_buf.slice(u16, rows * H);
+        const gm = y_multi.slice(f32, rows * n_pad);
+        const g1 = y_one.slice(f32, rows * n_pad);
+        for (0..rows) |r| {
+            for (0..n_pad) |col| {
+                var acc: f64 = 0.0;
+                for (0..H) |j| acc += @as(f64, bf16ToF32(x_u16[r * H + j])) * w_f64[j * n_pad + col];
+                const a_val = g1[r * n_pad + col];
+                const b_val = gm[r * n_pad + col];
+                try std.testing.expect(std.math.isFinite(a_val));
+                try std.testing.expectEqual(@as(u32, @bitCast(a_val)), @as(u32, @bitCast(b_val)));
+                try std.testing.expect(@abs(@as(f64, a_val) - acc) < 0.05);
+            }
+        }
+    }
 }

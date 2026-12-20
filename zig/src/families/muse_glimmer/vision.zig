@@ -6,6 +6,7 @@ const kernels_mod = @import("kernels.zig");
 const Kernels = kernels_mod.Kernels;
 const VisionConfig = @import("vision_config.zig").VisionConfig;
 const vw = @import("vision_weights.zig");
+const exl3 = @import("exl3.zig");
 
 pub const Ref = vw.Ref;
 pub const OverrideArgs = vw.OverrideArgs;
@@ -29,6 +30,7 @@ pub const VisionTower = struct {
     cfg: VisionConfig,
     weights: VisionWeights,
     pipes: VisionPipelines,
+    exl3_gpu: ?exl3.Gpu = null,
 
     // Reusable scratch buffers (lazily grown to max_patches seen).
     cap_patches: u32 = 0,
@@ -48,16 +50,35 @@ pub const VisionTower = struct {
     sin_buf: ?mtl.Buffer = null,
 
     pub fn init(gpa: std.mem.Allocator, dev: mtl.Device, lib: mtl.Library, src: store.Source, cfg: VisionConfig) !VisionTower {
-        var weights = try VisionWeights.load(gpa, src, cfg);
+        var weights = try VisionWeights.load(gpa, dev, src, cfg);
         errdefer weights.deinit(gpa);
-        const pipes = try VisionPipelines.init(dev, lib);
+        var pipes = try VisionPipelines.init(dev, lib);
+        errdefer pipes.deinit();
+        var exl3_gpu: ?exl3.Gpu = null;
+        errdefer if (exl3_gpu) |*ex| ex.deinit();
+        if (weights.has_exl3) {
+            var ex = try exl3.Gpu.init(gpa, dev);
+            errdefer ex.deinit();
+            const q = dev.queue4() catch try dev.queue();
+            defer q.deinit();
+            const mats = try weights.collectExl3(gpa);
+            defer gpa.free(mats);
+            try ex.repackMatrices(dev, q, mats);
+            exl3_gpu = ex;
+        }
         return .{
             .gpa = gpa,
             .dev = dev,
             .cfg = cfg,
             .weights = weights,
             .pipes = pipes,
+            .exl3_gpu = exl3_gpu,
         };
+    }
+
+    pub fn buffers(self: *const VisionTower, out: *std.ArrayList(mtl.Buffer), a: std.mem.Allocator) !void {
+        try out.appendSlice(a, self.weights.owned.items);
+        if (self.exl3_gpu) |*ex| try ex.appendBuffers(a, out);
     }
 
     fn freeScratch(self: *VisionTower) void {
@@ -94,6 +115,7 @@ pub const VisionTower = struct {
 
     pub fn deinit(self: *VisionTower) void {
         self.freeScratch();
+        if (self.exl3_gpu) |*ex| ex.deinit();
         self.pipes.deinit();
         self.weights.deinit(self.gpa);
     }
@@ -130,6 +152,13 @@ pub const VisionTower = struct {
     fn dispatch2d(e: mtl.ComputeEncoder, pipe: mtl.Pipeline, x: u32, y: u32) void {
         e.setPipeline(pipe);
         e.dispatchThreads(mtl.Size.of(x, y, 1), mtl.Size.of(32, 8, 1));
+    }
+
+    fn visDense(self: *const VisionTower, kernels: *const Kernels, e: mtl.ComputeEncoder, x: Ref, lin: vw.Linear, y: Ref, a: kernels_mod.DenseArgs) void {
+        switch (lin) {
+            .bf16 => |w| kernels.dense(e, x, w, y, false, a),
+            .exl3 => |em| self.exl3_gpu.?.encodeExl3(e, em, x, y, false, a),
+        }
     }
 
     /// Encodes one image (pool=1) or video group (pool=2) into `dst`, returning `out_tokens`.
@@ -269,11 +298,11 @@ pub const VisionTower = struct {
 
             // Q, K, V projections + bias.
             const d_qkv: kernels_mod.DenseArgs = .{ .K = D, .N = D, .rows = n_patches, .x_stride = D, .y_stride = D };
-            kernels.dense(e, r_xb, lw.q_w, r_q, false, d_qkv);
+            self.visDense(kernels, e, r_xb, lw.q_w, r_q, d_qkv);
             self.addBias(e, r_q, lw.q_b, n_patches, D);
-            kernels.dense(e, r_xb, lw.k_w, r_k, false, d_qkv);
+            self.visDense(kernels, e, r_xb, lw.k_w, r_k, d_qkv);
             self.addBias(e, r_k, lw.k_b, n_patches, D);
-            kernels.dense(e, r_xb, lw.v_w, r_v, false, d_qkv);
+            self.visDense(kernels, e, r_xb, lw.v_w, r_v, d_qkv);
             self.addBias(e, r_v, lw.v_b, n_patches, D);
 
             // 2D RoPE on Q and K.
@@ -307,16 +336,16 @@ pub const VisionTower = struct {
             e.dispatchGroups(mtl.Size.of(self.cfg.num_attention_heads, ceilDiv(n_patches, 4), 1), mtl.Size.of(128, 1, 1));
 
             // Output projection + bias + residual add into x_a.
-            kernels.dense(e, r_xb, lw.proj_w, r_q, false, d_qkv);
+            self.visDense(kernels, e, r_xb, lw.proj_w, r_q, d_qkv);
             self.biasResAdd(e, r_xa, r_q, lw.proj_b, n_patches, D);
 
             // norm2: x_a -> x_b.
             self.layerNorm(e, r_xa, lw.norm2_w, lw.norm2_b, r_xb, n_patches, D);
 
             // MLP: fc1 + bias + erf GELU -> mlp_buf, fc2 + bias + residual add into x_a.
-            kernels.dense(e, r_xb, lw.fc1_w, r_mlp, false, .{ .K = D, .N = F, .rows = n_patches, .x_stride = D, .y_stride = F });
+            self.visDense(kernels, e, r_xb, lw.fc1_w, r_mlp, .{ .K = D, .N = F, .rows = n_patches, .x_stride = D, .y_stride = F });
             self.biasGelu(e, r_mlp, lw.fc1_b, n_patches, F);
-            kernels.dense(e, r_mlp, lw.fc2_w, r_q, false, .{ .K = F, .N = D, .rows = n_patches, .x_stride = F, .y_stride = D });
+            self.visDense(kernels, e, r_mlp, lw.fc2_w, r_q, .{ .K = F, .N = D, .rows = n_patches, .x_stride = F, .y_stride = D });
             self.biasResAdd(e, r_xa, r_q, lw.fc2_b, n_patches, D);
         }
 
@@ -355,7 +384,7 @@ pub const VisionTower = struct {
         dispatch2d(e, self.pipes.pixel_shuffle, D, out_tokens);
 
         // vision_adapter.fc1 [6144 -> 4096] + exact GELU.
-        kernels.dense(e, r_mlp, self.weights.adapter_fc1_w, r_ad1, false, .{
+        self.visDense(kernels, e, r_mlp, self.weights.adapter_fc1_w, r_ad1, .{
             .K = self.cfg.out_hidden_size,
             .N = P,
             .rows = out_tokens,
@@ -367,7 +396,7 @@ pub const VisionTower = struct {
         dispatch2d(e, self.pipes.gelu, P, out_tokens);
 
         // vision_adapter.fc2 [4096 -> 4096] + exact GELU.
-        kernels.dense(e, r_ad1, self.weights.adapter_fc2_w, r_ad2, false, .{
+        self.visDense(kernels, e, r_ad1, self.weights.adapter_fc2_w, r_ad2, .{
             .K = P,
             .N = P,
             .rows = out_tokens,
@@ -379,7 +408,7 @@ pub const VisionTower = struct {
         dispatch2d(e, self.pipes.gelu, P, out_tokens);
 
         // vision_projection [4096 -> 6656] -> mlp_buf.
-        kernels.dense(e, r_ad2, self.weights.proj_w, r_mlp, false, .{
+        self.visDense(kernels, e, r_ad2, self.weights.proj_w, r_mlp, .{
             .K = P,
             .N = H_txt,
             .rows = out_tokens,

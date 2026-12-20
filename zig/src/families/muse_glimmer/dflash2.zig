@@ -6,6 +6,9 @@ const store = @import("store.zig");
 const kernels = @import("kernels.zig");
 const cfg = @import("dflash2_config.zig");
 const loader = @import("dflash2_load.zig");
+const exl3_w = @import("exl3_weights.zig");
+const exl3 = @import("exl3.zig");
+const exl3_dflash = @import("exl3_dflash.zig");
 
 const Ref = store.Ref;
 pub const topk_chunks = cfg.topk_chunks;
@@ -44,6 +47,7 @@ pub const Drafter = struct {
     succ_cb: Ref,
     layers: []DLayer,
 
+    logits_stride: u32 = 0,
     // On-the-fly Q8_g64 tile-packed drafter weights & target lm_head copy (Metal 4 NAX).
     q8_wp: ?mtl.Buffer = null,
     q8_sp: ?mtl.Buffer = null,
@@ -62,7 +66,7 @@ pub const Drafter = struct {
         queue: mtl.Queue,
         lib: mtl.Library,
         target_cfg: config.Config,
-        target_lm_head: Ref,
+        target_lm_head: exl3_w.Linear,
         dir: []const u8,
         slots: u32,
         max_rows: u32,
@@ -121,7 +125,8 @@ pub const Drafter = struct {
             vc[built] = try device.buffer(cache_bytes, opts);
         }
 
-        var sc = try loader.DfScratch.init(device, c, max_rows);
+        const logits_stride: u32 = if (lmh_wp != null) c.vocab else target_lm_head.outDim(c.vocab);
+        var sc = try loader.DfScratch.init(device, c, max_rows, logits_stride);
         errdefer sc.deinit();
 
         dr.* = .{
@@ -142,6 +147,7 @@ pub const Drafter = struct {
             .pred_cb = pred_cb,
             .succ_cb = succ_cb,
             .layers = layers,
+            .logits_stride = logits_stride,
             .q8_wp = q8_wp,
             .q8_sp = q8_sp,
             .lmh_wp = lmh_wp,
@@ -358,9 +364,10 @@ pub const Drafter = struct {
     pub fn encodeDraft(
         dr: *const Drafter,
         k: *const kernels.Kernels,
+        exl3_gpu: ?*const exl3.Gpu,
         e: mtl.ComputeEncoder,
         target_embed: Ref,
-        target_lm_head: Ref,
+        target_lm_head: exl3_w.Linear,
         out_mult: f32,
         softcap: f32,
         slot: u32,
@@ -542,18 +549,13 @@ pub const Drafter = struct {
         });
         sync(e);
 
-        // 4. Shared target LM head (Q4_g64 ks8) + CandidateSelector hidden_projection concurrently
-        dr.q4LmHead(k, e, .{ .buf = dr.sc.h }, target_lm_head, .{ .buf = dr.sc.logits }, .{ .K = H, .N = c.vocab, .rows = B1, .x_stride = H, .y_stride = c.vocab });
+        // 4. Shared target LM head (Q4_g64 ks8 or EXL3 fallback) + CandidateSelector hidden_projection concurrently
+        exl3_dflash.encodeDraftLmHead(&dr.pipes, k, exl3_gpu, e, .{ .buf = dr.sc.h }, target_lm_head, dr.lmh_wp, dr.lmh_sp, .{ .buf = dr.sc.logits }, dr.logits_stride, B1, H, c.vocab);
         dr.q8Dense(k, e, .{ .buf = dr.sc.h }, dr.sel_proj, dr.q8_wp, dr.q8_sp, dr.sel_proj_q8, .{ .buf = dr.sc.sg_h }, false, .{ .K = H, .N = c.sel_rank, .rows = B1, .x_stride = H, .y_stride = c.sel_rank });
         sync(e);
 
         // 5. Softcap + Top-16 pass 1 & pass 2
-        e.setPipeline(dr.pipes.softcap_topk_p1);
-        e.setBuffer(dr.sc.logits, 0, 0);
-        e.setBuffer(dr.sc.p1_v, 0, 1);
-        e.setBuffer(dr.sc.p1_i, 0, 2);
-        e.setValue(DfTopkP1Args{ .vocab = c.vocab, .rows = B1, .chunks = topk_chunks, .out_mult = out_mult, .softcap = softcap }, 3);
-        e.dispatchGroups(mtl.Size.of(topk_chunks, B1, 1), mtl.Size.of(256, 1, 1));
+        exl3_dflash.encodeDraftTopkP1(&dr.pipes, e, dr.sc.logits, dr.sc.p1_v, dr.sc.p1_i, dr.logits_stride, c.vocab, B1, out_mult, softcap);
         sync(e);
 
         e.setPipeline(dr.pipes.topk_p2);

@@ -1,23 +1,29 @@
-//! Zero-copy BF16 weight resolution for Muse Glimmer 1.5 text decoder.
+//! Zero-copy BF16 and EXL3 weight resolution for Muse Glimmer 1.5 text decoder.
 const std = @import("std");
+const mtl = @import("metal");
 const config = @import("config.zig");
 const store = @import("store.zig");
+const exl3_w = @import("exl3_weights.zig");
 
 const Ref = store.Ref;
+pub const Linear = exl3_w.Linear;
+pub const Exl3Mat = exl3_w.Exl3Mat;
 
 pub const Layer = struct {
     input_norm: Ref,
-    q_proj: Ref,
-    k_proj: Ref,
-    v_proj: Ref,
-    gate_proj: Ref,
-    o_proj: Ref,
+    q_proj: Linear,
+    k_proj: Linear,
+    v_proj: Linear,
+    gate_proj: Linear,
+    o_proj: Linear,
     post_attn_norm: Ref,
     pre_ffn_norm: Ref,
-    mlp_gate: Ref,
-    mlp_up: Ref,
-    mlp_down: Ref,
+    mlp_gate: Linear,
+    mlp_up: Linear,
+    mlp_down: Linear,
     post_ffn_norm: Ref,
+    shared_qkvg_suh: bool = false,
+    shared_gu_suh: bool = false,
 };
 
 pub const Model = struct {
@@ -25,8 +31,14 @@ pub const Model = struct {
     c: config.Config,
     embed: Ref,
     final_norm: Ref,
-    lm_head: Ref,
+    lm_head: Linear,
     layers: []Layer,
+    has_exl3: bool = false,
+    owned: std.ArrayList(mtl.Buffer) = .empty,
+
+    pub fn lmHeadStride(m: *const Model) u32 {
+        return m.lm_head.outDim(m.c.vocab);
+    }
 
     pub fn load(a: std.mem.Allocator, c: config.Config, src: store.Source) !Model {
         const H = c.hidden;
@@ -34,6 +46,7 @@ pub const Model = struct {
         const Q = c.qDim();
         const KV = c.kvDim();
         const V = c.vocab;
+        const allow_exl3 = (c.quant == .exl3);
 
         // Detect canonical `model.language_model.` prefix vs text-only `model.` prefix.
         const has_lm_prefix = (try src.getOptional("model.language_model.embed_tokens.weight", .bf16, &.{ V, H })) != null;
@@ -42,27 +55,47 @@ pub const Model = struct {
         var name_buf: [256]u8 = undefined;
         const embed = (try src.get(try std.fmt.bufPrint(&name_buf, "{s}embed_tokens.weight", .{pfx}), .bf16, &.{ V, H })).ref;
         const final_norm = (try src.get(try std.fmt.bufPrint(&name_buf, "{s}norm.weight", .{pfx}), .bf16, &.{H})).ref;
-        const lm_head = (try src.get("lm_head.weight", .bf16, &.{ V, H })).ref;
+        const lm_head = try exl3_w.loadLinear(src, "lm_head", V, H, allow_exl3, true, false);
+        var has_exl3 = lm_head.isExl3();
 
         const layers = try a.alloc(Layer, c.layers);
         errdefer a.free(layers);
 
         for (0..c.layers) |li| {
+            const q_proj = try exl3_w.loadLinear(src, try std.fmt.bufPrint(&name_buf, "{s}layers.{d}.self_attn.q_proj", .{ pfx, li }), Q, H, allow_exl3, false, false);
+            const k_proj = try exl3_w.loadLinear(src, try std.fmt.bufPrint(&name_buf, "{s}layers.{d}.self_attn.k_proj", .{ pfx, li }), KV, H, allow_exl3, false, false);
+            const v_proj = try exl3_w.loadLinear(src, try std.fmt.bufPrint(&name_buf, "{s}layers.{d}.self_attn.v_proj", .{ pfx, li }), KV, H, allow_exl3, false, false);
+            const gate_proj = try exl3_w.loadLinear(src, try std.fmt.bufPrint(&name_buf, "{s}layers.{d}.self_attn.gate_proj", .{ pfx, li }), Q, H, allow_exl3, false, false);
+            const o_proj = try exl3_w.loadLinear(src, try std.fmt.bufPrint(&name_buf, "{s}layers.{d}.self_attn.o_proj", .{ pfx, li }), H, Q, allow_exl3, false, false);
+            const mlp_gate = try exl3_w.loadLinear(src, try std.fmt.bufPrint(&name_buf, "{s}layers.{d}.mlp.gate_proj", .{ pfx, li }), I, H, allow_exl3, false, false);
+            const mlp_up = try exl3_w.loadLinear(src, try std.fmt.bufPrint(&name_buf, "{s}layers.{d}.mlp.up_proj", .{ pfx, li }), I, H, allow_exl3, false, false);
+            const mlp_down = try exl3_w.loadLinear(src, try std.fmt.bufPrint(&name_buf, "{s}layers.{d}.mlp.down_proj", .{ pfx, li }), H, I, allow_exl3, false, false);
+
+            if (q_proj.isExl3() or k_proj.isExl3() or v_proj.isExl3() or gate_proj.isExl3() or
+                o_proj.isExl3() or mlp_gate.isExl3() or mlp_up.isExl3() or mlp_down.isExl3())
+            {
+                has_exl3 = true;
+            }
+
             layers[li] = .{
                 .input_norm = (try src.get(try std.fmt.bufPrint(&name_buf, "{s}layers.{d}.input_layernorm.weight", .{ pfx, li }), .bf16, &.{H})).ref,
-                .q_proj = (try src.get(try std.fmt.bufPrint(&name_buf, "{s}layers.{d}.self_attn.q_proj.weight", .{ pfx, li }), .bf16, &.{ Q, H })).ref,
-                .k_proj = (try src.get(try std.fmt.bufPrint(&name_buf, "{s}layers.{d}.self_attn.k_proj.weight", .{ pfx, li }), .bf16, &.{ KV, H })).ref,
-                .v_proj = (try src.get(try std.fmt.bufPrint(&name_buf, "{s}layers.{d}.self_attn.v_proj.weight", .{ pfx, li }), .bf16, &.{ KV, H })).ref,
-                .gate_proj = (try src.get(try std.fmt.bufPrint(&name_buf, "{s}layers.{d}.self_attn.gate_proj.weight", .{ pfx, li }), .bf16, &.{ Q, H })).ref,
-                .o_proj = (try src.get(try std.fmt.bufPrint(&name_buf, "{s}layers.{d}.self_attn.o_proj.weight", .{ pfx, li }), .bf16, &.{ H, Q })).ref,
+                .q_proj = q_proj,
+                .k_proj = k_proj,
+                .v_proj = v_proj,
+                .gate_proj = gate_proj,
+                .o_proj = o_proj,
                 .post_attn_norm = (try src.get(try std.fmt.bufPrint(&name_buf, "{s}layers.{d}.post_attention_layernorm.weight", .{ pfx, li }), .bf16, &.{H})).ref,
                 .pre_ffn_norm = (try src.get(try std.fmt.bufPrint(&name_buf, "{s}layers.{d}.pre_feedforward_layernorm.weight", .{ pfx, li }), .bf16, &.{H})).ref,
-                .mlp_gate = (try src.get(try std.fmt.bufPrint(&name_buf, "{s}layers.{d}.mlp.gate_proj.weight", .{ pfx, li }), .bf16, &.{ I, H })).ref,
-                .mlp_up = (try src.get(try std.fmt.bufPrint(&name_buf, "{s}layers.{d}.mlp.up_proj.weight", .{ pfx, li }), .bf16, &.{ I, H })).ref,
-                .mlp_down = (try src.get(try std.fmt.bufPrint(&name_buf, "{s}layers.{d}.mlp.down_proj.weight", .{ pfx, li }), .bf16, &.{ H, I })).ref,
+                .mlp_gate = mlp_gate,
+                .mlp_up = mlp_up,
+                .mlp_down = mlp_down,
                 .post_ffn_norm = (try src.get(try std.fmt.bufPrint(&name_buf, "{s}layers.{d}.post_feedforward_layernorm.weight", .{ pfx, li }), .bf16, &.{H})).ref,
+                .shared_qkvg_suh = exl3_w.sameSuh(q_proj, k_proj) and exl3_w.sameSuh(q_proj, v_proj) and exl3_w.sameSuh(q_proj, gate_proj),
+                .shared_gu_suh = exl3_w.sameSuh(mlp_gate, mlp_up),
             };
         }
+
+        if (allow_exl3 and !has_exl3) return error.MissingExl3Weights;
 
         return .{
             .a = a,
@@ -71,10 +104,27 @@ pub const Model = struct {
             .final_norm = final_norm,
             .lm_head = lm_head,
             .layers = layers,
+            .has_exl3 = has_exl3,
         };
     }
 
+    pub fn collectExl3(m: *Model, a: std.mem.Allocator) ![]*Exl3Mat {
+        var list: std.ArrayList(*Exl3Mat) = .empty;
+        errdefer list.deinit(a);
+        for (m.layers) |*lay| {
+            const ptrs = [_]*Linear{
+                &lay.q_proj, &lay.k_proj,   &lay.v_proj, &lay.gate_proj,
+                &lay.o_proj, &lay.mlp_gate, &lay.mlp_up, &lay.mlp_down,
+            };
+            for (ptrs) |lp| if (lp.* == .exl3) try list.append(a, &lp.exl3);
+        }
+        if (m.lm_head == .exl3) try list.append(a, &m.lm_head.exl3);
+        return list.toOwnedSlice(a);
+    }
+
     pub fn deinit(m: *Model) void {
+        for (m.owned.items) |b| b.deinit();
+        m.owned.deinit(m.a);
         m.a.free(m.layers);
     }
 };
