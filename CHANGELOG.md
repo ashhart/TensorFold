@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Index rows and refs in `engram_io.Scheduler` for O(1) membership checks without changing scheduling order (Carries #10755) (#10767)
+
 - Bring Muse-Glimmer-1.5 Metal 4 BF16 path to roofline with fused norms/QKVG/SwiGLU, Split-K NAX attention, and DFlash-2 Q4 LM head (Carries #10726) (#10766)
 
 - Update remaining 7_168 Vulkan ceiling expectation in `web/tests/test_hardware_estimator.py` to 8_192 (#10763)
