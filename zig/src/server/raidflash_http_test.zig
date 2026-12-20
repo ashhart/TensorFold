@@ -180,3 +180,25 @@ test "RAIDFLASH HTTP: envelope only — 400, health, one POST" {
     const nixl_err = nixl_j.get("error") orelse return error.NoErrorBlock;
     try t.expect(std.mem.indexOf(u8, nixl_err.strField("message") orelse "", "nixl") != null);
 }
+
+test "RAIDFLASH HTTP: inject route — 400 sin job_id/tokens, 404 job inexistente" {
+    var engine: Engine = .{};
+    var h: Harness = .{};
+    try h.start(&engine);
+    defer h.deinit();
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const no_job = try h.request(a, "/v1/raidflash/inject", "{\"lane\":1,\"tokens\":[1,2]}");
+    try expectStatus(no_job, 400);
+    const no_job_j = try jsonBody(a, no_job);
+    const no_job_err = no_job_j.get("error") orelse return error.NoErrorBlock;
+    try t.expect(std.mem.indexOf(u8, no_job_err.strField("message") orelse "", "job_id") != null);
+
+    const no_tokens = try h.request(a, "/v1/raidflash/inject", "{\"job_id\":42,\"lane\":1}");
+    try expectStatus(no_tokens, 400);
+
+    const ghost = try h.request(a, "/v1/raidflash/inject", "{\"job_id\":42,\"lane\":1,\"tokens\":[1,2]}");
+    try expectStatus(ghost, 404);
+}
