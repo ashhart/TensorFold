@@ -133,7 +133,8 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     }) }));
     b.step("test-tfq3-mma-contract-host", "TFQ3 MMA MoE contract decode, plans, intervals and stress sums without a GPU").dependOn(&tfq3_mma.step);
     step.dependOn(&tfq3_mma.step);
-    step.dependOn(@import("tfq3_grouped_cuda_host.zig").step(b, host, cuda, mods.core));
+    const tfq3_grouped = @import("tfq3_grouped_cuda_host.zig").step(b, host, cuda, mods.core);
+    if (tfq3_grouped) |run_grouped| step.dependOn(run_grouped);
     const reference_step = b.step("test-cuda-reference", "CUDA's FP64 comparison with CPU-only readback (no GPU)");
     const projection_step = b.step("test-cuda-projection-fixture", "Projection fixture dispatch controls with CPU-only CUDA calls");
     for ([_]std.builtin.OptimizeMode{ .debug, .fast }) |mode| {

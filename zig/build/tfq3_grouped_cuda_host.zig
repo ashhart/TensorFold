@@ -10,13 +10,20 @@ const sources = [_][]const u8{
     @embedFile("../kernels/cuda/tfq3_dense_pdl.cuh"),
 };
 
-/// The contract's test step: the generated source joins a test module that imports `cuda` and `core`.
+/// The contract's test step (generated source in a module importing `cuda`, `core`), or null without IEEE binary128.
 pub fn step(
     b: *std.Build,
     host: std.Build.ResolvedTarget,
     cuda: *std.Build.Module,
     core: *std.Build.Module,
-) *std.Build.Step {
+) ?*std.Build.Step {
+    const name = "test-tfq3-grouped-contract-host";
+    if (host.result.cpu.arch != .x86_64 and (host.result.cTypeBitSize(.longdouble) orelse 0) != 128) {
+        // Apple silicon's long double is binary64, so the oracle's static_assert would stop every `zig build test`.
+        const fail = b.addFail(name ++ " needs IEEE binary128: an x86_64 host or a 128-bit long double");
+        b.step(name, "TFQ3 grouped CUDA bodies on host threads (needs IEEE binary128)").dependOn(&fail.step);
+        return null;
+    }
     const text = generate(b.allocator) catch |e| std.debug.panic("TFQ3 grouped CUDA host translation: {t}", .{e});
     const root = b.createModule(.{
         .root_source_file = b.path("zig/tests/cuda/contract_tfq3_grouped_host.zig"),
@@ -36,10 +43,7 @@ pub fn step(
     };
     root.addCSourceFile(.{ .file = b.addWriteFiles().add("tfq3_grouped_cuda_host.cpp", text), .flags = flags });
     const run = b.addRunArtifact(b.addTest(.{ .root_module = root }));
-    const out = b.step(
-        "test-tfq3-grouped-contract-host",
-        "TFQ3 grouped MoE and fused SwiGLU CUDA bodies' output bytes on host threads",
-    );
+    const out = b.step(name, "TFQ3 grouped MoE and fused SwiGLU CUDA bodies' output bytes on host threads");
     out.dependOn(&run.step);
     return out;
 }
