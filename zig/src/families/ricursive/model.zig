@@ -77,16 +77,10 @@ pub const Model = struct {
         {
             const src = try attentionSource(m.device, gpa, &m.config);
             defer gpa.free(src);
-            const lib = try mtl.Library.fromSource(m.device, src, mtl.CompileOptions.mlx());
-            defer lib.deinit();
-            m.prompt_attn = try mtl.Pipeline.init(m.device, lib, "rc_prompt_attention", false);
+            m.prompt_attn = try mtl.Pipeline.fromSource(m.device, src, mtl.CompileOptions.mlx(), "rc_prompt_attention");
         }
         errdefer m.prompt_attn.deinit();
-        {
-            const lib = try mtl.Library.fromSource(m.device, ks.nemotron_sample, mtl.CompileOptions.mlx());
-            defer lib.deinit();
-            m.sample_full = try mtl.Pipeline.init(m.device, lib, "tf_sample_full", false);
-        }
+        m.sample_full = try mtl.Pipeline.fromSource(m.device, ks.nemotron_sample, mtl.CompileOptions.mlx(), "tf_sample_full");
         errdefer m.sample_full.deinit();
         {
             const body = try frags.source(m.device, gpa, ks.llama_gemm);
