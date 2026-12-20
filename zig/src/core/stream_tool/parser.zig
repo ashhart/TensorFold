@@ -13,6 +13,7 @@ const isSpace = dialects.isSpace;
 
 const types = @import("types.zig");
 const utf8 = @import("utf8.zig");
+const typed_value = @import("typed_value.zig");
 const InternalError = Sink.Error || error{ArgumentLimit};
 const max_slots = types.max_slots;
 const max_attr = types.max_attr;
@@ -50,13 +51,13 @@ pub const StreamParser = struct {
     next_index: u32 = 0,
     block_committed: bool = false,
     first_param: bool = true,
-    key_len: usize = 0,
     attr: [max_attr]u8 = undefined,
     attr_len: usize = 0,
     raw_value: bool = false,
     value_started: bool = false,
     value_closed: bool = false,
     newline_held: bool = false,
+    held: typed_value.Held,
     /// Pattern bytes compared so far; tests use it to show the parse stays linear in the input length.
     work: u64 = 0,
 
@@ -80,6 +81,8 @@ pub const StreamParser = struct {
         const out = try gpa.alloc(u8, cfg.scratch_bytes);
         errdefer gpa.free(out);
         const raw = try gpa.alloc(u8, cfg.max_header_bytes);
+        errdefer gpa.free(raw);
+        const held = try typed_value.Held.init(gpa, cfg.typer, cfg.max_name_bytes);
         return .{
             .gpa = gpa,
             .stops = stops,
@@ -88,6 +91,7 @@ pub const StreamParser = struct {
             .max_args = cfg.max_argument_bytes,
             .out = .{ .bytes = out },
             .raw = raw,
+            .held = held,
             .state = if (cfg.think and cfg.starts_in_thinking) .thinking else .text,
         };
     }
@@ -97,6 +101,7 @@ pub const StreamParser = struct {
         self.gpa.free(self.stops);
         self.gpa.free(self.out.bytes);
         self.gpa.free(self.raw);
+        self.held.deinit(self.gpa);
         self.* = undefined;
     }
 
@@ -243,7 +248,7 @@ pub const StreamParser = struct {
             .param_open => {
                 if (!self.first_param) try self.putAll(.args, ",", sink);
                 try self.putAll(.args, "\"", sink);
-                self.key_len = 0;
+                self.held.key_len = 0;
                 self.state = .key;
             },
             .param_close => {
@@ -252,6 +257,8 @@ pub const StreamParser = struct {
                         _ = try self.malformed(sink);
                         return;
                     }
+                } else if (self.held.on) {
+                    if (!try self.closeTyped(sink)) return;
                 } else try self.putAll(.args, "\"", sink);
                 self.first_param = false;
                 self.state = .body;
@@ -395,7 +402,7 @@ pub const StreamParser = struct {
     fn keyByte(self: *StreamParser, b: u8, sink: Sink) InternalError!Step {
         const quoted = self.tags().quoted;
         if (b == @as(u8, if (quoted) '"' else '>')) {
-            if (self.key_len == 0) return self.malformed(sink);
+            if (self.held.key_len == 0) return self.malformed(sink);
             try self.putAll(.args, "\":", sink);
             if (quoted) {
                 self.attr_len = 0;
@@ -404,8 +411,9 @@ pub const StreamParser = struct {
             return .consumed;
         }
         const need = std.unicode.utf8ByteSequenceLength(b) catch 1;
-        if (!dialects.isNameByte(b) or need > self.max_name - self.key_len) return self.malformed(sink);
-        self.key_len += 1;
+        if (!dialects.isNameByte(b) or need > self.max_name - self.held.key_len) return self.malformed(sink);
+        self.held.key[self.held.key_len] = b;
+        self.held.key_len += 1;
         try self.put(.args, b, sink);
         return .consumed;
     }
@@ -416,7 +424,9 @@ pub const StreamParser = struct {
         self.value_closed = false;
         self.newline_held = false;
         self.scan = .{};
-        if (!raw) try self.putAll(.args, "\"", sink);
+        // the name stays in `raw` from its commit until the call ends: nothing appends to `raw` inside a call
+        const typed = try self.held.open(self.raw[self.name_start..self.name_end], !raw and !self.tags().quoted);
+        if (!raw and !typed) try self.putAll(.args, "\"", sink);
         self.state = .value;
     }
 
@@ -438,6 +448,10 @@ pub const StreamParser = struct {
     }
 
     fn valueOut(self: *StreamParser, b: u8, sink: Sink) InternalError!Step {
+        if (self.held.on) {
+            try self.keep(b, sink);
+            return .consumed;
+        }
         if (!self.raw_value) {
             var buf: [6]u8 = undefined;
             try self.putAll(.args, dialects.escape(b, &buf), sink);
@@ -532,14 +546,35 @@ pub const StreamParser = struct {
         return true;
     }
 
+    /// A typed value's byte, held until its close; the held bytes count toward the argument limit.
+    fn keep(self: *StreamParser, b: u8, sink: Sink) InternalError!void {
+        if (self.held.bytes.items.len >= self.max_args - self.argument_bytes) return self.overLimit(sink);
+        try self.held.bytes.append(self.gpa, b);
+    }
+
+    /// Sends a typed value's JSON text in scratch-sized pieces once all of it fits; false when the call was dropped.
+    fn closeTyped(self: *StreamParser, sink: Sink) InternalError!bool {
+        const text = (try self.held.encode(self.gpa)) orelse {
+            _ = try self.malformed(sink);
+            return false;
+        };
+        if (text.len > self.max_args - self.argument_bytes) try self.overLimit(sink);
+        try self.flushAll(sink);
+        try typed_value.send(sink, self.call.?, text, self.out.bytes.len);
+        self.argument_bytes += text.len;
+        return true;
+    }
+
+    fn overLimit(self: *StreamParser, sink: Sink) InternalError!void {
+        try self.dropCall(.argument_limit, sink);
+        self.state = .done;
+        return error.ArgumentLimit;
+    }
+
     fn put(self: *StreamParser, channel: Channel, b: u8, sink: Sink) InternalError!void {
         if (channel == .args) {
             const need = std.unicode.utf8ByteSequenceLength(b) catch 1;
-            if (need > self.max_args - self.argument_bytes) {
-                try self.dropCall(.argument_limit, sink);
-                self.state = .done;
-                return error.ArgumentLimit;
-            }
+            if (need > self.max_args - self.argument_bytes) return self.overLimit(sink);
             self.argument_bytes += 1;
         }
         try self.out.put(channel, if (channel == .args) self.call.? else 0, b, sink);

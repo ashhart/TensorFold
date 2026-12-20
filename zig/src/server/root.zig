@@ -554,6 +554,7 @@ test {
     _ = @import("stream_tool_wire_test.zig");
     _ = @import("stream_tool_order_test.zig");
     _ = @import("stream_tool_capability_test.zig");
+    _ = @import("stream_tool_schema_test.zig");
     _ = @import("speech_edit.zig");
     _ = @import("responses_translate.zig");
     _ = @import("tool_schema.zig");

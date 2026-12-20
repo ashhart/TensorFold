@@ -9,6 +9,7 @@ pub const Sink = events.Sink;
 pub const Collector = events.Collector;
 pub const StreamParser = parser.StreamParser;
 pub const Config = parser.Config;
+pub const Typer = @import("types.zig").Typer;
 
 test {
     _ = events;
@@ -19,4 +20,5 @@ test {
     _ = @import("stream_tool_test.zig");
     _ = @import("stream_tool_bounds_test.zig");
     _ = @import("closure_test.zig");
+    _ = @import("typed_value_test.zig");
 }
