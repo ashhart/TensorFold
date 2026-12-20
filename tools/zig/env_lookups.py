@@ -198,7 +198,6 @@ NOT_READ: dict[str, str] = {
         "ZE_DRIVERS", "ZE_LIBRARY_PATH")},
     **{n: "set for the coding agent `tensorfold launch` starts, not read" for n in (
         "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL", "TENSORFOLD_BASE_URL")},
-    "HF_HUB_OFFLINE": "set for benchmark child servers, not read",
     "TENSORFOLD_NO_UPDATE_CHECK": "set for benchmark child servers, not read",
     "TF_QWEN4_KV_PAGES": "the opt-in Qwen4 KV page switch: parsed and refused by name in tests; no serving path reads it until the paged-KV integration lands",
     "TENSORFOLD_BIN": "set for the web app's child process, not read",

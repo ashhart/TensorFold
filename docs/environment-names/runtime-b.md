@@ -233,6 +233,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TMPDIR` | release, tool, test | writes |
 | `USERPROFILE` | release, tool, test | writes-content, loads |
 | `WSL_DISTRO_NAME` | release, tool, test | other |
+| `XDG_CONFIG_HOME` | release, tool, test | writes, loads |
 | `XPU_A8` | tool, test | other |
 | `XPU_A8_BITS` | tool, test | other |
 | `XPU_A8_PROJ` | tool | other |

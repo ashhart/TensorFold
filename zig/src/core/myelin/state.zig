@@ -246,6 +246,7 @@ pub const State = struct {
     prefill_head: usize = 0,
     prefill_count: usize = 0,
     policy: PolicyState = .{},
+    hive: @import("hive_sync.zig").StatusView = .{},
     total_compiled: u64 = 0,
     total_promoted: u64 = 0,
     total_rejected: u64 = 0,

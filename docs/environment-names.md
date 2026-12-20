@@ -164,6 +164,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `HF_ENDPOINT` | release, tool, test | other |
 | `HF_HOME` | release, tool, test | writes, loads |
 | `HF_HUB_CACHE` | release, tool, test | writes, loads |
+| `HF_HUB_OFFLINE` | release, tool, test | other |
 | `HF_TOKEN` | release, tool, test | other |
 | `HF_TOKEN_PATH` | release, tool, test | loads |
 | `HIP_VISIBLE_DEVICES` | release, tool, test | other |

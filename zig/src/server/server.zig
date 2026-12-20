@@ -108,6 +108,7 @@ pub const Server = struct {
     video_jobs: @import("video_jobs.zig").Manager = .{},
     ws_cache_bytes: std.atomic.Value(usize) = .init(0), // Responses socket cache bytes (ws_cache.zig)
     media_jobs: @import("media_job_service.zig").Service = .{},
+    myelin_hive: @import("myelin_hive.zig").State = .{},
     workspace: ?*@import("workspace.zig").Service = null,
     tool_ids: @import("ids.zig").Key, // every tool-call id's and cache salt's key: the config's, else this server's own
     next_id: std.atomic.Value(u64) = .init(1),
