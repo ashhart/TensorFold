@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add Tekken v15 HF ByteLevel grammar metadata, parallel 15-node Tree-MTP transitions, Mistral auto tool grammar/scanner fixes, and stall test barrier (#10805)
+
 - Add independent HF/PyTorch Day-0 parity harness with 6 Metal+CUDA dense/MoE receipts and fix day0_add_norm reduction invariance (#10808)
 
 - server: normalize developer role across Chat, Responses and Messages routes and wire per-mode sampling defaults (#10580)
