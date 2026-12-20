@@ -387,11 +387,17 @@ test "Flash Next FP8 switch: decode 16-pair vs prompt 64-pair host emulation mat
     }
 }
 
-test "Flash Next FP8 switch: fp8_experts.cu source anchors confirm shared scale block and fmaf order" {
+test "Flash Next FP8 switch: fp8_experts.cu's shared parts confirm the scale block and fmaf order" {
     try std.testing.expectEqual(@as(usize, 64), cuda.experts.promptTile(.fp8g));
-    const src = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "zig/kernels/cuda/fp8_experts.cu", std.testing.allocator, .limited(64 * 1024));
-    defer std.testing.allocator.free(src);
+    const a = std.testing.allocator;
+    const unit = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "zig/kernels/cuda/fp8_experts.cu", a, .limited(64 * 1024));
+    defer a.free(unit);
+    try std.testing.expect(std.mem.indexOf(u8, unit, "#include \"fp8_experts_parts.cuh\"") != null);
+    const src = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "zig/kernels/cuda/fp8_experts_parts.cuh", a, .limited(64 * 1024));
+    defer a.free(src);
     try std.testing.expect(std.mem.indexOf(u8, src, "static_assert(RW * RT * 16 == 64, \"a prompt item holds 64 pairs\");") != null);
-    try std.testing.expect(std.mem.indexOf(u8, src, "acc[m][0][j][q] = fmaf(part[m][j][q], s, acc[m][0][j][q]);") != null);
-    try std.testing.expect(std.mem.indexOf(u8, src, "acc[m][r][j][q] = fmaf(part[m][r][j][q], s, acc[m][r][j][q]);") != null);
+    try std.testing.expect(std.mem.indexOf(u8, src, "acc[0] = fmaf(part[0], sa, acc[0]);") != null);
+    try std.testing.expect(std.mem.indexOf(u8, src, "acc[3] = fmaf(part[3], sb, acc[3]);") != null);
+    try std.testing.expect(std.mem.indexOf(u8, src, "block_fma(acc[m][0][j], part[m][j], sa, sb);") != null);
+    try std.testing.expect(std.mem.indexOf(u8, src, "block_fma(acc[m][r][j], part[m][r][j], sa, sb);") != null);
 }

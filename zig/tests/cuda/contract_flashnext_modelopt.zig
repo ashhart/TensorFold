@@ -16,7 +16,7 @@ fn depth(s: c.Shape) usize {
 }
 
 /// Stress weights: integers 1 to 7 over the first half of each row and their negatives over the second.
-fn stress(rng: std.Random, n: usize, k: usize, out: []f32) void {
+pub fn stress(rng: std.Random, n: usize, k: usize, out: []f32) void {
     for (0..n) |j| for (0..k / 2) |i| {
         const v: f32 = @floatFromInt(1 + rng.uintLessThan(u32, 7));
         out[j * k + i] = v;
@@ -338,7 +338,7 @@ pub const EpPicks = struct {
 };
 
 /// The E4M3 code of an integer the stress weights use (1 to 7 and their negatives).
-fn codeOf(v: f32) !u8 {
+pub fn codeOf(v: f32) !u8 {
     for (0..256) |i| if (core.quant.fp8.e4m3(@intCast(i)) == v) return @intCast(i);
     return error.NotE4m3;
 }
