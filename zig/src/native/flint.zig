@@ -128,7 +128,9 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     errdefer h.core.deinit();
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = served, .context_window = @intCast(window), .prefill_step = fl.state.prompt_rows, .structures = true, .logprobs = true, .draft_sources = .{ .drafter = if (draft != null) .{ .kind = "DFlash2", .name = o.drafter_name orelse o.drafter.? } else null } });
     // prompt chunks change arithmetic with their rows
-    lane_host.attachPromptCache(Host, h, gpa, lane_host.cacheCap(o.prompt_cache_gib, budget), target_budget, .{ .lookahead = 0, .planned = true, .grid = fl.state.prompt_rows, .min_prompt = 0 });
+    h.cache = null;
+    h.cache_cap = lane_host.cacheCap(o.prompt_cache_gib, budget);
+    lane_host.attachPromptCache(Host, h, gpa, target_budget, .{ .lookahead = 0, .planned = true, .grid = fl.state.prompt_rows, .min_prompt = 0 });
     errdefer if (h.cache) |*store| store.deinit();
     try fl.residency.hold(h);
     errdefer fl.residency.drop(h);

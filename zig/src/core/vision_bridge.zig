@@ -46,10 +46,10 @@ pub fn VideoAdapter(comptime Sink: type, comptime Source: type) type {
 }
 
 test "vision_bridge: preparedImage and preparedGroups preserve patch metadata" {
-    const Local = struct { pixels: []const f32, gh: u32, gw: u32, tokens: u32, hash: [32]u8 };
-    const pix = [_]f32{ 1.0, 2.0 };
+    const Local = struct { pixels: []f32, gh: u32, gw: u32, tokens: u32, hash: u64 };
+    var pix = [_]f32{ 1.0, 2.0 };
     const items = [_]Local{
-        .{ .pixels = &pix, .gh = 4, .gw = 6, .tokens = 12, .hash = @splat(0x5a) },
+        .{ .pixels = &pix, .gh = 4, .gw = 6, .tokens = 12, .hash = 0x5a5a_1234 },
     };
     const groups = try preparedGroups(std.testing.allocator, &items);
     defer std.testing.allocator.free(groups);
