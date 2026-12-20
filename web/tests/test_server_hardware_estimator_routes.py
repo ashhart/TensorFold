@@ -277,7 +277,7 @@ def test_hardware_estimator_routes_accept_and_validate_cuda_sm(tmp_path, monkeyp
 
     presets = client.get("/api/hardware/estimator/presets")
     assert presets.status_code == 200
-    assert presets.json()["cuda_release_sms"] == [80, 86, 120, 121]
+    assert presets.json()["cuda_release_sms"] == [80, 86, 110, 120, 121]
 
     get_ok = client.get("/api/hardware/estimator", params={"backend": "cuda", "memory_gb": 48, "cuda_sm": 86})
     assert get_ok.status_code == 200
@@ -292,3 +292,14 @@ def test_hardware_estimator_routes_accept_and_validate_cuda_sm(tmp_path, monkeyp
 
     post_bad = client.post("/api/hardware/estimator", json={"backend": "cuda", "memory_gb": 48, "cuda_sm": 69})
     assert post_bad.status_code == 400
+
+
+def test_estimator_preset_rejects_custom_fields_for_both_methods(tmp_path, monkeypatch):
+    client = _app_client(tmp_path, monkeypatch)
+    url = "/api/hardware/estimator"
+    for preset in ("apple-laptop-16gb", "rtx-a6000-48gb"):
+        for field in ({"cuda_sm": 75}, {"backend": "cuda"}, {"memory_gb": 48}, {"gpu_count": 1}, {"unified_memory": False}):
+            query = {"preset_id": preset, **field}
+            get, post = client.get(url, params=query), client.post(url, json=query)
+            assert get.status_code == post.status_code == 400
+            assert get.json()["detail"] == post.json()["detail"]

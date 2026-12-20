@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from .fit import CUDA_RELEASE_SMS, classify_cuda_sm, cuda_sm_notices, validate_cuda_sm
+from .fit import CudaAdmission, classify_cuda_sm, cuda_sm_notices, validate_cuda_sm
 
 GIB, METAL_MARGIN_GB, CPU_SHARE_PERCENT, CPU_MARGIN_GB = 1024**3, 2.0, 70, 2.0
 COMFORT_ROOM_GB, MAC_RAISED_RESERVE_GB = 4.0, 8.0
@@ -43,6 +43,7 @@ NATIVE_BACKEND_FAMILIES: dict[str, frozenset[str]] = {
     "vulkan": frozenset({"qwen3_5"}), "cpu": frozenset({"qwen3_5"}),
 }
 NATIVE_TP_WORLDS: dict[tuple[str, str], tuple[int, ...]] = {
+    ("cuda", "muse_spark"): (2,),
     ("cuda", "nemotron_h"): (1, 2, 4, 8), ("cuda", "qwen4_exp"): (1, 2, 4), ("cuda", "glm5_next"): (1, 2, 4, 8),
     ("hip", "qwen3_5"): (1, 2, 4, 8), ("hip", "qwen3_5_moe"): (1, 2, 4, 8), ("hip", "nemotron_h"): (1, 2, 4, 8), ("hip", "qwen4_exp"): (1, 2, 4, 8),
 }
@@ -409,17 +410,23 @@ def _evaluate_model(spec: ModelSpec, hw: EstimatedHardware) -> tuple[ModelEstima
     context_kv_gb = round((effective_ctx * kv_bytes_per_token) / GIB, 4)
     fixed_state_gb = round(fixed_bytes / GIB, 4)
     required_gb = round(resident_gb + context_kv_gb + fixed_state_gb, 2)
-    model_tp = max((w for w in supported_tp_worlds(hw.backend, spec.family, spec.has_drafter) if w <= hw.effective_gpu_count), default=1)
+    worlds = (1,) if hw.cuda_sm == 110 else supported_tp_worlds(hw.backend, spec.family, spec.has_drafter)
+    model_tp = max((w for w in worlds if w <= hw.effective_gpu_count), default=1)
     budget_gb, headroom_gb = round(hw.per_device_usable_gb * model_tp, 2), round(hw.per_device_usable_gb * model_tp - required_gb, 2)
     cap_note = f" (capped from {hw.context_tokens:,} to {hw.backend.upper()} {effective_ctx:,} limit)" if context_capped else ""
     tp_note = f" Single-GPU on {hw.backend.upper()} (--tp unsupported for {spec.family})." if (hw.effective_gpu_count > 1 and model_tp == 1) else ""
     vk_note = " Vulkan state excludes logits, arena, and staging overhead." if cost_basis == "native_state_lower_bound" else ""
 
-    sm_status, sm_note = classify_cuda_sm(hw.cuda_sm, spec.quant_label) if hw.backend == "cuda" else (None, "")
+    admission = classify_cuda_sm(hw.cuda_sm, spec.family, spec.quant_label, spec.model_id, spec.has_drafter) if hw.backend == "cuda" else CudaAdmission()
+    sm_status, sm_note = admission.status, admission.note
     if hw.backend not in spec.backends:
         supported = ", ".join(b.upper() for b in spec.backends) if spec.backends else "none verified"
         fit_level, fit_badge, sm_status = "incompatible", "Backend unsupported", None
         fit_reason = f"{spec.name} ({spec.family or 'unverified'}) is not admitted on {hw.backend.upper()} (supported: {supported})."
+    elif admission.refusal:
+        fit_level, fit_badge, fit_reason = "incompatible", "CUDA unsupported", admission.refusal
+    elif model_tp not in worlds:
+        fit_level, fit_badge, fit_reason = "needs_more_memory", "Needs 2 GPUs", "Muse Spark requires two sm_121 GB10 ranks."
     elif model_tp < spec.min_gpus:
         fit_level, fit_badge = "needs_more_memory", f"Needs {spec.min_gpus} GPUs"
         fit_reason = f"{spec.name} requires {spec.min_gpus} GPUs/nodes (~{required_gb:.1f} GB at {effective_ctx:,} ctx).{sm_note}"
@@ -438,12 +445,17 @@ def _evaluate_model(spec: ModelSpec, hw: EstimatedHardware) -> tuple[ModelEstima
 
     pull_target = f"{spec.model_id}@{spec.revision}" if spec.revision else spec.model_id
     serve_parts = ["tensorfold", "serve", shlex.quote(spec.model_id)]
-    if model_tp > 1:
+    if spec.family == "muse_spark" and hw.backend == "cuda":
+        serve_parts = ["TF_TP_WORLD=2", "TF_TP_RANK=0", "tensorfold", "serve", "--model", shlex.quote(spec.model_id)]
+        launch_mode, launch_note = "multi_rank_template", "Set TF_TP_MASTER, TF_TP_PORT and TF_RANK_SECRET_FILE on both ranks. Start tf-muse follow on rank 1 first."
+    elif model_tp > 1:
         serve_parts.extend(["--tp", str(model_tp), "--rank", "0", *(["--master", "RANK0_HOST"] if hw.backend == "hip" else [])])
         launch_mode = "multi_rank_template"
         launch_note = f"Template for rank 0 of {model_tp}; launch follower ranks (--rank 1..{model_tp - 1}) with matching --master."
     else:
         launch_mode, launch_note = "direct", "Single-device launch command carrying explicit priced --context."
+    if hw.cuda_sm == 110 and spec.family == "qwen3_5" and not admission.refusal:
+        serve_parts.extend(["--drafter", "z-lab/Qwen3.8-27B-DFlash2", "--drafter-bits", "4"])
     serve_parts.extend(["--context", str(effective_ctx)])
 
     tier = FIT_TIER_WEIGHT[fit_level]
@@ -526,7 +538,7 @@ def estimate_hardware(
     fitting = [i for i in ranked if i.fit_level in {"fits_easily", "tight"}]
     recommended = fitting[0] if fitting else None
     if recommended is None:
-        notices.append("No native checkpoint fits this memory and backend combination without lowering context.")
+        notices.append("No checkpoint fits the selected hardware, backend and context.")
     return EstimateReport(hardware=hw, recommended=recommended, fitting=fitting, ranked=ranked, notices=notices)
 
 
@@ -546,6 +558,8 @@ def estimate_from_payload(payload: Mapping[str, Any]) -> EstimateReport:
     check_nesting_depth(payload)
     ctx, catalog = payload.get("context_tokens", DEFAULT_CONTEXT_TOKENS), payload.get("catalog")
     if payload.get("preset_id") is not None:
+        if any(payload.get(key) is not None for key in ("backend", "memory_gb", "gpu_count", "unified_memory", "cuda_sm")):
+            raise ValueError("Specify either preset_id or custom hardware parameters, not both")
         return estimate_preset(payload["preset_id"], context_tokens=ctx, catalog=catalog)
     return estimate_hardware(backend=payload.get("backend"), memory_gb=payload.get("memory_gb"), gpu_count=payload.get("gpu_count", 1),
                              context_tokens=ctx, unified_memory=payload.get("unified_memory"), label=payload.get("label"), catalog=catalog,
