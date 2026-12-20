@@ -428,7 +428,12 @@ __device__ __forceinline__ void prompt_tiles(const __nv_bfloat16* __restrict__ X
           sc[m][h] = reinterpret_cast<const uint2*>(ws + m * BLOCK4 + 32)[(gq >> 1) * 2 + h];
         }
       }
-#pragma unroll
+#if __CUDA_ARCH__ >= 890
+constexpr int H_UNROLL = (FACT && EPI == 2) ? 1 : 2;
+#else
+constexpr int H_UNROLL = 2;
+#endif
+#pragma unroll(H_UNROLL)
       for (int h = 0; h < 2; ++h) {
         uint2 xa[TA], xb[TA];
         const int u = gi * 8 + h * 4 + t;  // the 8-byte unit holding lane t's inputs 16h + 4t .. + 3 of group gi
