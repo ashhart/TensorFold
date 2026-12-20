@@ -224,6 +224,8 @@ pub const flashnext_gx_mb2 = @embedFile("decode/fn_gx_mb2.metal");
 pub const glm = @import("glm/kernels.zig");
 /// GLM-5.3-Flash's glue: MLX's arithmetic where the Python family calls MLX ops; selection, argmax, small steps.
 pub const glm_glue = core_copy_u32 ++ inlined(@embedFile("glm/glue.metal"), "rms_row.metal", rms_row);
+/// Intact 8-bit/64 kv_b decode/verify absorb and unabsorb kernels (glm/forward.zig).
+pub const glm_kvb_q8 = @embedFile("glm_kvb_q8.metal");
 /// Fused MTP embedding+enorm+hnorm prep and fused 4-bit/64 greedy LM head+top1 kernels.
 pub const glm_mtp_opt = @embedFile("glm/mtp_opt.metal");
 /// GLM-5.3-Flash opt-in float32 activation kernels: linear, hyper-connections, KDA, MLA and draw.

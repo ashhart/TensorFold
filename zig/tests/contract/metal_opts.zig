@@ -2,6 +2,10 @@
 const std = @import("std");
 pub const usage = "usage: tf-kernel-contract [--only TEXT] [--no-gates] [--no-limits] [--offline DIR] [--seed N] [--repro] [--rotary-long] [--rotary-accuracy FILE]";
 pub const Opts = struct { only: ?[]const u8 = null, gates: bool = true, limits: bool = true, offline: ?[]const u8 = null, seed: u64 = 0x6b63, repro: bool = false, rotary_long: bool = false, rotary_accuracy: ?[]const u8 = null };
+pub fn wanted(o: Opts, name: []const u8) bool {
+    const only = o.only orelse return true;
+    return std.mem.indexOf(u8, name, only) != null;
+}
 pub fn parse(args: []const [:0]const u8) !Opts {
     var o = Opts{};
     var i: usize = 1;
