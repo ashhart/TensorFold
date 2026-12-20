@@ -63,7 +63,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     errdefer model.deinit();
     // refusals that return null free what they hold themselves: errdefer runs only for errors
     const ram = lane_host.hostRamBytes();
-    const text = lane_host.envSpan("SPARK_LOAD_LIMIT_GB");
+    const text = @import("sys").environment.rawText("SPARK_LOAD_LIMIT_GB");
     const budget = fl.budget.caches(ram, model.device.maxWorkingSet(), text, retainedBytes(model.checkpoint.residentBytes(), model.weights.stacked.items, model.inv) + fl.budget.scratch) catch {
         model.deinit();
         problem.* = "SPARK_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0 and at most this Mac's RAM, or unset it for 75% of RAM";
