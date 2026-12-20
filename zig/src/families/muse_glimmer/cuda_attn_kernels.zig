@@ -122,6 +122,31 @@ pub fn launchGqaFlashMma(
     splits: u32,
     sm_scale: f32,
 ) !void {
+    return launchGqaFlashMmaEx(o, s, rows, q, k_cache, v_cache, gate, out, positions, 0, 0, part_o, part_m, part_l, q_heads, kv_heads, kv_slots, ring_window, splits, sm_scale);
+}
+
+pub fn launchGqaFlashMmaEx(
+    o: anytype,
+    s: cuda.Stream,
+    rows: u32,
+    q: u64,
+    k_cache: u64,
+    v_cache: u64,
+    gate: u64,
+    out: u64,
+    positions: u64,
+    tree_masks: u64,
+    tree_base_dev: u64,
+    part_o: u64,
+    part_m: u64,
+    part_l: u64,
+    q_heads: u32,
+    kv_heads: u32,
+    kv_slots: u64,
+    ring_window: u32,
+    splits: u32,
+    sm_scale: f32,
+) !void {
     if (rows == 0) return;
     const group: u32 = q_heads / kv_heads;
     const sub_groups: u32 = (group + 3) >> 2;
@@ -137,6 +162,8 @@ pub fn launchGqaFlashMma(
     a1.add(part_m);
     a1.add(part_l);
     a1.add(positions);
+    a1.add(tree_masks);
+    a1.add(tree_base_dev);
     a1.add(@as(i32, @intCast(rows)));
     a1.add(@as(i32, @intCast(q_heads)));
     a1.add(@as(i32, @intCast(kv_heads)));

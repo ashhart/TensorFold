@@ -259,3 +259,32 @@ test "gpu_rule subset sampling matches full vocab gpu_full.draw bit-for-bit" {
         try std.testing.expectEqual(want, got);
     }
 }
+
+test "cuda_tree: buildTreeMeta, packPathNibbles, isChainDraftParents, and makeParams contracts" {
+    const t = std.testing;
+    const tr = @import("cuda_tree.zig");
+    const parents = [_]i32{ -1, 0, 0, 1, 2, 3 };
+    var rope: [6]i64 = undefined;
+    var masks: [6]u16 = undefined;
+    try tr.buildTreeMeta(100, &parents, &rope, &masks);
+    try t.expectEqualSlices(i64, &.{ 100, 101, 101, 102, 102, 103 }, &rope);
+    try t.expectEqualSlices(u16, &.{ 0b000001, 0b000011, 0b000101, 0b001011, 0b010101, 0b101011 }, &masks);
+    try t.expectError(error.BadWindow, tr.buildTreeMeta(100, &.{ 0, 0 }, &rope, &masks));
+    try t.expectError(error.BadWindow, tr.buildTreeMeta(100, &.{ -1, 1 }, &rope, &masks));
+
+    try t.expect(tr.isChainDraftParents(&.{ -1, 0, 1, 2 }));
+    try t.expect(!tr.isChainDraftParents(&.{ -1, -1, 0, 1 }));
+    try t.expect(tr.isContiguousPath(&.{ 0, 1, 2 }));
+    try t.expect(!tr.isContiguousPath(&.{ 0, 2, 4 }));
+
+    const nibs = try tr.packPathNibbles(&.{ 0, 2, 4 }, 6);
+    try t.expectEqual(@as(u64, 0x420), nibs);
+    try t.expectError(error.BadWindow, tr.packPathNibbles(&.{ 1, 2 }, 6));
+    try t.expectError(error.BadWindow, tr.packPathNibbles(&.{ 0, 4, 2 }, 6));
+
+    const pg = tr.makeParams(50, null, 15);
+    try t.expectEqual(@as(f32, 0.0), pg.noise_w);
+    const ps = tr.makeParams(50, .{ .temperature = 1.0, .seed = 42, .top_p = 0.95, .top_k = 64 }, 15);
+    try t.expectEqual(@as(u64, 42), ps.seed);
+    try t.expectEqual(@as(f32, 0.7), ps.noise_w);
+}

@@ -73,7 +73,12 @@ pub fn run(
             const g_ptr = e.sc.gate + row_off * q_row_bytes;
             const a_ptr = e.sc.attn_out + row_off * q_row_bytes;
             const p_ptr = e.sc.positions + row_off * @sizeOf(i64);
-            try q4_ops.launchRopeKvWriteFast(e.s, c_rows, q_ptr, k_ptr, v_ptr, k_cache, v_cache, p_ptr, if (theta > 0.0) e.sc.rope_inv_freq else 0, @intCast(cfg.heads), @intCast(cfg.kv_heads), @intCast(cfg.head_dim), kv_slots, ring_win, qk_scale, rms_eps, dt);
+            if (e.active_tree) {
+                const tops = &(e.tree_ops orelse return error.BuiltWithoutKernels);
+                try tops.launchRopeKvWriteTree(e.s, c_rows, q_ptr, k_ptr, v_ptr, k_cache, v_cache, p_ptr, e.sc.tree_base_dev, if (theta > 0.0) e.sc.rope_inv_freq else 0, @intCast(cfg.heads), @intCast(cfg.kv_heads), @intCast(cfg.head_dim), kv_slots, ring_win, qk_scale, rms_eps, dt);
+            } else {
+                try q4_ops.launchRopeKvWriteFast(e.s, c_rows, q_ptr, k_ptr, v_ptr, k_cache, v_cache, p_ptr, if (theta > 0.0) e.sc.rope_inv_freq else 0, @intCast(cfg.heads), @intCast(cfg.kv_heads), @intCast(cfg.head_dim), kv_slots, ring_win, qk_scale, rms_eps, dt);
+            }
             try e.launchAttention(c_rows, q_ptr, k_cache, v_cache, g_ptr, a_ptr, p_ptr, kv_slots, ring_win, is_full);
             row_off += c_rows;
         }
