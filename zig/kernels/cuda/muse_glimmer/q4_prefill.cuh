@@ -7,10 +7,12 @@ namespace mg_q4 {
 
 __device__ __forceinline__ void ldmatrix_x4(
     uint32_t& a0, uint32_t& a1, uint32_t& a2, uint32_t& a3, uint32_t smem_addr) {
-    asm volatile(
-        "ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];\n"
-        : "=r"(a0), "=r"(a1), "=r"(a2), "=r"(a3)
-        : "r"(smem_addr));
+    uint32_t r[4];
+    qmm_frag::ldmatrix4(r, smem_addr);
+    a0 = r[0];
+    a1 = r[1];
+    a2 = r[2];
+    a3 = r[3];
 }
 
 // Bit-exact 0-ULP pair dequant using single-instruction I2F on XU pipe (identical to dequant_pair_bf162 for all 0..15).

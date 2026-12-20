@@ -1,4 +1,4 @@
-// Exact FP32 Top-K (k <= 128) matching lanes/gpu_rule.zig key(v * inv_t) order (0-spill, sm_80..sm_121).
+// Exact FP32 Top-K (k <= 128) matching the lane GPU rule key(v * inv_t) order (0-spill, sm_80..sm_121).
 #pragma once
 
 namespace mg_topk {
