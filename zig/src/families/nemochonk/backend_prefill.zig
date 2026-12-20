@@ -244,3 +244,22 @@ pub fn resetSlot(slot: *Slot, stream: ?*lanes.Stream) void {
     vis.reset();
     slot.* = .{ .stream = stream, .vis = vis };
 }
+
+pub fn keep(ptr: *anyopaque, windows: []const lanes.backend.Window, paths: []const []const u32) !void {
+    const m = Metal.fromPtr(ptr);
+    if (windows.len != paths.len) return error.NemochonkWindow;
+    if (windows.len == 1) {
+        const slot = try m.find(windows[0].stream);
+        if (m.slots[slot].tree_verified) return @import("backend_tree.zig").keepTree(m, slot, paths[0]);
+    }
+    for (windows, paths) |w, path| {
+        const slot = try m.find(w.stream);
+        if (path.len == 0 or path.len > w.rows() or m.slots[slot].verified != w.rows()) return error.NemochonkWindow;
+        for (path, 0..) |p, i| if (p != i) return error.NemochonkTreeUnsupported;
+    }
+    for (windows, paths) |w, path| {
+        const slot = try m.find(w.stream);
+        windowPosition(&m.state, slot, m.slots[slot], @intCast(path.len));
+        m.slots[slot].verified = 0;
+    }
+}
