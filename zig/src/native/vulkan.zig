@@ -117,6 +117,7 @@ fn bundle() fam.engine.ShaderBundle {
             .rope_bf16 = &sh.rope_bf16,
             .sdpa_rows_bf16 = &sh.sdpa_rows_bf16,
             .sdpa_rows_bf16_long = &sh.sdpa_rows_bf16_long,
+        .sdpa_indexed_bf16 = &sh.sdpa_indexed_bf16,
             .gate_bf16 = &sh.gate_bf16,
             .rope_f32 = &sh.rope_f32,
             .rope_f32_kcache = &sh.rope_f32_kcache,
