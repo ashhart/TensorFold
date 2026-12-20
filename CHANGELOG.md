@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fix Windows first-pass flakes in sleep_wake_wiring_test and multi-GiB sparse test fixtures (#10848)
+
 - glm(cuda): add opt-in TF_GLM_OVN_MLA_FUSEMERGE fused MLA chunk-and-merge kernels (#10593, carries #10470, thanks @BadAd84)
 
 - Load GPTQ group-128 int4 routed experts and LM head in Flash Next CUDA MoE and readout passes (BadAd84) (#10829)
