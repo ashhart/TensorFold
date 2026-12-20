@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- contract: the Metal limits check skips Inkling 2 EXL3 tensor-unit pipelines on GPUs without tensor units, as the loaders do (#10921). Thanks to @jishnuvenugopal.
+
 - nemochonk: support Flash-422B DFlash2 drafters (GQA<=16, wide_residual_readout taps, Flash verify costs) (#10924)
 
 - muse_glimmer(metal): add universal EXL3 support (mul1/mcg, padded lm_head, DFlash-2, vision) (#10707). Thanks to @mrv777.
