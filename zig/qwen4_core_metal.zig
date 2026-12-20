@@ -1,6 +1,8 @@
 //! The Metal family's imports alias the enclosing engine's single physical core owner.
 pub const replay_glue = @import("owner").flashnext_replay.glue_source;
 const owner = @import("owner");
+pub const api = @import("engine_api");
+pub const kv_pool = owner.kv_pool;
 pub const checkpoint = owner.checkpoint_host;
 pub const bf16_round = owner.bf16_round;
 pub const Checkpoint = checkpoint.Checkpoint;

@@ -15,6 +15,7 @@ pub fn Engine(comptime G: type) type {
     const Model = @import("model.zig").Model(B);
     const Scratch = @import("arena.zig").Arena(B);
     const State_ = @import("state.zig").State(B);
+    const Pages = @import("paged_pages.zig").Pages(B);
     const Batch = @import("batch_state.zig").Batch(State_);
     const LoopWeights = loop_w.DeviceWeights(B);
     return struct {
@@ -46,6 +47,7 @@ pub fn Engine(comptime G: type) type {
         trace: ?@import("node_trace.zig").Sink(B) = null,
         scratch: Scratch = undefined,
         plan: admission.Plan = undefined,
+        pages: ?*Pages = null,
         mapped_selection: ?@import("mapped_admission.zig").Selection = null,
         slots: []Slot = undefined,
         created: usize = 0,
@@ -126,6 +128,8 @@ pub fn Engine(comptime G: type) type {
             } else null;
             var hc_plan = try cascade_fwd.planOpen(G, a, io, dir, &e.c, o, want_passes, p);
             defer if (hc_plan) |*hp| hp.deinit(a);
+            if (admission.pagedExecutionRefusal(o.page_tokens != 0, loop_plan != null, hc_plan != null)) |why| return p.reject(why);
+
             const use_exl3 = e.c.quant.mode == .exl3;
             const use_tfp6 = if (@hasDecl(G, "usesTfp6")) !fitq_marked and !use_exl3 and e.c.experts > 0 and G.usesTfp6(a, io, dir) else false;
             // A named packed shard must fail before opening the dense checkpoint.
@@ -177,7 +181,7 @@ pub fn Engine(comptime G: type) type {
                 try admission.Plan.makeWithLayout(&e.c, G.kind, try std.math.add(u64, total, lp.weight_bytes), lp.layout, lp.scratch_bytes, placed_options, p)
             else if (hc_plan) |hp|
                 try cascade_fwd.makePlan(&e.c, G.kind, total, hp, placed_options, p)
-            else if (@hasDecl(G, "planFor"))
+            else if (placed_options.page_tokens != 0) try admission.Plan.makePaged(a, &e.c, G.kind, total, placed_options, p) else if (@hasDecl(G, "planFor"))
                 try G.planFor(b, &e.c, total, placed_options, p)
             else blk: {
                 break :blk admission.Plan.make(&e.c, G.kind, total, placed_options, p) catch |err| inner: {
@@ -200,7 +204,7 @@ pub fn Engine(comptime G: type) type {
             if (G.kind == .cuda and !use_fitq and !use_exl3 and !use_safetensors_moe) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
             // Lazy maps: the placed model holds copies alone, so nothing mapped so far is still read.
             if (e.reader.lazy) e.reader.checkpoint.unmapLazy(0);
-            e.gpu = try loader.load(a, b, &e.c, p);
+            e.gpu = if (@hasDecl(@TypeOf(loader), "loadWithPaging")) try loader.loadWithPaging(a, b, &e.c, p, e.plan.paged) else try loader.load(a, b, &e.c, p);
             e.stage = .gpu;
             if (use_fitq and @hasDecl(G, "loadFitq")) {
                 try e.gpu.loadFitq(a, &e.reader, e.plan.rows, p);
@@ -245,10 +249,11 @@ pub fn Engine(comptime G: type) type {
             e.scratch = try Scratch.open(b, e.plan.scratch, std.mem.alignForward(u64, e.plan.scratch, 16));
             e.stage = .scratch;
             const slot_layout = if (loop_plan) |lp| lp.layout else try state_layout_mod.Layout.of(&e.c, e.o.capacity);
+            if (e.plan.paged) e.pages = try Pages.initForPlan(a, b, &e.c, slot_layout, e.plan, o);
             e.slots = try a.alloc(Slot, e.o.streams);
             e.stage = .slots;
-            for (e.slots) |*slot| {
-                var state = try State.openWithLayout(a, b, &e.c, slot_layout, e.o.window, e.plan.state);
+            for (e.slots, 0..) |*slot, lane| {
+                var state = try State.openWithPages(a, b, &e.c, slot_layout, e.o.window, e.plan.state, e.pages, lane);
                 const last = b.allocate(e.plan.last_logits) catch |err| {
                     state.deinitDrained();
                     return err;
@@ -271,6 +276,7 @@ pub fn Engine(comptime G: type) type {
                 }
                 e.a.free(e.slots);
             }
+            if (e.pages) |pages| pages.deinit();
             if (e.atLeast(.scratch)) e.backend.release(e.scratch.buffer);
             if (e.hc_cascade) |*rt| rt.deinitDrained(e.backend);
             if (e.loop4hc) |*rt| rt.weights.deinitDrained(e.backend);
@@ -286,6 +292,8 @@ pub fn Engine(comptime G: type) type {
         }
         pub fn fail(e: *Self) void {
             e.failed.store(true, .release);
+            // Failed drains quarantine pages while close retains the arena until recovery.
+            if (e.pages) |pages| pages.pool.quarantine();
         }
         pub fn close(e: *Self) !void {
             try e.backend.drain();
@@ -324,15 +332,7 @@ pub fn Engine(comptime G: type) type {
             return if (e.loop4hc) |rt| rt.adapter.prompt_split else false;
         }
         pub fn loopModeKey(e: *const Self, h: *std.crypto.hash.sha2.Sha256) void {
-            const rt = e.loop4hc orelse return;
-            h.update("loop4hc-v3.0\x00");
-            const passes_u32: u32 = @intCast(rt.schedule.num_passes);
-            h.update(std.mem.asBytes(&passes_u32));
-            const ps: u8 = @intFromBool(rt.adapter.prompt_split);
-            h.update(&.{ps});
-            const omega_bits: u32 = @bitCast(rt.adapter.loop_cd_omega);
-            h.update(std.mem.asBytes(&omega_bits));
-            h.update(&rt.weights.digest);
+            if (e.loop4hc) |rt| loop_w.updateModeKey(h, rt);
         }
         /// The callback queues draws of all verification rows before scratch can serve another shared round.
         pub fn forward(e: *Self, items: []const Segment, after: anytype, p: *cfg.Problem) !void {
@@ -578,12 +578,11 @@ pub fn Engine(comptime G: type) type {
         }
         /// Release retains stable storage for the next request; teardown frees it.
         pub fn release(e: *Self, slot: *Slot) !void {
+            // Failed queued work keeps page references quarantined, including zero-row adapter cleanup.
+            if (!e.healthy()) return error.Qwen4EngineFailed;
             _ = try e.own(&slot.state);
             if (slot.state.rows != 0) try e.keep(slot, 0);
-            slot.state.vision = null;
-            slot.leased = false;
-            slot.has_logits = false;
-            slot.phase.reset();
+            try @import("engine_release.zig").releaseDrained(e, slot);
         }
         pub const NoDraw = struct {
             decision_rows: ?*?Tensor = null,

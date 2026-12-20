@@ -1,6 +1,5 @@
 //! Single-dispatch batched QSA prep+cache and in-TG 16-part attention for 2..64 streams (0-ULP exact).
 const std = @import("std");
-const edit = @import("../flashnext/geometry_source.zig");
 const qsa = @import("cuda_attention.zig");
 const Plan = @import("attention_plan.zig").Plan;
 const generation = @import("metal_attention_source.zig");
@@ -93,7 +92,12 @@ const prep_batch_extra =
 
 /// Builds the standalone Metal source for batched QSA prep+cache and 16-part in-TG attention.
 pub fn source(a: std.mem.Allocator, g: qsa.Geometry) ![]u8 {
-    const generated = try generation.source(a, g);
+    return sourceWith(@import("flashnext_sources"), a, g);
+}
+
+pub fn sourceWith(comptime sources: type, a: std.mem.Allocator, g: qsa.Geometry) ![]u8 {
+    const edit = sources.geometry;
+    const generated = try generation.sourceWith(sources, a, g);
     defer a.free(generated);
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();

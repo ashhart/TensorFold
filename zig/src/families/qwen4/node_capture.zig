@@ -27,7 +27,10 @@ pub fn Capture(comptime B: type, comptime read: anytype) type {
         }
         fn emit(ctx: *anyopaque, name: []const u8, buffer: B.Buffer, offset: usize, rows: usize, width: usize, kind: tap.Kind, first: usize) !void {
             const s: *Self = @ptrCast(@alignCast(ctx));
-            if (rows == 0 or width == 0 or first + rows > 32) return error.Qwen4TraceShape;
+            if (rows == 0 or width == 0 or first > std.math.maxInt(usize) - rows or first + rows > 32) {
+                std.debug.print("FAIL QWEN4_CAPTURE_BOUNDS name={s} rows={d} width={d} first={d}\n", .{ name, rows, width, first });
+                return error.Qwen4TraceShape;
+            }
             const bytes = try std.math.mul(usize, try std.math.mul(usize, rows, width), if (kind == .bf16) 2 else 4);
             try s.entries.ensureUnusedCapacity(s.a, 1);
             const key = try s.a.dupe(u8, name);
@@ -69,7 +72,12 @@ pub fn Capture(comptime B: type, comptime read: anytype) type {
                         expected = node;
                         break;
                     };
-                    if (expected) |node| if (node.kind != entry.kind or node.values.len != entry.width) return error.Qwen4TraceShape;
+                    if (expected) |node| if (node.kind != entry.kind or node.values.len != entry.width) {
+                        std.debug.print("FAIL QWEN4_ORACLE_SHAPE row={d} name={s} got={t}:{d} want={t}:{d}\n", .{
+                            pos, entry.name, entry.kind, entry.width, node.kind, node.values.len,
+                        });
+                        return error.Qwen4TraceShape;
+                    };
                     var different: usize = 0;
                     if (verbose) std.debug.print("QWEN4_NODE row={d} name={s} kind={t} got=[", .{ pos, entry.name, entry.kind });
                     for (0..entry.width) |col| {
@@ -104,7 +112,7 @@ pub fn Capture(comptime B: type, comptime read: anytype) type {
                 }
             }
             for (seen, oracle.nodes) |present, node| if (!present) {
-                if (verbose) std.debug.print("FAIL QWEN4_MISSING_NODE row={d} name={s}\n", .{ node.position, node.name });
+                if (say != .nothing) std.debug.print("FAIL QWEN4_MISSING_NODE row={d} name={s}\n", .{ node.position, node.name });
                 return error.Qwen4TraceMissing;
             };
             if (verbose) for (summary.first[0..used_rows], 0..) |first, r| {

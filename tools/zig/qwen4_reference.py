@@ -264,7 +264,9 @@ class Oracle:
         top = c['indexer_budget'] // ratio
         selected = sorted(sorted(range(blocks), key=lambda i: (-scores[i], i))[:top])
         ids = [i * ratio + j for i in selected for j in range(ratio)] + list(range(blocks * ratio, pos + 1))
-        self.record(name + '.scores', scores, 'f32')
+        # Only the native sparse top-k path exposes score scratch; dense rows have no score node.
+        if blocks > top:
+            self.record(name + '.scores', scores, 'f32')
         out, attended_rows = [], []
         for head in range(nh):
             kh = head // (nh // nk)

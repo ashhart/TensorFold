@@ -2,6 +2,7 @@
 const std = @import("std");
 const cfg = @import("config.zig");
 const qsa = @import("cuda_attention.zig");
+const kv = @import("core").kv_pool;
 pub const Backend = enum { metal, cuda, vulkan };
 pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geometry {
     if (c.quant.mode == .exl3 and backend != .cuda and backend != .metal) return p.reject("EXL3 backend");
@@ -30,6 +31,13 @@ pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geome
 }
 /// The lane host steps 16 rows a stream; the engine and the draft charge size rings from it.
 pub const serving_window: usize = 16;
+pub const paged_execution_refusal = "TF_QWEN4_KV_PAGES is not qualified with loop4hc or HC cascade";
+
+/// Paged KV is deliberately refused when either upstream execution mode owns the prefill path.
+pub fn pagedExecutionRefusal(paged: bool, loop4hc: bool, hc_cascade: bool) ?[]const u8 {
+    return if (paged and (loop4hc or hc_cascade)) paged_execution_refusal else null;
+}
+
 pub const Options = struct {
     variant: ?[]const u8 = null,
     capacity: usize,
@@ -48,7 +56,62 @@ pub const Options = struct {
     hc_cascade: ?[]const u8 = null,
     hc_cascade_phase_gated: ?bool = null,
     ane_columns: u32 = 0,
+    /// TF_QWEN4_KV_PAGES' numeric page size; zero preserves the resident layout.
+    page_tokens: usize = 0,
+    prefix_cache_bytes: u64 = 0,
+    prefix_snaps: ?usize = null,
+    /// Automatic cache room yields to the requested aggregate active-stream page target.
+    prefix_cache_auto: bool = false,
 };
+
+test "Qwen4 paged execution refuses loop4hc and HC cascade plans" {
+    try std.testing.expect(pagedExecutionRefusal(false, true, true) == null);
+    try std.testing.expect(pagedExecutionRefusal(true, false, false) == null);
+    try std.testing.expectEqualStrings(paged_execution_refusal, pagedExecutionRefusal(true, true, false).?);
+    try std.testing.expectEqualStrings(paged_execution_refusal, pagedExecutionRefusal(true, false, true).?);
+    try std.testing.expectEqualStrings(paged_execution_refusal, pagedExecutionRefusal(true, true, true).?);
+}
+
+/// Pages a request must acquire after exact reusable prefix pages have been adopted.
+pub fn requestPagesAfterPrefix(layout: kv.Layout, tokens: u64, reusable_prefix_pages: usize) usize {
+    return layout.pages(tokens) -| reusable_prefix_pages;
+}
+
+/// Pages the scheduler must find after adoption pins cache-only matched pages against reclamation.
+pub fn requestPagesForFit(layout: kv.Layout, tokens: u64, reusable_prefix_pages: usize, reclaimable_prefix_pages: usize) usize {
+    return std.math.add(usize, requestPagesAfterPrefix(layout, tokens, reusable_prefix_pages), reclaimable_prefix_pages) catch std.math.maxInt(usize);
+}
+
+/// Prefix reuse changes the additional reservation, not the number of distinct pages the full request occupies.
+pub fn requestExceedsCapacity(layout: kv.Layout, tokens: u64, capacity_pages: usize) bool {
+    return layout.pages(tokens) > capacity_pages;
+}
+
+/// Maximum one-request token limit under both the configured context and page-rounded physical capacity.
+pub fn effectiveSingleRequestTokens(logical_context: u64, capacity_pages: usize, page_tokens: u32) u64 {
+    const pages = std.math.cast(u64, capacity_pages) orelse return logical_context;
+    const physical = std.math.mul(u64, pages, page_tokens) catch std.math.maxInt(u64);
+    return @min(logical_context, physical);
+}
+
+test "Qwen4 admission separates new pages, cache-held pages, and total capacity" {
+    const layout: kv.Layout = .{ .fixed_bytes = 0, .token_bytes = 1, .page_tokens = 16, .snap_bytes = 0 };
+    try std.testing.expectEqual(@as(usize, 10), requestPagesAfterPrefix(layout, 145, 0));
+    try std.testing.expectEqual(@as(usize, 7), requestPagesAfterPrefix(layout, 145, 3));
+    try std.testing.expect(requestPagesAfterPrefix(layout, 145, 0) > 7);
+    try std.testing.expect(requestPagesAfterPrefix(layout, 145, 3) <= 7);
+    try std.testing.expectEqual(@as(usize, 10), requestPagesForFit(layout, 145, 3, 3));
+    try std.testing.expectEqual(@as(usize, 7), requestPagesForFit(layout, 145, 3, 0));
+    try std.testing.expect(requestExceedsCapacity(layout, 145, 7));
+    try std.testing.expect(!requestExceedsCapacity(layout, 145, 10));
+    try std.testing.expectEqual(@as(usize, 0), requestPagesAfterPrefix(layout, 145, 11));
+    const effective = effectiveSingleRequestTokens(145, 7, layout.page_tokens);
+    try std.testing.expectEqual(@as(u64, 112), effective);
+    try std.testing.expect(!requestExceedsCapacity(layout, effective, 7));
+    try std.testing.expect(requestExceedsCapacity(layout, effective + 1, 7));
+    try std.testing.expectEqual(@as(u64, 145), effectiveSingleRequestTokens(145, 10, layout.page_tokens));
+}
+
 pub fn prefillWindow(o: Options) usize {
     return if (o.prefill_window > 0) @min(o.prefill_window, o.capacity) else o.window;
 }
@@ -69,7 +132,27 @@ pub const Plan = struct {
     weights: u64,
     device: u64,
     embedding: @import("input_embedding.zig").Bytes = .{},
+    paged: bool = false,
+    page_tokens: u32 = 0,
+    page_count: usize = 0,
+    /// Aggregate active-stream page target; cache pages are counted separately.
+    aggregate_pages: usize = 0,
+    page_bytes: usize = 0,
+    page_budget: u64 = 0,
+    /// Per-lane logits and page-table slice, resident from load; recurrent state is in `Lease.state` pages.
+    page_fixed_bytes: u64 = 0,
+    state_run_pages: usize = 0,
+    state_useful_bytes_per_lane: u64 = 0,
+    prefix_pages: usize = 0,
+    prefix_snaps: usize = 0,
+    prefix_snapshot_bytes: u64 = 0,
+    /// Load-time metadata lower bound; excludes allocators, lease IDs, radix data and upload staging.
+    host_metadata_lower_bound_bytes: u64 = 0,
+
     pub fn make(c: *const cfg.Config, backend: Backend, weights: u64, o: Options, p: *cfg.Problem) !Plan {
+        return makeInternal(c, backend, weights, null, 0, o, p);
+    }
+    pub fn makePaged(_: std.mem.Allocator, c: *const cfg.Config, backend: Backend, weights: u64, o: Options, p: *cfg.Problem) !Plan {
         return makeInternal(c, backend, weights, null, 0, o, p);
     }
     pub fn makeWithLayout(c: *const cfg.Config, backend: Backend, weights: u64, layout: @import("state_layout.zig").Layout, extra_scratch: usize, o: Options, p: *cfg.Problem) !Plan {
@@ -77,6 +160,12 @@ pub const Plan = struct {
     }
     fn makeInternal(c: *const cfg.Config, backend: Backend, weights: u64, layout_opt: ?@import("state_layout.zig").Layout, extra_scratch: usize, o: Options, p: *cfg.Problem) !Plan {
         const g = try check(c, backend, p);
+        const paged = o.page_tokens != 0;
+        if (paged and o.decision_only) return p.reject("TF_QWEN4_KV_PAGES cannot be combined with decision readouts");
+        if (paged and backend != .cuda) return p.reject("paged KV backend");
+        if (paged) if (pagedExecutionRefusal(true, o.loops != null, o.hc_cascade != null)) |why| return p.reject(why);
+        if (paged and g.index_heads != 4) return p.reject("TF_QWEN4_KV_PAGES requires indexer_n_heads=4; runtime-head paged QSA awaits qualification");
+        if (paged and (c.head_dim != 256 or c.index_dim != 128)) return p.reject("TF_QWEN4_KV_PAGES requires head_dim=256 and indexer_dim=128");
         if (o.capacity == 0 or o.capacity > c.context or o.capacity > std.math.maxInt(i32)) return p.reject("--context");
         if (o.window == 0 or o.window > 16) return p.reject("--window");
         if (o.prefill_window > 8192) return p.reject("--window");
@@ -87,7 +176,7 @@ pub const Plan = struct {
         const logit_rows = try verifyRows(o);
         const scratch = try std.math.add(usize, extra_scratch, try scratchBytes(c, g, backend, .{ .rows = rows, .call_rows = call_rows, .logit_rows = logit_rows, .streams = o.streams, .capacity = o.capacity }));
         const layout = layout_opt orelse try @import("state_layout.zig").Layout.of(c, o.capacity);
-        const state = try layout.deviceBytes(o.window);
+        const state: usize = if (paged) 0 else try layout.deviceBytes(o.window);
         const logits = try std.math.mul(usize, c.vocab, 2);
         const slots = try std.math.mul(u64, o.streams, try std.math.add(usize, state, logits));
         const indexed = for (c.kinds[0..c.layers]) |kind| {
@@ -95,13 +184,116 @@ pub const Plan = struct {
         } else false;
         const auxiliary: usize = if (indexed) try std.math.mul(usize, 3 + c.rotary / 2, 4) else 0;
         const ane: u64 = if (backend == .metal and o.ane_columns != 0) try @import("ane_share.zig").totalBytes(c, o.ane_columns, @import("ane_policy.zig").build_runtime_overhead) else 0;
-        const total = try std.math.add(u64, auxiliary, try std.math.add(u64, ane, try std.math.add(u64, weights, try std.math.add(u64, scratch, slots))));
+        var page_tokens: u32 = 0;
+        var page_count: usize = 0;
+        var aggregate_pages: usize = 0;
+        var page_bytes: usize = 0;
+        var page_budget: u64 = 0;
+        var page_fixed_bytes: u64 = 0;
+        var prefix_pages: usize = 0;
+        var prefix_snaps: usize = 0;
+        var prefix_snapshot_bytes: u64 = 0;
+        var state_run_pages: usize = 0;
+        var state_useful_bytes_per_lane: u64 = 0;
+        var host_metadata_lower_bound_bytes: u64 = 0;
+        if (paged) {
+            const pg = try @import("kv_pages.zig").Page.of(c, o.page_tokens, 0, p);
+            page_tokens = pg.page_tokens;
+            page_bytes = pg.pageBytes();
+            const frames = try std.math.mul(usize, o.window + 2, layout.state_bytes);
+            state_useful_bytes_per_lane = std.math.cast(u64, frames) orelse return error.Qwen4PagedCapacity;
+            const pool_layout = pg.poolLayout(0, 0, @intCast(frames));
+            state_run_pages = pool_layout.runPages();
+            const capacity_u64 = std.math.cast(u64, o.capacity) orelse return error.Qwen4PagedCapacity;
+            const token_pages_per_lane = pool_layout.pages(capacity_u64);
+            const per_lane = try std.math.add(usize, token_pages_per_lane, pool_layout.runPages());
+            const stream_pages = try std.math.mul(usize, per_lane, o.streams);
+            prefix_snapshot_bytes = try std.math.add(u64, @intCast(layout.state_bytes), @intCast(logits));
+            var requested_prefix_pages: usize = 0;
+            var requested_prefix_snaps: usize = 0;
+            var pages_per_snapshot: u64 = 0;
+            if (o.prefix_cache_bytes > 0 and prefix_snapshot_bytes > 0 and o.capacity > page_tokens) {
+                const cache_pages = o.prefix_cache_bytes / pg.page_bytes;
+                pages_per_snapshot = try std.math.divCeil(u64, prefix_snapshot_bytes, pg.page_bytes);
+                const pages_per_checkpoint = try std.math.add(u64, pages_per_snapshot, 1);
+                const max_snaps = cache_pages / pages_per_checkpoint;
+                const requested: u64 = if (o.prefix_snaps) |n|
+                    std.math.cast(u64, n) orelse return error.Qwen4PagedCapacity
+                else
+                    @min(@as(u64, 64), max_snaps);
+                requested_prefix_snaps = std.math.cast(usize, @min(requested, max_snaps)) orelse return error.Qwen4PagedCapacity;
+                if (requested_prefix_snaps > 0) requested_prefix_pages = std.math.cast(usize, cache_pages) orelse return error.Qwen4PagedCapacity;
+            }
+            const table_words_all = try std.math.mul(usize, token_pages_per_lane, o.streams);
+            const table = try std.math.mul(u64, std.math.cast(u64, table_words_all) orelse return error.Qwen4PagedCapacity, @sizeOf(u32));
+            const table_per_lane = try std.math.mul(u64, std.math.cast(u64, token_pages_per_lane) orelse return error.Qwen4PagedCapacity, @sizeOf(u32));
+            page_fixed_bytes = try std.math.add(u64, @intCast(logits), table_per_lane);
+            const fixed = try std.math.add(u64, weights, try std.math.add(u64, @intCast(scratch), try std.math.add(u64, @intCast(auxiliary), try std.math.add(u64, slots, table))));
+            if (fixed > o.budget) return error.Qwen4PathDoesNotFit;
+            const available_pages = std.math.cast(usize, (o.budget - fixed) / pg.page_bytes) orelse return error.Qwen4PagedCapacity;
+            const minimum_pages = try std.math.mul(usize, try std.math.add(usize, pool_layout.runPages(), 1), o.streams);
+            if (available_pages < minimum_pages) return error.Qwen4PathDoesNotFit;
+            if (o.prefix_cache_auto) {
+                aggregate_pages = @min(stream_pages, available_pages);
+                prefix_pages = @min(requested_prefix_pages, available_pages - aggregate_pages);
+            } else {
+                prefix_pages = requested_prefix_pages;
+                if (prefix_pages > available_pages - minimum_pages) return error.Qwen4PathDoesNotFit;
+                aggregate_pages = @min(stream_pages, available_pages - prefix_pages);
+            }
+            if (aggregate_pages < minimum_pages) return error.Qwen4PathDoesNotFit;
+            if (pages_per_snapshot > 0 and prefix_pages > 0) {
+                const pages_per_checkpoint = try std.math.add(u64, pages_per_snapshot, 1);
+                prefix_snaps = @min(requested_prefix_snaps, std.math.cast(usize, @as(u64, @intCast(prefix_pages)) / pages_per_checkpoint) orelse return error.Qwen4PagedCapacity);
+                if (prefix_snaps == 0) prefix_pages = 0;
+            }
+            page_count = try std.math.add(usize, aggregate_pages, prefix_pages);
+            if (page_count > std.math.maxInt(u32)) return error.Qwen4PagedCapacity;
+            const arena = try std.math.mul(u64, std.math.cast(u64, page_count) orelse return error.Qwen4PagedCapacity, pg.page_bytes);
+            page_budget = try std.math.add(u64, arena, table);
+
+            const token_words = try std.math.mul(usize, o.capacity, o.streams);
+            const token_bytes = try std.math.mul(usize, token_words, @sizeOf(u32));
+            const pool_words = try std.math.mul(usize, page_count, 3); // refs, leased counts, and free page ids
+            const pool_bytes = try std.math.mul(usize, pool_words, @sizeOf(u32));
+            // Each lane owns one request KV lease and one standing-state lease.
+            const lease_bytes = try std.math.mul(usize, try std.math.mul(usize, o.streams, 2), @sizeOf(@import("core").kv_pool.Lease));
+            const table_context_bytes = try std.math.mul(usize, o.streams, @sizeOf(*anyopaque) + @sizeOf(usize));
+            const run_bytes = try std.math.mul(usize, o.streams, @sizeOf(?@import("kv_runs.zig").Run));
+            const embedded_headers = try std.math.add(usize, @sizeOf(@import("core").kv_pool.Pool), @sizeOf(@import("kv_runs.zig").Runs));
+            const host_bytes = try std.math.add(usize, try std.math.add(usize, token_bytes, pool_bytes), try std.math.add(usize, try std.math.add(usize, try std.math.add(usize, lease_bytes, table_context_bytes), run_bytes), embedded_headers));
+            host_metadata_lower_bound_bytes = std.math.cast(u64, host_bytes) orelse return error.Qwen4PagedCapacity;
+        }
+        const total = try std.math.add(u64, page_budget, try std.math.add(u64, auxiliary, try std.math.add(u64, ane, try std.math.add(u64, weights, try std.math.add(u64, scratch, slots)))));
         const admitted = try std.math.add(u64, total, if (o.shared_pool) o.embedding.pinned else 0);
         if (admitted > o.budget or o.embedding.pinned > o.pinned_budget) {
             @import("input_embedding.zig").refusal(p, o.embedding, admitted, o.budget, o.pinned_budget);
             return error.Qwen4PathDoesNotFit;
         }
-        return .{ .ane = ane, .rows = rows, .scratch = scratch, .state = state, .last_logits = logits, .auxiliary = auxiliary, .weights = weights, .device = total, .embedding = o.embedding };
+        return .{
+            .ane = ane,
+            .rows = rows,
+            .scratch = scratch,
+            .state = state,
+            .last_logits = logits,
+            .auxiliary = auxiliary,
+            .weights = weights,
+            .device = total,
+            .embedding = o.embedding,
+            .paged = paged,
+            .page_tokens = page_tokens,
+            .page_count = page_count,
+            .aggregate_pages = aggregate_pages,
+            .page_bytes = page_bytes,
+            .page_budget = page_budget,
+            .page_fixed_bytes = page_fixed_bytes,
+            .state_run_pages = state_run_pages,
+            .state_useful_bytes_per_lane = state_useful_bytes_per_lane,
+            .prefix_pages = prefix_pages,
+            .prefix_snaps = prefix_snaps,
+            .prefix_snapshot_bytes = prefix_snapshot_bytes,
+            .host_metadata_lower_bound_bytes = host_metadata_lower_bound_bytes,
+        };
     }
 };
 
@@ -217,6 +409,98 @@ test "Qwen4 native admission: named geometry refusals and the complete device pa
     c.lowrank = 1 << 20;
     const large = try Plan.make(&c, .metal, 0, options, &p);
     try t.expect(large.scratch > large.rows * c.lowrank * 8);
+}
+
+test "Qwen4 paged admission uses the configured page size, run-backed frames and an elastic prefix target" {
+    const t = std.testing;
+    const a = t.allocator;
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, @embedFile("fixtures/paged-dense.json"), &p);
+    defer c.deinit();
+
+    var o: Options = .{ .capacity = 512, .streams = 2, .budget = std.math.maxInt(u64), .page_tokens = 256 };
+    try t.expectError(error.UnsupportedQwen4, Plan.make(&c, .metal, 0, o, &p));
+    try t.expectEqualStrings("paged KV backend", p.name());
+
+    o.decision_only = true;
+    try t.expectError(error.UnsupportedQwen4, Plan.makePaged(a, &c, .cuda, 12345, o, &p));
+    try t.expectEqualStrings("TF_QWEN4_KV_PAGES cannot be combined with decision readouts", p.name());
+    o.decision_only = false;
+    const base = try Plan.makePaged(a, &c, .cuda, 12345, o, &p);
+    try t.expect(base.paged and base.page_tokens > 0 and base.page_bytes > 0);
+    const qsa_layout = try @import("kv_pages.zig").Page.layout(&c, base.page_tokens);
+    try t.expectEqual(@as(u32, 256), base.page_tokens);
+    try t.expectEqual(qsa_layout.page_bytes, @as(u64, @intCast(base.page_bytes)));
+    const page_size: u64 = @intCast(base.page_bytes);
+    const state_layout = try @import("state_layout.zig").Layout.of(&c, o.capacity);
+    const frame_bytes = (o.window + 2) * state_layout.state_bytes;
+    const pool_layout = qsa_layout.poolLayout(0, 0, frame_bytes);
+    const token_pages = try std.math.mul(usize, pool_layout.pages(o.capacity), o.streams);
+    const state_pool_pages = try std.math.mul(usize, pool_layout.runPages(), o.streams);
+    try t.expectEqual(token_pages + state_pool_pages, base.aggregate_pages);
+    try t.expectEqual(pool_layout.runPages(), base.state_run_pages);
+    try t.expectEqual(@as(u64, @intCast(frame_bytes)), base.state_useful_bytes_per_lane);
+    const state_capacity_bytes = @as(u64, @intCast(base.state_run_pages)) * page_size;
+    try t.expect(base.state_useful_bytes_per_lane <= state_capacity_bytes);
+    const snapshot_pages = try std.math.divCeil(u64, base.prefix_snapshot_bytes, page_size);
+    const pages_per_checkpoint = try std.math.add(u64, snapshot_pages, 1);
+    const cache_pages = try std.math.mul(u64, pages_per_checkpoint, 3);
+    o.prefix_cache_bytes = try std.math.mul(u64, cache_pages, page_size);
+    o.prefix_snaps = 3;
+    const plan = try Plan.makePaged(a, &c, .cuda, 12345, o, &p);
+    try t.expectEqual(base.page_tokens, plan.page_tokens);
+    try t.expectEqual(@as(usize, @intCast(cache_pages)), plan.prefix_pages);
+    try t.expectEqual(@as(usize, 3), plan.prefix_snaps);
+    try t.expectEqual(base.aggregate_pages, plan.aggregate_pages);
+    try t.expectEqual(plan.aggregate_pages + plan.prefix_pages, plan.page_count);
+    const expected_host_metadata =
+        o.capacity * o.streams * @sizeOf(u32) +
+        plan.page_count * 3 * @sizeOf(u32) +
+        o.streams * 2 * @sizeOf(@import("core").kv_pool.Lease) +
+        o.streams * (@sizeOf(*anyopaque) + @sizeOf(usize)) +
+        o.streams * @sizeOf(?@import("kv_runs.zig").Run) +
+        @sizeOf(@import("core").kv_pool.Pool) + @sizeOf(@import("kv_runs.zig").Runs);
+    try t.expectEqual(@as(u64, @intCast(expected_host_metadata)), plan.host_metadata_lower_bound_bytes);
+    const table_bytes = try std.math.mul(u64, @intCast(token_pages), @sizeOf(u32));
+    try t.expectEqual(
+        @as(u64, @intCast(plan.page_count)) * plan.page_bytes + table_bytes,
+        plan.page_budget,
+    );
+    try t.expect(plan.device >= plan.page_budget);
+
+    o.prefix_cache_auto = true;
+    o.budget = plan.device;
+    const automatic = try Plan.makePaged(a, &c, .cuda, 12345, o, &p);
+    try t.expectEqual(plan.aggregate_pages, automatic.aggregate_pages);
+    try t.expectEqual(plan.prefix_pages, automatic.prefix_pages);
+    try t.expectEqual(plan.prefix_snaps, automatic.prefix_snaps);
+
+    o.prefix_cache_bytes = 0;
+    o.prefix_snaps = null;
+    o.prefix_cache_auto = false;
+    const uncached = try Plan.makePaged(a, &c, .cuda, 12345, o, &p);
+    try t.expectEqual(@as(usize, 0), uncached.prefix_pages);
+    try t.expectEqual(@as(usize, 0), uncached.prefix_snaps);
+    try t.expectEqual(uncached.aggregate_pages, uncached.page_count);
+
+    o.page_tokens = 128;
+    const smaller = try Plan.makePaged(a, &c, .cuda, 12345, o, &p);
+    try t.expectEqual(@as(u32, 128), smaller.page_tokens);
+
+    var one_head = try cfg.parse(a, @embedFile("fixtures/native-dense.json"), &p);
+    defer one_head.deinit();
+    o.capacity = 32;
+    try t.expectError(error.UnsupportedQwen4, Plan.makePaged(a, &one_head, .cuda, 12345, o, &p));
+    try t.expectEqualStrings("TF_QWEN4_KV_PAGES requires indexer_n_heads=4; runtime-head paged QSA awaits qualification", p.name());
+
+    o.page_tokens = 256;
+    o.loops = 2;
+    try t.expectError(error.UnsupportedQwen4, Plan.makePaged(a, &c, .cuda, 12345, o, &p));
+    try t.expect(std.mem.indexOf(u8, p.name(), "loop4hc or HC cascade") != null);
+    o.loops = null;
+    o.hc_cascade = "enabled";
+    try t.expectError(error.UnsupportedQwen4, Plan.makePaged(a, &c, .cuda, 12345, o, &p));
+    try t.expect(std.mem.indexOf(u8, p.name(), "loop4hc or HC cascade") != null);
 }
 
 test "Qwen4 input residency: pinned budget and exact device/host breakdown are checked before allocation" {

@@ -40,12 +40,17 @@ pub const Fixture = struct {
         return openWindow(4);
     }
     fn openWindow(window: usize) !Fixture {
+        return openWithWindowAndConfig(window, @embedFile("fixtures/native-dense.json"));
+    }
+    pub fn openWithConfig(text: []const u8) !Fixture {
+        return openWithWindowAndConfig(4, text);
+    }
+    fn openWithWindowAndConfig(window: usize, text: []const u8) !Fixture {
         var mem: std.heap.ArenaAllocator = .init(a);
         errdefer mem.deinit();
         const m = mem.allocator();
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
-        const text = @embedFile("fixtures/native-dense.json");
         var p: @import("config.zig").Problem = .{};
         var c = try @import("config.zig").parse(a, text, &p);
         defer c.deinit();

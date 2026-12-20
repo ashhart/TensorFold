@@ -58,6 +58,11 @@ pub fn Backend(comptime cuda: type) type {
             if (self.stream.d != self.driver) return error.Qwen4DeviceContext;
             return Buffer.fromHost(self.driver, bytes);
         }
+        pub fn pinnedStagingBytes(self: *const Self) ?u64 {
+            const context = self.context orelse return null;
+            const bytes = cuda.copy_source.pinnedBytes(self.driver, context.handle) orelse return null;
+            return std.math.cast(u64, bytes);
+        }
         pub fn mapEmbedding(self: *Self, bytes: []const u8) !Mapped {
             try self.enter();
             var host = try cuda.HostBuffer.allocMapped(self.driver, bytes.len);

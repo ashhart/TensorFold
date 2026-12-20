@@ -232,7 +232,7 @@ test "Qwen4 KV pages: concurrent run claims from 16 slots on 8 runs' pages: whol
 }
 
 test "Qwen4 KV pages: a pooled block maps to page b / (n / RATIO) at ratio 8, not only 4" {
-    const page: pages.Page = .{ .tokens = 16, .ratio = 8 };
+    const page: pages.Page = .{ .tokens = 16, .page_tokens = 16, .ratio = 8, .index_ratio = 8 };
     try t.expectEqual(@as(usize, 2), page.rows(.pooled));
     const at = page.locate(.pooled, 2);
     try t.expectEqual(@as(usize, 1), at.page); // b / (n / 4) would give page 0
@@ -240,9 +240,4 @@ test "Qwen4 KV pages: a pooled block maps to page b / (n / RATIO) at ratio 8, no
     try t.expectEqual(@as(usize, 3), page.locate(.pooled, 7).page);
     try t.expectEqual(@as(usize, 1), page.locate(.pooled, 7).row);
     try t.expectEqual(@as(usize, 1), page.locate(.key, 16).page);
-}
-
-test "Qwen4 KV pages: no served file imports the page runs yet" {
-    const served = [_][]const u8{ @embedFile("engine.zig"), @embedFile("native_host.zig"), @embedFile("native_admission.zig"), @embedFile("mapped_admission.zig"), @embedFile("state.zig"), @embedFile("cuda_gpu.zig"), @embedFile("lanes_adapter.zig"), @embedFile("snapshot.zig") };
-    for (served) |text| try t.expect(std.mem.indexOf(u8, text, "kv_runs") == null);
 }

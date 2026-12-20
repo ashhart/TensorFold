@@ -31,6 +31,11 @@ pub fn refusalFor(o: anytype, backend: @import("native_admission.zig").Backend) 
     if (o.prompt_cache_gib) |g| if (!std.math.isFinite(g) or g < 0 or g >= 0x1p34) return "Qwen4: --prompt-cache-gib must be a finite nonnegative budget";
     return null;
 }
+pub fn pagedPrefixRefusal(paged: bool, cache_bytes: u64, confidential_keep_seconds: u32) ?[]const u8 {
+    if (paged and cache_bytes > 0 and confidential_keep_seconds > 0)
+        return "TF_QWEN4_KV_PAGES prefix caching does not support --confidential-keep-seconds";
+    return null;
+}
 /// The MTP head's draft cap per round when --mtp-drafts is not given.
 pub const default_mtp_depth: u32 = 4;
 /// Returns whether target facts bind measured shared-round costs.
@@ -59,6 +64,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
     const E = P.Engine;
     const D = P.Drawer;
     const A = @import("lanes_adapter.zig").Adapter(E, D, L);
+    const Prefix = @import("prefix_store.zig").Prefix(E);
     const Mtp = @import("mtp_drafter.zig").Drafter(E, A, L);
     const Hooks = @import("lane_snapshots.zig").Hooks(A, Api.prompt_cache);
     // DFlash2 drafts where the platform has its draft kernels; elsewhere --drafter stays refused at startup
@@ -71,6 +77,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
     const Vis = if (has_vision) P.Vision else void;
     return struct {
         const Self = @This();
+        const Admit = @import("native_host_admission.zig").Callbacks(Self, Api, Prefix);
         a: std.mem.Allocator,
         p: ?*P = null,
         e: ?*E = null,
@@ -95,8 +102,14 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
         store_ready: bool = false,
         config_ready: bool = false,
         core_ready: bool = false,
+        host_ready: bool = false,
         started: bool = false,
         next: ?*Self = null,
+        prefix_radix_metadata_bytes: u64 = 0,
+        prefix_snapshot_pages: u64 = 0,
+        prefix_observer_invocations: std.atomic.Value(u64) = .init(0),
+        prefix_observer_cpu_ns: std.atomic.Value(u64) = .init(0),
+        prefix_observer_cpu_supported: bool = false,
         var retained: ?*Self = null;
         var mutex: std.atomic.Mutex = .unlocked;
         fn lock() void {
@@ -128,7 +141,12 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             if (@import("ssd_sparse_state.zig").liveRefusalStatic()) |why| return p.reject(why);
             if (!recover()) return error.Qwen4RetainedOwner;
             const h = try a.create(Self);
-            h.* = .{ .a = a, .io = io };
+            const cpu_resolution = std.Io.Clock.cpu_thread.resolution(io) catch null;
+            h.* = .{
+                .a = a,
+                .io = io,
+                .prefix_observer_cpu_supported = if (cpu_resolution) |r| r.nanoseconds > 0 else false,
+            };
             errdefer h.finish() catch {
                 retain(h);
             };
@@ -168,6 +186,13 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             const decision_bytes = if (@hasDecl(P, "decisionBytes")) try P.decisionBytes(a, io, o, cap, uses_tfp6) else 0;
             const room = (try platform.room(a, io)) -| decision_bytes;
             var cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * 0x1p30) else @min(@as(u64, 8) << 30, room / 10);
+            const page_raw = if (comptime E.Gpu.kind == .cuda and @hasDecl(P, "pagedKvRaw")) platform.pagedKvRaw() else null;
+            const page_tokens = try @import("kv_pages.zig").parse(page_raw, &c, p);
+            const paged = page_tokens != 0;
+            if (paged and decision_bytes > 0) return p.reject("TF_QWEN4_KV_PAGES cannot be combined with decision readouts");
+            if (paged and try @import("sys").environment.read(bool, "TF_QWEN4_AGG_PREFILL", false)) return p.reject("TF_QWEN4_KV_PAGES cannot be combined with TF_QWEN4_AGG_PREFILL");
+            if (paged and o.drafts) return p.reject("TF_QWEN4_KV_PAGES currently requires drafts off; MTP and drafter page admission remain outside this slice");
+            if (pagedPrefixRefusal(paged, cache, o.confidential_keep_seconds)) |reason| return p.reject(reason);
             if (cache > room) {
                 if (@hasDecl(P, "fitHint")) P.fitHint(a, io, o, &c, room, p);
                 return error.Qwen4PathDoesNotFit;
@@ -194,7 +219,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                     0;
                 const ds_bytes = if (has_ds and ds_dir != null) DS.reserve(streams, E.ringRows(@import("native_admission.zig").serving_window, 0)) else 0;
                 const base_draw = ds_bytes + try D.bytes(c.vocab, rows, streams) + vis_bytes;
-                if (base_draw + drafterBytes(h, streams, o.drafts, 0) > room - cache) {
+                const cache_hold = if (paged) 0 else cache;
+                if (base_draw + drafterBytes(h, streams, o.drafts, 0) > room - cache_hold) {
                     if (o.lanes_fixed) {
                         if (@hasDecl(P, "fitHint")) P.fitHint(a, io, o, &c, room, p);
                         return error.Qwen4PathDoesNotFit;
@@ -214,8 +240,28 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 var opened = false;
                 for (prefill_candidates) |pw| {
                     const draw = base_draw + drafterBytes(h, streams, o.drafts, @min(pw, cap));
-                    if (draw > room - cache) continue;
-                    const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = @import("native_admission.zig").serving_window, .prefill_window = pw, .decision_only = decision_bytes > 0 and E.Gpu.kind == .cuda and !uses_tfp6, .streams = streams, .budget = room - cache - draw, .config_digest = digest, .embedding_residency = mode, .pinned_budget = pinned, .shared_pool = shared_pool, .loops = o.loops, .hc_cascade = if (@hasField(Api.Open, "hc_cascade")) o.hc_cascade else null, .hc_cascade_phase_gated = if (@hasField(Api.Open, "hc_cascade_phase_gated")) o.hc_cascade_phase_gated else null, .variant = if (@hasField(Api.Open, "variant")) o.variant else null, .mapped = mapped };
+                    if (draw > room - cache_hold) continue;
+                    const options: @import("native_admission.zig").Options = .{
+                        .capacity = cap,
+                        .window = @import("native_admission.zig").serving_window,
+                        .prefill_window = pw,
+                        .decision_only = decision_bytes > 0 and E.Gpu.kind == .cuda and !uses_tfp6,
+                        .streams = streams,
+                        .budget = room - cache_hold - draw,
+                        .config_digest = digest,
+                        .embedding_residency = mode,
+                        .pinned_budget = pinned,
+                        .shared_pool = shared_pool,
+                        .loops = o.loops,
+                        .hc_cascade = if (@hasField(Api.Open, "hc_cascade")) o.hc_cascade else null,
+                        .hc_cascade_phase_gated = if (@hasField(Api.Open, "hc_cascade_phase_gated")) o.hc_cascade_phase_gated else null,
+                        .variant = if (@hasField(Api.Open, "variant")) o.variant else null,
+                        .mapped = mapped,
+                        .page_tokens = page_tokens,
+                        .prefix_cache_bytes = if (paged) cache else 0,
+                        .prefix_snaps = if (paged) (if (o.keep) |n| @intCast(n) else null) else null,
+                        .prefix_cache_auto = paged and o.prompt_cache_gib == null,
+                    };
                     h.e = E.open(a, io, o.dir, &platform.storage, options, p, platform.loader()) catch |err| {
                         if (err == error.Qwen4PathDoesNotFit) continue;
                         return err;
@@ -229,6 +275,11 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             }
             const e = h.e orelse return error.Qwen4PathDoesNotFit;
             if (e.mapped_selection) |selection| cache = selection.cache;
+            const cache_budget = if (e.plan.paged)
+                @as(u64, @intCast(e.plan.prefix_pages)) * @as(u64, @intCast(e.plan.page_bytes))
+            else
+                cache;
+            const prompt_cache = cache_budget > 0 and (!e.plan.paged or (e.plan.prefix_pages > 0 and e.plan.prefix_snaps > 0));
             h.d = try platform.drawer(a, e.c.vocab, try @import("native_admission.zig").verifyRows(e.o), e.o.streams);
             h.drawer_ready = true;
             h.adapter = try A.init(a, e, &h.d);
@@ -245,9 +296,11 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 h.adapter.vision = h.vis.?.hook();
                 vision_offer = h.vis.?.offer();
             }
-            h.store = Api.prompt_cache.Store.init(a, h.hooks.snapshots(), .{ .lookahead = 0, .chunk = 16, .warm = .on }, cache);
+            h.store = Api.prompt_cache.Store.init(a, h.hooks.snapshots(), .{ .lookahead = 0, .chunk = 16, .warm = .on }, if (e.plan.paged) 0 else cache);
             h.store_ready = true;
-            if (o.keep) |n| h.store.most = @intCast(n);
+            if (!e.plan.paged) {
+                if (o.keep) |n| h.store.most = @intCast(n);
+            }
             var facts = h.adapter.facts();
             facts.copy_drafts = o.drafts;
             var backend = h.adapter.backend();
@@ -303,11 +356,62 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 .{ .drafter = .{ .kind = "DSpark-16", .name = o.drafter_name orelse o.drafter.? } }
             else if (has_draft and h.dflash != null) .{ .drafter = .{ .kind = "DFlash2", .name = o.drafter_name orelse o.drafter.? } } else .{};
             const prefill_step: u32 = @intCast(@import("prompt_rows.zig").rows(e));
-            h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .readouts = decisions, .text_generation = decisions == null, .lanes = @intCast(e.o.streams), .context_window = @intCast(e.o.capacity), .context_fitted = e.o.capacity != cap, .structures = true, .penalties = @hasDecl(D, "penalize"), .prefill_step = prefill_step, .vision = vision_offer, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .draft_sources = draft_sources, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = policyOf(&c, e) });
+            const minimum_cache_state = if (e.plan.paged) blk: {
+                const snapshot_pages = try std.math.divCeil(u64, e.plan.prefix_snapshot_bytes, @intCast(e.plan.page_bytes));
+                const checkpoint_pages = try std.math.add(u64, snapshot_pages, 1);
+                break :blk try std.math.mul(u64, checkpoint_pages, @intCast(e.plan.page_bytes));
+            } else try A.Snap.charge(&state);
+            h.host = Api.LaneHost.init(a, io, &h.core, .{
+                .name = "qwen4",
+                .readouts = decisions,
+                .text_generation = decisions == null,
+                .lanes = @intCast(e.o.streams),
+                .context_window = @intCast(e.o.capacity),
+                .context_fitted = e.o.capacity != cap,
+                .structures = true,
+                .penalties = @hasDecl(D, "penalize"),
+                .prefill_step = prefill_step,
+                .vision = vision_offer,
+                .prompt_cache = prompt_cache,
+                .cache_salt = prompt_cache and e.plan.paged,
+                .warm_turns = prompt_cache,
+                .plain_only = !o.drafts,
+                .draft_sources = draft_sources,
+                .prompt_cache_capacity = if (prompt_cache) .{ .budget_bytes = cache_budget, .minimum_state_bytes = minimum_cache_state } else null,
+                .admit = if (e.pages != null) .{
+                    .ctx = h,
+                    .fits = Admit.requestFitsLegacy,
+                    .need = Admit.requestNeedLegacy,
+                    .refuse = Admit.requestRefuseLegacy,
+                    .request_fits = Admit.requestFits,
+                    .request_need = Admit.requestNeed,
+                    .request_refuse = Admit.requestRefuse,
+                    .resolve_prefix = Admit.resolvePrefixPolicy,
+                } else null,
+                .policy = policyOf(&c, e),
+            });
+            h.host_ready = true;
             h.host.health = .{ .ctx = h, .read = healthy };
             h.host.explain = .{ .ctx = h, .text = explain };
-            h.host.cache = if (cache > 0) &h.store else null;
-            h.host.keep_reply = cache > 0;
+            h.host.cache = if (prompt_cache and !e.plan.paged) &h.store else null;
+            h.host.keep_reply = prompt_cache and !e.plan.paged;
+            if (prompt_cache and e.plan.paged) {
+                const prefix = h.adapter.prefix orelse return error.Qwen4PrefixStoreNotEnabled;
+                h.host.disk.shared = &prefix.store;
+                h.host.disk.shared_namespace = prefix.namespace;
+                h.host.share_store = .{
+                    .salted = true,
+                    .query_policy = .{ .ctx = prefix, .query = Prefix.sharedAskQuery },
+                };
+                prefix.store.observer = .{ .ctx = h, .call = prefixChanged };
+                @import("native_host_pool_metrics.zig").cachePrefixMetrics(h, &prefix.store, Api);
+            }
+            if (e.pages) |pages| {
+                h.host.capacity = .{ .mode = .paged };
+                try h.host.countPoolWithStanding(&pages.pool, .{ .each = e.plan.page_fixed_bytes, .streams = @intCast(e.o.streams) });
+                pages.pool.notify = .{ .ctx = h, .call = poolChanged };
+                poolChanged(h, &pages.pool);
+            }
             try h.host.start();
             h.started = true;
             if (e.mapped_selection) |selection| if (selection.reduced or selection.reserve_unmet) {
@@ -340,6 +444,14 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             const h: *Self = @ptrCast(@alignCast(p));
             return h.e.?.healthy() and h.p.?.healthy();
         }
+        fn poolChanged(ptr: *anyopaque, pool: *const @import("core").kv_pool.Pool) void {
+            const h: *Self = @ptrCast(@alignCast(ptr));
+            @import("native_host_pool_metrics.zig").poolChanged(h, pool, Api, E);
+        }
+        fn prefixChanged(ptr: *anyopaque, store: *const Api.prompt_radix.Store) void {
+            const h: *Self = @ptrCast(@alignCast(ptr));
+            @import("native_host_pool_metrics.zig").prefixChanged(h, store, Api, E);
+        }
         fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
             return switch (err) {
                 error.Qwen4Context => "the prompt and reply exceed --context",
@@ -360,9 +472,13 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             };
         }
         fn finish(h: *Self) !void {
-            if (h.started) {
-                h.host.stop();
-                h.started = false;
+            if (h.host_ready) {
+                if (h.started) {
+                    h.host.stop();
+                    h.started = false;
+                }
+                // `start` may fail after the pool was attached; always detach the pool before its owner dies.
+                h.host.uncountPool();
             }
             if (h.p) |p| try p.storage.drain();
             if (h.core_ready) {
@@ -404,6 +520,15 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             };
             if (h.adapter_ready) {
                 h.hooks.reclaimDrained();
+                if (h.e) |e| {
+                    if (e.pages) |pages| pages.pool.notify = null;
+                }
+                if (h.adapter.prefix) |prefix| prefix.store.observer = null;
+                h.host.disk.shared = null;
+                h.host.disk.shared_namespace = 0;
+                h.host.share_store = null;
+                h.prefix_radix_metadata_bytes = 0;
+                h.prefix_snapshot_pages = 0;
                 h.adapter.deinitDrained();
                 h.adapter_ready = false;
             }
@@ -412,6 +537,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 h.drawer_ready = false;
             }
             if (h.e) |e| {
+                if (e.pages) |pages| pages.pool.notify = null;
                 try e.close();
                 h.e = null;
             }

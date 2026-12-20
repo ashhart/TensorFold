@@ -179,6 +179,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     b.step("test-kolibri-ids-host", "Kolibri-1 layer tests refuse a short IDs fixture and stray token IDs, no GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = kolibri_ids })).step);
     @import("dsv41_sampling_contract.zig").host(b, target, optimize, runner);
     const runner_exe = b.addExecutable(.{ .name = "tf-cuda-test", .root_module = runner });
+    @import("cuda_qwen4_paged.zig").target(b, target, optimize, &images, nvcc, prebuilt, sms, strip, native.engines.import_table.get("qwen4").?, mods.lanes);
     @import("fp8_mma_exact.zig").target(b, runner_exe, nvcc, version, sms);
     @import("qwen_prompt_stages2.zig").consumers(b, runner);
     b.installArtifact(runner_exe);
@@ -291,9 +292,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     @import("fp8_mma_exact.zig").host(b, step);
     all.dependOn(step);
     if (b.top_level_steps.get("test-qwen-prompt-stages2-refusal-host")) |refusal| step.dependOn(&refusal.step);
-    @import("release_version.zig").tests(b, step);
-    @import("environment.zig").tests(b, step);
-    @import("machine.zig").tests(b, step);
+    @import("cuda_runtime.zig").platformHostTests(b, step);
     const flags = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/build/cuda_release_flags.zig"),
         .target = b.graph.host,

@@ -187,6 +187,103 @@ test "TF_KV_SHARE lane host: a flush is taken without a host cache and drops the
     try t.expect(!rows.ask(&f.host, &none));
 }
 
+test "TF_KV_SHARE without a family query preserves its legacy key and chunk-start lookup" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    const transformed = [_]u32{ 91, 3, 5, 7, 11, 13, 17, 19, 23, 29 };
+    const starts = [_]u32{4};
+    const image = [_]radix.Identity{.{ .at = 3, .tokens = 1, .gh = 2, .gw = 3, .hash = 0x123456789abcdef0 }};
+    const query: radix.Query = .{
+        .key = &transformed,
+        .prompt_len = @intCast(transformed.len),
+        .starts = &starts,
+    };
+    const ids = [_]u32{ 0, 1 };
+    for (ids) |id| Pool.retain(&f.pool, id);
+    var path: [2]u32 = undefined;
+    var owner: u8 = 0;
+    try t.expect(f.store.keep(query, 8, &owner, &ids, &path).held);
+    for (ids) |id| Pool.release(&f.pool, id);
+
+    var ask: api.ImprintAsk = .{
+        .op = .where,
+        .prompt = &transformed,
+        .raw_prompt = &prompt,
+        .images = &image,
+        .image_frame = 3,
+        .salt = 0x9988,
+        .starts = &starts,
+        .message_starts = &.{4},
+        .spans = &.{.{ 1, 2 }}, // generic stores historically ignore decoded-row metadata
+    };
+    try t.expect(ask.answerShared(&f.store, 77, null));
+    try t.expectEqual(@as(u32, 8), ask.out.ram);
+}
+
+fn testFamilyQuery(ctx: *anyopaque, ask: *const api.ImprintAsk, namespace: u64) ?radix.Query {
+    _ = ctx;
+    if (ask.prompt_logprobs) return null;
+    const prompt_rows = if (ask.raw_prompt.len == 0) ask.prompt else ask.raw_prompt;
+    return .{
+        .key = ask.prompt,
+        .prompt_len = @intCast(prompt_rows.len),
+        .images = ask.images,
+        .frame = ask.image_frame,
+        .salt = ask.salt,
+        .namespace = namespace,
+        .starts = ask.starts,
+        .message_starts = ask.message_starts,
+        .prefilled = @intCast(prompt_rows.len),
+    };
+}
+
+test "a family query owns extra identity and can suppress a shared-store hit" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    const transformed = [_]u32{ 91, 3, 5, 7, 11, 13, 17, 19, 23, 29 };
+    const starts = [_]u32{4};
+    const messages = [_]u32{4};
+    const image = [_]radix.Identity{.{ .at = 3, .tokens = 1, .gh = 2, .gw = 3, .hash = 0x123456789abcdef0 }};
+    const query: radix.Query = .{
+        .key = &transformed,
+        .prompt_len = @intCast(prompt.len),
+        .images = &image,
+        .frame = 3,
+        .salt = 0x9988,
+        .namespace = 77,
+        .starts = &starts,
+        .message_starts = &messages,
+        .prefilled = @intCast(prompt.len),
+    };
+    const ids = [_]u32{ 0, 1 };
+    for (ids) |id| Pool.retain(&f.pool, id);
+    var path: [2]u32 = undefined;
+    var owner: u8 = 0;
+    try t.expect(f.store.keep(query, 8, &owner, &ids, &path).held);
+    for (ids) |id| Pool.release(&f.pool, id);
+
+    var ask: api.ImprintAsk = .{
+        .op = .where,
+        .prompt = &transformed,
+        .raw_prompt = &prompt,
+        .images = &image,
+        .image_frame = 3,
+        .salt = 0x9988,
+        .starts = &starts,
+        .message_starts = &messages,
+    };
+    const policy: @import("rows_ask.zig").SharedPolicy = .{ .ctx = &owner, .query = testFamilyQuery };
+    try t.expect(ask.answerShared(&f.store, 77, policy));
+    try t.expectEqual(@as(u32, 8), ask.out.ram);
+
+    ask.prompt_logprobs = true;
+    try t.expect(ask.answerShared(&f.store, 77, policy));
+    try t.expectEqual(@as(u32, 0), ask.out.ram);
+    try t.expectEqual(@as(u32, @intCast(prompt.len)), ask.out.tokens);
+}
+
 test "TF_KV_SHARE lane host: retain flush keeps a recently resumed parent and frees older branches" {
     var f: Fixture = undefined;
     try f.init();
@@ -244,7 +341,7 @@ test "TF_KV_SHARE lane host: page-only retain flush is refused without dropping 
     try t.expectEqual(@as(usize, 2), f.store.tree.heldPages());
     var retain: api.ImprintAsk = .{ .op = .flush, .retain = 1 };
     try t.expect(!rows.ask(&f.host, &retain));
-    try t.expect(!retain.answerShared(&f.store));
+    try t.expect(!retain.answerShared(&f.store, 0, null));
     try t.expect(!retain.done.load(.acquire));
     try t.expectError(error.UnsupportedRetain, f.store.flush(1));
     try t.expectEqual(@as(usize, 2), f.store.tree.heldPages());

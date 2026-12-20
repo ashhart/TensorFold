@@ -248,6 +248,9 @@ pub fn noteLive(h: *LaneHost) void {
                 h.st.cache_status.?.states = s.entries.items.len; // /metrics reads these every round, as before
                 h.st.cache_status.?.bytes = s.held + s.spare();
             }
+        } else if (h.disk.shared) |s| {
+            h.st.cache_status = snap.SharedPromptCache(s);
+            h.st.disk_status = null;
         } else {
             h.st.cache_status = null;
             h.st.disk_status = null;

@@ -11,7 +11,7 @@ pub fn metal(b: *std.Build) void {
     device.linkFramework("IOSurface", .{}); // the qwen4 ANE prompt share passes IOSurfaces
     device.linkSystemLibrary("objc", .{});
     const core = deviceCore(b, target, lanes, api, device);
-    const root = b.createModule(.{ .root_source_file = b.path("zig/qwen4_metal_device.zig"), .target = target, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "qwen4", .module = @import("qwen4.zig").module(b, target, .Debug, core) }, .{ .name = "lanes", .module = lanes }, .{ .name = "metal", .module = device } } });
+    const root = b.createModule(.{ .root_source_file = b.path("zig/qwen4_metal_device.zig"), .target = target, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "qwen4", .module = @import("qwen4.zig").module(b, target, .Debug, core, api) }, .{ .name = "lanes", .module = lanes }, .{ .name = "metal", .module = device } } });
     const replay_root = b.createModule(.{ .root_source_file = b.path("zig/tests/qwen4/ple_replay.zig"), .target = target, .optimize = .Debug, .link_libc = true });
     for (root.import_table.keys(), root.import_table.values()) |name, m| replay_root.addImport(name, m);
     const replay = b.addExecutable(.{ .name = "tf-qwen4-ple-replay", .root_module = replay_root });

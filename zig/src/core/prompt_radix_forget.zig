@@ -47,6 +47,7 @@ fn keepPages(t: *const Tree, n: *const Node, prefix_len: usize) usize {
 pub fn forget(s: *radix.Store, prefix: []const u32, salt: ?u64) !radix.Cleared {
     if (prefix.len == 0) return error.EmptyPrefix;
     if (s.disk != null) return error.PageDiskUnsupported;
+    defer @import("prompt_radix_observer.zig").noteChange(s);
     const before: radix.Cleared = .{ .states = s.tree.snaps, .bytes = s.tree.held() };
     if (s.page_only) {
         while (candidate(s.tree.root, prefix, salt)) |f| s.tree.dropState(f, .cleared);

@@ -171,6 +171,9 @@ const P = struct {
     pub fn sharedPool(p: *Self) !bool {
         return try p.context.attribute(.integrated) != 0;
     }
+    pub fn pagedKvRaw(_: *Self) ?[]const u8 {
+        return @import("sys").environment.rawText("TF_QWEN4_KV_PAGES");
+    }
     pub fn pinnedRoom(_: *Self, a: std.mem.Allocator, io: std.Io) !u64 {
         return hostRoom(a, io);
     }
@@ -184,8 +187,11 @@ const P = struct {
     }
     const Loader = struct {
         pub fn load(_: @This(), a: std.mem.Allocator, b: *B, c: *const F.Config, problem: *F.Problem) !G {
+            return loadWithPaging(.{}, a, b, c, problem, false);
+        }
+        pub fn loadWithPaging(_: @This(), a: std.mem.Allocator, b: *B, c: *const F.Config, problem: *F.Problem, enabled: bool) !G {
             const images: G.Images = .{ .projection = C.kernels.qwen4_projection, .hc_scalar = C.kernels.qwen4_hc, .hc = C.kernels.flashnext_hc, .gdn = C.kernels.qwen4_gdn, .attention = C.kernels.flashnext_attn, .batch = C.kernels.flashnext_batch, .ple = C.kernels.qwen4_ple };
-            var g = try F.ple_bound.loadBounded(G, a, try F.ple_bound.capFromEnv(), G.load, .{ a, b, c, problem, images, .hf });
+            var g = try F.ple_bound.loadBounded(G, a, try F.ple_bound.capFromEnv(), G.loadWithPaging, .{ a, b, c, problem, images, .hf, enabled });
             // TF_PLE_READAHEAD=0 reads PLE rows unadvised; the startup check refuses text other than 0 or 1
             g.ple_readahead = @import("sys").environment.read(bool, "TF_PLE_READAHEAD", true) catch true;
             if (F.profile.requested()) |every| g.profile = .{ .every = every };

@@ -213,6 +213,10 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
         if (rest.len != 0) return error.Qwen4DeviceArguments;
         return @import("qwen4_fast_verify.zig").run(gpu);
     }
+    if (std.mem.eql(u8, cmd, "qwen4-paged")) {
+        if (rest.len != 0) return error.Qwen4DeviceArguments;
+        return @import("qwen4_tests.zig").runPaged(gpu);
+    }
     if (std.mem.eql(u8, cmd, "qwen4-fast-projection")) {
         if (rest.len != 0) return error.Qwen4DeviceArguments;
         return @import("contract_weight_only_fast.zig").run(gpu);

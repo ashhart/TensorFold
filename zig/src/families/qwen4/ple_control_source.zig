@@ -1,9 +1,9 @@
 //! Fault variants change actual gate and convolution stores or their real native reductions.
 const std = @import("std");
-const edit = @import("../flashnext/geometry_source.zig");
 pub const Control = enum { production, nan, repeat, tail, sums };
 pub const names = [_][:0]const u8{ "qwen4_ple_gate_bad_nan", "qwen4_ple_conv_bad_nan", "qwen4_ple_gate_bad_repeat", "qwen4_ple_conv_bad_repeat", "qwen4_ple_gate_bad_tail", "qwen4_ple_conv_bad_tail", "qwen4_ple_gate_bad_sums", "qwen4_ple_conv_bad_sums" };
-fn stores(a: std.mem.Allocator, text: []const u8, marker: []const u8, control: Control, use_cuda: bool) ![]u8 {
+fn stores(comptime geometry: type, a: std.mem.Allocator, text: []const u8, marker: []const u8, control: Control, use_cuda: bool) ![]u8 {
+    const edit = geometry;
     const start = std.mem.indexOf(u8, text, marker) orelse return error.HybridGeometrySourceChanged;
     const end = (std.mem.indexOfScalarPos(u8, text, start, ';') orelse return error.HybridGeometrySourceChanged) + 1;
     const eq = (std.mem.indexOfPos(u8, text, start, " = ") orelse return error.HybridGeometrySourceChanged) + 3;
@@ -12,6 +12,10 @@ fn stores(a: std.mem.Allocator, text: []const u8, marker: []const u8, control: C
     return edit.once(a, text, text[start..end], replacement);
 }
 pub fn metal(a: std.mem.Allocator, production: []const u8, control: Control) ![]u8 {
+    return metalWith(@import("flashnext_sources"), a, production, control);
+}
+pub fn metalWith(comptime sources: type, a: std.mem.Allocator, production: []const u8, control: Control) ![]u8 {
+    const edit = sources.geometry;
     if (control == .production) return a.dupe(u8, production);
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();
@@ -21,7 +25,7 @@ pub fn metal(a: std.mem.Allocator, production: []const u8, control: Control) ![]
         for ([_][]const u8{ "sk", "sq", "dot", "sc" }) |v| text = try edit.once(mem, text, try std.fmt.allocPrint(mem, "simd_sum({s})", .{v}), try std.fmt.allocPrint(mem, "float(half(simd_sum({s})))", .{v}));
         return a.dupe(u8, text);
     }
-    for ([_][]const u8{ "GATED[size_t(r) * W + e]", "NORMED[size_t(r) * W + e]", "HOUT[at]" }) |marker| text = try stores(mem, text, marker, control, false);
+    for ([_][]const u8{ "GATED[size_t(r) * W + e]", "NORMED[size_t(r) * W + e]", "HOUT[at]" }) |marker| text = try stores(edit, mem, text, marker, control, false);
     if (control == .repeat) {
         text = try edit.once(mem, text, "const constant float* eps [[buffer(5)]],", "const constant float* eps [[buffer(5)]], constant uint& TF_REPEAT [[buffer(31)]],");
         text = try edit.once(mem, text, "uint3 thread_position_in_grid [[thread_position_in_grid]]", "constant uint& TF_REPEAT [[buffer(31)]], uint3 thread_position_in_grid [[thread_position_in_grid]]");
@@ -30,9 +34,13 @@ pub fn metal(a: std.mem.Allocator, production: []const u8, control: Control) ![]
         const helper = if (control == .nan) "inline float qwen4_ple_control(float x, uint r) { return isnan(x) ? 0.0f : x; }\n" else "inline float qwen4_ple_control(float x, uint r) { return x + float(r); }\n";
         text = try edit.once(mem, text, "using namespace metal;\n", try std.mem.concat(mem, u8, &.{ "using namespace metal;\n", helper }));
     }
-    return if (control == .repeat) @import("metal_control.zig").pack(a, text) else a.dupe(u8, text);
+    return if (control == .repeat) @import("metal_control.zig").packWith(sources, a, text) else a.dupe(u8, text);
 }
 pub fn cuda(a: std.mem.Allocator, production: []const u8) ![]u8 {
+    return cudaWith(@import("flashnext_sources"), a, production);
+}
+pub fn cudaWith(comptime sources: type, a: std.mem.Allocator, production: []const u8) ![]u8 {
+    const edit = sources.geometry;
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();
     const mem = arena.allocator();
@@ -50,7 +58,7 @@ pub fn cuda(a: std.mem.Allocator, production: []const u8) ![]u8 {
             }
         } else {
             for (if (gate) &[_][]const u8{"GATED[row + d]"} else &[_][]const u8{ "HOUT[at]", "NROW[at]" }) |marker| {
-                text = try stores(mem, text, marker, control, true);
+                text = try stores(edit, mem, text, marker, control, true);
             }
             if (control != .tail) {
                 if (std.mem.count(u8, text, ", 0));") != (if (gate) @as(usize, 1) else 2) and control == .nan) return error.HybridGeometrySourceChanged;

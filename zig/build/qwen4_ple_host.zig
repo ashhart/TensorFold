@@ -1,5 +1,6 @@
 //! CPU instruments compile generated PLE source and execute its native scalar and collective operations only.
 const std = @import("std");
+const source_modules = @import("qwen4_source_modules.zig");
 const cfg = @import("../src/families/qwen4/config.zig");
 const sources = @import("../src/families/qwen4/metal_ple.zig");
 const controls = @import("../src/families/qwen4/ple_control_source.zig");
@@ -20,9 +21,9 @@ pub fn generate(a: std.mem.Allocator) ![]const u8 {
         c.streams = s;
         c.ple_conv = 4;
         c.ngram = 3;
-        const production = try sources.source(a, &c);
+        const production = try sources.sourceWith(source_modules, a, &c);
         for (std.enums.values(controls.Control), 0..) |control, index| {
-            var text = try controls.metal(a, production, control);
+            var text = try controls.metalWith(source_modules, a, production, control);
             const edits = [_][2][]const u8{
                 .{ "#include <metal_stdlib>", "" }, .{ "using namespace metal;", "" }, .{ "const constant ", "const " },                 .{ "constant ", "const " },                          .{ "constexpr ", "constexpr " },
                 .{ "const device ", "const " },     .{ "device ", "" },                .{ "threadgroup float red", "static float red" }, .{ "void qwen4_ple_gate(", "Task qwen4_ple_gate(" }, .{ "threadgroup_barrier(mem_flags::mem_threadgroup);", "co_await group_barrier();" },

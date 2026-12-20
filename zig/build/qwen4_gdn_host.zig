@@ -1,5 +1,6 @@
 //! A CPU-only coroutine instrument compiles the actual generated recurrence and its controlled source variants.
 const std = @import("std");
+const sources = @import("qwen4_source_modules.zig");
 const gen = @import("../src/families/flashnext/hybrid_sources.zig");
 const ctl = @import("../src/families/qwen4/gdn_control_source.zig");
 pub fn wire(b: *std.Build, module: *std.Build.Module) void {
@@ -13,7 +14,7 @@ pub fn generate(a: std.mem.Allocator) ![]const u8 {
     try out.writer.writeAll(@import("../src/families/qwen4/metal_control.zig").declaration);
     for ([_]bool{ false, true }, 0..) |sigmoid, gate| for (std.enums.values(ctl.Control), 0..) |control, index| {
         const production = try gen.Gdn.metal(a, @embedFile("../kernels/metal/decode/fn_gdn.metal"), @embedFile("../kernels/metal/flashnext/q4_gdn_step_af87f500308a9afb.metal"), 1, 2, sigmoid);
-        var text = try ctl.metal(a, production, control);
+        var text = try ctl.metalWith(sources, a, production, control);
         const replacements = [_][2][]const u8{
             .{ "#include <metal_stdlib>", "" },                                                   .{ "using namespace metal;", "" },
             .{ "constant constexpr ", "constexpr " },                                             .{ "const constant ", "const " },

@@ -34,6 +34,11 @@ pub const Keys = struct { starts: bool = true, spans: bool = true };
 
 /// A flush's claim: the engine thread takes a queued one, or its caller withdraws it first and it never runs.
 pub const Claim = enum(u8) { queued, taken, withdrawn };
+/// Family caches supply the full radix identity or reject; TF_KV_SHARE keeps its legacy lookup.
+pub const SharedPolicy = struct {
+    ctx: *anyopaque,
+    query: *const fn (ctx: *anyopaque, ask: *const Ask, namespace: u64) ?radix.Query,
+};
 
 /// One question: a rendered conversation (its tokens, chunk starts and decoded spans), and the answer once `done`.
 pub const Ask = struct {
@@ -44,8 +49,18 @@ pub const Ask = struct {
     salt: ?u64 = null,
     disk_dropped: u32 = 0,
     prompt: []const u32 = &.{},
+    raw_prompt: []const u32 = &.{}, // the rendered words before any family cache-key transform
     starts: []const u32 = &.{},
+    message_starts: []const u32 = &.{},
     spans: []const [2]u32 = &.{},
+    images: []const radix.Identity = &.{},
+    image_frame: u32 = 0,
+    prompt_only: bool = false,
+    prompt_logprobs: bool = false,
+    has_audio: bool = false,
+    untaught: bool = false,
+    memory_modified: bool = false,
+    keep_seconds: u32 = 0,
     out: rows.read.Resume = .{},
     loaded: u32 = 0, // load: the tokens a disk read brought into RAM (0: none was needed, or it did not pay)
     load_seconds: f64 = 0,
@@ -103,13 +118,19 @@ pub const Ask = struct {
     }
 
     /// The answer from TF_KV_SHARE's store over pool pages: no disk; flush keeps its newest `retain` states.
-    pub fn answerShared(a: *Ask, s: *radix.Store) bool {
+    pub fn answerShared(a: *Ask, s: *radix.Store, namespace: u64, policy: ?SharedPolicy) bool {
         if (a.op == .flush and !s.canFlush(a.retain)) return false;
         defer a.releaseOwned();
         if (a.withdrawn()) return true;
         defer a.done.store(true, .release);
         if (a.op == .forget_one) {
-            @import("prompt_forget.zig").answerShared(a, s);
+            if (policy) |family| {
+                const q = family.query(family.ctx, a, namespace) orelse {
+                    a.failed = error.PrefixIdentityUnsupported;
+                    return true;
+                };
+                @import("prompt_forget.zig").answerSharedKey(a, s, q.key, q.salt);
+            } else @import("prompt_forget.zig").answerShared(a, s);
             return true;
         }
         if (a.op == .flush) {
@@ -118,9 +139,17 @@ pub const Ask = struct {
             a.ram_freed = c.bytes;
             return true;
         }
-        const q: radix.Query = .{ .key = a.prompt, .prompt_len = @intCast(a.prompt.len), .starts = a.starts };
-        const ram: u32 = if (s.find(q)) |f| f.at() else 0; // keyed as a TF_KV_SHARE pass begins: its own starts
-        a.out = .{ .tokens = @intCast(a.prompt.len), .ram = ram, .from = if (ram > 0) .ram else .none };
+        // Generic TF_KV_SHARE identity stays unchanged; family callbacks own added identity and eligibility rules.
+        const q = if (policy) |family|
+            (family.query(family.ctx, a, namespace) orelse {
+                a.out = .{ .tokens = promptLength(a), .from = .none };
+                return true;
+            })
+        else
+            radix.Query{ .key = a.prompt, .prompt_len = @intCast(a.prompt.len), .starts = a.starts };
+        const ram: u32 = if (s.find(q)) |f| f.at() else 0;
+        const tokens = if (policy == null) @as(u32, @intCast(a.prompt.len)) else promptLength(a);
+        a.out = .{ .tokens = tokens, .ram = ram, .from = if (ram > 0) .ram else .none };
         return true;
     }
 
@@ -132,8 +161,11 @@ pub const Ask = struct {
         const gpa = a.owner orelse return;
         if (a.owners.fetchSub(1, .acq_rel) != 1) return;
         gpa.free(a.prompt);
+        gpa.free(a.raw_prompt);
         gpa.free(a.starts);
+        gpa.free(a.message_starts);
         gpa.free(a.spans);
+        gpa.free(a.images);
         gpa.destroy(a);
     }
 
@@ -156,6 +188,10 @@ pub const Ask = struct {
         return true;
     }
 };
+
+fn promptLength(a: *const Ask) u32 {
+    return @intCast(if (a.raw_prompt.len == 0) a.prompt.len else a.raw_prompt.len);
+}
 
 fn newer(a: *const pc.Entry, b: *const pc.Entry) bool {
     return a.used > b.used or (a.used == b.used and a.serial > b.serial);
@@ -221,7 +257,8 @@ pub const Disk = struct {
     flushes: std.ArrayList(*Ask) = .empty, // while one waits unwithdrawn, the host admits nothing new
     seen: u64 = 0, // the host's admissions when the writer last looked: a new one restarts the quiet
     since: ?i96 = null,
-    shared: ?*radix.Store = null, // TF_KV_SHARE's store (no host cache then): asks, flushes and moved weights reach it
+    shared: ?*radix.Store = null, // a family's page store (no host cache then): asks and flushes reach it
+    shared_namespace: u64 = 0, // its engine identity; zero is the ordinary TF_KV_SHARE namespace
 
     /// The quiet after the last admission before the first write: a client's next turn often comes sooner.
     pub const quiet_ns: i96 = 150 * std.time.ns_per_ms;
