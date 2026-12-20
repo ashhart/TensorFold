@@ -1,4 +1,4 @@
-//! Request checks for /v1/decisions, and a fake engine hook that scores one choice.
+//! Request checks and score parity with Python 0.6.6 for /v1/decisions.
 const std = @import("std");
 const api = @import("engine_api");
 const json = @import("json");
@@ -11,6 +11,7 @@ const Allocator = std.mem.Allocator;
 
 const ByteText = struct {
     open_think: bool = false,
+    single_token_yes_no: bool = false,
 
     fn text(t: *@This()) model_text.Text {
         return .{ .ctx = t, .vtable = &.{ .encode = encode, .encode_masked = masked, .decode = decode, .token_id = tokenId, .token_string = tokenString, .vocab_size = vocabSize, .eos_ids = eosIds, .render = render, .template_source = templateSource } };
@@ -22,8 +23,13 @@ const ByteText = struct {
         return ids;
     }
 
-    // This fixture maps every byte directly and has no added-token table.
+    // Only the positive yes/no case needs a tokenizer with single-token answers.
     fn masked(ctx: *anyopaque, a: Allocator, input: []const u8, _: []const model_text.Span, _: *[]const u8) model_text.Error![]u32 {
+        const t: *ByteText = @ptrCast(@alignCast(ctx));
+        if (t.single_token_yes_no) {
+            if (std.mem.eql(u8, input, "promptyes")) return encode(ctx, a, "prompty", false);
+            if (std.mem.eql(u8, input, "promptno")) return encode(ctx, a, "promptn", false);
+        }
         return encode(ctx, a, input, false);
     }
 
@@ -87,13 +93,18 @@ const Backend = struct {
         return null;
     }
 
-    fn score(ctx: *anyopaque, prompt: []const u32, labels: []const u32, logits: []f64, _: bool) error{Failed}!f64 {
+    fn score(ctx: *anyopaque, prompt: []const u32, labels: []const u32, logits: []f64, mass: bool) error{Failed}!f64 {
         const b: *@This() = @ptrCast(@alignCast(ctx));
         b.calls += 1;
         b.prompt_len = prompt.len;
         b.label_len = labels.len;
-        if (logits.len > 0) logits[0] = 0;
-        if (logits.len > 1) logits[1] = 3;
+        if (!mass) return error.Failed;
+        for (labels, logits) |label, *logit| logit.* = switch (label) {
+            'A', 'y', '0' => 0,
+            'B', 'C', 'n', '1' => 3,
+            '2' => 1,
+            else => return error.Failed,
+        };
         return 4;
     }
 };
@@ -183,6 +194,11 @@ test "a decisions body is refused with 0.6.6's sentences" {
 
 const choice_body = "{\"input\":\"x\",\"model\":\"m\",\"return_prompt_token_ids\":true,\"questions\":[{\"id\":\"q\",\"type\":\"choice\",\"question\":\"pick\",\"options\":[{\"name\":\"red\"},{\"name\":\"blue\",\"description\":\"sky\"}]}]}";
 
+// Python 0.6.6 build_response uses math.fsum where Zig sums a few f64 terms directly.
+fn expectValue(expected: f64, object: json.Value, key: []const u8) !void {
+    try std.testing.expectApproxEqAbs(expected, object.get(key).?.float, 1e-12);
+}
+
 test "the engine hook scores a choice and a missing hook is refused" {
     var text: ByteText = .{};
     var backend: Backend = .{ .hooked = true };
@@ -201,7 +217,10 @@ test "the engine hook scores a choice and a missing hook is refused" {
     const answer = payload.get("answers").?.get("q").?;
     try std.testing.expectEqualStrings("choice", answer.get("type").?.string);
     try std.testing.expectEqualStrings("blue", answer.get("choice").?.string);
-    try std.testing.expect(answer.get("probabilities").?.get("blue").?.float > answer.get("probabilities").?.get("red").?.float);
+    const probs = answer.get("probabilities").?;
+    try expectValue(0.04742587317756679, probs, "red");
+    try expectValue(0.9525741268224334, probs, "blue");
+    try expectValue(0.3861950800601765, answer, "label_mass");
     try std.testing.expectEqual(@as(usize, 2), answer.get("label_token_ids").?.array.len);
     try std.testing.expectEqualStrings("65", answer.get("label_token_ids").?.array[0].int);
     try std.testing.expectEqualStrings("66", answer.get("label_token_ids").?.array[1].int);
@@ -219,12 +238,59 @@ test "the engine hook scores a choice and a missing hook is refused" {
     const score = scored.get("answers").?.get("s").?;
     try std.testing.expectEqualStrings("score", score.get("type").?.string);
     try std.testing.expect(score.get("choice") == null);
-    try std.testing.expect(score.get("score").?.float > 0.9);
+    try expectValue(0.9525741268224334, score, "score");
 
     try std.testing.expectEqualStrings("question 'q': the answer label 'yes' is not one distinct token after the chat prompt for this tokenizer, so this model is not supported", try messageOf(srv, a, "{\"input\":\"x\",\"questions\":[{\"id\":\"q\",\"type\":\"yes_no\",\"question\":\"rain\"}]}"));
 
     text.open_think = true;
     try std.testing.expectEqualStrings("question 'q': the chat template leaves a reasoning block open at the answer position", try messageOf(srv, a, choice_body));
+}
+
+test "decisions match Python 0.6.6 for tied choices, yes/no and scores at temperature 2" {
+    var text: ByteText = .{ .single_token_yes_no = true };
+    var backend: Backend = .{ .hooked = true };
+    const srv = try serve(&text, &backend);
+    defer srv.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const raw = (try json.parse(a,
+        \\{"input":"x","temperature":2,"questions":[
+        \\  {"id":"q","type":"choice","question":"pick","options":[{"name":"red"},{"name":"blue"},{"name":"green"}]},
+        \\  {"id":"b","type":"yes_no","question":"rain"},
+        \\  {"id":"s","type":"score","question":"rate","levels":["bad","fair","good"]}
+        \\]}
+    )).ok;
+    var cx: errors.Cx = .{ .a = a };
+    const payload = try decisions.reply(srv, &cx, raw);
+    const answers = payload.get("answers").?;
+
+    const choice = answers.get("q").?;
+    try std.testing.expectEqualStrings("choice", choice.get("type").?.string);
+    try std.testing.expect(choice.get("score") == null);
+    const colors = choice.get("probabilities").?;
+    try expectValue(0.10036756468345168, colors, "red");
+    try expectValue(0.4498162176582741, colors, "blue");
+    try expectValue(0.4498162176582741, colors, "green");
+    try std.testing.expectEqualStrings("blue", choice.get("choice").?.string);
+    try expectValue(0.7540745212316189, choice, "label_mass");
+
+    const binary = answers.get("b").?;
+    try std.testing.expectEqualStrings("yes_no", binary.get("type").?.string);
+    try std.testing.expect(binary.get("choice") == null and binary.get("score") == null);
+    try expectValue(0.18242552380635632, binary.get("probabilities").?, "yes");
+    try expectValue(0.8175744761936437, binary.get("probabilities").?, "no");
+    try expectValue(0.3861950800601765, binary, "label_mass");
+
+    const score = answers.get("s").?;
+    try std.testing.expectEqualStrings("score", score.get("type").?.string);
+    try std.testing.expect(score.get("choice") == null);
+    const levels = score.get("probabilities").?;
+    try expectValue(0.14024438316608848, levels, "0");
+    try expectValue(0.6285317192117624, levels, "1");
+    try expectValue(0.23122389762214907, levels, "2");
+    try expectValue(1.0909795144560606, score, "score");
+    try expectValue(0.43598214842804045, score, "label_mass");
 }
 
 test "a prompt past the context window is refused before scoring" {
