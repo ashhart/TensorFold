@@ -94,36 +94,50 @@ pub fn packExl3LmHead(
     var deq = try dequant.Pipelines.load(device);
     defer deq.deinit();
 
-    const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+    // Overlap dequant and quant across two private staging buffers in one command buffer.
+    const opts = mtl.ResourceOptions.private | mtl.ResourceOptions.untracked;
     const chunk_cap: u32 = @min(dequant_chunk_rows, vocab);
-    const bf16_tmp = try device.buffer(@as(usize, chunk_cap) * hidden * 2, opts);
-    defer bf16_tmp.deinit();
-
-    var row0: u32 = 0;
-    while (row0 < vocab) {
-        const want_rows = @min(chunk_cap, vocab - row0);
-        const pool = mtl.objc.Pool.push();
-        defer pool.pop();
-        const cmd = queue.commandBufferUnretained();
-        const enc = cmd.compute(.serial);
-        try deq.encodeRowsBf16(enc, em.mat, .{ .buffer = bf16_tmp, .offset = 0 }, row0, want_rows, hidden);
-
-        const elems: usize = @as(usize, row0) * hidden;
-        const wp_off: usize = bits.wpBytes(elems);
-        const sp_off: usize = bits.spBytes(elems);
-        enc.setPipeline(quant_pipe);
-        enc.setBuffer(bf16_tmp, 0, 0);
-        enc.setBuffer(wp_buf, wp_off, 1);
-        enc.setBuffer(sp_buf, sp_off, 2);
-        enc.setValue(cfg.Q8SetupArgs{ .N = want_rows, .K = hidden }, 3);
-        enc.dispatchGroups(mtl.Size.of(hidden / 64, want_rows / 16, 1), mtl.Size.of(128, 1, 1));
-
-        enc.end();
-        cmd.commit();
-        cmd.wait();
-        if (cmd.failure() != null) return error.MuseGlimmerGpuFailed;
-        row0 += want_rows;
+    const stage_bytes: usize = @as(usize, chunk_cap) * hidden * 2;
+    const n_chunks: usize = (vocab + chunk_cap - 1) / chunk_cap;
+    const n_bufs: usize = if (n_chunks > 1) 2 else 1;
+    var stage: [2]mtl.Buffer = undefined;
+    var built: usize = 0;
+    errdefer for (0..built) |i| stage[i].deinit();
+    while (built < n_bufs) : (built += 1) {
+        stage[built] = try device.buffer(stage_bytes, opts);
     }
+    defer for (0..n_bufs) |i| stage[i].deinit();
+
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const cmd = queue.commandBufferUnretained();
+    const enc = cmd.compute(.concurrent);
+
+    var ci: usize = 0;
+    while (ci <= n_chunks) : (ci += 1) {
+        if (ci > 0) {
+            const prev_row0: u32 = @intCast((ci - 1) * chunk_cap);
+            const prev_rows: u32 = @min(chunk_cap, vocab - prev_row0);
+            const elems: usize = @as(usize, prev_row0) * hidden;
+            enc.setPipeline(quant_pipe);
+            enc.setBuffer(stage[(ci - 1) & 1], 0, 0);
+            enc.setBuffer(wp_buf, bits.wpBytes(elems), 1);
+            enc.setBuffer(sp_buf, bits.spBytes(elems), 2);
+            enc.setValue(cfg.Q8SetupArgs{ .N = prev_rows, .K = hidden }, 3);
+            enc.dispatchGroups(mtl.Size.of(hidden / 64, prev_rows / 16, 1), mtl.Size.of(128, 1, 1));
+        }
+        if (ci < n_chunks) {
+            const row0: u32 = @intCast(ci * chunk_cap);
+            const want_rows: u32 = @min(chunk_cap, vocab - row0);
+            try deq.encodeRowsBf16(enc, em.mat, .{ .buffer = stage[ci & 1], .offset = 0 }, row0, want_rows, hidden);
+        }
+        if (ci < n_chunks) enc.barrier();
+    }
+
+    enc.end();
+    cmd.commit();
+    cmd.wait();
+    if (cmd.failure() != null) return error.MuseGlimmerGpuFailed;
 }
 
 /// Dispatches DFlash-2 draft logits through packed Q8/Q4_g64 NAX when packed, else BF16 or EXL3 fallback.

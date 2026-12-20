@@ -14,7 +14,15 @@ const Exl3Mat = exl3_w.Exl3Mat;
 
 /// 96 MiB shared EXL3 scratch gives clean 128-row-aligned prefill chunks (GU=512, QKVG=1024, O=2048).
 pub const scratch_bytes: usize = 96 << 20;
-const slab_cap: usize = 1 << 30;
+pub const slab_cap: usize = 1 << 30;
+
+pub const StreamItem = struct {
+    src_off: usize,
+    dst_off: usize,
+    k: usize,
+    n: usize,
+    halves: u16,
+};
 
 inline fn sync(e: mtl.ComputeEncoder) void {
     if (e.dispatchType() == .concurrent) e.barrier();
@@ -33,6 +41,7 @@ pub const Gpu = struct {
     nax: ?nax_mod.Pipelines,
     scratch: mtl.Buffer,
     slabs: std.ArrayList(mtl.Buffer) = .empty,
+    repacked_bytes: usize = 0,
     all_repacked: bool = false,
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device) !Gpu {
@@ -71,75 +80,127 @@ pub const Gpu = struct {
         return g;
     }
 
-    /// Repacks NAX-eligible EXL3 matrices into 1 GiB private slabs and evicts raw mmap trellis pages.
-    pub fn repackMatrices(g: *Gpu, device: mtl.Device, queue: mtl.Queue, mats: []*Exl3Mat) !void {
-        const np = if (g.nax) |*p| p else return;
-        const Item = struct { em: *Exl3Mat, kind: nax_mod.FastKind, bytes: usize };
-        var items: std.ArrayList(Item) = .empty;
-        defer items.deinit(g.a);
+    /// Builds the EXL3 matrix descriptor for stream-repacking integer and half-bit (2.5/3.5 bpw) widths.
+    pub fn streamRepackMatrix(src_buf: mtl.Buffer, it: StreamItem) proj.Matrix {
+        const dummy = proj.View{ .buffer = src_buf, .offset = 0 };
+        return .{
+            .trellis = .{ .buffer = src_buf, .offset = it.src_off },
+            .suh = dummy,
+            .svh = dummy,
+            .k = it.k,
+            .n = it.n,
+            .width = .{ .halves = it.halves },
+            .codebook = .mul1,
+            .suh_format = .f16,
+            .svh_format = .f16,
+        };
+    }
 
-        for (mats) |em| {
-            const m = em.mat;
-            if (m.k % 128 != 0 or m.n % 32 != 0) continue;
-            const kind = nax_mod.FastKind.from(m.codebook, m.width.halves) orelse continue;
-            const bytes = (m.k / 16) * (m.n / 16) * @as(usize, m.width.halves) * 16;
-            try items.append(g.a, .{ .em = em, .kind = kind, .bytes = bytes });
-        }
-        if (items.items.len == 0) return;
-
-        var idx: usize = 0;
-        var slab_count: usize = 0;
-        var total_slab_bytes: usize = 0;
-        while (idx < items.items.len) {
-            var end = idx;
-            var total: usize = 0;
-            while (end < items.items.len) : (end += 1) {
-                const off = std.mem.alignForward(usize, total, 256);
-                if (end > idx and off + items.items[end].bytes > slab_cap) break;
-                total = off + items.items[end].bytes;
-            }
-            const buf = try device.buffer(total, mtl.ResourceOptions.private | mtl.ResourceOptions.untracked);
-            errdefer buf.deinit();
-            try g.slabs.append(g.a, buf);
-            slab_count += 1;
-            total_slab_bytes += total;
-            var cursor: usize = 0;
-            for (items.items[idx..end]) |it| {
-                const off = std.mem.alignForward(usize, cursor, 256);
-                it.em.nax = .{ .kind = it.kind, .buf = buf, .offset = off };
-                cursor = off + it.bytes;
-            }
-            idx = end;
-        }
+    /// Stream-repacks one <=1 GiB batch of raw EXL3 trellis tensors directly into a new private NAX slab.
+    pub fn repackStreamBatch(
+        g: *Gpu,
+        device: mtl.Device,
+        queue: mtl.Queue,
+        src_buf: mtl.Buffer,
+        slab_bytes: usize,
+        items: []const StreamItem,
+    ) !mtl.Buffer {
+        const np = if (g.nax) |*p| p else return error.MetalRepackFailed;
+        const slab = try device.buffer(slab_bytes, mtl.ResourceOptions.private | mtl.ResourceOptions.untracked);
+        errdefer slab.deinit();
 
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
-        const cmd = queue.commandBuffer();
+        const cmd = queue.commandBufferUnretained();
         const enc = cmd.compute(.concurrent);
-        for (items.items) |it| {
-            const nr = it.em.nax.?;
-            try np.encodeRepack(enc, it.em.mat, nr.buf, nr.offset);
+        for (items) |it| {
+            try np.encodeRepack(enc, streamRepackMatrix(src_buf, it), slab, it.dst_off);
         }
         enc.end();
         cmd.commit();
         cmd.wait();
         if (cmd.failure() != null) return error.MetalRepackFailed;
 
-        // Drop clean mmap pages and rebind `mat.trellis` to the live NAX slab so released trellis buffers never dangle.
-        for (items.items) |it| {
-            if (it.em.trellis_is_mmap) if (it.em.trellis_host) |host| store.evictMmapPages(host);
-            const nr = it.em.nax.?;
-            it.em.mat.trellis = .{ .buffer = nr.buf, .offset = nr.offset };
-            it.em.trellis_host = null;
-            it.em.trellis_is_mmap = false;
+        try g.slabs.append(g.a, slab);
+        g.repacked_bytes += slab_bytes;
+        return slab;
+    }
+
+    /// Repacks remaining NAX-eligible EXL3 matrices into 1 GiB private slabs and evicts raw mmap trellis pages.
+    pub fn repackMatrices(g: *Gpu, device: mtl.Device, queue: mtl.Queue, mats: []*Exl3Mat) !void {
+        const np = if (g.nax) |*p| p else return;
+        const Item = struct { em: *Exl3Mat, kind: nax_mod.FastKind, bytes: usize };
+        var items: std.ArrayList(Item) = .empty;
+        defer items.deinit(g.a);
+
+        var already: usize = 0;
+        for (mats) |em| {
+            if (em.nax != null) {
+                already += 1;
+                continue;
+            }
+            const m = em.mat;
+            if (m.k % 128 != 0 or m.n % 32 != 0) continue;
+            const kind = nax_mod.FastKind.from(m.codebook, m.width.halves) orelse continue;
+            const bytes = (m.k / 16) * (m.n / 16) * @as(usize, m.width.halves) * 16;
+            try items.append(g.a, .{ .em = em, .kind = kind, .bytes = bytes });
         }
-        g.all_repacked = (items.items.len == mats.len);
-        std.log.info("muse_glimmer: repacked {d}/{d} EXL3 matrices into {d} NAX slabs ({d:.2} GiB)", .{
-            items.items.len,
-            mats.len,
-            slab_count,
-            @as(f64, @floatFromInt(total_slab_bytes)) / (1 << 30),
-        });
+
+        if (items.items.len > 0) {
+            var idx: usize = 0;
+            while (idx < items.items.len) {
+                var end = idx;
+                var total: usize = 0;
+                while (end < items.items.len) : (end += 1) {
+                    const off = std.mem.alignForward(usize, total, 256);
+                    if (end > idx and off + items.items[end].bytes > slab_cap) break;
+                    total = off + items.items[end].bytes;
+                }
+                const buf = try device.buffer(total, mtl.ResourceOptions.private | mtl.ResourceOptions.untracked);
+                errdefer buf.deinit();
+                try g.slabs.append(g.a, buf);
+                g.repacked_bytes += total;
+                var cursor: usize = 0;
+                for (items.items[idx..end]) |it| {
+                    const off = std.mem.alignForward(usize, cursor, 256);
+                    it.em.nax = .{ .kind = it.kind, .buf = buf, .offset = off };
+                    cursor = off + it.bytes;
+                }
+                idx = end;
+            }
+
+            const pool = mtl.objc.Pool.push();
+            defer pool.pop();
+            const cmd = queue.commandBuffer();
+            const enc = cmd.compute(.concurrent);
+            for (items.items) |it| {
+                const nr = it.em.nax.?;
+                try np.encodeRepack(enc, it.em.mat, nr.buf, nr.offset);
+            }
+            enc.end();
+            cmd.commit();
+            cmd.wait();
+            if (cmd.failure() != null) return error.MetalRepackFailed;
+
+            // Drop clean mmap pages and rebind `mat.trellis` to the live NAX slab so released buffers never dangle.
+            for (items.items) |it| {
+                if (it.em.trellis_is_mmap) if (it.em.trellis_host) |host| store.evictMmapPages(host);
+                const nr = it.em.nax.?;
+                it.em.mat.trellis = .{ .buffer = nr.buf, .offset = nr.offset };
+                it.em.trellis_host = null;
+                it.em.trellis_is_mmap = false;
+            }
+        }
+        const total_repacked = already + items.items.len;
+        g.all_repacked = (total_repacked == mats.len);
+        if (total_repacked > 0) {
+            std.log.info("muse_glimmer: repacked {d}/{d} EXL3 matrices into {d} NAX slabs ({d:.2} GiB)", .{
+                total_repacked,
+                mats.len,
+                g.slabs.items.len,
+                @as(f64, @floatFromInt(g.repacked_bytes)) / (1 << 30),
+            });
+        }
     }
 
     /// Encodes one BF16 or EXL3 linear projection (Metal 4 NAX primary, Metal 3.2 `exl3_projection` fallback).

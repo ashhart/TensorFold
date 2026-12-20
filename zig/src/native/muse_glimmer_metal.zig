@@ -249,11 +249,18 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
 
     h.gpu = try Gpu.init();
     const gpu = &h.gpu.?;
+    var pre_exl3: ?family.exl3.Gpu = null;
+    errdefer if (pre_exl3) |*ex| ex.deinit();
     if (gguf_path) |path| try openGguf(a, gpa, io, h, path, c, o, streams, @intCast(capacity), problem);
     if (gguf_path == null) {
         const load_pool = mtl.objc.Pool.push();
         defer load_pool.pop();
         h.shards = try family.shards.Shards.openOpts(gpa, io, gpu.device, o.dir, load_vision);
+        if (h.shards.?.cfg.quant == .exl3) {
+            pre_exl3 = try family.exl3.Gpu.init(gpa, gpu.device);
+            if (pre_exl3.?.nax != null) h.shards.?.enableStreamingNax(&pre_exl3.?, gpu.queue, use_drafter);
+        }
+        defer if (h.shards) |*sh| sh.disableStreamingNax();
         try checkMemoryFit(
             h.shards.?.cfg,
             h.shards.?.totalMappedBytes(),
@@ -300,15 +307,15 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         }
     }
 
-    var pre_exl3: ?family.exl3.Gpu = null;
-    errdefer if (pre_exl3) |*ex| ex.deinit();
     if (h.model.?.has_exl3) {
+        const repack_pool = mtl.objc.Pool.push();
+        defer repack_pool.pop();
+        if (pre_exl3 == null) pre_exl3 = try family.exl3.Gpu.init(gpa, gpu.device);
         const mats = try h.model.?.collectExl3(gpa);
         defer gpa.free(mats);
-        const ex = try family.exl3.Gpu.initForModel(gpa, gpu.device, gpu.queue, mats);
+        try pre_exl3.?.repackMatrices(gpu.device, gpu.queue, mats);
         const vis_all_repacked = if (h.vision) |vt| (if (vt.exl3_gpu) |*vex| vex.all_repacked else true) else true;
-        if (ex.all_repacked and vis_all_repacked) h.shards.?.releaseTrellisBuffers();
-        pre_exl3 = ex;
+        if (pre_exl3.?.all_repacked and vis_all_repacked) h.shards.?.releaseTrellisBuffers();
     }
 
     var source_bufs: std.ArrayList(mtl.Buffer) = .empty;

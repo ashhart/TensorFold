@@ -6,6 +6,8 @@ test {
     _ = mg.config;
     _ = mg.vision_config;
     _ = mg.media;
+    _ = mg.state;
+    _ = mg.round;
     _ = @import("config_test.zig");
     _ = @import("metal_parity_test.zig");
     _ = @import("exl3_fuse_test.zig");

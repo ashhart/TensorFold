@@ -9,6 +9,7 @@ const loader = @import("dflash2_load.zig");
 const exl3_w = @import("exl3_weights.zig");
 const exl3 = @import("exl3.zig");
 const exl3_dflash = @import("exl3_dflash.zig");
+const state_mod = @import("state.zig");
 
 const Ref = store.Ref;
 pub const topk_chunks = cfg.topk_chunks;
@@ -33,9 +34,11 @@ pub const Drafter = struct {
     arena: std.heap.ArenaAllocator,
     c: DConfig,
     slots: u32,
+    allocated_slots: u32 = 1,
     ring_size: u32,
-    map: mtl.MappedFile,
-    weight_buf: mtl.Buffer,
+    map: ?mtl.MappedFile = null,
+    weight_buf: ?mtl.Buffer = null,
+    small_buf: ?mtl.Buffer = null,
     pipes: DfPipelines,
 
     fc: Ref,
@@ -113,21 +116,6 @@ pub const Drafter = struct {
         var packed_q8 = try loader.packQ8(device, queue, &pipes, c, &loaded, target_lm_head, layer_bits, lmh_bits);
         errdefer packed_q8.deinit();
 
-        const map = loaded.map;
-        const weight_buf = loaded.weight_buf;
-        const fc = loaded.fc;
-        const hidden_norm = loaded.hidden_norm;
-        const norm = loaded.norm;
-        const sel_proj = loaded.sel_proj;
-        const pred_cb = loaded.pred_cb;
-        const succ_cb = loaded.succ_cb;
-        const layers = loaded.layers;
-        const fc_q8 = packed_q8.fc_q8;
-        const sel_proj_q8 = packed_q8.sel_proj_q8;
-        const q8_wp = packed_q8.q8_wp;
-        const q8_sp = packed_q8.q8_sp;
-        const lmh_wp = packed_q8.lmh_wp;
-        const lmh_sp = packed_q8.lmh_sp;
         const KV = c.kvDim();
         const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
         const kv_row: usize = @as(usize, KV) * 2;
@@ -140,14 +128,14 @@ pub const Drafter = struct {
             kc[i].deinit();
             vc[i].deinit();
         };
-        const cache_bytes = @as(usize, slots) * ring_size * kv_row;
+        const cache_bytes = @as(usize, ring_size) * kv_row;
         while (built < c.layers) : (built += 1) {
             kc[built] = try device.buffer(cache_bytes, opts);
             errdefer kc[built].deinit();
             vc[built] = try device.buffer(cache_bytes, opts);
         }
 
-        const logits_stride: u32 = if (lmh_wp != null) c.vocab else target_lm_head.outDim(c.vocab);
+        const logits_stride: u32 = if (packed_q8.lmh_wp != null) c.vocab else target_lm_head.outDim(c.vocab);
         var sc = try loader.DfScratch.init(device, c, max_rows, logits_stride);
         errdefer sc.deinit();
 
@@ -156,26 +144,28 @@ pub const Drafter = struct {
             .arena = arena,
             .c = c,
             .slots = slots,
+            .allocated_slots = 1,
             .ring_size = ring_size,
-            .map = map,
-            .weight_buf = weight_buf,
+            .map = loaded.map,
+            .weight_buf = loaded.weight_buf,
+            .small_buf = loaded.small_buf,
             .pipes = pipes,
-            .fc = fc,
-            .fc_q8 = fc_q8,
-            .hidden_norm = hidden_norm,
-            .norm = norm,
-            .sel_proj = sel_proj,
-            .sel_proj_q8 = sel_proj_q8,
-            .pred_cb = pred_cb,
-            .succ_cb = succ_cb,
-            .layers = layers,
+            .fc = loaded.fc,
+            .fc_q8 = packed_q8.fc_q8,
+            .hidden_norm = loaded.hidden_norm,
+            .norm = loaded.norm,
+            .sel_proj = loaded.sel_proj,
+            .sel_proj_q8 = packed_q8.sel_proj_q8,
+            .pred_cb = loaded.pred_cb,
+            .succ_cb = loaded.succ_cb,
+            .layers = loaded.layers,
             .logits_stride = logits_stride,
             .layer_bits = packed_q8.layer_bits,
             .lmh_bits = packed_q8.lmh_bits,
-            .q8_wp = q8_wp,
-            .q8_sp = q8_sp,
-            .lmh_wp = lmh_wp,
-            .lmh_sp = lmh_sp,
+            .q8_wp = packed_q8.q8_wp,
+            .q8_sp = packed_q8.q8_sp,
+            .lmh_wp = packed_q8.lmh_wp,
+            .lmh_sp = packed_q8.lmh_sp,
             .kc = kc,
             .vc = vc,
             .sc = sc,
@@ -183,8 +173,17 @@ pub const Drafter = struct {
         return dr;
     }
 
+    pub fn ensureSlot(dr: *Drafter, device: mtl.Device, slot: u32, streams: []const state_mod.StreamState, resident: ?mtl.ResidencySet) !void {
+        if (slot >= dr.slots) return error.InvalidSlot;
+        if (slot < dr.allocated_slots) return;
+        const kv_row: usize = @as(usize, dr.c.kvDim()) * 2;
+        try loader.growKvBuffers(dr.a, device, dr.kc, dr.vc, dr.allocated_slots, slot + 1, dr.ring_size, kv_row, streams, resident);
+        dr.allocated_slots = slot + 1;
+    }
+
     pub fn buffers(dr: *const Drafter, out: *std.ArrayList(mtl.Buffer), a: std.mem.Allocator) !void {
-        try out.append(a, dr.weight_buf);
+        if (dr.weight_buf) |b| try out.append(a, b);
+        if (dr.small_buf) |b| try out.append(a, b);
         if (dr.q8_wp) |b| try out.append(a, b);
         if (dr.q8_sp) |b| try out.append(a, b);
         if (dr.lmh_wp) |b| try out.append(a, b);
@@ -206,8 +205,9 @@ pub const Drafter = struct {
         if (dr.q8_wp) |b| b.deinit();
         dr.pipes.deinit();
         dr.a.free(dr.layers);
-        dr.weight_buf.deinit();
-        dr.map.deinit();
+        if (dr.small_buf) |b| b.deinit();
+        if (dr.weight_buf) |b| b.deinit();
+        if (dr.map) |*m| m.deinit();
         dr.arena.deinit();
         dr.a.destroy(dr);
     }
