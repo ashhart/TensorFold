@@ -59,6 +59,7 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .mtp_drafts = args.mtp_drafts,
         .mtp_confidence = args.mtp_confidence,
         .decode_share = args.decode_share,
+        .decode_gap_ms = args.decode_gap_ms,
         .keep = if (args.confidential) null else args.checkpoint_slots,
         .tp = args.tp,
         .execution_witness = args.execution_witness,

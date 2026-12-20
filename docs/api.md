@@ -902,6 +902,15 @@ suppressed.
 foreground work. Prefix, disk-read, lane and memory admission checks are unchanged.
 Session-title requests are also treated as background work.
 
+`--decode-gap MS` (0 to 60000; 0, the default, is off) paces a filling long prompt by time on the engines that take
+it, Qwen4 for now; the others refuse the flag at startup. While replies decode, the prompt's chunks run back to back,
+each at the engine's own cut, as long as one more chunk at this visit's mean chunk time still ends within the gap.
+Then the replies take their round. The first chunk always runs, so a prompt whose single chunk outlasts the gap still
+moves. A long prompt so finishes in fewer visits, and replies wait about the gap at most between rounds. Only where
+rounds fall between chunks changes: every chunk, token and logit is the one the engine computes without the flag.
+`TENSORFOLD_PREFILL_BETWEEN` and `TENSORFOLD_PREFILL_BUDGET`, when set, still end the visit first, and a
+`--decode-share` debt still ends it after the first chunk.
+
 The serve flags `--top-p`, `--top-k` and `--min-p` set the server's defaults for the request fields of the same
 names, as `--temperature` does. Under them sit two layers: a family's built-in sampling (DeepSeek-V4 and V4.1
 serve their model cards' temperature 1 and top_p 1), then the checkpoint's `generation_config.json`
@@ -1753,6 +1762,11 @@ spent rate; with more than 128 keys starting requests within one refill, a furth
 `admission_accepted_total` and `admission_rejected_total` with a fixed `reason` label (`global_limit`, `key_limit`,
 `principal_capacity`, `rate_limit`). With none set, nothing is counted and the replies and metrics are as before.
 
+`--queue-depth N` (0 to 65536; unset by default) caps the requests that wait past the engine's lanes. When the engine
+has loaded and `--max-inflight` is not given, it sets that cap to the lanes plus N, with the same 429 refusals; a
+given `--max-inflight` wins in either order, `--max-inflight 0` (no cap) included. Unset, nothing is capped. The startup `capacity:` line and `/health` advise a depth of
+max(32, 2 x lanes) either way.
+
 ### Waits
 
 A retryable refusal on an inference route answers 503 and names its wait in the OpenAI-shaped body's `code`, from one fixed set:
@@ -2082,12 +2096,17 @@ configured the body is only `{"status": "ok"}`. An engine that reports unhealthy
 | `warming` | boolean | Always `false` on the native engines |
 | `memory` | object | `active`, `cache` and `peak` in bytes (`cache` is 0), plus `limit` when the engine reports one: CUDA's allocator counts; on Metal the process footprint, from Nemotron, Qwen3.5-2B, Qwen3.8-27B, Qwen3.5-MoE, Flash Next, GLM-5.3-Flash and GLM-5.3 (EXLR8); Flash Next and both GLMs add `limit`, their load limit. `{}` from the other Metal families |
 | `live` | object | `connections`, `waiting`, `decode_tokens_per_second`, `prefill_tokens_per_second` |
+| `capacity` | object | `lanes`; `estimated_streams`, keyed `"4096"`, `"16384"` and `"32768"`, when the engine estimates them; `queue_depth` (`null` unless `--queue-depth`), `queue_depth_advised` and `decode_gap_ms`. Absent unless the engine estimates streams (Qwen4) or `--queue-depth` or `--decode-gap` is set |
 | `version` | string | The release this server was built from |
 | `backend` | string | The backend built in: `metal`, `cuda`, `hip` or `xpu`; absent from a build without one |
 | `device` | string | The GPU the server opened, by the driver's name; absent when it cannot read one |
 | `switch` | object | With `--allow-switch` only: the switch object ([Model switch](#model-switch)); absent otherwise, and from the keyed `{"status": "ok"}` body |
 
 `live.connections` counts running and waiting requests, and `live.waiting` the waiting ones.
+`capacity.estimated_streams` is how many streams of that context each the loaded memory budget would hold beside the
+weights and scratch, at most the engine's lane limit, and 0 past the model's context. It is an estimate for choosing
+`--parallel` and `--context`, not the lanes this server opened. The startup log prints the same figures on its
+`capacity:` line.
 `decode_tokens_per_second` is the tokens decoded in the last 2 s, divided by 2. `prefill_tokens_per_second` is the
 last prompt pass's uncached tokens over its time, shown for 2 s after the pass ends and 0 otherwise. Both rates are
 rounded to one decimal. Public health never resets the peak, with or without keys. Reset queries on `/health` and `/`

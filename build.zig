@@ -224,6 +224,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/stream_tool_guard_host.zig").steps(b, test_step, optimize);
     @import("zig/build/glm_tfq3_host.zig").steps(b, test_step);
     @import("zig/build/prefill_between_host.zig").steps(b);
+    @import("zig/build/decode_gap_host.zig").steps(b);
     @import("zig/build/create_defaults_host.zig").steps(b, test_step);
     @import("zig/build/stage.zig").steps(b, test_step);
     @import("zig/build/kv_canonical_host.zig").steps(b, optimize, test_step);

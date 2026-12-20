@@ -56,6 +56,7 @@ test {
     _ = @import("request_id_test.zig");
     _ = @import("responses_count_test.zig");
     _ = @import("admission_cli.zig");
+    _ = @import("serve_capacity.zig");
     _ = @import("connection_cli.zig");
     _ = @import("vision_limits_cli.zig");
     _ = @import("images_limits_test.zig");

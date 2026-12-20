@@ -307,7 +307,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 .{ .drafter = .{ .kind = "DSpark-16", .name = o.drafter_name orelse o.drafter.? } }
             else if (has_draft and h.dflash != null) .{ .drafter = .{ .kind = "DFlash2", .name = o.drafter_name orelse o.drafter.? } } else .{};
             const prefill_step: u32 = @intCast(@import("prompt_rows.zig").rows(e));
-            h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .readouts = decisions, .text_generation = decisions == null, .lanes = @intCast(e.o.streams), .context_window = @intCast(e.o.capacity), .context_fitted = e.o.capacity != cap, .structures = true, .penalties = @hasDecl(D, "penalize"), .prefill_step = prefill_step, .vision = vision_offer, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .draft_sources = draft_sources, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = policyOf(&c, e) });
+            h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .readouts = decisions, .text_generation = decisions == null, .lanes = @intCast(e.o.streams), .context_window = @intCast(e.o.capacity), .context_fitted = e.o.capacity != cap, .structures = true, .penalties = @hasDecl(D, "penalize"), .prefill_step = prefill_step, .vision = vision_offer, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .draft_sources = draft_sources, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = policyOf(&c, e), .decode_gap_ms = o.decode_gap_ms, .stream_capacity = capacityOf(&c, e) });
             h.host.health = .{ .ctx = h, .read = healthy };
             h.host.explain = .{ .ctx = h, .text = explain };
             h.host.cache = if (cache > 0) &h.store else null;
@@ -333,6 +333,14 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
         fn reclaimIdle(ctx: *anyopaque, slots: bool) !void {
             const h: *Self = @ptrCast(@alignCast(ctx));
             try h.e.?.reclaimIdle(slots);
+        }
+        /// Streams the opened budget would hold at 4K, 16K and 32K of context each: a startup estimate.
+        fn capacityOf(c: *const cfg.Config, e: anytype) Api.stream_capacity.Estimate {
+            const sc = Api.stream_capacity;
+            const admission = @import("native_admission.zig");
+            var costs: [sc.contexts.len]u64 = undefined;
+            for (&costs, sc.contexts) |*b, ctx| b.* = admission.streamBytes(c, e.o.window, ctx) catch 0;
+            return sc.estimate(admission.streamRoom(e.plan, e.o), costs, admission.max_streams);
         }
         fn policyOf(c: *const cfg.Config, e: anytype) []const u8 {
             if (e.reader.checkpoint.fitq != null) return "Qwen4 FITQ 1.0 projections and routed experts with A8 activations";

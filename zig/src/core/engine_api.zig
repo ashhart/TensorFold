@@ -207,6 +207,10 @@ pub const Info = struct {
     decode_share: ?f64 = null,
     /// engine-level default for --decode-share: long fills only; flag wins; the env beats it; others pass null.
     default_decode_share: ?f64 = null,
+    /// --decode-gap: a long prompt's whole chunks run back to back while decoders wait at most this (0: off).
+    decode_gap_ms: u32 = 0,
+    /// Estimated streams that fit at 4K, 16K and 32K tokens of context each (stream_capacity.zig); null: unknown.
+    stream_capacity: ?stream_capacity.Estimate = null,
     /// The engine scores decisions (`score`) and writes no text: the server refuses text requests.
     decides: bool = false,
     /// The engine is a reranker (it scores through `score`): the server answers POST /v1/rerank only when set.
@@ -483,6 +487,7 @@ pub const LaneHost = @import("lane_host.zig").LaneHost;
 pub const memoryWanted = @import("lane_host_memory.zig").wanted;
 /// TENSORFOLD_PREFILL_* values the lane host would misread, refused at serve start (lane_host_env.zig).
 pub const prefill_env = @import("lane_host_env.zig");
+pub const stream_capacity = @import("stream_capacity.zig");
 /// An opt-in family round planner for the lane host, in place of its `prefill_step` chunks (lane_rounds.zig).
 pub const Rounds = @import("lane_host.zig").Rounds;
 /// Exact prompt reuse between requests, for any family (prompt_cache.zig).

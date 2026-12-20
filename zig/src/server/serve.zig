@@ -237,6 +237,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .keep_warm_s = args.keep_warm,
         .idle_unload_s = args.idle_unload,
         .admission = args.admission,
+        .queue_depth = args.queue_depth,
         .max_connections = args.connections.max,
         .peering = args.connections.peering,
         .default_sampling = s.sampling,
@@ -329,6 +330,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         std.debug.print("tensorfold: --confidential-keep-seconds is not supported by backend '{s}': its prompt cache keeps states with no deadline, wipe or per-key salt\n", .{srv.backendName()});
         return 2;
     }
+    if (!@import("serve_capacity.zig").start(srv, args)) return 2; // --decode-gap the engine took; --queue-depth
     if (args.check_request) |path| return @import("request_check.zig").run(srv, a, io, path); // no socket
     if (args.cache_salt_per_key and !store.enabled()) log.line("--cache-salt-per-key: no API keys are set, so no request is salted by one", .{});
     if (@import("serve_limits.zig").raiseOpenFileLimit()) |r| log.line("open-file limit raised: soft {d} -> {d}", .{ r[0], r[1] });
@@ -340,6 +342,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     if (s.on_listen) |f| f(port);
     const window = srv.info.context_window;
     if (srv.info.startup.len > 0) log.line("{s}", .{srv.info.startup});
+    @import("serve_capacity.zig").logLine(srv, args.queue_depth);
     if (args.learn_conversations) {
         const root = args.learn_dir orelse api.prompt_imprint.defaultRoot(a) catch "";
         if (root.len > 0) log.line("{f}", .{@import("prompt_cache_line.zig").shown(root, srv.info)});
