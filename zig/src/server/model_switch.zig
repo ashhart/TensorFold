@@ -255,92 +255,104 @@ fn failRequest(conn: *Conn, a: Allocator, code: u16, message: []const u8, name: 
     routes.sendValue(conn, a, code, errorBody(a, message, "invalid_request_error", name) catch return);
 }
 
+pub const ExecTiming = struct { stage_ms: u64 = 0, drain_ms: u64 = 0, unload_ms: u64 = 0, load_ms: u64 = 0, commit_ms: u64 = 0, total_ms: u64 = 0 };
+pub const ExecError = struct { status: u16, name: []const u8, message: []const u8, unloaded: bool = false };
+pub const ExecResult = union(enum) { ok: struct { timing: ExecTiming, reply: ?json.Value }, err: ExecError };
+
+fn nsToMs(delta_ns: i128) u64 {
+    return if (delta_ns <= 0) 0 else @intCast(@divTrunc(delta_ns, std.time.ns_per_ms));
+}
+
+/// Runs the shared switch sequence with cooldown, drain, release proof, open, verify, and commit.
+pub fn execute(srv: *Server, sw: *Switch, a: Allocator, model: []const u8, build_reply: bool, before_load: ?*const fn (*Server) void) ExecResult {
+    if (srv.draining.load(.seq_cst)) return .{ .err = .{ .status = 503, .name = "server_restarting", .message = "the server is stopping: no switch starts now" } };
+    const now_ns: i64 = @intCast(std.Io.Clock.awake.now(srv.io).toNanoseconds());
+    const cooling = sw.cooldown_until_ns.load(.acquire);
+    if (now_ns < cooling) {
+        const left_s: u64 = @intCast(@divTrunc(cooling - now_ns, std.time.ns_per_s) + 1);
+        const msg = std.fmt.allocPrint(a, "a switch failed to drain this server a moment ago: no switch starts for another {d} s, and the current model keeps serving", .{left_s}) catch "a switch failed to drain this server a moment ago: no switch starts yet";
+        return .{ .err = .{ .status = 429, .name = "switch_cooldown", .message = msg } };
+    }
+    log.line("switch: requested target {s}", .{escapeLog(a, model)});
+    if (sw.busy.swap(true, .acq_rel)) return .{ .err = .{ .status = 409, .name = "concurrent_switch", .message = "a model switch is already in progress" } };
+    defer sw.busy.store(false, .release);
+
+    const t_req0 = std.Io.Clock.awake.now(srv.io).toNanoseconds();
+    var stage = stage_mod.Stage.init(srv.gpa);
+    defer stage.deinit();
+    if (stage_mod.candidate(srv, sw, &stage, a, model)) |why| return .{ .err = .{ .status = why.code, .name = why.name, .message = a.dupe(u8, why.message) catch "model switch refused" } };
+    const t_stage = std.Io.Clock.awake.now(srv.io).toNanoseconds();
+
+    if (srv.idle_manager == null and sw.stand_in == null) {
+        sw.stand_in = makeStandIn(srv, sw);
+        if (sw.stand_in == null) return .{ .err = .{ .status = 500, .name = "out_of_memory", .message = "out of memory: the switch did not start" } };
+    }
+    if (!sw.readings.started) sw.history_len = 0;
+    const t_drain0 = std.Io.Clock.awake.now(srv.io).toNanoseconds();
+    setState(sw, .draining);
+    if (!drainInFlight(srv, sw).clear) {
+        const cooldown_ns = @as(i64, @intCast(sw.drain_s)) * std.time.ns_per_s;
+        sw.cooldown_until_ns.store(@intCast(std.Io.Clock.awake.now(srv.io).toNanoseconds() + cooldown_ns), .release);
+        resetAttempt(srv, sw);
+        log.line("switch: refused (switch_drain_timeout): cooling down for {d} s", .{sw.drain_s});
+        return .{ .err = .{ .status = 503, .name = "switch_drain_timeout", .message = "the drain deadline passed with a reply still in progress: the engine keeps serving, and no switch starts again until the cooldown ends" } };
+    }
+    const t_drain1 = std.Io.Clock.awake.now(srv.io).toNanoseconds();
+    if (srv.draining.load(.seq_cst)) return .{ .err = recordFailure(a, srv, sw, .switch_failed, "the server stopped during the switch: the candidate was not loaded", "server_restarting", false) };
+
+    beginReadings(sw, srv);
+    setState(sw, .unloading);
+    if (!closeOutgoing(srv, sw)) {
+        resetAttempt(srv, sw);
+        log.line("switch: refused (model_not_closed): the outgoing engine could not be closed", .{});
+        return .{ .err = .{ .status = 503, .name = "model_not_closed", .message = "the outgoing engine could not be closed: the current model keeps serving" } };
+    }
+    if (!proveRelease(srv, sw)) {
+        return .{ .err = recordFailure(a, srv, sw, .switch_failed, "the outgoing model's memory did not return to the pre-load baseline: nothing loads until a fresh close is proven", "model_memory_not_released", true) };
+    }
+    const t_unload = std.Io.Clock.awake.now(srv.io).toNanoseconds();
+    setState(sw, .loading);
+    if (before_load) |f| f(srv);
+    var opened_why: []const u8 = "";
+    _ = openCandidate(srv, sw, &stage, a, &opened_why) catch |e| {
+        failState(srv, sw, .switch_failed, if (opened_why.len > 0) opened_why else "the candidate could not be opened");
+        log.line("switch: SWITCH_FAILED ({s})", .{escapeLog(a, sw.problem)});
+        return .{ .err = .{ .status = 503, .name = if (e == error.VerifyFailed) "model_switch_verify_failed" else "model_switch_load_failed", .message = sw.problem, .unloaded = true } };
+    };
+    const t_load = std.Io.Clock.awake.now(srv.io).toNanoseconds();
+    const reply = commit(srv, sw, &stage, a, build_reply);
+    const t_commit = std.Io.Clock.awake.now(srv.io).toNanoseconds();
+    return .{ .ok = .{ .reply = reply, .timing = .{ .stage_ms = nsToMs(t_stage - t_req0), .drain_ms = nsToMs(t_drain1 - t_drain0), .unload_ms = nsToMs(t_unload - t_drain1), .load_ms = nsToMs(t_load - t_unload), .commit_ms = nsToMs(t_commit - t_load), .total_ms = nsToMs(t_commit - t_req0) } } };
+}
+
+fn recordFailure(a: Allocator, srv: *Server, sw: *Switch, s: State, text: []const u8, name: []const u8, unloaded: bool) ExecError {
+    failState(srv, sw, s, text);
+    log.line("switch: refused ({s}): {s}", .{ name, escapeLog(a, sw.problem) });
+    return .{ .status = 503, .name = name, .message = sw.problem, .unloaded = unloaded };
+}
+
 /// POST /v1/switch: `{"model": "NAME"}`, an admin/full key or a loopback caller, answered with the switch object.
 pub fn post(srv: *Server, conn: *Conn, a: Allocator, raw: []const u8) void {
     const sw = srv.switch_state orelse return;
     const keyed = if (srv.keys) |k| k.enabled() else false;
     if (keyed) {
-        // switching is an explicit grant: `[switch]` or `[admin]`, never a key with no scope list
         if (!auth_scope.maySwitch(conn.key_scopes)) return auth_scope_reply.deny(conn, false, .route);
     } else if (!cancel_ids.allowed(false, conn)) {
         return fail(conn, a, 403, "without API keys, only a direct loopback caller may switch the model", "loopback_only");
     }
-    // a server that is stopping takes no switch: the drain owns its engine from here
     if (srv.draining.load(.seq_cst)) return fail(conn, a, 503, "the server is stopping: no switch starts now", "server_restarting");
+    if (srv.switch_sched != null) return fail(conn, a, 409, "the SiOQ-Switch scheduler manages model switches on this server", "scheduler_active");
     const model: []const u8 = switch (requestModel(a, raw)) {
         .bad => |why| return failRequest(conn, a, 400, why, "invalid_request"),
         .ok => |m| m,
     };
-    // a failed drain's cooldown refuses new switches before they touch the state, so inference keeps serving
-    const now_ns: i64 = @intCast(std.Io.Clock.awake.now(srv.io).toNanoseconds());
-    const cooling = sw.cooldown_until_ns.load(.acquire);
-    if (now_ns < cooling) {
-        const left_s: u64 = @intCast(@divTrunc(cooling - now_ns, std.time.ns_per_s) + 1);
-        const message = std.fmt.allocPrint(a, "a switch failed to drain this server a moment ago: no switch starts for another {d} s, and the current model keeps serving", .{left_s}) catch "a switch failed to drain this server a moment ago: no switch starts yet";
-        return fail(conn, a, 429, message, "switch_cooldown");
+    switch (execute(srv, sw, a, model, true, null)) {
+        .ok => |ok| {
+            log.line("switch: serving {s} from {s}", .{ escapeLog(a, sw.gen.?.name), escapeLog(a, sw.gen.?.dir) });
+            routes.sendValue(conn, a, 200, ok.reply orelse return);
+        },
+        .err => |e| if (e.status == 400) failRequest(conn, a, e.status, e.message, e.name) else fail(conn, a, e.status, e.message, e.name),
     }
-    log.line("switch: requested target {s}", .{escapeLog(a, model)});
-    // one accepted call at a time, and a failed switch may be retried: both are the busy flag's business
-    if (sw.busy.swap(true, .acq_rel)) return fail(conn, a, 409, "a model switch is already in progress", "concurrent_switch");
-    defer sw.busy.store(false, .release);
-
-    var stage = stage_mod.Stage.init(srv.gpa);
-    defer stage.deinit();
-    if (stage_mod.candidate(srv, sw, &stage, a, model)) |why| return why.send(conn, a);
-
-    // the stand-in must exist before any teardown, or the server would hold a closed engine
-    if (srv.idle_manager == null and sw.stand_in == null) {
-        sw.stand_in = makeStandIn(srv, sw);
-        if (sw.stand_in == null) return fail(conn, a, 500, "out of memory: the switch did not start", "out_of_memory");
-    }
-    if (!sw.readings.started) sw.history_len = 0;
-    setState(sw, .draining);
-    const drain = drainInFlight(srv, sw);
-    if (!drain.clear) {
-        // nothing was halted or torn down: A genuinely keeps serving, so publish ready with no problem and cool down
-        const cooldown_ns = @as(i64, @intCast(sw.drain_s)) * std.time.ns_per_s;
-        sw.cooldown_until_ns.store(@intCast(std.Io.Clock.awake.now(srv.io).toNanoseconds() + cooldown_ns), .release);
-        sw.mutex.lockUncancelable(srv.io);
-        sw.readings = .{};
-        sw.plan = null;
-        setProblem(sw, "");
-        setState(sw, .ready);
-        sw.mutex.unlock(srv.io);
-        log.line("switch: refused (switch_drain_timeout): cooling down for {d} s", .{sw.drain_s});
-        return fail(conn, a, 503, "the drain deadline passed with a reply still in progress: the engine keeps serving, and no switch starts again until the cooldown ends", "switch_drain_timeout");
-    }
-    if (srv.draining.load(.seq_cst)) return refuse(conn, a, sw, srv, .switch_failed, "the server stopped during the switch: the candidate was not loaded", "server_restarting");
-    beginReadings(sw, srv);
-    setState(sw, .unloading);
-    if (!closeOutgoing(srv, sw)) {
-        // nothing was closed: A keeps serving, and the next call starts from a clean, reading-free state
-        resetAttempt(srv, sw);
-        log.line("switch: refused (model_not_closed): the outgoing engine could not be closed", .{});
-        return fail(conn, a, 503, "the outgoing engine could not be closed: the current model keeps serving", "model_not_closed");
-    }
-    if (!proveRelease(srv, sw)) {
-        return refuse(conn, a, sw, srv, .switch_failed, "the outgoing model's memory did not return to the pre-load baseline: nothing loads until a fresh close is proven", "model_memory_not_released");
-    }
-    setState(sw, .loading);
-    var opened_why: []const u8 = "";
-    const opened = openCandidate(srv, sw, &stage, a, &opened_why) catch |e| {
-        // the words and the state publish together, under one lock, from the request's own scratch
-        failState(srv, sw, .switch_failed, if (opened_why.len > 0) opened_why else "the candidate could not be opened");
-        log.line("switch: SWITCH_FAILED ({s})", .{escapeLog(a, sw.problem)});
-        return fail(conn, a, 503, sw.problem, if (e == error.VerifyFailed) "model_switch_verify_failed" else "model_switch_load_failed");
-    };
-    _ = opened;
-    // the reply carries this sequence's readings, so it is built before they are cleared for the next call
-    const reply = commit(srv, sw, &stage, a);
-    log.line("switch: serving {s} from {s}", .{ escapeLog(a, sw.gen.?.name), escapeLog(a, sw.gen.?.dir) });
-    routes.sendValue(conn, a, 200, reply orelse return);
-}
-
-/// Ends a refused or failed attempt: the problem and state publish together, then the 503.
-fn refuse(conn: *Conn, a: Allocator, sw: *Switch, srv: *Server, s: State, text: []const u8, name: []const u8) void {
-    failState(srv, sw, s, text);
-    log.line("switch: refused ({s}): {s}", .{ name, escapeLog(a, sw.problem) });
-    return fail(conn, a, 503, sw.problem, name);
 }
 
 /// A refusal that leaves A serving keeps nothing of the attempt: the next call captures fresh readings.
@@ -386,6 +398,19 @@ fn drainInFlight(srv: *Server, sw: *Switch) Drain {
 
 fn inFlight(srv: *Server) u32 {
     return srv.generating.load(.seq_cst);
+}
+fn deviceBytes(srv: *Server) u64 {
+    const m = readMemory(srv) orelse return 0;
+    return m.active +| m.cache;
+}
+fn readMemory(srv: *Server) ?api.Memory {
+    return if (srv.idle_manager) |m| m.readMemory(srv, false) else srv.engine.memory(false);
+}
+fn residentGone(srv: *Server) bool {
+    return if (srv.idle_manager) |m| idle_unload.parkedSettled(m) else false;
+}
+fn makeStandIn(srv: *Server, sw: *Switch) ?*idle_unload.Stub {
+    return if (sw.stand_in_make) |f| f(srv) else idle_unload.standIn(srv.gpa, srv.info);
 }
 
 /// Captures the sequence's durable readings before its first close; a retry keeps them.
@@ -540,16 +565,14 @@ fn verify(ctx: *anyopaque, opened: api.Opened) bool {
     return same;
 }
 
-/// READY: the generation publishes with its config, and the reply carries this sequence's readings before they clear.
-fn commit(srv: *Server, sw: *Switch, stage: *stage_mod.Stage, a: Allocator) ?json.Value {
+fn commit(srv: *Server, sw: *Switch, stage: *stage_mod.Stage, a: Allocator, build_reply: bool) ?json.Value {
     const g = stage.gen.?;
-    stage.gen = null; // owned by the switch from here
-    // the new model's documented persistent pools are what its own later parks may keep charged
+    stage.gen = null;
     const allowance = if (sw.plan) |p| p.persistent else api.Owned{};
     if (srv.idle_manager) |m| idle_unload.notePersistent(m, allowance);
     sw.mutex.lockUncancelable(srv.io);
     defer sw.mutex.unlock(srv.io);
-    g.next = sw.gens; // a link, not an allocation: publishing a generation can never fail on memory
+    g.next = sw.gens;
     sw.gens = g;
     sw.gen = g;
     srv.config.served_name = g.name;
@@ -557,33 +580,10 @@ fn commit(srv: *Server, sw: *Switch, stage: *stage_mod.Stage, a: Allocator) ?jso
     srv.config.model_dir = g.dir;
     setProblem(sw, "");
     setState(sw, .ready);
-    const reply = object(a, sw) catch null;
+    const reply = if (build_reply) object(a, sw) catch null else null;
     sw.readings = .{};
     sw.plan = null;
     return reply;
-}
-
-/// The device bytes `/memory` reports for the resident model (active + cache); 0 when it keeps none.
-fn deviceBytes(srv: *Server) u64 {
-    const mem = readMemory(srv) orelse return 0;
-    return mem.active +| mem.cache;
-}
-
-/// The resident engine's counters, under the manager's lock when one runs, else read directly.
-fn readMemory(srv: *Server) ?api.Memory {
-    if (srv.idle_manager) |m| return m.readMemory(srv, false);
-    return srv.engine.memory(false);
-}
-
-/// Whether no resident engine is left to close, waiting out a close the timer started: its bytes return at its end.
-fn residentGone(srv: *Server) bool {
-    if (srv.idle_manager) |m| return idle_unload.parkedSettled(m);
-    return false;
-}
-
-fn makeStandIn(srv: *Server, sw: *Switch) ?*idle_unload.Stub {
-    if (sw.stand_in_make) |f| return f(srv);
-    return idle_unload.standIn(srv.gpa, srv.info);
 }
 
 test {
