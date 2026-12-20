@@ -52,8 +52,9 @@ pub fn removeAndRestore(g: *Graph, id: u32, at: i64, why: []const u8, restored_i
         n += 1;
     }
     for (restored_ids, 0..) |rid, i| {
+        if (rid == 0 or rid == id) continue; // id 0 is the empty sentinel and is never revived
         const f = g.find(rid) orelse continue;
-        if (rid == id or f.state != .replaced) continue; // only a replaced fact is revived, never a deleted one
+        if (f.state != .replaced) continue; // only a replaced fact is revived, never a deleted one
         if (std.mem.indexOfScalar(u32, restored_ids[0..i], rid) != null) continue;
         old[n] = f.*;
         n += 1;
@@ -64,8 +65,9 @@ pub fn removeAndRestore(g: *Graph, id: u32, at: i64, why: []const u8, restored_i
         g.find(f.id).?.* = f;
     };
     for (restored_ids, 0..) |rid, i| {
+        if (rid == 0 or rid == id) continue;
         const f = g.find(rid) orelse continue;
-        if (rid == id or f.state != .replaced) continue;
+        if (f.state != .replaced) continue;
         f.state = .learned;
         f.neurons = markers[i .. i + 1];
         f.deleted = 0;

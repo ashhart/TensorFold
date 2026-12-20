@@ -21,7 +21,7 @@ pub fn wanted(dir: []const u8, slide: bool) bool {
 
 fn isCpuOnly(op: api.MemoryOp) bool {
     return switch (op) {
-        .save, .forget_parent, .supersede_parent, .consolidate, .clear_all, .stats, .publish_parent => true,
+        .save, .forget_parent, .forget_parent_detailed, .parent_active, .supersede_parent, .consolidate, .clear_all, .stats, .publish_parent => true,
         .init, .teach_chunk, .find_conflicts => false,
     };
 }
